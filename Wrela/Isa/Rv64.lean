@@ -2055,13 +2055,22 @@ theorem loadWords_map_encode_decode (base : Word) (prog : List Instr) (k : Nat)
 
 /-! ## Architectural Machine State -/
 
-/-- Complete RV64IM machine state over raw 32-bit machine words. -/
+/-- Complete RV64IM + Zbb + RVV 1.0 (`VLEN=128, SEW=64, LMUL=1`) + A/FENCE/Zkr
+    machine state over raw 32-bit machine words.
+    All extension fields carry defaults so base RV64IM `MachineState` literals remain valid. -/
 structure MachineState where
-  regs : Reg → Word
-  mem  : Word → BitVec 8
-  code : Word → Option InstWord
-  pc   : Word
-  cost : CostVec
+  regs          : Reg → Word
+  mem           : Word → BitVec 8
+  code          : Word → Option InstWord
+  pc            : Word
+  cost          : CostVec
+  vregs         : Nat → Word × Word := fun _ => (0#64, 0#64)
+  vl            : Nat               := 0
+  vtype         : BitVec 11         := 0#11
+  vill          : Bool              := true
+  lrReservation : Option Word       := none
+  entropyTape   : Nat → Word        := fun _ => 0#64
+  entropyIdx    : Nat               := 0
 
 /-- Read an architectural register (`x0` always reads as 0). -/
 def MachineState.getReg (s : MachineState) (r : Reg) : Word :=
@@ -2076,13 +2085,26 @@ def MachineState.setReg (s : MachineState) (r : Reg) (v : Word) : MachineState :
 def MachineState.setPC (s : MachineState) (pc' : Word) : MachineState :=
   { s with pc := pc' }
 
-/-- Update byte memory. -/
+/-- Update byte memory (any store invalidates an active LR/SC reservation). -/
 def MachineState.setMem (s : MachineState) (m' : Word → BitVec 8) : MachineState :=
-  { s with mem := m' }
+  { s with mem := m', lrReservation := none }
 
 /-- Accumulate instruction resource cost. -/
 def MachineState.addCost (s : MachineState) (c : CostVec) : MachineState :=
   { s with cost := s.cost + c }
+
+/-- Read 128-bit vector register `idx` (`0..31`) as two 64-bit lanes `(lane0, lane1)`. -/
+def MachineState.getVReg (s : MachineState) (idx : BitVec 5) : Word × Word :=
+  s.vregs idx.toNat
+
+/-- Write 128-bit vector register `idx` (`0..31`) as `(lane0, lane1)`. -/
+def MachineState.setVReg (s : MachineState) (idx : BitVec 5) (val : Word × Word) : MachineState :=
+  { s with vregs := fun k => if k = idx.toNat then val else s.vregs k }
+
+/-- Update RVV 1.0 vector configuration (`vtype`, `vl`, `vill`). -/
+def MachineState.setVConfig (s : MachineState) (vtype : BitVec 11) (vl : Nat) (vill : Bool) :
+    MachineState :=
+  { s with vtype := vtype, vl := vl, vill := vill }
 
 @[simp] theorem MachineState.getReg_x0 (s : MachineState) : s.getReg .x0 = 0#64 := rfl
 
@@ -2144,6 +2166,107 @@ theorem MachineState.cost_setReg (s : MachineState) (r : Reg) (v : Word) :
 @[simp] theorem MachineState.mem_addCost (s : MachineState) (c : CostVec) : (s.addCost c).mem = s.mem := rfl
 @[simp] theorem MachineState.code_addCost (s : MachineState) (c : CostVec) : (s.addCost c).code = s.code := rfl
 @[simp] theorem MachineState.cost_addCost (s : MachineState) (c : CostVec) : (s.addCost c).cost = s.cost + c := rfl
+
+@[simp] theorem MachineState.vregs_setReg (s : MachineState) (r : Reg) (v : Word) :
+    (s.setReg r v).vregs = s.vregs := by unfold MachineState.setReg; split <;> rfl
+@[simp] theorem MachineState.vl_setReg (s : MachineState) (r : Reg) (v : Word) :
+    (s.setReg r v).vl = s.vl := by unfold MachineState.setReg; split <;> rfl
+@[simp] theorem MachineState.vtype_setReg (s : MachineState) (r : Reg) (v : Word) :
+    (s.setReg r v).vtype = s.vtype := by unfold MachineState.setReg; split <;> rfl
+@[simp] theorem MachineState.vill_setReg (s : MachineState) (r : Reg) (v : Word) :
+    (s.setReg r v).vill = s.vill := by unfold MachineState.setReg; split <;> rfl
+@[simp] theorem MachineState.lrReservation_setReg (s : MachineState) (r : Reg) (v : Word) :
+    (s.setReg r v).lrReservation = s.lrReservation := by unfold MachineState.setReg; split <;> rfl
+@[simp] theorem MachineState.entropyTape_setReg (s : MachineState) (r : Reg) (v : Word) :
+    (s.setReg r v).entropyTape = s.entropyTape := by unfold MachineState.setReg; split <;> rfl
+@[simp] theorem MachineState.entropyIdx_setReg (s : MachineState) (r : Reg) (v : Word) :
+    (s.setReg r v).entropyIdx = s.entropyIdx := by unfold MachineState.setReg; split <;> rfl
+
+@[simp] theorem MachineState.vregs_setPC (s : MachineState) (p : Word) : (s.setPC p).vregs = s.vregs := rfl
+@[simp] theorem MachineState.vl_setPC (s : MachineState) (p : Word) : (s.setPC p).vl = s.vl := rfl
+@[simp] theorem MachineState.vtype_setPC (s : MachineState) (p : Word) : (s.setPC p).vtype = s.vtype := rfl
+@[simp] theorem MachineState.vill_setPC (s : MachineState) (p : Word) : (s.setPC p).vill = s.vill := rfl
+@[simp] theorem MachineState.lrReservation_setPC (s : MachineState) (p : Word) : (s.setPC p).lrReservation = s.lrReservation := rfl
+@[simp] theorem MachineState.entropyTape_setPC (s : MachineState) (p : Word) : (s.setPC p).entropyTape = s.entropyTape := rfl
+@[simp] theorem MachineState.entropyIdx_setPC (s : MachineState) (p : Word) : (s.setPC p).entropyIdx = s.entropyIdx := rfl
+
+@[simp] theorem MachineState.vregs_setMem (s : MachineState) (m : Word → BitVec 8) : (s.setMem m).vregs = s.vregs := rfl
+@[simp] theorem MachineState.vl_setMem (s : MachineState) (m : Word → BitVec 8) : (s.setMem m).vl = s.vl := rfl
+@[simp] theorem MachineState.vtype_setMem (s : MachineState) (m : Word → BitVec 8) : (s.setMem m).vtype = s.vtype := rfl
+@[simp] theorem MachineState.vill_setMem (s : MachineState) (m : Word → BitVec 8) : (s.setMem m).vill = s.vill := rfl
+@[simp] theorem MachineState.lrReservation_setMem (s : MachineState) (m : Word → BitVec 8) : (s.setMem m).lrReservation = none := rfl
+@[simp] theorem MachineState.entropyTape_setMem (s : MachineState) (m : Word → BitVec 8) : (s.setMem m).entropyTape = s.entropyTape := rfl
+@[simp] theorem MachineState.entropyIdx_setMem (s : MachineState) (m : Word → BitVec 8) : (s.setMem m).entropyIdx = s.entropyIdx := rfl
+
+@[simp] theorem MachineState.vregs_addCost (s : MachineState) (c : CostVec) : (s.addCost c).vregs = s.vregs := rfl
+@[simp] theorem MachineState.vl_addCost (s : MachineState) (c : CostVec) : (s.addCost c).vl = s.vl := rfl
+@[simp] theorem MachineState.vtype_addCost (s : MachineState) (c : CostVec) : (s.addCost c).vtype = s.vtype := rfl
+@[simp] theorem MachineState.vill_addCost (s : MachineState) (c : CostVec) : (s.addCost c).vill = s.vill := rfl
+@[simp] theorem MachineState.lrReservation_addCost (s : MachineState) (c : CostVec) : (s.addCost c).lrReservation = s.lrReservation := rfl
+@[simp] theorem MachineState.entropyTape_addCost (s : MachineState) (c : CostVec) : (s.addCost c).entropyTape = s.entropyTape := rfl
+@[simp] theorem MachineState.entropyIdx_addCost (s : MachineState) (c : CostVec) : (s.addCost c).entropyIdx = s.entropyIdx := rfl
+
+@[simp] theorem MachineState.getVReg_setReg (s : MachineState) (r : Reg) (v : Word) (idx : BitVec 5) :
+    (s.setReg r v).getVReg idx = s.getVReg idx := by simp [MachineState.getVReg]
+@[simp] theorem MachineState.getVReg_setPC (s : MachineState) (p : Word) (idx : BitVec 5) :
+    (s.setPC p).getVReg idx = s.getVReg idx := rfl
+@[simp] theorem MachineState.getVReg_setMem (s : MachineState) (m : Word → BitVec 8) (idx : BitVec 5) :
+    (s.setMem m).getVReg idx = s.getVReg idx := rfl
+@[simp] theorem MachineState.getVReg_addCost (s : MachineState) (c : CostVec) (idx : BitVec 5) :
+    (s.addCost c).getVReg idx = s.getVReg idx := rfl
+
+@[simp] theorem MachineState.pc_setVReg (s : MachineState) (idx : BitVec 5) (val : Word × Word) :
+    (s.setVReg idx val).pc = s.pc := rfl
+@[simp] theorem MachineState.regs_setVReg (s : MachineState) (idx : BitVec 5) (val : Word × Word) :
+    (s.setVReg idx val).regs = s.regs := rfl
+@[simp] theorem MachineState.getReg_setVReg (s : MachineState) (idx : BitVec 5) (val : Word × Word) (r : Reg) :
+    (s.setVReg idx val).getReg r = s.getReg r := rfl
+@[simp] theorem MachineState.mem_setVReg (s : MachineState) (idx : BitVec 5) (val : Word × Word) :
+    (s.setVReg idx val).mem = s.mem := rfl
+@[simp] theorem MachineState.code_setVReg (s : MachineState) (idx : BitVec 5) (val : Word × Word) :
+    (s.setVReg idx val).code = s.code := rfl
+@[simp] theorem MachineState.cost_setVReg (s : MachineState) (idx : BitVec 5) (val : Word × Word) :
+    (s.setVReg idx val).cost = s.cost := rfl
+@[simp] theorem MachineState.vl_setVReg (s : MachineState) (idx : BitVec 5) (val : Word × Word) :
+    (s.setVReg idx val).vl = s.vl := rfl
+@[simp] theorem MachineState.vtype_setVReg (s : MachineState) (idx : BitVec 5) (val : Word × Word) :
+    (s.setVReg idx val).vtype = s.vtype := rfl
+@[simp] theorem MachineState.vill_setVReg (s : MachineState) (idx : BitVec 5) (val : Word × Word) :
+    (s.setVReg idx val).vill = s.vill := rfl
+@[simp] theorem MachineState.lrReservation_setVReg (s : MachineState) (idx : BitVec 5) (val : Word × Word) :
+    (s.setVReg idx val).lrReservation = s.lrReservation := rfl
+@[simp] theorem MachineState.getVReg_setVReg_same (s : MachineState) (idx : BitVec 5) (val : Word × Word) :
+    (s.setVReg idx val).getVReg idx = val := by simp [MachineState.setVReg, MachineState.getVReg]
+@[simp] theorem MachineState.getVReg_setVReg_ne (s : MachineState) (idx idx' : BitVec 5) (val : Word × Word)
+    (hne : idx' ≠ idx) :
+    (s.setVReg idx val).getVReg idx' = s.getVReg idx' := by
+  have hneNat : idx'.toNat ≠ idx.toNat := fun h => hne (BitVec.eq_of_toNat_eq h)
+  simp [MachineState.setVReg, MachineState.getVReg, hneNat]
+
+@[simp] theorem MachineState.pc_setVConfig (s : MachineState) (vt : BitVec 11) (vl : Nat) (vill : Bool) :
+    (s.setVConfig vt vl vill).pc = s.pc := rfl
+@[simp] theorem MachineState.regs_setVConfig (s : MachineState) (vt : BitVec 11) (vl : Nat) (vill : Bool) :
+    (s.setVConfig vt vl vill).regs = s.regs := rfl
+@[simp] theorem MachineState.getReg_setVConfig (s : MachineState) (vt : BitVec 11) (vl : Nat) (vill : Bool) (r : Reg) :
+    (s.setVConfig vt vl vill).getReg r = s.getReg r := rfl
+@[simp] theorem MachineState.mem_setVConfig (s : MachineState) (vt : BitVec 11) (vl : Nat) (vill : Bool) :
+    (s.setVConfig vt vl vill).mem = s.mem := rfl
+@[simp] theorem MachineState.code_setVConfig (s : MachineState) (vt : BitVec 11) (vl : Nat) (vill : Bool) :
+    (s.setVConfig vt vl vill).code = s.code := rfl
+@[simp] theorem MachineState.cost_setVConfig (s : MachineState) (vt : BitVec 11) (vl : Nat) (vill : Bool) :
+    (s.setVConfig vt vl vill).cost = s.cost := rfl
+@[simp] theorem MachineState.vregs_setVConfig (s : MachineState) (vt : BitVec 11) (vl : Nat) (vill : Bool) :
+    (s.setVConfig vt vl vill).vregs = s.vregs := rfl
+@[simp] theorem MachineState.getVReg_setVConfig (s : MachineState) (vt : BitVec 11) (vl : Nat) (vill : Bool) (idx : BitVec 5) :
+    (s.setVConfig vt vl vill).getVReg idx = s.getVReg idx := rfl
+@[simp] theorem MachineState.vl_setVConfig (s : MachineState) (vt : BitVec 11) (vl : Nat) (vill : Bool) :
+    (s.setVConfig vt vl vill).vl = vl := rfl
+@[simp] theorem MachineState.vtype_setVConfig (s : MachineState) (vt : BitVec 11) (vl : Nat) (vill : Bool) :
+    (s.setVConfig vt vl vill).vtype = vt := rfl
+@[simp] theorem MachineState.vill_setVConfig (s : MachineState) (vt : BitVec 11) (vl : Nat) (vill : Bool) :
+    (s.setVConfig vt vl vill).vill = vill := rfl
+@[simp] theorem MachineState.lrReservation_setVConfig (s : MachineState) (vt : BitVec 11) (vl : Nat) (vill : Bool) :
+    (s.setVConfig vt vl vill).lrReservation = s.lrReservation := rfl
 
 /-! ## RV64IM Execution Semantics -/
 
@@ -2440,18 +2563,1033 @@ def execInstr (s : MachineState) (i : Instr) : Option MachineState :=
   | .REMUW rd rs1 rs2 =>
     some ((s.setReg rd (rvRemu32 (s.getReg rs1) (s.getReg rs2))).setPC pc4)
 
-/-- Single architectural step: fetch raw 32-bit word at `s.pc`, decode, execute,
-    and accumulate `instrCost` on `s.cost`. -/
+/-! ## Unified ISA Extensions (Zbb + Integer RVV 1.0 + A/FENCE/Zkr, 26 Instructions) -/
+
+/-- Unified RV64 extension instruction set dispatched when base `Rv64.decode` returns `none`:
+    - Zbb (5): `clz`, `ctz`, `cpop`, `minu`, `maxu`
+    - RVV 1.0 integer subset (`VLEN=128, SEW=64, LMUL=1`, 10): `vsetvli`, `vle64`, `vse64`,
+      `vadd_vv`, `vsub_vv`, `vmul_vv`, `vredsum_vs`, `vmv_x_s`, `vmv_v_x`, `vmv_v_i`
+    - RV64A + FENCE + Zkr (11): `lr_d`, `sc_d`, `amoswap_d`, `amoadd_d`, `amoand_d`,
+      `amoor_d`, `amoxor_d`, `amominu_d`, `amomaxu_d`, `fence`, `seed` -/
+inductive ExtInstr where
+  -- Zbb (5)
+  | clz        (rd rs1 : Reg)
+  | ctz        (rd rs1 : Reg)
+  | cpop       (rd rs1 : Reg)
+  | minu       (rd rs1 rs2 : Reg)
+  | maxu       (rd rs1 rs2 : Reg)
+  -- RVV 1.0 integer subset (10)
+  | vsetvli    (rd rs1 : Reg) (vtypei : BitVec 11)
+  | vle64      (vd : BitVec 5) (rs1 : Reg) (vm : Bool)
+  | vse64      (vs3 : BitVec 5) (rs1 : Reg) (vm : Bool)
+  | vadd_vv    (vd vs2 vs1 : BitVec 5) (vm : Bool)
+  | vsub_vv    (vd vs2 vs1 : BitVec 5) (vm : Bool)
+  | vmul_vv    (vd vs2 vs1 : BitVec 5) (vm : Bool)
+  | vredsum_vs (vd vs2 vs1 : BitVec 5) (vm : Bool)
+  | vmv_x_s    (rd : Reg) (vs2 : BitVec 5)
+  | vmv_v_x    (vd : BitVec 5) (rs1 : Reg)
+  | vmv_v_i    (vd : BitVec 5) (simm5 : BitVec 5)
+  -- RV64A + FENCE + Zkr (11)
+  | lr_d       (rd rs1 : Reg) (aq rl : Bool)
+  | sc_d       (rd rs1 rs2 : Reg) (aq rl : Bool)
+  | amoswap_d  (rd rs1 rs2 : Reg) (aq rl : Bool)
+  | amoadd_d   (rd rs1 rs2 : Reg) (aq rl : Bool)
+  | amoand_d   (rd rs1 rs2 : Reg) (aq rl : Bool)
+  | amoor_d    (rd rs1 rs2 : Reg) (aq rl : Bool)
+  | amoxor_d   (rd rs1 rs2 : Reg) (aq rl : Bool)
+  | amominu_d  (rd rs1 rs2 : Reg) (aq rl : Bool)
+  | amomaxu_d  (rd rs1 rs2 : Reg) (aq rl : Bool)
+  | fence      (pred succ : BitVec 4)
+  | seed       (rd : Reg)
+  deriving DecidableEq, BEq, Repr
+
+/-- Hardware cost classification for extension instructions (each adds 1 to one axis). -/
+def instrCostExt : ExtInstr → CostVec
+  -- Zbb (5): single-cycle ALU
+  | .clz .. | .ctz .. | .cpop .. | .minu .. | .maxu .. => { alu := 1 }
+  -- RVV 1.0 (10)
+  | .vsetvli .. | .vadd_vv .. | .vsub_vv .. | .vredsum_vs ..
+  | .vmv_x_s .. | .vmv_v_x .. | .vmv_v_i .. => { alu := 1 }
+  | .vle64 .. | .vse64 .. => { mem := 1 }
+  | .vmul_vv .. => { mulDiv := 1 }
+  -- RV64A + FENCE + Zkr (11)
+  | .lr_d .. | .sc_d .. | .amoswap_d .. | .amoadd_d .. | .amoand_d ..
+  | .amoor_d .. | .amoxor_d .. | .amominu_d .. | .amomaxu_d .. | .fence .. => { mem := 1 }
+  | .seed .. => { alu := 1 }
+
+@[simp]
+theorem instrCostExt_total (e : ExtInstr) : (instrCostExt e).total = 1 := by
+  cases e <;> rfl
+
+private theorem instrCostExt_exists_base (e : ExtInstr) :
+    ∃ i : Instr, instrCostExt e = instrCost i := by
+  cases e <;> first
+    | exact ⟨.ADD .x0 .x0 .x0, rfl⟩
+    | exact ⟨.LD .x0 .x0 0#12, rfl⟩
+    | exact ⟨.MUL .x0 .x0 .x0, rfl⟩
+
+/-- Encode an RVV 1.0 `vsetvli` instruction word. -/
+def extEncVSetvli (vtypei : BitVec 11) (rs1 rd : Reg) : InstWord :=
+  BitVec.ofNat 32
+    (0x57 +
+     (Reg.toBitVec5 rd).toNat * 128 +
+     0x7 * 4096 +
+     (Reg.toBitVec5 rs1).toNat * 32768 +
+     vtypei.toNat * 1048576)
+
+/-- Encode an RVV 1.0 unit-stride 64-bit load (`0x07`) or store (`0x27`). -/
+def extEncVMem (vm : Bool) (rs1 : Reg) (vreg : BitVec 5) (opcode : BitVec 7) : InstWord :=
+  BitVec.ofNat 32
+    (opcode.toNat +
+     vreg.toNat * 128 +
+     0x7 * 4096 +
+     (Reg.toBitVec5 rs1).toNat * 32768 +
+     (if vm then 1 else 0) * 33554432)
+
+/-- Encode an `OP-V` (`0x57`) vector arithmetic / reduction / move word. -/
+def extEncOPV (funct6 : BitVec 6) (vm : Bool) (vs2Bits vs1Bits : BitVec 5)
+    (funct3 : BitVec 3) (vdBits : BitVec 5) : InstWord :=
+  BitVec.ofNat 32
+    (0x57 +
+     vdBits.toNat * 128 +
+     funct3.toNat * 4096 +
+     vs1Bits.toNat * 32768 +
+     vs2Bits.toNat * 1048576 +
+     (if vm then 1 else 0) * 33554432 +
+     funct6.toNat * 67108864)
+
+/-- Pack 5-bit AMO `funct5`, `aq`, and `rl` into `funct7`. -/
+def extPackAmoF7 (f5 : BitVec 5) (aq rl : Bool) : BitVec 7 :=
+  BitVec.ofNat 7 ((if rl then 1 else 0) + (if aq then 2 else 0) + f5.toNat * 4)
+
+/-- Encode a 64-bit RV64A instruction (`opcode = 0x2f`, `funct3 = 3`). -/
+def extEncAmo (f5 : BitVec 5) (aq rl : Bool) (rs2 rs1 rd : Reg) : InstWord :=
+  encR (extPackAmoF7 f5 aq rl) rs2 rs1 0x3#3 rd 0x2f#7
+
+/-- Encode `FENCE pred, succ`. -/
+def extEncFence (pred succ : BitVec 4) : InstWord :=
+  BitVec.ofNat 32 (0x0f + succ.toNat * 1048576 + pred.toNat * 16777216)
+
+/-- Encode Zkr `SEED` (`csrrw rd, 0x015, x0`). -/
+def extEncSeed (rd : Reg) : InstWord :=
+  encI 0x015#12 .x0 0x1#3 rd 0x73#7
+
+/-- Bit-exact 32-bit encoder for all 26 extension instructions. -/
+def encodeExt : ExtInstr → InstWord
+  -- Zbb (5)
+  | .clz  rd rs1     => encI 0x600#12 rs1 0x1#3 rd 0x13#7
+  | .ctz  rd rs1     => encI 0x601#12 rs1 0x1#3 rd 0x13#7
+  | .cpop rd rs1     => encI 0x602#12 rs1 0x1#3 rd 0x13#7
+  | .minu rd rs1 rs2 => encR 0x05#7 rs2 rs1 0x5#3 rd 0x33#7
+  | .maxu rd rs1 rs2 => encR 0x05#7 rs2 rs1 0x7#3 rd 0x33#7
+  -- RVV 1.0 (10)
+  | .vsetvli    rd rs1 vtypei => extEncVSetvli vtypei rs1 rd
+  | .vle64      vd rs1 vm     => extEncVMem vm rs1 vd 0x07#7
+  | .vse64      vs3 rs1 vm    => extEncVMem vm rs1 vs3 0x27#7
+  | .vadd_vv    vd vs2 vs1 vm => extEncOPV 0x00#6 vm vs2 vs1 0x0#3 vd
+  | .vsub_vv    vd vs2 vs1 vm => extEncOPV 0x02#6 vm vs2 vs1 0x0#3 vd
+  | .vmul_vv    vd vs2 vs1 vm => extEncOPV 0x25#6 vm vs2 vs1 0x2#3 vd
+  | .vredsum_vs vd vs2 vs1 vm => extEncOPV 0x00#6 vm vs2 vs1 0x2#3 vd
+  | .vmv_x_s    rd vs2        => extEncOPV 0x10#6 true vs2 0x00#5 0x2#3 (Reg.toBitVec5 rd)
+  | .vmv_v_x    vd rs1        => extEncOPV 0x17#6 true 0x00#5 (Reg.toBitVec5 rs1) 0x4#3 vd
+  | .vmv_v_i    vd simm5      => extEncOPV 0x17#6 true 0x00#5 simm5 0x3#3 vd
+  -- RV64A + FENCE + Zkr (11)
+  | .lr_d      rd rs1     aq rl => extEncAmo 0x02#5 aq rl .x0 rs1 rd
+  | .sc_d      rd rs1 rs2 aq rl => extEncAmo 0x03#5 aq rl rs2 rs1 rd
+  | .amoswap_d rd rs1 rs2 aq rl => extEncAmo 0x01#5 aq rl rs2 rs1 rd
+  | .amoadd_d  rd rs1 rs2 aq rl => extEncAmo 0x00#5 aq rl rs2 rs1 rd
+  | .amoand_d  rd rs1 rs2 aq rl => extEncAmo 0x0c#5 aq rl rs2 rs1 rd
+  | .amoor_d   rd rs1 rs2 aq rl => extEncAmo 0x08#5 aq rl rs2 rs1 rd
+  | .amoxor_d  rd rs1 rs2 aq rl => extEncAmo 0x04#5 aq rl rs2 rs1 rd
+  | .amominu_d rd rs1 rs2 aq rl => extEncAmo 0x18#5 aq rl rs2 rs1 rd
+  | .amomaxu_d rd rs1 rs2 aq rl => extEncAmo 0x1c#5 aq rl rs2 rs1 rd
+  | .fence     pred succ        => extEncFence pred succ
+  | .seed      rd               => extEncSeed rd
+
+private def decodeExtOp57 (w : InstWord) : Option ExtInstr :=
+  let f3 := (w.extractLsb' 12 3).toNat
+  let vdBits := w.extractLsb' 7 5
+  let vs1Bits := w.extractLsb' 15 5
+  let vs2Bits := w.extractLsb' 20 5
+  let vmBit := (w.extractLsb' 25 1).toNat
+  let f6 := (w.extractLsb' 26 6).toNat
+  if f3 == 0x7 then
+    if (w.extractLsb' 31 1).toNat == 0 then
+      some (.vsetvli (Reg.ofBitVec5 vdBits) (Reg.ofBitVec5 vs1Bits) (w.extractLsb' 20 11))
+    else none
+  else if f3 == 0x0 then
+    let vm := vmBit == 1
+    if f6 == 0x00 then some (.vadd_vv vdBits vs2Bits vs1Bits vm)
+    else if f6 == 0x02 then some (.vsub_vv vdBits vs2Bits vs1Bits vm)
+    else none
+  else if f3 == 0x2 then
+    let vm := vmBit == 1
+    if f6 == 0x25 then some (.vmul_vv vdBits vs2Bits vs1Bits vm)
+    else if f6 == 0x00 then some (.vredsum_vs vdBits vs2Bits vs1Bits vm)
+    else if f6 == 0x10 then
+      if vmBit == 1 then
+        if vs1Bits.toNat == 0 then some (.vmv_x_s (Reg.ofBitVec5 vdBits) vs2Bits) else none
+      else none
+    else none
+  else if f3 == 0x4 then
+    if f6 == 0x17 then
+      if vmBit == 1 then
+        if vs2Bits.toNat == 0 then some (.vmv_v_x vdBits (Reg.ofBitVec5 vs1Bits)) else none
+      else none
+    else none
+  else if f3 == 0x3 then
+    if f6 == 0x17 then
+      if vmBit == 1 then
+        if vs2Bits.toNat == 0 then some (.vmv_v_i vdBits vs1Bits) else none
+      else none
+    else none
+  else none
+
+private def decodeExtOp2f (w : InstWord) : Option ExtInstr :=
+  if (w.extractLsb' 12 3).toNat == 0x3 then
+    let rd := Reg.ofBitVec5 (w.extractLsb' 7 5)
+    let rs1 := Reg.ofBitVec5 (w.extractLsb' 15 5)
+    let rs2Bits := w.extractLsb' 20 5
+    let rs2 := Reg.ofBitVec5 rs2Bits
+    let rl := (w.extractLsb' 25 1).toNat == 1
+    let aq := (w.extractLsb' 26 1).toNat == 1
+    let f5 := (w.extractLsb' 27 5).toNat
+    if f5 == 0x02 then
+      if rs2Bits.toNat == 0 then some (.lr_d rd rs1 aq rl) else none
+    else if f5 == 0x03 then some (.sc_d rd rs1 rs2 aq rl)
+    else if f5 == 0x01 then some (.amoswap_d rd rs1 rs2 aq rl)
+    else if f5 == 0x00 then some (.amoadd_d rd rs1 rs2 aq rl)
+    else if f5 == 0x0c then some (.amoand_d rd rs1 rs2 aq rl)
+    else if f5 == 0x08 then some (.amoor_d rd rs1 rs2 aq rl)
+    else if f5 == 0x04 then some (.amoxor_d rd rs1 rs2 aq rl)
+    else if f5 == 0x18 then some (.amominu_d rd rs1 rs2 aq rl)
+    else if f5 == 0x1c then some (.amomaxu_d rd rs1 rs2 aq rl)
+    else none
+  else none
+
+/-- Unified bit-exact decoder for Zbb (5) + RVV 1.0 (10) + A/FENCE/Zkr (11),
+    strictly disjoint from base `Rv64.decode`. -/
+def decodeExt (w : InstWord) : Option ExtInstr :=
+  let op := (w.extractLsb' 0 7).toNat
+  if op == 0x13 then
+    if (w.extractLsb' 12 3).toNat == 0x1 then
+      let f12 := (w.extractLsb' 20 12).toNat
+      let rd := Reg.ofBitVec5 (w.extractLsb' 7 5)
+      let rs1 := Reg.ofBitVec5 (w.extractLsb' 15 5)
+      if f12 == 0x600 then some (.clz rd rs1)
+      else if f12 == 0x601 then some (.ctz rd rs1)
+      else if f12 == 0x602 then some (.cpop rd rs1)
+      else none
+    else none
+  else if op == 0x33 then
+    if (w.extractLsb' 25 7).toNat == 0x05 then
+      let f3 := (w.extractLsb' 12 3).toNat
+      let rd := Reg.ofBitVec5 (w.extractLsb' 7 5)
+      let rs1 := Reg.ofBitVec5 (w.extractLsb' 15 5)
+      let rs2 := Reg.ofBitVec5 (w.extractLsb' 20 5)
+      if f3 == 0x5 then some (.minu rd rs1 rs2)
+      else if f3 == 0x7 then some (.maxu rd rs1 rs2)
+      else none
+    else none
+  else if op == 0x57 then
+    decodeExtOp57 w
+  else if op == 0x07 then
+    if (w.extractLsb' 12 3).toNat == 0x7 then
+      if (w.extractLsb' 20 5).toNat == 0 then
+        if (w.extractLsb' 26 6).toNat == 0 then
+          some (.vle64 (w.extractLsb' 7 5) (Reg.ofBitVec5 (w.extractLsb' 15 5))
+                       ((w.extractLsb' 25 1).toNat == 1))
+        else none
+      else none
+    else none
+  else if op == 0x27 then
+    if (w.extractLsb' 12 3).toNat == 0x7 then
+      if (w.extractLsb' 20 5).toNat == 0 then
+        if (w.extractLsb' 26 6).toNat == 0 then
+          some (.vse64 (w.extractLsb' 7 5) (Reg.ofBitVec5 (w.extractLsb' 15 5))
+                       ((w.extractLsb' 25 1).toNat == 1))
+        else none
+      else none
+    else none
+  else if op == 0x2f then
+    decodeExtOp2f w
+  else if op == 0x0f then
+    if (w.extractLsb' 7 5).toNat == 0 then
+      if (w.extractLsb' 12 3).toNat == 0 then
+        if (w.extractLsb' 15 5).toNat == 0 then
+          if (w.extractLsb' 28 4).toNat == 0 then
+            some (.fence (w.extractLsb' 24 4) (w.extractLsb' 20 4))
+          else none
+        else none
+      else none
+    else none
+  else if op == 0x73 then
+    if (w.extractLsb' 12 3).toNat == 0x1 then
+      if (w.extractLsb' 15 5).toNat == 0 then
+        if (w.extractLsb' 20 12).toNat == 0x015 then
+          some (.seed (Reg.ofBitVec5 (w.extractLsb' 7 5)))
+        else none
+      else none
+    else none
+  else none
+
+private theorem ext_bool_toNat_beq_one (b : Bool) : ((if b then 1 else 0) == 1) = b := by
+  cases b <;> rfl
+
+private theorem ext_packAmoF7_toNat (f5 : BitVec 5) (aq rl : Bool) :
+    (extPackAmoF7 f5 aq rl).toNat = (if rl then 1 else 0) + (if aq then 2 else 0) + f5.toNat * 4 := by
+  unfold extPackAmoF7
+  rw [BitVec.toNat_ofNat]
+  have hf5 := f5.isLt
+  have hrl : (if rl then 1 else 0) < 2 := by cases rl <;> simp
+  have haq : (if aq then 2 else 0) ≤ 2 := by cases aq <;> simp
+  exact Nat.mod_eq_of_lt (by omega)
+
+private theorem extract_extEncVSetvli (vtypei : BitVec 11) (rs1 rd : Reg) :
+    let w := extEncVSetvli vtypei rs1 rd
+    w.extractLsb' 0 7 = 0x57#7 ∧
+    w.extractLsb' 7 5 = Reg.toBitVec5 rd ∧
+    w.extractLsb' 12 3 = 0x7#3 ∧
+    w.extractLsb' 15 5 = Reg.toBitVec5 rs1 ∧
+    w.extractLsb' 20 11 = vtypei ∧
+    w.extractLsb' 31 1 = 0#1 := by
+  have h1 := (Reg.toBitVec5 rd).isLt
+  have h2 := (Reg.toBitVec5 rs1).isLt
+  have h3 := vtypei.isLt
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ 0 0x57
+      ((Reg.toBitVec5 rd).toNat + 0x7 * 32 + (Reg.toBitVec5 rs1).toNat * 256 + vtypei.toNat * 8192)
+      0 7 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ 0x57 (Reg.toBitVec5 rd).toNat
+      (0x7 + (Reg.toBitVec5 rs1).toNat * 8 + vtypei.toNat * 256)
+      7 5 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ (0x57 + (Reg.toBitVec5 rd).toNat * 128) 0x7
+      ((Reg.toBitVec5 rs1).toNat + vtypei.toNat * 32)
+      12 3 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ (0x57 + (Reg.toBitVec5 rd).toNat * 128 + 0x7 * 4096)
+      (Reg.toBitVec5 rs1).toNat vtypei.toNat
+      15 5 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _
+      (0x57 + (Reg.toBitVec5 rd).toNat * 128 + 0x7 * 4096 + (Reg.toBitVec5 rs1).toNat * 32768)
+      vtypei.toNat 0
+      20 11 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _
+      (0x57 + (Reg.toBitVec5 rd).toNat * 128 + 0x7 * 4096 +
+       (Reg.toBitVec5 rs1).toNat * 32768 + vtypei.toNat * 1048576)
+      0 0
+      31 1 (by omega) (by omega) (by omega) (by omega)
+
+private theorem extract_extEncVMem (vm : Bool) (rs1 : Reg) (vreg : BitVec 5) (opcode : BitVec 7) :
+    let w := extEncVMem vm rs1 vreg opcode
+    w.extractLsb' 0 7 = opcode ∧
+    w.extractLsb' 7 5 = vreg ∧
+    w.extractLsb' 12 3 = 0x7#3 ∧
+    w.extractLsb' 15 5 = Reg.toBitVec5 rs1 ∧
+    w.extractLsb' 20 5 = 0#5 ∧
+    (w.extractLsb' 25 1).toNat = (if vm then 1 else 0) ∧
+    w.extractLsb' 26 6 = 0#6 := by
+  have h1 := opcode.isLt
+  have h2 := vreg.isLt
+  have h3 := (Reg.toBitVec5 rs1).isLt
+  have hvm : (if vm then 1 else 0) < 2 := by cases vm <;> simp
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ 0 opcode.toNat
+      (vreg.toNat + 0x7 * 32 + (Reg.toBitVec5 rs1).toNat * 256 + (if vm then 1 else 0) * 262144)
+      0 7 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ opcode.toNat vreg.toNat
+      (0x7 + (Reg.toBitVec5 rs1).toNat * 8 + (if vm then 1 else 0) * 8192)
+      7 5 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ (opcode.toNat + vreg.toNat * 128) 0x7
+      ((Reg.toBitVec5 rs1).toNat + (if vm then 1 else 0) * 1024)
+      12 3 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ (opcode.toNat + vreg.toNat * 128 + 0x7 * 4096)
+      (Reg.toBitVec5 rs1).toNat ((if vm then 1 else 0) * 32)
+      15 5 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _
+      (opcode.toNat + vreg.toNat * 128 + 0x7 * 4096 + (Reg.toBitVec5 rs1).toNat * 32768)
+      0 (if vm then 1 else 0)
+      20 5 (by omega) (by omega) (by omega) (by omega)
+  · exact bitvec_extract_pack _
+      (opcode.toNat + vreg.toNat * 128 + 0x7 * 4096 + (Reg.toBitVec5 rs1).toNat * 32768)
+      (if vm then 1 else 0) 0
+      25 1 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _
+      (opcode.toNat + vreg.toNat * 128 + 0x7 * 4096 +
+       (Reg.toBitVec5 rs1).toNat * 32768 + (if vm then 1 else 0) * 33554432)
+      0 0
+      26 6 (by omega) (by omega) (by omega) (by omega)
+
+private theorem extract_extEncOPV (funct6 : BitVec 6) (vm : Bool) (vs2Bits vs1Bits : BitVec 5)
+    (funct3 : BitVec 3) (vdBits : BitVec 5) :
+    let w := extEncOPV funct6 vm vs2Bits vs1Bits funct3 vdBits
+    w.extractLsb' 0 7 = 0x57#7 ∧
+    w.extractLsb' 7 5 = vdBits ∧
+    w.extractLsb' 12 3 = funct3 ∧
+    w.extractLsb' 15 5 = vs1Bits ∧
+    w.extractLsb' 20 5 = vs2Bits ∧
+    (w.extractLsb' 25 1).toNat = (if vm then 1 else 0) ∧
+    w.extractLsb' 26 6 = funct6 := by
+  have h1 := vdBits.isLt
+  have h2 := funct3.isLt
+  have h3 := vs1Bits.isLt
+  have h4 := vs2Bits.isLt
+  have h5 := funct6.isLt
+  have hvm : (if vm then 1 else 0) < 2 := by cases vm <;> simp
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ 0 0x57
+      (vdBits.toNat + funct3.toNat * 32 + vs1Bits.toNat * 256 + vs2Bits.toNat * 8192 +
+       (if vm then 1 else 0) * 262144 + funct6.toNat * 524288)
+      0 7 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ 0x57 vdBits.toNat
+      (funct3.toNat + vs1Bits.toNat * 8 + vs2Bits.toNat * 256 +
+       (if vm then 1 else 0) * 8192 + funct6.toNat * 16384)
+      7 5 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ (0x57 + vdBits.toNat * 128) funct3.toNat
+      (vs1Bits.toNat + vs2Bits.toNat * 32 + (if vm then 1 else 0) * 1024 + funct6.toNat * 2048)
+      12 3 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ (0x57 + vdBits.toNat * 128 + funct3.toNat * 4096) vs1Bits.toNat
+      (vs2Bits.toNat + (if vm then 1 else 0) * 32 + funct6.toNat * 64)
+      15 5 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _
+      (0x57 + vdBits.toNat * 128 + funct3.toNat * 4096 + vs1Bits.toNat * 32768)
+      vs2Bits.toNat ((if vm then 1 else 0) + funct6.toNat * 2)
+      20 5 (by omega) (by omega) (by omega) (by omega)
+  · exact bitvec_extract_pack _
+      (0x57 + vdBits.toNat * 128 + funct3.toNat * 4096 + vs1Bits.toNat * 32768 +
+       vs2Bits.toNat * 1048576)
+      (if vm then 1 else 0) funct6.toNat
+      25 1 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _
+      (0x57 + vdBits.toNat * 128 + funct3.toNat * 4096 + vs1Bits.toNat * 32768 +
+       vs2Bits.toNat * 1048576 + (if vm then 1 else 0) * 33554432)
+      funct6.toNat 0
+      26 6 (by omega) (by omega) (by omega) (by omega)
+
+private theorem extract_extEncAmo (f5 : BitVec 5) (aq rl : Bool) (rs2 rs1 rd : Reg) :
+    let w := extEncAmo f5 aq rl rs2 rs1 rd
+    w.extractLsb' 0 7 = 0x2f#7 ∧
+    w.extractLsb' 7 5 = Reg.toBitVec5 rd ∧
+    w.extractLsb' 12 3 = 0x3#3 ∧
+    w.extractLsb' 15 5 = Reg.toBitVec5 rs1 ∧
+    w.extractLsb' 20 5 = Reg.toBitVec5 rs2 ∧
+    (w.extractLsb' 25 1).toNat = (if rl then 1 else 0) ∧
+    (w.extractLsb' 26 1).toNat = (if aq then 1 else 0) ∧
+    w.extractLsb' 27 5 = f5 := by
+  have h1 := (Reg.toBitVec5 rd).isLt
+  have h2 := (Reg.toBitVec5 rs1).isLt
+  have h3 := (Reg.toBitVec5 rs2).isLt
+  have h4 := f5.isLt
+  have hrl : (if rl then 1 else 0) < 2 := by cases rl <;> simp
+  have haq : (if aq then 1 else 0) < 2 := by cases aq <;> simp
+  have haq2 : (if aq then 2 else 0) = (if aq then 1 else 0) * 2 := by cases aq <;> rfl
+  have hf7 := ext_packAmoF7_toNat f5 aq rl
+  rw [haq2] at hf7
+  have hop2f : (0x2f#7 : BitVec 7).toNat = 0x2f := rfl
+  have hf3_3 : (0x3#3 : BitVec 3).toNat = 0x3 := rfl
+  unfold extEncAmo encR
+  rw [hf7, hop2f, hf3_3]
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ 0 0x2f
+      ((Reg.toBitVec5 rd).toNat + 0x3 * 32 + (Reg.toBitVec5 rs1).toNat * 256 +
+       (Reg.toBitVec5 rs2).toNat * 8192 +
+       ((if rl then 1 else 0) + (if aq then 1 else 0) * 2 + f5.toNat * 4) * 262144)
+      0 7 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ 0x2f (Reg.toBitVec5 rd).toNat
+      (0x3 + (Reg.toBitVec5 rs1).toNat * 8 + (Reg.toBitVec5 rs2).toNat * 256 +
+       ((if rl then 1 else 0) + (if aq then 1 else 0) * 2 + f5.toNat * 4) * 8192)
+      7 5 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ (0x2f + (Reg.toBitVec5 rd).toNat * 128) 0x3
+      ((Reg.toBitVec5 rs1).toNat + (Reg.toBitVec5 rs2).toNat * 32 +
+       ((if rl then 1 else 0) + (if aq then 1 else 0) * 2 + f5.toNat * 4) * 1024)
+      12 3 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ (0x2f + (Reg.toBitVec5 rd).toNat * 128 + 0x3 * 4096)
+      (Reg.toBitVec5 rs1).toNat
+      ((Reg.toBitVec5 rs2).toNat +
+       ((if rl then 1 else 0) + (if aq then 1 else 0) * 2 + f5.toNat * 4) * 32)
+      15 5 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _
+      (0x2f + (Reg.toBitVec5 rd).toNat * 128 + 0x3 * 4096 + (Reg.toBitVec5 rs1).toNat * 32768)
+      (Reg.toBitVec5 rs2).toNat
+      ((if rl then 1 else 0) + (if aq then 1 else 0) * 2 + f5.toNat * 4)
+      20 5 (by omega) (by omega) (by omega) (by omega)
+  · exact bitvec_extract_pack _
+      (0x2f + (Reg.toBitVec5 rd).toNat * 128 + 0x3 * 4096 +
+       (Reg.toBitVec5 rs1).toNat * 32768 + (Reg.toBitVec5 rs2).toNat * 1048576)
+      (if rl then 1 else 0)
+      ((if aq then 1 else 0) + f5.toNat * 2)
+      25 1 (by omega) (by omega) (by omega) (by omega)
+  · exact bitvec_extract_pack _
+      (0x2f + (Reg.toBitVec5 rd).toNat * 128 + 0x3 * 4096 +
+       (Reg.toBitVec5 rs1).toNat * 32768 + (Reg.toBitVec5 rs2).toNat * 1048576 +
+       (if rl then 1 else 0) * 33554432)
+      (if aq then 1 else 0) f5.toNat
+      26 1 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _
+      (0x2f + (Reg.toBitVec5 rd).toNat * 128 + 0x3 * 4096 +
+       (Reg.toBitVec5 rs1).toNat * 32768 + (Reg.toBitVec5 rs2).toNat * 1048576 +
+       (if rl then 1 else 0) * 33554432 + (if aq then 1 else 0) * 67108864)
+      f5.toNat 0
+      27 5 (by omega) (by omega) (by omega) (by omega)
+
+private theorem extract_extEncFence (pred succ : BitVec 4) :
+    let w := extEncFence pred succ
+    w.extractLsb' 0 7 = 0x0f#7 ∧
+    w.extractLsb' 7 5 = 0#5 ∧
+    w.extractLsb' 12 3 = 0#3 ∧
+    w.extractLsb' 15 5 = 0#5 ∧
+    w.extractLsb' 20 4 = succ ∧
+    w.extractLsb' 24 4 = pred ∧
+    w.extractLsb' 28 4 = 0#4 := by
+  have hp := pred.isLt
+  have hs := succ.isLt
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ 0 0x0f (succ.toNat * 8192 + pred.toNat * 131072)
+      0 7 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ 0x0f 0 (succ.toNat * 256 + pred.toNat * 4096)
+      7 5 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ 0x0f 0 (succ.toNat * 32 + pred.toNat * 512)
+      12 3 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ 0x0f 0 (succ.toNat + pred.toNat * 16)
+      15 5 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ 0x0f succ.toNat pred.toNat
+      20 4 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ (0x0f + succ.toNat * 1048576) pred.toNat 0
+      24 4 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bitvec_extract_pack _ (0x0f + succ.toNat * 1048576 + pred.toNat * 16777216) 0 0
+      28 4 (by omega) (by omega) (by omega) (by omega)
+
+private theorem extract_extEncSeed (rd : Reg) :
+    let w := extEncSeed rd
+    w.extractLsb' 0 7 = 0x73#7 ∧
+    w.extractLsb' 7 5 = Reg.toBitVec5 rd ∧
+    w.extractLsb' 12 3 = 0x1#3 ∧
+    w.extractLsb' 15 5 = 0#5 ∧
+    w.extractLsb' 20 12 = 0x015#12 := by
+  have h := extract_encI 0x015#12 .x0 0x1#3 rd 0x73#7
+  exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
+
+/-- Round-trip theorem: decoding the encoding of any `ExtInstr` recovers it verbatim. -/
+theorem decodeExt_encodeExt (e : ExtInstr) : decodeExt (encodeExt e) = some e := by
+  cases e with
+  | clz rd rs1 =>
+    have h := extract_encI 0x600#12 rs1 0x1#3 rd 0x13#7
+    unfold encodeExt decodeExt; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5]; rfl
+  | ctz rd rs1 =>
+    have h := extract_encI 0x601#12 rs1 0x1#3 rd 0x13#7
+    unfold encodeExt decodeExt; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5]; rfl
+  | cpop rd rs1 =>
+    have h := extract_encI 0x602#12 rs1 0x1#3 rd 0x13#7
+    unfold encodeExt decodeExt; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5]; rfl
+  | minu rd rs1 rs2 =>
+    have h := extract_encR 0x05#7 rs2 rs1 0x5#3 rd 0x33#7
+    unfold encodeExt decodeExt; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5]; rfl
+  | maxu rd rs1 rs2 =>
+    have h := extract_encR 0x05#7 rs2 rs1 0x7#3 rd 0x33#7
+    unfold encodeExt decodeExt; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5]; rfl
+  | vsetvli rd rs1 vtypei =>
+    have h := extract_extEncVSetvli vtypei rs1 rd
+    unfold encodeExt decodeExt decodeExtOp57; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5]; rfl
+  | vle64 vd rs1 vm =>
+    have h := extract_extEncVMem vm rs1 vd 0x07#7
+    unfold encodeExt decodeExt; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5, ext_bool_toNat_beq_one]; rfl
+  | vse64 vs3 rs1 vm =>
+    have h := extract_extEncVMem vm rs1 vs3 0x27#7
+    unfold encodeExt decodeExt; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5, ext_bool_toNat_beq_one]; rfl
+  | vadd_vv vd vs2 vs1 vm =>
+    have h := extract_extEncOPV 0x00#6 vm vs2 vs1 0x0#3 vd
+    unfold encodeExt decodeExt decodeExtOp57; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2,
+        ext_bool_toNat_beq_one]; rfl
+  | vsub_vv vd vs2 vs1 vm =>
+    have h := extract_extEncOPV 0x02#6 vm vs2 vs1 0x0#3 vd
+    unfold encodeExt decodeExt decodeExtOp57; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2,
+        ext_bool_toNat_beq_one]; rfl
+  | vmul_vv vd vs2 vs1 vm =>
+    have h := extract_extEncOPV 0x25#6 vm vs2 vs1 0x2#3 vd
+    unfold encodeExt decodeExt decodeExtOp57; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2,
+        ext_bool_toNat_beq_one]; rfl
+  | vredsum_vs vd vs2 vs1 vm =>
+    have h := extract_extEncOPV 0x00#6 vm vs2 vs1 0x2#3 vd
+    unfold encodeExt decodeExt decodeExtOp57; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2,
+        ext_bool_toNat_beq_one]; rfl
+  | vmv_x_s rd vs2 =>
+    have h := extract_extEncOPV 0x10#6 true vs2 0x00#5 0x2#3 (Reg.toBitVec5 rd)
+    unfold encodeExt decodeExt decodeExtOp57; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5]; rfl
+  | vmv_v_x vd rs1 =>
+    have h := extract_extEncOPV 0x17#6 true 0x00#5 (Reg.toBitVec5 rs1) 0x4#3 vd
+    unfold encodeExt decodeExt decodeExtOp57; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5]; rfl
+  | vmv_v_i vd simm5 =>
+    have h := extract_extEncOPV 0x17#6 true 0x00#5 simm5 0x3#3 vd
+    unfold encodeExt decodeExt decodeExtOp57; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2]; rfl
+  | lr_d rd rs1 aq rl =>
+    have h := extract_extEncAmo 0x02#5 aq rl .x0 rs1 rd
+    unfold encodeExt decodeExt decodeExtOp2f; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
+        h.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5,
+        ext_bool_toNat_beq_one, ext_bool_toNat_beq_one]; rfl
+  | sc_d rd rs1 rs2 aq rl =>
+    have h := extract_extEncAmo 0x03#5 aq rl rs2 rs1 rd
+    unfold encodeExt decodeExt decodeExtOp2f; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
+        h.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5,
+        ext_bool_toNat_beq_one, ext_bool_toNat_beq_one]; rfl
+  | amoswap_d rd rs1 rs2 aq rl =>
+    have h := extract_extEncAmo 0x01#5 aq rl rs2 rs1 rd
+    unfold encodeExt decodeExt decodeExtOp2f; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
+        h.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5,
+        ext_bool_toNat_beq_one, ext_bool_toNat_beq_one]; rfl
+  | amoadd_d rd rs1 rs2 aq rl =>
+    have h := extract_extEncAmo 0x00#5 aq rl rs2 rs1 rd
+    unfold encodeExt decodeExt decodeExtOp2f; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
+        h.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5,
+        ext_bool_toNat_beq_one, ext_bool_toNat_beq_one]; rfl
+  | amoand_d rd rs1 rs2 aq rl =>
+    have h := extract_extEncAmo 0x0c#5 aq rl rs2 rs1 rd
+    unfold encodeExt decodeExt decodeExtOp2f; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
+        h.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5,
+        ext_bool_toNat_beq_one, ext_bool_toNat_beq_one]; rfl
+  | amoor_d rd rs1 rs2 aq rl =>
+    have h := extract_extEncAmo 0x08#5 aq rl rs2 rs1 rd
+    unfold encodeExt decodeExt decodeExtOp2f; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
+        h.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5,
+        ext_bool_toNat_beq_one, ext_bool_toNat_beq_one]; rfl
+  | amoxor_d rd rs1 rs2 aq rl =>
+    have h := extract_extEncAmo 0x04#5 aq rl rs2 rs1 rd
+    unfold encodeExt decodeExt decodeExtOp2f; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
+        h.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5,
+        ext_bool_toNat_beq_one, ext_bool_toNat_beq_one]; rfl
+  | amominu_d rd rs1 rs2 aq rl =>
+    have h := extract_extEncAmo 0x18#5 aq rl rs2 rs1 rd
+    unfold encodeExt decodeExt decodeExtOp2f; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
+        h.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5,
+        ext_bool_toNat_beq_one, ext_bool_toNat_beq_one]; rfl
+  | amomaxu_d rd rs1 rs2 aq rl =>
+    have h := extract_extEncAmo 0x1c#5 aq rl rs2 rs1 rd
+    unfold encodeExt decodeExt decodeExtOp2f; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
+        h.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5,
+        ext_bool_toNat_beq_one, ext_bool_toNat_beq_one]; rfl
+  | fence pred succ =>
+    have h := extract_extEncFence pred succ
+    unfold encodeExt decodeExt; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2]; rfl
+  | seed rd =>
+    have h := extract_extEncSeed rd
+    unfold encodeExt decodeExt; dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2, Reg.ofBitVec5_toBitVec5]; rfl
+
+/-- Strict disjointness: no encoded `ExtInstr` decodes as a base `Rv64.Instr`. -/
+theorem decode_encodeExt_none (e : ExtInstr) : decode (encodeExt e) = none := by
+  cases e with
+  | clz rd rs1 =>
+    have h := extract_encI 0x600#12 rs1 0x1#3 rd 0x13#7
+    unfold encodeExt decode decodeOp13; dsimp only; rw [h.1, h.2.2.1, h.2.2.2.2]; rfl
+  | ctz rd rs1 =>
+    have h := extract_encI 0x601#12 rs1 0x1#3 rd 0x13#7
+    unfold encodeExt decode decodeOp13; dsimp only; rw [h.1, h.2.2.1, h.2.2.2.2]; rfl
+  | cpop rd rs1 =>
+    have h := extract_encI 0x602#12 rs1 0x1#3 rd 0x13#7
+    unfold encodeExt decode decodeOp13; dsimp only; rw [h.1, h.2.2.1, h.2.2.2.2]; rfl
+  | minu rd rs1 rs2 =>
+    have h := extract_encR 0x05#7 rs2 rs1 0x5#3 rd 0x33#7
+    unfold encodeExt decode decodeOp33; dsimp only; rw [h.1, h.2.2.1, h.2.2.2.2.2]; rfl
+  | maxu rd rs1 rs2 =>
+    have h := extract_encR 0x05#7 rs2 rs1 0x7#3 rd 0x33#7
+    unfold encodeExt decode decodeOp33; dsimp only; rw [h.1, h.2.2.1, h.2.2.2.2.2]; rfl
+  | vsetvli rd rs1 vtypei =>
+    have h := extract_extEncVSetvli vtypei rs1 rd
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | vle64 vd rs1 vm =>
+    have h := extract_extEncVMem vm rs1 vd 0x07#7
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | vse64 vs3 rs1 vm =>
+    have h := extract_extEncVMem vm rs1 vs3 0x27#7
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | vadd_vv vd vs2 vs1 vm =>
+    have h := extract_extEncOPV 0x00#6 vm vs2 vs1 0x0#3 vd
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | vsub_vv vd vs2 vs1 vm =>
+    have h := extract_extEncOPV 0x02#6 vm vs2 vs1 0x0#3 vd
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | vmul_vv vd vs2 vs1 vm =>
+    have h := extract_extEncOPV 0x25#6 vm vs2 vs1 0x2#3 vd
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | vredsum_vs vd vs2 vs1 vm =>
+    have h := extract_extEncOPV 0x00#6 vm vs2 vs1 0x2#3 vd
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | vmv_x_s rd vs2 =>
+    have h := extract_extEncOPV 0x10#6 true vs2 0x00#5 0x2#3 (Reg.toBitVec5 rd)
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | vmv_v_x vd rs1 =>
+    have h := extract_extEncOPV 0x17#6 true 0x00#5 (Reg.toBitVec5 rs1) 0x4#3 vd
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | vmv_v_i vd simm5 =>
+    have h := extract_extEncOPV 0x17#6 true 0x00#5 simm5 0x3#3 vd
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | lr_d rd rs1 aq rl =>
+    have h := extract_extEncAmo 0x02#5 aq rl .x0 rs1 rd
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | sc_d rd rs1 rs2 aq rl =>
+    have h := extract_extEncAmo 0x03#5 aq rl rs2 rs1 rd
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | amoswap_d rd rs1 rs2 aq rl =>
+    have h := extract_extEncAmo 0x01#5 aq rl rs2 rs1 rd
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | amoadd_d rd rs1 rs2 aq rl =>
+    have h := extract_extEncAmo 0x00#5 aq rl rs2 rs1 rd
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | amoand_d rd rs1 rs2 aq rl =>
+    have h := extract_extEncAmo 0x0c#5 aq rl rs2 rs1 rd
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | amoor_d rd rs1 rs2 aq rl =>
+    have h := extract_extEncAmo 0x08#5 aq rl rs2 rs1 rd
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | amoxor_d rd rs1 rs2 aq rl =>
+    have h := extract_extEncAmo 0x04#5 aq rl rs2 rs1 rd
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | amominu_d rd rs1 rs2 aq rl =>
+    have h := extract_extEncAmo 0x18#5 aq rl rs2 rs1 rd
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | amomaxu_d rd rs1 rs2 aq rl =>
+    have h := extract_extEncAmo 0x1c#5 aq rl rs2 rs1 rd
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | fence pred succ =>
+    have h := extract_extEncFence pred succ
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | seed rd =>
+    have h := extract_extEncSeed rd
+    unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+
+/-! ### Pure Bit-Exact Extension Semantics -/
+
+def extClzNatAux (w : Word) : Nat → Nat
+  | 0     => 0
+  | k + 1 => if w.getLsbD k then 0 else 1 + extClzNatAux w k
+
+def extClzNat (w : Word) : Nat := extClzNatAux w 64
+def extClz64 (w : Word) : Word := BitVec.ofNat 64 (extClzNat w)
+
+def extCtzNatAux (w : Word) : Nat → Nat → Nat
+  | _, 0     => 0
+  | i, n + 1 => if w.getLsbD i then 0 else 1 + extCtzNatAux w (i + 1) n
+
+def extCtzNat (w : Word) : Nat := extCtzNatAux w 0 64
+def extCtz64 (w : Word) : Word := BitVec.ofNat 64 (extCtzNat w)
+
+def extCpopNatAux (w : Word) : Nat → Nat
+  | 0     => 0
+  | k + 1 => extCpopNatAux w k + (if w.getLsbD k then 1 else 0)
+
+def extCpopNat (w : Word) : Nat := extCpopNatAux w 64
+def extCpop64 (w : Word) : Word := BitVec.ofNat 64 (extCpopNat w)
+
+def extMinu64 (a b : Word) : Word := if BitVec.ult a b then a else b
+def extMaxu64 (a b : Word) : Word := if BitVec.ult a b then b else a
+
+def extIsValidVTypeE64M1 (vtypei : BitVec 11) : Bool :=
+  (vtypei.extractLsb' 0 3 == 0#3) &&
+  (vtypei.extractLsb' 3 3 == 3#3) &&
+  (vtypei.extractLsb' 8 3 == 0#3)
+
+def extIsConfiguredE64M1 (s : MachineState) : Bool :=
+  (!s.vill) && extIsValidVTypeE64M1 s.vtype && decide (s.vl ≤ 2)
+
+def extLaneActive (s : MachineState) (vm : Bool) (idx : Nat) : Bool :=
+  decide (idx < s.vl) && (vm || (s.vregs 0).1.getLsbD idx)
+
+def extFormatSeedES16 (raw : Word) : Word :=
+  0x80000000#64 ||| (raw &&& 0x000000000000ffff#64)
+
+/-- Execute a single decoded `ExtInstr` (without modifying `cost`). -/
+def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
+  let pc4 := s.pc + 4#64
+  match e with
+  -- Zbb (5)
+  | .clz rd rs1 =>
+    some ((s.setReg rd (extClz64 (s.getReg rs1))).setPC pc4)
+  | .ctz rd rs1 =>
+    some ((s.setReg rd (extCtz64 (s.getReg rs1))).setPC pc4)
+  | .cpop rd rs1 =>
+    some ((s.setReg rd (extCpop64 (s.getReg rs1))).setPC pc4)
+  | .minu rd rs1 rs2 =>
+    some ((s.setReg rd (extMinu64 (s.getReg rs1) (s.getReg rs2))).setPC pc4)
+  | .maxu rd rs1 rs2 =>
+    some ((s.setReg rd (extMaxu64 (s.getReg rs1) (s.getReg rs2))).setPC pc4)
+  -- RVV 1.0 (10)
+  | .vsetvli rd rs1 vtypei =>
+    if !extIsValidVTypeE64M1 vtypei then
+      none
+    else
+      let newVl? : Option Nat :=
+        if rs1 ≠ .x0 then
+          some (min (s.getReg rs1).toNat 2)
+        else if rd ≠ .x0 then
+          some 2
+        else if extIsConfiguredE64M1 s then
+          some s.vl
+        else
+          none
+      match newVl? with
+      | none => none
+      | some newVl =>
+        some (((s.setReg rd (BitVec.ofNat 64 newVl)).setVConfig vtypei newVl false).setPC pc4)
+  | .vle64 vd rs1 vm =>
+    if !extIsConfiguredE64M1 s then none
+    else if !vm && vd == 0#5 then none
+    else
+      let act0 := extLaneActive s vm 0
+      let act1 := extLaneActive s vm 1
+      let addr0 := s.getReg rs1
+      let addr1 := addr0 + 8#64
+      if (act0 && !isValidAlignedAddr addr0 8) || (act1 && !isValidAlignedAddr addr1 8) then
+        none
+      else
+        let old := s.getVReg vd
+        let l0 := if act0 then readDword s.mem addr0 else old.1
+        let l1 := if act1 then readDword s.mem addr1 else old.2
+        some ((s.setVReg vd (l0, l1)).setPC pc4)
+  | .vse64 vs3 rs1 vm =>
+    if !extIsConfiguredE64M1 s then none
+    else
+      let act0 := extLaneActive s vm 0
+      let act1 := extLaneActive s vm 1
+      let addr0 := s.getReg rs1
+      let addr1 := addr0 + 8#64
+      if (act0 && !isValidAlignedAddr addr0 8) || (act1 && !isValidAlignedAddr addr1 8) then
+        none
+      else
+        let src := s.getVReg vs3
+        let m1 := if act0 then writeDword s.mem addr0 src.1 else s.mem
+        let m2 := if act1 then writeDword m1 addr1 src.2 else m1
+        some ((s.setMem m2).setPC pc4)
+  | .vadd_vv vd vs2 vs1 vm =>
+    if !extIsConfiguredE64M1 s then none
+    else if !vm && vd == 0#5 then none
+    else
+      let a := s.getVReg vs2
+      let b := s.getVReg vs1
+      let old := s.getVReg vd
+      let l0 := if extLaneActive s vm 0 then a.1 + b.1 else old.1
+      let l1 := if extLaneActive s vm 1 then a.2 + b.2 else old.2
+      some ((s.setVReg vd (l0, l1)).setPC pc4)
+  | .vsub_vv vd vs2 vs1 vm =>
+    if !extIsConfiguredE64M1 s then none
+    else if !vm && vd == 0#5 then none
+    else
+      let a := s.getVReg vs2
+      let b := s.getVReg vs1
+      let old := s.getVReg vd
+      let l0 := if extLaneActive s vm 0 then a.1 - b.1 else old.1
+      let l1 := if extLaneActive s vm 1 then a.2 - b.2 else old.2
+      some ((s.setVReg vd (l0, l1)).setPC pc4)
+  | .vmul_vv vd vs2 vs1 vm =>
+    if !extIsConfiguredE64M1 s then none
+    else if !vm && vd == 0#5 then none
+    else
+      let a := s.getVReg vs2
+      let b := s.getVReg vs1
+      let old := s.getVReg vd
+      let l0 := if extLaneActive s vm 0 then a.1 * b.1 else old.1
+      let l1 := if extLaneActive s vm 1 then a.2 * b.2 else old.2
+      some ((s.setVReg vd (l0, l1)).setPC pc4)
+  | .vredsum_vs vd vs2 vs1 vm =>
+    if !extIsConfiguredE64M1 s then none
+    else if s.vl == 0 then
+      some (s.setPC pc4)
+    else
+      let init := (s.getVReg vs1).1
+      let src := s.getVReg vs2
+      let old := s.getVReg vd
+      let add0 := if extLaneActive s vm 0 then src.1 else 0#64
+      let add1 := if extLaneActive s vm 1 then src.2 else 0#64
+      some ((s.setVReg vd (init + add0 + add1, old.2)).setPC pc4)
+  | .vmv_x_s rd vs2 =>
+    if !extIsConfiguredE64M1 s then none
+    else
+      let val := (s.getVReg vs2).1
+      some ((s.setReg rd val).setPC pc4)
+  | .vmv_v_x vd rs1 =>
+    if !extIsConfiguredE64M1 s then none
+    else
+      let val := s.getReg rs1
+      let old := s.getVReg vd
+      let l0 := if 0 < s.vl then val else old.1
+      let l1 := if 1 < s.vl then val else old.2
+      some ((s.setVReg vd (l0, l1)).setPC pc4)
+  | .vmv_v_i vd simm5 =>
+    if !extIsConfiguredE64M1 s then none
+    else
+      let val := BitVec.signExtend 64 simm5
+      let old := s.getVReg vd
+      let l0 := if 0 < s.vl then val else old.1
+      let l1 := if 1 < s.vl then val else old.2
+      some ((s.setVReg vd (l0, l1)).setPC pc4)
+  -- RV64A + FENCE + Zkr (11)
+  | .lr_d rd rs1 _aq _rl =>
+    let addr := s.getReg rs1
+    if isValidAlignedAddr addr 8 then
+      let val := readDword s.mem addr
+      some { (s.setReg rd val).setPC pc4 with lrReservation := some addr }
+    else none
+  | .sc_d rd rs1 rs2 _aq _rl =>
+    let addr := s.getReg rs1
+    if isValidAlignedAddr addr 8 then
+      if s.lrReservation == some addr then
+        let mem' := writeDword s.mem addr (s.getReg rs2)
+        some (((s.setMem mem').setReg rd 0#64).setPC pc4)
+      else
+        some { (s.setReg rd 1#64).setPC pc4 with lrReservation := none }
+    else none
+  | .amoswap_d rd rs1 rs2 _aq _rl =>
+    let addr := s.getReg rs1
+    let src := s.getReg rs2
+    if isValidAlignedAddr addr 8 then
+      let old := readDword s.mem addr
+      let mem' := writeDword s.mem addr src
+      some (((s.setMem mem').setReg rd old).setPC pc4)
+    else none
+  | .amoadd_d rd rs1 rs2 _aq _rl =>
+    let addr := s.getReg rs1
+    let src := s.getReg rs2
+    if isValidAlignedAddr addr 8 then
+      let old := readDword s.mem addr
+      let mem' := writeDword s.mem addr (old + src)
+      some (((s.setMem mem').setReg rd old).setPC pc4)
+    else none
+  | .amoand_d rd rs1 rs2 _aq _rl =>
+    let addr := s.getReg rs1
+    let src := s.getReg rs2
+    if isValidAlignedAddr addr 8 then
+      let old := readDword s.mem addr
+      let mem' := writeDword s.mem addr (old &&& src)
+      some (((s.setMem mem').setReg rd old).setPC pc4)
+    else none
+  | .amoor_d rd rs1 rs2 _aq _rl =>
+    let addr := s.getReg rs1
+    let src := s.getReg rs2
+    if isValidAlignedAddr addr 8 then
+      let old := readDword s.mem addr
+      let mem' := writeDword s.mem addr (old ||| src)
+      some (((s.setMem mem').setReg rd old).setPC pc4)
+    else none
+  | .amoxor_d rd rs1 rs2 _aq _rl =>
+    let addr := s.getReg rs1
+    let src := s.getReg rs2
+    if isValidAlignedAddr addr 8 then
+      let old := readDword s.mem addr
+      let mem' := writeDword s.mem addr (old ^^^ src)
+      some (((s.setMem mem').setReg rd old).setPC pc4)
+    else none
+  | .amominu_d rd rs1 rs2 _aq _rl =>
+    let addr := s.getReg rs1
+    let src := s.getReg rs2
+    if isValidAlignedAddr addr 8 then
+      let old := readDword s.mem addr
+      let nextVal := if BitVec.ult old src then old else src
+      let mem' := writeDword s.mem addr nextVal
+      some (((s.setMem mem').setReg rd old).setPC pc4)
+    else none
+  | .amomaxu_d rd rs1 rs2 _aq _rl =>
+    let addr := s.getReg rs1
+    let src := s.getReg rs2
+    if isValidAlignedAddr addr 8 then
+      let old := readDword s.mem addr
+      let nextVal := if BitVec.ult old src then src else old
+      let mem' := writeDword s.mem addr nextVal
+      some (((s.setMem mem').setReg rd old).setPC pc4)
+    else none
+  | .fence _pred _succ =>
+    some (s.setPC pc4)
+  | .seed rd =>
+    let val := extFormatSeedES16 (s.entropyTape s.entropyIdx)
+    some { (s.setReg rd val).setPC pc4 with entropyIdx := s.entropyIdx + 1 }
+
+/-- Single architectural step: fetch raw 32-bit word at `s.pc`, decode as base RV64IM
+    or (when base `decode` returns `none`) as an extension instruction (`Zbb`, `RVV 1.0`,
+    `A`/`FENCE`/`Zkr`), execute, and accumulate `CostVec` on `s.cost`. -/
 def step (s : MachineState) : Option MachineState :=
   match s.code s.pc with
   | none => none
   | some word =>
     match decode word with
-    | none => none
     | some instr =>
       match execInstr s instr with
       | none => none
       | some s' => some (s'.addCost (instrCost instr))
+    | none =>
+      match decodeExt word with
+      | none => none
+      | some ext =>
+        match execExt s ext with
+        | none => none
+        | some s' => some (s'.addCost (instrCostExt ext))
 
 /-- Execute exactly `n` architectural steps. -/
 def stepN : Nat → MachineState → Option MachineState
@@ -2524,6 +3662,30 @@ theorem execInstr_code {s s' : MachineState} {i : Instr} (h : execInstr s i = so
          | (cases h; simp)
          | cases h)
 
+theorem execExt_cost {s s' : MachineState} {e : ExtInstr} (h : execExt s e = some s') :
+    s'.cost = s.cost := by
+  cases e <;> simp only [execExt] at h
+  all_goals
+    try split at h
+    all_goals
+      try split at h
+      all_goals
+        try split at h
+        all_goals
+          cases h <;> simp
+
+theorem execExt_code {s s' : MachineState} {e : ExtInstr} (h : execExt s e = some s') :
+    s'.code = s.code := by
+  cases e <;> simp only [execExt] at h
+  all_goals
+    try split at h
+    all_goals
+      try split at h
+      all_goals
+        try split at h
+        all_goals
+          cases h <;> simp
+
 theorem step_cost {s s' : MachineState} (h : step s = some s') :
     ∃ i, s'.cost = s.cost + instrCost i := by
   unfold step at h
@@ -2532,7 +3694,6 @@ theorem step_cost {s s' : MachineState} (h : step s = some s') :
   | some w =>
     simp only [hw] at h
     cases hd : decode w with
-    | none => simp [hd] at h
     | some i =>
       simp only [hd] at h
       cases he : execInstr s i with
@@ -2541,6 +3702,19 @@ theorem step_cost {s s' : MachineState} (h : step s = some s') :
         simp only [he, Option.some.injEq] at h
         subst h
         exact ⟨i, by simp [execInstr_cost he]⟩
+    | none =>
+      simp only [hd] at h
+      cases hx : decodeExt w with
+      | none => simp [hx] at h
+      | some e =>
+        simp only [hx] at h
+        cases he : execExt s e with
+        | none => simp [he] at h
+        | some s1 =>
+          simp only [he, Option.some.injEq] at h
+          subst h
+          obtain ⟨i, hi⟩ := instrCostExt_exists_base e
+          exact ⟨i, by rw [MachineState.cost_addCost, execExt_cost he, hi]⟩
 
 theorem step_code {s s' : MachineState} (h : step s = some s') : s'.code = s.code := by
   unfold step at h
@@ -2549,7 +3723,6 @@ theorem step_code {s s' : MachineState} (h : step s = some s') : s'.code = s.cod
   | some w =>
     simp only [hw] at h
     cases hd : decode w with
-    | none => simp [hd] at h
     | some i =>
       simp only [hd] at h
       cases he : execInstr s i with
@@ -2558,6 +3731,18 @@ theorem step_code {s s' : MachineState} (h : step s = some s') : s'.code = s.cod
         simp only [he, Option.some.injEq] at h
         subst h
         simp [execInstr_code he]
+    | none =>
+      simp only [hd] at h
+      cases hx : decodeExt w with
+      | none => simp [hx] at h
+      | some e =>
+        simp only [hx] at h
+        cases he : execExt s e with
+        | none => simp [he] at h
+        | some s1 =>
+          simp only [he, Option.some.injEq] at h
+          subst h
+          simp [execExt_code he]
 
 theorem step_cost_total {s s' : MachineState} (h : step s = some s') :
     s'.cost.total = s.cost.total + 1 := by
@@ -2835,5 +4020,148 @@ theorem step_REMU (s : MachineState) (rd rs1 rs2 : Reg)
     (h : s.code s.pc = some (encode (.REMU rd rs1 rs2))) :
     step s = some (((s.setReg rd (rvRemu64 (s.getReg rs1) (s.getReg rs2))).setPC (s.pc + 4#64)).addCost { mulDiv := 1 }) := by
   rw [step_encode s (.REMU rd rs1 rs2) h trivial]; rfl
+
+/-! ## Per-Instruction Extension `step_*` Rewrite Lemmas -/
+
+theorem step_decodeExt (s : MachineState) (w : InstWord) (e : ExtInstr)
+    (hfetch : s.code s.pc = some w) (hbase : decode w = none) (hdec : decodeExt w = some e) :
+    step s = (execExt s e).map (fun s' => s'.addCost (instrCostExt e)) := by
+  unfold step
+  rw [hfetch]
+  dsimp only
+  rw [hbase]
+  dsimp only
+  rw [hdec]
+  dsimp only
+  cases execExt s e <;> rfl
+
+theorem step_encodeExt (s : MachineState) (e : ExtInstr)
+    (hfetch : s.code s.pc = some (encodeExt e)) :
+    step s = (execExt s e).map (fun s' => s'.addCost (instrCostExt e)) :=
+  step_decodeExt s (encodeExt e) e hfetch (decode_encodeExt_none e) (decodeExt_encodeExt e)
+
+theorem step_CLZ (s : MachineState) (rd rs1 : Reg)
+    (h : s.code s.pc = some (encodeExt (.clz rd rs1))) :
+    step s = some (((s.setReg rd (extClz64 (s.getReg rs1))).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+  rw [step_encodeExt s (.clz rd rs1) h]; rfl
+
+theorem step_CTZ (s : MachineState) (rd rs1 : Reg)
+    (h : s.code s.pc = some (encodeExt (.ctz rd rs1))) :
+    step s = some (((s.setReg rd (extCtz64 (s.getReg rs1))).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+  rw [step_encodeExt s (.ctz rd rs1) h]; rfl
+
+theorem step_CPOP (s : MachineState) (rd rs1 : Reg)
+    (h : s.code s.pc = some (encodeExt (.cpop rd rs1))) :
+    step s = some (((s.setReg rd (extCpop64 (s.getReg rs1))).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+  rw [step_encodeExt s (.cpop rd rs1) h]; rfl
+
+theorem step_MINU (s : MachineState) (rd rs1 rs2 : Reg)
+    (h : s.code s.pc = some (encodeExt (.minu rd rs1 rs2))) :
+    step s = some (((s.setReg rd (extMinu64 (s.getReg rs1) (s.getReg rs2))).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+  rw [step_encodeExt s (.minu rd rs1 rs2) h]; rfl
+
+theorem step_MAXU (s : MachineState) (rd rs1 rs2 : Reg)
+    (h : s.code s.pc = some (encodeExt (.maxu rd rs1 rs2))) :
+    step s = some (((s.setReg rd (extMaxu64 (s.getReg rs1) (s.getReg rs2))).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+  rw [step_encodeExt s (.maxu rd rs1 rs2) h]; rfl
+
+theorem step_VSETVLI_rs1 (s : MachineState) (rd rs1 : Reg) (vtypei : BitVec 11)
+    (h : s.code s.pc = some (encodeExt (.vsetvli rd rs1 vtypei)))
+    (hvt : extIsValidVTypeE64M1 vtypei = true) (hrs1 : rs1 ≠ .x0) :
+    let newVl := min (s.getReg rs1).toNat 2
+    step s = some ((((s.setReg rd (BitVec.ofNat 64 newVl)).setVConfig vtypei newVl false).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+  rw [step_encodeExt s (.vsetvli rd rs1 vtypei) h]
+  simp [execExt, instrCostExt, hvt, hrs1]
+
+theorem step_VSETVLI_vlmax (s : MachineState) (rd : Reg) (vtypei : BitVec 11)
+    (h : s.code s.pc = some (encodeExt (.vsetvli rd .x0 vtypei)))
+    (hvt : extIsValidVTypeE64M1 vtypei = true) (hrd : rd ≠ .x0) :
+    step s = some ((((s.setReg rd 2#64).setVConfig vtypei 2 false).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+  rw [step_encodeExt s (.vsetvli rd .x0 vtypei) h]
+  simp [execExt, instrCostExt, hvt, hrd]
+
+theorem step_VLE64_unmasked (s : MachineState) (vd : BitVec 5) (rs1 : Reg)
+    (h : s.code s.pc = some (encodeExt (.vle64 vd rs1 true)))
+    (hcfg : extIsConfiguredE64M1 s = true)
+    (ha0 : 0 < s.vl → isValidAlignedAddr (s.getReg rs1) 8 = true)
+    (ha1 : 1 < s.vl → isValidAlignedAddr (s.getReg rs1 + 8#64) 8 = true) :
+    let old := s.getVReg vd
+    let l0 := if 0 < s.vl then readDword s.mem (s.getReg rs1) else old.1
+    let l1 := if 1 < s.vl then readDword s.mem (s.getReg rs1 + 8#64) else old.2
+    step s = some (((s.setVReg vd (l0, l1)).setPC (s.pc + 4#64)).addCost { mem := 1 }) := by
+  rw [step_encodeExt s (.vle64 vd rs1 true) h]
+  have hbad0 : (extLaneActive s true 0 && !isValidAlignedAddr (s.getReg rs1) 8) = false := by
+    unfold extLaneActive
+    by_cases h0 : 0 < s.vl
+    · simp [h0, ha0 h0]
+    · simp [h0]
+  have hbad1 : (extLaneActive s true 1 && !isValidAlignedAddr (s.getReg rs1 + 8#64) 8) = false := by
+    unfold extLaneActive
+    by_cases h1 : 1 < s.vl
+    · simp [h1, ha1 h1]
+    · simp [h1]
+  simp only [execExt, instrCostExt, hcfg, Bool.not_true, Bool.false_and, Bool.false_eq_true,
+    ↓reduceIte, hbad0, hbad1, Bool.or_self, Option.map_some]
+  simp [extLaneActive]
+
+theorem step_VADD_VV_unmasked (s : MachineState) (vd vs2 vs1 : BitVec 5)
+    (h : s.code s.pc = some (encodeExt (.vadd_vv vd vs2 vs1 true)))
+    (hcfg : extIsConfiguredE64M1 s = true) :
+    let a := s.getVReg vs2
+    let b := s.getVReg vs1
+    let old := s.getVReg vd
+    let l0 := if 0 < s.vl then a.1 + b.1 else old.1
+    let l1 := if 1 < s.vl then a.2 + b.2 else old.2
+    step s = some (((s.setVReg vd (l0, l1)).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+  rw [step_encodeExt s (.vadd_vv vd vs2 vs1 true) h]
+  simp [execExt, instrCostExt, hcfg, extLaneActive]
+
+theorem step_VMUL_VV_unmasked (s : MachineState) (vd vs2 vs1 : BitVec 5)
+    (h : s.code s.pc = some (encodeExt (.vmul_vv vd vs2 vs1 true)))
+    (hcfg : extIsConfiguredE64M1 s = true) :
+    let a := s.getVReg vs2
+    let b := s.getVReg vs1
+    let old := s.getVReg vd
+    let l0 := if 0 < s.vl then a.1 * b.1 else old.1
+    let l1 := if 1 < s.vl then a.2 * b.2 else old.2
+    step s = some (((s.setVReg vd (l0, l1)).setPC (s.pc + 4#64)).addCost { mulDiv := 1 }) := by
+  rw [step_encodeExt s (.vmul_vv vd vs2 vs1 true) h]
+  simp [execExt, instrCostExt, hcfg, extLaneActive]
+
+theorem step_VREDSUM_VS_unmasked (s : MachineState) (vd vs2 vs1 : BitVec 5)
+    (h : s.code s.pc = some (encodeExt (.vredsum_vs vd vs2 vs1 true)))
+    (hcfg : extIsConfiguredE64M1 s = true) (hvl : s.vl ≠ 0) :
+    let init := (s.getVReg vs1).1
+    let src := s.getVReg vs2
+    let old := s.getVReg vd
+    let add0 := if 0 < s.vl then src.1 else 0#64
+    let add1 := if 1 < s.vl then src.2 else 0#64
+    step s = some (((s.setVReg vd (init + add0 + add1, old.2)).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+  rw [step_encodeExt s (.vredsum_vs vd vs2 vs1 true) h]
+  have hbeq : (s.vl == 0) = false := beq_false_of_ne hvl
+  simp [execExt, instrCostExt, hcfg, hbeq, extLaneActive]
+
+theorem step_VMV_X_S (s : MachineState) (rd : Reg) (vs2 : BitVec 5)
+    (h : s.code s.pc = some (encodeExt (.vmv_x_s rd vs2)))
+    (hcfg : extIsConfiguredE64M1 s = true) :
+    step s = some (((s.setReg rd (s.getVReg vs2).1).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+  rw [step_encodeExt s (.vmv_x_s rd vs2) h]
+  simp [execExt, instrCostExt, hcfg]
+
+theorem step_VMV_V_I (s : MachineState) (vd simm5 : BitVec 5)
+    (h : s.code s.pc = some (encodeExt (.vmv_v_i vd simm5)))
+    (hcfg : extIsConfiguredE64M1 s = true) :
+    let val := BitVec.signExtend 64 simm5
+    let old := s.getVReg vd
+    let l0 := if 0 < s.vl then val else old.1
+    let l1 := if 1 < s.vl then val else old.2
+    step s = some (((s.setVReg vd (l0, l1)).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+  rw [step_encodeExt s (.vmv_v_i vd simm5) h]
+  simp [execExt, instrCostExt, hcfg]
+
+theorem step_FENCE (s : MachineState) (pred succ : BitVec 4)
+    (h : s.code s.pc = some (encodeExt (.fence pred succ))) :
+    step s = some ((s.setPC (s.pc + 4#64)).addCost { mem := 1 }) := by
+  rw [step_encodeExt s (.fence pred succ) h]; rfl
 
 end Wrela.Isa.Rv64

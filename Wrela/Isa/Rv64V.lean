@@ -1262,4 +1262,257 @@ theorem vecDotPairCost_dominates_scalar :
   · exact ⟨by decide, by decide, by decide, by decide⟩
   · decide
 
+/-! ## Equivalence with Unified `Wrela.Isa.Rv64.step` -/
+
+/-- Embed a `VInstr` into the unified `Rv64.ExtInstr` type. -/
+def VInstr.toExt : VInstr → ExtInstr
+  | .vsetvli rd rs1 vtypei      => .vsetvli rd rs1 vtypei
+  | .vle64 vd rs1 vm            => .vle64 vd.toBitVec5 rs1 vm
+  | .vse64 vs3 rs1 vm           => .vse64 vs3.toBitVec5 rs1 vm
+  | .vadd_vv vd vs2 vs1 vm      => .vadd_vv vd.toBitVec5 vs2.toBitVec5 vs1.toBitVec5 vm
+  | .vsub_vv vd vs2 vs1 vm      => .vsub_vv vd.toBitVec5 vs2.toBitVec5 vs1.toBitVec5 vm
+  | .vmul_vv vd vs2 vs1 vm      => .vmul_vv vd.toBitVec5 vs2.toBitVec5 vs1.toBitVec5 vm
+  | .vredsum_vs vd vs2 vs1 vm   => .vredsum_vs vd.toBitVec5 vs2.toBitVec5 vs1.toBitVec5 vm
+  | .vmv_x_s rd vs2             => .vmv_x_s rd vs2.toBitVec5
+  | .vmv_v_x vd rs1             => .vmv_v_x vd.toBitVec5 rs1
+  | .vmv_v_i vd simm5           => .vmv_v_i vd.toBitVec5 simm5
+
+theorem encodeExt_toExt (i : VInstr) : encodeExt i.toExt = encodeV i := by
+  cases i <;> rfl
+
+theorem instrCostExt_toExt (i : VInstr) : instrCostExt i.toExt = instrCostV i := by
+  cases i <;> rfl
+
+/-- Project the base RV64IM architectural fields of a unified `MachineState`. -/
+def stripVBase (s : MachineState) : MachineState :=
+  { regs := s.regs, mem := s.mem, code := s.code, pc := s.pc, cost := s.cost }
+
+/-- Project a unified `MachineState` into a standalone `VState`. -/
+def toVState (s : MachineState) : VState :=
+  { base  := stripVBase s
+    vregs := fun vr => let p := s.vregs vr.toBitVec5.toNat; ⟨p.1, p.2⟩
+    vtype := s.vtype
+    vl    := s.vl
+    vill  := s.vill }
+
+private theorem stripVBase_setReg (s : MachineState) (r : Reg) (v : Word) :
+    stripVBase (s.setReg r v) = (stripVBase s).setReg r v := by
+  unfold stripVBase MachineState.setReg
+  split <;> rfl
+
+private theorem stripVBase_setPC (s : MachineState) (p : Word) :
+    stripVBase (s.setPC p) = (stripVBase s).setPC p := rfl
+
+private theorem stripVBase_setMem (s : MachineState) (m : Word → BitVec 8) :
+    stripVBase (s.setMem m) = (stripVBase s).setMem m := rfl
+
+private theorem stripVBase_addCost (s : MachineState) (c : CostVec) :
+    stripVBase (s.addCost c) = (stripVBase s).addCost c := rfl
+
+private theorem stripVBase_setVReg (s : MachineState) (idx : BitVec 5) (val : Word × Word) :
+    stripVBase (s.setVReg idx val) = stripVBase s := rfl
+
+private theorem stripVBase_setVConfig (s : MachineState) (vt : BitVec 11) (vl : Nat) (vill : Bool) :
+    stripVBase (s.setVConfig vt vl vill) = stripVBase s := rfl
+
+private theorem toVState_setVReg (s : MachineState) (v : VReg) (l0 l1 : Word) :
+    toVState (s.setVReg v.toBitVec5 (l0, l1)) = (toVState s).setVReg v ⟨l0, l1⟩ := by
+  unfold toVState VState.setVReg MachineState.setVReg stripVBase
+  dsimp only
+  congr 1
+  funext vr
+  by_cases h : vr = v
+  · subst h; simp
+  · have hne : vr.toBitVec5.toNat ≠ v.toBitVec5.toNat := fun heq =>
+      h (by rw [← VReg.ofBitVec5_toBitVec5 vr, ← VReg.ofBitVec5_toBitVec5 v, BitVec.eq_of_toNat_eq heq])
+    simp [h, hne]
+
+private theorem toVState_setPC (s : MachineState) (p : Word) :
+    toVState (s.setPC p) = (toVState s).setPC p := rfl
+
+private theorem toVState_addCost (s : MachineState) (c : CostVec) :
+    toVState (s.addCost c) = (toVState s).addCost c := rfl
+
+private theorem extIsConfigured_eq (s : MachineState) :
+    extIsConfiguredE64M1 s = (toVState s).isConfiguredE64M1 := rfl
+
+private theorem extLaneActive_eq (s : MachineState) (vm : Bool) (idx : Nat) :
+    extLaneActive s vm idx = (toVState s).laneActive vm idx := rfl
+
+/-- Exact single-instruction semantic equivalence between unified `Rv64.execExt`
+    and `Rv64V.execV`. -/
+theorem execExt_toExt_toVState (s : MachineState) (i : VInstr) :
+    (execExt s i.toExt).map toVState = execV (toVState s) i := by
+  have hgetReg : ∀ r, (toVState s).base.getReg r = s.getReg r := fun r => by
+    unfold toVState stripVBase MachineState.getReg; rfl
+  cases i with
+  | vsetvli rd rs1 vtypei =>
+    unfold VInstr.toExt execExt execV
+    dsimp only
+    change (if !isValidVTypeE64M1 vtypei then none else _).map toVState = _
+    cases hv : isValidVTypeE64M1 vtypei with
+    | false => rfl
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      have hbody : ∀ newVl : Nat,
+          toVState (((s.setReg rd (BitVec.ofNat 64 newVl)).setVConfig vtypei newVl false).setPC (s.pc + 4#64)) =
+          { toVState s with
+            base  := ((toVState s).base.setReg rd (BitVec.ofNat 64 newVl)).setPC ((toVState s).base.pc + 4#64)
+            vtype := vtypei
+            vl    := newVl
+            vill  := false } := fun newVl => by
+        unfold toVState
+        simp only [stripVBase_setPC, stripVBase_setVConfig, stripVBase_setReg,
+          MachineState.vregs_setPC, MachineState.vregs_setVConfig, MachineState.vregs_setReg,
+          MachineState.vtype_setPC, MachineState.vtype_setVConfig,
+          MachineState.vl_setPC, MachineState.vl_setVConfig,
+          MachineState.vill_setPC, MachineState.vill_setVConfig]
+        rfl
+      have hopt :
+          (if rs1 ≠ .x0 then some (min (s.getReg rs1).toNat 2)
+           else if rd ≠ .x0 then some 2
+           else if extIsConfiguredE64M1 s = true then some s.vl else none) =
+          (if rs1 ≠ .x0 then some (min ((toVState s).base.getReg rs1).toNat VLMAX_E64_M1)
+           else if rd ≠ .x0 then some VLMAX_E64_M1
+           else if (toVState s).isConfiguredE64M1 = true then some (toVState s).vl else none) := by
+        rw [hgetReg, extIsConfigured_eq]; rfl
+      rw [hopt]
+      cases (if rs1 ≠ .x0 then some (min ((toVState s).base.getReg rs1).toNat VLMAX_E64_M1)
+             else if rd ≠ .x0 then some VLMAX_E64_M1
+             else if (toVState s).isConfiguredE64M1 = true then some (toVState s).vl else none) with
+      | none => rfl
+      | some newVl => exact congrArg some (hbody newVl)
+  | vle64 vd rs1 vm =>
+    have hvd0 : (vd.toBitVec5 == 0#5) = (vd == .v0) := by cases vd <;> rfl
+    unfold VInstr.toExt execExt execV
+    dsimp only
+    rw [extIsConfigured_eq, hvd0, extLaneActive_eq, extLaneActive_eq, hgetReg]
+    cases h1 : (toVState s).isConfiguredE64M1 with
+    | false => rfl
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      cases h2 : (!vm && vd == .v0) with
+      | true => rfl
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        cases h3 : ((toVState s).laneActive vm 0 && !isValidAlignedAddr (s.getReg rs1) 8 ||
+            (toVState s).laneActive vm 1 && !isValidAlignedAddr (s.getReg rs1 + 8#64) 8) with
+        | true => rfl
+        | false =>
+          simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some, toVState_setPC, toVState_setVReg]
+          rfl
+  | vse64 vs3 rs1 vm =>
+    unfold VInstr.toExt execExt execV
+    dsimp only
+    rw [extIsConfigured_eq, extLaneActive_eq, extLaneActive_eq, hgetReg]
+    cases h1 : (toVState s).isConfiguredE64M1 with
+    | false => rfl
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      cases h3 : ((toVState s).laneActive vm 0 && !isValidAlignedAddr (s.getReg rs1) 8 ||
+          (toVState s).laneActive vm 1 && !isValidAlignedAddr (s.getReg rs1 + 8#64) 8) with
+      | true => rfl
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some]
+        unfold toVState stripVBase MachineState.setMem MachineState.setPC MachineState.getVReg VState.getVReg
+        rfl
+  | vadd_vv vd vs2 vs1 vm =>
+    have hvd0 : (vd.toBitVec5 == 0#5) = (vd == .v0) := by cases vd <;> rfl
+    unfold VInstr.toExt execExt execV
+    dsimp only
+    rw [extIsConfigured_eq, hvd0, extLaneActive_eq, extLaneActive_eq]
+    cases h1 : (toVState s).isConfiguredE64M1 with
+    | false => rfl
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      cases h2 : (!vm && vd == .v0) with
+      | true => rfl
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some, toVState_setPC, toVState_setVReg]; rfl
+  | vsub_vv vd vs2 vs1 vm =>
+    have hvd0 : (vd.toBitVec5 == 0#5) = (vd == .v0) := by cases vd <;> rfl
+    unfold VInstr.toExt execExt execV
+    dsimp only
+    rw [extIsConfigured_eq, hvd0, extLaneActive_eq, extLaneActive_eq]
+    cases h1 : (toVState s).isConfiguredE64M1 with
+    | false => rfl
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      cases h2 : (!vm && vd == .v0) with
+      | true => rfl
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some, toVState_setPC, toVState_setVReg]; rfl
+  | vmul_vv vd vs2 vs1 vm =>
+    have hvd0 : (vd.toBitVec5 == 0#5) = (vd == .v0) := by cases vd <;> rfl
+    unfold VInstr.toExt execExt execV
+    dsimp only
+    rw [extIsConfigured_eq, hvd0, extLaneActive_eq, extLaneActive_eq]
+    cases h1 : (toVState s).isConfiguredE64M1 with
+    | false => rfl
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      cases h2 : (!vm && vd == .v0) with
+      | true => rfl
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some, toVState_setPC, toVState_setVReg]; rfl
+  | vredsum_vs vd vs2 vs1 vm =>
+    unfold VInstr.toExt execExt execV
+    dsimp only
+    rw [extIsConfigured_eq, extLaneActive_eq, extLaneActive_eq]
+    cases h1 : (toVState s).isConfiguredE64M1 with
+    | false => rfl
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      have hvl : (toVState s).vl = s.vl := rfl
+      rw [hvl]
+      cases h2 : (s.vl == 0) with
+      | true =>
+        simp only [↓reduceIte, Option.map_some]
+        exact congrArg some (toVState_setPC s (s.pc + 4#64))
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some, toVState_setPC, toVState_setVReg]; rfl
+  | vmv_x_s rd vs2 =>
+    unfold VInstr.toExt execExt execV
+    dsimp only
+    rw [extIsConfigured_eq]
+    cases h1 : (toVState s).isConfiguredE64M1 with
+    | false => rfl
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_some]
+      unfold toVState
+      simp only [stripVBase_setPC, stripVBase_setReg, MachineState.vregs_setPC, MachineState.vregs_setReg,
+        MachineState.vtype_setPC, MachineState.vtype_setReg, MachineState.vl_setPC, MachineState.vl_setReg,
+        MachineState.vill_setPC, MachineState.vill_setReg]
+      rfl
+  | vmv_v_x vd rs1 =>
+    unfold VInstr.toExt execExt execV
+    dsimp only
+    rw [extIsConfigured_eq, hgetReg]
+    cases h1 : (toVState s).isConfiguredE64M1 with
+    | false => rfl
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_some, toVState_setPC, toVState_setVReg]; rfl
+  | vmv_v_i vd simm5 =>
+    unfold VInstr.toExt execExt execV
+    dsimp only
+    rw [extIsConfigured_eq]
+    cases h1 : (toVState s).isConfiguredE64M1 with
+    | false => rfl
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_some, toVState_setPC, toVState_setVReg]; rfl
+
+/-- Exact single-step equivalence between unified `Rv64.step` and `Rv64V.stepWithV`
+    on every encoded RVV 1.0 instruction. -/
+theorem step_toVState_of_encodeV (s : MachineState) (i : VInstr)
+    (hfetch : s.code s.pc = some (encodeV i)) :
+    (Rv64.step s).map toVState = stepWithV (toVState s) := by
+  have hfetchExt : s.code s.pc = some (encodeExt i.toExt) := by rw [encodeExt_toExt]; exact hfetch
+  have hfetchV : (toVState s).base.code (toVState s).base.pc = some (encodeV i) := hfetch
+  rw [step_encodeExt s i.toExt hfetchExt, stepWithV_encodeV (toVState s) i hfetchV]
+  rw [Option.map_map]
+  have hcomp : toVState ∘ (fun s' => s'.addCost (instrCostExt i.toExt)) =
+      (fun vs' => vs'.addCost (instrCostV i)) ∘ toVState := by
+    funext st; simp [toVState_addCost, instrCostExt_toExt]
+  rw [hcomp, ← Option.map_map, execExt_toExt_toVState]
+
 end Wrela.Isa.Rv64V

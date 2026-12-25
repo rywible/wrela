@@ -62,6 +62,7 @@ private structure TestConfig where
   regs         : Array Word           := Array.replicate 32 0#64
   inWordsCount : Nat                  := 0
   memWrites    : Array (Word × Word)  := #[]
+  entropyWords : Array Word           := #[]
   outCount     : Nat                  := 8
   maxSteps     : Nat                  := 10000
   initPC       : Word                 := CODE_BASE
@@ -122,6 +123,12 @@ private def parseConfig (input : String) : Except String TestConfig := do
         cfg := { cfg with memWrites := cfg.memWrites.push (addr, val) }
       else
         throw s!"invalid or misaligned ram addr: {addrStr}"
+    | "entropy_words" :: ws =>
+      let mut arr := cfg.entropyWords
+      for tok in ws do
+        let v ← optToExcept s!"invalid hex64 entropy_word: {tok}" (parseHex64 tok)
+        arr := arr.push v
+      cfg := { cfg with entropyWords := arr }
     | ["out_count", nStr] =>
       let n ← optToExcept s!"invalid out_count: {nStr}" (parseDecNat nStr)
       if n ≤ 1024 then
@@ -170,14 +177,22 @@ private def buildInitMem (writes : Array (Word × Word)) : Word → BitVec 8 := 
     else
       0#8
 
+private def formatJsonVRegs (s : MachineState) : String :=
+  let entries :=
+    (List.range 32).map (fun i =>
+      let p := s.vregs i
+      "[\"" ++ formatHex64 p.1 ++ "\",\"" ++ formatHex64 p.2 ++ "\"]")
+  "[" ++ String.intercalate "," entries ++ "]"
+
 private def runTest (cfg : TestConfig) : String :=
   let initMem := buildInitMem cfg.memWrites
   let s0 : MachineState :=
-    { regs := fun r => cfg.regs[r.toBitVec5.toNat]!
-      mem  := initMem
-      code := loadWords CODE_BASE cfg.words.toList
-      pc   := cfg.initPC
-      cost := CostVec.zero }
+    { regs        := fun r => cfg.regs[r.toBitVec5.toNat]!
+      mem         := initMem
+      code        := loadWords CODE_BASE cfg.words.toList
+      pc          := cfg.initPC
+      cost        := CostVec.zero
+      entropyTape := fun i => cfg.entropyWords.getD i 0#64 }
   let (status, steps, sFinal) := runUntilHalt cfg.maxSteps 0 cfg.haltAddr s0
   let regHexes :=
     (List.range 32).map (fun i =>
@@ -199,7 +214,10 @@ private def runTest (cfg : TestConfig) : String :=
       s!"\"mulDiv\":{c.mulDiv}," ++
       s!"\"total\":{c.total}" ++
     "}," ++
+    s!"\"vl\":{sFinal.vl}," ++
+    s!"\"vill\":{if sFinal.vill then "true" else "false"}," ++
     s!"\"regs\":{formatJsonStringArray regHexes}," ++
+    s!"\"vregs\":{formatJsonVRegs sFinal}," ++
     s!"\"out\":{formatJsonStringArray outHexes}" ++
   "}"
 

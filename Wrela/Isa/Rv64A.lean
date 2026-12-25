@@ -1084,4 +1084,151 @@ theorem execA_seed_deterministic (s : AState) (rd : Reg) :
         base := (s.base.setReg rd (formatSeedES16 (s.entropyTape s.entropyIdx))).setPC (s.base.pc + 4#64)
         entropyIdx := s.entropyIdx + 1 } := rfl
 
+/-! ## Equivalence with Unified `Wrela.Isa.Rv64.step` -/
+
+/-- Embed an `AInstr` into the unified `Rv64.ExtInstr` type. -/
+def AInstr.toExt : AInstr → ExtInstr
+  | .lr_d      rd rs1     aq rl => .lr_d rd rs1 aq rl
+  | .sc_d      rd rs1 rs2 aq rl => .sc_d rd rs1 rs2 aq rl
+  | .amoswap_d rd rs1 rs2 aq rl => .amoswap_d rd rs1 rs2 aq rl
+  | .amoadd_d  rd rs1 rs2 aq rl => .amoadd_d rd rs1 rs2 aq rl
+  | .amoand_d  rd rs1 rs2 aq rl => .amoand_d rd rs1 rs2 aq rl
+  | .amoor_d   rd rs1 rs2 aq rl => .amoor_d rd rs1 rs2 aq rl
+  | .amoxor_d  rd rs1 rs2 aq rl => .amoxor_d rd rs1 rs2 aq rl
+  | .amominu_d rd rs1 rs2 aq rl => .amominu_d rd rs1 rs2 aq rl
+  | .amomaxu_d rd rs1 rs2 aq rl => .amomaxu_d rd rs1 rs2 aq rl
+  | .fence     pred succ        => .fence pred succ
+  | .seed      rd               => .seed rd
+
+theorem encodeExt_toExt (i : AInstr) : encodeExt i.toExt = encodeA i := by
+  cases i <;> rfl
+
+theorem instrCostExt_toExt (i : AInstr) : instrCostExt i.toExt = instrCostA i := by
+  cases i <;> rfl
+
+/-- Project the base RV64IM architectural fields of a unified `MachineState`. -/
+def stripABase (s : MachineState) : MachineState :=
+  { regs := s.regs, mem := s.mem, code := s.code, pc := s.pc, cost := s.cost }
+
+/-- Project a unified `MachineState` into a standalone `AState`. -/
+def toAState (s : MachineState) : AState :=
+  { base          := stripABase s
+    lrReservation := s.lrReservation
+    entropyTape   := s.entropyTape
+    entropyIdx    := s.entropyIdx }
+
+private theorem stripABase_setReg (s : MachineState) (r : Reg) (v : Word) :
+    stripABase (s.setReg r v) = (stripABase s).setReg r v := by
+  unfold stripABase MachineState.setReg
+  split <;> rfl
+
+private theorem stripABase_setPC (s : MachineState) (p : Word) :
+    stripABase (s.setPC p) = (stripABase s).setPC p := rfl
+
+private theorem stripABase_setMem (s : MachineState) (m : Word → BitVec 8) :
+    stripABase (s.setMem m) = (stripABase s).setMem m := rfl
+
+private theorem stripABase_addCost (s : MachineState) (c : CostVec) :
+    stripABase (s.addCost c) = (stripABase s).addCost c := rfl
+
+private theorem toAState_addCost (s : MachineState) (c : CostVec) :
+    toAState (s.addCost c) = (toAState s).addCost c := rfl
+
+/-- Exact single-instruction semantic equivalence between unified `Rv64.execExt`
+    and `Rv64A.execA`. -/
+theorem execExt_toExt_toAState (s : MachineState) (i : AInstr) :
+    (execExt s i.toExt).map toAState = execA (toAState s) i := by
+  have hgetReg : ∀ r, (toAState s).base.getReg r = s.getReg r := fun r => by
+    unfold toAState stripABase MachineState.getReg; rfl
+  cases i with
+  | lr_d rd rs1 aq rl =>
+    unfold AInstr.toExt execExt execA
+    dsimp only
+    rw [hgetReg]
+    cases h1 : isValidAlignedAddr (s.getReg rs1) 8 with
+    | false => rfl
+    | true =>
+      simp only [↓reduceIte, Option.map_some]
+      congr 1
+      unfold toAState
+      simp only [MachineState.entropyTape_setPC, MachineState.entropyTape_setReg,
+        MachineState.entropyIdx_setPC, MachineState.entropyIdx_setReg]
+      congr 1
+      change stripABase ((s.setReg rd (readDword s.mem (s.getReg rs1))).setPC (s.pc + 4#64)) = _
+      rw [stripABase_setPC, stripABase_setReg]
+      rfl
+  | sc_d rd rs1 rs2 aq rl =>
+    unfold AInstr.toExt execExt execA
+    dsimp only
+    rw [hgetReg, hgetReg]
+    cases h1 : isValidAlignedAddr (s.getReg rs1) 8 with
+    | false => rfl
+    | true =>
+      simp only [↓reduceIte]
+      have hresEq : (toAState s).lrReservation = s.lrReservation := rfl
+      rw [hresEq]
+      cases h2 : (s.lrReservation == some (s.getReg rs1)) with
+      | true =>
+        simp only [↓reduceIte, Option.map_some]
+        unfold toAState
+        simp only [stripABase_setPC, stripABase_setReg, stripABase_setMem,
+          MachineState.lrReservation_setPC, MachineState.lrReservation_setReg, MachineState.lrReservation_setMem,
+          MachineState.entropyTape_setPC, MachineState.entropyTape_setReg, MachineState.entropyTape_setMem,
+          MachineState.entropyIdx_setPC, MachineState.entropyIdx_setReg, MachineState.entropyIdx_setMem]
+        rfl
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some]
+        congr 1
+        unfold toAState
+        simp only [MachineState.entropyTape_setPC, MachineState.entropyTape_setReg,
+          MachineState.entropyIdx_setPC, MachineState.entropyIdx_setReg]
+        congr 1
+        change stripABase ((s.setReg rd 1#64).setPC (s.pc + 4#64)) = _
+        rw [stripABase_setPC, stripABase_setReg]
+        rfl
+  | amoswap_d rd rs1 rs2 aq rl | amoadd_d rd rs1 rs2 aq rl | amoand_d rd rs1 rs2 aq rl
+  | amoor_d rd rs1 rs2 aq rl | amoxor_d rd rs1 rs2 aq rl
+  | amominu_d rd rs1 rs2 aq rl | amomaxu_d rd rs1 rs2 aq rl =>
+    unfold AInstr.toExt execExt execA
+    dsimp only
+    rw [hgetReg, hgetReg]
+    cases h1 : isValidAlignedAddr (s.getReg rs1) 8 with
+    | false => rfl
+    | true =>
+      simp only [↓reduceIte, Option.map_some]
+      unfold toAState
+      simp only [stripABase_setPC, stripABase_setReg, stripABase_setMem,
+        MachineState.lrReservation_setPC, MachineState.lrReservation_setReg, MachineState.lrReservation_setMem,
+        MachineState.entropyTape_setPC, MachineState.entropyTape_setReg, MachineState.entropyTape_setMem,
+        MachineState.entropyIdx_setPC, MachineState.entropyIdx_setReg, MachineState.entropyIdx_setMem]
+      rfl
+  | fence pred succ =>
+    rfl
+  | seed rd =>
+    unfold AInstr.toExt execExt execA
+    dsimp only
+    simp only [Option.map_some]
+    congr 1
+    unfold toAState
+    simp only [MachineState.lrReservation_setPC, MachineState.lrReservation_setReg,
+      MachineState.entropyTape_setPC, MachineState.entropyTape_setReg]
+    congr 1
+    change stripABase ((s.setReg rd (extFormatSeedES16 (s.entropyTape s.entropyIdx))).setPC (s.pc + 4#64)) = _
+    rw [stripABase_setPC, stripABase_setReg]
+    rfl
+
+/-- Exact single-step equivalence between unified `Rv64.step` and `Rv64A.stepWithA`
+    on every encoded `AInstr` (`LR.D`, `SC.D`, `AMO*.D`, `FENCE`, `SEED`). -/
+theorem step_toAState_of_encodeA (s : MachineState) (i : AInstr)
+    (hfetch : s.code s.pc = some (encodeA i)) :
+    (Rv64.step s).map toAState = stepWithA (toAState s) := by
+  have hfetchExt : s.code s.pc = some (encodeExt i.toExt) := by rw [encodeExt_toExt]; exact hfetch
+  have hfetchA : (toAState s).base.code (toAState s).base.pc = some (encodeA i) := hfetch
+  rw [step_encodeExt s i.toExt hfetchExt, stepWithA_encodeA (toAState s) i hfetchA]
+  rw [Option.map_map]
+  have hcomp : toAState ∘ (fun s' => s'.addCost (instrCostExt i.toExt)) =
+      (fun as' => as'.addCost (instrCostA i)) ∘ toAState := by
+    funext st; simp [toAState_addCost, instrCostExt_toExt]
+  rw [hcomp, ← Option.map_map, execExt_toExt_toAState]
+
 end Wrela.Isa.Rv64A

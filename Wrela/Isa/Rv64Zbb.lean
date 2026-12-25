@@ -486,21 +486,113 @@ def stepWithZbbN : Nat → MachineState → Option MachineState
     | none => none
     | some s' => stepWithZbbN n s'
 
-/-- Conservative extension: any succeeding base `Rv64.step` produces the exact same
-    state under `stepWithZbb`. -/
-theorem stepWithZbb_of_base {s s' : MachineState} (h : Rv64.step s = some s') :
-    stepWithZbb s = some s' := by
-  unfold Rv64.step at h
-  unfold stepWithZbb
+/-- Embed a `ZbbInstr` into the unified `Rv64.ExtInstr` type. -/
+def ZbbInstr.toExt : ZbbInstr → ExtInstr
+  | .clz  rd rs1     => .clz rd rs1
+  | .ctz  rd rs1     => .ctz rd rs1
+  | .cpop rd rs1     => .cpop rd rs1
+  | .minu rd rs1 rs2 => .minu rd rs1 rs2
+  | .maxu rd rs1 rs2 => .maxu rd rs1 rs2
+
+theorem encodeExt_toExt (i : ZbbInstr) : encodeExt i.toExt = encodeZbb i := by
+  cases i <;> rfl
+
+theorem instrCostExt_toExt (i : ZbbInstr) : instrCostExt i.toExt = instrCostZbb i := by
+  cases i <;> rfl
+
+private theorem extClzNatAux_eq (w : Word) (n : Nat) : extClzNatAux w n = clzNatAux w n := by
+  induction n with
+  | zero => rfl
+  | succ k ih => simp [extClzNatAux, clzNatAux, ih]
+
+private theorem extCtzNatAux_eq (w : Word) (i n : Nat) : extCtzNatAux w i n = ctzNatAux w i n := by
+  induction n generalizing i with
+  | zero => rfl
+  | succ k ih => simp [extCtzNatAux, ctzNatAux, ih]
+
+private theorem extCpopNatAux_eq (w : Word) (n : Nat) : extCpopNatAux w n = cpopNatAux w n := by
+  induction n with
+  | zero => rfl
+  | succ k ih => simp [extCpopNatAux, cpopNatAux, ih]
+
+theorem extClz64_eq_clz64 (w : Word) : extClz64 w = clz64 w := by
+  unfold extClz64 clz64 extClzNat clzNat; rw [extClzNatAux_eq]
+
+theorem extCtz64_eq_ctz64 (w : Word) : extCtz64 w = ctz64 w := by
+  unfold extCtz64 ctz64 extCtzNat ctzNat; rw [extCtzNatAux_eq]
+
+theorem extCpop64_eq_cpop64 (w : Word) : extCpop64 w = cpop64 w := by
+  unfold extCpop64 cpop64 extCpopNat cpopNat; rw [extCpopNatAux_eq]
+
+theorem execExt_toExt (s : MachineState) (i : ZbbInstr) :
+    execExt s i.toExt = execZbb s i := by
+  cases i <;> simp [ZbbInstr.toExt, execExt, execZbb,
+    extClz64_eq_clz64, extCtz64_eq_ctz64, extCpop64_eq_cpop64, extMinu64, minu64, extMaxu64, maxu64]
+
+/-- Exact equivalence: every succeeding `stepWithZbb` step produces the exact same
+    state under unified `Rv64.step`. -/
+theorem step_of_stepWithZbb {s s' : MachineState} (h : stepWithZbb s = some s') :
+    Rv64.step s = some s' := by
+  unfold stepWithZbb at h
+  unfold Rv64.step
   cases hw : s.code s.pc with
   | none => simp [hw] at h
   | some w =>
     simp only [hw] at h ⊢
     cases hd : Rv64.decode w with
-    | none => simp [hd] at h
     | some i =>
       simp only [hd] at h ⊢
       exact h
+    | none =>
+      simp only [hd] at h ⊢
+      cases hz : decodeZbb w with
+      | none => simp [hz] at h
+      | some zi =>
+        simp only [hz] at h
+        have henc : encodeExt zi.toExt = w := by rw [encodeExt_toExt, encodeZbb_decodeZbb w zi hz]
+        have hdext : decodeExt w = some zi.toExt := by rw [← henc, decodeExt_encodeExt]
+        rw [hdext]
+        dsimp only
+        rw [execExt_toExt, instrCostExt_toExt]
+        exact h
+
+/-- Multi-step equivalence: any `stepWithZbbN` execution is witnessed identically by `Rv64.stepN`. -/
+theorem stepN_of_stepWithZbbN {n : Nat} {s s' : MachineState} (h : stepWithZbbN n s = some s') :
+    Rv64.stepN n s = some s' := by
+  induction n generalizing s with
+  | zero => exact h
+  | succ m ih =>
+    unfold stepWithZbbN at h
+    cases hs : stepWithZbb s with
+    | none => simp [hs] at h
+    | some s1 =>
+      simp only [hs] at h
+      rw [stepN_cons m s s1 (step_of_stepWithZbb hs)]
+      exact ih h
+
+/-- Direct fetch-step equivalence for any encoded `ZbbInstr`. -/
+theorem step_eq_stepWithZbb_of_encodeZbb (s : MachineState) (i : ZbbInstr)
+    (hfetch : s.code s.pc = some (encodeZbb i)) :
+    Rv64.step s = stepWithZbb s := by
+  rw [← encodeExt_toExt i] at hfetch
+  rw [step_encodeExt s i.toExt hfetch, execExt_toExt, instrCostExt_toExt]
+  rw [encodeExt_toExt i] at hfetch
+  unfold stepWithZbb
+  rw [hfetch]; dsimp only
+  rw [decode_encodeZbb_none i]; dsimp only
+  rw [decodeZbb_encodeZbb i]; dsimp only
+  cases execZbb s i <;> rfl
+
+/-- Conservative extension on base RV64IM instructions: whenever `s` fetches a base
+    RV64IM instruction and `Rv64.step` succeeds, `stepWithZbb` agrees verbatim. -/
+theorem stepWithZbb_of_base {s s' : MachineState} {w : InstWord} {i : Instr}
+    (hw : s.code s.pc = some w) (hd : Rv64.decode w = some i)
+    (h : Rv64.step s = some s') :
+    stepWithZbb s = some s' := by
+  unfold Rv64.step at h
+  unfold stepWithZbb
+  simp only [hw, hd] at h ⊢
+  exact h
 
 theorem stepWithZbb_encodeZbb (s : MachineState) (i : ZbbInstr)
     (hfetch : s.code s.pc = some (encodeZbb i)) :
