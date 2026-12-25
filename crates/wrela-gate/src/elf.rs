@@ -58,8 +58,16 @@ const DEFAULT_QEMU_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_QEMU_OUTPUT_BYTES: u64 = 64 * 1024;
 
 /// Canonical QEMU RISC-V CPU profile enabling Wrela v3 verified ISA extensions:
-/// RV64IM + Zbb (bitmanip), RVV 1.0 (`v=true,vlen=128`), and Zkr (`seed`).
-pub const QEMU_RISCV64_CPU_FLAGS: &str = "rv64,zbb=true,v=true,vlen=128,zkr=true";
+/// RV64IM (strictly 32-bit with `c=false` disabling 16-bit RVC compressed instruction smuggling) +
+/// Zbb (bitmanip), RVV 1.0 (`v=true,vlen=128`), and Zkr (`seed`).
+pub const QEMU_RISCV64_CPU_FLAGS: &str = "rv64,c=false,zbb=true,v=true,vlen=128,zkr=true";
+
+/// Returns `true` iff `word` is NOT a standard 32-bit RV64 instruction encoding
+/// (`(word & 0x3) != 0x3`), catching 16-bit compressed RVC instructions that could
+/// advance PC by 2 bytes to smuggle misaligned `ecall`/CSR instructions.
+pub const fn is_compressed_rvc_word(word: u32) -> bool {
+    (word & 0x3) != 0x3
+}
 
 /// Returns `true` iff `word` is the exact Zkr entropy CSR instruction
 /// `csrrw rd, seed(0x015), x0` (`opcode=0x73, funct3=1, rs1=x0, csr=0x015`),
@@ -201,6 +209,13 @@ pub fn decode_program_bytes(bytes: &[u8]) -> Result<Vec<u32>, ElfError> {
     let mut words = Vec::with_capacity(word_count);
     for (idx, &chunk) in chunks.iter().enumerate() {
         let word = u32::from_le_bytes(chunk);
+        if is_compressed_rvc_word(word) {
+            return Err(ElfError::InvalidBinary {
+                message: format!(
+                    "program word {idx} (0x{word:08x}) has non-32-bit encoding (bits [1:0] != 0b11; 16-bit RVC compressed instructions are forbidden)"
+                ),
+            });
+        }
         if is_forbidden_system_word(word) {
             return Err(ElfError::InvalidBinary {
                 message: format!(
@@ -309,6 +324,13 @@ pub fn build_static_elf64(
         });
     }
     for (idx, &word) in words.iter().enumerate() {
+        if is_compressed_rvc_word(word) {
+            return Err(ElfError::InvalidBinary {
+                message: format!(
+                    "candidate word {idx} (0x{word:08x}) has non-32-bit encoding (bits [1:0] != 0b11; 16-bit RVC compressed instructions are forbidden)"
+                ),
+            });
+        }
         if is_forbidden_system_word(word) {
             return Err(ElfError::InvalidBinary {
                 message: format!(
@@ -804,6 +826,7 @@ pub fn run_command_with_timeout(
             }
             Err(e) => {
                 let _ = child.kill();
+                let _ = child.wait();
                 let _ = out_handle.join();
                 let _ = err_handle.join();
                 return Err(ElfError::Io {

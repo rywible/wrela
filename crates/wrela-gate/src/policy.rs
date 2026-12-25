@@ -359,6 +359,9 @@ impl ControlStyle {
 pub enum IsaProfile {
     Rv64I,
     Rv64IM,
+    Rv64IZbb,
+    Rv64IMZbb,
+    Rv64IMV,
 }
 
 impl IsaProfile {
@@ -366,6 +369,9 @@ impl IsaProfile {
         match self {
             Self::Rv64I => "rv64i",
             Self::Rv64IM => "rv64im",
+            Self::Rv64IZbb => "rv64i_zbb",
+            Self::Rv64IMZbb => "rv64im_zbb",
+            Self::Rv64IMV => "rv64imv",
         }
     }
 
@@ -373,6 +379,9 @@ impl IsaProfile {
         match s {
             "rv64i" => Ok(Self::Rv64I),
             "rv64im" => Ok(Self::Rv64IM),
+            "rv64i_zbb" => Ok(Self::Rv64IZbb),
+            "rv64im_zbb" => Ok(Self::Rv64IMZbb),
+            "rv64imv" => Ok(Self::Rv64IMV),
             other => Err(format!("unknown isa_profile '{other}'")),
         }
     }
@@ -529,8 +538,12 @@ impl fmt::Display for NicheKey {
 /// - `JAL` (`0x6f`) marks `Branching`, follows signed 21-bit target, and follows fallthrough if `rd != x0`.
 /// - Exact `ret` (`0x0000_8067` = `JALR x0, x1, 0`) ends the current path without marking `Branching`;
 ///   any other `JALR` (`0x67`) marks `Branching` (and follows fallthrough if `rd != x0`).
-/// - `IsaProfile::Rv64IM` is triggered ONLY by reachable M-extension instructions (ignoring dead
-///   unreachable `MUL`/`DIV` instructions placed after `ret`).
+/// - `IsaProfile` detects ONLY reachable extension instructions (ignoring dead unreachable
+///   instructions placed after `ret`):
+///   - M-extension (`opcode in {0x33, 0x3b}, funct7 == 0x01`),
+///   - Zbb bitmanip (`clz`/`ctz`/`cpop` via `opcode == 0x13, funct3 == 1, imm12 in {0x600, 0x601, 0x602}`;
+///     `minu`/`maxu` via `opcode == 0x33, funct7 == 0x05, funct3 in {5, 7}`),
+///   - RVV 1.0 vector (`opcode == 0x57`, or `vle64.v`/`vse64.v` via `opcode in {0x07, 0x27}, funct3 == 7`).
 pub fn classify_rv64_niche(
     words: &[u32],
     uses_stdlib: bool,
@@ -557,16 +570,35 @@ pub fn classify_rv64_niche(
 
     let mut has_branching = false;
     let mut has_m_ext = false;
+    let mut has_zbb_ext = false;
+    let mut has_v_ext = false;
 
     while let Some(pc) = worklist.pop() {
         let w = words[pc];
         let opcode = w & 0x7f;
         let rd = (w >> 7) & 0x1f;
+        let funct3 = (w >> 12) & 0x7;
         let funct7 = (w >> 25) & 0x7f;
+        let imm12 = w >> 20;
         let pc_byte = (pc as i64) * 4;
 
         if (opcode == 0x33 || opcode == 0x3b) && funct7 == 0x01 {
             has_m_ext = true;
+        }
+        // Zbb bitmanip (`Wrela.Isa.Rv64Zbb`): clz (0x600), ctz (0x601), cpop (0x602), minu, maxu.
+        if (opcode == 0x13 && funct3 == 0x1 && matches!(imm12, 0x600..=0x602))
+            || (opcode == 0x33 && funct7 == 0x05 && matches!(funct3, 0x5 | 0x7))
+        {
+            has_zbb_ext = true;
+        }
+        // RVV 1.0 vector (`Wrela.Isa.Rv64V`): OP-V (0x57) and vle64.v/vse64.v (0x07/0x27, f3=7).
+        if opcode == 0x57
+            || ((opcode == 0x07 || opcode == 0x27)
+                && funct3 == 0x7
+                && ((w >> 20) & 0x1f) == 0
+                && (w >> 26) == 0)
+        {
+            has_v_ext = true;
         }
 
         match opcode {
@@ -628,7 +660,13 @@ pub fn classify_rv64_niche(
         } else {
             ControlStyle::Branchless
         },
-        isa_profile: if has_m_ext {
+        isa_profile: if has_v_ext {
+            IsaProfile::Rv64IMV
+        } else if has_m_ext && has_zbb_ext {
+            IsaProfile::Rv64IMZbb
+        } else if has_zbb_ext {
+            IsaProfile::Rv64IZbb
+        } else if has_m_ext {
             IsaProfile::Rv64IM
         } else {
             IsaProfile::Rv64I
@@ -1883,8 +1921,9 @@ pub fn ln_ratio_nano(num: u128, den: u128) -> Result<i128, StatisticalGateError>
         b <<= 1;
         k += 1;
     }
-    // If `a` is still >= 2*b because `b` approached `u128::MAX / 2`, right-shift `a`.
-    while a >= b.saturating_mul(2) {
+    // If `a` is still >= 2*b because `b` approached `u128::MAX / 2`, right-shift `a`
+    // using overflow-free `(a >> 1) >= b` (equivalent to `a >= 2*b` for all `u128`).
+    while (a >> 1) >= b {
         a >>= 1;
         k += 1;
     }
@@ -1920,6 +1959,225 @@ pub fn ln_ratio_nano(num: u128, den: u128) -> Result<i128, StatisticalGateError>
     i128::try_from(total_nano).map_err(|_| {
         StatisticalGateError::InvalidSample("ln_ratio_nano result overflowed i128".to_string())
     })
+}
+
+/// Provably sound lower bound on `ln(a / b) * 10^12` (picoscale) for `a >= b >= 1`.
+fn ln_ge1_pico_floor(mut a: u128, mut b: u128) -> u128 {
+    const PICO_SCALE: u128 = 1_000_000_000_000; // 10^12
+    const LN2_PICO_FLOOR: u128 = 693_147_180_559; // floor(ln(2) * 10^12)
+
+    while a > (1u128 << 60) && b > (1u128 << 60) {
+        a >>= 1;
+        b = b.div_ceil(2);
+    }
+    if a <= b {
+        return 0;
+    }
+    let mut k: u128 = 0;
+    while b <= (u128::MAX >> 1) && (b << 1) <= a {
+        b <<= 1;
+        k += 1;
+    }
+    while (a >> 1) >= b {
+        a >>= 1;
+        k += 1;
+    }
+    while a > (1u128 << 60) {
+        a >>= 1;
+        b = b.div_ceil(2);
+    }
+    if a <= b {
+        return k.saturating_mul(LN2_PICO_FLOOR);
+    }
+
+    let diff = a - b;
+    let sum_ab = a + b;
+    let u = (diff * PICO_SCALE) / sum_ab;
+    let u2 = (u * u) / PICO_SCALE;
+
+    let mut term = u;
+    let mut series: u128 = 0;
+    for m in 0u128..20 {
+        if term == 0 {
+            break;
+        }
+        series = series.saturating_add(term / (2 * m + 1));
+        term = (term * u2) / PICO_SCALE;
+    }
+    k.saturating_mul(LN2_PICO_FLOOR)
+        .saturating_add(series.saturating_mul(2))
+}
+
+/// Provably sound upper bound on `ln(a / b) * 10^12` (picoscale) for `a >= b >= 1`.
+fn ln_ge1_pico_ceil(mut a: u128, mut b: u128) -> u128 {
+    const PICO_SCALE: u128 = 1_000_000_000_000; // 10^12
+    const LN2_PICO_CEIL: u128 = 693_147_180_560; // ceil(ln(2) * 10^12)
+
+    while a > (1u128 << 60) && b > (1u128 << 60) {
+        a = a.div_ceil(2);
+        b >>= 1;
+        if b == 0 {
+            b = 1;
+        }
+    }
+    let mut k: u128 = 0;
+    while b <= (u128::MAX >> 1) && (b << 1) <= a {
+        b <<= 1;
+        k += 1;
+    }
+    while (a >> 1) >= b {
+        a = a.div_ceil(2);
+        k += 1;
+    }
+    while a > (1u128 << 60) {
+        a = a.div_ceil(2);
+        b >>= 1;
+        if b == 0 {
+            b = 1;
+        }
+    }
+    while (a >> 1) >= b {
+        a = a.div_ceil(2);
+        k += 1;
+    }
+    if a <= b {
+        return k.saturating_mul(LN2_PICO_CEIL);
+    }
+
+    let diff = a - b;
+    let sum_ab = a + b;
+    let u = (diff * PICO_SCALE).div_ceil(sum_ab);
+    let u2 = (u * u).div_ceil(PICO_SCALE);
+
+    let mut term = u;
+    let mut series: u128 = 0;
+    let mut bounded_early = false;
+    for m in 0u128..20 {
+        series = series.saturating_add(term.div_ceil(2 * m + 1));
+        let prod = term.saturating_mul(u2);
+        if prod <= PICO_SCALE {
+            // Next term <= 1 pico and ratio < 1/8, so entire remaining tail
+            // sum_{j >= m+1} u^{2j+1}/(2j+1) * 10^12 <= (1 / (2m+3)) * (8/7) <= 8/21 < 1 pico.
+            series = series.saturating_add(1);
+            bounded_early = true;
+            break;
+        }
+        term = prod.div_ceil(PICO_SCALE);
+    }
+    if !bounded_early {
+        series = series.saturating_add(term.saturating_mul(8).div_ceil(7 * 41));
+    }
+    k.saturating_mul(LN2_PICO_CEIL)
+        .saturating_add(series.saturating_mul(2))
+}
+
+/// Returns mathematically sound directional bounds `(lo_pico, hi_pico)` at `10^12` precision
+/// such that `lo_pico / 10^12 <= ln(num / den) <= hi_pico / 10^12` for all positive `(num, den)`.
+fn ln_ratio_pico_bounds(num: u128, den: u128) -> Result<(i128, i128), StatisticalGateError> {
+    if num == 0 || den == 0 {
+        return Err(StatisticalGateError::InvalidSample(
+            "ln_ratio_pico_bounds requires strictly positive numerator and denominator".to_string(),
+        ));
+    }
+    if num == den {
+        return Ok((0, 0));
+    }
+    if num < den {
+        let (lo, hi) = ln_ratio_pico_bounds(den, num)?;
+        return Ok((-hi, -lo));
+    }
+    let lo_u = ln_ge1_pico_floor(num, den);
+    let hi_u = ln_ge1_pico_ceil(num, den);
+    let lo = i128::try_from(lo_u).map_err(|_| {
+        StatisticalGateError::InvalidSample("ln_ratio_pico_bounds lower overflowed i128".to_string())
+    })?;
+    let hi = i128::try_from(hi_u).map_err(|_| {
+        StatisticalGateError::InvalidSample("ln_ratio_pico_bounds upper overflowed i128".to_string())
+    })?;
+    Ok((lo, hi))
+}
+
+/// Exact integer ceiling division `ceil(n / d)` for signed `n` and strictly positive `d`.
+const fn div_ceil_pos_i128(n: i128, d: i128) -> i128 {
+    -((-n).div_euclid(d))
+}
+
+/// Exact widening 128x128 -> 256-bit unsigned product `(hi, lo)`.
+const fn mul_u128_wide(a: u128, b: u128) -> (u128, u128) {
+    let mask = (1u128 << 64) - 1;
+    let a_lo = a & mask;
+    let a_hi = a >> 64;
+    let b_lo = b & mask;
+    let b_hi = b >> 64;
+
+    let p0 = a_lo * b_lo;
+    let p1 = a_lo * b_hi;
+    let p2 = a_hi * b_lo;
+    let p3 = a_hi * b_hi;
+
+    let (mid1, c1) = p1.overflowing_add(p2);
+    let (mid2, c2) = mid1.overflowing_add(p0 >> 64);
+    let lo = (p0 & mask) | (mid2 << 64);
+    let hi = p3 + (mid2 >> 64) + ((c1 as u128 + c2 as u128) << 64);
+    (hi, lo)
+}
+
+/// Computes exact `ceil(w * sqrt(l2 / den))` without squaring `w` into `u128` overflow
+/// for any `w: u64`, `l2 < 4 * den` (`l2 <= 7_600_903`, `den = 2 * trials * 10^6`).
+const fn hoeffding_half_width_exact_u128(w: u128, l2: u128, den: u128) -> u128 {
+    // Fast exact path when `w^2 * l2` fits in `u128`.
+    if let Some(w2) = w.checked_mul(w)
+        && let Some(num) = w2.checked_mul(l2)
+    {
+        return isqrt_ceil_u128(num.div_ceil(den));
+    }
+    // Exact 256-bit binary search for smallest `h in [0, 2*w]` with `h^2 * den >= w^2 * l2`.
+    // Guaranteed `h <= 2*w < 2^65` because `l2 / den <= 7_600_903 / 2_000_000 < 4`.
+    let w2 = w * w; // `w <= u64::MAX => w^2 < 2^128`
+    let rhs = mul_u128_wide(w2, l2);
+    let mut lo: u128 = 0;
+    let mut hi: u128 = w * 2;
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1);
+        let (m2_hi, m2_lo) = mul_u128_wide(mid, mid);
+        let (p_hi, p_lo) = mul_u128_wide(m2_lo, den);
+        // `mid < 2^65 => m2_hi <= 3`, `den < 2^86 => m2_hi * den + p_hi < 2^88` (overflow-free).
+        let lhs = (m2_hi * den + p_hi, p_lo);
+        if lhs.0 > rhs.0 || (lhs.0 == rhs.0 && lhs.1 >= rhs.1) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    lo
+}
+
+/// Computes conservative `(half_width_scaled, lower_scaled, upper_scaled)` in full `i128`
+/// arithmetic so `half_u128 > i64::MAX` NEVER clamps `half` in the unsafe direction.
+const fn scalar_ci_bounds(mean_scaled: i64, half_u128: u128) -> (u64, i64, i64) {
+    if half_u128 > u64::MAX as u128 {
+        return (u64::MAX, i64::MIN, i64::MAX);
+    }
+    let half_width_scaled = half_u128 as u64;
+    let half_i128 = half_u128 as i128;
+    let mean_i128 = mean_scaled as i128;
+    let lo_i128 = mean_i128.saturating_sub(half_i128);
+    let hi_i128 = mean_i128.saturating_add(half_i128);
+    let lower_scaled = if lo_i128 < i64::MIN as i128 {
+        i64::MIN
+    } else if lo_i128 > i64::MAX as i128 {
+        i64::MAX
+    } else {
+        lo_i128 as i64
+    };
+    let upper_scaled = if hi_i128 < i64::MIN as i128 {
+        i64::MIN
+    } else if hi_i128 > i64::MAX as i128 {
+        i64::MAX
+    } else {
+        hi_i128 as i64
+    };
+    (half_width_scaled, lower_scaled, upper_scaled)
 }
 
 /// Conservative integer-scaled Wilson confidence interval over `[0, 1_000_000]` (ppm).
@@ -2071,25 +2329,20 @@ pub fn hoeffding_interval(
     }
     let w = range_width as u128;
     let l2 = confidence.ln_two_over_alpha_ppm() as u128;
-    let num = w
-        .checked_mul(w)
-        .and_then(|w2| w2.checked_mul(l2))
-        .ok_or_else(|| StatisticalGateError::InvalidSample("Hoeffding numerator overflow".to_string()))?;
     let den = 2u128
         .checked_mul(trials as u128)
         .and_then(|v| v.checked_mul(STAT_SCALE_PPM as u128))
         .ok_or_else(|| StatisticalGateError::InvalidSample("Hoeffding denominator overflow".to_string()))?;
 
-    let half_u128 = isqrt_ceil_u128(num.div_ceil(den));
-    let half_width_scaled = u64::try_from(half_u128).unwrap_or(u64::MAX);
-    let half_i64 = i64::try_from(half_width_scaled).unwrap_or(i64::MAX);
+    let half_u128 = hoeffding_half_width_exact_u128(w, l2, den);
+    let (half_width_scaled, lower_scaled, upper_scaled) = scalar_ci_bounds(mean_scaled, half_u128);
 
     Ok(ScalarConfidenceInterval {
         trials,
         mean_scaled,
         half_width_scaled,
-        lower_scaled: mean_scaled.saturating_sub(half_i64),
-        upper_scaled: mean_scaled.saturating_add(half_i64),
+        lower_scaled,
+        upper_scaled,
         confidence,
     })
 }
@@ -2157,15 +2410,14 @@ pub fn empirical_bernstein_interval(
     let tail_rad = tail_num.div_ceil(tail_den);
 
     let half_u128 = var_rad.saturating_add(tail_rad);
-    let half_width_scaled = u64::try_from(half_u128).unwrap_or(u64::MAX);
-    let half_i64 = i64::try_from(half_width_scaled).unwrap_or(i64::MAX);
+    let (half_width_scaled, lower_scaled, upper_scaled) = scalar_ci_bounds(mean_scaled, half_u128);
 
     Ok(ScalarConfidenceInterval {
         trials,
         mean_scaled,
         half_width_scaled,
-        lower_scaled: mean_scaled.saturating_sub(half_i64),
-        upper_scaled: mean_scaled.saturating_add(half_i64),
+        lower_scaled,
+        upper_scaled,
         confidence,
     })
 }
@@ -2229,27 +2481,39 @@ pub fn wald_sprt_bernoulli(
     }
 
     let s = STAT_SCALE_PPM as u128;
-    let ln_p1_p0 = ln_ratio_nano(p1_ppm as u128, p0_ppm as u128)?;
-    let ln_q1_q0 = ln_ratio_nano(s - p1_ppm as u128, s - p0_ppm as u128)?;
+    let (ln_p1_p0_lo, ln_p1_p0_hi) = ln_ratio_pico_bounds(p1_ppm as u128, p0_ppm as u128)?;
+    let (ln_q1_q0_lo, ln_q1_q0_hi) =
+        ln_ratio_pico_bounds(s - p1_ppm as u128, s - p0_ppm as u128)?;
 
     let k = successes as i128;
     let f = (trials - successes) as i128;
-    let llr_nano = k
-        .checked_mul(ln_p1_p0)
-        .and_then(|a| f.checked_mul(ln_q1_q0).and_then(|b| a.checked_add(b)))
+    // Directionally conservative picoscale (10^12) interval arithmetic:
+    // `llr_lo_pico <= true LLR * 10^12 <= llr_hi_pico` for ALL trial counts (zero rounding drift!).
+    let llr_lo_pico = k
+        .checked_mul(ln_p1_p0_lo)
+        .and_then(|a| f.checked_mul(ln_q1_q0_lo).and_then(|b| a.checked_add(b)))
+        .ok_or_else(|| StatisticalGateError::InvalidSample("SPRT LLR overflow".to_string()))?;
+    let llr_hi_pico = k
+        .checked_mul(ln_p1_p0_hi)
+        .and_then(|a| f.checked_mul(ln_q1_q0_hi).and_then(|b| a.checked_add(b)))
         .ok_or_else(|| StatisticalGateError::InvalidSample("SPRT LLR overflow".to_string()))?;
 
-    // Conservative +10 / -10 nano slack absorbs the <=2 nano Taylor rounding tolerance so
-    // borderline values NEVER falsely trigger `AcceptH1`.
-    let upper_boundary_nano = ln_ratio_nano(s - beta_ppm as u128, alpha_ppm as u128)? + 10;
-    let lower_boundary_nano = ln_ratio_nano(beta_ppm as u128, s - alpha_ppm as u128)? - 10;
+    let (_, upper_hi_pico) = ln_ratio_pico_bounds(s - beta_ppm as u128, alpha_ppm as u128)?;
+    let (lower_lo_pico, _) = ln_ratio_pico_bounds(beta_ppm as u128, s - alpha_ppm as u128)?;
 
-    let verdict = if llr_nano >= upper_boundary_nano {
-        SprtVerdict::AcceptH1
-    } else if llr_nano <= lower_boundary_nano {
-        SprtVerdict::RejectH1
+    let upper_boundary_nano = div_ceil_pos_i128(upper_hi_pico, 1_000);
+    let lower_boundary_nano = lower_lo_pico.div_euclid(1_000);
+
+    // AcceptH1 requires provable `true LLR >= upper_boundary_nano >= true A`;
+    // RejectH1 requires provable `true LLR <= lower_boundary_nano <= true B`.
+    let upper_thresh_pico = upper_boundary_nano.saturating_mul(1_000);
+    let lower_thresh_pico = lower_boundary_nano.saturating_mul(1_000);
+    let (verdict, llr_nano) = if llr_lo_pico >= upper_thresh_pico {
+        (SprtVerdict::AcceptH1, llr_lo_pico.div_euclid(1_000))
+    } else if llr_hi_pico <= lower_thresh_pico {
+        (SprtVerdict::RejectH1, div_ceil_pos_i128(llr_hi_pico, 1_000))
     } else {
-        SprtVerdict::ContinueSampling
+        (SprtVerdict::ContinueSampling, llr_lo_pico.div_euclid(1_000))
     };
 
     Ok(SprtReport {
@@ -2337,6 +2601,14 @@ pub struct ScalarMetricSample {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatisticalRejectionReason {
     TrainHeldOutLeakage,
+    HeldOutDatasetMismatch {
+        candidate: Option<Digest>,
+        baseline: Option<Digest>,
+    },
+    RangeWidthMismatch {
+        candidate_range_width: u64,
+        baseline_range_width: u64,
+    },
     InsufficientHeldOutSamples {
         candidate_trials: u64,
         baseline_trials: u64,
@@ -2388,17 +2660,24 @@ fn check_dataset_leakage(
     base_held: Option<Digest>,
     base_train: Option<Digest>,
 ) -> bool {
-    if let (Some(h), Some(t)) = (cand_held, cand_train)
-        && h == t
-    {
-        return true;
-    }
-    if let (Some(h), Some(t)) = (base_held, base_train)
-        && h == t
-    {
-        return true;
+    let helds = [cand_held, base_held];
+    let trains = [cand_train, base_train];
+    for h in helds.into_iter().flatten() {
+        for t in trains.into_iter().flatten() {
+            if h == t {
+                return true;
+            }
+        }
     }
     false
+}
+
+fn held_out_datasets_mismatch(cand_held: Option<Digest>, base_held: Option<Digest>) -> bool {
+    match (cand_held, base_held) {
+        (None, None) => false,
+        (Some(c), Some(b)) => c != b,
+        (Some(_), None) | (None, Some(_)) => true,
+    }
 }
 
 /// Evaluates an anti-Goodharting binomial held-out promotion gate (Wilson score CI + Wald SPRT).
@@ -2439,6 +2718,22 @@ pub fn evaluate_binomial_promotion(
             baseline_ci: base_ci,
             sprt: None,
             rejection: Some(StatisticalRejectionReason::TrainHeldOutLeakage),
+        });
+    }
+
+    if held_out_datasets_mismatch(
+        candidate.held_out_dataset_digest,
+        baseline.held_out_dataset_digest,
+    ) {
+        return Ok(BinomialPromotionDecision {
+            accepted: false,
+            candidate_ci: cand_ci,
+            baseline_ci: base_ci,
+            sprt: None,
+            rejection: Some(StatisticalRejectionReason::HeldOutDatasetMismatch {
+                candidate: candidate.held_out_dataset_digest,
+                baseline: baseline.held_out_dataset_digest,
+            }),
         });
     }
 
@@ -2542,16 +2837,29 @@ pub fn evaluate_binomial_promotion(
     }
 
     let sprt_report = if config.require_sprt {
-        // Test H0 = baseline conservative bound vs H1 = candidate observed held-out rate (strictly separated inside (0, 1)).
+        // Test H0 = baseline conservative bound vs pre-specified H1 = p0 +/- delta
+        // strictly independent of candidate sample data (prevents data-peeking inflation).
+        const DEFAULT_SPRT_EFFECT_DELTA_PPM: u64 = 50_000;
+        let raw_delta = if config.min_effect_margin > 0 {
+            config.min_effect_margin
+        } else {
+            DEFAULT_SPRT_EFFECT_DELTA_PPM
+        };
         let (p0, p1) = match config.direction {
-            OptimizationDirection::Maximize => (
-                base_ci.upper_ppm.clamp(1, STAT_SCALE_PPM - 2),
-                cand_ci.point_ppm.clamp(2, STAT_SCALE_PPM - 1),
-            ),
-            OptimizationDirection::Minimize => (
-                base_ci.lower_ppm.clamp(2, STAT_SCALE_PPM - 1),
-                cand_ci.point_ppm.clamp(1, STAT_SCALE_PPM - 2),
-            ),
+            OptimizationDirection::Maximize => {
+                let p0 = base_ci.upper_ppm.clamp(1, STAT_SCALE_PPM - 2);
+                let max_step = ((STAT_SCALE_PPM - p0) / 2).max(1);
+                let p1 = p0
+                    .saturating_add(raw_delta.min(max_step))
+                    .min(STAT_SCALE_PPM - 1);
+                (p0, p1)
+            }
+            OptimizationDirection::Minimize => {
+                let p0 = base_ci.lower_ppm.clamp(2, STAT_SCALE_PPM - 1);
+                let max_step = (p0 / 2).max(1);
+                let p1 = p0.saturating_sub(raw_delta.min(max_step)).max(1);
+                (p0, p1)
+            }
         };
         if p0 == p1 {
             return Ok(BinomialPromotionDecision {
@@ -2649,6 +2957,33 @@ pub fn evaluate_metric_promotion(
             candidate_ci: cand_ci,
             baseline_ci: base_ci,
             rejection: Some(StatisticalRejectionReason::TrainHeldOutLeakage),
+        });
+    }
+
+    if held_out_datasets_mismatch(
+        candidate.held_out_dataset_digest,
+        baseline.held_out_dataset_digest,
+    ) {
+        return Ok(ScalarPromotionDecision {
+            accepted: false,
+            candidate_ci: cand_ci,
+            baseline_ci: base_ci,
+            rejection: Some(StatisticalRejectionReason::HeldOutDatasetMismatch {
+                candidate: candidate.held_out_dataset_digest,
+                baseline: baseline.held_out_dataset_digest,
+            }),
+        });
+    }
+
+    if candidate.range_width_scaled != baseline.range_width_scaled {
+        return Ok(ScalarPromotionDecision {
+            accepted: false,
+            candidate_ci: cand_ci,
+            baseline_ci: base_ci,
+            rejection: Some(StatisticalRejectionReason::RangeWidthMismatch {
+                candidate_range_width: candidate.range_width_scaled,
+                baseline_range_width: baseline.range_width_scaled,
+            }),
         });
     }
 

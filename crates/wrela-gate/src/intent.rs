@@ -393,7 +393,6 @@ fn invoke_intent_solver(
     cmd.arg(&solver_script)
         .arg("--mode")
         .arg(mode)
-        .arg(&resolved_spec)
         .arg("--json")
         .arg("--scratch-dir")
         .arg(scratch_guard.path())
@@ -405,6 +404,9 @@ fn invoke_intent_solver(
     if let Some(ref z3_bin) = opts.z3_bin {
         cmd.arg("--z3").arg(z3_bin);
     }
+    // Always terminate option parsing before the positional spec path so filenames
+    // starting with `-` can never be misinterpreted as CLI flags.
+    cmd.arg("--").arg(&resolved_spec);
 
     let mut child = cmd
         .current_dir(repo_root)
@@ -456,6 +458,7 @@ fn invoke_intent_solver(
             }
             Err(e) => {
                 let _ = child.kill();
+                let _ = child.wait();
                 let _ = out_handle.join();
                 let _ = err_handle.join();
                 return Err(IntentError::SpawnFailed {
@@ -496,11 +499,80 @@ fn invoke_intent_solver(
             message: err_msg.to_string(),
         });
     }
+    if code == Some(1) {
+        match val.get("ok").and_then(JsonValue::as_bool) {
+            Some(false) => {}
+            Some(true) => {
+                return Err(IntentError::SolverFailed {
+                    exit_code: code,
+                    message: "intent solver exited with code 1 while reporting ok=true".to_string(),
+                });
+            }
+            None => {
+                return Err(IntentError::ParseError(
+                    "intent solver exited with code 1 without boolean 'ok' field".to_string(),
+                ));
+            }
+        }
+    }
     Ok(val)
 }
 
-/// String-aware JSON preprocessor that quotes only unquoted JSON numbers that contain a
-/// decimal point / exponent (e.g. `1210.06`, `-0.015`, `1e-5`) OR overflow `i64`/`u64`.
+/// Returns `true` iff `s` strictly matches the RFC 8259 JSON number grammar:
+/// `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`.
+fn is_valid_rfc8259_number(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    if i < len && bytes[i] == b'-' {
+        i += 1;
+    }
+    if i >= len {
+        return false;
+    }
+    if bytes[i] == b'0' {
+        i += 1;
+        if i < len && bytes[i].is_ascii_digit() {
+            return false;
+        }
+    } else if matches!(bytes[i], b'1'..=b'9') {
+        i += 1;
+        while i < len && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+    } else {
+        return false;
+    }
+    if i < len && bytes[i] == b'.' {
+        i += 1;
+        let frac_start = i;
+        while i < len && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == frac_start {
+            return false;
+        }
+    }
+    if i < len && matches!(bytes[i], b'e' | b'E') {
+        i += 1;
+        if i < len && matches!(bytes[i], b'+' | b'-') {
+            i += 1;
+        }
+        let exp_start = i;
+        while i < len && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == exp_start {
+            return false;
+        }
+    }
+    i == len
+}
+
+/// String-aware JSON preprocessor that quotes only unquoted tokens strictly matching RFC 8259
+/// JSON number grammar (`-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`) that contain a
+/// decimal point / exponent (e.g. `1210.06`, `-0.015`, `1e-05`) OR overflow `i64`/`u64`.
+/// Malformed tokens such as `-`, `1e+`, `01`, `1.` are left unquoted so `parse_json` rejects them.
 /// String literals (`"..."`) are copied byte-for-byte verbatim.
 fn normalize_non_integer_json_numbers(input: &str) -> String {
     let bytes = input.as_bytes();
@@ -531,31 +603,24 @@ fn normalize_non_integer_json_numbers(input: &str) -> String {
         if b == b'-' || b.is_ascii_digit() {
             let start = i;
             let negative = b == b'-';
-            if negative {
-                i += 1;
-            }
-            while i < len && bytes[i].is_ascii_digit() {
-                i += 1;
-            }
-            let mut has_frac_or_exp = false;
-            if i < len && bytes[i] == b'.' {
-                has_frac_or_exp = true;
-                i += 1;
-                while i < len && bytes[i].is_ascii_digit() {
+            i += 1;
+            while i < len {
+                let c = bytes[i];
+                let is_exp_sign =
+                    matches!(c, b'+' | b'-') && matches!(bytes[i - 1], b'e' | b'E');
+                if c.is_ascii_digit() || c == b'.' || matches!(c, b'e' | b'E') || is_exp_sign {
                     i += 1;
-                }
-            }
-            if i < len && matches!(bytes[i], b'e' | b'E') {
-                has_frac_or_exp = true;
-                i += 1;
-                if i < len && matches!(bytes[i], b'+' | b'-') {
-                    i += 1;
-                }
-                while i < len && bytes[i].is_ascii_digit() {
-                    i += 1;
+                } else {
+                    break;
                 }
             }
             let slice = &input[start..i];
+            if !is_valid_rfc8259_number(slice) {
+                // Leave malformed token unquoted so strict `parse_json` fails closed.
+                out.push_str(slice);
+                continue;
+            }
+            let has_frac_or_exp = slice.contains(['.', 'e', 'E']);
             let needs_quote = if has_frac_or_exp {
                 true
             } else if negative {
@@ -580,56 +645,150 @@ fn normalize_non_integer_json_numbers(input: &str) -> String {
     out
 }
 
-/// Float-free decimal string/integer parser converting a JSON value into an exact integer
-/// scaled by `10^frac_digits` (e.g., `frac_digits = 2` turns `"1210.06"` into `121_006`).
-fn parse_scaled_decimal_i64(val: Option<&JsonValue>, frac_digits: u32) -> i64 {
+/// Float-free decimal/scientific string/integer parser converting a JSON value into an exact
+/// integer scaled by `10^frac_digits` (e.g., `frac_digits = 2` turns `"1210.06"` into `121_006`,
+/// `frac_digits = 5` turns `"1e-05"` into `1`).
+///
+/// Saturates positive overflow to `i64::MAX`, negative overflow to `i64::MIN`, and returns
+/// `Err(IntentError::ParseError)` on malformed or non-numeric strings (such as `"abc.25"`).
+pub fn parse_scaled_decimal_i64(
+    val: Option<&JsonValue>,
+    frac_digits: u32,
+) -> Result<i64, IntentError> {
     let Some(v) = val else {
-        return 0;
+        return Ok(0);
     };
     let mult = 10i128.pow(frac_digits);
     match v {
-        JsonValue::Uint(u) => i64::try_from((*u as i128).saturating_mul(mult)).unwrap_or(i64::MAX),
-        JsonValue::Int(n) => i64::try_from((*n as i128).saturating_mul(mult)).unwrap_or(0),
+        JsonValue::Null => Ok(0),
+        JsonValue::Uint(u) => {
+            Ok(i64::try_from((*u as i128).saturating_mul(mult)).unwrap_or(i64::MAX))
+        }
+        JsonValue::Int(n) => Ok(
+            i64::try_from((*n as i128).saturating_mul(mult)).unwrap_or(if *n < 0 {
+                i64::MIN
+            } else {
+                i64::MAX
+            }),
+        ),
         JsonValue::Str(s) => {
             let trimmed = s.trim();
             if trimmed.is_empty() {
-                return 0;
+                return Err(IntentError::ParseError(
+                    "empty decimal string in intent solver output".to_string(),
+                ));
             }
             let (neg, rest) = match trimmed.strip_prefix('-') {
                 Some(r) => (true, r),
                 None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
             };
-            // Drop any scientific exponent if present by returning 0 safely (intent solver emits fixed decimals).
-            if rest.contains('e') || rest.contains('E') {
-                return 0;
-            }
-            let (int_part, frac_part) = match rest.split_once('.') {
-                Some((a, b)) => (a, b),
-                None => (rest, ""),
+            let (mantissa, exp): (&str, i128) = match rest.find(['e', 'E']) {
+                Some(idx) => {
+                    let mant = &rest[..idx];
+                    let exp_raw = &rest[idx + 1..];
+                    if exp_raw.is_empty() {
+                        return Err(IntentError::ParseError(format!(
+                            "malformed scientific exponent in '{s}'"
+                        )));
+                    }
+                    let (exp_neg, exp_digits) = match exp_raw.strip_prefix('-') {
+                        Some(r) => (true, r),
+                        None => (false, exp_raw.strip_prefix('+').unwrap_or(exp_raw)),
+                    };
+                    if exp_digits.is_empty()
+                        || !exp_digits.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        return Err(IntentError::ParseError(format!(
+                            "malformed scientific exponent in '{s}'"
+                        )));
+                    }
+                    let exp_mag = exp_digits.parse::<i128>().unwrap_or(i128::MAX);
+                    let signed_exp = if exp_neg {
+                        exp_mag.saturating_neg()
+                    } else {
+                        exp_mag
+                    };
+                    (mant, signed_exp)
+                }
+                None => (rest, 0),
             };
-            let whole = int_part.parse::<i128>().unwrap_or(0);
-            let mut frac_acc: i128 = 0;
-            let mut digits_taken = 0u32;
-            for ch in frac_part.chars() {
-                if digits_taken >= frac_digits {
+
+            let (int_part, frac_part) = match mantissa.split_once('.') {
+                Some((a, b)) => {
+                    if b.contains('.') {
+                        return Err(IntentError::ParseError(format!(
+                            "multiple decimal points in '{s}'"
+                        )));
+                    }
+                    (a, b)
+                }
+                None => (mantissa, ""),
+            };
+            if (int_part.is_empty() && frac_part.is_empty())
+                || !int_part.bytes().all(|b| b.is_ascii_digit())
+                || !frac_part.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(IntentError::ParseError(format!(
+                    "non-numeric decimal string '{s}'"
+                )));
+            }
+
+            let mut digits = Vec::with_capacity(int_part.len() + frac_part.len());
+            digits.extend_from_slice(int_part.as_bytes());
+            digits.extend_from_slice(frac_part.as_bytes());
+            let first_nz = digits.iter().position(|&b| b != b'0');
+            let Some(first_nz) = first_nz else {
+                return Ok(0);
+            };
+            let sig = &digits[first_nz..];
+
+            let shift: i128 = exp
+                .saturating_add(frac_digits as i128)
+                .saturating_sub(frac_part.len() as i128);
+            let kept: &[u8] = if shift < 0 {
+                let drop = shift.unsigned_abs();
+                if drop >= sig.len() as u128 {
+                    return Ok(0);
+                }
+                &sig[..sig.len() - (drop as usize)]
+            } else {
+                sig
+            };
+
+            const SAT_LIMIT: u128 = (i64::MAX as u128) + 1;
+            let mut acc: u128 = 0;
+            for &b in kept {
+                let d = (b - b'0') as u128;
+                acc = acc.saturating_mul(10).saturating_add(d);
+                if acc >= SAT_LIMIT {
+                    acc = SAT_LIMIT;
                     break;
                 }
-                if let Some(d) = ch.to_digit(10) {
-                    frac_acc = frac_acc * 10 + (d as i128);
-                    digits_taken += 1;
+            }
+            if shift > 0 && acc < SAT_LIMIT {
+                for _ in 0..shift {
+                    acc = acc.saturating_mul(10);
+                    if acc >= SAT_LIMIT {
+                        acc = SAT_LIMIT;
+                        break;
+                    }
+                }
+            }
+            if neg {
+                if acc >= SAT_LIMIT {
+                    Ok(i64::MIN)
                 } else {
-                    break;
+                    Ok(-(acc as i64))
                 }
+            } else if acc >= i64::MAX as u128 {
+                Ok(i64::MAX)
+            } else {
+                Ok(acc as i64)
             }
-            while digits_taken < frac_digits {
-                frac_acc *= 10;
-                digits_taken += 1;
-            }
-            let combined = whole.saturating_mul(mult).saturating_add(frac_acc);
-            let signed = if neg { -combined } else { combined };
-            i64::try_from(signed).unwrap_or(if neg { i64::MIN } else { i64::MAX })
         }
-        _ => 0,
+        other => Err(IntentError::ParseError(format!(
+            "expected numeric/string decimal value, got {other:?}"
+        ))),
     }
 }
 
@@ -646,6 +805,11 @@ fn parse_meta(root: &JsonValue) -> Result<IntentMeta, IntentError> {
         .req_str("tool")
         .map_err(IntentError::ParseError)?
         .to_string();
+    if tool != "wrela_intent_solver" {
+        return Err(IntentError::ParseError(format!(
+            "unexpected intent solver tool '{tool}' (expected 'wrela_intent_solver')"
+        )));
+    }
     let mode = root
         .req_str("mode")
         .map_err(IntentError::ParseError)?
@@ -659,7 +823,7 @@ fn parse_meta(root: &JsonValue) -> Result<IntentMeta, IntentError> {
     let z3_version = str_or_empty(root, "z3_version");
     let z3_queries = root.get("z3_queries").and_then(JsonValue::as_u64).unwrap_or(0);
     let elapsed_ms_hundredths =
-        u64::try_from(parse_scaled_decimal_i64(root.get("elapsed_ms"), 2).max(0)).unwrap_or(0);
+        u64::try_from(parse_scaled_decimal_i64(root.get("elapsed_ms"), 2)?.max(0)).unwrap_or(0);
     let scratch_cleaned = root
         .get("scratch_cleaned")
         .and_then(JsonValue::as_bool)
@@ -737,7 +901,8 @@ fn parse_critics(root: &JsonValue) -> Vec<CriticObjectiveSummary> {
         .unwrap_or_default()
 }
 
-fn parse_probe_report(raw: JsonValue) -> Result<ProbeReport, IntentError> {
+/// Parses and strictly validates a `probe` report JSON object (fail-closed).
+pub fn parse_probe_report(raw: JsonValue) -> Result<ProbeReport, IntentError> {
     let meta = parse_meta(&raw)?;
     if meta.mode != "probe" {
         return Err(IntentError::ParseError(format!(
@@ -745,45 +910,39 @@ fn parse_probe_report(raw: JsonValue) -> Result<ProbeReport, IntentError> {
             meta.mode
         )));
     }
+    let _ok = raw.req_bool("ok").map_err(IntentError::ParseError)?;
     let findings = raw
-        .get("findings")
-        .and_then(JsonValue::as_array)
-        .map(|arr| {
-            arr.iter()
-                .map(|f| ProbeFinding {
-                    badge: str_or_empty(f, "badge"),
-                    category: str_or_empty(f, "category"),
-                    severity: str_or_empty(f, "severity"),
-                    target: str_or_empty(f, "target"),
-                    certified: f.get("certified").and_then(JsonValue::as_bool).unwrap_or(false),
-                    scenario: str_or_empty(f, "scenario"),
-                    suggested_fix: opt_str(f, "suggested_fix"),
-                    lean_witness_stub: opt_str(f, "lean_witness_stub"),
-                    witness: f.get("witness").cloned(),
-                })
-                .collect()
+        .req_array("findings")
+        .map_err(IntentError::ParseError)?
+        .iter()
+        .map(|f| ProbeFinding {
+            badge: str_or_empty(f, "badge"),
+            category: str_or_empty(f, "category"),
+            severity: str_or_empty(f, "severity"),
+            target: str_or_empty(f, "target"),
+            certified: f.get("certified").and_then(JsonValue::as_bool).unwrap_or(false),
+            scenario: str_or_empty(f, "scenario"),
+            suggested_fix: opt_str(f, "suggested_fix"),
+            lean_witness_stub: opt_str(f, "lean_witness_stub"),
+            witness: f.get("witness").cloned(),
         })
-        .unwrap_or_default();
+        .collect();
 
     let verified_guarantees = raw
-        .get("verified_guarantees")
-        .and_then(JsonValue::as_array)
-        .map(|arr| {
-            arr.iter()
-                .map(|g| VerifiedGuarantee {
-                    badge: str_or_empty(g, "badge"),
-                    target: str_or_empty(g, "target"),
-                    property: str_or_empty(g, "property"),
-                })
-                .collect()
+        .req_array("verified_guarantees")
+        .map_err(IntentError::ParseError)?
+        .iter()
+        .map(|g| VerifiedGuarantee {
+            badge: str_or_empty(g, "badge"),
+            target: str_or_empty(g, "target"),
+            property: str_or_empty(g, "property"),
         })
-        .unwrap_or_default();
+        .collect();
 
     let boundary_witnesses = raw
-        .get("boundary_witnesses")
-        .and_then(JsonValue::as_array)
-        .map(|arr| arr.to_vec())
-        .unwrap_or_default();
+        .req_array("boundary_witnesses")
+        .map_err(IntentError::ParseError)?
+        .to_vec();
 
     let extern_assumptions = parse_externs(&raw);
     let critic_objectives = parse_critics(&raw);
@@ -799,7 +958,8 @@ fn parse_probe_report(raw: JsonValue) -> Result<ProbeReport, IntentError> {
     })
 }
 
-fn parse_imply_report(raw: JsonValue) -> Result<ImplyReport, IntentError> {
+/// Parses and strictly validates an `imply` report JSON object (fail-closed).
+pub fn parse_imply_report(raw: JsonValue) -> Result<ImplyReport, IntentError> {
     let meta = parse_meta(&raw)?;
     if meta.mode != "imply" {
         return Err(IntentError::ParseError(format!(
@@ -807,72 +967,61 @@ fn parse_imply_report(raw: JsonValue) -> Result<ImplyReport, IntentError> {
             meta.mode
         )));
     }
-    let ok = raw.get("ok").and_then(JsonValue::as_bool).unwrap_or(true);
+    let ok = raw.req_bool("ok").map_err(IntentError::ParseError)?;
 
     let implications = raw
-        .get("implications")
-        .and_then(JsonValue::as_array)
-        .map(|arr| {
-            arr.iter()
-                .map(|im| ImplicationEntry {
-                    badge: str_or_empty(im, "badge"),
-                    target: str_or_empty(im, "target"),
-                    category: str_or_empty(im, "category"),
-                    statement: str_or_empty(im, "statement"),
-                })
-                .collect()
+        .req_array("implications")
+        .map_err(IntentError::ParseError)?
+        .iter()
+        .map(|im| ImplicationEntry {
+            badge: str_or_empty(im, "badge"),
+            target: str_or_empty(im, "target"),
+            category: str_or_empty(im, "category"),
+            statement: str_or_empty(im, "statement"),
         })
-        .unwrap_or_default();
+        .collect();
 
     let topology_checks = raw
-        .get("topology_checks")
-        .and_then(JsonValue::as_array)
-        .map(|arr| {
-            arr.iter()
-                .map(|tc| TopologyCheckEntry {
-                    badge: str_or_empty(tc, "badge"),
-                    status: str_or_empty(tc, "status"),
-                    message: str_or_empty(tc, "message"),
-                })
-                .collect()
+        .req_array("topology_checks")
+        .map_err(IntentError::ParseError)?
+        .iter()
+        .map(|tc| TopologyCheckEntry {
+            badge: str_or_empty(tc, "badge"),
+            status: str_or_empty(tc, "status"),
+            message: str_or_empty(tc, "message"),
         })
-        .unwrap_or_default();
+        .collect();
 
     let impossibilities = raw
-        .get("impossibilities")
-        .and_then(JsonValue::as_array)
-        .map(|arr| {
-            arr.iter()
-                .map(|imp| ImpossibilityEntry {
-                    badge: str_or_empty(imp, "badge"),
-                    target: str_or_empty(imp, "target"),
-                    check: str_or_empty(imp, "check"),
-                    message: str_or_empty(imp, "message"),
-                    suggested_fix: opt_str(imp, "suggested_fix"),
-                })
-                .collect()
+        .req_array("impossibilities")
+        .map_err(IntentError::ParseError)?
+        .iter()
+        .map(|imp| ImpossibilityEntry {
+            badge: str_or_empty(imp, "badge"),
+            target: str_or_empty(imp, "target"),
+            check: str_or_empty(imp, "check"),
+            message: str_or_empty(imp, "message"),
+            suggested_fix: opt_str(imp, "suggested_fix"),
         })
-        .unwrap_or_default();
+        .collect();
 
-    let cost_breakdown = raw
-        .get("cost_breakdown")
-        .and_then(JsonValue::as_array)
-        .map(|arr| {
-            arr.iter()
-                .map(|cb| CostBreakdownEntry {
-                    badge: str_or_empty(cb, "badge"),
-                    guarantee: str_or_empty(cb, "guarantee"),
-                    memory_bytes: cb
-                        .get("memory_bytes")
-                        .and_then(JsonValue::as_u64)
-                        .unwrap_or(0),
-                    latency_delta_micros: parse_scaled_decimal_i64(cb.get("latency_delta_ms"), 3),
-                    notes: opt_str(cb, "notes"),
-                    raw: cb.clone(),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut cost_breakdown = Vec::new();
+    for cb in raw
+        .req_array("cost_breakdown")
+        .map_err(IntentError::ParseError)?
+    {
+        cost_breakdown.push(CostBreakdownEntry {
+            badge: str_or_empty(cb, "badge"),
+            guarantee: str_or_empty(cb, "guarantee"),
+            memory_bytes: cb
+                .get("memory_bytes")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0),
+            latency_delta_micros: parse_scaled_decimal_i64(cb.get("latency_delta_ms"), 3)?,
+            notes: opt_str(cb, "notes"),
+            raw: cb.clone(),
+        });
+    }
 
     let extern_assumptions = parse_externs(&raw);
     let critic_objectives = parse_critics(&raw);
@@ -890,7 +1039,8 @@ fn parse_imply_report(raw: JsonValue) -> Result<ImplyReport, IntentError> {
     })
 }
 
-fn parse_lint_spec_report(raw: JsonValue) -> Result<LintSpecReport, IntentError> {
+/// Parses and strictly validates a `lint` report JSON object (fail-closed).
+pub fn parse_lint_spec_report(raw: JsonValue) -> Result<LintSpecReport, IntentError> {
     let meta = parse_meta(&raw)?;
     if meta.mode != "lint" {
         return Err(IntentError::ParseError(format!(
@@ -898,121 +1048,106 @@ fn parse_lint_spec_report(raw: JsonValue) -> Result<LintSpecReport, IntentError>
             meta.mode
         )));
     }
-    let ok = raw.get("ok").and_then(JsonValue::as_bool).unwrap_or(true);
+    let ok = raw.req_bool("ok").map_err(IntentError::ParseError)?;
 
     let unsat_cores = raw
-        .get("unsat_cores")
-        .and_then(JsonValue::as_array)
-        .map(|arr| {
-            arr.iter()
-                .map(|uc| {
-                    let core_clauses = uc
-                        .get("core_clauses")
-                        .and_then(JsonValue::as_array)
-                        .map(|clauses| {
-                            clauses
-                                .iter()
-                                .map(|cl| CoreClause {
-                                    id: str_or_empty(cl, "id"),
-                                    line: cl.get("line").and_then(JsonValue::as_u64).unwrap_or(0),
-                                    raw: str_or_empty(cl, "raw"),
-                                })
-                                .collect()
+        .req_array("unsat_cores")
+        .map_err(IntentError::ParseError)?
+        .iter()
+        .map(|uc| {
+            let core_clauses = uc
+                .get("core_clauses")
+                .and_then(JsonValue::as_array)
+                .map(|clauses| {
+                    clauses
+                        .iter()
+                        .map(|cl| CoreClause {
+                            id: str_or_empty(cl, "id"),
+                            line: cl.get("line").and_then(JsonValue::as_u64).unwrap_or(0),
+                            raw: str_or_empty(cl, "raw"),
                         })
-                        .unwrap_or_default();
-                    UnsatCoreEntry {
-                        badge: str_or_empty(uc, "badge"),
-                        target: str_or_empty(uc, "target"),
-                        kind: str_or_empty(uc, "kind"),
-                        reason: str_or_empty(uc, "reason"),
-                        core_clauses,
-                        lean_refutation_scaffold: opt_str(uc, "lean_refutation_scaffold"),
-                    }
+                        .collect()
                 })
-                .collect()
+                .unwrap_or_default();
+            UnsatCoreEntry {
+                badge: str_or_empty(uc, "badge"),
+                target: str_or_empty(uc, "target"),
+                kind: str_or_empty(uc, "kind"),
+                reason: str_or_empty(uc, "reason"),
+                core_clauses,
+                lean_refutation_scaffold: opt_str(uc, "lean_refutation_scaffold"),
+            }
         })
-        .unwrap_or_default();
+        .collect();
 
     let reachability = raw
-        .get("reachability")
-        .and_then(JsonValue::as_array)
-        .map(|arr| {
-            arr.iter()
-                .map(|rr| ReachabilityEntry {
-                    badge: str_or_empty(rr, "badge"),
-                    machine: str_or_empty(rr, "machine"),
-                    handler: str_or_empty(rr, "handler"),
-                    cmd_id: rr.get("cmd_id").and_then(JsonValue::as_u64).unwrap_or(0),
-                    status: str_or_empty(rr, "status"),
-                    steps_from_init: rr.get("steps_from_init").and_then(JsonValue::as_u64),
-                    certified: rr
-                        .get("certified")
-                        .and_then(JsonValue::as_bool)
-                        .unwrap_or(false),
-                    inductively_proved_unreachable: rr
-                        .get("inductively_proved_unreachable")
-                        .and_then(JsonValue::as_bool)
-                        .unwrap_or(false),
-                    lean_witness_stub: opt_str(rr, "lean_witness_stub"),
-                })
-                .collect()
+        .req_array("reachability")
+        .map_err(IntentError::ParseError)?
+        .iter()
+        .map(|rr| ReachabilityEntry {
+            badge: str_or_empty(rr, "badge"),
+            machine: str_or_empty(rr, "machine"),
+            handler: str_or_empty(rr, "handler"),
+            cmd_id: rr.get("cmd_id").and_then(JsonValue::as_u64).unwrap_or(0),
+            status: str_or_empty(rr, "status"),
+            steps_from_init: rr.get("steps_from_init").and_then(JsonValue::as_u64),
+            certified: rr
+                .get("certified")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
+            inductively_proved_unreachable: rr
+                .get("inductively_proved_unreachable")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
+            lean_witness_stub: opt_str(rr, "lean_witness_stub"),
         })
-        .unwrap_or_default();
+        .collect();
 
     let garden_of_eden = raw
-        .get("garden_of_eden")
-        .and_then(JsonValue::as_array)
-        .map(|arr| {
-            arr.iter()
-                .map(|ge| GardenOfEdenEntry {
-                    badge: str_or_empty(ge, "badge"),
-                    machine: str_or_empty(ge, "machine"),
-                    handler: str_or_empty(ge, "handler"),
-                    cmd_id: ge.get("cmd_id").and_then(JsonValue::as_u64).unwrap_or(0),
-                    line: ge.get("line").and_then(JsonValue::as_u64).unwrap_or(0),
-                    bounded_depth_checked: ge
-                        .get("bounded_depth_checked")
-                        .and_then(JsonValue::as_u64)
-                        .unwrap_or(0),
-                    inductively_proved_unreachable: ge
-                        .get("inductively_proved_unreachable")
-                        .and_then(JsonValue::as_bool)
-                        .unwrap_or(false),
-                    inductive_invariant: opt_str(ge, "inductive_invariant"),
-                    reason: str_or_empty(ge, "reason"),
-                    lean_refutation_scaffold: opt_str(ge, "lean_refutation_scaffold"),
-                })
-                .collect()
+        .req_array("garden_of_eden")
+        .map_err(IntentError::ParseError)?
+        .iter()
+        .map(|ge| GardenOfEdenEntry {
+            badge: str_or_empty(ge, "badge"),
+            machine: str_or_empty(ge, "machine"),
+            handler: str_or_empty(ge, "handler"),
+            cmd_id: ge.get("cmd_id").and_then(JsonValue::as_u64).unwrap_or(0),
+            line: ge.get("line").and_then(JsonValue::as_u64).unwrap_or(0),
+            bounded_depth_checked: ge
+                .get("bounded_depth_checked")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0),
+            inductively_proved_unreachable: ge
+                .get("inductively_proved_unreachable")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
+            inductive_invariant: opt_str(ge, "inductive_invariant"),
+            reason: str_or_empty(ge, "reason"),
+            lean_refutation_scaffold: opt_str(ge, "lean_refutation_scaffold"),
         })
-        .unwrap_or_default();
+        .collect();
 
     let vacuity_issues = raw
-        .get("vacuity_issues")
-        .and_then(JsonValue::as_array)
-        .map(|arr| {
-            arr.iter()
-                .map(|vi| VacuityIssueEntry {
-                    badge: str_or_empty(vi, "badge"),
-                    target: str_or_empty(vi, "target"),
-                    reason: str_or_empty(vi, "reason"),
-                })
-                .collect()
+        .req_array("vacuity_issues")
+        .map_err(IntentError::ParseError)?
+        .iter()
+        .map(|vi| VacuityIssueEntry {
+            badge: str_or_empty(vi, "badge"),
+            target: str_or_empty(vi, "target"),
+            reason: str_or_empty(vi, "reason"),
         })
-        .unwrap_or_default();
+        .collect();
 
     let lean_stubs = raw
-        .get("lean_stubs")
-        .and_then(JsonValue::as_array)
-        .map(|arr| {
-            arr.iter()
-                .map(|st| LeanStubEntry {
-                    target: str_or_empty(st, "target"),
-                    kind: str_or_empty(st, "kind"),
-                    lean: str_or_empty(st, "lean"),
-                })
-                .collect()
+        .req_array("lean_stubs")
+        .map_err(IntentError::ParseError)?
+        .iter()
+        .map(|st| LeanStubEntry {
+            target: str_or_empty(st, "target"),
+            kind: str_or_empty(st, "kind"),
+            lean: str_or_empty(st, "lean"),
         })
-        .unwrap_or_default();
+        .collect();
 
     let extern_assumptions = parse_externs(&raw);
     let critic_objectives = parse_critics(&raw);

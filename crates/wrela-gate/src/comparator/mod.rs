@@ -1397,19 +1397,13 @@ pub fn sync_trusted_wrela_oleans(repo_root: &Path) -> Result<(), ComparatorError
     Ok(())
 }
 
-/// Returns `true` iff the exact `Wrela` + `Wrela.Constitution.Lift` `.olean` transitive
-/// closure exists and is at least as new as its corresponding `.lean` sources and build files.
+/// Returns `true` iff `wrela_oleans_fresh(repo_root)` holds AND `Wrela/Constitution/Lift.olean`
+/// exists and is at least as new as `Wrela.lean`, build manifests, and EVERY walked
+/// `Wrela/**/*.lean` source (excluding `DiffRunner.lean`).
 pub fn wrela_lift_oleans_fresh(repo_root: &Path) -> bool {
-    const LIFT_MODULES: &[&str] = &[
-        "Wrela",
-        "Wrela/Isa/Rv64",
-        "Wrela/Semantics",
-        "Wrela/Constitution/Defaults",
-        "Wrela/Constitution/Bridge",
-        "Wrela/Core/DataAndStreams",
-        "Wrela/Core/HyperProbReflect",
-        "Wrela/Constitution/Lift",
-    ];
+    if !wrela_oleans_fresh(repo_root) {
+        return false;
+    }
     let olean_root = repo_root.join(".lake").join("build").join("lib").join("lean");
     let lift_olean = olean_root
         .join("Wrela")
@@ -1426,14 +1420,21 @@ pub fn wrela_lift_oleans_fresh(repo_root: &Path) -> bool {
             return false;
         }
     }
-    for &stem in LIFT_MODULES {
-        let Some(src_mtime) = file_mtime(&repo_root.join(format!("{stem}.lean"))) else {
+    let wrela_dir = repo_root.join("Wrela");
+    let mut lean_files = Vec::new();
+    if collect_lean_sources_rec(&wrela_dir, "Wrela", &mut lean_files).is_err()
+        || lean_files.is_empty()
+    {
+        return false;
+    }
+    for (rel, src_path) in lean_files {
+        if rel == EXCLUDED_DIFF_RUNNER_PATH {
+            continue;
+        }
+        let Some(src_mtime) = file_mtime(&src_path) else {
             return false;
         };
-        let Some(olean_mtime) = file_mtime(&olean_root.join(format!("{stem}.olean"))) else {
-            return false;
-        };
-        if src_mtime > olean_mtime || src_mtime > lift_mtime {
+        if src_mtime > lift_mtime {
             return false;
         }
     }
@@ -3205,9 +3206,8 @@ pub fn emit_refute_challenge_lean(spec: &LoweredSpec) -> Result<String, Comparat
     emit_refute_challenge_lean_from_term(&spec_term)
 }
 
-/// Emits a `Challenge.lean` file for 6-kernel CAS refutation proof verification
-/// from an explicit Lean `Wrela.Semantics.WrelaSpec` expression.
-pub fn emit_refute_challenge_lean_from_term(spec_term: &str) -> Result<String, ComparatorError> {
+/// Internal helper emitting `Challenge.lean` for `SpecImpossible` with defensive parenthesization.
+fn emit_refute_challenge_lean_from_term(spec_term: &str) -> Result<String, ComparatorError> {
     let trimmed = spec_term.trim();
     if trimmed.is_empty() {
         return Err(ComparatorError::InvalidInput(
@@ -3217,7 +3217,7 @@ pub fn emit_refute_challenge_lean_from_term(spec_term: &str) -> Result<String, C
     Ok(format!(
         "import Wrela.Constitution.Lift\n\n\
 theorem spec_impossible :\n\
-    Wrela.Constitution.Lift.SpecImpossible {trimmed} := sorry\n"
+    Wrela.Constitution.Lift.SpecImpossible ({trimmed}) := sorry\n"
     ))
 }
 
@@ -3271,9 +3271,39 @@ pub fn verify_and_admit_refutation(
     stdlib_mounts: &[StdlibMount],
 ) -> Result<AdmittedRefutation, ComparatorError> {
     let start = Instant::now();
+
+    // Cryptographically bind `spec_bytes` -> `checked.behavior_id` and `checked.lowered`
+    // so an attacker can NEVER admit a refutation under a mismatched `behavior_id` or `LoweredSpec`.
+    let defaults_path = repo_root.join("wrela").join("defaults.wrela");
+    let defaults_bytes = fs::read(&defaults_path).map_err(|e| ComparatorError::Io {
+        path: Some(defaults_path),
+        message: format!("failed to read wrela/defaults.wrela: {e}"),
+    })?;
+    let spec_src = std::str::from_utf8(spec_bytes).map_err(|e| {
+        ComparatorError::InvalidInput(format!("refutation spec_bytes is not valid UTF-8: {e}"))
+    })?;
+    let checked = wrela_spec::check_source(spec_src, &defaults_bytes).map_err(|e| {
+        ComparatorError::InvalidInput(format!(
+            "refutation spec_bytes failed wrela_spec::check_source: {e}"
+        ))
+    })?;
+    if checked.behavior_id != behavior_id {
+        return Err(ComparatorError::InvalidInput(format!(
+            "refutation behavior_id mismatch: supplied {behavior_id}, parsed spec_bytes has {}",
+            checked.behavior_id
+        )));
+    }
+    if checked.lowered != *spec {
+        return Err(ComparatorError::InvalidInput(format!(
+            "refutation LoweredSpec mismatch: supplied spec '{}' diverges from parsed spec_bytes '{}'",
+            spec.name(),
+            checked.lowered.name()
+        )));
+    }
+
     let artifacts = verify_refutation_proof(
         repo_root,
-        spec,
+        &checked.lowered,
         solution_lean,
         precomputed_solution_export,
         stdlib_mounts,
@@ -3458,50 +3488,124 @@ pub struct AdmittedLift {
     pub verdict: ComparatorVerdict,
 }
 
-/// Cryptographically validates a prior-epoch verified v2 `AppAdmission` receipt in `.cas/`,
-/// verifies `Wrela.Constitution.Lift.totalCorrect_v2_to_v3` + `withinBudget_v2_to_v3` on its
-/// exact `(spec, words, cost_bound)` across ALL **6/6 independent parallel sandboxed kernels**,
-/// and atomically chains & admits a verified `LiftReceipt` + `LiftAdmission` receipt into
-/// `.cas/heads/lift/<behavior_id>` bound to the current `kernel_id`!
+/// Cryptographically validates a verified `AppAdmission` receipt in `.cas/` whose
+/// `source_kernel_id` equals the current `target_kernel_id` (refusing arbitrary untrusted or
+/// revoked prior epochs unless explicitly attested via `verify_and_lift_receipt_with_trusted_epochs`),
+/// verifies `Wrela.Constitution.Lift.totalCorrect_v2_to_v3` + `withinBudget_v2_to_v3` across ALL
+/// **6/6 independent parallel sandboxed kernels**, and atomically admits a verified `LiftReceipt`
+/// + `LiftAdmission` receipt into `.cas/heads/lift/<behavior_id>`.
 pub fn verify_and_lift_receipt(
     repo_root: &Path,
     cas: &CasStore,
     source_receipt_id: Digest,
     spec: &LoweredSpec,
 ) -> Result<AdmittedLift, ComparatorError> {
+    let target_kernel_id = kernel_identity_digest(repo_root)
+        .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute kernel_id: {e}")))?;
+    verify_and_lift_receipt_with_trusted_epochs(
+        repo_root,
+        cas,
+        source_receipt_id,
+        spec,
+        &[target_kernel_id],
+    )
+}
+
+/// Cryptographically validates an anchored prior-epoch verified v2 `AppAdmission` receipt in
+/// `.cas/` whose `source_kernel_id` is explicitly attested in `trusted_source_kernel_ids`,
+/// parses & binds its verified `spec_digest` blob via `wrela_spec::check_source`, checks
+/// `cost_bound.within_budget(spec)` and transitive `checker_mode` trust (preserving
+/// `source_receipt.body.checker_mode` without laundering), verifies
+/// `Wrela.Constitution.Lift.totalCorrect_v2_to_v3` + `withinBudget_v2_to_v3` across ALL
+/// **6/6 independent parallel sandboxed kernels**, and atomically chains & admits a verified
+/// `LiftReceipt` + `LiftAdmission` receipt into `.cas/heads/lift/<behavior_id>` bound to the
+/// current `kernel_id`.
+pub fn verify_and_lift_receipt_with_trusted_epochs(
+    repo_root: &Path,
+    cas: &CasStore,
+    source_receipt_id: Digest,
+    spec: &LoweredSpec,
+    trusted_source_kernel_ids: &[KernelId],
+) -> Result<AdmittedLift, ComparatorError> {
     let start = Instant::now();
 
-    // 1. Validate prior-epoch source v2 receipt integrity in `.cas/` (receipts/ + objects/ + binary).
-    let source_receipt = cas
+    // 1. Validate prior-epoch source v2 receipt integrity, App/Archive anchoring,
+    //    `checker_mode` trust, required digests, and ALL referenced objects in `.cas/`.
+    let raw_source = cas
         .get_verified_receipt(source_receipt_id)
         .map_err(ComparatorError::Cas)?;
-    let src_obj_bytes = cas
-        .get_verified_object(source_receipt_id)
-        .map_err(ComparatorError::Cas)?;
-    if src_obj_bytes != source_receipt.body.canonical_json_bytes() {
-        return Err(ComparatorError::Cas(CasError::CorruptReceipt {
-            path: cas.receipt_path(source_receipt_id),
-            reason: "source receipt objects/ copy diverges from receipts/ canonical body"
-                .to_string(),
-        }));
-    }
-    if source_receipt.body.kind != ReceiptKind::AppAdmission {
+    if raw_source.body.kind != ReceiptKind::AppAdmission {
         return Err(ComparatorError::InvalidInput(format!(
             "source receipt {source_receipt_id} must be an AppAdmission receipt (found '{}')",
-            source_receipt.body.kind.as_str()
+            raw_source.body.kind.as_str()
         )));
     }
-    let behavior_id = source_receipt.body.behavior_id.ok_or_else(|| {
+    let behavior_id = raw_source.body.behavior_id.ok_or_else(|| {
         ComparatorError::InvalidInput(format!(
             "source receipt {source_receipt_id} missing behavior_id"
         ))
     })?;
-    if !source_receipt.body.sandboxed
-        || source_receipt.body.kernels_total < MIN_PARANOID_KERNELS as u64
-        || source_receipt.body.kernels_ok != source_receipt.body.kernels_total
-    {
+    let source_receipt = cas
+        .verify_source_app_receipt_for_lift(behavior_id, source_receipt_id)
+        .map_err(ComparatorError::Cas)?;
+
+    // 2. Enforce attested `trusted_source_kernel_ids` epoch allowlist (rejects untrusted/revoked epochs).
+    if !trusted_source_kernel_ids.contains(&source_receipt.body.kernel_id) {
         return Err(ComparatorError::InvalidInput(format!(
-            "source receipt {source_receipt_id} fails sandboxed {MIN_PARANOID_KERNELS}-kernel quorum"
+            "source receipt {source_receipt_id} kernel_id {} is not in trusted_source_kernel_ids allowlist",
+            source_receipt.body.kernel_id
+        )));
+    }
+
+    // 3. Parse verified spec blob at `source_receipt.body.spec_digest` and cryptographically bind
+    //    `behavior_id`, `deploy_id`, `LoweredSpec`, and `cost_bound.within_budget(spec)`.
+    let spec_digest = source_receipt.body.spec_digest.ok_or_else(|| {
+        ComparatorError::InvalidInput(format!(
+            "source receipt {source_receipt_id} missing required spec_digest"
+        ))
+    })?;
+    let spec_bytes = cas
+        .get_verified_object(spec_digest)
+        .map_err(ComparatorError::Cas)?;
+    let spec_src = std::str::from_utf8(&spec_bytes).map_err(|e| {
+        ComparatorError::InvalidInput(format!(
+            "source receipt {source_receipt_id} spec blob is not valid UTF-8: {e}"
+        ))
+    })?;
+    let defaults_path = repo_root.join("wrela").join("defaults.wrela");
+    let defaults_bytes = fs::read(&defaults_path).map_err(|e| ComparatorError::Io {
+        path: Some(defaults_path),
+        message: format!("failed to read wrela/defaults.wrela: {e}"),
+    })?;
+    let checked = wrela_spec::check_source(spec_src, &defaults_bytes).map_err(|e| {
+        ComparatorError::InvalidInput(format!(
+            "source receipt {source_receipt_id} spec blob failed wrela_spec::check_source: {e}"
+        ))
+    })?;
+    if checked.behavior_id != behavior_id {
+        return Err(ComparatorError::InvalidInput(format!(
+            "source receipt {source_receipt_id} behavior_id {behavior_id} diverges from parsed spec blob {}",
+            checked.behavior_id
+        )));
+    }
+    if source_receipt.body.deploy_id != Some(checked.deploy_id) {
+        return Err(ComparatorError::InvalidInput(format!(
+            "source receipt {source_receipt_id} deploy_id {:?} diverges from parsed spec blob {}",
+            source_receipt.body.deploy_id, checked.deploy_id
+        )));
+    }
+    if checked.lowered != *spec {
+        return Err(ComparatorError::InvalidInput(format!(
+            "lift LoweredSpec mismatch: supplied spec '{}' diverges from source receipt spec '{}'",
+            spec.name(),
+            checked.lowered.name()
+        )));
+    }
+    if !source_receipt.body.cost_bound.within_budget(&checked.lowered) {
+        return Err(ComparatorError::InvalidInput(format!(
+            "source receipt {source_receipt_id} cost_bound {} exceeds budget of spec '{}'",
+            source_receipt.body.cost_bound.to_csv(),
+            checked.lowered.name()
         )));
     }
 
@@ -3511,11 +3615,13 @@ pub fn verify_and_lift_receipt(
     let words = decode_program_bytes(&bin_bytes)
         .map_err(|e| ComparatorError::InvalidInput(format!("invalid source binary: {e}")))?;
 
-    // 2. Emit lift Challenge.lean + Solution.lean invoking `Wrela.Constitution.Lift.totalCorrect_v2_to_v3`.
-    let challenge_lean = emit_lift_challenge_lean(spec, &words, &source_receipt.body.cost_bound)?;
-    let solution_lean = emit_lift_solution_lean(spec, &words, &source_receipt.body.cost_bound)?;
+    // 4. Emit lift Challenge.lean + Solution.lean invoking `Wrela.Constitution.Lift.totalCorrect_v2_to_v3`.
+    let challenge_lean =
+        emit_lift_challenge_lean(&checked.lowered, &words, &source_receipt.body.cost_bound)?;
+    let solution_lean =
+        emit_lift_solution_lean(&checked.lowered, &words, &source_receipt.body.cost_bound)?;
 
-    // 3. Verify across ALL 6/6 independent parallel sandboxed kernels!
+    // 5. Verify across ALL 6/6 independent parallel sandboxed kernels!
     sync_trusted_wrela_lift_oleans(repo_root)?;
     let artifacts = verify_challenge_and_solution_impl(
         repo_root,
@@ -3529,7 +3635,7 @@ pub fn verify_and_lift_receipt(
         Some(&["Wrela.Constitution.Lift.totalCorrect_v2_to_v3"]),
     )?;
 
-    // 4. Chain canonical `LiftReceipt` referencing original v2 `source_receipt_id` + 6/6 lift proof exports.
+    // 6. Chain canonical `LiftReceipt` referencing original v2 `source_receipt_id` + 6/6 lift proof exports.
     let target_kernel_id = kernel_identity_digest(repo_root)
         .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute kernel_id: {e}")))?;
     let ch_stored = CasStore::encode_export_for_storage(&artifacts.challenge_export)
@@ -3571,7 +3677,8 @@ pub fn verify_and_lift_receipt(
             behavior_id: Some(behavior_id),
             deploy_id: source_receipt.body.deploy_id,
             kernel_id: target_kernel_id,
-            checker_mode: "root".to_string(),
+            // Preserve verified source `checker_mode` verbatim (never launder `k1:<hex>` -> `"root"`).
+            checker_mode: source_receipt.body.checker_mode.clone(),
             sandboxed: true,
             spec_digest: source_receipt.body.spec_digest,
             bin_digest: source_receipt.body.bin_digest,

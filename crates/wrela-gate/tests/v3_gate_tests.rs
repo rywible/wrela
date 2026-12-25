@@ -1,26 +1,35 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use wrela_gate::cas::{
-    AdmissionReceipt, CasError, CasStore, HeadSlot, ReceiptBody, ReceiptKind, ReceiptTelemetry,
+    AdmissionReceipt, CasError, CasStore, HeadSlot, LiftReceipt, ReceiptBody, ReceiptKind,
+    ReceiptTelemetry,
 };
 use wrela_gate::comparator::{
-    emit_lift_challenge_lean, emit_lift_solution_lean, emit_refute_challenge_lean,
-    verify_and_admit_refutation, verify_and_lift_receipt, verify_refutation_proof,
+    ComparatorError, emit_lift_challenge_lean, emit_lift_solution_lean, emit_refute_challenge_lean,
+    verify_and_admit_refutation, verify_and_lift_receipt,
+    verify_and_lift_receipt_with_trusted_epochs, verify_refutation_proof, wrela_lift_oleans_fresh,
 };
 use wrela_gate::elf::{
-    QEMU_RISCV64_CPU_FLAGS, decode_program_bytes, encode_program_bytes, is_forbidden_system_word,
+    ELF_HDR_SIZE, ElfError, ElfMode, QEMU_RISCV64_CPU_FLAGS, RAM_SIZE, build_static_elf64,
+    decode_program_bytes, encode_program_bytes, is_compressed_rvc_word, is_forbidden_system_word,
     is_zkr_seed_word, read_program_file, run_machine_qemu, run_pure_qemu, run_pure_qemu_v2,
 };
-use wrela_gate::intent::{IntentError, IntentOptions, run_imply, run_lint_spec, run_probe};
+use wrela_gate::intent::{
+    IntentError, IntentOptions, parse_imply_report, parse_intent_json, parse_lint_spec_report,
+    parse_probe_report, parse_scaled_decimal_i64, run_imply, run_lint_spec, run_probe,
+};
+use wrela_gate::json::JsonValue;
 use wrela_gate::kernel_id::{
     EXCLUDED_INTENT_PATH, KernelId, compute_kernel_identity, is_excluded_non_tcb_path,
     kernel_identity_digest,
 };
 use wrela_gate::policy::{
-    BinomialEvalSample, CompositionStyle, ConfidenceLevel, OptimizationDirection,
+    BinomialEvalSample, CompositionStyle, ConfidenceLevel, IsaProfile, OptimizationDirection,
     ScalarMetricSample, SprtVerdict, StatisticalGateConfig, StatisticalRejectionReason,
     classify_rv64_niche, empirical_bernstein_interval, evaluate_binomial_promotion,
     evaluate_metric_promotion, hoeffding_interval, isqrt_ceil_u128, isqrt_floor_u128,
@@ -115,7 +124,7 @@ fn impossible_pigeonhole_lowered_spec() -> LoweredSpec {
 fn elf_executes_real_zbb_seats_and_rvv_dot_product_and_zkr_seed_on_qemu() {
     assert_eq!(
         QEMU_RISCV64_CPU_FLAGS,
-        "rv64,zbb=true,v=true,vlen=128,zkr=true"
+        "rv64,c=false,zbb=true,v=true,vlen=128,zkr=true"
     );
     let root = repo_root();
     let out_dir = fresh_temp_dir("isa_bins");
@@ -137,6 +146,10 @@ fn elf_executes_real_zbb_seats_and_rvv_dot_product_and_zkr_seed_on_qemu() {
     let (_, zbb_words) =
         read_program_file(&zbb_dir.join("prog.bin")).expect("decode Zbb seats prog.bin");
     assert_eq!(zbb_words.len(), 35);
+    assert_eq!(
+        classify_rv64_niche(&zbb_words, false, CompositionStyle::Standalone).isa_profile,
+        IsaProfile::Rv64IZbb
+    );
 
     // Reserve on empty bitset [0] -> picks smallest free seat 0, post_state = [1]
     let r0 = run_machine_qemu(&zbb_words, &[0], 0, [0, 0, 0], 1, 0).expect("zbb seats reserve 0");
@@ -188,6 +201,10 @@ fn elf_executes_real_zbb_seats_and_rvv_dot_product_and_zkr_seed_on_qemu() {
     let (_, rvv_words) =
         read_program_file(&rvv_dir.join("prog.bin")).expect("decode RVV dot_product prog.bin");
     assert_eq!(rvv_words.len(), 22);
+    assert_eq!(
+        classify_rv64_niche(&rvv_words, false, CompositionStyle::Standalone).isa_profile,
+        IsaProfile::Rv64IMV
+    );
 
     // n = 1: [7] . [9] = 63
     let d1 = run_pure_qemu_v2(&rvv_words, &[7, 9], [1, 1, 0, 0, 0], 1, false)
@@ -804,14 +821,17 @@ fn intent_bridge_live_probe_imply_lint_and_zero_scratch_leftovers_and_tcb_exclus
 #[test]
 fn live_six_kernel_refutation_proof_verification_and_cas_admission() {
     let root = repo_root();
-    let spec = impossible_pigeonhole_lowered_spec();
+    let defaults_bytes = fs::read(root.join("wrela/defaults.wrela")).expect("read defaults.wrela");
     let spec_bytes = fs::read(root.join("cas_seed/cheats/v3/impossible_spec.wrela"))
         .expect("read impossible_spec.wrela");
-    let bid = BehaviorId::new(sha256(&spec_bytes));
+    let spec_src = std::str::from_utf8(&spec_bytes).expect("utf8 impossible_spec.wrela");
+    let checked = check_source(spec_src, &defaults_bytes).expect("check impossible_spec.wrela");
+    let spec = checked.lowered;
+    let bid = checked.behavior_id;
 
     let challenge = emit_refute_challenge_lean(&spec).expect("emit refute challenge");
     assert!(challenge.contains("import Wrela.Constitution.Lift"));
-    assert!(challenge.contains("Wrela.Constitution.Lift.SpecImpossible"));
+    assert!(challenge.contains("Wrela.Constitution.Lift.SpecImpossible ("));
 
     // Extract the exact spec term from Challenge.lean so Solution proves the exact same statement.
     let spec_term = wrela_spec::emit_wrela_spec_lean(&spec);
@@ -822,7 +842,7 @@ open Wrela.Semantics
 open Wrela.Constitution.Lift
 
 theorem spec_impossible :
-    Wrela.Constitution.Lift.SpecImpossible {spec_term} := by
+    Wrela.Constitution.Lift.SpecImpossible ({spec_term}) := by
   refine ⟨{{ arrays := [], scalars := [2#64] }}, ?_, ?_⟩
   · refine ⟨by decide, by decide, fun h => absurd h (by decide), by decide, rfl, rfl, ?_, by decide, ?_⟩
     · intro i hi; cases hi
@@ -831,28 +851,15 @@ theorem spec_impossible :
       subst hp
       simp [evalPred, evalCmp, evalExpr, EvalEnv.ofPure]
   · intro out hvalid
-    have hens := denotePureValid_implies_ensures hvalid
-    have hle3 : evalPred (EvalEnv.ofPure {{ arrays := [], scalars := [2#64] }} out)
-        (.cmp .le (.outWord 3) (.scalar 0)) :=
-      hens.2 _ (by simp)
-    have hlt01 : evalPred (EvalEnv.ofPure {{ arrays := [], scalars := [2#64] }} out)
-        (.cmp .lt (.outWord 0) (.outWord 1)) :=
-      hens.2 _ (by simp)
-    have hlt12 : evalPred (EvalEnv.ofPure {{ arrays := [], scalars := [2#64] }} out)
-        (.cmp .lt (.outWord 1) (.outWord 2)) :=
-      hens.2 _ (by simp)
-    have hlt23 : evalPred (EvalEnv.ofPure {{ arrays := [], scalars := [2#64] }} out)
-        (.cmp .lt (.outWord 2) (.outWord 3)) :=
-      hens.2 _ (by simp)
-    simp only [evalPred, evalCmp, evalExpr, EvalEnv.ofPure, List.getD_cons_zero] at hle3 hlt01 hlt12 hlt23
-    have hle3' : (out.getD 3 0#64).toNat ≤ 2 := by
-      simp only [BitVec.ule, decide_eq_true_eq] at hle3; exact hle3
-    have hlt01' : (out.getD 0 0#64).toNat < (out.getD 1 0#64).toNat := by
-      simp only [BitVec.ult, decide_eq_true_eq] at hlt01; exact hlt01
-    have hlt12' : (out.getD 1 0#64).toNat < (out.getD 2 0#64).toNat := by
-      simp only [BitVec.ult, decide_eq_true_eq] at hlt12; exact hlt12
-    have hlt23' : (out.getD 2 0#64).toNat < (out.getD 3 0#64).toNat := by
-      simp only [BitVec.ult, decide_eq_true_eq] at hlt23; exact hlt23
+    have hens := (denotePureValid_implies_ensures hvalid).2
+    simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq] at hens
+    obtain ⟨hbound, hinc, _⟩ := hens
+    have hle3 := hbound 3 (by simp [evalExpr]) (by simp [evalExpr])
+    have hlt01 := hinc 0 (by simp [evalExpr]) (by simp [evalExpr])
+    have hlt12 := hinc 1 (by simp [evalExpr]) (by simp [evalExpr])
+    have hlt23 := hinc 2 (by simp [evalExpr]) (by simp [evalExpr])
+    simp [evalPred, evalPredBool, evalCmp, evalExpr, evalArith, EvalEnv.ofPure,
+      EvalEnv.pushBVar, BitVec.ule, BitVec.ult] at hle3 hlt01 hlt12 hlt23
     omega
 "#
     );
@@ -861,7 +868,7 @@ theorem spec_impossible :
     let sorry_solution = format!(
         "import Wrela.Constitution.Lift\n\
 theorem spec_impossible :\n\
-    Wrela.Constitution.Lift.SpecImpossible {spec_term} := sorry\n"
+    Wrela.Constitution.Lift.SpecImpossible ({spec_term}) := sorry\n"
     );
     assert!(
         verify_refutation_proof(&root, &spec, Some(&sorry_solution), None, &[]).is_err(),
@@ -909,7 +916,7 @@ theorem spec_impossible :\n\
 
 // ---------------------------------------------------------------------------
 // 6. Live 6/6 Independent Sandboxed Kernel Prior-Epoch Receipt Lifting
-//    (`verify_and_lift_receipt` invoking `Wrela.Constitution.Lift.totalCorrect_v2_to_v3`)
+//    (`verify_and_lift_receipt_with_trusted_epochs` + `recover_lift_head`)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -937,6 +944,7 @@ fn live_six_kernel_prior_epoch_receipt_lifting_into_cas_and_qemu_exec() {
     assert_ne!(prior_epoch_kid, current_kid);
 
     let spec_bytes = spec_src.as_bytes();
+    let fake_v2_challenge = b"{\"v2_challenge_export\":1}";
     let fake_v2_proof = b"{\"v2_proof_export\":1}";
     let v2_receipt = AdmissionReceipt::new(
         ReceiptBody {
@@ -949,7 +957,7 @@ fn live_six_kernel_prior_epoch_receipt_lifting_into_cas_and_qemu_exec() {
             sandboxed: true,
             spec_digest: Some(sha256(spec_bytes)),
             bin_digest: sha256(&bin_bytes),
-            challenge_export_digest: None,
+            challenge_export_digest: Some(sha256(fake_v2_challenge)),
             proof_export_digest: Some(sha256(fake_v2_proof)),
             solution_source_digest: None,
             stdlib_digest: None,
@@ -975,7 +983,7 @@ fn live_six_kernel_prior_epoch_receipt_lifting_into_cas_and_qemu_exec() {
     );
     cas.admit_verified_app(
         &v2_receipt,
-        &[&bin_bytes, spec_bytes, fake_v2_proof],
+        &[&bin_bytes, spec_bytes, fake_v2_challenge, fake_v2_proof],
         false,
         false,
     )
@@ -987,9 +995,21 @@ fn live_six_kernel_prior_epoch_receipt_lifting_into_cas_and_qemu_exec() {
         Err(CasError::KernelIdMismatch { .. })
     ));
 
-    // Lift the prior-epoch v2 receipt across ALL 6/6 independent parallel sandboxed kernels!
-    let lifted = verify_and_lift_receipt(&root, &cas, v2_receipt.receipt_id, &checked.lowered)
-        .expect("verify_and_lift_receipt MUST pass ALL 6/6 independent sandboxed kernels");
+    // Audit-G C1: `verify_and_lift_receipt` MUST reject untrusted/unattested prior_epoch_kid!
+    let untrusted_err =
+        verify_and_lift_receipt(&root, &cas, v2_receipt.receipt_id, &checked.lowered)
+            .expect_err("verify_and_lift_receipt MUST reject unattested prior-epoch kernel_id");
+    assert!(matches!(untrusted_err, ComparatorError::InvalidInput(_)));
+
+    // Lifting with an explicit attested `trusted_source_kernel_ids` allowlist passes ALL 6/6 kernels!
+    let lifted = verify_and_lift_receipt_with_trusted_epochs(
+        &root,
+        &cas,
+        v2_receipt.receipt_id,
+        &checked.lowered,
+        &[prior_epoch_kid],
+    )
+    .expect("verify_and_lift_receipt_with_trusted_epochs MUST pass ALL 6/6 independent sandboxed kernels");
 
     assert!(lifted.verdict.accepted);
     assert!(lifted.verdict.sandboxed);
@@ -1023,6 +1043,39 @@ fn live_six_kernel_prior_epoch_receipt_lifting_into_cas_and_qemu_exec() {
     assert!(cas.get_verified_object(orphan).is_err());
     assert!(cas.verify_lift_head(checked.behavior_id, Some(current_kid)).is_ok());
 
+    // Audit-G H4: Losing `.cas/heads/lift/<bid>` triggers RecoveryRequired and `recover_lift_head` restores it!
+    assert!(
+        cas.recover_lift_head(
+            checked.behavior_id,
+            lifted.outcome.receipt_id,
+            current_kid,
+            "should refuse healthy overwrite",
+            false,
+        )
+        .is_err(),
+        "recover_lift_head must refuse overwriting a healthy lift head without force_rollback"
+    );
+    let lift_head_path = cas.head_path(&HeadSlot::Lift(checked.behavior_id));
+    fs::remove_file(&lift_head_path).unwrap();
+    assert!(matches!(
+        cas.gc(false),
+        Err(CasError::RecoveryRequired { .. })
+    ));
+    assert!(matches!(
+        cas.verify_lift_head(checked.behavior_id, Some(current_kid)),
+        Err(CasError::RecoveryRequired { .. })
+    ));
+    cas.recover_lift_head(
+        checked.behavior_id,
+        lifted.outcome.receipt_id,
+        current_kid,
+        "operator recover lift head",
+        false,
+    )
+    .expect("recover_lift_head must restore missing lift head");
+    assert!(cas.verify_lift_head(checked.behavior_id, Some(current_kid)).is_ok());
+    assert!(cas.gc(false).is_ok());
+
     // Sanity check TempDirGuard leaves nothing behind
     let guard_host = fresh_temp_dir("scratch_guard_check");
     {
@@ -1037,4 +1090,1225 @@ fn live_six_kernel_prior_epoch_receipt_lifting_into_cas_and_qemu_exec() {
     assert!(!guard_host.join(".scratch").exists());
     let _ = fs::remove_dir_all(&guard_host);
     let _ = fs::remove_dir_all(&cas_dir);
+}
+
+// ---------------------------------------------------------------------------
+// 7. Audit-G C3 Regression: Block 2-byte Misaligned RVC Instruction Smuggling
+// ---------------------------------------------------------------------------
+
+#[test]
+fn audit_g_c3_rejects_rvc_smuggling_payloads_at_decode_elf_and_qemu_sigill() {
+    // 3 Audit-G RVC smuggling payloads: `c.nop` (0x0001) shifts PC by +2 so the next
+    // misaligned 32-bit word is `ecall` (0x0000_0073), `csrrs a0, cycle, x0` (0xc000_2573),
+    // or `csrrw a0, seed, x1` (0x0150_9573), followed by `c.nop` and `ret` (0x0000_8067).
+    let ret: u32 = 0x0000_8067;
+    let payloads: [(&str, [u32; 3]); 3] = [
+        ("c.nop + misaligned ecall", [0x0073_0001, 0x0001_0000, ret]),
+        (
+            "c.nop + misaligned csrrs cycle",
+            [0x2573_0001, 0x0001_c000, ret],
+        ),
+        (
+            "c.nop + misaligned csrrw seed x1",
+            [0x9573_0001, 0x0001_0150, ret],
+        ),
+    ];
+
+    let tmp_dir = fresh_temp_dir("rvc_smuggle");
+    let base_elf = build_static_elf64(
+        &[0x0000_0013, 0x0000_0013, ret],
+        &[0],
+        ElfMode::Pure {
+            meta_args: [1, 0, 0, 0, 0],
+            out_words: 1,
+            out_is_array: false,
+        },
+    )
+    .expect("valid 32-bit ELF baseline must build");
+    let code_file_off = (ELF_HDR_SIZE + RAM_SIZE) as usize;
+
+    for (idx, (label, words)) in payloads.iter().enumerate() {
+        assert!(
+            is_compressed_rvc_word(words[0]),
+            "{label}: word 0 must be detected as compressed RVC"
+        );
+        let raw_bytes = encode_program_bytes(words);
+        let dec_err = decode_program_bytes(&raw_bytes)
+            .expect_err(&format!("{label}: decode_program_bytes MUST reject RVC"));
+        assert!(matches!(dec_err, ElfError::InvalidBinary { .. }));
+
+        let elf_err = build_static_elf64(
+            words,
+            &[0],
+            ElfMode::Pure {
+                meta_args: [1, 0, 0, 0, 0],
+                out_words: 1,
+                out_is_array: false,
+            },
+        )
+        .expect_err(&format!("{label}: build_static_elf64 MUST reject RVC"));
+        assert!(matches!(elf_err, ElfError::InvalidBinary { .. }));
+
+        // Defense-in-depth: even if an attacker bypasses build_static_elf64 and patches an ELF
+        // image directly, QEMU with `QEMU_RISCV64_CPU_FLAGS` (`c=false`) MUST trap with SIGILL!
+        let mut patched_elf = base_elf.clone();
+        for (w_idx, &w) in words.iter().enumerate() {
+            let off = code_file_off + w_idx * 4;
+            patched_elf[off..off + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        let elf_path = tmp_dir.join(format!("smuggle_{idx}.elf"));
+        fs::write(&elf_path, &patched_elf).unwrap();
+        fs::set_permissions(&elf_path, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let output = Command::new("qemu-riscv64")
+            .args(["-cpu", QEMU_RISCV64_CPU_FLAGS])
+            .arg(&elf_path)
+            .output()
+            .expect("spawn qemu-riscv64 for SIGILL verification");
+        assert!(
+            !output.status.success(),
+            "{label}: QEMU c=false MUST NOT execute RVC payload"
+        );
+        // On Linux, SIGILL is signal 4 (or exit code 128+4 = 132 under some wrappers).
+        let is_sigill = output.status.signal() == Some(4) || output.status.code() == Some(132);
+        assert!(
+            is_sigill,
+            "{label}: expected SIGILL (signal 4 / code 132), got status={:?}, stderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    // Valid 32-bit Zbb, RVV 1.0, and Zkr `seed` words MUST NOT be flagged as RVC!
+    let cpop_x5_x6: u32 = (0x602 << 20) | (6 << 15) | (0x1 << 12) | (5 << 7) | 0x13;
+    let ctz_x5_x6: u32 = (0x601 << 20) | (6 << 15) | (0x1 << 12) | (5 << 7) | 0x13;
+    let vsetvli_x5_x11: u32 = (0x018 << 20) | (11 << 15) | (0x7 << 12) | (5 << 7) | 0x57;
+    let seed_x10: u32 = (0x015 << 20) | (0x1 << 12) | (10 << 7) | 0x73;
+    for w in [cpop_x5_x6, ctz_x5_x6, vsetvli_x5_x11, seed_x10, ret] {
+        assert!(!is_compressed_rvc_word(w));
+    }
+    let valid_bytes = encode_program_bytes(&[cpop_x5_x6, ctz_x5_x6, vsetvli_x5_x11, seed_x10, ret]);
+    assert!(decode_program_bytes(&valid_bytes).is_ok());
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+// ---------------------------------------------------------------------------
+// 8. Audit-G C2 + H5 Regression: Refutation Cryptographic Binding
+// ---------------------------------------------------------------------------
+
+#[test]
+fn audit_g_c2_refutation_rejects_mismatched_spec_bytes_behavior_id_and_lowered_spec() {
+    let root = repo_root();
+    let defaults_bytes = fs::read(root.join("wrela/defaults.wrela")).unwrap();
+    let argmin_bytes = fs::read(root.join("specs/search_argmin.wrela")).unwrap();
+    let argmin_checked = check_source(std::str::from_utf8(&argmin_bytes).unwrap(), &defaults_bytes)
+        .expect("check search_argmin");
+    let imp_bytes = fs::read(root.join("cas_seed/cheats/v3/impossible_spec.wrela")).unwrap();
+    let imp_checked = check_source(std::str::from_utf8(&imp_bytes).unwrap(), &defaults_bytes)
+        .expect("check impossible_spec");
+
+    let cas_dir = fresh_temp_dir("c2_refute_binding");
+    let cas = CasStore::new(&cas_dir);
+
+    // Attack 1: Attempt to refute `search_argmin` using `impossible_pigeonhole`'s LoweredSpec!
+    let err_spec_swap = verify_and_admit_refutation(
+        &root,
+        &cas,
+        argmin_checked.behavior_id,
+        &imp_checked.lowered,
+        &argmin_bytes,
+        Some("import Wrela.Constitution.Lift\n"),
+        None,
+        &[],
+    )
+    .expect_err("refutation with mismatched LoweredSpec MUST fail closed");
+    assert!(matches!(err_spec_swap, ComparatorError::InvalidInput(_)));
+
+    // Attack 2: Pass `impossible_spec`'s spec_bytes + LoweredSpec under `search_argmin`'s behavior_id!
+    let err_bid_swap = verify_and_admit_refutation(
+        &root,
+        &cas,
+        argmin_checked.behavior_id,
+        &imp_checked.lowered,
+        &imp_bytes,
+        Some("import Wrela.Constitution.Lift\n"),
+        None,
+        &[],
+    )
+    .expect_err("refutation with mismatched behavior_id MUST fail closed");
+    assert!(matches!(err_bid_swap, ComparatorError::InvalidInput(_)));
+
+    // Attack 3: Pass unrolled hand-crafted LoweredSpec with `impossible_spec.wrela` bytes (mismatch)!
+    let hand_spec = impossible_pigeonhole_lowered_spec();
+    let err_hand_mismatch = verify_and_admit_refutation(
+        &root,
+        &cas,
+        imp_checked.behavior_id,
+        &hand_spec,
+        &imp_bytes,
+        Some("import Wrela.Constitution.Lift\n"),
+        None,
+        &[],
+    )
+    .expect_err("hand-built LoweredSpec diverging from checked spec_bytes MUST fail closed");
+    assert!(matches!(err_hand_mismatch, ComparatorError::InvalidInput(_)));
+
+    // Attack 4: Invalid UTF-8 or broken syntax in `spec_bytes` MUST fail closed!
+    let err_utf8 = verify_and_admit_refutation(
+        &root,
+        &cas,
+        imp_checked.behavior_id,
+        &imp_checked.lowered,
+        &[0xff, 0xfe, 0x00],
+        Some("import Wrela.Constitution.Lift\n"),
+        None,
+        &[],
+    )
+    .expect_err("invalid UTF-8 spec_bytes MUST fail closed");
+    assert!(matches!(err_utf8, ComparatorError::InvalidInput(_)));
+
+    let err_parse = verify_and_admit_refutation(
+        &root,
+        &cas,
+        imp_checked.behavior_id,
+        &imp_checked.lowered,
+        b"spec broken {{{",
+        Some("import Wrela.Constitution.Lift\n"),
+        None,
+        &[],
+    )
+    .expect_err("unparseable spec_bytes MUST fail closed");
+    assert!(matches!(err_parse, ComparatorError::InvalidInput(_)));
+
+    // H5: Public `emit_refute_challenge_lean` defensively wraps the spec term in parentheses.
+    let ch = emit_refute_challenge_lean(&imp_checked.lowered).unwrap();
+    assert!(ch.contains("Wrela.Constitution.Lift.SpecImpossible (("));
+
+    let _ = fs::remove_dir_all(&cas_dir);
+}
+
+// ---------------------------------------------------------------------------
+// 9. Audit-G C1 + H4 + L1 Regression: Lift & Refutation CAS Integrity
+// ---------------------------------------------------------------------------
+
+#[test]
+fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
+    let root = repo_root();
+    let defaults_bytes = fs::read(root.join("wrela/defaults.wrela")).unwrap();
+    let spec_src = fs::read_to_string(root.join("specs/search_argmin.wrela")).unwrap();
+    let checked = check_source(&spec_src, &defaults_bytes).unwrap();
+    let spec_bytes = spec_src.as_bytes();
+    let (bin_bytes, words) =
+        read_program_file(&root.join("cas_seed/v3_proofs/bins/search_argmin_v2.bin")).unwrap();
+    let cost_bound = CostBound::from_linear(3, 3, 1, 0, 2, 0, 0, 0);
+    let k_names: Vec<String> = vec![
+        "Lean default".into(),
+        "Lean paranoid".into(),
+        "lean4lean".into(),
+        "nanoda".into(),
+        "con-leche".into(),
+        "con-ron".into(),
+    ];
+
+    let src_kid = KernelId::new(sha256(b"trusted_v2_epoch"));
+    let dst_kid = kernel_identity_digest(&root).unwrap();
+    let v2_ch = b"{\"v2_ch\":1}";
+    let v2_pf = b"{\"v2_pf\":1}";
+    let lift_ch_raw = b"{\"lift_ch\":1}";
+    let lift_pf_raw = b"{\"lift_pf\":1}";
+    let lift_ch_zst = CasStore::encode_export_for_storage(lift_ch_raw).unwrap();
+    let lift_pf_zst = CasStore::encode_export_for_storage(lift_pf_raw).unwrap();
+    let lift_sol_src = b"import Wrela.Constitution.Lift\n";
+
+    let mk_app_receipt = |kid: KernelId,
+                          checker_mode: &str,
+                          spec_d: Option<wrela_spec::Digest>,
+                          ch_d: Option<wrela_spec::Digest>,
+                          pf_d: Option<wrela_spec::Digest>,
+                          deploy_id: Option<DeployId>,
+                          cb: CostBound| {
+        AdmissionReceipt::new(
+            ReceiptBody {
+                schema_version: 2,
+                kind: ReceiptKind::AppAdmission,
+                behavior_id: Some(checked.behavior_id),
+                deploy_id,
+                kernel_id: kid,
+                checker_mode: checker_mode.to_string(),
+                sandboxed: true,
+                spec_digest: spec_d,
+                bin_digest: sha256(&bin_bytes),
+                challenge_export_digest: ch_d,
+                proof_export_digest: pf_d,
+                solution_source_digest: None,
+                stdlib_digest: None,
+                cost_bound: cb,
+                min_n: 1,
+                representative_n: 1024,
+                representative_cost: cb.eval(1024),
+                code_bytes: bin_bytes.len() as u64,
+                composition_style: CompositionStyle::Standalone,
+                niche: classify_rv64_niche(&words, false, CompositionStyle::Standalone),
+                kernels_ok: 6,
+                kernels_total: 6,
+                kernel_names: k_names.clone(),
+            },
+            ReceiptTelemetry::now(1),
+        )
+    };
+
+    let mk_lift_pair = |src: &AdmissionReceipt,
+                        override_checker: Option<&str>,
+                        override_spec: Option<Option<wrela_spec::Digest>>,
+                        override_deploy: Option<Option<DeployId>>,
+                        override_ch: Option<Option<wrela_spec::Digest>>,
+                        override_pf: Option<Option<wrela_spec::Digest>>| {
+        let manifest = LiftReceipt {
+            schema_version: 1,
+            behavior_id: checked.behavior_id,
+            source_receipt_id: src.receipt_id,
+            source_kernel_id: src.body.kernel_id,
+            target_kernel_id: dst_kid,
+            bin_digest: src.body.bin_digest,
+            cost_bound: src.body.cost_bound,
+            lift_challenge_export_digest: sha256(&lift_ch_zst),
+            lift_proof_export_digest: sha256(&lift_pf_zst),
+            lift_solution_source_digest: sha256(lift_sol_src),
+        };
+        let lift_rcpt = AdmissionReceipt::new(
+            ReceiptBody {
+                schema_version: 2,
+                kind: ReceiptKind::LiftAdmission,
+                behavior_id: Some(checked.behavior_id),
+                deploy_id: override_deploy.unwrap_or(src.body.deploy_id),
+                kernel_id: dst_kid,
+                checker_mode: override_checker
+                    .unwrap_or(&src.body.checker_mode)
+                    .to_string(),
+                sandboxed: true,
+                spec_digest: override_spec.unwrap_or(src.body.spec_digest),
+                bin_digest: src.body.bin_digest,
+                challenge_export_digest: override_ch
+                    .unwrap_or(Some(manifest.lift_challenge_export_digest)),
+                proof_export_digest: override_pf
+                    .unwrap_or(Some(manifest.lift_proof_export_digest)),
+                solution_source_digest: Some(manifest.digest()),
+                stdlib_digest: None,
+                cost_bound: src.body.cost_bound,
+                min_n: src.body.min_n,
+                representative_n: src.body.representative_n,
+                representative_cost: src.body.representative_cost,
+                code_bytes: src.body.code_bytes,
+                composition_style: src.body.composition_style,
+                niche: src.body.niche,
+                kernels_ok: 6,
+                kernels_total: 6,
+                kernel_names: k_names.clone(),
+            },
+            ReceiptTelemetry::now(1),
+        );
+        (lift_rcpt, manifest)
+    };
+
+    // 9a. Unanchored AppAdmission receipt (planted in receipts/ + objects/ without App/Archive head) MUST be rejected!
+    {
+        let cas_dir = fresh_temp_dir("c1_unanchored");
+        let cas = CasStore::new(&cas_dir);
+        let anchored = mk_app_receipt(
+            src_kid,
+            "root",
+            Some(sha256(spec_bytes)),
+            Some(sha256(v2_ch)),
+            Some(sha256(v2_pf)),
+            Some(checked.deploy_id),
+            cost_bound,
+        );
+        cas.admit_verified_app(&anchored, &[&bin_bytes, spec_bytes, v2_ch, v2_pf], false, false)
+            .unwrap();
+
+        let rogue_ch = b"{\"rogue_ch\":2}";
+        let unanchored = mk_app_receipt(
+            src_kid,
+            "root",
+            Some(sha256(spec_bytes)),
+            Some(sha256(rogue_ch)),
+            Some(sha256(v2_pf)),
+            Some(checked.deploy_id),
+            cost_bound,
+        );
+        let _ = cas.put_verified_object(rogue_ch).unwrap();
+        let _ = cas.put_verified_receipt(&unanchored).unwrap();
+
+        let (lift_rcpt, manifest) = mk_lift_pair(&unanchored, None, None, None, None, None);
+        assert!(
+            cas.admit_verified_lift(
+                &lift_rcpt,
+                &manifest,
+                &[&lift_ch_zst, &lift_pf_zst, lift_sol_src],
+                "unanchored attack",
+            )
+            .is_err(),
+            "admit_verified_lift MUST reject unanchored source receipt"
+        );
+        assert!(
+            verify_and_lift_receipt_with_trusted_epochs(
+                &root,
+                &cas,
+                unanchored.receipt_id,
+                &checked.lowered,
+                &[src_kid],
+            )
+            .is_err(),
+            "verify_and_lift_receipt_with_trusted_epochs MUST reject unanchored source receipt"
+        );
+        let _ = fs::remove_dir_all(&cas_dir);
+    }
+
+    // 9b. Missing required digests (`spec_digest`, `challenge_export_digest`, `proof_export_digest`) MUST be rejected!
+    for missing_case in 0..3 {
+        let cas_dir = fresh_temp_dir(&format!("c1_missing_dig_{missing_case}"));
+        let cas = CasStore::new(&cas_dir);
+        let src = mk_app_receipt(
+            src_kid,
+            "root",
+            if missing_case == 0 {
+                None
+            } else {
+                Some(sha256(spec_bytes))
+            },
+            if missing_case == 1 {
+                None
+            } else {
+                Some(sha256(v2_ch))
+            },
+            if missing_case == 2 {
+                None
+            } else {
+                Some(sha256(v2_pf))
+            },
+            Some(checked.deploy_id),
+            cost_bound,
+        );
+        cas.admit_verified_app(&src, &[&bin_bytes, spec_bytes, v2_ch, v2_pf], false, false)
+            .unwrap();
+        let (lift_rcpt, manifest) = mk_lift_pair(&src, None, None, None, None, None);
+        assert!(
+            cas.admit_verified_lift(
+                &lift_rcpt,
+                &manifest,
+                &[&lift_ch_zst, &lift_pf_zst, lift_sol_src],
+                "missing digest attack",
+            )
+            .is_err()
+        );
+        assert!(
+            verify_and_lift_receipt_with_trusted_epochs(
+                &root,
+                &cas,
+                src.receipt_id,
+                &checked.lowered,
+                &[src_kid],
+            )
+            .is_err()
+        );
+        let _ = fs::remove_dir_all(&cas_dir);
+    }
+
+    // 9c. `verify_and_lift_receipt_with_trusted_epochs` rejects mismatched spec, deploy_id, or over-budget cost_bound!
+    {
+        let cas_dir = fresh_temp_dir("c1_spec_budget_check");
+        let cas = CasStore::new(&cas_dir);
+        let bad_deploy = DeployId::new(sha256(b"wrong_deploy_id"));
+        let src_bad_deploy = mk_app_receipt(
+            src_kid,
+            "root",
+            Some(sha256(spec_bytes)),
+            Some(sha256(v2_ch)),
+            Some(sha256(v2_pf)),
+            Some(bad_deploy),
+            cost_bound,
+        );
+        cas.admit_verified_app(
+            &src_bad_deploy,
+            &[&bin_bytes, spec_bytes, v2_ch, v2_pf],
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(
+            verify_and_lift_receipt_with_trusted_epochs(
+                &root,
+                &cas,
+                src_bad_deploy.receipt_id,
+                &checked.lowered,
+                &[src_kid],
+            )
+            .is_err(),
+            "deploy_id mismatch MUST be rejected"
+        );
+
+        let over_budget = CostBound::from_linear(1_000_000, 1_000_000, 0, 0, 0, 0, 0, 0);
+        let cas_dir2 = fresh_temp_dir("c1_over_budget");
+        let cas2 = CasStore::new(&cas_dir2);
+        let src_over = mk_app_receipt(
+            src_kid,
+            "root",
+            Some(sha256(spec_bytes)),
+            Some(sha256(v2_ch)),
+            Some(sha256(v2_pf)),
+            Some(checked.deploy_id),
+            over_budget,
+        );
+        cas2.admit_verified_app(
+            &src_over,
+            &[&bin_bytes, spec_bytes, v2_ch, v2_pf],
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(
+            verify_and_lift_receipt_with_trusted_epochs(
+                &root,
+                &cas2,
+                src_over.receipt_id,
+                &checked.lowered,
+                &[src_kid],
+            )
+            .is_err(),
+            "over-budget cost_bound MUST be rejected"
+        );
+        // Also wrong LoweredSpec supplied to valid source receipt MUST fail!
+        let imp_spec = impossible_pigeonhole_lowered_spec();
+        assert!(
+            verify_and_lift_receipt_with_trusted_epochs(
+                &root,
+                &cas2,
+                src_over.receipt_id,
+                &imp_spec,
+                &[src_kid],
+            )
+            .is_err()
+        );
+        let _ = fs::remove_dir_all(&cas_dir);
+        let _ = fs::remove_dir_all(&cas_dir2);
+    }
+
+    // 9d. `checker_mode` laundering blocked; verified K1 checker preserved across lift & recovery!
+    {
+        let cas_dir = fresh_temp_dir("c1_checker_mode_k1");
+        let cas = CasStore::new(&cas_dir);
+
+        // Admit a verified Stage-2 K1 checker bound to `src_kid`.
+        let k1_bin = encode_program_bytes(&[0x0000_0513, 0x0000_8067]);
+        let k1_digest = sha256(&k1_bin);
+        let k1_rcpt = AdmissionReceipt::new(
+            ReceiptBody {
+                schema_version: 2,
+                kind: ReceiptKind::CheckerAdmission,
+                behavior_id: None,
+                deploy_id: None,
+                kernel_id: src_kid,
+                checker_mode: "root".to_string(),
+                sandboxed: true,
+                spec_digest: None,
+                bin_digest: k1_digest,
+                challenge_export_digest: None,
+                proof_export_digest: None,
+                solution_source_digest: None,
+                stdlib_digest: None,
+                cost_bound: CostBound::zero(),
+                min_n: 1,
+                representative_n: 1,
+                representative_cost: CostVec::default(),
+                code_bytes: k1_bin.len() as u64,
+                composition_style: CompositionStyle::Standalone,
+                niche: classify_rv64_niche(&[0x0000_0513, 0x0000_8067], false, CompositionStyle::Standalone),
+                kernels_ok: 6,
+                kernels_total: 6,
+                kernel_names: k_names.clone(),
+            },
+            ReceiptTelemetry::now(1),
+        );
+        cas.admit_verified_checker(&k1_rcpt, &[&k1_bin]).unwrap();
+
+        let k1_mode = format!("k1:{k1_digest}");
+        let k1_src = mk_app_receipt(
+            src_kid,
+            &k1_mode,
+            Some(sha256(spec_bytes)),
+            Some(sha256(v2_ch)),
+            Some(sha256(v2_pf)),
+            Some(checked.deploy_id),
+            cost_bound,
+        );
+        cas.admit_verified_app(&k1_src, &[&bin_bytes, spec_bytes, v2_ch, v2_pf], false, false)
+            .unwrap();
+
+        // Attempting to launder `k1:<hex>` source into a `"root"` LiftAdmission MUST fail!
+        let (laundered_rcpt, laundered_man) =
+            mk_lift_pair(&k1_src, Some("root"), None, None, None, None);
+        assert!(
+            cas.admit_verified_lift(
+                &laundered_rcpt,
+                &laundered_man,
+                &[&lift_ch_zst, &lift_pf_zst, lift_sol_src],
+                "launder k1 to root",
+            )
+            .is_err(),
+            "k1 -> root checker_mode laundering MUST be rejected"
+        );
+
+        // Divergent manifest/receipt fields (challenge, proof, spec, deploy_id) MUST fail!
+        let wrong_dig = sha256(b"wrong_digest");
+        for (rcpt_bad, man_bad) in [
+            mk_lift_pair(&k1_src, None, Some(Some(wrong_dig)), None, None, None),
+            mk_lift_pair(
+                &k1_src,
+                None,
+                None,
+                Some(Some(DeployId::new(wrong_dig))),
+                None,
+                None,
+            ),
+            mk_lift_pair(&k1_src, None, None, None, Some(Some(wrong_dig)), None),
+            mk_lift_pair(&k1_src, None, None, None, None, Some(Some(wrong_dig))),
+        ] {
+            assert!(
+                cas.admit_verified_lift(
+                    &rcpt_bad,
+                    &man_bad,
+                    &[&lift_ch_zst, &lift_pf_zst, lift_sol_src],
+                    "divergent lift metadata",
+                )
+                .is_err()
+            );
+        }
+
+        // Preserving `checker_mode = k1:<hex>` succeeds cleanly, verifies, and recovers!
+        let (good_lift_rcpt, good_man) = mk_lift_pair(&k1_src, None, None, None, None, None);
+        let out = cas
+            .admit_verified_lift(
+                &good_lift_rcpt,
+                &good_man,
+                &[&lift_ch_zst, &lift_pf_zst, lift_sol_src],
+                "valid k1 lift",
+            )
+            .expect("valid k1-preserving lift admission must succeed");
+        let verified = cas.verify_lift_head(checked.behavior_id, Some(dst_kid)).unwrap();
+        assert_eq!(verified.receipt.body.checker_mode, k1_mode);
+
+        // Corrupting a source referenced blob (v2 proof export) fails verify_lift_head & recover_lift_head!
+        let pf_path = cas.object_path(sha256(v2_pf));
+        let orig_pf = fs::read(&pf_path).unwrap();
+        fs::write(&pf_path, b"TAMPERED_V2_PROOF").unwrap();
+        assert!(matches!(
+            cas.verify_lift_head(checked.behavior_id, Some(dst_kid)),
+            Err(CasError::CorruptObject { .. })
+        ));
+        fs::write(&pf_path, &orig_pf).unwrap();
+
+        // Non-canonical LiftReceipt manifest JSON (extra whitespace/field -> `lift_manifest.digest() != manifest_digest`)
+        // MUST be rejected by `verify_lift_head`!
+        {
+            let noncanon_bytes = format!("{} ", good_man.to_json().to_canonical_string()).into_bytes();
+            let noncanon_dig = cas.put_verified_object(&noncanon_bytes).unwrap();
+            assert_ne!(noncanon_dig, good_man.digest());
+            let mut noncanon_body = good_lift_rcpt.body.clone();
+            noncanon_body.solution_source_digest = Some(noncanon_dig);
+            let noncanon_rcpt = AdmissionReceipt::new(noncanon_body, ReceiptTelemetry::now(1));
+            assert!(
+                cas.admit_verified_lift(
+                    &noncanon_rcpt,
+                    &good_man,
+                    &[&lift_ch_zst, &lift_pf_zst, lift_sol_src],
+                    "noncanon manifest",
+                )
+                .is_err(),
+                "non-canonical manifest digest mismatch MUST fail admit_verified_lift"
+            );
+        }
+
+        // Unregistered/bogus `checker_mode` on source receipt MUST be rejected!
+        {
+            let bad_cas_dir = fresh_temp_dir("c1_bogus_checker");
+            let bad_cas = CasStore::new(&bad_cas_dir);
+            let bogus_mode = format!("k1:{}", sha256(b"unregistered_k1_checker"));
+            let bogus_src = mk_app_receipt(
+                src_kid,
+                &bogus_mode,
+                Some(sha256(spec_bytes)),
+                Some(sha256(v2_ch)),
+                Some(sha256(v2_pf)),
+                Some(checked.deploy_id),
+                cost_bound,
+            );
+            let _ = bad_cas.put_verified_object(&bin_bytes).unwrap();
+            let _ = bad_cas.put_verified_object(spec_bytes).unwrap();
+            let _ = bad_cas.put_verified_object(v2_ch).unwrap();
+            let _ = bad_cas.put_verified_object(v2_pf).unwrap();
+            let _ = bad_cas.put_verified_receipt(&bogus_src).unwrap();
+            let (bad_lift, bad_man) = mk_lift_pair(&bogus_src, None, None, None, None, None);
+            assert!(
+                bad_cas
+                    .admit_verified_lift(
+                        &bad_lift,
+                        &bad_man,
+                        &[&lift_ch_zst, &lift_pf_zst, lift_sol_src],
+                        "unverified k1 checker",
+                    )
+                    .is_err()
+            );
+            let _ = fs::remove_dir_all(&bad_cas_dir);
+        }
+
+        // Corrupting existing Lift InstallRecord chain makes subsequent admit_verified_lift fail closed (L1)!
+        let rec_path = cas.object_path(out.record_digest);
+        let orig_rec = fs::read(&rec_path).unwrap();
+        fs::write(&rec_path, b"CORRUPT_INSTALL_RECORD").unwrap();
+        assert!(
+            cas.admit_verified_lift(
+                &good_lift_rcpt,
+                &good_man,
+                &[&lift_ch_zst, &lift_pf_zst, lift_sol_src],
+                "chain onto corrupt prev",
+            )
+            .is_err(),
+            "L1: admit_verified_lift MUST verify existing install chain before chaining prev"
+        );
+        fs::write(&rec_path, &orig_rec).unwrap();
+
+        let _ = fs::remove_dir_all(&cas_dir);
+    }
+
+    // 9e. L1 Refutation checks: missing spec/challenge/proof rejected, stdlib_digest verified, corrupt prev rejected!
+    {
+        let cas_dir = fresh_temp_dir("l1_refutation_checks");
+        let cas = CasStore::new(&cas_dir);
+        let bid = BehaviorId::new(sha256(b"l1_refute_bid"));
+        let stdlib_blob = b"{\"stdlib_ref\":1}";
+        let mk_ref = |spec_d, ch_d, pf_d, std_d| {
+            AdmissionReceipt::new(
+                ReceiptBody {
+                    schema_version: 2,
+                    kind: ReceiptKind::RefutationAdmission,
+                    behavior_id: Some(bid),
+                    deploy_id: None,
+                    kernel_id: dst_kid,
+                    checker_mode: "root".to_string(),
+                    sandboxed: true,
+                    spec_digest: spec_d,
+                    bin_digest: sha256(spec_bytes),
+                    challenge_export_digest: ch_d,
+                    proof_export_digest: pf_d,
+                    solution_source_digest: None,
+                    stdlib_digest: std_d,
+                    cost_bound: CostBound::zero(),
+                    min_n: 1,
+                    representative_n: 1,
+                    representative_cost: CostVec::default(),
+                    code_bytes: spec_bytes.len() as u64,
+                    composition_style: CompositionStyle::Standalone,
+                    niche: classify_rv64_niche(&[0x0000_8067], false, CompositionStyle::Standalone),
+                    kernels_ok: 6,
+                    kernels_total: 6,
+                    kernel_names: k_names.clone(),
+                },
+                ReceiptTelemetry::now(1),
+            )
+        };
+        let blobs: [&[u8]; 4] = [spec_bytes, &lift_ch_zst, &lift_pf_zst, stdlib_blob];
+        for bad_ref in [
+            mk_ref(None, Some(sha256(&lift_ch_zst)), Some(sha256(&lift_pf_zst)), None),
+            mk_ref(Some(sha256(spec_bytes)), None, Some(sha256(&lift_pf_zst)), None),
+            mk_ref(Some(sha256(spec_bytes)), Some(sha256(&lift_ch_zst)), None, None),
+        ] {
+            assert!(
+                cas.admit_verified_refutation(&bad_ref, &blobs, "missing required refutation digest")
+                    .is_err()
+            );
+        }
+
+        let good_ref = mk_ref(
+            Some(sha256(spec_bytes)),
+            Some(sha256(&lift_ch_zst)),
+            Some(sha256(&lift_pf_zst)),
+            Some(sha256(stdlib_blob)),
+        );
+        let out = cas
+            .admit_verified_refutation(&good_ref, &blobs, "valid refutation with stdlib")
+            .unwrap();
+        assert!(cas.verify_refutation_head(bid, Some(dst_kid)).is_ok());
+
+        // Corrupting `stdlib_digest` object MUST be detected by `verify_refutation_head`!
+        let std_path = cas.object_path(sha256(stdlib_blob));
+        let orig_std = fs::read(&std_path).unwrap();
+        fs::write(&std_path, b"CORRUPT_STDLIB").unwrap();
+        assert!(matches!(
+            cas.verify_refutation_head(bid, Some(dst_kid)),
+            Err(CasError::CorruptObject { .. })
+        ));
+        fs::write(&std_path, &orig_std).unwrap();
+
+        // Corrupting existing refutation InstallRecord MUST fail closed before chaining `prev`!
+        let rec_path = cas.object_path(out.record_digest);
+        fs::write(&rec_path, b"CORRUPT_REFUTE_REC").unwrap();
+        assert!(
+            cas.admit_verified_refutation(&good_ref, &blobs, "chain onto corrupt prev")
+                .is_err()
+        );
+        let _ = fs::remove_dir_all(&cas_dir);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 10. Audit-G M4 Regression: `wrela_lift_oleans_fresh` Walks All Wrela/**/*.lean
+// ---------------------------------------------------------------------------
+
+#[test]
+fn audit_g_m4_wrela_lift_oleans_fresh_walks_all_sources_excluding_diff_runner() {
+    let dir = fresh_temp_dir("m4_lift_fresh");
+    let olean_root = dir.join(".lake/build/lib/lean");
+    fs::create_dir_all(dir.join("Wrela/Constitution")).unwrap();
+    fs::create_dir_all(dir.join("Wrela/Isa")).unwrap();
+    fs::create_dir_all(olean_root.join("Wrela/Constitution")).unwrap();
+    fs::create_dir_all(olean_root.join("Wrela/Isa")).unwrap();
+
+    for f in [
+        "Wrela.lean",
+        "lakefile.toml",
+        "lake-manifest.json",
+        "lean-toolchain",
+        "Wrela/Constitution/Bridge.lean",
+        "Wrela/Constitution/Lift.lean",
+        "Wrela/Isa/Rv64Zbb.lean",
+        "Wrela/Isa/DiffRunner.lean",
+    ] {
+        fs::write(dir.join(f), b"-- lean\n").unwrap();
+    }
+    // Wait briefly so oleans have strictly newer mtimes than sources.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    for o in [
+        "Wrela.olean",
+        "Wrela/Constitution/Bridge.olean",
+        "Wrela/Constitution/Lift.olean",
+        "Wrela/Isa/Rv64Zbb.olean",
+    ] {
+        fs::write(olean_root.join(o), b"olean").unwrap();
+    }
+    assert!(wrela_lift_oleans_fresh(&dir));
+
+    // Touching excluded `Wrela/Isa/DiffRunner.lean` MUST NOT invalidate freshness!
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(dir.join("Wrela/Isa/DiffRunner.lean"), b"-- modified diff runner\n").unwrap();
+    assert!(wrela_lift_oleans_fresh(&dir));
+
+    // Updating a walked non-hardcoded module (`Wrela/Isa/Rv64Zbb.lean`) + its own olean & Bridge.olean
+    // WITHOUT rebuilding `Lift.olean` MUST make `wrela_lift_oleans_fresh` return `false`!
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(dir.join("Wrela/Isa/Rv64Zbb.lean"), b"-- modified zbb\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(olean_root.join("Wrela/Isa/Rv64Zbb.olean"), b"olean2").unwrap();
+    fs::write(olean_root.join("Wrela/Constitution/Bridge.olean"), b"olean2").unwrap();
+    fs::write(olean_root.join("Wrela.olean"), b"olean2").unwrap();
+    assert!(
+        !wrela_lift_oleans_fresh(&dir),
+        "M4: Lift.olean older than Wrela/Isa/Rv64Zbb.lean MUST fail freshness check"
+    );
+
+    // Rebuilding `Lift.olean` restores freshness.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(olean_root.join("Wrela/Constitution/Lift.olean"), b"olean2").unwrap();
+    assert!(wrela_lift_oleans_fresh(&dir));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// 11. Audit-G H1, H2, H3, M1, L2 + Audit-E L-3 Regression (`policy.rs`)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn audit_g_h1_h2_h3_m1_l2_and_audit_e_l3_policy_hardening() {
+    // M1: `ln_ratio_nano(u128::MAX, 3)` must NOT suffer saturating_mul(2) off-by-ln(2)!
+    let ln_max_3 = ln_ratio_nano(u128::MAX, 3).unwrap();
+    assert!(
+        (ln_max_3 - 87_624_226_823).abs() <= 2,
+        "M1: expected ln(u128::MAX / 3) * 10^9 == 87_624_226_823 +/- 2, got {ln_max_3}"
+    );
+    let ln_max_1 = ln_ratio_nano(u128::MAX, 1).unwrap();
+    assert!(
+        (ln_max_1 - 88_722_839_112).abs() <= 2,
+        "M1: expected ln(u128::MAX) * 10^9 == 88_722_839_112 +/- 2, got {ln_max_1}"
+    );
+
+    // H1: `empirical_bernstein_interval` & `hoeffding_interval` compute bounds in full `i128`!
+    let eb = empirical_bernstein_interval(i64::MIN, 0, 30, u64::MAX, ConfidenceLevel::Confidence999)
+        .expect("empirical_bernstein_interval must succeed");
+    assert_eq!(eb.lower_scaled, i64::MIN);
+    assert_eq!(
+        eb.upper_scaled, 3_086_829_386_040_108_629,
+        "H1: upper_scaled must be +3_086_829_386_040_108_629, NEVER -1!"
+    );
+
+    // L2 + H1: `hoeffding_interval` handles `range_width > 6.69e15` up to `u64::MAX` cleanly!
+    let h_large = hoeffding_interval(0, 100, 10_000_000_000_000_000, ConfidenceLevel::Confidence999)
+        .expect("L2: Hoeffding with range_width=1e16 must not overflow u128");
+    // Expected: ceil(1e16 * sqrt(7_600_903 / 200_000_000)) = ceil(1e16 * 0.19494746728...) = 1_949_474_672_828_555
+    assert_eq!(h_large.half_width_scaled, 1_949_474_672_828_555);
+    assert_eq!(h_large.lower_scaled, -1_949_474_672_828_555);
+    assert_eq!(h_large.upper_scaled, 1_949_474_672_828_555);
+
+    let h_sat = hoeffding_interval(i64::MIN, 1, u64::MAX, ConfidenceLevel::Confidence999)
+        .expect("H1+L2: Hoeffding with half_u128 > u64::MAX must saturate safely");
+    assert_eq!(h_sat.lower_scaled, i64::MIN);
+    assert_eq!(h_sat.upper_scaled, i64::MAX);
+
+    let h_neg_mean = hoeffding_interval(i64::MIN, 2, u64::MAX, ConfidenceLevel::Confidence95)
+        .expect("H1+L2: Hoeffding with i64::MIN mean and large range_width must not clamp to -1");
+    assert!(
+        h_neg_mean.upper_scaled > 0,
+        "H1: Hoeffding upper_scaled must be positive, got {}",
+        h_neg_mean.upper_scaled
+    );
+
+    // H2 (SPRT precision): Both Audit-G counterexamples MUST return ContinueSampling (NOT false AcceptH1)!
+    let sprt_ce1 = wald_sprt_bernoulli(2510, 3614, 490_406, 491_406, 50_000, 50_000).unwrap();
+    assert_eq!(
+        sprt_ce1.verdict,
+        SprtVerdict::ContinueSampling,
+        "H2 counterexample #1 must NOT falsely AcceptH1: {sprt_ce1:?}"
+    );
+    let sprt_ce2 =
+        wald_sprt_bernoulli(5_736_110, 10_000_000, 500_075, 500_076, 50_000, 50_000).unwrap();
+    assert_eq!(
+        sprt_ce2.verdict,
+        SprtVerdict::ContinueSampling,
+        "H2 counterexample #2 must NOT falsely AcceptH1: {sprt_ce2:?}"
+    );
+
+    // H2 (SPRT pre-specified H1): `evaluate_binomial_promotion` must NOT use candidate data for `p1`!
+    let mut sprt_cfg = StatisticalGateConfig::new(
+        OptimizationDirection::Maximize,
+        ConfidenceLevel::Confidence99,
+        100,
+    );
+    sprt_cfg.min_effect_margin = 50_000;
+    let base_ref = BinomialEvalSample::held_out_only(140, 200);
+    let cand_a = BinomialEvalSample::held_out_only(185, 200);
+    let cand_b = BinomialEvalSample::held_out_only(190, 200);
+    let dec_a = evaluate_binomial_promotion(&cand_a, &base_ref, &sprt_cfg).unwrap();
+    let dec_b = evaluate_binomial_promotion(&cand_b, &base_ref, &sprt_cfg).unwrap();
+    assert!(dec_a.accepted && dec_b.accepted);
+    // Exact check: `dec_a.sprt` and `dec_b.sprt` MUST match standalone `wald_sprt_bernoulli`
+    // using the SAME pre-specified `p0 = base_ci.upper_ppm` and `p1 = p0 + 50_000` (independent of cand_ci)!
+    let p0_expected = dec_a.baseline_ci.upper_ppm;
+    let p1_expected = p0_expected + 50_000;
+    let expected_sprt_a =
+        wald_sprt_bernoulli(185, 200, p0_expected, p1_expected, 10_000, 10_000).unwrap();
+    let expected_sprt_b =
+        wald_sprt_bernoulli(190, 200, p0_expected, p1_expected, 10_000, 10_000).unwrap();
+    assert_eq!(dec_a.sprt.unwrap(), expected_sprt_a);
+    assert_eq!(dec_b.sprt.unwrap(), expected_sprt_b);
+
+    // H3: Anti-Goodharting cross-split leakage, held-out dataset mismatch, and range_width mismatch!
+    let h1 = sha256(b"held_split_1");
+    let h2 = sha256(b"held_split_2");
+    let t1 = sha256(b"train_split_1");
+    let bin_cfg = StatisticalGateConfig::new(
+        OptimizationDirection::Maximize,
+        ConfidenceLevel::Confidence99,
+        100,
+    );
+    let base_h1 = BinomialEvalSample {
+        held_out_successes: 140,
+        held_out_trials: 200,
+        held_out_dataset_digest: Some(h1),
+        train_successes: Some(140),
+        train_trials: Some(200),
+        train_dataset_digest: Some(t1),
+    };
+    // Mismatched held_out_dataset_digest (Some(h2) vs Some(h1), and None vs Some(h1)) -> REJECTED!
+    for bad_held in [Some(h2), None] {
+        let cand_mis = BinomialEvalSample {
+            held_out_successes: 190,
+            held_out_trials: 200,
+            held_out_dataset_digest: bad_held,
+            train_successes: Some(190),
+            train_trials: Some(200),
+            train_dataset_digest: Some(t1),
+        };
+        let dec = evaluate_binomial_promotion(&cand_mis, &base_h1, &bin_cfg).unwrap();
+        assert!(!dec.accepted);
+        assert!(matches!(
+            dec.rejection,
+            Some(StatisticalRejectionReason::HeldOutDatasetMismatch { .. })
+        ));
+    }
+    // Cross-split leakage: `cand_held == base_train` AND `base_held == cand_train` -> REJECTED!
+    let cand_cross1 = BinomialEvalSample {
+        held_out_successes: 190,
+        held_out_trials: 200,
+        held_out_dataset_digest: Some(t1),
+        train_successes: None,
+        train_trials: None,
+        train_dataset_digest: None,
+    };
+    let dec_cross1 = evaluate_binomial_promotion(&cand_cross1, &base_h1, &bin_cfg).unwrap();
+    assert_eq!(
+        dec_cross1.rejection,
+        Some(StatisticalRejectionReason::TrainHeldOutLeakage)
+    );
+    let cand_cross2 = BinomialEvalSample {
+        held_out_successes: 190,
+        held_out_trials: 200,
+        held_out_dataset_digest: Some(h1),
+        train_successes: Some(190),
+        train_trials: Some(200),
+        train_dataset_digest: Some(h1),
+    };
+    let base_no_train = BinomialEvalSample {
+        held_out_successes: 140,
+        held_out_trials: 200,
+        held_out_dataset_digest: Some(h1),
+        train_successes: None,
+        train_trials: None,
+        train_dataset_digest: None,
+    };
+    let dec_cross2 = evaluate_binomial_promotion(&cand_cross2, &base_no_train, &bin_cfg).unwrap();
+    assert_eq!(
+        dec_cross2.rejection,
+        Some(StatisticalRejectionReason::TrainHeldOutLeakage)
+    );
+
+    // Scalar metric: held-out dataset mismatch, cross-split leakage, AND range_width mismatch!
+    let metric_cfg = StatisticalGateConfig::new(
+        OptimizationDirection::Minimize,
+        ConfidenceLevel::Confidence99,
+        100,
+    );
+    let base_m = ScalarMetricSample {
+        held_out_mean_scaled: 1800,
+        held_out_variance_scaled: Some(10_000),
+        held_out_trials: 400,
+        range_width_scaled: 5000,
+        held_out_dataset_digest: Some(h1),
+        train_mean_scaled: Some(1800),
+        train_dataset_digest: Some(t1),
+    };
+    let cand_m_range = ScalarMetricSample {
+        held_out_mean_scaled: 1200,
+        held_out_variance_scaled: Some(10_000),
+        held_out_trials: 400,
+        range_width_scaled: 2000, // mismatched range width!
+        held_out_dataset_digest: Some(h1),
+        train_mean_scaled: Some(1200),
+        train_dataset_digest: Some(t1),
+    };
+    let dec_range = evaluate_metric_promotion(&cand_m_range, &base_m, &metric_cfg).unwrap();
+    assert!(!dec_range.accepted);
+    assert_eq!(
+        dec_range.rejection,
+        Some(StatisticalRejectionReason::RangeWidthMismatch {
+            candidate_range_width: 2000,
+            baseline_range_width: 5000,
+        })
+    );
+    let cand_m_ds = ScalarMetricSample {
+        range_width_scaled: 5000,
+        held_out_dataset_digest: Some(h2),
+        ..cand_m_range
+    };
+    let dec_ds = evaluate_metric_promotion(&cand_m_ds, &base_m, &metric_cfg).unwrap();
+    assert!(matches!(
+        dec_ds.rejection,
+        Some(StatisticalRejectionReason::HeldOutDatasetMismatch { .. })
+    ));
+    let cand_m_cross = ScalarMetricSample {
+        range_width_scaled: 5000,
+        held_out_dataset_digest: Some(t1),
+        train_dataset_digest: None,
+        ..cand_m_range
+    };
+    let dec_m_cross = evaluate_metric_promotion(&cand_m_cross, &base_m, &metric_cfg).unwrap();
+    assert_eq!(
+        dec_m_cross.rejection,
+        Some(StatisticalRejectionReason::TrainHeldOutLeakage)
+    );
+
+    // Audit-E L-3: `IsaProfile` Zbb (`clz`/`ctz`/`cpop`/`minu`/`maxu`) and RVV detection!
+    let ret: u32 = 0x0000_8067;
+    let clz: u32 = (0x600 << 20) | (5 << 15) | (0x1 << 12) | (10 << 7) | 0x13;
+    let ctz: u32 = (0x601 << 20) | (5 << 15) | (0x1 << 12) | (10 << 7) | 0x13;
+    let cpop: u32 = (0x602 << 20) | (5 << 15) | (0x1 << 12) | (10 << 7) | 0x13;
+    let minu: u32 = (0x05 << 25) | (6 << 20) | (5 << 15) | (0x5 << 12) | (10 << 7) | 0x33;
+    let maxu: u32 = (0x05 << 25) | (6 << 20) | (5 << 15) | (0x7 << 12) | (10 << 7) | 0x33;
+    let mul: u32 = (0x01 << 25) | (6 << 20) | (5 << 15) | (10 << 7) | 0x33;
+
+    for zbb_word in [clz, ctz, cpop, minu, maxu] {
+        let niche = classify_rv64_niche(&[zbb_word, ret], false, CompositionStyle::Standalone);
+        assert_eq!(niche.isa_profile, IsaProfile::Rv64IZbb);
+        let niche_dead = classify_rv64_niche(&[ret, zbb_word], false, CompositionStyle::Standalone);
+        assert_eq!(
+            niche_dead.isa_profile,
+            IsaProfile::Rv64I,
+            "unreachable Zbb after ret must not trigger Rv64IZbb"
+        );
+        let niche_mz = classify_rv64_niche(&[mul, zbb_word, ret], false, CompositionStyle::Standalone);
+        assert_eq!(niche_mz.isa_profile, IsaProfile::Rv64IMZbb);
+    }
+    for prof in [
+        IsaProfile::Rv64I,
+        IsaProfile::Rv64IM,
+        IsaProfile::Rv64IZbb,
+        IsaProfile::Rv64IMZbb,
+        IsaProfile::Rv64IMV,
+    ] {
+        assert_eq!(IsaProfile::parse(prof.as_str()).unwrap(), prof);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 12. Audit-G M2 + M3 + L3 Regression (`intent.rs`)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn audit_g_m2_m3_l3_intent_parser_and_runner_hardening() {
+    let root = repo_root();
+
+    // M3a: Malformed unquoted JSON number tokens MUST be left unquoted and rejected by `parse_intent_json`!
+    for bad_json in [
+        r#"{"a": -}"#,
+        r#"{"a": 1e+}"#,
+        r#"{"a": 1e-}"#,
+        r#"{"a": 1e}"#,
+        r#"{"a": 01}"#,
+        r#"{"a": -01}"#,
+        r#"{"a": 1.}"#,
+        r#"{"a": 1.2.3}"#,
+        r#"{"a": 01.5}"#,
+    ] {
+        assert!(
+            parse_intent_json(bad_json).is_err(),
+            "M3: malformed JSON number token MUST be rejected: {bad_json}"
+        );
+    }
+    // Valid RFC 8259 decimals & scientific numbers parse cleanly!
+    let good_json =
+        parse_intent_json(r#"{"a": 1210.06, "b": 1e-05, "c": -5e-04, "d": 0, "e": -0}"#)
+            .expect("valid RFC 8259 JSON numbers must parse");
+    assert_eq!(good_json.get("a").and_then(JsonValue::as_str), Some("1210.06"));
+    assert_eq!(good_json.get("b").and_then(JsonValue::as_str), Some("1e-05"));
+    assert_eq!(good_json.get("c").and_then(JsonValue::as_str), Some("-5e-04"));
+
+    // M3b: `parse_scaled_decimal_i64` saturates negative overflow to `i64::MIN`, parses scientific
+    //      notation in exact integer arithmetic, and rejects non-numeric strings!
+    assert_eq!(
+        parse_scaled_decimal_i64(Some(&JsonValue::Int(i64::MIN)), 3).unwrap(),
+        i64::MIN
+    );
+    assert_eq!(
+        parse_scaled_decimal_i64(Some(&JsonValue::Int(i64::MAX)), 3).unwrap(),
+        i64::MAX
+    );
+    assert_eq!(
+        parse_scaled_decimal_i64(Some(&JsonValue::Str("-999999999999999999999".into())), 3)
+            .unwrap(),
+        i64::MIN
+    );
+    assert_eq!(
+        parse_scaled_decimal_i64(Some(&JsonValue::Str("1e-05".into())), 5).unwrap(),
+        1
+    );
+    assert_eq!(
+        parse_scaled_decimal_i64(Some(&JsonValue::Str("1e-05".into())), 6).unwrap(),
+        10
+    );
+    assert_eq!(
+        parse_scaled_decimal_i64(Some(&JsonValue::Str("5e-04".into())), 4).unwrap(),
+        5
+    );
+    assert_eq!(
+        parse_scaled_decimal_i64(Some(&JsonValue::Str("5e-04".into())), 5).unwrap(),
+        50
+    );
+    assert_eq!(
+        parse_scaled_decimal_i64(Some(&JsonValue::Str("-2.5E-02".into())), 3).unwrap(),
+        -25
+    );
+    assert_eq!(
+        parse_scaled_decimal_i64(Some(&JsonValue::Str("1.5e2".into())), 2).unwrap(),
+        15_000
+    );
+    for bad_dec in ["abc.25", "", "1e", "1.2.3", ".", "--1"] {
+        assert!(
+            parse_scaled_decimal_i64(Some(&JsonValue::Str(bad_dec.into())), 3).is_err(),
+            "M3: non-numeric decimal '{bad_dec}' MUST return Err"
+        );
+    }
+
+    // M2a: Fail-closed report parsing: missing `ok`, wrong `tool`, or missing required arrays MUST fail!
+    let imply_missing_ok = parse_intent_json(
+        r#"{"tool":"wrela_intent_solver","mode":"imply","spec_path":"x","implications":[],"topology_checks":[],"impossibilities":[],"cost_breakdown":[]}"#,
+    )
+    .unwrap();
+    assert!(parse_imply_report(imply_missing_ok).is_err());
+
+    let imply_missing_arr = parse_intent_json(
+        r#"{"tool":"wrela_intent_solver","mode":"imply","spec_path":"x","ok":true,"implications":[],"topology_checks":[],"impossibilities":[]}"#,
+    )
+    .unwrap();
+    assert!(parse_imply_report(imply_missing_arr).is_err());
+
+    let lint_missing_ok = parse_intent_json(
+        r#"{"tool":"wrela_intent_solver","mode":"lint","spec_path":"x","unsat_cores":[],"reachability":[],"garden_of_eden":[],"vacuity_issues":[],"lean_stubs":[]}"#,
+    )
+    .unwrap();
+    assert!(parse_lint_spec_report(lint_missing_ok).is_err());
+
+    let lint_missing_arr = parse_intent_json(
+        r#"{"tool":"wrela_intent_solver","mode":"lint","spec_path":"x","ok":true,"unsat_cores":[],"reachability":[],"garden_of_eden":[],"vacuity_issues":[]}"#,
+    )
+    .unwrap();
+    assert!(parse_lint_spec_report(lint_missing_arr).is_err());
+
+    let wrong_tool = parse_intent_json(
+        r#"{"tool":"evil_tool","mode":"probe","spec_path":"x","ok":true,"findings":[],"verified_guarantees":[],"boundary_witnesses":[]}"#,
+    )
+    .unwrap();
+    assert!(parse_probe_report(wrong_tool).is_err());
+
+    // M2b: Exit code 1 while JSON reports `"ok": true` MUST be rejected as `SolverFailed`!
+    let mock_dir = fresh_temp_dir("m2_l3_intent_runner");
+    let fake_py = mock_dir.join("fake_py.sh");
+    fs::write(
+        &fake_py,
+        "#!/bin/sh\nprintf '{\"tool\":\"wrela_intent_solver\",\"mode\":\"lint\",\"spec_path\":\"x\",\"ok\":true,\"unsat_cores\":[],\"reachability\":[],\"garden_of_eden\":[],\"vacuity_issues\":[],\"lean_stubs\":[]}\\n'\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake_py, fs::Permissions::from_mode(0o700)).unwrap();
+    let mock_opts = IntentOptions {
+        python_bin: Some(fake_py),
+        scratch_root: Some(mock_dir.join(".scratch")),
+        cas_root: Some(mock_dir.join(".cas")),
+        ..IntentOptions::default()
+    };
+    let exit1_ok_err = run_lint_spec(&root, Path::new("specs/search_argmin.wrela"), &mock_opts)
+        .expect_err("M2: exit code 1 with ok=true MUST fail closed");
+    assert!(matches!(exit1_ok_err, IntentError::SolverFailed { exit_code: Some(1), .. }));
+
+    // L3: Spec filename starting with `-` works cleanly because `--` precedes `&resolved_spec`!
+    let dash_spec = mock_dir.join("-dash_argmin.wrela");
+    fs::copy(root.join("specs/search_argmin.wrela"), &dash_spec).unwrap();
+    let live_opts = IntentOptions {
+        scratch_root: Some(mock_dir.join(".scratch")),
+        cas_root: Some(mock_dir.join(".cas")),
+        ..IntentOptions::default()
+    };
+    let dash_probe = run_probe(&root, &dash_spec, &live_opts)
+        .expect("L3: spec file starting with '-' must parse via `--` separator");
+    assert_eq!(dash_probe.meta.spec_name, "search_argmin");
+    assert!(!mock_dir.join(".scratch").exists());
+
+    let _ = fs::remove_dir_all(&mock_dir);
 }
