@@ -184,20 +184,25 @@ theorem wrela_all_sanity_check :
     (∀ (ram : Wrela.Isa.Rv64.Word → BitVec 8) (msg : String),
       let s0 : Wrela.Devices.Uart16550.UartBusState :=
         Wrela.Devices.Uart16550.uartInit { ram := ram, uart := {} }
-      let s1 : Wrela.Devices.Uart16550.UartBusState :=
-        Wrela.Devices.Uart16550.uartPutBytes s0 (Wrela.Devices.Uart16550.asciiBytes msg)
-      s1.uart.uartTxTrace = Wrela.Devices.Uart16550.asciiBytes msg ∧ s1.ram = ram) ∧
+      ∃ s1, Wrela.Devices.Uart16550.uartPutBytes s0 (Wrela.Devices.Uart16550.asciiBytes msg) = some s1 ∧
+        s1.uart.uartTxTrace = Wrela.Devices.Uart16550.asciiBytes msg ∧
+        s1.uart.ier = 0x00#8 ∧
+        s1.ram = ram) ∧
     (∀ (s s' : Wrela.Devices.VirtioBlk.VirtioBlkSystem)
        (ops : List Wrela.Devices.VirtioBlk.DriverOp),
+      Wrela.Devices.VirtioBlk.DisjointDmaRegions s →
+      Wrela.Devices.VirtioBlk.PendingReqValid s →
       Wrela.Devices.VirtioBlk.NoDmaRace s →
       Wrela.Devices.VirtioBlk.execDriverTrace s ops = some s' →
+      Wrela.Devices.VirtioBlk.DisjointDmaRegions s' ∧
+      Wrela.Devices.VirtioBlk.PendingReqValid s' ∧
       Wrela.Devices.VirtioBlk.NoDmaRace s') ∧
-    (∀ {α : Type} {allowed : List Wrela.Devices.ITree.EcallCap}
+    (∀ {World α : Type} {allowed : List Wrela.Devices.ITree.EcallCap}
        {t : Wrela.Devices.ITree.EcallITree α},
       Wrela.Devices.ITree.AllowlistSafe allowed t →
-      ∀ (fuel : Nat) (env : Wrela.Devices.ITree.EcallEnv),
-        (Wrela.Devices.ITree.runITree fuel allowed env t).noViolation ∧
-        ∀ ev ∈ (Wrela.Devices.ITree.runITree fuel allowed env t).trace,
+      ∀ (fuel : Nat) (env : Wrela.Devices.ITree.StatefulEcallEnv World) (w0 : World),
+        (Wrela.Devices.ITree.runITree fuel allowed env w0 t).noViolation ∧
+        ∀ ev ∈ (Wrela.Devices.ITree.runITree fuel allowed env w0 t).trace,
           Wrela.Devices.ITree.CapAllowed allowed ev) ∧
     -- 13. Reversible Thermodynamics & Population CRN Swarms
     (∀ prog : List Wrela.Semantics.Reversible.RevInstr,
@@ -289,8 +294,8 @@ theorem wrela_all_sanity_check :
   , Wrela.Isa.Spiking.spiking_causality
   , Wrela.Isa.Quantum.bell_state_exact
   , Wrela.Devices.Uart16550.uartPutBytes_ascii_exact
-  , fun _ _ _ hr ht => Wrela.Devices.VirtioBlk.execDriverTrace_no_dma_race hr ht
-  , fun hsafe fuel env => Wrela.Devices.ITree.itree_respects_caps hsafe fuel env
+  , fun _ _ _ hd hp hr ht => Wrela.Devices.VirtioBlk.execDriverTrace_no_dma_race hd hp hr ht
+  , fun hsafe fuel env w0 => Wrela.Devices.ITree.itree_respects_caps hsafe fuel env w0
   , Wrela.Semantics.Reversible.zero_erased_bits_program_invertible
   , fun hr hm ht => Wrela.Semantics.PopulationCrn.majority_consensus_sound hr hm ht
   , Wrela.Constitution.UC.composedRpc_uc_realizes_idealRpc
