@@ -1,13 +1,32 @@
-# Wrela v3+ Roadmap: The 8-Primitive Distilled Architecture
+# Wrela v3+ Roadmap: Vision, Distilled Primitives, and Acceptance Criteria
 
-This document is the architectural fast-follow to [ARCHITECTURE.md](ARCHITECTURE.md) and [V2_ROADMAP.md](V2_ROADMAP.md).
+This document is the single authoritative post-v2 roadmap following [ARCHITECTURE.md](ARCHITECTURE.md) and [V2_ROADMAP.md](V2_ROADMAP.md).
 
-**v2 baseline (assumed complete before v3 starts):**
+## Vision
+
+Wrela reduces software and systems engineering to its two irreducible halves:
+
+1. **Knowing *what* you want:** humans author concise, float-free, Zoomable Controlled-English `.wrela` specifications over **8 orthogonal Core primitives**—supported by an Intent Engine (`probe`, `imply`, `compare-specs`), live zero-side-effect **production shadow specs**, and a **built-in observability & deterministic replay stack** (`wrela obs` / `wrela dst`) that turns real-world behavior straight back into clearer invariants.
+2. **Knowing *how* to get it:** untrusted compilers, optimizers, solvers, neural trainers, and AI agents compete wildly in ephemeral `.scratch/` space to produce real **RISC-V** (and eventually non-von-Neumann) implementations—admitted into a **100% formally verified `.cas/`** only after passing 6-kernel paranoid verification (or a proved Stage-2 checker `K1.bin`), monotone `CostVec` dominance, held-out anti-Goodharting evaluations, and Wake-Sleep lemma distillation.
+
+**v2 baseline (completed on `main` @ `6f6aa40`, `kernel_id = 0ce20d414a31`, 14/14 live pillars passing):**
 - Unified open-world `WExpr`/`WPred` AST in `Wrela/Semantics.lean` (zero ISA imports) and inherent anti-vacuity in `Challenge.lean`.
 - 62-instruction audited RV64IM ISA (`Wrela/Isa/Rv64.lean`) with proved `decode_encode` / `encode_decode` and 4-axis monotone `CostVec` / rational+log+quadratic `CostBound`.
-- `.cas/verified/` vs. `.cas/unverified/` isolation, 6-kernel paranoid verification, multi-module distilled `stdlib`, and anti-Goodharting policy excluded from `kernel_id`.
+- Zero-dependency `#![forbid(unsafe_code)]` Rust TCB (`wrela-spec` + `wrela-gate`, inline tests extracted from `kernel_id`), 6-kernel paranoid verification, multi-module distilled `stdlib`, and anti-Goodharting policy excluded from `kernel_id`.
 - Pattern 1 host effects (`effect` / `emit` / `EFFECT_BASE`), audited `wrela serve` runtime, and seeded `wrela dst` simulator.
 - Synchronous bounded `compose` with `RelocatableFrame` assume-guarantee modular reuse and cross-boundary fusion.
+- **Target focus:** v3+ stays **100% RISC-V first** (`Wrela/Isa/Rv64*` + `qemu-riscv64` / `qemu-system-riscv64`) so ISA and differential-oracle effort stays unified.
+
+---
+
+## Prerequisite Foundation (v3.0): Fast, Crash-Proof Devloop & Pure-Verified `.cas/`
+
+Before building v3+ features in parallel, make local iteration blazing fast and safe on a **12-thread / 13 GiB RAM** workstation:
+
+- **Pure-verified `.cas/` + ephemeral `.scratch/`:** remove `.cas/unverified/`; `.cas/` stores **only** mathematically verified artifacts (`objects/`, `receipts/`, `heads/{app,archive,checker,compiler,stdlib}`). Stage-1 compilers run externally (`--compiler <cmd>`) into `.gitignore`d `.scratch/` (deleted on exit); live telemetry writes strictly to `--telemetry-dir` (default `.wrela-runtime/telemetry/`).
+- **Disjoint trusted workspace crates (zero file collisions across parallel workstreams):** keep core TCB crates zero-dep (`wrela-spec`, `wrela-gate`) and separate audited runtime/tooling crates (`wrela-serve`, `wrela-dst`, `wrela-obs`), with all tests under `tests/` (never inside `kernel_id`-hashed `src/`).
+- **Host-safe parallel builds:** wire `.cargo/config.toml` to `mold` + `sccache` + `line-tables-only` dev builds, and guard heavy `cargo`/`lake`/`lean` runs via `tools/run_guarded.sh` (`systemd-run` 3.5 GiB per-task memory cap, `nice`/`ionice`, `CARGO_BUILD_JOBS=3`, `LEAN_NUM_THREADS=2`, max 3 concurrent heavy builders so the host never OOMs or freezes).
+- **Fast proof inner loop & cached-cone verification:** add non-admitting `wrela try-proof` (`< 3 s`), cache the exported `Wrela.*` base cone once per `kernel_id`, parallelize the 6 independent checkers inside `comparator` with `zstd` cone storage, and add `--wave` / `--pillar` / bounded `--jobs` flags to `tools/verify_all.sh`.
 
 ---
 
@@ -15,9 +34,14 @@ This document is the architectural fast-follow to [ARCHITECTURE.md](ARCHITECTURE
 
 1. **Minimal orthogonal core:** Collapse overlapping concepts into **8 irreducible Core primitives** in `Wrela/Semantics.lean`. Everything else lives as surface desugaring, `deploy` contracts, pluggable `Wrela/Isa/*` targets, or untrusted CAS `"how"`.
 2. **Eminent readability & Zoomable Controlled-English auditability:** No category-theory or PL-theory jargon leaks into `.wrela` syntax or `wrela check-spec` output. Large specs stay auditable through **composable domain vocabularies (`vocab`)** that desugar cleanly into the 8 Core primitives, letting a human read the 2-page design contract first (with explicit evidence badges: `[PROVED]` for `ensure`, `[ASSUMED]` for `extern` external-system contracts, `[CRITIC]` for `optimize`) and drill down into any subsystem's exact math on demand.
-3. **Zero IEEE-754 floats in `.wrela`, forever:** `.wrela` uses exact math (`U64`, `I64`, `Fixed<scale>`, `Rat`, and error-bounded `Real`). Any hardware floating-point use stays strictly hidden in `.cas/` behind a proved `|out - exact| <= eps` bound with zero `NaN`.
-4. **Strict `BehaviorId` vs. `DeployId` separation:** Resource budgets, statistical objectives, hardware targets, and **distributed deployment topologies** live strictly in `deploy` so changing how or where a system runs never alters `BehaviorId`.
-5. **Non-breaking Core IR evolution:** Once v3 freezes the Core AST, surface ergonomics desugar into Core without changing `BehaviorId`, and additive core extensions lift prior receipts via a single conservative-embedding theorem (`TotalCorrect_vN → TotalCorrect_vN+1`). Policy (`policy.rs`, `procgen.rs`, `dst.rs`) remains excluded from `kernel_id`.
+3. **Zero IEEE-754 floats in `.wrela`, forever:** `.wrela` uses exact math (`U64`, `I64`, `Fixed<scale>`, `Rat`, and error-bounded `Real`). Any hardware floating-point use stays strictly hidden behind a proved `|out - exact| <= eps` bound with zero `NaN`.
+4. **Pure-verified `.cas/` + Trusted Git Toolchain + Ephemeral `.scratch/`:**
+   - **Git** contains only the human-audited trusted toolchain (zero "official unverified" crates).
+   - **`.cas/`** stores **100% mathematically verified artifacts ONLY** (apps, specs, proofs, chained receipts, distilled `stdlib`, Stage-2 proved `K1.bin` / `C.bin`, and verified tools compiled from `.wrela`).
+   - **`.scratch/`** is ephemeral, `.gitignore`d, and deleted when agents finish (drafts, failed proofs, external Stage-1 `--compiler <cmd>` scratch work).
+   - Live runtime telemetry lives strictly in `--telemetry-dir` (default `.wrela-runtime/telemetry/`), never inside `.cas/`.
+5. **Strict `BehaviorId` vs. `DeployId` separation:** Resource budgets, statistical objectives, hardware targets, telemetry retention, and **distributed deployment topologies** live strictly in `deploy` so changing how or where a system runs never alters `BehaviorId`.
+6. **Non-breaking Core IR evolution:** Once v3 freezes the Core AST, surface ergonomics desugar into Core without changing `BehaviorId`, and additive core extensions lift prior receipts via a single conservative-embedding theorem (`TotalCorrect_vN → TotalCorrect_vN+1`). Policy (`policy.rs`, `procgen.rs`, `dst.rs`) remains excluded from `kernel_id`.
 
 ---
 
@@ -136,7 +160,7 @@ Everything about **budgets, empirical quality, physical time, and deployment top
    - Worst-case `steps` (`CostBound`), `effects`, `queries` (external/human oracle budget), `expected_steps` / quantiles (randomized algorithms), **`len(delta)` change-proportional budgets** (unlocks **DBSP** differential incremental circuits in the CAS with zero new language semantics!), `erased_bits` (Landauer thermodynamic reversibility), and **physical real-time deadlines** (`within 200 us`, `jitter <= 5 us`).
 2. **Empirical `optimize` objectives & statistical promotion (`policy.rs`):**
    - For NP-hard search and AI/ML specs: minimize cross-entropy (bits/byte) on held-out distributions, maximize audited utility $U(x, y)$, or minimize **online regret** on unseen streams—gated by confidence intervals / sequential hypothesis tests so lucky seeds cannot Goodhart promotion.
-   - **Offline training = untrusted CAS compilation** in `.cas/unverified/` emitting verified `(inference_bin + weights)` promoted into `.cas/verified/`.
+   - **Offline training = external/scratch CAS compilation:** external/agent training runs in `.scratch/` and submits `(inference_bin + weights, cost, proof)` to `wrela admit`; only the proved artifact enters `.cas/`.
 3. **Distributed Deployment Topology & Spatial Locality:**
    - Binds an abstract `compose` graph to real clusters without touching `BehaviorId`:
      ```wrela
@@ -183,8 +207,8 @@ Adding a hardware target adds a formally audited ISA module + bridge—never cha
    - **`Zkr` (`SEED`) / `ENTROPY_BASE`** (hardware randomness).
    - **Hardware security & persistence extensions:** **`CHERI-RISC-V`** tagged capabilities `(base, bounds, perms)`, **speculative execution leakage contracts** (Spectre/Meltdown speculative non-interference), **`persist_barrier`** (instruction-level crash consistency beyond host `fsync`), and **`attest(nonce)`** (TEE/TPM measured-boot remote attestation binding runtime silicon to `kernel_id`).
    - *(Optional/deferred)* **`F`/`D`** floats (hidden strictly behind `Real ± eps` specs) and **Privileged ISA (`Sv39`/`Sv48`, traps, IRQs)**.
-2. **Native ARM64 (`Wrela/Isa/AArch64.lean`):**
-   - Fixed 32-bit integer+SIMD subset for zero-QEMU native execution on Apple Silicon (M4) and Raspberry Pi 5.
+2. **Additional classical CPU targets *(deferred; v3/v4 stay 100% RISC-V first)*:**
+   - Optional future `Wrela/Isa/AArch64.lean` once the RISC-V full stack is complete.
 3. **Non-von-Neumann & Parallel Substrates:**
    - **`Wrela/Isa/Simt.lean` & `Dataflow.lean`:** SRAM-resident GPU (unified-memory Metal/CUDA) & spatial FPGA/systolic meshes.
    - **`Wrela/Isa/IsingPbit.lean` (Classical & Stoquastic Trotterized p-bits):** compiles `.wrela` specs to coupling graphs `(J, h, Γ, schedule)` with Lean ground-state / Boltzmann equivalence proofs. Behind a tiny verified classical shell, safely unleashes **non-local cluster moves, Hogwild lock-free races, deliberate undervolting, speculative bursts, and Darwinian live kernel mutation** on commodity SRAM GPUs/FPGAs or custom thermodynamic silicon.
@@ -194,28 +218,28 @@ Adding a hardware target adds a formally audited ISA module + bridge—never cha
 
 ## Part 4 — Intent Engine, Native Telemetry, & Production Shadow Specs (Solving "What You Want")
 
-All intent-discovery and analysis tools live outside the proof kernel (`.cas/unverified/tools/` and audited runtime observation hooks in `wrela serve`), adding zero bloat to the formal core:
+No "official unverified" crates live in Git, and no unverified blobs live in `.cas/`. Trusted runtime/comparison tooling lives cleanly in audited Rust crates, while any search/SMT heuristics run ephemerally in `.scratch/` and produce **self-certifying witnesses or Lean proofs** verified directly by the trusted `wrela` CLI:
 
 1. **Adversarial "Evil Genie" Spec Interrogation (`wrela probe`):**
-   - Hunts for the weirdest, most human-surprising behaviors that technically satisfy 100% of a draft `.wrela` spec and presents them as concrete plain-English scenarios (turning human *recognition* of bad edge cases into tightened formal invariants).
+   - Searches in `.scratch/` for weird, human-surprising behaviors that technically satisfy 100% of a draft `.wrela` spec, **verifies every concrete witness trace against `Wrela/Semantics.lean`**, and presents them as plain-English scenarios (turning human *recognition* of bad edge cases into tightened formal invariants).
 2. **Consequence & Trade-Off Pricer (`wrela imply`):**
-   - Surfaces hidden logical implications across invariants, flags physically impossible requirements (e.g., speed-of-light quorum vs. latency conflicts), and previews the proved `CostVec` / latency price tag of each desired guarantee.
+   - Surfaces proved/verified hidden logical implications across invariants, flags physically impossible requirements (e.g., speed-of-light quorum vs. latency conflicts), and previews the proved `CostVec` / latency price tag of each desired guarantee.
 3. **Side-by-Side Compiled Simulation (`wrela compare-specs`):**
-   - Compiles competing `.wrela` spec drafts and executes them side-by-side over identical `wrela dst` traces or live interactive sandboxes so humans can compare behavior, edge cases, and `CostVec` directly before committing.
+   - Purely deterministic trusted `wrela-dst` comparison: runs two compiled verified `.wrela` spec drafts side-by-side over identical DST traces or live interactive sandboxes so humans can compare behavior, edge cases, and `CostVec` directly before committing.
 4. **Native Zero-Side-Effect Production Shadow Specs (`wrela serve --shadow` + `wrela diff-shadow`):**
    - Runs **1 primary verified binary** alongside **N verified shadow binaries** (competing `.wrela` specs or competing CAS implementations) on the **exact same live production event stream**, safely by construction:
      - Every shadow binary is proved memory-safe and bounded by `CostBound` (cannot crash, hang, or starve primary).
      - Primary and shadow state buffers (`IN_BASE`/`OUT_BASE`) are strictly disjoint.
      - `wrela serve` binds shadow instances to a **zero-capability `CAPTURE_ONLY` sink**: shadows run their real state machines and produce full `(status, reply, postState, List EffectRecord)` outputs, while **zero** shadow effects ever execute against external systems (Postgres, RabbitMQ, TCP, durable WAL).
    - **Native semantic diffing (`wrela diff-shadow`):** compares primary vs. every shadow across **decisions (`ok`/`reject`)**, **emitted `EffectRecord` sequences**, **structured state divergence**, **live `CostVec` / hardware latency**, and **`[CRITIC]` scores** on real production traffic.
-5. **Built-In Content-Addressed Observability Stack (`.cas/unverified/telemetry/` + `wrela obs`):**
-   - Because every Wrela binary already has typed handlers, typed `EffectRecord`s, flat state snapshots, exact `CostVec`s, and `secret` grades, `wrela serve` captures **100% structured observability automatically** with zero manual logging boilerplate into a bounded, rotating local ring strictly isolated from `.cas/verified/`:
-     - `.cas/unverified/telemetry/runs/<run_id>.json`: exact `(kernel_id, primary & shadow BehaviorIds, DeployIds, bin_hashes)`.
-     - `.cas/unverified/telemetry/metrics.zst`: per-handler `ok`/`reject` counts, wall-clock p50/p99, `fsync` overhead, `CostVec` vs. `CostBound` headroom, and outbound effect rates.
-     - `.cas/unverified/telemetry/shadow_diffs.zst`: structured Primary vs. Shadow diffs (decisions, `EffectRecord` sequences, state divergence, latency, `[CRITIC]` scores).
-     - `.cas/unverified/telemetry/replays/<sha256>`: content-addressed minimal deterministic replay slices (`(pre_state, events, entropy_seed)`).
+5. **Built-In Content-Addressed Observability Stack (`--telemetry-dir` + `wrela obs`):**
+   - Because every Wrela binary already has typed handlers, typed `EffectRecord`s, flat state snapshots, exact `CostVec`s, and `secret` grades, `wrela serve` captures **100% structured observability automatically** with zero manual logging boilerplate into a bounded, rotating local runtime directory (default `.wrela-runtime/telemetry/`, strictly separate from `.cas/`):
+     - `runs/<run_id>.json`: exact `(kernel_id, primary & shadow BehaviorIds, DeployIds, bin_hashes)`.
+     - `metrics.zst`: per-handler `ok`/`reject` counts, wall-clock p50/p99, `fsync` overhead, `CostVec` vs. `CostBound` headroom, and outbound effect rates.
+     - `shadow_diffs.zst`: structured Primary vs. Shadow diffs (decisions, `EffectRecord` sequences, state divergence, latency, `[CRITIC]` scores).
+     - `replays/<sha256>`: content-addressed minimal deterministic replay slices (`(pre_state, events, entropy_seed)`).
    - **Automatic `secret` scrubbing & `deploy`-bounded storage:** Core #3 `secret`-graded fields are redacted before any telemetry byte touches disk or network. `deploy` configures hard disk size bounds (`max_size`), TTL (`retention`), replay capture policy, and optional remote shipping to a central Wrela collector or standard OTLP/Prometheus sink—without ever altering `BehaviorId`.
-   - **Native CLI/UI (`wrela obs`):** `wrela obs top` (live metrics & `CostBound` headroom), `wrela obs diffs` (Primary vs. Shadow live scorecard), `wrela obs replay <sha256>` (100% deterministic time-travel debugging in `wrela dst`, including testing new draft `.wrela` specs against real production incidents), and `wrela obs feed` (handing scrubbed divergences to `wrela probe` and workload shapes to CAS optimizers while keeping held-out promotion seeds strictly isolated). Longer-term, `wrela obs` rollup and anomaly queries can themselves run as verified `.wrela` streaming specs (`stream` + DBSP `len(delta)`).
+   - **Native CLI/UI (`wrela obs`):** `wrela obs top` (live metrics & `CostBound` headroom), `wrela obs diffs` (Primary vs. Shadow live scorecard), `wrela obs replay <sha256>` (100% deterministic time-travel debugging in `wrela dst`, including testing new draft `.wrela` specs against real production incidents), and `wrela obs feed` (exporting scrubbed divergence slices to `.scratch/` for `wrela probe` or external CAS optimizers while keeping held-out promotion seeds strictly isolated). Longer-term, `wrela obs` rollup and anomaly queries can themselves run as verified `.wrela` streaming specs inside `.cas/`.
 
 ---
 
@@ -223,10 +247,10 @@ All intent-discovery and analysis tools live outside the proof kernel (`.cas/unv
 
 - **Scaling spec contradiction detection (zero TCB bloat):**
   1. **Reachability-from-`init` non-vacuity:** strengthen `machineSpecNonVacuous` / `composeSpecNonVacuous` so accepting/rejecting witnesses include a concrete finite trace of valid handler calls starting from `init` (blocking unreachable "Garden-of-Eden" states).
-  2. **Untrusted SMT unsat-core & witness linting (`wrela lint-spec` in `.cas/unverified/tools/`):** run Z3/Bitwuzla per-machine (linear in machine count) before compilation to pinpoint minimal conflicting clause sets (*unsat cores*) and auto-generate `NonVacuous` + `init`-reachability witnesses for Lean to check.
-  3. **CAS Refutation Proofs (`spec_impossible`):** allow agents to submit a 6-kernel-verified proof that a `.wrela` spec is unsatisfiable (`∃ inp, domain inp ∧ ∀ out, ¬ valid inp out`), turning the CAS swarm into an active spec red-team rather than letting compilers spin on subtly impossible specs.
-- **Faster proof checking:** zstd-compressed cones + shared base prefixes $\rightarrow$ compact binary wire format with parallelized Rust checkers (`con-ron`, `nanoda`, `con-leche`, `lean4lean`).
-- **Stage-2 native checkers (`K1.bin`) & compilers (`C.bin`):** activate `.cas/verified/heads/checker/` and `.cas/verified/heads/compiler` via `CheckerSound` and `CompilerSound`, enabling compact custom certificate formats (MM0-style streams or RV64 Hoare certificates) and millisecond compiles while keeping Stage-1 per-program proofs open for bespoke superoptimizations.
+  2. **Self-certifying SMT unsat-core & witness linting (`wrela lint-spec`):** runs Z3/Bitwuzla ephemerally in `.scratch/` per-machine (linear in machine count) to pinpoint conflicting clauses (*unsat cores*) and generate concrete `NonVacuous` + `init`-reachability witnesses verified directly by the trusted Lean core.
+  3. **CAS Refutation Proofs (`spec_impossible`):** allow agents to submit a 6-kernel-verified proof that a `.wrela` spec is unsatisfiable (`∃ inp, domain inp ∧ ∀ out, ¬ valid inp out`), turning agents into an active spec red-team rather than spinning on subtly impossible specs.
+- **Faster proof checking & devloop:** cached base cones per `kernel_id`, fast non-admitting `wrela try-proof` inner loop, zstd-compressed cones, and parallelized 6-kernel checking (`con-ron`, `nanoda`, `con-leche`, `lean4lean`).
+- **Stage-2 native checkers (`K1.bin`) & compilers (`C.bin`):** activate `.cas/heads/checker/` and `.cas/heads/compiler` via `CheckerSound` and `CompilerSound`. Stage-1 compilers run externally via `--compiler <cmd>` into `.scratch/`; **only** formally verified `C.bin` / `K1.bin` ever enter `.cas/`.
 
 ---
 
@@ -246,7 +270,39 @@ All intent-discovery and analysis tools live outside the proof kernel (`.cas/unv
 
 | Phase | Focus | Core `"What"` & `deploy` Additions | Hardware, Distributed & CAS Additions |
 |---|---|---|---|
-| **v2** *(current)* | Open-world core, effects, sync `compose` | `WExpr`/`WPred`, inherent anti-vacuity, `CostBound`, `effect`/`emit`, sync `compose` | 62-op RV64IM, `.cas/verified/` vs `unverified/`, `wrela serve`, `wrela dst`, modular vs. fused proofs |
-| **v3** | Real-world systems, parallelism, probabilistic core | **Core #1** (`Bytes`, dynamic outputs, `I64`/`Fixed`/`Rat`/`struct`/`enum`/`def`, productive `stream`), **Core #3** (`secret`/`public`), **Core #4** (`extern`/`assume` service ports), **Core #6** (2-run Hyperproperties + declassification), **Core #7** (`entropy` tape, `Dist`, `prob`, `expected_steps`), composable **`vocab` libraries + zoomable English audit (`[PROVED]`/`[ASSUMED]`/`[CRITIC]`)**, **`init`-reachable non-vacuity**, `deploy` (`optimize`, `queries`, `len(delta)` DBSP budgets, statistical gates), Core IR freeze + conservative lifting | RV64 **`Zbb` + integer `RVV 1.0` + `A`/`FENCE` + `Zkr`**, **`AArch64`** (M4 / Pi 5), **`wrela serve` external adapters + fault-injecting `wrela dst` + multi-shadow execution (`--shadow`, `diff-shadow`) + built-in `.cas/unverified/telemetry/` & `wrela obs` observability stack**, **Intent Engine (`probe`, `imply`, `compare-specs`)**, offline training as CAS compile + online `machine`, **untrusted SMT `lint-spec` + CAS `spec_impossible` refutation proofs**, compressed/binary parallel proof checking |
+| **v2** *(done)* | Open-world core, effects, sync `compose` | `WExpr`/`WPred`, inherent anti-vacuity, `CostBound`, `effect`/`emit`, sync `compose` | 62-op RV64IM, `wrela serve`, `wrela dst`, modular vs. fused proofs, 14/14 live pillars |
+| **v3** | Fast devloop, real-world systems, parallelism, probabilistic core (100% RISC-V) | **Core #1** (`Bytes`, dynamic outputs, `I64`/`Fixed`/`Rat`/`struct`/`enum`/`def`, productive `stream`), **Core #3** (`secret`/`public`), **Core #4** (`extern`/`assume` service ports), **Core #6** (2-run Hyperproperties + declassification), **Core #7** (`entropy` tape, `Dist`, `prob`, `expected_steps`), composable **`vocab` libraries + zoomable English audit (`[PROVED]`/`[ASSUMED]`/`[CRITIC]`)**, **`init`-reachable non-vacuity**, `deploy` (`optimize`, `queries`, `len(delta)` DBSP budgets, `telemetry`, statistical gates), Core IR freeze + conservative lifting | Pure-verified **`.cas/`** + ephemeral **`.scratch/`**, **`mold`/`sccache`/`systemd-run` turbo devloop**, RV64 **`Zbb` + integer `RVV 1.0` + `A`/`FENCE` + `Zkr`**, **`wrela serve` adapters + `--shadow` + `--telemetry-dir` & `wrela obs`**, self-certifying **`probe`/`imply`/`compare-specs`/`lint-spec` + `spec_impossible`**, cached-cone parallel proof checking |
 | **v4** | Distributed topology, ownership, reflection, non-von-Neumann | **Core #1** (inductive predicates, `Real ± eps`), **Core #2** (bidirectional `relate`), **Core #3** (`linear T`), **Core #4** (`recover` self-stabilization, `protocol` sugar), **Core #5** (dynamic channel/spawn `compose`, async/Byzantine/principals/accountability/incentives, `happens-before`, liveness, UC), **Core #7** (`do(x)` causality), **Core #8** (quoted `Spec` + `verify_cert`), **Physics-by-Construction `vocab` packs** (`OpticsPBR`, `Acoustics`, `CelStyle`), `deploy topology` + real-time deadlines + spatial locality | Multi-node **Cluster DST**, distributed sharding/fusion/transport binding, **speculative leakage / `persist_barrier` / `attest`**, **`Simt`/`Dataflow` & `IsingPbit`** (stoquastic SRAM p-bit + verified shell), Stage-2 **`K1.bin` & `C.bin`** |
 | **v5+** | Bare-metal OS & exotic physical substrates | `erased_bits` reversibility axis, anonymous `Bag`/CRN swarm specs, ZK/MPC hiding, hybrid ODE control | `CHERI-RISC-V`, Privileged RISC-V (`Sv39`/IRQs), `VirtIO`/`NVMe` drivers, streaming `ECALL` ITrees, spiking/neuromorphic & reservoir substrates, unitary quantum targets |
+
+---
+
+## Overall Goals & Falsifiable Acceptance Criteria (AC)
+
+### Global Quality Gate (Applies to Every Milestone)
+- **Zero cheats or shortcuts:** zero `sorry`, zero custom axioms (only `{propext, Quot.sound, Classical.choice}`), zero `unsafe` and zero third-party Cargo crates in core TCB (`wrela-spec`, `wrela-gate`), zero mocks in `tools/verify_all.sh`.
+- **Adversarial verification:** every new primitive ships with concrete adversarial cheat cases that **must** be rejected live by `wrela check-spec`, `wrela admit`, `wrela eval-compiler`, `wrela distill`, or `wrela serve`.
+- **Independent review & cumulative green suite:** every major track passes an independent read-only adversarial audit, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `lake build Wrela`, and cumulative `bash tools/verify_all.sh`.
+
+### Milestone Acceptance Criteria
+
+1. **Foundation / Devloop AC (v3.0):**
+   - Pure `.cas/` contains zero unverified artifacts after all commands; `.scratch/` is cleanly removed on exit; all 14 existing v2 pillars pass green.
+   - `wrela try-proof` completes in `< 3 s` on `search_argmin`; cached-cone parallel `wrela admit` is $\ge 2\times$ faster than v2 baseline; full 14-pillar `verify_all.sh` runs in `< 300 s` (down from `892 s`) under `tools/run_guarded.sh` with peak RAM `< 10 GiB`.
+   - Workspace split into disjoint crates (`wrela-spec`, `wrela-gate`, `wrela-serve`, `wrela-dst`, `wrela-obs`) with tests outside `kernel_id`-hashed `src/`.
+
+2. **v3 AC (Real-World Systems, Parallel RISC-V, Probabilistic Core, & Shadow Observability):**
+   - **RISC-V extensions:** `Zbb`, integer `RVV 1.0`, `A`/`FENCE`, and `Zkr` pass 0-mismatch `qemu-riscv64` differential testing; verified `Zbb` (`seats`) and `RVV 1.0` (`dot_product`) binaries strictly dominate scalar RV64IM on `CostVec` across 6/6 kernels.
+   - **Expressiveness & security:** `Bytes` + dynamic output specs (`bytes_filter`), `extern`/`assume` service specs (`rmq_pg_worker` passing fault-injecting `wrela dst` with zero double-writes and exact commit-before-ACK ordering), and 2-run constant-time + `declassify` specs (`sealed_auction`) pass 6/6 kernels while secret-branch leaks and Garden-of-Eden unreachable handlers fail.
+   - **Intent, consistency, & shadow observability:** `wrela serve --shadow` executes primary + multiple verified shadows live with zero shadow side effects, scrubs `secret` fields, enforces `deploy telemetry { retention, max_size }`, and reproduces live divergences deterministically via `wrela obs replay`; `wrela probe` surfaces a verified underspecification loophole; `wrela refute` admits a 6-kernel `spec_impossible` proof; `Lift.lean` lifts a prior-epoch receipt.
+   - **Probabilistic & streaming:** randomized (`expected_steps`), Pearl `do(x)` causal, quantized offline-compiled ML + online-learning `machine`, and productive DBSP `stream` (`len(delta)`) specs verify across 6/6 kernels and statistical confidence gates, while lucky-seed Goodharting and non-productive stream cheats fail.
+
+3. **v4 AC (Distributed Clusters, Linear Ownership, Stage-2 Self-Hosting, & Non-von-Neumann):**
+   - **Ownership, math, & physics:** `linear T` double-use/leak is rejected; inductive graph shortest-path, bidirectional `relate` round-trip codec, `Real ± eps` fixed-point math, `recover` self-stabilizing machine, and a fixed-point `OpticsPBR`/`CelStyle` Physics-by-Construction `vocab` spec all verify across 6/6 kernels.
+   - **Distributed clusters:** dynamic async replicated services (`at_most f`, `linearizable` / `causal`) with `deploy topology` pass 1,000+ ticks of multi-node `wrela dst --cluster` under asymmetric partitions, crashes, and Byzantine fault injection with deterministic trace digests.
+   - **Stage-2 native verification & compilation:** `K1.bin` passes `CheckerSound` (6/6 kernels) and verifies new binaries via `--checker <k1_hash>` in `< 100 ms`; `C.bin` passes `CompilerSound` and compiles held-out specs directly into `.cas/` without per-program Lean checks; always-reject `K1` and always-error `C` cheats fail.
+   - **Stoquastic p-bits & hardware security:** `Wrela/Isa/IsingPbit.lean` proves ground-state equivalence for a `.wrela` spec and runs live stoquastic Trotter search behind a verified RV64 guard; speculative leakage, `persist_barrier`, and `attest(nonce)` contracts verify cleanly.
+
+4. **v5+ AC (Bare-Metal RISC-V OS & Exotic Physical Substrates):**
+   - Verified bare-metal RISC-V image (`Rv64Priv.lean` + `Uart16550`/`VirtioBlk` linear DMA/FENCE drivers) boots cleanly on `qemu-system-riscv64 -machine virt` with zero page-table or DMA-ownership violations.
+   - Live 6-kernel verified specs demonstrate `erased_bits = 0` reversibility, anonymous multiset/CRN swarm consensus, `CHERI-RISC-V` capability isolation, ZK witness hiding, hybrid ODE safety envelopes, spiking event dynamics, and small unitary quantum circuits.
