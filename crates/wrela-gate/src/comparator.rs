@@ -1163,6 +1163,12 @@ fn parse_trusted_lean_env_markers(stdout: &str) -> Result<TrustedLeanEnv, Compar
     })
 }
 
+pub fn find_leanexport(repo_root: &Path) -> Option<PathBuf> {
+    resolve_trusted_lean_env(repo_root)
+        .ok()
+        .and_then(|env| env.leanexport_bin)
+}
+
 fn resolve_trusted_lean_env(repo_root: &Path) -> Result<TrustedLeanEnv, ComparatorError> {
     let probe_script = concat!(
         "lean_bin=\"$(command -v lean || true)\"\n",

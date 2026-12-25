@@ -407,7 +407,15 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
     let tool_entries: Vec<(String, JsonValue)> = tools
         .iter()
         .map(|&t| {
-            let p = find_on_path(t).map(|p| p.display().to_string());
+            let p = find_on_path(t)
+                .or_else(|| {
+                    if t == "leanexport" {
+                        crate::comparator::find_leanexport(&root)
+                    } else {
+                        None
+                    }
+                })
+                .map(|p| p.display().to_string());
             (
                 t.to_string(),
                 match p {
