@@ -19,6 +19,8 @@ import Wrela.Core.RelationsAndOwnership
 import Wrela.Core.HyperProbReflect
 import Wrela.Constitution.Lift
 import Wrela.Constitution.SpecBridge
+import Wrela.Constitution.UC
+import Wrela.Constitution.SecHw
 import Wrela.Vocab.Physics
 import Wrela.Isa.Rv64Zbb
 import Wrela.Isa.Rv64V
@@ -33,6 +35,7 @@ import Wrela.Isa.Spiking
 import Wrela.Isa.Quantum
 import Wrela.Devices.Uart16550
 import Wrela.Devices.VirtioBlk
+import Wrela.Devices.Nvme
 import Wrela.Devices.ITree
 import Wrela.Semantics.Reversible
 import Wrela.Semantics.PopulationCrn
@@ -52,8 +55,9 @@ namespace Wrela.All
     9.  v4 Non-von-Neumann Targets (`Simt`, `Dataflow`, `IsingPbit`)
     10. v5+ Bare-Metal / Hardware Security (`Rv64Priv`, `CheriRv64`)
     11. v5+ Exotic Physical Substrates (`HybridOde`, `Spiking`, `Quantum`)
-    12. v5+ Verified Bare-Metal Devices & ITrees (`Uart16550`, `VirtioBlk`, `ITree`)
-    13. v5+ Reversible Thermodynamics & CRN Swarms (`Reversible`, `PopulationCrn`).
+    12. v5+ Verified Bare-Metal Devices & ITrees (`Uart16550`, `VirtioBlk`, `Nvme`, `ITree`)
+    13. v5+ Reversible Thermodynamics & CRN Swarms (`Reversible`, `PopulationCrn`)
+    14. v4 Constitutional Distributed UC & Hardware Security (`UC`, `SecHw`, `Nvme`).
 
     Running `#print axioms Wrela.All.wrela_all_sanity_check` transitively audits the axiom
     closure of the entire Wrela Lean ecosystem in a single kernel query. -/
@@ -214,7 +218,49 @@ theorem wrela_all_sanity_check :
       Wrela.Semantics.PopulationCrn.CrnReach Wrela.Semantics.PopulationCrn.majorityRules cfg0 cfg →
       cfg0.count .B < cfg0.count .A →
       Wrela.Semantics.PopulationCrn.isTerminal Wrela.Semantics.PopulationCrn.majorityRules cfg →
-      cfg.count .B = 0 ∧ cfg.count .b = 0) :=
+      cfg.count .B = 0 ∧ cfg.count .b = 0) ∧
+    -- 14. Constitutional Distributed UC, Hardware Security (SLH/WAL/TEE), and Linear NVMe DMA
+    Wrela.Constitution.UC.UcRealizes
+      (Wrela.Constitution.UC.rpcHybrid.plug Wrela.Constitution.UC.realAuthProto)
+      Wrela.Constitution.UC.idealRpcFunc
+      (Wrela.Constitution.UC.simAuth.liftRight.comp
+        (Wrela.Constitution.UC.UcAdversary.dummy
+          (Wrela.Constitution.UC.PortSig.sum Wrela.Constitution.UC.rpcOuterAdvPort Wrela.Constitution.UC.authIdealAdvPort)
+          (Wrela.Constitution.UC.PortSig.sum Wrela.Constitution.UC.rpcOuterSchedPort Wrela.Constitution.UC.authIdealSchedPort))) ∧
+    (∃ (scheme : Wrela.Constitution.SecHw.AttestScheme)
+       (tee : Wrela.Constitution.SecHw.TeeState)
+       (st stAfter : Wrela.Constitution.SecHw.AttestSystemState)
+       (advRelay advTamper : Wrela.Constitution.SecHw.AttestAdversary),
+      scheme.correct ∧
+      Wrela.Constitution.SecHw.AttestSteps scheme (Wrela.Constitution.SecHw.AttestSystemState.init tee) st ∧
+      Wrela.Constitution.SecHw.EufCmaUnforgeable scheme tee st.signedQuotes advRelay ∧
+      Wrela.Constitution.SecHw.EufCmaUnforgeable scheme tee st.signedQuotes advTamper ∧
+      (advRelay (scheme.keyPub tee.hwSecretKey) st.signedQuotes).nonce ∉ st.seenNonces ∧
+      Wrela.Constitution.SecHw.verifyAttestation scheme (scheme.keyPub tee.hwSecretKey)
+        tee.measuredKernelId tee.measuredBinHash 42 st.seenNonces
+        (advRelay (scheme.keyPub tee.hwSecretKey) st.signedQuotes) = true ∧
+      Wrela.Constitution.SecHw.AttestStep scheme st stAfter ∧
+      Wrela.Constitution.SecHw.verifyAttestation scheme (scheme.keyPub tee.hwSecretKey)
+        tee.measuredKernelId tee.measuredBinHash 42 stAfter.seenNonces
+        (advRelay (scheme.keyPub tee.hwSecretKey) st.signedQuotes) = false ∧
+      Wrela.Constitution.SecHw.verifyAttestation scheme (scheme.keyPub tee.hwSecretKey)
+        tee.measuredKernelId tee.measuredBinHash 42 st.seenNonces
+        (advTamper (scheme.keyPub tee.hwSecretKey) st.signedQuotes) = false) ∧
+    (let initNand : Wrela.Devices.Nvme.Lba → List (BitVec 8) :=
+       fun _ => List.replicate Wrela.Devices.Nvme.SECTOR_BYTES 0#8
+     let pay0 : List (BitVec 8) := List.replicate Wrela.Devices.Nvme.SECTOR_BYTES 0x11#8
+     let pay1 : List (BitVec 8) := List.replicate Wrela.Devices.Nvme.SECTOR_BYTES 0x22#8
+     let s0 := Wrela.Devices.Nvme.NvmeSystemState.init (fun _ => 0#8)
+       Wrela.Devices.Nvme.standardDmaRegions initNand 1 8
+     ∃ sFinal : Wrela.Devices.Nvme.NvmeSystemState,
+       Wrela.Devices.Nvme.ValidDmaRegions s0.dmaRegions ∧
+       Wrela.Devices.Nvme.LinearDmaSafe s0 ∧
+       Wrela.Devices.Nvme.LinearNvmeSteps s0 sFinal ∧
+       Wrela.Devices.Nvme.RawNvmeSteps s0 sFinal ∧
+       Wrela.Devices.Nvme.LinearDmaSafe sFinal ∧
+       sFinal.dmaRaceOccurred = false ∧
+       (Wrela.Devices.Nvme.nvmePowerLoss sFinal).nandMedia 0 = pay0 ∧
+       (Wrela.Devices.Nvme.nvmePowerLoss sFinal).nandMedia 1 = pay1) :=
   ⟨ Wrela.Isa.Rv64.decode_encode
   , Wrela.Semantics.evalPredBool_eq_true_iff
   , Wrela.Constitution.wrelaV2Defaults_core_enforced
@@ -247,6 +293,9 @@ theorem wrela_all_sanity_check :
   , fun hsafe fuel env => Wrela.Devices.ITree.itree_respects_caps hsafe fuel env
   , Wrela.Semantics.Reversible.zero_erased_bits_program_invertible
   , fun hr hm ht => Wrela.Semantics.PopulationCrn.majority_consensus_sound hr hm ht
+  , Wrela.Constitution.UC.composedRpc_uc_realizes_idealRpc
+  , Wrela.Constitution.SecHw.attest_model_nonvacuous
+  , Wrela.Devices.Nvme.nvme_model_nonvacuous
   ⟩
 
 end Wrela.All
