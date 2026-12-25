@@ -30,6 +30,6 @@ spec quantum_cloning_cheat {
 }
 
 deploy quantum_cloning_cheat {
-  target quantum_clifford_t
+  target(quantum)
   budget steps <= 32
 }

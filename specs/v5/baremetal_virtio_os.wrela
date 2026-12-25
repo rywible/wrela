@@ -29,7 +29,7 @@ linear struct VirtioDmaDesc {
   is_write : Bool
 }
 
-extern hardware rv64_virt_mmio {
+extern port rv64_virt_mmio {
   label "QEMU RISC-V virt board UART16550 and VirtIO-Blk MMIO contract [ASSUMED]"
   assume uart_lsr_tx_empty_bit == 0x20
   assume virtio_device_respects_fence_rw_rw
@@ -131,7 +131,7 @@ machine baremetal_virtio_os {
 
 deploy baremetal_virtio_os {
   label "Bare-metal privileged RV64 Sv39 image for qemu-system-riscv64 -machine virt"
-  target rv64im_priv_sv39
+  target(rv64_priv, mmu = sv39)
   budget steps <= 2048
   budget effects <= 4
 }

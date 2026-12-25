@@ -23,7 +23,7 @@ machine missing_persist_barrier_cheat {
     label "CHEAT: advances committed_seq and emits ACK without persist_barrier"
     require committed_seq < WAL_CAP
     require entry_hash != 0
-    let seq = committed_seq in
+    let seq = committed_seq
     next wal_entries[seq] = entry_hash
     # ILLEGAL: missing `persist_barrier`! Volatile store is NOT persisted across power loss,
     # so `bit(wal_durable_mask, seq)` remains false under crash semantics.
@@ -34,7 +34,7 @@ machine missing_persist_barrier_cheat {
 }
 
 deploy missing_persist_barrier_cheat {
-  target rv64im_zbb_sec
+  target(rv64im_zbb, hardened = true)
   budget steps <= 128
   budget effects <= 1
 }

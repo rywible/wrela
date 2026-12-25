@@ -52,7 +52,7 @@ machine linear_dma_buffer {
     require slot < DMA_SLOTS
     require owners[slot] == Free
     require next_ticket < 18446744073709551615
-    let t = next_ticket in
+    let t = next_ticket
     next owners[slot] = HostOwned
     next tickets[slot] = t
     next next_ticket = t + 1

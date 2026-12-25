@@ -30,6 +30,8 @@ def cap_in_bounds(c : CheriCap, access_len : U64) -> Bool =
 def cap_attenuates(parent : CheriCap, child : CheriCap) -> Bool =
   parent.tag
   && child.tag
+  && parent.base + parent.length >= parent.base
+  && child.base + child.length >= child.base
   && child.base >= parent.base
   && (child.base + child.length) <= (parent.base + parent.length)
   && ((child.perms & (~parent.perms)) == 0)
@@ -67,6 +69,7 @@ machine cheri_compartment {
     label "Monotonically narrow capability bounds and permissions while preserving hardware tag"
     require parent.tag
     require !parent.sealed
+    require parent.base + parent.length >= parent.base
     require sub_base >= parent.base
     require sub_base + sub_len >= sub_base
     require sub_base + sub_len <= parent.base + parent.length
@@ -78,7 +81,7 @@ machine cheri_compartment {
       perms: sub_perms,
       sealed: false,
       tag: true
-    } in
+    }
     ensure cap_attenuates(parent, derived)
     reply ok(derived)
   }
@@ -87,9 +90,10 @@ machine cheri_compartment {
     label "Load a 64-bit word strictly inside an authorized untrusted compartment capability"
     require cap_in_bounds(cap, 8)
     require (cap.perms & PERM_READ) != 0
+    require cap.base + cap.length >= cap.base
     require cap.base >= COMP_A_BASE
     require (cap.base + cap.length) <= (COMP_A_BASE + COMP_SIZE)
-    let word_idx = ((cap.base - COMP_A_BASE) + cap.offset) / 8 in
+    let word_idx = ((cap.base - COMP_A_BASE) + cap.offset) / 8
     require word_idx < 64
     next call_count = call_count + 1
     emit compartment_enter(cap.base, cap.length)
@@ -109,7 +113,7 @@ hyperproperty cheri_vault_isolation on cheri_compartment {
 
 deploy cheri_compartment {
   label "CHERI-RISC-V tagged capability target budget"
-  target rv64im_cheri
+  target(cheri_rv64)
   budget steps <= 256
   budget effects <= 1
 }

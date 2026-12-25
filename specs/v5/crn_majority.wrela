@@ -22,21 +22,21 @@ def unanimous_a(b : Bag<AgentState>) -> Bool =
 def unanimous_b(b : Bag<AgentState>) -> Bool =
   bag_count(b, VoteA) == 0 && bag_count(b, UndecidedA) == 0
 
-machine crn_majority {
+crn crn_majority {
   label "Anonymous 4-state CRN / population-protocol exact majority consensus over Bag<AgentState>"
 
-  state durable soup : Bag<AgentState>
+  population soup : Bag<AgentState>[POP_SIZE]
   state durable initial_bias : I64 = 0
   state ephemeral ticks : U64 = 0
 
   # Anonymous pairwise chemical reaction rules at uniform interaction rate 1.
-  react cancel_opposites:
+  rule cancel_opposites:
     VoteA + VoteB -> UndecidedA + UndecidedB rate 1
 
-  react persuade_to_a:
+  rule persuade_to_a:
     VoteA + UndecidedB -> VoteA + UndecidedA rate 1
 
-  react persuade_to_b:
+  rule persuade_to_b:
     VoteB + UndecidedA -> VoteB + UndecidedB rate 1
 
   # Exact structural invariants preserved by every reaction rule.
@@ -47,22 +47,22 @@ machine crn_majority {
   invariant (initial_bias > 0) -> (bag_count(soup, VoteA) >= 1)
   invariant (initial_bias < 0) -> (bag_count(soup, VoteB) >= 1)
 
-  # Probabilistic liveness over uniform random-pair `entropy` scheduling.
-  invariant (initial_bias > 0) -> (prob[eventually unanimous_a(soup)] == 1 / 1)
-  invariant (initial_bias < 0) -> (prob[eventually unanimous_b(soup)] == 1 / 1)
+  # Probabilistic liveness over uniform random-pair `Entropy` scheduling.
+  invariant (initial_bias > 0) -> (prob(eventually(unanimous_a(soup))) == 1 / 1)
+  invariant (initial_bias < 0) -> (prob(eventually(unanimous_b(soup))) == 1 / 1)
 
   on initialize(num_a : U64, num_b : U64) -> Result<I64, Reject> {
     label "Seed anonymous multiset with initial A and B votes summing to POP_SIZE"
     require num_a + num_b == POP_SIZE
     require num_a != num_b
-    let bias = to_i64(num_a) - to_i64(num_b) in
-    next soup = bag_from_counts(VoteA: num_a, VoteB: num_b, UndecidedA: 0, UndecidedB: 0)
+    let bias = to_i64(num_a) - to_i64(num_b)
+    next soup = bag_from_counts(num_a, num_b, 0, 0)
     next initial_bias = bias
     next ticks = 0
     reply ok(bias)
   }
 
-  on interact(rng : entropy) -> Result<U64, Reject> {
+  on interact(rng : Entropy) -> Result<U64, Reject> {
     label "Draw one uniform unordered pair from Bag<AgentState> and apply matching CRN rule"
     require bag_size(soup) == POP_SIZE
     next soup = crn_step(soup, rng)
@@ -73,7 +73,7 @@ machine crn_majority {
 
 deploy crn_majority {
   label "Expected-step convergence budget for 64-agent CRN majority protocol"
-  target crn_stochastic_sim
+  target(ising_pbit, mode = "crn")
   budget expected_steps <= 4 * POP_SIZE * log2(POP_SIZE)
   budget steps <= 128
 }

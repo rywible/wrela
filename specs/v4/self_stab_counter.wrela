@@ -10,7 +10,7 @@ def bit_parity(v : U64) -> U64 = popcount(v) % 2
 machine self_stab_counter {
   label "Redundant parity-checked counter that self-stabilizes within 2 steps from any state"
 
-  state durable count : U64 = 0
+  state durable counter : U64 = 0
   state durable mirror : U64 = 0
   state durable parity : U64 = 0
   state durable clean : Bool = true
@@ -19,8 +19,8 @@ machine self_stab_counter {
   effect fault_repaired(repaired_count : U64)
 
   # Legitimate invariant subspace restored by self-stabilization.
-  invariant count <= MAX_COUNT
-  invariant clean -> (count == mirror && parity == bit_parity(count))
+  invariant counter <= MAX_COUNT
+  invariant clean -> (counter == mirror && parity == bit_parity(counter))
 
   # Core #4 self-stabilization clause: any arbitrary corrupted state converges to
   # the full valid invariant subspace with clean == true within 2 scrub steps.
@@ -28,33 +28,33 @@ machine self_stab_counter {
 
   on scrub() -> Result<U64, Reject> {
     label "Total self-stabilizing scrub step: clamp and flag on step 1, reconcile on step 2"
-    let clamped = if count > MAX_COUNT then MAX_COUNT else count in
-    let valid_now = (count <= MAX_COUNT) && (count == mirror) && (parity == bit_parity(count)) in
-    if valid_now && clean then {
-      reply ok(count)
-    } else if !valid_now then {
-      next count = clamped
+    let clamped = if counter > MAX_COUNT then MAX_COUNT else counter
+    let valid_now = (counter <= MAX_COUNT) && (counter == mirror) && (parity == bit_parity(counter))
+    if valid_now && clean {
+      reply ok(counter)
+    } else if !valid_now {
+      next counter = clamped
       next mirror = clamped
       next parity = bit_parity(clamped)
       next clean = false
-      emit fault_detected(old(count), old(mirror))
+      emit fault_detected(old(counter), old(mirror))
       reply ok(clamped)
     } else {
       next clean = true
-      emit fault_repaired(count)
-      reply ok(count)
+      emit fault_repaired(counter)
+      reply ok(counter)
     }
   }
 
   on increment() -> Result<U64, Reject> {
     label "Increment counter only when in a verified clean invariant state"
     require clean
-    require count <= MAX_COUNT
-    require count == mirror
-    require parity == bit_parity(count)
-    require count < MAX_COUNT
-    let next_val = count + 1 in
-    next count = next_val
+    require counter <= MAX_COUNT
+    require counter == mirror
+    require parity == bit_parity(counter)
+    require counter < MAX_COUNT
+    let next_val = counter + 1
+    next counter = next_val
     next mirror = next_val
     next parity = bit_parity(next_val)
     reply ok(next_val)
@@ -62,7 +62,7 @@ machine self_stab_counter {
 
   on reset() -> Result<Unit, Reject> {
     label "Unconditionally reset counter to clean zero state"
-    next count = 0
+    next counter = 0
     next mirror = 0
     next parity = 0
     next clean = true

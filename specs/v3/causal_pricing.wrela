@@ -14,22 +14,22 @@ spec causal_pricing {
   output quoted_price : Fixed<100>
   output expected_demand : Fixed<1000>
 
-  require base_cost >= 100 && base_cost <= 100000
+  require base_cost >= fixed_raw(100) && base_cost <= fixed_raw(100000)
   require price >= base_cost && price <= 10 * base_cost
   require protected_group < 4
-  require demand_signal >= 0 && demand_signal <= 10000
+  require demand_signal >= fixed_raw(0) && demand_signal <= fixed_raw(10000)
 
   ensure quoted_price >= base_cost && quoted_price <= 10 * base_cost
-  ensure expected_demand >= 0 && expected_demand <= 1000
+  ensure expected_demand >= fixed_raw(0) && expected_demand <= fixed_raw(1000)
 
-  hyper "interventional monotonicity under do(price = price + 100)"
+  hyper "interventional monotonicity under do(price = price + fixed_raw(100))"
     forall run1, run2:
       (run1.exogenous == run2.exogenous
        && run1.demand_signal == run2.demand_signal
        && run1.base_cost == run2.base_cost
        && run1.protected_group == run2.protected_group
-       && run1.price + 100 <= 10 * run1.base_cost
-       && run2 == do(run1, price = run1.price + 100))
+       && run1.price + fixed_raw(100) <= 10 * run1.base_cost
+       && run2 == do(run1, price = run1.price + fixed_raw(100)))
       -> (run2.expected_demand <= run1.expected_demand)
 
   hyper "counterfactual fairness: intervening on protected_group never changes quoted_price"

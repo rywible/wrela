@@ -41,7 +41,7 @@ machine unsafe_ode_cheat {
     require measured_temp >= T_SAFE_MIN
     require measured_temp <= T_BAD_OFF
     # ILLEGAL: at measured_temp == 24, mode stays On and thermal_drift = +11/10 > 0!
-    let next_mode = if measured_temp < T_BAD_OFF then On else Off in
+    let next_mode = if measured_temp < T_BAD_OFF then On else Off
     next temp = measured_temp
     next mode = next_mode
     reply ok(next_mode)
@@ -49,6 +49,7 @@ machine unsafe_ode_cheat {
 }
 
 deploy unsafe_ode_cheat {
+  target(hybrid_ode)
   require sample_period <= 250 ms
   budget steps <= 128
 }

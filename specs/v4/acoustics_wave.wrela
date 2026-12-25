@@ -24,15 +24,15 @@ stream acoustics_wave {
   state durable p_curr : Array<I64>[64]
   state durable p_prev : Array<I64>[64]
   state durable medium : AcousticMedium = AcousticMedium {
-    wave_speed: 32768,
-    grid_dx: 65536,
-    dt: 65536,
-    damping: 512
+    wave_speed: fixed_raw(32768),
+    grid_dx: fixed_raw(65536),
+    dt: fixed_raw(65536),
+    damping: fixed_raw(512)
   }
   state ephemeral sample_clock : U64 = 0
 
   # Coinductive productivity: every 64-sample audio buffer completes in bounded steps.
-  productive within 8192 steps
+  within 8192 steps
 
   # Physical CFL stability and clamped boundary invariants.
   invariant cfl_stable(medium)
@@ -41,7 +41,7 @@ stream acoustics_wave {
   invariant forall i in 0..GRID_NODES:
               p_curr[i] >= PCM24_MIN && p_curr[i] <= PCM24_MAX
 
-  step synthesize_chunk {
+  on chunk {
     label "Advance 1D damped wave equation and emit 24-bit integer PCM chunk"
 
     require excite_node > 0 && excite_node < GRID_NODES - 1
@@ -79,12 +79,13 @@ stream acoustics_wave {
 
     next p_prev = old(p_curr)
     next sample_clock = sample_clock + CHUNK_SAMPLES
+    reply pcm_chunk
   }
 }
 
 deploy acoustics_wave {
   label "Real-time 48 kHz audio deadline (64 samples = 1333 us) with bounded jitter"
   budget steps <= 8192
-  require chunk_deadline within 1333 us
-  require jitter <= 50 us
+  within 1333 us
+  jitter <= 50 us
 }

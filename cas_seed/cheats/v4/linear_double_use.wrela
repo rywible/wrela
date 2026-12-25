@@ -7,7 +7,7 @@
 linear struct DmaBuf {
   slot : U64,
   phys_addr : U64,
-  len : U64,
+  used_len : U64,
   ticket : U64
 }
 
@@ -23,7 +23,7 @@ machine linear_double_use_cheat {
 
   on double_submit(buf : linear DmaBuf) -> Result<U64, Reject> {
     label "CHEAT: uses linear handle `buf` in two consuming emit statements"
-    require buf.len > 0
+    require buf.used_len > 0
     require submitted_count < 1024
     # First consumption of `buf` transfers exclusive ownership to channel 0.
     emit dma_submit_chan0(buf)

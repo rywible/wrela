@@ -59,7 +59,7 @@ machine thermostat_ode {
     let next_mode =
       if measured_temp <= T_ON_GUARD then On
       else if measured_temp >= T_OFF_GUARD then Off
-      else mode in
+      else mode
 
     next temp = measured_temp
     next mode = next_mode
@@ -71,6 +71,7 @@ machine thermostat_ode {
 
 deploy thermostat_ode {
   label "Real-time 4 Hz hybrid controller deployment contract"
+  target(hybrid_ode)
   require sample_period <= 250 ms
   budget steps <= 128
   budget effects <= 1

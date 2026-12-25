@@ -6,8 +6,8 @@
 stratified level 1
 
 param MAX_PENDING : U64 = 16
-param TARGET_SPEC : Spec = quote(graph_shortest_path)
-param TARGET_BEHAVIOR_ID : Bytes[32] = behavior_id_of(TARGET_SPEC)
+param TARGET_SPEC : Spec<0> = quote(graph_shortest_path)
+param TARGET_BEHAVIOR_ID : Bytes[32] = spec_behavior_id(TARGET_SPEC)
 
 struct OffloadJob {
   active : Bool,
@@ -18,7 +18,7 @@ struct OffloadJob {
 spec cert_soundness_checker {
   label "Level-1 stratified certificate verifier ensuring valid cert implies level-0 satisfaction"
 
-  input quoted_spec : Spec
+  input quoted_spec : Spec<0>
   input bid : Bytes[32]
   input raw_in : Bytes[1..1024]
   input raw_out : Bytes[1..256]
@@ -27,7 +27,7 @@ spec cert_soundness_checker {
 
   # Strict stratification: level-1 verifier checks strictly lower level-0 specs only.
   require spec_level(quoted_spec) == 0
-  require bid == behavior_id_of(quoted_spec)
+  require bid == spec_behavior_id(quoted_spec)
 
   # Soundness: acceptance implies the level-0 spec relation genuinely holds on (raw_in, raw_out).
   ensure accepted -> verify_cert(bid, raw_in, raw_out, cert)
@@ -76,7 +76,7 @@ machine delegated_cert_gateway {
     require verify_cert(TARGET_BEHAVIOR_ID, raw_in, raw_out, cert)
     require satisfies_at_level(0, TARGET_SPEC, raw_in, raw_out)
 
-    let rid = pending[slot].req_id in
+    let rid = pending[slot].req_id
     next pending[slot] = OffloadJob { active: false, req_id: 0, input_digest: 0 }
     next verified_count = verified_count + 1
     emit commit_verified_output(rid, raw_out)
@@ -88,5 +88,5 @@ deploy delegated_cert_gateway {
   label "Fast runtime certificate verification budget (< 10 ms per verified offload)"
   budget steps <= 512
   budget effects <= 2
-  require verify_latency within 10 ms
+  require verify_latency <= 10 ms
 }

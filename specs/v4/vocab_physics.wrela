@@ -1,11 +1,13 @@
 # Wrela v4 composable domain vocabularies: OpticsPBR, Acoustics, and CelStyle.
 # Every vocabulary desugars strictly into the 8 Core primitives over exact fixed-point
 # and rational arithmetic (zero IEEE-754 floats, zero graphics/DSP engine "how" internals).
+# Fixed<S> `*` and `/` are scaled fixed-point operations (`(a * b) / S` and `(a * S) / b`);
+# integer scalars `k * f` and `f / k` scale raw values directly without rescaling by `S`.
 
 vocab OpticsPBR {
   label "Float-free physically based optics vocabulary over Fixed<65536> and Real +/- eps"
 
-  param UNIT_ONE : Fixed<65536> = 65536
+  param UNIT_ONE : Fixed<65536> = fixed_raw(65536)
 
   struct Vec3 {
     x : Fixed<65536>,
@@ -26,30 +28,30 @@ vocab OpticsPBR {
   }
 
   def dot3(a : Vec3, b : Vec3) -> Fixed<65536> =
-    (a.x * b.x + a.y * b.y + a.z * b.z) / UNIT_ONE
+    a.x * b.x + a.y * b.y + a.z * b.z
 
   def clamp_nonneg(v : Fixed<65536>) -> Fixed<65536> =
-    if v < 0 then 0 else v
+    if v < fixed_raw(0) then fixed_raw(0) else v
 
   def unit_channel(c : Fixed<65536>) -> Bool =
-    c >= 0 && c <= UNIT_ONE
+    c >= fixed_raw(0) && c <= UNIT_ONE
 
   # Physical energy conservation: a passive surface never reflects more energy than it receives.
   def energy_conserving_brdf(mat : MaterialPBR) -> Bool =
     unit_channel(mat.albedo.r)
     && unit_channel(mat.albedo.g)
     && unit_channel(mat.albedo.b)
-    && mat.roughness >= 1024
+    && mat.roughness >= fixed_raw(1024)
     && mat.roughness <= UNIT_ONE
     && unit_channel(mat.metallic)
 
-  # Exact fixed-point Lambertian diffuse contribution scaled by cos(theta).
+  # Exact scaled fixed-point Lambertian diffuse contribution weighted by cos(theta).
   def lambert_radiance(albedo : SpectrumRGB, incident : SpectrumRGB, ndotl : Fixed<65536>) -> SpectrumRGB =
     let cos_pos = clamp_nonneg(ndotl) in
     SpectrumRGB {
-      r: (albedo.r * incident.r / UNIT_ONE) * cos_pos / UNIT_ONE,
-      g: (albedo.g * incident.g / UNIT_ONE) * cos_pos / UNIT_ONE,
-      b: (albedo.b * incident.b / UNIT_ONE) * cos_pos / UNIT_ONE
+      r: (albedo.r * incident.r) * cos_pos,
+      g: (albedo.g * incident.g) * cos_pos,
+      b: (albedo.b * incident.b) * cos_pos
     }
 
   # Kajiya rendering equation error-bound check (Core #1 Real +/- eps).
@@ -58,7 +60,7 @@ vocab OpticsPBR {
     && abs(to_real(out_rad.g) - to_real(exact_rad.g)) <= eps
     && abs(to_real(out_rad.b) - to_real(exact_rad.b)) <= eps
 
-  # Exact integer-weighted luminance (Rec.709 rational approximation: 2126/10000, 7152/10000, 722/10000).
+  # Exact integer-scalar weighted luminance (Rec.709 rational approximation: 2126/10000, 7152/10000, 722/10000).
   def luminance(c : SpectrumRGB) -> Fixed<65536> =
     (c.r * 2126 + c.g * 7152 + c.b * 722) / 10000
 }
@@ -68,6 +70,7 @@ vocab Acoustics {
 
   param SAMPLE_RATE_HZ : U64 = 48000
   param ACOUSTIC_SCALE : U64 = 65536
+  param ACOUSTIC_ONE : Fixed<65536> = fixed_raw(65536)
   param PCM24_MAX : I64 = 8388607
   param PCM24_MIN : I64 = -8388608
 
@@ -80,17 +83,17 @@ vocab Acoustics {
 
   # Courant-Friedrichs-Lewy (CFL) numerical stability condition: c * dt <= dx (strictly <= 1).
   def cfl_stable(m : AcousticMedium) -> Bool =
-    m.wave_speed > 0
-    && m.grid_dx > 0
-    && m.dt > 0
-    && (m.wave_speed * m.dt) <= (m.grid_dx * ACOUSTIC_SCALE)
-    && m.damping >= 0
-    && m.damping < ACOUSTIC_SCALE
+    m.wave_speed > fixed_raw(0)
+    && m.grid_dx > fixed_raw(0)
+    && m.dt > fixed_raw(0)
+    && (m.wave_speed * m.dt) <= m.grid_dx
+    && m.damping >= fixed_raw(0)
+    && m.damping < ACOUSTIC_ONE
 
-  # Discrete Courant number squared: r^2 = (c * dt / dx)^2 in Fixed<65536>.
+  # Discrete Courant number squared: r^2 = (c * dt / dx)^2 in scaled Fixed<65536>.
   def courant_sq(m : AcousticMedium) -> Fixed<65536> =
     let r = (m.wave_speed * m.dt) / m.grid_dx in
-    (r * r) / ACOUSTIC_SCALE
+    r * r
 
   # Exact discrete 1D wave-equation update: d2p/dt2 = c^2 * d2p/dx2 - damp * dp/dt.
   def wave_1d_step(
@@ -103,8 +106,8 @@ vocab Acoustics {
   ) -> I64 =
     let laplacian = p_left - 2 * p_curr + p_right in
     let vel = p_curr - p_prev in
-    let accel = (r2 * laplacian) / ACOUSTIC_SCALE in
-    let loss = (damp * vel) / ACOUSTIC_SCALE in
+    let accel = to_i64(r2 * laplacian) in
+    let loss = to_i64(damp * vel) in
     p_curr + vel + accel - loss
 
   # Passive acoustic energy check: unforced medium energy must never grow.
@@ -128,10 +131,10 @@ vocab CelStyle {
   def valid_cel_palette(pal : CelPalette) -> Bool =
     pal.band_count >= 2
     && pal.band_count <= 4
-    && pal.rim_edge_cutoff > 0
-    && pal.rim_edge_cutoff < 32768
-    && pal.hysteresis >= 0
-    && pal.hysteresis <= 4096
+    && pal.rim_edge_cutoff > fixed_raw(0)
+    && pal.rim_edge_cutoff < fixed_raw(32768)
+    && pal.hysteresis >= fixed_raw(0)
+    && pal.hysteresis <= fixed_raw(4096)
     && (forall i in 0..pal.band_count:
           (i + 1 < pal.band_count) -> (pal.thresholds[i] < pal.thresholds[i + 1]))
 
@@ -141,7 +144,7 @@ vocab CelStyle {
 
   # Crisp ink silhouette rule when surface normal approaches grazing angle to view ray.
   def is_silhouette_edge(ndotv : Fixed<65536>, pal : CelPalette) -> Bool =
-    ndotv >= 0 && ndotv <= pal.rim_edge_cutoff
+    ndotv >= fixed_raw(0) && ndotv <= pal.rim_edge_cutoff
 
   # Anti-flicker hysteresis: tiny luminance perturbations below hysteresis hold prior band.
   def temporally_coherent(

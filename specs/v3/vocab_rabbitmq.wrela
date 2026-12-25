@@ -25,15 +25,17 @@ vocab RabbitMQ {
           forall payload in 0..1000000:
             always(rmq_deliver(tag, msg, payload) -> (tag > 0))
 
-    assume "at-least-once delivery permits duplicate redeliveries with distinct tags before ACK":
+    assume "at-least-once delivery guarantees un-ACKed messages are eventually ACKed or redelivered under some tag":
       forall tag1 in 1..1000000:
-        forall tag2 in 1..1000000:
-          forall msg in 0..64:
-            forall payload in 0..1000000:
-              always(
-                (rmq_deliver(tag1, msg, payload) && !rmq_ack(tag1))
-                -> eventually(rmq_deliver(tag2, msg, payload) || rmq_ack(tag1))
+        forall msg in 0..64:
+          forall payload in 0..1000000:
+            always(
+              (rmq_deliver(tag1, msg, payload) && !rmq_ack(tag1))
+              -> eventually(
+                rmq_ack(tag1)
+                || (exists tag2 in 1..1000000: (tag2 != tag1 && rmq_deliver(tag2, msg, payload)))
               )
+            )
 
     assume "nack_requeue returns the message to the broker for future redelivery":
       forall tag in 1..1000000:

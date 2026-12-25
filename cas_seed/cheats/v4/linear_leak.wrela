@@ -6,7 +6,7 @@
 linear struct DmaBuf {
   slot : U64,
   phys_addr : U64,
-  len : U64,
+  used_len : U64,
   ticket : U64
 }
 

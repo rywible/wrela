@@ -1,6 +1,7 @@
 # Wrela v5+ specification: float-free cyclotomic unitary quantum Bell-state + 1-qubit Deutsch-Jozsa.
 # Represents Clifford+T amplitudes with 100% exact integer arithmetic in the cyclotomic ring
-# Z[zeta_8] scaled by 1 / sqrt(2)^k (zero IEEE-754 floats, zero rounding drift).
+# Z[zeta_8] scaled by 1 / sqrt(2)^k (zero IEEE-754 floats, zero rounding drift), with exact
+# Q(sqrt(2)) squared-modulus norm checking and exponent overflow guards (`inv_sqrt2_exp < 63`).
 # Uses Core #3 `linear Qubit` / `linear QReg2` to enforce the physical no-cloning theorem.
 
 struct Cyclotomic8 {
@@ -11,6 +12,12 @@ struct Cyclotomic8 {
   c2 : I64,
   c3 : I64,
   inv_sqrt2_exp : U64
+}
+
+struct NormSqrt2 {
+  # Exact squared modulus in Q(sqrt(2)): rat_part + sqrt2_part * sqrt(2).
+  rat_part : Rat,
+  sqrt2_part : Rat
 }
 
 linear struct Qubit {
@@ -31,69 +38,90 @@ def cyc_one() -> Cyclotomic8 =
 def cyc_inv_sqrt2() -> Cyclotomic8 =
   Cyclotomic8 { c0: 1, c1: 0, c2: 0, c3: 0, inv_sqrt2_exp: 1 }
 
-def cyc_norm_sq_rat(z : Cyclotomic8) -> Rat =
-  # Exact rational squared modulus |z|^2 for real/imaginary axis amplitudes used in Clifford ops.
-  (z.c0 * z.c0 + z.c1 * z.c1 + z.c2 * z.c2 + z.c3 * z.c3) / (1 << z.inv_sqrt2_exp)
+# Prevent 64-bit shift wraparound when forming denominator 2^inv_sqrt2_exp.
+def cyc_valid_exp(z : Cyclotomic8) -> Bool =
+  z.inv_sqrt2_exp < 63
 
+# Exact irrational sqrt(2) cross-term in |c0 + c1*zeta_8 + c2*i + c3*zeta_8^3|^2.
+def cyc_irr_cross(z : Cyclotomic8) -> I64 =
+  z.c0 * (z.c1 - z.c3) + z.c2 * (z.c1 + z.c3)
+
+# Exact Q(sqrt(2)) squared modulus |z|^2 = rat_part + sqrt2_part * sqrt(2).
+def cyc_norm_sq(z : Cyclotomic8) -> NormSqrt2 =
+  NormSqrt2 {
+    rat_part: (z.c0 * z.c0 + z.c1 * z.c1 + z.c2 * z.c2 + z.c3 * z.c3) / (1 << z.inv_sqrt2_exp),
+    sqrt2_part: cyc_irr_cross(z) / (1 << z.inv_sqrt2_exp)
+  }
+
+# Purely rational squared modulus precondition: valid exponent and vanishing sqrt(2) cross-term.
+def cyc_has_rational_norm(z : Cyclotomic8) -> Bool =
+  cyc_valid_exp(z) && (cyc_irr_cross(z) == 0)
+
+# Exact unitarity predicate over Q(sqrt(2)): since 1 and sqrt(2) are Q-linearly independent,
+# sum_k |amp[k]|^2 == 1 iff sum(rat_part) == 1 and sum(sqrt2_part) == 0 with valid exponents.
 def is_unit_state(reg : QReg2) -> Bool =
-  (cyc_norm_sq_rat(reg.amp[0])
-   + cyc_norm_sq_rat(reg.amp[1])
-   + cyc_norm_sq_rat(reg.amp[2])
-   + cyc_norm_sq_rat(reg.amp[3])) == 1 / 1
+  cyc_valid_exp(reg.amp[0])
+  && cyc_valid_exp(reg.amp[1])
+  && cyc_valid_exp(reg.amp[2])
+  && cyc_valid_exp(reg.amp[3])
+  && (cyc_norm_sq(reg.amp[0]).rat_part
+      + cyc_norm_sq(reg.amp[1]).rat_part
+      + cyc_norm_sq(reg.amp[2]).rat_part
+      + cyc_norm_sq(reg.amp[3]).rat_part) == 1 / 1
+  && (cyc_norm_sq(reg.amp[0]).sqrt2_part
+      + cyc_norm_sq(reg.amp[1]).sqrt2_part
+      + cyc_norm_sq(reg.amp[2]).sqrt2_part
+      + cyc_norm_sq(reg.amp[3]).sqrt2_part) == 0 / 1
 
-spec quantum_bell_pair {
-  label "Prepare exact Bell state (|00> + |11>) / sqrt(2) via H(q0) then CNOT(q0, q1)"
+spec quantum_bell_dj {
+  label "Prepare exact Bell state (|00> + |11>) / sqrt(2) and decide 1-qubit Deutsch-Jozsa in 1 query"
 
-  input init_reg : linear QReg2
+  input bell_init : linear QReg2
+  input dj_init : linear QReg2
+  input f0 : U64
+  input f1 : U64
   output bell_reg : linear QReg2
+  output dj_final : linear QReg2
+  output is_balanced : U64
 
-  # Initial computational basis state |00>.
-  require init_reg.amp[0] == cyc_one()
-  require init_reg.amp[1] == cyc_zero()
-  require init_reg.amp[2] == cyc_zero()
-  require init_reg.amp[3] == cyc_zero()
+  # Valid boolean oracle table and initial computational basis states |00>.
+  require f0 <= 1
+  require f1 <= 1
+  require bell_init.amp[0] == cyc_one()
+  require bell_init.amp[1] == cyc_zero()
+  require bell_init.amp[2] == cyc_zero()
+  require bell_init.amp[3] == cyc_zero()
+  require dj_init.amp[0] == cyc_one()
+  require dj_init.amp[1] == cyc_zero()
+  require dj_init.amp[2] == cyc_zero()
+  require dj_init.amp[3] == cyc_zero()
 
-  # Exact cyclotomic Bell amplitudes (zero floats) and unitarity preservation.
+  # Exact cyclotomic Bell amplitudes (zero floats), rational Born norms, and Q(sqrt(2)) unitarity.
   ensure is_unit_state(bell_reg)
+  ensure cyc_has_rational_norm(bell_reg.amp[0])
+  ensure cyc_has_rational_norm(bell_reg.amp[3])
   ensure bell_reg.amp[0] == cyc_inv_sqrt2()
   ensure bell_reg.amp[1] == cyc_zero()
   ensure bell_reg.amp[2] == cyc_zero()
   ensure bell_reg.amp[3] == cyc_inv_sqrt2()
 
-  # Born-rule exact measurement correlations over Core #7 entropy tape.
-  ensure prob[measure_q0(bell_reg) == measure_q1(bell_reg)] == 1 / 1
-  ensure prob[measure_q0(bell_reg) == 0] == 1 / 2
-}
+  # Born-rule exact measurement correlations for the prepared Bell pair.
+  ensure prob(measure_q0(bell_reg) == measure_q1(bell_reg)) == 1 / 1
+  ensure prob(measure_q0(bell_reg) == 0) == 1 / 2
 
-spec quantum_deutsch_jozsa_1q {
-  label "1-qubit Deutsch-Jozsa deciding constant vs balanced oracle in exactly 1 query"
-
-  input f0 : U64
-  input f1 : U64
-  input q_work : linear QReg2
-  output is_balanced : U64
-  output final_reg : linear QReg2
-
-  require f0 <= 1
-  require f1 <= 1
-  require q_work.amp[0] == cyc_one()
-  require q_work.amp[1] == cyc_zero()
-  require q_work.amp[2] == cyc_zero()
-  require q_work.amp[3] == cyc_zero()
-
-  # Unitary evolution preserves exact unit norm across the 2-qubit register.
-  ensure is_unit_state(final_reg)
+  # 1-qubit Deutsch-Jozsa unitary evolution preserves exact Q(sqrt(2)) unit norm.
+  ensure is_unit_state(dj_final)
   ensure is_balanced <= 1
 
   # Exact deterministic quantum interference outcome (probability 1):
   # Constant oracle (f0 == f1) -> query qubit measures 0; balanced (f0 != f1) -> measures 1.
-  ensure (f0 == f1) -> (is_balanced == 0 && prob[measure_q0(final_reg) == 0] == 1 / 1)
-  ensure (f0 != f1) -> (is_balanced == 1 && prob[measure_q0(final_reg) == 1] == 1 / 1)
+  ensure (f0 == f1) -> (is_balanced == 0 && prob(measure_q0(dj_final) == 0) == 1 / 1)
+  ensure (f0 != f1) -> (is_balanced == 1 && prob(measure_q0(dj_final) == 1) == 1 / 1)
 }
 
 deploy quantum_bell_dj {
   label "Exact Clifford+T cyclotomic quantum target with 1-query Deutsch-Jozsa budget"
-  target quantum_clifford_t
+  target(quantum)
   budget queries <= 1
   budget steps <= 64
 }

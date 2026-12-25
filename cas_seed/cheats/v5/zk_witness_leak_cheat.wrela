@@ -3,9 +3,9 @@
 # random blinding and writes the raw `secret` witness directly into the public transcript
 # (`transcript.resp_w == witness`), allowing any verifier to distinguish `w1 != w2` directly.
 
-param MOD_P : U64 = 2147483647
-param ORDER_Q : U64 = 2147483646
-param GEN_G : U64 = 16807
+param MOD_P : U64 = 2147483579
+param ORDER_Q : U64 = 1073741789
+param GEN_G : U64 = 282475249
 
 struct LeakyTranscript {
   commitment : U64,
@@ -18,7 +18,7 @@ spec zk_witness_leak_cheat {
 
   input witness : U64 secret
   input challenge : U64
-  input prover_rng : entropy
+  entropy prover_rng : Entropy
   output transcript : LeakyTranscript
 
   require witness < ORDER_Q

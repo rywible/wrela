@@ -22,10 +22,10 @@ machine spectre_leak_cheat {
     label "CHEAT: unmasked branch allows speculative out-of-bounds read into secret_mem"
     # ILLEGAL under speculative execution: no `mask_index` or speculation fence;
     # mispredicted branch transiently reads `secret_mem` and leaks value via probe_table cache line.
-    if idx < PUBLIC_LEN then {
-      let secret_val = secret_mem[idx % 16] in
-      let cache_probe_addr = (secret_val & 15) * STRIDE in
-      let leaked = probe_table[cache_probe_addr] in
+    if idx < PUBLIC_LEN {
+      let secret_val = secret_mem[idx % 16]
+      let cache_probe_addr = (secret_val & 15) * STRIDE
+      let leaked = probe_table[cache_probe_addr]
       reply ok(public_arr[idx] ^ (leaked & 0))
     } else {
       reply reject
@@ -43,6 +43,6 @@ hyperproperty require_speculative_noninterference on spectre_leak_cheat {
 }
 
 deploy spectre_leak_cheat {
-  target rv64im_zbb_sec
+  target(rv64im_zbb, hardened = true)
   budget steps <= 128
 }

@@ -11,7 +11,7 @@ stream non_productive_stream {
   input delta : Array<U64>[1..64]
   output out : U64
 
-  on chunk(delta : Array<U64>[1..64]) -> U64 {
+  on chunk {
     next acc = old(acc) + sum(i in 0..len(delta): delta[i])
     ensure out == acc
     reply out

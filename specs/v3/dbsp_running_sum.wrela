@@ -21,7 +21,7 @@ stream dbsp_running_sum {
 
   invariant forall k in 0..buckets: abs(totals[k]) <= max_total
 
-  on chunk(delta : Array<DeltaEntry>[1..256]) -> Array<DeltaEntry>[1..256] {
+  on chunk {
     require forall i in 0..len(delta): delta[i].key < buckets
     require forall i in 0..len(delta): abs(delta[i].diff) <= max_diff
     require forall k in 0..buckets:

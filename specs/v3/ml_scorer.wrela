@@ -9,17 +9,17 @@ spec ml_scorer {
   output score : Fixed<1000>
   output decision : U64
 
-  require forall i in 0..len(features): features[i] >= -10000 && features[i] <= 10000
+  require forall i in 0..len(features): features[i] >= fixed_raw(-10000) && features[i] <= fixed_raw(10000)
 
-  ensure score >= 0 && score <= 1000
+  ensure score >= fixed_raw(0) && score <= fixed_raw(1000)
   ensure decision <= 1
-  ensure (decision == 1) <-> (score >= 500)
+  ensure (decision == 1) <-> (score >= fixed_raw(500))
 
   hyper "Lipschitz stability under bounded feature perturbations"
     forall run1, run2:
       (len(run1.features) == len(run2.features)
-       && (forall i in 0..len(run1.features): abs(run1.features[i] - run2.features[i]) <= 10))
-      -> (abs(run1.score - run2.score) <= 50)
+       && (forall i in 0..len(run1.features): abs(run1.features[i] - run2.features[i]) <= fixed_raw(10)))
+      -> (abs(run1.score - run2.score) <= fixed_raw(50))
 }
 
 deploy ml_scorer {

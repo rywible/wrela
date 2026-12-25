@@ -34,9 +34,9 @@ machine sec_hw_enclave {
     label "Speculation-hardened keyed MAC using branchless index masking (zero Spectre leak)"
     require idx < KEY_WORDS
     # Explicit branchless index mask ensures speculative execution never indexes out of bounds.
-    let safe_idx = mask_index(idx, KEY_WORDS) in
-    let key_word = sealed_key[safe_idx] in
-    let tag = (key_word ^ msg) * 11400714819323198485 in
+    let safe_idx = mask_index(idx, KEY_WORDS)
+    let key_word = sealed_key[safe_idx]
+    let tag = (key_word ^ msg) * 11400714819323198485
     declassify tag
     reply ok(tag)
   }
@@ -45,7 +45,7 @@ machine sec_hw_enclave {
     label "Write WAL entry, execute persist_barrier, then advance committed_seq and ACK"
     require committed_seq < WAL_CAP
     require entry_hash != 0
-    let seq = committed_seq in
+    let seq = committed_seq
     next wal_entries[seq] = entry_hash
     # Mandatory hardware persistence fence before advancing commit pointer or emitting ACK.
     persist_barrier
@@ -59,7 +59,7 @@ machine sec_hw_enclave {
     label "Bind live enclave kernel_id and behavior_id to a fresh challenger nonce"
     require nonce != 0
     require nonce != last_nonce
-    let report = attest(nonce) in
+    let report = attest(nonce)
     next last_nonce = nonce
     emit tee_attestation_emit(nonce, report.quote_sig)
     reply ok(report)
@@ -78,7 +78,7 @@ hyperproperty enclave_speculative_noninterference on sec_hw_enclave {
 
 deploy sec_hw_enclave {
   label "Hardened RV64 enclave target with speculative barrier and persistence enforcement"
-  target rv64im_zbb_sec
+  target(rv64im_zbb, hardened = true)
   budget steps <= 384
   budget effects <= 2
 }

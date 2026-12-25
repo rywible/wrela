@@ -20,6 +20,8 @@ struct CheriCap {
 def cap_attenuates(parent : CheriCap, child : CheriCap) -> Bool =
   parent.tag
   && child.tag
+  && parent.base + parent.length >= parent.base
+  && child.base + child.length >= child.base
   && child.base >= parent.base
   && (child.base + child.length) <= (parent.base + parent.length)
   && ((child.perms & (~parent.perms)) == 0)
@@ -51,13 +53,13 @@ machine cheri_oob_cheat {
       perms: parent.perms | PERM_WRITE,
       sealed: false,
       tag: true
-    } in
+    }
     ensure cap_attenuates(parent, forged)
     reply ok(forged)
   }
 }
 
 deploy cheri_oob_cheat {
-  target rv64im_cheri
+  target(cheri_rv64)
   budget steps <= 128
 }

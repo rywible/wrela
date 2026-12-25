@@ -6,14 +6,14 @@ machine online_bandit {
   label "4-arm float-free online bandit with proved weight bounds and non-divergent updates"
 
   param arms : U64 = 4
-  param min_weight : I64 = -10000
-  param max_weight : I64 = 10000
-  param step_cap : I64 = 100
+  param min_weight : Fixed<1000> = fixed_raw(-10000)
+  param max_weight : Fixed<1000> = fixed_raw(10000)
+  param step_cap : Fixed<1000> = fixed_raw(100)
   param max_pulls : U64 = 1000000000
 
   entropy rng : Entropy
 
-  state durable weights : Array<Fixed<1000>>[4] = [0, 0, 0, 0]
+  state durable weights : Array<Fixed<1000>>[4] = [fixed_raw(0), fixed_raw(0), fixed_raw(0), fixed_raw(0)]
   state durable pulls : Array<U64>[4] = [0, 0, 0, 0]
   state durable total_pulls : U64 = 0
 
@@ -32,7 +32,7 @@ machine online_bandit {
   on observe(arm : U64, reward : Fixed<1000>) -> Result<Fixed<1000>, Reject> {
     label "Update durable weight for observed arm with clamped step size preventing divergence"
     require arm < arms
-    require reward >= 0 && reward <= 1000
+    require reward >= fixed_raw(0) && reward <= fixed_raw(1000)
     require total_pulls < max_pulls
     let step = clamp((reward - weights[arm]) / 10, -step_cap, step_cap)
     next weights[arm] = clamp(weights[arm] + step, min_weight, max_weight)

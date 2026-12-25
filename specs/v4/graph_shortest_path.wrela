@@ -51,20 +51,20 @@ spec graph_shortest_path {
             forall v in 0..GRAPH_N:
               adj[u * GRAPH_N + v] <= MAX_EDGE_WEIGHT || adj[u * GRAPH_N + v] == EDGE_INF
 
-  # Reachable case: dist is realized by a valid inductive path and beats every valid path.
+  # Reachable case: dist is the globally minimal path cost, and witness_hops is
+  # lexicographically minimal among all shortest paths achieving dist (clean tie-break).
   ensure (exists k in 0..GRAPH_N: exists c in 0..EDGE_INF: graph_path(adj, src, dst, k, c)) ->
            (dist < EDGE_INF
             && witness_hops < GRAPH_N
             && graph_path(adj, src, dst, witness_hops, dist)
-            && forall k in 0..GRAPH_N:
-                 forall c in 0..EDGE_INF:
-                   graph_path(adj, src, dst, k, c) -> dist <= c)
+            && (forall k in 0..GRAPH_N:
+                  forall c in 0..EDGE_INF:
+                    graph_path(adj, src, dst, k, c) ->
+                      (dist < c || (dist == c && witness_hops <= k))))
 
   # Unreachable case: canonical EDGE_INF sentinel and zero witness hops.
   ensure (!(exists k in 0..GRAPH_N: exists c in 0..EDGE_INF: graph_path(adj, src, dst, k, c))) ->
            (dist == EDGE_INF && witness_hops == 0)
-
-  tie smallest_index
 }
 
 deploy graph_shortest_path {

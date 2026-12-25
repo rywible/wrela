@@ -1,7 +1,9 @@
 # Wrela v4 Core #4 specification: multiparty buyer/seller/escrow session protocol.
 # Demonstrates `protocol` surface sugar desugaring directly into a stateful machine
 # with `state durable phase : EscrowPhase`, role-guarded transitions, fund conservation,
-# and deadlock-freedom invariants.
+# and non-tautological progress/liveness invariants.
+
+param INITIAL_TOTAL : U64 = 1000
 
 enum EscrowPhase {
   Init,
@@ -15,16 +17,14 @@ enum EscrowPhase {
 protocol session_escrow {
   label "Three-party buyer/seller/escrow settlement protocol desugaring to guarded phases"
 
-  roles {
-    Buyer,
-    Seller,
-    Escrow
-  }
+  role Buyer
+  role Seller
+  role Escrow
 
-  state durable phase : EscrowPhase = Init
+  state durable phase : EscrowPhase = EscrowPhase::Init
   state durable buyer_bal : U64 = 1000
   state durable seller_bal : U64 = 0
-  state durable locked_amt : U64 = 0
+  state durable escrow_bal : U64 = 0
   state durable item_digest : U64 = 0
   state durable deadline : U64 = 0
 
@@ -33,82 +33,87 @@ protocol session_escrow {
   effect escrow_settled(recipient_role : U64, amount : U64)
 
   # Strict conservation of value across all protocol phases.
-  invariant buyer_bal + seller_bal + locked_amt == 1000
-  invariant (phase == Init || phase == Released || phase == Refunded) -> (locked_amt == 0)
-  invariant (phase == Funded || phase == Shipped || phase == Disputed) -> (locked_amt > 0)
+  invariant buyer_bal + seller_bal + escrow_bal == INITIAL_TOTAL
+  invariant (phase == EscrowPhase::Init || phase == EscrowPhase::Released || phase == EscrowPhase::Refunded) -> (escrow_bal == 0)
+  invariant (phase == EscrowPhase::Funded || phase == EscrowPhase::Shipped || phase == EscrowPhase::Disputed) -> (escrow_bal > 0)
 
-  # Deadlock-freedom: every non-terminal phase admits an enabled protocol step.
-  invariant (phase != Released && phase != Refunded) ->
-              (phase == Init || phase == Funded || phase == Shipped || phase == Disputed)
+  # Non-tautological progress & liveness: every non-terminal phase satisfies the exact
+  # reachable preconditions required for an enabled transition, and eventually reaches settlement.
+  invariant (phase == EscrowPhase::Init) -> (buyer_bal > 0)
+  invariant (phase == EscrowPhase::Funded) -> (deadline > 0 && deadline < 18446744073709551615 && escrow_bal > 0)
+  invariant (phase == EscrowPhase::Shipped) -> (item_digest != 0 && escrow_bal > 0)
+  invariant (phase == EscrowPhase::Disputed) -> (escrow_bal > 0 && buyer_bal + escrow_bal <= INITIAL_TOTAL && seller_bal + escrow_bal <= INITIAL_TOTAL)
+  invariant always((phase != EscrowPhase::Released && phase != EscrowPhase::Refunded) -> eventually(phase == EscrowPhase::Released || phase == EscrowPhase::Refunded))
 
   step fund from Buyer to Escrow (amount : U64, ttl : U64) -> Result<Unit, Reject> {
-    label "Buyer locks funds into escrow with a positive delivery deadline"
-    when phase == Init
+    label "Buyer locks funds into escrow with a positive bounded delivery deadline"
+    when phase == EscrowPhase::Init
     require amount > 0
     require amount <= buyer_bal
     require ttl > 0
+    require ttl < 18446744073709551615
     next buyer_bal = buyer_bal - amount
-    next locked_amt = amount
+    next escrow_bal = amount
     next deadline = ttl
-    next phase = Funded
+    next phase = EscrowPhase::Funded
     emit escrow_locked(amount, ttl)
     reply ok(())
   }
 
   step ship from Seller to Buyer (digest : U64) -> Result<Unit, Reject> {
     label "Seller posts verifiable shipment digest after escrow funding"
-    when phase == Funded
+    when phase == EscrowPhase::Funded
     require digest != 0
     next item_digest = digest
-    next phase = Shipped
+    next phase = EscrowPhase::Shipped
     emit shipment_posted(digest)
     reply ok(())
   }
 
   step confirm_delivery from Buyer to Escrow () -> Result<U64, Reject> {
     label "Buyer confirms receipt and releases locked escrow funds to Seller"
-    when phase == Shipped
-    let payout = locked_amt in
+    when phase == EscrowPhase::Shipped
+    let payout = escrow_bal
     next seller_bal = seller_bal + payout
-    next locked_amt = 0
-    next phase = Released
+    next escrow_bal = 0
+    next phase = EscrowPhase::Released
     emit escrow_settled(1, payout)
     reply ok(payout)
   }
 
   step timeout_refund from Escrow to Buyer (now : U64) -> Result<U64, Reject> {
     label "Escrow refunds Buyer if Seller fails to ship before deadline"
-    when phase == Funded
+    when phase == EscrowPhase::Funded
     require now >= deadline
-    let refund_amt = locked_amt in
+    let refund_amt = escrow_bal
     next buyer_bal = buyer_bal + refund_amt
-    next locked_amt = 0
-    next phase = Refunded
+    next escrow_bal = 0
+    next phase = EscrowPhase::Refunded
     emit escrow_settled(0, refund_amt)
     reply ok(refund_amt)
   }
 
   step open_dispute from Buyer to Escrow () -> Result<Unit, Reject> {
     label "Buyer escalates a shipped order to Escrow arbitration"
-    when phase == Shipped
-    next phase = Disputed
+    when phase == EscrowPhase::Shipped
+    next phase = EscrowPhase::Disputed
     reply ok(())
   }
 
   step arbitrate from Escrow to Buyer, Seller (award_seller : Bool) -> Result<U64, Reject> {
     label "Escrow resolves dispute atomically in favor of either Seller or Buyer"
-    when phase == Disputed
-    let amt = locked_amt in
-    if award_seller then {
+    when phase == EscrowPhase::Disputed
+    let amt = escrow_bal
+    if award_seller {
       next seller_bal = seller_bal + amt
-      next locked_amt = 0
-      next phase = Released
+      next escrow_bal = 0
+      next phase = EscrowPhase::Released
       emit escrow_settled(1, amt)
       reply ok(amt)
     } else {
       next buyer_bal = buyer_bal + amt
-      next locked_amt = 0
-      next phase = Refunded
+      next escrow_bal = 0
+      next phase = EscrowPhase::Refunded
       emit escrow_settled(0, amt)
       reply ok(amt)
     }
