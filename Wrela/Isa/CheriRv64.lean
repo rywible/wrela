@@ -1,0 +1,1523 @@
+/-
+  Wrela.Isa.CheriRv64: Exact CHERI-RISC-V tagged capability ISA semantics
+  extending Wrela.Isa.Rv64 with 32-bit custom instruction encoding/decoding,
+  monotonic capability derivation, tag-clearing data stores, and proved
+  multi-step compartment isolation.
+-/
+
+import Wrela.Isa.Rv64
+
+namespace Wrela.Isa.CheriRv64
+
+open Wrela.Isa.Rv64
+
+/-! ## CHERI Capability Permissions & Tagged Capability Model -/
+
+/-- Architectural CHERI-RISC-V capability permission bitmask.
+    Note: `«seal»` uses French-quote escaping because `seal` is a Lean 4 keyword;
+    its kernel field name is exact `CapPerms.seal`. -/
+structure CapPerms where
+  read     : Bool := false
+  write    : Bool := false
+  exec     : Bool := false
+  loadCap  : Bool := false
+  storeCap : Bool := false
+  «seal»   : Bool := false
+  deriving DecidableEq, BEq, Repr
+
+/-- Empty permission set (no authority). -/
+def CapPerms.empty : CapPerms := {}
+
+/-- Full permission set (all architectural permissions enabled). -/
+def CapPerms.all : CapPerms :=
+  { read := true, write := true, exec := true,
+    loadCap := true, storeCap := true, «seal» := true }
+
+/-- Bitwise intersection of two capability permission masks. -/
+def CapPerms.and (p q : CapPerms) : CapPerms :=
+  { read     := p.read && q.read
+    write    := p.write && q.write
+    exec     := p.exec && q.exec
+    loadCap  := p.loadCap && q.loadCap
+    storeCap := p.storeCap && q.storeCap
+    «seal»   := p.«seal» && q.«seal» }
+
+/-- Decode the low 6 bits of a natural integer mask into `CapPerms`. -/
+def CapPerms.ofNat (m : Nat) : CapPerms :=
+  { read     := (m % 2 == 1)
+    write    := ((m / 2) % 2 == 1)
+    exec     := ((m / 4) % 2 == 1)
+    loadCap  := ((m / 8) % 2 == 1)
+    storeCap := ((m / 16) % 2 == 1)
+    «seal»   := ((m / 32) % 2 == 1) }
+
+/-- Permission subset ordering (`p ⊆ q`): every permission granted by `p` is also granted by `q`. -/
+def CapPerms.sub (p q : CapPerms) : Prop :=
+  (p.read = true → q.read = true) ∧
+  (p.write = true → q.write = true) ∧
+  (p.exec = true → q.exec = true) ∧
+  (p.loadCap = true → q.loadCap = true) ∧
+  (p.storeCap = true → q.storeCap = true) ∧
+  (p.«seal» = true → q.«seal» = true)
+
+instance : HasSubset CapPerms := ⟨CapPerms.sub⟩
+
+theorem CapPerms.sub_refl (p : CapPerms) : p ⊆ p :=
+  ⟨id, id, id, id, id, id⟩
+
+theorem CapPerms.sub_trans {p q r : CapPerms} (hpq : p ⊆ q) (hqr : q ⊆ r) : p ⊆ r :=
+  ⟨fun h => hqr.1 (hpq.1 h),
+   fun h => hqr.2.1 (hpq.2.1 h),
+   fun h => hqr.2.2.1 (hpq.2.2.1 h),
+   fun h => hqr.2.2.2.1 (hpq.2.2.2.1 h),
+   fun h => hqr.2.2.2.2.1 (hpq.2.2.2.2.1 h),
+   fun h => hqr.2.2.2.2.2 (hpq.2.2.2.2.2 h)⟩
+
+theorem CapPerms.and_sub_left (p q : CapPerms) : p.and q ⊆ p :=
+  ⟨fun h => ((Bool.and_eq_true _ _).mp h).1,
+   fun h => ((Bool.and_eq_true _ _).mp h).1,
+   fun h => ((Bool.and_eq_true _ _).mp h).1,
+   fun h => ((Bool.and_eq_true _ _).mp h).1,
+   fun h => ((Bool.and_eq_true _ _).mp h).1,
+   fun h => ((Bool.and_eq_true _ _).mp h).1⟩
+
+theorem CapPerms.and_sub_right (p q : CapPerms) : p.and q ⊆ q :=
+  ⟨fun h => ((Bool.and_eq_true _ _).mp h).2,
+   fun h => ((Bool.and_eq_true _ _).mp h).2,
+   fun h => ((Bool.and_eq_true _ _).mp h).2,
+   fun h => ((Bool.and_eq_true _ _).mp h).2,
+   fun h => ((Bool.and_eq_true _ _).mp h).2,
+   fun h => ((Bool.and_eq_true _ _).mp h).2⟩
+
+theorem CapPerms.empty_sub (p : CapPerms) : CapPerms.empty ⊆ p :=
+  ⟨fun h => Bool.noConfusion h,
+   fun h => Bool.noConfusion h,
+   fun h => Bool.noConfusion h,
+   fun h => Bool.noConfusion h,
+   fun h => Bool.noConfusion h,
+   fun h => Bool.noConfusion h⟩
+
+/-- Exact CHERI-RISC-V tagged capability descriptor. -/
+structure Capability where
+  tag    : Bool := false
+  base   : Nat  := 0
+  length : Nat  := 0
+  addr   : Nat  := 0
+  perms  : CapPerms := {}
+  sealed : Bool := false
+  deriving DecidableEq, BEq, Repr
+
+/-- Architectural null capability (hardwired to `c0` / `x0`): untagged, empty bounds, no permissions. -/
+def Capability.null : Capability := {}
+
+/-- Upper bound (exclusive) of a capability's authorized address range `[base, base + length)`. -/
+def Capability.top (c : Capability) : Nat := c.base + c.length
+
+/-- Propositional bounds check: `[a, a + size) ⊆ [c.base, c.base + c.length)`. -/
+def Capability.inBoundsProp (c : Capability) (a size : Nat) : Prop :=
+  c.base ≤ a ∧ a + size ≤ c.base + c.length
+
+/-- Computable bounds check for `[a, a + size) ⊆ [c.base, c.base + c.length)`. -/
+def Capability.inBounds (c : Capability) (a size : Nat) : Bool :=
+  decide (c.base ≤ a) && decide (a + size ≤ c.base + c.length)
+
+theorem Capability.inBounds_eq_true (c : Capability) (a size : Nat) :
+    c.inBounds a size = true ↔ c.inBoundsProp a size := by
+  simp [Capability.inBounds, Capability.inBoundsProp, Bool.and_eq_true]
+
+/-- Construct an untagged integer-carrying capability (e.g. result of `cload`). -/
+def Capability.ofInt (v : Nat) : Capability :=
+  { Capability.null with addr := v }
+
+@[simp] theorem Capability.null_tag : Capability.null.tag = false := rfl
+@[simp] theorem Capability.ofInt_tag (v : Nat) : (Capability.ofInt v).tag = false := rfl
+
+/-! ## CHERI-RISC-V Instruction Set & 32-Bit Custom Encoding -/
+
+/-- Dedicated CHERI-RISC-V major opcode (`custom-2` = `0x5b`, disjoint from all RV64IM opcodes). -/
+def CHERI_OPCODE : BitVec 7 := 0x5b#7
+
+/-- CHERI-RISC-V capability instruction subset (10 architectural instructions). -/
+inductive CheriInstr where
+  | csetbounds (rd rs1 rs2 : Reg)
+  | candperm   (rd rs1 rs2 : Reg)
+  | cseal      (rd rs1 rs2 : Reg)
+  | cunseal    (rd rs1 rs2 : Reg)
+  | cincoffset (rd rs1 rs2 : Reg)
+  | cload      (rd rs1 : Reg) (imm : BitVec 12)
+  | cstore     (rs1 rs2 : Reg) (imm : BitVec 12)
+  | cloadcap   (rd rs1 : Reg) (imm : BitVec 12)
+  | cstorecap  (rs1 rs2 : Reg) (imm : BitVec 12)
+  | cclear     (rd : Reg)
+  deriving DecidableEq, BEq, Repr
+
+/-- Hardware resource cost vector for CHERI instructions (1 unit on the appropriate axis). -/
+def cheriInstrCost : CheriInstr → CostVec
+  | .csetbounds .. | .candperm .. | .cseal .. | .cunseal ..
+  | .cincoffset .. | .cclear .. => { alu := 1 }
+  | .cload .. | .cstore .. | .cloadcap .. | .cstorecap .. => { mem := 1 }
+
+@[simp]
+theorem cheriInstrCost_total (i : CheriInstr) : (cheriInstrCost i).total = 1 := by
+  cases i <;> rfl
+
+/-- Bit-exact 32-bit custom encoding for `CheriInstr` under major opcode `0x5b`. -/
+def encodeCheri : CheriInstr → InstWord
+  | .csetbounds rd rs1 rs2  => encR 0x08#7 rs2 rs1 0x0#3 rd CHERI_OPCODE
+  | .candperm   rd rs1 rs2  => encR 0x0d#7 rs2 rs1 0x0#3 rd CHERI_OPCODE
+  | .cseal      rd rs1 rs2  => encR 0x0b#7 rs2 rs1 0x0#3 rd CHERI_OPCODE
+  | .cunseal    rd rs1 rs2  => encR 0x0c#7 rs2 rs1 0x0#3 rd CHERI_OPCODE
+  | .cincoffset rd rs1 rs2  => encR 0x11#7 rs2 rs1 0x0#3 rd CHERI_OPCODE
+  | .cload      rd rs1 imm  => encI imm rs1 0x1#3 rd CHERI_OPCODE
+  | .cloadcap   rd rs1 imm  => encI imm rs1 0x2#3 rd CHERI_OPCODE
+  | .cstore     rs1 rs2 imm => encS imm rs2 rs1 0x3#3 CHERI_OPCODE
+  | .cstorecap  rs1 rs2 imm => encS imm rs2 rs1 0x4#3 CHERI_OPCODE
+  | .cclear     rd          => encR 0x7f#7 .x0 .x0 0x5#3 rd CHERI_OPCODE
+
+private def decodeCheriF3_0 (f7 : Nat) (rd rs1 rs2 : Reg) : Option CheriInstr :=
+  if f7 == 0x08 then some (.csetbounds rd rs1 rs2)
+  else if f7 == 0x0d then some (.candperm rd rs1 rs2)
+  else if f7 == 0x0b then some (.cseal rd rs1 rs2)
+  else if f7 == 0x0c then some (.cunseal rd rs1 rs2)
+  else if f7 == 0x11 then some (.cincoffset rd rs1 rs2)
+  else none
+
+/-- Bit-exact 32-bit decoder for `CheriInstr` (zero ignored or reserved bit holes). -/
+def decodeCheri (w : InstWord) : Option CheriInstr :=
+  let op := (w.extractLsb' 0 7).toNat
+  if op == 0x5b then
+    let f3 := (w.extractLsb' 12 3).toNat
+    if f3 == 0x0 then
+      decodeCheriF3_0 (w.extractLsb' 25 7).toNat
+        (Reg.ofBitVec5 (w.extractLsb' 7 5))
+        (Reg.ofBitVec5 (w.extractLsb' 15 5))
+        (Reg.ofBitVec5 (w.extractLsb' 20 5))
+    else if f3 == 0x1 then
+      some (.cload (Reg.ofBitVec5 (w.extractLsb' 7 5))
+                   (Reg.ofBitVec5 (w.extractLsb' 15 5))
+                   (w.extractLsb' 20 12))
+    else if f3 == 0x2 then
+      some (.cloadcap (Reg.ofBitVec5 (w.extractLsb' 7 5))
+                      (Reg.ofBitVec5 (w.extractLsb' 15 5))
+                      (w.extractLsb' 20 12))
+    else if f3 == 0x3 then
+      some (.cstore (Reg.ofBitVec5 (w.extractLsb' 15 5))
+                    (Reg.ofBitVec5 (w.extractLsb' 20 5))
+                    (decodeImmS w))
+    else if f3 == 0x4 then
+      some (.cstorecap (Reg.ofBitVec5 (w.extractLsb' 15 5))
+                       (Reg.ofBitVec5 (w.extractLsb' 20 5))
+                       (decodeImmS w))
+    else if f3 == 0x5 then
+      if (w.extractLsb' 25 7).toNat == 0x7f &&
+         (w.extractLsb' 15 5).toNat == 0x00 &&
+         (w.extractLsb' 20 5).toNat == 0x00 then
+        some (.cclear (Reg.ofBitVec5 (w.extractLsb' 7 5)))
+      else none
+    else none
+  else none
+
+/-! ## Bit-Exact Encode/Decode Round-Trip Proofs -/
+
+private theorem bv_extract_pack {w : Nat} (x lo mid hi s m : Nat)
+    (hx : x < 2 ^ w)
+    (heq : x = lo + (mid + hi * 2 ^ m) * 2 ^ s)
+    (hlo : lo < 2 ^ s) (hmid : mid < 2 ^ m) :
+    ((BitVec.ofNat w x).extractLsb' s m).toNat = mid := by
+  simp only [BitVec.extractLsb'_toNat, BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]
+  rw [Nat.mod_eq_of_lt hx, heq,
+      Nat.add_mul_div_right _ _ (Nat.pow_pos (by decide : 0 < 2)),
+      Nat.div_eq_of_lt hlo, Nat.zero_add,
+      Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt hmid]
+
+private theorem cheri_nat_split_step (n a b : Nat) :
+    n / a % b + (n / (a * b)) * b = n / a := by
+  rw [← Nat.div_div_eq_div_mul, Nat.mul_comm, Nat.add_comm]
+  exact Nat.div_add_mod (n / a) b
+
+private theorem cheri_nat_div_mod_lt (n a b : Nat) (h : n < a * b) :
+    n / a % b = n / a := by
+  apply Nat.mod_eq_of_lt
+  exact Nat.div_lt_of_lt_mul h
+
+private theorem cheri_extract_encR (funct7 : BitVec 7) (rs2 rs1 : Reg) (funct3 : BitVec 3)
+    (rd : Reg) (opcode : BitVec 7) :
+    let w := encR funct7 rs2 rs1 funct3 rd opcode
+    w.extractLsb' 0 7 = opcode ∧
+    w.extractLsb' 7 5 = Reg.toBitVec5 rd ∧
+    w.extractLsb' 12 3 = funct3 ∧
+    w.extractLsb' 15 5 = Reg.toBitVec5 rs1 ∧
+    w.extractLsb' 20 5 = Reg.toBitVec5 rs2 ∧
+    w.extractLsb' 25 7 = funct7 := by
+  have h1 := opcode.isLt
+  have h2 := (Reg.toBitVec5 rd).isLt
+  have h3 := funct3.isLt
+  have h4 := (Reg.toBitVec5 rs1).isLt
+  have h5 := (Reg.toBitVec5 rs2).isLt
+  have h6 := funct7.isLt
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · apply BitVec.eq_of_toNat_eq
+    exact bv_extract_pack _ 0 opcode.toNat
+      ((Reg.toBitVec5 rd).toNat + funct3.toNat * 32 + (Reg.toBitVec5 rs1).toNat * 256 +
+       (Reg.toBitVec5 rs2).toNat * 8192 + funct7.toNat * 262144)
+      0 7 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bv_extract_pack _ opcode.toNat (Reg.toBitVec5 rd).toNat
+      (funct3.toNat + (Reg.toBitVec5 rs1).toNat * 8 +
+       (Reg.toBitVec5 rs2).toNat * 256 + funct7.toNat * 8192)
+      7 5 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bv_extract_pack _ (opcode.toNat + (Reg.toBitVec5 rd).toNat * 128) funct3.toNat
+      ((Reg.toBitVec5 rs1).toNat + (Reg.toBitVec5 rs2).toNat * 32 + funct7.toNat * 1024)
+      12 3 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bv_extract_pack _
+      (opcode.toNat + (Reg.toBitVec5 rd).toNat * 128 + funct3.toNat * 4096)
+      (Reg.toBitVec5 rs1).toNat
+      ((Reg.toBitVec5 rs2).toNat + funct7.toNat * 32)
+      15 5 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bv_extract_pack _
+      (opcode.toNat + (Reg.toBitVec5 rd).toNat * 128 + funct3.toNat * 4096 +
+       (Reg.toBitVec5 rs1).toNat * 32768)
+      (Reg.toBitVec5 rs2).toNat funct7.toNat
+      20 5 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bv_extract_pack _
+      (opcode.toNat + (Reg.toBitVec5 rd).toNat * 128 + funct3.toNat * 4096 +
+       (Reg.toBitVec5 rs1).toNat * 32768 + (Reg.toBitVec5 rs2).toNat * 1048576)
+      funct7.toNat 0
+      25 7 (by omega) (by omega) (by omega) (by omega)
+
+private theorem cheri_extract_encI (imm : BitVec 12) (rs1 : Reg) (funct3 : BitVec 3)
+    (rd : Reg) (opcode : BitVec 7) :
+    let w := encI imm rs1 funct3 rd opcode
+    w.extractLsb' 0 7 = opcode ∧
+    w.extractLsb' 7 5 = Reg.toBitVec5 rd ∧
+    w.extractLsb' 12 3 = funct3 ∧
+    w.extractLsb' 15 5 = Reg.toBitVec5 rs1 ∧
+    w.extractLsb' 20 12 = imm := by
+  have h1 := opcode.isLt
+  have h2 := (Reg.toBitVec5 rd).isLt
+  have h3 := funct3.isLt
+  have h4 := (Reg.toBitVec5 rs1).isLt
+  have h5 := imm.isLt
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · apply BitVec.eq_of_toNat_eq
+    exact bv_extract_pack _ 0 opcode.toNat
+      ((Reg.toBitVec5 rd).toNat + funct3.toNat * 32 +
+       (Reg.toBitVec5 rs1).toNat * 256 + imm.toNat * 8192)
+      0 7 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bv_extract_pack _ opcode.toNat (Reg.toBitVec5 rd).toNat
+      (funct3.toNat + (Reg.toBitVec5 rs1).toNat * 8 + imm.toNat * 256)
+      7 5 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bv_extract_pack _ (opcode.toNat + (Reg.toBitVec5 rd).toNat * 128) funct3.toNat
+      ((Reg.toBitVec5 rs1).toNat + imm.toNat * 32)
+      12 3 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bv_extract_pack _
+      (opcode.toNat + (Reg.toBitVec5 rd).toNat * 128 + funct3.toNat * 4096)
+      (Reg.toBitVec5 rs1).toNat imm.toNat
+      15 5 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bv_extract_pack _
+      (opcode.toNat + (Reg.toBitVec5 rd).toNat * 128 + funct3.toNat * 4096 +
+       (Reg.toBitVec5 rs1).toNat * 32768)
+      imm.toNat 0
+      20 12 (by omega) (by omega) (by omega) (by omega)
+
+private theorem cheri_extract_encS (imm : BitVec 12) (rs2 rs1 : Reg) (funct3 : BitVec 3)
+    (opcode : BitVec 7) :
+    let w := encS imm rs2 rs1 funct3 opcode
+    w.extractLsb' 0 7 = opcode ∧
+    w.extractLsb' 12 3 = funct3 ∧
+    w.extractLsb' 15 5 = Reg.toBitVec5 rs1 ∧
+    w.extractLsb' 20 5 = Reg.toBitVec5 rs2 ∧
+    decodeImmS w = imm := by
+  have h1 := opcode.isLt
+  have h2 := funct3.isLt
+  have h3 := (Reg.toBitVec5 rs1).isLt
+  have h4 := (Reg.toBitVec5 rs2).isLt
+  have h5 := imm.isLt
+  have hlo := (imm.extractLsb' 0 5).isLt
+  have hhi := (imm.extractLsb' 5 7).isLt
+  have ew7 : ((encS imm rs2 rs1 funct3 opcode).extractLsb' 7 5).toNat = (imm.extractLsb' 0 5).toNat :=
+    bv_extract_pack _ opcode.toNat (imm.extractLsb' 0 5).toNat
+      (funct3.toNat + (Reg.toBitVec5 rs1).toNat * 8 +
+       (Reg.toBitVec5 rs2).toNat * 256 + (imm.extractLsb' 5 7).toNat * 8192)
+      7 5 (by omega) (by omega) (by omega) (by omega)
+  have ew25 : ((encS imm rs2 rs1 funct3 opcode).extractLsb' 25 7).toNat = (imm.extractLsb' 5 7).toNat :=
+    bv_extract_pack _
+      (opcode.toNat + (imm.extractLsb' 0 5).toNat * 128 + funct3.toNat * 4096 +
+       (Reg.toBitVec5 rs1).toNat * 32768 + (Reg.toBitVec5 rs2).toNat * 1048576)
+      (imm.extractLsb' 5 7).toNat 0
+      25 7 (by omega) (by omega) (by omega) (by omega)
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · apply BitVec.eq_of_toNat_eq
+    exact bv_extract_pack _ 0 opcode.toNat
+      ((imm.extractLsb' 0 5).toNat + funct3.toNat * 32 + (Reg.toBitVec5 rs1).toNat * 256 +
+       (Reg.toBitVec5 rs2).toNat * 8192 + (imm.extractLsb' 5 7).toNat * 262144)
+      0 7 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bv_extract_pack _ (opcode.toNat + (imm.extractLsb' 0 5).toNat * 128) funct3.toNat
+      ((Reg.toBitVec5 rs1).toNat + (Reg.toBitVec5 rs2).toNat * 32 + (imm.extractLsb' 5 7).toNat * 1024)
+      12 3 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bv_extract_pack _
+      (opcode.toNat + (imm.extractLsb' 0 5).toNat * 128 + funct3.toNat * 4096)
+      (Reg.toBitVec5 rs1).toNat ((Reg.toBitVec5 rs2).toNat + (imm.extractLsb' 5 7).toNat * 32)
+      15 5 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    exact bv_extract_pack _
+      (opcode.toNat + (imm.extractLsb' 0 5).toNat * 128 + funct3.toNat * 4096 +
+       (Reg.toBitVec5 rs1).toNat * 32768)
+      (Reg.toBitVec5 rs2).toNat (imm.extractLsb' 5 7).toNat
+      20 5 (by omega) (by omega) (by omega) (by omega)
+  · apply BitVec.eq_of_toNat_eq
+    unfold decodeImmS
+    rw [BitVec.toNat_ofNat, ew7, ew25]
+    simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+    rw [Nat.div_one, cheri_nat_div_mod_lt imm.toNat 32 128 (by omega)]
+    have hsplit : imm.toNat % 32 + (imm.toNat / 32) * 32 = imm.toNat := by
+      rw [Nat.mul_comm, Nat.add_comm]; exact Nat.div_add_mod _ _
+    rw [hsplit, Nat.mod_eq_of_lt (by omega)]
+
+private theorem cheri_nat_reassemble_R (n : Nat) (h : n < 2 ^ 32) :
+    (n / 1 % 128 +
+     n / 128 % 32 * 128 +
+     n / 4096 % 8 * 4096 +
+     n / 32768 % 32 * 32768 +
+     n / 1048576 % 32 * 1048576 +
+     n / 33554432 % 128 * 33554432) % 2 ^ 32 = n := by
+  have s5 := cheri_nat_div_mod_lt n 33554432 128 (by omega)
+  have s4 := cheri_nat_split_step n 1048576 32
+  have s3 := cheri_nat_split_step n 32768 32
+  have s2 := cheri_nat_split_step n 4096 8
+  have s1 := cheri_nat_split_step n 128 32
+  have s0 : n / 1 % 128 + n / 128 * 128 = n := by
+    rw [Nat.div_one, Nat.mul_comm, Nat.add_comm]
+    exact Nat.div_add_mod n 128
+  have hsum :
+      n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+      n / 32768 % 32 * 32768 + n / 1048576 % 32 * 1048576 +
+      n / 33554432 % 128 * 33554432 = n := by
+    rw [s5]
+    calc
+      n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+          n / 32768 % 32 * 32768 + n / 1048576 % 32 * 1048576 +
+          n / 33554432 * 33554432
+        = n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+          n / 32768 % 32 * 32768 +
+          (n / 1048576 % 32 + n / (1048576 * 32) * 32) * 1048576 := by omega
+      _ = n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+          (n / 32768 % 32 + n / (32768 * 32) * 32) * 32768 := by rw [s4]; omega
+      _ = n / 1 % 128 + n / 128 % 32 * 128 +
+          (n / 4096 % 8 + n / (4096 * 8) * 8) * 4096 := by rw [s3]; omega
+      _ = n / 1 % 128 + (n / 128 % 32 + n / (128 * 32) * 32) * 128 := by rw [s2]; omega
+      _ = n := by rw [s1]; exact s0
+  rw [hsum, Nat.mod_eq_of_lt h]
+
+private theorem cheri_reconstruct_encR (w : InstWord) (f7 : BitVec 7) (f3 : BitVec 3) (op : BitVec 7)
+    (hop : (w.extractLsb' 0 7).toNat = op.toNat)
+    (hf3 : (w.extractLsb' 12 3).toNat = f3.toNat)
+    (hf7 : (w.extractLsb' 25 7).toNat = f7.toNat) :
+    encR f7 (Reg.ofBitVec5 (w.extractLsb' 20 5)) (Reg.ofBitVec5 (w.extractLsb' 15 5))
+      f3 (Reg.ofBitVec5 (w.extractLsb' 7 5)) op = w := by
+  apply BitVec.eq_of_toNat_eq
+  unfold encR
+  rw [BitVec.toNat_ofNat, Reg.toBitVec5_ofBitVec5, Reg.toBitVec5_ofBitVec5,
+      Reg.toBitVec5_ofBitVec5, ← hop, ← hf3, ← hf7]
+  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  exact cheri_nat_reassemble_R w.toNat w.isLt
+
+private theorem cheri_reconstruct_encR_clear (w : InstWord) (f7 : BitVec 7) (f3 : BitVec 3) (op : BitVec 7)
+    (hop : (w.extractLsb' 0 7).toNat = op.toNat)
+    (hf3 : (w.extractLsb' 12 3).toNat = f3.toNat)
+    (hrs1 : (w.extractLsb' 15 5).toNat = 0)
+    (hrs2 : (w.extractLsb' 20 5).toNat = 0)
+    (hf7 : (w.extractLsb' 25 7).toNat = f7.toNat) :
+    encR f7 .x0 .x0 f3 (Reg.ofBitVec5 (w.extractLsb' 7 5)) op = w := by
+  have h1 : Reg.ofBitVec5 (w.extractLsb' 15 5) = .x0 := by
+    unfold Reg.ofBitVec5; rw [hrs1]; rfl
+  have h2 : Reg.ofBitVec5 (w.extractLsb' 20 5) = .x0 := by
+    unfold Reg.ofBitVec5; rw [hrs2]; rfl
+  have hrec := cheri_reconstruct_encR w f7 f3 op hop hf3 hf7
+  rwa [h1, h2] at hrec
+
+private theorem cheri_reconstruct_encI (w : InstWord) (f3 : BitVec 3) (op : BitVec 7)
+    (hop : (w.extractLsb' 0 7).toNat = op.toNat)
+    (hf3 : (w.extractLsb' 12 3).toNat = f3.toNat) :
+    encI (w.extractLsb' 20 12) (Reg.ofBitVec5 (w.extractLsb' 15 5))
+      f3 (Reg.ofBitVec5 (w.extractLsb' 7 5)) op = w := by
+  apply BitVec.eq_of_toNat_eq
+  unfold encI
+  rw [BitVec.toNat_ofNat, Reg.toBitVec5_ofBitVec5, Reg.toBitVec5_ofBitVec5, ← hop, ← hf3]
+  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  have hw := w.isLt
+  have s4 := cheri_nat_div_mod_lt w.toNat 1048576 4096 (by omega)
+  have s3 := cheri_nat_split_step w.toNat 32768 32
+  have s2 := cheri_nat_split_step w.toNat 4096 8
+  have s1 := cheri_nat_split_step w.toNat 128 32
+  have s0 : w.toNat / 1 % 128 + w.toNat / 128 * 128 = w.toNat := by
+    rw [Nat.div_one, Nat.mul_comm, Nat.add_comm]
+    exact Nat.div_add_mod w.toNat 128
+  have hsum :
+      w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+      w.toNat / 32768 % 32 * 32768 + w.toNat / 1048576 % 4096 * 1048576 = w.toNat := by
+    rw [s4]
+    calc
+      w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+          w.toNat / 32768 % 32 * 32768 + w.toNat / 1048576 * 1048576
+        = w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+          (w.toNat / 32768 % 32 + w.toNat / (32768 * 32) * 32) * 32768 := by omega
+      _ = w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 +
+          (w.toNat / 4096 % 8 + w.toNat / (4096 * 8) * 8) * 4096 := by rw [s3]; omega
+      _ = w.toNat / 1 % 128 + (w.toNat / 128 % 32 + w.toNat / (128 * 32) * 32) * 128 := by
+          rw [s2]; omega
+      _ = w.toNat := by rw [s1]; exact s0
+  rw [hsum, Nat.mod_eq_of_lt hw]
+
+private theorem cheri_reconstruct_encS (w : InstWord) (f3 : BitVec 3) (op : BitVec 7)
+    (hop : (w.extractLsb' 0 7).toNat = op.toNat)
+    (hf3 : (w.extractLsb' 12 3).toNat = f3.toNat) :
+    encS (decodeImmS w) (Reg.ofBitVec5 (w.extractLsb' 20 5))
+      (Reg.ofBitVec5 (w.extractLsb' 15 5)) f3 op = w := by
+  have hlo := (w.extractLsb' 7 5).isLt
+  have hhi := (w.extractLsb' 25 7).isLt
+  have h05 : ((decodeImmS w).extractLsb' 0 5).toNat = (w.extractLsb' 7 5).toNat :=
+    bv_extract_pack _ 0 (w.extractLsb' 7 5).toNat (w.extractLsb' 25 7).toNat
+      0 5 (by omega) (by omega) (by omega) (by omega)
+  have h57 : ((decodeImmS w).extractLsb' 5 7).toNat = (w.extractLsb' 25 7).toNat :=
+    bv_extract_pack _ (w.extractLsb' 7 5).toNat (w.extractLsb' 25 7).toNat 0
+      5 7 (by omega) (by omega) (by omega) (by omega)
+  apply BitVec.eq_of_toNat_eq
+  unfold encS
+  dsimp only
+  rw [BitVec.toNat_ofNat, h05, h57, Reg.toBitVec5_ofBitVec5, Reg.toBitVec5_ofBitVec5,
+      ← hop, ← hf3]
+  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  exact cheri_nat_reassemble_R w.toNat w.isLt
+
+private theorem decodeCheri_encR_f3_0 (f7 : BitVec 7) (rs2 rs1 rd : Reg) :
+    decodeCheri (encR f7 rs2 rs1 0x0#3 rd CHERI_OPCODE) =
+      decodeCheriF3_0 f7.toNat rd rs1 rs2 := by
+  have h := cheri_extract_encR f7 rs2 rs1 0x0#3 rd CHERI_OPCODE
+  unfold decodeCheri
+  dsimp only
+  rw [h.1, h.2.2.1, h.2.2.2.2.2, h.2.1, h.2.2.2.1, h.2.2.2.2.1,
+      Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5]
+  rfl
+
+/-- Round-trip theorem: decoding any encoded `CheriInstr` recovers the exact instruction. -/
+theorem decodeCheri_encodeCheri (i : CheriInstr) : decodeCheri (encodeCheri i) = some i := by
+  cases i with
+  | csetbounds rd rs1 rs2 =>
+    rw [encodeCheri, decodeCheri_encR_f3_0]; rfl
+  | candperm rd rs1 rs2 =>
+    rw [encodeCheri, decodeCheri_encR_f3_0]; rfl
+  | cseal rd rs1 rs2 =>
+    rw [encodeCheri, decodeCheri_encR_f3_0]; rfl
+  | cunseal rd rs1 rs2 =>
+    rw [encodeCheri, decodeCheri_encR_f3_0]; rfl
+  | cincoffset rd rs1 rs2 =>
+    rw [encodeCheri, decodeCheri_encR_f3_0]; rfl
+  | cload rd rs1 imm =>
+    have h := cheri_extract_encI imm rs1 0x1#3 rd CHERI_OPCODE
+    unfold encodeCheri decodeCheri
+    dsimp only
+    rw [h.1, h.2.2.1, h.2.1, h.2.2.2.1, h.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5]
+    rfl
+  | cloadcap rd rs1 imm =>
+    have h := cheri_extract_encI imm rs1 0x2#3 rd CHERI_OPCODE
+    unfold encodeCheri decodeCheri
+    dsimp only
+    rw [h.1, h.2.2.1, h.2.1, h.2.2.2.1, h.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5]
+    rfl
+  | cstore rs1 rs2 imm =>
+    have h := cheri_extract_encS imm rs2 rs1 0x3#3 CHERI_OPCODE
+    unfold encodeCheri decodeCheri
+    dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5]
+    rfl
+  | cstorecap rs1 rs2 imm =>
+    have h := cheri_extract_encS imm rs2 rs1 0x4#3 CHERI_OPCODE
+    unfold encodeCheri decodeCheri
+    dsimp only
+    rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2,
+        Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5]
+    rfl
+  | cclear rd =>
+    have h := cheri_extract_encR 0x7f#7 .x0 .x0 0x5#3 rd CHERI_OPCODE
+    unfold encodeCheri decodeCheri
+    dsimp only
+    rw [h.1, h.2.2.1, h.2.2.2.2.2, h.2.2.2.1, h.2.2.2.2.1, h.2.1, Reg.ofBitVec5_toBitVec5]
+    rfl
+
+private theorem cheri_of_ite_nat {a b : Nat} {t e : Option CheriInstr} {w : InstWord}
+    {i : CheriInstr}
+    (ht : a = b → t = some i → encodeCheri i = w)
+    (he : e = some i → encodeCheri i = w)
+    (h : (if (a == b) = true then t else e) = some i) : encodeCheri i = w := by
+  cases hc : (a == b) with
+  | true =>
+    simp only [hc, ↓reduceIte] at h
+    exact ht (beq_iff_eq.mp hc) h
+  | false =>
+    simp only [hc, Bool.false_eq_true, ↓reduceIte] at h
+    exact he h
+
+/-- Converse round-trip theorem: every 32-bit word accepted by `decodeCheri` re-encodes
+    bit-for-bit identically, proving zero ignored or reserved bit holes. -/
+theorem encodeCheri_decodeCheri {w : InstWord} {i : CheriInstr}
+    (h : decodeCheri w = some i) : encodeCheri i = w := by
+  revert h
+  unfold decodeCheri
+  dsimp only
+  apply cheri_of_ite_nat (fun hop => by
+    apply cheri_of_ite_nat (fun hf3 => by
+      unfold decodeCheriF3_0
+      repeat (first
+        | apply cheri_of_ite_nat (fun hf7 h => by
+            cases h
+            exact cheri_reconstruct_encR w _ 0x0#3 CHERI_OPCODE hop hf3 hf7)
+        | (intro h; cases h)))
+    apply cheri_of_ite_nat (fun hf3 h => by
+      cases h; exact cheri_reconstruct_encI w 0x1#3 CHERI_OPCODE hop hf3)
+    apply cheri_of_ite_nat (fun hf3 h => by
+      cases h; exact cheri_reconstruct_encI w 0x2#3 CHERI_OPCODE hop hf3)
+    apply cheri_of_ite_nat (fun hf3 h => by
+      cases h; exact cheri_reconstruct_encS w 0x3#3 CHERI_OPCODE hop hf3)
+    apply cheri_of_ite_nat (fun hf3 h => by
+      cases h; exact cheri_reconstruct_encS w 0x4#3 CHERI_OPCODE hop hf3)
+    apply cheri_of_ite_nat (fun hf3 h => by
+      cases hcond : ((w.extractLsb' 25 7).toNat == 0x7f &&
+                     (w.extractLsb' 15 5).toNat == 0x00 &&
+                     (w.extractLsb' 20 5).toNat == 0x00) with
+      | false =>
+        simp only [hcond, Bool.false_eq_true, ↓reduceIte] at h
+        cases h
+      | true =>
+        simp only [hcond, ↓reduceIte] at h
+        cases h
+        simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+        exact cheri_reconstruct_encR_clear w 0x7f#7 0x5#3 CHERI_OPCODE
+          hop hf3 hcond.1.2 hcond.2 hcond.1.1)
+    intro h; cases h)
+  intro h; cases h
+
+/-- CHERI custom opcode `0x5b` is strictly disjoint from all standard RV64IM opcodes. -/
+theorem rv64_decode_encodeCheri_none (i : CheriInstr) :
+    Wrela.Isa.Rv64.decode (encodeCheri i) = none := by
+  have hop : ((encodeCheri i).extractLsb' 0 7).toNat = 0x5b := by
+    cases i with
+    | csetbounds rd rs1 rs2 =>
+      unfold encodeCheri; rw [(cheri_extract_encR 0x08#7 rs2 rs1 0x0#3 rd CHERI_OPCODE).1]; rfl
+    | candperm rd rs1 rs2 =>
+      unfold encodeCheri; rw [(cheri_extract_encR 0x0d#7 rs2 rs1 0x0#3 rd CHERI_OPCODE).1]; rfl
+    | cseal rd rs1 rs2 =>
+      unfold encodeCheri; rw [(cheri_extract_encR 0x0b#7 rs2 rs1 0x0#3 rd CHERI_OPCODE).1]; rfl
+    | cunseal rd rs1 rs2 =>
+      unfold encodeCheri; rw [(cheri_extract_encR 0x0c#7 rs2 rs1 0x0#3 rd CHERI_OPCODE).1]; rfl
+    | cincoffset rd rs1 rs2 =>
+      unfold encodeCheri; rw [(cheri_extract_encR 0x11#7 rs2 rs1 0x0#3 rd CHERI_OPCODE).1]; rfl
+    | cload rd rs1 imm =>
+      unfold encodeCheri; rw [(cheri_extract_encI imm rs1 0x1#3 rd CHERI_OPCODE).1]; rfl
+    | cloadcap rd rs1 imm =>
+      unfold encodeCheri; rw [(cheri_extract_encI imm rs1 0x2#3 rd CHERI_OPCODE).1]; rfl
+    | cstore rs1 rs2 imm =>
+      unfold encodeCheri; rw [(cheri_extract_encS imm rs2 rs1 0x3#3 CHERI_OPCODE).1]; rfl
+    | cstorecap rs1 rs2 imm =>
+      unfold encodeCheri; rw [(cheri_extract_encS imm rs2 rs1 0x4#3 CHERI_OPCODE).1]; rfl
+    | cclear rd =>
+      unfold encodeCheri; rw [(cheri_extract_encR 0x7f#7 .x0 .x0 0x5#3 rd CHERI_OPCODE).1]; rfl
+  unfold Wrela.Isa.Rv64.decode
+  dsimp only
+  rw [hop]
+  rfl
+
+/-! ## Tagged Capability Memory & Architectural CHERI State -/
+
+/-- One 8-byte aligned tagged memory cell storing both 64-bit data and a tagged capability slot. -/
+structure MemCell where
+  data : Word := 0#64
+  cap  : Capability := Capability.null
+  deriving DecidableEq, BEq, Repr
+
+/-- Tagged CHERI memory mapping 8-byte aligned byte addresses to tagged cells. -/
+abbrev CheriMem := Nat → MemCell
+
+/-- Write 64-bit integer data to address `ea`, unconditionally clearing the cell's capability tag. -/
+def writeDataCell (m : CheriMem) (ea : Nat) (v : Word) : CheriMem :=
+  fun a =>
+    if a = ea then
+      { data := v, cap := { (m ea).cap with tag := false } }
+    else
+      m a
+
+/-- Write a capability value to address `ea`, preserving its architectural tag bit. -/
+def writeCapCell (m : CheriMem) (ea : Nat) (c : Capability) : CheriMem :=
+  fun a =>
+    if a = ea then
+      { data := BitVec.ofNat 64 c.addr, cap := c }
+    else
+      m a
+
+@[simp]
+theorem writeDataCell_same (m : CheriMem) (ea : Nat) (v : Word) :
+    writeDataCell m ea v ea = { data := v, cap := { (m ea).cap with tag := false } } := by
+  simp [writeDataCell]
+
+theorem writeDataCell_ne (m : CheriMem) (ea a : Nat) (v : Word) (hne : a ≠ ea) :
+    writeDataCell m ea v a = m a := by
+  simp [writeDataCell, hne]
+
+@[simp]
+theorem writeCapCell_same (m : CheriMem) (ea : Nat) (c : Capability) :
+    writeCapCell m ea c ea = { data := BitVec.ofNat 64 c.addr, cap := c } := by
+  simp [writeCapCell]
+
+theorem writeCapCell_ne (m : CheriMem) (ea a : Nat) (c : Capability) (hne : a ≠ ea) :
+    writeCapCell m ea c a = m a := by
+  simp [writeCapCell, hne]
+
+/-- Complete deterministic CHERI-RISC-V architectural machine state. -/
+structure CheriState where
+  regs : Reg → Capability
+  mem  : CheriMem
+  code : Word → Option InstWord
+  pc   : Word
+  cost : CostVec
+
+/-- Read a capability register (`x0` / `c0` is hardwired to `Capability.null`). -/
+def CheriState.getCap (s : CheriState) (r : Reg) : Capability :=
+  if r = .x0 then Capability.null else s.regs r
+
+/-- Write a capability register (writes to `x0` / `c0` are ignored). -/
+def CheriState.setCap (s : CheriState) (r : Reg) (c : Capability) : CheriState :=
+  if r = .x0 then s
+  else { s with regs := fun r' => if r' = r then c else s.regs r' }
+
+/-- Update program counter. -/
+def CheriState.setPC (s : CheriState) (pc' : Word) : CheriState :=
+  { s with pc := pc' }
+
+/-- Update tagged memory. -/
+def CheriState.setMem (s : CheriState) (m' : CheriMem) : CheriState :=
+  { s with mem := m' }
+
+/-- Accumulate instruction resource cost. -/
+def CheriState.addCost (s : CheriState) (c : CostVec) : CheriState :=
+  { s with cost := s.cost + c }
+
+@[simp] theorem CheriState.getCap_x0 (s : CheriState) : s.getCap .x0 = Capability.null := rfl
+@[simp] theorem CheriState.setCap_x0 (s : CheriState) (c : Capability) : s.setCap .x0 c = s := rfl
+
+@[simp]
+theorem CheriState.getCap_setCap_same (s : CheriState) (r : Reg) (c : Capability) (hr : r ≠ .x0) :
+    (s.setCap r c).getCap r = c := by
+  simp [CheriState.setCap, CheriState.getCap, hr]
+
+@[simp]
+theorem CheriState.getCap_setCap_ne (s : CheriState) (r r' : Reg) (c : Capability) (hne : r' ≠ r) :
+    (s.setCap r c).getCap r' = s.getCap r' := by
+  unfold CheriState.setCap CheriState.getCap
+  by_cases hr : r = .x0
+  · simp [hr]
+  · simp [hr, hne]
+
+@[simp] theorem CheriState.mem_setCap (s : CheriState) (r : Reg) (c : Capability) :
+    (s.setCap r c).mem = s.mem := by
+  unfold CheriState.setCap; split <;> rfl
+
+@[simp] theorem CheriState.pc_setCap (s : CheriState) (r : Reg) (c : Capability) :
+    (s.setCap r c).pc = s.pc := by
+  unfold CheriState.setCap; split <;> rfl
+
+@[simp] theorem CheriState.cost_setCap (s : CheriState) (r : Reg) (c : Capability) :
+    (s.setCap r c).cost = s.cost := by
+  unfold CheriState.setCap; split <;> rfl
+
+@[simp] theorem CheriState.code_setCap (s : CheriState) (r : Reg) (c : Capability) :
+    (s.setCap r c).code = s.code := by
+  unfold CheriState.setCap; split <;> rfl
+
+@[simp] theorem CheriState.getCap_setPC (s : CheriState) (p : Word) (r : Reg) :
+    (s.setPC p).getCap r = s.getCap r := rfl
+@[simp] theorem CheriState.pc_setPC (s : CheriState) (p : Word) : (s.setPC p).pc = p := rfl
+@[simp] theorem CheriState.mem_setPC (s : CheriState) (p : Word) : (s.setPC p).mem = s.mem := rfl
+@[simp] theorem CheriState.cost_setPC (s : CheriState) (p : Word) : (s.setPC p).cost = s.cost := rfl
+@[simp] theorem CheriState.code_setPC (s : CheriState) (p : Word) : (s.setPC p).code = s.code := rfl
+
+@[simp] theorem CheriState.getCap_addCost (s : CheriState) (c : CostVec) (r : Reg) :
+    (s.addCost c).getCap r = s.getCap r := rfl
+@[simp] theorem CheriState.pc_addCost (s : CheriState) (c : CostVec) : (s.addCost c).pc = s.pc := rfl
+@[simp] theorem CheriState.mem_addCost (s : CheriState) (c : CostVec) : (s.addCost c).mem = s.mem := rfl
+@[simp] theorem CheriState.cost_addCost (s : CheriState) (c : CostVec) : (s.addCost c).cost = s.cost + c := rfl
+@[simp] theorem CheriState.code_addCost (s : CheriState) (c : CostVec) : (s.addCost c).code = s.code := rfl
+
+@[simp] theorem CheriState.getCap_setMem (s : CheriState) (m : CheriMem) (r : Reg) :
+    (s.setMem m).getCap r = s.getCap r := rfl
+@[simp] theorem CheriState.pc_setMem (s : CheriState) (m : CheriMem) : (s.setMem m).pc = s.pc := rfl
+@[simp] theorem CheriState.mem_setMem (s : CheriState) (m : CheriMem) : (s.setMem m).mem = m := rfl
+@[simp] theorem CheriState.cost_setMem (s : CheriState) (m : CheriMem) : (s.setMem m).cost = s.cost := rfl
+@[simp] theorem CheriState.code_setMem (s : CheriState) (m : CheriMem) : (s.setMem m).code = s.code := rfl
+
+/-! ## Deterministic CHERI Execution (`stepCheri` & `execCheri`) -/
+
+/-- Execute one CHERI-RISC-V instruction deterministically.
+    Returns `none` on any architectural capability violation (untagged dereference,
+    sealed capability misuse, missing permission, out-of-bounds access, or misalignment). -/
+def stepCheri (s : CheriState) (i : CheriInstr) : Option CheriState :=
+  let pc4 := s.pc + 4#64
+  match i with
+  | .csetbounds rd rs1 rs2 =>
+    let cs1 := s.getCap rs1
+    let reqLen := (s.getCap rs2).addr
+    if cs1.tag && !cs1.sealed && cs1.inBounds cs1.addr reqLen then
+      let cd : Capability := { cs1 with base := cs1.addr, length := reqLen }
+      some (((s.setCap rd cd).setPC pc4).addCost (cheriInstrCost i))
+    else none
+  | .candperm rd rs1 rs2 =>
+    let cs1 := s.getCap rs1
+    let mask := CapPerms.ofNat (s.getCap rs2).addr
+    if !cs1.sealed then
+      let cd : Capability := { cs1 with perms := cs1.perms.and mask }
+      some (((s.setCap rd cd).setPC pc4).addCost (cheriInstrCost i))
+    else none
+  | .cseal rd rs1 rs2 =>
+    let cs1 := s.getCap rs1
+    let cs2 := s.getCap rs2
+    if cs1.tag && !cs1.sealed && cs2.tag && !cs2.sealed &&
+       cs2.perms.«seal» && cs2.inBounds cs2.addr 1 then
+      let cd : Capability := { cs1 with sealed := true }
+      some (((s.setCap rd cd).setPC pc4).addCost (cheriInstrCost i))
+    else none
+  | .cunseal rd rs1 rs2 =>
+    let cs1 := s.getCap rs1
+    let cs2 := s.getCap rs2
+    if cs1.tag && cs1.sealed && cs2.tag && !cs2.sealed &&
+       cs2.perms.«seal» && cs2.inBounds cs2.addr 1 then
+      let cd : Capability := { cs1 with sealed := false }
+      some (((s.setCap rd cd).setPC pc4).addCost (cheriInstrCost i))
+    else none
+  | .cincoffset rd rs1 rs2 =>
+    let cs1 := s.getCap rs1
+    let delta := (s.getCap rs2).addr
+    if !cs1.sealed then
+      let cd : Capability := { cs1 with addr := (cs1.addr + delta) % (2 ^ 64) }
+      some (((s.setCap rd cd).setPC pc4).addCost (cheriInstrCost i))
+    else none
+  | .cload rd rs1 imm =>
+    let c := s.getCap rs1
+    let ea := c.addr + imm.toNat
+    if c.tag && !c.sealed && c.perms.read && c.inBounds ea 8 && (ea % 8 == 0) then
+      let v := (s.mem ea).data
+      some (((s.setCap rd (Capability.ofInt v.toNat)).setPC pc4).addCost (cheriInstrCost i))
+    else none
+  | .cstore rs1 rs2 imm =>
+    let c := s.getCap rs1
+    let ea := c.addr + imm.toNat
+    let v := BitVec.ofNat 64 (s.getCap rs2).addr
+    if c.tag && !c.sealed && c.perms.write && c.inBounds ea 8 && (ea % 8 == 0) then
+      some (((s.setMem (writeDataCell s.mem ea v)).setPC pc4).addCost (cheriInstrCost i))
+    else none
+  | .cloadcap rd rs1 imm =>
+    let c := s.getCap rs1
+    let ea := c.addr + imm.toNat
+    if c.tag && !c.sealed && c.perms.read && c.inBounds ea 8 && (ea % 8 == 0) then
+      let raw := (s.mem ea).cap
+      let loaded : Capability := { raw with tag := raw.tag && c.perms.loadCap }
+      some (((s.setCap rd loaded).setPC pc4).addCost (cheriInstrCost i))
+    else none
+  | .cstorecap rs1 rs2 imm =>
+    let c := s.getCap rs1
+    let ea := c.addr + imm.toNat
+    let val := s.getCap rs2
+    if c.tag && !c.sealed && c.perms.write &&
+       (!val.tag || c.perms.storeCap) &&
+       c.inBounds ea 8 && (ea % 8 == 0) then
+      some (((s.setMem (writeCapCell s.mem ea val)).setPC pc4).addCost (cheriInstrCost i))
+    else none
+  | .cclear rd =>
+    some (((s.setCap rd Capability.null).setPC pc4).addCost (cheriInstrCost i))
+
+/-- Fetch, decode, and execute one encoded CHERI instruction from `s.code s.pc`. -/
+def fetchStepCheri (s : CheriState) : Option CheriState :=
+  match (s.code s.pc).bind decodeCheri with
+  | some i => stepCheri s i
+  | none   => none
+
+/-- Execute a finite sequence of CHERI instructions, stopping immediately on the first fault. -/
+def execCheri : CheriState → List CheriInstr → Option CheriState
+  | s, []      => some s
+  | s, i :: is =>
+    match stepCheri s i with
+    | some s' => execCheri s' is
+    | none    => none
+
+/-! ## Core CHERI Security Proofs -/
+
+/-- Writing integer data with `cstore` strictly clears the capability tag at the written address. -/
+theorem cstore_clears_cap_tag (s s' : CheriState) (rs1 rs2 : Reg) (imm : BitVec 12)
+    (hstep : stepCheri s (.cstore rs1 rs2 imm) = some s') :
+    (s'.mem ((s.getCap rs1).addr + imm.toNat)).cap.tag = false := by
+  unfold stepCheri at hstep
+  dsimp only at hstep
+  split at hstep
+  · injection hstep with hs'
+    subst hs'
+    simp [writeDataCell]
+  · cases hstep
+
+/-- **CHERI Monotonicity Theorem:**
+    Every valid `csetbounds`, `candperm`, or `cincoffset` step enforces strict monotonicity:
+    1. A valid capability tag can never be forged (`dst.tag = true → src.tag = true`).
+    2. Whenever `dst.tag = true` (and unconditionally whenever `rd ≠ .x0`), the derived
+       capability's bounds lie within the source bounds (`base ≤ base'`,
+       `base' + length' ≤ base + length`) and its permissions are a subset (`perms' ⊆ perms`). -/
+theorem cheri_monotonicity (s s' : CheriState) (i : CheriInstr)
+    (hstep : stepCheri s i = some s') :
+    match i with
+    | .csetbounds rd rs1 _ | .candperm rd rs1 _ | .cincoffset rd rs1 _ =>
+      let src := s.getCap rs1
+      let dst := s'.getCap rd
+      (dst.tag = true →
+        src.tag = true ∧
+        src.base ≤ dst.base ∧
+        dst.base + dst.length ≤ src.base + src.length ∧
+        dst.perms ⊆ src.perms) ∧
+      (rd ≠ .x0 →
+        src.base ≤ dst.base ∧
+        dst.base + dst.length ≤ src.base + src.length ∧
+        dst.perms ⊆ src.perms)
+    | _ => True := by
+  cases i with
+  | csetbounds rd rs1 rs2 =>
+    unfold stepCheri at hstep
+    dsimp only at hstep
+    split at hstep
+    · rename_i hcond
+      injection hstep with hs'
+      subst hs'
+      simp only [Bool.and_eq_true, Bool.not_eq_true', Capability.inBounds_eq_true,
+        Capability.inBoundsProp] at hcond
+      rcases hcond with ⟨⟨htag, _⟩, hbase, htop⟩
+      dsimp only
+      by_cases hrd : rd = .x0
+      · subst hrd
+        simp only [CheriState.getCap_x0, Capability.null_tag]
+        exact ⟨fun h => Bool.noConfusion h, fun hne => absurd rfl hne⟩
+      · simp only [CheriState.getCap_addCost, CheriState.getCap_setPC,
+          CheriState.getCap_setCap_same _ _ _ hrd]
+        refine ⟨fun _ => ⟨htag, hbase, htop, CapPerms.sub_refl _⟩,
+                fun _ => ⟨hbase, htop, CapPerms.sub_refl _⟩⟩
+    · cases hstep
+  | candperm rd rs1 rs2 =>
+    unfold stepCheri at hstep
+    dsimp only at hstep
+    split at hstep
+    · injection hstep with hs'
+      subst hs'
+      dsimp only
+      by_cases hrd : rd = .x0
+      · subst hrd
+        simp only [CheriState.getCap_x0, Capability.null_tag]
+        exact ⟨fun h => Bool.noConfusion h, fun hne => absurd rfl hne⟩
+      · simp only [CheriState.getCap_addCost, CheriState.getCap_setPC,
+          CheriState.getCap_setCap_same _ _ _ hrd]
+        refine ⟨fun htag => ⟨htag, Nat.le_refl _, Nat.le_refl _, CapPerms.and_sub_left _ _⟩,
+                fun _ => ⟨Nat.le_refl _, Nat.le_refl _, CapPerms.and_sub_left _ _⟩⟩
+    · cases hstep
+  | cincoffset rd rs1 rs2 =>
+    unfold stepCheri at hstep
+    dsimp only at hstep
+    split at hstep
+    · injection hstep with hs'
+      subst hs'
+      dsimp only
+      by_cases hrd : rd = .x0
+      · subst hrd
+        simp only [CheriState.getCap_x0, Capability.null_tag]
+        exact ⟨fun h => Bool.noConfusion h, fun hne => absurd rfl hne⟩
+      · simp only [CheriState.getCap_addCost, CheriState.getCap_setPC,
+          CheriState.getCap_setCap_same _ _ _ hrd]
+        refine ⟨fun htag => ⟨htag, Nat.le_refl _, Nat.le_refl _, CapPerms.sub_refl _⟩,
+                fun _ => ⟨Nat.le_refl _, Nat.le_refl _, CapPerms.sub_refl _⟩⟩
+    · cases hstep
+  | cseal _ _ _ | cunseal _ _ _ | cload _ _ _ | cstore _ _ _
+  | cloadcap _ _ _ | cstorecap _ _ _ | cclear _ =>
+    trivial
+
+/-- **CHERI Forged-Tag & Out-of-Bounds Rejection Theorem:**
+    Attempting to dereference an untagged (`tag = false`) or out-of-bounds
+    (`¬ c.inBoundsProp (c.addr + imm.toNat) 8`) capability via any memory instruction
+    (`cload`, `cstore`, `cloadcap`, `cstorecap`) strictly faults (`none`). -/
+theorem cheri_forged_tag_rejected (s : CheriState) (i : CheriInstr) :
+    match i with
+    | .cload _ rs1 imm | .cstore rs1 _ imm | .cloadcap _ rs1 imm | .cstorecap rs1 _ imm =>
+      let c := s.getCap rs1
+      (c.tag = false ∨ ¬ c.inBoundsProp (c.addr + imm.toNat) 8) →
+      stepCheri s i = none
+    | _ => True := by
+  cases i with
+  | cload rd rs1 imm =>
+    intro hbad
+    unfold stepCheri; dsimp only
+    split
+    · rename_i hcond
+      simp only [Bool.and_eq_true, Capability.inBounds_eq_true] at hcond
+      rcases hcond with ⟨⟨⟨⟨htag, _⟩, _⟩, hb⟩, _⟩
+      rcases hbad with hnt | hoob
+      · rw [hnt] at htag; exact Bool.noConfusion htag
+      · exact absurd hb hoob
+    · rfl
+  | cstore rs1 rs2 imm =>
+    intro hbad
+    unfold stepCheri; dsimp only
+    split
+    · rename_i hcond
+      simp only [Bool.and_eq_true, Capability.inBounds_eq_true] at hcond
+      rcases hcond with ⟨⟨⟨⟨htag, _⟩, _⟩, hb⟩, _⟩
+      rcases hbad with hnt | hoob
+      · rw [hnt] at htag; exact Bool.noConfusion htag
+      · exact absurd hb hoob
+    · rfl
+  | cloadcap rd rs1 imm =>
+    intro hbad
+    unfold stepCheri; dsimp only
+    split
+    · rename_i hcond
+      simp only [Bool.and_eq_true, Capability.inBounds_eq_true] at hcond
+      rcases hcond with ⟨⟨⟨⟨htag, _⟩, _⟩, hb⟩, _⟩
+      rcases hbad with hnt | hoob
+      · rw [hnt] at htag; exact Bool.noConfusion htag
+      · exact absurd hb hoob
+    · rfl
+  | cstorecap rs1 rs2 imm =>
+    intro hbad
+    unfold stepCheri; dsimp only
+    split
+    · rename_i hcond
+      simp only [Bool.and_eq_true, Capability.inBounds_eq_true] at hcond
+      rcases hcond with ⟨⟨⟨⟨⟨htag, _⟩, _⟩, _⟩, hb⟩, _⟩
+      rcases hbad with hnt | hoob
+      · rw [hnt] at htag; exact Bool.noConfusion htag
+      · exact absurd hb hoob
+    · rfl
+  | csetbounds _ _ _ | candperm _ _ _ | cseal _ _ _ | cunseal _ _ _
+  | cincoffset _ _ _ | cclear _ =>
+    trivial
+
+/-- Attempting to dereference a sealed capability strictly faults (`none`). -/
+theorem cheri_sealed_deref_rejected (s : CheriState) (i : CheriInstr) :
+    match i with
+    | .cload _ rs1 _ | .cstore rs1 _ _ | .cloadcap _ rs1 _ | .cstorecap rs1 _ _ =>
+      (s.getCap rs1).sealed = true → stepCheri s i = none
+    | _ => True := by
+  cases i with
+  | cload rd rs1 imm =>
+    intro hseal; unfold stepCheri; dsimp only; split
+    · rename_i hcond
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at hcond
+      rcases hcond with ⟨⟨⟨⟨_, hns⟩, _⟩, _⟩, _⟩
+      rw [hseal] at hns; exact Bool.noConfusion hns
+    · rfl
+  | cstore rs1 rs2 imm =>
+    intro hseal; unfold stepCheri; dsimp only; split
+    · rename_i hcond
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at hcond
+      rcases hcond with ⟨⟨⟨⟨_, hns⟩, _⟩, _⟩, _⟩
+      rw [hseal] at hns; exact Bool.noConfusion hns
+    · rfl
+  | cloadcap rd rs1 imm =>
+    intro hseal; unfold stepCheri; dsimp only; split
+    · rename_i hcond
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at hcond
+      rcases hcond with ⟨⟨⟨⟨_, hns⟩, _⟩, _⟩, _⟩
+      rw [hseal] at hns; exact Bool.noConfusion hns
+    · rfl
+  | cstorecap rs1 rs2 imm =>
+    intro hseal; unfold stepCheri; dsimp only; split
+    · rename_i hcond
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at hcond
+      rcases hcond with ⟨⟨⟨⟨⟨_, hns⟩, _⟩, _⟩, _⟩, _⟩
+      rw [hseal] at hns; exact Bool.noConfusion hns
+    · rfl
+  | csetbounds _ _ _ | candperm _ _ _ | cseal _ _ _ | cunseal _ _ _
+  | cincoffset _ _ _ | cclear _ =>
+    trivial
+
+/-! ## Multi-Step Compartment Confinement & Isolation -/
+
+/-- A capability `c` is confined to region `[base, base + len)`: if tagged, its entire
+    authorized range `[c.base, c.base + c.length)` lies inside `[base, base + len)`. -/
+def CapConfined (c : Capability) (base len : Nat) : Prop :=
+  c.tag = true → base ≤ c.base ∧ c.base + c.length ≤ base + len
+
+/-- Two memory regions `[baseA, baseA + lenA)` and `[baseB, baseB + lenB)` are disjoint. -/
+def RegionsDisjoint (baseA lenA baseB lenB : Nat) : Prop :=
+  baseA + lenA ≤ baseB ∨ baseB + lenB ≤ baseA
+
+/-- Full CHERI compartment confinement invariant: every tagged capability in registers
+    and every tagged capability stored in cells within `[base, base + len)` is confined
+    to `[base, base + len)`. -/
+def CompartmentConfined (s : CheriState) (base len : Nat) : Prop :=
+  (∀ r : Reg, CapConfined (s.getCap r) base len) ∧
+  (∀ a : Nat, base ≤ a → a + 8 ≤ base + len → CapConfined (s.mem a).cap base len)
+
+/-- Two states agree on all compartment-local observables (registers, PC, cost, code,
+    and every memory cell within `[base, base + len)`). -/
+def CompartmentEq (s1 s2 : CheriState) (base len : Nat) : Prop :=
+  (∀ r : Reg, s1.getCap r = s2.getCap r) ∧
+  s1.pc = s2.pc ∧
+  s1.cost = s2.cost ∧
+  s1.code = s2.code ∧
+  (∀ a : Nat, base ≤ a → a + 8 ≤ base + len → s1.mem a = s2.mem a)
+
+private theorem setCap_confined {s : CheriState} {base len : Nat} {rd : Reg} {c : Capability}
+    (hregs : ∀ r : Reg, CapConfined (s.getCap r) base len)
+    (hc : CapConfined c base len) :
+    ∀ r : Reg, CapConfined ((s.setCap rd c).getCap r) base len := by
+  intro r
+  by_cases hrr : r = rd
+  · subst hrr
+    by_cases hrd : r = .x0
+    · subst hrd
+      intro htag; exact Bool.noConfusion htag
+    · rw [CheriState.getCap_setCap_same _ _ _ hrd]
+      exact hc
+  · rw [CheriState.getCap_setCap_ne _ _ _ _ hrr]
+    exact hregs r
+
+/-- Single-step preservation of `CompartmentConfined` AND write isolation outside `[base, base + len)`. -/
+theorem compartment_step_safe {s s' : CheriState} {i : CheriInstr} {base len : Nat}
+    (hconf : CompartmentConfined s base len)
+    (hstep : stepCheri s i = some s') :
+    CompartmentConfined s' base len ∧
+    (∀ a : Nat, (a < base ∨ base + len < a + 8) → s'.mem a = s.mem a) := by
+  rcases hconf with ⟨hregs, hmem⟩
+  cases i with
+  | csetbounds rd rs1 rs2 =>
+    unfold stepCheri at hstep; dsimp only at hstep
+    split at hstep
+    · rename_i hcond
+      injection hstep with hs'; subst hs'
+      simp only [Bool.and_eq_true, Bool.not_eq_true', Capability.inBounds_eq_true,
+        Capability.inBoundsProp] at hcond
+      rcases hcond with ⟨⟨htag, _⟩, hbase, htop⟩
+      have hsrc := hregs rs1 htag
+      refine ⟨⟨?_, ?_⟩, ?_⟩
+      · intro r
+        simp only [CheriState.getCap_addCost, CheriState.getCap_setPC]
+        apply setCap_confined hregs
+        intro _
+        dsimp only
+        exact ⟨by omega, by omega⟩
+      · intro a ha1 ha2
+        simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setCap]
+        exact hmem a ha1 ha2
+      · intro a _
+        simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setCap]
+    · cases hstep
+  | candperm rd rs1 rs2 =>
+    unfold stepCheri at hstep; dsimp only at hstep
+    split at hstep
+    · injection hstep with hs'; subst hs'
+      refine ⟨⟨?_, ?_⟩, ?_⟩
+      · intro r
+        simp only [CheriState.getCap_addCost, CheriState.getCap_setPC]
+        apply setCap_confined hregs
+        intro htag
+        exact hregs rs1 htag
+      · intro a ha1 ha2
+        simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setCap]
+        exact hmem a ha1 ha2
+      · intro a _
+        simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setCap]
+    · cases hstep
+  | cseal rd rs1 rs2 =>
+    unfold stepCheri at hstep; dsimp only at hstep
+    split at hstep
+    · injection hstep with hs'; subst hs'
+      refine ⟨⟨?_, ?_⟩, ?_⟩
+      · intro r
+        simp only [CheriState.getCap_addCost, CheriState.getCap_setPC]
+        apply setCap_confined hregs
+        intro htag
+        exact hregs rs1 htag
+      · intro a ha1 ha2
+        simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setCap]
+        exact hmem a ha1 ha2
+      · intro a _
+        simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setCap]
+    · cases hstep
+  | cunseal rd rs1 rs2 =>
+    unfold stepCheri at hstep; dsimp only at hstep
+    split at hstep
+    · injection hstep with hs'; subst hs'
+      refine ⟨⟨?_, ?_⟩, ?_⟩
+      · intro r
+        simp only [CheriState.getCap_addCost, CheriState.getCap_setPC]
+        apply setCap_confined hregs
+        intro htag
+        exact hregs rs1 htag
+      · intro a ha1 ha2
+        simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setCap]
+        exact hmem a ha1 ha2
+      · intro a _
+        simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setCap]
+    · cases hstep
+  | cincoffset rd rs1 rs2 =>
+    unfold stepCheri at hstep; dsimp only at hstep
+    split at hstep
+    · injection hstep with hs'; subst hs'
+      refine ⟨⟨?_, ?_⟩, ?_⟩
+      · intro r
+        simp only [CheriState.getCap_addCost, CheriState.getCap_setPC]
+        apply setCap_confined hregs
+        intro htag
+        exact hregs rs1 htag
+      · intro a ha1 ha2
+        simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setCap]
+        exact hmem a ha1 ha2
+      · intro a _
+        simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setCap]
+    · cases hstep
+  | cload rd rs1 imm =>
+    unfold stepCheri at hstep; dsimp only at hstep
+    split at hstep
+    · injection hstep with hs'; subst hs'
+      refine ⟨⟨?_, ?_⟩, ?_⟩
+      · intro r
+        simp only [CheriState.getCap_addCost, CheriState.getCap_setPC]
+        apply setCap_confined hregs
+        intro htag; exact Bool.noConfusion htag
+      · intro a ha1 ha2
+        simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setCap]
+        exact hmem a ha1 ha2
+      · intro a _
+        simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setCap]
+    · cases hstep
+  | cstore rs1 rs2 imm =>
+    unfold stepCheri at hstep; dsimp only at hstep
+    split at hstep
+    · rename_i hcond
+      injection hstep with hs'; subst hs'
+      simp only [Bool.and_eq_true, Bool.not_eq_true', Capability.inBounds_eq_true,
+        Capability.inBoundsProp] at hcond
+      rcases hcond with ⟨⟨⟨⟨htag, _⟩, _⟩, hbase, htop⟩, _⟩
+      have hsrc := hregs rs1 htag
+      refine ⟨⟨?_, ?_⟩, ?_⟩
+      · intro r
+        simp only [CheriState.getCap_addCost, CheriState.getCap_setPC, CheriState.getCap_setMem]
+        exact hregs r
+      · intro a ha1 ha2
+        simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setMem]
+        by_cases hea : a = (s.getCap rs1).addr + imm.toNat
+        · subst hea
+          rw [writeDataCell_same]
+          intro htag'; exact Bool.noConfusion htag'
+        · rw [writeDataCell_ne _ _ _ _ hea]
+          exact hmem a ha1 ha2
+      · intro a hout
+        simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setMem]
+        have hne : a ≠ (s.getCap rs1).addr + imm.toNat := by omega
+        exact writeDataCell_ne _ _ _ _ hne
+    · cases hstep
+  | cloadcap rd rs1 imm =>
+    unfold stepCheri at hstep; dsimp only at hstep
+    split at hstep
+    · rename_i hcond
+      injection hstep with hs'; subst hs'
+      simp only [Bool.and_eq_true, Bool.not_eq_true', Capability.inBounds_eq_true,
+        Capability.inBoundsProp] at hcond
+      rcases hcond with ⟨⟨⟨⟨htag, _⟩, _⟩, hbase, htop⟩, _⟩
+      have hsrc := hregs rs1 htag
+      have hcell := hmem ((s.getCap rs1).addr + imm.toNat) (by omega) (by omega)
+      refine ⟨⟨?_, ?_⟩, ?_⟩
+      · intro r
+        simp only [CheriState.getCap_addCost, CheriState.getCap_setPC]
+        apply setCap_confined hregs
+        intro hloaded
+        exact hcell ((Bool.and_eq_true _ _).mp hloaded).1
+      · intro a ha1 ha2
+        simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setCap]
+        exact hmem a ha1 ha2
+      · intro a _
+        simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setCap]
+    · cases hstep
+  | cstorecap rs1 rs2 imm =>
+    unfold stepCheri at hstep; dsimp only at hstep
+    split at hstep
+    · rename_i hcond
+      injection hstep with hs'; subst hs'
+      simp only [Bool.and_eq_true, Bool.not_eq_true', Capability.inBounds_eq_true,
+        Capability.inBoundsProp] at hcond
+      rcases hcond with ⟨⟨⟨⟨⟨htag, _⟩, _⟩, _⟩, hbase, htop⟩, _⟩
+      have hsrc := hregs rs1 htag
+      refine ⟨⟨?_, ?_⟩, ?_⟩
+      · intro r
+        simp only [CheriState.getCap_addCost, CheriState.getCap_setPC, CheriState.getCap_setMem]
+        exact hregs r
+      · intro a ha1 ha2
+        simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setMem]
+        by_cases hea : a = (s.getCap rs1).addr + imm.toNat
+        · subst hea
+          rw [writeCapCell_same]
+          exact hregs rs2
+        · rw [writeCapCell_ne _ _ _ _ hea]
+          exact hmem a ha1 ha2
+      · intro a hout
+        simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setMem]
+        have hne : a ≠ (s.getCap rs1).addr + imm.toNat := by omega
+        exact writeCapCell_ne _ _ _ _ hne
+    · cases hstep
+  | cclear rd =>
+    unfold stepCheri at hstep; dsimp only at hstep
+    injection hstep with hs'; subst hs'
+    refine ⟨⟨?_, ?_⟩, ?_⟩
+    · intro r
+      simp only [CheriState.getCap_addCost, CheriState.getCap_setPC]
+      apply setCap_confined hregs
+      intro htag; exact Bool.noConfusion htag
+    · intro a ha1 ha2
+      simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setCap]
+      exact hmem a ha1 ha2
+    · intro a _
+      simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setCap]
+
+private theorem setCap_compartmentEq {s1 s2 : CheriState} {base len : Nat} {rd : Reg}
+    {c : Capability} (heq : CompartmentEq s1 s2 base len) :
+    ∀ r : Reg, (s1.setCap rd c).getCap r = (s2.setCap rd c).getCap r := by
+  intro r
+  by_cases hrr : r = rd
+  · subst hrr
+    by_cases hrd : r = .x0
+    · subst hrd; rfl
+    · rw [CheriState.getCap_setCap_same _ _ _ hrd, CheriState.getCap_setCap_same _ _ _ hrd]
+  · rw [CheriState.getCap_setCap_ne _ _ _ _ hrr, CheriState.getCap_setCap_ne _ _ _ _ hrr]
+    exact heq.1 r
+
+private theorem compartmentEq_setCap_step {s1 s2 : CheriState} {base len : Nat}
+    {rd : Reg} {c : Capability} {pc' : Word} {dc : CostVec}
+    (heq : CompartmentEq s1 s2 base len) :
+    CompartmentEq (((s1.setCap rd c).setPC pc').addCost dc)
+                  (((s2.setCap rd c).setPC pc').addCost dc) base len := by
+  refine ⟨?_, rfl, ?_, ?_, ?_⟩
+  · intro r
+    simp only [CheriState.getCap_addCost, CheriState.getCap_setPC]
+    exact setCap_compartmentEq heq r
+  · simp only [CheriState.cost_addCost, CheriState.cost_setPC, CheriState.cost_setCap, heq.2.2.1]
+  · simp only [CheriState.code_addCost, CheriState.code_setPC, CheriState.code_setCap, heq.2.2.2.1]
+  · intro a ha1 ha2
+    simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setCap]
+    exact heq.2.2.2.2 a ha1 ha2
+
+private theorem match_ite_option {P : CheriState → CheriState → Prop}
+    (c : Bool) (a b : CheriState) (h : c = true → P a b) :
+    match (if c = true then some a else none), (if c = true then some b else none) with
+    | none, none => True
+    | some s1', some s2' => P s1' s2'
+    | _, _ => False := by
+  cases hc : c with
+  | false => trivial
+  | true => exact h hc
+
+/-- Single-step read non-interference: a compartment confined to `[base, base + len)`
+    cannot observe any memory outside `[base, base + len)`. -/
+theorem compartment_step_read_noninterference {s1 s2 : CheriState} {i : CheriInstr}
+    {base len : Nat}
+    (hconf : CompartmentConfined s1 base len)
+    (heq : CompartmentEq s1 s2 base len) :
+    match stepCheri s1 i, stepCheri s2 i with
+    | none, none => True
+    | some s1', some s2' => CompartmentEq s1' s2' base len
+    | _, _ => False := by
+  have hregsEq := heq.1
+  have hpcEq := heq.2.1
+  have hcostEq := heq.2.2.1
+  have hcodeEq := heq.2.2.2.1
+  have hmemEq := heq.2.2.2.2
+  cases i with
+  | csetbounds rd rs1 rs2 =>
+    unfold stepCheri; dsimp only
+    rw [hregsEq rs1, hregsEq rs2, hpcEq]
+    exact match_ite_option _ _ _ (fun _ => compartmentEq_setCap_step heq)
+  | candperm rd rs1 rs2 =>
+    unfold stepCheri; dsimp only
+    rw [hregsEq rs1, hregsEq rs2, hpcEq]
+    exact match_ite_option _ _ _ (fun _ => compartmentEq_setCap_step heq)
+  | cseal rd rs1 rs2 =>
+    unfold stepCheri; dsimp only
+    rw [hregsEq rs1, hregsEq rs2, hpcEq]
+    exact match_ite_option _ _ _ (fun _ => compartmentEq_setCap_step heq)
+  | cunseal rd rs1 rs2 =>
+    unfold stepCheri; dsimp only
+    rw [hregsEq rs1, hregsEq rs2, hpcEq]
+    exact match_ite_option _ _ _ (fun _ => compartmentEq_setCap_step heq)
+  | cincoffset rd rs1 rs2 =>
+    unfold stepCheri; dsimp only
+    rw [hregsEq rs1, hregsEq rs2, hpcEq]
+    exact match_ite_option _ _ _ (fun _ => compartmentEq_setCap_step heq)
+  | cload rd rs1 imm =>
+    unfold stepCheri; dsimp only
+    rw [← hregsEq rs1, hpcEq]
+    apply match_ite_option
+    intro hcond
+    simp only [Bool.and_eq_true, Bool.not_eq_true', Capability.inBounds_eq_true,
+      Capability.inBoundsProp] at hcond
+    rcases hcond with ⟨⟨⟨⟨htag, _⟩, _⟩, hbase, htop⟩, _⟩
+    have hsrc := hconf.1 rs1 htag
+    have hcellEq : s1.mem ((s1.getCap rs1).addr + imm.toNat) =
+                   s2.mem ((s1.getCap rs1).addr + imm.toNat) :=
+      hmemEq ((s1.getCap rs1).addr + imm.toNat) (by omega) (by omega)
+    rw [hcellEq]
+    exact compartmentEq_setCap_step heq
+  | cstore rs1 rs2 imm =>
+    unfold stepCheri; dsimp only
+    rw [← hregsEq rs1, ← hregsEq rs2, hpcEq]
+    apply match_ite_option
+    intro hcond
+    simp only [Bool.and_eq_true, Bool.not_eq_true', Capability.inBounds_eq_true,
+      Capability.inBoundsProp] at hcond
+    rcases hcond with ⟨⟨⟨⟨htag, _⟩, _⟩, hbase, htop⟩, _⟩
+    have hsrc := hconf.1 rs1 htag
+    refine ⟨?_, rfl, ?_, ?_, ?_⟩
+    · intro r
+      simp only [CheriState.getCap_addCost, CheriState.getCap_setPC, CheriState.getCap_setMem]
+      exact hregsEq r
+    · simp only [CheriState.cost_addCost, CheriState.cost_setPC, CheriState.cost_setMem, hcostEq]
+    · simp only [CheriState.code_addCost, CheriState.code_setPC, CheriState.code_setMem, hcodeEq]
+    · intro a ha1 ha2
+      simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setMem]
+      by_cases hea : a = (s1.getCap rs1).addr + imm.toNat
+      · subst hea
+        rw [writeDataCell_same, writeDataCell_same,
+            hmemEq ((s1.getCap rs1).addr + imm.toNat) (by omega) (by omega)]
+      · rw [writeDataCell_ne _ _ _ _ hea, writeDataCell_ne _ _ _ _ hea]
+        exact hmemEq a ha1 ha2
+  | cloadcap rd rs1 imm =>
+    unfold stepCheri; dsimp only
+    rw [← hregsEq rs1, hpcEq]
+    apply match_ite_option
+    intro hcond
+    simp only [Bool.and_eq_true, Bool.not_eq_true', Capability.inBounds_eq_true,
+      Capability.inBoundsProp] at hcond
+    rcases hcond with ⟨⟨⟨⟨htag, _⟩, _⟩, hbase, htop⟩, _⟩
+    have hsrc := hconf.1 rs1 htag
+    have hcellEq : s1.mem ((s1.getCap rs1).addr + imm.toNat) =
+                   s2.mem ((s1.getCap rs1).addr + imm.toNat) :=
+      hmemEq ((s1.getCap rs1).addr + imm.toNat) (by omega) (by omega)
+    rw [hcellEq]
+    exact compartmentEq_setCap_step heq
+  | cstorecap rs1 rs2 imm =>
+    unfold stepCheri; dsimp only
+    rw [← hregsEq rs1, ← hregsEq rs2, hpcEq]
+    apply match_ite_option
+    intro _
+    refine ⟨?_, rfl, ?_, ?_, ?_⟩
+    · intro r
+      simp only [CheriState.getCap_addCost, CheriState.getCap_setPC, CheriState.getCap_setMem]
+      exact hregsEq r
+    · simp only [CheriState.cost_addCost, CheriState.cost_setPC, CheriState.cost_setMem, hcostEq]
+    · simp only [CheriState.code_addCost, CheriState.code_setPC, CheriState.code_setMem, hcodeEq]
+    · intro a ha1 ha2
+      simp only [CheriState.mem_addCost, CheriState.mem_setPC, CheriState.mem_setMem]
+      by_cases hea : a = (s1.getCap rs1).addr + imm.toNat
+      · subst hea
+        rw [writeCapCell_same, writeCapCell_same]
+      · rw [writeCapCell_ne _ _ _ _ hea, writeCapCell_ne _ _ _ _ hea]
+        exact hmemEq a ha1 ha2
+  | cclear rd =>
+    unfold stepCheri; dsimp only
+    rw [hpcEq]
+    exact compartmentEq_setCap_step heq
+
+/-- Multi-step write isolation: any program executed by a compartment confined to
+    `[baseA, baseA + lenA)` preserves confinement and never mutates any cell outside
+    `[baseA, baseA + lenA)`. -/
+theorem cheri_compartment_write_isolation (prog : List CheriInstr)
+    {s s' : CheriState} {baseA lenA : Nat}
+    (hconf : CompartmentConfined s baseA lenA)
+    (hexec : execCheri s prog = some s') :
+    CompartmentConfined s' baseA lenA ∧
+    (∀ a : Nat, (a < baseA ∨ baseA + lenA < a + 8) → s'.mem a = s.mem a) := by
+  induction prog generalizing s with
+  | nil =>
+    unfold execCheri at hexec
+    injection hexec with hs'; subst hs'
+    exact ⟨hconf, fun _ _ => rfl⟩
+  | cons i rest ih =>
+    unfold execCheri at hexec
+    cases hst : stepCheri s i with
+    | none => rw [hst] at hexec; cases hexec
+    | some smid =>
+      rw [hst] at hexec
+      have ⟨hconfMid, hmemMid⟩ := compartment_step_safe hconf hst
+      have ⟨hconfEnd, hmemEnd⟩ := ih hconfMid hexec
+      refine ⟨hconfEnd, fun a hout => (hmemEnd a hout).trans (hmemMid a hout)⟩
+
+/-- Multi-step read non-interference: any program executed by a compartment confined to
+    `[baseA, baseA + lenA)` produces identical fault behavior and compartment-local final
+    state regardless of arbitrary changes to memory outside `[baseA, baseA + lenA)`. -/
+theorem cheri_compartment_read_isolation (prog : List CheriInstr)
+    {s1 s2 : CheriState} {baseA lenA : Nat}
+    (hconf : CompartmentConfined s1 baseA lenA)
+    (heq : CompartmentEq s1 s2 baseA lenA) :
+    match execCheri s1 prog, execCheri s2 prog with
+    | none, none => True
+    | some s1', some s2' => CompartmentEq s1' s2' baseA lenA
+    | _, _ => False := by
+  induction prog generalizing s1 s2 with
+  | nil =>
+    exact heq
+  | cons i rest ih =>
+    unfold execCheri
+    have hstep := compartment_step_read_noninterference (i := i) hconf heq
+    cases hs1 : stepCheri s1 i with
+    | none =>
+      rw [hs1] at hstep
+      cases hs2 : stepCheri s2 i with
+      | none => trivial
+      | some _ => rw [hs2] at hstep; exact False.elim hstep
+    | some s1m =>
+      rw [hs1] at hstep
+      cases hs2 : stepCheri s2 i with
+      | none => rw [hs2] at hstep; exact False.elim hstep
+      | some s2m =>
+        rw [hs2] at hstep
+        have hconfM := (compartment_step_safe hconf hs1).1
+        exact ih hconfM hstep
+
+/-- **CHERI Compartment Isolation Theorem:**
+    Given two disjoint compartment memory regions `[baseA, baseA + lenA)` and
+    `[baseB, baseB + lenB)`, any execution by a compartment confined to `A`
+    1. **Cannot mutate `B`'s memory:** every 8-byte cell inside `B` is bit-for-bit unchanged.
+    2. **Cannot read `B`'s memory:** replacing `B`'s memory with any other contents yields
+       the exact same termination/fault outcome and identical compartment-`A` observables. -/
+theorem cheri_compartment_isolation (prog : List CheriInstr)
+    {baseA lenA baseB lenB : Nat}
+    (hdisj : RegionsDisjoint baseA lenA baseB lenB)
+    {s1 s2 : CheriState}
+    (hconfA : CompartmentConfined s1 baseA lenA)
+    (heqA : CompartmentEq s1 s2 baseA lenA) :
+    (∀ s1', execCheri s1 prog = some s1' →
+      ∀ a : Nat, baseB ≤ a → a + 8 ≤ baseB + lenB → s1'.mem a = s1.mem a) ∧
+    (match execCheri s1 prog, execCheri s2 prog with
+     | none, none => True
+     | some s1', some s2' => CompartmentEq s1' s2' baseA lenA
+     | _, _ => False) := by
+  refine ⟨?_, cheri_compartment_read_isolation prog hconfA heqA⟩
+  intro s1' hexec a hb1 hb2
+  have hwrite := (cheri_compartment_write_isolation prog hconfA hexec).2
+  apply hwrite a
+  rcases hdisj with hAB | hBA
+  · exact Or.inr (by omega)
+  · exact Or.inl (by omega)
+
+end Wrela.Isa.CheriRv64
