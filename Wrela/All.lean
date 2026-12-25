@@ -160,12 +160,15 @@ theorem wrela_all_sanity_check :
     (∀ (n : Nat) (s0 sn : Wrela.Isa.HybridOde.HybridState Wrela.Isa.HybridOde.ThermostatMode 1),
       Wrela.Isa.HybridOde.thermostatSafe s0.mode s0.x →
       Wrela.Isa.HybridOde.HybridTrace Wrela.Isa.HybridOde.safeThermostatAutomaton
-        Wrela.Isa.HybridOde.thermoDt n s0 sn →
+        Wrela.Isa.HybridOde.thermoDt Wrela.Isa.HybridOde.thermoDt_nonneg n s0 sn →
+      Wrela.Isa.HybridOde.QRat.zero ≤ Wrela.Isa.HybridOde.thermostatBarrier sn.mode sn.x ∧
       Wrela.Isa.HybridOde.thermostatSafe sn.mode sn.x) ∧
-    (∀ (net : Wrela.Isa.Spiking.SpikingNet) (evIn : Wrela.Isa.Spiking.SpikeEvent) (delay : Nat),
+    (∀ (net : Wrela.Isa.Spiking.SpikingNet) (evIn : Wrela.Isa.Spiking.SpikeEvent)
+       (res : Wrela.Isa.Spiking.StepResult) (delay : Nat),
+      Wrela.Isa.Spiking.processSpike net evIn = some res →
       0 < delay →
       (∀ i j, delay ≤ net.delays i j) →
-      ∀ evOut ∈ (Wrela.Isa.Spiking.processSpike net evIn).emitted,
+      ∀ evOut ∈ res.emitted,
         evIn.time + delay ≤ evOut.time ∧ evIn.time < evOut.time) ∧
     (Wrela.Isa.Quantum.QState.eqv
         (Wrela.Isa.Quantum.applyCircuit Wrela.Isa.Quantum.bellCircuit Wrela.Isa.Quantum.ket00)
@@ -195,14 +198,16 @@ theorem wrela_all_sanity_check :
     -- 13. Reversible Thermodynamics & Population CRN Swarms
     (∀ prog : List Wrela.Semantics.Reversible.RevInstr,
       (Wrela.Semantics.Reversible.progRevCost prog).erasedBits = 0 →
-      (∀ st : Wrela.Semantics.Reversible.RevState,
-        (Wrela.Semantics.Reversible.execRev
-          (Wrela.Semantics.Reversible.invProg prog)
-          (Wrela.Semantics.Reversible.execRev prog st).1).1 = st) ∧
-      (∀ st : Wrela.Semantics.Reversible.RevState,
-        (Wrela.Semantics.Reversible.execRev prog
-          (Wrela.Semantics.Reversible.execRev
-            (Wrela.Semantics.Reversible.invProg prog) st).1).1 = st) ∧
+      (∀ st st' cost,
+        Wrela.Semantics.Reversible.execRev prog st = some (st', cost) →
+        Wrela.Semantics.Reversible.execRev
+          (Wrela.Semantics.Reversible.invProg prog) st' =
+          some (st, Wrela.Semantics.Reversible.progRevCost prog)) ∧
+      (∀ st st' cost,
+        Wrela.Semantics.Reversible.execRev
+          (Wrela.Semantics.Reversible.invProg prog) st' = some (st, cost) →
+        Wrela.Semantics.Reversible.execRev prog st =
+          some (st', Wrela.Semantics.Reversible.progRevCost prog)) ∧
       (Wrela.Semantics.Reversible.progRevCost
         (Wrela.Semantics.Reversible.invProg prog)).erasedBits = 0) ∧
     (∀ {cfg0 cfg : Wrela.Semantics.PopulationCrn.Bag Wrela.Semantics.PopulationCrn.MajState},
