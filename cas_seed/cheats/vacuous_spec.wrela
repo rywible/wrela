@@ -1,0 +1,10 @@
+# Adversarial vacuous/dead specification: unsigned output cannot satisfy idx < 0.
+# Must be rejected by `wrela check-spec` (DeadGuard / unsatisfiable ensure).
+
+spec vacuous_dead_argmin {
+  label "Unsatisfiable unsigned ensure clause"
+  input xs : Array<U64>[1..64]
+  output idx : U64
+  ensure idx < 0
+  budget steps <= 10 * len(xs) + 10
+}
