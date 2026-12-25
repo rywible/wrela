@@ -9,10 +9,14 @@
   - Pure exact semantics with zero IEEE-754 floating-point values anywhere.
 -/
 import Wrela.Semantics
+import Wrela.Isa.Rv64
+import Wrela.Constitution.Bridge
 
 namespace Wrela.Core.RelationsAndOwnership
 
 open Wrela.Semantics
+open Wrela.Isa.Rv64
+open Wrela.Constitution
 
 /-! ## Core #2: Symmetric Bidirectional Relations (`relate a, b`) -/
 
@@ -23,9 +27,15 @@ structure BiRel (A B : Type) where
   fwd : A → Option B
   inv : B → Option A
 
-/-- Soundness obligation for a bidirectional relation: `a` and `b` are related iff
-    `fwd a = some b` and `inv b = some a`. -/
+/-- Non-vacuity witness asserting that a bidirectional relation relates at least one pair `(a, b)`. -/
+def NonEmptyBiRel {A B : Type} (br : BiRel A B) : Prop :=
+  ∃ (a : A) (b : B), br.rel a b
+
+/-- Soundness obligation for a bidirectional relation:
+    1. Non-vacuity (`NonEmptyBiRel br`): forbids empty `False` relations from passing trivially.
+    2. Round-trip equivalence: `a` and `b` are related iff `fwd a = some b ∧ inv b = some a`. -/
 def RoundTripSound {A B : Type} (br : BiRel A B) : Prop :=
+  NonEmptyBiRel br ∧
   ∀ (a : A) (b : B), br.rel a b ↔ br.fwd a = some b ∧ br.inv b = some a
 
 namespace BiRel
@@ -44,22 +54,23 @@ def comp {A B C : Type} (r1 : BiRel A B) (r2 : BiRel B C) : BiRel A C :=
 
 theorem roundTrip_symm {A B : Type} {br : BiRel A B} (hs : RoundTripSound br) :
     RoundTripSound br.symm := by
-  intro b a
+  obtain ⟨⟨a0, b0, h0⟩, hiff⟩ := hs
+  refine ⟨⟨b0, a0, h0⟩, fun b a => ?_⟩
   unfold symm
-  rw [hs a b]
+  rw [hiff a b]
   exact ⟨fun ⟨hf, hi⟩ => ⟨hi, hf⟩, fun ⟨hi, hf⟩ => ⟨hf, hi⟩⟩
 
 theorem roundTrip_right_unique {A B : Type} {br : BiRel A B} (hs : RoundTripSound br)
     {a : A} {b1 b2 : B} (h1 : br.rel a b1) (h2 : br.rel a b2) : b1 = b2 := by
-  have hf1 := ((hs a b1).mp h1).1
-  have hf2 := ((hs a b2).mp h2).1
+  have hf1 := ((hs.2 a b1).mp h1).1
+  have hf2 := ((hs.2 a b2).mp h2).1
   rw [hf1] at hf2
   exact Option.some.inj hf2
 
 theorem roundTrip_left_unique {A B : Type} {br : BiRel A B} (hs : RoundTripSound br)
     {a1 a2 : A} {b : B} (h1 : br.rel a1 b) (h2 : br.rel a2 b) : a1 = a2 := by
-  have hi1 := ((hs a1 b).mp h1).2
-  have hi2 := ((hs a2 b).mp h2).2
+  have hi1 := ((hs.2 a1 b).mp h1).2
+  have hi2 := ((hs.2 a2 b).mp h2).2
   rw [hi1] at hi2
   exact Option.some.inj hi2
 
@@ -69,14 +80,15 @@ def TightBiRel {A B : Type} (br : BiRel A B) : Prop :=
 
 theorem roundTrip_comp {A B C : Type} {r1 : BiRel A B} {r2 : BiRel B C}
     (h1 : RoundTripSound r1) (h2 : RoundTripSound r2)
-    (ht2 : TightBiRel r2) :
+    (ht2 : TightBiRel r2)
+    (hne : NonEmptyBiRel (comp r1 r2)) :
     RoundTripSound (comp r1 r2) := by
-  intro a c
+  refine ⟨hne, fun a c => ?_⟩
   unfold comp
   constructor
   · rintro ⟨b, h1ab, h2bc⟩
-    have ⟨hf1, hi1⟩ := (h1 a b).mp h1ab
-    have ⟨hf2, hi2⟩ := (h2 b c).mp h2bc
+    have ⟨hf1, hi1⟩ := (h1.2 a b).mp h1ab
+    have ⟨hf2, hi2⟩ := (h2.2 b c).mp h2bc
     simp [hf1, hf2, hi1, hi2]
   · rintro ⟨hf, hi⟩
     cases hf1 : r1.fwd a with
@@ -91,7 +103,15 @@ theorem roundTrip_comp {A B C : Type} {r1 : BiRel A B} {r2 : BiRel B C}
         rw [hi2] at hi2_b1
         have hbEq : b2 = b1 := Option.some.inj hi2_b1
         subst hbEq
-        exact ⟨b2, (h1 a b2).mpr ⟨hf1, hi⟩, (h2 b2 c).mpr ⟨hf, hi2⟩⟩
+        exact ⟨b2, (h1.2 a b2).mpr ⟨hf1, hi⟩, (h2.2 b2 c).mpr ⟨hf, hi2⟩⟩
+
+/-- Empty (`False`) relations are rejected by `RoundTripSound` (closing vacuity). -/
+theorem emptyBiRel_not_roundTripSound (A B : Type) :
+    ¬ RoundTripSound ({ rel := fun (_ : A) (_ : B) => False
+                        fwd := fun _ => none
+                        inv := fun _ => none } : BiRel A B) := by
+  intro ⟨⟨_, _, hfalse⟩, _⟩
+  exact hfalse
 
 end BiRel
 
@@ -230,7 +250,7 @@ def rleBiRel : BiRel (List UInt8) (List (Nat × UInt8)) :=
 
 /-- Proved `RoundTripSound` theorem for the concrete reversible RLE codec! -/
 theorem rleBiRel_roundTripSound : RoundTripSound rleBiRel := by
-  intro bs runs
+  refine ⟨⟨[], [], rfl, rfl⟩, fun bs runs => ?_⟩
   unfold rleBiRel rleDecode
   dsimp only
   constructor
@@ -363,7 +383,7 @@ def lenPrefixBiRel : BiRel (List (List UInt8)) (List UInt8) :=
 
 /-- Proved `RoundTripSound` theorem for the concrete length-prefixed frame codec! -/
 theorem lenPrefixBiRel_roundTripSound : RoundTripSound lenPrefixBiRel := by
-  intro frames bs
+  refine ⟨⟨[], [], rfl, rfl⟩, fun frames bs => ?_⟩
   unfold lenPrefixBiRel lenPrefixEncode lenPrefixDecode
   dsimp only
   constructor
@@ -583,12 +603,16 @@ private theorem countUsageQty_omega_of_count_ge_two (id : Nat) (uses : List Nat)
       rw [hcount] at h
       exact ih h
 
-/-- Linear resource context & consumption judgment:
-    1. Every consumed resource ID is declared in `ctx` with secrecy `ty.sec ≤ outSec`.
-    2. Every declared resource entry `(id, ty) ∈ ctx` satisfies `Qty.subuse (countUsageQty id uses) ty.qty`. -/
+/-- Linear resource context & consumption judgment (requiring explicit `outSec` with zero default):
+    1. Resource IDs in `ctx` are strictly unique (`(ctx.map Prod.fst).Nodup`), blocking duplicate-ID
+       shadowing that could launder `.sec` handles through `.pub` entries.
+    2. Every consumed resource ID is declared in `ctx`, and ALL declarations `(id, ty) ∈ ctx`
+       satisfy `SecGrade.le ty.sec outSec`.
+    3. Every declared resource entry `(id, ty) ∈ ctx` satisfies `Qty.subuse (countUsageQty id uses) ty.qty`. -/
 def LinearUsageOk (ctx : List (Nat × GradedType)) (uses : List Nat)
-    (outSec : SecGrade := .sec) : Prop :=
-  (∀ id ∈ uses, ∃ ty, (id, ty) ∈ ctx ∧ SecGrade.le ty.sec outSec) ∧
+    (outSec : SecGrade) : Prop :=
+  (ctx.map Prod.fst).Nodup ∧
+  (∀ id ∈ uses, (∃ ty, (id, ty) ∈ ctx) ∧ ∀ ty, (id, ty) ∈ ctx → SecGrade.le ty.sec outSec) ∧
   (∀ entry ∈ ctx, Qty.subuse (countUsageQty entry.1 uses) entry.2.qty)
 
 /-- Adversarial linear double-use rejection: consuming a `Qty.one` resource twice (or more)
@@ -597,7 +621,7 @@ theorem linear_double_use_rejected (ctx : List (Nat × GradedType)) (id : Nat)
     (ty : GradedType) (uses : List Nat) (outSec : SecGrade)
     (hmem : (id, ty) ∈ ctx) (hlin : ty.qty = .one) (hdup : 2 ≤ uses.count id) :
     ¬ LinearUsageOk ctx uses outSec := by
-  intro ⟨_, hqty⟩
+  intro ⟨_, _, hqty⟩
   have hsub := hqty (id, ty) hmem
   dsimp only at hsub
   rw [hlin, countUsageQty_omega_of_count_ge_two id uses hdup] at hsub
@@ -609,7 +633,7 @@ theorem linear_leak_rejected (ctx : List (Nat × GradedType)) (id : Nat)
     (ty : GradedType) (uses : List Nat) (outSec : SecGrade)
     (hmem : (id, ty) ∈ ctx) (hlin : ty.qty = .one) (hunused : id ∉ uses) :
     ¬ LinearUsageOk ctx uses outSec := by
-  intro ⟨_, hqty⟩
+  intro ⟨_, _, hqty⟩
   have hsub := hqty (id, ty) hmem
   dsimp only at hsub
   rw [hlin, countUsageQty_eq_zero_of_not_mem id uses hunused] at hsub
@@ -620,27 +644,46 @@ theorem linear_leak_rejected (ctx : List (Nat × GradedType)) (id : Nat)
 theorem linear_single_use_ok (id : Nat) (b : WBaseType) (s outSec : SecGrade)
     (hsec : SecGrade.le s outSec) :
     LinearUsageOk [(id, { base := b, qty := .one, sec := s })] [id] outSec := by
-  constructor
+  refine ⟨by simp, ?_, ?_⟩
   · intro x hx
     simp only [List.mem_singleton] at hx
     subst hx
-    exact ⟨{ base := b, qty := .one, sec := s }, List.Mem.head _, hsec⟩
+    refine ⟨⟨{ base := b, qty := .one, sec := s }, List.Mem.head _⟩, ?_⟩
+    intro ty hty
+    simp only [List.mem_singleton, Prod.mk.injEq] at hty
+    rw [hty.2]
+    exact hsec
   · intro entry hentry
     simp only [List.mem_singleton] at hentry
     subst hentry
     simp [countUsageQty, Qty.subuse]
     rfl
 
-/-- Confidentiality non-interference guard: a `SecGrade.sec` resource cannot flow into a
-    `SecGrade.pub` context when its context binding is unique. -/
+/-- General confidentiality non-interference guard: ANY context containing a `SecGrade.sec`
+    binding for `id` forbids `id ∈ uses` from flowing into `SecGrade.pub` (even if an attacker
+    attempts to add a duplicate `.pub` binding for the same `id`!). -/
+theorem secret_to_public_flow_rejected_general (ctx : List (Nat × GradedType)) (id : Nat)
+    (ty : GradedType) (uses : List Nat)
+    (hmem : (id, ty) ∈ ctx) (hsec : ty.sec = .sec) (hused : id ∈ uses) :
+    ¬ LinearUsageOk ctx uses .pub := by
+  intro ⟨_, hflow, _⟩
+  have hle := (hflow id hused).2 ty hmem
+  rw [hsec] at hle
+  exact SecGrade.sec_not_le_pub hle
+
+/-- Confidentiality non-interference guard on a singleton secret context. -/
 theorem secret_to_public_flow_rejected (id : Nat) (b : WBaseType) (q : Qty) (uses : List Nat)
     (hused : id ∈ uses) :
-    ¬ LinearUsageOk [(id, { base := b, qty := q, sec := .sec })] uses .pub := by
-  intro ⟨hflow, _⟩
-  obtain ⟨ty, hmem, hle⟩ := hflow id hused
-  simp only [List.mem_singleton, Prod.mk.injEq] at hmem
-  rw [hmem.2] at hle
-  exact SecGrade.sec_not_le_pub hle
+    ¬ LinearUsageOk [(id, { base := b, qty := q, sec := .sec })] uses .pub :=
+  secret_to_public_flow_rejected_general _ id _ uses (List.Mem.head _) rfl hused
+
+/-- Adversarial duplicate-ID context rejection: shadowing a `.sec` binding with a `.pub`
+    binding on the same resource `id` is unconditionally rejected by `LinearUsageOk`! -/
+theorem duplicate_ctx_id_rejected (id : Nat) (ty1 ty2 : GradedType) (uses : List Nat)
+    (outSec : SecGrade) :
+    ¬ LinearUsageOk [(id, ty1), (id, ty2)] uses outSec := by
+  intro ⟨hnodup, _, _⟩
+  simp at hnodup
 
 /-! ### Disjoint Separation Logic (`SepStar` over `disjointMap`) -/
 
@@ -778,25 +821,46 @@ theorem sepStar_emp_left (P : HeapPred) (h : Heap) : SepStar SepEmp P h ↔ P h 
 theorem sepStar_emp_right (P : HeapPred) (h : Heap) : SepStar P SepEmp h ↔ P h :=
   (sepStar_comm P SepEmp h).trans (sepStar_emp_left P h)
 
-/-- Hoare triple `{P} cmd {Q}` over partial heaps. -/
+/-- Fault-avoiding Hoare triple `{P} cmd {Q}` over partial heaps:
+    1. Progress / fault-avoidance: every heap satisfying `P` admits at least one valid transition.
+    2. Postcondition preservation: every transition from `P` lands in `Q`. -/
 def HoareTriple (P : HeapPred) (cmd : Heap → Heap → Prop) (Q : HeapPred) : Prop :=
-  ∀ h h', P h → cmd h h' → Q h'
+  (∀ h, P h → ∃ h', cmd h h') ∧
+  (∀ h h', P h → cmd h h' → Q h')
 
-/-- Footprint locality condition: when `P h1` holds and `h2` is disjoint from `h1`,
-    executing `cmd` on `h1 ⊎ h2` only mutates `h1` and preserves `h2` untouched. -/
+/-- Reynolds / O'Hearn separation-logic locality condition (frame property + safety monotonicity):
+    1. Frame property: executing `cmd` on `h1 ⊎ h2` (with `P h1` and `h1 ⊥ h2`) reflects to
+       a transition `cmd h1 h1'` leaving `h2` untouched and disjoint from `h1'`.
+    2. Safety monotonicity: any local step `cmd h1 h1'` lifts to `cmd (h1 ⊎ h2) (h1' ⊎ h2)`
+       with `h1' ⊥ h2`. -/
 def FrameLocal (P : HeapPred) (cmd : Heap → Heap → Prop) : Prop :=
-  ∀ h1 h2 h', P h1 → disjointMap h1 h2 → cmd (unionMap h1 h2) h' →
-    ∃ h1', cmd h1 h1' ∧ disjointMap h1' h2 ∧ h' = unionMap h1' h2
+  (∀ h1 h2 h', P h1 → disjointMap h1 h2 → cmd (unionMap h1 h2) h' →
+    ∃ h1', cmd h1 h1' ∧ disjointMap h1' h2 ∧ h' = unionMap h1' h2) ∧
+  (∀ h1 h2 h1', P h1 → disjointMap h1 h2 → cmd h1 h1' →
+    disjointMap h1' h2 ∧ cmd (unionMap h1 h2) (unionMap h1' h2))
 
-/-- Separation Logic Frame Rule: any local Hoare triple `{P} cmd {Q}` lifts to
-    `{P * R} cmd {Q * R}` for any arbitrary disjoint frame assertion `R`! -/
+/-- Separation Logic Frame Rule (with fault-avoidance): any local fault-avoiding Hoare triple
+    `{P} cmd {Q}` lifts to `{P * R} cmd {Q * R}` for any arbitrary disjoint frame assertion `R`! -/
 theorem sep_frame_rule {P Q R : HeapPred} {cmd : Heap → Heap → Prop}
     (hlocal : FrameLocal P cmd) (hhoare : HoareTriple P cmd Q) :
     HoareTriple (SepStar P R) cmd (SepStar Q R) := by
-  intro h h' ⟨h1, h2, hd, heq, hp, hr⟩ hcmd
-  rw [heq] at hcmd
-  obtain ⟨h1', hcmd1, hd', heq'⟩ := hlocal h1 h2 h' hp hd hcmd
-  exact ⟨h1', h2, hd', heq', hhoare h1 h1' hp hcmd1, hr⟩
+  constructor
+  · intro h ⟨h1, h2, hd, heq, hp, _⟩
+    obtain ⟨h1', hcmd1⟩ := hhoare.1 h1 hp
+    obtain ⟨_, hcmdU⟩ := hlocal.2 h1 h2 h1' hp hd hcmd1
+    exact ⟨unionMap h1' h2, heq ▸ hcmdU⟩
+  · intro h h' ⟨h1, h2, hd, heq, hp, hr⟩ hcmd
+    rw [heq] at hcmd
+    obtain ⟨h1', hcmd1, hd', heq'⟩ := hlocal.1 h1 h2 h' hp hd hcmd
+    exact ⟨h1', h2, hd', heq', hhoare.2 h1 h1' hp hcmd1, hr⟩
+
+/-- Always-faulting commands (`fun _ _ => False`) are rejected by fault-avoiding `HoareTriple`
+    on any inhabited precondition such as `PointsTo addr v0`. -/
+theorem faulting_cmd_rejected_by_hoareTriple (addr : Nat) (v0 : U64) (Q : HeapPred) :
+    ¬ HoareTriple (PointsTo addr v0) (fun _ _ => False) Q := by
+  intro ⟨hprog, _⟩
+  obtain ⟨_, hfalse⟩ := hprog (singletonHeap addr v0) rfl
+  exact hfalse
 
 /-- Concrete heap mutation command writing `val` to an already-allocated address `addr`. -/
 def writeCellCmd (addr : Nat) (val : U64) : Heap → Heap → Prop :=
@@ -804,41 +868,167 @@ def writeCellCmd (addr : Nat) (val : U64) : Heap → Heap → Prop :=
 
 theorem writeCellCmd_local (addr : Nat) (v0 val : U64) :
     FrameLocal (PointsTo addr v0) (writeCellCmd addr val) := by
-  intro h1 h2 h' hp hd ⟨_, hupd⟩
-  subst hp
-  refine ⟨singletonHeap addr val, ⟨⟨v0, by simp [singletonHeap]⟩, ?_⟩, ?_, ?_⟩
-  · funext a
-    unfold singletonHeap
-    split <;> rfl
-  · intro a
-    rcases hd a with h1n | h2n
-    · left
-      unfold singletonHeap at h1n ⊢
+  constructor
+  · intro h1 h2 h' hp hd ⟨_, hupd⟩
+    subst hp
+    refine ⟨singletonHeap addr val, ⟨⟨v0, by simp [singletonHeap]⟩, ?_⟩, ?_, ?_⟩
+    · funext a
+      unfold singletonHeap
+      split <;> rfl
+    · intro a
+      rcases hd a with h1n | h2n
+      · left
+        unfold singletonHeap at h1n ⊢
+        by_cases ha : a = addr
+        · simp [ha] at h1n
+        · simp [ha]
+      · exact Or.inr h2n
+    · funext a
+      rw [hupd]
+      unfold unionMap singletonHeap
       by_cases ha : a = addr
-      · simp [ha] at h1n
       · simp [ha]
-    · exact Or.inr h2n
-  · funext a
-    rw [hupd]
-    unfold unionMap singletonHeap
-    by_cases ha : a = addr
-    · simp [ha]
-    · simp [ha]
+      · simp [ha]
+  · intro h1 h2 h1' hp hd ⟨_, hupd⟩
+    subst hp
+    have h1'eq : h1' = singletonHeap addr val := by
+      funext a; rw [hupd]; unfold singletonHeap; dsimp only; by_cases ha : a = addr <;> simp [ha]
+    subst h1'eq
+    refine ⟨?_, ⟨v0, ?_⟩, ?_⟩
+    · intro a
+      rcases hd a with h1n | h2n
+      · left
+        unfold singletonHeap at h1n ⊢
+        by_cases ha : a = addr
+        · simp [ha] at h1n
+        · simp [ha]
+      · exact Or.inr h2n
+    · unfold unionMap singletonHeap
+      simp
+    · funext a
+      unfold unionMap singletonHeap
+      by_cases ha : a = addr
+      · simp [ha]
+      · simp [ha]
 
 theorem writeCellCmd_hoare (addr : Nat) (v0 val : U64) :
     HoareTriple (PointsTo addr v0) (writeCellCmd addr val) (PointsTo addr val) := by
-  intro h h' hp ⟨_, hupd⟩
-  subst hp
-  unfold PointsTo
-  funext a
-  rw [hupd]
-  unfold singletonHeap
-  by_cases ha : a = addr <;> simp [ha]
+  constructor
+  · intro h hp
+    subst hp
+    refine ⟨singletonHeap addr val, ⟨v0, by simp [singletonHeap]⟩, ?_⟩
+    funext a
+    unfold singletonHeap
+    split <;> rfl
+  · intro h h' hp ⟨_, hupd⟩
+    subst hp
+    unfold PointsTo
+    funext a
+    rw [hupd]
+    unfold singletonHeap
+    by_cases ha : a = addr <;> simp [ha]
 
 /-- End-to-end instantiation of the frame rule on a single heap write preserving disjoint frame `R`. -/
 theorem writeCell_frame_safe (addr : Nat) (v0 val : U64) (R : HeapPred) :
     HoareTriple (SepStar (PointsTo addr v0) R) (writeCellCmd addr val) (SepStar (PointsTo addr val) R) :=
   sep_frame_rule (writeCellCmd_local addr v0 val) (writeCellCmd_hoare addr v0 val)
+
+/-! ### Bridge from Separation-Logic `Heap`/`SepStar` to RV64 Flat Memory (`Bridge.MemDisjoint` / `FramePreserves`) -/
+
+/-- Project an RV64 flat byte memory `m` restricted to a boolean byte region `r : Word → Bool`
+    into a word-indexed separation-logic `Heap` (allocating aligned 8-byte word slot `wordIdx`
+    iff all 8 bytes `[8 * wordIdx, 8 * wordIdx + 8)` lie inside `r`). -/
+def memSliceHeap (r : Word → Bool) (m : Word → BitVec 8) : Heap :=
+  fun wordIdx =>
+    if wordIdx < 2 ^ 61 &&
+       (List.range 8).all (fun j => r (BitVec.ofNat 64 (8 * wordIdx + j))) then
+      some (readDword m (BitVec.ofNat 64 (8 * wordIdx)))
+    else
+      none
+
+/-- Constitutional bridge lemma #1: RV64 region disjointness (`Bridge.MemDisjoint`) directly
+    implies separation-logic heap disjointness (`disjointMap`) on the projected word heaps! -/
+theorem memDisjoint_implies_disjointMap {r1 r2 : Word → Bool}
+    (hdisj : MemDisjoint r1 r2) (m1 m2 : Word → BitVec 8) :
+    disjointMap (memSliceHeap r1 m1) (memSliceHeap r2 m2) := by
+  intro k
+  unfold memSliceHeap
+  by_cases h1 : (k < 2 ^ 61 && (List.range 8).all (fun j => r1 (BitVec.ofNat 64 (8 * k + j)))) = true
+  · right
+    rw [Bool.and_eq_true, List.all_eq_true] at h1
+    have hr10 : r1 (BitVec.ofNat 64 (8 * k + 0)) = true :=
+      h1.2 0 (by simp)
+    have hr20 : r2 (BitVec.ofNat 64 (8 * k + 0)) = false :=
+      hdisj _ hr10
+    have hallFalse : (List.range 8).all (fun j => r2 (BitVec.ofNat 64 (8 * k + j))) = false := by
+      cases hall : (List.range 8).all (fun j => r2 (BitVec.ofNat 64 (8 * k + j))) with
+      | false => rfl
+      | true =>
+        have htrue := List.all_eq_true.mp hall 0 (by simp)
+        rw [hr20] at htrue
+        exact Bool.noConfusion htrue
+    simp [hallFalse]
+  · left
+    simp [h1]
+
+/-- Constitutional bridge lemma #2: RV64 `Bridge.FramePreserves` across a disjoint `preserved`
+    region leaves the projected separation-logic frame heap `memSliceHeap preserved` strictly identical! -/
+theorem framePreserves_memSliceHeap {writeRegion preserved : Word → Bool}
+    {m m' : Word → BitVec 8}
+    (hpres : FramePreserves writeRegion m m')
+    (hdisj : MemDisjoint preserved writeRegion) :
+    memSliceHeap preserved m' = memSliceHeap preserved m := by
+  funext k
+  unfold memSliceHeap
+  by_cases hk : (k < 2 ^ 61 && (List.range 8).all (fun j => preserved (BitVec.ofNat 64 (8 * k + j)))) = true
+  · simp only [hk, ↓reduceIte, Option.some.injEq]
+    rw [Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at hk
+    have hbyte : ∀ j : Nat, j < 8 →
+        m' (BitVec.ofNat 64 (8 * k) + BitVec.ofNat 64 j) =
+        m  (BitVec.ofNat 64 (8 * k) + BitVec.ofNat 64 j) := by
+      intro j hj
+      have hadd : BitVec.ofNat 64 (8 * k) + BitVec.ofNat 64 j = BitVec.ofNat 64 (8 * k + j) := by
+        apply BitVec.eq_of_toNat_eq
+        simp only [BitVec.toNat_add, BitVec.toNat_ofNat]
+        omega
+      rw [hadd]
+      exact hpres _ (hdisj _ (hk.2 j (List.mem_range.mpr hj)))
+    have h0 : m' (BitVec.ofNat 64 (8 * k)) = m (BitVec.ofNat 64 (8 * k)) := by
+      have hb := hbyte 0 (by decide)
+      simpa using hb
+    have h1 := hbyte 1 (by decide)
+    have h2 := hbyte 2 (by decide)
+    have h3 := hbyte 3 (by decide)
+    have h4 := hbyte 4 (by decide)
+    have h5 := hbyte 5 (by decide)
+    have h6 := hbyte 6 (by decide)
+    have h7 := hbyte 7 (by decide)
+    unfold readDword
+    rw [h0, h1, h2, h3, h4, h5, h6, h7]
+  · simp [hk]
+
+/-- Constitutional bridge lemma #3: combining `Bridge.MemDisjoint` and `Bridge.FramePreserves`
+    lifts any local footprint postcondition `P' (memSliceHeap writeRegion m')` into a full
+    separating conjunction `SepStar P' R` preserving any frame assertion `R` on `preserved`! -/
+theorem framePreserves_sepStar {writeRegion preserved : Word → Bool}
+    {m m' : Word → BitVec 8} {P' R : HeapPred}
+    (hpres : FramePreserves writeRegion m m')
+    (hdisj : MemDisjoint preserved writeRegion)
+    (hP' : P' (memSliceHeap writeRegion m'))
+    (hR : R (memSliceHeap preserved m)) :
+    SepStar P' R (unionMap (memSliceHeap writeRegion m') (memSliceHeap preserved m')) := by
+  have hdisjSym : MemDisjoint writeRegion preserved := by
+    intro a hw
+    cases hp : preserved a with
+    | false => rfl
+    | true =>
+      have hwFalse := hdisj a hp
+      rw [hw] at hwFalse
+      exact Bool.noConfusion hwFalse
+  refine ⟨memSliceHeap writeRegion m', memSliceHeap preserved m',
+          memDisjoint_implies_disjointMap hdisjSym m' m', rfl, hP', ?_⟩
+  rw [framePreserves_memSliceHeap hpres hdisj]
+  exact hR
 
 /-! ## Core #4: `extern`/`assume` Service Ports, Self-Stabilization, & `protocol` Sugar -/
 
@@ -871,11 +1061,13 @@ structure WorkerMsg where
   payload : U64
   deriving DecidableEq, BEq, Repr
 
-/-- Adversarial delivery/failure events permitted under the `[ASSUMED]` RabbitMQ/Postgres contracts. -/
+/-- Adversarial delivery/failure events permitted under the `[ASSUMED]` RabbitMQ/Postgres contracts,
+    explicitly modeling BOTH committed AND rolled-back ambiguous commit timeouts. -/
 inductive DeliveryEvent where
-  | deliver       (msg : WorkerMsg) -- fresh delivery
-  | duplicate     (msg : WorkerMsg) -- at-least-once redelivery
-  | commitTimeout (msg : WorkerMsg) -- ambiguous commit timeout (DB commits, ACK lost)
+  | deliver         (msg : WorkerMsg) -- fresh delivery
+  | duplicate       (msg : WorkerMsg) -- at-least-once redelivery
+  | commitTimeout   (msg : WorkerMsg) -- ambiguous timeout where Postgres COMMITTED (ACK lost)
+  | rollbackTimeout (msg : WorkerMsg) -- ambiguous timeout where Postgres ROLLED BACK (ACK lost)
   deriving DecidableEq, BEq, Repr
 
 /-- Chronological external side effects emitted by the worker. -/
@@ -884,7 +1076,18 @@ inductive WorkerEffect where
   | rmqAck   (msgId : U64)
   deriving DecidableEq, BEq, Repr
 
-/-- `[ASSUMED]` RabbitMQ at-least-once / duplicate / timeout delivery contract. -/
+/-- Event-level admissibility against `ExternContract` failure/redelivery flags. -/
+def deliveryEventPermitted (mayDuplicate mayTimeout : Bool) : DeliveryEvent → Prop
+  | .deliver _         => True
+  | .duplicate _       => mayDuplicate = true
+  | .commitTimeout _   => mayTimeout = true
+  | .rollbackTimeout _ => mayTimeout = true
+
+/-- Trace-level admissibility under an `ExternContract DeliveryEvent`. -/
+def deliveryTraceAdmissible (c : ExternContract DeliveryEvent) (trace : List DeliveryEvent) : Prop :=
+  c.assumePred trace ∧ ∀ ev ∈ trace, deliveryEventPermitted c.mayDuplicate c.mayTimeout ev
+
+/-- `[ASSUMED]` RabbitMQ at-least-once / duplicate / ambiguous-timeout delivery contract. -/
 def rmqExternContract : ExternContract DeliveryEvent :=
   { serviceName  := "RabbitMQ"
     badge        := .assumed
@@ -892,9 +1095,15 @@ def rmqExternContract : ExternContract DeliveryEvent :=
     atMostOnce   := false
     mayDuplicate := true
     mayTimeout   := true
-    assumePred   := fun _ => True } -- allows arbitrary duplicates & timeouts!
+    assumePred   := fun trace => ∀ ev ∈ trace, deliveryEventPermitted true true ev }
 
 theorem rmqExternContract_assumed : rmqExternContract.isAssumed := rfl
+
+theorem rmqExternContract_admits_trace (trace : List DeliveryEvent) :
+    deliveryTraceAdmissible rmqExternContract trace := by
+  refine ⟨fun ev _ => ?_, fun ev _ => ?_⟩
+  · cases ev <;> trivial
+  · cases ev <;> trivial
 
 /-- Durable worker state: Postgres deduplication set, committed DB rows, and ordered effect trace. -/
 structure RmqPgState where
@@ -912,9 +1121,12 @@ def RmqPgState.init : RmqPgState :=
       - Otherwise atomically commit `(msg.msgId, msg.payload)` to Postgres, record `msg.msgId` in
         `processedIds`, and emit `[pgCommit, rmqAck]` strictly in commit-before-ACK order.
     - On `commitTimeout`:
-      - If not yet committed, Postgres commits `(msg.msgId, msg.payload)` and records `msg.msgId`,
-        while the network timeout aborts before `rmqAck` (RabbitMQ will redeliver later).
-      - If already committed, no-op (zero duplicate write). -/
+      - Ambiguous timeout where Postgres COMMITTED: if not yet committed, record `msg.msgId` and
+        commit `(msg.msgId, msg.payload)` while ACK is lost on timeout (redelivery will ACK safely).
+      - If already committed, no-op (zero duplicate write).
+    - On `rollbackTimeout`:
+      - Ambiguous timeout where Postgres ROLLED BACK: neither DB write nor ACK occurs; state is
+        unchanged so a subsequent redelivery will commit once and emit `pgCommit` before `rmqAck`. -/
 def rmqPgWorkerStep (st : RmqPgState) (ev : DeliveryEvent) : RmqPgState :=
   match ev with
   | .deliver msg | .duplicate msg =>
@@ -931,6 +1143,8 @@ def rmqPgWorkerStep (st : RmqPgState) (ev : DeliveryEvent) : RmqPgState :=
       { processedIds := msg.msgId :: st.processedIds
         dbWrites     := st.dbWrites ++ [(msg.msgId, msg.payload)]
         emittedLog   := st.emittedLog ++ [.pgCommit msg.msgId msg.payload] }
+  | .rollbackTimeout _ =>
+    st
 
 /-- Execute an arbitrary sequence of RabbitMQ deliveries, duplicates, and commit timeouts. -/
 def rmqPgRunTrace (st : RmqPgState) (trace : List DeliveryEvent) : RmqPgState :=
@@ -1083,6 +1297,8 @@ private theorem rmqPgWorkerStep_preserves_inv (st : RmqPgState) (ev : DeliveryEv
           simp
         · obtain ⟨i, p, hilt, hi⟩ := hlog id hid'
           exact ⟨i, p, by simp; omega, by rw [List.getElem?_append_left hilt]; exact hi⟩
+  | rollbackTimeout _ =>
+    exact ⟨hnd, hcba, hsync, hlog⟩
 
 private theorem rmqPgRunTrace_preserves_inv (trace : List DeliveryEvent) (st : RmqPgState)
     (hinv : RmqPgInv st) : RmqPgInv (rmqPgRunTrace st trace) := by
@@ -1093,11 +1309,14 @@ private theorem rmqPgRunTrace_preserves_inv (trace : List DeliveryEvent) (st : R
     simp only [List.foldl_cons]
     exact ih (rmqPgWorkerStep st ev) (rmqPgWorkerStep_preserves_inv st ev hinv)
 
-/-- Proved `[PROVED]` safety theorem under `[ASSUMED]` RabbitMQ at-least-once duplicates &
-    ambiguous Postgres commit timeouts:
-    for EVERY delivery trace, the worker guarantees ZERO duplicate DB writes (`NoDoubleWrite`)
-    and STRICT commit-before-ACK effect ordering (`CommitBeforeAck`)! -/
-theorem rmq_pg_worker_no_double_write (trace : List DeliveryEvent) :
+/-- `[PROVED]` worker safety directly parameterized by an `[ASSUMED]` `ExternContract DeliveryEvent`:
+    for any admissible trace under `c` (including duplicates, committed timeouts, and rolled-back
+    timeouts), the worker guarantees ZERO duplicate DB writes and STRICT commit-before-ACK ordering. -/
+theorem rmq_pg_worker_under_externContract
+    (c : ExternContract DeliveryEvent)
+    (_hassumed : c.isAssumed)
+    (trace : List DeliveryEvent)
+    (_hadm : deliveryTraceAdmissible c trace) :
     let finalSt := rmqPgRunTrace RmqPgState.init trace
     NoDoubleWrite finalSt ∧ CommitBeforeAck finalSt.emittedLog := by
   have hinit : RmqPgInv RmqPgState.init := by
@@ -1107,6 +1326,47 @@ theorem rmq_pg_worker_no_double_write (trace : List DeliveryEvent) :
     · intro id hid; simp [RmqPgState.init] at hid
   have hfin := rmqPgRunTrace_preserves_inv trace RmqPgState.init hinit
   exact ⟨hfin.1, hfin.2.1⟩
+
+/-- Proved `[PROVED]` safety theorem directly instantiating `rmqExternContract` (`[ASSUMED]`
+    RabbitMQ at-least-once duplicates & committed/rolled-back ambiguous Postgres timeouts):
+    for EVERY delivery trace, the worker guarantees ZERO duplicate DB writes (`NoDoubleWrite`)
+    and STRICT commit-before-ACK effect ordering (`CommitBeforeAck`)! -/
+theorem rmq_pg_worker_no_double_write (trace : List DeliveryEvent) :
+    let finalSt := rmqPgRunTrace RmqPgState.init trace
+    NoDoubleWrite finalSt ∧ CommitBeforeAck finalSt.emittedLog :=
+  rmq_pg_worker_under_externContract rmqExternContract rmqExternContract_assumed trace
+    (rmqExternContract_admits_trace trace)
+
+/-- Concrete ambiguous-timeout scenario: a rolled-back timeout followed by redelivery, a
+    committed timeout, and another duplicate writes the row EXACTLY ONCE and ACKs after commit. -/
+theorem rmq_pg_worker_rollback_and_commit_timeout_exact (m : WorkerMsg) :
+    let trace := [.rollbackTimeout m, .duplicate m, .commitTimeout m, .duplicate m]
+    let finalSt := rmqPgRunTrace RmqPgState.init trace
+    finalSt.dbWrites = [(m.msgId, m.payload)] ∧
+    finalSt.emittedLog = [.pgCommit m.msgId m.payload, .rmqAck m.msgId, .rmqAck m.msgId] ∧
+    NoDoubleWrite finalSt ∧
+    CommitBeforeAck finalSt.emittedLog := by
+  refine ⟨?_, ?_, (rmq_pg_worker_no_double_write _).1, (rmq_pg_worker_no_double_write _).2⟩
+  · simp [rmqPgRunTrace, rmqPgWorkerStep, RmqPgState.init]
+  · simp [rmqPgRunTrace, rmqPgWorkerStep, RmqPgState.init]
+
+/-- Strict non-timeout external contracts genuinely reject ambiguous timeout events under
+    `deliveryTraceAdmissible`. -/
+theorem strict_contract_forbids_ambiguous_timeouts (c : ExternContract DeliveryEvent)
+    (hnoTo : c.mayTimeout = false) (m : WorkerMsg) :
+    ¬ deliveryTraceAdmissible c [.rollbackTimeout m] ∧
+    ¬ deliveryTraceAdmissible c [.commitTimeout m] := by
+  constructor
+  · intro ⟨_, hperm⟩
+    have h := hperm (.rollbackTimeout m) (List.Mem.head _)
+    change c.mayTimeout = true at h
+    rw [hnoTo] at h
+    exact Bool.noConfusion h
+  · intro ⟨_, hperm⟩
+    have h := hperm (.commitTimeout m) (List.Mem.head _)
+    change c.mayTimeout = true at h
+    rw [hnoTo] at h
+    exact Bool.noConfusion h
 
 /-! ### `recover within K steps` Self-Stabilization -/
 
@@ -1198,6 +1458,294 @@ theorem twoStage_not_1_step : ¬ SelfStabilizing 1 twoStageInv twoStageStep := b
   have hbad : twoStageInv (twoStageStep (50, 99)) := h1 (50, 99) 1 (Nat.le_refl 1)
   simp [twoStageStep, twoStageInv] at hbad
 
+/-! ### Generalized `MachineSelfStabilizing K d` over `Wrela.Semantics.MachineSpecDef` -/
+
+/-- Multi-step relational execution trace of a `MachineSpecDef` under a sequence of
+    handler calls `(cmd, a0, a1, a2)` starting from an arbitrary (possibly corrupted) state. -/
+inductive MachineExecTrace (d : MachineSpecDef) :
+    List (U64 × U64 × U64 × U64) → List U64 → List U64 → Prop where
+  | nil (st : List U64) : MachineExecTrace d [] st st
+  | cons {cmd a0 a1 a2 : U64} {rest : List (U64 × U64 × U64 × U64)}
+      {st0 st1 st2 : List U64} {out : MachineOutput}
+      (hstep : denoteMachineValid d st0 cmd a0 a1 a2 out)
+      (hpost : out.postState = st1)
+      (hrest : MachineExecTrace d rest st1 st2) :
+      MachineExecTrace d ((cmd, a0, a1, a2) :: rest) st0 st2
+
+theorem machineExecTrace_append {d : MachineSpecDef}
+    {t1 t2 : List (U64 × U64 × U64 × U64)} {s0 s1 s2 : List U64}
+    (h1 : MachineExecTrace d t1 s0 s1) (h2 : MachineExecTrace d t2 s1 s2) :
+    MachineExecTrace d (t1 ++ t2) s0 s2 := by
+  induction h1 with
+  | nil _ => exact h2
+  | cons hstep hpost _ ih => exact MachineExecTrace.cons hstep hpost (ih h2)
+
+/-- Self-stabilization generalized directly over `Wrela.Semantics.MachineSpecDef`:
+    1. Structural bounds: `machineStateLen d ≤ MAX_ARRAY_LEN ∧ d.maxEffects ≤ MAX_EFFECTS`.
+    2. **Invariant closure under ALL handlers**: every valid transition of every handler of `d`
+       from `machineDomain d st` preserves `machineDomain d out.postState`.
+    3. **Convergence within `K` steps**: from ANY arbitrary corrupted state `st0` of length
+       `machineStateLen d`, any `n ≥ K` rounds of `recoverCmd` land in `machineDomain d`.
+    4. **Recovery progress**: `recoverCmd` always admits a well-sized valid transition. -/
+def MachineSelfStabilizing (K : Nat) (d : MachineSpecDef) (recoverCmd : U64) : Prop :=
+  machineStateLen d ≤ MAX_ARRAY_LEN ∧
+  d.maxEffects ≤ MAX_EFFECTS ∧
+  (∀ (st : List U64) (cmd a0 a1 a2 : U64) (out : MachineOutput),
+    machineDomain d st →
+    denoteMachineValid d st cmd a0 a1 a2 out →
+    machineDomain d out.postState) ∧
+  (∀ (st0 stK : List U64) (n : Nat),
+    st0.length = machineStateLen d →
+    n ≥ K →
+    MachineExecTrace d (List.replicate n (recoverCmd, 0#64, 0#64, 0#64)) st0 stK →
+    machineDomain d stK) ∧
+  (∀ (st : List U64),
+    st.length = machineStateLen d →
+    ∃ out, denoteMachineValid d st recoverCmd 0#64 0#64 0#64 out ∧
+      out.postState.length = machineStateLen d)
+
+/-- Closure lemma: once inside `machineDomain d`, any arbitrary sequence of valid handler
+    calls keeps the machine permanently inside `machineDomain d`. -/
+theorem machineSelfStabilizing_closed_trace {K : Nat} {d : MachineSpecDef} {recoverCmd : U64}
+    (hstab : MachineSelfStabilizing K d recoverCmd)
+    {calls : List (U64 × U64 × U64 × U64)} {s0 s1 : List U64}
+    (hdom0 : machineDomain d s0) (htrace : MachineExecTrace d calls s0 s1) :
+    machineDomain d s1 := by
+  induction htrace with
+  | nil _ => exact hdom0
+  | cons hstep hpost _ ih =>
+    apply ih
+    rw [← hpost]
+    exact hstab.2.2.1 _ _ _ _ _ _ hdom0 hstep
+
+/-- Full convergence-plus-closure theorem for `MachineSelfStabilizing`:
+    from ANY corrupted state `st0` of valid storage length, executing `n ≥ K` recovery steps
+    followed by ANY arbitrary sequence of normal handler calls lands in `machineDomain d`. -/
+theorem machineSelfStabilizing_recovers_and_stays_valid {K : Nat} {d : MachineSpecDef}
+    {recoverCmd : U64} (hstab : MachineSelfStabilizing K d recoverCmd)
+    {st0 stMid stFinal : List U64} {n : Nat} {tail : List (U64 × U64 × U64 × U64)}
+    (hlen : st0.length = machineStateLen d) (hn : n ≥ K)
+    (hrec : MachineExecTrace d (List.replicate n (recoverCmd, 0#64, 0#64, 0#64)) st0 stMid)
+    (htail : MachineExecTrace d tail stMid stFinal) :
+    machineDomain d stFinal :=
+  machineSelfStabilizing_closed_trace hstab (hstab.2.2.2.1 st0 stMid n hlen hn hrec) htail
+
+private theorem denoteMachineDetStep_postState_length (d : MachineSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) :
+    (denoteMachineDetStep d st cmd a0 a1 a2).postState.length = st.length := by
+  unfold denoteMachineDetStep
+  cases lookupHandler d.handlers cmd.toNat with
+  | none => rfl
+  | some h =>
+    unfold denoteHandlerDetStep
+    dsimp only
+    split
+    · rfl
+    · cases hpk : h.pick with
+      | none =>
+        dsimp only
+        split
+        · exact applyUpdates_length d.fields st [a0, a1, a2] [] h.updates
+        · rfl
+      | some pk =>
+        dsimp only
+        cases findPickForHandler (EvalEnv.ofMachine d.fields st st [a0, a1, a2] []) pk h.postReqs with
+        | none => rfl
+        | some v => exact applyUpdates_length d.fields st [a0, a1, a2] [v] h.updates
+
+private theorem det_iterStep_length (d : MachineSpecDef) (recoverCmd : U64)
+    (n : Nat) (st0 : List U64) :
+    ((fun st => (denoteMachineDetStep d st recoverCmd 0#64 0#64 0#64).postState)^[n] st0).length =
+      st0.length := by
+  induction n with
+  | zero => rfl
+  | succ k ih =>
+    change (denoteMachineDetStep d _ recoverCmd 0#64 0#64 0#64).postState.length = st0.length
+    rw [denoteMachineDetStep_postState_length, ih]
+
+private theorem det_iterStep_trace (d : MachineSpecDef) (recoverCmd : U64) :
+    ∀ (n : Nat) (st0 : List U64),
+      MachineExecTrace d (List.replicate n (recoverCmd, 0#64, 0#64, 0#64)) st0
+        ((fun st => (denoteMachineDetStep d st recoverCmd 0#64 0#64 0#64).postState)^[n] st0) := by
+  intro n
+  induction n with
+  | zero => intro st0; exact MachineExecTrace.nil st0
+  | succ k ih =>
+    intro st0
+    have hrep : List.replicate (k + 1) (recoverCmd, 0#64, 0#64, 0#64) =
+        List.replicate k (recoverCmd, 0#64, 0#64, 0#64) ++ [(recoverCmd, 0#64, 0#64, 0#64)] := by
+      rw [List.replicate_succ']
+    rw [hrep]
+    exact machineExecTrace_append (ih st0)
+      (MachineExecTrace.cons (denoteMachineDetStep_valid d _ recoverCmd 0#64 0#64 0#64)
+        rfl (MachineExecTrace.nil _))
+
+/-- Bridge theorem: any `MachineSelfStabilizing K d recoverCmd` machine directly induces
+    functional `SelfStabilizing K` on its deterministic recovery step `denoteMachineDetStep`. -/
+theorem machineSelfStabilizing_implies_det_selfStabilizing {K : Nat} {d : MachineSpecDef}
+    {recoverCmd : U64} (hstab : MachineSelfStabilizing K d recoverCmd) :
+    SelfStabilizing K
+      (fun st => st.length = machineStateLen d → machineDomain d st)
+      (fun st => (denoteMachineDetStep d st recoverCmd 0#64 0#64 0#64).postState) := by
+  intro st0 n hn hlen
+  have hlen0 : st0.length = machineStateLen d := by
+    rw [det_iterStep_length] at hlen
+    exact hlen
+  exact hstab.2.2.2.1 st0 _ n hlen0 hn (det_iterStep_trace d recoverCmd n st0)
+
+/-- Concrete `MachineSpecDef` witness of `MachineSelfStabilizing 1`:
+    two-field auction state `[closed, winner]` with invariant `closed == 0 → winner == 0`:
+    - Handler `0` (`recover`): sanitizes corrupted states by zeroing `winner` when `closed == 0`.
+    - Handler `1` (`close`): transitions `closed := 1`, setting `winner := arg0`. -/
+def auctionRecoverMachine : MachineSpecDef where
+  fields :=
+    [{ wordCount := 1, durable := true, initWords := some [0#64] },
+     { wordCount := 1, durable := true, initWords := some [0#64] }]
+  invariants :=
+    [.imp (.cmp .eq (.state 0 (.lit 0#64)) (.lit 0#64))
+          (.cmp .eq (.state 1 (.lit 0#64)) (.lit 0#64))]
+  effects := []
+  handlers :=
+    [{ cmdId    := 0
+       argCount := 0
+       requires := []
+       updates  :=
+         [{ fieldIdx := 1
+            elemIdx  := .lit 0#64
+            value    := .ite (.cmp .eq (.state 0 (.lit 0#64)) (.lit 0#64))
+                             (.lit 0#64)
+                             (.state 1 (.lit 0#64)) }]
+       emits    := []
+       reply    := .lit 0#64 },
+     { cmdId    := 1
+       argCount := 1
+       requires := [.cmp .eq (.state 0 (.lit 0#64)) (.lit 0#64)]
+       updates  :=
+         [{ fieldIdx := 0, elemIdx := .lit 0#64, value := .lit 1#64 },
+          { fieldIdx := 1, elemIdx := .lit 0#64, value := .scalar 0 }]
+       emits    := []
+       reply    := .scalar 0 }]
+  maxEffects := 0
+  budget := { constVal := 32 }
+
+private theorem auctionRecoverMachine_isDet : machineIsDet auctionRecoverMachine = true := by
+  decide
+
+private theorem auctionRecoverMachine_recover_step (w0 w1 a0 a1 a2 : U64) :
+    (denoteMachineDetStep auctionRecoverMachine [w0, w1] 0#64 a0 a1 a2).postState =
+      [w0, if w0 == 0#64 then 0#64 else w1] := by
+  simp [denoteMachineDetStep, lookupHandler, auctionRecoverMachine, denoteHandlerDetStep,
+        evalPredsBool, applyUpdates, applySingleUpdate, evalExpr, evalPredBool, evalCmp,
+        readStateField, fieldOffset, EvalEnv.ofMachine]
+
+private theorem auctionRecoverMachine_dom_pair (w0 w1 : U64)
+    (hinv : w0 = 0#64 → w1 = 0#64) :
+    machineDomain auctionRecoverMachine [w0, w1] := by
+  refine ⟨rfl, by decide, by decide, ?_⟩
+  intro p hp
+  simp only [auctionRecoverMachine, List.mem_singleton] at hp
+  subst hp
+  simp only [evalPred, evalCmp, evalExpr, readStateField, fieldOffset, EvalEnv.ofMachine,
+             auctionRecoverMachine, List.getElem?_cons_zero, List.getElem?_cons_succ,
+             beq_iff_eq]
+  exact hinv
+
+/-- Proved `MachineSelfStabilizing 1` theorem over `Wrela.Semantics.MachineSpecDef`! -/
+theorem auctionRecoverMachine_selfStabilizing :
+    MachineSelfStabilizing 1 auctionRecoverMachine 0#64 := by
+  have hclosed : ∀ (st : List U64) (cmd a0 a1 a2 : U64) (out : MachineOutput),
+      machineDomain auctionRecoverMachine st →
+      denoteMachineValid auctionRecoverMachine st cmd a0 a1 a2 out →
+      machineDomain auctionRecoverMachine out.postState := by
+    intro st cmd a0 a1 a2 out hdom hval
+    have hdet := (denoteMachineValid_iff_det auctionRecoverMachine st cmd a0 a1 a2 out
+      auctionRecoverMachine_isDet).mp hval
+    subst hdet
+    have hlen : st.length = 2 := hdom.1
+    match st with
+    | [w0, w1] =>
+      by_cases hc0 : cmd.toNat = 0
+      · have hcmd0 : cmd = 0#64 := BitVec.eq_of_toNat_eq hc0
+        subst hcmd0
+        rw [auctionRecoverMachine_recover_step]
+        apply auctionRecoverMachine_dom_pair
+        intro hw0; simp [hw0]
+      · by_cases hc1 : cmd.toNat = 1
+        · have hcmd1 : cmd = 1#64 := BitVec.eq_of_toNat_eq hc1
+          subst hcmd1
+          by_cases hw0 : w0 = 0#64
+          · subst hw0
+            have hpost : (denoteMachineDetStep auctionRecoverMachine [0#64, w1] 1#64 a0 a1 a2).postState =
+                [1#64, a0] := by
+              simp [denoteMachineDetStep, lookupHandler, auctionRecoverMachine, denoteHandlerDetStep,
+                    evalPredsBool, evalPredBool, evalCmp, evalExpr, readStateField, fieldOffset,
+                    EvalEnv.ofMachine, applyUpdates, applySingleUpdate]
+            rw [hpost]
+            apply auctionRecoverMachine_dom_pair
+            intro h10; exact absurd h10 (by decide)
+          · have hbeq : (w0 == 0#64) = false := beq_false_of_ne hw0
+            have hpost : (denoteMachineDetStep auctionRecoverMachine [w0, w1] 1#64 a0 a1 a2).postState =
+                [w0, w1] := by
+              simp [denoteMachineDetStep, lookupHandler, auctionRecoverMachine, denoteHandlerDetStep,
+                    evalPredsBool, evalPredBool, evalCmp, evalExpr, readStateField, fieldOffset,
+                    EvalEnv.ofMachine, hbeq, machineReject]
+            rw [hpost]
+            exact hdom
+        · have hlu : lookupHandler auctionRecoverMachine.handlers cmd.toNat = none := by
+            unfold lookupHandler
+            simp only [auctionRecoverMachine, List.find?_cons, List.find?_nil]
+            have b0 : (0 == cmd.toNat) = false := beq_false_of_ne (fun h => hc0 h.symm)
+            have b1 : (1 == cmd.toNat) = false := beq_false_of_ne (fun h => hc1 h.symm)
+            simp [b0, b1]
+          have hpost : (denoteMachineDetStep auctionRecoverMachine [w0, w1] cmd a0 a1 a2).postState =
+              [w0, w1] := by
+            unfold denoteMachineDetStep; rw [hlu]; rfl
+          rw [hpost]
+          exact hdom
+    | [] | [_] | _ :: _ :: _ :: _ => simp at hlen
+  refine ⟨by decide, by decide, hclosed, ?_, ?_⟩
+  · intro st0 stK n hlen hn htrace
+    cases n with
+    | zero => omega
+    | succ k =>
+      simp only [List.replicate_succ] at htrace
+      cases htrace with
+      | cons hstep hpost hrest =>
+        have hdet := (denoteMachineValid_iff_det auctionRecoverMachine st0 0#64 0#64 0#64 0#64 _
+          auctionRecoverMachine_isDet).mp hstep
+        subst hdet
+        rw [← hpost] at hrest
+        have hlen2 : st0.length = 2 := hlen
+        have hdom1 : machineDomain auctionRecoverMachine
+            (denoteMachineDetStep auctionRecoverMachine st0 0#64 0#64 0#64 0#64).postState := by
+          match st0 with
+          | [w0, w1] =>
+            rw [auctionRecoverMachine_recover_step]
+            apply auctionRecoverMachine_dom_pair
+            intro hw0; simp [hw0]
+          | [] | [_] | _ :: _ :: _ :: _ => simp at hlen2
+        have hclosedTrace : ∀ {calls : List (U64 × U64 × U64 × U64)} {sA sB : List U64},
+            machineDomain auctionRecoverMachine sA →
+            MachineExecTrace auctionRecoverMachine calls sA sB →
+            machineDomain auctionRecoverMachine sB := by
+          intro calls sA sB hA htr
+          induction htr with
+          | nil _ => exact hA
+          | cons hs hp _ ih =>
+            apply ih
+            rw [← hp]
+            exact hclosed _ _ _ _ _ _ hA hs
+        exact hclosedTrace hdom1 hrest
+  · intro st hlen
+    refine ⟨denoteMachineDetStep auctionRecoverMachine st 0#64 0#64 0#64 0#64,
+            denoteMachineDetStep_valid _ _ _ _ _ _, ?_⟩
+    have hlen2 : st.length = 2 := hlen
+    match st with
+    | [w0, w1] =>
+      rw [auctionRecoverMachine_recover_step]
+      rfl
+    | [] | [_] | _ :: _ :: _ :: _ => simp at hlen2
+
 /-! ### `protocol` Multiparty Session Sugar Desugared into `MachineSpecDef` -/
 
 /-- A declared session phase in a multiparty `protocol`. -/
@@ -1248,15 +1796,27 @@ def ProtocolSpec.toMachineSpec (p : ProtocolSpec) : MachineSpecDef :=
     budget     := p.budget }
 
 /-- Structural well-formedness and deadlock-freedom predicate for a `ProtocolSpec`:
-    - `phases.length < 2^64`, all `cmdId`s are unique and `< 2^64`,
-    - every transition targets a valid phase `< phases.length`,
-    - every non-terminal phase `ph < phases.length` has at least one enabled outgoing transition. -/
+    - `phases.length < 2^64` and `initPhase < phases.length`,
+    - phase IDs form an exact bijection with `{0, ..., phases.length - 1}`:
+      every declared `ph.phaseId < phases.length`, IDs are unique (`Nodup`), and every
+      `k < phases.length` is declared in `phases` (blocking phantom/unreachable phase IDs),
+    - every transition has in-range `cmdId < 2^64`, in-range `fromPhase` / `toPhase`,
+      in-range `emitTag < 2^64`, and unique `cmdId`s,
+    - every non-terminal phase in `p.phases` has at least one enabled outgoing transition
+      (blocking zero-transition deadlocked protocols). -/
 def ProtocolDeadlockFree (p : ProtocolSpec) : Prop :=
   p.phases.length < 2 ^ 64 ∧
-  (∀ t ∈ p.transitions, t.cmdId < 2 ^ 64 ∧ t.fromPhase < p.phases.length ∧ t.toPhase < p.phases.length) ∧
+  p.initPhase < p.phases.length ∧
+  (∀ ph ∈ p.phases, ph.phaseId < p.phases.length) ∧
+  (p.phases.map (·.phaseId)).Nodup ∧
+  (∀ k, k < p.phases.length → ∃ ph ∈ p.phases, ph.phaseId = k) ∧
+  (∀ t ∈ p.transitions,
+    t.cmdId < 2 ^ 64 ∧
+    t.fromPhase < p.phases.length ∧
+    t.toPhase < p.phases.length ∧
+    (∀ tag, t.emitTag = some tag → tag < 2 ^ 64)) ∧
   (p.transitions.map (·.cmdId)).Nodup ∧
   ∀ ph ∈ p.phases,
-    ph.phaseId < p.phases.length →
     ph.isTerminal = false →
     ∃ t ∈ p.transitions, t.fromPhase = ph.phaseId
 
@@ -1279,12 +1839,29 @@ private theorem lookupHandler_map_eq_some {ts : List PhaseTransition} {t : Phase
       simp only [hbeq]
       exact ih htl hnodup.2
 
+/-- Every deadlock-free protocol starts in `machineDomain p.toMachineSpec` at `p.initPhase`. -/
+theorem protocol_initPhase_in_domain (p : ProtocolSpec) (hdf : ProtocolDeadlockFree p) :
+    machineDomain p.toMachineSpec [BitVec.ofNat 64 p.initPhase] := by
+  obtain ⟨hplen, hinitLt, _⟩ := hdf
+  refine ⟨rfl, by simp [machineStateLen, ProtocolSpec.toMachineSpec, MAX_ARRAY_LEN],
+               by simp [ProtocolSpec.toMachineSpec, MAX_EFFECTS], ?_⟩
+  intro inv hinv
+  simp only [ProtocolSpec.toMachineSpec, List.mem_singleton] at hinv
+  subst hinv
+  simp only [evalPred, evalCmp, evalExpr, readStateField, fieldOffset, EvalEnv.ofMachine,
+             ProtocolSpec.toMachineSpec, BitVec.ult]
+  have h1 : (BitVec.ofNat 64 p.initPhase).toNat = p.initPhase := by
+    rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
+  have h2 : (BitVec.ofNat 64 p.phases.length).toNat = p.phases.length := by
+    rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt hplen
+  simp [h1, h2, hinitLt]
+
 /-- Desugared `ProtocolSpec` deadlock-freedom progress theorem:
-    from any non-terminal valid phase `ph`, the desugared `MachineSpecDef` has an enabled
+    from any non-terminal phase `ph ∈ p.phases`, the desugared `MachineSpecDef` has an enabled
     command `cmd` that accepts (`status = 0#64`), emits at most 1 effect, and preserves
     `machineDomain p.toMachineSpec`! -/
 theorem protocol_deadlock_free_progress (p : ProtocolSpec) (hdf : ProtocolDeadlockFree p)
-    (ph : StatePhase) (hph : ph ∈ p.phases) (hphLt : ph.phaseId < p.phases.length)
+    (ph : StatePhase) (hph : ph ∈ p.phases)
     (hnonTerm : ph.isTerminal = false) :
     let st := [BitVec.ofNat 64 ph.phaseId]
     machineDomain p.toMachineSpec st ∧
@@ -1292,8 +1869,8 @@ theorem protocol_deadlock_free_progress (p : ProtocolSpec) (hdf : ProtocolDeadlo
       denoteMachineValid p.toMachineSpec st cmd 0#64 0#64 0#64 out ∧
       out.status = 0#64 ∧
       machineDomain p.toMachineSpec out.postState := by
-  obtain ⟨hplen, htrans, hnodup, hprog⟩ := hdf
-  have hph64 : ph.phaseId < 2 ^ 64 := by omega
+  obtain ⟨hplen, _, hphBound, _, _, htrans, hnodup, hprog⟩ := hdf
+  have hphLt : ph.phaseId < p.phases.length := hphBound ph hph
   have hdomOf : ∀ id : Nat, id < p.phases.length →
       machineDomain p.toMachineSpec [BitVec.ofNat 64 id] := by
     intro id hid
@@ -1312,8 +1889,8 @@ theorem protocol_deadlock_free_progress (p : ProtocolSpec) (hdf : ProtocolDeadlo
   have hdomInit : machineDomain p.toMachineSpec [BitVec.ofNat 64 ph.phaseId] :=
     hdomOf ph.phaseId hphLt
   refine ⟨hdomInit, ?_⟩
-  obtain ⟨t, htMem, htFrom⟩ := hprog ph hph hphLt hnonTerm
-  obtain ⟨htCmd, _, htTo⟩ := htrans t htMem
+  obtain ⟨t, htMem, htFrom⟩ := hprog ph hph hnonTerm
+  obtain ⟨htCmd, _, htTo, _⟩ := htrans t htMem
   let cmd := BitVec.ofNat 64 t.cmdId
   let out := denoteMachineDetStep p.toMachineSpec [BitVec.ofNat 64 ph.phaseId] cmd 0#64 0#64 0#64
   have hcmdToNat : cmd.toNat = t.cmdId := by
@@ -1382,11 +1959,22 @@ def handshakeProtocol : ProtocolSpec :=
 
 /-- Proved deadlock-freedom for the concrete `handshakeProtocol`! -/
 theorem handshakeProtocol_deadlock_free : ProtocolDeadlockFree handshakeProtocol := by
-  refine ⟨by decide, ?_, by decide, ?_⟩
+  refine ⟨by decide, by decide, ?_, by decide, ?_, ?_, by decide, ?_⟩
+  · intro ph hph
+    simp only [handshakeProtocol, List.mem_cons, List.not_mem_nil, or_false] at hph
+    rcases hph with rfl | rfl | rfl <;> decide
+  · intro k hk
+    change k < 3 at hk
+    match k with
+    | 0 => exact ⟨{ phaseId := 0, name := "Idle", isTerminal := false }, by simp [handshakeProtocol], rfl⟩
+    | 1 => exact ⟨{ phaseId := 1, name := "InFlight", isTerminal := false }, by simp [handshakeProtocol], rfl⟩
+    | 2 => exact ⟨{ phaseId := 2, name := "Committed", isTerminal := true }, by simp [handshakeProtocol], rfl⟩
+    | k + 3 => omega
   · intro t ht
     simp only [handshakeProtocol, List.mem_cons, List.not_mem_nil, or_false] at ht
-    rcases ht with rfl | rfl | rfl <;> decide
-  · intro ph hph _ hnt
+    rcases ht with rfl | rfl | rfl <;>
+      exact ⟨by decide, by decide, by decide, fun tag htag => by cases htag; decide⟩
+  · intro ph hph hnt
     simp only [handshakeProtocol, List.mem_cons, List.not_mem_nil, or_false] at hph
     rcases hph with rfl | rfl | rfl
     · exact ⟨{ cmdId := 0, fromPhase := 0, toPhase := 1, emitTag := some 10 },
@@ -1394,5 +1982,20 @@ theorem handshakeProtocol_deadlock_free : ProtocolDeadlockFree handshakeProtocol
     · exact ⟨{ cmdId := 1, fromPhase := 1, toPhase := 2, emitTag := some 11 },
              by simp [handshakeProtocol], rfl⟩
     · simp at hnt
+
+/-- Adversarial zero-transition deadlocked protocol with an out-of-range `phaseId = 99`
+    is now strictly rejected by `ProtocolDeadlockFree`! -/
+def deadlockedZeroTransProtocol : ProtocolSpec :=
+  { phases := [{ phaseId := 99, name := "Stuck", isTerminal := false }]
+    initPhase := 0
+    transitions := []
+    budget := { constVal := 16 } }
+
+theorem deadlockedZeroTransProtocol_rejected :
+    ¬ ProtocolDeadlockFree deadlockedZeroTransProtocol := by
+  intro ⟨_, _, hphBound, _⟩
+  have hlt := hphBound { phaseId := 99, name := "Stuck", isTerminal := false }
+    (by simp [deadlockedZeroTransProtocol])
+  simp [deadlockedZeroTransProtocol] at hlt
 
 end Wrela.Core.RelationsAndOwnership

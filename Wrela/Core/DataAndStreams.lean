@@ -8,10 +8,12 @@
   - Pure exact arithmetic with zero IEEE-754 floating-point values anywhere.
 -/
 import Wrela.Semantics
+import Wrela.Isa.Rv64
 
 namespace Wrela.Core.DataAndStreams
 
 open Wrela.Semantics
+open Wrela.Isa.Rv64
 
 /-! ## 1. Dynamic Byte Buffers (`Bytes`) & Verified `U64` Packing/Unpacking -/
 
@@ -269,13 +271,30 @@ def toSignedInt (x : I64) : Int :=
 def ofSignedInt (n : Int) : I64 :=
   BitVec.ofInt 64 n
 
-/-- Two's-complement signed operations. -/
+/-- Two's-complement signed operations (matching RV64IM architectural semantics). -/
 def sadd (a b : I64) : I64 := a + b
 def ssub (a b : I64) : I64 := a - b
 def smul (a b : I64) : I64 := a * b
 def sneg (a : I64) : I64 := -a
-def sdiv (a b : I64) : I64 := BitVec.sdiv a b
-def srem (a b : I64) : I64 := BitVec.srem a b
+/-- Two's-complement signed 64-bit division matching RISC-V `DIV` (`Wrela.Isa.Rv64.rvDiv64`):
+    division by zero yields `-1` (`0xffffffffffffffff#64`), and `MIN_INT / -1` wraps to
+    `MIN_INT` (`0x8000000000000000#64`). -/
+def sdiv (a b : I64) : I64 :=
+  if b == 0#64 then
+    0xffffffffffffffff#64
+  else if a == 0x8000000000000000#64 && b == 0xffffffffffffffff#64 then
+    0x8000000000000000#64
+  else
+    BitVec.ofInt 64 (Int.tdiv a.toInt b.toInt)
+/-- Two's-complement signed 64-bit remainder matching RISC-V `REM` (`Wrela.Isa.Rv64.rvRem64`):
+    remainder by zero yields dividend `a`, and `MIN_INT % -1` yields `0#64`. -/
+def srem (a b : I64) : I64 :=
+  if b == 0#64 then
+    a
+  else if a == 0x8000000000000000#64 && b == 0xffffffffffffffff#64 then
+    0#64
+  else
+    BitVec.ofInt 64 (Int.tmod a.toInt b.toInt)
 def sar  (a : I64) (sh : Nat) : I64 := BitVec.sshiftRight a (sh % 64)
 def slt  (a b : I64) : Bool := BitVec.slt a b
 def sle  (a b : I64) : Bool := BitVec.sle a b
@@ -350,6 +369,81 @@ theorem smul_exact (a b : I64) (hr : inSignedRange (toSignedInt a * toSignedInt 
   unfold inSignedRange MIN_INT MAX_INT at hr
   rw [BitVec.toInt_mul]
   exact bmod_64_exact (BitVec.toInt a * BitVec.toInt b) hr.1 hr.2
+
+/-- Exact bit-for-bit equality between `I64.sdiv` and RV64M `DIV` (`Wrela.Isa.Rv64.rvDiv64`). -/
+theorem sdiv_eq_rvDiv64 (a b : I64) : sdiv a b = Wrela.Isa.Rv64.rvDiv64 a b := rfl
+
+/-- Exact bit-for-bit equality between `I64.srem` and RV64M `REM` (`Wrela.Isa.Rv64.rvRem64`). -/
+theorem srem_eq_rvRem64 (a b : I64) : srem a b = Wrela.Isa.Rv64.rvRem64 a b := rfl
+
+private theorem int_tdiv_inSignedRange {a b : I64}
+    (hb0 : b ≠ 0#64)
+    (hnoOvf : ¬ (a = 0x8000000000000000#64 ∧ b = 0xffffffffffffffff#64)) :
+    inSignedRange (Int.tdiv a.toInt b.toInt) := by
+  have ha := toSignedInt_bounds a
+  have hb := toSignedInt_bounds b
+  unfold inSignedRange MIN_INT MAX_INT at ha hb ⊢
+  unfold toSignedInt at ha hb
+  have hbIntNe0 : b.toInt ≠ 0 := by
+    intro h0
+    apply hb0
+    have hof : BitVec.ofInt 64 b.toInt = BitVec.ofInt 64 0 := congrArg (BitVec.ofInt 64) h0
+    simpa [BitVec.ofInt_toInt] using hof
+  by_cases hb1 : b.toInt = 1
+  · rw [hb1, Int.tdiv_one]
+    exact ha
+  · by_cases hbm1 : b.toInt = -1
+    · have haNeMin : a.toInt ≠ -(2 ^ 63 : Int) := by
+        intro haMin
+        apply hnoOvf
+        constructor
+        · have hof := congrArg (BitVec.ofInt 64) haMin
+          simpa [BitVec.ofInt_toInt] using hof
+        · have hof := congrArg (BitVec.ofInt 64) hbm1
+          simpa [BitVec.ofInt_toInt] using hof
+      rw [hbm1, Int.tdiv_neg, Int.tdiv_one]
+      omega
+    · have hbAbs : 2 ≤ b.toInt.natAbs := by omega
+      have haAbs : a.toInt.natAbs ≤ 2 ^ 63 := by omega
+      have hdivAbs : (Int.tdiv a.toInt b.toInt).natAbs ≤ 2 ^ 62 := by
+        rw [Int.natAbs_tdiv]
+        have h1 : a.toInt.natAbs / b.toInt.natAbs ≤ a.toInt.natAbs / 2 :=
+          Nat.div_le_div_left hbAbs (by decide)
+        have h2 : a.toInt.natAbs / 2 ≤ 2 ^ 63 / 2 :=
+          Nat.div_le_div_right haAbs
+        exact Nat.le_trans h1 (Nat.le_trans h2 (by decide))
+      omega
+
+/-- Complete RISC-V `DIV` exactness specification for `I64.sdiv`:
+    1. Matches `Wrela.Isa.Rv64.rvDiv64` bit-for-bit on all 64-bit operands.
+    2. Division by zero returns `-1` (`0xffffffffffffffff#64`).
+    3. `MIN_INT / -1` wraps to `MIN_INT` (`0x8000000000000000#64`).
+    4. All other pairs return exact truncated-toward-zero quotient `Int.tdiv a.toInt b.toInt`. -/
+theorem sdiv_rv64_exact (a b : I64) :
+    sdiv a b = Wrela.Isa.Rv64.rvDiv64 a b ∧
+    (b = 0#64 → sdiv a b = 0xffffffffffffffff#64 ∧ toSignedInt (sdiv a b) = -1) ∧
+    (a = 0x8000000000000000#64 → b = 0xffffffffffffffff#64 →
+      sdiv a b = 0x8000000000000000#64 ∧ toSignedInt (sdiv a b) = MIN_INT) ∧
+    (b ≠ 0#64 → ¬ (a = 0x8000000000000000#64 ∧ b = 0xffffffffffffffff#64) →
+      toSignedInt (sdiv a b) = Int.tdiv (toSignedInt a) (toSignedInt b)) := by
+  refine ⟨rfl, ?_, ?_, ?_⟩
+  · intro hb; subst hb
+    refine ⟨by simp [sdiv], by simp [sdiv]; decide⟩
+  · intro ha hb; subst ha; subst hb
+    refine ⟨by decide, by decide⟩
+  · intro hb0 hnoOvf
+    unfold sdiv
+    have hbeq0 : (b == 0#64) = false := beq_false_of_ne hb0
+    have hovf : (a == 0x8000000000000000#64 && b == 0xffffffffffffffff#64) = false := by
+      cases ha : (a == 0x8000000000000000#64) with
+      | false => rfl
+      | true =>
+        cases hb : (b == 0xffffffffffffffff#64) with
+        | false => rfl
+        | true =>
+          exact absurd ⟨beq_iff_eq.mp ha, beq_iff_eq.mp hb⟩ hnoOvf
+    simp only [hbeq0, hovf, Bool.false_eq_true, ↓reduceIte]
+    exact toSignedInt_ofSignedInt (Int.tdiv a.toInt b.toInt) (int_tdiv_inSignedRange hb0 hnoOvf)
 
 end I64
 
@@ -1216,12 +1310,13 @@ inductive StreamTick (State OutChunk : Type) where
   | emit    (next : State) (out : OutChunk)
   deriving DecidableEq, BEq, Repr
 
-/-- Step-indexed productive stream specification with internal state, input/output chunk types,
-    and per-chunk worst-case step bound `chunkBound`. -/
+/-- Step-indexed productive stream specification with internal state, explicit state invariant
+    `stateInv`, input/output chunk types, and per-chunk worst-case step bound `chunkBound : I → Nat`. -/
 structure StreamSpec (State InChunk OutChunk : Type) where
   initState  : State
+  stateInv   : State → Prop := fun _ => True
   tick       : State → InChunk → StreamTick State OutChunk
-  chunkBound : Nat
+  chunkBound : InChunk → Nat
 
 /-- Run a stream on one input chunk with at most `fuel` ticks, returning `(nextState, out, stepsUsed)`. -/
 def runChunkFuel {S I O : Type} (spec : StreamSpec S I O) (st : S) (inp : I) :
@@ -1257,45 +1352,57 @@ theorem runChunkFuel_steps_le {S I O : Type} (spec : StreamSpec S I O) (st : S) 
         have hle := ih next hr
         omega
 
-/-- Productivity obligation: from any state and any input chunk, the stream emits an output
-    chunk within at most `spec.chunkBound` ticks. -/
+/-- Productivity obligation with explicit state invariant and positive per-chunk step bound:
+    1. `spec.stateInv spec.initState` holds initially.
+    2. Every chunk has a positive step bound `1 ≤ spec.chunkBound inp`.
+    3. From any invariant-satisfying state `st` and any input chunk `inp`, the stream emits
+       an output chunk within `≤ spec.chunkBound inp` ticks and preserves `spec.stateInv`. -/
 def ProductiveStream {S I O : Type} (spec : StreamSpec S I O) : Prop :=
+  spec.stateInv spec.initState ∧
+  (∀ inp : I, 1 ≤ spec.chunkBound inp) ∧
   ∀ (st : S) (inp : I),
+    spec.stateInv st →
     ∃ st' out steps,
-      steps ≤ spec.chunkBound ∧ runChunkFuel spec st inp spec.chunkBound = some (st', out, steps)
+      steps ≤ spec.chunkBound inp ∧
+      runChunkFuel spec st inp (spec.chunkBound inp) = some (st', out, steps) ∧
+      spec.stateInv st'
 
 /-- Step-indexed execution of stream `spec` on an infinite input stream `inputs : Nat → I`,
     returning the `(postState, outChunk, stepsUsed)` at chunk index `k : Nat`. -/
 def runStreamAt {S I O : Type} (spec : StreamSpec S I O) (inputs : Nat → I) :
     Nat → Option (S × O × Nat)
-  | 0 => runChunkFuel spec spec.initState (inputs 0) spec.chunkBound
+  | 0 => runChunkFuel spec spec.initState (inputs 0) (spec.chunkBound (inputs 0))
   | k + 1 =>
     match runStreamAt spec inputs k with
     | none => none
-    | some (st, _, _) => runChunkFuel spec st (inputs (k + 1)) spec.chunkBound
+    | some (st, _, _) => runChunkFuel spec st (inputs (k + 1)) (spec.chunkBound (inputs (k + 1)))
 
 /-- Productive stream progress theorem: a productive stream produces every output chunk `k`
-    within `≤ spec.chunkBound` steps for ALL `k : Nat`. -/
+    within `≤ spec.chunkBound (inputs k)` steps and maintains `spec.stateInv` for ALL `k : Nat`. -/
 theorem productive_stream_progress {S I O : Type} (spec : StreamSpec S I O)
     (hprod : ProductiveStream spec) (inputs : Nat → I) :
     ∀ k : Nat, ∃ st out steps,
-      steps ≤ spec.chunkBound ∧ runStreamAt spec inputs k = some (st, out, steps) := by
+      steps ≤ spec.chunkBound (inputs k) ∧
+      runStreamAt spec inputs k = some (st, out, steps) ∧
+      spec.stateInv st := by
+  obtain ⟨hinit, _, hstep⟩ := hprod
   intro k
   induction k with
   | zero =>
     unfold runStreamAt
-    exact hprod spec.initState (inputs 0)
+    exact hstep spec.initState (inputs 0) hinit
   | succ k ih =>
-    obtain ⟨stPrev, outPrev, stepsPrev, _, hprev⟩ := ih
+    obtain ⟨stPrev, outPrev, stepsPrev, _, hprev, hinvPrev⟩ := ih
     unfold runStreamAt
     rw [hprev]
-    exact hprod stPrev (inputs (k + 1))
+    exact hstep stPrev (inputs (k + 1)) hinvPrev
 
 /-- Adversarial divergent / stuttering stream that never emits an output chunk. -/
 def stutteringStream (bound : Nat) : StreamSpec Nat Nat Nat :=
   { initState  := 0
+    stateInv   := fun _ => True
     tick       := fun st _ => .stutter (st + 1)
-    chunkBound := bound }
+    chunkBound := fun _ => bound }
 
 private theorem stutteringStream_runChunkFuel_none (bound fuel st inp : Nat) :
     runChunkFuel (stutteringStream bound) st inp fuel = none := by
@@ -1312,22 +1419,23 @@ private theorem stutteringStream_runChunkFuel_none (bound fuel st inp : Nat) :
     fails `ProductiveStream`. -/
 theorem non_productive_stream_rejected (bound : Nat) :
     ¬ ProductiveStream (stutteringStream bound) := by
-  intro hprod
-  obtain ⟨_, _, _, _, hsome⟩ := hprod 0 0
+  intro ⟨_, _, hstep⟩
+  obtain ⟨_, _, _, _, hsome, _⟩ := hstep 0 0 trivial
   rw [stutteringStream_runChunkFuel_none] at hsome
   cases hsome
 
 /-- Adversarial bounded-violation stream: stutters 3 times before emitting while claiming
-    `chunkBound := 2`. -/
+    `chunkBound := fun _ => 2`. -/
 def slowStutterStream : StreamSpec Nat Nat Nat :=
   { initState  := 0
+    stateInv   := fun _ => True
     tick       := fun st inp => if st < 3 then .stutter (st + 1) else .emit 0 inp
-    chunkBound := 2 }
+    chunkBound := fun _ => 2 }
 
 /-- A stream whose chunk latency exceeds `chunkBound` also fails `ProductiveStream`. -/
 theorem slow_stream_violating_bound_rejected : ¬ ProductiveStream slowStutterStream := by
-  intro hprod
-  obtain ⟨_, _, _, _, hsome⟩ := hprod 0 42
+  intro ⟨_, _, hstep⟩
+  obtain ⟨_, _, _, _, hsome, _⟩ := hstep 0 42 trivial
   simp [runChunkFuel, slowStutterStream] at hsome
 
 /-! ### DBSP Incremental Change-Proportional (`len(delta)`) Cost Model & Sum Equivalence -/
@@ -1413,11 +1521,14 @@ def dbspMicroTick : (Int × Option Delta) → Delta → StreamTick (Int × Optio
   | (acc, some (x :: xs)), _ =>
     .stutter (acc + x, some xs)
 
-/-- Bounded-delta `StreamSpec` for the DBSP incremental running sum. -/
+/-- Bounded-delta `StreamSpec` for the DBSP incremental running sum with explicit ready-state
+    invariant `stateInv := fun st => st.2 = none` and exact per-chunk change-proportional
+    step bound `chunkBound := fun inp => inp.val.length + 1`. -/
 def dbspSumStream (maxDelta : Nat) : StreamSpec (Int × Option Delta) { d : Delta // d.length ≤ maxDelta } Int :=
   { initState  := (0, none)
+    stateInv   := fun st => st.2 = none
     tick       := fun st inp => dbspMicroTick st inp.val
-    chunkBound := maxDelta + 1 }
+    chunkBound := fun inp => inp.val.length + 1 }
 
 private theorem dbspMicroTick_pending_run (maxDelta : Nat) (acc : Int) (rem : Delta)
     (inp : { d : Delta // d.length ≤ maxDelta }) (fuel : Nat) (hfuel : rem.length + 1 ≤ fuel) :
@@ -1444,27 +1555,56 @@ private theorem dbspMicroTick_pending_run (maxDelta : Nat) (acc : Int) (rem : De
       rw [ih (acc + x) k (by omega)]
       simp only [listIntSum, List.length_cons, Int.add_assoc]
 
-/-- Exact micro-tick equivalence and `len(delta) + 1` cost bound for `dbspSumStream`:
-    from any ready state `(acc, none)`, processing chunk `inp` emits `acc + listIntSum inp.val`
-    in strictly `inp.val.length + 1 ≤ maxDelta + 1` ticks! -/
-theorem dbspSumStream_chunk_exact (maxDelta : Nat) (acc : Int)
-    (inp : { d : Delta // d.length ≤ maxDelta }) :
-    runChunkFuel (dbspSumStream maxDelta) (acc, none) inp (maxDelta + 1) =
+/-- Exact per-chunk micro-tick equivalence for `dbspSumStream`:
+    from any ready state `(acc, none)`, processing chunk `inp` with exact per-chunk fuel
+    `inp.val.length + 1` (or any larger fuel) emits `acc + listIntSum inp.val` in strictly
+    `inp.val.length + 1` ticks and returns to ready state `(acc + listIntSum inp.val, none)`. -/
+theorem dbspSumStream_chunk_fuel_exact (maxDelta : Nat) (acc : Int)
+    (inp : { d : Delta // d.length ≤ maxDelta }) (fuel : Nat)
+    (hfuel : inp.val.length + 1 ≤ fuel) :
+    runChunkFuel (dbspSumStream maxDelta) (acc, none) inp fuel =
       some ((acc + listIntSum inp.val, none), acc + listIntSum inp.val, inp.val.length + 1) := by
   rcases inp with ⟨d, hd⟩
   cases d with
   | nil =>
-    unfold runChunkFuel
-    have ht : (dbspSumStream maxDelta).tick (acc, none) ⟨[], hd⟩ = .emit (acc, none) acc := rfl
-    rw [ht]
-    simp [listIntSum]
+    cases fuel with
+    | zero => simp at hfuel
+    | succ k =>
+      unfold runChunkFuel
+      have ht : (dbspSumStream maxDelta).tick (acc, none) ⟨[], hd⟩ = .emit (acc, none) acc := rfl
+      rw [ht]
+      simp [listIntSum]
   | cons x xs =>
-    simp only [List.length_cons] at hd
-    unfold runChunkFuel
-    have ht : (dbspSumStream maxDelta).tick (acc, none) ⟨x :: xs, hd⟩ = .stutter (acc + x, some xs) := rfl
-    rw [ht]
-    dsimp only
-    rw [dbspMicroTick_pending_run maxDelta (acc + x) xs ⟨x :: xs, hd⟩ maxDelta (by omega)]
-    simp only [listIntSum, List.length_cons, Int.add_assoc]
+    cases fuel with
+    | zero => simp at hfuel
+    | succ k =>
+      simp only [List.length_cons] at hd hfuel
+      unfold runChunkFuel
+      have ht : (dbspSumStream maxDelta).tick (acc, none) ⟨x :: xs, hd⟩ = .stutter (acc + x, some xs) := rfl
+      rw [ht]
+      dsimp only
+      rw [dbspMicroTick_pending_run maxDelta (acc + x) xs ⟨x :: xs, hd⟩ k (by omega)]
+      simp only [listIntSum, List.length_cons, Int.add_assoc]
+
+/-- Exact micro-tick equivalence and `len(delta) + 1` cost bound for `dbspSumStream` at `maxDelta + 1`. -/
+theorem dbspSumStream_chunk_exact (maxDelta : Nat) (acc : Int)
+    (inp : { d : Delta // d.length ≤ maxDelta }) :
+    runChunkFuel (dbspSumStream maxDelta) (acc, none) inp (maxDelta + 1) =
+      some ((acc + listIntSum inp.val, none), acc + listIntSum inp.val, inp.val.length + 1) :=
+  dbspSumStream_chunk_fuel_exact maxDelta acc inp (maxDelta + 1) (by have := inp.property; omega)
+
+/-- Direct `ProductiveStream` proof for `dbspSumStream maxDelta` against `stateInv := fun st => st.2 = none`
+    and per-chunk change-proportional bound `chunkBound := fun inp => inp.val.length + 1`! -/
+theorem dbspSumStream_productive (maxDelta : Nat) :
+    ProductiveStream (dbspSumStream maxDelta) := by
+  refine ⟨rfl, fun inp => by simp [dbspSumStream], ?_⟩
+  intro st inp hinv
+  rcases st with ⟨acc, rem⟩
+  change rem = none at hinv
+  subst hinv
+  refine ⟨(acc + listIntSum inp.val, none), acc + listIntSum inp.val, inp.val.length + 1,
+          Nat.le_refl _,
+          dbspSumStream_chunk_fuel_exact maxDelta acc inp (inp.val.length + 1) (Nat.le_refl _),
+          rfl⟩
 
 end Wrela.Core.DataAndStreams

@@ -280,7 +280,8 @@ def initStreamChunkState (frame : V3Frame) (words : List InstWord)
     cost := CostVec.zero }
 
 /-- Unified constitutional obligation linking RV64IM `stepN` execution to a coinductive
-    `ProductiveStream` specification with change-proportional DBSP (`len(delta)`) bounds. -/
+    `ProductiveStream` specification with explicit state invariant `spec.stateInv`, per-chunk
+    `spec.chunkBound inp`, and change-proportional DBSP (`len(delta)`) bounds. -/
 def TotalCorrectStream {S I O : Type}
     (frame : V3Frame)
     (spec : StreamSpec S I O)
@@ -293,48 +294,53 @@ def TotalCorrectStream {S I O : Type}
   ProductiveStream spec ∧
   (∀ dLen : Nat, bound.totalSteps dLen ≤ dbspSlope * dLen + dbspOverhead) ∧
   ∀ (st : S) (inp : I),
+    spec.stateInv st →
     ∃ (steps : Nat) (s' : MachineState) (st' : S) (out : O) (specTicks : Nat),
       stepN steps (initStreamChunkState frame words (abi.encodeState st) (abi.encodeChunk inp)) =
         some s' ∧
       s'.pc = frame.base.haltAddr ∧
       s'.cost.le (bound.eval (abi.deltaLen inp)) ∧
-      specTicks ≤ spec.chunkBound ∧
-      runChunkFuel spec st inp spec.chunkBound = some (st', out, specTicks) ∧
+      specTicks ≤ spec.chunkBound inp ∧
+      runChunkFuel spec st inp (spec.chunkBound inp) = some (st', out, specTicks) ∧
+      spec.stateInv st' ∧
       abi.decodeState s' = st' ∧
       abi.decodeOut s' = out
 
 /-- Every RV64IM binary satisfying `TotalCorrectStream` enforces the change-proportional
     DBSP step budget `DBSPCostBound (fun d => bound.totalSteps d.length) dbspSlope dbspOverhead`
-    AND executes every individual chunk in `≤ dbspSlope * abi.deltaLen inp + dbspOverhead`
-    actual RV64IM steps. -/
+    AND executes every individual chunk from any `stateInv`-valid state in
+    `≤ dbspSlope * abi.deltaLen inp + dbspOverhead` actual RV64IM steps. -/
 theorem totalCorrectStream_implies_dbsp_bound {S I O : Type}
     {frame : V3Frame} {spec : StreamSpec S I O} {abi : StreamAbiAdapter S I O}
     {words : List InstWord} {bound : CostBound} {dbspSlope dbspOverhead : Nat}
     (htc : TotalCorrectStream frame spec abi words bound dbspSlope dbspOverhead) :
     DBSPCostBound (fun d : Delta => bound.totalSteps d.length) dbspSlope dbspOverhead ∧
     ∀ (st : S) (inp : I),
+      spec.stateInv st →
       ∃ (steps : Nat) (s' : MachineState) (st' : S) (out : O) (specTicks : Nat),
         stepN steps (initStreamChunkState frame words (abi.encodeState st) (abi.encodeChunk inp)) =
           some s' ∧
         s'.pc = frame.base.haltAddr ∧
         steps ≤ dbspSlope * abi.deltaLen inp + dbspOverhead ∧
-        specTicks ≤ spec.chunkBound ∧
-        runChunkFuel spec st inp spec.chunkBound = some (st', out, specTicks) ∧
+        specTicks ≤ spec.chunkBound inp ∧
+        runChunkFuel spec st inp (spec.chunkBound inp) = some (st', out, specTicks) ∧
+        spec.stateInv st' ∧
         abi.decodeState s' = st' ∧
         abi.decodeOut s' = out := by
   obtain ⟨_, _, _, hdbsp, hchunk⟩ := htc
-  refine ⟨fun d => hdbsp d.length, fun st inp => ?_⟩
-  obtain ⟨steps, s', st', out, ticks, hrun, hhalt, hcost, hticks, hspec, hdst, hdout⟩ :=
-    hchunk st inp
+  refine ⟨fun d => hdbsp d.length, fun st inp hinv => ?_⟩
+  obtain ⟨steps, s', st', out, ticks, hrun, hhalt, hcost, hticks, hspec, hinv', hdst, hdout⟩ :=
+    hchunk st inp hinv
   have hstepsLe : steps ≤ bound.totalSteps (abi.deltaLen inp) :=
     totalCorrect_implies_steps_le rfl hrun hcost
   exact ⟨steps, s', st', out, ticks, hrun, hhalt,
-    Nat.le_trans hstepsLe (hdbsp (abi.deltaLen inp)), hticks, hspec, hdst, hdout⟩
+    Nat.le_trans hstepsLe (hdbsp (abi.deltaLen inp)), hticks, hspec, hinv', hdst, hdout⟩
 
 /-- Infinite-horizon progress theorem for `TotalCorrectStream`:
     running a verified RV64IM stream binary chunk-by-chunk over ANY infinite input stream
-    `inputs : Nat → I` halts cleanly on EVERY chunk `k : Nat`, matches `runStreamAt spec inputs k`
-    bit-for-bit, and stays strictly within `dbspSlope * deltaLen (inputs k) + dbspOverhead` steps! -/
+    `inputs : Nat → I` halts cleanly on EVERY chunk `k : Nat`, preserves `spec.stateInv`,
+    matches `runStreamAt spec inputs k` bit-for-bit, and stays strictly within
+    `dbspSlope * deltaLen (inputs k) + dbspOverhead` steps! -/
 theorem totalCorrectStream_progress {S I O : Type}
     {frame : V3Frame} {spec : StreamSpec S I O} {abi : StreamAbiAdapter S I O}
     {words : List InstWord} {bound : CostBound} {dbspSlope dbspOverhead : Nat}
@@ -343,7 +349,8 @@ theorem totalCorrectStream_progress {S I O : Type}
     ∀ k : Nat,
       ∃ (stPrev stNext : S) (out : O) (specTicks rvSteps : Nat) (s' : MachineState),
         runStreamAt spec inputs k = some (stNext, out, specTicks) ∧
-        specTicks ≤ spec.chunkBound ∧
+        specTicks ≤ spec.chunkBound (inputs k) ∧
+        spec.stateInv stNext ∧
         stepN rvSteps
           (initStreamChunkState frame words (abi.encodeState stPrev) (abi.encodeChunk (inputs k))) =
           some s' ∧
@@ -351,18 +358,19 @@ theorem totalCorrectStream_progress {S I O : Type}
         rvSteps ≤ dbspSlope * abi.deltaLen (inputs k) + dbspOverhead ∧
         abi.decodeState s' = stNext ∧
         abi.decodeOut s' = out := by
+  have hinitInv : spec.stateInv spec.initState := htc.2.2.1.1
   have ⟨_, hchunk⟩ := totalCorrectStream_implies_dbsp_bound htc
   intro k
   induction k with
   | zero =>
-    obtain ⟨steps, s', st', out, ticks, hrun, hhalt, hle, hticks, hspec, hdst, hdout⟩ :=
-      hchunk spec.initState (inputs 0)
-    exact ⟨spec.initState, st', out, ticks, steps, s', hspec, hticks, hrun, hhalt, hle, hdst, hdout⟩
+    obtain ⟨steps, s', st', out, ticks, hrun, hhalt, hle, hticks, hspec, hinv', hdst, hdout⟩ :=
+      hchunk spec.initState (inputs 0) hinitInv
+    exact ⟨spec.initState, st', out, ticks, steps, s', hspec, hticks, hinv', hrun, hhalt, hle, hdst, hdout⟩
   | succ k ih =>
-    obtain ⟨_, stPrev, _, _, _, _, hprev, _, _, _, _, _, _⟩ := ih
-    obtain ⟨steps, s', stNext, out, ticks, hrun, hhalt, hle, hticks, hspec, hdst, hdout⟩ :=
-      hchunk stPrev (inputs (k + 1))
-    refine ⟨stPrev, stNext, out, ticks, steps, s', ?_, hticks, hrun, hhalt, hle, hdst, hdout⟩
+    obtain ⟨_, stPrev, _, _, _, _, hprev, _, hinvPrev, _, _, _, _, _⟩ := ih
+    obtain ⟨steps, s', stNext, out, ticks, hrun, hhalt, hle, hticks, hspec, hinvNext, hdst, hdout⟩ :=
+      hchunk stPrev (inputs (k + 1)) hinvPrev
+    refine ⟨stPrev, stNext, out, ticks, steps, s', ?_, hticks, hinvNext, hrun, hhalt, hle, hdst, hdout⟩
     unfold runStreamAt
     rw [hprev]
     exact hspec
@@ -452,7 +460,7 @@ theorem totalCorrectBiRel_roundTrip_exec {A B : Type}
       stepsI ≤ invBound.totalSteps (pureInputSize (abi.encodeB b).arrays) ∧
       abi.decodeA sI = some a) := by
   obtain ⟨_, _, _, _, hrt, hfwd, hinv⟩ := htc
-  have ⟨hbrFwd, hbrInv⟩ := (hrt a b).mp hrel
+  have ⟨hbrFwd, hbrInv⟩ := (hrt.2 a b).mp hrel
   obtain ⟨stepsF, sF, hrunF, hhaltF, hcostF, hdecF⟩ := hfwd a
   obtain ⟨stepsI, sI, hrunI, hhaltI, hcostI, hdecI⟩ := hinv b
   refine ⟨⟨stepsF, sF, hrunF, hhaltF, totalCorrect_implies_steps_le rfl hrunF hcostF,
@@ -492,6 +500,18 @@ theorem totalCorrectConstantTime_strict_iff {In PubOut : Type}
   unfold TotalCorrectConstantTime
   rw [← constantTimeNI_iff_declassifyingNI_unit]
 
+/-- Termination-equivalence corollary for `TotalCorrectConstantTime`:
+    two secret-varying runs agreeing on `publicEq` and `declassifyFn` halt iff each other halts. -/
+theorem totalCorrectConstantTime_term_equiv {In PubOut Decl : Type}
+    {spec : WrelaSpec} {words : List InstWord} {bound : CostBound}
+    {initSt : In → MachineState} {publicEq : In → In → Prop}
+    {declassifyFn : In → Decl} {extractPub : MachineState → PubOut}
+    (htc : TotalCorrectConstantTime spec words bound initSt publicEq declassifyFn extractPub)
+    {in1 in2 : In} (hpub : publicEq in1 in2) (hdecl : declassifyFn in1 = declassifyFn in2) :
+    (∃ out1, Rv64RunOutcome initSt HALT_ADDR extractPub in1 out1) ↔
+    (∃ out2, Rv64RunOutcome initSt HALT_ADDR extractPub in2 out2) :=
+  htc.2.2.1 in1 in2 hpub hdecl
+
 /-- Multi-step constant-time trace & cost equality theorem:
     under `TotalCorrectConstantTime`, any two halted `stepNWithObs` runs agreeing on
     `publicEq` and `declassifyFn` produce identical public outputs, identical `ObsEvent`
@@ -515,7 +535,7 @@ theorem totalCorrectConstantTime_trace_and_stepN {In PubOut Decl : Type}
     s1'.cost = s2'.cost ∧
     stepN steps1 (initSt in1) = some s1' ∧
     stepN steps2 (initSt in2) = some s2' := by
-  have hni := htc.2.2 in1 in2
+  have hni := htc.2.2.2 in1 in2
     { pubOut := extractPub s1', trace := tr1, cost := s1'.cost }
     { pubOut := extractPub s2', trace := tr2, cost := s2'.cost }
     hpub hdecl
@@ -745,6 +765,33 @@ theorem totalCorrectRandomized_prob_one
   rw [hall]
   exact probOf_true tapeDist
 
+/-- Bridge connecting `TotalCorrectRandomized` at `standardV3Frame` directly into BOTH
+    the behavioral `Lift.entropyObligation` (in `TotalCorrectV3`) AND the deploy-only
+    `Lift.entropyBudgetObligation` (in `WithinBudgetV3`) over real per-tape RV64IM steps! -/
+theorem totalCorrectRandomized_implies_lift_entropy
+    {d : PureSpecDef} {words : List InstWord} {worstBound : CostBound}
+    {tapeDist : FinDist EntropyTape} {entropyWords : Nat}
+    {stepsOf : PureInput → EntropyTape → Nat} {eb : NNRat}
+    (htc : TotalCorrectRandomized standardV3Frame d words worstBound tapeDist
+      entropyWords stepsOf (fun _ => eb)) :
+    let dom : EntropyDomainSpec :=
+      { tapeDist := tapeDist, entropyWords := entropyWords, entropyBase := ENTROPY_BASE }
+    let deploy : DeployBudgetV3 := { expectedBound := some eb }
+    entropyObligation (.pure d) (some dom) words worstBound ∧
+    entropyBudgetObligation (.pure d) (some dom) deploy words := by
+  obtain ⟨_, _, hentLe, hexp, hrun⟩ := htc
+  have hmemEq : ∀ inp tape,
+      initEntropyPureState ENTROPY_BASE words inp tape entropyWords =
+      initRandomizedState standardV3Frame words inp tape entropyWords := by
+    intro inp tape; rfl
+  refine ⟨⟨hentLe, stepsOf, fun inp tape hdom => ?_⟩, fun inp hdom => ?_⟩
+  · rw [hmemEq inp tape]
+    exact hrun inp tape hdom
+  · refine ⟨stepsOf inp, fun tape => ?_, hexp inp hdom⟩
+    rw [hmemEq inp tape]
+    obtain ⟨s', hstep, hhalt, _, _⟩ := hrun inp tape hdom
+    exact ⟨s', hstep, hhalt⟩
+
 /-! ============================================================================
     Section 6: `TotalCorrectSelfStab` (Core #4: RV64IM `SelfStabilizing K`)
     ============================================================================ -/
@@ -795,6 +842,34 @@ private theorem iterStep_length_preserved {stepFn : List Word → List Word} {le
   induction n with
   | zero => exact h0
   | succ k ih => exact hlen _ ih
+
+/-- Bridge connecting `MachineSelfStabilizing K d recoverCmd` directly to `TotalCorrectSelfStab`
+    for any verified RV64IM binary implementing the deterministic recovery step! -/
+theorem machineSelfStabilizing_implies_totalCorrectSelfStab
+    {frame : V3Frame} {d : MachineSpecDef} {K : Nat} {recoverCmd : Word}
+    {words : List InstWord} {bound : CostBound}
+    (hvalid : bound.valid)
+    (hlenW : words.length ≤ frame.maxCodeWords)
+    (hstab : MachineSelfStabilizing K d recoverCmd)
+    (hdet : machineIsDet d = true)
+    (himpl : ∀ st : List Word,
+      st.length = machineStateLen d →
+      ∃ steps s',
+        stepN steps (initMachineStateAtFrame frame.base words st recoverCmd 0#64 0#64 0#64) =
+          some s' ∧
+        s'.pc = frame.base.haltAddr ∧
+        s'.cost.le (bound.eval (machineStateLen d)) ∧
+        readOutWordsAt frame.base.outBase s'.mem (machineStateLen d) =
+          (denoteMachineDetStep d st recoverCmd 0#64 0#64 0#64).postState) :
+    TotalCorrectSelfStab frame d K recoverCmd
+      (fun st => (denoteMachineDetStep d st recoverCmd 0#64 0#64 0#64).postState) words bound := by
+  refine ⟨hvalid, hlenW, machineSelfStabilizing_implies_det_selfStabilizing hstab, ?_, himpl⟩
+  intro st hlen
+  obtain ⟨out, hval, hpostLen⟩ := hstab.2.2.2.2 st hlen
+  have hEq := (denoteMachineValid_iff_det d st recoverCmd 0#64 0#64 0#64 out hdet).mp hval
+  dsimp only
+  rw [← hEq]
+  exact hpostLen
 
 /-- Machine-level self-stabilization convergence theorem:
     from ANY arbitrary corrupted state `st0` of length `machineStateLen d` and ANY
@@ -1073,17 +1148,26 @@ theorem v2_embed_into_v3_totalCorrectV3
     TotalCorrectV3 (liftSpecV2ToV3 spec) words bound :=
   (v2_embed_into_v3_bridge spec words bound htc).1
 
-/-- Stratified Core #8 bridge: any v2 `TotalCorrect` + `WithinBudget` binary whose canonical
-    wire bytes `specWire` decode to `spec` immediately lifts to BOTH `TotalCorrectV3` AND
-    level-0 stratified satisfaction (`stratifiedSatisfies 0 (.base specWire) words`). -/
+/-- Conservative deploy-budget bridge: any v2 `WithinBudget spec bound` lifts cleanly into
+    `WithinBudgetV3 (liftSpecV2ToV3 spec) deploy words bound` with zero deploy leakage into `WrelaSpecV3`. -/
+theorem v2_embed_into_v3_withinBudget
+    (spec : WrelaSpec) (deploy : DeployBudgetV3) (words : List InstWord) (bound : CostBound)
+    (hwb : WithinBudget spec bound) :
+    WithinBudgetV3 (liftSpecV2ToV3 spec) deploy words bound :=
+  withinBudget_v2_to_v3 spec deploy words bound hwb
+
+/-- Stratified Core #8 bridge: any v2 `TotalCorrect` + `WithinBudget` + `NonVacuous` binary
+    whose canonical wire bytes `specWire` decode to `spec` immediately lifts to BOTH
+    `TotalCorrectV3` AND level-0 stratified satisfaction (`stratifiedSatisfies 0 (.base specWire) words`). -/
 theorem v2_embed_into_v3_and_stratified
     (spec : WrelaSpec) (specWire : List U64) (words : List InstWord) (bound : CostBound)
     (hdec : decodeSpecWire specWire = some spec)
     (htc : TotalCorrect spec words bound)
-    (hwb : WithinBudget spec bound) :
+    (hwb : WithinBudget spec bound)
+    (hnv : NonVacuous spec) :
     TotalCorrectV3 (liftSpecV2ToV3 spec) words bound ∧
     stratifiedSatisfies 0 (.base specWire) words :=
   ⟨v2_embed_into_v3_totalCorrectV3 spec words bound htc,
-   ⟨spec, bound, hdec, htc, hwb⟩⟩
+   ⟨spec, bound, hdec, htc, hwb, hnv⟩⟩
 
 end Wrela.Constitution.SpecBridge

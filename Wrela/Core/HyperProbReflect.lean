@@ -620,12 +620,25 @@ theorem tvDistanceOn_symm {A : Type} [DecidableEq A] (support : List A) (d1 d2 :
     Core #6: Trace-Emitting Constant-Time Execution & All 7 Hyperproperties
     ============================================================================ -/
 
+/-- Non-Zkt variable-latency operand observation for hardware division/remainder instructions
+    (`DIV`, `DIVU`, `REM`, `REMU`, `DIVW`, `DIVUW`, `REMW`, `REMUW`).
+    Because RISC-V M-extension dividers are outside the Zkt data-independent latency subset,
+    executing them on secret-varying operands leaks operand values/bit-lengths through timing. -/
+def instrVarLatencyObs (st : MachineState) (i : Instr) : Option (U64 × U64) :=
+  match i with
+  | .DIV _ rs1 rs2 | .DIVU _ rs1 rs2 | .REM _ rs1 rs2 | .REMU _ rs1 rs2
+  | .DIVW _ rs1 rs2 | .DIVUW _ rs1 rs2 | .REMW _ rs1 rs2 | .REMUW _ rs1 rs2 =>
+    some (st.getReg rs1, st.getReg rs2)
+  | _ => none
+
 /-- Side-channel observation emitted by a single RV64IM architectural step:
-    fetched program counter, effective memory address (if load/store), and per-step `CostVec`. -/
+    fetched program counter, effective memory address (if load/store), non-Zkt variable-latency
+    division/remainder operands (if `DIV*`/`REM*`), and per-step `CostVec`. -/
 structure ObsEvent where
-  pc      : U64
-  memAddr : Option U64
-  cost    : CostVec
+  pc            : U64
+  memAddr       : Option U64
+  varLatencyOps : Option (U64 × U64) := none
+  cost          : CostVec
   deriving DecidableEq, BEq, Repr
 
 /-- Effective memory address accessed by a decoded RV64IM load or store at state `st`,
@@ -648,10 +661,15 @@ def stepWithObs (st : MachineState) : Option (MachineState × ObsEvent) :=
       match st.code st.pc with
       | some w =>
         match decode w with
-        | some i => { pc := st.pc, memAddr := instrMemAddr st i, cost := instrCost i }
-        | none   => { pc := st.pc, memAddr := none, cost := CostVec.zero }
+        | some i =>
+          { pc            := st.pc
+            memAddr       := instrMemAddr st i
+            varLatencyOps := instrVarLatencyObs st i
+            cost          := instrCost i }
+        | none =>
+          { pc := st.pc, memAddr := none, varLatencyOps := none, cost := CostVec.zero }
       | none =>
-        { pc := st.pc, memAddr := none, cost := CostVec.zero }
+        { pc := st.pc, memAddr := none, varLatencyOps := none, cost := CostVec.zero }
     some (st', obs)
 
 /-- Multi-step trace-emitting execution directly over `stepWithObs`. -/
@@ -725,7 +743,8 @@ theorem stepWithObs_decode {st st' : MachineState} {w : InstWord} {i : Instr} {e
     (hdec : decode w = some i)
     (hstep : stepWithObs st = some (st', ev)) :
     step st = some st' ∧
-    ev = { pc := st.pc, memAddr := instrMemAddr st i, cost := instrCost i } := by
+    ev = { pc := st.pc, memAddr := instrMemAddr st i,
+           varLatencyOps := instrVarLatencyObs st i, cost := instrCost i } := by
   unfold stepWithObs at hstep
   cases hs : step st with
   | none => simp [hs] at hstep
@@ -827,36 +846,49 @@ def Rv64RunOutcome {In PubOut : Type}
 /-! ### The 7 Roadmap Hyperproperties (2-Run Quantification) -/
 
 /-- **Hyperproperty #1 (`ConstantTimeNI`):**
-    For any two secret-varying inputs agreeing on public inputs (`publicEq in1 in2`),
-    both runs produce identical public outputs, identical `ObsEvent` traces
-    (every PC, every memory address, every step's `CostVec`), and identical total `CostVec`. -/
+    Termination-sensitive constant-time non-interference:
+    1. **Termination equivalence:** for any secret-varying inputs agreeing on public inputs
+       (`publicEq in1 in2`), one terminates iff the other terminates (closing secret-dependent
+       trap and divergence channels).
+    2. **Trace & output equality:** whenever both runs halt, they produce identical public outputs,
+       identical `ObsEvent` traces (PC, memory address, non-Zkt division operands, per-step `CostVec`),
+       and identical total `CostVec`. -/
 def ConstantTimeNI {In PubOut : Type}
     (publicEq : In → In → Prop)
     (runRel : In → RunOutcome PubOut → Prop) : Prop :=
-  ∀ in1 in2 out1 out2,
+  (∀ in1 in2,
+    publicEq in1 in2 →
+    ((∃ out1, runRel in1 out1) ↔ (∃ out2, runRel in2 out2))) ∧
+  (∀ in1 in2 out1 out2,
     publicEq in1 in2 →
     runRel in1 out1 →
     runRel in2 out2 →
     out1.pubOut = out2.pubOut ∧
     out1.trace = out2.trace ∧
-    out1.cost = out2.cost
+    out1.cost = out2.cost)
 
 /-- **Hyperproperty #2 (`DeclassifyingNI`):**
-    For any two runs agreeing on public inputs (`publicEq in1 in2`) AND on the explicit
-    declassification projection (`declassifyFn in1 = declassifyFn in2`), both runs produce
-    identical public outputs, identical `ObsEvent` traces, and identical total `CostVec`. -/
+    Termination-sensitive declassifying constant-time non-interference:
+    for any two runs agreeing on public inputs (`publicEq in1 in2`) AND on the explicit
+    declassification projection (`declassifyFn in1 = declassifyFn in2`), they have equivalent
+    termination behavior AND whenever both halt, they produce identical public outputs,
+    identical `ObsEvent` traces, and identical total `CostVec`. -/
 def DeclassifyingNI {In PubOut Decl : Type}
     (publicEq : In → In → Prop)
     (declassifyFn : In → Decl)
     (runRel : In → RunOutcome PubOut → Prop) : Prop :=
-  ∀ in1 in2 out1 out2,
+  (∀ in1 in2,
+    publicEq in1 in2 →
+    declassifyFn in1 = declassifyFn in2 →
+    ((∃ out1, runRel in1 out1) ↔ (∃ out2, runRel in2 out2))) ∧
+  (∀ in1 in2 out1 out2,
     publicEq in1 in2 →
     declassifyFn in1 = declassifyFn in2 →
     runRel in1 out1 →
     runRel in2 out2 →
     out1.pubOut = out2.pubOut ∧
     out1.trace = out2.trace ∧
-    out1.cost = out2.cost
+    out1.cost = out2.cost)
 
 /-- Strict constant-time non-interference is the special case of declassifying NI with
     constant/unit declassification. -/
@@ -865,24 +897,42 @@ theorem constantTimeNI_iff_declassifyingNI_unit {In PubOut : Type}
     ConstantTimeNI publicEq runRel ↔
       DeclassifyingNI publicEq (fun _ => ()) runRel := by
   constructor
-  · intro h in1 in2 out1 out2 hpub _ r1 r2
-    exact h in1 in2 out1 out2 hpub r1 r2
-  · intro h in1 in2 out1 out2 hpub r1 r2
-    exact h in1 in2 out1 out2 hpub rfl r1 r2
+  · intro ⟨hterm, hdet⟩
+    exact ⟨fun in1 in2 hpub _ => hterm in1 in2 hpub,
+           fun in1 in2 out1 out2 hpub _ r1 r2 => hdet in1 in2 out1 out2 hpub r1 r2⟩
+  · intro ⟨hterm, hdet⟩
+    exact ⟨fun in1 in2 hpub => hterm in1 in2 hpub rfl,
+           fun in1 in2 out1 out2 hpub r1 r2 => hdet in1 in2 out1 out2 hpub rfl r1 r2⟩
 
 /-- **Hyperproperty #3 (`DiffPrivate`):**
-    Exact rational multiplicative differential privacy bound over a finite entropy-tape
-    distribution (`Pr[M(db1) ∈ S] ≤ expBound(epsNum / epsDen) * Pr[M(db2) ∈ S]`). -/
+    Symmetrized exact rational multiplicative differential privacy bound over a finite
+    entropy-tape distribution: for any adjacent databases (`adj db1 db2 ∨ adj db2 db1`),
+    `Pr[M(db1) ∈ S] ≤ expBound(epsNum / epsDen) * Pr[M(db2) ∈ S]` in BOTH directions. -/
 def DiffPrivate {In Out : Type}
     (adj : In → In → Prop)
     (epsNum epsDen : Nat) (hDen : 0 < epsDen)
     (tapeD : FinDist EntropyTape)
     (mech : In → EntropyTape → Out) : Prop :=
   ∀ db1 db2 (S : Out → Bool),
-    adj db1 db2 →
+    (adj db1 db2 ∨ adj db2 db1) →
     NNRat.le
       (probOf (FinDist.map (mech db1) tapeD) S)
       (NNRat.mul (expBound epsNum epsDen hDen) (probOf (FinDist.map (mech db2) tapeD) S))
+
+/-- Symmetrization soundness check: even if `adj` is asymmetric (`adj a b` without `adj b a`),
+    `DiffPrivate` enforces the privacy inequality in BOTH directions! -/
+theorem diffPrivate_symm_enforced {In Out : Type}
+    {adj : In → In → Prop} {epsNum epsDen : Nat} {hDen : 0 < epsDen}
+    {tapeD : FinDist EntropyTape} {mech : In → EntropyTape → Out}
+    (hdp : DiffPrivate adj epsNum epsDen hDen tapeD mech)
+    {db1 db2 : In} (hadj : adj db1 db2) (S : Out → Bool) :
+    NNRat.le
+      (probOf (FinDist.map (mech db1) tapeD) S)
+      (NNRat.mul (expBound epsNum epsDen hDen) (probOf (FinDist.map (mech db2) tapeD) S)) ∧
+    NNRat.le
+      (probOf (FinDist.map (mech db2) tapeD) S)
+      (NNRat.mul (expBound epsNum epsDen hDen) (probOf (FinDist.map (mech db1) tapeD) S)) :=
+  ⟨hdp db1 db2 S (Or.inl hadj), hdp db2 db1 S (Or.inr hadj)⟩
 
 /-- Post-processing immunity of `DiffPrivate`: composing any differentially private
     mechanism with an arbitrary deterministic function preserves exact `(epsNum, epsDen)` privacy. -/
@@ -998,21 +1048,34 @@ theorem composeIsDet_implies_deterministicSpec (d : ComposeSpecDef) (hdet : comp
   rw [denoteComposeValid_iff_det d _ _ _ _ _ out2 hdet] at h2
   exact h1.trans h2.symm
 
-/-- **Hyperproperty #7 (`ZkWitnessHiding`):**
-    Zero-knowledge witness hiding: for any public statement `stmt` and any two valid witnesses
-    `w1, w2` satisfying `rel stmt w1` and `rel stmt w2`, the verifier's view distribution over
-    the prover's entropy tape assigns identical exact rational probability to every view `v`. -/
+/-- **Hyperproperty #7 (`ZkWitnessHiding` — Simulator-Based Honest-Verifier Zero-Knowledge):**
+    There exists a witness-independent simulator `(sim, simTapeD)` depending ONLY on the public
+    statement `stmt` (never on the prover's witness `w`) such that for every valid pair
+    `rel stmt w`, the verifier's real transcript distribution over `tapeD` assigns identical
+    exact rational probability mass to every view `v` as the simulator's distribution over `simTapeD`. -/
 def ZkWitnessHiding {Stmt Wit View : Type} [DecidableEq View]
     (rel : Stmt → Wit → Prop)
     (tapeD : FinDist EntropyTape)
     (verifierView : Stmt → Wit → EntropyTape → View) : Prop :=
-  ∀ stmt w1 w2,
-    rel stmt w1 →
-    rel stmt w2 →
-    ∀ v : View,
-      NNRat.equiv
-        (massAt (FinDist.map (verifierView stmt w1) tapeD) v)
-        (massAt (FinDist.map (verifierView stmt w2) tapeD) v)
+  ∃ (sim : Stmt → EntropyTape → View) (simTapeD : FinDist EntropyTape),
+    ∀ stmt w,
+      rel stmt w →
+      ∀ v : View,
+        NNRat.equiv
+          (massAt (FinDist.map (verifierView stmt w) tapeD) v)
+          (massAt (FinDist.map (sim stmt) simTapeD) v)
+
+/-- Simulator-based HVZK (`ZkWitnessHiding`) directly implies witness indistinguishability. -/
+theorem zkWitnessHiding_implies_wi {Stmt Wit View : Type} [DecidableEq View]
+    {rel : Stmt → Wit → Prop} {tapeD : FinDist EntropyTape}
+    {verifierView : Stmt → Wit → EntropyTape → View}
+    (hzk : ZkWitnessHiding rel tapeD verifierView)
+    {stmt : Stmt} {w1 w2 : Wit} (hw1 : rel stmt w1) (hw2 : rel stmt w2) (v : View) :
+    NNRat.equiv
+      (massAt (FinDist.map (verifierView stmt w1) tapeD) v)
+      (massAt (FinDist.map (verifierView stmt w2) tapeD) v) := by
+  obtain ⟨sim, simTapeD, hsim⟩ := hzk
+  exact NNRat.equiv_trans (hsim stmt w1 hw1 v) (NNRat.equiv_symm (hsim stmt w2 hw2 v))
 
 /-- Any `ZkWitnessHiding` protocol has exact Total Variation distance `0` between verifier views
     generated from any two valid witnesses `w1, w2`. -/
@@ -1025,7 +1088,24 @@ theorem zkWitnessHiding_implies_tvZero {Stmt Wit View : Type} [DecidableEq View]
       (tvDistance (FinDist.map (verifierView stmt w1) tapeD)
                   (FinDist.map (verifierView stmt w2) tapeD))
       NNRat.zero :=
-  tvDistance_zero_of_pointwise _ _ (hzk stmt w1 w2 hw1 hw2)
+  tvDistance_zero_of_pointwise _ _ (zkWitnessHiding_implies_wi hzk hw1 hw2)
+
+/-- Black-box simulator HVZK over a keyed family of relations `relFamily : Key → Stmt → Wit → Prop`:
+    a single simulator `(sim, simTapeD)` (without access to the secret key/trapdoor `k` or witness `w`)
+    must reproduce the verifier view distribution across EVERY relation `relFamily k` in the family.
+    Strictly separates genuine zero-knowledge from witness-indistinguishability even when EVERY
+    relation `relFamily k` is a unique-witness relation (including `k = 0`, where `stmt = w`)! -/
+def ZkFamilyHVZK {Key Stmt Wit View : Type} [DecidableEq View]
+    (relFamily : Key → Stmt → Wit → Prop)
+    (tapeD : FinDist EntropyTape)
+    (verifierView : Stmt → Wit → EntropyTape → View) : Prop :=
+  ∃ (sim : Stmt → EntropyTape → View) (simTapeD : FinDist EntropyTape),
+    ∀ k stmt w,
+      relFamily k stmt w →
+      ∀ v : View,
+        NNRat.equiv
+          (massAt (FinDist.map (verifierView stmt w) tapeD) v)
+          (massAt (FinDist.map (sim stmt) simTapeD) v)
 
 /-! ### Concrete Proved Examples & Counterexamples for Core #6 -/
 
@@ -1057,13 +1137,23 @@ theorem stepWithObs_of_encode {st st' : MachineState} {i : Instr}
     (hfetch : st.code st.pc = some (encode i))
     (hv : i.validEncoding)
     (hstep : step st = some st') :
-    stepWithObs st = some (st', { pc := st.pc, memAddr := instrMemAddr st i, cost := instrCost i }) := by
+    stepWithObs st = some (st', { pc := st.pc, memAddr := instrMemAddr st i,
+                                  varLatencyOps := instrVarLatencyObs st i, cost := instrCost i }) := by
   unfold stepWithObs
   rw [hstep]
   dsimp only
   rw [hfetch]
   dsimp only
   rw [decode_encode i hv]
+
+theorem stepNWithObs_cons {n : Nat} {s s1 s2 : MachineState} {ev : ObsEvent} {tr : List ObsEvent}
+    (h1 : stepWithObs s = some (s1, ev))
+    (h2 : stepNWithObs n s1 = some (s2, tr)) :
+    stepNWithObs (n + 1) s = some (s2, ev :: tr) := by
+  unfold stepNWithObs
+  rw [h1]
+  dsimp only
+  rw [h2]
 
 theorem stepNWithObs_add (m n : Nat) (s : MachineState) :
     stepNWithObs (m + n) s =
@@ -1215,12 +1305,31 @@ private theorem ctConstTimeProg_unique_halt (pub sec : U64) (steps : Nat) (s' : 
     rw [ctConstTimeProg_halted_no_step pub sec] at hrun
     simp at hrun
 
-/-- Proved concrete RV64IM constant-time non-interference theorem: `ctConstTimeProg` leaks
-    zero secret bits via output, PC trace, memory address trace, or `CostVec`. -/
+/-- Proved concrete RV64IM constant-time non-interference theorem (including termination
+    equivalence): `ctConstTimeProg` terminates in 2 steps for all inputs and leaks zero secret
+    bits via output, PC trace, memory address trace, non-Zkt operands, or `CostVec`. -/
 theorem ctConstTimeProg_constantTimeNI :
     ConstantTimeNI
       (fun (a b : U64 × U64) => a.1 = b.1)
       (Rv64RunOutcome (initPubSecState ctConstTimeProg) HALT_ADDR (fun s => s.getReg .x10)) := by
+  have hhalts : ∀ p : U64 × U64,
+      ∃ out, Rv64RunOutcome (initPubSecState ctConstTimeProg) HALT_ADDR (fun s => s.getReg .x10) p out := by
+    intro p
+    let s2 := (((initPubSecState ctConstTimeProg (p.1, p.2))
+                  |>.setReg .x10 (p.1 + 0#64)
+                  |>.setPC (CODE_BASE + 4#64)
+                  |>.addCost { alu := 1 })
+                  |>.setReg .x0 ((CODE_BASE + 4#64) + 4#64)
+                  |>.setPC (HALT_ADDR &&& 0xfffffffffffffffe#64)
+                  |>.addCost { branch := 1 })
+    refine ⟨{ pubOut := s2.getReg .x10
+              trace  := [{ pc := CODE_BASE, memAddr := none, cost := { alu := 1 } },
+                         { pc := CODE_BASE + 4#64, memAddr := none, cost := { branch := 1 } }]
+              cost   := s2.cost },
+            2, s2, ctConstTimeProg_run p.1 p.2, ?_, rfl, rfl⟩
+    change (HALT_ADDR &&& 0xfffffffffffffffe#64) = HALT_ADDR
+    decide
+  refine ⟨fun in1 in2 _ => ⟨fun _ => hhalts in2, fun _ => hhalts in1⟩, ?_⟩
   intro in1 in2 out1 out2 hpub ⟨st1, s1, hr1, hh1, ho1, hc1⟩ ⟨st2, s2, hr2, hh2, ho2, hc2⟩
   obtain ⟨_, hx1, htr1, hcost1⟩ := ctConstTimeProg_unique_halt in1.1 in1.2 st1 s1 out1.trace hr1 hh1
   obtain ⟨_, hx2, htr2, hcost2⟩ := ctConstTimeProg_unique_halt in2.1 in2.2 st2 s2 out2.trace hr2 hh2
@@ -1235,7 +1344,7 @@ theorem leakyBranchProg_not_constantTimeNI :
     ¬ ConstantTimeNI
       (fun (a b : U64 × U64) => a.1 = b.1)
       (Rv64RunOutcome (initPubSecState leakyBranchProg) HALT_ADDR (fun s => s.getReg .x10)) := by
-  intro hct
+  intro ⟨_, hct⟩
   have hbeqValid : (Instr.BEQ .x12 .x0 8#13).validEncoding := by
     change (8#13 : BitVec 13).toNat % 2 = 0
     decide
@@ -1354,6 +1463,204 @@ theorem leakyBranchProg_not_constantTimeNI :
     rw [← hc0, ← hc1]; exact hres.2.2
   exact absurd (congrArg CostVec.alu hcostEq) (by decide)
 
+/-! #### C3 Counterexamples: Secret-Dependent Trap Channel & Variable-Latency `DIV` Channel -/
+
+/-- Secret-dependent trap binary: `[BEQ x12, x0, +8; 0; RET]`.
+    When secret `x12 == 0`, jumps cleanly to `JALR` and halts; when `x12 != 0`, falls through
+    to illegal instruction word `0#32` and traps (never reaches `HALT_ADDR`). -/
+def trapLeakProg : List InstWord :=
+  [encode (.BEQ .x12 .x0 8#13), 0#32, encode (.JALR .x0 .x1 0#12)]
+
+/-- Proved termination-channel rejection: `trapLeakProg` FAILS `ConstantTimeNI` because
+    secret `x12 = 0` halts cleanly while secret `x12 = 1` traps on `0#32`! -/
+theorem trapLeakProg_not_constantTimeNI :
+    ¬ ConstantTimeNI
+      (fun (a b : U64 × U64) => a.1 = b.1)
+      (Rv64RunOutcome (initPubSecState trapLeakProg) HALT_ADDR (fun s => s.getReg .x10)) := by
+  intro ⟨hterm, _⟩
+  have hbeqValid : (Instr.BEQ .x12 .x0 8#13).validEncoding := by
+    change (8#13 : BitVec 13).toNat % 2 = 0
+    decide
+  -- Secret = 0 halts cleanly in 2 steps
+  have hterm0 : ∃ out1,
+      Rv64RunOutcome (initPubSecState trapLeakProg) HALT_ADDR (fun s => s.getReg .x10)
+        (0#64, 0#64) out1 := by
+    have hc0 : (initPubSecState trapLeakProg (0#64, 0#64)).code CODE_BASE =
+        some (encode (.BEQ .x12 .x0 8#13)) := by
+      simpa [initPubSecState, trapLeakProg] using loadWords_at CODE_BASE trapLeakProg 0 (by decide)
+    have hc2 : (initPubSecState trapLeakProg (0#64, 0#64)).code (CODE_BASE + 8#64) =
+        some (encode (.JALR .x0 .x1 0#12)) := by
+      simpa [initPubSecState, trapLeakProg] using loadWords_at CODE_BASE trapLeakProg 2 (by decide)
+    have hs0 := step_BEQ (initPubSecState trapLeakProg (0#64, 0#64)) .x12 .x0 8#13 hc0
+      (by decide) (fun _ => by decide)
+    have hcond0 : ((initPubSecState trapLeakProg (0#64, 0#64)).getReg .x12 ==
+                   (initPubSecState trapLeakProg (0#64, 0#64)).getReg .x0) = true := by
+      simp [initPubSecState, MachineState.getReg]
+    have hse8 : BitVec.signExtend 64 8#13 = 8#64 := by decide
+    have hpc0 : (initPubSecState trapLeakProg (0#64, 0#64)).pc = CODE_BASE := rfl
+    simp only [hcond0, ↓reduceIte, hse8, hpc0] at hs0
+    have hobs0 : stepWithObs (initPubSecState trapLeakProg (0#64, 0#64)) =
+        some (((initPubSecState trapLeakProg (0#64, 0#64)).setPC (CODE_BASE + 8#64)).addCost { branch := 1 },
+              { pc := CODE_BASE, memAddr := none, varLatencyOps := none, cost := { branch := 1 } }) :=
+      stepWithObs_of_encode hc0 hbeqValid hs0
+    let s1 := ((initPubSecState trapLeakProg (0#64, 0#64)).setPC (CODE_BASE + 8#64)).addCost { branch := 1 }
+    have hs1c : s1.code s1.pc = some (encode (.JALR .x0 .x1 0#12)) := by simpa [s1] using hc2
+    have hs1x1 : s1.getReg .x1 = HALT_ADDR := by simp [s1, initPubSecState, MachineState.getReg]
+    have halign : isAlignedPC ((s1.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64) = true := by
+      rw [hs1x1]; decide
+    have hs1 := step_JALR s1 .x0 .x1 0#12 hs1c halign
+    have hobs1 : stepWithObs s1 =
+        some (((s1.setReg .x0 (s1.pc + 4#64)).setPC ((s1.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 },
+              { pc := CODE_BASE + 8#64, memAddr := none, varLatencyOps := none, cost := { branch := 1 } }) :=
+      stepWithObs_of_encode hs1c trivial hs1
+    let sEnd := ((s1.setReg .x0 (s1.pc + 4#64)).setPC ((s1.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 }
+    refine ⟨{ pubOut := sEnd.getReg .x10
+              trace  := [{ pc := CODE_BASE, memAddr := none, varLatencyOps := none, cost := { branch := 1 } },
+                         { pc := CODE_BASE + 8#64, memAddr := none, varLatencyOps := none, cost := { branch := 1 } }]
+              cost   := sEnd.cost },
+            2, sEnd, ?_, ?_, rfl, rfl⟩
+    · exact stepNWithObs_cons hobs0 (stepNWithObs_cons hobs1 rfl)
+    · simp only [sEnd, MachineState.pc_addCost, MachineState.pc_setPC, hs1x1]; decide
+  -- By termination equivalence, secret = 1 must also halt
+  obtain ⟨out2, steps, s2, hrun2, hhalt2, _, _⟩ := (hterm (0#64, 0#64) (0#64, 1#64) rfl).mp hterm0
+  -- Yet secret = 1 traps on word 1 (`0#32`, illegal instruction) and can never reach HALT_ADDR
+  have hc0 : (initPubSecState trapLeakProg (0#64, 1#64)).code CODE_BASE =
+      some (encode (.BEQ .x12 .x0 8#13)) := by
+    simpa [initPubSecState, trapLeakProg] using loadWords_at CODE_BASE trapLeakProg 0 (by decide)
+  have hc1 : (initPubSecState trapLeakProg (0#64, 1#64)).code (CODE_BASE + 4#64) = some 0#32 := by
+    simpa [initPubSecState, trapLeakProg] using loadWords_at CODE_BASE trapLeakProg 1 (by decide)
+  have hs0 := step_BEQ (initPubSecState trapLeakProg (0#64, 1#64)) .x12 .x0 8#13 hc0
+    (by decide) (fun _ => by decide)
+  have hcond1 : ((initPubSecState trapLeakProg (0#64, 1#64)).getReg .x12 ==
+                 (initPubSecState trapLeakProg (0#64, 1#64)).getReg .x0) = false := by
+    simp [initPubSecState, MachineState.getReg]
+  have hpc0' : (initPubSecState trapLeakProg (0#64, 1#64)).pc = CODE_BASE := rfl
+  simp only [hcond1, Bool.false_eq_true, ↓reduceIte, hpc0'] at hs0
+  have hobs0 : stepWithObs (initPubSecState trapLeakProg (0#64, 1#64)) =
+      some (((initPubSecState trapLeakProg (0#64, 1#64)).setPC (CODE_BASE + 4#64)).addCost { branch := 1 },
+            { pc := CODE_BASE, memAddr := none, varLatencyOps := none, cost := { branch := 1 } }) :=
+    stepWithObs_of_encode hc0 hbeqValid hs0
+  let stTrap := ((initPubSecState trapLeakProg (0#64, 1#64)).setPC (CODE_BASE + 4#64)).addCost { branch := 1 }
+  have htrapNone : stepWithObs stTrap = none := by
+    unfold stepWithObs step
+    have hcodeTrap : stTrap.code stTrap.pc = some 0#32 := by simpa [stTrap] using hc1
+    have hdec0 : decode 0#32 = none := by decide
+    simp [hcodeTrap, hdec0]
+  match steps with
+  | 0 =>
+    simp only [stepNWithObs, Option.some.injEq, Prod.mk.injEq] at hrun2
+    obtain ⟨rfl, _⟩ := hrun2
+    have hne : CODE_BASE ≠ HALT_ADDR := by decide
+    exact absurd hhalt2 hne
+  | 1 =>
+    unfold stepNWithObs at hrun2
+    rw [hobs0] at hrun2
+    simp only [stepNWithObs, Option.some.injEq, Prod.mk.injEq] at hrun2
+    obtain ⟨rfl, _⟩ := hrun2
+    have hne : CODE_BASE + 4#64 ≠ HALT_ADDR := by decide
+    exact absurd hhalt2 hne
+  | k + 2 =>
+    unfold stepNWithObs at hrun2
+    rw [hobs0] at hrun2
+    dsimp only at hrun2
+    unfold stepNWithObs at hrun2
+    rw [htrapNone] at hrun2
+    simp at hrun2
+
+/-- Variable-latency division side-channel binary: `[DIV x10, x12, x11; ADDI x10, x0, 0; RET]`.
+    Overwrites `x10` with constant `0`, executes identical PCs and `CostVec`, yet executes a
+    non-Zkt hardware `DIV` directly on secret register `x12`! -/
+def divLeakProg : List InstWord :=
+  [encode (.DIV .x10 .x12 .x11),
+   encode (.ADDI .x10 .x0 0#12),
+   encode (.JALR .x0 .x1 0#12)]
+
+private theorem step_DIV_helper (s : MachineState) (rd rs1 rs2 : Reg)
+    (h : s.code s.pc = some (encode (.DIV rd rs1 rs2))) :
+    step s = some (((s.setReg rd (rvDiv64 (s.getReg rs1) (s.getReg rs2))).setPC (s.pc + 4#64)).addCost { mulDiv := 1 }) := by
+  rw [step_encode s (.DIV rd rs1 rs2) h trivial]; rfl
+
+private theorem divLeakProg_run (pub sec : U64) :
+    ∃ sEnd,
+      stepNWithObs 3 (initPubSecState divLeakProg (pub, sec)) =
+        some (sEnd,
+              [{ pc := CODE_BASE, memAddr := none, varLatencyOps := some (sec, pub), cost := { mulDiv := 1 } },
+               { pc := CODE_BASE + 4#64, memAddr := none, varLatencyOps := none, cost := { alu := 1 } },
+               { pc := CODE_BASE + 8#64, memAddr := none, varLatencyOps := none, cost := { branch := 1 } }]) ∧
+      sEnd.pc = HALT_ADDR := by
+  have hc0 : (initPubSecState divLeakProg (pub, sec)).code CODE_BASE =
+      some (encode (.DIV .x10 .x12 .x11)) := by
+    simpa [initPubSecState, divLeakProg] using loadWords_at CODE_BASE divLeakProg 0 (by decide)
+  have hc1 : (initPubSecState divLeakProg (pub, sec)).code (CODE_BASE + 4#64) =
+      some (encode (.ADDI .x10 .x0 0#12)) := by
+    simpa [initPubSecState, divLeakProg] using loadWords_at CODE_BASE divLeakProg 1 (by decide)
+  have hc2 : (initPubSecState divLeakProg (pub, sec)).code (CODE_BASE + 8#64) =
+      some (encode (.JALR .x0 .x1 0#12)) := by
+    simpa [initPubSecState, divLeakProg] using loadWords_at CODE_BASE divLeakProg 2 (by decide)
+  have hs0 := step_DIV_helper (initPubSecState divLeakProg (pub, sec)) .x10 .x12 .x11 hc0
+  have hobs0 : stepWithObs (initPubSecState divLeakProg (pub, sec)) =
+      some ((((initPubSecState divLeakProg (pub, sec)).setReg .x10 (rvDiv64 sec pub)).setPC (CODE_BASE + 4#64)).addCost { mulDiv := 1 },
+            { pc := CODE_BASE, memAddr := none, varLatencyOps := some (sec, pub), cost := { mulDiv := 1 } }) := by
+    have h := stepWithObs_of_encode hc0 trivial hs0
+    simpa [initPubSecState, MachineState.getReg, instrVarLatencyObs, instrMemAddr,
+           instrReadFootprint, instrWriteFootprint, instrCost] using h
+  let s1 := (((initPubSecState divLeakProg (pub, sec)).setReg .x10 (rvDiv64 sec pub)).setPC (CODE_BASE + 4#64)).addCost { mulDiv := 1 }
+  have hs1c : s1.code s1.pc = some (encode (.ADDI .x10 .x0 0#12)) := by simpa [s1] using hc1
+  have hs1 := step_ADDI s1 .x10 .x0 0#12 hs1c
+  have hobs1 := stepWithObs_of_encode hs1c trivial hs1
+  let s2 := ((s1.setReg .x10 (s1.getReg .x0 + BitVec.signExtend 64 0#12)).setPC (s1.pc + 4#64)).addCost { alu := 1 }
+  have hpc2 : s2.pc = CODE_BASE + 8#64 := by
+    change (CODE_BASE + 4#64) + 4#64 = CODE_BASE + 8#64; decide
+  have hs2c : s2.code s2.pc = some (encode (.JALR .x0 .x1 0#12)) := by
+    rw [hpc2]; simpa [s2, s1] using hc2
+  have hs2x1 : s2.getReg .x1 = HALT_ADDR := by
+    simp [s2, s1, initPubSecState, MachineState.getReg, MachineState.setReg]
+  have halign : isAlignedPC ((s2.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64) = true := by
+    rw [hs2x1]; decide
+  have hs2 := step_JALR s2 .x0 .x1 0#12 hs2c halign
+  have hobs2 : stepWithObs s2 =
+      some ((((s2.setReg .x0 (s2.pc + 4#64)).setPC ((s2.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 }),
+            { pc := CODE_BASE + 8#64, memAddr := none, varLatencyOps := none, cost := { branch := 1 } }) := by
+    have h := stepWithObs_of_encode hs2c trivial hs2
+    rwa [hpc2] at h
+  let sEnd := ((s2.setReg .x0 (s2.pc + 4#64)).setPC ((s2.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 }
+  refine ⟨sEnd, ?_, ?_⟩
+  · unfold stepNWithObs; rw [hobs0]; dsimp only
+    unfold stepNWithObs; rw [hobs1]; dsimp only
+    unfold stepNWithObs; rw [hobs2]; rfl
+  · simp only [sEnd, MachineState.pc_addCost, MachineState.pc_setPC, hs2x1]; decide
+
+/-- Proved non-Zkt division timing-channel rejection: `divLeakProg` FAILS `ConstantTimeNI`
+    even though outputs (`0#64`), PCs, memory addresses, and `CostVec`s are all identical,
+    because `ObsEvent.varLatencyOps` exposes the secret dividend in `DIV x10, x12, x11`! -/
+theorem divLeakProg_not_constantTimeNI :
+    ¬ ConstantTimeNI
+      (fun (a b : U64 × U64) => a.1 = b.1)
+      (Rv64RunOutcome (initPubSecState divLeakProg) HALT_ADDR (fun s => s.getReg .x10)) := by
+  intro ⟨_, hct⟩
+  obtain ⟨sA, hrA, hhA⟩ := divLeakProg_run 2#64 10#64
+  obtain ⟨sB, hrB, hhB⟩ := divLeakProg_run 2#64 20#64
+  have hres := hct (2#64, 10#64) (2#64, 20#64)
+    { pubOut := sA.getReg .x10
+      trace  := [{ pc := CODE_BASE, memAddr := none, varLatencyOps := some (10#64, 2#64), cost := { mulDiv := 1 } },
+                 { pc := CODE_BASE + 4#64, memAddr := none, varLatencyOps := none, cost := { alu := 1 } },
+                 { pc := CODE_BASE + 8#64, memAddr := none, varLatencyOps := none, cost := { branch := 1 } }]
+      cost   := sA.cost }
+    { pubOut := sB.getReg .x10
+      trace  := [{ pc := CODE_BASE, memAddr := none, varLatencyOps := some (20#64, 2#64), cost := { mulDiv := 1 } },
+                 { pc := CODE_BASE + 4#64, memAddr := none, varLatencyOps := none, cost := { alu := 1 } },
+                 { pc := CODE_BASE + 8#64, memAddr := none, varLatencyOps := none, cost := { branch := 1 } }]
+      cost   := sB.cost }
+    rfl
+    ⟨3, sA, hrA, hhA, rfl, rfl⟩
+    ⟨3, sB, hrB, hhB, rfl, rfl⟩
+  have htrEq := hres.2.1
+  dsimp only at htrEq
+  have h0 : some (10#64, 2#64) = some (20#64, 2#64) :=
+    congrArg (fun tr => (tr.headD { pc := 0#64, memAddr := none, cost := CostVec.zero }).varLatencyOps) htrEq
+  have h1020 : (10#64 : U64) = 20#64 := (Prod.mk.inj (Option.some.inj h0)).1
+  exact absurd h1020 (by decide)
+
 /-! #### Concrete `SealedAuction` Declassifying NI Example -/
 
 /-- `SealedAuction` state matching the roadmap's controlled-English example:
@@ -1424,6 +1731,15 @@ def sealedAuctionRun (inp : SealedAuctionState × AuctionCmd)
     execution traces, or `CostVec`, except `argmaxBids(bids)` on the `closed : false → true` transition. -/
 theorem sealedAuction_declassifyingNI :
     DeclassifyingNI auctionPublicEq auctionDeclassify sealedAuctionRun := by
+  have htot : ∀ inp, ∃ out, sealedAuctionRun inp out := by
+    intro ⟨s, c⟩
+    cases c with
+    | bid _ _ => exact ⟨_, rfl⟩
+    | close =>
+      by_cases h : s.closed = false
+      · simp only [sealedAuctionRun, h, ↓reduceIte]; exact ⟨_, rfl⟩
+      · simp only [sealedAuctionRun, h]; exact ⟨_, rfl⟩
+  refine ⟨fun in1 in2 _ _ => ⟨fun _ => htot in2, fun _ => htot in1⟩, ?_⟩
   intro in1 in2 out1 out2 hpub hdecl r1 r2
   rcases in1 with ⟨s1, c1⟩
   rcases in2 with ⟨s2, c2⟩
@@ -1453,13 +1769,436 @@ theorem sealedAuction_declassifyingNI :
       rw [r1, r2, hwin]
       exact ⟨rfl, rfl, rfl⟩
 
+/-! #### End-to-End Branchless RV64IM `SealedAuction` `DeclassifyingNI` over `stepNWithObs` -/
+
+/-- Architectural 2-bidder `SealedAuction` input bundle:
+    public `(closed, winner, cmd)` + secret `(bid0, bid1)`. -/
+structure Rv64AuctionInput where
+  closed : U64  -- `0#64` = open, `1#64` = closed
+  winner : U64  -- current public winner
+  cmd    : U64  -- `0#64` = bid, `1#64` = close
+  bid0   : U64  -- secret bid 0
+  bid1   : U64  -- secret bid 1
+  deriving DecidableEq, BEq, Repr
+
+/-- 10-instruction 100% branchless, Zkt-clean RV64IM `SealedAuction` binary:
+    - Computes `argmax2(bid0, bid1) = (bid0 <u bid1) ? 1 : 0` via `SLTU` (branchless).
+    - Computes `doReveal = (closed == 0) & (cmd == 1)` via `SLTIU`/`XORI`/`AND` (branchless).
+    - Uses constant-time bitmask `mask = 0 - doReveal` to select `argmax2` on open→close
+      and `winner` otherwise, writing the result to `x10` and halting via `JALR x0, x1, 0`. -/
+def rv64SealedAuctionProg : List InstWord :=
+  [ encode (.SLTU  .x5  .x14 .x15)
+  , encode (.SLTIU .x6  .x11 1#12)
+  , encode (.XORI  .x7  .x13 1#12)
+  , encode (.SLTIU .x7  .x7  1#12)
+  , encode (.AND   .x6  .x6  .x7)
+  , encode (.SUB   .x6  .x0  .x6)
+  , encode (.XOR   .x8  .x5  .x12)
+  , encode (.AND   .x8  .x8  .x6)
+  , encode (.XOR   .x10 .x12 .x8)
+  , encode (.JALR  .x0  .x1  0#12) ]
+
+/-- Initial RV64IM state loading public `(closed, winner, cmd)` into `(x11, x12, x13)`
+    and secret `(bid0, bid1)` into `(x14, x15)`. -/
+def initRv64AuctionState (prog : List InstWord) (inp : Rv64AuctionInput) : MachineState :=
+  { regs := fun r => match r with
+      | .x1  => HALT_ADDR
+      | .x11 => inp.closed
+      | .x12 => inp.winner
+      | .x13 => inp.cmd
+      | .x14 => inp.bid0
+      | .x15 => inp.bid1
+      | _    => 0#64
+    mem  := fun _ => 0#8
+    code := loadWords CODE_BASE prog
+    pc   := CODE_BASE
+    cost := CostVec.zero }
+
+/-- Public input equivalence for RV64IM `SealedAuction`: agrees on public `(closed, winner, cmd)`
+    while secret `(bid0, bid1)` may vary arbitrarily. -/
+def rv64AuctionPublicEq (a b : Rv64AuctionInput) : Prop :=
+  a.closed = b.closed ∧ a.winner = b.winner ∧ a.cmd = b.cmd
+
+/-- Explicit declassification rule for RV64IM `SealedAuction`: releases `argmax2(bid0, bid1)`
+    ONLY when `closed == 0#64 ∧ cmd == 1#64`. -/
+def rv64AuctionDeclassify (inp : Rv64AuctionInput) : Option U64 :=
+  if inp.closed == 0#64 && inp.cmd == 1#64 then
+    some (if BitVec.ult inp.bid0 inp.bid1 then 1#64 else 0#64)
+  else
+    none
+
+/-- Exact constant-time side-channel observation trace of `rv64SealedAuctionProg`
+    (strictly independent of all registers, public or secret). -/
+def rv64AuctionTrace : List ObsEvent :=
+  [ { pc := CODE_BASE + 0#64,  memAddr := none, varLatencyOps := none, cost := { alu := 1 } }
+  , { pc := CODE_BASE + 4#64,  memAddr := none, varLatencyOps := none, cost := { alu := 1 } }
+  , { pc := CODE_BASE + 8#64,  memAddr := none, varLatencyOps := none, cost := { alu := 1 } }
+  , { pc := CODE_BASE + 12#64, memAddr := none, varLatencyOps := none, cost := { alu := 1 } }
+  , { pc := CODE_BASE + 16#64, memAddr := none, varLatencyOps := none, cost := { alu := 1 } }
+  , { pc := CODE_BASE + 20#64, memAddr := none, varLatencyOps := none, cost := { alu := 1 } }
+  , { pc := CODE_BASE + 24#64, memAddr := none, varLatencyOps := none, cost := { alu := 1 } }
+  , { pc := CODE_BASE + 28#64, memAddr := none, varLatencyOps := none, cost := { alu := 1 } }
+  , { pc := CODE_BASE + 32#64, memAddr := none, varLatencyOps := none, cost := { alu := 1 } }
+  , { pc := CODE_BASE + 36#64, memAddr := none, varLatencyOps := none, cost := { branch := 1 } } ]
+
+/-- Exact semantic specification output of `rv64SealedAuctionProg`. -/
+def rv64AuctionExpectedOut (inp : Rv64AuctionInput) : U64 :=
+  if inp.closed == 0#64 && inp.cmd == 1#64 then
+    if BitVec.ult inp.bid0 inp.bid1 then 1#64 else 0#64
+  else
+    inp.winner
+
+private theorem ult_one_iff_eq_zero (x : U64) : BitVec.ult x 1#64 = (x == 0#64) := by
+  cases h : (x == 0#64) with
+  | true =>
+    have hx : x = 0#64 := beq_iff_eq.mp h
+    subst hx; decide
+  | false =>
+    have hne : x ≠ 0#64 := fun hx => by subst hx; simp at h
+    have hpos : 0 < x.toNat := by
+      cases hn : x.toNat with
+      | zero => exact absurd (BitVec.eq_of_toNat_eq hn) hne
+      | succ _ => exact Nat.succ_pos _
+    unfold BitVec.ult
+    simp only [BitVec.toNat_ofNat, Nat.one_mod, decide_eq_false_iff_not]
+    omega
+
+private theorem xor_one_eq_zero_iff (x : U64) : ((x ^^^ 1#64) == 0#64) = (x == 1#64) := by
+  cases h : (x == 1#64) with
+  | true =>
+    have hx : x = 1#64 := beq_iff_eq.mp h
+    subst hx; decide
+  | false =>
+    have hne : x ≠ 1#64 := fun hx => by subst hx; simp at h
+    apply beq_false_of_ne
+    intro hxz
+    apply hne
+    calc
+      x = x ^^^ 0#64 := by rw [BitVec.xor_zero]
+      _ = x ^^^ (1#64 ^^^ 1#64) := by rw [BitVec.xor_self]
+      _ = (x ^^^ 1#64) ^^^ 1#64 := (BitVec.xor_assoc x 1#64 1#64).symm
+      _ = 0#64 ^^^ 1#64 := by rw [hxz]
+      _ = 1#64 := by rw [BitVec.zero_xor]
+
+private theorem branchless_select_eq (winner argmax : U64) (cond : Bool) :
+    let flag : U64 := if cond then 1#64 else 0#64
+    let mask : U64 := 0#64 - flag
+    winner ^^^ ((argmax ^^^ winner) &&& mask) = if cond then argmax else winner := by
+  cases cond with
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    have h0 : (0#64 : U64) - 0#64 = 0#64 := by decide
+    rw [h0, BitVec.and_zero, BitVec.xor_zero]
+  | true =>
+    simp only [↓reduceIte]
+    have h1 : (0#64 : U64) - 1#64 = BitVec.allOnes 64 := by decide
+    rw [h1, BitVec.and_allOnes]
+    calc
+      winner ^^^ (argmax ^^^ winner)
+        = (winner ^^^ argmax) ^^^ winner := (BitVec.xor_assoc winner argmax winner).symm
+      _ = (argmax ^^^ winner) ^^^ winner := by rw [BitVec.xor_comm winner argmax]
+      _ = argmax ^^^ (winner ^^^ winner) := BitVec.xor_assoc argmax winner winner
+      _ = argmax ^^^ 0#64 := by rw [BitVec.xor_self]
+      _ = argmax := by rw [BitVec.xor_zero]
+
+private theorem rv64SealedAuctionProg_exec (inp : Rv64AuctionInput) :
+    ∃ sEnd : MachineState,
+      stepNWithObs 10 (initRv64AuctionState rv64SealedAuctionProg inp) =
+        some (sEnd, rv64AuctionTrace) ∧
+      sEnd.pc = HALT_ADDR ∧
+      sEnd.getReg .x10 = rv64AuctionExpectedOut inp ∧
+      sEnd.cost = { alu := 9, mem := 0, branch := 1, mulDiv := 0 } ∧
+      stepWithObs sEnd = none := by
+  let s0 := initRv64AuctionState rv64SealedAuctionProg inp
+  have hcode : ∀ k (hk : k < rv64SealedAuctionProg.length),
+      s0.code (CODE_BASE + BitVec.ofNat 64 (4 * k)) = some rv64SealedAuctionProg[k] := by
+    intro k hk
+    have hlt : 4 * k < 2 ^ 64 := by
+      have : rv64SealedAuctionProg.length = 10 := rfl
+      omega
+    have hlw := loadWords_at CODE_BASE rv64SealedAuctionProg k hlt
+    rw [List.getElem?_eq_getElem hk] at hlw
+    exact hlw
+  have hpc0 : s0.pc = CODE_BASE := rfl
+  have hc0 : s0.code s0.pc = some (encode (.SLTU .x5 .x14 .x15)) := by
+    rw [hpc0]
+    simpa [s0, rv64SealedAuctionProg] using hcode 0 (by decide)
+  let s1 := ((s0.setReg .x5 (if BitVec.ult (s0.getReg .x14) (s0.getReg .x15) then 1#64 else 0#64)).setPC (CODE_BASE + 4#64)).addCost { alu := 1 }
+  have hobs0 : stepWithObs s0 = some (s1, { pc := CODE_BASE + 0#64, memAddr := none, varLatencyOps := none, cost := { alu := 1 } }) := by
+    have hs := step_SLTU s0 .x5 .x14 .x15 hc0
+    have h := stepWithObs_of_encode hc0 trivial hs
+    simpa [s1, hpc0, instrMemAddr, instrReadFootprint, instrWriteFootprint, instrVarLatencyObs, instrCost] using h
+  have hpc1 : s1.pc = CODE_BASE + 4#64 := rfl
+  have hc1 : s1.code s1.pc = some (encode (.SLTIU .x6 .x11 1#12)) := by
+    simpa [s1, s0, rv64SealedAuctionProg] using hcode 1 (by decide)
+  let s2 := ((s1.setReg .x6 (if BitVec.ult (s1.getReg .x11) (BitVec.signExtend 64 1#12) then 1#64 else 0#64)).setPC (CODE_BASE + 8#64)).addCost { alu := 1 }
+  have hpc1_4 : (CODE_BASE + 4#64) + 4#64 = CODE_BASE + 8#64 := by decide
+  have hobs1 : stepWithObs s1 = some (s2, { pc := CODE_BASE + 4#64, memAddr := none, varLatencyOps := none, cost := { alu := 1 } }) := by
+    have hs := step_SLTIU s1 .x6 .x11 1#12 hc1
+    rw [hpc1, hpc1_4] at hs
+    exact stepWithObs_of_encode hc1 trivial hs
+  have hpc2 : s2.pc = CODE_BASE + 8#64 := rfl
+  have hc2 : s2.code s2.pc = some (encode (.XORI .x7 .x13 1#12)) := by
+    simpa [s2, s1, s0, rv64SealedAuctionProg] using hcode 2 (by decide)
+  let s3 := ((s2.setReg .x7 (s2.getReg .x13 ^^^ BitVec.signExtend 64 1#12)).setPC (CODE_BASE + 12#64)).addCost { alu := 1 }
+  have hpc2_4 : (CODE_BASE + 8#64) + 4#64 = CODE_BASE + 12#64 := by decide
+  have hobs2 : stepWithObs s2 = some (s3, { pc := CODE_BASE + 8#64, memAddr := none, varLatencyOps := none, cost := { alu := 1 } }) := by
+    have hs := step_XORI s2 .x7 .x13 1#12 hc2
+    rw [hpc2, hpc2_4] at hs
+    exact stepWithObs_of_encode hc2 trivial hs
+  have hpc3 : s3.pc = CODE_BASE + 12#64 := rfl
+  have hc3 : s3.code s3.pc = some (encode (.SLTIU .x7 .x7 1#12)) := by
+    simpa [s3, s2, s1, s0, rv64SealedAuctionProg] using hcode 3 (by decide)
+  let s4 := ((s3.setReg .x7 (if BitVec.ult (s3.getReg .x7) (BitVec.signExtend 64 1#12) then 1#64 else 0#64)).setPC (CODE_BASE + 16#64)).addCost { alu := 1 }
+  have hpc3_4 : (CODE_BASE + 12#64) + 4#64 = CODE_BASE + 16#64 := by decide
+  have hobs3 : stepWithObs s3 = some (s4, { pc := CODE_BASE + 12#64, memAddr := none, varLatencyOps := none, cost := { alu := 1 } }) := by
+    have hs := step_SLTIU s3 .x7 .x7 1#12 hc3
+    rw [hpc3, hpc3_4] at hs
+    exact stepWithObs_of_encode hc3 trivial hs
+  have hpc4 : s4.pc = CODE_BASE + 16#64 := rfl
+  have hc4 : s4.code s4.pc = some (encode (.AND .x6 .x6 .x7)) := by
+    simpa [s4, s3, s2, s1, s0, rv64SealedAuctionProg] using hcode 4 (by decide)
+  let s5 := ((s4.setReg .x6 (s4.getReg .x6 &&& s4.getReg .x7)).setPC (CODE_BASE + 20#64)).addCost { alu := 1 }
+  have hpc4_4 : (CODE_BASE + 16#64) + 4#64 = CODE_BASE + 20#64 := by decide
+  have hobs4 : stepWithObs s4 = some (s5, { pc := CODE_BASE + 16#64, memAddr := none, varLatencyOps := none, cost := { alu := 1 } }) := by
+    have hs := step_AND s4 .x6 .x6 .x7 hc4
+    rw [hpc4, hpc4_4] at hs
+    exact stepWithObs_of_encode hc4 trivial hs
+  have hpc5 : s5.pc = CODE_BASE + 20#64 := rfl
+  have hc5 : s5.code s5.pc = some (encode (.SUB .x6 .x0 .x6)) := by
+    simpa [s5, s4, s3, s2, s1, s0, rv64SealedAuctionProg] using hcode 5 (by decide)
+  let s6 := ((s5.setReg .x6 (s5.getReg .x0 - s5.getReg .x6)).setPC (CODE_BASE + 24#64)).addCost { alu := 1 }
+  have hpc5_4 : (CODE_BASE + 20#64) + 4#64 = CODE_BASE + 24#64 := by decide
+  have hobs5 : stepWithObs s5 = some (s6, { pc := CODE_BASE + 20#64, memAddr := none, varLatencyOps := none, cost := { alu := 1 } }) := by
+    have hs := step_SUB s5 .x6 .x0 .x6 hc5
+    rw [hpc5, hpc5_4] at hs
+    exact stepWithObs_of_encode hc5 trivial hs
+  have hpc6 : s6.pc = CODE_BASE + 24#64 := rfl
+  have hc6 : s6.code s6.pc = some (encode (.XOR .x8 .x5 .x12)) := by
+    simpa [s6, s5, s4, s3, s2, s1, s0, rv64SealedAuctionProg] using hcode 6 (by decide)
+  let s7 := ((s6.setReg .x8 (s6.getReg .x5 ^^^ s6.getReg .x12)).setPC (CODE_BASE + 28#64)).addCost { alu := 1 }
+  have hpc6_4 : (CODE_BASE + 24#64) + 4#64 = CODE_BASE + 28#64 := by decide
+  have hobs6 : stepWithObs s6 = some (s7, { pc := CODE_BASE + 24#64, memAddr := none, varLatencyOps := none, cost := { alu := 1 } }) := by
+    have hs := step_XOR s6 .x8 .x5 .x12 hc6
+    rw [hpc6, hpc6_4] at hs
+    exact stepWithObs_of_encode hc6 trivial hs
+  have hpc7 : s7.pc = CODE_BASE + 28#64 := rfl
+  have hc7 : s7.code s7.pc = some (encode (.AND .x8 .x8 .x6)) := by
+    simpa [s7, s6, s5, s4, s3, s2, s1, s0, rv64SealedAuctionProg] using hcode 7 (by decide)
+  let s8 := ((s7.setReg .x8 (s7.getReg .x8 &&& s7.getReg .x6)).setPC (CODE_BASE + 32#64)).addCost { alu := 1 }
+  have hpc7_4 : (CODE_BASE + 28#64) + 4#64 = CODE_BASE + 32#64 := by decide
+  have hobs7 : stepWithObs s7 = some (s8, { pc := CODE_BASE + 28#64, memAddr := none, varLatencyOps := none, cost := { alu := 1 } }) := by
+    have hs := step_AND s7 .x8 .x8 .x6 hc7
+    rw [hpc7, hpc7_4] at hs
+    exact stepWithObs_of_encode hc7 trivial hs
+  have hpc8 : s8.pc = CODE_BASE + 32#64 := rfl
+  have hc8 : s8.code s8.pc = some (encode (.XOR .x10 .x12 .x8)) := by
+    simpa [s8, s7, s6, s5, s4, s3, s2, s1, s0, rv64SealedAuctionProg] using hcode 8 (by decide)
+  let s9 := ((s8.setReg .x10 (s8.getReg .x12 ^^^ s8.getReg .x8)).setPC (CODE_BASE + 36#64)).addCost { alu := 1 }
+  have hpc8_4 : (CODE_BASE + 32#64) + 4#64 = CODE_BASE + 36#64 := by decide
+  have hobs8 : stepWithObs s8 = some (s9, { pc := CODE_BASE + 32#64, memAddr := none, varLatencyOps := none, cost := { alu := 1 } }) := by
+    have hs := step_XOR s8 .x10 .x12 .x8 hc8
+    rw [hpc8, hpc8_4] at hs
+    exact stepWithObs_of_encode hc8 trivial hs
+  have hpc9 : s9.pc = CODE_BASE + 36#64 := rfl
+  have hc9 : s9.code s9.pc = some (encode (.JALR .x0 .x1 0#12)) := by
+    simpa [s9, s8, s7, s6, s5, s4, s3, s2, s1, s0, rv64SealedAuctionProg] using hcode 9 (by decide)
+  have hs9x1 : s9.getReg .x1 = HALT_ADDR := by
+    simp [s9, s8, s7, s6, s5, s4, s3, s2, s1, s0, initRv64AuctionState,
+          MachineState.getReg, MachineState.setReg]
+  have halign : isAlignedPC ((s9.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64) = true := by
+    rw [hs9x1]; decide
+  have hs9 := step_JALR s9 .x0 .x1 0#12 hc9 halign
+  let s10 := ((s9.setReg .x0 (s9.pc + 4#64)).setPC ((s9.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 }
+  have hobs9 : stepWithObs s9 = some (s10, { pc := CODE_BASE + 36#64, memAddr := none, varLatencyOps := none, cost := { branch := 1 } }) :=
+    stepWithObs_of_encode hc9 trivial hs9
+  have hpc10 : s10.pc = HALT_ADDR := by
+    simp only [s10, MachineState.pc_addCost, MachineState.pc_setPC, hs9x1]; decide
+  have hnoStep : stepWithObs s10 = none := by
+    unfold stepWithObs step
+    rw [hpc10]
+    have hnone : s10.code HALT_ADDR = none := by
+      change loadWords CODE_BASE rv64SealedAuctionProg HALT_ADDR = none
+      decide
+    simp [hnone]
+  have hse1 : BitVec.signExtend 64 1#12 = 1#64 := by decide
+  have hval_x5 : s6.getReg .x5 = if BitVec.ult inp.bid0 inp.bid1 then 1#64 else 0#64 := by
+    simp [s6, s5, s4, s3, s2, s1, s0, initRv64AuctionState, MachineState.getReg, MachineState.setReg]
+  have hval_x6_s4 : s4.getReg .x6 = if inp.closed == 0#64 then 1#64 else 0#64 := by
+    simp [s4, s3, s2, s1, s0, initRv64AuctionState, MachineState.getReg, MachineState.setReg,
+          hse1, ult_one_iff_eq_zero]
+  have hval_x7_s4 : s4.getReg .x7 = if inp.cmd == 1#64 then 1#64 else 0#64 := by
+    simp [s4, s3, s2, s1, s0, initRv64AuctionState, MachineState.getReg, MachineState.setReg,
+          hse1, ult_one_iff_eq_zero, xor_one_eq_zero_iff]
+  have hval_and : s4.getReg .x6 &&& s4.getReg .x7 =
+      if inp.closed == 0#64 && inp.cmd == 1#64 then 1#64 else 0#64 := by
+    rw [hval_x6_s4, hval_x7_s4]
+    cases (inp.closed == 0#64) <;> cases (inp.cmd == 1#64) <;> decide
+  have hval_x6_s7 : s7.getReg .x6 = 0#64 - (if inp.closed == 0#64 && inp.cmd == 1#64 then 1#64 else 0#64) := by
+    have hs7x6 : s7.getReg .x6 = 0#64 - (s4.getReg .x6 &&& s4.getReg .x7) := by
+      simp [s7, s6, s5, MachineState.getReg, MachineState.setReg]
+    rw [hs7x6, hval_and]
+  have hval_x12 : s8.getReg .x12 = inp.winner := by
+    simp [s8, s7, s6, s5, s4, s3, s2, s1, s0, initRv64AuctionState, MachineState.getReg, MachineState.setReg]
+  have hval_x10 : s10.getReg .x10 = rv64AuctionExpectedOut inp := by
+    have hx10 : s10.getReg .x10 = s8.getReg .x12 ^^^ ((s6.getReg .x5 ^^^ s6.getReg .x12) &&& s7.getReg .x6) := by
+      simp [s10, s9, s8, s7, MachineState.getReg, MachineState.setReg]
+    have hx12_6 : s6.getReg .x12 = inp.winner := by
+      simp [s6, s5, s4, s3, s2, s1, s0, initRv64AuctionState, MachineState.getReg, MachineState.setReg]
+    rw [hx10, hval_x12, hx12_6, hval_x5, hval_x6_s7]
+    exact branchless_select_eq inp.winner (if BitVec.ult inp.bid0 inp.bid1 then 1#64 else 0#64)
+      (inp.closed == 0#64 && inp.cmd == 1#64)
+  refine ⟨s10, ?_, hpc10, hval_x10, rfl, hnoStep⟩
+  exact stepNWithObs_cons hobs0
+    (stepNWithObs_cons hobs1
+      (stepNWithObs_cons hobs2
+        (stepNWithObs_cons hobs3
+          (stepNWithObs_cons hobs4
+            (stepNWithObs_cons hobs5
+              (stepNWithObs_cons hobs6
+                (stepNWithObs_cons hobs7
+                  (stepNWithObs_cons hobs8
+                    (stepNWithObs_cons hobs9 rfl)))))))))
+
+private theorem rv64SealedAuctionProg_unique_halt (inp : Rv64AuctionInput)
+    (steps : Nat) (s' : MachineState) (tr : List ObsEvent)
+    (hrun : stepNWithObs steps (initRv64AuctionState rv64SealedAuctionProg inp) = some (s', tr))
+    (hhalt : s'.pc = HALT_ADDR) :
+    s'.getReg .x10 = rv64AuctionExpectedOut inp ∧
+    tr = rv64AuctionTrace ∧
+    s'.cost = { alu := 9, mem := 0, branch := 1, mulDiv := 0 } := by
+  obtain ⟨sEnd, hrun10, hpc10, hx10, hcost10, hnoStep⟩ := rv64SealedAuctionProg_exec inp
+  by_cases hlt : steps < 10
+  · obtain ⟨k, hk⟩ : ∃ k, 10 = steps + (k + 1) := ⟨10 - steps - 1, by omega⟩
+    rw [hk, stepNWithObs_add, hrun] at hrun10
+    simp only [Option.bind_some] at hrun10
+    unfold stepNWithObs at hrun10
+    have hnone : stepWithObs s' = none := by
+      unfold stepWithObs step
+      have hcode : s'.code = loadWords CODE_BASE rv64SealedAuctionProg := by
+        have hstepN : stepN steps (initRv64AuctionState rv64SealedAuctionProg inp) = some s' := by
+          have h := stepNWithObs_fst_eq_stepN steps (initRv64AuctionState rv64SealedAuctionProg inp)
+          rw [hrun] at h; exact h.symm
+        exact stepN_code hstepN
+      rw [hcode, hhalt]
+      have hne : loadWords CODE_BASE rv64SealedAuctionProg HALT_ADDR = none := by decide
+      simp [hne]
+    rw [hnone] at hrun10
+    simp at hrun10
+  · by_cases heq : steps = 10
+    · subst heq
+      rw [hrun10, Option.some.injEq, Prod.mk.injEq] at hrun
+      obtain ⟨rfl, rfl⟩ := hrun
+      exact ⟨hx10, rfl, hcost10⟩
+    · obtain ⟨k, hk⟩ : ∃ k, steps = 10 + (k + 1) := ⟨steps - 10 - 1, by omega⟩
+      rw [hk, stepNWithObs_add, hrun10] at hrun
+      simp only [Option.bind_some] at hrun
+      unfold stepNWithObs at hrun
+      rw [hnoStep] at hrun
+      simp at hrun
+
+/-- End-to-end RV64IM `SealedAuction` `DeclassifyingNI` theorem proved DIRECTLY over `stepNWithObs`:
+    `rv64SealedAuctionProg` satisfies termination-sensitive constant-time `DeclassifyingNI`,
+    releasing `argmax2(bid0, bid1)` ONLY on `closed == 0 ∧ cmd == 1` with identical PC trace,
+    memory trace, non-Zkt operand trace, and `CostVec = { alu := 9, branch := 1 }`! -/
+theorem rv64SealedAuction_declassifyingNI :
+    DeclassifyingNI
+      rv64AuctionPublicEq
+      rv64AuctionDeclassify
+      (Rv64RunOutcome (initRv64AuctionState rv64SealedAuctionProg) HALT_ADDR (fun s => s.getReg .x10)) := by
+  have htot : ∀ inp, ∃ out,
+      Rv64RunOutcome (initRv64AuctionState rv64SealedAuctionProg) HALT_ADDR (fun s => s.getReg .x10) inp out := by
+    intro inp
+    obtain ⟨sEnd, hrun, hpc, _, _, _⟩ := rv64SealedAuctionProg_exec inp
+    exact ⟨{ pubOut := sEnd.getReg .x10, trace := rv64AuctionTrace, cost := sEnd.cost },
+           10, sEnd, hrun, hpc, rfl, rfl⟩
+  refine ⟨fun in1 in2 _ _ => ⟨fun _ => htot in2, fun _ => htot in1⟩, ?_⟩
+  intro in1 in2 out1 out2 ⟨hcl, hwin, hcmd⟩ hdecl
+    ⟨st1, s1, hr1, hh1, ho1, hc1⟩ ⟨st2, s2, hr2, hh2, ho2, hc2⟩
+  obtain ⟨hx1, htr1, hcost1⟩ := rv64SealedAuctionProg_unique_halt in1 st1 s1 out1.trace hr1 hh1
+  obtain ⟨hx2, htr2, hcost2⟩ := rv64SealedAuctionProg_unique_halt in2 st2 s2 out2.trace hr2 hh2
+  have hexpEq : rv64AuctionExpectedOut in1 = rv64AuctionExpectedOut in2 := by
+    unfold rv64AuctionDeclassify at hdecl
+    unfold rv64AuctionExpectedOut
+    rw [← hcl, ← hcmd] at hdecl ⊢
+    cases hcond : (in1.closed == 0#64 && in1.cmd == 1#64) with
+    | true =>
+      simp only [hcond, ↓reduceIte, Option.some.injEq] at hdecl ⊢
+      exact hdecl
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      exact hwin
+  dsimp only at ho1 ho2
+  exact ⟨by rw [ho1, ho2, hx1, hx2, hexpEq],
+         htr1.trans htr2.symm,
+         by rw [hc1, hc2, hcost1, hcost2]⟩
+
+/-! #### Canonical Independent `k`-Draw Uniform Entropy-Tape Distributions -/
+
+/-- Construct an `EntropyTape` from a finite list of `k` independent random draws
+    (zero-padded for indices `≥ draws.length`, avoiding correlated constant tapes). -/
+def tapeOfDraws (draws : List U64) : EntropyTape :=
+  fun i => draws.getD i 0#64
+
+/-- All `alphabet.length ^ k` independent `k`-tuples drawn from `alphabet`. -/
+def listPow {A : Type} (alphabet : List A) : Nat → List (List A)
+  | 0     => [[]]
+  | k + 1 => (listPow alphabet k).flatMap (fun rest => alphabet.map (fun x => x :: rest))
+
+theorem listPow_ne_nil {A : Type} {alphabet : List A} (hne : alphabet ≠ []) (k : Nat) :
+    listPow alphabet k ≠ [] := by
+  induction k with
+  | zero => simp [listPow]
+  | succ k ih =>
+    unfold listPow
+    cases hp : listPow alphabet k with
+    | nil => exact absurd hp ih
+    | cons hd tl =>
+      cases ha : alphabet with
+      | nil => exact absurd ha hne
+      | cons a as => simp
+
+/-- Canonical independent `k`-draw uniform distribution over `EntropyTape`:
+    assigns equal rational mass `1 / (alphabet.length ^ k)` to every `k`-tuple of independent
+    draws from `alphabet` placed at tape indices `0 .. k - 1`. -/
+def uniformIndependentTapes (alphabet : List U64) (hne : alphabet ≠ []) (k : Nat) :
+    FinDist EntropyTape :=
+  FinDist.uniform ((listPow alphabet k).map tapeOfDraws) (by
+    intro h
+    have hlen := congrArg List.length h
+    simp only [List.length_map, List.length_nil] at hlen
+    exact listPow_ne_nil hne k (List.eq_nil_of_length_eq_zero hlen))
+
+/-- Canonical 2-draw independent uniform bit-tape distribution (`tape 0` and `tape 1` are
+    statistically independent uniform draws from `{0#64, 1#64}`). -/
+def uniform2BitIndependentTapes : FinDist EntropyTape :=
+  uniformIndependentTapes [0#64, 1#64] (by decide) 2
+
+/-- Proved statistical independence of draws `tape 0` and `tape 1` under
+    `uniform2BitIndependentTapes`:
+    `Pr[tape 0 = a ∧ tape 1 = b] = 1/4 = Pr[tape 0 = a] * Pr[tape 1 = b]` for all `a, b ∈ {0, 1}`,
+    and `Pr[tape 0 = tape 1] = 1/2` (strictly ruling out constant-tape correlation)! -/
+theorem uniform2BitIndependentTapes_independent :
+    (∀ a ∈ ([0#64, 1#64] : List U64), ∀ b ∈ ([0#64, 1#64] : List U64),
+      NNRat.equiv
+        (probOf uniform2BitIndependentTapes (fun t => (t 0 == a) && (t 1 == b)))
+        (NNRat.mul
+          (probOf uniform2BitIndependentTapes (fun t => t 0 == a))
+          (probOf uniform2BitIndependentTapes (fun t => t 1 == b)))) ∧
+    NNRat.equiv
+      (probOf uniform2BitIndependentTapes (fun t => t 0 == t 1))
+      ⟨1, 2, by decide⟩ := by
+  refine ⟨?_, by decide⟩
+  intro a ha b hb
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at ha hb
+  rcases ha with rfl | rfl <;> rcases hb with rfl | rfl <;> decide
+
 /-! #### Concrete Proved `DiffPrivate` Randomized-Response Mechanism -/
 
-/-- Four-tape uniform distribution extracting two random bits from `tape 0`. -/
+/-- Canonical 1-draw uniform 4-value entropy-tape distribution (`tape 0 ∈ {0, 1, 2, 3}`,
+    zero-padded at `i ≥ 1` rather than constant-repeating). -/
 def uniform4Tapes : FinDist EntropyTape :=
-  FinDist.uniform
-    [fun _ => 0#64, fun _ => 1#64, fun _ => 2#64, fun _ => 3#64]
-    (by decide)
+  uniformIndependentTapes [0#64, 1#64, 2#64, 3#64] (by decide) 1
 
 /-- Warner's randomized response on a private boolean bit: returns `b` with probability `3/4`
     and `!b` with probability `1/4` driven purely by the entropy tape. -/
@@ -1473,8 +2212,9 @@ theorem randomizedResponse_diffPrivate :
   intro db1 db2 S _
   cases db1 <;> cases db2 <;>
     cases hSt : S true <;> cases hSf : S false <;>
-    simp [probOf, FinDist.map, uniform4Tapes, FinDist.uniform, randomizedResponse,
-          NNRat.le, NNRat.mul, NNRat.add, NNRat.zero, expBound, hSt, hSf]
+    simp [probOf, FinDist.map, uniform4Tapes, uniformIndependentTapes, listPow, tapeOfDraws,
+          FinDist.uniform, randomizedResponse, NNRat.le, NNRat.mul, NNRat.add, NNRat.zero,
+          expBound, hSt, hSf]
 
 /-! #### Concrete Proved Sigma/XOR-Commitment ZK Witness Hiding & Leak Counterexample -/
 
@@ -1593,32 +2333,122 @@ private theorem xorCommit_exact_mass (stmt : BitVec 2) (w : BitVec 2 × BitVec 2
     rw [hfun]
     exact probOf_false uniform4Tapes
 
-/-- Proved Zero-Knowledge Witness Hiding theorem for the masked XOR-commitment protocol:
-    the verifier's view distribution over `uniform4Tapes` is strictly independent of which
-    valid witness `w1` vs `w2` the prover holds. -/
+/-- Explicit witness-independent HVZK simulator for `xorCommitView`:
+    samples a uniform 2-bit blind `r` from `tape 0` and outputs `(r, r ^^^ stmt)` without
+    ever touching the prover's witness `w`! -/
+def xorCommitSim (stmt : BitVec 2) (tape : EntropyTape) : BitVec 2 × BitVec 2 :=
+  let r : BitVec 2 := BitVec.setWidth 2 (tape 0)
+  (r, r ^^^ stmt)
+
+private theorem xorCommitSim_exact_mass (stmt : BitVec 2) (v : BitVec 2 × BitVec 2) :
+    NNRat.equiv
+      (massAt (FinDist.map (xorCommitSim stmt) uniform4Tapes) v)
+      (if v.1 ^^^ v.2 = stmt then ⟨1, 4, by decide⟩ else NNRat.zero) := by
+  have hbase : xorSplitRel stmt (0#2, stmt) := by
+    unfold xorSplitRel; rw [BitVec.zero_xor]
+  have heq : xorCommitSim stmt = xorCommitView stmt (0#2, stmt) := by
+    funext t
+    unfold xorCommitSim xorCommitView
+    simp only [BitVec.zero_xor, BitVec.xor_comm stmt]
+  rw [heq]
+  exact xorCommit_exact_mass stmt (0#2, stmt) hbase v
+
+/-- Proved Simulator-Based Honest-Verifier Zero-Knowledge (`ZkWitnessHiding`) theorem for
+    the masked XOR-commitment protocol: `xorCommitSim` over `uniform4Tapes` reproduces the
+    verifier's view distribution identically for every valid `(stmt, w)`! -/
 theorem xorCommit_zkWitnessHiding :
     ZkWitnessHiding xorSplitRel uniform4Tapes xorCommitView := by
-  intro stmt w1 w2 hw1 hw2 v
+  refine ⟨xorCommitSim, uniform4Tapes, fun stmt w hw v => ?_⟩
   exact NNRat.equiv_trans
-    (xorCommit_exact_mass stmt w1 hw1 v)
-    (NNRat.equiv_symm (xorCommit_exact_mass stmt w2 hw2 v))
+    (xorCommit_exact_mass stmt w hw v)
+    (NNRat.equiv_symm (xorCommitSim_exact_mass stmt v))
 
 /-- Buggy protocol that leaks the prover's witness directly in the verifier view. -/
 def leakyWitnessView (_stmt : BitVec 2) (w : BitVec 2 × BitVec 2) (_tape : EntropyTape) :
     BitVec 2 × BitVec 2 :=
   w
 
-/-- Proved witness-leak counterexample: `leakyWitnessView` fails `ZkWitnessHiding`. -/
+/-- Proved witness-leak counterexample: `leakyWitnessView` fails simulator-based `ZkWitnessHiding`. -/
 theorem leakyWitnessView_not_zkWitnessHiding :
     ¬ ZkWitnessHiding xorSplitRel uniform4Tapes leakyWitnessView := by
   intro hzk
-  have h := hzk 0#2 (0#2, 0#2) (1#2, 1#2)
+  have h := zkWitnessHiding_implies_wi hzk
+    (stmt := 0#2) (w1 := (0#2, 0#2)) (w2 := (1#2, 1#2))
     (by unfold xorSplitRel; decide) (by unfold xorSplitRel; decide) (0#2, 0#2)
   have hne : ¬ NNRat.equiv
       (massAt (FinDist.map (leakyWitnessView 0#2 (0#2, 0#2)) uniform4Tapes) (0#2, 0#2))
       (massAt (FinDist.map (leakyWitnessView 0#2 (1#2, 1#2)) uniform4Tapes) (0#2, 0#2)) := by
     decide
   exact hne h
+
+/-- Keyed family of strictly unique-witness relations `w ^^^ k = stmt` (for `k = 0#2`,
+    this is literally `stmt = w`!). Every fixed `k` admits a UNIQUE witness `w = stmt ^^^ k`,
+    so naive witness-indistinguishability holds vacuously for every leaky protocol. -/
+def uniqueWitnessRelFamily (k stmt w : BitVec 2) : Prop :=
+  w ^^^ k = stmt
+
+theorem uniqueWitnessRelFamily_unique (k stmt w1 w2 : BitVec 2)
+    (h1 : uniqueWitnessRelFamily k stmt w1)
+    (h2 : uniqueWitnessRelFamily k stmt w2) : w1 = w2 := by
+  unfold uniqueWitnessRelFamily at h1 h2
+  have heq : w1 ^^^ k = w2 ^^^ k := h1.trans h2.symm
+  calc
+    w1 = w1 ^^^ 0#2 := by rw [BitVec.xor_zero]
+    _ = w1 ^^^ (k ^^^ k) := by rw [BitVec.xor_self]
+    _ = (w1 ^^^ k) ^^^ k := (BitVec.xor_assoc w1 k k).symm
+    _ = (w2 ^^^ k) ^^^ k := by rw [heq]
+    _ = w2 ^^^ (k ^^^ k) := BitVec.xor_assoc w2 k k
+    _ = w2 ^^^ 0#2 := by rw [BitVec.xor_self]
+    _ = w2 := by rw [BitVec.xor_zero]
+
+/-- Leaky view on a single 2-bit witness. -/
+def leakyUniqueWitnessView (_stmt w : BitVec 2) (_tape : EntropyTape) : BitVec 2 := w
+
+/-- Masked OTP view hiding a single 2-bit witness under a uniform blind from `tape 0`. -/
+def maskedUniqueWitnessView (_stmt w : BitVec 2) (tape : EntropyTape) : BitVec 2 :=
+  w ^^^ BitVec.setWidth 2 (tape 0)
+
+/-- Even on a family where EVERY relation has a strictly unique witness (including `k = 0#2`
+    where `stmt = w`), `leakyUniqueWitnessView` FAILS black-box simulator `ZkFamilyHVZK`! -/
+theorem leakyUniqueWitness_not_zkFamilyHVZK :
+    ¬ ZkFamilyHVZK uniqueWitnessRelFamily uniform4Tapes leakyUniqueWitnessView := by
+  rintro ⟨sim, simTapeD, hsim⟩
+  have h0 := hsim 0#2 0#2 0#2 (by unfold uniqueWitnessRelFamily; decide) 0#2
+  have h1 := hsim 1#2 0#2 1#2 (by unfold uniqueWitnessRelFamily; decide) 0#2
+  have h01 := NNRat.equiv_trans h0 (NNRat.equiv_symm h1)
+  have hne : ¬ NNRat.equiv
+      (massAt (FinDist.map (leakyUniqueWitnessView 0#2 0#2) uniform4Tapes) 0#2)
+      (massAt (FinDist.map (leakyUniqueWitnessView 0#2 1#2) uniform4Tapes) 0#2) := by
+    decide
+  exact hne h01
+
+/-- By contrast, `maskedUniqueWitnessView` PASSES black-box simulator `ZkFamilyHVZK` over the
+    entire unique-witness family via the uniform simulator `fun _ t => BitVec.setWidth 2 (t 0)`! -/
+theorem maskedUniqueWitness_passes_zkFamilyHVZK :
+    ZkFamilyHVZK uniqueWitnessRelFamily uniform4Tapes maskedUniqueWitnessView := by
+  refine ⟨fun _ t => BitVec.setWidth 2 (t 0), uniform4Tapes, fun k stmt w _ v => ?_⟩
+  unfold massAt
+  rw [probOf_map, probOf_map]
+  have hfun : (fun t : EntropyTape => decide (maskedUniqueWitnessView stmt w t = v)) =
+      (fun t : EntropyTape => decide (BitVec.setWidth 2 (t 0) = w ^^^ v)) := by
+    funext t
+    unfold maskedUniqueWitnessView
+    have hiff : (w ^^^ BitVec.setWidth 2 (t 0) = v) ↔ (BitVec.setWidth 2 (t 0) = w ^^^ v) := by
+      constructor
+      · intro h
+        calc
+          BitVec.setWidth 2 (t 0) = 0#2 ^^^ BitVec.setWidth 2 (t 0) := by rw [BitVec.zero_xor]
+          _ = (w ^^^ w) ^^^ BitVec.setWidth 2 (t 0) := by rw [BitVec.xor_self]
+          _ = w ^^^ (w ^^^ BitVec.setWidth 2 (t 0)) := BitVec.xor_assoc w w _
+          _ = w ^^^ v := by rw [h]
+      · intro h
+        rw [h, ← BitVec.xor_assoc, BitVec.xor_self, BitVec.zero_xor]
+    by_cases heq : BitVec.setWidth 2 (t 0) = w ^^^ v
+    · exact (decide_eq_true (hiff.mpr heq)).trans (decide_eq_true heq).symm
+    · exact (decide_eq_false (fun h => heq (hiff.mp h))).trans (decide_eq_false heq).symm
+  rw [hfun]
+  exact NNRat.equiv_trans (uniform4_indicator_mass (w ^^^ v))
+    (NNRat.equiv_symm (uniform4_indicator_mass v))
 
 /-! ============================================================================
     Core #7 (Part B): Pearl `do(x)` Structural Causal Models & Counterfactuals
@@ -1648,11 +2478,15 @@ def evalScm (scm : SCM) (u : ExogNoise) : VarAssign :=
   scm.equations.foldl (fun env eq => setVar env eq.var (eq.rhs env u)) (fun _ => 0)
 
 /-- Pearl's surgical `do(doVar = doVal)` graph mutilation operator:
-    overrides equation `doVar` with the constant `doVal` while keeping every other
-    structural equation and the exogenous noise `u` intact. -/
+    overrides equation `doVar` with the constant `doVal` if present, OR inserts
+    `{ var := doVar, rhs := fun _ _ => doVal }` at the head when `doVar` is absent from
+    `scm.equations`, guaranteeing `evalScm (intervene v val scm) u v = val` unconditionally! -/
 def intervene (doVar : Nat) (doVal : Int) (scm : SCM) : SCM :=
-  { equations := scm.equations.map (fun eq =>
-      if eq.var = doVar then { var := eq.var, rhs := fun _ _ => doVal } else eq) }
+  if scm.equations.any (fun eq => eq.var == doVar) then
+    { equations := scm.equations.map (fun eq =>
+        if eq.var = doVar then { var := eq.var, rhs := fun _ _ => doVal } else eq) }
+  else
+    { equations := { var := doVar, rhs := fun _ _ => doVal } :: scm.equations }
 
 /-- Counterfactual Twin-Run (Pearl Abduction-Action-Prediction):
     returns `(factualAssignment, counterfactualAssignment)` under the exact same
@@ -1667,29 +2501,128 @@ def individualCausalEffect (scm : SCM) (u : ExogNoise)
     (doVar outVar : Nat) (x0 x1 : Int) : Int :=
   evalScm (intervene doVar x1 scm) u outVar - evalScm (intervene doVar x0 scm) u outVar
 
-/-- Repeated `do`-intervention on the same variable overwrites the earlier intervention. -/
+private theorem foldl_preserves_var_of_absent (eqs : List StructuralEq) (u : ExogNoise)
+    (v : Nat) (env : VarAssign)
+    (habs : ∀ eq ∈ eqs, eq.var ≠ v) :
+    (eqs.foldl (fun e eq => setVar e eq.var (eq.rhs e u)) env) v = env v := by
+  induction eqs generalizing env with
+  | nil => rfl
+  | cons eq rest ih =>
+    simp only [List.foldl_cons]
+    have hne : eq.var ≠ v := habs eq (List.Mem.head _)
+    rw [ih (setVar env eq.var (eq.rhs env u)) (fun eq' h => habs eq' (List.Mem.tail _ h))]
+    have hne' : v ≠ eq.var := hne.symm
+    simp [setVar, hne']
+
+private theorem foldl_intervene_mapped_present (eqs : List StructuralEq) (u : ExogNoise)
+    (v : Nat) (val : Int) (env : VarAssign)
+    (hpres : eqs.any (fun eq => eq.var == v) = true) :
+    ((eqs.map (fun eq => if eq.var = v then { var := eq.var, rhs := fun _ _ => val } else eq)).foldl
+      (fun e eq => setVar e eq.var (eq.rhs e u)) env) v = val := by
+  induction eqs generalizing env with
+  | nil => simp at hpres
+  | cons eq rest ih =>
+    simp only [List.any_cons, Bool.or_eq_true, beq_iff_eq] at hpres
+    simp only [List.map_cons, List.foldl_cons]
+    by_cases heq : eq.var = v
+    · simp only [heq, ↓reduceIte]
+      by_cases hrest : rest.any (fun eq' => eq'.var == v) = true
+      · exact ih _ hrest
+      · have hrestF : rest.any (fun eq' => eq'.var == v) = false :=
+          Bool.eq_false_iff.mpr hrest
+        have habs : ∀ eq' ∈ (rest.map (fun eq =>
+            if eq.var = v then { var := eq.var, rhs := fun _ _ => val } else eq)), eq'.var ≠ v := by
+          intro eq' hmem
+          obtain ⟨orig, horig, rfl⟩ := List.mem_map.mp hmem
+          have hno : orig.var ≠ v := by
+            intro h
+            have htrue : rest.any (fun e => e.var == v) = true :=
+              List.any_eq_true.mpr ⟨orig, horig, beq_iff_eq.mpr h⟩
+            rw [hrestF] at htrue
+            exact Bool.noConfusion htrue
+          simp [hno]
+        rw [foldl_preserves_var_of_absent _ u v _ habs]
+        simp [setVar]
+    · simp only [heq, ↓reduceIte]
+      have hrest : rest.any (fun eq' => eq'.var == v) = true := by
+        rcases hpres with h1 | h2
+        · exact absurd h1 heq
+        · exact h2
+      exact ih _ hrest
+
+/-- Unconditional Pearl `do`-effectiveness theorem: intervening `do(v = val)` forces variable `v`
+    to evaluate to `val` for EVERY SCM `scm`, EVERY noise `u`, and EVERY variable `v`
+    (even when `v` was absent from `scm.equations`)! -/
+theorem evalScm_intervene_self (scm : SCM) (u : ExogNoise) (v : Nat) (val : Int) :
+    evalScm (intervene v val scm) u v = val := by
+  unfold evalScm intervene
+  by_cases hpres : scm.equations.any (fun eq => eq.var == v) = true
+  · simp only [hpres, ↓reduceIte]
+    exact foldl_intervene_mapped_present scm.equations u v val (fun _ => 0) hpres
+  · have hfalse : scm.equations.any (fun eq => eq.var == v) = false :=
+      Bool.eq_false_iff.mpr hpres
+    simp only [hfalse, Bool.false_eq_true, ↓reduceIte, List.foldl_cons]
+    have habs : ∀ eq ∈ scm.equations, eq.var ≠ v := by
+      intro eq hmem heq
+      have htrue : scm.equations.any (fun e => e.var == v) = true :=
+        List.any_eq_true.mpr ⟨eq, hmem, beq_iff_eq.mpr heq⟩
+      rw [hfalse] at htrue
+      exact Bool.noConfusion htrue
+    rw [foldl_preserves_var_of_absent scm.equations u v _ habs]
+    simp [setVar]
+
+private theorem map_intervene_idempotent (eqs : List StructuralEq) (doVar : Nat) (v1 v2 : Int) :
+    (eqs.map (fun eq => if eq.var = doVar then { var := eq.var, rhs := fun _ _ => v1 } else eq)).map
+      (fun eq => if eq.var = doVar then { var := eq.var, rhs := fun _ _ => v2 } else eq) =
+    eqs.map (fun eq => if eq.var = doVar then { var := eq.var, rhs := fun _ _ => v2 } else eq) := by
+  induction eqs with
+  | nil => rfl
+  | cons eq rest ih =>
+    by_cases h : eq.var = doVar <;> simp [h, ih]
+
+private theorem map_intervene_of_absent (eqs : List StructuralEq) (doVar : Nat) (v2 : Int)
+    (habs : ∀ eq ∈ eqs, eq.var ≠ doVar) :
+    eqs.map (fun eq => if eq.var = doVar then { var := eq.var, rhs := fun _ _ => v2 } else eq) = eqs := by
+  induction eqs with
+  | nil => rfl
+  | cons eq rest ih =>
+    have hne : eq.var ≠ doVar := habs eq (List.Mem.head _)
+    simp [hne, ih (fun eq' h => habs eq' (List.Mem.tail _ h))]
+
+/-- Repeated `do`-intervention on the same variable overwrites the earlier intervention
+    (whether or not `doVar` originally appeared in `scm.equations`). -/
 theorem intervene_overwrite (scm : SCM) (u : ExogNoise) (doVar : Nat) (v1 v2 : Int) :
     evalScm (intervene doVar v2 (intervene doVar v1 scm)) u =
       evalScm (intervene doVar v2 scm) u := by
-  unfold evalScm intervene
-  dsimp only
-  suffices ∀ (eqs : List StructuralEq) (env : VarAssign),
-      ((eqs.map (fun eq => if eq.var = doVar then { var := eq.var, rhs := fun _ _ => v1 } else eq)).map
-        (fun eq => if eq.var = doVar then { var := eq.var, rhs := fun _ _ => v2 } else eq)).foldl
-        (fun e eq => setVar e eq.var (eq.rhs e u)) env =
-      (eqs.map (fun eq => if eq.var = doVar then { var := eq.var, rhs := fun _ _ => v2 } else eq)).foldl
-        (fun e eq => setVar e eq.var (eq.rhs e u)) env by
-    exact this scm.equations (fun _ => 0)
-  intro eqs
-  induction eqs with
-  | nil => intro env; rfl
-  | cons eq rest ih =>
-    intro env
-    by_cases h : eq.var = doVar
-    · simp only [List.map_cons, h, ↓reduceIte, List.foldl_cons]
-      exact ih _
-    · simp only [List.map_cons, h, ↓reduceIte, List.foldl_cons]
-      exact ih _
+  have heq : intervene doVar v2 (intervene doVar v1 scm) = intervene doVar v2 scm := by
+    unfold intervene
+    by_cases hpres : scm.equations.any (fun eq => eq.var == doVar) = true
+    · simp only [hpres, ↓reduceIte]
+      have hpres1 : (scm.equations.map (fun eq =>
+          if eq.var = doVar then { var := eq.var, rhs := fun _ _ => v1 } else eq)).any
+          (fun eq => eq.var == doVar) = true := by
+        obtain ⟨eq, hmem, hvar⟩ := List.any_eq_true.mp hpres
+        have hv : eq.var = doVar := beq_iff_eq.mp hvar
+        refine List.any_eq_true.mpr ⟨{ var := eq.var, rhs := fun _ _ => v1 }, ?_, hvar⟩
+        have hitem : (if eq.var = doVar then { var := eq.var, rhs := fun _ _ => v1 } else eq) =
+            { var := eq.var, rhs := fun _ _ => v1 } := by simp [hv]
+        rw [← hitem]
+        exact List.mem_map_of_mem hmem
+      simp only [hpres1, ↓reduceIte, map_intervene_idempotent]
+    · have hfalse : scm.equations.any (fun eq => eq.var == doVar) = false :=
+        Bool.eq_false_iff.mpr hpres
+      simp only [hfalse, Bool.false_eq_true, ↓reduceIte]
+      have hpres1 : ({ var := doVar, rhs := fun _ _ => v1 } :: scm.equations).any
+          (fun eq => eq.var == doVar) = true := by simp
+      simp only [hpres1, ↓reduceIte, List.map_cons]
+      have habs : ∀ eq ∈ scm.equations, eq.var ≠ doVar := by
+        intro eq hmem heq
+        have htrue : scm.equations.any (fun e => e.var == doVar) = true :=
+          List.any_eq_true.mpr ⟨eq, hmem, beq_iff_eq.mpr heq⟩
+        rw [hfalse] at htrue
+        exact Bool.noConfusion htrue
+      rw [map_intervene_of_absent scm.equations doVar v2 habs]
+  rw [heq]
 
 /-! ### Concrete Confounder SCM & Causal Intervention ≠ Observation Theorem -/
 
@@ -1798,46 +2731,111 @@ theorem quotedSpec_depth_le_level :
   | _, .metaSpec _ inner hlt =>
     Nat.succ_le_of_lt (Nat.lt_of_le_of_lt (quotedSpec_depth_le_level inner) hlt)
 
-/-- No `QuotedSpec` can contain a strictly higher-or-equal level inner spec (anti-paradox law). -/
-theorem quotedSpec_no_self_level {lvl : StratLevel} (h : lvl < lvl) : False :=
-  Nat.lt_irrefl lvl h
+/-- Direct and transitive proper sub-quotation relation over `QuotedSpec`. -/
+inductive QuotedSubterm : {l1 l2 : StratLevel} → QuotedSpec l1 → QuotedSpec l2 → Prop where
+  | step {l1 l2 : StratLevel} (ws : List U64) (inner : QuotedSpec l1) (hlt : l1 < l2) :
+      QuotedSubterm inner (.metaSpec ws inner hlt)
+  | trans {l1 l2 l3 : StratLevel} {a : QuotedSpec l1} {b : QuotedSpec l2} {c : QuotedSpec l3} :
+      QuotedSubterm a b → QuotedSubterm b c → QuotedSubterm a c
 
-/-- Stratified satisfaction relation:
+/-- Every proper sub-quotation strictly decreases BOTH stratification level and nesting depth. -/
+theorem quotedSubterm_level_lt {l1 l2 : StratLevel} {a : QuotedSpec l1} {b : QuotedSpec l2}
+    (h : QuotedSubterm a b) : l1 < l2 ∧ a.depth < b.depth := by
+  induction h with
+  | step _ _ hlt => exact ⟨hlt, Nat.lt_succ_self _⟩
+  | trans _ _ ih1 ih2 => exact ⟨Nat.lt_trans ih1.1 ih2.1, Nat.lt_trans ih1.2 ih2.2⟩
+
+/-- Anti-paradox theorem (structural impossibility of self-inclusion):
+    NO `QuotedSpec lvl` can ever contain itself directly or transitively as a sub-quotation! -/
+theorem quotedSpec_no_self_level {lvl : StratLevel} (q : QuotedSpec lvl) :
+    ¬ QuotedSubterm q q := by
+  intro h
+  exact Nat.lt_irrefl lvl (quotedSubterm_level_lt h).1
+
+/-- No object-level `q : QuotedSpec 0` can ever quote or contain any inner `QuotedSpec`! -/
+theorem quotedSpec_zero_no_subterm (q : QuotedSpec 0) :
+    ¬ ∃ (lvl' : StratLevel) (q' : QuotedSpec lvl'), QuotedSubterm q' q := by
+  rintro ⟨lvl', q', hsub⟩
+  exact Nat.not_lt_zero lvl' (quotedSubterm_level_lt hsub).1
+
+/-- Semantic reflection link connecting a meta-level specification `(metaWs, metaSpec)` directly
+    to the quoted wire representation `innerWs` of its strictly lower-level inner spec:
+    - `innerWs` fits within the constitutional `MAX_ARRAY_LEN` ABI bound (`1 ≤ len ≤ MAX_ARRAY_LEN`).
+    - For a pure meta-spec (e.g. proof checker or compiler), `{ arrays := [innerWs], scalars := [] }`
+      lies in `pureDomain d` so the meta-binary actually executes and halts validly on `innerWs`!
+    - For a stateful machine/compose meta-spec, `innerWs` is embedded verbatim inside `metaWs`. -/
+def MetaLinksInner (metaWs innerWs : List U64) (metaSpec : WrelaSpec) : Prop :=
+  1 ≤ innerWs.length ∧ innerWs.length ≤ MAX_ARRAY_LEN ∧
+  match metaSpec with
+  | .pure d => pureDomain d { arrays := [innerWs], scalars := [] }
+  | .machine _ | .compose _ => ∃ pre suf, metaWs = pre ++ innerWs ++ suf
+
+/-- Stratified satisfaction relation with mandatory `NonVacuous spec` and explicit `MetaLinksInner`
+    binding to `inner.wireWords`:
     - Level `0`: `wireWords` decodes via `decodeSpecWire` to a canonical `WrelaSpec` satisfied
-      by `bin` with a valid budget-compliant `CostBound`.
-    - Level `lvl > 0`: `wireWords` decodes to a canonical `WrelaSpec` satisfied by `bin` AND
-      the strictly lower-level quoted spec `inner` (`lvl' < lvl`) is itself satisfiable.
+      by `bin` with a valid budget-compliant `CostBound` AND `NonVacuous spec`.
+    - Level `lvl > 0`: `wireWords` decodes to a non-vacuous canonical `WrelaSpec` satisfied by
+      `bin`, `MetaLinksInner ws inner.wireWords spec` links the meta-spec to `inner.wireWords`,
+      AND the strictly lower-level quoted spec `inner` (`lvl' < lvl`) is itself satisfiable.
     Structurally recursive on `QuotedSpec`, terminating unconditionally. -/
 def stratifiedSatisfies (lvl : StratLevel) : QuotedSpec lvl → List (BitVec 32) → Prop
   | .base ws, bin =>
     ∃ spec cb,
       decodeSpecWire ws = some spec ∧
       TotalCorrect spec bin cb ∧
-      WithinBudget spec cb
+      WithinBudget spec cb ∧
+      NonVacuous spec
   | .metaSpec ws inner _, bin =>
     (∃ spec cb,
       decodeSpecWire ws = some spec ∧
       TotalCorrect spec bin cb ∧
-      WithinBudget spec cb) ∧
+      WithinBudget spec cb ∧
+      NonVacuous spec ∧
+      MetaLinksInner ws inner.wireWords spec) ∧
     ∃ innerBin, stratifiedSatisfies _ inner innerBin
 
-/-- A level-0 quoted spec is satisfied iff its decoded canonical `WrelaSpec` is satisfied. -/
+/-- A level-0 quoted spec is satisfied iff its decoded canonical `WrelaSpec` is non-vacuous
+    and satisfied within budget. -/
 theorem stratifiedSatisfies_base_iff (ws : List U64) (bin : List (BitVec 32)) :
     stratifiedSatisfies 0 (.base ws) bin ↔
-      ∃ spec cb, decodeSpecWire ws = some spec ∧ TotalCorrect spec bin cb ∧ WithinBudget spec cb :=
+      ∃ spec cb, decodeSpecWire ws = some spec ∧ TotalCorrect spec bin cb ∧
+        WithinBudget spec cb ∧ NonVacuous spec :=
   Iff.rfl
 
-/-- Lifting a satisfied level-`lvl'` spec together with a satisfied meta-spec to strictly higher
-    level `lvl` (`lvl' < lvl`). -/
+/-- Lifting a satisfied level-`lvl'` spec together with a linked, non-vacuous meta-spec to
+    strictly higher level `lvl` (`lvl' < lvl`). -/
 theorem stratifiedSatisfies_meta_intro {lvl lvl' : StratLevel} (hlt : lvl' < lvl)
     (ws : List U64) (inner : QuotedSpec lvl')
     (bin innerBin : List (BitVec 32))
-    (hmeta : ∃ spec cb, decodeSpecWire ws = some spec ∧ TotalCorrect spec bin cb ∧ WithinBudget spec cb)
+    (hmeta : ∃ spec cb,
+      decodeSpecWire ws = some spec ∧ TotalCorrect spec bin cb ∧
+      WithinBudget spec cb ∧ NonVacuous spec ∧ MetaLinksInner ws inner.wireWords spec)
     (hinner : stratifiedSatisfies lvl' inner innerBin) :
     stratifiedSatisfies lvl (.metaSpec ws inner hlt) bin :=
   ⟨hmeta, innerBin, hinner⟩
 
-/-- Connecting Stage-2 `CheckerSound` to level-0 `stratifiedSatisfies`:
+/-- Reflection execution soundness: whenever a pure meta-spec satisfies `stratifiedSatisfies`,
+    the meta-binary `bin` provably executes on `inner.wireWords` and halts with a valid output! -/
+theorem stratifiedSatisfies_pure_meta_runs_on_inner {lvl lvl' : StratLevel} {hlt : lvl' < lvl}
+    {ws : List U64} {inner : QuotedSpec lvl'} {bin : List (BitVec 32)} {d : PureSpecDef}
+    (hsat : stratifiedSatisfies lvl (.metaSpec ws inner hlt) bin)
+    (hdec : decodeSpecWire ws = some (.pure d)) :
+    ∃ (cb : CostBound) (steps : Nat) (s' : MachineState),
+      stepN steps (initPureState bin { arrays := [inner.wireWords], scalars := [] }) = some s' ∧
+      s'.pc = HALT_ADDR ∧
+      s'.cost.le (cb.eval inner.wireWords.length) ∧
+      denotePureValid d { arrays := [inner.wireWords], scalars := [] }
+        (if d.outIsArray then readOutWordsAt standardFrame.outBase s'.mem d.outWords
+         else [s'.getReg .x10]) := by
+  obtain ⟨⟨spec, cb, hdec', htc, _, _, hlink⟩, _⟩ := hsat
+  rw [hdec, Option.some.injEq] at hdec'
+  subst hdec'
+  obtain ⟨_, _, hrun⟩ := htc
+  obtain ⟨_, _, hdom⟩ := hlink
+  obtain ⟨steps, s', hstep, hhalt, hcost, hval⟩ := hrun { arrays := [inner.wireWords], scalars := [] } hdom
+  exact ⟨cb, steps, s', hstep, hhalt, hcost, hval⟩
+
+/-- Connecting Stage-2 `CheckerSound` to level-0 `stratifiedSatisfies` (preserving `NonVacuous spec`):
     whenever a verified RV64IM checker accepts a valid payload `(spec, candWords, candBound)`
     whose prefix wire bytes `specWire` decode to `spec`, `candWords` satisfies `QuotedSpec.base specWire`. -/
 theorem checkerSound_certifies_base_quoted
@@ -1896,15 +2894,15 @@ theorem checkerSound_certifies_base_quoted
         rw [hnoCode s'' (stepN_code hrun') hhalt'] at hrun
         cases hrun
   subst heqState
-  obtain ⟨spec', cw', cb', hdec', htc, hwb, _⟩ := hok hacc
+  obtain ⟨spec', cw', cb', hdec', htc, hwb, hnv⟩ := hok hacc
   rw [hdecIn, Option.some.injEq, Prod.mk.injEq, Prod.mk.injEq] at hdec'
   obtain ⟨rfl, rfl, rfl⟩ := hdec'
-  exact ⟨spec, candBound, hdecSpec, htc, hwb⟩
+  exact ⟨spec, candBound, hdecSpec, htc, hwb, hnv⟩
 
 /-! ### Runtime Verifiable Delegation (`verify_cert`) -/
 
-/-- Canonical behavior identifier digest (`BehaviorId`). -/
-abbrev BehaviorId := U64
+/-- Canonical 256-bit cryptographic behavior identifier digest (`BehaviorId`, BLAKE3/SHA-256 width). -/
+abbrev BehaviorId := BitVec 256
 
 /-- Runtime certificate verifier interface (`verify_cert(behavior_id, in, out, cert)`). -/
 structure CertVerifier (In Out Cert : Type) where
