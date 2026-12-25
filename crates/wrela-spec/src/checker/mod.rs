@@ -1,4 +1,5 @@
 mod lower;
+mod v3;
 mod validate;
 
 use std::collections::{HashMap, HashSet};
@@ -12,6 +13,7 @@ use crate::sha256::BehaviorId;
 use crate::token::Span;
 
 use self::lower::{check_compose_spec, check_machine_spec, check_pure_spec};
+pub use self::v3::{CANONICAL_TARGETS, target_wire_id};
 
 pub const MAX_ARRAY_LEN: u64 = 1024;
 pub const MAX_BITSET_WIDTH: u64 = 64;
@@ -684,6 +686,93 @@ impl LoweredSpec {
     }
 }
 
+/// Kind of primary specification block across v2, v3, v4, and v5.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ExtendedSpecKind {
+    #[default]
+    Pure,
+    Machine,
+    Compose,
+    Stream,
+    Relate,
+    Protocol,
+    Crn,
+    Vocab,
+    AsyncCompose,
+}
+
+/// Extracted metadata for an external service port (`extern port` / `assume`, marked `[ASSUMED]`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExternPortMeta {
+    pub name: String,
+    pub effects: Vec<String>,
+    pub events: Vec<String>,
+    pub assumptions: Vec<String>,
+}
+
+/// Typed `deploy telemetry { ... }` configuration extracted for `wrela-serve` / `wrela-obs`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DeployTelemetryConfig {
+    pub retention_secs: u64,
+    pub retention_ns: u64,
+    pub max_size_bytes: u64,
+    pub replays: String,
+    pub sink: String,
+    pub sink_endpoint: Option<String>,
+}
+
+/// Typed `deploy topology { ... }` configuration extracted for distributed deployments.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DeployTopologyConfig {
+    pub nodes: Option<u64>,
+    pub replicas: Vec<(String, u64)>,
+    pub failure_domains: Option<String>,
+    pub placements: Vec<(String, String)>,
+    pub transports: Vec<(String, String)>,
+    pub coord: Option<(u64, u64)>,
+    pub neighborhood: Option<u64>,
+    pub max_wire_length: Option<u64>,
+}
+
+/// Typed `deploy optimize` / `critic` configuration (`[CRITIC]` objectives).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DeployOptimizeConfig {
+    pub is_pareto: bool,
+    pub goals: Vec<(String, String)>,
+    pub critics: Vec<String>,
+}
+
+/// Additive v3/v4/v5 metadata extracted alongside `LoweredSpec` without altering v2 variants.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct SpecV3Metadata {
+    pub is_v3_plus: bool,
+    pub has_v3_plus_behavior: bool,
+    pub has_v3_plus_deploy: bool,
+    pub spec_kind: ExtendedSpecKind,
+    pub stratification_level: u64,
+    pub secret_fields: Vec<String>,
+    pub secret_word_indices: Vec<usize>,
+    pub linear_types: Vec<String>,
+    pub extern_ports: Vec<ExternPortMeta>,
+    pub vocab_imports: Vec<String>,
+    pub has_critic: bool,
+    pub deploy_telemetry: Option<DeployTelemetryConfig>,
+    pub deploy_topology: Option<DeployTopologyConfig>,
+    pub deploy_optimize: Option<DeployOptimizeConfig>,
+    pub target_isa: Option<String>,
+    pub recover_steps: Option<u64>,
+    pub productive_stream: bool,
+    pub stream_within_steps: Option<BudgetExpr>,
+    pub has_hyperproperty: bool,
+    pub has_persist_barrier: bool,
+    pub has_ode: bool,
+    pub erased_bits_budget: Option<u64>,
+    pub queries_budget: Option<u64>,
+    pub delta_len_budget: Option<u64>,
+    pub deadline_ns: Option<u64>,
+    pub jitter_ns: Option<u64>,
+}
+
 /// Output of static checking and direct open-world lowering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckOutput {
@@ -692,11 +781,16 @@ pub struct CheckOutput {
     pub explicit_step_budget: Option<BudgetExprAst>,
     pub explicit_effect_budget: Option<u64>,
     pub effective_max_hops: Option<u64>,
+    pub v3_meta: SpecV3Metadata,
 }
 
-/// Typechecks `file`, runs dead-guard, vacuity, budget, and composition routing checks,
-/// and directly lowers the primary specification to `LoweredSpec`.
+/// Typechecks `file`, runs dead-guard, vacuity, budget, composition, linearity, secrecy,
+/// productivity, and stratification checks, and directly lowers into `LoweredSpec` + `SpecV3Metadata`.
 pub fn check_file(file: &SpecFile) -> Result<CheckOutput, SpecError> {
+    if file.has_v3_plus_behavior() {
+        return v3::check_v3_file(file);
+    }
+
     let mut pures: Vec<&PureSpec> = Vec::new();
     let mut machines: Vec<&MachineSpec> = Vec::new();
     let mut composes: Vec<&ComposeSpec> = Vec::new();
@@ -733,6 +827,7 @@ pub fn check_file(file: &SpecFile) -> Result<CheckOutput, SpecError> {
                 composes.push(c);
             }
             TopItem::Deploy(d) => deploys.push(d),
+            _ => return v3::check_v3_file(file),
         }
     }
 
@@ -754,7 +849,7 @@ pub fn check_file(file: &SpecFile) -> Result<CheckOutput, SpecError> {
         });
     }
 
-    if let Some(&compose) = composes.first() {
+    let mut out = if let Some(&compose) = composes.first() {
         if !pures.is_empty() {
             return Err(SpecError::InvalidComposition {
                 span: pures[0].span,
@@ -787,10 +882,8 @@ pub fn check_file(file: &SpecFile) -> Result<CheckOutput, SpecError> {
                 });
             }
         }
-        return check_compose_spec(compose, &machines, &deploy_map);
-    }
-
-    if pures.len() + machines.len() > 1 {
+        check_compose_spec(compose, &machines, &deploy_map)?
+    } else if pures.len() + machines.len() > 1 {
         let extra_span = if pures.len() > 1 {
             pures[1].span
         } else if machines.len() > 1 {
@@ -803,9 +896,7 @@ pub fn check_file(file: &SpecFile) -> Result<CheckOutput, SpecError> {
             message: "expected at most one 'spec' or 'machine' declaration per file without 'compose'"
                 .to_string(),
         });
-    }
-
-    if let Some(&pure) = pures.first() {
+    } else if let Some(&pure) = pures.first() {
         for d in &deploys {
             if d.name.node != pure.name.node {
                 return Err(SpecError::UnboundIdent {
@@ -815,7 +906,7 @@ pub fn check_file(file: &SpecFile) -> Result<CheckOutput, SpecError> {
             }
         }
         let deploy = deploy_map.get(pure.name.node.as_str()).copied();
-        check_pure_spec(pure, deploy)
+        check_pure_spec(pure, deploy)?
     } else if let Some(&machine) = machines.first() {
         for d in &deploys {
             if d.name.node != machine.name.node {
@@ -826,13 +917,34 @@ pub fn check_file(file: &SpecFile) -> Result<CheckOutput, SpecError> {
             }
         }
         let deploy = deploy_map.get(machine.name.node.as_str()).copied();
-        check_machine_spec(machine, deploy)
+        check_machine_spec(machine, deploy)?
     } else {
         let span = deploys.first().map_or(Span::new(1, 1, 0, 0), |d| d.span);
-        Err(SpecError::VacuousSpec {
+        return Err(SpecError::VacuousSpec {
             span,
             message: "file contains 'deploy' without a matching 'spec', 'machine', or 'compose'"
                 .to_string(),
-        })
+        });
+    };
+
+    // If a pure v2 spec carries v3+ deploy clauses (telemetry, topology, target, optimize, critic),
+    // validate and attach those into `v3_meta` while keeping v2 `BehaviorId` 100% untouched.
+    if file.has_v3_plus_deploy() {
+        out.v3_meta.is_v3_plus = true;
+        out.v3_meta.has_v3_plus_deploy = true;
+        let empty_params = HashMap::new();
+        let empty_arrs = HashMap::new();
+        let min_n = out.lowered.size_range().0.max(1);
+        for d in &deploys {
+            let _ = v3::validate_and_extract_deploy_meta(
+                d,
+                &empty_params,
+                &empty_arrs,
+                min_n,
+                &mut out.v3_meta,
+            )?;
+        }
     }
+
+    Ok(out)
 }

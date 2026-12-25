@@ -14,11 +14,12 @@ use super::validate::{
 };
 use super::{
     ArithOp, CheckOutput, CmpOp, DEFAULT_COMPOSE_BUDGET, DEFAULT_MACHINE_BUDGET, DEFAULT_MAX_HOPS,
-    DEFAULT_PURE_BUDGET, EffectMeta, HandlerMeta, LoweredComposeSpec, LoweredEmitDef,
-    LoweredExposedEffect, LoweredExposedHandler, LoweredHandlerDef, LoweredMachineSpec,
-    LoweredPickDef, LoweredPureSpec, LoweredRouteEdge, LoweredSpec, LoweredStateUpdate,
-    MAX_ARRAY_LEN, MAX_EFFECT_ARGS, MAX_EFFECTS, MAX_HANDLER_ARGS, MAX_HOPS_LIMIT,
-    MAX_PURE_ABI_ARGS, PureArrayMeta, StateFieldMeta, TiePolicy, Type, WExpr, WPred,
+    DEFAULT_PURE_BUDGET, EffectMeta, ExtendedSpecKind, HandlerMeta, LoweredComposeSpec,
+    LoweredEmitDef, LoweredExposedEffect, LoweredExposedHandler, LoweredHandlerDef,
+    LoweredMachineSpec, LoweredPickDef, LoweredPureSpec, LoweredRouteEdge, LoweredSpec,
+    LoweredStateUpdate, MAX_ARRAY_LEN, MAX_EFFECT_ARGS, MAX_EFFECTS, MAX_HANDLER_ARGS,
+    MAX_HOPS_LIMIT, MAX_PURE_ABI_ARGS, PureArrayMeta, SpecV3Metadata, StateFieldMeta, TiePolicy,
+    Type, WExpr, WPred,
 };
 
 // ---------------------------------------------------------------------------
@@ -279,6 +280,10 @@ pub(super) fn check_pure_spec(
         explicit_step_budget: budgets.explicit_steps,
         explicit_effect_budget: None,
         effective_max_hops: None,
+        v3_meta: SpecV3Metadata {
+            spec_kind: ExtendedSpecKind::Pure,
+            ..SpecV3Metadata::default()
+        },
     })
 }
 
@@ -306,6 +311,10 @@ pub(super) fn check_machine_spec(
         explicit_step_budget: checked.explicit_steps,
         explicit_effect_budget: checked.explicit_effects,
         effective_max_hops: None,
+        v3_meta: SpecV3Metadata {
+            spec_kind: ExtendedSpecKind::Machine,
+            ..SpecV3Metadata::default()
+        },
     })
 }
 
@@ -933,6 +942,13 @@ fn check_and_lower_handler(
                             value: val_w,
                         });
                     }
+                    LValue::Chain { span, .. } => {
+                        return Err(SpecError::Type {
+                            span: *span,
+                            message: "chained lvalue update is not supported in v2 lowering"
+                                .to_string(),
+                        });
+                    }
                 }
             }
             HandlerStmt::Emit { port, args, span } => {
@@ -1001,6 +1017,13 @@ fn check_and_lower_handler(
                 }
             }
             HandlerStmt::Label(_) => {}
+            other => {
+                return Err(SpecError::Parse {
+                    span: stmt_span(other),
+                    message: "extended v3+ handler statement is not supported in v2 lowering"
+                        .to_string(),
+                });
+            }
         }
     }
 
@@ -1036,10 +1059,14 @@ fn check_and_lower_handler(
 
 fn stmt_span(stmt: &HandlerStmt) -> Span {
     match stmt {
-        HandlerStmt::Require(e) => e.span,
-        HandlerStmt::Pick { span, .. }
+        HandlerStmt::Require(e) | HandlerStmt::Ensure(e) => e.span,
+        HandlerStmt::Let { span, .. }
+        | HandlerStmt::Pick { span, .. }
+        | HandlerStmt::Declassify { span, .. }
+        | HandlerStmt::PersistBarrier { span }
         | HandlerStmt::Next { span, .. }
         | HandlerStmt::Emit { span, .. }
+        | HandlerStmt::If { span, .. }
         | HandlerStmt::Reply { span, .. } => *span,
         HandlerStmt::Label(s) => s.span,
     }
@@ -1640,6 +1667,10 @@ pub(super) fn check_compose_spec(
         explicit_step_budget: budgets.explicit_steps,
         explicit_effect_budget: budgets.explicit_effects,
         effective_max_hops: Some(effective_max_hops),
+        v3_meta: SpecV3Metadata {
+            spec_kind: ExtendedSpecKind::Compose,
+            ..SpecV3Metadata::default()
+        },
     })
 }
 
@@ -1758,19 +1789,20 @@ fn infer_lowered_type(expr: &Expr, ctx: &LowerCtx<'_>, bvars: &[(String, Type)])
             tmp.push((var.node.clone(), v_ty));
             infer_lowered_type(&body.node, ctx, &tmp)
         }
-        Expr::Binary { op, .. } => match op {
-            BinOp::Iff
-            | BinOp::Implies
-            | BinOp::Or
-            | BinOp::And
-            | BinOp::Eq
-            | BinOp::Ne
-            | BinOp::Lt
-            | BinOp::Le
-            | BinOp::Gt
-            | BinOp::Ge => Type::Bool,
-            _ => Type::U64,
-        },
+        Expr::Binary {
+            op:
+                BinOp::Iff
+                | BinOp::Implies
+                | BinOp::Or
+                | BinOp::And
+                | BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge,
+            ..
+        } => Type::Bool,
         Expr::Var(name) => {
             if let Some((_, ty)) = lookup_bvar(name, bvars) {
                 return ty;
@@ -1817,6 +1849,7 @@ fn infer_lowered_type(expr: &Expr, ctx: &LowerCtx<'_>, bvars: &[(String, Type)])
                 .map_or(Type::U64, |&(_, ty)| ty),
             _ => Type::U64,
         },
+        _ => Type::U64,
     }
 }
 
@@ -2161,6 +2194,7 @@ fn lower_expr(expr: &Expr, ctx: &LowerCtx<'_>, bvars: &mut Vec<(String, Type)>) 
             then_expr: Box::new(WExpr::Lit(1)),
             else_expr: Box::new(WExpr::Lit(0)),
         },
+        _ => WExpr::Lit(0),
     }
 }
 

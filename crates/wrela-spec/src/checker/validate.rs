@@ -155,6 +155,10 @@ pub(super) fn resolve_type(
             }
             Ok(Type::Bitset { width: w })
         }
+        other => Err(SpecError::Type {
+            span: ty.span,
+            message: format!("type {other:?} is not supported in v2 lowering"),
+        }),
     }
 }
 
@@ -264,6 +268,7 @@ pub(super) fn resolve_budgets(
                 }
                 inline_effects = Some((*max_effects, *span));
             }
+            _ => {}
         }
     }
 
@@ -303,6 +308,7 @@ pub(super) fn resolve_budgets(
                     }
                     deploy_effects = Some((*max_effects, *span));
                 }
+                _ => {}
             }
         }
     }
@@ -630,6 +636,12 @@ fn validate_and_lower_budget_expr(
                         message: "constant budget term overflow".to_string(),
                     }
                 })?;
+            }
+            _ => {
+                return Err(SpecError::InvalidDomain {
+                    span: term.span,
+                    message: "extended v3 budget term cannot be lowered in v2 mode".to_string(),
+                });
             }
         }
     }
@@ -1289,6 +1301,10 @@ fn check_expr_inner(expr: &Spanned<Expr>, env: &mut Env) -> Result<Type, SpecErr
                 }
             }
         }
+        other => Err(SpecError::Type {
+            span: expr.span,
+            message: format!("expression {other:?} is not supported in v2 typechecking"),
+        }),
     }
 }
 

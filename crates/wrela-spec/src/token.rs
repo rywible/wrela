@@ -64,6 +64,7 @@ pub enum LexErrorKind {
     IntOverflow,
     InvalidHexLiteral,
     InvalidIntSuffix,
+    FloatLiteralForbidden,
     UnterminatedString,
     InvalidEscape,
     UnexpectedChar,
@@ -84,13 +85,18 @@ impl fmt::Display for LexError {
 
 impl std::error::Error for LexError {}
 
-/// All tokens defined in `wrela/GRAMMAR.md` (v2).
+/// All tokens defined in `wrela/GRAMMAR.md` (v2) and `docs/V3_V4_GRAMMAR_SPEC.md` (v3+v4+v5).
 ///
-/// Note: `ok` is intentionally NOT a reserved keyword — it lexes as `TokenKind::Ident("ok")`
-/// and is recognized contextually inside `reply ok(...)` by the parser.
+/// Contextual keywords (`ok`, `target`, `chunk`, `step`, `channel`, `level`, `d`, `dt`,
+/// `queries`, `expected_steps`, `erased_bits`, `minimize`, `maximize`, `pareto`, `dataset`,
+/// `min_samples`, `confidence`, `metric`, `with`, `under`, `jitter`, `nodes`, `replicas`,
+/// `failure_domains`, `placement`, `transport`, `coord`, `neighborhood`, `max_wire_length`,
+/// `retention`, `max_size`, `replays`, `sink`, `incentive_compatible`, `nash_equilibrium`,
+/// `accountable`) lex as `TokenKind::Ident` and are recognized contextually by the parser,
+/// preserving 100% v2 backward compatibility.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenKind {
-    // Keywords
+    // v2 keywords (preserved verbatim)
     KwSpec,
     KwMachine,
     KwCompose,
@@ -156,6 +162,97 @@ pub enum TokenKind {
     KwBitset,
     KwResult,
 
+    // v3 keywords
+    KwU8,
+    KwI64,
+    KwBytes,
+    KwFixed,
+    KwRat,
+    KwReal,
+    KwMap,
+    KwSet,
+    KwOption,
+    KwDist,
+    KwEntropyType,
+    KwStruct,
+    KwEnum,
+    KwDef,
+    KwStream,
+    KwWithin,
+    KwUnbounded,
+    KwSecret,
+    KwPublic,
+    KwDeclassify,
+    KwHyper,
+    KwHyperproperty,
+    KwConstantTime,
+    KwDiffPrivate,
+    KwVocab,
+    KwImport,
+    KwExtern,
+    KwPort,
+    KwEvent,
+    KwAssume,
+    KwEntropy,
+    KwProb,
+    KwExpected,
+    KwDo,
+    KwOver,
+    KwOptimize,
+    KwCritic,
+    KwTelemetry,
+
+    // v4 keywords
+    KwInductive,
+    KwCase,
+    KwRelate,
+    KwRoundtrip,
+    KwLinear,
+    KwOwns,
+    KwRegion,
+    KwEmp,
+    KwDisjoint,
+    KwRecover,
+    KwVia,
+    KwProtocol,
+    KwRole,
+    KwFrom,
+    KwTo,
+    KwWhen,
+    KwAsync,
+    KwChan,
+    KwSpawn,
+    KwNew,
+    KwPrincipal,
+    KwFaultModel,
+    KwNetworkModel,
+    KwAtMost,
+    KwOf,
+    KwFaulty,
+    KwAmong,
+    KwHappensBefore,
+    KwAlways,
+    KwEventually,
+    KwUntil,
+    KwFair,
+    KwUtility,
+    KwRefines,
+    KwKnows,
+    KwCommonKnowledge,
+    KwSpecType,
+    KwCert,
+    KwPersistBarrier,
+    KwStratified,
+    KwTopology,
+
+    // v5 keywords
+    KwBag,
+    KwCrn,
+    KwPopulation,
+    KwRule,
+    KwRate,
+    KwOde,
+
     // Identifiers and literals
     Ident(String),
     Int(u64),
@@ -173,9 +270,12 @@ pub enum TokenKind {
     OrOr,
     Shl,
     Shr,
+    PlusMinus,
+    ColonColon,
 
     // Single-char operators and delimiters
     Bang,
+    Tilde,
     Lt,
     Gt,
     Plus,
@@ -188,6 +288,7 @@ pub enum TokenKind {
     Caret,
     Eq,
     Colon,
+    Semicolon,
     Comma,
     Dot,
     LBrace,
@@ -256,8 +357,8 @@ pub fn tokenize_bytes(bytes: &[u8]) -> Result<Vec<Token>, LexError> {
     }
 }
 
-/// Tokenizes UTF-8 Wrela source according to `wrela/GRAMMAR.md`.
-/// Rejects any non-ASCII byte outside comments (`#` / `//`).
+/// Tokenizes UTF-8 Wrela source according to `wrela/GRAMMAR.md` and `docs/V3_V4_GRAMMAR_SPEC.md`.
+/// Rejects any non-ASCII byte outside comments (`#` / `//`) and rejects all IEEE-754 float literals.
 pub fn tokenize(source: &str) -> Result<Vec<Token>, LexError> {
     let mut lexer = Lexer::new(source);
     lexer.lex_all()
@@ -365,6 +466,15 @@ impl<'a> Lexer<'a> {
                 continue;
             }
 
+            // Reject leading-dot decimal floats like `.5`
+            if b == b'.' && self.peek_byte_at(1).is_some_and(|n| n.is_ascii_digit()) {
+                return Err(LexError {
+                    span: Span::new(start_line, start_col, start_pos, 2),
+                    kind: LexErrorKind::FloatLiteralForbidden,
+                    message: "IEEE-754 floating-point literals are forbidden in Wrela; use Fixed<S>, Rat, or Real".to_string(),
+                });
+            }
+
             if b == b'"' {
                 tokens.push(self.lex_string()?);
                 continue;
@@ -398,6 +508,8 @@ impl<'a> Lexer<'a> {
                 (b'|', Some(b'|')) => Some(TokenKind::OrOr),
                 (b'<', Some(b'<')) => Some(TokenKind::Shl),
                 (b'>', Some(b'>')) => Some(TokenKind::Shr),
+                (b'+', Some(b'-')) => Some(TokenKind::PlusMinus),
+                (b':', Some(b':')) => Some(TokenKind::ColonColon),
                 _ => None,
             };
             if let Some(kind) = two_kind {
@@ -413,6 +525,7 @@ impl<'a> Lexer<'a> {
             // Single-character operators and delimiters
             let one_kind = match b {
                 b'!' => Some(TokenKind::Bang),
+                b'~' => Some(TokenKind::Tilde),
                 b'<' => Some(TokenKind::Lt),
                 b'>' => Some(TokenKind::Gt),
                 b'+' => Some(TokenKind::Plus),
@@ -425,6 +538,7 @@ impl<'a> Lexer<'a> {
                 b'^' => Some(TokenKind::Caret),
                 b'=' => Some(TokenKind::Eq),
                 b':' => Some(TokenKind::Colon),
+                b';' => Some(TokenKind::Semicolon),
                 b',' => Some(TokenKind::Comma),
                 b'.' => Some(TokenKind::Dot),
                 b'{' => Some(TokenKind::LBrace),
@@ -492,7 +606,16 @@ impl<'a> Lexer<'a> {
         }
 
         let text = &self.src[start_pos..self.pos];
+        if text == "NaN" {
+            return Err(LexError {
+                span: Span::new(start_line, start_col, start_pos, self.pos - start_pos),
+                kind: LexErrorKind::FloatLiteralForbidden,
+                message: "IEEE-754 'NaN' is forbidden in Wrela; use exact integer, Fixed<S>, Rat, or Real math".to_string(),
+            });
+        }
+
         let kind = match text {
+            // v2 keywords
             "spec" => TokenKind::KwSpec,
             "machine" => TokenKind::KwMachine,
             "compose" => TokenKind::KwCompose,
@@ -557,6 +680,98 @@ impl<'a> Lexer<'a> {
             "Array" => TokenKind::KwArray,
             "Bitset" => TokenKind::KwBitset,
             "Result" => TokenKind::KwResult,
+
+            // v3 keywords
+            "U8" => TokenKind::KwU8,
+            "I64" => TokenKind::KwI64,
+            "Bytes" => TokenKind::KwBytes,
+            "Fixed" => TokenKind::KwFixed,
+            "Rat" => TokenKind::KwRat,
+            "Real" => TokenKind::KwReal,
+            "Map" => TokenKind::KwMap,
+            "Set" => TokenKind::KwSet,
+            "Option" => TokenKind::KwOption,
+            "Dist" => TokenKind::KwDist,
+            "Entropy" => TokenKind::KwEntropyType,
+            "struct" => TokenKind::KwStruct,
+            "enum" => TokenKind::KwEnum,
+            "def" => TokenKind::KwDef,
+            "stream" => TokenKind::KwStream,
+            "within" => TokenKind::KwWithin,
+            "unbounded" => TokenKind::KwUnbounded,
+            "secret" => TokenKind::KwSecret,
+            "public" => TokenKind::KwPublic,
+            "declassify" => TokenKind::KwDeclassify,
+            "hyper" => TokenKind::KwHyper,
+            "hyperproperty" => TokenKind::KwHyperproperty,
+            "constant_time" => TokenKind::KwConstantTime,
+            "diff_private" => TokenKind::KwDiffPrivate,
+            "vocab" => TokenKind::KwVocab,
+            "import" => TokenKind::KwImport,
+            "extern" => TokenKind::KwExtern,
+            "port" => TokenKind::KwPort,
+            "event" => TokenKind::KwEvent,
+            "assume" => TokenKind::KwAssume,
+            "entropy" => TokenKind::KwEntropy,
+            "prob" => TokenKind::KwProb,
+            "expected" => TokenKind::KwExpected,
+            "do" => TokenKind::KwDo,
+            "over" => TokenKind::KwOver,
+            "optimize" => TokenKind::KwOptimize,
+            "critic" => TokenKind::KwCritic,
+            "telemetry" => TokenKind::KwTelemetry,
+
+            // v4 keywords
+            "inductive" => TokenKind::KwInductive,
+            "case" => TokenKind::KwCase,
+            "relate" => TokenKind::KwRelate,
+            "roundtrip" => TokenKind::KwRoundtrip,
+            "linear" => TokenKind::KwLinear,
+            "owns" => TokenKind::KwOwns,
+            "region" => TokenKind::KwRegion,
+            "emp" => TokenKind::KwEmp,
+            "disjoint" => TokenKind::KwDisjoint,
+            "recover" => TokenKind::KwRecover,
+            "via" => TokenKind::KwVia,
+            "protocol" => TokenKind::KwProtocol,
+            "role" => TokenKind::KwRole,
+            "from" => TokenKind::KwFrom,
+            "to" => TokenKind::KwTo,
+            "when" => TokenKind::KwWhen,
+            "async" => TokenKind::KwAsync,
+            "Chan" => TokenKind::KwChan,
+            "spawn" => TokenKind::KwSpawn,
+            "new" => TokenKind::KwNew,
+            "principal" => TokenKind::KwPrincipal,
+            "fault_model" => TokenKind::KwFaultModel,
+            "network_model" => TokenKind::KwNetworkModel,
+            "at_most" => TokenKind::KwAtMost,
+            "of" => TokenKind::KwOf,
+            "faulty" => TokenKind::KwFaulty,
+            "among" => TokenKind::KwAmong,
+            "happens_before" => TokenKind::KwHappensBefore,
+            "always" => TokenKind::KwAlways,
+            "eventually" => TokenKind::KwEventually,
+            "until" => TokenKind::KwUntil,
+            "fair" => TokenKind::KwFair,
+            "utility" => TokenKind::KwUtility,
+            "refines" => TokenKind::KwRefines,
+            "knows" => TokenKind::KwKnows,
+            "common_knowledge" => TokenKind::KwCommonKnowledge,
+            "Spec" => TokenKind::KwSpecType,
+            "Cert" => TokenKind::KwCert,
+            "persist_barrier" => TokenKind::KwPersistBarrier,
+            "stratified" => TokenKind::KwStratified,
+            "topology" => TokenKind::KwTopology,
+
+            // v5 keywords
+            "Bag" => TokenKind::KwBag,
+            "crn" => TokenKind::KwCrn,
+            "population" => TokenKind::KwPopulation,
+            "rule" => TokenKind::KwRule,
+            "rate" => TokenKind::KwRate,
+            "ode" => TokenKind::KwOde,
+
             _ => TokenKind::Ident(text.to_string()),
         };
 
@@ -642,9 +857,39 @@ impl<'a> Lexer<'a> {
                     ),
                 })?;
         }
+
+        // Strictly reject IEEE-754 decimal float literals (e.g. `3.14`, `0.0`), while
+        // preserving range operator `..` (e.g. `0..10`).
+        if self.peek_byte() == Some(b'.') && self.peek_byte_at(1) != Some(b'.') {
+            return Err(LexError {
+                span: Span::new(start_line, start_col, start_pos, (self.pos - start_pos) + 1),
+                kind: LexErrorKind::FloatLiteralForbidden,
+                message: format!(
+                    "IEEE-754 decimal float literal starting with '{}.' is forbidden in Wrela; use Fixed<S>, Rat, or Real",
+                    &self.src[start_pos..self.pos]
+                ),
+            });
+        }
+
         if let Some(next) = self.peek_byte() {
             if !next.is_ascii() {
                 return Err(self.non_ascii_error());
+            }
+            // Strictly reject IEEE-754 scientific-notation float literals (e.g. `1e-3`, `2E5`, `1e+2`).
+            if matches!(next, b'e' | b'E')
+                && (self.peek_byte_at(1).is_some_and(|c| c.is_ascii_digit())
+                    || (matches!(self.peek_byte_at(1), Some(b'+' | b'-'))
+                        && self.peek_byte_at(2).is_some_and(|c| c.is_ascii_digit())))
+            {
+                return Err(LexError {
+                    span: Span::new(start_line, start_col, start_pos, (self.pos - start_pos) + 1),
+                    kind: LexErrorKind::FloatLiteralForbidden,
+                    message: format!(
+                        "IEEE-754 scientific float literal starting with '{}{}' is forbidden in Wrela; use Fixed<S>, Rat, or Real",
+                        &self.src[start_pos..self.pos],
+                        next as char
+                    ),
+                });
             }
             if next.is_ascii_alphabetic() || next == b'_' {
                 return Err(LexError {
