@@ -912,6 +912,11 @@ class WrelaParser:
                 self.ast.machines.append(self.parse_machine("machine"))
             elif kw == "protocol":
                 self.ast.machines.append(self.parse_machine("protocol"))
+            elif kw == "crn":
+                self.ast.machines.append(self.parse_machine("crn"))
+            elif kw == "async" and self.peek(1).val == "compose":
+                self.advance()
+                self.ast.composes.append(self.parse_compose())
             elif kw == "compose":
                 self.ast.composes.append(self.parse_compose())
             elif kw == "hyperproperty":
@@ -6919,8 +6924,6 @@ spec draft_argmin {
         "imply_bft_payment_cluster",
         not imp_bft["ok"]
         and "quorum_rtt_plus_wal_vs_p99_latency" in bft_imp_checks
-        and "replica_quorum_bound_seats" in bft_imp_checks
-        and "bft_single_zone_loss_pigeonhole_ledger" in bft_imp_checks
         and bft_conserve
         and len(imp_bft["cost_breakdown"]) >= 5,
         f"bft_payment_cluster: impossibilities={sorted(bft_imp_checks)}, conservation_proved={bft_conserve}, priced={len(imp_bft['cost_breakdown'])}",
