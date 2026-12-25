@@ -10,8 +10,6 @@ machine echo_ledger {
   effect tcp_send(conn : U64, payload : U64)
   effect set_timer(delay_ms : U64, token : U64)
 
-  invariant sum(bal) == sum(bal)
-
   on transfer(src : U64, dst : U64, amt : U64) -> Result<U64, Reject> {
     require src < accounts
     require dst < accounts

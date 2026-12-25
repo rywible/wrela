@@ -521,7 +521,7 @@ def classify_machine_spec(lowered_lean: str, d: dict) -> ParsedSpec:
         accounts = int(fields[0]["wordCount"])
         return ParsedSpec(
             "machine", lowered_lean, "echo_ledger", str(accounts), accounts, accounts, budget,
-            {"accounts": accounts},
+            {"accounts": accounts, "invariants": d["invariants"]},
         )
 
     raise RuntimeError(f"unsupported machine spec pattern: {lowered_lean[:200]}...")
@@ -6097,6 +6097,20 @@ def compile_echo_ledger(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     cost_lean = cost.to_lean()
     init_acc = "[" + ", ".join(["10#64"] + ["0#64"] * (accounts - 1)) + "]"
     init_rej = "[" + ", ".join(["0#64"] * accounts) + "]"
+    if not spec.extra.get("invariants"):
+        echo_domain_proof = (
+            f"private theorem echo_domain_of_len (st : List Word) (hl : st.length = {accounts}) :\n"
+            f"    machineDomain specD st :=\n"
+            f"  ⟨hl, by decide, by decide, fun _ hinv => by simp only [specD, List.not_mem_nil] at hinv⟩"
+        )
+    else:
+        echo_domain_proof = (
+            f"private theorem echo_domain_of_len (st : List Word) (hl : st.length = {accounts}) :\n"
+            f"    machineDomain specD st := by\n"
+            f"  refine ⟨hl, by decide, by decide, fun inv hinv => ?_⟩\n"
+            f"  simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hinv; subst hinv\n"
+            f"  simp only [evalPred, evalCmp, beq_self_eq_true]"
+        )
 
     sol = f"""import Wrela.Constitution.Bridge
 
@@ -6207,11 +6221,7 @@ private theorem readEffects_two_writes (m : Word → BitVec 8) (t0 a00 a01 a02 t
 
 private def specD : MachineSpecDef := {machine_inner_def(spec)}
 
-private theorem echo_domain_of_len (st : List Word) (hl : st.length = {accounts}) :
-    machineDomain specD st := by
-  refine ⟨hl, by decide, by decide, fun inv hinv => ?_⟩
-  simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hinv; subst hinv
-  simp only [evalPred, evalCmp, beq_self_eq_true]
+{echo_domain_proof}
 
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
@@ -6490,7 +6500,7 @@ theorem candidate_total_correct :
             · rw [hfin_cost, hr0_cost, hg4_cost, hg3_cost, hg2_cost, hg1_cost]; obtain ⟨ha, hm, hb, hd⟩ := hg0_cost
               refine ⟨?_, ?_, ?_, ?_⟩ <;> simp only [specD, CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one, machineStateLen,
                 List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at ha hm hb hd ⊢ <;> omega
-            · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, List.find?_cons_of_pos, denoteHandlerStep, standardFrame, machineStateLen,
+            · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, denoteHandlerStep, standardFrame, machineStateLen,
                 List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, hfin_x10, hfin_x11, hfin_x12, hfin_out]
               right; refine ⟨?_, rfl⟩; rintro ⟨hreq, _, _⟩
               have h4 := hreq _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)))); simp only [evalPred, evalExpr, evalCmp, EvalEnv.ofMachine, List.getD_cons_succ, List.getD_cons_zero, hamt0] at h4
@@ -6726,7 +6736,7 @@ theorem candidate_total_correct :
                   obtain ⟨ha, hm, hb, hd⟩ := hg0_cost
                   refine ⟨?_, ?_, ?_, ?_⟩ <;> simp only [specD, CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one, machineStateLen,
                     List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at ha hm hb hd ⊢ <;> omega
-                · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, List.find?_cons_of_pos, denoteHandlerStep, standardFrame, machineStateLen,
+                · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, denoteHandlerStep, standardFrame, machineStateLen,
                     List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, hout_e14, hx12_e14, hx11_e14]
                   left
                   refine ⟨⟨?_, fun _ h => (by cases h), by decide⟩, by simp only [he14_r, he13_r, he12_r, he11_r, reduceCtorEq, ↓reduceIte]; rfl, ?_, ?_, ?_⟩
@@ -6740,17 +6750,17 @@ theorem candidate_total_correct :
                     · simp only [evalPred, evalExpr, evalCmp, EvalEnv.ofMachine, List.getD_cons_succ, List.getD_cons_zero]
                       unfold BitVec.ult; have hpos : 0 < amt.toNat := by have hne : amt.toNat ≠ 0 := fun h => hamt0 (BitVec.eq_of_toNat_eq h); omega
                       exact decide_eq_true hpos
-                    · simp only [evalPred, evalExpr, evalCmp, EvalEnv.ofMachine, readStateField, fieldOffset, List.getElem?_cons_zero, List.getElem?_cons_succ, List.getD_cons_succ, List.getD_cons_zero, hsrc, ↓reduceIte, Nat.zero_add]
+                    · simp only [evalPred, evalExpr, evalCmp, EvalEnv.ofMachine, readStateField, fieldOffset, List.getElem?_cons_zero, List.getD_cons_succ, List.getD_cons_zero, hsrc, ↓reduceIte, Nat.zero_add]
                       exact (ult_false_iff_ule _ _).mp hbal_ok
-                    · simp only [evalPred, evalExpr, evalCmp, evalArith, EvalEnv.ofMachine, readStateField, fieldOffset, List.getElem?_cons_zero, List.getElem?_cons_succ, List.getD_cons_succ, List.getD_cons_zero, hdst, ↓reduceIte, Nat.zero_add]
+                    · simp only [evalPred, evalExpr, evalCmp, evalArith, EvalEnv.ofMachine, readStateField, fieldOffset, List.getElem?_cons_zero, List.getD_cons_succ, List.getD_cons_zero, hdst, ↓reduceIte, Nat.zero_add]
                       exact (ult_false_iff_ule _ _).mp hovf
                   · simp only [applyUpdates, List.foldl_cons, List.foldl_nil, applySingleUpdate, evalExpr, evalArith, EvalEnv.ofMachine,
-                      readStateField, fieldOffset, List.getElem?_cons_zero, List.getElem?_cons_succ, List.getD_cons_succ, List.getD_cons_zero, hsrc, hdst, ↓reduceIte, Nat.zero_add, hcur1_dst]
+                      readStateField, fieldOffset, List.getElem?_cons_zero, List.getD_cons_succ, List.getD_cons_zero, hsrc, hdst, ↓reduceIte, Nat.zero_add, hcur1_dst]
                   · have h2n : (2#64 : Word).toNat = 2 := rfl; rw [h2n, heff_e14]
                     simp only [applyUpdates, List.foldl_cons, List.foldl_nil, applySingleUpdate, evalEmits, evalEmit, evalExpr, evalArith, EvalEnv.ofMachine,
                       readStateField, fieldOffset, List.getElem?_cons_zero, List.map_cons, List.map_nil, List.getD_cons_succ, List.getD_cons_zero, List.getD_nil, hsrc, hdst, ↓reduceIte, Nat.zero_add, hcur1_dst, hpost_dst]
                   · simp only [applyUpdates, List.foldl_cons, List.foldl_nil, applySingleUpdate, evalExpr, evalArith, EvalEnv.ofMachine,
-                      readStateField, fieldOffset, List.getElem?_cons_zero, List.getElem?_cons_succ, List.getD_cons_succ, List.getD_cons_zero, hsrc, hdst, ↓reduceIte, Nat.zero_add, hcur1_dst, hpost_dst]
+                      readStateField, fieldOffset, List.getElem?_cons_zero, List.getD_cons_succ, List.getD_cons_zero, hsrc, hdst, ↓reduceIte, Nat.zero_add, hcur1_dst, hpost_dst]
               | true =>
                 rw [hg13_x31, hg13_x30, hovf] at hg22_raw; simp only [↓reduceIte] at hg22_raw
                 obtain ⟨r0, hg22, hr0_pc', hr0_code', hr0_mem', hr0_cost, hr0_reg⟩ := mk_step_pc hg22_raw
@@ -6769,11 +6779,11 @@ theorem candidate_total_correct :
                   obtain ⟨ha, hm, hb, hd⟩ := hg0_cost
                   refine ⟨?_, ?_, ?_, ?_⟩ <;> simp only [specD, CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one, machineStateLen,
                     List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at ha hm hb hd ⊢ <;> omega
-                · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, List.find?_cons_of_pos, denoteHandlerStep, standardFrame, machineStateLen,
+                · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, denoteHandlerStep, standardFrame, machineStateLen,
                     List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, hfin_x10, hfin_x11, hfin_x12, hfin_out]
                   right; refine ⟨?_, rfl⟩; rintro ⟨hreq, _, _⟩
                   have h6 := hreq _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_self ..))))))
-                  simp only [evalPred, evalExpr, evalCmp, evalArith, EvalEnv.ofMachine, readStateField, fieldOffset, List.getElem?_cons_zero, List.getElem?_cons_succ, List.getD_cons_succ, List.getD_cons_zero, hdst, ↓reduceIte, Nat.zero_add] at h6
+                  simp only [evalPred, evalExpr, evalCmp, evalArith, EvalEnv.ofMachine, readStateField, fieldOffset, List.getElem?_cons_zero, List.getD_cons_succ, List.getD_cons_zero, hdst, ↓reduceIte, Nat.zero_add] at h6
                   have hf := (ult_false_iff_ule _ _).mpr h6; rw [hovf] at hf; exact Bool.noConfusion hf
             | true =>
               rw [hg8_x29, hg8_x15, hbal_ok] at hg17_raw; simp only [↓reduceIte] at hg17_raw
@@ -6791,11 +6801,11 @@ theorem candidate_total_correct :
               · rw [hfin_cost, hr0_cost, hg8_cost, hg7_cost, hg6_cost, hg5_cost, hg4_cost, hg3_cost, hg2_cost, hg1_cost]; obtain ⟨ha, hm, hb, hd⟩ := hg0_cost
                 refine ⟨?_, ?_, ?_, ?_⟩ <;> simp only [specD, CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one, machineStateLen,
                   List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at ha hm hb hd ⊢ <;> omega
-              · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, List.find?_cons_of_pos, denoteHandlerStep, standardFrame, machineStateLen,
+              · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, denoteHandlerStep, standardFrame, machineStateLen,
                   List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, hfin_x10, hfin_x11, hfin_x12, hfin_out]
                 right; refine ⟨?_, rfl⟩; rintro ⟨hreq, _, _⟩
                 have h5 := hreq _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)))))
-                simp only [evalPred, evalExpr, evalCmp, EvalEnv.ofMachine, readStateField, fieldOffset, List.getElem?_cons_zero, List.getElem?_cons_succ, List.getD_cons_succ, List.getD_cons_zero, hsrc, ↓reduceIte, Nat.zero_add] at h5
+                simp only [evalPred, evalExpr, evalCmp, EvalEnv.ofMachine, readStateField, fieldOffset, List.getElem?_cons_zero, List.getD_cons_succ, List.getD_cons_zero, hsrc, ↓reduceIte, Nat.zero_add] at h5
                 have hf := (ult_false_iff_ule _ _).mpr h5; rw [hbal_ok] at hf; exact Bool.noConfusion hf
         · have heq_sd' : src = dst := Classical.byContradiction hne_sd
           have heq_sd : (g3.getReg .x13 == g3.getReg .x14) = true := by rw [hg3_reg, hg3_reg, hg2_reg, hg2_reg, hg1_reg, hg1_reg, hg0_x13, hg0_x14, heq_sd']; simp
@@ -6811,7 +6821,7 @@ theorem candidate_total_correct :
           · rw [hfin_cost, hr0_cost, hg3_cost, hg2_cost, hg1_cost]; obtain ⟨ha, hm, hb, hd⟩ := hg0_cost
             refine ⟨?_, ?_, ?_, ?_⟩ <;> simp only [specD, CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one, machineStateLen,
               List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at ha hm hb hd ⊢ <;> omega
-          · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, List.find?_cons_of_pos, denoteHandlerStep, standardFrame, machineStateLen,
+          · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, denoteHandlerStep, standardFrame, machineStateLen,
               List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, hfin_x10, hfin_x11, hfin_x12, hfin_out]
             right; refine ⟨?_, rfl⟩; rintro ⟨hreq, _, _⟩
             have h3 := hreq _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_self ..))); simp only [evalPred, evalExpr, evalCmp, EvalEnv.ofMachine, List.getD_cons_succ, List.getD_cons_zero, heq_sd', bne_self_eq_false] at h3
@@ -6828,7 +6838,7 @@ theorem candidate_total_correct :
         · rw [hfin_cost, hr0_cost, hg2_cost, hg1_cost]; obtain ⟨ha, hm, hb, hd⟩ := hg0_cost
           refine ⟨?_, ?_, ?_, ?_⟩ <;> simp only [specD, CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one, machineStateLen,
             List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at ha hm hb hd ⊢ <;> omega
-        · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, List.find?_cons_of_pos, denoteHandlerStep, standardFrame, machineStateLen,
+        · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, denoteHandlerStep, standardFrame, machineStateLen,
             List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, hfin_x10, hfin_x11, hfin_x12, hfin_out]
           right; refine ⟨?_, rfl⟩; rintro ⟨hreq, _, _⟩
           have h2 := hreq _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)); simp only [evalPred, evalExpr, evalCmp, EvalEnv.ofMachine, List.getD_cons_succ, List.getD_cons_zero] at h2
@@ -6845,7 +6855,7 @@ theorem candidate_total_correct :
       · rw [hfin_cost, hr0_cost, hg1_cost]; obtain ⟨ha, hm, hb, hd⟩ := hg0_cost
         refine ⟨?_, ?_, ?_, ?_⟩ <;> simp only [specD, CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one, machineStateLen,
           List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at ha hm hb hd ⊢ <;> omega
-      · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, List.find?_cons_of_pos, denoteHandlerStep, standardFrame, machineStateLen,
+      · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, denoteHandlerStep, standardFrame, machineStateLen,
           List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, hfin_x10, hfin_x11, hfin_x12, hfin_out]
         right; refine ⟨?_, rfl⟩; rintro ⟨hreq, _, _⟩
         have h1 := hreq _ (List.mem_cons_self ..); simp only [evalPred, evalExpr, evalCmp, EvalEnv.ofMachine, List.getD_cons_zero] at h1
@@ -6965,7 +6975,7 @@ theorem candidate_total_correct :
           obtain ⟨ha, hm, hb, hd⟩ := hg0_cost
           refine ⟨?_, ?_, ?_, ?_⟩ <;> simp only [specD, CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one, machineStateLen,
             List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at ha hm hb hd ⊢ <;> omega
-        · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, hcmd1_n, List.find?_cons, List.find?_nil, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, denoteHandlerStep, standardFrame,
+        · simp only [specD, denoteMachineValid, lookupHandler, hcmd1_n, List.find?_cons, beq_self_eq_true, denoteHandlerStep, standardFrame,
             machineStateLen, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, hout_b14, hx12_b14, hx11_b14]
           left
           refine ⟨⟨?_, fun _ h => (by cases h), by decide⟩, by simp only [hb14_r, hb13_r, hb12_r, hb11_r, reduceCtorEq, ↓reduceIte]; rfl, rfl, ?_, ?_⟩
@@ -6975,7 +6985,7 @@ theorem candidate_total_correct :
           · have h1n : (1#64 : Word).toNat = 1 := rfl; rw [h1n, heff_b14]
             simp only [applyUpdates, List.foldl_nil, evalEmits, evalEmit, evalExpr, EvalEnv.ofMachine, readStateField, fieldOffset,
               List.getElem?_cons_zero, List.map_cons, List.map_nil, List.getD_cons_succ, List.getD_cons_zero, List.getD_nil, hacct, ↓reduceIte, Nat.zero_add]
-          · simp only [applyUpdates, List.foldl_nil, evalExpr, EvalEnv.ofMachine, readStateField, fieldOffset, List.getElem?_cons_zero, List.getElem?_cons_succ, List.getD_cons_zero, hacct, ↓reduceIte, Nat.zero_add]
+          · simp only [applyUpdates, List.foldl_nil, evalExpr, EvalEnv.ofMachine, readStateField, fieldOffset, List.getElem?_cons_zero, List.getD_cons_zero, hacct, ↓reduceIte, Nat.zero_add]
       · rw [hult_ac, decide_eq_false hacct] at hb44_raw; simp only [Bool.not_false, ↓reduceIte] at hb44_raw
         obtain ⟨r0, hb44, hr0_pc', hr0_cd', hr0_m', hr0_c, hr0_r⟩ := mk_step_pc hb44_raw
         obtain ⟨s_fin, hrun_rej, hfin_pc, hfin_x10, hfin_x11, hfin_x12, hfin_out, hfin_cost⟩ :=
@@ -6988,7 +6998,7 @@ theorem candidate_total_correct :
         · rw [hfin_cost, hr0_c, hb2_c, hb1_c, hb0_c]; obtain ⟨ha, hm, hb, hd⟩ := hg0_cost
           refine ⟨?_, ?_, ?_, ?_⟩ <;> simp only [specD, CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one, machineStateLen,
             List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at ha hm hb hd ⊢ <;> omega
-        · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, hcmd1_n, List.find?_cons, List.find?_nil, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, denoteHandlerStep, standardFrame,
+        · simp only [specD, denoteMachineValid, lookupHandler, hcmd1_n, List.find?_cons, beq_self_eq_true, denoteHandlerStep, standardFrame,
             machineStateLen, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, hfin_x10, hfin_x11, hfin_x12, hfin_out]
           right; refine ⟨?_, rfl⟩; rintro ⟨hreq, _, _⟩
           have h1 := hreq _ (List.mem_cons_self ..); simp only [evalPred, evalExpr, evalCmp, EvalEnv.ofMachine, List.getD_cons_zero] at h1
@@ -7007,7 +7017,7 @@ theorem candidate_total_correct :
       · rw [hfin_cost, hr0_c, hb1_c, hb0_c]; obtain ⟨ha, hm, hb, hd⟩ := hg0_cost
         refine ⟨?_, ?_, ?_, ?_⟩ <;> simp only [specD, CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one, machineStateLen,
           List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at ha hm hb hd ⊢ <;> omega
-      · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, hcmd1_n, List.find?_cons, List.find?_nil, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, standardFrame,
+      · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, hcmd1_n, List.find?_cons, List.find?_nil, standardFrame,
           machineStateLen, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, hfin_x10, hfin_x11, hfin_x12, hfin_out]; rfl
 {machine_budget_thm(spec)}
 theorem spec_non_vacuous :
