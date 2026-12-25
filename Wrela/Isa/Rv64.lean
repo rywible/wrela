@@ -1263,6 +1263,447 @@ theorem decode_validEncoding {w : InstWord} {i : Instr} (h : decode w = some i) 
   · apply valid_of_ite (fun h => by cases h; exact trivial) (fun h => by cases h)
   · intro h; cases h
 
+private theorem of_ite_nat {a b : Nat} {t e : Option Instr} {w : InstWord} {i : Instr}
+    (ht : a = b → t = some i → encode i = w) (he : e = some i → encode i = w)
+    (h : (if (a == b) = true then t else e) = some i) : encode i = w := by
+  cases hc : (a == b) with
+  | true =>
+    simp only [hc, ↓reduceIte] at h
+    exact ht (beq_iff_eq.mp hc) h
+  | false =>
+    simp only [hc, Bool.false_eq_true, ↓reduceIte] at h
+    exact he h
+
+private theorem reconstruct_packShift6 (imm : BitVec 12) (f6 : BitVec 6)
+    (hf6 : (imm.extractLsb' 6 6).toNat = f6.toNat) :
+    packShift6 f6 (imm.extractLsb' 0 6) = imm := by
+  apply BitVec.eq_of_toNat_eq
+  unfold packShift6
+  rw [BitVec.toNat_ofNat, ← hf6]
+  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  have himm := imm.isLt
+  have s1 := nat_div_mod_lt imm.toNat 64 64 (by omega)
+  have s0 : imm.toNat / 1 % 64 + imm.toNat / 64 * 64 = imm.toNat := by
+    rw [Nat.div_one, Nat.mul_comm, Nat.add_comm]
+    exact Nat.div_add_mod imm.toNat 64
+  rw [s1, s0, Nat.mod_eq_of_lt himm]
+
+private theorem reconstruct_packShift5 (imm : BitVec 12) (f7 : BitVec 7)
+    (hf7 : (imm.extractLsb' 5 7).toNat = f7.toNat) :
+    packShift5 f7 (imm.extractLsb' 0 5) = imm := by
+  apply BitVec.eq_of_toNat_eq
+  unfold packShift5
+  rw [BitVec.toNat_ofNat, ← hf7]
+  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  have himm := imm.isLt
+  have s1 := nat_div_mod_lt imm.toNat 32 128 (by omega)
+  have s0 : imm.toNat / 1 % 32 + imm.toNat / 32 * 32 = imm.toNat := by
+    rw [Nat.div_one, Nat.mul_comm, Nat.add_comm]
+    exact Nat.div_add_mod imm.toNat 32
+  rw [s1, s0, Nat.mod_eq_of_lt himm]
+
+private theorem nat_reassemble_R (n : Nat) (h : n < 2 ^ 32) :
+    (n / 1 % 128 +
+     n / 128 % 32 * 128 +
+     n / 4096 % 8 * 4096 +
+     n / 32768 % 32 * 32768 +
+     n / 1048576 % 32 * 1048576 +
+     n / 33554432 % 128 * 33554432) % 2 ^ 32 = n := by
+  have s5 := nat_div_mod_lt n 33554432 128 (by omega)
+  have s4 := nat_split_step n 1048576 32
+  have s3 := nat_split_step n 32768 32
+  have s2 := nat_split_step n 4096 8
+  have s1 := nat_split_step n 128 32
+  have s0 : n / 1 % 128 + n / 128 * 128 = n := by
+    rw [Nat.div_one, Nat.mul_comm, Nat.add_comm]
+    exact Nat.div_add_mod n 128
+  have hsum :
+      n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+      n / 32768 % 32 * 32768 + n / 1048576 % 32 * 1048576 +
+      n / 33554432 % 128 * 33554432 = n := by
+    rw [s5]
+    calc
+      n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+          n / 32768 % 32 * 32768 + n / 1048576 % 32 * 1048576 +
+          n / 33554432 * 33554432
+        = n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+          n / 32768 % 32 * 32768 +
+          (n / 1048576 % 32 + n / (1048576 * 32) * 32) * 1048576 := by omega
+      _ = n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+          (n / 32768 % 32 + n / (32768 * 32) * 32) * 32768 := by rw [s4]; omega
+      _ = n / 1 % 128 + n / 128 % 32 * 128 +
+          (n / 4096 % 8 + n / (4096 * 8) * 8) * 4096 := by rw [s3]; omega
+      _ = n / 1 % 128 + (n / 128 % 32 + n / (128 * 32) * 32) * 128 := by rw [s2]; omega
+      _ = n := by rw [s1]; exact s0
+  rw [hsum, Nat.mod_eq_of_lt h]
+
+private theorem reconstruct_encR (w : InstWord) (f7 : BitVec 7) (f3 : BitVec 3) (op : BitVec 7)
+    (hop : (w.extractLsb' 0 7).toNat = op.toNat)
+    (hf3 : (w.extractLsb' 12 3).toNat = f3.toNat)
+    (hf7 : (w.extractLsb' 25 7).toNat = f7.toNat) :
+    encR f7 (Reg.ofBitVec5 (w.extractLsb' 20 5)) (Reg.ofBitVec5 (w.extractLsb' 15 5))
+      f3 (Reg.ofBitVec5 (w.extractLsb' 7 5)) op = w := by
+  apply BitVec.eq_of_toNat_eq
+  unfold encR
+  rw [BitVec.toNat_ofNat, Reg.toBitVec5_ofBitVec5, Reg.toBitVec5_ofBitVec5,
+      Reg.toBitVec5_ofBitVec5, ← hop, ← hf3, ← hf7]
+  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  exact nat_reassemble_R w.toNat w.isLt
+
+private theorem reconstruct_encI (w : InstWord) (f3 : BitVec 3) (op : BitVec 7)
+    (hop : (w.extractLsb' 0 7).toNat = op.toNat)
+    (hf3 : (w.extractLsb' 12 3).toNat = f3.toNat) :
+    encI (w.extractLsb' 20 12) (Reg.ofBitVec5 (w.extractLsb' 15 5))
+      f3 (Reg.ofBitVec5 (w.extractLsb' 7 5)) op = w := by
+  apply BitVec.eq_of_toNat_eq
+  unfold encI
+  rw [BitVec.toNat_ofNat, Reg.toBitVec5_ofBitVec5, Reg.toBitVec5_ofBitVec5, ← hop, ← hf3]
+  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  have hw := w.isLt
+  have s4 := nat_div_mod_lt w.toNat 1048576 4096 (by omega)
+  have s3 := nat_split_step w.toNat 32768 32
+  have s2 := nat_split_step w.toNat 4096 8
+  have s1 := nat_split_step w.toNat 128 32
+  have s0 : w.toNat / 1 % 128 + w.toNat / 128 * 128 = w.toNat := by
+    rw [Nat.div_one, Nat.mul_comm, Nat.add_comm]
+    exact Nat.div_add_mod w.toNat 128
+  have hsum :
+      w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+      w.toNat / 32768 % 32 * 32768 + w.toNat / 1048576 % 4096 * 1048576 = w.toNat := by
+    rw [s4]
+    calc
+      w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+          w.toNat / 32768 % 32 * 32768 + w.toNat / 1048576 * 1048576
+        = w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+          (w.toNat / 32768 % 32 + w.toNat / (32768 * 32) * 32) * 32768 := by omega
+      _ = w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 +
+          (w.toNat / 4096 % 8 + w.toNat / (4096 * 8) * 8) * 4096 := by rw [s3]; omega
+      _ = w.toNat / 1 % 128 + (w.toNat / 128 % 32 + w.toNat / (128 * 32) * 32) * 128 := by
+          rw [s2]; omega
+      _ = w.toNat := by rw [s1]; exact s0
+  rw [hsum, Nat.mod_eq_of_lt hw]
+
+private theorem reconstruct_encU (w : InstWord) (op : BitVec 7)
+    (hop : (w.extractLsb' 0 7).toNat = op.toNat) :
+    encU (w.extractLsb' 12 20) (Reg.ofBitVec5 (w.extractLsb' 7 5)) op = w := by
+  apply BitVec.eq_of_toNat_eq
+  unfold encU
+  rw [BitVec.toNat_ofNat, Reg.toBitVec5_ofBitVec5, ← hop]
+  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  have hw := w.isLt
+  have s2 := nat_div_mod_lt w.toNat 4096 1048576 (by omega)
+  have s1 := nat_split_step w.toNat 128 32
+  have s0 : w.toNat / 1 % 128 + w.toNat / 128 * 128 = w.toNat := by
+    rw [Nat.div_one, Nat.mul_comm, Nat.add_comm]
+    exact Nat.div_add_mod w.toNat 128
+  have hsum :
+      w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 +
+      w.toNat / 4096 % 1048576 * 4096 = w.toNat := by
+    rw [s2]
+    calc
+      w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 * 4096
+        = w.toNat / 1 % 128 + (w.toNat / 128 % 32 + w.toNat / (128 * 32) * 32) * 128 := by omega
+      _ = w.toNat := by rw [s1]; exact s0
+  rw [hsum, Nat.mod_eq_of_lt hw]
+
+private theorem reconstruct_encS (w : InstWord) (f3 : BitVec 3) (op : BitVec 7)
+    (hop : (w.extractLsb' 0 7).toNat = op.toNat)
+    (hf3 : (w.extractLsb' 12 3).toNat = f3.toNat) :
+    encS (decodeImmS w) (Reg.ofBitVec5 (w.extractLsb' 20 5))
+      (Reg.ofBitVec5 (w.extractLsb' 15 5)) f3 op = w := by
+  have hlo := (w.extractLsb' 7 5).isLt
+  have hhi := (w.extractLsb' 25 7).isLt
+  have h05 : ((decodeImmS w).extractLsb' 0 5).toNat = (w.extractLsb' 7 5).toNat :=
+    bitvec_extract_pack _ 0 (w.extractLsb' 7 5).toNat (w.extractLsb' 25 7).toNat
+      0 5 (by omega) (by omega) (by omega) (by omega)
+  have h57 : ((decodeImmS w).extractLsb' 5 7).toNat = (w.extractLsb' 25 7).toNat :=
+    bitvec_extract_pack _ (w.extractLsb' 7 5).toNat (w.extractLsb' 25 7).toNat 0
+      5 7 (by omega) (by omega) (by omega) (by omega)
+  apply BitVec.eq_of_toNat_eq
+  unfold encS
+  dsimp only
+  rw [BitVec.toNat_ofNat, h05, h57, Reg.toBitVec5_ofBitVec5, Reg.toBitVec5_ofBitVec5,
+      ← hop, ← hf3]
+  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  exact nat_reassemble_R w.toNat w.isLt
+
+private theorem reconstruct_encB (w : InstWord) (f3 : BitVec 3) (op : BitVec 7)
+    (hop : (w.extractLsb' 0 7).toNat = op.toNat)
+    (hf3 : (w.extractLsb' 12 3).toNat = f3.toNat) :
+    encB (decodeImmB w) (Reg.ofBitVec5 (w.extractLsb' 20 5))
+      (Reg.ofBitVec5 (w.extractLsb' 15 5)) f3 op = w := by
+  have hw8 := (w.extractLsb' 8 4).isLt
+  have hw25 := (w.extractLsb' 25 6).isLt
+  have hw7 := (w.extractLsb' 7 1).isLt
+  have hw31 := (w.extractLsb' 31 1).isLt
+  have hb4_1 : ((decodeImmB w).extractLsb' 1 4).toNat = (w.extractLsb' 8 4).toNat :=
+    bitvec_extract_pack _ 0 (w.extractLsb' 8 4).toNat
+      ((w.extractLsb' 25 6).toNat + (w.extractLsb' 7 1).toNat * 64 +
+       (w.extractLsb' 31 1).toNat * 128)
+      1 4 (by omega) (by omega) (by omega) (by omega)
+  have hb10_5 : ((decodeImmB w).extractLsb' 5 6).toNat = (w.extractLsb' 25 6).toNat :=
+    bitvec_extract_pack _ ((w.extractLsb' 8 4).toNat * 2) (w.extractLsb' 25 6).toNat
+      ((w.extractLsb' 7 1).toNat + (w.extractLsb' 31 1).toNat * 2)
+      5 6 (by omega) (by omega) (by omega) (by omega)
+  have hb11 : ((decodeImmB w).extractLsb' 11 1).toNat = (w.extractLsb' 7 1).toNat :=
+    bitvec_extract_pack _
+      ((w.extractLsb' 8 4).toNat * 2 + (w.extractLsb' 25 6).toNat * 32)
+      (w.extractLsb' 7 1).toNat (w.extractLsb' 31 1).toNat
+      11 1 (by omega) (by omega) (by omega) (by omega)
+  have hb12 : ((decodeImmB w).extractLsb' 12 1).toNat = (w.extractLsb' 31 1).toNat :=
+    bitvec_extract_pack _
+      ((w.extractLsb' 8 4).toNat * 2 + (w.extractLsb' 25 6).toNat * 32 +
+       (w.extractLsb' 7 1).toNat * 2048)
+      (w.extractLsb' 31 1).toNat 0
+      12 1 (by omega) (by omega) (by omega) (by omega)
+  apply BitVec.eq_of_toNat_eq
+  unfold encB
+  dsimp only
+  rw [BitVec.toNat_ofNat, hb11, hb4_1, hb10_5, hb12,
+      Reg.toBitVec5_ofBitVec5, Reg.toBitVec5_ofBitVec5, ← hop, ← hf3]
+  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  have hw := w.isLt
+  have s7 := nat_div_mod_lt w.toNat 2147483648 2 (by omega)
+  have s6 := nat_split_step w.toNat 33554432 64
+  have s5 := nat_split_step w.toNat 1048576 32
+  have s4 := nat_split_step w.toNat 32768 32
+  have s3 := nat_split_step w.toNat 4096 8
+  have s2 := nat_split_step w.toNat 256 16
+  have s1 := nat_split_step w.toNat 128 2
+  have s0 : w.toNat / 1 % 128 + w.toNat / 128 * 128 = w.toNat := by
+    rw [Nat.div_one, Nat.mul_comm, Nat.add_comm]
+    exact Nat.div_add_mod w.toNat 128
+  have hsum :
+      w.toNat / 1 % 128 + w.toNat / 128 % 2 * 128 + w.toNat / 256 % 16 * 256 +
+      w.toNat / 4096 % 8 * 4096 + w.toNat / 32768 % 32 * 32768 +
+      w.toNat / 1048576 % 32 * 1048576 + w.toNat / 33554432 % 64 * 33554432 +
+      w.toNat / 2147483648 % 2 * 2147483648 = w.toNat := by
+    rw [s7]
+    calc
+      w.toNat / 1 % 128 + w.toNat / 128 % 2 * 128 + w.toNat / 256 % 16 * 256 +
+          w.toNat / 4096 % 8 * 4096 + w.toNat / 32768 % 32 * 32768 +
+          w.toNat / 1048576 % 32 * 1048576 + w.toNat / 33554432 % 64 * 33554432 +
+          w.toNat / 2147483648 * 2147483648
+        = w.toNat / 1 % 128 + w.toNat / 128 % 2 * 128 + w.toNat / 256 % 16 * 256 +
+          w.toNat / 4096 % 8 * 4096 + w.toNat / 32768 % 32 * 32768 +
+          w.toNat / 1048576 % 32 * 1048576 +
+          (w.toNat / 33554432 % 64 + w.toNat / (33554432 * 64) * 64) * 33554432 := by omega
+      _ = w.toNat / 1 % 128 + w.toNat / 128 % 2 * 128 + w.toNat / 256 % 16 * 256 +
+          w.toNat / 4096 % 8 * 4096 + w.toNat / 32768 % 32 * 32768 +
+          (w.toNat / 1048576 % 32 + w.toNat / (1048576 * 32) * 32) * 1048576 := by rw [s6]; omega
+      _ = w.toNat / 1 % 128 + w.toNat / 128 % 2 * 128 + w.toNat / 256 % 16 * 256 +
+          w.toNat / 4096 % 8 * 4096 +
+          (w.toNat / 32768 % 32 + w.toNat / (32768 * 32) * 32) * 32768 := by rw [s5]; omega
+      _ = w.toNat / 1 % 128 + w.toNat / 128 % 2 * 128 + w.toNat / 256 % 16 * 256 +
+          (w.toNat / 4096 % 8 + w.toNat / (4096 * 8) * 8) * 4096 := by rw [s4]; omega
+      _ = w.toNat / 1 % 128 + w.toNat / 128 % 2 * 128 +
+          (w.toNat / 256 % 16 + w.toNat / (256 * 16) * 16) * 256 := by rw [s3]; omega
+      _ = w.toNat / 1 % 128 + (w.toNat / 128 % 2 + w.toNat / (128 * 2) * 2) * 128 := by
+          rw [s2]; omega
+      _ = w.toNat := by rw [s1]; exact s0
+  rw [hsum, Nat.mod_eq_of_lt hw]
+
+private theorem reconstruct_encJ (w : InstWord) (op : BitVec 7)
+    (hop : (w.extractLsb' 0 7).toNat = op.toNat) :
+    encJ (decodeImmJ w) (Reg.ofBitVec5 (w.extractLsb' 7 5)) op = w := by
+  have hw21 := (w.extractLsb' 21 10).isLt
+  have hw20 := (w.extractLsb' 20 1).isLt
+  have hw12 := (w.extractLsb' 12 8).isLt
+  have hw31 := (w.extractLsb' 31 1).isLt
+  have hb10_1 : ((decodeImmJ w).extractLsb' 1 10).toNat = (w.extractLsb' 21 10).toNat :=
+    bitvec_extract_pack _ 0 (w.extractLsb' 21 10).toNat
+      ((w.extractLsb' 20 1).toNat + (w.extractLsb' 12 8).toNat * 2 +
+       (w.extractLsb' 31 1).toNat * 512)
+      1 10 (by omega) (by omega) (by omega) (by omega)
+  have hb11 : ((decodeImmJ w).extractLsb' 11 1).toNat = (w.extractLsb' 20 1).toNat :=
+    bitvec_extract_pack _ ((w.extractLsb' 21 10).toNat * 2) (w.extractLsb' 20 1).toNat
+      ((w.extractLsb' 12 8).toNat + (w.extractLsb' 31 1).toNat * 256)
+      11 1 (by omega) (by omega) (by omega) (by omega)
+  have hb19_12 : ((decodeImmJ w).extractLsb' 12 8).toNat = (w.extractLsb' 12 8).toNat :=
+    bitvec_extract_pack _
+      ((w.extractLsb' 21 10).toNat * 2 + (w.extractLsb' 20 1).toNat * 2048)
+      (w.extractLsb' 12 8).toNat (w.extractLsb' 31 1).toNat
+      12 8 (by omega) (by omega) (by omega) (by omega)
+  have hb20 : ((decodeImmJ w).extractLsb' 20 1).toNat = (w.extractLsb' 31 1).toNat :=
+    bitvec_extract_pack _
+      ((w.extractLsb' 21 10).toNat * 2 + (w.extractLsb' 20 1).toNat * 2048 +
+       (w.extractLsb' 12 8).toNat * 4096)
+      (w.extractLsb' 31 1).toNat 0
+      20 1 (by omega) (by omega) (by omega) (by omega)
+  apply BitVec.eq_of_toNat_eq
+  unfold encJ
+  dsimp only
+  rw [BitVec.toNat_ofNat, hb19_12, hb11, hb10_1, hb20, Reg.toBitVec5_ofBitVec5, ← hop]
+  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  have hw := w.isLt
+  have s5 := nat_div_mod_lt w.toNat 2147483648 2 (by omega)
+  have s4 := nat_split_step w.toNat 2097152 1024
+  have s3 := nat_split_step w.toNat 1048576 2
+  have s2 := nat_split_step w.toNat 4096 256
+  have s1 := nat_split_step w.toNat 128 32
+  have s0 : w.toNat / 1 % 128 + w.toNat / 128 * 128 = w.toNat := by
+    rw [Nat.div_one, Nat.mul_comm, Nat.add_comm]
+    exact Nat.div_add_mod w.toNat 128
+  have hsum :
+      w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 256 * 4096 +
+      w.toNat / 1048576 % 2 * 1048576 + w.toNat / 2097152 % 1024 * 2097152 +
+      w.toNat / 2147483648 % 2 * 2147483648 = w.toNat := by
+    rw [s5]
+    calc
+      w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 256 * 4096 +
+          w.toNat / 1048576 % 2 * 1048576 + w.toNat / 2097152 % 1024 * 2097152 +
+          w.toNat / 2147483648 * 2147483648
+        = w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 256 * 4096 +
+          w.toNat / 1048576 % 2 * 1048576 +
+          (w.toNat / 2097152 % 1024 + w.toNat / (2097152 * 1024) * 1024) * 2097152 := by omega
+      _ = w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 256 * 4096 +
+          (w.toNat / 1048576 % 2 + w.toNat / (1048576 * 2) * 2) * 1048576 := by rw [s4]; omega
+      _ = w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 +
+          (w.toNat / 4096 % 256 + w.toNat / (4096 * 256) * 256) * 4096 := by rw [s3]; omega
+      _ = w.toNat / 1 % 128 + (w.toNat / 128 % 32 + w.toNat / (128 * 32) * 32) * 128 := by
+          rw [s2]; omega
+      _ = w.toNat := by rw [s1]; exact s0
+  rw [hsum, Nat.mod_eq_of_lt hw]
+
+private theorem encode_decodeOp33 {w : InstWord} {i : Instr}
+    (hop : (w.extractLsb' 0 7).toNat = 0x33)
+    (h : decodeOp33 (w.extractLsb' 25 7).toNat (w.extractLsb' 12 3).toNat
+          (Reg.ofBitVec5 (w.extractLsb' 7 5)) (Reg.ofBitVec5 (w.extractLsb' 15 5))
+          (Reg.ofBitVec5 (w.extractLsb' 20 5)) = some i) : encode i = w := by
+  revert h; unfold decodeOp33
+  apply of_ite_nat (fun hf7 => by
+    repeat (first
+      | apply of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encR w _ _ 0x33#7 hop hf3 hf7)
+      | (intro h; cases h)))
+  apply of_ite_nat (fun hf7 => by
+    repeat (first
+      | apply of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encR w _ _ 0x33#7 hop hf3 hf7)
+      | (intro h; cases h)))
+  apply of_ite_nat (fun hf7 => by
+    repeat (first
+      | apply of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encR w _ _ 0x33#7 hop hf3 hf7)
+      | (intro h; cases h)))
+  intro h; cases h
+
+private theorem encode_decodeOp13 {w : InstWord} {i : Instr}
+    (hop : (w.extractLsb' 0 7).toNat = 0x13)
+    (h : decodeOp13 (w.extractLsb' 12 3).toNat
+          (Reg.ofBitVec5 (w.extractLsb' 7 5)) (Reg.ofBitVec5 (w.extractLsb' 15 5))
+          (w.extractLsb' 20 12) = some i) : encode i = w := by
+  revert h; unfold decodeOp13
+  apply of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encI w 0x0#3 0x13#7 hop hf3)
+  apply of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encI w 0x2#3 0x13#7 hop hf3)
+  apply of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encI w 0x3#3 0x13#7 hop hf3)
+  apply of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encI w 0x4#3 0x13#7 hop hf3)
+  apply of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encI w 0x6#3 0x13#7 hop hf3)
+  apply of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encI w 0x7#3 0x13#7 hop hf3)
+  apply of_ite_nat (fun hf3 => by
+    apply of_ite_nat (fun hf6 h => by
+      cases h; rw [encode, encIShift6, reconstruct_packShift6 _ 0x00#6 hf6]
+      exact reconstruct_encI w 0x1#3 0x13#7 hop hf3)
+    intro h; cases h)
+  apply of_ite_nat (fun hf3 => by
+    apply of_ite_nat (fun hf6 h => by
+      cases h; rw [encode, encIShift6, reconstruct_packShift6 _ 0x00#6 hf6]
+      exact reconstruct_encI w 0x5#3 0x13#7 hop hf3)
+    apply of_ite_nat (fun hf6 h => by
+      cases h; rw [encode, encIShift6, reconstruct_packShift6 _ 0x10#6 hf6]
+      exact reconstruct_encI w 0x5#3 0x13#7 hop hf3)
+    intro h; cases h)
+  intro h; cases h
+
+private theorem encode_decodeOp3b {w : InstWord} {i : Instr}
+    (hop : (w.extractLsb' 0 7).toNat = 0x3b)
+    (h : decodeOp3b (w.extractLsb' 25 7).toNat (w.extractLsb' 12 3).toNat
+          (Reg.ofBitVec5 (w.extractLsb' 7 5)) (Reg.ofBitVec5 (w.extractLsb' 15 5))
+          (Reg.ofBitVec5 (w.extractLsb' 20 5)) = some i) : encode i = w := by
+  revert h; unfold decodeOp3b
+  apply of_ite_nat (fun hf7 => by
+    repeat (first
+      | apply of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encR w _ _ 0x3b#7 hop hf3 hf7)
+      | (intro h; cases h)))
+  apply of_ite_nat (fun hf7 => by
+    repeat (first
+      | apply of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encR w _ _ 0x3b#7 hop hf3 hf7)
+      | (intro h; cases h)))
+  apply of_ite_nat (fun hf7 => by
+    repeat (first
+      | apply of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encR w _ _ 0x3b#7 hop hf3 hf7)
+      | (intro h; cases h)))
+  intro h; cases h
+
+private theorem encode_decodeOp1b {w : InstWord} {i : Instr}
+    (hop : (w.extractLsb' 0 7).toNat = 0x1b)
+    (h : decodeOp1b (w.extractLsb' 12 3).toNat
+          (Reg.ofBitVec5 (w.extractLsb' 7 5)) (Reg.ofBitVec5 (w.extractLsb' 15 5))
+          (w.extractLsb' 20 12) = some i) : encode i = w := by
+  revert h; unfold decodeOp1b
+  apply of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encI w 0x0#3 0x1b#7 hop hf3)
+  apply of_ite_nat (fun hf3 => by
+    apply of_ite_nat (fun hf7 h => by
+      cases h; rw [encode, encIShift5, reconstruct_packShift5 _ 0x00#7 hf7]
+      exact reconstruct_encI w 0x1#3 0x1b#7 hop hf3)
+    intro h; cases h)
+  apply of_ite_nat (fun hf3 => by
+    apply of_ite_nat (fun hf7 h => by
+      cases h; rw [encode, encIShift5, reconstruct_packShift5 _ 0x00#7 hf7]
+      exact reconstruct_encI w 0x5#3 0x1b#7 hop hf3)
+    apply of_ite_nat (fun hf7 h => by
+      cases h; rw [encode, encIShift5, reconstruct_packShift5 _ 0x20#7 hf7]
+      exact reconstruct_encI w 0x5#3 0x1b#7 hop hf3)
+    intro h; cases h)
+  intro h; cases h
+
+private theorem encode_decodeOp03 {w : InstWord} {i : Instr}
+    (hop : (w.extractLsb' 0 7).toNat = 0x03)
+    (h : decodeOp03 (w.extractLsb' 12 3).toNat
+          (Reg.ofBitVec5 (w.extractLsb' 7 5)) (Reg.ofBitVec5 (w.extractLsb' 15 5))
+          (w.extractLsb' 20 12) = some i) : encode i = w := by
+  revert h; unfold decodeOp03
+  repeat (first
+    | apply of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encI w _ 0x03#7 hop hf3)
+    | (intro h; cases h))
+
+private theorem encode_decodeOp23 {w : InstWord} {i : Instr}
+    (hop : (w.extractLsb' 0 7).toNat = 0x23)
+    (h : decodeOp23 (w.extractLsb' 12 3).toNat
+          (Reg.ofBitVec5 (w.extractLsb' 15 5)) (Reg.ofBitVec5 (w.extractLsb' 20 5))
+          (decodeImmS w) = some i) : encode i = w := by
+  revert h; unfold decodeOp23
+  repeat (first
+    | apply of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encS w _ 0x23#7 hop hf3)
+    | (intro h; cases h))
+
+private theorem encode_decodeOp63 {w : InstWord} {i : Instr}
+    (hop : (w.extractLsb' 0 7).toNat = 0x63)
+    (h : decodeOp63 (w.extractLsb' 12 3).toNat
+          (Reg.ofBitVec5 (w.extractLsb' 15 5)) (Reg.ofBitVec5 (w.extractLsb' 20 5))
+          (decodeImmB w) = some i) : encode i = w := by
+  revert h; unfold decodeOp63
+  repeat (first
+    | apply of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encB w _ 0x63#7 hop hf3)
+    | (intro h; cases h))
+
+/-- Converse round-trip theorem: every 32-bit machine word accepted by `decode`
+    re-encodes bit-for-bit identically, proving `decode` has zero reserved or
+    ignored bit holes. -/
+theorem encode_decode {w : InstWord} {i : Instr} (h : decode w = some i) : encode i = w := by
+  revert h; unfold decode; dsimp only
+  apply of_ite_nat (fun hop h => encode_decodeOp33 hop h)
+  apply of_ite_nat (fun hop h => encode_decodeOp13 hop h)
+  apply of_ite_nat (fun hop h => encode_decodeOp3b hop h)
+  apply of_ite_nat (fun hop h => encode_decodeOp1b hop h)
+  apply of_ite_nat (fun hop h => by cases h; exact reconstruct_encU w 0x37#7 hop)
+  apply of_ite_nat (fun hop h => by cases h; exact reconstruct_encU w 0x17#7 hop)
+  apply of_ite_nat (fun hop h => encode_decodeOp03 hop h)
+  apply of_ite_nat (fun hop h => encode_decodeOp23 hop h)
+  apply of_ite_nat (fun hop h => encode_decodeOp63 hop h)
+  apply of_ite_nat (fun hop h => by cases h; exact reconstruct_encJ w 0x6f#7 hop)
+  apply of_ite_nat (fun hop => by
+    apply of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encI w 0x0#3 0x67#7 hop hf3)
+    intro h; cases h)
+  intro h; cases h
+
 /-! ## Flat-Memory ABI Constants & Byte-Addressable Little-Endian Memory -/
 
 def RAM_BASE     : Word := 0x40000000#64
@@ -1273,6 +1714,14 @@ def IN_BASE      : Word := 0x40000000#64
 def OUT_BASE     : Word := 0x40004000#64
 def SCRATCH_BASE : Word := 0x40008000#64
 def INIT_SP      : Word := 0x4000fff0#64
+
+/-- Check RV64I `IALIGN=32` instruction address alignment (`pc % 4 == 0`). -/
+def isAlignedPC (pc : Word) : Bool :=
+  pc.toNat % 4 == 0
+
+theorem isAlignedPC_eq_true (pc : Word) :
+    isAlignedPC pc = true ↔ pc.toNat % 4 = 0 := by
+  simp [isAlignedPC, beq_iff_eq]
 
 /-- Check that `[addr, addr + size)` lies inside `[RAM_BASE, RAM_END)` and is naturally aligned. -/
 def isValidAlignedAddr (addr : Word) (size : Nat) : Bool :=
@@ -1914,32 +2363,50 @@ def execInstr (s : MachineState) (i : Instr) : Option MachineState :=
     if isValidAlignedAddr addr 8 then
       some ((s.setMem (writeDword s.mem addr (s.getReg rs2))).setPC pc4)
     else none
-  -- RV64I Branches
+  -- RV64I Branches (IALIGN=32: fault only when taken and target is misaligned)
   | .BEQ rs1 rs2 imm =>
-    let nextPC := if s.getReg rs1 == s.getReg rs2 then s.pc + BitVec.signExtend 64 imm else pc4
-    some (s.setPC nextPC)
+    if s.getReg rs1 == s.getReg rs2 then
+      let target := s.pc + BitVec.signExtend 64 imm
+      if isAlignedPC target then some (s.setPC target) else none
+    else
+      some (s.setPC pc4)
   | .BNE rs1 rs2 imm =>
-    let nextPC := if s.getReg rs1 != s.getReg rs2 then s.pc + BitVec.signExtend 64 imm else pc4
-    some (s.setPC nextPC)
+    if s.getReg rs1 != s.getReg rs2 then
+      let target := s.pc + BitVec.signExtend 64 imm
+      if isAlignedPC target then some (s.setPC target) else none
+    else
+      some (s.setPC pc4)
   | .BLT rs1 rs2 imm =>
-    let nextPC := if BitVec.slt (s.getReg rs1) (s.getReg rs2) then s.pc + BitVec.signExtend 64 imm else pc4
-    some (s.setPC nextPC)
+    if BitVec.slt (s.getReg rs1) (s.getReg rs2) then
+      let target := s.pc + BitVec.signExtend 64 imm
+      if isAlignedPC target then some (s.setPC target) else none
+    else
+      some (s.setPC pc4)
   | .BGE rs1 rs2 imm =>
-    let nextPC := if !BitVec.slt (s.getReg rs1) (s.getReg rs2) then s.pc + BitVec.signExtend 64 imm else pc4
-    some (s.setPC nextPC)
+    if !BitVec.slt (s.getReg rs1) (s.getReg rs2) then
+      let target := s.pc + BitVec.signExtend 64 imm
+      if isAlignedPC target then some (s.setPC target) else none
+    else
+      some (s.setPC pc4)
   | .BLTU rs1 rs2 imm =>
-    let nextPC := if BitVec.ult (s.getReg rs1) (s.getReg rs2) then s.pc + BitVec.signExtend 64 imm else pc4
-    some (s.setPC nextPC)
+    if BitVec.ult (s.getReg rs1) (s.getReg rs2) then
+      let target := s.pc + BitVec.signExtend 64 imm
+      if isAlignedPC target then some (s.setPC target) else none
+    else
+      some (s.setPC pc4)
   | .BGEU rs1 rs2 imm =>
-    let nextPC := if !BitVec.ult (s.getReg rs1) (s.getReg rs2) then s.pc + BitVec.signExtend 64 imm else pc4
-    some (s.setPC nextPC)
-  -- RV64I Jumps
+    if !BitVec.ult (s.getReg rs1) (s.getReg rs2) then
+      let target := s.pc + BitVec.signExtend 64 imm
+      if isAlignedPC target then some (s.setPC target) else none
+    else
+      some (s.setPC pc4)
+  -- RV64I Jumps (IALIGN=32: target must be 4-byte aligned before rd/pc update)
   | .JAL rd imm =>
     let target := s.pc + BitVec.signExtend 64 imm
-    some ((s.setReg rd pc4).setPC target)
+    if isAlignedPC target then some ((s.setReg rd pc4).setPC target) else none
   | .JALR rd rs1 imm =>
     let target := (s.getReg rs1 + BitVec.signExtend 64 imm) &&& 0xfffffffffffffffe#64
-    some ((s.setReg rd pc4).setPC target)
+    if isAlignedPC target then some ((s.setReg rd pc4).setPC target) else none
   -- RV64M Multiply / Divide
   | .MUL rd rs1 rs2 =>
     some ((s.setReg rd (s.getReg rs1 * s.getReg rs2)).setPC pc4)
@@ -2031,8 +2498,14 @@ theorem execInstr_cost {s s' : MachineState} {i : Instr} (h : execInstr s i = so
     first
     | (cases h; simp)
     | (split at h
-       · cases h; simp
-       · cases h)
+       · first
+         | (cases h; simp)
+         | (split at h
+            · cases h; simp
+            · cases h)
+       · first
+         | (cases h; simp)
+         | cases h)
 
 theorem execInstr_code {s s' : MachineState} {i : Instr} (h : execInstr s i = some s') :
     s'.code = s.code := by
@@ -2041,8 +2514,14 @@ theorem execInstr_code {s s' : MachineState} {i : Instr} (h : execInstr s i = so
     first
     | (cases h; simp)
     | (split at h
-       · cases h; simp
-       · cases h)
+       · first
+         | (cases h; simp)
+         | (split at h
+            · cases h; simp
+            · cases h)
+       · first
+         | (cases h; simp)
+         | cases h)
 
 theorem step_cost {s s' : MachineState} (h : step s = some s') :
     ∃ i, s'.cost = s.cost + instrCost i := by
@@ -2242,44 +2721,84 @@ theorem step_SD (s : MachineState) (rs1 rs2 : Reg) (imm : BitVec 12)
   simp [execInstr, instrCost, haddr]
 
 theorem step_BEQ (s : MachineState) (rs1 rs2 : Reg) (imm : BitVec 13)
-    (h : s.code s.pc = some (encode (.BEQ rs1 rs2 imm))) (hv : imm.toNat % 2 = 0) :
+    (h : s.code s.pc = some (encode (.BEQ rs1 rs2 imm))) (hv : imm.toNat % 2 = 0)
+    (halign : (s.getReg rs1 == s.getReg rs2) = true →
+      isAlignedPC (s.pc + BitVec.signExtend 64 imm) = true) :
     step s = some ((s.setPC (if s.getReg rs1 == s.getReg rs2 then s.pc + BitVec.signExtend 64 imm else s.pc + 4#64)).addCost { branch := 1 }) := by
-  rw [step_encode s (.BEQ rs1 rs2 imm) h hv]; rfl
+  rw [step_encode s (.BEQ rs1 rs2 imm) h hv]
+  simp only [execInstr, instrCost]
+  split
+  · next hcond => simp [halign hcond]
+  · rfl
 
 theorem step_BNE (s : MachineState) (rs1 rs2 : Reg) (imm : BitVec 13)
-    (h : s.code s.pc = some (encode (.BNE rs1 rs2 imm))) (hv : imm.toNat % 2 = 0) :
+    (h : s.code s.pc = some (encode (.BNE rs1 rs2 imm))) (hv : imm.toNat % 2 = 0)
+    (halign : (s.getReg rs1 != s.getReg rs2) = true →
+      isAlignedPC (s.pc + BitVec.signExtend 64 imm) = true) :
     step s = some ((s.setPC (if s.getReg rs1 != s.getReg rs2 then s.pc + BitVec.signExtend 64 imm else s.pc + 4#64)).addCost { branch := 1 }) := by
-  rw [step_encode s (.BNE rs1 rs2 imm) h hv]; rfl
+  rw [step_encode s (.BNE rs1 rs2 imm) h hv]
+  simp only [execInstr, instrCost]
+  split
+  · next hcond => simp [halign hcond]
+  · rfl
 
 theorem step_BLT (s : MachineState) (rs1 rs2 : Reg) (imm : BitVec 13)
-    (h : s.code s.pc = some (encode (.BLT rs1 rs2 imm))) (hv : imm.toNat % 2 = 0) :
+    (h : s.code s.pc = some (encode (.BLT rs1 rs2 imm))) (hv : imm.toNat % 2 = 0)
+    (halign : BitVec.slt (s.getReg rs1) (s.getReg rs2) = true →
+      isAlignedPC (s.pc + BitVec.signExtend 64 imm) = true) :
     step s = some ((s.setPC (if BitVec.slt (s.getReg rs1) (s.getReg rs2) then s.pc + BitVec.signExtend 64 imm else s.pc + 4#64)).addCost { branch := 1 }) := by
-  rw [step_encode s (.BLT rs1 rs2 imm) h hv]; rfl
+  rw [step_encode s (.BLT rs1 rs2 imm) h hv]
+  simp only [execInstr, instrCost]
+  split
+  · next hcond => simp [halign hcond]
+  · rfl
 
 theorem step_BGE (s : MachineState) (rs1 rs2 : Reg) (imm : BitVec 13)
-    (h : s.code s.pc = some (encode (.BGE rs1 rs2 imm))) (hv : imm.toNat % 2 = 0) :
+    (h : s.code s.pc = some (encode (.BGE rs1 rs2 imm))) (hv : imm.toNat % 2 = 0)
+    (halign : (!BitVec.slt (s.getReg rs1) (s.getReg rs2)) = true →
+      isAlignedPC (s.pc + BitVec.signExtend 64 imm) = true) :
     step s = some ((s.setPC (if !BitVec.slt (s.getReg rs1) (s.getReg rs2) then s.pc + BitVec.signExtend 64 imm else s.pc + 4#64)).addCost { branch := 1 }) := by
-  rw [step_encode s (.BGE rs1 rs2 imm) h hv]; rfl
+  rw [step_encode s (.BGE rs1 rs2 imm) h hv]
+  simp only [execInstr, instrCost]
+  split
+  · next hcond => simp [halign hcond]
+  · rfl
 
 theorem step_BLTU (s : MachineState) (rs1 rs2 : Reg) (imm : BitVec 13)
-    (h : s.code s.pc = some (encode (.BLTU rs1 rs2 imm))) (hv : imm.toNat % 2 = 0) :
+    (h : s.code s.pc = some (encode (.BLTU rs1 rs2 imm))) (hv : imm.toNat % 2 = 0)
+    (halign : BitVec.ult (s.getReg rs1) (s.getReg rs2) = true →
+      isAlignedPC (s.pc + BitVec.signExtend 64 imm) = true) :
     step s = some ((s.setPC (if BitVec.ult (s.getReg rs1) (s.getReg rs2) then s.pc + BitVec.signExtend 64 imm else s.pc + 4#64)).addCost { branch := 1 }) := by
-  rw [step_encode s (.BLTU rs1 rs2 imm) h hv]; rfl
+  rw [step_encode s (.BLTU rs1 rs2 imm) h hv]
+  simp only [execInstr, instrCost]
+  split
+  · next hcond => simp [halign hcond]
+  · rfl
 
 theorem step_BGEU (s : MachineState) (rs1 rs2 : Reg) (imm : BitVec 13)
-    (h : s.code s.pc = some (encode (.BGEU rs1 rs2 imm))) (hv : imm.toNat % 2 = 0) :
+    (h : s.code s.pc = some (encode (.BGEU rs1 rs2 imm))) (hv : imm.toNat % 2 = 0)
+    (halign : (!BitVec.ult (s.getReg rs1) (s.getReg rs2)) = true →
+      isAlignedPC (s.pc + BitVec.signExtend 64 imm) = true) :
     step s = some ((s.setPC (if !BitVec.ult (s.getReg rs1) (s.getReg rs2) then s.pc + BitVec.signExtend 64 imm else s.pc + 4#64)).addCost { branch := 1 }) := by
-  rw [step_encode s (.BGEU rs1 rs2 imm) h hv]; rfl
+  rw [step_encode s (.BGEU rs1 rs2 imm) h hv]
+  simp only [execInstr, instrCost]
+  split
+  · next hcond => simp [halign hcond]
+  · rfl
 
 theorem step_JAL (s : MachineState) (rd : Reg) (imm : BitVec 21)
-    (h : s.code s.pc = some (encode (.JAL rd imm))) (hv : imm.toNat % 2 = 0) :
+    (h : s.code s.pc = some (encode (.JAL rd imm))) (hv : imm.toNat % 2 = 0)
+    (halign : isAlignedPC (s.pc + BitVec.signExtend 64 imm) = true) :
     step s = some (((s.setReg rd (s.pc + 4#64)).setPC (s.pc + BitVec.signExtend 64 imm)).addCost { branch := 1 }) := by
-  rw [step_encode s (.JAL rd imm) h hv]; rfl
+  rw [step_encode s (.JAL rd imm) h hv]
+  simp [execInstr, instrCost, halign]
 
 theorem step_JALR (s : MachineState) (rd rs1 : Reg) (imm : BitVec 12)
-    (h : s.code s.pc = some (encode (.JALR rd rs1 imm))) :
+    (h : s.code s.pc = some (encode (.JALR rd rs1 imm)))
+    (halign : isAlignedPC ((s.getReg rs1 + BitVec.signExtend 64 imm) &&& 0xfffffffffffffffe#64) = true) :
     step s = some (((s.setReg rd (s.pc + 4#64)).setPC ((s.getReg rs1 + BitVec.signExtend 64 imm) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 }) := by
-  rw [step_encode s (.JALR rd rs1 imm) h trivial]; rfl
+  rw [step_encode s (.JALR rd rs1 imm) h trivial]
+  simp [execInstr, instrCost, halign]
 
 theorem step_MUL (s : MachineState) (rd rs1 rs2 : Reg)
     (h : s.code s.pc = some (encode (.MUL rd rs1 rs2))) :

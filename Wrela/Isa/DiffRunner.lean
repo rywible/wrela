@@ -23,6 +23,14 @@ private def parseHexNat (s : String) : Option Nat :=
       let d ← hexDigitVal? c
       some (acc * 16 + d)) 0
 
+private def parseHex32 (s : String) : Option InstWord := do
+  let v ← parseHexNat s
+  if v < 2 ^ 32 then some (BitVec.ofNat 32 v) else none
+
+private def parseHex64 (s : String) : Option Word := do
+  let v ← parseHexNat s
+  if v < 2 ^ 64 then some (BitVec.ofNat 64 v) else none
+
 private def parseDecNat (s : String) : Option Nat :=
   let s := s.trimAscii.toString
   if s.isEmpty then none
@@ -50,14 +58,14 @@ private def formatHex64 (w : Word) : String :=
   "0x" ++ String.ofList (go 16 [])
 
 private structure TestConfig where
-  words     : Array InstWord := #[]
-  regs      : Array Word     := Array.replicate 32 0#64
-  inWords   : Array Word     := #[]
-  ramWrites : Array (Word × Word) := #[]
-  outCount  : Nat            := 8
-  maxSteps  : Nat            := 10000
-  initPC    : Word           := CODE_BASE
-  haltAddr  : Word           := HALT_ADDR
+  words        : Array InstWord       := #[]
+  regs         : Array Word           := Array.replicate 32 0#64
+  inWordsCount : Nat                  := 0
+  memWrites    : Array (Word × Word)  := #[]
+  outCount     : Nat                  := 8
+  maxSteps     : Nat                  := 10000
+  initPC       : Word                 := CODE_BASE
+  haltAddr     : Word                 := HALT_ADDR
 
 private def optToExcept {α : Type} (msg : String) : Option α → Except String α
   | some x => .ok x
@@ -75,46 +83,60 @@ private def parseConfig (input : String) : Except String TestConfig := do
     | "words" :: ws =>
       let mut arr := cfg.words
       for tok in ws do
-        match parseHexNat tok with
-        | some v => arr := arr.push (BitVec.ofNat 32 v)
-        | none   => throw s!"invalid hex32 word: {tok}"
+        if arr.size >= 1020 then
+          throw s!"program length exceeds ABI limit (1020 words)"
+        let v ← optToExcept s!"invalid hex32 word: {tok}" (parseHex32 tok)
+        arr := arr.push v
       cfg := { cfg with words := arr }
     | ["reg", idxStr, valStr] =>
       let idx ← optToExcept s!"invalid reg index: {idxStr}" (parseDecNat idxStr)
-      let val ← optToExcept s!"invalid reg value: {valStr}" (parseHexNat valStr)
+      let val ← optToExcept s!"invalid reg value: {valStr}" (parseHex64 valStr)
       if idx < 32 then
-        let v := if idx == 0 then 0#64 else BitVec.ofNat 64 val
+        let v := if idx == 0 then 0#64 else val
         cfg := { cfg with regs := cfg.regs.set! idx v }
       else
         throw s!"register index out of range: {idx}"
     | "in_words" :: ws =>
-      let mut arr := cfg.inWords
+      let mut writes := cfg.memWrites
+      let mut count := cfg.inWordsCount
       for tok in ws do
-        match parseHexNat tok with
-        | some v => arr := arr.push (BitVec.ofNat 64 v)
-        | none   => throw s!"invalid hex64 in_word: {tok}"
-      cfg := { cfg with inWords := arr }
+        if count >= 1024 then
+          throw s!"in_words length exceeds ABI limit (1024 words)"
+        let v ← optToExcept s!"invalid hex64 in_word: {tok}" (parseHex64 tok)
+        let addr := IN_BASE + BitVec.ofNat 64 (8 * count)
+        writes := writes.push (addr, v)
+        count := count + 1
+      cfg := { cfg with memWrites := writes, inWordsCount := count }
     | ["in", idxStr, valStr] =>
       let idx ← optToExcept s!"invalid in slot: {idxStr}" (parseDecNat idxStr)
-      let val ← optToExcept s!"invalid in value: {valStr}" (parseHexNat valStr)
-      let addr := IN_BASE + BitVec.ofNat 64 (8 * idx)
-      cfg := { cfg with ramWrites := cfg.ramWrites.push (addr, BitVec.ofNat 64 val) }
+      let val ← optToExcept s!"invalid in value: {valStr}" (parseHex64 valStr)
+      if idx < 1024 then
+        let addr := IN_BASE + BitVec.ofNat 64 (8 * idx)
+        cfg := { cfg with memWrites := cfg.memWrites.push (addr, val) }
+      else
+        throw s!"in slot out of range: {idx} (max 1023)"
     | ["ram", addrStr, valStr] =>
-      let addr ← optToExcept s!"invalid ram addr: {addrStr}" (parseHexNat addrStr)
-      let val  ← optToExcept s!"invalid ram val: {valStr}" (parseHexNat valStr)
-      cfg := { cfg with ramWrites := cfg.ramWrites.push (BitVec.ofNat 64 addr, BitVec.ofNat 64 val) }
+      let addr ← optToExcept s!"invalid ram addr: {addrStr}" (parseHex64 addrStr)
+      let val  ← optToExcept s!"invalid ram val: {valStr}" (parseHex64 valStr)
+      if isValidAlignedAddr addr 8 then
+        cfg := { cfg with memWrites := cfg.memWrites.push (addr, val) }
+      else
+        throw s!"invalid or misaligned ram addr: {addrStr}"
     | ["out_count", nStr] =>
       let n ← optToExcept s!"invalid out_count: {nStr}" (parseDecNat nStr)
-      cfg := { cfg with outCount := n }
+      if n ≤ 1024 then
+        cfg := { cfg with outCount := n }
+      else
+        throw s!"out_count out of range: {n} (max 1024)"
     | ["max_steps", nStr] =>
       let n ← optToExcept s!"invalid max_steps: {nStr}" (parseDecNat nStr)
       cfg := { cfg with maxSteps := n }
     | ["pc", pcStr] =>
-      let v ← optToExcept s!"invalid pc: {pcStr}" (parseHexNat pcStr)
-      cfg := { cfg with initPC := BitVec.ofNat 64 v }
+      let v ← optToExcept s!"invalid pc: {pcStr}" (parseHex64 pcStr)
+      cfg := { cfg with initPC := v }
     | ["halt", haltStr] =>
-      let v ← optToExcept s!"invalid halt: {haltStr}" (parseHexNat haltStr)
-      cfg := { cfg with haltAddr := BitVec.ofNat 64 v }
+      let v ← optToExcept s!"invalid halt: {haltStr}" (parseHex64 haltStr)
+      cfg := { cfg with haltAddr := v }
     | _ =>
       throw s!"unrecognized directive: {line}"
   return cfg
@@ -134,9 +156,22 @@ private def runUntilHalt (fuel steps : Nat) (haltAddr : Word) (s : MachineState)
 private def formatJsonStringArray (xs : List String) : String :=
   "[" ++ String.intercalate "," (xs.map (fun s => "\"" ++ s ++ "\"")) ++ "]"
 
+private def buildInitMem (writes : Array (Word × Word)) : Word → BitVec 8 := Id.run do
+  let ramSize := RAM_END.toNat - RAM_BASE.toNat
+  let mut buf := ByteArray.mk (Array.replicate ramSize 0)
+  for (addr, val) in writes do
+    let off := addr.toNat - RAM_BASE.toNat
+    for j in [:8] do
+      let b := UInt8.ofNat (val.extractLsb' (8 * j) 8).toNat
+      buf := buf.set! (off + j) b
+  return fun addr =>
+    if RAM_BASE.toNat ≤ addr.toNat && addr.toNat < RAM_END.toNat then
+      BitVec.ofNat 8 (buf.get! (addr.toNat - RAM_BASE.toNat)).toNat
+    else
+      0#8
+
 private def runTest (cfg : TestConfig) : String :=
-  let initMem0 := initMemWords IN_BASE cfg.inWords.toList
-  let initMem := cfg.ramWrites.foldl (fun m (a, v) => writeDword m a v) initMem0
+  let initMem := buildInitMem cfg.memWrites
   let s0 : MachineState :=
     { regs := fun r => cfg.regs[r.toBitVec5.toNat]!
       mem  := initMem

@@ -18,7 +18,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 # Flat-memory ABI constants (must match Wrela.Isa.Rv64 and wrela/GRAMMAR.md)
 RAM_BASE = 0x40000000
@@ -246,6 +246,24 @@ class TestCase:
     out_count: int = 8
     max_steps: int = 10000
     append_ret: bool = True
+    expected_cost: Optional[Tuple[int, int, int, int]] = None
+
+
+@dataclass
+class NegativeFaultTest:
+    name: str
+    words: List[int]
+    init_regs: Dict[int, int] = field(default_factory=dict)
+    in_words: List[int] = field(default_factory=list)
+    expected_steps: int = 0
+    expected_pc: Optional[int] = None
+    expected_regs: Dict[int, int] = field(default_factory=dict)
+
+
+ALL_52_RD_MNEMONICS = ALL_62_MNEMONICS - {
+    "SB", "SH", "SW", "SD",
+    "BEQ", "BNE", "BLT", "BGE", "BLTU", "BGEU",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -442,10 +460,27 @@ def compare_testcase(tc: TestCase, runner_bin: Path, tmpdir: Path) -> List[str]:
             f"Lean status={lean_res['status']} pc={lean_res['pc']} steps={lean_res['steps']} (expected halted)"
         )
         return errors
-    if lean_res["cost"]["total"] != lean_res["steps"]:
+    expected_pc = f"0x{HALT_ADDR:016x}"
+    if lean_res["pc"] != expected_pc:
         errors.append(
-            f"Lean cost.total={lean_res['cost']['total']} != steps={lean_res['steps']}"
+            f"Lean pc={lean_res['pc']} != HALT_ADDR ({expected_pc})"
         )
+    cost = lean_res["cost"]
+    axis_sum = cost["alu"] + cost["mem"] + cost["branch"] + cost["mulDiv"]
+    if axis_sum != cost["total"]:
+        errors.append(
+            f"Lean cost axis sum={axis_sum} != cost.total={cost['total']}"
+        )
+    if cost["total"] != lean_res["steps"]:
+        errors.append(
+            f"Lean cost.total={cost['total']} != steps={lean_res['steps']}"
+        )
+    if tc.expected_cost is not None:
+        actual_cost = (cost["alu"], cost["mem"], cost["branch"], cost["mulDiv"])
+        if actual_cost != tc.expected_cost:
+            errors.append(
+                f"Lean per-axis CostVec={actual_cost} != expected={tc.expected_cost}"
+            )
     qemu_regs, qemu_out = run_qemu(tc, tmpdir)
     lean_regs = [int(h, 16) for h in lean_res["regs"]]
     lean_out = [int(h, 16) for h in lean_res["out"]]
@@ -461,6 +496,50 @@ def compare_testcase(tc: TestCase, runner_bin: Path, tmpdir: Path) -> List[str]:
             errors.append(
                 f"out[{i}] mismatch: lean=0x{lean_out[i]:016x} qemu=0x{qemu_out[i]:016x}"
             )
+    return errors
+
+
+def check_negative_fault(tc: NegativeFaultTest, runner_bin: Path) -> List[str]:
+    errors: List[str] = []
+    probe = TestCase(
+        name=tc.name,
+        words=tc.words,
+        init_regs=tc.init_regs,
+        in_words=tc.in_words,
+        out_count=0,
+        max_steps=100,
+        append_ret=False,
+    )
+    lean_res = run_lean(probe, runner_bin)
+    if lean_res["status"] != "fault":
+        errors.append(
+            f"expected status='fault', got status={lean_res['status']!r} pc={lean_res['pc']} steps={lean_res['steps']}"
+        )
+    expected_halt_pc = f"0x{HALT_ADDR:016x}"
+    if lean_res["pc"] == expected_halt_pc:
+        errors.append(f"fault test unexpectedly reached HALT_ADDR ({expected_halt_pc})")
+    if lean_res["steps"] != tc.expected_steps:
+        errors.append(
+            f"expected fault after {tc.expected_steps} steps, got steps={lean_res['steps']}"
+        )
+    if lean_res["cost"]["total"] != tc.expected_steps:
+        errors.append(
+            f"expected cost.total={tc.expected_steps}, got {lean_res['cost']['total']}"
+        )
+    if tc.expected_pc is not None:
+        expected_pc_hex = f"0x{tc.expected_pc:016x}"
+        if lean_res["pc"] != expected_pc_hex:
+            errors.append(
+                f"expected pc={expected_pc_hex}, got pc={lean_res['pc']}"
+            )
+    if tc.expected_regs:
+        lean_regs = [int(h, 16) for h in lean_res["regs"]]
+        for r, expected_val in sorted(tc.expected_regs.items()):
+            want = expected_val & MASK64
+            if lean_regs[r] != want:
+                errors.append(
+                    f"expected x{r}=0x{want:016x}, got x{r}=0x{lean_regs[r]:016x}"
+                )
     return errors
 
 
@@ -500,6 +579,7 @@ def build_directed_tests() -> List[TestCase]:
                 AND(19, 5, 6),
             ],
             out_count=0,
+            expected_cost=(10, 0, 1, 0),
         ))
 
     # 2. RV64I I-type ALU edge cases (signed/unsigned immediates & 6-bit shifts)
@@ -531,6 +611,7 @@ def build_directed_tests() -> List[TestCase]:
                 ANDI(24, 5, 0x7FF),
             ],
             out_count=0,
+            expected_cost=(15, 0, 1, 0),
         ))
 
     for shamt in [0, 1, 7, 31, 32, 62, 63]:
@@ -546,6 +627,7 @@ def build_directed_tests() -> List[TestCase]:
                 SRAI(15, 6, shamt),
             ],
             out_count=0,
+            expected_cost=(6, 0, 1, 0),
         ))
 
     # 3. RV64I W-type (32-bit sign-extension, 5-bit shift mask, upper-32 garbage)
@@ -572,6 +654,7 @@ def build_directed_tests() -> List[TestCase]:
                 ADDIW(17, 5, -2048),
             ],
             out_count=0,
+            expected_cost=(8, 0, 1, 0),
         ))
 
     for shamt in [0, 1, 15, 31]:
@@ -587,6 +670,7 @@ def build_directed_tests() -> List[TestCase]:
                 SRAIW(15, 6, shamt),
             ],
             out_count=0,
+            expected_cost=(6, 0, 1, 0),
         ))
 
     # 4. RV64I Upper immediates (LUI bit-31 sign extension, AUIPC PC-relative)
@@ -605,6 +689,7 @@ def build_directed_tests() -> List[TestCase]:
             AUIPC(19, 0xFFFFF),
         ],
         out_count=0,
+        expected_cost=(10, 0, 1, 0),
     ))
 
     # 5. RV64I Loads & Stores (little-endian layout, sign vs zero extension, partial overwrites)
@@ -641,6 +726,7 @@ def build_directed_tests() -> List[TestCase]:
             LW(31, 6, 4),    # +0x7f8000ff
         ],
         out_count=0,
+        expected_cost=(0, 22, 1, 0),
     ))
 
     tests.append(TestCase(
@@ -670,6 +756,119 @@ def build_directed_tests() -> List[TestCase]:
             LD(13, 5, 24),
         ],
         out_count=4,
+        expected_cost=(0, 14, 1, 0),
+    ))
+
+    # 5b. S-type & all 7 loads with large negative (-2048, -1025) and large positive (+2047) offsets
+    # Bases stay cleanly inside RAM [0x40000000, 0x40010000):
+    #   x5 = OUT_BASE + 2048        -> -2048 hits OUT_BASE (8B aligned), -1025 hits OUT_BASE+1023
+    #   x6 = OUT_BASE + 2048 - 2047 -> +2047 hits OUT_BASE + 2048 (8B aligned!)
+    #   x7 = OUT_BASE + 2048 + 1025 -> -1025 hits OUT_BASE + 2048 (8B aligned!)
+    #   x8 = OUT_BASE + 2048 + 8    -> -2048 hits OUT_BASE + 8 (out[1], 8B aligned)
+    tests.append(TestCase(
+        name="directed_stype_and_loads_large_offsets",
+        init_regs={
+            5: OUT_BASE + 2048,
+            6: OUT_BASE + 2048 - 2047,
+            7: OUT_BASE + 2048 + 1025,
+            8: OUT_BASE + 2048 + 8,
+            9: OUT_BASE,
+            28: 0x89ABCDEF01234567,
+            29: 0xF1E2D3C4B5A69788,
+            30: 0x77665544332291EE,
+        },
+        words=[
+            # All 4 stores + all 7 loads at offset -2048 (base x5 -> OUT_BASE)
+            SD(5, 28, -2048),
+            SW(5, 29, -2048),
+            SH(5, 30, -2048),
+            SB(5, 29, -2048),
+            LD(10, 5, -2048),
+            LW(11, 5, -2048),
+            LWU(12, 5, -2048),
+            LH(13, 5, -2048),
+            LHU(14, 5, -2048),
+            LB(15, 5, -2048),
+            LBU(16, 5, -2048),
+            # All 4 stores + all 7 loads at offset +2047 (base x6 -> OUT_BASE + 2048)
+            SD(6, 29, 2047),
+            SW(6, 30, 2047),
+            SH(6, 28, 2047),
+            SB(6, 30, 2047),
+            LD(17, 6, 2047),
+            LW(18, 6, 2047),
+            LWU(19, 6, 2047),
+            LH(20, 6, 2047),
+            LHU(21, 6, 2047),
+            LB(22, 6, 2047),
+            LBU(23, 6, 2047),
+            # Byte store/loads at offset -1025 directly off OUT_BASE + 2048
+            SB(5, 30, -1025),
+            LB(24, 5, -1025),
+            LBU(25, 5, -1025),
+            # All 4 stores + all 7 loads at offset -1025 (base x7 -> OUT_BASE + 2048)
+            SD(7, 28, -1025),
+            SW(7, 29, -1025),
+            SH(7, 30, -1025),
+            SB(7, 28, -1025),
+            LD(26, 7, -1025),
+            LW(27, 7, -1025),
+            LWU(31, 7, -1025),
+            SD(8, 26, -2048),  # out[1] = LD(-1025)
+            LH(26, 7, -1025),
+            SD(9, 26, 16),     # out[2] = LH(-1025)
+            LHU(26, 7, -1025),
+            SD(9, 26, 24),     # out[3] = LHU(-1025)
+            LB(26, 7, -1025),
+            SD(9, 26, 32),     # out[4] = LB(-1025)
+            LBU(26, 7, -1025),
+            SD(9, 26, 40),     # out[5] = LBU(-1025)
+        ],
+        out_count=6,
+        expected_cost=(0, 41, 1, 0),
+    ))
+
+    # 5c. S-type & all 7 loads with alternating-bit +680 (0x2a8) and -1368 (0xaa8) offsets
+    tests.append(TestCase(
+        name="directed_stype_and_loads_alternating_offsets",
+        init_regs={
+            5: OUT_BASE,
+            6: OUT_BASE + 1368,
+            7: OUT_BASE + 1368 + 8,
+            28: 0x89ABCDEF01234567,
+            29: 0xF1E2D3C4B5A69788,
+            30: 0x77665544332291EE,
+        },
+        words=[
+            # All 4 stores + all 7 loads at offset +680 (base x5 -> OUT_BASE + 680)
+            SD(5, 28, 680),
+            SW(5, 29, 680),
+            SH(5, 30, 680),
+            SB(5, 29, 680),
+            LD(10, 5, 680),
+            LW(11, 5, 680),
+            LWU(12, 5, 680),
+            LH(13, 5, 680),
+            LHU(14, 5, 680),
+            LB(15, 5, 680),
+            LBU(16, 5, 680),
+            # All 4 stores + all 7 loads at offset -1368 (base x6 -> OUT_BASE)
+            SD(6, 29, -1368),
+            SW(6, 30, -1368),
+            SH(6, 28, -1368),
+            SB(6, 30, -1368),
+            LD(17, 6, -1368),
+            LW(18, 6, -1368),
+            LWU(19, 6, -1368),
+            LH(20, 6, -1368),
+            LHU(21, 6, -1368),
+            LB(22, 6, -1368),
+            LBU(23, 6, -1368),
+            # Save LD(+680) result to out[1] via -1368
+            SD(7, 10, -1368),
+        ],
+        out_count=2,
+        expected_cost=(0, 23, 1, 0),
     ))
 
     # 6. RV64I Branches (all 6 branches, taken AND not-taken, signed/unsigned edges + backward loop)
@@ -723,6 +922,93 @@ def build_directed_tests() -> List[TestCase]:
             ADDI(10, 6, 100),  # idx 16 (0x40): should be 55 + 100 = 155, x7 stays 0
         ],
         out_count=0,
+        expected_cost=(21, 0, 12, 0),
+    ))
+
+    # 6b. B-type upper-bit scrambling (+2048, -1028, +1364, -2052, +1024, +220)
+    # Exercises all four (imm[12], imm[11]) pairs and independent imm[10:7] patterns.
+    b_upper_words = [ADDI(28, 28, 1) for _ in range(600)]
+    b_upper_words[0] = BEQ(5, 6, 2048)       # +512 -> 512 (imm[12]=0, imm[11]=1)
+    b_upper_words[512] = ADDI(10, 10, 1)
+    b_upper_words[513] = BNE(5, 7, -1028)    # -257 -> 256 (imm[12]=1, imm[11]=1, imm[10:7]=0111)
+    b_upper_words[256] = ADDI(10, 10, 2)
+    b_upper_words[257] = BLT(8, 5, 1364)     # +341 -> 598 (imm[12]=0, imm[11]=0, imm[10:7]=1010)
+    b_upper_words[598] = ADDI(10, 10, 4)
+    b_upper_words[599] = BGE(5, 8, -2052)    # -513 -> 86  (imm[12]=1, imm[11]=0, imm[10:7]=1111)
+    b_upper_words[86] = ADDI(10, 10, 8)
+    b_upper_words[87] = BLTU(5, 8, 1024)     # +256 -> 343 (imm[12]=0, imm[11]=0, imm[10:7]=1000)
+    b_upper_words[343] = ADDI(10, 10, 16)
+    b_upper_words[344] = BGEU(8, 5, 220)     # +55  -> 399 (imm[10:7]=0001)
+    b_upper_words[399] = ADDI(10, 10, 32)
+    b_upper_words[400] = RET
+    tests.append(TestCase(
+        name="directed_btype_upper_bits_large_offsets",
+        init_regs={5: 10, 6: 10, 7: 20, 8: NEG1},
+        words=b_upper_words,
+        out_count=0,
+        append_ret=False,
+        expected_cost=(6, 0, 7, 0),
+    ))
+
+    # 6c. Negative taken backward offsets for ALL 6 branches (BEQ, BNE, BLT, BGE, BLTU, BGEU)
+    neg_br_words: List[int] = []
+    neg_br_specs = [
+        (10, BEQ, 5, 6),    # 42 == 42
+        (11, BNE, 5, 7),    # 42 != 0
+        (12, BLT, 8, 7),    # -1 < 0 (signed)
+        (13, BGE, 7, 8),    # 0 >= -1 (signed)
+        (14, BLTU, 7, 8),   # 0 < 2^64-1 (unsigned)
+        (15, BGEU, 8, 7),   # 2^64-1 >= 0 (unsigned)
+    ]
+    for rd, br, r1, r2 in neg_br_specs:
+        neg_br_words.extend([
+            JAL(0, 16),        # +0: jump forward to branch at +4
+            ADDI(rd, 0, 1),    # +1: backward branch target
+            JAL(0, 16),        # +2: exit gadget to +6
+            ADDI(28, 28, 1),   # +3: poison
+            br(r1, r2, -12),   # +4: TAKEN backward branch to +1
+            ADDI(28, 28, 10),  # +5: fallthrough poison
+        ])
+    tests.append(TestCase(
+        name="directed_btype_negative_taken_all6",
+        init_regs={5: 42, 6: 42, 7: 0, 8: NEG1},
+        words=neg_br_words,
+        out_count=0,
+        expected_cost=(6, 0, 19, 0),
+    ))
+
+    # 6d. B-type +512 (imm[9]=1, imm[12]=0) and -516 (imm[9]=0, imm[12]=1), untying imm[9]==imm[12]
+    b_imm9_words = [ADDI(28, 28, 1) for _ in range(140)]
+    b_imm9_words[0] = BEQ(5, 6, 512)        # +128 -> idx 128 (imm[9]=1, imm[12]=0)
+    b_imm9_words[1] = ADDI(10, 10, 4)
+    b_imm9_words[2] = RET
+    b_imm9_words[128] = ADDI(10, 10, 1)
+    b_imm9_words[129] = ADDI(10, 10, 2)
+    b_imm9_words[130] = BNE(5, 7, -516)     # -129 -> idx 1   (imm[9]=0, imm[12]=1)
+    tests.append(TestCase(
+        name="directed_btype_imm9_ne_imm12",
+        init_regs={5: 10, 6: 10, 7: 20},
+        words=b_imm9_words,
+        out_count=0,
+        append_ret=False,
+        expected_cost=(3, 0, 3, 0),
+    ))
+
+    # 6e. IALIGN=32 positive test: NOT-taken branches with +2 (2 mod 4) offset must NOT fault
+    tests.append(TestCase(
+        name="directed_not_taken_branches_misaligned_target",
+        init_regs={5: 1, 6: 2},
+        words=[
+            BEQ(5, 6, 2),
+            BNE(5, 5, 2),
+            BLT(6, 5, 2),
+            BGE(5, 6, 2),
+            BLTU(6, 5, 2),
+            BGEU(5, 6, 2),
+            ADDI(10, 0, 0x123),
+        ],
+        out_count=0,
+        expected_cost=(1, 0, 7, 0),
     ))
 
     # 7. RV64I Jumps: JAL (forward, backward, rd=x0, rd=x1), JALR (odd target LSB clear, rd==rs1)
@@ -739,6 +1025,106 @@ def build_directed_tests() -> List[TestCase]:
             ADDI(15, 12, 1),      # 0x1c (idx 7): x15 = 13
         ],
         out_count=0,
+        expected_cost=(3, 0, 4, 0),
+    ))
+
+    # 7b. J-type upper-bit scrambling: non-uniform imm[11:6] and imm[20] != imm[11]
+    j_upper_words = [ADDI(28, 28, 1) for _ in range(760)]
+    j_upper_words[0] = JAL(10, 2388)         # +597 -> 597 (imm[20]=0, imm[11]=1, imm[11:6]=100101)
+    j_upper_words[597] = ADDI(20, 20, 1)
+    j_upper_words[598] = JAL(11, -2052)      # -513 -> 85  (imm[20]=1, imm[11]=0, imm[11:6]=011111)
+    j_upper_words[85] = ADDI(20, 20, 2)
+    j_upper_words[86] = JAL(12, 2604)        # +651 -> 737 (imm[20]=0, imm[11]=1, imm[11:6]=101000)
+    j_upper_words[737] = ADDI(20, 20, 4)
+    j_upper_words[738] = JAL(13, -2732)      # -683 -> 55  (imm[20]=1, imm[11]=0, imm[11:6]=010101)
+    j_upper_words[55] = ADDI(20, 20, 8)
+    j_upper_words[56] = JAL(14, 1364)        # +341 -> 397 (imm[20]=0, imm[11]=0, imm[11:6]=010101)
+    j_upper_words[397] = ADDI(20, 20, 16)
+    j_upper_words[398] = JAL(15, -1364)      # -341 -> 57  (imm[20]=1, imm[11]=1, imm[11:6]=101010)
+    j_upper_words[57] = ADDI(20, 20, 32)
+    j_upper_words[58] = RET
+    tests.append(TestCase(
+        name="directed_jtype_upper_bits_large_offsets",
+        words=j_upper_words,
+        out_count=0,
+        append_ret=False,
+        expected_cost=(6, 0, 7, 0),
+    ))
+
+    # 7b2. Directed JAL(10, 4096) jumping directly from CODE_BASE to HALT_ADDR (imm[12]=1, imm[20]=0)
+    tests.append(TestCase(
+        name="directed_jal_4096_to_halt",
+        words=[JAL(10, 4096)],
+        out_count=0,
+        append_ret=False,
+        expected_cost=(0, 0, 1, 0),
+    ))
+
+    # 7b3. Directed JAL with imm[6] != imm[8] (+64: imm[6]=1, imm[8]=0; +256: imm[6]=0, imm[8]=1)
+    j_bit68_words = [ADDI(28, 28, 1) for _ in range(90)]
+    j_bit68_words[0] = JAL(10, 64)          # +16 -> idx 16 (imm[6]=1, imm[8]=0)
+    j_bit68_words[16] = ADDI(20, 20, 1)
+    j_bit68_words[17] = JAL(11, 256)        # +64 -> idx 81 (imm[6]=0, imm[8]=1)
+    j_bit68_words[81] = ADDI(20, 20, 2)
+    j_bit68_words[82] = RET
+    tests.append(TestCase(
+        name="directed_jal_imm6_ne_imm8",
+        words=j_bit68_words,
+        out_count=0,
+        append_ret=False,
+        expected_cost=(2, 0, 3, 0),
+    ))
+
+    # 7c. JALR with negative immediates (-16, -2048, odd -1) and large positive (+2047 LSB clear)
+    tests.append(TestCase(
+        name="directed_jalr_imm_edges",
+        init_regs={
+            5: CODE_BASE + 4 * 3 + 16,      # -16 -> idx 3
+            6: CODE_BASE + 4 * 7 + 2048,    # -2048 -> idx 7
+            7: CODE_BASE + 4 * 11 + 2,      # -1 -> odd +45 & ~1 = +44 (idx 11)
+            8: CODE_BASE + 4 * 15 - 2046,   # +2047 -> odd +61 & ~1 = +60 (idx 15)
+        },
+        words=[
+            JALR(10, 5, -16),     # idx 0 -> idx 3
+            ADDI(28, 28, 1),      # idx 1: poison
+            ADDI(28, 28, 2),      # idx 2: poison
+            ADDI(20, 20, 1),      # idx 3
+            JALR(11, 6, -2048),   # idx 4 -> idx 7
+            ADDI(28, 28, 4),      # idx 5: poison
+            ADDI(28, 28, 8),      # idx 6: poison
+            ADDI(20, 20, 2),      # idx 7
+            JALR(12, 7, -1),      # idx 8 -> idx 11 (odd -1 LSB cleared!)
+            ADDI(28, 28, 16),     # idx 9: poison
+            ADDI(28, 28, 32),     # idx 10: poison
+            ADDI(20, 20, 4),      # idx 11
+            JALR(13, 8, 2047),    # idx 12 -> idx 15 (odd +2047 LSB cleared!)
+            ADDI(28, 28, 64),     # idx 13: poison
+            ADDI(28, 28, 128),    # idx 14: poison
+            ADDI(20, 20, 8),      # idx 15
+        ],
+        out_count=0,
+        expected_cost=(4, 0, 5, 0),
+    ))
+
+    # 7d. JALR with alternating-bit +682 (0x2aa) and -1365 (0xaab, odd LSB cleared) immediates
+    tests.append(TestCase(
+        name="directed_jalr_alternating_imm",
+        init_regs={
+            5: CODE_BASE + 4 * 3 - 682,     # +682 -> idx 3
+            6: CODE_BASE + 4 * 7 + 1366,    # -1365 -> (CODE_BASE+29)&~1 = CODE_BASE+28 (idx 7)
+        },
+        words=[
+            JALR(10, 5, 682),     # idx 0 -> idx 3
+            ADDI(28, 28, 1),      # idx 1: poison
+            ADDI(28, 28, 2),      # idx 2: poison
+            ADDI(20, 20, 1),      # idx 3
+            JALR(11, 6, -1365),   # idx 4 -> idx 7 (odd -1365 LSB cleared!)
+            ADDI(28, 28, 4),      # idx 5: poison
+            ADDI(28, 28, 8),      # idx 6: poison
+            ADDI(20, 20, 2),      # idx 7
+        ],
+        out_count=0,
+        expected_cost=(2, 0, 3, 0),
     ))
 
     tests.append(TestCase(
@@ -761,27 +1147,161 @@ def build_directed_tests() -> List[TestCase]:
         ],
         append_ret=False,
         out_count=0,
+        expected_cost=(3, 0, 4, 0),
     ))
 
-    # 8. x0 immutability across ALU, upper, load, jump, mul/div
+    # 8. Special register coverage: x2 (sp) as rd/rs1/rs2, x1 (ra) via ALU/JALR & rs2,
+    #    and x0 immutability across ALL 52 rd-writing RV64IM instructions.
     tests.append(TestCase(
-        name="directed_x0_immutability",
-        in_words=[0x123456789ABCDEF0],
-        init_regs={5: 0xCAFEBABE12345678, 6: IN_BASE, 7: 3},
+        name="directed_x2_as_rd_rs1_rs2",
+        init_regs={
+            5: 0x1122334455667788,
+            6: OUT_BASE,
+        },
         words=[
-            ADD(0, 5, 7),
-            ADDI(0, 5, 123),
-            LUI(0, 0xFFFFF),
-            AUIPC(0, 0x12345),
-            LD(0, 6, 0),
-            JAL(0, 4),
-            MUL(0, 5, 7),
-            DIV(0, 5, 0),
-            ADD(10, 0, 0),
-            ADDI(11, 0, 0),
-            OR(12, 0, 0),
+            SD(2, 5, -16),     # x2 as rs1 (writes to INIT_SP - 16 = 0x4000ffe0)
+            LD(10, 2, -16),    # x2 as rs1 (reads back)
+            ADD(11, 2, 5),     # x2 as rs1
+            SUB(12, 5, 2),     # x2 as rs2
+            SD(6, 2, 0),       # x2 as rs2 -> out[0]
+            ADDI(2, 2, -32),   # x2 as rd and rs1
+            XOR(13, 5, 2),     # updated x2 as rs2
+            ADD(2, 2, 5),      # x2 as rd and rs1
+            MUL(2, 5, 2),      # x2 as rd and rs2
+            SD(6, 2, 8),       # final x2 as rs2 -> out[1]
         ],
+        out_count=2,
+        expected_cost=(5, 4, 1, 1),
+    ))
+
+    tests.append(TestCase(
+        name="directed_x1_alu_jalr_and_rs2",
+        init_regs={
+            5: 0x123456789ABCDEF0,
+            6: 0x0FEDCBA987654321,
+            7: HALT_ADDR,
+            8: OUT_BASE,
+            9: CODE_BASE + 4 * 8,
+        },
+        words=[
+            ADD(15, 0, 1),       # idx 0: read initial x1 (HALT_ADDR) as rs2 -> x15
+            ADD(1, 5, 6),        # idx 1: write x1 via ALU ADD
+            ADDI(1, 1, -17),     # idx 2: write x1 via ALU ADDI
+            SUB(11, 6, 1),       # idx 3: read ALU-written x1 as rs2
+            SD(8, 1, 0),         # idx 4: read ALU-written x1 as rs2 -> out[0]
+            JALR(1, 9, 0),       # idx 5: write x1 = CODE_BASE+24 via JALR, jump to idx 8
+            ADDI(28, 28, 1),     # idx 6: poison
+            ADDI(28, 28, 2),     # idx 7: poison
+            XOR(12, 5, 1),       # idx 8: read JALR-written x1 as rs2
+            ADD(10, 0, 1),       # idx 9: copy JALR-written x1 (as rs2) to x10
+            SD(8, 1, 8),         # idx 10: store JALR-written x1 (as rs2) to out[1]
+            MUL(1, 5, 6),        # idx 11: write x1 via MUL
+            OR(14, 0, 1),        # idx 12: copy MUL-written x1 (as rs2) to x14
+            JALR(0, 7, 0),       # idx 13: return to HALT_ADDR via x7
+        ],
+        append_ret=False,
+        out_count=2,
+        expected_cost=(7, 2, 2, 1),
+    ))
+
+    # x0 immutability across ALL 52 rd-writing RV64IM instructions (every one produces a non-zero
+    # value before writing to x0, followed immediately by OR(20, 20, 0) to catch any transient write).
+    x0_rd_entries: List[Tuple[str, List[int]]] = [
+        # R-type ALU (10)
+        ("ADD", [ADD(0, 5, 6)]),
+        ("SUB", [SUB(0, 5, 6)]),
+        ("SLL", [SLL(0, 5, 6)]),
+        ("SLT", [SLT(0, 5, 6)]),
+        ("SLTU", [SLTU(0, 6, 5)]),
+        ("XOR", [XOR(0, 5, 6)]),
+        ("SRL", [SRL(0, 5, 6)]),
+        ("SRA", [SRA(0, 5, 6)]),
+        ("OR", [OR(0, 5, 6)]),
+        ("AND", [AND(0, 5, 6)]),
+        # I-type ALU (9)
+        ("ADDI", [ADDI(0, 5, 1)]),
+        ("SLTI", [SLTI(0, 5, 0)]),
+        ("SLTIU", [SLTIU(0, 6, 10)]),
+        ("XORI", [XORI(0, 5, 1)]),
+        ("ORI", [ORI(0, 5, 1)]),
+        ("ANDI", [ANDI(0, 5, 0xFF)]),
+        ("SLLI", [SLLI(0, 5, 1)]),
+        ("SRLI", [SRLI(0, 5, 1)]),
+        ("SRAI", [SRAI(0, 5, 1)]),
+        # W-type (9)
+        ("ADDW", [ADDW(0, 5, 6)]),
+        ("SUBW", [SUBW(0, 5, 6)]),
+        ("SLLW", [SLLW(0, 5, 6)]),
+        ("SRLW", [SRLW(0, 5, 6)]),
+        ("SRAW", [SRAW(0, 5, 6)]),
+        ("ADDIW", [ADDIW(0, 5, 1)]),
+        ("SLLIW", [SLLIW(0, 5, 1)]),
+        ("SRLIW", [SRLIW(0, 5, 1)]),
+        ("SRAIW", [SRAIW(0, 5, 1)]),
+        # Upper (2)
+        ("LUI", [LUI(0, 0x12345)]),
+        ("AUIPC", [AUIPC(0, 0x12345)]),
+        # Loads (7)
+        ("LB", [LB(0, 7, 0)]),
+        ("LH", [LH(0, 7, 0)]),
+        ("LW", [LW(0, 7, 0)]),
+        ("LD", [LD(0, 7, 0)]),
+        ("LBU", [LBU(0, 7, 0)]),
+        ("LHU", [LHU(0, 7, 0)]),
+        ("LWU", [LWU(0, 7, 0)]),
+        # Jumps (2)
+        ("JAL", [JAL(0, 4)]),
+        ("JALR", [AUIPC(8, 0), ADDI(8, 8, 12), JALR(0, 8, 0)]),
+        # RV64M Mul/Div (13)
+        ("MUL", [MUL(0, 5, 6)]),
+        ("MULH", [MULH(0, 5, 6)]),
+        ("MULHSU", [MULHSU(0, 5, 6)]),
+        ("MULHU", [MULHU(0, 5, 6)]),
+        ("DIV", [DIV(0, 5, 6)]),
+        ("DIVU", [DIVU(0, 5, 6)]),
+        ("REM", [REM(0, 5, 6)]),
+        ("REMU", [REMU(0, 5, 6)]),
+        ("MULW", [MULW(0, 5, 6)]),
+        ("DIVW", [DIVW(0, 5, 6)]),
+        ("DIVUW", [DIVUW(0, 5, 6)]),
+        ("REMW", [REMW(0, 5, 6)]),
+        ("REMUW", [REMUW(0, 5, 6)]),
+    ]
+    x0_covered = {name for name, _ in x0_rd_entries}
+    assert x0_covered == ALL_52_RD_MNEMONICS, (
+        f"x0 immutability test missed rd-writing instructions: {sorted(ALL_52_RD_MNEMONICS - x0_covered)}"
+    )
+    x0_words: List[int] = []
+    for _, seq in x0_rd_entries:
+        x0_words.extend(seq)
+        x0_words.append(OR(20, 20, 0))
+    tests.append(TestCase(
+        name="directed_x0_immutability_all_52_rd",
+        in_words=[0x89ABCDEF01234567],
+        init_regs={5: 0x8123456789ABCDEF, 6: 5, 7: IN_BASE},
+        words=x0_words,
         out_count=0,
+        expected_cost=(84, 7, 3, 13),
+    ))
+
+    # 8b. Mixed straight-line 4-axis CostVec verification test
+    tests.append(TestCase(
+        name="directed_mixed_4axis_cost",
+        in_words=[0x0000000000000015, 0x0000000000000004],
+        init_regs={5: IN_BASE, 6: OUT_BASE},
+        words=[
+            LD(10, 5, 0),       # mem 1
+            LD(11, 5, 8),       # mem 2
+            MUL(12, 10, 11),    # mulDiv 1
+            DIVU(13, 12, 11),   # mulDiv 2
+            REMU(14, 10, 11),   # mulDiv 3
+            ADD(15, 13, 14),    # alu 1
+            ADDI(16, 15, 7),    # alu 2
+            JAL(17, 4),         # branch 1 (straight-line +4)
+            SD(6, 16, 0),       # mem 3
+        ],
+        out_count=1,
+        expected_cost=(2, 3, 2, 3),  # +1 branch for RET
     ))
 
     # 9. RV64M Multiply (MUL, MULH, MULHSU, MULHU, MULW) across all sign/overflow corners
@@ -809,6 +1329,7 @@ def build_directed_tests() -> List[TestCase]:
                 MULW(14, 5, 6),
             ],
             out_count=0,
+            expected_cost=(0, 0, 1, 5),
         ))
 
     # 10. RV64M Divide / Remainder (DIV, DIVU, REM, REMU, DIVW, DIVUW, REMW, REMUW)
@@ -849,9 +1370,257 @@ def build_directed_tests() -> List[TestCase]:
                 REMUW(17, 5, 6),
             ],
             out_count=0,
+            expected_cost=(0, 0, 1, 8),
         ))
 
     return tests
+
+
+# ---------------------------------------------------------------------------
+# Negative fault test suite (Lean ISA must trap, never halt)
+# ---------------------------------------------------------------------------
+
+def build_negative_fault_tests() -> List[NegativeFaultTest]:
+    return [
+        # Illegal encodings
+        NegativeFaultTest(
+            name="fault_illegal_sraiw_imm5_set",
+            words=[_enc_i((0x20 << 5) | 0x20 | 1, 5, 0x5, 10, 0x1B)],
+            init_regs={5: 0x12345678},
+        ),
+        NegativeFaultTest(
+            name="fault_illegal_slliw_imm5_set",
+            words=[_enc_i(0x20 | 1, 5, 0x1, 10, 0x1B)],
+            init_regs={5: 0x12345678},
+        ),
+        NegativeFaultTest(
+            name="fault_illegal_srliw_imm5_set",
+            words=[_enc_i(0x20 | 1, 5, 0x5, 10, 0x1B)],
+            init_regs={5: 0x12345678},
+        ),
+        NegativeFaultTest(
+            name="fault_illegal_jalr_funct3_1",
+            words=[_enc_i(0, 1, 0x1, 0, 0x67)],
+        ),
+        NegativeFaultTest(
+            name="fault_illegal_jalr_funct3_7",
+            words=[_enc_i(0, 1, 0x7, 0, 0x67)],
+        ),
+        NegativeFaultTest(
+            name="fault_illegal_load_funct3_7",
+            words=[_enc_i(0, 5, 0x7, 10, 0x03)],
+            init_regs={5: IN_BASE},
+        ),
+        NegativeFaultTest(
+            name="fault_illegal_branch_funct3_2",
+            words=[_enc_b(8, 5, 6, 0x2)],
+            init_regs={5: 1, 6: 1},
+        ),
+        NegativeFaultTest(
+            name="fault_illegal_branch_funct3_3",
+            words=[_enc_b(8, 5, 6, 0x3)],
+            init_regs={5: 1, 6: 2},
+        ),
+        NegativeFaultTest(
+            name="fault_illegal_store_funct3_4",
+            words=[_enc_s(0, 6, 5, 0x4)],
+            init_regs={5: OUT_BASE, 6: 0x42},
+        ),
+        NegativeFaultTest(
+            name="fault_illegal_ecall_opcode",
+            words=[ECALL],
+        ),
+        NegativeFaultTest(
+            name="fault_illegal_fence_0ff0000f",
+            words=[0x0FF0000F],
+            expected_pc=CODE_BASE,
+        ),
+        NegativeFaultTest(
+            name="fault_illegal_op13_slli_funct6_01",
+            words=[_enc_i((0x01 << 6) | 1, 5, 0x1, 10, 0x13)],
+            init_regs={5: 0x12345678},
+            expected_pc=CODE_BASE,
+        ),
+        NegativeFaultTest(
+            name="fault_illegal_op13_slli_funct6_10",
+            words=[_enc_i((0x10 << 6) | 1, 5, 0x1, 10, 0x13)],
+            init_regs={5: 0x12345678},
+            expected_pc=CODE_BASE,
+        ),
+        NegativeFaultTest(
+            name="fault_illegal_op13_srli_funct6_01",
+            words=[_enc_i((0x01 << 6) | 1, 5, 0x5, 10, 0x13)],
+            init_regs={5: 0x12345678},
+            expected_pc=CODE_BASE,
+        ),
+        NegativeFaultTest(
+            name="fault_illegal_op13_srai_funct6_20",
+            words=[_enc_i((0x20 << 6) | 1, 5, 0x5, 10, 0x13)],
+            init_regs={5: 0x12345678},
+            expected_pc=CODE_BASE,
+        ),
+        NegativeFaultTest(
+            name="fault_illegal_op3b_rv64m_funct3_1",
+            words=[_enc_r(0x01, 6, 5, 0x1, 10, 0x3B)],
+            init_regs={5: 7, 6: 3},
+            expected_pc=CODE_BASE,
+        ),
+        NegativeFaultTest(
+            name="fault_illegal_op3b_rv64m_funct3_2",
+            words=[_enc_r(0x01, 6, 5, 0x2, 10, 0x3B)],
+            init_regs={5: 7, 6: 3},
+            expected_pc=CODE_BASE,
+        ),
+        NegativeFaultTest(
+            name="fault_illegal_op3b_rv64m_funct3_3",
+            words=[_enc_r(0x01, 6, 5, 0x3, 10, 0x3B)],
+            init_regs={5: 7, 6: 3},
+            expected_pc=CODE_BASE,
+        ),
+        # IALIGN=32 misaligned taken branches and jumps (must fault at steps=0, pc=CODE_BASE, x10=0)
+        NegativeFaultTest(
+            name="fault_ialign32_beq_taken_plus2",
+            words=[BEQ(0, 0, 2)],
+            expected_steps=0,
+            expected_pc=CODE_BASE,
+            expected_regs={10: 0},
+        ),
+        NegativeFaultTest(
+            name="fault_ialign32_bne_taken_plus2",
+            words=[BNE(5, 6, 2)],
+            init_regs={5: 1, 6: 2},
+            expected_steps=0,
+            expected_pc=CODE_BASE,
+            expected_regs={10: 0},
+        ),
+        NegativeFaultTest(
+            name="fault_ialign32_blt_taken_plus2",
+            words=[BLT(5, 6, 2)],
+            init_regs={5: 1, 6: 2},
+            expected_steps=0,
+            expected_pc=CODE_BASE,
+            expected_regs={10: 0},
+        ),
+        NegativeFaultTest(
+            name="fault_ialign32_bge_taken_plus2",
+            words=[BGE(6, 5, 2)],
+            init_regs={5: 1, 6: 2},
+            expected_steps=0,
+            expected_pc=CODE_BASE,
+            expected_regs={10: 0},
+        ),
+        NegativeFaultTest(
+            name="fault_ialign32_bltu_taken_plus2",
+            words=[BLTU(5, 6, 2)],
+            init_regs={5: 1, 6: 2},
+            expected_steps=0,
+            expected_pc=CODE_BASE,
+            expected_regs={10: 0},
+        ),
+        NegativeFaultTest(
+            name="fault_ialign32_bgeu_taken_plus2",
+            words=[BGEU(6, 5, 2)],
+            init_regs={5: 1, 6: 2},
+            expected_steps=0,
+            expected_pc=CODE_BASE,
+            expected_regs={10: 0},
+        ),
+        NegativeFaultTest(
+            name="fault_ialign32_jal_plus2",
+            words=[JAL(10, 2)],
+            expected_steps=0,
+            expected_pc=CODE_BASE,
+            expected_regs={10: 0},
+        ),
+        NegativeFaultTest(
+            name="fault_ialign32_jalr_plus2",
+            words=[JALR(10, 5, 2)],
+            init_regs={5: CODE_BASE},
+            expected_steps=0,
+            expected_pc=CODE_BASE,
+            expected_regs={10: 0},
+        ),
+        NegativeFaultTest(
+            name="fault_ialign32_jalr_plus3",
+            words=[JALR(10, 5, 3)],
+            init_regs={5: CODE_BASE},
+            expected_steps=0,
+            expected_pc=CODE_BASE,
+            expected_regs={10: 0},
+        ),
+        # Misaligned data accesses
+        NegativeFaultTest(
+            name="fault_misaligned_ld_plus4",
+            words=[LD(10, 5, 4)],
+            init_regs={5: OUT_BASE},
+        ),
+        NegativeFaultTest(
+            name="fault_misaligned_lw_plus2",
+            words=[LW(10, 5, 2)],
+            init_regs={5: OUT_BASE},
+        ),
+        NegativeFaultTest(
+            name="fault_misaligned_lwu_plus2",
+            words=[LWU(10, 5, 2)],
+            init_regs={5: OUT_BASE},
+        ),
+        NegativeFaultTest(
+            name="fault_misaligned_lh_plus1",
+            words=[LH(10, 5, 1)],
+            init_regs={5: OUT_BASE},
+        ),
+        NegativeFaultTest(
+            name="fault_misaligned_lhu_plus1",
+            words=[LHU(10, 5, 1)],
+            init_regs={5: OUT_BASE},
+        ),
+        NegativeFaultTest(
+            name="fault_misaligned_sd_plus4",
+            words=[SD(5, 6, 4)],
+            init_regs={5: OUT_BASE, 6: 0xAA},
+        ),
+        NegativeFaultTest(
+            name="fault_misaligned_sw_plus2",
+            words=[SW(5, 6, 2)],
+            init_regs={5: OUT_BASE, 6: 0xAA},
+        ),
+        NegativeFaultTest(
+            name="fault_misaligned_sh_plus1",
+            words=[SH(5, 6, 1)],
+            init_regs={5: OUT_BASE, 6: 0xAA},
+        ),
+        # Out-of-RAM accesses
+        NegativeFaultTest(
+            name="fault_oor_below_ram_ld",
+            words=[LD(10, 5, 0)],
+            init_regs={5: 0x3FFFF000},
+        ),
+        NegativeFaultTest(
+            name="fault_oor_below_ram_sd",
+            words=[SD(5, 6, 0)],
+            init_regs={5: 0x3FFFF000, 6: 0x1234},
+        ),
+        NegativeFaultTest(
+            name="fault_oor_below_ram_lb",
+            words=[LB(10, 5, -1)],
+            init_regs={5: RAM_BASE},
+        ),
+        NegativeFaultTest(
+            name="fault_oor_above_ram_ld",
+            words=[LD(10, 5, 0)],
+            init_regs={5: 0x40010000},
+        ),
+        NegativeFaultTest(
+            name="fault_oor_above_ram_sd",
+            words=[SD(5, 6, 0)],
+            init_regs={5: 0x40010000, 6: 0x1234},
+        ),
+        NegativeFaultTest(
+            name="fault_oor_above_ram_lb",
+            words=[LB(10, 5, 0)],
+            init_regs={5: 0x40010000},
+        ),
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -1064,13 +1833,20 @@ def main() -> int:
         print(f"ERROR: directed/random suite missed instructions: {missing_mnemonics}", file=sys.stderr)
         return 2
 
+    negative_faults = build_negative_fault_tests()
+
     directed_passed = 0
     randomized_passed = 0
+    cost_checked = 0
+    cost_passed = 0
+    fault_passed = 0
     mismatches = 0
 
     with tempfile.TemporaryDirectory(prefix="wrela_diff_rv64_") as td:
         tmpdir = Path(td)
         for tc in directed:
+            if tc.expected_cost is not None:
+                cost_checked += 1
             errs = compare_testcase(tc, runner_bin, tmpdir)
             if errs:
                 mismatches += 1
@@ -1079,6 +1855,8 @@ def main() -> int:
                     print(f"  {e}", file=sys.stderr)
             else:
                 directed_passed += 1
+                if tc.expected_cost is not None:
+                    cost_passed += 1
 
         for tc in randomized:
             errs = compare_testcase(tc, runner_bin, tmpdir)
@@ -1090,14 +1868,27 @@ def main() -> int:
             else:
                 randomized_passed += 1
 
+    for ftc in negative_faults:
+        errs = check_negative_fault(ftc, runner_bin)
+        if errs:
+            mismatches += 1
+            print(f"FAIL [fault]    {ftc.name}:", file=sys.stderr)
+            for e in errs:
+                print(f"  {e}", file=sys.stderr)
+        else:
+            fault_passed += 1
+
     elapsed = time.monotonic() - t0
     print(
         f"RV64IM differential oracle (Lean Wrela.Isa.Rv64 vs qemu-riscv64):\n"
-        f"  Instructions covered: {len(COVERED_MNEMONICS)}/{len(ALL_62_MNEMONICS)}\n"
-        f"  Directed tests:       {directed_passed}/{len(directed)} passed\n"
-        f"  Randomized tests:     {randomized_passed}/{len(randomized)} passed\n"
-        f"  Mismatches:           {mismatches}\n"
-        f"  Elapsed:              {elapsed:.2f}s"
+        f"  Instructions covered:  {len(COVERED_MNEMONICS)}/{len(ALL_62_MNEMONICS)}\n"
+        f"  x0 rd-immutability:    {len(ALL_52_RD_MNEMONICS)}/{len(ALL_52_RD_MNEMONICS)} rd-writing instrs\n"
+        f"  Directed tests:        {directed_passed}/{len(directed)} passed\n"
+        f"  Per-axis CostVec:      {cost_passed}/{cost_checked} passed\n"
+        f"  Randomized tests:      {randomized_passed}/{len(randomized)} passed\n"
+        f"  Negative fault tests:  {fault_passed}/{len(negative_faults)} passed\n"
+        f"  Mismatches:            {mismatches}\n"
+        f"  Elapsed:               {elapsed:.2f}s"
     )
     return 0 if mismatches == 0 else 1
 
