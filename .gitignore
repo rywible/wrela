@@ -7,3 +7,5 @@
 *.elf
 *.ndjson
 /scratch/
+/.scratch/
+/.wrela-runtime/
