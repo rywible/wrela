@@ -1,34 +1,42 @@
-//! Phase 2B audited host runtime (`wrela serve`) enforcing:
-//! - verified-only binary loading from `.cas/verified/heads/app/<behavior_id>`,
+#![forbid(unsafe_code)]
+
+//! Audited host runtime (`wrela serve`) enforcing:
+//! - verified-only binary loading from `.cas/heads/app/<behavior_id>`,
 //! - strict JSON capability allowlists (`CapabilityManifest`),
 //! - atomic `durable_on_ack` persistence (`write + fsync + rename + dir_fsync` strictly BEFORE
 //!   outbound effect dispatch),
 //! - durable vs ephemeral state field separation across restarts,
-//! - fail-closed atomic rollback on rejected transitions and capability denials, and
+//! - fail-closed atomic rollback on rejected transitions and capability denials,
+//! - strict `.cas/` path-overlap rejection for `--state-file`, `--out-log`, and `--telemetry-dir`
+//!   (default `.wrela-runtime/telemetry/`), and
 //! - NDJSON batch streams (`--events`) and loopback-only TCP serving (`--tcp 127.0.0.1:0`).
 //!
-//! INCLUDED in `kernel_id` because it enforces the host-side `durable_on_ack` and capability TCB.
+//! INCLUDED in `kernel_id` (`wrela.kernel_id.v3`) because it enforces the host-side
+//! `durable_on_ack` and capability TCB.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use wrela_gate::cas::{CasStore, atomic_write};
+use wrela_gate::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_binary};
+use wrela_gate::json::{JsonValue, parse_json};
+use wrela_gate::kernel_id::KernelId;
+use wrela_gate::scratch::reject_path_overlapping_cas;
 use wrela_spec::{
-    ArithOp, BehaviorId, CheckedSpec, CmpOp, Durability, EffectMeta, LoweredMachineSpec,
+    ArithOp, BehaviorId, CheckedSpec, CmpOp, Digest, Durability, EffectMeta, LoweredMachineSpec,
     LoweredSpec, MAX_ARRAY_LEN, MAX_EFFECTS, MAX_HOPS_LIMIT, StateFieldMeta, Type, WExpr, WPred,
-    check_bytes,
 };
 
-use crate::cas::{CasStore, atomic_write};
-use crate::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_binary};
-use crate::json::{JsonValue, parse_json};
-use crate::kernel_id::{KernelId, kernel_identity_digest};
+/// Default runtime telemetry directory relative to repository root (strictly outside `.cas/`).
+pub const DEFAULT_TELEMETRY_DIR: &str = ".wrela-runtime/telemetry";
 
 /// Maximum permitted byte length for a single newline-delimited TCP JSON event line.
-const MAX_TCP_LINE_BYTES: usize = 64 * 1024;
+pub const MAX_TCP_LINE_BYTES: usize = 64 * 1024;
 
 /// Finite read/write timeout applied to every accepted TCP client stream.
 const TCP_IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -38,6 +46,13 @@ const MAX_DOMAIN_EVAL_DEPTH: usize = 128;
 
 /// Maximum evaluation steps / loop iterations for `validate_state_domain`.
 const MAX_DOMAIN_EVAL_STEPS: usize = 1_000_000;
+
+static SERVE_RUN_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Resolves the default telemetry directory under `repo_root` (`<repo_root>/.wrela-runtime/telemetry`).
+pub fn default_telemetry_dir(repo_root: &Path) -> PathBuf {
+    repo_root.join(DEFAULT_TELEMETRY_DIR)
+}
 
 /// Strict capability allowlist governing outbound effects and TCP binding for `wrela serve`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -558,7 +573,7 @@ fn validate_machine_domain(
 /// - evaluates ALL lowered `WPred` invariants (`LoweredMachineSpec::invariants` for `Machine`,
 ///   AND every child's `invariants` on its child slice plus `LoweredComposeSpec::invariants`
 ///   on the product state for `Compose`).
-pub(crate) fn validate_state_domain(lowered: &LoweredSpec, state: &[u64]) -> Result<(), String> {
+pub fn validate_state_domain(lowered: &LoweredSpec, state: &[u64]) -> Result<(), String> {
     match lowered {
         LoweredSpec::Pure(p) => Err(format!(
             "state domain validation requires a `machine` or `compose` specification; '{}' is a pure `spec`",
@@ -714,6 +729,7 @@ pub struct ServeConfig {
     pub state_file: Option<PathBuf>,
     pub init_state: Option<Vec<u64>>,
     pub out_log: Option<PathBuf>,
+    pub telemetry_dir: Option<PathBuf>,
     pub allow_budget_mismatch: bool,
 }
 
@@ -806,7 +822,7 @@ impl EventOutcome {
 pub struct ServeSummary {
     pub spec_name: String,
     pub behavior_id: BehaviorId,
-    pub receipt_id: wrela_spec::Digest,
+    pub receipt_id: Digest,
     pub kernel_id: KernelId,
     pub total_events: u64,
     pub accepted_events: u64,
@@ -815,6 +831,7 @@ pub struct ServeSummary {
     pub effects_dispatched: u64,
     pub durable_seq: u64,
     pub final_state: Vec<u64>,
+    pub telemetry_dir: Option<PathBuf>,
 }
 
 impl ServeSummary {
@@ -835,6 +852,13 @@ impl ServeSummary {
                 "final_state",
                 JsonValue::Array(self.final_state.iter().copied().map(JsonValue::Uint).collect()),
             ),
+            (
+                "telemetry_dir",
+                match &self.telemetry_dir {
+                    Some(p) => JsonValue::Str(p.display().to_string()),
+                    None => JsonValue::Null,
+                },
+            ),
         ];
         if let Some(resps) = responses {
             fields.push(("responses", JsonValue::Array(resps.to_vec())));
@@ -844,15 +868,16 @@ impl ServeSummary {
 }
 
 /// Audited host runtime executing ONLY a cryptographically verified RV64IM `Machine`/`Compose`
-/// binary from `.cas/verified/` with capability gating and strict `durable_on_ack` persistence.
+/// binary from `.cas/` with capability gating and strict `durable_on_ack` persistence.
 pub struct ServeRuntime {
     checked: CheckedSpec,
     manifest: CapabilityManifest,
     words: Vec<u32>,
-    receipt_id: wrela_spec::Digest,
+    receipt_id: Digest,
     kernel_id: KernelId,
     state_file: Option<PathBuf>,
     out_log: Option<PathBuf>,
+    telemetry_dir: Option<PathBuf>,
     state: Vec<u64>,
     seq: u64,
     total_events: u64,
@@ -863,8 +888,9 @@ pub struct ServeRuntime {
 }
 
 impl ServeRuntime {
-    /// Verifies and loads a `Machine` or `Compose` binary strictly from `.cas/verified/`,
-    /// restores durable state (resetting ephemeral fields), and initializes the runtime.
+    /// Verifies and loads a `Machine` or `Compose` binary strictly from `.cas/`,
+    /// restores durable state (resetting ephemeral fields), validates `--state-file`,
+    /// `--out-log`, and `--telemetry-dir` against `.cas/` overlap, and initializes the runtime.
     pub fn load(
         checked: CheckedSpec,
         manifest: CapabilityManifest,
@@ -894,15 +920,18 @@ impl ServeRuntime {
             ));
         }
 
-        let verified_dir = cas.verified_dir();
+        let cas_root = cas.root();
         let validated_state_file = match config.state_file.as_ref() {
-            Some(sf) => Some(validate_serve_file_path(sf, "--state-file", &verified_dir)?),
+            Some(sf) => Some(validate_serve_file_path(sf, "--state-file", cas_root)?),
             None => None,
         };
         let validated_out_log = match config.out_log.as_ref() {
-            Some(lp) => Some(validate_serve_file_path(lp, "--out-log", &verified_dir)?),
+            Some(lp) => Some(validate_serve_file_path(lp, "--out-log", cas_root)?),
             None => None,
         };
+        if let Some(ref tdir) = config.telemetry_dir {
+            validate_serve_dir_path(tdir, "--telemetry-dir", cas_root)?;
+        }
         if let (Some((canon_sf, _)), Some((canon_log, _))) =
             (&validated_state_file, &validated_out_log)
             && canon_sf == canon_log
@@ -916,60 +945,60 @@ impl ServeRuntime {
         let fields = checked.state_fields();
         let state_word_count = checked.lowered.state_word_count();
 
-        let (state, seq, need_initial_persist) = match (config.state_file.as_ref(), &validated_state_file) {
-            (Some(sf), Some((_, true))) => {
-                if config.init_state.is_some() {
-                    return Err(format!(
-                        "cannot pass --init-state when --state-file {} already exists on disk",
-                        sf.display()
-                    ));
+        let (state, seq, need_initial_persist) =
+            match (config.state_file.as_ref(), &validated_state_file) {
+                (Some(sf), Some((_, true))) => {
+                    if config.init_state.is_some() {
+                        return Err(format!(
+                            "cannot pass --init-state when --state-file {} already exists on disk",
+                            sf.display()
+                        ));
+                    }
+                    let loaded = DurableStateFile::load_and_verify(sf, checked.behavior_id)?;
+                    let restored = reconstruct_state_from_durable(&loaded.durable_words, fields)?;
+                    validate_state_domain(&checked.lowered, &restored)?;
+                    (restored, loaded.seq, false)
                 }
-                let loaded = DurableStateFile::load_and_verify(sf, checked.behavior_id)?;
-                let restored = reconstruct_state_from_durable(&loaded.durable_words, fields)?;
-                validate_state_domain(&checked.lowered, &restored)?;
-                (restored, loaded.seq, false)
-            }
-            (Some(_), Some((_, false))) => {
-                let init = match config.init_state {
-                    Some(v) => {
-                        if v.len() != state_word_count {
-                            return Err(format!(
-                                "--init-state length ({}) does not match spec state_word_count ({state_word_count})",
-                                v.len()
-                            ));
+                (Some(_), Some((_, false))) => {
+                    let init = match config.init_state {
+                        Some(v) => {
+                            if v.len() != state_word_count {
+                                return Err(format!(
+                                    "--init-state length ({}) does not match spec state_word_count ({state_word_count})",
+                                    v.len()
+                                ));
+                            }
+                            v
                         }
-                        v
-                    }
-                    None => default_init_state(fields),
-                };
-                validate_state_domain(&checked.lowered, &init)?;
-                (init, 0, true)
-            }
-            (None, None) => {
-                let init = match config.init_state {
-                    Some(v) => {
-                        if v.len() != state_word_count {
-                            return Err(format!(
-                                "--init-state length ({}) does not match spec state_word_count ({state_word_count})",
-                                v.len()
-                            ));
+                        None => default_init_state(fields),
+                    };
+                    validate_state_domain(&checked.lowered, &init)?;
+                    (init, 0, true)
+                }
+                (None, None) => {
+                    let init = match config.init_state {
+                        Some(v) => {
+                            if v.len() != state_word_count {
+                                return Err(format!(
+                                    "--init-state length ({}) does not match spec state_word_count ({state_word_count})",
+                                    v.len()
+                                ));
+                            }
+                            v
                         }
-                        v
-                    }
-                    None => default_init_state(fields),
-                };
-                validate_state_domain(&checked.lowered, &init)?;
-                (init, 0, false)
-            }
-            _ => unreachable!("validated_state_file mirrors config.state_file"),
-        };
+                        None => default_init_state(fields),
+                    };
+                    validate_state_domain(&checked.lowered, &init)?;
+                    (init, 0, false)
+                }
+                _ => unreachable!("validated_state_file mirrors config.state_file"),
+            };
 
         // Pre-validate and pre-create/open `--out-log` for writing at startup so log errors
         // cannot happen mid-commit after `save_atomic`.
         if let Some(ref log_path) = config.out_log {
             let _ = open_effect_log_for_append(log_path)?;
-            let (canon_log_post, _) =
-                validate_serve_file_path(log_path, "--out-log", &verified_dir)?;
+            let (canon_log_post, _) = validate_serve_file_path(log_path, "--out-log", cas_root)?;
             if let Some((ref canon_sf, _)) = validated_state_file
                 && &canon_log_post == canon_sf
             {
@@ -980,7 +1009,56 @@ impl ServeRuntime {
             }
         }
 
-        if need_initial_persist && let Some(ref sf) = config.state_file {
+        // Initialize telemetry run manifest strictly outside `.cas/` when configured.
+        if let Some(ref tdir) = config.telemetry_dir {
+            let runs_dir = tdir.join("runs");
+            fs::create_dir_all(&runs_dir).map_err(|e| {
+                format!(
+                    "failed to initialize --telemetry-dir {}: {e}",
+                    runs_dir.display()
+                )
+            })?;
+            let now_secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let run_seq = SERVE_RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+            let run_id = format!("run_{now_secs}_{}_{run_seq}", std::process::id());
+            let run_manifest = JsonValue::object(vec![
+                ("schema_version", JsonValue::Uint(1)),
+                ("run_id", JsonValue::from(run_id.as_str())),
+                ("spec", JsonValue::from(checked.name())),
+                ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
+                (
+                    "primary_behavior_id",
+                    JsonValue::Str(checked.behavior_id.to_hex()),
+                ),
+                (
+                    "primary_deploy_id",
+                    JsonValue::Str(checked.deploy_id.to_hex()),
+                ),
+                (
+                    "primary_receipt_id",
+                    JsonValue::Str(verified.receipt.receipt_id.to_hex()),
+                ),
+                (
+                    "primary_bin_digest",
+                    JsonValue::Str(verified.receipt.body.bin_digest.to_hex()),
+                ),
+                ("started_unix_secs", JsonValue::Uint(now_secs)),
+            ]);
+            let run_path = runs_dir.join(format!("{run_id}.json"));
+            atomic_write(&run_path, run_manifest.to_pretty_string().as_bytes()).map_err(|e| {
+                format!(
+                    "failed to write telemetry run manifest {}: {e}",
+                    run_path.display()
+                )
+            })?;
+        }
+
+        if need_initial_persist
+            && let Some(ref sf) = config.state_file
+        {
             let snapshot = DurableStateFile {
                 schema_version: 1,
                 behavior_id: checked.behavior_id,
@@ -998,6 +1076,7 @@ impl ServeRuntime {
             kernel_id,
             state_file: config.state_file,
             out_log: config.out_log,
+            telemetry_dir: config.telemetry_dir,
             state,
             seq,
             total_events: 0,
@@ -1008,14 +1087,16 @@ impl ServeRuntime {
         })
     }
 
-    #[cfg(test)]
     pub fn state(&self) -> &[u64] {
         &self.state
     }
 
-    #[cfg(test)]
     pub fn durable_seq(&self) -> u64 {
         self.seq
+    }
+
+    pub fn telemetry_dir(&self) -> Option<&Path> {
+        self.telemetry_dir.as_deref()
     }
 
     pub fn summary(&self) -> ServeSummary {
@@ -1031,6 +1112,7 @@ impl ServeRuntime {
             effects_dispatched: self.effects_dispatched,
             durable_seq: self.seq,
             final_state: self.state.clone(),
+            telemetry_dir: self.telemetry_dir.clone(),
         }
     }
 
@@ -1076,7 +1158,9 @@ impl ServeRuntime {
             }
             (Some(c), _) | (_, Some(c)) => c,
             (None, None) => {
-                return Err("event must specify either 'cmd' (u64) or 'handler' (string)".to_string());
+                return Err(
+                    "event must specify either 'cmd' (u64) or 'handler' (string)".to_string(),
+                );
             }
         };
 
@@ -1414,52 +1498,6 @@ fn write_tcp_json_line(writer: &mut TcpStream, reply_json: &JsonValue) -> Result
     Ok(())
 }
 
-fn canonicalize_with_existing_ancestor(path: &Path) -> Result<PathBuf, String> {
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        let cwd = std::env::current_dir()
-            .map_err(|e| format!("failed to determine current directory: {e}"))?;
-        cwd.join(path)
-    };
-    let mut existing = abs.as_path();
-    let mut tail: Vec<std::path::Component<'_>> = Vec::new();
-    while !existing.exists() {
-        if let Ok(meta) = fs::symlink_metadata(existing)
-            && meta.file_type().is_symlink()
-        {
-            return Err(format!(
-                "refusing dangling symlink at {}",
-                existing.display()
-            ));
-        }
-        let Some(parent) = existing.parent() else {
-            break;
-        };
-        if let Some(comp) = existing.components().next_back() {
-            tail.push(comp);
-        }
-        existing = parent;
-    }
-    let mut resolved = if existing.exists() {
-        fs::canonicalize(existing)
-            .map_err(|e| format!("failed to canonicalize {}: {e}", existing.display()))?
-    } else {
-        existing.to_path_buf()
-    };
-    for comp in tail.into_iter().rev() {
-        match comp {
-            std::path::Component::Normal(s) => resolved.push(s),
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                resolved.pop();
-            }
-            std::path::Component::RootDir | std::path::Component::Prefix(_) => {}
-        }
-    }
-    Ok(resolved)
-}
-
 fn reject_symlink_or_non_regular(path: &Path, label: &str) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
@@ -1488,7 +1526,7 @@ fn reject_symlink_or_non_regular(path: &Path, label: &str) -> Result<bool, Strin
 fn validate_serve_file_path(
     path: &Path,
     label: &str,
-    verified_dir: &Path,
+    cas_root: &Path,
 ) -> Result<(PathBuf, bool), String> {
     if path.as_os_str().is_empty() || path.file_name().is_none() {
         return Err(format!(
@@ -1497,16 +1535,42 @@ fn validate_serve_file_path(
         ));
     }
     let exists = reject_symlink_or_non_regular(path, label)?;
-    let canon_path = canonicalize_with_existing_ancestor(path)?;
-    let canon_verified = canonicalize_with_existing_ancestor(verified_dir)?;
-    if canon_path == canon_verified || canon_path.starts_with(&canon_verified) {
-        return Err(format!(
-            "refusing {label} {} inside verified CAS directory {}",
-            path.display(),
-            verified_dir.display()
-        ));
-    }
+    let canon_path = reject_path_overlapping_cas(path, label, cas_root, false)?;
     Ok((canon_path, exists))
+}
+
+fn validate_serve_dir_path(
+    path: &Path,
+    label: &str,
+    cas_root: &Path,
+) -> Result<PathBuf, String> {
+    if path.as_os_str().is_empty() {
+        return Err(format!("invalid empty {label} path"));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing symlink for {label} {}",
+                    path.display()
+                ));
+            }
+            if !meta.file_type().is_dir() {
+                return Err(format!(
+                    "refusing non-directory path for {label} {}",
+                    path.display()
+                ));
+            }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "failed to inspect {label} {}: {e}",
+                path.display()
+            ));
+        }
+    }
+    reject_path_overlapping_cas(path, label, cas_root, true)
 }
 
 fn open_effect_log_for_append(path: &Path) -> Result<File, String> {
@@ -1549,117 +1613,3 @@ fn append_effect_log(path: &Path, effects: &[DispatchedEffect]) -> Result<(), St
         .map_err(|e| format!("failed to fsync --out-log {}: {e}", path.display()))?;
     Ok(())
 }
-
-/// CLI entrypoint for `wrela serve`.
-pub fn cmd_serve(args: &[String]) -> Result<(), String> {
-    let f = crate::ParsedFlags::parse(
-        args,
-        &[
-            "--spec",
-            "--caps",
-            "--state-file",
-            "--init-state",
-            "--out-log",
-            "--events",
-            "--tcp",
-            "--max-events",
-            "--cas",
-            "--root",
-        ],
-        &["--allow-budget-mismatch", "--json"],
-    )?;
-
-    let events_opt = f.flag_str("--events");
-    let tcp_opt = f.flag_str("--tcp");
-    match (events_opt, tcp_opt) {
-        (Some(_), Some(_)) => {
-            return Err("specify exactly one of --events <ndjson> or --tcp <loopback:port>, not both".to_string());
-        }
-        (None, None) => {
-            return Err("must specify either --events <ndjson> or --tcp <loopback:port>".to_string());
-        }
-        _ => {}
-    }
-
-    let root = crate::resolve_repo_root(f.flag_str("--root"));
-    let cas = crate::resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
-
-    let defaults_path = root.join("wrela").join("defaults.wrela");
-    let defaults_bytes = fs::read(&defaults_path).map_err(|e| {
-        format!(
-            "failed to read ambient defaults at {}: {e}",
-            defaults_path.display()
-        )
-    })?;
-    let spec_path = Path::new(f.req_str("--spec")?);
-    let spec_bytes = fs::read(spec_path)
-        .map_err(|e| format!("failed to read spec {}: {e}", spec_path.display()))?;
-    let checked = check_bytes(&spec_bytes, &defaults_bytes)
-        .map_err(|e| format!("spec check failed for {}: {e}", spec_path.display()))?;
-
-    let manifest = CapabilityManifest::from_file(Path::new(f.req_str("--caps")?))?;
-    let init_state = match f.flag_str("--init-state") {
-        Some(raw) => Some(crate::parse_u64_csv(raw)?),
-        None => None,
-    };
-    let max_events = match f.flag_str("--max-events") {
-        Some(raw) => {
-            let n = crate::parse_u64_token(raw)?;
-            if n == 0 {
-                return Err("--max-events must be >= 1".to_string());
-            }
-            Some(n)
-        }
-        None => None,
-    };
-
-    let mut runtime = ServeRuntime::load(
-        checked,
-        manifest.clone(),
-        &cas,
-        kernel_id,
-        ServeConfig {
-            state_file: f.flag_str("--state-file").map(PathBuf::from),
-            init_state,
-            out_log: f.flag_str("--out-log").map(PathBuf::from),
-            allow_budget_mismatch: f.flag_bool("--allow-budget-mismatch"),
-        },
-    )?;
-
-    if let Some(events_path) = events_opt {
-        let responses = runtime.run_events_file(Path::new(events_path), max_events)?;
-        let summary = runtime.summary();
-        if f.flag_bool("--json") {
-            println!("{}", summary.to_json(Some(&responses)).to_pretty_string());
-        } else {
-            println!(
-                "serve '{}' complete: total={} accepted={} rejected={} capability_denials={} effects_dispatched={} durable_seq={}",
-                summary.spec_name,
-                summary.total_events,
-                summary.accepted_events,
-                summary.rejected_events,
-                summary.capability_denials,
-                summary.effects_dispatched,
-                summary.durable_seq
-            );
-        }
-        return Ok(());
-    }
-
-    if let Some(tcp_addr_raw) = tcp_opt {
-        let bind_addr = manifest.validate_tcp_bind(tcp_addr_raw)?;
-        runtime.run_tcp_server(bind_addr, max_events, |local_addr| {
-            println!("LISTENING {local_addr}");
-            std::io::stdout()
-                .flush()
-                .map_err(|e| format!("failed to flush stdout: {e}"))
-        })?;
-    }
-
-    Ok(())
-}
-
-#[cfg(test)]
-#[path = "tests/serve_tests.rs"]
-mod tests;

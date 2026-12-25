@@ -1,5 +1,5 @@
-use super::*;
-use wrela_spec::sha256;
+use wrela_gate::policy::*;
+use wrela_spec::{BehaviorId, CostBound, CostVec, sha256};
 
 #[test]
 fn monotone_dominance_rejects_alu_for_muldiv_tradeoff() {
@@ -9,7 +9,6 @@ fn monotone_dominance_rejects_alu_for_muldiv_tradeoff() {
         branch: 2,
         mul_div: 0,
     };
-    // Strictly better on ALU, equal elsewhere -> dominates.
     let better = CostVec {
         alu: 8,
         mem: 4,
@@ -20,7 +19,6 @@ fn monotone_dominance_rejects_alu_for_muldiv_tradeoff() {
     assert_eq!(compare_runtime_cost(old, better), DominanceVerdict::Dominated);
     assert_eq!(compare_runtime_cost(old, old), DominanceVerdict::Equal);
 
-    // Fewer ALU ops, but introduced 1 mul_div -> INCOMPARABLE (anti-goodharting).
     let tradeoff = CostVec {
         alu: 2,
         mem: 4,
@@ -43,17 +41,17 @@ fn pareto_frontier_5d_preserves_incomparable_and_drops_dominated() {
     let c2 = CandidateMetrics::from_constant_cost(
         sha256(b"c2"),
         CostVec { alu: 12, mem: 4, branch: 2, mul_div: 0 },
-        40, // strictly dominated by c1 on both alu and code_bytes
+        40,
     );
     let c3 = CandidateMetrics::from_constant_cost(
         sha256(b"c3"),
         CostVec { alu: 8, mem: 4, branch: 2, mul_div: 0 },
-        64, // faster alu than c1, larger code -> Pareto incomparable
+        64,
     );
     let c4 = CandidateMetrics::from_constant_cost(
         sha256(b"c4"),
         CostVec { alu: 10, mem: 3, branch: 2, mul_div: 0 },
-        32, // strictly dominates c1 (fewer mem, same else)
+        32,
     );
 
     let frontier = pareto_frontier(&[c1.clone(), c2.clone(), c3.clone(), c4.clone()]);
@@ -66,9 +64,8 @@ fn pareto_frontier_5d_preserves_incomparable_and_drops_dominated() {
 
 #[test]
 fn map_elites_classifies_rv64im_words_and_updates_cells() {
-    // Branchless RV64I tiny program: 2 instructions (8 bytes)
-    let addi = 0x00100513u32; // addi a0, x0, 1
-    let ret = 0x00008067u32;  // jalr x0, ra, 0
+    let addi = 0x00100513u32;
+    let ret = 0x00008067u32;
     let n1 = classify_rv64_niche(&[addi, ret], false, CompositionStyle::Standalone);
     assert_eq!(n1.control_style, ControlStyle::Branchless);
     assert_eq!(n1.isa_profile, IsaProfile::Rv64I);
@@ -76,7 +73,6 @@ fn map_elites_classifies_rv64im_words_and_updates_cells() {
     assert_eq!(n1.reuse_bucket, ReuseBucket::Standalone);
     assert_eq!(n1.composition_style, CompositionStyle::Standalone);
 
-    // Branching RV64IM small program: 10 instructions (40 bytes) with BEQ (0x63) + MUL (op=0x33, f7=1)
     let beq = 0x00050463u32;
     let mul = (0x01 << 25) | 0x33;
     let mut prog = vec![addi; 8];
@@ -89,7 +85,6 @@ fn map_elites_classifies_rv64im_words_and_updates_cells() {
     assert_eq!(n2.reuse_bucket, ReuseBucket::StdlibBacked);
     assert_eq!(n2.composition_style, CompositionStyle::Modular);
 
-    // Distinct CompositionStyle occupies its own MAP-Elites cell and round-trips JSON/Display.
     let n_fused = classify_rv64_niche(&[addi, ret], false, CompositionStyle::Fused);
     assert_ne!(n1, n_fused);
     assert_eq!(n_fused.to_string(), "branchless/rv64i/tiny/standalone/fused");
@@ -107,12 +102,10 @@ fn map_elites_classifies_rv64im_words_and_updates_cells() {
     );
     assert_eq!(archive.record(n1, e1.clone()), ArchiveInsertOutcome::InsertedNewNiche);
 
-    // Equal runtime cost, smaller code -> replaces in cell
     let e2 = CandidateMetrics::from_constant_cost(sha256(b"e2"), e1.cost, 8);
     assert_eq!(archive.record(n1, e2.clone()), ArchiveInsertOutcome::ReplacedSmallerCode);
     assert_eq!(archive.cells[&n1].receipt_id, e2.receipt_id);
 
-    // Incomparable runtime cost -> does not overwrite cell, but kept on Pareto frontier!
     let e3 = CandidateMetrics::from_constant_cost(
         sha256(b"e3"),
         CostVec { alu: 8, mem: 3, branch: 1, mul_div: 0 },
@@ -145,13 +138,11 @@ theorem loop_inv_step (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) 
     let b1 = BehaviorId(sha256(b"spec1"));
     let b2 = BehaviorId(sha256(b"spec2"));
 
-    // Comment padding must NOT change normalized size.
     assert_eq!(
         normalized_proof_size(shared_body),
         normalized_proof_size(&format!("-- comment\n/- nested /- x -/ -/\n   {shared_body}   "))
     );
 
-    // Real compression across 2 distinct specs succeeds.
     let report = check_mdl_distill(
         "SharedLib",
         shared_body,
@@ -172,7 +163,6 @@ theorem loop_inv_step (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) 
     assert!(report.after_total < report.before_total);
     assert_eq!(report.spec_count, 2);
 
-    // Single spec rejected.
     assert!(matches!(
         check_mdl_distill(
             "SharedLib",
@@ -186,7 +176,6 @@ theorem loop_inv_step (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) 
         Err(PolicyError::InsufficientSpecs { found: 1, required: 2 })
     ));
 
-    // Duplicate behavior_id rejected.
     assert!(matches!(
         check_mdl_distill(
             "SharedLib",
@@ -207,7 +196,6 @@ theorem loop_inv_step (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) 
         Err(PolicyError::DuplicateBehaviorId { .. })
     ));
 
-    // Spam library mentioned only in comment rejected.
     assert!(matches!(
         check_mdl_distill(
             "SharedLib",
@@ -228,7 +216,6 @@ theorem loop_inv_step (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) 
         Err(PolicyError::UnusedLibrary { .. })
     ));
 
-    // No compression (bloated library) rejected.
     let bloated_lib = format!("{shared_body}\n{shared_body}\n{shared_body}\n");
     assert!(matches!(
         check_mdl_distill(
@@ -253,7 +240,6 @@ theorem loop_inv_step (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) 
 
 #[test]
 fn c1_strip_comments_handles_char_literals_and_proof_uses_library_blocks_spoofing() {
-    // Char literals `'\"'`, `'"'`, `'\\'`, `'\''` must NEVER open a string literal.
     let src_with_chars = "\
 def q1 : Char := '\\\"' -- comment after escaped quote
 def q2 : Char := '\"'  -- comment after raw quote
@@ -272,7 +258,6 @@ theorem prime' (x' : Nat) : x' = x' := rfl -- comment after prime ident
 
     let shared_lib_src = "namespace SharedLib\ntheorem helper : Nat := 0\nend SharedLib\n";
 
-    // String literal `"Init."` or `"SharedLib.foo"` must NOT count as library usage!
     assert!(!proof_uses_library(
         "import SharedLib\ndef s := \"SharedLib.helper\"\n",
         "SharedLib",
@@ -283,29 +268,21 @@ theorem prime' (x' : Nat) : x' = x' := rfl -- comment after prime ident
         "Init",
         "def foo : Nat := 0\n",
     ));
-
-    // Bare `import SharedLib` without any code usage MUST be rejected!
     assert!(!proof_uses_library(
         "import SharedLib\ntheorem p : True := trivial\n",
         "SharedLib",
         shared_lib_src,
     ));
-
-    // Qualified reference without `import SharedLib` MUST be rejected!
     assert!(!proof_uses_library(
         "theorem p : Nat := SharedLib.helper\n",
         "SharedLib",
         shared_lib_src,
     ));
-
-    // Char literal `'\"'` cannot be used to smuggle commented-out `SharedLib.helper`!
     assert!(!proof_uses_library(
         "import SharedLib\ndef c := '\\\"'\n-- SharedLib.helper\n",
         "SharedLib",
         shared_lib_src,
     ));
-
-    // Bare `open SharedLib` with zero code usage (or only string literal) MUST be rejected!
     assert!(!proof_uses_library(
         "import SharedLib\nopen SharedLib\n",
         "SharedLib",
@@ -316,15 +293,11 @@ theorem prime' (x' : Nat) : x' = x' := rfl -- comment after prime ident
         "SharedLib",
         shared_lib_src,
     ));
-
-    // Valid `import` + qualified `<Lib>.<ident>` succeeds.
     assert!(proof_uses_library(
         "import SharedLib\ntheorem p : Nat := SharedLib.helper\n",
         "SharedLib",
         shared_lib_src,
     ));
-
-    // Valid `import` + `open <Lib>` + real code usage of declared name succeeds.
     assert!(proof_uses_library(
         "import SharedLib\nopen SharedLib\ntheorem p : Nat := by\n  exact helper\n",
         "SharedLib",
@@ -334,39 +307,26 @@ theorem prime' (x' : Nat) : x' = x' := rfl -- comment after prime ident
 
 #[test]
 fn h4_raw_strings_guillemets_and_unused_open_junk_lib_spoofing_blocked() {
-    // 1. Raw strings (`r#"\"#` and `r#"\""#`): `\` does NOT escape `"`!
     let raw_str_src = "def a := r#\"\\\"# -- trailing comment 1\ndef b := r#\"\\\"\"# /- block -/\ndef c := r\"\\\"\n";
     let stripped_raw = strip_lean_comments(raw_str_src);
-    assert!(
-        !stripped_raw.contains("trailing comment"),
-        "raw string `r#\"\\\"#` must close before comment, got:\n{stripped_raw}"
-    );
-    assert!(
-        !stripped_raw.contains("block"),
-        "raw string `r#\"\\\"\"#` must close before block comment, got:\n{stripped_raw}"
-    );
+    assert!(!stripped_raw.contains("trailing comment"), "got:\n{stripped_raw}");
+    assert!(!stripped_raw.contains("block"), "got:\n{stripped_raw}");
     assert!(stripped_raw.contains("r#\"\\\"#"));
     assert!(stripped_raw.contains("r#\"\\\"\"#"));
 
-    // Normalized proof size must NOT inflate via comments after `r#"\"#` or `r#"\""#`!
     let base_raw = "def a := r#\"\\\"#\ndef b := r#\"\\\"\"#\n";
     let padded_raw = "def a := r#\"\\\"# -- huge comment padding 1234567890\ndef b := r#\"\\\"\"# /- huge block comment -/\n";
     assert_eq!(normalized_proof_size(base_raw), normalized_proof_size(padded_raw));
 
-    // 2. French guillemet identifiers (`«"»`, `«-- x»`): `"` inside `«...»` must NOT start a string!
     let guil_src = "def «\"» : Nat := 1 -- comment after guillemet quote\ndef «-- not comment» : Nat := 2\n";
     let stripped_guil = strip_lean_comments(guil_src);
-    assert!(
-        !stripped_guil.contains("comment after guillemet"),
-        "guillemet `«\"»` must not open string literal, got:\n{stripped_guil}"
-    );
+    assert!(!stripped_guil.contains("comment after guillemet"), "got:\n{stripped_guil}");
     assert!(stripped_guil.contains("«-- not comment»"));
 
     let base_guil = "def «\"» : Nat := 1\n";
     let padded_guil = "def «\"» : Nat := 1 -- massive fake padding for MDL gaming\n";
     assert_eq!(normalized_proof_size(base_guil), normalized_proof_size(padded_guil));
 
-    // 3. Raw strings and guillemets CANNOT smuggle fake library usage!
     let junk_lib_src = "\
 namespace JunkLib
 private theorem secret_only : True := trivial
@@ -388,8 +348,6 @@ end JunkLib
         "JunkLib",
         junk_lib_src,
     ));
-
-    // 4. Unused `open JunkLib` with ordinary code identifiers (e.g. `trivial`, `Nat.add`) MUST be rejected!
     assert!(!proof_uses_library(
         "import JunkLib\nopen JunkLib\ntheorem p : True := trivial\n",
         "JunkLib",
@@ -400,13 +358,11 @@ end JunkLib
         "JunkLib",
         junk_lib_src,
     ));
-    // Referencing a `private` declaration from JunkLib does NOT count!
     assert!(!proof_uses_library(
         "import JunkLib\nopen JunkLib\ntheorem p : True := secret_only\n",
         "JunkLib",
         junk_lib_src,
     ));
-    // Referencing a real public declaration from JunkLib DOES succeed!
     assert!(proof_uses_library(
         "import JunkLib\nopen JunkLib\ntheorem p : True := unused_helper\n",
         "JunkLib",
@@ -416,7 +372,6 @@ end JunkLib
 
 #[test]
 fn stage3_string_literal_cap_cfg_niche_and_5d_pareto_dedup() {
-    // 1. String literal size capping blocks 5KB baseline padding in both standard and raw strings.
     let small_pad = "def _mdl_pad : String := \"A\"\ntheorem ok : True := trivial\n";
     let huge_pad = format!(
         "def _mdl_pad : String := \"{}\"\ntheorem ok : True := trivial\n",
@@ -429,20 +384,16 @@ fn stage3_string_literal_cap_cfg_niche_and_5d_pareto_dedup() {
     assert_eq!(normalized_proof_size(small_pad), normalized_proof_size(&huge_pad));
     assert_eq!(normalized_proof_size(small_pad), normalized_proof_size(&huge_raw_pad));
 
-    // 2. CFG-reachable `classify_rv64_niche`:
-    //    a) JALR loop (with zero 0x63 B-type branches) is classified as Branching.
-    let auipc_t0_0 = 0x0000_0297u32; // auipc t0, 0
-    let jalr_x0_t0 = 0x0002_8067u32; // jalr x0, t0, 0 (NOT ret!)
+    let auipc_t0_0 = 0x0000_0297u32;
+    let jalr_x0_t0 = 0x0002_8067u32;
     let n_jalr = classify_rv64_niche(&[auipc_t0_0, jalr_x0_t0], false, CompositionStyle::Standalone);
     assert_eq!(n_jalr.control_style, ControlStyle::Branching);
     assert_eq!(n_jalr.isa_profile, IsaProfile::Rv64I);
 
-    //    b) JAL loop is classified as Branching.
-    let jal_self = 0x0000_006fu32; // jal x0, 0
+    let jal_self = 0x0000_006fu32;
     let n_jal = classify_rv64_niche(&[jal_self], false, CompositionStyle::Standalone);
     assert_eq!(n_jal.control_style, ControlStyle::Branching);
 
-    //    c) Dead unreachable MUL placed after `ret` (0x0000_8067) is ignored -> Rv64I + Branchless!
     let addi = 0x0010_0513u32;
     let ret = 0x0000_8067u32;
     let mul = (0x01 << 25) | 0x33;
@@ -450,13 +401,11 @@ fn stage3_string_literal_cap_cfg_niche_and_5d_pareto_dedup() {
     assert_eq!(n_dead_mul.control_style, ControlStyle::Branchless);
     assert_eq!(n_dead_mul.isa_profile, IsaProfile::Rv64I);
 
-    //    d) Reachable MUL via conditional branch IS classified as Branching + Rv64IM!
-    let beq_plus8 = 0x0000_0463u32; // beq x0, x0, +8 -> jumps to word 2 (mul)
+    let beq_plus8 = 0x0000_0463u32;
     let n_live_mul = classify_rv64_niche(&[beq_plus8, ret, mul, ret], false, CompositionStyle::Standalone);
     assert_eq!(n_live_mul.control_style, ControlStyle::Branching);
     assert_eq!(n_live_mul.isa_profile, IsaProfile::Rv64IM);
 
-    // 3. 5D-metric Pareto deduplication prevents equal-cost duplicate receipts piling up.
     let mut archive = MapElitesArchive::new();
     let cost = CostVec { alu: 10, mem: 4, branch: 2, mul_div: 0 };
     let niche = classify_rv64_niche(&[addi, ret], false, CompositionStyle::Standalone);
@@ -466,16 +415,10 @@ fn stage3_string_literal_cap_cfg_niche_and_5d_pareto_dedup() {
             CandidateMetrics::from_constant_cost(sha256(&[b'd', i]), cost, 32),
         );
     }
-    assert_eq!(
-        archive.pareto.len(),
-        1,
-        "identical 5D metric tuples must deduplicate to 1 Pareto entry"
-    );
+    assert_eq!(archive.pareto.len(), 1);
 
-    // 4. Unified CostBound dominance rejects n=1 regressions even when n=max improves,
-    //    and handles rational/logarithmic bounds via exact u128 `dominates_range_with_rep`!
     let old_b = CostBound::from_linear(5, 0, 1, 0, 3, 0, 0, 0);
-    let reg_b = CostBound::from_linear(3, 13, 1, 0, 2, 0, 0, 0); // 3.2x ALU regression at n=1!
+    let reg_b = CostBound::from_linear(3, 13, 1, 0, 2, 0, 0, 0);
     assert_eq!(
         compare_5d_cost_bound_range(&reg_b, 56, &old_b, 56, 1, 1024, 1024),
         DominanceVerdict::Incomparable
@@ -494,7 +437,6 @@ fn stage3_string_literal_cap_cfg_niche_and_5d_pareto_dedup() {
         DominanceVerdict::Dominates
     );
 
-    // Modular vs Fused coexist in distinct MAP-Elites cells without overwriting each other.
     let n_mod = classify_rv64_niche(&[addi, ret], false, CompositionStyle::Modular);
     let n_fus = classify_rv64_niche(&[addi, ret], false, CompositionStyle::Fused);
     let mut comp_archive = MapElitesArchive::new();
@@ -526,10 +468,8 @@ fn stage3_string_literal_cap_cfg_niche_and_5d_pareto_dedup() {
 
 #[test]
 fn audit_m8_5d_range_dominance_and_archive_n1_regression_blocking() {
-    // 1. compare_5d_cost_bound_range: `new <= old` everywhere across [1..=1024], strictly
-    //    smaller at n=1, EQUAL at rep_n=1024, and equal code_bytes -> Incomparable (not Dominates!).
-    let old_eq_rep = CostBound::from_linear(1, 1024, 1, 0, 1, 0, 0, 0); // alu(1)=1025, alu(1024)=2048
-    let new_eq_rep = CostBound::from_linear(2, 0, 1, 0, 1, 0, 0, 0); // alu(1)=2, alu(1024)=2048
+    let old_eq_rep = CostBound::from_linear(1, 1024, 1, 0, 1, 0, 0, 0);
+    let new_eq_rep = CostBound::from_linear(2, 0, 1, 0, 1, 0, 0, 0);
     assert_eq!(
         compare_cost_bound_range_with_rep(&new_eq_rep, &old_eq_rep, 1, 1024, 1024),
         DominanceVerdict::Incomparable
@@ -542,7 +482,6 @@ fn audit_m8_5d_range_dominance_and_archive_n1_regression_blocking() {
         compare_5d_cost_bound_range(&old_eq_rep, 64, &new_eq_rep, 64, 1, 1024, 1024),
         DominanceVerdict::Incomparable
     );
-    // With strictly smaller code_bytes, `new` DOES strictly dominate on axis 5!
     assert_eq!(
         compare_5d_cost_bound_range(&new_eq_rep, 60, &old_eq_rep, 64, 1, 1024, 1024),
         DominanceVerdict::Dominates
@@ -552,13 +491,12 @@ fn audit_m8_5d_range_dominance_and_archive_n1_regression_blocking() {
         DominanceVerdict::Dominated
     );
 
-    // 2. MapElitesArchive full [min_n..=max_n] dominance blocks n=1 regression!
     let addi = 0x0010_0513u32;
     let ret = 0x0000_8067u32;
     let niche = classify_rv64_niche(&[addi, ret], false, CompositionStyle::Standalone);
-    let base_bound = CostBound::from_linear(5, 0, 1, 0, 3, 0, 0, 0); // n=1: alu=5; n=1024: alu=5120
-    let reg_bound = CostBound::from_linear(3, 13, 1, 0, 2, 0, 0, 0); // n=1: alu=16 (>5!); n=1024: alu=3085
-    let dom_bound = CostBound::from_linear(3, 0, 1, 0, 2, 0, 0, 0); // dominates at EVERY n in 1..=1024
+    let base_bound = CostBound::from_linear(5, 0, 1, 0, 3, 0, 0, 0);
+    let reg_bound = CostBound::from_linear(3, 13, 1, 0, 2, 0, 0, 0);
+    let dom_bound = CostBound::from_linear(3, 0, 1, 0, 2, 0, 0, 0);
 
     let base_entry = ArchiveEntry::from_cost_bound(sha256(b"base"), base_bound, 1, 1024, 56);
     let reg_entry = ArchiveEntry::from_cost_bound(sha256(b"reg"), reg_bound, 1, 1024, 56);
@@ -569,7 +507,6 @@ fn audit_m8_5d_range_dominance_and_archive_n1_regression_blocking() {
         archive.record(niche, base_entry.clone()),
         ArchiveInsertOutcome::InsertedNewNiche
     );
-    // n=1 regression MUST NOT replace cell and MUST NOT evict baseline from Pareto frontier!
     assert_eq!(
         archive.record(niche, reg_entry.clone()),
         ArchiveInsertOutcome::KeptExisting
@@ -579,14 +516,12 @@ fn audit_m8_5d_range_dominance_and_archive_n1_regression_blocking() {
     assert!(archive.pareto.iter().any(|p| p.receipt_id == base_entry.receipt_id));
     assert!(archive.pareto.iter().any(|p| p.receipt_id == reg_entry.receipt_id));
 
-    // JSON round-trip preserves full CostBound, min_n, and max_n!
     let roundtrip = MapElitesArchive::from_json(&archive.to_json()).unwrap();
     assert_eq!(roundtrip, archive);
     assert_eq!(roundtrip.cells[&niche].cost_bound, base_bound);
     assert_eq!(roundtrip.cells[&niche].min_n, 1);
     assert_eq!(roundtrip.cells[&niche].max_n, 1024);
 
-    // Truly dominating bound across ALL n in 1..=1024 DOES replace cell and evicts BOTH others!
     assert_eq!(
         archive.record(niche, dom_entry.clone()),
         ArchiveInsertOutcome::ReplacedDominated

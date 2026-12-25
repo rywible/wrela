@@ -465,6 +465,4 @@ pub fn generate_pure_test_inputs(min_len: usize, max_len: usize, seed: u64) -> V
     cases
 }
 
-#[cfg(test)]
-#[path = "tests/procgen_tests.rs"]
-mod tests;
+

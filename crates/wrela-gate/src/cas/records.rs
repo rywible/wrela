@@ -109,7 +109,7 @@ impl fmt::Display for CasError {
                 write!(f, "promotion rejected ({verdict:?}): {reason}")
             }
             Self::MissingCompiler => f.write_str(
-                "no active compiler installed (run `wrela install-compiler <path>` or pass `--compiler`)",
+                "no verified Stage-2 compiler installed in .cas/heads/compiler (pass `--compiler <cmd>` to run an external Stage-1 compiler)",
             ),
             Self::InvalidInput(msg) => write!(f, "invalid CAS input: {msg}"),
         }
@@ -118,7 +118,7 @@ impl fmt::Display for CasError {
 
 impl std::error::Error for CasError {}
 
-/// Verified head slot discriminator matching `.cas/verified/heads/*`.
+/// Verified head slot discriminator matching `.cas/heads/*`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum HeadSlot {
     App(BehaviorId),
@@ -189,7 +189,7 @@ impl HeadSlot {
     }
 }
 
-/// Kind of immutable `InstallRecord` stored in `.cas/verified/objects/<sha256>`.
+/// Kind of immutable `InstallRecord` stored in `.cas/objects/<sha256>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallKind {
     App,
@@ -222,7 +222,7 @@ impl InstallKind {
     }
 }
 
-/// Immutable hash-linked lineage record stored in `.cas/verified/objects/<record_digest>`.
+/// Immutable hash-linked lineage record stored in `.cas/objects/<record_digest>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallRecord {
     pub schema_version: u64,
@@ -283,7 +283,7 @@ impl InstallRecord {
     }
 }
 
-/// Checksummed head file format stored at `.cas/verified/heads/<slot>`.
+/// Checksummed head file format stored at `.cas/heads/<slot>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChecksummedHead {
     pub record_digest: Digest,
@@ -625,7 +625,7 @@ impl ReceiptTelemetry {
     }
 }
 
-/// Complete immutable admission receipt stored at `.cas/verified/receipts/<receipt_id>.json`.
+/// Complete immutable admission receipt stored at `.cas/receipts/<receipt_id>.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmissionReceipt {
     pub receipt_id: Digest,
@@ -790,7 +790,7 @@ impl StdlibModuleEntry {
 }
 
 /// Verified multi-module distilled stdlib DAG manifest stored in
-/// `.cas/verified/objects/<manifest_digest>` (modules stored in strict topological order:
+/// `.cas/objects/<manifest_digest>` (modules stored in strict topological order:
 /// dependencies always precede dependents).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StdlibManifest {
@@ -913,7 +913,7 @@ pub struct StdlibModulePayload<'a> {
     pub library_size: u64,
 }
 
-/// One resolved, SHA-256 verified stdlib module from `.cas/verified/objects/`.
+/// One resolved, SHA-256 verified stdlib module from `.cas/objects/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedStdlibModule {
     pub entry: StdlibModuleEntry,
@@ -932,7 +932,7 @@ pub struct VerifiedStdlibRecord {
     pub modules: Vec<VerifiedStdlibModule>,
 }
 
-/// Optional Stage-2 formally proved compiler manifest stored in `.cas/verified/objects/<digest>`.
+/// Optional Stage-2 formally proved compiler manifest stored in `.cas/objects/<digest>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedCompilerManifest {
     pub schema_version: u64,
@@ -987,43 +987,7 @@ impl VerifiedCompilerManifest {
     }
 }
 
-/// Stage-1 untrusted compiler metadata stored strictly under `.cas/unverified/compilers/`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnverifiedCompilerRecord {
-    pub name: String,
-    pub sha256: Digest,
-    pub source_path: String,
-    pub size_bytes: u64,
-    pub installed_unix_secs: u64,
-}
-
-impl UnverifiedCompilerRecord {
-    pub fn to_json(&self) -> JsonValue {
-        JsonValue::object(vec![
-            ("name", JsonValue::from(self.name.as_str())),
-            ("sha256", JsonValue::Str(self.sha256.to_hex())),
-            ("source_path", JsonValue::from(self.source_path.as_str())),
-            ("size_bytes", JsonValue::Uint(self.size_bytes)),
-            (
-                "installed_unix_secs",
-                JsonValue::Uint(self.installed_unix_secs),
-            ),
-        ])
-    }
-
-    pub fn from_json(val: &JsonValue) -> Result<Self, String> {
-        Ok(Self {
-            name: val.req_str("name")?.to_string(),
-            sha256: Digest::from_hex(val.req_str("sha256")?)
-                .map_err(|e| format!("invalid compiler sha256: {e}"))?,
-            source_path: val.req_str("source_path")?.to_string(),
-            size_bytes: val.req_u64("size_bytes")?,
-            installed_unix_secs: val.req_u64("installed_unix_secs")?,
-        })
-    }
-}
-
-/// Active compiler dispatch target resolved by `wrela compile`.
+/// Active verified compiler dispatch target resolved from `.cas/heads/compiler`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveCompiler {
     VerifiedStage2 {
@@ -1031,13 +995,9 @@ pub enum ActiveCompiler {
         manifest: VerifiedCompilerManifest,
         binary_bytes: Vec<u8>,
     },
-    UnverifiedStage1 {
-        record: UnverifiedCompilerRecord,
-        binary_path: PathBuf,
-    },
 }
 
-/// Outcome of admitting a verified RV64IM application into `.cas/verified/`.
+/// Outcome of admitting a verified RV64IM application into `.cas/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppAdmissionOutcome {
     pub receipt_id: Digest,
@@ -1047,7 +1007,7 @@ pub struct AppAdmissionOutcome {
     pub was_genesis: bool,
 }
 
-/// Verified executable resolved strictly from `.cas/verified/` for `wrela run`.
+/// Verified executable resolved strictly from `.cas/` for `wrela run`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedExecutable {
     pub receipt: AdmissionReceipt,
@@ -1065,6 +1025,4 @@ pub struct GcReport {
     pub deleted_receipts: usize,
     pub reclaimed_bytes: u64,
     pub dry_run: bool,
-    pub pruned_unverified_files: usize,
-    pub pruned_unverified_bytes: u64,
 }

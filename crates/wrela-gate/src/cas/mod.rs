@@ -1,22 +1,17 @@
-//! Unified crash-safe Content-Addressed Store (`.cas/`) with explicit verified vs unverified
-//! trust separation, OS advisory exclusive locking (`File::lock()`), atomic fsync+rename writes,
-//! hash-linked `InstallRecord` lineage, `RecoveryRequired` fail-closed guard, and canonical
+//! Pure-verified crash-safe Content-Addressed Store (`.cas/`) with OS advisory exclusive
+//! locking (`File::lock()`), atomic fsync+rename writes, hash-linked `InstallRecord` lineage,
+//! `RecoveryRequired` fail-closed guard, zstd-compressed export cone storage, and canonical
 //! blob-traced garbage collection.
 //!
-//! Layout under `<cas_root>`:
+//! Layout under `<cas_root>` (100% mathematically verified artifacts ONLY):
 //! - `lock`
-//! - `verified/`
-//!   - `objects/<sha256>`
-//!   - `receipts/<sha256>.json`
-//!   - `heads/app/<behavior_id>`
-//!   - `heads/archive/<behavior_id>`
-//!   - `heads/checker/<bin_sha256>`
-//!   - `heads/compiler`
-//!   - `heads/stdlib`
-//! - `unverified/`
-//!   - `staging/`
-//!   - `compilers/` (`<sha256>`, `<sha256>.json`, `active.json`)
-//!   - `tools/`
+//! - `objects/<sha256>`
+//! - `receipts/<sha256>.json`
+//! - `heads/app/<behavior_id>`
+//! - `heads/archive/<behavior_id>`
+//! - `heads/checker/<bin_sha256>`
+//! - `heads/compiler`
+//! - `heads/stdlib`
 
 mod records;
 
@@ -25,10 +20,8 @@ pub use self::records::*;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use wrela_spec::{BehaviorId, CostBound, CostVec, Digest, sha256};
 
@@ -41,6 +34,7 @@ use crate::policy::{
     NicheKey, ReuseBucket, SizeBucket, compare_5d_cost_bound_range,
     compare_cost_bound_range_with_rep,
 };
+use crate::zstd_codec::{is_zstd_bytes, maybe_decompress_zstd, zstd_compress};
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -130,8 +124,7 @@ fn sync_dir(dir: &Path) -> Result<(), CasError> {
     Ok(())
 }
 
-/// Unified crash-safe Content-Addressed Store enforcing explicit `.cas/verified/` vs
-/// `.cas/unverified/` isolation.
+/// Pure-verified crash-safe Content-Addressed Store (`.cas/`).
 #[derive(Debug, Clone)]
 pub struct CasStore {
     root: PathBuf,
@@ -150,76 +143,40 @@ impl CasStore {
         self.root.join("lock")
     }
 
-    // --- Verified tree paths (Gatekeeper-only writes) ---
-    pub fn verified_dir(&self) -> PathBuf {
-        self.root.join("verified")
+    // --- Pure-verified tree paths (Gatekeeper-only writes) ---
+    pub fn objects_dir(&self) -> PathBuf {
+        self.root.join("objects")
     }
 
-    pub fn verified_objects_dir(&self) -> PathBuf {
-        self.verified_dir().join("objects")
+    pub fn receipts_dir(&self) -> PathBuf {
+        self.root.join("receipts")
     }
 
-    pub fn verified_receipts_dir(&self) -> PathBuf {
-        self.verified_dir().join("receipts")
-    }
-
-    pub fn verified_heads_dir(&self) -> PathBuf {
-        self.verified_dir().join("heads")
+    pub fn heads_dir(&self) -> PathBuf {
+        self.root.join("heads")
     }
 
     pub fn head_path(&self, slot: &HeadSlot) -> PathBuf {
-        self.verified_heads_dir().join(slot.rel_path())
+        self.heads_dir().join(slot.rel_path())
     }
 
     pub fn object_path(&self, digest: Digest) -> PathBuf {
-        self.verified_objects_dir().join(digest.to_hex())
+        self.objects_dir().join(digest.to_hex())
     }
 
     pub fn receipt_path(&self, receipt_id: Digest) -> PathBuf {
-        self.verified_receipts_dir()
+        self.receipts_dir()
             .join(format!("{}.json", receipt_id.to_hex()))
     }
 
-    // --- Unverified tree paths (Agent workspace, zero soundness trust) ---
-    pub fn unverified_dir(&self) -> PathBuf {
-        self.root.join("unverified")
-    }
-
-    pub fn unverified_staging_dir(&self) -> PathBuf {
-        self.unverified_dir().join("staging")
-    }
-
-    pub fn unverified_compilers_dir(&self) -> PathBuf {
-        self.unverified_dir().join("compilers")
-    }
-
-    pub fn unverified_tools_dir(&self) -> PathBuf {
-        self.unverified_dir().join("tools")
-    }
-
-    /// Ensures the `.cas/verified/` directory tree exists (used only for verified gatekeeper writes).
+    /// Ensures the pure-verified `.cas/` directory tree exists (used only for verified gatekeeper writes).
     pub fn ensure_verified_layout(&self) -> Result<(), CasError> {
         for dir in [
-            self.verified_objects_dir(),
-            self.verified_receipts_dir(),
-            self.verified_heads_dir().join("app"),
-            self.verified_heads_dir().join("archive"),
-            self.verified_heads_dir().join("checker"),
-        ] {
-            fs::create_dir_all(&dir).map_err(|e| CasError::Io {
-                path: dir,
-                message: e.to_string(),
-            })?;
-        }
-        Ok(())
-    }
-
-    /// Ensures the `.cas/unverified/` workspace directory tree exists (never touches `.cas/verified/`).
-    pub fn ensure_unverified_layout(&self) -> Result<(), CasError> {
-        for dir in [
-            self.unverified_staging_dir(),
-            self.unverified_compilers_dir(),
-            self.unverified_tools_dir(),
+            self.objects_dir(),
+            self.receipts_dir(),
+            self.heads_dir().join("app"),
+            self.heads_dir().join("archive"),
+            self.heads_dir().join("checker"),
         ] {
             fs::create_dir_all(&dir).map_err(|e| CasError::Io {
                 path: dir,
@@ -254,10 +211,22 @@ impl CasStore {
     }
 
     // -----------------------------------------------------------------------
-    // Verified object store (`.cas/verified/objects/<sha256>`)
+    // Verified object store (`.cas/objects/<sha256>`)
     // -----------------------------------------------------------------------
 
-    /// Atomically writes a verified content-addressed object into `.cas/verified/objects/<sha256>`.
+    /// Compresses raw export cone bytes with `/usr/bin/zstd -q -3` (unless already zstd-framed)
+    /// for content-addressed storage in `.cas/objects/<sha256>`.
+    pub fn encode_export_for_storage(raw_export: &[u8]) -> Result<Vec<u8>, CasError> {
+        if is_zstd_bytes(raw_export) {
+            Ok(raw_export.to_vec())
+        } else {
+            zstd_compress(raw_export).map_err(|e| CasError::InvalidInput(format!(
+                "failed to zstd-compress export cone: {e}"
+            )))
+        }
+    }
+
+    /// Atomically writes a verified content-addressed object into `.cas/objects/<sha256>`.
     pub fn put_verified_object(&self, bytes: &[u8]) -> Result<Digest, CasError> {
         let digest = sha256(bytes);
         let path = self.object_path(digest);
@@ -281,7 +250,15 @@ impl CasStore {
         Ok(digest)
     }
 
-    /// Reads an object from `.cas/verified/objects/<sha256>`, failing closed if tampered.
+    /// Compresses an export cone via `/usr/bin/zstd -q -3` and stores it content-addressed
+    /// under `.cas/objects/<sha256(stored_bytes)>`.
+    pub fn put_verified_export_object(&self, raw_export: &[u8]) -> Result<(Digest, Vec<u8>), CasError> {
+        let stored = Self::encode_export_for_storage(raw_export)?;
+        let digest = self.put_verified_object(&stored)?;
+        Ok((digest, stored))
+    }
+
+    /// Reads an object from `.cas/objects/<sha256>`, failing closed if tampered.
     pub fn get_verified_object(&self, digest: Digest) -> Result<Vec<u8>, CasError> {
         let path = self.object_path(digest);
         if !path.is_file() {
@@ -302,6 +279,17 @@ impl CasStore {
             });
         }
         Ok(bytes)
+    }
+
+    /// Reads a verified export cone object from `.cas/objects/<sha256>`, ALWAYS verifying
+    /// `SHA256(file_bytes) == digest` first (fail-closed) and then transparently decompressing
+    /// via zstd magic (`0x28 0xB5 0x2F 0xFD`) when stored compressed.
+    pub fn get_verified_export_object(&self, digest: Digest) -> Result<Vec<u8>, CasError> {
+        let stored = self.get_verified_object(digest)?;
+        maybe_decompress_zstd(&stored).map_err(|e| CasError::CorruptRecord {
+            digest,
+            reason: format!("corrupt zstd export object: {e}"),
+        })
     }
 
     /// Reads and parses a verified JSON object from `.cas/verified/objects/<digest>`.
@@ -359,9 +347,9 @@ impl CasStore {
         AdmissionReceipt::parse_and_verify(receipt_id, &bytes, &path)
     }
 
-    /// Lists and verifies all admission receipts in `.cas/verified/receipts/`.
+    /// Lists and verifies all admission receipts in `.cas/receipts/`.
     pub fn list_verified_receipts(&self) -> Result<Vec<AdmissionReceipt>, CasError> {
-        let dir = self.verified_receipts_dir();
+        let dir = self.receipts_dir();
         if !dir.is_dir() {
             return Ok(Vec::new());
         }
@@ -392,7 +380,7 @@ impl CasStore {
                 .strip_suffix(".json")
                 .ok_or_else(|| CasError::CorruptReceipt {
                     path: path.clone(),
-                    reason: format!("unexpected non-.json file '{name}' in verified/receipts"),
+                    reason: format!("unexpected non-.json file '{name}' in receipts/"),
                 })?;
             let id = Digest::from_hex(hex).map_err(|e| CasError::CorruptReceipt {
                 path: path.clone(),
@@ -589,35 +577,35 @@ impl CasStore {
 
         if let Some((bid, orphans)) = missing_apps.into_iter().next() {
             return Err(CasError::RecoveryRequired {
-                reason: "verified receipts exist in .cas/verified/receipts/ without an authoritative head in .cas/verified/heads/app/".to_string(),
+                reason: "verified receipts exist in .cas/receipts/ without an authoritative head in .cas/heads/app/".to_string(),
                 behavior_id: Some(bid),
                 orphan_receipts: orphans,
             });
         }
         if let Some((bid, orphans)) = missing_archives.into_iter().next() {
             return Err(CasError::RecoveryRequired {
-                reason: "verified app head or receipts exist without an authoritative archive head in .cas/verified/heads/archive/".to_string(),
+                reason: "verified app head or receipts exist without an authoritative archive head in .cas/heads/archive/".to_string(),
                 behavior_id: Some(bid),
                 orphan_receipts: orphans,
             });
         }
         if !missing_checkers.is_empty() {
             return Err(CasError::RecoveryRequired {
-                reason: "verified checker receipts exist without an authoritative head in .cas/verified/heads/checker/".to_string(),
+                reason: "verified checker receipts exist without an authoritative head in .cas/heads/checker/".to_string(),
                 behavior_id: None,
                 orphan_receipts: missing_checkers,
             });
         }
         if !missing_compilers.is_empty() {
             return Err(CasError::RecoveryRequired {
-                reason: "verified compiler receipts exist without an authoritative head in .cas/verified/heads/compiler".to_string(),
+                reason: "verified compiler receipts exist without an authoritative head in .cas/heads/compiler".to_string(),
                 behavior_id: None,
                 orphan_receipts: missing_compilers,
             });
         }
         if !missing_stdlibs.is_empty() {
             return Err(CasError::RecoveryRequired {
-                reason: "verified stdlib receipts exist without an authoritative head in .cas/verified/heads/stdlib".to_string(),
+                reason: "verified stdlib receipts exist without an authoritative head in .cas/heads/stdlib".to_string(),
                 behavior_id: None,
                 orphan_receipts: missing_stdlibs,
             });
@@ -642,7 +630,7 @@ impl CasStore {
                 .map(|r| r.receipt_id)
                 .collect();
             return Err(CasError::RecoveryRequired {
-                reason: "archive head file .cas/verified/heads/archive/<behavior_id> is missing while app head exists; refusing to silently reset archive".to_string(),
+                reason: "archive head file .cas/heads/archive/<behavior_id> is missing while app head exists; refusing to silently reset archive".to_string(),
                 behavior_id: Some(behavior_id),
                 orphan_receipts: orphans,
             });
@@ -657,7 +645,7 @@ impl CasStore {
             .collect();
         if !orphans.is_empty() {
             return Err(CasError::RecoveryRequired {
-                reason: "head file .cas/verified/heads/app/<behavior_id> is missing while prior verified receipts exist; refusing to silently reset to genesis".to_string(),
+                reason: "head file .cas/heads/app/<behavior_id> is missing while prior verified receipts exist; refusing to silently reset to genesis".to_string(),
                 behavior_id: Some(behavior_id),
                 orphan_receipts: orphans,
             });
@@ -1308,7 +1296,8 @@ impl CasStore {
 
         let source_digest = sha256(module.source_bytes);
         let olean_digest = sha256(module.olean_bytes);
-        let export_digest = sha256(module.export_bytes);
+        let export_stored = Self::encode_export_for_storage(module.export_bytes)?;
+        let export_digest = sha256(&export_stored);
 
         let mut const_names = module.const_names;
         const_names.sort();
@@ -1373,7 +1362,7 @@ impl CasStore {
 
         let _ = self.put_verified_object(module.source_bytes)?;
         let _ = self.put_verified_object(module.olean_bytes)?;
-        let _ = self.put_verified_object(module.export_bytes)?;
+        let _ = self.put_verified_object(&export_stored)?;
 
         let man_bytes = manifest.to_json().to_canonical_string().into_bytes();
         let man_digest = self.put_verified_object(&man_bytes)?;
@@ -1492,7 +1481,7 @@ impl CasStore {
         for entry in &manifest.modules {
             let source_bytes = self.get_verified_object(entry.source_digest)?;
             let olean_bytes = self.get_verified_object(entry.olean_digest)?;
-            let export_bytes = self.get_verified_object(entry.export_digest)?;
+            let export_bytes = self.get_verified_export_object(entry.export_digest)?;
             modules.push(VerifiedStdlibModule {
                 entry: entry.clone(),
                 source_bytes,
@@ -1702,122 +1691,8 @@ impl CasStore {
         })
     }
 
-    // -----------------------------------------------------------------------
-    // Unverified Stage-1 compiler workspace (`.cas/unverified/compilers/`)
-    // -----------------------------------------------------------------------
-
-    /// Installs an untrusted Stage-1 compiler strictly into `.cas/unverified/compilers/`.
-    /// NEVER writes to or creates anything under `.cas/verified/`.
-    pub fn install_unverified_compiler(
-        &self,
-        src_path: &Path,
-        name_override: Option<&str>,
-    ) -> Result<UnverifiedCompilerRecord, CasError> {
-        let _lock = self.lock_exclusive()?;
-        if !src_path.is_file() {
-            return Err(CasError::NotFound {
-                what: format!("compiler executable {}", src_path.display()),
-            });
-        }
-        let bytes = fs::read(src_path).map_err(|e| CasError::Io {
-            path: src_path.to_path_buf(),
-            message: e.to_string(),
-        })?;
-        if bytes.is_empty() {
-            return Err(CasError::InvalidInput(
-                "compiler executable is empty".to_string(),
-            ));
-        }
-
-        self.ensure_unverified_layout()?;
-        let digest = sha256(&bytes);
-        let dest_bin = self.unverified_compilers_dir().join(digest.to_hex());
-        atomic_write(&dest_bin, &bytes)?;
-        let mut perms = fs::metadata(&dest_bin)
-            .map_err(|e| CasError::Io {
-                path: dest_bin.clone(),
-                message: e.to_string(),
-            })?
-            .permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&dest_bin, perms).map_err(|e| CasError::Io {
-            path: dest_bin.clone(),
-            message: e.to_string(),
-        })?;
-
-        let name = name_override
-            .map(str::to_string)
-            .or_else(|| {
-                src_path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-            })
-            .unwrap_or_else(|| "compiler".to_string());
-        let installed_unix_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let record = UnverifiedCompilerRecord {
-            name,
-            sha256: digest,
-            source_path: src_path.display().to_string(),
-            size_bytes: bytes.len() as u64,
-            installed_unix_secs,
-        };
-        let meta_bytes = record.to_json().to_pretty_string().into_bytes();
-        let meta_path = self
-            .unverified_compilers_dir()
-            .join(format!("{}.json", digest.to_hex()));
-        atomic_write(&meta_path, &meta_bytes)?;
-
-        let active_path = self.unverified_compilers_dir().join("active.json");
-        atomic_write(&active_path, &meta_bytes)?;
-
-        Ok(record)
-    }
-
-    /// Reads the active Stage-1 untrusted compiler pointer from `.cas/unverified/compilers/active.json`.
-    pub fn read_active_unverified_compiler(
-        &self,
-    ) -> Result<Option<(UnverifiedCompilerRecord, PathBuf)>, CasError> {
-        let active_path = self.unverified_compilers_dir().join("active.json");
-        if !active_path.is_file() {
-            return Ok(None);
-        }
-        let text = fs::read_to_string(&active_path).map_err(|e| CasError::Io {
-            path: active_path.clone(),
-            message: e.to_string(),
-        })?;
-        let val = parse_json(&text).map_err(|e| CasError::InvalidInput(format!(
-            "malformed {}: {e}",
-            active_path.display()
-        )))?;
-        let rec = UnverifiedCompilerRecord::from_json(&val)
-            .map_err(|e| CasError::InvalidInput(format!("invalid active.json: {e}")))?;
-        let bin_path = self.unverified_compilers_dir().join(rec.sha256.to_hex());
-        if !bin_path.is_file() {
-            return Err(CasError::NotFound {
-                what: format!("unverified compiler binary {}", bin_path.display()),
-            });
-        }
-        let bytes = fs::read(&bin_path).map_err(|e| CasError::Io {
-            path: bin_path.clone(),
-            message: e.to_string(),
-        })?;
-        let actual = sha256(&bytes);
-        if actual != rec.sha256 {
-            return Err(CasError::CorruptObject {
-                expected: rec.sha256,
-                actual,
-                path: bin_path,
-            });
-        }
-        Ok(Some((rec, bin_path)))
-    }
-
-    /// Resolves the active compiler: prefers a Stage-2 verified compiler in
-    /// `.cas/verified/heads/compiler` if present, otherwise falls back to
-    /// `.cas/unverified/compilers/active.json`.
+    /// Resolves the active verified Stage-2 compiler from `.cas/heads/compiler`.
+    /// Stage-1 untrusted compilers NEVER live in `.cas/`; pass `--compiler <cmd>` externally.
     pub fn resolve_active_compiler(
         &self,
         expected_kernel_id: Option<KernelId>,
@@ -1850,24 +1725,17 @@ impl CasStore {
             });
         }
 
-        if let Some((record, binary_path)) = self.read_active_unverified_compiler()? {
-            return Ok(ActiveCompiler::UnverifiedStage1 {
-                record,
-                binary_path,
-            });
-        }
-
         Err(CasError::MissingCompiler)
     }
 
     // -----------------------------------------------------------------------
-    // Head enumeration (`.cas/verified/heads/`)
+    // Head enumeration (`.cas/heads/`)
     // -----------------------------------------------------------------------
 
-    /// Lists all verified head slots currently present under `.cas/verified/heads/`.
+    /// Lists all verified head slots currently present under `.cas/heads/`.
     pub fn list_verified_heads(&self) -> Result<Vec<(HeadSlot, ChecksummedHead)>, CasError> {
         let mut out = Vec::new();
-        let heads_dir = self.verified_heads_dir();
+        let heads_dir = self.heads_dir();
         if !heads_dir.is_dir() {
             return Ok(out);
         }
@@ -1920,19 +1788,16 @@ impl CasStore {
     }
 
     // -----------------------------------------------------------------------
-    // Canonical blob-traced GC on `.cas/verified/objects/`
+    // Canonical blob-traced GC on `.cas/objects/`
     // -----------------------------------------------------------------------
 
-    /// Performs canonical blob-traced garbage collection on `.cas/verified/objects/` under
+    /// Performs canonical blob-traced garbage collection on `.cas/objects/` under
     /// exclusive lock.
     ///
     /// - Enforces `RecoveryRequired` fail-closed guard BEFORE deleting anything.
     /// - Traces live digests exclusively by verifying checksummed heads, walking `InstallRecord`
     ///   `prev_record_digest` chains, and parsing verified canonical JSON blobs in `objects/`.
-    /// - Never relies on any mutable `.meta` index or anything in `.cas/unverified/`.
-    /// - When `prune_unverified` is true, also cleans `.cas/unverified/staging/` without ever
-    ///   touching `.cas/verified/`.
-    pub fn gc(&self, dry_run: bool, prune_unverified: bool) -> Result<GcReport, CasError> {
+    pub fn gc(&self, dry_run: bool) -> Result<GcReport, CasError> {
         let _lock = self.lock_exclusive()?;
 
         // 1. Fail closed if verified heads are missing while verified receipts exist!
@@ -2017,10 +1882,10 @@ impl CasStore {
             }
         }
 
-        // 4a. Scan `.cas/verified/objects/` and delete only unreferenced blobs.
+        // 4a. Scan `.cas/objects/` and delete only unreferenced blobs.
         let mut deleted_objects = 0usize;
         let mut reclaimed_bytes = 0u64;
-        let obj_dir = self.verified_objects_dir();
+        let obj_dir = self.objects_dir();
         if obj_dir.is_dir() {
             let mut entries = Vec::new();
             for entry_res in fs::read_dir(&obj_dir).map_err(|e| CasError::Io {
@@ -2097,29 +1962,7 @@ impl CasStore {
             }
         }
         if !dry_run && deleted_receipts > 0 {
-            sync_dir(&self.verified_receipts_dir())?;
-        }
-
-        // 5. Optional `--prune-unverified`: clean `.cas/unverified/staging/` ONLY.
-        let mut pruned_unverified_files = 0usize;
-        let mut pruned_unverified_bytes = 0u64;
-        if prune_unverified {
-            let staging = self.unverified_staging_dir();
-            if staging.is_dir() {
-                let (files, bytes) = count_dir_tree(&staging)?;
-                pruned_unverified_files = files;
-                pruned_unverified_bytes = bytes;
-                if !dry_run {
-                    fs::remove_dir_all(&staging).map_err(|e| CasError::Io {
-                        path: staging.clone(),
-                        message: e.to_string(),
-                    })?;
-                    fs::create_dir_all(&staging).map_err(|e| CasError::Io {
-                        path: staging,
-                        message: e.to_string(),
-                    })?;
-                }
-            }
+            sync_dir(&self.receipts_dir())?;
         }
 
         Ok(GcReport {
@@ -2128,8 +1971,6 @@ impl CasStore {
             deleted_receipts,
             reclaimed_bytes,
             dry_run,
-            pruned_unverified_files,
-            pruned_unverified_bytes,
         })
     }
 }
@@ -2167,31 +2008,3 @@ fn extract_canonical_blob_references(bytes: &[u8]) -> Vec<Digest> {
     }
     Vec::new()
 }
-
-fn count_dir_tree(dir: &Path) -> Result<(usize, u64), CasError> {
-    let mut files = 0usize;
-    let mut bytes = 0u64;
-    for entry_res in fs::read_dir(dir).map_err(|e| CasError::Io {
-        path: dir.to_path_buf(),
-        message: e.to_string(),
-    })? {
-        let entry = entry_res.map_err(|e| CasError::Io {
-            path: dir.to_path_buf(),
-            message: e.to_string(),
-        })?;
-        let p = entry.path();
-        if p.is_dir() {
-            let (f, b) = count_dir_tree(&p)?;
-            files += f;
-            bytes = bytes.saturating_add(b);
-        } else if p.is_file() {
-            files += 1;
-            bytes = bytes.saturating_add(fs::metadata(&p).map(|m| m.len()).unwrap_or(0));
-        }
-    }
-    Ok((files, bytes))
-}
-
-#[cfg(test)]
-#[path = "../tests/cas_tests.rs"]
-mod tests;

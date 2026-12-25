@@ -26,7 +26,6 @@ pub enum DominanceVerdict {
 /// Returns `Dominates` iff `new <= old` on every axis of `(alu, mem, branch, mul_div)`
 /// and strictly `<` on at least one axis. Trading cheaper ALU for higher `mul_div`,
 /// `mem`, or `branch` returns `Incomparable` and is never promoted.
-#[cfg(test)]
 pub const fn compare_runtime_cost(new: CostVec, old: CostVec) -> DominanceVerdict {
     if new.alu == old.alu
         && new.mem == old.mem
@@ -165,7 +164,6 @@ pub struct CandidateMetrics {
 pub type ArchiveEntry = CandidateMetrics;
 
 impl CandidateMetrics {
-    #[cfg(test)]
     pub fn from_cost_bound(
         receipt_id: Digest,
         cost_bound: CostBound,
@@ -183,7 +181,6 @@ impl CandidateMetrics {
         }
     }
 
-    #[cfg(test)]
     pub fn from_constant_cost(receipt_id: Digest, cost: CostVec, code_bytes: usize) -> Self {
         let cost_bound = CostBound::from_linear(
             0,
@@ -1721,6 +1718,4 @@ pub fn check_mdl_distill(
     })
 }
 
-#[cfg(test)]
-#[path = "tests/policy_tests.rs"]
-mod tests;
+

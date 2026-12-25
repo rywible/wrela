@@ -3,6 +3,10 @@ resolver = "2"
 members = [
     "crates/wrela-spec",
     "crates/wrela-gate",
+    "crates/wrela-serve",
+    "crates/wrela-dst",
+    "crates/wrela-obs",
+    "crates/wrela-cli",
 ]
 
 [workspace.package]

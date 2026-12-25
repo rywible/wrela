@@ -1,87 +1,69 @@
 #![forbid(unsafe_code)]
 
-mod cas;
-mod cli;
-mod cmd_distill;
-mod comparator;
-mod compiler_exec;
-mod dst;
-mod elf;
-mod json;
-mod kernel_id;
-mod policy;
-mod procgen;
-mod serve;
+//! Thin Wrela CLI crate dispatching subcommands to the 5 disjoint workspace libraries:
+//! `wrela-spec`, `wrela-gate`, `wrela-serve`, `wrela-dst`, and `wrela-obs`.
+//!
+//! INCLUDED in `kernel_id` (`wrela.kernel_id.v3`).
 
-use std::env;
+pub mod cli;
+pub mod cmd_distill;
+pub mod compiler_exec;
+
 use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
-use std::process::{Command, ExitCode, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use wrela_spec::{
-    BehaviorId, CostBound, DeployId, Digest, LoweredSpec, MAX_PURE_ABI_ARGS, sha256,
-};
-
-use crate::cas::{
+use wrela_dst::{DstConfig, run_dst};
+use wrela_gate::cas::{
     AdmissionReceipt, CasError, CasStore, HeadSlot, InstallRecord, ReceiptBody, ReceiptKind,
     ReceiptTelemetry, StdlibManifest, VerifiedCompilerManifest,
 };
-pub(crate) use crate::cli::{
-    ParsedFlags, parse_u64_csv, parse_u64_token, resolve_cas_store, resolve_repo_root,
-};
-use crate::cli::{
-    TempDirGuard, find_on_path, load_and_check_spec, materialize_verified_stdlib_mounts,
-    min_n_for_spec, parse_pure_arrays_from_flags, parse_pure_scalars_from_flags, parse_three_args,
-    print_help, representative_n_for_spec, verify_kernel_id_unchanged,
-};
-use crate::cmd_distill::{cmd_distill, cmd_stdlib};
-use crate::comparator::{
+use wrela_gate::comparator::{
     CHECKER_DEF_NAMES, CHECKER_THEOREM_NAMES, CheckerMode, StdlibMount, app_challenge_names,
     collect_stdlib_sources, emit_checker_challenge_lean, encode_checker_payload,
-    export_references_any_const, run_try_proof, verify_challenge_and_solution, verify_checker_mode,
-    verify_stdlib_module, wait_with_timeout,
+    export_references_any_const, run_try_proof, verify_challenge_and_solution,
+    verify_challenge_and_solution_requiring_consts, verify_checker_mode, verify_stdlib_module,
+    wait_with_timeout,
 };
-use crate::compiler_exec::{
-    canonicalize_or_abs, cmd_compile, cmd_eval_compiler, cmd_install_compiler,
-};
-use crate::elf::{
+use wrela_gate::elf::{
     EFFECT_BASE, ElfMode, HALT_ADDR, IN_BASE, INIT_SP, MAX_EFFECTS, MAX_INPUT_WORDS, OUT_BASE,
     VerifiedRunOutput, decode_program_bytes, read_program_file, run_machine_qemu, run_pure_qemu,
     run_pure_qemu_v2, run_verified_binary,
 };
-use crate::json::{JsonValue, parse_json};
-use crate::kernel_id::{
+use wrela_gate::json::{JsonValue, parse_json};
+use wrela_gate::kernel_id::{
     EXCLUDED_NON_TCB_PATHS, EXCLUDED_NON_TCB_PREFIXES, EXCLUDED_POLICY_PATH, KernelId,
     compute_kernel_identity, kernel_identity_digest,
 };
-use crate::policy::{CompositionStyle, classify_rv64_niche};
-
-#[cfg(test)]
-use crate::cmd_distill::{
-    charge_unpaid_parent_stdlib_modules, parse_refactored_entries, validate_append_baseline_reuse,
+use wrela_gate::policy::{CompositionStyle, classify_rv64_niche};
+use wrela_gate::scratch::TempDirGuard;
+use wrela_gate::zstd_codec::{is_zstd_bytes, zstd_decompress};
+use wrela_obs::run_obs_subcommand;
+use wrela_serve::{
+    CapabilityManifest, ServeConfig, ServeRuntime, default_telemetry_dir, validate_state_domain,
 };
-#[cfg(test)]
-use crate::compiler_exec::{ensure_regular_file, invoke_compiler, materialize_compiler};
+use wrela_spec::{
+    BehaviorId, CostBound, DeployId, Digest, LoweredSpec, MAX_PURE_ABI_ARGS, sha256,
+};
 
-const DIFF_RUNNER_TIMEOUT: Duration = Duration::from_secs(30);
+use crate::cli::{
+    ParsedFlags, find_on_path, load_and_check_spec, materialize_verified_stdlib_mounts,
+    min_n_for_spec, parse_pure_arrays_from_flags, parse_pure_scalars_from_flags, parse_three_args,
+    parse_u64_csv, parse_u64_token, print_help, representative_n_for_spec, resolve_cas_store,
+    resolve_repo_root, verify_kernel_id_unchanged,
+};
+use crate::cmd_distill::{cmd_distill, cmd_stdlib};
+use crate::compiler_exec::{canonicalize_or_abs, cmd_compile, cmd_eval_compiler};
+
+pub const DIFF_RUNNER_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CHECKER_BOUND_PER_N: u64 = 10_000_000;
 const MAX_CHECKER_BOUND_CONST: u64 = 10_000_000;
 
-fn main() -> ExitCode {
-    let args: Vec<String> = env::args().skip(1).collect();
-    match run_cli(&args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(msg) => {
-            eprintln!("error: {msg}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn run_cli(args: &[String]) -> Result<(), String> {
+/// Top-level CLI dispatcher for `wrela`.
+pub fn run_cli(args: &[String]) -> Result<(), String> {
     let Some(first) = args.first().map(String::as_str) else {
         print_help();
         return Ok(());
@@ -95,14 +77,14 @@ fn run_cli(args: &[String]) -> Result<(), String> {
         "check-spec" => cmd_check_spec(rest),
         "kernel-id" => cmd_kernel_id(rest),
         "capabilities" => cmd_capabilities(rest),
-        "install-compiler" => cmd_install_compiler(rest),
         "compile" => cmd_compile(rest),
         "admit" => cmd_admit(rest),
         "admit-checker" => cmd_admit_checker(rest),
         "promote" => cmd_promote(rest),
         "run" => cmd_run(rest),
-        "serve" => serve::cmd_serve(rest),
-        "dst" => dst::cmd_dst(rest),
+        "serve" => cmd_serve(rest),
+        "dst" => cmd_dst(rest),
+        "obs" => cmd_obs(rest),
         "eval-bin" => cmd_eval_bin(rest),
         "try-proof" => cmd_try_proof(rest),
         "ls" => cmd_ls(rest),
@@ -218,14 +200,14 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
 
-    let tools = ["qemu-riscv64", "bwrap", "lake", "lean", "leanexport"];
+    let tools = ["qemu-riscv64", "bwrap", "lake", "lean", "leanexport", "zstd"];
     let tool_entries: Vec<(String, JsonValue)> = tools
         .iter()
         .map(|&t| {
             let p = find_on_path(t)
                 .or_else(|| {
                     if t == "leanexport" {
-                        crate::comparator::find_leanexport(&root)
+                        wrela_gate::comparator::find_leanexport(&root)
                     } else {
                         None
                     }
@@ -242,7 +224,6 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
         .collect();
 
     let kid_res = kernel_identity_digest(&root);
-    let stage1_compiler = cas.read_active_unverified_compiler().ok().flatten();
     let stage2_compiler = cas.read_head(&HeadSlot::Compiler).ok().flatten();
     let stdlib_head = cas.read_verified_stdlib().ok().flatten();
     let verified_heads = cas.list_verified_heads().unwrap_or_default();
@@ -266,13 +247,6 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
                 },
             ),
             ("tools", JsonValue::Object(tool_entries)),
-            (
-                "stage1_unverified_compiler",
-                match &stage1_compiler {
-                    Some((rec, _)) => rec.to_json(),
-                    None => JsonValue::Null,
-                },
-            ),
             (
                 "stage2_verified_compiler_record",
                 match &stage2_compiler {
@@ -312,12 +286,6 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
                 .unwrap_or_else(|| "none".to_string())
         );
         println!(
-            "Stage-1 unverified compiler: {}",
-            stage1_compiler
-                .map(|(r, _)| format!("{} ({})", r.name, r.sha256))
-                .unwrap_or_else(|| "none".to_string())
-        );
-        println!(
             "Verified stdlib:             {}",
             stdlib_head
                 .map(|rec| rec
@@ -334,15 +302,15 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-struct LoadedStdlib {
-    mounts: Vec<StdlibMount>,
-    const_names: Vec<String>,
-    digest: Option<Digest>,
-    out_of_band_blob: Option<Vec<u8>>,
+pub struct LoadedStdlib {
+    pub mounts: Vec<StdlibMount>,
+    pub const_names: Vec<String>,
+    pub digest: Option<Digest>,
+    pub out_of_band_blob: Option<Vec<u8>>,
     _olean_dir: Option<TempDirGuard>,
 }
 
-fn load_stdlib_modules_for_proof(
+pub fn load_stdlib_modules_for_proof(
     stdlib_flag: Option<&str>,
     cas: &CasStore,
     root: &Path,
@@ -354,8 +322,6 @@ fn load_stdlib_modules_for_proof(
             return Err(format!("no .lean stdlib modules found at '{p}'"));
         }
 
-        // Fast path: if `--stdlib <path>` already matches the active current-epoch verified
-        // stdlib DAG in `.cas/verified/heads/stdlib`, reuse its verified `.olean`s directly.
         if let Ok(Some(rec)) = cas.verify_verified_stdlib(kernel_id)
             && rec.modules.len() == modules.len()
             && rec
@@ -377,8 +343,6 @@ fn load_stdlib_modules_for_proof(
             });
         }
 
-        // Out-of-band `--stdlib <path>`: verify EVERY module in topological order across all 6
-        // paranoid kernels, strict axiom checks, and Trojan checks FIRST!
         let dir = TempDirGuard::create("oob_stdlib")?;
         let mut mounts = Vec::with_capacity(modules.len());
         let mut combined = Vec::new();
@@ -433,11 +397,10 @@ fn load_stdlib_modules_for_proof(
     })
 }
 
-pub(crate) struct AdmitResult {
-    #[allow(dead_code)]
-    pub(crate) receipt_id: Digest,
-    pub(crate) behavior_id: BehaviorId,
-    pub(crate) deploy_id: DeployId,
+pub struct AdmitResult {
+    pub receipt_id: Digest,
+    pub behavior_id: BehaviorId,
+    pub deploy_id: DeployId,
 }
 
 const MODULAR_COMPOSITION_SYMBOLS: &[&str] = &[
@@ -446,7 +409,7 @@ const MODULAR_COMPOSITION_SYMBOLS: &[&str] = &[
     "Wrela.Constitution.relocatable_call_lemma_getReg",
 ];
 
-fn resolve_composition_style(
+pub fn resolve_composition_style(
     lowered: &LoweredSpec,
     requested: Option<CompositionStyle>,
 ) -> Result<CompositionStyle, String> {
@@ -471,7 +434,7 @@ fn resolve_composition_style(
     }
 }
 
-fn verify_modular_composition_export(solution_export: &[u8]) -> Result<(), String> {
+pub fn verify_modular_composition_export(solution_export: &[u8]) -> Result<(), String> {
     let syms: Vec<String> = MODULAR_COMPOSITION_SYMBOLS
         .iter()
         .map(|&s| s.to_string())
@@ -490,7 +453,7 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, String> {
+pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, String> {
     let f = ParsedFlags::parse(
         args,
         &[
@@ -541,7 +504,6 @@ pub(crate) fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult
 
     match checker_mode {
         CheckerMode::VerifiedK1(k1_digest) => {
-            // Stage-2 K1 fast checker execution on sandboxed qemu-riscv64 (zero phantom stamping!).
             let checker_receipt = cas
                 .verify_checker_head(k1_digest, kernel_id)
                 .map_err(|e| e.to_string())?;
@@ -704,32 +666,55 @@ pub(crate) fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult
             let (def_names, thm_names) = app_challenge_names();
 
             let started = Instant::now();
-            let artifacts = verify_challenge_and_solution(
-                &root,
-                &challenge_lean,
-                sol_lean_src.as_deref(),
-                sol_export_bytes.as_deref(),
-                &loaded_stdlib.mounts,
-                def_names,
-                thm_names,
-            )
-            .map_err(|e| e.to_string())?;
+            let artifacts = if composition_style == CompositionStyle::Modular {
+                verify_challenge_and_solution_requiring_consts(
+                    &root,
+                    &challenge_lean,
+                    sol_lean_src.as_deref(),
+                    sol_export_bytes.as_deref(),
+                    &loaded_stdlib.mounts,
+                    def_names,
+                    thm_names,
+                    &[
+                        "Wrela.Constitution.RelocatableContract",
+                        "Wrela.Constitution.relocatable_call_lemma",
+                        "Wrela.Constitution.relocatable_call_lemma_getReg",
+                    ],
+                )
+                .map_err(|e| e.to_string())?
+            } else {
+                verify_challenge_and_solution(
+                    &root,
+                    &challenge_lean,
+                    sol_lean_src.as_deref(),
+                    sol_export_bytes.as_deref(),
+                    &loaded_stdlib.mounts,
+                    def_names,
+                    thm_names,
+                )
+                .map_err(|e| e.to_string())?
+            };
             let wall_ms = started.elapsed().as_millis() as u64;
 
-            // Ensure TCB sources did not drift while Lean compilation/comparator ran!
             verify_kernel_id_unchanged(&root, kernel_id)?;
 
-            // When `--composition-style modular` is claimed under Root mode, semantically verify
-            // that the kernel proof export actually uses a relocatable composition theorem!
             if composition_style == CompositionStyle::Modular {
                 verify_modular_composition_export(&artifacts.solution_export)?;
             }
 
-            let ch_exp_digest = sha256(&artifacts.challenge_export);
-            let sol_exp_digest = sha256(&artifacts.solution_export);
+            // Compress export cones via `/usr/bin/zstd -q -3` for compact content-addressed
+            // storage in `.cas/objects/` (integrity checks verify SHA-256 of stored bytes).
+            let ch_export_stored =
+                CasStore::encode_export_for_storage(&artifacts.challenge_export)
+                    .map_err(|e| e.to_string())?;
+            let sol_export_stored =
+                CasStore::encode_export_for_storage(&artifacts.solution_export)
+                    .map_err(|e| e.to_string())?;
+
+            let ch_exp_digest = sha256(&ch_export_stored);
+            let sol_exp_digest = sha256(&sol_export_stored);
             let sol_src_digest = sol_lean_src.as_ref().map(|s| sha256(s.as_bytes()));
 
-            // Compute ReuseBucket::StdlibBacked SEMANTICALLY from the kernel proof export.
             let uses_stdlib = !loaded_stdlib.const_names.is_empty()
                 && export_references_any_const(
                     &artifacts.solution_export,
@@ -774,8 +759,8 @@ pub(crate) fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult
             let mut blobs: Vec<&[u8]> = vec![
                 spec_bytes.as_slice(),
                 bin_bytes.as_slice(),
-                artifacts.challenge_export.as_slice(),
-                artifacts.solution_export.as_slice(),
+                ch_export_stored.as_slice(),
+                sol_export_stored.as_slice(),
             ];
             if let Some(ref s) = sol_lean_src {
                 blobs.push(s.as_bytes());
@@ -897,12 +882,16 @@ fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     let wall_ms = started.elapsed().as_millis() as u64;
 
-    // Ensure TCB sources did not drift during Stage-2 checker verification!
     verify_kernel_id_unchanged(&root, kernel_id)?;
 
+    let ch_export_stored = CasStore::encode_export_for_storage(&artifacts.challenge_export)
+        .map_err(|e| e.to_string())?;
+    let sol_export_stored = CasStore::encode_export_for_storage(&artifacts.solution_export)
+        .map_err(|e| e.to_string())?;
+
     let bin_digest = sha256(&bin_bytes);
-    let ch_exp_digest = sha256(&artifacts.challenge_export);
-    let sol_exp_digest = sha256(&artifacts.solution_export);
+    let ch_exp_digest = sha256(&ch_export_stored);
+    let sol_exp_digest = sha256(&sol_export_stored);
     let sol_src_digest = sha256(sol_src.as_bytes());
 
     let receipt = AdmissionReceipt::new(
@@ -941,8 +930,8 @@ fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
 
     let blobs: [&[u8]; 4] = [
         bin_bytes.as_slice(),
-        artifacts.challenge_export.as_slice(),
-        artifacts.solution_export.as_slice(),
+        ch_export_stored.as_slice(),
+        sol_export_stored.as_slice(),
         sol_src.as_bytes(),
     ];
     let rec_digest = cas
@@ -1005,14 +994,10 @@ fn cmd_promote(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Strictly executes ONLY verified binaries from `.cas/verified/` (resolved via
-/// `.cas/verified/heads/app/<behavior_id>` or `--receipt <digest>`), checking SHA-256,
-/// full `InstallRecord` lineage, and `kernel_identity_digest()`.
 fn cmd_run(args: &[String]) -> Result<(), String> {
-    // Reject any attempt to pass `--bin` to `wrela run` explicitly.
     if args.iter().any(|a| a == "--bin" || a.starts_with("--bin=")) {
         return Err(
-            "`wrela run` executes ONLY verified binaries from .cas/verified/ (no `--bin` bypass); use `wrela eval-bin` for untrusted local binaries"
+            "`wrela run` executes ONLY verified binaries from .cas/ (no `--bin` bypass); use `wrela eval-bin` for untrusted local binaries"
                 .to_string(),
         );
     }
@@ -1054,7 +1039,6 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         .resolve_verified_app_binary(checked.behavior_id, specific_receipt, kernel_id)
         .map_err(|e| e.to_string())?;
 
-    // Enforce deploy_id (budget) match unless caller explicitly opts in to --allow-budget-mismatch.
     if !f.flag_bool("--allow-budget-mismatch")
         && verified.receipt.body.deploy_id != Some(checked.deploy_id)
     {
@@ -1179,7 +1163,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                     "missing required state vector (--state <csv> or --input <csv>)".to_string()
                 })?;
             let state_words = parse_u64_csv(raw_state)?;
-            serve::validate_state_domain(&checked.lowered, &state_words)?;
+            validate_state_domain(&checked.lowered, &state_words)?;
             let expected_words = checked.lowered.state_word_count();
 
             let out_words = match f.flag_str("--out-words") {
@@ -1234,7 +1218,9 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                         ("port", JsonValue::from(port)),
                         (
                             "args",
-                            JsonValue::Array(raw[..arity].iter().copied().map(JsonValue::Uint).collect()),
+                            JsonValue::Array(
+                                raw[..arity].iter().copied().map(JsonValue::Uint).collect(),
+                            ),
                         ),
                     ])
                 })
@@ -1297,19 +1283,229 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-struct DiffRunnerOutput {
-    x10: u64,
-    x11: u64,
-    x12: u64,
-    out: Vec<u64>,
-    cost_alu: u64,
-    cost_mem: u64,
-    cost_branch: u64,
-    cost_mul_div: u64,
-    cost_total: u64,
+fn cmd_serve(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(
+        args,
+        &[
+            "--spec",
+            "--caps",
+            "--state-file",
+            "--init-state",
+            "--out-log",
+            "--telemetry-dir",
+            "--events",
+            "--tcp",
+            "--max-events",
+            "--cas",
+            "--root",
+        ],
+        &["--allow-budget-mismatch", "--json"],
+    )?;
+
+    let events_opt = f.flag_str("--events");
+    let tcp_opt = f.flag_str("--tcp");
+    match (events_opt, tcp_opt) {
+        (Some(_), Some(_)) => {
+            return Err(
+                "specify exactly one of --events <ndjson> or --tcp <loopback:port>, not both"
+                    .to_string(),
+            );
+        }
+        (None, None) => {
+            return Err(
+                "must specify either --events <ndjson> or --tcp <loopback:port>".to_string(),
+            );
+        }
+        _ => {}
+    }
+
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
+
+    let manifest = CapabilityManifest::from_file(Path::new(f.req_str("--caps")?))?;
+    let init_state = match f.flag_str("--init-state") {
+        Some(raw) => Some(parse_u64_csv(raw)?),
+        None => None,
+    };
+    let max_events = match f.flag_str("--max-events") {
+        Some(raw) => {
+            let n = parse_u64_token(raw)?;
+            if n == 0 {
+                return Err("--max-events must be >= 1".to_string());
+            }
+            Some(n)
+        }
+        None => None,
+    };
+    let telemetry_dir = f
+        .flag_str("--telemetry-dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_telemetry_dir(&root));
+
+    let mut runtime = ServeRuntime::load(
+        checked,
+        manifest.clone(),
+        &cas,
+        kernel_id,
+        ServeConfig {
+            state_file: f.flag_str("--state-file").map(PathBuf::from),
+            init_state,
+            out_log: f.flag_str("--out-log").map(PathBuf::from),
+            telemetry_dir: Some(telemetry_dir),
+            allow_budget_mismatch: f.flag_bool("--allow-budget-mismatch"),
+        },
+    )?;
+
+    if let Some(events_path) = events_opt {
+        let responses = runtime.run_events_file(Path::new(events_path), max_events)?;
+        let summary = runtime.summary();
+        if f.flag_bool("--json") {
+            println!("{}", summary.to_json(Some(&responses)).to_pretty_string());
+        } else {
+            println!(
+                "serve '{}' complete: total={} accepted={} rejected={} capability_denials={} effects_dispatched={} durable_seq={}",
+                summary.spec_name,
+                summary.total_events,
+                summary.accepted_events,
+                summary.rejected_events,
+                summary.capability_denials,
+                summary.effects_dispatched,
+                summary.durable_seq
+            );
+        }
+        return Ok(());
+    }
+
+    if let Some(tcp_addr_raw) = tcp_opt {
+        let bind_addr = manifest.validate_tcp_bind(tcp_addr_raw)?;
+        runtime.run_tcp_server(bind_addr, max_events, |local_addr| {
+            println!("LISTENING {local_addr}");
+            std::io::stdout()
+                .flush()
+                .map_err(|e| format!("failed to flush stdout: {e}"))
+        })?;
+    }
+
+    Ok(())
 }
 
-fn run_rv64_diff_runner_sandboxed(
+fn cmd_dst(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(
+        args,
+        &[
+            "--spec",
+            "--seed",
+            "--steps",
+            "--init-state",
+            "--drop-rate",
+            "--dup-rate",
+            "--reorder-rate",
+            "--crash-rate",
+            "--cas",
+            "--root",
+        ],
+        &["--allow-budget-mismatch", "--json"],
+    )?;
+
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
+
+    let parse_pct = |flag: &str, default: u8| -> Result<u8, String> {
+        match f.flag_str(flag) {
+            Some(s) => {
+                let v = parse_u64_token(s)?;
+                if v > 100 {
+                    return Err(format!("{flag} ({v}) must be in 0..=100"));
+                }
+                Ok(v as u8)
+            }
+            None => Ok(default),
+        }
+    };
+
+    let mut cfg = DstConfig::default();
+    if let Some(s) = f.flag_str("--seed") {
+        cfg.seed = parse_u64_token(s)?;
+    }
+    if let Some(s) = f.flag_str("--steps") {
+        cfg.steps = parse_u64_token(s)? as usize;
+    }
+    cfg.drop_rate = parse_pct("--drop-rate", cfg.drop_rate)?;
+    cfg.dup_rate = parse_pct("--dup-rate", cfg.dup_rate)?;
+    cfg.reorder_rate = parse_pct("--reorder-rate", cfg.reorder_rate)?;
+    cfg.crash_rate = parse_pct("--crash-rate", cfg.crash_rate)?;
+    cfg.init_state = match f.flag_str("--init-state") {
+        Some(raw) => Some(parse_u64_csv(raw)?),
+        None => None,
+    };
+    cfg.allow_budget_mismatch = f.flag_bool("--allow-budget-mismatch");
+
+    let report = run_dst(&checked, &cas, kernel_id, &cfg)?;
+
+    if f.flag_bool("--json") {
+        println!("{}", report.to_json().to_pretty_string());
+    } else {
+        println!(
+            "DST '{}' PASSED (seed={}, steps={}, executed={}, accepted={}, rejected={}, drops={}, dups={}, reorders={}, pre_crash={}, post_crash={}, effects={}, invariants={}, trace={})",
+            report.spec_name,
+            report.seed,
+            report.steps,
+            report.executed,
+            report.accepted,
+            report.rejected,
+            report.dropped,
+            report.duplicated,
+            report.reordered,
+            report.pre_fsync_crashes,
+            report.post_fsync_crashes,
+            report.effects_dispatched,
+            report.invariants_checked,
+            report.trace_digest
+        );
+    }
+    Ok(())
+}
+
+fn extract_flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let prefix = format!("{flag}=");
+    let mut i = 0usize;
+    while i < args.len() {
+        if let Some(val) = args[i].strip_prefix(&prefix) {
+            return Some(val);
+        }
+        if args[i] == flag {
+            return args.get(i + 1).map(String::as_str);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn cmd_obs(args: &[String]) -> Result<(), String> {
+    let root_flag = extract_flag_value(args, "--root");
+    let cas_flag = extract_flag_value(args, "--cas");
+    let root = resolve_repo_root(root_flag);
+    let cas = resolve_cas_store(cas_flag, root_flag);
+    run_obs_subcommand(args, &root, &cas)
+}
+
+pub struct DiffRunnerOutput {
+    pub x10: u64,
+    pub x11: u64,
+    pub x12: u64,
+    pub out: Vec<u64>,
+    pub cost_alu: u64,
+    pub cost_mem: u64,
+    pub cost_branch: u64,
+    pub cost_mul_div: u64,
+    pub cost_total: u64,
+}
+
+pub fn run_rv64_diff_runner_sandboxed(
     runner_bin: &Path,
     words: &[u32],
     inputs: &[u64],
@@ -1788,7 +1984,9 @@ fn cmd_try_proof(args: &[String]) -> Result<(), String> {
         ]);
         println!("{}", out.to_pretty_string());
     } else if rep.ok {
-        println!("try-proof OK (single-kernel feedback only; run `wrela admit` for 6-kernel admission)");
+        println!(
+            "try-proof OK (single-kernel feedback only; run `wrela admit` for 6-kernel admission)"
+        );
     } else {
         eprintln!("try-proof FAILED:\n{}{}", rep.stderr, rep.stdout);
     }
@@ -1811,7 +2009,6 @@ fn cmd_ls(args: &[String]) -> Result<(), String> {
     };
 
     let heads = cas.list_verified_heads().map_err(|e| e.to_string())?;
-    let stage1 = cas.read_active_unverified_compiler().ok().flatten();
 
     let mut head_items = Vec::new();
     for (slot, head) in &heads {
@@ -1849,17 +2046,7 @@ fn cmd_ls(args: &[String]) -> Result<(), String> {
     if f.flag_bool("--json") {
         let out = JsonValue::object(vec![
             ("verified_heads", JsonValue::Array(head_items)),
-            (
-                "archive",
-                archive_json.unwrap_or(JsonValue::Null),
-            ),
-            (
-                "unverified_stage1_compiler",
-                match &stage1 {
-                    Some((r, _)) => r.to_json(),
-                    None => JsonValue::Null,
-                },
-            ),
+            ("archive", archive_json.unwrap_or(JsonValue::Null)),
         ]);
         println!("{}", out.to_pretty_string());
     } else {
@@ -1868,15 +2055,11 @@ fn cmd_ls(args: &[String]) -> Result<(), String> {
             println!(
                 "  {} -> target={} (lineage={}, kernel={})",
                 item.req_str("slot").unwrap_or(""),
-                &item.req_str("target_digest").unwrap_or("")[..12.min(item.req_str("target_digest").unwrap_or("").len())],
+                &item.req_str("target_digest").unwrap_or("")
+                    [..12.min(item.req_str("target_digest").unwrap_or("").len())],
                 item.req_u64("lineage_len").unwrap_or(0),
-                &item.req_str("kernel_id").unwrap_or("")[..12.min(item.req_str("kernel_id").unwrap_or("").len())],
-            );
-        }
-        if let Some((r, _)) = &stage1 {
-            println!(
-                "Unverified Stage-1 compiler: {} ({})",
-                r.name, r.sha256
+                &item.req_str("kernel_id").unwrap_or("")
+                    [..12.min(item.req_str("kernel_id").unwrap_or("").len())],
             );
         }
     }
@@ -1927,8 +2110,18 @@ fn cmd_inspect(args: &[String]) -> Result<(), String> {
             ])
         } else {
             let bytes = cas.get_verified_object(dig).map_err(|e| e.to_string())?;
-            if let Ok(text) = std::str::from_utf8(&bytes)
-                && let Ok(parsed) = crate::json::parse_json(text)
+            if is_zstd_bytes(&bytes) {
+                let raw = zstd_decompress(&bytes)
+                    .map_err(|e| format!("corrupt zstd verified object {dig}: {e}"))?;
+                JsonValue::object(vec![
+                    ("kind", JsonValue::from("verified_zstd_object")),
+                    ("digest", JsonValue::Str(dig.to_hex())),
+                    ("compressed", JsonValue::Bool(true)),
+                    ("bytes", JsonValue::from(bytes.len())),
+                    ("uncompressed_bytes", JsonValue::from(raw.len())),
+                ])
+            } else if let Ok(text) = std::str::from_utf8(&bytes)
+                && let Ok(parsed) = parse_json(text)
             {
                 let obj_kind = if InstallRecord::from_json(&parsed).is_ok() {
                     "install_record"
@@ -1972,15 +2165,9 @@ fn cmd_inspect(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_gc(args: &[String]) -> Result<(), String> {
-    let f = ParsedFlags::parse(
-        args,
-        &["--cas"],
-        &["--dry-run", "--prune-unverified", "--json"],
-    )?;
+    let f = ParsedFlags::parse(args, &["--cas"], &["--dry-run", "--json"])?;
     let cas = resolve_cas_store(f.flag_str("--cas"), None);
-    let rep = cas
-        .gc(f.flag_bool("--dry-run"), f.flag_bool("--prune-unverified"))
-        .map_err(|e| e.to_string())?;
+    let rep = cas.gc(f.flag_bool("--dry-run")).map_err(|e| e.to_string())?;
 
     if f.flag_bool("--json") {
         let out = JsonValue::object(vec![
@@ -1989,26 +2176,16 @@ fn cmd_gc(args: &[String]) -> Result<(), String> {
             ("deleted_receipts", JsonValue::from(rep.deleted_receipts)),
             ("reclaimed_bytes", JsonValue::Uint(rep.reclaimed_bytes)),
             ("dry_run", JsonValue::Bool(rep.dry_run)),
-            (
-                "pruned_unverified_files",
-                JsonValue::from(rep.pruned_unverified_files),
-            ),
-            (
-                "pruned_unverified_bytes",
-                JsonValue::Uint(rep.pruned_unverified_bytes),
-            ),
         ]);
         println!("{}", out.to_pretty_string());
     } else {
         println!(
-            "GC{}: live={} deleted_objects={} deleted_receipts={} reclaimed={}B (pruned_unverified={} files, {}B)",
+            "GC{}: live={} deleted_objects={} deleted_receipts={} reclaimed={}B",
             if rep.dry_run { " [dry-run]" } else { "" },
             rep.live_objects,
             rep.deleted_objects,
             rep.deleted_receipts,
-            rep.reclaimed_bytes,
-            rep.pruned_unverified_files,
-            rep.pruned_unverified_bytes
+            rep.reclaimed_bytes
         );
     }
     Ok(())
@@ -2098,7 +2275,3 @@ fn recover_stdlib_with_flags(f: &ParsedFlags) -> Result<(), String> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "tests/main_tests.rs"]
-mod tests;

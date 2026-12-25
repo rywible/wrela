@@ -328,9 +328,9 @@ pub fn check_stdlib_source_forbidden_constructs(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct InspectedStdlibModule {
-    pub(super) const_names: Vec<String>,
-    pub(super) imports: Vec<String>,
+pub struct InspectedStdlibModule {
+    pub const_names: Vec<String>,
+    pub imports: Vec<String>,
 }
 
 /// Inspects a compiled stdlib `.olean` inside the read-only `bwrap` sandbox using Lean's own
@@ -343,7 +343,7 @@ pub(super) struct InspectedStdlibModule {
 /// - any `macro`, `macro_rules`, `syntax`, `elab`, or `initialize` extension entries,
 /// - any constant whose type references `Lean.Syntax`, `Lean.Macro`, `Lean.Elab`, `Lean.Meta`, `IO`, or `EIO`,
 /// - empty libraries declaring neither safe theorems nor safe definitions.
-pub(super) fn inspect_stdlib_module_sandboxed(
+pub fn inspect_stdlib_module_sandboxed(
     env: &TrustedLeanEnv,
     lib_ws: &Path,
     ro_stdlib_dir: Option<&Path>,
@@ -596,7 +596,10 @@ struct ParsedExportConsts {
     axiom_ids: BTreeSet<u64>,
 }
 
-fn parse_export_ndjson_consts(export_ndjson: &[u8]) -> Result<ParsedExportConsts, ComparatorError> {
+fn parse_export_ndjson_consts(
+    export_ndjson: &[u8],
+    axioms_only: bool,
+) -> Result<ParsedExportConsts, ComparatorError> {
     let text = std::str::from_utf8(export_ndjson).map_err(|e| {
         ComparatorError::MalformedReport(format!("NDJSON export is not valid UTF-8: {e}"))
     })?;
@@ -608,6 +611,24 @@ fn parse_export_ndjson_consts(export_ndjson: &[u8]) -> Result<ParsedExportConsts
     for (line_no, raw_line) in text.lines().enumerate() {
         let line = raw_line.trim();
         if line.is_empty() {
+            continue;
+        }
+        // Fast pre-filter: skip pure expression/level lines that cannot contain relevant
+        // keys (falling back to full JSON parse whenever any `\u` escape appears).
+        let needs_parse = if line.contains("\\u") {
+            true
+        } else if axioms_only {
+            line.contains("\"in\"") || line.contains("\"axiom\"")
+        } else {
+            line.contains("\"in\"")
+                || line.contains("\"const\"")
+                || line.contains("\"thm\"")
+                || line.contains("\"def\"")
+                || line.contains("\"opaque\"")
+                || line.contains("\"axiom\"")
+                || line.contains("\"inductive\"")
+        };
+        if !needs_parse {
             continue;
         }
         let val = parse_json(line).map_err(|e| {
@@ -689,7 +710,7 @@ pub fn export_references_any_const(export_ndjson: &[u8], lib_consts: &[String]) 
     if lib_consts.is_empty() {
         return false;
     }
-    let Ok(parsed) = parse_export_ndjson_consts(export_ndjson) else {
+    let Ok(parsed) = parse_export_ndjson_consts(export_ndjson, false) else {
         return false;
     };
     let target_sets: BTreeSet<Vec<String>> = lib_consts
@@ -711,7 +732,7 @@ pub fn export_references_any_const(export_ndjson: &[u8], lib_consts: &[String]) 
 /// Defense-in-depth NDJSON axiom check: verifies that EVERY `"axiom"` record present anywhere
 /// in `export_ndjson` (used or unused) is in `PERMITTED_AXIOMS`.
 pub fn verify_export_axioms_permitted(export_ndjson: &[u8]) -> Result<(), ComparatorError> {
-    let parsed = parse_export_ndjson_consts(export_ndjson)?;
+    let parsed = parse_export_ndjson_consts(export_ndjson, true)?;
     let allowed: BTreeSet<Vec<String>> = PERMITTED_AXIOMS
         .iter()
         .map(|&a| parse_lean_const_name_segments(a))

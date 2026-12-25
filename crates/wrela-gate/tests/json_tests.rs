@@ -1,4 +1,4 @@
-use super::*;
+use wrela_gate::json::*;
 
 #[test]
 fn roundtrip_nested_and_canonical_key_order() {
@@ -69,12 +69,10 @@ fn rejects_duplicate_object_keys() {
     let err1 = parse_json(r#"{"k": 1, "k": 2}"#).expect_err("duplicate key must fail");
     assert!(err1.message.contains("duplicate key 'k'"), "got: {err1}");
 
-    // Unicode-escaped duplicate key must also be rejected!
     let err2 = parse_json(r#"{"nested": {"a": true, "\u0061": false}}"#)
         .expect_err("escaped duplicate key must fail");
     assert!(err2.message.contains("duplicate key 'a'"), "got: {err2}");
 
-    // Same key in distinct sibling objects is valid.
     let ok = parse_json(r#"[{"k": 1}, {"k": 2}]"#).expect("distinct objects may share keys");
     assert_eq!(ok.as_array().unwrap().len(), 2);
 }

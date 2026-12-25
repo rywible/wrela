@@ -1,28 +1,27 @@
-//! Phase 2B Deterministic Simulation Tester (`wrela dst`).
+#![forbid(unsafe_code)]
+
+//! Deterministic Simulation Tester (`wrela dst`).
 //!
-//! Executes the REAL cryptographically verified RV64IM binary from `.cas/verified/heads/app/`
+//! Executes the REAL cryptographically verified RV64IM binary from `.cas/heads/app/`
 //! under seeded network drops, duplicates, reorderings, timer skew, and pre/post-`fsync`
 //! crash recovery, asserting constitutional and domain safety invariants after every step
 //! and every crash, and producing a bit-exact SHA-256 `trace_digest` for deterministic replay.
 //!
-//! Explicitly excluded from `kernel_id` (`EXCLUDED_DST_PATH`).
+//! Strictly excluded from `kernel_id` (`crates/wrela-dst/`).
 
 use std::collections::VecDeque;
-use std::fs;
-use std::path::Path;
 
-use wrela_spec::{
-    BehaviorId, CheckedSpec, Digest, Durability, HandlerMeta, Hasher, LoweredSpec, StateFieldMeta,
-    Type, check_bytes,
-};
-
-use crate::cas::CasStore;
-use crate::elf::{ElfMode, VerifiedRunOutput, run_verified_binary};
-use crate::json::JsonValue;
-use crate::kernel_id::{KernelId, kernel_identity_digest};
-use crate::serve::{
+use wrela_gate::cas::CasStore;
+use wrela_gate::elf::{ElfMode, VerifiedRunOutput, run_verified_binary};
+use wrela_gate::json::JsonValue;
+use wrela_gate::kernel_id::KernelId;
+use wrela_serve::{
     default_init_state, extract_durable_words, reconstruct_state_from_durable,
     validate_state_domain,
+};
+use wrela_spec::{
+    BehaviorId, CheckedSpec, Digest, Durability, HandlerMeta, Hasher, LoweredSpec, StateFieldMeta,
+    Type,
 };
 
 const DST_TRACE_DOMAIN: &str = "wrela.dst.trace.v1";
@@ -168,7 +167,8 @@ fn is_field_named(field: &StateFieldMeta, leaf: &str) -> bool {
     field.name == leaf || field.name.ends_with(&format!(".{leaf}"))
 }
 
-fn derive_dst_init_state(lowered: &LoweredSpec, fields: &[StateFieldMeta]) -> Vec<u64> {
+/// Derives a valid in-domain starting state for DST simulation when `--init-state` is omitted.
+pub fn derive_dst_init_state(lowered: &LoweredSpec, fields: &[StateFieldMeta]) -> Vec<u64> {
     let base = default_init_state(fields);
     let has_uninit_bal = fields.iter().any(|f| {
         !f.has_explicit_init
@@ -185,7 +185,6 @@ fn derive_dst_init_state(lowered: &LoweredSpec, fields: &[StateFieldMeta]) -> Ve
 
     let mut candidates: Vec<Vec<u64>> = Vec::new();
     if has_taken_bitset {
-        // Candidate 1: account 0 holds payer funds, account 1 starts at 0 (matches `bal[1] == popcount(taken) * P`).
         let mut c1 = base.clone();
         for f in fields {
             if !f.has_explicit_init
@@ -202,7 +201,6 @@ fn derive_dst_init_state(lowered: &LoweredSpec, fields: &[StateFieldMeta]) -> Ve
         }
         candidates.push(c1);
 
-        // Candidate 2: account 0 starts at 0 (treasury), accounts 1.. hold payer funds.
         let mut c2 = base.clone();
         for f in fields {
             if !f.has_explicit_init
@@ -219,7 +217,6 @@ fn derive_dst_init_state(lowered: &LoweredSpec, fields: &[StateFieldMeta]) -> Ve
         candidates.push(c2);
     }
 
-    // Candidate 3 & 4: uniform non-zero starting balances for ledgers.
     for amount in [100u64, 10u64] {
         let mut c = base.clone();
         for f in fields {
@@ -251,12 +248,9 @@ fn check_state_invariants(
     bal_trackers: &[BalFieldTracker],
     context: &str,
 ) -> Result<(), String> {
-    // Validate exact state length, Bitset/Bool bounds, and ALL lowered WPred invariants
-    // (machine invariants, compose child invariants, and compose product invariants).
     validate_state_domain(lowered, state)
         .map_err(|e| format!("DST invariant violation ({context}): {e}"))?;
 
-    // Exact 64-bit wrapping sum conservation across every `Durability::Durable` `bal` array field.
     for bt in bal_trackers {
         let cur_sum = state[bt.offset..bt.offset + bt.word_count]
             .iter()
@@ -283,7 +277,6 @@ fn generate_sim_message(
     sim_clock: &mut u64,
     timer_skews: &mut u64,
 ) -> SimMessage {
-    // 10% chance of invalid out-of-range cmd id to exercise unknown-cmd rejection.
     if handlers.is_empty() || rng.chance_percent(10) {
         let bad_cmd = handlers
             .iter()
@@ -316,7 +309,6 @@ fn generate_sim_message(
         let lower = arg_name.to_ascii_lowercase();
         args[idx] = if matches!(lower.as_str(), "now" | "tick" | "ts" | "time" | "timestamp") {
             if *sim_clock > 0 && rng.chance_percent(25) {
-                // Inject backwards timer skew!
                 *timer_skews += 1;
                 sim_clock.saturating_sub(rng.gen_range(1, 5))
             } else {
@@ -325,7 +317,7 @@ fn generate_sim_message(
             }
         } else if matches!(lower.as_str(), "src" | "dst" | "from" | "to" | "acct" | "account") {
             if rng.chance_percent(15) {
-                bal_len + (rng.next_u64() % 2) // out-of-bounds boundary
+                bal_len + (rng.next_u64() % 2)
             } else {
                 rng.next_u64() % bal_len.max(1)
             }
@@ -346,8 +338,8 @@ fn generate_sim_message(
                     1 => 1,
                     2 => 10,
                     3 => rng.gen_range(1, 40),
-                    4 => 500, // often triggers insufficient-balance / budget reject
-                    _ => u64::MAX, // overflow boundary
+                    4 => 500,
+                    _ => u64::MAX,
                 }
             }
         } else {
@@ -365,7 +357,7 @@ fn generate_sim_message(
 }
 
 /// Runs the deterministic simulation tester against the REAL verified RV64IM binary
-/// stored in `.cas/verified/heads/app/<behavior_id>`.
+/// stored in `.cas/heads/app/<behavior_id>`.
 pub fn run_dst(
     checked: &CheckedSpec,
     cas: &CasStore,
@@ -426,8 +418,6 @@ pub fn run_dst(
         None => derive_dst_init_state(&checked.lowered, fields),
     };
 
-    // Set up balance conservation trackers strictly on `Durability::Durable` `bal` array fields
-    // so ephemeral fields resetting on crash never trigger false-positive sum-drift errors.
     let mut bal_trackers = Vec::new();
     for f in fields {
         if f.durability == Durability::Durable
@@ -454,7 +444,6 @@ pub fn run_dst(
             .iter()
             .any(|f| is_field_named(f, "bal") && matches!(f.ty, Type::ArrayU64 { .. }));
 
-    // Initial durable disk image holds strictly `Durability::Durable` words.
     let mut durable_disk = extract_durable_words(&state, fields);
     check_state_invariants(&checked.lowered, &state, &bal_trackers, "initial_state")?;
 
@@ -489,10 +478,9 @@ pub fn run_dst(
             &mut timer_skews,
         );
 
-        // Network fault injection: drop, duplicate, reorder.
         if rng.chance_percent(config.drop_rate) {
             dropped += 1;
-            trace.update(&[0u8]); // drop marker
+            trace.update(&[0u8]);
             trace.update(&(tick as u64).to_le_bytes());
         } else {
             pending.push_back(msg.clone());
@@ -509,7 +497,7 @@ pub fn run_dst(
         }
 
         let Some(deliver) = pending.pop_front() else {
-            trace.update(&[1u8]); // idle tick
+            trace.update(&[1u8]);
             trace.update(&(tick as u64).to_le_bytes());
             continue;
         };
@@ -532,7 +520,6 @@ pub fn run_dst(
         };
         executed += 1;
 
-        // Invariant 1: effects length <= max_effects (also checked in elf.rs)
         if out.effects.len() > max_effects {
             return Err(format!(
                 "DST tick {tick}: effect count {} > max_effects ({max_effects})",
@@ -540,10 +527,9 @@ pub fn run_dst(
             ));
         }
 
-        let mut crash_tag: u8 = 0; // 0=none, 1=pre-fsync, 2=post-fsync
+        let mut crash_tag: u8 = 0;
 
         if out.status != 0 {
-            // Invariant 2: Reject MUST leave state unchanged AND emit zero effects!
             if out.post_state != pre_state {
                 return Err(format!(
                     "DST tick {tick}: rejected step (status={}) mutated state from {pre_state:?} to {:?}",
@@ -566,7 +552,6 @@ pub fn run_dst(
             )?;
             invariants_checked += 1;
         } else {
-            // Invariant 3: Every emitted effect tag must be declared in spec effect_decls!
             for eff in &out.effects {
                 if !effect_decls.iter().any(|d| d.tag == eff.tag) {
                     return Err(format!(
@@ -576,7 +561,6 @@ pub fn run_dst(
                 }
             }
 
-            // Invariants 4 & 5 on accepted post-state:
             check_state_invariants(
                 &checked.lowered,
                 &out.post_state,
@@ -586,15 +570,10 @@ pub fn run_dst(
             invariants_checked += 1;
             accepted += 1;
 
-            // Simulate pre-fsync vs post-fsync crash recovery!
             if rng.chance_percent(config.crash_rate) {
                 if rng.next_u64().is_multiple_of(2) {
-                    // Pre-fsync crash: discard uncommitted post_state, dispatch ZERO effects,
-                    // reload durable_disk and reset ephemeral fields!
                     crash_tag = 1;
                     pre_fsync_crashes += 1;
-                    let dispatched_this_step = 0u64;
-                    assert_eq!(dispatched_this_step, 0);
                     state = reconstruct_state_from_durable(&durable_disk, fields)?;
                     check_state_invariants(
                         &checked.lowered,
@@ -604,8 +583,6 @@ pub fn run_dst(
                     )?;
                     invariants_checked += 1;
                 } else {
-                    // Post-fsync crash: commit durable words FIRST, dispatch effects,
-                    // then crash and reload durable_disk while resetting ephemeral fields!
                     crash_tag = 2;
                     post_fsync_crashes += 1;
                     durable_disk = extract_durable_words(&out.post_state, fields);
@@ -620,14 +597,12 @@ pub fn run_dst(
                     invariants_checked += 1;
                 }
             } else {
-                // Normal commit: persist durable words then dispatch effects!
                 durable_disk = extract_durable_words(&out.post_state, fields);
                 state = out.post_state;
                 effects_dispatched += out.effects.len() as u64;
             }
         }
 
-        // Record step outcome into deterministic SHA-256 trace digest!
         trace.update(&[2u8, crash_tag]);
         trace.update(&(tick as u64).to_le_bytes());
         trace.update(&deliver.cmd.to_le_bytes());
@@ -648,7 +623,6 @@ pub fn run_dst(
         }
     }
 
-    // Mix final state and counters into trace digest.
     for &w in &state {
         trace.update(&w.to_le_bytes());
     }
@@ -676,99 +650,3 @@ pub fn run_dst(
         final_state: state,
     })
 }
-
-/// CLI entrypoint for `wrela dst`.
-pub fn cmd_dst(args: &[String]) -> Result<(), String> {
-    let f = crate::ParsedFlags::parse(
-        args,
-        &[
-            "--spec",
-            "--seed",
-            "--steps",
-            "--init-state",
-            "--drop-rate",
-            "--dup-rate",
-            "--reorder-rate",
-            "--crash-rate",
-            "--cas",
-            "--root",
-        ],
-        &["--allow-budget-mismatch", "--json"],
-    )?;
-
-    let root = crate::resolve_repo_root(f.flag_str("--root"));
-    let cas = crate::resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
-
-    let defaults_path = root.join("wrela").join("defaults.wrela");
-    let defaults_bytes = fs::read(&defaults_path).map_err(|e| {
-        format!(
-            "failed to read ambient defaults at {}: {e}",
-            defaults_path.display()
-        )
-    })?;
-    let spec_path = Path::new(f.req_str("--spec")?);
-    let spec_bytes = fs::read(spec_path)
-        .map_err(|e| format!("failed to read spec {}: {e}", spec_path.display()))?;
-    let checked = check_bytes(&spec_bytes, &defaults_bytes)
-        .map_err(|e| format!("spec check failed for {}: {e}", spec_path.display()))?;
-
-    let parse_pct = |flag: &str, default: u8| -> Result<u8, String> {
-        match f.flag_str(flag) {
-            Some(s) => {
-                let v = crate::parse_u64_token(s)?;
-                if v > 100 {
-                    return Err(format!("{flag} ({v}) must be in 0..=100"));
-                }
-                Ok(v as u8)
-            }
-            None => Ok(default),
-        }
-    };
-
-    let mut cfg = DstConfig::default();
-    if let Some(s) = f.flag_str("--seed") {
-        cfg.seed = crate::parse_u64_token(s)?;
-    }
-    if let Some(s) = f.flag_str("--steps") {
-        cfg.steps = crate::parse_u64_token(s)? as usize;
-    }
-    cfg.drop_rate = parse_pct("--drop-rate", cfg.drop_rate)?;
-    cfg.dup_rate = parse_pct("--dup-rate", cfg.dup_rate)?;
-    cfg.reorder_rate = parse_pct("--reorder-rate", cfg.reorder_rate)?;
-    cfg.crash_rate = parse_pct("--crash-rate", cfg.crash_rate)?;
-    cfg.init_state = match f.flag_str("--init-state") {
-        Some(raw) => Some(crate::parse_u64_csv(raw)?),
-        None => None,
-    };
-    cfg.allow_budget_mismatch = f.flag_bool("--allow-budget-mismatch");
-
-    let report = run_dst(&checked, &cas, kernel_id, &cfg)?;
-
-    if f.flag_bool("--json") {
-        println!("{}", report.to_json().to_pretty_string());
-    } else {
-        println!(
-            "DST '{}' PASSED (seed={}, steps={}, executed={}, accepted={}, rejected={}, drops={}, dups={}, reorders={}, pre_crash={}, post_crash={}, effects={}, invariants={}, trace={})",
-            report.spec_name,
-            report.seed,
-            report.steps,
-            report.executed,
-            report.accepted,
-            report.rejected,
-            report.dropped,
-            report.duplicated,
-            report.reordered,
-            report.pre_fsync_crashes,
-            report.post_fsync_crashes,
-            report.effects_dispatched,
-            report.invariants_checked,
-            report.trace_digest
-        );
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-#[path = "tests/dst_tests.rs"]
-mod tests;

@@ -56,7 +56,6 @@ impl JsonValue {
         }
     }
 
-    #[cfg(test)]
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Self::Int(v) => Some(*v),
@@ -151,7 +150,6 @@ impl JsonValue {
     }
 
     /// Serializes to compact JSON preserving key order.
-    #[cfg(test)]
     pub fn to_compact_string(&self) -> String {
         let mut out = String::new();
         write_compact(self, &mut out);
@@ -678,6 +676,4 @@ impl<'a> Parser<'a> {
     }
 }
 
-#[cfg(test)]
-#[path = "tests/json_tests.rs"]
-mod tests;
+

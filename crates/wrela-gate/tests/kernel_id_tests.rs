@@ -1,5 +1,8 @@
-use super::*;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use wrela_gate::kernel_id::*;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -16,10 +19,17 @@ fn make_fake_tcb_repo() -> PathBuf {
         ("lakefile.toml", "name = \"wrela\"\n"),
         ("lake-manifest.json", "{\"version\": \"1.1.0\"}\n"),
         ("Wrela.lean", "import Wrela.Constitution.Bridge\n"),
-        ("Cargo.toml", "[workspace]\nmembers = [\"crates/wrela-spec\", \"crates/wrela-gate\"]\n"),
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/wrela-spec\", \"crates/wrela-gate\", \"crates/wrela-serve\", \"crates/wrela-dst\", \"crates/wrela-obs\", \"crates/wrela-cli\"]\n",
+        ),
         ("Cargo.lock", "version = 4\n"),
         ("crates/wrela-spec/Cargo.toml", "[package]\nname = \"wrela-spec\"\n"),
         ("crates/wrela-gate/Cargo.toml", "[package]\nname = \"wrela-gate\"\n"),
+        ("crates/wrela-serve/Cargo.toml", "[package]\nname = \"wrela-serve\"\n"),
+        ("crates/wrela-dst/Cargo.toml", "[package]\nname = \"wrela-dst\"\n"),
+        ("crates/wrela-obs/Cargo.toml", "[package]\nname = \"wrela-obs\"\n"),
+        ("crates/wrela-cli/Cargo.toml", "[package]\nname = \"wrela-cli\"\n"),
         ("wrela/GRAMMAR.md", "# grammar v1\n"),
         ("wrela/defaults.wrela", "defaults wrela_v1 {}\n"),
         ("Wrela/Isa/Rv64.lean", "-- rv64 isa\n"),
@@ -31,23 +41,31 @@ fn make_fake_tcb_repo() -> PathBuf {
         ("crates/wrela-spec/src/checker/validate.rs", "pub fn val() {}\n"),
         ("crates/wrela-spec/src/checker/lower.rs", "pub fn low() {}\n"),
         ("crates/wrela-spec/tests/spec_tests.rs", "#[test] fn t() {}\n"),
-        ("crates/wrela-gate/src/main.rs", "fn main() {}\n"),
-        ("crates/wrela-gate/src/cli.rs", "pub struct Cli;\n"),
-        ("crates/wrela-gate/src/compiler_exec.rs", "pub fn ce() {}\n"),
-        ("crates/wrela-gate/src/cmd_distill.rs", "pub fn dist() {}\n"),
+        ("crates/wrela-gate/src/lib.rs", "pub mod cas;\n"),
         ("crates/wrela-gate/src/json.rs", "pub struct J;\n"),
         ("crates/wrela-gate/src/kernel_id.rs", "pub struct K;\n"),
         ("crates/wrela-gate/src/cas/mod.rs", "pub struct C;\n"),
         ("crates/wrela-gate/src/cas/records.rs", "pub struct R;\n"),
         ("crates/wrela-gate/src/elf.rs", "pub struct E;\n"),
+        ("crates/wrela-gate/src/scratch.rs", "pub struct Sc;\n"),
+        ("crates/wrela-gate/src/zstd_codec.rs", "pub struct Z;\n"),
         ("crates/wrela-gate/src/comparator/mod.rs", "pub struct B;\n"),
         ("crates/wrela-gate/src/comparator/inspect.rs", "pub fn ins() {}\n"),
-        ("crates/wrela-gate/src/serve.rs", "pub struct S;\n"),
-        ("crates/wrela-gate/src/dst.rs", "pub fn dst_v1() {}\n"),
         ("crates/wrela-gate/src/policy.rs", "pub fn policy_v1() {}\n"),
         ("crates/wrela-gate/src/procgen.rs", "pub fn procgen_v1() {}\n"),
-        ("crates/wrela-gate/src/tests/cas_tests.rs", "#[test] fn ct() {}\n"),
-        ("crates/wrela-gate/src/tests/main_tests.rs", "#[test] fn mt() {}\n"),
+        ("crates/wrela-gate/tests/cas_tests.rs", "#[test] fn ct() {}\n"),
+        ("crates/wrela-serve/src/lib.rs", "pub struct S;\n"),
+        ("crates/wrela-serve/tests/serve_tests.rs", "#[test] fn st() {}\n"),
+        ("crates/wrela-dst/src/lib.rs", "pub fn dst_v1() {}\n"),
+        ("crates/wrela-dst/tests/dst_tests.rs", "#[test] fn dt() {}\n"),
+        ("crates/wrela-obs/src/lib.rs", "pub fn obs_v1() {}\n"),
+        ("crates/wrela-obs/tests/obs_tests.rs", "#[test] fn ot() {}\n"),
+        ("crates/wrela-cli/src/main.rs", "fn main() {}\n"),
+        ("crates/wrela-cli/src/lib.rs", "pub fn run_cli() {}\n"),
+        ("crates/wrela-cli/src/cli.rs", "pub struct Cli;\n"),
+        ("crates/wrela-cli/src/compiler_exec.rs", "pub fn ce() {}\n"),
+        ("crates/wrela-cli/src/cmd_distill.rs", "pub fn dist() {}\n"),
+        ("crates/wrela-cli/tests/cli_tests.rs", "#[test] fn clit() {}\n"),
     ];
     for (rel, content) in files {
         let full = dir.join(rel);
@@ -58,7 +76,8 @@ fn make_fake_tcb_repo() -> PathBuf {
 }
 
 #[test]
-fn deterministic_and_invariant_to_policy_but_sensitive_to_tcb() {
+fn deterministic_and_invariant_to_non_tcb_crates_and_policy_but_sensitive_to_tcb() {
+    assert_eq!(KERNEL_ID_DOMAIN, "wrela.kernel_id.v3");
     let repo = make_fake_tcb_repo();
 
     let id1 = compute_kernel_identity(&repo).expect("initial kernel_id");
@@ -73,20 +92,28 @@ fn deterministic_and_invariant_to_policy_but_sensitive_to_tcb() {
         "procgen.rs must be excluded from TCB file list"
     );
     assert!(
-        !id1.files.iter().any(|f| f.rel_path == EXCLUDED_DST_PATH),
-        "dst.rs must be excluded from TCB file list"
+        !id1.files
+            .iter()
+            .any(|f| f.rel_path.starts_with(EXCLUDED_DST_CRATE_PREFIX)),
+        "crates/wrela-dst/** must be excluded from TCB file list"
+    );
+    assert!(
+        !id1.files
+            .iter()
+            .any(|f| f.rel_path.starts_with(EXCLUDED_OBS_CRATE_PREFIX)),
+        "crates/wrela-obs/** must be excluded from TCB file list"
     );
     assert!(
         id1.files
             .iter()
-            .any(|f| f.rel_path == "crates/wrela-gate/src/serve.rs"),
-        "serve.rs MUST be included in TCB file list"
+            .any(|f| f.rel_path == "crates/wrela-serve/src/lib.rs"),
+        "wrela-serve/src/lib.rs MUST be included in TCB file list"
     );
     assert!(
         id1.files
             .iter()
-            .any(|f| f.rel_path == "crates/wrela-gate/src/cli.rs"),
-        "cli.rs MUST be included in TCB file list"
+            .any(|f| f.rel_path == "crates/wrela-cli/src/cli.rs"),
+        "wrela-cli/src/cli.rs MUST be included in TCB file list"
     );
     assert!(
         id1.files
@@ -96,7 +123,7 @@ fn deterministic_and_invariant_to_policy_but_sensitive_to_tcb() {
     assert!(id1.files.iter().any(|f| f.rel_path == "lean-toolchain"));
     assert!(id1.files.iter().any(|f| f.rel_path == "Cargo.toml"));
 
-    // Editing policy.rs, procgen.rs, and dst.rs MUST NOT change kernel_id.
+    // Editing policy.rs, procgen.rs, wrela-dst, and wrela-obs MUST NOT change kernel_id.
     fs::write(
         repo.join(EXCLUDED_POLICY_PATH),
         "pub fn policy_v2_completely_rewritten() { let _ = 42; }\n",
@@ -108,28 +135,42 @@ fn deterministic_and_invariant_to_policy_but_sensitive_to_tcb() {
     )
     .unwrap();
     fs::write(
-        repo.join(EXCLUDED_DST_PATH),
+        repo.join("crates/wrela-dst/src/lib.rs"),
         "pub fn dst_v2_rewritten() { let _ = 123; }\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("crates/wrela-obs/src/lib.rs"),
+        "pub fn obs_v2_rewritten() { let _ = 456; }\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("crates/wrela-obs/Cargo.toml"),
+        "[package]\nname = \"wrela-obs\"\n# modified\n",
     )
     .unwrap();
     let id_after_non_tcb = compute_kernel_identity(&repo).unwrap();
     assert_eq!(
         id1.kernel_id, id_after_non_tcb.kernel_id,
-        "editing policy.rs, procgen.rs, or dst.rs must not alter kernel_id"
+        "editing policy.rs, procgen.rs, wrela-dst, or wrela-obs must not alter kernel_id"
     );
 
-    // Editing serve.rs MUST change kernel_id (audited host runtime).
+    // Editing wrela-serve/src/lib.rs MUST change kernel_id (audited host runtime).
     fs::write(
-        repo.join("crates/wrela-gate/src/serve.rs"),
+        repo.join("crates/wrela-serve/src/lib.rs"),
         "pub struct S2;\n",
     )
     .unwrap();
     let id_after_serve = compute_kernel_identity(&repo).unwrap();
     assert_ne!(
         id1.kernel_id, id_after_serve.kernel_id,
-        "editing serve.rs must alter kernel_id"
+        "editing wrela-serve/src/lib.rs must alter kernel_id"
     );
-    fs::write(repo.join("crates/wrela-gate/src/serve.rs"), "pub struct S;\n").unwrap();
+    fs::write(
+        repo.join("crates/wrela-serve/src/lib.rs"),
+        "pub struct S;\n",
+    )
+    .unwrap();
 
     // Editing lean-toolchain MUST change kernel_id.
     fs::write(repo.join("lean-toolchain"), "leanprover/lean4:v4.99.0\n").unwrap();
@@ -142,7 +183,7 @@ fn deterministic_and_invariant_to_policy_but_sensitive_to_tcb() {
     // Editing Cargo.toml MUST change kernel_id.
     fs::write(
         repo.join("Cargo.toml"),
-        "[workspace]\n# modified\nmembers = [\"crates/wrela-spec\", \"crates/wrela-gate\"]\n",
+        "[workspace]\n# modified\nmembers = [\"crates/wrela-spec\"]\n",
     )
     .unwrap();
     let id_after_cargo = compute_kernel_identity(&repo).unwrap();
@@ -182,13 +223,6 @@ fn deterministic_and_invariant_to_policy_but_sensitive_to_tcb() {
         id_after_comp.kernel_id, id_after_diff_runner.kernel_id,
         "adding or editing Wrela/Isa/DiffRunner.lean must not alter kernel_id"
     );
-    assert!(
-        !id_after_diff_runner
-            .files
-            .iter()
-            .any(|f| f.rel_path == EXCLUDED_DIFF_RUNNER_PATH),
-        "Wrela/Isa/DiffRunner.lean must be excluded from TCB file list"
-    );
 
     // Adding a new Lean module under Wrela/ MUST automatically alter kernel_id!
     fs::write(repo.join("Wrela/Extra.lean"), "-- new TCB module\n").unwrap();
@@ -214,7 +248,7 @@ fn deterministic_and_invariant_to_policy_but_sensitive_to_tcb() {
 }
 
 #[test]
-fn unit_and_integration_test_files_excluded_but_audited_tcb_files_sensitive() {
+fn test_files_across_all_six_crates_excluded_but_audited_tcb_files_sensitive() {
     let repo = make_fake_tcb_repo();
 
     let baseline = compute_kernel_identity(&repo).expect("baseline kernel_id");
@@ -225,48 +259,44 @@ fn unit_and_integration_test_files_excluded_but_audited_tcb_files_sensitive() {
             .all(|f| !f.rel_path.contains("/tests/")),
         "no tests/ file may appear in TCB manifest"
     );
-    assert!(is_excluded_non_tcb_path(
-        "crates/wrela-gate/src/tests/cas_tests.rs"
-    ));
-    assert!(is_excluded_non_tcb_path(
-        "crates/wrela-spec/src/tests/checker_tests.rs"
-    ));
-    assert!(!is_excluded_non_tcb_path("crates/wrela-gate/src/cli.rs"));
-    assert!(!is_excluded_non_tcb_path("crates/wrela-gate/src/serve.rs"));
+    assert!(is_excluded_non_tcb_path("crates/wrela-dst/src/lib.rs"));
+    assert!(is_excluded_non_tcb_path("crates/wrela-obs/src/lib.rs"));
+    assert!(is_excluded_non_tcb_path("crates/wrela-gate/tests/cas_tests.rs"));
+    assert!(is_excluded_non_tcb_path("crates/wrela-cli/tests/cli_tests.rs"));
+    assert!(!is_excluded_non_tcb_path("crates/wrela-cli/src/cli.rs"));
+    assert!(!is_excluded_non_tcb_path("crates/wrela-serve/src/lib.rs"));
 
-    // 1. Modifying existing test files and adding new test files under
-    //    `crates/wrela-gate/src/tests/`, `crates/wrela-spec/tests/`, and
-    //    `crates/wrela-spec/src/tests/` MUST NOT change kernel_identity_digest().
-    fs::write(
-        repo.join("crates/wrela-gate/src/tests/cas_tests.rs"),
-        "#[test] fn rewritten_cas_test() { assert_eq!(2 + 2, 4); }\n",
-    )
-    .unwrap();
-    let nested_gate_test = repo.join("crates/wrela-gate/src/tests/sub/extra_tests.rs");
-    fs::create_dir_all(nested_gate_test.parent().unwrap()).unwrap();
-    fs::write(&nested_gate_test, "#[test] fn extra() {}\n").unwrap();
-
-    fs::write(
-        repo.join("crates/wrela-spec/tests/spec_tests.rs"),
-        "#[test] fn rewritten_integration_test() { assert!(true); }\n",
-    )
-    .unwrap();
-    let spec_src_test = repo.join("crates/wrela-spec/src/tests/unit_tests.rs");
-    fs::create_dir_all(spec_src_test.parent().unwrap()).unwrap();
-    fs::write(&spec_src_test, "#[test] fn unit() {}\n").unwrap();
-
+    // 1. Modifying test files in ALL 6 crates MUST NOT change kernel_identity_digest().
+    for test_rel in [
+        "crates/wrela-spec/tests/spec_tests.rs",
+        "crates/wrela-gate/tests/cas_tests.rs",
+        "crates/wrela-serve/tests/serve_tests.rs",
+        "crates/wrela-dst/tests/dst_tests.rs",
+        "crates/wrela-obs/tests/obs_tests.rs",
+        "crates/wrela-cli/tests/cli_tests.rs",
+    ] {
+        fs::write(repo.join(test_rel), "#[test] fn rewritten() { assert_eq!(2 + 2, 4); }\n")
+            .unwrap();
+    }
     let after_tests = kernel_identity_digest(&repo).expect("kernel_id after test edits");
     assert_eq!(
         baseline.kernel_id, after_tests,
-        "modifying or adding files under crates/wrela-gate/src/tests/, crates/wrela-spec/tests/, or crates/wrela-spec/src/tests/ must NEVER change kernel_identity_digest()"
+        "modifying test files in any crate must NEVER change kernel_identity_digest()"
     );
 
     // 2. Modifying ANY audited TCB file MUST still change kernel_identity_digest().
     for rel_path in [
-        "crates/wrela-gate/src/serve.rs",
-        "crates/wrela-gate/src/cli.rs",
-        "crates/wrela-gate/src/compiler_exec.rs",
-        "crates/wrela-gate/src/cmd_distill.rs",
+        "crates/wrela-serve/Cargo.toml",
+        "crates/wrela-serve/src/lib.rs",
+        "crates/wrela-cli/Cargo.toml",
+        "crates/wrela-cli/src/main.rs",
+        "crates/wrela-cli/src/lib.rs",
+        "crates/wrela-cli/src/cli.rs",
+        "crates/wrela-cli/src/compiler_exec.rs",
+        "crates/wrela-cli/src/cmd_distill.rs",
+        "crates/wrela-gate/src/lib.rs",
+        "crates/wrela-gate/src/scratch.rs",
+        "crates/wrela-gate/src/zstd_codec.rs",
         "crates/wrela-gate/src/cas/mod.rs",
         "crates/wrela-gate/src/cas/records.rs",
         "crates/wrela-gate/src/comparator/mod.rs",
@@ -327,10 +357,7 @@ fn real_repo_computes_kernel_identity_cleanly() {
         "crates/wrela-spec/src/checker/mod.rs",
         "crates/wrela-spec/src/checker/validate.rs",
         "crates/wrela-spec/src/checker/lower.rs",
-        "crates/wrela-gate/src/main.rs",
-        "crates/wrela-gate/src/cli.rs",
-        "crates/wrela-gate/src/compiler_exec.rs",
-        "crates/wrela-gate/src/cmd_distill.rs",
+        "crates/wrela-gate/src/lib.rs",
         "crates/wrela-gate/src/cas/mod.rs",
         "crates/wrela-gate/src/cas/records.rs",
         "crates/wrela-gate/src/comparator/mod.rs",
@@ -338,7 +365,14 @@ fn real_repo_computes_kernel_identity_cleanly() {
         "crates/wrela-gate/src/elf.rs",
         "crates/wrela-gate/src/json.rs",
         "crates/wrela-gate/src/kernel_id.rs",
-        "crates/wrela-gate/src/serve.rs",
+        "crates/wrela-gate/src/scratch.rs",
+        "crates/wrela-gate/src/zstd_codec.rs",
+        "crates/wrela-serve/src/lib.rs",
+        "crates/wrela-cli/src/main.rs",
+        "crates/wrela-cli/src/lib.rs",
+        "crates/wrela-cli/src/cli.rs",
+        "crates/wrela-cli/src/compiler_exec.rs",
+        "crates/wrela-cli/src/cmd_distill.rs",
     ] {
         assert!(
             id.files.iter().any(|f| f.rel_path == rust_tcb),

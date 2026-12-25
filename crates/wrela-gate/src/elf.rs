@@ -45,8 +45,8 @@ const INIT_A4_OFF: i32 = -0x7d0;
 const INIT_A5_OFF: i32 = -0x7c8;
 const INIT_A6_OFF: i32 = -0x7c0;
 const INIT_A7_OFF: i32 = -0x7b8;
-const INIT_OUT_BYTES_OFF: i32 = -0x7b0;
-const INIT_EFF_BYTES_OFF: i32 = -0x7a8;
+pub const INIT_OUT_BYTES_OFF: i32 = -0x7b0;
+pub const INIT_EFF_BYTES_OFF: i32 = -0x7a8;
 // Halt trampoline saves final (a0, a1, a2) into writable RAM at IN_BASE (0x40000000..0x40000018),
 // which is unused after the candidate reaches HALT_ADDR and disjoint from OUT_BASE (0x40004000)
 // and EFFECT_BASE (0x40006000).
@@ -55,7 +55,7 @@ const RET_SAVE_A1_OFF: i32 = 0x8;
 const RET_SAVE_A2_OFF: i32 = 0x10;
 
 const DEFAULT_QEMU_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_QEMU_OUTPUT_BYTES: u64 = 64 * 1024;
+pub const MAX_QEMU_OUTPUT_BYTES: u64 = 64 * 1024;
 
 static TMP_ELF_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -206,7 +206,6 @@ pub fn read_program_file(path: &Path) -> Result<(Vec<u8>, Vec<u32>), ElfError> {
     Ok((bytes, words))
 }
 
-#[cfg(test)]
 /// Encodes validated RV64IM instruction words back into canonical little-endian bytes.
 pub fn encode_program_bytes(words: &[u32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(words.len() * 4);
@@ -222,11 +221,11 @@ const fn stub_lui(rd: u32, imm20: u32) -> u32 {
     ((imm20 & 0x000f_ffff) << 12) | ((rd & 0x1f) << 7) | 0x37
 }
 
-const fn stub_addi(rd: u32, rs1: u32, imm12: i32) -> u32 {
+pub const fn stub_addi(rd: u32, rs1: u32, imm12: i32) -> u32 {
     (((imm12 as u32) & 0x0fff) << 20) | ((rs1 & 0x1f) << 15) | ((rd & 0x1f) << 7) | 0x13
 }
 
-const fn stub_ld(rd: u32, rs1: u32, imm12: i32) -> u32 {
+pub const fn stub_ld(rd: u32, rs1: u32, imm12: i32) -> u32 {
     (((imm12 as u32) & 0x0fff) << 20)
         | ((rs1 & 0x1f) << 15)
         | (0x3 << 12)
@@ -234,7 +233,7 @@ const fn stub_ld(rd: u32, rs1: u32, imm12: i32) -> u32 {
         | 0x03
 }
 
-const fn stub_sd(rs1: u32, rs2: u32, imm12: i32) -> u32 {
+pub const fn stub_sd(rs1: u32, rs2: u32, imm12: i32) -> u32 {
     let u = (imm12 as u32) & 0x0fff;
     ((u >> 5) << 25)
         | ((rs2 & 0x1f) << 20)
@@ -729,7 +728,7 @@ fn exec_elf_qemu(elf_bytes: &[u8], timeout: Duration) -> Result<Vec<u8>, ElfErro
     result
 }
 
-fn run_command_with_timeout(
+pub fn run_command_with_timeout(
     program: &std::ffi::OsStr,
     args: &[&std::ffi::OsStr],
     timeout: Duration,
@@ -959,6 +958,4 @@ pub fn run_machine_qemu(
     }
 }
 
-#[cfg(test)]
-#[path = "tests/elf_tests.rs"]
-mod tests;
+

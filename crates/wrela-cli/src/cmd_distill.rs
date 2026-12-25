@@ -7,23 +7,24 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use wrela_spec::{BehaviorId, CheckedSpec, CostBound, Digest, sha256};
-
-use crate::cas::{
+use wrela_gate::cas::{
     CasStore, ReceiptKind, StdlibManifest, StdlibModulePayload, VerifiedStdlibRecord,
 };
-use crate::cli::{
-    ParsedFlags, TempDirGuard, load_and_check_spec, materialize_verified_stdlib_mounts,
-    parse_u64_token, resolve_cas_store, resolve_repo_root, verify_kernel_id_unchanged,
-};
-use crate::comparator::{
+use wrela_gate::comparator::{
     StdlibMount, app_challenge_names, export_references_any_const, sync_trusted_wrela_oleans,
     validate_stdlib_module_name, verify_challenge_and_solution_presynced, verify_stdlib_module,
 };
-use crate::elf::read_program_file;
-use crate::json::JsonValue;
-use crate::kernel_id::kernel_identity_digest;
-use crate::policy::{DistillPair, MdlReport, check_mdl_distill};
+use wrela_gate::elf::read_program_file;
+use wrela_gate::json::JsonValue;
+use wrela_gate::kernel_id::kernel_identity_digest;
+use wrela_gate::policy::{DistillPair, MdlReport, check_mdl_distill};
+use wrela_gate::scratch::TempDirGuard;
+use wrela_spec::{BehaviorId, CheckedSpec, CostBound, Digest, sha256};
+
+use crate::cli::{
+    ParsedFlags, load_and_check_spec, materialize_verified_stdlib_mounts, parse_u64_token,
+    resolve_cas_store, resolve_repo_root, verify_kernel_id_unchanged,
+};
 
 fn parse_spec_proof_pairs(raw: &str) -> Result<Vec<(PathBuf, PathBuf)>, String> {
     let mut out = Vec::new();
@@ -40,19 +41,19 @@ fn parse_spec_proof_pairs(raw: &str) -> Result<Vec<(PathBuf, PathBuf)>, String> 
     Ok(out)
 }
 
-pub(crate) struct RefactoredDistillEntry {
-    pub(crate) spec_path: PathBuf,
-    pub(crate) bin_path: Option<PathBuf>,
-    pub(crate) cost_spec: Option<String>,
-    pub(crate) proof_path: PathBuf,
+pub struct RefactoredDistillEntry {
+    pub spec_path: PathBuf,
+    pub bin_path: Option<PathBuf>,
+    pub cost_spec: Option<String>,
+    pub proof_path: PathBuf,
 }
 
 /// Parses `--refactored` entries supporting BOTH:
-/// - `<spec.wrela>:<sol_new.lean>` (loads verified `bin` & `cost` from `.cas/verified/heads/app/<behavior_id>`)
+/// - `<spec.wrela>:<sol_new.lean>` (loads verified `bin` & `cost` from `.cas/heads/app/<behavior_id>`)
 /// - `<spec.wrela>:<prog.bin>:<cost_csv_or_file>:<sol_new.lean>` (preserves commas inside 8-tuple `<cost_csv>`)
 ///
 /// Entries may be separated by `,` or `;`.
-pub(crate) fn parse_refactored_entries(raw: &str) -> Result<Vec<RefactoredDistillEntry>, String> {
+pub fn parse_refactored_entries(raw: &str) -> Result<Vec<RefactoredDistillEntry>, String> {
     let bytes = raw.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
@@ -70,7 +71,6 @@ pub(crate) fn parse_refactored_entries(raw: &str) -> Result<Vec<RefactoredDistil
             break;
         }
 
-        // Field 1: spec path up to ':'
         let f1_start = i;
         while i < len && !matches!(bytes[i], b':' | b',' | b';') {
             i += 1;
@@ -82,9 +82,8 @@ pub(crate) fn parse_refactored_entries(raw: &str) -> Result<Vec<RefactoredDistil
             ));
         }
         let spec_s = raw[f1_start..i].trim();
-        i += 1; // consume ':'
+        i += 1;
 
-        // Field 2: either proof_path (terminated by ','/';'/EOF) OR bin_path (terminated by ':')
         let f2_start = i;
         while i < len && !matches!(bytes[i], b':' | b',' | b';') {
             i += 1;
@@ -95,8 +94,7 @@ pub(crate) fn parse_refactored_entries(raw: &str) -> Result<Vec<RefactoredDistil
         }
 
         if i < len && bytes[i] == b':' {
-            // 4-field entry: spec:bin:cost:proof
-            i += 1; // consume ':'
+            i += 1;
             let f3_start = i;
             while i < len && bytes[i] != b':' {
                 i += 1;
@@ -108,7 +106,7 @@ pub(crate) fn parse_refactored_entries(raw: &str) -> Result<Vec<RefactoredDistil
                 ));
             }
             let cost_s = raw[f3_start..i].trim();
-            i += 1; // consume ':'
+            i += 1;
 
             let f4_start = i;
             while i < len && !matches!(bytes[i], b',' | b';') {
@@ -127,7 +125,6 @@ pub(crate) fn parse_refactored_entries(raw: &str) -> Result<Vec<RefactoredDistil
                 proof_path: PathBuf::from(proof_s),
             });
         } else {
-            // 2-field entry: spec:proof
             out.push(RefactoredDistillEntry {
                 spec_path: PathBuf::from(spec_s),
                 bin_path: None,
@@ -152,7 +149,7 @@ fn parse_cost_spec(raw: &str) -> Result<CostBound, String> {
     }
 }
 
-pub(crate) fn validate_append_baseline_reuse(
+pub fn validate_append_baseline_reuse(
     existing: &VerifiedStdlibRecord,
     spec_name: &str,
     behavior_id: BehaviorId,
@@ -205,7 +202,7 @@ fn resolve_baseline_stdlib_module_digests(
 /// by any refactored proof `P'_i` whose baseline receipt `stdlib_digest` did not already
 /// record that parent module (charged once per newly referenced parent module), and re-verifies
 /// strict MDL compression `after_total < before_total`.
-pub(crate) fn charge_unpaid_parent_stdlib_modules(
+pub fn charge_unpaid_parent_stdlib_modules(
     cas: &CasStore,
     existing: &VerifiedStdlibRecord,
     verified_exports: &[(Option<Digest>, Vec<u8>)],
@@ -252,7 +249,7 @@ pub(crate) fn charge_unpaid_parent_stdlib_modules(
     Ok(charged_modules.into_iter().collect())
 }
 
-pub(crate) fn cmd_distill(args: &[String]) -> Result<(), String> {
+pub fn cmd_distill(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(
         args,
         &["--lib", "--baseline", "--refactored", "--jobs", "--cas", "--root"],
@@ -278,7 +275,6 @@ pub(crate) fn cmd_distill(args: &[String]) -> Result<(), String> {
         .and_then(|s| s.to_str())
         .ok_or_else(|| format!("invalid --lib filename {}", lib_path.display()))?
         .to_string();
-    // Always reject invalid or reserved stdlib module names (Init, Wrela, Challenge, Solution, etc.).
     validate_stdlib_module_name(&lib_name).map_err(|e| e.to_string())?;
 
     let lib_bytes = fs::read(lib_path)
@@ -338,7 +334,6 @@ pub(crate) fn cmd_distill(args: &[String]) -> Result<(), String> {
         checked_ref_items.push((checked, entry, baseline_proof.clone(), refactored_proof));
     }
 
-    // 1. Check strict MDL compression & real library usage across k >= 2 distinct behaviors.
     let mut mdl_report =
         check_mdl_distill(&lib_name, &lib_src, &distill_pairs).map_err(|e| e.to_string())?;
 
@@ -349,8 +344,6 @@ pub(crate) fn cmd_distill(args: &[String]) -> Result<(), String> {
         let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
         cas.check_recovery_invariant().map_err(|e| e.to_string())?;
 
-        // If `--append`, load the active verified stdlib DAG and capture its `record_digest`
-        // to close TOCTOU races under `lock_exclusive()` at commit time.
         let existing_stdlib = if append {
             cas.verify_verified_stdlib(kernel_id)
                 .map_err(|e| e.to_string())?
@@ -368,15 +361,13 @@ pub(crate) fn cmd_distill(args: &[String]) -> Result<(), String> {
 
         let (def_names, thm_names) = app_challenge_names();
 
-        // 2a. Verify all baseline receipts exist AND have authenticated solution_source_digest
-        //     before running heavy 6-kernel checks (rejects unauthenticated --solution-export baselines!).
         let mut verified_baselines = Vec::with_capacity(checked_ref_items.len());
         for (checked, _entry, baseline_proof, _refactored_proof) in &checked_ref_items {
             let verified_baseline = cas
                 .resolve_verified_app_binary(checked.behavior_id, None, kernel_id)
                 .map_err(|e| {
                     format!(
-                        "distill requires an admitted verified baseline receipt in .cas/verified/heads/app/{} for '{}': {e}",
+                        "distill requires an admitted verified baseline receipt in .cas/heads/app/{} for '{}': {e}",
                         checked.behavior_id,
                         checked.name()
                     )
@@ -413,15 +404,12 @@ pub(crate) fn cmd_distill(args: &[String]) -> Result<(), String> {
             verified_baselines.push(verified_baseline);
         }
 
-        // 2b. Verify `--lib` module itself across ALL 6 paranoid kernels + strict axiom checks
-        //     (mounting verified parent modules read-only when `--append` is active).
         let lib_art =
             verify_stdlib_module(&root, &lib_name, &lib_src, &parent_mounts).map_err(|e| {
                 format!("6-kernel paranoid verification failed for --lib '{lib_name}': {e}")
             })?;
         verify_kernel_id_unchanged(&root, kernel_id)?;
 
-        // Stage the newly verified `.olean` alongside parent mounts for refactored-proof verification!
         let cand_olean_dir = TempDirGuard::create("distill_cand_olean")?;
         let cand_olean_path = cand_olean_dir.path().join(format!("{lib_name}.olean"));
         fs::write(&cand_olean_path, &lib_art.olean_bytes)
@@ -429,7 +417,6 @@ pub(crate) fn cmd_distill(args: &[String]) -> Result<(), String> {
         parent_mounts.push(StdlibMount::from_olean(&lib_name, cand_olean_path));
         let candidate_mounts = parent_mounts;
 
-        // Pre-prepare Challenge.lean strings for all refactored specs before fanning out workers.
         struct RefVerifyJob {
             spec_name: String,
             behavior_id: BehaviorId,
@@ -467,11 +454,8 @@ pub(crate) fn cmd_distill(args: &[String]) -> Result<(), String> {
             });
         }
 
-        // Sync trusted Wrela `.olean`s once before parallel workers start.
         sync_trusted_wrela_oleans(&root).map_err(|e| e.to_string())?;
 
-        // 2c. Verify EVERY refactored proof across all 6 paranoid kernels (in parallel when `--jobs > 1`)
-        //     AND verify semantically that `solution_export` references at least one constant from `<lib_name>`.
         let worker_count = jobs.min(verify_jobs.len()).max(1);
         let next_idx = AtomicUsize::new(0);
         let first_error: Mutex<Option<String>> = Mutex::new(None);
@@ -543,8 +527,6 @@ pub(crate) fn cmd_distill(args: &[String]) -> Result<(), String> {
             return Err(err);
         }
 
-        // 2d. Charge any existing parent stdlib modules referenced by any refactored proof P'_i
-        //     that were NOT already recorded in that spec's baseline receipt `stdlib_digest`.
         if let Some(ref existing) = existing_stdlib {
             let exports_vec = collected_exports
                 .into_inner()
@@ -565,11 +547,8 @@ pub(crate) fn cmd_distill(args: &[String]) -> Result<(), String> {
             )?;
         }
 
-        // Ensure TCB sources did not drift during stdlib + refactored proof verification!
         verify_kernel_id_unchanged(&root, kernel_id)?;
 
-        // 3. Only AFTER `--lib` AND all k >= 2 baselines + refactored proofs pass 6-kernel
-        //    verification, semantic dependency check, and strict MDL compression, admit stdlib DAG.
         let lib_kernel_names: Vec<String> = lib_art
             .verdict
             .kernel_details
@@ -643,7 +622,7 @@ pub(crate) fn cmd_distill(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn cmd_stdlib(args: &[String]) -> Result<(), String> {
+pub fn cmd_stdlib(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(args, &["--cas", "--root"], &["--json"])?;
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let explicit_root = f.flag_str("--root");

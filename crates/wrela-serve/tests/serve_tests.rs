@@ -1,14 +1,21 @@
-use super::*;
-use crate::cas::{AdmissionReceipt, ReceiptBody, ReceiptKind, ReceiptTelemetry};
-use crate::elf::encode_program_bytes;
-use crate::policy::{CompositionStyle, classify_rv64_niche};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use wrela_spec::{CostBound, CostVec, sha256};
+
+use wrela_gate::cas::{AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry};
+use wrela_gate::elf::encode_program_bytes;
+use wrela_gate::json::parse_json;
+use wrela_gate::kernel_id::KernelId;
+use wrela_gate::policy::{CompositionStyle, classify_rv64_niche};
+use wrela_serve::*;
+use wrela_spec::{CheckedSpec, CostBound, CostVec, check_bytes, sha256};
 
 static SERVE_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
-const DEFAULTS: &[u8] = include_bytes!("../../../../wrela/defaults.wrela");
+const DEFAULTS: &[u8] = include_bytes!("../../../wrela/defaults.wrela");
 
 fn temp_dir(tag: &str) -> PathBuf {
     let seq = SERVE_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -114,8 +121,6 @@ fn admit_test_machine(
     .unwrap();
 }
 
-/// Spec with 1 durable state field (`count = 10`), 1 ephemeral state field (`session = 77`),
-/// and 3 effects: `audit(v)`, `tcp_send(dst, v)`, `set_timer(delay)`.
 const SERVE_TEST_SPEC: &str = r#"
         machine durable_service {
           state durable count : U64 = 10
@@ -154,23 +159,7 @@ const SERVE_TEST_SPEC: &str = r#"
         }
     "#;
 
-/// Real RV64IM bytecode implementing `durable_service`:
-/// - Reads `t0 = IN_BASE[0]` (count), `t1 = IN_BASE[1]` (session)
-/// - Rejects if `a3 (arg0) == 0` OR `cmd > 2`: copies `[t0, t1]` to `OUT_BASE`, `a0=1, a1=0, a2=0, ret`
-/// - cmd 0 (`bump(delta=a3)`): `count' = t0 + a3`, `session' = t1 + 1`, emits `tag=0, arg0=count'`, `a0=0, a1=count', a2=1`
-/// - cmd 1 (`send_net(dst=a3, val=a4)`): `count' = t0 + a4`, `session' = t1 + 1`, emits `tag=1, arg0=a3, arg1=a4`, `a0=0, a1=count', a2=1`
-/// - cmd 2 (`schedule(delay=a3)`): `count' = t0 + 1`, `session' = t1 + 1`, emits `tag=2, arg0=a3`, `a0=0, a1=a3, a2=1`
 fn durable_service_words() -> Vec<u32> {
-    // Index layout carefully verified:
-    // 0: ld t0, 0(a0)
-    // 1: ld t1, 8(a0)
-    // 2: sd t0, 0(a6)         (default copy pre-state for reject path)
-    // 3: sd t1, 8(a6)
-    // 4: bne a2, x0, +36      (-> 13: check cmd 1)
-    // -- cmd 0 (bump):
-    // 5: bne a3, x0, +8       (-> 7)
-    // 6: jal x0, +104         (-> 32: reject)
-    // 7: add t0, t0, a3       (0x00d282b3)
     let enc_beq = |rs1: u32, rs2: u32, imm13: i32| -> u32 {
         let u = (imm13 as u32) & 0x1fff;
         let b12 = (u >> 12) & 1;
@@ -187,76 +176,70 @@ fn durable_service_words() -> Vec<u32> {
     };
 
     vec![
-        // 0..3: load & default copy
-        enc_ld(5, 10, 0), // 0: t0 = count
-        enc_ld(6, 10, 8), // 1: t1 = session
-        enc_sd(16, 5, 0), // 2: OUT[0] = t0
-        enc_sd(16, 6, 8), // 3: OUT[1] = t1
-        // 4: if cmd != 0 -> idx 16
-        enc_bne(12, 0, (16 - 4) * 4), // 4
-        // cmd 0 (5..15):
-        enc_beq(13, 0, (44 - 5) * 4), // 5 -> reject(44)
-        0x00d2_82b3,                  // 6: add t0, t0, a3
-        enc_addi(6, 6, 1),            // 7: addi t1, t1, 1
-        enc_sd(16, 5, 0),             // 8
-        enc_sd(16, 6, 8),             // 9
-        enc_sd(17, 0, 0),             // 10: tag=0
-        enc_sd(17, 5, 8),             // 11: arg0=count'
-        enc_addi(10, 0, 0),           // 12: status = 0
-        enc_addi(11, 5, 0),           // 13: reply = count'
-        enc_addi(12, 0, 1),           // 14: effect_count = 1
-        RET,                          // 15
-        // check_cmd1 (16..30):
-        enc_addi(7, 0, 1),             // 16: t2 = 1
-        enc_bne(12, 7, (31 - 17) * 4), // 17 -> check_cmd2(31)
-        enc_beq(14, 0, (44 - 18) * 4), // 18 -> reject(44)
-        0x00e2_82b3,                   // 19: add t0, t0, a4
-        enc_addi(6, 6, 1),             // 20
-        enc_sd(16, 5, 0),              // 21
-        enc_sd(16, 6, 8),              // 22
-        enc_sd(17, 7, 0),              // 23: tag=1
-        enc_sd(17, 13, 8),             // 24: arg0=a3
-        enc_sd(17, 14, 16),            // 25: arg1=a4
-        enc_addi(10, 0, 0),            // 26
-        enc_addi(11, 5, 0),            // 27
-        enc_addi(12, 0, 1),            // 28
-        RET,                           // 29
-        enc_addi(0, 0, 0),             // 30: nop
-        // check_cmd2 (31..43):
-        enc_addi(7, 0, 2),             // 31: t2 = 2
-        enc_bne(12, 7, (44 - 32) * 4), // 32 -> reject(44)
-        enc_beq(13, 0, (44 - 33) * 4), // 33 -> reject(44)
-        enc_addi(5, 5, 1),             // 34: count' = count + 1
-        enc_addi(6, 6, 1),             // 35: session' = session + 1
-        enc_sd(16, 5, 0),              // 36
-        enc_sd(16, 6, 8),              // 37
-        enc_sd(17, 7, 0),              // 38: tag=2
-        enc_sd(17, 13, 8),             // 39: arg0=delay(a3)
-        enc_addi(10, 0, 0),            // 40
-        enc_addi(11, 13, 0),           // 41: reply = delay
-        enc_addi(12, 0, 1),            // 42
-        RET,                           // 43
-        // reject (44..47):
-        enc_addi(10, 0, 1), // 44: status = 1
-        enc_addi(11, 0, 0), // 45: reply = 0
-        enc_addi(12, 0, 0), // 46: effect_count = 0
-        RET,                // 47
+        enc_ld(5, 10, 0),
+        enc_ld(6, 10, 8),
+        enc_sd(16, 5, 0),
+        enc_sd(16, 6, 8),
+        enc_bne(12, 0, (16 - 4) * 4),
+        enc_beq(13, 0, (44 - 5) * 4),
+        0x00d2_82b3,
+        enc_addi(6, 6, 1),
+        enc_sd(16, 5, 0),
+        enc_sd(16, 6, 8),
+        enc_sd(17, 0, 0),
+        enc_sd(17, 5, 8),
+        enc_addi(10, 0, 0),
+        enc_addi(11, 5, 0),
+        enc_addi(12, 0, 1),
+        RET,
+        enc_addi(7, 0, 1),
+        enc_bne(12, 7, (31 - 17) * 4),
+        enc_beq(14, 0, (44 - 18) * 4),
+        0x00e2_82b3,
+        enc_addi(6, 6, 1),
+        enc_sd(16, 5, 0),
+        enc_sd(16, 6, 8),
+        enc_sd(17, 7, 0),
+        enc_sd(17, 13, 8),
+        enc_sd(17, 14, 16),
+        enc_addi(10, 0, 0),
+        enc_addi(11, 5, 0),
+        enc_addi(12, 0, 1),
+        RET,
+        enc_addi(0, 0, 0),
+        enc_addi(7, 0, 2),
+        enc_bne(12, 7, (44 - 32) * 4),
+        enc_beq(13, 0, (44 - 33) * 4),
+        enc_addi(5, 5, 1),
+        enc_addi(6, 6, 1),
+        enc_sd(16, 5, 0),
+        enc_sd(16, 6, 8),
+        enc_sd(17, 7, 0),
+        enc_sd(17, 13, 8),
+        enc_addi(10, 0, 0),
+        enc_addi(11, 13, 0),
+        enc_addi(12, 0, 1),
+        RET,
+        enc_addi(10, 0, 1),
+        enc_addi(11, 0, 0),
+        enc_addi(12, 0, 0),
+        RET,
     ]
 }
 
 #[test]
 fn capability_manifest_validation_and_loopback_enforcement() {
-    // Unknown key rejected!
     let bad_key = parse_json(r#"{"allowed_effects":["audit"],"sneaky":true}"#).unwrap();
     assert!(CapabilityManifest::from_json(&bad_key).is_err());
 
-    // `allow_tcp_send` defaults to false!
-    let minimal = parse_json(r#"{"allowed_effects":["audit","tcp_send","set_timer"],"max_timer_delay_ms":500}"#).unwrap();
+    let minimal = parse_json(
+        r#"{"allowed_effects":["audit","tcp_send","set_timer"],"max_timer_delay_ms":500}"#,
+    )
+    .unwrap();
     let cap = CapabilityManifest::from_json(&minimal).unwrap();
     assert!(!cap.allow_tcp_send);
     assert_eq!(cap.max_timer_delay_ms, Some(500));
 
-    // Non-loopback TCP address rejected!
     assert!(cap.validate_tcp_bind("0.0.0.0:8080").is_err());
     assert!(cap.validate_tcp_bind("192.168.1.5:8080").is_err());
     assert!(cap.validate_tcp_bind("127.0.0.1:0").is_ok());
@@ -274,8 +257,8 @@ fn serve_durable_on_ack_restart_capability_denial_and_reject_rollback() {
 
     let state_file = dir.join("state.json");
     let out_log = dir.join("effects.ndjson");
+    let telemetry_dir = dir.join("telemetry");
 
-    // Grant `audit`, `tcp_send` (in allowed_effects BUT allow_tcp_send=false!), and `set_timer` <= 100ms.
     let manifest = CapabilityManifest::from_json(
         &parse_json(
             r#"{"allowed_effects":["audit","tcp_send","set_timer"],"allow_tcp_send":false,"max_timer_delay_ms":100}"#,
@@ -293,16 +276,21 @@ fn serve_durable_on_ack_restart_capability_denial_and_reject_rollback() {
             state_file: Some(state_file.clone()),
             init_state: None,
             out_log: Some(out_log.clone()),
+            telemetry_dir: Some(telemetry_dir.clone()),
             allow_budget_mismatch: false,
         },
     )
     .unwrap();
 
-    // Initial state: durable count=10, ephemeral session=77
+    // Telemetry run manifest created cleanly under `<telemetry_dir>/runs/`!
+    let runs_entries: Vec<_> = fs::read_dir(telemetry_dir.join("runs"))
+        .unwrap()
+        .collect();
+    assert_eq!(runs_entries.len(), 1);
+
     assert_eq!(rt.state(), &[10, 77]);
     assert_eq!(rt.durable_seq(), 0);
 
-    // 1. Accepted event (`bump(5)`): count=15, session=78, emits audit(15), persists durable_words=[15], seq=1!
     let ev1 = parse_json(r#"{"handler":"bump","args":[5,0]}"#).unwrap();
     let out1 = rt.process_event(&ev1).unwrap();
     match out1 {
@@ -321,14 +309,11 @@ fn serve_durable_on_ack_restart_capability_denial_and_reject_rollback() {
     }
     assert_eq!(rt.state(), &[15, 78]);
 
-    // 2. Rejected command (`bump(0)`): status=reject, 0 effects, state unchanged, seq still 1!
     let ev_rej = parse_json(r#"{"handler":"bump","args":[0,0]}"#).unwrap();
     let out_rej = rt.process_event(&ev_rej).unwrap();
     assert_eq!(out_rej, EventOutcome::Rejected { durable_seq: 1 });
     assert_eq!(rt.state(), &[15, 78]);
 
-    // 3. Capability denial (`send_net` blocked because `allow_tcp_send == false`):
-    //    MUST NOT mutate state file, MUST NOT mutate in-memory state, MUST dispatch 0 effects!
     let ev_tcp = parse_json(r#"{"handler":"send_net","args":[1,50]}"#).unwrap();
     let out_tcp = rt.process_event(&ev_tcp).unwrap();
     assert!(matches!(
@@ -341,7 +326,6 @@ fn serve_durable_on_ack_restart_capability_denial_and_reject_rollback() {
     ));
     assert_eq!(rt.state(), &[15, 78]);
 
-    // 4. Capability denial (`set_timer(500)` exceeds max_timer_delay_ms=100): rolled back cleanly!
     let ev_timer_bad = parse_json(r#"{"handler":"schedule","args":[500]}"#).unwrap();
     let out_timer_bad = rt.process_event(&ev_timer_bad).unwrap();
     assert!(matches!(
@@ -355,7 +339,6 @@ fn serve_durable_on_ack_restart_capability_denial_and_reject_rollback() {
     assert_eq!(rt.state(), &[15, 78]);
     assert_eq!(rt.summary().capability_denials, 2);
 
-    // Verify out_log still has ONLY the 1 effect from ev1!
     let log_lines: Vec<String> = fs::read_to_string(&out_log)
         .unwrap()
         .lines()
@@ -363,8 +346,6 @@ fn serve_durable_on_ack_restart_capability_denial_and_reject_rollback() {
         .collect();
     assert_eq!(log_lines.len(), 1);
 
-    // 5. Restart fresh ServeRuntime from `state_file`:
-    //    Durable `count` MUST stay 15 (seq=1), while ephemeral `session` MUST reset to 77!
     drop(rt);
     let rt2 = ServeRuntime::load(
         checked,
@@ -375,6 +356,7 @@ fn serve_durable_on_ack_restart_capability_denial_and_reject_rollback() {
             state_file: Some(state_file),
             init_state: None,
             out_log: Some(out_log),
+            telemetry_dir: Some(telemetry_dir),
             allow_budget_mismatch: false,
         },
     )
@@ -400,8 +382,10 @@ fn serve_real_loopback_tcp_roundtrip_and_max_events_shutdown() {
 
     let state_file = dir.join("tcp_state.json");
     let manifest = CapabilityManifest::from_json(
-        &parse_json(r#"{"allowed_effects":["audit","set_timer"],"max_timer_delay_ms":200,"tcp_bind":"127.0.0.1:0"}"#)
-            .unwrap(),
+        &parse_json(
+            r#"{"allowed_effects":["audit","set_timer"],"max_timer_delay_ms":200,"tcp_bind":"127.0.0.1:0"}"#,
+        )
+        .unwrap(),
     )
     .unwrap();
     let bind_addr = manifest.validate_tcp_bind("127.0.0.1:0").unwrap();
@@ -415,6 +399,7 @@ fn serve_real_loopback_tcp_roundtrip_and_max_events_shutdown() {
             state_file: Some(state_file.clone()),
             init_state: None,
             out_log: None,
+            telemetry_dir: None,
             allow_budget_mismatch: false,
         },
     )
@@ -434,7 +419,6 @@ fn serve_real_loopback_tcp_roundtrip_and_max_events_shutdown() {
     let mut client = TcpStream::connect(bound_addr).expect("TCP client connect must succeed");
     let mut reader = BufReader::new(client.try_clone().unwrap());
 
-    // Event 1: bump(3) -> count=13, durable_seq=1, dispatched_effects=[audit(13)]
     client
         .write_all(b"{\"handler\":\"bump\",\"args\":[3,0]}\n")
         .unwrap();
@@ -450,10 +434,7 @@ fn serve_real_loopback_tcp_roundtrip_and_max_events_shutdown() {
     assert_eq!(effs1[0].req_str("port").unwrap(), "audit");
     assert_eq!(effs1[0].req_array("args").unwrap()[0].as_u64(), Some(13));
 
-    // Event 2: schedule(50) -> count=14, reply=50, durable_seq=2, dispatched_effects=[set_timer(50)]
-    client
-        .write_all(b"{\"cmd\":2,\"args\":[50]}\n")
-        .unwrap();
+    client.write_all(b"{\"cmd\":2,\"args\":[50]}\n").unwrap();
     client.flush().unwrap();
     let mut resp2 = String::new();
     reader.read_line(&mut resp2).unwrap();
@@ -494,7 +475,6 @@ fn audit_h1_tcp_bind_oversized_line_bad_utf8_and_reset_resilience() {
     let words = durable_service_words();
     admit_test_machine(&cas, &checked, SERVE_TEST_SPEC.as_bytes(), &words, kid);
 
-    // 1. Direct call to `run_tcp_server` enforces `manifest.tcp_bind` allowlist!
     let strict_manifest = CapabilityManifest::from_json(
         &parse_json(r#"{"allowed_effects":["audit"],"tcp_bind":"127.0.0.1:45555"}"#).unwrap(),
     )
@@ -508,6 +488,7 @@ fn audit_h1_tcp_bind_oversized_line_bad_utf8_and_reset_resilience() {
             state_file: None,
             init_state: None,
             out_log: None,
+            telemetry_dir: None,
             allow_budget_mismatch: false,
         },
     )
@@ -517,8 +498,6 @@ fn audit_h1_tcp_bind_oversized_line_bad_utf8_and_reset_resilience() {
         .expect_err("run_tcp_server must enforce manifest.tcp_bind allowlist");
     assert!(bind_err.contains("tcp_bind"), "got: {bind_err}");
 
-    // 2. Oversized line (> 64 KiB), bad UTF-8, and abrupt client reset do NOT crash daemon;
-    //    subsequent legitimate client succeeds!
     let manifest = CapabilityManifest::from_json(
         &parse_json(r#"{"allowed_effects":["audit"],"tcp_bind":"127.0.0.1:0"}"#).unwrap(),
     )
@@ -532,6 +511,7 @@ fn audit_h1_tcp_bind_oversized_line_bad_utf8_and_reset_resilience() {
             state_file: Some(dir.join("tcp_hardened_state.json")),
             init_state: None,
             out_log: None,
+            telemetry_dir: None,
             allow_budget_mismatch: false,
         },
     )
@@ -546,7 +526,6 @@ fn audit_h1_tcp_bind_oversized_line_bad_utf8_and_reset_resilience() {
     });
     let bound_addr = rx.recv().unwrap();
 
-    // Client 1: sends 70 KiB line without newline -> server sends error JSON and drops client!
     {
         let mut c1 = TcpStream::connect(bound_addr).unwrap();
         let oversized = vec![b'A'; MAX_TCP_LINE_BYTES + 4096];
@@ -563,7 +542,6 @@ fn audit_h1_tcp_bind_oversized_line_bad_utf8_and_reset_resilience() {
         );
     }
 
-    // Client 2: sends invalid UTF-8 -> server returns clean JSON error and stays alive!
     {
         let mut c2 = TcpStream::connect(bound_addr).unwrap();
         c2.write_all(b"\xff\xfe\xfd\n").unwrap();
@@ -579,13 +557,11 @@ fn audit_h1_tcp_bind_oversized_line_bad_utf8_and_reset_resilience() {
         );
     }
 
-    // Client 3: connects and immediately drops without sending anything (EOF / reset).
     {
         let c3 = TcpStream::connect(bound_addr).unwrap();
         drop(c3);
     }
 
-    // Client 4: legitimate client sends valid event -> daemon processes and commits cleanly!
     {
         let mut c4 = TcpStream::connect(bound_addr).unwrap();
         c4.write_all(b"{\"handler\":\"bump\",\"args\":[4,0]}\n")
@@ -612,7 +588,6 @@ fn audit_h1_tcp_bind_oversized_line_bad_utf8_and_reset_resilience() {
 
 #[test]
 fn audit_h2_state_domain_evaluator_state_file_hardening_and_seq_overflow() {
-    // 1. Machine invariant (`tokens <= cap`) + Bool bounds + Bitset bounds.
     let rl_src = r#"
             machine rl_check {
               param cap : U64 = 10
@@ -629,20 +604,16 @@ fn audit_h2_state_domain_evaluator_state_file_hardening_and_seq_overflow() {
         "#;
     let rl_checked = check_bytes(rl_src.as_bytes(), DEFAULTS).unwrap();
     assert!(validate_state_domain(&rl_checked.lowered, &[10, 1, 0x0f]).is_ok());
-    // Violates `tokens <= 10`:
     let err_inv = validate_state_domain(&rl_checked.lowered, &[11, 1, 0])
         .expect_err("tokens=11 must violate tokens <= 10");
     assert!(err_inv.contains("invariant"), "got: {err_inv}");
-    // Violates `Bool` bound (active = 2):
     let err_bool = validate_state_domain(&rl_checked.lowered, &[5, 2, 0])
         .expect_err("Bool=2 must be rejected");
     assert!(err_bool.contains("Bool"), "got: {err_bool}");
-    // Violates `Bitset<4>` upper bits (mask = 0x10):
     let err_bs = validate_state_domain(&rl_checked.lowered, &[5, 1, 0x10])
         .expect_err("Bitset<4>=0x10 must be rejected");
     assert!(err_bs.contains("width (4)"), "got: {err_bs}");
 
-    // 2. Compose child + product invariants (with nested sum/count/forall/exists/let/ite).
     let comp_src = r#"
             machine c_seats {
               param cap : U64 = 4
@@ -679,18 +650,14 @@ fn audit_h2_state_domain_evaluator_state_file_hardening_and_seq_overflow() {
             }
         "#;
     let comp_checked = check_bytes(comp_src.as_bytes(), DEFAULTS).unwrap();
-    // Valid: taken=0b11 (popcount=2), bal=[100, 20] (sum=120 <= 1000, bal[1]=20 == 2*10)
     assert!(validate_state_domain(&comp_checked.lowered, &[0b11, 100, 20]).is_ok());
-    // Violates child invariant `sum(bal) <= 1000`:
     let err_child = validate_state_domain(&comp_checked.lowered, &[0, 1001, 0])
         .expect_err("child invariant sum(bal) <= 1000 violation must fail");
     assert!(err_child.contains("composeDomain"), "got: {err_child}");
-    // Violates product invariant `bal[1] == popcount(taken) * 10`:
     let err_prod = validate_state_domain(&comp_checked.lowered, &[0b01, 100, 0])
         .expect_err("product invariant bal[1] != popcount(taken)*10 must fail");
     assert!(err_prod.contains("composeDomain"), "got: {err_prod}");
 
-    // 3. DurableStateFile::from_json rejects schema_version != 1 and unknown keys!
     let bid = rl_checked.behavior_id;
     let bad_ver = parse_json(&format!(
         r#"{{"schema_version":2,"behavior_id":"{bid}","seq":0,"durable_words":[10,1,0]}}"#
@@ -711,9 +678,6 @@ fn audit_h2_state_domain_evaluator_state_file_hardening_and_seq_overflow() {
             .contains("unknown key")
     );
 
-    // 4. ServeRuntime::load rejects out-of-domain --init-state BEFORE creating --state-file,
-    //    rejects out-of-domain --state-file, rejects --init-state when --state-file exists,
-    //    and process_command rejects seq == u64::MAX overflow!
     let dir = temp_dir("audit_h2_serve");
     let cas = CasStore::new(dir.join(".cas"));
     let kid = KernelId::new(sha256(b"audit_h2_kid"));
@@ -745,7 +709,6 @@ fn audit_h2_state_domain_evaluator_state_file_hardening_and_seq_overflow() {
     )
     .unwrap();
 
-    // Out-of-domain --init-state (count=25 > 20) MUST fail BEFORE creating state_file!
     let sf_new = dir.join("never_created.json");
     let err_init = ServeRuntime::load(
         checked.clone(),
@@ -756,18 +719,15 @@ fn audit_h2_state_domain_evaluator_state_file_hardening_and_seq_overflow() {
             state_file: Some(sf_new.clone()),
             init_state: Some(vec![25, 0]),
             out_log: None,
+            telemetry_dir: None,
             allow_budget_mismatch: false,
         },
     )
     .err()
     .expect("out-of-domain --init-state must be rejected");
     assert!(err_init.contains("invariant"), "got: {err_init}");
-    assert!(
-        !sf_new.exists(),
-        "out-of-domain --init-state must fail before save_atomic creates state_file"
-    );
+    assert!(!sf_new.exists());
 
-    // Out-of-domain persisted --state-file (count=99 > 20) MUST be rejected!
     let sf_bad = dir.join("bad_domain_state.json");
     DurableStateFile {
         schema_version: 1,
@@ -786,6 +746,7 @@ fn audit_h2_state_domain_evaluator_state_file_hardening_and_seq_overflow() {
             state_file: Some(sf_bad),
             init_state: None,
             out_log: None,
+            telemetry_dir: None,
             allow_budget_mismatch: false,
         },
     )
@@ -793,7 +754,6 @@ fn audit_h2_state_domain_evaluator_state_file_hardening_and_seq_overflow() {
     .expect("out-of-domain --state-file must be rejected");
     assert!(err_loaded.contains("invariant"), "got: {err_loaded}");
 
-    // Passing --init-state when --state-file already exists on disk MUST be rejected!
     let sf_existing = dir.join("existing_state.json");
     DurableStateFile {
         schema_version: 1,
@@ -812,6 +772,7 @@ fn audit_h2_state_domain_evaluator_state_file_hardening_and_seq_overflow() {
             state_file: Some(sf_existing.clone()),
             init_state: Some(vec![12, 77]),
             out_log: None,
+            telemetry_dir: None,
             allow_budget_mismatch: false,
         },
     )
@@ -819,7 +780,6 @@ fn audit_h2_state_domain_evaluator_state_file_hardening_and_seq_overflow() {
     .expect("--init-state with existing --state-file must be rejected");
     assert!(err_conflict.contains("--init-state"), "got: {err_conflict}");
 
-    // Sequence overflow (`seq == u64::MAX`) fails cleanly without mutating state!
     let mut rt_max = ServeRuntime::load(
         checked,
         manifest,
@@ -829,6 +789,7 @@ fn audit_h2_state_domain_evaluator_state_file_hardening_and_seq_overflow() {
             state_file: Some(sf_existing),
             init_state: None,
             out_log: None,
+            telemetry_dir: None,
             allow_budget_mismatch: false,
         },
     )
@@ -865,16 +826,24 @@ fn audit_h3_serve_bare_relative_subprocess_entry() {
             state_file: Some(PathBuf::from("state.json")),
             init_state: None,
             out_log: Some(PathBuf::from("effects.ndjson")),
+            telemetry_dir: Some(PathBuf::from("tel_rel")),
             allow_budget_mismatch: false,
         },
     )
-    .expect("bare relative --state-file and --out-log must load cleanly");
+    .expect("bare relative --state-file, --out-log, and --telemetry-dir must load cleanly");
     let out = rt.process_command(0, [2, 0, 0]).unwrap();
-    assert!(matches!(out, EventOutcome::Accepted { reply: 12, durable_seq: 1, .. }));
+    assert!(matches!(
+        out,
+        EventOutcome::Accepted {
+            reply: 12,
+            durable_seq: 1,
+            ..
+        }
+    ));
 }
 
 #[test]
-fn audit_h3_symlinks_verified_dir_overlap_preopen_and_bare_relative_state() {
+fn audit_h3_symlinks_cas_overlap_telemetry_dir_preopen_and_bare_relative_state() {
     use std::os::unix::fs::symlink;
     use std::process::Command;
 
@@ -889,7 +858,7 @@ fn audit_h3_symlinks_verified_dir_overlap_preopen_and_bare_relative_state() {
     )
     .unwrap();
 
-    // 1. Symlink --state-file (live & dangling) and --out-log rejected!
+    // 1. Symlink --state-file, --out-log, and --telemetry-dir rejected!
     let real_target = dir.join("real_target.json");
     fs::write(&real_target, b"{}").unwrap();
     let sym_state = dir.join("sym_state.json");
@@ -903,6 +872,7 @@ fn audit_h3_symlinks_verified_dir_overlap_preopen_and_bare_relative_state() {
             state_file: Some(sym_state),
             init_state: None,
             out_log: None,
+            telemetry_dir: None,
             allow_budget_mismatch: false,
         },
     )
@@ -921,6 +891,7 @@ fn audit_h3_symlinks_verified_dir_overlap_preopen_and_bare_relative_state() {
             state_file: None,
             init_state: None,
             out_log: Some(dangling_log),
+            telemetry_dir: None,
             allow_budget_mismatch: false,
         },
     )
@@ -941,6 +912,7 @@ fn audit_h3_symlinks_verified_dir_overlap_preopen_and_bare_relative_state() {
                 state_file: Some(sub_dir.clone()),
                 init_state: None,
                 out_log: None,
+                telemetry_dir: None,
                 allow_budget_mismatch: false,
             },
         )
@@ -956,32 +928,35 @@ fn audit_h3_symlinks_verified_dir_overlap_preopen_and_bare_relative_state() {
                 state_file: None,
                 init_state: None,
                 out_log: Some(sub_dir),
+                telemetry_dir: None,
                 allow_budget_mismatch: false,
             },
         )
         .is_err()
     );
 
-    // 3. Paths inside `cas.verified_dir()` (direct AND via symlinked ancestor dir!) rejected!
-    let direct_verified = cas.verified_dir().join("evil_state.json");
+    // 3. Paths inside `cas.root()` (direct AND via symlinked ancestor dir!) rejected
+    //    for --state-file, --out-log, AND --telemetry-dir!
+    let direct_cas = cas.root().join("evil_state.json");
     let err_ver = ServeRuntime::load(
         checked.clone(),
         manifest.clone(),
         &cas,
         kid,
         ServeConfig {
-            state_file: Some(direct_verified),
+            state_file: Some(direct_cas),
             init_state: None,
             out_log: None,
+            telemetry_dir: None,
             allow_budget_mismatch: false,
         },
     )
     .err()
-    .expect("--state-file inside verified CAS dir must be rejected");
-    assert!(err_ver.contains("verified CAS"), "got: {err_ver}");
+    .expect("--state-file inside CAS dir must be rejected");
+    assert!(err_ver.contains("CAS"), "got: {err_ver}");
 
-    let sym_dir = dir.join("sneaky_link_to_verified");
-    symlink(cas.verified_dir(), &sym_dir).unwrap();
+    let sym_dir = dir.join("sneaky_link_to_cas");
+    symlink(cas.root(), &sym_dir).unwrap();
     let err_ver_sym = ServeRuntime::load(
         checked.clone(),
         manifest.clone(),
@@ -991,12 +966,47 @@ fn audit_h3_symlinks_verified_dir_overlap_preopen_and_bare_relative_state() {
             state_file: None,
             init_state: None,
             out_log: Some(sym_dir.join("evil_log.ndjson")),
+            telemetry_dir: None,
             allow_budget_mismatch: false,
         },
     )
     .err()
-    .expect("--out-log under symlinked verified CAS dir must be rejected");
-    assert!(err_ver_sym.contains("verified CAS"), "got: {err_ver_sym}");
+    .expect("--out-log under symlinked CAS dir must be rejected");
+    assert!(err_ver_sym.contains("CAS"), "got: {err_ver_sym}");
+
+    let err_tel_cas = ServeRuntime::load(
+        checked.clone(),
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeConfig {
+            state_file: None,
+            init_state: None,
+            out_log: None,
+            telemetry_dir: Some(cas.root().join("telemetry_evil")),
+            allow_budget_mismatch: false,
+        },
+    )
+    .err()
+    .expect("--telemetry-dir inside CAS dir must be rejected");
+    assert!(err_tel_cas.contains("CAS"), "got: {err_tel_cas}");
+
+    let err_tel_sym = ServeRuntime::load(
+        checked.clone(),
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeConfig {
+            state_file: None,
+            init_state: None,
+            out_log: None,
+            telemetry_dir: Some(sym_dir.join("tel_sym_evil")),
+            allow_budget_mismatch: false,
+        },
+    )
+    .err()
+    .expect("--telemetry-dir under symlinked CAS dir must be rejected");
+    assert!(err_tel_sym.contains("CAS"), "got: {err_tel_sym}");
 
     // 4. Overlapping --state-file and --out-log rejected!
     let overlap_a = dir.join("same.json");
@@ -1010,6 +1020,7 @@ fn audit_h3_symlinks_verified_dir_overlap_preopen_and_bare_relative_state() {
             state_file: Some(overlap_a),
             init_state: None,
             out_log: Some(overlap_b),
+            telemetry_dir: None,
             allow_budget_mismatch: false,
         },
     )
@@ -1029,18 +1040,16 @@ fn audit_h3_symlinks_verified_dir_overlap_preopen_and_bare_relative_state() {
             state_file: Some(sf_never.clone()),
             init_state: None,
             out_log: Some(bad_log),
+            telemetry_dir: None,
             allow_budget_mismatch: false,
         },
     )
     .err()
     .expect("unwritable --out-log must fail at startup");
     assert!(err_log.contains("--out-log"), "got: {err_log}");
-    assert!(
-        !sf_never.exists(),
-        "startup failure on --out-log must happen before save_atomic writes --state-file"
-    );
+    assert!(!sf_never.exists());
 
-    // 6. Bare relative `--state-file state.json --out-log effects.ndjson` works cleanly!
+    // 6. Bare relative `--state-file state.json --out-log effects.ndjson --telemetry-dir tel_rel` works!
     let rel_cwd = dir.join("rel_cwd");
     fs::create_dir_all(&rel_cwd).unwrap();
     let status = Command::new(std::env::current_exe().unwrap())
@@ -1049,7 +1058,7 @@ fn audit_h3_symlinks_verified_dir_overlap_preopen_and_bare_relative_state() {
         .env("WRELA_SERVE_BARE_REL_CAS", cas.root().as_os_str())
         .args([
             "--exact",
-            "serve::tests::audit_h3_serve_bare_relative_subprocess_entry",
+            "audit_h3_serve_bare_relative_subprocess_entry",
             "--nocapture",
         ])
         .status()
@@ -1057,6 +1066,7 @@ fn audit_h3_symlinks_verified_dir_overlap_preopen_and_bare_relative_state() {
     assert!(status.success(), "bare relative serve subprocess failed");
     assert!(rel_cwd.join("state.json").is_file());
     assert!(rel_cwd.join("effects.ndjson").is_file());
+    assert!(rel_cwd.join("tel_rel").join("runs").is_dir());
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -1068,21 +1078,15 @@ fn audit_l10_unknown_effect_tag_not_masked_by_earlier_capability_denial() {
     let kid = KernelId::new(sha256(b"audit_l10_kid"));
     let checked = check_bytes(SERVE_TEST_SPEC.as_bytes(), DEFAULTS).unwrap();
 
-    // Binary emits 2 effects:
-    //   effect 0: tag=1 (`tcp_send`, which is capability-denied because allow_tcp_send=false)
-    //   effect 1: tag=99 (UNDECLARED constitutional violation!)
     let words = vec![
-        enc_ld(5, 10, 0),    // t0 = count
-        enc_ld(6, 10, 8),    // t1 = session
-        enc_sd(16, 5, 0),    // OUT[0] = t0
-        enc_sd(16, 6, 8),    // OUT[1] = t1
-        // effect 0: tag=1 at EFFECT_BASE + 0
+        enc_ld(5, 10, 0),
+        enc_ld(6, 10, 8),
+        enc_sd(16, 5, 0),
+        enc_sd(16, 6, 8),
         enc_addi(7, 0, 1),
         enc_sd(17, 7, 0),
-        // effect 1: tag=99 at EFFECT_BASE + 32
         enc_addi(7, 0, 99),
         enc_sd(17, 7, 32),
-        // status=0, reply=0, effect_count=2
         enc_addi(10, 0, 0),
         enc_addi(11, 0, 0),
         enc_addi(12, 0, 2),
@@ -1091,8 +1095,7 @@ fn audit_l10_unknown_effect_tag_not_masked_by_earlier_capability_denial() {
     admit_test_machine(&cas, &checked, SERVE_TEST_SPEC.as_bytes(), &words, kid);
 
     let manifest = CapabilityManifest::from_json(
-        &parse_json(r#"{"allowed_effects":["audit","tcp_send"],"allow_tcp_send":false}"#)
-            .unwrap(),
+        &parse_json(r#"{"allowed_effects":["audit","tcp_send"],"allow_tcp_send":false}"#).unwrap(),
     )
     .unwrap();
     let mut rt = ServeRuntime::load(
@@ -1104,6 +1107,7 @@ fn audit_l10_unknown_effect_tag_not_masked_by_earlier_capability_denial() {
             state_file: None,
             init_state: None,
             out_log: None,
+            telemetry_dir: None,
             allow_budget_mismatch: false,
         },
     )

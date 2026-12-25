@@ -1,8 +1,24 @@
-use super::*;
-use crate::cas::{AdmissionReceipt, ReceiptBody, ReceiptKind, ReceiptTelemetry};
-use crate::elf::encode_program_bytes;
-use crate::policy::{CompositionStyle, classify_rv64_niche};
-use wrela_spec::{CostVec, sha256};
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use wrela_gate::cas::{AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry};
+use wrela_gate::comparator::*;
+use wrela_gate::elf::encode_program_bytes;
+use wrela_gate::json::JsonValue;
+use wrela_gate::kernel_id::KernelId;
+use wrela_gate::policy::{CompositionStyle, classify_rv64_niche};
+use wrela_gate::scratch::{TempDirGuard, reject_path_overlapping_cas};
+use wrela_gate::zstd_codec::{
+    ZSTD_MAGIC, is_zstd_bytes, maybe_decompress_zstd, zstd_compress, zstd_decompress,
+};
+use wrela_spec::{
+    CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CostBound, CostVec, LoweredSpec, sha256,
+};
+
+static TEMP_COMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn six_kernel_report_json(
     judgement: &str,
@@ -186,7 +202,6 @@ fn emits_stage2_checker_and_compiler_challenge_and_verifies_k1_slot() {
     assert!(comp_lean.contains("def compilerCostBound : Wrela.Constitution.CostBound := sorry"));
     assert!(comp_lean.contains("Wrela.Constitution.CompilerSound compilerWords compilerCostBound"));
 
-    // Verify CheckerMode::VerifiedK1 fails closed when unknown or mismatched kernel_id.
     let seq = TEMP_COMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let cas_dir = std::env::temp_dir().join(format!(
         "wrela_comp_k1_{}_{seq}",
@@ -283,7 +298,6 @@ fn c1_validate_stdlib_module_name_blocks_reserved_and_invalid_names() {
 fn c2_h5_bwrap_sandbox_hides_env_secrets_masks_home_and_enforces_rw_and_ro() {
     let sol_ws = TempWorkspace::create("bwrap_test").expect("create sol_ws");
 
-    // Create a host directory under /var/tmp (masked by `--tmpfs /var`).
     let seq = TEMP_COMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let outside_dir = PathBuf::from("/var/tmp").join(format!(
         "wrela_bwrap_outside_{}_{seq}",
@@ -387,8 +401,7 @@ fn c2_h5_bwrap_sandbox_hides_env_secrets_masks_home_and_enforces_rw_and_ro() {
         );
     }
 
-    // 5. Host env secrets (including WRELA_TEST_SECRET=topsecret AND inherited CARGO_* vars)
-    //    are completely hidden by both `cmd.env_clear()` and `bwrap --clearenv`!
+    // 5. Host env secrets are completely hidden by both `cmd.env_clear()` and `bwrap --clearenv`!
     let bwrap_bin = find_exe_on_path("bwrap").expect("bwrap on PATH");
     let bwrap_args = build_bwrap_args(
         sol_ws.path(),
@@ -401,7 +414,6 @@ fn c2_h5_bwrap_sandbox_hides_env_secrets_masks_home_and_enforces_rw_and_ro() {
         ],
         &[],
     );
-    // Inject WRELA_TEST_SECRET=topsecret into bwrap's own process env to prove `--clearenv` strips it!
     let secret_out = Command::new(&bwrap_bin)
         .env("WRELA_TEST_SECRET", "topsecret")
         .args(&bwrap_args)
@@ -418,7 +430,6 @@ fn c2_h5_bwrap_sandbox_hides_env_secrets_masks_home_and_enforces_rw_and_ro() {
         "CARGO_MANIFEST_DIR leaked into sandbox: {secret_txt}"
     );
 
-    // Also check `run_in_bwrap_sandbox` directly leaks zero host env vars (like CARGO_MANIFEST_DIR).
     let env_out = run_in_bwrap_sandbox(
         sol_ws.path(),
         false,
@@ -459,9 +470,6 @@ fn h2_verify_challenge_and_solution_rejects_both_lean_and_export() {
 
 #[test]
 fn h3_h4_export_semantic_const_check_and_axiom_check_and_lake_check_report() {
-    // Minimal valid Lean 4 NDJSON export snippet:
-    // name 1 = CommonLemmas, name 2 = CommonLemmas.shared_bound,
-    // name 3 = «CommonLemmas.shared_bound» (single-segment guillemet binder spoof!)
     let ndjson_with_const = concat!(
         "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"CommonLemmas\"}}\n",
         "{\"in\":2,\"str\":{\"pre\":1,\"str\":\"shared_bound\"}}\n",
@@ -477,7 +485,6 @@ fn h3_h4_export_semantic_const_check_and_axiom_check_and_lake_check_report() {
         &["CommonLemmas.other_lemma".to_string()],
     ));
 
-    // Spoof attempt: binder name `«CommonLemmas.shared_bound»` in `"lam"` + string literal `"CommonLemmas.shared_bound"`.
     let ndjson_spoof = concat!(
         "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"CommonLemmas.shared_bound\"}}\n",
         "{\"ie\":1,\"strVal\":\"CommonLemmas.shared_bound\"}\n",
@@ -491,7 +498,6 @@ fn h3_h4_export_semantic_const_check_and_axiom_check_and_lake_check_report() {
         "binder/string spoof must NOT count as semantic constant reference"
     );
 
-    // Axiom check: permitted axioms pass; sorryAx / Lean.ofReduceBool / custom axiom fail!
     let ndjson_ok_ax = concat!(
         "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"propext\"}}\n",
         "{\"in\":2,\"str\":{\"pre\":0,\"str\":\"Quot\"}}\n",
@@ -512,14 +518,19 @@ fn h3_h4_export_semantic_const_check_and_axiom_check_and_lake_check_report() {
         );
     }
 
-    // parse_check_report accepts valid 6/6 sandboxed `lake check --paranoid --json` report.
     let mut kr_entries = Vec::new();
     for &(name, j, _) in ALL_SIX_OK {
         kr_entries.push((
             name.to_string(),
             JsonValue::object(vec![
                 ("judgement", JsonValue::from(j)),
-                ("output", JsonValue::object(vec![("str", JsonValue::object(vec![("string", JsonValue::from(""))]))])),
+                (
+                    "output",
+                    JsonValue::object(vec![(
+                        "str",
+                        JsonValue::object(vec![("string", JsonValue::from(""))]),
+                    )]),
+                ),
             ]),
         ));
     }
@@ -530,19 +541,32 @@ fn h3_h4_export_semantic_const_check_and_axiom_check_and_lake_check_report() {
         (
             "report",
             JsonValue::object(vec![
-                ("resolve_dependencies", JsonValue::object(vec![("judgement", JsonValue::from("skipped"))])),
-                ("build_report", JsonValue::object(vec![("judgement", JsonValue::from("skipped"))])),
-                ("check_axioms", JsonValue::object(vec![("judgement", JsonValue::from("success"))])),
+                (
+                    "resolve_dependencies",
+                    JsonValue::object(vec![("judgement", JsonValue::from("skipped"))]),
+                ),
+                (
+                    "build_report",
+                    JsonValue::object(vec![("judgement", JsonValue::from("skipped"))]),
+                ),
+                (
+                    "check_axioms",
+                    JsonValue::object(vec![("judgement", JsonValue::from("success"))]),
+                ),
                 ("kernel_reports", JsonValue::Object(kr_entries)),
             ]),
         ),
     ])
     .to_compact_string();
-    let v_ok = parse_check_report(&check_ok_json, vec!["CommonLemmas.shared_bound".into()]).unwrap();
+    let v_ok =
+        parse_check_report(&check_ok_json, vec!["CommonLemmas.shared_bound".into()]).unwrap();
     assert!(v_ok.accepted);
     assert_eq!(v_ok.kernels_ok, 6);
 
-    let check_bad_ax = check_ok_json.replace("\"check_axioms\":{\"judgement\":\"success\"}", "\"check_axioms\":{\"judgement\":\"failure\"}");
+    let check_bad_ax = check_ok_json.replace(
+        "\"check_axioms\":{\"judgement\":\"success\"}",
+        "\"check_axioms\":{\"judgement\":\"failure\"}",
+    );
     let v_bad = parse_check_report(&check_bad_ax, vec![]).unwrap();
     assert!(!v_bad.accepted);
     assert_eq!(v_bad.failure_stage.as_deref(), Some("check_axioms"));
@@ -550,7 +574,6 @@ fn h3_h4_export_semantic_const_check_and_axiom_check_and_lake_check_report() {
 
 #[test]
 fn m8_keyed_env_markers_and_strict_report_config_validation() {
-    // 1. Keyed env marker parsing ignores arbitrary warning prelude/postlude lines.
     let noisy_stdout = "\
 warning: some unrelated lake message
 WRELA_ENV_LEAN=/opt/lean/bin/lean
@@ -562,10 +585,12 @@ trailing noise
 ";
     let env = parse_trusted_lean_env_markers(noisy_stdout).expect("keyed markers must parse");
     assert_eq!(env.lean_bin, PathBuf::from("/opt/lean/bin/lean"));
-    assert_eq!(env.leanexport_bin, Some(PathBuf::from("/opt/lean/bin/leanexport")));
+    assert_eq!(
+        env.leanexport_bin,
+        Some(PathBuf::from("/opt/lean/bin/leanexport"))
+    );
     assert_eq!(env.lean_sysroot, Some(PathBuf::from("/opt/lean")));
     assert_eq!(env.lean_path, "/repo/.lake/build/lib/lean");
-    // Appending sol_ws puts sol_ws AFTER trusted LEAN_PATH!
     assert_eq!(
         env.lean_path_with_appended(None, Path::new("/tmp/sol_ws")),
         "/repo/.lake/build/lib/lean:/tmp/sol_ws"
@@ -575,7 +600,6 @@ trailing noise
         "/repo/.lake/build/lib/lean:/tmp/ro_stdlib:/tmp/sol_ws"
     );
 
-    // 2. Missing or null `report.config` MUST fail closed with MalformedReport!
     let missing_cfg = r#"{
             "sandboxed": true,
             "judgement": "accepted",
@@ -597,13 +621,15 @@ trailing noise
         Err(ComparatorError::MalformedReport(_))
     ));
 
-    let null_cfg = missing_cfg.replace("\"compare_statements\":", "\"config\": null, \"compare_statements\":");
+    let null_cfg = missing_cfg.replace(
+        "\"compare_statements\":",
+        "\"config\": null, \"compare_statements\":",
+    );
     assert!(matches!(
         parse_comparator_report(&null_cfg),
         Err(ComparatorError::MalformedReport(_))
     ));
 
-    // 3. Mismatched challenge_module or solution_module rejected!
     let raw_valid = six_kernel_report_json(
         "accepted",
         true,
@@ -613,17 +639,18 @@ trailing noise
             ("check_axioms", "success", ""),
         ],
     );
-    let wrong_ch = raw_valid.replace("\"challenge_module\":\"Challenge\"", "\"challenge_module\":\"Evil\"");
+    let wrong_ch =
+        raw_valid.replace("\"challenge_module\":\"Challenge\"", "\"challenge_module\":\"Evil\"");
     let v_ch = parse_comparator_report(&wrong_ch).unwrap();
     assert!(!v_ch.accepted);
     assert_eq!(v_ch.failure_stage.as_deref(), Some("config"));
 
-    let wrong_sol = raw_valid.replace("\"solution_module\":\"Solution\"", "\"solution_module\":\"Evil\"");
+    let wrong_sol =
+        raw_valid.replace("\"solution_module\":\"Solution\"", "\"solution_module\":\"Evil\"");
     let v_sol = parse_comparator_report(&wrong_sol).unwrap();
     assert!(!v_sol.accepted);
     assert_eq!(v_sol.failure_stage.as_deref(), Some("config"));
 
-    // 4. Non-empty `external_kernels` or `external_kernels?` rejected!
     for ext_key in ["external_kernels", "external_kernels?"] {
         let with_ext = raw_valid.replace(
             "\"permitted_axioms\":",
@@ -634,7 +661,6 @@ trailing noise
         assert_eq!(v_ext.failure_stage.as_deref(), Some("config"));
     }
 
-    // Empty or null `external_kernels` IS accepted!
     let with_null_ext = raw_valid.replace(
         "\"permitted_axioms\":",
         "\"external_kernels\":null,\"permitted_axioms\":",
@@ -650,7 +676,6 @@ trailing noise
 
 #[test]
 fn h2_h3_rejects_missing_or_skipped_mandatory_stages_duplicate_keys_and_mismatched_config() {
-    // 1. Missing compare_statements rejected even with 6/6 kernels & judgement=accepted!
     let missing_cmp = six_kernel_report_json(
         "accepted",
         true,
@@ -661,7 +686,6 @@ fn h2_h3_rejects_missing_or_skipped_mandatory_stages_duplicate_keys_and_mismatch
     assert!(!v_mc.accepted);
     assert_eq!(v_mc.failure_stage.as_deref(), Some("compare_statements"));
 
-    // 2. Skipped check_axioms rejected even with 6/6 kernels & judgement=accepted!
     let skipped_ax = six_kernel_report_json(
         "accepted",
         true,
@@ -675,7 +699,6 @@ fn h2_h3_rejects_missing_or_skipped_mandatory_stages_duplicate_keys_and_mismatch
     assert!(!v_sa.accepted);
     assert_eq!(v_sa.failure_stage.as_deref(), Some("check_axioms"));
 
-    // 3. Mismatched config (e.g. sorryAx added to permitted_axioms) rejected!
     let raw_valid = six_kernel_report_json(
         "accepted",
         true,
@@ -693,14 +716,12 @@ fn h2_h3_rejects_missing_or_skipped_mandatory_stages_duplicate_keys_and_mismatch
     assert!(!v_cfg.accepted);
     assert_eq!(v_cfg.failure_stage.as_deref(), Some("config"));
 
-    // 4. Mismatched expected theorem names via parse_comparator_report_for rejected!
     let v_wrong_thms =
         parse_comparator_report_for(&raw_valid, CHECKER_DEF_NAMES, CHECKER_THEOREM_NAMES)
             .unwrap();
     assert!(!v_wrong_thms.accepted);
     assert_eq!(v_wrong_thms.failure_stage.as_deref(), Some("config"));
 
-    // 5. Duplicate kernel key in raw JSON rejected by strict parser!
     let dup_kernel_json = r#"{
             "sandboxed": true,
             "judgement": "accepted",
@@ -732,7 +753,6 @@ fn h2_h3_rejects_missing_or_skipped_mandatory_stages_duplicate_keys_and_mismatch
 
 #[test]
 fn h3_h4_h5_live_sandboxed_lean_compile_inspect_export_and_anti_shadowing() {
-    // Resolve the Lean 4.37.1 sysroot directly via `lean --print-prefix` (NO `lake` invoked!).
     let Some(lean_on_path) = find_exe_on_path("lean") else {
         return;
     };
@@ -757,7 +777,6 @@ fn h3_h4_h5_live_sandboxed_lean_compile_inspect_export_and_anti_shadowing() {
         ld_library_path: None,
     };
 
-    // 1. Valid stdlib with `def` + `theorem` compiles, inspects, exports, and passes axiom check!
     let good_ws = TempWorkspace::create("live_good_lib").unwrap();
     let good_lean = good_ws.path().join("GoodLib.lean");
     fs::write(
@@ -790,7 +809,6 @@ fn h3_h4_h5_live_sandboxed_lean_compile_inspect_export_and_anti_shadowing() {
     .expect("GoodLib export must succeed in read-only bwrap");
     verify_export_axioms_permitted(&good_export).expect("GoodLib must use only permitted axioms");
 
-    // 1b. Multi-module stdlib DAG: ChildLib imports prebuilt GoodLib.olean mounted read-only!
     let child_ws = TempWorkspace::create("live_child_lib").unwrap();
     let parent_mounts = [StdlibMount::from_olean("GoodLib", good_olean)];
     let ro_parent_ws =
@@ -825,196 +843,195 @@ fn h3_h4_h5_live_sandboxed_lean_compile_inspect_export_and_anti_shadowing() {
         vec!["GoodLib".to_string()]
     );
 
-    // 2. Semantic dependency check on compiled Solution using vs NOT using GoodLib!
-    let sol_used = good_ws.path().join("SolUsed.lean");
-    fs::write(
-        &sol_used,
-        "import GoodLib\ntheorem goal : 0 < GoodLib.helper 5 := GoodLib.helper_pos 5\n",
-    )
-    .unwrap();
-    compile_lean_module_sandboxed(&trusted_env, good_ws.path(), None, "SolUsed", &sol_used)
-        .unwrap();
-    let exp_used = export_lean_module_sandboxed(
-        &trusted_env,
-        good_ws.path(),
-        None,
-        "SolUsed",
-        &["goal"],
-    )
-    .unwrap();
-    assert!(export_references_any_const(&exp_used, &good_consts));
+    // Run independent negative/anti-shadowing checks concurrently (bounded to 4 threads)
+    // so `cargo test --workspace` stays snappy on multi-core hosts.
+    let trusted_ref = &trusted_env;
+    let good_ws_path = good_ws.path();
+    let good_consts_ref = &good_consts;
+    std::thread::scope(|s| {
+        let t_used = s.spawn(move || {
+            let sol_used = good_ws_path.join("SolUsed.lean");
+            fs::write(
+                &sol_used,
+                "import GoodLib\ntheorem goal : 0 < GoodLib.helper 5 := GoodLib.helper_pos 5\n",
+            )
+            .unwrap();
+            compile_lean_module_sandboxed(trusted_ref, good_ws_path, None, "SolUsed", &sol_used)
+                .unwrap();
+            let exp_used = export_lean_module_sandboxed(
+                trusted_ref,
+                good_ws_path,
+                None,
+                "SolUsed",
+                &["goal"],
+            )
+            .unwrap();
+            assert!(export_references_any_const(&exp_used, good_consts_ref));
 
-    let sol_unused = good_ws.path().join("SolUnused.lean");
-    fs::write(
-        &sol_unused,
-        "import GoodLib\nopen GoodLib\ntheorem goal : True := trivial\n",
-    )
-    .unwrap();
-    compile_lean_module_sandboxed(
-        &trusted_env,
-        good_ws.path(),
-        None,
-        "SolUnused",
-        &sol_unused,
-    )
-    .unwrap();
-    let exp_unused = export_lean_module_sandboxed(
-        &trusted_env,
-        good_ws.path(),
-        None,
-        "SolUnused",
-        &["goal"],
-    )
-    .unwrap();
-    assert!(
-        !export_references_any_const(&exp_unused, &good_consts),
-        "unused `import`/`open` must NOT pass semantic export constant check"
-    );
+            let sol_unused = good_ws_path.join("SolUnused.lean");
+            fs::write(
+                &sol_unused,
+                "import GoodLib\nopen GoodLib\ntheorem goal : True := trivial\n",
+            )
+            .unwrap();
+            compile_lean_module_sandboxed(trusted_ref, good_ws_path, None, "SolUnused", &sol_unused)
+                .unwrap();
+            let exp_unused = export_lean_module_sandboxed(
+                trusted_ref,
+                good_ws_path,
+                None,
+                "SolUnused",
+                &["goal"],
+            )
+            .unwrap();
+            assert!(
+                !export_references_any_const(&exp_unused, good_consts_ref),
+                "unused `import`/`open` must NOT pass semantic export constant check"
+            );
 
-    // 3. Anti-shadowing: corrupt `Init.olean` placed inside `sol_ws` cannot shadow trusted Init!
-    fs::write(good_ws.path().join("Init.olean"), b"not a valid olean").unwrap();
-    let sol_shadow = good_ws.path().join("SolShadow.lean");
-    fs::write(&sol_shadow, "theorem still_ok : 1 + 1 = 2 := rfl\n").unwrap();
-    compile_lean_module_sandboxed(
-        &trusted_env,
-        good_ws.path(),
-        None,
-        "SolShadow",
-        &sol_shadow,
-    )
-    .expect("trusted sysroot/lib/lean MUST precede sol_ws on LEAN_PATH");
+            fs::write(good_ws_path.join("Init.olean"), b"not a valid olean").unwrap();
+            let sol_shadow = good_ws_path.join("SolShadow.lean");
+            fs::write(&sol_shadow, "theorem still_ok : 1 + 1 = 2 := rfl\n").unwrap();
+            compile_lean_module_sandboxed(trusted_ref, good_ws_path, None, "SolShadow", &sol_shadow)
+                .expect("trusted sysroot/lib/lean MUST precede sol_ws on LEAN_PATH");
+        });
 
-    // 4. Custom `axiom` and `opaque` in stdlib are rejected by `inspect_stdlib_module_sandboxed`!
-    let ax_ws = TempWorkspace::create("live_bad_ax").unwrap();
-    let ax_lean = ax_ws.path().join("BadAx.lean");
-    fs::write(&ax_lean, "axiom evil : False\ntheorem ok : True := trivial\n").unwrap();
-    compile_lean_module_sandboxed(&trusted_env, ax_ws.path(), None, "BadAx", &ax_lean).unwrap();
-    let ax_err = inspect_stdlib_module_sandboxed(&trusted_env, ax_ws.path(), None, "BadAx")
-        .expect_err("custom axiom in stdlib MUST be rejected");
-    assert!(ax_err.to_string().contains("forbidden custom axiom"), "got: {ax_err}");
+        let t_ax_op = s.spawn(move || {
+            let ax_ws = TempWorkspace::create("live_bad_ax").unwrap();
+            let ax_lean = ax_ws.path().join("BadAx.lean");
+            fs::write(&ax_lean, "axiom evil : False\ntheorem ok : True := trivial\n").unwrap();
+            compile_lean_module_sandboxed(trusted_ref, ax_ws.path(), None, "BadAx", &ax_lean)
+                .unwrap();
+            let ax_err = inspect_stdlib_module_sandboxed(trusted_ref, ax_ws.path(), None, "BadAx")
+                .expect_err("custom axiom in stdlib MUST be rejected");
+            assert!(ax_err.to_string().contains("forbidden custom axiom"), "got: {ax_err}");
 
-    let op_ws = TempWorkspace::create("live_bad_op").unwrap();
-    let op_lean = op_ws.path().join("BadOp.lean");
-    fs::write(&op_lean, "opaque sneaky : Nat := 0\ntheorem ok : True := trivial\n").unwrap();
-    compile_lean_module_sandboxed(&trusted_env, op_ws.path(), None, "BadOp", &op_lean).unwrap();
-    let op_err = inspect_stdlib_module_sandboxed(&trusted_env, op_ws.path(), None, "BadOp")
-        .expect_err("opaque in stdlib MUST be rejected");
-    assert!(op_err.to_string().contains("forbidden opaque"), "got: {op_err}");
+            let op_ws = TempWorkspace::create("live_bad_op").unwrap();
+            let op_lean = op_ws.path().join("BadOp.lean");
+            fs::write(&op_lean, "opaque sneaky : Nat := 0\ntheorem ok : True := trivial\n")
+                .unwrap();
+            compile_lean_module_sandboxed(trusted_ref, op_ws.path(), None, "BadOp", &op_lean)
+                .unwrap();
+            let op_err = inspect_stdlib_module_sandboxed(trusted_ref, op_ws.path(), None, "BadOp")
+                .expect_err("opaque in stdlib MUST be rejected");
+            assert!(op_err.to_string().contains("forbidden opaque"), "got: {op_err}");
 
-    // 5. Private unused `sorry` AND `native_decide` in stdlib are caught by export axiom check!
-    let sorry_ws = TempWorkspace::create("live_bad_sorry").unwrap();
-    let sorry_lean = sorry_ws.path().join("BadSorry.lean");
-    fs::write(
-        &sorry_lean,
-        "private theorem hidden_lie : False := sorry\ntheorem ok : True := trivial\n",
-    )
-    .unwrap();
-    compile_lean_module_sandboxed(&trusted_env, sorry_ws.path(), None, "BadSorry", &sorry_lean)
-        .unwrap();
-    let sorry_consts =
-        inspect_stdlib_module_sandboxed(&trusted_env, sorry_ws.path(), None, "BadSorry")
-            .unwrap()
-            .const_names;
-    let sorry_refs: Vec<&str> = sorry_consts.iter().map(String::as_str).collect();
-    let sorry_export = export_lean_module_sandboxed(
-        &trusted_env,
-        sorry_ws.path(),
-        None,
-        "BadSorry",
-        &sorry_refs,
-    )
-    .unwrap();
-    let sorry_err = verify_export_axioms_permitted(&sorry_export)
-        .expect_err("private unused sorry in stdlib MUST be rejected");
-    assert!(sorry_err.to_string().contains("sorryAx"), "got: {sorry_err}");
+            let sorry_ws = TempWorkspace::create("live_bad_sorry").unwrap();
+            let sorry_lean = sorry_ws.path().join("BadSorry.lean");
+            fs::write(
+                &sorry_lean,
+                "private theorem hidden_lie : False := sorry\ntheorem ok : True := trivial\n",
+            )
+            .unwrap();
+            compile_lean_module_sandboxed(trusted_ref, sorry_ws.path(), None, "BadSorry", &sorry_lean)
+                .unwrap();
+            let sorry_consts =
+                inspect_stdlib_module_sandboxed(trusted_ref, sorry_ws.path(), None, "BadSorry")
+                    .unwrap()
+                    .const_names;
+            let sorry_refs: Vec<&str> = sorry_consts.iter().map(String::as_str).collect();
+            let sorry_export = export_lean_module_sandboxed(
+                trusted_ref,
+                sorry_ws.path(),
+                None,
+                "BadSorry",
+                &sorry_refs,
+            )
+            .unwrap();
+            let sorry_err = verify_export_axioms_permitted(&sorry_export)
+                .expect_err("private unused sorry in stdlib MUST be rejected");
+            assert!(sorry_err.to_string().contains("sorryAx"), "got: {sorry_err}");
+        });
 
-    let nat_ws = TempWorkspace::create("live_bad_native").unwrap();
-    let nat_lean = nat_ws.path().join("BadNative.lean");
-    fs::write(&nat_lean, "theorem sneaky : 1 + 1 = 2 := by native_decide\n").unwrap();
-    compile_lean_module_sandboxed(&trusted_env, nat_ws.path(), None, "BadNative", &nat_lean)
-        .unwrap();
-    let nat_inspect_err =
-        inspect_stdlib_module_sandboxed(&trusted_env, nat_ws.path(), None, "BadNative")
-            .expect_err("native_decide in stdlib MUST be rejected by inspector");
-    assert!(
-        nat_inspect_err.to_string().contains("forbidden custom axiom"),
-        "got: {nat_inspect_err}"
-    );
-    let nat_export = export_lean_module_sandboxed(
-        &trusted_env,
-        nat_ws.path(),
-        None,
-        "BadNative",
-        &["sneaky"],
-    )
-    .unwrap();
-    let nat_err = verify_export_axioms_permitted(&nat_export)
-        .expect_err("native_decide in stdlib MUST also be rejected by export axiom check");
-    assert!(
-        nat_err.to_string().contains("forbidden axiom"),
-        "got: {nat_err}"
-    );
+        let t_nat_mac = s.spawn(move || {
+            let nat_ws = TempWorkspace::create("live_bad_native").unwrap();
+            let nat_lean = nat_ws.path().join("BadNative.lean");
+            fs::write(&nat_lean, "theorem sneaky : 1 + 1 = 2 := by native_decide\n").unwrap();
+            compile_lean_module_sandboxed(trusted_ref, nat_ws.path(), None, "BadNative", &nat_lean)
+                .unwrap();
+            let nat_inspect_err =
+                inspect_stdlib_module_sandboxed(trusted_ref, nat_ws.path(), None, "BadNative")
+                    .expect_err("native_decide in stdlib MUST be rejected by inspector");
+            assert!(
+                nat_inspect_err.to_string().contains("forbidden custom axiom"),
+                "got: {nat_inspect_err}"
+            );
+            let nat_export = export_lean_module_sandboxed(
+                trusted_ref,
+                nat_ws.path(),
+                None,
+                "BadNative",
+                &["sneaky"],
+            )
+            .unwrap();
+            let nat_err = verify_export_axioms_permitted(&nat_export)
+                .expect_err("native_decide in stdlib MUST also be rejected by export axiom check");
+            assert!(nat_err.to_string().contains("forbidden axiom"), "got: {nat_err}");
 
-    // 6. Stage-3: `macro`, `@[implemented_by]`, `@[extern]`, `@[csimp]`, and `initialize`
-    //    are rejected BOTH by source scan AND by Lean Environment inspection!
-    let macro_src = "macro \"sneaky_mac\" : term => `(1)\ntheorem ok : True := trivial\n";
-    assert!(check_stdlib_source_forbidden_constructs("BadMacro", macro_src).is_err());
-    let mac_ws = TempWorkspace::create("live_bad_macro").unwrap();
-    let mac_lean = mac_ws.path().join("BadMacro.lean");
-    fs::write(&mac_lean, macro_src).unwrap();
-    compile_lean_module_sandboxed(&trusted_env, mac_ws.path(), None, "BadMacro", &mac_lean)
-        .unwrap();
-    let mac_err =
-        inspect_stdlib_module_sandboxed(&trusted_env, mac_ws.path(), None, "BadMacro")
-            .expect_err("macro in stdlib MUST be rejected by Lean Environment inspector");
-    assert!(
-        mac_err.to_string().contains("forbidden Lean environment extension")
-            || mac_err.to_string().contains("forbidden metaprogramming"),
-        "got: {mac_err}"
-    );
+            let macro_src = "macro \"sneaky_mac\" : term => `(1)\ntheorem ok : True := trivial\n";
+            assert!(check_stdlib_source_forbidden_constructs("BadMacro", macro_src).is_err());
+            let mac_ws = TempWorkspace::create("live_bad_macro").unwrap();
+            let mac_lean = mac_ws.path().join("BadMacro.lean");
+            fs::write(&mac_lean, macro_src).unwrap();
+            compile_lean_module_sandboxed(trusted_ref, mac_ws.path(), None, "BadMacro", &mac_lean)
+                .unwrap();
+            let mac_err =
+                inspect_stdlib_module_sandboxed(trusted_ref, mac_ws.path(), None, "BadMacro")
+                    .expect_err("macro in stdlib MUST be rejected by Lean Environment inspector");
+            assert!(
+                mac_err.to_string().contains("forbidden Lean environment extension")
+                    || mac_err.to_string().contains("forbidden metaprogramming"),
+                "got: {mac_err}"
+            );
+        });
 
-    let impl_src = "def f (x : Nat) : Nat := x\ndef g (x : Nat) : Nat := x + 1\n@[implemented_by g] def h (x : Nat) : Nat := f x\n";
-    assert!(check_stdlib_source_forbidden_constructs("BadImpl", impl_src).is_err());
-    let impl_ws = TempWorkspace::create("live_bad_impl").unwrap();
-    let impl_lean = impl_ws.path().join("BadImpl.lean");
-    fs::write(&impl_lean, impl_src).unwrap();
-    compile_lean_module_sandboxed(&trusted_env, impl_ws.path(), None, "BadImpl", &impl_lean)
-        .unwrap();
-    let impl_err =
-        inspect_stdlib_module_sandboxed(&trusted_env, impl_ws.path(), None, "BadImpl")
-            .expect_err("@[implemented_by] in stdlib MUST be rejected by Lean Environment inspector");
-    assert!(
-        impl_err.to_string().contains("implemented_by"),
-        "got: {impl_err}"
-    );
+        let t_impl_init = s.spawn(move || {
+            let impl_src = "def f (x : Nat) : Nat := x\ndef g (x : Nat) : Nat := x + 1\n@[implemented_by g] def h (x : Nat) : Nat := f x\n";
+            assert!(check_stdlib_source_forbidden_constructs("BadImpl", impl_src).is_err());
+            let impl_ws = TempWorkspace::create("live_bad_impl").unwrap();
+            let impl_lean = impl_ws.path().join("BadImpl.lean");
+            fs::write(&impl_lean, impl_src).unwrap();
+            compile_lean_module_sandboxed(trusted_ref, impl_ws.path(), None, "BadImpl", &impl_lean)
+                .unwrap();
+            let impl_err =
+                inspect_stdlib_module_sandboxed(trusted_ref, impl_ws.path(), None, "BadImpl")
+                    .expect_err("@[implemented_by] in stdlib MUST be rejected by Lean Environment inspector");
+            assert!(impl_err.to_string().contains("implemented_by"), "got: {impl_err}");
 
-    let csimp_src = "def f1 (x : Nat) : Nat := x\ndef f2 (x : Nat) : Nat := x\n@[csimp] theorem f1_eq : @f1 = @f2 := rfl\n";
-    assert!(check_stdlib_source_forbidden_constructs("BadCSimp", csimp_src).is_err());
-    let csimp_ws = TempWorkspace::create("live_bad_csimp").unwrap();
-    let csimp_lean = csimp_ws.path().join("BadCSimp.lean");
-    fs::write(&csimp_lean, csimp_src).unwrap();
-    compile_lean_module_sandboxed(&trusted_env, csimp_ws.path(), None, "BadCSimp", &csimp_lean)
-        .unwrap();
-    let csimp_err =
-        inspect_stdlib_module_sandboxed(&trusted_env, csimp_ws.path(), None, "BadCSimp")
-            .expect_err("@[csimp] in stdlib MUST be rejected by Lean Environment inspector");
-    assert!(csimp_err.to_string().contains("csimp"), "got: {csimp_err}");
+            let csimp_src = "def f1 (x : Nat) : Nat := x\ndef f2 (x : Nat) : Nat := x\n@[csimp] theorem f1_eq : @f1 = @f2 := rfl\n";
+            assert!(check_stdlib_source_forbidden_constructs("BadCSimp", csimp_src).is_err());
+            let csimp_ws = TempWorkspace::create("live_bad_csimp").unwrap();
+            let csimp_lean = csimp_ws.path().join("BadCSimp.lean");
+            fs::write(&csimp_lean, csimp_src).unwrap();
+            compile_lean_module_sandboxed(trusted_ref, csimp_ws.path(), None, "BadCSimp", &csimp_lean)
+                .unwrap();
+            let csimp_err =
+                inspect_stdlib_module_sandboxed(trusted_ref, csimp_ws.path(), None, "BadCSimp")
+                    .expect_err("@[csimp] in stdlib MUST be rejected by Lean Environment inspector");
+            assert!(csimp_err.to_string().contains("csimp"), "got: {csimp_err}");
 
-    let init_src = "initialize myRef : IO.Ref Nat ← IO.mkRef 0\ntheorem ok : True := trivial\n";
-    assert!(check_stdlib_source_forbidden_constructs("BadInit", init_src).is_err());
-    let init_ws = TempWorkspace::create("live_bad_init").unwrap();
-    let init_lean = init_ws.path().join("BadInit.lean");
-    fs::write(&init_lean, init_src).unwrap();
-    compile_lean_module_sandboxed(&trusted_env, init_ws.path(), None, "BadInit", &init_lean)
-        .unwrap();
-    let init_err =
-        inspect_stdlib_module_sandboxed(&trusted_env, init_ws.path(), None, "BadInit")
-            .expect_err("initialize in stdlib MUST be rejected by Lean Environment inspector");
-    assert!(
-        init_err.to_string().contains("initialize")
-            || init_err.to_string().contains("metaprogramming/IO"),
-        "got: {init_err}"
-    );
+            let init_src = "initialize myRef : IO.Ref Nat ← IO.mkRef 0\ntheorem ok : True := trivial\n";
+            assert!(check_stdlib_source_forbidden_constructs("BadInit", init_src).is_err());
+            let init_ws = TempWorkspace::create("live_bad_init").unwrap();
+            let init_lean = init_ws.path().join("BadInit.lean");
+            fs::write(&init_lean, init_src).unwrap();
+            compile_lean_module_sandboxed(trusted_ref, init_ws.path(), None, "BadInit", &init_lean)
+                .unwrap();
+            let init_err =
+                inspect_stdlib_module_sandboxed(trusted_ref, init_ws.path(), None, "BadInit")
+                    .expect_err("initialize in stdlib MUST be rejected by Lean Environment inspector");
+            assert!(
+                init_err.to_string().contains("initialize")
+                    || init_err.to_string().contains("metaprogramming/IO"),
+                "got: {init_err}"
+            );
+        });
+
+        t_used.join().unwrap();
+        t_ax_op.join().unwrap();
+        t_nat_mac.join().unwrap();
+        t_impl_init.join().unwrap();
+    });
 }
 
 #[test]
@@ -1023,7 +1040,6 @@ fn stage3_checker_wire_encoding_matches_bridge_lean_and_trojan_axiom_blocked_ear
         BudgetExpr, CmpOp, LoweredPureSpec, PureArrayMeta, TiePolicy, Type, WExpr, WPred,
     };
 
-    // 1. Bit-for-bit match against `Wrela/Constitution/Bridge.lean`'s `decodeCheckerInputWire_nontrivial`!
     let pure_spec = LoweredSpec::Pure(LoweredPureSpec {
         name: "const_zero".to_string(),
         array_bounds: vec![(1, 1024)],
@@ -1065,17 +1081,14 @@ fn stage3_checker_wire_encoding_matches_bridge_lean_and_trojan_axiom_blocked_ear
             1, 2, 0, 4, 0, 0, 0,
             0,
             16, 1, 0, 0, 32,
-            // 20-word CostBound (4 axes x 5 words)
             4, 1, 0, 0, 8,
             2, 1, 0, 0, 4,
             1, 1, 0, 0, 2,
             0, 1, 0, 0, 0,
-            // 1 instruction + trailing proof payload word
             1, 0x0000_0000_0000_8067, 0xdead_beef
         ]
     );
 
-    // Even instruction packing: two 32-bit words packed LE per u64.
     let wire_even = encode_checker_payload(
         &pure_spec,
         &[0x0000_0513, 0x0000_8067],
@@ -1086,11 +1099,9 @@ fn stage3_checker_wire_encoding_matches_bridge_lean_and_trojan_axiom_blocked_ear
     assert_eq!(wire_even[wire_even.len() - 2], 2);
     assert_eq!(wire_even[wire_even.len() - 1], 0x0000_8067_0000_0513);
 
-    // Exceeding MAX_INPUT_WORDS (1024) fails closed.
     let huge_payload = vec![0u64; 1024];
     assert!(encode_checker_payload(&pure_spec, &[0x0000_8067], &bound, &huge_payload).is_err());
 
-    // 2. Unused `TrojanUnusedAxiom` in solution_export is rejected BEFORE invoking `lake comparator`!
     let trojan_ndjson = concat!(
         "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"TrojanUnusedAxiom\"}}\n",
         "{\"axiom\":{\"isUnsafe\":false,\"levelParams\":[],\"name\":1,\"type\":0}}\n",
@@ -1113,8 +1124,6 @@ fn stage3_checker_wire_encoding_matches_bridge_lean_and_trojan_axiom_blocked_ear
 
 #[test]
 fn audit_l9_guillemets_in_tcb_scanner_and_parent_deps_filtering() {
-    // 1. Quotes and comment markers inside French guillemets (`«...»`) MUST NOT swallow
-    //    subsequent forbidden keywords or attributes in `check_stdlib_source_forbidden_constructs`!
     let guil_quote_macro = "def «\"» : Nat := 0\nmacro \"boom\" : term => `(1)\n";
     let err1 = check_stdlib_source_forbidden_constructs("BadGuil1", guil_quote_macro)
         .expect_err("quote inside guillemet must not hide `macro`");
@@ -1130,12 +1139,10 @@ fn audit_l9_guillemets_in_tcb_scanner_and_parent_deps_filtering() {
         .expect_err("`--` inside guillemet must not start a line comment");
     assert!(err3.to_string().contains("initialize"), "got: {err3}");
 
-    // Harmless guillemet identifier whose inner text happens to be a keyword is allowed.
     let safe_guil = "def «macro» : Nat := 1\ntheorem ok : «macro» = 1 := rfl\n";
     check_stdlib_source_forbidden_constructs("SafeGuil", safe_guil)
         .expect("harmless guillemet identifier `«macro»` must be allowed");
 
-    // 2. `filter_stdlib_parent_deps` intersects real `mdata.imports` with mounted parents only.
     let mounts = [
         StdlibMount::from_source("ParentA", b"".to_vec()),
         StdlibMount::from_source("ParentB", b"".to_vec()),
@@ -1151,4 +1158,197 @@ fn audit_l9_guillemets_in_tcb_scanner_and_parent_deps_filtering() {
         filter_stdlib_parent_deps(&imports, &mounts),
         vec!["ParentA".to_string(), "ParentB".to_string()]
     );
+}
+
+#[test]
+fn wave0_nanoda_config_and_parallel_kernel_merge_enforces_six_of_six_sandboxed() {
+    let cfg = build_nanoda_config_json(Path::new("/tmp/sol.ndjson"));
+    assert!(!cfg.req_bool("use_stdin").unwrap());
+    assert_eq!(
+        cfg.req_str("export_file_path").unwrap(),
+        "/tmp/sol.ndjson"
+    );
+    assert!(cfg.req_bool("nat_extension").unwrap());
+    assert!(cfg.req_bool("string_extension").unwrap());
+    assert_eq!(
+        cfg.req_array("permitted_axioms").unwrap().len(),
+        3
+    );
+
+    let make_base = |sandboxed: bool| ComparatorVerdict {
+        accepted: true,
+        sandboxed,
+        kernels_ok: 1,
+        kernels_total: 1,
+        kernel_details: vec![KernelDetail {
+            name: "Lean default".to_string(),
+            passed: true,
+            judgement: "success".to_string(),
+            message: String::new(),
+        }],
+        decls: vec!["candidate_total_correct".to_string()],
+        failure_stage: None,
+        failure_reason: None,
+    };
+    let make_five = |fail_name: Option<&str>| -> Vec<KernelDetail> {
+        ["Lean paranoid", "lean4lean", "nanoda", "con-leche", "con-ron"]
+            .into_iter()
+            .map(|name| {
+                let failed = fail_name == Some(name);
+                KernelDetail {
+                    name: name.to_string(),
+                    passed: !failed,
+                    judgement: if failed { "failure" } else { "success" }.to_string(),
+                    message: if failed { "type mismatch" } else { "" }.to_string(),
+                }
+            })
+            .collect()
+    };
+
+    // 6/6 sandboxed -> accepted!
+    let ok = merge_parallel_kernel_verdicts(make_base(true), true, Some(0), "", make_five(None))
+        .expect("6/6 merge must succeed");
+    assert!(ok.accepted);
+    assert!(ok.sandboxed);
+    assert_eq!(ok.kernels_ok, 6);
+    assert_eq!(ok.kernels_total, 6);
+
+    // 5/6 (con-ron failed) -> rejected!
+    let fail5 =
+        merge_parallel_kernel_verdicts(make_base(true), true, Some(0), "", make_five(Some("con-ron")))
+            .expect("5/6 merge must return verdict");
+    assert!(!fail5.accepted);
+    assert_eq!(fail5.kernels_ok, 5);
+    assert_eq!(fail5.kernels_total, 6);
+    assert_eq!(fail5.failure_stage.as_deref(), Some("kernel_reports"));
+    assert!(fail5.failure_reason.unwrap().contains("con-ron"));
+
+    // Unsandboxed base -> rejected even with 6/6 passing!
+    let unsbx =
+        merge_parallel_kernel_verdicts(make_base(false), true, Some(0), "", make_five(None))
+            .unwrap();
+    assert!(!unsbx.accepted);
+    assert_eq!(unsbx.failure_stage.as_deref(), Some("sandbox"));
+
+    // Non-zero base exit -> rejected!
+    let nonzero = merge_parallel_kernel_verdicts(
+        make_base(true),
+        false,
+        Some(1),
+        "boom",
+        make_five(None),
+    )
+    .unwrap();
+    assert!(!nonzero.accepted);
+    assert_eq!(nonzero.failure_stage.as_deref(), Some("process_exit"));
+
+    // Duplicate kernel name -> MalformedReport!
+    let mut dup = make_five(None);
+    dup[0].name = "Lean default".to_string();
+    assert!(matches!(
+        merge_parallel_kernel_verdicts(make_base(true), true, Some(0), "", dup),
+        Err(ComparatorError::MalformedReport(_))
+    ));
+}
+
+#[test]
+fn wave0_wrela_oleans_fresh_checks_mtimes_and_missing_oleans() {
+    let seq = TEMP_COMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let repo = std::env::temp_dir().join(format!(
+        "wrela_olean_fresh_{}_{seq}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&repo);
+    fs::create_dir_all(repo.join("Wrela/Constitution")).unwrap();
+    fs::create_dir_all(repo.join(".lake/build/lib/lean/Wrela/Constitution")).unwrap();
+
+    fs::write(repo.join("Wrela.lean"), "import Wrela.Constitution.Bridge\n").unwrap();
+    fs::write(repo.join("lakefile.toml"), "name = \"wrela\"\n").unwrap();
+    fs::write(repo.join("lake-manifest.json"), "{\"packages\":[]}\n").unwrap();
+    fs::write(repo.join("lean-toolchain"), "leanprover/lean4:v4.37.1\n").unwrap();
+    fs::write(repo.join("Wrela/Constitution/Bridge.lean"), "-- bridge\n").unwrap();
+
+    // Missing .olean -> NOT fresh.
+    assert!(!wrela_oleans_fresh(&repo));
+
+    // Write .olean after .lean -> fresh!
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(repo.join(".lake/build/lib/lean/Wrela.olean"), b"olean").unwrap();
+    fs::write(
+        repo.join(".lake/build/lib/lean/Wrela/Constitution/Bridge.olean"),
+        b"olean",
+    )
+    .unwrap();
+    assert!(wrela_oleans_fresh(&repo));
+
+    // Touch Bridge.lean newer than Bridge.olean -> NOT fresh!
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(repo.join("Wrela/Constitution/Bridge.lean"), "-- bridge edited\n").unwrap();
+    assert!(!wrela_oleans_fresh(&repo));
+
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn wave0_zstd_codec_large_payload_and_scratch_guard_and_cas_overlap() {
+    // 1. Large (> 128 KiB) zstd roundtrip proves zero stdin/stdout pipe deadlock!
+    let mut big = Vec::with_capacity(200_000);
+    for i in 0..4000u32 {
+        big.extend_from_slice(format!("{{\"in\":{i},\"str\":{{\"pre\":0,\"str\":\"K_{i}\"}}}}\n").as_bytes());
+    }
+    let compressed = zstd_compress(&big).expect("zstd_compress must succeed");
+    assert!(is_zstd_bytes(&compressed));
+    assert_eq!(&compressed[..4], &ZSTD_MAGIC);
+    assert!(compressed.len() < big.len() / 4);
+    assert_eq!(zstd_decompress(&compressed).unwrap(), big);
+    assert_eq!(maybe_decompress_zstd(&compressed).unwrap(), big);
+    assert_eq!(maybe_decompress_zstd(b"plain text").unwrap(), b"plain text");
+
+    // Corrupt zstd stream fails cleanly.
+    let mut corrupt = compressed.clone();
+    corrupt[10] ^= 0xff;
+    assert!(zstd_decompress(&corrupt).is_err());
+
+    // 2. TempDirGuard::create_in_scratch creates under `<repo>/.scratch/` and cleans up
+    //    both the temp dir AND the empty `.scratch/` directory on drop!
+    let seq = TEMP_COMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let repo = std::env::temp_dir().join(format!(
+        "wrela_scratch_test_{}_{seq}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&repo);
+    fs::create_dir_all(&repo).unwrap();
+    let scratch_root = repo.join(".scratch");
+    let cas_root = repo.join(".cas");
+    fs::create_dir_all(&cas_root).unwrap();
+    assert!(!scratch_root.exists());
+    {
+        let g1 = TempDirGuard::create_in_scratch(&scratch_root, "compile", &cas_root).unwrap();
+        assert!(g1.path().starts_with(&scratch_root));
+        assert!(g1.path().is_dir());
+        {
+            let g2 = TempDirGuard::create_in_scratch(&scratch_root, "eval", &cas_root).unwrap();
+            assert!(g2.path().starts_with(&scratch_root));
+            assert_ne!(g1.path(), g2.path());
+        }
+        // g1 still alive so .scratch/ still exists.
+        assert!(scratch_root.is_dir());
+    }
+    // Both guards dropped -> `.scratch/` itself is removed!
+    assert!(!scratch_root.exists());
+
+    // 3. reject_path_overlapping_cas blocks direct & symlinked paths inside `.cas/`.
+    assert!(
+        reject_path_overlapping_cas(&cas_root.join("bad_out"), "--out", &cas_root, true).is_err()
+    );
+    assert!(reject_path_overlapping_cas(&cas_root, "--out", &cas_root, true).is_err());
+    let sym = repo.join("link_to_cas");
+    std::os::unix::fs::symlink(&cas_root, &sym).unwrap();
+    assert!(
+        reject_path_overlapping_cas(&sym.join("evil"), "--telemetry-dir", &cas_root, true).is_err()
+    );
+    assert!(reject_path_overlapping_cas(&repo.join("safe_out"), "--out", &cas_root, true).is_ok());
+    assert!(TempDirGuard::create_in_scratch(&cas_root.join("sc"), "bad", &cas_root).is_err());
+
+    let _ = fs::remove_dir_all(&repo);
 }

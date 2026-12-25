@@ -1,7 +1,8 @@
-use super::*;
 use std::collections::HashSet;
+use wrela_gate::procgen::*;
+use wrela_spec::{BudgetExpr, TiePolicy};
 
-const DEFAULTS: &[u8] = include_bytes!("../../../../wrela/defaults.wrela");
+const DEFAULTS: &[u8] = include_bytes!("../../../wrela/defaults.wrela");
 
 #[test]
 fn generates_diverse_specs_that_all_check_and_lower() {
@@ -26,7 +27,6 @@ fn generates_diverse_specs_that_all_check_and_lower() {
         };
         families.insert(fam);
 
-        // Reference oracle works on all generated test inputs
         let inputs = generate_pure_test_inputs(
             generated.min_len as usize,
             generated.max_len as usize,
@@ -39,7 +39,6 @@ fn generates_diverse_specs_that_all_check_and_lower() {
         }
     }
 
-    // All 6 ProcgenFamily families must be covered.
     assert_eq!(families.len(), 6);
     assert_eq!(behavior_ids.len(), 18);
 }

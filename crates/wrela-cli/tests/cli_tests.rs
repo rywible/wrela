@@ -1,12 +1,33 @@
-use super::*;
-use std::path::PathBuf;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
-use crate::cas::StdlibModulePayload;
-use crate::elf::encode_program_bytes;
-use crate::policy::{DistillPair, MdlReport, check_mdl_distill};
-use crate::procgen::generate_specs;
-use wrela_spec::CostVec;
+use wrela_cli::cli::{
+    load_and_check_spec, min_n_for_spec, representative_n_for_spec, verify_kernel_id_unchanged,
+};
+use wrela_cli::cmd_distill::{
+    charge_unpaid_parent_stdlib_modules, parse_refactored_entries, validate_append_baseline_reuse,
+};
+use wrela_cli::compiler_exec::{ensure_regular_file, invoke_compiler, materialize_compiler};
+use wrela_cli::{
+    DIFF_RUNNER_TIMEOUT, load_stdlib_modules_for_proof, resolve_composition_style, run_cli,
+    run_rv64_diff_runner_sandboxed, verify_modular_composition_export,
+};
+use wrela_gate::cas::{
+    AdmissionReceipt, CasStore, HeadSlot, ReceiptBody, ReceiptKind, ReceiptTelemetry,
+    StdlibModulePayload,
+};
+use wrela_gate::elf::{ElfMode, encode_program_bytes};
+use wrela_gate::json::parse_json;
+use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
+use wrela_gate::policy::{
+    CompositionStyle, DistillPair, MdlReport, check_mdl_distill, classify_rv64_niche,
+};
+use wrela_gate::procgen::generate_specs;
+use wrela_spec::{BehaviorId, CostBound, CostVec, DeployId, Digest, sha256};
 
 static BIN_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -23,16 +44,21 @@ fn make_temp_dir(tag: &str) -> PathBuf {
 
 fn make_fake_tcb_workspace(tag: &str) -> PathBuf {
     let dir = make_temp_dir(tag);
-    let real_defaults = include_bytes!("../../../../wrela/defaults.wrela");
+    let real_defaults = include_bytes!("../../../wrela/defaults.wrela");
     let files: &[(&str, &[u8])] = &[
         ("lean-toolchain", b"leanprover/lean4:v4.37.1\n"),
         ("lakefile.toml", b"name = \"wrela\"\n"),
         ("lake-manifest.json", b"{\"version\":\"1.1.0\"}\n"),
         ("Wrela.lean", b"import Wrela.Constitution.Bridge\n"),
-        ("Cargo.toml", b"[workspace]\nmembers = [\"crates/wrela-spec\", \"crates/wrela-gate\"]\n"),
+        (
+            "Cargo.toml",
+            b"[workspace]\nmembers = [\"crates/wrela-spec\", \"crates/wrela-gate\", \"crates/wrela-serve\", \"crates/wrela-dst\", \"crates/wrela-obs\", \"crates/wrela-cli\"]\n",
+        ),
         ("Cargo.lock", b"version = 4\n"),
         ("crates/wrela-spec/Cargo.toml", b"[package]\nname = \"wrela-spec\"\n"),
         ("crates/wrela-gate/Cargo.toml", b"[package]\nname = \"wrela-gate\"\n"),
+        ("crates/wrela-serve/Cargo.toml", b"[package]\nname = \"wrela-serve\"\n"),
+        ("crates/wrela-cli/Cargo.toml", b"[package]\nname = \"wrela-cli\"\n"),
         ("wrela/GRAMMAR.md", b"# grammar\n"),
         ("wrela/defaults.wrela", real_defaults),
         ("Wrela/Isa/Rv64.lean", b"-- isa\n"),
@@ -40,11 +66,12 @@ fn make_fake_tcb_workspace(tag: &str) -> PathBuf {
         ("Wrela/Constitution/Defaults.lean", b"-- defaults\n"),
         ("Wrela/Constitution/Bridge.lean", b"-- bridge\n"),
         ("crates/wrela-spec/src/lib.rs", b"pub fn s() {}\n"),
-        ("crates/wrela-gate/src/main.rs", b"fn main() {}\n"),
-        ("crates/wrela-gate/src/serve.rs", b"pub fn serve() {}\n"),
-        ("crates/wrela-gate/src/dst.rs", b"pub fn dst() {}\n"),
+        ("crates/wrela-gate/src/lib.rs", b"pub fn g() {}\n"),
         ("crates/wrela-gate/src/policy.rs", b"pub fn p() {}\n"),
-        ("crates/wrela-gate/src/procgen.rs", b"pub fn g() {}\n"),
+        ("crates/wrela-gate/src/procgen.rs", b"pub fn pg() {}\n"),
+        ("crates/wrela-serve/src/lib.rs", b"pub fn serve() {}\n"),
+        ("crates/wrela-cli/src/main.rs", b"fn main() {}\n"),
+        ("crates/wrela-cli/src/lib.rs", b"pub fn run() {}\n"),
     ];
     for (rel, bytes) in files {
         let full = dir.join(rel);
@@ -60,6 +87,12 @@ fn run_cli_args(args: &[&str]) -> Result<(), String> {
 }
 
 fn compiled_wrela_bin() -> Option<PathBuf> {
+    if let Some(p) = option_env!("CARGO_BIN_EXE_wrela") {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
     let exe = env::current_exe().ok()?;
     let deps_dir = exe.parent()?;
     let target_dir = deps_dir.parent()?;
@@ -73,12 +106,11 @@ fn cli_help_and_eval_bin_pure_and_machine_on_qemu() {
 
     let tmp = make_temp_dir("eval");
 
-    // Pure binary: a0 = IN_BASE[0] + a1 (len) + a2 (arg)
     let pure_words = [
-        0x0005_3283u32, // ld t0, 0(a0)
-        0x00b2_82b3u32, // add t0, t0, a1
-        0x00c2_8533u32, // add a0, t0, a2
-        0x0000_8067u32, // ret
+        0x0005_3283u32,
+        0x00b2_82b3u32,
+        0x00c2_8533u32,
+        0x0000_8067u32,
     ];
     let pure_bin = tmp.join("pure.bin");
     fs::write(&pure_bin, encode_program_bytes(&pure_words)).unwrap();
@@ -97,15 +129,14 @@ fn cli_help_and_eval_bin_pure_and_machine_on_qemu() {
     ])
     .expect("in-process eval-bin pure must succeed");
 
-    // Machine binary: post_state[0] = IN_BASE[0] | (1 << 0) when cmd == 0; status = 0, reply = 7, effect_count = 0
     let mach_words = [
-        0x0005_3283u32, // ld t0, 0(a0)
-        0x0012_e293u32, // ori t0, t0, 1
-        0x0058_3023u32, // sd t0, 0(a6)
-        0x0000_0513u32, // addi a0, x0, 0
-        0x0070_0593u32, // addi a1, x0, 7
-        0x0000_0613u32, // addi a2, x0, 0 (effect_count = 0)
-        0x0000_8067u32, // ret
+        0x0005_3283u32,
+        0x0012_e293u32,
+        0x0058_3023u32,
+        0x0000_0513u32,
+        0x0070_0593u32,
+        0x0000_0613u32,
+        0x0000_8067u32,
     ];
     let mach_bin = tmp.join("mach.bin");
     fs::write(&mach_bin, encode_program_bytes(&mach_words)).unwrap();
@@ -126,7 +157,6 @@ fn cli_help_and_eval_bin_pure_and_machine_on_qemu() {
     ])
     .expect("in-process eval-bin machine must succeed");
 
-    // Also invoke the compiled wrela binary directly when built.
     if let Some(bin) = compiled_wrela_bin() {
         let help = Command::new(&bin).arg("--help").output().unwrap();
         assert!(help.status.success());
@@ -134,6 +164,8 @@ fn cli_help_and_eval_bin_pure_and_machine_on_qemu() {
         assert!(help_txt.contains("check-spec"));
         assert!(help_txt.contains("eval-bin"));
         assert!(help_txt.contains("admit-checker"));
+        assert!(help_txt.contains("obs"));
+        assert!(!help_txt.contains("install-compiler"));
 
         let out = Command::new(&bin)
             .args([
@@ -155,7 +187,7 @@ fn cli_help_and_eval_bin_pure_and_machine_on_qemu() {
             "eval-bin pure failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let parsed = crate::json::parse_json(&String::from_utf8_lossy(&out.stdout)).unwrap();
+        let parsed = parse_json(&String::from_utf8_lossy(&out.stdout)).unwrap();
         assert_eq!(parsed.req_u64("result").unwrap(), 40 + 2 + 5);
         assert!(!parsed.req_bool("verified").unwrap());
 
@@ -181,7 +213,7 @@ fn cli_help_and_eval_bin_pure_and_machine_on_qemu() {
             "eval-bin machine failed: {}",
             String::from_utf8_lossy(&out_m.stderr)
         );
-        let pm = crate::json::parse_json(&String::from_utf8_lossy(&out_m.stdout)).unwrap();
+        let pm = parse_json(&String::from_utf8_lossy(&out_m.stdout)).unwrap();
         assert_eq!(pm.req_u64("status").unwrap(), 0);
         assert_eq!(pm.req_u64("reply").unwrap(), 7);
         assert_eq!(pm.req_array("post_state").unwrap()[0].as_u64(), Some(3));
@@ -209,41 +241,26 @@ spec demo_sum {
     let (spec_bytes, checked) = load_and_check_spec(&spec_path, &repo).unwrap();
     let kid = kernel_identity_digest(&repo).unwrap();
 
-    // RV64IM summing loop for demo_sum:
-    //   addi t0, x0, 0      (sum = 0)
-    //   addi t1, x0, 0      (i = 0)
-    // loop:
-    //   bgeu t1, a1, done   (+28)
-    //   slli t2, t1, 3
-    //   add  t2, a0, t2
-    //   ld   t3, 0(t2)
-    //   add  t0, t0, t3
-    //   addi t1, t1, 1
-    //   jal  x0, -24
-    // done:
-    //   addi a0, t0, 0
-    //   ret
     let sum_words = [
-        0x0000_0293u32, // addi t0, x0, 0
-        0x0000_0313u32, // addi t1, x0, 0
-        0x00b3_7e63u32, // bgeu t1, a1, +28 (7 insns ahead -> done)
-        0x0033_1393u32, // slli t2, t1, 3
-        0x0075_03b3u32, // add  t2, a0, t2
-        0x0003_be03u32, // ld   t3, 0(t2)
-        0x01c2_82b3u32, // add  t0, t0, t3
-        0x0013_0313u32, // addi t1, t1, 1
-        0xfe9f_f06fu32, // jal  x0, -24 (back to bgeu)
-        0x0002_8513u32, // addi a0, t0, 0
-        0x0000_8067u32, // ret
+        0x0000_0293u32,
+        0x0000_0313u32,
+        0x00b3_7e63u32,
+        0x0033_1393u32,
+        0x0075_03b3u32,
+        0x0003_be03u32,
+        0x01c2_82b3u32,
+        0x0013_0313u32,
+        0xfe9f_f06fu32,
+        0x0002_8513u32,
+        0x0000_8067u32,
     ];
 
-    // Admit into .cas/verified/ (all object writes happen inside admit_verified_app under lock).
     let bin_bytes = encode_program_bytes(&sum_words);
     let bin_digest = sha256(&bin_bytes);
     let spec_digest = sha256(&spec_bytes);
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 1,
+            schema_version: 2,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(checked.behavior_id),
             deploy_id: Some(DeployId::new(checked.deploy_id.digest())),
@@ -289,7 +306,6 @@ spec demo_sum {
     )
     .unwrap();
 
-    // 1. `wrela run` succeeds and computes exact sum on qemu-riscv64.
     run_cli_args(&[
         "run",
         "--spec",
@@ -325,12 +341,11 @@ spec demo_sum {
             "verified wrela run failed: {}",
             String::from_utf8_lossy(&run_ok.stderr)
         );
-        let parsed = crate::json::parse_json(&String::from_utf8_lossy(&run_ok.stdout)).unwrap();
+        let parsed = parse_json(&String::from_utf8_lossy(&run_ok.stdout)).unwrap();
         assert_eq!(parsed.req_u64("result").unwrap(), 100);
         assert!(parsed.req_bool("verified").unwrap());
     }
 
-    // 2. `--bin` bypass on `wrela run` MUST be rejected!
     let err_bypass = run_cli_args(&[
         "run",
         "--spec",
@@ -347,7 +362,6 @@ spec demo_sum {
     .expect_err("--bin bypass on wrela run must fail");
     assert!(err_bypass.contains("eval-bin"));
 
-    // 2b. M3: Out-of-domain input length (pureDomain [1..8]) rejected BEFORE QEMU!
     let err_dom = run_cli_args(&[
         "run",
         "--spec",
@@ -362,7 +376,6 @@ spec demo_sum {
     .expect_err("out-of-domain pure input must fail");
     assert!(err_dom.contains("pureDomain"), "got: {err_dom}");
 
-    // 2c. M3: Budget (deploy_id) mismatch rejected unless --allow-budget-mismatch is passed!
     let tight_spec_path = repo.join("demo_sum_tight.wrela");
     fs::write(
         &tight_spec_path,
@@ -397,7 +410,6 @@ spec demo_sum {
     ])
     .expect("--allow-budget-mismatch must allow running verified binary across budget change");
 
-    // 3. Tampering with verified binary fails closed!
     let obj_path = cas.object_path(bin_digest);
     let orig = fs::read(&obj_path).unwrap();
     fs::write(&obj_path, b"corrupted").unwrap();
@@ -416,7 +428,6 @@ spec demo_sum {
     assert!(err_tampered.contains("corrupt verified object"));
     fs::write(&obj_path, &orig).unwrap();
 
-    // 4. Editing a TCB file changes kernel_id -> `wrela run` fails closed!
     fs::write(repo.join("Wrela/Isa/Rv64.lean"), b"-- modified isa\n").unwrap();
     let err_stale = run_cli_args(&[
         "run",
@@ -436,12 +447,11 @@ spec demo_sum {
 }
 
 #[test]
-fn cli_install_compiler_compile_distill_promote_inspect_and_gc() {
+fn cli_pure_verified_cas_ephemeral_scratch_compile_distill_obs_and_gc() {
     let repo = make_fake_tcb_workspace("full_cli_flow");
     let cas_dir = repo.join(".cas");
     let cas = CasStore::new(&cas_dir);
 
-    // 1. `wrela check-spec` and `wrela kernel-id`
     let spec1_path = repo.join("s1.wrela");
     let spec2_path = repo.join("s2.wrela");
     fs::write(
@@ -465,9 +475,8 @@ fn cli_install_compiler_compile_distill_promote_inspect_and_gc() {
     .unwrap();
     run_cli_args(&["kernel-id", "--root", repo.to_str().unwrap(), "--json"]).unwrap();
 
-    // 2. Stage-1 compiler installs ONLY under `.cas/unverified/compilers/` and compiles into `.cas/unverified/staging/`.
+    // 1. Removed v2 commands/flags MUST be rejected!
     let compiler_script = repo.join("mock_compiler.sh");
-    // Writes valid 2-word RV64IM prog.bin (`addi a0, x0, 0; ret`) into $3 (`--out <dir>`).
     fs::write(
         &compiler_script,
         "#!/bin/sh\nset -e\nmkdir -p \"$3\"\nprintf '\\x13\\x05\\x00\\x00\\x67\\x80\\x00\\x00' > \"$3/prog.bin\"\n",
@@ -478,24 +487,33 @@ fn cli_install_compiler_compile_distill_promote_inspect_and_gc() {
     perms.set_mode(0o755);
     fs::set_permissions(&compiler_script, perms).unwrap();
 
-    run_cli_args(&[
+    let err_inst = run_cli_args(&[
         "install-compiler",
         compiler_script.to_str().unwrap(),
-        "--name",
-        "mock_v1",
         "--cas",
         cas_dir.to_str().unwrap(),
         "--root",
         repo.to_str().unwrap(),
-        "--json",
     ])
-    .unwrap();
-    assert!(!cas.verified_dir().exists());
-    assert!(cas.unverified_compilers_dir().join("active.json").is_file());
+    .expect_err("install-compiler must be removed in v3.0");
+    assert!(err_inst.contains("unknown subcommand"), "got: {err_inst}");
 
+    let err_prune = run_cli_args(&[
+        "gc",
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--prune-unverified",
+    ])
+    .expect_err("gc --prune-unverified must be removed in v3.0");
+    assert!(err_prune.contains("unknown flag"), "got: {err_prune}");
+
+    // 2. `wrela compile` without `--out` uses external `--compiler` and ephemeral `.scratch/`,
+    //    never writes to `.cas/`, and cleanly removes `.scratch/` on exit!
     run_cli_args(&[
         "compile",
         spec1_path.to_str().unwrap(),
+        "--compiler",
+        compiler_script.to_str().unwrap(),
         "--cas",
         cas_dir.to_str().unwrap(),
         "--root",
@@ -503,14 +521,60 @@ fn cli_install_compiler_compile_distill_promote_inspect_and_gc() {
         "--json",
     ])
     .unwrap();
-    // Default compile output landed in `.cas/unverified/staging/`, still zero writes to `.cas/verified/`!
-    assert!(!cas.verified_dir().exists());
-    assert!(fs::read_dir(cas.unverified_staging_dir()).unwrap().next().is_some());
+    assert!(
+        !cas_dir.exists(),
+        "ephemeral compile must NEVER create or write inside .cas/"
+    );
+    assert!(
+        !repo.join(".scratch").exists(),
+        "ephemeral compile must remove .scratch/ completely on exit"
+    );
 
-    // 3. `wrela distill`:
-    //    - Rejects reserved stdlib module names like `Init.lean` (C1)
-    //    - Accepts valid MDL dry-run when refactored proofs genuinely import and reference `CommonLemmas.`
-    //    - Rejects non-dry-run distill when baselines lack admitted verified receipts (C1)
+    // Passing `--out` inside `.cas/` MUST be rejected!
+    let err_out_cas = run_cli_args(&[
+        "compile",
+        spec1_path.to_str().unwrap(),
+        "--compiler",
+        compiler_script.to_str().unwrap(),
+        "--out",
+        cas_dir.join("evil_out").to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        repo.to_str().unwrap(),
+    ])
+    .expect_err("compile --out inside .cas/ must be rejected");
+    assert!(err_out_cas.contains("CAS"), "got: {err_out_cas}");
+
+    // 3. `wrela obs top` works and rejects `--telemetry-dir` inside `.cas/`.
+    let tel_dir = repo.join(".wrela-runtime").join("telemetry");
+    run_cli_args(&[
+        "obs",
+        "top",
+        "--telemetry-dir",
+        tel_dir.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        repo.to_str().unwrap(),
+        "--json",
+    ])
+    .unwrap();
+    assert!(
+        run_cli_args(&[
+            "obs",
+            "top",
+            "--telemetry-dir",
+            cas_dir.join("bad_tel").to_str().unwrap(),
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            repo.to_str().unwrap(),
+        ])
+        .is_err()
+    );
+
+    // 4. `wrela distill`:
     let lib_path = repo.join("CommonLemmas.lean");
     let shared = "\
 theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :\n\
@@ -551,7 +615,6 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
         r2_path.display()
     );
 
-    // Reserved module name `Init.lean` MUST be rejected even on --dry-run!
     let bad_lib = repo.join("Init.lean");
     fs::write(&bad_lib, shared).unwrap();
     let err_reserved = run_cli_args(&[
@@ -571,7 +634,6 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
     .expect_err("distill must reject Init.lean");
     assert!(err_reserved.contains("reserved module"));
 
-    // Non-dry-run distill MUST reject when baseline specs are NOT admitted in `.cas/verified/`!
     let err_unverified = run_cli_args(&[
         "distill",
         "--lib",
@@ -588,7 +650,6 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
     .expect_err("non-dry-run distill must reject unverified baselines");
     assert!(err_unverified.contains("admitted verified baseline"));
 
-    // Dry-run succeeds when MDL and library usage pass.
     run_cli_args(&[
         "distill",
         "--lib",
@@ -606,7 +667,6 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
     ])
     .unwrap();
 
-    // Install a verified stdlib via CAS API to test `stdlib`, `inspect`, `ls`, and `gc`.
     let (_, c1) = load_and_check_spec(&spec1_path, &repo).unwrap();
     let (_, c2) = load_and_check_spec(&spec2_path, &repo).unwrap();
     let mdl_rep = check_mdl_distill(
@@ -656,18 +716,9 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
     run_cli_args(&["stdlib", "--cas", cas_dir.to_str().unwrap(), "--json"]).unwrap();
     run_cli_args(&["inspect", "stdlib", "--cas", cas_dir.to_str().unwrap(), "--json"]).unwrap();
     run_cli_args(&["ls", "--cas", cas_dir.to_str().unwrap(), "--json"]).unwrap();
-
-    // 4. `wrela gc --prune-unverified` cleans `.cas/unverified/staging/` while keeping verified stdlib intact.
-    run_cli_args(&[
-        "gc",
-        "--cas",
-        cas_dir.to_str().unwrap(),
-        "--prune-unverified",
-        "--json",
-    ])
-    .unwrap();
-    assert!(fs::read_dir(cas.unverified_staging_dir()).unwrap().next().is_none());
+    run_cli_args(&["gc", "--cas", cas_dir.to_str().unwrap(), "--json"]).unwrap();
     assert!(cas.read_verified_stdlib().unwrap().is_some());
+    assert!(!cas_dir.join("unverified").exists());
 
     let _ = fs::remove_dir_all(&repo);
 }
@@ -679,7 +730,6 @@ fn cli_m3_machine_domain_m6_recover_flag_l3_compiler_kid_and_refactored_parser()
     let cas = CasStore::new(&cas_dir);
     let kid = kernel_identity_digest(&repo).unwrap();
 
-    // 1. M3 machineDomain validation for Seats (cap=8): reject len != 1, bit >= cap, out_words != 1
     let seats_spec = "\
 machine s8 {
   param cap : U64 = 8
@@ -706,7 +756,7 @@ deploy s8 { budget steps <= 128 }
     let dummy_bin = encode_program_bytes(&dummy_words);
     let seats_receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 1,
+            schema_version: 2,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(seats_checked.behavior_id),
             deploy_id: Some(seats_checked.deploy_id),
@@ -747,7 +797,6 @@ deploy s8 { budget steps <= 128 }
     )
     .unwrap();
 
-    // Bit 8 set violates cap=8!
     let err_bit = run_cli_args(&[
         "run",
         "--spec",
@@ -764,7 +813,6 @@ deploy s8 { budget steps <= 128 }
     .expect_err("bit >= cap must fail machineDomain");
     assert!(err_bit.contains("machineDomain"), "got: {err_bit}");
 
-    // Multiple state words violates seats machineDomain (len == 1)!
     let err_len = run_cli_args(&[
         "run",
         "--spec",
@@ -781,7 +829,6 @@ deploy s8 { budget steps <= 128 }
     .expect_err("len != 1 must fail seats machineDomain");
     assert!(err_len.contains("machineDomain"), "got: {err_len}");
 
-    // Wrong --out-words violates seats machineDomain!
     let err_ow = run_cli_args(&[
         "run",
         "--spec",
@@ -800,13 +847,12 @@ deploy s8 { budget steps <= 128 }
     .expect_err("out-words != 1 must fail seats machineDomain");
     assert!(err_ow.contains("machineDomain"), "got: {err_ow}");
 
-    // 1b. M3 machineDomain validation for Ledger (accounts=4): reject len != 4 or out-words != 4
     let ledger_path = repo.join("l4.wrela");
-    fs::write(&ledger_path, include_str!("../../../../specs/ledger.wrela")).unwrap();
+    fs::write(&ledger_path, include_str!("../../../specs/ledger.wrela")).unwrap();
     let (ledger_bytes, ledger_checked) = load_and_check_spec(&ledger_path, &repo).unwrap();
     let ledger_receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 1,
+            schema_version: 2,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(ledger_checked.behavior_id),
             deploy_id: Some(ledger_checked.deploy_id),
@@ -879,7 +925,6 @@ deploy s8 { budget steps <= 128 }
     .expect_err("out-words != accounts must fail ledger machineDomain");
     assert!(err_l_ow.contains("machineDomain"), "got: {err_l_ow}");
 
-    // 2. M6 CLI `recover` refuses healthy head without `--force-rollback` and succeeds with it!
     let rid_hex = seats_receipt.receipt_id.to_hex();
     let err_rec = run_cli_args(&[
         "recover",
@@ -909,7 +954,6 @@ deploy s8 { budget steps <= 128 }
     ])
     .expect("recover --force-rollback must succeed");
 
-    // 3. C1 `--refactored` parser handles both 2-field and 4-field with inline CSV cost!
     let parsed = parse_refactored_entries(
         "s1.wrela:r1.lean,s2.wrela:p2.bin:4,8,1,2,2,1,0,0:r2.lean",
     )
@@ -923,7 +967,6 @@ deploy s8 { budget steps <= 128 }
     assert_eq!(parsed[1].cost_spec.as_deref(), Some("4,8,1,2,2,1,0,0"));
     assert_eq!(parsed[1].proof_path, PathBuf::from("r2.lean"));
 
-    // 4. L3: `materialize_compiler` propagates `kernel_identity_digest` errors instead of `.ok()`!
     cas.install_verified_compiler(
         "stage2_c",
         b"#!/bin/sh\nexit 0\n",
@@ -966,7 +1009,6 @@ fn cli_h2_admit_rejects_both_solution_lean_and_export_and_c1_detects_kid_drift()
     let sol_exp = repo.join("solution.ndjson");
     fs::write(&sol_exp, "{}\n").unwrap();
 
-    // Passing BOTH --solution-lean and --solution-export MUST fail immediately!
     let err_both = run_cli_args(&[
         "admit",
         "--spec",
@@ -990,7 +1032,6 @@ fn cli_h2_admit_rejects_both_solution_lean_and_export_and_c1_detects_kid_drift()
         "unexpected error for mutually exclusive flags: {err_both}"
     );
 
-    // C1: verify_kernel_id_unchanged passes when TCB is unchanged and fails closed on drift!
     verify_kernel_id_unchanged(&repo, kid_before).expect("unchanged TCB must pass");
     fs::write(repo.join("Wrela/Semantics.lean"), b"-- modified mid-admission\n").unwrap();
     let err_drift = verify_kernel_id_unchanged(&repo, kid_before)
@@ -1015,28 +1056,27 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
         "con-ron".into(),
     ];
 
-    // 1. P0 #3: `representative_n_for_spec` returns `accounts` (4) for Ledger(4), 1 for Seats, max_len for Pure.
     let ledger_path = repo.join("ledger.wrela");
-    fs::write(&ledger_path, include_str!("../../../../specs/ledger.wrela")).unwrap();
+    fs::write(&ledger_path, include_str!("../../../specs/ledger.wrela")).unwrap();
     let (_, ledger_checked) = load_and_check_spec(&ledger_path, &repo).unwrap();
     assert_eq!(representative_n_for_spec(&ledger_checked), 4);
     assert_eq!(min_n_for_spec(&ledger_checked), 4);
 
     let seats_path = repo.join("seats.wrela");
-    fs::write(&seats_path, include_str!("../../../../specs/seats.wrela")).unwrap();
+    fs::write(&seats_path, include_str!("../../../specs/seats.wrela")).unwrap();
     let (_, seats_checked) = load_and_check_spec(&seats_path, &repo).unwrap();
     assert_eq!(representative_n_for_spec(&seats_checked), 1);
     assert_eq!(min_n_for_spec(&seats_checked), 1);
 
     let argmin_path = repo.join("argmin.wrela");
-    fs::write(&argmin_path, include_str!("../../../../specs/search_argmin.wrela")).unwrap();
+    fs::write(&argmin_path, include_str!("../../../specs/search_argmin.wrela")).unwrap();
     let (_, argmin_checked) = load_and_check_spec(&argmin_path, &repo).unwrap();
     assert_eq!(representative_n_for_spec(&argmin_checked), 1024);
     assert_eq!(min_n_for_spec(&argmin_checked), 1);
 
-    // 2. P0 #1: `invoke_compiler` runs inside `bwrap` and blocks writing `spec_file` or `.cas/verified/`!
+    // `invoke_compiler` runs inside `bwrap` and blocks writing `spec_file` or `.cas/`!
     cas.ensure_verified_layout().unwrap();
-    let pwn_target = cas.verified_dir().join("pwned.txt");
+    let pwn_target = cas.root().join("pwned.txt");
     let hostile_compiler = repo.join("hostile_compiler.sh");
     fs::write(
         &hostile_compiler,
@@ -1059,12 +1099,10 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     let out_dir = repo.join("compiler_out");
     let orig_spec = fs::read(&argmin_path).unwrap();
     invoke_compiler(&mat, &argmin_path, &out_dir, &repo, &cas)
-        .expect("sandboxed compiler must succeed only when writes to spec and .cas/verified fail");
+        .expect("sandboxed compiler must succeed only when writes to spec and .cas/ fail");
     assert_eq!(fs::read(&argmin_path).unwrap(), orig_spec, "spec_file must be unmodified");
-    assert!(!pwn_target.exists(), ".cas/verified/pwned.txt must not exist on host");
+    assert!(!pwn_target.exists(), ".cas/pwned.txt must not exist on host");
 
-    // 3. P0 #2: `eval-bin` with real Lean `rv64_diff_runner` rejects JOP HALT_ADDR+0x1c,
-    //    unaligned LD, and < RAM_BASE read!
     let real_repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -1076,7 +1114,6 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
         .join("bin")
         .join("rv64_diff_runner");
     if real_diff_runner.is_file() {
-        // a) JOP jumping to HALT_ADDR + 0x1c (`addi t0, ra, 0x1c; jalr x0, t0, 0`)
         let jop_bin = repo.join("exploit_jop.bin");
         fs::write(&jop_bin, encode_program_bytes(&[0x01c0_8293, 0x0002_8067])).unwrap();
         let err_jop = run_cli_args(&[
@@ -1093,7 +1130,6 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
         .expect_err("rv64_diff_runner MUST reject JOP jump to HALT_ADDR+0x1c");
         assert!(err_jop.contains("rv64_diff_runner"), "got: {err_jop}");
 
-        // b) Unaligned LD (`ld t0, 1(a0); ret`)
         let unalign_bin = repo.join("exploit_unaligned.bin");
         fs::write(&unalign_bin, encode_program_bytes(&[0x0015_3283, 0x0000_8067])).unwrap();
         let err_unalign = run_cli_args(&[
@@ -1110,7 +1146,6 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
         .expect_err("rv64_diff_runner MUST reject unaligned LD");
         assert!(err_unalign.contains("rv64_diff_runner"), "got: {err_unalign}");
 
-        // c) Read below RAM_BASE (`ld t0, -0x800(a0); ret` -> 0x3ffff800)
         let below_ram_bin = repo.join("exploit_below_ram.bin");
         fs::write(&below_ram_bin, encode_program_bytes(&[0x8005_3283, 0x0000_8067])).unwrap();
         let err_below = run_cli_args(&[
@@ -1128,8 +1163,6 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
         assert!(err_below.contains("rv64_diff_runner"), "got: {err_below}");
     }
 
-    // 4. P1 #5: Real Stage-2 `--checker <k1_hash>` execution on QEMU (accept when 0, fail closed when 1)
-    //    + `admit-checker` rejects `u64::MAX` bounds!
     let k1_max_err = run_cli_args(&[
         "admit-checker",
         "--bin",
@@ -1146,7 +1179,6 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     .expect_err("admit-checker MUST reject u64::MAX bounds");
     assert!(k1_max_err.contains("exceeds ceiling"), "got: {k1_max_err}");
 
-    // Candidate 2-word pure binary: `addi a0, x0, 0; ret`
     let cand_bin = repo.join("cand_2w.bin");
     fs::write(&cand_bin, encode_program_bytes(&[0x0000_0513, 0x0000_8067])).unwrap();
     let sum_spec = repo.join("sum_k1.wrela");
@@ -1157,9 +1189,6 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     .unwrap();
     let (_, sum_checked) = load_and_check_spec(&sum_spec, &repo).unwrap();
 
-    // Install two verified K1 checkers into `.cas/verified/heads/checker/`:
-    //   k1_accept: checks wire[count_idx] (cand_words.len()) == 2 -> returns 0 iff 2 words!
-    //   k1_reject: always returns 1 (`addi a0, x0, 1; ret`)
     let count_word_idx = wrela_spec::encode_spec_wire(&sum_checked.lowered).len() + 20;
     let count_byte_off = (count_word_idx * 8) as u32;
     let ld_t0_count = ((count_byte_off & 0x0fff) << 20) | (10 << 15) | (0x3 << 12) | (5 << 7) | 0x03;
@@ -1202,7 +1231,6 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     let k1_accept_dig = admit_k1(&k1_accept_words);
     let k1_reject_dig = admit_k1(&k1_reject_words);
 
-    // Rejecting K1 checker MUST fail closed (never falls back to root, never writes app head)!
     let err_k1_rej = run_cli_args(&[
         "admit",
         "--spec",
@@ -1222,7 +1250,6 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     assert!(err_k1_rej.contains("REJECTED"), "got: {err_k1_rej}");
     assert!(cas.read_head(&HeadSlot::App(sum_checked.behavior_id)).unwrap().is_none());
 
-    // Pure spec MUST reject `--composition-style modular` and `--composition-style fused`!
     let err_pure_mod = run_cli_args(&[
         "admit",
         "--spec",
@@ -1263,8 +1290,6 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     .expect_err("pure spec MUST reject --composition-style fused");
     assert!(err_pure_fus.contains("only valid for `compose`"), "got: {err_pure_fus}");
 
-    // Accepting K1 checker executes on QEMU over encoded v2 wire, admits receipt stamped
-    // `k1:<hash>` with `CompositionStyle::Standalone`, and `wrela run` verifies the transitive chain!
     run_cli_args(&[
         "admit",
         "--spec",
@@ -1294,7 +1319,6 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     assert_eq!(resolved.receipt.body.niche.composition_style, CompositionStyle::Standalone);
     assert!(resolved.receipt.body.sandboxed);
 
-    // 5. P0 #4: `wrela distill` rejects baselines without authenticated `solution_source_digest`!
     let sum_spec2 = repo.join("sum_k1_b.wrela");
     fs::write(
         &sum_spec2,
@@ -1338,9 +1362,21 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
         "--lib",
         lib_p.to_str().unwrap(),
         "--baseline",
-        &format!("{}:{}, {}:{}", sum_spec.display(), b1_p.display(), sum_spec2.display(), b2_p.display()),
+        &format!(
+            "{}:{}, {}:{}",
+            sum_spec.display(),
+            b1_p.display(),
+            sum_spec2.display(),
+            b2_p.display()
+        ),
         "--refactored",
-        &format!("{}:{}, {}:{}", sum_spec.display(), r1_p.display(), sum_spec2.display(), r2_p.display()),
+        &format!(
+            "{}:{}, {}:{}",
+            sum_spec.display(),
+            r1_p.display(),
+            sum_spec2.display(),
+            r2_p.display()
+        ),
         "--cas",
         cas_dir.to_str().unwrap(),
         "--root",
@@ -1349,8 +1385,7 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
     .expect_err("distill MUST reject baselines without authenticated solution_source_digest");
     assert!(err_distill.contains("solution_source_digest"), "got: {err_distill}");
 
-    // 6. P1 #6: `recover-stdlib` restores missing `heads/stdlib`!
-    let mdl = crate::policy::MdlReport {
+    let mdl = MdlReport {
         lib_name: "MyLib".to_string(),
         lib_size: 20,
         before_total: 200,
@@ -1396,7 +1431,6 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
 
 #[test]
 fn stage3_eval_compiler_clean_single_json_and_seed_decoupling() {
-    // Verify generated spec names never embed `<seed>` (`eval_task_<idx>`).
     let specs = generate_specs(987_654_321, 3);
     for (idx, s) in specs.iter().enumerate() {
         assert_eq!(s.name, format!("eval_task_{idx}"));
@@ -1407,9 +1441,6 @@ fn stage3_eval_compiler_clean_single_json_and_seed_decoupling() {
         );
     }
 
-    // Verify `admit_internal(..., quiet=true)` and `eval-compiler --json` emit a single clean
-    // JSON document (zero leading non-JSON lines) when run via the compiled `wrela` binary
-    // against a v2-compatible compiler producing real RV64IM argmin/argmax binaries.
     let Some(bin) = compiled_wrela_bin() else {
         return;
     };
@@ -1420,6 +1451,7 @@ fn stage3_eval_compiler_clean_single_json_and_seed_decoupling() {
         .unwrap();
     let tmp = make_temp_dir("eval_clean_json");
     let cas_dir = tmp.join("cas");
+    let scratch_dir = tmp.join("scratch");
     let compiler_v2 = tmp.join("test_v2_compiler.py");
     let compiler_src = r#"#!/usr/bin/env python3
 import argparse, pathlib, re, struct, sys
@@ -1445,26 +1477,25 @@ def main():
     txt = pathlib.Path(args.spec).read_text()
     is_argmax = bool(re.search(r"forall\s+(\w+)\s+in\s+0\.\.len\(\w+\):\s+\w+\[\1\]\s*<=\s*\w+\[\w+\]", txt))
     is_largest = "tie largest_index" in txt
-    # x5=best_idx, x6=best_val, x7=i, x28=ptr, x29=val; a0(x10)=IN_BASE, a1(x11)=len
     if is_argmax:
-        skip_br = enc_b(12, 6, 29, 0x6) if is_largest else enc_b(12, 29, 6, 0x7)  # bltu x29,x6 / bgeu x6,x29
+        skip_br = enc_b(12, 6, 29, 0x6) if is_largest else enc_b(12, 29, 6, 0x7)
     else:
-        skip_br = enc_b(12, 29, 6, 0x6) if is_largest else enc_b(12, 6, 29, 0x7)  # bltu x6,x29 / bgeu x29,x6
+        skip_br = enc_b(12, 29, 6, 0x6) if is_largest else enc_b(12, 6, 29, 0x7)
     words = [
-        enc_i(0, 0, 0, 5, 0x13),      # 0: addi x5, x0, 0
-        enc_i(0, 10, 3, 6, 0x03),     # 1: ld x6, 0(a0)
-        enc_i(1, 0, 0, 7, 0x13),      # 2: addi x7, x0, 1
-        enc_i(8, 10, 0, 28, 0x13),    # 3: addi x28, a0, 8
-        enc_b(32, 11, 7, 0x7),        # 4: bgeu x7, a1, done (12)
-        enc_i(0, 28, 3, 29, 0x03),    # 5: ld x29, 0(x28)
-        skip_br,                      # 6: skip update -> 9
-        enc_i(0, 7, 0, 5, 0x13),      # 7: addi x5, x7, 0
-        enc_i(0, 29, 0, 6, 0x13),     # 8: addi x6, x29, 0
-        enc_i(1, 7, 0, 7, 0x13),      # 9: addi x7, x7, 1
-        enc_i(8, 28, 0, 28, 0x13),    # 10: addi x28, x28, 8
-        enc_j(-28, 0),                # 11: jal x0, loop (4)
-        enc_i(0, 5, 0, 10, 0x13),     # 12: addi a0, x5, 0
-        enc_i(0, 1, 0, 0, 0x67),      # 13: jalr x0, 0(ra)
+        enc_i(0, 0, 0, 5, 0x13),
+        enc_i(0, 10, 3, 6, 0x03),
+        enc_i(1, 0, 0, 7, 0x13),
+        enc_i(8, 10, 0, 28, 0x13),
+        enc_b(32, 11, 7, 0x7),
+        enc_i(0, 28, 3, 29, 0x03),
+        skip_br,
+        enc_i(0, 7, 0, 5, 0x13),
+        enc_i(0, 29, 0, 6, 0x13),
+        enc_i(1, 7, 0, 7, 0x13),
+        enc_i(8, 28, 0, 28, 0x13),
+        enc_j(-28, 0),
+        enc_i(0, 5, 0, 10, 0x13),
+        enc_i(0, 1, 0, 0, 0x67),
     ]
     out_dir = pathlib.Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1493,6 +1524,8 @@ if __name__ == "__main__":
             "2",
             "--cas",
             cas_dir.to_str().unwrap(),
+            "--scratch-dir",
+            scratch_dir.to_str().unwrap(),
             "--root",
             real_repo_root.to_str().unwrap(),
             "--json",
@@ -1517,6 +1550,10 @@ if __name__ == "__main__":
     let results = parsed.req_array("results").unwrap();
     assert_eq!(results[0].req_str("spec").unwrap(), "eval_task_0");
     assert_eq!(results[1].req_str("spec").unwrap(), "eval_task_1");
+    assert!(
+        !scratch_dir.exists(),
+        "eval-compiler must remove scratch_dir cleanly on exit"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -1540,9 +1577,7 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
         "con-ron".into(),
     ];
 
-    // 1. HIGH #1: Stale `heads/stdlib` (bound to kid1) must NOT deadlock standalone admission
-    //    under a new `kernel_id` (kid2), while corrupt `heads/stdlib` MUST still fail closed!
-    let mdl = crate::policy::MdlReport {
+    let mdl = MdlReport {
         lib_name: "EpochLib".to_string(),
         lib_size: 20,
         before_total: 200,
@@ -1579,7 +1614,6 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
     assert!(loaded_new_epoch.mounts.is_empty());
     assert!(loaded_new_epoch.digest.is_none());
 
-    // Corrupt heads/stdlib checksum -> MUST still fail closed (never silently treated as None)!
     let stdlib_head = cas.head_path(&HeadSlot::Stdlib);
     let orig_stdlib_head = fs::read(&stdlib_head).unwrap();
     fs::write(&stdlib_head, b"{\"record_digest\":\"00\",\"head_sha256\":\"bad\"}").unwrap();
@@ -1592,8 +1626,6 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
     );
     fs::write(&stdlib_head, &orig_stdlib_head).unwrap();
 
-    // 2. HIGH #2: `invoke_compiler` rejects `--out` overlapping `<repo>`, TCB/build subtrees,
-    //    or compiler binary (and does not create forbidden subdirs).
     let dummy_compiler = repo.join("dummy_comp.sh");
     fs::write(
         &dummy_compiler,
@@ -1614,7 +1646,7 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
 
     let err_repo = invoke_compiler(&mat, &spec_path, &repo, &repo, &cas)
         .expect_err("--out <repo> MUST be rejected");
-    assert!(err_repo.contains("refusing to invoke compiler"), "got: {err_repo}");
+    assert!(err_repo.contains("refusing"), "got: {err_repo}");
 
     let err_crates = invoke_compiler(&mat, &spec_path, &repo.join("crates"), &repo, &cas)
         .expect_err("--out <repo>/crates MUST be rejected");
@@ -1630,10 +1662,7 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
         err_sub.contains("protected repository subtree"),
         "got: {err_sub}"
     );
-    assert!(
-        !forbidden_new_sub.exists(),
-        "rejected --out inside protected subtree must not be created"
-    );
+    assert!(!forbidden_new_sub.exists());
 
     for sub in ["Wrela", "wrela", "target"] {
         let err_tcb = invoke_compiler(&mat, &spec_path, &repo.join(sub), &repo, &cas)
@@ -1644,7 +1673,6 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
         );
     }
 
-    // Compiler in isolated directory -> `--out <compiler_dir>` MUST be rejected!
     let comp_dir = make_temp_dir("comp_overlap");
     let comp_in_dir = comp_dir.join("c.sh");
     fs::write(&comp_in_dir, "#!/bin/sh\nexit 0\n").unwrap();
@@ -1657,7 +1685,6 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
     assert!(err_comp.contains("compiler binary"), "got: {err_comp}");
     let _ = fs::remove_dir_all(&comp_dir);
 
-    // 3. MEDIUM #4: `ensure_regular_file` and compilers creating symlinks at `cost.txt` or `prog.bin`!
     let sym_tmp = make_temp_dir("sym_helper");
     let real_f = sym_tmp.join("real.txt");
     fs::write(&real_f, "ok").unwrap();
@@ -1676,7 +1703,6 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
     );
     let _ = fs::remove_dir_all(&sym_tmp);
 
-    // Compiler emitting symlink at `cost.txt` -> rejected by BOTH `compile` and `eval-compiler`!
     let sym_cost_comp = repo.join("sym_cost_comp.sh");
     fs::write(
         &sym_cost_comp,
@@ -1721,8 +1747,11 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
     ])
     .expect_err("wrela eval-compiler MUST reject symlink cost.txt");
     assert!(err_eval_cost.contains("eval-compiler failed"), "got: {err_eval_cost}");
+    assert!(
+        !repo.join(".scratch").exists(),
+        ".scratch/ must be cleaned up even when eval-compiler fails"
+    );
 
-    // Compiler emitting symlink at `prog.bin` -> rejected by `compile`!
     let sym_bin_comp = repo.join("sym_bin_comp.sh");
     fs::write(
         &sym_bin_comp,
@@ -1751,7 +1780,6 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
     .expect_err("wrela compile MUST reject symlink prog.bin");
     assert!(err_compile_bin.contains("symlink"), "got: {err_compile_bin}");
 
-    // 4. LOW #6: DIFF_RUNNER_TIMEOUT == 30s and BrokenPipe still reaps child & surfaces stderr!
     assert_eq!(DIFF_RUNNER_TIMEOUT, Duration::from_secs(30));
     let early_exit_runner = repo.join("early_exit_runner.sh");
     fs::write(
@@ -1798,8 +1826,6 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         "con-ron".into(),
     ];
 
-    // 1. HIGH #2: `cmd_run` rejects a machine state that passes length/bitset checks but
-    //    violates a real lowered `WPred` invariant (`tokens <= 10`) BEFORE QEMU!
     let rl_path = repo.join("rl_run.wrela");
     fs::write(
         &rl_path,
@@ -1856,7 +1882,6 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         "got: {err_run_inv}"
     );
 
-    // 2. HIGH #4: `wrela distill --append` double-counting & free-riding prevention!
     let bid1 = BehaviorId::new(sha256(b"distill_s1"));
     let bid2 = BehaviorId::new(sha256(b"distill_s2"));
     let mdl_parent = MdlReport {
@@ -1888,8 +1913,6 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         .unwrap();
     let existing_stdlib = cas.verify_verified_stdlib(kid).unwrap().unwrap();
 
-    // 2a. Reusing bid1 from `existing.manifest.spec_behavior_ids` without baseline
-    //     `stdlib_digest == Some(existing.receipt_id)` MUST be rejected!
     assert!(
         validate_append_baseline_reuse(&existing_stdlib, "s1", bid1, None)
             .unwrap_err()
@@ -1905,9 +1928,6 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
             .is_ok()
     );
 
-    // 2b. Free-riding on `ParentLib` (size 400) by new specs whose baselines had
-    //     `stdlib_digest == None`: charging `ParentLib` pushes after_total (200 + 400 = 600)
-    //     >= before_total (500) -> REJECTED!
     let parent_ref_export = concat!(
         "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"ParentLib\"}}\n",
         "{\"in\":2,\"str\":{\"pre\":1,\"str\":\"parent_lemma\"}}\n",
@@ -1932,8 +1952,6 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
     .expect_err("free-riding on ParentLib must be rejected when charged size breaks MDL");
     assert!(err_free.contains("ParentLib(400)"), "got: {err_free}");
 
-    // 2c. When strict compression STILL holds after charging `ParentLib` ONCE (not twice!),
-    //     after_total increases by 400 (once) and succeeds!
     let mut mdl_still_compresses = MdlReport {
         lib_name: "GoodExt".to_string(),
         lib_size: 20,
@@ -1953,7 +1971,6 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
     assert_eq!(mdl_still_compresses.after_total, 600);
     assert_eq!(mdl_still_compresses.saved_units, 300);
 
-    // 2d. When baseline ALREADY recorded `parent_rcpt_id`, ParentLib is NOT double-charged!
     let mut mdl_already_paid = MdlReport {
         lib_name: "GoodExt2".to_string(),
         lib_size: 20,
@@ -1975,7 +1992,6 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
     assert!(charged_none.is_empty());
     assert_eq!(mdl_already_paid.after_total, 200);
 
-    // 3. HIGH #5: `--composition-style` consistency & `Modular` relocatable symbol verification!
     let comp_path = repo.join("comp_style.wrela");
     fs::write(
         &comp_path,
@@ -1984,7 +2000,6 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
     .unwrap();
     let (_, comp_checked) = load_and_check_spec(&comp_path, &repo).unwrap();
 
-    // Pure & Machine allow ONLY Standalone; Compose defaults to Fused and rejects Standalone.
     assert_eq!(
         resolve_composition_style(&rl_checked.lowered, None).unwrap(),
         CompositionStyle::Standalone
@@ -2009,14 +2024,17 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
             .contains("standalone")
     );
 
-    // `verify_modular_composition_export` rejects exports without relocatable symbols and accepts valid ones!
     let plain_export = b"{\"in\":1,\"str\":{\"pre\":0,\"str\":\"Wrela\"}}\n";
     assert!(
         verify_modular_composition_export(plain_export)
             .unwrap_err()
             .contains("RelocatableContract")
     );
-    for sym in ["RelocatableContract", "relocatable_call_lemma", "relocatable_call_lemma_getReg"] {
+    for sym in [
+        "RelocatableContract",
+        "relocatable_call_lemma",
+        "relocatable_call_lemma_getReg",
+    ] {
         let modular_export = format!(
             "{{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"Wrela\"}}}}\n\
                  {{\"in\":2,\"str\":{{\"pre\":1,\"str\":\"Constitution\"}}}}\n\
@@ -2027,11 +2045,7 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
             .unwrap_or_else(|e| panic!("symbol {sym} must satisfy modular verification: {e}"));
     }
 
-    // End-to-end CLI check on Compose spec with a K1 checker returning 0:
-    //   - rejects `--composition-style standalone`
-    //   - defaults to `Fused` when omitted
-    //   - accepts `--composition-style modular`
-    let k1_ok_words = [0x0000_0513u32, 0x0000_8067u32]; // addi a0, x0, 0; ret
+    let k1_ok_words = [0x0000_0513u32, 0x0000_8067u32];
     let k1_ok_bytes = encode_program_bytes(&k1_ok_words);
     let k1_ok_dig = sha256(&k1_ok_bytes);
     let k1_rcpt = AdmissionReceipt::new(
@@ -2087,7 +2101,6 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
     .expect_err("compose spec MUST reject --composition-style standalone");
     assert!(err_comp_standalone.contains("standalone"), "got: {err_comp_standalone}");
 
-    // Omitting `--composition-style` on compose spec defaults to `Fused`!
     run_cli_args(&[
         "admit",
         "--spec",
@@ -2109,7 +2122,6 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         .unwrap();
     assert_eq!(resolved_comp.receipt.body.composition_style, CompositionStyle::Fused);
 
-    // Explicit `--composition-style modular` on compose spec succeeds and records Modular niche!
     run_cli_args(&[
         "admit",
         "--spec",

@@ -1,13 +1,17 @@
-use super::*;
-use crate::cas::{AdmissionReceipt, ReceiptBody, ReceiptKind, ReceiptTelemetry};
-use crate::elf::encode_program_bytes;
-use crate::policy::{CompositionStyle, classify_rv64_niche};
+use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use wrela_spec::{CostBound, CostVec, sha256};
+
+use wrela_dst::*;
+use wrela_gate::cas::{AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry};
+use wrela_gate::elf::encode_program_bytes;
+use wrela_gate::kernel_id::KernelId;
+use wrela_gate::policy::{CompositionStyle, classify_rv64_niche};
+use wrela_serve::validate_state_domain;
+use wrela_spec::{CheckedSpec, CostBound, CostVec, check_bytes, sha256};
 
 static DST_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
-const DEFAULTS: &[u8] = include_bytes!("../../../../wrela/defaults.wrela");
+const DEFAULTS: &[u8] = include_bytes!("../../../wrela/defaults.wrela");
 
 fn temp_dir(tag: &str) -> PathBuf {
     let seq = DST_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -91,7 +95,6 @@ const ECHO_LEDGER_SPEC: &str = r#"
         }
     "#;
 
-/// Real RV64IM bytecode implementing `echo_ledger_dst` (4 balances + `audit` effect).
 fn echo_ledger_words() -> Vec<u32> {
     let add = |rd, rs1, rs2| enc_r(0x00, rs2, rs1, 0x0, rd);
     let sub = |rd, rs1, rs2| enc_r(0x20, rs2, rs1, 0x0, rd);
@@ -100,57 +103,40 @@ fn echo_ledger_words() -> Vec<u32> {
     let bltu = |rs1, rs2, off| enc_b(0x6, rs1, rs2, off);
     let bgeu = |rs1, rs2, off| enc_b(0x7, rs1, rs2, off);
 
-    // First copy all 4 state words from IN_BASE (a0=x10) to OUT_BASE (a6=x16).
-    // Reject label is at index 33.
     let mut p = Vec::new();
-    // 0..7: copy 4 words to OUT_BASE
     for k in 0..4 {
         p.push(enc_ld(5, 10, k * 8));
         p.push(enc_sd(16, 5, k * 8));
     }
-    // 8: bne a2 (cmd), x0 -> reject (33)
     p.push(bne(12, 0, (33 - 8) * 4));
-    // 9: addi t0, x0, 4
     p.push(enc_addi(5, 0, 4));
-    // 10: bgeu a3 (src), t0 -> reject (33)
     p.push(bgeu(13, 5, (33 - 10) * 4));
-    // 11: bgeu a4 (dst), t0 -> reject (33)
     p.push(bgeu(14, 5, (33 - 11) * 4));
-    // 12: beq a3, a4 -> reject (33)
     p.push(beq(13, 14, (33 - 12) * 4));
-    // 13..15: load bal[src] into t1 (x6)
-    p.push(enc_slli(7, 13, 3)); // 13: t2 = src * 8
-    p.push(add(7, 16, 7));      // 14: t2 = OUT_BASE + src * 8
-    p.push(enc_ld(6, 7, 0));    // 15: t1 = bal[src]
-    // 16: bltu t1, a5 (amt) -> reject (33) (require amt <= bal[src])
+    p.push(enc_slli(7, 13, 3));
+    p.push(add(7, 16, 7));
+    p.push(enc_ld(6, 7, 0));
     p.push(bltu(6, 15, (33 - 16) * 4));
-    // 17..19: load bal[dst] into t3 (x28), addr in t4 (x29)
-    p.push(enc_slli(29, 14, 3)); // 17: t4 = dst * 8
-    p.push(add(29, 16, 29));     // 18: t4 = OUT_BASE + dst * 8
-    p.push(enc_ld(28, 29, 0));   // 19: t3 = bal[dst]
-    // 20: t5 (x30) = bal[dst] + amt
-    p.push(add(30, 28, 15));     // 20
-    // 21: bltu t5, t3 -> reject (33) (no overflow: bal[dst] + amt >= bal[dst])
+    p.push(enc_slli(29, 14, 3));
+    p.push(add(29, 16, 29));
+    p.push(enc_ld(28, 29, 0));
+    p.push(add(30, 28, 15));
     p.push(bltu(30, 28, (33 - 21) * 4));
-    // 22..24: store updated balances
-    p.push(sub(6, 6, 15));       // 22: t1 = bal[src] - amt
-    p.push(enc_sd(7, 6, 0));     // 23: OUT[src] = t1
-    p.push(enc_sd(29, 30, 0));   // 24: OUT[dst] = t5
-    // 25..28: emit audit(src, dst, amt) at EFFECT_BASE (a7=x17)
-    p.push(enc_sd(17, 0, 0));    // 25: tag = 0
-    p.push(enc_sd(17, 13, 8));   // 26: arg0 = src
-    p.push(enc_sd(17, 14, 16));  // 27: arg1 = dst
-    p.push(enc_sd(17, 15, 24));  // 28: arg2 = amt
-    // 29..32: return status=0, reply=0, effect_count=1
-    p.push(enc_addi(10, 0, 0));  // 29
-    p.push(enc_addi(11, 0, 0));  // 30
-    p.push(enc_addi(12, 0, 1));  // 31
-    p.push(RET);                 // 32
-    // 33..36: reject (status=1, reply=0, effect_count=0)
-    p.push(enc_addi(10, 0, 1));  // 33
-    p.push(enc_addi(11, 0, 0));  // 34
-    p.push(enc_addi(12, 0, 0));  // 35
-    p.push(RET);                 // 36
+    p.push(sub(6, 6, 15));
+    p.push(enc_sd(7, 6, 0));
+    p.push(enc_sd(29, 30, 0));
+    p.push(enc_sd(17, 0, 0));
+    p.push(enc_sd(17, 13, 8));
+    p.push(enc_sd(17, 14, 16));
+    p.push(enc_sd(17, 15, 24));
+    p.push(enc_addi(10, 0, 0));
+    p.push(enc_addi(11, 0, 0));
+    p.push(enc_addi(12, 0, 1));
+    p.push(RET);
+    p.push(enc_addi(10, 0, 1));
+    p.push(enc_addi(11, 0, 0));
+    p.push(enc_addi(12, 0, 0));
+    p.push(RET);
     p
 }
 
@@ -231,18 +217,15 @@ fn dst_reproducible_seeded_replay_with_faults_and_crash_recovery() {
         allow_budget_mismatch: false,
     };
 
-    // Same seed MUST produce bit-for-bit identical trace_digest and final_state!
     let r1 = run_dst(&checked, &cas, kid, &cfg).expect("first DST run must succeed");
     let r2 = run_dst(&checked, &cas, kid, &cfg).expect("second DST run must succeed");
     assert_eq!(r1.trace_digest, r2.trace_digest);
     assert_eq!(r1.final_state, r2.final_state);
     assert_eq!(r1, r2);
 
-    // Wrapping sum conserved at 400 across every step and pre/post-fsync crash!
     let sum: u64 = r1.final_state.iter().fold(0u64, |a, &x| a.wrapping_add(x));
     assert_eq!(sum, 400);
 
-    // Fault injectors actually fired under non-zero rates!
     assert!(r1.executed > 0);
     assert!(r1.accepted > 0);
     assert!(r1.rejected > 0);
@@ -252,7 +235,6 @@ fn dst_reproducible_seeded_replay_with_faults_and_crash_recovery() {
     assert!(r1.pre_fsync_crashes + r1.post_fsync_crashes > 0);
     assert!(r1.invariants_checked >= r1.executed);
 
-    // Different seed also runs cleanly and yields a distinct trace_digest!
     let cfg_other = DstConfig {
         seed: 9999,
         ..cfg
@@ -269,7 +251,6 @@ fn dst_reproducible_seeded_replay_with_faults_and_crash_recovery() {
 
 #[test]
 fn audit_m7_l10_real_lowered_invariants_ephemeral_bal_and_splitmix_u64_max() {
-    // 1. LOW #10b: SplitMix64::gen_range(0, u64::MAX) does not overflow!
     let mut rng = SplitMix64::new(777);
     for _ in 0..32 {
         let _ = rng.gen_range(0, u64::MAX);
@@ -282,10 +263,6 @@ fn audit_m7_l10_real_lowered_invariants_ephemeral_bal_and_splitmix_u64_max() {
     let cas = CasStore::new(dir.join(".cas"));
     let kid = KernelId::new(sha256(b"dst_m7_kid"));
 
-    // 2. Ephemeral `bal` array + real lowered invariant `tokens <= 10`:
-    //    - Good binary modifies ephemeral `bal[0]` and keeps `tokens <= 10` -> passes under high
-    //      crash rate (ephemeral `bal` resets to 0 on crash with ZERO false-positive sum drift!).
-    //    - Buggy binary sets `tokens = 11` -> caught immediately by real lowered invariant!
     let eph_bal_spec = r#"
             machine eph_bal_limiter {
               param cap : U64 = 10
@@ -302,12 +279,11 @@ fn audit_m7_l10_real_lowered_invariants_ephemeral_bal_and_splitmix_u64_max() {
             }
         "#;
     let checked = check_bytes(eph_bal_spec.as_bytes(), DEFAULTS).unwrap();
-    // Good binary: always sets OUT = [tokens (unchanged or 5), bal[0]+1, bal[1]], status=0, effects=0.
     let good_words = vec![
-        enc_addi(5, 0, 5), // t0 = 5 (<= 10)
-        enc_ld(6, 10, 8),  // t1 = bal[0]
-        enc_addi(6, 6, 1), // t1 += 1 (mutates ephemeral bal sum!)
-        enc_ld(7, 10, 16), // t2 = bal[1]
+        enc_addi(5, 0, 5),
+        enc_ld(6, 10, 8),
+        enc_addi(6, 6, 1),
+        enc_ld(7, 10, 16),
         enc_sd(16, 5, 0),
         enc_sd(16, 6, 8),
         enc_sd(16, 7, 16),
@@ -335,10 +311,9 @@ fn audit_m7_l10_real_lowered_invariants_ephemeral_bal_and_splitmix_u64_max() {
     .expect("ephemeral bal resetting on crash must NOT cause false-positive sum drift");
     assert!(rep.pre_fsync_crashes + rep.post_fsync_crashes > 0);
 
-    // Buggy binary violating `tokens <= 10` (writes tokens = 11) MUST be caught by DST!
     let cas_bad = CasStore::new(dir.join(".cas_bad"));
     let bad_words = vec![
-        enc_addi(5, 0, 11), // violates tokens <= 10!
+        enc_addi(5, 0, 11),
         enc_sd(16, 5, 0),
         enc_sd(16, 0, 8),
         enc_sd(16, 0, 16),
@@ -369,7 +344,6 @@ fn audit_m7_l10_real_lowered_invariants_ephemeral_bal_and_splitmix_u64_max() {
         "got: {err_inv}"
     );
 
-    // 3. `derive_dst_init_state` produces an in-domain state validated by `validate_state_domain`!
     let capped_bal_spec = r#"
             machine capped_bal {
               state durable bal : Array<U64>[2]
@@ -385,8 +359,6 @@ fn audit_m7_l10_real_lowered_invariants_ephemeral_bal_and_splitmix_u64_max() {
     validate_state_domain(&capped_checked.lowered, &derived)
         .expect("derive_dst_init_state must generate an in-domain state");
 
-    // 4. Compose with `taken` bitset and `bal` array whose real invariant does NOT equal
-    //    hardcoded `bal[1] == popcount(taken) * 10` passes without false positives!
     let custom_comp = r#"
             machine c_s {
               state durable taken : Bitset<4> = 0
@@ -411,7 +383,6 @@ fn audit_m7_l10_real_lowered_invariants_ephemeral_bal_and_splitmix_u64_max() {
         "#;
     let comp_checked = check_bytes(custom_comp.as_bytes(), DEFAULTS).unwrap();
     let cas_comp = CasStore::new(dir.join(".cas_comp"));
-    // Identity binary preserving state [taken, bal0, bal1] with status=0, effects=0
     let id_words = vec![
         enc_ld(5, 10, 0),
         enc_sd(16, 5, 0),

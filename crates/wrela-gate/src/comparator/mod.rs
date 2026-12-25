@@ -1,27 +1,29 @@
 //! Six-kernel Lean `--paranoid` comparator bouncer, cone-filtered `leanexport` driver,
 //! fast `try-proof` feedback runner, and Stage-2 `CheckerMode` (`CheckerSound`) support.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use wrela_spec::{
     CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CostBound, Digest, LEAN_SPECIAL_CONSTS,
     LoweredSpec, MAX_PROGRAM_WORDS, PERMITTED_AXIOMS, encode_cost_bound_wire, encode_spec_wire,
+    sha256,
 };
 
-use crate::cas::{CasError, CasStore};
+use crate::cas::{CasError, CasStore, atomic_write};
 use crate::elf::MAX_INPUT_WORDS;
 use crate::json::{JsonValue, parse_json};
-use crate::kernel_id::KernelId;
+use crate::kernel_id::{EXCLUDED_DIFF_RUNNER_PATH, KernelId, kernel_identity_digest};
+use crate::zstd_codec::{is_zstd_bytes, zstd_compress};
 
 /// Minimum number of independent proof kernels required for `--paranoid` admission.
 pub const MIN_PARANOID_KERNELS: usize = 6;
@@ -35,10 +37,9 @@ const DEFAULT_COMPARATOR_TIMEOUT: Duration = Duration::from_secs(300);
 mod inspect;
 
 pub use self::inspect::{
-    check_stdlib_source_forbidden_constructs, export_references_any_const,
-    validate_stdlib_module_name, verify_export_axioms_permitted,
+    InspectedStdlibModule, check_stdlib_source_forbidden_constructs, export_references_any_const,
+    inspect_stdlib_module_sandboxed, validate_stdlib_module_name, verify_export_axioms_permitted,
 };
-use self::inspect::inspect_stdlib_module_sandboxed;
 
 /// Definition hole names for Stage-2 `CheckerSound` challenge files.
 pub const CHECKER_DEF_NAMES: &[&str] = &["checkerWords", "checkerCostBound"];
@@ -64,6 +65,49 @@ pub const COMPILER_THEOREM_NAMES: &[&str] = &[
 
 static TEMP_COMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static LAKE_BUILD_LOCK: Mutex<()> = Mutex::new(());
+static BASE_CONE_BUILD_LOCK: Mutex<()> = Mutex::new(());
+static TRUSTED_LEAN_ENV_CACHE: OnceLock<Mutex<BTreeMap<PathBuf, TrustedLeanEnv>>> = OnceLock::new();
+static BASE_CONE_CACHE: OnceLock<Mutex<BTreeMap<(PathBuf, KernelId), BaseConeCacheInfo>>> =
+    OnceLock::new();
+
+/// Bundled independent kernels run in parallel alongside `lake comparator` / `lake check`
+/// (which runs `Lean default`, `compare_statements`, and `check_axioms`).
+/// Matches `Lake/CLI/Check.lean:871-879` verbatim.
+pub const BUNDLED_PARALLEL_KERNELS: &[(&str, &str, &[&str], bool)] = &[
+    (
+        "Lean paranoid",
+        "leanchecker-paranoid",
+        &["--silent", "--from-export"],
+        false,
+    ),
+    ("lean4lean", "lean4lean", &["--import"], false),
+    ("nanoda", "nanoda_bin", &[], true),
+    ("con-leche", "con-leche", &["--jobs=2"], false),
+    ("con-ron", "con-ron", &["--jobs=2"], false),
+];
+
+/// Root constants exported from `Wrela.Constitution.Bridge` for the per-`kernel_id`
+/// cached base cone stored under `.wrela-runtime/cache/<kernel_id>/base_cone.ndjson.zst`.
+pub const BASE_CONE_ROOT_CONSTS: &[&str] = &[
+    "Wrela.Constitution.TotalCorrect",
+    "Wrela.Constitution.WithinBudget",
+    "Wrela.Constitution.NonVacuous",
+    "Wrela.Constitution.CheckerSound",
+    "Wrela.Constitution.CompilerSound",
+    "Wrela.Constitution.CostBound",
+];
+
+/// Verified metadata for a cached per-`kernel_id` `Wrela.Constitution.Bridge` base cone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseConeCacheInfo {
+    pub kernel_id: KernelId,
+    pub zst_path: PathBuf,
+    pub meta_path: PathBuf,
+    pub raw_sha256: Digest,
+    pub raw_bytes: u64,
+    pub zst_sha256: Digest,
+    pub zst_bytes: u64,
+}
 
 /// One stdlib module mounted in topological order (dependencies strictly precede dependents)
 /// inside the sandboxed Lean environment.
@@ -124,7 +168,7 @@ impl CheckerMode {
 
 /// Validates that the chosen `CheckerMode` is permitted under `expected_kernel_id`.
 ///
-/// Fails closed if `VerifiedK1(digest)` is unknown in `.cas/verified/heads/checker/`,
+/// Fails closed if `VerifiedK1(digest)` is unknown in `.cas/heads/checker/`,
 /// tampered, or bound to a different `kernel_id`.
 pub fn verify_checker_mode(
     mode: &CheckerMode,
@@ -487,6 +531,22 @@ pub fn parse_comparator_report_for(
         "Solution",
         expected_defs,
         expected_theorems,
+        MIN_PARANOID_KERNELS,
+    )
+}
+
+fn parse_comparator_base_report_for(
+    json_str: &str,
+    expected_defs: &[&str],
+    expected_theorems: &[&str],
+) -> Result<ComparatorVerdict, ComparatorError> {
+    parse_comparator_report_with_modules(
+        json_str,
+        "Challenge",
+        "Solution",
+        expected_defs,
+        expected_theorems,
+        1,
     )
 }
 
@@ -537,6 +597,7 @@ fn parse_comparator_report_with_modules(
     expected_solution_module: &str,
     expected_defs: &[&str],
     expected_theorems: &[&str],
+    min_kernels: usize,
 ) -> Result<ComparatorVerdict, ComparatorError> {
     let trimmed = json_str.trim();
     if trimmed.is_empty() {
@@ -696,7 +757,7 @@ fn parse_comparator_report_with_modules(
         && config_mismatch.is_none()
         && failure_stage.is_none()
         && mandatory_stage_failure.is_none()
-        && kernels_total >= MIN_PARANOID_KERNELS
+        && kernels_total >= min_kernels
         && kernels_ok == kernels_total;
 
     if !sandboxed {
@@ -712,7 +773,7 @@ fn parse_comparator_report_with_modules(
             failure_reason = Some(cfg_err);
         }
     } else if failure_stage.is_none()
-        && (kernels_total < MIN_PARANOID_KERNELS || kernels_ok != kernels_total)
+        && (kernels_total < min_kernels || kernels_ok != kernels_total)
     {
         accepted = false;
         failure_stage = Some("kernel_reports".to_string());
@@ -734,7 +795,7 @@ fn parse_comparator_report_with_modules(
             ));
         } else {
             failure_reason = Some(format!(
-                "insufficient paranoid kernels: got {kernels_total}, required at least {MIN_PARANOID_KERNELS}"
+                "insufficient paranoid kernels: got {kernels_total}, required at least {min_kernels}"
             ));
         }
     } else if let Some((mstage, mreason)) = mandatory_stage_failure {
@@ -767,6 +828,21 @@ fn parse_comparator_report_with_modules(
 pub fn parse_check_report(
     json_str: &str,
     decls: Vec<String>,
+) -> Result<ComparatorVerdict, ComparatorError> {
+    parse_check_report_with_min(json_str, decls, MIN_PARANOID_KERNELS)
+}
+
+fn parse_check_base_report(
+    json_str: &str,
+    decls: Vec<String>,
+) -> Result<ComparatorVerdict, ComparatorError> {
+    parse_check_report_with_min(json_str, decls, 1)
+}
+
+fn parse_check_report_with_min(
+    json_str: &str,
+    decls: Vec<String>,
+    min_kernels: usize,
 ) -> Result<ComparatorVerdict, ComparatorError> {
     let trimmed = json_str.trim();
     if trimmed.is_empty() {
@@ -864,7 +940,7 @@ pub fn parse_check_report(
         && sandboxed
         && failure_stage.is_none()
         && mandatory_ax_failure.is_none()
-        && kernels_total >= MIN_PARANOID_KERNELS
+        && kernels_total >= min_kernels
         && kernels_ok == kernels_total;
 
     if !sandboxed {
@@ -874,7 +950,7 @@ pub fn parse_check_report(
             failure_reason = Some("lake check executed without bwrap sandbox".to_string());
         }
     } else if failure_stage.is_none()
-        && (kernels_total < MIN_PARANOID_KERNELS || kernels_ok != kernels_total)
+        && (kernels_total < min_kernels || kernels_ok != kernels_total)
     {
         accepted = false;
         failure_stage = Some("kernel_reports".to_string());
@@ -896,7 +972,7 @@ pub fn parse_check_report(
             ));
         } else {
             failure_reason = Some(format!(
-                "insufficient paranoid kernels: got {kernels_total}, required at least {MIN_PARANOID_KERNELS}"
+                "insufficient paranoid kernels: got {kernels_total}, required at least {min_kernels}"
             ));
         }
     } else if let Some((mstage, mreason)) = mandatory_ax_failure {
@@ -958,12 +1034,12 @@ fn extract_stage_output_message(stage_val: &JsonValue) -> String {
 }
 
 /// RAII temporary workspace cleaned up on drop.
-struct TempWorkspace {
+pub struct TempWorkspace {
     dir: PathBuf,
 }
 
 impl TempWorkspace {
-    fn create(prefix: &str) -> Result<Self, ComparatorError> {
+    pub fn create(prefix: &str) -> Result<Self, ComparatorError> {
         let base = std::env::temp_dir();
         for _ in 0..64 {
             let seq = TEMP_COMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -985,7 +1061,7 @@ impl TempWorkspace {
         })
     }
 
-    fn path(&self) -> &Path {
+    pub fn path(&self) -> &Path {
         &self.dir
     }
 }
@@ -1053,12 +1129,12 @@ pub fn collect_stdlib_sources(path: &Path) -> Result<Vec<(String, Vec<u8>)>, Com
 /// Trusted Lean binary paths and environment variables resolved ONCE on the host from `repo_root`
 /// (with zero untrusted code or untrusted modules present), then passed read-only into `bwrap`.
 #[derive(Debug, Clone)]
-struct TrustedLeanEnv {
-    lean_bin: PathBuf,
-    leanexport_bin: Option<PathBuf>,
-    lean_path: String,
-    lean_sysroot: Option<PathBuf>,
-    ld_library_path: Option<String>,
+pub struct TrustedLeanEnv {
+    pub lean_bin: PathBuf,
+    pub leanexport_bin: Option<PathBuf>,
+    pub lean_path: String,
+    pub lean_sysroot: Option<PathBuf>,
+    pub ld_library_path: Option<String>,
 }
 
 impl TrustedLeanEnv {
@@ -1067,7 +1143,7 @@ impl TrustedLeanEnv {
     /// (`<sysroot/lib/lean>:<repo/.lake/build/lib/lean>[:<ro_stdlib_dir>]:<extra_dir>`),
     /// so untrusted modules can NEVER shadow `Init`, `Std`, `Lean`, `Lake`, `Wrela`,
     /// or verified read-only parent stdlib `.olean`s.
-    fn lean_path_with_appended(&self, ro_stdlib_dir: Option<&Path>, extra_dir: &Path) -> String {
+    pub fn lean_path_with_appended(&self, ro_stdlib_dir: Option<&Path>, extra_dir: &Path) -> String {
         let mut parts: Vec<String> = Vec::new();
         if !self.lean_path.is_empty() {
             parts.push(self.lean_path.clone());
@@ -1173,7 +1249,7 @@ impl TrustedLeanEnv {
     }
 }
 
-fn find_exe_on_path(bin: &str) -> Option<PathBuf> {
+pub fn find_exe_on_path(bin: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
         let candidate = dir.join(bin);
@@ -1184,13 +1260,96 @@ fn find_exe_on_path(bin: &str) -> Option<PathBuf> {
     None
 }
 
+fn collect_lean_sources_rec(dir: &Path, rel_prefix: &str, out: &mut Vec<(String, PathBuf)>) -> Result<(), std::io::Error> {
+    for entry_res in fs::read_dir(dir)? {
+        let entry = entry_res?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        let rel = format!("{rel_prefix}/{name}");
+        if path.is_dir() {
+            collect_lean_sources_rec(&path, &rel, out)?;
+        } else if path.is_file() && name.ends_with(".lean") {
+            out.push((rel, path));
+        }
+    }
+    Ok(())
+}
+
+fn file_mtime(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok()?.modified().ok()
+}
+
+/// Returns `true` iff `.lake/build/lib/lean/Wrela/Constitution/Bridge.olean`, `Wrela.olean`,
+/// and every `Wrela/**/*.olean` (excluding `DiffRunner.lean`) exist and are at least as new as
+/// all `Wrela/**/*.lean`, `Wrela.lean`, `lakefile.toml`, `lake-manifest.json`, and `lean-toolchain`.
+pub fn wrela_oleans_fresh(repo_root: &Path) -> bool {
+    let olean_root = repo_root.join(".lake").join("build").join("lib").join("lean");
+    let bridge_olean = olean_root
+        .join("Wrela")
+        .join("Constitution")
+        .join("Bridge.olean");
+    let wrela_olean = olean_root.join("Wrela.olean");
+    let Some(bridge_mtime) = file_mtime(&bridge_olean) else {
+        return false;
+    };
+    let Some(wrela_olean_mtime) = file_mtime(&wrela_olean) else {
+        return false;
+    };
+
+    for fixed in ["Wrela.lean", "lakefile.toml", "lake-manifest.json", "lean-toolchain"] {
+        let Some(src_mtime) = file_mtime(&repo_root.join(fixed)) else {
+            return false;
+        };
+        if src_mtime > bridge_mtime || src_mtime > wrela_olean_mtime {
+            return false;
+        }
+    }
+
+    let wrela_dir = repo_root.join("Wrela");
+    let mut lean_files = Vec::new();
+    if collect_lean_sources_rec(&wrela_dir, "Wrela", &mut lean_files).is_err()
+        || lean_files.is_empty()
+    {
+        return false;
+    }
+
+    for (rel, src_path) in lean_files {
+        if rel == EXCLUDED_DIFF_RUNNER_PATH {
+            continue;
+        }
+        let Some(src_mtime) = file_mtime(&src_path) else {
+            return false;
+        };
+        if src_mtime > bridge_mtime {
+            return false;
+        }
+        let Some(stem) = rel.strip_suffix(".lean") else {
+            return false;
+        };
+        let olean_path = olean_root.join(format!("{stem}.olean"));
+        let Some(olean_mtime) = file_mtime(&olean_path) else {
+            return false;
+        };
+        if src_mtime > olean_mtime {
+            return false;
+        }
+    }
+
+    true
+}
+
 /// Synchronizes `.lake/build/lib/lean/Wrela/**/*.olean` with the exact `.lean` sources hashed
 /// into `kernel_id` BEFORE compiling or verifying any candidate or stdlib module.
+/// Skips spawning `lake build Wrela` whenever `Bridge.olean` and all `Wrela/**/*.olean`
+/// already exist and are strictly fresh relative to all `Wrela/**/*.lean` sources.
 /// Serialized via `LAKE_BUILD_LOCK` so parallel threads never race on `.lake/build`.
 pub fn sync_trusted_wrela_oleans(repo_root: &Path) -> Result<(), ComparatorError> {
     let _guard = LAKE_BUILD_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if wrela_oleans_fresh(repo_root) {
+        return Ok(());
+    }
     let output = Command::new("lake")
         .args(["build", "Wrela"])
         .current_dir(repo_root)
@@ -1206,10 +1365,16 @@ pub fn sync_trusted_wrela_oleans(repo_root: &Path) -> Result<(), ComparatorError
             stderr: combine_process_output(&output),
         });
     }
+    // Invalidate any cached TrustedLeanEnv entry for this repo_root so fresh `.lake/build` paths are picked up.
+    if let Some(cache) = TRUSTED_LEAN_ENV_CACHE.get() {
+        let key = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+        let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+        guard.remove(&key);
+    }
     Ok(())
 }
 
-fn parse_trusted_lean_env_markers(stdout: &str) -> Result<TrustedLeanEnv, ComparatorError> {
+pub fn parse_trusted_lean_env_markers(stdout: &str) -> Result<TrustedLeanEnv, ComparatorError> {
     let mut lean_str: Option<String> = None;
     let mut leanexport_str: Option<String> = None;
     let mut sysroot_str: Option<String> = None;
@@ -1300,41 +1465,251 @@ pub fn find_leanexport(repo_root: &Path) -> Option<PathBuf> {
         .and_then(|env| env.leanexport_bin)
 }
 
-fn resolve_trusted_lean_env(repo_root: &Path) -> Result<TrustedLeanEnv, ComparatorError> {
-    let probe_script = concat!(
-        "lean_bin=\"$(command -v lean || true)\"\n",
-        "leanexport_bin=\"$(command -v leanexport || true)\"\n",
-        "sysroot=\"${LEAN_SYSROOT:-}\"\n",
-        "if [ -z \"$sysroot\" ] && [ -n \"$lean_bin\" ]; then\n",
-        "  sysroot=\"$(\"$lean_bin\" --print-prefix 2>/dev/null || true)\"\n",
-        "fi\n",
-        "printf 'WRELA_ENV_LEAN=%s\\n' \"$lean_bin\"\n",
-        "printf 'WRELA_ENV_LEANEXPORT=%s\\n' \"$leanexport_bin\"\n",
-        "printf 'WRELA_ENV_SYSROOT=%s\\n' \"$sysroot\"\n",
-        "printf 'WRELA_ENV_LEAN_PATH=%s\\n' \"${LEAN_PATH:-}\"\n",
-        "printf 'WRELA_ENV_LD_LIBRARY_PATH=%s\\n' \"${LD_LIBRARY_PATH:-}\"\n",
-    );
-    let output = Command::new("lake")
-        .args(["env", "sh", "-c", probe_script])
-        .current_dir(repo_root)
-        .output()
-        .map_err(|e| ComparatorError::Io {
-            path: Some(repo_root.to_path_buf()),
-            message: format!("failed to resolve trusted Lean environment via `lake env`: {e}"),
-        })?;
+fn try_resolve_trusted_lean_env_fast(repo_root: &Path) -> Option<TrustedLeanEnv> {
+    let toolchain_raw = fs::read_to_string(repo_root.join("lean-toolchain")).ok()?;
+    let toolchain = toolchain_raw.trim();
+    if toolchain.is_empty() {
+        return None;
+    }
+    let packages_dir = repo_root.join(".lake").join("packages");
+    if packages_dir.is_dir() && fs::read_dir(&packages_dir).ok()?.next().is_some() {
+        // External Lake packages present; defer to `lake env` to resolve package LEAN_PATHs.
+        return None;
+    }
+    let project_olean_dir = repo_root.join(".lake").join("build").join("lib").join("lean");
+    if !project_olean_dir.is_dir() {
+        return None;
+    }
 
-    if !output.status.success() {
-        return Err(ComparatorError::LeanBuildFailed {
-            stage: "resolve trusted lake env".to_string(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    let sanitized = toolchain.replace('/', "--").replace(':', "---");
+    let elan_home = std::env::var_os("ELAN_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".elan")))?;
+    let sysroot = elan_home.join("toolchains").join(sanitized);
+    let lean_bin = sysroot.join("bin").join("lean");
+    let std_lib = sysroot.join("lib").join("lean");
+    if !lean_bin.is_file() || !std_lib.is_dir() {
+        return None;
+    }
+    let leanexport_bin = Some(sysroot.join("bin").join("leanexport")).filter(|p| p.is_file());
+
+    let lean_path = std::env::join_paths([&std_lib, &project_olean_dir])
+        .ok()
+        .map(|os| os.to_string_lossy().into_owned())
+        .unwrap_or_else(|| format!("{}:{}", std_lib.display(), project_olean_dir.display()));
+
+    let mut ld_entries = vec![std_lib.clone(), sysroot.join("lib")];
+    let project_lib = repo_root.join(".lake").join("build").join("lib");
+    if project_lib.is_dir() {
+        ld_entries.push(project_lib);
+    }
+    let ld_library_path = std::env::join_paths(&ld_entries)
+        .ok()
+        .map(|os| os.to_string_lossy().into_owned());
+
+    Some(TrustedLeanEnv {
+        lean_bin,
+        leanexport_bin,
+        lean_path,
+        lean_sysroot: Some(sysroot),
+        ld_library_path,
+    })
+}
+
+pub fn resolve_trusted_lean_env(repo_root: &Path) -> Result<TrustedLeanEnv, ComparatorError> {
+    let key = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+    let cache = TRUSTED_LEAN_ENV_CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    {
+        let guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(env) = guard.get(&key) {
+            return Ok(env.clone());
+        }
+    }
+
+    let resolved = if let Some(fast) = try_resolve_trusted_lean_env_fast(&key) {
+        fast
+    } else {
+        let probe_script = concat!(
+            "lean_bin=\"$(command -v lean || true)\"\n",
+            "leanexport_bin=\"$(command -v leanexport || true)\"\n",
+            "sysroot=\"${LEAN_SYSROOT:-}\"\n",
+            "if [ -z \"$sysroot\" ] && [ -n \"$lean_bin\" ]; then\n",
+            "  sysroot=\"$(\"$lean_bin\" --print-prefix 2>/dev/null || true)\"\n",
+            "fi\n",
+            "printf 'WRELA_ENV_LEAN=%s\\n' \"$lean_bin\"\n",
+            "printf 'WRELA_ENV_LEANEXPORT=%s\\n' \"$leanexport_bin\"\n",
+            "printf 'WRELA_ENV_SYSROOT=%s\\n' \"$sysroot\"\n",
+            "printf 'WRELA_ENV_LEAN_PATH=%s\\n' \"${LEAN_PATH:-}\"\n",
+            "printf 'WRELA_ENV_LD_LIBRARY_PATH=%s\\n' \"${LD_LIBRARY_PATH:-}\"\n",
+        );
+        let output = Command::new("lake")
+            .args(["env", "sh", "-c", probe_script])
+            .current_dir(&key)
+            .output()
+            .map_err(|e| ComparatorError::Io {
+                path: Some(key.clone()),
+                message: format!("failed to resolve trusted Lean environment via `lake env`: {e}"),
+            })?;
+
+        if !output.status.success() {
+            return Err(ComparatorError::LeanBuildFailed {
+                stage: "resolve trusted lake env".to_string(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            });
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        parse_trusted_lean_env_markers(&stdout)?
+    };
+
+    let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+    guard.insert(key, resolved.clone());
+    Ok(resolved)
+}
+
+/// Ensures the exported `Wrela.Constitution.Bridge` base cone for `kernel_id` is cached
+/// and SHA-256 verified at `<repo_root>/.wrela-runtime/cache/<kernel_id>/base_cone.ndjson.zst`
+/// (strictly outside `.cas/`).
+pub fn ensure_base_cone_cache(
+    repo_root: &Path,
+    kernel_id: KernelId,
+    env: &TrustedLeanEnv,
+) -> Result<BaseConeCacheInfo, ComparatorError> {
+    let key_root = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+    let mem_cache = BASE_CONE_CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    {
+        let guard = mem_cache.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(info) = guard.get(&(key_root.clone(), kernel_id))
+            && info.zst_path.is_file()
+            && info.meta_path.is_file()
+        {
+            return Ok(info.clone());
+        }
+    }
+
+    let _build_guard = BASE_CONE_BUILD_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+
+    let cache_dir = key_root
+        .join(".wrela-runtime")
+        .join("cache")
+        .join(kernel_id.to_hex());
+    let zst_path = cache_dir.join("base_cone.ndjson.zst");
+    let meta_path = cache_dir.join("base_cone.meta.json");
+
+    if zst_path.is_file()
+        && meta_path.is_file()
+        && let Ok(meta_text) = fs::read_to_string(&meta_path)
+        && let Ok(val) = parse_json(&meta_text)
+        && val.req_u64("schema_version").ok() == Some(1)
+        && val.req_str("kernel_id").ok() == Some(kernel_id.to_hex().as_str())
+        && val.req_str("module").ok() == Some("Wrela.Constitution.Bridge")
+        && let (Ok(raw_hex), Ok(raw_bytes), Ok(zst_hex), Ok(zst_bytes_len)) = (
+            val.req_str("raw_sha256"),
+            val.req_u64("raw_bytes"),
+            val.req_str("zst_sha256"),
+            val.req_u64("zst_bytes"),
+        )
+        && let (Ok(raw_sha256), Ok(zst_sha256)) =
+            (Digest::from_hex(raw_hex), Digest::from_hex(zst_hex))
+        && let Ok(disk_zst) = fs::read(&zst_path)
+        && disk_zst.len() as u64 == zst_bytes_len
+        && is_zstd_bytes(&disk_zst)
+        && sha256(&disk_zst) == zst_sha256
+    {
+        let info = BaseConeCacheInfo {
+            kernel_id,
+            zst_path,
+            meta_path,
+            raw_sha256,
+            raw_bytes,
+            zst_sha256,
+            zst_bytes: zst_bytes_len,
+        };
+        let mut guard = mem_cache.lock().unwrap_or_else(|p| p.into_inner());
+        guard.insert((key_root, kernel_id), info.clone());
+        return Ok(info);
+    }
+
+    // Export Wrela.Constitution.Bridge base cone and persist zstd + SHA-256 verification metadata.
+    let leanexport_bin = env.leanexport_bin.as_ref().ok_or_else(|| {
+        ComparatorError::ExportFailed {
+            module: "Wrela.Constitution.Bridge".to_string(),
+            stderr: "`leanexport` binary not found in trusted Lean env".to_string(),
+        }
+    })?;
+    let mut cmd = Command::new(leanexport_bin);
+    cmd.arg("Wrela.Constitution.Bridge").arg("--");
+    let mut seen = BTreeSet::new();
+    for &c in LEAN_SPECIAL_CONSTS {
+        if seen.insert(c) {
+            cmd.arg(c);
+        }
+    }
+    for &r in BASE_CONE_ROOT_CONSTS {
+        if seen.insert(r) {
+            cmd.arg(r);
+        }
+    }
+    cmd.current_dir(&key_root)
+        .env("LEAN_PATH", &env.lean_path)
+        .env("PATH", env.sandbox_path_env());
+    if let Some(ref sysroot) = env.lean_sysroot {
+        cmd.env("LEAN_SYSROOT", sysroot);
+    }
+    if let Some(ref ld) = env.ld_library_path {
+        cmd.env("LD_LIBRARY_PATH", ld);
+    }
+    let output = cmd.output().map_err(|e| ComparatorError::Io {
+        path: Some(key_root.clone()),
+        message: format!("failed to export Wrela.Constitution.Bridge base cone: {e}"),
+    })?;
+    if !output.status.success() || output.stdout.is_empty() {
+        return Err(ComparatorError::ExportFailed {
+            module: "Wrela.Constitution.Bridge".to_string(),
+            stderr: combine_process_output(&output),
         });
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_trusted_lean_env_markers(&stdout)
+    let raw_ndjson = output.stdout;
+    let raw_sha256 = sha256(&raw_ndjson);
+    let raw_bytes = raw_ndjson.len() as u64;
+    let zst_bytes_vec = zstd_compress(&raw_ndjson).map_err(|e| ComparatorError::Io {
+        path: Some(zst_path.clone()),
+        message: format!("failed to compress base cone with zstd: {e}"),
+    })?;
+    let zst_sha256 = sha256(&zst_bytes_vec);
+    let zst_bytes = zst_bytes_vec.len() as u64;
+
+    atomic_write(&zst_path, &zst_bytes_vec).map_err(ComparatorError::Cas)?;
+    let meta_json = JsonValue::object(vec![
+        ("schema_version", JsonValue::Uint(1)),
+        ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
+        ("module", JsonValue::from("Wrela.Constitution.Bridge")),
+        ("raw_sha256", JsonValue::Str(raw_sha256.to_hex())),
+        ("raw_bytes", JsonValue::Uint(raw_bytes)),
+        ("zst_sha256", JsonValue::Str(zst_sha256.to_hex())),
+        ("zst_bytes", JsonValue::Uint(zst_bytes)),
+    ]);
+    atomic_write(&meta_path, meta_json.to_pretty_string().as_bytes())
+        .map_err(ComparatorError::Cas)?;
+
+    let info = BaseConeCacheInfo {
+        kernel_id,
+        zst_path,
+        meta_path,
+        raw_sha256,
+        raw_bytes,
+        zst_sha256,
+        zst_bytes,
+    };
+    let mut guard = mem_cache.lock().unwrap_or_else(|p| p.into_inner());
+    guard.insert((key_root, kernel_id), info.clone());
+    Ok(info)
 }
 
-fn build_bwrap_args(
+pub fn build_bwrap_args(
     work_dir: &Path,
     writable: bool,
     readable_paths: &[PathBuf],
@@ -1415,7 +1790,7 @@ fn build_bwrap_args(
     bwrap_args
 }
 
-pub(crate) fn wait_with_timeout(
+pub fn wait_with_timeout(
     mut child: std::process::Child,
     work_dir: &Path,
     timeout: Duration,
@@ -1488,12 +1863,30 @@ pub(crate) fn wait_with_timeout(
 /// - binds `work_dir` writable ONLY when `writable == true` (read-only otherwise),
 /// - isolates all namespaces (`--unshare-all --new-session --die-with-parent`),
 /// - enforces a wall-clock timeout.
-pub(crate) fn run_in_bwrap_sandbox(
+pub fn run_in_bwrap_sandbox(
     work_dir: &Path,
     writable: bool,
     readable_paths: &[PathBuf],
     args: &[&OsStr],
     envs: &[(&str, &str)],
+) -> Result<Output, ComparatorError> {
+    run_in_bwrap_sandbox_with_timeout(
+        work_dir,
+        writable,
+        readable_paths,
+        args,
+        envs,
+        DEFAULT_SANDBOX_TIMEOUT,
+    )
+}
+
+pub fn run_in_bwrap_sandbox_with_timeout(
+    work_dir: &Path,
+    writable: bool,
+    readable_paths: &[PathBuf],
+    args: &[&OsStr],
+    envs: &[(&str, &str)],
+    timeout: Duration,
 ) -> Result<Output, ComparatorError> {
     let bwrap_bin = find_exe_on_path("bwrap").ok_or_else(|| ComparatorError::Io {
         path: Some(work_dir.to_path_buf()),
@@ -1512,7 +1905,230 @@ pub(crate) fn run_in_bwrap_sandbox(
             path: Some(work_dir.to_path_buf()),
             message: format!("failed to invoke `bwrap` sandbox: {e}"),
         })?;
-    wait_with_timeout(child, work_dir, DEFAULT_SANDBOX_TIMEOUT)
+    wait_with_timeout(child, work_dir, timeout)
+}
+
+/// Builds the exact `nanoda_bin` JSON configuration matching `Lake/CLI/Check.lean:565-573`.
+pub fn build_nanoda_config_json(solution_export_path: &Path) -> JsonValue {
+    let num_threads = std::env::var("LEAN_NUM_THREADS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .map(|n| n.clamp(1, 4))
+        .unwrap_or(2);
+    JsonValue::object(vec![
+        ("use_stdin", JsonValue::Bool(false)),
+        (
+            "export_file_path",
+            JsonValue::Str(solution_export_path.display().to_string()),
+        ),
+        (
+            "permitted_axioms",
+            JsonValue::Array(
+                PERMITTED_AXIOMS
+                    .iter()
+                    .map(|&a| JsonValue::from(a))
+                    .collect(),
+            ),
+        ),
+        ("unpermitted_axiom_hard_error", JsonValue::Bool(false)),
+        ("num_threads", JsonValue::Uint(num_threads)),
+        ("nat_extension", JsonValue::Bool(true)),
+        ("string_extension", JsonValue::Bool(true)),
+    ])
+}
+
+/// Runs one of the 5 bundled independent kernels inside our hardened read-only `bwrap`
+/// sandbox, matching `Lake/CLI/Check.lean:560-631` (`LEAN_ABORT_ON_PANIC=1`, read-only
+/// mounts, `--unshare-all`, `nanoda` config JSON).
+fn run_bundled_kernel_sandboxed(
+    env: &TrustedLeanEnv,
+    work_dir: &Path,
+    spec: (&str, &str, &[&str], bool),
+    solution_export_path: &Path,
+    nanoda_config_path: &Path,
+) -> Result<KernelDetail, ComparatorError> {
+    let (kernel_name, exe_name, extra_args, is_nanoda) = spec;
+    let Some(ref sysroot) = env.lean_sysroot else {
+        return Ok(KernelDetail {
+            name: kernel_name.to_string(),
+            passed: false,
+            judgement: "failure".to_string(),
+            message: format!("missing LEAN_SYSROOT; cannot locate bundled kernel '{exe_name}'"),
+        });
+    };
+    let kernel_exe = sysroot.join("bin").join(exe_name);
+    if !kernel_exe.is_file() {
+        return Ok(KernelDetail {
+            name: kernel_name.to_string(),
+            passed: false,
+            judgement: "failure".to_string(),
+            message: format!(
+                "missing bundled kernel binary '{}' at {}",
+                exe_name,
+                kernel_exe.display()
+            ),
+        });
+    }
+
+    let mut args: Vec<&OsStr> = Vec::with_capacity(extra_args.len() + 2);
+    args.push(kernel_exe.as_os_str());
+    for &a in extra_args {
+        args.push(OsStr::new(a));
+    }
+    if is_nanoda {
+        args.push(nanoda_config_path.as_os_str());
+    } else {
+        args.push(solution_export_path.as_os_str());
+    }
+
+    let lean_threads = std::env::var("LEAN_NUM_THREADS")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "2".to_string());
+    let path_env = env.sandbox_path_env();
+    let mut env_owned: Vec<(&'static str, String)> = vec![
+        ("PATH", path_env),
+        ("LEAN_ABORT_ON_PANIC", "1".to_string()),
+        ("LEAN_NUM_THREADS", lean_threads),
+    ];
+    if let Some(ref ld) = env.ld_library_path {
+        env_owned.push(("LD_LIBRARY_PATH", ld.clone()));
+    }
+    let env_refs: Vec<(&str, &str)> = env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let readable = env.sandbox_readable_paths(&[]);
+
+    // Strictly read-only (`writable = false`) hardened `bwrap` sandbox.
+    match run_in_bwrap_sandbox_with_timeout(
+        work_dir,
+        false,
+        &readable,
+        &args,
+        &env_refs,
+        DEFAULT_COMPARATOR_TIMEOUT,
+    ) {
+        Ok(output) => {
+            if output.status.success() {
+                Ok(KernelDetail {
+                    name: kernel_name.to_string(),
+                    passed: true,
+                    judgement: "success".to_string(),
+                    message: String::new(),
+                })
+            } else {
+                let msg = combine_process_output(&output);
+                let reason = if msg.trim().is_empty() {
+                    format!("{kernel_name} exited with {:?}", output.status.code())
+                } else {
+                    msg.trim().to_string()
+                };
+                Ok(KernelDetail {
+                    name: kernel_name.to_string(),
+                    passed: false,
+                    judgement: "failure".to_string(),
+                    message: reason,
+                })
+            }
+        }
+        Err(ComparatorError::LeanBuildFailed { stage, stderr }) => Ok(KernelDetail {
+            name: kernel_name.to_string(),
+            passed: false,
+            judgement: "failure".to_string(),
+            message: format!("{stage}: {stderr}"),
+        }),
+        Err(err) => Err(err),
+    }
+}
+
+/// Aggregates the base `lake comparator` / `lake check` verdict (`compare_statements`,
+/// `check_axioms`, `Lean default`, `sandboxed`) with the 5 parallel sandboxed bundled
+/// kernel verdicts into a strict 6/6 `ComparatorVerdict`.
+pub fn merge_parallel_kernel_verdicts(
+    mut base: ComparatorVerdict,
+    base_exit_ok: bool,
+    base_exit_code: Option<i32>,
+    base_stderr: &str,
+    extra_kernels: Vec<KernelDetail>,
+) -> Result<ComparatorVerdict, ComparatorError> {
+    if !base_exit_ok {
+        base.accepted = false;
+        if base.failure_stage.is_none() {
+            base.failure_stage = Some("process_exit".to_string());
+            base.failure_reason = Some(format!(
+                "lake verifier exited with non-zero status {base_exit_code:?}: {}",
+                base_stderr.trim()
+            ));
+        }
+    }
+
+    let mut all_kernels = base.kernel_details;
+    let mut seen: BTreeSet<String> = all_kernels.iter().map(|k| k.name.clone()).collect();
+    for kd in extra_kernels {
+        if !seen.insert(kd.name.clone()) {
+            return Err(ComparatorError::MalformedReport(format!(
+                "duplicate kernel name '{}' during parallel kernel aggregation",
+                kd.name
+            )));
+        }
+        all_kernels.push(kd);
+    }
+    all_kernels.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let kernels_total = all_kernels.len();
+    let kernels_ok = all_kernels.iter().filter(|k| k.passed).count();
+
+    let mut accepted = base.accepted
+        && base_exit_ok
+        && base.sandboxed
+        && kernels_total >= MIN_PARANOID_KERNELS
+        && kernels_ok == kernels_total;
+
+    let mut failure_stage = base.failure_stage;
+    let mut failure_reason = base.failure_reason;
+
+    if !base.sandboxed {
+        accepted = false;
+        if failure_stage.is_none() {
+            failure_stage = Some("sandbox".to_string());
+            failure_reason = Some("verifier executed without bwrap sandbox".to_string());
+        }
+    } else if failure_stage.is_none()
+        && (kernels_total < MIN_PARANOID_KERNELS || kernels_ok != kernels_total)
+    {
+        accepted = false;
+        failure_stage = Some("kernel_reports".to_string());
+        let failed_names: Vec<String> = all_kernels
+            .iter()
+            .filter(|k| !k.passed)
+            .map(|k| {
+                if k.message.is_empty() {
+                    format!("{} ({})", k.name, k.judgement)
+                } else {
+                    format!("{}: {}", k.name, k.message)
+                }
+            })
+            .collect();
+        if !failed_names.is_empty() {
+            failure_reason = Some(format!(
+                "kernel verification failed ({kernels_ok}/{kernels_total}): {}",
+                failed_names.join("; ")
+            ));
+        } else {
+            failure_reason = Some(format!(
+                "insufficient paranoid kernels: got {kernels_total}, required at least {MIN_PARANOID_KERNELS}"
+            ));
+        }
+    }
+
+    Ok(ComparatorVerdict {
+        accepted,
+        sandboxed: base.sandboxed,
+        kernels_ok,
+        kernels_total,
+        kernel_details: all_kernels,
+        decls: base.decls,
+        failure_stage,
+        failure_reason,
+    })
 }
 
 fn compile_lean_module_trusted(
@@ -1602,7 +2218,7 @@ fn export_lean_module_trusted(
     Ok(output.stdout)
 }
 
-fn compile_lean_module_sandboxed(
+pub fn compile_lean_module_sandboxed(
     env: &TrustedLeanEnv,
     sol_ws: &Path,
     ro_stdlib_dir: Option<&Path>,
@@ -1612,6 +2228,7 @@ fn compile_lean_module_sandboxed(
     let olean_path = sol_ws.join(format!("{module_name}.olean"));
     let args: Vec<&OsStr> = vec![
         env.lean_bin.as_os_str(),
+        OsStr::new("-Dlinter.all=false"),
         OsStr::new("-o"),
         olean_path.as_os_str(),
         lean_file.as_os_str(),
@@ -1630,7 +2247,7 @@ fn compile_lean_module_sandboxed(
     Ok(olean_path)
 }
 
-fn export_lean_module_sandboxed(
+pub fn export_lean_module_sandboxed(
     env: &TrustedLeanEnv,
     sol_ws: &Path,
     ro_stdlib_dir: Option<&Path>,
@@ -1682,7 +2299,7 @@ fn export_lean_module_sandboxed(
 
 /// Validates topological `StdlibMount`s, stages prebuilt `.olean`s into an isolated read-only
 /// workspace (`--ro-bind` inside `bwrap`), and compiles any source-only mounts inside `sol_ws`.
-fn stage_stdlib_mounts(
+pub fn stage_stdlib_mounts(
     env: &TrustedLeanEnv,
     sol_ws: &Path,
     mounts: &[StdlibMount],
@@ -1741,7 +2358,7 @@ fn stage_stdlib_mounts(
 
 /// Filters compiled `mdata.imports` against known mounted parent stdlib module names to
 /// populate `StdlibModuleEntry::deps` strictly from Lean's ground-truth `.olean` header.
-fn filter_stdlib_parent_deps(imports: &[String], parent_mounts: &[StdlibMount]) -> Vec<String> {
+pub fn filter_stdlib_parent_deps(imports: &[String], parent_mounts: &[StdlibMount]) -> Vec<String> {
     if parent_mounts.is_empty() {
         return Vec::new();
     }
@@ -1759,10 +2376,13 @@ fn filter_stdlib_parent_deps(imports: &[String], parent_mounts: &[StdlibMount]) 
     deps.into_iter().collect()
 }
 
-/// Runs `lake check --paranoid --json --from-export <export_path>` inside a clean temporary
-/// workspace with zero pre-existing `.lake` directory.
+/// Runs `lake check --json --from-export <export_path>` (without `--paranoid`, executing
+/// `check_axioms` and `Lean default` inside `bwrap`) CONCURRENTLY with all 5 bundled
+/// independent kernels (`Lean paranoid`, `lean4lean`, `nanoda`, `con-leche`, `con-ron`)
+/// inside our hardened read-only `bwrap` sandbox, aggregating into a strict 6/6 verdict.
 fn run_lake_check_from_export(
     repo_root: &Path,
+    trusted_env: &TrustedLeanEnv,
     lib_export: &[u8],
     decls: Vec<String>,
 ) -> Result<ComparatorVerdict, ComparatorError> {
@@ -1790,19 +2410,79 @@ fn run_lake_check_from_export(
         message: e.to_string(),
     })?;
 
-    let child = Command::new("lake")
-        .args(["check", "--paranoid", "--json", "--from-export"])
-        .arg(&exp_path)
-        .current_dir(check_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| ComparatorError::Io {
-            path: None,
-            message: format!("failed to invoke `lake check`: {e}"),
-        })?;
-    let output = wait_with_timeout(child, check_dir, DEFAULT_COMPARATOR_TIMEOUT)?;
+    let nanoda_cfg_path = check_dir.join("nanoda_config.json");
+    let nanoda_cfg = build_nanoda_config_json(&exp_path);
+    fs::write(&nanoda_cfg_path, nanoda_cfg.to_canonical_string()).map_err(|e| {
+        ComparatorError::Io {
+            path: Some(nanoda_cfg_path.clone()),
+            message: e.to_string(),
+        }
+    })?;
+
+    let lake_bin = trusted_env
+        .lean_sysroot
+        .as_ref()
+        .map(|sr| sr.join("bin").join("lake"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("lake"));
+
+    let (base_res, kernel_results) = thread::scope(|scope| {
+        let base_handle = scope.spawn(|| {
+            let child = Command::new(&lake_bin)
+                .args(["check", "--json", "--from-export"])
+                .arg(&exp_path)
+                .current_dir(check_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| ComparatorError::Io {
+                    path: None,
+                    message: format!("failed to invoke `lake check`: {e}"),
+                })?;
+            wait_with_timeout(child, check_dir, DEFAULT_COMPARATOR_TIMEOUT)
+        });
+
+        let kernel_handles: Vec<_> = BUNDLED_PARALLEL_KERNELS
+            .iter()
+            .map(|&spec| {
+                let exp_ref = &exp_path;
+                let nanoda_ref = &nanoda_cfg_path;
+                scope.spawn(move || {
+                    run_bundled_kernel_sandboxed(
+                        trusted_env,
+                        check_dir,
+                        spec,
+                        exp_ref,
+                        nanoda_ref,
+                    )
+                })
+            })
+            .collect();
+
+        let base_res = base_handle.join().unwrap_or_else(|_| {
+            Err(ComparatorError::Io {
+                path: None,
+                message: "lake check worker thread panicked".to_string(),
+            })
+        });
+        let mut extra = Vec::with_capacity(kernel_handles.len());
+        for h in kernel_handles {
+            extra.push(h.join().unwrap_or_else(|_| {
+                Err(ComparatorError::Io {
+                    path: None,
+                    message: "parallel kernel worker thread panicked".to_string(),
+                })
+            }));
+        }
+        (base_res, extra)
+    });
+
+    let output = base_res?;
+    let mut extra_kernels = Vec::with_capacity(kernel_results.len());
+    for res in kernel_results {
+        extra_kernels.push(res?);
+    }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1813,24 +2493,21 @@ fn run_lake_check_from_export(
             stderr.trim()
         )));
     }
-    let mut verdict = parse_check_report(&stdout, decls).map_err(|err| match err {
+    let base_verdict = parse_check_base_report(&stdout, decls).map_err(|err| match err {
         ComparatorError::MalformedReport(msg) => ComparatorError::MalformedReport(format!(
             "{msg} (exit code {exit_code:?}, stderr: {})",
             stderr.trim()
         )),
         other => other,
     })?;
-    if !output.status.success() {
-        verdict.accepted = false;
-        if verdict.failure_stage.is_none() {
-            verdict.failure_stage = Some("process_exit".to_string());
-            verdict.failure_reason = Some(format!(
-                "lake check exited with non-zero status {exit_code:?}: {}",
-                stderr.trim()
-            ));
-        }
-    }
-    Ok(verdict)
+
+    merge_parallel_kernel_verdicts(
+        base_verdict,
+        output.status.success(),
+        exit_code,
+        &stderr,
+        extra_kernels,
+    )
 }
 
 /// Artifacts produced by 6-kernel paranoid verification of a distilled stdlib module.
@@ -1910,7 +2587,8 @@ pub fn verify_stdlib_module(
     )?;
     verify_export_axioms_permitted(&lib_export)?;
 
-    let verdict = run_lake_check_from_export(repo_root, &lib_export, lib_const_names.clone())?;
+    let verdict =
+        run_lake_check_from_export(repo_root, &trusted_env, &lib_export, lib_const_names.clone())?;
     if !verdict.accepted {
         return Err(ComparatorError::Rejected(verdict));
     }
@@ -1966,6 +2644,34 @@ pub fn verify_challenge_and_solution(
         def_names,
         theorem_names,
         true,
+        None,
+    )
+}
+
+/// Same as `verify_challenge_and_solution`, additionally requiring the exported solution cone to
+/// semantically reference at least one constant in `required_solution_consts` BEFORE invoking
+/// the 6 parallel kernels (fail-fast for `--composition-style modular`).
+#[allow(clippy::too_many_arguments)]
+pub fn verify_challenge_and_solution_requiring_consts(
+    repo_root: &Path,
+    challenge_lean: &str,
+    solution_lean: Option<&str>,
+    precomputed_solution_export: Option<&[u8]>,
+    stdlib_mounts: &[StdlibMount],
+    def_names: &[&str],
+    theorem_names: &[&str],
+    required_solution_consts: &[&str],
+) -> Result<VerificationArtifacts, ComparatorError> {
+    verify_challenge_and_solution_impl(
+        repo_root,
+        challenge_lean,
+        solution_lean,
+        precomputed_solution_export,
+        stdlib_mounts,
+        def_names,
+        theorem_names,
+        true,
+        Some(required_solution_consts),
     )
 }
 
@@ -1990,6 +2696,7 @@ pub fn verify_challenge_and_solution_presynced(
         def_names,
         theorem_names,
         false,
+        None,
     )
 }
 
@@ -2003,6 +2710,7 @@ fn verify_challenge_and_solution_impl(
     def_names: &[&str],
     theorem_names: &[&str],
     do_wrela_sync: bool,
+    required_solution_consts: Option<&[&str]>,
 ) -> Result<VerificationArtifacts, ComparatorError> {
     match (solution_lean, precomputed_solution_export) {
         (Some(_), Some(_)) => {
@@ -2032,72 +2740,114 @@ fn verify_challenge_and_solution_impl(
     }
     let trusted_env = resolve_trusted_lean_env(repo_root)?;
 
-    // 1. Compile and export Challenge.lean in its OWN isolated workspace with ZERO untrusted stdlib!
-    let challenge_ws = TempWorkspace::create("challenge")?;
-    let ch_lean_path = challenge_ws.path().join("Challenge.lean");
-    fs::write(&ch_lean_path, challenge_lean).map_err(|e| ComparatorError::Io {
-        path: Some(ch_lean_path.clone()),
-        message: e.to_string(),
-    })?;
-    compile_lean_module_trusted(&trusted_env, challenge_ws.path(), "Challenge", &ch_lean_path)?;
-    let challenge_export = export_lean_module_trusted(
-        &trusted_env,
-        challenge_ws.path(),
-        "Challenge",
-        def_names,
-        theorem_names,
-    )?;
+    // Ensure the per-kernel_id Wrela.Constitution.Bridge base cone is cached & SHA-256 verified
+    // under `<repo_root>/.wrela-runtime/cache/<kernel_id>/base_cone.ndjson.zst` (strictly outside `.cas/`).
+    if let Ok(kid) = kernel_identity_digest(repo_root) {
+        let _ = ensure_base_cone_cache(repo_root, kid, &trusted_env)?;
+    }
 
-    // 2. Stage stdlib mounts (prebuilt .oleans read-only!) + compile & export Solution INSIDE `bwrap`!
-    let solution_export = match (solution_lean, precomputed_solution_export) {
-        (None, Some(exp)) => exp.to_vec(),
-        (Some(sol_src), None) => {
-            let sol_ws = TempWorkspace::create("solution")?;
-            let ro_ws = stage_stdlib_mounts(&trusted_env, sol_ws.path(), stdlib_mounts)?;
-            let ro_path = ro_ws.as_ref().map(TempWorkspace::path);
-
-            let sol_lean_path = sol_ws.path().join("Solution.lean");
-            fs::write(&sol_lean_path, sol_src).map_err(|e| ComparatorError::Io {
-                path: Some(sol_lean_path.clone()),
+    // 1 & 2. Parallelize Challenge.lean (trusted isolated dir, ZERO untrusted stdlib) AND
+    // Solution.lean (hardened `bwrap` sandbox with read-only prebuilt stdlib `.olean`s)
+    // compilation + `leanexport` via `std::thread::scope`!
+    let (challenge_res, solution_res) = thread::scope(|scope| {
+        let ch_handle = scope.spawn(|| -> Result<Vec<u8>, ComparatorError> {
+            let challenge_ws = TempWorkspace::create("challenge")?;
+            let ch_lean_path = challenge_ws.path().join("Challenge.lean");
+            fs::write(&ch_lean_path, challenge_lean).map_err(|e| ComparatorError::Io {
+                path: Some(ch_lean_path.clone()),
                 message: e.to_string(),
             })?;
-            compile_lean_module_sandboxed(
+            compile_lean_module_trusted(&trusted_env, challenge_ws.path(), "Challenge", &ch_lean_path)?;
+            export_lean_module_trusted(
                 &trusted_env,
-                sol_ws.path(),
-                ro_path,
-                "Solution",
-                &sol_lean_path,
-            )?;
-            let mut export_roots: Vec<&str> =
-                Vec::with_capacity(def_names.len() + theorem_names.len());
-            export_roots.extend_from_slice(def_names);
-            export_roots.extend_from_slice(theorem_names);
-            export_lean_module_sandboxed(
-                &trusted_env,
-                sol_ws.path(),
-                ro_path,
-                "Solution",
-                &export_roots,
-            )?
-        }
-        (Some(_), Some(_)) => {
-            return Err(ComparatorError::InvalidInput(
-                "specify exactly one of --solution-lean or --solution-export, not both".to_string(),
-            ));
-        }
-        (None, None) => {
-            return Err(ComparatorError::InvalidInput(
-                "must provide either --solution-lean or --solution-export".to_string(),
-            ));
-        }
-    };
+                challenge_ws.path(),
+                "Challenge",
+                def_names,
+                theorem_names,
+            )
+        });
+
+        let sol_handle = scope.spawn(|| -> Result<Vec<u8>, ComparatorError> {
+            match (solution_lean, precomputed_solution_export) {
+                (None, Some(exp)) => Ok(exp.to_vec()),
+                (Some(sol_src), None) => {
+                    let sol_ws = TempWorkspace::create("solution")?;
+                    let ro_ws = stage_stdlib_mounts(&trusted_env, sol_ws.path(), stdlib_mounts)?;
+                    let ro_path = ro_ws.as_ref().map(TempWorkspace::path);
+
+                    let sol_lean_path = sol_ws.path().join("Solution.lean");
+                    fs::write(&sol_lean_path, sol_src).map_err(|e| ComparatorError::Io {
+                        path: Some(sol_lean_path.clone()),
+                        message: e.to_string(),
+                    })?;
+                    compile_lean_module_sandboxed(
+                        &trusted_env,
+                        sol_ws.path(),
+                        ro_path,
+                        "Solution",
+                        &sol_lean_path,
+                    )?;
+                    let mut export_roots: Vec<&str> =
+                        Vec::with_capacity(def_names.len() + theorem_names.len());
+                    export_roots.extend_from_slice(def_names);
+                    export_roots.extend_from_slice(theorem_names);
+                    export_lean_module_sandboxed(
+                        &trusted_env,
+                        sol_ws.path(),
+                        ro_path,
+                        "Solution",
+                        &export_roots,
+                    )
+                }
+                (Some(_), Some(_)) => Err(ComparatorError::InvalidInput(
+                    "specify exactly one of --solution-lean or --solution-export, not both"
+                        .to_string(),
+                )),
+                (None, None) => Err(ComparatorError::InvalidInput(
+                    "must provide either --solution-lean or --solution-export".to_string(),
+                )),
+            }
+        });
+
+        let ch_res = ch_handle.join().unwrap_or_else(|_| {
+            Err(ComparatorError::Io {
+                path: None,
+                message: "Challenge compile/export thread panicked".to_string(),
+            })
+        });
+        let sol_res = sol_handle.join().unwrap_or_else(|_| {
+            Err(ComparatorError::Io {
+                path: None,
+                message: "Solution compile/export thread panicked".to_string(),
+            })
+        });
+        (ch_res, sol_res)
+    });
+
+    let challenge_export = challenge_res?;
+    let solution_export = solution_res?;
 
     // Defense-in-depth: deterministically reject any forbidden axiom (used or unused)
-    // anywhere in solution_export BEFORE invoking `lake comparator`.
+    // anywhere in solution_export BEFORE invoking the 6 parallel kernels.
     verify_export_axioms_permitted(&solution_export)?;
 
-    let verdict = run_comparator_from_exports(
+    // Fail-fast semantic constant check (e.g. `--composition-style modular` requiring
+    // `RelocatableContract` / `relocatable_call_lemma`) BEFORE invoking the 6 parallel kernels.
+    if let Some(req_consts) = required_solution_consts
+        && !req_consts.is_empty()
+    {
+        let owned: Vec<String> = req_consts.iter().map(|s| (*s).to_string()).collect();
+        if !export_references_any_const(&solution_export, &owned) {
+            return Err(ComparatorError::InvalidInput(format!(
+                "exported solution does not semantically reference any required symbol ({})",
+                req_consts.join(", ")
+            )));
+        }
+    }
+
+    let verdict = run_comparator_from_exports_with_env(
         repo_root,
+        &trusted_env,
         &challenge_export,
         &solution_export,
         def_names,
@@ -2115,10 +2865,31 @@ fn verify_challenge_and_solution_impl(
     })
 }
 
-/// Runs `lake comparator --paranoid --json --config comparator.json --challenge-from-export ... --solution-from-export ...`
-/// inside a clean temporary directory containing no pre-existing `.lake` directory.
+/// Runs `lake comparator --json --config comparator.json --challenge-from-export ... --solution-from-export ...`
+/// (without `--paranoid`, executing `compare_statements`, `check_axioms`, and `Lean default` in `bwrap`)
+/// CONCURRENTLY with all 5 bundled independent kernels (`Lean paranoid`, `lean4lean`, `nanoda`,
+/// `con-leche`, `con-ron`) in hardened read-only `bwrap` sandboxes, aggregating into a strict 6/6 verdict.
 pub fn run_comparator_from_exports(
     repo_root: &Path,
+    challenge_export: &[u8],
+    solution_export: &[u8],
+    def_names: &[&str],
+    theorem_names: &[&str],
+) -> Result<ComparatorVerdict, ComparatorError> {
+    let trusted_env = resolve_trusted_lean_env(repo_root)?;
+    run_comparator_from_exports_with_env(
+        repo_root,
+        &trusted_env,
+        challenge_export,
+        solution_export,
+        def_names,
+        theorem_names,
+    )
+}
+
+fn run_comparator_from_exports_with_env(
+    repo_root: &Path,
+    trusted_env: &TrustedLeanEnv,
     challenge_export: &[u8],
     solution_export: &[u8],
     def_names: &[&str],
@@ -2160,23 +2931,83 @@ pub fn run_comparator_from_exports(
         message: e.to_string(),
     })?;
 
-    let child = Command::new("lake")
-        .args(["comparator", "--paranoid", "--json", "--config"])
-        .arg(&cfg_path)
-        .arg("--challenge-from-export")
-        .arg(&ch_exp_path)
-        .arg("--solution-from-export")
-        .arg(&sol_exp_path)
-        .current_dir(comp_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| ComparatorError::Io {
-            path: None,
-            message: format!("failed to invoke `lake comparator`: {e}"),
-        })?;
-    let output = wait_with_timeout(child, comp_dir, DEFAULT_COMPARATOR_TIMEOUT)?;
+    let nanoda_cfg_path = comp_dir.join("nanoda_config.json");
+    let nanoda_cfg = build_nanoda_config_json(&sol_exp_path);
+    fs::write(&nanoda_cfg_path, nanoda_cfg.to_canonical_string()).map_err(|e| {
+        ComparatorError::Io {
+            path: Some(nanoda_cfg_path.clone()),
+            message: e.to_string(),
+        }
+    })?;
+
+    let lake_bin = trusted_env
+        .lean_sysroot
+        .as_ref()
+        .map(|sr| sr.join("bin").join("lake"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("lake"));
+
+    let (base_res, kernel_results) = thread::scope(|scope| {
+        let base_handle = scope.spawn(|| {
+            let child = Command::new(&lake_bin)
+                .args(["comparator", "--json", "--config"])
+                .arg(&cfg_path)
+                .arg("--challenge-from-export")
+                .arg(&ch_exp_path)
+                .arg("--solution-from-export")
+                .arg(&sol_exp_path)
+                .current_dir(comp_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| ComparatorError::Io {
+                    path: None,
+                    message: format!("failed to invoke `lake comparator`: {e}"),
+                })?;
+            wait_with_timeout(child, comp_dir, DEFAULT_COMPARATOR_TIMEOUT)
+        });
+
+        let kernel_handles: Vec<_> = BUNDLED_PARALLEL_KERNELS
+            .iter()
+            .map(|&spec| {
+                let sol_ref = &sol_exp_path;
+                let nanoda_ref = &nanoda_cfg_path;
+                scope.spawn(move || {
+                    run_bundled_kernel_sandboxed(
+                        trusted_env,
+                        comp_dir,
+                        spec,
+                        sol_ref,
+                        nanoda_ref,
+                    )
+                })
+            })
+            .collect();
+
+        let base_res = base_handle.join().unwrap_or_else(|_| {
+            Err(ComparatorError::Io {
+                path: None,
+                message: "lake comparator worker thread panicked".to_string(),
+            })
+        });
+        let mut extra = Vec::with_capacity(kernel_handles.len());
+        for h in kernel_handles {
+            extra.push(h.join().unwrap_or_else(|_| {
+                Err(ComparatorError::Io {
+                    path: None,
+                    message: "parallel kernel worker thread panicked".to_string(),
+                })
+            }));
+        }
+        (base_res, extra)
+    });
+
+    let output = base_res?;
+    let mut extra_kernels = Vec::with_capacity(kernel_results.len());
+    for res in kernel_results {
+        extra_kernels.push(res?);
+    }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -2187,29 +3018,30 @@ pub fn run_comparator_from_exports(
             stderr.trim()
         )));
     }
-    let mut verdict =
-        parse_comparator_report_for(&stdout, def_names, theorem_names).map_err(|err| match err {
-            ComparatorError::MalformedReport(msg) => ComparatorError::MalformedReport(format!(
-                "{msg} (exit code {exit_code:?}, stderr: {})",
-                stderr.trim()
-            )),
-            other => other,
+    let base_verdict =
+        parse_comparator_base_report_for(&stdout, def_names, theorem_names).map_err(|err| {
+            match err {
+                ComparatorError::MalformedReport(msg) => ComparatorError::MalformedReport(format!(
+                    "{msg} (exit code {exit_code:?}, stderr: {})",
+                    stderr.trim()
+                )),
+                other => other,
+            }
         })?;
-    if !output.status.success() {
-        verdict.accepted = false;
-        if verdict.failure_stage.is_none() {
-            verdict.failure_stage = Some("process_exit".to_string());
-            verdict.failure_reason = Some(format!(
-                "lake comparator exited with non-zero status {exit_code:?}: {}",
-                stderr.trim()
-            ));
-        }
-    }
-    Ok(verdict)
+
+    merge_parallel_kernel_verdicts(
+        base_verdict,
+        output.status.success(),
+        exit_code,
+        &stderr,
+        extra_kernels,
+    )
 }
 
 /// Fast single-kernel Lean elaboration feedback (`wrela try-proof`) executed inside a
 /// hardened `bwrap` sandbox without running all 6 kernels.
+/// Uses the cached `TrustedLeanEnv` (skipping redundant `lake build`/`lake env` when
+/// `Wrela` `.olean`s are fresh) to invoke `bwrap + lean Solution.lean` directly.
 pub fn run_try_proof(
     repo_root: &Path,
     _challenge_lean: &str,
@@ -2220,6 +3052,9 @@ pub fn run_try_proof(
         validate_stdlib_module_name(&mount.module_name)?;
     }
 
+    if !wrela_oleans_fresh(repo_root) {
+        sync_trusted_wrela_oleans(repo_root)?;
+    }
     let trusted_env = resolve_trusted_lean_env(repo_root)?;
     let sol_ws = TempWorkspace::create("tryproof")?;
     let ro_ws = stage_stdlib_mounts(&trusted_env, sol_ws.path(), stdlib_mounts)?;
@@ -2233,7 +3068,13 @@ pub fn run_try_proof(
 
     // Elaborate Solution.lean inside read-only `bwrap` (no `-o` output needed) with trusted
     // LEAN_PATH taking strict precedence over `ro_ws` and `sol_ws`.
-    let args: Vec<&OsStr> = vec![trusted_env.lean_bin.as_os_str(), sol_path.as_os_str()];
+    // Disable non-essential linters (`-Dlinter.all=false`) for snappy feedback while keeping
+    // full elaboration, kernel checking, and `sorry` warning detection active.
+    let args: Vec<&OsStr> = vec![
+        trusted_env.lean_bin.as_os_str(),
+        OsStr::new("-Dlinter.all=false"),
+        sol_path.as_os_str(),
+    ];
     let extra_ro: Vec<PathBuf> = ro_path.map(|p| vec![p.to_path_buf()]).unwrap_or_default();
     let readable = trusted_env.sandbox_readable_paths(&extra_ro);
     let env_owned = trusted_env.sandbox_env_vars(ro_path, sol_ws.path());
@@ -2242,9 +3083,11 @@ pub fn run_try_proof(
 
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    let ok = output.status.success()
-        && !stderr.contains("declaration uses 'sorry'")
-        && !stdout.contains("declaration uses 'sorry'");
+    let has_sorry = stderr.contains("declaration uses 'sorry'")
+        || stdout.contains("declaration uses 'sorry'")
+        || stderr.contains("declaration uses `sorry`")
+        || stdout.contains("declaration uses `sorry`");
+    let ok = output.status.success() && !has_sorry;
     Ok(TryProofReport { ok, stdout, stderr })
 }
 
@@ -2252,7 +3095,3 @@ pub fn run_try_proof(
 pub fn app_challenge_names() -> (&'static [&'static str], &'static [&'static str]) {
     (CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES)
 }
-
-#[cfg(test)]
-#[path = "../tests/comparator_tests.rs"]
-mod tests;

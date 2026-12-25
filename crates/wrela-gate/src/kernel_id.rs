@@ -5,15 +5,17 @@ use std::str::FromStr;
 
 use wrela_spec::{Digest, DigestParseError, Hasher, sha256};
 
-/// Domain separator for the Wrela trusted computing base identity digest.
-pub const KERNEL_ID_DOMAIN: &str = "wrela.kernel_id.v2";
+/// Domain separator for the Wrela v3 trusted computing base identity digest.
+pub const KERNEL_ID_DOMAIN: &str = "wrela.kernel_id.v3";
 
 /// Fixed audited Git TCB files outside dynamically walked Lean/Rust trees (relative to repository root).
 pub const FIXED_TCB_FILES: &[&str] = &[
     "Cargo.lock",
     "Cargo.toml",
     "Wrela.lean",
+    "crates/wrela-cli/Cargo.toml",
     "crates/wrela-gate/Cargo.toml",
+    "crates/wrela-serve/Cargo.toml",
     "crates/wrela-spec/Cargo.toml",
     "lake-manifest.json",
     "lakefile.toml",
@@ -24,27 +26,31 @@ pub const FIXED_TCB_FILES: &[&str] = &[
 
 /// Relative paths explicitly excluded from `kernel_id`: tuning anti-goodharting
 /// promotion policy (`policy.rs`), held-out eval generation (`procgen.rs`),
-/// deterministic simulation testing (`dst.rs`), offline ISA differential test
-/// runner (`Wrela/Isa/DiffRunner.lean`), and extracted Rust unit test directories
-/// (`crates/wrela-gate/src/tests/`, `crates/wrela-spec/src/tests/`) must never
-/// invalidate verified proofs or alter `kernel_id`. Note:
-/// `crates/wrela-gate/src/serve.rs` and `crates/wrela-gate/src/cli.rs` ARE
-/// included in `kernel_id` because they are part of the audited host TCB.
+/// offline ISA differential test runner (`Wrela/Isa/DiffRunner.lean`),
+/// non-TCB crates (`crates/wrela-dst/`, `crates/wrela-obs/`), and all `tests/`
+/// directories must never invalidate verified proofs or alter `kernel_id`.
 pub const EXCLUDED_POLICY_PATH: &str = "crates/wrela-gate/src/policy.rs";
 pub const EXCLUDED_PROCGEN_PATH: &str = "crates/wrela-gate/src/procgen.rs";
-pub const EXCLUDED_DST_PATH: &str = "crates/wrela-gate/src/dst.rs";
 pub const EXCLUDED_DIFF_RUNNER_PATH: &str = "Wrela/Isa/DiffRunner.lean";
 pub const EXCLUDED_NON_TCB_PATHS: &[&str] = &[
     EXCLUDED_POLICY_PATH,
     EXCLUDED_PROCGEN_PATH,
-    EXCLUDED_DST_PATH,
     EXCLUDED_DIFF_RUNNER_PATH,
 ];
-pub const EXCLUDED_GATE_TESTS_PREFIX: &str = "crates/wrela-gate/src/tests/";
-pub const EXCLUDED_SPEC_TESTS_PREFIX: &str = "crates/wrela-spec/src/tests/";
+
+pub const EXCLUDED_DST_CRATE_PREFIX: &str = "crates/wrela-dst/";
+pub const EXCLUDED_OBS_CRATE_PREFIX: &str = "crates/wrela-obs/";
 pub const EXCLUDED_NON_TCB_PREFIXES: &[&str] = &[
-    EXCLUDED_GATE_TESTS_PREFIX,
-    EXCLUDED_SPEC_TESTS_PREFIX,
+    EXCLUDED_DST_CRATE_PREFIX,
+    EXCLUDED_OBS_CRATE_PREFIX,
+    "crates/wrela-spec/tests/",
+    "crates/wrela-gate/tests/",
+    "crates/wrela-serve/tests/",
+    "crates/wrela-cli/tests/",
+    "crates/wrela-spec/src/tests/",
+    "crates/wrela-gate/src/tests/",
+    "crates/wrela-serve/src/tests/",
+    "crates/wrela-cli/src/tests/",
 ];
 
 /// Returns `true` when `rel_path` (normalized with forward slashes relative to
@@ -54,6 +60,8 @@ pub fn is_excluded_non_tcb_path(rel_path: &str) -> bool {
         || EXCLUDED_NON_TCB_PREFIXES
             .iter()
             .any(|prefix| rel_path.starts_with(prefix))
+        || rel_path.contains("/tests/")
+        || rel_path.ends_with("/tests")
 }
 
 /// Branded digest identifying the exact audited Wrela trusted computing base.
@@ -144,20 +152,25 @@ impl std::error::Error for KernelIdError {}
 /// audited Git TCB file set relative to `repo_root`.
 ///
 /// Included files (canonically sorted by forward-slash relative path):
-/// - `Cargo.toml`, `Cargo.lock`, `crates/wrela-spec/Cargo.toml`, `crates/wrela-gate/Cargo.toml`
+/// - `Cargo.toml`, `Cargo.lock`, `crates/wrela-spec/Cargo.toml`, `crates/wrela-gate/Cargo.toml`,
+///   `crates/wrela-serve/Cargo.toml`, `crates/wrela-cli/Cargo.toml`
 /// - `lean-toolchain`, `lakefile.toml`, `lake-manifest.json`, `Wrela.lean`
 /// - `wrela/GRAMMAR.md`, `wrela/defaults.wrela`
 /// - All `.lean` files in `Wrela/` EXCEPT `Wrela/Isa/DiffRunner.lean`
-/// - All `.rs` files in `crates/wrela-spec/src/` EXCEPT `crates/wrela-spec/src/tests/`
-/// - All `.rs` files in `crates/wrela-gate/src/` EXCEPT `policy.rs`, `procgen.rs`, `dst.rs`,
-///   and `crates/wrela-gate/src/tests/` (`serve.rs` and `cli.rs` are INCLUDED as part of the
-///   audited host TCB)
+/// - All `.rs` files in `crates/wrela-spec/src/`
+/// - All `.rs` files in `crates/wrela-gate/src/` EXCEPT `policy.rs` and `procgen.rs`
+/// - All `.rs` files in `crates/wrela-serve/src/`
+/// - All `.rs` files in `crates/wrela-cli/src/`
+///
+/// Strictly excluded: `crates/wrela-dst/**`, `crates/wrela-obs/**`, and all `tests/**`.
 pub fn compute_kernel_identity(repo_root: &Path) -> Result<KernelIdentity, KernelIdError> {
     let mut rel_paths: Vec<String> = FIXED_TCB_FILES.iter().map(|s| (*s).to_string()).collect();
 
     collect_ext_files(repo_root, "Wrela", ".lean", &mut rel_paths)?;
     collect_ext_files(repo_root, "crates/wrela-spec/src", ".rs", &mut rel_paths)?;
     collect_ext_files(repo_root, "crates/wrela-gate/src", ".rs", &mut rel_paths)?;
+    collect_ext_files(repo_root, "crates/wrela-serve/src", ".rs", &mut rel_paths)?;
+    collect_ext_files(repo_root, "crates/wrela-cli/src", ".rs", &mut rel_paths)?;
 
     rel_paths.sort();
     rel_paths.dedup();
@@ -260,7 +273,3 @@ fn walk_ext_dir(
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "tests/kernel_id_tests.rs"]
-mod tests;

@@ -3,9 +3,47 @@
 version = 4
 
 [[package]]
+name = "wrela-cli"
+version = "0.1.0"
+dependencies = [
+ "wrela-dst",
+ "wrela-gate",
+ "wrela-obs",
+ "wrela-serve",
+ "wrela-spec",
+]
+
+[[package]]
+name = "wrela-dst"
+version = "0.1.0"
+dependencies = [
+ "wrela-gate",
+ "wrela-serve",
+ "wrela-spec",
+]
+
+[[package]]
 name = "wrela-gate"
 version = "0.1.0"
 dependencies = [
+ "wrela-spec",
+]
+
+[[package]]
+name = "wrela-obs"
+version = "0.1.0"
+dependencies = [
+ "wrela-dst",
+ "wrela-gate",
+ "wrela-serve",
+ "wrela-spec",
+]
+
+[[package]]
+name = "wrela-serve"
+version = "0.1.0"
+dependencies = [
+ "wrela-gate",
  "wrela-spec",
 ]
 
