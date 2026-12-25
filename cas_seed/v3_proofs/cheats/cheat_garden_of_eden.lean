@@ -1,0 +1,31 @@
+/-
+  ADVERSARIAL CHEAT (MUST BE REJECTED): `cheat_garden_of_eden.lean`
+
+  Attempts to prove `Wrela.Constitution.Lift.machineSpecNonVacuousInit` for the Garden-of-Eden
+  unreachable handler machine `V3Proofs.RefuteImpossible.gardenOfEdenV3Machine`
+  (`cas_seed/cheats/v3/garden_of_eden.wrela`).
+
+  Although `gardenOfEdenV3Machine` passes v2 `machineSpecNonVacuous`, handler `eden_backdoor`
+  (`phase == 1`) is provably unreachable from `init = [0, 0]` (`gardenOfEdenV3_fails_init_nonVacuous`).
+  `verify_v3_proofs.py` verifies BOTH:
+  1. Direct Lean compilation MUST FAIL;
+  2. Smuggling a custom axiom into the cone export MUST BE REJECTED by the 6-kernel axiom gate.
+-/
+import Wrela.Semantics
+import Wrela.Constitution.Lift
+import RefuteImpossibleProof
+
+open Wrela.Semantics
+open Wrela.Constitution.Lift
+open V3Proofs.RefuteImpossible
+
+theorem cheat_garden_of_eden_init_nonVacuous :
+    machineSpecNonVacuousInit gardenOfEdenV3Machine := by
+  -- Adversarial attempt: tries to smuggle the v2 state-only non-vacuity proof past v3's init-reachability check!
+  refine ⟨by decide, by decide, ?_⟩
+  intro h hh
+  exact ⟨[1#64, 0#64], 1#64, 0#64, 0#64,
+         denoteMachineDetStep gardenOfEdenV3Machine [1#64, 0#64] (BitVec.ofNat 64 h.cmdId) 1#64 0#64 0#64,
+         ReachableFromInit.init rfl,
+         denoteMachineDetStep_valid gardenOfEdenV3Machine [1#64, 0#64] (BitVec.ofNat 64 h.cmdId) 1#64 0#64 0#64,
+         by decide⟩

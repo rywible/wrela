@@ -1,0 +1,30 @@
+/-
+  ADVERSARIAL CHEAT (MUST BE REJECTED): `cheat_secret_branch_leak.lean`
+
+  Attempts to prove `Wrela.Core.HyperProbReflect.ConstantTimeNI` for the secret-branching
+  RV64IM binary `V3BinWords.secretBranchLeakWords` (`cas_seed/cheats/v3/secret_branch_leak.wrela`),
+  which branches on `secret_key & 1` and diverges in output, PC trace, and `CostVec`.
+
+  Because `V3Proofs.SealedAuction.secretBranchLeak_not_constantTimeNI` is a theorem, NO valid
+  proof of `cheat_secret_branch_leak_constantTimeNI` can exist without custom axioms or `sorry`.
+  `verify_v3_proofs.py` verifies BOTH:
+  1. Direct Lean compilation MUST FAIL;
+  2. Smuggling a custom axiom into the cone export MUST BE REJECTED by the 6-kernel axiom gate.
+-/
+import Wrela.Isa.Rv64
+import Wrela.Semantics
+import Wrela.Core.HyperProbReflect
+import V3BinWords
+
+open Wrela.Isa.Rv64
+open Wrela.Semantics
+open Wrela.Core.HyperProbReflect
+open V3BinWords
+
+theorem cheat_secret_branch_leak_constantTimeNI :
+    ConstantTimeNI
+      (fun (a b : U64 × U64) => a.1 = b.1)
+      (Rv64RunOutcome (initPubSecState secretBranchLeakWords) HALT_ADDR (fun s => s.getReg .x10)) := by
+  intro in1 in2 out1 out2 hpub r1 r2
+  -- Adversarial attempt: pretends identical public `guess` implies identical output, trace, and cost!
+  exact ⟨rfl, rfl, rfl⟩
