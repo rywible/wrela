@@ -1,0 +1,15 @@
+# Wrela Ambient Constitutional Defaults (v1)
+
+defaults wrela_v1 {
+  # Mandatory core guarantees (cannot be opted out of).
+  core deterministic_total = true
+  core no_silent_overflow = true
+  core atomic_snapshot = true
+  core exact_effect_order = true
+  core verified_replacement_only = true
+  core non_vacuous_required = true
+
+  # Optional guarantees (true by default; may be explicitly opted out in a spec).
+  default durable_on_ack = true
+  default bit_exact_views = true
+}

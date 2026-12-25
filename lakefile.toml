@@ -1,0 +1,10 @@
+name = "wrela"
+version = "0.1.0"
+defaultTargets = ["Wrela"]
+
+[[lean_lib]]
+name = "Wrela"
+
+[[lean_exe]]
+name = "rv64_diff_runner"
+root = "Wrela.Isa.DiffRunner"

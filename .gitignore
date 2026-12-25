@@ -1,0 +1,9 @@
+/.cas/
+/.lake/
+/target/
+**/__pycache__/
+*.pyc
+*.tmp
+*.elf
+*.ndjson
+/scratch/
