@@ -28,6 +28,12 @@ structure LifNeuron where
   resetVal   : Int := 0
   deriving DecidableEq, BEq, Repr
 
+/-- Architectural parameter well-formedness for a LIF neuron:
+    strictly positive leak denominator (`0 < leakDen`), contractive/non-amplifying
+    leak ratio (`leakNum ≤ leakDen`), and sub-threshold post-spike reset (`resetVal < threshold`). -/
+def LifNeuron.wellFormed (n : LifNeuron) : Prop :=
+  0 < n.leakDen ∧ n.leakNum ≤ n.leakDen ∧ n.resetVal < n.threshold
+
 /-- Synaptic weight matrix `W src dst : Int`. -/
 abbrev WeightMatrix := Nat → Nat → Int
 
@@ -79,35 +85,97 @@ def emitSpikesFrom (net : SpikingNet) (src : Nat) (t : Nat) : List SpikeEvent :=
     else some { time := t + net.delays src dst, src := src, dst := dst, weight := w }
 
 /-- Single event-driven queue step (`processSpike`):
-    delivers `ev` to target neuron `ev.dst`, applies exact integer leak over
-    `dt = ev.time - n.lastUpdate`, respects refractory period `n.refractory`,
-    and emits causal downstream spikes if the updated membrane crosses `n.threshold`. -/
-def processSpike (net : SpikingNet) (ev : SpikeEvent) : StepResult :=
+    strictly rejects out-of-order timestamps (`ev.time < n.lastUpdate` returns `none`),
+    applies exact integer membrane leak over exact `dt = ev.time - n.lastUpdate` for BOTH
+    refractory and non-refractory updates (preventing timestamp rewind or leak freezing),
+    respects refractory period `n.refractory`, and emits causal downstream spikes when
+    the updated membrane crosses `n.threshold`. -/
+def processSpike (net : SpikingNet) (ev : SpikeEvent) : Option StepResult :=
   let n := net.neurons ev.dst
-  if n.isRefractory ev.time then
-    let n' := { n with lastUpdate := ev.time }
-    { net     := { net with neurons := fun i => if i == ev.dst then n' else net.neurons i }
-      fired   := false
-      emitted := [] }
+  if ev.time < n.lastUpdate then
+    none
   else
     let dt := ev.time - n.lastUpdate
     let decayed := applyLeak n.membrane n.leakNum n.leakDen dt
-    let v' := decayed + ev.weight
-    if v' ≥ n.threshold then
+    if n.isRefractory ev.time then
       let n' := { n with
-        membrane   := n.resetVal
-        lastUpdate := ev.time
-        lastSpike  := some ev.time }
-      { net     := { net with neurons := fun i => if i == ev.dst then n' else net.neurons i }
-        fired   := true
-        emitted := emitSpikesFrom net ev.dst ev.time }
-    else
-      let n' := { n with
-        membrane   := v'
+        membrane   := decayed
         lastUpdate := ev.time }
-      { net     := { net with neurons := fun i => if i == ev.dst then n' else net.neurons i }
-        fired   := false
-        emitted := [] }
+      some { net     := { net with neurons := fun i => if i == ev.dst then n' else net.neurons i }
+             fired   := false
+             emitted := [] }
+    else
+      let v' := decayed + ev.weight
+      if v' ≥ n.threshold then
+        let n' := { n with
+          membrane   := n.resetVal
+          lastUpdate := ev.time
+          lastSpike  := some ev.time }
+        some { net     := { net with neurons := fun i => if i == ev.dst then n' else net.neurons i }
+               fired   := true
+               emitted := emitSpikesFrom net ev.dst ev.time }
+      else
+        let n' := { n with
+          membrane   := v'
+          lastUpdate := ev.time }
+        some { net     := { net with neurons := fun i => if i == ev.dst then n' else net.neurons i }
+               fired   := false
+               emitted := [] }
+
+/-- Out-of-order spike timestamps (`ev.time < n.lastUpdate`) are strictly rejected (`none`). -/
+theorem processSpike_out_of_order_none (net : SpikingNet) (ev : SpikeEvent)
+    (hlt : ev.time < (net.neurons ev.dst).lastUpdate) :
+    processSpike net ev = none := by
+  unfold processSpike
+  simp [hlt]
+
+/-- `processSpike` preserves `LifNeuron.wellFormed` for every neuron in the network. -/
+theorem processSpike_preserves_wellFormed {net : SpikingNet} {ev : SpikeEvent} {res : StepResult}
+    (hwf : ∀ i, (net.neurons i).wellFormed)
+    (hstep : processSpike net ev = some res) :
+    ∀ i, (res.net.neurons i).wellFormed := by
+  unfold processSpike at hstep
+  dsimp only at hstep
+  split at hstep
+  · cases hstep
+  · split at hstep
+    · injection hstep with hres; subst hres
+      intro i; dsimp only
+      by_cases hi : i = ev.dst
+      · subst hi; simp only [beq_self_eq_true, ↓reduceIte]; exact hwf ev.dst
+      · simp only [beq_false_of_ne hi, Bool.false_eq_true, ↓reduceIte]; exact hwf i
+    · split at hstep
+      · injection hstep with hres; subst hres
+        intro i; dsimp only
+        by_cases hi : i = ev.dst
+        · subst hi; simp only [beq_self_eq_true, ↓reduceIte]; exact hwf ev.dst
+        · simp only [beq_false_of_ne hi, Bool.false_eq_true, ↓reduceIte]; exact hwf i
+      · injection hstep with hres; subst hres
+        intro i; dsimp only
+        by_cases hi : i = ev.dst
+        · subst hi; simp only [beq_self_eq_true, ↓reduceIte]; exact hwf ev.dst
+        · simp only [beq_false_of_ne hi, Bool.false_eq_true, ↓reduceIte]; exact hwf i
+
+/-- During a refractory arrival (`n.lastUpdate ≤ ev.time` and `n.isRefractory ev.time = true`),
+    `processSpike` applies exact `applyLeak` over `ev.time - n.lastUpdate`, advances `lastUpdate`
+    without rewinding, and does not fire. -/
+theorem processSpike_refractory_applies_leak (net : SpikingNet) (ev : SpikeEvent)
+    (hord : (net.neurons ev.dst).lastUpdate ≤ ev.time)
+    (href : (net.neurons ev.dst).isRefractory ev.time = true) :
+    ∃ res : StepResult,
+      processSpike net ev = some res ∧
+      res.fired = false ∧
+      res.emitted = [] ∧
+      (res.net.neurons ev.dst).membrane =
+        applyLeak (net.neurons ev.dst).membrane
+                  (net.neurons ev.dst).leakNum
+                  (net.neurons ev.dst).leakDen
+                  (ev.time - (net.neurons ev.dst).lastUpdate) ∧
+      (res.net.neurons ev.dst).lastUpdate = ev.time := by
+  have hnotlt : ¬ (ev.time < (net.neurons ev.dst).lastUpdate) := by omega
+  unfold processSpike
+  simp only [hnotlt, ↓reduceIte, href]
+  exact ⟨_, rfl, rfl, rfl, by simp, by simp⟩
 
 /-! ## Theorem 1: Strict Spike Causality (`spiking_causality`) -/
 
@@ -131,28 +199,37 @@ private theorem mem_emitSpikesFrom {net : SpikingNet} {src t : Nat} {evOut : Spi
 
 /-- Strict Spike Causality Theorem (`spiking_causality`):
     Whenever all synaptic delays satisfy `delay ≤ net.delays i j` with `0 < delay`,
-    every spike emitted by `processSpike net evIn` satisfies
+    every spike emitted by `processSpike net evIn = some res` satisfies
     `evOut.time ≥ evIn.time + delay` and strictly `evIn.time < evOut.time`
     (zero instantaneous or backwards-in-time events). -/
-theorem spiking_causality (net : SpikingNet) (evIn : SpikeEvent) (delay : Nat)
+theorem spiking_causality (net : SpikingNet) (evIn : SpikeEvent) (res : StepResult) (delay : Nat)
+    (hstep : processSpike net evIn = some res)
     (hpos : 0 < delay)
     (hdelay : ∀ i j, delay ≤ net.delays i j) :
-    ∀ evOut ∈ (processSpike net evIn).emitted,
+    ∀ evOut ∈ res.emitted,
       evIn.time + delay ≤ evOut.time ∧ evIn.time < evOut.time := by
   intro evOut hmem
-  unfold processSpike at hmem
-  dsimp only at hmem
-  split at hmem
-  · simp at hmem
-  · split at hmem
-    · dsimp only at hmem
-      rcases mem_emitSpikesFrom hmem with ⟨dst, _, _, rfl⟩
-      have hd := hdelay evIn.dst dst
-      dsimp only
-      omega
-    · simp at hmem
+  unfold processSpike at hstep
+  dsimp only at hstep
+  split at hstep
+  · cases hstep
+  · split at hstep
+    · injection hstep with hres; subst hres; simp at hmem
+    · split at hstep
+      · injection hstep with hres; subst hres
+        dsimp only at hmem
+        rcases mem_emitSpikesFrom hmem with ⟨dst, _, _, rfl⟩
+        have hd := hdelay evIn.dst dst
+        dsimp only
+        omega
+      · injection hstep with hres; subst hres; simp at hmem
 
-/-! ## Event-Driven Priority Queue Step & Trace Execution -/
+/-! ## Closed-Loop Recurrent Event-Driven Priority Queue Simulator (`stepQueue`) -/
+
+/-- Timestamp-sortedness invariant on the event priority queue. -/
+def QueueSorted : List SpikeEvent → Prop
+  | []        => True
+  | e :: rest => (∀ e' ∈ rest, e.time ≤ e'.time) ∧ QueueSorted rest
 
 /-- Insert a `SpikeEvent` into a timestamp-sorted event queue. -/
 def insertEvent (ev : SpikeEvent) : List SpikeEvent → List SpikeEvent
@@ -165,39 +242,123 @@ def insertEvent (ev : SpikeEvent) : List SpikeEvent → List SpikeEvent
 def enqueueEvents (emitted queue : List SpikeEvent) : List SpikeEvent :=
   emitted.foldl (fun q e => insertEvent e q) queue
 
-/-- Pop the earliest event from the queue, process it, and enqueue any emitted spikes. -/
-def stepQueue (net : SpikingNet) (queue : List SpikeEvent) :
-    SpikingNet × List SpikeEvent × Option (Nat × Nat) :=
-  match queue with
-  | [] => (net, [], none)
-  | ev :: rest =>
-    let res := processSpike net ev
-    let q' := enqueueEvents res.emitted rest
-    (res.net, q', if res.fired then some (ev.dst, ev.time) else none)
+private theorem mem_insertEvent (ev x : SpikeEvent) :
+    ∀ q : List SpikeEvent, x ∈ insertEvent ev q ↔ x = ev ∨ x ∈ q
+  | [] => by simp [insertEvent]
+  | e :: rest => by
+    unfold insertEvent
+    split
+    · simp
+    · simp only [List.mem_cons, mem_insertEvent ev x rest]
+      constructor
+      · intro h
+        rcases h with rfl | rfl | hmem
+        · exact Or.inr (Or.inl rfl)
+        · exact Or.inl rfl
+        · exact Or.inr (Or.inr hmem)
+      · intro h
+        rcases h with rfl | rfl | hmem
+        · exact Or.inr (Or.inl rfl)
+        · exact Or.inl rfl
+        · exact Or.inr (Or.inr hmem)
 
-/-- Trace state tracking the evolving spiking network together with each neuron's
-    reverse-chronological firing timestamp log (`fireLog i`). -/
-structure TraceState where
+private theorem insertEvent_sorted (ev : SpikeEvent) :
+    ∀ q : List SpikeEvent, QueueSorted q → QueueSorted (insertEvent ev q)
+  | [], _ => ⟨(fun _ h => by cases h), trivial⟩
+  | e :: rest, ⟨hall, hrest⟩ => by
+    unfold insertEvent
+    split
+    · next hle =>
+      refine ⟨?_, hall, hrest⟩
+      intro x hx
+      cases hx with
+      | head => exact hle
+      | tail _ hmem => exact Nat.le_trans hle (hall x hmem)
+    · next hgt =>
+      refine ⟨?_, insertEvent_sorted ev rest hrest⟩
+      intro x hx
+      rw [mem_insertEvent] at hx
+      rcases hx with rfl | hmem
+      · omega
+      · exact hall x hmem
+
+private theorem mem_enqueueEvents (emitted : List SpikeEvent) :
+    ∀ (q : List SpikeEvent) (x : SpikeEvent),
+      x ∈ enqueueEvents emitted q ↔ x ∈ emitted ∨ x ∈ q := by
+  induction emitted with
+  | nil => intro q x; simp [enqueueEvents]
+  | cons e rest ih =>
+    intro q x
+    unfold enqueueEvents
+    simp only [List.foldl_cons]
+    change x ∈ enqueueEvents rest (insertEvent e q) ↔ x ∈ e :: rest ∨ x ∈ q
+    rw [ih (insertEvent e q) x, mem_insertEvent, List.mem_cons]
+    constructor
+    · intro h
+      rcases h with h1 | rfl | h2
+      · exact Or.inl (Or.inr h1)
+      · exact Or.inl (Or.inl rfl)
+      · exact Or.inr h2
+    · intro h
+      rcases h with (rfl | h1) | h2
+      · exact Or.inr (Or.inl rfl)
+      · exact Or.inl h1
+      · exact Or.inr (Or.inr h2)
+
+private theorem enqueueEvents_sorted (emitted : List SpikeEvent) :
+    ∀ q : List SpikeEvent, QueueSorted q → QueueSorted (enqueueEvents emitted q) := by
+  induction emitted with
+  | nil => intro q hq; exact hq
+  | cons e rest ih =>
+    intro q hq
+    unfold enqueueEvents
+    simp only [List.foldl_cons]
+    exact ih (insertEvent e q) (insertEvent_sorted e q hq)
+
+/-- Pop the earliest event from the priority queue, process it, and enqueue any causally
+    emitted recurrent spikes back into the sorted queue. Returns `none` on out-of-order fault. -/
+def stepQueue (net : SpikingNet) (queue : List SpikeEvent) :
+    Option (SpikingNet × List SpikeEvent × Option (Nat × Nat)) :=
+  match queue with
+  | [] => some (net, [], none)
+  | ev :: rest =>
+    match processSpike net ev with
+    | none => none
+    | some res =>
+      let q' := enqueueEvents res.emitted rest
+      some (res.net, q', if res.fired then some (ev.dst, ev.time) else none)
+
+/-- Closed-loop recurrent simulator state pairing the live network, sorted priority queue,
+    and each neuron's reverse-chronological firing timestamp log (`fireLog i`). -/
+structure QueueState where
   net     : SpikingNet
+  queue   : List SpikeEvent
   fireLog : Nat → List Nat
 
-/-- Execute a single `processSpike` step and append any firing timestamp to `fireLog`. -/
-def TraceState.step (st : TraceState) (ev : SpikeEvent) : TraceState :=
-  let res := processSpike st.net ev
-  { net     := res.net
-    fireLog := fun i =>
-      if res.fired && (i == ev.dst) then ev.time :: st.fireLog i
-      else st.fireLog i }
+/-- Execute one closed-loop `stepQueue` transition and record any emitted firing timestamp. -/
+def QueueState.step (st : QueueState) : Option QueueState :=
+  match stepQueue st.net st.queue with
+  | none => none
+  | some (net', q', firedOpt) =>
+    some { net     := net'
+           queue   := q'
+           fireLog := match firedOpt with
+             | none        => st.fireLog
+             | some (i, t) => fun j => if j == i then t :: st.fireLog j else st.fireLog j }
 
-/-- Execute an entire list of spike events starting from `st`. -/
-def TraceState.run (st : TraceState) (evs : List SpikeEvent) : TraceState :=
-  evs.foldl TraceState.step st
+/-- Run the closed-loop recurrent simulator `stepQueue` for `steps` iterations. -/
+def QueueState.run (st : QueueState) : Nat → Option QueueState
+  | 0     => some st
+  | k + 1 =>
+    match st.step with
+    | none     => none
+    | some st' => st'.run k
 
 /-- Count spikes emitted by neuron `i` within closed time window `[t0, t0 + T]`. -/
 def spikesInWindow (log : List Nat) (t0 T : Nat) : Nat :=
   (log.filter (fun t => decide (t0 ≤ t) && decide (t ≤ t0 + T))).length
 
-/-! ## Theorem 2: Refractory-Bounded Firing Rate (`spiking_bounded_firing_rate`) -/
+/-! ## Theorem 2: Closed-Loop Refractory-Bounded Firing Rate (`spiking_bounded_firing_rate`) -/
 
 /-- Reverse-chronological `R`-refractory spacing invariant on a firing timestamp list:
     every firing timestamp is at least `R` ticks after all earlier firings. -/
@@ -265,88 +426,194 @@ private theorem revRefractorySpaced_window_bound {R t0 T : Nat} (hR : 1 ≤ R)
     have hdiv : k ≤ T / R := (Nat.le_div_iff_mul_le (by omega : 0 < R)).mpr hmul
     omega
 
-/-- Invariant linking a neuron's live `LifNeuron` refractory state to its recorded `fireLog`. -/
-def TraceInvariant (st : TraceState) (i R : Nat) : Prop :=
+/-- Full closed-loop invariant for the recurrent `stepQueue` simulator:
+    1. `QueueSorted st.queue` (priority queue remains timestamp-ordered),
+    2. `∀ a b, 1 ≤ st.net.delays a b` (strictly positive synaptic delays — no Zeno hazard),
+    3. Every queued event has timestamp `≥ (st.net.neurons j).lastUpdate` for all `j`
+       (guaranteeing strict causal progression and zero out-of-order faults),
+    4. Tracked neuron `i`'s refractory period, `RevRefractorySpaced` firing log, and
+       `lastSpike` remain synchronized across arbitrary recurrent feedback loops. -/
+def QueueTraceInvariant (st : QueueState) (i R : Nat) : Prop :=
+  QueueSorted st.queue ∧
+  (∀ a b, 1 ≤ st.net.delays a b) ∧
+  (∀ e ∈ st.queue, ∀ j, (st.net.neurons j).lastUpdate ≤ e.time) ∧
   (st.net.neurons i).refractory = R ∧
   RevRefractorySpaced R (st.fireLog i) ∧
   match st.fireLog i with
   | []     => (st.net.neurons i).lastSpike = none
   | t :: _ => (st.net.neurons i).lastSpike = some t
 
-private theorem traceState_step_preserves_inv (st : TraceState) (ev : SpikeEvent) (i R : Nat)
-    (hinv : TraceInvariant st i R) :
-    TraceInvariant (st.step ev) i R := by
-  rcases hinv with ⟨href, hsp, hlast⟩
-  unfold TraceInvariant TraceState.step processSpike
-  dsimp only
-  by_cases hid : i = ev.dst
-  · subst hid
-    simp only [beq_self_eq_true]
-    split
-    · -- Refractory: does not fire, refractory & lastSpike unchanged
-      next _ =>
-      simp only [beq_self_eq_true, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-      exact ⟨href, hsp, hlast⟩
-    · next hnotRef =>
+private theorem queueState_step_preserves_inv (st : QueueState) (i R : Nat)
+    (hinv : QueueTraceInvariant st i R) :
+    ∃ st' : QueueState, st.step = some st' ∧ QueueTraceInvariant st' i R := by
+  rcases hinv with ⟨hsorted, hdelay, hord, href, hsp, hlast⟩
+  cases hq : st.queue with
+  | nil =>
+    refine ⟨st, ?_, ?_⟩
+    · cases st; dsimp only at hq; subst hq; rfl
+    · exact ⟨hsorted, hdelay, hord, href, hsp, hlast⟩
+  | cons ev rest =>
+    rw [hq] at hsorted hord
+    have ⟨hheadLe, hrestSorted⟩ := hsorted
+    have hevOrd : ∀ j, (st.net.neurons j).lastUpdate ≤ ev.time :=
+      hord ev (List.Mem.head rest)
+    have hnotlt : ¬ (ev.time < (st.net.neurons ev.dst).lastUpdate) := by
+      have := hevOrd ev.dst; omega
+    -- Extract the successful `processSpike` result
+    have hps_some : ∃ res : StepResult, processSpike st.net ev = some res := by
+      unfold processSpike
+      simp only [hnotlt, ↓reduceIte]
       split
-      · -- Fires at ev.time!
-        simp only [beq_self_eq_true, Bool.true_and, ↓reduceIte]
-        refine ⟨href, ?_, trivial⟩
-        cases hlog : st.fireLog ev.dst with
-        | nil => exact ⟨(fun _ hs => by cases hs), trivial⟩
-        | cons tPrev rest =>
-          rw [hlog] at hlast hsp
-          have hgap : tPrev + R ≤ ev.time := by
-            unfold LifNeuron.isRefractory at hnotRef
-            rw [hlast, href] at hnotRef
-            simp only [decide_eq_true_eq] at hnotRef
-            omega
-          refine ⟨?_, hsp⟩
-          intro s hs
-          cases hs with
-          | head => exact hgap
-          | tail _ hmem =>
-            have hsPrev := hsp.1 s hmem
-            omega
-      · -- Sub-threshold: does not fire, refractory & lastSpike unchanged
-        simp only [beq_self_eq_true, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-        exact ⟨href, hsp, hlast⟩
-  · -- Different neuron `i ≠ ev.dst`: state and fireLog completely untouched
-    have hbeq : (i == ev.dst) = false := beq_false_of_ne hid
-    simp only [hbeq, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
-    split
-    · simp only [hbeq, Bool.false_eq_true, ↓reduceIte]
-      exact ⟨href, hsp, hlast⟩
-    · split
-      · simp only [hbeq, Bool.false_eq_true, ↓reduceIte]
-        exact ⟨href, hsp, hlast⟩
-      · simp only [hbeq, Bool.false_eq_true, ↓reduceIte]
-        exact ⟨href, hsp, hlast⟩
+      · exact ⟨_, rfl⟩
+      · split <;> exact ⟨_, rfl⟩
+    rcases hps_some with ⟨res, hps⟩
+    have hqSorted' : QueueSorted (enqueueEvents res.emitted rest) :=
+      enqueueEvents_sorted res.emitted rest hrestSorted
+    -- Extract structural properties of `res` from `processSpike`
+    have hdelays' : res.net.delays = st.net.delays := by
+      unfold processSpike at hps; simp only [hnotlt, ↓reduceIte] at hps
+      split at hps
+      · injection hps with hr; subst hr; rfl
+      · split at hps <;> (injection hps with hr; subst hr; rfl)
+    have hlu' : ∀ j, (res.net.neurons j).lastUpdate ≤ ev.time := by
+      intro j
+      unfold processSpike at hps; simp only [hnotlt, ↓reduceIte] at hps
+      have hj := hevOrd j
+      split at hps
+      · injection hps with hr; subst hr; dsimp only
+        by_cases hje : j = ev.dst
+        · subst hje; simp
+        · simp [beq_false_of_ne hje]; exact hj
+      · split at hps
+        · injection hps with hr; subst hr; dsimp only
+          by_cases hje : j = ev.dst
+          · subst hje; simp
+          · simp [beq_false_of_ne hje]; exact hj
+        · injection hps with hr; subst hr; dsimp only
+          by_cases hje : j = ev.dst
+          · subst hje; simp
+          · simp [beq_false_of_ne hje]; exact hj
+    have hord' : ∀ e ∈ enqueueEvents res.emitted rest, ∀ j, (res.net.neurons j).lastUpdate ≤ e.time := by
+      intro e he j
+      rw [mem_enqueueEvents] at he
+      have hlj := hlu' j
+      rcases he with hem | hrm
+      · have hc := spiking_causality st.net ev res 1 hps (by omega) hdelay e hem
+        omega
+      · have hle := hheadLe e hrm
+        omega
+    let st' : QueueState :=
+      { net     := res.net
+        queue   := enqueueEvents res.emitted rest
+        fireLog := if res.fired then
+            fun j => if j == ev.dst then ev.time :: st.fireLog j else st.fireLog j
+          else st.fireLog }
+    have hstepEq : st.step = some st' := by
+      unfold QueueState.step stepQueue
+      rw [hq]; dsimp only; rw [hps]; dsimp only [st']
+      cases res.fired <;> rfl
+    refine ⟨st', hstepEq, hqSorted', ?_, hord', ?_⟩
+    · intro a b; rw [hdelays']; exact hdelay a b
+    · -- Preserve refractory, `RevRefractorySpaced`, and `lastSpike` sync for neuron `i`
+      unfold processSpike at hps; simp only [hnotlt, ↓reduceIte] at hps
+      by_cases hid : i = ev.dst
+      · subst hid
+        split at hps
+        · -- Refractory: does not fire
+          injection hps with hr; subst hr
+          dsimp only [st']
+          simp only [beq_self_eq_true, ↓reduceIte, Bool.false_eq_true]
+          exact ⟨href, hsp, hlast⟩
+        · next hnotRef =>
+          split at hps
+          · -- Fires at `ev.time`!
+            injection hps with hr; subst hr
+            dsimp only [st']
+            simp only [beq_self_eq_true, ↓reduceIte]
+            refine ⟨href, ?_, trivial⟩
+            cases hlog : st.fireLog ev.dst with
+            | nil => exact ⟨(fun _ hs => by cases hs), trivial⟩
+            | cons tPrev logRest =>
+              rw [hlog] at hlast hsp
+              have hgap : tPrev + R ≤ ev.time := by
+                unfold LifNeuron.isRefractory at hnotRef
+                rw [hlast, href] at hnotRef
+                simp only [decide_eq_true_eq] at hnotRef
+                omega
+              refine ⟨?_, hsp⟩
+              intro s hs
+              cases hs with
+              | head => exact hgap
+              | tail _ hmem =>
+                have hsPrev := hsp.1 s hmem
+                omega
+          · -- Sub-threshold: does not fire
+            injection hps with hr; subst hr
+            dsimp only [st']
+            simp only [beq_self_eq_true, ↓reduceIte, Bool.false_eq_true]
+            exact ⟨href, hsp, hlast⟩
+      · -- Different neuron `i ≠ ev.dst`
+        have hbeq : (i == ev.dst) = false := beq_false_of_ne hid
+        split at hps
+        · injection hps with hr; subst hr
+          dsimp only [st']
+          simp only [hbeq, Bool.false_eq_true, ↓reduceIte]
+          exact ⟨href, hsp, hlast⟩
+        · split at hps
+          · injection hps with hr; subst hr
+            dsimp only [st']
+            simp only [hbeq, Bool.false_eq_true, ↓reduceIte]
+            exact ⟨href, hsp, hlast⟩
+          · injection hps with hr; subst hr
+            dsimp only [st']
+            simp only [hbeq, Bool.false_eq_true, ↓reduceIte]
+            exact ⟨href, hsp, hlast⟩
 
-private theorem traceState_run_preserves_inv (evs : List SpikeEvent) (i R : Nat) :
-    ∀ st : TraceState, TraceInvariant st i R → TraceInvariant (st.run evs) i R := by
-  induction evs with
-  | nil => intro st h; exact h
-  | cons ev rest ih =>
-    intro st h
-    exact ih (st.step ev) (traceState_step_preserves_inv st ev i R h)
+private theorem queueState_run_preserves_inv (steps i R : Nat) :
+    ∀ st : QueueState, QueueTraceInvariant st i R →
+      ∃ stN : QueueState, st.run steps = some stN ∧ QueueTraceInvariant stN i R := by
+  induction steps with
+  | zero =>
+    intro st hinv
+    exact ⟨st, rfl, hinv⟩
+  | succ k ih =>
+    intro st hinv
+    rcases queueState_step_preserves_inv st i R hinv with ⟨st1, hstep, hinv1⟩
+    rcases ih st1 hinv1 with ⟨stN, hrun, hinvN⟩
+    refine ⟨stN, ?_, hinvN⟩
+    unfold QueueState.run
+    rw [hstep]
+    exact hrun
 
-/-- Bounded Firing Rate & Anti-Runaway Stability Theorem (`spiking_bounded_firing_rate`):
-    For ANY spiking network, ANY neuron `i` with refractory period `R ≥ 1` starting
-    from rest (`lastSpike = none`), ANY arbitrary sequence of incoming `SpikeEvent`s,
-    and ANY time window `[t0, t0 + T]` of width `T`, neuron `i` emits at most
-    `T / R + 1` spikes during `[t0, t0 + T]`. -/
-theorem spiking_bounded_firing_rate (net : SpikingNet) (evs : List SpikeEvent)
-    (i R t0 T : Nat)
+/-- **Closed-Loop Bounded Firing Rate & Anti-Zeno Stability Theorem (`spiking_bounded_firing_rate`):**
+    Directly over the **closed-loop recurrent priority-queue simulator `stepQueue`** (`QueueState.run`),
+    for ANY spiking network with strictly positive axonal delays (`∀ a b, 1 ≤ net.delays a b`,
+    eliminating Zeno feedback hazards), ANY initial timestamp-sorted queue `q0` respecting
+    neuron `lastUpdate`, ANY neuron `i` with refractory period `R ≥ 1` starting from rest
+    (`lastSpike = none`), ANY number of closed-loop steps `steps : Nat`, and ANY time window
+    `[t0, t0 + T]`:
+    1. Execution completes cleanly without out-of-order causal faults (`st₀.run steps = some stN`),
+    2. The priority queue remains strictly sorted (`QueueSorted stN.queue`), and
+    3. Neuron `i` emits at most `T / R + 1` spikes during `[t0, t0 + T]`, even under
+       arbitrary dense recurrent excitatory feedback! -/
+theorem spiking_bounded_firing_rate (net : SpikingNet) (q0 : List SpikeEvent)
+    (steps i R t0 T : Nat)
     (hR : 1 ≤ R)
+    (hsorted : QueueSorted q0)
+    (hdelay : ∀ a b, 1 ≤ net.delays a b)
+    (horder : ∀ e ∈ q0, ∀ j, (net.neurons j).lastUpdate ≤ e.time)
     (href : (net.neurons i).refractory = R)
     (hinit : (net.neurons i).lastSpike = none) :
-    let st₀ : TraceState := { net := net, fireLog := fun _ => [] }
-    spikesInWindow ((st₀.run evs).fireLog i) t0 T ≤ T / R + 1 := by
+    let st₀ : QueueState := { net := net, queue := q0, fireLog := fun _ => [] }
+    ∃ stN : QueueState,
+      st₀.run steps = some stN ∧
+      QueueSorted stN.queue ∧
+      spikesInWindow (stN.fireLog i) t0 T ≤ T / R + 1 := by
   intro st₀
-  have hinv0 : TraceInvariant st₀ i R := ⟨href, trivial, hinit⟩
-  have hinvN := traceState_run_preserves_inv evs i R st₀ hinv0
-  exact revRefractorySpaced_window_bound hR _ hinvN.2.1
+  have hinv0 : QueueTraceInvariant st₀ i R :=
+    ⟨hsorted, hdelay, horder, href, trivial, hinit⟩
+  rcases queueState_run_preserves_inv steps i R st₀ hinv0 with ⟨stN, hrun, hinvN⟩
+  exact ⟨stN, hrun, hinvN.1, revRefractorySpaced_window_bound hR _ hinvN.2.2.2.2.1⟩
 
 /-! ## Theorem 3: Concrete Verified 2-Input Coincidence Detector (`spiking_reservoir_coincidence_detector`) -/
 
@@ -412,6 +679,15 @@ def coincidenceNet (Δ : Nat) : SpikingNet where
     if src == 2 && dst == 3 then 1 else 0
   delays := fun _ _ => 1
 
+/-- Every neuron in `coincidenceNet Δ` satisfies `LifNeuron.wellFormed`. -/
+theorem coincidenceNet_wellFormed (Δ : Nat) :
+    ∀ i, ((coincidenceNet Δ).neurons i).wellFormed := by
+  intro _
+  unfold LifNeuron.wellFormed coincidenceNet
+  dsimp only
+  have hpow : 0 < 2 ^ (Δ + 1) := Nat.two_pow_pos (Δ + 1)
+  omega
+
 /-- Construct the chronologically ordered pair of input spikes arriving at times `t1` and `t2`. -/
 def coincidenceInputEvents (Δ t1 t2 : Nat) : SpikeEvent × SpikeEvent :=
   let evA : SpikeEvent := { time := t1, src := 0, dst := 2, weight := coincidenceWeight Δ }
@@ -421,28 +697,30 @@ def coincidenceInputEvents (Δ t1 t2 : Nat) : SpikeEvent × SpikeEvent :=
 /-- Exact 2-Input Coincidence Detection Theorem (`spiking_reservoir_coincidence_detector`):
     For ANY coincidence window `Δ : Nat` and ANY arrival timestamps `t1, t2 : Nat`
     of the two input spikes (in either order):
-    1. The first spike alone NEVER triggers the coincidence detector (`r1.fired = false`),
-    2. The second spike triggers the coincidence detector (`r2.fired = true`)
+    1. Both chronological `processSpike` steps succeed without causal fault (`some r1`, `some r2`),
+    2. The first spike alone NEVER triggers the coincidence detector (`r1.fired = false`),
+    3. The second spike triggers the coincidence detector (`r2.fired = true`)
        IF AND ONLY IF both inputs arrive within window `Δ` (`t1 ≤ t2 + Δ ∧ t2 ≤ t1 + Δ`), and
-    3. Whenever it fires, it emits the exact causal output spike to readout neuron `3`
+    4. Whenever it fires, it emits the exact causal output spike to readout neuron `3`
        at timestamp `max t1 t2 + 1`. -/
 theorem spiking_reservoir_coincidence_detector (Δ t1 t2 : Nat) :
     let (ev1, ev2) := coincidenceInputEvents Δ t1 t2
-    let r1 := processSpike (coincidenceNet Δ) ev1
-    let r2 := processSpike r1.net ev2
-    r1.fired = false ∧
-    (r2.fired = true ↔ (t1 ≤ t2 + Δ ∧ t2 ≤ t1 + Δ)) ∧
-    (r2.fired = true →
-      r2.emitted = [{ time := max t1 t2 + 1, src := 2, dst := 3, weight := 1 }]) := by
-  -- Factor out the common proof for ordered timestamps `a ≤ b`
+    ∃ r1 r2 : StepResult,
+      processSpike (coincidenceNet Δ) ev1 = some r1 ∧
+      processSpike r1.net ev2 = some r2 ∧
+      r1.fired = false ∧
+      (r2.fired = true ↔ (t1 ≤ t2 + Δ ∧ t2 ≤ t1 + Δ)) ∧
+      (r2.fired = true →
+        r2.emitted = [{ time := max t1 t2 + 1, src := 2, dst := 3, weight := 1 }]) := by
   have hordered : ∀ (a b s1 s2 : Nat), a ≤ b →
       let ev1 : SpikeEvent := { time := a, src := s1, dst := 2, weight := coincidenceWeight Δ }
       let ev2 : SpikeEvent := { time := b, src := s2, dst := 2, weight := coincidenceWeight Δ }
-      let r1 := processSpike (coincidenceNet Δ) ev1
-      let r2 := processSpike r1.net ev2
-      r1.fired = false ∧
-      (r2.fired = true ↔ b - a ≤ Δ) ∧
-      (r2.fired = true → r2.emitted = [{ time := b + 1, src := 2, dst := 3, weight := 1 }]) := by
+      ∃ r1 r2 : StepResult,
+        processSpike (coincidenceNet Δ) ev1 = some r1 ∧
+        processSpike r1.net ev2 = some r2 ∧
+        r1.fired = false ∧
+        (r2.fired = true ↔ b - a ≤ Δ) ∧
+        (r2.fired = true → r2.emitted = [{ time := b + 1, src := 2, dst := 3, weight := 1 }]) := by
     intro a b s1 s2 hab
     dsimp only
     have hleak0 : applyLeak (0 : Int) 1 2 (a - 0) = 0 := by
@@ -451,24 +729,23 @@ theorem spiking_reservoir_coincidence_detector (Δ t1 t2 : Nat) :
     have hsub1 : ¬ (0 + coincidenceWeight Δ ≥ ((2 ^ (Δ + 1) + 2 : Nat) : Int)) := by
       unfold coincidenceWeight
       omega
+    let r1 : StepResult :=
+      { net :=
+          { (coincidenceNet Δ) with
+            neurons := fun i =>
+              if i == 2 then
+                { (coincidenceNet Δ).neurons 2 with
+                  membrane   := 0 + coincidenceWeight Δ
+                  lastUpdate := a }
+              else (coincidenceNet Δ).neurons i }
+        fired := false
+        emitted := [] }
     have hr1_eq : processSpike (coincidenceNet Δ)
-        { time := a, src := s1, dst := 2, weight := coincidenceWeight Δ } =
-        { net :=
-            { (coincidenceNet Δ) with
-              neurons := fun i =>
-                if i == 2 then
-                  { (coincidenceNet Δ).neurons 2 with
-                    membrane   := 0 + coincidenceWeight Δ
-                    lastUpdate := a }
-                else (coincidenceNet Δ).neurons i }
-          fired := false
-          emitted := [] } := by
+        { time := a, src := s1, dst := 2, weight := coincidenceWeight Δ } = some r1 := by
       unfold processSpike
-      dsimp only [coincidenceNet, LifNeuron.isRefractory]
-      rw [hleak0]
-      simp only [hsub1, Bool.false_eq_true, ↓reduceIte]
-    rw [hr1_eq]
-    dsimp only
+      dsimp only [coincidenceNet, LifNeuron.isRefractory, r1]
+      have hna : ¬ (a < 0) := by omega
+      simp only [hna, ↓reduceIte, hleak0, hsub1, Bool.false_eq_true]
     have hzero_add : 0 + coincidenceWeight Δ = ((2 ^ (Δ + 1) : Nat) : Int) := by
       unfold coincidenceWeight; omega
     have hleak2 : applyLeak (0 + coincidenceWeight Δ) 1 2 (b - a) =
@@ -481,60 +758,68 @@ theorem spiking_reservoir_coincidence_detector (Δ t1 t2 : Nat) :
       unfold coincidenceWeight
       rw [← pow2_decay_ge_two_iff Δ (b - a)]
       omega
-    have hemit : emitSpikesFrom
-        { (coincidenceNet Δ) with
-          neurons := fun i =>
-            if i == 2 then
-              { (coincidenceNet Δ).neurons 2 with
-                membrane   := 0 + coincidenceWeight Δ
-                lastUpdate := a }
-            else (coincidenceNet Δ).neurons i } 2 b =
+    have hemit : emitSpikesFrom r1.net 2 b =
         [{ time := b + 1, src := 2, dst := 3, weight := 1 }] := by
-      unfold emitSpikesFrom coincidenceNet
+      unfold emitSpikesFrom r1 coincidenceNet
       rfl
-    refine ⟨rfl, ?_, ?_⟩
-    · unfold processSpike
-      simp only [coincidenceNet, LifNeuron.isRefractory, beq_self_eq_true, ↓reduceIte,
-        Bool.false_eq_true]
-      rw [hleak2]
-      split
-      · next hge =>
-        simp only [true_iff]
-        exact hcond_iff.mp hge
-      · next hlt =>
-        simp only [Bool.false_eq_true, false_iff]
-        intro hle
-        exact hlt (hcond_iff.mpr hle)
-    · intro hfired
-      unfold processSpike at hfired ⊢
-      simp only [coincidenceNet, LifNeuron.isRefractory, beq_self_eq_true, ↓reduceIte,
-        Bool.false_eq_true] at hfired ⊢
-      rw [hleak2] at hfired ⊢
-      split at hfired
-      · next hge =>
-        simp only [hge, ↓reduceIte]
-        exact hemit
-      · simp at hfired
+    have hnb : ¬ (b < a) := by omega
+    by_cases hge : ((2 ^ (Δ + 1) / 2 ^ (b - a) : Nat) : Int) + coincidenceWeight Δ ≥
+        ((2 ^ (Δ + 1) + 2 : Nat) : Int)
+    · let r2 : StepResult :=
+        { net :=
+            { r1.net with
+              neurons := fun i =>
+                if i == 2 then
+                  { r1.net.neurons 2 with
+                    membrane   := 0
+                    lastUpdate := b
+                    lastSpike  := some b }
+                else r1.net.neurons i }
+          fired := true
+          emitted := emitSpikesFrom r1.net 2 b }
+      have hr2_eq : processSpike r1.net
+          { time := b, src := s2, dst := 2, weight := coincidenceWeight Δ } = some r2 := by
+        unfold processSpike
+        simp only [r1, coincidenceNet, LifNeuron.isRefractory, beq_self_eq_true, ↓reduceIte,
+          hnb, Bool.false_eq_true, hleak2, hge, r2]
+      exact ⟨r1, r2, hr1_eq, hr2_eq, rfl,
+        ⟨fun _ => hcond_iff.mp hge, fun _ => rfl⟩,
+        fun _ => hemit⟩
+    · let r2 : StepResult :=
+        { net :=
+            { r1.net with
+              neurons := fun i =>
+                if i == 2 then
+                  { r1.net.neurons 2 with
+                    membrane   := ((2 ^ (Δ + 1) / 2 ^ (b - a) : Nat) : Int) + coincidenceWeight Δ
+                    lastUpdate := b }
+                else r1.net.neurons i }
+          fired := false
+          emitted := [] }
+      have hr2_eq : processSpike r1.net
+          { time := b, src := s2, dst := 2, weight := coincidenceWeight Δ } = some r2 := by
+        unfold processSpike
+        simp only [r1, coincidenceNet, LifNeuron.isRefractory, beq_self_eq_true, ↓reduceIte,
+          hnb, Bool.false_eq_true, hleak2, hge, r2]
+      exact ⟨r1, r2, hr1_eq, hr2_eq, rfl,
+        ⟨fun hf => Bool.noConfusion hf, fun hle => absurd (hcond_iff.mpr hle) hge⟩,
+        fun hf => Bool.noConfusion hf⟩
   by_cases hle : t1 ≤ t2
   · simp only [coincidenceInputEvents, hle, ↓reduceIte]
-    have h := hordered t1 t2 0 1 hle
-    refine ⟨h.1, ?_, ?_⟩
-    · rw [h.2.1]; omega
+    rcases hordered t1 t2 0 1 hle with ⟨r1, r2, hr1, hr2, hf1, hiff, hem⟩
+    refine ⟨r1, r2, hr1, hr2, hf1, ?_, ?_⟩
+    · rw [hiff]; omega
     · intro hf
-      have he := h.2.2 hf
-      have hmax : max t1 t2 = t2 := Nat.max_eq_right hle
-      rw [hmax]
-      exact he
+      rw [Nat.max_eq_right hle]
+      exact hem hf
   · simp only [coincidenceInputEvents, hle, ↓reduceIte]
     have hle' : t2 ≤ t1 := by omega
-    have h := hordered t2 t1 1 0 hle'
-    refine ⟨h.1, ?_, ?_⟩
-    · rw [h.2.1]; omega
+    rcases hordered t2 t1 1 0 hle' with ⟨r1, r2, hr1, hr2, hf1, hiff, hem⟩
+    refine ⟨r1, r2, hr1, hr2, hf1, ?_, ?_⟩
+    · rw [hiff]; omega
     · intro hf
-      have he := h.2.2 hf
-      have hmax : max t1 t2 = t1 := Nat.max_eq_left hle'
-      rw [hmax]
-      exact he
+      rw [Nat.max_eq_left hle']
+      exact hem hf
 
 /-! ## Adversarial Counterexample: Zero-Refractory Runaway Instability -/
 
@@ -554,14 +839,20 @@ def zeroRefractoryNet : SpikingNet where
   weights := fun _ _ => 0
   delays  := fun _ _ => 1
 
-/-- Adversarial counterexample: with `refractory = 0`, delivering `k` spikes at the
-    exact same timestamp `t = 5` causes `k` firings inside a `T = 0` window! -/
+/-- Adversarial counterexample over the closed-loop `stepQueue` simulator:
+    with `refractory = 0`, queuing `k` spikes at the exact same timestamp `t = 5`
+    causes `k` firings inside a `T = 0` window! -/
 theorem zero_refractory_unbounded_burst (k : Nat) :
     let ev : SpikeEvent := { time := 5, src := 0, dst := 0, weight := 1 }
-    let st₀ : TraceState := { net := zeroRefractoryNet, fireLog := fun _ => [] }
-    spikesInWindow ((st₀.run (List.replicate k ev)).fireLog 0) 5 0 = k := by
+    let st₀ : QueueState := { net := zeroRefractoryNet, queue := List.replicate k ev, fireLog := fun _ => [] }
+    ∃ stN : QueueState,
+      st₀.run k = some stN ∧
+      spikesInWindow (stN.fireLog 0) 5 0 = k := by
   intro ev st₀
-  suffices ∀ (m : Nat) (st : TraceState),
+  suffices ∀ (m : Nat) (st : QueueState),
+      st.queue = List.replicate m ev →
+      st.net.numNeurons = 1 →
+      st.net.weights = (fun _ _ => 0) →
       (st.net.neurons 0).refractory = 0 →
       (st.net.neurons 0).threshold = 1 →
       (st.net.neurons 0).membrane = 0 →
@@ -570,18 +861,21 @@ theorem zero_refractory_unbounded_burst (k : Nat) :
       (st.net.neurons 0).leakDen = 1 →
       (st.net.neurons 0).lastUpdate ≤ 5 →
       (match (st.net.neurons 0).lastSpike with | none => True | some ts => ts ≤ 5) →
-      spikesInWindow ((st.run (List.replicate m ev)).fireLog 0) 5 0 =
-        spikesInWindow (st.fireLog 0) 5 0 + m by
-    have h := this k st₀ rfl rfl rfl rfl rfl rfl (by change 0 ≤ 5; omega) trivial
-    simpa [st₀, spikesInWindow] using h
+      ∃ stN : QueueState,
+        st.run m = some stN ∧
+        spikesInWindow (stN.fireLog 0) 5 0 = spikesInWindow (st.fireLog 0) 5 0 + m by
+    rcases this k st₀ rfl rfl rfl rfl rfl rfl rfl rfl rfl (by change 0 ≤ 5; omega) trivial with
+      ⟨stN, hrun, hsp⟩
+    refine ⟨stN, hrun, ?_⟩
+    simpa [st₀, spikesInWindow] using hsp
   intro m
   induction m with
   | zero =>
-    intro st _ _ _ _ _ _ _ _
-    simp [TraceState.run]
+    intro st _ _ _ _ _ _ _ _ _ _ _
+    exact ⟨st, rfl, by omega⟩
   | succ j ih =>
-    intro st href hthr hmem hres hln hld hlu hls
-    simp only [List.replicate_succ, TraceState.run, List.foldl_cons]
+    intro st hq hnum hw href hthr hmem hres hln hld hlu hls
+    have hnotlt : ¬ (5 < (st.net.neurons 0).lastUpdate) := by omega
     have hleak0 : applyLeak 0 1 1 (5 - (st.net.neurons 0).lastUpdate) = 0 := by
       have haux : ∀ d : Nat, applyLeak 0 1 1 d = 0 := by
         intro d
@@ -598,40 +892,47 @@ theorem zero_refractory_unbounded_burst (k : Nat) :
         rw [hsp] at hls
         simp only [Nat.add_zero, decide_eq_false_iff_not, Nat.not_lt]
         exact hls
+    have hempty : emitSpikesFrom st.net 0 5 = [] := by
+      unfold emitSpikesFrom; rw [hnum, hw]; rfl
     have hge1 : (0 : Int) + 1 ≥ 1 := by omega
-    have hstep_fired : (processSpike st.net ev).fired = true := by
+    let net1 : SpikingNet :=
+      { st.net with
+        neurons := fun i =>
+          if i == 0 then
+            { st.net.neurons 0 with membrane := 0, lastUpdate := 5, lastSpike := some 5 }
+          else st.net.neurons i }
+    have hps : processSpike st.net ev = some { net := net1, fired := true, emitted := [] } := by
       unfold processSpike
       dsimp only [ev]
-      rw [hnotRef]
-      simp only [Bool.false_eq_true, ↓reduceIte, hmem, hln, hld, hleak0, hthr, hge1]
-    have hstep_n : ((st.step ev).net.neurons 0) =
-        { st.net.neurons 0 with membrane := 0, lastUpdate := 5, lastSpike := some 5 } := by
-      unfold TraceState.step processSpike
-      dsimp only [ev]
-      rw [hnotRef]
-      simp only [Bool.false_eq_true, ↓reduceIte, hmem, hln, hld, hleak0, hthr, hres, hge1,
-        beq_self_eq_true]
-    have hstep_log : (st.step ev).fireLog 0 = 5 :: st.fireLog 0 := by
-      unfold TraceState.step
-      dsimp only [ev]
-      rw [hstep_fired]
+      simp only [hnotlt, ↓reduceIte, hmem, hln, hld, hleak0, hnotRef, Bool.false_eq_true,
+        hthr, hge1, hres, hempty, net1]
+    let st1 : QueueState :=
+      { net     := net1
+        queue   := List.replicate j ev
+        fireLog := fun i => if i == 0 then 5 :: st.fireLog i else st.fireLog i }
+    have hstep : st.step = some st1 := by
+      unfold QueueState.step stepQueue
+      rw [hq, List.replicate_succ]; dsimp only; rw [hps]
       rfl
-    have hrec := ih (st.step ev)
-      (by rw [hstep_n]; exact href)
-      (by rw [hstep_n]; exact hthr)
-      (by rw [hstep_n])
-      (by rw [hstep_n]; exact hres)
-      (by rw [hstep_n]; exact hln)
-      (by rw [hstep_n]; exact hld)
-      (by rw [hstep_n]; dsimp only; omega)
-      (by rw [hstep_n]; dsimp only; omega)
-    change spikesInWindow (((st.step ev).run (List.replicate j ev)).fireLog 0) 5 0 =
-      spikesInWindow (st.fireLog 0) 5 0 + (j + 1)
-    rw [hrec, hstep_log]
-    unfold spikesInWindow
-    simp only [List.filter_cons, Nat.add_zero, Nat.le_refl, decide_true, Bool.and_self, ↓reduceIte,
-      List.length_cons]
-    omega
+    have hrec := ih st1 rfl hnum hw
+      (by dsimp [st1, net1]; exact href)
+      (by dsimp [st1, net1]; exact hthr)
+      (by dsimp [st1, net1])
+      (by dsimp [st1, net1]; exact hres)
+      (by dsimp [st1, net1]; exact hln)
+      (by dsimp [st1, net1]; exact hld)
+      (by dsimp [st1, net1]; omega)
+      (by dsimp [st1, net1]; omega)
+    rcases hrec with ⟨stN, hrun1, hsp1⟩
+    refine ⟨stN, ?_, ?_⟩
+    · unfold QueueState.run; rw [hstep]; exact hrun1
+    · rw [hsp1]
+      have hlog1 : st1.fireLog 0 = 5 :: st.fireLog 0 := rfl
+      rw [hlog1]
+      unfold spikesInWindow
+      simp only [List.filter_cons, Nat.add_zero, Nat.le_refl, decide_true, Bool.and_self,
+        ↓reduceIte, List.length_cons]
+      omega
 
 /-! ## Bridge to `Wrela.Semantics.BudgetExpr` -/
 

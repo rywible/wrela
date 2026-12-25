@@ -155,36 +155,53 @@ theorem CrnReach.trans {S : Type} [DecidableEq S] {rules : List (CrnRule S)}
 def isTerminal {S : Type} [DecidableEq S] (rules : List (CrnRule S)) (cfg : Bag S) : Prop :=
   ∀ r ∈ rules, applyRule r cfg = none
 
-/-! ## General Finite-Species Mass Conservation -/
+/-! ## General Weighted Stoichiometric Conservation -/
 
-/-- Sum of multiplicities across a finite list of distinct species `species`. -/
+/-- Weighted stoichiometric mass `∑_{s ∈ species} w(s) · b.count(s)` across a finite list of species. -/
+def bagWeight {S : Type} (w : S → Nat) (species : List S) (b : Bag S) : Nat :=
+  (species.map (fun s => w s * b.count s)).sum
+
+/-- Unweighted sum of multiplicities across a finite list of distinct species `species`. -/
 def bagSum {S : Type} (species : List S) (b : Bag S) : Nat :=
   (species.map b.count).sum
 
-private theorem listCount_sum_over_nodup {S : Type} [DecidableEq S]
-    (u xs : List S) (hnodup : u.Nodup) (hsub : ∀ x ∈ xs, x ∈ u) :
-    (u.map (listCount xs)).sum = xs.length := by
+theorem bagSum_eq_bagWeight_one {S : Type} (species : List S) (b : Bag S) :
+    bagSum species b = bagWeight (fun _ => 1) species b := by
+  unfold bagSum bagWeight
+  induction species with
+  | nil => rfl
+  | cons x rest ih =>
+    simp only [List.map_cons, List.sum_cons, Nat.one_mul, ih]
+
+private theorem listCount_weight_sum_over_nodup {S : Type} [DecidableEq S]
+    (w : S → Nat) (u xs : List S) (hnodup : u.Nodup) (hsub : ∀ x ∈ xs, x ∈ u) :
+    (u.map (fun s => w s * listCount xs s)).sum = (xs.map w).sum := by
   induction xs with
   | nil =>
     clear hnodup hsub
     induction u with
     | nil => rfl
     | cons _ rest ih =>
-      simp only [List.map_cons, List.sum_cons, listCount, Nat.zero_add]
+      simp only [List.map_cons, List.sum_cons, listCount, Nat.mul_zero, Nat.zero_add]
       exact ih
   | cons x rest ih =>
     have hxMem : x ∈ u := hsub x (List.Mem.head rest)
     have hrestSub : ∀ y ∈ rest, y ∈ u := fun y hy => hsub y (List.Mem.tail x hy)
     have hstep :
-        (u.map (fun s => (if x = s then 1 else 0) + listCount rest s)).sum =
-        (u.map (fun s => if x = s then 1 else 0)).sum + (u.map (listCount rest)).sum := by
+        (u.map (fun s => w s * ((if x = s then 1 else 0) + listCount rest s))).sum =
+        (u.map (fun s => if x = s then w s else 0)).sum +
+        (u.map (fun s => w s * listCount rest s)).sum := by
       clear hnodup hsub hxMem hrestSub ih
       induction u with
       | nil => simp
       | cons a as iha =>
         simp only [List.map_cons, List.sum_cons, iha]
-        omega
-    have hind : (u.map (fun s => if x = s then 1 else 0)).sum = 1 := by
+        by_cases hxa : x = a
+        · simp [hxa, Nat.mul_add]
+          omega
+        · simp [hxa]
+          omega
+    have hind : (u.map (fun s => if x = s then w s else 0)).sum = w x := by
       clear hsub hrestSub ih hstep rest
       induction u with
       | nil => cases hxMem
@@ -194,7 +211,7 @@ private theorem listCount_sum_over_nodup {S : Type} [DecidableEq S]
         simp only [List.map_cons, List.sum_cons]
         by_cases hxa : x = a
         · subst hxa
-          have hrestZero : (as.map (fun s => if x = s then 1 else 0)).sum = 0 := by
+          have hrestZero : (as.map (fun s => if x = s then w s else 0)).sum = 0 := by
             clear hasNodup iha hxMem
             induction as with
             | nil => rfl
@@ -208,25 +225,26 @@ private theorem listCount_sum_over_nodup {S : Type} [DecidableEq S]
             | head => exact absurd rfl hxa
             | tail _ hm => exact hm
           simp [hxa, iha hasNodup hxAs]
-    change (u.map (fun s => (if x = s then 1 else 0) + listCount rest s)).sum = rest.length + 1
+    change (u.map (fun s => w s * ((if x = s then 1 else 0) + listCount rest s))).sum =
+      w x + (rest.map w).sum
     rw [hstep, hind, ih hrestSub]
-    omega
 
-private theorem applyRule_bagSum_eq {S : Type} [DecidableEq S]
-    (u : List S) (hnodup : u.Nodup) (r : CrnRule S) (b b' : Bag S)
+private theorem applyRule_bagWeight_eq {S : Type} [DecidableEq S]
+    (w : S → Nat) (u : List S) (hnodup : u.Nodup) (r : CrnRule S) (b b' : Bag S)
     (hreact : ∀ s ∈ r.reactants, s ∈ u)
     (hprod  : ∀ s ∈ r.products, s ∈ u)
-    (hcons  : r.reactants.length = r.products.length)
+    (hcons  : (r.reactants.map w).sum = (r.products.map w).sum)
     (happ   : applyRule r b = some b') :
-    bagSum u b' = bagSum u b := by
+    bagWeight w u b' = bagWeight w u b := by
   have ⟨hcan, hb'⟩ := (applyRule_eq_some_iff r b b').mp happ
   subst hb'
-  unfold bagSum
+  unfold bagWeight
   have hle : ∀ s ∈ u, listCount r.reactants s ≤ b.count s := fun s _ => hcan.2.2 s
   have hsplit :
-      (u.map (fun s => b.count s - listCount r.reactants s + listCount r.products s)).sum +
-      (u.map (listCount r.reactants)).sum =
-      (u.map b.count).sum + (u.map (listCount r.products)).sum := by
+      (u.map (fun s => w s * (b.count s - listCount r.reactants s + listCount r.products s))).sum +
+      (u.map (fun s => w s * listCount r.reactants s)).sum =
+      (u.map (fun s => w s * b.count s)).sum +
+      (u.map (fun s => w s * listCount r.products s)).sum := by
     clear hnodup hreact hprod hcons hcan happ
     induction u with
     | nil => simp
@@ -236,14 +254,37 @@ private theorem applyRule_bagSum_eq {S : Type} [DecidableEq S]
         fun s hs => hle s (List.Mem.tail a hs)
       have hrec := iha has
       simp only [List.map_cons, List.sum_cons]
+      have hwa : w a * (b.count a - listCount r.reactants a + listCount r.products a) +
+                 w a * listCount r.reactants a =
+                 w a * b.count a + w a * listCount r.products a := by
+        rw [Nat.mul_add, Nat.add_assoc, Nat.add_comm (w a * listCount r.products a),
+            ← Nat.add_assoc, ← Nat.mul_add, Nat.sub_add_cancel ha]
       omega
-  have hrSum := listCount_sum_over_nodup u r.reactants hnodup hreact
-  have hpSum := listCount_sum_over_nodup u r.products hnodup hprod
+  have hrSum := listCount_weight_sum_over_nodup w u r.reactants hnodup hreact
+  have hpSum := listCount_weight_sum_over_nodup w u r.products hnodup hprod
   dsimp only
   omega
 
-/-- General multi-step mass conservation for any finite-species CRN whose rules all conserve
-    agent count (`r.reactants.length = r.products.length`). -/
+/-- **General Weighted Stoichiometric Conservation Theorem (`crn_weighted_mass_conserved`):**
+    For ANY species weight function `w : S → Nat` (e.g., atomic mass, charge, or unit count)
+    and ANY finite-species CRN whose rules satisfy `(r.reactants.map w).sum = (r.products.map w).sum`,
+    weighted total mass `bagWeight w u b` is strictly conserved across all multi-step executions. -/
+theorem crn_weighted_mass_conserved {S : Type} [DecidableEq S]
+    (w : S → Nat) (u : List S) (hnodup : u.Nodup) (rules : List (CrnRule S))
+    (hvalid : ∀ r ∈ rules,
+      (∀ s ∈ r.reactants, s ∈ u) ∧
+      (∀ s ∈ r.products, s ∈ u) ∧
+      (r.reactants.map w).sum = (r.products.map w).sum)
+    {b0 b1 : Bag S} (hreach : CrnReach rules b0 b1) :
+    bagWeight w u b1 = bagWeight w u b0 := by
+  induction hreach with
+  | refl _ => rfl
+  | step hr happ _ ih =>
+    have ⟨hre, hpr, hwt⟩ := hvalid _ hr
+    rw [ih, applyRule_bagWeight_eq w u hnodup _ _ _ hre hpr hwt happ]
+
+/-- Unit-weight corollary (`crn_mass_conserved`): particle count `bagSum u b` is strictly
+    conserved whenever every rule satisfies `r.reactants.length = r.products.length`. -/
 theorem crn_mass_conserved {S : Type} [DecidableEq S]
     (u : List S) (hnodup : u.Nodup) (rules : List (CrnRule S))
     (hvalid : ∀ r ∈ rules,
@@ -252,11 +293,16 @@ theorem crn_mass_conserved {S : Type} [DecidableEq S]
       r.reactants.length = r.products.length)
     {b0 b1 : Bag S} (hreach : CrnReach rules b0 b1) :
     bagSum u b1 = bagSum u b0 := by
-  induction hreach with
-  | refl _ => rfl
-  | step hr happ _ ih =>
-    have ⟨hre, hpr, hlen⟩ := hvalid _ hr
-    rw [ih, applyRule_bagSum_eq u hnodup _ _ _ hre hpr hlen happ]
+  have hsum1 : ∀ xs : List S, (xs.map (fun _ => 1)).sum = xs.length := by
+    intro xs; induction xs with
+    | nil => rfl
+    | cons _ rest ih => simp [ih]; omega
+  rw [bagSum_eq_bagWeight_one, bagSum_eq_bagWeight_one]
+  apply crn_weighted_mass_conserved (fun _ => 1) u hnodup rules _ hreach
+  intro r hr
+  have ⟨hre, hpr, hlen⟩ := hvalid r hr
+  refine ⟨hre, hpr, ?_⟩
+  rw [hsum1, hsum1, hlen]
 
 /-! ## Exact 4-State Population Protocol Majority Consensus -/
 
@@ -540,6 +586,279 @@ theorem majority_consensus_reachable (cfg0 : Bag MajState)
       simp [majRuleConv0, listCount] at this
       omega
   exact ⟨c2, hr1.trans hr2, hterm, hB2, hb2⟩
+
+/-! ## Strong Fairness (`FairTrace`) & Fair Convergence (Eliminating `(A, B, a, b)` Livelock) -/
+
+/-- An infinite CRN execution trace `trace : Nat → Bag S`: at every step `t`, either an
+    enabled rule in `rules` fires, or `trace t` is terminal and stutters in place. -/
+def IsCrnTrace {S : Type} [DecidableEq S] (rules : List (CrnRule S))
+    (trace : Nat → Bag S) : Prop :=
+  ∀ t : Nat,
+    (∃ r ∈ rules, applyRule r (trace t) = some (trace (t + 1))) ∨
+    (isTerminal rules (trace t) ∧ trace (t + 1) = trace t)
+
+/-- Strong fairness predicate (`FairTrace`):
+    every rule `r ∈ rules` that is enabled infinitely often along `trace`
+    must fire infinitely often along `trace`. -/
+def FairTrace {S : Type} [DecidableEq S] (rules : List (CrnRule S))
+    (trace : Nat → Bag S) : Prop :=
+  IsCrnTrace rules trace ∧
+  ∀ r ∈ rules,
+    (∀ k : Nat, ∃ t, k ≤ t ∧ canApply r (trace t)) →
+    (∀ k : Nat, ∃ t, k ≤ t ∧ applyRule r (trace t) = some (trace (t + 1)))
+
+/-- Every state along an `IsCrnTrace` is reachable from `trace 0`. -/
+theorem isCrnTrace_reach {S : Type} [DecidableEq S] {rules : List (CrnRule S)}
+    {trace : Nat → Bag S} (htr : IsCrnTrace rules trace) :
+    ∀ t : Nat, CrnReach rules (trace 0) (trace t)
+  | 0 => CrnReach.refl (trace 0)
+  | t + 1 => by
+    have hprev := isCrnTrace_reach htr t
+    rcases htr t with ⟨r, hr, happ⟩ | ⟨_, heq⟩
+    · exact hprev.trans (CrnReach.single hr happ)
+    · rw [heq]; exact hprev
+
+/-- Once an `IsCrnTrace` reaches a terminal configuration at time `T`, it remains fixed
+    at that terminal configuration forever (`∀ t ≥ T, trace t = trace T`). -/
+theorem isCrnTrace_terminal_stays {S : Type} [DecidableEq S] {rules : List (CrnRule S)}
+    {trace : Nat → Bag S} (htr : IsCrnTrace rules trace)
+    {T : Nat} (hterm : isTerminal rules (trace T)) :
+    ∀ t : Nat, T ≤ t → trace t = trace T := by
+  intro t hle
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le hle
+  induction d with
+  | zero => simp
+  | succ k ih =>
+    have hprev : trace (T + k) = trace T := ih (by omega)
+    have hstep := htr (T + k)
+    rw [hprev] at hstep
+    rcases hstep with ⟨r, hr, happ⟩ | ⟨_, heq⟩
+    · have hnone := hterm r hr
+      rw [hnone] at happ; cases happ
+    · simpa [Nat.add_assoc] using heq
+
+private theorem majority_trace_B_noninc {trace : Nat → Bag MajState}
+    (htr : IsCrnTrace majorityRules trace) :
+    ∀ k t : Nat, k ≤ t → (trace t).count .B ≤ (trace k).count .B := by
+  intro k t hle
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le hle
+  induction d with
+  | zero => exact Nat.le_refl _
+  | succ m ih =>
+    have hprev := ih (by omega)
+    have hstep_le : (trace (k + m + 1)).count .B ≤ (trace (k + m)).count .B := by
+      rcases htr (k + m) with ⟨r, hr, happ⟩ | ⟨_, heq⟩
+      · simp only [majorityRules, List.mem_cons, List.not_mem_nil, or_false] at hr
+        rcases hr with rfl | rfl | rfl
+        · have h := majStep_cancel happ; omega
+        · have h := majStep_conv1 happ; omega
+        · have h := majStep_conv0 happ; omega
+      · rw [heq]; exact Nat.le_refl _
+    have : k + (m + 1) = k + m + 1 := by omega
+    rw [this]; omega
+
+private theorem majority_trace_b_noninc_of_B_zero {trace : Nat → Bag MajState}
+    (htr : IsCrnTrace majorityRules trace) {T1 : Nat} (hB0 : (trace T1).count .B = 0) :
+    ∀ k t : Nat, T1 ≤ k → k ≤ t → (trace t).count .b ≤ (trace k).count .b := by
+  intro k t hT1 hle
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le hle
+  induction d with
+  | zero => exact Nat.le_refl _
+  | succ m ih =>
+    have hprev := ih (by omega)
+    have hBkm : (trace (k + m)).count .B = 0 := by
+      have hleB := majority_trace_B_noninc htr T1 (k + m) (by omega)
+      omega
+    have hstep_le : (trace (k + m + 1)).count .b ≤ (trace (k + m)).count .b := by
+      rcases htr (k + m) with ⟨r, hr, happ⟩ | ⟨_, heq⟩
+      · simp only [majorityRules, List.mem_cons, List.not_mem_nil, or_false] at hr
+        rcases hr with rfl | rfl | rfl
+        · have h := majStep_cancel happ; omega
+        · have h := majStep_conv1 happ; omega
+        · have h := majStep_conv0 happ; omega
+      · rw [heq]; exact Nat.le_refl _
+    have : k + (m + 1) = k + m + 1 := by omega
+    rw [this]; omega
+
+/-- **Fair Convergence Theorem for 4-State Population Protocol Majority Consensus:**
+    Under strong fairness (`FairTrace majorityRules trace`), EVERY infinite execution
+    starting from ANY configuration `cfg0` with `cfg0.count .B < cfg0.count .A`
+    eventually reaches a permanent terminal consensus state (`count B = 0 ∧ count b = 0`,
+    100% unanimous opinion 1), completely eliminating the `(A, B, a, b)` livelock! -/
+theorem majority_fair_convergence {cfg0 : Bag MajState} {trace : Nat → Bag MajState}
+    (hinit : trace 0 = cfg0)
+    (hmaj : cfg0.count .B < cfg0.count .A)
+    (hfair : FairTrace majorityRules trace) :
+    ∃ T : Nat, ∀ t : Nat, T ≤ t →
+      isTerminal majorityRules (trace t) ∧
+      (trace t).count .B = 0 ∧
+      (trace t).count .b = 0 ∧
+      (trace t).count .A + (trace t).count .a = totalAgents cfg0 := by
+  rcases hfair with ⟨htr, hstrong⟩
+  have hApos : ∀ t : Nat, 1 ≤ (trace t).count .A := by
+    intro t
+    have hreach := isCrnTrace_reach htr t
+    rw [hinit] at hreach
+    have hm := majority_margin_invariant hreach
+    omega
+  -- Phase 1: Strong fairness on `majRuleCancel` drives `count B` down to `0`.
+  have hphase1 : ∀ m : Nat, ∀ k : Nat, (trace k).count .B ≤ m →
+      ∃ T1 : Nat, k ≤ T1 ∧ (trace T1).count .B = 0 := by
+    intro m
+    induction m with
+    | zero =>
+      intro k hle
+      exact ⟨k, Nat.le_refl k, by omega⟩
+    | succ m' ih =>
+      intro k hle
+      by_cases hzero : ∃ T1 : Nat, k ≤ T1 ∧ (trace T1).count .B = 0
+      · exact hzero
+      · have hBpos : ∀ t : Nat, k ≤ t → 1 ≤ (trace t).count .B := by
+          intro t hkt
+          by_cases hz : (trace t).count .B = 0
+          · exact absurd ⟨t, hkt, hz⟩ hzero
+          · omega
+        have hio : ∀ j : Nat, ∃ t : Nat, j ≤ t ∧ canApply majRuleCancel (trace t) := by
+          intro j
+          refine ⟨max j k, Nat.le_max_left j k, by decide, by decide, fun s => ?_⟩
+          have hA := hApos (max j k)
+          have hB := hBpos (max j k) (Nat.le_max_right j k)
+          cases s <;> simp [majRuleCancel, listCount] <;> omega
+        rcases hstrong majRuleCancel (by simp [majorityRules]) hio k with ⟨t, hkt, hfire⟩
+        have hst := majStep_cancel hfire
+        have hBt : (trace t).count .B ≤ m' + 1 :=
+          Nat.le_trans (majority_trace_B_noninc htr k t hkt) hle
+        have hBnext : (trace (t + 1)).count .B ≤ m' := by omega
+        rcases ih (t + 1) hBnext with ⟨T1, hT1, hBT1⟩
+        exact ⟨T1, by omega, hBT1⟩
+  rcases hphase1 ((trace 0).count .B) 0 (Nat.le_refl _) with ⟨T1, _, hBT1⟩
+  have hBzeroAfter : ∀ t : Nat, T1 ≤ t → (trace t).count .B = 0 := by
+    intro t hle
+    have := majority_trace_B_noninc htr T1 t hle
+    omega
+  -- Phase 2: With `count B = 0` permanently, strong fairness on `majRuleConv1` drives `count b` to `0`.
+  have hphase2 : ∀ m : Nat, ∀ k : Nat, T1 ≤ k → (trace k).count .b ≤ m →
+      ∃ T2 : Nat, k ≤ T2 ∧ (trace T2).count .b = 0 := by
+    intro m
+    induction m with
+    | zero =>
+      intro k _ hle
+      exact ⟨k, Nat.le_refl k, by omega⟩
+    | succ m' ih =>
+      intro k hkT1 hle
+      by_cases hzero : ∃ T2 : Nat, k ≤ T2 ∧ (trace T2).count .b = 0
+      · exact hzero
+      · have hbpos : ∀ t : Nat, k ≤ t → 1 ≤ (trace t).count .b := by
+          intro t hkt
+          by_cases hz : (trace t).count .b = 0
+          · exact absurd ⟨t, hkt, hz⟩ hzero
+          · omega
+        have hio : ∀ j : Nat, ∃ t : Nat, j ≤ t ∧ canApply majRuleConv1 (trace t) := by
+          intro j
+          refine ⟨max j k, Nat.le_max_left j k, by decide, by decide, fun s => ?_⟩
+          have hA := hApos (max j k)
+          have hb := hbpos (max j k) (Nat.le_max_right j k)
+          cases s <;> simp [majRuleConv1, listCount] <;> omega
+        rcases hstrong majRuleConv1 (by simp [majorityRules]) hio k with ⟨t, hkt, hfire⟩
+        have hst := majStep_conv1 hfire
+        have hbt : (trace t).count .b ≤ m' + 1 :=
+          Nat.le_trans (majority_trace_b_noninc_of_B_zero htr hBT1 k t hkT1 hkt) hle
+        have hbnext : (trace (t + 1)).count .b ≤ m' := by omega
+        rcases ih (t + 1) (by omega) hbnext with ⟨T2, hT2, hbT2⟩
+        exact ⟨T2, by omega, hbT2⟩
+  rcases hphase2 ((trace T1).count .b) T1 (Nat.le_refl T1) (Nat.le_refl _) with ⟨T2, hT12, hbT2⟩
+  have hBT2 : (trace T2).count .B = 0 := hBzeroAfter T2 hT12
+  have htermT2 : isTerminal majorityRules (trace T2) := by
+    intro r hr
+    rw [applyRule_eq_none_iff]
+    simp only [majorityRules, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl
+    · intro hcan; have := hcan.2.2 .B; simp [majRuleCancel, listCount] at this; omega
+    · intro hcan; have := hcan.2.2 .b; simp [majRuleConv1, listCount] at this; omega
+    · intro hcan; have := hcan.2.2 .B; simp [majRuleConv0, listCount] at this; omega
+  have hreachT2 : CrnReach majorityRules cfg0 (trace T2) := by
+    have hr := isCrnTrace_reach htr T2; rwa [hinit] at hr
+  have hunanT2 : (trace T2).count .A + (trace T2).count .a = totalAgents cfg0 :=
+    majority_consensus_unanimous hreachT2 hmaj htermT2
+  refine ⟨T2, fun t ht => ?_⟩
+  have heq := isCrnTrace_terminal_stays htr htermT2 t ht
+  rw [heq]
+  exact ⟨htermT2, hBT2, hbT2, hunanT2⟩
+
+/-- Explicit active-only initial population corollary (`cfg0.count .a = 0 ∧ cfg0.count .b = 0 ∧ count A > count B`):
+    under `FairTrace`, every active-only majority execution converges to permanent unanimous consensus. -/
+theorem majority_fair_convergence_active_only {cfg0 : Bag MajState} {trace : Nat → Bag MajState}
+    (hinit : trace 0 = cfg0)
+    (_ha0 : cfg0.count .a = 0)
+    (_hb0 : cfg0.count .b = 0)
+    (hmaj : cfg0.count .B < cfg0.count .A)
+    (hfair : FairTrace majorityRules trace) :
+    ∃ T : Nat, ∀ t : Nat, T ≤ t →
+      isTerminal majorityRules (trace t) ∧
+      (trace t).count .B = 0 ∧
+      (trace t).count .b = 0 ∧
+      (trace t).count .A + (trace t).count .a = cfg0.count .A + cfg0.count .B := by
+  rcases majority_fair_convergence hinit hmaj hfair with ⟨T, hconv⟩
+  refine ⟨T, fun t ht => ?_⟩
+  rcases hconv t ht with ⟨hterm, hB, hb, hunan⟩
+  unfold totalAgents at hunan
+  exact ⟨hterm, hB, hb, by omega⟩
+
+/-- Adversarial necessity of `FairTrace`: WITHOUT fairness, an active-only initial configuration
+    `{A: 3, B: 2, a: 0, b: 0}` admits a valid infinite `IsCrnTrace` that livelocks forever
+    oscillating between `{A: 2, B: 1, a: 1, b: 1}` and `{A: 2, B: 1, a: 2, b: 0}`
+    and NEVER reaches a terminal consensus state! -/
+theorem unfair_majority_livelock_exists :
+    ∃ (cfg0 : Bag MajState) (trace : Nat → Bag MajState),
+      trace 0 = cfg0 ∧
+      cfg0.count .a = 0 ∧ cfg0.count .b = 0 ∧ cfg0.count .B < cfg0.count .A ∧
+      IsCrnTrace majorityRules trace ∧
+      ∀ t : Nat, ¬ isTerminal majorityRules (trace t) := by
+  let c0 : Bag MajState := ⟨fun s => match s with | .A => 3 | .B => 2 | .a => 0 | .b => 0⟩
+  let c1 : Bag MajState := ⟨fun s => match s with | .A => 2 | .B => 1 | .a => 1 | .b => 1⟩
+  let c2 : Bag MajState := ⟨fun s => match s with | .A => 2 | .B => 1 | .a => 2 | .b => 0⟩
+  let tr : Nat → Bag MajState := fun t =>
+    match t with
+    | 0 => c0
+    | k + 1 => if k % 2 = 0 then c1 else c2
+  have h01 : applyRule majRuleCancel c0 = some c1 := by
+    rw [applyRule_eq_some_iff]
+    refine ⟨⟨by decide, by decide, fun s => by cases s <;> simp [c0, majRuleCancel, listCount]⟩, ?_⟩
+    apply Bag.ext; intro s; cases s <;> simp [c0, c1, majRuleCancel, listCount]
+  have h12 : applyRule majRuleConv1 c1 = some c2 := by
+    rw [applyRule_eq_some_iff]
+    refine ⟨⟨by decide, by decide, fun s => by cases s <;> simp [c1, majRuleConv1, listCount]⟩, ?_⟩
+    apply Bag.ext; intro s; cases s <;> simp [c1, c2, majRuleConv1, listCount]
+  have h21 : applyRule majRuleConv0 c2 = some c1 := by
+    rw [applyRule_eq_some_iff]
+    refine ⟨⟨by decide, by decide, fun s => by cases s <;> simp [c2, majRuleConv0, listCount]⟩, ?_⟩
+    apply Bag.ext; intro s; cases s <;> simp [c1, c2, majRuleConv0, listCount]
+  refine ⟨c0, tr, rfl, rfl, rfl, by decide, ?_, ?_⟩
+  · intro t
+    cases t with
+    | zero =>
+      exact Or.inl ⟨majRuleCancel, by simp [majorityRules], h01⟩
+    | succ k =>
+      dsimp only [tr]
+      by_cases hmod : k % 2 = 0
+      · have hmod1 : (k + 1) % 2 ≠ 0 := by omega
+        simp only [hmod, hmod1, ↓reduceIte]
+        exact Or.inl ⟨majRuleConv1, by simp [majorityRules], h12⟩
+      · have hmod1 : (k + 1) % 2 = 0 := by omega
+        simp only [hmod, hmod1, ↓reduceIte]
+        exact Or.inl ⟨majRuleConv0, by simp [majorityRules], h21⟩
+  · intro t hterm
+    have hnone := hterm majRuleCancel (by simp [majorityRules])
+    rw [applyRule_eq_none_iff] at hnone
+    apply hnone
+    cases t with
+    | zero =>
+      exact ⟨by decide, by decide, fun s => by cases s <;> simp [tr, c0, majRuleCancel, listCount]⟩
+    | succ k =>
+      dsimp only [tr]
+      split
+      · exact ⟨by decide, by decide, fun s => by cases s <;> simp [c1, majRuleCancel, listCount]⟩
+      · exact ⟨by decide, by decide, fun s => by cases s <;> simp [c2, majRuleCancel, listCount]⟩
 
 /-! ## Adversarial Anti-Cheat Theorems -/
 

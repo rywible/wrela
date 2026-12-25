@@ -107,7 +107,8 @@ theorem RevState.get_set_ne (st : RevState) (r r' : RegId) (v : U64) (hne : r' �
 
 /-- Reversible + Landauer-costed instruction set over `U64` registers:
     - 7 bijective primitives (`erasedBits = 0`): `rxor`, `rswap`, `radd`, `rsub`,
-      `cnot`, `toffoli`, `fredkin` (with alias-safe no-op guards preventing silent erasure).
+      `cnot`, `toffoli`, `fredkin`, all with unified 64-bit bitwise semantics and
+      strict architectural faults (`none`) on self-aliasing operands.
     - 1 irreversible primitive (`erasedBits = 64`): `overwrite`, which destroys the previous
       64-bit register contents and pays Landauer's 64-bit erasure cost. -/
 inductive RevInstr where
@@ -148,47 +149,141 @@ def invInstr : RevInstr → RevInstr
 def invProg (prog : List RevInstr) : List RevInstr :=
   (prog.map invInstr).reverse
 
-/-- Deterministic single-step semantics of `RevInstr`.
-    Self-aliasing operand configurations (`dst = src`, etc.) execute as identity no-ops so
-    that every zero-erasure primitive is unconditionally bijective without information loss. -/
-def stepRev (i : RevInstr) (st : RevState) : RevState :=
+/-- Well-formedness predicate rejecting all self-aliasing operand configurations that would
+    break bijectivity or duplicate control/target registers. -/
+def RevInstr.noSelfAlias : RevInstr → Prop
+  | .rxor dst src       => dst ≠ src
+  | .rswap _ _          => True
+  | .radd dst src       => dst ≠ src
+  | .rsub dst src       => dst ≠ src
+  | .cnot ctrl target   => ctrl ≠ target
+  | .toffoli c1 c2 t    => c1 ≠ c2 ∧ t ≠ c1 ∧ t ≠ c2
+  | .fredkin ctrl t1 t2 => ctrl ≠ t1 ∧ ctrl ≠ t2 ∧ t1 ≠ t2
+  | .overwrite _ _      => True
+
+/-- Registers read or written by a reversible instruction. -/
+def RevInstr.touchedRegs : RevInstr → List RegId
+  | .rxor dst src       => [dst, src]
+  | .rswap a b          => [a, b]
+  | .radd dst src       => [dst, src]
+  | .rsub dst src       => [dst, src]
+  | .cnot ctrl target   => [ctrl, target]
+  | .toffoli c1 c2 t    => [c1, c2, t]
+  | .fredkin ctrl t1 t2 => [ctrl, t1, t2]
+  | .overwrite dst _    => [dst]
+
+/-- Registers mutated (written) by a reversible instruction. -/
+def RevInstr.writtenRegs : RevInstr → List RegId
+  | .rxor dst _         => [dst]
+  | .rswap a b          => [a, b]
+  | .radd dst _         => [dst]
+  | .rsub dst _         => [dst]
+  | .cnot _ target      => [target]
+  | .toffoli _ _ t      => [t]
+  | .fredkin _ t1 t2    => [t1, t2]
+  | .overwrite dst _    => [dst]
+
+/-- Deterministic single-step semantics of `RevInstr`, returning `Option RevState`:
+    strictly faults (`none`) on ANY self-aliasing operand configuration (`rxor r r`,
+    `radd r r`, `rsub r r`, `cnot r r`, duplicate registers in `toffoli` or `fredkin`).
+    `cnot`, `toffoli`, and `fredkin` share unified 64-bit lane-wise bitwise semantics. -/
+def stepRev (i : RevInstr) (st : RevState) : Option RevState :=
   match i with
   | .rxor dst src =>
-    if dst = src then st
-    else st.set dst (st.get dst ^^^ st.get src)
+    if dst = src then none
+    else some (st.set dst (st.get dst ^^^ st.get src))
   | .rswap a b =>
     let va := st.get a
     let vb := st.get b
-    (st.set a vb).set b va
+    some ((st.set a vb).set b va)
   | .radd dst src =>
-    if dst = src then st
-    else st.set dst (st.get dst + st.get src)
+    if dst = src then none
+    else some (st.set dst (st.get dst + st.get src))
   | .rsub dst src =>
-    if dst = src then st
-    else st.set dst (st.get dst - st.get src)
+    if dst = src then none
+    else some (st.set dst (st.get dst - st.get src))
   | .cnot ctrl target =>
-    if ctrl = target then st
-    else st.set target (st.get target ^^^ (st.get ctrl &&& 1#64))
+    if ctrl = target then none
+    else some (st.set target (st.get target ^^^ st.get ctrl))
   | .toffoli c1 c2 target =>
-    if target = c1 ∨ target = c2 then st
-    else st.set target (st.get target ^^^ (st.get c1 &&& st.get c2))
+    if c1 = c2 ∨ target = c1 ∨ target = c2 then none
+    else some (st.set target (st.get target ^^^ (st.get c1 &&& st.get c2)))
   | .fredkin ctrl t1 t2 =>
-    if ctrl = t1 ∨ ctrl = t2 ∨ t1 = t2 then st
+    if ctrl = t1 ∨ ctrl = t2 ∨ t1 = t2 then none
     else
       let c := st.get ctrl
       let x := st.get t1
       let y := st.get t2
       let diff := (x ^^^ y) &&& c
-      (st.set t1 (x ^^^ diff)).set t2 (y ^^^ diff)
+      some ((st.set t1 (x ^^^ diff)).set t2 (y ^^^ diff))
   | .overwrite dst val =>
-    st.set dst val
+    some (st.set dst val)
 
-/-- Multi-step execution returning final state and accumulated `RevCost`. -/
-def execRev : List RevInstr → RevState → RevState × RevCost
-  | [],      st => (st, RevCost.zero)
+/-- Multi-step execution returning `Option (RevState × RevCost)`, propagating faults (`none`). -/
+def execRev : List RevInstr → RevState → Option (RevState × RevCost)
+  | [],      st => some (st, RevCost.zero)
   | i :: is, st =>
-    let (stFinal, restCost) := execRev is (stepRev i st)
-    (stFinal, instrRevCost i + restCost)
+    match stepRev i st with
+    | none     => none
+    | some st1 =>
+      match execRev is st1 with
+      | none           => none
+      | some (stF, cR) => some (stF, instrRevCost i + cR)
+
+/-! ## Self-Aliasing Fault Proofs -/
+
+/-- All self-aliasing operand configurations strictly fault (`none`) in `stepRev`. -/
+theorem stepRev_self_alias_faults (st : RevState) :
+    (∀ r, stepRev (.rxor r r) st = none) ∧
+    (∀ r, stepRev (.radd r r) st = none) ∧
+    (∀ r, stepRev (.rsub r r) st = none) ∧
+    (∀ r, stepRev (.cnot r r) st = none) ∧
+    (∀ c1 c2 t, (c1 = c2 ∨ t = c1 ∨ t = c2) → stepRev (.toffoli c1 c2 t) st = none) ∧
+    (∀ c t1 t2, (c = t1 ∨ c = t2 ∨ t1 = t2) → stepRev (.fredkin c t1 t2) st = none) := by
+  refine ⟨fun r => by simp [stepRev],
+          fun r => by simp [stepRev],
+          fun r => by simp [stepRev],
+          fun r => by simp [stepRev],
+          fun c1 c2 t h => by simp [stepRev, h],
+          fun c t1 t2 h => by simp [stepRev, h]⟩
+
+theorem stepRev_isSome_iff_noSelfAlias (i : RevInstr) (st : RevState) :
+    (stepRev i st).isSome = true ↔ i.noSelfAlias := by
+  cases i with
+  | rxor dst src =>
+    unfold stepRev RevInstr.noSelfAlias; by_cases h : dst = src <;> simp [h]
+  | rswap a b =>
+    simp [stepRev, RevInstr.noSelfAlias]
+  | radd dst src =>
+    unfold stepRev RevInstr.noSelfAlias; by_cases h : dst = src <;> simp [h]
+  | rsub dst src =>
+    unfold stepRev RevInstr.noSelfAlias; by_cases h : dst = src <;> simp [h]
+  | cnot ctrl target =>
+    unfold stepRev RevInstr.noSelfAlias; by_cases h : ctrl = target <;> simp [h]
+  | toffoli c1 c2 t =>
+    unfold stepRev RevInstr.noSelfAlias
+    by_cases h : c1 = c2 ∨ t = c1 ∨ t = c2
+    · simp only [h, ↓reduceIte, Option.isSome_none, Bool.false_eq_true, false_iff]
+      intro ⟨h1, h2, h3⟩; rcases h with h | h | h <;> contradiction
+    · simp only [h, ↓reduceIte, Option.isSome_some, true_iff]
+      exact ⟨fun h1 => h (Or.inl h1), fun h2 => h (Or.inr (Or.inl h2)),
+             fun h3 => h (Or.inr (Or.inr h3))⟩
+  | fredkin ctrl t1 t2 =>
+    unfold stepRev RevInstr.noSelfAlias
+    by_cases h : ctrl = t1 ∨ ctrl = t2 ∨ t1 = t2
+    · simp only [h, ↓reduceIte, Option.isSome_none, Bool.false_eq_true, false_iff]
+      intro ⟨h1, h2, h3⟩; rcases h with h | h | h <;> contradiction
+    · simp only [h, ↓reduceIte, Option.isSome_some, true_iff]
+      exact ⟨fun h1 => h (Or.inl h1), fun h2 => h (Or.inr (Or.inl h2)),
+             fun h3 => h (Or.inr (Or.inr h3))⟩
+  | overwrite dst val =>
+    simp [stepRev, RevInstr.noSelfAlias]
+
+theorem noSelfAlias_invInstr (i : RevInstr) : (invInstr i).noSelfAlias ↔ i.noSelfAlias := by
+  cases i <;> simp [invInstr, RevInstr.noSelfAlias]
+
+theorem touchedRegs_invInstr (i : RevInstr) : (invInstr i).touchedRegs = i.touchedRegs := by
+  cases i <;> rfl
 
 /-! ## Algebraic Helpers for `U64` Bijectivity -/
 
@@ -227,16 +322,20 @@ theorem instrRevCost_invInstr (i : RevInstr) :
     instrRevCost (invInstr i) = instrRevCost i := by
   cases i <;> rfl
 
-/-- Left-inverse property for every zero-erasure `RevInstr`. -/
-theorem stepRev_inv_left (i : RevInstr) (hzero : (instrRevCost i).erasedBits = 0)
-    (st : RevState) :
-    stepRev (invInstr i) (stepRev i st) = st := by
+/-- Left-inverse property for every zero-erasure `RevInstr` on every non-faulting step. -/
+theorem stepRev_inv_left {i : RevInstr} {st st' : RevState}
+    (hzero : (instrRevCost i).erasedBits = 0)
+    (hstep : stepRev i st = some st') :
+    stepRev (invInstr i) st' = some st := by
   cases i with
   | rxor dst src =>
-    unfold invInstr stepRev
+    unfold stepRev at hstep
     by_cases h : dst = src
-    · simp [h]
-    · simp only [h, ↓reduceIte]
+    · simp [h] at hstep
+    · simp only [h, ↓reduceIte, Option.some.injEq] at hstep
+      subst hstep
+      unfold invInstr stepRev
+      simp only [h, ↓reduceIte, Option.some.injEq]
       have hne : src ≠ dst := Ne.symm h
       apply RevState.ext; intro r
       by_cases hr : r = dst
@@ -244,8 +343,11 @@ theorem stepRev_inv_left (i : RevInstr) (hzero : (instrRevCost i).erasedBits = 0
         simp [RevState.get_set_same, RevState.get_set_ne _ _ _ _ hne, u64_xor_cancel_right]
       · simp [RevState.get_set_ne _ _ _ _ hr]
   | rswap a b =>
-    unfold invInstr stepRev
-    dsimp only
+    unfold stepRev at hstep
+    dsimp only at hstep
+    injection hstep with hs'; subst hs'
+    unfold invInstr stepRev; dsimp only
+    apply congrArg some
     apply RevState.ext; intro r
     by_cases hab : a = b
     · subst hab
@@ -260,10 +362,13 @@ theorem stepRev_inv_left (i : RevInstr) (hzero : (instrRevCost i).erasedBits = 0
           simp [RevState.get_set_same, RevState.get_set_ne _ _ _ _ hab]
         · simp [RevState.get_set_ne _ _ _ _ hrb, RevState.get_set_ne _ _ _ _ hra]
   | radd dst src =>
-    unfold invInstr stepRev
+    unfold stepRev at hstep
     by_cases h : dst = src
-    · simp [h]
-    · simp only [h, ↓reduceIte]
+    · simp [h] at hstep
+    · simp only [h, ↓reduceIte, Option.some.injEq] at hstep
+      subst hstep
+      unfold invInstr stepRev
+      simp only [h, ↓reduceIte, Option.some.injEq]
       have hne : src ≠ dst := Ne.symm h
       apply RevState.ext; intro r
       by_cases hr : r = dst
@@ -271,10 +376,13 @@ theorem stepRev_inv_left (i : RevInstr) (hzero : (instrRevCost i).erasedBits = 0
         simp [RevState.get_set_same, RevState.get_set_ne _ _ _ _ hne, u64_add_sub_cancel]
       · simp [RevState.get_set_ne _ _ _ _ hr]
   | rsub dst src =>
-    unfold invInstr stepRev
+    unfold stepRev at hstep
     by_cases h : dst = src
-    · simp [h]
-    · simp only [h, ↓reduceIte]
+    · simp [h] at hstep
+    · simp only [h, ↓reduceIte, Option.some.injEq] at hstep
+      subst hstep
+      unfold invInstr stepRev
+      simp only [h, ↓reduceIte, Option.some.injEq]
       have hne : src ≠ dst := Ne.symm h
       apply RevState.ext; intro r
       by_cases hr : r = dst
@@ -282,22 +390,28 @@ theorem stepRev_inv_left (i : RevInstr) (hzero : (instrRevCost i).erasedBits = 0
         simp [RevState.get_set_same, RevState.get_set_ne _ _ _ _ hne, u64_sub_add_cancel]
       · simp [RevState.get_set_ne _ _ _ _ hr]
   | cnot ctrl target =>
-    unfold invInstr stepRev
+    unfold stepRev at hstep
     by_cases h : ctrl = target
-    · simp [h]
-    · simp only [h, ↓reduceIte]
+    · simp [h] at hstep
+    · simp only [h, ↓reduceIte, Option.some.injEq] at hstep
+      subst hstep
+      unfold invInstr stepRev
+      simp only [h, ↓reduceIte, Option.some.injEq]
       apply RevState.ext; intro r
       by_cases hr : r = target
       · subst hr
         simp [RevState.get_set_same, RevState.get_set_ne _ _ _ _ h, u64_xor_cancel_right]
       · simp [RevState.get_set_ne _ _ _ _ hr]
   | toffoli c1 c2 target =>
-    unfold invInstr stepRev
-    by_cases h : target = c1 ∨ target = c2
-    · simp [h]
-    · simp only [h, ↓reduceIte]
-      have hne1 : c1 ≠ target := fun heq => h (Or.inl heq.symm)
-      have hne2 : c2 ≠ target := fun heq => h (Or.inr heq.symm)
+    unfold stepRev at hstep
+    by_cases h : c1 = c2 ∨ target = c1 ∨ target = c2
+    · simp [h] at hstep
+    · simp only [h, ↓reduceIte, Option.some.injEq] at hstep
+      subst hstep
+      unfold invInstr stepRev
+      simp only [h, ↓reduceIte, Option.some.injEq]
+      have hne1 : c1 ≠ target := fun heq => h (Or.inr (Or.inl heq.symm))
+      have hne2 : c2 ≠ target := fun heq => h (Or.inr (Or.inr heq.symm))
       apply RevState.ext; intro r
       by_cases hr : r = target
       · subst hr
@@ -305,10 +419,13 @@ theorem stepRev_inv_left (i : RevInstr) (hzero : (instrRevCost i).erasedBits = 0
           RevState.get_set_ne _ _ _ _ hne2, u64_xor_cancel_right]
       · simp [RevState.get_set_ne _ _ _ _ hr]
   | fredkin ctrl t1 t2 =>
-    unfold invInstr stepRev
+    unfold stepRev at hstep
     by_cases h : ctrl = t1 ∨ ctrl = t2 ∨ t1 = t2
-    · simp [h]
-    · simp only [h, ↓reduceIte]
+    · simp [h] at hstep
+    · simp only [h, ↓reduceIte, Option.some.injEq] at hstep
+      subst hstep
+      unfold invInstr stepRev
+      simp only [h, ↓reduceIte, Option.some.injEq]
       have hc1 : ctrl ≠ t1 := fun heq => h (Or.inl heq)
       have hc2 : ctrl ≠ t2 := fun heq => h (Or.inr (Or.inl heq))
       have h12 : t1 ≠ t2 := fun heq => h (Or.inr (Or.inr heq))
@@ -341,54 +458,120 @@ theorem stepRev_inv_left (i : RevInstr) (hzero : (instrRevCost i).erasedBits = 0
 
 /-- **Per-Instruction Bijectivity Theorem:**
     Every zero-erasure instruction (`(instrRevCost i).erasedBits = 0`) is strictly bijective
-    with explicit two-sided inverse `invInstr i`. -/
+    on its valid non-aliasing domain, with exact two-sided inverse `invInstr i`:
+    `stepRev i st = some st' ↔ stepRev (invInstr i) st' = some st`. -/
 theorem revInstr_bijective (i : RevInstr) (hzero : (instrRevCost i).erasedBits = 0) :
-    (∀ st : RevState, stepRev (invInstr i) (stepRev i st) = st) ∧
-    (∀ st : RevState, stepRev i (stepRev (invInstr i) st) = st) := by
-  refine ⟨stepRev_inv_left i hzero, ?_⟩
-  intro st
-  have hzeroInv : (instrRevCost (invInstr i)).erasedBits = 0 := by
-    rw [instrRevCost_invInstr]; exact hzero
-  have h := stepRev_inv_left (invInstr i) hzeroInv st
-  rw [invInstr_involutive] at h
-  exact h
+    ∀ st st' : RevState,
+      stepRev i st = some st' ↔ stepRev (invInstr i) st' = some st := by
+  intro st st'
+  constructor
+  · exact stepRev_inv_left hzero
+  · intro hinv
+    have hzeroInv : (instrRevCost (invInstr i)).erasedBits = 0 := by
+      rw [instrRevCost_invInstr]; exact hzero
+    have h := stepRev_inv_left hzeroInv hinv
+    rwa [invInstr_involutive] at h
 
-/-- Corollary: `stepRev i` is both injective and surjective whenever `erasedBits = 0`. -/
-theorem revInstr_function_bijective (i : RevInstr) (hzero : (instrRevCost i).erasedBits = 0) :
-    Function.Injective (stepRev i) ∧ Function.Surjective (stepRev i) := by
-  have ⟨hleft, hright⟩ := revInstr_bijective i hzero
-  refine ⟨?_, ?_⟩
-  · intro s1 s2 heq
-    have := congrArg (stepRev (invInstr i)) heq
-    rw [hleft s1, hleft s2] at this
-    exact this
+/-- On any alias-free, zero-erasure instruction, `stepRev i` is total, injective, and surjective. -/
+theorem revInstr_total_bijective (i : RevInstr)
+    (hzero : (instrRevCost i).erasedBits = 0) (hno : i.noSelfAlias) :
+    (∀ st, ∃ st', stepRev i st = some st' ∧ stepRev (invInstr i) st' = some st) ∧
+    (∀ st', ∃ st, stepRev i st = some st') ∧
+    (∀ s1 s2 st', stepRev i s1 = some st' → stepRev i s2 = some st' → s1 = s2) := by
+  have hnoInv : (invInstr i).noSelfAlias := (noSelfAlias_invInstr i).mpr hno
+  refine ⟨?_, ?_, ?_⟩
   · intro st
-    exact ⟨stepRev (invInstr i) st, hright st⟩
+    have hsome := (stepRev_isSome_iff_noSelfAlias i st).mpr hno
+    cases h : stepRev i st with
+    | none => rw [h] at hsome; simp at hsome
+    | some st' => exact ⟨st', rfl, (revInstr_bijective i hzero st st').mp h⟩
+  · intro st'
+    have hsome := (stepRev_isSome_iff_noSelfAlias (invInstr i) st').mpr hnoInv
+    cases h : stepRev (invInstr i) st' with
+    | none => rw [h] at hsome; simp at hsome
+    | some st => exact ⟨st, (revInstr_bijective i hzero st st').mpr h⟩
+  · intro s1 s2 st' h1 h2
+    have hi1 := (revInstr_bijective i hzero s1 st').mp h1
+    have hi2 := (revInstr_bijective i hzero s2 st').mp h2
+    rw [hi1] at hi2
+    exact Option.some.inj hi2
 
 /-! ## Multi-Step Program Composition & Global Invertibility -/
 
-theorem execRev_cost (prog : List RevInstr) (st : RevState) :
-    (execRev prog st).2 = progRevCost prog := by
-  induction prog generalizing st with
-  | nil => rfl
+theorem execRev_cost {prog : List RevInstr} {st st' : RevState} {cost : RevCost}
+    (hexec : execRev prog st = some (st', cost)) :
+    cost = progRevCost prog := by
+  induction prog generalizing st st' cost with
+  | nil =>
+    unfold execRev at hexec
+    injection hexec with hpair
+    injection hpair with _ hc
+    exact hc.symm
   | cons i rest ih =>
-    unfold execRev progRevCost
-    dsimp only
-    rw [ih (stepRev i st)]
+    unfold execRev at hexec
+    cases hs : stepRev i st with
+    | none => rw [hs] at hexec; cases hexec
+    | some st1 =>
+      rw [hs] at hexec; dsimp only at hexec
+      cases hr : execRev rest st1 with
+      | none => rw [hr] at hexec; cases hexec
+      | some p =>
+        rcases p with ⟨stF, cR⟩
+        rw [hr] at hexec; dsimp only at hexec
+        injection hexec with hpair
+        injection hpair with _ hc
+        subst hc
+        rw [ih hr]
+        rfl
+
+theorem execRev_isSome_of_noSelfAlias (prog : List RevInstr)
+    (hno : ∀ i ∈ prog, i.noSelfAlias) (st : RevState) :
+    ∃ st', execRev prog st = some (st', progRevCost prog) := by
+  induction prog generalizing st with
+  | nil => exact ⟨st, rfl⟩
+  | cons i rest ih =>
+    have hi : i.noSelfAlias := hno i (List.Mem.head rest)
+    have hrest : ∀ j ∈ rest, j.noSelfAlias := fun j hj => hno j (List.Mem.tail i hj)
+    have hsome := (stepRev_isSome_iff_noSelfAlias i st).mpr hi
+    cases hs : stepRev i st with
+    | none => rw [hs] at hsome; simp at hsome
+    | some st1 =>
+      rcases ih hrest st1 with ⟨stF, hrun⟩
+      refine ⟨stF, ?_⟩
+      unfold execRev progRevCost
+      rw [hs]; dsimp only; rw [hrun]
 
 theorem execRev_append (p1 p2 : List RevInstr) (st : RevState) :
     execRev (p1 ++ p2) st =
-      let (s1, c1) := execRev p1 st
-      let (s2, c2) := execRev p2 s1
-      (s2, c1 + c2) := by
+      match execRev p1 st with
+      | none => none
+      | some (s1, c1) =>
+        match execRev p2 s1 with
+        | none => none
+        | some (s2, c2) => some (s2, c1 + c2) := by
   induction p1 generalizing st with
   | nil =>
-    simp [execRev]
+    simp only [List.nil_append, execRev]
+    cases execRev p2 st with
+    | none => rfl
+    | some p => rcases p with ⟨s2, c2⟩; simp
   | cons i rest ih =>
     simp only [List.cons_append, execRev]
-    rw [ih (stepRev i st)]
-    dsimp only
-    rw [RevCost.add_assoc]
+    cases hs : stepRev i st with
+    | none => rfl
+    | some st1 =>
+      dsimp only
+      rw [ih st1]
+      cases h1 : execRev rest st1 with
+      | none => rfl
+      | some p1res =>
+        rcases p1res with ⟨s1, c1⟩
+        dsimp only
+        cases h2 : execRev p2 s1 with
+        | none => rfl
+        | some p2res =>
+          rcases p2res with ⟨s2, c2⟩
+          simp [RevCost.add_assoc]
 
 theorem progRevCost_append (p1 p2 : List RevInstr) :
     progRevCost (p1 ++ p2) = progRevCost p1 + progRevCost p2 := by
@@ -416,70 +599,416 @@ theorem invProg_involutive (prog : List RevInstr) :
   have hcomp : invInstr ∘ invInstr = id := funext invInstr_involutive
   rw [hcomp, List.map_id]
 
-private theorem execRev_invProg_left (prog : List RevInstr)
-    (hzero : (progRevCost prog).erasedBits = 0) (st : RevState) :
-    (execRev (invProg prog) (execRev prog st).1).1 = st := by
-  induction prog generalizing st with
+private theorem execRev_invProg_left {prog : List RevInstr} {st st' : RevState} {cost : RevCost}
+    (hzero : (progRevCost prog).erasedBits = 0)
+    (hexec : execRev prog st = some (st', cost)) :
+    execRev (invProg prog) st' = some (st, progRevCost prog) := by
+  induction prog generalizing st st' cost with
   | nil =>
+    unfold execRev at hexec
+    injection hexec with hpair
+    injection hpair with hst _
+    subst hst
     rfl
   | cons i rest ih =>
     simp only [progRevCost, RevCost.add_erasedBits] at hzero
     have hi0 : (instrRevCost i).erasedBits = 0 := by omega
     have hrest0 : (progRevCost rest).erasedBits = 0 := by omega
-    have hinvCons : invProg (i :: rest) = invProg rest ++ [invInstr i] := by
-      simp [invProg]
-    rw [hinvCons, execRev_append]
-    dsimp only
-    have hrun : (execRev (i :: rest) st).1 = (execRev rest (stepRev i st)).1 := rfl
-    rw [hrun, ih hrest0 (stepRev i st)]
-    unfold execRev
-    dsimp only
-    exact (revInstr_bijective i hi0).1 st
+    unfold execRev at hexec
+    cases hs : stepRev i st with
+    | none => rw [hs] at hexec; cases hexec
+    | some st1 =>
+      rw [hs] at hexec; dsimp only at hexec
+      cases hr : execRev rest st1 with
+      | none => rw [hr] at hexec; cases hexec
+      | some p =>
+        rcases p with ⟨stF, cR⟩
+        rw [hr] at hexec; dsimp only at hexec
+        injection hexec with hpair
+        injection hpair with hstF _
+        subst hstF
+        have hinvRest := ih hrest0 hr
+        have hinvI := stepRev_inv_left hi0 hs
+        have hinvCons : invProg (i :: rest) = invProg rest ++ [invInstr i] := by
+          simp [invProg]
+        rw [hinvCons, execRev_append, hinvRest]; dsimp only
+        simp only [execRev, hinvI, RevCost.zero_add, instrRevCost_invInstr, progRevCost, RevCost.add_comm]
 
 /-- **Global Invertibility Theorem for Zero-Erasure Programs:**
-    Any program whose total Landauer cost satisfies `erasedBits = 0` is globally
-    invertible via `invProg prog`, with exact left and right inverse identities and
-    zero information loss (`erasedBits = 0` for the inverse program as well). -/
+    Any program with `erasedBits = 0` is globally invertible via `invProg prog` across all
+    non-faulting executions, with exact left and right inverse identities and zero
+    erased bits in `invProg prog` as well. -/
 theorem zero_erased_bits_program_invertible (prog : List RevInstr)
     (hzero : (progRevCost prog).erasedBits = 0) :
-    (∀ st : RevState, (execRev (invProg prog) (execRev prog st).1).1 = st) ∧
-    (∀ st : RevState, (execRev prog (execRev (invProg prog) st).1).1 = st) ∧
+    (∀ st st' cost,
+      execRev prog st = some (st', cost) →
+      execRev (invProg prog) st' = some (st, progRevCost prog)) ∧
+    (∀ st st' cost,
+      execRev (invProg prog) st' = some (st, cost) →
+      execRev prog st = some (st', progRevCost prog)) ∧
     (progRevCost (invProg prog)).erasedBits = 0 := by
   have hzeroInv : (progRevCost (invProg prog)).erasedBits = 0 := by
     rw [progRevCost_invProg]; exact hzero
-  refine ⟨execRev_invProg_left prog hzero, ?_, hzeroInv⟩
-  intro st
-  have h := execRev_invProg_left (invProg prog) hzeroInv st
-  rw [invProg_involutive] at h
-  exact h
+  refine ⟨fun st st' cost hex => execRev_invProg_left hzero hex, ?_, hzeroInv⟩
+  intro st st' cost hexInv
+  have h := execRev_invProg_left hzeroInv hexInv
+  rwa [invProg_involutive, progRevCost_invProg] at h
 
-/-- Corollary: the state transformer `(execRev prog ·).1` of any zero-erasure program
-    is globally injective and surjective (bijective). -/
+/-- Corollary: for any alias-free zero-erasure program, `execRev prog` is a total bijection
+    on `RevState`. -/
 theorem zero_erased_bits_execRev_bijective (prog : List RevInstr)
-    (hzero : (progRevCost prog).erasedBits = 0) :
-    Function.Injective (fun st => (execRev prog st).1) ∧
-    Function.Surjective (fun st => (execRev prog st).1) := by
+    (hzero : (progRevCost prog).erasedBits = 0)
+    (hno : ∀ i ∈ prog, i.noSelfAlias) :
+    (∀ st, ∃ st', execRev prog st = some (st', progRevCost prog) ∧
+                  execRev (invProg prog) st' = some (st, progRevCost prog)) ∧
+    (∀ s1 s2 st' c1 c2,
+      execRev prog s1 = some (st', c1) → execRev prog s2 = some (st', c2) → s1 = s2) ∧
+    (∀ st', ∃ st, execRev prog st = some (st', progRevCost prog)) := by
   have ⟨hleft, hright, _⟩ := zero_erased_bits_program_invertible prog hzero
-  refine ⟨?_, ?_⟩
-  · intro s1 s2 heq
-    have := congrArg (fun s => (execRev (invProg prog) s).1) heq
-    dsimp only at this
-    rw [hleft s1, hleft s2] at this
-    exact this
+  have hnoInv : ∀ i ∈ invProg prog, i.noSelfAlias := by
+    intro i hi
+    unfold invProg at hi
+    rw [List.mem_reverse, List.mem_map] at hi
+    rcases hi with ⟨j, hj, rfl⟩
+    exact (noSelfAlias_invInstr j).mpr (hno j hj)
+  refine ⟨?_, ?_, ?_⟩
   · intro st
-    exact ⟨(execRev (invProg prog) st).1, hright st⟩
+    rcases execRev_isSome_of_noSelfAlias prog hno st with ⟨st', hex⟩
+    exact ⟨st', hex, hleft st st' _ hex⟩
+  · intro s1 s2 st' c1 c2 h1 h2
+    have hi1 := hleft s1 st' c1 h1
+    have hi2 := hleft s2 st' c2 h2
+    rw [hi1] at hi2
+    injection hi2 with hpair
+    exact (Prod.mk.inj hpair).1
+  · intro st'
+    rcases execRev_isSome_of_noSelfAlias (invProg prog) hnoInv st' with ⟨st, hexInv⟩
+    exact ⟨st, hright st st' _ hexInv⟩
+
+/-! ## Clean Ancilla Uncomputation (`CleanAncilla` & Bennett's Theorem) -/
+
+/-- **Clean Ancilla Specification (`CleanAncilla inputs outputs prog`):**
+    Every scratch/ancilla register (`r ∉ inputs ∧ r ∉ outputs`) is strictly restored
+    to its exact initial value upon completion of `prog`, closing the garbage-sweeping
+    cheat where irreversible entropy is dumped into un-uncomputed scratch registers. -/
+def CleanAncilla (inputs outputs : List RegId) (prog : List RevInstr) : Prop :=
+  ∀ (st st' : RevState) (cost : RevCost),
+    execRev prog st = some (st', cost) →
+    ∀ r : RegId, r ∉ inputs → r ∉ outputs → st'.get r = st.get r
+
+private theorem stepRev_preserves_unwritten {i : RevInstr} {st st' : RevState}
+    (hstep : stepRev i st = some st') {r : RegId} (hr : r ∉ i.writtenRegs) :
+    st'.get r = st.get r := by
+  cases i with
+  | rxor dst src =>
+    unfold stepRev at hstep; unfold RevInstr.writtenRegs at hr
+    by_cases h : dst = src
+    · simp [h] at hstep
+    · simp only [h, ↓reduceIte, Option.some.injEq] at hstep; subst hstep
+      have hne : r ≠ dst := fun heq => hr (heq ▸ List.Mem.head [])
+      exact RevState.get_set_ne _ _ _ _ hne
+  | rswap a b =>
+    unfold stepRev at hstep; unfold RevInstr.writtenRegs at hr
+    dsimp only at hstep; injection hstep with hs'; subst hs'
+    have hna : r ≠ a := fun heq => hr (heq ▸ List.Mem.head _)
+    have hnb : r ≠ b := fun heq => hr (List.Mem.tail a (heq ▸ List.Mem.head _))
+    rw [RevState.get_set_ne _ _ _ _ hnb, RevState.get_set_ne _ _ _ _ hna]
+  | radd dst src =>
+    unfold stepRev at hstep; unfold RevInstr.writtenRegs at hr
+    by_cases h : dst = src
+    · simp [h] at hstep
+    · simp only [h, ↓reduceIte, Option.some.injEq] at hstep; subst hstep
+      have hne : r ≠ dst := fun heq => hr (heq ▸ List.Mem.head [])
+      exact RevState.get_set_ne _ _ _ _ hne
+  | rsub dst src =>
+    unfold stepRev at hstep; unfold RevInstr.writtenRegs at hr
+    by_cases h : dst = src
+    · simp [h] at hstep
+    · simp only [h, ↓reduceIte, Option.some.injEq] at hstep; subst hstep
+      have hne : r ≠ dst := fun heq => hr (heq ▸ List.Mem.head [])
+      exact RevState.get_set_ne _ _ _ _ hne
+  | cnot ctrl target =>
+    unfold stepRev at hstep; unfold RevInstr.writtenRegs at hr
+    by_cases h : ctrl = target
+    · simp [h] at hstep
+    · simp only [h, ↓reduceIte, Option.some.injEq] at hstep; subst hstep
+      have hne : r ≠ target := fun heq => hr (heq ▸ List.Mem.head [])
+      exact RevState.get_set_ne _ _ _ _ hne
+  | toffoli c1 c2 t =>
+    unfold stepRev at hstep; unfold RevInstr.writtenRegs at hr
+    by_cases h : c1 = c2 ∨ t = c1 ∨ t = c2
+    · simp [h] at hstep
+    · simp only [h, ↓reduceIte, Option.some.injEq] at hstep; subst hstep
+      have hne : r ≠ t := fun heq => hr (heq ▸ List.Mem.head [])
+      exact RevState.get_set_ne _ _ _ _ hne
+  | fredkin ctrl t1 t2 =>
+    unfold stepRev at hstep; unfold RevInstr.writtenRegs at hr
+    by_cases h : ctrl = t1 ∨ ctrl = t2 ∨ t1 = t2
+    · simp [h] at hstep
+    · simp only [h, ↓reduceIte, Option.some.injEq] at hstep; subst hstep
+      have hn1 : r ≠ t1 := fun heq => hr (heq ▸ List.Mem.head _)
+      have hn2 : r ≠ t2 := fun heq => hr (List.Mem.tail t1 (heq ▸ List.Mem.head _))
+      rw [RevState.get_set_ne _ _ _ _ hn2, RevState.get_set_ne _ _ _ _ hn1]
+  | overwrite dst val =>
+    unfold stepRev at hstep; unfold RevInstr.writtenRegs at hr
+    injection hstep with hs'; subst hs'
+    have hne : r ≠ dst := fun heq => hr (heq ▸ List.Mem.head [])
+    exact RevState.get_set_ne _ _ _ _ hne
+
+private theorem execRev_preserves_unwritten {prog : List RevInstr} {st st' : RevState}
+    {cost : RevCost} (hexec : execRev prog st = some (st', cost))
+    {r : RegId} (hr : ∀ i ∈ prog, r ∉ i.writtenRegs) :
+    st'.get r = st.get r := by
+  induction prog generalizing st st' cost with
+  | nil =>
+    unfold execRev at hexec; injection hexec with hp; injection hp with hs _; subst hs; rfl
+  | cons i rest ih =>
+    unfold execRev at hexec
+    cases hs : stepRev i st with
+    | none => rw [hs] at hexec; cases hexec
+    | some st1 =>
+      rw [hs] at hexec; dsimp only at hexec
+      cases hrest : execRev rest st1 with
+      | none => rw [hrest] at hexec; cases hexec
+      | some p =>
+        rcases p with ⟨stF, cR⟩
+        rw [hrest] at hexec; dsimp only at hexec
+        injection hexec with hp; injection hp with hstF _; subst hstF
+        have h1 := stepRev_preserves_unwritten hs (hr i (List.Mem.head rest))
+        have h2 := ih hrest (fun j hj => hr j (List.Mem.tail i hj))
+        exact h2.trans h1
+
+private theorem stepRev_agree_outside {i : RevInstr} {P : RegId → Prop}
+    {s1 s2 s1' s2' : RevState}
+    (htouch : ∀ r ∈ i.touchedRegs, P r)
+    (hagree : ∀ r, P r → s1.get r = s2.get r)
+    (h1 : stepRev i s1 = some s1')
+    (h2 : stepRev i s2 = some s2') :
+    ∀ r, P r → s1'.get r = s2'.get r := by
+  cases i with
+  | rxor dst src =>
+    unfold stepRev at h1 h2; unfold RevInstr.touchedRegs at htouch
+    by_cases h : dst = src
+    · simp [h] at h1
+    · simp only [h, ↓reduceIte, Option.some.injEq] at h1 h2; subst h1; subst h2
+      have hd := hagree dst (htouch dst (by simp))
+      have hs := hagree src (htouch src (by simp))
+      intro r hr
+      by_cases hrd : r = dst
+      · subst hrd; simp [RevState.get_set_same, hd, hs]
+      · simp [RevState.get_set_ne _ _ _ _ hrd, hagree r hr]
+  | rswap a b =>
+    unfold stepRev at h1 h2; unfold RevInstr.touchedRegs at htouch
+    dsimp only at h1 h2; injection h1 with hs1; injection h2 with hs2; subst hs1; subst hs2
+    have ha := hagree a (htouch a (by simp))
+    have hb := hagree b (htouch b (by simp))
+    intro r hr
+    by_cases hrb : r = b
+    · subst hrb; simp [RevState.get_set_same, ha]
+    · by_cases hra : r = a
+      · subst hra; simp [RevState.get_set_ne _ _ _ _ hrb, RevState.get_set_same, hb]
+      · simp [RevState.get_set_ne _ _ _ _ hrb, RevState.get_set_ne _ _ _ _ hra, hagree r hr]
+  | radd dst src =>
+    unfold stepRev at h1 h2; unfold RevInstr.touchedRegs at htouch
+    by_cases h : dst = src
+    · simp [h] at h1
+    · simp only [h, ↓reduceIte, Option.some.injEq] at h1 h2; subst h1; subst h2
+      have hd := hagree dst (htouch dst (by simp))
+      have hs := hagree src (htouch src (by simp))
+      intro r hr
+      by_cases hrd : r = dst
+      · subst hrd; simp [RevState.get_set_same, hd, hs]
+      · simp [RevState.get_set_ne _ _ _ _ hrd, hagree r hr]
+  | rsub dst src =>
+    unfold stepRev at h1 h2; unfold RevInstr.touchedRegs at htouch
+    by_cases h : dst = src
+    · simp [h] at h1
+    · simp only [h, ↓reduceIte, Option.some.injEq] at h1 h2; subst h1; subst h2
+      have hd := hagree dst (htouch dst (by simp))
+      have hs := hagree src (htouch src (by simp))
+      intro r hr
+      by_cases hrd : r = dst
+      · subst hrd; simp [RevState.get_set_same, hd, hs]
+      · simp [RevState.get_set_ne _ _ _ _ hrd, hagree r hr]
+  | cnot ctrl target =>
+    unfold stepRev at h1 h2; unfold RevInstr.touchedRegs at htouch
+    by_cases h : ctrl = target
+    · simp [h] at h1
+    · simp only [h, ↓reduceIte, Option.some.injEq] at h1 h2; subst h1; subst h2
+      have hc := hagree ctrl (htouch ctrl (by simp))
+      have ht := hagree target (htouch target (by simp))
+      intro r hr
+      by_cases hrt : r = target
+      · subst hrt; simp [RevState.get_set_same, hc, ht]
+      · simp [RevState.get_set_ne _ _ _ _ hrt, hagree r hr]
+  | toffoli c1 c2 t =>
+    unfold stepRev at h1 h2; unfold RevInstr.touchedRegs at htouch
+    by_cases h : c1 = c2 ∨ t = c1 ∨ t = c2
+    · simp [h] at h1
+    · simp only [h, ↓reduceIte, Option.some.injEq] at h1 h2; subst h1; subst h2
+      have h1v := hagree c1 (htouch c1 (by simp))
+      have h2v := hagree c2 (htouch c2 (by simp))
+      have htv := hagree t (htouch t (by simp))
+      intro r hr
+      by_cases hrt : r = t
+      · subst hrt; simp [RevState.get_set_same, h1v, h2v, htv]
+      · simp [RevState.get_set_ne _ _ _ _ hrt, hagree r hr]
+  | fredkin ctrl t1 t2 =>
+    unfold stepRev at h1 h2; unfold RevInstr.touchedRegs at htouch
+    by_cases h : ctrl = t1 ∨ ctrl = t2 ∨ t1 = t2
+    · simp [h] at h1
+    · simp only [h, ↓reduceIte, Option.some.injEq] at h1 h2; subst h1; subst h2
+      have hcv := hagree ctrl (htouch ctrl (by simp))
+      have h1v := hagree t1 (htouch t1 (by simp))
+      have h2v := hagree t2 (htouch t2 (by simp))
+      intro r hr
+      by_cases hr2 : r = t2
+      · subst hr2; simp [RevState.get_set_same, hcv, h1v, h2v]
+      · by_cases hr1 : r = t1
+        · subst hr1; simp [RevState.get_set_ne _ _ _ _ hr2, RevState.get_set_same, hcv, h1v, h2v]
+        · simp [RevState.get_set_ne _ _ _ _ hr2, RevState.get_set_ne _ _ _ _ hr1, hagree r hr]
+  | overwrite dst val =>
+    unfold stepRev at h1 h2
+    injection h1 with hs1; injection h2 with hs2; subst hs1; subst hs2
+    intro r hr
+    by_cases hrd : r = dst
+    · subst hrd; simp [RevState.get_set_same]
+    · simp [RevState.get_set_ne _ _ _ _ hrd, hagree r hr]
+
+private theorem execRev_agree_outside {prog : List RevInstr} {P : RegId → Prop}
+    {s1 s2 s1' s2' : RevState} {c1 c2 : RevCost}
+    (htouch : ∀ i ∈ prog, ∀ r ∈ i.touchedRegs, P r)
+    (hagree : ∀ r, P r → s1.get r = s2.get r)
+    (h1 : execRev prog s1 = some (s1', c1))
+    (h2 : execRev prog s2 = some (s2', c2)) :
+    ∀ r, P r → s1'.get r = s2'.get r := by
+  induction prog generalizing s1 s2 s1' s2' c1 c2 with
+  | nil =>
+    unfold execRev at h1 h2
+    injection h1 with hp1; injection hp1 with hs1 _
+    injection h2 with hp2; injection hp2 with hs2 _
+    subst hs1; subst hs2; exact hagree
+  | cons i rest ih =>
+    unfold execRev at h1 h2
+    cases hs1 : stepRev i s1 with
+    | none => rw [hs1] at h1; cases h1
+    | some m1 =>
+      rw [hs1] at h1; dsimp only at h1
+      cases hr1 : execRev rest m1 with
+      | none => rw [hr1] at h1; cases h1
+      | some p1 =>
+        rcases p1 with ⟨f1, rc1⟩
+        rw [hr1] at h1; dsimp only at h1; injection h1 with hp1; injection hp1 with hf1 _; subst hf1
+        cases hs2 : stepRev i s2 with
+        | none => rw [hs2] at h2; cases h2
+        | some m2 =>
+          rw [hs2] at h2; dsimp only at h2
+          cases hr2 : execRev rest m2 with
+          | none => rw [hr2] at h2; cases h2
+          | some p2 =>
+            rcases p2 with ⟨f2, rc2⟩
+            rw [hr2] at h2; dsimp only at h2; injection h2 with hp2; injection hp2 with hf2 _; subst hf2
+            have hmid := stepRev_agree_outside (htouch i (List.Mem.head rest)) hagree hs1 hs2
+            exact ih (fun j hj => htouch j (List.Mem.tail i hj)) hmid hr1 hr2
+
+/-- **Bennett Clean-Ancilla Uncomputation Theorem (`bennett_clean_ancilla`):**
+    For any zero-erasure `compute` phase disjoint from `outputs` (`∀ i ∈ compute, ∀ r ∈ i.touchedRegs, r ∉ outputs`)
+    and any `copyOut` phase that writes exclusively to `outputs`, the compute–copy–uncompute
+    composite program `compute ++ copyOut ++ invProg compute` satisfies `CleanAncilla inputs outputs`
+    (restoring ALL non-output registers — both inputs and scratch ancillae — to their exact
+    initial values!). -/
+theorem bennett_clean_ancilla (inputs outputs : List RegId)
+    (compute copyOut : List RevInstr)
+    (hzeroComp : (progRevCost compute).erasedBits = 0)
+    (hcompDisj : ∀ i ∈ compute, ∀ r ∈ i.touchedRegs, r ∉ outputs)
+    (hcopyWrites : ∀ i ∈ copyOut, ∀ r ∈ i.writtenRegs, r ∈ outputs) :
+    CleanAncilla inputs outputs (compute ++ copyOut ++ invProg compute) := by
+  intro st stFinal cost hexec r _ hrOut
+  rw [List.append_assoc, execRev_append] at hexec
+  cases hc : execRev compute st with
+  | none => rw [hc] at hexec; cases hexec
+  | some p1 =>
+    rcases p1 with ⟨st1, c1⟩
+    rw [hc] at hexec; dsimp only at hexec
+    rw [execRev_append] at hexec
+    cases hcp : execRev copyOut st1 with
+    | none => rw [hcp] at hexec; cases hexec
+    | some p2 =>
+      rcases p2 with ⟨st2, c2⟩
+      rw [hcp] at hexec; dsimp only at hexec
+      cases hu : execRev (invProg compute) st2 with
+      | none => rw [hu] at hexec; cases hexec
+      | some p3 =>
+        rcases p3 with ⟨st3, c3⟩
+        rw [hu] at hexec; dsimp only at hexec
+        injection hexec with hpair
+        injection hpair with hstEq _
+        subst hstEq
+        have hagree12 : ∀ q, q ∉ outputs → st2.get q = st1.get q := by
+          intro q hq
+          exact execRev_preserves_unwritten hcp (fun i hi hmem => hq (hcopyWrites i hi q hmem))
+        have hinvDisj : ∀ i ∈ invProg compute, ∀ q ∈ i.touchedRegs, q ∉ outputs := by
+          intro i hi q hq
+          unfold invProg at hi
+          rw [List.mem_reverse, List.mem_map] at hi
+          rcases hi with ⟨j, hj, rfl⟩
+          rw [touchedRegs_invInstr] at hq
+          exact hcompDisj j hj q hq
+        have hinv1 := execRev_invProg_left hzeroComp hc
+        exact execRev_agree_outside hinvDisj hagree12 hu hinv1 r hrOut
+
+/-- Anti-cheat witness: a garbage-sweeping program that computes `r0 &&& r1` into scratch
+    ancilla `r2` and copies it to output `r3` WITHOUT uncomputing `r2` has `erasedBits = 0`,
+    yet strictly FAILS `CleanAncilla [0, 1] [3]`! -/
+theorem dirty_ancilla_fails_clean_ancilla :
+    let dirtyProg : List RevInstr := [.toffoli 0 1 2, .rxor 3 2]
+    (progRevCost dirtyProg).erasedBits = 0 ∧
+    ¬ CleanAncilla [0, 1] [3] dirtyProg := by
+  refine ⟨rfl, ?_⟩
+  intro hclean
+  let st0 : RevState := { regs := fun r => if r = 0 ∨ r = 1 then 1#64 else 0#64 }
+  let st1 : RevState := st0.set 2 (st0.get 2 ^^^ (st0.get 0 &&& st0.get 1))
+  let st2 : RevState := st1.set 3 (st1.get 3 ^^^ st1.get 2)
+  have hs1 : stepRev (.toffoli 0 1 2) st0 = some st1 := by
+    unfold stepRev; simp [st1]
+  have hs2 : stepRev (.rxor 3 2) st1 = some st2 := by
+    unfold stepRev; simp [st2]
+  have hrun : execRev [.toffoli 0 1 2, .rxor 3 2] st0 =
+      some (st2, instrRevCost (.toffoli 0 1 2) + (instrRevCost (.rxor 3 2) + RevCost.zero)) := by
+    simp only [execRev, hs1, hs2]
+  have hrest := hclean st0 st2 _ hrun 2 (by decide) (by decide)
+  simp [st2, st1, st0, RevState.get, RevState.set] at hrest
+
+/-- Concrete verified Bennett clean-ancilla AND gate: uncomputing scratch ancilla `r2`
+    satisfies BOTH `erasedBits = 0` AND `CleanAncilla [0, 1] [3]`! -/
+theorem clean_ancilla_toffoli_and_proved :
+    let cleanProg : List RevInstr := [.toffoli 0 1 2] ++ [.rxor 3 2] ++ invProg [.toffoli 0 1 2]
+    (progRevCost cleanProg).erasedBits = 0 ∧
+    CleanAncilla [0, 1] [3] cleanProg := by
+  refine ⟨rfl, ?_⟩
+  apply bennett_clean_ancilla [0, 1] [3] [.toffoli 0 1 2] [.rxor 3 2] rfl
+  · intro i hi r hr
+    simp only [List.mem_singleton] at hi; subst hi
+    simp only [RevInstr.touchedRegs, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl <;> decide
+  · intro i hi r hr
+    simp only [List.mem_singleton] at hi; subst hi
+    simp only [RevInstr.writtenRegs, List.mem_singleton] at hr
+    subst hr; decide
 
 /-! ## Landauer Irreversibility Enforcement (Anti-Cheat Proofs) -/
 
 /-- **Irreversible Overwrite Erasure Theorem (Blocking Landauer Cheats):**
     Any program containing an `overwrite` instruction incurs at least 64 erased bits
-    (`erasedBits ≥ 64 > 0`), making it impossible to smuggle irreversible resets under
-    an `erasedBits = 0` reversibility budget. -/
+    (`erasedBits ≥ 64 > 0`) on every successful execution (and statically in `progRevCost`),
+    making it impossible to smuggle irreversible resets under an `erasedBits = 0` budget. -/
 theorem irreversible_overwrite_erases_bits (prog : List RevInstr)
     (dst : RegId) (val : U64) (hmem : RevInstr.overwrite dst val ∈ prog)
-    (st : RevState) :
-    64 ≤ (execRev prog st).2.erasedBits ∧ 0 < (execRev prog st).2.erasedBits := by
-  rw [execRev_cost]
+    {st st' : RevState} {cost : RevCost}
+    (hexec : execRev prog st = some (st', cost)) :
+    64 ≤ cost.erasedBits ∧ 0 < cost.erasedBits := by
+  rw [execRev_cost hexec]
+  clear hexec st st' cost
   suffices h64 : 64 ≤ (progRevCost prog).erasedBits by
     exact ⟨h64, by omega⟩
   induction prog with
@@ -528,8 +1057,8 @@ theorem overwrite_not_injective (dst : RegId) (val : U64) :
   let s0 : RevState := { regs := fun _ => 0#64 }
   let s1 : RevState := s0.set dst 1#64
   have hsame : stepRev (.overwrite dst val) s0 = stepRev (.overwrite dst val) s1 := by
+    apply congrArg some
     apply RevState.ext; intro r
-    unfold stepRev
     by_cases hr : r = dst
     · subst hr; simp [RevState.get_set_same]
     · simp [RevState.get_set_ne _ _ _ _ hr, s1]

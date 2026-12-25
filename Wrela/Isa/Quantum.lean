@@ -24,14 +24,16 @@ namespace Wrela.Isa.Quantum
 /-! ## Exact Dyadic Cyclotomic Ring `ℤ[1/2, √2, i]` -/
 
 /-- Exact amplitude in `ℤ[1/2, √2, i]`, denoting
-    `(a + b√2 + (c + d√2)i) / 2^k`. -/
+    `(a + b√2 + (c + d√2)i) / 2^k`.
+    Syntactic `DecidableEq`/`BEq` are intentionally NOT derived so callers cannot
+    confuse different `2^k` representations; `BEq` is defined semantically via `.eqv`. -/
 structure DyadicCyc where
   a : Int
   b : Int
   c : Int
   d : Int
   k : Nat
-  deriving DecidableEq, BEq, Repr
+  deriving Repr
 
 /-- Exact mathematical equality in `ℤ[1/2, √2, i]`.
     Exact by `ℚ`-linear independence of `{1, √2, i, i√2}`. -/
@@ -46,13 +48,33 @@ def DyadicCyc.eqv (x y : DyadicCyc) : Prop :=
 instance (x y : DyadicCyc) : Decidable (x.eqv y) :=
   inferInstanceAs (Decidable (_ ∧ _ ∧ _ ∧ _))
 
+/-- Semantic `BEq` on `DyadicCyc` aligned with exact mathematical equivalence `DyadicCyc.eqv`. -/
+instance : BEq DyadicCyc := ⟨fun x y => decide (x.eqv y)⟩
+
+theorem DyadicCyc.beq_iff_eqv (x y : DyadicCyc) : (x == y) = true ↔ x.eqv y := by
+  change decide (x.eqv y) = true ↔ x.eqv y
+  exact decide_eq_true_iff
+
 /-- Exact ring constants: `0`, `1`, `-1`, `i`, `1/√2 = √2 / 2`, `-1/√2`. -/
-def qzero       : DyadicCyc := ⟨0, 0, 0, 0, 0⟩
-def qone        : DyadicCyc := ⟨1, 0, 0, 0, 0⟩
-def qnegOne     : DyadicCyc := ⟨-1, 0, 0, 0, 0⟩
-def qi          : DyadicCyc := ⟨0, 0, 1, 0, 0⟩
-def qinvSqrt2   : DyadicCyc := ⟨0, 1, 0, 0, 1⟩
+def qzero        : DyadicCyc := ⟨0, 0, 0, 0, 0⟩
+def qone         : DyadicCyc := ⟨1, 0, 0, 0, 0⟩
+def qnegOne      : DyadicCyc := ⟨-1, 0, 0, 0, 0⟩
+def qi           : DyadicCyc := ⟨0, 0, 1, 0, 0⟩
+def qinvSqrt2    : DyadicCyc := ⟨0, 1, 0, 0, 1⟩
 def qnegInvSqrt2 : DyadicCyc := ⟨0, -1, 0, 0, 1⟩
+
+/-- Canonicalize a `DyadicCyc` by stripping common trailing powers of `2` (mapping `0` to `qzero`). -/
+def DyadicCyc.normalizeAux (a b c d : Int) : Nat → DyadicCyc
+  | 0 => ⟨a, b, c, d, 0⟩
+  | k + 1 =>
+    if a % 2 == 0 && b % 2 == 0 && c % 2 == 0 && d % 2 == 0 then
+      DyadicCyc.normalizeAux (a / 2) (b / 2) (c / 2) (d / 2) k
+    else
+      ⟨a, b, c, d, k + 1⟩
+
+def DyadicCyc.normalize (x : DyadicCyc) : DyadicCyc :=
+  if x.a == 0 && x.b == 0 && x.c == 0 && x.d == 0 then qzero
+  else DyadicCyc.normalizeAux x.a x.b x.c x.d x.k
 
 /-- Exact negation `-x`. -/
 def qneg (x : DyadicCyc) : DyadicCyc :=
@@ -132,6 +154,38 @@ theorem DyadicCyc.eqv_scalePow2 (x : DyadicCyc) (m : Nat) :
   dsimp only
   have hm := pow2_mul_int x.k m
   refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
+private theorem normalizeAux_eqv : ∀ (k : Nat) (a b c d : Int),
+    (DyadicCyc.normalizeAux a b c d k).eqv ⟨a, b, c, d, k⟩
+  | 0, a, b, c, d => DyadicCyc.eqv_refl _
+  | k + 1, a, b, c, d => by
+    unfold DyadicCyc.normalizeAux
+    split
+    · next heven =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at heven
+      rcases heven with ⟨⟨⟨ha, hb⟩, hc⟩, hd⟩
+      have ih := normalizeAux_eqv k (a / 2) (b / 2) (c / 2) (d / 2)
+      apply DyadicCyc.eqv_trans ih
+      unfold DyadicCyc.eqv; dsimp only
+      have hp : ((2 ^ (k + 1) : Nat) : Int) = ((2 ^ k : Nat) : Int) * 2 := by
+        rw [Nat.pow_succ, Int.natCast_mul]; rfl
+      have ha' : a / 2 * 2 = a := by omega
+      have hb' : b / 2 * 2 = b := by omega
+      have hc' : c / 2 * 2 = c := by omega
+      have hd' : d / 2 * 2 = d := by omega
+      rw [hp]
+      refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+    · exact DyadicCyc.eqv_refl _
+
+theorem DyadicCyc.normalize_eqv (x : DyadicCyc) : (x.normalize).eqv x := by
+  unfold DyadicCyc.normalize
+  split
+  · next hz =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at hz
+    rcases hz with ⟨⟨⟨ha, hb⟩, hc⟩, hd⟩
+    unfold DyadicCyc.eqv qzero; dsimp only
+    rw [ha, hb, hc, hd]; simp
+  · exact normalizeAux_eqv x.k x.a x.b x.c x.d
 
 /-- Canonical scaled-sum representation of `qadd x y` at denominator `2^(x.k + y.k)`. -/
 private def qaddScaled (x y : DyadicCyc) : DyadicCyc :=
@@ -289,6 +343,141 @@ theorem qmul_comm (x y : DyadicCyc) : (qmul x y).eqv (qmul y x) := by
   have h2 := pow2_mul_int y.k x.k
   refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
 
+/-! ### Exact Integral Domain Property (`ℤ[1/2, √2, i]` has Zero Divisors-Free Multiplication) -/
+
+/-- Galois conjugation `√2 ↦ -√2` in `ℤ[1/2, √2, i]`. -/
+def qgaloisConj (x : DyadicCyc) : DyadicCyc :=
+  ⟨x.a, -x.b, x.c, -x.d, x.k⟩
+
+/-- Exact integer field norm `N_{ℚ(√2, i)/ℚ}(a + b√2 + (c + d√2)i)` of the numerator. -/
+def qfieldNorm (x : DyadicCyc) : Int :=
+  let n1 := x.a * x.a + 2 * x.b * x.b + x.c * x.c + 2 * x.d * x.d
+  let n2 := 2 * (x.a * x.b + x.c * x.d)
+  n1 * n1 - 2 * n2 * n2
+
+private theorem nat_sq_eq_two_mul_sq : ∀ (a b : Nat), a * a = 2 * (b * b) → a = 0 ∧ b = 0 := by
+  intro a
+  induction a using Nat.strongRecOn with
+  | ind a ih =>
+    intro b h
+    by_cases ha0 : a = 0
+    · subst ha0
+      have hb0 : b * b = 0 := by omega
+      exact ⟨rfl, (Nat.mul_eq_zero.mp hb0).elim id id⟩
+    · have ha_even : a % 2 = 0 := by
+        by_cases hodd : a % 2 = 1
+        · have : (a * a) % 2 = 1 := by
+            have := Nat.div_add_mod a 2
+            have : a * a = 2 * (2 * (a / 2) * (a / 2) + 2 * (a / 2)) + 1 := by grind
+            omega
+          omega
+        · omega
+      let a' := a / 2
+      have ha_eq : a = 2 * a' := by omega
+      have hb_sq : b * b = 2 * (a' * a') := by rw [ha_eq] at h; grind
+      have hb_even : b % 2 = 0 := by
+        by_cases hodd : b % 2 = 1
+        · have : (b * b) % 2 = 1 := by
+            have := Nat.div_add_mod b 2
+            have : b * b = 2 * (2 * (b / 2) * (b / 2) + 2 * (b / 2)) + 1 := by grind
+            omega
+          omega
+        · omega
+      let b' := b / 2
+      have hb_eq : b = 2 * b' := by omega
+      have ha'_sq : a' * a' = 2 * (b' * b') := by rw [hb_eq] at hb_sq; grind
+      have hlt : a' < a := by omega
+      have ⟨ha'0, _⟩ := ih a' hlt b' ha'_sq
+      omega
+
+private theorem int_sq_eq_two_mul_sq {a b : Int} (h : a * a = 2 * (b * b)) : a = 0 ∧ b = 0 := by
+  have hnat : a.natAbs * a.natAbs = 2 * (b.natAbs * b.natAbs) := by
+    have h1 : (a * a).natAbs = a.natAbs * a.natAbs := Int.natAbs_mul a a
+    have h2 : (2 * (b * b)).natAbs = 2 * (b.natAbs * b.natAbs) := by
+      rw [Int.natAbs_mul, Int.natAbs_mul]; rfl
+    rw [← h1, ← h2, h]
+  have ⟨ha, hb⟩ := nat_sq_eq_two_mul_sq a.natAbs b.natAbs hnat
+  exact ⟨Int.natAbs_eq_zero.mp ha, Int.natAbs_eq_zero.mp hb⟩
+
+private theorem qfieldNorm_eq_sum_of_squares (x : DyadicCyc) :
+    qfieldNorm x =
+      (x.a * x.a - 2 * x.b * x.b) * (x.a * x.a - 2 * x.b * x.b) +
+      (x.c * x.c - 2 * x.d * x.d) * (x.c * x.c - 2 * x.d * x.d) +
+      2 * ((x.a * x.c - 2 * x.b * x.d) * (x.a * x.c - 2 * x.b * x.d)) +
+      4 * ((x.a * x.d - x.b * x.c) * (x.a * x.d - x.b * x.c)) := by
+  unfold qfieldNorm; dsimp only; grind
+
+private theorem int_sq_nonneg (z : Int) : 0 ≤ z * z := by
+  rcases Int.le_total 0 z with h | h
+  · exact Int.mul_nonneg h h
+  · have h2 : 0 ≤ -z := by omega
+    have := Int.mul_nonneg h2 h2
+    have heq : (-z) * (-z) = z * z := by grind
+    omega
+
+theorem qfieldNorm_ne_zero_of_not_eqv_zero {x : DyadicCyc} (hnz : ¬ x.eqv qzero) :
+    qfieldNorm x ≠ 0 := by
+  intro hz
+  rw [qfieldNorm_eq_sum_of_squares] at hz
+  have hs1 := int_sq_nonneg (x.a * x.a - 2 * x.b * x.b)
+  have hs2 := int_sq_nonneg (x.c * x.c - 2 * x.d * x.d)
+  have hs3 := int_sq_nonneg (x.a * x.c - 2 * x.b * x.d)
+  have hs4 := int_sq_nonneg (x.a * x.d - x.b * x.c)
+  have h1z : (x.a * x.a - 2 * x.b * x.b) * (x.a * x.a - 2 * x.b * x.b) = 0 := by omega
+  have h2z : (x.c * x.c - 2 * x.d * x.d) * (x.c * x.c - 2 * x.d * x.d) = 0 := by omega
+  have hab : x.a * x.a = 2 * (x.b * x.b) := by
+    have h0 := (Int.mul_eq_zero.mp h1z).elim id id; grind
+  have hcd : x.c * x.c = 2 * (x.d * x.d) := by
+    have h0 := (Int.mul_eq_zero.mp h2z).elim id id; grind
+  have ⟨ha0, hb0⟩ := int_sq_eq_two_mul_sq hab
+  have ⟨hc0, hd0⟩ := int_sq_eq_two_mul_sq hcd
+  apply hnz
+  unfold DyadicCyc.eqv qzero; dsimp only
+  rw [ha0, hb0, hc0, hd0]; simp
+
+private theorem qmul_fieldNorm_factor (x : DyadicCyc) :
+    (qmul (qmul (qconj x) (qgaloisConj (qnormSq x))) x).eqv ⟨qfieldNorm x, 0, 0, 0, 4 * x.k⟩ := by
+  unfold DyadicCyc.eqv qmul qconj qgaloisConj qnormSq qfieldNorm
+  dsimp only
+  have hk : x.k + (x.k + x.k) + x.k = 4 * x.k := by omega
+  rw [hk]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
+theorem qmul_zero_right (x : DyadicCyc) : (qmul x qzero).eqv qzero := by
+  unfold DyadicCyc.eqv qmul qzero; dsimp only; simp
+
+theorem qmul_zero_left (x : DyadicCyc) : (qmul qzero x).eqv qzero := by
+  unfold DyadicCyc.eqv qmul qzero; dsimp only; simp
+
+/-- **Integral Domain Theorem (`DyadicCyc.eqv_zero_of_mul_eqv_zero`):**
+    `ℤ[1/2, √2, i]` has ZERO non-trivial zero divisors: `x · y ≈ 0 → x ≈ 0 ∨ y ≈ 0`. -/
+theorem DyadicCyc.eqv_zero_of_mul_eqv_zero {x y : DyadicCyc} (h : (qmul x y).eqv qzero) :
+    x.eqv qzero ∨ y.eqv qzero := by
+  by_cases hx : x.eqv qzero
+  · exact Or.inl hx
+  · right
+    have hfn : qfieldNorm x ≠ 0 := qfieldNorm_ne_zero_of_not_eqv_zero hx
+    let fac := qmul (qconj x) (qgaloisConj (qnormSq x))
+    have h1 : (qmul ⟨qfieldNorm x, 0, 0, 0, 4 * x.k⟩ y).eqv (qmul (qmul fac x) y) :=
+      qmul_congr (DyadicCyc.eqv_symm (qmul_fieldNorm_factor x)) (DyadicCyc.eqv_refl y)
+    have h2 : (qmul (qmul fac x) y).eqv (qmul fac (qmul x y)) := qmul_assoc fac x y
+    have h3 : (qmul fac (qmul x y)).eqv (qmul fac qzero) := qmul_congr (DyadicCyc.eqv_refl fac) h
+    have h4 : (qmul fac qzero).eqv qzero := qmul_zero_right fac
+    have hall := DyadicCyc.eqv_trans h1 (DyadicCyc.eqv_trans h2 (DyadicCyc.eqv_trans h3 h4))
+    unfold DyadicCyc.eqv qmul qzero at hall
+    dsimp only at hall
+    rcases hall with ⟨ha, hb, hc, hd⟩
+    have ha0 : qfieldNorm x * y.a = 0 := by omega
+    have hb0 : qfieldNorm x * y.b = 0 := by omega
+    have hc0 : qfieldNorm x * y.c = 0 := by omega
+    have hd0 : qfieldNorm x * y.d = 0 := by omega
+    have hya := (Int.mul_eq_zero.mp ha0).resolve_left hfn
+    have hyb := (Int.mul_eq_zero.mp hb0).resolve_left hfn
+    have hyc := (Int.mul_eq_zero.mp hc0).resolve_left hfn
+    have hyd := (Int.mul_eq_zero.mp hd0).resolve_left hfn
+    unfold DyadicCyc.eqv qzero; dsimp only
+    rw [hya, hyb, hyc, hyd]; simp
+
 theorem qnormSq_neg (x : DyadicCyc) : (qnormSq (qneg x)).eqv (qnormSq x) := by
   unfold DyadicCyc.eqv qnormSq qneg
   dsimp only
@@ -302,11 +491,124 @@ theorem qnormSq_mul_qi (x : DyadicCyc) : (qnormSq (qmul qi x)).eqv (qnormSq x) :
   have h3 := pow2_mul_int x.k x.k
   refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
 
+theorem qnormSq_mul_neg_qi (x : DyadicCyc) : (qnormSq (qmul (qneg qi) x)).eqv (qnormSq x) := by
+  unfold DyadicCyc.eqv qnormSq qmul qneg qi
+  dsimp only
+  have h1 := pow2_mul_int 0 x.k
+  have h2 := pow2_mul_int (0 + x.k) (0 + x.k)
+  have h3 := pow2_mul_int x.k x.k
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
 theorem qmul_qi_two (x : DyadicCyc) : (qmul qi (qmul qi x)).eqv (qneg x) := by
   unfold DyadicCyc.eqv qmul qi qneg
   dsimp only
   have h1 := pow2_mul_int 0 x.k
   have h2 := pow2_mul_int 0 (0 + x.k)
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
+theorem qmul_qi_three (x : DyadicCyc) : (qmul qi (qmul qi (qmul qi x))).eqv (qmul (qneg qi) x) := by
+  unfold DyadicCyc.eqv qmul qi qneg
+  dsimp only
+  have h1 := pow2_mul_int 0 x.k
+  have h2 := pow2_mul_int 0 (0 + x.k)
+  have h3 := pow2_mul_int 0 (0 + (0 + x.k))
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
+theorem qmul_neg_qi_qi (x : DyadicCyc) : (qmul (qneg qi) (qmul qi x)).eqv x := by
+  unfold DyadicCyc.eqv qmul qi qneg
+  dsimp only
+  have h1 := pow2_mul_int 0 x.k
+  have h2 := pow2_mul_int 0 (0 + x.k)
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
+theorem qmul_qi_neg_qi (x : DyadicCyc) : (qmul qi (qmul (qneg qi) x)).eqv x := by
+  unfold DyadicCyc.eqv qmul qi qneg
+  dsimp only
+  have h1 := pow2_mul_int 0 x.k
+  have h2 := pow2_mul_int 0 (0 + x.k)
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
+theorem qconj_qmul_qi_inner (x y : DyadicCyc) :
+    (qmul (qconj (qmul qi x)) y).eqv (qmul (qconj x) (qmul (qneg qi) y)) := by
+  unfold DyadicCyc.eqv qmul qconj qi qneg
+  dsimp only
+  have h1 : 0 + x.k + y.k = x.k + (0 + y.k) := by omega
+  rw [h1]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
+theorem qconj_qmul_neg_qi_inner (x y : DyadicCyc) :
+    (qmul (qconj (qmul (qneg qi) x)) y).eqv (qmul (qconj x) (qmul qi y)) := by
+  unfold DyadicCyc.eqv qmul qconj qi qneg
+  dsimp only
+  have h1 : 0 + x.k + y.k = x.k + (0 + y.k) := by omega
+  rw [h1]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
+theorem qconj_qneg_inner (x y : DyadicCyc) :
+    (qmul (qconj (qneg x)) y).eqv (qmul (qconj x) (qneg y)) := by
+  unfold DyadicCyc.eqv qmul qconj qneg
+  dsimp only
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
+/-- Exact 2-component Hadamard self-adjointness identity in `ℤ[1/2, √2, i]`:
+    `conj((x1 + x2)/√2)·y1 + conj((x1 - x2)/√2)·y2 = conj(x1)·(y1 + y2)/√2 + conj(x2)·(y1 - y2)/√2`. -/
+theorem hadamard_pair_innerProd (x1 x2 y1 y2 : DyadicCyc) :
+    (qadd (qmul (qconj (qmul qinvSqrt2 (qadd x1 x2))) y1)
+          (qmul (qconj (qmul qinvSqrt2 (qsub x1 x2))) y2)).eqv
+    (qadd (qmul (qconj x1) (qmul qinvSqrt2 (qadd y1 y2)))
+          (qmul (qconj x2) (qmul qinvSqrt2 (qsub y1 y2)))) := by
+  let x1' := x1.scalePow2 x2.k
+  let x2' := x2.scalePow2 x1.k
+  let y1' := y1.scalePow2 y2.k
+  let y2' := y2.scalePow2 y1.k
+  have hx1 : x1.eqv x1' := DyadicCyc.eqv_scalePow2 x1 x2.k
+  have hx2 : x2.eqv x2' := DyadicCyc.eqv_scalePow2 x2 x1.k
+  have hy1 : y1.eqv y1' := DyadicCyc.eqv_scalePow2 y1 y2.k
+  have hy2 : y2.eqv y2' := DyadicCyc.eqv_scalePow2 y2 y1.k
+  have hlhs :
+      (qadd (qmul (qconj (qmul qinvSqrt2 (qadd x1 x2))) y1)
+            (qmul (qconj (qmul qinvSqrt2 (qsub x1 x2))) y2)).eqv
+      (qadd (qmul (qconj (qmul qinvSqrt2 (qadd x1' x2'))) y1')
+            (qmul (qconj (qmul qinvSqrt2 (qsub x1' x2'))) y2')) :=
+    qadd_congr
+      (qmul_congr (qconj_congr (qmul_congr (DyadicCyc.eqv_refl _) (qadd_congr hx1 hx2))) hy1)
+      (qmul_congr (qconj_congr (qmul_congr (DyadicCyc.eqv_refl _) (qsub_congr hx1 hx2))) hy2)
+  have hrhs :
+      (qadd (qmul (qconj x1') (qmul qinvSqrt2 (qadd y1' y2')))
+            (qmul (qconj x2') (qmul qinvSqrt2 (qsub y1' y2')))).eqv
+      (qadd (qmul (qconj x1) (qmul qinvSqrt2 (qadd y1 y2)))
+            (qmul (qconj x2) (qmul qinvSqrt2 (qsub y1 y2)))) :=
+    qadd_congr
+      (qmul_congr (qconj_congr (DyadicCyc.eqv_symm hx1))
+        (qmul_congr (DyadicCyc.eqv_refl _) (qadd_congr (DyadicCyc.eqv_symm hy1) (DyadicCyc.eqv_symm hy2))))
+      (qmul_congr (qconj_congr (DyadicCyc.eqv_symm hx2))
+        (qmul_congr (DyadicCyc.eqv_refl _) (qsub_congr (DyadicCyc.eqv_symm hy1) (DyadicCyc.eqv_symm hy2))))
+  apply DyadicCyc.eqv_trans hlhs
+  apply DyadicCyc.eqv_trans _ hrhs
+  have hadd_same : ∀ (u v : DyadicCyc), u.k = v.k →
+      qadd u v = ⟨u.a + v.a, u.b + v.b, u.c + v.c, u.d + v.d, v.k⟩ := by
+    intro u v hk
+    unfold qadd
+    have hle : u.k ≤ v.k := by omega
+    have hsub : v.k - u.k = 0 := by omega
+    simp only [hle, ↓reduceIte, hsub, Nat.pow_zero, Int.natCast_one, Int.mul_one]
+  have hkx : x1'.k = x2'.k := by dsimp [x1', x2', DyadicCyc.scalePow2]; omega
+  have hky : y1'.k = y2'.k := by dsimp [y1', y2', DyadicCyc.scalePow2]; omega
+  unfold qsub
+  rw [hadd_same x1' x2' hkx, hadd_same x1' (qneg x2') hkx,
+      hadd_same y1' y2' hky, hadd_same y1' (qneg y2') hky]
+  rw [hadd_same
+    (qmul (qconj (qmul qinvSqrt2 ⟨x1'.a + x2'.a, x1'.b + x2'.b, x1'.c + x2'.c, x1'.d + x2'.d, x2'.k⟩)) y1')
+    (qmul (qconj (qmul qinvSqrt2 ⟨x1'.a + (qneg x2').a, x1'.b + (qneg x2').b, x1'.c + (qneg x2').c, x1'.d + (qneg x2').d, (qneg x2').k⟩)) y2')
+    (by unfold qmul qconj qneg qinvSqrt2; dsimp only; omega)]
+  rw [hadd_same
+    (qmul (qconj x1') (qmul qinvSqrt2 ⟨y1'.a + y2'.a, y1'.b + y2'.b, y1'.c + y2'.c, y1'.d + y2'.d, y2'.k⟩))
+    (qmul (qconj x2') (qmul qinvSqrt2 ⟨y1'.a + (qneg y2').a, y1'.b + (qneg y2').b, y1'.c + (qneg y2').c, y1'.d + (qneg y2').d, (qneg y2').k⟩))
+    (by unfold qmul qconj qneg qinvSqrt2; dsimp only; omega)]
+  unfold DyadicCyc.eqv qmul qconj qinvSqrt2 qneg
+  dsimp only
+  have hkeq : 1 + x2'.k + y2'.k = x2'.k + (1 + y2'.k) := by omega
+  rw [hkeq]
   refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
 
 theorem qmul_qi_four (x : DyadicCyc) :
@@ -634,20 +936,42 @@ theorem flipBitFin_flipBitFin {n : Nat} (i : Fin (2 ^ n)) (q : Fin n) :
   apply Fin.ext
   exact flipBit_flipBit i.val q.val
 
-/-! ## Exact Unitary Quantum Gates & Circuits -/
+/-! ## Exact Unitary Quantum Gates, Adjoints, & Circuits -/
 
-/-- Exact unitary gates over `n` qubits: `H`, `X`, `Z`, `S`, `CNOT`, `CZ`, `Toffoli`. -/
+/-- Exact unitary gates over `n` qubits: `H`, `X`, `Z`, `S`, `Sdg` (`S† = S³`), `CNOT`, `CZ`, `Toffoli`.
+    `Toffoli` enforces all three qubit indices distinct (`c1 ≠ tgt`, `c2 ≠ tgt`, `c1 ≠ c2`). -/
 inductive QGate (n : Nat) where
   | H       (q : Fin n)
   | X       (q : Fin n)
   | Z       (q : Fin n)
   | S       (q : Fin n)
+  | Sdg     (q : Fin n)
   | CNOT    (ctrl tgt : Fin n) (hne : ctrl ≠ tgt)
   | CZ      (ctrl tgt : Fin n) (hne : ctrl ≠ tgt)
-  | Toffoli (c1 c2 tgt : Fin n) (h1 : c1 ≠ tgt) (h2 : c2 ≠ tgt)
+  | Toffoli (c1 c2 tgt : Fin n) (h1 : c1 ≠ tgt) (h2 : c2 ≠ tgt) (h12 : c1 ≠ c2)
+
+/-- Exact Hermitian adjoint `g†` of a unitary gate (`S† = Sdg`, `Sdg† = S`, all others self-adjoint). -/
+def adjointGate {n : Nat} : QGate n → QGate n
+  | .H q                      => .H q
+  | .X q                      => .X q
+  | .Z q                      => .Z q
+  | .S q                      => .Sdg q
+  | .Sdg q                    => .S q
+  | .CNOT ctrl tgt hne        => .CNOT ctrl tgt hne
+  | .CZ ctrl tgt hne          => .CZ ctrl tgt hne
+  | .Toffoli c1 c2 tgt h1 h2 h12 => .Toffoli c1 c2 tgt h1 h2 h12
+
+@[simp]
+theorem adjointGate_involutive {n : Nat} (g : QGate n) :
+    adjointGate (adjointGate g) = g := by
+  cases g <;> rfl
 
 /-- Quantum circuit as an ordered list of exact unitary gates. -/
 abbrev Circuit (n : Nat) := List (QGate n)
+
+/-- Adjoint (reverse-and-conjugate-transpose) of a quantum circuit. -/
+def adjointCircuit {n : Nat} (circ : Circuit n) : Circuit n :=
+  (circ.map adjointGate).reverse
 
 /-- Apply one exact unitary gate to an `n`-qubit state vector `ψ`. -/
 def applyGate {n : Nat} (g : QGate n) (ψ : QState n) : QState n :=
@@ -664,16 +988,23 @@ def applyGate {n : Nat} (g : QGate n) (ψ : QState n) : QState n :=
     if bitAt i.val q.val then qneg (ψ i) else ψ i
   | .S q => fun i =>
     if bitAt i.val q.val then qmul qi (ψ i) else ψ i
+  | .Sdg q => fun i =>
+    if bitAt i.val q.val then qmul (qneg qi) (ψ i) else ψ i
   | .CNOT ctrl tgt _ => fun i =>
     if bitAt i.val ctrl.val then ψ (flipBitFin i tgt) else ψ i
   | .CZ ctrl tgt _ => fun i =>
     if bitAt i.val ctrl.val && bitAt i.val tgt.val then qneg (ψ i) else ψ i
-  | .Toffoli c1 c2 tgt _ _ => fun i =>
+  | .Toffoli c1 c2 tgt _ _ _ => fun i =>
     if bitAt i.val c1.val && bitAt i.val c2.val then ψ (flipBitFin i tgt) else ψ i
 
 /-- Compose a quantum circuit left-to-right on an initial state `ψ`. -/
 def applyCircuit {n : Nat} (circ : Circuit n) (ψ : QState n) : QState n :=
   circ.foldl (fun st g => applyGate g st) ψ
+
+theorem applyCircuit_append {n : Nat} (c1 c2 : Circuit n) (ψ : QState n) :
+    applyCircuit (c1 ++ c2) ψ = applyCircuit c2 (applyCircuit c1 ψ) := by
+  unfold applyCircuit
+  exact List.foldl_append
 
 theorem applyGate_congr {n : Nat} (g : QGate n) {ψ φ : QState n} (h : QState.eqv ψ φ) :
     QState.eqv (applyGate g ψ) (applyGate g φ) := by
@@ -695,6 +1026,11 @@ theorem applyGate_congr {n : Nat} (g : QGate n) {ψ φ : QState n} (h : QState.e
     split
     · exact qmul_congr (DyadicCyc.eqv_refl _) (h _)
     · exact h _
+  | Sdg q =>
+    intro i; unfold applyGate; dsimp only
+    split
+    · exact qmul_congr (DyadicCyc.eqv_refl _) (h _)
+    · exact h _
   | CNOT ctrl tgt _ =>
     intro i; unfold applyGate; dsimp only
     split
@@ -705,7 +1041,7 @@ theorem applyGate_congr {n : Nat} (g : QGate n) {ψ φ : QState n} (h : QState.e
     split
     · exact qneg_congr (h _)
     · exact h _
-  | Toffoli c1 c2 tgt _ _ =>
+  | Toffoli c1 c2 tgt _ _ _ =>
     intro i; unfold applyGate; dsimp only
     split
     · exact h _
@@ -719,7 +1055,17 @@ theorem applyCircuit_congr {n : Nat} (circ : Circuit n) :
     intro ψ φ h
     exact ih (applyGate_congr g h)
 
-/-! ## Gate Unitarity Theorems (`H² = I`, `X² = I`, `Z² = I`, `S⁴ = I`, `CNOT² = I`, ...) -/
+/-! ## Gate Unitarity & Adjoint Theorems (`S† = S³`, `U† U = I`, `U U† = I`) -/
+
+/-- Exact identity `S† = S³`: `applyGate (.Sdg q)` equals three applications of `S`. -/
+theorem phaseSdg_eq_S3 {n : Nat} (q : Fin n) (ψ : QState n) :
+    QState.eqv (applyGate (.Sdg q) ψ) (applyCircuit [.S q, .S q, .S q] ψ) := by
+  intro i
+  unfold applyCircuit applyGate
+  dsimp only [List.foldl]
+  split
+  · exact DyadicCyc.eqv_symm (qmul_qi_three _)
+  · exact DyadicCyc.eqv_refl _
 
 /-- Hadamard exact unitarity (`H * H = I`). -/
 theorem hadamard_unitary {n : Nat} (q : Fin n) (ψ : QState n) :
@@ -813,8 +1159,10 @@ theorem cz_unitary {n : Nat} (ctrl tgt : Fin n) (hne : ctrl ≠ tgt) (ψ : QStat
   · exact DyadicCyc.eqv_refl _
 
 /-- Toffoli (CCNOT) exact unitarity (`Toffoli * Toffoli = I`). -/
-theorem toffoli_unitary {n : Nat} (c1 c2 tgt : Fin n) (h1 : c1 ≠ tgt) (h2 : c2 ≠ tgt) (ψ : QState n) :
-    QState.eqv (applyGate (.Toffoli c1 c2 tgt h1 h2) (applyGate (.Toffoli c1 c2 tgt h1 h2) ψ)) ψ := by
+theorem toffoli_unitary {n : Nat} (c1 c2 tgt : Fin n)
+    (h1 : c1 ≠ tgt) (h2 : c2 ≠ tgt) (h12 : c1 ≠ c2) (ψ : QState n) :
+    QState.eqv (applyGate (.Toffoli c1 c2 tgt h1 h2 h12)
+                          (applyGate (.Toffoli c1 c2 tgt h1 h2 h12) ψ)) ψ := by
   intro i
   unfold applyGate
   dsimp only
@@ -832,7 +1180,48 @@ theorem toffoli_unitary {n : Nat} (c1 c2 tgt : Fin n) (h1 : c1 ≠ tgt) (h2 : c2
     simp only [hc', ↓reduceIte, flipBitFin_flipBitFin]
     exact DyadicCyc.eqv_refl _
 
-/-! ## Exact Probability Norm Preservation (`norm_preserved_unitary`) -/
+/-- **Universal Left-Adjoint Unitarity (`g† · g = I`) for ALL gates `g : QGate n`:** -/
+theorem applyGate_adjoint_left {n : Nat} (g : QGate n) (ψ : QState n) :
+    QState.eqv (applyGate (adjointGate g) (applyGate g ψ)) ψ := by
+  cases g with
+  | H q => exact hadamard_unitary q ψ
+  | X q => exact pauliX_unitary q ψ
+  | Z q => exact pauliZ_unitary q ψ
+  | S q =>
+    intro i; unfold adjointGate applyGate; dsimp only
+    split
+    · exact qmul_neg_qi_qi _
+    · exact DyadicCyc.eqv_refl _
+  | Sdg q =>
+    intro i; unfold adjointGate applyGate; dsimp only
+    split
+    · exact qmul_qi_neg_qi _
+    · exact DyadicCyc.eqv_refl _
+  | CNOT ctrl tgt hne => exact cnot_unitary ctrl tgt hne ψ
+  | CZ ctrl tgt hne => exact cz_unitary ctrl tgt hne ψ
+  | Toffoli c1 c2 tgt h1 h2 h12 => exact toffoli_unitary c1 c2 tgt h1 h2 h12 ψ
+
+/-- **Universal Right-Adjoint Unitarity (`g · g† = I`) for ALL gates `g : QGate n`:** -/
+theorem applyGate_adjoint_right {n : Nat} (g : QGate n) (ψ : QState n) :
+    QState.eqv (applyGate g (applyGate (adjointGate g) ψ)) ψ := by
+  have h := applyGate_adjoint_left (adjointGate g) ψ
+  rwa [adjointGate_involutive] at h
+
+/-- Multi-gate circuit left-adjoint unitarity (`C† · C = I`). -/
+theorem applyCircuit_adjoint_left {n : Nat} (circ : Circuit n) :
+    ∀ ψ : QState n, QState.eqv (applyCircuit (adjointCircuit circ) (applyCircuit circ ψ)) ψ := by
+  induction circ with
+  | nil => intro ψ; exact QState.eqv_refl ψ
+  | cons g rest ih =>
+    intro ψ
+    have hadj : adjointCircuit (g :: rest) = adjointCircuit rest ++ [adjointGate g] := by
+      simp [adjointCircuit]
+    rw [hadj, applyCircuit_append]
+    change QState.eqv (applyGate (adjointGate g) (applyCircuit (adjointCircuit rest) (applyCircuit rest (applyGate g ψ)))) ψ
+    exact QState.eqv_trans (applyGate_congr (adjointGate g) (ih (applyGate g ψ)))
+      (applyGate_adjoint_left g ψ)
+
+/-! ## Exact Cyclotomic Inner Product `⟨ψ, φ⟩`, Adjointness & Norm Preservation -/
 
 /-- Sum a list of exact `DyadicCyc` values. -/
 def sumList : List DyadicCyc → DyadicCyc
@@ -842,6 +1231,10 @@ def sumList : List DyadicCyc → DyadicCyc
 /-- Sum `f 0 + f 1 + ... + f (m - 1)` in `DyadicCyc`. -/
 def sumRange (m : Nat) (f : Nat → DyadicCyc) : DyadicCyc :=
   sumList ((List.range m).map f)
+
+/-- Exact cyclotomic inner product `⟨ψ, φ⟩ = ∑_{k < 2^n} conj(ψ_k) · φ_k` in `ℤ[1/2, √2, i]`. -/
+def innerProd {n : Nat} (ψ φ : QState n) : DyadicCyc :=
+  sumRange (2 ^ n) (fun i => if h : i < 2 ^ n then qmul (qconj (ψ ⟨i, h⟩)) (φ ⟨i, h⟩) else qzero)
 
 /-- Exact total probability norm `∑_{k < 2^n} |ψ_k|²` of an `n`-qubit quantum state. -/
 def stateNormSq {n : Nat} (ψ : QState n) : DyadicCyc :=
@@ -1083,6 +1476,16 @@ theorem norm_preserved_gate {n : Nat} (g : QGate n) (ψ : QState n) :
       · exact qnormSq_mul_qi _
       · exact DyadicCyc.eqv_refl _
     · exact DyadicCyc.eqv_refl _
+  | Sdg q =>
+    unfold stateNormSq sumRange
+    apply sumList_map_congr
+    intro i _
+    split
+    · unfold applyGate; dsimp only
+      split
+      · exact qnormSq_mul_neg_qi _
+      · exact DyadicCyc.eqv_refl _
+    · exact DyadicCyc.eqv_refl _
   | CNOT ctrl tgt hne =>
     apply stateNormSq_eqv_of_pair tgt
     intro i _
@@ -1105,7 +1508,7 @@ theorem norm_preserved_gate {n : Nat} (g : QGate n) (ψ : QState n) :
       · exact qnormSq_neg _
       · exact DyadicCyc.eqv_refl _
     · exact DyadicCyc.eqv_refl _
-  | Toffoli c1 c2 tgt h1 h2 =>
+  | Toffoli c1 c2 tgt h1 h2 _ =>
     apply stateNormSq_eqv_of_pair tgt
     intro i _
     unfold applyGate
@@ -1120,6 +1523,165 @@ theorem norm_preserved_gate {n : Nat} (g : QGate n) (ψ : QState n) :
     split
     · exact qadd_comm _ _
     · exact DyadicCyc.eqv_refl _
+
+/-- Exact congruence of `innerProd` under `QState.eqv`. -/
+theorem innerProd_congr {n : Nat} {ψ₁ ψ₂ φ₁ φ₂ : QState n}
+    (hψ : QState.eqv ψ₁ ψ₂) (hφ : QState.eqv φ₁ φ₂) :
+    (innerProd ψ₁ φ₁).eqv (innerProd ψ₂ φ₂) := by
+  unfold innerProd sumRange
+  apply sumList_map_congr
+  intro i _
+  split
+  · exact qmul_congr (qconj_congr (hψ _)) (hφ _)
+  · exact DyadicCyc.eqv_refl _
+
+/-- Self inner product equals exact squared probability norm: `⟨ψ, ψ⟩ ≈ ‖ψ‖²`. -/
+theorem innerProd_self_eqv_stateNormSq {n : Nat} (ψ : QState n) :
+    (innerProd ψ ψ).eqv (stateNormSq ψ) := by
+  unfold innerProd stateNormSq sumRange
+  apply sumList_map_congr
+  intro i _
+  split
+  · exact DyadicCyc.eqv_trans (qmul_comm _ _) (DyadicCyc.eqv_symm (qnormSq_eqv_mul_conj _))
+  · exact DyadicCyc.eqv_refl _
+
+private theorem innerProd_eqv_of_pair {n : Nat} (q : Fin n) (ψ₁ φ₁ ψ₂ φ₂ : QState n)
+    (hpair : ∀ (i : Fin (2 ^ n)), bitAt i.val q.val = false →
+      (qadd (qmul (qconj (ψ₁ i)) (φ₁ i))
+            (qmul (qconj (ψ₁ (flipBitFin i q))) (φ₁ (flipBitFin i q)))).eqv
+      (qadd (qmul (qconj (ψ₂ i)) (φ₂ i))
+            (qmul (qconj (ψ₂ (flipBitFin i q))) (φ₂ (flipBitFin i q))))) :
+    (innerProd ψ₁ φ₁).eqv (innerProd ψ₂ φ₂) := by
+  unfold innerProd
+  apply DyadicCyc.eqv_trans (sumRange_pair_qubit q _)
+  apply DyadicCyc.eqv_trans _ (DyadicCyc.eqv_symm (sumRange_pair_qubit q _))
+  apply sumList_map_congr
+  intro i hi
+  rw [List.mem_filter, List.mem_range] at hi
+  rcases hi with ⟨hlt, hbit⟩
+  have hbf : bitAt i q.val = false := by
+    cases hb : bitAt i q.val <;> simp [hb] at hbit; rfl
+  have hlt2 : i + 2 ^ q.val < 2 ^ n := by
+    have hf := flipBit_lt hlt q.isLt
+    unfold flipBit at hf
+    simpa [hbf] using hf
+  simp only [hlt, hlt2, ↓reduceDIte]
+  have hfin_eq : flipBitFin ⟨i, hlt⟩ q = ⟨i + 2 ^ q.val, hlt2⟩ := by
+    apply Fin.ext
+    unfold flipBitFin flipBit
+    simp [hbf]
+  have hp := hpair ⟨i, hlt⟩ hbf
+  rw [hfin_eq] at hp
+  exact hp
+
+/-- **Exact Hermitian Adjointness Theorem (`innerProd_applyGate_adjoint`):**
+    For EVERY gate `g : QGate n` and ALL states `ψ, φ : QState n`,
+    `⟨applyGate g ψ, φ⟩ ≈ ⟨ψ, applyGate (adjointGate g) φ⟩`! -/
+theorem innerProd_applyGate_adjoint {n : Nat} (g : QGate n) (ψ φ : QState n) :
+    (innerProd (applyGate g ψ) φ).eqv (innerProd ψ (applyGate (adjointGate g) φ)) := by
+  cases g with
+  | H q =>
+    apply innerProd_eqv_of_pair q
+    intro i hbf
+    unfold adjointGate applyGate; dsimp only
+    have hbt : bitAt (flipBitFin i q).val q.val = true := by
+      change bitAt (flipBit i.val q.val) q.val = true
+      rw [bitAt_flipBit_self, hbf]; rfl
+    simp only [hbf, hbt, Bool.false_eq_true, ↓reduceIte, flipBitFin_flipBitFin]
+    exact hadamard_pair_innerProd (ψ i) (ψ (flipBitFin i q)) (φ i) (φ (flipBitFin i q))
+  | X q =>
+    apply innerProd_eqv_of_pair q
+    intro i _
+    unfold adjointGate applyGate; dsimp only
+    rw [flipBitFin_flipBitFin]
+    exact qadd_comm _ _
+  | Z q =>
+    unfold innerProd sumRange
+    apply sumList_map_congr
+    intro i _
+    split
+    · unfold adjointGate applyGate; dsimp only
+      split
+      · exact qconj_qneg_inner _ _
+      · exact DyadicCyc.eqv_refl _
+    · exact DyadicCyc.eqv_refl _
+  | S q =>
+    unfold innerProd sumRange
+    apply sumList_map_congr
+    intro i _
+    split
+    · unfold adjointGate applyGate; dsimp only
+      split
+      · exact qconj_qmul_qi_inner _ _
+      · exact DyadicCyc.eqv_refl _
+    · exact DyadicCyc.eqv_refl _
+  | Sdg q =>
+    unfold innerProd sumRange
+    apply sumList_map_congr
+    intro i _
+    split
+    · unfold adjointGate applyGate; dsimp only
+      split
+      · exact qconj_qmul_neg_qi_inner _ _
+      · exact DyadicCyc.eqv_refl _
+    · exact DyadicCyc.eqv_refl _
+  | CNOT ctrl tgt hne =>
+    apply innerProd_eqv_of_pair tgt
+    intro i _
+    unfold adjointGate applyGate; dsimp only
+    have hval_ne : ctrl.val ≠ tgt.val := fun h => hne (Fin.ext h)
+    have hctrl : bitAt (flipBitFin i tgt).val ctrl.val = bitAt i.val ctrl.val :=
+      bitAt_flipBit_other hval_ne
+    rw [hctrl, flipBitFin_flipBitFin]
+    split
+    · exact qadd_comm _ _
+    · exact DyadicCyc.eqv_refl _
+  | CZ ctrl tgt _ =>
+    unfold innerProd sumRange
+    apply sumList_map_congr
+    intro i _
+    split
+    · unfold adjointGate applyGate; dsimp only
+      split
+      · exact qconj_qneg_inner _ _
+      · exact DyadicCyc.eqv_refl _
+    · exact DyadicCyc.eqv_refl _
+  | Toffoli c1 c2 tgt h1 h2 _ =>
+    apply innerProd_eqv_of_pair tgt
+    intro i _
+    unfold adjointGate applyGate; dsimp only
+    have h1' : c1.val ≠ tgt.val := fun h => h1 (Fin.ext h)
+    have h2' : c2.val ≠ tgt.val := fun h => h2 (Fin.ext h)
+    have hc1 : bitAt (flipBitFin i tgt).val c1.val = bitAt i.val c1.val :=
+      bitAt_flipBit_other h1'
+    have hc2 : bitAt (flipBitFin i tgt).val c2.val = bitAt i.val c2.val :=
+      bitAt_flipBit_other h2'
+    rw [hc1, hc2, flipBitFin_flipBitFin]
+    split
+    · exact qadd_comm _ _
+    · exact DyadicCyc.eqv_refl _
+
+/-- Multi-gate circuit adjointness: `⟨C ψ, φ⟩ ≈ ⟨ψ, C† φ⟩`. -/
+theorem innerProd_applyCircuit_adjoint {n : Nat} (circ : Circuit n) :
+    ∀ ψ φ : QState n,
+      (innerProd (applyCircuit circ ψ) φ).eqv (innerProd ψ (applyCircuit (adjointCircuit circ) φ)) := by
+  induction circ with
+  | nil => intro ψ φ; exact DyadicCyc.eqv_refl _
+  | cons g rest ih =>
+    intro ψ φ
+    have hadj : adjointCircuit (g :: rest) = adjointCircuit rest ++ [adjointGate g] := by
+      simp [adjointCircuit]
+    rw [hadj, applyCircuit_append]
+    change (innerProd (applyCircuit rest (applyGate g ψ)) φ).eqv
+           (innerProd ψ (applyGate (adjointGate g) (applyCircuit (adjointCircuit rest) φ)))
+    exact DyadicCyc.eqv_trans (ih (applyGate g ψ) φ)
+      (innerProd_applyGate_adjoint g ψ (applyCircuit (adjointCircuit rest) φ))
+
+/-- Full inner-product unitarity preservation: `⟨C ψ, C φ⟩ ≈ ⟨ψ, φ⟩`. -/
+theorem innerProd_preserved_circuit {n : Nat} (circ : Circuit n) (ψ φ : QState n) :
+    (innerProd (applyCircuit circ ψ) (applyCircuit circ φ)).eqv (innerProd ψ φ) :=
+  DyadicCyc.eqv_trans (innerProd_applyCircuit_adjoint circ ψ (applyCircuit circ φ))
+    (innerProd_congr (QState.eqv_refl ψ) (applyCircuit_adjoint_left circ φ))
 
 /-- Exact Unitary Probability Norm Preservation Theorem (`norm_preserved_unitary`):
     Applying ANY unitary quantum circuit `circ : Circuit n` to ANY state `ψ : QState n`
@@ -1232,7 +1794,7 @@ theorem deutsch_jozsa_1qubit_exact (f : Bool → Bool) :
     · exact ⟨fun _ => ⟨by decide, by decide⟩, fun h => absurd rfl h⟩
   exact hcase (f false) (f true) rfl rfl
 
-/-! ## Constructive Quantum No-Cloning Theorem (`no_cloning_theorem`) -/
+/-! ## Generalized Quantum No-Cloning Theorem (Arbitrary Non-Zero Phases + Ancilla Register) -/
 
 /-- Single-qubit states `|0⟩`, `|1⟩`, and `|+⟩ = (|0⟩ + |1⟩) / √2`. -/
 def ket0 : QState 1 := basisState 1 ⟨0, by omega⟩
@@ -1243,6 +1805,15 @@ def ketPlus : QState 1 := fun _ => qinvSqrt2
 def tensor2 (a b : QState 1) : QState 2 :=
   fun i => qmul (a ⟨i.val % 2, Nat.mod_lt _ (by omega)⟩)
                 (b ⟨i.val / 2, by have := i.isLt; omega⟩)
+
+/-- General exact tensor product `|ψ⟩ ⊗ |φ⟩ : QState (n1 + n2)` (low `n1` bits = `ψ`, high `n2` bits = `φ`). -/
+def tensorProd {n1 n2 : Nat} (ψ : QState n1) (φ : QState n2) : QState (n1 + n2) :=
+  fun i =>
+    qmul (ψ ⟨i.val % 2 ^ n1, Nat.mod_lt _ (Nat.two_pow_pos n1)⟩)
+         (φ ⟨i.val / 2 ^ n1, by
+           have hi : i.val < 2 ^ n2 * 2 ^ n1 :=
+             Nat.lt_of_lt_of_eq i.isLt (by rw [Nat.pow_add, Nat.mul_comm])
+           exact (Nat.div_lt_iff_lt_mul (Nat.two_pow_pos n1)).mpr hi⟩)
 
 /-- Linearity of an `n`-qubit quantum operator over `ℤ[1/2, √2, i]`. -/
 def IsLinearOp {n : Nat} (U : QState n → QState n) : Prop :=
@@ -1280,50 +1851,171 @@ private theorem ketPlus_tensor_decomp :
     exact h
   | v + 4 => omega
 
-/-- Constructive Quantum No-Cloning Theorem (`no_cloning_theorem`):
-    No linear unitary operator `U` on 2 qubits can satisfy `U(|ψ⟩ ⊗ |0⟩) = |ψ⟩ ⊗ |ψ⟩`
-    simultaneously for `|0⟩`, `|1⟩`, and `|+⟩ = (|0⟩ + |1⟩)/√2`
-    (blocking linear quantum cloning cheats and grounding Wrela Core #3 `linear T`). -/
-theorem no_cloning_theorem (U : QState 2 → QState 2)
+private theorem qmul_qadd_right (x y c : DyadicCyc) :
+    (qmul (qadd x y) c).eqv (qadd (qmul x c) (qmul y c)) :=
+  DyadicCyc.eqv_trans (qmul_comm _ _)
+    (DyadicCyc.eqv_trans (qmul_qadd_left c x y)
+      (qadd_congr (qmul_comm c x) (qmul_comm c y)))
+
+private theorem ketPlus_tensor_anc_decomp {m : Nat} (anc : QState m) :
+    QState.eqv (tensorProd (tensor2 ketPlus ket0) anc)
+      (stateAdd (stateScale qinvSqrt2 (tensorProd (tensor2 ket0 ket0) anc))
+                (stateScale qinvSqrt2 (tensorProd (tensor2 ket1 ket0) anc))) := by
+  intro i
+  unfold tensorProd stateAdd stateScale
+  have hd := ketPlus_tensor_decomp ⟨i.val % 2 ^ 2, Nat.mod_lt _ (Nat.two_pow_pos 2)⟩
+  unfold stateAdd stateScale at hd
+  apply DyadicCyc.eqv_trans (qmul_congr hd (DyadicCyc.eqv_refl _))
+  apply DyadicCyc.eqv_trans (qmul_qadd_right _ _ _)
+  exact qadd_congr (qmul_assoc _ _ _) (qmul_assoc _ _ _)
+
+private theorem sumList_eqv_zero_of_all_zero {xs : List DyadicCyc}
+    (h : ∀ x ∈ xs, x.eqv qzero) : (sumList xs).eqv qzero := by
+  induction xs with
+  | nil => exact DyadicCyc.eqv_refl qzero
+  | cons x rest ih =>
+    unfold sumList
+    exact DyadicCyc.eqv_trans
+      (qadd_congr (h x (by simp)) (ih (fun y hy => h y (List.mem_cons_of_mem x hy))))
+      (qadd_zero_left qzero)
+
+/-- Any state with non-zero total squared norm has at least one non-zero basis amplitude. -/
+theorem exists_nonzero_of_stateNormSq_ne_zero {m : Nat} (ψ : QState m)
+    (hnorm : ¬ (stateNormSq ψ).eqv qzero) :
+    ∃ k : Fin (2 ^ m), ¬ (ψ k).eqv qzero := by
+  by_cases hex : ∃ k : Fin (2 ^ m), ¬ (ψ k).eqv qzero
+  · exact hex
+  · exfalso
+    apply hnorm
+    unfold stateNormSq sumRange
+    apply sumList_eqv_zero_of_all_zero
+    intro x hx
+    rw [List.mem_map] at hx
+    rcases hx with ⟨idx, _, rfl⟩
+    split
+    · next hlt =>
+      have hz : (ψ ⟨idx, hlt⟩).eqv qzero := by
+        by_cases h0 : (ψ ⟨idx, hlt⟩).eqv qzero
+        · exact h0
+        · exact absurd ⟨⟨idx, hlt⟩, h0⟩ hex
+      exact DyadicCyc.eqv_trans (qnormSq_congr hz) (by decide)
+    · exact DyadicCyc.eqv_refl qzero
+
+/-- **Generalized Constructive Quantum No-Cloning Theorem (`no_cloning_theorem`):**
+    No linear unitary operator `U` on `(2 + m)` qubits can clone `|0⟩`, `|1⟩`, and `|+⟩`
+    even WITH:
+    - arbitrary non-zero global phase factors `c₀, c₁, c₊ ∈ ℤ[1/2, √2, i]` (`c₊ ≠ 0`), AND
+    - an arbitrary `m`-qubit ancilla/environment register `|anc⟩` ending in arbitrary
+      state-dependent junk states `|j₀⟩, |j₁⟩, |j₊⟩` (`‖j₊‖² ≠ 0`)! -/
+theorem no_cloning_theorem {m : Nat} (U : QState (2 + m) → QState (2 + m))
     (hunitary : IsUnitaryOp U)
-    (h0 : QState.eqv (U (tensor2 ket0 ket0)) (tensor2 ket0 ket0))
-    (h1 : QState.eqv (U (tensor2 ket1 ket0)) (tensor2 ket1 ket1))
-    (hp : QState.eqv (U (tensor2 ketPlus ket0)) (tensor2 ketPlus ketPlus)) :
+    (anc j₀ j₁ jP : QState m)
+    (c₀ c₁ cP : DyadicCyc)
+    (hcP : ¬ cP.eqv qzero)
+    (hjP : ¬ (stateNormSq jP).eqv qzero)
+    (h0 : QState.eqv (U (tensorProd (tensor2 ket0 ket0) anc))
+                     (stateScale c₀ (tensorProd (tensor2 ket0 ket0) j₀)))
+    (h1 : QState.eqv (U (tensorProd (tensor2 ket1 ket0) anc))
+                     (stateScale c₁ (tensorProd (tensor2 ket1 ket1) j₁)))
+    (hp : QState.eqv (U (tensorProd (tensor2 ketPlus ket0) anc))
+                     (stateScale cP (tensorProd (tensor2 ketPlus ketPlus) jP))) :
     False := by
   rcases hunitary.1 with ⟨hadd, hscale, hcong⟩
-  -- Step 1: by linearity of `U`,
-  -- `U(|+⟩⊗|0⟩) ≈ (1/√2) U(|0⟩⊗|0⟩) + (1/√2) U(|1⟩⊗|0⟩) ≈ (1/√2)(|00⟩ + |11⟩)`.
-  have hlin1 : QState.eqv (U (tensor2 ketPlus ket0))
-      (stateAdd (U (stateScale qinvSqrt2 (tensor2 ket0 ket0)))
-                (U (stateScale qinvSqrt2 (tensor2 ket1 ket0)))) :=
-    QState.eqv_trans (hcong _ _ ketPlus_tensor_decomp) (hadd _ _)
-  have hlin2 : QState.eqv (U (tensor2 ketPlus ket0))
-      (stateAdd (stateScale qinvSqrt2 (tensor2 ket0 ket0))
-                (stateScale qinvSqrt2 (tensor2 ket1 ket1))) := by
+  rcases exists_nonzero_of_stateNormSq_ne_zero jP hjP with ⟨k, hjk⟩
+  -- Step 1: Linearity of `U` yields:
+  -- `U(|+⟩⊗|0⟩⊗|anc⟩) ≈ (1/√2)·c₀·(|00⟩⊗|j₀⟩) + (1/√2)·c₁·(|11⟩⊗|j₁⟩)`.
+  have hlin1 : QState.eqv (U (tensorProd (tensor2 ketPlus ket0) anc))
+      (stateAdd (U (stateScale qinvSqrt2 (tensorProd (tensor2 ket0 ket0) anc)))
+                (U (stateScale qinvSqrt2 (tensorProd (tensor2 ket1 ket0) anc)))) :=
+    QState.eqv_trans (hcong _ _ (ketPlus_tensor_anc_decomp anc)) (hadd _ _)
+  have hlin2 : QState.eqv (U (tensorProd (tensor2 ketPlus ket0) anc))
+      (stateAdd (stateScale qinvSqrt2 (stateScale c₀ (tensorProd (tensor2 ket0 ket0) j₀)))
+                (stateScale qinvSqrt2 (stateScale c₁ (tensorProd (tensor2 ket1 ket1) j₁)))) := by
     intro i
-    have hstep1 := hlin1 i
-    have hs0 := DyadicCyc.eqv_trans (hscale qinvSqrt2 (tensor2 ket0 ket0) i)
+    have hs0 := DyadicCyc.eqv_trans (hscale qinvSqrt2 _ i)
       (qmul_congr (DyadicCyc.eqv_refl qinvSqrt2) (h0 i))
-    have hs1 := DyadicCyc.eqv_trans (hscale qinvSqrt2 (tensor2 ket1 ket0) i)
+    have hs1 := DyadicCyc.eqv_trans (hscale qinvSqrt2 _ i)
       (qmul_congr (DyadicCyc.eqv_refl qinvSqrt2) (h1 i))
-    exact DyadicCyc.eqv_trans hstep1 (qadd_congr hs0 hs1)
-  -- Step 2: evaluate at basis index `1` (`|10⟩`), where linearity yields `0`
-  -- while cloning `|+⟩⊗|+⟩` yields `(1/√2) * (1/√2) = 1/2`.
-  let idx1 : Fin (2 ^ 2) := ⟨1, by omega⟩
-  have h_from_lin : (U (tensor2 ketPlus ket0) idx1).eqv
-      (stateAdd (stateScale qinvSqrt2 (tensor2 ket0 ket0))
-                (stateScale qinvSqrt2 (tensor2 ket1 ket1)) idx1) := hlin2 idx1
-  have h_from_clone : (U (tensor2 ketPlus ket0) idx1).eqv
-      (tensor2 ketPlus ketPlus idx1) := hp idx1
-  have hcontrad : (stateAdd (stateScale qinvSqrt2 (tensor2 ket0 ket0))
-                            (stateScale qinvSqrt2 (tensor2 ket1 ket1)) idx1).eqv
-                  (tensor2 ketPlus ketPlus idx1) :=
-    DyadicCyc.eqv_trans (DyadicCyc.eqv_symm h_from_lin) h_from_clone
-  have hneq : ¬ (stateAdd (stateScale qinvSqrt2 (tensor2 ket0 ket0))
-                          (stateScale qinvSqrt2 (tensor2 ket1 ket1)) idx1).eqv
-                (tensor2 ketPlus ketPlus idx1) := by
-    decide
-  exact hneq hcontrad
+    exact DyadicCyc.eqv_trans (hlin1 i) (qadd_congr hs0 hs1)
+  -- Step 2: Evaluate at basis index `idx = 1 + 4 * k.val` (`|10⟩ ⊗ |k⟩`).
+  have hlt : 1 + 4 * k.val < 2 ^ (2 + m) := by
+    rw [Nat.pow_add]
+    have hk := k.isLt
+    have : 2 ^ 2 = 4 := rfl
+    rw [this]; omega
+  let idx : Fin (2 ^ (2 + m)) := ⟨1 + 4 * k.val, hlt⟩
+  have hmod : idx.val % 2 ^ 2 = 1 := by
+    show (1 + 4 * k.val) % 4 = 1; omega
+  have hdiv : idx.val / 2 ^ 2 = k.val := by
+    show (1 + 4 * k.val) / 4 = k.val; omega
+  have hfin1 : (⟨idx.val % 2 ^ 2, Nat.mod_lt _ (Nat.two_pow_pos 2)⟩ : Fin (2 ^ 2)) = ⟨1, by decide⟩ :=
+    Fin.ext hmod
+  have hfink : (⟨idx.val / 2 ^ 2, by
+      have hi : idx.val < 2 ^ m * 2 ^ 2 :=
+        Nat.lt_of_lt_of_eq idx.isLt (by rw [Nat.pow_add, Nat.mul_comm])
+      exact (Nat.div_lt_iff_lt_mul (Nat.two_pow_pos 2)).mpr hi⟩ : Fin (2 ^ m)) = k :=
+    Fin.ext hdiv
+  -- Linearity branch evaluates to exact `0` at `|10⟩ ⊗ |k⟩` regardless of `c₀, c₁, j₀, j₁`:
+  have h0_zero : (tensor2 ket0 ket0 ⟨1, by decide⟩).eqv qzero := by decide
+  have h1_zero : (tensor2 ket1 ket1 ⟨1, by decide⟩).eqv qzero := by decide
+  have hlin_zero :
+      (stateAdd (stateScale qinvSqrt2 (stateScale c₀ (tensorProd (tensor2 ket0 ket0) j₀)))
+                (stateScale qinvSqrt2 (stateScale c₁ (tensorProd (tensor2 ket1 ket1) j₁))) idx).eqv qzero := by
+    unfold stateAdd stateScale tensorProd
+    rw [hfin1, hfink]
+    have ht0 : (qmul qinvSqrt2 (qmul c₀ (qmul (tensor2 ket0 ket0 ⟨1, by decide⟩) (j₀ k)))).eqv qzero :=
+      DyadicCyc.eqv_trans
+        (qmul_congr (DyadicCyc.eqv_refl _) (qmul_congr (DyadicCyc.eqv_refl _)
+          (DyadicCyc.eqv_trans (qmul_congr h0_zero (DyadicCyc.eqv_refl _)) (qmul_zero_left _))))
+        (DyadicCyc.eqv_trans (qmul_congr (DyadicCyc.eqv_refl _) (qmul_zero_right _)) (qmul_zero_right _))
+    have ht1 : (qmul qinvSqrt2 (qmul c₁ (qmul (tensor2 ket1 ket1 ⟨1, by decide⟩) (j₁ k)))).eqv qzero :=
+      DyadicCyc.eqv_trans
+        (qmul_congr (DyadicCyc.eqv_refl _) (qmul_congr (DyadicCyc.eqv_refl _)
+          (DyadicCyc.eqv_trans (qmul_congr h1_zero (DyadicCyc.eqv_refl _)) (qmul_zero_left _))))
+        (DyadicCyc.eqv_trans (qmul_congr (DyadicCyc.eqv_refl _) (qmul_zero_right _)) (qmul_zero_right _))
+    exact DyadicCyc.eqv_trans (qadd_congr ht0 ht1) (qadd_zero_left qzero)
+  -- Cloning branch evaluates to `cP · ((1/2) · jP k)`:
+  have hprod_zero : (qmul cP (qmul (tensor2 ketPlus ketPlus ⟨1, by decide⟩) (jP k))).eqv qzero := by
+    have heq := DyadicCyc.eqv_trans (DyadicCyc.eqv_symm (hp idx))
+      (DyadicCyc.eqv_trans (hlin2 idx) hlin_zero)
+    unfold stateScale tensorProd at heq
+    rwa [hfin1, hfink] at heq
+  -- By integral-domain property of `ℤ[1/2, √2, i]`, one of `cP`, `1/2`, `jP k` must be `0`!
+  rcases DyadicCyc.eqv_zero_of_mul_eqv_zero hprod_zero with hc0 | hrest
+  · exact hcP hc0
+  · rcases DyadicCyc.eqv_zero_of_mul_eqv_zero hrest with hhalf0 | hjk0
+    · have hne : ¬ (tensor2 ketPlus ketPlus ⟨1, by decide⟩).eqv qzero := by decide
+      exact hne hhalf0
+    · exact hjk hjk0
+
+/-- Special case (`m = 0`, no ancilla): no 2-qubit unitary `U` can clone `|0⟩, |1⟩, |+⟩`
+    even up to arbitrary non-zero global phases `c₀, c₁, cP`. -/
+theorem no_cloning_2qubit (U : QState 2 → QState 2)
+    (hunitary : IsUnitaryOp U)
+    (c₀ c₁ cP : DyadicCyc)
+    (hcP : ¬ cP.eqv qzero)
+    (h0 : QState.eqv (U (tensor2 ket0 ket0)) (stateScale c₀ (tensor2 ket0 ket0)))
+    (h1 : QState.eqv (U (tensor2 ket1 ket0)) (stateScale c₁ (tensor2 ket1 ket1)))
+    (hp : QState.eqv (U (tensor2 ketPlus ket0)) (stateScale cP (tensor2 ketPlus ketPlus))) :
+    False := by
+  let anc0 : QState 0 := fun _ => qone
+  have ht0 : ∀ ψ : QState 2, QState.eqv (tensorProd ψ anc0) ψ := by
+    intro ψ i
+    unfold tensorProd anc0
+    have hmod : i.val % 2 ^ 2 = i.val := Nat.mod_eq_of_lt i.isLt
+    have hfin : (⟨i.val % 2 ^ 2, Nat.mod_lt _ (Nat.two_pow_pos 2)⟩ : Fin (2 ^ 2)) = i := Fin.ext hmod
+    rw [hfin]
+    unfold DyadicCyc.eqv qmul qone; dsimp only
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+  have hnorm0 : ¬ (stateNormSq anc0).eqv qzero := by decide
+  have hcong := hunitary.1.2.2
+  have hscale_cong : ∀ (c : DyadicCyc) (ψ φ : QState 2),
+      QState.eqv ψ φ → QState.eqv (stateScale c ψ) (stateScale c φ) :=
+    fun c _ _ h i => qmul_congr (DyadicCyc.eqv_refl c) (h i)
+  exact no_cloning_theorem (m := 0) U hunitary anc0 anc0 anc0 anc0 c₀ c₁ cP hcP hnorm0
+    (QState.eqv_trans (hcong _ _ (ht0 _)) (QState.eqv_trans h0 (hscale_cong c₀ _ _ (QState.eqv_symm (ht0 _)))))
+    (QState.eqv_trans (hcong _ _ (ht0 _)) (QState.eqv_trans h1 (hscale_cong c₁ _ _ (QState.eqv_symm (ht0 _)))))
+    (QState.eqv_trans (hcong _ _ (ht0 _)) (QState.eqv_trans hp (hscale_cong cP _ _ (QState.eqv_symm (ht0 _)))))
 
 private theorem qneg_qadd (x y : DyadicCyc) :
     (qneg (qadd x y)).eqv (qadd (qneg x) (qneg y)) := by
@@ -1383,6 +2075,11 @@ theorem applyGate_isLinearOp {n : Nat} (g : QGate n) : IsLinearOp (applyGate g) 
       split
       · exact qmul_qadd_left _ _ _
       · exact DyadicCyc.eqv_refl _
+    | Sdg q =>
+      unfold applyGate stateAdd; dsimp only
+      split
+      · exact qmul_qadd_left _ _ _
+      · exact DyadicCyc.eqv_refl _
     | CNOT ctrl tgt _ =>
       unfold applyGate stateAdd; dsimp only
       split <;> exact DyadicCyc.eqv_refl _
@@ -1391,7 +2088,7 @@ theorem applyGate_isLinearOp {n : Nat} (g : QGate n) : IsLinearOp (applyGate g) 
       split
       · exact qneg_qadd _ _
       · exact DyadicCyc.eqv_refl _
-    | Toffoli c1 c2 tgt _ _ =>
+    | Toffoli c1 c2 tgt _ _ _ =>
       unfold applyGate stateAdd; dsimp only
       split <;> exact DyadicCyc.eqv_refl _
   · intro c ψ i
@@ -1422,6 +2119,13 @@ theorem applyGate_isLinearOp {n : Nat} (g : QGate n) : IsLinearOp (applyGate g) 
           (DyadicCyc.eqv_trans (qmul_congr (qmul_comm _ _) (DyadicCyc.eqv_refl _))
             (qmul_assoc _ _ _))
       · exact DyadicCyc.eqv_refl _
+    | Sdg q =>
+      unfold applyGate stateScale; dsimp only
+      split
+      · exact DyadicCyc.eqv_trans (DyadicCyc.eqv_symm (qmul_assoc _ _ _))
+          (DyadicCyc.eqv_trans (qmul_congr (qmul_comm _ _) (DyadicCyc.eqv_refl _))
+            (qmul_assoc _ _ _))
+      · exact DyadicCyc.eqv_refl _
     | CNOT ctrl tgt _ =>
       unfold applyGate stateScale; dsimp only
       split <;> exact DyadicCyc.eqv_refl _
@@ -1430,7 +2134,7 @@ theorem applyGate_isLinearOp {n : Nat} (g : QGate n) : IsLinearOp (applyGate g) 
       split
       · exact qneg_qmul_right c _
       · exact DyadicCyc.eqv_refl _
-    | Toffoli c1 c2 tgt _ _ =>
+    | Toffoli c1 c2 tgt _ _ _ =>
       unfold applyGate stateScale; dsimp only
       split <;> exact DyadicCyc.eqv_refl _
 
@@ -1450,14 +2154,22 @@ theorem applyCircuit_isUnitaryOp {n : Nat} (circ : Circuit n) :
     · intro c ψ
       exact QState.eqv_trans (rc _ _ (gs c ψ)) (rs c _)
 
-/-- Corollary: no concrete 2-qubit quantum circuit `circ : Circuit 2` can clone
-    `|0⟩`, `|1⟩`, and `|+⟩`. -/
-theorem no_cloning_circuit (circ : Circuit 2)
-    (h0 : QState.eqv (applyCircuit circ (tensor2 ket0 ket0)) (tensor2 ket0 ket0))
-    (h1 : QState.eqv (applyCircuit circ (tensor2 ket1 ket0)) (tensor2 ket1 ket1))
-    (hp : QState.eqv (applyCircuit circ (tensor2 ketPlus ket0)) (tensor2 ketPlus ketPlus)) :
+/-- Corollary: no concrete `(2 + m)`-qubit quantum circuit can clone `|0⟩`, `|1⟩`, and `|+⟩`,
+    even with arbitrary non-zero global phases `c₀, c₁, cP` and arbitrary ancilla qubits! -/
+theorem no_cloning_circuit {m : Nat} (circ : Circuit (2 + m))
+    (anc j₀ j₁ jP : QState m)
+    (c₀ c₁ cP : DyadicCyc)
+    (hcP : ¬ cP.eqv qzero)
+    (hjP : ¬ (stateNormSq jP).eqv qzero)
+    (h0 : QState.eqv (applyCircuit circ (tensorProd (tensor2 ket0 ket0) anc))
+                     (stateScale c₀ (tensorProd (tensor2 ket0 ket0) j₀)))
+    (h1 : QState.eqv (applyCircuit circ (tensorProd (tensor2 ket1 ket0) anc))
+                     (stateScale c₁ (tensorProd (tensor2 ket1 ket1) j₁)))
+    (hp : QState.eqv (applyCircuit circ (tensorProd (tensor2 ketPlus ket0) anc))
+                     (stateScale cP (tensorProd (tensor2 ketPlus ketPlus) jP))) :
     False :=
-  no_cloning_theorem (applyCircuit circ) (applyCircuit_isUnitaryOp circ) h0 h1 hp
+  no_cloning_theorem (applyCircuit circ) (applyCircuit_isUnitaryOp circ)
+    anc j₀ j₁ jP c₀ c₁ cP hcP hjP h0 h1 hp
 
 /-! ## Bridge to `Wrela.Semantics.BudgetExpr` -/
 
