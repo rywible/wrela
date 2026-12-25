@@ -1,30 +1,89 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 use crate::ast::{
-    BinOp, BudgetClause, DeployBlock, DimExpr, Durability, Expr, HandlerStmt, LValue, LinearExpr,
-    MachineSpec, OnHandler, PickTiePolicy, PureSpec, PureTiePolicy, ReplyKind, SpecError,
-    SpecFile, Spanned, TopItem, TypeExpr,
+    BinOp, BudgetClause, BudgetExprAst, BudgetTerm, ComposeSpec, DeployBlock, DimExpr, Durability,
+    Expr, HandlerStmt, LValue, MachineSpec, OnHandler, PickTiePolicy, PureSpec, PureTiePolicy,
+    ReplyKind, SpecError, SpecFile, Spanned, TopItem, TypeExpr,
 };
+use crate::sha256::BehaviorId;
 use crate::token::Span;
 
 pub const MAX_ARRAY_LEN: u64 = 1024;
 pub const MAX_BITSET_WIDTH: u64 = 64;
-pub const MAX_SEATS_CAP: u64 = 64;
-pub const MIN_LEDGER_ACCOUNTS: u64 = 2;
-pub const MAX_LEDGER_ACCOUNTS: u64 = 64;
+pub const MAX_EFFECTS: u64 = 64;
+pub const MAX_HOPS_LIMIT: u64 = 16;
+pub const DEFAULT_MAX_HOPS: u64 = 8;
+pub const MAX_PURE_ABI_ARGS: usize = 5;
+pub const MAX_HANDLER_ARGS: usize = 3;
+pub const MAX_EFFECT_ARGS: usize = 3;
+pub const MAX_CHECK_DEPTH: usize = 64;
 
-pub const DEFAULT_PURE_BUDGET: BudgetSpec = BudgetSpec {
-    max_steps_per_n: 64,
-    max_steps_const: 256,
+pub const DEFAULT_PURE_BUDGET: BudgetExpr = BudgetExpr {
+    lin_num: 64,
+    lin_den: 1,
+    log_mul: 0,
+    quad_mul: 0,
+    const_val: 256,
 };
 
-pub const DEFAULT_MACHINE_BUDGET: BudgetSpec = BudgetSpec {
-    max_steps_per_n: 0,
-    max_steps_const: 1024,
+pub const DEFAULT_MACHINE_BUDGET: BudgetExpr = BudgetExpr {
+    lin_num: 0,
+    lin_den: 1,
+    log_mul: 0,
+    quad_mul: 0,
+    const_val: 1024,
 };
 
-/// Resolved static type in Wrela.
+pub const DEFAULT_COMPOSE_BUDGET: BudgetExpr = BudgetExpr {
+    lin_num: 0,
+    lin_den: 1,
+    log_mul: 0,
+    quad_mul: 0,
+    const_val: 4096,
+};
+
+/// Total floor binary logarithm matching `Wrela.Semantics.natLog2`.
+/// Returns `0` for `n == 0` and `floor(log2(n))` for `n >= 1`.
+pub const fn nat_log2(n: u64) -> u64 {
+    if n == 0 {
+        0
+    } else {
+        63 - n.leading_zeros() as u64
+    }
+}
+
+/// Exact ceiling division `(num + den - 1) / den` in `u128` without overflow,
+/// returning `0` when `den == 0`.
+pub const fn ceil_div_u128_exact(num: u128, den: u128) -> u128 {
+    if den == 0 {
+        return 0;
+    }
+    let q = num / den;
+    if !num.is_multiple_of(den) { q + 1 } else { q }
+}
+
+/// Total ceiling division `(num + den - 1) / den`, returning `0` when `den == 0` and saturating to `u64::MAX`.
+pub const fn ceil_div_u128(num: u128, den: u128) -> u64 {
+    let q = ceil_div_u128_exact(num, den);
+    if q > u64::MAX as u128 {
+        u64::MAX
+    } else {
+        q as u64
+    }
+}
+
+/// Greatest common divisor for unsigned 128-bit integers.
+pub const fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+/// Resolved static type in Wrela v2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Type {
     U64,
@@ -51,7 +110,42 @@ impl fmt::Display for Type {
     }
 }
 
-/// Comparison operator matching `Wrela.Semantics.CmpOp`.
+/// Total unsigned 64-bit arithmetic and bitwise operator matching `Wrela.Semantics.ArithOp`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ArithOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    Min,
+    Max,
+}
+
+impl ArithOp {
+    pub const fn from_binop(op: BinOp) -> Option<Self> {
+        match op {
+            BinOp::Add => Some(Self::Add),
+            BinOp::Sub => Some(Self::Sub),
+            BinOp::Mul => Some(Self::Mul),
+            BinOp::Div => Some(Self::Div),
+            BinOp::Mod => Some(Self::Mod),
+            BinOp::BitAnd => Some(Self::BitAnd),
+            BinOp::BitOr => Some(Self::BitOr),
+            BinOp::BitXor => Some(Self::BitXor),
+            BinOp::Shl => Some(Self::Shl),
+            BinOp::Shr => Some(Self::Shr),
+            _ => None,
+        }
+    }
+}
+
+/// Unsigned 64-bit comparison operator matching `Wrela.Semantics.CmpOp`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CmpOp {
     Eq,
@@ -126,131 +220,672 @@ impl From<PickTiePolicy> for TiePolicy {
     }
 }
 
-/// Built-in pure specification family matching `Wrela.Semantics.PureTask`.
+/// Monotone rational / log / quadratic step-budget expression matching `Wrela.Semantics.BudgetExpr`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PureTask {
-    Argmin(TiePolicy),
-    Argmax(TiePolicy),
-    Contains(CmpOp),
-    FirstIndex(CmpOp),
-    CountPred(CmpOp),
-    SumMod64,
+pub struct BudgetExpr {
+    pub lin_num: u64,
+    pub lin_den: u64,
+    pub log_mul: u64,
+    pub quad_mul: u64,
+    pub const_val: u64,
 }
 
-/// Built-in stateful machine family matching `Wrela.Semantics.MachineTask`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MachineTask {
-    Seats { cap: u64 },
-    Ledger { accounts: u64 },
+impl Default for BudgetExpr {
+    fn default() -> Self {
+        Self::zero()
+    }
 }
 
-/// Linear step budget matching `Wrela.Semantics.BudgetSpec`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct BudgetSpec {
-    pub max_steps_per_n: u64,
-    pub max_steps_const: u64,
+impl BudgetExpr {
+    pub const fn zero() -> Self {
+        Self {
+            lin_num: 0,
+            lin_den: 1,
+            log_mul: 0,
+            quad_mul: 0,
+            const_val: 0,
+        }
+    }
+
+    pub const fn constant(c: u64) -> Self {
+        Self {
+            lin_num: 0,
+            lin_den: 1,
+            log_mul: 0,
+            quad_mul: 0,
+            const_val: c,
+        }
+    }
+
+    pub const fn is_valid(&self) -> bool {
+        self.lin_den >= 1
+    }
+
+    pub const fn is_zero(&self) -> bool {
+        self.lin_num == 0 && self.log_mul == 0 && self.quad_mul == 0 && self.const_val == 0
+    }
+
+    /// Reduces `lin_num / lin_den` to lowest terms (with `0 / d -> 0 / 1`).
+    pub const fn normalize(self) -> Self {
+        if self.lin_num == 0 {
+            Self {
+                lin_num: 0,
+                lin_den: 1,
+                log_mul: self.log_mul,
+                quad_mul: self.quad_mul,
+                const_val: self.const_val,
+            }
+        } else {
+            let den = if self.lin_den == 0 { 1 } else { self.lin_den };
+            let g = gcd_u128(self.lin_num as u128, den as u128) as u64;
+            Self {
+                lin_num: self.lin_num / g,
+                lin_den: den / g,
+                log_mul: self.log_mul,
+                quad_mul: self.quad_mul,
+                const_val: self.const_val,
+            }
+        }
+    }
+
+    /// Evaluates `ceil(lin_num * n / lin_den) + log_mul * natLog2(n) + quad_mul * n^2 + const_val`
+    /// exactly in `u128` (never saturating for any valid `n <= MAX_ARRAY_LEN`).
+    pub const fn eval_u128(&self, n: u64) -> u128 {
+        let lin_part =
+            ceil_div_u128_exact((self.lin_num as u128) * (n as u128), self.lin_den as u128);
+        let log_part = (self.log_mul as u128).saturating_mul(nat_log2(n) as u128);
+        let quad_part = (self.quad_mul as u128)
+            .saturating_mul((n as u128).saturating_mul(n as u128));
+        lin_part
+            .saturating_add(log_part)
+            .saturating_add(quad_part)
+            .saturating_add(self.const_val as u128)
+    }
+
+    /// Evaluates `ceil(lin_num * n / lin_den) + log_mul * natLog2(n) + quad_mul * n^2 + const_val`
+    /// using `u128` intermediates and saturating to `u64::MAX`.
+    pub const fn eval(&self, n: u64) -> u64 {
+        let total = self.eval_u128(n);
+        if total > u64::MAX as u128 {
+            u64::MAX
+        } else {
+            total as u64
+        }
+    }
 }
 
-/// Semantically lowered Wrela specification matching `Wrela.Semantics.WrelaSpec`.
+/// Positional (de Bruijn) open-world `U64` expression matching `Wrela.Semantics.WExpr`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum WExpr {
+    Lit(u64),
+    Scalar(usize),
+    ArrLen(usize),
+    ArrElem {
+        arr_idx: usize,
+        idx: Box<WExpr>,
+    },
+    OutWord(usize),
+    State {
+        field_idx: usize,
+        idx: Box<WExpr>,
+    },
+    OldState {
+        field_idx: usize,
+        idx: Box<WExpr>,
+    },
+    BVar(usize),
+    BinOp {
+        op: ArithOp,
+        lhs: Box<WExpr>,
+        rhs: Box<WExpr>,
+    },
+    Bit {
+        word: Box<WExpr>,
+        bit_idx: Box<WExpr>,
+    },
+    SetBit {
+        word: Box<WExpr>,
+        bit_idx: Box<WExpr>,
+    },
+    ClearBit {
+        word: Box<WExpr>,
+        bit_idx: Box<WExpr>,
+    },
+    Popcount(Box<WExpr>),
+    Ite {
+        cond: Box<WPred>,
+        then_expr: Box<WExpr>,
+        else_expr: Box<WExpr>,
+    },
+    LetIn {
+        val: Box<WExpr>,
+        body: Box<WExpr>,
+    },
+    SumRange {
+        lo: Box<WExpr>,
+        hi: Box<WExpr>,
+        body: Box<WExpr>,
+    },
+    CountRange {
+        lo: Box<WExpr>,
+        hi: Box<WExpr>,
+        body: Box<WPred>,
+    },
+}
+
+/// Positional (de Bruijn) open-world boolean predicate matching `Wrela.Semantics.WPred`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum WPred {
+    Tt,
+    Ff,
+    Cmp {
+        op: CmpOp,
+        lhs: Box<WExpr>,
+        rhs: Box<WExpr>,
+    },
+    Not(Box<WPred>),
+    And(Box<WPred>, Box<WPred>),
+    Or(Box<WPred>, Box<WPred>),
+    Imp(Box<WPred>, Box<WPred>),
+    Iff(Box<WPred>, Box<WPred>),
+    ForallR {
+        lo: Box<WExpr>,
+        hi: Box<WExpr>,
+        body: Box<WPred>,
+    },
+    ExistsR {
+        lo: Box<WExpr>,
+        hi: Box<WExpr>,
+        body: Box<WPred>,
+    },
+    LetIn {
+        val: Box<WExpr>,
+        body: Box<WPred>,
+    },
+}
+
+/// Metadata for a pure specification input array.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PureArrayMeta {
+    pub name: String,
+    pub min_len: u64,
+    pub max_len: u64,
+}
+
+/// Metadata for a single state field in a machine or flattened composition.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StateFieldMeta {
+    pub name: String,
+    pub durability: Durability,
+    pub offset: usize,
+    pub word_count: usize,
+    pub ty: Type,
+    pub init_words: Vec<u64>,
+    pub has_explicit_init: bool,
+}
+
+impl StateFieldMeta {
+    /// Returns the explicit initializer word slice if one was declared in the `.wrela` source.
+    pub fn explicit_init_words(&self) -> Option<&[u64]> {
+        self.has_explicit_init.then_some(self.init_words.as_slice())
+    }
+}
+
+/// Metadata for a declared or externally exposed effect port.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EffectMeta {
+    pub name: String,
+    pub tag: u64,
+    pub arity: usize,
+    pub param_names: Vec<String>,
+}
+
+/// Metadata for a declared or externally exposed command handler.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HandlerMeta {
+    pub name: String,
+    pub cmd_id: u64,
+    pub arg_count: usize,
+    pub arg_names: Vec<String>,
+    pub ok_type: Type,
+}
+
+/// Lowered bounded existential `pick` clause matching `Wrela.Semantics.PickDef`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LoweredPickDef {
+    pub lo: WExpr,
+    pub hi: WExpr,
+    pub pred: WPred,
+    pub tie: TiePolicy,
+}
+
+/// Lowered sequential state update matching `Wrela.Semantics.StateUpdate`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LoweredStateUpdate {
+    pub field_idx: usize,
+    pub elem_idx: WExpr,
+    pub value: WExpr,
+}
+
+/// Lowered outbound effect emission matching `Wrela.Semantics.EmitDef`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LoweredEmitDef {
+    pub tag: u64,
+    pub args: Vec<WExpr>,
+}
+
+/// Lowered machine handler matching `Wrela.Semantics.HandlerDef`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LoweredHandlerDef {
+    pub name: String,
+    pub cmd_id: u64,
+    pub arg_count: usize,
+    pub arg_names: Vec<String>,
+    pub ok_type: Type,
+    pub requires: Vec<WPred>,
+    pub pick: Option<LoweredPickDef>,
+    pub post_reqs: Vec<WPred>,
+    pub updates: Vec<LoweredStateUpdate>,
+    pub emits: Vec<LoweredEmitDef>,
+    pub reply: WExpr,
+}
+
+/// Lowered routed effect edge matching `Wrela.Semantics.RouteEdge`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LoweredRouteEdge {
+    pub src_child: usize,
+    pub src_eff_tag: u64,
+    pub dst_child: usize,
+    pub dst_cmd_id: u64,
+    pub arg_map: Vec<usize>,
+}
+
+/// Lowered externally exposed handler matching `Wrela.Semantics.ExposedHandler`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LoweredExposedHandler {
+    pub name: String,
+    pub cmd_id: u64,
+    pub arg_count: usize,
+    pub arg_names: Vec<String>,
+    pub ok_type: Type,
+    pub dst_child: usize,
+    pub dst_cmd_id: u64,
+    pub arg_map: Vec<usize>,
+}
+
+/// Lowered externally exposed effect matching `Wrela.Semantics.ExposedEffect`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LoweredExposedEffect {
+    pub src_child: usize,
+    pub src_eff_tag: u64,
+    pub ext_tag: u64,
+    pub ext_name: String,
+    pub arity: usize,
+    pub param_names: Vec<String>,
+}
+
+/// Open-world directly lowered pure specification matching `Wrela.Semantics.PureSpecDef`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LoweredPureSpec {
+    pub name: String,
+    pub array_bounds: Vec<(u64, u64)>,
+    pub input_arrays: Vec<PureArrayMeta>,
+    pub scalar_names: Vec<String>,
+    pub scalar_count: usize,
+    pub output_name: String,
+    pub output_type: Type,
+    pub out_words: usize,
+    pub out_is_array: bool,
+    pub requires: Vec<WPred>,
+    pub ensures: Vec<WPred>,
+    pub tie: TiePolicy,
+    pub budget: BudgetExpr,
+}
+
+/// Open-world directly lowered stateful machine matching `Wrela.Semantics.MachineSpecDef`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LoweredMachineSpec {
+    pub name: String,
+    pub fields: Vec<StateFieldMeta>,
+    pub state_word_count: usize,
+    pub invariants: Vec<WPred>,
+    pub effects: Vec<EffectMeta>,
+    pub handlers: Vec<LoweredHandlerDef>,
+    pub handler_metas: Vec<HandlerMeta>,
+    pub max_effects: u64,
+    pub budget: BudgetExpr,
+}
+
+/// Open-world directly lowered multi-machine composition matching `Wrela.Semantics.ComposeSpecDef`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LoweredComposeSpec {
+    pub name: String,
+    pub child_aliases: Vec<String>,
+    pub child_machine_names: Vec<String>,
+    pub child_behavior_ids: Vec<(String, BehaviorId)>,
+    pub children: Vec<LoweredMachineSpec>,
+    pub flattened_fields: Vec<StateFieldMeta>,
+    pub state_word_count: usize,
+    pub routes: Vec<LoweredRouteEdge>,
+    pub exposed_handlers: Vec<LoweredExposedHandler>,
+    pub handler_metas: Vec<HandlerMeta>,
+    pub exposed_effects: Vec<LoweredExposedEffect>,
+    pub external_effects: Vec<EffectMeta>,
+    pub invariants: Vec<WPred>,
+    pub max_hops: u64,
+    pub max_effects: u64,
+    pub budget: BudgetExpr,
+}
+
+/// Unified open-world lowered specification matching `Wrela.Semantics.WrelaSpec`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LoweredSpec {
-    Pure {
-        name: String,
-        min_len: u64,
-        max_len: u64,
-        task: PureTask,
-        budget: BudgetSpec,
-    },
-    Machine {
-        name: String,
-        task: MachineTask,
-        budget: BudgetSpec,
-    },
+    Pure(LoweredPureSpec),
+    Machine(LoweredMachineSpec),
+    Compose(LoweredComposeSpec),
 }
 
 impl LoweredSpec {
     pub fn name(&self) -> &str {
         match self {
-            Self::Pure { name, .. } | Self::Machine { name, .. } => name,
+            Self::Pure(p) => &p.name,
+            Self::Machine(m) => &m.name,
+            Self::Compose(c) => &c.name,
         }
     }
 
-    pub fn budget(&self) -> BudgetSpec {
+    pub const fn is_pure(&self) -> bool {
+        matches!(self, Self::Pure(_))
+    }
+
+    pub const fn is_machine(&self) -> bool {
+        matches!(self, Self::Machine(_))
+    }
+
+    pub const fn is_compose(&self) -> bool {
+        matches!(self, Self::Compose(_))
+    }
+
+    /// Representative size `n`: `max_len` of first input array (or `1`) for pure specs;
+    /// flattened `state_word_count` for machines and compositions.
+    pub fn representative_n(&self) -> u64 {
         match self {
-            Self::Pure { budget, .. } | Self::Machine { budget, .. } => *budget,
+            Self::Pure(p) => p.array_bounds.first().map_or(1, |&(_, max_len)| max_len),
+            Self::Machine(m) => m.state_word_count as u64,
+            Self::Compose(c) => c.state_word_count as u64,
+        }
+    }
+
+    /// Size range `(min_n, max_n)` over which `WithinBudget` and monotone dominance are evaluated.
+    pub fn size_range(&self) -> (u64, u64) {
+        match self {
+            Self::Pure(p) => p.array_bounds.first().copied().unwrap_or((1, 1)),
+            Self::Machine(m) => {
+                let n = m.state_word_count as u64;
+                (n, n)
+            }
+            Self::Compose(c) => {
+                let n = c.state_word_count as u64;
+                (n, n)
+            }
+        }
+    }
+
+    pub const fn budget_expr(&self) -> BudgetExpr {
+        match self {
+            Self::Pure(p) => p.budget,
+            Self::Machine(m) => m.budget,
+            Self::Compose(c) => c.budget,
+        }
+    }
+
+    pub const fn max_effects(&self) -> u64 {
+        match self {
+            Self::Pure(_) => 0,
+            Self::Machine(m) => m.max_effects,
+            Self::Compose(c) => c.max_effects,
+        }
+    }
+
+    pub const fn state_word_count(&self) -> usize {
+        match self {
+            Self::Pure(_) => 0,
+            Self::Machine(m) => m.state_word_count,
+            Self::Compose(c) => c.state_word_count,
+        }
+    }
+
+    pub fn state_fields(&self) -> &[StateFieldMeta] {
+        match self {
+            Self::Pure(_) => &[],
+            Self::Machine(m) => &m.fields,
+            Self::Compose(c) => &c.flattened_fields,
+        }
+    }
+
+    pub fn effect_decls(&self) -> &[EffectMeta] {
+        match self {
+            Self::Pure(_) => &[],
+            Self::Machine(m) => &m.effects,
+            Self::Compose(c) => &c.external_effects,
+        }
+    }
+
+    pub fn handlers(&self) -> &[HandlerMeta] {
+        match self {
+            Self::Pure(_) => &[],
+            Self::Machine(m) => &m.handler_metas,
+            Self::Compose(c) => &c.handler_metas,
         }
     }
 }
 
-/// Result of static typechecking, non-vacuity checking, and structural lowering.
+/// Output of static checking and direct open-world lowering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckOutput {
     pub spec_name: String,
-    pub lowered: Option<LoweredSpec>,
-    pub effective_budgets: Vec<LinearExpr>,
+    pub lowered: LoweredSpec,
+    pub explicit_step_budget: Option<BudgetExprAst>,
+    pub explicit_effect_budget: Option<u64>,
+    pub effective_max_hops: Option<u64>,
 }
 
-/// Typechecks `file`, runs automatic dead-guard and non-vacuity validation,
-/// and performs structural AST lowering when the spec matches a built-in task.
+/// Typechecks `file`, runs dead-guard, vacuity, budget, and composition routing checks,
+/// and directly lowers the primary specification to `LoweredSpec`.
 pub fn check_file(file: &SpecFile) -> Result<CheckOutput, SpecError> {
-    let mut primary_pure: Option<&PureSpec> = None;
-    let mut primary_machine: Option<&MachineSpec> = None;
+    let mut pures: Vec<&PureSpec> = Vec::new();
+    let mut machines: Vec<&MachineSpec> = Vec::new();
+    let mut composes: Vec<&ComposeSpec> = Vec::new();
     let mut deploys: Vec<&DeployBlock> = Vec::new();
 
+    let mut top_names: HashSet<&str> = HashSet::new();
     for item in &file.items {
         match item {
             TopItem::Pure(p) => {
-                if primary_pure.is_some() || primary_machine.is_some() {
-                    return Err(SpecError::Parse {
-                        span: p.span,
-                        message: "expected at most one 'spec' or 'machine' declaration per file"
-                            .to_string(),
+                if !top_names.insert(p.name.node.as_str()) {
+                    return Err(SpecError::DuplicateIdent {
+                        span: p.name.span,
+                        name: p.name.node.clone(),
                     });
                 }
-                primary_pure = Some(p);
+                pures.push(p);
             }
             TopItem::Machine(m) => {
-                if primary_pure.is_some() || primary_machine.is_some() {
-                    return Err(SpecError::Parse {
-                        span: m.span,
-                        message: "expected at most one 'spec' or 'machine' declaration per file"
-                            .to_string(),
+                if !top_names.insert(m.name.node.as_str()) {
+                    return Err(SpecError::DuplicateIdent {
+                        span: m.name.span,
+                        name: m.name.node.clone(),
                     });
                 }
-                primary_machine = Some(m);
+                machines.push(m);
+            }
+            TopItem::Compose(c) => {
+                if !top_names.insert(c.name.node.as_str()) {
+                    return Err(SpecError::DuplicateIdent {
+                        span: c.name.span,
+                        name: c.name.node.clone(),
+                    });
+                }
+                composes.push(c);
             }
             TopItem::Deploy(d) => deploys.push(d),
         }
     }
 
-    if let Some(pure) = primary_pure {
-        check_pure_spec(pure, &deploys)
-    } else if let Some(machine) = primary_machine {
-        check_machine_spec(machine, &deploys)
+    // Reject duplicate deploy blocks for the same target.
+    let mut deploy_map: HashMap<&str, &DeployBlock> = HashMap::new();
+    for d in &deploys {
+        if deploy_map.insert(d.name.node.as_str(), d).is_some() {
+            return Err(SpecError::DuplicateIdent {
+                span: d.name.span,
+                name: d.name.node.clone(),
+            });
+        }
+    }
+
+    if composes.len() > 1 {
+        return Err(SpecError::InvalidComposition {
+            span: composes[1].span,
+            message: "at most one 'compose' block is allowed per file".to_string(),
+        });
+    }
+
+    if let Some(&compose) = composes.first() {
+        if !pures.is_empty() {
+            return Err(SpecError::InvalidComposition {
+                span: pures[0].span,
+                message: "cannot mix top-level 'spec' and 'compose' declarations in the same file"
+                    .to_string(),
+            });
+        }
+        let used_machines: HashSet<&str> = compose
+            .uses
+            .iter()
+            .map(|u| u.machine.node.as_str())
+            .collect();
+        // Validate every deploy block targets either the compose block or a referenced machine.
+        for d in &deploys {
+            if d.name.node != compose.name.node
+                && !machines.iter().any(|m| m.name.node == d.name.node)
+            {
+                return Err(SpecError::UnboundIdent {
+                    span: d.name.span,
+                    name: d.name.node.clone(),
+                });
+            }
+            if d.name.node != compose.name.node && !used_machines.contains(d.name.node.as_str()) {
+                return Err(SpecError::InvalidComposition {
+                    span: d.span,
+                    message: format!(
+                        "deploy block '{}' targets machine not referenced by compose '{}'",
+                        d.name.node, compose.name.node
+                    ),
+                });
+            }
+        }
+        return check_compose_spec(compose, &machines, &deploy_map);
+    }
+
+    if pures.len() + machines.len() > 1 {
+        let extra_span = if pures.len() > 1 {
+            pures[1].span
+        } else if machines.len() > 1 {
+            machines[1].span
+        } else {
+            machines[0].span
+        };
+        return Err(SpecError::Parse {
+            span: extra_span,
+            message: "expected at most one 'spec' or 'machine' declaration per file without 'compose'"
+                .to_string(),
+        });
+    }
+
+    if let Some(&pure) = pures.first() {
+        for d in &deploys {
+            if d.name.node != pure.name.node {
+                return Err(SpecError::UnboundIdent {
+                    span: d.name.span,
+                    name: d.name.node.clone(),
+                });
+            }
+        }
+        let deploy = deploy_map.get(pure.name.node.as_str()).copied();
+        check_pure_spec(pure, deploy)
+    } else if let Some(&machine) = machines.first() {
+        for d in &deploys {
+            if d.name.node != machine.name.node {
+                return Err(SpecError::UnboundIdent {
+                    span: d.name.span,
+                    name: d.name.node.clone(),
+                });
+            }
+        }
+        let deploy = deploy_map.get(machine.name.node.as_str()).copied();
+        check_machine_spec(machine, deploy)
     } else {
-        let span = deploys
-            .first()
-            .map_or(Span::new(1, 1, 0, 0), |d| d.span);
+        let span = deploys.first().map_or(Span::new(1, 1, 0, 0), |d| d.span);
         Err(SpecError::VacuousSpec {
             span,
-            message: "file contains 'deploy' without a matching 'spec' or 'machine'".to_string(),
+            message: "file contains 'deploy' without a matching 'spec', 'machine', or 'compose'"
+                .to_string(),
         })
     }
 }
 
+// ---------------------------------------------------------------------------
+// Typing environment & lowering contexts
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExprMode {
+    Pure { output_allowed: bool },
+    Machine,
+    Compose,
+}
+
+#[derive(Debug, Clone)]
+struct ChildEnvInfo {
+    params: HashMap<String, u64>,
+    fields: HashMap<String, (usize, Type)>, // field_name -> (global_field_idx, Type)
+}
+
 struct Env {
+    mode: ExprMode,
     vars: HashMap<String, Type>,
     consts: HashMap<String, u64>,
-    state_names: HashMap<String, Type>,
+    state_names: HashMap<String, (usize, Type)>,
+    output_name: Option<String>,
+    children: HashMap<String, ChildEnvInfo>,
+    depth: usize,
 }
 
 impl Env {
-    fn new() -> Self {
+    fn new(mode: ExprMode) -> Self {
         Self {
+            mode,
             vars: HashMap::new(),
             consts: HashMap::new(),
             state_names: HashMap::new(),
+            output_name: None,
+            children: HashMap::new(),
+            depth: 0,
         }
+    }
+
+    fn enter_depth(&mut self, span: Span) -> Result<(), SpecError> {
+        if self.depth >= MAX_CHECK_DEPTH {
+            return Err(SpecError::Parse {
+                span,
+                message: format!("expression nesting depth exceeds limit ({MAX_CHECK_DEPTH})"),
+            });
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    fn exit_depth(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
     }
 
     fn insert_var(&mut self, name: &Spanned<String>, ty: Type) -> Result<(), SpecError> {
@@ -264,9 +899,10 @@ impl Env {
         Ok(())
     }
 
-    fn with_bound_u64<T>(
+    fn with_bound_var<T>(
         &mut self,
         name: &Spanned<String>,
+        ty: Type,
         f: impl FnOnce(&mut Self) -> Result<T, SpecError>,
     ) -> Result<T, SpecError> {
         if self.vars.contains_key(&name.node) {
@@ -275,7 +911,7 @@ impl Env {
                 name: name.node.clone(),
             });
         }
-        self.vars.insert(name.node.clone(), Type::U64);
+        self.vars.insert(name.node.clone(), ty);
         let res = f(self);
         self.vars.remove(&name.node);
         res
@@ -336,9 +972,7 @@ fn resolve_type(
             if w == 0 || w > MAX_BITSET_WIDTH {
                 return Err(SpecError::InvalidDomain {
                     span: ty.span,
-                    message: format!(
-                        "bitset width ({w}) must be in 1..={MAX_BITSET_WIDTH}"
-                    ),
+                    message: format!("bitset width ({w}) must be in 1..={MAX_BITSET_WIDTH}"),
                 });
             }
             Ok(Type::Bitset { width: w })
@@ -346,7 +980,507 @@ fn resolve_type(
     }
 }
 
-fn check_pure_spec(spec: &PureSpec, deploys: &[&DeployBlock]) -> Result<CheckOutput, SpecError> {
+// ---------------------------------------------------------------------------
+// Budget extraction & normalization
+// ---------------------------------------------------------------------------
+
+struct ResolvedBudgets {
+    steps: BudgetExpr,
+    explicit_steps: Option<BudgetExprAst>,
+    explicit_effects: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BudgetLenResolution {
+    PrimaryN,
+    FixedConst(u64),
+}
+
+enum BudgetLenPolicy<'a> {
+    Pure {
+        input_arrays: &'a [PureArrayMeta],
+        scalars: &'a HashMap<String, (usize, Type)>,
+        output_name: &'a str,
+        equal_to_primary: HashSet<String>,
+    },
+    Machine {
+        env: &'a Env,
+    },
+    Compose,
+}
+
+fn collect_equal_to_primary(requires: &[Spanned<Expr>], primary: &str) -> HashSet<String> {
+    let mut edges: Vec<(&str, &str)> = Vec::new();
+    let mut atoms: Vec<&Spanned<Expr>> = Vec::new();
+    for req in requires {
+        flatten_and(req, &mut atoms);
+    }
+    for atom in atoms {
+        if let Expr::Binary {
+            op: BinOp::Eq,
+            lhs,
+            rhs,
+        } = &atom.node
+            && let (Expr::Len(a), Expr::Len(b)) = (&lhs.node, &rhs.node)
+        {
+            edges.push((a.node.as_str(), b.node.as_str()));
+        }
+    }
+    let mut equal: HashSet<String> = HashSet::new();
+    equal.insert(primary.to_string());
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &(a, b) in &edges {
+            if equal.contains(a) && !equal.contains(b) {
+                equal.insert(b.to_string());
+                changed = true;
+            } else if equal.contains(b) && !equal.contains(a) {
+                equal.insert(a.to_string());
+                changed = true;
+            }
+        }
+    }
+    equal
+}
+
+fn resolve_budgets(
+    spec_name: &str,
+    inline_budgets: &[BudgetClause],
+    deploy: Option<&DeployBlock>,
+    budget_policy: &BudgetLenPolicy<'_>,
+    min_n: u64,
+    allow_effects: bool,
+    default_steps: BudgetExpr,
+) -> Result<ResolvedBudgets, SpecError> {
+    let mut inline_steps: Option<&BudgetExprAst> = None;
+    let mut inline_effects: Option<(u64, Span)> = None;
+
+    for b in inline_budgets {
+        match b {
+            BudgetClause::Steps { expr, span } => {
+                if inline_steps.is_some() {
+                    return Err(SpecError::Parse {
+                        span: *span,
+                        message: format!("spec '{spec_name}' has duplicate 'budget steps' clause"),
+                    });
+                }
+                inline_steps = Some(expr);
+            }
+            BudgetClause::Effects { max_effects, span } => {
+                if !allow_effects {
+                    return Err(SpecError::InvalidDomain {
+                        span: *span,
+                        message: format!(
+                            "pure spec '{spec_name}' cannot declare 'budget effects'"
+                        ),
+                    });
+                }
+                if inline_effects.is_some() {
+                    return Err(SpecError::Parse {
+                        span: *span,
+                        message: format!(
+                            "spec '{spec_name}' has duplicate 'budget effects' clause"
+                        ),
+                    });
+                }
+                inline_effects = Some((*max_effects, *span));
+            }
+        }
+    }
+
+    let mut deploy_steps: Option<&BudgetExprAst> = None;
+    let mut deploy_effects: Option<(u64, Span)> = None;
+
+    if let Some(d) = deploy {
+        for b in &d.budgets {
+            match b {
+                BudgetClause::Steps { expr, span } => {
+                    if deploy_steps.is_some() {
+                        return Err(SpecError::Parse {
+                            span: *span,
+                            message: format!(
+                                "deploy '{spec_name}' has duplicate 'budget steps' clause"
+                            ),
+                        });
+                    }
+                    deploy_steps = Some(expr);
+                }
+                BudgetClause::Effects { max_effects, span } => {
+                    if !allow_effects {
+                        return Err(SpecError::InvalidDomain {
+                            span: *span,
+                            message: format!(
+                                "deploy for pure spec '{spec_name}' cannot declare 'budget effects'"
+                            ),
+                        });
+                    }
+                    if deploy_effects.is_some() {
+                        return Err(SpecError::Parse {
+                            span: *span,
+                            message: format!(
+                                "deploy '{spec_name}' has duplicate 'budget effects' clause"
+                            ),
+                        });
+                    }
+                    deploy_effects = Some((*max_effects, *span));
+                }
+            }
+        }
+    }
+
+    if inline_steps.is_some()
+        && let Some(d_steps) = deploy_steps
+    {
+        return Err(SpecError::InvalidDomain {
+            span: d_steps.span,
+            message: format!(
+                "spec '{spec_name}' declares 'budget steps' both inline and in 'deploy'; specify only one"
+            ),
+        });
+    }
+
+    if inline_effects.is_some()
+        && let Some((_, d_span)) = deploy_effects
+    {
+        return Err(SpecError::InvalidDomain {
+            span: d_span,
+            message: format!(
+                "spec '{spec_name}' declares 'budget effects' both inline and in 'deploy'; specify only one"
+            ),
+        });
+    }
+
+    let chosen_steps = inline_steps.or(deploy_steps);
+    let steps = if let Some(ast_expr) = chosen_steps {
+        let normalized = validate_and_lower_budget_expr(ast_expr, budget_policy)?;
+        if normalized.is_zero() || normalized.eval_u128(min_n) == 0 {
+            return Err(SpecError::InvalidDomain {
+                span: ast_expr.span,
+                message: format!(
+                    "spec '{spec_name}' step budget must be strictly positive at minimum size n={min_n}"
+                ),
+            });
+        }
+        normalized
+    } else {
+        default_steps
+    };
+
+    let chosen_effects = inline_effects.or(deploy_effects);
+    let explicit_effects = if let Some((max_eff, span)) = chosen_effects {
+        if max_eff > MAX_EFFECTS {
+            return Err(SpecError::InvalidDomain {
+                span,
+                message: format!(
+                    "budget effects ({max_eff}) exceeds ABI limit ({MAX_EFFECTS})"
+                ),
+            });
+        }
+        Some(max_eff)
+    } else {
+        None
+    };
+
+    Ok(ResolvedBudgets {
+        steps,
+        explicit_steps: chosen_steps.cloned(),
+        explicit_effects,
+    })
+}
+
+fn resolve_budget_array_ident(
+    arr: &Spanned<String>,
+    policy: &BudgetLenPolicy<'_>,
+) -> Result<BudgetLenResolution, SpecError> {
+    match policy {
+        BudgetLenPolicy::Pure {
+            input_arrays,
+            scalars,
+            output_name,
+            equal_to_primary,
+        } => {
+            if arr.node == *output_name {
+                return Err(SpecError::InvalidDomain {
+                    span: arr.span,
+                    message: format!(
+                        "budget 'len({})' cannot reference output '{}'; only input arrays are allowed",
+                        arr.node, arr.node
+                    ),
+                });
+            }
+            if let Some((idx, meta)) = input_arrays
+                .iter()
+                .enumerate()
+                .find(|(_, a)| a.name == arr.node)
+            {
+                if idx == 0 {
+                    return Ok(BudgetLenResolution::PrimaryN);
+                }
+                if meta.min_len == meta.max_len {
+                    return Ok(BudgetLenResolution::FixedConst(meta.min_len));
+                }
+                if equal_to_primary.contains(&arr.node) {
+                    return Ok(BudgetLenResolution::PrimaryN);
+                }
+                let primary_name = &input_arrays[0].name;
+                return Err(SpecError::InvalidDomain {
+                    span: arr.span,
+                    message: format!(
+                        "budget 'len({})' references secondary variable-length input array without 'require len({}) == len({primary_name})'",
+                        arr.node, arr.node
+                    ),
+                });
+            }
+            if let Some(&(_, ty)) = scalars.get(&arr.node) {
+                return Err(SpecError::Type {
+                    span: arr.span,
+                    message: format!("budget 'len({})' requires Array<U64>, found {ty}", arr.node),
+                });
+            }
+            Err(SpecError::InvalidDomain {
+                span: arr.span,
+                message: format!("budget 'len({})' references unknown array '{}'", arr.node, arr.node),
+            })
+        }
+        BudgetLenPolicy::Machine { env } => {
+            let Some(&ty) = env.vars.get(&arr.node) else {
+                return Err(SpecError::InvalidDomain {
+                    span: arr.span,
+                    message: format!(
+                        "machine budget 'len({})' references unknown state array '{}'",
+                        arr.node, arr.node
+                    ),
+                });
+            };
+            match ty {
+                Type::ArrayU64 { min_len, max_len } if min_len == max_len => {
+                    Ok(BudgetLenResolution::FixedConst(min_len))
+                }
+                Type::ArrayU64 { .. } => Err(SpecError::InvalidDomain {
+                    span: arr.span,
+                    message: format!(
+                        "machine budget 'len({})' requires a fixed-size state array",
+                        arr.node
+                    ),
+                }),
+                other => Err(SpecError::Type {
+                    span: arr.span,
+                    message: format!(
+                        "budget 'len({})' requires Array<U64>, found {other}",
+                        arr.node
+                    ),
+                }),
+            }
+        }
+        BudgetLenPolicy::Compose => Err(SpecError::InvalidDomain {
+            span: arr.span,
+            message: format!(
+                "compose step budget cannot reference 'len({})'; use a constant step bound",
+                arr.node
+            ),
+        }),
+    }
+}
+
+fn add_linear_rational_u128(
+    lin_num: &mut u128,
+    lin_den: &mut u128,
+    num: u128,
+    den: u128,
+    span: Span,
+) -> Result<(), SpecError> {
+    if num == 0 {
+        return Ok(());
+    }
+    let a_num = lin_num
+        .checked_mul(den)
+        .ok_or_else(|| SpecError::InvalidDomain {
+            span,
+            message: "linear budget rational numerator overflow".to_string(),
+        })?;
+    let b_num = num
+        .checked_mul(*lin_den)
+        .ok_or_else(|| SpecError::InvalidDomain {
+            span,
+            message: "linear budget rational numerator overflow".to_string(),
+        })?;
+    let new_num = a_num
+        .checked_add(b_num)
+        .ok_or_else(|| SpecError::InvalidDomain {
+            span,
+            message: "linear budget rational numerator overflow".to_string(),
+        })?;
+    let new_den = lin_den
+        .checked_mul(den)
+        .ok_or_else(|| SpecError::InvalidDomain {
+            span,
+            message: "linear budget rational denominator overflow".to_string(),
+        })?;
+    let g = gcd_u128(new_num, new_den);
+    *lin_num = new_num / g;
+    *lin_den = new_den / g;
+    Ok(())
+}
+
+fn validate_and_lower_budget_expr(
+    expr: &BudgetExprAst,
+    policy: &BudgetLenPolicy<'_>,
+) -> Result<BudgetExpr, SpecError> {
+    let mut lin_num: u128 = 0;
+    let mut lin_den: u128 = 1;
+    let mut log_mul: u64 = 0;
+    let mut quad_mul: u64 = 0;
+    let mut const_val: u64 = 0;
+
+    for term in &expr.terms {
+        match &term.node {
+            BudgetTerm::Linear { num, den, array } => {
+                if *den == 0 {
+                    return Err(SpecError::InvalidDomain {
+                        span: term.span,
+                        message: "budget denominator must be at least 1".to_string(),
+                    });
+                }
+                match resolve_budget_array_ident(array, policy)? {
+                    BudgetLenResolution::PrimaryN => {
+                        add_linear_rational_u128(
+                            &mut lin_num,
+                            &mut lin_den,
+                            *num as u128,
+                            *den as u128,
+                            term.span,
+                        )?;
+                    }
+                    BudgetLenResolution::FixedConst(fixed_len) => {
+                        let prod = (*num as u128)
+                            .checked_mul(fixed_len as u128)
+                            .ok_or_else(|| SpecError::InvalidDomain {
+                                span: term.span,
+                                message: "fixed-length linear budget term overflow".to_string(),
+                            })?;
+                        let folded_u128 = ceil_div_u128_exact(prod, *den as u128);
+                        let folded =
+                            u64::try_from(folded_u128).map_err(|_| SpecError::InvalidDomain {
+                                span: term.span,
+                                message: "fixed-length linear budget term exceeds U64".to_string(),
+                            })?;
+                        const_val = const_val.checked_add(folded).ok_or_else(|| {
+                            SpecError::InvalidDomain {
+                                span: term.span,
+                                message: "constant budget term overflow".to_string(),
+                            }
+                        })?;
+                    }
+                }
+            }
+            BudgetTerm::Quadratic {
+                coeff,
+                array1,
+                array2,
+            } => {
+                let r1 = resolve_budget_array_ident(array1, policy)?;
+                let r2 = resolve_budget_array_ident(array2, policy)?;
+                match (r1, r2) {
+                    (BudgetLenResolution::PrimaryN, BudgetLenResolution::PrimaryN) => {
+                        quad_mul = quad_mul.checked_add(*coeff).ok_or_else(|| {
+                            SpecError::InvalidDomain {
+                                span: term.span,
+                                message: "quadratic budget coefficient overflow".to_string(),
+                            }
+                        })?;
+                    }
+                    (BudgetLenResolution::FixedConst(c1), BudgetLenResolution::FixedConst(c2)) => {
+                        let prod = (*coeff as u128)
+                            .checked_mul(c1 as u128)
+                            .and_then(|v| v.checked_mul(c2 as u128))
+                            .ok_or_else(|| SpecError::InvalidDomain {
+                                span: term.span,
+                                message: "fixed-length quadratic budget term overflow".to_string(),
+                            })?;
+                        let folded = u64::try_from(prod).map_err(|_| SpecError::InvalidDomain {
+                            span: term.span,
+                            message: "fixed-length quadratic budget term exceeds U64".to_string(),
+                        })?;
+                        const_val = const_val.checked_add(folded).ok_or_else(|| {
+                            SpecError::InvalidDomain {
+                                span: term.span,
+                                message: "constant budget term overflow".to_string(),
+                            }
+                        })?;
+                    }
+                    (BudgetLenResolution::PrimaryN, BudgetLenResolution::FixedConst(c))
+                    | (BudgetLenResolution::FixedConst(c), BudgetLenResolution::PrimaryN) => {
+                        let lin_c = (*coeff as u128)
+                            .checked_mul(c as u128)
+                            .ok_or_else(|| SpecError::InvalidDomain {
+                                span: term.span,
+                                message: "mixed quadratic budget term overflow".to_string(),
+                            })?;
+                        add_linear_rational_u128(&mut lin_num, &mut lin_den, lin_c, 1, term.span)?;
+                    }
+                }
+            }
+            BudgetTerm::Log2 { coeff, array } => match resolve_budget_array_ident(array, policy)? {
+                BudgetLenResolution::PrimaryN => {
+                    log_mul = log_mul.checked_add(*coeff).ok_or_else(|| {
+                        SpecError::InvalidDomain {
+                            span: term.span,
+                            message: "logarithmic budget coefficient overflow".to_string(),
+                        }
+                    })?;
+                }
+                BudgetLenResolution::FixedConst(fixed_len) => {
+                    let folded = (*coeff)
+                        .checked_mul(nat_log2(fixed_len))
+                        .ok_or_else(|| SpecError::InvalidDomain {
+                            span: term.span,
+                            message: "fixed-length logarithmic budget term overflow".to_string(),
+                        })?;
+                    const_val = const_val.checked_add(folded).ok_or_else(|| {
+                        SpecError::InvalidDomain {
+                            span: term.span,
+                            message: "constant budget term overflow".to_string(),
+                        }
+                    })?;
+                }
+            },
+            BudgetTerm::Const(c) => {
+                const_val = const_val.checked_add(*c).ok_or_else(|| {
+                    SpecError::InvalidDomain {
+                        span: term.span,
+                        message: "constant budget term overflow".to_string(),
+                    }
+                })?;
+            }
+        }
+    }
+
+    if lin_num > u64::MAX as u128 || lin_den > u64::MAX as u128 {
+        return Err(SpecError::InvalidDomain {
+            span: expr.span,
+            message: "normalized rational budget coefficient exceeds U64".to_string(),
+        });
+    }
+
+    Ok(BudgetExpr {
+        lin_num: lin_num as u64,
+        lin_den: lin_den as u64,
+        log_mul,
+        quad_mul,
+        const_val,
+    }
+    .normalize())
+}
+
+// ---------------------------------------------------------------------------
+// Pure specification checking & direct lowering
+// ---------------------------------------------------------------------------
+
+fn check_pure_spec(
+    spec: &PureSpec,
+    deploy: Option<&DeployBlock>,
+) -> Result<CheckOutput, SpecError> {
     if spec.inputs.is_empty() {
         return Err(SpecError::VacuousSpec {
             span: spec.span,
@@ -377,59 +1511,260 @@ fn check_pure_spec(spec: &PureSpec, deploys: &[&DeployBlock]) -> Result<CheckOut
     if spec.ties.len() > 1 {
         return Err(SpecError::Parse {
             span: spec.ties[1].span,
-            message: format!("pure spec '{}' has duplicate 'tie' clause", spec.name.node),
+            message: format!("pure spec '{}' may declare at most one 'tie' clause", spec.name.node),
         });
     }
 
-    let mut env = Env::new();
-    let mut input_types = Vec::with_capacity(spec.inputs.len());
+    let empty_params = HashMap::new();
+    let mut env = Env::new(ExprMode::Pure {
+        output_allowed: false,
+    });
+
+    let mut input_arrays: Vec<PureArrayMeta> = Vec::new();
+    let mut array_bounds: Vec<(u64, u64)> = Vec::new();
+    let mut array_index_map: HashMap<String, usize> = HashMap::new();
+    let mut scalar_names: Vec<String> = Vec::new();
+    let mut scalar_index_map: HashMap<String, (usize, Type)> = HashMap::new();
+    let mut total_max_array_words: u64 = 0;
+
     for inp in &spec.inputs {
-        let ty = resolve_type(&inp.ty, &env.consts)?;
+        let ty = resolve_type(&inp.ty, &empty_params)?;
+        match ty {
+            Type::ArrayU64 { min_len, max_len } => {
+                total_max_array_words = total_max_array_words
+                    .checked_add(max_len)
+                    .ok_or_else(|| SpecError::InvalidDomain {
+                        span: inp.ty.span,
+                        message: "total input array length overflows U64".to_string(),
+                    })?;
+                if total_max_array_words > MAX_ARRAY_LEN {
+                    return Err(SpecError::InvalidDomain {
+                        span: inp.ty.span,
+                        message: format!(
+                            "sum of input array max lengths ({total_max_array_words}) exceeds ABI limit ({MAX_ARRAY_LEN})"
+                        ),
+                    });
+                }
+                let arr_idx = input_arrays.len();
+                array_index_map.insert(inp.name.node.clone(), arr_idx);
+                array_bounds.push((min_len, max_len));
+                input_arrays.push(PureArrayMeta {
+                    name: inp.name.node.clone(),
+                    min_len,
+                    max_len,
+                });
+            }
+            Type::U64 | Type::Bool => {
+                let s_idx = scalar_names.len();
+                scalar_index_map.insert(inp.name.node.clone(), (s_idx, ty));
+                scalar_names.push(inp.name.node.clone());
+            }
+            other => {
+                return Err(SpecError::Type {
+                    span: inp.ty.span,
+                    message: format!(
+                        "pure input '{}' cannot have type {other}; expected U64, Bool, or Array<U64>[min..max]",
+                        inp.name.node
+                    ),
+                });
+            }
+        }
         env.insert_var(&inp.name, ty)?;
-        input_types.push((inp.name.node.clone(), ty));
+    }
+
+    if input_arrays.len() + scalar_names.len() > MAX_PURE_ABI_ARGS {
+        return Err(SpecError::InvalidDomain {
+            span: spec.span,
+            message: format!(
+                "pure spec '{}' has {} inputs (arrays + scalars), exceeding ABI register limit ({MAX_PURE_ABI_ARGS})",
+                spec.name.node,
+                input_arrays.len() + scalar_names.len()
+            ),
+        });
     }
 
     let out_decl = &spec.outputs[0];
-    let out_ty = resolve_type(&out_decl.ty, &env.consts)?;
-    env.insert_var(&out_decl.name, out_ty)?;
+    let out_ty = resolve_type(&out_decl.ty, &empty_params)?;
+    let (out_words, out_is_array) = match out_ty {
+        Type::U64 | Type::Bool => (1usize, false),
+        Type::ArrayU64 { min_len, max_len } => {
+            if min_len != max_len {
+                return Err(SpecError::InvalidDomain {
+                    span: out_decl.ty.span,
+                    message: format!(
+                        "pure array output '{}' must have fixed size [N], found [{min_len}..{max_len}]",
+                        out_decl.name.node
+                    ),
+                });
+            }
+            (min_len as usize, true)
+        }
+        other => {
+            return Err(SpecError::Type {
+                span: out_decl.ty.span,
+                message: format!(
+                    "pure output '{}' cannot have type {other}; expected U64, Bool, or fixed-size Array<U64>[N]",
+                    out_decl.name.node
+                ),
+            });
+        }
+    };
 
-    for ensure in &spec.ensures {
-        let ty = check_expr(ensure, &mut env)?;
+    let tie = spec
+        .ties
+        .first()
+        .map_or(TiePolicy::Any, |t| TiePolicy::from(t.node));
+    if out_is_array && tie != TiePolicy::Any {
+        return Err(SpecError::InvalidDomain {
+            span: spec.ties[0].span,
+            message: "array outputs only support 'tie any' (or no tie clause)".to_string(),
+        });
+    }
+
+    // Typecheck requires BEFORE inserting output into env (requires may only mention inputs).
+    for req in &spec.requires {
+        let ty = check_expr(req, &mut env)?;
         if ty != Type::Bool {
             return Err(SpecError::Type {
-                span: ensure.span,
+                span: req.span,
+                message: format!("'require' clause must have type Bool, found {ty}"),
+            });
+        }
+    }
+    check_guard_conjunction(&spec.requires, &env, "require", false)?;
+
+    // Register output for ensures.
+    env.mode = ExprMode::Pure {
+        output_allowed: true,
+    };
+    env.output_name = Some(out_decl.name.node.clone());
+    env.insert_var(&out_decl.name, out_ty)?;
+
+    for ens in &spec.ensures {
+        let ty = check_expr(ens, &mut env)?;
+        if ty != Type::Bool {
+            return Err(SpecError::Type {
+                span: ens.span,
                 message: format!("'ensure' clause must have type Bool, found {ty}"),
             });
         }
     }
-
     check_guard_conjunction(&spec.ensures, &env, "ensure", true)?;
 
-    let effective_budgets = check_budgets(&spec.name.node, &spec.budgets, deploys, &env)?;
-    let budget = extract_budget(&spec.budgets, deploys, DEFAULT_PURE_BUDGET);
-
-    let lowered = lower_pure_spec(
-        spec,
-        &input_types,
-        (&out_decl.name.node, out_ty),
-        budget,
+    let equal_to_primary = input_arrays
+        .first()
+        .map(|primary| collect_equal_to_primary(&spec.requires, &primary.name))
+        .unwrap_or_default();
+    let budget_policy = BudgetLenPolicy::Pure {
+        input_arrays: &input_arrays,
+        scalars: &scalar_index_map,
+        output_name: &out_decl.name.node,
+        equal_to_primary,
+    };
+    let min_n = array_bounds.first().map_or(1, |&(min_len, _)| min_len);
+    let budgets = resolve_budgets(
+        &spec.name.node,
+        &spec.budgets,
+        deploy,
+        &budget_policy,
+        min_n,
+        false,
+        DEFAULT_PURE_BUDGET,
     )?;
 
-    if let Some(ref l) = lowered {
-        verify_lowered_non_vacuity(l, spec.span)?;
+    // Direct open-world AST lowering into Wrela.Semantics.PureSpecDef.
+    let lower_ctx = LowerCtx::Pure {
+        arrays: &array_index_map,
+        scalars: &scalar_index_map,
+        output_name: &out_decl.name.node,
+        output_type: out_ty,
+        out_words,
+    };
+
+    let mut lowered_requires = Vec::new();
+    // Implicit 0/1 domain constraint for Bool scalar inputs.
+    for (s_idx, name) in scalar_names.iter().enumerate() {
+        if let Some(&(_, Type::Bool)) = scalar_index_map.get(name) {
+            lowered_requires.push(WPred::Cmp {
+                op: CmpOp::Le,
+                lhs: Box::new(WExpr::Scalar(s_idx)),
+                rhs: Box::new(WExpr::Lit(1)),
+            });
+        }
     }
+    let mut bvars = Vec::new();
+    for req in &spec.requires {
+        lowered_requires.push(lower_pred(&req.node, &lower_ctx, &mut bvars));
+    }
+
+    let mut lowered_ensures = Vec::new();
+    if out_ty == Type::Bool {
+        lowered_ensures.push(WPred::Cmp {
+            op: CmpOp::Le,
+            lhs: Box::new(WExpr::OutWord(0)),
+            rhs: Box::new(WExpr::Lit(1)),
+        });
+    }
+    for ens in &spec.ensures {
+        lowered_ensures.push(lower_pred(&ens.node, &lower_ctx, &mut bvars));
+    }
+
+    let lowered = LoweredSpec::Pure(LoweredPureSpec {
+        name: spec.name.node.clone(),
+        array_bounds,
+        input_arrays,
+        scalar_count: scalar_names.len(),
+        scalar_names,
+        output_name: out_decl.name.node.clone(),
+        output_type: out_ty,
+        out_words,
+        out_is_array,
+        requires: lowered_requires,
+        ensures: lowered_ensures,
+        tie,
+        budget: budgets.steps,
+    });
 
     Ok(CheckOutput {
         spec_name: spec.name.node.clone(),
         lowered,
-        effective_budgets,
+        explicit_step_budget: budgets.explicit_steps,
+        explicit_effect_budget: None,
+        effective_max_hops: None,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Machine specification checking & direct lowering
+// ---------------------------------------------------------------------------
+
+struct CheckedMachineInternal {
+    lowered: LoweredMachineSpec,
+    params: HashMap<String, u64>,
+    effect_param_types: Vec<Vec<Type>>,
+    handler_param_types: Vec<Vec<Type>>,
+    explicit_steps: Option<BudgetExprAst>,
+    explicit_effects: Option<u64>,
 }
 
 fn check_machine_spec(
     spec: &MachineSpec,
-    deploys: &[&DeployBlock],
+    deploy: Option<&DeployBlock>,
 ) -> Result<CheckOutput, SpecError> {
+    let checked = check_machine_internal(spec, deploy)?;
+    Ok(CheckOutput {
+        spec_name: spec.name.node.clone(),
+        lowered: LoweredSpec::Machine(checked.lowered),
+        explicit_step_budget: checked.explicit_steps,
+        explicit_effect_budget: checked.explicit_effects,
+        effective_max_hops: None,
+    })
+}
+
+fn check_machine_internal(
+    spec: &MachineSpec,
+    deploy: Option<&DeployBlock>,
+) -> Result<CheckedMachineInternal, SpecError> {
     if spec.handlers.is_empty() {
         return Err(SpecError::VacuousSpec {
             span: spec.span,
@@ -440,84 +1775,437 @@ fn check_machine_spec(
         });
     }
 
-    let mut env = Env::new();
+    let mut env = Env::new(ExprMode::Machine);
     for p in &spec.params {
         env.insert_var(&p.name, Type::U64)?;
         env.consts.insert(p.name.node.clone(), p.value);
     }
 
-    let mut state_decls: Vec<(String, Durability, Type, Option<&Spanned<Expr>>)> = Vec::new();
+    // Parameter-only environment for evaluating state initializers.
+    let mut param_only_env = Env::new(ExprMode::Machine);
+    param_only_env.vars = env.vars.clone();
+    param_only_env.consts = env.consts.clone();
+
+    let mut fields: Vec<StateFieldMeta> = Vec::new();
+    let mut field_map: HashMap<String, (usize, Type)> = HashMap::new();
+    let mut state_word_offset: usize = 0;
+
     for st in &spec.states {
         let ty = resolve_type(&st.ty, &env.consts)?;
+        let word_count = match ty {
+            Type::U64 | Type::Bool | Type::Bitset { .. } => 1usize,
+            Type::ArrayU64 { min_len, max_len } => {
+                if min_len != max_len {
+                    return Err(SpecError::InvalidDomain {
+                        span: st.ty.span,
+                        message: format!(
+                            "state array '{}' must have fixed size [N], found [{min_len}..{max_len}]",
+                            st.name.node
+                        ),
+                    });
+                }
+                min_len as usize
+            }
+            Type::Unit => {
+                return Err(SpecError::Type {
+                    span: st.ty.span,
+                    message: format!("state variable '{}' cannot have type Unit", st.name.node),
+                });
+            }
+        };
+
+        let (init_words, has_explicit_init) = if let Some(ref init_expr) = st.init {
+            let init_ty = match ty {
+                Type::ArrayU64 { .. } => {
+                    check_assignable_expr(init_expr, Type::U64, &mut param_only_env)?;
+                    Type::U64
+                }
+                other => {
+                    check_assignable_expr(init_expr, other, &mut param_only_env)?;
+                    other
+                }
+            };
+            let word = match init_ty {
+                Type::Bool => {
+                    let b = eval_const_bool(&init_expr.node, &param_only_env).ok_or_else(|| {
+                        SpecError::InvalidDomain {
+                            span: init_expr.span,
+                            message: format!(
+                                "state '{}' initializer must be a compile-time constant",
+                                st.name.node
+                            ),
+                        }
+                    })?;
+                    u64::from(b)
+                }
+                _ => {
+                    let v = eval_const_u64(&init_expr.node, &param_only_env).ok_or_else(|| {
+                        SpecError::InvalidDomain {
+                            span: init_expr.span,
+                            message: format!(
+                                "state '{}' initializer must be a compile-time constant",
+                                st.name.node
+                            ),
+                        }
+                    })?;
+                    if let Type::Bitset { width } = ty
+                        && width < 64
+                        && (v >> width) != 0
+                    {
+                        return Err(SpecError::InvalidDomain {
+                            span: init_expr.span,
+                            message: format!(
+                                "initial bitset value 0x{v:x} for '{}' sets bits >= width {width}",
+                                st.name.node
+                            ),
+                        });
+                    }
+                    v
+                }
+            };
+            (vec![word; word_count], true)
+        } else {
+            (vec![0u64; word_count], false)
+        };
+
+        let field_idx = fields.len();
         env.insert_var(&st.name, ty)?;
-        env.state_names.insert(st.name.node.clone(), ty);
-        if let Some(ref init) = st.init {
-            check_assignable_expr(init, ty, &mut env)?;
-        }
-        state_decls.push((st.name.node.clone(), st.durability, ty, st.init.as_ref()));
+        env.state_names.insert(st.name.node.clone(), (field_idx, ty));
+        field_map.insert(st.name.node.clone(), (field_idx, ty));
+
+        fields.push(StateFieldMeta {
+            name: st.name.node.clone(),
+            durability: st.durability,
+            offset: state_word_offset,
+            word_count,
+            ty,
+            init_words,
+            has_explicit_init,
+        });
+        state_word_offset = state_word_offset.saturating_add(word_count);
     }
 
+    if state_word_offset as u64 > MAX_ARRAY_LEN {
+        return Err(SpecError::InvalidDomain {
+            span: spec.span,
+            message: format!(
+                "machine '{}' total state size ({state_word_offset} words) exceeds ABI limit ({MAX_ARRAY_LEN})",
+                spec.name.node
+            ),
+        });
+    }
+
+    // Check effect declarations.
+    let mut effects: Vec<EffectMeta> = Vec::new();
+    let mut effect_map: HashMap<String, (u64, Vec<Type>)> = HashMap::new();
+    let mut effect_param_types: Vec<Vec<Type>> = Vec::new();
+    for eff in &spec.effects {
+        if effect_map.contains_key(&eff.name.node) {
+            return Err(SpecError::DuplicateIdent {
+                span: eff.name.span,
+                name: eff.name.node.clone(),
+            });
+        }
+        if eff.params.len() > MAX_EFFECT_ARGS {
+            return Err(SpecError::InvalidDomain {
+                span: eff.span,
+                message: format!(
+                    "effect '{}' declares {} parameters, exceeding ABI limit ({MAX_EFFECT_ARGS})",
+                    eff.name.node,
+                    eff.params.len()
+                ),
+            });
+        }
+        let mut seen_p = HashSet::new();
+        let mut p_types = Vec::new();
+        let mut p_names = Vec::new();
+        for p in &eff.params {
+            if !seen_p.insert(p.name.node.as_str()) {
+                return Err(SpecError::DuplicateIdent {
+                    span: p.name.span,
+                    name: p.name.node.clone(),
+                });
+            }
+            let p_ty = resolve_type(&p.ty, &env.consts)?;
+            if !matches!(p_ty, Type::U64 | Type::Bool) {
+                return Err(SpecError::Type {
+                    span: p.ty.span,
+                    message: format!(
+                        "effect '{}' parameter '{}' must have type U64 or Bool, found {p_ty}",
+                        eff.name.node, p.name.node
+                    ),
+                });
+            }
+            p_types.push(p_ty);
+            p_names.push(p.name.node.clone());
+        }
+        let tag = effects.len() as u64;
+        effect_map.insert(eff.name.node.clone(), (tag, p_types.clone()));
+        effect_param_types.push(p_types);
+        effects.push(EffectMeta {
+            name: eff.name.node.clone(),
+            tag,
+            arity: eff.params.len(),
+            param_names: p_names,
+        });
+    }
+
+    // Check invariants.
     for inv in &spec.invariants {
         let ty = check_expr(inv, &mut env)?;
         if ty != Type::Bool {
             return Err(SpecError::Type {
                 span: inv.span,
-                message: format!("'invariant' clause must have type Bool, found {ty}"),
+                message: format!("'invariant' must have type Bool, found {ty}"),
             });
         }
     }
-    if !spec.invariants.is_empty() {
-        check_guard_conjunction(&spec.invariants, &env, "invariant", false)?;
-    }
+    check_guard_conjunction(&spec.invariants, &env, "invariant", false)?;
 
-    let mut seen_handlers = HashMap::<String, Span>::new();
-    for handler in &spec.handlers {
-        if seen_handlers.contains_key(&handler.name.node) {
+    // Resolve budgets first so we know explicit `max_effects` if declared.
+    let budget_policy = BudgetLenPolicy::Machine { env: &env };
+    let budgets = resolve_budgets(
+        &spec.name.node,
+        &spec.budgets,
+        deploy,
+        &budget_policy,
+        state_word_offset as u64,
+        true,
+        DEFAULT_MACHINE_BUDGET,
+    )?;
+
+    // Check and lower handlers.
+    let mut seen_handlers: HashSet<&str> = HashSet::new();
+    let mut lowered_handlers: Vec<LoweredHandlerDef> = Vec::new();
+    let mut handler_metas: Vec<HandlerMeta> = Vec::new();
+    let mut handler_param_types: Vec<Vec<Type>> = Vec::new();
+    let mut max_observed_emits: u64 = 0;
+
+    for (cmd_idx, h) in spec.handlers.iter().enumerate() {
+        if !seen_handlers.insert(h.name.node.as_str()) {
             return Err(SpecError::DuplicateIdent {
-                span: handler.name.span,
-                name: handler.name.node.clone(),
+                span: h.name.span,
+                name: h.name.node.clone(),
             });
         }
-        seen_handlers.insert(handler.name.node.clone(), handler.name.span);
-        check_handler(handler, &env)?;
+        let (lowered_h, p_types) = check_and_lower_handler(
+            h,
+            cmd_idx as u64,
+            &env,
+            &field_map,
+            &effect_map,
+        )?;
+        let emit_count = lowered_h.emits.len() as u64;
+        if emit_count > MAX_EFFECTS {
+            return Err(SpecError::InvalidDomain {
+                span: h.span,
+                message: format!(
+                    "handler '{}' emits {emit_count} effects, exceeding ABI limit ({MAX_EFFECTS})",
+                    h.name.node
+                ),
+            });
+        }
+        if let Some(limit) = budgets.explicit_effects
+            && emit_count > limit
+        {
+            return Err(SpecError::InvalidDomain {
+                span: h.span,
+                message: format!(
+                    "handler '{}' emits {emit_count} effects, exceeding 'budget effects <= {limit}'",
+                    h.name.node
+                ),
+            });
+        }
+        max_observed_emits = max_observed_emits.max(emit_count);
+        handler_metas.push(HandlerMeta {
+            name: lowered_h.name.clone(),
+            cmd_id: lowered_h.cmd_id,
+            arg_count: lowered_h.arg_count,
+            arg_names: lowered_h.arg_names.clone(),
+            ok_type: lowered_h.ok_type,
+        });
+        handler_param_types.push(p_types);
+        lowered_handlers.push(lowered_h);
     }
 
-    let effective_budgets = check_budgets(&spec.name.node, &spec.budgets, deploys, &env)?;
-    let budget = extract_budget(&spec.budgets, deploys, DEFAULT_MACHINE_BUDGET);
+    let max_effects = budgets.explicit_effects.unwrap_or(max_observed_emits);
 
-    let lowered = lower_machine_spec(spec, &state_decls, &env.consts, budget)?;
-
-    if let Some(ref l) = lowered {
-        verify_lowered_non_vacuity(l, spec.span)?;
+    // Lower invariants (plus implicit Bitset<W> upper-bit invariants for W < 64 and Bool <= 1).
+    let inv_ctx = LowerCtx::Machine {
+        consts: &env.consts,
+        fields: &field_map,
+        scalars: &HashMap::new(),
+    };
+    let mut lowered_invariants = Vec::new();
+    for (field_idx, field) in fields.iter().enumerate() {
+        match field.ty {
+            Type::Bitset { width } if width < 64 => {
+                lowered_invariants.push(WPred::ForallR {
+                    lo: Box::new(WExpr::Lit(width)),
+                    hi: Box::new(WExpr::Lit(64)),
+                    body: Box::new(WPred::Cmp {
+                        op: CmpOp::Eq,
+                        lhs: Box::new(WExpr::Bit {
+                            word: Box::new(WExpr::State {
+                                field_idx,
+                                idx: Box::new(WExpr::Lit(0)),
+                            }),
+                            bit_idx: Box::new(WExpr::BVar(0)),
+                        }),
+                        rhs: Box::new(WExpr::Lit(0)),
+                    }),
+                });
+            }
+            Type::Bool => {
+                lowered_invariants.push(WPred::Cmp {
+                    op: CmpOp::Le,
+                    lhs: Box::new(WExpr::State {
+                        field_idx,
+                        idx: Box::new(WExpr::Lit(0)),
+                    }),
+                    rhs: Box::new(WExpr::Lit(1)),
+                });
+            }
+            _ => {}
+        }
+    }
+    let mut bvars = Vec::new();
+    for inv in &spec.invariants {
+        lowered_invariants.push(lower_pred(&inv.node, &inv_ctx, &mut bvars));
     }
 
-    Ok(CheckOutput {
-        spec_name: spec.name.node.clone(),
-        lowered,
-        effective_budgets,
+    Ok(CheckedMachineInternal {
+        lowered: LoweredMachineSpec {
+            name: spec.name.node.clone(),
+            fields,
+            state_word_count: state_word_offset,
+            invariants: lowered_invariants,
+            effects,
+            handlers: lowered_handlers,
+            handler_metas,
+            max_effects,
+            budget: budgets.steps,
+        },
+        params: env.consts,
+        effect_param_types,
+        handler_param_types,
+        explicit_steps: budgets.explicit_steps,
+        explicit_effects: budgets.explicit_effects,
     })
 }
 
-fn check_handler(handler: &OnHandler, base_env: &Env) -> Result<(), SpecError> {
+fn check_and_lower_handler(
+    handler: &OnHandler,
+    cmd_id: u64,
+    base_env: &Env,
+    field_map: &HashMap<String, (usize, Type)>,
+    effect_map: &HashMap<String, (u64, Vec<Type>)>,
+) -> Result<(LoweredHandlerDef, Vec<Type>), SpecError> {
+    if handler.params.len() > MAX_HANDLER_ARGS {
+        return Err(SpecError::InvalidDomain {
+            span: handler.span,
+            message: format!(
+                "handler '{}' declares {} parameters, exceeding ABI limit ({MAX_HANDLER_ARGS})",
+                handler.name.node,
+                handler.params.len()
+            ),
+        });
+    }
+
     let ok_ty = resolve_type(&handler.ok_type, &base_env.consts)?;
+    if !matches!(ok_ty, Type::U64 | Type::Bool | Type::Unit) {
+        return Err(SpecError::Type {
+            span: handler.ok_type.span,
+            message: format!(
+                "handler '{}' Ok return type must be U64, Bool, or Unit, found {ok_ty}",
+                handler.name.node
+            ),
+        });
+    }
 
     let mut env = Env {
+        mode: ExprMode::Machine,
         vars: base_env.vars.clone(),
         consts: base_env.consts.clone(),
         state_names: base_env.state_names.clone(),
+        output_name: None,
+        children: HashMap::new(),
+        depth: 0,
     };
 
-    for p in &handler.params {
+    let mut scalar_map: HashMap<String, (usize, Type)> = HashMap::new();
+    let mut param_names = Vec::new();
+    let mut param_types = Vec::new();
+    for (idx, p) in handler.params.iter().enumerate() {
         let ty = resolve_type(&p.ty, &env.consts)?;
+        if !matches!(ty, Type::U64 | Type::Bool) {
+            return Err(SpecError::Type {
+                span: p.ty.span,
+                message: format!(
+                    "handler '{}' parameter '{}' must have type U64 or Bool, found {ty}",
+                    handler.name.node, p.name.node
+                ),
+            });
+        }
         env.insert_var(&p.name, ty)?;
+        scalar_map.insert(p.name.node.clone(), (idx, ty));
+        param_names.push(p.name.node.clone());
+        param_types.push(ty);
     }
 
-    let mut requires = Vec::new();
-    let mut reply_count = 0usize;
+    let lower_ctx = LowerCtx::Machine {
+        consts: &base_env.consts,
+        fields: field_map,
+        scalars: &scalar_map,
+    };
+
+    let mut pre_requires_ast: Vec<Spanned<Expr>> = Vec::new();
+    let mut post_requires_ast: Vec<Spanned<Expr>> = Vec::new();
+    let mut lowered_pre_reqs: Vec<WPred> = Vec::new();
+    // Implicit 0/1 domain constraint for Bool handler parameters.
+    for (idx, &ty) in param_types.iter().enumerate() {
+        if ty == Type::Bool {
+            lowered_pre_reqs.push(WPred::Cmp {
+                op: CmpOp::Le,
+                lhs: Box::new(WExpr::Scalar(idx)),
+                rhs: Box::new(WExpr::Lit(1)),
+            });
+        }
+    }
+    let mut lowered_pick: Option<LoweredPickDef> = None;
+    let mut lowered_post_reqs: Vec<WPred> = Vec::new();
+    let mut lowered_updates: Vec<LoweredStateUpdate> = Vec::new();
+    let mut lowered_emits: Vec<LoweredEmitDef> = Vec::new();
+    let mut lowered_reply: Option<WExpr> = None;
+
+    let mut seen_next = false;
+    let mut seen_emit = false;
+    let mut seen_reply = false;
+    let mut bvars: Vec<(String, Type)> = Vec::new();
 
     for stmt in &handler.body {
+        if seen_reply && !matches!(stmt, HandlerStmt::Label(_)) {
+            let span = stmt_span(stmt);
+            return Err(SpecError::Parse {
+                span,
+                message: format!(
+                    "handler '{}' must have 'reply' as its final semantic statement",
+                    handler.name.node
+                ),
+            });
+        }
+
         match stmt {
             HandlerStmt::Require(expr) => {
+                if seen_next || seen_emit {
+                    return Err(SpecError::Parse {
+                        span: expr.span,
+                        message: format!(
+                            "'require' in handler '{}' must precede 'next' and 'emit' statements",
+                            handler.name.node
+                        ),
+                    });
+                }
                 let ty = check_expr(expr, &mut env)?;
                 if ty != Type::Bool {
                     return Err(SpecError::Type {
@@ -525,16 +2213,41 @@ fn check_handler(handler: &OnHandler, base_env: &Env) -> Result<(), SpecError> {
                         message: format!("'require' guard must have type Bool, found {ty}"),
                     });
                 }
-                requires.push(expr.clone());
+                let pred = lower_pred(&expr.node, &lower_ctx, &mut bvars);
+                if lowered_pick.is_none() {
+                    pre_requires_ast.push(expr.clone());
+                    lowered_pre_reqs.push(pred);
+                } else {
+                    post_requires_ast.push(expr.clone());
+                    lowered_post_reqs.push(pred);
+                }
             }
             HandlerStmt::Pick {
                 var,
                 lo,
                 hi,
                 pred,
+                tie,
                 span,
-                ..
             } => {
+                if seen_next || seen_emit {
+                    return Err(SpecError::Parse {
+                        span: *span,
+                        message: format!(
+                            "'pick' in handler '{}' must precede 'next' and 'emit' statements",
+                            handler.name.node
+                        ),
+                    });
+                }
+                if lowered_pick.is_some() {
+                    return Err(SpecError::Parse {
+                        span: *span,
+                        message: format!(
+                            "handler '{}' may declare at most one 'pick' statement",
+                            handler.name.node
+                        ),
+                    });
+                }
                 let lo_ty = check_expr(lo, &mut env)?;
                 if lo_ty != Type::U64 {
                     return Err(SpecError::Type {
@@ -550,7 +2263,13 @@ fn check_handler(handler: &OnHandler, base_env: &Env) -> Result<(), SpecError> {
                     });
                 }
                 check_non_empty_const_range(lo, hi, &env, *span, "pick")?;
+
+                let lo_w = lower_expr(&lo.node, &lower_ctx, &mut bvars);
+                let hi_w = lower_expr(&hi.node, &lower_ctx, &mut bvars);
+
                 env.insert_var(var, Type::U64)?;
+                bvars.push((var.node.clone(), Type::U64));
+
                 let pred_ty = check_expr(pred, &mut env)?;
                 if pred_ty != Type::Bool {
                     return Err(SpecError::Type {
@@ -564,105 +2283,868 @@ fn check_handler(handler: &OnHandler, base_env: &Env) -> Result<(), SpecError> {
                         message: "'pick' predicate is trivially false".to_string(),
                     });
                 }
+
+                let pred_w = lower_pred(&pred.node, &lower_ctx, &mut bvars);
+                let tie_policy = tie.map_or(TiePolicy::Any, TiePolicy::from);
+                lowered_pick = Some(LoweredPickDef {
+                    lo: lo_w,
+                    hi: hi_w,
+                    pred: pred_w,
+                    tie: tie_policy,
+                });
             }
-            HandlerStmt::Next { target, value, .. } => match target {
-                LValue::Var(name) => {
-                    let Some(&state_ty) = env.state_names.get(&name.node) else {
-                        return Err(SpecError::UnboundIdent {
-                            span: name.span,
-                            name: name.node.clone(),
-                        });
-                    };
-                    check_assignable_expr(value, state_ty, &mut env)?;
-                }
-                LValue::Index {
-                    array,
-                    index,
-                    span,
-                } => {
-                    let Some(&state_ty) = env.state_names.get(&array.node) else {
-                        return Err(SpecError::UnboundIdent {
-                            span: array.span,
-                            name: array.node.clone(),
-                        });
-                    };
-                    if !matches!(state_ty, Type::ArrayU64 { .. }) {
-                        return Err(SpecError::Type {
-                            span: *span,
-                            message: format!(
-                                "cannot index non-array state '{}' of type {state_ty}",
-                                array.node
-                            ),
-                        });
-                    }
-                    let idx_ty = check_expr(index, &mut env)?;
-                    if idx_ty != Type::U64 {
-                        return Err(SpecError::Type {
-                            span: index.span,
-                            message: format!("array index must have type U64, found {idx_ty}"),
-                        });
-                    }
-                    let val_ty = check_expr(value, &mut env)?;
-                    if val_ty != Type::U64 {
-                        return Err(SpecError::Type {
-                            span: value.span,
-                            message: format!(
-                                "array element update must have type U64, found {val_ty}"
-                            ),
-                        });
-                    }
-                }
-            },
-            HandlerStmt::Reply { kind, span } => {
-                reply_count += 1;
-                if reply_count > 1 {
+            HandlerStmt::Next {
+                target,
+                value,
+                span,
+            } => {
+                if seen_emit {
                     return Err(SpecError::Parse {
                         span: *span,
                         message: format!(
-                            "handler '{}' has multiple 'reply' statements",
+                            "'next' in handler '{}' must precede 'emit' statements",
                             handler.name.node
                         ),
                     });
                 }
-                if let ReplyKind::Ok(expr) = kind {
-                    check_assignable_expr(expr, ok_ty, &mut env)?;
+                seen_next = true;
+                match target {
+                    LValue::Var(name) => {
+                        let Some(&(field_idx, state_ty)) = env.state_names.get(&name.node) else {
+                            return Err(SpecError::UnboundIdent {
+                                span: name.span,
+                                name: name.node.clone(),
+                            });
+                        };
+                        if matches!(state_ty, Type::ArrayU64 { .. }) {
+                            return Err(SpecError::Type {
+                                span: name.span,
+                                message: format!(
+                                    "array state '{}' must be updated by element index (e.g. '{}[i] = ...')",
+                                    name.node, name.node
+                                ),
+                            });
+                        }
+                        check_assignable_expr(value, state_ty, &mut env)?;
+                        let val_w = if state_ty == Type::Bool {
+                            WExpr::Ite {
+                                cond: Box::new(lower_pred(&value.node, &lower_ctx, &mut bvars)),
+                                then_expr: Box::new(WExpr::Lit(1)),
+                                else_expr: Box::new(WExpr::Lit(0)),
+                            }
+                        } else {
+                            lower_expr(&value.node, &lower_ctx, &mut bvars)
+                        };
+                        lowered_updates.push(LoweredStateUpdate {
+                            field_idx,
+                            elem_idx: WExpr::Lit(0),
+                            value: val_w,
+                        });
+                    }
+                    LValue::Index {
+                        array,
+                        index,
+                        span,
+                    } => {
+                        let Some(&(field_idx, state_ty)) = env.state_names.get(&array.node) else {
+                            return Err(SpecError::UnboundIdent {
+                                span: array.span,
+                                name: array.node.clone(),
+                            });
+                        };
+                        if !matches!(state_ty, Type::ArrayU64 { .. }) {
+                            return Err(SpecError::Type {
+                                span: *span,
+                                message: format!(
+                                    "cannot index non-array state '{}' of type {state_ty}",
+                                    array.node
+                                ),
+                            });
+                        }
+                        let idx_ty = check_expr(index, &mut env)?;
+                        if idx_ty != Type::U64 {
+                            return Err(SpecError::Type {
+                                span: index.span,
+                                message: format!("array index must have type U64, found {idx_ty}"),
+                            });
+                        }
+                        let val_ty = check_expr(value, &mut env)?;
+                        if val_ty != Type::U64 {
+                            return Err(SpecError::Type {
+                                span: value.span,
+                                message: format!(
+                                    "array element update must have type U64, found {val_ty}"
+                                ),
+                            });
+                        }
+                        let idx_w = lower_expr(&index.node, &lower_ctx, &mut bvars);
+                        let val_w = lower_expr(&value.node, &lower_ctx, &mut bvars);
+                        lowered_updates.push(LoweredStateUpdate {
+                            field_idx,
+                            elem_idx: idx_w,
+                            value: val_w,
+                        });
+                    }
+                }
+            }
+            HandlerStmt::Emit { port, args, span } => {
+                seen_emit = true;
+                let Some((tag, expected_types)) = effect_map.get(&port.node) else {
+                    return Err(SpecError::UnboundIdent {
+                        span: port.span,
+                        name: port.node.clone(),
+                    });
+                };
+                if args.len() != expected_types.len() {
+                    return Err(SpecError::Type {
+                        span: *span,
+                        message: format!(
+                            "effect '{}' expects {} argument(s), found {}",
+                            port.node,
+                            expected_types.len(),
+                            args.len()
+                        ),
+                    });
+                }
+                let mut lowered_args = Vec::with_capacity(args.len());
+                for (arg_expr, &expected_ty) in args.iter().zip(expected_types.iter()) {
+                    check_assignable_expr(arg_expr, expected_ty, &mut env)?;
+                    let w = if expected_ty == Type::Bool {
+                        WExpr::Ite {
+                            cond: Box::new(lower_pred(&arg_expr.node, &lower_ctx, &mut bvars)),
+                            then_expr: Box::new(WExpr::Lit(1)),
+                            else_expr: Box::new(WExpr::Lit(0)),
+                        }
+                    } else {
+                        lower_expr(&arg_expr.node, &lower_ctx, &mut bvars)
+                    };
+                    lowered_args.push(w);
+                }
+                lowered_emits.push(LoweredEmitDef {
+                    tag: *tag,
+                    args: lowered_args,
+                });
+            }
+            HandlerStmt::Reply { kind, span } => {
+                seen_reply = true;
+                match kind {
+                    ReplyKind::Ok(expr) => {
+                        check_assignable_expr(expr, ok_ty, &mut env)?;
+                        let reply_w = match ok_ty {
+                            Type::Unit => WExpr::Lit(0),
+                            Type::Bool => WExpr::Ite {
+                                cond: Box::new(lower_pred(&expr.node, &lower_ctx, &mut bvars)),
+                                then_expr: Box::new(WExpr::Lit(1)),
+                                else_expr: Box::new(WExpr::Lit(0)),
+                            },
+                            _ => lower_expr(&expr.node, &lower_ctx, &mut bvars),
+                        };
+                        lowered_reply = Some(reply_w);
+                    }
+                    ReplyKind::Reject => {
+                        return Err(SpecError::DeadGuard {
+                            span: *span,
+                            message: format!(
+                                "handler '{}' unconditionally replies 'reject' and can never accept",
+                                handler.name.node
+                            ),
+                        });
+                    }
                 }
             }
             HandlerStmt::Label(_) => {}
         }
     }
 
-    if reply_count == 0 {
+    let Some(reply_expr) = lowered_reply else {
         return Err(SpecError::MissingReply {
             span: handler.span,
             handler: handler.name.node.clone(),
         });
-    }
+    };
 
-    if !requires.is_empty() {
-        check_guard_conjunction(&requires, &env, "require", false)?;
-    }
+    // Dead-guard checks across all requires.
+    let mut all_reqs = pre_requires_ast;
+    all_reqs.extend(post_requires_ast);
+    check_guard_conjunction(&all_reqs, &env, "require", false)?;
 
-    Ok(())
+    Ok((
+        LoweredHandlerDef {
+            name: handler.name.node.clone(),
+            cmd_id,
+            arg_count: handler.params.len(),
+            arg_names: param_names,
+            ok_type: ok_ty,
+            requires: lowered_pre_reqs,
+            pick: lowered_pick,
+            post_reqs: lowered_post_reqs,
+            updates: lowered_updates,
+            emits: lowered_emits,
+            reply: reply_expr,
+        },
+        param_types,
+    ))
 }
+
+fn stmt_span(stmt: &HandlerStmt) -> Span {
+    match stmt {
+        HandlerStmt::Require(e) => e.span,
+        HandlerStmt::Pick { span, .. }
+        | HandlerStmt::Next { span, .. }
+        | HandlerStmt::Emit { span, .. }
+        | HandlerStmt::Reply { span, .. } => *span,
+        HandlerStmt::Label(s) => s.span,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Compose specification checking & direct lowering
+// ---------------------------------------------------------------------------
+
+fn check_compose_spec(
+    spec: &ComposeSpec,
+    machines: &[&MachineSpec],
+    deploy_map: &HashMap<&str, &DeployBlock>,
+) -> Result<CheckOutput, SpecError> {
+    if spec.uses.is_empty() {
+        return Err(SpecError::VacuousSpec {
+            span: spec.span,
+            message: format!(
+                "compose '{}' must declare at least one 'use' child machine",
+                spec.name.node
+            ),
+        });
+    }
+    if spec.exposed_handlers.is_empty() {
+        return Err(SpecError::VacuousSpec {
+            span: spec.span,
+            message: format!(
+                "compose '{}' must declare at least one 'expose on' handler",
+                spec.name.node
+            ),
+        });
+    }
+    if spec.max_hops.len() > 1 {
+        return Err(SpecError::Parse {
+            span: spec.max_hops[1].span,
+            message: format!(
+                "compose '{}' may declare at most one 'max_hops' clause",
+                spec.name.node
+            ),
+        });
+    }
+
+    let machine_by_name: HashMap<&str, &MachineSpec> = machines
+        .iter()
+        .map(|m| (m.name.node.as_str(), *m))
+        .collect();
+
+    let used_machine_names: HashSet<&str> = spec
+        .uses
+        .iter()
+        .map(|u| u.machine.node.as_str())
+        .collect();
+    for m in machines {
+        if !used_machine_names.contains(m.name.node.as_str()) {
+            return Err(SpecError::InvalidComposition {
+                span: m.span,
+                message: format!(
+                    "top-level machine '{}' is not referenced by compose '{}'",
+                    m.name.node, spec.name.node
+                ),
+            });
+        }
+    }
+    for (&target, &d) in deploy_map {
+        if target != spec.name.node && !used_machine_names.contains(target) {
+            return Err(SpecError::InvalidComposition {
+                span: d.span,
+                message: format!(
+                    "deploy block '{target}' targets a machine not referenced by compose '{}'",
+                    spec.name.node
+                ),
+            });
+        }
+    }
+
+    // Check every referenced machine and instantiate children in `use` declaration order.
+    let mut alias_to_idx: HashMap<String, usize> = HashMap::new();
+    let mut child_aliases: Vec<String> = Vec::new();
+    let mut child_machine_names: Vec<String> = Vec::new();
+    let mut checked_children: Vec<CheckedMachineInternal> = Vec::new();
+    let mut flattened_fields: Vec<StateFieldMeta> = Vec::new();
+    let mut global_word_offset: usize = 0;
+    let mut global_field_offset: usize = 0;
+    let mut env = Env::new(ExprMode::Compose);
+
+    for u in &spec.uses {
+        if alias_to_idx.contains_key(&u.alias.node) {
+            return Err(SpecError::DuplicateIdent {
+                span: u.alias.span,
+                name: u.alias.node.clone(),
+            });
+        }
+        let Some(&mach_ast) = machine_by_name.get(u.machine.node.as_str()) else {
+            return Err(SpecError::InvalidComposition {
+                span: u.machine.span,
+                message: format!(
+                    "compose '{}' references unknown machine '{}'",
+                    spec.name.node, u.machine.node
+                ),
+            });
+        };
+        let child_deploy = deploy_map.get(mach_ast.name.node.as_str()).copied();
+        let checked_child = check_machine_internal(mach_ast, child_deploy)?;
+
+        let mut child_field_map: HashMap<String, (usize, Type)> = HashMap::new();
+        for (local_f_idx, f) in checked_child.lowered.fields.iter().enumerate() {
+            let global_f_idx = global_field_offset + local_f_idx;
+            child_field_map.insert(f.name.clone(), (global_f_idx, f.ty));
+            flattened_fields.push(StateFieldMeta {
+                name: format!("{}.{}", u.alias.node, f.name),
+                durability: f.durability,
+                offset: global_word_offset + f.offset,
+                word_count: f.word_count,
+                ty: f.ty,
+                init_words: f.init_words.clone(),
+                has_explicit_init: f.has_explicit_init,
+            });
+        }
+
+        global_field_offset += checked_child.lowered.fields.len();
+        global_word_offset = global_word_offset.saturating_add(checked_child.lowered.state_word_count);
+
+        env.children.insert(
+            u.alias.node.clone(),
+            ChildEnvInfo {
+                params: checked_child.params.clone(),
+                fields: child_field_map,
+            },
+        );
+
+        let child_idx = checked_children.len();
+        alias_to_idx.insert(u.alias.node.clone(), child_idx);
+        child_aliases.push(u.alias.node.clone());
+        child_machine_names.push(u.machine.node.clone());
+        checked_children.push(checked_child);
+    }
+
+    if global_word_offset as u64 > MAX_ARRAY_LEN {
+        return Err(SpecError::InvalidDomain {
+            span: spec.span,
+            message: format!(
+                "compose '{}' total product state size ({global_word_offset} words) exceeds ABI limit ({MAX_ARRAY_LEN})",
+                spec.name.node
+            ),
+        });
+    }
+
+    // Validate routes.
+    let mut routed_effects: HashSet<(usize, u64)> = HashSet::new();
+    let mut lowered_routes: Vec<LoweredRouteEdge> = Vec::new();
+    let mut route_adj: Vec<Vec<usize>> = vec![Vec::new(); checked_children.len()];
+
+    for r in &spec.routes {
+        let Some(&src_idx) = alias_to_idx.get(&r.src_alias.node) else {
+            return Err(SpecError::InvalidComposition {
+                span: r.src_alias.span,
+                message: format!("route references unknown child alias '{}'", r.src_alias.node),
+            });
+        };
+        let Some(&dst_idx) = alias_to_idx.get(&r.dst_alias.node) else {
+            return Err(SpecError::InvalidComposition {
+                span: r.dst_alias.span,
+                message: format!("route references unknown child alias '{}'", r.dst_alias.node),
+            });
+        };
+
+        let src_child = &checked_children[src_idx];
+        let Some((eff_pos, src_eff_meta)) = src_child
+            .lowered
+            .effects
+            .iter()
+            .enumerate()
+            .find(|(_, e)| e.name == r.src_effect.node)
+        else {
+            return Err(SpecError::InvalidComposition {
+                span: r.src_effect.span,
+                message: format!(
+                    "child '{}' has no declared effect '{}'",
+                    r.src_alias.node, r.src_effect.node
+                ),
+            });
+        };
+
+        if !routed_effects.insert((src_idx, src_eff_meta.tag)) {
+            return Err(SpecError::InvalidComposition {
+                span: r.span,
+                message: format!(
+                    "duplicate route for effect '{}.{}'",
+                    r.src_alias.node, r.src_effect.node
+                ),
+            });
+        }
+
+        if r.src_params.len() != src_eff_meta.arity {
+            return Err(SpecError::InvalidComposition {
+                span: r.span,
+                message: format!(
+                    "route source '{}.{}' binds {} parameter(s), but effect declares {}",
+                    r.src_alias.node,
+                    r.src_effect.node,
+                    r.src_params.len(),
+                    src_eff_meta.arity
+                ),
+            });
+        }
+
+        let mut src_param_idx: HashMap<&str, usize> = HashMap::new();
+        for (i, p) in r.src_params.iter().enumerate() {
+            if src_param_idx.insert(p.node.as_str(), i).is_some() {
+                return Err(SpecError::DuplicateIdent {
+                    span: p.span,
+                    name: p.node.clone(),
+                });
+            }
+        }
+
+        let dst_child = &checked_children[dst_idx];
+        let Some((dst_h_pos, dst_handler)) = dst_child
+            .lowered
+            .handlers
+            .iter()
+            .enumerate()
+            .find(|(_, h)| h.name == r.dst_handler.node)
+        else {
+            return Err(SpecError::InvalidComposition {
+                span: r.dst_handler.span,
+                message: format!(
+                    "child '{}' has no declared handler '{}'",
+                    r.dst_alias.node, r.dst_handler.node
+                ),
+            });
+        };
+
+        if r.dst_args.len() != dst_handler.arg_count {
+            return Err(SpecError::InvalidComposition {
+                span: r.span,
+                message: format!(
+                    "route target '{}.{}' expects {} argument(s), found {}",
+                    r.dst_alias.node,
+                    r.dst_handler.node,
+                    dst_handler.arg_count,
+                    r.dst_args.len()
+                ),
+            });
+        }
+
+        let mut arg_map = Vec::with_capacity(r.dst_args.len());
+        for (k, arg) in r.dst_args.iter().enumerate() {
+            let Some(&p_i) = src_param_idx.get(arg.node.as_str()) else {
+                return Err(SpecError::UnboundIdent {
+                    span: arg.span,
+                    name: arg.node.clone(),
+                });
+            };
+            let src_ty = src_child.effect_param_types[eff_pos][p_i];
+            let dst_ty = dst_child.handler_param_types[dst_h_pos][k];
+            if src_ty != dst_ty {
+                return Err(SpecError::Type {
+                    span: arg.span,
+                    message: format!(
+                        "route argument '{}' has type {src_ty}, expected {dst_ty} for '{}.{}'",
+                        arg.node, r.dst_alias.node, r.dst_handler.node
+                    ),
+                });
+            }
+            arg_map.push(p_i);
+        }
+
+        route_adj[src_idx].push(dst_idx);
+        lowered_routes.push(LoweredRouteEdge {
+            src_child: src_idx,
+            src_eff_tag: src_eff_meta.tag,
+            dst_child: dst_idx,
+            dst_cmd_id: dst_handler.cmd_id,
+            arg_map,
+        });
+    }
+
+    // Validate exposed handlers.
+    let mut seen_exposed_handlers: HashSet<&str> = HashSet::new();
+    let mut lowered_exposed_handlers: Vec<LoweredExposedHandler> = Vec::new();
+    let mut handler_metas: Vec<HandlerMeta> = Vec::new();
+    let empty_params = HashMap::new();
+
+    for (cmd_idx, eh) in spec.exposed_handlers.iter().enumerate() {
+        if !seen_exposed_handlers.insert(eh.name.node.as_str()) {
+            return Err(SpecError::DuplicateIdent {
+                span: eh.name.span,
+                name: eh.name.node.clone(),
+            });
+        }
+        if eh.params.len() > MAX_HANDLER_ARGS {
+            return Err(SpecError::InvalidDomain {
+                span: eh.span,
+                message: format!(
+                    "exposed handler '{}' declares {} parameters, exceeding ABI limit ({MAX_HANDLER_ARGS})",
+                    eh.name.node,
+                    eh.params.len()
+                ),
+            });
+        }
+        let mut param_idx_map: HashMap<&str, (usize, Type)> = HashMap::new();
+        let mut arg_names = Vec::with_capacity(eh.params.len());
+        for (i, p) in eh.params.iter().enumerate() {
+            let ty = resolve_type(&p.ty, &empty_params)?;
+            if !matches!(ty, Type::U64 | Type::Bool) {
+                return Err(SpecError::Type {
+                    span: p.ty.span,
+                    message: format!(
+                        "exposed handler '{}' parameter '{}' must have type U64 or Bool, found {ty}",
+                        eh.name.node, p.name.node
+                    ),
+                });
+            }
+            if param_idx_map.insert(p.name.node.as_str(), (i, ty)).is_some() {
+                return Err(SpecError::DuplicateIdent {
+                    span: p.name.span,
+                    name: p.name.node.clone(),
+                });
+            }
+            arg_names.push(p.name.node.clone());
+        }
+
+        let Some(&dst_idx) = alias_to_idx.get(&eh.dst_alias.node) else {
+            return Err(SpecError::InvalidComposition {
+                span: eh.dst_alias.span,
+                message: format!(
+                    "exposed handler '{}' targets unknown child alias '{}'",
+                    eh.name.node, eh.dst_alias.node
+                ),
+            });
+        };
+        let dst_child = &checked_children[dst_idx];
+        let Some((dst_h_pos, dst_handler)) = dst_child
+            .lowered
+            .handlers
+            .iter()
+            .enumerate()
+            .find(|(_, h)| h.name == eh.dst_handler.node)
+        else {
+            return Err(SpecError::InvalidComposition {
+                span: eh.dst_handler.span,
+                message: format!(
+                    "child '{}' has no declared handler '{}'",
+                    eh.dst_alias.node, eh.dst_handler.node
+                ),
+            });
+        };
+
+        if eh.dst_args.len() != dst_handler.arg_count {
+            return Err(SpecError::InvalidComposition {
+                span: eh.span,
+                message: format!(
+                    "exposed handler '{}' forwards {} argument(s), but '{}.{}' expects {}",
+                    eh.name.node,
+                    eh.dst_args.len(),
+                    eh.dst_alias.node,
+                    eh.dst_handler.node,
+                    dst_handler.arg_count
+                ),
+            });
+        }
+
+        let mut arg_map = Vec::with_capacity(eh.dst_args.len());
+        for (k, arg) in eh.dst_args.iter().enumerate() {
+            let Some(&(p_i, p_ty)) = param_idx_map.get(arg.node.as_str()) else {
+                return Err(SpecError::UnboundIdent {
+                    span: arg.span,
+                    name: arg.node.clone(),
+                });
+            };
+            let dst_ty = dst_child.handler_param_types[dst_h_pos][k];
+            if p_ty != dst_ty {
+                return Err(SpecError::Type {
+                    span: arg.span,
+                    message: format!(
+                        "forwarded argument '{}' has type {p_ty}, expected {dst_ty} for '{}.{}'",
+                        arg.node, eh.dst_alias.node, eh.dst_handler.node
+                    ),
+                });
+            }
+            arg_map.push(p_i);
+        }
+
+        let cmd_id = cmd_idx as u64;
+        handler_metas.push(HandlerMeta {
+            name: eh.name.node.clone(),
+            cmd_id,
+            arg_count: eh.params.len(),
+            arg_names: arg_names.clone(),
+            ok_type: dst_handler.ok_type,
+        });
+        lowered_exposed_handlers.push(LoweredExposedHandler {
+            name: eh.name.node.clone(),
+            cmd_id,
+            arg_count: eh.params.len(),
+            arg_names,
+            ok_type: dst_handler.ok_type,
+            dst_child: dst_idx,
+            dst_cmd_id: dst_handler.cmd_id,
+            arg_map,
+        });
+    }
+
+    // Validate exposed effects.
+    let mut exposed_effect_keys: HashSet<(usize, u64)> = HashSet::new();
+    let mut seen_ext_names: HashSet<String> = HashSet::new();
+    let mut lowered_exposed_effects: Vec<LoweredExposedEffect> = Vec::new();
+    let mut external_effects: Vec<EffectMeta> = Vec::new();
+
+    for ee in &spec.exposed_effects {
+        let Some(&src_idx) = alias_to_idx.get(&ee.src_alias.node) else {
+            return Err(SpecError::InvalidComposition {
+                span: ee.src_alias.span,
+                message: format!(
+                    "expose effect references unknown child alias '{}'",
+                    ee.src_alias.node
+                ),
+            });
+        };
+        let src_child = &checked_children[src_idx];
+        let Some(src_eff_meta) = src_child
+            .lowered
+            .effects
+            .iter()
+            .find(|e| e.name == ee.src_effect.node)
+        else {
+            return Err(SpecError::InvalidComposition {
+                span: ee.src_effect.span,
+                message: format!(
+                    "child '{}' has no declared effect '{}'",
+                    ee.src_alias.node, ee.src_effect.node
+                ),
+            });
+        };
+        if routed_effects.contains(&(src_idx, src_eff_meta.tag)) {
+            return Err(SpecError::InvalidComposition {
+                span: ee.span,
+                message: format!(
+                    "effect '{}.{}' cannot be both routed and exposed",
+                    ee.src_alias.node, ee.src_effect.node
+                ),
+            });
+        }
+        if !exposed_effect_keys.insert((src_idx, src_eff_meta.tag)) {
+            return Err(SpecError::InvalidComposition {
+                span: ee.span,
+                message: format!(
+                    "effect '{}.{}' is exposed more than once",
+                    ee.src_alias.node, ee.src_effect.node
+                ),
+            });
+        }
+        let ext_name = ee
+            .external_name
+            .as_ref()
+            .map_or_else(|| ee.src_effect.node.clone(), |s| s.node.clone());
+        let ext_span = ee
+            .external_name
+            .as_ref()
+            .map_or(ee.src_effect.span, |s| s.span);
+        if !seen_ext_names.insert(ext_name.clone()) {
+            return Err(SpecError::DuplicateIdent {
+                span: ext_span,
+                name: ext_name,
+            });
+        }
+        let ext_tag = external_effects.len() as u64;
+        external_effects.push(EffectMeta {
+            name: ext_name.clone(),
+            tag: ext_tag,
+            arity: src_eff_meta.arity,
+            param_names: src_eff_meta.param_names.clone(),
+        });
+        lowered_exposed_effects.push(LoweredExposedEffect {
+            src_child: src_idx,
+            src_eff_tag: src_eff_meta.tag,
+            ext_tag,
+            ext_name,
+            arity: src_eff_meta.arity,
+            param_names: src_eff_meta.param_names.clone(),
+        });
+    }
+
+    // Static check: every child machine's declared effect must be either routed OR exposed.
+    for (child_idx, child) in checked_children.iter().enumerate() {
+        for eff in &child.lowered.effects {
+            let key = (child_idx, eff.tag);
+            if !routed_effects.contains(&key) && !exposed_effect_keys.contains(&key) {
+                return Err(SpecError::InvalidComposition {
+                    span: spec.span,
+                    message: format!(
+                        "child effect '{}.{}' is neither routed nor exposed in compose '{}'",
+                        child_aliases[child_idx], eff.name, spec.name.node
+                    ),
+                });
+            }
+        }
+    }
+
+    // Validate max_hops & cycle check.
+    let has_cycle = route_graph_has_cycle(&route_adj);
+    let effective_max_hops = if let Some(mh) = spec.max_hops.first() {
+        if mh.node == 0 || mh.node > MAX_HOPS_LIMIT {
+            return Err(SpecError::InvalidDomain {
+                span: mh.span,
+                message: format!(
+                    "compose '{}' max_hops ({}) must be in 1..={MAX_HOPS_LIMIT}",
+                    spec.name.node, mh.node
+                ),
+            });
+        }
+        mh.node
+    } else {
+        if has_cycle {
+            return Err(SpecError::InvalidComposition {
+                span: spec.span,
+                message: format!(
+                    "compose '{}' route graph contains a cycle; declare an explicit 'max_hops' bound (1..={MAX_HOPS_LIMIT})",
+                    spec.name.node
+                ),
+            });
+        }
+        DEFAULT_MAX_HOPS
+    };
+
+    // Check composite invariants.
+    for inv in &spec.invariants {
+        let ty = check_expr(inv, &mut env)?;
+        if ty != Type::Bool {
+            return Err(SpecError::Type {
+                span: inv.span,
+                message: format!("compose 'invariant' must have type Bool, found {ty}"),
+            });
+        }
+    }
+    check_guard_conjunction(&spec.invariants, &env, "invariant", false)?;
+
+    // Resolve compose budgets.
+    let compose_deploy = deploy_map.get(spec.name.node.as_str()).copied();
+    let budgets = resolve_budgets(
+        &spec.name.node,
+        &spec.budgets,
+        compose_deploy,
+        &BudgetLenPolicy::Compose,
+        global_word_offset as u64,
+        true,
+        DEFAULT_COMPOSE_BUDGET,
+    )?;
+
+    let default_compose_effects = if external_effects.is_empty() {
+        0
+    } else {
+        let child_max = checked_children
+            .iter()
+            .map(|c| c.lowered.max_effects)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        child_max
+            .saturating_mul(effective_max_hops.saturating_add(1))
+            .min(MAX_EFFECTS)
+    };
+    let max_effects = budgets.explicit_effects.unwrap_or(default_compose_effects);
+
+    // Lower composite invariants against flattened `composeAllFields`.
+    let lower_ctx = LowerCtx::Compose {
+        children: &env.children,
+    };
+    let mut bvars = Vec::new();
+    let mut lowered_invariants = Vec::new();
+    for inv in &spec.invariants {
+        lowered_invariants.push(lower_pred(&inv.node, &lower_ctx, &mut bvars));
+    }
+
+    let children_lowered = checked_children.into_iter().map(|c| c.lowered).collect();
+
+    Ok(CheckOutput {
+        spec_name: spec.name.node.clone(),
+        lowered: LoweredSpec::Compose(LoweredComposeSpec {
+            name: spec.name.node.clone(),
+            child_aliases,
+            child_machine_names,
+            child_behavior_ids: Vec::new(),
+            children: children_lowered,
+            flattened_fields,
+            state_word_count: global_word_offset,
+            routes: lowered_routes,
+            exposed_handlers: lowered_exposed_handlers,
+            handler_metas,
+            exposed_effects: lowered_exposed_effects,
+            external_effects,
+            invariants: lowered_invariants,
+            max_hops: effective_max_hops,
+            max_effects,
+            budget: budgets.steps,
+        }),
+        explicit_step_budget: budgets.explicit_steps,
+        explicit_effect_budget: budgets.explicit_effects,
+        effective_max_hops: Some(effective_max_hops),
+    })
+}
+
+fn route_graph_has_cycle(adj: &[Vec<usize>]) -> bool {
+    let n = adj.len();
+    // 0 = unvisited, 1 = visiting (on stack), 2 = visited
+    let mut color = vec![0u8; n];
+    for start in 0..n {
+        if color[start] != 0 {
+            continue;
+        }
+        let mut stack: Vec<(usize, usize)> = vec![(start, 0)];
+        color[start] = 1;
+        while let Some((u, idx)) = stack.last_mut() {
+            let u_val = *u;
+            if *idx < adj[u_val].len() {
+                let v = adj[u_val][*idx];
+                *idx += 1;
+                if color[v] == 1 {
+                    return true;
+                }
+                if color[v] == 0 {
+                    color[v] = 1;
+                    stack.push((v, 0));
+                }
+            } else {
+                color[u_val] = 2;
+                stack.pop();
+            }
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Typechecking expressions
+// ---------------------------------------------------------------------------
 
 fn check_assignable_expr(
     expr: &Spanned<Expr>,
     expected: Type,
     env: &mut Env,
 ) -> Result<(), SpecError> {
-    if let Type::Bitset { width } = expected
-        && let Expr::Int(v) = expr.node {
-            if width < 64 && v >= (1u64 << width) {
-                return Err(SpecError::InvalidDomain {
-                    span: expr.span,
-                    message: format!(
-                        "bitset literal 0x{v:x} sets bits outside Bitset<{width}>"
-                    ),
-                });
-            }
-            return Ok(());
+    if matches!(expected, Type::Bitset { .. }) {
+        let found = check_expr(expr, env)?;
+        if found != expected && found != Type::U64 {
+            return Err(SpecError::Type {
+                span: expr.span,
+                message: format!("expected {expected} or U64, found {found}"),
+            });
         }
+        return Ok(());
+    }
     let found = check_expr(expr, env)?;
     if found != expected {
         return Err(SpecError::Type {
@@ -673,122 +3155,49 @@ fn check_assignable_expr(
     Ok(())
 }
 
-fn check_budgets(
-    spec_name: &str,
-    inline_budgets: &[BudgetClause],
-    deploys: &[&DeployBlock],
-    env: &Env,
-) -> Result<Vec<LinearExpr>, SpecError> {
-    if inline_budgets.len() > 1 {
-        return Err(SpecError::Parse {
-            span: inline_budgets[1].span,
-            message: format!("spec '{spec_name}' has duplicate 'budget' clause"),
-        });
-    }
-    let mut all = Vec::new();
-    for b in inline_budgets {
-        validate_linear_expr(&b.expr, env)?;
-        all.push(b.expr.clone());
-    }
-    let mut seen_deploy = false;
-    for d in deploys {
-        if d.name.node != spec_name {
-            return Err(SpecError::UnboundIdent {
-                span: d.name.span,
-                name: d.name.node.clone(),
-            });
-        }
-        if seen_deploy {
-            return Err(SpecError::Parse {
-                span: d.span,
-                message: format!("duplicate 'deploy' block for '{spec_name}'"),
-            });
-        }
-        seen_deploy = true;
-        if !inline_budgets.is_empty() {
-            return Err(SpecError::Parse {
-                span: d.span,
-                message: format!(
-                    "spec '{spec_name}' cannot specify both an inline 'budget' clause and a 'deploy' block"
-                ),
-            });
-        }
-        if d.budgets.len() > 1 {
-            return Err(SpecError::Parse {
-                span: d.budgets[1].span,
-                message: format!("deploy '{}' has duplicate 'budget' clause", d.name.node),
-            });
-        }
-        for b in &d.budgets {
-            validate_linear_expr(&b.expr, env)?;
-            all.push(b.expr.clone());
-        }
-    }
-    Ok(all)
-}
-
-fn validate_linear_expr(linear: &LinearExpr, env: &Env) -> Result<(), SpecError> {
-    if linear.per_n == 0 && linear.constant == 0 {
-        return Err(SpecError::InvalidDomain {
-            span: linear.span,
-            message: "step budget must allow at least 1 step (cannot be 0)".to_string(),
-        });
-    }
-    if let Some(ref arr) = linear.array_ident {
-        let Some(&ty) = env.vars.get(&arr.node) else {
-            return Err(SpecError::UnboundIdent {
-                span: arr.span,
-                name: arr.node.clone(),
-            });
-        };
-        if !matches!(ty, Type::ArrayU64 { .. }) {
-            return Err(SpecError::Type {
-                span: arr.span,
-                message: format!(
-                    "budget 'len({})' requires Array<U64>, found {ty}",
-                    arr.node
-                ),
-            });
-        }
-    }
-    Ok(())
-}
-
-fn extract_budget(
-    inline_budgets: &[BudgetClause],
-    deploys: &[&DeployBlock],
-    default: BudgetSpec,
-) -> BudgetSpec {
-    for d in deploys.iter().rev() {
-        if let Some(b) = d.budgets.last() {
-            return BudgetSpec {
-                max_steps_per_n: b.expr.per_n,
-                max_steps_const: b.expr.constant,
-            };
-        }
-    }
-    if let Some(b) = inline_budgets.last() {
-        return BudgetSpec {
-            max_steps_per_n: b.expr.per_n,
-            max_steps_const: b.expr.constant,
-        };
-    }
-    default
-}
-
 fn check_expr(expr: &Spanned<Expr>, env: &mut Env) -> Result<Type, SpecError> {
+    env.enter_depth(expr.span)?;
+    let res = check_expr_inner(expr, env);
+    env.exit_depth();
+    res
+}
+
+fn check_expr_inner(expr: &Spanned<Expr>, env: &mut Env) -> Result<Type, SpecError> {
     match &expr.node {
         Expr::Int(_) => Ok(Type::U64),
         Expr::Bool(_) => Ok(Type::Bool),
         Expr::Unit => Ok(Type::Unit),
-        Expr::Var(name) => env
-            .vars
-            .get(name)
-            .copied()
-            .ok_or_else(|| SpecError::UnboundIdent {
-                span: expr.span,
-                name: name.clone(),
-            }),
+        Expr::Var(name) => env.vars.get(name).copied().ok_or_else(|| SpecError::UnboundIdent {
+            span: expr.span,
+            name: name.clone(),
+        }),
+        Expr::FieldAccess { alias, field } => {
+            if env.mode != ExprMode::Compose {
+                return Err(SpecError::Type {
+                    span: expr.span,
+                    message: format!(
+                        "qualified field '{}.{}' is only valid inside a 'compose' invariant",
+                        alias.node, field.node
+                    ),
+                });
+            }
+            let Some(child) = env.children.get(&alias.node) else {
+                return Err(SpecError::UnboundIdent {
+                    span: alias.span,
+                    name: alias.node.clone(),
+                });
+            };
+            if let Some(&(_, ty)) = child.fields.get(&field.node) {
+                Ok(ty)
+            } else if child.params.contains_key(&field.node) {
+                Ok(Type::U64)
+            } else {
+                Err(SpecError::UnboundIdent {
+                    span: field.span,
+                    name: format!("{}.{}", alias.node, field.node),
+                })
+            }
+        }
         Expr::Index { array, index } => {
             let Some(&arr_ty) = env.vars.get(&array.node) else {
                 return Err(SpecError::UnboundIdent {
@@ -799,7 +3208,51 @@ fn check_expr(expr: &Spanned<Expr>, env: &mut Env) -> Result<Type, SpecError> {
             if !matches!(arr_ty, Type::ArrayU64 { .. }) {
                 return Err(SpecError::Type {
                     span: array.span,
-                    message: format!("cannot index '{}' of non-array type {arr_ty}", array.node),
+                    message: format!("cannot index non-array '{}' of type {arr_ty}", array.node),
+                });
+            }
+            let idx_ty = check_expr(index, env)?;
+            if idx_ty != Type::U64 {
+                return Err(SpecError::Type {
+                    span: index.span,
+                    message: format!("array index must have type U64, found {idx_ty}"),
+                });
+            }
+            Ok(Type::U64)
+        }
+        Expr::FieldIndex {
+            alias,
+            field,
+            index,
+        } => {
+            if env.mode != ExprMode::Compose {
+                return Err(SpecError::Type {
+                    span: expr.span,
+                    message: format!(
+                        "qualified field index '{}.{}[...]' is only valid inside a 'compose' invariant",
+                        alias.node, field.node
+                    ),
+                });
+            }
+            let Some(child) = env.children.get(&alias.node) else {
+                return Err(SpecError::UnboundIdent {
+                    span: alias.span,
+                    name: alias.node.clone(),
+                });
+            };
+            let Some(&(_, ty)) = child.fields.get(&field.node) else {
+                return Err(SpecError::UnboundIdent {
+                    span: field.span,
+                    name: format!("{}.{}", alias.node, field.node),
+                });
+            };
+            if !matches!(ty, Type::ArrayU64 { .. }) {
+                return Err(SpecError::Type {
+                    span: field.span,
+                    message: format!(
+                        "cannot index non-array child field '{}.{}' of type {ty}",
+                        alias.node, field.node
+                    ),
                 });
             }
             let idx_ty = check_expr(index, env)?;
@@ -826,6 +3279,136 @@ fn check_expr(expr: &Spanned<Expr>, env: &mut Env) -> Result<Type, SpecError> {
             }
             Ok(Type::U64)
         }
+        Expr::OldVar(ident) => {
+            if env.mode != ExprMode::Machine {
+                return Err(SpecError::Type {
+                    span: expr.span,
+                    message: "'old(...)' is only valid inside 'machine' or 'compose' specifications"
+                        .to_string(),
+                });
+            }
+            let Some(&(_, ty)) = env.state_names.get(&ident.node) else {
+                return Err(SpecError::Type {
+                    span: ident.span,
+                    message: format!("'old({})' requires a machine state variable", ident.node),
+                });
+            };
+            if matches!(ty, Type::ArrayU64 { .. }) {
+                return Err(SpecError::Type {
+                    span: ident.span,
+                    message: format!(
+                        "'old({})' on array state requires an index: 'old({}[i])'",
+                        ident.node, ident.node
+                    ),
+                });
+            }
+            Ok(ty)
+        }
+        Expr::OldIndex { array, index } => {
+            if env.mode != ExprMode::Machine {
+                return Err(SpecError::Type {
+                    span: expr.span,
+                    message: "'old(...)' is only valid inside 'machine' or 'compose' specifications"
+                        .to_string(),
+                });
+            }
+            let Some(&(_, ty)) = env.state_names.get(&array.node) else {
+                return Err(SpecError::Type {
+                    span: array.span,
+                    message: format!("'old({}[...])' requires a machine state array", array.node),
+                });
+            };
+            if !matches!(ty, Type::ArrayU64 { .. }) {
+                return Err(SpecError::Type {
+                    span: array.span,
+                    message: format!(
+                        "cannot index non-array state '{}' of type {ty} inside 'old(...)'",
+                        array.node
+                    ),
+                });
+            }
+            let idx_ty = check_expr(index, env)?;
+            if idx_ty != Type::U64 {
+                return Err(SpecError::Type {
+                    span: index.span,
+                    message: format!("array index must have type U64, found {idx_ty}"),
+                });
+            }
+            Ok(Type::U64)
+        }
+        Expr::OldField { alias, field } => {
+            if env.mode != ExprMode::Compose {
+                return Err(SpecError::Type {
+                    span: expr.span,
+                    message: "'old(alias.field)' is only valid inside 'compose' invariants"
+                        .to_string(),
+                });
+            }
+            let Some(child) = env.children.get(&alias.node) else {
+                return Err(SpecError::UnboundIdent {
+                    span: alias.span,
+                    name: alias.node.clone(),
+                });
+            };
+            let Some(&(_, ty)) = child.fields.get(&field.node) else {
+                return Err(SpecError::UnboundIdent {
+                    span: field.span,
+                    name: format!("{}.{}", alias.node, field.node),
+                });
+            };
+            if matches!(ty, Type::ArrayU64 { .. }) {
+                return Err(SpecError::Type {
+                    span: field.span,
+                    message: format!(
+                        "'old({}.{})' on array field requires an index",
+                        alias.node, field.node
+                    ),
+                });
+            }
+            Ok(ty)
+        }
+        Expr::OldFieldIndex {
+            alias,
+            field,
+            index,
+        } => {
+            if env.mode != ExprMode::Compose {
+                return Err(SpecError::Type {
+                    span: expr.span,
+                    message: "'old(alias.field[i])' is only valid inside 'compose' invariants"
+                        .to_string(),
+                });
+            }
+            let Some(child) = env.children.get(&alias.node) else {
+                return Err(SpecError::UnboundIdent {
+                    span: alias.span,
+                    name: alias.node.clone(),
+                });
+            };
+            let Some(&(_, ty)) = child.fields.get(&field.node) else {
+                return Err(SpecError::UnboundIdent {
+                    span: field.span,
+                    name: format!("{}.{}", alias.node, field.node),
+                });
+            };
+            if !matches!(ty, Type::ArrayU64 { .. }) {
+                return Err(SpecError::Type {
+                    span: field.span,
+                    message: format!(
+                        "cannot index non-array field '{}.{}' of type {ty} inside 'old(...)'",
+                        alias.node, field.node
+                    ),
+                });
+            }
+            let idx_ty = check_expr(index, env)?;
+            if idx_ty != Type::U64 {
+                return Err(SpecError::Type {
+                    span: index.span,
+                    message: format!("array index must have type U64, found {idx_ty}"),
+                });
+            }
+            Ok(Type::U64)
+        }
         Expr::Sum(ident) => {
             let Some(&ty) = env.vars.get(&ident.node) else {
                 return Err(SpecError::UnboundIdent {
@@ -840,6 +3423,64 @@ fn check_expr(expr: &Spanned<Expr>, env: &mut Env) -> Result<Type, SpecError> {
                 });
             }
             Ok(Type::U64)
+        }
+        Expr::SumField { alias, field } => {
+            if env.mode != ExprMode::Compose {
+                return Err(SpecError::Type {
+                    span: expr.span,
+                    message: "'sum(alias.field)' is only valid inside 'compose' invariants"
+                        .to_string(),
+                });
+            }
+            let Some(child) = env.children.get(&alias.node) else {
+                return Err(SpecError::UnboundIdent {
+                    span: alias.span,
+                    name: alias.node.clone(),
+                });
+            };
+            let Some(&(_, ty)) = child.fields.get(&field.node) else {
+                return Err(SpecError::UnboundIdent {
+                    span: field.span,
+                    name: format!("{}.{}", alias.node, field.node),
+                });
+            };
+            if !matches!(ty, Type::ArrayU64 { .. }) {
+                return Err(SpecError::Type {
+                    span: field.span,
+                    message: format!(
+                        "'sum({}.{})' requires Array<U64>, found {ty}",
+                        alias.node, field.node
+                    ),
+                });
+            }
+            Ok(Type::U64)
+        }
+        Expr::SumRange { var, lo, hi, body } => {
+            let lo_ty = check_expr(lo, env)?;
+            if lo_ty != Type::U64 {
+                return Err(SpecError::Type {
+                    span: lo.span,
+                    message: format!("'sum' lower bound must have type U64, found {lo_ty}"),
+                });
+            }
+            let hi_ty = check_expr(hi, env)?;
+            if hi_ty != Type::U64 {
+                return Err(SpecError::Type {
+                    span: hi.span,
+                    message: format!("'sum' upper bound must have type U64, found {hi_ty}"),
+                });
+            }
+            check_non_empty_const_range(lo, hi, env, expr.span, "sum")?;
+            env.with_bound_var(var, Type::U64, |env| {
+                let body_ty = check_expr(body, env)?;
+                if body_ty != Type::U64 {
+                    return Err(SpecError::Type {
+                        span: body.span,
+                        message: format!("'sum' body must have type U64, found {body_ty}"),
+                    });
+                }
+                Ok(Type::U64)
+            })
         }
         Expr::Bit { target, index } => {
             let t_ty = check_expr(target, env)?;
@@ -859,12 +3500,17 @@ fn check_expr(expr: &Spanned<Expr>, env: &mut Env) -> Result<Type, SpecError> {
             Ok(Type::Bool)
         }
         Expr::SetBit { target, index } | Expr::ClearBit { target, index } => {
+            let op_name = if matches!(expr.node, Expr::SetBit { .. }) {
+                "set_bit"
+            } else {
+                "clear_bit"
+            };
             let t_ty = check_expr(target, env)?;
             if !matches!(t_ty, Type::Bitset { .. } | Type::U64) {
                 return Err(SpecError::Type {
                     span: target.span,
                     message: format!(
-                        "bit mutation first argument must be Bitset or U64, found {t_ty}"
+                        "'{op_name}' first argument must be Bitset or U64, found {t_ty}"
                     ),
                 });
             }
@@ -872,7 +3518,7 @@ fn check_expr(expr: &Spanned<Expr>, env: &mut Env) -> Result<Type, SpecError> {
             if i_ty != Type::U64 {
                 return Err(SpecError::Type {
                     span: index.span,
-                    message: format!("bit mutation index must have type U64, found {i_ty}"),
+                    message: format!("'{op_name}' index must have type U64, found {i_ty}"),
                 });
             }
             Ok(t_ty)
@@ -883,6 +3529,24 @@ fn check_expr(expr: &Spanned<Expr>, env: &mut Env) -> Result<Type, SpecError> {
                 return Err(SpecError::Type {
                     span: target.span,
                     message: format!("'popcount' argument must be Bitset or U64, found {t_ty}"),
+                });
+            }
+            Ok(Type::U64)
+        }
+        Expr::Min { lhs, rhs } | Expr::Max { lhs, rhs } => {
+            let op_name = if matches!(expr.node, Expr::Min { .. }) {
+                "min"
+            } else {
+                "max"
+            };
+            let l_ty = check_expr(lhs, env)?;
+            let r_ty = check_expr(rhs, env)?;
+            if l_ty != Type::U64 || r_ty != Type::U64 {
+                return Err(SpecError::Type {
+                    span: expr.span,
+                    message: format!(
+                        "'{op_name}' requires U64 operands, found {l_ty} and {r_ty}"
+                    ),
                 });
             }
             Ok(Type::U64)
@@ -903,27 +3567,69 @@ fn check_expr(expr: &Spanned<Expr>, env: &mut Env) -> Result<Type, SpecError> {
                 });
             }
             check_non_empty_const_range(lo, hi, env, expr.span, "count")?;
-            env.with_bound_u64(var, |inner| {
-                let b_ty = check_expr(body, inner)?;
-                if b_ty != Type::Bool {
+            env.with_bound_var(var, Type::U64, |env| {
+                let body_ty = check_expr(body, env)?;
+                if body_ty != Type::Bool {
                     return Err(SpecError::Type {
                         span: body.span,
-                        message: format!("'count' predicate must have type Bool, found {b_ty}"),
+                        message: format!("'count' predicate must have type Bool, found {body_ty}"),
                     });
                 }
-                Ok(())
-            })?;
-            Ok(Type::U64)
+                Ok(Type::U64)
+            })
         }
         Expr::Not(inner) => {
             let ty = check_expr(inner, env)?;
             if ty != Type::Bool {
                 return Err(SpecError::Type {
                     span: inner.span,
-                    message: format!("logical '!' requires Bool, found {ty}"),
+                    message: format!("logical '!' requires Bool operand, found {ty}"),
                 });
             }
             Ok(Type::Bool)
+        }
+        Expr::Ite {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            let c_ty = check_expr(cond, env)?;
+            if c_ty != Type::Bool {
+                return Err(SpecError::Type {
+                    span: cond.span,
+                    message: format!("'if' condition must have type Bool, found {c_ty}"),
+                });
+            }
+            let t_ty = check_expr(then_branch, env)?;
+            let e_ty = check_expr(else_branch, env)?;
+            if t_ty == e_ty && matches!(t_ty, Type::U64 | Type::Bool | Type::Bitset { .. }) {
+                Ok(t_ty)
+            } else if matches!(
+                (t_ty, e_ty),
+                (Type::U64, Type::Bitset { .. }) | (Type::Bitset { .. }, Type::U64)
+            ) {
+                Ok(Type::U64)
+            } else {
+                Err(SpecError::Type {
+                    span: expr.span,
+                    message: format!(
+                        "'if' branches must have matching U64, Bool, or Bitset types, found {t_ty} and {e_ty}"
+                    ),
+                })
+            }
+        }
+        Expr::Let { var, value, body } => {
+            let val_ty = check_expr(value, env)?;
+            if !matches!(val_ty, Type::U64 | Type::Bool | Type::Bitset { .. }) {
+                return Err(SpecError::Type {
+                    span: value.span,
+                    message: format!(
+                        "'let' binding '{}' must have type U64, Bool, or Bitset, found {val_ty}",
+                        var.node
+                    ),
+                });
+            }
+            env.with_bound_var(var, val_ty, |env| check_expr(body, env))
         }
         Expr::Forall { var, lo, hi, body } | Expr::Exists { var, lo, hi, body } => {
             let kind = if matches!(expr.node, Expr::Forall { .. }) {
@@ -946,64 +3652,79 @@ fn check_expr(expr: &Spanned<Expr>, env: &mut Env) -> Result<Type, SpecError> {
                 });
             }
             check_non_empty_const_range(lo, hi, env, expr.span, kind)?;
-            env.with_bound_u64(var, |inner| {
-                let b_ty = check_expr(body, inner)?;
-                if b_ty != Type::Bool {
+            env.with_bound_var(var, Type::U64, |env| {
+                let body_ty = check_expr(body, env)?;
+                if body_ty != Type::Bool {
                     return Err(SpecError::Type {
                         span: body.span,
-                        message: format!("'{kind}' body must have type Bool, found {b_ty}"),
+                        message: format!("'{kind}' body must have type Bool, found {body_ty}"),
                     });
                 }
-                Ok(())
-            })?;
-            Ok(Type::Bool)
+                Ok(Type::Bool)
+            })
         }
         Expr::Binary { op, lhs, rhs } => {
-            let lty = check_expr(lhs, env)?;
-            let rty = check_expr(rhs, env)?;
+            let l_ty = check_expr(lhs, env)?;
+            let r_ty = check_expr(rhs, env)?;
             match op {
                 BinOp::Iff | BinOp::Implies | BinOp::Or | BinOp::And => {
-                    if lty != Type::Bool || rty != Type::Bool {
+                    if l_ty != Type::Bool || r_ty != Type::Bool {
                         return Err(SpecError::Type {
                             span: expr.span,
                             message: format!(
-                                "boolean operator {:?} requires Bool operands, found {lty} and {rty}",
-                                op
+                                "logical operator {op:?} requires Bool operands, found {l_ty} and {r_ty}"
                             ),
                         });
                     }
                     Ok(Type::Bool)
                 }
                 BinOp::Eq | BinOp::Ne => {
-                    if lty != rty {
+                    let compat = l_ty == r_ty
+                        && matches!(l_ty, Type::U64 | Type::Bool | Type::Bitset { .. })
+                        || matches!(
+                            (l_ty, r_ty),
+                            (Type::U64, Type::Bitset { .. }) | (Type::Bitset { .. }, Type::U64)
+                        );
+                    if !compat {
                         return Err(SpecError::Type {
                             span: expr.span,
                             message: format!(
-                                "equality comparison requires matching types, found {lty} and {rty}"
+                                "equality comparison {op:?} requires matching scalar types, found {l_ty} and {r_ty}"
                             ),
                         });
                     }
                     Ok(Type::Bool)
                 }
                 BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                    if lty != Type::U64 || rty != Type::U64 {
+                    if l_ty != Type::U64 || r_ty != Type::U64 {
                         return Err(SpecError::Type {
                             span: expr.span,
                             message: format!(
-                                "ordering comparison {:?} requires U64 operands, found {lty} and {rty}",
-                                op
+                                "ordered comparison {op:?} requires U64 operands, found {l_ty} and {r_ty}"
                             ),
                         });
                     }
                     Ok(Type::Bool)
                 }
-                BinOp::Add | BinOp::Sub | BinOp::Mul => {
-                    if lty != Type::U64 || rty != Type::U64 {
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
+                    if l_ty != Type::U64 || r_ty != Type::U64 {
                         return Err(SpecError::Type {
                             span: expr.span,
                             message: format!(
-                                "arithmetic operator {:?} requires U64 operands, found {lty} and {rty}",
-                                op
+                                "arithmetic operator {op:?} requires U64 operands, found {l_ty} and {r_ty}"
+                            ),
+                        });
+                    }
+                    Ok(Type::U64)
+                }
+                BinOp::BitOr | BinOp::BitXor | BinOp::BitAnd | BinOp::Shl | BinOp::Shr => {
+                    let l_ok = matches!(l_ty, Type::U64 | Type::Bitset { .. });
+                    let r_ok = matches!(r_ty, Type::U64 | Type::Bitset { .. });
+                    if !l_ok || !r_ok {
+                        return Err(SpecError::Type {
+                            span: expr.span,
+                            message: format!(
+                                "bitwise operator {op:?} requires U64 or Bitset operands, found {l_ty} and {r_ty}"
                             ),
                         });
                     }
@@ -1021,15 +3742,690 @@ fn check_non_empty_const_range(
     span: Span,
     kind: &str,
 ) -> Result<(), SpecError> {
-    if let (Some(lo_val), Some(hi_val)) = (eval_const_u64(&lo.node, env), eval_const_u64(&hi.node, env))
-        && lo_val >= hi_val {
-            return Err(SpecError::DeadGuard {
-                span,
-                message: format!("empty constant '{kind}' range {lo_val}..{hi_val}"),
-            });
-        }
+    if let (Some(lo_val), Some(hi_val)) =
+        (eval_const_u64(&lo.node, env), eval_const_u64(&hi.node, env))
+        && lo_val >= hi_val
+    {
+        return Err(SpecError::DeadGuard {
+            span,
+            message: format!("empty constant '{kind}' range {lo_val}..{hi_val}"),
+        });
+    }
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Direct open-world AST lowering (`Expr` -> `WExpr` / `WPred`)
+// ---------------------------------------------------------------------------
+
+enum LowerCtx<'a> {
+    Pure {
+        arrays: &'a HashMap<String, usize>,
+        scalars: &'a HashMap<String, (usize, Type)>,
+        output_name: &'a str,
+        output_type: Type,
+        out_words: usize,
+    },
+    Machine {
+        consts: &'a HashMap<String, u64>,
+        fields: &'a HashMap<String, (usize, Type)>,
+        scalars: &'a HashMap<String, (usize, Type)>,
+    },
+    Compose {
+        children: &'a HashMap<String, ChildEnvInfo>,
+    },
+}
+
+fn lookup_bvar(name: &str, bvars: &[(String, Type)]) -> Option<(usize, Type)> {
+    for (depth, (bname, bty)) in bvars.iter().rev().enumerate() {
+        if bname == name {
+            return Some((depth, *bty));
+        }
+    }
+    None
+}
+
+/// Builds a balanced `ite` dispatch tree selecting `WExpr::OutWord(k)` for dynamic index `idx_bvar`
+/// across `[lo, hi)`, returning `Lit(0)` out of bounds. Tree depth is `<= log2(out_words) + 1 <= 11`.
+fn build_out_word_tree(idx_bvar: usize, lo: usize, hi: usize) -> WExpr {
+    debug_assert!(lo < hi);
+    if lo + 1 == hi {
+        return WExpr::OutWord(lo);
+    }
+    let mid = lo + (hi - lo) / 2;
+    WExpr::Ite {
+        cond: Box::new(WPred::Cmp {
+            op: CmpOp::Lt,
+            lhs: Box::new(WExpr::BVar(idx_bvar)),
+            rhs: Box::new(WExpr::Lit(mid as u64)),
+        }),
+        then_expr: Box::new(build_out_word_tree(idx_bvar, lo, mid)),
+        else_expr: Box::new(build_out_word_tree(idx_bvar, mid, hi)),
+    }
+}
+
+fn lower_dynamic_out_word(out_words: usize, idx_expr: WExpr) -> WExpr {
+    if let WExpr::Lit(k) = idx_expr {
+        return if (k as usize) < out_words {
+            WExpr::OutWord(k as usize)
+        } else {
+            WExpr::Lit(0)
+        };
+    }
+    if let WExpr::BVar(d) = idx_expr {
+        return WExpr::Ite {
+            cond: Box::new(WPred::Cmp {
+                op: CmpOp::Lt,
+                lhs: Box::new(WExpr::BVar(d)),
+                rhs: Box::new(WExpr::Lit(out_words as u64)),
+            }),
+            then_expr: Box::new(build_out_word_tree(d, 0, out_words)),
+            else_expr: Box::new(WExpr::Lit(0)),
+        };
+    }
+    WExpr::LetIn {
+        val: Box::new(idx_expr),
+        body: Box::new(WExpr::Ite {
+            cond: Box::new(WPred::Cmp {
+                op: CmpOp::Lt,
+                lhs: Box::new(WExpr::BVar(0)),
+                rhs: Box::new(WExpr::Lit(out_words as u64)),
+            }),
+            then_expr: Box::new(build_out_word_tree(0, 0, out_words)),
+            else_expr: Box::new(WExpr::Lit(0)),
+        }),
+    }
+}
+
+fn infer_lowered_type(expr: &Expr, ctx: &LowerCtx<'_>, bvars: &[(String, Type)]) -> Type {
+    match expr {
+        Expr::Int(_)
+        | Expr::Len(_)
+        | Expr::Popcount(_)
+        | Expr::Min { .. }
+        | Expr::Max { .. }
+        | Expr::Sum(_)
+        | Expr::SumField { .. }
+        | Expr::SumRange { .. }
+        | Expr::Count { .. }
+        | Expr::Index { .. }
+        | Expr::FieldIndex { .. }
+        | Expr::OldIndex { .. }
+        | Expr::OldFieldIndex { .. } => Type::U64,
+        Expr::Bool(_)
+        | Expr::Bit { .. }
+        | Expr::Not(_)
+        | Expr::Forall { .. }
+        | Expr::Exists { .. } => Type::Bool,
+        Expr::Unit => Type::Unit,
+        Expr::SetBit { target, .. } | Expr::ClearBit { target, .. } => {
+            infer_lowered_type(&target.node, ctx, bvars)
+        }
+        Expr::Ite { then_branch, .. } => infer_lowered_type(&then_branch.node, ctx, bvars),
+        Expr::Let { var, value, body } => {
+            let v_ty = infer_lowered_type(&value.node, ctx, bvars);
+            let mut tmp = bvars.to_vec();
+            tmp.push((var.node.clone(), v_ty));
+            infer_lowered_type(&body.node, ctx, &tmp)
+        }
+        Expr::Binary { op, .. } => match op {
+            BinOp::Iff
+            | BinOp::Implies
+            | BinOp::Or
+            | BinOp::And
+            | BinOp::Eq
+            | BinOp::Ne
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge => Type::Bool,
+            _ => Type::U64,
+        },
+        Expr::Var(name) => {
+            if let Some((_, ty)) = lookup_bvar(name, bvars) {
+                return ty;
+            }
+            match ctx {
+                LowerCtx::Pure {
+                    scalars,
+                    output_name,
+                    output_type,
+                    ..
+                } => {
+                    if name == output_name {
+                        *output_type
+                    } else if let Some(&(_, ty)) = scalars.get(name) {
+                        ty
+                    } else {
+                        Type::U64
+                    }
+                }
+                LowerCtx::Machine {
+                    fields, scalars, ..
+                } => {
+                    if let Some(&(_, ty)) = scalars.get(name) {
+                        ty
+                    } else if let Some(&(_, ty)) = fields.get(name) {
+                        ty
+                    } else {
+                        Type::U64
+                    }
+                }
+                LowerCtx::Compose { .. } => Type::U64,
+            }
+        }
+        Expr::OldVar(ident) => match ctx {
+            LowerCtx::Machine { fields, .. } => {
+                fields.get(&ident.node).map_or(Type::U64, |&(_, ty)| ty)
+            }
+            _ => Type::U64,
+        },
+        Expr::FieldAccess { alias, field } | Expr::OldField { alias, field } => match ctx {
+            LowerCtx::Compose { children } => children
+                .get(&alias.node)
+                .and_then(|c| c.fields.get(&field.node))
+                .map_or(Type::U64, |&(_, ty)| ty),
+            _ => Type::U64,
+        },
+    }
+}
+
+fn lower_expr(expr: &Expr, ctx: &LowerCtx<'_>, bvars: &mut Vec<(String, Type)>) -> WExpr {
+    match expr {
+        Expr::Int(v) => WExpr::Lit(*v),
+        Expr::Bool(b) => WExpr::Lit(u64::from(*b)),
+        Expr::Unit => WExpr::Lit(0),
+        Expr::Var(name) => {
+            if let Some((depth, _)) = lookup_bvar(name, bvars) {
+                return WExpr::BVar(depth);
+            }
+            match ctx {
+                LowerCtx::Pure {
+                    scalars,
+                    output_name,
+                    ..
+                } => {
+                    if name == output_name {
+                        WExpr::OutWord(0)
+                    } else if let Some(&(idx, _)) = scalars.get(name) {
+                        WExpr::Scalar(idx)
+                    } else {
+                        WExpr::Lit(0)
+                    }
+                }
+                LowerCtx::Machine {
+                    consts,
+                    fields,
+                    scalars,
+                } => {
+                    if let Some(&(idx, _)) = scalars.get(name) {
+                        WExpr::Scalar(idx)
+                    } else if let Some(&(field_idx, _)) = fields.get(name) {
+                        WExpr::State {
+                            field_idx,
+                            idx: Box::new(WExpr::Lit(0)),
+                        }
+                    } else if let Some(&c) = consts.get(name) {
+                        WExpr::Lit(c)
+                    } else {
+                        WExpr::Lit(0)
+                    }
+                }
+                LowerCtx::Compose { .. } => WExpr::Lit(0),
+            }
+        }
+        Expr::FieldAccess { alias, field } => {
+            if let LowerCtx::Compose { children } = ctx
+                && let Some(child) = children.get(&alias.node)
+            {
+                if let Some(&(field_idx, _)) = child.fields.get(&field.node) {
+                    return WExpr::State {
+                        field_idx,
+                        idx: Box::new(WExpr::Lit(0)),
+                    };
+                }
+                if let Some(&c) = child.params.get(&field.node) {
+                    return WExpr::Lit(c);
+                }
+            }
+            WExpr::Lit(0)
+        }
+        Expr::Index { array, index } => {
+            let idx_w = lower_expr(&index.node, ctx, bvars);
+            match ctx {
+                LowerCtx::Pure {
+                    arrays,
+                    output_name,
+                    out_words,
+                    ..
+                } => {
+                    if let Some(&arr_idx) = arrays.get(&array.node) {
+                        WExpr::ArrElem {
+                            arr_idx,
+                            idx: Box::new(idx_w),
+                        }
+                    } else if array.node == *output_name {
+                        lower_dynamic_out_word(*out_words, idx_w)
+                    } else {
+                        WExpr::Lit(0)
+                    }
+                }
+                LowerCtx::Machine { fields, .. } => {
+                    if let Some(&(field_idx, _)) = fields.get(&array.node) {
+                        WExpr::State {
+                            field_idx,
+                            idx: Box::new(idx_w),
+                        }
+                    } else {
+                        WExpr::Lit(0)
+                    }
+                }
+                LowerCtx::Compose { .. } => WExpr::Lit(0),
+            }
+        }
+        Expr::FieldIndex {
+            alias,
+            field,
+            index,
+        } => {
+            let idx_w = lower_expr(&index.node, ctx, bvars);
+            if let LowerCtx::Compose { children } = ctx
+                && let Some(child) = children.get(&alias.node)
+                && let Some(&(field_idx, _)) = child.fields.get(&field.node)
+            {
+                return WExpr::State {
+                    field_idx,
+                    idx: Box::new(idx_w),
+                };
+            }
+            WExpr::Lit(0)
+        }
+        Expr::Len(ident) => match ctx {
+            LowerCtx::Pure {
+                arrays,
+                output_name,
+                out_words,
+                ..
+            } => {
+                if let Some(&arr_idx) = arrays.get(&ident.node) {
+                    WExpr::ArrLen(arr_idx)
+                } else if ident.node == *output_name {
+                    WExpr::Lit(*out_words as u64)
+                } else {
+                    WExpr::Lit(0)
+                }
+            }
+            LowerCtx::Machine { fields, .. } => {
+                if let Some(&(_, Type::ArrayU64 { min_len, .. })) = fields.get(&ident.node) {
+                    WExpr::Lit(min_len)
+                } else {
+                    WExpr::Lit(0)
+                }
+            }
+            LowerCtx::Compose { .. } => WExpr::Lit(0),
+        },
+        Expr::OldVar(ident) => {
+            if let LowerCtx::Machine { fields, .. } = ctx
+                && let Some(&(field_idx, _)) = fields.get(&ident.node)
+            {
+                return WExpr::OldState {
+                    field_idx,
+                    idx: Box::new(WExpr::Lit(0)),
+                };
+            }
+            WExpr::Lit(0)
+        }
+        Expr::OldIndex { array, index } => {
+            let idx_w = lower_expr(&index.node, ctx, bvars);
+            if let LowerCtx::Machine { fields, .. } = ctx
+                && let Some(&(field_idx, _)) = fields.get(&array.node)
+            {
+                return WExpr::OldState {
+                    field_idx,
+                    idx: Box::new(idx_w),
+                };
+            }
+            WExpr::Lit(0)
+        }
+        Expr::OldField { alias, field } => {
+            if let LowerCtx::Compose { children } = ctx
+                && let Some(child) = children.get(&alias.node)
+                && let Some(&(field_idx, _)) = child.fields.get(&field.node)
+            {
+                return WExpr::OldState {
+                    field_idx,
+                    idx: Box::new(WExpr::Lit(0)),
+                };
+            }
+            WExpr::Lit(0)
+        }
+        Expr::OldFieldIndex {
+            alias,
+            field,
+            index,
+        } => {
+            let idx_w = lower_expr(&index.node, ctx, bvars);
+            if let LowerCtx::Compose { children } = ctx
+                && let Some(child) = children.get(&alias.node)
+                && let Some(&(field_idx, _)) = child.fields.get(&field.node)
+            {
+                return WExpr::OldState {
+                    field_idx,
+                    idx: Box::new(idx_w),
+                };
+            }
+            WExpr::Lit(0)
+        }
+        Expr::Bit { target, index } => WExpr::Bit {
+            word: Box::new(lower_expr(&target.node, ctx, bvars)),
+            bit_idx: Box::new(lower_expr(&index.node, ctx, bvars)),
+        },
+        Expr::SetBit { target, index } => WExpr::SetBit {
+            word: Box::new(lower_expr(&target.node, ctx, bvars)),
+            bit_idx: Box::new(lower_expr(&index.node, ctx, bvars)),
+        },
+        Expr::ClearBit { target, index } => WExpr::ClearBit {
+            word: Box::new(lower_expr(&target.node, ctx, bvars)),
+            bit_idx: Box::new(lower_expr(&index.node, ctx, bvars)),
+        },
+        Expr::Popcount(target) => WExpr::Popcount(Box::new(lower_expr(&target.node, ctx, bvars))),
+        Expr::Min { lhs, rhs } => WExpr::BinOp {
+            op: ArithOp::Min,
+            lhs: Box::new(lower_expr(&lhs.node, ctx, bvars)),
+            rhs: Box::new(lower_expr(&rhs.node, ctx, bvars)),
+        },
+        Expr::Max { lhs, rhs } => WExpr::BinOp {
+            op: ArithOp::Max,
+            lhs: Box::new(lower_expr(&lhs.node, ctx, bvars)),
+            rhs: Box::new(lower_expr(&rhs.node, ctx, bvars)),
+        },
+        Expr::Sum(ident) => match ctx {
+            LowerCtx::Pure {
+                arrays,
+                output_name,
+                out_words,
+                ..
+            } => {
+                if let Some(&arr_idx) = arrays.get(&ident.node) {
+                    WExpr::SumRange {
+                        lo: Box::new(WExpr::Lit(0)),
+                        hi: Box::new(WExpr::ArrLen(arr_idx)),
+                        body: Box::new(WExpr::ArrElem {
+                            arr_idx,
+                            idx: Box::new(WExpr::BVar(0)),
+                        }),
+                    }
+                } else if ident.node == *output_name {
+                    WExpr::SumRange {
+                        lo: Box::new(WExpr::Lit(0)),
+                        hi: Box::new(WExpr::Lit(*out_words as u64)),
+                        body: Box::new(lower_dynamic_out_word(*out_words, WExpr::BVar(0))),
+                    }
+                } else {
+                    WExpr::Lit(0)
+                }
+            }
+            LowerCtx::Machine { fields, .. } => {
+                if let Some(&(field_idx, Type::ArrayU64 { min_len, .. })) = fields.get(&ident.node)
+                {
+                    WExpr::SumRange {
+                        lo: Box::new(WExpr::Lit(0)),
+                        hi: Box::new(WExpr::Lit(min_len)),
+                        body: Box::new(WExpr::State {
+                            field_idx,
+                            idx: Box::new(WExpr::BVar(0)),
+                        }),
+                    }
+                } else {
+                    WExpr::Lit(0)
+                }
+            }
+            LowerCtx::Compose { .. } => WExpr::Lit(0),
+        },
+        Expr::SumField { alias, field } => {
+            if let LowerCtx::Compose { children } = ctx
+                && let Some(child) = children.get(&alias.node)
+                && let Some(&(field_idx, Type::ArrayU64 { min_len, .. })) =
+                    child.fields.get(&field.node)
+            {
+                return WExpr::SumRange {
+                    lo: Box::new(WExpr::Lit(0)),
+                    hi: Box::new(WExpr::Lit(min_len)),
+                    body: Box::new(WExpr::State {
+                        field_idx,
+                        idx: Box::new(WExpr::BVar(0)),
+                    }),
+                };
+            }
+            WExpr::Lit(0)
+        }
+        Expr::SumRange { var, lo, hi, body } => {
+            let lo_w = lower_expr(&lo.node, ctx, bvars);
+            let hi_w = lower_expr(&hi.node, ctx, bvars);
+            bvars.push((var.node.clone(), Type::U64));
+            let body_w = lower_expr(&body.node, ctx, bvars);
+            bvars.pop();
+            WExpr::SumRange {
+                lo: Box::new(lo_w),
+                hi: Box::new(hi_w),
+                body: Box::new(body_w),
+            }
+        }
+        Expr::Count { var, lo, hi, body } => {
+            let lo_w = lower_expr(&lo.node, ctx, bvars);
+            let hi_w = lower_expr(&hi.node, ctx, bvars);
+            bvars.push((var.node.clone(), Type::U64));
+            let body_w = lower_pred(&body.node, ctx, bvars);
+            bvars.pop();
+            WExpr::CountRange {
+                lo: Box::new(lo_w),
+                hi: Box::new(hi_w),
+                body: Box::new(body_w),
+            }
+        }
+        Expr::Ite {
+            cond,
+            then_branch,
+            else_branch,
+        } => WExpr::Ite {
+            cond: Box::new(lower_pred(&cond.node, ctx, bvars)),
+            then_expr: Box::new(lower_expr(&then_branch.node, ctx, bvars)),
+            else_expr: Box::new(lower_expr(&else_branch.node, ctx, bvars)),
+        },
+        Expr::Let { var, value, body } => {
+            let val_ty = infer_lowered_type(&value.node, ctx, bvars);
+            let val_w = if val_ty == Type::Bool {
+                WExpr::Ite {
+                    cond: Box::new(lower_pred(&value.node, ctx, bvars)),
+                    then_expr: Box::new(WExpr::Lit(1)),
+                    else_expr: Box::new(WExpr::Lit(0)),
+                }
+            } else {
+                lower_expr(&value.node, ctx, bvars)
+            };
+            bvars.push((var.node.clone(), val_ty));
+            let body_w = lower_expr(&body.node, ctx, bvars);
+            bvars.pop();
+            WExpr::LetIn {
+                val: Box::new(val_w),
+                body: Box::new(body_w),
+            }
+        }
+        Expr::Binary { op, lhs, rhs } => {
+            if let Some(arith) = ArithOp::from_binop(*op) {
+                WExpr::BinOp {
+                    op: arith,
+                    lhs: Box::new(lower_expr(&lhs.node, ctx, bvars)),
+                    rhs: Box::new(lower_expr(&rhs.node, ctx, bvars)),
+                }
+            } else {
+                WExpr::Ite {
+                    cond: Box::new(lower_pred(expr, ctx, bvars)),
+                    then_expr: Box::new(WExpr::Lit(1)),
+                    else_expr: Box::new(WExpr::Lit(0)),
+                }
+            }
+        }
+        Expr::Not(_) | Expr::Forall { .. } | Expr::Exists { .. } => WExpr::Ite {
+            cond: Box::new(lower_pred(expr, ctx, bvars)),
+            then_expr: Box::new(WExpr::Lit(1)),
+            else_expr: Box::new(WExpr::Lit(0)),
+        },
+    }
+}
+
+fn lower_pred(expr: &Expr, ctx: &LowerCtx<'_>, bvars: &mut Vec<(String, Type)>) -> WPred {
+    match expr {
+        Expr::Bool(true) => WPred::Tt,
+        Expr::Bool(false) => WPred::Ff,
+        Expr::Not(inner) => WPred::Not(Box::new(lower_pred(&inner.node, ctx, bvars))),
+        Expr::Bit { target, index } => WPred::Cmp {
+            op: CmpOp::Eq,
+            lhs: Box::new(WExpr::Bit {
+                word: Box::new(lower_expr(&target.node, ctx, bvars)),
+                bit_idx: Box::new(lower_expr(&index.node, ctx, bvars)),
+            }),
+            rhs: Box::new(WExpr::Lit(1)),
+        },
+        Expr::Forall { var, lo, hi, body } => {
+            let lo_w = lower_expr(&lo.node, ctx, bvars);
+            let hi_w = lower_expr(&hi.node, ctx, bvars);
+            bvars.push((var.node.clone(), Type::U64));
+            let body_w = lower_pred(&body.node, ctx, bvars);
+            bvars.pop();
+            WPred::ForallR {
+                lo: Box::new(lo_w),
+                hi: Box::new(hi_w),
+                body: Box::new(body_w),
+            }
+        }
+        Expr::Exists { var, lo, hi, body } => {
+            let lo_w = lower_expr(&lo.node, ctx, bvars);
+            let hi_w = lower_expr(&hi.node, ctx, bvars);
+            bvars.push((var.node.clone(), Type::U64));
+            let body_w = lower_pred(&body.node, ctx, bvars);
+            bvars.pop();
+            WPred::ExistsR {
+                lo: Box::new(lo_w),
+                hi: Box::new(hi_w),
+                body: Box::new(body_w),
+            }
+        }
+        Expr::Let { var, value, body } => {
+            let val_ty = infer_lowered_type(&value.node, ctx, bvars);
+            let val_w = if val_ty == Type::Bool {
+                WExpr::Ite {
+                    cond: Box::new(lower_pred(&value.node, ctx, bvars)),
+                    then_expr: Box::new(WExpr::Lit(1)),
+                    else_expr: Box::new(WExpr::Lit(0)),
+                }
+            } else {
+                lower_expr(&value.node, ctx, bvars)
+            };
+            bvars.push((var.node.clone(), val_ty));
+            let body_w = lower_pred(&body.node, ctx, bvars);
+            bvars.pop();
+            WPred::LetIn {
+                val: Box::new(val_w),
+                body: Box::new(body_w),
+            }
+        }
+        Expr::Ite {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            let c = lower_pred(&cond.node, ctx, bvars);
+            bvars.push((String::new(), Type::Bool));
+            let t_shifted = lower_pred(&then_branch.node, ctx, bvars);
+            let e_shifted = lower_pred(&else_branch.node, ctx, bvars);
+            bvars.pop();
+            WPred::LetIn {
+                val: Box::new(WExpr::Ite {
+                    cond: Box::new(c),
+                    then_expr: Box::new(WExpr::Lit(1)),
+                    else_expr: Box::new(WExpr::Lit(0)),
+                }),
+                body: Box::new(WPred::Or(
+                    Box::new(WPred::And(
+                        Box::new(WPred::Cmp {
+                            op: CmpOp::Eq,
+                            lhs: Box::new(WExpr::BVar(0)),
+                            rhs: Box::new(WExpr::Lit(1)),
+                        }),
+                        Box::new(t_shifted),
+                    )),
+                    Box::new(WPred::And(
+                        Box::new(WPred::Cmp {
+                            op: CmpOp::Eq,
+                            lhs: Box::new(WExpr::BVar(0)),
+                            rhs: Box::new(WExpr::Lit(0)),
+                        }),
+                        Box::new(e_shifted),
+                    )),
+                )),
+            }
+        }
+        Expr::Binary { op, lhs, rhs } => match op {
+            BinOp::And => WPred::And(
+                Box::new(lower_pred(&lhs.node, ctx, bvars)),
+                Box::new(lower_pred(&rhs.node, ctx, bvars)),
+            ),
+            BinOp::Or => WPred::Or(
+                Box::new(lower_pred(&lhs.node, ctx, bvars)),
+                Box::new(lower_pred(&rhs.node, ctx, bvars)),
+            ),
+            BinOp::Implies => WPred::Imp(
+                Box::new(lower_pred(&lhs.node, ctx, bvars)),
+                Box::new(lower_pred(&rhs.node, ctx, bvars)),
+            ),
+            BinOp::Iff => WPred::Iff(
+                Box::new(lower_pred(&lhs.node, ctx, bvars)),
+                Box::new(lower_pred(&rhs.node, ctx, bvars)),
+            ),
+            BinOp::Eq | BinOp::Ne => {
+                let l_ty = infer_lowered_type(&lhs.node, ctx, bvars);
+                if l_ty == Type::Bool {
+                    let iff = WPred::Iff(
+                        Box::new(lower_pred(&lhs.node, ctx, bvars)),
+                        Box::new(lower_pred(&rhs.node, ctx, bvars)),
+                    );
+                    if *op == BinOp::Eq {
+                        iff
+                    } else {
+                        WPred::Not(Box::new(iff))
+                    }
+                } else {
+                    WPred::Cmp {
+                        op: CmpOp::from_binop(*op).unwrap(),
+                        lhs: Box::new(lower_expr(&lhs.node, ctx, bvars)),
+                        rhs: Box::new(lower_expr(&rhs.node, ctx, bvars)),
+                    }
+                }
+            }
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => WPred::Cmp {
+                op: CmpOp::from_binop(*op).unwrap(),
+                lhs: Box::new(lower_expr(&lhs.node, ctx, bvars)),
+                rhs: Box::new(lower_expr(&rhs.node, ctx, bvars)),
+            },
+            _ => WPred::Cmp {
+                op: CmpOp::Ne,
+                lhs: Box::new(lower_expr(expr, ctx, bvars)),
+                rhs: Box::new(WExpr::Lit(0)),
+            },
+        },
+        // Bool-typed variable, old state, or child field -> `val == 1`.
+        _ => WPred::Cmp {
+            op: CmpOp::Eq,
+            lhs: Box::new(lower_expr(expr, ctx, bvars)),
+            rhs: Box::new(WExpr::Lit(1)),
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Static constant evaluation, dead-guard, & vacuity pre-checks
+// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrivialTruth {
@@ -1038,21 +4434,51 @@ enum TrivialTruth {
     Unknown,
 }
 
+fn eval_const_bool(expr: &Expr, env: &Env) -> Option<bool> {
+    match eval_trivial_truth(expr, env) {
+        TrivialTruth::AlwaysTrue => Some(true),
+        TrivialTruth::AlwaysFalse => Some(false),
+        TrivialTruth::Unknown => None,
+    }
+}
+
 fn eval_const_u64(expr: &Expr, env: &Env) -> Option<u64> {
     match expr {
         Expr::Int(v) => Some(*v),
         Expr::Var(name) => env.consts.get(name).copied(),
+        Expr::FieldAccess { alias, field } => {
+            env.children.get(&alias.node)?.params.get(&field.node).copied()
+        }
         Expr::Len(ident) => match env.vars.get(&ident.node) {
             Some(Type::ArrayU64 { min_len, max_len }) if min_len == max_len => Some(*min_len),
             _ => None,
+        },
+        Expr::Min { lhs, rhs } => Some(eval_const_u64(&lhs.node, env)?.min(eval_const_u64(&rhs.node, env)?)),
+        Expr::Max { lhs, rhs } => Some(eval_const_u64(&lhs.node, env)?.max(eval_const_u64(&rhs.node, env)?)),
+        Expr::Popcount(inner) => Some(eval_const_u64(&inner.node, env)?.count_ones() as u64),
+        Expr::Ite {
+            cond,
+            then_branch,
+            else_branch,
+        } => match eval_trivial_truth(&cond.node, env) {
+            TrivialTruth::AlwaysTrue => eval_const_u64(&then_branch.node, env),
+            TrivialTruth::AlwaysFalse => eval_const_u64(&else_branch.node, env),
+            TrivialTruth::Unknown => None,
         },
         Expr::Binary { op, lhs, rhs } => {
             let l = eval_const_u64(&lhs.node, env)?;
             let r = eval_const_u64(&rhs.node, env)?;
             match op {
-                BinOp::Add => l.checked_add(r),
-                BinOp::Sub => l.checked_sub(r),
-                BinOp::Mul => l.checked_mul(r),
+                BinOp::Add => Some(l.wrapping_add(r)),
+                BinOp::Sub => Some(l.wrapping_sub(r)),
+                BinOp::Mul => Some(l.wrapping_mul(r)),
+                BinOp::Div => Some(l.checked_div(r).unwrap_or(0)),
+                BinOp::Mod => Some(l.checked_rem(r).unwrap_or(l)),
+                BinOp::BitAnd => Some(l & r),
+                BinOp::BitOr => Some(l | r),
+                BinOp::BitXor => Some(l ^ r),
+                BinOp::Shl => Some(l.wrapping_shl((r % 64) as u32)),
+                BinOp::Shr => Some(l.wrapping_shr((r % 64) as u32)),
                 _ => None,
             }
         }
@@ -1066,11 +4492,37 @@ fn expr_eq_structural(a: &Expr, b: &Expr) -> bool {
         (Expr::Bool(x), Expr::Bool(y)) => x == y,
         (Expr::Unit, Expr::Unit) => true,
         (Expr::Var(x), Expr::Var(y)) => x == y,
-        (Expr::Len(x), Expr::Len(y)) | (Expr::Sum(x), Expr::Sum(y)) => x.node == y.node,
+        (
+            Expr::FieldAccess { alias: a1, field: f1 },
+            Expr::FieldAccess { alias: a2, field: f2 },
+        )
+        | (
+            Expr::OldField { alias: a1, field: f1 },
+            Expr::OldField { alias: a2, field: f2 },
+        )
+        | (
+            Expr::SumField { alias: a1, field: f1 },
+            Expr::SumField { alias: a2, field: f2 },
+        ) => a1.node == a2.node && f1.node == f2.node,
+        (Expr::Len(x), Expr::Len(y))
+        | (Expr::Sum(x), Expr::Sum(y))
+        | (Expr::OldVar(x), Expr::OldVar(y)) => x.node == y.node,
         (
             Expr::Index { array: a1, index: i1 },
             Expr::Index { array: a2, index: i2 },
+        )
+        | (
+            Expr::OldIndex { array: a1, index: i1 },
+            Expr::OldIndex { array: a2, index: i2 },
         ) => a1.node == a2.node && expr_eq_structural(&i1.node, &i2.node),
+        (
+            Expr::FieldIndex { alias: a1, field: f1, index: i1 },
+            Expr::FieldIndex { alias: a2, field: f2, index: i2 },
+        )
+        | (
+            Expr::OldFieldIndex { alias: a1, field: f1, index: i1 },
+            Expr::OldFieldIndex { alias: a2, field: f2, index: i2 },
+        ) => a1.node == a2.node && f1.node == f2.node && expr_eq_structural(&i1.node, &i2.node),
         (
             Expr::Bit { target: t1, index: i1 },
             Expr::Bit { target: t2, index: i2 },
@@ -1083,13 +4535,37 @@ fn expr_eq_structural(a: &Expr, b: &Expr) -> bool {
             Expr::ClearBit { target: t1, index: i1 },
             Expr::ClearBit { target: t2, index: i2 },
         ) => expr_eq_structural(&t1.node, &t2.node) && expr_eq_structural(&i1.node, &i2.node),
+        (Expr::Min { lhs: l1, rhs: r1 }, Expr::Min { lhs: l2, rhs: r2 })
+        | (Expr::Max { lhs: l1, rhs: r1 }, Expr::Max { lhs: l2, rhs: r2 }) => {
+            expr_eq_structural(&l1.node, &l2.node) && expr_eq_structural(&r1.node, &r2.node)
+        }
         (Expr::Popcount(x), Expr::Popcount(y)) | (Expr::Not(x), Expr::Not(y)) => {
             expr_eq_structural(&x.node, &y.node)
         }
         (
+            Expr::Ite { cond: c1, then_branch: t1, else_branch: e1 },
+            Expr::Ite { cond: c2, then_branch: t2, else_branch: e2 },
+        ) => {
+            expr_eq_structural(&c1.node, &c2.node)
+                && expr_eq_structural(&t1.node, &t2.node)
+                && expr_eq_structural(&e1.node, &e2.node)
+        }
+        (
+            Expr::Let { var: v1, value: val1, body: b1 },
+            Expr::Let { var: v2, value: val2, body: b2 },
+        ) => {
+            v1.node == v2.node
+                && expr_eq_structural(&val1.node, &val2.node)
+                && expr_eq_structural(&b1.node, &b2.node)
+        }
+        (
             Expr::Binary { op: o1, lhs: l1, rhs: r1 },
             Expr::Binary { op: o2, lhs: l2, rhs: r2 },
-        ) => o1 == o2 && expr_eq_structural(&l1.node, &l2.node) && expr_eq_structural(&r1.node, &r2.node),
+        ) => {
+            o1 == o2
+                && expr_eq_structural(&l1.node, &l2.node)
+                && expr_eq_structural(&r1.node, &r2.node)
+        }
         (
             Expr::Forall { var: v1, lo: lo1, hi: hi1, body: b1 },
             Expr::Forall { var: v2, lo: lo2, hi: hi2, body: b2 },
@@ -1097,6 +4573,10 @@ fn expr_eq_structural(a: &Expr, b: &Expr) -> bool {
         | (
             Expr::Exists { var: v1, lo: lo1, hi: hi1, body: b1 },
             Expr::Exists { var: v2, lo: lo2, hi: hi2, body: b2 },
+        )
+        | (
+            Expr::SumRange { var: v1, lo: lo1, hi: hi1, body: b1 },
+            Expr::SumRange { var: v2, lo: lo2, hi: hi2, body: b2 },
         )
         | (
             Expr::Count { var: v1, lo: lo1, hi: hi1, body: b1 },
@@ -1135,6 +4615,20 @@ fn eval_trivial_truth(expr: &Expr, env: &Env) -> TrivialTruth {
             TrivialTruth::AlwaysFalse => TrivialTruth::AlwaysTrue,
             TrivialTruth::Unknown => TrivialTruth::Unknown,
         },
+        Expr::Ite {
+            cond,
+            then_branch,
+            else_branch,
+        } => match eval_trivial_truth(&cond.node, env) {
+            TrivialTruth::AlwaysTrue => eval_trivial_truth(&then_branch.node, env),
+            TrivialTruth::AlwaysFalse => eval_trivial_truth(&else_branch.node, env),
+            TrivialTruth::Unknown => {
+                let t = eval_trivial_truth(&then_branch.node, env);
+                let e = eval_trivial_truth(&else_branch.node, env);
+                if t == e { t } else { TrivialTruth::Unknown }
+            }
+        },
+        Expr::Let { body, .. } => eval_trivial_truth(&body.node, env),
         Expr::Exists { lo, hi, body, .. } => {
             let body_truth = eval_trivial_truth(&body.node, env);
             if body_truth == TrivialTruth::AlwaysFalse {
@@ -1222,7 +4716,6 @@ fn eval_trivial_truth(expr: &Expr, env: &Env) -> TrivialTruth {
             }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 let cmp = CmpOp::from_binop(*op).unwrap();
-                // Check constant U64 comparisons
                 if let (Some(lv), Some(rv)) =
                     (eval_const_u64(&lhs.node, env), eval_const_u64(&rhs.node, env))
                 {
@@ -1240,7 +4733,6 @@ fn eval_trivial_truth(expr: &Expr, env: &Env) -> TrivialTruth {
                         TrivialTruth::AlwaysFalse
                     };
                 }
-                // Unsigned U64 lower-bound tautologies/contradictions against 0
                 if let Some(0) = eval_const_u64(&rhs.node, env) {
                     match cmp {
                         CmpOp::Lt => return TrivialTruth::AlwaysFalse,
@@ -1255,7 +4747,6 @@ fn eval_trivial_truth(expr: &Expr, env: &Env) -> TrivialTruth {
                         _ => {}
                     }
                 }
-                // Unsigned U64 upper-bound tautologies/contradictions against u64::MAX
                 if let Some(u64::MAX) = eval_const_u64(&rhs.node, env) {
                     match cmp {
                         CmpOp::Gt => return TrivialTruth::AlwaysFalse,
@@ -1270,11 +4761,12 @@ fn eval_trivial_truth(expr: &Expr, env: &Env) -> TrivialTruth {
                         _ => {}
                     }
                 }
-                // Boolean constant equality
-                if let (TrivialTruth::AlwaysTrue | TrivialTruth::AlwaysFalse, TrivialTruth::AlwaysTrue | TrivialTruth::AlwaysFalse) =
-                    (eval_trivial_truth(&lhs.node, env), eval_trivial_truth(&rhs.node, env))
+                let lt = eval_trivial_truth(&lhs.node, env);
+                let rt = eval_trivial_truth(&rhs.node, env);
+                if matches!(lt, TrivialTruth::AlwaysTrue | TrivialTruth::AlwaysFalse)
+                    && matches!(rt, TrivialTruth::AlwaysTrue | TrivialTruth::AlwaysFalse)
                 {
-                    let same = eval_trivial_truth(&lhs.node, env) == eval_trivial_truth(&rhs.node, env);
+                    let same = lt == rt;
                     return match cmp {
                         CmpOp::Eq => {
                             if same {
@@ -1293,7 +4785,6 @@ fn eval_trivial_truth(expr: &Expr, env: &Env) -> TrivialTruth {
                         _ => TrivialTruth::Unknown,
                     };
                 }
-                // Reflexive comparisons on syntactically identical pure expressions
                 if expr_eq_structural(&lhs.node, &rhs.node) {
                     return match cmp {
                         CmpOp::Eq | CmpOp::Le | CmpOp::Ge => TrivialTruth::AlwaysTrue,
@@ -1310,13 +4801,15 @@ fn eval_trivial_truth(expr: &Expr, env: &Env) -> TrivialTruth {
 
 fn is_direct_contradiction(a: &Expr, b: &Expr) -> bool {
     if let Expr::Not(inner) = a
-        && expr_eq_structural(&inner.node, b) {
-            return true;
-        }
+        && expr_eq_structural(&inner.node, b)
+    {
+        return true;
+    }
     if let Expr::Not(inner) = b
-        && expr_eq_structural(a, &inner.node) {
-            return true;
-        }
+        && expr_eq_structural(a, &inner.node)
+    {
+        return true;
+    }
     if let (
         Expr::Binary {
             op: op1,
@@ -1329,18 +4822,19 @@ fn is_direct_contradiction(a: &Expr, b: &Expr) -> bool {
             rhs: r2,
         },
     ) = (a, b)
-        && let (Some(c1), Some(c2)) = (CmpOp::from_binop(*op1), CmpOp::from_binop(*op2)) {
-            let same_dir = expr_eq_structural(&l1.node, &l2.node)
-                && expr_eq_structural(&r1.node, &r2.node);
-            let rev_dir = expr_eq_structural(&l1.node, &r2.node)
-                && expr_eq_structural(&r1.node, &l2.node);
-            if same_dir && cmp_contradicts(c1, c2) {
-                return true;
-            }
-            if rev_dir && cmp_contradicts(c1, c2.flip()) {
-                return true;
-            }
+        && let (Some(c1), Some(c2)) = (CmpOp::from_binop(*op1), CmpOp::from_binop(*op2))
+    {
+        let same_dir =
+            expr_eq_structural(&l1.node, &l2.node) && expr_eq_structural(&r1.node, &r2.node);
+        let rev_dir =
+            expr_eq_structural(&l1.node, &r2.node) && expr_eq_structural(&r1.node, &l2.node);
+        if same_dir && cmp_contradicts(c1, c2) {
+            return true;
         }
+        if rev_dir && cmp_contradicts(c1, c2.flip()) {
+            return true;
+        }
+    }
     false
 }
 
@@ -1381,10 +4875,10 @@ fn is_direct_tautology_disjunction(a: &Expr, b: &Expr) -> bool {
     ) = (a, b)
         && let (Some(c1), Some(c2)) = (CmpOp::from_binop(*op1), CmpOp::from_binop(*op2))
     {
-        let same_dir = expr_eq_structural(&l1.node, &l2.node)
-            && expr_eq_structural(&r1.node, &r2.node);
-        let rev_dir = expr_eq_structural(&l1.node, &r2.node)
-            && expr_eq_structural(&r1.node, &l2.node);
+        let same_dir =
+            expr_eq_structural(&l1.node, &l2.node) && expr_eq_structural(&r1.node, &r2.node);
+        let rev_dir =
+            expr_eq_structural(&l1.node, &r2.node) && expr_eq_structural(&r1.node, &l2.node);
         if same_dir && cmp_exhaustive(c1, c2) {
             return true;
         }
@@ -1447,7 +4941,6 @@ fn check_guard_conjunction(
         }
     }
 
-    // Check pairwise contradictions across conjuncts.
     for i in 0..atoms.len() {
         for j in (i + 1)..atoms.len() {
             if is_direct_contradiction(&atoms[i].node, &atoms[j].node) {
@@ -1459,60 +4952,65 @@ fn check_guard_conjunction(
         }
     }
 
-    // Track simple U64 variable constant intervals [lo, hi] and disequalities x != c.
     let mut intervals: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     let mut neq_consts: Vec<(String, u64, Span)> = Vec::new();
     let mut neq_vars: Vec<(String, String, Span)> = Vec::new();
 
     for atom in &atoms {
         if let Expr::Binary { op, lhs, rhs } = &atom.node
-            && let Some(cmp) = CmpOp::from_binop(*op) {
-                match (&lhs.node, &rhs.node) {
-                    (Expr::Var(v), _) if eval_const_u64(&rhs.node, env).is_some() => {
-                        let c = eval_const_u64(&rhs.node, env).unwrap();
-                        apply_interval_bound(&mut intervals, &mut neq_consts, v, cmp, c, atom.span)?;
-                    }
-                    (_, Expr::Var(v)) if eval_const_u64(&lhs.node, env).is_some() => {
-                        let c = eval_const_u64(&lhs.node, env).unwrap();
-                        apply_interval_bound(
-                            &mut intervals,
-                            &mut neq_consts,
-                            v,
-                            cmp.flip(),
-                            c,
-                            atom.span,
-                        )?;
-                    }
-                    (Expr::Var(a), Expr::Var(b)) if cmp == CmpOp::Ne => {
-                        neq_vars.push((a.clone(), b.clone(), atom.span));
-                    }
-                    _ => {}
+            && let Some(cmp) = CmpOp::from_binop(*op)
+        {
+            match (&lhs.node, &rhs.node) {
+                (Expr::Var(v), _) if eval_const_u64(&rhs.node, env).is_some() => {
+                    let c = eval_const_u64(&rhs.node, env).unwrap();
+                    apply_interval_bound(&mut intervals, &mut neq_consts, v, cmp, c, atom.span)?;
                 }
+                (_, Expr::Var(v)) if eval_const_u64(&lhs.node, env).is_some() => {
+                    let c = eval_const_u64(&lhs.node, env).unwrap();
+                    apply_interval_bound(
+                        &mut intervals,
+                        &mut neq_consts,
+                        v,
+                        cmp.flip(),
+                        c,
+                        atom.span,
+                    )?;
+                }
+                (Expr::Var(a), Expr::Var(b)) if cmp == CmpOp::Ne => {
+                    neq_vars.push((a.clone(), b.clone(), atom.span));
+                }
+                _ => {}
             }
+        }
     }
 
     for (v, c, span) in neq_consts {
         if let Some(&(lo, hi)) = intervals.get(&v)
-            && lo == hi && lo == c {
-                return Err(SpecError::DeadGuard {
-                    span,
-                    message: format!(
-                        "'{kind}' guards pin '{v}' to {c} while also requiring '{v} != {c}'"
-                    ),
-                });
-            }
+            && lo == hi
+            && lo == c
+        {
+            return Err(SpecError::DeadGuard {
+                span,
+                message: format!(
+                    "'{kind}' guards pin '{v}' to {c} while also requiring '{v} != {c}'"
+                ),
+            });
+        }
     }
 
     for (a, b, span) in neq_vars {
         if let (Some(&(la, ha)), Some(&(lb, hb))) = (intervals.get(&a), intervals.get(&b))
-            && la == ha && lb == hb && la == lb {
-                return Err(SpecError::DeadGuard {
-                    span,
-                    message: format!(
-                        "'{kind}' guards pin both '{a}' and '{b}' to {la} while requiring '{a} != {b}'"
-                    ),
-                });
-            }
+            && la == ha
+            && lb == hb
+            && la == lb
+        {
+            return Err(SpecError::DeadGuard {
+                span,
+                message: format!(
+                    "'{kind}' guards pin both '{a}' and '{b}' to {la} while requiring '{a} != {b}'"
+                ),
+            });
+        }
     }
 
     if reject_all_tautology
@@ -1523,7 +5021,7 @@ fn check_guard_conjunction(
     {
         return Err(SpecError::VacuousSpec {
             span: clauses[0].span,
-            message: format!("all '{kind}' clauses are trivially true (no invalid output witness)"),
+            message: format!("all '{kind}' clauses are trivially true (vacuous specification)"),
         });
     }
 
@@ -1549,25 +5047,25 @@ fn apply_interval_bound(
             return Ok(());
         }
         CmpOp::Lt => {
-            if c == 0 {
+            let Some(upper) = c.checked_sub(1) else {
                 return Err(SpecError::DeadGuard {
                     span,
-                    message: format!("unsigned guard '{var} < 0' is unsatisfiable"),
+                    message: format!("unsatisfiable U64 bound '{var} < 0'"),
                 });
-            }
-            entry.1 = entry.1.min(c - 1);
+            };
+            entry.1 = entry.1.min(upper);
         }
         CmpOp::Le => {
             entry.1 = entry.1.min(c);
         }
         CmpOp::Gt => {
-            if c == u64::MAX {
+            let Some(lower) = c.checked_add(1) else {
                 return Err(SpecError::DeadGuard {
                     span,
-                    message: format!("unsigned guard '{var} > u64::MAX' is unsatisfiable"),
+                    message: format!("unsatisfiable U64 bound '{var} > {}'", u64::MAX),
                 });
-            }
-            entry.0 = entry.0.max(c + 1);
+            };
+            entry.0 = entry.0.max(lower);
         }
         CmpOp::Ge => {
             entry.0 = entry.0.max(c);
@@ -1576,1390 +5074,11 @@ fn apply_interval_bound(
     if entry.0 > entry.1 {
         return Err(SpecError::DeadGuard {
             span,
-            message: format!("guards on '{var}' leave an empty interval"),
+            message: format!(
+                "contradictory bounds on '{var}': lower bound {} exceeds upper bound {}",
+                entry.0, entry.1
+            ),
         });
     }
     Ok(())
-}
-
-fn verify_lowered_non_vacuity(lowered: &LoweredSpec, span: Span) -> Result<(), SpecError> {
-    match lowered {
-        LoweredSpec::Pure {
-            min_len, max_len, ..
-        } => {
-            if *min_len == 0 || *min_len > *max_len || *max_len > MAX_ARRAY_LEN {
-                return Err(SpecError::InvalidDomain {
-                    span,
-                    message: format!(
-                        "pure spec domain [{min_len}..{max_len}] violates 1 <= min_len <= max_len <= {MAX_ARRAY_LEN}"
-                    ),
-                });
-            }
-        }
-        LoweredSpec::Machine { task, .. } => match task {
-            MachineTask::Seats { cap } => {
-                if *cap == 0 || *cap > MAX_SEATS_CAP {
-                    return Err(SpecError::InvalidDomain {
-                        span,
-                        message: format!(
-                            "seats capacity ({cap}) must satisfy 1 <= cap <= {MAX_SEATS_CAP}"
-                        ),
-                    });
-                }
-            }
-            MachineTask::Ledger { accounts } => {
-                if *accounts < MIN_LEDGER_ACCOUNTS || *accounts > MAX_LEDGER_ACCOUNTS {
-                    return Err(SpecError::InvalidDomain {
-                        span,
-                        message: format!(
-                            "ledger accounts ({accounts}) must satisfy {MIN_LEDGER_ACCOUNTS} <= accounts <= {MAX_LEDGER_ACCOUNTS}"
-                        ),
-                    });
-                }
-            }
-        },
-    }
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// Structural AST Lowering (purely by clause shape, NEVER by spec/file name!)
-// ---------------------------------------------------------------------------
-
-fn lower_pure_spec(
-    spec: &PureSpec,
-    inputs: &[(String, Type)],
-    output: (&str, Type),
-    budget: BudgetSpec,
-) -> Result<Option<LoweredSpec>, SpecError> {
-    let mut conjuncts: Vec<&Spanned<Expr>> = Vec::new();
-    for e in &spec.ensures {
-        flatten_and(e, &mut conjuncts);
-    }
-    let explicit_tie = spec.ties.first().map(|t| TiePolicy::from(t.node));
-
-    // Single-array input families: SumMod64, Argmin, Argmax
-    if inputs.len() == 1
-        && let (arr, Type::ArrayU64 { min_len, max_len }) = (&inputs[0].0, inputs[0].1)
-            && output.1 == Type::U64 {
-                if explicit_tie.is_none() && match_sum_mod64(&conjuncts, arr, output.0) {
-                    return Ok(Some(LoweredSpec::Pure {
-                        name: spec.name.node.clone(),
-                        min_len,
-                        max_len,
-                        task: PureTask::SumMod64,
-                        budget,
-                    }));
-                }
-                if let Some(task) = match_argmin_or_argmax(&conjuncts, arr, output.0, explicit_tie) {
-                    return Ok(Some(LoweredSpec::Pure {
-                        name: spec.name.node.clone(),
-                        min_len,
-                        max_len,
-                        task,
-                        budget,
-                    }));
-                }
-            }
-
-    // Array + scalar U64 input families: Contains, CountPred, FirstIndex
-    if inputs.len() == 2 {
-        let pair = match (inputs[0].1, inputs[1].1) {
-            (Type::ArrayU64 { min_len, max_len }, Type::U64) => {
-                Some((inputs[0].0.as_str(), min_len, max_len, inputs[1].0.as_str()))
-            }
-            (Type::U64, Type::ArrayU64 { min_len, max_len }) => {
-                Some((inputs[1].0.as_str(), min_len, max_len, inputs[0].0.as_str()))
-            }
-            _ => None,
-        };
-        if let Some((arr, min_len, max_len, scalar)) = pair {
-            if output.1 == Type::Bool && explicit_tie.is_none()
-                && let Some(op) = match_contains(&conjuncts, arr, scalar, output.0) {
-                    return Ok(Some(LoweredSpec::Pure {
-                        name: spec.name.node.clone(),
-                        min_len,
-                        max_len,
-                        task: PureTask::Contains(op),
-                        budget,
-                    }));
-                }
-            if output.1 == Type::U64 {
-                if explicit_tie.is_none()
-                    && let Some(op) = match_contains_u64(&conjuncts, arr, scalar, output.0) {
-                        return Ok(Some(LoweredSpec::Pure {
-                            name: spec.name.node.clone(),
-                            min_len,
-                            max_len,
-                            task: PureTask::Contains(op),
-                            budget,
-                        }));
-                    }
-                if explicit_tie.is_none()
-                    && let Some(op) = match_count_pred(&conjuncts, arr, scalar, output.0) {
-                        return Ok(Some(LoweredSpec::Pure {
-                            name: spec.name.node.clone(),
-                            min_len,
-                            max_len,
-                            task: PureTask::CountPred(op),
-                            budget,
-                        }));
-                    }
-                if matches!(explicit_tie, None | Some(TiePolicy::Smallest))
-                    && let Some(op) = match_first_index(&conjuncts, arr, scalar, output.0) {
-                        return Ok(Some(LoweredSpec::Pure {
-                            name: spec.name.node.clone(),
-                            min_len,
-                            max_len,
-                            task: PureTask::FirstIndex(op),
-                            budget,
-                        }));
-                    }
-            }
-        }
-    }
-
-    Ok(None)
-}
-
-fn is_var(expr: &Expr, name: &str) -> bool {
-    matches!(expr, Expr::Var(v) if v == name)
-}
-
-fn is_zero(expr: &Expr) -> bool {
-    matches!(expr, Expr::Int(0))
-}
-
-fn is_len(expr: &Expr, arr: &str) -> bool {
-    matches!(expr, Expr::Len(a) if a.node == arr)
-}
-
-fn is_arr_idx(expr: &Expr, arr: &str, idx_var: &str) -> bool {
-    matches!(expr, Expr::Index { array, index } if array.node == arr && is_var(&index.node, idx_var))
-}
-
-fn is_var_cmp(expr: &Expr, lhs_fn: impl Fn(&Expr) -> bool, rhs_fn: impl Fn(&Expr) -> bool) -> Option<CmpOp> {
-    if let Expr::Binary { op, lhs, rhs } = expr {
-        let cmp = CmpOp::from_binop(*op)?;
-        if lhs_fn(&lhs.node) && rhs_fn(&rhs.node) {
-            return Some(cmp);
-        }
-        if rhs_fn(&lhs.node) && lhs_fn(&rhs.node) {
-            return Some(cmp.flip());
-        }
-    }
-    None
-}
-
-fn match_arr_cmp_scalar(expr: &Expr, arr: &str, idx_var: &str, scalar: &str) -> Option<CmpOp> {
-    if let Expr::Not(inner) = expr {
-        return match_arr_cmp_scalar(&inner.node, arr, idx_var, scalar).map(CmpOp::negate);
-    }
-    is_var_cmp(
-        expr,
-        |e| is_arr_idx(e, arr, idx_var),
-        |e| is_var(e, scalar),
-    )
-}
-
-fn match_arr_elem_cmp(expr: &Expr, arr: &str, idx1: &str, idx2: &str) -> Option<CmpOp> {
-    if let Expr::Not(inner) = expr {
-        return match_arr_elem_cmp(&inner.node, arr, idx1, idx2).map(CmpOp::negate);
-    }
-    is_var_cmp(
-        expr,
-        |e| is_arr_idx(e, arr, idx1),
-        |e| is_arr_idx(e, arr, idx2),
-    )
-}
-
-fn set_once<T: PartialEq>(slot: &mut Option<T>, val: T) -> bool {
-    match slot {
-        Some(prev) => *prev == val,
-        None => {
-            *slot = Some(val);
-            true
-        }
-    }
-}
-
-fn is_add_of(expr: &Expr, a_fn: impl Fn(&Expr) -> bool, b_fn: impl Fn(&Expr) -> bool) -> bool {
-    matches!(
-        expr,
-        Expr::Binary { op: BinOp::Add, lhs, rhs }
-            if (a_fn(&lhs.node) && b_fn(&rhs.node)) || (b_fn(&lhs.node) && a_fn(&rhs.node))
-    )
-}
-
-fn is_var_plus_one(expr: &Expr, name: &str) -> bool {
-    is_add_of(expr, |e| is_var(e, name), |e| matches!(e, Expr::Int(1)))
-}
-
-fn match_sum_mod64(conjuncts: &[&Spanned<Expr>], arr: &str, out: &str) -> bool {
-    if conjuncts.is_empty() {
-        return false;
-    }
-    conjuncts.iter().all(|c| {
-        matches!(
-            &c.node,
-            Expr::Binary { op: BinOp::Eq, lhs, rhs }
-                if (is_var(&lhs.node, out) && matches!(&rhs.node, Expr::Sum(a) if a.node == arr))
-                    || (is_var(&rhs.node, out) && matches!(&lhs.node, Expr::Sum(a) if a.node == arr))
-        )
-    })
-}
-
-fn match_argmin_or_argmax(
-    conjuncts: &[&Spanned<Expr>],
-    arr: &str,
-    out: &str,
-    explicit_tie: Option<TiePolicy>,
-) -> Option<PureTask> {
-    let mut has_bound = false;
-    let mut direction: Option<bool> = None; // Some(true) = argmin, Some(false) = argmax
-    let mut inferred_tie: Option<TiePolicy> = None;
-    let mut tie_strict_cmps: Vec<CmpOp> = Vec::new();
-
-    for c in conjuncts {
-        // out < len(arr)
-        if is_var_cmp(&c.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Lt) {
-            has_bound = true;
-            continue;
-        }
-        // forall j in 0..len(arr): xs[out] <= xs[j]  (or >= for argmax)
-        if let Expr::Forall { var, lo, hi, body } = &c.node {
-            let j = var.node.as_str();
-            if is_zero(&lo.node) && is_len(&hi.node, arr) {
-                match match_arr_elem_cmp(&body.node, arr, out, j) {
-                    Some(CmpOp::Le) => {
-                        if !set_once(&mut direction, true) {
-                            return None;
-                        }
-                        continue;
-                    }
-                    Some(CmpOp::Ge) => {
-                        if !set_once(&mut direction, false) {
-                            return None;
-                        }
-                        continue;
-                    }
-                    _ => {}
-                }
-                // Optional tie-breaking clause:
-                // forall j in 0..len(arr): (xs[j] == xs[out] -> out <= j)  [smallest]
-                // or (xs[j] == xs[out] -> j <= out) [largest]
-                if let Expr::Binary {
-                    op: BinOp::Implies,
-                    lhs,
-                    rhs,
-                } = &body.node
-                    && match_arr_elem_cmp(&lhs.node, arr, out, j) == Some(CmpOp::Eq) {
-                        match is_var_cmp(&rhs.node, |e| is_var(e, out), |e| is_var(e, j)) {
-                            Some(CmpOp::Le) => {
-                                if !set_once(&mut inferred_tie, TiePolicy::Smallest) {
-                                    return None;
-                                }
-                                continue;
-                            }
-                            Some(CmpOp::Ge) => {
-                                if !set_once(&mut inferred_tie, TiePolicy::Largest) {
-                                    return None;
-                                }
-                                continue;
-                            }
-                            _ => {}
-                        }
-                    }
-            }
-            // forall j in 0..out: xs[out] < xs[j] (argmin smallest) / xs[out] > xs[j] (argmax smallest) / xs[j] != xs[out]
-            if is_zero(&lo.node)
-                && is_var(&hi.node, out)
-                && let Some(op @ (CmpOp::Lt | CmpOp::Gt | CmpOp::Ne)) =
-                    match_arr_elem_cmp(&body.node, arr, out, j)
-            {
-                if !set_once(&mut inferred_tie, TiePolicy::Smallest) {
-                    return None;
-                }
-                tie_strict_cmps.push(op);
-                continue;
-            }
-            // forall j in out + 1..len(arr): xs[out] < xs[j] / xs[out] > xs[j] / xs[j] != xs[out]
-            if is_var_plus_one(&lo.node, out)
-                && is_len(&hi.node, arr)
-                && let Some(op @ (CmpOp::Lt | CmpOp::Gt | CmpOp::Ne)) =
-                    match_arr_elem_cmp(&body.node, arr, out, j)
-            {
-                if !set_once(&mut inferred_tie, TiePolicy::Largest) {
-                    return None;
-                }
-                tie_strict_cmps.push(op);
-                continue;
-            }
-        }
-        // Unrecognized ensure clause -> do not misclassify!
-        return None;
-    }
-
-    if !has_bound {
-        return None;
-    }
-    let is_min = direction?;
-    for op in tie_strict_cmps {
-        let valid = if is_min {
-            matches!(op, CmpOp::Lt | CmpOp::Ne)
-        } else {
-            matches!(op, CmpOp::Gt | CmpOp::Ne)
-        };
-        if !valid {
-            return None;
-        }
-    }
-    let tie = match (explicit_tie, inferred_tie) {
-        (Some(e), Some(i)) if e != i => return None,
-        (Some(e), _) => e,
-        (None, Some(i)) => i,
-        (None, None) => TiePolicy::Any,
-    };
-    Some(if is_min {
-        PureTask::Argmin(tie)
-    } else {
-        PureTask::Argmax(tie)
-    })
-}
-
-fn match_exists_over_full_array(expr: &Expr, arr: &str, scalar: &str) -> Option<CmpOp> {
-    match expr {
-        Expr::Exists { var, lo, hi, body } if is_zero(&lo.node) && is_len(&hi.node, arr) => {
-            match_arr_cmp_scalar(&body.node, arr, &var.node, scalar)
-        }
-        Expr::Not(inner) => match &inner.node {
-            Expr::Forall { var, lo, hi, body } if is_zero(&lo.node) && is_len(&hi.node, arr) => {
-                match_arr_cmp_scalar(&body.node, arr, &var.node, scalar).map(CmpOp::negate)
-            }
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn match_forall_not_over_range(
-    expr: &Expr,
-    arr: &str,
-    scalar: &str,
-    hi_match: impl Fn(&Expr) -> bool,
-) -> Option<CmpOp> {
-    match expr {
-        Expr::Forall { var, lo, hi, body } if is_zero(&lo.node) && hi_match(&hi.node) => {
-            match_arr_cmp_scalar(&body.node, arr, &var.node, scalar).map(CmpOp::negate)
-        }
-        Expr::Not(inner) => match &inner.node {
-            Expr::Exists { var, lo, hi, body } if is_zero(&lo.node) && hi_match(&hi.node) => {
-                match_arr_cmp_scalar(&body.node, arr, &var.node, scalar)
-            }
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn is_var_eq_u64(expr: &Expr, name: &str, val: u64) -> bool {
-    matches!(
-        expr,
-        Expr::Binary { op: BinOp::Eq, lhs, rhs }
-            if (is_var(&lhs.node, name) && matches!(rhs.node, Expr::Int(v) if v == val))
-                || (is_var(&rhs.node, name) && matches!(lhs.node, Expr::Int(v) if v == val))
-    )
-}
-
-fn is_bool_u64_bound(expr: &Expr, name: &str) -> bool {
-    if matches!(
-        is_var_cmp(expr, |e| is_var(e, name), |e| matches!(e, Expr::Int(1))),
-        Some(CmpOp::Le)
-    ) || matches!(
-        is_var_cmp(expr, |e| is_var(e, name), |e| matches!(e, Expr::Int(2))),
-        Some(CmpOp::Lt)
-    ) {
-        return true;
-    }
-    matches!(
-        expr,
-        Expr::Binary { op: BinOp::Or, lhs, rhs }
-            if (is_var_eq_u64(&lhs.node, name, 0) && is_var_eq_u64(&rhs.node, name, 1))
-                || (is_var_eq_u64(&lhs.node, name, 1) && is_var_eq_u64(&rhs.node, name, 0))
-    )
-}
-
-fn match_contains_u64(
-    conjuncts: &[&Spanned<Expr>],
-    arr: &str,
-    scalar: &str,
-    out: &str,
-) -> Option<CmpOp> {
-    if conjuncts.len() != 2 {
-        return None;
-    }
-    let mut has_bound = false;
-    let mut matched_op = None;
-    for c in conjuncts {
-        if is_bool_u64_bound(&c.node, out) {
-            has_bound = true;
-            continue;
-        }
-        if let Expr::Binary {
-            op: BinOp::Iff | BinOp::Eq,
-            lhs,
-            rhs,
-        } = &c.node
-        {
-            if is_var_eq_u64(&lhs.node, out, 1) {
-                matched_op = match_exists_over_full_array(&rhs.node, arr, scalar);
-            } else if is_var_eq_u64(&rhs.node, out, 1) {
-                matched_op = match_exists_over_full_array(&lhs.node, arr, scalar);
-            } else if is_var_eq_u64(&lhs.node, out, 0) {
-                matched_op = match_forall_not_over_range(&rhs.node, arr, scalar, |e| is_len(e, arr));
-            } else if is_var_eq_u64(&rhs.node, out, 0) {
-                matched_op = match_forall_not_over_range(&lhs.node, arr, scalar, |e| is_len(e, arr));
-            }
-        }
-    }
-    if has_bound { matched_op } else { None }
-}
-
-fn match_contains(conjuncts: &[&Spanned<Expr>], arr: &str, scalar: &str, out: &str) -> Option<CmpOp> {
-    if conjuncts.len() == 1
-        && let Expr::Binary {
-            op: BinOp::Iff | BinOp::Eq,
-            lhs,
-            rhs,
-        } = &conjuncts[0].node
-        {
-            if is_var(&lhs.node, out) {
-                return match_exists_over_full_array(&rhs.node, arr, scalar);
-            }
-            if is_var(&rhs.node, out) {
-                return match_exists_over_full_array(&lhs.node, arr, scalar);
-            }
-            if let Expr::Not(inner) = &lhs.node
-                && is_var(&inner.node, out) {
-                    return match_forall_not_over_range(&rhs.node, arr, scalar, |e| is_len(e, arr));
-                }
-            if let Expr::Not(inner) = &rhs.node
-                && is_var(&inner.node, out) {
-                    return match_forall_not_over_range(&lhs.node, arr, scalar, |e| is_len(e, arr));
-                }
-        }
-    if conjuncts.len() == 2 {
-        let mut forward = None;
-        let mut backward = None;
-        for c in conjuncts {
-            if let Expr::Binary {
-                op: BinOp::Implies,
-                lhs,
-                rhs,
-            } = &c.node
-            {
-                if is_var(&lhs.node, out) {
-                    forward = match_exists_over_full_array(&rhs.node, arr, scalar);
-                } else if is_var(&rhs.node, out) {
-                    backward = match_exists_over_full_array(&lhs.node, arr, scalar);
-                }
-            }
-        }
-        if forward.is_some() && forward == backward {
-            return forward;
-        }
-    }
-    None
-}
-
-fn match_count_pred(
-    conjuncts: &[&Spanned<Expr>],
-    arr: &str,
-    scalar: &str,
-    out: &str,
-) -> Option<CmpOp> {
-    let mut found_op: Option<CmpOp> = None;
-    for c in conjuncts {
-        // Optional redundant bound `out <= len(arr)`
-        if is_var_cmp(&c.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Le) {
-            continue;
-        }
-        if let Expr::Binary {
-            op: BinOp::Eq,
-            lhs,
-            rhs,
-        } = &c.node
-        {
-            let count_expr = if is_var(&lhs.node, out) {
-                &rhs.node
-            } else if is_var(&rhs.node, out) {
-                &lhs.node
-            } else {
-                return None;
-            };
-            if let Expr::Count { var, lo, hi, body } = count_expr
-                && is_zero(&lo.node) && is_len(&hi.node, arr) {
-                    let op = match_arr_cmp_scalar(&body.node, arr, &var.node, scalar)?;
-                    if let Some(prev) = found_op
-                        && prev != op {
-                            return None;
-                        }
-                    found_op = Some(op);
-                    continue;
-                }
-        }
-        return None;
-    }
-    found_op
-}
-
-fn match_first_index_hit_branch(expr: &Spanned<Expr>, arr: &str, scalar: &str, out: &str) -> Option<CmpOp> {
-    let mut parts = Vec::new();
-    flatten_and(expr, &mut parts);
-    let mut has_lt = false;
-    let mut hit_op: Option<CmpOp> = None;
-    let mut prefix_op: Option<CmpOp> = None;
-
-    for p in parts {
-        if is_var_cmp(&p.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Lt) {
-            has_lt = true;
-            continue;
-        }
-        if let Some(op) = match_arr_cmp_scalar(&p.node, arr, out, scalar) {
-            if !set_once(&mut hit_op, op) {
-                return None;
-            }
-            continue;
-        }
-        if let Some(op) = match_forall_not_over_range(&p.node, arr, scalar, |e| is_var(e, out)) {
-            if !set_once(&mut prefix_op, op) {
-                return None;
-            }
-            continue;
-        }
-        return None;
-    }
-    if has_lt && hit_op.is_some() && hit_op == prefix_op {
-        hit_op
-    } else {
-        None
-    }
-}
-
-fn match_first_index_miss_branch(expr: &Spanned<Expr>, arr: &str, scalar: &str, out: &str) -> Option<CmpOp> {
-    let mut parts = Vec::new();
-    flatten_and(expr, &mut parts);
-    let mut has_eq = false;
-    let mut miss_op: Option<CmpOp> = None;
-
-    for p in parts {
-        if is_var_cmp(&p.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Eq) {
-            has_eq = true;
-            continue;
-        }
-        if let Some(op) = match_forall_not_over_range(&p.node, arr, scalar, |e| is_len(e, arr)) {
-            if !set_once(&mut miss_op, op) {
-                return None;
-            }
-            continue;
-        }
-        return None;
-    }
-    if has_eq {
-        miss_op
-    } else {
-        None
-    }
-}
-
-fn match_first_index(
-    conjuncts: &[&Spanned<Expr>],
-    arr: &str,
-    scalar: &str,
-    out: &str,
-) -> Option<CmpOp> {
-    // Form A: disjunction `(hit) || (miss)` with optional `out <= len(arr)`
-    {
-        let mut disj_op: Option<CmpOp> = None;
-        let mut all_ok = true;
-        for c in conjuncts {
-            if is_var_cmp(&c.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Le) {
-                continue;
-            }
-            if let Expr::Binary {
-                op: BinOp::Or,
-                lhs,
-                rhs,
-            } = &c.node
-            {
-                if let (Some(op1), Some(op2)) = (
-                    match_first_index_hit_branch(lhs, arr, scalar, out),
-                    match_first_index_miss_branch(rhs, arr, scalar, out),
-                )
-                    && op1 == op2
-                {
-                    if !set_once(&mut disj_op, op1) {
-                        all_ok = false;
-                        break;
-                    }
-                    continue;
-                }
-                if let (Some(op1), Some(op2)) = (
-                    match_first_index_miss_branch(lhs, arr, scalar, out),
-                    match_first_index_hit_branch(rhs, arr, scalar, out),
-                )
-                    && op1 == op2
-                {
-                    if !set_once(&mut disj_op, op1) {
-                        all_ok = false;
-                        break;
-                    }
-                    continue;
-                }
-            }
-            all_ok = false;
-            break;
-        }
-        if all_ok
-            && let Some(op) = disj_op {
-                return Some(op);
-            }
-    }
-
-    // Form B: factored clauses
-    // - explicit bound: `out <= len(arr)` (required unless bidirectional `<->` covers BOTH `out < len(arr)` and `out == len(arr)`)
-    // - hit/miss link: (out < len(arr)) <-> exists j in 0..len(arr): pred(j)
-    //   OR (out == len(arr)) <-> forall j in 0..len(arr): !pred(j)
-    //   OR (exists j in 0..len(arr): pred(j)) -> out < len(arr)
-    // - hit property: (out < len(arr)) -> pred(out)  OR  out == len(arr) || pred(out)
-    // - minimality: forall j in 0..out: !pred(j)
-    let mut has_le_bound = false;
-    let mut has_lt_iff = false;
-    let mut has_eq_iff = false;
-    let mut exists_op: Option<CmpOp> = None;
-    let mut hit_prop_op: Option<CmpOp> = None;
-    let mut prefix_op: Option<CmpOp> = None;
-
-    for c in conjuncts {
-        if is_var_cmp(&c.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Le) {
-            has_le_bound = true;
-            continue;
-        }
-        // Minimality: forall j in 0..out: !pred(j)
-        if let Some(op) = match_forall_not_over_range(&c.node, arr, scalar, |e| is_var(e, out)) {
-            if !set_once(&mut prefix_op, op) {
-                return None;
-            }
-            continue;
-        }
-        // Minimality variant: forall j in 0..len(arr): (j < out -> !pred(j))
-        if let Expr::Forall { var, lo, hi, body } = &c.node
-            && is_zero(&lo.node) && is_len(&hi.node, arr)
-                && let Expr::Binary {
-                    op: BinOp::Implies,
-                    lhs,
-                    rhs,
-                } = &body.node
-                    && is_var_cmp(&lhs.node, |e| is_var(e, &var.node), |e| is_var(e, out))
-                        == Some(CmpOp::Lt)
-                        && let Some(op) =
-                            match_arr_cmp_scalar(&rhs.node, arr, &var.node, scalar).map(CmpOp::negate)
-                        {
-                            if !set_once(&mut prefix_op, op) {
-                                return None;
-                            }
-                            continue;
-                        }
-        // Hit/miss equivalence via <-> or ==
-        if let Expr::Binary {
-            op: BinOp::Iff | BinOp::Eq,
-            lhs,
-            rhs,
-        } = &c.node
-        {
-            if is_var_cmp(&lhs.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Lt)
-                && let Some(op) = match_exists_over_full_array(&rhs.node, arr, scalar) {
-                    if !set_once(&mut exists_op, op) {
-                        return None;
-                    }
-                    has_lt_iff = true;
-                    continue;
-                }
-            if is_var_cmp(&rhs.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Lt)
-                && let Some(op) = match_exists_over_full_array(&lhs.node, arr, scalar) {
-                    if !set_once(&mut exists_op, op) {
-                        return None;
-                    }
-                    has_lt_iff = true;
-                    continue;
-                }
-            if is_var_cmp(&lhs.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Eq)
-                && let Some(op) =
-                    match_forall_not_over_range(&rhs.node, arr, scalar, |e| is_len(e, arr))
-                {
-                    if !set_once(&mut exists_op, op) {
-                        return None;
-                    }
-                    has_eq_iff = true;
-                    continue;
-                }
-            if is_var_cmp(&rhs.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Eq)
-                && let Some(op) =
-                    match_forall_not_over_range(&lhs.node, arr, scalar, |e| is_len(e, arr))
-                {
-                    if !set_once(&mut exists_op, op) {
-                        return None;
-                    }
-                    has_eq_iff = true;
-                    continue;
-                }
-        }
-        // Hit property or implication
-        if let Expr::Binary {
-            op: BinOp::Implies,
-            lhs,
-            rhs,
-        } = &c.node
-        {
-            if is_var_cmp(&lhs.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Lt)
-                && let Some(op) = match_arr_cmp_scalar(&rhs.node, arr, out, scalar) {
-                    if !set_once(&mut hit_prop_op, op) {
-                        return None;
-                    }
-                    continue;
-                }
-            if is_var_cmp(&rhs.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Lt)
-                && let Some(op) = match_exists_over_full_array(&lhs.node, arr, scalar) {
-                    if !set_once(&mut exists_op, op) {
-                        return None;
-                    }
-                    continue;
-                }
-            if is_var_cmp(&lhs.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Eq)
-                && let Some(op) =
-                    match_forall_not_over_range(&rhs.node, arr, scalar, |e| is_len(e, arr))
-                {
-                    if !set_once(&mut exists_op, op) {
-                        return None;
-                    }
-                    continue;
-                }
-        }
-        // Hit property via disjunction: `out == len(arr) || pred(out)` or `!(out < len(arr)) || pred(out)`
-        if let Expr::Binary {
-            op: BinOp::Or,
-            lhs,
-            rhs,
-        } = &c.node
-        {
-            let lhs_is_miss = is_var_cmp(&lhs.node, |e| is_var(e, out), |e| is_len(e, arr))
-                == Some(CmpOp::Eq)
-                || matches!(&lhs.node, Expr::Not(i) if is_var_cmp(&i.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Lt));
-            let rhs_is_miss = is_var_cmp(&rhs.node, |e| is_var(e, out), |e| is_len(e, arr))
-                == Some(CmpOp::Eq)
-                || matches!(&rhs.node, Expr::Not(i) if is_var_cmp(&i.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Lt));
-            if lhs_is_miss
-                && let Some(op) = match_arr_cmp_scalar(&rhs.node, arr, out, scalar) {
-                    if !set_once(&mut hit_prop_op, op) {
-                        return None;
-                    }
-                    continue;
-                }
-            if rhs_is_miss
-                && let Some(op) = match_arr_cmp_scalar(&lhs.node, arr, out, scalar) {
-                    if !set_once(&mut hit_prop_op, op) {
-                        return None;
-                    }
-                    continue;
-                }
-        }
-        return None;
-    }
-
-    let bound_covered = has_le_bound || (has_lt_iff && has_eq_iff);
-    if bound_covered && exists_op.is_some() && exists_op == hit_prop_op && hit_prop_op == prefix_op {
-        exists_op
-    } else {
-        None
-    }
-}
-
-fn lower_machine_spec(
-    spec: &MachineSpec,
-    states: &[(String, Durability, Type, Option<&Spanned<Expr>>)],
-    params: &HashMap<String, u64>,
-    budget: BudgetSpec,
-) -> Result<Option<LoweredSpec>, SpecError> {
-    if states.len() != 1 {
-        return Ok(None);
-    }
-    let (state_name, durability, state_ty, init) = &states[0];
-
-    // 1. Seats machine pattern: 1 Bitset<W> state + 2 handlers (reserve, release)
-    if let Type::Bitset { width } = *state_ty
-        && let Some(cap) =
-            match_seats_machine(spec, state_name, *durability, *init, width, params)?
-    {
-        return Ok(Some(LoweredSpec::Machine {
-            name: spec.name.node.clone(),
-            task: MachineTask::Seats { cap },
-            budget,
-        }));
-    }
-
-    // 2. Ledger machine pattern: 1 fixed-length Array<U64>[N] state + 1 3-arg transfer handler
-    if let Type::ArrayU64 { min_len, max_len } = *state_ty
-        && min_len == max_len
-        && let Some(accounts) =
-            match_ledger_machine(spec, state_name, *durability, *init, min_len, params)?
-    {
-        return Ok(Some(LoweredSpec::Machine {
-            name: spec.name.node.clone(),
-            task: MachineTask::Ledger { accounts },
-            budget,
-        }));
-    }
-
-    Ok(None)
-}
-
-fn eval_const_from_params(expr: &Expr, params: &HashMap<String, u64>, arr_len: Option<(&str, u64)>) -> Option<u64> {
-    match expr {
-        Expr::Int(v) => Some(*v),
-        Expr::Var(name) => params.get(name).copied(),
-        Expr::Len(ident) => arr_len.and_then(|(a, n)| (a == ident.node).then_some(n)),
-        _ => None,
-    }
-}
-
-fn is_bit_call(expr: &Expr, state: &str, idx_var: &str) -> bool {
-    matches!(
-        expr,
-        Expr::Bit { target, index } if is_var(&target.node, state) && is_var(&index.node, idx_var)
-    )
-}
-
-fn is_not_bit_call(expr: &Expr, state: &str, idx_var: &str) -> bool {
-    match expr {
-        Expr::Not(inner) => is_bit_call(&inner.node, state, idx_var),
-        Expr::Binary {
-            op: BinOp::Eq,
-            lhs,
-            rhs,
-        } => {
-            (is_bit_call(&lhs.node, state, idx_var) && matches!(rhs.node, Expr::Bool(false)))
-                || (is_bit_call(&rhs.node, state, idx_var) && matches!(lhs.node, Expr::Bool(false)))
-        }
-        _ => false,
-    }
-}
-
-fn match_seats_machine(
-    spec: &MachineSpec,
-    state_name: &str,
-    durability: Durability,
-    init: Option<&Spanned<Expr>>,
-    bitset_width: u64,
-    params: &HashMap<String, u64>,
-) -> Result<Option<u64>, SpecError> {
-    if durability != Durability::Durable {
-        return Ok(None);
-    }
-    if let Some(init_expr) = init
-        && !matches!(init_expr.node, Expr::Int(0))
-    {
-        return Ok(None);
-    }
-    if spec.handlers.len() != 2 {
-        return Ok(None);
-    }
-
-    // Require canonical ABI handler order: reserve FIRST (cmd = 0), release SECOND (cmd = 1).
-    let reserve_h = &spec.handlers[0];
-    let release_h = &spec.handlers[1];
-
-    if !(reserve_h.params.is_empty() && matches!(reserve_h.ok_type.node, TypeExpr::U64)) {
-        return Ok(None);
-    }
-    if !(release_h.params.len() == 1
-        && matches!(release_h.params[0].ty.node, TypeExpr::U64)
-        && matches!(release_h.ok_type.node, TypeExpr::Unit))
-    {
-        return Ok(None);
-    }
-
-    // Reserve pattern (cmd = 0):
-    //   optional single `require exists s in 0..cap: !bit(state, s)`
-    //   EXACTLY ONE `pick s in 0..cap where !bit(state, s) tie smallest`
-    //   EXACTLY ONE `next state = set_bit(state, s)`
-    //   EXACTLY ONE `reply ok(s)` as the LAST semantic statement
-    let (rcap, rspan) = {
-        let mut reqs: Vec<&Spanned<Expr>> = Vec::new();
-        let mut picked: Option<(String, u64, Span)> = None;
-        let mut has_set = false;
-        let mut has_reply = false;
-        for stmt in &reserve_h.body {
-            match stmt {
-                HandlerStmt::Require(e) => {
-                    if has_reply {
-                        return Ok(None);
-                    }
-                    flatten_and(e, &mut reqs);
-                }
-                HandlerStmt::Pick {
-                    var,
-                    lo,
-                    hi,
-                    pred,
-                    tie,
-                    span,
-                } => {
-                    if has_reply || picked.is_some() {
-                        return Ok(None);
-                    }
-                    if *tie != Some(PickTiePolicy::Smallest) {
-                        return Ok(None);
-                    }
-                    if !is_zero(&lo.node) || !is_not_bit_call(&pred.node, state_name, &var.node) {
-                        return Ok(None);
-                    }
-                    let Some(cap) = eval_const_from_params(&hi.node, params, None) else {
-                        return Ok(None);
-                    };
-                    picked = Some((var.node.clone(), cap, *span));
-                }
-                HandlerStmt::Next { target, value, .. } => {
-                    if has_reply || has_set {
-                        return Ok(None);
-                    }
-                    let (Some((pick_var, _, _)), LValue::Var(lhs)) = (&picked, target) else {
-                        return Ok(None);
-                    };
-                    if lhs.node != state_name {
-                        return Ok(None);
-                    }
-                    let Expr::SetBit { target: bt, index } = &value.node else {
-                        return Ok(None);
-                    };
-                    if !is_var(&bt.node, state_name) || !is_var(&index.node, pick_var) {
-                        return Ok(None);
-                    }
-                    has_set = true;
-                }
-                HandlerStmt::Reply {
-                    kind: ReplyKind::Ok(expr),
-                    ..
-                } => {
-                    if has_reply {
-                        return Ok(None);
-                    }
-                    let Some((pick_var, _, _)) = &picked else {
-                        return Ok(None);
-                    };
-                    if !is_var(&expr.node, pick_var) {
-                        return Ok(None);
-                    }
-                    has_reply = true;
-                }
-                HandlerStmt::Reply {
-                    kind: ReplyKind::Reject,
-                    ..
-                } => return Ok(None),
-                HandlerStmt::Label(_) => {}
-            }
-        }
-        let (Some((_, cap, span)), true, true) = (picked, has_set, has_reply) else {
-            return Ok(None);
-        };
-        // Allow zero requires, or at most the single exact `exists x in 0..cap: !bit(state, x)`.
-        if reqs.len() > 1 {
-            return Ok(None);
-        }
-        if let Some(req) = reqs.first() {
-            let Expr::Exists { var, lo, hi, body } = &req.node else {
-                return Ok(None);
-            };
-            if !is_zero(&lo.node)
-                || eval_const_from_params(&hi.node, params, None) != Some(cap)
-                || !is_not_bit_call(&body.node, state_name, &var.node)
-            {
-                return Ok(None);
-            }
-        }
-        (cap, span)
-    };
-
-    // Release pattern (cmd = 1):
-    //   `require seat < cap` and `require bit(state, seat)`
-    //   EXACTLY ONE `next state = clear_bit(state, seat)`
-    //   EXACTLY ONE `reply ok(())` as the LAST semantic statement
-    let lcap = {
-        let seat_param = &release_h.params[0].name.node;
-        let mut reqs = Vec::new();
-        let mut has_clear = false;
-        let mut has_reply = false;
-        for stmt in &release_h.body {
-            match stmt {
-                HandlerStmt::Require(e) => {
-                    if has_reply {
-                        return Ok(None);
-                    }
-                    flatten_and(e, &mut reqs);
-                }
-                HandlerStmt::Pick { .. } => return Ok(None),
-                HandlerStmt::Next { target, value, .. } => {
-                    if has_reply || has_clear {
-                        return Ok(None);
-                    }
-                    let LValue::Var(lhs) = target else {
-                        return Ok(None);
-                    };
-                    if lhs.node != state_name {
-                        return Ok(None);
-                    }
-                    let Expr::ClearBit { target: bt, index } = &value.node else {
-                        return Ok(None);
-                    };
-                    if !is_var(&bt.node, state_name) || !is_var(&index.node, seat_param) {
-                        return Ok(None);
-                    }
-                    has_clear = true;
-                }
-                HandlerStmt::Reply {
-                    kind: ReplyKind::Ok(expr),
-                    ..
-                } if matches!(expr.node, Expr::Unit) => {
-                    if has_reply {
-                        return Ok(None);
-                    }
-                    has_reply = true;
-                }
-                HandlerStmt::Reply { .. } => return Ok(None),
-                HandlerStmt::Label(_) => {}
-            }
-        }
-        let mut bound_cap: Option<(u64, Span)> = None;
-        let mut has_bit_req = false;
-        for r in reqs {
-            if is_bit_call(&r.node, state_name, seat_param)
-                || matches!(
-                    &r.node,
-                    Expr::Binary { op: BinOp::Eq, lhs, rhs }
-                        if (is_bit_call(&lhs.node, state_name, seat_param) && matches!(rhs.node, Expr::Bool(true)))
-                            || (is_bit_call(&rhs.node, state_name, seat_param) && matches!(lhs.node, Expr::Bool(true)))
-                )
-            {
-                has_bit_req = true;
-            } else if let Expr::Binary { op, lhs, rhs } = &r.node
-                && let Some(cmp) = CmpOp::from_binop(*op)
-            {
-                let matched_c = if is_var(&lhs.node, seat_param) && cmp == CmpOp::Lt {
-                    eval_const_from_params(&rhs.node, params, None)
-                } else if is_var(&rhs.node, seat_param) && cmp == CmpOp::Gt {
-                    eval_const_from_params(&lhs.node, params, None)
-                } else {
-                    None
-                };
-                let Some(c) = matched_c else {
-                    return Ok(None);
-                };
-                if let Some((prev_c, _)) = bound_cap
-                    && prev_c != c
-                {
-                    return Ok(None);
-                }
-                bound_cap = Some((c, r.span));
-            } else {
-                return Ok(None);
-            }
-        }
-        let (Some((cap, _)), true, true, true) = (bound_cap, has_bit_req, has_clear, has_reply)
-        else {
-            return Ok(None);
-        };
-        cap
-    };
-
-    // Invariants must be empty OR contain ONLY `popcount(state) <= cap`.
-    let mut inv_conjuncts = Vec::new();
-    for inv in &spec.invariants {
-        flatten_and(inv, &mut inv_conjuncts);
-    }
-    for inv in inv_conjuncts {
-        let is_popcount_state = |e: &Expr| {
-            matches!(e, Expr::Popcount(inner) if is_var(&inner.node, state_name))
-        };
-        let is_cap_const = |e: &Expr| {
-            eval_const_from_params(e, params, None).is_some_and(|v| v == rcap)
-        };
-        if is_var_cmp(&inv.node, is_popcount_state, is_cap_const) != Some(CmpOp::Le) {
-            return Ok(None);
-        }
-    }
-
-    if rcap != lcap {
-        return Err(SpecError::InvalidDomain {
-            span: rspan,
-            message: format!("seats handlers disagree on capacity ({rcap} vs {lcap})"),
-        });
-    }
-    if rcap == 0 || rcap > MAX_SEATS_CAP || rcap > bitset_width {
-        return Err(SpecError::InvalidDomain {
-            span: rspan,
-            message: format!(
-                "seats capacity ({rcap}) must satisfy 1 <= cap <= min({MAX_SEATS_CAP}, bitset width {bitset_width})"
-            ),
-        });
-    }
-    // Require exact `cap == bitset_width` so lowering never silently tightens `machineDomain`.
-    if rcap != bitset_width {
-        return Ok(None);
-    }
-    Ok(Some(rcap))
-}
-
-fn match_ledger_machine(
-    spec: &MachineSpec,
-    state_name: &str,
-    durability: Durability,
-    init: Option<&Spanned<Expr>>,
-    array_len: u64,
-    params: &HashMap<String, u64>,
-) -> Result<Option<u64>, SpecError> {
-    if durability != Durability::Durable || init.is_some() {
-        return Ok(None);
-    }
-    // Invariants must be empty OR contain ONLY trivial conservation `sum(bal) == sum(bal)`.
-    let mut inv_conjuncts = Vec::new();
-    for inv in &spec.invariants {
-        flatten_and(inv, &mut inv_conjuncts);
-    }
-    for inv in inv_conjuncts {
-        let is_trivial_sum_eq = matches!(
-            &inv.node,
-            Expr::Binary { op: BinOp::Eq, lhs, rhs }
-                if matches!(&lhs.node, Expr::Sum(a) if a.node == state_name)
-                    && matches!(&rhs.node, Expr::Sum(b) if b.node == state_name)
-        );
-        if !is_trivial_sum_eq {
-            return Ok(None);
-        }
-    }
-
-    if spec.handlers.len() != 1 {
-        return Ok(None);
-    }
-    let h = &spec.handlers[0];
-    if h.params.len() != 3
-        || !h
-            .params
-            .iter()
-            .all(|p| matches!(p.ty.node, TypeExpr::U64))
-        || !matches!(h.ok_type.node, TypeExpr::Unit)
-    {
-        return Ok(None);
-    }
-
-    // Exact ABI parameter order: (from_v, to_v, amt_v) all distinct.
-    let from_v = h.params[0].name.node.as_str();
-    let to_v = h.params[1].name.node.as_str();
-    let amt_v = h.params[2].name.node.as_str();
-    if from_v == to_v || from_v == amt_v || to_v == amt_v {
-        return Ok(None);
-    }
-
-    // Require EXACTLY 2 `next` statements (debit `bal[from] = bal[from] - amt`,
-    // credit `bal[to] = bal[to] + amt`), ZERO extra/duplicate `next`, ZERO `pick`,
-    // and EXACTLY 1 `reply ok(())`.
-    let mut has_debit = false;
-    let mut has_credit = false;
-    let mut reqs = Vec::new();
-    let mut has_ok_unit = false;
-
-    for stmt in &h.body {
-        match stmt {
-            HandlerStmt::Require(e) => {
-                if has_ok_unit {
-                    return Ok(None);
-                }
-                flatten_and(e, &mut reqs);
-            }
-            HandlerStmt::Pick { .. } => return Ok(None),
-            HandlerStmt::Next { target, value, .. } => {
-                if has_ok_unit {
-                    return Ok(None);
-                }
-                let LValue::Index { array, index, .. } = target else {
-                    return Ok(None);
-                };
-                if array.node != state_name {
-                    return Ok(None);
-                }
-                let is_debit = is_var(&index.node, from_v)
-                    && matches!(
-                        &value.node,
-                        Expr::Binary { op: BinOp::Sub, lhs, rhs }
-                            if is_arr_idx(&lhs.node, state_name, from_v)
-                                && is_var(&rhs.node, amt_v)
-                    );
-                let is_credit = is_var(&index.node, to_v)
-                    && is_add_of(
-                        &value.node,
-                        |e| is_arr_idx(e, state_name, to_v),
-                        |e| is_var(e, amt_v),
-                    );
-                if is_debit {
-                    if has_debit {
-                        return Ok(None);
-                    }
-                    has_debit = true;
-                } else if is_credit {
-                    if has_credit {
-                        return Ok(None);
-                    }
-                    has_credit = true;
-                } else {
-                    return Ok(None);
-                }
-            }
-            HandlerStmt::Reply {
-                kind: ReplyKind::Ok(expr),
-                ..
-            } if matches!(expr.node, Expr::Unit) => {
-                if has_ok_unit {
-                    return Ok(None);
-                }
-                has_ok_unit = true;
-            }
-            HandlerStmt::Reply { .. } => return Ok(None),
-            HandlerStmt::Label(_) => {}
-        }
-    }
-
-    if !has_debit || !has_credit || !has_ok_unit {
-        return Ok(None);
-    }
-
-    // Verify `require` clauses match EXACTLY the 5 guards (with ZERO extra/unrecognized guards):
-    // 1. `from < accounts`
-    // 2. `to < accounts`
-    // 3. `from != to` (or `to != from`)
-    // 4. `amt <= bal[from]` (or `bal[from] >= amt`)
-    // 5. no-overflow: `bal[to] + amt >= bal[to]` (or `amt + bal[to] >= bal[to]` or
-    //    `bal[to] <= bal[to] + amt` or `bal[to] + amt >= amt`)
-    let mut from_bound: Option<(u64, Span)> = None;
-    let mut to_bound: Option<(u64, Span)> = None;
-    let mut has_distinct_check = false;
-    let mut has_balance_check = false;
-    let mut has_overflow_check = false;
-
-    let is_credit_sum = |e: &Expr| {
-        is_add_of(
-            e,
-            |x| is_arr_idx(x, state_name, to_v),
-            |x| is_var(x, amt_v),
-        )
-    };
-
-    for r in reqs {
-        // Guard 3: `from != to` / `to != from` / `!(from == to)`
-        let is_distinct = is_var_cmp(&r.node, |e| is_var(e, from_v), |e| is_var(e, to_v))
-            == Some(CmpOp::Ne)
-            || matches!(
-                &r.node,
-                Expr::Not(inner)
-                    if is_var_cmp(&inner.node, |e| is_var(e, from_v), |e| is_var(e, to_v))
-                        == Some(CmpOp::Eq)
-            );
-        if is_distinct {
-            has_distinct_check = true;
-            continue;
-        }
-
-        // Guard 4: `amt <= bal[from]` or `bal[from] >= amt`
-        if is_var_cmp(
-            &r.node,
-            |e| is_var(e, amt_v),
-            |e| is_arr_idx(e, state_name, from_v),
-        ) == Some(CmpOp::Le)
-        {
-            has_balance_check = true;
-            continue;
-        }
-
-        // Guard 5: no-overflow guard
-        if is_var_cmp(&r.node, is_credit_sum, |e| is_arr_idx(e, state_name, to_v))
-            == Some(CmpOp::Ge)
-            || is_var_cmp(&r.node, is_credit_sum, |e| is_var(e, amt_v)) == Some(CmpOp::Ge)
-        {
-            has_overflow_check = true;
-            continue;
-        }
-
-        // Guards 1 & 2: `from < N` or `to < N`
-        if let Expr::Binary { op, lhs, rhs } = &r.node
-            && let Some(cmp) = CmpOp::from_binop(*op)
-        {
-            if let Some(n) = if is_var(&lhs.node, from_v) && cmp == CmpOp::Lt {
-                eval_const_from_params(&rhs.node, params, Some((state_name, array_len)))
-            } else if is_var(&rhs.node, from_v) && cmp == CmpOp::Gt {
-                eval_const_from_params(&lhs.node, params, Some((state_name, array_len)))
-            } else {
-                None
-            } {
-                if let Some((prev, _)) = from_bound
-                    && prev != n
-                {
-                    return Ok(None);
-                }
-                from_bound = Some((n, r.span));
-                continue;
-            }
-            if let Some(n) = if is_var(&lhs.node, to_v) && cmp == CmpOp::Lt {
-                eval_const_from_params(&rhs.node, params, Some((state_name, array_len)))
-            } else if is_var(&rhs.node, to_v) && cmp == CmpOp::Gt {
-                eval_const_from_params(&lhs.node, params, Some((state_name, array_len)))
-            } else {
-                None
-            } {
-                if let Some((prev, _)) = to_bound
-                    && prev != n
-                {
-                    return Ok(None);
-                }
-                to_bound = Some((n, r.span));
-                continue;
-            }
-        }
-
-        // Unrecognized extra `require` guard -> do not lower!
-        return Ok(None);
-    }
-
-    let (Some((fb, fspan)), Some((tb, _)), true, true, true) = (
-        from_bound,
-        to_bound,
-        has_distinct_check,
-        has_balance_check,
-        has_overflow_check,
-    ) else {
-        return Ok(None);
-    };
-    if fb != tb || fb != array_len {
-        return Err(SpecError::InvalidDomain {
-            span: fspan,
-            message: format!(
-                "ledger account bounds ({fb}, {tb}) must match state array length ({array_len})"
-            ),
-        });
-    }
-    if !(MIN_LEDGER_ACCOUNTS..=MAX_LEDGER_ACCOUNTS).contains(&array_len) {
-        return Err(SpecError::InvalidDomain {
-            span: fspan,
-            message: format!(
-                "ledger account count ({array_len}) must satisfy {MIN_LEDGER_ACCOUNTS} <= accounts <= {MAX_LEDGER_ACCOUNTS}"
-            ),
-        });
-    }
-    Ok(Some(array_len))
 }

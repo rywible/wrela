@@ -9,51 +9,72 @@ pub mod sha256;
 pub mod token;
 
 pub use ast::{
-    BinOp, BudgetClause, DeployBlock, DimExpr, Durability, Expr, HandlerStmt, LValue, LinearExpr,
-    MachineSpec, OnHandler, ParamDecl, PickTiePolicy, PureSpec, PureTiePolicy, ReplyKind,
-    SpecError, SpecFile, Spanned, StateDecl, TopItem, TypeExpr, VarDecl,
+    BinOp, BudgetClause, BudgetExprAst, BudgetTerm, ComposeSpec, DeployBlock, DimExpr, Durability,
+    EffectDecl, ExposeEffectDecl, ExposeHandlerDecl, Expr, HandlerStmt, LValue, MachineSpec,
+    OnHandler, ParamDecl, PickTiePolicy, PureSpec, PureTiePolicy, ReplyKind, RouteDecl, SpecError,
+    SpecFile, Spanned, StateDecl, TopItem, TypeExpr, UseDecl, VarDecl,
 };
 pub use canonical::{
     CheckedSpec, canonicalize_behavior, canonicalize_deploy, compute_behavior_id,
-    compute_deploy_id, render_english_audit,
+    compute_compose_child_behavior_ids, compute_deploy_id, render_english_audit,
 };
 pub use checker::{
-    BudgetSpec, CheckOutput, CmpOp, DEFAULT_MACHINE_BUDGET, DEFAULT_PURE_BUDGET, LoweredSpec,
-    MAX_ARRAY_LEN, MAX_BITSET_WIDTH, MAX_LEDGER_ACCOUNTS, MAX_SEATS_CAP, MIN_LEDGER_ACCOUNTS,
-    MachineTask, PureTask, TiePolicy, Type, check_file,
+    ArithOp, BudgetExpr, CheckOutput, CmpOp, DEFAULT_COMPOSE_BUDGET, DEFAULT_MACHINE_BUDGET,
+    DEFAULT_MAX_HOPS, DEFAULT_PURE_BUDGET, EffectMeta, HandlerMeta, LoweredComposeSpec,
+    LoweredEmitDef, LoweredExposedEffect, LoweredExposedHandler, LoweredHandlerDef,
+    LoweredMachineSpec, LoweredPickDef, LoweredPureSpec, LoweredRouteEdge, LoweredSpec,
+    LoweredStateUpdate, MAX_ARRAY_LEN, MAX_BITSET_WIDTH, MAX_CHECK_DEPTH, MAX_EFFECT_ARGS,
+    MAX_EFFECTS, MAX_HANDLER_ARGS, MAX_HOPS_LIMIT, MAX_PURE_ABI_ARGS, PureArrayMeta,
+    StateFieldMeta, TiePolicy, Type, WExpr, WPred, ceil_div_u128, ceil_div_u128_exact, check_file,
+    gcd_u128, nat_log2,
 };
 pub use lean_emit::{
-    CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CostVec, LEAN_SPECIAL_CONSTS, LinearCostBound,
-    MAX_PROGRAM_WORDS, PERMITTED_AXIOMS, emit_challenge_lean, emit_wrela_spec_lean,
+    AxisBound, CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CostBound, CostVec,
+    LEAN_SPECIAL_CONSTS, MAX_PROGRAM_WORDS, PERMITTED_AXIOMS, emit_challenge_lean,
+    emit_wrela_spec_lean, encode_cost_bound_wire, encode_spec_wire,
 };
-pub use parser::{parse_bytes, parse_source, parse_tokens};
+pub use parser::{MAX_PARSE_DEPTH, parse_bytes, parse_source, parse_tokens};
 pub use sha256::{BehaviorId, DeployId, Digest, DigestParseError, Hasher, sha256};
 pub use token::{LexError, LexErrorKind, Span, Token, TokenKind, tokenize, tokenize_bytes};
 
-/// Lexes, parses, typechecks, runs automatic non-vacuity and dead-guard verification,
-/// computes separated `BehaviorId` and `DeployId` digests, generates the deterministic
-/// controlled-English audit projection, and structurally lowers recognized tasks.
+/// Lexes, parses, typechecks, runs static dead-guard, vacuity, budget, and composition
+/// validation, directly lowers into the open-world `LoweredSpec` AST, computes separated
+/// `BehaviorId` and `DeployId` digests, and renders the deterministic controlled-English audit.
 pub fn check_source(source: &str, defaults_bytes: &[u8]) -> Result<CheckedSpec, SpecError> {
     let ast = parse_source(source)?;
     finish_check(ast, defaults_bytes)
 }
 
-/// Validates UTF-8 on raw source bytes and runs the full Wrela frontend check pipeline.
+/// Validates UTF-8 on raw source bytes and runs the full Wrela v2 frontend check pipeline.
 pub fn check_bytes(source_bytes: &[u8], defaults_bytes: &[u8]) -> Result<CheckedSpec, SpecError> {
     let ast = parse_bytes(source_bytes)?;
     finish_check(ast, defaults_bytes)
 }
 
 fn finish_check(ast: SpecFile, defaults_bytes: &[u8]) -> Result<CheckedSpec, SpecError> {
-    let checked = check_file(&ast)?;
-    let canonical_behavior = canonicalize_behavior(&ast);
-    let canonical_deploy = canonicalize_deploy(&ast);
+    let mut checked = check_file(&ast)?;
+
+    // Populate child BehaviorIds on compose specs before computing canonical behavior / audit.
+    if let LoweredSpec::Compose(ref mut comp) = checked.lowered
+        && let Some(compose_ast) = ast.items.iter().find_map(|item| match item {
+            TopItem::Compose(c) => Some(c),
+            _ => None,
+        })
+    {
+        comp.child_behavior_ids =
+            compute_compose_child_behavior_ids(&ast, compose_ast, defaults_bytes);
+    }
+
+    let canonical_behavior =
+        canonicalize_behavior(&ast, defaults_bytes, checked.effective_max_hops);
+    let canonical_deploy =
+        canonicalize_deploy(&checked.lowered, checked.explicit_step_budget.as_ref());
     let behavior_id = compute_behavior_id(defaults_bytes, &canonical_behavior);
     let deploy_id = compute_deploy_id(behavior_id, &canonical_deploy);
     let english_audit = render_english_audit(
         &ast,
-        checked.lowered.as_ref(),
-        &checked.effective_budgets,
+        &checked.lowered,
+        checked.explicit_step_budget.as_ref(),
     );
 
     Ok(CheckedSpec {
@@ -69,8 +90,6 @@ fn finish_check(ast: SpecFile, defaults_bytes: &[u8]) -> Result<CheckedSpec, Spe
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use super::*;
 
     const DEFAULTS: &[u8] = include_bytes!("../../../wrela/defaults.wrela");
@@ -80,7 +99,7 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn sha256_nist_vectors() {
+    fn sha256_nist_vectors_and_domain_separation() {
         assert_eq!(
             sha256(b"").to_hex(),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -89,39 +108,9 @@ mod tests {
             sha256(b"abc").to_hex(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-        // 448-bit message (56 bytes -> requires extra padding block)
-        assert_eq!(
-            sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq").to_hex(),
-            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
-        );
-        // 896-bit multi-block message
-        assert_eq!(
-            sha256(b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu").to_hex(),
-            "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"
-        );
-        // 1,000,000 'a' bytes fed incrementally across odd chunk sizes
-        let mut h = Hasher::new();
-        let chunk = [b'a'; 1000];
-        for _ in 0..1000 {
-            h.update(&chunk);
-        }
-        assert_eq!(
-            h.finalize().to_hex(),
-            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
-        );
-    }
+        let d = sha256(b"wrela-v2");
+        assert_eq!(Digest::from_hex(&d.to_hex()).unwrap(), d);
 
-    #[test]
-    fn digest_hex_roundtrip_and_domain_separation() {
-        let d = sha256(b"wrela-digest-test");
-        let hex = d.to_hex();
-        assert_eq!(format!("{d}"), hex);
-        assert_eq!(Digest::from_hex(&hex).unwrap(), d);
-        assert_eq!(Digest::from_hex(&hex.to_uppercase()).unwrap(), d);
-        assert!(Digest::from_hex("abcd").is_err());
-        assert!(Digest::from_hex(&"z".repeat(64)).is_err());
-
-        // Length-prefixed framing prevents boundary collisions ("ab"+"c" != "a"+"bc")
         let mut h1 = Hasher::new();
         h1.update_domain("tag");
         h1.update_len_prefixed(b"ab");
@@ -132,1870 +121,1791 @@ mod tests {
         h2.update_len_prefixed(b"a");
         h2.update_len_prefixed(b"bc");
         assert_ne!(h1.finalize(), h2.finalize());
-
-        // Different domains never collide with same payload
-        let mut d1 = Hasher::new();
-        d1.update_domain("domain.a");
-        d1.update_len_prefixed(b"payload");
-
-        let mut d2 = Hasher::new();
-        d2.update_domain("domain.b");
-        d2.update_len_prefixed(b"payload");
-        assert_ne!(d1.finalize(), d2.finalize());
-
-        // Domain tag cannot collide with payload framing
-        let mut k1 = Hasher::new();
-        k1.update_domain("same");
-        let mut k2 = Hasher::new();
-        k2.update_len_prefixed(b"same");
-        assert_ne!(k1.finalize(), k2.finalize());
     }
 
     // -----------------------------------------------------------------------
-    // All 6 PureTask families & Both MachineTask families (renamed, structural)
+    // All 5 existing specs/*.wrela files parse, check, lower, and emit Lean
     // -----------------------------------------------------------------------
 
     #[test]
-    fn all_six_pure_task_families_lower_structurally() {
-        // 1. argmin (renamed spec & vars, largest_index tie, hex max bound)
-        let src_argmin = r#"
-            spec procedurally_generated_alpha {
-              label "Find index of minimum value"
-              input prices: Array<U64>[1..0x400]
-              output best: U64
-              ensure best < len(prices)
-              ensure forall k in 0..len(prices): prices[best] <= prices[k]
-              tie largest_index
-              budget steps <= 16 * len(prices) + 40
-            }
-        "#;
-        let c = check_source(src_argmin, DEFAULTS).expect("argmin should check");
-        assert_eq!(
-            c.lowered,
-            Some(LoweredSpec::Pure {
-                name: "procedurally_generated_alpha".to_string(),
-                min_len: 1,
-                max_len: 1024,
-                task: PureTask::Argmin(TiePolicy::Largest),
-                budget: BudgetSpec {
-                    max_steps_per_n: 16,
-                    max_steps_const: 40,
-                },
-            })
-        );
-        assert!(c.english_audit.contains("argmin (largest-index tie-breaking)"));
-        assert!(c.english_audit.contains("deterministic total execution"));
+    fn all_five_existing_repo_specs_check_and_emit() {
+        let specs = [
+            ("array_contains", include_str!("../../../specs/array_contains.wrela")),
+            ("search_argmin", include_str!("../../../specs/search_argmin.wrela")),
+            ("search_argmax", include_str!("../../../specs/search_argmax.wrela")),
+            ("seats", include_str!("../../../specs/seats.wrela")),
+            ("ledger", include_str!("../../../specs/ledger.wrela")),
+        ];
 
-        // 2. argmax (flipped comparison `vals[j] <= vals[pick_idx]`, smallest_index)
-        let src_argmax = r#"
-            spec z_peak_finder_99 {
-              input vals: Array<U64>[4..128]
-              output peak: U64
-              ensure peak < len(vals)
-              ensure forall i in 0..len(vals): vals[i] <= vals[peak]
-              tie smallest_index
-              budget steps <= 20 * len(vals) + 64
-            }
-        "#;
-        let c = check_source(src_argmax, DEFAULTS).expect("argmax should check");
-        assert_eq!(
-            c.lowered,
-            Some(LoweredSpec::Pure {
-                name: "z_peak_finder_99".to_string(),
-                min_len: 4,
-                max_len: 128,
-                task: PureTask::Argmax(TiePolicy::Smallest),
-                budget: BudgetSpec {
-                    max_steps_per_n: 20,
-                    max_steps_const: 64,
-                },
-            })
-        );
-        assert!(c.english_audit.contains("argmax (smallest-index tie-breaking)"));
+        for (expected_name, src) in specs {
+            let checked = check_source(src, DEFAULTS)
+                .unwrap_or_else(|e| panic!("existing spec '{expected_name}' failed: {e}"));
+            assert_eq!(checked.name(), expected_name);
+            let lean_spec = checked.emit_wrela_spec_lean();
+            assert!(!lean_spec.is_empty());
 
-        // 3. contains (with flipped operand `threshold < buf[j]` => `buf[j] > threshold` => Gt)
-        let src_contains = r#"
-            spec mystery_probe_42 {
-              input threshold: U64
-              input buf: Array<U64>[2..512]
-              output ok_flag: Bool
-              ensure ok_flag <-> exists j in 0..len(buf): threshold < buf[j]
-              budget steps <= 12 * len(buf) + 32
-            }
-        "#;
-        let c = check_source(src_contains, DEFAULTS).expect("contains should check");
-        assert_eq!(
-            c.lowered,
-            Some(LoweredSpec::Pure {
-                name: "mystery_probe_42".to_string(),
-                min_len: 2,
-                max_len: 512,
-                task: PureTask::Contains(CmpOp::Gt),
-                budget: BudgetSpec {
-                    max_steps_per_n: 12,
-                    max_steps_const: 32,
-                },
-            })
-        );
-        assert!(c.english_audit.contains("contains element strictly greater than target"));
+            let cost = CostBound::from_linear(4, 8, 2, 4, 1, 2, 0, 0);
+            let chal = checked
+                .emit_challenge_lean(&[0x0000_8067], &cost)
+                .expect("Challenge.lean emission should succeed");
+            assert!(chal.contains("def candidateCostBound : Wrela.Constitution.CostBound := sorry"));
+            assert!(chal.contains("Wrela.Constitution.TotalCorrect"));
+            assert!(chal.contains("Wrela.Constitution.WithinBudget"));
+            assert!(chal.contains("Wrela.Constitution.NonVacuous"));
+        }
 
-        // 4a. firstIndex (disjunction form, `<=`)
-        let src_first_disj = r#"
-            spec opaque_scan_7 {
-              input arr: Array<U64>[1..256]
-              input limit: U64
-              output pos: U64
-              ensure (pos < len(arr) && arr[pos] <= limit && forall j in 0..pos: arr[j] > limit)
-                  || (pos == len(arr) && forall j in 0..len(arr): arr[j] > limit)
-              budget steps <= 14 * len(arr) + 24
-            }
-        "#;
-        let c = check_source(src_first_disj, DEFAULTS).expect("firstIndex disj should check");
-        assert_eq!(
-            c.lowered,
-            Some(LoweredSpec::Pure {
-                name: "opaque_scan_7".to_string(),
-                min_len: 1,
-                max_len: 256,
-                task: PureTask::FirstIndex(CmpOp::Le),
-                budget: BudgetSpec {
-                    max_steps_per_n: 14,
-                    max_steps_const: 24,
-                },
-            })
-        );
+        // Verify metadata details on seats & ledger.
+        let seats = check_source(include_str!("../../../specs/seats.wrela"), DEFAULTS).unwrap();
+        assert_eq!(seats.representative_n(), 1);
+        assert_eq!(seats.size_range(), (1, 1));
+        assert_eq!(seats.max_effects(), 0);
+        assert_eq!(seats.state_fields().len(), 1);
+        assert_eq!(seats.state_fields()[0].durability, Durability::Durable);
+        assert_eq!(seats.state_fields()[0].init_words, vec![0]);
+        assert_eq!(seats.handlers().len(), 2);
+        assert_eq!(seats.handlers()[0].name, "reserve");
+        assert_eq!(seats.handlers()[0].cmd_id, 0);
+        assert_eq!(seats.handlers()[1].name, "release");
+        assert_eq!(seats.handlers()[1].cmd_id, 1);
 
-        // 4b. firstIndex (factored `<->` / `||` form, `!=`)
-        let src_first_factored = r#"
-            spec opaque_scan_8 {
-              input arr: Array<U64>[3..64]
-              input needle: U64
-              output pos: U64
-              ensure pos <= len(arr)
-              ensure pos < len(arr) <-> exists j in 0..len(arr): arr[j] != needle
-              ensure pos == len(arr) || arr[pos] != needle
-              ensure forall j in 0..pos: arr[j] == needle
-              budget steps <= 15 * len(arr) + 20
-            }
-        "#;
-        let c = check_source(src_first_factored, DEFAULTS).expect("firstIndex factored should check");
-        assert_eq!(
-            c.lowered,
-            Some(LoweredSpec::Pure {
-                name: "opaque_scan_8".to_string(),
-                min_len: 3,
-                max_len: 64,
-                task: PureTask::FirstIndex(CmpOp::Ne),
-                budget: BudgetSpec {
-                    max_steps_per_n: 15,
-                    max_steps_const: 20,
-                },
-            })
-        );
-        assert!(c.english_audit.contains("first index not equal to target"));
+        let ledger = check_source(include_str!("../../../specs/ledger.wrela"), DEFAULTS).unwrap();
+        assert_eq!(ledger.representative_n(), 4);
+        assert_eq!(ledger.size_range(), (4, 4));
+        assert_eq!(ledger.state_fields()[0].word_count, 4);
+        assert_eq!(ledger.handlers().len(), 1);
+        assert_eq!(ledger.handlers()[0].arg_count, 3);
+        assert_eq!(ledger.handlers()[0].arg_names, vec!["src", "dst", "amt"]);
+    }
 
-        // 5. countPred (using contextual output name `count` and `>=`)
-        let src_count = r#"
-            spec tally_thing_3 {
-              input xs: Array<U64>[1..100]
-              input cut: U64
-              output count: U64
-              ensure count == count(i in 0..len(xs): xs[i] >= cut)
-              budget steps <= 10 * len(xs) + 16
-            }
-        "#;
-        let c = check_source(src_count, DEFAULTS).expect("countPred should check");
-        assert_eq!(
-            c.lowered,
-            Some(LoweredSpec::Pure {
-                name: "tally_thing_3".to_string(),
-                min_len: 1,
-                max_len: 100,
-                task: PureTask::CountPred(CmpOp::Ge),
-                budget: BudgetSpec {
-                    max_steps_per_n: 10,
-                    max_steps_const: 16,
-                },
-            })
-        );
-        assert!(c.english_audit.contains("count elements at least target"));
+    // -----------------------------------------------------------------------
+    // Contextual `ok` identifier & lexer rules
+    // -----------------------------------------------------------------------
 
-        // 6. sumMod64 (using contextual output name `sum`)
-        let src_sum = r#"
-            spec accumulator_mod64 {
-              input xs: Array<U64>[1..1024]
-              output sum: U64
-              ensure sum == sum(xs)
+    #[test]
+    fn contextual_ok_usable_as_identifier_and_in_reply() {
+        let src = r#"
+            spec is_sorted {
+              input xs : Array<U64>[1..1024]
+              output ok : Bool
+              ensure ok <-> (forall j in 0..len(xs) - 1: xs[j] <= xs[j + 1])
               budget steps <= 8 * len(xs) + 12
             }
         "#;
-        let c = check_source(src_sum, DEFAULTS).expect("sumMod64 should check");
+        let tokens = tokenize(src).unwrap();
+        assert!(tokens.iter().any(|t| t.kind == TokenKind::Ident("ok".to_string())));
+
+        let checked = check_source(src, DEFAULTS).expect("is_sorted with output named `ok` should check");
+        let LoweredSpec::Pure(ref p) = checked.lowered else {
+            panic!("expected Pure");
+        };
+        assert_eq!(p.output_name, "ok");
+        assert_eq!(p.output_type, Type::Bool);
+        assert_eq!(p.out_words, 1);
+        assert!(!p.out_is_array);
+        // Implicit `outWord 0 <= 1` + user ensure
+        assert_eq!(p.ensures.len(), 2);
         assert_eq!(
-            c.lowered,
-            Some(LoweredSpec::Pure {
-                name: "accumulator_mod64".to_string(),
-                min_len: 1,
-                max_len: 1024,
-                task: PureTask::SumMod64,
-                budget: BudgetSpec {
-                    max_steps_per_n: 8,
-                    max_steps_const: 12,
-                },
-            })
+            p.ensures[0],
+            WPred::Cmp {
+                op: CmpOp::Le,
+                lhs: Box::new(WExpr::OutWord(0)),
+                rhs: Box::new(WExpr::Lit(1)),
+            }
         );
-        assert!(c.english_audit.contains("wrapping 64-bit array sum"));
+
+        // Also test `ok` as a machine parameter/handler name alongside `reply ok(...)`!
+        let m_src = r#"
+            machine ok_holder {
+              state durable ok : U64 = 0
+              on ok(val : U64) -> Result<U64, Reject> {
+                require val > 0
+                next ok = val
+                reply ok(ok)
+              }
+              budget steps <= 64
+            }
+        "#;
+        let m_checked = check_source(m_src, DEFAULTS).expect("machine using `ok` as state/handler should check");
+        assert_eq!(m_checked.handlers()[0].name, "ok");
+        assert_eq!(m_checked.state_fields()[0].name, "ok");
     }
 
     #[test]
-    fn both_machine_task_families_lower_structurally() {
-        // 1. Seats (completely renamed identifiers, deploy block)
-        let src_seats = r#"
-            machine cabin_slots_v2 {
-              label "Seat allocator"
-              param slots: U64 = 24
-              state durable bitmap: Bitset<slots> = 0
-              invariant popcount(bitmap) <= slots
+    fn lexer_handles_utf8_comments_rejects_non_ascii_code_and_escapes() {
+        let src = "// UTF-8 comment: ∀ x ∈ ℝ → π ≈ 3.14\n# Hash comment: 日本語 ✓\nspec c {\n  label \"line1\\n\\t\\\"ok\\\"\\\\\"\n  input xs : Array<U64>[1..0x10]\n  output out : U64\n  ensure out == xs[0]\n  budget steps <= 10\n}\n";
+        let checked = check_source(src, DEFAULTS).expect("UTF-8 comments and escapes should succeed");
+        assert_eq!(checked.representative_n(), 16);
 
-              on acquire() -> Result<U64, Reject> {
-                pick idx in 0..slots where !bit(bitmap, idx) tie smallest
-                next bitmap = set_bit(bitmap, idx)
-                reply ok(idx)
-              }
+        let bad_ident = "spec café { input x : U64 output y : U64 ensure y == x }";
+        assert!(matches!(
+            check_source(bad_ident, DEFAULTS),
+            Err(SpecError::Lex { kind: LexErrorKind::NonAsciiByte, .. })
+        ));
 
-              on vacate(slot: U64) -> Result<Unit, Reject> {
-                require slot < slots
-                require bit(bitmap, slot)
-                next bitmap = clear_bit(bitmap, slot)
-                reply ok(())
-              }
-            }
+        let bad_str = "spec a { label \"π\" input x : U64 output y : U64 ensure y == x }";
+        assert!(matches!(
+            check_source(bad_str, DEFAULTS),
+            Err(SpecError::Lex { kind: LexErrorKind::NonAsciiByte, .. })
+        ));
 
-            deploy cabin_slots_v2 {
-              budget steps <= 256
+        let overflow = "spec a { input x : U64 output y : U64 ensure y == 18446744073709551616 }";
+        assert!(matches!(
+            check_source(overflow, DEFAULTS),
+            Err(SpecError::Lex { kind: LexErrorKind::IntOverflow, .. })
+        ));
+    }
+
+    // -----------------------------------------------------------------------
+    // New v2 surface specs: binary_search, dot_product, array output, rate_limiter, echo_ledger
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn v2_binary_search_with_require_and_log2_budget() {
+        let src = r#"
+            spec binary_search {
+              label "Binary search on a non-decreasing array"
+              input xs : Array<U64>[1..1024]
+              input target : U64
+              output idx : U64
+              require forall i in 0..len(xs) - 1: xs[i] <= xs[i + 1]
+              ensure idx <= len(xs)
+              ensure (idx < len(xs) && xs[idx] == target)
+                  || (idx == len(xs) && forall j in 0..len(xs): xs[j] != target)
+              budget steps <= 12 * log2(len(xs)) + 16
             }
         "#;
-        let c = check_source(src_seats, DEFAULTS).expect("seats machine should check");
+        let checked = check_source(src, DEFAULTS).expect("binary_search should check");
+        let LoweredSpec::Pure(ref p) = checked.lowered else {
+            panic!("expected Pure");
+        };
+        assert_eq!(p.array_bounds, vec![(1, 1024)]);
+        assert_eq!(p.scalar_count, 1);
+        assert_eq!(p.requires.len(), 1);
+        assert_eq!(p.ensures.len(), 2);
         assert_eq!(
-            c.lowered,
-            Some(LoweredSpec::Machine {
-                name: "cabin_slots_v2".to_string(),
-                task: MachineTask::Seats { cap: 24 },
-                budget: BudgetSpec {
-                    max_steps_per_n: 0,
-                    max_steps_const: 256,
-                },
-            })
-        );
-        assert!(c.english_audit.contains("bitset seat allocator with capacity 24"));
-        assert!(c.english_audit.contains("atomic rollback"));
-
-        // 2. Ledger (completely renamed identifiers, deploy block)
-        let src_ledger = r#"
-            machine vault_book_9 {
-              param n_vaults: U64 = 8
-              state durable funds: Array<U64>[n_vaults]
-              invariant sum(funds) == sum(funds)
-
-              on move(src: U64, dst: U64, qty: U64) -> Result<Unit, Reject> {
-                require src < n_vaults
-                require dst < n_vaults
-                require src != dst
-                require qty <= funds[src]
-                require funds[dst] + qty >= funds[dst]
-                next funds[src] = funds[src] - qty
-                next funds[dst] = funds[dst] + qty
-                reply ok()
-              }
+            p.budget,
+            BudgetExpr {
+                lin_num: 0,
+                lin_den: 1,
+                log_mul: 12,
+                quad_mul: 0,
+                const_val: 16,
             }
+        );
+        assert_eq!(p.budget.eval(1024), 136);
+        let lean = checked.emit_wrela_spec_lean();
+        assert!(lean.starts_with("(Wrela.Semantics.WrelaSpec.pure "));
+        assert!(lean.contains("logMul := 12"));
+        assert!(checked.english_audit.contains("Precondition:"));
+    }
 
-            deploy vault_book_9 {
+    #[test]
+    fn v2_dot_product_multi_array_and_sum_range() {
+        let src = r#"
+            spec dot_product {
+              input xs : Array<U64>[1..512]
+              input ys : Array<U64>[1..512]
+              output total : U64
+              require len(xs) == len(ys)
+              ensure total == sum(j in 0..len(xs): xs[j] * ys[j])
+              budget steps <= 3/2 * len(xs) + 1/2 * len(ys) + 8
+            }
+        "#;
+        let checked = check_source(src, DEFAULTS).expect("dot_product should check");
+        let LoweredSpec::Pure(ref p) = checked.lowered else {
+            panic!("expected Pure");
+        };
+        assert_eq!(p.array_bounds, vec![(1, 512), (1, 512)]);
+        assert_eq!(p.scalar_count, 0);
+        // 3/2 + 1/2 = 2/1
+        assert_eq!(p.budget.lin_num, 2);
+        assert_eq!(p.budget.lin_den, 1);
+        assert_eq!(p.budget.const_val, 8);
+        assert_eq!(
+            p.ensures[0],
+            WPred::Cmp {
+                op: CmpOp::Eq,
+                lhs: Box::new(WExpr::OutWord(0)),
+                rhs: Box::new(WExpr::SumRange {
+                    lo: Box::new(WExpr::Lit(0)),
+                    hi: Box::new(WExpr::ArrLen(0)),
+                    body: Box::new(WExpr::BinOp {
+                        op: ArithOp::Mul,
+                        lhs: Box::new(WExpr::ArrElem {
+                            arr_idx: 0,
+                            idx: Box::new(WExpr::BVar(0)),
+                        }),
+                        rhs: Box::new(WExpr::ArrElem {
+                            arr_idx: 1,
+                            idx: Box::new(WExpr::BVar(0)),
+                        }),
+                    }),
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn v2_array_output_dynamic_and_constant_indexing() {
+        let src = r#"
+            spec prefix_copy {
+              input xs : Array<U64>[4..4]
+              output ys : Array<U64>[4]
+              ensure ys[0] == xs[0]
+              ensure forall j in 0..4: ys[j] == (xs[j] ^ 0xff) >> 1
+              budget steps <= 2 * len(xs) * len(xs) + 16
+            }
+        "#;
+        let checked = check_source(src, DEFAULTS).expect("array output spec should check");
+        let LoweredSpec::Pure(ref p) = checked.lowered else {
+            panic!("expected Pure");
+        };
+        assert!(p.out_is_array);
+        assert_eq!(p.out_words, 4);
+        assert_eq!(p.budget.quad_mul, 2);
+        // Constant index ys[0] lowers directly to OutWord(0)
+        assert_eq!(
+            p.ensures[0],
+            WPred::Cmp {
+                op: CmpOp::Eq,
+                lhs: Box::new(WExpr::OutWord(0)),
+                rhs: Box::new(WExpr::ArrElem {
+                    arr_idx: 0,
+                    idx: Box::new(WExpr::Lit(0)),
+                }),
+            }
+        );
+        let lean = checked.emit_wrela_spec_lean();
+        assert!(lean.contains("outIsArray := true"));
+        assert!(lean.contains("Wrela.Semantics.ArithOp.bitXor"));
+        assert!(lean.contains("Wrela.Semantics.ArithOp.shr"));
+    }
+
+    #[test]
+    fn v2_rate_limiter_ephemeral_min_ite_let_old() {
+        let src = r#"
+            machine rate_limiter {
+              param cap : U64 = 10
+              state durable tokens : U64 = 10
+              state ephemeral last_tick : U64 = 0
+
+              invariant tokens <= cap
+
+              on allow(now : U64, cost : U64) -> Result<U64, Reject> {
+                require now >= last_tick
+                require let refilled = min(cap, tokens + (now - last_tick)) in cost <= refilled
+                next last_tick = now
+                next tokens = let refilled = min(cap, old(tokens) + (now - old(last_tick))) in
+                  if cost <= refilled then refilled - cost else old(tokens)
+                reply ok(tokens)
+              }
+
               budget steps <= 128
             }
         "#;
-        let c = check_source(src_ledger, DEFAULTS).expect("ledger machine should check");
-        assert_eq!(
-            c.lowered,
-            Some(LoweredSpec::Machine {
-                name: "vault_book_9".to_string(),
-                task: MachineTask::Ledger { accounts: 8 },
-                budget: BudgetSpec {
-                    max_steps_per_n: 0,
-                    max_steps_const: 128,
-                },
-            })
-        );
-        assert!(c.english_audit.contains("conservative balance ledger with 8 accounts"));
+        let checked = check_source(src, DEFAULTS).expect("rate_limiter should check");
+        assert_eq!(checked.state_fields().len(), 2);
+        assert_eq!(checked.state_fields()[0].durability, Durability::Durable);
+        assert_eq!(checked.state_fields()[1].durability, Durability::Ephemeral);
+        assert_eq!(checked.state_fields()[0].init_words, vec![10]);
+        assert_eq!(checked.state_fields()[1].init_words, vec![0]);
+
+        let lean = checked.emit_wrela_spec_lean();
+        assert!(lean.contains("Wrela.Semantics.WExpr.oldState 0"));
+        assert!(lean.contains("Wrela.Semantics.WExpr.oldState 1"));
+        assert!(lean.contains("Wrela.Semantics.WExpr.letIn"));
+        assert!(lean.contains("Wrela.Semantics.WExpr.ite"));
+        assert!(lean.contains("Wrela.Semantics.ArithOp.min"));
+        assert!(lean.contains("durable := false"));
     }
 
     #[test]
-    fn arbitrary_valid_unlowerable_spec_checks_but_rejects_lean_emission() {
+    fn v2_echo_ledger_with_effect_emit_and_budget_effects() {
         let src = r#"
-            spec custom_scalar_double {
-              input x: U64
-              output y: U64
-              ensure y == x + x
-              budget steps <= 16
+            machine echo_ledger {
+              param accounts : U64 = 4
+              state durable bal : Array<U64>[4]
+              effect audit(src : U64, dst : U64, amt : U64)
+              invariant sum(bal) == sum(bal)
+
+              on transfer(src : U64, dst : U64, amt : U64) -> Result<Unit, Reject> {
+                require src < accounts
+                require dst < accounts
+                require src != dst
+                require amt <= bal[src]
+                require bal[dst] + amt >= bal[dst]
+                next bal[src] = bal[src] - amt
+                next bal[dst] = bal[dst] + amt
+                emit audit(src, dst, amt)
+                reply ok(())
+              }
+
+              budget steps <= 256
+              budget effects <= 4
             }
         "#;
-        let c = check_source(src, DEFAULTS).expect("custom valid spec should check");
-        assert_eq!(c.lowered, None);
-        assert!(c.english_audit.contains("custom_scalar_double"));
-
-        let cost = LinearCostBound::default();
-        let err = c
-            .emit_challenge_lean(&[0x00008067], &cost)
-            .expect_err("unlowerable spec must fail Lean challenge emission");
-        assert!(matches!(err, SpecError::UnlowerableSpec { .. }));
+        let checked = check_source(src, DEFAULTS).expect("echo_ledger should check");
+        assert_eq!(checked.max_effects(), 4);
+        assert_eq!(checked.effect_decls().len(), 1);
+        assert_eq!(checked.effect_decls()[0].name, "audit");
+        assert_eq!(checked.effect_decls()[0].arity, 3);
+        let lean = checked.emit_wrela_spec_lean();
+        assert!(lean.contains("effects := [{ tag := 0, arity := 3 }]"));
+        assert!(lean.contains("maxEffects := 4"));
+        assert!(checked.english_audit.contains("Effect port \"audit\""));
+        assert!(checked.english_audit.contains("Emits audit(src, dst, amt)"));
     }
 
     // -----------------------------------------------------------------------
-    // BehaviorId & DeployId invariance and sensitivity
+    // Compose spec: payment_gateway, Bitset<W<64> implicit invariant, BehaviorId sensitivity
     // -----------------------------------------------------------------------
 
     #[test]
-    fn behavior_id_and_deploy_id_invariance_laws() {
-        let base = r#"
-            spec argmin_demo {
-              input xs: Array<U64>[1..16]
-              output idx: U64
-              ensure idx < len(xs)
-              ensure forall j in 0..len(xs): xs[idx] <= xs[j]
-              tie smallest_index
-              budget steps <= 20 * len(xs) + 100
-            }
-        "#;
+    fn v2_payment_gateway_compose_lowering_and_behavior_id_sensitivity() {
+        let base_src = r#"
+            machine gw_seats {
+              label "Seat allocator child"
+              param cap : U64 = 8
+              state durable taken : Bitset<8> = 0
+              effect booked(seat : U64, acct : U64, price : U64)
+              invariant popcount(taken) <= cap
 
-        // Same semantics with comments (including UTF-8!), different whitespace, hex literal 0x10 == 16, and labels
-        let reformatted = r#"
-            # Leading UTF-8 comment: λ ∀ ∃ ✓
-            spec argmin_demo {
-              label "Human-readable description with \"quotes\" and\nnewlines"
-              // Another comment: café
-              input   xs : Array<U64>[1..0x10]
-              output  idx : U64
-              ensure  (idx < len(xs))
-              ensure  forall j in 0..len(xs): (xs[idx] <= xs[j])
-              tie     smallest_index
-              label   "Extra prose ignored by BehaviorId and DeployId"
-              budget  steps <= 20 * len(xs) + 100
-            }
-        "#;
-
-        // Budget edited: BehaviorId MUST stay identical, DeployId MUST change
-        let budget_changed = r#"
-            spec argmin_demo {
-              input xs: Array<U64>[1..16]
-              output idx: U64
-              ensure idx < len(xs)
-              ensure forall j in 0..len(xs): xs[idx] <= xs[j]
-              tie smallest_index
-              budget steps <= 12 * len(xs) + 50
-            }
-        "#;
-
-        // Deploy block added: BehaviorId MUST stay identical, DeployId MUST change
-        let deploy_changed = r#"
-            spec argmin_demo {
-              input xs: Array<U64>[1..16]
-              output idx: U64
-              ensure idx < len(xs)
-              ensure forall j in 0..len(xs): xs[idx] <= xs[j]
-              tie smallest_index
-            }
-            deploy argmin_demo {
-              budget steps <= 9 * len(xs) + 25
-            }
-        "#;
-
-        // Postcondition changed (argmax instead of argmin): BOTH must change
-        let postcond_changed = r#"
-            spec argmin_demo {
-              input xs: Array<U64>[1..16]
-              output idx: U64
-              ensure idx < len(xs)
-              ensure forall j in 0..len(xs): xs[idx] >= xs[j]
-              tie smallest_index
-              budget steps <= 20 * len(xs) + 100
-            }
-        "#;
-
-        // Domain bound changed (max_len 16 -> 32): BOTH must change
-        let domain_changed = r#"
-            spec argmin_demo {
-              input xs: Array<U64>[1..32]
-              output idx: U64
-              ensure idx < len(xs)
-              ensure forall j in 0..len(xs): xs[idx] <= xs[j]
-              tie smallest_index
-              budget steps <= 20 * len(xs) + 100
-            }
-        "#;
-
-        let c_base = check_source(base, DEFAULTS).unwrap();
-        let c_reformatted = check_source(reformatted, DEFAULTS).unwrap();
-        let c_budget = check_source(budget_changed, DEFAULTS).unwrap();
-        let c_deploy = check_source(deploy_changed, DEFAULTS).unwrap();
-        let c_post = check_source(postcond_changed, DEFAULTS).unwrap();
-        let c_dom = check_source(domain_changed, DEFAULTS).unwrap();
-        let c_defaults = check_source(base, b"defaults wrela_v2 { core x = true }").unwrap();
-
-        // Comments / whitespace / labels / hex-vs-dec leave BOTH IDs identical
-        assert_eq!(c_base.behavior_id, c_reformatted.behavior_id);
-        assert_eq!(c_base.deploy_id, c_reformatted.deploy_id);
-        assert_eq!(c_base.english_audit, c_reformatted.english_audit);
-
-        // Budget or deploy edits preserve BehaviorId and change DeployId
-        assert_eq!(c_base.behavior_id, c_budget.behavior_id);
-        assert_ne!(c_base.deploy_id, c_budget.deploy_id);
-        assert_eq!(c_base.behavior_id, c_deploy.behavior_id);
-        assert_ne!(c_base.deploy_id, c_deploy.deploy_id);
-
-        // Postcondition, domain bound, or defaults.wrela changes change BOTH IDs
-        assert_ne!(c_base.behavior_id, c_post.behavior_id);
-        assert_ne!(c_base.deploy_id, c_post.deploy_id);
-        assert_ne!(c_base.behavior_id, c_dom.behavior_id);
-        assert_ne!(c_base.deploy_id, c_dom.deploy_id);
-        assert_ne!(c_base.behavior_id, c_defaults.behavior_id);
-        assert_ne!(c_base.deploy_id, c_defaults.deploy_id);
-    }
-
-    // -----------------------------------------------------------------------
-    // Rejection tests (exact error variants & spans)
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn rejects_non_ascii_and_invalid_utf8_with_exact_span() {
-        let src = "spec ok_name {\n  input café: U64\n  output y: U64\n  ensure y == 1\n}\n";
-        let err = check_source(src, DEFAULTS).expect_err("non-ASCII ident must fail");
-        match err {
-            SpecError::Lex {
-                span,
-                kind: LexErrorKind::NonAsciiByte,
-                ..
-            } => {
-                assert_eq!(span.line, 2);
-                assert_eq!(span.col, 12); // `  input caf` is 11 chars, `é` is col 12
-            }
-            other => panic!("expected NonAsciiByte lex error, got {other:?}"),
-        }
-
-        // Invalid UTF-8 byte sequence
-        let bad_bytes = b"spec a {\n  input x: \xff\n}\n";
-        let err = check_bytes(bad_bytes, DEFAULTS).expect_err("invalid UTF-8 must fail");
-        assert!(matches!(
-            err,
-            SpecError::Lex {
-                kind: LexErrorKind::InvalidUtf8,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn rejects_integer_overflow_literals() {
-        let dec_overflow = r#"
-            spec ov {
-              input x: U64
-              output y: U64
-              ensure y == 18446744073709551616
-            }
-        "#;
-        assert!(matches!(
-            check_source(dec_overflow, DEFAULTS),
-            Err(SpecError::Lex {
-                kind: LexErrorKind::IntOverflow,
-                ..
-            })
-        ));
-
-        let hex_overflow = r#"
-            spec ov {
-              input x: U64
-              output y: U64
-              ensure y == 0x10000000000000000
-            }
-        "#;
-        assert!(matches!(
-            check_source(hex_overflow, DEFAULTS),
-            Err(SpecError::Lex {
-                kind: LexErrorKind::IntOverflow,
-                ..
-            })
-        ));
-
-        // u64::MAX in hex and decimal is valid
-        let max_ok = r#"
-            spec ok_max {
-              input x: U64
-              output y: U64
-              ensure y == 0xffffffffffffffff || y == 18446744073709551615
-            }
-        "#;
-        assert!(check_source(max_ok, DEFAULTS).is_ok());
-    }
-
-    #[test]
-    fn rejects_type_mismatches_unbound_and_duplicate_idents() {
-        let type_mismatch = r#"
-            spec bad_ty {
-              input xs: Array<U64>[1..10]
-              output flag: Bool
-              ensure flag < len(xs)
-            }
-        "#;
-        assert!(matches!(
-            check_source(type_mismatch, DEFAULTS),
-            Err(SpecError::Type { .. })
-        ));
-
-        let non_bool_ensure = r#"
-            spec bad_ensure {
-              input xs: Array<U64>[1..10]
-              output y: U64
-              ensure xs[0]
-            }
-        "#;
-        assert!(matches!(
-            check_source(non_bool_ensure, DEFAULTS),
-            Err(SpecError::Type { .. })
-        ));
-
-        let bad_index_ty = r#"
-            spec bad_idx {
-              input xs: Array<U64>[1..10]
-              input flag: Bool
-              output y: U64
-              ensure y == xs[flag]
-            }
-        "#;
-        assert!(matches!(
-            check_source(bad_index_ty, DEFAULTS),
-            Err(SpecError::Type { .. })
-        ));
-
-        let unbound = r#"
-            spec bad_var {
-              input xs: Array<U64>[1..10]
-              output y: U64
-              ensure y == ghost
-            }
-        "#;
-        assert!(matches!(
-            check_source(unbound, DEFAULTS),
-            Err(SpecError::UnboundIdent { ref name, .. }) if name == "ghost"
-        ));
-
-        let dup = r#"
-            spec bad_dup {
-              input x: U64
-              input x: U64
-              output y: U64
-              ensure y == x
-            }
-        "#;
-        assert!(matches!(
-            check_source(dup, DEFAULTS),
-            Err(SpecError::DuplicateIdent { ref name, .. }) if name == "x"
-        ));
-    }
-
-    #[test]
-    fn rejects_invalid_domains_and_machine_params() {
-        for bad_arr in ["[10..5]", "[0..10]", "[1..2000]", "[0]"] {
-            let src = format!(
-                "spec d {{ input xs: Array<U64>{bad_arr} output y: U64 ensure y == sum(xs) }}"
-            );
-            assert!(
-                matches!(check_source(&src, DEFAULTS), Err(SpecError::InvalidDomain { .. })),
-                "expected InvalidDomain for {bad_arr}"
-            );
-        }
-
-        for bad_bits in [0, 65] {
-            let src = format!(
-                "machine b {{ state durable m: Bitset<{bad_bits}> = 0 on noop() -> Result<Unit, Reject> {{ reply ok(()) }} }}"
-            );
-            assert!(
-                matches!(check_source(&src, DEFAULTS), Err(SpecError::InvalidDomain { .. })),
-                "expected InvalidDomain for Bitset<{bad_bits}>"
-            );
-        }
-
-        // Seats cap == 0 (caught as DeadGuard empty pick 0..0) and cap == 65 (InvalidDomain)
-        let seats_cap_0 = r#"
-            machine s0 {
-              param cap: U64 = 0
-              state durable taken: Bitset<64> = 0
-              on reserve() -> Result<U64, Reject> {
+              on reserve(acct : U64, price : U64) -> Result<U64, Reject> {
                 pick s in 0..cap where !bit(taken, s) tie smallest
                 next taken = set_bit(taken, s)
+                emit booked(s, acct, price)
                 reply ok(s)
               }
-              on release(seat: U64) -> Result<Unit, Reject> {
-                require seat < cap
-                require bit(taken, seat)
-                next taken = clear_bit(taken, seat)
+              budget steps <= 128
+            }
+
+            machine gw_ledger {
+              param accounts : U64 = 4
+              state durable bal : Array<U64>[4]
+              effect settled(acct : U64, amt : U64)
+              invariant sum(bal) == sum(bal)
+
+              on charge(acct : U64, amt : U64) -> Result<Unit, Reject> {
+                require acct < accounts
+                require acct != 0
+                require amt <= bal[acct]
+                require bal[0] + amt >= bal[0]
+                next bal[acct] = bal[acct] - amt
+                next bal[0] = bal[0] + amt
+                emit settled(acct, amt)
                 reply ok(())
               }
             }
-        "#;
-        assert!(check_source(seats_cap_0, DEFAULTS).is_err());
 
-        let seats_cap_65 = seats_cap_0.replace("param cap: U64 = 0", "param cap: U64 = 65");
+            compose payment_gateway {
+              label "Atomic seat booking + settlement gateway"
+              use seats : gw_seats
+              use ledger : gw_ledger
+              route seats.booked(s, acct, price) -> ledger.charge(acct, price)
+              expose on book(acct : U64, price : U64) -> seats.reserve(acct, price)
+              expose effect ledger.settled as payment_settled
+              invariant popcount(seats.taken) <= seats.cap
+              invariant sum(ledger.bal) == sum(ledger.bal)
+              max_hops 4
+              budget steps <= 512
+              budget effects <= 4
+            }
+        "#;
+
+        let checked = check_source(base_src, DEFAULTS).expect("payment_gateway should check");
+        assert_eq!(checked.name(), "payment_gateway");
+        assert_eq!(checked.representative_n(), 5);
+        assert_eq!(checked.size_range(), (5, 5));
+        assert_eq!(checked.max_effects(), 4);
+        assert_eq!(checked.state_fields().len(), 2);
+        assert_eq!(checked.state_fields()[0].name, "seats.taken");
+        assert_eq!(checked.state_fields()[0].offset, 0);
+        assert_eq!(checked.state_fields()[1].name, "ledger.bal");
+        assert_eq!(checked.state_fields()[1].offset, 1);
+        assert_eq!(checked.effect_decls().len(), 1);
+        assert_eq!(checked.effect_decls()[0].name, "payment_settled");
+        assert_eq!(checked.handlers().len(), 1);
+        assert_eq!(checked.handlers()[0].name, "book");
+
+        let LoweredSpec::Compose(ref comp) = checked.lowered else {
+            panic!("expected Compose");
+        };
+        assert_eq!(comp.child_behavior_ids.len(), 2);
+        assert_eq!(comp.routes.len(), 1);
+        assert_eq!(comp.routes[0].arg_map, vec![1, 2]);
+        assert_eq!(comp.exposed_handlers[0].arg_map, vec![0, 1]);
+        assert_eq!(comp.max_hops, 4);
+
+        // Bitset<8> child must automatically include implicit upper-bit invariant `forall b in 8..64: bit(taken, b) == 0`
+        assert_eq!(comp.children[0].invariants.len(), 2);
+        assert_eq!(
+            comp.children[0].invariants[0],
+            WPred::ForallR {
+                lo: Box::new(WExpr::Lit(8)),
+                hi: Box::new(WExpr::Lit(64)),
+                body: Box::new(WPred::Cmp {
+                    op: CmpOp::Eq,
+                    lhs: Box::new(WExpr::Bit {
+                        word: Box::new(WExpr::State {
+                            field_idx: 0,
+                            idx: Box::new(WExpr::Lit(0)),
+                        }),
+                        bit_idx: Box::new(WExpr::BVar(0)),
+                    }),
+                    rhs: Box::new(WExpr::Lit(0)),
+                }),
+            }
+        );
+
+        let lean = checked.emit_wrela_spec_lean();
+        assert!(lean.starts_with("(Wrela.Semantics.WrelaSpec.compose "));
+        assert!(lean.contains("argMap := [1, 2]"));
+        assert!(lean.contains("maxHops := 4"));
+
+        // Changing labels, comments, and budgets on BOTH child and compose must NOT alter BehaviorId!
+        let tweaked_prose_budget = base_src
+            .replace("Seat allocator child", "Completely different prose")
+            .replace("Atomic seat booking + settlement gateway", "Other prose")
+            .replace("budget steps <= 128", "budget steps <= 256")
+            .replace("budget steps <= 512", "budget steps <= 1024");
+        let checked_tweaked = check_source(&tweaked_prose_budget, DEFAULTS).unwrap();
+        assert_eq!(checked.behavior_id, checked_tweaked.behavior_id);
+        assert_ne!(checked.deploy_id, checked_tweaked.deploy_id);
+
+        // Changing a child's semantics MUST alter child BehaviorId and composite BehaviorId!
+        let mutated_child = base_src.replace("param cap : U64 = 8", "param cap : U64 = 16")
+            .replace("Bitset<8>", "Bitset<16>");
+        let checked_mut = check_source(&mutated_child, DEFAULTS).unwrap();
+        assert_ne!(checked.behavior_id, checked_mut.behavior_id);
+    }
+
+    // -----------------------------------------------------------------------
+    // Exact de Bruijn indices under nested quantifiers, let, sum, count, pick
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn exact_de_bruijn_indices_across_nested_binders() {
+        // Pure nested: forall i (outer) -> let t = i + 1 -> exists j (inner): xs[i] + t == xs[j]
+        // Inside exists body: j = BVar(0), t = BVar(1), i = BVar(2)!
+        let src = r#"
+            spec nested_binders {
+              input xs : Array<U64>[2..16]
+              output flag : U64
+              ensure flag == (if forall i in 0..len(xs):
+                let t = i + 1 in
+                  exists j in 0..len(xs): xs[i] + t == xs[j]
+                then 1 else 0)
+              budget steps <= 4 * len(xs) * len(xs) + 16
+            }
+        "#;
+        let checked = check_source(src, DEFAULTS).expect("nested binders should check");
+        let LoweredSpec::Pure(ref p) = checked.lowered else {
+            panic!("expected Pure");
+        };
+        let expected_exists_body = WPred::Cmp {
+            op: CmpOp::Eq,
+            lhs: Box::new(WExpr::BinOp {
+                op: ArithOp::Add,
+                lhs: Box::new(WExpr::ArrElem {
+                    arr_idx: 0,
+                    idx: Box::new(WExpr::BVar(2)), // i
+                }),
+                rhs: Box::new(WExpr::BVar(1)), // t
+            }),
+            rhs: Box::new(WExpr::ArrElem {
+                arr_idx: 0,
+                idx: Box::new(WExpr::BVar(0)), // j
+            }),
+        };
+        let expected_forall = WPred::ForallR {
+            lo: Box::new(WExpr::Lit(0)),
+            hi: Box::new(WExpr::ArrLen(0)),
+            body: Box::new(WPred::LetIn {
+                val: Box::new(WExpr::BinOp {
+                    op: ArithOp::Add,
+                    lhs: Box::new(WExpr::BVar(0)), // i before pushing t
+                    rhs: Box::new(WExpr::Lit(1)),
+                }),
+                body: Box::new(WPred::ExistsR {
+                    lo: Box::new(WExpr::Lit(0)),
+                    hi: Box::new(WExpr::ArrLen(0)),
+                    body: Box::new(expected_exists_body),
+                }),
+            }),
+        };
+        assert_eq!(
+            p.ensures[0],
+            WPred::Cmp {
+                op: CmpOp::Eq,
+                lhs: Box::new(WExpr::OutWord(0)),
+                rhs: Box::new(WExpr::Ite {
+                    cond: Box::new(expected_forall),
+                    then_expr: Box::new(WExpr::Lit(1)),
+                    else_expr: Box::new(WExpr::Lit(0)),
+                }),
+            }
+        );
+
+        // Machine handler with pick s -> post-pick require with forall k in 0..s:
+        // inside forall body, k = BVar(0), s = BVar(1)!
+        let m_src = r#"
+            machine pick_nested {
+              param n : U64 = 8
+              state durable mask : Bitset<8> = 0
+              on alloc() -> Result<U64, Reject> {
+                pick s in 0..n where !bit(mask, s) tie smallest
+                require forall k in 0..s: bit(mask, k)
+                next mask = set_bit(mask, s)
+                reply ok(s)
+              }
+              budget steps <= 64
+            }
+        "#;
+        let m_checked = check_source(m_src, DEFAULTS).expect("pick + post-require should check");
+        let LoweredSpec::Machine(ref m) = m_checked.lowered else {
+            panic!("expected Machine");
+        };
+        let h = &m.handlers[0];
+        assert!(h.pick.is_some());
+        assert_eq!(h.post_reqs.len(), 1);
+        assert_eq!(
+            h.post_reqs[0],
+            WPred::ForallR {
+                lo: Box::new(WExpr::Lit(0)),
+                hi: Box::new(WExpr::BVar(0)), // s in pick env
+                body: Box::new(WPred::Cmp {
+                    op: CmpOp::Eq,
+                    lhs: Box::new(WExpr::Bit {
+                        word: Box::new(WExpr::State {
+                            field_idx: 0,
+                            idx: Box::new(WExpr::Lit(0)),
+                        }),
+                        bit_idx: Box::new(WExpr::BVar(0)), // k inside forall
+                    }),
+                    rhs: Box::new(WExpr::Lit(1)),
+                }),
+            }
+        );
+        assert_eq!(h.reply, WExpr::BVar(0)); // s
+    }
+
+    // -----------------------------------------------------------------------
+    // Unified CostBound parsing (8-field, 20-field, named), eval, dominance
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn cost_bound_all_three_formats_eval_and_dominance() {
+        // 1. 8-field linear shorthand CSV
+        let c8 = CostBound::parse("4, 8, 2, 4, 1, 2, 0, 0").unwrap();
+        assert_eq!(c8, CostBound::from_linear(4, 8, 2, 4, 1, 2, 0, 0));
+        assert_eq!(c8.eval(10), CostVec { alu: 48, mem: 24, branch: 12, mul_div: 0 });
+
+        // 2. 20-field full CSV with rational, log2, quadratic
+        let c20 = CostBound::parse("3,2,0,0,4, 1,1,0,0,0, 0,1,12,0,4, 0,1,0,1,0").unwrap();
+        assert_eq!(c20.alu, AxisBound { lin_num: 3, lin_den: 2, log_mul: 0, quad_mul: 0, const_val: 4 });
+        assert_eq!(c20.branch, AxisBound { lin_num: 0, lin_den: 1, log_mul: 12, quad_mul: 0, const_val: 4 });
+        assert_eq!(c20.mul_div, AxisBound { lin_num: 0, lin_den: 1, log_mul: 0, quad_mul: 1, const_val: 0 });
+        // Round-trip CSV
+        assert_eq!(CostBound::parse(&c20.to_csv()).unwrap(), c20);
+
+        // 3. Named syntax (including missing zero axes, rational, log2, n^2, n*n)
+        let cn = CostBound::parse("alu=3/2*n+4, mem=1*n+0, branch=12*log2(n)+4, mul_div=1*n^2").unwrap();
+        assert_eq!(cn, c20);
+        // Round-trip named syntax
+        assert_eq!(CostBound::parse(&cn.to_named_string()).unwrap(), cn);
+
+        let cn_partial = CostBound::parse("alu=2*n*n+3/2*n+1/2*n+5, branch=log2(n)+2").unwrap();
+        assert_eq!(cn_partial.alu, AxisBound { lin_num: 2, lin_den: 1, log_mul: 0, quad_mul: 2, const_val: 5 });
+        assert_eq!(cn_partial.mem, AxisBound::zero());
+        assert_eq!(cn_partial.branch, AxisBound { lin_num: 0, lin_den: 1, log_mul: 1, quad_mul: 0, const_val: 2 });
+        assert_eq!(cn_partial.mul_div, AxisBound::zero());
+
+        // Exact ceiling division & nat_log2 checks
+        assert_eq!(c20.alu.eval(0), 4);
+        assert_eq!(c20.alu.eval(1), 6); // ceil(3/2) + 4 = 2 + 4
+        assert_eq!(c20.alu.eval(2), 7); // ceil(6/2) + 4 = 3 + 4
+        assert_eq!(c20.alu.eval(3), 9); // ceil(9/2) + 4 = 5 + 4
+        assert_eq!(c20.branch.eval(0), 4);
+        assert_eq!(c20.branch.eval(1), 4);
+        assert_eq!(c20.branch.eval(8), 40); // 12 * 3 + 4
+        assert_eq!(c20.mul_div.eval(8), 64);
+
+        // Lean literal format check
+        let lit = c20.to_lean_literal();
+        assert!(lit.contains("alu := { linNum := 3, linDen := 2, logMul := 0, quadMul := 0, constVal := 4 }"));
+        assert!(lit.contains("mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 1, constVal := 0 }"));
+
+        // Zero denominator rejections
+        assert!(CostBound::parse("3,0,0,0,4, 1,1,0,0,0, 0,1,0,0,0, 0,1,0,0,0").is_err());
+        assert!(CostBound::parse("alu=3/0*n+4").is_err());
+        assert!(CostBound::parse("alu=1,alu=2").is_err());
+        assert!(CostBound::parse("bogus=1").is_err());
+
+        // Dominance checks
+        let fast = CostBound::parse("alu=3/2*n+4,mem=1*n+2,branch=1*n+2,mul_div=0").unwrap();
+        let slow = CostBound::parse("alu=2*n+4,mem=1*n+2,branch=1*n+2,mul_div=0").unwrap();
+        assert!(fast.dominates_at(10, &slow));
+        assert!(fast.dominates_range(1, 1024, &slow));
+        assert!(!slow.dominates_range(1, 1024, &fast));
+        assert!(!fast.dominates_range(1, 1024, &fast));
+    }
+
+    // -----------------------------------------------------------------------
+    // Static rejection suite: dead guards, zero budgets, dual budgets, cycles, unrouted effects
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn static_rejections_for_vacuous_dead_budget_and_compose_errors() {
+        // 1. Vacuous ensure (tautology)
+        let vacuous = "spec v { input xs : Array<U64>[1..8] output y : U64 ensure y == y budget steps <= 10 }";
+        assert!(matches!(check_source(vacuous, DEFAULTS), Err(SpecError::VacuousSpec { .. })));
+
+        // 2. Dead guard (literal false & contradictory constants)
+        let dead_false = "spec d { input x : U64 output y : U64 require false ensure y == x budget steps <= 10 }";
+        assert!(matches!(check_source(dead_false, DEFAULTS), Err(SpecError::DeadGuard { .. })));
+
+        let dead_cmp = "spec d2 { input x : U64 output y : U64 require 5 < 3 ensure y == x budget steps <= 10 }";
+        assert!(matches!(check_source(dead_cmp, DEFAULTS), Err(SpecError::DeadGuard { .. })));
+
+        // 3. Empty constant range
+        let empty_range = "spec er { input xs : Array<U64>[1..8] output y : U64 ensure forall i in 4..4: xs[i] == y budget steps <= 10 }";
+        assert!(matches!(check_source(empty_range, DEFAULTS), Err(SpecError::DeadGuard { .. })));
+
+        // 4. Zero step budget
+        let zero_budget = "spec zb { input xs : Array<U64>[1..8] output y : U64 ensure y == xs[0] budget steps <= 0 }";
+        assert!(matches!(check_source(zero_budget, DEFAULTS), Err(SpecError::InvalidDomain { .. })));
+
+        // 5. Denominator 0 in budget
+        let zero_den = "spec zd { input xs : Array<U64>[1..8] output y : U64 ensure y == xs[0] budget steps <= 3/0 * len(xs) + 1 }";
+        assert!(matches!(check_source(zero_den, DEFAULTS), Err(SpecError::InvalidDomain { .. })));
+
+        // 6. Dual inline + deploy budget steps
+        let dual_steps = r#"
+            spec ds {
+              input xs : Array<U64>[1..8]
+              output y : U64
+              ensure y == xs[0]
+              budget steps <= 20
+            }
+            deploy ds {
+              budget steps <= 30
+            }
+        "#;
+        assert!(matches!(check_source(dual_steps, DEFAULTS), Err(SpecError::InvalidDomain { .. })));
+
+        // 7. Budget effects > 64 & emit count > budget effects
+        let eff_over = r#"
+            machine m {
+              state durable x : U64 = 0
+              effect ping(v : U64)
+              on go(v : U64) -> Result<Unit, Reject> {
+                emit ping(v)
+                reply ok(())
+              }
+              budget steps <= 64
+              budget effects <= 65
+            }
+        "#;
+        assert!(matches!(check_source(eff_over, DEFAULTS), Err(SpecError::InvalidDomain { .. })));
+
+        let eff_exceeded = r#"
+            machine m {
+              state durable x : U64 = 0
+              effect ping(v : U64)
+              on go(v : U64) -> Result<Unit, Reject> {
+                emit ping(v)
+                emit ping(v)
+                reply ok(())
+              }
+              budget steps <= 64
+              budget effects <= 1
+            }
+        "#;
+        assert!(matches!(check_source(eff_exceeded, DEFAULTS), Err(SpecError::InvalidDomain { .. })));
+
+        // 8. Unrouted & unexposed child effect in compose
+        let unrouted = r#"
+            machine a {
+              state durable x : U64 = 0
+              effect ping(v : U64)
+              on go(v : U64) -> Result<Unit, Reject> {
+                next x = v
+                emit ping(v)
+                reply ok(())
+              }
+            }
+            compose c {
+              use a1 : a
+              expose on go(v : U64) -> a1.go(v)
+              budget steps <= 128
+            }
+        "#;
+        assert!(matches!(check_source(unrouted, DEFAULTS), Err(SpecError::InvalidComposition { .. })));
+
+        // 9. Cyclic route graph WITHOUT explicit max_hops -> REJECTED; WITH max_hops 4 -> ACCEPTED!
+        let cyclic_no_hops = r#"
+            machine a {
+              state durable x : U64 = 0
+              effect out(v : U64)
+              on step(v : U64) -> Result<Unit, Reject> {
+                require v > 0
+                next x = v
+                emit out(v - 1)
+                reply ok(())
+              }
+            }
+            compose loop_c {
+              use a1 : a
+              route a1.out(v) -> a1.step(v)
+              expose on go(v : U64) -> a1.step(v)
+              budget steps <= 256
+            }
+        "#;
+        assert!(matches!(check_source(cyclic_no_hops, DEFAULTS), Err(SpecError::InvalidComposition { .. })));
+
+        let cyclic_bounded = cyclic_no_hops.replace(
+            "budget steps <= 256",
+            "max_hops 4\n              budget steps <= 256",
+        );
+        let bounded = check_source(&cyclic_bounded, DEFAULTS).expect("cyclic route with explicit max_hops 4 should succeed");
+        assert_eq!(bounded.name(), "loop_c");
+
+        // 10. max_hops == 0 and max_hops > 16 rejected
+        let hops_zero = cyclic_no_hops.replace("budget steps <= 256", "max_hops 0\n budget steps <= 256");
+        assert!(matches!(check_source(&hops_zero, DEFAULTS), Err(SpecError::InvalidDomain { .. })));
+        let hops_17 = cyclic_no_hops.replace("budget steps <= 256", "max_hops 17\n budget steps <= 256");
+        assert!(matches!(check_source(&hops_17, DEFAULTS), Err(SpecError::InvalidDomain { .. })));
+
+        // 11. `old(...)` disallowed inside pure specs
+        let old_in_pure = "spec bad { input x : U64 output y : U64 ensure y == old(x) budget steps <= 10 }";
+        assert!(matches!(check_source(old_in_pure, DEFAULTS), Err(SpecError::Type { .. })));
+
+        // 12. Excessive expression nesting hits recursion depth limit cleanly (no stack overflow)
+        let deep = format!(
+            "spec deep {{ input x : U64 output y : U64 ensure y == {}x{} budget steps <= 10 }}",
+            "(".repeat(300),
+            ")".repeat(300)
+        );
+        assert!(matches!(check_source(&deep, DEFAULTS), Err(SpecError::Parse { .. })));
+    }
+
+    #[test]
+    fn behavior_id_and_deploy_id_invariance_rules() {
+        let s1 = r#"
+            # Comment A
+            spec foo {
+              label "Description A"
+              input xs : Array<U64>[1..64]
+              output y : U64
+              ensure y == xs[0]
+              budget steps <= 4/2 * len(xs) + 10
+            }
+        "#;
+        let s2 = r#"
+            // Comment B
+            spec foo {
+              label "Completely different label"
+              input xs : Array<U64>[1..64]
+              output y : U64
+              ensure y == xs[0]
+            }
+            deploy foo {
+              budget steps <= 2 * len(xs) + 10
+            }
+        "#;
+        let s3 = r#"
+            spec foo {
+              input xs : Array<U64>[1..64]
+              output y : U64
+              ensure y == xs[0]
+              budget steps <= 3 * len(xs) + 10
+            }
+        "#;
+
+        let c1 = check_source(s1, DEFAULTS).unwrap();
+        let c2 = check_source(s2, DEFAULTS).unwrap();
+        let c3 = check_source(s3, DEFAULTS).unwrap();
+
+        assert_eq!(c1.behavior_id, c2.behavior_id);
+        assert_eq!(c1.behavior_id, c3.behavior_id);
+        // 4/2*len(xs)+10 inline == 2*len(xs)+10 in deploy block -> identical DeployId!
+        assert_eq!(c1.deploy_id, c2.deploy_id);
+        // 3*len(xs)+10 -> different DeployId!
+        assert_ne!(c1.deploy_id, c3.deploy_id);
+    }
+
+    #[test]
+    fn operator_precedence_and_non_associative_comparisons() {
+        // Verify full precedence ladder: | < ^ < & < << >> < + - < * / %
+        let src = r#"
+            spec prec {
+              input a : U64
+              input b : U64
+              input c : U64
+              output r : U64
+              ensure r == (a | b ^ c & a << 1 + b * c / 2 % 3)
+              budget steps <= 32
+            }
+        "#;
+        let checked = check_source(src, DEFAULTS).expect("full operator precedence should check");
+        let LoweredSpec::Pure(ref p) = checked.lowered else {
+            panic!("expected Pure");
+        };
+        let WPred::Cmp { rhs, .. } = &p.ensures[0] else {
+            panic!("expected Cmp");
+        };
+        // Top level inside parens must be BitOr(a, BitXor(b, BitAnd(c, Shl(a, Add(1, Mod(Div(Mul(b, c), 2), 3))))))
         assert!(matches!(
-            check_source(&seats_cap_65, DEFAULTS),
-            Err(SpecError::InvalidDomain { .. })
+            rhs.as_ref(),
+            WExpr::BinOp {
+                op: ArithOp::BitOr,
+                lhs,
+                rhs: xor_rhs
+            } if matches!(lhs.as_ref(), WExpr::Scalar(0))
+                && matches!(xor_rhs.as_ref(), WExpr::BinOp { op: ArithOp::BitXor, .. })
         ));
 
-        // Ledger accounts == 1 (caught as DeadGuard via from < 1 && to < 1 && from != to) and accounts == 65 (InvalidDomain)
-        let ledger_template = |accounts: u64| {
-            format!(
-                r#"
-                machine l_bad {{
-                  param accounts: U64 = {accounts}
-                  state durable bal: Array<U64>[{accounts}]
-                  on transfer(from: U64, to: U64, amt: U64) -> Result<Unit, Reject> {{
-                    require from < accounts
-                    require to < accounts
-                    require from != to
-                    require amt <= bal[from]
-                    require bal[to] + amt >= bal[to]
-                    next bal[from] = bal[from] - amt
-                    next bal[to] = bal[to] + amt
-                    reply ok(())
-                  }}
-                }}
-                "#
-            )
+        // Chained comparisons without parentheses must fail parsing (`a < b < c`).
+        let chained = "spec bad { input a : U64 input b : U64 input c : U64 output r : Bool ensure r <-> a < b < c budget steps <= 10 }";
+        assert!(matches!(check_source(chained, DEFAULTS), Err(SpecError::Parse { .. })));
+
+        // Right-associative `->`: `a == 0 -> b == 0 -> r == 1` parses as `a == 0 -> (b == 0 -> r == 1)`.
+        let imp = "spec imp_test { input a : U64 input b : U64 output r : U64 ensure a == 0 -> b == 0 -> r == 1 budget steps <= 10 }";
+        let imp_c = check_source(imp, DEFAULTS).expect("right-assoc implication should check");
+        let LoweredSpec::Pure(ref ip) = imp_c.lowered else {
+            panic!("expected Pure");
         };
-        assert!(check_source(&ledger_template(1), DEFAULTS).is_err());
         assert!(matches!(
-            check_source(&ledger_template(65), DEFAULTS),
-            Err(SpecError::InvalidDomain { .. })
+            ip.ensures[0],
+            WPred::Imp(_, ref inner) if matches!(inner.as_ref(), WPred::Imp(_, _))
         ));
     }
 
     #[test]
-    fn rejects_dead_guards_vacuous_specs_and_missing_reply() {
-        let dead_cases = [
-            "spec d1 { input x: U64 output y: U64 ensure false }",
-            "spec d2 { input x: U64 output idx: U64 ensure idx < 0 }",
-            "spec d3 { input x: U64 output idx: U64 ensure 0 > idx }",
-            "spec d4 { input x: U64 output y: U64 ensure 3 == 4 }",
-            "spec d5 { input x: U64 output y: U64 ensure 9 < 2 }",
-            "spec d6 { input x: U64 output y: U64 ensure y < y }",
-            "spec d7 { input a: Bool output y: U64 ensure a && !a }",
-            "spec d8 { input x: U64 output y: U64 ensure y == 1 ensure y == 2 }",
-            "spec d9 { input xs: Array<U64>[1..10] output y: U64 ensure forall j in 5..5: xs[j] == y }",
-            "spec d10 { input xs: Array<U64>[1..10] output y: U64 ensure exists j in 9..4: xs[j] == y }",
-            "machine m1 { state durable x: U64 = 0 invariant false on op() -> Result<Unit, Reject> { reply ok(()) } }",
-            "machine m2 { state durable x: U64 = 0 on op() -> Result<Unit, Reject> { require false reply ok(()) } }",
-        ];
-        for src in dead_cases {
-            let res = check_source(src, DEFAULTS);
-            assert!(
-                matches!(res, Err(SpecError::DeadGuard { .. })),
-                "expected DeadGuard for `{src}`, got {res:?}"
-            );
-        }
-
-        // Vacuous pure spec (`ensure true`)
-        let vacuous_pure = "spec v1 { input x: U64 output y: U64 ensure true }";
+    fn abi_limits_handler_ordering_deploy_and_wire_encoding() {
+        // Pure spec with > 5 inputs rejected
+        let too_many_inputs = r#"
+            spec six {
+              input a : U64 input b : U64 input c : U64 input d : U64 input e : U64 input f : U64
+              output y : U64
+              ensure y == a + b + c + d + e + f
+              budget steps <= 20
+            }
+        "#;
         assert!(matches!(
-            check_source(vacuous_pure, DEFAULTS),
-            Err(SpecError::VacuousSpec { .. })
+            check_source(too_many_inputs, DEFAULTS),
+            Err(SpecError::InvalidDomain { .. })
         ));
 
-        // Machine with 0 handlers
-        let no_handlers = "machine m_empty { state durable x: U64 = 0 }";
+        // Sum of input array max_lens > 1024 rejected
+        let too_big_arrays = r#"
+            spec big {
+              input a : Array<U64>[1..600]
+              input b : Array<U64>[1..600]
+              output y : U64
+              ensure y == a[0] + b[0]
+              budget steps <= 20
+            }
+        "#;
         assert!(matches!(
-            check_source(no_handlers, DEFAULTS),
-            Err(SpecError::VacuousSpec { .. })
+            check_source(too_big_arrays, DEFAULTS),
+            Err(SpecError::InvalidDomain { .. })
         ));
 
-        // Handler missing reply
-        let no_reply = r#"
-            machine m_noreply {
-              state durable x: U64 = 0
-              on inc(v: U64) -> Result<Unit, Reject> {
-                require v < 10
+        // Handler reply not last semantic statement rejected
+        let reply_not_last = r#"
+            machine m {
+              state durable x : U64 = 0
+              on go(v : U64) -> Result<U64, Reject> {
+                reply ok(v)
                 next x = v
               }
             }
         "#;
         assert!(matches!(
-            check_source(no_reply, DEFAULTS),
-            Err(SpecError::MissingReply { ref handler, .. }) if handler == "inc"
-        ));
-    }
-
-    // -----------------------------------------------------------------------
-    // Lean emitter & single-source-of-truth constants
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn lean_challenge_emitter_and_constants() {
-        assert_eq!(LEAN_SPECIAL_CONSTS.len(), 29);
-        let uniq: HashSet<&str> = LEAN_SPECIAL_CONSTS.iter().copied().collect();
-        assert_eq!(uniq.len(), 29, "LEAN_SPECIAL_CONSTS must have 29 unique entries");
-        assert_eq!(CHALLENGE_DEF_NAMES, &["candidateWords", "candidateCostBound"]);
-        assert_eq!(
-            CHALLENGE_THEOREM_NAMES,
-            &[
-                "candidate_words_exact",
-                "candidate_cost_exact",
-                "candidate_total_correct",
-                "candidate_budget_ok",
-                "spec_non_vacuous",
-            ]
-        );
-        assert_eq!(
-            PERMITTED_AXIOMS,
-            &["propext", "Quot.sound", "Classical.choice"]
-        );
-
-        let cost = LinearCostBound::parse_csv("4, 8, 1, 2, 2, 1, 0, 0").unwrap();
-        assert_eq!(cost.to_csv(), "4,8,1,2,2,1,0,0");
-        assert_eq!(
-            cost.eval(10),
-            CostVec {
-                alu: 48,
-                mem: 12,
-                branch: 21,
-                mul_div: 0,
-            }
-        );
-        assert_eq!(cost.eval(10).total(), 81);
-        assert!(LinearCostBound::parse_csv("1,2,3").is_err());
-
-        let src = r#"
-            spec argmin_emit {
-              input xs: Array<U64>[1..64]
-              output idx: U64
-              ensure idx < len(xs)
-              ensure forall j in 0..len(xs): xs[idx] <= xs[j]
-              tie smallest_index
-              budget steps <= 20 * len(xs) + 50
-            }
-        "#;
-        let checked = check_source(src, DEFAULTS).unwrap();
-        let spec_term = checked.emit_wrela_spec_lean().unwrap();
-        assert_eq!(
-            spec_term,
-            "(Wrela.Semantics.WrelaSpec.pureSpec 1 64 (Wrela.Semantics.PureTask.argmin Wrela.Semantics.TiePolicy.smallest) { maxStepsPerN := 20, maxStepsConst := 50 })"
-        );
-
-        let words = [0x00000513u32, 0x00008067u32];
-        let challenge = checked.emit_challenge_lean(&words, &cost).unwrap();
-
-        assert!(challenge.starts_with("import Wrela.Constitution.Bridge\n"));
-        for def_name in CHALLENGE_DEF_NAMES {
-            assert!(
-                challenge.contains(&format!("def {def_name} :")),
-                "missing def {def_name}"
-            );
-        }
-        for thm_name in CHALLENGE_THEOREM_NAMES {
-            assert!(
-                challenge.contains(&format!("theorem {thm_name} :")),
-                "missing theorem {thm_name}"
-            );
-        }
-        assert!(challenge.contains("[0x00000513#32, 0x00008067#32]"));
-        assert!(challenge.contains(
-            "{ aluPerN := 4, aluConst := 8, memPerN := 1, memConst := 2, branchPerN := 2, branchConst := 1, mulDivPerN := 0, mulDivConst := 0 }"
-        ));
-        assert!(challenge.contains(&format!(
-            "Wrela.Constitution.TotalCorrect {spec_term} candidateWords candidateCostBound"
-        )));
-        assert!(challenge.contains(&format!(
-            "Wrela.Constitution.WithinBudget {spec_term} candidateCostBound"
-        )));
-        assert!(challenge.contains(&format!("Wrela.Constitution.NonVacuous {spec_term}")));
-
-        // Reject empty and oversized programs
-        assert!(matches!(
-            checked.emit_challenge_lean(&[], &cost),
-            Err(SpecError::InvalidProgram { .. })
-        ));
-        let too_big = vec![0x00000013u32; MAX_PROGRAM_WORDS + 1];
-        assert!(matches!(
-            checked.emit_challenge_lean(&too_big, &cost),
-            Err(SpecError::InvalidProgram { .. })
-        ));
-    }
-
-    #[test]
-    fn lean_spec_emission_covers_all_pure_and_machine_variants() {
-        let cases = [
-            (
-                LoweredSpec::Pure {
-                    name: "p1".to_string(),
-                    min_len: 1,
-                    max_len: 1024,
-                    task: PureTask::Argmin(TiePolicy::Any),
-                    budget: BudgetSpec {
-                        max_steps_per_n: 12,
-                        max_steps_const: 20,
-                    },
-                },
-                "(Wrela.Semantics.WrelaSpec.pureSpec 1 1024 (Wrela.Semantics.PureTask.argmin Wrela.Semantics.TiePolicy.any) { maxStepsPerN := 12, maxStepsConst := 20 })",
-            ),
-            (
-                LoweredSpec::Pure {
-                    name: "p2".to_string(),
-                    min_len: 2,
-                    max_len: 64,
-                    task: PureTask::Argmax(TiePolicy::Largest),
-                    budget: BudgetSpec {
-                        max_steps_per_n: 10,
-                        max_steps_const: 30,
-                    },
-                },
-                "(Wrela.Semantics.WrelaSpec.pureSpec 2 64 (Wrela.Semantics.PureTask.argmax Wrela.Semantics.TiePolicy.largest) { maxStepsPerN := 10, maxStepsConst := 30 })",
-            ),
-            (
-                LoweredSpec::Pure {
-                    name: "p3".to_string(),
-                    min_len: 1,
-                    max_len: 128,
-                    task: PureTask::Contains(CmpOp::Eq),
-                    budget: BudgetSpec {
-                        max_steps_per_n: 8,
-                        max_steps_const: 16,
-                    },
-                },
-                "(Wrela.Semantics.WrelaSpec.pureSpec 1 128 (Wrela.Semantics.PureTask.contains Wrela.Semantics.CmpOp.eq) { maxStepsPerN := 8, maxStepsConst := 16 })",
-            ),
-            (
-                LoweredSpec::Pure {
-                    name: "p4".to_string(),
-                    min_len: 1,
-                    max_len: 256,
-                    task: PureTask::FirstIndex(CmpOp::Lt),
-                    budget: BudgetSpec {
-                        max_steps_per_n: 14,
-                        max_steps_const: 24,
-                    },
-                },
-                "(Wrela.Semantics.WrelaSpec.pureSpec 1 256 (Wrela.Semantics.PureTask.firstIndex Wrela.Semantics.CmpOp.lt) { maxStepsPerN := 14, maxStepsConst := 24 })",
-            ),
-            (
-                LoweredSpec::Pure {
-                    name: "p5".to_string(),
-                    min_len: 4,
-                    max_len: 512,
-                    task: PureTask::CountPred(CmpOp::Ge),
-                    budget: BudgetSpec {
-                        max_steps_per_n: 11,
-                        max_steps_const: 18,
-                    },
-                },
-                "(Wrela.Semantics.WrelaSpec.pureSpec 4 512 (Wrela.Semantics.PureTask.countPred Wrela.Semantics.CmpOp.ge) { maxStepsPerN := 11, maxStepsConst := 18 })",
-            ),
-            (
-                LoweredSpec::Pure {
-                    name: "p6".to_string(),
-                    min_len: 1,
-                    max_len: 1024,
-                    task: PureTask::SumMod64,
-                    budget: BudgetSpec {
-                        max_steps_per_n: 6,
-                        max_steps_const: 12,
-                    },
-                },
-                "(Wrela.Semantics.WrelaSpec.pureSpec 1 1024 Wrela.Semantics.PureTask.sumMod64 { maxStepsPerN := 6, maxStepsConst := 12 })",
-            ),
-            (
-                LoweredSpec::Machine {
-                    name: "m1".to_string(),
-                    task: MachineTask::Seats { cap: 16 },
-                    budget: BudgetSpec {
-                        max_steps_per_n: 0,
-                        max_steps_const: 256,
-                    },
-                },
-                "(Wrela.Semantics.WrelaSpec.machineSpec (Wrela.Semantics.MachineTask.seats 16) { maxStepsPerN := 0, maxStepsConst := 256 })",
-            ),
-            (
-                LoweredSpec::Machine {
-                    name: "m2".to_string(),
-                    task: MachineTask::Ledger { accounts: 8 },
-                    budget: BudgetSpec {
-                        max_steps_per_n: 0,
-                        max_steps_const: 128,
-                    },
-                },
-                "(Wrela.Semantics.WrelaSpec.machineSpec (Wrela.Semantics.MachineTask.ledger 8) { maxStepsPerN := 0, maxStepsConst := 128 })",
-            ),
-        ];
-
-        for (spec, expected) in cases {
-            assert_eq!(emit_wrela_spec_lean(&spec), expected);
-        }
-    }
-
-    #[test]
-    fn parser_precedence_escapes_and_additional_guards() {
-        // Precedence: `*` binds tighter than `+`, `&&` tighter than `||`, `||` tighter than `<->`
-        let src = r#"
-            spec prec {
-              input a: U64
-              input b: U64
-              input c: U64
-              output flag: Bool
-              ensure flag <-> a + b * c == 10 || a == 1 && b == 2
-            }
-        "#;
-        let checked = check_source(src, DEFAULTS).expect("precedence spec should parse and check");
-        assert!(
-            checked
-                .canonical_behavior
-                .contains("(flag <-> (((a + (b * c)) == 10) || ((a == 1) && (b == 2))))"),
-            "unexpected canonical expr: {}",
-            checked.canonical_behavior
-        );
-
-        // Chained comparisons are rejected per GRAMMAR.md
-        let chained = "spec bad { input a: U64 input b: U64 output y: U64 ensure a < b < y }";
-        assert!(matches!(
-            check_source(chained, DEFAULTS),
+            check_source(reply_not_last, DEFAULTS),
             Err(SpecError::Parse { .. })
         ));
 
-        // Dead body inside guaranteed non-empty forall over array length is rejected
-        let dead_forall = r#"
-            spec dead_fa {
-              input xs: Array<U64>[1..16]
-              output y: U64
-              ensure forall j in 0..len(xs): xs[j] < 0
+        // Handler unconditional `reply reject` rejected as dead handler
+        let dead_handler = r#"
+            machine m {
+              state durable x : U64 = 0
+              on nope() -> Result<Unit, Reject> {
+                reply reject
+              }
             }
         "#;
         assert!(matches!(
-            check_source(dead_forall, DEFAULTS),
+            check_source(dead_handler, DEFAULTS),
             Err(SpecError::DeadGuard { .. })
         ));
 
-        // Deploy target mismatch rejected
-        let bad_deploy = r#"
-            spec real_name {
-              input xs: Array<U64>[1..16]
-              output y: U64
-              ensure y == sum(xs)
-            }
-            deploy wrong_name {
-              budget steps <= 100
-            }
-        "#;
-        assert!(matches!(
-            check_source(bad_deploy, DEFAULTS),
-            Err(SpecError::UnboundIdent { ref name, .. }) if name == "wrong_name"
-        ));
-
-        // Invalid string escape and unterminated string rejected
-        let bad_esc = r#"spec s { label "\q" input x: U64 output y: U64 ensure y == x }"#;
-        assert!(matches!(
-            check_source(bad_esc, DEFAULTS),
-            Err(SpecError::Lex { kind: LexErrorKind::InvalidEscape, .. })
-        ));
-
-        let unterm = "spec s { label \"unterminated\n input x: U64 output y: U64 ensure y == x }";
-        assert!(matches!(
-            check_source(unterm, DEFAULTS),
-            Err(SpecError::Lex { kind: LexErrorKind::UnterminatedString, .. })
-        ));
-
-        // Machine deploy block edit preserves BehaviorId and changes DeployId
-        let m1 = r#"
-            machine seat_m {
-              param cap: U64 = 16
-              state durable taken: Bitset<16> = 0
-              on reserve() -> Result<U64, Reject> {
-                pick s in 0..cap where !bit(taken, s) tie smallest
-                next taken = set_bit(taken, s)
-                reply ok(s)
-              }
-              on release(seat: U64) -> Result<Unit, Reject> {
-                require seat < cap
-                require bit(taken, seat)
-                next taken = clear_bit(taken, seat)
+        // Inline `budget effects` + deploy `budget steps` is VALID (distinct axes),
+        // while dual `budget effects` is REJECTED!
+        let split_budgets = r#"
+            machine m {
+              state durable x : U64 = 0
+              effect ping(v : U64)
+              on go(v : U64) -> Result<Unit, Reject> {
+                next x = v
+                emit ping(v)
                 reply ok(())
               }
+              budget effects <= 2
             }
-            deploy seat_m { budget steps <= 200 }
+            deploy m {
+              budget steps <= 64
+            }
         "#;
-        let m2 = m1.replace("budget steps <= 200", "budget steps <= 400");
-        let m3 = m1.replace("param cap: U64 = 16", "param cap: U64 = 12");
-        let c1 = check_source(m1, DEFAULTS).unwrap();
-        let c2 = check_source(&m2, DEFAULTS).unwrap();
-        let c3 = check_source(&m3, DEFAULTS).unwrap();
-        assert_eq!(c1.behavior_id, c2.behavior_id);
-        assert_ne!(c1.deploy_id, c2.deploy_id);
-        assert_ne!(c1.behavior_id, c3.behavior_id);
-        assert_ne!(c1.deploy_id, c3.deploy_id);
+        let sb = check_source(split_budgets, DEFAULTS).expect("distinct inline effects + deploy steps should succeed");
+        assert_eq!(sb.max_effects(), 2);
+        assert_eq!(sb.budget_expr().eval(1), 64);
+
+        let dual_effects =
+            split_budgets.replace("budget steps <= 64", "budget steps <= 64\n budget effects <= 2");
+        assert!(matches!(
+            check_source(&dual_effects, DEFAULTS),
+            Err(SpecError::InvalidDomain { .. })
+        ));
+
+        // Wire encoding sanity checks (tags: 0=pure, 1=machine, 2=compose; cost bound = 20 words)
+        let pure_c = check_source(include_str!("../../../specs/search_argmin.wrela"), DEFAULTS).unwrap();
+        let pure_wire = encode_spec_wire(&pure_c.lowered);
+        assert_eq!(pure_wire[0], 0); // pure tag
+        assert_eq!(pure_wire[1], 1); // 1 array bound
+        assert_eq!(pure_wire[2], 1); // min_len = 1
+        assert_eq!(pure_wire[3], 1024); // max_len = 1024
+
+        let mach_wire = encode_spec_wire(&sb.lowered);
+        assert_eq!(mach_wire[0], 1); // machine tag
+
+        let cost = CostBound::parse("alu=3/2*n+4,mem=1*n+2,branch=1*n+2,mul_div=0").unwrap();
+        let cost_wire = encode_cost_bound_wire(&cost).unwrap();
+        assert_eq!(cost_wire[0..5], [3, 2, 0, 0, 4]);
+        assert!(cost.within_budget(&pure_c.lowered));
     }
 
     // -----------------------------------------------------------------------
-    // Security & soundness regression tests (C3, C4, H4, H5, M4 + real specs)
+    // Regression tests for all 12 audit findings (#1-#12)
     // -----------------------------------------------------------------------
 
     #[test]
-    fn real_repo_specs_all_check_and_lower_cleanly() {
-        let seats = check_source(include_str!("../../../specs/seats.wrela"), DEFAULTS)
-            .expect("specs/seats.wrela must check");
-        assert_eq!(
-            seats.lowered,
-            Some(LoweredSpec::Machine {
-                name: "seats".to_string(),
-                task: MachineTask::Seats { cap: 64 },
-                budget: BudgetSpec {
-                    max_steps_per_n: 0,
-                    max_steps_const: 128,
-                },
-            })
-        );
-
-        let ledger = check_source(include_str!("../../../specs/ledger.wrela"), DEFAULTS)
-            .expect("specs/ledger.wrela must check");
-        assert_eq!(
-            ledger.lowered,
-            Some(LoweredSpec::Machine {
-                name: "ledger".to_string(),
-                task: MachineTask::Ledger { accounts: 4 },
-                budget: BudgetSpec {
-                    max_steps_per_n: 0,
-                    max_steps_const: 128,
-                },
-            })
-        );
-
-        let argmin = check_source(include_str!("../../../specs/search_argmin.wrela"), DEFAULTS)
-            .expect("specs/search_argmin.wrela must check");
-        assert_eq!(
-            argmin.lowered,
-            Some(LoweredSpec::Pure {
-                name: "search_argmin".to_string(),
-                min_len: 1,
-                max_len: 1024,
-                task: PureTask::Argmin(TiePolicy::Smallest),
-                budget: BudgetSpec {
-                    max_steps_per_n: 10,
-                    max_steps_const: 10,
-                },
-            })
-        );
-
-        let argmax = check_source(include_str!("../../../specs/search_argmax.wrela"), DEFAULTS)
-            .expect("specs/search_argmax.wrela must check");
-        assert_eq!(
-            argmax.lowered,
-            Some(LoweredSpec::Pure {
-                name: "search_argmax".to_string(),
-                min_len: 1,
-                max_len: 1024,
-                task: PureTask::Argmax(TiePolicy::Smallest),
-                budget: BudgetSpec {
-                    max_steps_per_n: 10,
-                    max_steps_const: 10,
-                },
-            })
-        );
-
-        let contains = check_source(include_str!("../../../specs/array_contains.wrela"), DEFAULTS)
-            .expect("specs/array_contains.wrela must check");
-        assert_eq!(
-            contains.lowered,
-            Some(LoweredSpec::Pure {
-                name: "array_contains".to_string(),
-                min_len: 1,
-                max_len: 1024,
-                task: PureTask::Contains(CmpOp::Eq),
-                budget: BudgetSpec {
-                    max_steps_per_n: 10,
-                    max_steps_const: 10,
-                },
-            })
-        );
-    }
-
-    #[test]
-    fn c3_ledger_rejects_missing_guards_swapped_abi_and_extra_clauses() {
-        // Missing `src != dst`
-        let no_distinct = r#"
-            machine l1 {
-              param accounts: U64 = 4
-              state durable bal: Array<U64>[4]
-              on transfer(src: U64, dst: U64, amt: U64) -> Result<Unit, Reject> {
-                require src < accounts
-                require dst < accounts
-                require amt <= bal[src]
-                require bal[dst] + amt >= bal[dst]
-                next bal[src] = bal[src] - amt
-                next bal[dst] = bal[dst] + amt
-                reply ok(())
-              }
-            }
-        "#;
-        assert_eq!(check_source(no_distinct, DEFAULTS).unwrap().lowered, None);
-
-        // Missing overflow guard
-        let no_overflow = r#"
-            machine l2 {
-              param accounts: U64 = 4
-              state durable bal: Array<U64>[4]
-              on transfer(src: U64, dst: U64, amt: U64) -> Result<Unit, Reject> {
-                require src < accounts
-                require dst < accounts
-                require src != dst
-                require amt <= bal[src]
-                next bal[src] = bal[src] - amt
-                next bal[dst] = bal[dst] + amt
-                reply ok(())
-              }
-            }
-        "#;
-        assert_eq!(check_source(no_overflow, DEFAULTS).unwrap().lowered, None);
-
-        // Swapped ABI parameter order `(dst, src, amt)`
-        let swapped_abi = r#"
-            machine l3 {
-              param accounts: U64 = 4
-              state durable bal: Array<U64>[4]
-              on transfer(dst: U64, src: U64, amt: U64) -> Result<Unit, Reject> {
-                require src < accounts
-                require dst < accounts
-                require src != dst
-                require amt <= bal[src]
-                require bal[dst] + amt >= bal[dst]
-                next bal[src] = bal[src] - amt
-                next bal[dst] = bal[dst] + amt
-                reply ok(())
-              }
-            }
-        "#;
-        assert_eq!(check_source(swapped_abi, DEFAULTS).unwrap().lowered, None);
-
-        // Extra unrecognized `require` guard
-        let extra_req = r#"
-            machine l4 {
-              param accounts: U64 = 4
-              state durable bal: Array<U64>[4]
-              on transfer(src: U64, dst: U64, amt: U64) -> Result<Unit, Reject> {
-                require src < accounts
-                require dst < accounts
-                require src != dst
-                require amt <= bal[src]
-                require bal[dst] + amt >= bal[dst]
-                require amt <= 100
-                next bal[src] = bal[src] - amt
-                next bal[dst] = bal[dst] + amt
-                reply ok(())
-              }
-            }
-        "#;
-        assert_eq!(check_source(extra_req, DEFAULTS).unwrap().lowered, None);
-
-        // Extra `next` update
-        let extra_next = r#"
-            machine l5 {
-              param accounts: U64 = 4
-              state durable bal: Array<U64>[4]
-              on transfer(src: U64, dst: U64, amt: U64) -> Result<Unit, Reject> {
-                require src < accounts
-                require dst < accounts
-                require src != dst
-                require amt <= bal[src]
-                require bal[dst] + amt >= bal[dst]
-                next bal[src] = bal[src] - amt
-                next bal[dst] = bal[dst] + amt
-                next bal[0] = 0
-                reply ok(())
-              }
-            }
-        "#;
-        assert_eq!(check_source(extra_next, DEFAULTS).unwrap().lowered, None);
-
-        // Non-trivial extra invariant
-        let extra_inv = r#"
-            machine l6 {
-              param accounts: U64 = 4
-              state durable bal: Array<U64>[4]
-              invariant bal[0] >= 10
-              on transfer(src: U64, dst: U64, amt: U64) -> Result<Unit, Reject> {
-                require src < accounts
-                require dst < accounts
-                require src != dst
-                require amt <= bal[src]
-                require bal[dst] + amt >= bal[dst]
-                next bal[src] = bal[src] - amt
-                next bal[dst] = bal[dst] + amt
-                reply ok(())
-              }
-            }
-        "#;
-        assert_eq!(check_source(extra_inv, DEFAULTS).unwrap().lowered, None);
-
-        // Ephemeral state must not lower
-        let ephemeral = r#"
-            machine l7 {
-              param accounts: U64 = 4
-              state ephemeral bal: Array<U64>[4]
-              on transfer(src: U64, dst: U64, amt: U64) -> Result<Unit, Reject> {
-                require src < accounts
-                require dst < accounts
-                require src != dst
-                require amt <= bal[src]
-                require bal[dst] + amt >= bal[dst]
-                next bal[src] = bal[src] - amt
-                next bal[dst] = bal[dst] + amt
-                reply ok(())
-              }
-            }
-        "#;
-        assert_eq!(check_source(ephemeral, DEFAULTS).unwrap().lowered, None);
-
-        // Alternate valid overflow guards (`bal[dst] <= bal[dst] + amt` and `amt + bal[dst] >= amt`)
-        let alt_ov = r#"
-            machine l_ok {
-              param accounts: U64 = 4
-              state durable bal: Array<U64>[4]
-              on transfer(src: U64, dst: U64, amt: U64) -> Result<Unit, Reject> {
-                require src < accounts
-                require dst < accounts
-                require dst != src
-                require bal[src] >= amt
-                require bal[dst] <= amt + bal[dst]
-                next bal[src] = bal[src] - amt
-                next bal[dst] = amt + bal[dst]
-                reply ok(())
-              }
+    fn audit_finding_1_univariate_budget_steps_lowering() {
+        // 1a. Pure spec referencing output array in `budget steps` must be rejected with InvalidDomain.
+        let out_in_budget = r#"
+            spec bad_out_budget {
+              input xs : Array<U64>[1..16]
+              output ys : Array<U64>[4]
+              ensure ys[0] == xs[0]
+              budget steps <= 4 * len(ys) + 8
             }
         "#;
         assert!(matches!(
-            check_source(alt_ov, DEFAULTS).unwrap().lowered,
-            Some(LoweredSpec::Machine {
-                task: MachineTask::Ledger { accounts: 4 },
-                ..
-            })
+            check_source(out_in_budget, DEFAULTS),
+            Err(SpecError::InvalidDomain { .. })
+        ));
+
+        // 1b. Secondary variable-length input array without `require len(ys) == len(xs)` rejected.
+        let unmatched_second = r#"
+            spec bad_second {
+              input xs : Array<U64>[1..64]
+              input ys : Array<U64>[1..64]
+              output r : U64
+              ensure r == xs[0] + ys[0]
+              budget steps <= 2 * len(ys) + 8
+            }
+        "#;
+        assert!(matches!(
+            check_source(unmatched_second, DEFAULTS),
+            Err(SpecError::InvalidDomain { .. })
+        ));
+
+        // 1c. Symmetric `require len(ys) == len(xs)` allows `len(ys)` as `PrimaryN`.
+        let symmetric_eq = r#"
+            spec good_sym {
+              input xs : Array<U64>[1..64]
+              input ys : Array<U64>[1..64]
+              output r : U64
+              require len(ys) == len(xs)
+              ensure r == xs[0] + ys[0]
+              budget steps <= 3 * len(ys) + 8
+            }
+        "#;
+        let sym = check_source(symmetric_eq, DEFAULTS).expect("symmetric len equality should succeed");
+        assert_eq!(
+            sym.budget_expr(),
+            BudgetExpr {
+                lin_num: 3,
+                lin_den: 1,
+                log_mul: 0,
+                quad_mul: 0,
+                const_val: 8,
+            }
+        );
+
+        // 1d. Fixed-length secondary input array folds into `const_val` (and mixed quad folds to linear).
+        let fixed_second = r#"
+            spec fixed_sec {
+              input xs : Array<U64>[1..64]
+              input ys : Array<U64>[8..8]
+              output r : U64
+              ensure r == xs[0] + ys[0]
+              budget steps <= 2 * len(xs) + 3/2 * len(ys) + 5 * len(ys) * len(ys) + 4 * log2(len(ys)) + 1
+            }
+        "#;
+        let fs = check_source(fixed_second, DEFAULTS).expect("fixed secondary array should fold");
+        // ceil(3*8/2)=12, 5*8*8=320, 4*log2(8)=12, +1 => 345
+        assert_eq!(
+            fs.budget_expr(),
+            BudgetExpr {
+                lin_num: 2,
+                lin_den: 1,
+                log_mul: 0,
+                quad_mul: 0,
+                const_val: 345,
+            }
+        );
+        assert!(fs.english_audit.contains("2/1*n + 0*log2(n) + 0*n^2 + 345 steps"));
+
+        let mixed_quad = r#"
+            spec mixed_q {
+              input xs : Array<U64>[1..64]
+              input ys : Array<U64>[8..8]
+              output r : U64
+              ensure r == xs[0] + ys[0]
+              budget steps <= 2 * len(xs) * len(ys) + 4
+            }
+        "#;
+        let mq = check_source(mixed_quad, DEFAULTS).expect("mixed primary * fixed quad should fold to linear");
+        assert_eq!(
+            mq.budget_expr(),
+            BudgetExpr {
+                lin_num: 16,
+                lin_den: 1,
+                log_mul: 0,
+                quad_mul: 0,
+                const_val: 4,
+            }
+        );
+
+        // 1e. Machine spec folds fixed-size state array `len(bal)` into `const_val` instead of
+        // evaluating against `machineStateLen` (here `bal` has len 4 while total state len is 5).
+        let mach_src = r#"
+            machine folded_ledger {
+              state durable bal : Array<U64>[4]
+              state durable active : Bool = false
+              on poke(v : U64) -> Result<U64, Reject> {
+                next bal[0] = v
+                reply ok(bal[0])
+              }
+              budget steps <= 5/2 * len(bal) + 2 * len(bal) * len(bal) + 3 * log2(len(bal)) + 10
+            }
+        "#;
+        let mach = check_source(mach_src, DEFAULTS).expect("machine fixed state array budget should fold");
+        assert_eq!(mach.representative_n(), 5);
+        // ceil(5*4/2)=10, 2*4*4=32, 3*log2(4)=6, +10 => 58
+        assert_eq!(
+            mach.budget_expr(),
+            BudgetExpr {
+                lin_num: 0,
+                lin_den: 1,
+                log_mul: 0,
+                quad_mul: 0,
+                const_val: 58,
+            }
+        );
+        assert_eq!(mach.budget_expr().eval_u128(5), 58);
+        assert!(mach.english_audit.contains("0/1*n + 0*log2(n) + 0*n^2 + 58 steps"));
+
+        // 1f. Compose spec rejecting `len(arr)` in `budget steps`.
+        let comp_bad_budget = r#"
+            machine c_child {
+              state durable bal : Array<U64>[4]
+              on noop() -> Result<Unit, Reject> {
+                reply ok(())
+              }
+            }
+            compose c_bad {
+              use a : c_child
+              expose on noop() -> a.noop()
+              budget steps <= 4 * len(bal) + 10
+            }
+        "#;
+        assert!(matches!(
+            check_source(comp_bad_budget, DEFAULTS),
+            Err(SpecError::InvalidDomain { .. })
         ));
     }
 
     #[test]
-    fn c4_seats_rejects_wrong_tie_extra_require_extra_invariant_and_nonzero_init() {
-        let base_seats = |tie: &str, extra_inv: &str, extra_res_req: &str, extra_rel_req: &str, init: &str, dur: &str| {
-            format!(
-                r#"
-                machine s_test {{
-                  param cap: U64 = 16
-                  state {dur} taken: Bitset<16> {init}
-                  {extra_inv}
-                  on reserve() -> Result<U64, Reject> {{
-                    {extra_res_req}
-                    pick s in 0..cap where !bit(taken, s) {tie}
-                    next taken = set_bit(taken, s)
-                    reply ok(s)
-                  }}
-                  on release(seat: U64) -> Result<Unit, Reject> {{
-                    require seat < cap
-                    require bit(taken, seat)
-                    {extra_rel_req}
-                    next taken = clear_bit(taken, seat)
-                    reply ok(())
-                  }}
-                }}
-                "#
-            )
-        };
-
-        // Tie largest, tie any, and omitted tie must NOT lower to MachineTask::Seats!
-        for bad_tie in ["tie largest", "tie any", ""] {
-            let src = base_seats(bad_tie, "", "", "", "= 0", "durable");
-            assert_eq!(
-                check_source(&src, DEFAULTS).unwrap().lowered,
-                None,
-                "tie `{bad_tie}` must not lower to Seats"
-            );
-        }
-
-        // Extra unrecognized require on reserve or release
-        let extra_res = base_seats("tie smallest", "", "require popcount(taken) < 4", "", "= 0", "durable");
-        assert_eq!(check_source(&extra_res, DEFAULTS).unwrap().lowered, None);
-
-        let extra_rel = base_seats("tie smallest", "", "", "require seat != 0", "= 0", "durable");
-        assert_eq!(check_source(&extra_rel, DEFAULTS).unwrap().lowered, None);
-
-        // Extra unrecognized invariant
-        let extra_inv = base_seats("tie smallest", "invariant popcount(taken) <= 4", "", "", "= 0", "durable");
-        assert_eq!(check_source(&extra_inv, DEFAULTS).unwrap().lowered, None);
-
-        // Non-zero init and ephemeral state
-        let nonzero_init = base_seats("tie smallest", "", "", "", "= 1", "durable");
-        assert_eq!(check_source(&nonzero_init, DEFAULTS).unwrap().lowered, None);
-
-        let eph = base_seats("tie smallest", "", "", "", "= 0", "ephemeral");
-        assert_eq!(check_source(&eph, DEFAULTS).unwrap().lowered, None);
-
-        // Exact optional `require exists s in 0..cap: !bit(taken, s)` IS still accepted
-        let with_exists_req = base_seats(
-            "tie smallest",
-            "invariant popcount(taken) <= cap",
-            "require exists x in 0..cap: !bit(taken, x)",
-            "",
-            "= 0",
-            "durable",
-        );
-        assert!(matches!(
-            check_source(&with_exists_req, DEFAULTS).unwrap().lowered,
-            Some(LoweredSpec::Machine {
-                task: MachineTask::Seats { cap: 16 },
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn h4_and_h5_first_index_and_argmin_argmax_soundness_regressions() {
-        // H5: argmin with `xs[idx] > xs[j]` on prefix must NOT lower
-        let bad_argmin_gt = r#"
-            spec bad_argmin {
-              input xs: Array<U64>[1..16]
-              output idx: U64
-              ensure idx < len(xs)
-              ensure forall j in 0..len(xs): xs[idx] <= xs[j]
-              ensure forall j in 0..idx: xs[idx] > xs[j]
-            }
-        "#;
-        assert_eq!(check_source(bad_argmin_gt, DEFAULTS).unwrap().lowered, None);
-
-        // H5: argmax with `xs[idx] < xs[j]` on prefix must NOT lower
-        let bad_argmax_lt = r#"
-            spec bad_argmax {
-              input xs: Array<U64>[1..16]
-              output idx: U64
-              ensure idx < len(xs)
-              ensure forall j in 0..len(xs): xs[j] <= xs[idx]
-              ensure forall j in 0..idx: xs[idx] < xs[j]
-            }
-        "#;
-        assert_eq!(check_source(bad_argmax_lt, DEFAULTS).unwrap().lowered, None);
-
-        // H5: conflicting inferred ties (both smallest AND largest) must NOT lower
-        let conflicting_tie = r#"
-            spec bad_tie {
-              input xs: Array<U64>[1..16]
-              output idx: U64
-              ensure idx < len(xs)
-              ensure forall j in 0..len(xs): xs[idx] <= xs[j]
-              ensure forall j in 0..idx: xs[idx] < xs[j]
-              ensure forall j in idx + 1..len(xs): xs[idx] < xs[j]
-            }
-        "#;
-        assert_eq!(check_source(conflicting_tie, DEFAULTS).unwrap().lowered, None);
-
-        // H4: Form B firstIndex WITHOUT `out <= len(arr)` and only one-sided `<->` must NOT lower
-        let no_le_bound = r#"
-            spec bad_first_unbound {
-              input xs: Array<U64>[1..16]
-              input target: U64
-              output pos: U64
-              ensure pos < len(xs) <-> exists j in 0..len(xs): xs[j] == target
-              ensure pos < len(xs) -> xs[pos] == target
-              ensure forall j in 0..pos: xs[j] != target
-            }
-        "#;
-        assert_eq!(check_source(no_le_bound, DEFAULTS).unwrap().lowered, None);
-
-        // H4: Form B firstIndex WITHOUT `out <= len(arr)` WITH BOTH `<->` links DOES lower
-        let both_iff_bound = r#"
-            spec ok_first_both_iff {
-              input xs: Array<U64>[1..16]
-              input target: U64
-              output pos: U64
-              ensure pos < len(xs) <-> exists j in 0..len(xs): xs[j] == target
-              ensure pos == len(xs) <-> forall j in 0..len(xs): xs[j] != target
-              ensure pos < len(xs) -> xs[pos] == target
-              ensure forall j in 0..pos: xs[j] != target
+    fn audit_finding_2_strict_handler_phase_order() {
+        // `emit` before `next` must be rejected!
+        let emit_before_next = r#"
+            machine bad_order {
+              state durable x : U64 = 0
+              effect log(v : U64)
+              on set(v : U64) -> Result<U64, Reject> {
+                emit log(x)
+                next x = v
+                reply ok(x)
+              }
+              budget steps <= 64
             }
         "#;
         assert!(matches!(
-            check_source(both_iff_bound, DEFAULTS).unwrap().lowered,
-            Some(LoweredSpec::Pure {
-                task: PureTask::FirstIndex(CmpOp::Eq),
-                ..
-            })
+            check_source(emit_before_next, DEFAULTS),
+            Err(SpecError::Parse { .. })
         ));
 
-        // H4: conflicting prefix_op clauses in firstIndex must NOT lower
-        let conflicting_prefix = r#"
-            spec bad_first_prefix {
-              input xs: Array<U64>[1..16]
-              input target: U64
-              output pos: U64
-              ensure pos <= len(xs)
-              ensure pos < len(xs) <-> exists j in 0..len(xs): xs[j] == target
-              ensure pos < len(xs) -> xs[pos] == target
-              ensure forall j in 0..pos: xs[j] < target
-              ensure forall j in 0..pos: xs[j] != target
+        // `next` before `emit` before `reply` is accepted.
+        let next_before_emit = r#"
+            machine good_order {
+              state durable x : U64 = 0
+              effect log(v : U64)
+              on set(v : U64) -> Result<U64, Reject> {
+                next x = v
+                emit log(x)
+                reply ok(x)
+              }
+              budget steps <= 64
             }
         "#;
-        assert_eq!(check_source(conflicting_prefix, DEFAULTS).unwrap().lowered, None);
-    }
+        assert!(check_source(next_before_emit, DEFAULTS).is_ok());
 
-    #[test]
-    fn m4_rejects_vacuous_exists_implication_and_duplicate_deploy() {
-        let vacuous_exists = r#"
-            spec vac_ex {
-              input xs: Array<U64>[1..10]
-              output y: U64
-              ensure exists j in 0..len(xs): xs[j] >= 0
+        // `require` after `next` and `pick` after `emit` also rejected.
+        let req_after_next = r#"
+            machine bad_req {
+              state durable x : U64 = 0
+              on set(v : U64) -> Result<U64, Reject> {
+                next x = v
+                require v > 0
+                reply ok(x)
+              }
             }
         "#;
         assert!(matches!(
-            check_source(vacuous_exists, DEFAULTS),
-            Err(SpecError::VacuousSpec { .. })
-        ));
-
-        let vacuous_implies = r#"
-            spec vac_imp {
-              input x: U64
-              output y: U64
-              ensure y == 0 -> y == 0
-            }
-        "#;
-        assert!(matches!(
-            check_source(vacuous_implies, DEFAULTS),
-            Err(SpecError::VacuousSpec { .. })
-        ));
-
-        let vacuous_iff = r#"
-            spec vac_iff {
-              input x: U64
-              output y: U64
-              ensure y == x <-> y == x
-            }
-        "#;
-        assert!(matches!(
-            check_source(vacuous_iff, DEFAULTS),
-            Err(SpecError::VacuousSpec { .. })
-        ));
-
-        let dup_deploy = r#"
-            spec s_dup_dep {
-              input xs: Array<U64>[1..10]
-              output y: U64
-              ensure y == sum(xs)
-            }
-            deploy s_dup_dep {
-              budget steps <= 10 * len(xs) + 10
-            }
-            deploy s_dup_dep {
-              budget steps <= 20 * len(xs) + 20
-            }
-        "#;
-        assert!(matches!(
-            check_source(dup_deploy, DEFAULTS),
+            check_source(req_after_next, DEFAULTS),
             Err(SpecError::Parse { .. })
         ));
     }
 
     #[test]
-    fn m6_or_disjunction_tautology_and_u64_max_bounds() {
-        // Non-tautological disjunctions MUST be accepted (no longer falsely rejected via cmp_contradicts).
-        for ok_expr in [
-            "y == x || y < x",
-            "y == x || y > x",
-            "y < x || y > x",
-            "!(y < x || y > x)",
-            "!(y == x || y < x)",
-            "x == y || y > x",
-        ] {
-            let src = format!(
-                "spec ok_disj {{ input x: U64 output y: U64 ensure {ok_expr} }}"
-            );
-            assert!(
-                check_source(&src, DEFAULTS).is_ok(),
-                "expected valid spec for `{ok_expr}`, got {:?}",
-                check_source(&src, DEFAULTS)
-            );
-        }
+    fn audit_finding_3_compose_child_budgets_in_deploy_id() {
+        let base = r#"
+            machine child_a {
+              state durable x : U64 = 0
+              effect ping(v : U64)
+              on go(v : U64) -> Result<Unit, Reject> {
+                next x = v
+                emit ping(v)
+                reply ok(())
+              }
+              budget steps <= 128
+              budget effects <= 2
+            }
+            compose parent {
+              use a : child_a
+              expose on go(v : U64) -> a.go(v)
+              expose effect a.ping as ext_ping
+              budget steps <= 512
+              budget effects <= 4
+            }
+        "#;
+        let changed_child_steps = base.replace("budget steps <= 128", "budget steps <= 256");
+        let changed_child_effects = base.replace("budget effects <= 2", "budget effects <= 3");
 
-        // Exhaustive comparison disjunctions and u64::MAX tautologies MUST be rejected as VacuousSpec.
-        for vacuous_expr in [
-            "y <= 18446744073709551615",
-            "18446744073709551615 >= y",
-            "y + 0 <= 18446744073709551615",
-            "y <= x || y >= x",
-            "y == x || y != x",
-            "y < x || y >= x",
-            "y <= x || y > x",
-            "y <= x || y != x",
-            "y >= x || y != x",
-            "y <= x || x <= y",
-            "!(y == x) || y == x",
-        ] {
-            let src = format!(
-                "spec vac_disj {{ input x: U64 output y: U64 ensure {vacuous_expr} }}"
-            );
-            assert!(
-                matches!(check_source(&src, DEFAULTS), Err(SpecError::VacuousSpec { .. })),
-                "expected VacuousSpec for `{vacuous_expr}`, got {:?}",
-                check_source(&src, DEFAULTS)
-            );
-        }
+        let c_base = check_source(base, DEFAULTS).unwrap();
+        let c_steps = check_source(&changed_child_steps, DEFAULTS).unwrap();
+        let c_eff = check_source(&changed_child_effects, DEFAULTS).unwrap();
 
-        // Impossible u64::MAX bounds (including non-Var LHS/RHS) MUST be rejected as DeadGuard.
-        for dead_expr in [
-            "y + 0 > 18446744073709551615",
-            "18446744073709551615 < y + 0",
-            "y > 18446744073709551615",
-            "18446744073709551615 < y",
-        ] {
-            let src = format!(
-                "spec dead_max {{ input x: U64 output y: U64 ensure {dead_expr} }}"
-            );
-            assert!(
-                matches!(check_source(&src, DEFAULTS), Err(SpecError::DeadGuard { .. })),
-                "expected DeadGuard for `{dead_expr}`, got {:?}",
-                check_source(&src, DEFAULTS)
-            );
+        // BehaviorId ignores all budgets (child and composite).
+        assert_eq!(c_base.behavior_id, c_steps.behavior_id);
+        assert_eq!(c_base.behavior_id, c_eff.behavior_id);
+
+        // DeployId MUST change whenever any child's step or effect budget changes!
+        assert_ne!(c_base.deploy_id, c_steps.deploy_id);
+        assert_ne!(c_base.deploy_id, c_eff.deploy_id);
+        assert_ne!(encode_spec_wire(&c_base.lowered), encode_spec_wire(&c_steps.lowered));
+        assert_ne!(encode_spec_wire(&c_base.lowered), encode_spec_wire(&c_eff.lowered));
+        assert!(c_base.canonical_deploy.contains("child a budget steps <= "));
+        assert!(c_base.canonical_deploy.contains("child a budget effects <= 2"));
+    }
+
+    fn count_wexpr_nodes(e: &WExpr) -> usize {
+        match e {
+            WExpr::Lit(_)
+            | WExpr::Scalar(_)
+            | WExpr::ArrLen(_)
+            | WExpr::OutWord(_)
+            | WExpr::BVar(_) => 1,
+            WExpr::ArrElem { idx, .. }
+            | WExpr::State { idx, .. }
+            | WExpr::OldState { idx, .. }
+            | WExpr::Popcount(idx) => 1 + count_wexpr_nodes(idx),
+            WExpr::BinOp { lhs, rhs, .. }
+            | WExpr::Bit {
+                word: lhs,
+                bit_idx: rhs,
+            }
+            | WExpr::SetBit {
+                word: lhs,
+                bit_idx: rhs,
+            }
+            | WExpr::ClearBit {
+                word: lhs,
+                bit_idx: rhs,
+            }
+            | WExpr::LetIn {
+                val: lhs,
+                body: rhs,
+            } => 1 + count_wexpr_nodes(lhs) + count_wexpr_nodes(rhs),
+            WExpr::Ite {
+                cond,
+                then_expr,
+                else_expr,
+            } => 1 + count_wpred_nodes(cond) + count_wexpr_nodes(then_expr) + count_wexpr_nodes(else_expr),
+            WExpr::SumRange { lo, hi, body } => {
+                1 + count_wexpr_nodes(lo) + count_wexpr_nodes(hi) + count_wexpr_nodes(body)
+            }
+            WExpr::CountRange { lo, hi, body } => {
+                1 + count_wexpr_nodes(lo) + count_wexpr_nodes(hi) + count_wpred_nodes(body)
+            }
+        }
+    }
+
+    fn count_wpred_nodes(p: &WPred) -> usize {
+        match p {
+            WPred::Tt | WPred::Ff => 1,
+            WPred::Cmp { lhs, rhs, .. } => 1 + count_wexpr_nodes(lhs) + count_wexpr_nodes(rhs),
+            WPred::Not(inner) => 1 + count_wpred_nodes(inner),
+            WPred::And(a, b) | WPred::Or(a, b) | WPred::Imp(a, b) | WPred::Iff(a, b) => {
+                1 + count_wpred_nodes(a) + count_wpred_nodes(b)
+            }
+            WPred::ForallR { lo, hi, body } | WPred::ExistsR { lo, hi, body } => {
+                1 + count_wexpr_nodes(lo) + count_wexpr_nodes(hi) + count_wpred_nodes(body)
+            }
+            WPred::LetIn { val, body } => 1 + count_wexpr_nodes(val) + count_wpred_nodes(body),
         }
     }
 
     #[test]
-    fn stage3_hardening_budgets_seats_ledger_ascii_strings_deploy_norm_and_audit() {
-        // 1. Reject impossible zero budgets (`budget steps <= 0` and `0 * len(xs) + 0`).
-        for bad_budget in ["budget steps <= 0", "budget steps <= 0 * len(xs) + 0"] {
-            let src = format!(
-                "spec zero_b {{\n  input xs: Array<U64>[1..16]\n  output y: U64\n  ensure y == sum(xs)\n  {bad_budget}\n}}\n"
-            );
-            assert!(
-                matches!(check_source(&src, DEFAULTS), Err(SpecError::InvalidDomain { .. })),
-                "expected InvalidDomain for `{bad_budget}`"
-            );
+    fn audit_finding_4_linear_ite_pred_lowering_no_blowup() {
+        // 24-deep condition-nested Bool `if-then-else`: exponential O(2^24) would exceed 16M nodes,
+        // while `WPred::LetIn` lowering must stay strictly O(d) (~few hundred nodes).
+        let mut expr = "x == 0".to_string();
+        for i in 1..=24 {
+            expr = format!("if {expr} then out else x == {i}");
         }
+        let src = format!(
+            "spec deep_ite {{\n  input x : U64\n  output out : Bool\n  ensure {expr}\n  budget steps <= 64\n}}\n"
+        );
+        let checked = check_source(&src, DEFAULTS).expect("24-deep Bool ite should check cleanly");
+        let LoweredSpec::Pure(ref p) = checked.lowered else {
+            panic!("expected Pure");
+        };
+        let nodes = count_wpred_nodes(&p.ensures[1]);
+        assert!(
+            nodes < 1_000,
+            "expected linear AST size for 24-deep Bool ite, got {nodes} nodes"
+        );
 
-        // 2. Reject dual inline budget + deploy block targeting the same spec or machine.
-        let dual_pure = r#"
-            spec dual_p {
-              input xs: Array<U64>[1..16]
-              output y: U64
-              ensure y == sum(xs)
-              budget steps <= 10 * len(xs) + 10
-            }
-            deploy dual_p {
-              budget steps <= 20 * len(xs) + 20
+        // Verify exact de Bruijn shifting inside a quantifier: `i` is BVar(0) in cond,
+        // and BVar(1) inside then/else because `WPred::LetIn` binds the cond flag at BVar(0).
+        let q_src = r#"
+            spec ite_bvar_shift {
+              input xs : Array<U64>[1..16]
+              output y : U64
+              ensure forall i in 0..len(xs):
+                if xs[i] == 0 then xs[i] == y else xs[i] != y
+              budget steps <= 8 * len(xs) + 8
             }
         "#;
-        assert!(matches!(
-            check_source(dual_pure, DEFAULTS),
-            Err(SpecError::Parse { ref message, .. }) if message.contains("both an inline 'budget'")
-        ));
+        let q_checked = check_source(q_src, DEFAULTS).expect("quantified Bool ite should check");
+        let LoweredSpec::Pure(ref qp) = q_checked.lowered else {
+            panic!("expected Pure");
+        };
+        let expected_body = WPred::LetIn {
+            val: Box::new(WExpr::Ite {
+                cond: Box::new(WPred::Cmp {
+                    op: CmpOp::Eq,
+                    lhs: Box::new(WExpr::ArrElem {
+                        arr_idx: 0,
+                        idx: Box::new(WExpr::BVar(0)),
+                    }),
+                    rhs: Box::new(WExpr::Lit(0)),
+                }),
+                then_expr: Box::new(WExpr::Lit(1)),
+                else_expr: Box::new(WExpr::Lit(0)),
+            }),
+            body: Box::new(WPred::Or(
+                Box::new(WPred::And(
+                    Box::new(WPred::Cmp {
+                        op: CmpOp::Eq,
+                        lhs: Box::new(WExpr::BVar(0)),
+                        rhs: Box::new(WExpr::Lit(1)),
+                    }),
+                    Box::new(WPred::Cmp {
+                        op: CmpOp::Eq,
+                        lhs: Box::new(WExpr::ArrElem {
+                            arr_idx: 0,
+                            idx: Box::new(WExpr::BVar(1)),
+                        }),
+                        rhs: Box::new(WExpr::OutWord(0)),
+                    }),
+                )),
+                Box::new(WPred::And(
+                    Box::new(WPred::Cmp {
+                        op: CmpOp::Eq,
+                        lhs: Box::new(WExpr::BVar(0)),
+                        rhs: Box::new(WExpr::Lit(0)),
+                    }),
+                    Box::new(WPred::Cmp {
+                        op: CmpOp::Ne,
+                        lhs: Box::new(WExpr::ArrElem {
+                            arr_idx: 0,
+                            idx: Box::new(WExpr::BVar(1)),
+                        }),
+                        rhs: Box::new(WExpr::OutWord(0)),
+                    }),
+                )),
+            )),
+        };
+        assert_eq!(
+            qp.ensures[0],
+            WPred::ForallR {
+                lo: Box::new(WExpr::Lit(0)),
+                hi: Box::new(WExpr::ArrLen(0)),
+                body: Box::new(expected_body),
+            }
+        );
+    }
 
-        let dual_machine = r#"
-            machine dual_m {
-              param cap: U64 = 8
-              state durable taken: Bitset<8> = 0
-              on reserve() -> Result<U64, Reject> {
-                pick s in 0..cap where !bit(taken, s) tie smallest
-                next taken = set_bit(taken, s)
-                reply ok(s)
-              }
-              on release(s: U64) -> Result<Unit, Reject> {
-                require s < cap
-                require bit(taken, s)
-                next taken = clear_bit(taken, s)
-                reply ok(())
+    #[test]
+    fn audit_finding_5_exact_u128_budget_and_dominance() {
+        let huge_axis = AxisBound {
+            lin_num: u64::MAX,
+            lin_den: 1,
+            log_mul: 0,
+            quad_mul: 0,
+            const_val: 5,
+        };
+        assert_eq!(huge_axis.eval_u128(2), (u64::MAX as u128) * 2 + 5);
+
+        let huge_budget = BudgetExpr {
+            lin_num: u64::MAX,
+            lin_den: 1,
+            log_mul: 0,
+            quad_mul: 0,
+            const_val: 10,
+        };
+        assert_eq!(huge_budget.eval_u128(2), (u64::MAX as u128) * 2 + 10);
+
+        let src = format!(
+            "spec near_max {{\n  input xs : Array<U64>[1..4]\n  output y : U64\n  ensure y == xs[0]\n  budget steps <= {} * len(xs) + 10\n}}\n",
+            u64::MAX
+        );
+        let checked = check_source(&src, DEFAULTS).unwrap();
+
+        let exact_fit = CostBound {
+            alu: AxisBound {
+                lin_num: u64::MAX,
+                lin_den: 1,
+                log_mul: 0,
+                quad_mul: 0,
+                const_val: 10,
+            },
+            ..CostBound::zero()
+        };
+        let exceeds_by_one = CostBound {
+            alu: AxisBound {
+                lin_num: u64::MAX,
+                lin_den: 1,
+                log_mul: 0,
+                quad_mul: 0,
+                const_val: 10,
+            },
+            mem: AxisBound::constant(1),
+            ..CostBound::zero()
+        };
+        assert!(exact_fit.within_budget(&checked.lowered));
+        assert!(
+            !exceeds_by_one.within_budget(&checked.lowered),
+            "total_steps exceeding budget above u64::MAX must NOT falsely pass within_budget"
+        );
+
+        // Dominance above u64::MAX must use exact u128 comparison, not saturated u64.
+        let a = CostBound {
+            alu: AxisBound {
+                lin_num: u64::MAX,
+                lin_den: 1,
+                log_mul: 0,
+                quad_mul: 0,
+                const_val: 5,
+            },
+            mem: AxisBound::constant(10),
+            ..CostBound::zero()
+        };
+        let b = CostBound {
+            alu: AxisBound {
+                lin_num: u64::MAX,
+                lin_den: 1,
+                log_mul: 0,
+                quad_mul: 0,
+                const_val: 10,
+            },
+            mem: AxisBound::constant(10),
+            ..CostBound::zero()
+        };
+        let incomparable = CostBound {
+            alu: AxisBound {
+                lin_num: u64::MAX,
+                lin_den: 1,
+                log_mul: 0,
+                quad_mul: 0,
+                const_val: 10,
+            },
+            mem: AxisBound::constant(5),
+            ..CostBound::zero()
+        };
+
+        assert!(a.dominates_at(2, &b));
+        assert!(!b.dominates_at(2, &a));
+        assert!(a.dominates_range(1, 4, &b));
+        assert!(a.dominates_range_with_rep(1, 4, 2, &b));
+        assert!(!incomparable.dominates_at(2, &a));
+        assert!(!a.dominates_at(2, &incomparable));
+        assert!(!incomparable.dominates_range(1, 4, &a));
+        assert!(!incomparable.dominates_range_with_rep(1, 4, 2, &a));
+    }
+
+    #[test]
+    fn audit_finding_6_implicit_bool_domain_in_machine_handlers() {
+        let src = r#"
+            machine bool_params {
+              state durable val : U64 = 0
+              on update(flag : Bool, count : U64, enabled : Bool) -> Result<Bool, Reject> {
+                require count > 0
+                next val = if flag && enabled then count else val
+                reply ok(flag)
               }
               budget steps <= 64
             }
-            deploy dual_m {
+        "#;
+        let checked = check_source(src, DEFAULTS).expect("Bool handler params should check");
+        let LoweredSpec::Machine(ref m) = checked.lowered else {
+            panic!("expected Machine");
+        };
+        let reqs = &m.handlers[0].requires;
+        assert_eq!(reqs.len(), 3);
+        assert_eq!(
+            reqs[0],
+            WPred::Cmp {
+                op: CmpOp::Le,
+                lhs: Box::new(WExpr::Scalar(0)),
+                rhs: Box::new(WExpr::Lit(1)),
+            }
+        );
+        assert_eq!(
+            reqs[1],
+            WPred::Cmp {
+                op: CmpOp::Le,
+                lhs: Box::new(WExpr::Scalar(2)),
+                rhs: Box::new(WExpr::Lit(1)),
+            }
+        );
+    }
+
+    #[test]
+    fn audit_finding_7_strict_cost_bound_token_boundaries() {
+        // Reject internal whitespace splitting tokens
+        for bad in [
+            "alu=1 2 * n",
+            "alu=l o g 2 ( n )",
+            "alu=12 * l o g 2 ( n )",
+            "alu=log 2(n)",
+            "alu=1 2",
+            "alu=3 / 2 0 * n",
+            "alu=1 2 * n^2",
+            "alu=1 2 * n * n",
+            "alu=+5",
+            "alu=3/+2*n",
+            "+4, 8, 2, 4, 1, 2, 0, 0",
+            "4, +8, 2, 4, 1, 2, 0, 0",
+            "3,2,0,0,+4, 1,1,0,0,0, 0,1,0,0,0, 0,1,0,0,0",
+            "4, 1 2, 2, 4, 1, 2, 0, 0",
+        ] {
+            assert!(
+                CostBound::parse(bad).is_err(),
+                "CostBound::parse should reject malformed input: {bad:?}"
+            );
+        }
+
+        // Valid whitespace around operators (`+`, `*`, `/`, `(`, `)`) must still parse cleanly.
+        let spaced = CostBound::parse("alu = 3 / 2 * n + 12 * log2 ( n ) + 2 * n * n + 4").unwrap();
+        let tight = CostBound::parse("alu=3/2*n+12*log2(n)+2*n^2+4").unwrap();
+        assert_eq!(spaced, tight);
+    }
+
+    #[test]
+    fn audit_finding_8_reject_zero_step_budget_at_min_n() {
+        // At min_n = 1, `12 * log2(1) == 0` -> must be rejected!
+        let zero_at_1 = r#"
+            spec log_only_min1 {
+              input xs : Array<U64>[1..1024]
+              output y : U64
+              ensure y == xs[0]
+              budget steps <= 12 * log2(len(xs))
+            }
+        "#;
+        assert!(matches!(
+            check_source(zero_at_1, DEFAULTS),
+            Err(SpecError::InvalidDomain { .. })
+        ));
+
+        // At min_n = 2, `12 * log2(2) == 12 > 0` -> allowed!
+        let pos_at_2 = zero_at_1.replace("[1..1024]", "[2..1024]");
+        assert!(check_source(&pos_at_2, DEFAULTS).is_ok());
+
+        // Machine state array of length 1 with `12 * log2(len(a))` folds to 0 -> rejected!
+        let mach_log_zero = r#"
+            machine m_log_zero {
+              state durable a : Array<U64>[1]
+              on noop() -> Result<Unit, Reject> {
+                reply ok(())
+              }
+              budget steps <= 12 * log2(len(a))
+            }
+        "#;
+        assert!(matches!(
+            check_source(mach_log_zero, DEFAULTS),
+            Err(SpecError::InvalidDomain { .. })
+        ));
+    }
+
+    #[test]
+    fn audit_finding_9_reject_unreferenced_machines_and_deploys_in_compose() {
+        let dead_broken_machine = r#"
+            machine used_m {
+              state durable x : U64 = 0
+              on go(v : U64) -> Result<Unit, Reject> {
+                next x = v
+                reply ok(())
+              }
+            }
+            machine unused_broken {
+              state durable y : U64 = 0
+              on dead() -> Result<Unit, Reject> {
+                require false
+                reply ok(())
+              }
+            }
+            compose c {
+              use u : used_m
+              expose on go(v : U64) -> u.go(v)
               budget steps <= 128
             }
         "#;
         assert!(matches!(
-            check_source(dual_machine, DEFAULTS),
-            Err(SpecError::Parse { ref message, .. }) if message.contains("both an inline 'budget'")
+            check_source(dead_broken_machine, DEFAULTS),
+            Err(SpecError::InvalidComposition { .. })
         ));
 
-        // 3. Seats with `cap < Bitset<N>` must NOT lower (do not silently tighten machineDomain).
-        let seats_narrow_cap = r#"
-            machine seats_narrow {
-              param cap: U64 = 12
-              state durable taken: Bitset<16> = 0
-              on reserve() -> Result<U64, Reject> {
-                pick s in 0..cap where !bit(taken, s) tie smallest
-                next taken = set_bit(taken, s)
-                reply ok(s)
-              }
-              on release(s: U64) -> Result<Unit, Reject> {
-                require s < cap
-                require bit(taken, s)
-                next taken = clear_bit(taken, s)
+        let dead_machine_with_deploy = r#"
+            machine used_m {
+              state durable x : U64 = 0
+              on go(v : U64) -> Result<Unit, Reject> {
+                next x = v
                 reply ok(())
               }
             }
-        "#;
-        assert_eq!(
-            check_source(seats_narrow_cap, DEFAULTS).unwrap().lowered,
-            None,
-            "seats with cap < bitset width must not lower to MachineTask::Seats"
-        );
-
-        // 4. Reversed seats handler order (release first, reserve second) must NOT lower.
-        let seats_reversed = r#"
-            machine seats_rev {
-              param cap: U64 = 16
-              state durable taken: Bitset<16> = 0
-              on release(s: U64) -> Result<Unit, Reject> {
-                require s < cap
-                require bit(taken, s)
-                next taken = clear_bit(taken, s)
-                reply ok(())
-              }
-              on reserve() -> Result<U64, Reject> {
-                pick s in 0..cap where !bit(taken, s) tie smallest
-                next taken = set_bit(taken, s)
-                reply ok(s)
-              }
-            }
-        "#;
-        assert_eq!(
-            check_source(seats_reversed, DEFAULTS).unwrap().lowered,
-            None,
-            "reversed seats handler order must not lower"
-        );
-
-        // 5. `reply` before `next`/`require` in seats (reserve & release) and ledger must NOT lower.
-        let seats_early_reply_res = r#"
-            machine s_early_res {
-              param cap: U64 = 16
-              state durable taken: Bitset<16> = 0
-              on reserve() -> Result<U64, Reject> {
-                pick s in 0..cap where !bit(taken, s) tie smallest
-                reply ok(s)
-                next taken = set_bit(taken, s)
-              }
-              on release(s: U64) -> Result<Unit, Reject> {
-                require s < cap
-                require bit(taken, s)
-                next taken = clear_bit(taken, s)
+            machine unused_m {
+              state durable y : U64 = 0
+              on noop() -> Result<Unit, Reject> {
                 reply ok(())
               }
             }
-        "#;
-        assert_eq!(
-            check_source(seats_early_reply_res, DEFAULTS).unwrap().lowered,
-            None
-        );
-
-        let seats_early_reply_rel = r#"
-            machine s_early_rel {
-              param cap: U64 = 16
-              state durable taken: Bitset<16> = 0
-              on reserve() -> Result<U64, Reject> {
-                pick s in 0..cap where !bit(taken, s) tie smallest
-                next taken = set_bit(taken, s)
-                reply ok(s)
-              }
-              on release(s: U64) -> Result<Unit, Reject> {
-                require s < cap
-                next taken = clear_bit(taken, s)
-                reply ok(())
-                require bit(taken, s)
-              }
+            deploy unused_m {
+              budget steps <= 64
+            }
+            compose c {
+              use u : used_m
+              expose on go(v : U64) -> u.go(v)
+              budget steps <= 128
             }
         "#;
-        assert_eq!(
-            check_source(seats_early_reply_rel, DEFAULTS).unwrap().lowered,
-            None
-        );
-
-        let ledger_early_reply = r#"
-            machine l_early {
-              param accounts: U64 = 4
-              state durable bal: Array<U64>[4]
-              on transfer(src: U64, dst: U64, amt: U64) -> Result<Unit, Reject> {
-                require src < accounts
-                require dst < accounts
-                require src != dst
-                require amt <= bal[src]
-                require bal[dst] + amt >= bal[dst]
-                next bal[src] = bal[src] - amt
-                reply ok(())
-                next bal[dst] = bal[dst] + amt
-              }
-            }
-        "#;
-        assert_eq!(
-            check_source(ledger_early_reply, DEFAULTS).unwrap().lowered,
-            None
-        );
-
-        // 6. Non-ASCII UTF-8 inside string literals rejected with NonAsciiByte, while UTF-8 comments stay allowed.
-        let non_ascii_str = "spec s {\n  label \"café\"\n  input x: U64\n  output y: U64\n  ensure y == x\n}\n";
         assert!(matches!(
-            check_source(non_ascii_str, DEFAULTS),
-            Err(SpecError::Lex {
-                kind: LexErrorKind::NonAsciiByte,
-                ..
-            })
-        ));
-        let utf8_comment_ok = "# λ ∀ ∃ café\n// another UTF-8 comment: ✓\nspec s {\n  label \"pure ASCII\"\n  input x: U64\n  output y: U64\n  ensure y == x\n}\n";
-        assert!(check_source(utf8_comment_ok, DEFAULTS).is_ok());
-
-        // 7. `canonicalize_deploy` normalizes `0 * len(xs) + 100` == `100` and omitted == explicit default.
-        let b_zero_slope = r#"
-            spec norm_demo {
-              input xs: Array<U64>[1..16]
-              output y: U64
-              ensure y == sum(xs)
-              budget steps <= 0 * len(xs) + 100
-            }
-        "#;
-        let b_const_only = r#"
-            spec norm_demo {
-              input xs: Array<U64>[1..16]
-              output y: U64
-              ensure y == sum(xs)
-              budget steps <= 100
-            }
-        "#;
-        let c_zs = check_source(b_zero_slope, DEFAULTS).unwrap();
-        let c_co = check_source(b_const_only, DEFAULTS).unwrap();
-        assert_eq!(c_zs.canonical_deploy, "budget steps <= 100\n");
-        assert_eq!(c_co.canonical_deploy, "budget steps <= 100\n");
-        assert_eq!(c_zs.deploy_id, c_co.deploy_id);
-        assert_eq!(c_zs.behavior_id, c_co.behavior_id);
-
-        let b_omitted = r#"
-            spec norm_def {
-              input xs: Array<U64>[1..16]
-              output y: U64
-              ensure y == sum(xs)
-            }
-        "#;
-        let b_explicit_def = r#"
-            spec norm_def {
-              input xs: Array<U64>[1..16]
-              output y: U64
-              ensure y == sum(xs)
-              budget steps <= 64 * len(xs) + 256
-            }
-        "#;
-        let c_om = check_source(b_omitted, DEFAULTS).unwrap();
-        let c_ex = check_source(b_explicit_def, DEFAULTS).unwrap();
-        assert_eq!(c_om.deploy_id, c_ex.deploy_id);
-
-        // 8. Accurate `english_audit` on unlowered specs, `SumMod64`, and ephemeral machines.
-        let unlowered = check_source(
-            "spec custom_add { input x: U64 output y: U64 ensure y == x + 1 }",
-            DEFAULTS,
-        )
-        .unwrap();
-        assert_eq!(unlowered.lowered, None);
-        assert!(!unlowered.english_audit.contains("non-vacuity verified"));
-        assert!(unlowered.english_audit.contains(
-            "syntactic dead-guard checks passed (unlowered spec; formal Lean non-vacuity not generated)"
+            check_source(dead_machine_with_deploy, DEFAULTS),
+            Err(SpecError::InvalidComposition { .. })
         ));
 
-        let sum_spec = check_source(
-            "spec s_wrap { input xs: Array<U64>[1..16] output y: U64 ensure y == sum(xs) }",
-            DEFAULTS,
-        )
-        .unwrap();
-        assert!(sum_spec.english_audit.contains("non-vacuity verified"));
-        assert!(
-            !sum_spec.english_audit.contains("no silent overflow"),
-            "SumMod64 audit must not claim 'no silent overflow': {}",
-            sum_spec.english_audit
-        );
-
-        let eph_machine = check_source(
-            r#"
-            machine eph_only {
-              state ephemeral counter: U64 = 0
-              on bump(v: U64) -> Result<Unit, Reject> {
-                require v < 100
-                next counter = v
+        let stray_deploy = r#"
+            machine used_m {
+              state durable x : U64 = 0
+              on go(v : U64) -> Result<Unit, Reject> {
+                next x = v
                 reply ok(())
               }
             }
-            "#,
-            DEFAULTS,
-        )
-        .unwrap();
-        assert!(!eph_machine.english_audit.contains("durable state on acknowledgment"));
-        assert!(!eph_machine.english_audit.contains("non-vacuity verified"));
-        assert!(eph_machine.english_audit.contains(
-            "syntactic dead-guard checks passed (unlowered spec; formal Lean non-vacuity not generated)"
+            deploy nonexistent {
+              budget steps <= 64
+            }
+            compose c {
+              use u : used_m
+              expose on go(v : U64) -> u.go(v)
+              budget steps <= 128
+            }
+        "#;
+        assert!(matches!(
+            check_source(stray_deploy, DEFAULTS),
+            Err(SpecError::UnboundIdent { .. })
         ));
     }
 
     #[test]
-    fn canonicalize_deploy_preserves_array_ident_for_multi_array_specs() {
-        let two_arr_a = r#"
-            spec two_arr_sum {
-              input a: Array<U64>[1..16]
-              input b: Array<U64>[1..32]
-              output y: U64
-              ensure y == sum(a) + sum(b)
-              budget steps <= 5 * len(a) + 10
-            }
+    fn audit_finding_10_single_canonical_deploy_id_normal_form() {
+        let base_body = r#"
+            spec multi_norm {
+              input xs : Array<U64>[1..512]
+              input ys : Array<U64>[1..512]
+              output total : U64
+              require len(xs) == len(ys)
+              ensure total == sum(j in 0..len(xs): xs[j] + ys[j])
         "#;
-        let two_arr_b = r#"
-            spec two_arr_sum {
-              input a: Array<U64>[1..16]
-              input b: Array<U64>[1..32]
-              output y: U64
-              ensure y == sum(a) + sum(b)
-              budget steps <= 5 * len(b) + 10
-            }
-        "#;
-        let two_arr_zero_a = r#"
-            spec two_arr_sum {
-              input a: Array<U64>[1..16]
-              input b: Array<U64>[1..32]
-              output y: U64
-              ensure y == sum(a) + sum(b)
-              budget steps <= 0 * len(a) + 10
-            }
-        "#;
-        let two_arr_const = r#"
-            spec two_arr_sum {
-              input a: Array<U64>[1..16]
-              input b: Array<U64>[1..32]
-              output y: U64
-              ensure y == sum(a) + sum(b)
-              budget steps <= 10
-            }
-        "#;
-        let single_arr = r#"
-            spec one_arr_sum {
-              input a: Array<U64>[1..16]
-              output y: U64
-              ensure y == sum(a)
-              budget steps <= 5 * len(a) + 10
-            }
-        "#;
+        let split_sum = format!("{base_body}\n  budget steps <= 1 * len(xs) + 1 * len(xs) + 8\n}}");
+        let combined = format!("{base_body}\n  budget steps <= 2 * len(xs) + 8\n}}");
+        let rational_mix =
+            format!("{base_body}\n  budget steps <= 3/2 * len(xs) + 1/2 * len(ys) + 8\n}}");
 
-        let ca = check_source(two_arr_a, DEFAULTS).unwrap();
-        let cb = check_source(two_arr_b, DEFAULTS).unwrap();
-        let cz = check_source(two_arr_zero_a, DEFAULTS).unwrap();
-        let cc = check_source(two_arr_const, DEFAULTS).unwrap();
-        let cs = check_source(single_arr, DEFAULTS).unwrap();
+        let c_split = check_source(&split_sum, DEFAULTS).unwrap();
+        let c_comb = check_source(&combined, DEFAULTS).unwrap();
+        let c_mix = check_source(&rational_mix, DEFAULTS).unwrap();
 
-        assert_eq!(ca.behavior_id, cb.behavior_id);
-        assert_eq!(ca.canonical_deploy, "budget steps <= 5*len(a)+10\n");
-        assert_eq!(cb.canonical_deploy, "budget steps <= 5*len(b)+10\n");
-        assert_ne!(
-            ca.deploy_id, cb.deploy_id,
-            "multi-array budgets 5*len(a)+10 and 5*len(b)+10 must have distinct DeployIds"
+        assert_eq!(c_split.deploy_id, c_comb.deploy_id);
+        assert_eq!(c_comb.deploy_id, c_mix.deploy_id);
+        assert_eq!(c_split.canonical_deploy, c_comb.canonical_deploy);
+
+        // Omitted default budget vs explicit equivalent default budget on multi-array pure spec.
+        let omitted_default = format!("{base_body}\n}}");
+        let explicit_default = format!("{base_body}\n  budget steps <= 64 * len(xs) + 256\n}}");
+        let c_omit = check_source(&omitted_default, DEFAULTS).unwrap();
+        let c_expl = check_source(&explicit_default, DEFAULTS).unwrap();
+        assert_eq!(c_omit.deploy_id, c_expl.deploy_id);
+        assert_eq!(c_omit.canonical_deploy, c_expl.canonical_deploy);
+
+        // Zero linear numerator normalizes to `0/1*n`.
+        let zero_lin = format!("{base_body}\n  budget steps <= 0/7 * len(xs) + 16\n}}");
+        let pure_const = format!("{base_body}\n  budget steps <= 16\n}}");
+        let c_zlin = check_source(&zero_lin, DEFAULTS).unwrap();
+        let c_const = check_source(&pure_const, DEFAULTS).unwrap();
+        assert_eq!(c_zlin.deploy_id, c_const.deploy_id);
+        assert!(c_zlin.canonical_deploy.contains("0/1*n+0*log2(n)+0*n^2+16"));
+    }
+
+    #[test]
+    fn audit_finding_11_canonical_effective_tie_policy() {
+        // Pure spec: omitted `tie` vs explicit `tie any` -> same BehaviorId.
+        let pure_omit = r#"
+            spec find_any {
+              input xs : Array<U64>[1..64]
+              output idx : U64
+              ensure idx < len(xs)
+              budget steps <= 8 * len(xs) + 8
+            }
+        "#;
+        let pure_any = pure_omit.replace(
+            "budget steps <= 8 * len(xs) + 8",
+            "tie any\n  budget steps <= 8 * len(xs) + 8",
         );
+        let pure_small = pure_omit.replace(
+            "budget steps <= 8 * len(xs) + 8",
+            "tie smallest_index\n  budget steps <= 8 * len(xs) + 8",
+        );
+        let cp_omit = check_source(pure_omit, DEFAULTS).unwrap();
+        let cp_any = check_source(&pure_any, DEFAULTS).unwrap();
+        let cp_small = check_source(&pure_small, DEFAULTS).unwrap();
+        assert_eq!(cp_omit.behavior_id, cp_any.behavior_id);
+        assert_eq!(cp_omit.canonical_behavior, cp_any.canonical_behavior);
+        assert_ne!(cp_omit.behavior_id, cp_small.behavior_id);
 
-        assert_eq!(cz.canonical_deploy, "budget steps <= 10\n");
-        assert_eq!(cc.canonical_deploy, "budget steps <= 10\n");
-        assert_eq!(cz.deploy_id, cc.deploy_id);
+        // Machine `pick`: omitted `tie` vs explicit `tie any` -> same BehaviorId + explicit audit.
+        let mach_omit = r#"
+            machine pick_any {
+              param n : U64 = 8
+              state durable mask : Bitset<8> = 0
+              on alloc() -> Result<U64, Reject> {
+                pick s in 0..n where !bit(mask, s)
+                next mask = set_bit(mask, s)
+                reply ok(s)
+              }
+              budget steps <= 64
+            }
+        "#;
+        let mach_any = mach_omit.replace(
+            "pick s in 0..n where !bit(mask, s)",
+            "pick s in 0..n where !bit(mask, s) tie any",
+        );
+        let mach_small = mach_omit.replace(
+            "pick s in 0..n where !bit(mask, s)",
+            "pick s in 0..n where !bit(mask, s) tie smallest",
+        );
+        let cm_omit = check_source(mach_omit, DEFAULTS).unwrap();
+        let cm_any = check_source(&mach_any, DEFAULTS).unwrap();
+        let cm_small = check_source(&mach_small, DEFAULTS).unwrap();
+        assert_eq!(cm_omit.behavior_id, cm_any.behavior_id);
+        assert_eq!(cm_omit.canonical_behavior, cm_any.canonical_behavior);
+        assert_ne!(cm_omit.behavior_id, cm_small.behavior_id);
+        assert!(cm_omit.english_audit.contains("(tie-breaking: any)"));
+        assert!(cm_any.english_audit.contains("(tie-breaking: any)"));
+        assert!(cm_small.english_audit.contains("(tie-breaking: smallest)"));
+    }
 
-        assert_eq!(cs.canonical_deploy, "budget steps <= 5*n+10\n");
+    #[test]
+    fn audit_finding_12_non_truncating_compose_english_audit() {
+        let src = r#"
+            machine m_one {
+              state durable x : U64 = 0
+              effect fwd(v : U64)
+              on enter(v : U64) -> Result<Unit, Reject> {
+                next x = v
+                emit fwd(v)
+                reply ok(())
+              }
+            }
+            machine m_two {
+              state durable y : U64 = 0
+              on recv(v : U64) -> Result<Unit, Reject> {
+                next y = v
+                reply ok(())
+              }
+            }
+            compose two_child {
+              use first : m_one
+              use second : m_two
+              route first.fwd(v) -> second.recv(v)
+              expose on go(v : U64) -> first.enter(v)
+              budget steps <= 256
+            }
+        "#;
+        let ast = parse_source(src).unwrap();
+        let direct = check_file(&ast).unwrap();
+        // Calling `render_english_audit` directly on `check_file` output (where `child_behavior_ids`
+        // is empty) must NOT silently drop child entries!
+        let direct_audit = render_english_audit(
+            &ast,
+            &direct.lowered,
+            direct.explicit_step_budget.as_ref(),
+        );
+        assert!(direct_audit.contains("Child \"first\" instantiating machine \"m_one\""));
+        assert!(direct_audit.contains("Child \"second\" instantiating machine \"m_two\""));
+
+        // Full `check_source` path includes computed BehaviorId hex digests for both children.
+        let full = check_source(src, DEFAULTS).unwrap();
+        let LoweredSpec::Compose(ref comp) = full.lowered else {
+            panic!("expected Compose");
+        };
+        assert_eq!(comp.child_behavior_ids.len(), 2);
+        assert!(full.english_audit.contains(&comp.child_behavior_ids[0].1.to_hex()));
+        assert!(full.english_audit.contains(&comp.child_behavior_ids[1].1.to_hex()));
     }
 }

@@ -1,7 +1,13 @@
 use std::fmt;
+use std::fmt::Write;
 
 use crate::ast::SpecError;
-use crate::checker::{BudgetSpec, CmpOp, LoweredSpec, MachineTask, PureTask, TiePolicy};
+use crate::checker::{
+    ArithOp, BudgetExpr, CmpOp, LoweredComposeSpec, LoweredEmitDef, LoweredExposedEffect,
+    LoweredExposedHandler, LoweredHandlerDef, LoweredMachineSpec, LoweredPickDef, LoweredPureSpec,
+    LoweredRouteEdge, LoweredSpec, LoweredStateUpdate, StateFieldMeta, TiePolicy, WExpr, WPred,
+    ceil_div_u128_exact, gcd_u128, nat_log2,
+};
 
 /// Maximum RV64IM instruction count between `CODE_BASE` (`0x80000000`) and `START_ADDR` (`0x80000ff0`).
 pub const MAX_PROGRAM_WORDS: usize = 1020;
@@ -75,130 +81,655 @@ impl CostVec {
             .saturating_add(self.mul_div)
     }
 
-    /// Returns `true` if `self <= other` on every axis and strictly `<` on at least one axis.
-    pub const fn dominates(&self, other: &Self) -> bool {
-        let le_all = self.alu <= other.alu
+    /// Returns `true` if `self <= other` component-wise on every hardware axis.
+    pub const fn le(&self, other: &Self) -> bool {
+        self.alu <= other.alu
             && self.mem <= other.mem
             && self.branch <= other.branch
-            && self.mul_div <= other.mul_div;
+            && self.mul_div <= other.mul_div
+    }
+
+    /// Returns `true` if `self <= other` on every axis and strictly `<` on at least one axis.
+    pub const fn dominates(&self, other: &Self) -> bool {
         let lt_any = self.alu < other.alu
             || self.mem < other.mem
             || self.branch < other.branch
             || self.mul_div < other.mul_div;
-        le_all && lt_any
+        self.le(other) && lt_any
     }
 }
 
-/// Linear upper bound over the four-axis RV64IM `CostVec` matching `Wrela.Constitution.LinearCostBound`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct LinearCostBound {
-    pub alu_per_n: u64,
-    pub alu_const: u64,
-    pub mem_per_n: u64,
-    pub mem_const: u64,
-    pub branch_per_n: u64,
-    pub branch_const: u64,
-    pub mul_div_per_n: u64,
-    pub mul_div_const: u64,
+/// Rational / logarithmic / quadratic upper bound on a single RV64IM cost axis,
+/// matching `Wrela.Constitution.AxisBound`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AxisBound {
+    pub lin_num: u64,
+    pub lin_den: u64,
+    pub log_mul: u64,
+    pub quad_mul: u64,
+    pub const_val: u64,
 }
 
-impl LinearCostBound {
-    /// Evaluates the four-axis cost vector at input size `n`.
+impl Default for AxisBound {
+    fn default() -> Self {
+        Self::zero()
+    }
+}
+
+impl AxisBound {
+    pub const fn zero() -> Self {
+        Self {
+            lin_num: 0,
+            lin_den: 1,
+            log_mul: 0,
+            quad_mul: 0,
+            const_val: 0,
+        }
+    }
+
+    pub const fn linear(per_n: u64, const_val: u64) -> Self {
+        Self {
+            lin_num: per_n,
+            lin_den: 1,
+            log_mul: 0,
+            quad_mul: 0,
+            const_val,
+        }
+    }
+
+    pub const fn constant(const_val: u64) -> Self {
+        Self::linear(0, const_val)
+    }
+
+    pub const fn is_valid(&self) -> bool {
+        self.lin_den >= 1
+    }
+
+    /// Evaluates `ceil(lin_num * n / lin_den) + log_mul * natLog2(n) + quad_mul * n^2 + const_val`
+    /// exactly in `u128` (never saturating for any valid `n <= MAX_ARRAY_LEN`).
+    pub const fn eval_u128(&self, n: u64) -> u128 {
+        let lin_part =
+            ceil_div_u128_exact((self.lin_num as u128) * (n as u128), self.lin_den as u128);
+        let log_part = (self.log_mul as u128).saturating_mul(nat_log2(n) as u128);
+        let quad_part = (self.quad_mul as u128)
+            .saturating_mul((n as u128).saturating_mul(n as u128));
+        lin_part
+            .saturating_add(log_part)
+            .saturating_add(quad_part)
+            .saturating_add(self.const_val as u128)
+    }
+
+    /// Evaluates `ceil(lin_num * n / lin_den) + log_mul * natLog2(n) + quad_mul * n^2 + const_val`
+    /// using `u128` intermediates and saturating to `u64::MAX`.
+    pub const fn eval(&self, n: u64) -> u64 {
+        let total = self.eval_u128(n);
+        if total > u64::MAX as u128 {
+            u64::MAX
+        } else {
+            total as u64
+        }
+    }
+
+    /// Reduces `lin_num / lin_den` to lowest terms (with `0 / d -> 0 / 1`).
+    pub const fn normalize(self) -> Self {
+        if self.lin_num == 0 {
+            Self {
+                lin_num: 0,
+                lin_den: 1,
+                log_mul: self.log_mul,
+                quad_mul: self.quad_mul,
+                const_val: self.const_val,
+            }
+        } else {
+            let den = if self.lin_den == 0 { 1 } else { self.lin_den };
+            let g = gcd_u128(self.lin_num as u128, den as u128) as u64;
+            Self {
+                lin_num: self.lin_num / g,
+                lin_den: den / g,
+                log_mul: self.log_mul,
+                quad_mul: self.quad_mul,
+                const_val: self.const_val,
+            }
+        }
+    }
+
+    pub fn to_lean_literal(&self) -> String {
+        format!(
+            "{{ linNum := {}, linDen := {}, logMul := {}, quadMul := {}, constVal := {} }}",
+            self.lin_num, self.lin_den, self.log_mul, self.quad_mul, self.const_val
+        )
+    }
+
+    pub fn to_named_expr(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if self.quad_mul > 0 {
+            parts.push(format!("{}*n^2", self.quad_mul));
+        }
+        if self.lin_num > 0 {
+            if self.lin_den == 1 {
+                parts.push(format!("{}*n", self.lin_num));
+            } else {
+                parts.push(format!("{}/{}*n", self.lin_num, self.lin_den));
+            }
+        }
+        if self.log_mul > 0 {
+            parts.push(format!("{}*log2(n)", self.log_mul));
+        }
+        if self.const_val > 0 || parts.is_empty() {
+            parts.push(self.const_val.to_string());
+        }
+        parts.join("+")
+    }
+}
+
+/// Unified four-axis monotone RV64IM cost bound matching `Wrela.Constitution.CostBound`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct CostBound {
+    pub alu: AxisBound,
+    pub mem: AxisBound,
+    pub branch: AxisBound,
+    pub mul_div: AxisBound,
+}
+
+impl CostBound {
+    pub const fn zero() -> Self {
+        Self {
+            alu: AxisBound::zero(),
+            mem: AxisBound::zero(),
+            branch: AxisBound::zero(),
+            mul_div: AxisBound::zero(),
+        }
+    }
+
+    /// Constructs a purely linear `CostBound` (`lin_den = 1, log_mul = 0, quad_mul = 0`).
+    #[allow(clippy::too_many_arguments)]
+    pub const fn from_linear(
+        alu_per_n: u64,
+        alu_const: u64,
+        mem_per_n: u64,
+        mem_const: u64,
+        branch_per_n: u64,
+        branch_const: u64,
+        mul_div_per_n: u64,
+        mul_div_const: u64,
+    ) -> Self {
+        Self {
+            alu: AxisBound::linear(alu_per_n, alu_const),
+            mem: AxisBound::linear(mem_per_n, mem_const),
+            branch: AxisBound::linear(branch_per_n, branch_const),
+            mul_div: AxisBound::linear(mul_div_per_n, mul_div_const),
+        }
+    }
+
+    pub const fn is_valid(&self) -> bool {
+        self.alu.is_valid()
+            && self.mem.is_valid()
+            && self.branch.is_valid()
+            && self.mul_div.is_valid()
+    }
+
+    /// Evaluates the four-axis `CostVec` at size parameter `n`.
     pub const fn eval(&self, n: u64) -> CostVec {
         CostVec {
-            alu: self.alu_per_n.saturating_mul(n).saturating_add(self.alu_const),
-            mem: self.mem_per_n.saturating_mul(n).saturating_add(self.mem_const),
-            branch: self
-                .branch_per_n
-                .saturating_mul(n)
-                .saturating_add(self.branch_const),
-            mul_div: self
-                .mul_div_per_n
-                .saturating_mul(n)
-                .saturating_add(self.mul_div_const),
+            alu: self.alu.eval(n),
+            mem: self.mem.eval(n),
+            branch: self.branch.eval(n),
+            mul_div: self.mul_div.eval(n),
         }
     }
 
-    /// Returns the sum of per-`n` slope coefficients across all four axes.
-    pub const fn total_per_n(&self) -> u64 {
-        self.alu_per_n
-            .saturating_add(self.mem_per_n)
-            .saturating_add(self.branch_per_n)
-            .saturating_add(self.mul_div_per_n)
+    /// Exact `u128` total step upper bound across all four hardware classes at size `n`.
+    pub const fn total_steps_u128(&self, n: u64) -> u128 {
+        self.alu
+            .eval_u128(n)
+            .saturating_add(self.mem.eval_u128(n))
+            .saturating_add(self.branch.eval_u128(n))
+            .saturating_add(self.mul_div.eval_u128(n))
     }
 
-    /// Returns the sum of constant intercept coefficients across all four axes.
-    pub const fn total_const(&self) -> u64 {
-        self.alu_const
-            .saturating_add(self.mem_const)
-            .saturating_add(self.branch_const)
-            .saturating_add(self.mul_div_const)
+    /// Total step upper bound across all four hardware classes at size `n` (saturating to `u64::MAX`).
+    pub const fn total_steps(&self, n: u64) -> u64 {
+        let total = self.total_steps_u128(n);
+        if total > u64::MAX as u128 {
+            u64::MAX
+        } else {
+            total as u64
+        }
     }
 
-    /// Parses 8 comma-separated unsigned 64-bit integers:
-    /// `alu_per_n,alu_const,mem_per_n,mem_const,branch_per_n,branch_const,mul_div_per_n,mul_div_const`.
-    pub fn parse_csv(csv: &str) -> Result<Self, SpecError> {
-        let fields: Vec<&str> = csv.trim().split(',').map(str::trim).collect();
-        if fields.len() != 8 {
+    const fn le_at_u128(&self, n: u64, other: &Self) -> bool {
+        self.alu.eval_u128(n) <= other.alu.eval_u128(n)
+            && self.mem.eval_u128(n) <= other.mem.eval_u128(n)
+            && self.branch.eval_u128(n) <= other.branch.eval_u128(n)
+            && self.mul_div.eval_u128(n) <= other.mul_div.eval_u128(n)
+    }
+
+    /// Returns `true` if `self` strictly Pareto-dominates `other` at input size `n`
+    /// using exact `u128` arithmetic matching Lean's unbounded `Nat`.
+    pub const fn dominates_at(&self, n: u64, other: &Self) -> bool {
+        let a_alu = self.alu.eval_u128(n);
+        let a_mem = self.mem.eval_u128(n);
+        let a_br = self.branch.eval_u128(n);
+        let a_md = self.mul_div.eval_u128(n);
+
+        let b_alu = other.alu.eval_u128(n);
+        let b_mem = other.mem.eval_u128(n);
+        let b_br = other.branch.eval_u128(n);
+        let b_md = other.mul_div.eval_u128(n);
+
+        let le_all = a_alu <= b_alu && a_mem <= b_mem && a_br <= b_br && a_md <= b_md;
+        let lt_any = a_alu < b_alu || a_mem < b_mem || a_br < b_br || a_md < b_md;
+        le_all && lt_any
+    }
+
+    /// Returns `true` if `self.eval_u128(n) <= other.eval_u128(n)` for EVERY `n in min_n..=max_n`,
+    /// and strictly Pareto-dominates `other` at least at one point in `min_n..=max_n`.
+    pub fn dominates_range(&self, min_n: u64, max_n: u64, other: &Self) -> bool {
+        if min_n > max_n {
+            return false;
+        }
+        let mut strict = false;
+        for n in min_n..=max_n {
+            if !self.le_at_u128(n, other) {
+                return false;
+            }
+            if self.dominates_at(n, other) {
+                strict = true;
+            }
+        }
+        strict
+    }
+
+    /// Returns `true` if `self.eval_u128(n) <= other.eval_u128(n)` for EVERY `n in min_n..=max_n`
+    /// AND `self` strictly Pareto-dominates `other` at `rep_n`.
+    pub fn dominates_range_with_rep(
+        &self,
+        min_n: u64,
+        max_n: u64,
+        rep_n: u64,
+        other: &Self,
+    ) -> bool {
+        if min_n > max_n {
+            return false;
+        }
+        for n in min_n..=max_n {
+            if !self.le_at_u128(n, other) {
+                return false;
+            }
+        }
+        self.dominates_at(rep_n, other)
+    }
+
+    /// Checks whether this `CostBound` is valid and stays within `spec.budget_expr()` across `spec.size_range()`
+    /// using exact `u128` arithmetic matching Lean's unbounded `Nat`.
+    pub fn within_budget(&self, spec: &LoweredSpec) -> bool {
+        if !self.is_valid() {
+            return false;
+        }
+        let budget = spec.budget_expr();
+        if !budget.is_valid() || budget.is_zero() {
+            return false;
+        }
+        let (min_n, max_n) = spec.size_range();
+        for n in min_n..=max_n {
+            if self.total_steps_u128(n) > budget.eval_u128(n) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Parses a `CostBound` from any of the three `wrela/GRAMMAR.md` formats:
+    /// 1. 8-field linear shorthand CSV (`a1,a0,m1,m0,b1,b0,md1,md0`).
+    /// 2. 20-field full CSV (`alu_num,alu_den,alu_log,alu_quad,alu_const,...`).
+    /// 3. Named syntax (`alu=3/2*n+4,mem=1*n+0,branch=12*log2(n)+4,mul_div=0`).
+    pub fn parse(input: &str) -> Result<Self, SpecError> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
             return Err(SpecError::InvalidCostBound {
-                message: format!(
-                    "expected 8 comma-separated U64 coefficients, found {}",
-                    fields.len()
-                ),
+                message: "empty cost bound string".to_string(),
             });
         }
-        let mut vals = [0u64; 8];
-        for (i, field) in fields.iter().enumerate() {
-            vals[i] = field.parse::<u64>().map_err(|e| SpecError::InvalidCostBound {
-                message: format!("invalid U64 coefficient at field {}: '{}' ({e})", i, field),
-            })?;
+        if trimmed.contains('=') {
+            Self::parse_named(trimmed)
+        } else {
+            Self::parse_csv(trimmed)
         }
+    }
+
+    fn parse_csv(csv: &str) -> Result<Self, SpecError> {
+        let fields: Vec<&str> = csv.split(',').map(str::trim).collect();
+        match fields.len() {
+            8 => {
+                let mut vals = [0u64; 8];
+                for (i, field) in fields.iter().enumerate() {
+                    vals[i] = parse_u64_coeff(field, &format!("CSV field {i}"))?;
+                }
+                Ok(Self::from_linear(
+                    vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6], vals[7],
+                ))
+            }
+            20 => {
+                let mut vals = [0u64; 20];
+                for (i, field) in fields.iter().enumerate() {
+                    vals[i] = parse_u64_coeff(field, &format!("CSV field {i}"))?;
+                }
+                let make_axis = |base: usize, name: &str| -> Result<AxisBound, SpecError> {
+                    if vals[base + 1] == 0 {
+                        return Err(SpecError::InvalidCostBound {
+                            message: format!("axis '{name}' linear denominator must be >= 1"),
+                        });
+                    }
+                    Ok(AxisBound {
+                        lin_num: vals[base],
+                        lin_den: vals[base + 1],
+                        log_mul: vals[base + 2],
+                        quad_mul: vals[base + 3],
+                        const_val: vals[base + 4],
+                    })
+                };
+                Ok(Self {
+                    alu: make_axis(0, "alu")?,
+                    mem: make_axis(5, "mem")?,
+                    branch: make_axis(10, "branch")?,
+                    mul_div: make_axis(15, "mul_div")?,
+                })
+            }
+            other => Err(SpecError::InvalidCostBound {
+                message: format!(
+                    "expected 8-field linear CSV, 20-field full CSV, or named syntax (alu=...,mem=...), found {other} comma-separated fields"
+                ),
+            }),
+        }
+    }
+
+    fn parse_named(input: &str) -> Result<Self, SpecError> {
+        let mut alu: Option<AxisBound> = None;
+        let mut mem: Option<AxisBound> = None;
+        let mut branch: Option<AxisBound> = None;
+        let mut mul_div: Option<AxisBound> = None;
+
+        for entry in input.split(',') {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                return Err(SpecError::InvalidCostBound {
+                    message: "empty entry in named cost bound".to_string(),
+                });
+            }
+            let Some((key, expr)) = entry.split_once('=') else {
+                return Err(SpecError::InvalidCostBound {
+                    message: format!("expected 'axis=expr', found '{entry}'"),
+                });
+            };
+            let key = key.trim();
+            let axis_val = parse_named_axis_expr(expr.trim())?;
+            let slot = match key {
+                "alu" => &mut alu,
+                "mem" => &mut mem,
+                "branch" => &mut branch,
+                "mul_div" | "mulDiv" => &mut mul_div,
+                _ => {
+                    return Err(SpecError::InvalidCostBound {
+                        message: format!(
+                            "unknown cost axis '{key}'; expected 'alu', 'mem', 'branch', or 'mul_div'"
+                        ),
+                    });
+                }
+            };
+            if slot.is_some() {
+                return Err(SpecError::InvalidCostBound {
+                    message: format!("duplicate cost axis '{key}'"),
+                });
+            }
+            *slot = Some(axis_val);
+        }
+
         Ok(Self {
-            alu_per_n: vals[0],
-            alu_const: vals[1],
-            mem_per_n: vals[2],
-            mem_const: vals[3],
-            branch_per_n: vals[4],
-            branch_const: vals[5],
-            mul_div_per_n: vals[6],
-            mul_div_const: vals[7],
+            alu: alu.unwrap_or_else(AxisBound::zero),
+            mem: mem.unwrap_or_else(AxisBound::zero),
+            branch: branch.unwrap_or_else(AxisBound::zero),
+            mul_div: mul_div.unwrap_or_else(AxisBound::zero),
         })
     }
 
-    /// Formats the 8 coefficients as comma-separated decimal values.
+    /// Formats all 20 coefficients as canonical comma-separated decimal values:
+    /// `alu_num,alu_den,alu_log,alu_quad,alu_const,mem_...,branch_...,mul_div_...`.
     pub fn to_csv(&self) -> String {
         format!(
-            "{},{},{},{},{},{},{},{}",
-            self.alu_per_n,
-            self.alu_const,
-            self.mem_per_n,
-            self.mem_const,
-            self.branch_per_n,
-            self.branch_const,
-            self.mul_div_per_n,
-            self.mul_div_const
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            self.alu.lin_num,
+            self.alu.lin_den,
+            self.alu.log_mul,
+            self.alu.quad_mul,
+            self.alu.const_val,
+            self.mem.lin_num,
+            self.mem.lin_den,
+            self.mem.log_mul,
+            self.mem.quad_mul,
+            self.mem.const_val,
+            self.branch.lin_num,
+            self.branch.lin_den,
+            self.branch.log_mul,
+            self.branch.quad_mul,
+            self.branch.const_val,
+            self.mul_div.lin_num,
+            self.mul_div.lin_den,
+            self.mul_div.log_mul,
+            self.mul_div.quad_mul,
+            self.mul_div.const_val,
         )
     }
 
-    /// Renders this bound as a Lean 4 structure literal for `Wrela.Constitution.LinearCostBound`.
+    /// Formats this bound in human-readable named syntax (which round-trips through `CostBound::parse`).
+    pub fn to_named_string(&self) -> String {
+        format!(
+            "alu={},mem={},branch={},mul_div={}",
+            self.alu.to_named_expr(),
+            self.mem.to_named_expr(),
+            self.branch.to_named_expr(),
+            self.mul_div.to_named_expr(),
+        )
+    }
+
+    /// Renders this bound as a Lean 4 structure literal for `Wrela.Constitution.CostBound`.
     pub fn to_lean_literal(&self) -> String {
         format!(
-            "{{ aluPerN := {}, aluConst := {}, memPerN := {}, memConst := {}, branchPerN := {}, branchConst := {}, mulDivPerN := {}, mulDivConst := {} }}",
-            self.alu_per_n,
-            self.alu_const,
-            self.mem_per_n,
-            self.mem_const,
-            self.branch_per_n,
-            self.branch_const,
-            self.mul_div_per_n,
-            self.mul_div_const
+            "{{ alu := {}, mem := {}, branch := {}, mulDiv := {} }}",
+            self.alu.to_lean_literal(),
+            self.mem.to_lean_literal(),
+            self.branch.to_lean_literal(),
+            self.mul_div.to_lean_literal(),
         )
     }
 }
 
-impl fmt::Display for LinearCostBound {
+impl fmt::Display for CostBound {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.to_csv())
+    }
+}
+
+fn is_log2_n_token(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("log2") else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    let Some(inner) = rest.strip_prefix('(').and_then(|r| r.strip_suffix(')')) else {
+        return false;
+    };
+    inner.trim() == "n"
+}
+
+fn parse_named_axis_expr(expr: &str) -> Result<AxisBound, SpecError> {
+    if expr.is_empty() {
+        return Err(SpecError::InvalidCostBound {
+            message: "empty axis cost expression".to_string(),
+        });
+    }
+    let mut lin_num: u128 = 0;
+    let mut lin_den: u128 = 1;
+    let mut log_mul: u64 = 0;
+    let mut quad_mul: u64 = 0;
+    let mut const_val: u64 = 0;
+
+    for raw_term in expr.split('+') {
+        let term = raw_term.trim();
+        if term.is_empty() {
+            return Err(SpecError::InvalidCostBound {
+                message: format!("empty term in axis expression '{expr}'"),
+            });
+        }
+        let factors: Vec<&str> = term.split('*').map(str::trim).collect();
+        if factors.iter().any(|f| f.is_empty()) {
+            return Err(SpecError::InvalidCostBound {
+                message: format!("empty factor in axis term '{term}'"),
+            });
+        }
+        match factors.as_slice() {
+            [f0] => {
+                if *f0 == "n" {
+                    add_rational_linear(&mut lin_num, &mut lin_den, 1, 1)?;
+                } else if *f0 == "n^2" {
+                    quad_mul = quad_mul.checked_add(1).ok_or_else(|| SpecError::InvalidCostBound {
+                        message: "quadratic cost coefficient overflow".to_string(),
+                    })?;
+                } else if is_log2_n_token(f0) {
+                    log_mul = log_mul.checked_add(1).ok_or_else(|| SpecError::InvalidCostBound {
+                        message: "logarithmic cost coefficient overflow".to_string(),
+                    })?;
+                } else {
+                    let c = parse_u64_coeff(f0, "constant")?;
+                    const_val = const_val.checked_add(c).ok_or_else(|| {
+                        SpecError::InvalidCostBound {
+                            message: "constant cost term overflow".to_string(),
+                        }
+                    })?;
+                }
+            }
+            ["n", "n"] => {
+                quad_mul = quad_mul.checked_add(1).ok_or_else(|| SpecError::InvalidCostBound {
+                    message: "quadratic cost coefficient overflow".to_string(),
+                })?;
+            }
+            [coeff_s, "n^2"] => {
+                let c = parse_u64_coeff(coeff_s, "quadratic")?;
+                quad_mul = quad_mul.checked_add(c).ok_or_else(|| SpecError::InvalidCostBound {
+                    message: "quadratic cost coefficient overflow".to_string(),
+                })?;
+            }
+            [coeff_s, rhs] if is_log2_n_token(rhs) => {
+                let c = parse_u64_coeff(coeff_s, "logarithmic")?;
+                log_mul = log_mul.checked_add(c).ok_or_else(|| SpecError::InvalidCostBound {
+                    message: "logarithmic cost coefficient overflow".to_string(),
+                })?;
+            }
+            [coeff_s, "n"] => {
+                if let Some((num_s, den_s)) = coeff_s.split_once('/') {
+                    let num = parse_u64_coeff(num_s.trim(), "linear numerator")?;
+                    let den = parse_u64_coeff(den_s.trim(), "linear denominator")?;
+                    if den == 0 {
+                        return Err(SpecError::InvalidCostBound {
+                            message: "linear denominator must be >= 1".to_string(),
+                        });
+                    }
+                    add_rational_linear(&mut lin_num, &mut lin_den, num, den)?;
+                } else {
+                    let num = parse_u64_coeff(coeff_s, "linear")?;
+                    add_rational_linear(&mut lin_num, &mut lin_den, num, 1)?;
+                }
+            }
+            [coeff_s, "n", "n"] => {
+                let c = parse_u64_coeff(coeff_s, "quadratic")?;
+                quad_mul = quad_mul.checked_add(c).ok_or_else(|| SpecError::InvalidCostBound {
+                    message: "quadratic cost coefficient overflow".to_string(),
+                })?;
+            }
+            _ => {
+                return Err(SpecError::InvalidCostBound {
+                    message: format!("invalid axis cost term '{term}'"),
+                });
+            }
+        }
+    }
+
+    if lin_num > u64::MAX as u128 || lin_den > u64::MAX as u128 {
+        return Err(SpecError::InvalidCostBound {
+            message: "normalized rational linear cost coefficient exceeds U64".to_string(),
+        });
+    }
+
+    Ok(AxisBound {
+        lin_num: lin_num as u64,
+        lin_den: lin_den as u64,
+        log_mul,
+        quad_mul,
+        const_val,
+    }
+    .normalize())
+}
+
+fn parse_u64_coeff(s: &str, label: &str) -> Result<u64, SpecError> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(SpecError::InvalidCostBound {
+            message: format!("invalid {label} coefficient '{s}': expected unsigned decimal digits"),
+        });
+    }
+    s.parse::<u64>().map_err(|e| SpecError::InvalidCostBound {
+        message: format!("invalid {label} coefficient '{s}': {e}"),
+    })
+}
+
+fn add_rational_linear(
+    lin_num: &mut u128,
+    lin_den: &mut u128,
+    num: u64,
+    den: u64,
+) -> Result<(), SpecError> {
+    if num == 0 {
+        return Ok(());
+    }
+    let a = lin_num
+        .checked_mul(den as u128)
+        .ok_or_else(|| SpecError::InvalidCostBound {
+            message: "linear rational numerator overflow".to_string(),
+        })?;
+    let b = (num as u128)
+        .checked_mul(*lin_den)
+        .ok_or_else(|| SpecError::InvalidCostBound {
+            message: "linear rational numerator overflow".to_string(),
+        })?;
+    let new_num = a.checked_add(b).ok_or_else(|| SpecError::InvalidCostBound {
+        message: "linear rational numerator overflow".to_string(),
+    })?;
+    let new_den = lin_den
+        .checked_mul(den as u128)
+        .ok_or_else(|| SpecError::InvalidCostBound {
+            message: "linear rational denominator overflow".to_string(),
+        })?;
+    let g = gcd_u128(new_num, new_den);
+    *lin_num = new_num / g;
+    *lin_den = new_den / g;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Unified Open-World Lean 4.37.1 Emitter (`Wrela.Semantics.WrelaSpec`)
+// ---------------------------------------------------------------------------
+
+fn arith_op_lean(op: ArithOp) -> &'static str {
+    match op {
+        ArithOp::Add => "Wrela.Semantics.ArithOp.add",
+        ArithOp::Sub => "Wrela.Semantics.ArithOp.sub",
+        ArithOp::Mul => "Wrela.Semantics.ArithOp.mul",
+        ArithOp::Div => "Wrela.Semantics.ArithOp.div",
+        ArithOp::Mod => "Wrela.Semantics.ArithOp.mod",
+        ArithOp::BitAnd => "Wrela.Semantics.ArithOp.bitAnd",
+        ArithOp::BitOr => "Wrela.Semantics.ArithOp.bitOr",
+        ArithOp::BitXor => "Wrela.Semantics.ArithOp.bitXor",
+        ArithOp::Shl => "Wrela.Semantics.ArithOp.shl",
+        ArithOp::Shr => "Wrela.Semantics.ArithOp.shr",
+        ArithOp::Min => "Wrela.Semantics.ArithOp.min",
+        ArithOp::Max => "Wrela.Semantics.ArithOp.max",
     }
 }
 
@@ -221,66 +752,395 @@ fn tie_policy_lean(tie: TiePolicy) -> &'static str {
     }
 }
 
-fn pure_task_lean(task: PureTask) -> String {
-    match task {
-        PureTask::Argmin(tie) => format!("(Wrela.Semantics.PureTask.argmin {})", tie_policy_lean(tie)),
-        PureTask::Argmax(tie) => format!("(Wrela.Semantics.PureTask.argmax {})", tie_policy_lean(tie)),
-        PureTask::Contains(op) => format!("(Wrela.Semantics.PureTask.contains {})", cmp_op_lean(op)),
-        PureTask::FirstIndex(op) => {
-            format!("(Wrela.Semantics.PureTask.firstIndex {})", cmp_op_lean(op))
+fn emit_u64_lit(out: &mut String, v: u64) {
+    let _ = write!(out, "{v}#64");
+}
+
+fn emit_wexpr(out: &mut String, expr: &WExpr) {
+    match expr {
+        WExpr::Lit(v) => {
+            out.push_str("(Wrela.Semantics.WExpr.lit ");
+            emit_u64_lit(out, *v);
+            out.push(')');
         }
-        PureTask::CountPred(op) => {
-            format!("(Wrela.Semantics.PureTask.countPred {})", cmp_op_lean(op))
+        WExpr::Scalar(idx) => {
+            let _ = write!(out, "(Wrela.Semantics.WExpr.scalar {idx})");
         }
-        PureTask::SumMod64 => "Wrela.Semantics.PureTask.sumMod64".to_string(),
+        WExpr::ArrLen(idx) => {
+            let _ = write!(out, "(Wrela.Semantics.WExpr.arrLen {idx})");
+        }
+        WExpr::ArrElem { arr_idx, idx } => {
+            let _ = write!(out, "(Wrela.Semantics.WExpr.arrElem {arr_idx} ");
+            emit_wexpr(out, idx);
+            out.push(')');
+        }
+        WExpr::OutWord(idx) => {
+            let _ = write!(out, "(Wrela.Semantics.WExpr.outWord {idx})");
+        }
+        WExpr::State { field_idx, idx } => {
+            let _ = write!(out, "(Wrela.Semantics.WExpr.state {field_idx} ");
+            emit_wexpr(out, idx);
+            out.push(')');
+        }
+        WExpr::OldState { field_idx, idx } => {
+            let _ = write!(out, "(Wrela.Semantics.WExpr.oldState {field_idx} ");
+            emit_wexpr(out, idx);
+            out.push(')');
+        }
+        WExpr::BVar(depth) => {
+            let _ = write!(out, "(Wrela.Semantics.WExpr.bvar {depth})");
+        }
+        WExpr::BinOp { op, lhs, rhs } => {
+            let _ = write!(out, "(Wrela.Semantics.WExpr.binOp {} ", arith_op_lean(*op));
+            emit_wexpr(out, lhs);
+            out.push(' ');
+            emit_wexpr(out, rhs);
+            out.push(')');
+        }
+        WExpr::Bit { word, bit_idx } => {
+            out.push_str("(Wrela.Semantics.WExpr.bit ");
+            emit_wexpr(out, word);
+            out.push(' ');
+            emit_wexpr(out, bit_idx);
+            out.push(')');
+        }
+        WExpr::SetBit { word, bit_idx } => {
+            out.push_str("(Wrela.Semantics.WExpr.setBit ");
+            emit_wexpr(out, word);
+            out.push(' ');
+            emit_wexpr(out, bit_idx);
+            out.push(')');
+        }
+        WExpr::ClearBit { word, bit_idx } => {
+            out.push_str("(Wrela.Semantics.WExpr.clearBit ");
+            emit_wexpr(out, word);
+            out.push(' ');
+            emit_wexpr(out, bit_idx);
+            out.push(')');
+        }
+        WExpr::Popcount(word) => {
+            out.push_str("(Wrela.Semantics.WExpr.popcount ");
+            emit_wexpr(out, word);
+            out.push(')');
+        }
+        WExpr::Ite {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            out.push_str("(Wrela.Semantics.WExpr.ite ");
+            emit_wpred(out, cond);
+            out.push(' ');
+            emit_wexpr(out, then_expr);
+            out.push(' ');
+            emit_wexpr(out, else_expr);
+            out.push(')');
+        }
+        WExpr::LetIn { val, body } => {
+            out.push_str("(Wrela.Semantics.WExpr.letIn ");
+            emit_wexpr(out, val);
+            out.push(' ');
+            emit_wexpr(out, body);
+            out.push(')');
+        }
+        WExpr::SumRange { lo, hi, body } => {
+            out.push_str("(Wrela.Semantics.WExpr.sumRange ");
+            emit_wexpr(out, lo);
+            out.push(' ');
+            emit_wexpr(out, hi);
+            out.push(' ');
+            emit_wexpr(out, body);
+            out.push(')');
+        }
+        WExpr::CountRange { lo, hi, body } => {
+            out.push_str("(Wrela.Semantics.WExpr.countRange ");
+            emit_wexpr(out, lo);
+            out.push(' ');
+            emit_wexpr(out, hi);
+            out.push(' ');
+            emit_wpred(out, body);
+            out.push(')');
+        }
     }
 }
 
-fn machine_task_lean(task: MachineTask) -> String {
-    match task {
-        MachineTask::Seats { cap } => format!("(Wrela.Semantics.MachineTask.seats {cap})"),
-        MachineTask::Ledger { accounts } => {
-            format!("(Wrela.Semantics.MachineTask.ledger {accounts})")
+fn emit_wpred(out: &mut String, pred: &WPred) {
+    match pred {
+        WPred::Tt => out.push_str("Wrela.Semantics.WPred.tt"),
+        WPred::Ff => out.push_str("Wrela.Semantics.WPred.ff"),
+        WPred::Cmp { op, lhs, rhs } => {
+            let _ = write!(out, "(Wrela.Semantics.WPred.cmp {} ", cmp_op_lean(*op));
+            emit_wexpr(out, lhs);
+            out.push(' ');
+            emit_wexpr(out, rhs);
+            out.push(')');
+        }
+        WPred::Not(p) => {
+            out.push_str("(Wrela.Semantics.WPred.not ");
+            emit_wpred(out, p);
+            out.push(')');
+        }
+        WPred::And(p, q) => {
+            out.push_str("(Wrela.Semantics.WPred.and ");
+            emit_wpred(out, p);
+            out.push(' ');
+            emit_wpred(out, q);
+            out.push(')');
+        }
+        WPred::Or(p, q) => {
+            out.push_str("(Wrela.Semantics.WPred.or ");
+            emit_wpred(out, p);
+            out.push(' ');
+            emit_wpred(out, q);
+            out.push(')');
+        }
+        WPred::Imp(p, q) => {
+            out.push_str("(Wrela.Semantics.WPred.imp ");
+            emit_wpred(out, p);
+            out.push(' ');
+            emit_wpred(out, q);
+            out.push(')');
+        }
+        WPred::Iff(p, q) => {
+            out.push_str("(Wrela.Semantics.WPred.iff ");
+            emit_wpred(out, p);
+            out.push(' ');
+            emit_wpred(out, q);
+            out.push(')');
+        }
+        WPred::ForallR { lo, hi, body } => {
+            out.push_str("(Wrela.Semantics.WPred.forallR ");
+            emit_wexpr(out, lo);
+            out.push(' ');
+            emit_wexpr(out, hi);
+            out.push(' ');
+            emit_wpred(out, body);
+            out.push(')');
+        }
+        WPred::ExistsR { lo, hi, body } => {
+            out.push_str("(Wrela.Semantics.WPred.existsR ");
+            emit_wexpr(out, lo);
+            out.push(' ');
+            emit_wexpr(out, hi);
+            out.push(' ');
+            emit_wpred(out, body);
+            out.push(')');
+        }
+        WPred::LetIn { val, body } => {
+            out.push_str("(Wrela.Semantics.WPred.letIn ");
+            emit_wexpr(out, val);
+            out.push(' ');
+            emit_wpred(out, body);
+            out.push(')');
         }
     }
 }
 
-fn budget_spec_lean(budget: BudgetSpec) -> String {
-    format!(
-        "{{ maxStepsPerN := {}, maxStepsConst := {} }}",
-        budget.max_steps_per_n, budget.max_steps_const
-    )
+fn emit_list<T>(out: &mut String, items: &[T], mut f: impl FnMut(&mut String, &T)) {
+    out.push('[');
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        f(out, item);
+    }
+    out.push(']');
 }
 
-/// Emits the canonical parenthesized `Wrela.Semantics.WrelaSpec` constructor term matching `wrela/GRAMMAR.md`.
+fn emit_budget_expr(out: &mut String, budget: BudgetExpr) {
+    let _ = write!(
+        out,
+        "{{ linNum := {}, linDen := {}, logMul := {}, quadMul := {}, constVal := {} }}",
+        budget.lin_num, budget.lin_den, budget.log_mul, budget.quad_mul, budget.const_val
+    );
+}
+
+fn emit_pure_def(out: &mut String, spec: &LoweredPureSpec) {
+    out.push_str("{ arrayBounds := ");
+    emit_list(out, &spec.array_bounds, |o, &(min_len, max_len)| {
+        let _ = write!(o, "{{ minLen := {min_len}, maxLen := {max_len} }}");
+    });
+    let _ = write!(
+        out,
+        ", scalarCount := {}, outWords := {}, outIsArray := {}, requires := ",
+        spec.scalar_count,
+        spec.out_words,
+        if spec.out_is_array { "true" } else { "false" }
+    );
+    emit_list(out, &spec.requires, emit_wpred);
+    out.push_str(", ensures := ");
+    emit_list(out, &spec.ensures, emit_wpred);
+    let _ = write!(out, ", tie := {}, budget := ", tie_policy_lean(spec.tie));
+    emit_budget_expr(out, spec.budget);
+    out.push_str(" }");
+}
+
+fn emit_state_field_spec(out: &mut String, f: &StateFieldMeta) {
+    let durable_str = if f.durability == crate::ast::Durability::Durable {
+        "true"
+    } else {
+        "false"
+    };
+    let _ = write!(
+        out,
+        "{{ wordCount := {}, durable := {durable_str}, initWords := ",
+        f.word_count
+    );
+    if let Some(words) = f.explicit_init_words() {
+        out.push_str("some ");
+        emit_list(out, words, |o, &w| emit_u64_lit(o, w));
+    } else {
+        out.push_str("none");
+    }
+    out.push_str(" }");
+}
+
+fn emit_pick_def(out: &mut String, pk: &LoweredPickDef) {
+    out.push_str("{ lo := ");
+    emit_wexpr(out, &pk.lo);
+    out.push_str(", hi := ");
+    emit_wexpr(out, &pk.hi);
+    out.push_str(", pred := ");
+    emit_wpred(out, &pk.pred);
+    let _ = write!(out, ", tie := {} }}", tie_policy_lean(pk.tie));
+}
+
+fn emit_state_update(out: &mut String, u: &LoweredStateUpdate) {
+    let _ = write!(out, "{{ fieldIdx := {}, elemIdx := ", u.field_idx);
+    emit_wexpr(out, &u.elem_idx);
+    out.push_str(", value := ");
+    emit_wexpr(out, &u.value);
+    out.push_str(" }");
+}
+
+fn emit_emit_def(out: &mut String, e: &LoweredEmitDef) {
+    let _ = write!(out, "{{ tag := {}, args := ", e.tag);
+    emit_list(out, &e.args, emit_wexpr);
+    out.push_str(" }");
+}
+
+fn emit_handler_def(out: &mut String, h: &LoweredHandlerDef) {
+    let _ = write!(
+        out,
+        "{{ cmdId := {}, argCount := {}, requires := ",
+        h.cmd_id, h.arg_count
+    );
+    emit_list(out, &h.requires, emit_wpred);
+    out.push_str(", pick := ");
+    if let Some(ref pk) = h.pick {
+        out.push_str("some ");
+        emit_pick_def(out, pk);
+    } else {
+        out.push_str("none");
+    }
+    out.push_str(", postReqs := ");
+    emit_list(out, &h.post_reqs, emit_wpred);
+    out.push_str(", updates := ");
+    emit_list(out, &h.updates, emit_state_update);
+    out.push_str(", emits := ");
+    emit_list(out, &h.emits, emit_emit_def);
+    out.push_str(", reply := ");
+    emit_wexpr(out, &h.reply);
+    out.push_str(" }");
+}
+
+fn emit_machine_def(out: &mut String, spec: &LoweredMachineSpec) {
+    out.push_str("{ fields := ");
+    emit_list(out, &spec.fields, emit_state_field_spec);
+    out.push_str(", invariants := ");
+    emit_list(out, &spec.invariants, emit_wpred);
+    out.push_str(", effects := ");
+    emit_list(out, &spec.effects, |o, e| {
+        let _ = write!(o, "{{ tag := {}, arity := {} }}", e.tag, e.arity);
+    });
+    out.push_str(", handlers := ");
+    emit_list(out, &spec.handlers, emit_handler_def);
+    let _ = write!(out, ", maxEffects := {}, budget := ", spec.max_effects);
+    emit_budget_expr(out, spec.budget);
+    out.push_str(" }");
+}
+
+fn emit_route_edge(out: &mut String, r: &LoweredRouteEdge) {
+    let _ = write!(
+        out,
+        "{{ srcChild := {}, srcEffTag := {}, dstChild := {}, dstCmdId := {}, argMap := ",
+        r.src_child, r.src_eff_tag, r.dst_child, r.dst_cmd_id
+    );
+    emit_list(out, &r.arg_map, |o, &idx| {
+        let _ = write!(o, "{idx}");
+    });
+    out.push_str(" }");
+}
+
+fn emit_exposed_handler(out: &mut String, h: &LoweredExposedHandler) {
+    let _ = write!(
+        out,
+        "{{ cmdId := {}, argCount := {}, dstChild := {}, dstCmdId := {}, argMap := ",
+        h.cmd_id, h.arg_count, h.dst_child, h.dst_cmd_id
+    );
+    emit_list(out, &h.arg_map, |o, &idx| {
+        let _ = write!(o, "{idx}");
+    });
+    out.push_str(" }");
+}
+
+fn emit_exposed_effect(out: &mut String, e: &LoweredExposedEffect) {
+    let _ = write!(
+        out,
+        "{{ srcChild := {}, srcEffTag := {}, extTag := {} }}",
+        e.src_child, e.src_eff_tag, e.ext_tag
+    );
+}
+
+fn emit_compose_def(out: &mut String, spec: &LoweredComposeSpec) {
+    out.push_str("{ children := ");
+    emit_list(out, &spec.children, emit_machine_def);
+    out.push_str(", routes := ");
+    emit_list(out, &spec.routes, emit_route_edge);
+    out.push_str(", exposedHandlers := ");
+    emit_list(out, &spec.exposed_handlers, emit_exposed_handler);
+    out.push_str(", exposedEffects := ");
+    emit_list(out, &spec.exposed_effects, emit_exposed_effect);
+    out.push_str(", invariants := ");
+    emit_list(out, &spec.invariants, emit_wpred);
+    let _ = write!(
+        out,
+        ", maxHops := {}, maxEffects := {}, budget := ",
+        spec.max_hops, spec.max_effects
+    );
+    emit_budget_expr(out, spec.budget);
+    out.push_str(" }");
+}
+
+/// Emits the canonical parenthesized `Wrela.Semantics.WrelaSpec` constructor term matching
+/// `Wrela/Semantics.lean`.
 pub fn emit_wrela_spec_lean(spec: &LoweredSpec) -> String {
+    let mut out = String::new();
     match spec {
-        LoweredSpec::Pure {
-            min_len,
-            max_len,
-            task,
-            budget,
-            ..
-        } => format!(
-            "(Wrela.Semantics.WrelaSpec.pureSpec {} {} {} {})",
-            min_len,
-            max_len,
-            pure_task_lean(*task),
-            budget_spec_lean(*budget)
-        ),
-        LoweredSpec::Machine { task, budget, .. } => format!(
-            "(Wrela.Semantics.WrelaSpec.machineSpec {} {})",
-            machine_task_lean(*task),
-            budget_spec_lean(*budget)
-        ),
+        LoweredSpec::Pure(p) => {
+            out.push_str("(Wrela.Semantics.WrelaSpec.pure ");
+            emit_pure_def(&mut out, p);
+            out.push(')');
+        }
+        LoweredSpec::Machine(m) => {
+            out.push_str("(Wrela.Semantics.WrelaSpec.machine ");
+            emit_machine_def(&mut out, m);
+            out.push(')');
+        }
+        LoweredSpec::Compose(c) => {
+            out.push_str("(Wrela.Semantics.WrelaSpec.compose ");
+            emit_compose_def(&mut out, c);
+            out.push(')');
+        }
     }
+    out
 }
 
 /// Emits a `Challenge.lean` file binding `words` and `cost` against `spec` for `lake comparator`.
 pub fn emit_challenge_lean(
     spec: &LoweredSpec,
     words: &[u32],
-    cost: &LinearCostBound,
+    cost: &CostBound,
 ) -> Result<String, SpecError> {
     if words.is_empty() {
         return Err(SpecError::InvalidProgram {
@@ -295,6 +1155,11 @@ pub fn emit_challenge_lean(
             ),
         });
     }
+    if !cost.is_valid() {
+        return Err(SpecError::InvalidCostBound {
+            message: "every axis of CostBound must have linear denominator >= 1".to_string(),
+        });
+    }
 
     let spec_term = emit_wrela_spec_lean(spec);
     let words_list = words
@@ -307,7 +1172,7 @@ pub fn emit_challenge_lean(
     Ok(format!(
         "import Wrela.Constitution.Bridge\n\n\
 def candidateWords : List (BitVec 32) := sorry\n\n\
-def candidateCostBound : Wrela.Constitution.LinearCostBound := sorry\n\n\
+def candidateCostBound : Wrela.Constitution.CostBound := sorry\n\n\
 theorem candidate_words_exact :\n\
     candidateWords = [{words_list}] := sorry\n\n\
 theorem candidate_cost_exact :\n\
@@ -319,4 +1184,369 @@ theorem candidate_budget_ok :\n\
 theorem spec_non_vacuous :\n\
     Wrela.Constitution.NonVacuous {spec_term} := sorry\n"
     ))
+}
+
+/// Encodes a `CostBound` as 20 `U64` words matching `Wrela.Constitution.decodeCostBoundWire`:
+/// `(alu, mem, branch, mul_div)` with `(lin_num, lin_den, log_mul, quad_mul, const_val)` per axis.
+pub fn encode_cost_bound_wire(cost: &CostBound) -> Result<[u64; 20], SpecError> {
+    if !cost.is_valid() {
+        return Err(SpecError::InvalidCostBound {
+            message: "every axis of CostBound must have linear denominator >= 1".to_string(),
+        });
+    }
+    Ok([
+        cost.alu.lin_num,
+        cost.alu.lin_den,
+        cost.alu.log_mul,
+        cost.alu.quad_mul,
+        cost.alu.const_val,
+        cost.mem.lin_num,
+        cost.mem.lin_den,
+        cost.mem.log_mul,
+        cost.mem.quad_mul,
+        cost.mem.const_val,
+        cost.branch.lin_num,
+        cost.branch.lin_den,
+        cost.branch.log_mul,
+        cost.branch.quad_mul,
+        cost.branch.const_val,
+        cost.mul_div.lin_num,
+        cost.mul_div.lin_den,
+        cost.mul_div.log_mul,
+        cost.mul_div.quad_mul,
+        cost.mul_div.const_val,
+    ])
+}
+
+/// Encodes a `LoweredSpec` into the canonical tag-length-value `U64` wire stream matching
+/// `Wrela.Constitution.decodeSpecWire`.
+pub fn encode_spec_wire(spec: &LoweredSpec) -> Vec<u64> {
+    let mut out = Vec::new();
+    match spec {
+        LoweredSpec::Pure(p) => {
+            out.push(0);
+            encode_pure_def_wire(&mut out, p);
+        }
+        LoweredSpec::Machine(m) => {
+            out.push(1);
+            encode_machine_def_wire(&mut out, m);
+        }
+        LoweredSpec::Compose(c) => {
+            out.push(2);
+            encode_compose_def_wire(&mut out, c);
+        }
+    }
+    out
+}
+
+const fn cmp_op_wire(op: CmpOp) -> u64 {
+    match op {
+        CmpOp::Eq => 0,
+        CmpOp::Ne => 1,
+        CmpOp::Lt => 2,
+        CmpOp::Le => 3,
+        CmpOp::Gt => 4,
+        CmpOp::Ge => 5,
+    }
+}
+
+const fn tie_policy_wire(tie: TiePolicy) -> u64 {
+    match tie {
+        TiePolicy::Any => 0,
+        TiePolicy::Smallest => 1,
+        TiePolicy::Largest => 2,
+    }
+}
+
+const fn arith_op_wire(op: ArithOp) -> u64 {
+    match op {
+        ArithOp::Add => 0,
+        ArithOp::Sub => 1,
+        ArithOp::Mul => 2,
+        ArithOp::Div => 3,
+        ArithOp::Mod => 4,
+        ArithOp::BitAnd => 5,
+        ArithOp::BitOr => 6,
+        ArithOp::BitXor => 7,
+        ArithOp::Shl => 8,
+        ArithOp::Shr => 9,
+        ArithOp::Min => 10,
+        ArithOp::Max => 11,
+    }
+}
+
+fn encode_budget_expr_wire(out: &mut Vec<u64>, b: BudgetExpr) {
+    out.extend_from_slice(&[b.lin_num, b.lin_den, b.log_mul, b.quad_mul, b.const_val]);
+}
+
+fn encode_wexpr_wire(out: &mut Vec<u64>, expr: &WExpr) {
+    match expr {
+        WExpr::Lit(v) => {
+            out.push(0);
+            out.push(*v);
+        }
+        WExpr::Scalar(i) => {
+            out.push(1);
+            out.push(*i as u64);
+        }
+        WExpr::ArrLen(i) => {
+            out.push(2);
+            out.push(*i as u64);
+        }
+        WExpr::ArrElem { arr_idx, idx } => {
+            out.push(3);
+            out.push(*arr_idx as u64);
+            encode_wexpr_wire(out, idx);
+        }
+        WExpr::OutWord(i) => {
+            out.push(4);
+            out.push(*i as u64);
+        }
+        WExpr::State { field_idx, idx } => {
+            out.push(5);
+            out.push(*field_idx as u64);
+            encode_wexpr_wire(out, idx);
+        }
+        WExpr::OldState { field_idx, idx } => {
+            out.push(6);
+            out.push(*field_idx as u64);
+            encode_wexpr_wire(out, idx);
+        }
+        WExpr::BVar(d) => {
+            out.push(7);
+            out.push(*d as u64);
+        }
+        WExpr::BinOp { op, lhs, rhs } => {
+            out.push(8);
+            out.push(arith_op_wire(*op));
+            encode_wexpr_wire(out, lhs);
+            encode_wexpr_wire(out, rhs);
+        }
+        WExpr::Bit { word, bit_idx } => {
+            out.push(9);
+            encode_wexpr_wire(out, word);
+            encode_wexpr_wire(out, bit_idx);
+        }
+        WExpr::SetBit { word, bit_idx } => {
+            out.push(10);
+            encode_wexpr_wire(out, word);
+            encode_wexpr_wire(out, bit_idx);
+        }
+        WExpr::ClearBit { word, bit_idx } => {
+            out.push(11);
+            encode_wexpr_wire(out, word);
+            encode_wexpr_wire(out, bit_idx);
+        }
+        WExpr::Popcount(w) => {
+            out.push(12);
+            encode_wexpr_wire(out, w);
+        }
+        WExpr::Ite {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            out.push(13);
+            encode_wpred_wire(out, cond);
+            encode_wexpr_wire(out, then_expr);
+            encode_wexpr_wire(out, else_expr);
+        }
+        WExpr::LetIn { val, body } => {
+            out.push(14);
+            encode_wexpr_wire(out, val);
+            encode_wexpr_wire(out, body);
+        }
+        WExpr::SumRange { lo, hi, body } => {
+            out.push(15);
+            encode_wexpr_wire(out, lo);
+            encode_wexpr_wire(out, hi);
+            encode_wexpr_wire(out, body);
+        }
+        WExpr::CountRange { lo, hi, body } => {
+            out.push(16);
+            encode_wexpr_wire(out, lo);
+            encode_wexpr_wire(out, hi);
+            encode_wpred_wire(out, body);
+        }
+    }
+}
+
+fn encode_wpred_wire(out: &mut Vec<u64>, pred: &WPred) {
+    match pred {
+        WPred::Tt => out.push(0),
+        WPred::Ff => out.push(1),
+        WPred::Cmp { op, lhs, rhs } => {
+            out.push(2);
+            out.push(cmp_op_wire(*op));
+            encode_wexpr_wire(out, lhs);
+            encode_wexpr_wire(out, rhs);
+        }
+        WPred::Not(p) => {
+            out.push(3);
+            encode_wpred_wire(out, p);
+        }
+        WPred::And(p, q) => {
+            out.push(4);
+            encode_wpred_wire(out, p);
+            encode_wpred_wire(out, q);
+        }
+        WPred::Or(p, q) => {
+            out.push(5);
+            encode_wpred_wire(out, p);
+            encode_wpred_wire(out, q);
+        }
+        WPred::Imp(p, q) => {
+            out.push(6);
+            encode_wpred_wire(out, p);
+            encode_wpred_wire(out, q);
+        }
+        WPred::Iff(p, q) => {
+            out.push(7);
+            encode_wpred_wire(out, p);
+            encode_wpred_wire(out, q);
+        }
+        WPred::ForallR { lo, hi, body } => {
+            out.push(8);
+            encode_wexpr_wire(out, lo);
+            encode_wexpr_wire(out, hi);
+            encode_wpred_wire(out, body);
+        }
+        WPred::ExistsR { lo, hi, body } => {
+            out.push(9);
+            encode_wexpr_wire(out, lo);
+            encode_wexpr_wire(out, hi);
+            encode_wpred_wire(out, body);
+        }
+        WPred::LetIn { val, body } => {
+            out.push(10);
+            encode_wexpr_wire(out, val);
+            encode_wpred_wire(out, body);
+        }
+    }
+}
+
+fn encode_pure_def_wire(out: &mut Vec<u64>, p: &LoweredPureSpec) {
+    out.push(p.array_bounds.len() as u64);
+    for &(lo, hi) in &p.array_bounds {
+        out.push(lo);
+        out.push(hi);
+    }
+    out.push(p.scalar_count as u64);
+    out.push(p.out_words as u64);
+    out.push(u64::from(p.out_is_array));
+    out.push(p.requires.len() as u64);
+    for r in &p.requires {
+        encode_wpred_wire(out, r);
+    }
+    out.push(p.ensures.len() as u64);
+    for e in &p.ensures {
+        encode_wpred_wire(out, e);
+    }
+    out.push(tie_policy_wire(p.tie));
+    encode_budget_expr_wire(out, p.budget);
+}
+
+fn encode_machine_def_wire(out: &mut Vec<u64>, m: &LoweredMachineSpec) {
+    out.push(m.fields.len() as u64);
+    for f in &m.fields {
+        out.push(f.word_count as u64);
+        out.push(u64::from(f.durability == crate::ast::Durability::Durable));
+        if let Some(words) = f.explicit_init_words() {
+            out.push(1);
+            out.push(words.len() as u64);
+            out.extend_from_slice(words);
+        } else {
+            out.push(0);
+        }
+    }
+    out.push(m.invariants.len() as u64);
+    for inv in &m.invariants {
+        encode_wpred_wire(out, inv);
+    }
+    out.push(m.effects.len() as u64);
+    for e in &m.effects {
+        out.push(e.tag);
+        out.push(e.arity as u64);
+    }
+    out.push(m.handlers.len() as u64);
+    for h in &m.handlers {
+        out.push(h.cmd_id);
+        out.push(h.arg_count as u64);
+        out.push(h.requires.len() as u64);
+        for r in &h.requires {
+            encode_wpred_wire(out, r);
+        }
+        if let Some(ref pk) = h.pick {
+            out.push(1);
+            encode_wexpr_wire(out, &pk.lo);
+            encode_wexpr_wire(out, &pk.hi);
+            encode_wpred_wire(out, &pk.pred);
+            out.push(tie_policy_wire(pk.tie));
+        } else {
+            out.push(0);
+        }
+        out.push(h.post_reqs.len() as u64);
+        for pr in &h.post_reqs {
+            encode_wpred_wire(out, pr);
+        }
+        out.push(h.updates.len() as u64);
+        for u in &h.updates {
+            out.push(u.field_idx as u64);
+            encode_wexpr_wire(out, &u.elem_idx);
+            encode_wexpr_wire(out, &u.value);
+        }
+        out.push(h.emits.len() as u64);
+        for em in &h.emits {
+            out.push(em.tag);
+            out.push(em.args.len() as u64);
+            for a in &em.args {
+                encode_wexpr_wire(out, a);
+            }
+        }
+        encode_wexpr_wire(out, &h.reply);
+    }
+    out.push(m.max_effects);
+    encode_budget_expr_wire(out, m.budget);
+}
+
+fn encode_compose_def_wire(out: &mut Vec<u64>, c: &LoweredComposeSpec) {
+    out.push(c.children.len() as u64);
+    for child in &c.children {
+        encode_machine_def_wire(out, child);
+    }
+    out.push(c.routes.len() as u64);
+    for r in &c.routes {
+        out.push(r.src_child as u64);
+        out.push(r.src_eff_tag);
+        out.push(r.dst_child as u64);
+        out.push(r.dst_cmd_id);
+        out.push(r.arg_map.len() as u64);
+        for &idx in &r.arg_map {
+            out.push(idx as u64);
+        }
+    }
+    out.push(c.exposed_handlers.len() as u64);
+    for eh in &c.exposed_handlers {
+        out.push(eh.cmd_id);
+        out.push(eh.arg_count as u64);
+        out.push(eh.dst_child as u64);
+        out.push(eh.dst_cmd_id);
+        out.push(eh.arg_map.len() as u64);
+        for &idx in &eh.arg_map {
+            out.push(idx as u64);
+        }
+    }
+    out.push(c.exposed_effects.len() as u64);
+    for ee in &c.exposed_effects {
+        out.push(ee.src_child as u64);
+        out.push(ee.src_eff_tag);
+        out.push(ee.ext_tag);
+    }
+    out.push(c.invariants.len() as u64);
+    for inv in &c.invariants {
+        encode_wpred_wire(out, inv);
+    }
+    out.push(c.max_hops);
+    out.push(c.max_effects);
+    encode_budget_expr_wire(out, c.budget);
 }

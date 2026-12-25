@@ -1,27 +1,27 @@
+use std::collections::HashMap;
 use std::fmt::Write;
 
 use crate::ast::{
-    BinOp, DimExpr, Durability, Expr, HandlerStmt, LValue, LinearExpr, MachineSpec, OnHandler,
-    PickTiePolicy, PureSpec, PureTiePolicy, ReplyKind, SpecError, SpecFile, Spanned, TopItem,
-    TypeExpr,
+    BinOp, BudgetExprAst, ComposeSpec, DimExpr, Durability, Expr, HandlerStmt, LValue, MachineSpec,
+    OnHandler, PickTiePolicy, PureSpec, PureTiePolicy, ReplyKind, SpecError, SpecFile, Spanned,
+    TopItem, TypeExpr,
 };
 use crate::checker::{
-    BudgetSpec, CmpOp, DEFAULT_MACHINE_BUDGET, DEFAULT_PURE_BUDGET, LoweredSpec, MachineTask,
-    PureTask, TiePolicy,
+    BudgetExpr, EffectMeta, HandlerMeta, LoweredSpec, StateFieldMeta,
 };
-use crate::lean_emit::{LinearCostBound, emit_challenge_lean, emit_wrela_spec_lean};
+use crate::lean_emit::{CostBound, emit_challenge_lean, emit_wrela_spec_lean};
 use crate::sha256::{BehaviorId, DeployId, Hasher};
 
-const BEHAVIOR_DOMAIN_TAG: &str = "wrela.behavior.v1";
-const DEPLOY_DOMAIN_TAG: &str = "wrela.deploy.v1";
+const BEHAVIOR_DOMAIN_TAG: &str = "wrela.behavior.v2";
+const DEPLOY_DOMAIN_TAG: &str = "wrela.deploy.v2";
 
-/// Fully validated Wrela specification with canonical serializations,
-/// separated `BehaviorId` and `DeployId` digests, optional Lean lowering,
+/// Fully validated Wrela v2 specification with canonical serializations,
+/// separated `BehaviorId` and `DeployId` digests, direct open-world Lean lowering,
 /// and deterministic controlled-English audit projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckedSpec {
     pub ast: SpecFile,
-    pub lowered: Option<LoweredSpec>,
+    pub lowered: LoweredSpec,
     pub behavior_id: BehaviorId,
     pub deploy_id: DeployId,
     pub canonical_behavior: String,
@@ -30,38 +30,54 @@ pub struct CheckedSpec {
 }
 
 impl CheckedSpec {
-    /// Returns the name of the primary `spec` or `machine` block.
+    /// Returns the name of the primary `spec`, `machine`, or `compose` block.
     pub fn name(&self) -> &str {
-        for item in &self.ast.items {
-            match item {
-                TopItem::Pure(p) => return &p.name.node,
-                TopItem::Machine(m) => return &m.name.node,
-                TopItem::Deploy(_) => {}
-            }
-        }
-        ""
+        self.lowered.name()
     }
 
-    /// Emits the canonical `Wrela.Semantics.WrelaSpec` Lean term if this spec lowered to a built-in task.
-    pub fn emit_wrela_spec_lean(&self) -> Result<String, SpecError> {
-        let lowered = self.lowered.as_ref().ok_or_else(|| SpecError::UnlowerableSpec {
-            name: self.name().to_string(),
-            reason: "clauses do not match any built-in PureTask or MachineTask family".to_string(),
-        })?;
-        Ok(emit_wrela_spec_lean(lowered))
+    /// Representative size `n`: `max_len` of first input array (or `1`) for pure specs;
+    /// flattened `state_word_count` for machines and compositions.
+    pub fn representative_n(&self) -> u64 {
+        self.lowered.representative_n()
+    }
+
+    /// Size range `(min_n, max_n)` over which `WithinBudget` and monotone dominance are evaluated.
+    pub fn size_range(&self) -> (u64, u64) {
+        self.lowered.size_range()
+    }
+
+    pub const fn budget_expr(&self) -> BudgetExpr {
+        self.lowered.budget_expr()
+    }
+
+    pub const fn max_effects(&self) -> u64 {
+        self.lowered.max_effects()
+    }
+
+    pub fn state_fields(&self) -> &[StateFieldMeta] {
+        self.lowered.state_fields()
+    }
+
+    pub fn effect_decls(&self) -> &[EffectMeta] {
+        self.lowered.effect_decls()
+    }
+
+    pub fn handlers(&self) -> &[HandlerMeta] {
+        self.lowered.handlers()
+    }
+
+    /// Emits the canonical `Wrela.Semantics.WrelaSpec` Lean 4.37.1 term.
+    pub fn emit_wrela_spec_lean(&self) -> String {
+        emit_wrela_spec_lean(&self.lowered)
     }
 
     /// Emits a `Challenge.lean` file binding `words` and `cost` to this specification.
     pub fn emit_challenge_lean(
         &self,
         words: &[u32],
-        cost: &LinearCostBound,
+        cost: &CostBound,
     ) -> Result<String, SpecError> {
-        let lowered = self.lowered.as_ref().ok_or_else(|| SpecError::UnlowerableSpec {
-            name: self.name().to_string(),
-            reason: "clauses do not match any built-in PureTask or MachineTask family".to_string(),
-        })?;
-        emit_challenge_lean(lowered, words, cost)
+        emit_challenge_lean(&self.lowered, words, cost)
     }
 }
 
@@ -83,83 +99,102 @@ pub fn compute_deploy_id(behavior_id: BehaviorId, canonical_deploy: &str) -> Dep
     DeployId(hasher.finalize())
 }
 
-/// Serializes the semantic behavior of a `SpecFile` canonically, strictly excluding
-/// comments, whitespace, `label` strings, `budget` clauses, and `deploy` blocks.
-pub fn canonicalize_behavior(file: &SpecFile) -> String {
-    let mut out = String::new();
-    for item in &file.items {
-        match item {
-            TopItem::Pure(p) => write_canonical_pure(&mut out, p),
-            TopItem::Machine(m) => write_canonical_machine(&mut out, m),
-            TopItem::Deploy(_) => {}
+/// Computes `(alias, BehaviorId)` pairs for every `use alias : MachineName` in a `ComposeSpec`.
+pub fn compute_compose_child_behavior_ids(
+    file: &SpecFile,
+    compose: &ComposeSpec,
+    defaults_bytes: &[u8],
+) -> Vec<(String, BehaviorId)> {
+    let machines: HashMap<&str, &MachineSpec> = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TopItem::Machine(m) => Some((m.name.node.as_str(), m)),
+            _ => None,
+        })
+        .collect();
+
+    let mut out = Vec::with_capacity(compose.uses.len());
+    for u in &compose.uses {
+        if let Some(&m) = machines.get(u.machine.node.as_str()) {
+            let mut m_canon = String::new();
+            write_canonical_machine(&mut m_canon, m);
+            let bid = compute_behavior_id(defaults_bytes, &m_canon);
+            out.push((u.alias.node.clone(), bid));
         }
     }
     out
 }
 
-/// Serializes the effective deployment/budget constraint canonically from the
-/// normalized `BudgetSpec`, strictly excluding comments, whitespace, and `label` strings.
+/// Serializes the semantic behavior of a `SpecFile` canonically, strictly excluding
+/// comments, whitespace, `label` strings, `budget` clauses, and `deploy` blocks.
 ///
-/// Equivalent expressions (e.g. `0 * len(xs) + 100` vs `100`, or omitted vs explicit
-/// default budget) serialize identically and produce the same `DeployId`.
-/// When a `PureSpec` declares more than one `Array<U64>` input, non-zero slope terms
-/// preserve `len(<ident>)` so budgets referencing distinct input arrays never collide.
-pub fn canonicalize_deploy(file: &SpecFile) -> String {
-    let mut default_budget: Option<BudgetSpec> = None;
-    let mut explicit_budget: Option<&LinearExpr> = None;
-    let mut pure_array_count = 0usize;
+/// For `compose` files, each child machine is incorporated via its own `BehaviorId`
+/// (never child binary hashes), and effective `max_hops` is included.
+pub fn canonicalize_behavior(
+    file: &SpecFile,
+    defaults_bytes: &[u8],
+    effective_max_hops: Option<u64>,
+) -> String {
+    let mut out = String::new();
+    if let Some(compose) = file.items.iter().find_map(|item| match item {
+        TopItem::Compose(c) => Some(c),
+        _ => None,
+    }) {
+        let child_bids = compute_compose_child_behavior_ids(file, compose, defaults_bytes);
+        write_canonical_compose(&mut out, compose, &child_bids, effective_max_hops);
+        return out;
+    }
 
     for item in &file.items {
         match item {
-            TopItem::Pure(p) => {
-                pure_array_count = p
-                    .inputs
-                    .iter()
-                    .filter(|inp| matches!(inp.ty.node, TypeExpr::ArrayU64 { .. }))
-                    .count();
-                default_budget = Some(DEFAULT_PURE_BUDGET);
-                if let Some(b) = p.budgets.last() {
-                    explicit_budget = Some(&b.expr);
-                }
-            }
-            TopItem::Machine(m) => {
-                default_budget = Some(DEFAULT_MACHINE_BUDGET);
-                if let Some(b) = m.budgets.last() {
-                    explicit_budget = Some(&b.expr);
-                }
-            }
-            TopItem::Deploy(d) => {
-                if let Some(b) = d.budgets.last() {
-                    explicit_budget = Some(&b.expr);
-                }
-            }
+            TopItem::Pure(p) => write_canonical_pure(&mut out, p),
+            TopItem::Machine(m) => write_canonical_machine(&mut out, m),
+            TopItem::Compose(_) | TopItem::Deploy(_) => {}
         }
     }
+    out
+}
 
-    let effective = match (explicit_budget, default_budget) {
-        (Some(b), _) => BudgetSpec {
-            max_steps_per_n: b.per_n,
-            max_steps_const: b.constant,
-        },
-        (None, Some(def)) => def,
-        (None, None) => return "deploy none\n".to_string(),
-    };
+/// Serializes the effective deployment constraints canonically from the normalized
+/// `BudgetExpr` and `max_effects`, strictly excluding comments, whitespace, and `label` strings.
+///
+/// Equivalent expressions (e.g. `0 * len(xs) + 100` vs `100`, `4/2 * len(xs)` vs `2 * len(xs)`,
+/// `1 * len(xs) + 1 * len(xs) + 8` vs `2 * len(xs) + 8`, inline vs `deploy` block, or omitted
+/// vs explicit default budget) serialize identically across all spec kinds.
+/// For `compose` specifications, every child machine's normalized `(budget_expr, max_effects)`
+/// is also included in canonical child order so any change to `Challenge.lean` or
+/// `encode_spec_wire` changes `DeployId`.
+pub fn canonicalize_deploy(
+    lowered: &LoweredSpec,
+    _explicit_step_budget: Option<&BudgetExprAst>,
+) -> String {
+    let norm = lowered.budget_expr().normalize();
+    let max_effects = lowered.max_effects();
 
-    if effective.max_steps_per_n == 0 {
-        format!("budget steps <= {}\n", effective.max_steps_const)
-    } else if pure_array_count > 1
-        && let Some(arr) = explicit_budget.and_then(|b| b.array_ident.as_ref())
-    {
-        format!(
-            "budget steps <= {}*len({})+{}\n",
-            effective.max_steps_per_n, arr.node, effective.max_steps_const
-        )
-    } else {
-        format!(
-            "budget steps <= {}*n+{}\n",
-            effective.max_steps_per_n, effective.max_steps_const
-        )
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "budget steps <= {}/{}*n+{}*log2(n)+{}*n^2+{}",
+        norm.lin_num, norm.lin_den, norm.log_mul, norm.quad_mul, norm.const_val
+    );
+    let _ = writeln!(out, "budget effects <= {max_effects}");
+    if let LoweredSpec::Compose(comp) = lowered {
+        for (i, child) in comp.children.iter().enumerate() {
+            let alias = comp
+                .child_aliases
+                .get(i)
+                .map_or(child.name.as_str(), String::as_str);
+            let c_norm = child.budget.normalize();
+            let _ = writeln!(
+                out,
+                "child {alias} budget steps <= {}/{}*n+{}*log2(n)+{}*n^2+{}",
+                c_norm.lin_num, c_norm.lin_den, c_norm.log_mul, c_norm.quad_mul, c_norm.const_val
+            );
+            let _ = writeln!(out, "child {alias} budget effects <= {}", child.max_effects);
+        }
     }
+    out
 }
 
 fn write_canonical_pure(out: &mut String, spec: &PureSpec) {
@@ -174,19 +209,22 @@ fn write_canonical_pure(out: &mut String, spec: &PureSpec) {
         write_canonical_type(out, &o.ty.node);
         out.push('\n');
     }
+    for req in &spec.requires {
+        out.push_str("  require ");
+        write_canonical_expr(out, &req.node);
+        out.push('\n');
+    }
     for e in &spec.ensures {
         out.push_str("  ensure ");
         write_canonical_expr(out, &e.node);
         out.push('\n');
     }
-    for t in &spec.ties {
-        let s = match t.node {
-            PureTiePolicy::Any => "any",
-            PureTiePolicy::SmallestIndex => "smallest_index",
-            PureTiePolicy::LargestIndex => "largest_index",
-        };
-        let _ = writeln!(out, "  tie {s}");
-    }
+    let effective_tie = match spec.ties.first().map(|t| t.node) {
+        None | Some(PureTiePolicy::Any) => "any",
+        Some(PureTiePolicy::SmallestIndex) => "smallest_index",
+        Some(PureTiePolicy::LargestIndex) => "largest_index",
+    };
+    let _ = writeln!(out, "  tie {effective_tie}");
     out.push_str("}\n");
 }
 
@@ -208,6 +246,17 @@ fn write_canonical_machine(out: &mut String, spec: &MachineSpec) {
         }
         out.push('\n');
     }
+    for eff in &spec.effects {
+        let _ = write!(out, "  effect {}(", eff.name.node);
+        for (i, p) in eff.params.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            let _ = write!(out, "{}: ", p.name.node);
+            write_canonical_type(out, &p.ty.node);
+        }
+        out.push_str(")\n");
+    }
     for inv in &spec.invariants {
         out.push_str("  invariant ");
         write_canonical_expr(out, &inv.node);
@@ -215,6 +264,78 @@ fn write_canonical_machine(out: &mut String, spec: &MachineSpec) {
     }
     for h in &spec.handlers {
         write_canonical_handler(out, h);
+    }
+    out.push_str("}\n");
+}
+
+fn write_canonical_compose(
+    out: &mut String,
+    spec: &ComposeSpec,
+    child_bids: &[(String, BehaviorId)],
+    effective_max_hops: Option<u64>,
+) {
+    let _ = writeln!(out, "compose {} {{", spec.name.node);
+    for (alias, bid) in child_bids {
+        let _ = writeln!(out, "  use {alias}: behavior({})", bid.to_hex());
+    }
+    for r in &spec.routes {
+        let src_p = r
+            .src_params
+            .iter()
+            .map(|p| p.node.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let dst_a = r
+            .dst_args
+            .iter()
+            .map(|a| a.node.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            out,
+            "  route {}.{}({src_p}) -> {}.{}({dst_a})",
+            r.src_alias.node, r.src_effect.node, r.dst_alias.node, r.dst_handler.node
+        );
+    }
+    for eh in &spec.exposed_handlers {
+        let _ = write!(out, "  expose on {}(", eh.name.node);
+        for (i, p) in eh.params.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            let _ = write!(out, "{}: ", p.name.node);
+            write_canonical_type(out, &p.ty.node);
+        }
+        let dst_a = eh
+            .dst_args
+            .iter()
+            .map(|a| a.node.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            out,
+            ") -> {}.{}({dst_a})",
+            eh.dst_alias.node, eh.dst_handler.node
+        );
+    }
+    for ee in &spec.exposed_effects {
+        let ext = ee
+            .external_name
+            .as_ref()
+            .map_or(ee.src_effect.node.as_str(), |s| s.node.as_str());
+        let _ = writeln!(
+            out,
+            "  expose effect {}.{} as {ext}",
+            ee.src_alias.node, ee.src_effect.node
+        );
+    }
+    for inv in &spec.invariants {
+        out.push_str("  invariant ");
+        write_canonical_expr(out, &inv.node);
+        out.push('\n');
+    }
+    if let Some(mh) = effective_max_hops.or_else(|| spec.max_hops.first().map(|m| m.node)) {
+        let _ = writeln!(out, "  max_hops {mh}");
     }
     out.push_str("}\n");
 }
@@ -252,14 +373,12 @@ fn write_canonical_handler(out: &mut String, h: &OnHandler) {
                 write_canonical_expr(out, &hi.node);
                 out.push_str(" where ");
                 write_canonical_expr(out, &pred.node);
-                if let Some(t) = tie {
-                    let s = match t {
-                        PickTiePolicy::Any => "any",
-                        PickTiePolicy::Smallest => "smallest",
-                        PickTiePolicy::Largest => "largest",
-                    };
-                    let _ = write!(out, " tie {s}");
-                }
+                let effective_tie = match tie {
+                    None | Some(PickTiePolicy::Any) => "any",
+                    Some(PickTiePolicy::Smallest) => "smallest",
+                    Some(PickTiePolicy::Largest) => "largest",
+                };
+                let _ = write!(out, " tie {effective_tie}");
                 out.push('\n');
             }
             HandlerStmt::Next { target, value, .. } => {
@@ -276,6 +395,16 @@ fn write_canonical_handler(out: &mut String, h: &OnHandler) {
                 out.push_str(" = ");
                 write_canonical_expr(out, &value.node);
                 out.push('\n');
+            }
+            HandlerStmt::Emit { port, args, .. } => {
+                let _ = write!(out, "    emit {}(", port.node);
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    write_canonical_expr(out, &a.node);
+                }
+                out.push_str(")\n");
             }
             HandlerStmt::Reply { kind, .. } => match kind {
                 ReplyKind::Ok(e) => {
@@ -330,17 +459,61 @@ fn write_canonical_expr(out: &mut String, expr: &Expr) {
         Expr::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Expr::Unit => out.push_str("()"),
         Expr::Var(v) => out.push_str(v),
+        Expr::FieldAccess { alias, field } => {
+            let _ = write!(out, "{}.{}", alias.node, field.node);
+        }
         Expr::Index { array, index } => {
             out.push_str(&array.node);
             out.push('[');
             write_canonical_expr(out, &index.node);
             out.push(']');
         }
+        Expr::FieldIndex {
+            alias,
+            field,
+            index,
+        } => {
+            let _ = write!(out, "{}.{}[", alias.node, field.node);
+            write_canonical_expr(out, &index.node);
+            out.push(']');
+        }
         Expr::Len(a) => {
             let _ = write!(out, "len({})", a.node);
         }
+        Expr::OldVar(v) => {
+            let _ = write!(out, "old({})", v.node);
+        }
+        Expr::OldField { alias, field } => {
+            let _ = write!(out, "old({}.{})", alias.node, field.node);
+        }
+        Expr::OldIndex { array, index } => {
+            let _ = write!(out, "old({}[", array.node);
+            write_canonical_expr(out, &index.node);
+            out.push_str("])");
+        }
+        Expr::OldFieldIndex {
+            alias,
+            field,
+            index,
+        } => {
+            let _ = write!(out, "old({}.{}[", alias.node, field.node);
+            write_canonical_expr(out, &index.node);
+            out.push_str("])");
+        }
         Expr::Sum(a) => {
             let _ = write!(out, "sum({})", a.node);
+        }
+        Expr::SumField { alias, field } => {
+            let _ = write!(out, "sum({}.{})", alias.node, field.node);
+        }
+        Expr::SumRange { var, lo, hi, body } => {
+            let _ = write!(out, "sum({} in ", var.node);
+            write_canonical_expr(out, &lo.node);
+            out.push_str("..");
+            write_canonical_expr(out, &hi.node);
+            out.push_str(": ");
+            write_canonical_expr(out, &body.node);
+            out.push(')');
         }
         Expr::Bit { target, index } => {
             out.push_str("bit(");
@@ -368,6 +541,20 @@ fn write_canonical_expr(out: &mut String, expr: &Expr) {
             write_canonical_expr(out, &target.node);
             out.push(')');
         }
+        Expr::Min { lhs, rhs } => {
+            out.push_str("min(");
+            write_canonical_expr(out, &lhs.node);
+            out.push_str(", ");
+            write_canonical_expr(out, &rhs.node);
+            out.push(')');
+        }
+        Expr::Max { lhs, rhs } => {
+            out.push_str("max(");
+            write_canonical_expr(out, &lhs.node);
+            out.push_str(", ");
+            write_canonical_expr(out, &rhs.node);
+            out.push(')');
+        }
         Expr::Count { var, lo, hi, body } => {
             let _ = write!(out, "count({} in ", var.node);
             write_canonical_expr(out, &lo.node);
@@ -380,6 +567,26 @@ fn write_canonical_expr(out: &mut String, expr: &Expr) {
         Expr::Not(inner) => {
             out.push_str("(!");
             write_canonical_expr(out, &inner.node);
+            out.push(')');
+        }
+        Expr::Ite {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            out.push_str("(if ");
+            write_canonical_expr(out, &cond.node);
+            out.push_str(" then ");
+            write_canonical_expr(out, &then_branch.node);
+            out.push_str(" else ");
+            write_canonical_expr(out, &else_branch.node);
+            out.push(')');
+        }
+        Expr::Let { var, value, body } => {
+            let _ = write!(out, "(let {} = ", var.node);
+            write_canonical_expr(out, &value.node);
+            out.push_str(" in ");
+            write_canonical_expr(out, &body.node);
             out.push(')');
         }
         Expr::Forall { var, lo, hi, body } => {
@@ -412,9 +619,16 @@ fn write_canonical_expr(out: &mut String, expr: &Expr) {
                 BinOp::Le => "<=",
                 BinOp::Gt => ">",
                 BinOp::Ge => ">=",
+                BinOp::BitOr => "|",
+                BinOp::BitXor => "^",
+                BinOp::BitAnd => "&",
+                BinOp::Shl => "<<",
+                BinOp::Shr => ">>",
                 BinOp::Add => "+",
                 BinOp::Sub => "-",
                 BinOp::Mul => "*",
+                BinOp::Div => "/",
+                BinOp::Mod => "%",
             };
             out.push('(');
             write_canonical_expr(out, &lhs.node);
@@ -430,18 +644,37 @@ fn write_canonical_expr(out: &mut String, expr: &Expr) {
 // ---------------------------------------------------------------------------
 
 /// Renders a deterministic, human-auditable controlled-English reading derived solely
-/// from the formal specification clauses (ignoring untrusted comments and labels).
+/// from the formal specification clauses (strictly ignoring comments and untrusted `label` prose).
 pub fn render_english_audit(
     file: &SpecFile,
-    lowered: Option<&LoweredSpec>,
-    effective_budgets: &[LinearExpr],
+    lowered: &LoweredSpec,
+    explicit_step_budget: Option<&BudgetExprAst>,
 ) -> String {
     let mut out = String::new();
-    for item in &file.items {
-        match item {
-            TopItem::Pure(p) => render_pure_english(&mut out, p, lowered, effective_budgets),
-            TopItem::Machine(m) => render_machine_english(&mut out, m, lowered, effective_budgets),
-            TopItem::Deploy(_) => {}
+    match lowered {
+        LoweredSpec::Pure(_) => {
+            if let Some(p) = file.items.iter().find_map(|item| match item {
+                TopItem::Pure(p) => Some(p),
+                _ => None,
+            }) {
+                render_pure_english(&mut out, p, lowered, explicit_step_budget);
+            }
+        }
+        LoweredSpec::Machine(_) => {
+            if let Some(m) = file.items.iter().find_map(|item| match item {
+                TopItem::Machine(m) => Some(m),
+                _ => None,
+            }) {
+                render_machine_english(&mut out, m, lowered, explicit_step_budget);
+            }
+        }
+        LoweredSpec::Compose(_) => {
+            if let Some(c) = file.items.iter().find_map(|item| match item {
+                TopItem::Compose(c) => Some(c),
+                _ => None,
+            }) {
+                render_compose_english(&mut out, c, lowered, explicit_step_budget);
+            }
         }
     }
     out
@@ -450,26 +683,10 @@ pub fn render_english_audit(
 fn render_pure_english(
     out: &mut String,
     spec: &PureSpec,
-    lowered: Option<&LoweredSpec>,
-    budgets: &[LinearExpr],
+    lowered: &LoweredSpec,
+    explicit_step_budget: Option<&BudgetExprAst>,
 ) {
     let _ = writeln!(out, "Pure specification \"{}\".", spec.name.node);
-    if let Some(LoweredSpec::Pure {
-        min_len,
-        max_len,
-        task,
-        ..
-    }) = lowered
-    {
-        let _ = writeln!(
-            out,
-            "Lowered task family: {} over array lengths {} to {}.",
-            describe_pure_task(*task),
-            min_len,
-            max_len
-        );
-    }
-
     for inp in &spec.inputs {
         let _ = writeln!(
             out,
@@ -486,59 +703,33 @@ fn render_pure_english(
             describe_type(&o.ty.node)
         );
     }
+    for req in &spec.requires {
+        let _ = writeln!(out, "Precondition: {}.", describe_expr(&req.node));
+    }
     for e in &spec.ensures {
         let _ = writeln!(out, "Postcondition: {}.", describe_expr(&e.node));
     }
-
     let tie_desc = match spec.ties.first().map(|t| t.node) {
         Some(PureTiePolicy::Any) => "any valid output satisfying all postconditions",
         Some(PureTiePolicy::SmallestIndex) => "smallest matching index",
         Some(PureTiePolicy::LargestIndex) => "largest matching index",
-        None => "determined by postconditions (unspecified tie-breaking allows any valid output)",
+        None => "any valid output satisfying all postconditions",
     };
     let _ = writeln!(out, "Tie-breaking: {tie_desc}.");
-
-    render_budget_english(out, budgets);
-    let mut guarantees = vec!["deterministic total execution"];
-    if lowered.is_some() {
-        guarantees.push("non-vacuity verified");
-    } else {
-        guarantees.push(
-            "syntactic dead-guard checks passed (unlowered spec; formal Lean non-vacuity not generated)",
-        );
-    }
-    if !matches!(
-        lowered,
-        Some(LoweredSpec::Pure {
-            task: PureTask::SumMod64,
-            ..
-        })
-    ) {
-        guarantees.push("no silent overflow");
-    }
-    guarantees.push("flat-memory RV64IM ABI");
+    render_budget_english(out, lowered.budget_expr(), None, explicit_step_budget);
     let _ = writeln!(
         out,
-        "Ambient constitutional guarantees (wrela_v1): {}.",
-        guarantees.join(", ")
+        "Constitutional guarantees (wrela v2): deterministic total execution, pointwise non-vacuity verified, flat-memory RV64IM ABI."
     );
 }
 
 fn render_machine_english(
     out: &mut String,
     spec: &MachineSpec,
-    lowered: Option<&LoweredSpec>,
-    budgets: &[LinearExpr],
+    lowered: &LoweredSpec,
+    explicit_step_budget: Option<&BudgetExprAst>,
 ) {
     let _ = writeln!(out, "State machine specification \"{}\".", spec.name.node);
-    if let Some(LoweredSpec::Machine { task, .. }) = lowered {
-        let _ = writeln!(
-            out,
-            "Lowered task family: {}.",
-            describe_machine_task(*task)
-        );
-    }
-
     for p in &spec.params {
         let _ = writeln!(
             out,
@@ -562,6 +753,18 @@ fn render_machine_english(
             describe_type(&s.ty.node),
             init_desc
         );
+    }
+    for eff in &spec.effects {
+        let params_str = if eff.params.is_empty() {
+            "no arguments".to_string()
+        } else {
+            eff.params
+                .iter()
+                .map(|p| format!("{} ({})", p.name.node, describe_type(&p.ty.node)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let _ = writeln!(out, "Effect port \"{}\" taking {}.", eff.name.node, params_str);
     }
     for inv in &spec.invariants {
         let _ = writeln!(out, "Invariant: {}.", describe_expr(&inv.node));
@@ -597,10 +800,9 @@ fn render_machine_english(
                     ..
                 } => {
                     let tie_str = match tie {
-                        Some(PickTiePolicy::Any) => " (tie-breaking: any)",
+                        None | Some(PickTiePolicy::Any) => " (tie-breaking: any)",
                         Some(PickTiePolicy::Smallest) => " (tie-breaking: smallest)",
                         Some(PickTiePolicy::Largest) => " (tie-breaking: largest)",
-                        None => "",
                     };
                     let _ = writeln!(
                         out,
@@ -621,6 +823,14 @@ fn render_machine_english(
                     };
                     let _ = writeln!(out, "  - Updates {} to {}.", lhs, describe_expr(&value.node));
                 }
+                HandlerStmt::Emit { port, args, .. } => {
+                    let args_str = args
+                        .iter()
+                        .map(|a| describe_expr(&a.node))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let _ = writeln!(out, "  - Emits {}({args_str}).", port.node);
+                }
                 HandlerStmt::Reply { kind, .. } => match kind {
                     ReplyKind::Ok(Spanned {
                         node: Expr::Unit, ..
@@ -637,93 +847,154 @@ fn render_machine_english(
                 HandlerStmt::Label(_) => {}
             }
         }
-        out.push_str("  - If any requirement or pick fails, rejects and atomically rolls back all state.\n");
-    }
-
-    render_budget_english(out, budgets);
-    let mut guarantees = vec!["deterministic total execution", "atomic rollback on rejection"];
-    if lowered.is_some() {
-        guarantees.push("non-vacuity verified");
-    } else {
-        guarantees.push(
-            "syntactic dead-guard checks passed (unlowered spec; formal Lean non-vacuity not generated)",
+        out.push_str(
+            "  - If any requirement or pick fails, rejects, atomically rolls back all state, and emits zero effects.\n",
         );
     }
-    guarantees.push("no silent overflow");
+
+    render_budget_english(
+        out,
+        lowered.budget_expr(),
+        Some(lowered.max_effects()),
+        explicit_step_budget,
+    );
+    let mut guarantees = vec![
+        "deterministic total execution",
+        "per-handler non-vacuity verified",
+        "atomic rollback on rejection",
+        "exact effect order",
+    ];
     if spec
         .states
         .iter()
         .any(|s| s.durability == Durability::Durable)
     {
-        guarantees.push("durable state on acknowledgment");
+        guarantees.push("durable state committed before effects");
     }
     let _ = writeln!(
         out,
-        "Ambient constitutional guarantees (wrela_v1): {}.",
+        "Constitutional guarantees (wrela v2): {}.",
         guarantees.join(", ")
     );
 }
 
-fn render_budget_english(out: &mut String, budgets: &[LinearExpr]) {
-    if budgets.is_empty() {
-        out.push_str("Step budget: unspecified (default deployment budget applies).\n");
+fn render_compose_english(
+    out: &mut String,
+    spec: &ComposeSpec,
+    lowered: &LoweredSpec,
+    explicit_step_budget: Option<&BudgetExprAst>,
+) {
+    let LoweredSpec::Compose(c) = lowered else {
         return;
-    }
-    for b in budgets {
-        if let Some(ref arr) = b.array_ident {
-            if b.constant > 0 {
-                let _ = writeln!(
-                    out,
-                    "Step budget: at most {} * length({}) + {} steps.",
-                    b.per_n, arr.node, b.constant
-                );
-            } else {
-                let _ = writeln!(
-                    out,
-                    "Step budget: at most {} * length({}) steps.",
-                    b.per_n, arr.node
-                );
-            }
+    };
+    let _ = writeln!(out, "Composed machine specification \"{}\".", spec.name.node);
+    for (i, u) in spec.uses.iter().enumerate() {
+        if let Some((_, bid)) = c.child_behavior_ids.get(i) {
+            let _ = writeln!(
+                out,
+                "Child \"{}\" instantiating machine \"{}\" (BehaviorId {}).",
+                u.alias.node,
+                u.machine.node,
+                bid.to_hex()
+            );
         } else {
-            let _ = writeln!(out, "Step budget: at most {} steps.", b.constant);
+            let _ = writeln!(
+                out,
+                "Child \"{}\" instantiating machine \"{}\" (BehaviorId uncomputed).",
+                u.alias.node, u.machine.node
+            );
         }
     }
-}
-
-fn describe_pure_task(task: PureTask) -> String {
-    match task {
-        PureTask::Argmin(tie) => format!("argmin ({})", describe_tie_policy(tie)),
-        PureTask::Argmax(tie) => format!("argmax ({})", describe_tie_policy(tie)),
-        PureTask::Contains(op) => format!("contains element {}", describe_cmp_op(op)),
-        PureTask::FirstIndex(op) => format!("first index {}", describe_cmp_op(op)),
-        PureTask::CountPred(op) => format!("count elements {}", describe_cmp_op(op)),
-        PureTask::SumMod64 => "wrapping 64-bit array sum".to_string(),
+    for r in &spec.routes {
+        let src_p = r
+            .src_params
+            .iter()
+            .map(|p| p.node.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let dst_a = r
+            .dst_args
+            .iter()
+            .map(|a| a.node.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            out,
+            "Route {}.{}({src_p}) -> {}.{}({dst_a}).",
+            r.src_alias.node, r.src_effect.node, r.dst_alias.node, r.dst_handler.node
+        );
     }
-}
-
-fn describe_machine_task(task: MachineTask) -> String {
-    match task {
-        MachineTask::Seats { cap } => format!("bitset seat allocator with capacity {cap}"),
-        MachineTask::Ledger { accounts } => format!("conservative balance ledger with {accounts} accounts"),
+    for eh in &spec.exposed_handlers {
+        let params_str = if eh.params.is_empty() {
+            "no arguments".to_string()
+        } else {
+            eh.params
+                .iter()
+                .map(|p| format!("{} ({})", p.name.node, describe_type(&p.ty.node)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let dst_a = eh
+            .dst_args
+            .iter()
+            .map(|a| a.node.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            out,
+            "Exposed handler \"{}\" taking {} -> {}.{}({dst_a}).",
+            eh.name.node, params_str, eh.dst_alias.node, eh.dst_handler.node
+        );
     }
-}
-
-fn describe_tie_policy(tie: TiePolicy) -> &'static str {
-    match tie {
-        TiePolicy::Any => "any tie-breaking",
-        TiePolicy::Smallest => "smallest-index tie-breaking",
-        TiePolicy::Largest => "largest-index tie-breaking",
+    for ee in &spec.exposed_effects {
+        let ext = ee
+            .external_name
+            .as_ref()
+            .map_or(ee.src_effect.node.as_str(), |s| s.node.as_str());
+        let _ = writeln!(
+            out,
+            "Exposed effect {}.{} as \"{}\".",
+            ee.src_alias.node, ee.src_effect.node, ext
+        );
     }
+    for inv in &spec.invariants {
+        let _ = writeln!(out, "Composite invariant: {}.", describe_expr(&inv.node));
+    }
+    let _ = writeln!(out, "Routing hop limit: at most {} hops.", c.max_hops);
+    render_budget_english(
+        out,
+        lowered.budget_expr(),
+        Some(lowered.max_effects()),
+        explicit_step_budget,
+    );
+    let _ = writeln!(
+        out,
+        "Constitutional guarantees (wrela v2): deterministic depth-first routed execution, per-handler non-vacuity verified, atomic product-state rollback on rejection or hop overflow, exact external effect order."
+    );
 }
 
-fn describe_cmp_op(op: CmpOp) -> &'static str {
-    match op {
-        CmpOp::Eq => "equal to target",
-        CmpOp::Ne => "not equal to target",
-        CmpOp::Lt => "strictly less than target",
-        CmpOp::Le => "at most target",
-        CmpOp::Gt => "strictly greater than target",
-        CmpOp::Ge => "at least target",
+fn render_budget_english(
+    out: &mut String,
+    budget: BudgetExpr,
+    max_effects: Option<u64>,
+    explicit_step_budget: Option<&BudgetExprAst>,
+) {
+    let norm = budget.normalize();
+    if explicit_step_budget.is_some() {
+        let _ = writeln!(
+            out,
+            "Step budget: at most {}/{}*n + {}*log2(n) + {}*n^2 + {} steps.",
+            norm.lin_num, norm.lin_den, norm.log_mul, norm.quad_mul, norm.const_val
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "Step budget: default ({}/{}*n + {}*log2(n) + {}*n^2 + {} steps).",
+            norm.lin_num, norm.lin_den, norm.log_mul, norm.quad_mul, norm.const_val
+        );
+    }
+    if let Some(eff) = max_effects {
+        let _ = writeln!(out, "Effect budget: at most {eff} effect record(s) per call.");
     }
 }
 
@@ -766,31 +1037,71 @@ fn describe_expr(expr: &Expr) -> String {
         Expr::Bool(b) => if *b { "true" } else { "false" }.to_string(),
         Expr::Unit => "()".to_string(),
         Expr::Var(v) => v.clone(),
+        Expr::FieldAccess { alias, field } => format!("{}.{}", alias.node, field.node),
         Expr::Index { array, index } => format!("{}[{}]", array.node, describe_expr(&index.node)),
+        Expr::FieldIndex {
+            alias,
+            field,
+            index,
+        } => format!(
+            "{}.{}[{}]",
+            alias.node,
+            field.node,
+            describe_expr(&index.node)
+        ),
         Expr::Len(a) => format!("length({})", a.node),
+        Expr::OldVar(v) => format!("previous {}", v.node),
+        Expr::OldField { alias, field } => format!("previous {}.{}", alias.node, field.node),
+        Expr::OldIndex { array, index } => {
+            format!("previous {}[{}]", array.node, describe_expr(&index.node))
+        }
+        Expr::OldFieldIndex {
+            alias,
+            field,
+            index,
+        } => format!(
+            "previous {}.{}[{}]",
+            alias.node,
+            field.node,
+            describe_expr(&index.node)
+        ),
         Expr::Sum(a) => format!("wrapping 64-bit sum of {}", a.node),
-        Expr::Bit { target, index } => {
-            format!(
-                "bit {} of {}",
-                describe_expr(&index.node),
-                describe_expr(&target.node)
-            )
+        Expr::SumField { alias, field } => {
+            format!("wrapping 64-bit sum of {}.{}", alias.node, field.node)
         }
-        Expr::SetBit { target, index } => {
-            format!(
-                "{} with bit {} set",
-                describe_expr(&target.node),
-                describe_expr(&index.node)
-            )
-        }
-        Expr::ClearBit { target, index } => {
-            format!(
-                "{} with bit {} cleared",
-                describe_expr(&target.node),
-                describe_expr(&index.node)
-            )
-        }
+        Expr::SumRange { var, lo, hi, body } => format!(
+            "sum for {} in {}..{} of {}",
+            var.node,
+            describe_expr(&lo.node),
+            describe_expr(&hi.node),
+            describe_expr(&body.node)
+        ),
+        Expr::Bit { target, index } => format!(
+            "bit {} of {}",
+            describe_expr(&index.node),
+            describe_expr(&target.node)
+        ),
+        Expr::SetBit { target, index } => format!(
+            "{} with bit {} set",
+            describe_expr(&target.node),
+            describe_expr(&index.node)
+        ),
+        Expr::ClearBit { target, index } => format!(
+            "{} with bit {} cleared",
+            describe_expr(&target.node),
+            describe_expr(&index.node)
+        ),
         Expr::Popcount(target) => format!("popcount({})", describe_expr(&target.node)),
+        Expr::Min { lhs, rhs } => format!(
+            "min({}, {})",
+            describe_expr(&lhs.node),
+            describe_expr(&rhs.node)
+        ),
+        Expr::Max { lhs, rhs } => format!(
+            "max({}, {})",
+            describe_expr(&lhs.node),
+            describe_expr(&rhs.node)
+        ),
         Expr::Count { var, lo, hi, body } => format!(
             "count of {} in {}..{} where {}",
             var.node,
@@ -799,15 +1110,31 @@ fn describe_expr(expr: &Expr) -> String {
             describe_expr(&body.node)
         ),
         Expr::Not(inner) => format!("not ({})", describe_expr(&inner.node)),
+        Expr::Ite {
+            cond,
+            then_branch,
+            else_branch,
+        } => format!(
+            "(if {} then {} else {})",
+            describe_expr(&cond.node),
+            describe_expr(&then_branch.node),
+            describe_expr(&else_branch.node)
+        ),
+        Expr::Let { var, value, body } => format!(
+            "(let {} = {} in {})",
+            var.node,
+            describe_expr(&value.node),
+            describe_expr(&body.node)
+        ),
         Expr::Forall { var, lo, hi, body } => format!(
-            "for every {} from {} up to (excluding) {}, {}",
+            "for all {} in {}..{}, {}",
             var.node,
             describe_expr(&lo.node),
             describe_expr(&hi.node),
             describe_expr(&body.node)
         ),
         Expr::Exists { var, lo, hi, body } => format!(
-            "there exists {} from {} up to (excluding) {} such that {}",
+            "there exists {} in {}..{} such that {}",
             var.node,
             describe_expr(&lo.node),
             describe_expr(&hi.node),
@@ -821,15 +1148,22 @@ fn describe_expr(expr: &Expr) -> String {
                 BinOp::Implies => format!("if ({l}) then ({r})"),
                 BinOp::Or => format!("({l}) or ({r})"),
                 BinOp::And => format!("({l}) and ({r})"),
-                BinOp::Eq => format!("{l} equals {r}"),
-                BinOp::Ne => format!("{l} does not equal {r}"),
-                BinOp::Lt => format!("{l} is less than {r}"),
-                BinOp::Le => format!("{l} is at most {r}"),
-                BinOp::Gt => format!("{l} is greater than {r}"),
-                BinOp::Ge => format!("{l} is at least {r}"),
+                BinOp::Eq => format!("{l} == {r}"),
+                BinOp::Ne => format!("{l} != {r}"),
+                BinOp::Lt => format!("{l} < {r}"),
+                BinOp::Le => format!("{l} <= {r}"),
+                BinOp::Gt => format!("{l} > {r}"),
+                BinOp::Ge => format!("{l} >= {r}"),
+                BinOp::BitOr => format!("({l} | {r})"),
+                BinOp::BitXor => format!("({l} ^ {r})"),
+                BinOp::BitAnd => format!("({l} & {r})"),
+                BinOp::Shl => format!("({l} << {r})"),
+                BinOp::Shr => format!("({l} >> {r})"),
                 BinOp::Add => format!("({l} + {r})"),
                 BinOp::Sub => format!("({l} - {r})"),
                 BinOp::Mul => format!("({l} * {r})"),
+                BinOp::Div => format!("({l} / {r})"),
+                BinOp::Mod => format!("({l} % {r})"),
             }
         }
     }

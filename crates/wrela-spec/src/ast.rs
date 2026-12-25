@@ -15,7 +15,7 @@ impl<T> Spanned<T> {
     }
 }
 
-/// Top-level error type across lexing, parsing, typechecking, non-vacuity checking, and lowering.
+/// Top-level error type across lexing, parsing, typechecking, validation, composition, and emission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpecError {
     Lex {
@@ -55,9 +55,9 @@ pub enum SpecError {
         span: Span,
         handler: String,
     },
-    UnlowerableSpec {
-        name: String,
-        reason: String,
+    InvalidComposition {
+        span: Span,
+        message: String,
     },
     InvalidProgram {
         message: String,
@@ -78,10 +78,9 @@ impl SpecError {
             | Self::InvalidDomain { span, .. }
             | Self::DeadGuard { span, .. }
             | Self::VacuousSpec { span, .. }
-            | Self::MissingReply { span, .. } => Some(*span),
-            Self::UnlowerableSpec { .. }
-            | Self::InvalidProgram { .. }
-            | Self::InvalidCostBound { .. } => None,
+            | Self::MissingReply { span, .. }
+            | Self::InvalidComposition { span, .. } => Some(*span),
+            Self::InvalidProgram { .. } | Self::InvalidCostBound { .. } => None,
         }
     }
 }
@@ -120,11 +119,8 @@ impl fmt::Display for SpecError {
             Self::MissingReply { span, handler } => {
                 write!(f, "handler '{handler}' at {span} has no reply statement")
             }
-            Self::UnlowerableSpec { name, reason } => {
-                write!(
-                    f,
-                    "specification '{name}' is valid Wrela syntax but does not lower to a built-in Wrela.Semantics task: {reason}"
-                )
+            Self::InvalidComposition { span, message } => {
+                write!(f, "invalid composition at {span}: {message}")
             }
             Self::InvalidProgram { message } => write!(f, "invalid candidate program: {message}"),
             Self::InvalidCostBound { message } => write!(f, "invalid cost bound: {message}"),
@@ -143,6 +139,7 @@ pub struct SpecFile {
 pub enum TopItem {
     Pure(PureSpec),
     Machine(MachineSpec),
+    Compose(ComposeSpec),
     Deploy(DeployBlock),
 }
 
@@ -151,6 +148,7 @@ pub struct PureSpec {
     pub name: Spanned<String>,
     pub inputs: Vec<VarDecl>,
     pub outputs: Vec<VarDecl>,
+    pub requires: Vec<Spanned<Expr>>,
     pub ensures: Vec<Spanned<Expr>>,
     pub ties: Vec<Spanned<PureTiePolicy>>,
     pub budgets: Vec<BudgetClause>,
@@ -159,12 +157,70 @@ pub struct PureSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectDecl {
+    pub name: Spanned<String>,
+    pub params: Vec<VarDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachineSpec {
     pub name: Spanned<String>,
     pub params: Vec<ParamDecl>,
     pub states: Vec<StateDecl>,
+    pub effects: Vec<EffectDecl>,
     pub invariants: Vec<Spanned<Expr>>,
     pub handlers: Vec<OnHandler>,
+    pub budgets: Vec<BudgetClause>,
+    pub labels: Vec<Spanned<String>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UseDecl {
+    pub alias: Spanned<String>,
+    pub machine: Spanned<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteDecl {
+    pub src_alias: Spanned<String>,
+    pub src_effect: Spanned<String>,
+    pub src_params: Vec<Spanned<String>>,
+    pub dst_alias: Spanned<String>,
+    pub dst_handler: Spanned<String>,
+    pub dst_args: Vec<Spanned<String>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExposeHandlerDecl {
+    pub name: Spanned<String>,
+    pub params: Vec<VarDecl>,
+    pub dst_alias: Spanned<String>,
+    pub dst_handler: Spanned<String>,
+    pub dst_args: Vec<Spanned<String>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExposeEffectDecl {
+    pub src_alias: Spanned<String>,
+    pub src_effect: Spanned<String>,
+    pub external_name: Option<Spanned<String>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposeSpec {
+    pub name: Spanned<String>,
+    pub uses: Vec<UseDecl>,
+    pub routes: Vec<RouteDecl>,
+    pub exposed_handlers: Vec<ExposeHandlerDecl>,
+    pub exposed_effects: Vec<ExposeEffectDecl>,
+    pub invariants: Vec<Spanned<Expr>>,
+    pub max_hops: Vec<Spanned<u64>>,
     pub budgets: Vec<BudgetClause>,
     pub labels: Vec<Spanned<String>>,
     pub span: Span,
@@ -245,6 +301,11 @@ pub enum HandlerStmt {
         value: Spanned<Expr>,
         span: Span,
     },
+    Emit {
+        port: Spanned<String>,
+        args: Vec<Spanned<Expr>>,
+        span: Span,
+    },
     Reply {
         kind: ReplyKind,
         span: Span,
@@ -269,17 +330,48 @@ pub enum ReplyKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BudgetClause {
-    pub expr: LinearExpr,
+pub enum BudgetClause {
+    Steps {
+        expr: BudgetExprAst,
+        span: Span,
+    },
+    Effects {
+        max_effects: u64,
+        span: Span,
+    },
+}
+
+impl BudgetClause {
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Steps { span, .. } | Self::Effects { span, .. } => *span,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BudgetExprAst {
+    pub terms: Vec<Spanned<BudgetTerm>>,
     pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinearExpr {
-    pub per_n: u64,
-    pub array_ident: Option<Spanned<String>>,
-    pub constant: u64,
-    pub span: Span,
+pub enum BudgetTerm {
+    Linear {
+        num: u64,
+        den: u64,
+        array: Spanned<String>,
+    },
+    Quadratic {
+        coeff: u64,
+        array1: Spanned<String>,
+        array2: Spanned<String>,
+    },
+    Log2 {
+        coeff: u64,
+        array: Spanned<String>,
+    },
+    Const(u64),
 }
 
 /// Dimension in a type expression: literal integer or machine parameter reference.
@@ -315,9 +407,16 @@ pub enum BinOp {
     Le,
     Gt,
     Ge,
+    BitOr,
+    BitXor,
+    BitAnd,
+    Shl,
+    Shr,
     Add,
     Sub,
     Mul,
+    Div,
+    Mod,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -326,11 +425,34 @@ pub enum Expr {
     Bool(bool),
     Unit,
     Var(String),
+    FieldAccess {
+        alias: Spanned<String>,
+        field: Spanned<String>,
+    },
     Index {
         array: Spanned<String>,
         index: Box<Spanned<Expr>>,
     },
+    FieldIndex {
+        alias: Spanned<String>,
+        field: Spanned<String>,
+        index: Box<Spanned<Expr>>,
+    },
     Len(Spanned<String>),
+    OldVar(Spanned<String>),
+    OldField {
+        alias: Spanned<String>,
+        field: Spanned<String>,
+    },
+    OldIndex {
+        array: Spanned<String>,
+        index: Box<Spanned<Expr>>,
+    },
+    OldFieldIndex {
+        alias: Spanned<String>,
+        field: Spanned<String>,
+        index: Box<Spanned<Expr>>,
+    },
     Bit {
         target: Box<Spanned<Expr>>,
         index: Box<Spanned<Expr>>,
@@ -344,7 +466,25 @@ pub enum Expr {
         index: Box<Spanned<Expr>>,
     },
     Popcount(Box<Spanned<Expr>>),
+    Min {
+        lhs: Box<Spanned<Expr>>,
+        rhs: Box<Spanned<Expr>>,
+    },
+    Max {
+        lhs: Box<Spanned<Expr>>,
+        rhs: Box<Spanned<Expr>>,
+    },
     Sum(Spanned<String>),
+    SumField {
+        alias: Spanned<String>,
+        field: Spanned<String>,
+    },
+    SumRange {
+        var: Spanned<String>,
+        lo: Box<Spanned<Expr>>,
+        hi: Box<Spanned<Expr>>,
+        body: Box<Spanned<Expr>>,
+    },
     Count {
         var: Spanned<String>,
         lo: Box<Spanned<Expr>>,
@@ -352,6 +492,16 @@ pub enum Expr {
         body: Box<Spanned<Expr>>,
     },
     Not(Box<Spanned<Expr>>),
+    Ite {
+        cond: Box<Spanned<Expr>>,
+        then_branch: Box<Spanned<Expr>>,
+        else_branch: Box<Spanned<Expr>>,
+    },
+    Let {
+        var: Spanned<String>,
+        value: Box<Spanned<Expr>>,
+        body: Box<Spanned<Expr>>,
+    },
     Forall {
         var: Spanned<String>,
         lo: Box<Spanned<Expr>>,

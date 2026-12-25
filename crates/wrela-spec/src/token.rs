@@ -84,12 +84,16 @@ impl fmt::Display for LexError {
 
 impl std::error::Error for LexError {}
 
-/// All tokens defined in `wrela/GRAMMAR.md`.
+/// All tokens defined in `wrela/GRAMMAR.md` (v2).
+///
+/// Note: `ok` is intentionally NOT a reserved keyword — it lexes as `TokenKind::Ident("ok")`
+/// and is recognized contextually inside `reply ok(...)` by the parser.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenKind {
     // Keywords
     KwSpec,
     KwMachine,
+    KwCompose,
     KwDeploy,
     KwDefaults,
     KwInput,
@@ -98,6 +102,7 @@ pub enum TokenKind {
     KwTie,
     KwBudget,
     KwSteps,
+    KwEffects,
     KwForall,
     KwExists,
     KwIn,
@@ -106,13 +111,14 @@ pub enum TokenKind {
     KwDurable,
     KwEphemeral,
     KwInvariant,
+    KwEffect,
+    KwEmit,
     KwOn,
     KwRequire,
     KwPick,
     KwWhere,
     KwNext,
     KwReply,
-    KwOk,
     KwReject,
     KwLabel,
     KwAny,
@@ -122,6 +128,16 @@ pub enum TokenKind {
     KwLargest,
     KwTrue,
     KwFalse,
+    KwIf,
+    KwThen,
+    KwElse,
+    KwLet,
+    KwOld,
+    KwUse,
+    KwRoute,
+    KwExpose,
+    KwAs,
+    KwMaxHops,
     KwLen,
     KwBit,
     KwSetBit,
@@ -129,6 +145,9 @@ pub enum TokenKind {
     KwPopcount,
     KwSum,
     KwCount,
+    KwMin,
+    KwMax,
+    KwLog2,
     KwU64,
     KwBool,
     KwUnit,
@@ -152,6 +171,8 @@ pub enum TokenKind {
     Arrow,
     AndAnd,
     OrOr,
+    Shl,
+    Shr,
 
     // Single-char operators and delimiters
     Bang,
@@ -160,9 +181,15 @@ pub enum TokenKind {
     Plus,
     Minus,
     Star,
+    Slash,
+    Percent,
+    Amp,
+    Pipe,
+    Caret,
     Eq,
     Colon,
     Comma,
+    Dot,
     LBrace,
     RBrace,
     LParen,
@@ -174,18 +201,22 @@ pub enum TokenKind {
 }
 
 impl TokenKind {
-    /// Returns the identifier text if this token is a built-in function keyword that may
-    /// also appear as a variable identifier when not followed by `(`.
+    /// Returns the identifier text if this token is an identifier or a built-in function
+    /// keyword that may also appear as a variable identifier when not followed by `(`.
     pub fn as_contextual_ident(&self) -> Option<&str> {
         match self {
             Self::Ident(s) => Some(s.as_str()),
             Self::KwLen => Some("len"),
+            Self::KwOld => Some("old"),
             Self::KwBit => Some("bit"),
             Self::KwSetBit => Some("set_bit"),
             Self::KwClearBit => Some("clear_bit"),
             Self::KwPopcount => Some("popcount"),
             Self::KwSum => Some("sum"),
             Self::KwCount => Some("count"),
+            Self::KwMin => Some("min"),
+            Self::KwMax => Some("max"),
+            Self::KwLog2 => Some("log2"),
             _ => None,
         }
     }
@@ -365,6 +396,8 @@ impl<'a> Lexer<'a> {
                 (b'-', Some(b'>')) => Some(TokenKind::Arrow),
                 (b'&', Some(b'&')) => Some(TokenKind::AndAnd),
                 (b'|', Some(b'|')) => Some(TokenKind::OrOr),
+                (b'<', Some(b'<')) => Some(TokenKind::Shl),
+                (b'>', Some(b'>')) => Some(TokenKind::Shr),
                 _ => None,
             };
             if let Some(kind) = two_kind {
@@ -385,9 +418,15 @@ impl<'a> Lexer<'a> {
                 b'+' => Some(TokenKind::Plus),
                 b'-' => Some(TokenKind::Minus),
                 b'*' => Some(TokenKind::Star),
+                b'/' => Some(TokenKind::Slash),
+                b'%' => Some(TokenKind::Percent),
+                b'&' => Some(TokenKind::Amp),
+                b'|' => Some(TokenKind::Pipe),
+                b'^' => Some(TokenKind::Caret),
                 b'=' => Some(TokenKind::Eq),
                 b':' => Some(TokenKind::Colon),
                 b',' => Some(TokenKind::Comma),
+                b'.' => Some(TokenKind::Dot),
                 b'{' => Some(TokenKind::LBrace),
                 b'}' => Some(TokenKind::RBrace),
                 b'(' => Some(TokenKind::LParen),
@@ -405,17 +444,10 @@ impl<'a> Lexer<'a> {
                 continue;
             }
 
-            let detail = match b {
-                b'&' => "unexpected '&'; use '&&' for logical conjunction".to_string(),
-                b'|' => "unexpected '|'; use '||' for logical disjunction".to_string(),
-                b'.' => "unexpected '.'; use '..' for half-open ranges".to_string(),
-                b'/' => "unexpected '/'; use '//' for comments".to_string(),
-                _ => format!("unexpected character {:?} (0x{b:02x})", b as char),
-            };
             return Err(LexError {
                 span: Span::new(start_line, start_col, start_pos, 1),
                 kind: LexErrorKind::UnexpectedChar,
-                message: detail,
+                message: format!("unexpected character {:?} (0x{b:02x})", b as char),
             });
         }
     }
@@ -463,6 +495,7 @@ impl<'a> Lexer<'a> {
         let kind = match text {
             "spec" => TokenKind::KwSpec,
             "machine" => TokenKind::KwMachine,
+            "compose" => TokenKind::KwCompose,
             "deploy" => TokenKind::KwDeploy,
             "defaults" => TokenKind::KwDefaults,
             "input" => TokenKind::KwInput,
@@ -471,6 +504,7 @@ impl<'a> Lexer<'a> {
             "tie" => TokenKind::KwTie,
             "budget" => TokenKind::KwBudget,
             "steps" => TokenKind::KwSteps,
+            "effects" => TokenKind::KwEffects,
             "forall" => TokenKind::KwForall,
             "exists" => TokenKind::KwExists,
             "in" => TokenKind::KwIn,
@@ -479,13 +513,14 @@ impl<'a> Lexer<'a> {
             "durable" => TokenKind::KwDurable,
             "ephemeral" => TokenKind::KwEphemeral,
             "invariant" => TokenKind::KwInvariant,
+            "effect" => TokenKind::KwEffect,
+            "emit" => TokenKind::KwEmit,
             "on" => TokenKind::KwOn,
             "require" => TokenKind::KwRequire,
             "pick" => TokenKind::KwPick,
             "where" => TokenKind::KwWhere,
             "next" => TokenKind::KwNext,
             "reply" => TokenKind::KwReply,
-            "ok" => TokenKind::KwOk,
             "reject" => TokenKind::KwReject,
             "label" => TokenKind::KwLabel,
             "any" => TokenKind::KwAny,
@@ -495,6 +530,16 @@ impl<'a> Lexer<'a> {
             "largest" => TokenKind::KwLargest,
             "true" => TokenKind::KwTrue,
             "false" => TokenKind::KwFalse,
+            "if" => TokenKind::KwIf,
+            "then" => TokenKind::KwThen,
+            "else" => TokenKind::KwElse,
+            "let" => TokenKind::KwLet,
+            "old" => TokenKind::KwOld,
+            "use" => TokenKind::KwUse,
+            "route" => TokenKind::KwRoute,
+            "expose" => TokenKind::KwExpose,
+            "as" => TokenKind::KwAs,
+            "max_hops" => TokenKind::KwMaxHops,
             "len" => TokenKind::KwLen,
             "bit" => TokenKind::KwBit,
             "set_bit" => TokenKind::KwSetBit,
@@ -502,6 +547,9 @@ impl<'a> Lexer<'a> {
             "popcount" => TokenKind::KwPopcount,
             "sum" => TokenKind::KwSum,
             "count" => TokenKind::KwCount,
+            "min" => TokenKind::KwMin,
+            "max" => TokenKind::KwMax,
+            "log2" => TokenKind::KwLog2,
             "U64" => TokenKind::KwU64,
             "Bool" => TokenKind::KwBool,
             "Unit" => TokenKind::KwUnit,
