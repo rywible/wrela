@@ -10,23 +10,31 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use wrela_gate::cas::{ActiveCompiler, CasStore};
-use wrela_gate::comparator::wait_with_timeout;
-use wrela_gate::elf::{read_program_file, run_pure_qemu};
+use wrela_gate::cas::{
+    ActiveCompiler, AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry,
+};
+use wrela_gate::comparator::{BUNDLED_PARALLEL_KERNELS, wait_with_timeout};
+use wrela_gate::elf::{
+    MAX_INPUT_WORDS, MAX_OUTPUT_WORDS, decode_program_bytes, encode_program_bytes,
+    read_program_file, run_machine_qemu, run_pure_qemu,
+};
 use wrela_gate::json::JsonValue;
 use wrela_gate::kernel_id::kernel_identity_digest;
+use wrela_gate::policy::classify_rv64_niche;
 use wrela_gate::procgen::{
     check_generated_spec, generate_pure_test_inputs, generate_specs, verify_pure_output,
 };
 use wrela_gate::scratch::{
     TempDirGuard, canonicalize_with_existing_ancestor, reject_path_overlapping_cas,
 };
-use wrela_spec::sha256;
+use wrela_spec::{
+    AxisBound, CheckedSpec, CostBound, MAX_PROGRAM_WORDS, encode_spec_wire, sha256,
+};
 
-use crate::admit_internal;
+use crate::{admit_internal, resolve_composition_style};
 use crate::cli::{
-    ParsedFlags, find_on_path, load_and_check_spec, next_tmp_seq, parse_u64_token,
-    resolve_cas_store, resolve_repo_root,
+    ParsedFlags, find_on_path, load_and_check_spec, min_n_for_spec, next_tmp_seq, parse_u64_token,
+    representative_n_for_spec, resolve_cas_store, resolve_repo_root, verify_kernel_id_unchanged,
 };
 
 const COMPILER_SANDBOX_TIMEOUT: Duration = Duration::from_secs(60);
@@ -335,20 +343,363 @@ pub fn invoke_compiler(
     Ok(())
 }
 
+/// Decodes a Stage-2 verified compiler `OUT_BASE[0..x11]` buffer matching
+/// `Wrela.Constitution.Bridge.decodeCompilerOutWire` bit-for-bit:
+/// `outBound (20 words) ++ [outWordCount] ++ packedOutWords` (exact length match).
+pub fn decode_compiler_out_wire(out_wire: &[u64]) -> Result<(Vec<u32>, CostBound), String> {
+    if out_wire.len() < 21 {
+        return Err(format!(
+            "Stage-2 compiler output wire too short: got {} words, expected at least 21",
+            out_wire.len()
+        ));
+    }
+    let parse_axis = |slice: &[u64], axis: &str| -> Result<AxisBound, String> {
+        let lin_den = slice[1];
+        if lin_den == 0 {
+            return Err(format!(
+                "Stage-2 compiler emitted invalid CostBound ({axis}.lin_den == 0)"
+            ));
+        }
+        Ok(AxisBound {
+            lin_num: slice[0],
+            lin_den,
+            log_mul: slice[2],
+            quad_mul: slice[3],
+            const_val: slice[4],
+        })
+    };
+    let cost_bound = CostBound {
+        alu: parse_axis(&out_wire[0..5], "alu")?,
+        mem: parse_axis(&out_wire[5..10], "mem")?,
+        branch: parse_axis(&out_wire[10..15], "branch")?,
+        mul_div: parse_axis(&out_wire[15..20], "mul_div")?,
+    };
+    let word_count_u64 = out_wire[20];
+    if word_count_u64 == 0 || word_count_u64 > MAX_PROGRAM_WORDS as u64 {
+        return Err(format!(
+            "Stage-2 compiler emitted invalid instruction word count {word_count_u64} (must be in 1..={MAX_PROGRAM_WORDS})"
+        ));
+    }
+    let word_count = word_count_u64 as usize;
+    let packed = &out_wire[21..];
+    let expected_packed = word_count.div_ceil(2);
+    if packed.len() != expected_packed {
+        return Err(format!(
+            "Stage-2 compiler output wire length mismatch: word_count={word_count} requires {expected_packed} packed words, got {}",
+            packed.len()
+        ));
+    }
+
+    let mut words = Vec::with_capacity(word_count);
+    let pairs = word_count / 2;
+    for &pw in &packed[..pairs] {
+        words.push((pw & 0xffff_ffff) as u32);
+        words.push((pw >> 32) as u32);
+    }
+    if word_count % 2 == 1 {
+        let last = packed[pairs];
+        if (last >> 32) != 0 {
+            return Err(format!(
+                "Stage-2 compiler odd final packed word 0x{last:016x} has non-zero upper 32 bits"
+            ));
+        }
+        words.push((last & 0xffff_ffff) as u32);
+    }
+
+    let raw_bytes = encode_program_bytes(&words);
+    let validated_words = decode_program_bytes(&raw_bytes)
+        .map_err(|e| format!("Stage-2 compiler emitted invalid RV64 binary: {e}"))?;
+    Ok((validated_words, cost_bound))
+}
+
+fn six_root_kernel_names() -> Vec<String> {
+    let mut names = Vec::with_capacity(1 + BUNDLED_PARALLEL_KERNELS.len());
+    names.push("Lean default".to_string());
+    for &(name, _, _, _) in BUNDLED_PARALLEL_KERNELS {
+        names.push(name.to_string());
+    }
+    names.sort();
+    names
+}
+
+fn compile_with_verified_stage2(
+    f: &ParsedFlags,
+    spec_bytes: &[u8],
+    checked: &CheckedSpec,
+    cas: &CasStore,
+    root: &Path,
+) -> Result<(), String> {
+    let kernel_id = kernel_identity_digest(root).map_err(|e| e.to_string())?;
+    let ActiveCompiler::VerifiedStage2 {
+        record_digest: compiler_record_digest,
+        manifest,
+        binary_bytes,
+    } = cas
+        .resolve_active_compiler(Some(kernel_id))
+        .map_err(|e| e.to_string())?;
+
+    let proof_export_digest = manifest.proof_export_digest.ok_or_else(|| {
+        "Stage-2 compiler in .cas/heads/compiler lacks a 6-kernel CompilerSound proof export; admit via `wrela admit-compiler`"
+            .to_string()
+    })?;
+    // Verify the CompilerSound proof export blob is present & SHA-256 intact in `.cas/objects/`.
+    let _ = cas
+        .get_verified_object(proof_export_digest)
+        .map_err(|e| format!("verified Stage-2 compiler proof export corrupt or missing: {e}"))?;
+
+    let compiler_words = decode_program_bytes(&binary_bytes).map_err(|e| {
+        format!(
+            "Stage-2 compiler '{}' in .cas/heads/compiler is not a valid RV64IM binary: {e}",
+            manifest.name
+        )
+    })?;
+
+    let spec_wire = encode_spec_wire(&checked.lowered);
+    if spec_wire.is_empty() || spec_wire.len() > MAX_INPUT_WORDS {
+        return Err(format!(
+            "encoded spec wire for '{}' has {} words (must be in 1..={MAX_INPUT_WORDS})",
+            checked.name(),
+            spec_wire.len()
+        ));
+    }
+
+    let started = Instant::now();
+    let run_out = run_machine_qemu(
+        &compiler_words,
+        &spec_wire,
+        0,
+        [0, 0, 0],
+        MAX_OUTPUT_WORDS,
+        0,
+    )
+    .map_err(|e| {
+        format!(
+            "verified Stage-2 compiler '{}' failed during sandboxed QEMU execution: {e}",
+            manifest.name
+        )
+    })?;
+    let wall_ms = started.elapsed().as_millis() as u64;
+
+    if run_out.status != 0 {
+        return Err(format!(
+            "verified Stage-2 compiler '{}' rejected/does not support spec '{}' (returned x10={}, expected 0)",
+            manifest.name,
+            checked.name(),
+            run_out.status
+        ));
+    }
+    let out_len = usize::try_from(run_out.reply).map_err(|_| {
+        format!(
+            "verified Stage-2 compiler '{}' returned invalid output length x11={}",
+            manifest.name, run_out.reply
+        )
+    })?;
+    if out_len > run_out.post_state.len() {
+        return Err(format!(
+            "verified Stage-2 compiler '{}' returned x11={out_len} exceeding OUT_BASE buffer ({})",
+            manifest.name,
+            run_out.post_state.len()
+        ));
+    }
+
+    let (out_words, out_bound) = decode_compiler_out_wire(&run_out.post_state[..out_len])?;
+    let out_bin_bytes = encode_program_bytes(&out_words);
+
+    let mut written_out_dir: Option<PathBuf> = None;
+    let mut written_bin_path: Option<PathBuf> = None;
+    if let Some(p) = f.flag_str("--out") {
+        let out_dir = PathBuf::from(p);
+        let _ = reject_path_overlapping_cas(&out_dir, "--out", cas.root(), true)?;
+        let default_repo_cas = root.join(".cas");
+        if default_repo_cas != cas.root() {
+            let _ = reject_path_overlapping_cas(&out_dir, "--out", &default_repo_cas, true)?;
+        }
+        fs::create_dir_all(&out_dir)
+            .map_err(|e| format!("failed to create --out {}: {e}", out_dir.display()))?;
+        let bin_path = out_dir.join("prog.bin");
+        fs::write(&bin_path, &out_bin_bytes)
+            .map_err(|e| format!("failed to write {}: {e}", bin_path.display()))?;
+        let cost_path = out_dir.join("cost.csv");
+        fs::write(&cost_path, format!("{}\n", out_bound.to_csv()))
+            .map_err(|e| format!("failed to write {}: {e}", cost_path.display()))?;
+        written_out_dir = Some(out_dir);
+        written_bin_path = Some(bin_path);
+    }
+
+    verify_kernel_id_unchanged(root, kernel_id)?;
+
+    let spec_digest = sha256(spec_bytes);
+    let bin_digest = sha256(&out_bin_bytes);
+    let min_n = min_n_for_spec(checked);
+    let rep_n = representative_n_for_spec(checked);
+    let rep_cost = out_bound.eval(rep_n);
+    let composition_style = resolve_composition_style(&checked.lowered, None)?;
+    let niche = classify_rv64_niche(&out_words, false, composition_style);
+    let kernel_names = six_root_kernel_names();
+    let k_count = kernel_names.len() as u64;
+
+    // Chain the admitted application receipt cryptographically to `.cas/heads/compiler`:
+    // `challenge_export_digest` records `compiler_record_digest` (the InstallRecord in `.cas/objects/`
+    // linking to VerifiedCompilerManifest -> C.bin + CompilerSound proof export) and
+    // `proof_export_digest` records the 6/6 verified CompilerSound proof export digest.
+    let receipt = AdmissionReceipt::new(
+        ReceiptBody {
+            schema_version: 2,
+            kind: ReceiptKind::AppAdmission,
+            behavior_id: Some(checked.behavior_id),
+            deploy_id: Some(checked.deploy_id),
+            kernel_id,
+            checker_mode: "root".to_string(),
+            sandboxed: true,
+            spec_digest: Some(spec_digest),
+            bin_digest,
+            challenge_export_digest: Some(compiler_record_digest),
+            proof_export_digest: Some(proof_export_digest),
+            solution_source_digest: None,
+            stdlib_digest: None,
+            cost_bound: out_bound,
+            min_n,
+            representative_n: rep_n,
+            representative_cost: rep_cost,
+            code_bytes: out_bin_bytes.len() as u64,
+            composition_style,
+            niche,
+            kernels_ok: k_count,
+            kernels_total: k_count,
+            kernel_names,
+        },
+        ReceiptTelemetry::now(wall_ms),
+    );
+
+    let blobs: [&[u8]; 2] = [spec_bytes, out_bin_bytes.as_slice()];
+    let outcome = cas
+        .admit_verified_app(
+            &receipt,
+            &blobs,
+            f.flag_bool("--promote"),
+            f.flag_bool("--strict-5d"),
+        )
+        .map_err(|e| e.to_string())?;
+
+    if f.flag_bool("--json") {
+        let out = JsonValue::object(vec![
+            ("compiler_name", JsonValue::from(manifest.name.as_str())),
+            ("compiler_tier", JsonValue::from("verified_stage2")),
+            (
+                "compiler_record_digest",
+                JsonValue::Str(compiler_record_digest.to_hex()),
+            ),
+            (
+                "compiler_bin_digest",
+                JsonValue::Str(manifest.bin_digest.to_hex()),
+            ),
+            (
+                "compiler_proof_export_digest",
+                JsonValue::Str(proof_export_digest.to_hex()),
+            ),
+            ("per_program_lean_invoked", JsonValue::Bool(false)),
+            ("admitted", JsonValue::Bool(true)),
+            ("receipt_id", JsonValue::Str(outcome.receipt_id.to_hex())),
+            ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
+            ("deploy_id", JsonValue::Str(checked.deploy_id.to_hex())),
+            ("bin_digest", JsonValue::Str(bin_digest.to_hex())),
+            ("word_count", JsonValue::from(out_words.len())),
+            ("cost_bound", JsonValue::Str(out_bound.to_csv())),
+            ("wall_time_ms", JsonValue::Uint(wall_ms)),
+            ("was_genesis", JsonValue::Bool(outcome.was_genesis)),
+            (
+                "promoted_head_record",
+                match outcome.promoted_head_record {
+                    Some(d) => JsonValue::Str(d.to_hex()),
+                    None => JsonValue::Null,
+                },
+            ),
+            (
+                "archive_outcome",
+                JsonValue::from(format!("{:?}", outcome.archive_outcome)),
+            ),
+            ("niche", niche.to_json()),
+            (
+                "out_dir",
+                match &written_out_dir {
+                    Some(p) => JsonValue::Str(p.display().to_string()),
+                    None => JsonValue::Null,
+                },
+            ),
+            (
+                "bin_path",
+                match &written_bin_path {
+                    Some(p) => JsonValue::Str(p.display().to_string()),
+                    None => JsonValue::Null,
+                },
+            ),
+        ]);
+        println!("{}", out.to_pretty_string());
+    } else {
+        println!(
+            "Stage-2 compiled & admitted '{}' ({}) via verified compiler '{}' -> receipt {} ({} words, cost={}, {}ms, zero per-program Lean)",
+            checked.name(),
+            checked.behavior_id,
+            manifest.name,
+            outcome.receipt_id,
+            out_words.len(),
+            out_bound.to_csv(),
+            wall_ms
+        );
+        if let Some(rec) = outcome.promoted_head_record {
+            println!("Active verified head updated: {rec}");
+        }
+    }
+    Ok(())
+}
+
 pub fn cmd_compile(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(
         args,
-        &["--out", "--scratch-dir", "--cas", "--compiler", "--root"],
-        &["--json"],
+        &[
+            "--spec",
+            "--out",
+            "--scratch-dir",
+            "--cas",
+            "--compiler",
+            "--root",
+        ],
+        &["--admit", "--promote", "--strict-5d", "--json"],
     )?;
-    let spec_arg = f.positionals.first().ok_or_else(|| {
-        "usage: wrela compile <spec.wrela> [--compiler <cmd>] [--out <dir>] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>]"
-            .to_string()
-    })?;
+    let spec_arg = match (f.flag_str("--spec"), f.positionals.first()) {
+        (Some(_), Some(_)) => {
+            return Err(
+                "specify either positional <spec.wrela> or --spec <spec.wrela>, not both"
+                    .to_string(),
+            );
+        }
+        (Some(s), None) => s,
+        (None, Some(s)) => s.as_str(),
+        (None, None) => {
+            return Err(
+                "usage: wrela compile (<spec.wrela> | --spec <spec.wrela>) [--compiler <cmd>] [--admit] [--promote] [--out <dir>] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>] [--json]"
+                    .to_string(),
+            );
+        }
+    };
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let spec_path = Path::new(spec_arg);
-    let (_, checked) = load_and_check_spec(spec_path, &root)?;
+    let (spec_bytes, checked) = load_and_check_spec(spec_path, &root)?;
+
+    // When no external Stage-1 `--compiler` is passed, execute the formally verified Stage-2
+    // RV64IM compiler (`C.bin`) from `.cas/heads/compiler` directly on `encode_spec_wire` via
+    // sandboxed QEMU and admit into `.cas/` without per-program Lean checking!
+    if f.flag_str("--compiler").is_none() {
+        return compile_with_verified_stage2(&f, &spec_bytes, &checked, &cas, &root);
+    }
+
+    if f.flag_bool("--admit") || f.flag_bool("--promote") {
+        return Err(
+            "external Stage-1 `--compiler` output is unverified and cannot use `--admit`/`--promote`; run `wrela admit` for 6-kernel verification"
+                .to_string(),
+        );
+    }
 
     let compiler = materialize_compiler(f.flag_str("--compiler"), &cas, &root)?;
     let (out_dir, _scratch_guard, ephemeral_scratch) = match f.flag_str("--out") {

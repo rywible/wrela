@@ -7,6 +7,7 @@
 
 pub mod cli;
 pub mod cmd_distill;
+pub mod cmd_v3;
 pub mod compiler_exec;
 
 use std::ffi::OsString;
@@ -16,10 +17,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use wrela_dst::{DstConfig, run_dst};
+use wrela_dst::{cmd_compare_specs, cmd_dst as dst_cmd_entry};
 use wrela_gate::cas::{
-    AdmissionReceipt, CasError, CasStore, HeadSlot, InstallRecord, ReceiptBody, ReceiptKind,
-    ReceiptTelemetry, StdlibManifest, VerifiedCompilerManifest,
+    AdmissionReceipt, CasError, CasStore, HeadSlot, InstallRecord, LiftReceipt, ReceiptBody,
+    ReceiptKind, ReceiptTelemetry, StdlibManifest, VerifiedCompilerManifest,
 };
 use wrela_gate::comparator::{
     CHECKER_DEF_NAMES, CHECKER_THEOREM_NAMES, CheckerMode, StdlibMount, app_challenge_names,
@@ -41,12 +42,15 @@ use wrela_gate::kernel_id::{
 use wrela_gate::policy::{CompositionStyle, classify_rv64_niche};
 use wrela_gate::scratch::TempDirGuard;
 use wrela_gate::zstd_codec::{is_zstd_bytes, zstd_decompress};
-use wrela_obs::run_obs_subcommand;
+use wrela_obs::{cmd_diff_shadow as obs_cmd_diff_shadow, run_obs_subcommand};
 use wrela_serve::{
-    CapabilityManifest, ServeConfig, ServeRuntime, default_telemetry_dir, validate_state_domain,
+    CapabilityManifest, ReplayCapturePolicy, SecretScrubber, ServeCliExtFlags, ServeConfig,
+    ServeOptions, ServeRuntime, ShadowTarget, TelemetrySink, TopologyBinding,
+    default_telemetry_dir, validate_state_domain,
 };
 use wrela_spec::{
-    BehaviorId, CostBound, DeployId, Digest, LoweredSpec, MAX_PURE_ABI_ARGS, sha256,
+    AuditZoom, BehaviorId, CostBound, DeployId, Digest, LoweredSpec, MAX_PURE_ABI_ARGS,
+    render_english_audit_zoomed, sha256,
 };
 
 use crate::cli::{
@@ -56,11 +60,13 @@ use crate::cli::{
     resolve_repo_root, verify_kernel_id_unchanged,
 };
 use crate::cmd_distill::{cmd_distill, cmd_stdlib};
+use crate::cmd_v3::{
+    cmd_admit_compiler, cmd_imply, cmd_lift_receipt, cmd_lint_spec, cmd_probe, cmd_refute,
+    extended_spec_kind_str, spec_v3_meta_to_json, validate_stage2_cost_ceiling,
+};
 use crate::compiler_exec::{canonicalize_or_abs, cmd_compile, cmd_eval_compiler};
 
 pub const DIFF_RUNNER_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_CHECKER_BOUND_PER_N: u64 = 10_000_000;
-const MAX_CHECKER_BOUND_CONST: u64 = 10_000_000;
 
 /// Top-level CLI dispatcher for `wrela`.
 pub fn run_cli(args: &[String]) -> Result<(), String> {
@@ -75,15 +81,23 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
     let rest = &args[1..];
     match first {
         "check-spec" => cmd_check_spec(rest),
+        "probe" => cmd_probe(rest),
+        "imply" => cmd_imply(rest),
+        "lint-spec" => cmd_lint_spec(rest),
+        "compare-specs" => cmd_compare_specs(rest),
+        "diff-shadow" => cmd_diff_shadow(rest),
         "kernel-id" => cmd_kernel_id(rest),
         "capabilities" => cmd_capabilities(rest),
         "compile" => cmd_compile(rest),
         "admit" => cmd_admit(rest),
         "admit-checker" => cmd_admit_checker(rest),
+        "admit-compiler" => cmd_admit_compiler(rest),
+        "refute" => cmd_refute(rest),
+        "lift-receipt" => cmd_lift_receipt(rest),
         "promote" => cmd_promote(rest),
         "run" => cmd_run(rest),
         "serve" => cmd_serve(rest),
-        "dst" => cmd_dst(rest),
+        "dst" => dst_cmd_entry(rest),
         "obs" => cmd_obs(rest),
         "eval-bin" => cmd_eval_bin(rest),
         "try-proof" => cmd_try_proof(rest),
@@ -106,11 +120,34 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 fn cmd_check_spec(args: &[String]) -> Result<(), String> {
-    let f = ParsedFlags::parse(args, &["--root"], &["--json"])?;
-    let spec_arg = f
-        .positionals
-        .first()
-        .ok_or_else(|| "usage: wrela check-spec <spec.wrela> [--json] [--root <dir>]".to_string())?;
+    let f = ParsedFlags::parse(args, &["--root", "--zoom", "--spec"], &["--json"])?;
+    let spec_arg = match (f.flag_str("--spec"), f.positionals.first()) {
+        (Some(_), Some(_)) => {
+            return Err(
+                "specify either positional <spec.wrela> or --spec <spec.wrela>, not both"
+                    .to_string(),
+            );
+        }
+        (Some(s), None) => s,
+        (None, Some(s)) => s.as_str(),
+        (None, None) => {
+            return Err(
+                "usage: wrela check-spec <spec.wrela> [--zoom summary|full] [--json] [--root <dir>]"
+                    .to_string(),
+            );
+        }
+    };
+    let zoom_opt = match f.flag_str("--zoom") {
+        None => None,
+        Some("summary") => Some(AuditZoom::Summary),
+        Some("full") => Some(AuditZoom::Full),
+        Some(other) => {
+            return Err(format!(
+                "invalid --zoom '{other}' (expected 'summary' or 'full')"
+            ));
+        }
+    };
+
     let root = resolve_repo_root(f.flag_str("--root"));
     let (_, checked) = load_and_check_spec(Path::new(spec_arg), &root)?;
 
@@ -121,6 +158,16 @@ fn cmd_check_spec(args: &[String]) -> Result<(), String> {
         LoweredSpec::Compose(_) => "compose",
     };
     let (min_n, max_n) = checked.size_range();
+    let zoom_label = match zoom_opt {
+        Some(AuditZoom::Summary) => "summary",
+        Some(AuditZoom::Full) | None => "full",
+    };
+    let audit_text = match zoom_opt {
+        Some(zoom) => render_english_audit_zoomed(&checked.ast, &checked.lowered, None, zoom),
+        None => checked.english_audit.clone(),
+    };
+    let v3_meta_json = spec_v3_meta_to_json(&checked.v3_meta);
+
     if f.flag_bool("--json") {
         let out = JsonValue::object(vec![
             ("name", JsonValue::from(checked.name())),
@@ -133,16 +180,29 @@ fn cmd_check_spec(args: &[String]) -> Result<(), String> {
                 JsonValue::Array(vec![JsonValue::Uint(min_n), JsonValue::Uint(max_n)]),
             ),
             ("max_effects", JsonValue::Uint(checked.max_effects())),
+            ("zoom", JsonValue::from(zoom_label)),
             ("lowered_lean", JsonValue::Str(lowered_lean)),
-            ("english_audit", JsonValue::Str(checked.english_audit)),
+            ("english_audit", JsonValue::Str(audit_text)),
+            ("v3_metadata", v3_meta_json),
         ]);
         println!("{}", out.to_pretty_string());
     } else {
         println!("Spec:        {} ({kind_str})", checked.name());
         println!("BehaviorId:  {}", checked.behavior_id);
         println!("DeployId:    {}", checked.deploy_id);
+        if checked.v3_meta.is_v3_plus {
+            println!(
+                "V3Metadata:  kind={} target={} secrets={} vocabs={} critic={} hyper={}",
+                extended_spec_kind_str(checked.v3_meta.spec_kind),
+                checked.v3_meta.target_isa.as_deref().unwrap_or("default"),
+                checked.v3_meta.secret_fields.len(),
+                checked.v3_meta.vocab_imports.len(),
+                checked.v3_meta.has_critic,
+                checked.v3_meta.has_hyperproperty
+            );
+        }
         println!("WrelaSpec:   {lowered_lean}");
-        println!("Audit:\n{}", checked.english_audit);
+        println!("Audit ({zoom_label}):\n{audit_text}");
     }
     Ok(())
 }
@@ -830,22 +890,7 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
 }
 
 fn validate_checker_cost_ceiling(cost_bound: &CostBound) -> Result<(), String> {
-    if !cost_bound.is_valid() {
-        return Err("checker cost bound has zero denominator".to_string());
-    }
-    let max_n = MAX_INPUT_WORDS as u64;
-    let max_total: u128 = (MAX_CHECKER_BOUND_PER_N as u128)
-        .saturating_mul(max_n as u128)
-        .saturating_add(MAX_CHECKER_BOUND_CONST as u128);
-    if cost_bound.total_steps_u128(max_n) > max_total
-        || cost_bound.total_steps_u128(0) > MAX_CHECKER_BOUND_CONST as u128
-    {
-        return Err(format!(
-            "checker cost bound '{}' exceeds ceiling (total_steps(0) <= {MAX_CHECKER_BOUND_CONST}, total_steps({max_n}) <= {max_total})",
-            cost_bound.to_csv()
-        ));
-    }
-    Ok(())
+    validate_stage2_cost_ceiling(cost_bound, "checker")
 }
 
 fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
@@ -1283,11 +1328,89 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+struct PartitionedServeArgs {
+    core_args: Vec<String>,
+    ext_args: Vec<String>,
+    has_cli_retention: bool,
+    has_cli_max_bytes: bool,
+    has_cli_replays: bool,
+    has_cli_sink: bool,
+}
+
+fn partition_serve_args(args: &[String]) -> Result<PartitionedServeArgs, String> {
+    let mut core_args = Vec::with_capacity(args.len());
+    let mut ext_args = Vec::new();
+    let mut has_cli_retention = false;
+    let mut has_cli_max_bytes = false;
+    let mut has_cli_replays = false;
+    let mut has_cli_sink = false;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = &args[i];
+        let (raw_flag, inline_val) = match arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (arg.as_str(), None),
+        };
+        let mapped_ext = match raw_flag {
+            "--shadow" => Some("--shadow"),
+            "--secret-fields" => Some("--secret-fields"),
+            "--telemetry-retention-secs" => {
+                has_cli_retention = true;
+                Some("--telemetry-retention-secs")
+            }
+            "--telemetry-max-bytes" => {
+                has_cli_max_bytes = true;
+                Some("--telemetry-max-bytes")
+            }
+            "--telemetry-replays" | "--replay-capture" => {
+                has_cli_replays = true;
+                Some("--telemetry-replays")
+            }
+            "--telemetry-sink" => {
+                has_cli_sink = true;
+                Some("--telemetry-sink")
+            }
+            "--topology" => Some("--topology"),
+            _ => None,
+        };
+        if let Some(ext_flag) = mapped_ext {
+            if let Some(val) = inline_val {
+                ext_args.push(format!("{ext_flag}={val}"));
+                i += 1;
+            } else {
+                let Some(val) = args.get(i + 1) else {
+                    return Err(format!("flag '{raw_flag}' requires a value"));
+                };
+                ext_args.push(ext_flag.to_string());
+                ext_args.push(val.clone());
+                i += 2;
+            }
+        } else {
+            core_args.push(arg.clone());
+            i += 1;
+        }
+    }
+
+    Ok(PartitionedServeArgs {
+        core_args,
+        ext_args,
+        has_cli_retention,
+        has_cli_max_bytes,
+        has_cli_replays,
+        has_cli_sink,
+    })
+}
+
 fn cmd_serve(args: &[String]) -> Result<(), String> {
+    let partitioned = partition_serve_args(args)?;
+    let ext = ServeCliExtFlags::parse(&partitioned.ext_args)?;
+
     let f = ParsedFlags::parse(
-        args,
+        &partitioned.core_args,
         &[
             "--spec",
+            "--receipt",
             "--caps",
             "--state-file",
             "--init-state",
@@ -1322,7 +1445,8 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
-    let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
+    let (spec_bytes, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
+    let primary_source = String::from_utf8_lossy(&spec_bytes).into_owned();
 
     let manifest = CapabilityManifest::from_file(Path::new(f.req_str("--caps")?))?;
     let init_state = match f.flag_str("--init-state") {
@@ -1343,36 +1467,130 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         .flag_str("--telemetry-dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| default_telemetry_dir(&root));
+    let allow_budget_mismatch = f.flag_bool("--allow-budget-mismatch");
 
-    let mut runtime = ServeRuntime::load(
-        checked,
-        manifest.clone(),
-        &cas,
-        kernel_id,
-        ServeConfig {
-            state_file: f.flag_str("--state-file").map(PathBuf::from),
-            init_state,
-            out_log: f.flag_str("--out-log").map(PathBuf::from),
-            telemetry_dir: Some(telemetry_dir),
-            allow_budget_mismatch: f.flag_bool("--allow-budget-mismatch"),
-        },
-    )?;
+    // Apply `deploy telemetry { ... }` defaults from the spec unless overridden by CLI flags.
+    let mut telemetry_policy = ext.telemetry_policy.clone();
+    if let Some(dt) = checked.deploy_telemetry() {
+        if !partitioned.has_cli_retention && dt.retention_secs > 0 {
+            telemetry_policy.retention_secs = dt.retention_secs;
+        }
+        if !partitioned.has_cli_max_bytes && dt.max_size_bytes > 0 {
+            telemetry_policy.max_size_bytes = dt.max_size_bytes;
+        }
+        if !partitioned.has_cli_replays
+            && let Ok(rp) = ReplayCapturePolicy::parse(&dt.replays)
+        {
+            telemetry_policy.replays = rp;
+        }
+        if !partitioned.has_cli_sink {
+            let sink_str = match &dt.sink_endpoint {
+                Some(ep) if dt.sink != "local_ring" => format!("{}:{ep}", dt.sink),
+                _ => dt.sink.clone(),
+            };
+            if let Ok(sk) = TelemetrySink::parse(&sink_str) {
+                telemetry_policy.sink = sk;
+            }
+        }
+    }
+
+    let mut primary_scrubber =
+        SecretScrubber::from_indices(checked.secret_word_indices().iter().copied());
+    primary_scrubber.add_word_indices(ext.secret_fields.iter().copied());
+
+    let mut shadow_targets = Vec::with_capacity(ext.shadows.len());
+    for shadow_arg in &ext.shadows {
+        let (s_bytes, s_checked) = load_and_check_spec(&shadow_arg.spec_path, &root)?;
+        let mut s_scrubber =
+            SecretScrubber::from_indices(s_checked.secret_word_indices().iter().copied());
+        s_scrubber.add_word_indices(ext.secret_fields.iter().copied());
+        let s_word_count = s_checked.lowered.state_word_count();
+        let s_init = init_state
+            .as_ref()
+            .filter(|st| {
+                st.len() == s_word_count && validate_state_domain(&s_checked.lowered, st).is_ok()
+            })
+            .cloned();
+        let mut target = ShadowTarget::new(s_checked)
+            .with_source(String::from_utf8_lossy(&s_bytes).into_owned())
+            .with_secret_scrubber(s_scrubber)
+            .with_allow_budget_mismatch(allow_budget_mismatch);
+        if let Some(rid) = shadow_arg.receipt_id {
+            target = target.with_receipt_id(rid);
+        }
+        if let Some(st) = s_init {
+            target = target.with_init_state(st);
+        }
+        shadow_targets.push(target);
+    }
+
+    let mut options = ServeOptions::from_config(ServeConfig {
+        state_file: f.flag_str("--state-file").map(PathBuf::from),
+        init_state,
+        out_log: f.flag_str("--out-log").map(PathBuf::from),
+        telemetry_dir: Some(telemetry_dir),
+        allow_budget_mismatch,
+    })
+    .with_primary_source(primary_source)
+    .with_telemetry_policy(telemetry_policy)
+    .with_secret_scrubber(primary_scrubber)
+    .with_shadows(shadow_targets);
+
+    if let Some(raw_rcpt) = f.flag_str("--receipt") {
+        let rid = Digest::from_hex(raw_rcpt)
+            .map_err(|e| format!("invalid --receipt digest '{raw_rcpt}': {e}"))?;
+        options = options.with_primary_receipt_id(rid);
+    }
+    if let Some(ref topo_path) = ext.topology_path {
+        let topo = TopologyBinding::from_file(topo_path)?;
+        options = options.with_topology(topo);
+    }
+
+    let mut runtime =
+        ServeRuntime::load_with_options(checked, manifest.clone(), &cas, kernel_id, options)?;
 
     if let Some(events_path) = events_opt {
         let responses = runtime.run_events_file(Path::new(events_path), max_events)?;
+        let _ = runtime.flush_telemetry()?;
         let summary = runtime.summary();
         if f.flag_bool("--json") {
-            println!("{}", summary.to_json(Some(&responses)).to_pretty_string());
+            let mut summary_json = summary.to_json(Some(&responses));
+            if !runtime.shadow_runtime().is_empty()
+                && let JsonValue::Object(ref mut entries) = summary_json
+            {
+                entries.push((
+                    "shadow_mode".to_string(),
+                    JsonValue::from(wrela_serve::SHADOW_CAPTURE_ONLY_MODE),
+                ));
+                entries.push((
+                    "shadow_count".to_string(),
+                    JsonValue::from(runtime.shadow_runtime().instances().len()),
+                ));
+                entries.push((
+                    "shadow_diffs_count".to_string(),
+                    JsonValue::from(runtime.all_shadow_diffs().len()),
+                ));
+            }
+            println!("{}", summary_json.to_pretty_string());
         } else {
             println!(
-                "serve '{}' complete: total={} accepted={} rejected={} capability_denials={} effects_dispatched={} durable_seq={}",
+                "serve '{}' complete: total={} accepted={} rejected={} capability_denials={} effects_dispatched={} durable_seq={}{}",
                 summary.spec_name,
                 summary.total_events,
                 summary.accepted_events,
                 summary.rejected_events,
                 summary.capability_denials,
                 summary.effects_dispatched,
-                summary.durable_seq
+                summary.durable_seq,
+                if runtime.shadow_runtime().is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " shadows={} (CAPTURE_ONLY, diffs={})",
+                        runtime.shadow_runtime().instances().len(),
+                        runtime.all_shadow_diffs().len()
+                    )
+                }
             );
         }
         return Ok(());
@@ -1386,87 +1604,9 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
                 .flush()
                 .map_err(|e| format!("failed to flush stdout: {e}"))
         })?;
+        let _ = runtime.flush_telemetry()?;
     }
 
-    Ok(())
-}
-
-fn cmd_dst(args: &[String]) -> Result<(), String> {
-    let f = ParsedFlags::parse(
-        args,
-        &[
-            "--spec",
-            "--seed",
-            "--steps",
-            "--init-state",
-            "--drop-rate",
-            "--dup-rate",
-            "--reorder-rate",
-            "--crash-rate",
-            "--cas",
-            "--root",
-        ],
-        &["--allow-budget-mismatch", "--json"],
-    )?;
-
-    let root = resolve_repo_root(f.flag_str("--root"));
-    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
-    let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
-
-    let parse_pct = |flag: &str, default: u8| -> Result<u8, String> {
-        match f.flag_str(flag) {
-            Some(s) => {
-                let v = parse_u64_token(s)?;
-                if v > 100 {
-                    return Err(format!("{flag} ({v}) must be in 0..=100"));
-                }
-                Ok(v as u8)
-            }
-            None => Ok(default),
-        }
-    };
-
-    let mut cfg = DstConfig::default();
-    if let Some(s) = f.flag_str("--seed") {
-        cfg.seed = parse_u64_token(s)?;
-    }
-    if let Some(s) = f.flag_str("--steps") {
-        cfg.steps = parse_u64_token(s)? as usize;
-    }
-    cfg.drop_rate = parse_pct("--drop-rate", cfg.drop_rate)?;
-    cfg.dup_rate = parse_pct("--dup-rate", cfg.dup_rate)?;
-    cfg.reorder_rate = parse_pct("--reorder-rate", cfg.reorder_rate)?;
-    cfg.crash_rate = parse_pct("--crash-rate", cfg.crash_rate)?;
-    cfg.init_state = match f.flag_str("--init-state") {
-        Some(raw) => Some(parse_u64_csv(raw)?),
-        None => None,
-    };
-    cfg.allow_budget_mismatch = f.flag_bool("--allow-budget-mismatch");
-
-    let report = run_dst(&checked, &cas, kernel_id, &cfg)?;
-
-    if f.flag_bool("--json") {
-        println!("{}", report.to_json().to_pretty_string());
-    } else {
-        println!(
-            "DST '{}' PASSED (seed={}, steps={}, executed={}, accepted={}, rejected={}, drops={}, dups={}, reorders={}, pre_crash={}, post_crash={}, effects={}, invariants={}, trace={})",
-            report.spec_name,
-            report.seed,
-            report.steps,
-            report.executed,
-            report.accepted,
-            report.rejected,
-            report.dropped,
-            report.duplicated,
-            report.reordered,
-            report.pre_fsync_crashes,
-            report.post_fsync_crashes,
-            report.effects_dispatched,
-            report.invariants_checked,
-            report.trace_digest
-        );
-    }
     Ok(())
 }
 
@@ -1483,6 +1623,14 @@ fn extract_flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
         i += 1;
     }
     None
+}
+
+fn cmd_diff_shadow(args: &[String]) -> Result<(), String> {
+    let root_flag = extract_flag_value(args, "--root");
+    let cas_flag = extract_flag_value(args, "--cas");
+    let root = resolve_repo_root(root_flag);
+    let cas = resolve_cas_store(cas_flag, root_flag);
+    obs_cmd_diff_shadow(args, &root, &cas)
 }
 
 fn cmd_obs(args: &[String]) -> Result<(), String> {
@@ -2014,7 +2162,10 @@ fn cmd_ls(args: &[String]) -> Result<(), String> {
     for (slot, head) in &heads {
         if let Some(bid) = filter_bid {
             let matches = match slot {
-                HeadSlot::App(b) | HeadSlot::Archive(b) => *b == bid,
+                HeadSlot::App(b)
+                | HeadSlot::Archive(b)
+                | HeadSlot::Refutation(b)
+                | HeadSlot::Lift(b) => *b == bid,
                 _ => false,
             };
             if !matches {
@@ -2129,6 +2280,8 @@ fn cmd_inspect(args: &[String]) -> Result<(), String> {
                     "stdlib_manifest"
                 } else if VerifiedCompilerManifest::from_json(&parsed).is_ok() {
                     "verified_compiler_manifest"
+                } else if LiftReceipt::from_json(&parsed).is_ok() {
+                    "lift_receipt"
                 } else {
                     "verified_json_object"
                 };

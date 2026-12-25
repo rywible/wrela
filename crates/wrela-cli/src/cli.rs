@@ -21,20 +21,32 @@ pub fn next_tmp_seq() -> u64 {
 pub fn print_help() {
     println!(
         "\
-wrela — Verified RV64IM gatekeeper and CLI (v3.0 pure-verified .cas/)
+wrela — Verified RV64IM gatekeeper and CLI (v3/v4/v5 pure-verified .cas/)
 
 USAGE:
   wrela <SUBCOMMAND> [OPTIONS]
 
 SUBCOMMANDS:
-  check-spec <spec.wrela> [--json] [--root <dir>]
-      Parse, typecheck, and audit a Wrela specification.
+  check-spec <spec.wrela> [--zoom summary|full] [--json] [--root <dir>]
+      Parse, typecheck, and render Zoomable Controlled-English audit ([PROVED]/[ASSUMED]/[CRITIC]).
+  probe <spec.wrela> [--emit-lean] [--max-steps <k>] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
+      Run Z3 adversarial edge-case prober in ephemeral .scratch/ (zero leftover files).
+  imply <spec.wrela> [--emit-lean] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
+      Derive Z3 consequences, distributed topology checks, impossibilities, and guarantee costs.
+  lint-spec <spec.wrela> [--emit-lean] [--max-steps <k>] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
+      Extract minimal Z3 unsat cores, Garden-of-Eden unreachable handlers, and anti-vacuity issues.
+  compare-specs (--spec-a <a.wrela> --spec-b <b.wrela> | --bin-a <a.bin> --bin-b <b.bin> [--mode machine|pure])
+        [--seed <u64>] [--steps <n>] [--init-state <csv>] [--max-diffs <n>]
+        [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
+      Compare two verified specs or RV64 binaries side-by-side over identical seeded traces.
   kernel-id [--root <dir>] [--json]
       Compute domain-separated SHA-256 kernel_identity_digest (wrela.kernel_id.v3) over the Git TCB.
   capabilities [--cas <dir>] [--root <dir>] [--json]
       Report toolchain availability, kernel_id, verified Stage-2 compiler, stdlib, and checkers.
-  compile <spec.wrela> [--compiler <cmd>] [--out <dir>] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
-      Invoke Stage-2 verified compiler (or external Stage-1 via --compiler) into --out or ephemeral .scratch/.
+  compile (<spec.wrela> | --spec <spec.wrela>) [--compiler <cmd>] [--admit] [--promote] [--strict-5d]
+        [--out <dir>] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
+      Compile via verified Stage-2 C.bin in .cas/heads/compiler (admitting directly without per-program Lean)
+      or invoke an external Stage-1 compiler via --compiler into --out or ephemeral .scratch/.
   admit --spec <spec.wrela> --bin <prog.bin> --cost <bound>
         [--solution-lean <file> | --solution-export <file>]
         [--checker root|<k1_hash>] [--proof-payload <csv>]
@@ -43,7 +55,16 @@ SUBCOMMANDS:
       Verify candidate via parallel 6-kernel comparator (or verified K1 checker) and admit into .cas/.
   admit-checker --bin <k1.bin> --cost <bound> --solution-lean <file>
         [--cas <dir>] [--root <dir>] [--json]
-      Verify a Stage-2 fast checker (CheckerSound) and admit into .cas/heads/checker/.
+      Verify a Stage-2 fast checker (CheckerSound) across 6/6 kernels and admit into .cas/heads/checker/.
+  admit-compiler --bin <C.bin> --cost <bound> --solution-lean <file>
+        [--name <name>] [--cas <dir>] [--root <dir>] [--json]
+      Verify a Stage-2 self-hosted compiler (CompilerSound) across 6/6 kernels and admit into .cas/heads/compiler.
+  refute --spec <spec.wrela> (--solution-lean <file> | --solution-export <file>)
+        [--stdlib <file_or_dir>] [--cas <dir>] [--root <dir>] [--json]
+      Verify a SpecImpossible refutation proof across 6/6 kernels and admit into .cas/heads/refutation/.
+  lift-receipt (--v2-receipt <digest> | --receipt <digest>) --spec <spec.wrela>
+        [--cas <dir>] [--root <dir>] [--json]
+      Lift a prior-epoch verified v2 receipt to v3 via 6/6-kernel totalCorrect_v2_to_v3 into .cas/heads/lift/.
   promote --spec <spec.wrela> --receipt <digest> [--strict-5d] [--cas <dir>] [--root <dir>] [--json]
       Promote a verified receipt to .cas/heads/app/<behavior_id> under monotone dominance.
   run --spec <spec.wrela> [--receipt <digest>]
@@ -53,16 +74,26 @@ SUBCOMMANDS:
       [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
       Execute ONLY verified binaries from .cas/ on qemu-riscv64.
   serve --spec <spec.wrela> --caps <caps.json>
+      [--receipt <digest>] [--shadow <spec>[@<receipt_id>]]... [--secret-fields <idx_csv>]
       [--state-file <state.json>] [--init-state <csv>] [--out-log <effects.ndjson>]
-      [--telemetry-dir <dir>] (--events <events.ndjson> | --tcp <127.0.0.1:port>) [--max-events <n>]
+      [--telemetry-dir <dir>] [--telemetry-max-bytes <n>] [--telemetry-retention-secs <n>]
+      [--replay-capture <policy>] [--telemetry-sink <sink>] [--topology <file.json>]
+      (--events <events.ndjson> | --tcp <127.0.0.1:port>) [--max-events <n>]
       [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
-      Audited host runtime with verified-only loading, capability gating, and atomic durable_on_ack.
-  dst --spec <spec.wrela> [--seed <u64>] [--steps <n>] [--init-state <csv>]
-      [--drop-rate <0..100>] [--dup-rate <0..100>] [--reorder-rate <0..100>] [--crash-rate <0..100>]
+      Audited host runtime with verified-only loading, CAPTURE_ONLY shadows, secret scrubbing, and durable_on_ack.
+  dst (--spec <spec.wrela> [--seed <u64>] [--steps <n>] [--init-state <csv>]
+       [--drop-rate <0..100>] [--dup-rate <0..100>] [--reorder-rate <0..100>] [--crash-rate <0..100>]
+       | --cluster --nodes <N> --faulty <f> --ticks <T> [--seed <u64>] [--consistency <model>] [--spec <file> | --bin <file>]
+       | --extern-sim --bin <worker.bin> [--seed <u64>] [--steps <n>])
       [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
-      Deterministic simulation tester running the real verified binary under seeded faults and crashes.
-  obs <top|diffs|replay|feed> [--telemetry-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
-      Inspect structured telemetry (runs/, metrics.zst, shadow_diffs.zst, replays/).
+      Deterministic simulation tester (single-node, v4 multi-node BFT/causal cluster, or v3 Postgres/RabbitMQ fault sim).
+  diff-shadow [--telemetry-dir <dir>] [--shadow <id>]
+      [--primary-run <dir|file> --shadow-run <dir|file>]
+      [--primary-spec <spec.wrela> --shadow-spec <spec.wrela> --events <events.ndjson>]
+      [--init-state <csv>] [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
+      Build a structured Primary vs. Shadow scorecard across decisions, replies, effects, state, latency, and cost.
+  obs <top|diffs|diff-shadow|replay|feed|prune> [--telemetry-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
+      Inspect, replay, export, and prune bounded content-addressed telemetry (runs/, metrics.zst, shadow_diffs.zst, replays/).
   eval-bin --bin <prog.bin> --mode <pure|machine> --input <csv> [--input2 <csv> | --inputs <a;b;...>]
       [--arg <u64> | --args <csv> | --a0 <u64> --a1 <u64> --a2 <u64>]
       [--cmd <u64>] [--out-words <n>] [--out-is-array] [--max-effects <n>] [--root <dir>] [--json]
@@ -71,9 +102,9 @@ SUBCOMMANDS:
       [--stdlib <file_or_dir>] [--root <dir>] [--json]
       Run fast single-kernel Lean elaboration feedback on a candidate proof (< 3s).
   ls [--cas <dir>] [--spec <spec.wrela>] [--root <dir>] [--json]
-      List verified heads, MAP-Elites archives, and Pareto frontiers.
+      List verified heads (app, archive, refutation, lift, checker, compiler, stdlib) and Pareto frontiers.
   inspect <digest_or_slot> [--cas <dir>] [--json]
-      Verify and display a head slot (app/<id>, archive/<id>, checker/<id>, compiler, stdlib) or digest.
+      Verify and display a head slot (app/<id>, archive/<id>, refutation/<id>, lift/<id>, checker/<id>, compiler, stdlib) or digest.
   distill --lib <Lib.lean> --baseline <s1:p1,s2:p2,...>
       --refactored <s1:p1[,s2:p2] | s1:b1:cost1:p1,...>
       [--append] [--jobs <n>] [--dry-run] [--cas <dir>] [--root <dir>] [--json]
@@ -229,8 +260,14 @@ pub fn parse_u64_csv(raw: &str) -> Result<Vec<u64>, String> {
 pub fn parse_three_args(f: &ParsedFlags) -> Result<[u64; 3], String> {
     let has_individual =
         f.flag_str("--a0").is_some() || f.flag_str("--a1").is_some() || f.flag_str("--a2").is_some();
-    if f.flag_str("--args").is_some() && has_individual {
-        return Err("specify either --args <a0,a1,a2> or --a0/--a1/--a2, not both".to_string());
+    let modes = usize::from(f.flag_str("--arg").is_some())
+        + usize::from(f.flag_str("--args").is_some())
+        + usize::from(has_individual);
+    if modes > 1 {
+        return Err("specify at most one of --arg, --args, or --a0/--a1/--a2".to_string());
+    }
+    if let Some(s) = f.flag_str("--arg") {
+        return Ok([parse_u64_token(s)?, 0, 0]);
     }
     if let Some(s) = f.flag_str("--args") {
         let vals = parse_u64_csv(s)?;
