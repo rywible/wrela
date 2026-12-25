@@ -705,6 +705,14 @@ fn check_budgets(
             });
         }
         seen_deploy = true;
+        if !inline_budgets.is_empty() {
+            return Err(SpecError::Parse {
+                span: d.span,
+                message: format!(
+                    "spec '{spec_name}' cannot specify both an inline 'budget' clause and a 'deploy' block"
+                ),
+            });
+        }
         if d.budgets.len() > 1 {
             return Err(SpecError::Parse {
                 span: d.budgets[1].span,
@@ -720,6 +728,12 @@ fn check_budgets(
 }
 
 fn validate_linear_expr(linear: &LinearExpr, env: &Env) -> Result<(), SpecError> {
+    if linear.per_n == 0 && linear.constant == 0 {
+        return Err(SpecError::InvalidDomain {
+            span: linear.span,
+            message: "step budget must allow at least 1 step (cannot be 0)".to_string(),
+        });
+    }
     if let Some(ref arr) = linear.array_ident {
         let Some(&ty) = env.vars.get(&arr.node) else {
             return Err(SpecError::UnboundIdent {
@@ -2460,205 +2474,213 @@ fn match_seats_machine(
         return Ok(None);
     }
 
-    let mut reserve_cap: Option<(u64, Span)> = None;
-    let mut release_cap: Option<(u64, Span)> = None;
+    // Require canonical ABI handler order: reserve FIRST (cmd = 0), release SECOND (cmd = 1).
+    let reserve_h = &spec.handlers[0];
+    let release_h = &spec.handlers[1];
 
-    for h in &spec.handlers {
-        if h.params.is_empty() && matches!(h.ok_type.node, TypeExpr::U64) {
-            if reserve_cap.is_some() {
-                return Ok(None);
-            }
-            // Reserve pattern:
-            //   optional single `require exists s in 0..cap: !bit(state, s)`
-            //   EXACTLY ONE `pick s in 0..cap where !bit(state, s) tie smallest`
-            //   EXACTLY ONE `next state = set_bit(state, s)`
-            //   EXACTLY ONE `reply ok(s)`
-            let mut reqs: Vec<&Spanned<Expr>> = Vec::new();
-            let mut picked: Option<(String, u64, Span)> = None;
-            let mut has_set = false;
-            let mut has_reply = false;
-            for stmt in &h.body {
-                match stmt {
-                    HandlerStmt::Require(e) => flatten_and(e, &mut reqs),
-                    HandlerStmt::Pick {
-                        var,
-                        lo,
-                        hi,
-                        pred,
-                        tie,
-                        span,
-                    } => {
-                        if picked.is_some() {
-                            return Ok(None);
-                        }
-                        if *tie != Some(PickTiePolicy::Smallest) {
-                            return Ok(None);
-                        }
-                        if !is_zero(&lo.node) || !is_not_bit_call(&pred.node, state_name, &var.node)
-                        {
-                            return Ok(None);
-                        }
-                        let Some(cap) = eval_const_from_params(&hi.node, params, None) else {
-                            return Ok(None);
-                        };
-                        picked = Some((var.node.clone(), cap, *span));
-                    }
-                    HandlerStmt::Next { target, value, .. } => {
-                        if has_set {
-                            return Ok(None);
-                        }
-                        let (Some((pick_var, _, _)), LValue::Var(lhs)) = (&picked, target) else {
-                            return Ok(None);
-                        };
-                        if lhs.node != state_name {
-                            return Ok(None);
-                        }
-                        let Expr::SetBit { target: bt, index } = &value.node else {
-                            return Ok(None);
-                        };
-                        if !is_var(&bt.node, state_name) || !is_var(&index.node, pick_var) {
-                            return Ok(None);
-                        }
-                        has_set = true;
-                    }
-                    HandlerStmt::Reply {
-                        kind: ReplyKind::Ok(expr),
-                        ..
-                    } => {
-                        if has_reply {
-                            return Ok(None);
-                        }
-                        let Some((pick_var, _, _)) = &picked else {
-                            return Ok(None);
-                        };
-                        if !is_var(&expr.node, pick_var) {
-                            return Ok(None);
-                        }
-                        has_reply = true;
-                    }
-                    HandlerStmt::Reply {
-                        kind: ReplyKind::Reject,
-                        ..
-                    } => return Ok(None),
-                    HandlerStmt::Label(_) => {}
-                }
-            }
-            let (Some((_, cap, span)), true, true) = (picked, has_set, has_reply) else {
-                return Ok(None);
-            };
-            // Allow zero requires, or at most the single exact `exists x in 0..cap: !bit(state, x)`.
-            if reqs.len() > 1 {
-                return Ok(None);
-            }
-            if let Some(req) = reqs.first() {
-                let Expr::Exists { var, lo, hi, body } = &req.node else {
-                    return Ok(None);
-                };
-                if !is_zero(&lo.node)
-                    || eval_const_from_params(&hi.node, params, None) != Some(cap)
-                    || !is_not_bit_call(&body.node, state_name, &var.node)
-                {
-                    return Ok(None);
-                }
-            }
-            reserve_cap = Some((cap, span));
-        } else if h.params.len() == 1
-            && matches!(h.params[0].ty.node, TypeExpr::U64)
-            && matches!(h.ok_type.node, TypeExpr::Unit)
-        {
-            if release_cap.is_some() {
-                return Ok(None);
-            }
-            let seat_param = &h.params[0].name.node;
-            let mut reqs = Vec::new();
-            let mut has_clear = false;
-            let mut has_reply = false;
-            for stmt in &h.body {
-                match stmt {
-                    HandlerStmt::Require(e) => flatten_and(e, &mut reqs),
-                    HandlerStmt::Pick { .. } => return Ok(None),
-                    HandlerStmt::Next { target, value, .. } => {
-                        if has_clear {
-                            return Ok(None);
-                        }
-                        let LValue::Var(lhs) = target else {
-                            return Ok(None);
-                        };
-                        if lhs.node != state_name {
-                            return Ok(None);
-                        }
-                        let Expr::ClearBit { target: bt, index } = &value.node else {
-                            return Ok(None);
-                        };
-                        if !is_var(&bt.node, state_name) || !is_var(&index.node, seat_param) {
-                            return Ok(None);
-                        }
-                        has_clear = true;
-                    }
-                    HandlerStmt::Reply {
-                        kind: ReplyKind::Ok(expr),
-                        ..
-                    } if matches!(expr.node, Expr::Unit) => {
-                        if has_reply {
-                            return Ok(None);
-                        }
-                        has_reply = true;
-                    }
-                    HandlerStmt::Reply { .. } => return Ok(None),
-                    HandlerStmt::Label(_) => {}
-                }
-            }
-            let mut bound_cap: Option<(u64, Span)> = None;
-            let mut has_bit_req = false;
-            for r in reqs {
-                if is_bit_call(&r.node, state_name, seat_param)
-                    || matches!(
-                        &r.node,
-                        Expr::Binary { op: BinOp::Eq, lhs, rhs }
-                            if (is_bit_call(&lhs.node, state_name, seat_param) && matches!(rhs.node, Expr::Bool(true)))
-                                || (is_bit_call(&rhs.node, state_name, seat_param) && matches!(lhs.node, Expr::Bool(true)))
-                    )
-                {
-                    has_bit_req = true;
-                } else if let Expr::Binary { op, lhs, rhs } = &r.node
-                    && let Some(cmp) = CmpOp::from_binop(*op)
-                {
-                    let matched_c = if is_var(&lhs.node, seat_param) && cmp == CmpOp::Lt {
-                        eval_const_from_params(&rhs.node, params, None)
-                    } else if is_var(&rhs.node, seat_param) && cmp == CmpOp::Gt {
-                        eval_const_from_params(&lhs.node, params, None)
-                    } else {
-                        None
-                    };
-                    let Some(c) = matched_c else {
-                        return Ok(None);
-                    };
-                    if let Some((prev_c, _)) = bound_cap
-                        && prev_c != c
-                    {
-                        return Ok(None);
-                    }
-                    bound_cap = Some((c, r.span));
-                } else {
-                    return Ok(None);
-                }
-            }
-            let (Some((cap, span)), true, true, true) =
-                (bound_cap, has_bit_req, has_clear, has_reply)
-            else {
-                return Ok(None);
-            };
-            release_cap = Some((cap, span));
-        } else {
-            return Ok(None);
-        }
+    if !(reserve_h.params.is_empty() && matches!(reserve_h.ok_type.node, TypeExpr::U64)) {
+        return Ok(None);
+    }
+    if !(release_h.params.len() == 1
+        && matches!(release_h.params[0].ty.node, TypeExpr::U64)
+        && matches!(release_h.ok_type.node, TypeExpr::Unit))
+    {
+        return Ok(None);
     }
 
-    let (Some((rcap, rspan)), Some((lcap, _))) = (reserve_cap, release_cap) else {
-        return Ok(None);
+    // Reserve pattern (cmd = 0):
+    //   optional single `require exists s in 0..cap: !bit(state, s)`
+    //   EXACTLY ONE `pick s in 0..cap where !bit(state, s) tie smallest`
+    //   EXACTLY ONE `next state = set_bit(state, s)`
+    //   EXACTLY ONE `reply ok(s)` as the LAST semantic statement
+    let (rcap, rspan) = {
+        let mut reqs: Vec<&Spanned<Expr>> = Vec::new();
+        let mut picked: Option<(String, u64, Span)> = None;
+        let mut has_set = false;
+        let mut has_reply = false;
+        for stmt in &reserve_h.body {
+            match stmt {
+                HandlerStmt::Require(e) => {
+                    if has_reply {
+                        return Ok(None);
+                    }
+                    flatten_and(e, &mut reqs);
+                }
+                HandlerStmt::Pick {
+                    var,
+                    lo,
+                    hi,
+                    pred,
+                    tie,
+                    span,
+                } => {
+                    if has_reply || picked.is_some() {
+                        return Ok(None);
+                    }
+                    if *tie != Some(PickTiePolicy::Smallest) {
+                        return Ok(None);
+                    }
+                    if !is_zero(&lo.node) || !is_not_bit_call(&pred.node, state_name, &var.node) {
+                        return Ok(None);
+                    }
+                    let Some(cap) = eval_const_from_params(&hi.node, params, None) else {
+                        return Ok(None);
+                    };
+                    picked = Some((var.node.clone(), cap, *span));
+                }
+                HandlerStmt::Next { target, value, .. } => {
+                    if has_reply || has_set {
+                        return Ok(None);
+                    }
+                    let (Some((pick_var, _, _)), LValue::Var(lhs)) = (&picked, target) else {
+                        return Ok(None);
+                    };
+                    if lhs.node != state_name {
+                        return Ok(None);
+                    }
+                    let Expr::SetBit { target: bt, index } = &value.node else {
+                        return Ok(None);
+                    };
+                    if !is_var(&bt.node, state_name) || !is_var(&index.node, pick_var) {
+                        return Ok(None);
+                    }
+                    has_set = true;
+                }
+                HandlerStmt::Reply {
+                    kind: ReplyKind::Ok(expr),
+                    ..
+                } => {
+                    if has_reply {
+                        return Ok(None);
+                    }
+                    let Some((pick_var, _, _)) = &picked else {
+                        return Ok(None);
+                    };
+                    if !is_var(&expr.node, pick_var) {
+                        return Ok(None);
+                    }
+                    has_reply = true;
+                }
+                HandlerStmt::Reply {
+                    kind: ReplyKind::Reject,
+                    ..
+                } => return Ok(None),
+                HandlerStmt::Label(_) => {}
+            }
+        }
+        let (Some((_, cap, span)), true, true) = (picked, has_set, has_reply) else {
+            return Ok(None);
+        };
+        // Allow zero requires, or at most the single exact `exists x in 0..cap: !bit(state, x)`.
+        if reqs.len() > 1 {
+            return Ok(None);
+        }
+        if let Some(req) = reqs.first() {
+            let Expr::Exists { var, lo, hi, body } = &req.node else {
+                return Ok(None);
+            };
+            if !is_zero(&lo.node)
+                || eval_const_from_params(&hi.node, params, None) != Some(cap)
+                || !is_not_bit_call(&body.node, state_name, &var.node)
+            {
+                return Ok(None);
+            }
+        }
+        (cap, span)
     };
 
-    // Invariants must be empty OR contain ONLY `popcount(state) <= cap` (or `<= width` when `cap == width`).
+    // Release pattern (cmd = 1):
+    //   `require seat < cap` and `require bit(state, seat)`
+    //   EXACTLY ONE `next state = clear_bit(state, seat)`
+    //   EXACTLY ONE `reply ok(())` as the LAST semantic statement
+    let lcap = {
+        let seat_param = &release_h.params[0].name.node;
+        let mut reqs = Vec::new();
+        let mut has_clear = false;
+        let mut has_reply = false;
+        for stmt in &release_h.body {
+            match stmt {
+                HandlerStmt::Require(e) => {
+                    if has_reply {
+                        return Ok(None);
+                    }
+                    flatten_and(e, &mut reqs);
+                }
+                HandlerStmt::Pick { .. } => return Ok(None),
+                HandlerStmt::Next { target, value, .. } => {
+                    if has_reply || has_clear {
+                        return Ok(None);
+                    }
+                    let LValue::Var(lhs) = target else {
+                        return Ok(None);
+                    };
+                    if lhs.node != state_name {
+                        return Ok(None);
+                    }
+                    let Expr::ClearBit { target: bt, index } = &value.node else {
+                        return Ok(None);
+                    };
+                    if !is_var(&bt.node, state_name) || !is_var(&index.node, seat_param) {
+                        return Ok(None);
+                    }
+                    has_clear = true;
+                }
+                HandlerStmt::Reply {
+                    kind: ReplyKind::Ok(expr),
+                    ..
+                } if matches!(expr.node, Expr::Unit) => {
+                    if has_reply {
+                        return Ok(None);
+                    }
+                    has_reply = true;
+                }
+                HandlerStmt::Reply { .. } => return Ok(None),
+                HandlerStmt::Label(_) => {}
+            }
+        }
+        let mut bound_cap: Option<(u64, Span)> = None;
+        let mut has_bit_req = false;
+        for r in reqs {
+            if is_bit_call(&r.node, state_name, seat_param)
+                || matches!(
+                    &r.node,
+                    Expr::Binary { op: BinOp::Eq, lhs, rhs }
+                        if (is_bit_call(&lhs.node, state_name, seat_param) && matches!(rhs.node, Expr::Bool(true)))
+                            || (is_bit_call(&rhs.node, state_name, seat_param) && matches!(lhs.node, Expr::Bool(true)))
+                )
+            {
+                has_bit_req = true;
+            } else if let Expr::Binary { op, lhs, rhs } = &r.node
+                && let Some(cmp) = CmpOp::from_binop(*op)
+            {
+                let matched_c = if is_var(&lhs.node, seat_param) && cmp == CmpOp::Lt {
+                    eval_const_from_params(&rhs.node, params, None)
+                } else if is_var(&rhs.node, seat_param) && cmp == CmpOp::Gt {
+                    eval_const_from_params(&lhs.node, params, None)
+                } else {
+                    None
+                };
+                let Some(c) = matched_c else {
+                    return Ok(None);
+                };
+                if let Some((prev_c, _)) = bound_cap
+                    && prev_c != c
+                {
+                    return Ok(None);
+                }
+                bound_cap = Some((c, r.span));
+            } else {
+                return Ok(None);
+            }
+        }
+        let (Some((cap, _)), true, true, true) = (bound_cap, has_bit_req, has_clear, has_reply)
+        else {
+            return Ok(None);
+        };
+        cap
+    };
+
+    // Invariants must be empty OR contain ONLY `popcount(state) <= cap`.
     let mut inv_conjuncts = Vec::new();
     for inv in &spec.invariants {
         flatten_and(inv, &mut inv_conjuncts);
@@ -2668,8 +2690,7 @@ fn match_seats_machine(
             matches!(e, Expr::Popcount(inner) if is_var(&inner.node, state_name))
         };
         let is_cap_const = |e: &Expr| {
-            eval_const_from_params(e, params, None)
-                .is_some_and(|v| v == rcap || (rcap == bitset_width && v == bitset_width))
+            eval_const_from_params(e, params, None).is_some_and(|v| v == rcap)
         };
         if is_var_cmp(&inv.node, is_popcount_state, is_cap_const) != Some(CmpOp::Le) {
             return Ok(None);
@@ -2689,6 +2710,10 @@ fn match_seats_machine(
                 "seats capacity ({rcap}) must satisfy 1 <= cap <= min({MAX_SEATS_CAP}, bitset width {bitset_width})"
             ),
         });
+    }
+    // Require exact `cap == bitset_width` so lowering never silently tightens `machineDomain`.
+    if rcap != bitset_width {
+        return Ok(None);
     }
     Ok(Some(rcap))
 }
@@ -2753,9 +2778,17 @@ fn match_ledger_machine(
 
     for stmt in &h.body {
         match stmt {
-            HandlerStmt::Require(e) => flatten_and(e, &mut reqs),
+            HandlerStmt::Require(e) => {
+                if has_ok_unit {
+                    return Ok(None);
+                }
+                flatten_and(e, &mut reqs);
+            }
             HandlerStmt::Pick { .. } => return Ok(None),
             HandlerStmt::Next { target, value, .. } => {
+                if has_ok_unit {
+                    return Ok(None);
+                }
                 let LValue::Index { array, index, .. } = target else {
                     return Ok(None);
                 };

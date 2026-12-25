@@ -5,7 +5,10 @@ use crate::ast::{
     PickTiePolicy, PureSpec, PureTiePolicy, ReplyKind, SpecError, SpecFile, Spanned, TopItem,
     TypeExpr,
 };
-use crate::checker::{CmpOp, LoweredSpec, MachineTask, PureTask, TiePolicy};
+use crate::checker::{
+    BudgetSpec, CmpOp, DEFAULT_MACHINE_BUDGET, DEFAULT_PURE_BUDGET, LoweredSpec, MachineTask,
+    PureTask, TiePolicy,
+};
 use crate::lean_emit::{LinearCostBound, emit_challenge_lean, emit_wrela_spec_lean};
 use crate::sha256::{BehaviorId, DeployId, Hasher};
 
@@ -94,40 +97,69 @@ pub fn canonicalize_behavior(file: &SpecFile) -> String {
     out
 }
 
-/// Serializes all deployment/budget constraints canonically, strictly excluding
-/// comments, whitespace, and `label` strings.
+/// Serializes the effective deployment/budget constraint canonically from the
+/// normalized `BudgetSpec`, strictly excluding comments, whitespace, and `label` strings.
+///
+/// Equivalent expressions (e.g. `0 * len(xs) + 100` vs `100`, or omitted vs explicit
+/// default budget) serialize identically and produce the same `DeployId`.
+/// When a `PureSpec` declares more than one `Array<U64>` input, non-zero slope terms
+/// preserve `len(<ident>)` so budgets referencing distinct input arrays never collide.
 pub fn canonicalize_deploy(file: &SpecFile) -> String {
-    let mut out = String::new();
-    let mut budgets: Vec<&LinearExpr> = Vec::new();
+    let mut default_budget: Option<BudgetSpec> = None;
+    let mut explicit_budget: Option<&LinearExpr> = None;
+    let mut pure_array_count = 0usize;
+
     for item in &file.items {
         match item {
             TopItem::Pure(p) => {
-                for b in &p.budgets {
-                    budgets.push(&b.expr);
+                pure_array_count = p
+                    .inputs
+                    .iter()
+                    .filter(|inp| matches!(inp.ty.node, TypeExpr::ArrayU64 { .. }))
+                    .count();
+                default_budget = Some(DEFAULT_PURE_BUDGET);
+                if let Some(b) = p.budgets.last() {
+                    explicit_budget = Some(&b.expr);
                 }
             }
             TopItem::Machine(m) => {
-                for b in &m.budgets {
-                    budgets.push(&b.expr);
+                default_budget = Some(DEFAULT_MACHINE_BUDGET);
+                if let Some(b) = m.budgets.last() {
+                    explicit_budget = Some(&b.expr);
                 }
             }
             TopItem::Deploy(d) => {
-                for b in &d.budgets {
-                    budgets.push(&b.expr);
+                if let Some(b) = d.budgets.last() {
+                    explicit_budget = Some(&b.expr);
                 }
             }
         }
     }
-    if budgets.is_empty() {
-        out.push_str("deploy none\n");
+
+    let effective = match (explicit_budget, default_budget) {
+        (Some(b), _) => BudgetSpec {
+            max_steps_per_n: b.per_n,
+            max_steps_const: b.constant,
+        },
+        (None, Some(def)) => def,
+        (None, None) => return "deploy none\n".to_string(),
+    };
+
+    if effective.max_steps_per_n == 0 {
+        format!("budget steps <= {}\n", effective.max_steps_const)
+    } else if pure_array_count > 1
+        && let Some(arr) = explicit_budget.and_then(|b| b.array_ident.as_ref())
+    {
+        format!(
+            "budget steps <= {}*len({})+{}\n",
+            effective.max_steps_per_n, arr.node, effective.max_steps_const
+        )
     } else {
-        for b in budgets {
-            out.push_str("budget steps <= ");
-            write_canonical_linear(&mut out, b);
-            out.push('\n');
-        }
+        format!(
+            "budget steps <= {}*n+{}\n",
+            effective.max_steps_per_n, effective.max_steps_const
+        )
     }
-    out
 }
 
 fn write_canonical_pure(out: &mut String, spec: &PureSpec) {
@@ -287,14 +319,6 @@ fn write_canonical_type(out: &mut String, ty: &TypeExpr) {
             write_canonical_dim(out, &width.node);
             out.push('>');
         }
-    }
-}
-
-fn write_canonical_linear(out: &mut String, linear: &LinearExpr) {
-    if let Some(ref arr) = linear.array_ident {
-        let _ = write!(out, "{}*len({})+{}", linear.per_n, arr.node, linear.constant);
-    } else {
-        let _ = write!(out, "{}", linear.constant);
     }
 }
 
@@ -475,8 +499,28 @@ fn render_pure_english(
     let _ = writeln!(out, "Tie-breaking: {tie_desc}.");
 
     render_budget_english(out, budgets);
-    out.push_str(
-        "Ambient constitutional guarantees (wrela_v1): deterministic total execution, non-vacuity verified, no silent overflow, flat-memory RV64IM ABI.\n",
+    let mut guarantees = vec!["deterministic total execution"];
+    if lowered.is_some() {
+        guarantees.push("non-vacuity verified");
+    } else {
+        guarantees.push(
+            "syntactic dead-guard checks passed (unlowered spec; formal Lean non-vacuity not generated)",
+        );
+    }
+    if !matches!(
+        lowered,
+        Some(LoweredSpec::Pure {
+            task: PureTask::SumMod64,
+            ..
+        })
+    ) {
+        guarantees.push("no silent overflow");
+    }
+    guarantees.push("flat-memory RV64IM ABI");
+    let _ = writeln!(
+        out,
+        "Ambient constitutional guarantees (wrela_v1): {}.",
+        guarantees.join(", ")
     );
 }
 
@@ -597,8 +641,26 @@ fn render_machine_english(
     }
 
     render_budget_english(out, budgets);
-    out.push_str(
-        "Ambient constitutional guarantees (wrela_v1): deterministic total execution, atomic rollback on rejection, non-vacuity verified, no silent overflow, durable state on acknowledgment.\n",
+    let mut guarantees = vec!["deterministic total execution", "atomic rollback on rejection"];
+    if lowered.is_some() {
+        guarantees.push("non-vacuity verified");
+    } else {
+        guarantees.push(
+            "syntactic dead-guard checks passed (unlowered spec; formal Lean non-vacuity not generated)",
+        );
+    }
+    guarantees.push("no silent overflow");
+    if spec
+        .states
+        .iter()
+        .any(|s| s.durability == Durability::Durable)
+    {
+        guarantees.push("durable state on acknowledgment");
+    }
+    let _ = writeln!(
+        out,
+        "Ambient constitutional guarantees (wrela_v1): {}.",
+        guarantees.join(", ")
     );
 }
 

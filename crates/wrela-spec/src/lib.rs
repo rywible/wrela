@@ -1660,4 +1660,342 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn stage3_hardening_budgets_seats_ledger_ascii_strings_deploy_norm_and_audit() {
+        // 1. Reject impossible zero budgets (`budget steps <= 0` and `0 * len(xs) + 0`).
+        for bad_budget in ["budget steps <= 0", "budget steps <= 0 * len(xs) + 0"] {
+            let src = format!(
+                "spec zero_b {{\n  input xs: Array<U64>[1..16]\n  output y: U64\n  ensure y == sum(xs)\n  {bad_budget}\n}}\n"
+            );
+            assert!(
+                matches!(check_source(&src, DEFAULTS), Err(SpecError::InvalidDomain { .. })),
+                "expected InvalidDomain for `{bad_budget}`"
+            );
+        }
+
+        // 2. Reject dual inline budget + deploy block targeting the same spec or machine.
+        let dual_pure = r#"
+            spec dual_p {
+              input xs: Array<U64>[1..16]
+              output y: U64
+              ensure y == sum(xs)
+              budget steps <= 10 * len(xs) + 10
+            }
+            deploy dual_p {
+              budget steps <= 20 * len(xs) + 20
+            }
+        "#;
+        assert!(matches!(
+            check_source(dual_pure, DEFAULTS),
+            Err(SpecError::Parse { ref message, .. }) if message.contains("both an inline 'budget'")
+        ));
+
+        let dual_machine = r#"
+            machine dual_m {
+              param cap: U64 = 8
+              state durable taken: Bitset<8> = 0
+              on reserve() -> Result<U64, Reject> {
+                pick s in 0..cap where !bit(taken, s) tie smallest
+                next taken = set_bit(taken, s)
+                reply ok(s)
+              }
+              on release(s: U64) -> Result<Unit, Reject> {
+                require s < cap
+                require bit(taken, s)
+                next taken = clear_bit(taken, s)
+                reply ok(())
+              }
+              budget steps <= 64
+            }
+            deploy dual_m {
+              budget steps <= 128
+            }
+        "#;
+        assert!(matches!(
+            check_source(dual_machine, DEFAULTS),
+            Err(SpecError::Parse { ref message, .. }) if message.contains("both an inline 'budget'")
+        ));
+
+        // 3. Seats with `cap < Bitset<N>` must NOT lower (do not silently tighten machineDomain).
+        let seats_narrow_cap = r#"
+            machine seats_narrow {
+              param cap: U64 = 12
+              state durable taken: Bitset<16> = 0
+              on reserve() -> Result<U64, Reject> {
+                pick s in 0..cap where !bit(taken, s) tie smallest
+                next taken = set_bit(taken, s)
+                reply ok(s)
+              }
+              on release(s: U64) -> Result<Unit, Reject> {
+                require s < cap
+                require bit(taken, s)
+                next taken = clear_bit(taken, s)
+                reply ok(())
+              }
+            }
+        "#;
+        assert_eq!(
+            check_source(seats_narrow_cap, DEFAULTS).unwrap().lowered,
+            None,
+            "seats with cap < bitset width must not lower to MachineTask::Seats"
+        );
+
+        // 4. Reversed seats handler order (release first, reserve second) must NOT lower.
+        let seats_reversed = r#"
+            machine seats_rev {
+              param cap: U64 = 16
+              state durable taken: Bitset<16> = 0
+              on release(s: U64) -> Result<Unit, Reject> {
+                require s < cap
+                require bit(taken, s)
+                next taken = clear_bit(taken, s)
+                reply ok(())
+              }
+              on reserve() -> Result<U64, Reject> {
+                pick s in 0..cap where !bit(taken, s) tie smallest
+                next taken = set_bit(taken, s)
+                reply ok(s)
+              }
+            }
+        "#;
+        assert_eq!(
+            check_source(seats_reversed, DEFAULTS).unwrap().lowered,
+            None,
+            "reversed seats handler order must not lower"
+        );
+
+        // 5. `reply` before `next`/`require` in seats (reserve & release) and ledger must NOT lower.
+        let seats_early_reply_res = r#"
+            machine s_early_res {
+              param cap: U64 = 16
+              state durable taken: Bitset<16> = 0
+              on reserve() -> Result<U64, Reject> {
+                pick s in 0..cap where !bit(taken, s) tie smallest
+                reply ok(s)
+                next taken = set_bit(taken, s)
+              }
+              on release(s: U64) -> Result<Unit, Reject> {
+                require s < cap
+                require bit(taken, s)
+                next taken = clear_bit(taken, s)
+                reply ok(())
+              }
+            }
+        "#;
+        assert_eq!(
+            check_source(seats_early_reply_res, DEFAULTS).unwrap().lowered,
+            None
+        );
+
+        let seats_early_reply_rel = r#"
+            machine s_early_rel {
+              param cap: U64 = 16
+              state durable taken: Bitset<16> = 0
+              on reserve() -> Result<U64, Reject> {
+                pick s in 0..cap where !bit(taken, s) tie smallest
+                next taken = set_bit(taken, s)
+                reply ok(s)
+              }
+              on release(s: U64) -> Result<Unit, Reject> {
+                require s < cap
+                next taken = clear_bit(taken, s)
+                reply ok(())
+                require bit(taken, s)
+              }
+            }
+        "#;
+        assert_eq!(
+            check_source(seats_early_reply_rel, DEFAULTS).unwrap().lowered,
+            None
+        );
+
+        let ledger_early_reply = r#"
+            machine l_early {
+              param accounts: U64 = 4
+              state durable bal: Array<U64>[4]
+              on transfer(src: U64, dst: U64, amt: U64) -> Result<Unit, Reject> {
+                require src < accounts
+                require dst < accounts
+                require src != dst
+                require amt <= bal[src]
+                require bal[dst] + amt >= bal[dst]
+                next bal[src] = bal[src] - amt
+                reply ok(())
+                next bal[dst] = bal[dst] + amt
+              }
+            }
+        "#;
+        assert_eq!(
+            check_source(ledger_early_reply, DEFAULTS).unwrap().lowered,
+            None
+        );
+
+        // 6. Non-ASCII UTF-8 inside string literals rejected with NonAsciiByte, while UTF-8 comments stay allowed.
+        let non_ascii_str = "spec s {\n  label \"café\"\n  input x: U64\n  output y: U64\n  ensure y == x\n}\n";
+        assert!(matches!(
+            check_source(non_ascii_str, DEFAULTS),
+            Err(SpecError::Lex {
+                kind: LexErrorKind::NonAsciiByte,
+                ..
+            })
+        ));
+        let utf8_comment_ok = "# λ ∀ ∃ café\n// another UTF-8 comment: ✓\nspec s {\n  label \"pure ASCII\"\n  input x: U64\n  output y: U64\n  ensure y == x\n}\n";
+        assert!(check_source(utf8_comment_ok, DEFAULTS).is_ok());
+
+        // 7. `canonicalize_deploy` normalizes `0 * len(xs) + 100` == `100` and omitted == explicit default.
+        let b_zero_slope = r#"
+            spec norm_demo {
+              input xs: Array<U64>[1..16]
+              output y: U64
+              ensure y == sum(xs)
+              budget steps <= 0 * len(xs) + 100
+            }
+        "#;
+        let b_const_only = r#"
+            spec norm_demo {
+              input xs: Array<U64>[1..16]
+              output y: U64
+              ensure y == sum(xs)
+              budget steps <= 100
+            }
+        "#;
+        let c_zs = check_source(b_zero_slope, DEFAULTS).unwrap();
+        let c_co = check_source(b_const_only, DEFAULTS).unwrap();
+        assert_eq!(c_zs.canonical_deploy, "budget steps <= 100\n");
+        assert_eq!(c_co.canonical_deploy, "budget steps <= 100\n");
+        assert_eq!(c_zs.deploy_id, c_co.deploy_id);
+        assert_eq!(c_zs.behavior_id, c_co.behavior_id);
+
+        let b_omitted = r#"
+            spec norm_def {
+              input xs: Array<U64>[1..16]
+              output y: U64
+              ensure y == sum(xs)
+            }
+        "#;
+        let b_explicit_def = r#"
+            spec norm_def {
+              input xs: Array<U64>[1..16]
+              output y: U64
+              ensure y == sum(xs)
+              budget steps <= 64 * len(xs) + 256
+            }
+        "#;
+        let c_om = check_source(b_omitted, DEFAULTS).unwrap();
+        let c_ex = check_source(b_explicit_def, DEFAULTS).unwrap();
+        assert_eq!(c_om.deploy_id, c_ex.deploy_id);
+
+        // 8. Accurate `english_audit` on unlowered specs, `SumMod64`, and ephemeral machines.
+        let unlowered = check_source(
+            "spec custom_add { input x: U64 output y: U64 ensure y == x + 1 }",
+            DEFAULTS,
+        )
+        .unwrap();
+        assert_eq!(unlowered.lowered, None);
+        assert!(!unlowered.english_audit.contains("non-vacuity verified"));
+        assert!(unlowered.english_audit.contains(
+            "syntactic dead-guard checks passed (unlowered spec; formal Lean non-vacuity not generated)"
+        ));
+
+        let sum_spec = check_source(
+            "spec s_wrap { input xs: Array<U64>[1..16] output y: U64 ensure y == sum(xs) }",
+            DEFAULTS,
+        )
+        .unwrap();
+        assert!(sum_spec.english_audit.contains("non-vacuity verified"));
+        assert!(
+            !sum_spec.english_audit.contains("no silent overflow"),
+            "SumMod64 audit must not claim 'no silent overflow': {}",
+            sum_spec.english_audit
+        );
+
+        let eph_machine = check_source(
+            r#"
+            machine eph_only {
+              state ephemeral counter: U64 = 0
+              on bump(v: U64) -> Result<Unit, Reject> {
+                require v < 100
+                next counter = v
+                reply ok(())
+              }
+            }
+            "#,
+            DEFAULTS,
+        )
+        .unwrap();
+        assert!(!eph_machine.english_audit.contains("durable state on acknowledgment"));
+        assert!(!eph_machine.english_audit.contains("non-vacuity verified"));
+        assert!(eph_machine.english_audit.contains(
+            "syntactic dead-guard checks passed (unlowered spec; formal Lean non-vacuity not generated)"
+        ));
+    }
+
+    #[test]
+    fn canonicalize_deploy_preserves_array_ident_for_multi_array_specs() {
+        let two_arr_a = r#"
+            spec two_arr_sum {
+              input a: Array<U64>[1..16]
+              input b: Array<U64>[1..32]
+              output y: U64
+              ensure y == sum(a) + sum(b)
+              budget steps <= 5 * len(a) + 10
+            }
+        "#;
+        let two_arr_b = r#"
+            spec two_arr_sum {
+              input a: Array<U64>[1..16]
+              input b: Array<U64>[1..32]
+              output y: U64
+              ensure y == sum(a) + sum(b)
+              budget steps <= 5 * len(b) + 10
+            }
+        "#;
+        let two_arr_zero_a = r#"
+            spec two_arr_sum {
+              input a: Array<U64>[1..16]
+              input b: Array<U64>[1..32]
+              output y: U64
+              ensure y == sum(a) + sum(b)
+              budget steps <= 0 * len(a) + 10
+            }
+        "#;
+        let two_arr_const = r#"
+            spec two_arr_sum {
+              input a: Array<U64>[1..16]
+              input b: Array<U64>[1..32]
+              output y: U64
+              ensure y == sum(a) + sum(b)
+              budget steps <= 10
+            }
+        "#;
+        let single_arr = r#"
+            spec one_arr_sum {
+              input a: Array<U64>[1..16]
+              output y: U64
+              ensure y == sum(a)
+              budget steps <= 5 * len(a) + 10
+            }
+        "#;
+
+        let ca = check_source(two_arr_a, DEFAULTS).unwrap();
+        let cb = check_source(two_arr_b, DEFAULTS).unwrap();
+        let cz = check_source(two_arr_zero_a, DEFAULTS).unwrap();
+        let cc = check_source(two_arr_const, DEFAULTS).unwrap();
+        let cs = check_source(single_arr, DEFAULTS).unwrap();
+
+        assert_eq!(ca.behavior_id, cb.behavior_id);
+        assert_eq!(ca.canonical_deploy, "budget steps <= 5*len(a)+10\n");
+        assert_eq!(cb.canonical_deploy, "budget steps <= 5*len(b)+10\n");
+        assert_ne!(
+            ca.deploy_id, cb.deploy_id,
+            "multi-array budgets 5*len(a)+10 and 5*len(b)+10 must have distinct DeployIds"
+        );
+
+        assert_eq!(cz.canonical_deploy, "budget steps <= 10\n");
+        assert_eq!(cc.canonical_deploy, "budget steps <= 10\n");
+        assert_eq!(cz.deploy_id, cc.deploy_id);
+
+        assert_eq!(cs.canonical_deploy, "budget steps <= 5*n+10\n");
+    }
 }

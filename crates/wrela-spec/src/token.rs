@@ -226,7 +226,7 @@ pub fn tokenize_bytes(bytes: &[u8]) -> Result<Vec<Token>, LexError> {
 }
 
 /// Tokenizes UTF-8 Wrela source according to `wrela/GRAMMAR.md`.
-/// Rejects any non-ASCII byte outside comments (`#` / `//`) and string literals.
+/// Rejects any non-ASCII byte outside comments (`#` / `//`).
 pub fn tokenize(source: &str) -> Result<Vec<Token>, LexError> {
     let mut lexer = Lexer::new(source);
     lexer.lex_all()
@@ -298,7 +298,7 @@ impl<'a> Lexer<'a> {
             span: Span::new(self.line, self.col, self.pos, ch.len_utf8()),
             kind: LexErrorKind::NonAsciiByte,
             message: format!(
-                "non-ASCII character '{}' (U+{:04X}) is not permitted outside comments or string literals",
+                "non-ASCII character '{}' (U+{:04X}) is not permitted outside comments",
                 ch, ch as u32
             ),
         }
@@ -623,53 +623,61 @@ impl<'a> Lexer<'a> {
 
         let mut value = String::new();
         loop {
-            let Some(ch) = self.advance_char() else {
+            let Some(b) = self.peek_byte() else {
                 return Err(LexError {
                     span: Span::new(start_line, start_col, start_pos, self.pos - start_pos),
                     kind: LexErrorKind::UnterminatedString,
                     message: "unterminated string literal".to_string(),
                 });
             };
-            match ch {
-                '"' => {
+            if !b.is_ascii() {
+                return Err(self.non_ascii_error());
+            }
+            self.advance_ascii();
+            match b {
+                b'"' => {
                     return Ok(Token {
                         kind: TokenKind::Str(value),
                         span: Span::new(start_line, start_col, start_pos, self.pos - start_pos),
                     });
                 }
-                '\n' | '\r' => {
+                b'\n' | b'\r' => {
                     return Err(LexError {
                         span: Span::new(start_line, start_col, start_pos, self.pos - start_pos),
                         kind: LexErrorKind::UnterminatedString,
                         message: "unescaped newline inside string literal".to_string(),
                     });
                 }
-                '\\' => {
+                b'\\' => {
                     let esc_line = self.line;
                     let esc_col = self.col;
                     let esc_pos = self.pos;
-                    let Some(esc) = self.advance_char() else {
+                    let Some(esc_b) = self.peek_byte() else {
                         return Err(LexError {
                             span: Span::new(start_line, start_col, start_pos, self.pos - start_pos),
                             kind: LexErrorKind::UnterminatedString,
                             message: "unterminated escape sequence in string literal".to_string(),
                         });
                     };
-                    match esc {
-                        '"' => value.push('"'),
-                        '\\' => value.push('\\'),
-                        'n' => value.push('\n'),
-                        't' => value.push('\t'),
+                    if !esc_b.is_ascii() {
+                        return Err(self.non_ascii_error());
+                    }
+                    self.advance_ascii();
+                    match esc_b {
+                        b'"' => value.push('"'),
+                        b'\\' => value.push('\\'),
+                        b'n' => value.push('\n'),
+                        b't' => value.push('\t'),
                         _ => {
                             return Err(LexError {
-                                span: Span::new(esc_line, esc_col, esc_pos, esc.len_utf8()),
+                                span: Span::new(esc_line, esc_col, esc_pos, 1),
                                 kind: LexErrorKind::InvalidEscape,
-                                message: format!("unsupported escape sequence '\\{esc}'"),
+                                message: format!("unsupported escape sequence '\\{}'", esc_b as char),
                             });
                         }
                     }
                 }
-                other => value.push(other),
+                other => value.push(other as char),
             }
         }
     }
