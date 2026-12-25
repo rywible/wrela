@@ -38,10 +38,11 @@ pub use shadow::{
 };
 pub use telemetry::{
     CostHeadroom, DEFAULT_TELEMETRY_MAX_SIZE_BYTES, DEFAULT_TELEMETRY_RETENTION_SECS,
-    HandlerMetrics, HandlerOutcomeKind, PrimaryTelemetryMeta, ReplayCapturePolicy,
-    TelemetryInitConfig, TelemetryPolicy, TelemetryPruneReport, TelemetrySink, TelemetryWriter,
-    enforce_telemetry_bounds, enforce_telemetry_bounds_at, nearest_rank_percentile,
-    read_replay_slice, read_zst_ndjson, telemetry_dir_size_bytes,
+    HandlerMetrics, HandlerOutcomeKind, MAX_IN_MEMORY_TELEMETRY_RECORDS, PrimaryTelemetryMeta,
+    ReplayCapturePolicy, TelemetryInitConfig, TelemetryPolicy, TelemetryPruneReport,
+    TelemetrySink, TelemetryWriter, enforce_telemetry_bounds, enforce_telemetry_bounds_at,
+    enforce_telemetry_bounds_at_with_cas, nearest_rank_percentile, prom_escape, read_replay_slice,
+    read_zst_ndjson, telemetry_dir_size_bytes, validate_telemetry_tree,
 };
 pub use topology::{
     FailureDomainPolicy, PlacementRule, TopologyBinding, TransportBinding, TransportKind,
@@ -213,6 +214,22 @@ impl CapabilityManifest {
         }
         Ok(requested)
     }
+
+    /// Validates that a remote `wrela_collector:<addr>` telemetry sink is authorized by
+    /// `allow_tcp_send=true` and strictly targets a loopback address.
+    pub fn validate_collector_addr(&self, addr: SocketAddr) -> Result<(), String> {
+        if !self.allow_tcp_send {
+            return Err(format!(
+                "wrela_collector sink '{addr}' requires capability allow_tcp_send=true"
+            ));
+        }
+        if !addr.ip().is_loopback() {
+            return Err(format!(
+                "refusing non-loopback wrela_collector address '{addr}'; only 127.0.0.1:* or [::1]:* is permitted"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Parses an address string and enforces strictly loopback IP (`127.0.0.1` or `::1`).
@@ -240,12 +257,20 @@ pub fn default_init_state(fields: &[StateFieldMeta]) -> Vec<u64> {
     state
 }
 
-/// Extracts only the `Durability::Durable` words in canonical field order.
+/// Extracts only the `Durability::Durable` words in canonical field order (bounds-checked
+/// so callers passing a short slice never panic).
 pub fn extract_durable_words(state: &[u64], fields: &[StateFieldMeta]) -> Vec<u64> {
     let mut out = Vec::new();
     for f in fields {
         if f.durability == Durability::Durable {
-            out.extend_from_slice(&state[f.offset..f.offset + f.word_count]);
+            let Some(end) = f.offset.checked_add(f.word_count) else {
+                continue;
+            };
+            if let Some(slice) = state.get(f.offset..end) {
+                out.extend_from_slice(slice);
+            } else if let Some(partial) = state.get(f.offset..) {
+                out.extend_from_slice(partial);
+            }
         }
     }
     out
@@ -536,26 +561,39 @@ fn validate_field_type_bounds(
     fields: &[StateFieldMeta],
     state: &[u64],
     domain_label: &str,
+    scrubber: &SecretScrubber,
+    word_offset: usize,
 ) -> Result<(), String> {
     for field in fields {
+        let Some(&w) = state.get(field.offset) else {
+            continue;
+        };
+        let is_secret = scrubber.is_secret_word(word_offset.saturating_add(field.offset))
+            || scrubber.is_secret_field_name(&field.name);
         match field.ty {
-            Type::Bitset { width } if width < 64 => {
-                let w = state[field.offset];
-                if (w >> width) != 0 {
+            Type::Bitset { width } if width < 64 && (w >> width) != 0 => {
+                if is_secret {
                     return Err(format!(
-                        "input 0x{w:x} for field '{}' violates {domain_label}: bit >= width ({width}) is set",
+                        "input {REDACTED_SECRET_MARKER} for field '{}' violates {domain_label}: bit >= width ({width}) is set",
                         field.name
                     ));
                 }
+                return Err(format!(
+                    "input 0x{w:x} for field '{}' violates {domain_label}: bit >= width ({width}) is set",
+                    field.name
+                ));
             }
-            Type::Bool => {
-                let w = state[field.offset];
-                if w > 1 {
+            Type::Bool if w > 1 => {
+                if is_secret {
                     return Err(format!(
-                        "input {w} for Bool field '{}' violates {domain_label}: expected 0 or 1",
+                        "input {REDACTED_SECRET_MARKER} for Bool field '{}' violates {domain_label}: expected 0 or 1",
                         field.name
                     ));
                 }
+                return Err(format!(
+                    "input {w} for Bool field '{}' violates {domain_label}: expected 0 or 1",
+                    field.name
+                ));
             }
             _ => {}
         }
@@ -568,6 +606,8 @@ fn validate_machine_domain(
     state: &[u64],
     domain_label: &str,
     scope_name: &str,
+    scrubber: &SecretScrubber,
+    word_offset: usize,
 ) -> Result<(), String> {
     if state.len() != m.state_word_count {
         return Err(format!(
@@ -588,7 +628,7 @@ fn validate_machine_domain(
             m.max_effects
         ));
     }
-    validate_field_type_bounds(&m.fields, state, domain_label)?;
+    validate_field_type_bounds(&m.fields, state, domain_label, scrubber, word_offset)?;
     for (idx, inv) in m.invariants.iter().enumerate() {
         let mut ctx = StateEvalCtx::new(&m.fields, state);
         if !ctx.eval_pred(inv, 0)? {
@@ -608,12 +648,24 @@ fn validate_machine_domain(
 ///   AND every child's `invariants` on its child slice plus `LoweredComposeSpec::invariants`
 ///   on the product state for `Compose`).
 pub fn validate_state_domain(lowered: &LoweredSpec, state: &[u64]) -> Result<(), String> {
+    validate_state_domain_with_scrubber(lowered, state, &SecretScrubber::new())
+}
+
+/// Variant of `validate_state_domain` redacting any Core #3 `secret` state word value to
+/// `"[REDACTED_SECRET]"` in diagnostic error messages.
+pub fn validate_state_domain_with_scrubber(
+    lowered: &LoweredSpec,
+    state: &[u64],
+    scrubber: &SecretScrubber,
+) -> Result<(), String> {
     match lowered {
         LoweredSpec::Pure(p) => Err(format!(
             "state domain validation requires a `machine` or `compose` specification; '{}' is a pure `spec`",
             p.name
         )),
-        LoweredSpec::Machine(m) => validate_machine_domain(m, state, "machineDomain", &m.name),
+        LoweredSpec::Machine(m) => {
+            validate_machine_domain(m, state, "machineDomain", &m.name, scrubber, 0)
+        }
         LoweredSpec::Compose(c) => {
             if state.len() != c.state_word_count {
                 return Err(format!(
@@ -641,7 +693,7 @@ pub fn validate_state_domain(lowered: &LoweredSpec, state: &[u64]) -> Result<(),
                     c.max_effects
                 ));
             }
-            validate_field_type_bounds(&c.flattened_fields, state, "composeDomain")?;
+            validate_field_type_bounds(&c.flattened_fields, state, "composeDomain", scrubber, 0)?;
             let mut offset = 0usize;
             for (child_idx, child) in c.children.iter().enumerate() {
                 let end = offset.checked_add(child.state_word_count).ok_or_else(|| {
@@ -659,7 +711,14 @@ pub fn validate_state_domain(lowered: &LoweredSpec, state: &[u64]) -> Result<(),
                     .map(String::as_str)
                     .unwrap_or(&child.name);
                 let scope = format!("{}.{alias}", c.name);
-                validate_machine_domain(child, &state[offset..end], "composeDomain", &scope)?;
+                validate_machine_domain(
+                    child,
+                    &state[offset..end],
+                    "composeDomain",
+                    &scope,
+                    scrubber,
+                    offset,
+                )?;
                 offset = end;
             }
             for (idx, inv) in c.invariants.iter().enumerate() {
@@ -866,10 +925,60 @@ pub struct ServeSummary {
     pub durable_seq: u64,
     pub final_state: Vec<u64>,
     pub telemetry_dir: Option<PathBuf>,
+    scrubber: SecretScrubber,
 }
 
 impl ServeSummary {
+    /// Serializes this summary to JSON, automatically redacting any Core #3 secret words
+    /// recorded by `ServeRuntime` while remaining identical for specs without secret fields.
     pub fn to_json(&self, responses: Option<&[JsonValue]>) -> JsonValue {
+        if self.scrubber.is_empty() {
+            let mut fields = vec![
+                ("spec", JsonValue::from(self.spec_name.as_str())),
+                ("behavior_id", JsonValue::Str(self.behavior_id.to_hex())),
+                ("receipt_id", JsonValue::Str(self.receipt_id.to_hex())),
+                ("kernel_id", JsonValue::Str(self.kernel_id.to_hex())),
+                ("verified", JsonValue::Bool(true)),
+                ("total_events", JsonValue::Uint(self.total_events)),
+                ("accepted_events", JsonValue::Uint(self.accepted_events)),
+                ("rejected_events", JsonValue::Uint(self.rejected_events)),
+                ("capability_denials", JsonValue::Uint(self.capability_denials)),
+                ("effects_dispatched", JsonValue::Uint(self.effects_dispatched)),
+                ("durable_seq", JsonValue::Uint(self.durable_seq)),
+                (
+                    "final_state",
+                    JsonValue::Array(self.final_state.iter().copied().map(JsonValue::Uint).collect()),
+                ),
+                (
+                    "telemetry_dir",
+                    match &self.telemetry_dir {
+                        Some(p) => JsonValue::Str(p.display().to_string()),
+                        None => JsonValue::Null,
+                    },
+                ),
+            ];
+            if let Some(resps) = responses {
+                fields.push(("responses", JsonValue::Array(resps.to_vec())));
+            }
+            return JsonValue::object(fields);
+        }
+        self.to_json_with_responses_scrubbed(responses, &self.scrubber)
+    }
+
+    /// Serializes this summary to JSON with all secret words in `final_state` redacted to
+    /// `"[REDACTED_SECRET]"` according to `scrubber` (merged with any runtime scrubber).
+    pub fn to_json_scrubbed(&self, scrubber: &SecretScrubber) -> JsonValue {
+        self.to_json_with_responses_scrubbed(None, scrubber)
+    }
+
+    /// Serializes this summary (with optional `responses`) to JSON after scrubbing `final_state`
+    /// and any secret JSON keys through `scrubber` (merged with any runtime scrubber).
+    pub fn to_json_with_responses_scrubbed(
+        &self,
+        responses: Option<&[JsonValue]>,
+        scrubber: &SecretScrubber,
+    ) -> JsonValue {
+        let effective = self.scrubber.merge(scrubber);
         let mut fields = vec![
             ("spec", JsonValue::from(self.spec_name.as_str())),
             ("behavior_id", JsonValue::Str(self.behavior_id.to_hex())),
@@ -882,10 +991,7 @@ impl ServeSummary {
             ("capability_denials", JsonValue::Uint(self.capability_denials)),
             ("effects_dispatched", JsonValue::Uint(self.effects_dispatched)),
             ("durable_seq", JsonValue::Uint(self.durable_seq)),
-            (
-                "final_state",
-                JsonValue::Array(self.final_state.iter().copied().map(JsonValue::Uint).collect()),
-            ),
+            ("final_state", effective.scrub_state_slice(&self.final_state)),
             (
                 "telemetry_dir",
                 match &self.telemetry_dir {
@@ -895,9 +1001,12 @@ impl ServeSummary {
             ),
         ];
         if let Some(resps) = responses {
-            fields.push(("responses", JsonValue::Array(resps.to_vec())));
+            fields.push((
+                "responses",
+                JsonValue::Array(resps.iter().map(|r| effective.scrub_json(r)).collect()),
+            ));
         }
-        JsonValue::object(fields)
+        effective.scrub_json(&JsonValue::object(fields))
     }
 }
 
@@ -1118,7 +1227,12 @@ impl ServeRuntime {
         }
 
         let cas_root = cas.root();
-        options.telemetry_policy.validate(cas_root)?;
+        options
+            .telemetry_policy
+            .validate_with_telemetry_dir(Some(cas_root), config.telemetry_dir.as_deref())?;
+        options
+            .telemetry_policy
+            .validate_collector_capability(manifest.allow_tcp_send)?;
 
         let verified = cas
             .resolve_verified_app_binary(checked.behavior_id, options.primary_receipt_id, kernel_id)
@@ -1156,6 +1270,22 @@ impl ServeRuntime {
             ));
         }
 
+        // Build primary secret scrubber BEFORE state domain validation so error diagnostics
+        // never print raw Core #3 secret words. Auto-populates from verified CAS `spec_digest`
+        // source, optional explicit `primary_source`, `CheckedSpec` AST/`v3_meta`/`arg_map`,
+        // and built-in secret state field names.
+        let mut scrubber = options.secret_scrubber;
+        let cas_source = verified
+            .receipt
+            .body
+            .spec_digest
+            .and_then(|dig| cas.get_verified_object(dig).ok())
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+        scrubber.add_from_checked_spec(&checked, cas_source.as_deref());
+        if let Some(ref src) = options.primary_source {
+            scrubber.add_from_checked_spec(&checked, Some(src.as_str()));
+        }
+
         let fields = checked.state_fields();
         let state_word_count = checked.lowered.state_word_count();
 
@@ -1170,7 +1300,7 @@ impl ServeRuntime {
                     }
                     let loaded = DurableStateFile::load_and_verify(sf, checked.behavior_id)?;
                     let restored = reconstruct_state_from_durable(&loaded.durable_words, fields)?;
-                    validate_state_domain(&checked.lowered, &restored)?;
+                    validate_state_domain_with_scrubber(&checked.lowered, &restored, &scrubber)?;
                     (restored, loaded.seq, false)
                 }
                 (Some(_), Some((_, false))) => {
@@ -1186,7 +1316,7 @@ impl ServeRuntime {
                         }
                         None => default_init_state(fields),
                     };
-                    validate_state_domain(&checked.lowered, &init)?;
+                    validate_state_domain_with_scrubber(&checked.lowered, &init, &scrubber)?;
                     (init, 0, true)
                 }
                 (None, None) => {
@@ -1202,7 +1332,7 @@ impl ServeRuntime {
                         }
                         None => default_init_state(fields),
                     };
-                    validate_state_domain(&checked.lowered, &init)?;
+                    validate_state_domain_with_scrubber(&checked.lowered, &init, &scrubber)?;
                     (init, 0, false)
                 }
                 _ => unreachable!("validated_state_file mirrors config.state_file"),
@@ -1221,12 +1351,6 @@ impl ServeRuntime {
                     canon_sf.display()
                 ));
             }
-        }
-
-        // Build primary secret scrubber from explicit indices + optional `.wrela` source scan.
-        let mut scrubber = options.secret_scrubber;
-        if let Some(ref src) = options.primary_source {
-            scrubber.add_from_wrela_source(src, fields, checked.handlers());
         }
 
         // Load all verified `CAPTURE_ONLY` shadow instances with strictly disjoint state buffers.
@@ -1262,6 +1386,8 @@ impl ServeRuntime {
             let shadows_meta = shadows.manifests_json();
             Some(TelemetryWriter::initialize(TelemetryInitConfig {
                 dir: tdir.clone(),
+                cas_root: Some(cas_root),
+                allow_collector_tcp: manifest.allow_tcp_send,
                 run_id,
                 started_unix_secs: now_secs,
                 policy: options.telemetry_policy.clone(),
@@ -1390,9 +1516,14 @@ impl ServeRuntime {
     }
 
     /// Updates `deploy telemetry` bounds (`retention_secs`, `max_size_bytes`, `replays`, `sink`)
-    /// after validating sink paths against `.cas/` overlap, and refreshes `runs/<run_id>.json`.
+    /// after validating sink paths against `.cas/` and `--telemetry-dir` overlap and gating
+    /// `wrela_collector` on `CapabilityManifest`, then refreshes `runs/<run_id>.json`.
     pub fn set_telemetry_policy(&mut self, policy: TelemetryPolicy) -> Result<(), String> {
-        policy.validate(&self.cas_root)?;
+        policy.validate_with_telemetry_dir(
+            Some(&self.cas_root),
+            self.telemetry_dir.as_deref(),
+        )?;
+        policy.validate_collector_capability(self.manifest.allow_tcp_send)?;
         self.telemetry_policy = policy.clone();
         if let Some(ref mut tel) = self.telemetry {
             tel.set_policy(policy);
@@ -1434,15 +1565,28 @@ impl ServeRuntime {
         Ok(Some(tel.flush()?))
     }
 
+    /// Deterministic variant of `flush_telemetry` evaluated at an explicit `now` timestamp.
+    pub fn flush_telemetry_at(
+        &mut self,
+        now: SystemTime,
+    ) -> Result<Option<TelemetryPruneReport>, String> {
+        let Some(ref mut tel) = self.telemetry else {
+            return Ok(None);
+        };
+        Ok(Some(tel.flush_at(now)?))
+    }
+
     /// Enforces `TelemetryPolicy` bounds immediately on the configured telemetry directory.
     pub fn enforce_telemetry_bounds_now(&self) -> Result<Option<TelemetryPruneReport>, String> {
         let Some(ref tel) = self.telemetry else {
             return Ok(None);
         };
-        Ok(Some(enforce_telemetry_bounds(
+        Ok(Some(enforce_telemetry_bounds_at_with_cas(
             tel.dir(),
             &self.telemetry_policy,
+            SystemTime::now(),
             Some(tel.run_id()),
+            Some(&self.cas_root),
         )?))
     }
 
@@ -1468,6 +1612,7 @@ impl ServeRuntime {
             durable_seq: self.seq,
             final_state: self.state.clone(),
             telemetry_dir: self.telemetry_dir.clone(),
+            scrubber: self.scrubber.clone(),
         }
     }
 
@@ -1814,6 +1959,11 @@ impl ServeRuntime {
             if !self.adapters.is_empty() {
                 let receipts = self.adapters.dispatch_ordered(&pending_effects)?;
                 self.all_adapter_receipts.extend(receipts.iter().cloned());
+                if self.all_adapter_receipts.len() > MAX_IN_MEMORY_TELEMETRY_RECORDS {
+                    let excess =
+                        self.all_adapter_receipts.len() - MAX_IN_MEMORY_TELEMETRY_RECORDS;
+                    self.all_adapter_receipts.drain(0..excess);
+                }
                 self.last_adapter_receipts = receipts;
             }
             self.effects_dispatched += pending_effects.len() as u64;
@@ -1880,6 +2030,10 @@ impl ServeRuntime {
             let step = self.shadows.run_step(&snap);
             self.last_shadow_diffs = step.diffs.clone();
             self.all_shadow_diffs.extend(step.diffs.iter().cloned());
+            if self.all_shadow_diffs.len() > MAX_IN_MEMORY_TELEMETRY_RECORDS {
+                let excess = self.all_shadow_diffs.len() - MAX_IN_MEMORY_TELEMETRY_RECORDS;
+                self.all_shadow_diffs.drain(0..excess);
+            }
             Some(step)
         } else {
             None
@@ -1919,6 +2073,7 @@ impl ServeRuntime {
             .replays
             .should_capture(any_diverged, rejected_or_denied)
         {
+            let now_secs = telemetry::unix_now_secs();
             let entropy_seed = ctx.explicit_entropy_seed.unwrap_or_else(|| {
                 derive_deterministic_seed(
                     self.checked.behavior_id,
@@ -1927,52 +2082,61 @@ impl ServeRuntime {
                     ctx.args,
                 )
             });
-            let redacted_indices: Vec<JsonValue> = union_scrubber
-                .secret_word_indices()
+            let redacted_word_indices: Vec<JsonValue> = (0..ctx.pre_state.len())
+                .filter(|&idx| union_scrubber.is_secret_word(idx))
+                .map(JsonValue::from)
+                .collect();
+            let redacted_arg_indices: Vec<JsonValue> = union_scrubber
+                .redacted_arg_indices_for_handler(ctx.cmd, ctx.handler_name, ctx.handler_arity)
                 .into_iter()
                 .map(JsonValue::from)
                 .collect();
+            let scrubbed_args = union_scrubber.scrub_event_args_for_handler(
+                ctx.cmd,
+                ctx.handler_name,
+                &ctx.args,
+                ctx.handler_arity,
+            );
+            let primary_outcome = JsonValue::object(vec![
+                ("decision", JsonValue::from(ctx.primary_decision)),
+                ("status", JsonValue::Uint(ctx.primary_status)),
+                ("reply", JsonValue::Uint(ctx.primary_reply)),
+                ("durable_seq", JsonValue::Uint(self.seq)),
+                (
+                    "effects",
+                    JsonValue::Array(
+                        ctx.primary_effects
+                            .iter()
+                            .map(CapturedEffect::to_json)
+                            .collect(),
+                    ),
+                ),
+                ("post_state", union_scrubber.scrub_state_slice(&self.state)),
+            ]);
             let replay_slice = union_scrubber.scrub_json(&JsonValue::object(vec![
                 ("schema_version", JsonValue::Uint(1)),
+                ("spec_name", JsonValue::from(self.checked.name())),
                 (
                     "behavior_id",
                     JsonValue::Str(self.checked.behavior_id.to_hex()),
                 ),
+                ("receipt_id", JsonValue::Str(self.receipt_id.to_hex())),
                 ("deploy_id", JsonValue::Str(self.checked.deploy_id.to_hex())),
                 ("kernel_id", JsonValue::Str(self.kernel_id.to_hex())),
+                ("timestamp_unix_secs", JsonValue::Uint(now_secs)),
                 ("entropy_seed", JsonValue::Uint(entropy_seed)),
                 ("steps", JsonValue::Uint(1)),
                 ("pre_state", union_scrubber.scrub_state_slice(ctx.pre_state)),
                 (
-                    "event",
-                    JsonValue::object(vec![
+                    "events",
+                    JsonValue::Array(vec![JsonValue::object(vec![
                         ("cmd", JsonValue::Uint(ctx.cmd)),
                         ("handler", JsonValue::from(ctx.handler_name)),
-                        (
-                            "args",
-                            union_scrubber.scrub_event_args(ctx.cmd, &ctx.args, ctx.handler_arity),
-                        ),
-                    ]),
+                        ("args", scrubbed_args),
+                        ("recorded", primary_outcome.clone()),
+                    ])]),
                 ),
-                (
-                    "primary_outcome",
-                    JsonValue::object(vec![
-                        ("decision", JsonValue::from(ctx.primary_decision)),
-                        ("status", JsonValue::Uint(ctx.primary_status)),
-                        ("reply", JsonValue::Uint(ctx.primary_reply)),
-                        ("durable_seq", JsonValue::Uint(self.seq)),
-                        (
-                            "effects",
-                            JsonValue::Array(
-                                ctx.primary_effects
-                                    .iter()
-                                    .map(CapturedEffect::to_json)
-                                    .collect(),
-                            ),
-                        ),
-                        ("post_state", union_scrubber.scrub_state_slice(&self.state)),
-                    ]),
-                ),
+                ("primary_outcome", primary_outcome),
                 (
                     "shadow_outcomes",
                     JsonValue::Array(
@@ -1982,7 +2146,14 @@ impl ServeRuntime {
                     ),
                 ),
                 ("diverged", JsonValue::Bool(any_diverged)),
-                ("redacted_word_indices", JsonValue::Array(redacted_indices)),
+                (
+                    "redacted_word_indices",
+                    JsonValue::Array(redacted_word_indices),
+                ),
+                (
+                    "redacted_arg_indices",
+                    JsonValue::Array(redacted_arg_indices),
+                ),
             ]));
             let _ = tel.write_replay_slice(&replay_slice)?;
         }
@@ -2209,29 +2380,7 @@ fn validate_serve_dir_path(
     if path.as_os_str().is_empty() {
         return Err(format!("invalid empty {label} path"));
     }
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(format!(
-                    "refusing symlink for {label} {}",
-                    path.display()
-                ));
-            }
-            if !meta.file_type().is_dir() {
-                return Err(format!(
-                    "refusing non-directory path for {label} {}",
-                    path.display()
-                ));
-            }
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(format!(
-                "failed to inspect {label} {}: {e}",
-                path.display()
-            ));
-        }
-    }
+    validate_telemetry_tree(path, Some(cas_root))?;
     reject_path_overlapping_cas(path, label, cas_root, true)
 }
 

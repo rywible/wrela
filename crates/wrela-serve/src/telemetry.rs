@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use wrela_gate::cas::atomic_write;
 use wrela_gate::json::{JsonValue, parse_json};
 use wrela_gate::kernel_id::KernelId;
-use wrela_gate::scratch::reject_path_overlapping_cas;
+use wrela_gate::scratch::{canonicalize_with_existing_ancestor, reject_path_overlapping_cas};
 use wrela_gate::zstd_codec::{maybe_decompress_zstd, zstd_compress};
 use wrela_spec::{BehaviorId, BudgetExpr, CostBound, CostVec, DeployId, Digest, sha256};
 
@@ -37,6 +37,14 @@ pub const DEFAULT_TELEMETRY_MAX_SIZE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Maximum per-handler latency samples retained in memory for exact nearest-rank p50/p99.
 const MAX_LATENCY_SAMPLES: usize = 4096;
+
+/// Maximum latency/fsync samples serialized per handler into `metrics.zst` so `wrela-obs`
+/// computes exact cross-run percentiles while keeping ring files bounded.
+const MAX_SERIALIZED_SAMPLES: usize = 256;
+
+/// Maximum telemetry records retained in memory per ring buffer (`prior_*`, `run_shadow_diffs`,
+/// `replay_digests`) to prevent unbounded RAM growth.
+pub const MAX_IN_MEMORY_TELEMETRY_RECORDS: usize = 4096;
 
 /// Short timeout applied to optional remote `wrela_collector:<addr>` TCP pushes.
 const COLLECTOR_TCP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -131,17 +139,45 @@ impl TelemetrySink {
         }
     }
 
-    /// Validates any file-backed sink path against symlinks and `.cas/` overlap.
+    /// Validates any file-backed sink path against symlinks and `.cas/` overlap (and enforces
+    /// loopback-only addressing for `wrela_collector`).
     pub fn validate_paths(&self, cas_root: &Path) -> Result<(), String> {
+        self.validate_paths_with_telemetry_dir(Some(cas_root), None)
+    }
+
+    /// Validates any file-backed sink path against symlinks, `.cas/` overlap, AND
+    /// `--telemetry-dir` overlap, plus loopback-only addressing for `wrela_collector`.
+    pub fn validate_paths_with_telemetry_dir(
+        &self,
+        cas_root: Option<&Path>,
+        telemetry_dir: Option<&Path>,
+    ) -> Result<(), String> {
         match self {
-            Self::LocalRing | Self::WrelaCollector(_) => Ok(()),
-            Self::OtlpFile(p) => validate_sink_file_path(p, "otlp_file sink", cas_root),
-            Self::PrometheusFile(p) => validate_sink_file_path(p, "prometheus_file sink", cas_root),
+            Self::LocalRing => Ok(()),
+            Self::WrelaCollector(addr) => {
+                if !addr.ip().is_loopback() {
+                    return Err(format!(
+                        "refusing non-loopback wrela_collector address '{addr}'; only 127.0.0.1:* or [::1]:* is permitted"
+                    ));
+                }
+                Ok(())
+            }
+            Self::OtlpFile(p) => {
+                validate_sink_file_path(p, "otlp_file sink", cas_root, telemetry_dir)
+            }
+            Self::PrometheusFile(p) => {
+                validate_sink_file_path(p, "prometheus_file sink", cas_root, telemetry_dir)
+            }
         }
     }
 }
 
-fn validate_sink_file_path(path: &Path, label: &str, cas_root: &Path) -> Result<(), String> {
+fn validate_sink_file_path(
+    path: &Path,
+    label: &str,
+    cas_root: Option<&Path>,
+    telemetry_dir: Option<&Path>,
+) -> Result<(), String> {
     if path.as_os_str().is_empty() || path.file_name().is_none() {
         return Err(format!(
             "invalid {label} path '{}' (must be a regular file path)",
@@ -165,7 +201,21 @@ fn validate_sink_file_path(path: &Path, label: &str, cas_root: &Path) -> Result<
             return Err(format!("failed to inspect {label} {}: {e}", path.display()));
         }
     }
-    let _ = reject_path_overlapping_cas(path, label, cas_root, false)?;
+    let canon_sink = if let Some(cas) = cas_root {
+        reject_path_overlapping_cas(path, label, cas, false)?
+    } else {
+        canonicalize_with_existing_ancestor(path)?
+    };
+    if let Some(tdir) = telemetry_dir {
+        let canon_tdir = canonicalize_with_existing_ancestor(tdir)?;
+        if canon_sink == canon_tdir || canon_sink.starts_with(&canon_tdir) {
+            return Err(format!(
+                "refusing {label} '{}' overlapping --telemetry-dir '{}'",
+                path.display(),
+                tdir.display()
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -192,6 +242,33 @@ impl Default for TelemetryPolicy {
 impl TelemetryPolicy {
     pub fn validate(&self, cas_root: &Path) -> Result<(), String> {
         self.sink.validate_paths(cas_root)
+    }
+
+    pub fn validate_with_telemetry_dir(
+        &self,
+        cas_root: Option<&Path>,
+        telemetry_dir: Option<&Path>,
+    ) -> Result<(), String> {
+        self.sink
+            .validate_paths_with_telemetry_dir(cas_root, telemetry_dir)
+    }
+
+    /// Gates `TelemetrySink::WrelaCollector(addr)` on capability authorization (`allow_tcp_send`)
+    /// and strict loopback addressing.
+    pub fn validate_collector_capability(&self, allow_tcp_send: bool) -> Result<(), String> {
+        if let TelemetrySink::WrelaCollector(addr) = self.sink {
+            if !allow_tcp_send {
+                return Err(format!(
+                    "wrela_collector sink '{addr}' requires capability allow_tcp_send=true"
+                ));
+            }
+            if !addr.ip().is_loopback() {
+                return Err(format!(
+                    "refusing non-loopback wrela_collector address '{addr}'; only 127.0.0.1:* or [::1]:* is permitted"
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub fn to_json(&self) -> JsonValue {
@@ -289,6 +366,17 @@ impl CostHeadroom {
         }
     }
 
+    /// 4-axis `{alu, mem, branch, mul_div, total}` cost bound JSON matching `wrela-obs`.
+    pub fn cost_bound_json(&self) -> JsonValue {
+        JsonValue::object(vec![
+            ("alu", JsonValue::Uint(self.bound_at_n.alu)),
+            ("mem", JsonValue::Uint(self.bound_at_n.mem)),
+            ("branch", JsonValue::Uint(self.bound_at_n.branch)),
+            ("mul_div", JsonValue::Uint(self.bound_at_n.mul_div)),
+            ("total", JsonValue::Uint(self.bound_total_steps)),
+        ])
+    }
+
     pub fn to_json(&self) -> JsonValue {
         JsonValue::object(vec![
             ("representative_n", JsonValue::Uint(self.representative_n)),
@@ -309,6 +397,7 @@ impl CostHeadroom {
                     ("mem", JsonValue::Uint(self.bound_at_n.mem)),
                     ("branch", JsonValue::Uint(self.bound_at_n.branch)),
                     ("mul_div", JsonValue::Uint(self.bound_at_n.mul_div)),
+                    ("total", JsonValue::Uint(self.bound_total_steps)),
                     ("total_steps", JsonValue::Uint(self.bound_total_steps)),
                 ]),
             ),
@@ -402,6 +491,19 @@ impl HandlerMetrics {
     pub fn fsync_p99_us(&self) -> u64 {
         nearest_rank_percentile(&self.fsync_latencies_us, 99)
     }
+
+    pub fn latency_samples_bounded(&self) -> &[u64] {
+        let start = self.latencies_us.len().saturating_sub(MAX_SERIALIZED_SAMPLES);
+        &self.latencies_us[start..]
+    }
+
+    pub fn fsync_samples_bounded(&self) -> &[u64] {
+        let start = self
+            .fsync_latencies_us
+            .len()
+            .saturating_sub(MAX_SERIALIZED_SAMPLES);
+        &self.fsync_latencies_us[start..]
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -441,9 +543,147 @@ pub struct TelemetryPruneReport {
     pub within_cap: bool,
 }
 
-/// Computes the total regular-file byte size of `dir` recursively (skipping `.tmp` files).
+/// Validates that `path` is not a symlink, is a directory if it exists, and (when `cas_root`
+/// is supplied) does not overlap `.cas/`. Returns `Ok(true)` if the directory exists.
+pub(crate) fn validate_no_symlink_dir(
+    path: &Path,
+    label: &str,
+    cas_root: Option<&Path>,
+) -> Result<bool, String> {
+    if path.as_os_str().is_empty() {
+        return Err(format!("invalid empty {label} path"));
+    }
+    let exists = match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(format!("refusing symlink for {label} {}", path.display()));
+            }
+            if !meta.file_type().is_dir() {
+                return Err(format!(
+                    "refusing non-directory path for {label} {}",
+                    path.display()
+                ));
+            }
+            true
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => false,
+        Err(e) => {
+            return Err(format!("failed to inspect {label} {}: {e}", path.display()));
+        }
+    };
+    if let Some(cas) = cas_root {
+        let _ = reject_path_overlapping_cas(path, label, cas, true)?;
+    }
+    Ok(exists)
+}
+
+/// Validates that `path` is not a symlink, is a regular file if it exists, and (when `cas_root`
+/// is supplied) does not overlap `.cas/`. Returns `Ok(true)` if the regular file exists.
+pub(crate) fn validate_no_symlink_file(
+    path: &Path,
+    label: &str,
+    cas_root: Option<&Path>,
+) -> Result<bool, String> {
+    if path.as_os_str().is_empty() || path.file_name().is_none() {
+        return Err(format!(
+            "invalid {label} path '{}' (must be a regular file path)",
+            path.display()
+        ));
+    }
+    let exists = match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(format!("refusing symlink for {label} {}", path.display()));
+            }
+            if !meta.file_type().is_file() {
+                return Err(format!(
+                    "refusing non-regular file for {label} {}",
+                    path.display()
+                ));
+            }
+            true
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => false,
+        Err(e) => {
+            return Err(format!("failed to inspect {label} {}: {e}", path.display()));
+        }
+    };
+    if let Some(cas) = cas_root {
+        let _ = reject_path_overlapping_cas(path, label, cas, false)?;
+    }
+    Ok(exists)
+}
+
+/// Validates `telemetry_dir` AND every child path (`runs/`, `replays/`, `metrics.zst`,
+/// `shadow_diffs.zst`, and every entry beneath `telemetry_dir`) via `fs::symlink_metadata`
+/// (strictly refusing symlinks!) and optional `.cas/` overlap rejection.
+pub fn validate_telemetry_tree(
+    telemetry_dir: &Path,
+    cas_root: Option<&Path>,
+) -> Result<(), String> {
+    let exists = validate_no_symlink_dir(telemetry_dir, "--telemetry-dir", cas_root)?;
+    if !exists {
+        return Ok(());
+    }
+
+    let _ = validate_no_symlink_dir(
+        &telemetry_dir.join("runs"),
+        "telemetry runs directory",
+        cas_root,
+    )?;
+    let _ = validate_no_symlink_dir(
+        &telemetry_dir.join("replays"),
+        "telemetry replays directory",
+        cas_root,
+    )?;
+    let _ = validate_no_symlink_file(
+        &telemetry_dir.join("metrics.zst"),
+        "telemetry metrics.zst",
+        cas_root,
+    )?;
+    let _ = validate_no_symlink_file(
+        &telemetry_dir.join("shadow_diffs.zst"),
+        "telemetry shadow_diffs.zst",
+        cas_root,
+    )?;
+
+    let mut stack = vec![telemetry_dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let entries = fs::read_dir(&cur)
+            .map_err(|e| format!("failed to read telemetry dir {}: {e}", cur.display()))?;
+        for entry_res in entries {
+            let entry = entry_res
+                .map_err(|e| format!("failed to read entry in {}: {e}", cur.display()))?;
+            let path = entry.path();
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(format!("failed to stat {}: {e}", path.display()));
+                }
+            };
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing symlink in telemetry directory: {}",
+                    path.display()
+                ));
+            }
+            let is_dir = meta.file_type().is_dir();
+            if let Some(cas) = cas_root {
+                let _ = reject_path_overlapping_cas(&path, "telemetry entry", cas, is_dir)?;
+            }
+            if is_dir {
+                stack.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Computes the total regular-file byte size of `dir` recursively (skipping `.tmp` files)
+/// while strictly refusing symlinks anywhere beneath `dir`.
 pub fn telemetry_dir_size_bytes(dir: &Path) -> Result<u64, String> {
-    if !dir.exists() {
+    if !validate_no_symlink_dir(dir, "--telemetry-dir", None)? {
         return Ok(0);
     }
     let mut total = 0u64;
@@ -463,7 +703,10 @@ pub fn telemetry_dir_size_bytes(dir: &Path) -> Result<u64, String> {
                 }
             };
             if meta.file_type().is_symlink() {
-                continue;
+                return Err(format!(
+                    "refusing symlink in telemetry directory: {}",
+                    path.display()
+                ));
             }
             if meta.file_type().is_dir() {
                 stack.push(path);
@@ -489,8 +732,9 @@ struct PrunableFile {
 fn collect_dir_files(
     dir: &Path,
     protected_file_name: Option<&str>,
+    cas_root: Option<&Path>,
 ) -> Result<Vec<PrunableFile>, String> {
-    if !dir.is_dir() {
+    if !validate_no_symlink_dir(dir, "telemetry subdirectory", cas_root)? {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
@@ -505,6 +749,16 @@ fn collect_dir_files(
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
             Err(e) => return Err(format!("failed to stat {}: {e}", path.display())),
         };
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing symlink in telemetry directory: {}",
+                path.display()
+            ));
+        }
+        if let Some(cas) = cas_root {
+            let _ =
+                reject_path_overlapping_cas(&path, "telemetry entry", cas, meta.file_type().is_dir())?;
+        }
         if !meta.file_type().is_file() {
             continue;
         }
@@ -525,6 +779,54 @@ fn collect_dir_files(
     Ok(out)
 }
 
+fn extract_record_timestamp(val: &JsonValue) -> Option<u64> {
+    for key in [
+        "timestamp_unix_secs",
+        "timestamp_secs",
+        "ts_unix_secs",
+        "started_unix_secs",
+        "captured_unix_secs",
+        "unix_secs",
+    ] {
+        if let Some(ts) = val.get(key).and_then(JsonValue::as_u64) {
+            return Some(ts);
+        }
+    }
+    None
+}
+
+fn extract_file_json_timestamp(path: &Path) -> Option<u64> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    let decoded = maybe_decompress_zstd(&bytes).ok()?;
+    let text = std::str::from_utf8(&decoded).ok()?;
+    let val = parse_json(text).ok()?;
+    extract_record_timestamp(&val)
+}
+
+fn filter_expired_records(
+    records: &mut Vec<JsonValue>,
+    now_secs: u64,
+    retention_secs: u64,
+) -> usize {
+    let before = records.len();
+    records.retain(|rec| {
+        extract_record_timestamp(rec)
+            .is_none_or(|ts| now_secs.saturating_sub(ts) < retention_secs)
+    });
+    before - records.len()
+}
+
+fn cap_oldest<T>(buf: &mut Vec<T>, max_len: usize) {
+    if buf.len() > max_len {
+        let excess = buf.len() - max_len;
+        buf.drain(0..excess);
+    }
+}
+
 /// Enforces `deploy telemetry` TTL (`retention_secs`) and hard disk ceiling (`max_size_bytes`)
 /// under `telemetry_dir` relative to `SystemTime::now()`.
 pub fn enforce_telemetry_bounds(
@@ -532,7 +834,13 @@ pub fn enforce_telemetry_bounds(
     policy: &TelemetryPolicy,
     protected_run_id: Option<&str>,
 ) -> Result<TelemetryPruneReport, String> {
-    enforce_telemetry_bounds_at(telemetry_dir, policy, SystemTime::now(), protected_run_id)
+    enforce_telemetry_bounds_at_with_cas(
+        telemetry_dir,
+        policy,
+        SystemTime::now(),
+        protected_run_id,
+        None,
+    )
 }
 
 /// Deterministic variant of `enforce_telemetry_bounds` evaluated at an explicit `now` timestamp.
@@ -542,7 +850,20 @@ pub fn enforce_telemetry_bounds_at(
     now: SystemTime,
     protected_run_id: Option<&str>,
 ) -> Result<TelemetryPruneReport, String> {
-    if !telemetry_dir.exists() {
+    enforce_telemetry_bounds_at_with_cas(telemetry_dir, policy, now, protected_run_id, None)
+}
+
+/// Deterministic bounds enforcement additionally asserting that NO path inside `telemetry_dir`
+/// overlaps `cas_root` before any traversal, read, write, or deletion.
+pub fn enforce_telemetry_bounds_at_with_cas(
+    telemetry_dir: &Path,
+    policy: &TelemetryPolicy,
+    now: SystemTime,
+    protected_run_id: Option<&str>,
+    cas_root: Option<&Path>,
+) -> Result<TelemetryPruneReport, String> {
+    validate_telemetry_tree(telemetry_dir, cas_root)?;
+    if !validate_no_symlink_dir(telemetry_dir, "--telemetry-dir", cas_root)? {
         return Ok(TelemetryPruneReport {
             pruned_expired_files: 0,
             pruned_size_files: 0,
@@ -554,36 +875,30 @@ pub fn enforce_telemetry_bounds_at(
 
     let protected_run_file = protected_run_id.map(|id| format!("{id}.json"));
     let retention = Duration::from_secs(policy.retention_secs);
+    let now_secs = system_time_to_unix_secs(now);
 
     let mut pruned_expired_files = 0usize;
     let mut pruned_size_files = 0usize;
     let mut pruned_bytes = 0u64;
 
-    // Phase 1: Prune expired files past `retention_secs` across `replays/` and `runs/`.
-    let mut candidates = collect_dir_files(&telemetry_dir.join("replays"), None)?;
+    // Phase 1a: Prune expired files (`age >= retention_secs`) across `replays/` and `runs/`.
+    let mut candidates = collect_dir_files(&telemetry_dir.join("replays"), None, cas_root)?;
     candidates.extend(collect_dir_files(
         &telemetry_dir.join("runs"),
         protected_run_file.as_deref(),
+        cas_root,
     )?);
-    if protected_run_id.is_none() {
-        for zst_name in ["shadow_diffs.zst", "metrics.zst"] {
-            let p = telemetry_dir.join(zst_name);
-            if let Ok(meta) = fs::symlink_metadata(&p)
-                && meta.file_type().is_file()
-            {
-                candidates.push(PrunableFile {
-                    path: p,
-                    size: meta.len(),
-                    modified: meta.modified().unwrap_or(UNIX_EPOCH),
-                });
-            }
-        }
-    }
 
+    // Only `replays/` and non-protected `runs/` enter Phase 2 whole-file eviction.
+    // `metrics.zst` and `shadow_diffs.zst` are NEVER whole-file deleted in Phase 2; they are
+    // handled strictly by Phase 1 TTL expiration and Phase 3 ring-trimming.
     let mut surviving = Vec::with_capacity(candidates.len());
     for file in candidates {
-        let age = now.duration_since(file.modified).unwrap_or(Duration::ZERO);
-        if age >= retention {
+        let mtime_expired = now.duration_since(file.modified).unwrap_or(Duration::ZERO) >= retention;
+        let json_expired = extract_file_json_timestamp(&file.path)
+            .is_some_and(|ts| now_secs.saturating_sub(ts) >= policy.retention_secs);
+        if mtime_expired || json_expired {
+            let _ = validate_no_symlink_file(&file.path, "telemetry file", cas_root)?;
             if fs::remove_file(&file.path).is_ok() {
                 pruned_expired_files += 1;
                 pruned_bytes = pruned_bytes.saturating_add(file.size);
@@ -593,7 +908,54 @@ pub fn enforce_telemetry_bounds_at(
         }
     }
 
-    // Phase 2: Enforce hard disk ceiling `max_size_bytes` by pruning oldest replays and old runs.
+    // Phase 1b: Expire aged records (`age >= retention_secs`) inside `shadow_diffs.zst` and
+    // `metrics.zst` (removing the file if all records expired or, for untimestamped legacy files
+    // when no run is protected, if file mtime expired).
+    for zst_name in ["shadow_diffs.zst", "metrics.zst"] {
+        let zst_path = telemetry_dir.join(zst_name);
+        if !validate_no_symlink_file(&zst_path, zst_name, cas_root)? {
+            continue;
+        }
+        let meta = match fs::symlink_metadata(&zst_path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("failed to stat {}: {e}", zst_path.display())),
+        };
+        let old_len = meta.len();
+        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+        let mut records = read_zst_ndjson(&zst_path)?;
+        let any_ts = records.iter().any(|r| extract_record_timestamp(r).is_some());
+        if any_ts {
+            let pruned = filter_expired_records(&mut records, now_secs, policy.retention_secs);
+            if pruned > 0 {
+                let _ = validate_no_symlink_file(&zst_path, zst_name, cas_root)?;
+                if records.is_empty() {
+                    if fs::remove_file(&zst_path).is_ok() {
+                        pruned_expired_files += 1;
+                        pruned_bytes = pruned_bytes.saturating_add(old_len);
+                    }
+                } else {
+                    let compressed = encode_zst_ndjson_bytes(&records)?;
+                    atomic_write(&zst_path, &compressed).map_err(|e| {
+                        format!("failed to write TTL-pruned {}: {e}", zst_path.display())
+                    })?;
+                    pruned_bytes =
+                        pruned_bytes.saturating_add(old_len.saturating_sub(compressed.len() as u64));
+                }
+            }
+        } else if protected_run_id.is_none()
+            && now.duration_since(modified).unwrap_or(Duration::ZERO) >= retention
+        {
+            let _ = validate_no_symlink_file(&zst_path, zst_name, cas_root)?;
+            if fs::remove_file(&zst_path).is_ok() {
+                pruned_expired_files += 1;
+                pruned_bytes = pruned_bytes.saturating_add(old_len);
+            }
+        }
+    }
+
+    // Phase 2: Enforce hard disk ceiling `max_size_bytes` by pruning oldest replays and old runs
+    // (never whole-file deleting `metrics.zst` or `shadow_diffs.zst`).
     let mut total_bytes = telemetry_dir_size_bytes(telemetry_dir)?;
     if total_bytes > policy.max_size_bytes {
         // Sort oldest first (mtime ASC, then path ASC for deterministic eviction).
@@ -602,7 +964,7 @@ pub fn enforce_telemetry_bounds_at(
             if total_bytes <= policy.max_size_bytes {
                 break;
             }
-            if !file.path.is_file() {
+            if !validate_no_symlink_file(&file.path, "telemetry file", cas_root)? {
                 continue;
             }
             if fs::remove_file(&file.path).is_ok() {
@@ -613,24 +975,26 @@ pub fn enforce_telemetry_bounds_at(
         }
     }
 
-    // Phase 3: If STILL over hard disk cap after pruning all replays/old runs, trim zstd rings
-    // (keeping newest records that fit) so total directory size stays bounded.
+    // Phase 3: If STILL over hard disk cap after pruning all replays/old runs, ring-trim zstd
+    // files (keeping the maximum newest suffix that fits) so total directory size stays bounded.
     if total_bytes > policy.max_size_bytes {
         for zst_name in ["shadow_diffs.zst", "metrics.zst"] {
             if total_bytes <= policy.max_size_bytes {
                 break;
             }
             let zst_path = telemetry_dir.join(zst_name);
-            let Ok(meta) = fs::symlink_metadata(&zst_path) else {
-                continue;
-            };
-            if !meta.file_type().is_file() {
+            if !validate_no_symlink_file(&zst_path, zst_name, cas_root)? {
                 continue;
             }
+            let meta = match fs::symlink_metadata(&zst_path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("failed to stat {}: {e}", zst_path.display())),
+            };
             let before_len = meta.len();
             let overhead = total_bytes.saturating_sub(before_len);
             let allowed_for_file = policy.max_size_bytes.saturating_sub(overhead);
-            let trimmed = trim_zst_ndjson_to_cap(&zst_path, allowed_for_file)?;
+            let trimmed = trim_zst_ndjson_to_cap(&zst_path, allowed_for_file, cas_root)?;
             if trimmed < before_len {
                 pruned_size_files += 1;
                 pruned_bytes = pruned_bytes.saturating_add(before_len - trimmed);
@@ -649,32 +1013,57 @@ pub fn enforce_telemetry_bounds_at(
     })
 }
 
-fn trim_zst_ndjson_to_cap(path: &Path, max_file_bytes: u64) -> Result<u64, String> {
+fn trim_zst_ndjson_to_cap(
+    path: &Path,
+    max_file_bytes: u64,
+    cas_root: Option<&Path>,
+) -> Result<u64, String> {
+    if !validate_no_symlink_file(path, "telemetry zst ring", cas_root)? {
+        return Ok(0);
+    }
     let records = read_zst_ndjson(path)?;
     if records.is_empty() || max_file_bytes == 0 {
+        let _ = validate_no_symlink_file(path, "telemetry zst ring", cas_root)?;
         let _ = fs::remove_file(path);
         return Ok(0);
     }
-    // Keep the newest suffix of records whose compressed size fits within `max_file_bytes`.
-    let mut keep_start = 1usize;
-    while keep_start < records.len() {
-        let slice = &records[keep_start..];
-        let compressed = encode_zst_ndjson_bytes(slice)?;
+    // Binary search for the smallest `keep_start` in `1..records.len()` whose compressed suffix
+    // fits within `max_file_bytes`, retaining the maximum newest records possible.
+    let mut best_compressed: Option<Vec<u8>> = None;
+    let mut lo = 1usize;
+    let mut hi = records.len();
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let compressed = encode_zst_ndjson_bytes(&records[mid..])?;
         if (compressed.len() as u64) <= max_file_bytes {
-            atomic_write(path, &compressed)
-                .map_err(|e| format!("failed to write trimmed {}: {e}", path.display()))?;
-            return Ok(compressed.len() as u64);
+            best_compressed = Some(compressed);
+            hi = mid;
+        } else {
+            lo = mid + 1;
         }
-        let remaining = records.len() - keep_start;
-        keep_start += (remaining / 2).max(1);
+    }
+    if best_compressed.is_none() && lo < records.len() {
+        let compressed = encode_zst_ndjson_bytes(&records[lo..])?;
+        if (compressed.len() as u64) <= max_file_bytes {
+            best_compressed = Some(compressed);
+        }
+    }
+
+    let _ = validate_no_symlink_file(path, "telemetry zst ring", cas_root)?;
+    if let Some(compressed) = best_compressed {
+        atomic_write(path, &compressed)
+            .map_err(|e| format!("failed to write trimmed {}: {e}", path.display()))?;
+        return Ok(compressed.len() as u64);
     }
     let _ = fs::remove_file(path);
     Ok(0)
 }
 
-/// Reads and parses a zstd-compressed (or raw) NDJSON telemetry file (`metrics.zst` or `shadow_diffs.zst`).
+/// Reads and parses a zstd-compressed (or raw) NDJSON telemetry file (`metrics.zst` or
+/// `shadow_diffs.zst`). Returns `Ok(Vec::new())` ONLY when the file does not exist; refuses
+/// symlinks and non-regular files via `fs::symlink_metadata` and propagates corruption errors.
 pub fn read_zst_ndjson(path: &Path) -> Result<Vec<JsonValue>, String> {
-    if !path.is_file() {
+    if !validate_no_symlink_file(path, "telemetry ndjson file", None)? {
         return Ok(Vec::new());
     }
     let raw_bytes = fs::read(path)
@@ -710,10 +1099,19 @@ fn encode_zst_ndjson_bytes(records: &[JsonValue]) -> Result<Vec<u8>, String> {
     zstd_compress(raw.as_bytes()).map_err(|e| format!("zstd compression failed: {e}"))
 }
 
-/// Reads and SHA-256 verifies a content-addressed replay slice from `<telemetry_dir>/replays/<digest>`.
+/// Reads and SHA-256 verifies a content-addressed replay slice from `<telemetry_dir>/replays/<digest>`,
+/// strictly refusing symlinks at `telemetry_dir`, `replays/`, and the replay file itself.
 pub fn read_replay_slice(telemetry_dir: &Path, digest: Digest) -> Result<JsonValue, String> {
-    let path = telemetry_dir.join("replays").join(digest.to_hex());
-    if !path.is_file() {
+    let _ = validate_no_symlink_dir(telemetry_dir, "--telemetry-dir", None)?;
+    let replays_dir = telemetry_dir.join("replays");
+    if !validate_no_symlink_dir(&replays_dir, "telemetry replays directory", None)? {
+        return Err(format!(
+            "replay slice {digest} not found at {}",
+            replays_dir.join(digest.to_hex()).display()
+        ));
+    }
+    let path = replays_dir.join(digest.to_hex());
+    if !validate_no_symlink_file(&path, "replay slice", None)? {
         return Err(format!(
             "replay slice {digest} not found at {}",
             path.display()
@@ -749,6 +1147,8 @@ pub struct PrimaryTelemetryMeta {
 #[derive(Debug, Clone)]
 pub struct TelemetryInitConfig<'a> {
     pub dir: PathBuf,
+    pub cas_root: Option<&'a Path>,
+    pub allow_collector_tcp: bool,
     pub run_id: String,
     pub started_unix_secs: u64,
     pub policy: TelemetryPolicy,
@@ -761,6 +1161,8 @@ pub struct TelemetryInitConfig<'a> {
 /// Structured content-addressed telemetry writer owned by `ServeRuntime`.
 pub struct TelemetryWriter {
     dir: PathBuf,
+    cas_root: Option<PathBuf>,
+    allow_collector_tcp: bool,
     run_id: String,
     started_unix_secs: u64,
     policy: TelemetryPolicy,
@@ -776,6 +1178,12 @@ pub struct TelemetryWriter {
 
 impl TelemetryWriter {
     pub fn initialize(cfg: TelemetryInitConfig<'_>) -> Result<Self, String> {
+        validate_telemetry_tree(&cfg.dir, cfg.cas_root)?;
+        cfg.policy
+            .validate_with_telemetry_dir(cfg.cas_root, Some(&cfg.dir))?;
+        cfg.policy
+            .validate_collector_capability(cfg.allow_collector_tcp)?;
+
         let runs_dir = cfg.dir.join("runs");
         let replays_dir = cfg.dir.join("replays");
         for d in [&runs_dir, &replays_dir] {
@@ -783,13 +1191,28 @@ impl TelemetryWriter {
                 format!("failed to initialize --telemetry-dir {}: {e}", d.display())
             })?;
         }
+        validate_telemetry_tree(&cfg.dir, cfg.cas_root)?;
 
-        let prior_metrics = read_zst_ndjson(&cfg.dir.join("metrics.zst")).unwrap_or_default();
-        let prior_shadow_diffs =
-            read_zst_ndjson(&cfg.dir.join("shadow_diffs.zst")).unwrap_or_default();
+        // Propagate corruption errors on existing `.zst` files (only `NotFound` yields empty).
+        let mut prior_metrics = read_zst_ndjson(&cfg.dir.join("metrics.zst"))?;
+        let mut prior_shadow_diffs = read_zst_ndjson(&cfg.dir.join("shadow_diffs.zst"))?;
+        let _ = filter_expired_records(
+            &mut prior_metrics,
+            cfg.started_unix_secs,
+            cfg.policy.retention_secs,
+        );
+        let _ = filter_expired_records(
+            &mut prior_shadow_diffs,
+            cfg.started_unix_secs,
+            cfg.policy.retention_secs,
+        );
+        cap_oldest(&mut prior_metrics, MAX_IN_MEMORY_TELEMETRY_RECORDS);
+        cap_oldest(&mut prior_shadow_diffs, MAX_IN_MEMORY_TELEMETRY_RECORDS);
 
         let writer = Self {
             dir: cfg.dir,
+            cas_root: cfg.cas_root.map(Path::to_path_buf),
+            allow_collector_tcp: cfg.allow_collector_tcp,
             run_id: cfg.run_id,
             started_unix_secs: cfg.started_unix_secs,
             policy: cfg.policy,
@@ -843,6 +1266,13 @@ impl TelemetryWriter {
         shadows_meta: &[JsonValue],
         topology: Option<&TopologyBinding>,
     ) -> Result<PathBuf, String> {
+        let cas = self.cas_root.as_deref();
+        let _ = validate_no_symlink_dir(&self.dir, "--telemetry-dir", cas)?;
+        let runs_dir = self.dir.join("runs");
+        let _ = validate_no_symlink_dir(&runs_dir, "telemetry runs directory", cas)?;
+        let run_path = runs_dir.join(format!("{}.json", self.run_id));
+        let _ = validate_no_symlink_file(&run_path, "telemetry run manifest", cas)?;
+
         let now_secs = unix_now_secs();
         let redacted_indices: Vec<JsonValue> = self
             .scrubber
@@ -871,6 +1301,7 @@ impl TelemetryWriter {
                 "primary_bin_digest",
                 JsonValue::Str(self.primary.bin_digest.to_hex()),
             ),
+            ("cost_bound", self.primary.headroom.cost_bound_json()),
             ("shadows", JsonValue::Array(shadows_meta.to_vec())),
             ("telemetry_config", self.policy.to_json()),
             ("redacted_word_indices", JsonValue::Array(redacted_indices)),
@@ -881,11 +1312,14 @@ impl TelemetryWriter {
                     None => JsonValue::Null,
                 },
             ),
+            (
+                "timestamp_unix_secs",
+                JsonValue::Uint(self.started_unix_secs),
+            ),
             ("started_unix_secs", JsonValue::Uint(self.started_unix_secs)),
             ("updated_unix_secs", JsonValue::Uint(now_secs)),
         ]);
         let scrubbed = self.scrubber.scrub_json(&manifest);
-        let run_path = self.dir.join("runs").join(format!("{}.json", self.run_id));
         atomic_write(&run_path, scrubbed.to_pretty_string().as_bytes()).map_err(|e| {
             format!(
                 "failed to write telemetry run manifest {}: {e}",
@@ -915,33 +1349,54 @@ impl TelemetryWriter {
         for d in diffs {
             self.run_shadow_diffs.push(self.scrubber.scrub_json(d));
         }
+        cap_oldest(&mut self.run_shadow_diffs, MAX_IN_MEMORY_TELEMETRY_RECORDS);
     }
 
     /// Writes a scrubbed, content-addressed deterministic replay slice at
     /// `<telemetry_dir>/replays/<sha256>` (matching `wrela-obs::TelemetryLayout::replay_path`).
     pub fn write_replay_slice(&mut self, slice: &JsonValue) -> Result<Digest, String> {
+        let cas = self.cas_root.as_deref();
+        let _ = validate_no_symlink_dir(&self.dir, "--telemetry-dir", cas)?;
         let replays_dir = self.dir.join("replays");
+        let _ = validate_no_symlink_dir(&replays_dir, "telemetry replays directory", cas)?;
         fs::create_dir_all(&replays_dir).map_err(|e| {
             format!(
                 "failed to create replays dir {}: {e}",
                 replays_dir.display()
             )
         })?;
+        let _ = validate_no_symlink_dir(&replays_dir, "telemetry replays directory", cas)?;
+
         let scrubbed = self.scrubber.scrub_json(slice);
         let bytes = scrubbed.to_canonical_string().into_bytes();
         let digest = sha256(&bytes);
         let path = replays_dir.join(digest.to_hex());
+        let _ = validate_no_symlink_file(&path, "replay slice", cas)?;
         atomic_write(&path, &bytes)
             .map_err(|e| format!("failed to write replay slice {}: {e}", path.display()))?;
         self.last_replay_digest = Some(digest);
         self.replay_digests.push(digest);
+        cap_oldest(&mut self.replay_digests, MAX_IN_MEMORY_TELEMETRY_RECORDS);
         Ok(digest)
     }
 
-    fn build_current_metric_records(&self) -> Vec<JsonValue> {
-        let now_secs = unix_now_secs();
+    fn build_current_metric_records_at(&self, now_secs: u64) -> Vec<JsonValue> {
         let mut out = Vec::with_capacity(self.handlers.len());
         for m in self.handlers.values() {
+            let latency_samples = JsonValue::Array(
+                m.latency_samples_bounded()
+                    .iter()
+                    .copied()
+                    .map(JsonValue::Uint)
+                    .collect(),
+            );
+            let fsync_samples = JsonValue::Array(
+                m.fsync_samples_bounded()
+                    .iter()
+                    .copied()
+                    .map(JsonValue::Uint)
+                    .collect(),
+            );
             let rec = JsonValue::object(vec![
                 ("schema_version", JsonValue::Uint(1)),
                 ("run_id", JsonValue::from(self.run_id.as_str())),
@@ -964,9 +1419,11 @@ impl TelemetryWriter {
                 ("latency_p50_us", JsonValue::Uint(m.latency_p50_us())),
                 ("latency_p99_us", JsonValue::Uint(m.latency_p99_us())),
                 ("latency_max_us", JsonValue::Uint(m.latency_max_us())),
+                ("latency_samples_us", latency_samples),
                 ("fsync_p50_us", JsonValue::Uint(m.fsync_p50_us())),
                 ("fsync_p99_us", JsonValue::Uint(m.fsync_p99_us())),
                 ("fsync_total_us", JsonValue::Uint(m.fsync_total_us)),
+                ("fsync_samples_us", fsync_samples),
                 (
                     "outbound_effect_count",
                     JsonValue::Uint(m.outbound_effect_count),
@@ -979,41 +1436,107 @@ impl TelemetryWriter {
     }
 
     /// Compresses and atomically persists `metrics.zst` and `shadow_diffs.zst`, exports to
-    /// any configured remote sink (strictly scrubbed), and enforces `TelemetryPolicy` bounds.
+    /// any configured remote sink (strictly scrubbed and capability-gated), enforces
+    /// `TelemetryPolicy` bounds, and syncs in-memory buffers to match post-trim disk state
+    /// so pruned records are NEVER resurrected.
     pub fn flush(&mut self) -> Result<TelemetryPruneReport, String> {
-        let cur_metrics = self.build_current_metric_records();
+        self.flush_at(SystemTime::now())
+    }
+
+    /// Deterministic variant of `flush` evaluated at an explicit `now` timestamp.
+    pub fn flush_at(&mut self, now: SystemTime) -> Result<TelemetryPruneReport, String> {
+        let cas = self.cas_root.as_deref();
+        validate_telemetry_tree(&self.dir, cas)?;
+        self.policy
+            .validate_with_telemetry_dir(cas, Some(&self.dir))?;
+        self.policy
+            .validate_collector_capability(self.allow_collector_tcp)?;
+
+        let now_secs = system_time_to_unix_secs(now);
+        let retention_secs = self.policy.retention_secs;
+
+        // Filter expired records (`age >= retention_secs`) from in-memory buffers BEFORE writing.
+        let _ = filter_expired_records(&mut self.prior_metrics, now_secs, retention_secs);
+        let _ = filter_expired_records(&mut self.prior_shadow_diffs, now_secs, retention_secs);
+        let _ = filter_expired_records(&mut self.run_shadow_diffs, now_secs, retention_secs);
+        cap_oldest(&mut self.prior_metrics, MAX_IN_MEMORY_TELEMETRY_RECORDS);
+        cap_oldest(&mut self.prior_shadow_diffs, MAX_IN_MEMORY_TELEMETRY_RECORDS);
+        cap_oldest(&mut self.run_shadow_diffs, MAX_IN_MEMORY_TELEMETRY_RECORDS);
+
+        let cur_metrics = self.build_current_metric_records_at(now_secs);
+        let metrics_path = self.dir.join("metrics.zst");
+        let prior_metrics_len = self.prior_metrics.len();
+        let cur_metrics_len = cur_metrics.len();
         if !self.prior_metrics.is_empty() || !cur_metrics.is_empty() {
-            let mut all_metrics = Vec::with_capacity(self.prior_metrics.len() + cur_metrics.len());
+            let mut all_metrics = Vec::with_capacity(prior_metrics_len + cur_metrics_len);
             for rec in &self.prior_metrics {
                 all_metrics.push(self.scrubber.scrub_json(rec));
             }
             all_metrics.extend(cur_metrics.iter().cloned());
+            let _ = validate_no_symlink_file(&metrics_path, "telemetry metrics.zst", cas)?;
             let compressed = encode_zst_ndjson_bytes(&all_metrics)?;
-            let metrics_path = self.dir.join("metrics.zst");
             atomic_write(&metrics_path, &compressed)
                 .map_err(|e| format!("failed to write {}: {e}", metrics_path.display()))?;
+        } else if validate_no_symlink_file(&metrics_path, "telemetry metrics.zst", cas)? {
+            let _ = fs::remove_file(&metrics_path);
         }
 
+        let diffs_path = self.dir.join("shadow_diffs.zst");
+        let prior_diffs_len = self.prior_shadow_diffs.len();
+        let run_diffs_len = self.run_shadow_diffs.len();
         if !self.prior_shadow_diffs.is_empty() || !self.run_shadow_diffs.is_empty() {
-            let mut all_diffs =
-                Vec::with_capacity(self.prior_shadow_diffs.len() + self.run_shadow_diffs.len());
+            let mut all_diffs = Vec::with_capacity(prior_diffs_len + run_diffs_len);
             for rec in &self.prior_shadow_diffs {
                 all_diffs.push(self.scrubber.scrub_json(rec));
             }
             for rec in &self.run_shadow_diffs {
                 all_diffs.push(self.scrubber.scrub_json(rec));
             }
+            let _ = validate_no_symlink_file(&diffs_path, "telemetry shadow_diffs.zst", cas)?;
             let compressed = encode_zst_ndjson_bytes(&all_diffs)?;
-            let diffs_path = self.dir.join("shadow_diffs.zst");
             atomic_write(&diffs_path, &compressed)
                 .map_err(|e| format!("failed to write {}: {e}", diffs_path.display()))?;
+        } else if validate_no_symlink_file(&diffs_path, "telemetry shadow_diffs.zst", cas)? {
+            let _ = fs::remove_file(&diffs_path);
         }
 
         self.export_to_sink(&cur_metrics)?;
-        enforce_telemetry_bounds(&self.dir, &self.policy, Some(&self.run_id))
+        let report = enforce_telemetry_bounds_at_with_cas(
+            &self.dir,
+            &self.policy,
+            now,
+            Some(&self.run_id),
+            cas,
+        )?;
+
+        // Sync in-memory ring buffers to match post-trim on-disk files so pruned records are
+        // NEVER resurrected on subsequent flushes.
+        let surviving_metrics = read_zst_ndjson(&metrics_path)?;
+        let total_metrics_written = prior_metrics_len + cur_metrics_len;
+        let dropped_metrics = total_metrics_written.saturating_sub(surviving_metrics.len());
+        let kept_prior_metrics = prior_metrics_len
+            .saturating_sub(dropped_metrics)
+            .min(surviving_metrics.len());
+        self.prior_metrics = surviving_metrics[..kept_prior_metrics].to_vec();
+
+        let surviving_diffs = read_zst_ndjson(&diffs_path)?;
+        let total_diffs_written = prior_diffs_len + run_diffs_len;
+        let dropped_diffs = total_diffs_written.saturating_sub(surviving_diffs.len());
+        let kept_prior_diffs = prior_diffs_len
+            .saturating_sub(dropped_diffs)
+            .min(surviving_diffs.len());
+        self.prior_shadow_diffs = surviving_diffs[..kept_prior_diffs].to_vec();
+        self.run_shadow_diffs = surviving_diffs[kept_prior_diffs..].to_vec();
+
+        Ok(report)
     }
 
     fn export_to_sink(&self, cur_metrics: &[JsonValue]) -> Result<(), String> {
+        self.policy
+            .validate_with_telemetry_dir(self.cas_root.as_deref(), Some(&self.dir))?;
+        self.policy
+            .validate_collector_capability(self.allow_collector_tcp)?;
+
         match &self.policy.sink {
             TelemetrySink::LocalRing => Ok(()),
             TelemetrySink::OtlpFile(path) => {
@@ -1157,13 +1680,20 @@ impl TelemetryWriter {
     }
 }
 
-fn prom_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+/// Escapes Prometheus exposition format label values (`\`, `"`, `\n`, `\r`).
+pub fn prom_escape(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+}
+
+pub(crate) fn system_time_to_unix_secs(t: SystemTime) -> u64 {
+    t.duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 pub(crate) fn unix_now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    system_time_to_unix_secs(SystemTime::now())
 }

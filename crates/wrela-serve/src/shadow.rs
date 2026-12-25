@@ -24,7 +24,7 @@ use wrela_spec::{BehaviorId, CheckedSpec, CostBound, CostVec, DeployId, Digest, 
 
 use crate::scrub::{REDACTED_SECRET_MARKER, SecretScrubber};
 use crate::telemetry::{CostHeadroom, unix_now_secs};
-use crate::{default_init_state, validate_state_domain};
+use crate::{default_init_state, validate_state_domain_with_scrubber};
 
 /// Mode tag stamped onto every shadow manifest and diff record.
 pub const SHADOW_CAPTURE_ONLY_MODE: &str = "CAPTURE_ONLY";
@@ -586,6 +586,18 @@ impl ShadowInstance {
             ));
         }
 
+        let mut scrubber = target.secret_scrubber;
+        let cas_source = verified
+            .receipt
+            .body
+            .spec_digest
+            .and_then(|dig| cas.get_verified_object(dig).ok())
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+        scrubber.add_from_checked_spec(&target.checked, cas_source.as_deref());
+        if let Some(ref src) = target.source_text {
+            scrubber.add_from_checked_spec(&target.checked, Some(src.as_str()));
+        }
+
         let fields = target.checked.state_fields();
         let state_word_count = target.checked.lowered.state_word_count();
         let state = match target.init_state {
@@ -601,12 +613,7 @@ impl ShadowInstance {
             }
             None => default_init_state(fields),
         };
-        validate_state_domain(&target.checked.lowered, &state)?;
-
-        let mut scrubber = target.secret_scrubber;
-        if let Some(ref src) = target.source_text {
-            scrubber.add_from_wrela_source(src, fields, target.checked.handlers());
-        }
+        validate_state_domain_with_scrubber(&target.checked.lowered, &state, &scrubber)?;
 
         let headroom = CostHeadroom::compute(
             verified.receipt.body.representative_cost,
@@ -1068,13 +1075,16 @@ fn compute_scrubbed_state_diff(
         if p == s {
             continue;
         }
-        let field_name = primary_field_name_at_word(primary_checked, idx)
-            .or_else(|| shadow.field_name_at_word(idx));
-        let base_name = field_name
-            .as_deref()
-            .map(|n| n.split('[').next().unwrap_or(n));
+        let primary_field_name = primary_field_name_at_word(primary_checked, idx);
+        let shadow_field_name = shadow.field_name_at_word(idx);
         let redacted = scrubber.is_secret_word(idx)
-            || base_name.is_some_and(|n| scrubber.is_secret_field_name(n));
+            || primary_field_name
+                .as_deref()
+                .is_some_and(|n| scrubber.is_secret_field_name(n))
+            || shadow_field_name
+                .as_deref()
+                .is_some_and(|n| scrubber.is_secret_field_name(n));
+        let field_name = primary_field_name.or(shadow_field_name);
         diffs.push(StateWordDiff {
             word_index: idx,
             field_name,

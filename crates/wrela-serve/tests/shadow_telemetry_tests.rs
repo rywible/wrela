@@ -692,7 +692,7 @@ fn core3_secret_scrubbing_explicit_and_source_detected_zero_plaintext_leaks() {
     });
 
     let manifest = CapabilityManifest::from_json(
-        &parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap(),
+        &parse_json(r#"{"allowed_effects":["audit"],"allow_tcp_send":true}"#).unwrap(),
     )
     .unwrap();
 
@@ -1471,6 +1471,1241 @@ fn loopback_tcp_adapter_and_multiword_compose_secret_source_detection() {
     assert_eq!(arr[0].as_str(), Some(REDACTED_SECRET_MARKER));
     assert_eq!(arr[1].as_str(), Some(REDACTED_SECRET_MARKER));
     assert_eq!(arr[2].as_u64(), Some(42));
+    assert!(
+        scrubber.is_secret_handler_arg(0, 0),
+        "child secret param `touch(x: U64 secret)` must propagate onto compose `expose on ping(x)`"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn c1_c2_c3_producer_wire_alignment_and_ttl_boundary() {
+    let dir = temp_dir("c1_c2_c3_wire_align");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = KernelId::new(sha256(b"c1_c2_c3_kid"));
+
+    let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let words = build_vault_words(1, 0, false, 0, 0);
+    let receipt_id = admit_machine_with_cost(
+        &cas,
+        &checked,
+        VAULT_PRIMARY_SPEC.as_bytes(),
+        &words,
+        kid,
+        CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 2),
+        CostVec {
+            alu: 40,
+            mem: 16,
+            branch: 6,
+            mul_div: 0,
+        },
+    );
+
+    let v3_src = r#"
+        machine vault_primary {
+          state durable count : U64 = 10
+          state durable vault_key : U64 secret = 0
+          effect audit(v : U64)
+          on bump(delta : U64, pin : U64 secret) -> Result<U64, Reject> {
+            require delta > 0
+            next count = count + delta
+            emit audit(count)
+            reply ok(count)
+          }
+        }
+    "#;
+
+    let telemetry_dir = dir.join("telemetry");
+    let manifest = CapabilityManifest::from_json(
+        &parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap(),
+    )
+    .unwrap();
+
+    let options = ServeOptions::from_config(ServeConfig {
+        state_file: None,
+        init_state: Some(vec![10, 0xCAFE_BABE]),
+        out_log: None,
+        telemetry_dir: Some(telemetry_dir.clone()),
+        allow_budget_mismatch: false,
+    })
+    .with_primary_receipt_id(receipt_id)
+    .with_primary_source(v3_src)
+    .with_telemetry_policy(TelemetryPolicy {
+        retention_secs: 600,
+        max_size_bytes: 16 * 1024 * 1024,
+        replays: ReplayCapturePolicy::Always,
+        sink: TelemetrySink::LocalRing,
+    });
+
+    let mut rt = ServeRuntime::load_with_options(checked.clone(), manifest, &cas, kid, options).unwrap();
+    let ev = parse_json(r#"{"handler":"bump","args":[4,999999],"entropy_seed":1234}"#).unwrap();
+    let out = rt.process_event(&ev).unwrap();
+    assert!(matches!(out, EventOutcome::Accepted { reply: 14, .. }));
+
+    // 1. Verify `runs/<run_id>.json` contains 4-axis `cost_bound` (`{alu, mem, branch, mul_div, total}`) and `timestamp_unix_secs`.
+    let run_id = rt.run_id().unwrap().to_string();
+    let run_doc = parse_json(
+        &fs::read_to_string(telemetry_dir.join("runs").join(format!("{run_id}.json"))).unwrap(),
+    )
+    .unwrap();
+    let cb = run_doc.req_object("cost_bound").unwrap();
+    assert_eq!(cb.req_u64("alu").unwrap(), 64);
+    assert_eq!(cb.req_u64("mem").unwrap(), 24);
+    assert_eq!(cb.req_u64("branch").unwrap(), 8);
+    assert_eq!(cb.req_u64("mul_div").unwrap(), 2);
+    assert_eq!(cb.req_u64("total").unwrap(), 98);
+    assert!(run_doc.req_u64("timestamp_unix_secs").unwrap() > 0);
+
+    // 2. Verify `metrics.zst` keeps required fields AND includes bounded `latency_samples_us` / `fsync_samples_us`.
+    let metrics = read_zst_ndjson(&telemetry_dir.join("metrics.zst")).unwrap();
+    assert_eq!(metrics.len(), 1);
+    let m0 = &metrics[0];
+    assert!(m0.req_u64("timestamp_unix_secs").unwrap() > 0);
+    assert_eq!(m0.req_u64("outbound_effect_count").unwrap(), 1);
+    let ch = m0.req_object("cost_headroom").unwrap();
+    assert!(ch.req_object("cost_vec").is_ok());
+    assert_eq!(ch.req_object("cost_bound").unwrap().req_u64("total").unwrap(), 98);
+    assert!(m0.req_u64("latency_p50_us").is_ok());
+    assert!(m0.req_u64("latency_p99_us").is_ok());
+    assert!(m0.req_u64("latency_max_us").is_ok());
+    assert!(m0.req_u64("fsync_p50_us").is_ok());
+    assert!(m0.req_u64("fsync_p99_us").is_ok());
+    assert_eq!(m0.req_array("latency_samples_us").unwrap().len(), 1);
+    assert_eq!(m0.req_array("fsync_samples_us").unwrap().len(), 1);
+
+    // 3. Verify `replays/<sha256>` emits plural `events` with `recorded`, `pre_state`,
+    //    `redacted_word_indices`, `redacted_arg_indices`, `spec_name`, `behavior_id`,
+    //    `receipt_id`, `timestamp_unix_secs`, AND preserves `primary_outcome`.
+    let dig = rt.last_replay_digest().unwrap();
+    let slice = read_replay_slice(&telemetry_dir, dig).unwrap();
+    assert_eq!(slice.req_str("spec_name").unwrap(), "vault_primary");
+    assert_eq!(slice.req_str("behavior_id").unwrap(), checked.behavior_id.to_hex());
+    assert_eq!(slice.req_str("receipt_id").unwrap(), receipt_id.to_hex());
+    assert!(slice.req_u64("timestamp_unix_secs").unwrap() > 0);
+    let pre = slice.req_array("pre_state").unwrap();
+    assert_eq!(pre[0].as_u64(), Some(10));
+    assert_eq!(pre[1].as_str(), Some(REDACTED_SECRET_MARKER));
+    let rwi: Vec<u64> = slice
+        .req_array("redacted_word_indices")
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    assert_eq!(rwi, vec![1]);
+    let rai: Vec<u64> = slice
+        .req_array("redacted_arg_indices")
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    assert_eq!(rai, vec![1]);
+
+    let events = slice.req_array("events").unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].req_u64("cmd").unwrap(), 0);
+    assert_eq!(events[0].req_str("handler").unwrap(), "bump");
+    let ev_args = events[0].req_array("args").unwrap();
+    assert_eq!(ev_args[0].as_u64(), Some(4));
+    assert_eq!(ev_args[1].as_str(), Some(REDACTED_SECRET_MARKER));
+    assert_eq!(
+        events[0].get("recorded").unwrap().to_canonical_string(),
+        slice.get("primary_outcome").unwrap().to_canonical_string()
+    );
+
+    // 4. Verify exact TTL boundary `age >= retention_secs` (600s).
+    let ts_file = telemetry_dir.join("replays").join(sha256(b"boundary_test").to_hex());
+    let base_secs = slice.req_u64("timestamp_unix_secs").unwrap();
+    fs::write(
+        &ts_file,
+        format!(r#"{{"timestamp_unix_secs":{base_secs}}}"#),
+    )
+    .unwrap();
+    let base_time = SystemTime::UNIX_EPOCH + Duration::from_secs(base_secs);
+    let policy_600 = TelemetryPolicy {
+        retention_secs: 600,
+        max_size_bytes: 16 * 1024 * 1024,
+        replays: ReplayCapturePolicy::Always,
+        sink: TelemetrySink::LocalRing,
+    };
+    // age == 599 < 600 => NOT expired!
+    let rep_before = enforce_telemetry_bounds_at(
+        &telemetry_dir,
+        &policy_600,
+        base_time + Duration::from_secs(599),
+        Some(&run_id),
+    )
+    .unwrap();
+    assert!(ts_file.exists(), "age == retention_secs - 1 must NOT expire");
+    assert_eq!(rep_before.pruned_expired_files, 0);
+
+    // age == 600 >= 600 => EXPIRED!
+    let rep_at = enforce_telemetry_bounds_at(
+        &telemetry_dir,
+        &policy_600,
+        base_time + Duration::from_secs(600),
+        Some(&run_id),
+    )
+    .unwrap();
+    assert!(!ts_file.exists(), "age == retention_secs MUST expire");
+    assert!(rep_at.pruned_expired_files >= 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn c4_symlinked_replays_to_cas_objects_fails_closed_without_touching_cas() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir("c4_symlink_cas_escape");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = KernelId::new(sha256(b"c4_symlink_kid"));
+
+    let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let words = build_vault_words(1, 0, false, 0, 0);
+    admit_machine_with_cost(
+        &cas,
+        &checked,
+        VAULT_PRIMARY_SPEC.as_bytes(),
+        &words,
+        kid,
+        CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
+        CostVec {
+            alu: 40,
+            mem: 16,
+            branch: 6,
+            mul_div: 0,
+        },
+    );
+
+    let cas_objects_dir = cas.root().join("objects");
+    assert!(cas_objects_dir.is_dir());
+    let mut cas_snapshot_before: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
+    let mut obj_files = Vec::new();
+    collect_all_files_recursively(&cas_objects_dir, &mut obj_files);
+    assert!(!obj_files.is_empty(), "CAS objects must exist before attack");
+    for p in &obj_files {
+        cas_snapshot_before.insert(p.clone(), fs::read(p).unwrap());
+    }
+
+    // Attack 1: `<telemetry_dir>/replays` symlink -> `<cas>/objects`!
+    let telemetry_dir = dir.join("evil_telemetry");
+    fs::create_dir_all(&telemetry_dir).unwrap();
+    symlink(&cas_objects_dir, telemetry_dir.join("replays")).unwrap();
+
+    let manifest = CapabilityManifest::from_json(
+        &parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap(),
+    )
+    .unwrap();
+
+    // 1a. `ServeRuntime::load_with_options` MUST fail closed without writing to `.cas/objects/`.
+    let load_err = ServeRuntime::load_with_options(
+        checked.clone(),
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeOptions::from_config(ServeConfig {
+            state_file: None,
+            init_state: None,
+            out_log: None,
+            telemetry_dir: Some(telemetry_dir.clone()),
+            allow_budget_mismatch: false,
+        }),
+    )
+    .err()
+    .expect("ServeRuntime must refuse symlinked <telemetry_dir>/replays -> .cas/objects");
+    assert!(
+        load_err.contains("symlink"),
+        "expected symlink rejection, got: {load_err}"
+    );
+
+    // 1b. Direct `TelemetryWriter::initialize` MUST fail closed!
+    let init_err = TelemetryWriter::initialize(TelemetryInitConfig {
+        dir: telemetry_dir.clone(),
+        cas_root: Some(cas.root()),
+        allow_collector_tcp: false,
+        run_id: "run_evil_0".to_string(),
+        started_unix_secs: 1_700_000_000,
+        policy: TelemetryPolicy::default(),
+        scrubber: SecretScrubber::new(),
+        primary: PrimaryTelemetryMeta {
+            spec_name: checked.name().to_string(),
+            kernel_id: kid,
+            behavior_id: checked.behavior_id,
+            deploy_id: checked.deploy_id,
+            receipt_id: sha256(b"dummy_receipt"),
+            bin_digest: sha256(b"dummy_bin"),
+            headroom: CostHeadroom::compute(
+                CostVec::default(),
+                CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
+                2,
+                checked.budget_expr(),
+            ),
+        },
+        shadows_meta: &[],
+        topology: None,
+    })
+    .err()
+    .expect("TelemetryWriter::initialize must refuse symlinked replays/");
+    assert!(init_err.contains("symlink"), "got: {init_err}");
+
+    // 1c. `enforce_telemetry_bounds_at` with retention=0, max_size=0 MUST fail closed
+    //     WITHOUT deleting a SINGLE file in `.cas/objects/`!
+    let prune_err = enforce_telemetry_bounds_at(
+        &telemetry_dir,
+        &TelemetryPolicy {
+            retention_secs: 0,
+            max_size_bytes: 0,
+            replays: ReplayCapturePolicy::Always,
+            sink: TelemetrySink::LocalRing,
+        },
+        SystemTime::now() + Duration::from_secs(3600),
+        None,
+    )
+    .expect_err("enforce_telemetry_bounds_at must refuse symlinked replays/");
+    assert!(prune_err.contains("symlink"), "got: {prune_err}");
+
+    // 1d. `telemetry_dir_size_bytes` and `read_replay_slice` MUST refuse the symlinked dir!
+    assert!(telemetry_dir_size_bytes(&telemetry_dir).is_err());
+    assert!(read_replay_slice(&telemetry_dir, sha256(b"any")).is_err());
+
+    // Attack 2: symlinked `metrics.zst` and symlinked file inside `runs/` -> `.cas/objects/<obj>`!
+    let telemetry_dir2 = dir.join("evil_telemetry_file");
+    fs::create_dir_all(telemetry_dir2.join("runs")).unwrap();
+    let victim_obj = &obj_files[0];
+    symlink(victim_obj, telemetry_dir2.join("metrics.zst")).unwrap();
+    assert!(
+        read_zst_ndjson(&telemetry_dir2.join("metrics.zst"))
+            .unwrap_err()
+            .contains("symlink")
+    );
+    assert!(
+        enforce_telemetry_bounds_at_with_cas(
+            &telemetry_dir2,
+            &TelemetryPolicy {
+                retention_secs: 0,
+                max_size_bytes: 0,
+                replays: ReplayCapturePolicy::Always,
+                sink: TelemetrySink::LocalRing,
+            },
+            SystemTime::now() + Duration::from_secs(3600),
+            None,
+            Some(cas.root()),
+        )
+        .is_err()
+    );
+
+    let telemetry_dir3 = dir.join("evil_telemetry_run_file");
+    fs::create_dir_all(telemetry_dir3.join("runs")).unwrap();
+    symlink(victim_obj, telemetry_dir3.join("runs").join("old.json")).unwrap();
+    assert!(
+        enforce_telemetry_bounds_at_with_cas(
+            &telemetry_dir3,
+            &TelemetryPolicy {
+                retention_secs: 0,
+                max_size_bytes: 0,
+                replays: ReplayCapturePolicy::Always,
+                sink: TelemetrySink::LocalRing,
+            },
+            SystemTime::now() + Duration::from_secs(3600),
+            None,
+            Some(cas.root()),
+        )
+        .is_err()
+    );
+
+    // Assert ZERO files were written, modified, or deleted in `.cas/objects/`!
+    let mut obj_files_after = Vec::new();
+    collect_all_files_recursively(&cas_objects_dir, &mut obj_files_after);
+    let mut cas_snapshot_after: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
+    for p in &obj_files_after {
+        cas_snapshot_after.insert(p.clone(), fs::read(p).unwrap());
+    }
+    assert_eq!(
+        cas_snapshot_before, cas_snapshot_after,
+        "TCB VIOLATION: .cas/objects/ was modified or deleted via telemetry symlink!"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn c5_hostile_unterminated_utf8_in_scrub_never_panics() {
+    let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let hostile_inputs = [
+        "/*é",
+        "/*\u{1F600}",
+        "/*a*é",
+        "/*",
+        "/* *",
+        "\"\\é",
+        "\"é",
+        "//é",
+        "#é",
+        "machine vault_primary { /*é",
+        "/* café */ state durable vault_key : U64 secret = 0 /* unterminated é",
+    ];
+    for input in hostile_inputs {
+        let s = SecretScrubber::from_wrela_source(input, checked.state_fields(), checked.handlers());
+        if input.contains("vault_key") {
+            assert!(s.is_secret_word(1), "secret before unterminated comment must still be detected");
+        }
+    }
+}
+
+#[test]
+fn h1_m4_core3_secret_scrubbing_bypasses_all_closed() {
+    let dir = temp_dir("h1_m4_secret_bypasses");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = KernelId::new(sha256(b"h1_m4_kid"));
+
+    // 1. `async compose` + `expose on` + multi-line `state` + multi-line `on` + reordered `arg_map`!
+    let compose_base = r#"
+        machine c_auth {
+          state durable keys : Array<U64>[2]
+          state durable public_cnt : U64 = 0
+          invariant public_cnt >= 0
+          on touch(sec_arg : U64, pub_arg : U64) -> Result<U64, Reject> {
+            next public_cnt = public_cnt + pub_arg
+            reply ok(public_cnt)
+          }
+        }
+        compose c_sys {
+          use auth : c_auth
+          expose on ping(pub_x : U64, sec_y : U64) -> auth.touch(sec_y, pub_x)
+          expose on direct_sec(tok : U64, other : U64) -> auth.touch(other, tok)
+          budget steps <= 256
+        }
+    "#;
+    let compose_multiline_v3 = r#"
+        machine c_auth {
+          state durable
+            keys : Array<U64>[2]
+            secret
+          state durable public_cnt : U64 = 0
+          on touch(
+            sec_arg : U64
+              secret,
+            pub_arg : U64
+          ) -> Result<U64, Reject> {
+            next public_cnt = public_cnt + pub_arg
+            reply ok(public_cnt)
+          }
+        }
+        async compose c_sys {
+          use auth : c_auth
+          expose on ping(
+            pub_x : U64,
+            sec_y : U64
+          ) -> auth.touch(sec_y, pub_x)
+          expose on direct_sec(
+            tok : U64
+              secret,
+            other : U64
+          ) -> auth.touch(other, tok)
+        }
+    "#;
+    let comp_checked = check_bytes(compose_base.as_bytes(), DEFAULTS).unwrap();
+    let comp_src_scrubber = SecretScrubber::from_wrela_source(
+        compose_multiline_v3,
+        comp_checked.state_fields(),
+        comp_checked.handlers(),
+    );
+    assert!(comp_src_scrubber.is_secret_word(0));
+    assert!(comp_src_scrubber.is_secret_word(1));
+    assert!(!comp_src_scrubber.is_secret_word(2));
+    // Reordered `ping(pub_x, sec_y) -> auth.touch(sec_y, pub_x)` MUST scrub arg 1 (`sec_y`), NOT arg 0!
+    assert!(!comp_src_scrubber.is_secret_handler_arg(0, 0));
+    assert!(comp_src_scrubber.is_secret_handler_arg(0, 1));
+    assert!(comp_src_scrubber.is_secret_handler_arg_for(99, "ping", 1));
+    // Direct `expose on direct_sec(tok : U64 secret, other : U64)` MUST scrub BOTH arg 0 (direct) AND arg 1 (`other` forwarded to `touch`'s secret arg 0)!
+    assert!(comp_src_scrubber.is_secret_handler_arg(1, 0));
+    assert!(comp_src_scrubber.is_secret_handler_arg(1, 1));
+
+    // Also test propagation via `from_checked_spec` + `LoweredComposeSpec::exposed_handlers` `arg_map`!
+    let comp_checked_scrubber =
+        SecretScrubber::from_checked_spec(&comp_checked, Some(compose_multiline_v3));
+    assert!(comp_checked_scrubber.is_secret_handler_arg(0, 1));
+    assert!(comp_checked_scrubber.is_secret_handler_arg(1, 0));
+    assert!(comp_checked_scrubber.is_secret_handler_arg(1, 1));
+
+    // 2. Array-indexed & dotted field names in `SecretScrubber::is_secret_field_name`!
+    assert!(comp_src_scrubber.is_secret_field_name("keys[0]"));
+    assert!(comp_src_scrubber.is_secret_field_name("auth.keys[1]"));
+    assert!(comp_src_scrubber.is_secret_field_name("auth.secret_key[1]"));
+    assert!(SecretScrubber::new().is_secret_field_name("auth.secret_key[1]"));
+    assert!(!comp_src_scrubber.is_secret_field_name("public_cnt[0]"));
+
+    // 3. `ServeRuntime::load` (primary_source: None!) auto-populates scrubber from CAS `spec_digest`
+    //    AND built-in secret state field names!
+    const CAS_AUTO_SPEC: &str = r#"
+        machine cas_auto_vault {
+          state durable count : U64 = 10
+          state durable secret_token : U64 = 0
+          effect audit(v : U64)
+          invariant count >= 0
+          on bump(delta : U64, pin : U64) -> Result<U64, Reject> {
+            require delta > 0
+            next count = count + delta
+            emit audit(count)
+            reply ok(count)
+          }
+          budget steps <= 256
+          budget effects <= 4
+        }
+    "#;
+    let cas_auto_checked = check_bytes(CAS_AUTO_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let cas_auto_words = build_vault_words(1, 0, false, 0, 0);
+    // Admit with v3-style secret annotation in the CAS spec object bytes to also test CAS source recovery!
+    let cas_spec_with_secret_arg = CAS_AUTO_SPEC.replace("pin : U64)", "pin : U64 secret)");
+    admit_machine_with_cost(
+        &cas,
+        &cas_auto_checked,
+        cas_spec_with_secret_arg.as_bytes(),
+        &cas_auto_words,
+        kid,
+        CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
+        CostVec {
+            alu: 40,
+            mem: 16,
+            branch: 6,
+            mul_div: 0,
+        },
+    );
+
+    let auto_tel_dir = dir.join("auto_cas_tel");
+    let manifest = CapabilityManifest::from_json(
+        &parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap(),
+    )
+    .unwrap();
+    let mut rt_auto = ServeRuntime::load_with_options(
+        cas_auto_checked.clone(),
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeOptions::from_config(ServeConfig {
+            state_file: None,
+            init_state: Some(vec![10, 0xCAFE_1234_5678]),
+            out_log: None,
+            telemetry_dir: Some(auto_tel_dir.clone()),
+            allow_budget_mismatch: false,
+        })
+        .with_telemetry_policy(TelemetryPolicy {
+            replays: ReplayCapturePolicy::Always,
+            ..TelemetryPolicy::default()
+        }),
+    )
+    .unwrap();
+    assert!(
+        rt_auto.secret_scrubber().is_secret_word(1),
+        "builtin secret state field `secret_token` must be auto-marked secret on ServeRuntime::load"
+    );
+    assert!(
+        rt_auto.secret_scrubber().is_secret_handler_arg(0, 1),
+        "secret handler param in CAS spec_digest must be auto-detected when primary_source is None"
+    );
+    let _ = rt_auto
+        .process_event(&parse_json(r#"{"handler":"bump","args":[2,777888999]}"#).unwrap())
+        .unwrap();
+    let auto_slice = read_replay_slice(&auto_tel_dir, rt_auto.last_replay_digest().unwrap()).unwrap();
+    assert_eq!(
+        auto_slice.req_array("pre_state").unwrap()[1].as_str(),
+        Some(REDACTED_SECRET_MARKER)
+    );
+    assert_eq!(
+        auto_slice.req_array("events").unwrap()[0]
+            .req_array("args")
+            .unwrap()[1]
+            .as_str(),
+        Some(REDACTED_SECRET_MARKER)
+    );
+    // ServeSummary::to_json automatically scrubs secret words in final_state!
+    let sum_json = rt_auto.summary().to_json(None);
+    assert_eq!(
+        sum_json.req_array("final_state").unwrap()[1].as_str(),
+        Some(REDACTED_SECRET_MARKER)
+    );
+
+    // 4. Shadow with DIFFERENT `cmd_id` for handler `"bump"` (cmd_id=1 vs primary cmd_id=0)
+    //    AND shadow has built-in secret field `auth_pin` at word 1 while primary has public `slot_b`!
+    const PRIM_PUBLIC_SPEC: &str = r#"
+        machine prim_public {
+          state durable count : U64 = 10
+          state durable slot_b : U64 = 0
+          effect audit(v : U64)
+          invariant count >= 0
+          on bump(delta : U64, pin : U64) -> Result<U64, Reject> {
+            require delta > 0
+            next count = count + delta
+            emit audit(count)
+            reply ok(count)
+          }
+          budget steps <= 256
+          budget effects <= 4
+        }
+    "#;
+    const SHADOW_SHIFTED_CMD_SPEC: &str = r#"
+        machine shadow_shifted {
+          state durable count : U64 = 10
+          state durable auth_pin : U64 = 0
+          effect audit(v : U64)
+          invariant count >= 0
+          on noop(x : U64) -> Result<U64, Reject> {
+            require x > 0
+            reply ok(count)
+          }
+          on bump(delta : U64, pin : U64) -> Result<U64, Reject> {
+            require delta > 0
+            next count = count + delta
+            emit audit(count)
+            reply ok(count)
+          }
+          budget steps <= 256
+          budget effects <= 4
+        }
+    "#;
+    let prim_pub_checked = check_bytes(PRIM_PUBLIC_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let shad_shift_checked = check_bytes(SHADOW_SHIFTED_CMD_SPEC.as_bytes(), DEFAULTS).unwrap();
+    assert_eq!(prim_pub_checked.handlers()[0].cmd_id, 0);
+    assert_eq!(shad_shift_checked.handlers()[1].name, "bump");
+    assert_eq!(shad_shift_checked.handlers()[1].cmd_id, 1);
+
+    // Primary binary handles cmd=0; Shadow binary handles cmd=1 (mutating word 1 by +5 so diff triggers!).
+    let prim_words = build_vault_words(1, 0, false, 0, 0);
+    let mut shad_words = vec![
+        enc_ld(5, 10, 0),
+        enc_ld(6, 10, 8),
+        enc_sd(16, 5, 0),
+        enc_sd(16, 6, 8),
+        enc_addi(7, 0, 1), // expect cmd == 1
+    ];
+    let br_cmd = shad_words.len();
+    shad_words.push(0); // bne a2, t2, reject
+    shad_words.push(enc_add(5, 5, 13));
+    shad_words.push(enc_addi(6, 6, 5)); // mutate word 1 (`auth_pin`) so state_diff triggers!
+    shad_words.push(enc_sd(16, 5, 0));
+    shad_words.push(enc_sd(16, 6, 8));
+    shad_words.push(enc_sd(17, 0, 0));
+    shad_words.push(enc_sd(17, 5, 8));
+    shad_words.push(enc_addi(10, 0, 0));
+    shad_words.push(enc_addi(11, 5, 0));
+    shad_words.push(enc_addi(12, 0, 1));
+    shad_words.push(RET);
+    let rej_idx = shad_words.len();
+    shad_words.push(enc_addi(10, 0, 1));
+    shad_words.push(enc_addi(11, 0, 0));
+    shad_words.push(enc_addi(12, 0, 0));
+    shad_words.push(RET);
+    shad_words[br_cmd] = enc_branch(1, 12, 7, ((rej_idx - br_cmd) * 4) as i32);
+
+    admit_machine_with_cost(
+        &cas,
+        &prim_pub_checked,
+        PRIM_PUBLIC_SPEC.as_bytes(),
+        &prim_words,
+        kid,
+        CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
+        CostVec {
+            alu: 40,
+            mem: 16,
+            branch: 6,
+            mul_div: 0,
+        },
+    );
+    let shad_secret_src = SHADOW_SHIFTED_CMD_SPEC.replace("pin : U64)", "pin : U64 secret)");
+    admit_machine_with_cost(
+        &cas,
+        &shad_shift_checked,
+        shad_secret_src.as_bytes(),
+        &shad_words,
+        kid,
+        CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
+        CostVec {
+            alu: 40,
+            mem: 16,
+            branch: 6,
+            mul_div: 0,
+        },
+    );
+
+    let shift_tel = dir.join("shift_tel");
+    let mut rt_shift = ServeRuntime::load_with_options(
+        prim_pub_checked,
+        manifest,
+        &cas,
+        kid,
+        ServeOptions::from_config(ServeConfig {
+            state_file: None,
+            init_state: Some(vec![10, 111_222]),
+            out_log: None,
+            telemetry_dir: Some(shift_tel.clone()),
+            allow_budget_mismatch: false,
+        })
+        .with_telemetry_policy(TelemetryPolicy {
+            replays: ReplayCapturePolicy::Always,
+            ..TelemetryPolicy::default()
+        })
+        .with_shadow(
+            ShadowTarget::new(shad_shift_checked)
+                .with_id("shadow_shifted_cmd")
+                .with_init_state(vec![10, 333_444]),
+        ),
+    )
+    .unwrap();
+
+    let _ = rt_shift
+        .process_event(&parse_json(r#"{"handler":"bump","args":[3,555666777]}"#).unwrap())
+        .unwrap();
+
+    // State diff MUST redact word 1 even though Primary calls it public `slot_b` (Shadow calls it `auth_pin`)!
+    let diffs = rt_shift.last_shadow_diffs();
+    assert_eq!(diffs.len(), 1);
+    let wd1 = diffs[0]
+        .state_diff
+        .iter()
+        .find(|d| d.word_index == 1)
+        .expect("word 1 divergence must be recorded");
+    assert!(wd1.redacted, "shadow secret field at word 1 must force redaction");
+    assert_eq!(wd1.primary_value, None);
+    assert_eq!(wd1.shadow_value, None);
+
+    // Replay slice MUST scrub `args[1]` by handler name `"bump"` even though Primary cmd_id=0 != Shadow cmd_id=1!
+    let shift_slice = read_replay_slice(&shift_tel, rt_shift.last_replay_digest().unwrap()).unwrap();
+    let shift_str = shift_slice.to_canonical_string();
+    assert!(
+        !shift_str.contains("555666777"),
+        "secret handler arg from shadow with shifted cmd_id leaked into replay slice!"
+    );
+    assert_eq!(
+        shift_slice.req_array("events").unwrap()[0]
+            .req_array("args")
+            .unwrap()[1]
+            .as_str(),
+        Some(REDACTED_SECRET_MARKER)
+    );
+    let shift_rai: Vec<u64> = shift_slice
+        .req_array("redacted_arg_indices")
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    assert_eq!(shift_rai, vec![1]);
+
+    // 5. `validate_field_type_bounds` redacts raw secret values in error messages!
+    const BOOL_BITSET_SECRET_SPEC: &str = r#"
+        machine typed_secret_bounds {
+          state durable secret_flag : Bool = false
+          state durable token_bits : Bitset<4> = 0
+          state durable public_flag : Bool = false
+          invariant public_flag == false || public_flag == true
+          on noop() -> Result<U64, Reject> {
+            reply ok(0)
+          }
+          budget steps <= 64
+          budget effects <= 1
+        }
+    "#;
+    let typed_checked = check_bytes(BOOL_BITSET_SECRET_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let mut typed_scrubber = SecretScrubber::new();
+    typed_scrubber.add_word_index(1);
+    // Secret Bool (`secret_flag`) with invalid value 0x1337_9999 -> MUST NOT print raw value!
+    let err_bool = validate_state_domain_with_scrubber(
+        &typed_checked.lowered,
+        &[987_654_321, 0, 0],
+        &typed_scrubber,
+    )
+    .unwrap_err();
+    assert!(err_bool.contains(REDACTED_SECRET_MARKER), "got: {err_bool}");
+    assert!(!err_bool.contains("987654321"), "raw secret Bool leaked: {err_bool}");
+
+    // Secret Bitset<4> (`token_bits`, word idx 1) with invalid value 0xBEEF -> MUST NOT print hex value!
+    let err_bs = validate_state_domain_with_scrubber(
+        &typed_checked.lowered,
+        &[0, 0xBEEF, 0],
+        &typed_scrubber,
+    )
+    .unwrap_err();
+    assert!(err_bs.contains(REDACTED_SECRET_MARKER), "got: {err_bs}");
+    assert!(!err_bs.to_ascii_lowercase().contains("beef"), "raw secret Bitset leaked: {err_bs}");
+
+    // Public Bool (`public_flag`) still shows diagnostic value.
+    let err_pub = validate_state_domain_with_scrubber(
+        &typed_checked.lowered,
+        &[0, 0, 77],
+        &typed_scrubber,
+    )
+    .unwrap_err();
+    assert!(err_pub.contains("77"), "got: {err_pub}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn h3_no_resurrection_after_ring_trim_record_ttl_and_sink_overlap() {
+    let dir = temp_dir("h3_no_resurrection_and_ttl");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = KernelId::new(sha256(b"h3_kid"));
+
+    let primary_checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let shadow_checked = check_bytes(VAULT_SHADOW_STRICT_SPEC.as_bytes(), DEFAULTS).unwrap();
+
+    let primary_words = build_vault_words(1, 0, false, 0, 0);
+    let shadow_words = build_vault_words(5, 1, true, 0, 0);
+
+    admit_machine_with_cost(
+        &cas,
+        &primary_checked,
+        VAULT_PRIMARY_SPEC.as_bytes(),
+        &primary_words,
+        kid,
+        CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
+        CostVec {
+            alu: 40,
+            mem: 16,
+            branch: 6,
+            mul_div: 0,
+        },
+    );
+    admit_machine_with_cost(
+        &cas,
+        &shadow_checked,
+        VAULT_SHADOW_STRICT_SPEC.as_bytes(),
+        &shadow_words,
+        kid,
+        CostBound::from_linear(0, 72, 0, 28, 0, 10, 0, 0),
+        CostVec {
+            alu: 52,
+            mem: 22,
+            branch: 6,
+            mul_div: 0,
+        },
+    );
+
+    let manifest = CapabilityManifest::from_json(
+        &parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap(),
+    )
+    .unwrap();
+
+    // 1. Reject remote file sinks (`otlp_file`, `prometheus_file`) overlapping `--telemetry-dir`!
+    let tel_overlap = dir.join("tel_overlap");
+    for bad_sink in [
+        TelemetrySink::OtlpFile(tel_overlap.join("otlp.json")),
+        TelemetrySink::PrometheusFile(tel_overlap.join("runs").join("metrics.prom")),
+    ] {
+        let err = ServeRuntime::load_with_options(
+            primary_checked.clone(),
+            manifest.clone(),
+            &cas,
+            kid,
+            ServeOptions::from_config(ServeConfig {
+                state_file: None,
+                init_state: None,
+                out_log: None,
+                telemetry_dir: Some(tel_overlap.clone()),
+                allow_budget_mismatch: false,
+            })
+            .with_telemetry_policy(TelemetryPolicy {
+                sink: bad_sink,
+                ..TelemetryPolicy::default()
+            }),
+        )
+        .err()
+        .expect("sink overlapping --telemetry-dir must be rejected");
+        assert!(err.contains("telemetry-dir"), "got: {err}");
+    }
+
+    // 2. No resurrection after Phase 3 ring-trim of `shadow_diffs.zst`!
+    let tel_trim = dir.join("tel_trim");
+    let mut rt = ServeRuntime::load_with_options(
+        primary_checked.clone(),
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeOptions::from_config(ServeConfig {
+            state_file: None,
+            init_state: None,
+            out_log: None,
+            telemetry_dir: Some(tel_trim.clone()),
+            allow_budget_mismatch: false,
+        })
+        .with_telemetry_policy(TelemetryPolicy {
+            retention_secs: 3600,
+            max_size_bytes: 16 * 1024 * 1024,
+            replays: ReplayCapturePolicy::Never,
+            sink: TelemetrySink::LocalRing,
+        })
+        .with_shadow(ShadowTarget::new(shadow_checked).with_id("shad_trim")),
+    )
+    .unwrap();
+
+    // Emit 25 divergent events so `shadow_diffs.zst` grows well beyond 1 record.
+    for step in 1u64..=25 {
+        let ev = parse_json(&format!(r#"{{"handler":"bump","args":[{step},0]}}"#)).unwrap();
+        let _ = rt.process_event(&ev).unwrap();
+    }
+    let diffs_path = tel_trim.join("shadow_diffs.zst");
+    let before_trim_recs = read_zst_ndjson(&diffs_path).unwrap();
+    assert_eq!(before_trim_recs.len(), 25);
+
+    // Tighten cap so Phase 3 ring-trims `shadow_diffs.zst` (leaving fewer than 25 records while keeping > 0).
+    let run_manifest_size = fs::metadata(
+        tel_trim
+            .join("runs")
+            .join(format!("{}.json", rt.run_id().unwrap())),
+    )
+    .unwrap()
+    .len();
+    let metrics_size = fs::metadata(tel_trim.join("metrics.zst")).unwrap().len();
+    let diffs_size = fs::metadata(&diffs_path).unwrap().len();
+    assert!(diffs_size > 200);
+    // Pick a tight budget that leaves room for run manifest + metrics + roughly half of diffs.
+    let tight_cap = run_manifest_size + metrics_size + (diffs_size * 2 / 3);
+    rt.set_telemetry_policy(TelemetryPolicy {
+        retention_secs: 3600,
+        max_size_bytes: tight_cap,
+        replays: ReplayCapturePolicy::Never,
+        sink: TelemetrySink::LocalRing,
+    })
+    .unwrap();
+    let _ = rt.flush_telemetry().unwrap().unwrap();
+
+    let after_trim_recs = read_zst_ndjson(&diffs_path).unwrap();
+    assert!(
+        after_trim_recs.len() < 25,
+        "expected Phase 3 ring-trim to drop oldest shadow diffs (remaining={})",
+        after_trim_recs.len()
+    );
+    let min_surviving_seq = after_trim_recs
+        .first()
+        .map(|r| r.req_u64("event_seq").unwrap());
+
+    // Now RAISE `max_size_bytes` to 16 MiB and process 1 more event -> pruned old diffs MUST NEVER resurrect!
+    rt.set_telemetry_policy(TelemetryPolicy {
+        retention_secs: 3600,
+        max_size_bytes: 16 * 1024 * 1024,
+        replays: ReplayCapturePolicy::Never,
+        sink: TelemetrySink::LocalRing,
+    })
+    .unwrap();
+    let _ = rt
+        .process_event(&parse_json(r#"{"handler":"bump","args":[26,0]}"#).unwrap())
+        .unwrap();
+
+    let post_flush_recs = read_zst_ndjson(&diffs_path).unwrap();
+    assert_eq!(
+        post_flush_recs.len(),
+        after_trim_recs.len() + 1,
+        "pruned shadow diff records resurrected after flush!"
+    );
+    let seqs: Vec<u64> = post_flush_recs
+        .iter()
+        .map(|r| r.req_u64("event_seq").unwrap())
+        .collect();
+    assert!(!seqs.contains(&1), "pruned event_seq=1 must NEVER resurrect!");
+    if let Some(min_seq) = min_surviving_seq {
+        assert_eq!(seqs[0], min_seq);
+    }
+    assert_eq!(*seqs.last().unwrap(), 26);
+
+    // 3. Record-level TTL filtering (`age >= retention_secs`) inside `TelemetryWriter::flush_at`!
+    let tel_ttl = dir.join("tel_record_ttl");
+    fs::create_dir_all(&tel_ttl).unwrap();
+    let now_secs = 2_000_000_000u64;
+    let now_time = SystemTime::UNIX_EPOCH + Duration::from_secs(now_secs);
+    let expired_ts = now_secs - 600; // age == retention_secs (600) => EXPIRED!
+    let fresh_ts = now_secs - 100; // age == 100 < 600 => SURVIVES!
+    let seed_diffs = format!(
+        "{{\"run_id\":\"old\",\"event_seq\":1,\"timestamp_unix_secs\":{expired_ts}}}\n\
+         {{\"run_id\":\"old\",\"event_seq\":2,\"timestamp_unix_secs\":{fresh_ts}}}\n"
+    );
+    fs::write(
+        tel_ttl.join("shadow_diffs.zst"),
+        wrela_gate::zstd_codec::zstd_compress(seed_diffs.as_bytes()).unwrap(),
+    )
+    .unwrap();
+    let seed_metrics = format!(
+        "{{\"run_id\":\"old\",\"handler\":\"bump\",\"timestamp_unix_secs\":{expired_ts}}}\n\
+         {{\"run_id\":\"old\",\"handler\":\"bump\",\"timestamp_unix_secs\":{fresh_ts}}}\n"
+    );
+    fs::write(
+        tel_ttl.join("metrics.zst"),
+        wrela_gate::zstd_codec::zstd_compress(seed_metrics.as_bytes()).unwrap(),
+    )
+    .unwrap();
+
+    let mut writer = TelemetryWriter::initialize(TelemetryInitConfig {
+        dir: tel_ttl.clone(),
+        cas_root: Some(cas.root()),
+        allow_collector_tcp: false,
+        run_id: "run_ttl_check".to_string(),
+        started_unix_secs: now_secs - 50,
+        policy: TelemetryPolicy {
+            retention_secs: 600,
+            max_size_bytes: 16 * 1024 * 1024,
+            replays: ReplayCapturePolicy::Never,
+            sink: TelemetrySink::LocalRing,
+        },
+        scrubber: SecretScrubber::new(),
+        primary: PrimaryTelemetryMeta {
+            spec_name: primary_checked.name().to_string(),
+            kernel_id: kid,
+            behavior_id: primary_checked.behavior_id,
+            deploy_id: primary_checked.deploy_id,
+            receipt_id: sha256(b"ttl_receipt"),
+            bin_digest: sha256(b"ttl_bin"),
+            headroom: CostHeadroom::compute(
+                CostVec::default(),
+                CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
+                2,
+                primary_checked.budget_expr(),
+            ),
+        },
+        shadows_meta: &[],
+        topology: None,
+    })
+    .unwrap();
+
+    let _ = writer.flush_at(now_time).unwrap();
+    let kept_diffs = read_zst_ndjson(&tel_ttl.join("shadow_diffs.zst")).unwrap();
+    assert_eq!(kept_diffs.len(), 1);
+    assert_eq!(kept_diffs[0].req_u64("event_seq").unwrap(), 2);
+
+    let kept_metrics = read_zst_ndjson(&tel_ttl.join("metrics.zst")).unwrap();
+    assert_eq!(kept_metrics.len(), 1);
+    assert_eq!(kept_metrics[0].req_u64("timestamp_unix_secs").unwrap(), fresh_ts);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn m3_l3_corrupt_zst_error_collector_cap_gate_prom_escape_and_hardening() {
+    let dir = temp_dir("m3_l3_hardening");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = KernelId::new(sha256(b"m3_l3_kid"));
+
+    let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let words = build_vault_words(1, 0, false, 0, 0);
+    admit_machine_with_cost(
+        &cas,
+        &checked,
+        VAULT_PRIMARY_SPEC.as_bytes(),
+        &words,
+        kid,
+        CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
+        CostVec {
+            alu: 40,
+            mem: 16,
+            branch: 6,
+            mul_div: 0,
+        },
+    );
+
+    let manifest_no_tcp = CapabilityManifest::from_json(
+        &parse_json(r#"{"allowed_effects":["audit"],"allow_tcp_send":false}"#).unwrap(),
+    )
+    .unwrap();
+    let manifest_with_tcp = CapabilityManifest::from_json(
+        &parse_json(r#"{"allowed_effects":["audit"],"allow_tcp_send":true}"#).unwrap(),
+    )
+    .unwrap();
+
+    // 1. M3: Corrupted `metrics.zst` MUST propagate error and NEVER be silently overwritten!
+    let corrupt_tel = dir.join("corrupt_metrics_tel");
+    fs::create_dir_all(&corrupt_tel).unwrap();
+    let corrupt_bytes = b"\x28\xb5\x2f\xfdCORRUPT_ZSTD_PAYLOAD".to_vec();
+    fs::write(corrupt_tel.join("metrics.zst"), &corrupt_bytes).unwrap();
+
+    let corrupt_err = ServeRuntime::load_with_options(
+        checked.clone(),
+        manifest_no_tcp.clone(),
+        &cas,
+        kid,
+        ServeOptions::from_config(ServeConfig {
+            state_file: None,
+            init_state: None,
+            out_log: None,
+            telemetry_dir: Some(corrupt_tel.clone()),
+            allow_budget_mismatch: false,
+        }),
+    )
+    .err()
+    .expect("corrupted metrics.zst MUST fail closed on initialize");
+    assert!(
+        corrupt_err.contains("decompress") || corrupt_err.contains("metrics.zst"),
+        "got: {corrupt_err}"
+    );
+    assert_eq!(
+        fs::read(corrupt_tel.join("metrics.zst")).unwrap(),
+        corrupt_bytes,
+        "corrupted metrics.zst must NOT be overwritten"
+    );
+
+    // Also test malformed NDJSON in `shadow_diffs.zst`!
+    let corrupt_diffs_tel = dir.join("corrupt_diffs_tel");
+    fs::create_dir_all(&corrupt_diffs_tel).unwrap();
+    fs::write(corrupt_diffs_tel.join("shadow_diffs.zst"), b"{not valid json\n").unwrap();
+    assert!(
+        ServeRuntime::load_with_options(
+            checked.clone(),
+            manifest_no_tcp.clone(),
+            &cas,
+            kid,
+            ServeOptions::from_config(ServeConfig {
+                state_file: None,
+                init_state: None,
+                out_log: None,
+                telemetry_dir: Some(corrupt_diffs_tel),
+                allow_budget_mismatch: false,
+            }),
+        )
+        .is_err()
+    );
+
+    // 2. M3: Collector capability gate (`allow_tcp_send` AND loopback-only)!
+    let loop_collector: std::net::SocketAddr = "127.0.0.1:19876".parse().unwrap();
+    let remote_collector: std::net::SocketAddr = "10.0.0.5:19876".parse().unwrap();
+
+    // 2a. `allow_tcp_send: false` MUST refuse loopback `WrelaCollector` on load AND set_telemetry_policy!
+    let cap_err = ServeRuntime::load_with_options(
+        checked.clone(),
+        manifest_no_tcp.clone(),
+        &cas,
+        kid,
+        ServeOptions::from_config(ServeConfig {
+            state_file: None,
+            init_state: None,
+            out_log: None,
+            telemetry_dir: Some(dir.join("tel_cap_denied")),
+            allow_budget_mismatch: false,
+        })
+        .with_telemetry_policy(TelemetryPolicy {
+            sink: TelemetrySink::WrelaCollector(loop_collector),
+            ..TelemetryPolicy::default()
+        }),
+    )
+    .err()
+    .expect("WrelaCollector MUST be refused when allow_tcp_send=false");
+    assert!(cap_err.contains("allow_tcp_send"), "got: {cap_err}");
+
+    let mut rt_no_tcp = ServeRuntime::load_with_options(
+        checked.clone(),
+        manifest_no_tcp,
+        &cas,
+        kid,
+        ServeOptions::from_config(ServeConfig {
+            state_file: None,
+            init_state: None,
+            out_log: None,
+            telemetry_dir: Some(dir.join("tel_cap_denied_2")),
+            allow_budget_mismatch: false,
+        }),
+    )
+    .unwrap();
+    let set_err = rt_no_tcp
+        .set_telemetry_policy(TelemetryPolicy {
+            sink: TelemetrySink::WrelaCollector(loop_collector),
+            ..TelemetryPolicy::default()
+        })
+        .unwrap_err();
+    assert!(set_err.contains("allow_tcp_send"), "got: {set_err}");
+
+    // 2b. Even with `allow_tcp_send: true`, non-loopback `WrelaCollector` MUST be refused!
+    let non_loop_err = ServeRuntime::load_with_options(
+        checked.clone(),
+        manifest_with_tcp.clone(),
+        &cas,
+        kid,
+        ServeOptions::from_config(ServeConfig {
+            state_file: None,
+            init_state: None,
+            out_log: None,
+            telemetry_dir: Some(dir.join("tel_non_loop")),
+            allow_budget_mismatch: false,
+        })
+        .with_telemetry_policy(TelemetryPolicy {
+            sink: TelemetrySink::WrelaCollector(remote_collector),
+            ..TelemetryPolicy::default()
+        }),
+    )
+    .err()
+    .expect("non-loopback WrelaCollector MUST be refused");
+    assert!(non_loop_err.contains("loopback"), "got: {non_loop_err}");
+
+    // 3. M3: `prom_escape` escapes `\`, `"`, `\n`, `\r`!
+    assert_eq!(
+        prom_escape("a\\b\"c\nd\re"),
+        "a\\\\b\\\"c\\nd\\re"
+    );
+
+    // 4. L3: `extract_durable_words` bounds-checks short slices without panicking!
+    assert_eq!(extract_durable_words(&[], checked.state_fields()), Vec::<u64>::new());
+    assert_eq!(extract_durable_words(&[42], checked.state_fields()), vec![42]);
+
+    // 5. L3: Phase-2 eviction NEVER whole-file deletes `metrics.zst`/`shadow_diffs.zst` when
+    //    `protected_run_id` is `None` (Phase 3 ring-trims them so surviving suffix remains!).
+    let tel_p2 = dir.join("tel_phase2_zst");
+    fs::create_dir_all(&tel_p2).unwrap();
+    let now_secs = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut big_ndjson = String::new();
+    for i in 0..40u64 {
+        big_ndjson.push_str(&format!(
+            "{{\"run_id\":\"r\",\"event_seq\":{i},\"timestamp_unix_secs\":{now_secs},\"payload\":\"{:0>64}\"}}\n",
+            i
+        ));
+    }
+    let zst_bytes = wrela_gate::zstd_codec::zstd_compress(big_ndjson.as_bytes()).unwrap();
+    let orig_len = zst_bytes.len() as u64;
+    fs::write(tel_p2.join("shadow_diffs.zst"), &zst_bytes).unwrap();
+    // Cap is strictly smaller than `orig_len` but large enough for a non-empty trimmed suffix!
+    let cap_for_suffix = (orig_len * 3) / 4;
+    let p2_rep = enforce_telemetry_bounds(
+        &tel_p2,
+        &TelemetryPolicy {
+            retention_secs: 3600,
+            max_size_bytes: cap_for_suffix,
+            replays: ReplayCapturePolicy::Never,
+            sink: TelemetrySink::LocalRing,
+        },
+        None,
+    )
+    .unwrap();
+    assert!(p2_rep.within_cap);
+    let trimmed_recs = read_zst_ndjson(&tel_p2.join("shadow_diffs.zst")).unwrap();
+    assert!(
+        !trimmed_recs.is_empty() && trimmed_recs.len() < 40,
+        "expected Phase 3 ring-trim to retain newest suffix rather than Phase 2 whole-file deleting (kept={})",
+        trimmed_recs.len()
+    );
+    assert_eq!(trimmed_recs.last().unwrap().req_u64("event_seq").unwrap(), 39);
+
+    // 6. L3: `ServeSummary::to_json_scrubbed(&scrubber)` redacts secret words cleanly!
+    let rt_sum = ServeRuntime::load_with_options(
+        checked,
+        manifest_with_tcp,
+        &cas,
+        kid,
+        ServeOptions::from_config(ServeConfig {
+            state_file: None,
+            init_state: Some(vec![10, 0xDEAD_BEEF]),
+            out_log: None,
+            telemetry_dir: None,
+            allow_budget_mismatch: false,
+        }),
+    )
+    .unwrap();
+    let summary = rt_sum.summary();
+    let unredacted = summary.to_json(None);
+    assert_eq!(unredacted.req_array("final_state").unwrap()[1].as_u64(), Some(0xDEAD_BEEF));
+    let scrubbed = summary.to_json_scrubbed(&SecretScrubber::from_indices([1]));
+    assert_eq!(
+        scrubbed.req_array("final_state").unwrap()[1].as_str(),
+        Some(REDACTED_SECRET_MARKER)
+    );
+    assert_eq!(scrubbed.req_array("final_state").unwrap()[0].as_u64(), Some(10));
 
     let _ = fs::remove_dir_all(&dir);
 }
