@@ -7,6 +7,11 @@
 //!   outbound effect dispatch),
 //! - durable vs ephemeral state field separation across restarts,
 //! - fail-closed atomic rollback on rejected transitions and capability denials,
+//! - zero-side-effect `CAPTURE_ONLY` production shadow specs (`--shadow`, `ShadowRuntime`),
+//! - automatic Core #3 `secret` scrubbing (`SecretScrubber`) BEFORE any telemetry byte hits disk,
+//! - built-in bounded content-addressed zstd telemetry (`--telemetry-dir`, `TelemetryPolicy`),
+//! - audited `extern` Postgres / RabbitMQ / HTTP / TCP adapters (`ExternAdapter`),
+//! - `deploy topology` placement & transport binding (`TopologyBinding`),
 //! - strict `.cas/` path-overlap rejection for `--state-file`, `--out-log`, and `--telemetry-dir`
 //!   (default `.wrela-runtime/telemetry/`), and
 //! - NDJSON batch streams (`--events`) and loopback-only TCP serving (`--tcp 127.0.0.1:0`).
@@ -14,13 +19,41 @@
 //! INCLUDED in `kernel_id` (`wrela.kernel_id.v3`) because it enforces the host-side
 //! `durable_on_ack` and capability TCB.
 
+pub mod adapters;
+pub mod scrub;
+pub mod shadow;
+pub mod telemetry;
+pub mod topology;
+
+pub use adapters::{
+    AdapterReceipt, AdapterRegistry, ExternAdapter, LoopbackTcpAdapter, PostgresAdapter,
+    RabbitMqAdapter,
+};
+pub use scrub::{REDACTED_SECRET_MARKER, SecretScrubber, parse_secret_fields_csv};
+pub use shadow::{
+    CapturedEffect, CriticComparison, CriticContext, EffectSequenceDiff, FnCritic,
+    PrimaryExecutionSnapshot, SHADOW_CAPTURE_ONLY_MODE, ShadowArg, ShadowCritic, ShadowDiffRecord,
+    ShadowInstance, ShadowInstanceSummary, ShadowRuntime, ShadowStepOutput, ShadowTarget,
+    StateWordDiff,
+};
+pub use telemetry::{
+    CostHeadroom, DEFAULT_TELEMETRY_MAX_SIZE_BYTES, DEFAULT_TELEMETRY_RETENTION_SECS,
+    HandlerMetrics, HandlerOutcomeKind, PrimaryTelemetryMeta, ReplayCapturePolicy,
+    TelemetryInitConfig, TelemetryPolicy, TelemetryPruneReport, TelemetrySink, TelemetryWriter,
+    enforce_telemetry_bounds, enforce_telemetry_bounds_at, nearest_rank_percentile,
+    read_replay_slice, read_zst_ndjson, telemetry_dir_size_bytes,
+};
+pub use topology::{
+    FailureDomainPolicy, PlacementRule, TopologyBinding, TransportBinding, TransportKind,
+};
+
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use wrela_gate::cas::{CasStore, atomic_write};
 use wrela_gate::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_binary};
@@ -28,8 +61,9 @@ use wrela_gate::json::{JsonValue, parse_json};
 use wrela_gate::kernel_id::KernelId;
 use wrela_gate::scratch::reject_path_overlapping_cas;
 use wrela_spec::{
-    ArithOp, BehaviorId, CheckedSpec, CmpOp, Digest, Durability, EffectMeta, LoweredMachineSpec,
-    LoweredSpec, MAX_ARRAY_LEN, MAX_EFFECTS, MAX_HOPS_LIMIT, StateFieldMeta, Type, WExpr, WPred,
+    ArithOp, BehaviorId, CheckedSpec, CmpOp, Digest, Durability, EffectMeta, Hasher,
+    LoweredMachineSpec, LoweredSpec, MAX_ARRAY_LEN, MAX_EFFECTS, MAX_HOPS_LIMIT, StateFieldMeta,
+    Type, WExpr, WPred,
 };
 
 /// Default runtime telemetry directory relative to repository root (strictly outside `.cas/`).
@@ -867,17 +901,178 @@ impl ServeSummary {
     }
 }
 
+/// Extended v3+v4 configuration for `ServeRuntime::load_with_options`, preserving 100%
+/// backward compatibility with `ServeConfig` and `ServeRuntime::load`.
+#[derive(Debug, Clone)]
+pub struct ServeOptions {
+    pub serve: ServeConfig,
+    pub primary_source: Option<String>,
+    pub primary_receipt_id: Option<Digest>,
+    pub shadows: Vec<ShadowTarget>,
+    pub telemetry_policy: TelemetryPolicy,
+    pub secret_scrubber: SecretScrubber,
+    pub topology: Option<TopologyBinding>,
+}
+
+impl ServeOptions {
+    pub fn from_config(serve: ServeConfig) -> Self {
+        Self {
+            serve,
+            primary_source: None,
+            primary_receipt_id: None,
+            shadows: Vec::new(),
+            telemetry_policy: TelemetryPolicy::default(),
+            secret_scrubber: SecretScrubber::new(),
+            topology: None,
+        }
+    }
+
+    pub fn with_primary_source(mut self, source: impl Into<String>) -> Self {
+        self.primary_source = Some(source.into());
+        self
+    }
+
+    pub fn with_primary_receipt_id(mut self, receipt_id: Digest) -> Self {
+        self.primary_receipt_id = Some(receipt_id);
+        self
+    }
+
+    pub fn with_shadow(mut self, shadow: ShadowTarget) -> Self {
+        self.shadows.push(shadow);
+        self
+    }
+
+    pub fn with_shadows(mut self, shadows: Vec<ShadowTarget>) -> Self {
+        self.shadows.extend(shadows);
+        self
+    }
+
+    pub fn with_telemetry_policy(mut self, policy: TelemetryPolicy) -> Self {
+        self.telemetry_policy = policy;
+        self
+    }
+
+    pub fn with_secret_scrubber(mut self, scrubber: SecretScrubber) -> Self {
+        self.secret_scrubber = scrubber;
+        self
+    }
+
+    pub fn with_topology(mut self, topology: TopologyBinding) -> Self {
+        self.topology = Some(topology);
+        self
+    }
+}
+
+/// Parsed v3+v4 CLI extension flags (`--shadow` repeatable, `--secret-fields`,
+/// `--telemetry-retention-secs`, `--telemetry-max-bytes`, `--telemetry-replays`,
+/// `--telemetry-sink`, `--topology`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ServeCliExtFlags {
+    pub shadows: Vec<ShadowArg>,
+    pub secret_fields: Vec<usize>,
+    pub telemetry_policy: TelemetryPolicy,
+    pub topology_path: Option<PathBuf>,
+}
+
+impl ServeCliExtFlags {
+    /// Parses repeatable `--shadow` and telemetry/scrubbing/topology CLI flags from `args`.
+    pub fn parse(args: &[String]) -> Result<Self, String> {
+        let mut out = Self::default();
+        let mut i = 0usize;
+        while i < args.len() {
+            let arg = &args[i];
+            let (flag, inline_val) = match arg.split_once('=') {
+                Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+                _ => (arg.as_str(), None),
+            };
+            let take_val = |idx: &mut usize| -> Result<String, String> {
+                if let Some(v) = inline_val {
+                    *idx += 1;
+                    Ok(v.to_string())
+                } else {
+                    let Some(v) = args.get(*idx + 1) else {
+                        return Err(format!("flag '{flag}' requires a value"));
+                    };
+                    *idx += 2;
+                    Ok(v.clone())
+                }
+            };
+            match flag {
+                "--shadow" => {
+                    let raw = take_val(&mut i)?;
+                    out.shadows.push(ShadowArg::parse(&raw)?);
+                }
+                "--secret-fields" => {
+                    let raw = take_val(&mut i)?;
+                    let indices = parse_secret_fields_csv(&raw)?;
+                    for idx in indices {
+                        if !out.secret_fields.contains(&idx) {
+                            out.secret_fields.push(idx);
+                        }
+                    }
+                    out.secret_fields.sort_unstable();
+                }
+                "--telemetry-retention-secs" => {
+                    let raw = take_val(&mut i)?;
+                    out.telemetry_policy.retention_secs = raw.trim().parse::<u64>().map_err(|e| {
+                        format!("invalid --telemetry-retention-secs '{raw}': {e}")
+                    })?;
+                }
+                "--telemetry-max-bytes" => {
+                    let raw = take_val(&mut i)?;
+                    out.telemetry_policy.max_size_bytes = raw.trim().parse::<u64>().map_err(|e| {
+                        format!("invalid --telemetry-max-bytes '{raw}': {e}")
+                    })?;
+                }
+                "--telemetry-replays" => {
+                    let raw = take_val(&mut i)?;
+                    out.telemetry_policy.replays = ReplayCapturePolicy::parse(&raw)?;
+                }
+                "--telemetry-sink" => {
+                    let raw = take_val(&mut i)?;
+                    out.telemetry_policy.sink = TelemetrySink::parse(&raw)?;
+                }
+                "--topology" => {
+                    let raw = take_val(&mut i)?;
+                    if raw.trim().is_empty() {
+                        return Err("--topology path must not be empty".to_string());
+                    }
+                    out.topology_path = Some(PathBuf::from(raw));
+                }
+                other => {
+                    return Err(format!("unknown serve extension flag '{other}'"));
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// Audited host runtime executing ONLY a cryptographically verified RV64IM `Machine`/`Compose`
-/// binary from `.cas/` with capability gating and strict `durable_on_ack` persistence.
+/// binary from `.cas/` with capability gating, strict `durable_on_ack` persistence,
+/// zero-side-effect `CAPTURE_ONLY` shadows, Core #3 secret scrubbing, bounded zstd telemetry,
+/// audited external adapters, and optional `deploy topology` binding.
 pub struct ServeRuntime {
     checked: CheckedSpec,
     manifest: CapabilityManifest,
     words: Vec<u32>,
     receipt_id: Digest,
     kernel_id: KernelId,
+    cas_root: PathBuf,
+    headroom: CostHeadroom,
     state_file: Option<PathBuf>,
     out_log: Option<PathBuf>,
     telemetry_dir: Option<PathBuf>,
+    telemetry: Option<TelemetryWriter>,
+    telemetry_policy: TelemetryPolicy,
+    scrubber: SecretScrubber,
+    shadows: ShadowRuntime,
+    adapters: AdapterRegistry,
+    topology: Option<TopologyBinding>,
+    last_shadow_diffs: Vec<ShadowDiffRecord>,
+    all_shadow_diffs: Vec<ShadowDiffRecord>,
+    last_adapter_receipts: Vec<AdapterReceipt>,
+    all_adapter_receipts: Vec<AdapterReceipt>,
     state: Vec<u64>,
     seq: u64,
     total_events: u64,
@@ -898,6 +1093,19 @@ impl ServeRuntime {
         kernel_id: KernelId,
         config: ServeConfig,
     ) -> Result<Self, String> {
+        Self::load_with_options(checked, manifest, cas, kernel_id, ServeOptions::from_config(config))
+    }
+
+    /// Extended loader supporting zero-side-effect `CAPTURE_ONLY` shadows, Core #3 `SecretScrubber`,
+    /// bounded `TelemetryPolicy`, and `deploy topology` binding.
+    pub fn load_with_options(
+        checked: CheckedSpec,
+        manifest: CapabilityManifest,
+        cas: &CasStore,
+        kernel_id: KernelId,
+        options: ServeOptions,
+    ) -> Result<Self, String> {
+        let config = options.serve;
         if matches!(checked.lowered, LoweredSpec::Pure(_)) {
             return Err(format!(
                 "`wrela serve` requires a stateful `machine` or `compose` specification; '{}' is a pure `spec`",
@@ -905,8 +1113,15 @@ impl ServeRuntime {
             ));
         }
 
+        if let Some(ref topo) = options.topology {
+            topo.validate()?;
+        }
+
+        let cas_root = cas.root();
+        options.telemetry_policy.validate(cas_root)?;
+
         let verified = cas
-            .resolve_verified_app_binary(checked.behavior_id, None, kernel_id)
+            .resolve_verified_app_binary(checked.behavior_id, options.primary_receipt_id, kernel_id)
             .map_err(|e| format!("failed to load verified binary for '{}': {e}", checked.name()))?;
 
         if !config.allow_budget_mismatch
@@ -920,7 +1135,6 @@ impl ServeRuntime {
             ));
         }
 
-        let cas_root = cas.root();
         let validated_state_file = match config.state_file.as_ref() {
             Some(sf) => Some(validate_serve_file_path(sf, "--state-file", cas_root)?),
             None => None,
@@ -1009,52 +1223,56 @@ impl ServeRuntime {
             }
         }
 
-        // Initialize telemetry run manifest strictly outside `.cas/` when configured.
-        if let Some(ref tdir) = config.telemetry_dir {
-            let runs_dir = tdir.join("runs");
-            fs::create_dir_all(&runs_dir).map_err(|e| {
-                format!(
-                    "failed to initialize --telemetry-dir {}: {e}",
-                    runs_dir.display()
-                )
-            })?;
+        // Build primary secret scrubber from explicit indices + optional `.wrela` source scan.
+        let mut scrubber = options.secret_scrubber;
+        if let Some(ref src) = options.primary_source {
+            scrubber.add_from_wrela_source(src, fields, checked.handlers());
+        }
+
+        // Load all verified `CAPTURE_ONLY` shadow instances with strictly disjoint state buffers.
+        let mut shadows = ShadowRuntime::new();
+        for shadow_target in options.shadows {
+            shadows.attach(shadow_target, cas, kernel_id)?;
+        }
+
+        let headroom = CostHeadroom::compute(
+            verified.receipt.body.representative_cost,
+            verified.receipt.body.cost_bound,
+            checked.representative_n(),
+            checked.budget_expr(),
+        );
+
+        // Initialize structured content-addressed telemetry strictly outside `.cas/` when configured.
+        let telemetry = if let Some(ref tdir) = config.telemetry_dir {
             let now_secs = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             let run_seq = SERVE_RUN_SEQ.fetch_add(1, Ordering::Relaxed);
             let run_id = format!("run_{now_secs}_{}_{run_seq}", std::process::id());
-            let run_manifest = JsonValue::object(vec![
-                ("schema_version", JsonValue::Uint(1)),
-                ("run_id", JsonValue::from(run_id.as_str())),
-                ("spec", JsonValue::from(checked.name())),
-                ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
-                (
-                    "primary_behavior_id",
-                    JsonValue::Str(checked.behavior_id.to_hex()),
-                ),
-                (
-                    "primary_deploy_id",
-                    JsonValue::Str(checked.deploy_id.to_hex()),
-                ),
-                (
-                    "primary_receipt_id",
-                    JsonValue::Str(verified.receipt.receipt_id.to_hex()),
-                ),
-                (
-                    "primary_bin_digest",
-                    JsonValue::Str(verified.receipt.body.bin_digest.to_hex()),
-                ),
-                ("started_unix_secs", JsonValue::Uint(now_secs)),
-            ]);
-            let run_path = runs_dir.join(format!("{run_id}.json"));
-            atomic_write(&run_path, run_manifest.to_pretty_string().as_bytes()).map_err(|e| {
-                format!(
-                    "failed to write telemetry run manifest {}: {e}",
-                    run_path.display()
-                )
-            })?;
-        }
+            let primary_meta = PrimaryTelemetryMeta {
+                spec_name: checked.name().to_string(),
+                kernel_id,
+                behavior_id: checked.behavior_id,
+                deploy_id: checked.deploy_id,
+                receipt_id: verified.receipt.receipt_id,
+                bin_digest: verified.receipt.body.bin_digest,
+                headroom,
+            };
+            let shadows_meta = shadows.manifests_json();
+            Some(TelemetryWriter::initialize(TelemetryInitConfig {
+                dir: tdir.clone(),
+                run_id,
+                started_unix_secs: now_secs,
+                policy: options.telemetry_policy.clone(),
+                scrubber: scrubber.clone(),
+                primary: primary_meta,
+                shadows_meta: &shadows_meta,
+                topology: options.topology.as_ref(),
+            })?)
+        } else {
+            None
+        };
 
         if need_initial_persist
             && let Some(ref sf) = config.state_file
@@ -1074,9 +1292,21 @@ impl ServeRuntime {
             words: verified.words,
             receipt_id: verified.receipt.receipt_id,
             kernel_id,
+            cas_root: cas_root.to_path_buf(),
+            headroom,
             state_file: config.state_file,
             out_log: config.out_log,
             telemetry_dir: config.telemetry_dir,
+            telemetry,
+            telemetry_policy: options.telemetry_policy,
+            scrubber,
+            shadows,
+            adapters: AdapterRegistry::new(),
+            topology: options.topology,
+            last_shadow_diffs: Vec::new(),
+            all_shadow_diffs: Vec::new(),
+            last_adapter_receipts: Vec::new(),
+            all_adapter_receipts: Vec::new(),
             state,
             seq,
             total_events: 0,
@@ -1099,6 +1329,131 @@ impl ServeRuntime {
         self.telemetry_dir.as_deref()
     }
 
+    pub fn run_id(&self) -> Option<&str> {
+        self.telemetry.as_ref().map(TelemetryWriter::run_id)
+    }
+
+    pub fn telemetry_policy(&self) -> &TelemetryPolicy {
+        &self.telemetry_policy
+    }
+
+    pub fn secret_scrubber(&self) -> &SecretScrubber {
+        &self.scrubber
+    }
+
+    pub fn shadow_runtime(&self) -> &ShadowRuntime {
+        &self.shadows
+    }
+
+    pub fn last_shadow_diffs(&self) -> &[ShadowDiffRecord] {
+        &self.last_shadow_diffs
+    }
+
+    pub fn all_shadow_diffs(&self) -> &[ShadowDiffRecord] {
+        &self.all_shadow_diffs
+    }
+
+    pub fn last_adapter_receipts(&self) -> &[AdapterReceipt] {
+        &self.last_adapter_receipts
+    }
+
+    pub fn all_adapter_receipts(&self) -> &[AdapterReceipt] {
+        &self.all_adapter_receipts
+    }
+
+    pub fn topology(&self) -> Option<&TopologyBinding> {
+        self.topology.as_ref()
+    }
+
+    pub fn last_replay_digest(&self) -> Option<Digest> {
+        self.telemetry
+            .as_ref()
+            .and_then(TelemetryWriter::last_replay_digest)
+    }
+
+    pub fn replay_digests(&self) -> &[Digest] {
+        self.telemetry
+            .as_ref()
+            .map_or(&[], TelemetryWriter::replay_digests)
+    }
+
+    /// Attaches a verified `CAPTURE_ONLY` shadow binary to this runtime and refreshes `runs/<run_id>.json`.
+    pub fn attach_shadow(&mut self, target: ShadowTarget, cas: &CasStore) -> Result<(), String> {
+        self.shadows.attach(target, cas, self.kernel_id)?;
+        self.refresh_run_manifest()?;
+        Ok(())
+    }
+
+    /// Sets an optional `[CRITIC]` scorer used for Primary vs. Shadow score comparisons.
+    pub fn set_critic(&mut self, critic: Box<dyn ShadowCritic>) {
+        self.shadows.set_critic(critic);
+    }
+
+    /// Updates `deploy telemetry` bounds (`retention_secs`, `max_size_bytes`, `replays`, `sink`)
+    /// after validating sink paths against `.cas/` overlap, and refreshes `runs/<run_id>.json`.
+    pub fn set_telemetry_policy(&mut self, policy: TelemetryPolicy) -> Result<(), String> {
+        policy.validate(&self.cas_root)?;
+        self.telemetry_policy = policy.clone();
+        if let Some(ref mut tel) = self.telemetry {
+            tel.set_policy(policy);
+        }
+        self.refresh_run_manifest()?;
+        Ok(())
+    }
+
+    /// Updates the Core #3 `SecretScrubber` applied before every telemetry serialization/export.
+    pub fn set_secret_scrubber(&mut self, scrubber: SecretScrubber) -> Result<(), String> {
+        self.scrubber = scrubber.clone();
+        if let Some(ref mut tel) = self.telemetry {
+            tel.set_scrubber(scrubber);
+        }
+        self.refresh_run_manifest()?;
+        Ok(())
+    }
+
+    /// Binds a validated `deploy topology` placement/transport specification to this runtime.
+    pub fn set_topology(&mut self, topology: TopologyBinding) -> Result<(), String> {
+        topology.validate()?;
+        self.topology = Some(topology);
+        self.refresh_run_manifest()?;
+        Ok(())
+    }
+
+    /// Registers an audited external service adapter (`PostgresAdapter`, `RabbitMqAdapter`, etc.)
+    /// after validating all backing paths against `.cas/` overlap.
+    pub fn register_adapter(&mut self, adapter: Box<dyn ExternAdapter>) -> Result<(), String> {
+        self.adapters.register(adapter, &self.cas_root)
+    }
+
+    /// Flushes `metrics.zst`, `shadow_diffs.zst`, remote sink exports, and enforces
+    /// `TelemetryPolicy` retention and hard disk cap.
+    pub fn flush_telemetry(&mut self) -> Result<Option<TelemetryPruneReport>, String> {
+        let Some(ref mut tel) = self.telemetry else {
+            return Ok(None);
+        };
+        Ok(Some(tel.flush()?))
+    }
+
+    /// Enforces `TelemetryPolicy` bounds immediately on the configured telemetry directory.
+    pub fn enforce_telemetry_bounds_now(&self) -> Result<Option<TelemetryPruneReport>, String> {
+        let Some(ref tel) = self.telemetry else {
+            return Ok(None);
+        };
+        Ok(Some(enforce_telemetry_bounds(
+            tel.dir(),
+            &self.telemetry_policy,
+            Some(tel.run_id()),
+        )?))
+    }
+
+    fn refresh_run_manifest(&self) -> Result<(), String> {
+        if let Some(ref tel) = self.telemetry {
+            let shadows_meta = self.shadows.manifests_json();
+            let _ = tel.write_run_manifest(&shadows_meta, self.topology.as_ref())?;
+        }
+        Ok(())
+    }
+
     pub fn summary(&self) -> ServeSummary {
         ServeSummary {
             spec_name: self.checked.name().to_string(),
@@ -1116,8 +1471,8 @@ impl ServeRuntime {
         }
     }
 
-    /// Parses one JSON event line into `(cmd, [a0, a1, a2])`.
-    fn parse_event_json(&self, val: &JsonValue) -> Result<(u64, [u64; 3]), String> {
+    /// Parses one JSON event line into a structured `ParsedEvent`.
+    fn parse_event_json(&self, val: &JsonValue) -> Result<ParsedEvent, String> {
         let _ = val
             .as_object()
             .ok_or_else(|| "event must be a JSON object".to_string())?;
@@ -1129,6 +1484,7 @@ impl ServeRuntime {
                     .ok_or_else(|| "event field 'cmd' must be a u64".to_string())?,
             ),
         };
+        let mut handler_by_name: Option<String> = None;
         let cmd_by_name = match val.get("handler") {
             None | Some(JsonValue::Null) => None,
             Some(v) => {
@@ -1146,6 +1502,7 @@ impl ServeRuntime {
                             self.checked.name()
                         )
                     })?;
+                handler_by_name = Some(name.to_string());
                 Some(h.cmd_id)
             }
         };
@@ -1194,22 +1551,53 @@ impl ServeRuntime {
             }
         }
 
-        Ok((cmd, args))
+        let entropy_seed = match val.get("entropy_seed").or_else(|| val.get("seed")) {
+            None | Some(JsonValue::Null) => None,
+            Some(v) => Some(
+                v.as_u64()
+                    .ok_or_else(|| "event field 'entropy_seed' must be a u64".to_string())?,
+            ),
+        };
+
+        Ok(ParsedEvent {
+            cmd,
+            args,
+            handler_by_name,
+            entropy_seed,
+        })
     }
 
-    /// Executes one event through the verified binary, enforces capability gating,
-    /// commits durable state atomically (`fsync` BEFORE effects), and dispatches outbound effects.
+    /// Executes one event through the verified binary (and any attached `CAPTURE_ONLY` shadows),
+    /// enforces capability gating, commits durable state atomically (`fsync` BEFORE effects),
+    /// dispatches outbound effects/adapters in exact order, and writes scrubbed telemetry.
     pub fn process_event(&mut self, event_json: &JsonValue) -> Result<EventOutcome, String> {
-        let (cmd, args) = self.parse_event_json(event_json)?;
-        self.process_command(cmd, args)
+        let ev = self.parse_event_json(event_json)?;
+        self.process_command_inner(
+            ev.cmd,
+            ev.args,
+            ev.handler_by_name.as_deref(),
+            ev.entropy_seed,
+        )
     }
 
     /// Executes one `(cmd, [a0, a1, a2])` event with atomic `durable_on_ack` semantics.
     pub fn process_command(&mut self, cmd: u64, args: [u64; 3]) -> Result<EventOutcome, String> {
+        self.process_command_inner(cmd, args, None, None)
+    }
+
+    fn process_command_inner(
+        &mut self,
+        cmd: u64,
+        args: [u64; 3],
+        handler_by_name: Option<&str>,
+        explicit_entropy_seed: Option<u64>,
+    ) -> Result<EventOutcome, String> {
+        let event_start = Instant::now();
         let pre_state = self.state.clone();
         let out_words = self.checked.lowered.state_word_count();
         let max_effects = self.checked.max_effects() as usize;
 
+        let exec_start = Instant::now();
         let run_out = run_verified_binary(
             &self.words,
             &pre_state,
@@ -1221,12 +1609,27 @@ impl ServeRuntime {
             },
         )
         .map_err(|e| format!("verified binary execution failed: {e}"))?;
+        let primary_exec_us = exec_start.elapsed().as_micros() as u64;
 
         let VerifiedRunOutput::Machine(out) = run_out else {
             unreachable!("Machine mode always yields Machine output");
         };
 
         self.total_events += 1;
+        let event_seq = self.total_events;
+        self.last_shadow_diffs.clear();
+        self.last_adapter_receipts.clear();
+
+        let (handler_name, handler_arity) = self
+            .checked
+            .handlers()
+            .iter()
+            .find(|h| h.cmd_id == cmd)
+            .map_or_else(
+                || (format!("cmd_{cmd}"), 3usize),
+                |h| (h.name.clone(), h.arg_count.min(3)),
+            );
+        let lookup_name = handler_by_name.or(Some(handler_name.as_str()));
 
         // 1. Rejected transition (`status != 0`): assert atomic snapshot & zero effects, fail closed!
         if out.status != 0 {
@@ -1244,9 +1647,30 @@ impl ServeRuntime {
                 ));
             }
             self.rejected_events += 1;
-            return Ok(EventOutcome::Rejected {
+            let total_us = event_start.elapsed().as_micros() as u64;
+            let outcome = EventOutcome::Rejected {
                 durable_seq: self.seq,
-            });
+            };
+            self.finalize_shadows_and_telemetry(FinalizeEventCtx {
+                event_seq,
+                cmd,
+                args,
+                handler_name: &handler_name,
+                handler_by_name: lookup_name,
+                handler_arity,
+                explicit_entropy_seed,
+                pre_state: &pre_state,
+                primary_decision: "reject",
+                primary_status: out.status,
+                primary_reply: 0,
+                primary_effects: Vec::new(),
+                primary_exec_us,
+                total_latency_us: total_us,
+                fsync_us: 0,
+                outbound_effects: 0,
+                outcome_kind: HandlerOutcomeKind::Reject,
+            })?;
+            return Ok(outcome);
         }
 
         // 2a. Pass 1: validate EVERY emitted effect tag against declared `effect_decls` BEFORE
@@ -1273,33 +1697,98 @@ impl ServeRuntime {
             if let Err(reason) = self.manifest.check_effect(port, rec) {
                 // Capability denied: DO NOT persist post_state and DO NOT dispatch ANY effects!
                 self.capability_denials += 1;
-                return Ok(EventOutcome::CapabilityDenied {
+                let total_us = event_start.elapsed().as_micros() as u64;
+                let outcome = EventOutcome::CapabilityDenied {
                     denied_effect: port.name.clone(),
                     reason,
                     durable_seq: self.seq,
-                });
+                };
+                self.finalize_shadows_and_telemetry(FinalizeEventCtx {
+                    event_seq,
+                    cmd,
+                    args,
+                    handler_name: &handler_name,
+                    handler_by_name: lookup_name,
+                    handler_arity,
+                    explicit_entropy_seed,
+                    pre_state: &pre_state,
+                    primary_decision: "capability_denied",
+                    primary_status: out.status,
+                    primary_reply: 0,
+                    primary_effects: Vec::new(),
+                    primary_exec_us,
+                    total_latency_us: total_us,
+                    fsync_us: 0,
+                    outbound_effects: 0,
+                    outcome_kind: HandlerOutcomeKind::CapabilityDenied,
+                })?;
+                return Ok(outcome);
             }
         }
 
-        let next_seq = self
-            .seq
-            .checked_add(1)
-            .ok_or_else(|| "durable state sequence overflow".to_string())?;
-        let mut pending_effects = Vec::with_capacity(out.effects.len());
+        // 2c. Pass 2b: adapter dry-run preflight across ALL effects BEFORE seq increment,
+        //     durable commit, or dispatching ANY external effect.
+        let preflight_seq = self.seq.saturating_add(1);
+        let mut preflight_effects = Vec::with_capacity(out.effects.len());
         for (idx, (rec, port)) in out.effects.iter().zip(resolved_ports.iter()).enumerate() {
             let raw_args = [rec.arg0, rec.arg1, rec.arg2];
             let arity = port.arity.min(3);
-            pending_effects.push(DispatchedEffect {
-                seq: next_seq,
+            preflight_effects.push(DispatchedEffect {
+                seq: preflight_seq,
                 index: idx,
                 tag: rec.tag,
                 port: port.name.clone(),
                 args: raw_args[..arity].to_vec(),
             });
         }
+        if let Err((denied_effect, reason)) = self
+            .adapters
+            .preflight_all(&preflight_effects, &self.manifest)
+        {
+            self.capability_denials += 1;
+            let total_us = event_start.elapsed().as_micros() as u64;
+            let outcome = EventOutcome::CapabilityDenied {
+                denied_effect,
+                reason,
+                durable_seq: self.seq,
+            };
+            self.finalize_shadows_and_telemetry(FinalizeEventCtx {
+                event_seq,
+                cmd,
+                args,
+                handler_name: &handler_name,
+                handler_by_name: lookup_name,
+                handler_arity,
+                explicit_entropy_seed,
+                pre_state: &pre_state,
+                primary_decision: "capability_denied",
+                primary_status: out.status,
+                primary_reply: 0,
+                primary_effects: Vec::new(),
+                primary_exec_us,
+                total_latency_us: total_us,
+                fsync_us: 0,
+                outbound_effects: 0,
+                outcome_kind: HandlerOutcomeKind::CapabilityDenied,
+            })?;
+            return Ok(outcome);
+        }
+
+        let next_seq = self
+            .seq
+            .checked_add(1)
+            .ok_or_else(|| "durable state sequence overflow".to_string())?;
+        let pending_effects: Vec<DispatchedEffect> = preflight_effects
+            .into_iter()
+            .map(|mut e| {
+                e.seq = next_seq;
+                e
+            })
+            .collect();
 
         // 3. `durable_on_ack`: Atomically persist durable words FIRST (write + sync_all + rename + dir_fsync)!
-        if let Some(ref sf) = self.state_file {
+        let fsync_us = if let Some(ref sf) = self.state_file {
+            let fsync_start = Instant::now();
             let snapshot = DurableStateFile {
                 schema_version: 1,
                 behavior_id: self.checked.behavior_id,
@@ -1307,26 +1796,199 @@ impl ServeRuntime {
                 durable_words: extract_durable_words(&out.post_state, self.checked.state_fields()),
             };
             snapshot.save_atomic(sf)?;
-        }
+            fsync_start.elapsed().as_micros() as u64
+        } else {
+            0
+        };
 
         // 4. Commit in-memory state after durable persistence succeeds.
         self.state = out.post_state;
         self.seq = next_seq;
         self.accepted_events += 1;
 
-        // 5. Dispatch outbound effects in exact emitted order strictly AFTER durable fsync!
+        // 5. Dispatch outbound effects & audited adapters in exact emitted order strictly AFTER durable fsync!
         if !pending_effects.is_empty() {
             if let Some(ref log_path) = self.out_log {
                 append_effect_log(log_path, &pending_effects)?;
             }
+            if !self.adapters.is_empty() {
+                let receipts = self.adapters.dispatch_ordered(&pending_effects)?;
+                self.all_adapter_receipts.extend(receipts.iter().cloned());
+                self.last_adapter_receipts = receipts;
+            }
             self.effects_dispatched += pending_effects.len() as u64;
         }
 
-        Ok(EventOutcome::Accepted {
+        let total_us = event_start.elapsed().as_micros() as u64;
+        let captured_primary_effects = shadow::resolve_captured_effects(&self.checked, &out.effects);
+        let outbound_count = pending_effects.len() as u64;
+        let outcome = EventOutcome::Accepted {
             reply: out.reply,
             durable_seq: self.seq,
             effects: pending_effects,
-        })
+        };
+
+        // 6. Execute zero-side-effect `CAPTURE_ONLY` shadows & write scrubbed content-addressed telemetry.
+        self.finalize_shadows_and_telemetry(FinalizeEventCtx {
+            event_seq,
+            cmd,
+            args,
+            handler_name: &handler_name,
+            handler_by_name: lookup_name,
+            handler_arity,
+            explicit_entropy_seed,
+            pre_state: &pre_state,
+            primary_decision: "ok",
+            primary_status: out.status,
+            primary_reply: out.reply,
+            primary_effects: captured_primary_effects,
+            primary_exec_us,
+            total_latency_us: total_us,
+            fsync_us,
+            outbound_effects: outbound_count,
+            outcome_kind: HandlerOutcomeKind::Ok,
+        })?;
+
+        Ok(outcome)
+    }
+
+    fn finalize_shadows_and_telemetry(&mut self, ctx: FinalizeEventCtx<'_>) -> Result<(), String> {
+        let run_id_owned = self
+            .telemetry
+            .as_ref()
+            .map_or_else(|| "no_telemetry".to_string(), |t| t.run_id().to_string());
+
+        let shadow_step = if !self.shadows.is_empty() {
+            let snap = PrimaryExecutionSnapshot {
+                run_id: &run_id_owned,
+                event_seq: ctx.event_seq,
+                handler_name: ctx.handler_name,
+                handler_by_name: ctx.handler_by_name,
+                cmd: ctx.cmd,
+                args: ctx.args,
+                primary_checked: &self.checked,
+                primary_receipt_id: self.receipt_id,
+                primary_decision: ctx.primary_decision,
+                primary_status: ctx.primary_status,
+                primary_reply: ctx.primary_reply,
+                primary_post_state: &self.state,
+                primary_effects: ctx.primary_effects.clone(),
+                primary_latency_us: ctx.primary_exec_us,
+                primary_headroom: self.headroom,
+                primary_scrubber: &self.scrubber,
+            };
+            let step = self.shadows.run_step(&snap);
+            self.last_shadow_diffs = step.diffs.clone();
+            self.all_shadow_diffs.extend(step.diffs.iter().cloned());
+            Some(step)
+        } else {
+            None
+        };
+
+        let Some(ref mut tel) = self.telemetry else {
+            return Ok(());
+        };
+
+        tel.record_handler_event(
+            ctx.cmd,
+            ctx.handler_name,
+            ctx.outcome_kind,
+            ctx.total_latency_us,
+            ctx.fsync_us,
+            ctx.outbound_effects,
+        );
+
+        let mut union_scrubber = self.scrubber.clone();
+        for inst in self.shadows.instances() {
+            union_scrubber = union_scrubber.merge(inst.scrubber());
+        }
+
+        let any_diverged = shadow_step.as_ref().is_some_and(|s| s.any_diverged);
+        if let Some(ref step) = shadow_step {
+            let diff_jsons: Vec<JsonValue> = step
+                .diffs
+                .iter()
+                .map(|d| d.to_json(&union_scrubber))
+                .collect();
+            tel.record_shadow_diffs(&diff_jsons);
+        }
+
+        let rejected_or_denied = !matches!(ctx.outcome_kind, HandlerOutcomeKind::Ok);
+        if tel
+            .policy()
+            .replays
+            .should_capture(any_diverged, rejected_or_denied)
+        {
+            let entropy_seed = ctx.explicit_entropy_seed.unwrap_or_else(|| {
+                derive_deterministic_seed(
+                    self.checked.behavior_id,
+                    ctx.event_seq,
+                    ctx.cmd,
+                    ctx.args,
+                )
+            });
+            let redacted_indices: Vec<JsonValue> = union_scrubber
+                .secret_word_indices()
+                .into_iter()
+                .map(JsonValue::from)
+                .collect();
+            let replay_slice = union_scrubber.scrub_json(&JsonValue::object(vec![
+                ("schema_version", JsonValue::Uint(1)),
+                (
+                    "behavior_id",
+                    JsonValue::Str(self.checked.behavior_id.to_hex()),
+                ),
+                ("deploy_id", JsonValue::Str(self.checked.deploy_id.to_hex())),
+                ("kernel_id", JsonValue::Str(self.kernel_id.to_hex())),
+                ("entropy_seed", JsonValue::Uint(entropy_seed)),
+                ("steps", JsonValue::Uint(1)),
+                ("pre_state", union_scrubber.scrub_state_slice(ctx.pre_state)),
+                (
+                    "event",
+                    JsonValue::object(vec![
+                        ("cmd", JsonValue::Uint(ctx.cmd)),
+                        ("handler", JsonValue::from(ctx.handler_name)),
+                        (
+                            "args",
+                            union_scrubber.scrub_event_args(ctx.cmd, &ctx.args, ctx.handler_arity),
+                        ),
+                    ]),
+                ),
+                (
+                    "primary_outcome",
+                    JsonValue::object(vec![
+                        ("decision", JsonValue::from(ctx.primary_decision)),
+                        ("status", JsonValue::Uint(ctx.primary_status)),
+                        ("reply", JsonValue::Uint(ctx.primary_reply)),
+                        ("durable_seq", JsonValue::Uint(self.seq)),
+                        (
+                            "effects",
+                            JsonValue::Array(
+                                ctx.primary_effects
+                                    .iter()
+                                    .map(CapturedEffect::to_json)
+                                    .collect(),
+                            ),
+                        ),
+                        ("post_state", union_scrubber.scrub_state_slice(&self.state)),
+                    ]),
+                ),
+                (
+                    "shadow_outcomes",
+                    JsonValue::Array(
+                        shadow_step
+                            .as_ref()
+                            .map_or_else(Vec::new, |s| s.scrubbed_outcomes.clone()),
+                    ),
+                ),
+                ("diverged", JsonValue::Bool(any_diverged)),
+                ("redacted_word_indices", JsonValue::Array(redacted_indices)),
+            ]));
+            let _ = tel.write_replay_slice(&replay_slice)?;
+        }
+
+        let _ = tel.flush()?;
+        Ok(())
     }
 
     /// Processes an NDJSON file of event lines sequentially, stopping early if `max_events` is hit.
@@ -1612,4 +2274,50 @@ fn append_effect_log(path: &Path, effects: &[DispatchedEffect]) -> Result<(), St
     file.sync_all()
         .map_err(|e| format!("failed to fsync --out-log {}: {e}", path.display()))?;
     Ok(())
+}
+
+struct ParsedEvent {
+    cmd: u64,
+    args: [u64; 3],
+    handler_by_name: Option<String>,
+    entropy_seed: Option<u64>,
+}
+
+struct FinalizeEventCtx<'a> {
+    event_seq: u64,
+    cmd: u64,
+    args: [u64; 3],
+    handler_name: &'a str,
+    handler_by_name: Option<&'a str>,
+    handler_arity: usize,
+    explicit_entropy_seed: Option<u64>,
+    pre_state: &'a [u64],
+    primary_decision: &'a str,
+    primary_status: u64,
+    primary_reply: u64,
+    primary_effects: Vec<CapturedEffect>,
+    primary_exec_us: u64,
+    total_latency_us: u64,
+    fsync_us: u64,
+    outbound_effects: u64,
+    outcome_kind: HandlerOutcomeKind,
+}
+
+fn derive_deterministic_seed(
+    behavior_id: BehaviorId,
+    event_seq: u64,
+    cmd: u64,
+    args: [u64; 3],
+) -> u64 {
+    let mut h = Hasher::new();
+    h.update_domain("wrela.serve.replay_seed.v1");
+    h.update_len_prefixed(behavior_id.as_bytes());
+    h.update_len_prefixed(&event_seq.to_le_bytes());
+    h.update_len_prefixed(&cmd.to_le_bytes());
+    for a in args {
+        h.update_len_prefixed(&a.to_le_bytes());
+    }
+    let dig = h.finalize();
+    let b = dig.as_bytes();
+    u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
 }
