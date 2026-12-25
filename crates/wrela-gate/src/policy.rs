@@ -77,6 +77,58 @@ pub const fn compare_5d_cost(
     DominanceVerdict::Incomparable
 }
 
+/// Compares two candidates across all 5 monotone axes at BOTH `min_n` and `max_n`
+/// `(min_n_cost, max_n_cost, code_bytes)` — universal dominance over `[min_n, max_n]`
+/// for affine cost bounds.
+pub const fn compare_5d_range_cost(
+    new_min: CostVec,
+    new_max: CostVec,
+    new_bytes: usize,
+    old_min: CostVec,
+    old_max: CostVec,
+    old_bytes: usize,
+) -> DominanceVerdict {
+    let new_b = new_bytes as u64;
+    let old_b = old_bytes as u64;
+    let eq = new_min.alu == old_min.alu
+        && new_min.mem == old_min.mem
+        && new_min.branch == old_min.branch
+        && new_min.mul_div == old_min.mul_div
+        && new_max.alu == old_max.alu
+        && new_max.mem == old_max.mem
+        && new_max.branch == old_max.branch
+        && new_max.mul_div == old_max.mul_div
+        && new_b == old_b;
+    if eq {
+        return DominanceVerdict::Equal;
+    }
+    let new_le_old = new_min.alu <= old_min.alu
+        && new_min.mem <= old_min.mem
+        && new_min.branch <= old_min.branch
+        && new_min.mul_div <= old_min.mul_div
+        && new_max.alu <= old_max.alu
+        && new_max.mem <= old_max.mem
+        && new_max.branch <= old_max.branch
+        && new_max.mul_div <= old_max.mul_div
+        && new_b <= old_b;
+    if new_le_old {
+        return DominanceVerdict::Dominates;
+    }
+    let old_le_new = old_min.alu <= new_min.alu
+        && old_min.mem <= new_min.mem
+        && old_min.branch <= new_min.branch
+        && old_min.mul_div <= new_min.mul_div
+        && old_max.alu <= new_max.alu
+        && old_max.mem <= new_max.mem
+        && old_max.branch <= new_max.branch
+        && old_max.mul_div <= new_max.mul_div
+        && old_b <= new_b;
+    if old_le_new {
+        return DominanceVerdict::Dominated;
+    }
+    DominanceVerdict::Incomparable
+}
+
 /// Verified candidate metrics used for 5-axis Pareto frontier and MAP-Elites ranking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CandidateMetrics {
@@ -116,7 +168,8 @@ impl CandidateMetrics {
     }
 }
 
-/// Computes the 5-axis Pareto frontier (`alu`, `mem`, `branch`, `mul_div`, `code_bytes`).
+/// Computes the 5-axis Pareto frontier (`alu`, `mem`, `branch`, `mul_div`, `code_bytes`),
+/// deduplicating identical 5D metric tuples so equal-cost receipts do not accumulate.
 ///
 /// Returns the canonically sorted receipt digests of all candidates that are not strictly
 /// 5D-dominated by any other candidate in `candidates`.
@@ -126,7 +179,7 @@ pub fn pareto_frontier(candidates: &[CandidateMetrics]) -> Vec<Digest> {
         unique.entry(c.receipt_id).or_insert(c);
     }
     let list: Vec<&CandidateMetrics> = unique.values().copied().collect();
-    let mut frontier = Vec::new();
+    let mut by_metrics: BTreeMap<(u64, u64, u64, u64, usize), Digest> = BTreeMap::new();
     for (i, c) in list.iter().enumerate() {
         let is_dominated = list.iter().enumerate().any(|(j, other)| {
             i != j
@@ -134,9 +187,17 @@ pub fn pareto_frontier(candidates: &[CandidateMetrics]) -> Vec<Digest> {
                     == DominanceVerdict::Dominates
         });
         if !is_dominated {
-            frontier.push(c.receipt_id);
+            let key = (
+                c.cost.alu,
+                c.cost.mem,
+                c.cost.branch,
+                c.cost.mul_div,
+                c.code_bytes,
+            );
+            by_metrics.entry(key).or_insert(c.receipt_id);
         }
     }
+    let mut frontier: Vec<Digest> = by_metrics.into_values().collect();
     frontier.sort();
     frontier
 }
@@ -285,14 +346,91 @@ impl fmt::Display for NicheKey {
     }
 }
 
-/// Classifies raw verified 32-bit RV64IM machine words into a MAP-Elites structural niche.
+/// Classifies raw verified 32-bit RV64IM machine words into a MAP-Elites structural niche
+/// by tracing CFG-reachable instructions starting from word `0`.
+///
+/// - B-type (`0x63`) marks `Branching` and follows both fallthrough and signed 13-bit target.
+/// - `JAL` (`0x6f`) marks `Branching`, follows signed 21-bit target, and follows fallthrough if `rd != x0`.
+/// - Exact `ret` (`0x0000_8067` = `JALR x0, x1, 0`) ends the current path without marking `Branching`;
+///   any other `JALR` (`0x67`) marks `Branching` (and follows fallthrough if `rd != x0`).
+/// - `IsaProfile::Rv64IM` is triggered ONLY by reachable M-extension instructions (ignoring dead
+///   unreachable `MUL`/`DIV` instructions placed after `ret`).
 pub fn classify_rv64_niche(words: &[u32], uses_stdlib: bool) -> NicheKey {
-    let has_cond_branch = words.iter().any(|&w| (w & 0x7f) == 0x63);
-    let has_m_ext = words.iter().any(|&w| {
+    const RET_INSN: u32 = 0x0000_8067;
+
+    let mut visited = vec![false; words.len()];
+    let mut worklist = Vec::new();
+    if !words.is_empty() {
+        visited[0] = true;
+        worklist.push(0usize);
+    }
+
+    let push_byte_target = |target_byte: i64, visited: &mut [bool], worklist: &mut Vec<usize>| {
+        if target_byte >= 0 && target_byte % 4 == 0 {
+            let idx = (target_byte / 4) as usize;
+            if idx < visited.len() && !visited[idx] {
+                visited[idx] = true;
+                worklist.push(idx);
+            }
+        }
+    };
+
+    let mut has_branching = false;
+    let mut has_m_ext = false;
+
+    while let Some(pc) = worklist.pop() {
+        let w = words[pc];
         let opcode = w & 0x7f;
+        let rd = (w >> 7) & 0x1f;
         let funct7 = (w >> 25) & 0x7f;
-        (opcode == 0x33 || opcode == 0x3b) && funct7 == 0x01
-    });
+        let pc_byte = (pc as i64) * 4;
+
+        if (opcode == 0x33 || opcode == 0x3b) && funct7 == 0x01 {
+            has_m_ext = true;
+        }
+
+        match opcode {
+            // B-type conditional branch
+            0x63 => {
+                has_branching = true;
+                let b12 = (w >> 31) & 1;
+                let b11 = (w >> 7) & 1;
+                let b10_5 = (w >> 25) & 0x3f;
+                let b4_1 = (w >> 8) & 0x0f;
+                let imm_u = (b12 << 12) | (b11 << 11) | (b10_5 << 5) | (b4_1 << 1);
+                let sext13 = (((imm_u as i32) << 19) >> 19) as i64;
+                push_byte_target(pc_byte + 4, &mut visited, &mut worklist);
+                push_byte_target(pc_byte + sext13, &mut visited, &mut worklist);
+            }
+            // JAL unconditional jump / call
+            0x6f => {
+                has_branching = true;
+                let b20 = (w >> 31) & 1;
+                let b10_1 = (w >> 21) & 0x3ff;
+                let b11 = (w >> 20) & 1;
+                let b19_12 = (w >> 12) & 0xff;
+                let imm_u = (b20 << 20) | (b19_12 << 12) | (b11 << 11) | (b10_1 << 1);
+                let sext21 = (((imm_u as i32) << 11) >> 11) as i64;
+                push_byte_target(pc_byte + sext21, &mut visited, &mut worklist);
+                if rd != 0 {
+                    push_byte_target(pc_byte + 4, &mut visited, &mut worklist);
+                }
+            }
+            // JALR indirect jump / return
+            0x67 => {
+                if w != RET_INSN {
+                    has_branching = true;
+                    if rd != 0 {
+                        push_byte_target(pc_byte + 4, &mut visited, &mut worklist);
+                    }
+                }
+            }
+            _ => {
+                push_byte_target(pc_byte + 4, &mut visited, &mut worklist);
+            }
+        }
+    }
+
     let code_bytes = words.len().saturating_mul(4);
     let size_bucket = if code_bytes <= 32 {
         SizeBucket::Tiny
@@ -305,7 +443,7 @@ pub fn classify_rv64_niche(words: &[u32], uses_stdlib: bool) -> NicheKey {
     };
 
     NicheKey {
-        control_style: if has_cond_branch {
+        control_style: if has_branching {
             ControlStyle::Branching
         } else {
             ControlStyle::Branchless
@@ -790,7 +928,9 @@ fn strip_lean_comments_and_literals(lean_src: &str) -> String {
 
 /// Computes the deterministic comment-stripped, whitespace-normalized proof description length.
 ///
-/// Comment padding and indentation inflation add zero units, preventing trivial MDL gaming.
+/// Comment padding, indentation inflation, and string-literal payload inflation add zero extra
+/// units (every standard `"..."` or raw `r#*"..."#*` string literal counts as a fixed 2 units),
+/// preventing trivial MDL baseline gaming.
 pub fn normalized_proof_size(lean_src: &str) -> usize {
     let stripped = strip_lean_comments(lean_src);
     let bytes = stripped.as_bytes();
@@ -799,27 +939,9 @@ pub fn normalized_proof_size(lean_src: &str) -> usize {
     let mut prev_was_ws = false;
     let mut prev_was_word = false;
     let mut prev_char_was_ident = false;
-    let mut in_string = false;
-    let mut escape = false;
     let mut i = 0usize;
 
     while i < len {
-        if in_string {
-            let ch = stripped[i..].chars().next().unwrap();
-            normalized.push(ch);
-            if escape {
-                escape = false;
-            } else if ch == '\\' {
-                escape = true;
-            } else if ch == '"' {
-                in_string = false;
-                prev_was_word = false;
-                prev_char_was_ident = false;
-            }
-            i += ch.len_utf8();
-            continue;
-        }
-
         if let Some(glen) = match_lean_guillemet_ident(&stripped[i..]) {
             if prev_was_ws && prev_was_word {
                 normalized.push(' ');
@@ -838,7 +960,8 @@ pub fn normalized_proof_size(lean_src: &str) -> usize {
             if prev_was_ws && prev_was_word {
                 normalized.push(' ');
             }
-            normalized.push_str(&stripped[i..i + rlen]);
+            // Count any raw string literal as a fixed constant size (2 units).
+            normalized.push_str("\"\"");
             prev_was_ws = false;
             prev_was_word = false;
             prev_char_was_ident = false;
@@ -867,16 +990,32 @@ pub fn normalized_proof_size(lean_src: &str) -> usize {
             continue;
         }
 
+        if ch == '"' {
+            // Count any standard string literal as a fixed constant size (2 units).
+            normalized.push_str("\"\"");
+            let mut escape = false;
+            while i < len {
+                let sc = stripped[i..].chars().next().unwrap();
+                i += sc.len_utf8();
+                if escape {
+                    escape = false;
+                } else if sc == '\\' {
+                    escape = true;
+                } else if sc == '"' {
+                    break;
+                }
+            }
+            prev_was_ws = false;
+            prev_was_word = false;
+            prev_char_was_ident = false;
+            continue;
+        }
+
         let is_word = ch.is_alphanumeric() || ch == '_' || ch == '\'' || ch == '.';
         if prev_was_ws && prev_was_word && is_word {
             normalized.push(' ');
         }
-        if ch == '"' {
-            in_string = true;
-            prev_char_was_ident = false;
-        } else {
-            prev_char_was_ident = is_lean_ident_char(ch);
-        }
+        prev_char_was_ident = is_lean_ident_char(ch);
         normalized.push(ch);
         prev_was_ws = false;
         prev_was_word = is_word;
@@ -1795,5 +1934,84 @@ end JunkLib
             "JunkLib",
             junk_lib_src,
         ));
+    }
+
+    #[test]
+    fn stage3_string_literal_cap_cfg_niche_and_5d_pareto_dedup() {
+        // 1. String literal size capping blocks 5KB baseline padding in both standard and raw strings.
+        let small_pad = "def _mdl_pad : String := \"A\"\ntheorem ok : True := trivial\n";
+        let huge_pad = format!(
+            "def _mdl_pad : String := \"{}\"\ntheorem ok : True := trivial\n",
+            "A".repeat(5000)
+        );
+        let huge_raw_pad = format!(
+            "def _mdl_pad : String := r#\"{}\"#\ntheorem ok : True := trivial\n",
+            "B".repeat(5000)
+        );
+        assert_eq!(normalized_proof_size(small_pad), normalized_proof_size(&huge_pad));
+        assert_eq!(normalized_proof_size(small_pad), normalized_proof_size(&huge_raw_pad));
+
+        // 2. CFG-reachable `classify_rv64_niche`:
+        //    a) JALR loop (with zero 0x63 B-type branches) is classified as Branching.
+        let auipc_t0_0 = 0x0000_0297u32; // auipc t0, 0
+        let jalr_x0_t0 = 0x0002_8067u32; // jalr x0, t0, 0 (NOT ret!)
+        let n_jalr = classify_rv64_niche(&[auipc_t0_0, jalr_x0_t0], false);
+        assert_eq!(n_jalr.control_style, ControlStyle::Branching);
+        assert_eq!(n_jalr.isa_profile, IsaProfile::Rv64I);
+
+        //    b) JAL loop is classified as Branching.
+        let jal_self = 0x0000_006fu32; // jal x0, 0
+        let n_jal = classify_rv64_niche(&[jal_self], false);
+        assert_eq!(n_jal.control_style, ControlStyle::Branching);
+
+        //    c) Dead unreachable MUL placed after `ret` (0x0000_8067) is ignored -> Rv64I + Branchless!
+        let addi = 0x0010_0513u32;
+        let ret = 0x0000_8067u32;
+        let mul = (0x01 << 25) | 0x33;
+        let n_dead_mul = classify_rv64_niche(&[addi, ret, mul], false);
+        assert_eq!(n_dead_mul.control_style, ControlStyle::Branchless);
+        assert_eq!(n_dead_mul.isa_profile, IsaProfile::Rv64I);
+
+        //    d) Reachable MUL via conditional branch IS classified as Branching + Rv64IM!
+        let beq_plus8 = 0x0000_0463u32; // beq x0, x0, +8 -> jumps to word 2 (mul)
+        let n_live_mul = classify_rv64_niche(&[beq_plus8, ret, mul, ret], false);
+        assert_eq!(n_live_mul.control_style, ControlStyle::Branching);
+        assert_eq!(n_live_mul.isa_profile, IsaProfile::Rv64IM);
+
+        // 3. 5D-metric Pareto deduplication prevents equal-cost duplicate receipts piling up.
+        let mut archive = MapElitesArchive::new();
+        let cost = CostVec { alu: 10, mem: 4, branch: 2, mul_div: 0 };
+        let niche = classify_rv64_niche(&[addi, ret], false);
+        for i in 0u8..5 {
+            archive.record(
+                niche,
+                CandidateMetrics {
+                    receipt_id: sha256(&[b'd', i]),
+                    cost,
+                    code_bytes: 32,
+                },
+            );
+        }
+        assert_eq!(
+            archive.pareto.len(),
+            1,
+            "identical 5D metric tuples must deduplicate to 1 Pareto entry"
+        );
+
+        // 4. `compare_5d_range_cost` rejects n=1 regressions even when n=max improves!
+        let old_min = CostVec { alu: 5, mem: 1, branch: 3, mul_div: 0 };
+        let old_max = CostVec { alu: 5120, mem: 1024, branch: 3072, mul_div: 0 };
+        let reg_min = CostVec { alu: 16, mem: 1, branch: 2, mul_div: 0 }; // 3.2x ALU regression at n=1!
+        let reg_max = CostVec { alu: 3088, mem: 1024, branch: 2048, mul_div: 0 };
+        assert_eq!(
+            compare_5d_range_cost(reg_min, reg_max, 56, old_min, old_max, 56),
+            DominanceVerdict::Incomparable
+        );
+        let better_min = CostVec { alu: 4, mem: 1, branch: 2, mul_div: 0 };
+        let better_max = CostVec { alu: 3072, mem: 1024, branch: 2048, mul_div: 0 };
+        assert_eq!(
+            compare_5d_range_cost(better_min, better_max, 56, old_min, old_max, 56),
+            DominanceVerdict::Dominates
+        );
     }
 }

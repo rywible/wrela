@@ -1,0 +1,10 @@
+# Adversarial zero-budget specification: step budget <= 0 is impossible.
+# Must be rejected by `wrela check-spec` (InvalidDomain).
+
+spec zero_budget_sum {
+  label "Wrapping 64-bit array sum with zero step budget"
+  input xs : Array<U64>[1..64]
+  output total : U64
+  ensure total == sum(xs)
+  budget steps <= 0
+}

@@ -13,11 +13,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use wrela_spec::{
-    CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, Digest, LEAN_SPECIAL_CONSTS, LinearCostBound,
-    MAX_PROGRAM_WORDS, PERMITTED_AXIOMS,
+    CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CmpOp, Digest, LEAN_SPECIAL_CONSTS,
+    LinearCostBound, LoweredSpec, MAX_PROGRAM_WORDS, MachineTask, PERMITTED_AXIOMS, PureTask,
+    TiePolicy,
 };
 
 use crate::cas::{CasError, CasStore};
+use crate::elf::MAX_INPUT_WORDS;
 use crate::json::{JsonValue, parse_json};
 use crate::kernel_id::KernelId;
 
@@ -26,6 +28,9 @@ pub const MIN_PARANOID_KERNELS: usize = 6;
 
 /// Default wall-clock timeout for sandboxed Lean compilation, inspection, and export.
 const DEFAULT_SANDBOX_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Default wall-clock timeout for `lake comparator` and `lake check`.
+const DEFAULT_COMPARATOR_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Reserved Lean top-level module names that untrusted stdlib modules may NEVER shadow.
 pub const RESERVED_STDLIB_MODULES: &[&str] = &[
@@ -123,6 +128,120 @@ pub fn verify_checker_mode(
                 .map_err(ComparatorError::Cas)
         }
     }
+}
+
+/// Encodes `(spec, cand_words, cand_bound, proof_payload)` into the exact `List Word` wire format
+/// decoded by `Wrela.Constitution.Bridge.decodeCheckerInputWire`:
+/// - `Pure`: `[0, minLen, maxLen, taskTag, taskSub, maxStepsPerN, maxStepsConst]` (7 words)
+/// - `Machine`: `[1, machineTag, param, maxStepsPerN, maxStepsConst]` (5 words)
+/// - `candBound`: `[aluPerN, aluConst, memPerN, memConst, branchPerN, branchConst, mulDivPerN, mulDivConst]` (8 words)
+/// - `countWord`: `[cand_words.len()]` (1 word, `<= MAX_PROGRAM_WORDS`)
+/// - `packedCandWords`: two 32-bit LE instructions per `u64` (bits 0..31 = word `2k`, bits 32..63 = word `2k+1`, zero upper 32 bits if odd)
+/// - `proof_payload`: optional trailing `u64` certificate words
+///
+/// Enforces total wire length `<= MAX_INPUT_WORDS` (1024).
+pub fn encode_checker_input_wire(
+    spec: &LoweredSpec,
+    cand_words: &[u32],
+    cand_bound: &LinearCostBound,
+    proof_payload: &[u64],
+) -> Result<Vec<u64>, ComparatorError> {
+    if cand_words.is_empty() || cand_words.len() > MAX_PROGRAM_WORDS {
+        return Err(ComparatorError::InvalidInput(format!(
+            "candidate word count {} outside valid ABI range 1..={MAX_PROGRAM_WORDS}",
+            cand_words.len()
+        )));
+    }
+
+    let cmp_tag = |op: CmpOp| -> u64 {
+        match op {
+            CmpOp::Eq => 0,
+            CmpOp::Ne => 1,
+            CmpOp::Lt => 2,
+            CmpOp::Le => 3,
+            CmpOp::Gt => 4,
+            CmpOp::Ge => 5,
+        }
+    };
+    let tie_tag = |tie: TiePolicy| -> u64 {
+        match tie {
+            TiePolicy::Any => 0,
+            TiePolicy::Smallest => 1,
+            TiePolicy::Largest => 2,
+        }
+    };
+
+    let mut wire = Vec::with_capacity(16 + cand_words.len().div_ceil(2) + proof_payload.len());
+
+    match spec {
+        LoweredSpec::Pure {
+            min_len,
+            max_len,
+            task,
+            budget,
+            ..
+        } => {
+            let (task_tag, task_sub) = match *task {
+                PureTask::Argmin(t) => (0u64, tie_tag(t)),
+                PureTask::Argmax(t) => (1u64, tie_tag(t)),
+                PureTask::Contains(op) => (2u64, cmp_tag(op)),
+                PureTask::FirstIndex(op) => (3u64, cmp_tag(op)),
+                PureTask::CountPred(op) => (4u64, cmp_tag(op)),
+                PureTask::SumMod64 => (5u64, 0u64),
+            };
+            wire.extend_from_slice(&[
+                0,
+                *min_len,
+                *max_len,
+                task_tag,
+                task_sub,
+                budget.max_steps_per_n,
+                budget.max_steps_const,
+            ]);
+        }
+        LoweredSpec::Machine { task, budget, .. } => {
+            let (mach_tag, param) = match *task {
+                MachineTask::Seats { cap } => (0u64, cap),
+                MachineTask::Ledger { accounts } => (1u64, accounts),
+            };
+            wire.extend_from_slice(&[
+                1,
+                mach_tag,
+                param,
+                budget.max_steps_per_n,
+                budget.max_steps_const,
+            ]);
+        }
+    }
+
+    wire.extend_from_slice(&[
+        cand_bound.alu_per_n,
+        cand_bound.alu_const,
+        cand_bound.mem_per_n,
+        cand_bound.mem_const,
+        cand_bound.branch_per_n,
+        cand_bound.branch_const,
+        cand_bound.mul_div_per_n,
+        cand_bound.mul_div_const,
+        cand_words.len() as u64,
+    ]);
+
+    for chunk in cand_words.chunks(2) {
+        let lo = chunk[0] as u64;
+        let hi = chunk.get(1).copied().unwrap_or(0) as u64;
+        wire.push(lo | (hi << 32));
+    }
+
+    wire.extend_from_slice(proof_payload);
+
+    if wire.len() > MAX_INPUT_WORDS {
+        return Err(ComparatorError::InvalidInput(format!(
+            "encoded checker input wire ({} words) exceeds MAX_INPUT_WORDS ({MAX_INPUT_WORDS})",
+            wire.len()
+        )));
+    }
+
+    Ok(wire)
 }
 
 /// Emits a `Challenge.lean` file for Stage-2 verified checker admission (`wrela admit-checker`)
@@ -1270,6 +1389,8 @@ fn build_bwrap_args(
         "HOME".into(),
         "/tmp/home".into(),
         "--unshare-all".into(),
+        "--hostname".into(),
+        "wrela-sandbox".into(),
         "--new-session".into(),
         "--die-with-parent".into(),
         "--chdir".into(),
@@ -1282,7 +1403,7 @@ fn build_bwrap_args(
     bwrap_args
 }
 
-fn wait_with_timeout(
+pub(crate) fn wait_with_timeout(
     mut child: std::process::Child,
     work_dir: &Path,
     timeout: Duration,
@@ -1543,11 +1664,239 @@ fn export_lean_module_sandboxed(
     Ok(output.stdout)
 }
 
+/// Strips Lean comments (`--`, nested `/- -/`), string literals (`"..."`), raw string literals
+/// (`r#*"..."#*`), and char literals (`'a'`) from untrusted stdlib source for defense-in-depth
+/// keyword/attribute scanning inside the TCB (`comparator.rs`).
+fn strip_lean_comments_and_strings_for_tcb(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+    let mut block_depth = 0usize;
+    let mut prev_ident = false;
+
+    while i < len {
+        if block_depth > 0 {
+            if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'-' {
+                block_depth += 1;
+                i += 2;
+            } else if i + 1 < len && bytes[i] == b'-' && bytes[i + 1] == b'/' {
+                block_depth -= 1;
+                i += 2;
+                if block_depth == 0 {
+                    out.push(' ');
+                    prev_ident = false;
+                }
+            } else {
+                let ch = src[i..].chars().next().unwrap();
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+
+        // Line comment
+        if i + 1 < len && bytes[i] == b'-' && bytes[i + 1] == b'-' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            out.push('\n');
+            prev_ident = false;
+            continue;
+        }
+
+        // Nested block comment
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'-' {
+            block_depth = 1;
+            i += 2;
+            continue;
+        }
+
+        // Raw string literal r#*"..."#*
+        if !prev_ident && bytes[i] == b'r' {
+            let mut hashes = 0usize;
+            while i + 1 + hashes < len && bytes[i + 1 + hashes] == b'#' {
+                hashes += 1;
+            }
+            if i + 1 + hashes < len && bytes[i + 1 + hashes] == b'"' {
+                i += 1 + hashes + 1;
+                while i < len {
+                    if bytes[i] == b'"'
+                        && i + 1 + hashes <= len
+                        && bytes[i + 1..i + 1 + hashes].iter().all(|&b| b == b'#')
+                    {
+                        i += 1 + hashes;
+                        break;
+                    }
+                    i += 1;
+                }
+                out.push_str(" \"\" ");
+                prev_ident = false;
+                continue;
+            }
+        }
+
+        // Standard string literal
+        if bytes[i] == b'"' {
+            i += 1;
+            let mut esc = false;
+            while i < len {
+                let ch = src[i..].chars().next().unwrap();
+                i += ch.len_utf8();
+                if esc {
+                    esc = false;
+                } else if ch == '\\' {
+                    esc = true;
+                } else if ch == '"' {
+                    break;
+                }
+            }
+            out.push_str(" \"\" ");
+            prev_ident = false;
+            continue;
+        }
+
+        // Character literal (only when not trailing an identifier like `x'`)
+        if bytes[i] == b'\'' && !prev_ident && i + 2 < len {
+            if bytes[i + 1] == b'\\' && i + 3 < len {
+                let next_ch = src[i + 2..].chars().next().unwrap_or(' ');
+                let end_idx = i + 2 + next_ch.len_utf8();
+                if bytes.get(end_idx) == Some(&b'\'') {
+                    out.push_str(" '' ");
+                    i = end_idx + 1;
+                    prev_ident = false;
+                    continue;
+                }
+            } else if bytes[i + 1] != b'\'' && bytes[i + 1] != b'\n' && bytes[i + 1] != b'\r' {
+                let ch = src[i + 1..].chars().next().unwrap();
+                let end_idx = i + 1 + ch.len_utf8();
+                if bytes.get(end_idx) == Some(&b'\'') {
+                    out.push_str(" '' ");
+                    i = end_idx + 1;
+                    prev_ident = false;
+                    continue;
+                }
+            }
+        }
+
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        prev_ident = ch.is_alphanumeric() || ch == '_' || ch == '\'';
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Defense-in-depth source check rejecting untrusted stdlib modules that attempt to register
+/// macros, custom syntax/elaborators, initializers, or compiler FFI/override attributes.
+pub fn check_stdlib_source_forbidden_constructs(
+    lib_name: &str,
+    lib_src: &str,
+) -> Result<(), ComparatorError> {
+    const FORBIDDEN_KEYWORDS: &[&str] = &[
+        "macro",
+        "macro_rules",
+        "syntax",
+        "declare_syntax_cat",
+        "elab",
+        "elab_rules",
+        "initialize",
+        "builtin_initialize",
+    ];
+    const FORBIDDEN_ATTRS: &[&str] = &[
+        "implemented_by",
+        "extern",
+        "csimp",
+        "macro",
+        "elab",
+        "term_elab",
+        "command_elab",
+        "tactic",
+        "init",
+        "builtin_init",
+    ];
+
+    let stripped = strip_lean_comments_and_strings_for_tcb(lib_src);
+    let bytes = stripped.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    while i < len {
+        // Inspect `@[...]` attribute blocks for forbidden compiler/meta attributes.
+        if bytes[i] == b'@' && bytes.get(i + 1) == Some(&b'[') {
+            i += 2;
+            let start = i;
+            let mut depth = 1usize;
+            while i < len && depth > 0 {
+                if bytes[i] == b'[' {
+                    depth += 1;
+                } else if bytes[i] == b']' {
+                    depth -= 1;
+                }
+                i += 1;
+            }
+            let block = &stripped[start..i.saturating_sub(1)];
+            for word in block.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+                if FORBIDDEN_ATTRS.contains(&word) {
+                    return Err(ComparatorError::InvalidInput(format!(
+                        "stdlib module '{lib_name}' uses forbidden attribute '@[{word}]'"
+                    )));
+                }
+            }
+            continue;
+        }
+
+        let ch = stripped[i..].chars().next().unwrap();
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            let start = i;
+            i += ch.len_utf8();
+            while i < len {
+                let c2 = stripped[i..].chars().next().unwrap();
+                if c2.is_ascii_alphanumeric() || c2 == '_' || c2 == '\'' {
+                    i += c2.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let ident = &stripped[start..i];
+            if FORBIDDEN_KEYWORDS.contains(&ident) {
+                return Err(ComparatorError::InvalidInput(format!(
+                    "stdlib module '{lib_name}' declares forbidden metaprogramming/initializer construct '{ident}'"
+                )));
+            }
+            if ident == "attribute" {
+                let rest = stripped[i..].trim_start();
+                if let Some(after_lbrack) = rest.strip_prefix('[')
+                    && let Some(end_rbrack) = after_lbrack.find(']')
+                {
+                    let block = &after_lbrack[..end_rbrack];
+                    for word in block.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+                        if FORBIDDEN_ATTRS.contains(&word) {
+                            return Err(ComparatorError::InvalidInput(format!(
+                                "stdlib module '{lib_name}' uses forbidden attribute 'attribute [{word}]'"
+                            )));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        i += ch.len_utf8();
+    }
+
+    Ok(())
+}
+
 /// Inspects a compiled stdlib `.olean` inside the read-only `bwrap` sandbox using Lean's own
-/// `Environment` (`env.header.moduleData[idx]!.constNames`) — zero regex parsing of Lean syntax.
+/// `Environment` (`env.header.moduleData[idx]!.constNames` and module extension tables).
 ///
-/// Immediately rejects any custom `axiom`, `opaque`, `quot`, `partial`, or `unsafe` declarations,
-/// and rejects empty libraries declaring neither theorems nor definitions.
+/// Immediately rejects:
+/// - any custom `axiom`, `opaque`, `quot`, `partial`, or `unsafe` declarations,
+/// - any `@[implemented_by]`, `@[extern]`, or `@[csimp]` entries,
+/// - any `macro`, `macro_rules`, `syntax`, `elab`, or `initialize` extension entries,
+/// - any constant whose type references `Lean.Syntax`, `Lean.Macro`, `Lean.Elab`, `Lean.Meta`, `IO`, or `EIO`,
+/// - empty libraries declaring neither safe theorems nor safe definitions.
 fn inspect_stdlib_module_sandboxed(
     env: &TrustedLeanEnv,
     lib_ws: &Path,
@@ -1558,6 +1907,16 @@ fn inspect_stdlib_module_sandboxed(
     let script = concat!(
         "import Lean\n",
         "open Lean\n",
+        "private def hasForbiddenTypeRef (e : Expr) : Option Name :=\n",
+        "  e.getUsedConstants.find? fun c =>\n",
+        "    match c.components with\n",
+        "    | `IO :: _ => true\n",
+        "    | `EIO :: _ => true\n",
+        "    | `Lean :: `Syntax :: _ => true\n",
+        "    | `Lean :: `Macro :: _ => true\n",
+        "    | `Lean :: `Elab :: _ => true\n",
+        "    | `Lean :: `Meta :: _ => true\n",
+        "    | _ => false\n",
         "def main (args : List String) : IO Unit := do\n",
         "  let modStr := args.head!\n",
         "  initSearchPath (← findSysroot)\n",
@@ -1565,20 +1924,46 @@ fn inspect_stdlib_module_sandboxed(
         "  let env ← importModules #[{ module := modName }] {}\n",
         "  let some idx := env.getModuleIdx? modName\n",
         "    | throw (IO.userError s!\"module not found: {modStr}\")\n",
+        "  if (Lean.Compiler.CSimp.ext.ext.getModuleEntries env idx).size > 0 then\n",
+        "    IO.println \"WRELA_EXT_FORBIDDEN:csimp\"\n",
+        "  if (Lean.Parser.parserExtension.ext.getModuleEntries env idx).size > 0 then\n",
+        "    IO.println \"WRELA_EXT_FORBIDDEN:syntax_parser\"\n",
+        "  if (Lean.Elab.macroAttribute.ext.ext.getModuleEntries env idx).size > 0 then\n",
+        "    IO.println \"WRELA_EXT_FORBIDDEN:macro\"\n",
+        "  if (Lean.Elab.Command.commandElabAttribute.ext.ext.getModuleEntries env idx).size > 0 then\n",
+        "    IO.println \"WRELA_EXT_FORBIDDEN:command_elab\"\n",
+        "  if (Lean.Elab.Term.termElabAttribute.ext.ext.getModuleEntries env idx).size > 0 then\n",
+        "    IO.println \"WRELA_EXT_FORBIDDEN:term_elab\"\n",
+        "  if (Lean.Elab.Tactic.tacticElabAttribute.ext.ext.getModuleEntries env idx).size > 0 then\n",
+        "    IO.println \"WRELA_EXT_FORBIDDEN:tactic_elab\"\n",
+        "  if (Lean.regularInitAttr.ext.getModuleEntries env idx).size > 0 then\n",
+        "    IO.println \"WRELA_EXT_FORBIDDEN:initialize\"\n",
+        "  if (Lean.builtinInitAttr.ext.getModuleEntries env idx).size > 0 then\n",
+        "    IO.println \"WRELA_EXT_FORBIDDEN:builtin_initialize\"\n",
         "  let mdata := env.header.moduleData[idx]!\n",
         "  for n in mdata.constNames do\n",
         "    if let some ci := env.constants.find? n then\n",
-        "      let kind := match ci with\n",
-        "        | .axiomInfo _ => \"axiom\"\n",
-        "        | .opaqueInfo _ => \"opaque\"\n",
-        "        | .quotInfo _ => \"quot\"\n",
-        "        | .thmInfo _ => \"thm\"\n",
-        "        | .defnInfo v => if v.safety == DefinitionSafety.safe then \"def\" else \"unsafe_def\"\n",
-        "        | .inductInfo v => if v.isUnsafe then \"unsafe_induct\" else \"induct\"\n",
-        "        | .ctorInfo v => if v.isUnsafe then \"unsafe_ctor\" else \"ctor\"\n",
-        "        | .recInfo v => if v.isUnsafe then \"unsafe_rec\" else \"rec\"\n",
-        "      let obj := Json.mkObj [(\"kind\", Json.str kind), (\"name\", Json.str n.toString)]\n",
-        "      IO.println s!\"WRELA_CONST_JSON:{obj.compress}\"\n",
+        "      if (Lean.Compiler.getImplementedBy? env n).isSome then\n",
+        "        let obj := Json.mkObj [(\"kind\", Json.str \"implemented_by\"), (\"name\", Json.str n.toString)]\n",
+        "        IO.println s!\"WRELA_CONST_JSON:{obj.compress}\"\n",
+        "      else if Lean.isExtern env n then\n",
+        "        let obj := Json.mkObj [(\"kind\", Json.str \"extern\"), (\"name\", Json.str n.toString)]\n",
+        "        IO.println s!\"WRELA_CONST_JSON:{obj.compress}\"\n",
+        "      else if let some badRef := hasForbiddenTypeRef ci.type then\n",
+        "        let obj := Json.mkObj [(\"kind\", Json.str \"forbidden_meta_type\"), (\"name\", Json.str s!\"{n} (references {badRef})\")]\n",
+        "        IO.println s!\"WRELA_CONST_JSON:{obj.compress}\"\n",
+        "      else\n",
+        "        let kind := match ci with\n",
+        "          | .axiomInfo _ => \"axiom\"\n",
+        "          | .opaqueInfo _ => \"opaque\"\n",
+        "          | .quotInfo _ => \"quot\"\n",
+        "          | .thmInfo _ => \"thm\"\n",
+        "          | .defnInfo v => if v.safety == DefinitionSafety.safe then \"def\" else \"unsafe_def\"\n",
+        "          | .inductInfo v => if v.isUnsafe then \"unsafe_induct\" else \"induct\"\n",
+        "          | .ctorInfo v => if v.isUnsafe then \"unsafe_ctor\" else \"ctor\"\n",
+        "          | .recInfo v => if v.isUnsafe then \"unsafe_rec\" else \"rec\"\n",
+        "        let obj := Json.mkObj [(\"kind\", Json.str kind), (\"name\", Json.str n.toString)]\n",
+        "        IO.println s!\"WRELA_CONST_JSON:{obj.compress}\"\n",
     );
     fs::write(&script_path, script).map_err(|e| ComparatorError::Io {
         path: Some(script_path.clone()),
@@ -1608,6 +1993,11 @@ fn inspect_stdlib_module_sandboxed(
     let mut seen = BTreeSet::new();
 
     for line in stdout.lines() {
+        if let Some(ext_kind) = line.strip_prefix("WRELA_EXT_FORBIDDEN:") {
+            return Err(ComparatorError::InvalidInput(format!(
+                "stdlib module '{lib_name}' registers forbidden Lean environment extension '{ext_kind}'"
+            )));
+        }
         let Some(payload) = line.strip_prefix("WRELA_CONST_JSON:") else {
             continue;
         };
@@ -1638,6 +2028,21 @@ fn inspect_stdlib_module_sandboxed(
             "quot" => {
                 return Err(ComparatorError::InvalidInput(format!(
                     "stdlib module '{lib_name}' declares forbidden quotient constant '{name}'"
+                )));
+            }
+            "implemented_by" => {
+                return Err(ComparatorError::InvalidInput(format!(
+                    "stdlib module '{lib_name}' declares forbidden @[implemented_by] override on '{name}'"
+                )));
+            }
+            "extern" => {
+                return Err(ComparatorError::InvalidInput(format!(
+                    "stdlib module '{lib_name}' declares forbidden @[extern] binding on '{name}'"
+                )));
+            }
+            "forbidden_meta_type" => {
+                return Err(ComparatorError::InvalidInput(format!(
+                    "stdlib module '{lib_name}' declares forbidden metaprogramming/IO constant '{name}'"
                 )));
             }
             "unsafe_def" | "unsafe_induct" | "unsafe_ctor" | "unsafe_rec" => {
@@ -1880,15 +2285,19 @@ fn run_lake_check_from_export(
         message: e.to_string(),
     })?;
 
-    let output = Command::new("lake")
+    let child = Command::new("lake")
         .args(["check", "--paranoid", "--json", "--from-export"])
         .arg(&exp_path)
         .current_dir(check_dir)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| ComparatorError::Io {
             path: None,
             message: format!("failed to invoke `lake check`: {e}"),
         })?;
+    let output = wait_with_timeout(child, check_dir, DEFAULT_COMPARATOR_TIMEOUT)?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1935,6 +2344,7 @@ pub fn verify_stdlib_module(
     lib_src: &str,
 ) -> Result<(Vec<u8>, Vec<String>, ComparatorVerdict), ComparatorError> {
     validate_stdlib_module_name(lib_name)?;
+    check_stdlib_source_forbidden_constructs(lib_name, lib_src)?;
     sync_trusted_wrela_oleans(repo_root)?;
     let trusted_env = resolve_trusted_lean_env(repo_root)?;
 
@@ -2011,6 +2421,11 @@ pub fn verify_challenge_and_solution(
         validate_stdlib_module_name(mod_name)?;
     }
 
+    // Fast deterministic pre-check for precomputed exports before invoking Lean/lake.
+    if let Some(exp) = precomputed_solution_export {
+        verify_export_axioms_permitted(exp)?;
+    }
+
     sync_trusted_wrela_oleans(repo_root)?;
     let trusted_env = resolve_trusted_lean_env(repo_root)?;
 
@@ -2070,6 +2485,10 @@ pub fn verify_challenge_and_solution(
             ));
         }
     };
+
+    // Defense-in-depth: deterministically reject any forbidden axiom (used or unused)
+    // anywhere in solution_export BEFORE invoking `lake comparator`.
+    verify_export_axioms_permitted(&solution_export)?;
 
     let verdict = run_comparator_from_exports(
         repo_root,
@@ -2135,7 +2554,7 @@ pub fn run_comparator_from_exports(
         message: e.to_string(),
     })?;
 
-    let output = Command::new("lake")
+    let child = Command::new("lake")
         .args(["comparator", "--paranoid", "--json", "--config"])
         .arg(&cfg_path)
         .arg("--challenge-from-export")
@@ -2143,11 +2562,15 @@ pub fn run_comparator_from_exports(
         .arg("--solution-from-export")
         .arg(&sol_exp_path)
         .current_dir(comp_dir)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| ComparatorError::Io {
             path: None,
             message: format!("failed to invoke `lake comparator`: {e}"),
         })?;
+    let output = wait_with_timeout(child, comp_dir, DEFAULT_COMPARATOR_TIMEOUT)?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -2441,6 +2864,7 @@ mod tests {
                 deploy_id: None,
                 kernel_id: kid,
                 checker_mode: "root".to_string(),
+                sandboxed: true,
                 spec_digest: None,
                 bin_digest,
                 challenge_export_digest: None,
@@ -2448,6 +2872,7 @@ mod tests {
                 solution_source_digest: None,
                 stdlib_digest: None,
                 cost_bound: cost,
+                min_n: 1,
                 representative_n: 1,
                 representative_cost: CostVec {
                     alu: 12,
@@ -3095,6 +3520,145 @@ trailing noise
         assert!(
             nat_err.to_string().contains("forbidden axiom"),
             "got: {nat_err}"
+        );
+
+        // 6. Stage-3: `macro`, `@[implemented_by]`, `@[extern]`, `@[csimp]`, and `initialize`
+        //    are rejected BOTH by source scan AND by Lean Environment inspection!
+        let macro_src = "macro \"sneaky_mac\" : term => `(1)\ntheorem ok : True := trivial\n";
+        assert!(check_stdlib_source_forbidden_constructs("BadMacro", macro_src).is_err());
+        let mac_ws = TempWorkspace::create("live_bad_macro").unwrap();
+        let mac_lean = mac_ws.path().join("BadMacro.lean");
+        fs::write(&mac_lean, macro_src).unwrap();
+        compile_lean_module_sandboxed(&trusted_env, mac_ws.path(), "BadMacro", &mac_lean).unwrap();
+        let mac_err = inspect_stdlib_module_sandboxed(&trusted_env, mac_ws.path(), "BadMacro")
+            .expect_err("macro in stdlib MUST be rejected by Lean Environment inspector");
+        assert!(
+            mac_err.to_string().contains("forbidden Lean environment extension")
+                || mac_err.to_string().contains("forbidden metaprogramming"),
+            "got: {mac_err}"
+        );
+
+        let impl_src = "def f (x : Nat) : Nat := x\ndef g (x : Nat) : Nat := x + 1\n@[implemented_by g] def h (x : Nat) : Nat := f x\n";
+        assert!(check_stdlib_source_forbidden_constructs("BadImpl", impl_src).is_err());
+        let impl_ws = TempWorkspace::create("live_bad_impl").unwrap();
+        let impl_lean = impl_ws.path().join("BadImpl.lean");
+        fs::write(&impl_lean, impl_src).unwrap();
+        compile_lean_module_sandboxed(&trusted_env, impl_ws.path(), "BadImpl", &impl_lean).unwrap();
+        let impl_err = inspect_stdlib_module_sandboxed(&trusted_env, impl_ws.path(), "BadImpl")
+            .expect_err("@[implemented_by] in stdlib MUST be rejected by Lean Environment inspector");
+        assert!(
+            impl_err.to_string().contains("implemented_by"),
+            "got: {impl_err}"
+        );
+
+        let csimp_src = "def f1 (x : Nat) : Nat := x\ndef f2 (x : Nat) : Nat := x\n@[csimp] theorem f1_eq : @f1 = @f2 := rfl\n";
+        assert!(check_stdlib_source_forbidden_constructs("BadCSimp", csimp_src).is_err());
+        let csimp_ws = TempWorkspace::create("live_bad_csimp").unwrap();
+        let csimp_lean = csimp_ws.path().join("BadCSimp.lean");
+        fs::write(&csimp_lean, csimp_src).unwrap();
+        compile_lean_module_sandboxed(&trusted_env, csimp_ws.path(), "BadCSimp", &csimp_lean).unwrap();
+        let csimp_err = inspect_stdlib_module_sandboxed(&trusted_env, csimp_ws.path(), "BadCSimp")
+            .expect_err("@[csimp] in stdlib MUST be rejected by Lean Environment inspector");
+        assert!(csimp_err.to_string().contains("csimp"), "got: {csimp_err}");
+
+        let init_src = "initialize myRef : IO.Ref Nat ← IO.mkRef 0\ntheorem ok : True := trivial\n";
+        assert!(check_stdlib_source_forbidden_constructs("BadInit", init_src).is_err());
+        let init_ws = TempWorkspace::create("live_bad_init").unwrap();
+        let init_lean = init_ws.path().join("BadInit.lean");
+        fs::write(&init_lean, init_src).unwrap();
+        compile_lean_module_sandboxed(&trusted_env, init_ws.path(), "BadInit", &init_lean).unwrap();
+        let init_err = inspect_stdlib_module_sandboxed(&trusted_env, init_ws.path(), "BadInit")
+            .expect_err("initialize in stdlib MUST be rejected by Lean Environment inspector");
+        assert!(
+            init_err.to_string().contains("initialize")
+                || init_err.to_string().contains("metaprogramming/IO"),
+            "got: {init_err}"
+        );
+    }
+
+    #[test]
+    fn stage3_checker_wire_encoding_matches_bridge_lean_and_trojan_axiom_blocked_early() {
+        use wrela_spec::BudgetSpec;
+
+        // 1. Bit-for-bit match against `Wrela/Constitution/Bridge.lean`'s `decodeCheckerInputWire_nontrivial`!
+        let pure_spec = LoweredSpec::Pure {
+            name: "sum_demo".to_string(),
+            min_len: 1,
+            max_len: 1024,
+            task: PureTask::SumMod64,
+            budget: BudgetSpec {
+                max_steps_per_n: 16,
+                max_steps_const: 32,
+            },
+        };
+        let bound = LinearCostBound {
+            alu_per_n: 4,
+            alu_const: 8,
+            mem_per_n: 2,
+            mem_const: 4,
+            branch_per_n: 1,
+            branch_const: 2,
+            mul_div_per_n: 0,
+            mul_div_const: 0,
+        };
+        let wire = encode_checker_input_wire(&pure_spec, &[0x0000_8067], &bound, &[0xdead_beef])
+            .expect("pure wire encode must succeed");
+        assert_eq!(
+            wire,
+            vec![
+                0, 1, 1024, 5, 0, 16, 32,
+                4, 8, 2, 4, 1, 2, 0, 0,
+                1, 0x0000_0000_0000_8067, 0xdead_beef
+            ]
+        );
+
+        // Even instruction packing: two 32-bit words packed LE per u64.
+        let mach_spec = LoweredSpec::Machine {
+            name: "ledger_4".to_string(),
+            task: MachineTask::Ledger { accounts: 4 },
+            budget: BudgetSpec {
+                max_steps_per_n: 0,
+                max_steps_const: 128,
+            },
+        };
+        let wire_m = encode_checker_input_wire(
+            &mach_spec,
+            &[0x0000_0513, 0x0000_8067],
+            &bound,
+            &[],
+        )
+        .expect("machine wire encode must succeed");
+        assert_eq!(
+            wire_m,
+            vec![
+                1, 1, 4, 0, 128,
+                4, 8, 2, 4, 1, 2, 0, 0,
+                2, 0x0000_8067_0000_0513
+            ]
+        );
+
+        // Exceeding MAX_INPUT_WORDS (1024) fails closed.
+        let huge_payload = vec![0u64; 1024];
+        assert!(encode_checker_input_wire(&pure_spec, &[0x0000_8067], &bound, &huge_payload).is_err());
+
+        // 2. Unused `TrojanUnusedAxiom` in solution_export is rejected BEFORE invoking `lake comparator`!
+        let trojan_ndjson = concat!(
+            "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"TrojanUnusedAxiom\"}}\n",
+            "{\"axiom\":{\"isUnsafe\":false,\"levelParams\":[],\"name\":1,\"type\":0}}\n",
+        );
+        let err = verify_challenge_and_solution(
+            Path::new("/nonexistent_repo_should_not_be_invoked"),
+            "import Wrela.Constitution.Bridge\n",
+            None,
+            Some(trojan_ndjson.as_bytes()),
+            &[],
+            CHALLENGE_DEF_NAMES,
+            CHALLENGE_THEOREM_NAMES,
+        )
+        .expect_err("TrojanUnusedAxiom must be rejected before invoking lake/comparator");
+        assert!(
+            err.to_string().contains("TrojanUnusedAxiom"),
+            "expected TrojanUnusedAxiom rejection, got: {err}"
         );
     }
 }

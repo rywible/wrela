@@ -112,7 +112,7 @@ pub fn generate_specs(seed: u64, count: usize) -> Vec<GeneratedSpec> {
     let mut out = Vec::with_capacity(count);
 
     for idx in 0..count {
-        let name = format!("proc_{seed}_{idx}");
+        let name = format!("eval_task_{idx}");
         let arr = *rng.choose(&ARR_NAMES);
         let out_var = *rng.choose(&OUT_NAMES);
         let k_var = *rng.choose(&IDX_NAMES);

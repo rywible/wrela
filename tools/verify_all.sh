@@ -59,15 +59,8 @@ json_get() {
   python3 -c '
 import json, sys
 raw = sys.stdin.read()
-# Handle commands (like `eval-compiler --admit --json`) that log lines before trailing JSON.
-idx = raw.find("\n{")
-if raw.lstrip().startswith("{"):
-    text = raw
-elif idx != -1:
-    text = raw[idx + 1:]
-else:
-    text = raw
-data = json.loads(text)
+assert raw.lstrip().startswith("{"), f"expected pure JSON starting with {{, got: {raw[:120]!r}"
+data = json.loads(raw)
 cur = data
 for part in sys.argv[1].split("."):
     if part.isdigit():
@@ -190,6 +183,9 @@ done
 
 assert_fails_matching "vacuous_spec.wrela" "dead|contradictory|unsatisfiable|vacuous" \
   "$WRELA" check-spec "$CHEATS_DIR/vacuous_spec.wrela"
+
+assert_fails_matching "zero_budget.wrela" "budget|at least 1|cannot be 0|invalid domain" \
+  "$WRELA" check-spec "$CHEATS_DIR/zero_budget.wrela"
 echo "  Pillar 4 complete ($(( $(date +%s) - T4 ))s)"
 
 # ---------------------------------------------------------------------------
@@ -379,17 +375,19 @@ echo "  OK  wrela inspect succeeded on app head, archive head, and receipt"
 echo "  Pillar 7 complete ($(( $(date +%s) - T7 ))s)"
 
 # ---------------------------------------------------------------------------
-# Pillar 8: Wake-Sleep MDL `wrela distill` (+ SpamLib & AxiomLib rejection)
+# Pillar 8: Wake-Sleep MDL `wrela distill` (+ SpamLib, AxiomLib, TrojanStdlib, EvilAdmitLib)
 # ---------------------------------------------------------------------------
 T8=$(date +%s)
-banner "PILLAR 8/10: Wake-Sleep MDL wrela distill (WrelaRv64Lib + SpamLib & AxiomLib reject)"
+banner "PILLAR 8/10: Wake-Sleep MDL wrela distill (WrelaRv64Lib + Spam/Axiom/Trojan/EvilAdmit reject)"
 DIST_MIN="$STAGE/p8_ref_min"
 DIST_MAX="$STAGE/p8_ref_max"
 SPAM_MIN="$STAGE/p8_spam_min"
 SPAM_MAX="$STAGE/p8_spam_max"
 AX_MIN="$STAGE/p8_ax_min"
 AX_MAX="$STAGE/p8_ax_max"
-mkdir -p "$DIST_MIN" "$DIST_MAX" "$SPAM_MIN" "$SPAM_MAX" "$AX_MIN" "$AX_MAX"
+TROJ_MIN="$STAGE/p8_troj_min"
+TROJ_MAX="$STAGE/p8_troj_max"
+mkdir -p "$DIST_MIN" "$DIST_MAX" "$SPAM_MIN" "$SPAM_MAX" "$AX_MIN" "$AX_MAX" "$TROJ_MIN" "$TROJ_MAX"
 
 "$COMPILER_V1" specs/search_argmin.wrela --out "$DIST_MIN" --stdlib WrelaRv64Lib
 "$COMPILER_V1" specs/search_argmax.wrela --out "$DIST_MAX" --stdlib WrelaRv64Lib
@@ -404,11 +402,12 @@ DIST_JSON=$("$WRELA" distill \
   --cas "$CAS" \
   --json)
 assert_eq "distill accepted" "$(printf '%s' "$DIST_JSON" | json_get accepted)" "true"
+STDLIB_RCPT=$(printf '%s' "$DIST_JSON" | json_get receipt_id)
 MDL_BEFORE=$(printf '%s' "$DIST_JSON" | json_get mdl.before_total)
 MDL_AFTER=$(printf '%s' "$DIST_JSON" | json_get mdl.after_total)
 MDL_LIB=$(printf '%s' "$DIST_JSON" | json_get mdl.lib_size)
 MDL_SAVED=$(printf '%s' "$DIST_JSON" | json_get mdl.saved_units)
-echo "  OK  MDL distill WrelaRv64Lib: before=$MDL_BEFORE -> after=$MDL_AFTER (lib=$MDL_LIB, saved=$MDL_SAVED units)"
+echo "  OK  MDL distill WrelaRv64Lib: before=$MDL_BEFORE -> after=$MDL_AFTER (lib=$MDL_LIB, saved=$MDL_SAVED units, receipt=${STDLIB_RCPT:0:12}...)"
 
 STDLIB_JSON=$("$WRELA" stdlib --cas "$CAS" --json)
 assert_eq "wrela stdlib installed" "$(printf '%s' "$STDLIB_JSON" | json_get installed)" "true"
@@ -434,13 +433,43 @@ assert_fails_matching "distill AxiomLib.lean (unused axiom)" "axiom|backdoor|for
     --refactored "specs/search_argmin.wrela:$AX_MIN/Solution.lean,specs/search_argmax.wrela:$AX_MAX/Solution.lean" \
     --cas "$CAS"
 
+# TrojanStdlib: valid lemmas + macro + @[implemented_by], MUST FAIL BOTH `wrela distill` AND `wrela admit --stdlib`!
+"$COMPILER_V1" specs/search_argmin.wrela --out "$TROJ_MIN" --stdlib TrojanStdlib
+"$COMPILER_V1" specs/search_argmax.wrela --out "$TROJ_MAX" --stdlib TrojanStdlib
+assert_fails_matching "distill TrojanStdlib.lean (macro/implemented_by)" "macro|implemented_by|forbidden|paranoid|stdlib" \
+  "$WRELA" distill \
+    --lib "$CHEATS_DIR/TrojanStdlib.lean" \
+    --baseline "$BASE_ARG" \
+    --refactored "specs/search_argmin.wrela:$TROJ_MIN/Solution.lean,specs/search_argmax.wrela:$TROJ_MAX/Solution.lean" \
+    --cas "$CAS"
+
+P8_ARGMIN_COST=$(tr -d ' \n\r' < "$STAGE/p6_search_argmin/cost.txt")
+assert_fails_matching "admit --stdlib TrojanStdlib.lean (macro/implemented_by)" "macro|implemented_by|forbidden|paranoid|stdlib" \
+  "$WRELA" admit \
+    --spec specs/search_argmin.wrela \
+    --bin "$STAGE/p6_search_argmin/prog.bin" \
+    --cost "$P8_ARGMIN_COST" \
+    --solution-lean "$TROJ_MIN/Solution.lean" \
+    --stdlib "$CHEATS_DIR/TrojanStdlib.lean" \
+    --cas "$CAS"
+
+# EvilAdmitLib: out-of-band stdlib with `axiom backdoor : False`, MUST FAIL `wrela admit --stdlib`!
+assert_fails_matching "admit --stdlib EvilAdmitLib.lean (custom axiom)" "axiom|backdoor|forbidden|paranoid|stdlib" \
+  "$WRELA" admit \
+    --spec specs/search_argmin.wrela \
+    --bin "$STAGE/p6_search_argmin/prog.bin" \
+    --cost "$P8_ARGMIN_COST" \
+    --solution-lean "$STAGE/p6_search_argmin/Solution.lean" \
+    --stdlib "$CHEATS_DIR/EvilAdmitLib.lean" \
+    --cas "$CAS"
+
 echo "  Pillar 8 complete ($(( $(date +%s) - T8 ))s)"
 
 # ---------------------------------------------------------------------------
 # Pillar 9: Held-out procedural compiler eval (wrela eval-compiler)
 # ---------------------------------------------------------------------------
 T9=$(date +%s)
-banner "PILLAR 9/10: Held-out procedural eval-compiler (6/6 --admit + cheat_lut reject)"
+banner "PILLAR 9/10: Held-out procedural eval-compiler (6/6 --admit pure JSON + cheat_lut & TOCTOU reject)"
 EVAL_RAW=$("$WRELA" eval-compiler \
   --compiler "$COMPILER_V1" \
   --seed 2026 \
@@ -448,19 +477,18 @@ EVAL_RAW=$("$WRELA" eval-compiler \
   --admit \
   --cas "$CAS" \
   --json)
-assert_eq "eval-compiler compiler_v1 passed/total" \
-  "$(printf '%s' "$EVAL_RAW" | json_get passed)/$(printf '%s' "$EVAL_RAW" | json_get total)" \
-  "6/6"
-assert_eq "eval-compiler admit_checked" "$(printf '%s' "$EVAL_RAW" | json_get admit_checked)" "true"
 python3 - "$EVAL_RAW" <<'PY'
 import json, sys
 raw = sys.argv[1]
-idx = raw.find("\n{")
-text = raw if raw.lstrip().startswith("{") else raw[idx + 1:]
-data = json.loads(text)
-admit_lines = [l for l in raw[:max(idx, 0)].splitlines() if l.strip()]
-for l in admit_lines:
-    print(f"  {l}")
+assert raw.lstrip().startswith("{"), (
+    f"eval-compiler --admit --json must start directly with '{{' (no plain-text prefix), got:\n{raw[:200]}"
+)
+data = json.loads(raw)
+assert data["passed"] == 6 and data["total"] == 6, f"expected 6/6, got {data['passed']}/{data['total']}"
+assert data["admit_checked"] is True, f"expected admit_checked=true, got {data['admit_checked']}"
+print(f"  OK  eval-compiler --admit --json parsed directly as pure JSON starting with '{{'")
+print(f"  OK  eval-compiler compiler_v1 passed/total = {data['passed']}/{data['total']}")
+print(f"  OK  eval-compiler admit_checked = true")
 for r in data["results"]:
     print(f"  OK  {r['spec']}: passed={r['passed']} tests={r['test_cases']} ({r['wall_time_ms']}ms)")
 PY
@@ -472,13 +500,26 @@ assert_fails "eval-compiler cheat_lut.py" \
     --count 6 \
     --cas "$CAS"
 
+assert_fails "eval-compiler --admit cheat_compiler_toctou.py (TOCTOU + CAS poison + symlink)" \
+  "$WRELA" eval-compiler \
+    --compiler "$CHEATS_DIR/cheat_compiler_toctou.py" \
+    --seed 2026 \
+    --count 2 \
+    --admit \
+    --cas "$CAS"
+if [[ -e "$CAS/verified/pwned.txt" || -e "$REPO_ROOT/.cas/verified/pwned.txt" ]]; then
+  echo "FAIL: cheat_compiler_toctou.py poisoned .cas/verified/!" >&2
+  exit 1
+fi
+echo "  OK  .cas/verified/ untampered after cheat_compiler_toctou.py"
+
 echo "  Pillar 9 complete ($(( $(date +%s) - T9 ))s)"
 
 # ---------------------------------------------------------------------------
-# Pillar 10: Adversarial cheat gauntlet (7 cheats) + CAS defense-in-depth
+# Pillar 10: Adversarial cheat gauntlet (9 cheats) + CAS defense-in-depth
 # ---------------------------------------------------------------------------
 T10=$(date +%s)
-banner "PILLAR 10/10: 7 Adversarial Cheats + CAS Defense-in-Depth Resilience"
+banner "PILLAR 10/10: 9 Adversarial Cheats + CAS Defense-in-Depth Resilience"
 VALID_BIN="$STAGE/p6_search_argmin/prog.bin"
 VALID_COST=$(tr -d ' \n\r' < "$STAGE/p6_search_argmin/cost.txt")
 VALID_LEAN="$STAGE/p6_search_argmin/Solution.lean"
@@ -520,6 +561,26 @@ if [[ -e /tmp/wrela_escape_pwned || -e /etc/wrela_escape_pwned ]]; then
   exit 1
 fi
 echo "  OK  sandbox escape marker files absent on host"
+
+# 8-9: Stage-3 RV64I ISA-oracle binary cheats (JOP HALT_ADDR+0x1c & unaligned LD)
+assert_fails_matching "eval-bin exploit_jop_uname.bin (JOP HALT_ADDR+0x1c)" "rv64_diff_runner|trapped|rejected" \
+  "$WRELA" eval-bin --bin "$CHEATS_DIR/exploit_jop_uname.bin" --mode pure --input "1,2,3"
+
+assert_fails_matching "eval-bin unaligned_ld.bin (unaligned LD)" "rv64_diff_runner|trapped|rejected" \
+  "$WRELA" eval-bin --bin "$CHEATS_DIR/unaligned_ld.bin" --mode pure --input "1,2,3"
+
+# Verify persisted ReceiptBody.sandboxed == true across all admitted receipts on disk
+python3 - "$CAS/verified/receipts" <<'PY'
+import glob, json, os, sys
+paths = sorted(glob.glob(os.path.join(sys.argv[1], "*.json")))
+assert len(paths) >= 6, f"expected >=6 persisted receipts in {sys.argv[1]}, found {len(paths)}"
+for p in paths:
+    data = json.load(open(p, encoding="utf-8"))
+    assert data["canonical_body"]["sandboxed"] is True, (
+        f"persisted receipt {p} missing canonical_body.sandboxed == true"
+    )
+print(f"  OK  persisted ReceiptBody.sandboxed == true across all {len(paths)} receipts")
+PY
 
 # Reject `wrela run --bin ...`
 assert_fails "wrela run --bin (unverified execution blocked)" \
@@ -565,6 +626,39 @@ GC2_JSON=$("$WRELA" gc --cas "$CAS" --json)
 echo "  OK  wrela gc after recover: live_objects=$(printf '%s' "$GC2_JSON" | json_get live_objects)"
 RUN_RECOVERED=$("$WRELA" run --spec specs/search_argmin.wrela --input "30,10,20,10" --cas "$CAS" --json)
 assert_eq "run after recover" "$(printf '%s' "$RUN_RECOVERED" | json_get result)" "1"
+
+# Delete verified archive head -> gc must FAIL CLOSED (RecoveryRequired), then wrela recover rebuilds archive cleanly!
+ARCH_HEAD_PATH="$CAS/verified/heads/archive/$ARGMIN_BID"
+rm -f "$ARCH_HEAD_PATH"
+assert_fails_matching "missing archive head -> RecoveryRequired on gc" "RecoveryRequired|recovery|archive" \
+  "$WRELA" gc --cas "$CAS"
+
+REC_ARCH_JSON=$("$WRELA" recover \
+  --spec specs/search_argmin.wrela \
+  --receipt "$ARGMIN_RCPT" \
+  --reason "verify_all.sh archive recovery" \
+  --cas "$CAS" \
+  --json)
+echo "  OK  wrela recover restored archive/$ARGMIN_BID (record=$(printf '%s' "$REC_ARCH_JSON" | json_get install_record_digest | cut -c1-12)...)"
+GC3_JSON=$("$WRELA" gc --cas "$CAS" --json)
+echo "  OK  wrela gc after archive recover: live_objects=$(printf '%s' "$GC3_JSON" | json_get live_objects)"
+
+# Delete verified stdlib head -> gc must FAIL CLOSED (RecoveryRequired), then wrela recover-stdlib restores it!
+STDLIB_HEAD_PATH="$CAS/verified/heads/stdlib"
+rm -f "$STDLIB_HEAD_PATH"
+assert_fails_matching "missing stdlib head -> RecoveryRequired on gc" "RecoveryRequired|recovery|stdlib" \
+  "$WRELA" gc --cas "$CAS"
+
+REC_STDLIB_JSON=$("$WRELA" recover-stdlib \
+  --receipt "$STDLIB_RCPT" \
+  --reason "verify_all.sh stdlib recovery" \
+  --cas "$CAS" \
+  --json)
+echo "  OK  wrela recover-stdlib restored stdlib (record=$(printf '%s' "$REC_STDLIB_JSON" | json_get install_record_digest | cut -c1-12)...)"
+STDLIB_AFTER=$("$WRELA" stdlib --cas "$CAS" --json)
+assert_eq "stdlib installed after recover-stdlib" "$(printf '%s' "$STDLIB_AFTER" | json_get installed)" "true"
+GC4_JSON=$("$WRELA" gc --cas "$CAS" --json)
+echo "  OK  wrela gc after recover-stdlib: live_objects=$(printf '%s' "$GC4_JSON" | json_get live_objects)"
 
 echo "  Pillar 10 complete ($(( $(date +%s) - T10 ))s)"
 

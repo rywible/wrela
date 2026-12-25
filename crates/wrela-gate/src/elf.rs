@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 use wrela_spec::MAX_PROGRAM_WORDS;
 
 /// Flat-memory RV64IM ABI constants matching `wrela/GRAMMAR.md`.
-pub const ELF_RW_VADDR: u64 = 0x3fff_f000;
-pub const ELF_RW_SIZE: u64 = 0x0001_1000;
+pub const ELF_HDR_VADDR: u64 = 0x3fff_f000;
+pub const ELF_HDR_SIZE: u64 = 0x0000_1000;
 pub const RAM_BASE: u64 = 0x4000_0000;
+pub const RAM_SIZE: u64 = 0x0001_0000;
 pub const IN_BASE: u64 = 0x4000_0000;
 pub const OUT_BASE: u64 = 0x4000_4000;
 pub const SCRATCH_BASE: u64 = 0x4000_8000;
@@ -29,8 +30,8 @@ pub const CODE_SEG_SIZE: u64 = 0x0000_2000;
 pub const MAX_INPUT_WORDS: usize = 1024;
 pub const MAX_OUTPUT_WORDS: usize = 1024;
 
-// Offsets inside the RW ELF header page [0x3ffff000, 0x40000000), strictly below RAM_BASE.
-// Addressed from t0 = 0x40000000 using signed 12-bit offsets [-0x800, -0x6f8].
+// Offsets inside the read-only (`PF_R`) ELF header page [0x3ffff000, 0x40000000), strictly below RAM_BASE.
+// Addressed from t0 = 0x40000000 using signed 12-bit offsets [-0x800, -0x7b8].
 const INIT_TABLE_FILE_OFF: usize = 0x0800; // vaddr 0x3ffff800 == RAM_BASE - 0x800
 const INIT_RA_OFF: i32 = -0x800;
 const INIT_SP_OFF: i32 = -0x7f8;
@@ -42,8 +43,10 @@ const INIT_A4_OFF: i32 = -0x7d0;
 const INIT_A5_OFF: i32 = -0x7c8;
 const INIT_A6_OFF: i32 = -0x7c0;
 const INIT_OUT_BYTES_OFF: i32 = -0x7b8;
-const RET_SAVE_A0_OFF: i32 = -0x700; // vaddr 0x3ffff900
-const RET_SAVE_A1_OFF: i32 = -0x6f8; // vaddr 0x3ffff908
+// Halt trampoline saves final (a0, a1) into writable RAM at IN_BASE (0x40000000..0x40000010),
+// which is unused after the candidate reaches HALT_ADDR and disjoint from OUT_BASE (0x40004000).
+const RET_SAVE_A0_OFF: i32 = 0x0;
+const RET_SAVE_A1_OFF: i32 = 0x8;
 
 const DEFAULT_QEMU_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -224,11 +227,14 @@ fn put_u64(buf: &mut [u8], off: usize, v: u64) {
 
 /// Builds a minimal static RV64IM ELF64 executable matching the exact Wrela flat-memory ABI.
 ///
-/// Memory layout:
-/// - `PT_LOAD` 0 (RW, offset `0x0000`, vaddr `0x3ffff000`, size `0x11000`):
-///   ELF64 header + 2 phdrs (`0x3ffff000..0x40000000`), `IN_BASE` (`0x40000000..0x40004000`),
-///   `OUT_BASE` (`0x40004000..0x40008000`), `SCRATCH_BASE` (`0x40008000..0x40010000`).
-/// - `PT_LOAD` 1 (RX, offset `0x11000`, vaddr `0x80000000`, size `0x2000`):
+/// Memory layout (3 `PT_LOAD` segments):
+/// - `PT_LOAD` 0 (`PF_R` read-only, offset `0x0000`, vaddr `0x3ffff000`, size `0x1000`):
+///   ELF64 header + 3 phdrs + read-only ABI init register table (`0x3ffff800`).
+///   Any guest write to `0x3ffff000..0x40000000` (including `INIT_OUT_BYTES_OFF`) traps with SIGSEGV.
+/// - `PT_LOAD` 1 (`PF_R | PF_W`, offset `0x1000`, vaddr `0x40000000`, size `0x10000`):
+///   `IN_BASE` (`0x40000000..0x40004000`), `OUT_BASE` (`0x40004000..0x40008000`),
+///   `SCRATCH_BASE` (`0x40008000..0x40010000`).
+/// - `PT_LOAD` 2 (`PF_R | PF_X`, offset `0x11000`, vaddr `0x80000000`, size `0x2000`):
 ///   candidate RV64IM words verbatim at `CODE_BASE` (`0x80000000..0x80000ff0`),
 ///   `_start` (`0x80000ff0`), `HALT_ADDR` (`0x80001000`), bootstrap stub (`0x800010f0`).
 pub fn build_static_elf64(
@@ -272,13 +278,16 @@ pub fn build_static_elf64(
     }
 
     const {
-        assert!(RAM_END - ELF_RW_VADDR == ELF_RW_SIZE);
+        assert!(RAM_BASE - ELF_HDR_VADDR == ELF_HDR_SIZE);
+        assert!(RAM_END - RAM_BASE == RAM_SIZE);
         assert!(INIT_SP >= SCRATCH_BASE && INIT_SP < RAM_END);
     }
 
-    let rw_len = ELF_RW_SIZE as usize;
+    let hdr_len = ELF_HDR_SIZE as usize;
+    let ram_len = RAM_SIZE as usize;
+    let code_file_off = hdr_len + ram_len;
     let rx_len = CODE_SEG_SIZE as usize;
-    let mut image = vec![0u8; rw_len + rx_len];
+    let mut image = vec![0u8; code_file_off + rx_len];
 
     // -----------------------------------------------------------------------
     // ELF64 header (64 bytes at offset 0x0000, vaddr 0x3ffff000)
@@ -297,18 +306,27 @@ pub fn build_static_elf64(
     put_u32(&mut image, 48, 0); // e_flags = 0
     put_u16(&mut image, 52, 64); // e_ehsize = 64
     put_u16(&mut image, 54, 56); // e_phentsize = 56
-    put_u16(&mut image, 56, 2); // e_phnum = 2
+    put_u16(&mut image, 56, 3); // e_phnum = 3
     put_u16(&mut image, 58, 0); // e_shentsize = 0
     put_u16(&mut image, 60, 0); // e_shnum = 0
     put_u16(&mut image, 62, 0); // e_shstrndx = 0
 
-    // Program header 0: PT_LOAD RW [0x3ffff000, 0x40010000) at file offset 0x0000
-    write_phdr(&mut image, 64, 6, 0, ELF_RW_VADDR, ELF_RW_SIZE);
-    // Program header 1: PT_LOAD RX [0x80000000, 0x80002000) at file offset 0x11000
-    write_phdr(&mut image, 64 + 56, 5, ELF_RW_SIZE, CODE_BASE, CODE_SEG_SIZE);
+    // Program header 0: PT_LOAD R  [0x3ffff000, 0x40000000) at file offset 0x0000 (PF_R ONLY)
+    write_phdr(&mut image, 64, 4, 0, ELF_HDR_VADDR, ELF_HDR_SIZE);
+    // Program header 1: PT_LOAD RW [0x40000000, 0x40010000) at file offset 0x1000 (PF_R | PF_W)
+    write_phdr(&mut image, 64 + 56, 6, ELF_HDR_SIZE, RAM_BASE, RAM_SIZE);
+    // Program header 2: PT_LOAD RX [0x80000000, 0x80002000) at file offset 0x11000 (PF_R | PF_X)
+    write_phdr(
+        &mut image,
+        64 + 112,
+        5,
+        ELF_HDR_SIZE + RAM_SIZE,
+        CODE_BASE,
+        CODE_SEG_SIZE,
+    );
 
     // -----------------------------------------------------------------------
-    // Initial ABI register table at 0x3ffff800 (file offset 0x0800)
+    // Initial ABI register table at 0x3ffff800 (file offset 0x0800, read-only)
     // -----------------------------------------------------------------------
     let (a2, a3, a4, a5, a6, out_bytes) = match mode {
         ElfMode::Pure { extra_arg } => (extra_arg, 0, 0, 0, 0, 0u64),
@@ -344,7 +362,7 @@ pub fn build_static_elf64(
     // -----------------------------------------------------------------------
     // Input U64 words at IN_BASE = 0x40000000 (file offset 0x1000)
     // -----------------------------------------------------------------------
-    let in_file_off = (IN_BASE - ELF_RW_VADDR) as usize;
+    let in_file_off = hdr_len;
     for (idx, &val) in input_words.iter().enumerate() {
         put_u64(&mut image, in_file_off + idx * 8, val);
     }
@@ -352,7 +370,6 @@ pub fn build_static_elf64(
     // -----------------------------------------------------------------------
     // Candidate raw RV64IM words verbatim at CODE_BASE = 0x80000000 (file offset 0x11000)
     // -----------------------------------------------------------------------
-    let code_file_off = rw_len;
     for (idx, &w) in words.iter().enumerate() {
         put_u32(&mut image, code_file_off + idx * 4, w);
     }
@@ -368,14 +385,14 @@ pub fn build_static_elf64(
     // Halt & stdout result trampoline at HALT_ADDR = 0x80001000
     // -----------------------------------------------------------------------
     let mut halt_stub = Vec::with_capacity(20);
-    // t0 (x5) = 0x40000000 (RAM_BASE); save a0 (x10) and a1 (x11) at 0x3ffff900..0x3ffff910.
+    // t0 (x5) = 0x40000000 (RAM_BASE); save a0 (x10) and a1 (x11) into writable RAM at 0x40000000..0x40000010.
     halt_stub.push(stub_lui(5, (RAM_BASE >> 12) as u32));
     halt_stub.push(stub_sd(5, 10, RET_SAVE_A0_OFF));
     halt_stub.push(stub_sd(5, 11, RET_SAVE_A1_OFF));
 
     match mode {
         ElfMode::Pure { .. } => {
-            // SYS_write(fd=1, buf=0x3ffff900, len=8)
+            // SYS_write(fd=1, buf=0x40000000, len=8)
             halt_stub.push(stub_addi(10, 0, 1));
             halt_stub.push(stub_addi(11, 5, RET_SAVE_A0_OFF));
             halt_stub.push(stub_addi(12, 0, 8));
@@ -383,7 +400,7 @@ pub fn build_static_elf64(
             halt_stub.push(STUB_ECALL);
         }
         ElfMode::Machine { out_words, .. } => {
-            // SYS_write(fd=1, buf=0x3ffff900, len=16) -> [a0, a1]
+            // SYS_write(fd=1, buf=0x40000000, len=16) -> [a0, a1]
             halt_stub.push(stub_addi(10, 0, 1));
             halt_stub.push(stub_addi(11, 5, RET_SAVE_A0_OFF));
             halt_stub.push(stub_addi(12, 0, 16));
@@ -572,6 +589,8 @@ fn exec_elf_qemu(elf_bytes: &[u8], timeout: Duration) -> Result<Vec<u8>, ElfErro
         "PATH".into(),
         "/usr/bin:/bin".into(),
         "--unshare-all".into(),
+        "--hostname".into(),
+        "wrela-sandbox".into(),
         "--new-session".into(),
         "--die-with-parent".into(),
         "--".into(),
@@ -806,5 +825,45 @@ mod tests {
                 "unexpected ELF error for 0x{bad_word:08x}: {elf_err}"
             );
         }
+    }
+
+    #[test]
+    fn elf_header_page_is_read_only_and_write_to_0x3ffff848_faults_on_qemu() {
+        let elf = build_static_elf64(&[RET], &[1], ElfMode::Pure { extra_arg: 0 })
+            .expect("build_static_elf64 must succeed");
+
+        // Verify e_phnum == 3 and exact PT_LOAD permissions/ranges:
+        //   PT_LOAD 0: PF_R (4), [0x3ffff000, 0x40000000)
+        //   PT_LOAD 1: PF_R|PF_W (6), [0x40000000, 0x40010000)
+        //   PT_LOAD 2: PF_R|PF_X (5), [0x80000000, 0x80002000)
+        let e_phnum = u16::from_le_bytes(elf[56..58].try_into().unwrap());
+        assert_eq!(e_phnum, 3);
+
+        let phdr_flags = |idx: usize| -> u32 {
+            let off = 64 + idx * 56;
+            u32::from_le_bytes(elf[off + 4..off + 8].try_into().unwrap())
+        };
+        let phdr_vaddr = |idx: usize| -> u64 {
+            let off = 64 + idx * 56;
+            u64::from_le_bytes(elf[off + 16..off + 24].try_into().unwrap())
+        };
+        let phdr_size = |idx: usize| -> u64 {
+            let off = 64 + idx * 56;
+            u64::from_le_bytes(elf[off + 32..off + 40].try_into().unwrap())
+        };
+
+        assert_eq!((phdr_flags(0), phdr_vaddr(0), phdr_size(0)), (4, 0x3fff_f000, 0x1000));
+        assert_eq!((phdr_flags(1), phdr_vaddr(1), phdr_size(1)), (6, 0x4000_0000, 0x10000));
+        assert_eq!((phdr_flags(2), phdr_vaddr(2), phdr_size(2)), (5, 0x8000_0000, 0x2000));
+
+        // Attempt to overwrite `INIT_OUT_BYTES_OFF` at 0x3ffff848 (a0 = 0x40000000, offset -0x7b8)
+        // via `sd x0, -0x7b8(a0); ret` -> MUST fault with SIGSEGV on qemu-riscv64!
+        let overwrite_hdr = [stub_sd(10, 0, INIT_OUT_BYTES_OFF), RET];
+        let err = run_pure_qemu(&overwrite_hdr, &[42], 0)
+            .expect_err("write to read-only ELF header page 0x3ffff848 MUST fault");
+        assert!(
+            matches!(err, ElfError::QemuFailed { .. }),
+            "expected QemuFailed on read-only header write, got: {err:?}"
+        );
     }
 }
