@@ -667,7 +667,20 @@ def stepWithObs (st : MachineState) : Option (MachineState × ObsEvent) :=
             varLatencyOps := instrVarLatencyObs st i
             cost          := instrCost i }
         | none =>
-          { pc := st.pc, memAddr := none, varLatencyOps := none, cost := CostVec.zero }
+          match decodeExt w with
+          | some ext =>
+            let extAddr : Option U64 :=
+              match ext with
+              | .vle64 _ rs1 _ | .vse64 _ rs1 _
+              | .lr_d _ rs1 _ _ | .sc_d _ rs1 _ _ _
+              | .amoswap_d _ rs1 _ _ _ | .amoadd_d _ rs1 _ _ _
+              | .amoand_d _ rs1 _ _ _ | .amoor_d _ rs1 _ _ _
+              | .amoxor_d _ rs1 _ _ _ | .amominu_d _ rs1 _ _ _
+              | .amomaxu_d _ rs1 _ _ _ => some (st.getReg rs1)
+              | _ => none
+            { pc := st.pc, memAddr := extAddr, varLatencyOps := none, cost := instrCostExt ext }
+          | none =>
+            { pc := st.pc, memAddr := none, varLatencyOps := none, cost := CostVec.zero }
       | none =>
         { pc := st.pc, memAddr := none, varLatencyOps := none, cost := CostVec.zero }
     some (st', obs)
@@ -767,7 +780,20 @@ theorem stepWithObs_cost {st st' : MachineState} {ev : ObsEvent}
     | some w =>
       simp only [hf] at hs
       cases hd : decode w with
-      | none => simp [hd] at hs
+      | none =>
+        simp only [hd] at hs
+        cases hde : decodeExt w with
+        | none => simp [hde] at hs
+        | some ext =>
+          simp only [hde] at hs
+          cases he : execExt st ext with
+          | none => simp [he] at hs
+          | some s0 =>
+            simp only [he, Option.some.injEq] at hs
+            subst hs
+            simp only [hstepEq, hf, hd, hde, Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨rfl, rfl⟩ := h
+            simp [execExt_cost he]
       | some i =>
         simp only [hd] at hs
         cases he : execInstr st i with
@@ -1545,7 +1571,8 @@ theorem trapLeakProg_not_constantTimeNI :
     unfold stepWithObs step
     have hcodeTrap : stTrap.code stTrap.pc = some 0#32 := by simpa [stTrap] using hc1
     have hdec0 : decode 0#32 = none := by decide
-    simp [hcodeTrap, hdec0]
+    have hdecExt0 : decodeExt 0#32 = none := by decide
+    simp [hcodeTrap, hdec0, hdecExt0]
   match steps with
   | 0 =>
     simp only [stepNWithObs, Option.some.injEq, Prod.mk.injEq] at hrun2
