@@ -1559,6 +1559,7 @@ use crate::ast::{
     BudgetClause, DeadlineClause, DeployBlock, DeployMetricValue, SpecFile, TargetOptValue,
     TopItem, WithinStepsBound,
 };
+use crate::canonical::{canonical_budget_expr_string, canonical_expr_string};
 use crate::checker::{ExtendedSpecKind, SpecV3Metadata, target_wire_id};
 use crate::sha256::sha256;
 
@@ -1636,23 +1637,37 @@ pub fn encode_deploy_wire(
     out.push(1);
     out.push(lowered.max_effects());
 
-    // Tag 13: numeric stream `within B steps` (strictly in DeployWire, never in BehaviorWire!)
-    if let Some(ws) = v3_meta.stream_within_steps {
+    // Tag 13: single canonical self-framing schema for numeric stream `within B steps`
+    // (strictly in DeployWire, never in BehaviorWire!).
+    let finite_streams: Vec<(&str, &crate::ast::BudgetExprAst)> = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TopItem::Stream(s) => match s.within_steps.as_ref().map(|ws| &ws.bound) {
+                Some(WithinStepsBound::Finite(expr)) => Some((s.name.node.as_str(), expr)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    if v3_meta.stream_within_steps.is_some() || !finite_streams.is_empty() {
         out.push(13);
-        encode_budget_expr_wire(&mut out, ws.normalize());
-    }
-    for item in &file.items {
-        if let TopItem::Stream(s) = item
-            && let Some(ref ws) = s.within_steps
-            && let WithinStepsBound::Finite(ref expr) = ws.bound
-        {
-            out.push(13);
-            out.push(hash_str_u64(&format!("{expr:?}")));
+        if let Some(ws) = v3_meta.stream_within_steps {
+            out.push(1);
+            encode_budget_expr_wire(&mut out, ws.normalize());
+        } else {
+            out.push(0);
+        }
+        out.push(finite_streams.len() as u64);
+        for (sname, expr) in finite_streams {
+            out.push(hash_str_u64(sname));
+            out.push(hash_str_u64(&canonical_budget_expr_string(expr)));
         }
     }
 
-    // Child budgets for compositions
+    // Child budgets for compositions (length-prefixed).
     if let LoweredSpec::Compose(c) = lowered {
+        out.push(c.children.len() as u64);
         for child in &c.children {
             out.push(0);
             encode_budget_expr_wire(&mut out, child.budget.normalize());
@@ -1661,66 +1676,116 @@ pub fn encode_deploy_wire(
         }
     }
 
-    // All deploy blocks in declaration order
-    for item in &file.items {
-        if let TopItem::Deploy(d) = item {
-            encode_deploy_block_wire(&mut out, d);
+    // Inline v3 budgets on behavioral blocks (framed by target name + clause count).
+    let inline_budget_blocks: Vec<(&str, &[BudgetClause])> = file
+        .items
+        .iter()
+        .filter_map(|item| {
+            let (name, budgets) = match item {
+                TopItem::Pure(p) => (p.name.node.as_str(), p.budgets.as_slice()),
+                TopItem::Machine(m) => (m.name.node.as_str(), m.budgets.as_slice()),
+                TopItem::Compose(c) => (c.name.node.as_str(), c.budgets.as_slice()),
+                _ => return None,
+            };
+            let include = budgets.iter().any(BudgetClause::is_v3_plus)
+                || (name != lowered.name() && !budgets.is_empty());
+            include.then_some((name, budgets))
+        })
+        .collect();
+    out.push(inline_budget_blocks.len() as u64);
+    for (target_name, budgets) in inline_budget_blocks {
+        out.push(hash_str_u64(target_name));
+        out.push(budgets.len() as u64);
+        for b in budgets {
+            encode_budget_clause_wire(&mut out, b);
         }
+    }
+
+    // All deploy blocks in declaration order, explicitly framed by count, target name, and clause count.
+    let deploys: Vec<&DeployBlock> = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TopItem::Deploy(d) => Some(d),
+            _ => None,
+        })
+        .collect();
+    out.push(deploys.len() as u64);
+    for d in deploys {
+        encode_deploy_block_wire(&mut out, d);
     }
 
     out
 }
 
-fn encode_deploy_block_wire(out: &mut Vec<u64>, d: &DeployBlock) {
-    for b in &d.budgets {
-        match b {
-            BudgetClause::Steps { .. } | BudgetClause::Effects { .. } => {}
-            BudgetClause::ExpectedSteps { expr, .. } => {
-                out.push(2);
-                out.push(hash_str_u64(&format!("{expr:?}")));
-            }
-            BudgetClause::Queries { max_queries, .. } => {
-                out.push(3);
-                out.push(*max_queries);
-            }
-            BudgetClause::DeltaLen { name, max_len, .. } => {
-                out.push(4);
-                out.push(hash_str_u64(&name.node));
-                out.push(*max_len);
-            }
-            BudgetClause::ErasedBits {
-                max_erased_bits, ..
-            } => {
-                out.push(12);
-                out.push(*max_erased_bits);
-            }
-            BudgetClause::DirSteps { dir, expr, .. } => {
-                out.push(14);
-                let dir_id = match dir.node.as_str() {
-                    "forward" | "encode" => 0,
-                    "inverse" | "decode" => 1,
-                    other => hash_str_u64(other),
-                };
-                out.push(dir_id);
-                out.push(hash_str_u64(&format!("{expr:?}")));
-            }
+fn encode_budget_clause_wire(out: &mut Vec<u64>, b: &BudgetClause) {
+    match b {
+        BudgetClause::Steps { expr, .. } => {
+            out.push(0);
+            out.push(hash_str_u64(&canonical_budget_expr_string(expr)));
         }
+        BudgetClause::Effects { max_effects, .. } => {
+            out.push(1);
+            out.push(*max_effects);
+        }
+        BudgetClause::ExpectedSteps { expr, .. } => {
+            out.push(2);
+            out.push(hash_str_u64(&canonical_budget_expr_string(expr)));
+        }
+        BudgetClause::Queries { max_queries, .. } => {
+            out.push(3);
+            out.push(*max_queries);
+        }
+        BudgetClause::DeltaLen { name, max_len, .. } => {
+            out.push(4);
+            out.push(hash_str_u64(&name.node));
+            out.push(*max_len);
+        }
+        BudgetClause::ErasedBits {
+            max_erased_bits, ..
+        } => {
+            out.push(12);
+            out.push(*max_erased_bits);
+        }
+        BudgetClause::DirSteps { dir, expr, .. } => {
+            out.push(14);
+            let dir_id = match dir.node.as_str() {
+                "forward" | "encode" => 0,
+                "inverse" | "decode" => 1,
+                other => hash_str_u64(other),
+            };
+            out.push(dir_id);
+            out.push(hash_str_u64(&canonical_budget_expr_string(expr)));
+        }
+    }
+}
+
+fn encode_deploy_block_wire(out: &mut Vec<u64>, d: &DeployBlock) {
+    let mut clauses: Vec<Vec<u64>> = Vec::new();
+
+    for b in &d.budgets {
+        let mut c = Vec::new();
+        encode_budget_clause_wire(&mut c, b);
+        clauses.push(c);
     }
 
     // Tag 5: targets
     for t in &d.targets {
-        out.push(5);
-        out.push(target_wire_id(&t.name.node).unwrap_or_else(|| hash_str_u64(&t.name.node)));
-        out.push(t.options.len() as u64);
+        let mut c = Vec::new();
+        c.push(5);
+        c.push(target_wire_id(&t.name.node).unwrap_or_else(|| hash_str_u64(&t.name.node)));
+        c.push(t.options.len() as u64);
         for opt in &t.options {
-            out.push(hash_str_u64(&opt.key.node));
-            encode_target_opt_val_wire(out, &opt.value);
+            c.push(hash_str_u64(&opt.key.node));
+            encode_target_opt_val_wire(&mut c, &opt.value);
         }
+        clauses.push(c);
     }
 
     // Tag 6: optimize
     for o in &d.optimizes {
-        out.push(6);
+        let mut c = Vec::new();
+        c.push(6);
         let kind = if o.is_pareto {
             2
         } else {
@@ -1728,162 +1793,233 @@ fn encode_deploy_block_wire(out: &mut Vec<u64>, d: &DeployBlock) {
                 .first()
                 .map_or(0, |g| u64::from(g.dir == crate::ast::OptDirection::Maximize))
         };
-        out.push(kind);
-        out.push(o.goals.len() as u64);
+        c.push(kind);
+        c.push(o.goals.len() as u64);
         for g in &o.goals {
-            out.push(u64::from(g.dir == crate::ast::OptDirection::Maximize));
-            out.push(hash_str_u64(&g.metric.node));
+            c.push(u64::from(g.dir == crate::ast::OptDirection::Maximize));
+            c.push(hash_str_u64(&g.metric.node));
         }
+        clauses.push(c);
     }
 
-    // Tag 7: critic blocks
-    for c in &d.critics {
-        out.push(7);
-        out.push(hash_str_u64(&c.name.node));
-        out.push(
-            c.dataset
-                .as_ref()
-                .map_or(0, |ds| hash_str_u64(&ds.node)),
-        );
-        out.push(c.min_samples.unwrap_or(0));
-        if let Some(ref conf) = c.confidence {
-            out.push(conf.num as u64);
-            out.push(conf.den);
+    // Tag 7: critic blocks (with explicit 0/1 presence tags for all Option<T> fields)
+    for cr in &d.critics {
+        let mut c = Vec::new();
+        c.push(7);
+        c.push(hash_str_u64(&cr.name.node));
+        if let Some(ref ds) = cr.dataset {
+            c.push(1);
+            c.push(hash_str_u64(&ds.node));
         } else {
-            out.push(0);
-            out.push(1);
+            c.push(0);
         }
-        out.push(c.metrics.len() as u64);
-        for m in &c.metrics {
-            out.push(hash_str_u64(&m.name.node));
-            out.push(hash_str_u64(&format!("{:?}", m.expr.node)));
+        if let Some(ms) = cr.min_samples {
+            c.push(1);
+            c.push(ms);
+        } else {
+            c.push(0);
         }
+        if let Some(ref conf) = cr.confidence {
+            let (n, den) = conf.normalized_parts();
+            c.push(1);
+            c.push(n as u64);
+            c.push(den);
+        } else {
+            c.push(0);
+        }
+        c.push(cr.metrics.len() as u64);
+        for m in &cr.metrics {
+            c.push(hash_str_u64(&m.name.node));
+            c.push(hash_str_u64(&canonical_expr_string(&m.expr.node)));
+        }
+        clauses.push(c);
     }
 
     // Tag 8: deploy require clauses
     for req in &d.requires {
-        out.push(8);
-        out.push(hash_str_u64(&req.metric.node));
-        out.push(CmpOp::from_binop(req.op).map_or(0, cmp_op_wire));
+        let mut c = Vec::new();
+        c.push(8);
+        c.push(hash_str_u64(&req.metric.node));
+        c.push(CmpOp::from_binop(req.op).map_or(u64::MAX, cmp_op_wire));
         match &req.value {
             DeployMetricValue::Duration(dl) => {
-                out.push(0);
-                out.push(dl.to_ns());
+                c.push(0);
+                c.push(dl.to_ns().unwrap_or(u64::MAX));
             }
             DeployMetricValue::Size(sz) => {
-                out.push(1);
-                out.push(sz.to_bytes());
+                c.push(1);
+                c.push(sz.to_bytes().unwrap_or(u64::MAX));
             }
             DeployMetricValue::Rat(r) => {
-                out.push(2);
-                out.push(r.num as u64);
-                out.push(r.den);
+                let (n, den) = r.normalized_parts();
+                c.push(2);
+                c.push(n as u64);
+                c.push(den);
             }
         }
         if let Some(ref conf) = req.confidence {
-            out.push(1);
-            out.push(conf.num as u64);
-            out.push(conf.den);
+            let (n, den) = conf.normalized_parts();
+            c.push(1);
+            c.push(n as u64);
+            c.push(den);
         } else {
-            out.push(0);
+            c.push(0);
         }
         if let Some(ref u) = req.under {
-            out.push(1);
-            out.push(hash_str_u64(&u.node));
+            c.push(1);
+            c.push(hash_str_u64(&u.node));
         } else {
-            out.push(0);
+            c.push(0);
         }
+        clauses.push(c);
     }
 
-    // Tag 9: telemetry
+    // Tag 9: telemetry (with explicit 0/1 presence tags for all Option<T> fields)
     if let Some(ref tel) = d.telemetry {
-        out.push(9);
-        out.push(tel.retention.map_or(0, |r| r.to_ns()));
-        out.push(tel.max_size.map_or(0, |s| s.to_bytes()));
-        let replay_mode = tel.replays.as_ref().map_or(0, |r| match r.node.as_str() {
-            "on_divergence_or_reject" => 1,
-            "on_reject" => 2,
-            "all" => 3,
-            "none" => 0,
-            other => hash_str_u64(other),
-        });
-        out.push(replay_mode);
-        let sink_kind = tel.sink.as_ref().map_or(0, |s| match s.node.as_str() {
-            "local_ring" => 0,
-            "otlp" => 1,
-            "wrela_collector" => 2,
-            other => hash_str_u64(other),
-        });
-        out.push(sink_kind);
-        out.push(
-            tel.sink_endpoint
-                .as_ref()
-                .map_or(0, |ep| hash_str_u64(&ep.node)),
-        );
+        let mut c = Vec::new();
+        c.push(9);
+        if let Some(r) = tel.retention {
+            c.push(1);
+            c.push(r.to_ns().unwrap_or(u64::MAX));
+        } else {
+            c.push(0);
+        }
+        if let Some(s) = tel.max_size {
+            c.push(1);
+            c.push(s.to_bytes().unwrap_or(u64::MAX));
+        } else {
+            c.push(0);
+        }
+        if let Some(ref r) = tel.replays {
+            c.push(1);
+            let replay_mode = match r.node.as_str() {
+                "none" => 0,
+                "on_divergence_or_reject" => 1,
+                "on_reject" => 2,
+                "all" => 3,
+                other => hash_str_u64(other),
+            };
+            c.push(replay_mode);
+        } else {
+            c.push(0);
+        }
+        if let Some(ref s) = tel.sink {
+            c.push(1);
+            let sink_kind = match s.node.as_str() {
+                "local_ring" => 0,
+                "otlp" => 1,
+                "wrela_collector" => 2,
+                other => hash_str_u64(other),
+            };
+            c.push(sink_kind);
+        } else {
+            c.push(0);
+        }
+        if let Some(ref ep) = tel.sink_endpoint {
+            c.push(1);
+            c.push(hash_str_u64(&ep.node));
+        } else {
+            c.push(0);
+        }
+        clauses.push(c);
     }
 
-    // Tag 10: deadlines (within T unit, jitter <= T unit)
+    // Tag 10: deadlines (length-prefixed list of ALL within / jitter clauses, never overwriting)
     if !d.deadlines.is_empty() {
-        let mut within_ns = 0u64;
-        let mut jitter_ns = 0u64;
+        let mut c = Vec::with_capacity(2 + d.deadlines.len() * 2);
+        c.push(10);
+        c.push(d.deadlines.len() as u64);
         for dl in &d.deadlines {
             match dl {
-                DeadlineClause::Within { duration, .. } => within_ns = duration.to_ns(),
-                DeadlineClause::Jitter { duration, .. } => jitter_ns = duration.to_ns(),
+                DeadlineClause::Within { duration, .. } => {
+                    c.push(0);
+                    c.push(duration.to_ns().unwrap_or(u64::MAX));
+                }
+                DeadlineClause::Jitter { duration, .. } => {
+                    c.push(1);
+                    c.push(duration.to_ns().unwrap_or(u64::MAX));
+                }
             }
         }
-        out.push(10);
-        out.push(within_ns);
-        out.push(jitter_ns);
+        clauses.push(c);
     }
 
-    // Tag 11: topology
+    // Tag 11: topology (with explicit 0/1 presence tags for all Option<T> fields)
     if let Some(ref topo) = d.topology {
-        out.push(11);
-        out.push(topo.nodes.unwrap_or(0));
-        out.push(topo.replicas.len() as u64);
+        let mut c = Vec::new();
+        c.push(11);
+        if let Some(n) = topo.nodes {
+            c.push(1);
+            c.push(n);
+        } else {
+            c.push(0);
+        }
+        c.push(topo.replicas.len() as u64);
         for (k, v) in &topo.replicas {
-            out.push(hash_str_u64(&k.node));
-            out.push(*v);
+            c.push(hash_str_u64(&k.node));
+            c.push(*v);
         }
         if let Some((ref fd, ref opts)) = topo.failure_domains {
-            out.push(1);
-            out.push(hash_str_u64(&fd.node));
-            out.push(opts.len() as u64);
+            c.push(1);
+            c.push(hash_str_u64(&fd.node));
+            c.push(opts.len() as u64);
             for opt in opts {
-                out.push(hash_str_u64(&opt.key.node));
-                encode_target_opt_val_wire(out, &opt.value);
+                c.push(hash_str_u64(&opt.key.node));
+                encode_target_opt_val_wire(&mut c, &opt.value);
             }
         } else {
-            out.push(0);
+            c.push(0);
         }
-        out.push(topo.placements.len() as u64);
+        c.push(topo.placements.len() as u64);
         for p in &topo.placements {
-            out.push(hash_str_u64(&p.role.node));
-            out.push(
+            c.push(hash_str_u64(&p.role.node));
+            c.push(
                 target_wire_id(&p.target.name.node)
                     .unwrap_or_else(|| hash_str_u64(&p.target.name.node)),
             );
-            out.push(p.target.options.len() as u64);
+            c.push(p.target.options.len() as u64);
             for opt in &p.target.options {
-                out.push(hash_str_u64(&opt.key.node));
-                encode_target_opt_val_wire(out, &opt.value);
+                c.push(hash_str_u64(&opt.key.node));
+                encode_target_opt_val_wire(&mut c, &opt.value);
             }
         }
-        out.push(topo.transports.len() as u64);
+        c.push(topo.transports.len() as u64);
         for tr in &topo.transports {
-            out.push(hash_str_u64(&tr.scope.node));
-            out.push(hash_str_u64(&tr.protocol.node));
-            out.push(tr.options.len() as u64);
+            c.push(hash_str_u64(&tr.scope.node));
+            c.push(hash_str_u64(&tr.protocol.node));
+            c.push(tr.options.len() as u64);
             for opt in &tr.options {
-                out.push(hash_str_u64(&opt.key.node));
-                encode_target_opt_val_wire(out, &opt.value);
+                c.push(hash_str_u64(&opt.key.node));
+                encode_target_opt_val_wire(&mut c, &opt.value);
             }
         }
-        out.push(topo.coord.map_or(0, |(x, _)| x));
-        out.push(topo.coord.map_or(0, |(_, y)| y));
-        out.push(topo.neighborhood.unwrap_or(0));
-        out.push(topo.max_wire_length.unwrap_or(0));
+        if let Some((x, y)) = topo.coord {
+            c.push(1);
+            c.push(x);
+            c.push(y);
+        } else {
+            c.push(0);
+        }
+        if let Some(nb) = topo.neighborhood {
+            c.push(1);
+            c.push(nb);
+        } else {
+            c.push(0);
+        }
+        if let Some(mw) = topo.max_wire_length {
+            c.push(1);
+            c.push(mw);
+        } else {
+            c.push(0);
+        }
+        clauses.push(c);
+    }
+
+    // Frame this deploy block by target name and clause count.
+    out.push(hash_str_u64(&d.name.node));
+    out.push(clauses.len() as u64);
+    for c in clauses {
+        out.extend_from_slice(&c);
     }
 }
 
@@ -1903,11 +2039,11 @@ fn encode_target_opt_val_wire(out: &mut Vec<u64>, val: &TargetOptValue) {
         }
         TargetOptValue::Duration(d) => {
             out.push(3);
-            out.push(d.to_ns());
+            out.push(d.to_ns().unwrap_or(u64::MAX));
         }
         TargetOptValue::Size(s) => {
             out.push(4);
-            out.push(s.to_bytes());
+            out.push(s.to_bytes().unwrap_or(u64::MAX));
         }
         TargetOptValue::Int(i) => {
             out.push(5);

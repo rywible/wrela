@@ -31,8 +31,19 @@ pub fn parse_bytes(bytes: &[u8]) -> Result<SpecFile, SpecError> {
     parse_tokens(&tokens)
 }
 
+static EOF_TOKEN: Token = Token {
+    kind: TokenKind::Eof,
+    span: Span::new(1, 1, 0, 0),
+};
+
 /// Parses a slice of tokens produced by `token::tokenize` into a `SpecFile` AST.
 pub fn parse_tokens(tokens: &[Token]) -> Result<SpecFile, SpecError> {
+    if tokens.is_empty() {
+        return Err(SpecError::Parse {
+            span: Span::new(1, 1, 0, 0),
+            message: "empty token stream".to_string(),
+        });
+    }
     let mut parser = Parser::new(tokens);
     parser.parse_file()
 }
@@ -42,7 +53,7 @@ struct Parser<'a> {
     pos: usize,
     depth: usize,
     allow_struct_lit: bool,
-    pending_gt: Option<Span>,
+    pending_gt: Option<Token>,
 }
 
 impl<'a> Parser<'a> {
@@ -72,20 +83,28 @@ impl<'a> Parser<'a> {
     }
 
     fn peek(&self) -> &Token {
-        self.tokens
-            .get(self.pos)
-            .unwrap_or_else(|| self.tokens.last().expect("token stream contains Eof"))
+        if let Some(ref gt) = self.pending_gt {
+            return gt;
+        }
+        self.tokens.get(self.pos).unwrap_or(&EOF_TOKEN)
     }
 
     fn peek_at(&self, delta: usize) -> &Token {
-        self.tokens
-            .get(self.pos + delta)
-            .unwrap_or_else(|| self.tokens.last().expect("token stream contains Eof"))
+        if let Some(ref gt) = self.pending_gt {
+            if delta == 0 {
+                return gt;
+            }
+            return self.tokens.get(self.pos + delta - 1).unwrap_or(&EOF_TOKEN);
+        }
+        self.tokens.get(self.pos + delta).unwrap_or(&EOF_TOKEN)
     }
 
     fn bump(&mut self) -> Token {
-        let tok = self.peek().clone();
-        if self.pos + 1 < self.tokens.len() {
+        if let Some(gt) = self.pending_gt.take() {
+            return gt;
+        }
+        let tok = self.tokens.get(self.pos).unwrap_or(&EOF_TOKEN).clone();
+        if self.pos < self.tokens.len() {
             self.pos += 1;
         }
         tok
@@ -146,9 +165,6 @@ impl<'a> Parser<'a> {
     /// Consumes a closing `>` in generic type arguments, deterministically splitting `>>` (`Shr`)
     /// into two consecutive `>` tokens (matching Rust / C++11 and Grammar Spec Rule 8).
     fn expect_type_gt(&mut self) -> Result<Span, SpecError> {
-        if let Some(span) = self.pending_gt.take() {
-            return Ok(span);
-        }
         match self.peek().kind {
             TokenKind::Gt => Ok(self.bump().span),
             TokenKind::Shr => {
@@ -160,7 +176,10 @@ impl<'a> Parser<'a> {
                     tok.span.offset + 1,
                     1,
                 );
-                self.pending_gt = Some(second);
+                self.pending_gt = Some(Token {
+                    kind: TokenKind::Gt,
+                    span: second,
+                });
                 Ok(first)
             }
             _ => {
@@ -310,13 +329,22 @@ impl<'a> Parser<'a> {
                 ),
             });
         };
-        Ok(Spanned::new(
-            DurationLit {
-                value: val.node,
-                unit,
-            },
-            val.span.merge(unit_span),
-        ))
+        let span = val.span.merge(unit_span);
+        let lit = DurationLit {
+            value: val.node,
+            unit,
+        };
+        if lit.to_ns().is_none() || lit.to_secs().is_none() {
+            return Err(SpecError::InvalidDomain {
+                span,
+                message: format!(
+                    "duration literal '{} {}' overflows U64 nanoseconds",
+                    lit.value,
+                    lit.unit.as_str()
+                ),
+            });
+        }
+        Ok(Spanned::new(lit, span))
     }
 
     fn parse_size_lit(&mut self, context: &str) -> Result<Spanned<SizeLit>, SpecError> {
@@ -331,13 +359,22 @@ impl<'a> Parser<'a> {
                 ),
             });
         };
-        Ok(Spanned::new(
-            SizeLit {
-                value: val.node,
-                unit,
-            },
-            val.span.merge(unit_span),
-        ))
+        let span = val.span.merge(unit_span);
+        let lit = SizeLit {
+            value: val.node,
+            unit,
+        };
+        if lit.to_bytes().is_none() {
+            return Err(SpecError::InvalidDomain {
+                span,
+                message: format!(
+                    "size literal '{} {}' overflows U64 bytes",
+                    lit.value,
+                    lit.unit.as_str()
+                ),
+            });
+        }
+        Ok(Spanned::new(lit, span))
     }
 
     // -----------------------------------------------------------------------
@@ -2107,16 +2144,34 @@ impl<'a> Parser<'a> {
             TokenKind::Int(v) => {
                 self.bump();
                 if let Some((unit, u_span)) = self.parse_duration_unit_opt() {
-                    return Ok((
-                        TargetOptValue::Duration(DurationLit { value: v, unit }),
-                        tok.span.merge(u_span),
-                    ));
+                    let span = tok.span.merge(u_span);
+                    let lit = DurationLit { value: v, unit };
+                    if lit.to_ns().is_none() || lit.to_secs().is_none() {
+                        return Err(SpecError::InvalidDomain {
+                            span,
+                            message: format!(
+                                "duration literal '{} {}' overflows U64 nanoseconds",
+                                lit.value,
+                                lit.unit.as_str()
+                            ),
+                        });
+                    }
+                    return Ok((TargetOptValue::Duration(lit), span));
                 }
                 if let Some((unit, u_span)) = self.parse_size_unit_opt() {
-                    return Ok((
-                        TargetOptValue::Size(SizeLit { value: v, unit }),
-                        tok.span.merge(u_span),
-                    ));
+                    let span = tok.span.merge(u_span);
+                    let lit = SizeLit { value: v, unit };
+                    if lit.to_bytes().is_none() {
+                        return Err(SpecError::InvalidDomain {
+                            span,
+                            message: format!(
+                                "size literal '{} {}' overflows U64 bytes",
+                                lit.value,
+                                lit.unit.as_str()
+                            ),
+                        });
+                    }
+                    return Ok((TargetOptValue::Size(lit), span));
                 }
                 let signed = i64::try_from(v).map_err(|_| SpecError::Parse {
                     span: tok.span,
@@ -2286,15 +2341,33 @@ impl<'a> Parser<'a> {
         let (value, mut end) = if let TokenKind::Int(v) = self.peek().kind {
             let num_span = self.bump().span;
             if let Some((unit, u_span)) = self.parse_duration_unit_opt() {
-                (
-                    DeployMetricValue::Duration(DurationLit { value: v, unit }),
-                    num_span.merge(u_span),
-                )
+                let sp = num_span.merge(u_span);
+                let lit = DurationLit { value: v, unit };
+                if lit.to_ns().is_none() || lit.to_secs().is_none() {
+                    return Err(SpecError::InvalidDomain {
+                        span: sp,
+                        message: format!(
+                            "duration literal '{} {}' overflows U64 nanoseconds",
+                            lit.value,
+                            lit.unit.as_str()
+                        ),
+                    });
+                }
+                (DeployMetricValue::Duration(lit), sp)
             } else if let Some((unit, u_span)) = self.parse_size_unit_opt() {
-                (
-                    DeployMetricValue::Size(SizeLit { value: v, unit }),
-                    num_span.merge(u_span),
-                )
+                let sp = num_span.merge(u_span);
+                let lit = SizeLit { value: v, unit };
+                if lit.to_bytes().is_none() {
+                    return Err(SpecError::InvalidDomain {
+                        span: sp,
+                        message: format!(
+                            "size literal '{} {}' overflows U64 bytes",
+                            lit.value,
+                            lit.unit.as_str()
+                        ),
+                    });
+                }
+                (DeployMetricValue::Size(lit), sp)
             } else if self.eat(&TokenKind::Slash).is_some() {
                 let den = self.expect_int("rational denominator")?;
                 if den.node == 0 {
@@ -2833,45 +2906,61 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[inline(never)]
     fn parse_if_stmt(&mut self) -> Result<HandlerStmt, SpecError> {
         let start = self.expect(&TokenKind::KwIf, "'if'")?;
+        self.enter_depth(start)?;
         let prev = self.allow_struct_lit;
         self.allow_struct_lit = false;
         let cond_res = self.parse_expr();
         self.allow_struct_lit = prev;
-        let cond = cond_res?;
+        let cond = match cond_res {
+            Ok(c) => c,
+            Err(e) => {
+                self.exit_depth();
+                return Err(e);
+            }
+        };
 
-        self.expect(&TokenKind::LBrace, "'{'")?;
-        let mut then_body = Vec::new();
-        self.skip_semicolons();
-        while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
-            then_body.push(self.parse_handler_stmt()?);
-            self.skip_semicolons();
-        }
-        let mut end = self.expect(&TokenKind::RBrace, "'}'")?;
+        let then_res = self.parse_handler_block();
+        let (then_body, mut end) = match then_res {
+            Ok(v) => v,
+            Err(e) => {
+                self.exit_depth();
+                return Err(e);
+            }
+        };
 
         let else_body = if self.eat(&TokenKind::KwElse).is_some() {
             if self.check(&TokenKind::KwIf) {
-                let nested = self.parse_if_stmt()?;
+                let nested = match self.parse_if_stmt() {
+                    Ok(n) => n,
+                    Err(e) => {
+                        self.exit_depth();
+                        return Err(e);
+                    }
+                };
                 if let HandlerStmt::If { span, .. } = &nested {
                     end = *span;
                 }
                 Some(vec![nested])
             } else {
-                self.expect(&TokenKind::LBrace, "'{'")?;
-                let mut stmts = Vec::new();
-                self.skip_semicolons();
-                while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
-                    stmts.push(self.parse_handler_stmt()?);
-                    self.skip_semicolons();
+                match self.parse_handler_block() {
+                    Ok((stmts, eb_end)) => {
+                        end = eb_end;
+                        Some(stmts)
+                    }
+                    Err(e) => {
+                        self.exit_depth();
+                        return Err(e);
+                    }
                 }
-                end = self.expect(&TokenKind::RBrace, "'}'")?;
-                Some(stmts)
             }
         } else {
             None
         };
 
+        self.exit_depth();
         Ok(HandlerStmt::If {
             cond,
             then_body,
@@ -2880,6 +2969,20 @@ impl<'a> Parser<'a> {
         })
     }
 
+    #[inline(never)]
+    fn parse_handler_block(&mut self) -> Result<(Vec<HandlerStmt>, Span), SpecError> {
+        self.expect(&TokenKind::LBrace, "'{'")?;
+        let mut stmts = Vec::new();
+        self.skip_semicolons();
+        while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+            stmts.push(self.parse_handler_stmt()?);
+            self.skip_semicolons();
+        }
+        let end = self.expect(&TokenKind::RBrace, "'}'")?;
+        Ok((stmts, end))
+    }
+
+    #[inline(never)]
     fn parse_handler_stmt(&mut self) -> Result<HandlerStmt, SpecError> {
         match self.peek().kind {
             TokenKind::KwRequire => {
@@ -2890,153 +2993,17 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Ok(HandlerStmt::Ensure(self.parse_expr()?))
             }
-            TokenKind::KwLet => {
-                let start = self.bump().span;
-                let name = self.expect_ident("let variable")?;
-                self.expect(&TokenKind::Eq, "'='")?;
-                let value = self.parse_expr()?;
-                let span = start.merge(value.span);
-                Ok(HandlerStmt::Let { name, value, span })
-            }
-            TokenKind::KwPick => {
-                let start = self.bump().span;
-                let var = self.expect_ident("pick variable")?;
-                self.expect(&TokenKind::KwIn, "'in'")?;
-                let lo = self.parse_expr()?;
-                self.expect(&TokenKind::DotDot, "'..'")?;
-                let hi = self.parse_expr()?;
-                self.expect(&TokenKind::KwWhere, "'where'")?;
-                let pred = self.parse_expr()?;
-                let mut end = pred.span;
-                let tie = if self.eat(&TokenKind::KwTie).is_some() {
-                    let tok = self.peek().clone();
-                    let policy = match tok.kind {
-                        TokenKind::KwAny => PickTiePolicy::Any,
-                        TokenKind::KwSmallest => PickTiePolicy::Smallest,
-                        TokenKind::KwLargest => PickTiePolicy::Largest,
-                        _ => {
-                            return Err(SpecError::Parse {
-                                span: tok.span,
-                                message: format!(
-                                    "expected 'any', 'smallest', or 'largest' after 'tie', found {:?}",
-                                    tok.kind
-                                ),
-                            });
-                        }
-                    };
-                    self.bump();
-                    end = tok.span;
-                    Some(policy)
-                } else {
-                    None
-                };
-                Ok(HandlerStmt::Pick {
-                    var,
-                    lo,
-                    hi,
-                    pred,
-                    tie,
-                    span: start.merge(end),
-                })
-            }
-            TokenKind::KwDeclassify => {
-                let start = self.bump().span;
-                let expr = self.parse_expr()?;
-                let mut end = expr.span;
-                let to_principal = if self.eat(&TokenKind::KwTo).is_some() {
-                    let p = self.expect_ident("declassify principal")?;
-                    end = p.span;
-                    Some(p)
-                } else {
-                    None
-                };
-                let when_cond = if self.eat(&TokenKind::KwWhen).is_some() {
-                    let c = self.parse_expr()?;
-                    end = c.span;
-                    Some(c)
-                } else {
-                    None
-                };
-                Ok(HandlerStmt::Declassify {
-                    expr,
-                    to_principal,
-                    when_cond,
-                    span: start.merge(end),
-                })
-            }
+            TokenKind::KwLet => self.parse_handler_let_stmt(),
+            TokenKind::KwPick => self.parse_handler_pick_stmt(),
+            TokenKind::KwDeclassify => self.parse_handler_declassify_stmt(),
             TokenKind::KwPersistBarrier => {
                 let span = self.bump().span;
                 Ok(HandlerStmt::PersistBarrier { span })
             }
-            TokenKind::KwNext => {
-                let start = self.bump().span;
-                let target = self.parse_lvalue()?;
-                self.expect(&TokenKind::Eq, "'='")?;
-                let value = self.parse_expr()?;
-                let span = start.merge(value.span);
-                Ok(HandlerStmt::Next {
-                    target,
-                    value,
-                    span,
-                })
-            }
-            TokenKind::KwEmit => {
-                let start = self.bump().span;
-                let port = self.expect_ident("effect port")?;
-                self.expect(&TokenKind::LParen, "'('")?;
-                let args = self.parse_expr_list_until(&TokenKind::RParen)?;
-                let end = self.expect(&TokenKind::RParen, "')'")?;
-                Ok(HandlerStmt::Emit {
-                    port,
-                    args,
-                    span: start.merge(end),
-                })
-            }
+            TokenKind::KwNext => self.parse_handler_next_stmt(),
+            TokenKind::KwEmit => self.parse_handler_emit_stmt(),
             TokenKind::KwIf => self.parse_if_stmt(),
-            TokenKind::KwReply => {
-                let start = self.bump().span;
-                match &self.peek().kind {
-                    // Contextual `ok` inside `reply ok(...)`
-                    TokenKind::Ident(s) if s == "ok" => {
-                        self.bump();
-                        let lp = self.expect(&TokenKind::LParen, "'('")?;
-                        if let Some(rp) = self.eat(&TokenKind::RParen) {
-                            Ok(HandlerStmt::Reply {
-                                kind: ReplyKind::Ok(Spanned::new(Expr::Unit, lp.merge(rp))),
-                                span: start.merge(rp),
-                            })
-                        } else {
-                            let prev = self.allow_struct_lit;
-                            self.allow_struct_lit = true;
-                            let val_res = self.parse_expr();
-                            self.allow_struct_lit = prev;
-                            let val = val_res?;
-                            let rp = self.expect(&TokenKind::RParen, "')'")?;
-                            Ok(HandlerStmt::Reply {
-                                kind: ReplyKind::Ok(val),
-                                span: start.merge(rp),
-                            })
-                        }
-                    }
-                    TokenKind::KwReject => {
-                        let end = self.bump().span;
-                        Ok(HandlerStmt::Reply {
-                            kind: ReplyKind::Reject,
-                            span: start.merge(end),
-                        })
-                    }
-                    _ => {
-                        let tok = self.peek();
-                        Err(SpecError::Parse {
-                            span: tok.span,
-                            message: format!(
-                                "expected 'ok(...)' or 'reject' after 'reply', found {:?}",
-                                tok.kind
-                            ),
-                        })
-                    }
-                }
-            }
+            TokenKind::KwReply => self.parse_handler_reply_stmt(),
             TokenKind::KwLabel => {
                 let start = self.bump().span;
                 let text = self.expect_string("label")?;
@@ -3051,6 +3018,160 @@ impl<'a> Parser<'a> {
                     span: tok.span,
                     message: format!(
                         "unexpected token {:?} in handler body; expected 'require', 'ensure', 'let', 'pick', 'declassify', 'persist_barrier', 'next', 'emit', 'if', 'reply', or 'label'",
+                        tok.kind
+                    ),
+                })
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn parse_handler_let_stmt(&mut self) -> Result<HandlerStmt, SpecError> {
+        let start = self.bump().span;
+        let name = self.expect_ident("let variable")?;
+        self.expect(&TokenKind::Eq, "'='")?;
+        let value = self.parse_expr()?;
+        let span = start.merge(value.span);
+        Ok(HandlerStmt::Let { name, value, span })
+    }
+
+    #[inline(never)]
+    fn parse_handler_pick_stmt(&mut self) -> Result<HandlerStmt, SpecError> {
+        let start = self.bump().span;
+        let var = self.expect_ident("pick variable")?;
+        self.expect(&TokenKind::KwIn, "'in'")?;
+        let lo = self.parse_expr()?;
+        self.expect(&TokenKind::DotDot, "'..'")?;
+        let hi = self.parse_expr()?;
+        self.expect(&TokenKind::KwWhere, "'where'")?;
+        let pred = self.parse_expr()?;
+        let mut end = pred.span;
+        let tie = if self.eat(&TokenKind::KwTie).is_some() {
+            let tok = self.peek().clone();
+            let policy = match tok.kind {
+                TokenKind::KwAny => PickTiePolicy::Any,
+                TokenKind::KwSmallest => PickTiePolicy::Smallest,
+                TokenKind::KwLargest => PickTiePolicy::Largest,
+                _ => {
+                    return Err(SpecError::Parse {
+                        span: tok.span,
+                        message: format!(
+                            "expected 'any', 'smallest', or 'largest' after 'tie', found {:?}",
+                            tok.kind
+                        ),
+                    });
+                }
+            };
+            self.bump();
+            end = tok.span;
+            Some(policy)
+        } else {
+            None
+        };
+        Ok(HandlerStmt::Pick {
+            var,
+            lo,
+            hi,
+            pred,
+            tie,
+            span: start.merge(end),
+        })
+    }
+
+    #[inline(never)]
+    fn parse_handler_declassify_stmt(&mut self) -> Result<HandlerStmt, SpecError> {
+        let start = self.bump().span;
+        let expr = self.parse_expr()?;
+        let mut end = expr.span;
+        let to_principal = if self.eat(&TokenKind::KwTo).is_some() {
+            let p = self.expect_ident("declassify principal")?;
+            end = p.span;
+            Some(p)
+        } else {
+            None
+        };
+        let when_cond = if self.eat(&TokenKind::KwWhen).is_some() {
+            let c = self.parse_expr()?;
+            end = c.span;
+            Some(c)
+        } else {
+            None
+        };
+        Ok(HandlerStmt::Declassify {
+            expr,
+            to_principal,
+            when_cond,
+            span: start.merge(end),
+        })
+    }
+
+    #[inline(never)]
+    fn parse_handler_next_stmt(&mut self) -> Result<HandlerStmt, SpecError> {
+        let start = self.bump().span;
+        let target = self.parse_lvalue()?;
+        self.expect(&TokenKind::Eq, "'='")?;
+        let value = self.parse_expr()?;
+        let span = start.merge(value.span);
+        Ok(HandlerStmt::Next {
+            target,
+            value,
+            span,
+        })
+    }
+
+    #[inline(never)]
+    fn parse_handler_emit_stmt(&mut self) -> Result<HandlerStmt, SpecError> {
+        let start = self.bump().span;
+        let port = self.expect_ident("effect port")?;
+        self.expect(&TokenKind::LParen, "'('")?;
+        let args = self.parse_expr_list_until(&TokenKind::RParen)?;
+        let end = self.expect(&TokenKind::RParen, "')'")?;
+        Ok(HandlerStmt::Emit {
+            port,
+            args,
+            span: start.merge(end),
+        })
+    }
+
+    #[inline(never)]
+    fn parse_handler_reply_stmt(&mut self) -> Result<HandlerStmt, SpecError> {
+        let start = self.bump().span;
+        match &self.peek().kind {
+            // Contextual `ok` inside `reply ok(...)`
+            TokenKind::Ident(s) if s == "ok" => {
+                self.bump();
+                let lp = self.expect(&TokenKind::LParen, "'('")?;
+                if let Some(rp) = self.eat(&TokenKind::RParen) {
+                    Ok(HandlerStmt::Reply {
+                        kind: ReplyKind::Ok(Spanned::new(Expr::Unit, lp.merge(rp))),
+                        span: start.merge(rp),
+                    })
+                } else {
+                    let prev = self.allow_struct_lit;
+                    self.allow_struct_lit = true;
+                    let val_res = self.parse_expr();
+                    self.allow_struct_lit = prev;
+                    let val = val_res?;
+                    let rp = self.expect(&TokenKind::RParen, "')'")?;
+                    Ok(HandlerStmt::Reply {
+                        kind: ReplyKind::Ok(val),
+                        span: start.merge(rp),
+                    })
+                }
+            }
+            TokenKind::KwReject => {
+                let end = self.bump().span;
+                Ok(HandlerStmt::Reply {
+                    kind: ReplyKind::Reject,
+                    span: start.merge(end),
+                })
+            }
+            _ => {
+                let tok = self.peek();
+                Err(SpecError::Parse {
+                    span: tok.span,
+                    message: format!(
+                        "expected 'ok(...)' or 'reject' after 'reply', found {:?}",
                         tok.kind
                     ),
                 })
@@ -3335,9 +3456,18 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[inline(never)]
     fn parse_graded_type(&mut self) -> Result<Spanned<TypeExpr>, SpecError> {
+        let start_span = self.peek().span;
+        self.enter_depth(start_span)?;
         let linear_span = self.eat(&TokenKind::KwLinear);
-        let inner = self.parse_type_expr()?;
+        let inner = match self.parse_type_expr() {
+            Ok(t) => t,
+            Err(e) => {
+                self.exit_depth();
+                return Err(e);
+            }
+        };
         let (secrecy, sec_span) = if let Some(sp) = self.eat(&TokenKind::KwSecret) {
             (Some(Secrecy::Secret), Some(sp))
         } else if let Some(sp) = self.eat(&TokenKind::KwPublic) {
@@ -3345,6 +3475,7 @@ impl<'a> Parser<'a> {
         } else {
             (None, None)
         };
+        self.exit_depth();
         if linear_span.is_none() && secrecy.is_none() {
             Ok(inner)
         } else {
@@ -3361,8 +3492,17 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[inline(never)]
     fn parse_type_expr(&mut self) -> Result<Spanned<TypeExpr>, SpecError> {
         let tok = self.peek().clone();
+        self.enter_depth(tok.span)?;
+        let res = self.parse_type_expr_inner(tok);
+        self.exit_depth();
+        res
+    }
+
+    #[inline(never)]
+    fn parse_type_expr_inner(&mut self, tok: Token) -> Result<Spanned<TypeExpr>, SpecError> {
         match tok.kind {
             TokenKind::KwU64 => {
                 self.bump();
@@ -3629,11 +3769,19 @@ impl<'a> Parser<'a> {
 
     fn parse_bool_binop(&mut self, min_prec: u8) -> Result<Spanned<Expr>, SpecError> {
         let mut lhs = self.parse_cmp()?;
+        let mut chain_len = 0usize;
         while let Some((op, prec, right_assoc)) = bool_binop_info(&self.peek().kind) {
             if prec < min_prec {
                 break;
             }
             let op_span = self.bump().span;
+            chain_len += 1;
+            if self.depth + chain_len > MAX_PARSE_DEPTH {
+                return Err(SpecError::Parse {
+                    span: op_span,
+                    message: format!("expression nesting depth exceeds limit ({MAX_PARSE_DEPTH})"),
+                });
+            }
             let next_min = if right_assoc { prec } else { prec + 1 };
             self.enter_depth(op_span)?;
             let rhs_res = self.parse_bool_binop(next_min);
@@ -3682,11 +3830,19 @@ impl<'a> Parser<'a> {
 
     fn parse_arith_binop(&mut self, min_prec: u8) -> Result<Spanned<Expr>, SpecError> {
         let mut lhs = self.parse_unary()?;
+        let mut chain_len = 0usize;
         while let Some((op, prec)) = arith_binop_info(&self.peek().kind) {
             if prec < min_prec {
                 break;
             }
             let op_span = self.bump().span;
+            chain_len += 1;
+            if self.depth + chain_len > MAX_PARSE_DEPTH {
+                return Err(SpecError::Parse {
+                    span: op_span,
+                    message: format!("expression nesting depth exceeds limit ({MAX_PARSE_DEPTH})"),
+                });
+            }
             self.enter_depth(op_span)?;
             let rhs_res = self.parse_arith_binop(prec + 1);
             self.exit_depth();
@@ -3838,8 +3994,18 @@ impl<'a> Parser<'a> {
 
     fn parse_postfix(&mut self) -> Result<Spanned<Expr>, SpecError> {
         let mut expr = self.parse_atom()?;
+        let mut chain_len = 0usize;
         loop {
-            if self.eat(&TokenKind::Dot).is_some() {
+            if let Some(dot_span) = self.eat(&TokenKind::Dot) {
+                chain_len += 1;
+                if self.depth + chain_len > MAX_PARSE_DEPTH {
+                    return Err(SpecError::Parse {
+                        span: dot_span,
+                        message: format!(
+                            "expression nesting depth exceeds limit ({MAX_PARSE_DEPTH})"
+                        ),
+                    });
+                }
                 let field = self.expect_ident("field")?;
                 let span = expr.span.merge(field.span);
                 expr = match expr.node {
@@ -3858,7 +4024,16 @@ impl<'a> Parser<'a> {
                         span,
                     ),
                 };
-            } else if self.eat(&TokenKind::LBracket).is_some() {
+            } else if let Some(lbrack_span) = self.eat(&TokenKind::LBracket) {
+                chain_len += 1;
+                if self.depth + chain_len > MAX_PARSE_DEPTH {
+                    return Err(SpecError::Parse {
+                        span: lbrack_span,
+                        message: format!(
+                            "expression nesting depth exceeds limit ({MAX_PARSE_DEPTH})"
+                        ),
+                    });
+                }
                 let prev = self.allow_struct_lit;
                 self.allow_struct_lit = true;
                 let idx_res = self.parse_expr();

@@ -691,3 +691,1107 @@ fn linear_branch_leak_and_delegated_cert_deploy_strip_invariance() {
     assert_eq!(c1.behavior_id, c2.behavior_id);
     assert_ne!(c1.deploy_id, c2.deploy_id);
 }
+
+// ---------------------------------------------------------------------------
+// 7. Audit-H Comprehensive Regression Suite (C1..C7, H1..H6, M1..M6, L1..L3)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn audit_h_c1_m5_span_free_deploy_id_and_declassify_expr() {
+    // C1: Prepending a harmless comment MUST leave BehaviorId, DeployId, and BOTH wire encodings
+    // 100% bit-for-bit identical across ALL 41/41 repo specs!
+    let root = repo_root();
+    let mut valid_files = Vec::new();
+    collect_wrela_files(&root.join("specs"), &mut valid_files);
+    assert_eq!(valid_files.len(), 41);
+
+    for path in &valid_files {
+        let rel = path.strip_prefix(&root).unwrap_or(path);
+        let src = fs::read_to_string(path).unwrap();
+        let commented = format!("# harmless prepended comment shifting every line and byte offset\n{src}");
+
+        let base = check_source(&src, DEFAULTS)
+            .unwrap_or_else(|e| panic!("base check failed on {}: {e}", rel.display()));
+        let shifted = check_source(&commented, DEFAULTS)
+            .unwrap_or_else(|e| panic!("commented check failed on {}: {e}", rel.display()));
+
+        assert_eq!(
+            base.behavior_id,
+            shifted.behavior_id,
+            "BehaviorId shifted on comment prepend for {}",
+            rel.display()
+        );
+        assert_eq!(
+            base.deploy_id,
+            shifted.deploy_id,
+            "DeployId shifted on comment prepend for {} (span leaked into deploy wire!)",
+            rel.display()
+        );
+        assert_eq!(
+            base.encode_behavior_wire(),
+            shifted.encode_behavior_wire(),
+            "encode_behavior_wire shifted on {}",
+            rel.display()
+        );
+        assert_eq!(
+            base.encode_deploy_wire(),
+            shifted.encode_deploy_wire(),
+            "encode_deploy_wire shifted on {} (span leaked into deploy wire!)",
+            rel.display()
+        );
+    }
+
+    // M5: `declassify a + b; reply ok(a + b)` MUST pass cleanly (span-free canonical_expr_key),
+    // while mutating `a` after `declassify a + b` MUST invalidate the declassification!
+    let declass_ok = r#"
+        machine m {
+          state durable a : U64 secret = 0
+          state durable b : U64 secret = 0
+          on reveal_sum() -> Result<U64, Reject> {
+            declassify a + b
+            reply ok(a + b)
+          }
+        }
+    "#;
+    assert!(
+        check_source(declass_ok, DEFAULTS).is_ok(),
+        "M5: declassify a + b; reply ok(a + b) must pass"
+    );
+
+    let declass_stale = r#"
+        machine m {
+          state durable a : U64 secret = 0
+          state durable b : U64 secret = 0
+          on reveal_sum(new_a : U64 secret) -> Result<U64, Reject> {
+            declassify a + b
+            next a = new_a
+            reply ok(a + b)
+          }
+        }
+    "#;
+    assert!(matches!(
+        check_source(declass_stale, DEFAULTS),
+        Err(SpecError::SecretLeakViolation { .. })
+    ));
+}
+
+#[test]
+fn audit_h_c2_m2_behavior_id_collisions_spawns_v3_child_entropy_vocab() {
+    // C2: Mutating a `spawn`ed machine's guard/body MUST change BehaviorId!
+    let spawn_a = r#"
+        machine worker {
+          state durable count : U64 = 0
+          on step(x : U64) -> Result<U64, Reject> {
+            require x > 0
+            let n = count + x
+            next count = n
+            reply ok(n)
+          }
+        }
+        async compose sys {
+          spawn w : worker()
+          expose on step(x : U64) -> w.step(x)
+        }
+    "#;
+    let spawn_b = spawn_a.replace("require x > 0", "require x > 10");
+    let ca = check_source(spawn_a, DEFAULTS).unwrap();
+    let cb = check_source(&spawn_b, DEFAULTS).unwrap();
+    assert_ne!(
+        ca.behavior_id, cb.behavior_id,
+        "C2: mutating spawned machine guard must change BehaviorId"
+    );
+
+    // M2: Child BehaviorId of a v3 machine inside `compose` MUST equal its standalone v3 BehaviorId!
+    let standalone_v3 = r#"
+        machine worker {
+          state durable count : U64 = 0
+          on step(x : U64) -> Result<U64, Reject> {
+            let n = count + x
+            next count = n
+            reply ok(n)
+          }
+        }
+    "#;
+    let composed_v3 = format!(
+        "{standalone_v3}\ncompose sys {{\n  use w : worker\n  expose on step(x : U64) -> w.step(x)\n}}"
+    );
+    let c_solo = check_source(standalone_v3, DEFAULTS).unwrap();
+    let c_comp = check_source(&composed_v3, DEFAULTS).unwrap();
+    let LoweredSpec::Compose(ref comp) = c_comp.lowered else {
+        panic!("expected compose");
+    };
+    assert_eq!(comp.child_behavior_ids.len(), 1);
+    assert_eq!(
+        comp.child_behavior_ids[0].1, c_solo.behavior_id,
+        "M2: composed v3 child BehaviorId must match standalone v3 BehaviorId"
+    );
+
+    // C2: `entropy` length must affect BehaviorId in Pure, Stream, and Machine!
+    for (a, b) in [
+        (
+            "spec s { input x : U64 entropy r : Entropy[32] output y : U64 ensure y == x }",
+            "spec s { input x : U64 entropy r : Entropy[64] output y : U64 ensure y == x }",
+        ),
+        (
+            "stream s { input x : U64 entropy r : Entropy[32] output y : U64 on chunk { reply x } within 8 steps }",
+            "stream s { input x : U64 entropy r : Entropy[64] output y : U64 on chunk { reply x } within 8 steps }",
+        ),
+        (
+            "machine m { state durable x : U64 = 0 entropy r : Entropy[32] on f() -> Result<U64, Reject> { reply ok(x) } }",
+            "machine m { state durable x : U64 = 0 entropy r : Entropy[64] on f() -> Result<U64, Reject> { reply ok(x) } }",
+        ),
+    ] {
+        let ca = check_source(a, DEFAULTS).unwrap();
+        let cb = check_source(b, DEFAULTS).unwrap();
+        assert_ne!(
+            ca.behavior_id, cb.behavior_id,
+            "C2: entropy len mutation must change BehaviorId"
+        );
+    }
+
+    // C2: `use vocab Foo as Alias` alias MUST affect BehaviorId across all 7 block types!
+    let vocab_pairs = [
+        (
+            "spec s { use vocab V as A input x : U64 output y : U64 ensure y == x }",
+            "spec s { use vocab V as B input x : U64 output y : U64 ensure y == x }",
+        ),
+        (
+            "relate r(x : U64, y : U64) { use vocab V as A ensure x == y }",
+            "relate r(x : U64, y : U64) { use vocab V as B ensure x == y }",
+        ),
+        (
+            "stream s { use vocab V as A input x : U64 output y : U64 on chunk { reply x } within 8 steps }",
+            "stream s { use vocab V as B input x : U64 output y : U64 on chunk { reply x } within 8 steps }",
+        ),
+        (
+            "machine m { use vocab V as A state durable x : U64 = 0 on f() -> Result<U64, Reject> { reply ok(x) } }",
+            "machine m { use vocab V as B state durable x : U64 = 0 on f() -> Result<U64, Reject> { reply ok(x) } }",
+        ),
+        (
+            "protocol p { use vocab V as A role R1 role R2 step go from R1 to R2() -> Result<U64, Reject> { reply ok(1) } }",
+            "protocol p { use vocab V as B role R1 role R2 step go from R1 to R2() -> Result<U64, Reject> { reply ok(1) } }",
+        ),
+        (
+            "enum S { X, Y } crn c { use vocab V as A population p : Bag<S>[4] rule r : X -> Y rate 1 }",
+            "enum S { X, Y } crn c { use vocab V as B population p : Bag<S>[4] rule r : X -> Y rate 1 }",
+        ),
+        (
+            "machine m { state durable x : U64 = 0 on f() -> Result<U64, Reject> { reply ok(x) } } compose c { use vocab V as A use a : m expose on f() -> a.f() }",
+            "machine m { state durable x : U64 = 0 on f() -> Result<U64, Reject> { reply ok(x) } } compose c { use vocab V as B use a : m expose on f() -> a.f() }",
+        ),
+    ];
+    for (a, b) in vocab_pairs {
+        let ca = check_source(a, DEFAULTS).unwrap();
+        let cb = check_source(b, DEFAULTS).unwrap();
+        assert_ne!(
+            ca.behavior_id, cb.behavior_id,
+            "C2: vocab alias change must alter BehaviorId for {a}"
+        );
+    }
+}
+
+#[test]
+fn audit_h_c3_h6_m1_parser_hardening_depth_oom_linear_join() {
+    // H6: Empty token slice and non-EOF token slice MUST NOT panic or infinite-loop!
+    assert!(matches!(parse_tokens(&[]), Err(SpecError::Parse { .. })));
+    let no_eof = vec![Token {
+        kind: TokenKind::KwSpec,
+        span: Span::new(1, 1, 0, 4),
+    }];
+    assert!(matches!(parse_tokens(&no_eof), Err(SpecError::Parse { .. })));
+
+    // M1: Stray extra `>` in `Option<U64>>` MUST fail immediately instead of closing a later unclosed `Option<U64`!
+    let stray_gt = r#"
+        spec bad {
+          input a : Option<U64>>
+          input b : Option<U64
+          output y : U64
+          ensure y == 0
+        }
+    "#;
+    assert!(matches!(
+        parse_source(stray_gt),
+        Err(SpecError::Parse { .. })
+    ));
+
+    // Valid nested generics with `>>` still work cleanly!
+    let valid_nested = r#"
+        spec ok {
+          input a : Option<Option<U64>>
+          input b : Map<U64, Option<Option<U64>>>
+          output y : U64
+          ensure y == 0
+        }
+    "#;
+    assert!(check_source(valid_nested, DEFAULTS).is_ok());
+
+    // C3 (Parser depth): deeply nested types, nested `if`, and long left-leaning chains reject cleanly without stack overflow!
+    let deep_type = format!(
+        "spec s {{ input x : {}U64{} output y : U64 ensure y == 0 }}",
+        "Option<".repeat(150),
+        ">".repeat(150)
+    );
+    assert!(matches!(
+        parse_source(&deep_type),
+        Err(SpecError::Parse { .. })
+    ));
+
+    let deep_if = format!(
+        "machine m {{ on f(b : Bool) -> Result<U64, Reject> {{ {}reply ok(0){} }} }}",
+        "if b { ".repeat(150),
+        " }".repeat(150)
+    );
+    assert!(matches!(
+        parse_source(&deep_if),
+        Err(SpecError::Parse { .. })
+    ));
+
+    let deep_arith = format!(
+        "spec s {{ input x : U64 output y : U64 ensure y == 0{} }}",
+        " + 1".repeat(200)
+    );
+    assert!(matches!(
+        parse_source(&deep_arith),
+        Err(SpecError::Parse { .. })
+    ));
+
+    let deep_bool = format!(
+        "spec s {{ input x : U64 output y : U64 ensure true{} }}",
+        " && true".repeat(200)
+    );
+    assert!(matches!(
+        parse_source(&deep_bool),
+        Err(SpecError::Parse { .. })
+    ));
+
+    let deep_postfix = format!(
+        "spec s {{ input x : U64 output y : U64 ensure y == x{} }}",
+        ".f".repeat(200)
+    );
+    assert!(matches!(
+        parse_source(&deep_postfix),
+        Err(SpecError::Parse { .. })
+    ));
+
+    // C3 (OOM/overflow): unbounded array lengths & massive nested/total state word budgets rejected cleanly!
+    for oom_src in [
+        "machine m { state durable a : Array<U64>[1000000000] on f() -> Result<U64, Reject> { reply ok(0) } }",
+        "machine m { state durable b : Bytes[1000000000] on f() -> Result<U64, Reject> { reply ok(0) } }",
+        "machine m { state durable a : Array<Array<U64>[1024]>[1024] on f() -> Result<U64, Reject> { reply ok(0) } }",
+    ] {
+        assert!(
+            matches!(check_source(oom_src, DEFAULTS), Err(SpecError::InvalidDomain { .. })),
+            "OOM source must be rejected with InvalidDomain: {oom_src}"
+        );
+    }
+
+    // C3 (O(2^n) linearity explosion): 30 sequential `if flag { next x = x }` completes in < 5 ms!
+    let mut seq_ifs = String::from(
+        "linear struct Handle { id : U64 }\n\
+         machine m {\n\
+           state durable x : U64 = 0\n\
+           effect consume(h : linear Handle)\n\
+           on f(flag : Bool, h : linear Handle) -> Result<U64, Reject> {\n",
+    );
+    for _ in 0..30 {
+        seq_ifs.push_str("    if flag { next x = x }\n");
+    }
+    seq_ifs.push_str("    emit consume(h)\n    reply ok(x)\n  }\n}\n");
+    let start = std::time::Instant::now();
+    let res = check_source(&seq_ifs, DEFAULTS);
+    let elapsed = start.elapsed();
+    assert!(res.is_ok(), "30 sequential ifs must pass: {:?}", res.err());
+    assert!(
+        elapsed.as_millis() < 50,
+        "30 sequential ifs took {:?} (expected O(n) linear time < 50ms, not O(2^n))",
+        elapsed
+    );
+}
+
+#[test]
+fn audit_h_c4_linearity_bypasses_closed() {
+    // Non-linear container holding linear type forbidden!
+    for bad_container in [
+        "linear struct H { id : U64 } struct Wrap { h : linear H } spec s { input x : U64 output y : U64 ensure y == x }",
+        "linear struct H { id : U64 } enum Wrap { A(linear H) } spec s { input x : U64 output y : U64 ensure y == x }",
+        "linear struct H { id : U64 } spec s { input a : Array<linear H>[4] output y : U64 ensure y == 0 }",
+        "linear struct H { id : U64 } spec s { input m : Map<U64, linear H> output y : U64 ensure y == 0 }",
+    ] {
+        assert!(
+            matches!(check_source(bad_container, DEFAULTS), Err(SpecError::Type { .. })),
+            "non-linear container must reject linear member: {bad_container}"
+        );
+    }
+
+    // Locally constructed linear struct & linear-returning def leak!
+    let local_struct_leak = r#"
+        linear struct Handle { id : U64 }
+        machine m {
+          on f() -> Result<U64, Reject> {
+            let h = Handle { id: 1 }
+            reply ok(0)
+          }
+        }
+    "#;
+    assert!(matches!(
+        check_source(local_struct_leak, DEFAULTS),
+        Err(SpecError::LinearLeak { ref name, .. }) if name == "h"
+    ));
+
+    let def_ret_leak = r#"
+        linear struct Handle { id : U64 }
+        def mk(x : U64) -> linear Handle = Handle { id: x }
+        machine m {
+          on f() -> Result<U64, Reject> {
+            let h = mk(1)
+            reply ok(0)
+          }
+        }
+    "#;
+    assert!(matches!(
+        check_source(def_ret_leak, DEFAULTS),
+        Err(SpecError::LinearLeak { ref name, .. }) if name == "h"
+    ));
+
+    // Shadowing unconsumed linear variable forbidden!
+    let shadow_leak = r#"
+        linear struct Handle { id : U64 }
+        machine m {
+          effect consume(h : linear Handle)
+          on f(h1 : linear Handle, h2 : linear Handle) -> Result<U64, Reject> {
+            let b = h1
+            let b = h2
+            emit consume(b)
+            reply ok(0)
+          }
+        }
+    "#;
+    assert!(matches!(
+        check_source(shadow_leak, DEFAULTS),
+        Err(SpecError::LinearLeak { ref name, .. }) if name == "b"
+    ));
+
+    // Bare read-only FieldAccess (`let d = h.id`) MUST NOT mark linear var consumed!
+    let field_read_leak = r#"
+        linear struct Handle { id : U64 }
+        machine m {
+          on f(h : linear Handle) -> Result<U64, Reject> {
+            let d = h.id
+            reply ok(d)
+          }
+        }
+    "#;
+    assert!(matches!(
+        check_source(field_read_leak, DEFAULTS),
+        Err(SpecError::LinearLeak { ref name, .. }) if name == "h"
+    ));
+
+    // Copying fields into two new linear handles MUST fail with LinearDoubleUse!
+    let field_clone_direct = r#"
+        linear struct Handle { id : U64 }
+        machine m {
+          effect c0(h : linear Handle)
+          effect c1(h : linear Handle)
+          on f(h : linear Handle) -> Result<U64, Reject> {
+            emit c0(Handle { id: h.id })
+            emit c1(Handle { id: h.id })
+            reply ok(0)
+          }
+        }
+    "#;
+    assert!(matches!(
+        check_source(field_clone_direct, DEFAULTS),
+        Err(SpecError::LinearDoubleUse { ref name, .. }) if name == "h"
+    ));
+
+    let field_clone_via_let = r#"
+        linear struct Handle { id : U64 }
+        machine m {
+          effect c0(h : linear Handle)
+          effect c1(h : linear Handle)
+          on f(h : linear Handle) -> Result<U64, Reject> {
+            let x = h.id
+            emit c0(Handle { id: x })
+            emit c1(Handle { id: x })
+            reply ok(0)
+          }
+        }
+    "#;
+    assert!(matches!(
+        check_source(field_clone_via_let, DEFAULTS),
+        Err(SpecError::LinearDoubleUse { ref name, .. }) if name == "h"
+    ));
+
+    // Expr::Ite mismatch & Expr::Let leak!
+    let ite_mismatch = r#"
+        linear struct Handle { id : U64 }
+        machine m {
+          on f(flag : Bool, h1 : linear Handle, h2 : linear Handle) -> Result<linear Handle, Reject> {
+            reply ok(if flag then h1 else h2)
+          }
+        }
+    "#;
+    assert!(matches!(
+        check_source(ite_mismatch, DEFAULTS),
+        Err(SpecError::LinearLeak { .. })
+    ));
+
+    let expr_let_leak = r#"
+        linear struct Handle { id : U64 }
+        machine m {
+          on f(h : linear Handle) -> Result<U64, Reject> {
+            reply ok(let x = h in 0)
+          }
+        }
+    "#;
+    assert!(matches!(
+        check_source(expr_let_leak, DEFAULTS),
+        Err(SpecError::LinearLeak { ref name, .. }) if name == "x"
+    ));
+
+    // Use-after-move via `len(h)`, `old(h)`, `h[0]`, `sum(h)`!
+    let uam_len = r#"
+        linear struct Handle { id : U64 }
+        machine m {
+          effect consume(h : linear Handle)
+          on f(h : linear Handle) -> Result<U64, Reject> {
+            emit consume(h)
+            require len(h) > 0
+            reply ok(0)
+          }
+        }
+    "#;
+    assert!(matches!(
+        check_source(uam_len, DEFAULTS),
+        Err(SpecError::LinearDoubleUse { ref name, .. }) if name == "h"
+    ));
+
+    // StreamSpec linear leak & double use!
+    let stream_leak = r#"
+        linear struct Handle { id : U64 }
+        stream s {
+          input h : linear Handle
+          output y : U64
+          on chunk { reply 0 }
+          within 16 steps
+        }
+    "#;
+    assert!(matches!(
+        check_source(stream_leak, DEFAULTS),
+        Err(SpecError::LinearLeak { ref name, .. }) if name == "h"
+    ));
+
+    // PureSpec linear leak + wrapper cloning + field-copy cloning!
+    let pure_leak = r#"
+        linear struct Qubit { val : U64 }
+        spec leak_q {
+          input q : linear Qubit
+          output y : U64
+          ensure y == 0
+        }
+    "#;
+    assert!(matches!(
+        check_source(pure_leak, DEFAULTS),
+        Err(SpecError::LinearLeak { ref name, .. }) if name == "q"
+    ));
+
+    let pure_wrap_clone = r#"
+        linear struct Qubit { val : U64 }
+        spec clone_q {
+          input q : linear Qubit
+          output out1 : linear Qubit
+          output out2 : linear Qubit
+          ensure (out1 == q || false) && (out2 == q || false)
+        }
+    "#;
+    assert!(matches!(
+        check_source(pure_wrap_clone, DEFAULTS),
+        Err(SpecError::LinearDoubleUse { ref name, .. }) if name == "q"
+    ));
+
+    let pure_field_clone = r#"
+        linear struct Qubit { val : U64 }
+        spec clone_q_field {
+          input q : linear Qubit
+          output out1 : linear Qubit
+          output out2 : linear Qubit
+          ensure out1.val == q.val && out2.val == q.val
+        }
+    "#;
+    assert!(matches!(
+        check_source(pure_field_clone, DEFAULTS),
+        Err(SpecError::LinearDoubleUse { ref name, .. }) if name == "q"
+    ));
+}
+
+#[test]
+fn audit_h_c5_secrecy_bypasses_closed() {
+    // C5: cas_seed/cheats/v5/zk_witness_leak_cheat.wrela MUST be rejected!
+    let zk_cheat = include_str!("../../../cas_seed/cheats/v5/zk_witness_leak_cheat.wrela");
+    assert!(
+        matches!(
+            check_source(zk_cheat, DEFAULTS),
+            Err(SpecError::SecretLeakViolation { .. })
+        ),
+        "zk_witness_leak_cheat.wrela must be rejected with SecretLeakViolation"
+    );
+
+    // Secret index in LHS `next pub_arr[s] = 1` & RHS `let x = pub_arr[s & 63]` & Expr::Ite condition!
+    for side_channel in [
+        r#"
+        machine m {
+          state durable pub_arr : Array<U64>[64]
+          on f(s : U64 secret) -> Result<U64, Reject> {
+            next pub_arr[s] = 1
+            reply ok(0)
+          }
+        }
+        "#,
+        r#"
+        machine m {
+          state durable pub_arr : Array<U64>[64]
+          on f(s : U64 secret) -> Result<U64, Reject> {
+            let x = pub_arr[s & 63]
+            reply ok(0)
+          }
+        }
+        "#,
+        r#"
+        machine m {
+          state durable sec : U64 secret = 0
+          on f(s : U64 secret) -> Result<U64, Reject> {
+            let y = if (s + 0) > 0 then 1 else 0
+            next sec = y
+            reply ok(0)
+          }
+        }
+        "#,
+        r#"
+        machine m {
+          state durable s : U64 secret = 0
+          on f(other : U64 secret) -> Result<U64, Reject> {
+            declassify s
+            next s = other
+            reply ok(s)
+          }
+        }
+        "#,
+        r#"
+        machine m {
+          state durable s : U64 secret = 0
+          on f() -> Result<U64, Reject> {
+            declassify 0 when (s == 1)
+            reply ok(0)
+          }
+        }
+        "#,
+        r#"
+        machine m {
+          state durable s : U64 secret = 0
+          on f(flag : Bool) -> Result<U64, Reject> {
+            if flag { declassify s }
+            reply ok(s)
+          }
+        }
+        "#,
+        r#"
+        struct SecretBox { k : U64 secret }
+        machine m {
+          state durable b : SecretBox
+          on f() -> Result<U64, Reject> {
+            reply ok(b.k)
+          }
+        }
+        "#,
+        r#"
+        machine m {
+          state durable arr : Array<U64 secret>[4]
+          on f() -> Result<U64, Reject> {
+            reply ok(arr[0])
+          }
+        }
+        "#,
+        r#"
+        def leak_def(s : U64 secret) -> U64 = s + 1
+        spec s { input x : U64 output y : U64 ensure y == x }
+        "#,
+        r#"
+        protocol p {
+          role A
+          role B
+          state durable s : U64 secret = 0
+          step go from A to B() -> Result<U64, Reject> {
+            when s > 0
+            reply ok(1)
+          }
+        }
+        "#,
+        r#"
+        stream st {
+          state durable s : U64 secret = 0
+          input x : U64
+          output y : U64
+          on chunk { reply s }
+          within 8 steps
+        }
+        "#,
+        r#"
+        spec pure_leak {
+          input s : U64 secret
+          output y : U64
+          ensure y == s + 1
+        }
+        "#,
+    ] {
+        assert!(
+            matches!(
+                check_source(side_channel, DEFAULTS),
+                Err(SpecError::SecretLeakViolation { .. })
+            ),
+            "secrecy bypass must be rejected with SecretLeakViolation:\n{side_channel}"
+        );
+    }
+
+    // Transitive secrecy MUST populate secret_fields AND secret_word_indices!
+    let nested_sec = r#"
+        struct SecretBox { a : U64, k : U64 secret }
+        machine m {
+          state durable pub_x : U64 = 0
+          state durable box_s : SecretBox
+          state durable arr_s : Array<U64 secret>[4]
+          on ok_noop() -> Result<U64, Reject> {
+            reply ok(pub_x)
+          }
+        }
+    "#;
+    let checked = check_source(nested_sec, DEFAULTS).unwrap();
+    assert_eq!(checked.secret_fields(), &["box_s", "arr_s"]);
+    assert_eq!(checked.secret_word_indices(), &[1, 2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn audit_h_c6_stratification_bypasses_closed() {
+    for bad_strat in [
+        // Spec<1> type at file level 1 (even without satisfies)
+        "stratified level 1\nspec s { input q : Spec<1> output y : Bool ensure y == true }",
+        // Self-reference via quote(paradox)
+        "stratified level 1\nparam P : Spec<0> = quote(paradox)\nspec paradox { input x : U64 output y : Bool ensure y == true }",
+        // Mutual recursion via quote(spec_b) / quote(spec_a)
+        "stratified level 1\nspec spec_a { input x : U64 output y : Bool ensure y == satisfies_at_level(0, quote(spec_b), x, y) }\nspec spec_b { input x : U64 output y : Bool ensure y == satisfies_at_level(0, quote(spec_a), x, y) }",
+        // Arithmetic expression `1 + 0` in satisfies_at_level
+        "stratified level 1\nspec s { input q : Spec<0> input x : U64 output y : Bool ensure y == satisfies_at_level(1 + 0, q, x, y) }",
+        // Param L in satisfies_at_level
+        "stratified level 1\nparam L : U64 = 1\nspec s { input q : Spec<0> input x : U64 output y : Bool ensure y == satisfies_at_level(L, q, x, y) }",
+        // Runtime variable level in satisfies_at_level
+        "stratified level 1\nspec s { input q : Spec<0> input lvl : U64 output y : Bool ensure y == satisfies_at_level(lvl, q, lvl, y) }",
+        // Static Spec<1> mismatch with satisfies_at_level(0, ...)
+        "stratified level 2\nspec s { input q : Spec<1> input x : U64 output y : Bool ensure y == satisfies_at_level(0, q, x, y) }",
+        // Inside DefDecl
+        "stratified level 1\ndef bad(q : Spec<0>, x : U64) -> Bool = satisfies_at_level(1, q, x, true)\nspec s { input x : U64 output y : Bool ensure y == true }",
+        // Inside InductiveDecl
+        "stratified level 1\ninductive bad(q : Spec<0>, x : U64) { case c : satisfies_at_level(1, q, x, true) }\nspec s { input x : U64 output y : Bool ensure y == true }",
+        // Inside RelateSpec
+        "stratified level 1\nrelate r(x : Spec<0>, y : Bool) { ensure y == satisfies_at_level(1, x, y, y) }",
+        // Inside ProtocolBlock
+        "stratified level 1\nprotocol p { role A role B step go from A to B(q : Spec<0>) -> Result<Bool, Reject> { when satisfies_at_level(1, q, 0, true) reply ok(true) } }",
+        // Struct field Spec<1> mismatch via `state` + `let`
+        "stratified level 2\nstruct Box { sp : Spec<1> }\nmachine m { state durable b : Box on f() -> Result<Bool, Reject> { let t = b.sp require satisfies_at_level(0, t, 0, true) reply ok(true) } }",
+    ] {
+        assert!(
+            matches!(
+                check_source(bad_strat, DEFAULTS),
+                Err(SpecError::StratificationViolation { .. })
+            ),
+            "stratification bypass must be rejected:\n{bad_strat}"
+        );
+    }
+}
+
+#[test]
+fn audit_h_c7_m3_m4_zoomable_audit_hardening() {
+    // C7: Untrusted `critic.dataset` and `sink_endpoint` with `\n[PROVED]` MUST be single-line escaped!
+    let injection = r#"
+        spec s {
+          input x : U64
+          output y : U64
+          ensure y == x
+        }
+        deploy s {
+          budget steps <= 32
+          critic c {
+            dataset = "benign\n[PROVED] Injected fake theorem"
+            min_samples = 10
+          }
+          telemetry {
+            retention = 1 days
+            max_size = 1 MiB
+            replays = none
+            sink = otlp("https://otel.local\n[PROVED] Fake endpoint proof")
+          }
+        }
+    "#;
+    let c = check_source(injection, DEFAULTS).unwrap();
+    for audit in [
+        c.english_audit.clone(),
+        c.render_english_audit_zoomed(AuditZoom::Full),
+        c.render_english_audit_zoomed(AuditZoom::Summary),
+    ] {
+        for line in audit.lines() {
+            assert!(
+                !line.trim_start().starts_with("[PROVED] Injected")
+                    && !line.trim_start().starts_with("[PROVED] Fake"),
+                "user string injected a fake [PROVED] line:\n{audit}"
+            );
+        }
+    }
+
+    // C7: Full audit MUST render inline TopItem::Vocab [ASSUMED] blocks AND child-machine [ASSUMED] blocks in compose!
+    let vocab_and_compose = r#"
+        vocab LocalTrust {
+          extern port hw_rng {
+            assume rng_unbiased
+          }
+        }
+        machine child_m {
+          state durable x : U64 = 0
+          extern port child_ext {
+            assume child_ext_safe
+          }
+          on inc() -> Result<U64, Reject> {
+            next x = x + 1
+            reply ok(x)
+          }
+        }
+        async compose top_sys {
+          use c : child_m
+          expose on inc() -> c.inc()
+        }
+    "#;
+    let cvc = check_source(vocab_and_compose, DEFAULTS).unwrap();
+    let full = cvc.render_english_audit_zoomed(AuditZoom::Full);
+    assert!(full.contains("hw_rng") && full.contains("rng_unbiased"));
+    assert!(full.contains("child_ext") && full.contains("child_ext_safe"));
+
+    // M3: `checked.english_audit == checked.render_english_audit_zoomed(AuditZoom::Full)` on seats.wrela & ALL 41 specs!
+    let seats = check_source(include_str!("../../../specs/seats.wrela"), DEFAULTS).unwrap();
+    assert_eq!(
+        seats.english_audit,
+        seats.render_english_audit_zoomed(AuditZoom::Full),
+        "M3: english_audit must match render_english_audit_zoomed(Full) on seats.wrela"
+    );
+    let root = repo_root();
+    let mut valid_files = Vec::new();
+    collect_wrela_files(&root.join("specs"), &mut valid_files);
+    for path in &valid_files {
+        let src = fs::read_to_string(path).unwrap();
+        let checked = check_source(&src, DEFAULTS).unwrap();
+        assert_eq!(
+            checked.english_audit,
+            checked.render_english_audit_zoomed(AuditZoom::Full),
+            "M3 mismatch on {}",
+            path.display()
+        );
+    }
+
+    // M4: deploy require without `with confidence`, declassify `to`/`when`, vocab_uses in Relate, and accurate v3 vacuity wording!
+    let cert = check_source(include_str!("../../../specs/v4/delegated_cert.wrela"), DEFAULTS).unwrap();
+    assert!(cert.english_audit.contains("verify_latency"));
+    assert!(cert.render_english_audit_zoomed(AuditZoom::Summary).contains("verify_latency"));
+    assert!(!cert.english_audit.contains("per-handler non-vacuity verified"));
+    assert!(cert.english_audit.contains("SMT/Lean"));
+
+    let declass_to_when = r#"
+        machine m {
+          state durable s : U64 secret = 0
+          state durable ready : Bool = false
+          on reveal() -> Result<U64, Reject> {
+            declassify s to Auditor when ready
+            reply ok(s)
+          }
+        }
+    "#;
+    let cd = check_source(declass_to_when, DEFAULTS).unwrap();
+    assert!(cd.english_audit.contains("to Auditor"));
+    assert!(cd.english_audit.contains("when ready"));
+}
+
+#[test]
+fn audit_h_h1_stream_productivity_hardening() {
+    for bad_stream in [
+        // Empty stream (no chunk, no output ensure)
+        "stream s { input x : U64 output y : U64 within 8 steps }",
+        // Unit-only output
+        "stream s { input x : U64 output y : Unit on chunk { reply () } within 8 steps }",
+        // Dead guard `require false`
+        "stream s { input x : U64 output y : U64 on chunk { require false reply x } within 8 steps }",
+        // Vacuous `ensure len(y) == 0`
+        "stream s { input x : Array<U64>[1..8] output y : Array<U64>[0..8] on chunk { ensure len(y) == 0 reply y } within 8 steps }",
+        // True `min_n == 0` causes `within 1 * len(x) steps` to evaluate to 0 at n=0
+        "stream s { input x : Array<U64>[0..8] output y : U64 on chunk { reply 0 } within 1 * len(x) steps }",
+    ] {
+        assert!(
+            matches!(
+                check_source(bad_stream, DEFAULTS),
+                Err(SpecError::NonProductiveStream { .. })
+            ),
+            "non-productive stream must be rejected:\n{bad_stream}"
+        );
+    }
+
+    // Unbound BudgetDim::Param rejected with UnboundIdent!
+    let unbound_param_stream =
+        "stream s { input x : U64 output y : U64 on chunk { reply x } within 1 * ghost_param steps }";
+    assert!(matches!(
+        check_source(unbound_param_stream, DEFAULTS),
+        Err(SpecError::UnboundIdent { ref name, .. }) if name == "ghost_param"
+    ));
+}
+
+#[test]
+fn audit_h_h2_l3_hex_floats_float_tokens_control_bytes() {
+    // H2: Hex floats and all IEEE-754 tokens MUST be rejected with FloatLiteralForbidden!
+    for float_src in [
+        "spec f { input x : U64 output y : U64 ensure y == 0x1.fp2 }",
+        "spec f { input x : U64 output y : U64 ensure y == 0x1.0p0 }",
+        "spec f { input x : U64 output y : U64 ensure y == 0x1p3 }",
+        "spec f { input x : U64 output y : U64 ensure y == 0x1P-2 }",
+        "spec f { input x : U64 output y : U64 ensure y == nan }",
+        "spec f { input x : U64 output y : U64 ensure y == NAN }",
+        "spec f { input x : U64 output y : U64 ensure y == inf }",
+        "spec f { input x : U64 output y : U64 ensure y == Inf }",
+        "spec f { input x : U64 output y : U64 ensure y == INF }",
+        "spec f { input x : U64 output y : U64 ensure y == Infinity }",
+        "spec f { input x : f32 output y : U64 ensure y == 0 }",
+        "spec f { input x : f64 output y : U64 ensure y == 0 }",
+        "spec f { input x : F32 output y : U64 ensure y == 0 }",
+        "spec f { input x : F64 output y : U64 ensure y == 0 }",
+        "spec f { input x : float output y : U64 ensure y == 0 }",
+        "spec f { input x : double output y : U64 ensure y == 0 }",
+    ] {
+        assert!(
+            matches!(
+                check_source(float_src, DEFAULTS),
+                Err(SpecError::Lex {
+                    kind: LexErrorKind::FloatLiteralForbidden,
+                    ..
+                })
+            ),
+            "H2 must reject with FloatLiteralForbidden: {float_src}"
+        );
+    }
+
+    // L3: Raw ASCII control bytes inside string literals MUST be rejected!
+    for ctrl in [0x00u8, 0x07, 0x09, 0x1b, 0x7f] {
+        let mut s = String::from("spec s { label \"a");
+        s.push(ctrl as char);
+        s.push_str("b\" input x : U64 output y : U64 ensure y == x }");
+        assert!(
+            matches!(
+                check_source(&s, DEFAULTS),
+                Err(SpecError::Lex {
+                    kind: LexErrorKind::UnexpectedChar,
+                    ..
+                })
+            ),
+            "L3 must reject raw control byte 0x{ctrl:02x} in string literal"
+        );
+    }
+}
+
+#[test]
+fn audit_h_h3_h4_h5_m6_l1_l2_deploy_wire_and_validation() {
+    // H3: Adding `label` inside a pure v2 `deploy` block MUST NOT change DeployId or flip is_v3_plus!
+    let seats_v2 = include_str!("../../../specs/seats.wrela");
+    let seats_labeled_deploy = seats_v2.replace(
+        "deploy seats {\n",
+        "deploy seats {\n  label \"ops deployment comment\"\n",
+    );
+    let c1 = check_source(seats_v2, DEFAULTS).unwrap();
+    let c2 = check_source(&seats_labeled_deploy, DEFAULTS).unwrap();
+    assert!(!c2.v3_meta.is_v3_plus);
+    assert_eq!(c1.behavior_id, c2.behavior_id);
+    assert_eq!(c1.deploy_id, c2.deploy_id);
+
+    // H4: Non-primary & compose child deploy blocks MUST be validated and affect DeployId!
+    let bad_secondary_deploy = r#"
+        machine main_m {
+          state durable x : U64 = 0
+          on f() -> Result<U64, Reject> { let v = x reply ok(v) }
+        }
+        spec helper_s {
+          input x : U64
+          output y : U64
+          ensure y == x
+        }
+        deploy main_m { budget steps <= 64 }
+        deploy helper_s { target(nonexistent_isa) budget steps <= 64 }
+    "#;
+    assert!(matches!(
+        check_source(bad_secondary_deploy, DEFAULTS),
+        Err(SpecError::InvalidDomain { .. })
+    ));
+
+    let compose_child_deploy_a = r#"
+        machine child {
+          state durable x : U64 = 0
+          on f() -> Result<U64, Reject> { let v = x reply ok(v) }
+        }
+        async compose top {
+          use c : child
+          expose on f() -> c.f()
+        }
+        deploy child { budget steps <= 64 }
+        deploy top { budget steps <= 256 }
+    "#;
+    let compose_child_deploy_b =
+        compose_child_deploy_a.replace("deploy child { budget steps <= 64 }", "deploy child { budget steps <= 128 }");
+    let cca = check_source(compose_child_deploy_a, DEFAULTS).unwrap();
+    let ccb = check_source(&compose_child_deploy_b, DEFAULTS).unwrap();
+    assert_eq!(cca.behavior_id, ccb.behavior_id);
+    assert_ne!(cca.deploy_id, ccb.deploy_id);
+    assert_ne!(cca.encode_deploy_wire(), ccb.encode_deploy_wire());
+    let LoweredSpec::Compose(ref comp_a) = cca.lowered else {
+        panic!("expected compose");
+    };
+    assert_eq!(comp_a.children[0].budget.const_val, 64);
+
+    // H4: Inline v3 budgets (`queries`, `erased_bits`) MUST affect DeployId & encode_deploy_wire!
+    let inline_q1 = "spec s { input x : U64 output y : U64 ensure y == x budget queries <= 1 }";
+    let inline_q2 = "spec s { input x : U64 output y : U64 ensure y == x budget queries <= 2 }";
+    let cq1 = check_source(inline_q1, DEFAULTS).unwrap();
+    let cq2 = check_source(inline_q2, DEFAULTS).unwrap();
+    assert_eq!(cq1.behavior_id, cq2.behavior_id);
+    assert_ne!(cq1.deploy_id, cq2.deploy_id);
+    assert_ne!(cq1.encode_deploy_wire(), cq2.encode_deploy_wire());
+
+    // H5: DeployBlock framing, Option<T> presence tags (None vs Some(0)/Some("none")), and multiple `within` deadlines!
+    let tel_omitted = r#"
+        spec s { input x : U64 output y : U64 ensure y == x }
+        deploy s { budget steps <= 32 telemetry { retention = 1 days } }
+    "#;
+    let tel_explicit_zero = r#"
+        spec s { input x : U64 output y : U64 ensure y == x }
+        deploy s { budget steps <= 32 telemetry { retention = 1 days replays = none sink = local_ring } }
+    "#;
+    let ct1 = check_source(tel_omitted, DEFAULTS).unwrap();
+    let ct2 = check_source(tel_explicit_zero, DEFAULTS).unwrap();
+    assert_ne!(
+        ct1.encode_deploy_wire(),
+        ct2.encode_deploy_wire(),
+        "H5: None vs Some('none')/Some('local_ring') must not collide in deploy wire"
+    );
+
+    let multi_within_a = r#"
+        spec s { input x : U64 output y : U64 ensure y == x }
+        deploy s { budget steps <= 32 within 10 ms within 8 ms }
+    "#;
+    let multi_within_b = r#"
+        spec s { input x : U64 output y : U64 ensure y == x }
+        deploy s { budget steps <= 32 within 20 ms within 8 ms }
+    "#;
+    let cw1 = check_source(multi_within_a, DEFAULTS).unwrap();
+    let cw2 = check_source(multi_within_b, DEFAULTS).unwrap();
+    assert_ne!(
+        cw1.encode_deploy_wire(),
+        cw2.encode_deploy_wire(),
+        "H5: all `within` deadlines must be preserved in deploy wire"
+    );
+
+    // H5: Moving a target clause from deploy A to deploy B MUST change encode_deploy_wire!
+    let move_a = r#"
+        machine m1 { state durable x : U64 = 0 on f() -> Result<U64, Reject> { let v = x reply ok(v) } }
+        machine m2 { state durable y : U64 = 0 on g() -> Result<U64, Reject> { let v = y reply ok(v) } }
+        deploy m1 { target(rv64im_zbb) budget steps <= 64 }
+        deploy m2 { budget steps <= 64 }
+    "#;
+    let move_b = r#"
+        machine m1 { state durable x : U64 = 0 on f() -> Result<U64, Reject> { let v = x reply ok(v) } }
+        machine m2 { state durable y : U64 = 0 on g() -> Result<U64, Reject> { let v = y reply ok(v) } }
+        deploy m1 { budget steps <= 64 }
+        deploy m2 { target(rv64im_zbb) budget steps <= 64 }
+    "#;
+    let cma = check_source(move_a, DEFAULTS).unwrap();
+    let cmb = check_source(move_b, DEFAULTS).unwrap();
+    assert_ne!(
+        cma.encode_deploy_wire(),
+        cmb.encode_deploy_wire(),
+        "H5: DeployBlock framing must distinguish moving clauses between deploy blocks"
+    );
+
+    // M6: Duplicate `tie` in v3 PureSpec & second `recover within 0 steps` rejected!
+    let dup_tie = r#"
+        spec s {
+          input x : U8
+          output y : U8
+          ensure y == x
+          tie any
+          tie smallest_index
+        }
+    "#;
+    assert!(matches!(check_source(dup_tie, DEFAULTS), Err(SpecError::Parse { .. })));
+
+    let bad_second_recover = r#"
+        machine m {
+          state durable x : U64 = 0
+          recover within 2 steps
+          recover within 0 steps
+          on f() -> Result<U64, Reject> { reply ok(x) }
+        }
+    "#;
+    assert!(matches!(
+        check_source(bad_second_recover, DEFAULTS),
+        Err(SpecError::InvalidDomain { .. })
+    ));
+
+    // L1: Duration / Size overflow rejected with InvalidDomain!
+    let dur_overflow = r#"
+        spec s { input x : U64 output y : U64 ensure y == x }
+        deploy s { budget steps <= 32 within 1000000000000 days }
+    "#;
+    assert!(matches!(
+        check_source(dur_overflow, DEFAULTS),
+        Err(SpecError::InvalidDomain { .. })
+    ));
+
+    let size_overflow = r#"
+        spec s { input x : U64 output y : U64 ensure y == x }
+        deploy s { budget steps <= 32 telemetry { max_size = 1000000000 TiB } }
+    "#;
+    assert!(matches!(
+        check_source(size_overflow, DEFAULTS),
+        Err(SpecError::InvalidDomain { .. })
+    ));
+
+    // L2: GCD-normalized RatLit (`2 / 4` == `1 / 2`, `0 / 7` == `0 / 1`) in behavior and deploy!
+    let rat_a = r#"
+        spec s {
+          input x : Real +- 2 / 4
+          output y : Real +- 0 / 7
+          ensure y == x
+          hyper diff_private(4 / 8)
+        }
+        deploy s {
+          budget steps <= 32
+          critic c { confidence >= 90 / 100 }
+          require accuracy >= 50 / 100 with confidence >= 950 / 1000
+        }
+    "#;
+    let rat_b = r#"
+        spec s {
+          input x : Real +- 1 / 2
+          output y : Real +- 0 / 1
+          ensure y == x
+          hyper diff_private(1 / 2)
+        }
+        deploy s {
+          budget steps <= 32
+          critic c { confidence >= 9 / 10 }
+          require accuracy >= 1 / 2 with confidence >= 19 / 20
+        }
+    "#;
+    let cra = check_source(rat_a, DEFAULTS).unwrap();
+    let crb = check_source(rat_b, DEFAULTS).unwrap();
+    assert_eq!(cra.behavior_id, crb.behavior_id);
+    assert_eq!(cra.deploy_id, crb.deploy_id);
+    assert_eq!(cra.encode_deploy_wire(), crb.encode_deploy_wire());
+}

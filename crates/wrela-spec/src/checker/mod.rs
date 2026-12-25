@@ -932,14 +932,24 @@ pub fn check_file(file: &SpecFile) -> Result<CheckOutput, SpecError> {
     if file.has_v3_plus_deploy() {
         out.v3_meta.is_v3_plus = true;
         out.v3_meta.has_v3_plus_deploy = true;
-        let empty_params = HashMap::new();
-        let empty_arrs = HashMap::new();
-        let min_n = out.lowered.size_range().0.max(1);
+        let mut params = HashMap::new();
+        for m in &machines {
+            for p in &m.params {
+                params.insert(p.name.node.clone(), p.value);
+            }
+        }
+        let mut arrs = HashMap::new();
+        if let LoweredSpec::Pure(ref p) = out.lowered {
+            for a in &p.input_arrays {
+                arrs.insert(a.name.clone(), (a.min_len, a.max_len));
+            }
+        }
+        let min_n = out.lowered.size_range().0;
         for d in &deploys {
             let _ = v3::validate_and_extract_deploy_meta(
                 d,
-                &empty_params,
-                &empty_arrs,
+                &params,
+                &arrs,
                 min_n,
                 &mut out.v3_meta,
             )?;

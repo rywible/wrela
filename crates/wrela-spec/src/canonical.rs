@@ -1,19 +1,19 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::ast::{
     AssumeClause, BinOp, BudgetClause, BudgetDim, BudgetExprAst, BudgetTerm, ChannelMode,
     ChunkStmt, ComposeEnsureClause, ComposeSpec, CrnSpec, DeadlineClause, DefDecl, DeployBlock,
-    DeployMetricValue, DimExpr, Durability, EnumDecl, Expr, ExternPortDecl, FaultModel,
-    HandlerStmt, HyperBody, HyperClause, HyperpropertyBlock, InductiveDecl, LValue, LValueSegment,
-    MachineSpec, NetworkModel, OnHandler, ParamDecl, PickTiePolicy, ProtocolBlock, PureSpec,
-    PureTiePolicy, RelateSpec, ReplyKind, Secrecy, SpecError, SpecFile, Spanned, StateDecl,
-    StreamSpec, StructDecl, TargetClause, TargetOpt, TargetOptValue, TopItem, TypeExpr, VocabBlock,
-    VocabItem, WithinStepsBound,
+    DeployMetricValue, DimExpr, Durability, EntropyDecl, EnumDecl, Expr, ExternPortDecl,
+    FaultModel, HandlerStmt, HyperBody, HyperClause, HyperpropertyBlock, InductiveDecl, LValue,
+    LValueSegment, MachineSpec, NetworkModel, OnHandler, ParamDecl, PickTiePolicy, ProtocolBlock,
+    PureSpec, PureTiePolicy, RelateSpec, ReplyKind, Secrecy, SpecError, SpecFile, Spanned,
+    StateDecl, StreamSpec, StructDecl, TargetClause, TargetOpt, TargetOptValue, TopItem, TypeExpr,
+    UseVocabDecl, VocabBlock, VocabItem, WithinStepsBound,
 };
 use crate::checker::{
-    BudgetExpr, DeployTelemetryConfig, EffectMeta, HandlerMeta, LoweredSpec, SpecV3Metadata,
-    StateFieldMeta,
+    BudgetExpr, DeployTelemetryConfig, EffectMeta, ExtendedSpecKind, ExternPortMeta, HandlerMeta,
+    LoweredSpec, SpecV3Metadata, StateFieldMeta,
 };
 use crate::lean_emit::{
     CostBound, emit_challenge_lean, emit_wrela_spec_lean, encode_behavior_wire, encode_deploy_wire,
@@ -48,6 +48,7 @@ pub struct CheckedSpec {
     pub canonical_behavior: String,
     pub canonical_deploy: String,
     pub english_audit: String,
+    pub explicit_step_budget: Option<BudgetExprAst>,
     pub v3_meta: SpecV3Metadata,
 }
 
@@ -104,7 +105,12 @@ impl CheckedSpec {
     /// Renders Zoomable Controlled-English audit output at `AuditZoom::Summary` (Level 0)
     /// or `AuditZoom::Full` (Level 1) with `[PROVED]`, `[ASSUMED]`, and `[CRITIC]` badges.
     pub fn render_english_audit_zoomed(&self, zoom: AuditZoom) -> String {
-        render_english_audit_zoomed(&self.ast, &self.lowered, None, zoom)
+        render_english_audit_zoomed(
+            &self.ast,
+            &self.lowered,
+            self.explicit_step_budget.as_ref(),
+            zoom,
+        )
     }
 
     /// Encodes behavioral semantics strictly without `budget`, numeric `within B steps`, or `deploy`.
@@ -186,7 +192,199 @@ pub fn compute_deploy_id_v3(
     DeployId(hasher.finalize())
 }
 
-/// Computes `(alias, BehaviorId)` pairs for every `use alias : MachineName` in a `ComposeSpec`.
+fn type_is_secret_with_structs(
+    ty: &TypeExpr,
+    structs: &HashMap<&str, &StructDecl>,
+    visited: &mut HashSet<String>,
+) -> bool {
+    if ty.is_secret() {
+        return true;
+    }
+    match ty {
+        TypeExpr::Graded { inner, .. } => type_is_secret_with_structs(&inner.node, structs, visited),
+        TypeExpr::Array { elem, .. }
+        | TypeExpr::Set { elem, .. }
+        | TypeExpr::Chan { elem } => type_is_secret_with_structs(&elem.node, structs, visited),
+        TypeExpr::Map { key, val, .. } => {
+            type_is_secret_with_structs(&key.node, structs, visited)
+                || type_is_secret_with_structs(&val.node, structs, visited)
+        }
+        TypeExpr::Option { inner } | TypeExpr::Dist { inner } => {
+            type_is_secret_with_structs(&inner.node, structs, visited)
+        }
+        TypeExpr::Result { ok, err } => {
+            type_is_secret_with_structs(&ok.node, structs, visited)
+                || err
+                    .as_ref()
+                    .is_some_and(|e| type_is_secret_with_structs(&e.node, structs, visited))
+        }
+        TypeExpr::Named(name) => {
+            if !visited.insert(name.clone()) {
+                return false;
+            }
+            let res = structs.get(name.as_str()).is_some_and(|st| {
+                st.fields
+                    .iter()
+                    .any(|f| type_is_secret_with_structs(&f.ty.node, structs, visited))
+            });
+            visited.remove(name);
+            res
+        }
+        _ => false,
+    }
+}
+
+fn stmts_have_persist_barrier(stmts: &[HandlerStmt]) -> bool {
+    for stmt in stmts {
+        match stmt {
+            HandlerStmt::PersistBarrier { .. } => return true,
+            HandlerStmt::If {
+                then_body,
+                else_body,
+                ..
+            } if stmts_have_persist_barrier(then_body)
+                || else_body
+                    .as_ref()
+                    .is_some_and(|eb| stmts_have_persist_barrier(eb)) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn push_unique_str(list: &mut Vec<String>, item: &str) {
+    if !list.iter().any(|x| x == item) {
+        list.push(item.to_string());
+    }
+}
+
+fn compute_child_machine_v3_meta(file: &SpecFile, m: &MachineSpec) -> SpecV3Metadata {
+    let mut strat_level = 0u64;
+    let mut structs: HashMap<&str, &StructDecl> = HashMap::new();
+    let mut linear_structs: HashSet<&str> = HashSet::new();
+    for item in &file.items {
+        match item {
+            TopItem::Stratified(s) => strat_level = s.level,
+            TopItem::Struct(st) => {
+                structs.insert(st.name.node.as_str(), st);
+                if st.is_linear {
+                    linear_structs.insert(st.name.node.as_str());
+                }
+            }
+            TopItem::Vocab(vb) => {
+                for vi in &vb.items {
+                    if let VocabItem::Struct(st) = vi {
+                        structs.insert(st.name.node.as_str(), st);
+                        if st.is_linear {
+                            linear_structs.insert(st.name.node.as_str());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut meta = SpecV3Metadata {
+        is_v3_plus: true,
+        has_v3_plus_behavior: true,
+        spec_kind: ExtendedSpecKind::Machine,
+        stratification_level: strat_level,
+        recover_steps: m.recovers.iter().map(|r| r.steps).min(),
+        has_hyperproperty: !m.hypers.is_empty(),
+        has_persist_barrier: m
+            .handlers
+            .iter()
+            .any(|h| stmts_have_persist_barrier(&h.body)),
+        has_ode: !m.odes.is_empty(),
+        ..SpecV3Metadata::default()
+    };
+
+    for st in &m.states {
+        let mut visited = HashSet::new();
+        if type_is_secret_with_structs(&st.ty.node, &structs, &mut visited) {
+            push_unique_str(&mut meta.secret_fields, &st.name.node);
+        }
+    }
+
+    let record_linear = |ty: &TypeExpr, out: &mut Vec<String>| {
+        if let TypeExpr::Named(n) = ty.strip_grade()
+            && (ty.is_linear() || linear_structs.contains(n.as_str()))
+        {
+            push_unique_str(out, n);
+        }
+    };
+    for eff in &m.effects {
+        for p in &eff.params {
+            record_linear(&p.ty.node, &mut meta.linear_types);
+        }
+    }
+    for h in &m.handlers {
+        record_linear(&h.ok_type.node, &mut meta.linear_types);
+        for p in &h.params {
+            record_linear(&p.ty.node, &mut meta.linear_types);
+        }
+    }
+
+    for ep in &m.extern_ports {
+        meta.extern_ports.push(ExternPortMeta {
+            name: ep.name.node.clone(),
+            effects: ep.effects.iter().map(|e| e.name.node.clone()).collect(),
+            events: ep.events.iter().map(|e| e.name.node.clone()).collect(),
+            assumptions: ep
+                .assumes
+                .iter()
+                .map(|a| {
+                    a.label
+                        .as_ref()
+                        .map_or_else(|| canonical_expr_string(&a.expr.node), |l| l.node.clone())
+                })
+                .collect(),
+        });
+    }
+    if !m.assumes.is_empty() {
+        meta.extern_ports.push(ExternPortMeta {
+            name: format!("{}_assumptions", m.name.node),
+            effects: Vec::new(),
+            events: Vec::new(),
+            assumptions: m
+                .assumes
+                .iter()
+                .map(|a| {
+                    a.label
+                        .as_ref()
+                        .map_or_else(|| canonical_expr_string(&a.expr.node), |l| l.node.clone())
+                })
+                .collect(),
+        });
+    }
+
+    meta
+}
+
+fn compute_child_machine_behavior_id(
+    file: &SpecFile,
+    m: &MachineSpec,
+    defaults_bytes: &[u8],
+) -> BehaviorId {
+    let mut m_canon = String::new();
+    write_canonical_machine(&mut m_canon, m);
+    if m.is_v3_plus_behavior() {
+        let child_meta = compute_child_machine_v3_meta(file, m);
+        let beh_wire = encode_behavior_wire(&m_canon, &child_meta);
+        compute_behavior_id_v3(defaults_bytes, &beh_wire)
+    } else {
+        compute_behavior_id(defaults_bytes, &m_canon)
+    }
+}
+
+/// Computes `(alias, BehaviorId)` pairs for every `use alias : MachineName` and
+/// `spawn alias : MachineName(...)` in a `ComposeSpec`.
+/// Uses the v3 behavioral wire pipeline when a child machine uses v3+ behavior, matching
+/// standalone machine `BehaviorId`s identically.
 pub fn compute_compose_child_behavior_ids(
     file: &SpecFile,
     compose: &ComposeSpec,
@@ -201,13 +399,17 @@ pub fn compute_compose_child_behavior_ids(
         })
         .collect();
 
-    let mut out = Vec::with_capacity(compose.uses.len());
+    let mut out = Vec::with_capacity(compose.uses.len() + compose.spawns.len());
     for u in &compose.uses {
         if let Some(&m) = machines.get(u.machine.node.as_str()) {
-            let mut m_canon = String::new();
-            write_canonical_machine(&mut m_canon, m);
-            let bid = compute_behavior_id(defaults_bytes, &m_canon);
+            let bid = compute_child_machine_behavior_id(file, m, defaults_bytes);
             out.push((u.alias.node.clone(), bid));
+        }
+    }
+    for sp in &compose.spawns {
+        if let Some(&m) = machines.get(sp.machine.node.as_str()) {
+            let bid = compute_child_machine_behavior_id(file, m, defaults_bytes);
+            out.push((sp.alias.node.clone(), bid));
         }
     }
     out
@@ -246,10 +448,17 @@ pub fn canonicalize_behavior(
     }
 
     // Unified v3/v4/v5 canonical behavioral serialization (strictly excluding ALL deploy/budget/within-numeric/label).
-    let has_compose = file
+    // Hash EVERY TopItem::Machine not already hashed via `compose.uses` (so spawned or auxiliary
+    // machines always contribute to `BehaviorId`).
+    let compose_used_machines: HashSet<&str> = file
         .items
         .iter()
-        .any(|i| matches!(i, TopItem::Compose(_)));
+        .filter_map(|i| match i {
+            TopItem::Compose(c) => Some(c),
+            _ => None,
+        })
+        .flat_map(|c| c.uses.iter().map(|u| u.machine.node.as_str()))
+        .collect();
 
     for item in &file.items {
         match item {
@@ -260,13 +469,7 @@ pub fn canonicalize_behavior(
                 }
                 out.push('\n');
             }
-            TopItem::UseVocab(uv) => {
-                let _ = write!(out, "use vocab {}", uv.name.node);
-                if let Some(ref a) = uv.alias {
-                    let _ = write!(out, " as {}", a.node);
-                }
-                out.push('\n');
-            }
+            TopItem::UseVocab(uv) => write_canonical_use_vocab(&mut out, uv, ""),
             TopItem::Stratified(s) => {
                 let _ = writeln!(out, "stratified level {}", s.level);
             }
@@ -290,7 +493,7 @@ pub fn canonicalize_behavior(
             TopItem::Relate(r) => write_canonical_relate(&mut out, r),
             TopItem::Stream(s) => write_canonical_stream(&mut out, s),
             TopItem::Machine(m) => {
-                if !has_compose {
+                if !compose_used_machines.contains(m.name.node.as_str()) {
                     write_canonical_machine(&mut out, m);
                 }
             }
@@ -343,8 +546,9 @@ pub fn canonicalize_deploy(
     out
 }
 
-/// Serializes ALL deployment clauses (v2 normalized budgets + v3/v4/v5 numeric `within B steps`,
-/// deadlines, targets, topology, telemetry, optimize, critics, deploy requires), excluding labels/comments.
+/// Serializes ALL deployment clauses (v2 normalized budgets + inline v3 budgets + numeric
+/// `within B steps`, deadlines, targets, topology, telemetry, optimize, critics, deploy requires),
+/// excluding labels/comments.
 pub fn canonicalize_deploy_v3(
     file: &SpecFile,
     lowered: &LoweredSpec,
@@ -358,9 +562,28 @@ pub fn canonicalize_deploy_v3(
             && let Some(ref ws) = s.within_steps
             && let WithinStepsBound::Finite(ref expr) = ws.bound
         {
-            out.push_str("stream_within_steps ");
+            let _ = write!(out, "stream_within_steps {} ", s.name.node);
             write_canonical_budget_expr(&mut out, expr);
             out.push('\n');
+        }
+    }
+
+    // Inline v3 budgets on behavioral blocks live strictly in DeployId.
+    for item in &file.items {
+        let (target_name, budgets): (&str, &[BudgetClause]) = match item {
+            TopItem::Pure(p) => (p.name.node.as_str(), &p.budgets),
+            TopItem::Machine(m) => (m.name.node.as_str(), &m.budgets),
+            TopItem::Compose(c) => (c.name.node.as_str(), &c.budgets),
+            _ => continue,
+        };
+        let has_extra = budgets.iter().any(BudgetClause::is_v3_plus)
+            || (target_name != lowered.name() && !budgets.is_empty());
+        if has_extra {
+            let _ = writeln!(out, "inline_budgets {target_name} {{");
+            for b in budgets {
+                write_canonical_budget_clause(&mut out, b, "  ");
+            }
+            out.push_str("}\n");
         }
     }
 
@@ -372,42 +595,56 @@ pub fn canonicalize_deploy_v3(
     out
 }
 
+fn write_canonical_budget_clause(out: &mut String, b: &BudgetClause, indent: &str) {
+    match b {
+        BudgetClause::Steps { expr, .. } => {
+            let _ = write!(out, "{indent}budget steps <= ");
+            write_canonical_budget_expr(out, expr);
+            out.push('\n');
+        }
+        BudgetClause::Effects { max_effects, .. } => {
+            let _ = writeln!(out, "{indent}budget effects <= {max_effects}");
+        }
+        BudgetClause::DirSteps { dir, expr, .. } => {
+            let _ = write!(out, "{indent}budget {}.steps <= ", dir.node);
+            write_canonical_budget_expr(out, expr);
+            out.push('\n');
+        }
+        BudgetClause::ExpectedSteps { expr, .. } => {
+            let _ = write!(out, "{indent}budget expected_steps <= ");
+            write_canonical_budget_expr(out, expr);
+            out.push('\n');
+        }
+        BudgetClause::DeltaLen { name, max_len, .. } => {
+            let _ = writeln!(out, "{indent}budget len({}) <= {max_len}", name.node);
+        }
+        BudgetClause::Queries { max_queries, .. } => {
+            let _ = writeln!(out, "{indent}budget queries <= {max_queries}");
+        }
+        BudgetClause::ErasedBits {
+            max_erased_bits, ..
+        } => {
+            let _ = writeln!(out, "{indent}budget erased_bits <= {max_erased_bits}");
+        }
+    }
+}
+
 fn write_canonical_deploy_block(out: &mut String, d: &DeployBlock) {
     let _ = writeln!(out, "deploy {} {{", d.name.node);
     for b in &d.budgets {
-        match b {
-            // Normalized `steps` and `effects` are already emitted by `canonicalize_deploy`.
-            BudgetClause::Steps { .. } | BudgetClause::Effects { .. } => {}
-            BudgetClause::DirSteps { dir, expr, .. } => {
-                let _ = write!(out, "  budget {}.steps <= ", dir.node);
-                write_canonical_budget_expr(out, expr);
-                out.push('\n');
-            }
-            BudgetClause::ExpectedSteps { expr, .. } => {
-                out.push_str("  budget expected_steps <= ");
-                write_canonical_budget_expr(out, expr);
-                out.push('\n');
-            }
-            BudgetClause::DeltaLen { name, max_len, .. } => {
-                let _ = writeln!(out, "  budget len({}) <= {max_len}", name.node);
-            }
-            BudgetClause::Queries { max_queries, .. } => {
-                let _ = writeln!(out, "  budget queries <= {max_queries}");
-            }
-            BudgetClause::ErasedBits {
-                max_erased_bits, ..
-            } => {
-                let _ = writeln!(out, "  budget erased_bits <= {max_erased_bits}");
-            }
-        }
+        write_canonical_budget_clause(out, b, "  ");
     }
     for dl in &d.deadlines {
         match dl {
             DeadlineClause::Within { duration, .. } => {
-                let _ = writeln!(out, "  within {} ns", duration.to_ns());
+                let _ = writeln!(out, "  within {} ns", duration.to_ns().unwrap_or(u64::MAX));
             }
             DeadlineClause::Jitter { duration, .. } => {
-                let _ = writeln!(out, "  jitter <= {} ns", duration.to_ns());
+                let _ = writeln!(
+                    out,
+                    "  jitter <= {} ns",
+                    duration.to_ns().unwrap_or(u64::MAX)
+                );
             }
         }
     }
@@ -441,7 +678,8 @@ fn write_canonical_deploy_block(out: &mut String, d: &DeployBlock) {
             let _ = writeln!(out, "    min_samples = {ms}");
         }
         if let Some(ref conf) = c.confidence {
-            let _ = writeln!(out, "    confidence >= {}/{}", conf.num, conf.den);
+            let (n, den) = conf.normalized_parts();
+            let _ = writeln!(out, "    confidence >= {n}/{den}");
         }
         for m in &c.metrics {
             let _ = write!(out, "    metric {} = ", m.name.node);
@@ -454,17 +692,19 @@ fn write_canonical_deploy_block(out: &mut String, d: &DeployBlock) {
         let _ = write!(out, "  require {} {} ", req.metric.node, binop_sym(req.op));
         match &req.value {
             DeployMetricValue::Duration(dl) => {
-                let _ = write!(out, "{} ns", dl.to_ns());
+                let _ = write!(out, "{} ns", dl.to_ns().unwrap_or(u64::MAX));
             }
             DeployMetricValue::Size(sz) => {
-                let _ = write!(out, "{} B", sz.to_bytes());
+                let _ = write!(out, "{} B", sz.to_bytes().unwrap_or(u64::MAX));
             }
             DeployMetricValue::Rat(r) => {
-                let _ = write!(out, "{}/{}", r.num, r.den);
+                let (n, den) = r.normalized_parts();
+                let _ = write!(out, "{n}/{den}");
             }
         }
         if let Some(ref conf) = req.confidence {
-            let _ = write!(out, " with confidence >= {}/{}", conf.num, conf.den);
+            let (n, den) = conf.normalized_parts();
+            let _ = write!(out, " with confidence >= {n}/{den}");
         }
         if let Some(ref u) = req.under {
             let _ = write!(out, " under {}", u.node);
@@ -523,10 +763,14 @@ fn write_canonical_deploy_block(out: &mut String, d: &DeployBlock) {
     if let Some(ref tel) = d.telemetry {
         out.push_str("  telemetry {\n");
         if let Some(r) = tel.retention {
-            let _ = writeln!(out, "    retention = {} ns", r.to_ns());
+            let _ = writeln!(out, "    retention = {} ns", r.to_ns().unwrap_or(u64::MAX));
         }
         if let Some(sz) = tel.max_size {
-            let _ = writeln!(out, "    max_size = {} B", sz.to_bytes());
+            let _ = writeln!(
+                out,
+                "    max_size = {} B",
+                sz.to_bytes().unwrap_or(u64::MAX)
+            );
         }
         if let Some(ref rp) = tel.replays {
             let _ = writeln!(out, "    replays = {}", rp.node);
@@ -565,10 +809,10 @@ fn write_canonical_target_opts(out: &mut String, opts: &[TargetOpt]) {
             TargetOptValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             TargetOptValue::Ident(s) => out.push_str(s),
             TargetOptValue::Duration(d) => {
-                let _ = write!(out, "{}ns", d.to_ns());
+                let _ = write!(out, "{}ns", d.to_ns().unwrap_or(u64::MAX));
             }
             TargetOptValue::Size(s) => {
-                let _ = write!(out, "{}B", s.to_bytes());
+                let _ = write!(out, "{}B", s.to_bytes().unwrap_or(u64::MAX));
             }
             TargetOptValue::Int(v) => {
                 let _ = write!(out, "{v}");
@@ -577,7 +821,19 @@ fn write_canonical_target_opts(out: &mut String, opts: &[TargetOpt]) {
     }
 }
 
-fn write_canonical_budget_expr(out: &mut String, expr: &BudgetExprAst) {
+pub(crate) fn canonical_budget_expr_string(expr: &BudgetExprAst) -> String {
+    let mut out = String::new();
+    write_canonical_budget_expr(&mut out, expr);
+    out
+}
+
+pub(crate) fn canonical_expr_string(expr: &Expr) -> String {
+    let mut out = String::new();
+    write_canonical_expr(&mut out, expr);
+    out
+}
+
+pub(crate) fn write_canonical_budget_expr(out: &mut String, expr: &BudgetExprAst) {
     for (i, term) in expr.terms.iter().enumerate() {
         if i > 0 {
             out.push_str(" + ");
@@ -755,17 +1011,29 @@ fn write_canonical_extern_port(out: &mut String, ep: &ExternPortDecl, indent: &s
     let _ = writeln!(out, "{indent}}}");
 }
 
+fn write_canonical_use_vocab(out: &mut String, uv: &UseVocabDecl, indent: &str) {
+    let _ = write!(out, "{indent}use vocab {}", uv.name.node);
+    if let Some(ref a) = uv.alias {
+        let _ = write!(out, " as {}", a.node);
+    }
+    out.push('\n');
+}
+
+fn write_canonical_entropy(out: &mut String, ent: &EntropyDecl, indent: &str) {
+    let _ = write!(out, "{indent}entropy {}: Entropy", ent.name.node);
+    if let Some(ref l) = ent.len {
+        out.push('[');
+        write_canonical_dim(out, &l.node);
+        out.push(']');
+    }
+    out.push('\n');
+}
+
 fn write_canonical_vocab(out: &mut String, vb: &VocabBlock) {
     let _ = writeln!(out, "vocab {} {{", vb.name.node);
     for vi in &vb.items {
         match vi {
-            VocabItem::UseVocab(uv) => {
-                let _ = write!(out, "  use vocab {}", uv.name.node);
-                if let Some(ref a) = uv.alias {
-                    let _ = write!(out, " as {}", a.node);
-                }
-                out.push('\n');
-            }
+            VocabItem::UseVocab(uv) => write_canonical_use_vocab(out, uv, "  "),
             VocabItem::Param(p) => write_canonical_param(out, p, "  "),
             VocabItem::Struct(st) => write_canonical_struct(out, st, "  "),
             VocabItem::Enum(en) => write_canonical_enum(out, en, "  "),
@@ -792,7 +1060,8 @@ fn write_canonical_hyper_body(out: &mut String, body: &HyperBody) {
         }
         HyperBody::ConstantTime => out.push_str("constant_time"),
         HyperBody::DiffPrivate(r) => {
-            let _ = write!(out, "diff_private({}/{})", r.num, r.den);
+            let (n, den) = r.normalized_parts();
+            let _ = write!(out, "diff_private({n}/{den})");
         }
     }
 }
@@ -827,7 +1096,7 @@ fn write_canonical_state(out: &mut String, s: &StateDecl, indent: &str) {
 fn write_canonical_pure(out: &mut String, spec: &PureSpec) {
     let _ = writeln!(out, "spec {} {{", spec.name.node);
     for uv in &spec.vocab_uses {
-        let _ = writeln!(out, "  use vocab {}", uv.name.node);
+        write_canonical_use_vocab(out, uv, "  ");
     }
     for p in &spec.params {
         write_canonical_param(out, p, "  ");
@@ -838,13 +1107,7 @@ fn write_canonical_pure(out: &mut String, spec: &PureSpec) {
         out.push('\n');
     }
     for ent in &spec.entropies {
-        let _ = write!(out, "  entropy {}: Entropy", ent.name.node);
-        if let Some(ref l) = ent.len {
-            out.push('[');
-            write_canonical_dim(out, &l.node);
-            out.push(']');
-        }
-        out.push('\n');
+        write_canonical_entropy(out, ent, "  ");
     }
     for o in &spec.outputs {
         let _ = write!(out, "  output {}: ", o.name.node);
@@ -880,7 +1143,7 @@ fn write_canonical_relate(out: &mut String, spec: &RelateSpec) {
     write_canonical_type(out, &spec.rhs.ty.node);
     out.push_str(") {\n");
     for uv in &spec.vocab_uses {
-        let _ = writeln!(out, "  use vocab {}", uv.name.node);
+        write_canonical_use_vocab(out, uv, "  ");
     }
     for p in &spec.params {
         write_canonical_param(out, p, "  ");
@@ -909,7 +1172,7 @@ fn write_canonical_relate(out: &mut String, spec: &RelateSpec) {
 fn write_canonical_stream(out: &mut String, spec: &StreamSpec) {
     let _ = writeln!(out, "stream {} {{", spec.name.node);
     for uv in &spec.vocab_uses {
-        let _ = writeln!(out, "  use vocab {}", uv.name.node);
+        write_canonical_use_vocab(out, uv, "  ");
     }
     for p in &spec.params {
         write_canonical_param(out, p, "  ");
@@ -923,7 +1186,7 @@ fn write_canonical_stream(out: &mut String, spec: &StreamSpec) {
         out.push('\n');
     }
     for ent in &spec.entropies {
-        let _ = writeln!(out, "  entropy {}: Entropy", ent.name.node);
+        write_canonical_entropy(out, ent, "  ");
     }
     for o in &spec.outputs {
         let _ = write!(out, "  output {}: ", o.name.node);
@@ -1008,7 +1271,7 @@ fn write_canonical_stream(out: &mut String, spec: &StreamSpec) {
 fn write_canonical_machine(out: &mut String, spec: &MachineSpec) {
     let _ = writeln!(out, "machine {} {{", spec.name.node);
     for uv in &spec.vocab_uses {
-        let _ = writeln!(out, "  use vocab {}", uv.name.node);
+        write_canonical_use_vocab(out, uv, "  ");
     }
     for p in &spec.params {
         write_canonical_param(out, p, "  ");
@@ -1017,7 +1280,7 @@ fn write_canonical_machine(out: &mut String, spec: &MachineSpec) {
         write_canonical_state(out, s, "  ");
     }
     for ent in &spec.entropies {
-        let _ = writeln!(out, "  entropy {}: Entropy", ent.name.node);
+        write_canonical_entropy(out, ent, "  ");
     }
     for eff in &spec.effects {
         let _ = write!(out, "  effect {}(", eff.name.node);
@@ -1065,7 +1328,7 @@ fn write_canonical_machine(out: &mut String, spec: &MachineSpec) {
 fn write_canonical_protocol(out: &mut String, pr: &ProtocolBlock) {
     let _ = writeln!(out, "protocol {} {{", pr.name.node);
     for uv in &pr.vocab_uses {
-        let _ = writeln!(out, "  use vocab {}", uv.name.node);
+        write_canonical_use_vocab(out, uv, "  ");
     }
     for p in &pr.params {
         write_canonical_param(out, p, "  ");
@@ -1131,7 +1394,7 @@ fn write_canonical_protocol(out: &mut String, pr: &ProtocolBlock) {
 fn write_canonical_crn(out: &mut String, crn: &CrnSpec) {
     let _ = writeln!(out, "crn {} {{", crn.name.node);
     for uv in &crn.vocab_uses {
-        let _ = writeln!(out, "  use vocab {}", uv.name.node);
+        write_canonical_use_vocab(out, uv, "  ");
     }
     for p in &crn.params {
         write_canonical_param(out, p, "  ");
@@ -1168,10 +1431,11 @@ fn write_canonical_crn(out: &mut String, crn: &CrnSpec) {
             .map(|p| p.node.as_str())
             .collect::<Vec<_>>()
             .join(" + ");
+        let (rn, rden) = rule.rate.normalized_parts();
         let _ = writeln!(
             out,
-            "  rule {}: {lhs} -> {rhs} rate {}/{}",
-            rule.name.node, rule.rate.num, rule.rate.den
+            "  rule {}: {lhs} -> {rhs} rate {rn}/{rden}",
+            rule.name.node
         );
     }
     for inv in &crn.invariants {
@@ -1199,11 +1463,16 @@ fn write_canonical_compose(
     let prefix = if spec.is_async { "async " } else { "" };
     let _ = writeln!(out, "{prefix}compose {} {{", spec.name.node);
     for uv in &spec.vocab_uses {
-        let _ = writeln!(out, "  use vocab {}", uv.name.node);
+        write_canonical_use_vocab(out, uv, "  ");
     }
-    for (alias, bid) in child_bids {
+    let use_count = spec.uses.len().min(child_bids.len());
+    for (alias, bid) in &child_bids[..use_count] {
         let _ = writeln!(out, "  use {alias}: behavior({})", bid.to_hex());
     }
+    let spawn_bids: HashMap<&str, BehaviorId> = child_bids[use_count..]
+        .iter()
+        .map(|(a, b)| (a.as_str(), *b))
+        .collect();
     for pr in &spec.principals {
         let _ = write!(out, "  principal {}", pr.name.node);
         if let Some(ref c) = pr.count {
@@ -1235,7 +1504,11 @@ fn write_canonical_compose(
         out.push_str(">\n");
     }
     for sp in &spec.spawns {
-        let _ = write!(out, "  spawn {}: {}(", sp.alias.node, sp.machine.node);
+        let _ = write!(out, "  spawn {}: {}", sp.alias.node, sp.machine.node);
+        if let Some(bid) = spawn_bids.get(sp.alias.node.as_str()) {
+            let _ = write!(out, " behavior({})", bid.to_hex());
+        }
+        out.push('(');
         for (i, a) in sp.args.iter().enumerate() {
             if i > 0 {
                 out.push_str(", ");
@@ -1531,6 +1804,12 @@ fn write_canonical_dim(out: &mut String, dim: &DimExpr) {
     }
 }
 
+pub(crate) fn canonical_type_string(ty: &TypeExpr) -> String {
+    let mut out = String::new();
+    write_canonical_type(&mut out, ty);
+    out
+}
+
 fn write_canonical_type(out: &mut String, ty: &TypeExpr) {
     match ty {
         TypeExpr::U64 => out.push_str("U64"),
@@ -1541,7 +1820,8 @@ fn write_canonical_type(out: &mut String, ty: &TypeExpr) {
         TypeExpr::Rat => out.push_str("Rat"),
         TypeExpr::Real { eps: None } => out.push_str("Real"),
         TypeExpr::Real { eps: Some(r) } => {
-            let _ = write!(out, "Real +- {}/{}", r.num, r.den);
+            let (n, den) = r.normalized_parts();
+            let _ = write!(out, "Real +- {n}/{den}");
         }
         TypeExpr::Fixed { scale } => {
             let _ = write!(out, "Fixed<{scale}>");
@@ -1698,7 +1978,7 @@ const fn binop_sym(op: BinOp) -> &'static str {
     }
 }
 
-fn write_canonical_expr(out: &mut String, expr: &Expr) {
+pub(crate) fn write_canonical_expr(out: &mut String, expr: &Expr) {
     match expr {
         Expr::Int(v) => {
             let _ = write!(out, "{v}");
@@ -2105,6 +2385,37 @@ pub fn render_english_audit_zoomed(
     }
 }
 
+/// Escapes an untrusted user string onto a single safe line so no string literal
+/// (e.g. `critic.dataset`, `sink_endpoint`) can inject fake audit lines or `[PROVED]` badges.
+fn escape_audit_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            b'"' => out.push_str("\\\""),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            0x20..=0x7e => out.push(b as char),
+            other => {
+                let _ = write!(out, "\\x{other:02x}");
+            }
+        }
+    }
+    out
+}
+
+fn describe_deploy_metric_value(val: &DeployMetricValue) -> String {
+    match val {
+        DeployMetricValue::Duration(dl) => format!("{} {}", dl.value, dl.unit.as_str()),
+        DeployMetricValue::Size(sz) => format!("{} {}", sz.value, sz.unit.as_str()),
+        DeployMetricValue::Rat(r) => {
+            let (n, den) = r.normalized_parts();
+            format!("{n}/{den}")
+        }
+    }
+}
+
 fn render_summary_english(
     file: &SpecFile,
     lowered: &LoweredSpec,
@@ -2117,24 +2428,17 @@ fn render_summary_english(
         lowered.name()
     );
 
-    // Collect vocab imports, extern ports / assumptions, proved counts, critic objectives.
+    // Collect vocab imports, extern ports / assumptions, proved counts, critic objectives, SLA reqs.
     let mut vocabs: Vec<String> = Vec::new();
     let mut assumed_lines: Vec<String> = Vec::new();
     let mut proved_lines: Vec<String> = Vec::new();
     let mut critic_lines: Vec<String> = Vec::new();
+    let mut deploy_sla_lines: Vec<String> = Vec::new();
 
     for item in &file.items {
         match item {
-            TopItem::Import(imp) => {
-                if !vocabs.contains(&imp.name.node) {
-                    vocabs.push(imp.name.node.clone());
-                }
-            }
-            TopItem::UseVocab(uv) => {
-                if !vocabs.contains(&uv.name.node) {
-                    vocabs.push(uv.name.node.clone());
-                }
-            }
+            TopItem::Import(imp) => push_unique_str(&mut vocabs, &imp.name.node),
+            TopItem::UseVocab(uv) => push_unique_str(&mut vocabs, &uv.name.node),
             TopItem::ExternPort(ep) => {
                 for a in &ep.assumes {
                     assumed_lines.push(format!(
@@ -2146,29 +2450,32 @@ fn render_summary_english(
             }
             TopItem::Vocab(vb) => {
                 for vi in &vb.items {
-                    if let VocabItem::ExternPort(ep) = vi {
-                        for a in &ep.assumes {
+                    match vi {
+                        VocabItem::UseVocab(uv) => push_unique_str(&mut vocabs, &uv.name.node),
+                        VocabItem::ExternPort(ep) => {
+                            for a in &ep.assumes {
+                                assumed_lines.push(format!(
+                                    "[ASSUMED] Vocab \"{}\" extern port \"{}\": {}.",
+                                    vb.name.node,
+                                    ep.name.node,
+                                    describe_expr(&a.expr.node)
+                                ));
+                            }
+                        }
+                        VocabItem::Assume(a) => {
                             assumed_lines.push(format!(
-                                "[ASSUMED] Vocab \"{}\" extern port \"{}\": {}.",
+                                "[ASSUMED] Vocab \"{}\": {}.",
                                 vb.name.node,
-                                ep.name.node,
                                 describe_expr(&a.expr.node)
                             ));
                         }
-                    } else if let VocabItem::Assume(a) = vi {
-                        assumed_lines.push(format!(
-                            "[ASSUMED] Vocab \"{}\": {}.",
-                            vb.name.node,
-                            describe_expr(&a.expr.node)
-                        ));
+                        _ => {}
                     }
                 }
             }
             TopItem::Pure(p) => {
                 for uv in &p.vocab_uses {
-                    if !vocabs.contains(&uv.name.node) {
-                        vocabs.push(uv.name.node.clone());
-                    }
+                    push_unique_str(&mut vocabs, &uv.name.node);
                 }
                 proved_lines.push(format!(
                     "[PROVED] Pure spec \"{}\" enforces {} postcondition(s) and {} hyperproperty clause(s).",
@@ -2179,9 +2486,7 @@ fn render_summary_english(
             }
             TopItem::Machine(m) => {
                 for uv in &m.vocab_uses {
-                    if !vocabs.contains(&uv.name.node) {
-                        vocabs.push(uv.name.node.clone());
-                    }
+                    push_unique_str(&mut vocabs, &uv.name.node);
                 }
                 for ep in &m.extern_ports {
                     for a in &ep.assumes {
@@ -2216,9 +2521,7 @@ fn render_summary_english(
             }
             TopItem::Stream(s) => {
                 for uv in &s.vocab_uses {
-                    if !vocabs.contains(&uv.name.node) {
-                        vocabs.push(uv.name.node.clone());
-                    }
+                    push_unique_str(&mut vocabs, &uv.name.node);
                 }
                 proved_lines.push(format!(
                     "[PROVED] Productive coinductive stream \"{}\" preserves {} invariant(s) and emits every chunk within finite step bound.",
@@ -2227,6 +2530,9 @@ fn render_summary_english(
                 ));
             }
             TopItem::Relate(r) => {
+                for uv in &r.vocab_uses {
+                    push_unique_str(&mut vocabs, &uv.name.node);
+                }
                 proved_lines.push(format!(
                     "[PROVED] Bidirectional relation \"{}\" proves {} ensure(s) and {} round-trip theorem(s).",
                     r.name.node,
@@ -2235,6 +2541,9 @@ fn render_summary_english(
                 ));
             }
             TopItem::Protocol(pr) => {
+                for uv in &pr.vocab_uses {
+                    push_unique_str(&mut vocabs, &uv.name.node);
+                }
                 proved_lines.push(format!(
                     "[PROVED] Multiparty protocol \"{}\" enforces {} invariant(s) over {} step(s).",
                     pr.name.node,
@@ -2243,15 +2552,21 @@ fn render_summary_english(
                 ));
             }
             TopItem::Compose(c) => {
+                for uv in &c.vocab_uses {
+                    push_unique_str(&mut vocabs, &uv.name.node);
+                }
                 proved_lines.push(format!(
                     "[PROVED] {}Composition \"{}\" enforces {} invariant(s) across {} child machine(s).",
                     if c.is_async { "Async " } else { "" },
                     c.name.node,
                     c.invariants.len(),
-                    c.uses.len()
+                    c.uses.len() + c.spawns.len()
                 ));
             }
             TopItem::Crn(crn) => {
+                for uv in &crn.vocab_uses {
+                    push_unique_str(&mut vocabs, &uv.name.node);
+                }
                 proved_lines.push(format!(
                     "[PROVED] CRN swarm \"{}\" enforces {} invariant(s) over {} reaction rule(s).",
                     crn.name.node,
@@ -2270,7 +2585,7 @@ fn render_summary_english(
                     let ds = c
                         .dataset
                         .as_ref()
-                        .map_or("unspecified", |s| s.node.as_str());
+                        .map_or_else(|| "unspecified".to_string(), |s| escape_audit_str(&s.node));
                     critic_lines.push(format!(
                         "[CRITIC] Critic \"{}\" on dataset \"{ds}\" (min_samples={}).",
                         c.name.node,
@@ -2290,10 +2605,23 @@ fn render_summary_english(
                     ));
                 }
                 for req in &d.requires {
-                    if req.confidence.is_some() {
+                    let val_s = describe_deploy_metric_value(&req.value);
+                    let under_s = req
+                        .under
+                        .as_ref()
+                        .map_or_else(String::new, |u| format!(" under {}", u.node));
+                    if let Some(ref conf) = req.confidence {
+                        let (cn, cd) = conf.normalized_parts();
                         critic_lines.push(format!(
-                            "[CRITIC] Statistical gate on metric \"{}\".",
-                            req.metric.node
+                            "[CRITIC] Statistical gate on metric \"{}\" {} {val_s} (confidence >= {cn}/{cd}){under_s}.",
+                            req.metric.node,
+                            binop_sym(req.op)
+                        ));
+                    } else {
+                        deploy_sla_lines.push(format!(
+                            "Deployment SLA requirement: {} {} {val_s}{under_s}.",
+                            req.metric.node,
+                            binop_sym(req.op)
                         ));
                     }
                 }
@@ -2337,6 +2665,9 @@ fn render_summary_english(
             let _ = writeln!(out, "  {line}");
         }
     }
+    for line in &deploy_sla_lines {
+        let _ = writeln!(out, "{line}");
+    }
     render_budget_english(
         &mut out,
         lowered.budget_expr(),
@@ -2356,29 +2687,30 @@ fn render_full_english(
     explicit_step_budget: Option<&BudgetExprAst>,
 ) -> String {
     let mut out = String::new();
+    let is_v3_behavior = file.has_v3_plus_behavior();
 
-    // Render top-level external ports, imported vocab boundaries, and standalone vocabs.
+    // Render top-level external ports, imported vocab boundaries, and non-primary vocab [ASSUMED] blocks.
     let mut imported_vocabs: Vec<String> = Vec::new();
     for item in &file.items {
         match item {
-            TopItem::Import(imp) => {
-                if !imported_vocabs.contains(&imp.name.node) {
-                    imported_vocabs.push(imp.name.node.clone());
-                }
-            }
-            TopItem::UseVocab(uv) => {
-                if !imported_vocabs.contains(&uv.name.node) {
-                    imported_vocabs.push(uv.name.node.clone());
-                }
-            }
+            TopItem::Import(imp) => push_unique_str(&mut imported_vocabs, &imp.name.node),
+            TopItem::UseVocab(uv) => push_unique_str(&mut imported_vocabs, &uv.name.node),
             TopItem::ExternPort(ep) => render_extern_port_english(&mut out, ep),
+            TopItem::Vocab(vb) => {
+                for vi in &vb.items {
+                    if let VocabItem::UseVocab(uv) = vi {
+                        push_unique_str(&mut imported_vocabs, &uv.name.node);
+                    }
+                }
+            }
             _ => {}
         }
     }
 
     // Check v3+ primary block kinds first when applicable.
     let mut rendered_primary = false;
-    if file.has_v3_plus_behavior() {
+    let mut rendered_vocab_primary: Option<&str> = None;
+    if is_v3_behavior {
         for item in &file.items {
             match item {
                 TopItem::Stream(s) if s.name.node == lowered.name() => {
@@ -2404,6 +2736,7 @@ fn render_full_english(
                 TopItem::Vocab(vb) if vb.name.node == lowered.name() => {
                     render_vocab_english(&mut out, vb);
                     rendered_primary = true;
+                    rendered_vocab_primary = Some(vb.name.node.as_str());
                     break;
                 }
                 _ => {}
@@ -2418,7 +2751,7 @@ fn render_full_english(
                     TopItem::Pure(p) if p.name.node == lowered.name() => Some(p),
                     _ => None,
                 }) {
-                    render_pure_english(&mut out, p, lowered, explicit_step_budget);
+                    render_pure_english(&mut out, p, lowered, explicit_step_budget, is_v3_behavior);
                 }
             }
             LoweredSpec::Machine(_) => {
@@ -2426,7 +2759,13 @@ fn render_full_english(
                     TopItem::Machine(m) if m.name.node == lowered.name() => Some(m),
                     _ => None,
                 }) {
-                    render_machine_english(&mut out, m, lowered, explicit_step_budget);
+                    render_machine_english(
+                        &mut out,
+                        m,
+                        lowered,
+                        explicit_step_budget,
+                        is_v3_behavior,
+                    );
                 }
             }
             LoweredSpec::Compose(_) => {
@@ -2434,7 +2773,46 @@ fn render_full_english(
                     TopItem::Compose(c) if c.name.node == lowered.name() => Some(c),
                     _ => None,
                 }) {
-                    render_compose_english(&mut out, c, lowered, explicit_step_budget);
+                    render_compose_english(
+                        &mut out,
+                        file,
+                        c,
+                        lowered,
+                        explicit_step_budget,
+                        is_v3_behavior,
+                    );
+                }
+            }
+        }
+    }
+
+    // Always render ALL TopItem::Vocab [ASSUMED] / extern port blocks even when another block is primary.
+    for item in &file.items {
+        if let TopItem::Vocab(vb) = item
+            && rendered_vocab_primary != Some(vb.name.node.as_str())
+        {
+            for vi in &vb.items {
+                match vi {
+                    VocabItem::ExternPort(ep) => {
+                        let _ = writeln!(
+                            out,
+                            "[ASSUMED] Vocab \"{}\" external port \"{}\":",
+                            vb.name.node, ep.name.node
+                        );
+                        for a in &ep.assumes {
+                            let _ =
+                                writeln!(out, "  - [ASSUMED] {}.", describe_expr(&a.expr.node));
+                        }
+                    }
+                    VocabItem::Assume(a) => {
+                        let _ = writeln!(
+                            out,
+                            "[ASSUMED] Vocab \"{}\": {}.",
+                            vb.name.node,
+                            describe_expr(&a.expr.node)
+                        );
+                    }
+                    _ => {}
                 }
             }
         }
@@ -2552,20 +2930,29 @@ fn render_deploy_v3_english(out: &mut String, d: &DeployBlock) {
         }
     }
     if let Some(ref tel) = d.telemetry {
+        let sink_desc = match (&tel.sink, &tel.sink_endpoint) {
+            (Some(s), Some(ep)) => format!("{}({})", s.node, escape_audit_str(&ep.node)),
+            (Some(s), None) => s.node.clone(),
+            (None, Some(ep)) => format!("local_ring({})", escape_audit_str(&ep.node)),
+            (None, None) => "local_ring".to_string(),
+        };
         let _ = writeln!(
             out,
-            "Telemetry bounds: retention={}s, max_size={}B, replays={}, sink={}.",
-            tel.retention.map_or(0, |r| r.to_secs()),
-            tel.max_size.map_or(0, |s| s.to_bytes()),
+            "Telemetry bounds: retention={}s, max_size={}B, replays={}, sink={sink_desc}.",
+            tel.retention
+                .map_or(0, |r| r.to_secs().unwrap_or(u64::MAX)),
+            tel.max_size
+                .map_or(0, |s| s.to_bytes().unwrap_or(u64::MAX)),
             tel.replays.as_ref().map_or("none", |r| r.node.as_str()),
-            tel.sink.as_ref().map_or("local_ring", |s| s.node.as_str()),
         );
     }
     if let Some(ref topo) = d.topology {
+        let nodes_str = topo
+            .nodes
+            .map_or_else(|| "unspecified".to_string(), |n| n.to_string());
         let _ = writeln!(
             out,
-            "Deployment topology: nodes={:?}, placements={}, transports={}.",
-            topo.nodes,
+            "Deployment topology: nodes={nodes_str}, placements={}, transports={}.",
             topo.placements.len(),
             topo.transports.len()
         );
@@ -2574,7 +2961,7 @@ fn render_deploy_v3_english(out: &mut String, d: &DeployBlock) {
         let ds = c
             .dataset
             .as_ref()
-            .map_or("unspecified", |s| s.node.as_str());
+            .map_or_else(|| "unspecified".to_string(), |s| escape_audit_str(&s.node));
         let _ = writeln!(
             out,
             "[CRITIC] Critic \"{}\" on dataset \"{ds}\" (min_samples={}).",
@@ -2596,11 +2983,25 @@ fn render_deploy_v3_english(out: &mut String, d: &DeployBlock) {
         }
     }
     for req in &d.requires {
-        if req.confidence.is_some() {
+        let val_s = describe_deploy_metric_value(&req.value);
+        let under_s = req
+            .under
+            .as_ref()
+            .map_or_else(String::new, |u| format!(" under {}", u.node));
+        if let Some(ref conf) = req.confidence {
+            let (cn, cd) = conf.normalized_parts();
             let _ = writeln!(
                 out,
-                "[CRITIC] Empirical SLA requirement on metric \"{}\".",
-                req.metric.node
+                "[CRITIC] Empirical SLA requirement on metric \"{}\" {} {val_s} with confidence >= {cn}/{cd}{under_s}.",
+                req.metric.node,
+                binop_sym(req.op)
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "Deployment SLA requirement: {} {} {val_s}{under_s}.",
+                req.metric.node,
+                binop_sym(req.op)
             );
         }
     }
@@ -2611,6 +3012,7 @@ fn render_pure_english(
     spec: &PureSpec,
     lowered: &LoweredSpec,
     explicit_step_budget: Option<&BudgetExprAst>,
+    is_v3_behavior: bool,
 ) {
     let _ = writeln!(out, "Pure specification \"{}\".", spec.name.node);
     for inp in &spec.inputs {
@@ -2649,10 +3051,17 @@ fn render_pure_english(
     };
     let _ = writeln!(out, "Tie-breaking: {tie_desc}.");
     render_budget_english(out, lowered.budget_expr(), None, explicit_step_budget);
-    let _ = writeln!(
-        out,
-        "[PROVED] Constitutional guarantees (wrela): deterministic total execution, pointwise non-vacuity verified, flat-memory RV64 ABI."
-    );
+    if is_v3_behavior {
+        let _ = writeln!(
+            out,
+            "[PROVED] Static frontend checks (wrela): type, linearity, secrecy, and stratification verified; semantic postconditions and pointwise non-vacuity are discharged by SMT/Lean."
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "[PROVED] Constitutional guarantees (wrela): deterministic total execution, pointwise non-vacuity verified, flat-memory RV64 ABI."
+        );
+    }
 }
 
 fn render_relate_english(
@@ -2729,11 +3138,34 @@ fn render_stream_english(
     for inv in &spec.invariants {
         let _ = writeln!(out, "[PROVED] Invariant: {}.", describe_expr(&inv.node));
     }
+    for req in &spec.requires {
+        let _ = writeln!(out, "Precondition: {}.", describe_expr(&req.node));
+    }
+    for e in &spec.ensures {
+        let _ = writeln!(out, "[PROVED] Postcondition: {}.", describe_expr(&e.node));
+    }
     if let Some(ref chunk) = spec.chunk {
         for stmt in &chunk.body {
             match stmt {
                 ChunkStmt::Require(e) => {
                     let _ = writeln!(out, "  - Chunk precondition: {}.", describe_expr(&e.node));
+                }
+                ChunkStmt::Let { name, value, .. } => {
+                    let _ = writeln!(
+                        out,
+                        "  - Chunk binds {} = {}.",
+                        name.node,
+                        describe_expr(&value.node)
+                    );
+                }
+                ChunkStmt::Next { target, value, .. } => {
+                    let mut lhs = String::new();
+                    write_canonical_lvalue(&mut lhs, target);
+                    let _ = writeln!(
+                        out,
+                        "  - Chunk updates {lhs} to {}.",
+                        describe_expr(&value.node)
+                    );
                 }
                 ChunkStmt::Ensure(e) => {
                     let _ = writeln!(
@@ -2742,9 +3174,27 @@ fn render_stream_english(
                         describe_expr(&e.node)
                     );
                 }
-                _ => {}
+                ChunkStmt::Emit { port, args, .. } => {
+                    let args_str = args
+                        .iter()
+                        .map(|a| describe_expr(&a.node))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let _ = writeln!(out, "  - Chunk emits {}({args_str}).", port.node);
+                }
+                ChunkStmt::Reply { value, .. } => {
+                    let _ = writeln!(out, "  - Chunk replies {}.", describe_expr(&value.node));
+                }
+                ChunkStmt::Label(_) => {}
             }
         }
+    }
+    for h in &spec.hypers {
+        let _ = writeln!(
+            out,
+            "[PROVED] Hyperproperty: {}.",
+            describe_hyper_body(&h.body)
+        );
     }
     let _ = writeln!(
         out,
@@ -2758,6 +3208,7 @@ fn render_machine_english(
     spec: &MachineSpec,
     lowered: &LoweredSpec,
     explicit_step_budget: Option<&BudgetExprAst>,
+    is_v3_behavior: bool,
 ) {
     let _ = writeln!(out, "State machine specification \"{}\".", spec.name.node);
     for p in &spec.params {
@@ -2858,24 +3309,31 @@ fn render_machine_english(
         Some(lowered.max_effects()),
         explicit_step_budget,
     );
-    let mut guarantees = vec![
-        "deterministic total execution",
-        "per-handler non-vacuity verified",
-        "atomic rollback on rejection",
-        "exact effect order",
-    ];
-    if spec
-        .states
-        .iter()
-        .any(|s| s.durability == Durability::Durable)
-    {
-        guarantees.push("durable state committed before effects");
+    if is_v3_behavior {
+        let _ = writeln!(
+            out,
+            "[PROVED] Static frontend checks (wrela): type, linearity, secrecy, and stratification verified; semantic invariants, per-handler non-vacuity, and rollback are discharged by SMT/Lean."
+        );
+    } else {
+        let mut guarantees = vec![
+            "deterministic total execution",
+            "per-handler non-vacuity verified",
+            "atomic rollback on rejection",
+            "exact effect order",
+        ];
+        if spec
+            .states
+            .iter()
+            .any(|s| s.durability == Durability::Durable)
+        {
+            guarantees.push("durable state committed before effects");
+        }
+        let _ = writeln!(
+            out,
+            "[PROVED] Constitutional guarantees (wrela): {}.",
+            guarantees.join(", ")
+        );
     }
-    let _ = writeln!(
-        out,
-        "[PROVED] Constitutional guarantees (wrela): {}.",
-        guarantees.join(", ")
-    );
 }
 
 fn render_protocol_english(
@@ -2895,17 +3353,48 @@ fn render_protocol_english(
         "Multiparty session protocol \"{}\" (roles: {roles}).",
         pr.name.node
     );
+    for s in &pr.states {
+        let dur = match s.durability {
+            Durability::Durable => "Durable",
+            Durability::Ephemeral => "Ephemeral",
+        };
+        let _ = writeln!(
+            out,
+            "{dur} state \"{}\": {}.",
+            s.name.node,
+            describe_type(&s.ty.node)
+        );
+    }
+    for eff in &pr.effects {
+        let _ = writeln!(out, "Effect port \"{}\".", eff.name.node);
+    }
     for inv in &pr.invariants {
         let _ = writeln!(out, "[PROVED] Invariant: {}.", describe_expr(&inv.node));
     }
-    for step in &pr.steps {
+    for h in &pr.hypers {
         let _ = writeln!(
             out,
-            "Step \"{}\" from {} returning Result<{}, Reject>:",
+            "[PROVED] Hyperproperty: {}.",
+            describe_hyper_body(&h.body)
+        );
+    }
+    for step in &pr.steps {
+        let tos = step
+            .to_roles
+            .iter()
+            .map(|r| r.node.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            out,
+            "Step \"{}\" from {} to {tos} returning Result<{}, Reject>:",
             step.name.node,
             step.from_role.node,
             describe_type_short(&step.ok_type.node)
         );
+        for w in &step.whens {
+            let _ = writeln!(out, "  - Guard (when): {}.", describe_expr(&w.node));
+        }
         render_handler_stmts_english(out, &step.body, "  ");
     }
     render_budget_english(
@@ -2927,11 +3416,59 @@ fn render_crn_english(
         "Anonymous multiset / CRN specification \"{}\".",
         crn.name.node
     );
+    for pop in &crn.populations {
+        let _ = writeln!(
+            out,
+            "Population \"{}\": Bag<{}>.",
+            pop.name.node, pop.species.node
+        );
+    }
+    for s in &crn.states {
+        let dur = match s.durability {
+            Durability::Durable => "Durable",
+            Durability::Ephemeral => "Ephemeral",
+        };
+        let _ = writeln!(
+            out,
+            "{dur} state \"{}\": {}.",
+            s.name.node,
+            describe_type(&s.ty.node)
+        );
+    }
+    for rule in &crn.rules {
+        let lhs = rule
+            .reactants
+            .iter()
+            .map(|r| r.node.as_str())
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let rhs = rule
+            .products
+            .iter()
+            .map(|p| p.node.as_str())
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let (rn, rd) = rule.rate.normalized_parts();
+        let _ = writeln!(
+            out,
+            "Reaction rule \"{}\": {lhs} -> {rhs} (rate {rn}/{rd}).",
+            rule.name.node
+        );
+    }
     for inv in &crn.invariants {
         let _ = writeln!(out, "[PROVED] Invariant: {}.", describe_expr(&inv.node));
     }
     for e in &crn.ensures {
         let _ = writeln!(out, "[PROVED] Postcondition: {}.", describe_expr(&e.node));
+    }
+    for h in &crn.handlers {
+        let _ = writeln!(
+            out,
+            "Handler \"{}\" returning Result<{}, Reject>:",
+            h.name.node,
+            describe_type_short(&h.ok_type.node)
+        );
+        render_handler_stmts_english(out, &h.body, "  ");
     }
     render_budget_english(out, lowered.budget_expr(), None, explicit_step_budget);
 }
@@ -2980,10 +3517,21 @@ fn render_handler_stmts_english(out: &mut String, stmts: &[HandlerStmt], indent:
                     tie_str
                 );
             }
-            HandlerStmt::Declassify { expr, .. } => {
+            HandlerStmt::Declassify {
+                expr,
+                to_principal,
+                when_cond,
+                ..
+            } => {
+                let to_s = to_principal
+                    .as_ref()
+                    .map_or_else(String::new, |p| format!(" to {}", p.node));
+                let when_s = when_cond
+                    .as_ref()
+                    .map_or_else(String::new, |w| format!(" when {}", describe_expr(&w.node)));
                 let _ = writeln!(
                     out,
-                    "{indent}- [PROVED] Explicitly declassifies {}.",
+                    "{indent}- [PROVED] Explicitly declassifies {}{to_s}{when_s}.",
                     describe_expr(&expr.node)
                 );
             }
@@ -3044,14 +3592,25 @@ fn render_handler_stmts_english(out: &mut String, stmts: &[HandlerStmt], indent:
 
 fn render_compose_english(
     out: &mut String,
+    file: &SpecFile,
     spec: &ComposeSpec,
     lowered: &LoweredSpec,
     explicit_step_budget: Option<&BudgetExprAst>,
+    is_v3_behavior: bool,
 ) {
     let LoweredSpec::Compose(c) = lowered else {
         return;
     };
-    let _ = writeln!(out, "Composed machine specification \"{}\".", spec.name.node);
+    let machines_by_name: HashMap<&str, &MachineSpec> = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TopItem::Machine(m) => Some((m.name.node.as_str(), m)),
+            _ => None,
+        })
+        .collect();
+    let prefix = if spec.is_async { "Async composed" } else { "Composed" };
+    let _ = writeln!(out, "{prefix} machine specification \"{}\".", spec.name.node);
     for (i, u) in spec.uses.iter().enumerate() {
         if let Some((_, bid)) = c.child_behavior_ids.get(i) {
             let _ = writeln!(
@@ -3068,6 +3627,85 @@ fn render_compose_english(
                 u.alias.node, u.machine.node
             );
         }
+        if let Some(&m) = machines_by_name.get(u.machine.node.as_str()) {
+            for ep in &m.extern_ports {
+                render_extern_port_english(out, ep);
+            }
+            for a in &m.assumes {
+                let _ = writeln!(
+                    out,
+                    "[ASSUMED] Child \"{}\" ({}): {}.",
+                    u.alias.node,
+                    u.machine.node,
+                    describe_expr(&a.expr.node)
+                );
+            }
+        }
+    }
+    let spawn_bids: HashMap<&str, BehaviorId> = c
+        .child_behavior_ids
+        .get(spec.uses.len()..)
+        .unwrap_or(&[])
+        .iter()
+        .map(|(a, b)| (a.as_str(), *b))
+        .collect();
+    for sp in &spec.spawns {
+        if let Some(bid) = spawn_bids.get(sp.alias.node.as_str()) {
+            let _ = writeln!(
+                out,
+                "Spawned child \"{}\" instantiating machine \"{}\" (BehaviorId {}).",
+                sp.alias.node,
+                sp.machine.node,
+                bid.to_hex()
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "Spawned child \"{}\" instantiating machine \"{}\".",
+                sp.alias.node, sp.machine.node
+            );
+        }
+        if let Some(&m) = machines_by_name.get(sp.machine.node.as_str()) {
+            for ep in &m.extern_ports {
+                render_extern_port_english(out, ep);
+            }
+            for a in &m.assumes {
+                let _ = writeln!(
+                    out,
+                    "[ASSUMED] Spawned child \"{}\" ({}): {}.",
+                    sp.alias.node,
+                    sp.machine.node,
+                    describe_expr(&a.expr.node)
+                );
+            }
+        }
+    }
+    if let Some(ref fm) = spec.fault_model {
+        let s = match fm.node {
+            FaultModel::CrashStop => "crash_stop",
+            FaultModel::CrashRecovery => "crash_recovery",
+            FaultModel::Byzantine => "byzantine",
+        };
+        let _ = writeln!(out, "Fault model: {s}.");
+    }
+    if let Some(ref nm) = spec.network_model {
+        let s = match nm.node {
+            NetworkModel::Synchronous => "synchronous",
+            NetworkModel::PartialSynchrony => "partial_synchrony",
+            NetworkModel::Asynchronous => "asynchronous",
+        };
+        let _ = writeln!(out, "Network model: {s}.");
+    }
+    for am in &spec.at_most {
+        let among_s = am
+            .among
+            .as_ref()
+            .map_or_else(String::new, |p| format!(" among {}", p.node));
+        let _ = writeln!(
+            out,
+            "[ASSUMED] Fault bound: at most {} of {} faulty{among_s}.",
+            am.faulty, am.total
+        );
     }
     for r in &spec.routes {
         let src_p = r
@@ -3121,11 +3759,48 @@ fn render_compose_english(
             ee.src_alias.node, ee.src_effect.node, ext
         );
     }
+    for ens in &spec.ensures {
+        match ens {
+            ComposeEnsureClause::IncentiveCompatible { principal, .. } => {
+                let _ = writeln!(
+                    out,
+                    "[PROVED] Incentive compatibility for principal \"{}\".",
+                    principal.node
+                );
+            }
+            ComposeEnsureClause::NashEquilibrium { .. } => {
+                let _ = writeln!(out, "[PROVED] Nash equilibrium.");
+            }
+            ComposeEnsureClause::Accountable {
+                principal, pred, ..
+            } => {
+                let _ = writeln!(
+                    out,
+                    "[PROVED] Accountability for \"{}\": {}.",
+                    principal.node,
+                    describe_expr(&pred.node)
+                );
+            }
+            ComposeEnsureClause::Expr(e) => {
+                let _ = writeln!(out, "[PROVED] Composite ensure: {}.", describe_expr(&e.node));
+            }
+        }
+    }
+    for rf in &spec.refines {
+        let _ = writeln!(out, "[PROVED] Refines specification \"{}\".", rf.node);
+    }
     for inv in &spec.invariants {
         let _ = writeln!(
             out,
             "[PROVED] Composite invariant: {}.",
             describe_expr(&inv.node)
+        );
+    }
+    for h in &spec.hypers {
+        let _ = writeln!(
+            out,
+            "[PROVED] Hyperproperty: {}.",
+            describe_hyper_body(&h.body)
         );
     }
     let _ = writeln!(out, "Routing hop limit: at most {} hops.", c.max_hops);
@@ -3135,10 +3810,17 @@ fn render_compose_english(
         Some(lowered.max_effects()),
         explicit_step_budget,
     );
-    let _ = writeln!(
-        out,
-        "[PROVED] Constitutional guarantees (wrela): deterministic routed execution, per-handler non-vacuity verified, atomic product-state rollback on rejection or hop overflow, exact external effect order."
-    );
+    if is_v3_behavior {
+        let _ = writeln!(
+            out,
+            "[PROVED] Static frontend checks (wrela): composition structure and boundaries verified; semantic invariants, per-handler non-vacuity, and product-state rollback are discharged by SMT/Lean."
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "[PROVED] Constitutional guarantees (wrela): deterministic routed execution, per-handler non-vacuity verified, atomic product-state rollback on rejection or hop overflow, exact external effect order."
+        );
+    }
 }
 
 fn render_budget_english(
@@ -3175,7 +3857,10 @@ fn describe_hyper_body(body: &HyperBody) -> String {
             describe_expr(&body.node)
         ),
         HyperBody::ConstantTime => "constant-time execution independent of secrets".to_string(),
-        HyperBody::DiffPrivate(r) => format!("differential privacy (epsilon = {}/{})", r.num, r.den),
+        HyperBody::DiffPrivate(r) => {
+            let (n, d) = r.normalized_parts();
+            format!("differential privacy (epsilon = {n}/{d})")
+        }
     }
 }
 
@@ -3195,7 +3880,10 @@ fn describe_type(ty: &TypeExpr) -> String {
         TypeExpr::I64 => "signed 64-bit integer".to_string(),
         TypeExpr::Rat => "exact rational".to_string(),
         TypeExpr::Real { eps: None } => "exact real".to_string(),
-        TypeExpr::Real { eps: Some(r) } => format!("exact real +- {}/{}", r.num, r.den),
+        TypeExpr::Real { eps: Some(r) } => {
+            let (n, d) = r.normalized_parts();
+            format!("exact real +- {n}/{d}")
+        }
         TypeExpr::Fixed { scale } => format!("fixed-point scaled by 1/{scale}"),
         TypeExpr::Entropy => "independent entropy tape".to_string(),
         TypeExpr::ArrayU64 { min_len, max_len } if min_len.node == max_len.node => {

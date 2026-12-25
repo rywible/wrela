@@ -606,11 +606,28 @@ impl<'a> Lexer<'a> {
         }
 
         let text = &self.src[start_pos..self.pos];
-        if text == "NaN" {
+        if matches!(
+            text,
+            "NaN"
+                | "nan"
+                | "NAN"
+                | "inf"
+                | "Inf"
+                | "INF"
+                | "Infinity"
+                | "f32"
+                | "f64"
+                | "F32"
+                | "F64"
+                | "float"
+                | "double"
+        ) {
             return Err(LexError {
                 span: Span::new(start_line, start_col, start_pos, self.pos - start_pos),
                 kind: LexErrorKind::FloatLiteralForbidden,
-                message: "IEEE-754 'NaN' is forbidden in Wrela; use exact integer, Fixed<S>, Rat, or Real math".to_string(),
+                message: format!(
+                    "IEEE-754 floating-point token '{text}' is forbidden in Wrela; use exact integer, Fixed<S>, Rat, or Real math"
+                ),
             });
         }
 
@@ -818,9 +835,35 @@ impl<'a> Lexer<'a> {
                     message: "expected hexadecimal digits after '0x'".to_string(),
                 });
             }
+            if self.peek_byte() == Some(b'.') && self.peek_byte_at(1) != Some(b'.') {
+                return Err(LexError {
+                    span: Span::new(start_line, start_col, start_pos, (self.pos - start_pos) + 1),
+                    kind: LexErrorKind::FloatLiteralForbidden,
+                    message: format!(
+                        "IEEE-754 hexadecimal float literal starting with '{}.' is forbidden in Wrela; use Fixed<S>, Rat, or Real",
+                        &self.src[start_pos..self.pos]
+                    ),
+                });
+            }
             if let Some(next) = self.peek_byte() {
                 if !next.is_ascii() {
                     return Err(self.non_ascii_error());
+                }
+                if matches!(next, b'p' | b'P') {
+                    return Err(LexError {
+                        span: Span::new(
+                            start_line,
+                            start_col,
+                            start_pos,
+                            (self.pos - start_pos) + 1,
+                        ),
+                        kind: LexErrorKind::FloatLiteralForbidden,
+                        message: format!(
+                            "IEEE-754 hexadecimal float literal starting with '{}{}' is forbidden in Wrela; use Fixed<S>, Rat, or Real",
+                            &self.src[start_pos..self.pos],
+                            next as char
+                        ),
+                    });
                 }
                 if next.is_ascii_alphanumeric() || next == b'_' {
                     return Err(LexError {
@@ -926,6 +969,9 @@ impl<'a> Lexer<'a> {
             if !b.is_ascii() {
                 return Err(self.non_ascii_error());
             }
+            let ch_line = self.line;
+            let ch_col = self.col;
+            let ch_pos = self.pos;
             self.advance_ascii();
             match b {
                 b'"' => {
@@ -969,6 +1015,15 @@ impl<'a> Lexer<'a> {
                             });
                         }
                     }
+                }
+                other if !(0x20..=0x7e).contains(&other) => {
+                    return Err(LexError {
+                        span: Span::new(ch_line, ch_col, ch_pos, 1),
+                        kind: LexErrorKind::UnexpectedChar,
+                        message: format!(
+                            "raw ASCII control byte 0x{other:02x} is not permitted inside string literal"
+                        ),
+                    });
                 }
                 other => value.push(other as char),
             }

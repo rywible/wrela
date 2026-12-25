@@ -118,6 +118,7 @@ fn finish_check(ast: SpecFile, defaults_bytes: &[u8]) -> Result<CheckedSpec, Spe
         canonical_behavior,
         canonical_deploy,
         english_audit,
+        explicit_step_budget: checked.explicit_step_budget,
         v3_meta: checked.v3_meta,
     })
 }

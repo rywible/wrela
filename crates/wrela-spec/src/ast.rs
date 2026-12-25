@@ -422,6 +422,26 @@ pub struct RatLit {
     pub span: Span,
 }
 
+impl RatLit {
+    /// Returns the GCD-reduced `(num, den)` representation with `0 / d -> (0, 1)`.
+    pub const fn normalized_parts(&self) -> (i64, u64) {
+        if self.num == 0 {
+            return (0, 1);
+        }
+        let den = if self.den == 0 { 1 } else { self.den };
+        let abs_num = self.num.unsigned_abs() as u128;
+        let g = crate::checker::gcd_u128(abs_num, den as u128);
+        let norm_abs = (abs_num / g) as u64;
+        let norm_den = (den as u128 / g) as u64;
+        let norm_num = if self.num < 0 {
+            0u64.wrapping_sub(norm_abs) as i64
+        } else {
+            norm_abs as i64
+        };
+        (norm_num, norm_den)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HyperBody {
     ForallRuns {
@@ -872,8 +892,8 @@ pub enum DurationUnit {
 }
 
 impl DurationUnit {
-    pub const fn to_ns(self, val: u64) -> u64 {
-        let mul = match self {
+    pub const fn to_ns(self, val: u64) -> Option<u64> {
+        let mul: u64 = match self {
             Self::Ns => 1,
             Self::Us => 1_000,
             Self::Ms => 1_000_000,
@@ -882,18 +902,18 @@ impl DurationUnit {
             Self::Hours => 3_600_000_000_000,
             Self::Days => 86_400_000_000_000,
         };
-        val.saturating_mul(mul)
+        val.checked_mul(mul)
     }
 
-    pub const fn to_secs(self, val: u64) -> u64 {
+    pub const fn to_secs(self, val: u64) -> Option<u64> {
         match self {
-            Self::Ns => val / 1_000_000_000,
-            Self::Us => val / 1_000_000,
-            Self::Ms => val / 1_000,
-            Self::Sec => val,
-            Self::Min => val.saturating_mul(60),
-            Self::Hours => val.saturating_mul(3_600),
-            Self::Days => val.saturating_mul(86_400),
+            Self::Ns => Some(val / 1_000_000_000),
+            Self::Us => Some(val / 1_000_000),
+            Self::Ms => Some(val / 1_000),
+            Self::Sec => Some(val),
+            Self::Min => val.checked_mul(60),
+            Self::Hours => val.checked_mul(3_600),
+            Self::Days => val.checked_mul(86_400),
         }
     }
 
@@ -920,15 +940,15 @@ pub enum SizeUnit {
 }
 
 impl SizeUnit {
-    pub const fn to_bytes(self, val: u64) -> u64 {
-        let mul = match self {
+    pub const fn to_bytes(self, val: u64) -> Option<u64> {
+        let mul: u64 = match self {
             Self::B => 1,
             Self::KiB => 1024,
             Self::MiB => 1024 * 1024,
             Self::GiB => 1024 * 1024 * 1024,
             Self::TiB => 1024 * 1024 * 1024 * 1024,
         };
-        val.saturating_mul(mul)
+        val.checked_mul(mul)
     }
 
     pub const fn as_str(self) -> &'static str {
@@ -949,11 +969,11 @@ pub struct DurationLit {
 }
 
 impl DurationLit {
-    pub const fn to_ns(self) -> u64 {
+    pub const fn to_ns(self) -> Option<u64> {
         self.unit.to_ns(self.value)
     }
 
-    pub const fn to_secs(self) -> u64 {
+    pub const fn to_secs(self) -> Option<u64> {
         self.unit.to_secs(self.value)
     }
 }
@@ -965,7 +985,7 @@ pub struct SizeLit {
 }
 
 impl SizeLit {
-    pub const fn to_bytes(self) -> u64 {
+    pub const fn to_bytes(self) -> Option<u64> {
         self.unit.to_bytes(self.value)
     }
 }
@@ -1126,7 +1146,6 @@ impl DeployBlock {
             || !self.requires.is_empty()
             || self.topology.is_some()
             || self.telemetry.is_some()
-            || !self.labels.is_empty()
             || self.budgets.iter().any(BudgetClause::is_v3_plus)
     }
 }
@@ -1540,10 +1559,35 @@ impl TypeExpr {
         }
     }
 
+    /// Returns `true` if this type or any nested container element is syntactically `linear`.
+    pub fn contains_linear(&self) -> bool {
+        match self {
+            Self::Graded { linear, inner, .. } => *linear || inner.node.contains_linear(),
+            Self::Array { elem, .. }
+            | Self::Set { elem, .. }
+            | Self::Chan { elem } => elem.node.contains_linear(),
+            Self::Map { key, val, .. } => key.node.contains_linear() || val.node.contains_linear(),
+            Self::Option { inner } | Self::Dist { inner } => inner.node.contains_linear(),
+            Self::Result { ok, err } => {
+                ok.node.contains_linear()
+                    || err.as_ref().is_some_and(|e| e.node.contains_linear())
+            }
+            _ => false,
+        }
+    }
+
     pub fn is_secret(&self) -> bool {
         match self {
             Self::Graded { secrecy, inner, .. } => {
                 *secrecy == Some(Secrecy::Secret) || inner.node.is_secret()
+            }
+            Self::Array { elem, .. }
+            | Self::Set { elem, .. }
+            | Self::Chan { elem } => elem.node.is_secret(),
+            Self::Map { key, val, .. } => key.node.is_secret() || val.node.is_secret(),
+            Self::Option { inner } | Self::Dist { inner } => inner.node.is_secret(),
+            Self::Result { ok, err } => {
+                ok.node.is_secret() || err.as_ref().is_some_and(|e| e.node.is_secret())
             }
             _ => false,
         }
