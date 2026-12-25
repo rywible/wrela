@@ -1,0 +1,32 @@
+# Wrela v2 custom stateful machine: deterministic token-bucket rate limiter.
+# Exercises durable vs ephemeral state, if-then-else overflow-safe refill, and inductive invariants.
+
+machine rate_limiter {
+  label "Deterministic token bucket with durable tokens and ephemeral monotonic clock"
+  param cap : U64 = 100
+
+  state durable tokens : U64 = 100
+  state ephemeral last_tick : U64 = 0
+
+  invariant tokens <= cap
+
+  on consume(now : U64, cost : U64) -> Result<U64, Reject> {
+    require now >= last_tick
+    require cost > 0
+    require (if (now - last_tick) >= (cap - tokens) then cap else tokens + (now - last_tick)) >= cost
+    next tokens = (if (now - last_tick) >= (cap - tokens) then cap else tokens + (now - last_tick)) - cost
+    next last_tick = now
+    reply ok(tokens)
+  }
+
+  on refill(now : U64) -> Result<U64, Reject> {
+    require now >= last_tick
+    next tokens = if (now - last_tick) >= (cap - tokens) then cap else tokens + (now - last_tick)
+    next last_tick = now
+    reply ok(tokens)
+  }
+}
+
+deploy rate_limiter {
+  budget steps <= 128
+}

@@ -1,0 +1,12 @@
+# Wrela v2 pure open-world specification: modular 64-bit dot product of two arrays.
+# Exercises multi-array inputs, equal-length `require`, and `sum(j in lo..hi: expr)`.
+
+spec dot_product {
+  label "Compute the modular 64-bit inner product of two equal-length arrays"
+  input a : Array<U64>[1..512]
+  input b : Array<U64>[1..512]
+  output total : U64
+  require len(a) == len(b)
+  ensure total == sum(j in 0..len(a): a[j] * b[j])
+  budget steps <= 16 * len(a) + 24
+}

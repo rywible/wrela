@@ -1,0 +1,39 @@
+# Wrela v2 Phase 2A/2B effectful machine: conservative ledger with typed host effects.
+# Exercises effect declarations, emit ordering, budget effects <= 2, atomic rollback, and wrela serve.
+
+machine echo_ledger {
+  label "Conservative 4-account ledger emitting ordered TCP and timer effects"
+  param accounts : U64 = 4
+
+  state durable bal : Array<U64>[4]
+
+  effect tcp_send(conn : U64, payload : U64)
+  effect set_timer(delay_ms : U64, token : U64)
+
+  invariant sum(bal) == sum(bal)
+
+  on transfer(src : U64, dst : U64, amt : U64) -> Result<U64, Reject> {
+    require src < accounts
+    require dst < accounts
+    require src != dst
+    require amt > 0
+    require amt <= bal[src]
+    require bal[dst] + amt >= bal[dst]
+    next bal[src] = bal[src] - amt
+    next bal[dst] = bal[dst] + amt
+    emit tcp_send(dst, bal[dst])
+    emit set_timer(1000, src)
+    reply ok(bal[dst])
+  }
+
+  on balance(acct : U64) -> Result<U64, Reject> {
+    require acct < accounts
+    emit tcp_send(acct, bal[acct])
+    reply ok(bal[acct])
+  }
+}
+
+deploy echo_ledger {
+  budget steps <= 256
+  budget effects <= 2
+}

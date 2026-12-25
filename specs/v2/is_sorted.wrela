@@ -1,0 +1,11 @@
+# Wrela v2 pure open-world specification: check whether an array is non-decreasing.
+# Also exercises contextual `ok` as an ordinary output identifier.
+
+spec is_sorted {
+  label "Return 1 if xs is sorted in non-decreasing unsigned order, otherwise 0"
+  input xs : Array<U64>[1..1024]
+  output ok : U64
+  ensure ok <= 1
+  ensure (ok == 1) <-> (forall i in 0..len(xs): forall j in i..len(xs): xs[i] <= xs[j])
+  budget steps <= 12 * len(xs) + 16
+}

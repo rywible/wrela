@@ -1,0 +1,80 @@
+# Wrela v2 Phase 2C/2D machine composition: atomic seat reservation + treasury payment gateway.
+# Competes Mode A (modular assume-guarantee via RelocatableContract) vs Mode B (zero-copy fused)
+# under the exact same composite BehaviorId.
+
+machine gw_seats {
+  label "Seat allocator emitting charge and refund payment requests"
+  param cap : U64 = 64
+
+  state durable taken : Bitset<64> = 0
+
+  effect charge(buyer : U64, amount : U64)
+  effect refund(buyer : U64, amount : U64)
+
+  invariant popcount(taken) <= cap
+
+  on reserve(buyer : U64) -> Result<U64, Reject> {
+    pick s in 0..cap where !bit(taken, s) tie smallest
+    next taken = set_bit(taken, s)
+    emit charge(buyer, 10)
+    reply ok(s)
+  }
+
+  on release(s : U64, buyer : U64) -> Result<Unit, Reject> {
+    require s < cap
+    require bit(taken, s)
+    next taken = clear_bit(taken, s)
+    emit refund(buyer, 10)
+    reply ok(())
+  }
+}
+
+machine gw_ledger {
+  label "Treasury ledger settling buyer charges and refunds against account 1"
+  param accounts : U64 = 4
+
+  state durable bal : Array<U64>[4]
+
+  effect receipt(acct : U64, new_bal : U64)
+
+  on debit_to_treasury(buyer : U64, amt : U64) -> Result<U64, Reject> {
+    require buyer < accounts
+    require buyer != 1
+    require amt <= bal[buyer]
+    require bal[1] + amt >= bal[1]
+    next bal[buyer] = bal[buyer] - amt
+    next bal[1] = bal[1] + amt
+    emit receipt(buyer, bal[buyer])
+    reply ok(bal[buyer])
+  }
+
+  on refund_from_treasury(buyer : U64, amt : U64) -> Result<U64, Reject> {
+    require buyer < accounts
+    require buyer != 1
+    require amt <= bal[1]
+    require bal[buyer] + amt >= bal[buyer]
+    next bal[1] = bal[1] - amt
+    next bal[buyer] = bal[buyer] + amt
+    emit receipt(buyer, bal[buyer])
+    reply ok(bal[buyer])
+  }
+}
+
+compose payment_gateway {
+  label "Atomic seat booking and cancellation gateway wiring gw_seats into gw_ledger"
+  use seats : gw_seats
+  use ledger : gw_ledger
+
+  route seats.charge(buyer, amount) -> ledger.debit_to_treasury(buyer, amount)
+  route seats.refund(buyer, amount) -> ledger.refund_from_treasury(buyer, amount)
+
+  expose on book(buyer : U64) -> seats.reserve(buyer)
+  expose on cancel(s : U64, buyer : U64) -> seats.release(s, buyer)
+  expose effect ledger.receipt as payment_receipt
+
+  invariant ledger.bal[1] == popcount(seats.taken) * 10
+
+  max_hops 4
+  budget effects <= 4
+  budget steps <= 512
+}
