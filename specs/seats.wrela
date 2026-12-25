@@ -1,0 +1,28 @@
+# Declarative stateful machine: finite 64-seat bitset allocator.
+# Non-vacuity, atomic rollback on reject, and invariant preservation are automatic.
+
+machine seats {
+  label "Deterministic finite seat allocator with smallest-free tie-breaking"
+  param cap : U64 = 64
+
+  state durable taken : Bitset<64> = 0
+
+  invariant popcount(taken) <= cap
+
+  on reserve() -> Result<U64, Reject> {
+    pick s in 0..cap where !bit(taken, s) tie smallest
+    next taken = set_bit(taken, s)
+    reply ok(s)
+  }
+
+  on release(s : U64) -> Result<Unit, Reject> {
+    require s < cap
+    require bit(taken, s)
+    next taken = clear_bit(taken, s)
+    reply ok(())
+  }
+}
+
+deploy seats {
+  budget steps <= 128
+}

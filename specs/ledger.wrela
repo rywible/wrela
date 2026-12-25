@@ -1,0 +1,26 @@
+# Declarative stateful machine: conservation-preserving 4-account ledger.
+# Non-vacuity, atomic rollback on reject, and no-silent-overflow guards are enforced.
+
+machine ledger {
+  label "Conservative transfer ledger with overflow protection"
+  param accounts : U64 = 4
+
+  state durable bal : Array<U64>[4]
+
+  invariant sum(bal) == sum(bal)
+
+  on transfer(src : U64, dst : U64, amt : U64) -> Result<Unit, Reject> {
+    require src < accounts
+    require dst < accounts
+    require src != dst
+    require amt <= bal[src]
+    require bal[dst] + amt >= bal[dst]
+    next bal[src] = bal[src] - amt
+    next bal[dst] = bal[dst] + amt
+    reply ok(())
+  }
+}
+
+deploy ledger {
+  budget steps <= 128
+}

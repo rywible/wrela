@@ -1,0 +1,11 @@
+# Declarative specification: membership search for a 64-bit target value.
+
+spec array_contains {
+  label "Return 1 if target occurs in xs, otherwise 0"
+  input xs : Array<U64>[1..1024]
+  input target : U64
+  output found : U64
+  ensure found <= 1
+  ensure (found == 1) <-> (exists j in 0..len(xs): xs[j] == target)
+  budget steps <= 10 * len(xs) + 10
+}

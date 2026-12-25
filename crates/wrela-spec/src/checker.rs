@@ -1587,6 +1587,16 @@ fn lower_pure_spec(
                 }
             if output.1 == Type::U64 {
                 if explicit_tie.is_none()
+                    && let Some(op) = match_contains_u64(&conjuncts, arr, scalar, output.0) {
+                        return Ok(Some(LoweredSpec::Pure {
+                            name: spec.name.node.clone(),
+                            min_len,
+                            max_len,
+                            task: PureTask::Contains(op),
+                            budget,
+                        }));
+                    }
+                if explicit_tie.is_none()
                     && let Some(op) = match_count_pred(&conjuncts, arr, scalar, output.0) {
                         return Ok(Some(LoweredSpec::Pure {
                             name: spec.name.node.clone(),
@@ -1819,6 +1829,69 @@ fn match_forall_not_over_range(
         },
         _ => None,
     }
+}
+
+fn is_var_eq_u64(expr: &Expr, name: &str, val: u64) -> bool {
+    matches!(
+        expr,
+        Expr::Binary { op: BinOp::Eq, lhs, rhs }
+            if (is_var(&lhs.node, name) && matches!(rhs.node, Expr::Int(v) if v == val))
+                || (is_var(&rhs.node, name) && matches!(lhs.node, Expr::Int(v) if v == val))
+    )
+}
+
+fn is_bool_u64_bound(expr: &Expr, name: &str) -> bool {
+    if matches!(
+        is_var_cmp(expr, |e| is_var(e, name), |e| matches!(e, Expr::Int(1))),
+        Some(CmpOp::Le)
+    ) || matches!(
+        is_var_cmp(expr, |e| is_var(e, name), |e| matches!(e, Expr::Int(2))),
+        Some(CmpOp::Lt)
+    ) {
+        return true;
+    }
+    matches!(
+        expr,
+        Expr::Binary { op: BinOp::Or, lhs, rhs }
+            if (is_var_eq_u64(&lhs.node, name, 0) && is_var_eq_u64(&rhs.node, name, 1))
+                || (is_var_eq_u64(&lhs.node, name, 1) && is_var_eq_u64(&rhs.node, name, 0))
+    )
+}
+
+fn match_contains_u64(
+    conjuncts: &[&Spanned<Expr>],
+    arr: &str,
+    scalar: &str,
+    out: &str,
+) -> Option<CmpOp> {
+    if conjuncts.len() != 2 {
+        return None;
+    }
+    let mut has_bound = false;
+    let mut matched_op = None;
+    for c in conjuncts {
+        if is_bool_u64_bound(&c.node, out) {
+            has_bound = true;
+            continue;
+        }
+        if let Expr::Binary {
+            op: BinOp::Iff | BinOp::Eq,
+            lhs,
+            rhs,
+        } = &c.node
+        {
+            if is_var_eq_u64(&lhs.node, out, 1) {
+                matched_op = match_exists_over_full_array(&rhs.node, arr, scalar);
+            } else if is_var_eq_u64(&rhs.node, out, 1) {
+                matched_op = match_exists_over_full_array(&lhs.node, arr, scalar);
+            } else if is_var_eq_u64(&lhs.node, out, 0) {
+                matched_op = match_forall_not_over_range(&rhs.node, arr, scalar, |e| is_len(e, arr));
+            } else if is_var_eq_u64(&rhs.node, out, 0) {
+                matched_op = match_forall_not_over_range(&lhs.node, arr, scalar, |e| is_len(e, arr));
+            }
+        }
+    }
+    if has_bound { matched_op } else { None }
 }
 
 fn match_contains(conjuncts: &[&Spanned<Expr>], arr: &str, scalar: &str, out: &str) -> Option<CmpOp> {

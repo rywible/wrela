@@ -1,0 +1,11 @@
+# Declarative specification: unsigned 64-bit argmax over a bounded array.
+
+spec search_argmax {
+  label "Find the smallest index holding the maximum unsigned 64-bit element"
+  input xs : Array<U64>[1..1024]
+  output idx : U64
+  ensure idx < len(xs)
+  ensure forall j in 0..len(xs): xs[j] <= xs[idx]
+  tie smallest_index
+  budget steps <= 10 * len(xs) + 10
+}

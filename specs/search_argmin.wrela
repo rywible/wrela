@@ -1,0 +1,12 @@
+# Declarative specification: unsigned 64-bit argmin over a bounded array.
+# Specifies what output is valid, with no algorithm, loop, or memory layout.
+
+spec search_argmin {
+  label "Find the smallest index holding the minimum unsigned 64-bit element"
+  input xs : Array<U64>[1..1024]
+  output idx : U64
+  ensure idx < len(xs)
+  ensure forall j in 0..len(xs): xs[idx] <= xs[j]
+  tie smallest_index
+  budget steps <= 10 * len(xs) + 10
+}
