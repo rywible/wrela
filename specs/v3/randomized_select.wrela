@@ -1,0 +1,29 @@
+# Wrela v3 Core #7 specification: randomized k-th order statistic selection.
+# Uses pure entropy-tape semantics (`entropy rng : Entropy`) with exact Las Vegas
+# order-statistic correctness and expected linear step budget strictly in `deploy`.
+
+spec randomized_select {
+  label "Find the exact k-th smallest element of xs using an independent entropy tape"
+
+  input xs : Array<U64>[1..1024]
+  input k : U64
+  entropy rng : Entropy
+  output val : U64
+
+  require k < len(xs)
+
+  ensure exists idx in 0..len(xs): xs[idx] == val
+  ensure count(i in 0..len(xs): xs[i] < val) <= k
+  ensure count(i in 0..len(xs): xs[i] <= val) > k
+  ensure prob(
+    (exists idx in 0..len(xs): xs[idx] == val)
+    && (count(i in 0..len(xs): xs[i] < val) <= k)
+    && (count(i in 0..len(xs): xs[i] <= val) > k)
+  ) >= 1 / 1
+}
+
+deploy randomized_select {
+  budget expected_steps <= 12 * len(xs) + 32
+  budget steps <= 4 * len(xs) * len(xs) + 64
+  target(rv64ima_zkr)
+}

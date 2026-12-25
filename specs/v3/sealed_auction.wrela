@@ -1,0 +1,48 @@
+# Wrela v3 Core #3 + Core #4 + Core #6 reference specification: SealedAuction.
+# Exercises secret bids, explicit declassification of argmax(bids) on close(),
+# 2-run constant-time non-interference, 1-step self-stabilization, and deploy telemetry.
+
+machine SealedAuction {
+  label "Sealed-bid auction with secret bids, close-only winner declassification, and 1-step recovery"
+
+  state durable bids : Map<U64, U64> secret
+  state durable closed : Bool = false
+  state durable winner : U64 = 0
+
+  recover within 1 steps
+
+  invariant (!closed) -> (winner == 0)
+
+  hyper "constant-time non-interference modulo close() winner declassification"
+    forall run1, run2:
+      (run1.public_inputs == run2.public_inputs && run1.declassified == run2.declassified)
+      -> (run1.public_outputs == run2.public_outputs
+          && run1.branch_trace == run2.branch_trace
+          && run1.mem_trace == run2.mem_trace
+          && run1.cost == run2.cost)
+
+  on bid(user : U64, amount : U64 secret) -> Result<Unit, Reject> {
+    require !closed
+    next bids[user] = amount
+    reply ok(())
+  }
+
+  on close() -> Result<U64, Reject> {
+    require !closed
+    declassify argmax(bids)
+    next closed = true
+    next winner = argmax(bids)
+    reply ok(winner)
+  }
+}
+
+deploy SealedAuction {
+  budget steps <= 256
+  target(rv64im_zbb)
+  telemetry {
+    retention = 7 days
+    max_size = 2 GiB
+    replays = on_divergence_or_reject
+    sink = local_ring
+  }
+}

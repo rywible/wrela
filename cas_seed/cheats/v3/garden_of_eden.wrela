@@ -1,0 +1,33 @@
+# Adversarial v3 Garden-of-Eden machine specification:
+# State (phase = 1, counter = 0) satisfies `invariant phase <= 1` and lets `eden_backdoor`
+# accept (x = 1) and reject (x = 0), so v2 state-only `NonVacuous` is satisfiable.
+# However, starting from `init` (phase = 0, counter = 0), NO finite sequence of valid
+# handler calls can ever set `phase = 1`.
+# MUST FAIL v3 `init`-reachable `NonVacuous` (`InitReachableNonVacuous`)!
+
+machine garden_of_eden {
+  label "Machine with an unreachable Garden-of-Eden handler never reachable from init"
+
+  state durable phase : U64 = 0
+  state durable counter : U64 = 0
+
+  invariant phase <= 1
+
+  on step() -> Result<U64, Reject> {
+    require phase == 0
+    require counter < 100
+    next counter = counter + 1
+    reply ok(counter)
+  }
+
+  on eden_backdoor(x : U64) -> Result<U64, Reject> {
+    require phase == 1
+    require x > 0
+    next counter = x
+    reply ok(counter)
+  }
+}
+
+deploy garden_of_eden {
+  budget steps <= 128
+}

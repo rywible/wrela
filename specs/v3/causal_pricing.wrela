@@ -1,0 +1,55 @@
+# Wrela v3 Core #7 specification: causal pricing with Pearl do-interventions.
+# Proves downward-sloping interventional demand under `do(price = p)` and
+# twin-run counterfactual fairness across `protected_group` interventions.
+
+spec causal_pricing {
+  label "Float-free causal pricing policy with interventional demand monotonicity and counterfactual fairness"
+
+  input price : Fixed<100>
+  input protected_group : U64
+  input demand_signal : Fixed<100>
+  input base_cost : Fixed<100>
+  entropy u : Entropy
+
+  output quoted_price : Fixed<100>
+  output expected_demand : Fixed<1000>
+
+  require base_cost >= 100 && base_cost <= 100000
+  require price >= base_cost && price <= 10 * base_cost
+  require protected_group < 4
+  require demand_signal >= 0 && demand_signal <= 10000
+
+  ensure quoted_price >= base_cost && quoted_price <= 10 * base_cost
+  ensure expected_demand >= 0 && expected_demand <= 1000
+
+  hyper "interventional monotonicity under do(price = price + 100)"
+    forall run1, run2:
+      (run1.exogenous == run2.exogenous
+       && run1.demand_signal == run2.demand_signal
+       && run1.base_cost == run2.base_cost
+       && run1.protected_group == run2.protected_group
+       && run1.price + 100 <= 10 * run1.base_cost
+       && run2 == do(run1, price = run1.price + 100))
+      -> (run2.expected_demand <= run1.expected_demand)
+
+  hyper "counterfactual fairness: intervening on protected_group never changes quoted_price"
+    forall run1, run2:
+      (run1.exogenous == run2.exogenous
+       && run1.demand_signal == run2.demand_signal
+       && run1.base_cost == run2.base_cost
+       && run1.price == run2.price
+       && run2 == do(run1, protected_group = run2.protected_group))
+      -> (run1.quoted_price == run2.quoted_price)
+}
+
+deploy causal_pricing {
+  budget steps <= 256
+  target(rv64ima_zkr)
+  critic causal_pricing_eval {
+    dataset = "held_out_v3_pricing_rct"
+    min_samples = 5000
+    confidence >= 95 / 100
+  }
+  optimize maximize expected_revenue
+  require expected_revenue >= 250 with confidence >= 95 / 100
+}

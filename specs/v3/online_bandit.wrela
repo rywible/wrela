@@ -1,0 +1,55 @@
+# Wrela v3 online-learning stateful machine specification.
+# Proves [PROVED] durable weight boundedness, step-cap non-divergence, and pull conservation
+# under every `on observe(...)` update, while optimizing empirical regret strictly in `deploy` ([CRITIC]).
+
+machine online_bandit {
+  label "4-arm float-free online bandit with proved weight bounds and non-divergent updates"
+
+  param arms : U64 = 4
+  param min_weight : I64 = -10000
+  param max_weight : I64 = 10000
+  param step_cap : I64 = 100
+  param max_pulls : U64 = 1000000000
+
+  entropy rng : Entropy
+
+  state durable weights : Array<Fixed<1000>>[4] = [0, 0, 0, 0]
+  state durable pulls : Array<U64>[4] = [0, 0, 0, 0]
+  state durable total_pulls : U64 = 0
+
+  invariant forall a in 0..arms: weights[a] >= min_weight && weights[a] <= max_weight
+  invariant total_pulls == sum(a in 0..arms: pulls[a])
+  invariant total_pulls <= max_pulls
+
+  on select(ctx_id : U64) -> Result<U64, Reject> {
+    label "Choose an arm index in 0..arms using current durable weights and entropy"
+    require ctx_id > 0
+    require total_pulls < max_pulls
+    pick a in 0..arms where weights[a] >= min_weight tie any
+    reply ok(a)
+  }
+
+  on observe(arm : U64, reward : Fixed<1000>) -> Result<Fixed<1000>, Reject> {
+    label "Update durable weight for observed arm with clamped step size preventing divergence"
+    require arm < arms
+    require reward >= 0 && reward <= 1000
+    require total_pulls < max_pulls
+    let step = clamp((reward - weights[arm]) / 10, -step_cap, step_cap)
+    next weights[arm] = clamp(weights[arm] + step, min_weight, max_weight)
+    next pulls[arm] = pulls[arm] + 1
+    next total_pulls = total_pulls + 1
+    reply ok(weights[arm])
+  }
+}
+
+deploy online_bandit {
+  budget steps <= 256
+  target(rv64ima_zkr)
+  critic bandit_regret_gate {
+    dataset = "held_out_v3_bandit_stream"
+    min_samples = 5000
+    confidence >= 95 / 100
+  }
+  optimize minimize regret
+  require regret <= 150 with confidence >= 95 / 100
+}

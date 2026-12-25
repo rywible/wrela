@@ -1,0 +1,25 @@
+# Adversarial v3 subtly contradictory specification (pigeonhole unsat core):
+# Passes trivial syntax checks and static single-clause dead-guard checks because
+# every individual clause is easily satisfiable on its own.
+# Together, `limit == 2`, `forall i in 0..4: ys[i] <= limit` (only 3 distinct values {0, 1, 2}),
+# and `forall i in 0..3: ys[i] < ys[i + 1]` (4 strictly increasing values requiring ys[3] >= 3)
+# form a minimal 3-clause unsat core.
+# `wrela lint-spec` MUST extract this 3-clause unsat core via Z3, and
+# `wrela refute` MUST admit a 6-kernel-verified `SpecImpossible` proof!
+
+spec impossible_pigeonhole {
+  label "Subtly unsatisfiable 4-element strictly increasing sequence bounded by 2"
+
+  input limit : U64
+  output ys : Array<U64>[4..4]
+
+  require limit == 2
+
+  ensure forall i in 0..len(ys): ys[i] <= limit
+  ensure forall i in 0..3: ys[i] < ys[i + 1]
+  ensure ys[0] + ys[1] + ys[2] + ys[3] <= 100
+}
+
+deploy impossible_pigeonhole {
+  budget steps <= 128
+}

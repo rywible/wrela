@@ -1,0 +1,60 @@
+# Wrela v3 domain vocabulary: PostgreSQL transactional service boundary.
+# Models parameterized, injection-free SQL ports and explicit [ASSUMED]
+# external database commit, deadlock, and ambiguous-timeout contracts.
+
+vocab Postgres {
+  label "PostgreSQL transactional port vocabulary with explicit [ASSUMED] failure semantics"
+
+  enum PgCommitOutcome {
+    Committed,
+    Deadlocked,
+    TimeoutAmbiguous
+  }
+
+  struct PgRow {
+    key : U64,
+    val : U64
+  }
+
+  extern port pg_db {
+    label "Parameterized PostgreSQL transaction port"
+
+    effect pg_begin(tx_id : U64)
+    effect pg_upsert_if_absent(tx_id : U64, dedup_key : U64, payload : U64)
+    effect pg_commit(tx_id : U64)
+    effect pg_rollback(tx_id : U64)
+
+    event pg_commit_result(tx_id : U64, outcome : PgCommitOutcome)
+
+    assume "every pg_commit(tx_id) eventually returns a commit outcome":
+      forall tx in 1..1000000:
+        always(
+          pg_commit(tx) -> eventually(
+            pg_commit_result(tx, PgCommitOutcome::Committed)
+            || pg_commit_result(tx, PgCommitOutcome::Deadlocked)
+            || pg_commit_result(tx, PgCommitOutcome::TimeoutAmbiguous)
+          )
+        )
+
+    assume "Committed outcome guarantees durable persistence before callback":
+      forall tx in 1..1000000:
+        always(
+          pg_commit_result(tx, PgCommitOutcome::Committed)
+          -> happens_before(pg_commit(tx), pg_commit_result(tx, PgCommitOutcome::Committed))
+        )
+
+    assume "Deadlocked outcome rolls back all writes of tx_id with zero durable effect":
+      forall tx in 1..1000000:
+        always(
+          pg_commit_result(tx, PgCommitOutcome::Deadlocked)
+          -> !pg_commit_result(tx, PgCommitOutcome::Committed)
+        )
+
+    assume "TimeoutAmbiguous may have durably committed or rolled back, requiring idempotent upsert":
+      forall tx in 1..1000000:
+        always(
+          pg_commit_result(tx, PgCommitOutcome::TimeoutAmbiguous)
+          -> happens_before(pg_commit(tx), pg_commit_result(tx, PgCommitOutcome::TimeoutAmbiguous))
+        )
+  }
+}

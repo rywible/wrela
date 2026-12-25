@@ -1,0 +1,47 @@
+# Wrela v3 Core #1 productive coinductive stream specification: DBSP running sum.
+# Emits incremental keyed running-sum chunks with change-proportional step budget `len(delta)`
+# independent of total stream history length.
+
+struct DeltaEntry {
+  key : U64,
+  diff : I64
+}
+
+stream dbsp_running_sum {
+  label "Productive incremental running sum over keyed integer delta chunks"
+
+  param buckets : U64 = 64
+  param max_diff : I64 = 1000000
+  param max_total : I64 = 1000000000000
+
+  state durable totals : Array<I64>[64]
+
+  input delta : Array<DeltaEntry>[1..256]
+  output out : Array<DeltaEntry>[1..256]
+
+  invariant forall k in 0..buckets: abs(totals[k]) <= max_total
+
+  on chunk(delta : Array<DeltaEntry>[1..256]) -> Array<DeltaEntry>[1..256] {
+    require forall i in 0..len(delta): delta[i].key < buckets
+    require forall i in 0..len(delta): abs(delta[i].diff) <= max_diff
+    require forall k in 0..buckets:
+      abs(old(totals[k]) + sum(i in 0..len(delta): if delta[i].key == k then delta[i].diff else 0)) <= max_total
+    ensure len(out) == len(delta)
+    ensure forall i in 0..len(delta): out[i].key == delta[i].key
+    ensure forall i in 0..len(delta):
+      out[i].diff == old(totals[delta[i].key])
+        + sum(j in 0..i + 1: if delta[j].key == delta[i].key then delta[j].diff else 0)
+    ensure forall k in 0..buckets:
+      totals[k] == old(totals[k])
+        + sum(i in 0..len(delta): if delta[i].key == k then delta[i].diff else 0)
+    reply out
+  }
+
+  within 32 * len(delta) + 64 steps
+}
+
+deploy dbsp_running_sum {
+  budget steps <= 16 * len(delta) + 32
+  budget len(delta) <= 256
+  target(rv64im_zbb)
+}

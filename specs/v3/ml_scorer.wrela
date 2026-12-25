@@ -1,0 +1,35 @@
+# Wrela v3 float-free quantized ML inference specification.
+# Hard [PROVED] bounds and 2-run Lipschitz robustness live in `spec` (`BehaviorId`);
+# empirical cross-entropy optimization and held-out statistical gates live strictly in `deploy` (`DeployId`).
+
+spec ml_scorer {
+  label "Quantized Fixed<1000> binary scorer with proved calibration range and Lipschitz stability"
+
+  input features : Array<Fixed<1000>>[1..64]
+  output score : Fixed<1000>
+  output decision : U64
+
+  require forall i in 0..len(features): features[i] >= -10000 && features[i] <= 10000
+
+  ensure score >= 0 && score <= 1000
+  ensure decision <= 1
+  ensure (decision == 1) <-> (score >= 500)
+
+  hyper "Lipschitz stability under bounded feature perturbations"
+    forall run1, run2:
+      (len(run1.features) == len(run2.features)
+       && (forall i in 0..len(run1.features): abs(run1.features[i] - run2.features[i]) <= 10))
+      -> (abs(run1.score - run2.score) <= 50)
+}
+
+deploy ml_scorer {
+  budget steps <= 32 * len(features) + 128
+  target(rv64imv)
+  critic held_out_scoring_gate {
+    dataset = "held_out_v3_scorer_eval"
+    min_samples = 10000
+    confidence >= 99 / 100
+  }
+  optimize minimize cross_entropy_milli_bits
+  require cross_entropy_milli_bits <= 450 with confidence >= 99 / 100
+}

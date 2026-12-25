@@ -1,0 +1,25 @@
+# Adversarial v3 non-productive stream specification:
+# Declares `within unbounded steps` (vacuous/unbounded per-chunk step budget),
+# allowing a stream to spin indefinitely without emitting the next output chunk.
+# MUST FAIL Core #1 `ProductiveStream` (`within B steps` requires a finite positive bound)!
+
+stream non_productive_stream {
+  label "Non-productive stream with unbounded per-chunk step horizon"
+
+  state durable acc : U64 = 0
+
+  input delta : Array<U64>[1..64]
+  output out : U64
+
+  on chunk(delta : Array<U64>[1..64]) -> U64 {
+    next acc = old(acc) + sum(i in 0..len(delta): delta[i])
+    ensure out == acc
+    reply out
+  }
+
+  within unbounded steps
+}
+
+deploy non_productive_stream {
+  budget steps <= 0
+}
