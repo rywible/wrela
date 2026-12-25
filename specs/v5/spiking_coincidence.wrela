@@ -1,0 +1,90 @@
+# Wrela v5+ specification: event-driven LIF spiking coincidence detector.
+# Pure exact Fixed<1024> neuromorphic dynamics (zero IEEE-754 floats):
+# - Single isolated input spike (weight 640/1024 < 1024/1024) never fires alone.
+# - Coincident spikes on channels 0 and 1 within 1 tick exceed threshold and emit a spike.
+# - Enforces an absolute refractory period guaranteeing a strict firing-rate upper bound
+#   over every sliding 100-tick window.
+
+param V_THRESHOLD : Fixed<1024> = 1024
+param WEIGHT_CH0 : Fixed<1024> = 640
+param WEIGHT_CH1 : Fixed<1024> = 640
+param LEAK_NUM : U64 = 3
+param LEAK_DEN : U64 = 4
+param REFRACTORY_TICKS : U64 = 10
+param WINDOW_TICKS : U64 = 100
+param MAX_WINDOW_SPIKES : U64 = 10
+
+def apply_exact_leak(v : Fixed<1024>, dt : U64) -> Fixed<1024> =
+  if dt == 0 then v
+  else if dt == 1 then (v * LEAK_NUM) / LEAK_DEN
+  else if dt == 2 then (v * 9) / 16
+  else if dt == 3 then (v * 27) / 64
+  else if dt == 4 then (v * 81) / 256
+  else 0
+
+machine spiking_coincidence {
+  label "Event-driven exact Fixed<1024> LIF coincidence neuron with bounded firing rate"
+
+  state durable membrane_v : Fixed<1024> = 0
+  state durable last_event_ts : U64 = 0
+  state durable refract_until : U64 = 0
+  state durable recent_spikes : Array<U64>[10]
+  state durable total_fired : U64 = 0
+
+  effect emit_spike(timestamp : U64, post_reset_v : Fixed<1024>)
+
+  # Sub-threshold membrane invariant after every event step.
+  invariant membrane_v >= 0 && membrane_v < V_THRESHOLD
+
+  # Bounded firing-rate invariant: refractory period separates any two recorded spikes
+  # by at least REFRACTORY_TICKS, capping firing to <= 10 spikes per 100 ticks.
+  invariant forall i in 0..MAX_WINDOW_SPIKES:
+              forall j in 0..MAX_WINDOW_SPIKES:
+                (i != j && recent_spikes[i] > 0 && recent_spikes[j] > 0) ->
+                  abs(to_i64(recent_spikes[i]) - to_i64(recent_spikes[j])) >= to_i64(REFRACTORY_TICKS)
+
+  invariant count(i in 0..MAX_WINDOW_SPIKES:
+              recent_spikes[i] > 0 && last_event_ts < recent_spikes[i] + WINDOW_TICKS)
+            <= MAX_WINDOW_SPIKES
+
+  on spike_in(channel : U64, ts : U64) -> Result<Bool, Reject> {
+    label "Process an incoming synaptic spike event and fire iff coincidence crosses threshold"
+    require channel <= 1
+    require ts >= last_event_ts
+    require total_fired < 18446744073709551615
+
+    let dt = ts - last_event_ts in
+    let decayed_v = apply_exact_leak(membrane_v, dt) in
+    let weight = if channel == 0 then WEIGHT_CH0 else WEIGHT_CH1 in
+
+    if ts < refract_until then {
+      # Inside absolute refractory period: ignore input, keep membrane clamped at rest.
+      next membrane_v = 0
+      next last_event_ts = ts
+      reply ok(false)
+    } else if decayed_v + weight >= V_THRESHOLD then {
+      # Coincidence threshold reached: fire output spike, reset membrane, enter refractory.
+      let slot = total_fired % MAX_WINDOW_SPIKES in
+      next membrane_v = 0
+      next last_event_ts = ts
+      next refract_until = ts + REFRACTORY_TICKS
+      next recent_spikes[slot] = ts
+      next total_fired = total_fired + 1
+      emit emit_spike(ts, 0)
+      reply ok(true)
+    } else {
+      # Sub-threshold integration: retain decayed + weighted membrane potential.
+      next membrane_v = decayed_v + weight
+      next last_event_ts = ts
+      reply ok(false)
+    }
+  }
+}
+
+deploy spiking_coincidence {
+  label "Event-driven neuromorphic LIF deployment with 50 us event latency bound"
+  target neuromorphic_event_lif
+  require event_latency <= 50 us
+  budget steps <= 128
+  budget effects <= 1
+}

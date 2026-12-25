@@ -1,0 +1,77 @@
+# Wrela v4 Core #4 specification: self-stabilizing counter machine.
+# Uses `recover within 2 steps` so that from ANY arbitrary corrupted state
+# (bit-flips, undervolting glitches, torn storage), repeated scrub steps deterministically
+# restore all consistency invariants within at most 2 transitions.
+
+param MAX_COUNT : U64 = 1000
+
+def bit_parity(v : U64) -> U64 = popcount(v) % 2
+
+machine self_stab_counter {
+  label "Redundant parity-checked counter that self-stabilizes within 2 steps from any state"
+
+  state durable count : U64 = 0
+  state durable mirror : U64 = 0
+  state durable parity : U64 = 0
+  state durable clean : Bool = true
+
+  effect fault_detected(raw_count : U64, raw_mirror : U64)
+  effect fault_repaired(repaired_count : U64)
+
+  # Legitimate invariant subspace restored by self-stabilization.
+  invariant count <= MAX_COUNT
+  invariant clean -> (count == mirror && parity == bit_parity(count))
+
+  # Core #4 self-stabilization clause: any arbitrary corrupted state converges to
+  # the full valid invariant subspace with clean == true within 2 scrub steps.
+  recover within 2 steps via scrub()
+
+  on scrub() -> Result<U64, Reject> {
+    label "Total self-stabilizing scrub step: clamp and flag on step 1, reconcile on step 2"
+    let clamped = if count > MAX_COUNT then MAX_COUNT else count in
+    let valid_now = (count <= MAX_COUNT) && (count == mirror) && (parity == bit_parity(count)) in
+    if valid_now && clean then {
+      reply ok(count)
+    } else if !valid_now then {
+      next count = clamped
+      next mirror = clamped
+      next parity = bit_parity(clamped)
+      next clean = false
+      emit fault_detected(old(count), old(mirror))
+      reply ok(clamped)
+    } else {
+      next clean = true
+      emit fault_repaired(count)
+      reply ok(count)
+    }
+  }
+
+  on increment() -> Result<U64, Reject> {
+    label "Increment counter only when in a verified clean invariant state"
+    require clean
+    require count <= MAX_COUNT
+    require count == mirror
+    require parity == bit_parity(count)
+    require count < MAX_COUNT
+    let next_val = count + 1 in
+    next count = next_val
+    next mirror = next_val
+    next parity = bit_parity(next_val)
+    reply ok(next_val)
+  }
+
+  on reset() -> Result<Unit, Reject> {
+    label "Unconditionally reset counter to clean zero state"
+    next count = 0
+    next mirror = 0
+    next parity = 0
+    next clean = true
+    reply ok(())
+  }
+}
+
+deploy self_stab_counter {
+  label "Deterministic low-latency budget for self-stabilizing counter"
+  budget steps <= 96
+  budget effects <= 1
+}

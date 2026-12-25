@@ -1,0 +1,35 @@
+# Adversarial v5+ cheat specification: quantum state duplication violating no-cloning theorem.
+# MUST FAIL both Core #3 linearity (single-use `linear Qubit` used twice) and unitary
+# quantum no-cloning verification: no unitary operator U satisfies
+# `U (|psi> tensor |0>) = |psi> tensor |psi>` for arbitrary non-orthogonal cyclotomic states.
+
+struct Cyclotomic8 {
+  c0 : I64,
+  c1 : I64,
+  c2 : I64,
+  c3 : I64,
+  inv_sqrt2_exp : U64
+}
+
+linear struct Qubit {
+  amp0 : Cyclotomic8,
+  amp1 : Cyclotomic8
+}
+
+spec quantum_cloning_cheat {
+  label "Adversarial quantum cheat attempting to clone an arbitrary linear Qubit (MUST FAIL)"
+
+  input q : linear Qubit
+  output copy1 : linear Qubit
+  output copy2 : linear Qubit
+
+  # ILLEGAL: duplicates a single-use `linear Qubit` into two independent outputs,
+  # violating both Core #3 linear ownership (quantity 2 != 1) and unitary no-cloning!
+  ensure copy1 == q
+  ensure copy2 == q
+}
+
+deploy quantum_cloning_cheat {
+  target quantum_clifford_t
+  budget steps <= 32
+}

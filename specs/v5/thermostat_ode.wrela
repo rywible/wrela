@@ -1,0 +1,77 @@
+# Wrela v5+ specification: exact rational continuous hybrid ODE thermostat with barrier certificate.
+# Uses exact `Rat` / `Real` differential dynamics `d(temp)/dt = K_COOL * (T_AMB - temp) + HEAT_GAIN * u`
+# with zero IEEE-754 floats. Proves safety envelope `[18, 24]` via an exact polynomial
+# barrier certificate `B(temp) = (temp - 18) * (24 - temp) >= 0` whose Lie derivative is
+# strictly inward at both switching boundaries (`19` and `23`).
+
+param T_AMB : Rat = 15 / 1
+param T_SAFE_MIN : Rat = 18 / 1
+param T_SAFE_MAX : Rat = 24 / 1
+param T_ON_GUARD : Rat = 19 / 1
+param T_OFF_GUARD : Rat = 23 / 1
+param K_COOL : Rat = 1 / 10
+param HEAT_GAIN : Rat = 2 / 1
+param SAMPLE_DT : Rat = 1 / 4
+
+enum HeaterMode {
+  Off,
+  On
+}
+
+def heater_input(mode : HeaterMode) -> Rat =
+  if mode == On then 1 / 1 else 0 / 1
+
+def thermal_drift(temp : Real, mode : HeaterMode) -> Real =
+  K_COOL * (T_AMB - temp) + HEAT_GAIN * heater_input(mode)
+
+# Exact quadratic barrier certificate: B(temp) >= 0 iff temp is inside [18, 24].
+def safety_barrier(temp : Real) -> Real =
+  (temp - T_SAFE_MIN) * (T_SAFE_MAX - temp)
+
+machine thermostat_ode {
+  label "Hybrid continuous-plant thermostat proved safe inside [18, 24] via barrier certificate"
+
+  state durable mode : HeaterMode = Off
+  state durable temp : Real = 21 / 1
+  state ephemeral clock_sec : Rat = 0 / 1
+
+  effect set_heater_relay(enabled : Bool)
+
+  # Continuous plant differential equation holding between discrete controller ticks.
+  ode d(temp) / dt == thermal_drift(temp, mode)
+
+  # Safe thermal envelope invariant verified by barrier certificate.
+  invariant safety_barrier(temp) >= 0 / 1
+  invariant temp >= T_SAFE_MIN && temp <= T_SAFE_MAX
+
+  # Barrier Nagumo boundary conditions (strictly inward flow near both limits):
+  # At temp <= 19 with mode == On:  d(temp)/dt >= (1/10)*(15 - 19) + 2 = +16/10 > 0.
+  # At temp >= 23 with mode == Off: d(temp)/dt <= (1/10)*(15 - 23) + 0 = -8/10 < 0.
+  invariant (temp <= T_ON_GUARD) -> (mode == On && thermal_drift(temp, mode) > 0 / 1)
+  invariant (temp >= T_OFF_GUARD) -> (mode == Off && thermal_drift(temp, mode) < 0 / 1)
+
+  on sample_and_control(measured_temp : Real) -> Result<HeaterMode, Reject> {
+    label "Sample continuous temperature every 250 ms and switch heater relay with hysteresis"
+    require measured_temp >= T_SAFE_MIN
+    require measured_temp <= T_SAFE_MAX
+    require abs(measured_temp - temp) <= 1 / 4
+
+    let next_mode =
+      if measured_temp <= T_ON_GUARD then On
+      else if measured_temp >= T_OFF_GUARD then Off
+      else mode in
+
+    next temp = measured_temp
+    next mode = next_mode
+    next clock_sec = clock_sec + SAMPLE_DT
+    emit set_heater_relay(next_mode == On)
+    reply ok(next_mode)
+  }
+}
+
+deploy thermostat_ode {
+  label "Real-time 4 Hz hybrid controller deployment contract"
+  require sample_period <= 250 ms
+  budget steps <= 128
+  budget effects <= 1
+}

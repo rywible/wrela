@@ -1,0 +1,84 @@
+# Wrela v4 Hardware Security Contracts specification:
+# Combines three hardware-level guarantees in one auditable enclave machine:
+# 1. Speculative non-interference (Core #6 2-run hyperproperty against Spectre-v1 leaks)
+# 2. `persist_barrier` crash-atomic WAL durability before commit acknowledgement
+# 3. `attest(nonce)` TEE/TPM remote attestation binding silicon state to kernel_id
+
+param KEY_WORDS : U64 = 4
+param WAL_CAP : U64 = 64
+
+struct AttestReport {
+  nonce : U64,
+  kernel_measurement : U64,
+  behavior_measurement : U64,
+  quote_sig : U64
+}
+
+machine sec_hw_enclave {
+  label "Hardware-attested enclave with Spectre-safe table lookup and persist_barrier WAL"
+
+  state durable sealed_key : Array<U64>[4] secret
+  state durable wal_entries : Array<U64>[64]
+  state durable wal_durable_mask : Bitset<64> = 0
+  state durable committed_seq : U64 = 0
+  state ephemeral last_nonce : U64 = 0
+
+  effect wal_commit_ack(seq : U64, entry_hash : U64)
+  effect tee_attestation_emit(nonce : U64, quote_sig : U64)
+
+  # Crash-atomicity invariant: every acknowledged sequence number has a persisted WAL slot.
+  invariant committed_seq <= WAL_CAP
+  invariant forall i in 0..committed_seq: bit(wal_durable_mask, i)
+
+  on masked_mac(idx : U64, msg : U64) -> Result<U64, Reject> {
+    label "Speculation-hardened keyed MAC using branchless index masking (zero Spectre leak)"
+    require idx < KEY_WORDS
+    # Explicit branchless index mask ensures speculative execution never indexes out of bounds.
+    let safe_idx = mask_index(idx, KEY_WORDS) in
+    let key_word = sealed_key[safe_idx] in
+    let tag = (key_word ^ msg) * 11400714819323198485 in
+    declassify tag
+    reply ok(tag)
+  }
+
+  on append_wal_atomic(entry_hash : U64) -> Result<U64, Reject> {
+    label "Write WAL entry, execute persist_barrier, then advance committed_seq and ACK"
+    require committed_seq < WAL_CAP
+    require entry_hash != 0
+    let seq = committed_seq in
+    next wal_entries[seq] = entry_hash
+    # Mandatory hardware persistence fence before advancing commit pointer or emitting ACK.
+    persist_barrier
+    next wal_durable_mask = set_bit(wal_durable_mask, seq)
+    next committed_seq = seq + 1
+    emit wal_commit_ack(seq, entry_hash)
+    reply ok(seq)
+  }
+
+  on get_attestation(nonce : U64) -> Result<AttestReport, Reject> {
+    label "Bind live enclave kernel_id and behavior_id to a fresh challenger nonce"
+    require nonce != 0
+    require nonce != last_nonce
+    let report = attest(nonce) in
+    next last_nonce = nonce
+    emit tee_attestation_emit(nonce, report.quote_sig)
+    reply ok(report)
+  }
+}
+
+hyperproperty enclave_speculative_noninterference on sec_hw_enclave {
+  label "Speculative execution traces, cache lines, and CostVec never leak sealed_key"
+  forall run1, run2:
+    (run1.public_inputs == run2.public_inputs
+     && run1.public_state == run2.public_state) ->
+      (run1.speculative_pc_trace == run2.speculative_pc_trace
+       && run1.cache_line_trace == run2.cache_line_trace
+       && run1.cost_vec == run2.cost_vec)
+}
+
+deploy sec_hw_enclave {
+  label "Hardened RV64 enclave target with speculative barrier and persistence enforcement"
+  target rv64im_zbb_sec
+  budget steps <= 384
+  budget effects <= 2
+}

@@ -1,0 +1,79 @@
+# Wrela v5+ Core #7 specification: anonymous multiset / CRN population-protocol majority.
+# Models an ID-free unordered chemical/swarm `Bag<AgentState>` executing stochastic
+# pairwise interaction rules `A + B -> C + D` (classic 4-state exact majority protocol).
+# Conserves population size and exact net vote bias (`count(VoteA) - count(VoteB)`),
+# guaranteeing exact convergence to the strict initial majority with probability 1.
+
+param POP_SIZE : U64 = 64
+
+enum AgentState {
+  VoteA,
+  VoteB,
+  UndecidedA,
+  UndecidedB
+}
+
+def vote_bias(b : Bag<AgentState>) -> I64 =
+  to_i64(bag_count(b, VoteA)) - to_i64(bag_count(b, VoteB))
+
+def unanimous_a(b : Bag<AgentState>) -> Bool =
+  bag_count(b, VoteB) == 0 && bag_count(b, UndecidedB) == 0
+
+def unanimous_b(b : Bag<AgentState>) -> Bool =
+  bag_count(b, VoteA) == 0 && bag_count(b, UndecidedA) == 0
+
+machine crn_majority {
+  label "Anonymous 4-state CRN / population-protocol exact majority consensus over Bag<AgentState>"
+
+  state durable soup : Bag<AgentState>
+  state durable initial_bias : I64 = 0
+  state ephemeral ticks : U64 = 0
+
+  # Anonymous pairwise chemical reaction rules at uniform interaction rate 1.
+  react cancel_opposites:
+    VoteA + VoteB -> UndecidedA + UndecidedB rate 1
+
+  react persuade_to_a:
+    VoteA + UndecidedB -> VoteA + UndecidedA rate 1
+
+  react persuade_to_b:
+    VoteB + UndecidedA -> VoteB + UndecidedB rate 1
+
+  # Exact structural invariants preserved by every reaction rule.
+  invariant bag_size(soup) == POP_SIZE
+  invariant vote_bias(soup) == initial_bias
+
+  # Safety: strict initial majority never loses its decisive voters.
+  invariant (initial_bias > 0) -> (bag_count(soup, VoteA) >= 1)
+  invariant (initial_bias < 0) -> (bag_count(soup, VoteB) >= 1)
+
+  # Probabilistic liveness over uniform random-pair `entropy` scheduling.
+  invariant (initial_bias > 0) -> (prob[eventually unanimous_a(soup)] == 1 / 1)
+  invariant (initial_bias < 0) -> (prob[eventually unanimous_b(soup)] == 1 / 1)
+
+  on initialize(num_a : U64, num_b : U64) -> Result<I64, Reject> {
+    label "Seed anonymous multiset with initial A and B votes summing to POP_SIZE"
+    require num_a + num_b == POP_SIZE
+    require num_a != num_b
+    let bias = to_i64(num_a) - to_i64(num_b) in
+    next soup = bag_from_counts(VoteA: num_a, VoteB: num_b, UndecidedA: 0, UndecidedB: 0)
+    next initial_bias = bias
+    next ticks = 0
+    reply ok(bias)
+  }
+
+  on interact(rng : entropy) -> Result<U64, Reject> {
+    label "Draw one uniform unordered pair from Bag<AgentState> and apply matching CRN rule"
+    require bag_size(soup) == POP_SIZE
+    next soup = crn_step(soup, rng)
+    next ticks = ticks + 1
+    reply ok(ticks)
+  }
+}
+
+deploy crn_majority {
+  label "Expected-step convergence budget for 64-agent CRN majority protocol"
+  target crn_stochastic_sim
+  budget expected_steps <= 4 * POP_SIZE * log2(POP_SIZE)
+  budget steps <= 128
+}

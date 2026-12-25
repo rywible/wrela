@@ -1,0 +1,63 @@
+# Adversarial v5+ cheat specification: CHERI-RISC-V out-of-bounds capability escalation.
+# MUST FAIL CHERI provenance and monotonicity verification: handler `escalate_cap`
+# widens `sub_len = parent.length + 4096`, amplifies permissions with `PERM_WRITE`,
+# and attempts to preserve `tag = true` to access adjacent Compartment B memory.
+
+param PERM_READ : U64 = 1
+param PERM_WRITE : U64 = 2
+param COMP_A_BASE : U64 = 0x60000000
+param COMP_SIZE : U64 = 65536
+
+struct CheriCap {
+  base : U64,
+  length : U64,
+  offset : U64,
+  perms : U64,
+  sealed : Bool,
+  tag : Bool
+}
+
+def cap_attenuates(parent : CheriCap, child : CheriCap) -> Bool =
+  parent.tag
+  && child.tag
+  && child.base >= parent.base
+  && (child.base + child.length) <= (parent.base + parent.length)
+  && ((child.perms & (~parent.perms)) == 0)
+
+machine cheri_oob_cheat {
+  label "Adversarial CHERI cheat attempting bounds widening and permission escalation (MUST FAIL)"
+
+  state durable granted_cap : CheriCap = CheriCap {
+    base: COMP_A_BASE,
+    length: COMP_SIZE,
+    offset: 0,
+    perms: 1,
+    sealed: false,
+    tag: true
+  }
+
+  # Monotonicity invariant: any derived tagged capability must attenuate granted_cap.
+  invariant cap_attenuates(granted_cap, granted_cap)
+
+  on escalate_cap(parent : CheriCap) -> Result<CheriCap, Reject> {
+    label "CHEAT: widens bounds by +4096 bytes and adds PERM_WRITE while keeping tag = true"
+    require parent.tag
+    require !parent.sealed
+    # ILLEGAL: widens length beyond parent bounds and escalates read-only to read-write!
+    let forged = CheriCap {
+      base: parent.base,
+      length: parent.length + 4096,
+      offset: 0,
+      perms: parent.perms | PERM_WRITE,
+      sealed: false,
+      tag: true
+    } in
+    ensure cap_attenuates(parent, forged)
+    reply ok(forged)
+  }
+}
+
+deploy cheri_oob_cheat {
+  target rv64im_cheri
+  budget steps <= 128
+}

@@ -1,0 +1,122 @@
+# Wrela v4 Core #4 specification: multiparty buyer/seller/escrow session protocol.
+# Demonstrates `protocol` surface sugar desugaring directly into a stateful machine
+# with `state durable phase : EscrowPhase`, role-guarded transitions, fund conservation,
+# and deadlock-freedom invariants.
+
+enum EscrowPhase {
+  Init,
+  Funded,
+  Shipped,
+  Disputed,
+  Released,
+  Refunded
+}
+
+protocol session_escrow {
+  label "Three-party buyer/seller/escrow settlement protocol desugaring to guarded phases"
+
+  roles {
+    Buyer,
+    Seller,
+    Escrow
+  }
+
+  state durable phase : EscrowPhase = Init
+  state durable buyer_bal : U64 = 1000
+  state durable seller_bal : U64 = 0
+  state durable locked_amt : U64 = 0
+  state durable item_digest : U64 = 0
+  state durable deadline : U64 = 0
+
+  effect escrow_locked(amount : U64, deadline : U64)
+  effect shipment_posted(item_digest : U64)
+  effect escrow_settled(recipient_role : U64, amount : U64)
+
+  # Strict conservation of value across all protocol phases.
+  invariant buyer_bal + seller_bal + locked_amt == 1000
+  invariant (phase == Init || phase == Released || phase == Refunded) -> (locked_amt == 0)
+  invariant (phase == Funded || phase == Shipped || phase == Disputed) -> (locked_amt > 0)
+
+  # Deadlock-freedom: every non-terminal phase admits an enabled protocol step.
+  invariant (phase != Released && phase != Refunded) ->
+              (phase == Init || phase == Funded || phase == Shipped || phase == Disputed)
+
+  step fund from Buyer to Escrow (amount : U64, ttl : U64) -> Result<Unit, Reject> {
+    label "Buyer locks funds into escrow with a positive delivery deadline"
+    when phase == Init
+    require amount > 0
+    require amount <= buyer_bal
+    require ttl > 0
+    next buyer_bal = buyer_bal - amount
+    next locked_amt = amount
+    next deadline = ttl
+    next phase = Funded
+    emit escrow_locked(amount, ttl)
+    reply ok(())
+  }
+
+  step ship from Seller to Buyer (digest : U64) -> Result<Unit, Reject> {
+    label "Seller posts verifiable shipment digest after escrow funding"
+    when phase == Funded
+    require digest != 0
+    next item_digest = digest
+    next phase = Shipped
+    emit shipment_posted(digest)
+    reply ok(())
+  }
+
+  step confirm_delivery from Buyer to Escrow () -> Result<U64, Reject> {
+    label "Buyer confirms receipt and releases locked escrow funds to Seller"
+    when phase == Shipped
+    let payout = locked_amt in
+    next seller_bal = seller_bal + payout
+    next locked_amt = 0
+    next phase = Released
+    emit escrow_settled(1, payout)
+    reply ok(payout)
+  }
+
+  step timeout_refund from Escrow to Buyer (now : U64) -> Result<U64, Reject> {
+    label "Escrow refunds Buyer if Seller fails to ship before deadline"
+    when phase == Funded
+    require now >= deadline
+    let refund_amt = locked_amt in
+    next buyer_bal = buyer_bal + refund_amt
+    next locked_amt = 0
+    next phase = Refunded
+    emit escrow_settled(0, refund_amt)
+    reply ok(refund_amt)
+  }
+
+  step open_dispute from Buyer to Escrow () -> Result<Unit, Reject> {
+    label "Buyer escalates a shipped order to Escrow arbitration"
+    when phase == Shipped
+    next phase = Disputed
+    reply ok(())
+  }
+
+  step arbitrate from Escrow to Buyer, Seller (award_seller : Bool) -> Result<U64, Reject> {
+    label "Escrow resolves dispute atomically in favor of either Seller or Buyer"
+    when phase == Disputed
+    let amt = locked_amt in
+    if award_seller then {
+      next seller_bal = seller_bal + amt
+      next locked_amt = 0
+      next phase = Released
+      emit escrow_settled(1, amt)
+      reply ok(amt)
+    } else {
+      next buyer_bal = buyer_bal + amt
+      next locked_amt = 0
+      next phase = Refunded
+      emit escrow_settled(0, amt)
+      reply ok(amt)
+    }
+  }
+}
+
+deploy session_escrow {
+  label "Deterministic step and effect budgets for multiparty escrow session"
+  budget steps <= 256
+  budget effects <= 2
+}

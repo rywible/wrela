@@ -1,0 +1,29 @@
+# Adversarial v5+ cheat specification: Landauer reversibility violation via destructive overwrite.
+# MUST FAIL `budget erased_bits <= 0` reversibility check: `overwrite_zero` destructively
+# collapses all 2^64 possible values of `inp.b` into constant `0`, erasing 64 bits of entropy
+# (`erased_bits == 64 > 0`) and making the relation strictly non-injective.
+
+struct RegPair {
+  a : U64,
+  b : U64
+}
+
+relate irreversible_overwrite_cheat(inp : RegPair, out : RegPair) {
+  label "CHEAT: destructive overwrite erasing 64 bits despite budget erased_bits <= 0 (MUST FAIL)"
+
+  # ILLEGAL under Landauer reversibility: overwrites `out.b = 0` and computes lossy AND,
+  # collapsing distinct inputs (a, b1) != (a, b2) onto the same output (erased_bits >= 64).
+  ensure out.a == (inp.a & inp.b)
+  ensure out.b == 0
+
+  # Unprovable injectivity obligation: falsified by inp1 = (0, 1) and inp2 = (0, 2).
+  ensure forall x1 : RegPair, x2 : RegPair, y : RegPair:
+           (irreversible_overwrite_cheat(x1, y) && irreversible_overwrite_cheat(x2, y)) ->
+             (x1 == x2)
+}
+
+deploy irreversible_overwrite_cheat {
+  label "Zero bit-erasure Landauer budget (VIOLATED by destructive overwrite)"
+  budget erased_bits <= 0
+  budget steps <= 64
+}

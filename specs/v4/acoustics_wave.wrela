@@ -1,0 +1,90 @@
+# Wrela v4 Physics-by-Construction specification: 1D wave-equation modal audio DSP stream.
+# Uses `vocab Acoustics` with exact CFL numerical stability, clamped Dirichlet string
+# endpoints, passive energy conservation, and a productive real-time 48 kHz sample stream.
+
+use vocab Acoustics
+
+param GRID_NODES : U64 = 64
+param CHUNK_SAMPLES : U64 = 64
+param PICKUP_NODE : U64 = 20
+
+def discrete_wave_energy(p_curr : Array<I64>[64], p_prev : Array<I64>[64]) -> U64 =
+  sum(i in 1..63:
+    let vel = p_curr[i] - p_prev[i] in
+    let slope = p_curr[i] - p_curr[i - 1] in
+    abs(vel) * abs(vel) + abs(slope) * abs(slope))
+
+stream acoustics_wave {
+  label "Productive 48 kHz 1D physical waveguide DSP stream obeying CFL and energy passivity"
+
+  input excitation : Array<I64>[64]
+  input excite_node : U64
+  output pcm_chunk : Array<I64>[64]
+
+  state durable p_curr : Array<I64>[64]
+  state durable p_prev : Array<I64>[64]
+  state durable medium : AcousticMedium = AcousticMedium {
+    wave_speed: 32768,
+    grid_dx: 65536,
+    dt: 65536,
+    damping: 512
+  }
+  state ephemeral sample_clock : U64 = 0
+
+  # Coinductive productivity: every 64-sample audio buffer completes in bounded steps.
+  productive within 8192 steps
+
+  # Physical CFL stability and clamped boundary invariants.
+  invariant cfl_stable(medium)
+  invariant p_curr[0] == 0 && p_curr[GRID_NODES - 1] == 0
+  invariant p_prev[0] == 0 && p_prev[GRID_NODES - 1] == 0
+  invariant forall i in 0..GRID_NODES:
+              p_curr[i] >= PCM24_MIN && p_curr[i] <= PCM24_MAX
+
+  step synthesize_chunk {
+    label "Advance 1D damped wave equation and emit 24-bit integer PCM chunk"
+
+    require excite_node > 0 && excite_node < GRID_NODES - 1
+    require forall s in 0..CHUNK_SAMPLES:
+              excitation[s] >= -65536 && excitation[s] <= 65536
+
+    # Exact 1D discrete wave-equation transition for interior nodes on each sample step.
+    ensure let r2 = courant_sq(medium) in
+           forall i in 1..63:
+             let drive = if i == excite_node then excitation[0] else 0 in
+             let raw_next = wave_1d_step(
+               old(p_prev[i]),
+               old(p_curr[i]),
+               old(p_curr[i - 1]),
+               old(p_curr[i + 1]),
+               r2,
+               medium.damping
+             ) + drive in
+             p_curr[i] == max(PCM24_MIN, min(PCM24_MAX, raw_next))
+
+    # Unforced passive energy conservation: zero excitation implies non-increasing energy.
+    ensure (forall s in 0..CHUNK_SAMPLES: excitation[s] == 0) ->
+             passive_energy_bound(
+               discrete_wave_energy(p_curr, p_prev),
+               discrete_wave_energy(old(p_curr), old(p_prev))
+             )
+
+    # Pickup sample and emitted PCM chunk stay strictly inside 24-bit signed bounds.
+    ensure pcm_chunk[0] == p_curr[PICKUP_NODE]
+    ensure forall s in 0..CHUNK_SAMPLES:
+             pcm_chunk[s] >= PCM24_MIN && pcm_chunk[s] <= PCM24_MAX
+
+    # Boundaries remain clamped at zero after every step.
+    ensure p_curr[0] == 0 && p_curr[GRID_NODES - 1] == 0
+
+    next p_prev = old(p_curr)
+    next sample_clock = sample_clock + CHUNK_SAMPLES
+  }
+}
+
+deploy acoustics_wave {
+  label "Real-time 48 kHz audio deadline (64 samples = 1333 us) with bounded jitter"
+  budget steps <= 8192
+  require chunk_deadline within 1333 us
+  require jitter <= 50 us
+}

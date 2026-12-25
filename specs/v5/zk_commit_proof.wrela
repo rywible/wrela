@@ -1,0 +1,79 @@
+# Wrela v5+ specification: 2-run zero-knowledge witness-hiding commitment protocol.
+# Combines Core #3 (`secret` witness and blinding factor), Core #6 (2-run hyperproperty),
+# and Core #7 (`entropy` uniform blinding tape) over exact modular arithmetic mod 2^31 - 1.
+# Proves completeness, algebraic binding, and statistical/perfect zero-knowledge hiding.
+
+param MOD_P : U64 = 2147483647
+param ORDER_Q : U64 = 2147483646
+param GEN_G : U64 = 16807
+param GEN_H : U64 = 48271
+
+struct ZkTranscript {
+  commitment : U64,
+  announce : U64,
+  challenge : U64,
+  resp_w : U64,
+  resp_r : U64
+}
+
+def pedersen_commit(w : U64, r : U64) -> U64 =
+  (pow_mod(GEN_G, w % ORDER_Q, MOD_P) * pow_mod(GEN_H, r % ORDER_Q, MOD_P)) % MOD_P
+
+def verify_sigma_transcript(t : ZkTranscript) -> Bool =
+  t.commitment > 0
+  && t.commitment < MOD_P
+  && t.announce > 0
+  && t.announce < MOD_P
+  && t.challenge < ORDER_Q
+  && t.resp_w < ORDER_Q
+  && t.resp_r < ORDER_Q
+  && pedersen_commit(t.resp_w, t.resp_r)
+     == ((t.announce * pow_mod(t.commitment, t.challenge, MOD_P)) % MOD_P)
+
+spec zk_commit_proof {
+  label "Non-malleable zero-knowledge Pedersen commitment and Sigma-protocol proof of opening"
+
+  input witness : U64 secret
+  input blind_r : U64 secret
+  input challenge : U64
+  input prover_rng : entropy
+  output transcript : ZkTranscript
+  output verified : Bool
+
+  require witness < ORDER_Q
+  require blind_r < ORDER_Q
+  require challenge > 0 && challenge < ORDER_Q
+
+  # Completeness: honest prover knowing (witness, blind_r) always generates an accepting proof.
+  ensure transcript.commitment == pedersen_commit(witness, blind_r)
+  ensure transcript.challenge == challenge
+  ensure verified == verify_sigma_transcript(transcript)
+  ensure verified == true
+
+  # Special soundness / binding: two accepting transcripts sharing (commitment, announce)
+  # with distinct challenges determine the witness uniquely modulo ORDER_Q.
+  ensure forall t1 : ZkTranscript, t2 : ZkTranscript:
+           (verify_sigma_transcript(t1)
+            && verify_sigma_transcript(t2)
+            && t1.commitment == t2.commitment
+            && t1.announce == t2.announce
+            && t1.challenge != t2.challenge) ->
+             exists extracted_w in 0..ORDER_Q:
+               exists extracted_r in 0..ORDER_Q:
+                 t1.commitment == pedersen_commit(extracted_w, extracted_r)
+}
+
+hyperproperty zk_witness_hiding on zk_commit_proof {
+  label "2-run zero-knowledge hiding: public transcript distribution is identical for any two witnesses"
+  forall run1, run2:
+    (run1.challenge == run2.challenge) ->
+      (Dist(run1.transcript over run1.prover_rng, run1.blind_r)
+       == Dist(run2.transcript over run2.prover_rng, run2.blind_r)
+       && run1.branch_trace == run2.branch_trace
+       && run1.cost_vec == run2.cost_vec)
+}
+
+deploy zk_commit_proof {
+  label "Constant-time modular exponentiation budget for ZK commitment prover"
+  budget steps <= 1024
+}

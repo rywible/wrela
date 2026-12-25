@@ -1,0 +1,111 @@
+# Wrela v4 Core #3 specification: linear DMA buffer ownership lifecycle.
+# Enforces exclusive single-use ownership (`linear DmaBuf`) across
+# acquire -> fill -> submit -> reclaim with disjoint slot memory framing.
+
+param DMA_SLOTS : U64 = 8
+param SLOT_CAP : U64 = 256
+param DMA_RING_BASE : U64 = 0x50000000
+
+enum SlotOwner {
+  Free,
+  HostOwned,
+  DeviceOwned
+}
+
+linear struct DmaBuf {
+  slot : U64,
+  phys_addr : U64,
+  cap : U64,
+  used_len : U64,
+  ticket : U64
+}
+
+machine linear_dma_buffer {
+  label "Single-use linear DMA buffer ring enforcing exclusive host/device ownership"
+
+  state durable owners : Array<SlotOwner>[8]
+  state durable tickets : Array<U64>[8]
+  state durable next_ticket : U64 = 1
+
+  effect dma_submit_hw(phys_addr : U64, byte_len : U64, ticket : U64)
+  effect dma_reclaim_hw(slot : U64, ticket : U64)
+
+  # Slot memory regions are pairwise disjoint across the DMA ring.
+  invariant forall i in 0..DMA_SLOTS:
+              forall j in 0..DMA_SLOTS:
+                (i != j) ->
+                  disjoint(
+                    mem_range(DMA_RING_BASE + i * SLOT_CAP, SLOT_CAP),
+                    mem_range(DMA_RING_BASE + j * SLOT_CAP, SLOT_CAP)
+                  )
+
+  # Slot conservation: every slot is in exactly one ownership state.
+  invariant count(i in 0..DMA_SLOTS: owners[i] == Free)
+            + count(i in 0..DMA_SLOTS: owners[i] == HostOwned)
+            + count(i in 0..DMA_SLOTS: owners[i] == DeviceOwned)
+            == DMA_SLOTS
+
+  invariant next_ticket >= 1
+
+  on acquire(slot : U64) -> Result<linear DmaBuf, Reject> {
+    label "Claim a free DMA slot and mint a single-use linear handle"
+    require slot < DMA_SLOTS
+    require owners[slot] == Free
+    require next_ticket < 18446744073709551615
+    let t = next_ticket in
+    next owners[slot] = HostOwned
+    next tickets[slot] = t
+    next next_ticket = t + 1
+    reply ok(DmaBuf {
+      slot: slot,
+      phys_addr: DMA_RING_BASE + slot * SLOT_CAP,
+      cap: SLOT_CAP,
+      used_len: 0,
+      ticket: t
+    })
+  }
+
+  on fill(buf : linear DmaBuf, payload : Bytes[1..256]) -> Result<linear DmaBuf, Reject> {
+    label "Consume host-owned linear handle, populate payload bytes, and return updated handle"
+    require buf.slot < DMA_SLOTS
+    require owners[buf.slot] == HostOwned
+    require tickets[buf.slot] == buf.ticket
+    require len(payload) <= buf.cap
+    reply ok(DmaBuf {
+      slot: buf.slot,
+      phys_addr: buf.phys_addr,
+      cap: buf.cap,
+      used_len: len(payload),
+      ticket: buf.ticket
+    })
+  }
+
+  on submit(buf : linear DmaBuf) -> Result<U64, Reject> {
+    label "Consume host linear handle and transfer exclusive ownership to DMA hardware"
+    require buf.slot < DMA_SLOTS
+    require owners[buf.slot] == HostOwned
+    require tickets[buf.slot] == buf.ticket
+    require buf.used_len > 0
+    require buf.used_len <= buf.cap
+    next owners[buf.slot] = DeviceOwned
+    emit dma_submit_hw(buf.phys_addr, buf.used_len, buf.ticket)
+    reply ok(buf.ticket)
+  }
+
+  on reclaim(slot : U64, ticket : U64) -> Result<Unit, Reject> {
+    label "Reclaim completed device-owned slot back to the free pool"
+    require slot < DMA_SLOTS
+    require owners[slot] == DeviceOwned
+    require tickets[slot] == ticket
+    next owners[slot] = Free
+    next tickets[slot] = 0
+    emit dma_reclaim_hw(slot, ticket)
+    reply ok(())
+  }
+}
+
+deploy linear_dma_buffer {
+  label "Bounded single-operation DMA ring step and effect budgets"
+  budget steps <= 256
+  budget effects <= 2
+}

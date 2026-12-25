@@ -1,0 +1,215 @@
+# Wrela v4 Core #5 specification: dynamic async Byzantine replicated payment cluster.
+# Exercises `compose`, `principal`, `at_most 1 of 4 faulty`, `partial_synchrony`,
+# dynamic channel mobility (`new` / `spawn`), `happens_before`, `always` / `eventually`,
+# cryptographic accountability (`blame`), game-theoretic incentives (`utility`),
+# and full `deploy PaymentCluster` distributed topology + telemetry + Pareto optimization.
+
+param INITIAL_SUPPLY : U64 = 1000000
+param BFT_QUORUM : U64 = 3
+param MAX_ACCOUNTS : U64 = 16
+
+principal Client
+principal Validator[4]
+principal SeatNode[3]
+principal Scorer
+principal Auditor
+
+struct TxRecord {
+  tx_id : U64,
+  src : U64,
+  dst : U64,
+  amount : U64,
+  seq : U64,
+  signer_mask : Bitset<4>
+}
+
+struct EquivocationEvidence {
+  culprit_mask : Bitset<4>,
+  seq : U64,
+  digest_a : U64,
+  digest_b : U64
+}
+
+machine payment_ledger_replica {
+  label "Replicated Byzantine-tolerant payment ledger node with durable WAL and recovery"
+
+  state durable balances : Array<U64>[16]
+  state durable committed_seq : U64 = 0
+  state durable committed_digest : Array<U64>[64]
+  state durable slashed : Bitset<4> = 0
+
+  effect wal_append(seq : U64, digest : U64)
+  effect bft_broadcast(seq : U64, digest : U64, signer : U64)
+  effect client_receipt(tx_id : U64, seq : U64, new_src_bal : U64)
+  effect slash_notice(culprit_mask : Bitset<4>, seq : U64)
+
+  invariant sum(i in 0..MAX_ACCOUNTS: balances[i]) == INITIAL_SUPPLY
+  invariant committed_seq <= 64
+
+  recover within 2 steps
+
+  on commit_quorum_tx(tx : TxRecord) -> Result<U64, Reject> {
+    label "Commit a quorum-certified transfer atomically with exact value conservation"
+    require tx.src < MAX_ACCOUNTS
+    require tx.dst < MAX_ACCOUNTS
+    require tx.src != tx.dst
+    require tx.amount > 0
+    require tx.amount <= balances[tx.src]
+    require tx.seq == committed_seq
+    require committed_seq < 64
+    require popcount(tx.signer_mask) >= BFT_QUORUM
+    require (tx.signer_mask & slashed) == 0
+
+    next balances[tx.src] = balances[tx.src] - tx.amount
+    next balances[tx.dst] = balances[tx.dst] + tx.amount
+    next committed_digest[tx.seq] = tx.tx_id
+    next committed_seq = committed_seq + 1
+    persist_barrier
+    emit wal_append(tx.seq, tx.tx_id)
+    emit client_receipt(tx.tx_id, tx.seq, balances[tx.src])
+    reply ok(tx.seq)
+  }
+
+  on report_equivocation(ev : EquivocationEvidence) -> Result<U64, Reject> {
+    label "Slash Byzantine validators given non-repudiable double-sign evidence"
+    require ev.digest_a != ev.digest_b
+    require popcount(ev.culprit_mask) >= 1
+    next slashed = slashed | ev.culprit_mask
+    emit slash_notice(ev.culprit_mask, ev.seq)
+    reply ok(popcount(slashed))
+  }
+}
+
+machine seat_reservation_replica {
+  label "Replicated seat inventory service issuing payment requests"
+  param CAP : U64 = 64
+
+  state durable taken : Bitset<64> = 0
+
+  effect request_payment(buyer : U64, amount : U64, reply_chan : channel)
+
+  invariant popcount(taken) <= CAP
+
+  on reserve_seat(buyer : U64) -> Result<U64, Reject> {
+    pick s in 0..CAP where !bit(taken, s) tie smallest
+    let ch = new channel in
+    next taken = set_bit(taken, s)
+    emit request_payment(buyer, 10, ch)
+    reply ok(s)
+  }
+}
+
+machine fraud_risk_scorer {
+  label "Colocated risk scorer gating suspicious transfers"
+  param RISK_LIMIT : U64 = 800
+
+  state durable max_amount : U64 = 50000
+
+  on score_tx(buyer : U64, amount : U64) -> Result<U64, Reject> {
+    require amount > 0
+    require amount <= max_amount
+    let risk = (amount * 1000) / max_amount in
+    require risk <= RISK_LIMIT
+    reply ok(risk)
+  }
+}
+
+compose PaymentCluster {
+  label "Dynamic async Byzantine replicated payment cluster with accountability and liveness"
+
+  use seats : seat_reservation_replica
+  use ledger : payment_ledger_replica
+  use scorer : fraud_risk_scorer
+
+  fault_model byzantine
+  network_model partial_synchrony
+  at_most 1 of 4 faulty among Validator
+
+  async channel tx_bus between Client, seats, ledger, scorer
+
+  route seats.request_payment(buyer, amount, reply_chan) -> scorer.score_tx(buyer, amount)
+
+  expose on submit_payment(tx : TxRecord) -> ledger.commit_quorum_tx(tx)
+  expose on reserve_and_pay(buyer : U64) -> seats.reserve_seat(buyer)
+  expose on submit_blame(ev : EquivocationEvidence) -> ledger.report_equivocation(ev)
+  expose effect ledger.client_receipt as payment_committed
+  expose effect ledger.slash_notice as validator_slashed
+
+  # Causal partial order: every committed receipt happens-after its quorum validation.
+  invariant forall e_req, e_commit:
+              (e_commit.tx_id == e_req.tx_id) -> happens_before(e_req, e_commit)
+
+  # BFT Safety (always): honest validators never finalize conflicting transactions at the same seq.
+  invariant always (
+    forall r1 in 0..4:
+      forall r2 in 0..4:
+        (honest(Validator[r1]) && honest(Validator[r2])) ->
+          forall s in 0..min(ledger[r1].committed_seq, ledger[r2].committed_seq):
+            ledger[r1].committed_digest[s] == ledger[r2].committed_digest[s]
+  )
+
+  # Global value conservation across all honest replicas at every trace state.
+  invariant always (
+    forall r in 0..4:
+      honest(Validator[r]) ->
+        (sum(i in 0..MAX_ACCOUNTS: ledger[r].balances[i]) == INITIAL_SUPPLY)
+  )
+
+  # Liveness (eventually under fair post-GST delivery): valid requests eventually commit.
+  invariant fair -> (
+    forall req:
+      always (valid_submitted(req) -> eventually committed(req.tx_id))
+  )
+
+  # Cryptographic accountability: any safety violation (> 1 of 4 faulty) produces
+  # non-repudiable blame evidence identifying at least 2 equivocating validators.
+  invariant forall r1, r2, s:
+              (honest(Validator[r1])
+               && honest(Validator[r2])
+               && ledger[r1].committed_digest[s] != ledger[r2].committed_digest[s]) ->
+                exists ev : EquivocationEvidence:
+                  blame(Validator, ev) && popcount(ev.culprit_mask) >= 2
+
+  # Game-theoretic incentive compatibility: honest validation strictly dominates equivocation.
+  utility Validator(stake_reward : U64, slash_penalty : U64) =
+    stake_reward - slash_penalty
+  invariant incentive_compatible(Validator)
+
+  max_hops 8
+}
+
+deploy PaymentCluster {
+  label "5-node multi-zone BFT payment cluster deployment, telemetry, and Pareto objective"
+
+  topology {
+    nodes           = 5
+    replicas        = { seats: 3, ledger: 5 }
+    failure_domains = distinct_zones(min = 3)
+    placement {
+      ledger -> target(rv64im_zbb, durable_wal = true)
+      scorer -> target(rv64im_rvv_pbit, colocate_with = ledger)
+    }
+    transport {
+      colocated  -> shared_mem_or_fused
+      cross_node -> quic_mtls(max_rtt = 40 ms)
+    }
+  }
+
+  budget steps <= 2048
+  budget effects <= 8
+  require p99_latency <= 80 ms
+  require availability >= 9999 / 10000 under single_zone_loss
+
+  telemetry {
+    retention = 7 days
+    max_size  = 2 GiB
+    replays   = on_divergence_or_reject
+    sink      = local_ring
+  }
+
+  optimize pareto(
+    minimize p99_latency,
+    minimize cross_zone_bytes,
+    minimize total_cost
+  )
+}

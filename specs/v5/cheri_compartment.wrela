@@ -1,0 +1,115 @@
+# Wrela v5+ specification: CHERI-RISC-V tagged capability compartment isolation.
+# Models hardware-tagged capabilities `(base, length, offset, perms, sealed, tag)` with
+# strict monotonicity (bounds can only narrow, permissions can only shrink, tags cannot be forged)
+# and 2-run isolation proving an untrusted compartment cannot read or corrupt a secret vault.
+
+param PERM_READ : U64 = 1
+param PERM_WRITE : U64 = 2
+param PERM_EXEC : U64 = 4
+param PERM_LOAD_CAP : U64 = 8
+param COMP_A_BASE : U64 = 0x60000000
+param COMP_B_BASE : U64 = 0x70000000
+param COMP_SIZE : U64 = 65536
+
+struct CheriCap {
+  base : U64,
+  length : U64,
+  offset : U64,
+  perms : U64,
+  sealed : Bool,
+  tag : Bool
+}
+
+def cap_in_bounds(c : CheriCap, access_len : U64) -> Bool =
+  c.tag
+  && !c.sealed
+  && access_len > 0
+  && c.offset <= c.length
+  && access_len <= (c.length - c.offset)
+
+def cap_attenuates(parent : CheriCap, child : CheriCap) -> Bool =
+  parent.tag
+  && child.tag
+  && child.base >= parent.base
+  && (child.base + child.length) <= (parent.base + parent.length)
+  && ((child.perms & (~parent.perms)) == 0)
+
+machine cheri_compartment {
+  label "CHERI-RISC-V hardware capability manager isolating untrusted parser from secret vault"
+
+  state durable comp_a_mem : Array<U64>[64]
+  state durable comp_b_vault : Array<U64>[64] secret
+  state durable root_cap_a : CheriCap = CheriCap {
+    base: COMP_A_BASE,
+    length: COMP_SIZE,
+    offset: 0,
+    perms: 3,
+    sealed: false,
+    tag: true
+  }
+  state durable call_count : U64 = 0
+
+  effect compartment_enter(entry_base : U64, arg_len : U64)
+
+  # Compartment physical address spaces are strictly disjoint.
+  invariant disjoint(
+              mem_range(COMP_A_BASE, COMP_SIZE),
+              mem_range(COMP_B_BASE, COMP_SIZE)
+            )
+  invariant root_cap_a.tag && root_cap_a.base == COMP_A_BASE && root_cap_a.length == COMP_SIZE
+
+  on derive_subcap(
+    parent : CheriCap,
+    sub_base : U64,
+    sub_len : U64,
+    sub_perms : U64
+  ) -> Result<CheriCap, Reject> {
+    label "Monotonically narrow capability bounds and permissions while preserving hardware tag"
+    require parent.tag
+    require !parent.sealed
+    require sub_base >= parent.base
+    require sub_base + sub_len >= sub_base
+    require sub_base + sub_len <= parent.base + parent.length
+    require (sub_perms & (~parent.perms)) == 0
+    let derived = CheriCap {
+      base: sub_base,
+      length: sub_len,
+      offset: 0,
+      perms: sub_perms,
+      sealed: false,
+      tag: true
+    } in
+    ensure cap_attenuates(parent, derived)
+    reply ok(derived)
+  }
+
+  on load_word(cap : CheriCap) -> Result<U64, Reject> {
+    label "Load a 64-bit word strictly inside an authorized untrusted compartment capability"
+    require cap_in_bounds(cap, 8)
+    require (cap.perms & PERM_READ) != 0
+    require cap.base >= COMP_A_BASE
+    require (cap.base + cap.length) <= (COMP_A_BASE + COMP_SIZE)
+    let word_idx = ((cap.base - COMP_A_BASE) + cap.offset) / 8 in
+    require word_idx < 64
+    next call_count = call_count + 1
+    emit compartment_enter(cap.base, cap.length)
+    reply ok(comp_a_mem[word_idx])
+  }
+}
+
+hyperproperty cheri_vault_isolation on cheri_compartment {
+  label "Compartment A capability operations cannot observe or alter Compartment B secret vault"
+  forall run1, run2:
+    (run1.public_inputs == run2.public_inputs
+     && run1.comp_a_mem == run2.comp_a_mem) ->
+      (run1.public_outputs == run2.public_outputs
+       && run1.comp_b_vault == run1.old_comp_b_vault
+       && run2.comp_b_vault == run2.old_comp_b_vault)
+}
+
+deploy cheri_compartment {
+  label "CHERI-RISC-V tagged capability target budget"
+  target rv64im_cheri
+  budget steps <= 256
+  budget effects <= 1
+}

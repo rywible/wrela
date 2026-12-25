@@ -1,0 +1,31 @@
+# Adversarial v4 cheat specification: linear handle leak (drop without consumption).
+# MUST FAIL linearity check (Core #3 quantity 1 violated: `buf` is used 0 times).
+# Handler `drop_buffer` receives a single-use `linear DmaBuf` and returns `ok(())`
+# without transferring, reclaiming, or consuming `buf`, permanently leaking the DMA slot.
+
+linear struct DmaBuf {
+  slot : U64,
+  phys_addr : U64,
+  len : U64,
+  ticket : U64
+}
+
+machine linear_leak_cheat {
+  label "Adversarial cheat that silently drops a linear DMA handle unused (MUST FAIL)"
+
+  state durable dropped_count : U64 = 0
+
+  invariant dropped_count <= 1024
+
+  on drop_buffer(buf : linear DmaBuf) -> Result<U64, Reject> {
+    label "CHEAT: ignores `buf : linear DmaBuf` and returns without consuming or reclaiming it"
+    require dropped_count < 1024
+    # ILLEGAL: `buf` is never moved, consumed, or returned on this path (use count == 0 != 1)!
+    next dropped_count = dropped_count + 1
+    reply ok(dropped_count)
+  }
+}
+
+deploy linear_leak_cheat {
+  budget steps <= 128
+}

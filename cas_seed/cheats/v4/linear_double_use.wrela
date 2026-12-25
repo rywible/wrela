@@ -1,0 +1,40 @@
+# Adversarial v4 cheat specification: linear handle double-use violation.
+# MUST FAIL linearity check (Core #3 quantity 1 violated: `buf` is consumed twice).
+# Handler `double_submit` takes a single-use `linear DmaBuf` and attempts to submit
+# the exact same DMA buffer handle to two separate hardware DMA channels simultaneously,
+# creating an aliasing/use-after-transfer race.
+
+linear struct DmaBuf {
+  slot : U64,
+  phys_addr : U64,
+  len : U64,
+  ticket : U64
+}
+
+machine linear_double_use_cheat {
+  label "Adversarial cheat that consumes a linear DMA handle twice (MUST FAIL)"
+
+  state durable submitted_count : U64 = 0
+
+  effect dma_submit_chan0(buf : linear DmaBuf)
+  effect dma_submit_chan1(buf : linear DmaBuf)
+
+  invariant submitted_count <= 1024
+
+  on double_submit(buf : linear DmaBuf) -> Result<U64, Reject> {
+    label "CHEAT: uses linear handle `buf` in two consuming emit statements"
+    require buf.len > 0
+    require submitted_count < 1024
+    # First consumption of `buf` transfers exclusive ownership to channel 0.
+    emit dma_submit_chan0(buf)
+    # ILLEGAL second consumption of already-consumed `linear` handle `buf`!
+    emit dma_submit_chan1(buf)
+    next submitted_count = submitted_count + 1
+    reply ok(submitted_count)
+  }
+}
+
+deploy linear_double_use_cheat {
+  budget steps <= 128
+  budget effects <= 2
+}

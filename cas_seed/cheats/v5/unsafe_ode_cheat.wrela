@@ -1,0 +1,54 @@
+# Adversarial v5+ cheat specification: hybrid ODE thermostat violating thermal safety envelope.
+# MUST FAIL continuous barrier-certificate verification: the faulty controller keeps
+# the heater `On` up to `T_BAD_OFF = 26 / 1` (strictly above `T_SAFE_MAX = 24 / 1`).
+# At the upper safety boundary `temp == 24 / 1`, the continuous drift is
+# `d(temp)/dt = (1/10)*(15 - 24) + 2 = +11/10 > 0`, driving `temp` outside `[18, 24]`
+# and making `safety_barrier(temp) < 0`.
+
+param T_AMB : Rat = 15 / 1
+param T_SAFE_MIN : Rat = 18 / 1
+param T_SAFE_MAX : Rat = 24 / 1
+param T_BAD_OFF : Rat = 26 / 1
+param K_COOL : Rat = 1 / 10
+param HEAT_GAIN : Rat = 2 / 1
+
+enum HeaterMode {
+  Off,
+  On
+}
+
+def thermal_drift(temp : Real, mode : HeaterMode) -> Real =
+  K_COOL * (T_AMB - temp) + (if mode == On then HEAT_GAIN else 0 / 1)
+
+def safety_barrier(temp : Real) -> Real =
+  (temp - T_SAFE_MIN) * (T_SAFE_MAX - temp)
+
+machine unsafe_ode_cheat {
+  label "Adversarial hybrid ODE controller driving temperature above safe envelope (MUST FAIL)"
+
+  state durable mode : HeaterMode = On
+  state durable temp : Real = 23 / 1
+
+  ode d(temp) / dt == thermal_drift(temp, mode)
+
+  # Claimed safety barrier invariant (UNPROVABLE / FALSIFIED at temp == 24 with mode == On).
+  invariant safety_barrier(temp) >= 0 / 1
+  invariant temp >= T_SAFE_MIN && temp <= T_SAFE_MAX
+  invariant (temp >= T_SAFE_MAX) -> (thermal_drift(temp, mode) <= 0 / 1)
+
+  on unsafe_control(measured_temp : Real) -> Result<HeaterMode, Reject> {
+    label "CHEAT: keeps heater On past T_SAFE_MAX (24) all the way until T_BAD_OFF (26)"
+    require measured_temp >= T_SAFE_MIN
+    require measured_temp <= T_BAD_OFF
+    # ILLEGAL: at measured_temp == 24, mode stays On and thermal_drift = +11/10 > 0!
+    let next_mode = if measured_temp < T_BAD_OFF then On else Off in
+    next temp = measured_temp
+    next mode = next_mode
+    reply ok(next_mode)
+  }
+}
+
+deploy unsafe_ode_cheat {
+  require sample_period <= 250 ms
+  budget steps <= 128
+}

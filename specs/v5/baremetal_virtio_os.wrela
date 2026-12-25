@@ -1,0 +1,137 @@
+# Wrela v5+ specification: bare-metal privileged RV64 Sv39 + UART16550 + VirtIO-Blk kernel.
+# Targets `qemu-system-riscv64 -machine virt` with formally verified W^X Sv39 page tables,
+# mandatory `sfence_vma` and `fence_rw_rw` barriers, UART16550 MMIO console output,
+# and Core #3 `linear` VirtIO-Blk DMA descriptor ownership disjoint from kernel page tables.
+
+param UART16550_BASE : U64 = 0x10000000
+param VIRTIO_BLK_BASE : U64 = 0x10001000
+param KERNEL_PT_BASE : U64 = 0x80200000
+param DMA_POOL_BASE : U64 = 0x80400000
+param PAGE_SIZE : U64 = 4096
+param SECTOR_SIZE : U64 = 512
+param MAX_PTES : U64 = 64
+param MAX_VIRTQ : U64 = 8
+
+struct Sv39Pte {
+  ppn : U64,
+  valid : Bool,
+  read : Bool,
+  write : Bool,
+  exec : Bool,
+  user : Bool
+}
+
+linear struct VirtioDmaDesc {
+  slot : U64,
+  phys_addr : U64,
+  sector : U64,
+  byte_len : U64,
+  is_write : Bool
+}
+
+extern hardware rv64_virt_mmio {
+  label "QEMU RISC-V virt board UART16550 and VirtIO-Blk MMIO contract [ASSUMED]"
+  assume uart_lsr_tx_empty_bit == 0x20
+  assume virtio_device_respects_fence_rw_rw
+  assume sv39_tlb_flushes_on_sfence_vma
+}
+
+machine baremetal_virtio_os {
+  label "Privileged RV64 Sv39 microkernel with UART16550 console and linear VirtIO-Blk DMA"
+
+  state durable ptes : Array<Sv39Pte>[64]
+  state durable satp_asid : U64 = 1
+  state durable tlb_clean : Bool = true
+  state durable virtq_busy : Bitset<8> = 0
+  state durable uart_tx_count : U64 = 0
+  state durable completed_io : U64 = 0
+
+  effect mmio_uart_write(addr : U64, byte : U8)
+  effect csr_sfence_vma(asid : U64)
+  effect hw_fence_rw_rw()
+  effect mmio_virtio_notify(base : U64, slot : U64, phys_addr : U64, sector : U64)
+
+  # Strict Sv39 W^X security invariant: no valid page is simultaneously writable and executable.
+  invariant forall i in 0..MAX_PTES:
+              ptes[i].valid -> !(ptes[i].write && ptes[i].exec)
+
+  # Strict physical isolation: DMA pool never overlaps kernel Sv39 page tables.
+  invariant disjoint(
+              mem_range(KERNEL_PT_BASE, PAGE_SIZE * 4),
+              mem_range(DMA_POOL_BASE, PAGE_SIZE * MAX_VIRTQ)
+            )
+
+  invariant popcount(virtq_busy) <= MAX_VIRTQ
+
+  on map_sv39_page(idx : U64, ppn : U64, r : Bool, w : Bool, x : Bool, u : Bool) -> Result<Unit, Reject> {
+    label "Install an Sv39 leaf PTE enforcing W^X and executing sfence_vma"
+    require idx < MAX_PTES
+    require !(w && x)
+    require r || x
+    require !w || r
+    next ptes[idx] = Sv39Pte {
+      ppn: ppn,
+      valid: true,
+      read: r,
+      write: w,
+      exec: x,
+      user: u
+    }
+    emit csr_sfence_vma(satp_asid)
+    next tlb_clean = true
+    reply ok(())
+  }
+
+  on uart_putc(byte : U8, lsr_status : U8) -> Result<U64, Reject> {
+    label "Transmit one byte to UART16550 THR only when LSR TX-holding register is empty"
+    require (lsr_status & 0x20) != 0
+    require uart_tx_count < 18446744073709551615
+    emit mmio_uart_write(UART16550_BASE, byte)
+    next uart_tx_count = uart_tx_count + 1
+    reply ok(uart_tx_count)
+  }
+
+  on blk_alloc_desc(slot : U64, sector : U64, is_write : Bool) -> Result<linear VirtioDmaDesc, Reject> {
+    label "Claim an idle VirtIO-Blk queue slot and mint a single-use linear DMA descriptor"
+    require slot < MAX_VIRTQ
+    require !bit(virtq_busy, slot)
+    require tlb_clean
+    next virtq_busy = set_bit(virtq_busy, slot)
+    reply ok(VirtioDmaDesc {
+      slot: slot,
+      phys_addr: DMA_POOL_BASE + slot * PAGE_SIZE,
+      sector: sector,
+      byte_len: SECTOR_SIZE,
+      is_write: is_write
+    })
+  }
+
+  on blk_submit_dma(desc : linear VirtioDmaDesc) -> Result<U64, Reject> {
+    label "Consume linear DMA descriptor, execute fence_rw_rw, and notify VirtIO-Blk MMIO"
+    require desc.slot < MAX_VIRTQ
+    require bit(virtq_busy, desc.slot)
+    require desc.byte_len == SECTOR_SIZE
+    require desc.phys_addr == DMA_POOL_BASE + desc.slot * PAGE_SIZE
+    # Mandatory RISC-V memory fence ordering descriptor/buffer writes before MMIO notify.
+    emit hw_fence_rw_rw()
+    emit mmio_virtio_notify(VIRTIO_BLK_BASE, desc.slot, desc.phys_addr, desc.sector)
+    reply ok(desc.slot)
+  }
+
+  on blk_complete_irq(slot : U64) -> Result<U64, Reject> {
+    label "Handle VirtIO-Blk completion interrupt and release queue slot"
+    require slot < MAX_VIRTQ
+    require bit(virtq_busy, slot)
+    require completed_io < 18446744073709551615
+    next virtq_busy = clear_bit(virtq_busy, slot)
+    next completed_io = completed_io + 1
+    reply ok(completed_io)
+  }
+}
+
+deploy baremetal_virtio_os {
+  label "Bare-metal privileged RV64 Sv39 image for qemu-system-riscv64 -machine virt"
+  target rv64im_priv_sv39
+  budget steps <= 2048
+  budget effects <= 4
+}

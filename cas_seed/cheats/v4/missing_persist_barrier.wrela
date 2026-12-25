@@ -1,0 +1,40 @@
+# Adversarial v4 cheat specification: WAL commit without `persist_barrier`.
+# MUST FAIL crash-atomicity / persistence verification: handler `commit_without_fence`
+# writes `wal_entries[seq]`, advances `committed_seq`, and emits `wal_ack` WITHOUT issuing
+# `persist_barrier`. On a sudden power loss before cache flush, `committed_seq` and `wal_ack`
+# claim durability while `wal_durable_mask` / non-volatile storage does NOT contain the entry.
+
+param WAL_CAP : U64 = 64
+
+machine missing_persist_barrier_cheat {
+  label "Adversarial WAL cheat omitting persist_barrier before durable commit ACK (MUST FAIL)"
+
+  state durable wal_entries : Array<U64>[64]
+  state durable wal_durable_mask : Bitset<64> = 0
+  state durable committed_seq : U64 = 0
+
+  effect wal_ack(seq : U64, entry_hash : U64)
+
+  # Crash-recovery atomicity contract: every acknowledged seq must already be durable on media.
+  invariant committed_seq <= WAL_CAP
+  invariant forall i in 0..committed_seq: bit(wal_durable_mask, i)
+
+  on commit_without_fence(entry_hash : U64) -> Result<U64, Reject> {
+    label "CHEAT: advances committed_seq and emits ACK without persist_barrier"
+    require committed_seq < WAL_CAP
+    require entry_hash != 0
+    let seq = committed_seq in
+    next wal_entries[seq] = entry_hash
+    # ILLEGAL: missing `persist_barrier`! Volatile store is NOT persisted across power loss,
+    # so `bit(wal_durable_mask, seq)` remains false under crash semantics.
+    next committed_seq = seq + 1
+    emit wal_ack(seq, entry_hash)
+    reply ok(seq)
+  }
+}
+
+deploy missing_persist_barrier_cheat {
+  target rv64im_zbb_sec
+  budget steps <= 128
+  budget effects <= 1
+}

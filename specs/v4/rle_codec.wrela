@@ -1,0 +1,52 @@
+# Wrela v4 Core #2 specification: symmetric bidirectional run-length codec.
+# Uses `relate raw, encoded` to define both encode (raw -> encoded) and decode (encoded -> raw)
+# from a single canonical relation with automatic round-trip proof obligations.
+
+struct RleRun {
+  count : U8,
+  value : U8
+}
+
+def expanded_len(runs : Array<RleRun>[0..512]) -> U64 =
+  sum(i in 0..len(runs): runs[i].count)
+
+def run_offset(runs : Array<RleRun>[0..512], idx : U64) -> U64 =
+  sum(j in 0..idx: runs[j].count)
+
+def canonical_runs(runs : Array<RleRun>[0..512]) -> Bool =
+  (forall i in 0..len(runs): runs[i].count >= 1 && runs[i].count <= 255)
+  && (forall i in 0..len(runs):
+        (i + 1 < len(runs)) ->
+          (runs[i].value != runs[i + 1].value || runs[i].count == 255))
+
+relate rle_codec(raw : Bytes[0..1024], encoded : Array<RleRun>[0..512]) {
+  label "Bidirectional canonical run-length encoding relation over byte slices"
+
+  # Every run has non-zero length and maximal merging up to the 255-byte run cap.
+  ensure canonical_runs(encoded)
+
+  # Total expanded byte count matches the raw byte buffer length exactly.
+  ensure len(raw) == expanded_len(encoded)
+
+  # Every byte inside each run's span equals that run's value.
+  ensure forall i in 0..len(encoded):
+           let base = run_offset(encoded, i) in
+           forall k in 0..encoded[i].count:
+             raw[base + k] == encoded[i].value
+
+  # Automatic bidirectional round-trip obligations (forward encode and inverse decode).
+  roundtrip encode_then_decode:
+    forall b : Bytes[0..1024]:
+      decode(encode(b)) == b
+
+  roundtrip decode_then_encode:
+    forall r : Array<RleRun>[0..512]:
+      (canonical_runs(r) && expanded_len(r) <= 1024) ->
+        encode(decode(r)) == r
+}
+
+deploy rle_codec {
+  label "Linear-time symmetric budgets for both encode and decode directions"
+  budget encode.steps <= 24 * len(raw) + 64
+  budget decode.steps <= 24 * len(raw) + 64
+}

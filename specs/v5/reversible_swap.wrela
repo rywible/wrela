@@ -1,0 +1,39 @@
+# Wrela v5+ specification: Landauer strictly reversible permutation and XOR/Toffoli transform.
+# Enforces `budget erased_bits <= 0` in `deploy`: every bit of input information is preserved
+# bijectively with zero destructive overwrites, zero bit erasure, and exact round-trip inversion.
+
+struct RegTriple {
+  a : U64,
+  b : U64,
+  c : U64
+}
+
+relate reversible_swap(inp : RegTriple, out : RegTriple) {
+  label "Bijective 3-word reversible swap + XOR + Toffoli circuit with zero erased bits"
+
+  # Reversible sequence:
+  # 1. SWAP(a, b) -> (b, a, c)
+  # 2. CNOT(b -> a_new) -> (b, a ^ b, c)
+  # 3. TOFFOLI(out.a, out.b -> c) -> (b, a ^ b, c ^ (b & (a ^ b)))
+  ensure out.a == inp.b
+  ensure out.b == (inp.a ^ inp.b)
+  ensure out.c == (inp.c ^ (out.a & out.b))
+
+  # Bijection obligations (strictly injective and surjective: zero bits erased).
+  ensure forall x1 : RegTriple, x2 : RegTriple, y : RegTriple:
+           (reversible_swap(x1, y) && reversible_swap(x2, y)) -> (x1 == x2)
+
+  roundtrip forward_then_inverse:
+    forall x : RegTriple:
+      inverse(forward(x)) == x
+
+  roundtrip inverse_then_forward:
+    forall y : RegTriple:
+      forward(inverse(y)) == y
+}
+
+deploy reversible_swap {
+  label "Landauer thermodynamic reversibility budget: strictly zero erased bits"
+  budget erased_bits <= 0
+  budget steps <= 64
+}

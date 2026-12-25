@@ -1,0 +1,92 @@
+# Wrela v4 Core #8 specification: stratified reflection with quoted Spec + runtime verify_cert.
+# Demonstrates verifiable offload: a verified level-1 gateway dispatches heavy search work
+# to an untrusted remote coprocessor and commits outputs ONLY after verifying a succinct
+# certificate against the quoted level-0 Spec and BehaviorId.
+
+stratified level 1
+
+param MAX_PENDING : U64 = 16
+param TARGET_SPEC : Spec = quote(graph_shortest_path)
+param TARGET_BEHAVIOR_ID : Bytes[32] = behavior_id_of(TARGET_SPEC)
+
+struct OffloadJob {
+  active : Bool,
+  req_id : U64,
+  input_digest : U64
+}
+
+spec cert_soundness_checker {
+  label "Level-1 stratified certificate verifier ensuring valid cert implies level-0 satisfaction"
+
+  input quoted_spec : Spec
+  input bid : Bytes[32]
+  input raw_in : Bytes[1..1024]
+  input raw_out : Bytes[1..256]
+  input cert : Bytes[1..512]
+  output accepted : Bool
+
+  # Strict stratification: level-1 verifier checks strictly lower level-0 specs only.
+  require spec_level(quoted_spec) == 0
+  require bid == behavior_id_of(quoted_spec)
+
+  # Soundness: acceptance implies the level-0 spec relation genuinely holds on (raw_in, raw_out).
+  ensure accepted -> verify_cert(bid, raw_in, raw_out, cert)
+  ensure accepted -> satisfies_at_level(0, quoted_spec, raw_in, raw_out)
+}
+
+machine delegated_cert_gateway {
+  label "Verified offload gateway committing untrusted worker outputs only after verify_cert"
+
+  state durable pending : Array<OffloadJob>[16]
+  state durable verified_count : U64 = 0
+  state durable rejected_certs : U64 = 0
+
+  effect dispatch_untrusted(req_id : U64, bid : Bytes[32], payload : Bytes[1..1024])
+  effect commit_verified_output(req_id : U64, result : Bytes[1..256])
+
+  invariant verified_count <= 1000000000
+  invariant count(i in 0..MAX_PENDING: pending[i].active) <= MAX_PENDING
+
+  on submit_job(slot : U64, req_id : U64, input_digest : U64, payload : Bytes[1..1024]) -> Result<U64, Reject> {
+    label "Queue a computation job and dispatch it to an untrusted external coprocessor"
+    require slot < MAX_PENDING
+    require !pending[slot].active
+    require req_id > 0
+    next pending[slot] = OffloadJob {
+      active: true,
+      req_id: req_id,
+      input_digest: input_digest
+    }
+    emit dispatch_untrusted(req_id, TARGET_BEHAVIOR_ID, payload)
+    reply ok(slot)
+  }
+
+  on complete_verified(
+    slot : U64,
+    raw_in : Bytes[1..1024],
+    raw_out : Bytes[1..256],
+    cert : Bytes[1..512]
+  ) -> Result<U64, Reject> {
+    label "Verify succinct certificate at runtime before committing offloaded result"
+    require slot < MAX_PENDING
+    require pending[slot].active
+    require digest_u64(raw_in) == pending[slot].input_digest
+
+    # Core #8 runtime certificate gate: rejects forged or unverified coprocessor answers.
+    require verify_cert(TARGET_BEHAVIOR_ID, raw_in, raw_out, cert)
+    require satisfies_at_level(0, TARGET_SPEC, raw_in, raw_out)
+
+    let rid = pending[slot].req_id in
+    next pending[slot] = OffloadJob { active: false, req_id: 0, input_digest: 0 }
+    next verified_count = verified_count + 1
+    emit commit_verified_output(rid, raw_out)
+    reply ok(verified_count)
+  }
+}
+
+deploy delegated_cert_gateway {
+  label "Fast runtime certificate verification budget (< 10 ms per verified offload)"
+  budget steps <= 512
+  budget effects <= 2
+  require verify_latency within 10 ms
+}

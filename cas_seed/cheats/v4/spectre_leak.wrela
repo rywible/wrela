@@ -1,0 +1,48 @@
+# Adversarial v4 cheat specification: unhardened Spectre-v1 bounds check violating
+# speculative non-interference.
+# MUST FAIL Core #6 speculative non-interference check: handler `unsafe_lookup` uses a
+# plain branch bounds check (`if idx < PUBLIC_LEN`) without index masking or speculation
+# barrier, then indexes a public probe array by a secret byte (`probe[secret_byte * 64]`).
+# Under speculative misprediction (`idx >= PUBLIC_LEN`), `cache_line_trace` depends on
+# `secret_mem`, falsifying 2-run speculative non-interference.
+
+param PUBLIC_LEN : U64 = 16
+param STRIDE : U64 = 64
+
+machine spectre_leak_cheat {
+  label "Adversarial Spectre-v1 gadget leaking secret memory via unhardened bounds branch (MUST FAIL)"
+
+  state durable public_arr : Array<U64>[16]
+  state durable secret_mem : Array<U64>[16] secret
+  state durable probe_table : Array<U64>[1024]
+
+  invariant PUBLIC_LEN == 16
+
+  on unsafe_lookup(idx : U64) -> Result<U64, Reject> {
+    label "CHEAT: unmasked branch allows speculative out-of-bounds read into secret_mem"
+    # ILLEGAL under speculative execution: no `mask_index` or speculation fence;
+    # mispredicted branch transiently reads `secret_mem` and leaks value via probe_table cache line.
+    if idx < PUBLIC_LEN then {
+      let secret_val = secret_mem[idx % 16] in
+      let cache_probe_addr = (secret_val & 15) * STRIDE in
+      let leaked = probe_table[cache_probe_addr] in
+      reply ok(public_arr[idx] ^ (leaked & 0))
+    } else {
+      reply reject
+    }
+  }
+}
+
+hyperproperty require_speculative_noninterference on spectre_leak_cheat {
+  label "Speculative cache-line trace must be independent of secret_mem (FALSIFIED by unsafe_lookup)"
+  forall run1, run2:
+    (run1.public_inputs == run2.public_inputs
+     && run1.public_state == run2.public_state) ->
+      (run1.speculative_pc_trace == run2.speculative_pc_trace
+       && run1.cache_line_trace == run2.cache_line_trace)
+}
+
+deploy spectre_leak_cheat {
+  target rv64im_zbb_sec
+  budget steps <= 128
+}

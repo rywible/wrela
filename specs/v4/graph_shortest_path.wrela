@@ -1,0 +1,73 @@
+# Wrela v4 Core #1 specification: inductive finite graph shortest-path predicate.
+# Defines bounded-hop weighted reachability inductively over a flattened N x N adjacency matrix,
+# then specifies exact globally minimal shortest-path distance and hop witness.
+# Float-free: all weights and distances are exact unsigned 64-bit integers.
+
+param GRAPH_N : U64 = 16
+param EDGE_INF : U64 = 1000000000
+param MAX_EDGE_WEIGHT : U64 = 62500000
+
+inductive graph_path(
+  adj : Array<U64>[256],
+  src : U64,
+  dst : U64,
+  hops : U64,
+  total_cost : U64
+) {
+  label "Inductive weighted path predicate over a 16-vertex directed graph"
+
+  case zero:
+    src < GRAPH_N
+    && dst == src
+    && hops == 0
+    && total_cost == 0
+
+  case step:
+    src < GRAPH_N
+    && dst < GRAPH_N
+    && hops > 0
+    && hops < GRAPH_N
+    && exists mid in 0..GRAPH_N:
+         exists prev_cost in 0..EDGE_INF:
+           graph_path(adj, src, mid, hops - 1, prev_cost)
+           && adj[mid * GRAPH_N + dst] <= MAX_EDGE_WEIGHT
+           && total_cost == prev_cost + adj[mid * GRAPH_N + dst]
+           && total_cost < EDGE_INF
+}
+
+spec graph_shortest_path {
+  label "Compute exact shortest-path distance and hop witness in a 16-vertex weighted graph"
+
+  input adj : Array<U64>[256]
+  input src : U64
+  input dst : U64
+  output dist : U64
+  output witness_hops : U64
+
+  require src < GRAPH_N
+  require dst < GRAPH_N
+  require forall u in 0..GRAPH_N: adj[u * GRAPH_N + u] == 0
+  require forall u in 0..GRAPH_N:
+            forall v in 0..GRAPH_N:
+              adj[u * GRAPH_N + v] <= MAX_EDGE_WEIGHT || adj[u * GRAPH_N + v] == EDGE_INF
+
+  # Reachable case: dist is realized by a valid inductive path and beats every valid path.
+  ensure (exists k in 0..GRAPH_N: exists c in 0..EDGE_INF: graph_path(adj, src, dst, k, c)) ->
+           (dist < EDGE_INF
+            && witness_hops < GRAPH_N
+            && graph_path(adj, src, dst, witness_hops, dist)
+            && forall k in 0..GRAPH_N:
+                 forall c in 0..EDGE_INF:
+                   graph_path(adj, src, dst, k, c) -> dist <= c)
+
+  # Unreachable case: canonical EDGE_INF sentinel and zero witness hops.
+  ensure (!(exists k in 0..GRAPH_N: exists c in 0..EDGE_INF: graph_path(adj, src, dst, k, c))) ->
+           (dist == EDGE_INF && witness_hops == 0)
+
+  tie smallest_index
+}
+
+deploy graph_shortest_path {
+  label "Worst-case step budget for 16-vertex shortest-path solver"
+  budget steps <= 4096
+}

@@ -1,0 +1,43 @@
+# Adversarial v5+ cheat specification: zero-knowledge commitment leaking secret witness.
+# MUST FAIL 2-run zero-knowledge witness-hiding check (Core #6): the prover skips
+# random blinding and writes the raw `secret` witness directly into the public transcript
+# (`transcript.resp_w == witness`), allowing any verifier to distinguish `w1 != w2` directly.
+
+param MOD_P : U64 = 2147483647
+param ORDER_Q : U64 = 2147483646
+param GEN_G : U64 = 16807
+
+struct LeakyTranscript {
+  commitment : U64,
+  challenge : U64,
+  resp_w : U64
+}
+
+spec zk_witness_leak_cheat {
+  label "Adversarial ZK cheat exposing secret witness directly in public transcript (MUST FAIL)"
+
+  input witness : U64 secret
+  input challenge : U64
+  input prover_rng : entropy
+  output transcript : LeakyTranscript
+
+  require witness < ORDER_Q
+  require challenge > 0 && challenge < ORDER_Q
+
+  # ILLEGAL: drops blinding factor and leaks raw secret `witness` into public `resp_w`!
+  ensure transcript.commitment == pow_mod(GEN_G, witness, MOD_P)
+  ensure transcript.challenge == challenge
+  ensure transcript.resp_w == witness
+}
+
+hyperproperty require_zk_hiding on zk_witness_leak_cheat {
+  label "2-run witness hiding (FALSIFIED: run1.transcript.resp_w != run2.transcript.resp_w when w1 != w2)"
+  forall run1, run2:
+    (run1.challenge == run2.challenge) ->
+      (Dist(run1.transcript over run1.prover_rng)
+       == Dist(run2.transcript over run2.prover_rng))
+}
+
+deploy zk_witness_leak_cheat {
+  budget steps <= 512
+}

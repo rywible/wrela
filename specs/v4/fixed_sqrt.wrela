@@ -1,0 +1,41 @@
+# Wrela v4 Core #1 specification: float-free Real +/- eps fixed-point square root.
+# Uses exact Fixed<65536> scaled integers and exact rational error tolerance eps
+# with zero IEEE-754 floats, zero NaN, and proved monotonicity.
+
+param FIXED_SCALE : U64 = 65536
+param MAX_INPUT_FIXED : U64 = 65536000000
+
+spec fixed_sqrt {
+  label "Compute exact fixed-point square root within rational tolerance |out * out - x| <= eps"
+
+  input x : Fixed<65536>
+  input eps : Rat
+  output out : Fixed<65536>
+
+  require x >= 0
+  require x <= MAX_INPUT_FIXED
+  require eps >= 1 / 16384
+  require eps <= 1 / 1
+
+  # Non-negative fixed-point output with zero silent overflow.
+  ensure out >= 0
+  ensure out <= 65536000
+
+  # Exact real-valued error bound: |out * out - x| <= eps (no IEEE-754 floats).
+  ensure abs(to_real(out) * to_real(out) - to_real(x)) <= eps
+
+  # Exact special-case boundary anchor at zero.
+  ensure (x == 0) -> (out == 0)
+}
+
+hyperproperty fixed_sqrt_monotone on fixed_sqrt {
+  label "Square root approximation is monotone across ordered inputs at matching precision"
+  forall run1, run2:
+    (run1.eps == run2.eps && run1.x <= run2.x) ->
+      (run1.out <= run2.out + 1)
+}
+
+deploy fixed_sqrt {
+  label "Fixed-iteration integer binary/Newton square root step budget"
+  budget steps <= 128
+}
