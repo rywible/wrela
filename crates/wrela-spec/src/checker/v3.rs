@@ -1332,11 +1332,7 @@ fn validate_machine_v3(
             assumptions: spec
                 .assumes
                 .iter()
-                .map(|a| {
-                    a.label
-                        .as_ref()
-                        .map_or_else(|| canonical_expr_string(&a.expr.node), |l| l.node.clone())
-                })
+                .map(|a| canonical_expr_string(&a.expr.node))
                 .collect(),
         });
     }
@@ -5081,11 +5077,7 @@ fn extern_port_to_meta(ep: &ExternPortDecl) -> ExternPortMeta {
         assumptions: ep
             .assumes
             .iter()
-            .map(|a| {
-                a.label
-                    .as_ref()
-                    .map_or_else(|| canonical_expr_string(&a.expr.node), |l| l.node.clone())
-            })
+            .map(|a| canonical_expr_string(&a.expr.node))
             .collect(),
     }
 }
