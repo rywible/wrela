@@ -1,6 +1,7 @@
 /-
-  Wrela.Semantics: Pure mathematical denotational semantics of Wrela specifications
-  and stateful machines. Zero dependence on RISC-V or any target ISA.
+  Wrela.Semantics: Pure mathematical denotational semantics of Wrela v2 open-world
+  specifications, stateful machines, and bounded routed compositions.
+  Zero imports and zero dependence on any target ISA.
 -/
 
 namespace Wrela.Semantics
@@ -8,50 +9,284 @@ namespace Wrela.Semantics
 /-- Architectural unsigned 64-bit value domain. -/
 abbrev U64 := BitVec 64
 
-/-- Constitutional upper bound on pure input array length. -/
+/-- Constitutional upper bound on input/output array length and machine state length. -/
 def MAX_ARRAY_LEN : Nat := 1024
+
+/-- Constitutional upper bound on emitted effect records per transition. -/
+def MAX_EFFECTS : Nat := 64
+
+/-- Constitutional upper bound on routed hops in a `compose` transition. -/
+def MAX_HOPS_LIMIT : Nat := 16
+
+/-! ## Operators & Policies -/
 
 /-- Unsigned 64-bit comparison operators. -/
 inductive CmpOp where
   | eq | ne | lt | le | gt | ge
   deriving DecidableEq, BEq, Repr
 
-/-- Tie-breaking policy for extremal index specifications. -/
+/-- Tie-breaking policy for pure specs and machine `pick` clauses. -/
 inductive TiePolicy where
   | any | smallest | largest
   deriving DecidableEq, BEq, Repr
 
-/-- Built-in pure specification families. -/
-inductive PureTask where
-  | argmin     (tie : TiePolicy)
-  | argmax     (tie : TiePolicy)
-  | contains   (op : CmpOp)
-  | firstIndex (op : CmpOp)
-  | countPred  (op : CmpOp)
-  | sumMod64
+/-- Total unsigned 64-bit arithmetic and bitwise operators. -/
+inductive ArithOp where
+  | add | sub | mul | div | mod
+  | bitAnd | bitOr | bitXor
+  | shl | shr | min | max
   deriving DecidableEq, BEq, Repr
 
-/-- Built-in stateful machine families. -/
-inductive MachineTask where
-  | seats  (cap : Nat)
-  | ledger (accounts : Nat)
+/-! ## Positional (de Bruijn) Open-World Expression & Predicate AST -/
+
+mutual
+inductive WExpr where
+  | lit        (v : U64)
+  | scalar     (idx : Nat)
+  | arrLen     (arrIdx : Nat)
+  | arrElem    (arrIdx : Nat) (idx : WExpr)
+  | outWord    (idx : Nat)
+  | state      (fieldIdx : Nat) (idx : WExpr)
+  | oldState   (fieldIdx : Nat) (idx : WExpr)
+  | bvar       (depth : Nat)
+  | binOp      (op : ArithOp) (lhs rhs : WExpr)
+  | bit        (word bitIdx : WExpr)
+  | setBit     (word bitIdx : WExpr)
+  | clearBit   (word bitIdx : WExpr)
+  | popcount   (word : WExpr)
+  | ite        (cond : WPred) (t e : WExpr)
+  | letIn      (val : WExpr) (body : WExpr)
+  | sumRange   (lo hi : WExpr) (body : WExpr)
+  | countRange (lo hi : WExpr) (body : WPred)
+  deriving Repr
+
+inductive WPred where
+  | tt
+  | ff
+  | cmp     (op : CmpOp) (lhs rhs : WExpr)
+  | not     (p : WPred)
+  | and     (p q : WPred)
+  | or      (p q : WPred)
+  | imp     (p q : WPred)
+  | iff     (p q : WPred)
+  | forallR (lo hi : WExpr) (body : WPred)
+  | existsR (lo hi : WExpr) (body : WPred)
+  | letIn   (val : WExpr) (body : WPred)
+  deriving Repr
+end
+
+/-! ## Rational & Non-Linear Budget Expressions -/
+
+/-- Total floor binary logarithm (`natLog2 0 = 0`, `natLog2 n = Nat.log2 n` for `n ≥ 1`). -/
+def natLog2 (n : Nat) : Nat :=
+  if n == 0 then 0 else Nat.log2 n
+
+/-- Total ceiling division (`ceilDiv num 0 = 0`). -/
+def ceilDiv (num den : Nat) : Nat :=
+  if den == 0 then 0 else (num + den - 1) / den
+
+/-- Monotone rational / log / quadratic step-budget expression. -/
+structure BudgetExpr where
+  linNum   : Nat := 0
+  linDen   : Nat := 1
+  logMul   : Nat := 0
+  quadMul  : Nat := 0
+  constVal : Nat := 0
   deriving DecidableEq, BEq, Repr
 
-/-- Linear step-budget specification (`maxStepsPerN * n + maxStepsConst`). -/
-structure BudgetSpec where
-  maxStepsPerN  : Nat
-  maxStepsConst : Nat
+/-- Evaluate a `BudgetExpr` at size parameter `n`. -/
+def BudgetExpr.eval (b : BudgetExpr) (n : Nat) : Nat :=
+  ceilDiv (b.linNum * n) b.linDen + b.logMul * natLog2 n + b.quadMul * n * n + b.constVal
+
+/-- Well-formedness of a `BudgetExpr`: positive denominator and non-zero budget. -/
+def BudgetExpr.valid (b : BudgetExpr) : Prop :=
+  1 ≤ b.linDen ∧ 0 < b.linNum + b.logMul + b.quadMul + b.constVal
+
+instance (b : BudgetExpr) : Decidable b.valid :=
+  inferInstanceAs (Decidable (1 ≤ b.linDen ∧ 0 < b.linNum + b.logMul + b.quadMul + b.constVal))
+
+/-! ## Canonical Open-World Specification Structures -/
+
+/-- Inclusive length bounds on a pure input array. -/
+structure ArrayBound where
+  minLen : Nat
+  maxLen : Nat
   deriving DecidableEq, BEq, Repr
 
-/-- Canonical lowered Wrela specification. -/
+/-- Open-world pure function specification. -/
+structure PureSpecDef where
+  arrayBounds : List ArrayBound
+  scalarCount : Nat
+  outWords    : Nat
+  outIsArray  : Bool := false
+  requires    : List WPred
+  ensures     : List WPred
+  tie         : TiePolicy := .any
+  budget      : BudgetExpr
+  deriving Repr
+
+/-- Declared state field in a stateful machine. -/
+structure StateFieldSpec where
+  wordCount : Nat
+  durable   : Bool
+  initWords : Option (List U64) := none
+  deriving DecidableEq, BEq, Repr
+
+/-- Declared outbound effect port of a stateful machine. -/
+structure EffectDecl where
+  tag   : Nat
+  arity : Nat
+  deriving DecidableEq, BEq, Repr
+
+/-- Canonical 4-word emitted effect record `(tag, arg0, arg1, arg2)`. -/
+structure EffectRecord where
+  tag  : U64
+  arg0 : U64
+  arg1 : U64
+  arg2 : U64
+  deriving DecidableEq, BEq, Repr
+
+/-- Bounded existential pick clause inside a machine handler. -/
+structure PickDef where
+  lo   : WExpr
+  hi   : WExpr
+  pred : WPred
+  tie  : TiePolicy := .smallest
+  deriving Repr
+
+/-- Single sequential state-field update inside a machine handler. -/
+structure StateUpdate where
+  fieldIdx : Nat
+  elemIdx  : WExpr
+  value    : WExpr
+  deriving Repr
+
+/-- Single outbound effect emission statement inside a machine handler. -/
+structure EmitDef where
+  tag  : Nat
+  args : List WExpr
+  deriving Repr
+
+/-- Single `on` handler inside a stateful machine. -/
+structure HandlerDef where
+  cmdId    : Nat
+  argCount : Nat
+  requires : List WPred
+  pick     : Option PickDef := none
+  postReqs : List WPred := []
+  updates  : List StateUpdate
+  emits    : List EmitDef := []
+  reply    : WExpr
+  deriving Repr
+
+/-- Open-world stateful machine specification. -/
+structure MachineSpecDef where
+  fields     : List StateFieldSpec
+  invariants : List WPred
+  effects    : List EffectDecl := []
+  handlers   : List HandlerDef
+  maxEffects : Nat := 0
+  budget     : BudgetExpr
+  deriving Repr
+
+/-- Routed internal effect edge connecting `srcChild.srcEffTag` to `dstChild.dstCmdId`. -/
+structure RouteEdge where
+  srcChild  : Nat
+  srcEffTag : Nat
+  dstChild  : Nat
+  dstCmdId  : Nat
+  argMap    : List Nat
+  deriving DecidableEq, BEq, Repr
+
+/-- Exposed external command routed to a child machine handler. -/
+structure ExposedHandler where
+  cmdId    : Nat
+  argCount : Nat
+  dstChild : Nat
+  dstCmdId : Nat
+  argMap   : List Nat
+  deriving DecidableEq, BEq, Repr
+
+/-- Exposed external effect re-tagged from a child machine effect. -/
+structure ExposedEffect where
+  srcChild  : Nat
+  srcEffTag : Nat
+  extTag    : Nat
+  deriving DecidableEq, BEq, Repr
+
+/-- Open-world multi-machine composition specification. -/
+structure ComposeSpecDef where
+  children        : List MachineSpecDef
+  routes          : List RouteEdge
+  exposedHandlers : List ExposedHandler
+  exposedEffects  : List ExposedEffect
+  invariants      : List WPred
+  maxHops         : Nat
+  maxEffects      : Nat
+  budget          : BudgetExpr
+  deriving Repr
+
+/-- Unified canonical Wrela v2 specification. -/
 inductive WrelaSpec where
-  | pureSpec    (minLen maxLen : Nat) (task : PureTask) (budget : BudgetSpec)
-  | machineSpec (task : MachineTask) (budget : BudgetSpec)
+  | pure    (spec : PureSpecDef)
+  | machine (spec : MachineSpecDef)
+  | compose (spec : ComposeSpecDef)
+  deriving Repr
+
+/-! ## Runtime Values & Evaluation Environment -/
+
+/-- Pure specification input bundle: input arrays and scalar arguments. -/
+structure PureInput where
+  arrays  : List (List U64)
+  scalars : List U64
   deriving DecidableEq, BEq, Repr
 
-/-! ## Pure Mathematical Denotational Semantics -/
+/-- Observable result of a single machine or composition transition. -/
+structure MachineOutput where
+  status    : U64
+  reply     : U64
+  postState : List U64
+  effects   : List EffectRecord
+  deriving DecidableEq, BEq, Repr
 
-/-- Unsigned 64-bit comparison semantics matching RV64 `BEQ`/`BNE`/`BLTU`/`BGEU`. -/
+/-- Evaluation environment for positional `WExpr` / `WPred` terms. -/
+structure EvalEnv where
+  arrays   : List (List U64)
+  scalars  : List U64
+  outputs  : List U64
+  fields   : List StateFieldSpec
+  curState : List U64
+  oldState : List U64
+  bvars    : List U64
+
+/-- Push a newly bound de Bruijn variable (index `0`) onto `env.bvars`. -/
+def EvalEnv.pushBVar (env : EvalEnv) (v : U64) : EvalEnv :=
+  { env with bvars := v :: env.bvars }
+
+/-- Build an `EvalEnv` for a pure specification input and candidate output words. -/
+def EvalEnv.ofPure (inp : PureInput) (outputs : List U64) : EvalEnv :=
+  { arrays   := inp.arrays
+    scalars  := inp.scalars
+    outputs  := outputs
+    fields   := []
+    curState := []
+    oldState := []
+    bvars    := [] }
+
+/-- Build an `EvalEnv` for a stateful machine or composition. -/
+def EvalEnv.ofMachine (fields : List StateFieldSpec) (curState oldState : List U64)
+    (scalars bvars : List U64) : EvalEnv :=
+  { arrays   := []
+    scalars  := scalars
+    outputs  := []
+    fields   := fields
+    curState := curState
+    oldState := oldState
+    bvars    := bvars }
+
+/-! ## Primitive Arithmetic, Bitwise, and Range Helpers -/
+
+/-- Unsigned 64-bit comparison semantics. -/
 def evalCmp (op : CmpOp) (a b : U64) : Bool :=
   match op with
   | .eq => a == b
@@ -61,775 +296,1764 @@ def evalCmp (op : CmpOp) (a b : U64) : Bool :=
   | .gt => BitVec.ult b a
   | .ge => BitVec.ule b a
 
-/-- Admissible input array domain for a pure specification. -/
-def pureDomain (minLen maxLen : Nat) (xs : List U64) : Prop :=
-  1 ≤ minLen ∧ minLen ≤ xs.length ∧ xs.length ≤ maxLen ∧ maxLen ≤ MAX_ARRAY_LEN
+/-- Total unsigned 64-bit arithmetic and bitwise operator semantics. -/
+def evalArith (op : ArithOp) (a b : U64) : U64 :=
+  match op with
+  | .add    => a + b
+  | .sub    => a - b
+  | .mul    => a * b
+  | .div    => BitVec.ofNat 64 (a.toNat / b.toNat)
+  | .mod    => BitVec.ofNat 64 (a.toNat % b.toNat)
+  | .bitAnd => a &&& b
+  | .bitOr  => a ||| b
+  | .bitXor => a ^^^ b
+  | .shl    => a <<< (b.toNat % 64)
+  | .shr    => a >>> (b.toNat % 64)
+  | .min    => if a.toNat ≤ b.toNat then a else b
+  | .max    => if a.toNat ≤ b.toNat then b else a
 
-/-- Pure mathematical input-output validity relation for `PureTask`. -/
-def denotePureValid (task : PureTask) (xs : List U64) (arg : U64) (out : U64) : Prop :=
-  match task with
-  | .argmin tie =>
-    ∃ h : out.toNat < xs.length,
-      (∀ (j : Nat) (hj : j < xs.length), BitVec.ule (xs[out.toNat]'h) (xs[j]'hj) = true) ∧
-      (match tie with
-       | .any => True
-       | .smallest =>
-         ∀ (j : Nat) (hj : j < xs.length), j < out.toNat →
-           BitVec.ult (xs[out.toNat]'h) (xs[j]'hj) = true
-       | .largest =>
-         ∀ (j : Nat) (hj : j < xs.length), out.toNat < j →
-           BitVec.ult (xs[out.toNat]'h) (xs[j]'hj) = true)
-  | .argmax tie =>
-    ∃ h : out.toNat < xs.length,
-      (∀ (j : Nat) (hj : j < xs.length), BitVec.ule (xs[j]'hj) (xs[out.toNat]'h) = true) ∧
-      (match tie with
-       | .any => True
-       | .smallest =>
-         ∀ (j : Nat) (hj : j < xs.length), j < out.toNat →
-           BitVec.ult (xs[j]'hj) (xs[out.toNat]'h) = true
-       | .largest =>
-         ∀ (j : Nat) (hj : j < xs.length), out.toNat < j →
-           BitVec.ult (xs[j]'hj) (xs[out.toNat]'h) = true)
-  | .contains op =>
-    (out = 0#64 ∨ out = 1#64) ∧
-    (out = 1#64 ↔ ∃ (j : Nat) (hj : j < xs.length), evalCmp op (xs[j]'hj) arg = true)
-  | .firstIndex op =>
-    (∃ h : out.toNat < xs.length,
-      evalCmp op (xs[out.toNat]'h) arg = true ∧
-      ∀ (j : Nat) (hj : j < xs.length), j < out.toNat → evalCmp op (xs[j]'hj) arg = false) ∨
-    (out.toNat = xs.length ∧
-      ∀ (j : Nat) (hj : j < xs.length), evalCmp op (xs[j]'hj) arg = false)
-  | .countPred op =>
-    out = BitVec.ofNat 64 (xs.filter (fun x => evalCmp op x arg)).length
-  | .sumMod64 =>
-    out = xs.foldl (· + ·) 0#64
-
-/-! ## Stateful Machine Transition Semantics -/
-
-/-- Observable result of a single stateful machine transition. -/
-structure MachineOutput where
-  status    : U64
-  reply     : U64
-  postState : List U64
-  deriving DecidableEq, BEq, Repr
-
-/-- Read bit `s` (0-indexed from LSB) of a 64-bit bitmask. -/
-def bitAt (mask : U64) (s : Nat) : Bool :=
-  ((mask >>> s) &&& 1#64) == 1#64
-
-/-- Set bit `s` of a 64-bit bitmask. -/
-def setBitAt (mask : U64) (s : Nat) : U64 :=
-  mask ||| (1#64 <<< s)
-
-/-- Clear bit `s` of a 64-bit bitmask. -/
-def clearBitAt (mask : U64) (s : Nat) : U64 :=
-  mask &&& ~~~(1#64 <<< s)
-
-/-- Count set bits in positions `0 .. n - 1` of a 64-bit bitmask. -/
-def popcountN (mask : U64) : Nat → Nat
+/-- Population count over bit positions `0 .. n - 1` of a `U64` word. -/
+def popcountNatAux (w : U64) : Nat → Nat
   | 0     => 0
-  | n + 1 => popcountN mask n + (if bitAt mask n then 1 else 0)
+  | k + 1 => popcountNatAux w k + (if w.getLsbD k then 1 else 0)
 
-/-- Population count over all 64 bits of a `U64` bitmask. -/
-def popcount (mask : U64) : Nat :=
-  popcountN mask 64
+/-- Population count over all 64 bits of a `U64` word. -/
+def popcountNat (w : U64) : Nat :=
+  popcountNatAux w 64
 
-/-- Number of `U64` state words required by a stateful machine. -/
-def machineStateLen : MachineTask → Nat
-  | .seats _        => 1
-  | .ledger accounts => accounts
+/-- Word offset of field `idx` within flattened state storage (sum of `wordCount` of fields `< idx`). -/
+def fieldOffset (fields : List StateFieldSpec) : Nat → Nat
+  | 0     => 0
+  | n + 1 =>
+    match fields with
+    | []        => 0
+    | f :: rest => f.wordCount + fieldOffset rest n
 
-/-- Admissible pre/post state domain for a stateful machine. -/
-def machineDomain (task : MachineTask) (st : List U64) : Prop :=
-  match task with
-  | .seats cap =>
-    1 ≤ cap ∧ cap ≤ 64 ∧ st.length = 1 ∧
-    (∀ s, cap ≤ s → s < 64 → bitAt (st.getD 0 0#64) s = false)
-  | .ledger accounts =>
-    2 ≤ accounts ∧ accounts ≤ 64 ∧ st.length = accounts
+/-- Bounds-checked read of element `elemIdx` of field `fieldIdx` from flattened state `st`. -/
+def readStateField (fields : List StateFieldSpec) (st : List U64)
+    (fieldIdx elemIdx : Nat) : U64 :=
+  match fields[fieldIdx]? with
+  | none   => 0#64
+  | some f =>
+    if elemIdx < f.wordCount then
+      st.getD (fieldOffset fields fieldIdx + elemIdx) 0#64
+    else
+      0#64
 
-/-- Guard predicate for a conservative, overflow-free ledger transfer. -/
-def ledgerTransferGuard (accounts : Nat) (bal : List U64) (src dst amt : U64) : Prop :=
-  src.toNat < accounts ∧
-  dst.toNat < accounts ∧
-  src ≠ dst ∧
-  BitVec.ule amt (bal.getD src.toNat 0#64) = true ∧
-  (bal.getD dst.toNat 0#64).toNat + amt.toNat < 2 ^ 64
+/-- Modular `U64` range sum over `j ∈ [cur, cur + count)`. -/
+def sumRangeAux : Nat → Nat → U64 → (U64 → U64) → U64
+  | 0,     _,   acc, _ => acc
+  | k + 1, cur, acc, f => sumRangeAux k (cur + 1) (acc + f (BitVec.ofNat 64 cur)) f
 
-/-- Pure single-step transition semantics for the finite seat bitset allocator. -/
-def denoteSeatsStep (cap : Nat) (taken : U64) (cmd a0 : U64) (out : MachineOutput) : Prop :=
-  if cmd = 0#64 then
-    (∃ s : Nat, s < cap ∧ bitAt taken s = false ∧
-      (∀ k : Nat, k < s → bitAt taken k = true) ∧
-      out.status = 0#64 ∧ out.reply = BitVec.ofNat 64 s ∧
-      out.postState = [setBitAt taken s]) ∨
-    ((∀ s : Nat, s < cap → bitAt taken s = true) ∧
-      out.status = 1#64 ∧ out.reply = 0#64 ∧ out.postState = [taken])
-  else if cmd = 1#64 then
-    (a0.toNat < cap ∧ bitAt taken a0.toNat = true ∧
-      out.status = 0#64 ∧ out.reply = 0#64 ∧
-      out.postState = [clearBitAt taken a0.toNat]) ∨
-    (¬ (a0.toNat < cap ∧ bitAt taken a0.toNat = true) ∧
-      out.status = 1#64 ∧ out.reply = 0#64 ∧ out.postState = [taken])
-  else
-    out.status = 1#64 ∧ out.reply = 0#64 ∧ out.postState = [taken]
+/-- Count of `j ∈ [cur, cur + count)` satisfying boolean predicate `f`. -/
+def countRangeAux : Nat → Nat → Nat → (U64 → Bool) → Nat
+  | 0,     _,   acc, _ => acc
+  | k + 1, cur, acc, f =>
+    countRangeAux k (cur + 1) (if f (BitVec.ofNat 64 cur) then acc + 1 else acc) f
 
-/-- Pure single-step transition semantics for the conservative transfer ledger. -/
-def denoteLedgerStep (accounts : Nat) (bal : List U64) (cmd src dst amt : U64)
-    (out : MachineOutput) : Prop :=
-  if cmd = 0#64 then
-    (ledgerTransferGuard accounts bal src dst amt ∧
-      out.status = 0#64 ∧ out.reply = 0#64 ∧
-      out.postState =
-        (bal.set src.toNat (bal.getD src.toNat 0#64 - amt)).set
-          dst.toNat (bal.getD dst.toNat 0#64 + amt)) ∨
-    (¬ ledgerTransferGuard accounts bal src dst amt ∧
-      out.status = 1#64 ∧ out.reply = 0#64 ∧ out.postState = bal)
-  else
-    out.status = 1#64 ∧ out.reply = 0#64 ∧ out.postState = bal
+/-- Boolean universal quantification over `j ∈ [cur, cur + count)`. -/
+def forallRangeBool : Nat → Nat → (U64 → Bool) → Bool
+  | 0,     _,   _ => true
+  | k + 1, cur, f => f (BitVec.ofNat 64 cur) && forallRangeBool k (cur + 1) f
 
-/-- Unified single-step transition validity relation for `MachineTask`. -/
-def denoteMachineValid (task : MachineTask) (st : List U64)
-    (cmd a0 a1 a2 : U64) (out : MachineOutput) : Prop :=
-  match task with
-  | .seats cap       => denoteSeatsStep cap (st.getD 0 0#64) cmd a0 out
-  | .ledger accounts => denoteLedgerStep accounts st cmd a0 a1 a2 out
+/-- Boolean existential quantification over `j ∈ [cur, cur + count)`. -/
+def existsRangeBool : Nat → Nat → (U64 → Bool) → Bool
+  | 0,     _,   _ => false
+  | k + 1, cur, f => f (BitVec.ofNat 64 cur) || existsRangeBool k (cur + 1) f
 
-/-! ## Pure Mathematical Non-Vacuity -/
+/-! ## Total Expression & Predicate Evaluators -/
 
-/-- Non-vacuity obligation for any Wrela specification.
-    Pure specs must admit both a valid witness and a forbidden output on a valid domain input.
-    Machines must admit a valid accepting transition, a valid rejecting transition,
-    and a forbidden output on valid domain states. -/
-def specNonVacuous : WrelaSpec → Prop
-  | .pureSpec minLen maxLen task _ =>
-    (∃ xs arg out, pureDomain minLen maxLen xs ∧ denotePureValid task xs arg out) ∧
-    (∃ xs arg out, pureDomain minLen maxLen xs ∧ ¬ denotePureValid task xs arg out)
-  | .machineSpec task _ =>
-    (∃ st cmd a0 a1 a2 out,
-      machineDomain task st ∧ denoteMachineValid task st cmd a0 a1 a2 out ∧ out.status = 0#64) ∧
-    (∃ st cmd a0 a1 a2 out,
-      machineDomain task st ∧ denoteMachineValid task st cmd a0 a1 a2 out ∧ out.status = 1#64) ∧
-    (∃ st cmd a0 a1 a2 out,
-      machineDomain task st ∧ ¬ denoteMachineValid task st cmd a0 a1 a2 out)
+mutual
+/-- Total computable evaluator for `WExpr`. -/
+def evalExpr (env : EvalEnv) : WExpr → U64
+  | .lit v => v
+  | .scalar idx => env.scalars.getD idx 0#64
+  | .arrLen arrIdx => BitVec.ofNat 64 (env.arrays.getD arrIdx []).length
+  | .arrElem arrIdx idx =>
+    (env.arrays.getD arrIdx []).getD (evalExpr env idx).toNat 0#64
+  | .outWord idx => env.outputs.getD idx 0#64
+  | .state fieldIdx idx =>
+    readStateField env.fields env.curState fieldIdx (evalExpr env idx).toNat
+  | .oldState fieldIdx idx =>
+    readStateField env.fields env.oldState fieldIdx (evalExpr env idx).toNat
+  | .bvar depth => env.bvars.getD depth 0#64
+  | .binOp op lhs rhs => evalArith op (evalExpr env lhs) (evalExpr env rhs)
+  | .bit word bitIdx =>
+    let w := evalExpr env word
+    let b := (evalExpr env bitIdx).toNat
+    if b < 64 && w.getLsbD b then 1#64 else 0#64
+  | .setBit word bitIdx =>
+    let w := evalExpr env word
+    let b := (evalExpr env bitIdx).toNat
+    if b < 64 then w ||| (1#64 <<< b) else w
+  | .clearBit word bitIdx =>
+    let w := evalExpr env word
+    let b := (evalExpr env bitIdx).toNat
+    if b < 64 then w &&& ~~~(1#64 <<< b) else w
+  | .popcount word =>
+    BitVec.ofNat 64 (popcountNat (evalExpr env word))
+  | .ite cond t e =>
+    if evalPredBool env cond then evalExpr env t else evalExpr env e
+  | .letIn val body =>
+    evalExpr (env.pushBVar (evalExpr env val)) body
+  | .sumRange lo hi body =>
+    let l := (evalExpr env lo).toNat
+    let h := (evalExpr env hi).toNat
+    sumRangeAux (h - l) l 0#64 (fun v => evalExpr (env.pushBVar v) body)
+  | .countRange lo hi body =>
+    let l := (evalExpr env lo).toNat
+    let h := (evalExpr env hi).toNat
+    BitVec.ofNat 64 (countRangeAux (h - l) l 0 (fun v => evalPredBool (env.pushBVar v) body))
 
-/-! ## Bitset Lemmas & Constitutional Preservation Proofs -/
+/-- Total computable boolean evaluator for `WPred`. -/
+def evalPredBool (env : EvalEnv) : WPred → Bool
+  | .tt => true
+  | .ff => false
+  | .cmp op lhs rhs => evalCmp op (evalExpr env lhs) (evalExpr env rhs)
+  | .not p => !evalPredBool env p
+  | .and p q => evalPredBool env p && evalPredBool env q
+  | .or p q => evalPredBool env p || evalPredBool env q
+  | .imp p q => !evalPredBool env p || evalPredBool env q
+  | .iff p q => evalPredBool env p == evalPredBool env q
+  | .forallR lo hi body =>
+    let l := (evalExpr env lo).toNat
+    let h := (evalExpr env hi).toNat
+    forallRangeBool (h - l) l (fun v => evalPredBool (env.pushBVar v) body)
+  | .existsR lo hi body =>
+    let l := (evalExpr env lo).toNat
+    let h := (evalExpr env hi).toNat
+    existsRangeBool (h - l) l (fun v => evalPredBool (env.pushBVar v) body)
+  | .letIn val body =>
+    evalPredBool (env.pushBVar (evalExpr env val)) body
+end
 
-theorem bitAt_eq_getLsbD (mask : U64) (s : Nat) : bitAt mask s = mask.getLsbD s := by
-  unfold bitAt
-  have h1 : (1#64 : U64).toNat = 1 := rfl
-  have htest : mask.getLsbD s = decide (((mask >>> s) &&& 1#64).toNat = 1) := by
-    rw [BitVec.getLsbD, Nat.testBit]
-    simp only [BitVec.toNat_and, BitVec.toNat_ushiftRight, BitVec.toNat_ofNat]
-    have hmod1 : 1 % 2 ^ 64 = 1 := by decide
-    rw [hmod1]
-    have hcomm : 1 &&& (mask.toNat >>> s) = (mask.toNat >>> s) &&& 1 := Nat.and_comm _ _
-    rw [hcomm]
-    have hm : (mask.toNat >>> s) &&& 1 = (mask.toNat >>> s) % 2 := Nat.and_one_is_mod _
-    rw [hm]
-    have hlt2 : (mask.toNat >>> s) % 2 < 2 := Nat.mod_lt _ (by decide)
-    cases h : (mask.toNat >>> s) % 2 with
-    | zero => decide
-    | succ k =>
-      have hk : k = 0 := by omega
-      subst hk
-      decide
-  rw [htest]
-  cases h : (((mask >>> s) &&& 1#64) == 1#64) with
-  | true =>
-    have heq : (mask >>> s) &&& 1#64 = 1#64 := eq_of_beq h
-    rw [heq, h1]
-    rfl
-  | false =>
-    symm
-    rw [decide_eq_false_iff_not]
-    intro heq
-    have hbv : (mask >>> s) &&& 1#64 = 1#64 := BitVec.eq_of_toNat_eq (by rw [heq, h1])
-    rw [hbv] at h
-    exact Bool.noConfusion h
+/-- Propositional denotation of `WPred`. -/
+def evalPred (env : EvalEnv) : WPred → Prop
+  | .tt => True
+  | .ff => False
+  | .cmp op lhs rhs => evalCmp op (evalExpr env lhs) (evalExpr env rhs) = true
+  | .not p => ¬ evalPred env p
+  | .and p q => evalPred env p ∧ evalPred env q
+  | .or p q => evalPred env p ∨ evalPred env q
+  | .imp p q => evalPred env p → evalPred env q
+  | .iff p q => evalPred env p ↔ evalPred env q
+  | .forallR lo hi body =>
+    ∀ j : Nat, (evalExpr env lo).toNat ≤ j → j < (evalExpr env hi).toNat →
+      evalPred (env.pushBVar (BitVec.ofNat 64 j)) body
+  | .existsR lo hi body =>
+    ∃ j : Nat, (evalExpr env lo).toNat ≤ j ∧ j < (evalExpr env hi).toNat ∧
+      evalPred (env.pushBVar (BitVec.ofNat 64 j)) body
+  | .letIn val body =>
+    evalPred (env.pushBVar (evalExpr env val)) body
+
+/-- Boolean conjunction of a list of predicates. -/
+def evalPredsBool (env : EvalEnv) (ps : List WPred) : Bool :=
+  ps.all (evalPredBool env)
+
+private theorem forallRangeBool_eq_true_iff (count cur : Nat) (f : U64 → Bool) :
+    forallRangeBool count cur f = true ↔
+      ∀ j : Nat, cur ≤ j → j < cur + count → f (BitVec.ofNat 64 j) = true := by
+  induction count generalizing cur with
+  | zero =>
+    constructor
+    · intro _ j hge hlt; omega
+    · intro _; rfl
+  | succ k ih =>
+    unfold forallRangeBool
+    rw [Bool.and_eq_true, ih (cur + 1)]
+    constructor
+    · intro ⟨hcur, hrest⟩ j hge hlt
+      by_cases heq : j = cur
+      · subst heq; exact hcur
+      · exact hrest j (by omega) (by omega)
+    · intro hall
+      refine ⟨hall cur (Nat.le_refl _) (by omega), fun j hge hlt => hall j (by omega) (by omega)⟩
+
+private theorem existsRangeBool_eq_true_iff (count cur : Nat) (f : U64 → Bool) :
+    existsRangeBool count cur f = true ↔
+      ∃ j : Nat, cur ≤ j ∧ j < cur + count ∧ f (BitVec.ofNat 64 j) = true := by
+  induction count generalizing cur with
+  | zero =>
+    constructor
+    · intro h; exact Bool.noConfusion h
+    · intro ⟨j, hge, hlt, _⟩; omega
+  | succ k ih =>
+    unfold existsRangeBool
+    rw [Bool.or_eq_true, ih (cur + 1)]
+    constructor
+    · intro h
+      rcases h with hcur | ⟨j, hge, hlt, hj⟩
+      · exact ⟨cur, Nat.le_refl _, by omega, hcur⟩
+      · exact ⟨j, by omega, by omega, hj⟩
+    · intro ⟨j, hge, hlt, hj⟩
+      by_cases heq : j = cur
+      · subst heq; exact Or.inl hj
+      · exact Or.inr ⟨j, by omega, by omega, hj⟩
+
+/-- Equivalence theorem connecting computable `evalPredBool` and propositional `evalPred`. -/
+theorem evalPredBool_eq_true_iff (env : EvalEnv) :
+    (p : WPred) → (evalPredBool env p = true ↔ evalPred env p)
+  | .tt => by
+    simp [evalPredBool, evalPred]
+  | .ff => by
+    simp [evalPredBool, evalPred]
+  | .cmp op lhs rhs => by
+    simp [evalPredBool, evalPred]
+  | .not p => by
+    unfold evalPredBool evalPred
+    have ih := evalPredBool_eq_true_iff env p
+    cases hb : evalPredBool env p with
+    | true =>
+      have hp : evalPred env p := ih.mp hb
+      simp [hp]
+    | false =>
+      have hnp : ¬ evalPred env p := fun hp => Bool.noConfusion (hb.symm.trans (ih.mpr hp))
+      simp [hnp]
+  | .and p q => by
+    unfold evalPredBool evalPred
+    rw [Bool.and_eq_true, evalPredBool_eq_true_iff env p, evalPredBool_eq_true_iff env q]
+  | .or p q => by
+    unfold evalPredBool evalPred
+    rw [Bool.or_eq_true, evalPredBool_eq_true_iff env p, evalPredBool_eq_true_iff env q]
+  | .imp p q => by
+    unfold evalPredBool evalPred
+    have ihp := evalPredBool_eq_true_iff env p
+    have ihq := evalPredBool_eq_true_iff env q
+    cases hbp : evalPredBool env p with
+    | false =>
+      have hnp : ¬ evalPred env p := fun hp => Bool.noConfusion (hbp.symm.trans (ihp.mpr hp))
+      simp [hnp]
+    | true =>
+      have hp : evalPred env p := ihp.mp hbp
+      simp only [Bool.not_true, Bool.false_or]
+      constructor
+      · intro hbq _; exact ihq.mp hbq
+      · intro h; exact ihq.mpr (h hp)
+  | .iff p q => by
+    unfold evalPredBool evalPred
+    have ihp := evalPredBool_eq_true_iff env p
+    have ihq := evalPredBool_eq_true_iff env q
+    cases hbp : evalPredBool env p with
+    | true =>
+      have hp : evalPred env p := ihp.mp hbp
+      cases hbq : evalPredBool env q with
+      | true =>
+        have hq : evalPred env q := ihq.mp hbq
+        simp [hp, hq]
+      | false =>
+        have hnq : ¬ evalPred env q := fun hq => Bool.noConfusion (hbq.symm.trans (ihq.mpr hq))
+        simp [hp, hnq]
+    | false =>
+      have hnp : ¬ evalPred env p := fun hp => Bool.noConfusion (hbp.symm.trans (ihp.mpr hp))
+      cases hbq : evalPredBool env q with
+      | true =>
+        have hq : evalPred env q := ihq.mp hbq
+        simp [hnp, hq]
+      | false =>
+        have hnq : ¬ evalPred env q := fun hq => Bool.noConfusion (hbq.symm.trans (ihq.mpr hq))
+        simp [hnp, hnq]
+  | .forallR lo hi body => by
+    unfold evalPredBool evalPred
+    dsimp only
+    rw [forallRangeBool_eq_true_iff]
+    constructor
+    · intro h j hge hlt
+      exact (evalPredBool_eq_true_iff (env.pushBVar (BitVec.ofNat 64 j)) body).mp
+        (h j hge (by omega))
+    · intro h j hge hlt
+      exact (evalPredBool_eq_true_iff (env.pushBVar (BitVec.ofNat 64 j)) body).mpr
+        (h j hge (by omega))
+  | .existsR lo hi body => by
+    unfold evalPredBool evalPred
+    dsimp only
+    rw [existsRangeBool_eq_true_iff]
+    constructor
+    · intro ⟨j, hge, hlt, hj⟩
+      exact ⟨j, hge, by omega,
+        (evalPredBool_eq_true_iff (env.pushBVar (BitVec.ofNat 64 j)) body).mp hj⟩
+    · intro ⟨j, hge, hlt, hj⟩
+      exact ⟨j, hge, by omega,
+        (evalPredBool_eq_true_iff (env.pushBVar (BitVec.ofNat 64 j)) body).mpr hj⟩
+  | .letIn val body => by
+    unfold evalPredBool evalPred
+    exact evalPredBool_eq_true_iff (env.pushBVar (evalExpr env val)) body
+
+/-- Equivalence theorem connecting `evalPredsBool` and universal quantification over a predicate list. -/
+theorem evalPredsBool_eq_true_iff (env : EvalEnv) (ps : List WPred) :
+    evalPredsBool env ps = true ↔ ∀ p ∈ ps, evalPred env p := by
+  unfold evalPredsBool
+  rw [List.all_eq_true]
+  constructor
+  · intro h p hp
+    exact (evalPredBool_eq_true_iff env p).mp (h p hp)
+  · intro h p hp
+    exact (evalPredBool_eq_true_iff env p).mpr (h p hp)
+
+/-! ## Pure Specification Semantics -/
+
+/-- Canonical input size `n` for cost/budget evaluation of a pure specification. -/
+def pureInputSize (arrays : List (List U64)) : Nat :=
+  match arrays with
+  | a :: _ => a.length
+  | []     => 1
+
+/-- Canonical `[lo, hi]` input size range for budget admissibility of a pure specification. -/
+def pureSizeRange (d : PureSpecDef) : Nat × Nat :=
+  match d.arrayBounds with
+  | b :: _ => (b.minLen, b.maxLen)
+  | []     => (1, 1)
+
+/-- Admissible input domain for an open-world pure specification. -/
+def pureDomain (d : PureSpecDef) (inp : PureInput) : Prop :=
+  d.outWords ≥ 1 ∧
+  d.outWords ≤ MAX_ARRAY_LEN ∧
+  (d.outIsArray = false → d.outWords = 1) ∧
+  d.arrayBounds.length + d.scalarCount ≤ 5 ∧
+  inp.arrays.length = d.arrayBounds.length ∧
+  inp.scalars.length = d.scalarCount ∧
+  (∀ (i : Nat) (h : i < d.arrayBounds.length) (ha : i < inp.arrays.length),
+    let b := d.arrayBounds[i]'h
+    let a := inp.arrays[i]'ha
+    1 ≤ b.minLen ∧ b.minLen ≤ a.length ∧ a.length ≤ b.maxLen ∧ b.maxLen ≤ MAX_ARRAY_LEN) ∧
+  (inp.arrays.map List.length).sum ≤ MAX_ARRAY_LEN ∧
+  ∀ p ∈ d.requires, evalPred (EvalEnv.ofPure inp []) p
+
+/-- Postcondition satisfaction for a pure specification output word list. -/
+def denotePureEnsures (d : PureSpecDef) (inp : PureInput) (out : List U64) : Prop :=
+  out.length = d.outWords ∧ ∀ p ∈ d.ensures, evalPred (EvalEnv.ofPure inp out) p
+
+/-- Full input-output validity relation for an open-world pure specification (including tie policy). -/
+def denotePureValid (d : PureSpecDef) (inp : PureInput) (out : List U64) : Prop :=
+  match d.tie with
+  | .any =>
+    denotePureEnsures d inp out
+  | .smallest =>
+    d.outWords = 1 ∧ denotePureEnsures d inp out ∧
+    ∀ v : U64, v.toNat < (out.headD 0#64).toNat → ¬ denotePureEnsures d inp [v]
+  | .largest =>
+    d.outWords = 1 ∧ denotePureEnsures d inp out ∧
+    ∀ v : U64, (out.headD 0#64).toNat < v.toNat → ¬ denotePureEnsures d inp [v]
+
+/-- Any valid pure output satisfies `denotePureEnsures` regardless of `TiePolicy`. -/
+theorem denotePureValid_implies_ensures {d : PureSpecDef} {inp : PureInput} {out : List U64}
+    (hv : denotePureValid d inp out) : denotePureEnsures d inp out := by
+  unfold denotePureValid at hv
+  cases htie : d.tie with
+  | any => rw [htie] at hv; exact hv
+  | smallest => rw [htie] at hv; exact hv.2.1
+  | largest => rw [htie] at hv; exact hv.2.1
+
+/-! ## Stateful Machine Semantics -/
+
+/-- Total flattened `U64` word count of a machine's state storage. -/
+def machineStateLen (d : MachineSpecDef) : Nat :=
+  (d.fields.map (·.wordCount)).sum
+
+/-- Apply one `StateUpdate` against current state `curSt` while preserving `oldSt`. -/
+def applySingleUpdate (fields : List StateFieldSpec) (oldSt curSt : List U64)
+    (scalars bvars : List U64) (u : StateUpdate) : List U64 :=
+  let env := EvalEnv.ofMachine fields curSt oldSt scalars bvars
+  let idx := (evalExpr env u.elemIdx).toNat
+  let val := evalExpr env u.value
+  match fields[u.fieldIdx]? with
+  | none   => curSt
+  | some f =>
+    if idx < f.wordCount then
+      curSt.set (fieldOffset fields u.fieldIdx + idx) val
+    else
+      curSt
+
+/-- Sequentially apply a handler's `StateUpdate` list against current state while keeping `oldState := preSt`. -/
+def applyUpdates (fields : List StateFieldSpec) (preSt : List U64)
+    (scalars bvars : List U64) (updates : List StateUpdate) : List U64 :=
+  updates.foldl (fun cur u => applySingleUpdate fields preSt cur scalars bvars u) preSt
+
+theorem applySingleUpdate_length (fields : List StateFieldSpec) (oldSt curSt : List U64)
+    (scalars bvars : List U64) (u : StateUpdate) :
+    (applySingleUpdate fields oldSt curSt scalars bvars u).length = curSt.length := by
+  unfold applySingleUpdate
+  dsimp only
+  split
+  · rfl
+  · split
+    · exact List.length_set
+    · rfl
+
+theorem applyUpdates_length (fields : List StateFieldSpec) (preSt : List U64)
+    (scalars bvars : List U64) (updates : List StateUpdate) :
+    (applyUpdates fields preSt scalars bvars updates).length = preSt.length := by
+  unfold applyUpdates
+  suffices ∀ (us : List StateUpdate) (cur : List U64),
+      (us.foldl (fun c u => applySingleUpdate fields preSt c scalars bvars u) cur).length = cur.length by
+    exact this updates preSt
+  intro us
+  induction us with
+  | nil => intro cur; rfl
+  | cons u rest ih =>
+    intro cur
+    simp only [List.foldl_cons]
+    rw [ih, applySingleUpdate_length]
+
+/-- Evaluate one `EmitDef` against `(postSt, preSt)`, padding missing arguments with `0#64`. -/
+def evalEmit (env : EvalEnv) (e : EmitDef) : EffectRecord :=
+  let vals := e.args.map (evalExpr env)
+  { tag  := BitVec.ofNat 64 e.tag
+    arg0 := vals.getD 0 0#64
+    arg1 := vals.getD 1 0#64
+    arg2 := vals.getD 2 0#64 }
+
+/-- Evaluate a handler's ordered `EmitDef` list against `(curState := postSt, oldState := preSt)`. -/
+def evalEmits (fields : List StateFieldSpec) (postSt preSt : List U64)
+    (scalars bvars : List U64) (emits : List EmitDef) : List EffectRecord :=
+  let env := EvalEnv.ofMachine fields postSt preSt scalars bvars
+  emits.map (evalEmit env)
 
 @[simp]
-theorem bitAt_zero (s : Nat) : bitAt 0#64 s = false := by
-  rw [bitAt_eq_getLsbD]
-  simp
+theorem evalEmits_length (fields : List StateFieldSpec) (postSt preSt : List U64)
+    (scalars bvars : List U64) (emits : List EmitDef) :
+    (evalEmits fields postSt preSt scalars bvars emits).length = emits.length := by
+  simp [evalEmits]
 
-private theorem shiftLeft_one_getLsbD_ne (s k : Nat) (hne : k ≠ s) :
-    ((1#64 : U64) <<< s).getLsbD k = false := by
-  rw [BitVec.getLsbD_shiftLeft]
-  by_cases hlt : k < 64
-  · by_cases hge : s ≤ k
-    · have hsub : 1 ≤ k - s := by omega
-      have hpow : 1 < 2 ^ (k - s) := by
-        calc 1 < 2 ^ 1 := by decide
-          _ ≤ 2 ^ (k - s) := Nat.pow_le_pow_right (by decide) hsub
-      have htb : Nat.testBit 1 (k - s) = false := by
-        rw [Nat.testBit, Nat.shiftRight_eq_div_pow, Nat.div_eq_of_lt hpow]
-        rfl
-      have hlsb : (1#64 : U64).getLsbD (k - s) = false := by
-        rw [BitVec.getLsbD]
-        exact htb
-      simp [hlt, hlsb]
-    · simp [hlt, hge]
-  · simp [hlt]
+/-- Canonical atomic rejection output: `status = 1`, `reply = 0`, unchanged state, zero effects. -/
+def machineReject (st : List U64) : MachineOutput :=
+  { status := 1#64, reply := 0#64, postState := st, effects := [] }
 
-theorem bitAt_setBitAt_ne (mask : U64) (s k : Nat) (hne : k ≠ s) :
-    bitAt (setBitAt mask s) k = bitAt mask k := by
-  rw [bitAt_eq_getLsbD, bitAt_eq_getLsbD]
-  unfold setBitAt
-  rw [BitVec.getLsbD_or, shiftLeft_one_getLsbD_ne s k hne, Bool.or_false]
+/-- Admissible pre-state domain for a stateful machine specification. -/
+def machineDomain (d : MachineSpecDef) (st : List U64) : Prop :=
+  st.length = machineStateLen d ∧
+  machineStateLen d ≤ MAX_ARRAY_LEN ∧
+  d.maxEffects ≤ MAX_EFFECTS ∧
+  ∀ inv ∈ d.invariants, evalPred (EvalEnv.ofMachine d.fields st st [] []) inv
 
-theorem bitAt_clearBitAt_ne (mask : U64) (s k : Nat) (hne : k ≠ s) :
-    bitAt (clearBitAt mask s) k = bitAt mask k := by
-  rw [bitAt_eq_getLsbD, bitAt_eq_getLsbD]
-  unfold clearBitAt
-  rw [BitVec.getLsbD_and, BitVec.getLsbD_not, shiftLeft_one_getLsbD_ne s k hne]
-  by_cases hlt : k < 64
-  · simp [hlt]
-  · have hpow : mask.toNat < 2 ^ k :=
-      Nat.lt_of_lt_of_le mask.isLt (Nat.pow_le_pow_right (by decide) (by omega))
-    have hm : mask.getLsbD k = false := by
-      rw [BitVec.getLsbD, Nat.testBit, Nat.shiftRight_eq_div_pow, Nat.div_eq_of_lt hpow]
-      rfl
-    simp [hlt, hm]
+/-- Candidate `k : Nat` lies in `[pk.lo, pk.hi)` and satisfies `pk.pred`. -/
+def pickPredHolds (env : EvalEnv) (pk : PickDef) (k : Nat) : Prop :=
+  (evalExpr env pk.lo).toNat ≤ k ∧
+  k < (evalExpr env pk.hi).toNat ∧
+  evalPred (env.pushBVar (BitVec.ofNat 64 k)) pk.pred
 
-private theorem popcountN_le_self (mask : U64) (n : Nat) : popcountN mask n ≤ n := by
-  induction n with
-  | zero => exact Nat.le_refl 0
-  | succ n ih =>
-    unfold popcountN
-    cases bitAt mask n <;> simp <;> omega
+/-- Candidate `v : U64` satisfies `pk` together with `pk.tie`. -/
+def validPick (env : EvalEnv) (pk : PickDef) (v : U64) : Prop :=
+  pickPredHolds env pk v.toNat ∧
+  match pk.tie with
+  | .any      => True
+  | .smallest => ∀ k : Nat, k < v.toNat → ¬ pickPredHolds env pk k
+  | .largest  => ∀ k : Nat, v.toNat < k → ¬ pickPredHolds env pk k
 
-private theorem popcountN_le_of_upper_zero (mask : U64) (cap n : Nat)
-    (h : ∀ s, cap ≤ s → s < n → bitAt mask s = false) :
-    popcountN mask n ≤ cap := by
-  induction n with
-  | zero => exact Nat.zero_le cap
-  | succ n ih =>
-    by_cases hle : n + 1 ≤ cap
-    · exact Nat.le_trans (popcountN_le_self mask (n + 1)) hle
-    · have hcap : cap ≤ n := by omega
-      have hzero : bitAt mask n = false := h n hcap (Nat.lt_succ_self n)
-      have hprev : popcountN mask n ≤ cap :=
-        ih (fun s hs1 hs2 => h s hs1 (Nat.lt_succ_of_lt hs2))
-      unfold popcountN
-      rw [hzero]
-      simpa using hprev
+/-- Look up the first handler matching `cmdId`. -/
+def lookupHandler (handlers : List HandlerDef) (cmdId : Nat) : Option HandlerDef :=
+  handlers.find? (fun h => h.cmdId == cmdId)
 
-/-- Every admissible `seats` domain state obeys `popcount(taken) <= cap`. -/
-theorem seats_domain_popcount_le (cap : Nat) (st : List U64)
-    (hdom : machineDomain (.seats cap) st) :
-    popcount (st.getD 0 0#64) ≤ cap :=
-  popcountN_le_of_upper_zero (st.getD 0 0#64) cap 64 hdom.2.2.2
+/-- Single-step transition validity relation for one machine handler `h`. -/
+def denoteHandlerStep (d : MachineSpecDef) (h : HandlerDef) (st : List U64)
+    (a0 a1 a2 : U64) (out : MachineOutput) : Prop :=
+  let args := [a0, a1, a2]
+  let env0 := EvalEnv.ofMachine d.fields st st args []
+  match h.pick with
+  | none =>
+    let canAccept :=
+      (∀ p ∈ h.requires, evalPred env0 p) ∧
+      (∀ p ∈ h.postReqs, evalPred env0 p) ∧
+      h.emits.length ≤ d.maxEffects
+    (canAccept ∧
+      let postSt := applyUpdates d.fields st args [] h.updates
+      out.status = 0#64 ∧
+      out.postState = postSt ∧
+      out.effects = evalEmits d.fields postSt st args [] h.emits ∧
+      out.reply = evalExpr (EvalEnv.ofMachine d.fields postSt st args []) h.reply) ∨
+    (¬ canAccept ∧ out = machineReject st)
+  | some pk =>
+    let canAccept :=
+      (∀ p ∈ h.requires, evalPred env0 p) ∧
+      h.emits.length ≤ d.maxEffects ∧
+      ∃ v : U64, validPick env0 pk v ∧ ∀ p ∈ h.postReqs, evalPred (env0.pushBVar v) p
+    ((∀ p ∈ h.requires, evalPred env0 p) ∧
+      h.emits.length ≤ d.maxEffects ∧
+      ∃ v : U64,
+        validPick env0 pk v ∧
+        (∀ p ∈ h.postReqs, evalPred (env0.pushBVar v) p) ∧
+        let postSt := applyUpdates d.fields st args [v] h.updates
+        out.status = 0#64 ∧
+        out.postState = postSt ∧
+        out.effects = evalEmits d.fields postSt st args [v] h.emits ∧
+        out.reply = evalExpr (EvalEnv.ofMachine d.fields postSt st args [v]) h.reply) ∨
+    (¬ canAccept ∧ out = machineReject st)
 
-/-- Any valid `seats` transition preserves the `seats` domain invariant. -/
-theorem seats_preserves_domain (cap : Nat) (st : List U64) (cmd a0 : U64) (out : MachineOutput)
-    (hdom : machineDomain (.seats cap) st)
-    (hstep : denoteSeatsStep cap (st.getD 0 0#64) cmd a0 out) :
-    machineDomain (.seats cap) out.postState := by
-  obtain ⟨h1, h2, _, hupper⟩ := hdom
-  unfold denoteSeatsStep at hstep
-  split at hstep
-  · rcases hstep with ⟨s, hscap, _, _, _, _, hpost⟩ | ⟨_, _, _, hpost⟩
-    · rw [hpost]
-      refine ⟨h1, h2, rfl, fun k hk1 hk2 => ?_⟩
-      simp only [List.getD_eq_getElem?_getD, List.getElem?_cons_zero, Option.getD_some]
-      rw [bitAt_setBitAt_ne _ s k (by omega)]
-      exact hupper k hk1 hk2
-    · rw [hpost]
-      refine ⟨h1, h2, rfl, fun k hk1 hk2 => ?_⟩
-      simp only [List.getD_eq_getElem?_getD, List.getElem?_cons_zero, Option.getD_some]
-      exact hupper k hk1 hk2
-  · split at hstep
-    · rcases hstep with ⟨ha0, _, _, _, hpost⟩ | ⟨_, _, _, hpost⟩
-      · rw [hpost]
-        refine ⟨h1, h2, rfl, fun k hk1 hk2 => ?_⟩
-        simp only [List.getD_eq_getElem?_getD, List.getElem?_cons_zero, Option.getD_some]
-        rw [bitAt_clearBitAt_ne _ a0.toNat k (by omega)]
-        exact hupper k hk1 hk2
-      · rw [hpost]
-        refine ⟨h1, h2, rfl, fun k hk1 hk2 => ?_⟩
-        simp only [List.getD_eq_getElem?_getD, List.getElem?_cons_zero, Option.getD_some]
-        exact hupper k hk1 hk2
-    · obtain ⟨_, _, hpost⟩ := hstep
-      rw [hpost]
-      refine ⟨h1, h2, rfl, fun k hk1 hk2 => ?_⟩
-      simp only [List.getD_eq_getElem?_getD, List.getElem?_cons_zero, Option.getD_some]
-      exact hupper k hk1 hk2
+/-- Single-step transition validity relation for a stateful machine specification. -/
+def denoteMachineValid (d : MachineSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) (out : MachineOutput) : Prop :=
+  match lookupHandler d.handlers cmd.toNat with
+  | some h => denoteHandlerStep d h st a0 a1 a2 out
+  | none   => out = machineReject st
 
-/-- Any rejected `seats` transition leaves the bitmask state unchanged. -/
-theorem seats_reject_atomic (cap : Nat) (taken cmd a0 : U64) (out : MachineOutput)
-    (hstep : denoteSeatsStep cap taken cmd a0 out)
-    (hrej : out.status = 1#64) :
-    out.postState = [taken] := by
-  unfold denoteSeatsStep at hstep
-  split at hstep
-  · rcases hstep with ⟨_, _, _, _, hst, _, _⟩ | ⟨_, _, _, hpost⟩
-    · rw [hrej] at hst; exact absurd hst (by decide)
-    · exact hpost
-  · split at hstep
-    · rcases hstep with ⟨_, _, hst, _, _⟩ | ⟨_, _, _, hpost⟩
-      · rw [hrej] at hst; exact absurd hst (by decide)
-      · exact hpost
-    · exact hstep.2.2
+/-! ## Computable Deterministic Machine Evaluator & Soundness -/
 
-/-- Any rejected `ledger` transition leaves the balance array bit-for-bit unchanged. -/
-theorem ledger_reject_atomic (accounts : Nat) (bal : List U64) (cmd src dst amt : U64)
-    (out : MachineOutput)
-    (hstep : denoteLedgerStep accounts bal cmd src dst amt out)
-    (hrej : out.status = 1#64) :
-    out.postState = bal := by
-  unfold denoteLedgerStep at hstep
-  split at hstep
-  · rcases hstep with ⟨_, hst, _, _⟩ | ⟨_, _, _, hpost⟩
-    · rw [hrej] at hst; exact absurd hst (by decide)
-    · exact hpost
-  · exact hstep.2.2
+/-- Find the smallest `j ∈ [cur, cur + count)` where `f (BitVec.ofNat 64 j) = true`. -/
+def findFirstNat : Nat → Nat → (U64 → Bool) → Option U64
+  | 0,     _,   _ => none
+  | k + 1, cur, f =>
+    let v := BitVec.ofNat 64 cur
+    if f v then some v else findFirstNat k (cur + 1) f
 
-/-- Any valid `ledger` transition preserves the `ledger` domain invariant (`postState.length = accounts`). -/
-theorem ledger_preserves_domain (accounts : Nat) (bal : List U64) (cmd src dst amt : U64)
-    (out : MachineOutput)
-    (hdom : machineDomain (.ledger accounts) bal)
-    (hstep : denoteLedgerStep accounts bal cmd src dst amt out) :
-    machineDomain (.ledger accounts) out.postState := by
-  obtain ⟨h1, h2, hlen⟩ := hdom
-  unfold denoteLedgerStep at hstep
-  split at hstep
-  · rcases hstep with ⟨_, _, _, hpost⟩ | ⟨_, _, _, hpost⟩
-    · rw [hpost]
-      refine ⟨h1, h2, ?_⟩
-      simp [hlen]
-    · rw [hpost]
-      exact ⟨h1, h2, hlen⟩
-  · obtain ⟨_, _, hpost⟩ := hstep
-    rw [hpost]
-    exact ⟨h1, h2, hlen⟩
+/-- Find the largest `j ∈ [cur, cur + count)` where `f (BitVec.ofNat 64 j) = true`. -/
+def findLastNat : Nat → Nat → (U64 → Bool) → Option U64
+  | 0,     _,   _ => none
+  | k + 1, cur, f =>
+    let v := BitVec.ofNat 64 (cur + k)
+    if f v then some v else findLastNat k cur f
 
-private theorem bv64_add_comm (a b : U64) : a + b = b + a := by
+/-- Computable pick resolver for a handler (checks `postReqs` cleanly for every `TiePolicy`). -/
+def findPickForHandler (env : EvalEnv) (pk : PickDef) (postReqs : List WPred) : Option U64 :=
+  let l := (evalExpr env pk.lo).toNat
+  let h := (evalExpr env pk.hi).toNat
+  match pk.tie with
+  | .smallest =>
+    match findFirstNat (h - l) l (fun v => evalPredBool (env.pushBVar v) pk.pred) with
+    | some v => if evalPredsBool (env.pushBVar v) postReqs then some v else none
+    | none   => none
+  | .largest =>
+    match findLastNat (h - l) l (fun v => evalPredBool (env.pushBVar v) pk.pred) with
+    | some v => if evalPredsBool (env.pushBVar v) postReqs then some v else none
+    | none   => none
+  | .any =>
+    findFirstNat (h - l) l (fun v =>
+      evalPredBool (env.pushBVar v) pk.pred && evalPredsBool (env.pushBVar v) postReqs)
+
+/-- Computable deterministic single-step evaluator for a handler. -/
+def denoteHandlerDetStep (d : MachineSpecDef) (h : HandlerDef) (st : List U64)
+    (a0 a1 a2 : U64) : MachineOutput :=
+  let args := [a0, a1, a2]
+  let env0 := EvalEnv.ofMachine d.fields st st args []
+  if !evalPredsBool env0 h.requires || !(h.emits.length ≤ d.maxEffects) then
+    machineReject st
+  else
+    match h.pick with
+    | none =>
+      if evalPredsBool env0 h.postReqs then
+        let postSt := applyUpdates d.fields st args [] h.updates
+        { status    := 0#64
+          reply     := evalExpr (EvalEnv.ofMachine d.fields postSt st args []) h.reply
+          postState := postSt
+          effects   := evalEmits d.fields postSt st args [] h.emits }
+      else
+        machineReject st
+    | some pk =>
+      match findPickForHandler env0 pk h.postReqs with
+      | some v =>
+        let postSt := applyUpdates d.fields st args [v] h.updates
+        { status    := 0#64
+          reply     := evalExpr (EvalEnv.ofMachine d.fields postSt st args [v]) h.reply
+          postState := postSt
+          effects   := evalEmits d.fields postSt st args [v] h.emits }
+      | none =>
+        machineReject st
+
+/-- Computable deterministic single-step evaluator for a stateful machine. -/
+def denoteMachineDetStep (d : MachineSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) : MachineOutput :=
+  match lookupHandler d.handlers cmd.toNat with
+  | some h => denoteHandlerDetStep d h st a0 a1 a2
+  | none   => machineReject st
+
+private theorem findFirstNat_some {count cur : Nat} {f : U64 → Bool} {v : U64}
+    (hbound : cur + count ≤ 2 ^ 64)
+    (h : findFirstNat count cur f = some v) :
+    cur ≤ v.toNat ∧ v.toNat < cur + count ∧ f v = true ∧
+    ∀ j : Nat, cur ≤ j → j < v.toNat → f (BitVec.ofNat 64 j) = false := by
+  induction count generalizing cur with
+  | zero => cases h
+  | succ k ih =>
+    unfold findFirstNat at h
+    dsimp only at h
+    cases hf : f (BitVec.ofNat 64 cur) with
+    | true =>
+      simp only [hf, ↓reduceIte, Option.some.injEq] at h
+      subst h
+      have hto : (BitVec.ofNat 64 cur).toNat = cur := by
+        rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
+      refine ⟨by omega, by omega, hf, fun j hge hlt => by omega⟩
+    | false =>
+      simp only [hf, Bool.false_eq_true, ↓reduceIte] at h
+      have ⟨h1, h2, h3, h4⟩ := ih (by omega) h
+      refine ⟨by omega, by omega, h3, fun j hge hlt => ?_⟩
+      by_cases heq : j = cur
+      · subst heq; exact hf
+      · exact h4 j (by omega) hlt
+
+private theorem findFirstNat_none {count cur : Nat} {f : U64 → Bool}
+    (h : findFirstNat count cur f = none) :
+    ∀ j : Nat, cur ≤ j → j < cur + count → f (BitVec.ofNat 64 j) = false := by
+  induction count generalizing cur with
+  | zero => intro j hge hlt; omega
+  | succ k ih =>
+    unfold findFirstNat at h
+    dsimp only at h
+    cases hf : f (BitVec.ofNat 64 cur) with
+    | true => simp [hf] at h
+    | false =>
+      simp only [hf, Bool.false_eq_true, ↓reduceIte] at h
+      intro j hge hlt
+      by_cases heq : j = cur
+      · subst heq; exact hf
+      · exact ih h j (by omega) (by omega)
+
+private theorem findLastNat_some {count cur : Nat} {f : U64 → Bool} {v : U64}
+    (hbound : cur + count ≤ 2 ^ 64)
+    (h : findLastNat count cur f = some v) :
+    cur ≤ v.toNat ∧ v.toNat < cur + count ∧ f v = true ∧
+    ∀ j : Nat, v.toNat < j → j < cur + count → f (BitVec.ofNat 64 j) = false := by
+  induction count with
+  | zero => cases h
+  | succ k ih =>
+    unfold findLastNat at h
+    dsimp only at h
+    cases hf : f (BitVec.ofNat 64 (cur + k)) with
+    | true =>
+      simp only [hf, ↓reduceIte, Option.some.injEq] at h
+      subst h
+      have hto : (BitVec.ofNat 64 (cur + k)).toNat = cur + k := by
+        rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
+      refine ⟨by omega, by omega, hf, fun j hgt hlt => by omega⟩
+    | false =>
+      simp only [hf, Bool.false_eq_true, ↓reduceIte] at h
+      have ⟨h1, h2, h3, h4⟩ := ih (by omega) h
+      refine ⟨h1, by omega, h3, fun j hgt hlt => ?_⟩
+      by_cases heq : j = cur + k
+      · subst heq; exact hf
+      · exact h4 j hgt (by omega)
+
+private theorem findLastNat_none {count cur : Nat} {f : U64 → Bool}
+    (h : findLastNat count cur f = none) :
+    ∀ j : Nat, cur ≤ j → j < cur + count → f (BitVec.ofNat 64 j) = false := by
+  induction count with
+  | zero => intro j hge hlt; omega
+  | succ k ih =>
+    unfold findLastNat at h
+    dsimp only at h
+    cases hf : f (BitVec.ofNat 64 (cur + k)) with
+    | true => simp [hf] at h
+    | false =>
+      simp only [hf, Bool.false_eq_true, ↓reduceIte] at h
+      intro j hge hlt
+      by_cases heq : j = cur + k
+      · subst heq; exact hf
+      · exact ih h j hge (by omega)
+
+private theorem validPick_unique_smallest {env : EvalEnv} {pk : PickDef} {v1 v2 : U64}
+    (htie : pk.tie = .smallest) (h1 : validPick env pk v1) (h2 : validPick env pk v2) :
+    v1 = v2 := by
   apply BitVec.eq_of_toNat_eq
-  simp only [BitVec.toNat_add]
-  omega
+  unfold validPick at h1 h2
+  rw [htie] at h1 h2
+  by_cases hlt1 : v1.toNat < v2.toNat
+  · exact absurd h1.1 (h2.2 v1.toNat hlt1)
+  · by_cases hlt2 : v2.toNat < v1.toNat
+    · exact absurd h2.1 (h1.2 v2.toNat hlt2)
+    · omega
 
-private theorem bv64_add_assoc (a b c : U64) : (a + b) + c = a + (b + c) := by
+private theorem validPick_unique_largest {env : EvalEnv} {pk : PickDef} {v1 v2 : U64}
+    (htie : pk.tie = .largest) (h1 : validPick env pk v1) (h2 : validPick env pk v2) :
+    v1 = v2 := by
   apply BitVec.eq_of_toNat_eq
-  simp only [BitVec.toNat_add]
-  have ha := a.isLt
-  have hb := b.isLt
-  have hc := c.isLt
-  omega
+  unfold validPick at h1 h2
+  rw [htie] at h1 h2
+  by_cases hlt1 : v1.toNat < v2.toNat
+  · exact absurd h2.1 (h1.2 v2.toNat hlt1)
+  · by_cases hlt2 : v2.toNat < v1.toNat
+    · exact absurd h1.1 (h2.2 v1.toNat hlt2)
+    · omega
 
-private theorem bv64_add_zero (a : U64) : a + 0#64 = a := by
-  apply BitVec.eq_of_toNat_eq
-  simp only [BitVec.toNat_add, BitVec.toNat_ofNat]
-  have ha := a.isLt
-  omega
+private theorem findPickForHandler_some {env : EvalEnv} {pk : PickDef} {postReqs : List WPred}
+    {v : U64} (h : findPickForHandler env pk postReqs = some v) :
+    validPick env pk v ∧ ∀ p ∈ postReqs, evalPred (env.pushBVar v) p := by
+  have hbound : (evalExpr env pk.lo).toNat + ((evalExpr env pk.hi).toNat - (evalExpr env pk.lo).toNat) ≤ 2 ^ 64 := by
+    have hlo := (evalExpr env pk.lo).isLt
+    have hhi := (evalExpr env pk.hi).isLt
+    omega
+  unfold findPickForHandler at h
+  dsimp only at h
+  cases htie : pk.tie with
+  | smallest =>
+    rw [htie] at h
+    cases hf : findFirstNat ((evalExpr env pk.hi).toNat - (evalExpr env pk.lo).toNat)
+        (evalExpr env pk.lo).toNat (fun v => evalPredBool (env.pushBVar v) pk.pred) with
+    | none => simp [hf] at h
+    | some u =>
+      simp only [hf] at h
+      split at h
+      · next hpost =>
+        simp only [Option.some.injEq] at h
+        subst h
+        have ⟨hge, hlt, hpred, hmin⟩ := findFirstNat_some hbound hf
+        refine ⟨⟨⟨hge, by omega, ?_⟩, ?_⟩, (evalPredsBool_eq_true_iff _ _).mp hpost⟩
+        · rw [BitVec.ofNat_toNat]
+          exact (evalPredBool_eq_true_iff _ _).mp hpred
+        · rw [htie]
+          intro k hk hpk
+          have hfalse := hmin k hpk.1 hk
+          have htrue := (evalPredBool_eq_true_iff _ _).mpr hpk.2.2
+          rw [hfalse] at htrue
+          exact Bool.noConfusion htrue
+      · cases h
+  | largest =>
+    rw [htie] at h
+    cases hf : findLastNat ((evalExpr env pk.hi).toNat - (evalExpr env pk.lo).toNat)
+        (evalExpr env pk.lo).toNat (fun v => evalPredBool (env.pushBVar v) pk.pred) with
+    | none => simp [hf] at h
+    | some u =>
+      simp only [hf] at h
+      split at h
+      · next hpost =>
+        simp only [Option.some.injEq] at h
+        subst h
+        have ⟨hge, hlt, hpred, hmax⟩ := findLastNat_some hbound hf
+        refine ⟨⟨⟨hge, by omega, ?_⟩, ?_⟩, (evalPredsBool_eq_true_iff _ _).mp hpost⟩
+        · rw [BitVec.ofNat_toNat]
+          exact (evalPredBool_eq_true_iff _ _).mp hpred
+        · rw [htie]
+          intro k hk hpk
+          have hklt : k < (evalExpr env pk.hi).toNat := hpk.2.1
+          have hfalse := hmax k hk (by omega)
+          have htrue := (evalPredBool_eq_true_iff _ _).mpr hpk.2.2
+          rw [hfalse] at htrue
+          exact Bool.noConfusion htrue
+      · cases h
+  | any =>
+    rw [htie] at h
+    dsimp only at h
+    have ⟨hge, hlt, hboth, _⟩ := findFirstNat_some hbound h
+    rw [Bool.and_eq_true] at hboth
+    refine ⟨⟨⟨hge, by omega, ?_⟩, ?_⟩, (evalPredsBool_eq_true_iff _ _).mp hboth.2⟩
+    · rw [BitVec.ofNat_toNat]
+      exact (evalPredBool_eq_true_iff _ _).mp hboth.1
+    · rw [htie]; trivial
 
-private theorem bv64_zero_add (a : U64) : 0#64 + a = a := by
-  rw [bv64_add_comm, bv64_add_zero]
+private theorem findPickForHandler_none {env : EvalEnv} {pk : PickDef} {postReqs : List WPred}
+    (h : findPickForHandler env pk postReqs = none) :
+    ¬ ∃ v : U64, validPick env pk v ∧ ∀ p ∈ postReqs, evalPred (env.pushBVar v) p := by
+  have hbound : (evalExpr env pk.lo).toNat + ((evalExpr env pk.hi).toNat - (evalExpr env pk.lo).toNat) ≤ 2 ^ 64 := by
+    have hlo := (evalExpr env pk.lo).isLt
+    have hhi := (evalExpr env pk.hi).isLt
+    omega
+  intro ⟨v, hv, hpost⟩
+  unfold findPickForHandler at h
+  dsimp only at h
+  cases htie : pk.tie with
+  | smallest =>
+    rw [htie] at h
+    cases hf : findFirstNat ((evalExpr env pk.hi).toNat - (evalExpr env pk.lo).toNat)
+        (evalExpr env pk.lo).toNat (fun v => evalPredBool (env.pushBVar v) pk.pred) with
+    | none =>
+      have hnone := findFirstNat_none hf v.toNat hv.1.1 (by have := hv.1.2.1; omega)
+      have htrue := (evalPredBool_eq_true_iff _ _).mpr hv.1.2.2
+      rw [hnone] at htrue
+      exact Bool.noConfusion htrue
+    | some u =>
+      simp only [hf] at h
+      have ⟨hge, hlt, hpred, hmin⟩ := findFirstNat_some hbound hf
+      have hu : validPick env pk u := by
+        refine ⟨⟨hge, by omega, ?_⟩, ?_⟩
+        · rw [BitVec.ofNat_toNat]; exact (evalPredBool_eq_true_iff _ _).mp hpred
+        · rw [htie]
+          intro k hk hpk
+          have hfalse := hmin k hpk.1 hk
+          have htrue := (evalPredBool_eq_true_iff _ _).mpr hpk.2.2
+          rw [hfalse] at htrue; exact Bool.noConfusion htrue
+      have heq : u = v := validPick_unique_smallest htie hu hv
+      subst heq
+      have hpb : evalPredsBool (env.pushBVar u) postReqs = true :=
+        (evalPredsBool_eq_true_iff _ _).mpr hpost
+      simp [hpb] at h
+  | largest =>
+    rw [htie] at h
+    cases hf : findLastNat ((evalExpr env pk.hi).toNat - (evalExpr env pk.lo).toNat)
+        (evalExpr env pk.lo).toNat (fun v => evalPredBool (env.pushBVar v) pk.pred) with
+    | none =>
+      have hnone := findLastNat_none hf v.toNat hv.1.1 (by have := hv.1.2.1; omega)
+      have htrue := (evalPredBool_eq_true_iff _ _).mpr hv.1.2.2
+      rw [hnone] at htrue
+      exact Bool.noConfusion htrue
+    | some u =>
+      simp only [hf] at h
+      have ⟨hge, hlt, hpred, hmax⟩ := findLastNat_some hbound hf
+      have hu : validPick env pk u := by
+        refine ⟨⟨hge, by omega, ?_⟩, ?_⟩
+        · rw [BitVec.ofNat_toNat]; exact (evalPredBool_eq_true_iff _ _).mp hpred
+        · rw [htie]
+          intro k hk hpk
+          have hklt : k < (evalExpr env pk.hi).toNat := hpk.2.1
+          have hfalse := hmax k hk (by omega)
+          have htrue := (evalPredBool_eq_true_iff _ _).mpr hpk.2.2
+          rw [hfalse] at htrue; exact Bool.noConfusion htrue
+      have heq : u = v := validPick_unique_largest htie hu hv
+      subst heq
+      have hpb : evalPredsBool (env.pushBVar u) postReqs = true :=
+        (evalPredsBool_eq_true_iff _ _).mpr hpost
+      simp [hpb] at h
+  | any =>
+    rw [htie] at h
+    dsimp only at h
+    have hnone := findFirstNat_none h v.toNat hv.1.1 (by have := hv.1.2.1; omega)
+    have h1 := (evalPredBool_eq_true_iff _ _).mpr hv.1.2.2
+    have h2 := (evalPredsBool_eq_true_iff _ _).mpr hpost
+    have hvn : BitVec.ofNat 64 v.toNat = v := by
+      apply BitVec.eq_of_toNat_eq
+      rw [BitVec.toNat_ofNat]
+      exact Nat.mod_eq_of_lt v.isLt
+    rw [hvn] at hnone h1
+    simp [h1, h2] at hnone
 
-private theorem bv64_add_swap (a b c : U64) : (a + b) + c = (c + b) + a := by
-  apply BitVec.eq_of_toNat_eq
-  simp only [BitVec.toNat_add]
-  have ha := a.isLt
-  have hb := b.isLt
-  have hc := c.isLt
-  omega
+/-- Soundness of computable `denoteHandlerDetStep` with respect to relational `denoteHandlerStep`. -/
+theorem denoteHandlerDetStep_valid (d : MachineSpecDef) (h : HandlerDef) (st : List U64)
+    (a0 a1 a2 : U64) :
+    denoteHandlerStep d h st a0 a1 a2 (denoteHandlerDetStep d h st a0 a1 a2) := by
+  unfold denoteHandlerStep denoteHandlerDetStep
+  dsimp only
+  cases hreq : evalPredsBool (EvalEnv.ofMachine d.fields st st [a0, a1, a2] []) h.requires with
+  | false =>
+    have hnreq : ¬ ∀ p ∈ h.requires, evalPred (EvalEnv.ofMachine d.fields st st [a0, a1, a2] []) p :=
+      fun hall => Bool.noConfusion (hreq.symm.trans ((evalPredsBool_eq_true_iff _ _).mpr hall))
+    cases hpk : h.pick with
+    | none =>
+      right
+      exact ⟨fun hc => hnreq hc.1, by simp⟩
+    | some pk =>
+      right
+      exact ⟨fun hc => hnreq hc.1, by simp⟩
+  | true =>
+    have hreqP : ∀ p ∈ h.requires, evalPred (EvalEnv.ofMachine d.fields st st [a0, a1, a2] []) p :=
+      (evalPredsBool_eq_true_iff _ _).mp hreq
+    by_cases heff : h.emits.length ≤ d.maxEffects
+    · cases hpk : h.pick with
+      | none =>
+        cases hpost : evalPredsBool (EvalEnv.ofMachine d.fields st st [a0, a1, a2] []) h.postReqs with
+        | true =>
+          left
+          have hpostP : ∀ p ∈ h.postReqs,
+              evalPred (EvalEnv.ofMachine d.fields st st [a0, a1, a2] []) p :=
+            (evalPredsBool_eq_true_iff _ _).mp hpost
+          refine ⟨⟨hreqP, hpostP, heff⟩, ?_, ?_, ?_, ?_⟩ <;>
+            simp [heff]
+        | false =>
+          right
+          have hnpost : ¬ ∀ p ∈ h.postReqs,
+              evalPred (EvalEnv.ofMachine d.fields st st [a0, a1, a2] []) p :=
+            fun hall => Bool.noConfusion (hpost.symm.trans ((evalPredsBool_eq_true_iff _ _).mpr hall))
+          exact ⟨fun hc => hnpost hc.2.1, by simp [heff]⟩
+      | some pk =>
+        cases hfind : findPickForHandler (EvalEnv.ofMachine d.fields st st [a0, a1, a2] []) pk h.postReqs with
+        | some v =>
+          left
+          have ⟨hv, hpostP⟩ := findPickForHandler_some hfind
+          refine ⟨hreqP, heff, v, hv, hpostP, ?_, ?_, ?_, ?_⟩ <;>
+            simp [heff, hfind]
+        | none =>
+          right
+          have hnone := findPickForHandler_none hfind
+          exact ⟨fun hc => hnone hc.2.2, by simp [heff, hfind]⟩
+    · cases hpk : h.pick with
+      | none =>
+        right
+        exact ⟨fun hc => heff hc.2.2, by simp [heff]⟩
+      | some pk =>
+        right
+        exact ⟨fun hc => heff hc.2.1, by simp [heff]⟩
 
-private theorem bv64_add_right_cancel {a b c : U64} (h : a + c = b + c) : a = b := by
-  have hnat := congrArg BitVec.toNat h
-  simp only [BitVec.toNat_add] at hnat
-  apply BitVec.eq_of_toNat_eq
-  have ha := a.isLt
-  have hb := b.isLt
-  have hc := c.isLt
-  omega
+/-- Soundness of computable `denoteMachineDetStep` with respect to relational `denoteMachineValid`. -/
+theorem denoteMachineDetStep_valid (d : MachineSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) :
+    denoteMachineValid d st cmd a0 a1 a2 (denoteMachineDetStep d st cmd a0 a1 a2) := by
+  unfold denoteMachineValid denoteMachineDetStep
+  cases lookupHandler d.handlers cmd.toNat with
+  | none => rfl
+  | some h => exact denoteHandlerDetStep_valid d h st a0 a1 a2
 
-private theorem bv64_sub_add_cancel (a b : U64) : (a - b) + b = a := by
-  apply BitVec.eq_of_toNat_eq
-  simp only [BitVec.toNat_add, BitVec.toNat_sub]
-  have ha := a.isLt
-  have hb := b.isLt
-  omega
+/-- A handler is deterministic when it does not use `TiePolicy.any` in `pick`. -/
+def handlerIsDet (h : HandlerDef) : Bool :=
+  match h.pick with
+  | none    => true
+  | some pk => pk.tie != .any
 
-private theorem bv64_add_sub_comm (a b c : U64) : a + (b - c) = (a - c) + b := by
-  apply BitVec.eq_of_toNat_eq
-  simp only [BitVec.toNat_add, BitVec.toNat_sub]
-  have ha := a.isLt
-  have hb := b.isLt
-  have hc := c.isLt
-  omega
-
-private theorem foldl_add_shift (xs : List U64) (acc : U64) :
-    xs.foldl (· + ·) acc = acc + xs.foldl (· + ·) 0#64 := by
-  induction xs generalizing acc with
-  | nil =>
-    simp
-  | cons x rest ih =>
-    simp only [List.foldl_cons]
-    rw [ih (acc + x), ih (0#64 + x), bv64_zero_add, bv64_add_assoc]
-
-private theorem foldl_add_set (xs : List U64) (i : Nat) (v : U64) (hi : i < xs.length) :
-    (xs.set i v).foldl (· + ·) 0#64 + xs[i] = xs.foldl (· + ·) 0#64 + v := by
-  induction xs generalizing i with
-  | nil =>
-    simp at hi
-  | cons x rest ih =>
-    cases i with
-    | zero =>
-      simp only [List.set_cons_zero, List.foldl_cons, List.getElem_cons_zero]
-      rw [foldl_add_shift rest (0#64 + v), foldl_add_shift rest (0#64 + x),
-          bv64_zero_add, bv64_zero_add]
-      exact bv64_add_swap v (rest.foldl (· + ·) 0#64) x
-    | succ i' =>
-      have hi' : i' < rest.length := by simp at hi; omega
-      simp only [List.set_cons_succ, List.foldl_cons, List.getElem_cons_succ]
-      rw [foldl_add_shift (rest.set i' v) (0#64 + x), foldl_add_shift rest (0#64 + x),
-          bv64_zero_add, bv64_add_assoc, ih i' hi', bv64_add_assoc]
-
-/-- Any valid `ledger` transition conserves the total balance across all accounts
-    (both accepted transfers and rejected rollbacks). -/
-theorem ledger_preserves_sum (accounts : Nat) (bal : List U64) (cmd src dst amt : U64)
-    (out : MachineOutput)
-    (hdom : machineDomain (.ledger accounts) bal)
-    (hstep : denoteLedgerStep accounts bal cmd src dst amt out) :
-    out.postState.foldl (· + ·) 0#64 = bal.foldl (· + ·) 0#64 := by
-  obtain ⟨_, _, hlen⟩ := hdom
-  unfold denoteLedgerStep at hstep
-  split at hstep
-  · rcases hstep with ⟨hguard, _, _, hpost⟩ | ⟨_, _, _, hpost⟩
-    · rw [hpost]
-      obtain ⟨hsrc, hdst, hne, _, _⟩ := hguard
-      have hsrc_lt : src.toNat < bal.length := by omega
-      have hdst_lt : dst.toNat < bal.length := by omega
-      have hne_nat : src.toNat ≠ dst.toNat := fun h => hne (BitVec.eq_of_toNat_eq h)
-      have hget_src : bal.getD src.toNat 0#64 = bal[src.toNat]'hsrc_lt := by
-        rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hsrc_lt, Option.getD_some]
-      have hget_dst : bal.getD dst.toNat 0#64 = bal[dst.toNat]'hdst_lt := by
-        rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hdst_lt, Option.getD_some]
-      rw [hget_src, hget_dst]
-      let bal1 := bal.set src.toNat (bal[src.toNat]'hsrc_lt - amt)
-      have hlen1 : bal1.length = bal.length := List.length_set
-      have hdst_lt1 : dst.toNat < bal1.length := by omega
-      have hbal1_dst : bal1[dst.toNat]'hdst_lt1 = bal[dst.toNat]'hdst_lt := by
-        dsimp only [bal1]
-        exact List.getElem_set_ne hne_nat hdst_lt1
-      have h1 : bal1.foldl (· + ·) 0#64 + bal[src.toNat]'hsrc_lt =
-          (bal.foldl (· + ·) 0#64 - amt) + bal[src.toNat]'hsrc_lt := by
-        rw [foldl_add_set bal src.toNat (bal[src.toNat]'hsrc_lt - amt) hsrc_lt]
-        exact bv64_add_sub_comm (bal.foldl (· + ·) 0#64) (bal[src.toNat]'hsrc_lt) amt
-      have hsum1 : bal1.foldl (· + ·) 0#64 = bal.foldl (· + ·) 0#64 - amt :=
-        bv64_add_right_cancel h1
-      have h2 : (bal1.set dst.toNat (bal[dst.toNat]'hdst_lt + amt)).foldl (· + ·) 0#64 +
-            bal1[dst.toNat]'hdst_lt1 =
-          (bal1.foldl (· + ·) 0#64 + amt) + bal1[dst.toNat]'hdst_lt1 := by
-        rw [foldl_add_set bal1 dst.toNat (bal[dst.toNat]'hdst_lt + amt) hdst_lt1, ← hbal1_dst]
-        rw [bv64_add_comm (bal1[dst.toNat]'hdst_lt1) amt, ← bv64_add_assoc]
-      have hsum2 : (bal1.set dst.toNat (bal[dst.toNat]'hdst_lt + amt)).foldl (· + ·) 0#64 =
-          bal1.foldl (· + ·) 0#64 + amt :=
-        bv64_add_right_cancel h2
-      dsimp only [bal1] at hsum2
-      rw [hsum2, hsum1, bv64_sub_add_cancel]
-    · rw [hpost]
-  · rw [hstep.2.2]
-
-private theorem list_nat_sum_set (xs : List Nat) (i v : Nat) (hi : i < xs.length) :
-    (xs.set i v).sum + xs[i] = xs.sum + v := by
-  induction xs generalizing i with
-  | nil =>
-    simp at hi
-  | cons x rest ih =>
-    cases i with
-    | zero =>
-      simp only [List.set_cons_zero, List.sum_cons, List.getElem_cons_zero]
-      omega
-    | succ i' =>
-      have hi' : i' < rest.length := by simp at hi; omega
-      simp only [List.set_cons_succ, List.sum_cons, List.getElem_cons_succ]
-      have h := ih i' hi'
-      omega
-
-/-- Any valid `ledger` transition conserves the exact unbounded `Nat` sum of all
-    account balances, ruling out modular 64-bit underflow or overflow. -/
-theorem ledger_preserves_nat_sum (accounts : Nat) (bal : List U64) (cmd src dst amt : U64)
-    (out : MachineOutput)
-    (hdom : machineDomain (.ledger accounts) bal)
-    (hstep : denoteLedgerStep accounts bal cmd src dst amt out) :
-    (out.postState.map BitVec.toNat).sum = (bal.map BitVec.toNat).sum := by
-  obtain ⟨_, _, hlen⟩ := hdom
-  unfold denoteLedgerStep at hstep
-  split at hstep
-  · rcases hstep with ⟨hguard, _, _, hpost⟩ | ⟨_, _, _, hpost⟩
-    · rw [hpost]
-      obtain ⟨hsrc, hdst, hne, hule, hnoovf⟩ := hguard
-      have hsrc_lt : src.toNat < bal.length := by omega
-      have hdst_lt : dst.toNat < bal.length := by omega
-      have hne_nat : src.toNat ≠ dst.toNat := fun h => hne (BitVec.eq_of_toNat_eq h)
-      have hget_src : bal.getD src.toNat 0#64 = bal[src.toNat]'hsrc_lt := by
-        rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hsrc_lt, Option.getD_some]
-      have hget_dst : bal.getD dst.toNat 0#64 = bal[dst.toNat]'hdst_lt := by
-        rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hdst_lt, Option.getD_some]
-      rw [hget_src] at hule ⊢
-      rw [hget_dst] at hnoovf ⊢
-      have hle_nat : amt.toNat ≤ (bal[src.toNat]'hsrc_lt).toNat := by
-        simpa [BitVec.ule, decide_eq_true_eq] using hule
-      have hsub_nat : (bal[src.toNat]'hsrc_lt - amt).toNat =
-          (bal[src.toNat]'hsrc_lt).toNat - amt.toNat := by
-        rw [BitVec.toNat_sub]
-        have ha := (bal[src.toNat]'hsrc_lt).isLt
-        omega
-      have hadd_nat : (bal[dst.toNat]'hdst_lt + amt).toNat =
-          (bal[dst.toNat]'hdst_lt).toNat + amt.toNat := by
-        rw [BitVec.toNat_add]
-        exact Nat.mod_eq_of_lt hnoovf
-      let bal1 := bal.set src.toNat (bal[src.toNat]'hsrc_lt - amt)
-      have hlen1 : bal1.length = bal.length := List.length_set
-      have hdst_lt1 : dst.toNat < bal1.length := by omega
-      have hbal1_dst : bal1[dst.toNat]'hdst_lt1 = bal[dst.toNat]'hdst_lt := by
-        dsimp only [bal1]
-        exact List.getElem_set_ne hne_nat hdst_lt1
-      have h1 := list_nat_sum_set (bal.map BitVec.toNat) src.toNat
-        (bal[src.toNat]'hsrc_lt - amt).toNat (by simp [hsrc_lt])
-      have h2 := list_nat_sum_set (bal1.map BitVec.toNat) dst.toNat
-        (bal[dst.toNat]'hdst_lt + amt).toNat (by simp [hdst_lt1])
-      rw [← List.map_set] at h1 h2
-      simp only [List.getElem_map] at h1 h2
-      rw [hbal1_dst, hadd_nat] at h2
-      rw [hsub_nat] at h1
-      change (bal1.map BitVec.toNat).sum + (bal[src.toNat]'hsrc_lt).toNat =
-        (bal.map BitVec.toNat).sum + ((bal[src.toNat]'hsrc_lt).toNat - amt.toNat) at h1
-      dsimp only [bal1] at h1 h2 ⊢
-      omega
-    · rw [hpost]
-  · rw [hstep.2.2]
-
-/-! ## General Automatic Non-Vacuity Theorems -/
-
-private theorem bv64_add_one_ne_self (x : U64) : x + 1#64 ≠ x := by
-  intro h
-  have hnat := congrArg BitVec.toNat h
-  simp only [BitVec.toNat_add, BitVec.toNat_ofNat] at hnat
-  have hx := x.isLt
-  omega
-
-/-- Every well-formed pure specification is mathematically non-vacuous. -/
-theorem nonVacuous_pureSpec (minLen maxLen : Nat) (task : PureTask) (budget : BudgetSpec)
-    (h1 : 1 ≤ minLen) (h2 : minLen ≤ maxLen) (h3 : maxLen ≤ MAX_ARRAY_LEN) :
-    specNonVacuous (.pureSpec minLen maxLen task budget) := by
-  let xs : List U64 := List.replicate minLen 0#64
-  have hlen : xs.length = minLen := List.length_replicate
-  have hdom : pureDomain minLen maxLen xs := by
-    refine ⟨h1, ?_, ?_, h3⟩ <;> simp [hlen] <;> omega
-  have hmlt : minLen < 2 ^ 64 := by unfold MAX_ARRAY_LEN at h3; omega
-  have hmlt1 : minLen + 1 < 2 ^ 64 := by unfold MAX_ARRAY_LEN at h3; omega
-  have hget : ∀ (j : Nat) (hj : j < xs.length), xs[j]'hj = 0#64 := fun j hj => by
-    simp [xs]
+/-- For any deterministic handler, `denoteHandlerStep` holds iff `out = denoteHandlerDetStep ...`. -/
+theorem denoteHandlerStep_iff_det (d : MachineSpecDef) (h : HandlerDef) (st : List U64)
+    (a0 a1 a2 : U64) (out : MachineOutput) (hdet : handlerIsDet h = true) :
+    denoteHandlerStep d h st a0 a1 a2 out ↔ out = denoteHandlerDetStep d h st a0 a1 a2 := by
   constructor
-  · -- Valid witness
-    cases task with
-    | argmin tie =>
-      cases tie with
-      | any =>
-        refine ⟨xs, 0#64, 0#64, hdom, ?_⟩
-        refine ⟨by simp [hlen]; omega, fun j hj => ?_, trivial⟩
-        simp [hget]
-      | smallest =>
-        refine ⟨xs, 0#64, 0#64, hdom, ?_⟩
-        refine ⟨by simp [hlen]; omega, fun j hj => ?_, fun j hj hlt => by simp at hlt⟩
-        simp [hget]
-      | largest =>
-        refine ⟨xs, 0#64, BitVec.ofNat 64 (minLen - 1), hdom, ?_⟩
-        have hto : (BitVec.ofNat 64 (minLen - 1)).toNat = minLen - 1 := by
-          simp only [BitVec.toNat_ofNat]
-          exact Nat.mod_eq_of_lt (by omega)
-        refine ⟨by rw [hto, hlen]; omega, fun j hj => ?_, fun j hj hlt => by rw [hto] at hlt; rw [hlen] at hj; omega⟩
-        simp [hget]
-    | argmax tie =>
-      cases tie with
-      | any =>
-        refine ⟨xs, 0#64, 0#64, hdom, ?_⟩
-        refine ⟨by simp [hlen]; omega, fun j hj => ?_, trivial⟩
-        simp [hget]
-      | smallest =>
-        refine ⟨xs, 0#64, 0#64, hdom, ?_⟩
-        refine ⟨by simp [hlen]; omega, fun j hj => ?_, fun j hj hlt => by simp at hlt⟩
-        simp [hget]
-      | largest =>
-        refine ⟨xs, 0#64, BitVec.ofNat 64 (minLen - 1), hdom, ?_⟩
-        have hto : (BitVec.ofNat 64 (minLen - 1)).toNat = minLen - 1 := by
-          simp only [BitVec.toNat_ofNat]
-          exact Nat.mod_eq_of_lt (by omega)
-        refine ⟨by rw [hto, hlen]; omega, fun j hj => ?_, fun j hj hlt => by rw [hto] at hlt; rw [hlen] at hj; omega⟩
-        simp [hget]
-    | contains op =>
-      cases hcmp : evalCmp op 0#64 0#64 with
-      | true =>
-        refine ⟨xs, 0#64, 1#64, hdom, Or.inr rfl, ?_⟩
-        constructor
-        · intro _
-          refine ⟨0, by rw [hlen]; omega, ?_⟩
-          rw [hget 0 _]
-          exact hcmp
-        · intro _; rfl
-      | false =>
-        refine ⟨xs, 0#64, 0#64, hdom, Or.inl rfl, ?_⟩
-        constructor
-        · intro h01; exact absurd h01 (by decide)
-        · intro ⟨j, hj, he⟩
-          rw [hget j hj, hcmp] at he
-          exact Bool.noConfusion he
-    | firstIndex op =>
-      cases hcmp : evalCmp op 0#64 0#64 with
-      | true =>
-        refine ⟨xs, 0#64, 0#64, hdom, Or.inl ?_⟩
-        refine ⟨by simp [hlen]; omega, ?_, fun j hj hlt => by simp at hlt⟩
-        rw [hget]
-        exact hcmp
-      | false =>
-        refine ⟨xs, 0#64, BitVec.ofNat 64 minLen, hdom, Or.inr ?_⟩
-        have hto : (BitVec.ofNat 64 minLen).toNat = minLen := by
-          simp only [BitVec.toNat_ofNat]
-          exact Nat.mod_eq_of_lt hmlt
-        refine ⟨by rw [hto, hlen], fun j hj => ?_⟩
-        rw [hget j hj]
-        exact hcmp
-    | countPred op =>
-      exact ⟨xs, 0#64, BitVec.ofNat 64 (xs.filter (fun x => evalCmp op x 0#64)).length, hdom, rfl⟩
-    | sumMod64 =>
-      exact ⟨xs, 0#64, xs.foldl (· + ·) 0#64, hdom, rfl⟩
-  · -- Invalid witness
-    cases task with
-    | argmin tie =>
-      refine ⟨xs, 0#64, BitVec.ofNat 64 minLen, hdom, ?_⟩
-      intro ⟨hlt, _⟩
-      have hto : (BitVec.ofNat 64 minLen).toNat = minLen := by
-        simp only [BitVec.toNat_ofNat]
-        exact Nat.mod_eq_of_lt hmlt
-      rw [hto, hlen] at hlt
-      omega
-    | argmax tie =>
-      refine ⟨xs, 0#64, BitVec.ofNat 64 minLen, hdom, ?_⟩
-      intro ⟨hlt, _⟩
-      have hto : (BitVec.ofNat 64 minLen).toNat = minLen := by
-        simp only [BitVec.toNat_ofNat]
-        exact Nat.mod_eq_of_lt hmlt
-      rw [hto, hlen] at hlt
-      omega
-    | contains op =>
-      refine ⟨xs, 0#64, 2#64, hdom, ?_⟩
-      intro ⟨h01, _⟩
-      rcases h01 with h20 | h21
-      · exact absurd h20 (by decide)
-      · exact absurd h21 (by decide)
-    | firstIndex op =>
-      refine ⟨xs, 0#64, BitVec.ofNat 64 (minLen + 1), hdom, ?_⟩
-      have hto : (BitVec.ofNat 64 (minLen + 1)).toNat = minLen + 1 := by
-        simp only [BitVec.toNat_ofNat]
-        exact Nat.mod_eq_of_lt hmlt1
-      intro hvalid
-      rcases hvalid with ⟨hlt, _⟩ | ⟨heq, _⟩
-      · rw [hto, hlen] at hlt; omega
-      · rw [hto, hlen] at heq; omega
-    | countPred op =>
-      refine ⟨xs, 0#64, BitVec.ofNat 64 (xs.filter (fun x => evalCmp op x 0#64)).length + 1#64, hdom, ?_⟩
-      exact bv64_add_one_ne_self _
-    | sumMod64 =>
-      refine ⟨xs, 0#64, xs.foldl (· + ·) 0#64 + 1#64, hdom, ?_⟩
-      exact bv64_add_one_ne_self _
+  · intro hstep
+    have hdetStep := denoteHandlerDetStep_valid d h st a0 a1 a2
+    generalize hdetEq : denoteHandlerDetStep d h st a0 a1 a2 = det at hdetStep ⊢
+    unfold denoteHandlerStep at hstep hdetStep
+    dsimp only at hstep hdetStep
+    cases hpk : h.pick with
+    | none =>
+      rw [hpk] at hstep hdetStep
+      rcases hstep with ⟨hc1, hst1, hps1, hef1, hrep1⟩ | ⟨hnc1, hrej1⟩
+      · rcases hdetStep with ⟨_, hst2, hps2, hef2, hrep2⟩ | ⟨hnc2, _⟩
+        · cases out
+          cases det
+          simp only [MachineOutput.mk.injEq] at *
+          exact ⟨hst1.trans hst2.symm, hrep1.trans hrep2.symm,
+                 hps1.trans hps2.symm, hef1.trans hef2.symm⟩
+        · exact absurd hc1 hnc2
+      · rcases hdetStep with ⟨hc2, _⟩ | ⟨_, hrej2⟩
+        · exact absurd hc2 hnc1
+        · exact hrej1.trans hrej2.symm
+    | some pk =>
+      rw [hpk] at hstep hdetStep
+      unfold handlerIsDet at hdet
+      simp only [hpk] at hdet
+      rcases hstep with ⟨hr1, he1, v1, hv1, hp1, hst1, hps1, hef1, hrep1⟩ | ⟨hnc1, hrej1⟩
+      · rcases hdetStep with ⟨_, _, v2, hv2, _, hst2, hps2, hef2, hrep2⟩ | ⟨hnc2, _⟩
+        · have hvEq : v1 = v2 := by
+            cases htie : pk.tie with
+            | any =>
+              simp only [htie] at hdet
+              exact Bool.noConfusion hdet
+            | smallest => exact validPick_unique_smallest htie hv1 hv2
+            | largest => exact validPick_unique_largest htie hv1 hv2
+          subst hvEq
+          cases out
+          cases det
+          simp only [MachineOutput.mk.injEq] at *
+          exact ⟨hst1.trans hst2.symm, hrep1.trans hrep2.symm,
+                 hps1.trans hps2.symm, hef1.trans hef2.symm⟩
+        · exact absurd ⟨hr1, he1, v1, hv1, hp1⟩ hnc2
+      · rcases hdetStep with ⟨hr2, he2, v2, hv2, hp2, _⟩ | ⟨_, hrej2⟩
+        · exact absurd ⟨hr2, he2, v2, hv2, hp2⟩ hnc1
+        · exact hrej1.trans hrej2.symm
+  · intro heq
+    rw [heq]
+    exact denoteHandlerDetStep_valid d h st a0 a1 a2
 
-/-- Every well-formed `seats` machine specification is mathematically non-vacuous. -/
-theorem nonVacuous_seats (cap : Nat) (budget : BudgetSpec)
-    (h1 : 1 ≤ cap) (h2 : cap ≤ 64) :
-    specNonVacuous (.machineSpec (.seats cap) budget) := by
-  have hdom0 : machineDomain (.seats cap) [0#64] := by
-    refine ⟨h1, h2, rfl, fun s _ _ => ?_⟩
-    simp [bitAt_zero]
-  refine ⟨?_, ?_, ?_⟩
-  · -- Accepting transition (reserve slot 0 from empty bitset)
-    refine ⟨[0#64], 0#64, 0#64, 0#64, 0#64,
-      { status := 0#64, reply := 0#64, postState := [setBitAt 0#64 0] },
-      hdom0, ?_, rfl⟩
-    dsimp only [denoteMachineValid, denoteSeatsStep]
-    split
-    · left
-      refine ⟨0, by omega, bitAt_zero 0, fun k hk => by omega, rfl, rfl, rfl⟩
-    · contradiction
-  · -- Rejecting transition (release unset slot 0)
-    refine ⟨[0#64], 1#64, 0#64, 0#64, 0#64,
-      { status := 1#64, reply := 0#64, postState := [0#64] },
-      hdom0, ?_, rfl⟩
-    dsimp only [denoteMachineValid, denoteSeatsStep]
-    split
-    · next h => exact absurd h (by decide)
-    · split
-      · right
-        refine ⟨?_, rfl, rfl, rfl⟩
-        intro ⟨_, hbit⟩
-        change bitAt 0#64 0 = true at hbit
-        rw [bitAt_zero] at hbit
-        exact Bool.noConfusion hbit
-      · contradiction
-  · -- Invalid output (status 0 on unknown command 2)
-    refine ⟨[0#64], 2#64, 0#64, 0#64, 0#64,
-      { status := 0#64, reply := 0#64, postState := [0#64] },
-      hdom0, ?_⟩
-    dsimp only [denoteMachineValid, denoteSeatsStep]
-    intro h
-    split at h
-    · next h20 => exact absurd h20 (by decide)
-    · split at h
-      · next h21 => exact absurd h21 (by decide)
-      · exact absurd h.1 (by decide)
+/-- A machine is deterministic when every handler satisfies `handlerIsDet`. -/
+def machineIsDet (d : MachineSpecDef) : Bool :=
+  d.handlers.all handlerIsDet
 
-/-- Every well-formed `ledger` machine specification is mathematically non-vacuous. -/
-theorem nonVacuous_ledger (accounts : Nat) (budget : BudgetSpec)
-    (h1 : 2 ≤ accounts) (h2 : accounts ≤ 64) :
-    specNonVacuous (.machineSpec (.ledger accounts) budget) := by
-  let bal : List U64 := List.replicate accounts 10#64
-  have hlen : bal.length = accounts := List.length_replicate
-  have hdom : machineDomain (.ledger accounts) bal := ⟨h1, h2, hlen⟩
-  have hget0 : bal.getD 0 0#64 = 10#64 := by
-    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by rw [hlen]; omega)]
-    simp [bal]
-  have hget1 : bal.getD 1 0#64 = 10#64 := by
-    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by rw [hlen]; omega)]
-    simp [bal]
-  refine ⟨?_, ?_, ?_⟩
-  · -- Accepting transition (transfer 1 from account 0 to account 1)
-    let outOk : MachineOutput :=
-      { status := 0#64
-        reply := 0#64
-        postState := (bal.set 0 (bal.getD 0 0#64 - 1#64)).set 1 (bal.getD 1 0#64 + 1#64) }
-    refine ⟨bal, 0#64, 0#64, 1#64, 1#64, outOk, hdom, ?_, rfl⟩
-    dsimp only [denoteMachineValid, denoteLedgerStep]
-    split
-    · left
-      refine ⟨?_, rfl, rfl, rfl⟩
-      refine ⟨by simp; omega, by simp; omega, by decide, ?_, ?_⟩
-      · change BitVec.ule 1#64 (bal.getD 0 0#64) = true
-        rw [hget0]
-        decide
-      · change (bal.getD 1 0#64).toNat + (1#64 : U64).toNat < 2 ^ 64
-        rw [hget1]
-        decide
-    · contradiction
-  · -- Rejecting transition (self-transfer src = dst = 0)
-    refine ⟨bal, 0#64, 0#64, 0#64, 1#64,
-      { status := 1#64, reply := 0#64, postState := bal },
-      hdom, ?_, rfl⟩
-    dsimp only [denoteMachineValid, denoteLedgerStep]
-    split
-    · right
-      refine ⟨?_, rfl, rfl, rfl⟩
-      intro ⟨_, _, hne, _, _⟩
-      exact hne rfl
-    · contradiction
-  · -- Invalid output (status 0 on unknown command 1)
-    refine ⟨bal, 1#64, 0#64, 1#64, 1#64,
-      { status := 0#64, reply := 0#64, postState := bal },
-      hdom, ?_⟩
-    dsimp only [denoteMachineValid, denoteLedgerStep]
-    intro h
-    split at h
-    · next h10 => exact absurd h10 (by decide)
-    · exact absurd h.1 (by decide)
+/-- For any deterministic machine, `denoteMachineValid` holds iff `out = denoteMachineDetStep ...`. -/
+theorem denoteMachineValid_iff_det (d : MachineSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) (out : MachineOutput) (hdet : machineIsDet d = true) :
+    denoteMachineValid d st cmd a0 a1 a2 out ↔ out = denoteMachineDetStep d st cmd a0 a1 a2 := by
+  unfold denoteMachineValid denoteMachineDetStep
+  cases hlu : lookupHandler d.handlers cmd.toNat with
+  | none => rfl
+  | some h =>
+    have hmem : h ∈ d.handlers := List.mem_of_find?_eq_some hlu
+    have hhdet : handlerIsDet h = true := List.all_eq_true.mp hdet h hmem
+    exact denoteHandlerStep_iff_det d h st a0 a1 a2 out hhdet
+
+/-! ## Multi-Machine Composition Semantics -/
+
+/-- Total flattened `U64` word count across all children of a composition. -/
+def composeStateLen (d : ComposeSpecDef) : Nat :=
+  (d.children.map machineStateLen).sum
+
+/-- Concatenated `StateFieldSpec` list across all children in declaration order. -/
+def composeAllFields (d : ComposeSpecDef) : List StateFieldSpec :=
+  (d.children.map (·.fields)).flatten
+
+/-- Starting word offset of child `c` in the composite product state. -/
+def childOffset (children : List MachineSpecDef) : Nat → Nat
+  | 0     => 0
+  | c + 1 =>
+    match children with
+    | []      => 0
+    | m :: ms => machineStateLen m + childOffset ms c
+
+/-- Extract child `c`'s state slice from the composite product state `st`. -/
+def childSlice (d : ComposeSpecDef) (st : List U64) (c : Nat) : List U64 :=
+  match d.children[c]? with
+  | none   => []
+  | some m => (st.drop (childOffset d.children c)).take (machineStateLen m)
+
+/-- Replace child `c`'s state slice inside composite product state `st`. -/
+def setChildSlice (d : ComposeSpecDef) (st : List U64) (c : Nat) (newSlice : List U64) : List U64 :=
+  match d.children[c]? with
+  | none   => st
+  | some m =>
+    let off := childOffset d.children c
+    let len := machineStateLen m
+    st.take off ++ newSlice ++ st.drop (off + len)
+
+/-- Map up to 3 arguments through an `argMap` permutation/projection list. -/
+def mapArgs3 (inArgs : List U64) (argMap : List Nat) : U64 × U64 × U64 :=
+  let mapped := argMap.map (fun idx => inArgs.getD idx 0#64)
+  (mapped.getD 0 0#64, mapped.getD 1 0#64, mapped.getD 2 0#64)
+
+/-- Look up the first matching `ExposedHandler` for `cmdId`. -/
+def lookupExposedHandler (hs : List ExposedHandler) (cmdId : Nat) : Option ExposedHandler :=
+  hs.find? (fun h => h.cmdId == cmdId)
+
+/-- Look up the first matching `RouteEdge` for `(srcChild, srcEffTag)`. -/
+def lookupRoute (rs : List RouteEdge) (srcChild srcEffTag : Nat) : Option RouteEdge :=
+  rs.find? (fun r => r.srcChild == srcChild && r.srcEffTag == srcEffTag)
+
+/-- Look up the first matching `ExposedEffect` for `(srcChild, srcEffTag)`. -/
+def lookupExposedEffect (es : List ExposedEffect) (srcChild srcEffTag : Nat) : Option ExposedEffect :=
+  es.find? (fun e => e.srcChild == srcChild && e.srcEffTag == srcEffTag)
+
+/-- Admissible product-state domain for a composition specification. -/
+def composeDomain (d : ComposeSpecDef) (st : List U64) : Prop :=
+  st.length = composeStateLen d ∧
+  composeStateLen d ≤ MAX_ARRAY_LEN ∧
+  d.maxHops ≤ MAX_HOPS_LIMIT ∧
+  d.maxEffects ≤ MAX_EFFECTS ∧
+  (∀ (c : Nat) (hc : c < d.children.length),
+    machineDomain (d.children[c]'hc) (childSlice d st c)) ∧
+  ∀ inv ∈ d.invariants, evalPred (EvalEnv.ofMachine (composeAllFields d) st st [] []) inv
+
+/-- Drain remaining queue with zero routing fuel left (any routed edge fails). -/
+def deliverQueueRelZero (d : ComposeSpecDef) :
+    List (Nat × EffectRecord) → List U64 → List EffectRecord →
+    Option (List U64 × List EffectRecord) → Prop
+  | [], curSt, accEffs, res => res = some (curSt, accEffs)
+  | (srcChild, eff) :: rest, curSt, accEffs, res =>
+    match lookupRoute d.routes srcChild eff.tag.toNat with
+    | some _ => res = none
+    | none =>
+      match lookupExposedEffect d.exposedEffects srcChild eff.tag.toNat with
+      | some ex =>
+        let extEff : EffectRecord := { eff with tag := BitVec.ofNat 64 ex.extTag }
+        deliverQueueRelZero d rest curSt (accEffs ++ [extEff]) res
+      | none =>
+        deliverQueueRelZero d rest curSt accEffs res
+
+/-- Process effect queue using continuation `prev` whenever a routed hop consumes 1 fuel. -/
+def deliverQueueRelStep (d : ComposeSpecDef)
+    (prev : List (Nat × EffectRecord) → List U64 → List EffectRecord →
+      Option (List U64 × List EffectRecord) → Prop) :
+    List (Nat × EffectRecord) → List U64 → List EffectRecord →
+    Option (List U64 × List EffectRecord) → Prop
+  | [], curSt, accEffs, res => res = some (curSt, accEffs)
+  | (srcChild, eff) :: rest, curSt, accEffs, res =>
+    match lookupRoute d.routes srcChild eff.tag.toNat with
+    | some edge =>
+      match d.children[edge.dstChild]? with
+      | none => res = none
+      | some child =>
+        let (da0, da1, da2) := mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap
+        let childSt := childSlice d curSt edge.dstChild
+        ∃ childOut : MachineOutput,
+          denoteMachineValid child childSt (BitVec.ofNat 64 edge.dstCmdId) da0 da1 da2 childOut ∧
+          if childOut.status = 0#64 then
+            let nextSt := setChildSlice d curSt edge.dstChild childOut.postState
+            let nextQ := childOut.effects.map (fun e => (edge.dstChild, e)) ++ rest
+            prev nextQ nextSt accEffs res
+          else
+            res = none
+    | none =>
+      match lookupExposedEffect d.exposedEffects srcChild eff.tag.toNat with
+      | some ex =>
+        let extEff : EffectRecord := { eff with tag := BitVec.ofNat 64 ex.extTag }
+        deliverQueueRelStep d prev rest curSt (accEffs ++ [extEff]) res
+      | none =>
+        deliverQueueRelStep d prev rest curSt accEffs res
+
+/-- Bounded depth-first effect-routing relation (structurally recursive on `(fuel, queue)`). -/
+def deliverQueueRel (d : ComposeSpecDef) :
+    Nat → List (Nat × EffectRecord) → List U64 → List EffectRecord →
+    Option (List U64 × List EffectRecord) → Prop
+  | 0        => deliverQueueRelZero d
+  | fuel + 1 => deliverQueueRelStep d (deliverQueueRel d fuel)
+
+/-- Single-step transition validity relation for a composition specification. -/
+def denoteComposeValid (d : ComposeSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) (out : MachineOutput) : Prop :=
+  match lookupExposedHandler d.exposedHandlers cmd.toNat with
+  | none => out = machineReject st
+  | some eh =>
+    match d.children[eh.dstChild]? with
+    | none => out = machineReject st
+    | some child =>
+      let (da0, da1, da2) := mapArgs3 [a0, a1, a2] eh.argMap
+      let childSt := childSlice d st eh.dstChild
+      ∃ initOut : MachineOutput,
+        denoteMachineValid child childSt (BitVec.ofNat 64 eh.dstCmdId) da0 da1 da2 initOut ∧
+        if initOut.status = 0#64 then
+          let midSt := setChildSlice d st eh.dstChild initOut.postState
+          let initQ := initOut.effects.map (fun e => (eh.dstChild, e))
+          ∃ qRes : Option (List U64 × List EffectRecord),
+            deliverQueueRel d d.maxHops initQ midSt [] qRes ∧
+            match qRes with
+            | some (finalSt, extEffs) =>
+              if extEffs.length ≤ d.maxEffects then
+                out = { status    := 0#64
+                        reply     := initOut.reply
+                        postState := finalSt
+                        effects   := extEffs }
+              else
+                out = machineReject st
+            | none =>
+              out = machineReject st
+        else
+          out = machineReject st
+
+/-- Computable drain of remaining queue with zero routing fuel left. -/
+def deliverQueueDetZero (d : ComposeSpecDef) :
+    List (Nat × EffectRecord) → List U64 → List EffectRecord →
+    Option (List U64 × List EffectRecord)
+  | [], curSt, accEffs => some (curSt, accEffs)
+  | (srcChild, eff) :: rest, curSt, accEffs =>
+    match lookupRoute d.routes srcChild eff.tag.toNat with
+    | some _ => none
+    | none =>
+      match lookupExposedEffect d.exposedEffects srcChild eff.tag.toNat with
+      | some ex =>
+        let extEff : EffectRecord := { eff with tag := BitVec.ofNat 64 ex.extTag }
+        deliverQueueDetZero d rest curSt (accEffs ++ [extEff])
+      | none =>
+        deliverQueueDetZero d rest curSt accEffs
+
+/-- Computable queue processing using continuation `prev` for routed hops. -/
+def deliverQueueDetStep (d : ComposeSpecDef)
+    (prev : List (Nat × EffectRecord) → List U64 → List EffectRecord →
+      Option (List U64 × List EffectRecord)) :
+    List (Nat × EffectRecord) → List U64 → List EffectRecord →
+    Option (List U64 × List EffectRecord)
+  | [], curSt, accEffs => some (curSt, accEffs)
+  | (srcChild, eff) :: rest, curSt, accEffs =>
+    match lookupRoute d.routes srcChild eff.tag.toNat with
+    | some edge =>
+      match d.children[edge.dstChild]? with
+      | none => none
+      | some child =>
+        let (da0, da1, da2) := mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap
+        let childSt := childSlice d curSt edge.dstChild
+        let childOut := denoteMachineDetStep child childSt (BitVec.ofNat 64 edge.dstCmdId) da0 da1 da2
+        if childOut.status == 0#64 then
+          let nextSt := setChildSlice d curSt edge.dstChild childOut.postState
+          let nextQ := childOut.effects.map (fun e => (edge.dstChild, e)) ++ rest
+          prev nextQ nextSt accEffs
+        else
+          none
+    | none =>
+      match lookupExposedEffect d.exposedEffects srcChild eff.tag.toNat with
+      | some ex =>
+        let extEff : EffectRecord := { eff with tag := BitVec.ofNat 64 ex.extTag }
+        deliverQueueDetStep d prev rest curSt (accEffs ++ [extEff])
+      | none =>
+        deliverQueueDetStep d prev rest curSt accEffs
+
+/-- Computable deterministic bounded depth-first effect-routing evaluator. -/
+def deliverQueueDet (d : ComposeSpecDef) :
+    Nat → List (Nat × EffectRecord) → List U64 → List EffectRecord →
+    Option (List U64 × List EffectRecord)
+  | 0        => deliverQueueDetZero d
+  | fuel + 1 => deliverQueueDetStep d (deliverQueueDet d fuel)
+
+/-- Computable deterministic single-step evaluator for a composition specification. -/
+def denoteComposeDetStep (d : ComposeSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) : MachineOutput :=
+  match lookupExposedHandler d.exposedHandlers cmd.toNat with
+  | none => machineReject st
+  | some eh =>
+    match d.children[eh.dstChild]? with
+    | none => machineReject st
+    | some child =>
+      let (da0, da1, da2) := mapArgs3 [a0, a1, a2] eh.argMap
+      let childSt := childSlice d st eh.dstChild
+      let initOut := denoteMachineDetStep child childSt (BitVec.ofNat 64 eh.dstCmdId) da0 da1 da2
+      if initOut.status == 0#64 then
+        let midSt := setChildSlice d st eh.dstChild initOut.postState
+        let initQ := initOut.effects.map (fun e => (eh.dstChild, e))
+        match deliverQueueDet d d.maxHops initQ midSt [] with
+        | some (finalSt, extEffs) =>
+          if extEffs.length ≤ d.maxEffects then
+            { status    := 0#64
+              reply     := initOut.reply
+              postState := finalSt
+              effects   := extEffs }
+          else
+            machineReject st
+        | none =>
+          machineReject st
+      else
+        machineReject st
+
+private theorem deliverQueueDetZero_valid (d : ComposeSpecDef) :
+    ∀ (q : List (Nat × EffectRecord)) (curSt : List U64) (accEffs : List EffectRecord),
+      deliverQueueRelZero d q curSt accEffs (deliverQueueDetZero d q curSt accEffs) := by
+  intro q
+  induction q with
+  | nil => intro curSt accEffs; rfl
+  | cons item rest ih =>
+    intro curSt accEffs
+    rcases item with ⟨srcChild, eff⟩
+    unfold deliverQueueRelZero deliverQueueDetZero
+    cases hr : lookupRoute d.routes srcChild eff.tag.toNat with
+    | some _ => rfl
+    | none =>
+      cases he : lookupExposedEffect d.exposedEffects srcChild eff.tag.toNat with
+      | some ex => exact ih curSt (accEffs ++ [{ eff with tag := BitVec.ofNat 64 ex.extTag }])
+      | none    => exact ih curSt accEffs
+
+private theorem deliverQueueDetStep_valid (d : ComposeSpecDef)
+    (prevRel : List (Nat × EffectRecord) → List U64 → List EffectRecord →
+      Option (List U64 × List EffectRecord) → Prop)
+    (prevDet : List (Nat × EffectRecord) → List U64 → List EffectRecord →
+      Option (List U64 × List EffectRecord))
+    (hprev : ∀ q curSt accEffs, prevRel q curSt accEffs (prevDet q curSt accEffs)) :
+    ∀ (q : List (Nat × EffectRecord)) (curSt : List U64) (accEffs : List EffectRecord),
+      deliverQueueRelStep d prevRel q curSt accEffs (deliverQueueDetStep d prevDet q curSt accEffs) := by
+  intro q
+  induction q with
+  | nil => intro curSt accEffs; rfl
+  | cons item rest ih =>
+    intro curSt accEffs
+    rcases item with ⟨srcChild, eff⟩
+    unfold deliverQueueRelStep deliverQueueDetStep
+    cases hr : lookupRoute d.routes srcChild eff.tag.toNat with
+    | some edge =>
+      dsimp only
+      cases hc : d.children[edge.dstChild]? with
+      | none => rfl
+      | some child =>
+        dsimp only
+        refine ⟨denoteMachineDetStep child (childSlice d curSt edge.dstChild)
+            (BitVec.ofNat 64 edge.dstCmdId)
+            (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).1
+            (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).2.1
+            (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).2.2,
+          denoteMachineDetStep_valid _ _ _ _ _ _, ?_⟩
+        by_cases hok : (denoteMachineDetStep child (childSlice d curSt edge.dstChild)
+            (BitVec.ofNat 64 edge.dstCmdId)
+            (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).1
+            (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).2.1
+            (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).2.2).status = 0#64
+        · simp only [hok, ↓reduceIte, beq_self_eq_true]
+          exact hprev _ _ _
+        · have hbeq : ((denoteMachineDetStep child (childSlice d curSt edge.dstChild)
+            (BitVec.ofNat 64 edge.dstCmdId)
+            (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).1
+            (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).2.1
+            (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).2.2).status == 0#64) = false :=
+            beq_false_of_ne hok
+          simp only [hok, ↓reduceIte, hbeq, Bool.false_eq_true]
+    | none =>
+      dsimp only
+      cases he : lookupExposedEffect d.exposedEffects srcChild eff.tag.toNat with
+      | some ex => dsimp only; exact ih curSt (accEffs ++ [{ eff with tag := BitVec.ofNat 64 ex.extTag }])
+      | none    => dsimp only; exact ih curSt accEffs
+
+private theorem deliverQueueDet_valid (d : ComposeSpecDef) (fuel : Nat) :
+    ∀ (q : List (Nat × EffectRecord)) (curSt : List U64) (accEffs : List EffectRecord),
+      deliverQueueRel d fuel q curSt accEffs (deliverQueueDet d fuel q curSt accEffs) := by
+  induction fuel with
+  | zero => exact deliverQueueDetZero_valid d
+  | succ fuel' ihFuel => exact deliverQueueDetStep_valid d _ _ ihFuel
+
+/-- Soundness of computable `denoteComposeDetStep` with respect to relational `denoteComposeValid`. -/
+theorem denoteComposeDetStep_valid (d : ComposeSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) :
+    denoteComposeValid d st cmd a0 a1 a2 (denoteComposeDetStep d st cmd a0 a1 a2) := by
+  unfold denoteComposeValid denoteComposeDetStep
+  cases heh : lookupExposedHandler d.exposedHandlers cmd.toNat with
+  | none => rfl
+  | some eh =>
+    dsimp only
+    cases hc : d.children[eh.dstChild]? with
+    | none => rfl
+    | some child =>
+      dsimp only
+      refine ⟨denoteMachineDetStep child (childSlice d st eh.dstChild)
+          (BitVec.ofNat 64 eh.dstCmdId)
+          (mapArgs3 [a0, a1, a2] eh.argMap).1
+          (mapArgs3 [a0, a1, a2] eh.argMap).2.1
+          (mapArgs3 [a0, a1, a2] eh.argMap).2.2,
+        denoteMachineDetStep_valid _ _ _ _ _ _, ?_⟩
+      by_cases hok : (denoteMachineDetStep child (childSlice d st eh.dstChild)
+          (BitVec.ofNat 64 eh.dstCmdId)
+          (mapArgs3 [a0, a1, a2] eh.argMap).1
+          (mapArgs3 [a0, a1, a2] eh.argMap).2.1
+          (mapArgs3 [a0, a1, a2] eh.argMap).2.2).status = 0#64
+      · simp only [hok, ↓reduceIte, beq_self_eq_true]
+        refine ⟨deliverQueueDet d d.maxHops _ _ [], deliverQueueDet_valid d d.maxHops _ _ [], ?_⟩
+        cases hq : deliverQueueDet d d.maxHops
+            ((denoteMachineDetStep child (childSlice d st eh.dstChild)
+              (BitVec.ofNat 64 eh.dstCmdId)
+              (mapArgs3 [a0, a1, a2] eh.argMap).1
+              (mapArgs3 [a0, a1, a2] eh.argMap).2.1
+              (mapArgs3 [a0, a1, a2] eh.argMap).2.2).effects.map (fun e => (eh.dstChild, e)))
+            (setChildSlice d st eh.dstChild
+              (denoteMachineDetStep child (childSlice d st eh.dstChild)
+                (BitVec.ofNat 64 eh.dstCmdId)
+                (mapArgs3 [a0, a1, a2] eh.argMap).1
+                (mapArgs3 [a0, a1, a2] eh.argMap).2.1
+                (mapArgs3 [a0, a1, a2] eh.argMap).2.2).postState) [] with
+        | none => rfl
+        | some pair =>
+          rcases pair with ⟨finalSt, extEffs⟩
+          dsimp only
+          by_cases hlen : extEffs.length ≤ d.maxEffects
+          · simp [hlen]
+          · simp [hlen]
+      · have hbeq : ((denoteMachineDetStep child (childSlice d st eh.dstChild)
+          (BitVec.ofNat 64 eh.dstCmdId)
+          (mapArgs3 [a0, a1, a2] eh.argMap).1
+          (mapArgs3 [a0, a1, a2] eh.argMap).2.1
+          (mapArgs3 [a0, a1, a2] eh.argMap).2.2).status == 0#64) = false :=
+          beq_false_of_ne hok
+        simp only [hok, ↓reduceIte, hbeq, Bool.false_eq_true]
+
+/-- A composition is deterministic when every child machine satisfies `machineIsDet`. -/
+def composeIsDet (d : ComposeSpecDef) : Bool :=
+  d.children.all machineIsDet
+
+private theorem deliverQueueRelZero_iff_det (d : ComposeSpecDef) :
+    ∀ (q : List (Nat × EffectRecord)) (curSt : List U64) (accEffs : List EffectRecord)
+      (res : Option (List U64 × List EffectRecord)),
+      deliverQueueRelZero d q curSt accEffs res ↔
+        res = deliverQueueDetZero d q curSt accEffs := by
+  intro q
+  induction q with
+  | nil => intro curSt accEffs res; rfl
+  | cons item rest ih =>
+    intro curSt accEffs res
+    rcases item with ⟨srcChild, eff⟩
+    unfold deliverQueueRelZero deliverQueueDetZero
+    cases hr : lookupRoute d.routes srcChild eff.tag.toNat with
+    | some _ => rfl
+    | none =>
+      cases he : lookupExposedEffect d.exposedEffects srcChild eff.tag.toNat with
+      | some ex => exact ih curSt (accEffs ++ [{ eff with tag := BitVec.ofNat 64 ex.extTag }]) res
+      | none    => exact ih curSt accEffs res
+
+private theorem deliverQueueRelStep_iff_det (d : ComposeSpecDef) (hdet : composeIsDet d = true)
+    (prevRel : List (Nat × EffectRecord) → List U64 → List EffectRecord →
+      Option (List U64 × List EffectRecord) → Prop)
+    (prevDet : List (Nat × EffectRecord) → List U64 → List EffectRecord →
+      Option (List U64 × List EffectRecord))
+    (hprev : ∀ q curSt accEffs res, prevRel q curSt accEffs res ↔ res = prevDet q curSt accEffs) :
+    ∀ (q : List (Nat × EffectRecord)) (curSt : List U64) (accEffs : List EffectRecord)
+      (res : Option (List U64 × List EffectRecord)),
+      deliverQueueRelStep d prevRel q curSt accEffs res ↔
+        res = deliverQueueDetStep d prevDet q curSt accEffs := by
+  intro q
+  induction q with
+  | nil => intro curSt accEffs res; rfl
+  | cons item rest ih =>
+    intro curSt accEffs res
+    rcases item with ⟨srcChild, eff⟩
+    unfold deliverQueueRelStep deliverQueueDetStep
+    cases hr : lookupRoute d.routes srcChild eff.tag.toNat with
+    | some edge =>
+      dsimp only
+      cases hc : d.children[edge.dstChild]? with
+      | none => rfl
+      | some child =>
+        dsimp only
+        have hcmem : child ∈ d.children := List.mem_of_getElem? hc
+        have hcdet : machineIsDet child = true := List.all_eq_true.mp hdet child hcmem
+        constructor
+        · intro ⟨childOut, hvalid, hcont⟩
+          have heq : childOut = denoteMachineDetStep child (childSlice d curSt edge.dstChild)
+              (BitVec.ofNat 64 edge.dstCmdId)
+              (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).1
+              (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).2.1
+              (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).2.2 :=
+            (denoteMachineValid_iff_det _ _ _ _ _ _ _ hcdet).mp hvalid
+          rw [← heq]
+          by_cases hok : childOut.status = 0#64
+          · simp only [hok, ↓reduceIte, beq_self_eq_true] at hcont ⊢
+            exact (hprev _ _ _ res).mp hcont
+          · have hbeq : (childOut.status == 0#64) = false := beq_false_of_ne hok
+            simp only [hok, ↓reduceIte, hbeq, Bool.false_eq_true] at hcont ⊢
+            exact hcont
+        · intro hres
+          rw [hres]
+          refine ⟨denoteMachineDetStep child (childSlice d curSt edge.dstChild)
+              (BitVec.ofNat 64 edge.dstCmdId)
+              (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).1
+              (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).2.1
+              (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).2.2,
+            denoteMachineDetStep_valid _ _ _ _ _ _, ?_⟩
+          by_cases hok : (denoteMachineDetStep child (childSlice d curSt edge.dstChild)
+              (BitVec.ofNat 64 edge.dstCmdId)
+              (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).1
+              (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).2.1
+              (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).2.2).status = 0#64
+          · simp only [hok, ↓reduceIte, beq_self_eq_true]
+            exact (hprev _ _ _ _).mpr rfl
+          · have hbeq : ((denoteMachineDetStep child (childSlice d curSt edge.dstChild)
+              (BitVec.ofNat 64 edge.dstCmdId)
+              (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).1
+              (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).2.1
+              (mapArgs3 [eff.arg0, eff.arg1, eff.arg2] edge.argMap).2.2).status == 0#64) = false :=
+              beq_false_of_ne hok
+            simp only [hok, ↓reduceIte, hbeq, Bool.false_eq_true]
+    | none =>
+      dsimp only
+      cases he : lookupExposedEffect d.exposedEffects srcChild eff.tag.toNat with
+      | some ex => dsimp only; exact ih curSt (accEffs ++ [{ eff with tag := BitVec.ofNat 64 ex.extTag }]) res
+      | none    => dsimp only; exact ih curSt accEffs res
+
+private theorem deliverQueueRel_iff_det (d : ComposeSpecDef) (hdet : composeIsDet d = true)
+    (fuel : Nat) :
+    ∀ (q : List (Nat × EffectRecord)) (curSt : List U64) (accEffs : List EffectRecord)
+      (res : Option (List U64 × List EffectRecord)),
+      deliverQueueRel d fuel q curSt accEffs res ↔
+        res = deliverQueueDet d fuel q curSt accEffs := by
+  induction fuel with
+  | zero => exact deliverQueueRelZero_iff_det d
+  | succ fuel' ihFuel => exact deliverQueueRelStep_iff_det d hdet _ _ ihFuel
+
+/-- For any deterministic composition, `denoteComposeValid` holds iff `out = denoteComposeDetStep ...`. -/
+theorem denoteComposeValid_iff_det (d : ComposeSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) (out : MachineOutput) (hdet : composeIsDet d = true) :
+    denoteComposeValid d st cmd a0 a1 a2 out ↔ out = denoteComposeDetStep d st cmd a0 a1 a2 := by
+  constructor
+  · intro hvalid
+    unfold denoteComposeValid at hvalid
+    unfold denoteComposeDetStep
+    cases heh : lookupExposedHandler d.exposedHandlers cmd.toNat with
+    | none => simpa [heh] using hvalid
+    | some eh =>
+      simp only [heh] at hvalid ⊢
+      cases hc : d.children[eh.dstChild]? with
+      | none => simpa [hc] using hvalid
+      | some child =>
+        simp only [hc] at hvalid ⊢
+        have hcmem : child ∈ d.children := List.mem_of_getElem? hc
+        have hcdet : machineIsDet child = true := List.all_eq_true.mp hdet child hcmem
+        obtain ⟨initOut, hinit, hcont⟩ := hvalid
+        have hinitEq : initOut = denoteMachineDetStep child (childSlice d st eh.dstChild)
+            (BitVec.ofNat 64 eh.dstCmdId) (mapArgs3 [a0, a1, a2] eh.argMap).1
+            (mapArgs3 [a0, a1, a2] eh.argMap).2.1 (mapArgs3 [a0, a1, a2] eh.argMap).2.2 :=
+          (denoteMachineValid_iff_det _ _ _ _ _ _ _ hcdet).mp hinit
+        rw [← hinitEq]
+        by_cases hok : initOut.status = 0#64
+        · simp only [hok, ↓reduceIte, beq_self_eq_true] at hcont ⊢
+          obtain ⟨qRes, hqrel, hout⟩ := hcont
+          have hqeq := (deliverQueueRel_iff_det d hdet d.maxHops _ _ _ qRes).mp hqrel
+          rw [← hqeq]
+          cases qRes with
+          | none => exact hout
+          | some pair =>
+            rcases pair with ⟨finalSt, extEffs⟩
+            dsimp only at hout ⊢
+            by_cases hlen : extEffs.length ≤ d.maxEffects
+            · simpa [hlen] using hout
+            · simpa [hlen] using hout
+        · have hbeq : (initOut.status == 0#64) = false := beq_false_of_ne hok
+          simp only [hok, ↓reduceIte, hbeq, Bool.false_eq_true] at hcont ⊢
+          exact hcont
+  · intro heq
+    rw [heq]
+    exact denoteComposeDetStep_valid d st cmd a0 a1 a2
+
+/-! ## Inherent Stronger Non-Vacuity (`specNonVacuous`) -/
+
+/-- Whether a single machine handler has any rejecting guard (`requires`, `pick`, or `postReqs`). -/
+def handlerHasGuards (h : HandlerDef) : Bool :=
+  !h.requires.isEmpty || h.pick.isSome || !h.postReqs.isEmpty
+
+/-- Whether `(childIdx, cmdId)` or any routed child handler reachable within `fuel` hops has guards.
+    Normalizes `cmdId` and `em.tag` via `(BitVec.ofNat 64 _).toNat` to match `denoteComposeValid`
+    and `deliverQueueRelStep` verbatim. -/
+def routedHasGuards (d : ComposeSpecDef) : Nat → Nat → Nat → Bool
+  | 0, childIdx, cmdId =>
+    match d.children[childIdx]? with
+    | none => false
+    | some child =>
+      match lookupHandler child.handlers (BitVec.ofNat 64 cmdId).toNat with
+      | none   => false
+      | some h => handlerHasGuards h
+  | fuel + 1, childIdx, cmdId =>
+    match d.children[childIdx]? with
+    | none => false
+    | some child =>
+      match lookupHandler child.handlers (BitVec.ofNat 64 cmdId).toNat with
+      | none   => false
+      | some h =>
+        handlerHasGuards h ||
+        h.emits.any (fun em =>
+          match lookupRoute d.routes childIdx (BitVec.ofNat 64 em.tag).toNat with
+          | some edge => routedHasGuards d fuel edge.dstChild edge.dstCmdId
+          | none      => false)
+
+/-- Predicate asserting that exposed handler `eh` (or a child handler reachable within `d.maxHops`)
+    has at least one guard (`requires`, `pick`, or `postReqs`). -/
+def composeHandlerHasGuards (d : ComposeSpecDef) (eh : ExposedHandler) : Prop :=
+  routedHasGuards d d.maxHops eh.dstChild eh.dstCmdId = true
+
+/-- Inherent constitutional non-vacuity for an open-world pure specification:
+    domain is non-empty AND every admissible input admits a forbidden output of length `d.outWords`. -/
+def pureSpecNonVacuous (d : PureSpecDef) : Prop :=
+  (∃ inp : PureInput, pureDomain d inp) ∧
+  (∀ inp : PureInput, pureDomain d inp →
+    ∃ out : List U64, out.length = d.outWords ∧ ¬ denotePureValid d inp out)
+
+/-- Inherent constitutional non-vacuity for an open-world stateful machine specification:
+    handlers are non-empty, have unique in-range `cmdId`s and in-range emit tags, and every
+    handler admits an accepting transition, a rejecting transition whenever guarded, and a
+    well-sized forbidden output with valid status (`0#64` or `1#64`). -/
+def machineSpecNonVacuous (d : MachineSpecDef) : Prop :=
+  d.handlers ≠ [] ∧
+  (∀ h ∈ d.handlers, h.cmdId < 2 ^ 64) ∧
+  (d.handlers.map (·.cmdId)).Nodup ∧
+  (∀ h ∈ d.handlers, ∀ em ∈ h.emits, em.tag < 2 ^ 64) ∧
+  ∀ h ∈ d.handlers,
+    (∃ st a0 a1 a2 out,
+      machineDomain d st ∧
+      denoteMachineValid d st (BitVec.ofNat 64 h.cmdId) a0 a1 a2 out ∧
+      out.status = 0#64) ∧
+    ((h.requires ≠ [] ∨ h.pick.isSome ∨ h.postReqs ≠ []) →
+      ∃ st a0 a1 a2 out,
+        machineDomain d st ∧
+        denoteMachineValid d st (BitVec.ofNat 64 h.cmdId) a0 a1 a2 out ∧
+        out.status = 1#64) ∧
+    (∃ st a0 a1 a2 out,
+      machineDomain d st ∧
+      (out.status = 0#64 ∨ out.status = 1#64) ∧
+      out.postState.length = machineStateLen d ∧
+      out.effects.length ≤ d.maxEffects ∧
+      ¬ denoteMachineValid d st (BitVec.ofNat 64 h.cmdId) a0 a1 a2 out)
+
+/-- Inherent constitutional non-vacuity for an open-world composition specification:
+    exposed handlers are non-empty with unique in-range `cmdId`s, all routed IDs/tags are
+    in range, the composition is deterministic (`composeIsDet d = true`), every child machine
+    is itself non-vacuous, and every exposed handler admits an accepting transition, a
+    rejecting transition whenever guarded (directly or via routed children), and a well-sized
+    forbidden output with valid status (`0#64` or `1#64`). -/
+def composeSpecNonVacuous (d : ComposeSpecDef) : Prop :=
+  d.exposedHandlers ≠ [] ∧
+  (∀ eh ∈ d.exposedHandlers, eh.cmdId < 2 ^ 64) ∧
+  (d.exposedHandlers.map (·.cmdId)).Nodup ∧
+  (∀ eh ∈ d.exposedHandlers, eh.dstCmdId < 2 ^ 64) ∧
+  (∀ r ∈ d.routes, r.srcEffTag < 2 ^ 64 ∧ r.dstCmdId < 2 ^ 64) ∧
+  composeIsDet d = true ∧
+  (∀ c ∈ d.children, machineSpecNonVacuous c) ∧
+  ∀ eh ∈ d.exposedHandlers,
+    (∃ st a0 a1 a2 out,
+      composeDomain d st ∧
+      denoteComposeValid d st (BitVec.ofNat 64 eh.cmdId) a0 a1 a2 out ∧
+      out.status = 0#64) ∧
+    (composeHandlerHasGuards d eh →
+      ∃ st a0 a1 a2 out,
+        composeDomain d st ∧
+        denoteComposeValid d st (BitVec.ofNat 64 eh.cmdId) a0 a1 a2 out ∧
+        out.status = 1#64) ∧
+    (∃ st a0 a1 a2 out,
+      composeDomain d st ∧
+      (out.status = 0#64 ∨ out.status = 1#64) ∧
+      out.postState.length = composeStateLen d ∧
+      out.effects.length ≤ d.maxEffects ∧
+      ¬ denoteComposeValid d st (BitVec.ofNat 64 eh.cmdId) a0 a1 a2 out)
+
+/-- Inherent constitutional non-vacuity obligation for any Wrela v2 specification. -/
+def specNonVacuous : WrelaSpec → Prop
+  | .pure d    => pureSpecNonVacuous d
+  | .machine d => machineSpecNonVacuous d
+  | .compose d => composeSpecNonVacuous d
+
+/-! ## Helper Theorems for Constitutional & Non-Vacuity Proofs -/
+
+/-- Canonical rejection trivially preserves `machineDomain d`. -/
+theorem machineReject_preserves_domain (d : MachineSpecDef) (st : List U64)
+    (hdom : machineDomain d st) :
+    machineDomain d (machineReject st).postState :=
+  hdom
+
+/-- Canonical rejection trivially preserves `composeDomain d`. -/
+theorem composeReject_preserves_domain (d : ComposeSpecDef) (st : List U64)
+    (hdom : composeDomain d st) :
+    composeDomain d (machineReject st).postState :=
+  hdom
+
+/-- Any valid machine transition produces status `0#64` (ok) or `1#64` (reject). -/
+theorem machine_status_zero_or_one (d : MachineSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) (out : MachineOutput)
+    (hstep : denoteMachineValid d st cmd a0 a1 a2 out) :
+    out.status = 0#64 ∨ out.status = 1#64 := by
+  unfold denoteMachineValid at hstep
+  cases hlu : lookupHandler d.handlers cmd.toNat with
+  | none =>
+    rw [hlu] at hstep
+    rw [hstep]
+    exact Or.inr rfl
+  | some h =>
+    rw [hlu] at hstep
+    unfold denoteHandlerStep at hstep
+    dsimp only at hstep
+    cases hpk : h.pick with
+    | none =>
+      rw [hpk] at hstep
+      rcases hstep with ⟨_, hst, _⟩ | ⟨_, hrej⟩
+      · exact Or.inl hst
+      · rw [hrej]; exact Or.inr rfl
+    | some pk =>
+      rw [hpk] at hstep
+      rcases hstep with ⟨_, _, _, _, _, hst, _⟩ | ⟨_, hrej⟩
+      · exact Or.inl hst
+      · rw [hrej]; exact Or.inr rfl
+
+/-- Any valid composition transition produces status `0#64` (ok) or `1#64` (reject). -/
+theorem compose_status_zero_or_one (d : ComposeSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) (out : MachineOutput)
+    (hstep : denoteComposeValid d st cmd a0 a1 a2 out) :
+    out.status = 0#64 ∨ out.status = 1#64 := by
+  unfold denoteComposeValid at hstep
+  cases heh : lookupExposedHandler d.exposedHandlers cmd.toNat with
+  | none =>
+    simp only [heh] at hstep
+    rw [hstep]
+    exact Or.inr rfl
+  | some eh =>
+    simp only [heh] at hstep
+    cases hc : d.children[eh.dstChild]? with
+    | none =>
+      simp only [hc] at hstep
+      rw [hstep]
+      exact Or.inr rfl
+    | some child =>
+      simp only [hc] at hstep
+      obtain ⟨initOut, _, hcont⟩ := hstep
+      split at hcont
+      · obtain ⟨qRes, _, hout⟩ := hcont
+        cases qRes with
+        | none => rw [hout]; exact Or.inr rfl
+        | some pair =>
+          rcases pair with ⟨finalSt, extEffs⟩
+          dsimp only at hout
+          split at hout
+          · rw [hout]; exact Or.inl rfl
+          · rw [hout]; exact Or.inr rfl
+      · rw [hcont]; exact Or.inr rfl
+
+/-- An output with `status = 2#64` never satisfies `denoteMachineValid`. -/
+theorem machine_invalid_status_two (d : MachineSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) :
+    ¬ denoteMachineValid d st cmd a0 a1 a2
+      { status := 2#64, reply := 0#64, postState := st, effects := [] } := by
+  intro h
+  rcases machine_status_zero_or_one d st cmd a0 a1 a2 _ h with h0 | h1
+  · change (2#64 : U64) = 0#64 at h0
+    exact absurd h0 (by decide)
+  · change (2#64 : U64) = 1#64 at h1
+    exact absurd h1 (by decide)
+
+/-- An output with `status = 2#64` never satisfies `denoteComposeValid`. -/
+theorem compose_invalid_status_two (d : ComposeSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) :
+    ¬ denoteComposeValid d st cmd a0 a1 a2
+      { status := 2#64, reply := 0#64, postState := st, effects := [] } := by
+  intro h
+  rcases compose_status_zero_or_one d st cmd a0 a1 a2 _ h with h0 | h1
+  · change (2#64 : U64) = 0#64 at h0
+    exact absurd h0 (by decide)
+  · change (2#64 : U64) = 1#64 at h1
+    exact absurd h1 (by decide)
+
+/-- A rejection status (`1#64`) never equals an acceptance status (`0#64`). -/
+theorem machineReject_ne_accept (st : List U64) :
+    (machineReject st).status ≠ 0#64 := by
+  change (1#64 : U64) ≠ 0#64
+  decide
+
+/-- Helper constructor for proving `specNonVacuous (.pure d)` from a domain witness and a
+    pointwise forbidden-output construction. -/
+theorem pureSpecNonVacuous_of_witness (d : PureSpecDef)
+    (inp0 : PureInput) (hdom0 : pureDomain d inp0)
+    (hbad : ∀ inp : PureInput, pureDomain d inp →
+      ∃ out : List U64, out.length = d.outWords ∧ ¬ denotePureEnsures d inp out) :
+    specNonVacuous (.pure d) := by
+  refine ⟨⟨inp0, hdom0⟩, fun inp hdom => ?_⟩
+  obtain ⟨out, hlen, hne⟩ := hbad inp hdom
+  exact ⟨out, hlen, fun hv => hne (denotePureValid_implies_ensures hv)⟩
+
+/-- Whenever a machine transition accepts (`out.status = 0#64`), canonical rejection is
+    forbidden for the same pre-state and arguments (even for nondeterministic `pick`). -/
+theorem machine_accept_forbids_reject (d : MachineSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) (out : MachineOutput)
+    (hstep : denoteMachineValid d st cmd a0 a1 a2 out)
+    (hok : out.status = 0#64) :
+    ¬ denoteMachineValid d st cmd a0 a1 a2 (machineReject st) := by
+  intro hrej
+  unfold denoteMachineValid at hstep hrej
+  cases hlu : lookupHandler d.handlers cmd.toNat with
+  | none =>
+    simp only [hlu] at hstep
+    rw [hstep] at hok
+    exact machineReject_ne_accept st hok
+  | some h =>
+    simp only [hlu] at hstep hrej
+    unfold denoteHandlerStep at hstep hrej
+    dsimp only at hstep hrej
+    cases hpk : h.pick with
+    | none =>
+      rw [hpk] at hstep hrej
+      rcases hstep with ⟨hcan, _⟩ | ⟨_, hEq⟩
+      · rcases hrej with ⟨_, hst0, _⟩ | ⟨hncan, _⟩
+        · exact machineReject_ne_accept st hst0
+        · exact hncan hcan
+      · rw [hEq] at hok
+        exact machineReject_ne_accept st hok
+    | some pk =>
+      rw [hpk] at hstep hrej
+      rcases hstep with ⟨hreq, heff, v, hv, hpost, _⟩ | ⟨_, hEq⟩
+      · rcases hrej with ⟨_, _, _, _, _, hst0, _⟩ | ⟨hncan, _⟩
+        · exact machineReject_ne_accept st hst0
+        · exact hncan ⟨hreq, heff, v, hv, hpost⟩
+      · rw [hEq] at hok
+        exact machineReject_ne_accept st hok
+
+/-- Whenever a deterministic composition transition accepts (`out.status = 0#64`), canonical
+    rejection is forbidden for the same pre-state and arguments. -/
+theorem compose_accept_forbids_reject (d : ComposeSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) (out : MachineOutput)
+    (hdet : composeIsDet d = true)
+    (hstep : denoteComposeValid d st cmd a0 a1 a2 out)
+    (hok : out.status = 0#64) :
+    ¬ denoteComposeValid d st cmd a0 a1 a2 (machineReject st) := by
+  intro hrej
+  have h1 := (denoteComposeValid_iff_det d st cmd a0 a1 a2 out hdet).mp hstep
+  have h2 := (denoteComposeValid_iff_det d st cmd a0 a1 a2 (machineReject st) hdet).mp hrej
+  have heq : machineReject st = out := h2.trans h1.symm
+  exact machineReject_ne_accept st (by rw [heq, hok])
+
+/-- Helper to derive the non-trivial forbidden-output obligation for any machine handler
+    directly from its accepting transition witness (`machineReject st` has valid status `1#64`). -/
+theorem machineHandler_forbidden_of_accept (d : MachineSpecDef) (h : HandlerDef)
+    (st : List U64) (a0 a1 a2 : U64) (out : MachineOutput)
+    (hdom : machineDomain d st)
+    (hstep : denoteMachineValid d st (BitVec.ofNat 64 h.cmdId) a0 a1 a2 out)
+    (hok : out.status = 0#64) :
+    ∃ st' a0' a1' a2' out',
+      machineDomain d st' ∧
+      (out'.status = 0#64 ∨ out'.status = 1#64) ∧
+      out'.postState.length = machineStateLen d ∧
+      out'.effects.length ≤ d.maxEffects ∧
+      ¬ denoteMachineValid d st' (BitVec.ofNat 64 h.cmdId) a0' a1' a2' out' :=
+  ⟨st, a0, a1, a2, machineReject st, hdom, Or.inr rfl, hdom.1, Nat.zero_le _,
+    machine_accept_forbids_reject d st (BitVec.ofNat 64 h.cmdId) a0 a1 a2 out hstep hok⟩
+
+/-- Helper to derive the non-trivial forbidden-output obligation for any exposed composition
+    handler directly from its accepting transition witness (`machineReject st` has valid status `1#64`). -/
+theorem composeHandler_forbidden_of_accept (d : ComposeSpecDef) (eh : ExposedHandler)
+    (st : List U64) (a0 a1 a2 : U64) (out : MachineOutput)
+    (hdet : composeIsDet d = true)
+    (hdom : composeDomain d st)
+    (hstep : denoteComposeValid d st (BitVec.ofNat 64 eh.cmdId) a0 a1 a2 out)
+    (hok : out.status = 0#64) :
+    ∃ st' a0' a1' a2' out',
+      composeDomain d st' ∧
+      (out'.status = 0#64 ∨ out'.status = 1#64) ∧
+      out'.postState.length = composeStateLen d ∧
+      out'.effects.length ≤ d.maxEffects ∧
+      ¬ denoteComposeValid d st' (BitVec.ofNat 64 eh.cmdId) a0' a1' a2' out' :=
+  ⟨st, a0, a1, a2, machineReject st, hdom, Or.inr rfl, hdom.1, Nat.zero_le _,
+    compose_accept_forbids_reject d st (BitVec.ofNat 64 eh.cmdId) a0 a1 a2 out hdet hstep hok⟩
+
+/-- Helper to construct a valid accepting or rejecting machine witness via computable `denoteMachineDetStep`. -/
+theorem machineDet_witness (d : MachineSpecDef) (st : List U64) (cmd a0 a1 a2 status : U64)
+    (hdom : machineDomain d st)
+    (hst : (denoteMachineDetStep d st cmd a0 a1 a2).status = status) :
+    ∃ out, machineDomain d st ∧ denoteMachineValid d st cmd a0 a1 a2 out ∧ out.status = status :=
+  ⟨denoteMachineDetStep d st cmd a0 a1 a2, hdom, denoteMachineDetStep_valid d st cmd a0 a1 a2, hst⟩
+
+/-- Helper to construct a valid accepting or rejecting compose witness via computable `denoteComposeDetStep`. -/
+theorem composeDet_witness (d : ComposeSpecDef) (st : List U64) (cmd a0 a1 a2 status : U64)
+    (hdom : composeDomain d st)
+    (hst : (denoteComposeDetStep d st cmd a0 a1 a2).status = status) :
+    ∃ out, composeDomain d st ∧ denoteComposeValid d st cmd a0 a1 a2 out ∧ out.status = status :=
+  ⟨denoteComposeDetStep d st cmd a0 a1 a2, hdom, denoteComposeDetStep_valid d st cmd a0 a1 a2, hst⟩
 
 end Wrela.Semantics

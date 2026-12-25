@@ -1712,6 +1712,7 @@ def CODE_BASE    : Word := 0x80000000#64
 def HALT_ADDR    : Word := 0x80001000#64
 def IN_BASE      : Word := 0x40000000#64
 def OUT_BASE     : Word := 0x40004000#64
+def EFFECT_BASE  : Word := 0x40006000#64
 def SCRATCH_BASE : Word := 0x40008000#64
 def INIT_SP      : Word := 0x4000fff0#64
 
@@ -2646,10 +2647,25 @@ theorem step_SUB (s : MachineState) (rd rs1 rs2 : Reg)
     step s = some (((s.setReg rd (s.getReg rs1 - s.getReg rs2)).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
   rw [step_encode s (.SUB rd rs1 rs2) h trivial]; rfl
 
+theorem step_SLL (s : MachineState) (rd rs1 rs2 : Reg)
+    (h : s.code s.pc = some (encode (.SLL rd rs1 rs2))) :
+    step s = some (((s.setReg rd (s.getReg rs1 <<< ((s.getReg rs2).toNat % 64))).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+  rw [step_encode s (.SLL rd rs1 rs2) h trivial]; rfl
+
+theorem step_SRL (s : MachineState) (rd rs1 rs2 : Reg)
+    (h : s.code s.pc = some (encode (.SRL rd rs1 rs2))) :
+    step s = some (((s.setReg rd (BitVec.ushiftRight (s.getReg rs1) ((s.getReg rs2).toNat % 64))).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+  rw [step_encode s (.SRL rd rs1 rs2) h trivial]; rfl
+
 theorem step_ADDI (s : MachineState) (rd rs1 : Reg) (imm : BitVec 12)
     (h : s.code s.pc = some (encode (.ADDI rd rs1 imm))) :
     step s = some (((s.setReg rd (s.getReg rs1 + BitVec.signExtend 64 imm)).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
   rw [step_encode s (.ADDI rd rs1 imm) h trivial]; rfl
+
+theorem step_SLTIU (s : MachineState) (rd rs1 : Reg) (imm : BitVec 12)
+    (h : s.code s.pc = some (encode (.SLTIU rd rs1 imm))) :
+    step s = some (((s.setReg rd (if BitVec.ult (s.getReg rs1) (BitVec.signExtend 64 imm) then 1#64 else 0#64)).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+  rw [step_encode s (.SLTIU rd rs1 imm) h trivial]; rfl
 
 theorem step_SLLI (s : MachineState) (rd rs1 : Reg) (shamt : BitVec 6)
     (h : s.code s.pc = some (encode (.SLLI rd rs1 shamt))) :
@@ -2705,6 +2721,11 @@ theorem step_LUI (s : MachineState) (rd : Reg) (imm : BitVec 20)
     (h : s.code s.pc = some (encode (.LUI rd imm))) :
     step s = some (((s.setReg rd (immU64 imm)).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
   rw [step_encode s (.LUI rd imm) h trivial]; rfl
+
+theorem step_AUIPC (s : MachineState) (rd : Reg) (imm : BitVec 20)
+    (h : s.code s.pc = some (encode (.AUIPC rd imm))) :
+    step s = some (((s.setReg rd (s.pc + immU64 imm)).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+  rw [step_encode s (.AUIPC rd imm) h trivial]; rfl
 
 theorem step_LD (s : MachineState) (rd rs1 : Reg) (imm : BitVec 12)
     (h : s.code s.pc = some (encode (.LD rd rs1 imm)))

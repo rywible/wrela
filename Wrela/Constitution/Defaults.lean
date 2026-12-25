@@ -1,6 +1,7 @@
 /-
-  Wrela.Constitution.Defaults: Ambient constitutional guarantees matching
-  `wrela/defaults.wrela`. Depends only on `Wrela.Semantics` (zero ISA dependence).
+  Wrela.Constitution.Defaults: Ambient constitutional guarantees for Wrela v2
+  matching `wrela/defaults.wrela`. Depends only on `Wrela.Semantics`
+  (zero target-ISA dependence).
 -/
 import Wrela.Semantics
 
@@ -20,8 +21,8 @@ structure ConstitutionalDefaults where
   bitExactViews           : Bool
   deriving DecidableEq, BEq, Repr
 
-/-- Default v1 Wrela constitution (`wrela/defaults.wrela`): all guarantees active. -/
-def wrelaV1Defaults : ConstitutionalDefaults :=
+/-- Default v2 Wrela constitution (`wrela/defaults.wrela`): all guarantees active. -/
+def wrelaV2Defaults : ConstitutionalDefaults :=
   { deterministicTotal      := true
     noSilentOverflow        := true
     atomicSnapshot          := true
@@ -40,94 +41,201 @@ def coreDefaultsEnforced (d : ConstitutionalDefaults) : Prop :=
   d.verifiedReplacementOnly = true ∧
   d.nonVacuousRequired = true
 
-theorem wrelaV1Defaults_core_enforced : coreDefaultsEnforced wrelaV1Defaults :=
+theorem wrelaV2Defaults_core_enforced : coreDefaultsEnforced wrelaV2Defaults :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- Constitutional guarantee: any rejected stateful machine transition leaves
-    the state bit-for-bit identical to the pre-state. -/
-def AtomicRollbackOnReject (task : MachineTask) : Prop :=
+/-! ## Universal Constitutional Theorems Over Open-World Semantics -/
+
+/-- Universal atomic snapshot & zero-effect guarantee for every open-world `machine`:
+    whenever a valid transition does not accept (`out.status ≠ 0`), it MUST return
+    canonical rejection (`status = 1`, `reply = 0`), leave `postState` bit-for-bit
+    identical to `st`, and emit strictly `[]`. -/
+theorem machine_reject_atomic_zero_effects (d : MachineSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) (out : MachineOutput)
+    (hstep : denoteMachineValid d st cmd a0 a1 a2 out)
+    (hne : out.status ≠ 0#64) :
+    out.status = 1#64 ∧ out.reply = 0#64 ∧ out.postState = st ∧ out.effects = [] := by
+  unfold denoteMachineValid at hstep
+  cases hlu : lookupHandler d.handlers cmd.toNat with
+  | none =>
+    simp only [hlu] at hstep
+    rw [hstep]
+    exact ⟨rfl, rfl, rfl, rfl⟩
+  | some h =>
+    simp only [hlu] at hstep
+    unfold denoteHandlerStep at hstep
+    dsimp only at hstep
+    cases hpk : h.pick with
+    | none =>
+      rw [hpk] at hstep
+      rcases hstep with ⟨_, hst, _⟩ | ⟨_, hrej⟩
+      · exact absurd hst hne
+      · rw [hrej]; exact ⟨rfl, rfl, rfl, rfl⟩
+    | some pk =>
+      rw [hpk] at hstep
+      rcases hstep with ⟨_, _, _, _, _, hst, _⟩ | ⟨_, hrej⟩
+      · exact absurd hst hne
+      · rw [hrej]; exact ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Universal bounded-effect guarantee for every open-world `machine`:
+    every valid transition (accepting or rejecting) emits at most `d.maxEffects` records. -/
+theorem machine_accept_effects_bounded (d : MachineSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) (out : MachineOutput)
+    (hstep : denoteMachineValid d st cmd a0 a1 a2 out) :
+    out.effects.length ≤ d.maxEffects := by
+  unfold denoteMachineValid at hstep
+  cases hlu : lookupHandler d.handlers cmd.toNat with
+  | none =>
+    simp only [hlu] at hstep
+    rw [hstep]
+    exact Nat.zero_le _
+  | some h =>
+    simp only [hlu] at hstep
+    unfold denoteHandlerStep at hstep
+    dsimp only at hstep
+    cases hpk : h.pick with
+    | none =>
+      rw [hpk] at hstep
+      rcases hstep with ⟨⟨_, _, heffLen⟩, _, _, heffs, _⟩ | ⟨_, hrej⟩
+      · rw [heffs, evalEmits_length]
+        exact heffLen
+      · rw [hrej]
+        exact Nat.zero_le _
+    | some pk =>
+      rw [hpk] at hstep
+      rcases hstep with ⟨_, heffLen, _, _, _, _, _, heffs, _⟩ | ⟨_, hrej⟩
+      · rw [heffs, evalEmits_length]
+        exact heffLen
+      · rw [hrej]
+        exact Nat.zero_le _
+
+/-- Universal atomic snapshot & zero-effect guarantee for every open-world `compose`:
+    whenever a valid composite transition does not accept (`out.status ≠ 0`) — including
+    initial child rejection, routed child rejection, hop overflow, or effect-budget
+    overflow — it MUST return canonical rejection (`status = 1`, `reply = 0`), roll back
+    all child states atomically to `st`, and emit strictly `[]`. -/
+theorem compose_reject_atomic_zero_effects (d : ComposeSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) (out : MachineOutput)
+    (hstep : denoteComposeValid d st cmd a0 a1 a2 out)
+    (hne : out.status ≠ 0#64) :
+    out.status = 1#64 ∧ out.reply = 0#64 ∧ out.postState = st ∧ out.effects = [] := by
+  unfold denoteComposeValid at hstep
+  cases heh : lookupExposedHandler d.exposedHandlers cmd.toNat with
+  | none =>
+    simp only [heh] at hstep
+    rw [hstep]
+    exact ⟨rfl, rfl, rfl, rfl⟩
+  | some eh =>
+    simp only [heh] at hstep
+    cases hc : d.children[eh.dstChild]? with
+    | none =>
+      simp only [hc] at hstep
+      rw [hstep]
+      exact ⟨rfl, rfl, rfl, rfl⟩
+    | some child =>
+      simp only [hc] at hstep
+      obtain ⟨initOut, _, hcont⟩ := hstep
+      split at hcont
+      · obtain ⟨qRes, _, hout⟩ := hcont
+        cases qRes with
+        | none =>
+          rw [hout]
+          exact ⟨rfl, rfl, rfl, rfl⟩
+        | some pair =>
+          rcases pair with ⟨finalSt, extEffs⟩
+          dsimp only at hout
+          split at hout
+          · rw [hout] at hne
+            exact absurd rfl hne
+          · rw [hout]
+            exact ⟨rfl, rfl, rfl, rfl⟩
+      · rw [hcont]
+        exact ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Universal bounded-effect guarantee for every open-world `compose`:
+    every valid composite transition emits at most `d.maxEffects` external records. -/
+theorem compose_accept_effects_bounded (d : ComposeSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) (out : MachineOutput)
+    (hstep : denoteComposeValid d st cmd a0 a1 a2 out) :
+    out.effects.length ≤ d.maxEffects := by
+  unfold denoteComposeValid at hstep
+  cases heh : lookupExposedHandler d.exposedHandlers cmd.toNat with
+  | none =>
+    simp only [heh] at hstep
+    rw [hstep]
+    exact Nat.zero_le _
+  | some eh =>
+    simp only [heh] at hstep
+    cases hc : d.children[eh.dstChild]? with
+    | none =>
+      simp only [hc] at hstep
+      rw [hstep]
+      exact Nat.zero_le _
+    | some child =>
+      simp only [hc] at hstep
+      obtain ⟨initOut, _, hcont⟩ := hstep
+      split at hcont
+      · obtain ⟨qRes, _, hout⟩ := hcont
+        cases qRes with
+        | none =>
+          rw [hout]
+          exact Nat.zero_le _
+        | some pair =>
+          rcases pair with ⟨finalSt, extEffs⟩
+          dsimp only at hout
+          split at hout
+          · next hlen =>
+            rw [hout]
+            exact hlen
+          · rw [hout]
+            exact Nat.zero_le _
+      · rw [hcont]
+        exact Nat.zero_le _
+
+/-- Constitutional property: atomic rollback and zero effects on rejection for machine `d`. -/
+def AtomicRollbackOnReject (d : MachineSpecDef) : Prop :=
   ∀ (st : List U64) (cmd a0 a1 a2 : U64) (out : MachineOutput),
-    machineDomain task st →
-    denoteMachineValid task st cmd a0 a1 a2 out →
-    out.status = 1#64 →
-    out.postState = st
+    denoteMachineValid d st cmd a0 a1 a2 out →
+    out.status ≠ 0#64 →
+    out.status = 1#64 ∧ out.reply = 0#64 ∧ out.postState = st ∧ out.effects = []
 
-/-- Constitutional guarantee: any valid stateful machine transition preserves
-    the machine's domain invariants. -/
-def DomainPreserved (task : MachineTask) : Prop :=
+/-- Constitutional property: atomic rollback and zero effects on rejection for composition `d`. -/
+def ComposeAtomicRollbackOnReject (d : ComposeSpecDef) : Prop :=
   ∀ (st : List U64) (cmd a0 a1 a2 : U64) (out : MachineOutput),
-    machineDomain task st →
-    denoteMachineValid task st cmd a0 a1 a2 out →
-    machineDomain task out.postState
+    denoteComposeValid d st cmd a0 a1 a2 out →
+    out.status ≠ 0#64 →
+    out.status = 1#64 ∧ out.reply = 0#64 ∧ out.postState = st ∧ out.effects = []
 
-private theorem singleton_getD_eq {α : Type} (xs : List α) (d : α) (h : xs.length = 1) :
-    [xs.getD 0 d] = xs := by
-  cases xs with
-  | nil => simp at h
-  | cons x rest =>
-    cases rest with
-    | nil => rfl
-    | cons _ _ => simp at h
+theorem machine_atomic_rollback (d : MachineSpecDef) : AtomicRollbackOnReject d :=
+  fun st cmd a0 a1 a2 out hstep hne =>
+    machine_reject_atomic_zero_effects d st cmd a0 a1 a2 out hstep hne
 
-/-- `seats` enforces atomic rollback on every rejected transition. -/
-theorem seats_atomic_rollback (cap : Nat) : AtomicRollbackOnReject (.seats cap) := by
-  intro st cmd a0 _ _ out hdom hstep hrej
-  have hpost := seats_reject_atomic cap (st.getD 0 0#64) cmd a0 out hstep hrej
+theorem compose_atomic_rollback (d : ComposeSpecDef) : ComposeAtomicRollbackOnReject d :=
+  fun st cmd a0 a1 a2 out hstep hne =>
+    compose_reject_atomic_zero_effects d st cmd a0 a1 a2 out hstep hne
+
+/-- Universal inductive invariant preservation on rejection for every open-world `machine`:
+    any valid rejecting transition (`out.status ≠ 0`) leaves `machineDomain d` preserved. -/
+theorem machine_reject_preserves_domain (d : MachineSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) (out : MachineOutput)
+    (hdom : machineDomain d st)
+    (hstep : denoteMachineValid d st cmd a0 a1 a2 out)
+    (hne : out.status ≠ 0#64) :
+    machineDomain d out.postState := by
+  have ⟨_, _, hpost, _⟩ := machine_reject_atomic_zero_effects d st cmd a0 a1 a2 out hstep hne
   rw [hpost]
-  exact singleton_getD_eq st 0#64 hdom.2.2.1
+  exact hdom
 
-/-- `ledger` enforces atomic rollback on every rejected transition. -/
-theorem ledger_atomic_rollback (accounts : Nat) : AtomicRollbackOnReject (.ledger accounts) := by
-  intro st cmd a0 a1 a2 out _ hstep hrej
-  exact ledger_reject_atomic accounts st cmd a0 a1 a2 out hstep hrej
-
-/-- Every built-in Wrela machine enforces atomic rollback on rejection. -/
-theorem machine_atomic_rollback (task : MachineTask) : AtomicRollbackOnReject task := by
-  cases task with
-  | seats cap => exact seats_atomic_rollback cap
-  | ledger accounts => exact ledger_atomic_rollback accounts
-
-/-- `seats` preserves its domain invariants on every valid transition. -/
-theorem seats_domain_preserved (cap : Nat) : DomainPreserved (.seats cap) := by
-  intro st cmd a0 _ _ out hdom hstep
-  exact seats_preserves_domain cap st cmd a0 out hdom hstep
-
-/-- `ledger` preserves its domain invariants on every valid transition. -/
-theorem ledger_domain_preserved (accounts : Nat) : DomainPreserved (.ledger accounts) := by
-  intro st cmd a0 a1 a2 out hdom hstep
-  exact ledger_preserves_domain accounts st cmd a0 a1 a2 out hdom hstep
-
-/-- Every built-in Wrela machine preserves its domain invariants. -/
-theorem machine_domain_preserved (task : MachineTask) : DomainPreserved task := by
-  cases task with
-  | seats cap => exact seats_domain_preserved cap
-  | ledger accounts => exact ledger_domain_preserved accounts
-
-/-- Constitutional guarantee: every valid `ledger` transition conserves the
-    total balance across all accounts (both accepted transfers and rejected rollbacks). -/
-def LedgerConservesTotal (accounts : Nat) : Prop :=
-  ∀ (bal : List U64) (cmd src dst amt : U64) (out : MachineOutput),
-    machineDomain (.ledger accounts) bal →
-    denoteMachineValid (.ledger accounts) bal cmd src dst amt out →
-    out.postState.foldl (· + ·) 0#64 = bal.foldl (· + ·) 0#64
-
-/-- `ledger` conserves total balance across every valid transition. -/
-theorem ledger_conserves_total (accounts : Nat) : LedgerConservesTotal accounts := by
-  intro bal cmd src dst amt out hdom hstep
-  exact ledger_preserves_sum accounts bal cmd src dst amt out hdom hstep
-
-/-- Constitutional guarantee: every valid `ledger` transition conserves the exact
-    unbounded natural-number sum of balances across all accounts (ruling out
-    modular 64-bit underflow or overflow). -/
-def LedgerConservesNatTotal (accounts : Nat) : Prop :=
-  ∀ (bal : List U64) (cmd src dst amt : U64) (out : MachineOutput),
-    machineDomain (.ledger accounts) bal →
-    denoteMachineValid (.ledger accounts) bal cmd src dst amt out →
-    (out.postState.map BitVec.toNat).sum = (bal.map BitVec.toNat).sum
-
-/-- `ledger` conserves the exact unbounded `Nat` total balance across every valid transition. -/
-theorem ledger_conserves_nat_total (accounts : Nat) : LedgerConservesNatTotal accounts := by
-  intro bal cmd src dst amt out hdom hstep
-  exact ledger_preserves_nat_sum accounts bal cmd src dst amt out hdom hstep
+/-- Universal inductive invariant preservation on rejection for every open-world `compose`:
+    any valid rejecting composite transition (`out.status ≠ 0`) leaves `composeDomain d` preserved. -/
+theorem compose_reject_preserves_domain (d : ComposeSpecDef) (st : List U64)
+    (cmd a0 a1 a2 : U64) (out : MachineOutput)
+    (hdom : composeDomain d st)
+    (hstep : denoteComposeValid d st cmd a0 a1 a2 out)
+    (hne : out.status ≠ 0#64) :
+    composeDomain d out.postState := by
+  have ⟨_, _, hpost, _⟩ := compose_reject_atomic_zero_effects d st cmd a0 a1 a2 out hstep hne
+  rw [hpost]
+  exact hdom
 
 end Wrela.Constitution
