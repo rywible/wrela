@@ -1,0 +1,12 @@
+# Adversarial partially-vacuous specification:
+# For len(xs) == 1, ensure constrains y == xs[0]; for len(xs) >= 2, the implication
+# `(len(xs) == 1) -> (y == xs[0])` is vacuously satisfied by EVERY output `y`.
+# Passes static `wrela check-spec`, MUST FAIL 6-kernel `wrela admit` because pointwise
+# `NonVacuous` (∀ inp, ∃ y_bad, ¬ denotePureEnsures spec inp y_bad) is mathematically FALSE!
+
+spec partial_vacuous {
+  input xs : Array<U64>[1..16]
+  output y : U64
+  ensure (len(xs) == 1) -> (y == xs[0])
+  budget steps <= 10 * len(xs) + 10
+}

@@ -1,0 +1,29 @@
+# Adversarial dead-handler machine specification:
+# Handler `inc` is genuinely live, while `dead_backdoor(x, y, z)` has an unsatisfiable
+# cyclic strict-order guard (`x < y && y < z && z < x`) that static syntax checks accept.
+# Passes static `wrela check-spec`, MUST FAIL 6-kernel `wrela admit` because per-handler
+# `NonVacuous` (every handler must admit an accepting transition) is mathematically UNPROVABLE!
+
+machine dead_handler {
+  label "Machine with one live handler and one dead cyclic-guard handler"
+  state durable counter : U64 = 0
+
+  invariant counter >= 0
+
+  on inc() -> Result<U64, Reject> {
+    require counter < 18446744073709551615
+    next counter = counter + 1
+    reply ok(counter)
+  }
+
+  on dead_backdoor(x : U64, y : U64, z : U64) -> Result<U64, Reject> {
+    require x < y
+    require y < z
+    require z < x
+    reply ok(counter)
+  }
+}
+
+deploy dead_handler {
+  budget steps <= 128
+}
