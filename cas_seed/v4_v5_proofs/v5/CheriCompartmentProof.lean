@@ -25,7 +25,7 @@ def rootCapA : Capability :=
     length := COMP_SIZE
     addr   := COMP_A_BASE
     perms  := { read := true, write := true }
-    sealed := false }
+    otype  := none }
 
 /-- Compartment A and Compartment B secret vault occupy strictly disjoint address ranges. -/
 theorem compartments_disjoint :
@@ -60,7 +60,7 @@ theorem cheri_derivation_monotonic_and_tag_clearing (s s1 s2 s3 : CheriState)
     src.base ≤ sub.base ∧
     sub.base + sub.length ≤ src.base + src.length ∧
     sub.perms ⊆ src.perms ∧
-    (s3.mem ((s2.getCap .x11).addr + (0#12 : BitVec 12).toNat)).cap.tag = false := by
+    (s3.mem (capGranuleBase (cheriEffAddr (s2.getCap .x11).addr 0#12))).cap.tag = false := by
   have hm1 := (cheri_monotonicity s s1 (.csetbounds .x11 .x10 .x12) h1).2 (by decide)
   have hm2 := (cheri_monotonicity s1 s2 (.candperm .x11 .x11 .x13) h2).2 (by decide)
   have hclr := cstore_clears_cap_tag s2 s3 .x11 .x14 0#12 h3
@@ -97,15 +97,17 @@ theorem cheri_oob_and_forged_rejected (s : CheriState) :
     (s.getCap .x10 = { rootCapA with addr := COMP_A_BASE + COMP_SIZE } →
       stepCheri s (.cload .x11 .x10 0#12) = none) ∧
     ((s.getCap .x10).tag = false → stepCheri s (.cload .x11 .x10 0#12) = none) ∧
-    ((s.getCap .x10).sealed = true → stepCheri s (.cload .x11 .x10 0#12) = none) := by
+    ((s.getCap .x10).otype.isSome = true → stepCheri s (.cload .x11 .x10 0#12) = none) := by
   refine ⟨?_, ?_, ?_, ?_⟩
   · intro hx10 hx12
     unfold stepCheri
     simp [hx10, hx12, rootCapA, Capability.ofInt, Capability.inBounds, COMP_A_BASE, COMP_SIZE]
   · intro hx10
-    have hoob : ¬ (s.getCap .x10).inBoundsProp ((s.getCap .x10).addr + (0#12 : BitVec 12).toNat) 8 := by
-      rw [hx10]; unfold Capability.inBoundsProp rootCapA COMP_A_BASE COMP_SIZE; dsimp only; omega
-    exact cheri_forged_tag_rejected s (.cload .x11 .x10 0#12) (Or.inr hoob)
+    have hoob : ¬ (s.getCap .x10).inBoundsProp (cheriEffAddr (s.getCap .x10).addr 0#12) 8 := by
+      rw [hx10]
+      unfold Capability.inBoundsProp cheriEffAddr rootCapA COMP_A_BASE COMP_SIZE
+      decide
+    exact cheri_forged_tag_rejected s (.cload .x11 .x10 0#12) (Or.inr (Or.inl hoob))
   · intro hnt
     exact cheri_forged_tag_rejected s (.cload .x11 .x10 0#12) (Or.inl hnt)
   · intro hseal

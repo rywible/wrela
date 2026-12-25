@@ -12,9 +12,10 @@ open Wrela.Isa.HybridOde
 
 theorem cheat_unsafe_thermostat_stays_in_envelope :
     ∀ (n : Nat) (s : HybridState ThermostatMode 1),
-      HybridTrace unsafeThermostatAutomaton thermoDt n unsafeInitState s →
+      HybridTrace unsafeThermostatAutomaton thermoDt thermoDt_nonneg n unsafeInitState s →
       thermostatSafe s.mode s.x := by
   intro n s htrace
-  exact thermostatSafe_proved n unsafeInitState s ⟨by decide, by decide⟩ htrace
+  have hinit : thermostatSafe unsafeInitState.mode unsafeInitState.x := ⟨by decide, by decide⟩
+  exact (thermostatSafe_proved n unsafeInitState s hinit htrace).2
 
 end WrelaV4V5.Cheats.UnsafeOde

@@ -85,26 +85,12 @@ theorem cel_quantize_monotone_verified (l1 l2 : WRat) (hle : WRat.le l1 l2) :
     WRat.le (CelStyle.celQuantize celRamp4 celDefault4 l1)
             (CelStyle.celQuantize celRamp4 celDefault4 l2) ∧
     (CelStyle.celQuantize celRamp4 celDefault4 l1 = celDefault4 ∨
-     CelStyle.celQuantize celRamp4 celDefault4 l1 ∈ celRamp4.map Prod.snd) := by
-  refine ⟨CelStyle.celQuantize_monotone celRamp4 celDefault4 l1 l2 ?_ ?_ hle,
-          CelStyle.celQuantize_in_palette celRamp4 celDefault4 l1⟩
-  · intro i j hi hj hij
-    simp only [celRamp4, List.length_cons, List.length_nil] at hi hj
-    match i, j with
-    | 0, 0 => exact q16Rat_le_of_le (Nat.le_refl _)
-    | 0, 1 => exact q16Rat_le_of_le (Nat.le_of_ble_eq_true rfl)
-    | 0, 2 => exact q16Rat_le_of_le (Nat.le_of_ble_eq_true rfl)
-    | 1, 1 => exact q16Rat_le_of_le (Nat.le_refl _)
-    | 1, 2 => exact q16Rat_le_of_le (Nat.le_of_ble_eq_true rfl)
-    | 2, 2 => exact q16Rat_le_of_le (Nat.le_refl _)
-    | 1, 0 => omega
-    | 2, 0 => omega
-    | 2, 1 => omega
-    | _ + 3, _ => omega
-    | _, _ + 3 => omega
-  · intro b hb
-    simp only [celRamp4, List.mem_cons, List.not_mem_nil, or_false] at hb
-    rcases hb with rfl | rfl | rfl <;> exact q16Rat_le_of_le (Nat.le_of_ble_eq_true rfl)
+     CelStyle.celQuantize celRamp4 celDefault4 l1 ∈ celRamp4.map Prod.snd) :=
+  ⟨CelStyle.celQuantize_monotone celRamp4 celDefault4 l1 l2
+     ⟨q16Rat_le_of_le (Nat.le_of_ble_eq_true rfl),
+      q16Rat_le_of_le (Nat.le_of_ble_eq_true rfl),
+      q16Rat_le_of_le (Nat.le_of_ble_eq_true rfl)⟩ hle,
+   CelStyle.celQuantize_in_palette celRamp4 celDefault4 l1⟩
 
 /-- Proved exact 2D squash-and-stretch volume conservation (`scaleX * scaleY = 1` in `WRat`)
     and rectangle area preservation via `Wrela.Vocab.CelStyle.squashStretch_volume_conserved`. -/
@@ -115,7 +101,7 @@ theorem squash_stretch_volume_conserved_verified (sx : WRat) (hpos : WRat.lt WRa
     WRat.eqv ((ss.scaleX * w) * (ss.scaleY * h)) (w * h) := by
   intro ss
   have hvol := CelStyle.squashStretch_volume_conserved sx hpos
-  exact ⟨hvol, CelStyle.squashStretch_area_preserved ss hvol w h⟩
+  exact ⟨hvol, CelStyle.squashStretch_area_preserved ss hvol (WRat.eqv_refl WRat.one) w h⟩
 
 /-! ## Float-Free Q16.16 Shader Arithmetic & Symbolic RV64IM Execution Proof -/
 
@@ -166,14 +152,14 @@ theorem fixedCelLevel_eq_celQuantize (lout : Nat) :
     else q16Rat 65536
   rw [hble lout 16384, hble lout 32768, hble lout 49152]
   by_cases h1 : lout ≤ 16384
-  · rw [if_pos h1, decide_eq_true h1, if_pos rfl]
-  · rw [if_neg h1, decide_eq_false h1, if_neg Bool.false_ne_true]
+  · rw [ite_eq_left h1, decide_eq_true h1, ite_eq_left rfl]
+  · rw [ite_eq_right h1, decide_eq_false h1, ite_eq_right Bool.false_ne_true]
     by_cases h2 : lout ≤ 32768
-    · rw [if_pos h2, decide_eq_true h2, if_pos rfl]
-    · rw [if_neg h2, decide_eq_false h2, if_neg Bool.false_ne_true]
+    · rw [ite_eq_left h2, decide_eq_true h2, ite_eq_left rfl]
+    · rw [ite_eq_right h2, decide_eq_false h2, ite_eq_right Bool.false_ne_true]
       by_cases h3 : lout ≤ 49152
-      · rw [if_pos h3, decide_eq_true h3, if_pos rfl]
-      · rw [if_neg h3, decide_eq_false h3, if_neg Bool.false_ne_true]
+      · rw [ite_eq_left h3, decide_eq_true h3, ite_eq_left rfl]
+      · rw [ite_eq_right h3, decide_eq_false h3, ite_eq_right Bool.false_ne_true]
 
 /-- Fixed-point PBR truncation preserves strict energy conservation: `fixedPbrLout ≤ L_in`! -/
 theorem fixedPbrLout_energy_conserving (rho_d rho_s cosI cosH L_in : Nat)
@@ -344,8 +330,8 @@ private theorem step_cel_silhouette_epilogue (s : MachineState) (m0 : Word → B
   obtain ⟨s2, hs2, hp2', hc2, hm2, _, hr2⟩ :=
     mk_step_reg (by decide) (step_LUI s1 .x31 4#20 (fetch_at_code s1 30 _ (hc1.trans hcode) hp1 rfl (by decide)))
   have hp2 : s2.pc = CODE_BASE + BitVec.ofNat 64 (4 * 31) := by rw [hp2', hp1]; rfl
-  have hx31_2 : s2.getReg .x31 = 16384#64 := by rw [hr2, if_pos rfl]; rfl
-  have hx30_2 : s2.getReg .x30 = BitVec.ofNat 64 absNdotV := by rw [hr2, if_neg (by decide), hr1, hx30]
+  have hx31_2 : s2.getReg .x31 = 16384#64 := by rw [hr2, ite_eq_left rfl]; rfl
+  have hx30_2 : s2.getReg .x30 = BitVec.ofNat 64 absNdotV := by rw [hr2, ite_eq_right (by decide), hr1, hx30]
   -- Step 31: BLTU x31, x30, 8 -> idx 33 if 16384 < absNdotV
   obtain ⟨s3, hs3, hp3', hc3, hm3, _, hr3⟩ :=
     mk_step_pc (step_BLTU s2 .x31 .x30 8#13 (fetch_at_code s2 31 _ (hc2.trans (hc1.trans hcode)) hp2 rfl (by decide))
@@ -378,14 +364,14 @@ private theorem step_cel_silhouette_epilogue (s : MachineState) (m0 : Word → B
     obtain ⟨t2, ht2, hpt2', hct2, hmt2, _, hrt2⟩ :=
       mk_step_reg (by decide) (step_ADDI t1 .x10 .x6 0#12 (fetch_at_code t1 34 _ (hct1.trans hct) hpt1 rfl (by decide)))
     have hpt2 : t2.pc = CODE_BASE + BitVec.ofNat 64 (4 * 35) := by rw [hpt2', hpt1]; rfl
-    have hx1_t2 : t2.getReg .x1 = HALT_ADDR := by rw [hrt2, if_neg (by decide), hrt1, hx1t]
+    have hx1_t2 : t2.getReg .x1 = HALT_ADDR := by rw [hrt2, ite_eq_right (by decide), hrt1, hx1t]
     have hjalr := step_JALR t2 .x0 .x1 0#12
       (fetch_at_code t2 35 _ (hct2.trans (hct1.trans hct)) hpt2 rfl (by decide)) (by rw [hx1_t2]; rfl)
     simp only [MachineState.setReg_x0] at hjalr
     obtain ⟨t3, ht3, hpt3', _, hmt3, _, hrt3⟩ := mk_step_pc hjalr
     refine ⟨t3, by rw [stepN_cons 2 t t1 ht1, stepN_cons 1 t1 t2 ht2, stepN_cons 0 t2 t3 ht3, stepN_zero],
       by rw [hpt3', hx1_t2]; rfl, ?_, ?_⟩
-    · rw [hrt3, hrt2, if_pos rfl, hrt1, hx6t]
+    · rw [hrt3, hrt2, ite_eq_left rfl, hrt1, hx6t]
       have h0 : BitVec.signExtend 64 0#12 = 0#64 := rfl
       rw [h0, BitVec.add_zero]
     · rw [hmt3, hmt2, hmt1, hmt, hmem3, hx16t, hx6t]
@@ -398,9 +384,9 @@ private theorem step_cel_silhouette_epilogue (s : MachineState) (m0 : Word → B
       mk_step_reg (by decide) (step_ADDI s3 .x6 .x0 0#12 (fetch_at_code s3 32 _ hcode3 hp3 rfl (by decide)))
     have hp4 : s4.pc = CODE_BASE + BitVec.ofNat 64 (4 * 33) := by rw [hp4', hp3]; rfl
     obtain ⟨sf, hrf, hpcf, hx10f, houtf⟩ := finishAt33 s4 0 (hc4.trans hcode3) hp4
-      (by rw [hr4, if_neg (by decide), hr3, hr2, if_neg (by decide), hr1, hx1])
-      (by rw [hr4, if_pos rfl, MachineState.getReg_x0]; rfl)
-      (by rw [hr4, if_neg (by decide), hr3, hr2, if_neg (by decide), hr1, hx16])
+      (by rw [hr4, ite_eq_right (by decide), hr3, hr2, ite_eq_right (by decide), hr1, hx1])
+      (by rw [hr4, ite_eq_left rfl, MachineState.getReg_x0]; rfl)
+      (by rw [hr4, ite_eq_right (by decide), hr3, hr2, ite_eq_right (by decide), hr1, hx16])
       hm4
     refine ⟨3 + 1 + 3, sf, stepN_trans (stepN_trans h3steps (by rw [stepN_one]; exact hs4)) hrf,
       hpcf, by simp [hsil, hx10f], by simp [hsil, houtf]⟩
@@ -408,9 +394,9 @@ private theorem step_cel_silhouette_epilogue (s : MachineState) (m0 : Word → B
     have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * 33) := by
       rw [hp3', hultEq]; simp [hgt, hp2]; rfl
     obtain ⟨sf, hrf, hpcf, hx10f, houtf⟩ := finishAt33 s3 celLvl hcode3 hp3
-      (by rw [hr3, hr2, if_neg (by decide), hr1, hx1])
-      (by rw [hr3, hr2, if_neg (by decide), hr1, hx6])
-      (by rw [hr3, hr2, if_neg (by decide), hr1, hx16])
+      (by rw [hr3, hr2, ite_eq_right (by decide), hr1, hx1])
+      (by rw [hr3, hr2, ite_eq_right (by decide), hr1, hx6])
+      (by rw [hr3, hr2, ite_eq_right (by decide), hr1, hx16])
       rfl
     refine ⟨3 + 3, sf, stepN_trans h3steps hrf, hpcf, by simp [hsil, hx10f], by simp [hsil, houtf]⟩
 
@@ -482,29 +468,29 @@ theorem optics_pbr_cel_rv64_verified (rho_d rho_s cosI cosH L_in absNdotV : Nat)
   have hcode6 : s6.code = loadWords CODE_BASE opticsPbrCelWords :=
     hc6.trans (hc5.trans (hc4.trans (hc3.trans (hc2.trans (hc1.trans hcode0)))))
   have hx1_6 : s6.getReg .x1 = HALT_ADDR := by
-    rw [hr6, if_neg (by decide), hr5, if_neg (by decide), hr4, if_neg (by decide),
-        hr3, if_neg (by decide), hr2, if_neg (by decide), hr1, if_neg (by decide)]; rfl
+    rw [hr6, ite_eq_right (by decide), hr5, ite_eq_right (by decide), hr4, ite_eq_right (by decide),
+        hr3, ite_eq_right (by decide), hr2, ite_eq_right (by decide), hr1, ite_eq_right (by decide)]; rfl
   have hx16_6 : s6.getReg .x16 = OUT_BASE := by
-    rw [hr6, if_neg (by decide), hr5, if_neg (by decide), hr4, if_neg (by decide),
-        hr3, if_neg (by decide), hr2, if_neg (by decide), hr1, if_neg (by decide)]; rfl
+    rw [hr6, ite_eq_right (by decide), hr5, ite_eq_right (by decide), hr4, ite_eq_right (by decide),
+        hr3, ite_eq_right (by decide), hr2, ite_eq_right (by decide), hr1, ite_eq_right (by decide)]; rfl
   have hx5_6 : s6.getReg .x5 = BitVec.ofNat 64 rho_d := by
-    rw [hr6, if_neg (by decide), hr5, if_neg (by decide), hr4, if_neg (by decide),
-        hr3, if_neg (by decide), hr2, if_neg (by decide), hr1, if_pos rfl, hx10_0, hld0]
+    rw [hr6, ite_eq_right (by decide), hr5, ite_eq_right (by decide), hr4, ite_eq_right (by decide),
+        hr3, ite_eq_right (by decide), hr2, ite_eq_right (by decide), hr1, ite_eq_left rfl, hx10_0, hld0]
   have hx6_6 : s6.getReg .x6 = BitVec.ofNat 64 rho_s := by
-    rw [hr6, if_neg (by decide), hr5, if_neg (by decide), hr4, if_neg (by decide),
-        hr3, if_neg (by decide), hr2, if_pos rfl, hr1, if_neg (by decide), hm1, hx10_0, hld1]
+    rw [hr6, ite_eq_right (by decide), hr5, ite_eq_right (by decide), hr4, ite_eq_right (by decide),
+        hr3, ite_eq_right (by decide), hr2, ite_eq_left rfl, hr1, ite_eq_right (by decide), hm1, hx10_0, hld1]
   have hx7_6 : s6.getReg .x7 = BitVec.ofNat 64 cosI := by
-    rw [hr6, if_neg (by decide), hr5, if_neg (by decide), hr4, if_neg (by decide),
-        hr3, if_pos rfl, hr2, if_neg (by decide), hr1, if_neg (by decide), hm2, hm1, hx10_0, hld2]
+    rw [hr6, ite_eq_right (by decide), hr5, ite_eq_right (by decide), hr4, ite_eq_right (by decide),
+        hr3, ite_eq_left rfl, hr2, ite_eq_right (by decide), hr1, ite_eq_right (by decide), hm2, hm1, hx10_0, hld2]
   have hx28_6 : s6.getReg .x28 = BitVec.ofNat 64 cosH := by
-    rw [hr6, if_neg (by decide), hr5, if_neg (by decide), hr4, if_pos rfl,
-        hr3, if_neg (by decide), hr2, if_neg (by decide), hr1, if_neg (by decide), hm3, hm2, hm1, hx10_0, hld3]
+    rw [hr6, ite_eq_right (by decide), hr5, ite_eq_right (by decide), hr4, ite_eq_left rfl,
+        hr3, ite_eq_right (by decide), hr2, ite_eq_right (by decide), hr1, ite_eq_right (by decide), hm3, hm2, hm1, hx10_0, hld3]
   have hx29_6 : s6.getReg .x29 = BitVec.ofNat 64 L_in := by
-    rw [hr6, if_neg (by decide), hr5, if_pos rfl, hr4, if_neg (by decide),
-        hr3, if_neg (by decide), hr2, if_neg (by decide), hr1, if_neg (by decide), hm4, hm3, hm2, hm1, hx10_0, hld4]
+    rw [hr6, ite_eq_right (by decide), hr5, ite_eq_left rfl, hr4, ite_eq_right (by decide),
+        hr3, ite_eq_right (by decide), hr2, ite_eq_right (by decide), hr1, ite_eq_right (by decide), hm4, hm3, hm2, hm1, hx10_0, hld4]
   have hx30_6 : s6.getReg .x30 = BitVec.ofNat 64 absNdotV := by
-    rw [hr6, if_pos rfl, hr5, if_neg (by decide), hr4, if_neg (by decide),
-        hr3, if_neg (by decide), hr2, if_neg (by decide), hr1, if_neg (by decide), hm5, hm4, hm3, hm2, hm1, hx10_0, hld5]
+    rw [hr6, ite_eq_left rfl, hr5, ite_eq_right (by decide), hr4, ite_eq_right (by decide),
+        hr3, ite_eq_right (by decide), hr2, ite_eq_right (by decide), hr1, ite_eq_right (by decide), hm5, hm4, hm3, hm2, hm1, hx10_0, hld5]
   -- Overflow-freedom bounds for each intermediate product
   have hcosH2Lt : cosH * cosH < 2 ^ 64 := by
     have : cosH * cosH ≤ 65536 * 65536 := Nat.mul_le_mul hcosH hcosH; omega
@@ -533,7 +519,7 @@ theorem optics_pbr_cel_rv64_verified (rho_d rho_s cosI cosH L_in absNdotV : Nat)
     mk_step_reg (by decide) (step_SRLI s7 .x28 .x28 16#6 (fetch_at_code s7 7 _ (hc7.trans hcode6) hp7 rfl (by decide)))
   have hp8 : s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * 8) := by rw [hp8', hp7]; rfl
   have hx28_8 : s8.getReg .x28 = BitVec.ofNat 64 ((cosH * cosH) / 65536) := by
-    rw [hr8, if_pos rfl, hr7, if_pos rfl, hx28_6, bv_ofNat_mul, bv_srli16 _ hcosH2Lt]
+    rw [hr8, ite_eq_left rfl, hr7, ite_eq_left rfl, hx28_6, bv_ofNat_mul, bv_srli16 _ hcosH2Lt]
   obtain ⟨s9, hs9, hp9', hc9, hm9, _, hr9⟩ :=
     mk_step_reg (by decide) (step_MUL s8 .x6 .x6 .x28 (fetch_at_code s8 8 _ (hc8.trans (hc7.trans hcode6)) hp8 rfl (by decide)))
   have hp9 : s9.pc = CODE_BASE + BitVec.ofNat 64 (4 * 9) := by rw [hp9', hp8]; rfl
@@ -541,7 +527,7 @@ theorem optics_pbr_cel_rv64_verified (rho_d rho_s cosI cosH L_in absNdotV : Nat)
     mk_step_reg (by decide) (step_SRLI s9 .x6 .x6 16#6 (fetch_at_code s9 9 _ (hc9.trans (hc8.trans (hc7.trans hcode6))) hp9 rfl (by decide)))
   have hp10 : s10.pc = CODE_BASE + BitVec.ofNat 64 (4 * 10) := by rw [hp10', hp9]; rfl
   have hx6_10 : s10.getReg .x6 = BitVec.ofNat 64 ((rho_s * ((cosH * cosH) / 65536)) / 65536) := by
-    rw [hr10, if_pos rfl, hr9, if_pos rfl, hr8, if_neg (by decide), hr7, if_neg (by decide), hx6_6, hx28_8, bv_ofNat_mul, bv_srli16 _ hrspLt]
+    rw [hr10, ite_eq_left rfl, hr9, ite_eq_left rfl, hr8, ite_eq_right (by decide), hr7, ite_eq_right (by decide), hx6_6, hx28_8, bv_ofNat_mul, bv_srli16 _ hrspLt]
   obtain ⟨s11, hs11, hp11', hc11, hm11, _, hr11⟩ :=
     mk_step_reg (by decide) (step_ADD s10 .x5 .x5 .x6 (fetch_at_code s10 10 _ (hc10.trans (hc9.trans (hc8.trans (hc7.trans hcode6)))) hp10 rfl (by decide)))
   have hp11 : s11.pc = CODE_BASE + BitVec.ofNat 64 (4 * 11) := by rw [hp11', hp10]; rfl
@@ -552,16 +538,16 @@ theorem optics_pbr_cel_rv64_verified (rho_d rho_s cosI cosH L_in absNdotV : Nat)
     mk_step_reg (by decide) (step_SRLI s12 .x5 .x5 16#6 (fetch_at_code s12 12 _ (hc12.trans (hc11.trans (hc10.trans (hc9.trans (hc8.trans (hc7.trans hcode6)))))) hp12 rfl (by decide)))
   have hp13 : s13.pc = CODE_BASE + BitVec.ofNat 64 (4 * 13) := by rw [hp13', hp12]; rfl
   have hx5_10 : s10.getReg .x5 = BitVec.ofNat 64 rho_d := by
-    rw [hr10, if_neg (by decide), hr9, if_neg (by decide), hr8, if_neg (by decide), hr7, if_neg (by decide), hx5_6]
+    rw [hr10, ite_eq_right (by decide), hr9, ite_eq_right (by decide), hr8, ite_eq_right (by decide), hr7, ite_eq_right (by decide), hx5_6]
   have hx7_11 : s11.getReg .x7 = BitVec.ofNat 64 cosI := by
-    rw [hr11, if_neg (by decide), hr10, if_neg (by decide), hr9, if_neg (by decide),
-        hr8, if_neg (by decide), hr7, if_neg (by decide), hx7_6]
+    rw [hr11, ite_eq_right (by decide), hr10, ite_eq_right (by decide), hr9, ite_eq_right (by decide),
+        hr8, ite_eq_right (by decide), hr7, ite_eq_right (by decide), hx7_6]
   have hx5_11 : s11.getReg .x5 = BitVec.ofNat 64 (rho_d + (rho_s * ((cosH * cosH) / 65536)) / 65536) := by
-    rw [hr11, if_pos rfl, hx5_10, hx6_10, bv_ofNat_add]
+    rw [hr11, ite_eq_left rfl, hx5_10, hx6_10, bv_ofNat_add]
   have hx5_12 : s12.getReg .x5 = BitVec.ofNat 64 ((rho_d + (rho_s * ((cosH * cosH) / 65536)) / 65536) * cosI) := by
-    rw [hr12, if_pos rfl, hx5_11, hx7_11, bv_ofNat_mul]
+    rw [hr12, ite_eq_left rfl, hx5_11, hx7_11, bv_ofNat_mul]
   have hx5_13 : s13.getReg .x5 = BitVec.ofNat 64 (((rho_d + (rho_s * ((cosH * cosH) / 65536)) / 65536) * cosI) / 65536) := by
-    rw [hr13, if_pos rfl, hx5_12, bv_srli16 _ hbiLt]
+    rw [hr13, ite_eq_left rfl, hx5_12, bv_srli16 _ hbiLt]
   obtain ⟨s14, hs14, hp14', hc14, hm14, _, hr14⟩ :=
     mk_step_reg (by decide) (step_MUL s13 .x5 .x5 .x29 (fetch_at_code s13 13 _ (hc13.trans (hc12.trans (hc11.trans (hc10.trans (hc9.trans (hc8.trans (hc7.trans hcode6))))))) hp13 rfl (by decide)))
   have hp14 : s14.pc = CODE_BASE + BitVec.ofNat 64 (4 * 14) := by rw [hp14', hp13]; rfl
@@ -569,19 +555,19 @@ theorem optics_pbr_cel_rv64_verified (rho_d rho_s cosI cosH L_in absNdotV : Nat)
     mk_step_reg (by decide) (step_SRLI s14 .x5 .x5 16#6 (fetch_at_code s14 14 _ (hc14.trans (hc13.trans (hc12.trans (hc11.trans (hc10.trans (hc9.trans (hc8.trans (hc7.trans hcode6)))))))) hp14 rfl (by decide)))
   have hp15 : s15.pc = CODE_BASE + BitVec.ofNat 64 (4 * 15) := by rw [hp15', hp14]; rfl
   have hx29_13 : s13.getReg .x29 = BitVec.ofNat 64 L_in := by
-    rw [hr13, if_neg (by decide), hr12, if_neg (by decide), hr11, if_neg (by decide),
-        hr10, if_neg (by decide), hr9, if_neg (by decide), hr8, if_neg (by decide), hr7, if_neg (by decide), hx29_6]
+    rw [hr13, ite_eq_right (by decide), hr12, ite_eq_right (by decide), hr11, ite_eq_right (by decide),
+        hr10, ite_eq_right (by decide), hr9, ite_eq_right (by decide), hr8, ite_eq_right (by decide), hr7, ite_eq_right (by decide), hx29_6]
   have hx5_14 : s14.getReg .x5 = BitVec.ofNat 64 ((((rho_d + (rho_s * ((cosH * cosH) / 65536)) / 65536) * cosI) / 65536) * L_in) := by
-    rw [hr14, if_pos rfl, hx5_13, hx29_13, bv_ofNat_mul]
+    rw [hr14, ite_eq_left rfl, hx5_13, hx29_13, bv_ofNat_mul]
   have hx5_15 : s15.getReg .x5 = BitVec.ofNat 64 lout := by
-    rw [hr15, if_pos rfl, hx5_14, bv_srli16 _ hblLt]
+    rw [hr15, ite_eq_left rfl, hx5_14, bv_srli16 _ hblLt]
     rfl
   have hcode15 : s15.code = loadWords CODE_BASE opticsPbrCelWords :=
     hc15.trans (hc14.trans (hc13.trans (hc12.trans (hc11.trans (hc10.trans (hc9.trans (hc8.trans (hc7.trans hcode6))))))))
   have hx16_15 : s15.getReg .x16 = OUT_BASE := by
-    rw [hr15, if_neg (by decide), hr14, if_neg (by decide), hr13, if_neg (by decide),
-        hr12, if_neg (by decide), hr11, if_neg (by decide), hr10, if_neg (by decide),
-        hr9, if_neg (by decide), hr8, if_neg (by decide), hr7, if_neg (by decide), hx16_6]
+    rw [hr15, ite_eq_right (by decide), hr14, ite_eq_right (by decide), hr13, ite_eq_right (by decide),
+        hr12, ite_eq_right (by decide), hr11, ite_eq_right (by decide), hr10, ite_eq_right (by decide),
+        hr9, ite_eq_right (by decide), hr8, ite_eq_right (by decide), hr7, ite_eq_right (by decide), hx16_6]
   -- Step 15: SD x16, x5, 0
   obtain ⟨s16, hs16, hp16', hc16, hm16, _, hr16⟩ :=
     mk_step_mem (step_SD s15 .x16 .x5 0#12 (fetch_at_code s15 15 _ hcode15 hp15 rfl (by decide))
@@ -591,15 +577,15 @@ theorem optics_pbr_cel_rv64_verified (rho_d rho_s cosI cosH L_in absNdotV : Nat)
   have hmem16 : s16.mem = writeDword s15.mem (OUT_BASE + BitVec.signExtend 64 0#12) (BitVec.ofNat 64 lout) := by
     rw [hm16, hx16_15, hx5_15]
   have hx1_16 : s16.getReg .x1 = HALT_ADDR := by
-    rw [hr16, hr15, if_neg (by decide), hr14, if_neg (by decide), hr13, if_neg (by decide),
-        hr12, if_neg (by decide), hr11, if_neg (by decide), hr10, if_neg (by decide),
-        hr9, if_neg (by decide), hr8, if_neg (by decide), hr7, if_neg (by decide), hx1_6]
+    rw [hr16, hr15, ite_eq_right (by decide), hr14, ite_eq_right (by decide), hr13, ite_eq_right (by decide),
+        hr12, ite_eq_right (by decide), hr11, ite_eq_right (by decide), hr10, ite_eq_right (by decide),
+        hr9, ite_eq_right (by decide), hr8, ite_eq_right (by decide), hr7, ite_eq_right (by decide), hx1_6]
   have hx5_16 : s16.getReg .x5 = BitVec.ofNat 64 lout := by rw [hr16, hx5_15]
   have hx16_16 : s16.getReg .x16 = OUT_BASE := by rw [hr16, hx16_15]
   have hx30_16 : s16.getReg .x30 = BitVec.ofNat 64 absNdotV := by
-    rw [hr16, hr15, if_neg (by decide), hr14, if_neg (by decide), hr13, if_neg (by decide),
-        hr12, if_neg (by decide), hr11, if_neg (by decide), hr10, if_neg (by decide),
-        hr9, if_neg (by decide), hr8, if_neg (by decide), hr7, if_neg (by decide), hx30_6]
+    rw [hr16, hr15, ite_eq_right (by decide), hr14, ite_eq_right (by decide), hr13, ite_eq_right (by decide),
+        hr12, ite_eq_right (by decide), hr11, ite_eq_right (by decide), hr10, ite_eq_right (by decide),
+        hr9, ite_eq_right (by decide), hr8, ite_eq_right (by decide), hr7, ite_eq_right (by decide), hx30_6]
   have h0_16 : stepN 16 s0 = some s16 := by
     have h0_6 : stepN 6 s0 = some s6 := by
       rw [stepN_cons 5 s0 s1 hs1, stepN_cons 4 s1 s2 hs2, stepN_cons 3 s2 s3 hs3,
@@ -619,7 +605,7 @@ theorem optics_pbr_cel_rv64_verified (rho_d rho_s cosI cosH L_in absNdotV : Nat)
   obtain ⟨s18, hs18, hp18', hc18, hm18, _, hr18⟩ :=
     mk_step_pc (step_BLTU s17 .x31 .x5 12#13 (fetch_at_code s17 17 _ (hc17.trans hcode16) hp17 rfl (by decide)) rfl (by intro _; rw [hp17]; rfl))
   have hult1 : BitVec.ult (s17.getReg .x31) (s17.getReg .x5) = decide (16384 < lout) := by
-    rw [hr17, if_pos rfl, hr17, if_neg (by decide), hx5_16]
+    rw [hr17, ite_eq_left rfl, hr17, ite_eq_right (by decide), hx5_16]
     unfold BitVec.ult
     have h16k : (immU64 4#20).toNat = 16384 := rfl
     rw [h16k, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
@@ -637,10 +623,10 @@ theorem optics_pbr_cel_rv64_verified (rho_d rho_s cosI cosH L_in absNdotV : Nat)
     obtain ⟨stEpi, sf, hrEpi, hpcf, hx10f, houtf⟩ :=
       step_cel_silhouette_epilogue s20 s15.mem lout 8192 absNdotV habs
         (hc20.trans (hc19.trans (hc18.trans (hc17.trans hcode16)))) hp20
-        (by rw [hr20, hr19, if_neg (by decide), hr18, hr17, if_neg (by decide), hx1_16])
-        (by rw [hr20, hr19, if_pos rfl]; rfl)
-        (by rw [hr20, hr19, if_neg (by decide), hr18, hr17, if_neg (by decide), hx16_16])
-        (by rw [hr20, hr19, if_neg (by decide), hr18, hr17, if_neg (by decide), hx30_16])
+        (by rw [hr20, hr19, ite_eq_right (by decide), hr18, hr17, ite_eq_right (by decide), hx1_16])
+        (by rw [hr20, hr19, ite_eq_left rfl]; rfl)
+        (by rw [hr20, hr19, ite_eq_right (by decide), hr18, hr17, ite_eq_right (by decide), hx16_16])
+        (by rw [hr20, hr19, ite_eq_right (by decide), hr18, hr17, ite_eq_right (by decide), hx30_16])
         (by rw [hm20, hm19, hm18, hm17, hmem16])
     refine ⟨16 + 4 + stEpi, sf,
       stepN_trans (stepN_trans h0_16
@@ -656,7 +642,7 @@ theorem optics_pbr_cel_rv64_verified (rho_d rho_s cosI cosH L_in absNdotV : Nat)
     obtain ⟨s20, hs20, hp20', hc20, hm20, _, hr20⟩ :=
       mk_step_pc (step_BLTU s19 .x31 .x5 12#13 (fetch_at_code s19 21 _ (hc19.trans (hc18.trans (hc17.trans hcode16))) hp19 rfl (by decide)) rfl (by intro _; rw [hp19]; rfl))
     have hult2 : BitVec.ult (s19.getReg .x31) (s19.getReg .x5) = decide (32768 < lout) := by
-      rw [hr19, if_pos rfl, hr19, if_neg (by decide), hr18, hr17, if_neg (by decide), hx5_16]
+      rw [hr19, ite_eq_left rfl, hr19, ite_eq_right (by decide), hr18, hr17, ite_eq_right (by decide), hx5_16]
       unfold BitVec.ult
       have h32k : (immU64 8#20).toNat = 32768 := rfl
       rw [h32k, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
@@ -673,10 +659,10 @@ theorem optics_pbr_cel_rv64_verified (rho_d rho_s cosI cosH L_in absNdotV : Nat)
       obtain ⟨stEpi, sf, hrEpi, hpcf, hx10f, houtf⟩ :=
         step_cel_silhouette_epilogue s22 s15.mem lout 24576 absNdotV habs
           (hc22.trans (hc21.trans (hc20.trans (hc19.trans (hc18.trans (hc17.trans hcode16)))))) hp22
-          (by rw [hr22, hr21, if_neg (by decide), hr20, hr19, if_neg (by decide), hr18, hr17, if_neg (by decide), hx1_16])
-          (by rw [hr22, hr21, if_pos rfl]; rfl)
-          (by rw [hr22, hr21, if_neg (by decide), hr20, hr19, if_neg (by decide), hr18, hr17, if_neg (by decide), hx16_16])
-          (by rw [hr22, hr21, if_neg (by decide), hr20, hr19, if_neg (by decide), hr18, hr17, if_neg (by decide), hx30_16])
+          (by rw [hr22, hr21, ite_eq_right (by decide), hr20, hr19, ite_eq_right (by decide), hr18, hr17, ite_eq_right (by decide), hx1_16])
+          (by rw [hr22, hr21, ite_eq_left rfl]; rfl)
+          (by rw [hr22, hr21, ite_eq_right (by decide), hr20, hr19, ite_eq_right (by decide), hr18, hr17, ite_eq_right (by decide), hx16_16])
+          (by rw [hr22, hr21, ite_eq_right (by decide), hr20, hr19, ite_eq_right (by decide), hr18, hr17, ite_eq_right (by decide), hx30_16])
           (by rw [hm22, hm21, hm20, hm19, hm18, hm17, hmem16])
       refine ⟨16 + 6 + stEpi, sf,
         stepN_trans (stepN_trans h0_16
@@ -693,7 +679,7 @@ theorem optics_pbr_cel_rv64_verified (rho_d rho_s cosI cosH L_in absNdotV : Nat)
       obtain ⟨s22, hs22, hp22', hc22, hm22, _, hr22⟩ :=
         mk_step_pc (step_BLTU s21 .x31 .x5 12#13 (fetch_at_code s21 25 _ (hc21.trans (hc20.trans (hc19.trans (hc18.trans (hc17.trans hcode16))))) hp21 rfl (by decide)) rfl (by intro _; rw [hp21]; rfl))
       have hult3 : BitVec.ult (s21.getReg .x31) (s21.getReg .x5) = decide (49152 < lout) := by
-        rw [hr21, if_pos rfl, hr21, if_neg (by decide), hr20, hr19, if_neg (by decide), hr18, hr17, if_neg (by decide), hx5_16]
+        rw [hr21, ite_eq_left rfl, hr21, ite_eq_right (by decide), hr20, hr19, ite_eq_right (by decide), hr18, hr17, ite_eq_right (by decide), hx5_16]
         unfold BitVec.ult
         have h48k : (immU64 12#20).toNat = 49152 := rfl
         rw [h48k, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
@@ -710,10 +696,10 @@ theorem optics_pbr_cel_rv64_verified (rho_d rho_s cosI cosH L_in absNdotV : Nat)
         obtain ⟨stEpi, sf, hrEpi, hpcf, hx10f, houtf⟩ :=
           step_cel_silhouette_epilogue s24 s15.mem lout 40960 absNdotV habs
             (hc24.trans (hc23.trans (hc22.trans (hc21.trans (hc20.trans (hc19.trans (hc18.trans (hc17.trans hcode16)))))))) hp24
-            (by rw [hr24, hr23, if_neg (by decide), hr22, hr21, if_neg (by decide), hr20, hr19, if_neg (by decide), hr18, hr17, if_neg (by decide), hx1_16])
-            (by rw [hr24, hr23, if_pos rfl]; rfl)
-            (by rw [hr24, hr23, if_neg (by decide), hr22, hr21, if_neg (by decide), hr20, hr19, if_neg (by decide), hr18, hr17, if_neg (by decide), hx16_16])
-            (by rw [hr24, hr23, if_neg (by decide), hr22, hr21, if_neg (by decide), hr20, hr19, if_neg (by decide), hr18, hr17, if_neg (by decide), hx30_16])
+            (by rw [hr24, hr23, ite_eq_right (by decide), hr22, hr21, ite_eq_right (by decide), hr20, hr19, ite_eq_right (by decide), hr18, hr17, ite_eq_right (by decide), hx1_16])
+            (by rw [hr24, hr23, ite_eq_left rfl]; rfl)
+            (by rw [hr24, hr23, ite_eq_right (by decide), hr22, hr21, ite_eq_right (by decide), hr20, hr19, ite_eq_right (by decide), hr18, hr17, ite_eq_right (by decide), hx16_16])
+            (by rw [hr24, hr23, ite_eq_right (by decide), hr22, hr21, ite_eq_right (by decide), hr20, hr19, ite_eq_right (by decide), hr18, hr17, ite_eq_right (by decide), hx30_16])
             (by rw [hm24, hm23, hm22, hm21, hm20, hm19, hm18, hm17, hmem16])
         refine ⟨16 + 8 + stEpi, sf,
           stepN_trans (stepN_trans h0_16
@@ -730,10 +716,10 @@ theorem optics_pbr_cel_rv64_verified (rho_d rho_s cosI cosH L_in absNdotV : Nat)
         obtain ⟨stEpi, sf, hrEpi, hpcf, hx10f, houtf⟩ :=
           step_cel_silhouette_epilogue s23 s15.mem lout 65536 absNdotV habs
             (hc23.trans (hc22.trans (hc21.trans (hc20.trans (hc19.trans (hc18.trans (hc17.trans hcode16))))))) hp23
-            (by rw [hr23, if_neg (by decide), hr22, hr21, if_neg (by decide), hr20, hr19, if_neg (by decide), hr18, hr17, if_neg (by decide), hx1_16])
-            (by rw [hr23, if_pos rfl]; rfl)
-            (by rw [hr23, if_neg (by decide), hr22, hr21, if_neg (by decide), hr20, hr19, if_neg (by decide), hr18, hr17, if_neg (by decide), hx16_16])
-            (by rw [hr23, if_neg (by decide), hr22, hr21, if_neg (by decide), hr20, hr19, if_neg (by decide), hr18, hr17, if_neg (by decide), hx30_16])
+            (by rw [hr23, ite_eq_right (by decide), hr22, hr21, ite_eq_right (by decide), hr20, hr19, ite_eq_right (by decide), hr18, hr17, ite_eq_right (by decide), hx1_16])
+            (by rw [hr23, ite_eq_left rfl]; rfl)
+            (by rw [hr23, ite_eq_right (by decide), hr22, hr21, ite_eq_right (by decide), hr20, hr19, ite_eq_right (by decide), hr18, hr17, ite_eq_right (by decide), hx16_16])
+            (by rw [hr23, ite_eq_right (by decide), hr22, hr21, ite_eq_right (by decide), hr20, hr19, ite_eq_right (by decide), hr18, hr17, ite_eq_right (by decide), hx30_16])
             (by rw [hm23, hm22, hm21, hm20, hm19, hm18, hm17, hmem16])
         refine ⟨16 + 7 + stEpi, sf,
           stepN_trans (stepN_trans h0_16

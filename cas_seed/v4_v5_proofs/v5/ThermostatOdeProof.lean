@@ -12,19 +12,26 @@ namespace WrelaV4V5.ThermostatOde
 
 open Wrela.Isa.HybridOde
 
-/-- Exact sound interval enclosure for continuous thermostat ODE flow steps. -/
-theorem thermostat_flow_enclosure_sound (m : ThermostatMode) (x xNext : ContState 1)
-    (hflow : ValidOdeFlow (thermoFlow m) thermoL thermoM thermoDt () x xNext) :
-    inBox xNext (odeStepEnclosure (thermoFlowBox m) thermoL thermoM thermoDt (pointBox x) ()) :=
-  odeStepEnclosure_sound (thermoFlowBox_sound m) (inBox_pointBox x) hflow
+/-- Exact non-circular sound interval enclosure & inter-sample Picard tube containment
+    for continuous thermostat ODE flow steps. -/
+theorem thermostat_flow_enclosure_sound (m : ThermostatMode) (x : ContState 1)
+    (γ : QRat → ContState 1)
+    (hsol : OdeSolution (thermoFlow m) () thermoDt x γ) :
+    inBox (γ thermoDt)
+      (odeStepEnclosure (thermoFlowBox m) thermoL thermoM thermoDt
+        thermoL_nonneg thermoM_nonneg thermoDt_nonneg (pointBox x) ()) ∧
+    (∀ τ : QRat, QRat.zero ≤ τ → τ ≤ thermoDt →
+      inBox (γ τ) (thermoPicardTube m x).tube) :=
+  odeStepEnclosure_sound (thermoFlowBox_sound m) (thermoPicardTube m x) (inBox_pointBox x) hsol
 
 /-- General Barrier-Certificate Safety Envelope Theorem (`thermostatSafe_proved`):
     from ANY initial mode and ANY safe temperature `18 ≤ T₀ ≤ 22`, every `n`-step
-    hybrid execution trace of `safeThermostatAutomaton` remains permanently inside `[18, 22]`! -/
+    hybrid execution trace of `safeThermostatAutomaton` maintains both a non-negative
+    distance-to-boundary barrier and the safety envelope `[18, 22]` permanently! -/
 theorem thermostat_safety_envelope_verified (n : Nat) (s0 sn : HybridState ThermostatMode 1)
     (hinit : thermostatSafe s0.mode s0.x)
-    (htrace : HybridTrace safeThermostatAutomaton thermoDt n s0 sn) :
-    thermostatSafe sn.mode sn.x :=
+    (htrace : HybridTrace safeThermostatAutomaton thermoDt thermoDt_nonneg n s0 sn) :
+    QRat.zero ≤ thermostatBarrier sn.mode sn.x ∧ thermostatSafe sn.mode sn.x :=
   thermostatSafe_proved n s0 sn hinit htrace
 
 /-- Concrete instantiation from nominal room temperature `20°C` in `heating` mode:
@@ -33,9 +40,9 @@ def nominalInitState : HybridState ThermostatMode 1 :=
   ⟨.heating, fun _ => QRat.ofNat 20⟩
 
 theorem thermostat_nominal_forever_safe (n : Nat) (sn : HybridState ThermostatMode 1)
-    (htrace : HybridTrace safeThermostatAutomaton thermoDt n nominalInitState sn) :
+    (htrace : HybridTrace safeThermostatAutomaton thermoDt thermoDt_nonneg n nominalInitState sn) :
     T_MIN ≤ sn.x ⟨0, Nat.zero_lt_one⟩ ∧ sn.x ⟨0, Nat.zero_lt_one⟩ ≤ T_MAX :=
-  thermostatSafe_proved n nominalInitState sn ⟨by decide, by decide⟩ htrace
+  (thermostatSafe_proved n nominalInitState sn ⟨by decide, by decide⟩ htrace).2
 
 /-- Verified Wrela linear horizon step budget validity for the hybrid controller. -/
 theorem thermostat_horizon_budget_valid :
@@ -47,7 +54,7 @@ theorem thermostat_horizon_budget_valid :
 theorem thermostat_unsafe_cheat_counterexample :
     ∃ (n : Nat) (sBad : HybridState ThermostatMode 1),
       thermostatSafe unsafeInitState.mode unsafeInitState.x ∧
-      HybridTrace unsafeThermostatAutomaton thermoDt n unsafeInitState sBad ∧
+      HybridTrace unsafeThermostatAutomaton thermoDt thermoDt_nonneg n unsafeInitState sBad ∧
       ¬ thermostatSafe sBad.mode sBad.x ∧
       thermostatBarrier sBad.mode sBad.x < QRat.zero :=
   unsafeThermostat_violates_envelope

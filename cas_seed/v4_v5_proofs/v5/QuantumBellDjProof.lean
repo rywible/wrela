@@ -56,19 +56,34 @@ theorem quantum_deutsch_jozsa_1qubit_verified (f : Bool → Bool) :
     (f false ≠ f true → (probQubit0One out).eqv qone ∧ (probQubit0Zero out).eqv qzero) :=
   deutsch_jozsa_1qubit_exact f
 
-/-- Constructive Quantum No-Cloning Theorem (`no_cloning_theorem` & `no_cloning_circuit`):
-    no unitary operator `U` and no 2-qubit quantum circuit `circ : Circuit 2` can clone
-    `|0⟩`, `|1⟩`, and `|+⟩` simultaneously! -/
+/-- Generalized Constructive Quantum No-Cloning Theorem (`no_cloning_theorem` & `no_cloning_circuit`):
+    no unitary operator `U` and no `(2 + m)`-qubit quantum circuit `circ : Circuit (2 + m)` can clone
+    `|0⟩`, `|1⟩`, and `|+⟩` simultaneously, even with arbitrary `m`-qubit ancilla/junk registers
+    and arbitrary non-zero global phases! -/
 theorem quantum_no_cloning_verified :
-    (∀ U : QState 2 → QState 2, IsUnitaryOp U →
-      QState.eqv (U (tensor2 ket0 ket0)) (tensor2 ket0 ket0) →
-      QState.eqv (U (tensor2 ket1 ket0)) (tensor2 ket1 ket1) →
-      QState.eqv (U (tensor2 ketPlus ket0)) (tensor2 ketPlus ketPlus) → False) ∧
-    (∀ circ : Circuit 2,
-      QState.eqv (applyCircuit circ (tensor2 ket0 ket0)) (tensor2 ket0 ket0) →
-      QState.eqv (applyCircuit circ (tensor2 ket1 ket0)) (tensor2 ket1 ket1) →
-      QState.eqv (applyCircuit circ (tensor2 ketPlus ket0)) (tensor2 ketPlus ketPlus) → False) :=
-  ⟨fun U hU h0 h1 hp => no_cloning_theorem U hU h0 h1 hp,
-   fun circ h0 h1 hp => no_cloning_circuit circ h0 h1 hp⟩
+    (∀ {m : Nat} (U : QState (2 + m) → QState (2 + m)), IsUnitaryOp U →
+      ∀ (anc j₀ j₁ jP : QState m) (c₀ c₁ cP : DyadicCyc),
+      ¬ cP.eqv qzero →
+      ¬ (stateNormSq jP).eqv qzero →
+      QState.eqv (U (tensorProd (tensor2 ket0 ket0) anc))
+                 (stateScale c₀ (tensorProd (tensor2 ket0 ket0) j₀)) →
+      QState.eqv (U (tensorProd (tensor2 ket1 ket0) anc))
+                 (stateScale c₁ (tensorProd (tensor2 ket1 ket1) j₁)) →
+      QState.eqv (U (tensorProd (tensor2 ketPlus ket0) anc))
+                 (stateScale cP (tensorProd (tensor2 ketPlus ketPlus) jP)) → False) ∧
+    (∀ {m : Nat} (circ : Circuit (2 + m))
+      (anc j₀ j₁ jP : QState m) (c₀ c₁ cP : DyadicCyc),
+      ¬ cP.eqv qzero →
+      ¬ (stateNormSq jP).eqv qzero →
+      QState.eqv (applyCircuit circ (tensorProd (tensor2 ket0 ket0) anc))
+                 (stateScale c₀ (tensorProd (tensor2 ket0 ket0) j₀)) →
+      QState.eqv (applyCircuit circ (tensorProd (tensor2 ket1 ket0) anc))
+                 (stateScale c₁ (tensorProd (tensor2 ket1 ket1) j₁)) →
+      QState.eqv (applyCircuit circ (tensorProd (tensor2 ketPlus ket0) anc))
+                 (stateScale cP (tensorProd (tensor2 ketPlus ketPlus) jP)) → False) :=
+  ⟨fun U hU anc j₀ j₁ jP c₀ c₁ cP hcP hjP h0 h1 hp =>
+     no_cloning_theorem U hU anc j₀ j₁ jP c₀ c₁ cP hcP hjP h0 h1 hp,
+   fun circ anc j₀ j₁ jP c₀ c₁ cP hcP hjP h0 h1 hp =>
+     no_cloning_circuit circ anc j₀ j₁ jP c₀ c₁ cP hcP hjP h0 h1 hp⟩
 
 end WrelaV4V5.QuantumBellDj

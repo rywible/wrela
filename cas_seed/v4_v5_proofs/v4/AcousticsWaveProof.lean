@@ -33,8 +33,8 @@ def waveParamsN6 : Acoustics.FixedWaveParams 65536 :=
   { gridPoints := 6
     courant    := ⟨32768⟩
     scalePos   := by decide
-    cflNonneg  := by decide
-    cflLeOne   := by decide }
+    cflPos     := by decide
+    cflLtOne   := by decide }
 
 theorem waveParamsN6_courant_eq :
     WRat.eqv (waveParamsN6.courant.toWRat waveParamsN6.scalePos) waveCourantHalf := by
@@ -53,7 +53,11 @@ theorem acoustics_wave_cfl_stable_verified (p1 p0 : Nat → WRat)
     WRat.le
       ((WRat.one - waveCourantHalf * waveCourantHalf) * Acoustics.waveKinetic 6 cur.1 cur.2 +
        (Acoustics.quarter * (waveCourantHalf * waveCourantHalf)) * Acoustics.waveGradEnergy 6 cur.1 cur.2)
-      (Acoustics.waveEnergy 6 waveCourantHalf p1 p0) :=
+      (Acoustics.waveEnergy 6 waveCourantHalf p1 p0) ∧
+    (∀ (hPos : WRat.lt WRat.zero waveCourantHalf) (hLt1 : WRat.lt waveCourantHalf WRat.one),
+      WRat.le (Acoustics.waveL2NormSq 6 cur.1)
+        (Acoustics.poincareL2Factor 6 waveCourantHalf hPos hLt1 *
+         Acoustics.waveEnergy 6 waveCourantHalf p1 p0)) :=
   Acoustics.wave_cfl_stable 6 waveCourantHalf p1 p0 hp1 hp0
     (by unfold WRat.le WRat.zero waveCourantHalf; decide)
     (by unfold WRat.le WRat.one waveCourantHalf; decide) t
@@ -201,7 +205,7 @@ private theorem step_wave_iter (u v : Nat → Word) (i : Nat) (hi1 : 1 ≤ i) (h
   obtain ⟨s1, hs1, hp1', hc1, hm1, _, hr1⟩ :=
     mk_step_reg (by decide) (step_ADD s .x7 .x10 .x5 (fetch_at_code s 4 _ hcode hpc rfl (by decide)))
   have hp1 : s1.pc = CODE_BASE + BitVec.ofNat 64 (4 * 5) := by rw [hp1', hpc]; rfl
-  have hx7_1 : s1.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 * i) := by rw [hr1, if_pos rfl, hx10, hx5]
+  have hx7_1 : s1.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 * i) := by rw [hr1, ite_eq_left rfl, hx10, hx5]
   -- Steps 5..8: 4 LDs (u[i-1], u[i], u[i+1], v[i])
   obtain ⟨s2, hs2, hp2', hc2, hm2, _, hr2⟩ :=
     mk_step_reg (by decide) (step_LD s1 .x28 .x7 0xff8#12 (fetch_at_code s1 5 _ (hc1.trans hcode) hp1 rfl (by decide))
@@ -209,29 +213,29 @@ private theorem step_wave_iter (u v : Nat → Word) (i : Nat) (hi1 : 1 ≤ i) (h
   have hp2 : s2.pc = CODE_BASE + BitVec.ofNat 64 (4 * 6) := by rw [hp2', hp1]; rfl
   obtain ⟨s3, hs3, hp3', hc3, hm3, _, hr3⟩ :=
     mk_step_reg (by decide) (step_LD s2 .x29 .x7 0#12 (fetch_at_code s2 6 _ (hc2.trans (hc1.trans hcode)) hp2 rfl (by decide))
-      (by rw [hr2, if_neg (by decide), hx7_1, addr0]; exact inBase_valid_dword i (by unfold MAX_ARRAY_LEN; omega)))
+      (by rw [hr2, ite_eq_right (by decide), hx7_1, addr0]; exact inBase_valid_dword i (by unfold MAX_ARRAY_LEN; omega)))
   have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * 7) := by rw [hp3', hp2]; rfl
   obtain ⟨s4, hs4, hp4', hc4, hm4, _, hr4⟩ :=
     mk_step_reg (by decide) (step_LD s3 .x30 .x7 8#12 (fetch_at_code s3 7 _ (hc3.trans (hc2.trans (hc1.trans hcode))) hp3 rfl (by decide))
-      (by rw [hr3, if_neg (by decide), hr2, if_neg (by decide), hx7_1, addrP1]; exact inBase_valid_dword (i + 1) (by unfold MAX_ARRAY_LEN; omega)))
+      (by rw [hr3, ite_eq_right (by decide), hr2, ite_eq_right (by decide), hx7_1, addrP1]; exact inBase_valid_dword (i + 1) (by unfold MAX_ARRAY_LEN; omega)))
   have hp4 : s4.pc = CODE_BASE + BitVec.ofNat 64 (4 * 8) := by rw [hp4', hp3]; rfl
   obtain ⟨s5, hs5, hp5', hc5, hm5, _, hr5⟩ :=
     mk_step_reg (by decide) (step_LD s4 .x31 .x7 64#12 (fetch_at_code s4 8 _ (hc4.trans (hc3.trans (hc2.trans (hc1.trans hcode)))) hp4 rfl (by decide))
-      (by rw [hr4, if_neg (by decide), hr3, if_neg (by decide), hr2, if_neg (by decide), hx7_1, addrV]; exact inBase_valid_dword (i + 8) (by unfold MAX_ARRAY_LEN; omega)))
+      (by rw [hr4, ite_eq_right (by decide), hr3, ite_eq_right (by decide), hr2, ite_eq_right (by decide), hx7_1, addrV]; exact inBase_valid_dword (i + 8) (by unfold MAX_ARRAY_LEN; omega)))
   have hp5 : s5.pc = CODE_BASE + BitVec.ofNat 64 (4 * 9) := by rw [hp5', hp4]; rfl
   have hcode5 : s5.code = loadWords CODE_BASE acousticsWaveWords :=
     hc5.trans (hc4.trans (hc3.trans (hc2.trans (hc1.trans hcode))))
   have hx28_5 : s5.getReg .x28 = u (i - 1) := by
-    rw [hr5, if_neg (by decide), hr4, if_neg (by decide), hr3, if_neg (by decide), hr2, if_pos rfl, hx7_1, addrM1, hm1]
+    rw [hr5, ite_eq_right (by decide), hr4, ite_eq_right (by decide), hr3, ite_eq_right (by decide), hr2, ite_eq_left rfl, hx7_1, addrM1, hm1]
     exact hmem.1 (i - 1) (by omega)
   have hx29_5 : s5.getReg .x29 = u i := by
-    rw [hr5, if_neg (by decide), hr4, if_neg (by decide), hr3, if_pos rfl, hr2, if_neg (by decide), hx7_1, addr0, hm2, hm1]
+    rw [hr5, ite_eq_right (by decide), hr4, ite_eq_right (by decide), hr3, ite_eq_left rfl, hr2, ite_eq_right (by decide), hx7_1, addr0, hm2, hm1]
     exact hmem.1 i (by omega)
   have hx30_5 : s5.getReg .x30 = u (i + 1) := by
-    rw [hr5, if_neg (by decide), hr4, if_pos rfl, hr3, if_neg (by decide), hr2, if_neg (by decide), hx7_1, addrP1, hm3, hm2, hm1]
+    rw [hr5, ite_eq_right (by decide), hr4, ite_eq_left rfl, hr3, ite_eq_right (by decide), hr2, ite_eq_right (by decide), hx7_1, addrP1, hm3, hm2, hm1]
     exact hmem.1 (i + 1) (by omega)
   have hx31_5 : s5.getReg .x31 = v i := by
-    rw [hr5, if_pos rfl, hr4, if_neg (by decide), hr3, if_neg (by decide), hr2, if_neg (by decide), hx7_1, addrV, hm4, hm3, hm2, hm1]
+    rw [hr5, ite_eq_left rfl, hr4, ite_eq_right (by decide), hr3, ite_eq_right (by decide), hr2, ite_eq_right (by decide), hx7_1, addrV, hm4, hm3, hm2, hm1]
     exact hmem.2.1 i (by omega)
   -- Steps 9..14: wave stencil arithmetic
   obtain ⟨s6, hs6, hp6', hc6, hm6, _, hr6⟩ :=
@@ -253,27 +257,27 @@ private theorem step_wave_iter (u v : Nat → Word) (i : Nat) (hi1 : 1 ≤ i) (h
     mk_step_reg (by decide) (step_ADD s10 .x7 .x7 .x28 (fetch_at_code s10 14 _ (hc10.trans (hc9.trans (hc8.trans (hc7.trans (hc6.trans hcode5))))) hp10 rfl (by decide)))
   have hp11 : s11.pc = CODE_BASE + BitVec.ofNat 64 (4 * 15) := by rw [hp11', hp10]; rfl
   have hx7_6 : s6.getReg .x7 = u i + u i := by
-    rw [hr6, if_pos rfl, hx29_5]
+    rw [hr6, ite_eq_left rfl, hx29_5]
   have hx28_7 : s7.getReg .x28 = u (i - 1) + u (i + 1) := by
-    rw [hr7, if_pos rfl, hr6, if_neg (by decide), hr6, if_neg (by decide), hx28_5, hx30_5]
+    rw [hr7, ite_eq_left rfl, hr6, ite_eq_right (by decide), hr6, ite_eq_right (by decide), hx28_5, hx30_5]
   have hx7_7 : s7.getReg .x7 = u i + u i := by
-    rw [hr7, if_neg (by decide), hx7_6]
+    rw [hr7, ite_eq_right (by decide), hx7_6]
   have hx28_8 : s8.getReg .x28 = (u (i - 1) + u (i + 1)) - (u i + u i) := by
-    rw [hr8, if_pos rfl, hx28_7, hx7_7]
+    rw [hr8, ite_eq_left rfl, hx28_7, hx7_7]
   have hx28_9 : s9.getReg .x28 = BitVec.sshiftRight ((u (i - 1) + u (i + 1)) - (u i + u i)) 2 := by
-    rw [hr9, if_pos rfl, hx28_8]; rfl
+    rw [hr9, ite_eq_left rfl, hx28_8]; rfl
   have hx7_9 : s9.getReg .x7 = u i + u i := by
-    rw [hr9, if_neg (by decide), hr8, if_neg (by decide), hx7_7]
+    rw [hr9, ite_eq_right (by decide), hr8, ite_eq_right (by decide), hx7_7]
   have hx31_9 : s9.getReg .x31 = v i := by
-    rw [hr9, if_neg (by decide), hr8, if_neg (by decide), hr7, if_neg (by decide), hr6, if_neg (by decide), hx31_5]
+    rw [hr9, ite_eq_right (by decide), hr8, ite_eq_right (by decide), hr7, ite_eq_right (by decide), hr6, ite_eq_right (by decide), hx31_5]
   have hx7_10 : s10.getReg .x7 = (u i + u i) - v i := by
-    rw [hr10, if_pos rfl, hx7_9, hx31_9]
+    rw [hr10, ite_eq_left rfl, hx7_9, hx31_9]
   have hx28_10 : s10.getReg .x28 = BitVec.sshiftRight ((u (i - 1) + u (i + 1)) - (u i + u i)) 2 := by
-    rw [hr10, if_neg (by decide), hx28_9]
+    rw [hr10, ite_eq_right (by decide), hx28_9]
   have hx7_11 : s11.getReg .x7 = waveCellBV u v i := by
     have hin : 1 ≤ i ∧ i ≤ 6 := ⟨hi1, hi6⟩
-    rw [hr11, if_pos rfl, hx7_10, hx28_10]
-    unfold waveCellBV; rw [if_pos hin]
+    rw [hr11, ite_eq_left rfl, hx7_10, hx28_10]
+    unfold waveCellBV; rw [ite_eq_left hin]
   -- Step 15: ADD x28, x16, x5 -> OUT_BASE + 8*i
   have hcode11 : s11.code = loadWords CODE_BASE acousticsWaveWords :=
     hc11.trans (hc10.trans (hc9.trans (hc8.trans (hc7.trans (hc6.trans hcode5)))))
@@ -281,20 +285,20 @@ private theorem step_wave_iter (u v : Nat → Word) (i : Nat) (hi1 : 1 ≤ i) (h
     mk_step_reg (by decide) (step_ADD s11 .x28 .x16 .x5 (fetch_at_code s11 15 _ hcode11 hp11 rfl (by decide)))
   have hp12 : s12.pc = CODE_BASE + BitVec.ofNat 64 (4 * 16) := by rw [hp12', hp11]; rfl
   have hx28_12 : s12.getReg .x28 = OUT_BASE + BitVec.ofNat 64 (8 * i) := by
-    rw [hr12, if_pos rfl,
-        hr11, if_neg (by decide), hr10, if_neg (by decide), hr9, if_neg (by decide), hr8, if_neg (by decide),
-        hr7, if_neg (by decide), hr6, if_neg (by decide), hr5, if_neg (by decide), hr4, if_neg (by decide),
-        hr3, if_neg (by decide), hr2, if_neg (by decide), hr1, if_neg (by decide),
-        hr11, if_neg (by decide), hr10, if_neg (by decide), hr9, if_neg (by decide), hr8, if_neg (by decide),
-        hr7, if_neg (by decide), hr6, if_neg (by decide), hr5, if_neg (by decide), hr4, if_neg (by decide),
-        hr3, if_neg (by decide), hr2, if_neg (by decide), hr1, if_neg (by decide), hx16, hx5]
+    rw [hr12, ite_eq_left rfl,
+        hr11, ite_eq_right (by decide), hr10, ite_eq_right (by decide), hr9, ite_eq_right (by decide), hr8, ite_eq_right (by decide),
+        hr7, ite_eq_right (by decide), hr6, ite_eq_right (by decide), hr5, ite_eq_right (by decide), hr4, ite_eq_right (by decide),
+        hr3, ite_eq_right (by decide), hr2, ite_eq_right (by decide), hr1, ite_eq_right (by decide),
+        hr11, ite_eq_right (by decide), hr10, ite_eq_right (by decide), hr9, ite_eq_right (by decide), hr8, ite_eq_right (by decide),
+        hr7, ite_eq_right (by decide), hr6, ite_eq_right (by decide), hr5, ite_eq_right (by decide), hr4, ite_eq_right (by decide),
+        hr3, ite_eq_right (by decide), hr2, ite_eq_right (by decide), hr1, ite_eq_right (by decide), hx16, hx5]
   -- Step 16: SD x28, x7, 0
   obtain ⟨s13, hs13, hp13', hc13, hm13, _, hr13⟩ :=
     mk_step_mem (step_SD s12 .x28 .x7 0#12 (fetch_at_code s12 16 _ (hc12.trans hcode11) hp12 rfl (by decide))
       (by rw [hx28_12, addrOut0]; exact outBase_valid_dword i (by unfold MAX_ARRAY_LEN; omega)))
   have hp13 : s13.pc = CODE_BASE + BitVec.ofNat 64 (4 * 17) := by rw [hp13', hp12]; rfl
   have hmem13 : WaveMemInv s13.mem u v (i + 1) := by
-    rw [hm13, hx28_12, addrOut0, hr12, if_neg (by decide), hx7_11,
+    rw [hm13, hx28_12, addrOut0, hr12, ite_eq_right (by decide), hx7_11,
         hm12, hm11, hm10, hm9, hm8, hm7, hm6, hm5, hm4, hm3, hm2, hm1]
     exact waveMemInv_write s.mem u v i hi1 hi6 hmem
   -- Step 17: ADDI x5, x5, 8
@@ -302,18 +306,18 @@ private theorem step_wave_iter (u v : Nat → Word) (i : Nat) (hi1 : 1 ≤ i) (h
     mk_step_reg (by decide) (step_ADDI s13 .x5 .x5 8#12 (fetch_at_code s13 17 _ (hc13.trans (hc12.trans hcode11)) hp13 rfl (by decide)))
   have hp14 : s14.pc = CODE_BASE + BitVec.ofNat 64 (4 * 18) := by rw [hp14', hp13]; rfl
   have hx5_14 : s14.getReg .x5 = BitVec.ofNat 64 (8 * (i + 1)) := by
-    rw [hr14, if_pos rfl, hr13, hr12, if_neg (by decide), hr11, if_neg (by decide), hr10, if_neg (by decide),
-        hr9, if_neg (by decide), hr8, if_neg (by decide), hr7, if_neg (by decide), hr6, if_neg (by decide),
-        hr5, if_neg (by decide), hr4, if_neg (by decide), hr3, if_neg (by decide), hr2, if_neg (by decide),
-        hr1, if_neg (by decide), hx5]
+    rw [hr14, ite_eq_left rfl, hr13, hr12, ite_eq_right (by decide), hr11, ite_eq_right (by decide), hr10, ite_eq_right (by decide),
+        hr9, ite_eq_right (by decide), hr8, ite_eq_right (by decide), hr7, ite_eq_right (by decide), hr6, ite_eq_right (by decide),
+        hr5, ite_eq_right (by decide), hr4, ite_eq_right (by decide), hr3, ite_eq_right (by decide), hr2, ite_eq_right (by decide),
+        hr1, ite_eq_right (by decide), hx5]
     have h8 : BitVec.signExtend 64 8#12 = BitVec.ofNat 64 8 := rfl
     have hsplit : 8 * (i + 1) = 8 * i + 8 := by omega
     rw [h8, ← BitVec.ofNat_add, ← hsplit]
   have hx6_14 : s14.getReg .x6 = BitVec.ofNat 64 56 := by
-    rw [hr14, if_neg (by decide), hr13, hr12, if_neg (by decide), hr11, if_neg (by decide), hr10, if_neg (by decide),
-        hr9, if_neg (by decide), hr8, if_neg (by decide), hr7, if_neg (by decide), hr6, if_neg (by decide),
-        hr5, if_neg (by decide), hr4, if_neg (by decide), hr3, if_neg (by decide), hr2, if_neg (by decide),
-        hr1, if_neg (by decide), hx6]
+    rw [hr14, ite_eq_right (by decide), hr13, hr12, ite_eq_right (by decide), hr11, ite_eq_right (by decide), hr10, ite_eq_right (by decide),
+        hr9, ite_eq_right (by decide), hr8, ite_eq_right (by decide), hr7, ite_eq_right (by decide), hr6, ite_eq_right (by decide),
+        hr5, ite_eq_right (by decide), hr4, ite_eq_right (by decide), hr3, ite_eq_right (by decide), hr2, ite_eq_right (by decide),
+        hr1, ite_eq_right (by decide), hx6]
   -- Step 18: BLTU x5, x6, -56 (0x1fc8#13) -> idx 4
   obtain ⟨s15, hs15, hp15', hc15, hm15, _, hr15⟩ :=
     mk_step_pc (step_BLTU s14 .x5 .x6 0x1fc8#13 (fetch_at_code s14 18 _ (hc14.trans (hc13.trans (hc12.trans hcode11))) hp14 rfl (by decide))
@@ -343,20 +347,20 @@ private theorem step_wave_iter (u v : Nat → Word) (i : Nat) (hi1 : 1 ≤ i) (h
   refine ⟨s15, stepN_trans (stepN_trans h5a h5b) h5c,
     hcode15s.trans (hcode10s.trans hcode5s),
     hp15,
-    by rw [hr15, hr14, if_neg (by decide), hr13, hr12, if_neg (by decide), hr11, if_neg (by decide),
-           hr10, if_neg (by decide), hr9, if_neg (by decide), hr8, if_neg (by decide), hr7, if_neg (by decide),
-           hr6, if_neg (by decide), hr5, if_neg (by decide), hr4, if_neg (by decide), hr3, if_neg (by decide),
-           hr2, if_neg (by decide), hr1, if_neg (by decide), hx1],
+    by rw [hr15, hr14, ite_eq_right (by decide), hr13, hr12, ite_eq_right (by decide), hr11, ite_eq_right (by decide),
+           hr10, ite_eq_right (by decide), hr9, ite_eq_right (by decide), hr8, ite_eq_right (by decide), hr7, ite_eq_right (by decide),
+           hr6, ite_eq_right (by decide), hr5, ite_eq_right (by decide), hr4, ite_eq_right (by decide), hr3, ite_eq_right (by decide),
+           hr2, ite_eq_right (by decide), hr1, ite_eq_right (by decide), hx1],
     by rw [hr15, hx5_14],
     by rw [hr15, hx6_14],
-    by rw [hr15, hr14, if_neg (by decide), hr13, hr12, if_neg (by decide), hr11, if_neg (by decide),
-           hr10, if_neg (by decide), hr9, if_neg (by decide), hr8, if_neg (by decide), hr7, if_neg (by decide),
-           hr6, if_neg (by decide), hr5, if_neg (by decide), hr4, if_neg (by decide), hr3, if_neg (by decide),
-           hr2, if_neg (by decide), hr1, if_neg (by decide), hx10],
-    by rw [hr15, hr14, if_neg (by decide), hr13, hr12, if_neg (by decide), hr11, if_neg (by decide),
-           hr10, if_neg (by decide), hr9, if_neg (by decide), hr8, if_neg (by decide), hr7, if_neg (by decide),
-           hr6, if_neg (by decide), hr5, if_neg (by decide), hr4, if_neg (by decide), hr3, if_neg (by decide),
-           hr2, if_neg (by decide), hr1, if_neg (by decide), hx16],
+    by rw [hr15, hr14, ite_eq_right (by decide), hr13, hr12, ite_eq_right (by decide), hr11, ite_eq_right (by decide),
+           hr10, ite_eq_right (by decide), hr9, ite_eq_right (by decide), hr8, ite_eq_right (by decide), hr7, ite_eq_right (by decide),
+           hr6, ite_eq_right (by decide), hr5, ite_eq_right (by decide), hr4, ite_eq_right (by decide), hr3, ite_eq_right (by decide),
+           hr2, ite_eq_right (by decide), hr1, ite_eq_right (by decide), hx10],
+    by rw [hr15, hr14, ite_eq_right (by decide), hr13, hr12, ite_eq_right (by decide), hr11, ite_eq_right (by decide),
+           hr10, ite_eq_right (by decide), hr9, ite_eq_right (by decide), hr8, ite_eq_right (by decide), hr7, ite_eq_right (by decide),
+           hr6, ite_eq_right (by decide), hr5, ite_eq_right (by decide), hr4, ite_eq_right (by decide), hr3, ite_eq_right (by decide),
+           hr2, ite_eq_right (by decide), hr1, ite_eq_right (by decide), hx16],
     by rw [hm15, hm14]; exact hmem13⟩
 
 /-- End-to-end exact symbolic RV64IM execution theorem for `acoustics_wave.bin`:
@@ -418,8 +422,8 @@ theorem acoustics_wave_rv64_exact (u v : Nat → Word) :
   -- 6 loop iterations (6 * 15 = 90 steps)
   obtain ⟨l1, hl1, hcL1, hpL1, hx1L1, hx5L1, hx6L1, hx10L1, hx16L1, hmL1⟩ :=
     step_wave_iter u v 1 (by decide) (by decide) s4 hcode4 hp4
-      (by simp [hr4, hr3, hr2, hr1, s0]) (by rw [hr4, if_neg (by decide), hr3, if_pos rfl, MachineState.getReg_x0]; rfl)
-      (by rw [hr4, if_pos rfl, MachineState.getReg_x0]; rfl) (by simp [hr4, hr3, hr2, hr1, s0]) (by simp [hr4, hr3, hr2, hr1, s0]) hinv4
+      (by simp [hr4, hr3, hr2, hr1, s0]) (by rw [hr4, ite_eq_right (by decide), hr3, ite_eq_left rfl, MachineState.getReg_x0]; rfl)
+      (by rw [hr4, ite_eq_left rfl, MachineState.getReg_x0]; rfl) (by simp [hr4, hr3, hr2, hr1, s0]) (by simp [hr4, hr3, hr2, hr1, s0]) hinv4
   obtain ⟨l2, hl2, hcL2, hpL2, hx1L2, hx5L2, hx6L2, hx10L2, hx16L2, hmL2⟩ :=
     step_wave_iter u v 2 (by decide) (by decide) l1 (hcL1.trans hcode4) (by simpa using hpL1) hx1L1 hx5L1 hx6L1 hx10L1 hx16L1 hmL1
   obtain ⟨l3, hl3, hcL3, hpL3, hx1L3, hx5L3, hx6L3, hx10L3, hx16L3, hmL3⟩ :=
@@ -438,7 +442,7 @@ theorem acoustics_wave_rv64_exact (u v : Nat → Word) :
     mk_step_reg (by decide) (step_LD l6 .x10 .x16 32#12 (fetch_at_code l6 19 _ hcodeL6 hp19 rfl (by decide))
       (by rw [hx16L6]; exact outBase_valid_dword 4 (by decide)))
   have hpE1 : sE1.pc = CODE_BASE + BitVec.ofNat 64 (4 * 20) := by rw [hpE1', hp19]; rfl
-  have hx1_E1 : sE1.getReg .x1 = HALT_ADDR := by rw [hrE1, if_neg (by decide), hx1L6]
+  have hx1_E1 : sE1.getReg .x1 = HALT_ADDR := by rw [hrE1, ite_eq_right (by decide), hx1L6]
   have hjalr := step_JALR sE1 .x0 .x1 0#12 (fetch_at_code sE1 20 _ (hcE1.trans hcodeL6) hpE1 rfl (by decide)) (by rw [hx1_E1]; rfl)
   simp only [MachineState.setReg_x0] at hjalr
   obtain ⟨sF, hsF, hpF', _, hmF, _, hrF⟩ := mk_step_pc hjalr
@@ -451,7 +455,7 @@ theorem acoustics_wave_rv64_exact (u v : Nat → Word) :
     rw [a4]; exact hmL6.2.2.2.2 4 (by decide) (by decide)
   refine ⟨sF, stepN_trans (stepN_trans hprol hloop90) hepi2,
     by rw [hpF', hx1_E1]; rfl,
-    by rw [hrF, hrE1, if_pos rfl, hx16L6, hw4], ?_⟩
+    by rw [hrF, hrE1, ite_eq_left rfl, hx16L6, hw4], ?_⟩
   apply List.ext_getElem
   · simp
   · intro k hk1 hk2
@@ -511,7 +515,7 @@ theorem waveCellBV_realBound_waveStep1D (u v : Nat → Word)
       rw [h, htwoU]
     have hcell : (waveCellBV u v i).toInt = 2 * (u i).toInt - (v i).toInt + lap.toInt / 4 := by
       unfold waveCellBV
-      rw [if_pos hin]
+      rw [ite_eq_left hin]
       have h := I64.sadd_exact (twoU - v i) (BitVec.sshiftRight lap 2)
         (by unfold I64.inSignedRange I64.MIN_INT I64.MAX_INT I64.toSignedInt; rw [hsubV, hshift, hlap]; omega)
       unfold I64.sadd I64.toSignedInt at h
@@ -524,7 +528,7 @@ theorem waveCellBV_realBound_waveStep1D (u v : Nat → Word)
           (fun k => WRat.ofInt (u k).toInt) (fun k => WRat.ofInt (v k).toInt) i)
         targetQ := by
       unfold Acoustics.waveStep1D Acoustics.laplacian1D waveCourantHalf
-      rw [if_pos hin]
+      rw [ite_eq_left hin]
       show WRat.eqv
         (WRat.add
           (WRat.add (WRat.mul (WRat.ofInt 2) (WRat.ofInt (u i).toInt)) (WRat.neg (WRat.ofInt (v i).toInt)))

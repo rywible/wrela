@@ -15,16 +15,17 @@ def oobCapState : CheriState where
   regs := fun r =>
     match r with
     | .x10 => { tag := true, base := 0x60000000, length := 65536, addr := 0x60010000,
-                perms := { read := true, write := true }, sealed := false }
+                perms := { read := true, write := true }, otype := none }
     | .x12 => Capability.ofInt 69632
     | _    => Capability.null
   mem  := fun _ => {}
   code := fun _ => none
-  pc   := CODE_BASE
+  pcc  := { tag := true, base := CODE_BASE.toNat, length := 4096, addr := CODE_BASE.toNat,
+            perms := { exec := true }, otype := none }
   cost := CostVec.zero
 
 theorem cheat_cheri_oob_load_succeeds :
-    ∃ s', stepCheri oobCapState (.cload .x11 .x10 0#12) = some s' := by
-  exact ⟨oobCapState, rfl⟩
+    ∃ s', stepCheri oobCapState (.cload .x11 .x10 0#12) = some s' :=
+  Option.isSome_iff_exists.mp (by decide : (stepCheri oobCapState (.cload .x11 .x10 0#12)).isSome = true)
 
 end WrelaV4V5.Cheats.CheriOob

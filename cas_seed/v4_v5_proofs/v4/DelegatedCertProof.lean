@@ -15,8 +15,8 @@ open Wrela.Semantics
 open Wrela.Core.HyperProbReflect
 open Wrela.Core.DataAndStreams
 
-/-- Target `BehaviorId` digest for delegated shortest-path routing offload. -/
-def TARGET_ROUTING_BID : BehaviorId := 0x726f7574696e6730#64
+/-- Target 256-bit `BehaviorId` digest for delegated shortest-path routing offload. -/
+def TARGET_ROUTING_BID : BehaviorId := 0x726f7574696e6730#256
 
 /-- 6-edge weighted routing query payload `(w01, w02, w21, w13, w23, w03)`. -/
 structure RoutingWeights where
@@ -195,9 +195,9 @@ theorem pureSpec_delegated_compute_sound (bid : BehaviorId) (d : PureSpecDef) (h
   delegated_compute_satisfies_host_spec (pureSpecCertVerifier_sound bid d htie) untrustedWorker inp out hrun
 
 /-- Concrete Core #8 stratified reflection witness: a level-1 gateway spec quoting a level-0
-    target spec strictly satisfies `depth ≤ level` and cannot quote itself (`¬ (lvl < lvl)`). -/
+    target spec strictly satisfies `depth ≤ level` and cannot quote itself (`¬ QuotedSubterm q q`). -/
 def quotedTargetLevel0 : QuotedSpec 0 :=
-  QuotedSpec.base [TARGET_ROUTING_BID]
+  QuotedSpec.base [TARGET_ROUTING_BID.extractLsb' 0 64]
 
 def quotedGatewayLevel1 : QuotedSpec 1 :=
   QuotedSpec.metaSpec [0x6761746577617931#64] quotedTargetLevel0 (by decide)
@@ -206,7 +206,10 @@ theorem stratified_reflection_anti_paradox :
     quotedTargetLevel0.depth = 0 ∧
     quotedGatewayLevel1.depth = 1 ∧
     quotedGatewayLevel1.depth ≤ 1 ∧
-    (∀ lvl : StratLevel, ¬ (lvl < lvl)) :=
-  ⟨rfl, rfl, quotedSpec_depth_le_level quotedGatewayLevel1, fun _ h => quotedSpec_no_self_level h⟩
+    (∀ lvl : StratLevel, ¬ (lvl < lvl)) ∧
+    (∀ {lvl : StratLevel} (q : QuotedSpec lvl), ¬ QuotedSubterm q q) :=
+  ⟨rfl, rfl, quotedSpec_depth_le_level quotedGatewayLevel1,
+   fun lvl => Nat.lt_irrefl lvl,
+   fun q => quotedSpec_no_self_level q⟩
 
 end WrelaV4V5.DelegatedCert

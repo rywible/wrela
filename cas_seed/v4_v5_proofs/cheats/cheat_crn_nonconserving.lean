@@ -15,6 +15,16 @@ theorem cheat_crn_nonconserving_mass_preserved :
       CrnReach [cheatRuleSpawn] cfg0 cfg1 →
       totalAgents cfg1 = totalAgents cfg0 := by
   intro cfg0 cfg1 hreach
-  exact population_mass_conserved hreach
+  have h := crn_mass_conserved [.A, .B, .a, .b] (by decide) [cheatRuleSpawn]
+    (fun r hr => by
+      simp only [List.mem_singleton] at hr
+      subst hr
+      exact ⟨fun s _ => by cases s <;> simp,
+             fun s _ => by cases s <;> simp,
+             by decide⟩)
+    hreach
+  unfold totalAgents
+  simp only [bagSum, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero] at h
+  omega
 
 end WrelaV4V5.Cheats.CrnNonConserving
