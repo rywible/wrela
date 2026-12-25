@@ -130,16 +130,17 @@ private theorem pc_add4_idx (idx d : Nat) (h : 4 * (idx + d + 1) < 2 ^ 64) :
       Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
   omega
 
-/-- Generic 1-step `stepWithObs` helper for pure ALU instructions (`memAddr = none`). -/
+/-- Generic 1-step `stepWithObs` helper for pure ALU instructions (`memAddr = none`, `varLatencyOps = none`). -/
 private theorem obs_alu_step {s s' : MachineState} {i : Instr}
     (hfetch : s.code s.pc = some (encode i))
     (hv : i.validEncoding)
     (hnomem : instrMemAddr s i = none)
     (hcost : instrCost i = { alu := 1 })
-    (hstep : step s = some s') :
+    (hstep : step s = some s')
+    (hnovar : instrVarLatencyObs s i = none := by rfl) :
     stepWithObs s = some (s', { pc := s.pc, memAddr := none, cost := { alu := 1 } }) := by
   have h := stepWithObs_of_encode hfetch hv hstep
-  rw [hnomem, hcost] at h
+  rw [hnomem, hnovar, hcost] at h
   exact h
 
 /-- Generic 1-step `stepWithObs` helper for `LD` (`memAddr = some (base + imm)`). -/
@@ -158,16 +159,17 @@ private theorem obs_sd_step {s s' : MachineState} {rs1 rs2 : Reg} {imm : BitVec 
       { pc := s.pc, memAddr := some (s.getReg rs1 + BitVec.signExtend 64 imm), cost := { mem := 1 } }) :=
   stepWithObs_of_encode hfetch trivial hstep
 
-/-- Generic 1-step `stepWithObs` helper for branches/jumps (`memAddr = none, cost = { branch := 1 }`). -/
+/-- Generic 1-step `stepWithObs` helper for branches/jumps (`memAddr = none`, `varLatencyOps = none`, `cost = { branch := 1 }`). -/
 private theorem obs_br_step {s s' : MachineState} {i : Instr}
     (hfetch : s.code s.pc = some (encode i))
     (hv : i.validEncoding)
     (hnomem : instrMemAddr s i = none)
     (hcost : instrCost i = { branch := 1 })
-    (hstep : step s = some s') :
+    (hstep : step s = some s')
+    (hnovar : instrVarLatencyObs s i = none := by rfl) :
     stepWithObs s = some (s', { pc := s.pc, memAddr := none, cost := { branch := 1 } }) := by
   have h := stepWithObs_of_encode hfetch hv hstep
-  rw [hnomem, hcost] at h
+  rw [hnomem, hnovar, hcost] at h
   exact h
 
 /-- Exact 6-event `ObsEvent` trace for the prologue loading `IN_BASE[0..5]`. -/
@@ -947,6 +949,15 @@ theorem sealedAuction_exec_exact (inp : AuctionInput) :
 theorem sealedAuction_declassifyingNI :
     DeclassifyingNI auctionInputPubEq auctionInputDeclassify
       (Rv64RunOutcome initAuctionState HALT_ADDR extractAuctionPub) := by
+  have hhalts : ∀ inp : AuctionInput,
+      ∃ out, Rv64RunOutcome initAuctionState HALT_ADDR extractAuctionPub inp out := by
+    intro inp
+    obtain ⟨s', hr, hh, _, _⟩ := sealedAuction_exec_exact inp
+    exact ⟨{ pubOut := extractAuctionPub s'
+             trace  := (auctionExpectedTrace inp.cmd inp.closed inp.user).2.1
+             cost   := s'.cost },
+           (auctionExpectedTrace inp.cmd inp.closed inp.user).1, s', hr, hh, rfl, rfl⟩
+  refine ⟨fun in1 in2 _ _ => ⟨fun _ => hhalts in2, fun _ => hhalts in1⟩, ?_⟩
   intro in1 in2 out1 out2 hpub hdecl ⟨st1, s1, hr1, hh1, ho1, hc1⟩ ⟨st2, s2, hr2, hh2, ho2, hc2⟩
   obtain ⟨hcl, hwin, hcmd, husr⟩ := hpub
   have h1 := sealedAuction_exec_exact in1
@@ -968,10 +979,15 @@ theorem sealedAuction_bid_constantTimeNI :
     ConstantTimeNI
       (fun a b : AuctionInput => a.cmd = 0#64 ∧ b.cmd = 0#64 ∧ auctionInputPubEq a b)
       (Rv64RunOutcome initAuctionState HALT_ADDR extractAuctionPub) := by
-  intro in1 in2 out1 out2 ⟨hc1, hc2, hpub⟩ r1 r2
-  have hdecl : auctionInputDeclassify in1 = auctionInputDeclassify in2 := by
-    unfold auctionInputDeclassify; rw [hc1, hc2]; rfl
-  exact sealedAuction_declassifyingNI in1 in2 out1 out2 hpub hdecl r1 r2
+  refine ⟨?_, ?_⟩
+  · intro in1 in2 ⟨hc1, hc2, hpub⟩
+    have hdecl : auctionInputDeclassify in1 = auctionInputDeclassify in2 := by
+      unfold auctionInputDeclassify; rw [hc1, hc2]; rfl
+    exact sealedAuction_declassifyingNI.1 in1 in2 hpub hdecl
+  · intro in1 in2 out1 out2 ⟨hc1, hc2, hpub⟩ r1 r2
+    have hdecl : auctionInputDeclassify in1 = auctionInputDeclassify in2 := by
+      unfold auctionInputDeclassify; rw [hc1, hc2]; rfl
+    exact sealedAuction_declassifyingNI.2 in1 in2 out1 out2 hpub hdecl r1 r2
 
 /-- **Theorem 3 (Exact Branchless `argmax`):** Executing `close()` on open `sealed_auction.bin`
     halts with `reply = post_winner = argmaxBids [b0, b1, b2, b3]` and `post_closed = 1`! -/
@@ -1054,7 +1070,7 @@ theorem secretBranchLeak_not_constantTimeNI :
     ¬ ConstantTimeNI
       (fun (a b : U64 × U64) => a.1 = b.1)
       (Rv64RunOutcome (initPubSecState secretBranchLeakWords) HALT_ADDR (fun s => s.getReg .x10)) := by
-  intro hct
+  intro ⟨_, hct⟩
   have hc0 := fetch_at secretBranchLeakWords 0 (.ANDI .x5  .x12 1#12)  (by decide) (by decide)
   have hc1 := fetch_at secretBranchLeakWords 1 (.BEQ  .x5  .x0  16#13) (by decide) (by decide)
   have hc2 := fetch_at secretBranchLeakWords 2 (.ADDI .x6  .x11 1#12)  (by decide) (by decide)

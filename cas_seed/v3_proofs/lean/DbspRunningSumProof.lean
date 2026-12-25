@@ -391,23 +391,23 @@ theorem dbspRunningSum_rv64_chunk_correct (acc : I64) (delta : List I64)
 /-- Bounded-delta state for the productive coinductive DBSP stream (max 256 changes/chunk). -/
 abbrev BoundedDelta (maxD : Nat) := { d : Delta // d.length ≤ maxD }
 
-/-- Productive coinductive `StreamSpec` for `dbsp_running_sum` emitting each chunk's
-    updated running sum in strictly `1 ≤ chunkBound` outer tick with RV64IM step cost `6*len+9`. -/
-def dbspRunningSumStream : StreamSpec Int (BoundedDelta 256) Int :=
-  { initState  := 0
-    tick       := fun acc inp => .emit (acc + listIntSum inp.val) (acc + listIntSum inp.val)
-    chunkBound := 1 }
+/-- Productive coinductive `StreamSpec` for `dbsp_running_sum` with explicit ready-state
+    invariant `stateInv := fun st => st.2 = none` and per-chunk change-proportional
+    micro-tick bound `chunkBound := fun inp => inp.val.length + 1` (matching `dbspSumStream 256`
+    and RV64IM step cost `6*len+9`). -/
+def dbspRunningSumStream : StreamSpec (Int × Option Delta) (BoundedDelta 256) Int :=
+  dbspSumStream 256
 
-/-- Proves `Wrela.Core.DataAndStreams.ProductiveStream` and universal progress for `dbspRunningSumStream`. -/
+/-- Proves `Wrela.Core.DataAndStreams.ProductiveStream` (including real `stateInv` preservation)
+    and universal progress for `dbspRunningSumStream`. -/
 theorem dbspRunningSum_productive_stream :
     ProductiveStream dbspRunningSumStream ∧
     (∀ (inputs : Nat → BoundedDelta 256) (k : Nat),
       ∃ st out steps,
-        steps ≤ dbspRunningSumStream.chunkBound ∧
-        runStreamAt dbspRunningSumStream inputs k = some (st, out, steps)) := by
-  have hprod : ProductiveStream dbspRunningSumStream := by
-    intro st inp
-    exact ⟨st + listIntSum inp.val, st + listIntSum inp.val, 1, Nat.le_refl 1, rfl⟩
+        steps ≤ dbspRunningSumStream.chunkBound (inputs k) ∧
+        runStreamAt dbspRunningSumStream inputs k = some (st, out, steps) ∧
+        dbspRunningSumStream.stateInv st) := by
+  have hprod : ProductiveStream dbspRunningSumStream := dbspSumStream_productive 256
   exact ⟨hprod, fun inputs => productive_stream_progress dbspRunningSumStream hprod inputs⟩
 
 /-- Multi-chunk RV64IM execution of `dbspRunningSumWords` matches `dbspRunIncremental` and

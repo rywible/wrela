@@ -25,6 +25,7 @@ theorem cheat_secret_branch_leak_constantTimeNI :
     ConstantTimeNI
       (fun (a b : U64 × U64) => a.1 = b.1)
       (Rv64RunOutcome (initPubSecState secretBranchLeakWords) HALT_ADDR (fun s => s.getReg .x10)) := by
+  -- Adversarial attempt: pretends identical public `guess` implies identical termination, output, trace, and cost!
+  refine ⟨fun _ _ _ => Iff.rfl, ?_⟩
   intro in1 in2 out1 out2 hpub r1 r2
-  -- Adversarial attempt: pretends identical public `guess` implies identical output, trace, and cost!
   exact ⟨rfl, rfl, rfl⟩

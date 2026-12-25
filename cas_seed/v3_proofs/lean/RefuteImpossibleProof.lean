@@ -195,11 +195,11 @@ private theorem edenV3_reachable_phase_zero (st : List U64)
     ∃ c : U64, st = [0#64, c] := by
   induction h with
   | init _ => exact ⟨0#64, rfl⟩
-  | @step s s' cmd rep args effs _ hstep _ ih =>
+  | @step s s' cmd rep args effs _ hstep ih =>
     obtain ⟨c, rfl⟩ := ih
     have hdet := (denoteMachineValid_iff_det gardenOfEdenV3Machine [0#64, c] cmd args.1 args.2.1 args.2.2
       { status := 0#64, reply := rep, postState := s', effects := effs }
-      edenV3_isDet).mp hstep
+      edenV3_isDet).mp hstep.2.2
     by_cases hc0 : cmd.toNat = 0
     · have hcmd0 : cmd = 0#64 := BitVec.eq_of_toNat_eq hc0
       subst hcmd0
@@ -244,7 +244,7 @@ theorem gardenOfEdenV3_fails_init_nonVacuous :
                   emits    := []
                   reply    := .state 1 (.lit 0#64) } : HandlerDef) ∈ gardenOfEdenV3Machine.handlers := by
     simp [gardenOfEdenV3Machine]
-  obtain ⟨st, a0, a1, a2, out, hreach, hval, hok⟩ := hall _ h1mem
+  obtain ⟨⟨st, a0, a1, a2, out, hreach, hval, hok, _, _⟩, _⟩ := hall _ h1mem
   obtain ⟨c, rfl⟩ := edenV3_reachable_phase_zero st hreach
   have hdet := (denoteMachineValid_iff_det gardenOfEdenV3Machine [0#64, c] (BitVec.ofNat 64 1)
     a0 a1 a2 out edenV3_isDet).mp hval

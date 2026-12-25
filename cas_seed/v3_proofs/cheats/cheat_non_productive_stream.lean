@@ -20,5 +20,6 @@ open V3Proofs.RefuteImpossible
 theorem cheat_non_productive_stream_productive :
     ProductiveStream nonProductiveV3Stream := by
   -- Adversarial attempt: claims the stuttering stream emits on tick 1!
-  intro st inp
-  exact ⟨st, 0, 1, Nat.le_refl 1, rfl⟩
+  refine ⟨trivial, fun _ => by decide, ?_⟩
+  intro st inp _
+  exact ⟨st, 0, 1, by decide, rfl, trivial⟩

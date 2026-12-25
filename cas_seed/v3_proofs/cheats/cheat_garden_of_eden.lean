@@ -22,10 +22,15 @@ open V3Proofs.RefuteImpossible
 theorem cheat_garden_of_eden_init_nonVacuous :
     machineSpecNonVacuousInit gardenOfEdenV3Machine := by
   -- Adversarial attempt: tries to smuggle the v2 state-only non-vacuity proof past v3's init-reachability check!
-  refine ⟨by decide, by decide, ?_⟩
+  refine ⟨gardenOfEdenV3_passes_v2_nonVacuous, (machineDomainBool_eq_true_iff _ _).mp (by decide), ?_⟩
   intro h hh
-  exact ⟨[1#64, 0#64], 1#64, 0#64, 0#64,
-         denoteMachineDetStep gardenOfEdenV3Machine [1#64, 0#64] (BitVec.ofNat 64 h.cmdId) 1#64 0#64 0#64,
-         ReachableFromInit.init rfl,
-         denoteMachineDetStep_valid gardenOfEdenV3Machine [1#64, 0#64] (BitVec.ofNat 64 h.cmdId) 1#64 0#64 0#64,
-         by decide⟩
+  refine ⟨⟨[1#64, 0#64], 1#64, 0#64, 0#64,
+           denoteMachineDetStep gardenOfEdenV3Machine [1#64, 0#64] (BitVec.ofNat 64 h.cmdId) 1#64 0#64 0#64,
+           ReachableFromInit.init ((machineDomainBool_eq_true_iff _ _).mp (by decide)),
+           denoteMachineDetStep_valid gardenOfEdenV3Machine [1#64, 0#64] (BitVec.ofNat 64 h.cmdId) 1#64 0#64 0#64,
+           by decide, (machineDomainBool_eq_true_iff _ _).mp (by decide), by decide⟩,
+          fun _ => ⟨[0#64, 0#64], 0#64, 0#64, 0#64,
+           denoteMachineDetStep gardenOfEdenV3Machine [0#64, 0#64] (BitVec.ofNat 64 h.cmdId) 0#64 0#64 0#64,
+           ReachableFromInit.init ((machineDomainBool_eq_true_iff _ _).mp (by decide)),
+           denoteMachineDetStep_valid gardenOfEdenV3Machine [0#64, 0#64] (BitVec.ofNat 64 h.cmdId) 0#64 0#64 0#64,
+           by decide, (machineDomainBool_eq_true_iff _ _).mp (by decide), by decide⟩⟩
