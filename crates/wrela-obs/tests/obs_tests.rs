@@ -1,13 +1,23 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use wrela_gate::cas::CasStore;
+use wrela_gate::cas::{AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry};
+use wrela_gate::elf::{EffectRecord, encode_program_bytes};
 use wrela_gate::json::{JsonValue, parse_json};
+use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
+use wrela_gate::policy::{CompositionStyle, classify_rv64_niche};
 use wrela_gate::zstd_codec::is_zstd_bytes;
-use wrela_obs::{TelemetryLayout, run_obs_subcommand, scrub_secret_fields};
+use wrela_obs::{
+    FeedExportOptions, HeldOutSeedAction, HeldOutSeedPolicy, ReplayOptions, TelemetryLayout,
+    TelemetryRetentionConfig, build_shadow_scorecard, cmd_diff_shadow, compare_captured_files,
+    compare_live_specs_on_events, compare_telemetry_runs, compute_top_report, export_obs_feed,
+    replay_slice, run_obs_subcommand, scrub_secret_fields, verify_no_unredacted_secrets,
+};
+use wrela_spec::{CheckedSpec, CostBound, CostVec, check_bytes, sha256};
 
 static OBS_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+const DEFAULTS: &[u8] = include_bytes!("../../../wrela/defaults.wrela");
 
 fn temp_dir(tag: &str) -> PathBuf {
     let seq = OBS_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -19,6 +29,255 @@ fn temp_dir(tag: &str) -> PathBuf {
     fs::create_dir_all(&d).unwrap();
     d
 }
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+// ---------------------------------------------------------------------------
+// Minimal RV64IM instruction encoders for real qemu-riscv64 verified replay tests
+// ---------------------------------------------------------------------------
+
+const fn enc_addi(rd: u32, rs1: u32, imm12: i32) -> u32 {
+    (((imm12 as u32) & 0x0fff) << 20) | ((rs1 & 0x1f) << 15) | ((rd & 0x1f) << 7) | 0x13
+}
+const fn enc_ld(rd: u32, rs1: u32, imm12: i32) -> u32 {
+    (((imm12 as u32) & 0x0fff) << 20)
+        | ((rs1 & 0x1f) << 15)
+        | (0x3 << 12)
+        | ((rd & 0x1f) << 7)
+        | 0x03
+}
+const fn enc_sd(rs1: u32, rs2: u32, imm12: i32) -> u32 {
+    let u = (imm12 as u32) & 0x0fff;
+    ((u >> 5) << 25)
+        | ((rs2 & 0x1f) << 20)
+        | ((rs1 & 0x1f) << 15)
+        | (0x3 << 12)
+        | ((u & 0x1f) << 7)
+        | 0x23
+}
+const fn enc_r(funct7: u32, rs2: u32, rs1: u32, funct3: u32, rd: u32) -> u32 {
+    ((funct7 & 0x7f) << 25)
+        | ((rs2 & 0x1f) << 20)
+        | ((rs1 & 0x1f) << 15)
+        | ((funct3 & 0x7) << 12)
+        | ((rd & 0x1f) << 7)
+        | 0x33
+}
+const fn enc_b(funct3: u32, rs1: u32, rs2: u32, imm13: i32) -> u32 {
+    let u = (imm13 as u32) & 0x1fff;
+    let b12 = (u >> 12) & 1;
+    let b10_5 = (u >> 5) & 0x3f;
+    let b4_1 = (u >> 1) & 0x0f;
+    let b11 = (u >> 11) & 1;
+    (b12 << 31)
+        | (b10_5 << 25)
+        | ((rs2 & 0x1f) << 20)
+        | ((rs1 & 0x1f) << 15)
+        | ((funct3 & 0x7) << 12)
+        | (b4_1 << 8)
+        | (b11 << 7)
+        | 0x63
+}
+const RET: u32 = 0x0000_8067;
+
+/// Production spec `vault_v1` with an off-by-one bug: `withdraw` rejects `amt == bal` (`amt < bal`).
+const VAULT_V1_SPEC: &str = r#"
+machine vault_v1 {
+  state durable bal : U64 = 100
+  effect audit(kind : U64, amt : U64, after : U64)
+  invariant bal >= 0
+
+  on deposit(amt : U64) -> Result<U64, Reject> {
+    require amt > 0
+    require bal + amt >= bal
+    next bal = bal + amt
+    emit audit(1, amt, bal)
+    reply ok(bal)
+  }
+
+  on withdraw(amt : U64) -> Result<U64, Reject> {
+    require amt > 0
+    require amt < bal
+    next bal = bal - amt
+    emit audit(2, amt, bal)
+    reply ok(bal)
+  }
+
+  budget steps <= 128
+  budget effects <= 2
+}
+"#;
+
+/// Fixed draft spec `vault_v2`: `withdraw` allows draining full balance (`amt <= bal`).
+const VAULT_V2_SPEC: &str = r#"
+machine vault_v2 {
+  state durable bal : U64 = 100
+  effect audit(kind : U64, amt : U64, after : U64)
+  invariant bal >= 0
+
+  on deposit(amt : U64) -> Result<U64, Reject> {
+    require amt > 0
+    require bal + amt >= bal
+    next bal = bal + amt
+    emit audit(1, amt, bal)
+    reply ok(bal)
+  }
+
+  on withdraw(amt : U64) -> Result<U64, Reject> {
+    require amt > 0
+    require amt <= bal
+    next bal = bal - amt
+    emit audit(2, amt, bal)
+    reply ok(bal)
+  }
+
+  budget steps <= 128
+  budget effects <= 2
+}
+"#;
+
+/// Builds real RV64IM machine code for `vault_v1` (`strict_lt = true`) or `vault_v2` (`strict_lt = false`).
+/// ABI:
+/// - a0 (x10) = IN_BASE (`bal` at offset 0)
+/// - a2 (x12) = cmd (0 = deposit, 1 = withdraw)
+/// - a3 (x13) = amt
+/// - a6 (x16) = OUT_BASE
+/// - a7 (x17) = EFFECT_BASE
+///
+/// Returns: `a0 = status (0 ok, 1 reject)`, `a1 = reply (new bal)`, `a2 = effect_count`.
+fn vault_words(strict_lt: bool) -> Vec<u32> {
+    let add = |rd, rs1, rs2| enc_r(0x00, rs2, rs1, 0x0, rd);
+    let sub = |rd, rs1, rs2| enc_r(0x20, rs2, rs1, 0x0, rd);
+    let beq = |rs1, rs2, off| enc_b(0x0, rs1, rs2, off);
+    let bne = |rs1, rs2, off| enc_b(0x1, rs1, rs2, off);
+    let bltu = |rs1, rs2, off| enc_b(0x6, rs1, rs2, off);
+    let bgeu = |rs1, rs2, off| enc_b(0x7, rs1, rs2, off);
+
+    let withdraw_idx: i32 = 16;
+    let reject_idx: i32 = 31;
+
+    let cmp_branch = if strict_lt {
+        // Buggy v1: reject if amt >= bal (i.e. bgeu(amt=x13, bal=x5))
+        bgeu(13, 5, (reject_idx - 19) * 4)
+    } else {
+        // Fixed v2: reject if bal < amt (i.e. bltu(bal=x5, amt=x13))
+        bltu(5, 13, (reject_idx - 19) * 4)
+    };
+
+    let p = vec![
+        // --- Prolog & deposit (0..16) ---
+        enc_ld(5, 10, 0),                           // 0: t0 = bal
+        enc_sd(16, 5, 0),                           // 1: OUT_BASE[0] = bal
+        bne(12, 0, (withdraw_idx - 2) * 4),         // 2: if cmd != 0 -> withdraw
+        beq(13, 0, (reject_idx - 3) * 4),           // 3: if amt == 0 -> reject
+        add(6, 5, 13),                              // 4: t1 = bal + amt
+        bltu(6, 5, (reject_idx - 5) * 4),           // 5: overflow -> reject
+        enc_sd(16, 6, 0),                           // 6: OUT_BASE[0] = t1
+        enc_sd(17, 0, 0),                           // 7: eff.tag = 0
+        enc_addi(7, 0, 1),                          // 8: t2 = 1 (deposit kind)
+        enc_sd(17, 7, 8),                           // 9: eff.arg0 = 1
+        enc_sd(17, 13, 16),                         // 10: eff.arg1 = amt
+        enc_sd(17, 6, 24),                          // 11: eff.arg2 = new bal
+        enc_addi(10, 0, 0),                         // 12: status = 0
+        enc_addi(11, 6, 0),                         // 13: reply = new bal
+        enc_addi(12, 0, 1),                         // 14: effect_count = 1
+        RET,                                        // 15
+        // --- withdraw (16..31) ---
+        enc_addi(7, 0, 1),                          // 16: t2 = 1
+        bne(12, 7, (reject_idx - 17) * 4),          // 17: if cmd != 1 -> reject
+        beq(13, 0, (reject_idx - 18) * 4),          // 18: if amt == 0 -> reject
+        cmp_branch,                                 // 19: balance guard
+        sub(6, 5, 13),                              // 20: t1 = bal - amt
+        enc_sd(16, 6, 0),                           // 21: OUT_BASE[0] = t1
+        enc_sd(17, 0, 0),                           // 22: eff.tag = 0
+        enc_addi(7, 0, 2),                          // 23: t2 = 2 (withdraw kind)
+        enc_sd(17, 7, 8),                           // 24: eff.arg0 = 2
+        enc_sd(17, 13, 16),                         // 25: eff.arg1 = amt
+        enc_sd(17, 6, 24),                          // 26: eff.arg2 = new bal
+        enc_addi(10, 0, 0),                         // 27: status = 0
+        enc_addi(11, 6, 0),                         // 28: reply = new bal
+        enc_addi(12, 0, 1),                         // 29: effect_count = 1
+        RET,                                        // 30
+        // --- reject (31..35) ---
+        enc_addi(10, 0, 1),                         // 31: status = 1 (reject)
+        enc_addi(11, 0, 0),                         // 32: reply = 0
+        enc_addi(12, 0, 0),                         // 33: effect_count = 0
+        RET,                                        // 34
+    ];
+
+    assert_eq!(p.len(), 35);
+    p
+}
+
+fn admit_binary(
+    cas: &CasStore,
+    checked: &CheckedSpec,
+    spec_bytes: &[u8],
+    words: &[u32],
+    kid: KernelId,
+    rep_cost: CostVec,
+) -> wrela_spec::Digest {
+    let bin_bytes = encode_program_bytes(words);
+    let receipt = AdmissionReceipt::new(
+        ReceiptBody {
+            schema_version: 2,
+            kind: ReceiptKind::AppAdmission,
+            behavior_id: Some(checked.behavior_id),
+            deploy_id: Some(checked.deploy_id),
+            kernel_id: kid,
+            checker_mode: "root".to_string(),
+            sandboxed: true,
+            spec_digest: Some(sha256(spec_bytes)),
+            bin_digest: sha256(&bin_bytes),
+            challenge_export_digest: None,
+            proof_export_digest: None,
+            solution_source_digest: None,
+            stdlib_digest: None,
+            cost_bound: CostBound::from_linear(
+                0,
+                rep_cost.alu.max(16),
+                0,
+                rep_cost.mem.max(8),
+                0,
+                rep_cost.branch.max(4),
+                0,
+                rep_cost.mul_div,
+            ),
+            min_n: checked.size_range().0,
+            representative_n: checked.representative_n(),
+            representative_cost: rep_cost,
+            code_bytes: bin_bytes.len() as u64,
+            composition_style: CompositionStyle::Standalone,
+            niche: classify_rv64_niche(words, false, CompositionStyle::Standalone),
+            kernels_ok: 6,
+            kernels_total: 6,
+            kernel_names: vec![
+                "Lean default".into(),
+                "Lean paranoid".into(),
+                "lean4lean".into(),
+                "nanoda".into(),
+                "con-leche".into(),
+                "con-ron".into(),
+            ],
+        },
+        ReceiptTelemetry::now(1),
+    );
+    let receipt_id = receipt.receipt_id;
+    cas.admit_verified_app(&receipt, &[bin_bytes.as_slice(), spec_bytes], false, false)
+        .unwrap();
+    receipt_id
+}
+
+// ---------------------------------------------------------------------------
+// 1. Existing layout & zstd/scrubbing/tamper baseline tests (backward compat)
+// ---------------------------------------------------------------------------
 
 #[test]
 fn telemetry_layout_rejects_cas_overlap_and_symlinks() {
@@ -94,7 +353,10 @@ fn telemetry_zstd_metrics_diffs_replays_scrubbing_and_tamper_detection() {
     ];
     layout.write_metrics_ndjson(&metrics).unwrap();
     let raw_metrics = fs::read(layout.metrics_path()).unwrap();
-    assert!(is_zstd_bytes(&raw_metrics), "metrics.zst must be zstd-compressed");
+    assert!(
+        is_zstd_bytes(&raw_metrics),
+        "metrics.zst must be zstd-compressed"
+    );
     let parsed_metrics = layout.read_metrics_ndjson().unwrap();
     assert_eq!(parsed_metrics.len(), 2);
     assert_eq!(parsed_metrics[0].req_str("handler").unwrap(), "transfer");
@@ -106,7 +368,9 @@ fn telemetry_zstd_metrics_diffs_replays_scrubbing_and_tamper_detection() {
         ("secret_key", JsonValue::from("leak_me_not")),
     ])];
     layout.write_shadow_diffs_ndjson(&diffs).unwrap();
-    assert!(is_zstd_bytes(&fs::read(layout.shadow_diffs_path()).unwrap()));
+    assert!(is_zstd_bytes(
+        &fs::read(layout.shadow_diffs_path()).unwrap()
+    ));
     assert_eq!(layout.read_shadow_diffs_ndjson().unwrap().len(), 1);
 
     // 3. Content-addressed replay slice verifies SHA-256 and catches 1-byte tamper!
@@ -144,7 +408,7 @@ fn telemetry_zstd_metrics_diffs_replays_scrubbing_and_tamper_detection() {
     run_obs(&["diffs", "--telemetry-dir", tel_str, "--json"]).unwrap();
     run_obs(&["replay", &dig_hex, "--telemetry-dir", tel_str, "--json"]).unwrap();
 
-    // `obs feed --out <dir>` writes scrubbed `feed.json` (secrets redacted!).
+    // `obs feed --out <dir>` writes scrubbed `obs_feed.json` (secrets redacted!).
     let feed_out = dir.join("feed_export");
     run_obs(&[
         "feed",
@@ -180,6 +444,1305 @@ fn telemetry_zstd_metrics_diffs_replays_scrubbing_and_tamper_detection() {
         ])
         .is_err()
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// 2. Real zstd & plain NDJSON roundtrip + `wrela obs top` p50/p95/p99 + CostBound headroom
+// ---------------------------------------------------------------------------
+
+#[test]
+fn obs_top_exact_percentiles_fsync_cost_bound_headroom_effects_and_plain_zstd() {
+    let dir = temp_dir("obs_top_math");
+    let cas_root = dir.join(".cas");
+    fs::create_dir_all(&cas_root).unwrap();
+    let tel_dir = dir.join("telemetry");
+    let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
+
+    // Write run manifest with default CostBound (`alu=100, mem=40, branch=20, mul_div=0` => total=160).
+    layout
+        .write_run_manifest(
+            "run_top_1",
+            &JsonValue::object(vec![
+                ("run_id", JsonValue::from("run_top_1")),
+                ("spec", JsonValue::from("vault_v2")),
+                ("started_unix_secs", JsonValue::Uint(1_700_000_000)),
+                (
+                    "cost_bound",
+                    JsonValue::object(vec![
+                        ("alu", JsonValue::Uint(100)),
+                        ("mem", JsonValue::Uint(40)),
+                        ("branch", JsonValue::Uint(20)),
+                        ("mul_div", JsonValue::Uint(0)),
+                    ]),
+                ),
+            ]),
+        )
+        .unwrap();
+
+    // Build 100 exact samples for `transfer` (latencies 1..=100us, fsync 10..=1000us, 80 ok / 20 reject,
+    // 2 effects per ok = 160 effects, max CostVec = {alu: 25, mem: 20, branch: 5, mul_div: 0} => total 50 vs 160)
+    // and 4 samples for `withdraw` exceeding budget (alu=120 > 100).
+    let mut records = Vec::with_capacity(104);
+    for i in 1u64..=100 {
+        let is_ok = i <= 80;
+        records.push(JsonValue::object(vec![
+            ("run_id", JsonValue::from("run_top_1")),
+            ("handler", JsonValue::from("transfer")),
+            ("status", JsonValue::from(if is_ok { "ok" } else { "reject" })),
+            ("latency_us", JsonValue::Uint(i)),
+            ("fsync_us", JsonValue::Uint(i * 10)),
+            ("effects", JsonValue::Uint(if is_ok { 2 } else { 0 })),
+            (
+                "cost_vec",
+                JsonValue::object(vec![
+                    ("alu", JsonValue::Uint(if i == 100 { 25 } else { 15 })),
+                    ("mem", JsonValue::Uint(if i == 100 { 20 } else { 10 })),
+                    ("branch", JsonValue::Uint(if i == 100 { 5 } else { 4 })),
+                    ("mul_div", JsonValue::Uint(0)),
+                ]),
+            ),
+        ]));
+    }
+    for lat in [200u64, 300, 400, 500] {
+        records.push(JsonValue::object(vec![
+            ("run_id", JsonValue::from("run_top_1")),
+            ("handler", JsonValue::from("withdraw")),
+            ("status", JsonValue::from("ok")),
+            ("latency_us", JsonValue::Uint(lat)),
+            ("fsync_us", JsonValue::Uint(50)),
+            ("effects", JsonValue::Uint(1)),
+            (
+                "cost_vec",
+                JsonValue::object(vec![
+                    ("alu", JsonValue::Uint(120)),
+                    ("mem", JsonValue::Uint(10)),
+                    ("branch", JsonValue::Uint(4)),
+                    ("mul_div", JsonValue::Uint(0)),
+                ]),
+            ),
+            (
+                "cost_bound",
+                JsonValue::object(vec![
+                    ("alu", JsonValue::Uint(100)),
+                    ("mem", JsonValue::Uint(40)),
+                    ("branch", JsonValue::Uint(20)),
+                    ("mul_div", JsonValue::Uint(0)),
+                ]),
+            ),
+        ]));
+    }
+
+    // Write real zstd-compressed metrics.zst and confirm magic header!
+    layout.write_metrics_ndjson(&records).unwrap();
+    let zst_bytes = fs::read(layout.metrics_path()).unwrap();
+    assert!(is_zstd_bytes(&zst_bytes));
+
+    let retention = TelemetryRetentionConfig {
+        retention_secs: 3600,
+        max_size_bytes: 1_048_576,
+    };
+    let report = compute_top_report(&layout, retention).unwrap();
+    assert_eq!(report.metric_record_count, 104);
+    assert_eq!(report.handlers.len(), 2);
+
+    let tr = report
+        .handlers
+        .iter()
+        .find(|h| h.handler == "transfer")
+        .unwrap();
+    assert_eq!(tr.ok_count, 80);
+    assert_eq!(tr.reject_count, 20);
+    assert_eq!(tr.total_events, 100);
+    assert_eq!(tr.acceptance_rate_bps, 8_000); // 80.00%
+    assert_eq!(tr.latency.p50_us, 50);
+    assert_eq!(tr.latency.p95_us, 95);
+    assert_eq!(tr.latency.p99_us, 99);
+    assert_eq!(tr.latency.min_us, 1);
+    assert_eq!(tr.latency.max_us, 100);
+    assert_eq!(tr.fsync.p50_us, 500);
+    assert_eq!(tr.fsync.p95_us, 950);
+    assert_eq!(tr.fsync.p99_us, 990);
+    assert_eq!(tr.total_effects, 160);
+    assert_eq!(tr.effects_per_1000_events, 1600);
+    assert_eq!(tr.effects_per_1000_ok, 2000);
+    // CostVec max = (25, 20, 5, 0) total=50 vs bound (100, 40, 20, 0) total=160
+    // Total headroom = (160 - 50) * 10000 / 160 = 6875 bps (68.75%)
+    // Per-axis: alu=(100-25)/100=7500, mem=(40-20)/40=5000, branch=(20-5)/20=7500 -> min_axis=5000 (50.00%)
+    assert!(tr.cost_headroom.has_bound);
+    assert!(!tr.cost_headroom.budget_exceeded);
+    assert_eq!(tr.cost_headroom.observed_max_total, 50);
+    assert_eq!(tr.cost_headroom.bound_total, 160);
+    assert_eq!(tr.cost_headroom.total_headroom_bps, 6875);
+    assert_eq!(tr.cost_headroom.alu_headroom_bps, Some(7500));
+    assert_eq!(tr.cost_headroom.mem_headroom_bps, Some(5000));
+    assert_eq!(tr.cost_headroom.branch_headroom_bps, Some(7500));
+    assert_eq!(tr.cost_headroom.min_axis_headroom_bps, 5000);
+
+    let wd = report
+        .handlers
+        .iter()
+        .find(|h| h.handler == "withdraw")
+        .unwrap();
+    assert_eq!(wd.ok_count, 4);
+    assert_eq!(wd.latency.p50_us, 300);
+    assert_eq!(wd.latency.p99_us, 500);
+    assert!(wd.cost_headroom.budget_exceeded);
+    assert_eq!(wd.cost_headroom.alu_headroom_bps, Some(0));
+    assert_eq!(wd.cost_headroom.min_axis_headroom_bps, 0);
+    // Global TOTAL must surface the tightest bounded handler headroom and budget_exceeded!
+    assert!(report.totals.cost_headroom.budget_exceeded);
+    assert_eq!(report.totals.cost_headroom.min_axis_headroom_bps, 0);
+
+    // Disk usage > 0 and <= cap.
+    assert!(report.disk_usage.total_bytes > 0);
+    assert!(report.disk_usage.total_bytes < retention.max_size_bytes);
+
+    // Table & JSON formatting sanity checks.
+    let table = report.format_table();
+    assert!(table.contains("HANDLER"));
+    assert!(table.contains("transfer"));
+    assert!(table.contains("68.75%"));
+    assert!(table.contains("TOTAL"));
+    let json_val = report.to_json();
+    assert_eq!(json_val.req_str("command").unwrap(), "top");
+    assert_eq!(json_val.req_array("handlers").unwrap().len(), 2);
+
+    // Now overwrite `metrics.zst` with PLAIN uncompressed NDJSON and verify transparent read yields identical report!
+    let mut plain = String::new();
+    for rec in &records {
+        plain.push_str(&rec.to_canonical_string());
+        plain.push('\n');
+    }
+    fs::write(layout.metrics_path(), plain.as_bytes()).unwrap();
+    assert!(!is_zstd_bytes(&fs::read(layout.metrics_path()).unwrap()));
+    let plain_report = compute_top_report(&layout, retention).unwrap();
+    assert_eq!(plain_report.handlers, report.handlers);
+    assert_eq!(plain_report.totals, report.totals);
+
+    // Corrupt zstd stream (magic header + garbage) must fail closed!
+    fs::write(layout.metrics_path(), [0x28, 0xB5, 0x2F, 0xFD, 0x00, 0xFF]).unwrap();
+    assert!(layout.read_metrics_ndjson().is_err());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// 3. `TelemetryRetentionConfig` TTL + max_size_bytes pruning utility (`wrela obs prune`)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn telemetry_retention_prunes_by_ttl_and_max_size_bytes() {
+    let dir = temp_dir("retention_prune");
+    let cas_root = dir.join(".cas");
+    fs::create_dir_all(&cas_root).unwrap();
+    let tel_dir = dir.join("telemetry");
+    let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
+
+    let now: u64 = 1_700_010_000;
+    // Write 1 expired run (age 10_000s) and 2 fresh runs (ages 500s and 100s).
+    for (id, ts) in [
+        ("run_old", now - 10_000),
+        ("run_mid", now - 500),
+        ("run_new", now - 100),
+    ] {
+        layout
+            .write_run_manifest(
+                id,
+                &JsonValue::object(vec![
+                    ("run_id", JsonValue::from(id)),
+                    ("started_unix_secs", JsonValue::Uint(ts)),
+                    ("padding", JsonValue::Str("x".repeat(400))),
+                ]),
+            )
+            .unwrap();
+    }
+
+    // Write 1 expired replay and 2 fresh replays.
+    let old_replay = layout
+        .put_replay_slice_json(&JsonValue::object(vec![
+            ("captured_unix_secs", JsonValue::Uint(now - 9_000)),
+            ("seed", JsonValue::Uint(10)),
+            ("payload", JsonValue::Str("a".repeat(300))),
+        ]))
+        .unwrap();
+    let mid_replay = layout
+        .put_replay_slice_json(&JsonValue::object(vec![
+            ("captured_unix_secs", JsonValue::Uint(now - 400)),
+            ("seed", JsonValue::Uint(11)),
+            ("payload", JsonValue::Str("b".repeat(300))),
+        ]))
+        .unwrap();
+    let new_replay = layout
+        .put_replay_slice_json(&JsonValue::object(vec![
+            ("captured_unix_secs", JsonValue::Uint(now - 50)),
+            ("seed", JsonValue::Uint(12)),
+            ("payload", JsonValue::Str("c".repeat(300))),
+        ]))
+        .unwrap();
+
+    // Write metrics.zst with 2 expired records and 3 fresh records.
+    let metrics = vec![
+        JsonValue::object(vec![
+            ("handler", JsonValue::from("op")),
+            ("timestamp_secs", JsonValue::Uint(now - 8_000)),
+            ("latency_us", JsonValue::Uint(10)),
+        ]),
+        JsonValue::object(vec![
+            ("handler", JsonValue::from("op")),
+            ("timestamp_secs", JsonValue::Uint(now - 7_500)),
+            ("latency_us", JsonValue::Uint(12)),
+        ]),
+        JsonValue::object(vec![
+            ("handler", JsonValue::from("op")),
+            ("timestamp_secs", JsonValue::Uint(now - 300)),
+            ("latency_us", JsonValue::Uint(15)),
+        ]),
+        JsonValue::object(vec![
+            ("handler", JsonValue::from("op")),
+            ("timestamp_secs", JsonValue::Uint(now - 200)),
+            ("latency_us", JsonValue::Uint(16)),
+        ]),
+        JsonValue::object(vec![
+            ("handler", JsonValue::from("op")),
+            ("timestamp_secs", JsonValue::Uint(now - 100)),
+            ("latency_us", JsonValue::Uint(17)),
+        ]),
+    ];
+    layout.write_metrics_ndjson(&metrics).unwrap();
+
+    // Dry-run TTL prune (retention = 3600s) must report removals without mutating disk!
+    let ttl_cfg = TelemetryRetentionConfig {
+        retention_secs: 3600,
+        max_size_bytes: 10 * 1024 * 1024,
+    };
+    let dry = layout.prune(ttl_cfg, now, true).unwrap();
+    assert!(dry.dry_run);
+    assert_eq!(dry.files_removed, 2); // run_old + old_replay
+    assert_eq!(dry.records_pruned, 2);
+    assert_eq!(layout.list_run_manifests().unwrap().len(), 3);
+    assert_eq!(layout.list_replay_digests().unwrap().len(), 3);
+
+    // Real TTL prune removes expired files & records while keeping fresh ones.
+    let real_ttl = layout.prune(ttl_cfg, now, false).unwrap();
+    assert_eq!(real_ttl.files_removed, 2);
+    assert_eq!(real_ttl.records_pruned, 2);
+    assert!(real_ttl.within_cap);
+    assert!(layout.get_replay_slice(old_replay).is_err());
+    assert!(layout.get_replay_slice(mid_replay).is_ok());
+    assert!(layout.get_replay_slice(new_replay).is_ok());
+    assert_eq!(layout.read_metrics_ndjson().unwrap().len(), 3);
+    assert_eq!(layout.list_run_manifests().unwrap().len(), 2);
+
+    // Phase 2: Tight `max_size_bytes` cap evicts oldest surviving files until within cap!
+    let cap_cfg = TelemetryRetentionConfig {
+        retention_secs: 3600,
+        max_size_bytes: 600,
+    };
+    let capped = layout.prune(cap_cfg, now, false).unwrap();
+    assert!(capped.within_cap);
+    assert!(capped.bytes_after <= 600);
+    assert!(capped.bytes_reclaimed > 0);
+    assert!(layout.disk_usage().unwrap().total_bytes <= 600);
+
+    // CLI `wrela obs prune --dry-run --json` dispatch works cleanly.
+    let cas = CasStore::new(&cas_root);
+    let args: Vec<String> = [
+        "prune",
+        "--retention-secs",
+        "7d",
+        "--max-size-bytes",
+        "2GiB",
+        "--dry-run",
+        "--telemetry-dir",
+        tel_dir.to_str().unwrap(),
+        "--json",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    run_obs_subcommand(&args, &dir, &cas).unwrap();
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// 4. `wrela obs diffs` & `cmd_diff_shadow` scorecard across ALL divergence axes
+// ---------------------------------------------------------------------------
+
+#[test]
+fn obs_diffs_and_diff_shadow_scorecard_covers_decision_effect_order_state_latency_cost_critic() {
+    let dir = temp_dir("shadow_scorecard");
+    let cas_root = dir.join(".cas");
+    fs::create_dir_all(&cas_root).unwrap();
+    let tel_dir = dir.join("telemetry");
+    let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
+
+    let diff_records = vec![
+        // Event 0: Exact semantic match, EXCEPT secret field in state differs (MUST NOT count as public state divergence!),
+        // shadow is faster (-20us), strictly dominates CostVec, and wins [CRITIC] (+150).
+        JsonValue::object(vec![
+            ("event_seq", JsonValue::Uint(0)),
+            ("primary_id", JsonValue::from("vault_v1")),
+            ("shadow_id", JsonValue::from("vault_v2")),
+            ("primary_status", JsonValue::from("ok")),
+            ("shadow_status", JsonValue::from("ok")),
+            ("primary_reply", JsonValue::Uint(150)),
+            ("shadow_reply", JsonValue::Uint(150)),
+            (
+                "primary_effects",
+                JsonValue::Array(vec![
+                    JsonValue::object(vec![
+                        ("tag", JsonValue::Uint(0)),
+                        ("arg0", JsonValue::Uint(1)),
+                        ("arg1", JsonValue::Uint(50)),
+                        ("arg2", JsonValue::Uint(150)),
+                    ]),
+                    JsonValue::object(vec![
+                        ("tag", JsonValue::Uint(1)),
+                        ("arg0", JsonValue::Uint(9)),
+                        ("arg1", JsonValue::Uint(0)),
+                        ("arg2", JsonValue::Uint(0)),
+                    ]),
+                ]),
+            ),
+            (
+                "shadow_effects",
+                JsonValue::Array(vec![
+                    JsonValue::object(vec![
+                        ("tag", JsonValue::Uint(0)),
+                        ("arg0", JsonValue::Uint(1)),
+                        ("arg1", JsonValue::Uint(50)),
+                        ("arg2", JsonValue::Uint(150)),
+                    ]),
+                    JsonValue::object(vec![
+                        ("tag", JsonValue::Uint(1)),
+                        ("arg0", JsonValue::Uint(9)),
+                        ("arg1", JsonValue::Uint(0)),
+                        ("arg2", JsonValue::Uint(0)),
+                    ]),
+                ]),
+            ),
+            (
+                "primary_state",
+                JsonValue::object(vec![
+                    ("bal", JsonValue::Uint(150)),
+                    ("secret_nonce", JsonValue::from("nonce_primary_secret")),
+                    (
+                        "bid",
+                        JsonValue::object(vec![
+                            ("grade", JsonValue::from("secret")),
+                            ("value", JsonValue::Uint(999)),
+                        ]),
+                    ),
+                ]),
+            ),
+            (
+                "shadow_state",
+                JsonValue::object(vec![
+                    ("bal", JsonValue::Uint(150)),
+                    ("secret_nonce", JsonValue::from("nonce_shadow_different")),
+                    (
+                        "bid",
+                        JsonValue::object(vec![
+                            ("grade", JsonValue::from("secret")),
+                            ("value", JsonValue::Uint(111)),
+                        ]),
+                    ),
+                ]),
+            ),
+            ("primary_latency_us", JsonValue::Uint(100)),
+            ("shadow_latency_us", JsonValue::Uint(80)),
+            (
+                "primary_cost",
+                JsonValue::object(vec![
+                    ("alu", JsonValue::Uint(40)),
+                    ("mem", JsonValue::Uint(20)),
+                    ("branch", JsonValue::Uint(10)),
+                    ("mul_div", JsonValue::Uint(2)),
+                ]),
+            ),
+            (
+                "shadow_cost",
+                JsonValue::object(vec![
+                    ("alu", JsonValue::Uint(30)),
+                    ("mem", JsonValue::Uint(16)),
+                    ("branch", JsonValue::Uint(8)),
+                    ("mul_div", JsonValue::Uint(2)),
+                ]),
+            ),
+            ("primary_critic_score", JsonValue::Int(700)),
+            ("shadow_critic_score", JsonValue::Int(850)),
+        ]),
+        // Event 1: Effect ORDER-ONLY swap (`[tag0, tag1]` vs `[tag1, tag0]`) — catches exact_effect_order violation!
+        JsonValue::object(vec![
+            ("event_seq", JsonValue::Uint(1)),
+            ("primary_id", JsonValue::from("vault_v1")),
+            ("shadow_id", JsonValue::from("vault_v2")),
+            ("primary_status", JsonValue::from("ok")),
+            ("shadow_status", JsonValue::from("ok")),
+            ("primary_reply", JsonValue::Uint(200)),
+            ("shadow_reply", JsonValue::Uint(200)),
+            (
+                "primary_effects",
+                JsonValue::Array(vec![
+                    JsonValue::object(vec![
+                        ("tag", JsonValue::Uint(0)),
+                        ("arg0", JsonValue::Uint(1)),
+                        ("arg1", JsonValue::Uint(2)),
+                        ("arg2", JsonValue::Uint(3)),
+                    ]),
+                    JsonValue::object(vec![
+                        ("tag", JsonValue::Uint(1)),
+                        ("arg0", JsonValue::Uint(4)),
+                        ("arg1", JsonValue::Uint(5)),
+                        ("arg2", JsonValue::Uint(6)),
+                    ]),
+                ]),
+            ),
+            (
+                "shadow_effects",
+                JsonValue::Array(vec![
+                    JsonValue::object(vec![
+                        ("tag", JsonValue::Uint(1)),
+                        ("arg0", JsonValue::Uint(4)),
+                        ("arg1", JsonValue::Uint(5)),
+                        ("arg2", JsonValue::Uint(6)),
+                    ]),
+                    JsonValue::object(vec![
+                        ("tag", JsonValue::Uint(0)),
+                        ("arg0", JsonValue::Uint(1)),
+                        ("arg1", JsonValue::Uint(2)),
+                        ("arg2", JsonValue::Uint(3)),
+                    ]),
+                ]),
+            ),
+            ("primary_state", JsonValue::Array(vec![JsonValue::Uint(200)])),
+            ("shadow_state", JsonValue::Array(vec![JsonValue::Uint(200)])),
+            ("primary_latency_us", JsonValue::Uint(120)),
+            ("shadow_latency_us", JsonValue::Uint(90)),
+            (
+                "primary_cost",
+                JsonValue::object(vec![
+                    ("alu", JsonValue::Uint(40)),
+                    ("mem", JsonValue::Uint(20)),
+                    ("branch", JsonValue::Uint(10)),
+                    ("mul_div", JsonValue::Uint(2)),
+                ]),
+            ),
+            (
+                "shadow_cost",
+                JsonValue::object(vec![
+                    ("alu", JsonValue::Uint(30)),
+                    ("mem", JsonValue::Uint(16)),
+                    ("branch", JsonValue::Uint(8)),
+                    ("mul_div", JsonValue::Uint(2)),
+                ]),
+            ),
+            ("primary_critic_score", JsonValue::Int(750)),
+            ("shadow_critic_score", JsonValue::Int(800)),
+        ]),
+        // Event 2: Decision divergence (`reject` vs `ok`), reply divergence, effect divergence, AND public state divergence!
+        JsonValue::object(vec![
+            ("event_seq", JsonValue::Uint(2)),
+            ("primary_id", JsonValue::from("vault_v1")),
+            ("shadow_id", JsonValue::from("vault_v2")),
+            ("primary_status", JsonValue::from("reject")),
+            ("shadow_status", JsonValue::from("ok")),
+            ("primary_reply", JsonValue::Uint(0)),
+            ("shadow_reply", JsonValue::Uint(0)),
+            ("primary_effects", JsonValue::Array(vec![])),
+            (
+                "shadow_effects",
+                JsonValue::Array(vec![JsonValue::object(vec![
+                    ("tag", JsonValue::Uint(0)),
+                    ("arg0", JsonValue::Uint(2)),
+                    ("arg1", JsonValue::Uint(150)),
+                    ("arg2", JsonValue::Uint(0)),
+                ])]),
+            ),
+            ("primary_state", JsonValue::Array(vec![JsonValue::Uint(150)])),
+            ("shadow_state", JsonValue::Array(vec![JsonValue::Uint(0)])),
+            ("primary_latency_us", JsonValue::Uint(200)),
+            ("shadow_latency_us", JsonValue::Uint(150)),
+            (
+                "primary_cost",
+                JsonValue::object(vec![
+                    ("alu", JsonValue::Uint(40)),
+                    ("mem", JsonValue::Uint(20)),
+                    ("branch", JsonValue::Uint(10)),
+                    ("mul_div", JsonValue::Uint(2)),
+                ]),
+            ),
+            (
+                "shadow_cost",
+                JsonValue::object(vec![
+                    ("alu", JsonValue::Uint(30)),
+                    ("mem", JsonValue::Uint(16)),
+                    ("branch", JsonValue::Uint(8)),
+                    ("mul_div", JsonValue::Uint(2)),
+                ]),
+            ),
+            ("primary_critic_score", JsonValue::Int(600)),
+            ("shadow_critic_score", JsonValue::Int(900)),
+        ]),
+        // Event 3: Reply-only divergence (`100` vs `101`) with `primary_ok_shadow_reject` on a second shadow `vault_v3`.
+        JsonValue::object(vec![
+            ("event_seq", JsonValue::Uint(3)),
+            ("primary_id", JsonValue::from("vault_v1")),
+            ("shadow_id", JsonValue::from("vault_v3")),
+            ("primary_status", JsonValue::from("ok")),
+            ("shadow_status", JsonValue::from("reject")),
+            ("primary_reply", JsonValue::Uint(100)),
+            ("shadow_reply", JsonValue::Uint(101)),
+            ("primary_latency_us", JsonValue::Uint(100)),
+            ("shadow_latency_us", JsonValue::Uint(250)),
+            ("primary_critic_score", JsonValue::Int(800)),
+            ("shadow_critic_score", JsonValue::Int(500)),
+        ]),
+    ];
+
+    layout.write_shadow_diffs_ndjson(&diff_records).unwrap();
+    assert!(is_zstd_bytes(
+        &fs::read(layout.shadow_diffs_path()).unwrap()
+    ));
+
+    let loaded = layout.read_shadow_diffs_ndjson().unwrap();
+    let sc = build_shadow_scorecard(&loaded, None).unwrap();
+    assert_eq!(sc.total_events_compared, 4);
+    assert_eq!(sc.total_divergent_events, 3);
+    assert_eq!(sc.decision_divergences, 2);
+    assert_eq!(sc.reply_divergences, 1);
+    assert_eq!(sc.effect_sequence_divergences, 2);
+    assert_eq!(sc.effect_order_only_divergences, 1);
+    assert_eq!(sc.state_divergences, 1);
+    assert_eq!(sc.shadows.len(), 2);
+
+    let v2 = sc
+        .shadows
+        .iter()
+        .find(|s| s.shadow_id == "vault_v2")
+        .unwrap();
+    assert_eq!(v2.total_events_compared, 3);
+    assert_eq!(v2.matching_events, 1); // Event 0 matched after secret scrubbing!
+    assert_eq!(v2.divergent_events, 2);
+    assert_eq!(v2.decision_divergences, 1);
+    assert_eq!(v2.primary_reject_shadow_ok, 1);
+    assert_eq!(v2.primary_ok_shadow_reject, 0);
+    assert_eq!(v2.effect_sequence_divergences, 2);
+    assert_eq!(v2.effect_order_only_divergences, 1);
+    assert_eq!(v2.state_divergences, 1);
+    // Latencies: primary [100, 120, 200] (p50=120, p99=200), shadow [80, 90, 150] (p50=90, p99=150)
+    assert_eq!(v2.latency.primary_p50_us, 120);
+    assert_eq!(v2.latency.shadow_p50_us, 90);
+    assert_eq!(v2.latency.delta_p50_us, -30);
+    assert_eq!(v2.latency.primary_p99_us, 200);
+    assert_eq!(v2.latency.shadow_p99_us, 150);
+    assert_eq!(v2.latency.delta_p99_us, -50);
+    // CostVec: primary (40,20,10,2=72) vs shadow (30,16,8,2=56) -> delta=-16, shadow_dominates!
+    assert_eq!(v2.cost.delta_avg_alu, -10);
+    assert_eq!(v2.cost.delta_avg_mem, -4);
+    assert_eq!(v2.cost.delta_avg_branch, -2);
+    assert_eq!(v2.cost.delta_avg_mul_div, 0);
+    assert_eq!(v2.cost.delta_avg_total, -16);
+    assert_eq!(v2.cost.dominance, "shadow_dominates");
+    // [CRITIC]: primary mean (700+750+600)/3=683, shadow mean (850+800+900)/3=850 -> shadow_better, 3 wins!
+    assert_eq!(v2.critic.samples, 3);
+    assert_eq!(v2.critic.primary_mean, 683);
+    assert_eq!(v2.critic.shadow_mean, 850);
+    assert_eq!(v2.critic.delta_mean, 167);
+    assert_eq!(v2.critic.shadow_wins, 3);
+    assert_eq!(v2.critic.primary_wins, 0);
+    assert_eq!(v2.critic.verdict, "shadow_better");
+
+    // Verify secrets never leak into scorecard JSON!
+    let sc_json = sc.to_json();
+    let sc_str = sc_json.to_pretty_string();
+    assert!(!sc_str.contains("nonce_primary_secret"));
+    assert!(!sc_str.contains("nonce_shadow_different"));
+    verify_no_unredacted_secrets(&sc_json).unwrap();
+
+    // Verify human-readable table includes all scorecard axes.
+    let table = sc.format_table();
+    assert!(table.contains("vault_v2"));
+    assert!(table.contains("shadow_dominates"));
+    assert!(table.contains("[CRITIC]"));
+    assert!(table.contains("shadow_better"));
+
+    // Verify `cmd_diff_shadow` works both in offline telemetry mode and two-run comparison mode!
+    let cas = CasStore::new(&cas_root);
+    let tel_str = tel_dir.to_str().unwrap();
+    cmd_diff_shadow(
+        &[
+            "--telemetry-dir".into(),
+            tel_str.into(),
+            "--shadow".into(),
+            "vault_v2".into(),
+            "--json".into(),
+        ],
+        &dir,
+        &cas,
+    )
+    .unwrap();
+
+    // Compare two separate telemetry runs (`run_a` vs `run_b`) AND two captured NDJSON files.
+    let run_a = TelemetryLayout::validated(dir.join("run_a"), &cas_root).unwrap();
+    let run_b = TelemetryLayout::validated(dir.join("run_b"), &cas_root).unwrap();
+    run_a
+        .write_metrics_ndjson(&[
+            JsonValue::object(vec![
+                ("event_seq", JsonValue::Uint(0)),
+                ("status", JsonValue::from("ok")),
+                ("reply", JsonValue::Uint(10)),
+                ("latency_us", JsonValue::Uint(50)),
+                ("critic_score", JsonValue::Int(100)),
+            ]),
+            JsonValue::object(vec![
+                ("event_seq", JsonValue::Uint(1)),
+                ("status", JsonValue::from("reject")),
+                ("reply", JsonValue::Uint(0)),
+                ("latency_us", JsonValue::Uint(60)),
+                ("critic_score", JsonValue::Int(80)),
+            ]),
+        ])
+        .unwrap();
+    run_b
+        .write_metrics_ndjson(&[
+            JsonValue::object(vec![
+                ("event_seq", JsonValue::Uint(0)),
+                ("status", JsonValue::from("ok")),
+                ("reply", JsonValue::Uint(10)),
+                ("latency_us", JsonValue::Uint(40)),
+                ("critic_score", JsonValue::Int(120)),
+            ]),
+            JsonValue::object(vec![
+                ("event_seq", JsonValue::Uint(1)),
+                ("status", JsonValue::from("ok")),
+                ("reply", JsonValue::Uint(5)),
+                ("latency_us", JsonValue::Uint(45)),
+                ("critic_score", JsonValue::Int(140)),
+            ]),
+        ])
+        .unwrap();
+    let run_sc = compare_telemetry_runs(&run_a, &run_b).unwrap();
+    assert_eq!(run_sc.total_events_compared, 2);
+    assert_eq!(run_sc.decision_divergences, 1);
+    assert_eq!(run_sc.reply_divergences, 1);
+    assert_eq!(run_sc.shadows[0].critic.verdict, "shadow_better");
+
+    let file_sc =
+        compare_captured_files(&run_a.metrics_path(), &run_b.metrics_path()).unwrap();
+    assert_eq!(file_sc.decision_divergences, 1);
+
+    cmd_diff_shadow(
+        &[
+            "--primary-run".into(),
+            run_a.root().to_str().unwrap().into(),
+            "--shadow-run".into(),
+            run_b.root().to_str().unwrap().into(),
+            "--json".into(),
+        ],
+        &dir,
+        &cas,
+    )
+    .unwrap();
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// 5. Real RV64IM `qemu-riscv64` deterministic `wrela obs replay` + live `diff-shadow`
+// ---------------------------------------------------------------------------
+
+#[test]
+fn obs_replay_real_rv64im_qemu_deterministic_bugfix_diff_prefix_and_tamper_rejection() {
+    let dir = temp_dir("obs_replay_qemu");
+    let cas_root = dir.join(".cas");
+    let cas = CasStore::new(&cas_root);
+    let tel_dir = dir.join("telemetry");
+    let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
+
+    let repo_root = workspace_root();
+    let kid = kernel_identity_digest(&repo_root).unwrap();
+
+    // Check & admit BOTH real RV64IM verified binaries:
+    //   - vault_v1 (production binary with strict `<` off-by-one bug)
+    //   - vault_v2 (candidate fix allowing full drain `amt <= bal`)
+    let v1_checked = check_bytes(VAULT_V1_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let v2_checked = check_bytes(VAULT_V2_SPEC.as_bytes(), DEFAULTS).unwrap();
+    assert_ne!(v1_checked.behavior_id, v2_checked.behavior_id);
+
+    let v1_words = vault_words(true);
+    let v2_words = vault_words(false);
+    let v1_receipt = admit_binary(
+        &cas,
+        &v1_checked,
+        VAULT_V1_SPEC.as_bytes(),
+        &v1_words,
+        kid,
+        CostVec {
+            alu: 24,
+            mem: 10,
+            branch: 4,
+            mul_div: 0,
+        },
+    );
+    let _v2_receipt = admit_binary(
+        &cas,
+        &v2_checked,
+        VAULT_V2_SPEC.as_bytes(),
+        &v2_words,
+        kid,
+        CostVec {
+            alu: 20,
+            mem: 10,
+            branch: 4,
+            mul_div: 0,
+        },
+    );
+
+    // Write draft `vault_v2.wrela` on disk for `--spec <alt.wrela>` testing.
+    let v2_spec_path = dir.join("vault_v2.wrela");
+    fs::write(&v2_spec_path, VAULT_V2_SPEC).unwrap();
+
+    // Store content-addressed production incident replay slice at `replays/<sha256>.json`:
+    //   pre_state = [100]
+    //   event 0: deposit(50)  -> ok, reply=150, post_state=[150], effect audit(1, 50, 150)
+    //   event 1: withdraw(150)-> production vault_v1 REJECTS (off-by-one bug!), post_state=[150]
+    let incident_slice = JsonValue::object(vec![
+        ("schema_version", JsonValue::Uint(1)),
+        ("spec_name", JsonValue::from("vault_v1")),
+        (
+            "behavior_id",
+            JsonValue::Str(v1_checked.behavior_id.to_hex()),
+        ),
+        ("receipt_id", JsonValue::Str(v1_receipt.to_hex())),
+        ("kernel_id", JsonValue::Str(kid.to_hex())),
+        ("entropy_seed", JsonValue::Uint(777)),
+        ("pre_state", JsonValue::Array(vec![JsonValue::Uint(100)])),
+        ("max_effects", JsonValue::Uint(2)),
+        (
+            "events",
+            JsonValue::Array(vec![
+                JsonValue::object(vec![
+                    ("handler", JsonValue::from("deposit")),
+                    ("args", JsonValue::Array(vec![JsonValue::Uint(50)])),
+                    (
+                        "recorded",
+                        JsonValue::object(vec![
+                            ("status", JsonValue::Uint(0)),
+                            ("reply", JsonValue::Uint(150)),
+                            (
+                                "post_state",
+                                JsonValue::Array(vec![JsonValue::Uint(150)]),
+                            ),
+                            (
+                                "effects",
+                                JsonValue::Array(vec![JsonValue::object(vec![
+                                    ("tag", JsonValue::Uint(0)),
+                                    ("arg0", JsonValue::Uint(1)),
+                                    ("arg1", JsonValue::Uint(50)),
+                                    ("arg2", JsonValue::Uint(150)),
+                                ])]),
+                            ),
+                        ]),
+                    ),
+                ]),
+                JsonValue::object(vec![
+                    ("handler", JsonValue::from("withdraw")),
+                    ("args", JsonValue::Array(vec![JsonValue::Uint(150)])),
+                    (
+                        "recorded",
+                        JsonValue::object(vec![
+                            ("status", JsonValue::Uint(1)),
+                            ("reply", JsonValue::Uint(0)),
+                            (
+                                "post_state",
+                                JsonValue::Array(vec![JsonValue::Uint(150)]),
+                            ),
+                            ("effects", JsonValue::Array(vec![])),
+                        ]),
+                    ),
+                ]),
+            ]),
+        ),
+        (
+            "expected_final_state",
+            JsonValue::Array(vec![JsonValue::Uint(150)]),
+        ),
+    ]);
+
+    let slice_digest = layout.put_replay_slice_json(&incident_slice).unwrap();
+    let json_path = layout.replay_json_path(slice_digest);
+    assert!(json_path.is_file(), "replays/<sha256>.json must exist");
+
+    // 1. Replay by UNIQUE PREFIX (`12` hex chars) twice -> bit-exact deterministic replay_digest!
+    let full_hex = slice_digest.to_hex();
+    let prefix = &full_hex[..12];
+
+    let rep1 = replay_slice(
+        &layout,
+        prefix,
+        &repo_root,
+        &cas,
+        &ReplayOptions::default(),
+    )
+    .unwrap();
+    let rep2 = replay_slice(
+        &layout,
+        &full_hex,
+        &repo_root,
+        &cas,
+        &ReplayOptions::default(),
+    )
+    .unwrap();
+
+    assert!(rep1.verified_sha256);
+    assert_eq!(rep1.slice_digest, slice_digest);
+    let orig1 = rep1.original_run.as_ref().unwrap();
+    let orig2 = rep2.original_run.as_ref().unwrap();
+    assert_eq!(orig1.replay_digest, orig2.replay_digest);
+    assert_eq!(orig1.final_state, vec![150]);
+    assert_eq!(orig1.accepted_count, 1);
+    assert_eq!(orig1.rejected_count, 1);
+    assert_eq!(orig1.effects_count, 1);
+    assert_eq!(orig1.matches_recorded_production, Some(true));
+    assert_eq!(
+        orig1.steps[0].effects,
+        vec![EffectRecord {
+            tag: 0,
+            arg0: 1,
+            arg1: 50,
+            arg2: 150,
+        }]
+    );
+    assert!(orig1.steps[1].effects.is_empty());
+
+    // 2. Side-by-side replay against fixed `--spec vault_v2.wrela` proves bug fix resolves incident!
+    let cmp_rep = replay_slice(
+        &layout,
+        prefix,
+        &repo_root,
+        &cas,
+        &ReplayOptions {
+            spec_path: Some(v2_spec_path.clone()),
+            ..ReplayOptions::default()
+        },
+    )
+    .unwrap();
+    let orig_run = cmp_rep.original_run.as_ref().unwrap();
+    let cand_run = cmp_rep.candidate_run.as_ref().unwrap();
+    let cmp = cmp_rep.comparison.as_ref().unwrap();
+
+    assert_eq!(orig_run.final_state, vec![150]);
+    assert_eq!(cand_run.final_state, vec![0]);
+    assert_eq!(cand_run.accepted_count, 2);
+    assert_eq!(cand_run.rejected_count, 0);
+    assert_eq!(cand_run.effects_count, 2);
+    assert!(!cmp.identical);
+    assert_eq!(cmp.steps_compared, 2);
+    assert_eq!(cmp.decision_diffs, 1);
+    assert_eq!(cmp.effect_diffs, 1);
+    assert_eq!(cmp.state_diffs, 1);
+    assert!(cmp.final_state_diverged);
+    assert_eq!(cmp.step_diffs.len(), 1);
+    assert_eq!(cmp.step_diffs[0].index, 1);
+    assert_eq!(cmp.step_diffs[0].original_status, 1);
+    assert_eq!(cmp.step_diffs[0].candidate_status, 0);
+    assert_eq!(cmp.step_diffs[0].candidate_post_state, vec![0]);
+    assert_eq!(
+        cmp.step_diffs[0].candidate_effects,
+        vec![EffectRecord {
+            tag: 0,
+            arg0: 2,
+            arg1: 150,
+            arg2: 0,
+        }]
+    );
+    assert_ne!(cmp.original_replay_digest, cmp.candidate_replay_digest);
+    assert!(cmp_rep.format_human().contains("diff (original vs candidate)"));
+
+    // 3. CLI `wrela obs replay <prefix> --spec vault_v2.wrela --json` works end-to-end!
+    let cli_args: Vec<String> = [
+        "replay",
+        prefix,
+        "--spec",
+        v2_spec_path.to_str().unwrap(),
+        "--telemetry-dir",
+        tel_dir.to_str().unwrap(),
+        "--json",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    run_obs_subcommand(&cli_args, &repo_root, &cas).unwrap();
+
+    // 4. Live zero-side-effect `compare_live_specs_on_events` AND CLI `cmd_diff_shadow --primary-spec --shadow-spec --events`!
+    let live_events = vec![
+        JsonValue::object(vec![
+            ("handler", JsonValue::from("deposit")),
+            ("args", JsonValue::Array(vec![JsonValue::Uint(50)])),
+        ]),
+        JsonValue::object(vec![
+            ("handler", JsonValue::from("withdraw")),
+            ("args", JsonValue::Array(vec![JsonValue::Uint(150)])),
+        ]),
+    ];
+    let live_sc = compare_live_specs_on_events(
+        &v1_checked,
+        &v2_checked,
+        &cas,
+        kid,
+        &live_events,
+        Some(&[100]),
+        false,
+    )
+    .unwrap();
+    assert_eq!(live_sc.source, "live_verified_binaries");
+    assert_eq!(live_sc.total_events_compared, 2);
+    assert_eq!(live_sc.total_divergent_events, 1);
+    assert_eq!(live_sc.decision_divergences, 1);
+    assert_eq!(live_sc.effect_sequence_divergences, 1);
+    assert_eq!(live_sc.state_divergences, 1);
+    assert_eq!(live_sc.shadows[0].cost.dominance, "shadow_dominates");
+
+    let v1_spec_path = dir.join("vault_v1.wrela");
+    fs::write(&v1_spec_path, VAULT_V1_SPEC).unwrap();
+    let events_file = dir.join("live_events.ndjson");
+    let mut ev_txt = String::new();
+    for ev in &live_events {
+        ev_txt.push_str(&ev.to_canonical_string());
+        ev_txt.push('\n');
+    }
+    fs::write(&events_file, ev_txt).unwrap();
+    cmd_diff_shadow(
+        &[
+            "--primary-spec".into(),
+            v1_spec_path.to_str().unwrap().into(),
+            "--shadow-spec".into(),
+            v2_spec_path.to_str().unwrap().into(),
+            "--events".into(),
+            events_file.to_str().unwrap().into(),
+            "--init-state".into(),
+            "100".into(),
+            "--json".into(),
+        ],
+        &repo_root,
+        &cas,
+    )
+    .unwrap();
+
+    // 5. Prefix validation: too-short prefix rejected, unknown prefix rejected!
+    assert!(
+        replay_slice(&layout, "ab", &repo_root, &cas, &ReplayOptions::default())
+            .unwrap_err()
+            .contains("too short")
+    );
+    assert!(
+        replay_slice(
+            &layout,
+            "deadbeef0000",
+            &repo_root,
+            &cas,
+            &ReplayOptions::default()
+        )
+        .unwrap_err()
+        .contains("no replay slice found")
+    );
+
+    // 6. Corruption rejection: tampering 1 byte in `replays/<sha256>.json` fails closed BEFORE execution!
+    let orig_bytes = fs::read(&json_path).unwrap();
+    let mut tampered = orig_bytes.clone();
+    let last_idx = tampered.len() - 1;
+    tampered[last_idx] = if tampered[last_idx] == b'}' {
+        b' '
+    } else {
+        b'}'
+    };
+    fs::write(&json_path, &tampered).unwrap();
+    let tamper_err =
+        replay_slice(&layout, prefix, &repo_root, &cas, &ReplayOptions::default()).unwrap_err();
+    assert!(
+        tamper_err.contains("corrupt replay slice"),
+        "expected corrupt replay slice error, got: {tamper_err}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// 6. `wrela obs feed`: secret scrubbing verifier, held-out seed isolation, `.cas/` rejection
+// ---------------------------------------------------------------------------
+
+#[test]
+fn obs_feed_scrubbing_held_out_seed_isolation_and_cas_rejection() {
+    let dir = temp_dir("obs_feed_isolation");
+    let cas_root = dir.join(".cas");
+    fs::create_dir_all(&cas_root).unwrap();
+    let cas = CasStore::new(&cas_root);
+    let tel_dir = dir.join("telemetry");
+    let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
+
+    // Clean production diff + replay (containing both secret-named keys AND Core #3 grade="secret" objects!).
+    let clean_diff = JsonValue::object(vec![
+        ("event_seq", JsonValue::Uint(1)),
+        ("primary_status", JsonValue::from("ok")),
+        ("shadow_status", JsonValue::from("reject")),
+        ("entropy_seed", JsonValue::Uint(42)),
+        ("secret_token", JsonValue::from("prod_secret_abc")),
+        (
+            "auction_bid",
+            JsonValue::object(vec![
+                ("grade", JsonValue::from("secret")),
+                ("value", JsonValue::from("classified_bid_9999")),
+            ]),
+        ),
+    ]);
+    let clean_replay_dig = layout
+        .put_replay_slice_json(&JsonValue::object(vec![
+            ("entropy_seed", JsonValue::Uint(42)),
+            ("pre_state", JsonValue::Array(vec![JsonValue::Uint(10)])),
+            ("password", JsonValue::from("p@ssw0rd")),
+        ]))
+        .unwrap();
+    layout
+        .write_shadow_diffs_ndjson(std::slice::from_ref(&clean_diff))
+        .unwrap();
+
+    // 1. Clean export writes `obs_feed.json`, `divergences.ndjson`, `replays.ndjson`, `probe_fixtures.json`,
+    //    tags every slice `held_out_isolated: true`, and redacts every secret!
+    let out_dir = dir.join("export_clean");
+    let rep = export_obs_feed(
+        &layout,
+        &dir,
+        &cas,
+        &FeedExportOptions {
+            out_dir: Some(out_dir.clone()),
+            ..FeedExportOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(rep.held_out_isolated);
+    assert!(rep.scrubbing_verified);
+    assert_eq!(rep.diff_count, 1);
+    assert_eq!(rep.replay_count, 1);
+    assert!(rep.bundle_path.is_file());
+    assert!(rep.divergences_ndjson_path.is_file());
+    assert!(rep.replays_ndjson_path.is_file());
+    assert!(rep.probe_fixtures_path.is_file());
+
+    let bundle_txt = fs::read_to_string(&rep.bundle_path).unwrap();
+    assert!(!bundle_txt.contains("prod_secret_abc"));
+    assert!(!bundle_txt.contains("classified_bid_9999"));
+    assert!(!bundle_txt.contains("p@ssw0rd"));
+    let bundle_json = parse_json(&bundle_txt).unwrap();
+    assert!(bundle_json.req_bool("held_out_isolated").unwrap());
+    assert!(bundle_json.req_bool("scrubbing_verified").unwrap());
+    assert!(
+        bundle_json.req_array("diffs").unwrap()[0]
+            .req_bool("held_out_isolated")
+            .unwrap()
+    );
+    assert!(
+        bundle_json.req_array("replays").unwrap()[0]
+            .req_bool("held_out_isolated")
+            .unwrap()
+    );
+    assert_eq!(
+        bundle_json.req_array("replays").unwrap()[0]
+            .req_str("digest")
+            .unwrap(),
+        clean_replay_dig.to_hex()
+    );
+
+    // 2. Held-out `eval-compiler` default seed (`2026`) MUST be rejected by default!
+    let held_out_replay = layout
+        .put_replay_slice_json(&JsonValue::object(vec![
+            ("entropy_seed", JsonValue::Uint(2026)),
+            ("pre_state", JsonValue::Array(vec![JsonValue::Uint(99)])),
+        ]))
+        .unwrap();
+    let err_2026 = export_obs_feed(
+        &layout,
+        &dir,
+        &cas,
+        &FeedExportOptions {
+            out_dir: Some(dir.join("export_fail_2026")),
+            ..FeedExportOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err_2026.contains("held-out") && err_2026.contains("2026"),
+        "expected held-out seed 2026 rejection, got: {err_2026}"
+    );
+
+    // 3. Reserved held-out band (`0x7E1D_0042`) AND held-out dataset marker in diff MUST be rejected!
+    let held_out_diff = JsonValue::object(vec![
+        ("event_seq", JsonValue::Uint(2)),
+        ("dataset", JsonValue::from("held_out_v3_scorer_eval")),
+        ("promotion_seed", JsonValue::Uint(0x7E1D_0042)),
+        ("primary_reply", JsonValue::Uint(1)),
+        ("shadow_reply", JsonValue::Uint(2)),
+    ]);
+    layout
+        .write_shadow_diffs_ndjson(&[clean_diff.clone(), held_out_diff])
+        .unwrap();
+    let err_diff_ho = export_obs_feed(
+        &layout,
+        &dir,
+        &cas,
+        &FeedExportOptions {
+            out_dir: Some(dir.join("export_fail_dataset")),
+            ..FeedExportOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err_diff_ho.contains("held-out"),
+        "expected held-out dataset rejection, got: {err_diff_ho}"
+    );
+
+    // 4. With `HeldOutSeedAction::Strip` (`--strip-held-out`), held-out slices are cleanly stripped
+    //    and ONLY isolated production slices are exported!
+    let stripped_out = dir.join("export_stripped");
+    let strip_rep = export_obs_feed(
+        &layout,
+        &dir,
+        &cas,
+        &FeedExportOptions {
+            out_dir: Some(stripped_out.clone()),
+            policy: HeldOutSeedPolicy::default()
+                .with_extra_seeds([55_555])
+                .with_action(HeldOutSeedAction::Strip),
+            ..FeedExportOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(strip_rep.diff_count, 1);
+    assert_eq!(strip_rep.replay_count, 1);
+    assert_eq!(strip_rep.stripped_held_out_diffs, 1);
+    assert_eq!(strip_rep.stripped_held_out_replays, 1);
+    assert!(strip_rep.held_out_isolated);
+    let stripped_txt = fs::read_to_string(&strip_rep.bundle_path).unwrap();
+    assert!(!stripped_txt.contains("held_out_v3_scorer_eval"));
+    assert!(!stripped_txt.contains(&held_out_replay.to_hex()));
+
+    // Remove the held-out replay so we can test custom `--held-out-seeds` and raw secret-marker rejection.
+    fs::remove_file(layout.replay_json_path(held_out_replay)).unwrap();
+
+    // 5. Custom reserved held-out seed (`55555`) via CLI `--held-out-seeds` fails closed!
+    layout
+        .write_shadow_diffs_ndjson(&[JsonValue::object(vec![
+            ("event_seq", JsonValue::Uint(9)),
+            ("seed", JsonValue::Uint(55_555)),
+        ])])
+        .unwrap();
+    let err_custom = run_obs_subcommand(
+        &[
+            "feed".into(),
+            "--held-out-seeds".into(),
+            "55555,77777".into(),
+            "--out".into(),
+            dir.join("export_custom_fail").to_str().unwrap().into(),
+            "--telemetry-dir".into(),
+            tel_dir.to_str().unwrap().into(),
+        ],
+        &dir,
+        &cas,
+    )
+    .unwrap_err();
+    assert!(err_custom.contains("55555"));
+
+    // 6. Unredacted raw secret marker smuggled in an ordinary `"note"` field fails closed!
+    layout
+        .write_shadow_diffs_ndjson(&[JsonValue::object(vec![
+            ("event_seq", JsonValue::Uint(10)),
+            ("note", JsonValue::from("leaked sk_live_9876543210abcdef")),
+        ])])
+        .unwrap();
+    let err_secret_leak = export_obs_feed(
+        &layout,
+        &dir,
+        &cas,
+        &FeedExportOptions {
+            out_dir: Some(dir.join("export_secret_fail")),
+            ..FeedExportOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err_secret_leak.contains("secret redaction verification failed")
+            && err_secret_leak.contains("sk_live_"),
+        "expected secret leak rejection, got: {err_secret_leak}"
+    );
+    assert!(
+        !dir.join("export_secret_fail").exists(),
+        "failed secret verification must not write export dir"
+    );
+
+    // 7. Restore clean diff and verify `.cas/` path rejections for `--out` and `--scratch-dir`, plus symlink `--out`!
+    layout.write_shadow_diffs_ndjson(&[clean_diff]).unwrap();
+    assert!(
+        export_obs_feed(
+            &layout,
+            &dir,
+            &cas,
+            &FeedExportOptions {
+                out_dir: Some(cas_root.join("inside_cas")),
+                ..FeedExportOptions::default()
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        export_obs_feed(
+            &layout,
+            &dir,
+            &cas,
+            &FeedExportOptions {
+                out_dir: Some(cas_root.clone()),
+                ..FeedExportOptions::default()
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        export_obs_feed(
+            &layout,
+            &dir,
+            &cas,
+            &FeedExportOptions {
+                scratch_dir: Some(cas_root.join("bad_scratch")),
+                ..FeedExportOptions::default()
+            }
+        )
+        .is_err()
+    );
+    let sym_target = dir.join("real_out");
+    fs::create_dir_all(&sym_target).unwrap();
+    let sym_out = dir.join("sym_out");
+    std::os::unix::fs::symlink(&sym_target, &sym_out).unwrap();
+    assert!(
+        export_obs_feed(
+            &layout,
+            &dir,
+            &cas,
+            &FeedExportOptions {
+                out_dir: Some(sym_out),
+                ..FeedExportOptions::default()
+            }
+        )
+        .unwrap_err()
+        .contains("symlink")
+    );
+
+    // 8. Ephemeral `.scratch/obs_feed_<ts>_...` cleans `.scratch/` cleanly on exit!
+    let eph = export_obs_feed(&layout, &dir, &cas, &FeedExportOptions::default()).unwrap();
+    assert!(eph.ephemeral_scratch);
+    assert!(eph.export_dir.to_string_lossy().contains("obs_feed_"));
+    assert!(!dir.join(".scratch").exists());
 
     let _ = fs::remove_dir_all(&dir);
 }
