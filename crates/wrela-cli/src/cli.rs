@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use wrela_gate::cas::{CasStore, VerifiedStdlibRecord};
 use wrela_gate::comparator::StdlibMount;
 use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
-use wrela_gate::scratch::TempDirGuard;
+use wrela_gate::scratch::{TempDirGuard, reject_path_overlapping_cas};
 use wrela_spec::{CheckedSpec, check_bytes};
 
 static CLI_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -63,8 +63,8 @@ SUBCOMMANDS:
         [--stdlib <file_or_dir>] [--cas <dir>] [--root <dir>] [--json]
       Verify a SpecImpossible refutation proof across 6/6 kernels and admit into .cas/heads/refutation/.
   lift-receipt (--v2-receipt <digest> | --receipt <digest>) --spec <spec.wrela>
-        [--cas <dir>] [--root <dir>] [--json]
-      Lift a prior-epoch verified v2 receipt to v3 via 6/6-kernel totalCorrect_v2_to_v3 into .cas/heads/lift/.
+        [--trusted-source-kernel-id <64-hex>]... [--cas <dir>] [--root <dir>] [--json]
+      Lift an attested prior-epoch verified v2 receipt to v3 via 6/6-kernel totalCorrect_v2_to_v3 into .cas/heads/lift/.
   promote --spec <spec.wrela> --receipt <digest> [--strict-5d] [--cas <dir>] [--root <dir>] [--json]
       Promote a verified receipt to .cas/heads/app/<behavior_id> under monotone dominance.
   run --spec <spec.wrela> [--receipt <digest>]
@@ -116,9 +116,9 @@ SUBCOMMANDS:
       Evaluate a compiler in ephemeral .scratch/ on fresh held-out procedurally generated .wrela specs.
   gc [--cas <dir>] [--dry-run] [--json]
       Run canonical blob-traced GC on .cas/objects/ (with RecoveryRequired guard).
-  recover (--spec <spec.wrela> | --stdlib) --receipt <digest> [--reason <text>]
+  recover (--spec <spec.wrela> | --stdlib | --compiler) --receipt <digest> [--reason <text>]
       [--force-rollback] [--cas <dir>] [--root <dir>] [--json]
-      Explicitly restore a missing verified app or stdlib head from an existing verified receipt.
+      Explicitly restore a missing verified app, stdlib, or Stage-2 compiler head from an existing verified receipt.
   recover-stdlib --receipt <digest> [--reason <text>] [--force-rollback] [--cas <dir>] [--root <dir>] [--json]
       Explicitly restore a missing verified stdlib head from an existing StdlibAdmission receipt."
     );
@@ -131,6 +131,7 @@ SUBCOMMANDS:
 pub struct ParsedFlags {
     pub positionals: Vec<String>,
     values: BTreeMap<String, String>,
+    multi_values: BTreeMap<String, Vec<String>>,
     bools: BTreeMap<String, bool>,
 }
 
@@ -142,37 +143,54 @@ impl ParsedFlags {
     ) -> Result<Self, String> {
         let mut positionals = Vec::new();
         let mut values = BTreeMap::new();
+        let mut multi_values: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut bools = BTreeMap::new();
+        let mut after_double_dash = false;
         let mut i = 0usize;
         while i < args.len() {
             let arg = &args[i];
-            if let Some(eq_idx) = arg.find('=')
-                && arg.starts_with("--")
-            {
-                let flag = &arg[..eq_idx];
-                let val = &arg[eq_idx + 1..];
-                if value_flags.contains(&flag) {
-                    values.insert(flag.to_string(), val.to_string());
-                    i += 1;
-                    continue;
-                }
-                return Err(format!("unknown flag '{flag}'"));
-            }
-            if bool_flags.contains(&arg.as_str()) {
-                bools.insert(arg.clone(), true);
+            if !after_double_dash && arg == "--" {
+                after_double_dash = true;
                 i += 1;
                 continue;
             }
-            if value_flags.contains(&arg.as_str()) {
-                let Some(val) = args.get(i + 1) else {
-                    return Err(format!("flag '{arg}' requires a value"));
-                };
-                values.insert(arg.clone(), val.clone());
-                i += 2;
-                continue;
-            }
-            if arg.starts_with("--") {
-                return Err(format!("unknown flag '{arg}'"));
+            if !after_double_dash {
+                if let Some(eq_idx) = arg.find('=')
+                    && arg.starts_with("--")
+                {
+                    let flag = &arg[..eq_idx];
+                    let val = &arg[eq_idx + 1..];
+                    if value_flags.contains(&flag) {
+                        values.insert(flag.to_string(), val.to_string());
+                        multi_values
+                            .entry(flag.to_string())
+                            .or_default()
+                            .push(val.to_string());
+                        i += 1;
+                        continue;
+                    }
+                    return Err(format!("unknown flag '{flag}'"));
+                }
+                if bool_flags.contains(&arg.as_str()) {
+                    bools.insert(arg.clone(), true);
+                    i += 1;
+                    continue;
+                }
+                if value_flags.contains(&arg.as_str()) {
+                    let Some(val) = args.get(i + 1) else {
+                        return Err(format!("flag '{arg}' requires a value"));
+                    };
+                    values.insert(arg.clone(), val.clone());
+                    multi_values
+                        .entry(arg.clone())
+                        .or_default()
+                        .push(val.clone());
+                    i += 2;
+                    continue;
+                }
+                if arg.starts_with("--") || (arg.starts_with('-') && arg.len() > 1) {
+                    return Err(format!("unknown flag '{arg}'"));
+                }
             }
             positionals.push(arg.clone());
             i += 1;
@@ -180,6 +198,7 @@ impl ParsedFlags {
         Ok(Self {
             positionals,
             values,
+            multi_values,
             bools,
         })
     }
@@ -192,9 +211,32 @@ impl ParsedFlags {
         self.values.get(flag).map(String::as_str)
     }
 
+    pub fn flag_strs(&self, flag: &str) -> &[String] {
+        self.multi_values.get(flag).map_or(&[], Vec::as_slice)
+    }
+
     pub fn req_str(&self, flag: &str) -> Result<&str, String> {
         self.flag_str(flag)
             .ok_or_else(|| format!("missing required option '{flag}'"))
+    }
+
+    pub fn ensure_no_positionals(&self, subcommand: &str) -> Result<(), String> {
+        if let Some(extra) = self.positionals.first() {
+            return Err(format!(
+                "wrela {subcommand}: unexpected positional argument '{extra}'"
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn ensure_max_positionals(&self, max: usize, subcommand: &str) -> Result<(), String> {
+        if self.positionals.len() > max {
+            return Err(format!(
+                "wrela {subcommand}: unexpected extra positional argument '{}'",
+                self.positionals[max]
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -399,4 +441,35 @@ pub fn verify_kernel_id_unchanged(root: &Path, expected: KernelId) -> Result<(),
         ));
     }
     Ok(())
+}
+
+/// Fails closed when a v3+ behavioral spec lowers to a hollow stub `LoweredSpec` without full
+/// Lean semantics (preventing bogus admission, Stage-2 compilation, or false 1-line refutations).
+/// Pure v2 behavioral specs with v3 `deploy` blocks (`has_v3_plus_behavior == false`) pass cleanly.
+pub fn reject_hollow_v3_behavior(checked: &CheckedSpec, subcommand: &str) -> Result<(), String> {
+    if checked.v3_meta.has_v3_plus_behavior {
+        return Err(format!(
+            "`wrela {subcommand}` cannot verify or compile v3+ behavioral specification '{}' (kind={}): \
+             v3+ behavioral constructs currently lower to a stub LoweredSpec without full Lean semantics \
+             (v2 specs with v3 `deploy` blocks remain supported)",
+            checked.name(),
+            crate::cmd_v3::extended_spec_kind_str(checked.v3_meta.spec_kind)
+        ));
+    }
+    Ok(())
+}
+
+/// Rejects any writable runtime/scratch path overlapping EITHER the active `cas_root` OR
+/// the default `<repo_root>/.cas` directory.
+pub fn reject_path_overlapping_any_cas(
+    path: &Path,
+    label: &str,
+    cas_root: &Path,
+    repo_root: &Path,
+    is_directory: bool,
+) -> Result<PathBuf, String> {
+    let canon = reject_path_overlapping_cas(path, label, cas_root, is_directory)?;
+    let default_repo_cas = repo_root.join(".cas");
+    let _ = reject_path_overlapping_cas(path, label, &default_repo_cas, is_directory)?;
+    Ok(canon)
 }

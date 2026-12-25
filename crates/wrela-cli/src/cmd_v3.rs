@@ -1,29 +1,30 @@
-//! v3, v4, and v5+ CLI subcommands:
-//! - Intent & Consistency Engine (`probe`, `imply`, `lint-spec`)
+//! v3, v4, and v5+ TCB CLI subcommands:
 //! - 6-kernel CAS Refutation Proofs (`refute` -> `.cas/heads/refutation/<behavior_id>`)
 //! - 6-kernel Prior-Epoch Receipt Lifting (`lift-receipt` -> `.cas/heads/lift/<behavior_id>`)
 //! - 6-kernel Stage-2 Verified Compiler Admission (`admit-compiler` -> `.cas/heads/compiler`)
 //! - Structured `SpecV3Metadata` JSON serialization for `check-spec`.
 
-use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 
-use wrela_gate::cas::CasStore;
+use wrela_gate::cas::{
+    AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry,
+};
 use wrela_gate::comparator::{
     COMPILER_DEF_NAMES, COMPILER_THEOREM_NAMES, emit_compiler_challenge_lean,
-    verify_and_admit_refutation, verify_and_lift_receipt, verify_challenge_and_solution,
+    verify_and_admit_refutation, verify_and_lift_receipt_with_trusted_epochs,
+    verify_challenge_and_solution,
 };
 use wrela_gate::elf::{MAX_INPUT_WORDS, read_program_file};
-use wrela_gate::intent::{IntentOptions, run_imply, run_lint_spec, run_probe};
 use wrela_gate::json::JsonValue;
-use wrela_gate::kernel_id::kernel_identity_digest;
+use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
+use wrela_gate::policy::{CompositionStyle, classify_rv64_niche};
 use wrela_spec::{CostBound, Digest, ExtendedSpecKind, SpecV3Metadata, sha256};
 
 use crate::cli::{
-    ParsedFlags, load_and_check_spec, parse_u64_token, resolve_cas_store, resolve_repo_root,
-    verify_kernel_id_unchanged,
+    ParsedFlags, load_and_check_spec, reject_hollow_v3_behavior, resolve_cas_store,
+    resolve_repo_root, verify_kernel_id_unchanged,
 };
 use crate::load_stdlib_modules_for_proof;
 
@@ -293,237 +294,6 @@ pub fn validate_stage2_cost_ceiling(cost_bound: &CostBound, label: &str) -> Resu
 }
 
 // ---------------------------------------------------------------------------
-// Intent & Consistency Engine (`probe`, `imply`, `lint-spec`)
-// ---------------------------------------------------------------------------
-
-fn parse_intent_common(
-    args: &[String],
-    subcommand: &str,
-) -> Result<(PathBuf, PathBuf, IntentOptions, bool), String> {
-    let f = ParsedFlags::parse(
-        args,
-        &[
-            "--spec",
-            "--cas",
-            "--root",
-            "--scratch-dir",
-            "--max-steps",
-            "--z3",
-            "--python",
-        ],
-        &["--json", "--emit-lean"],
-    )?;
-
-    let spec_raw = match (f.flag_str("--spec"), f.positionals.first()) {
-        (Some(_), Some(_)) => {
-            return Err(format!(
-                "wrela {subcommand}: specify either positional <spec.wrela> or --spec <spec.wrela>, not both"
-            ));
-        }
-        (Some(s), None) => s,
-        (None, Some(s)) => s.as_str(),
-        (None, None) => {
-            return Err(format!(
-                "usage: wrela {subcommand} <spec.wrela> [--json] [--emit-lean] [--cas <dir>] [--root <dir>]"
-            ));
-        }
-    };
-
-    let root = resolve_repo_root(f.flag_str("--root"));
-    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-
-    // Resolve spec path relative to CWD when it exists locally so callers in arbitrary working
-    // directories work alongside `--root <repo_root>`, otherwise let `intent.rs` join with `root`.
-    let spec_candidate = Path::new(spec_raw);
-    let spec_path = if spec_candidate.is_absolute() {
-        spec_candidate.to_path_buf()
-    } else if spec_candidate.is_file() {
-        env::current_dir()
-            .map(|cwd| cwd.join(spec_candidate))
-            .unwrap_or_else(|_| spec_candidate.to_path_buf())
-    } else {
-        spec_candidate.to_path_buf()
-    };
-
-    let max_steps = match f.flag_str("--max-steps") {
-        Some(raw) => {
-            let v = parse_u64_token(raw)?;
-            if v == 0 {
-                return Err("--max-steps must be >= 1".to_string());
-            }
-            u32::try_from(v).map_err(|_| format!("--max-steps ({v}) exceeds u32"))?
-        }
-        None => IntentOptions::default().max_steps,
-    };
-
-    let opts = IntentOptions {
-        python_bin: f.flag_str("--python").map(PathBuf::from),
-        z3_bin: f.flag_str("--z3").map(PathBuf::from),
-        scratch_root: f.flag_str("--scratch-dir").map(PathBuf::from),
-        cas_root: Some(cas.root().to_path_buf()),
-        max_steps,
-        emit_lean: f.flag_bool("--emit-lean"),
-        ..IntentOptions::default()
-    };
-
-    Ok((root, spec_path, opts, f.flag_bool("--json")))
-}
-
-/// `wrela probe <file.wrela> [--json] [--emit-lean] [--cas <dir>] [--root <dir>]`
-pub fn cmd_probe(args: &[String]) -> Result<(), String> {
-    let (root, spec_path, opts, as_json) = parse_intent_common(args, "probe")?;
-    let report = run_probe(&root, &spec_path, &opts).map_err(|e| e.to_string())?;
-
-    if as_json {
-        println!("{}", report.raw.to_pretty_string());
-    } else {
-        println!(
-            "probe '{}' ({}) — Z3 queries={}, badges: [PROVED]={} [ASSUMED]={} [CRITIC]={}",
-            report.meta.spec_name,
-            report.meta.spec_kind,
-            report.meta.z3_queries,
-            report.meta.badges.proved,
-            report.meta.badges.assumed,
-            report.meta.badges.critic
-        );
-        for finding in &report.findings {
-            println!(
-                "  {} [{}] {} ({}): {}",
-                finding.badge,
-                finding.severity,
-                finding.category,
-                finding.target,
-                finding.scenario
-            );
-            if let Some(ref fix) = finding.suggested_fix {
-                println!("    suggested fix: {fix}");
-            }
-            if opts.emit_lean
-                && let Some(ref stub) = finding.lean_witness_stub
-            {
-                println!("    lean stub:\n{stub}");
-            }
-        }
-        for g in &report.verified_guarantees {
-            println!("  {} {}: {}", g.badge, g.target, g.property);
-        }
-        for ext in &report.extern_assumptions {
-            println!(
-                "  {} extern {}.{} ({} assumption(s))",
-                ext.badge, ext.vocab, ext.port, ext.assumption_count
-            );
-        }
-    }
-    Ok(())
-}
-
-/// `wrela imply <file.wrela> [--json] [--cas <dir>] [--root <dir>]`
-pub fn cmd_imply(args: &[String]) -> Result<(), String> {
-    let (root, spec_path, opts, as_json) = parse_intent_common(args, "imply")?;
-    let report = run_imply(&root, &spec_path, &opts).map_err(|e| e.to_string())?;
-
-    if as_json {
-        println!("{}", report.raw.to_pretty_string());
-    } else {
-        println!(
-            "imply '{}' ({}) — ok={}, Z3 queries={}, badges: [PROVED]={} [ASSUMED]={} [CRITIC]={}",
-            report.meta.spec_name,
-            report.meta.spec_kind,
-            report.ok,
-            report.meta.z3_queries,
-            report.meta.badges.proved,
-            report.meta.badges.assumed,
-            report.meta.badges.critic
-        );
-        for imp in &report.implications {
-            println!(
-                "  {} [{}] {}: {}",
-                imp.badge, imp.category, imp.target, imp.statement
-            );
-        }
-        for tc in &report.topology_checks {
-            println!("  {} topology [{}]: {}", tc.badge, tc.status, tc.message);
-        }
-        for bad in &report.impossibilities {
-            println!(
-                "  {} IMPOSSIBLE ({}/{}): {}",
-                bad.badge, bad.target, bad.check, bad.message
-            );
-        }
-        for cost in &report.cost_breakdown {
-            println!(
-                "  {} cost '{}': mem={}B latency_delta={}us",
-                cost.badge, cost.guarantee, cost.memory_bytes, cost.latency_delta_micros
-            );
-        }
-    }
-
-    if !report.ok {
-        return Err(format!(
-            "imply found {} impossibility/conflict(s) in '{}'",
-            report.impossibilities.len(),
-            report.meta.spec_name
-        ));
-    }
-    Ok(())
-}
-
-/// `wrela lint-spec <file.wrela> [--json] [--cas <dir>] [--root <dir>]`
-pub fn cmd_lint_spec(args: &[String]) -> Result<(), String> {
-    let (root, spec_path, opts, as_json) = parse_intent_common(args, "lint-spec")?;
-    let report = run_lint_spec(&root, &spec_path, &opts).map_err(|e| e.to_string())?;
-
-    if as_json {
-        println!("{}", report.raw.to_pretty_string());
-    } else {
-        println!(
-            "lint-spec '{}' ({}) — ok={}, unsat_cores={}, garden_of_eden={}, vacuity_issues={}",
-            report.meta.spec_name,
-            report.meta.spec_kind,
-            report.ok,
-            report.unsat_cores.len(),
-            report.garden_of_eden.len(),
-            report.vacuity_issues.len()
-        );
-        for core in &report.unsat_cores {
-            println!(
-                "  {} UNSAT CORE ({}/{}): {} ({} clause(s))",
-                core.badge,
-                core.target,
-                core.kind,
-                core.reason,
-                core.core_clauses.len()
-            );
-        }
-        for goe in &report.garden_of_eden {
-            println!(
-                "  {} GARDEN-OF-EDEN {}.{} (cmd={}, inductive={}): {}",
-                goe.badge,
-                goe.machine,
-                goe.handler,
-                goe.cmd_id,
-                goe.inductively_proved_unreachable,
-                goe.reason
-            );
-        }
-        for vac in &report.vacuity_issues {
-            println!("  {} VACUITY {}: {}", vac.badge, vac.target, vac.reason);
-        }
-    }
-
-    if !report.ok {
-        return Err(format!(
-            "lint-spec failed for '{}': {} unsat core(s), {} garden-of-eden handler(s), {} vacuity issue(s)",
-            report.meta.spec_name,
-            report.unsat_cores.len(),
-            report.garden_of_eden.len(),
-            report.vacuity_issues.len()
-        ));
-    }
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
 // CAS Refutation Proofs (`wrela refute`)
 // ---------------------------------------------------------------------------
 
@@ -541,6 +311,7 @@ pub fn cmd_refute(args: &[String]) -> Result<(), String> {
         ],
         &["--json"],
     )?;
+    f.ensure_max_positionals(1, "refute")?;
 
     let spec_arg = match (f.flag_str("--spec"), f.positionals.first()) {
         (Some(_), Some(_)) => {
@@ -584,6 +355,7 @@ pub fn cmd_refute(args: &[String]) -> Result<(), String> {
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let (spec_bytes, checked) = load_and_check_spec(Path::new(spec_arg), &root)?;
+    reject_hollow_v3_behavior(&checked, "refute")?;
     let loaded_stdlib =
         load_stdlib_modules_for_proof(f.flag_str("--stdlib"), &cas, &root, kernel_id)?;
 
@@ -596,10 +368,11 @@ pub fn cmd_refute(args: &[String]) -> Result<(), String> {
         sol_lean_src.as_deref(),
         sol_export_bytes.as_deref(),
         &loaded_stdlib.mounts,
+        loaded_stdlib.digest,
+        loaded_stdlib.out_of_band_blob.as_deref(),
+        kernel_id,
     )
     .map_err(|e| e.to_string())?;
-
-    verify_kernel_id_unchanged(&root, kernel_id)?;
 
     let slot = format!("refutation/{}", checked.behavior_id);
     if f.flag_bool("--json") {
@@ -611,6 +384,13 @@ pub fn cmd_refute(args: &[String]) -> Result<(), String> {
             ),
             ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
             ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
+            (
+                "stdlib_digest",
+                match loaded_stdlib.digest {
+                    Some(d) => JsonValue::Str(d.to_hex()),
+                    None => JsonValue::Null,
+                },
+            ),
             ("slot", JsonValue::Str(slot)),
             ("verdict", admitted.verdict.to_json()),
         ]);
@@ -633,13 +413,21 @@ pub fn cmd_refute(args: &[String]) -> Result<(), String> {
 // Prior-Epoch Receipt Lifting (`wrela lift-receipt`)
 // ---------------------------------------------------------------------------
 
-/// `wrela lift-receipt (--v2-receipt <id> | --receipt <id>) --spec <file.wrela> [--cas <dir>] [--root <dir>] [--json]`
+/// `wrela lift-receipt (--v2-receipt <id> | --receipt <id>) --spec <file.wrela> [--trusted-source-kernel-id <64-hex>]... [--cas <dir>] [--root <dir>] [--json]`
 pub fn cmd_lift_receipt(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(
         args,
-        &["--v2-receipt", "--receipt", "--spec", "--cas", "--root"],
+        &[
+            "--v2-receipt",
+            "--receipt",
+            "--spec",
+            "--trusted-source-kernel-id",
+            "--cas",
+            "--root",
+        ],
         &["--json"],
     )?;
+    f.ensure_max_positionals(1, "lift-receipt")?;
 
     let raw_receipt = match (f.flag_str("--v2-receipt"), f.flag_str("--receipt")) {
         (Some(_), Some(_)) => {
@@ -648,7 +436,7 @@ pub fn cmd_lift_receipt(args: &[String]) -> Result<(), String> {
         (Some(r), None) | (None, Some(r)) => r,
         (None, None) => {
             return Err(
-                "usage: wrela lift-receipt --v2-receipt <receipt_id> --spec <spec.wrela> [--cas <dir>] [--root <dir>] [--json]"
+                "usage: wrela lift-receipt --v2-receipt <receipt_id> --spec <spec.wrela> [--trusted-source-kernel-id <64-hex>]... [--cas <dir>] [--root <dir>] [--json]"
                     .to_string(),
             );
         }
@@ -671,11 +459,47 @@ pub fn cmd_lift_receipt(args: &[String]) -> Result<(), String> {
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let (_, checked) = load_and_check_spec(Path::new(spec_arg), &root)?;
+    reject_hollow_v3_behavior(&checked, "lift-receipt")?;
 
-    let lifted = verify_and_lift_receipt(&root, &cas, source_receipt_id, &checked.lowered)
+    // Default to `&[kernel_id]` when `--trusted-source-kernel-id` is omitted so arbitrary
+    // untrusted/revoked prior epochs are NEVER lifted without explicit operator attestation.
+    let raw_trusted = f.flag_strs("--trusted-source-kernel-id");
+    let trusted_source_kernel_ids: Vec<KernelId> = if raw_trusted.is_empty() {
+        vec![kernel_id]
+    } else {
+        let mut ids = Vec::with_capacity(raw_trusted.len());
+        for raw in raw_trusted {
+            let kid = KernelId::from_hex(raw).map_err(|e| {
+                format!("invalid --trusted-source-kernel-id '{raw}': {e}")
+            })?;
+            ids.push(kid);
+        }
+        ids
+    };
+
+    // Fail fast before running Lean if the source receipt's behavior_id does not match `--spec`.
+    let source_receipt = cas
+        .get_verified_receipt(source_receipt_id)
         .map_err(|e| e.to_string())?;
+    if source_receipt.body.behavior_id != Some(checked.behavior_id) {
+        return Err(format!(
+            "source receipt {source_receipt_id} behavior_id ({:?}) does not match --spec '{}' behavior_id ({})",
+            source_receipt.body.behavior_id.map(|b| b.to_hex()),
+            checked.name(),
+            checked.behavior_id
+        ));
+    }
 
-    verify_kernel_id_unchanged(&root, kernel_id)?;
+    let lifted = verify_and_lift_receipt_with_trusted_epochs(
+        &root,
+        &cas,
+        source_receipt_id,
+        checked.behavior_id,
+        &checked.lowered,
+        &trusted_source_kernel_ids,
+        kernel_id,
+    )
+    .map_err(|e| e.to_string())?;
 
     let slot = format!("lift/{}", lifted.lift_manifest.behavior_id);
     if f.flag_bool("--json") {
@@ -742,6 +566,7 @@ pub fn cmd_admit_compiler(args: &[String]) -> Result<(), String> {
         ],
         &["--json"],
     )?;
+    f.ensure_no_positionals("admit-compiler")?;
 
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
@@ -773,10 +598,14 @@ pub fn cmd_admit_compiler(args: &[String]) -> Result<(), String> {
 
     verify_kernel_id_unchanged(&root, kernel_id)?;
 
+    let ch_export_stored = CasStore::encode_export_for_storage(&artifacts.challenge_export)
+        .map_err(|e| e.to_string())?;
     let sol_export_stored = CasStore::encode_export_for_storage(&artifacts.solution_export)
         .map_err(|e| e.to_string())?;
     let bin_digest = sha256(&bin_bytes);
-    let proof_export_digest = sha256(&sol_export_stored);
+    let ch_exp_digest = sha256(&ch_export_stored);
+    let sol_exp_digest = sha256(&sol_export_stored);
+    let sol_src_digest = sha256(sol_src.as_bytes());
 
     let compiler_name = f
         .flag_str("--name")
@@ -788,28 +617,68 @@ pub fn cmd_admit_compiler(args: &[String]) -> Result<(), String> {
         })
         .unwrap_or_else(|| "stage2_compiler".to_string());
 
-    let reason = format!(
-        "verified Stage-2 CompilerSound admission '{compiler_name}' ({}/{} kernels, wall_ms={wall_ms}, bin={bin_digest})",
-        artifacts.verdict.kernels_ok, artifacts.verdict.kernels_total
-    );
-    let rec_digest = cas
-        .install_verified_compiler(
-            compiler_name.clone(),
-            &bin_bytes,
-            Some(&sol_export_stored),
-            cost_bound,
+    let receipt = AdmissionReceipt::new(
+        ReceiptBody {
+            schema_version: 2,
+            kind: ReceiptKind::CompilerAdmission,
+            behavior_id: None,
+            deploy_id: None,
             kernel_id,
-            reason,
-        )
+            checker_mode: "root".to_string(),
+            sandboxed: artifacts.verdict.sandboxed,
+            spec_digest: None,
+            bin_digest,
+            challenge_export_digest: Some(ch_exp_digest),
+            proof_export_digest: Some(sol_exp_digest),
+            solution_source_digest: Some(sol_src_digest),
+            stdlib_digest: None,
+            cost_bound,
+            min_n: 1,
+            representative_n: 1,
+            representative_cost: cost_bound.eval(1),
+            code_bytes: bin_bytes.len() as u64,
+            composition_style: CompositionStyle::Standalone,
+            niche: classify_rv64_niche(&words, false, CompositionStyle::Standalone),
+            kernels_ok: artifacts.verdict.kernels_ok as u64,
+            kernels_total: artifacts.verdict.kernels_total as u64,
+            kernel_names: artifacts
+                .verdict
+                .kernel_details
+                .iter()
+                .map(|k| k.name.clone())
+                .collect(),
+        },
+        ReceiptTelemetry::now(wall_ms),
+    );
+
+    let reason = format!(
+        "verified Stage-2 CompilerSound admission '{compiler_name}' ({}/{} kernels, wall_ms={wall_ms}, receipt={}, bin={bin_digest})",
+        artifacts.verdict.kernels_ok,
+        artifacts.verdict.kernels_total,
+        receipt.receipt_id
+    );
+    let blobs: [&[u8]; 4] = [
+        bin_bytes.as_slice(),
+        ch_export_stored.as_slice(),
+        sol_export_stored.as_slice(),
+        sol_src.as_bytes(),
+    ];
+    let rec_digest = cas
+        .admit_verified_compiler(&receipt, &blobs, reason)
         .map_err(|e| e.to_string())?;
 
     if f.flag_bool("--json") {
         let out = JsonValue::object(vec![
             ("compiler_name", JsonValue::Str(compiler_name)),
+            ("receipt_id", JsonValue::Str(receipt.receipt_id.to_hex())),
             ("compiler_bin_digest", JsonValue::Str(bin_digest.to_hex())),
             (
+                "challenge_export_digest",
+                JsonValue::Str(ch_exp_digest.to_hex()),
+            ),
+            (
                 "proof_export_digest",
-                JsonValue::Str(proof_export_digest.to_hex()),
+                JsonValue::Str(sol_exp_digest.to_hex()),
             ),
             ("install_record_digest", JsonValue::Str(rec_digest.to_hex())),
             ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
@@ -821,12 +690,13 @@ pub fn cmd_admit_compiler(args: &[String]) -> Result<(), String> {
         println!("{}", out.to_pretty_string());
     } else {
         println!(
-            "Admitted verified Stage-2 compiler '{}' ({}, {} words, {}/{} kernels, record {})",
+            "Admitted verified Stage-2 compiler '{}' ({}, {} words, {}/{} kernels, receipt {}, record {})",
             compiler_name,
             bin_digest,
             words.len(),
             artifacts.verdict.kernels_ok,
             artifacts.verdict.kernels_total,
+            receipt.receipt_id,
             rec_digest
         );
     }

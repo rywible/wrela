@@ -977,12 +977,22 @@ machine vault_shadow_strict {
     ]);
     assert!(replay_json.req_bool("verified_sha256").unwrap());
     assert_eq!(replay_json.req_str("replay_digest").unwrap(), replay_hash);
-    assert!(
+    assert_eq!(
         replay_json
-            .req_object("dst_replay")
+            .req_object("original_replay")
             .unwrap()
-            .req_bool("verified")
+            .get("matches_recorded_production")
+            .and_then(JsonValue::as_bool),
+        Some(true),
+        "live obs replay must match recorded production execution"
+    );
+    assert!(
+        !replay_json
+            .req_object("comparison")
             .unwrap()
+            .req_bool("identical")
+            .unwrap(),
+        "live obs replay comparison against strict shadow spec must detect divergence"
     );
 
     // 4f. `wrela obs feed`
@@ -1305,6 +1315,8 @@ theorem spec_impossible :
         read_program_file(&root.join("cas_seed/v3_proofs/bins/search_argmin_v2.bin")).unwrap();
     let prior_kid = KernelId::new(sha256(b"prior_epoch_v2_cli_lift_test"));
     let cost_bound = CostBound::from_linear(3, 3, 1, 0, 2, 0, 0, 0);
+    let v2_ch_export = CasStore::encode_export_for_storage(b"{\"v2_ch\":1}\n").unwrap();
+    let v2_pf_export = CasStore::encode_export_for_storage(b"{\"v2_pf\":1}\n").unwrap();
     let v2_receipt = AdmissionReceipt::new(
         ReceiptBody {
             schema_version: 2,
@@ -1316,8 +1328,8 @@ theorem spec_impossible :
             sandboxed: true,
             spec_digest: Some(sha256(&argmin_spec_bytes)),
             bin_digest: sha256(&argmin_bin_bytes),
-            challenge_export_digest: None,
-            proof_export_digest: None,
+            challenge_export_digest: Some(sha256(&v2_ch_export)),
+            proof_export_digest: Some(sha256(&v2_pf_export)),
             solution_source_digest: None,
             stdlib_digest: None,
             cost_bound,
@@ -1335,17 +1347,62 @@ theorem spec_impossible :
     );
     cas.admit_verified_app(
         &v2_receipt,
-        &[argmin_bin_bytes.as_slice(), argmin_spec_bytes.as_slice()],
+        &[
+            argmin_bin_bytes.as_slice(),
+            argmin_spec_bytes.as_slice(),
+            v2_ch_export.as_slice(),
+            v2_pf_export.as_slice(),
+        ],
         false,
         false,
     )
     .unwrap();
     let v2_rid_hex = v2_receipt.receipt_id.to_hex();
+    let prior_kid_hex = prior_kid.to_hex();
 
+    // C-3: Omitting `--trusted-source-kernel-id` MUST reject untrusted prior epoch!
+    let untrusted_lift = run_wrela(&[
+        "lift-receipt",
+        "--v2-receipt",
+        &v2_rid_hex,
+        "--spec",
+        argmin_spec_path.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+    ]);
+    assert!(
+        !untrusted_lift.status.success(),
+        "C-3: lift-receipt without --trusted-source-kernel-id MUST reject untrusted prior epoch"
+    );
+
+    // C-3: Mismatched `--spec` MUST reject before running Lean!
+    let mismatch_lift = run_wrela(&[
+        "lift-receipt",
+        "--v2-receipt",
+        &v2_rid_hex,
+        "--trusted-source-kernel-id",
+        &prior_kid_hex,
+        "--spec",
+        garden_spec_path.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+    ]);
+    assert!(
+        !mismatch_lift.status.success(),
+        "C-3: lift-receipt with mismatched --spec MUST fail fast"
+    );
+
+    // C-3: Explicit `--trusted-source-kernel-id <prior_kid>` lifts cleanly across 6/6 kernels!
     let lift_json = run_wrela_ok_json(&[
         "lift-receipt",
         "--v2-receipt",
         &v2_rid_hex,
+        "--trusted-source-kernel-id",
+        &prior_kid_hex,
         "--spec",
         argmin_spec_path.to_str().unwrap(),
         "--cas",
@@ -1449,6 +1506,21 @@ fn cli_live_stage2_c_compiler_admit_reject_cheat_compile_heldout_and_run() {
         "admit-compiler must install .cas/heads/compiler"
     );
 
+    // C-1: Verify `admit-compiler` minted a real `ReceiptKind::CompilerAdmission` receipt!
+    let comp_receipt_id = Digest::from_hex(admit_c_json.req_str("receipt_id").unwrap()).unwrap();
+    let comp_bin_hex = admit_c_json.req_str("compiler_bin_digest").unwrap().to_string();
+    let cas_check = CasStore::new(&cas_dir);
+    let comp_rcpt = cas_check
+        .get_verified_receipt(comp_receipt_id)
+        .expect("CompilerAdmission receipt must exist and verify in .cas/receipts/");
+    assert_eq!(comp_rcpt.body.kind, ReceiptKind::CompilerAdmission);
+    assert_eq!(comp_rcpt.body.checker_mode, "root");
+    assert!(comp_rcpt.body.sandboxed);
+    assert_eq!(comp_rcpt.body.kernels_ok, 6);
+    assert!(comp_rcpt.body.challenge_export_digest.is_some());
+    assert!(comp_rcpt.body.proof_export_digest.is_some());
+    assert!(comp_rcpt.body.solution_source_digest.is_some());
+
     // 7c. Confirm adversarial always-error cheat (`cheat_c_always_error.py`) is REJECTED by `wrela admit-compiler`!
     let gen_cheat = Command::new("python3")
         .args([
@@ -1503,6 +1575,54 @@ fn cli_live_stage2_c_compiler_admit_reject_cheat_compile_heldout_and_run() {
     )
     .unwrap();
 
+    // 7e-0 (H-2): `wrela compile --spec <heldout> --out <dir>` WITHOUT `--admit`/`--promote`
+    //      writes ONLY to `--out` and MUST NOT mutate `.cas/`!
+    let dry_out_dir = tmp.join("stage2_out_only");
+    let compile_no_admit = run_wrela_ok_json(&[
+        "compile",
+        "--spec",
+        heldout_spec.to_str().unwrap(),
+        "--out",
+        dry_out_dir.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(!compile_no_admit.req_bool("admitted").unwrap());
+    assert_eq!(compile_no_admit.get("receipt_id"), Some(&JsonValue::Null));
+    assert!(dry_out_dir.join("prog.bin").is_file());
+    assert!(dry_out_dir.join("cost.csv").is_file());
+    let heldout_bid_hex = compile_no_admit.req_str("behavior_id").unwrap();
+    assert!(
+        !cas_dir.join("heads").join("app").join(heldout_bid_hex).exists(),
+        "H-2: compile --out without --admit/--promote must NOT mutate .cas/heads/app/"
+    );
+
+    // H-2: Symlink at `<out>/prog.bin` MUST be rejected before writing!
+    let sym_out_dir = tmp.join("stage2_symlink_out");
+    fs::create_dir_all(&sym_out_dir).unwrap();
+    let victim_file = tmp.join("victim.bin");
+    fs::write(&victim_file, b"DO_NOT_OVERWRITE").unwrap();
+    std::os::unix::fs::symlink(&victim_file, sym_out_dir.join("prog.bin")).unwrap();
+    let sym_out = run_wrela(&[
+        "compile",
+        "--spec",
+        heldout_spec.to_str().unwrap(),
+        "--out",
+        sym_out_dir.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+    ]);
+    assert!(
+        !sym_out.status.success(),
+        "H-2: compile --out must reject symlink at <out>/prog.bin"
+    );
+    assert_eq!(fs::read(&victim_file).unwrap(), b"DO_NOT_OVERWRITE");
+
     // 7e. Compile via `wrela compile --spec <heldout> --promote` WITHOUT per-program Lean checking!
     let compile_start = Instant::now();
     let compile_json = run_wrela_ok_json(&[
@@ -1523,12 +1643,26 @@ fn cli_live_stage2_c_compiler_admit_reject_cheat_compile_heldout_and_run() {
     );
     assert!(!compile_json.req_bool("per_program_lean_invoked").unwrap());
     assert!(compile_json.req_bool("admitted").unwrap());
+    assert_eq!(
+        compile_json.req_str("checker_mode").unwrap(),
+        format!("compiler:{comp_bin_hex}"),
+        "C-1: Stage-2 app receipt must stamp checker_mode: compiler:<digest>"
+    );
     assert_eq!(compile_json.req_u64("word_count").unwrap(), 15);
     assert!(
         compile_elapsed.as_secs() < 10,
         "Stage-2 C.bin compile must run without Lean in well under 10s (took {:?})",
         compile_elapsed
     );
+
+    // C-1: Inspect the admitted Stage-2 app receipt directly in `.cas/receipts/`!
+    let app_receipt_id = Digest::from_hex(compile_json.req_str("receipt_id").unwrap()).unwrap();
+    let app_rcpt = cas_check.get_verified_receipt(app_receipt_id).unwrap();
+    assert_eq!(app_rcpt.body.checker_mode, format!("compiler:{comp_bin_hex}"));
+    assert_eq!(app_rcpt.body.challenge_export_digest, None);
+    assert_eq!(app_rcpt.body.proof_export_digest, None);
+    assert_eq!(app_rcpt.body.kernels_ok, comp_rcpt.body.kernels_ok);
+    assert_eq!(app_rcpt.body.kernel_names, comp_rcpt.body.kernel_names);
 
     // 7f. Execute the Stage-2 compiled binary LIVE on qemu-riscv64 via `wrela run`!
     // Array length 8 in [7..913], max=99 tied at indices 1, 3, 5 -> largest_index = 5!
@@ -1613,6 +1747,404 @@ fn cli_live_stage2_c_compiler_admit_reject_cheat_compile_heldout_and_run() {
         HeadSlot::parse_slot_key("compiler").unwrap(),
         HeadSlot::Compiler
     );
+
+    // 7h (M-6): `wrela eval-compiler` WITHOUT `--compiler` executes Stage-2 `C.bin` via QEMU
+    //     (never trying to `execve` RV64IM bytes on host Linux!).
+    let eval_stage2 = run_wrela(&[
+        "eval-compiler",
+        "--seed",
+        "2026",
+        "--count",
+        "2",
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--json",
+    ]);
+    let eval_stdout = String::from_utf8_lossy(&eval_stage2.stdout);
+    let eval_stderr = String::from_utf8_lossy(&eval_stage2.stderr);
+    assert!(
+        !eval_stderr.contains("Exec format error") && !eval_stdout.contains("Exec format error"),
+        "M-6: eval-compiler without --compiler must run Stage-2 C.bin on QEMU, not execve on host! stderr={eval_stderr} stdout={eval_stdout}"
+    );
+    let eval_json = parse_json(eval_stdout.trim()).expect("eval-compiler must emit valid JSON");
+    assert_eq!(eval_json.req_str("compiler_tier").unwrap(), "verified_stage2");
+    assert_eq!(eval_json.req_u64("total").unwrap(), 2);
+
+    // 7i (C-1): Tampering with `.cas/heads/compiler` causes `wrela run` on Stage-2 app to FAIL CLOSED!
+    let comp_head_path = cas_dir.join("heads").join("compiler");
+    let orig_comp_head = fs::read(&comp_head_path).unwrap();
+    fs::write(&comp_head_path, b"{\"record_digest\":\"00\",\"head_sha256\":\"bad\"}").unwrap();
+    let run_tampered = run_wrela(&[
+        "run",
+        "--spec",
+        heldout_spec.to_str().unwrap(),
+        "--input",
+        "500,1,2,3,4,5,6",
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+    ]);
+    assert!(
+        !run_tampered.status.success(),
+        "C-1: tampered .cas/heads/compiler MUST cause `wrela run` on Stage-2 app to fail closed"
+    );
+    fs::write(&comp_head_path, &orig_comp_head).unwrap();
+
+    // Verify recovery works if `.cas/heads/compiler` is deleted!
+    fs::remove_file(&comp_head_path).unwrap();
+    let run_missing_comp = run_wrela(&[
+        "run",
+        "--spec",
+        heldout_spec.to_str().unwrap(),
+        "--input",
+        "500,1,2,3,4,5,6",
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+    ]);
+    assert!(!run_missing_comp.status.success());
+    let _ = run_wrela_ok_json(&[
+        "recover",
+        "--compiler",
+        "--receipt",
+        &comp_receipt_id.to_hex(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--json",
+    ]);
+    let run4 = run_wrela_ok_json(&[
+        "run",
+        "--spec",
+        heldout_spec.to_str().unwrap(),
+        "--input",
+        "500,1,2,3,4,5,6",
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(run4.req_u64("result").unwrap(), 0);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+// ---------------------------------------------------------------------------
+// 8. Audit-I C-2 + H-4 + M-1 E2E: Hollow v3+ Fail-Closed, Hostile `--count`,
+//    and `deploy telemetry` Synonym Interop (`wrela serve` -> `wrela obs`)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cli_audit_i_c2_hollow_v3_rejection_h4_no_panic_and_live_deploy_telemetry_obs_interop() {
+    let root = repo_root();
+    let tmp = fresh_temp_dir("audit_i_e2e");
+    let cas_dir = tmp.join(".cas");
+    let cas = CasStore::new(&cas_dir);
+    let kid = kernel_identity_digest(&root).unwrap();
+
+    // 8a (C-2): Hollow v3+ behavioral spec (`specs/v3/sealed_auction.wrela` with `hyper constant_time`)
+    //     MUST be rejected fail-closed by `admit`, `refute`, `compile` (Stage-2), `lift-receipt`, and `try-proof`!
+    let dummy_bin = tmp.join("dummy.bin");
+    fs::write(&dummy_bin, encode_program_bytes(&[0x0000_0513, 0x0000_8067])).unwrap();
+    let dummy_sol = tmp.join("dummy.lean");
+    fs::write(&dummy_sol, "import Wrela.Constitution.Bridge\n").unwrap();
+
+    let v3_spec = "specs/v3/sealed_auction.wrela";
+    for (label, args) in [
+        (
+            "admit",
+            vec![
+                "admit",
+                "--spec",
+                v3_spec,
+                "--bin",
+                dummy_bin.to_str().unwrap(),
+                "--cost",
+                "0,4,0,0,0,1,0,0",
+                "--solution-lean",
+                dummy_sol.to_str().unwrap(),
+                "--cas",
+                cas_dir.to_str().unwrap(),
+                "--root",
+                root.to_str().unwrap(),
+            ],
+        ),
+        (
+            "refute",
+            vec![
+                "refute",
+                "--spec",
+                v3_spec,
+                "--solution-lean",
+                dummy_sol.to_str().unwrap(),
+                "--cas",
+                cas_dir.to_str().unwrap(),
+                "--root",
+                root.to_str().unwrap(),
+            ],
+        ),
+        (
+            "compile",
+            vec![
+                "compile",
+                "--spec",
+                v3_spec,
+                "--cas",
+                cas_dir.to_str().unwrap(),
+                "--root",
+                root.to_str().unwrap(),
+            ],
+        ),
+        (
+            "lift-receipt",
+            vec![
+                "lift-receipt",
+                "--v2-receipt",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                "--spec",
+                v3_spec,
+                "--cas",
+                cas_dir.to_str().unwrap(),
+                "--root",
+                root.to_str().unwrap(),
+            ],
+        ),
+        (
+            "try-proof",
+            vec![
+                "try-proof",
+                "--spec",
+                v3_spec,
+                "--bin",
+                dummy_bin.to_str().unwrap(),
+                "--cost",
+                "0,4,0,0,0,1,0,0",
+                "--solution-lean",
+                dummy_sol.to_str().unwrap(),
+                "--root",
+                root.to_str().unwrap(),
+            ],
+        ),
+    ] {
+        let out = run_wrela(&args);
+        assert!(
+            !out.status.success(),
+            "C-2: `wrela {label}` MUST reject hollow v3+ behavioral spec '{v3_spec}'"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("v3+ behavioral") || stderr.contains("stub LoweredSpec"),
+            "C-2: expected clear hollow-v3 error from `wrela {label}`, got: {stderr}"
+        );
+    }
+
+    // 8b (H-4): `wrela eval-compiler --compiler /bin/true --count 18446744073709551615`
+    //     MUST exit cleanly with Err (exit code 1, NOT panic/exit 101)!
+    let h4_out = run_wrela(&[
+        "eval-compiler",
+        "--compiler",
+        "/bin/true",
+        "--count",
+        "18446744073709551615",
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+    ]);
+    assert!(
+        !h4_out.status.success(),
+        "H-4: u64::MAX --count MUST fail cleanly"
+    );
+    assert_eq!(
+        h4_out.status.code(),
+        Some(1),
+        "H-4: expected clean exit code 1 (NOT panic exit 101), got {:?}; stderr={}",
+        h4_out.status.code(),
+        String::from_utf8_lossy(&h4_out.stderr)
+    );
+    assert!(
+        !String::from_utf8_lossy(&h4_out.stderr).contains("panicked"),
+        "H-4: must never panic"
+    );
+
+    // 8c (M-1 + Live E2E serve --shadow -> obs top|diffs|replay|feed):
+    //     Use a real `.wrela` spec with `deploy telemetry { replays = all; sink = local_ring }`
+    //     (grammar synonym `"all"` -> `"always"`!) and verify live `wrela serve --shadow` ->
+    //     `wrela obs top`, `wrela obs diffs`, `wrela obs replay`, and `wrela obs feed`!
+    let deploy_primary = tmp.join("vault_deploy_primary.wrela");
+    let deploy_shadow = tmp.join("vault_deploy_shadow.wrela");
+    fs::write(
+        &deploy_primary,
+        r#"
+machine vault_deploy_primary {
+  state durable count : U64 = 10
+  state durable tag : U64 = 0
+  effect audit(v : U64)
+  effect notify(v : U64)
+  invariant count >= 0
+
+  on bump(delta : U64, pin : U64) -> Result<U64, Reject> {
+    require delta > 0
+    next count = count + delta
+    emit audit(count)
+    reply ok(count)
+  }
+}
+
+deploy vault_deploy_primary {
+  budget steps <= 256
+  budget effects <= 4
+  telemetry {
+    retention = 1 days
+    max_size = 16 MiB
+    replays = all
+    sink = local_ring
+  }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        &deploy_shadow,
+        r#"
+machine vault_deploy_shadow {
+  state durable count : U64 = 10
+  state durable tag : U64 = 0
+  effect audit(v : U64)
+  effect notify(v : U64)
+  invariant count >= 0
+
+  on bump(delta : U64, pin : U64) -> Result<U64, Reject> {
+    require delta >= 5
+    next count = count + delta
+    emit audit(count)
+    emit notify(count)
+    reply ok(count + 1)
+  }
+
+  budget steps <= 256
+  budget effects <= 4
+}
+"#,
+    )
+    .unwrap();
+
+    let p_words = build_vault_machine_words(1, 0, false, 0);
+    let s_words = build_vault_machine_words(5, 1, true, 0);
+    let _p_rid = admit_test_machine_into_cas(&cas, &deploy_primary, &p_words, kid);
+    let s_rid = admit_test_machine_into_cas(&cas, &deploy_shadow, &s_words, kid);
+
+    let caps_path = tmp.join("caps_m1.json");
+    fs::write(&caps_path, r#"{"allowed_effects":["audit","notify"],"allow_tcp_send":false}"#)
+        .unwrap();
+    let events_path = tmp.join("events_m1.ndjson");
+    fs::write(
+        &events_path,
+        "{\"handler\":\"bump\",\"args\":[3,0]}\n{\"handler\":\"bump\",\"args\":[8,0]}\n",
+    )
+    .unwrap();
+    let tel_dir = tmp.join("tel_m1_e2e");
+    let shadow_arg = format!("{}@{}", deploy_shadow.display(), s_rid);
+
+    // Note: NO `--replay-capture` CLI flag passed — `replays = all` in `deploy telemetry`
+    // MUST translate `"all"` -> `"always"` and capture replay slices for every event!
+    let serve_out = run_wrela_ok_json(&[
+        "serve",
+        "--spec",
+        deploy_primary.to_str().unwrap(),
+        "--shadow",
+        &shadow_arg,
+        "--caps",
+        caps_path.to_str().unwrap(),
+        "--init-state",
+        "10,0",
+        "--telemetry-dir",
+        tel_dir.to_str().unwrap(),
+        "--events",
+        events_path.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(serve_out.req_u64("total_events").unwrap(), 2);
+    assert_eq!(serve_out.req_u64("shadow_diffs_count").unwrap(), 2);
+
+    let top = run_wrela_ok_json(&[
+        "obs",
+        "top",
+        "--telemetry-dir",
+        tel_dir.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(top.req_u64("replay_slices").unwrap() >= 2);
+    assert_eq!(top.req_u64("shadow_diff_records").unwrap(), 2);
+
+    let diffs = run_wrela_ok_json(&[
+        "obs",
+        "diffs",
+        "--telemetry-dir",
+        tel_dir.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(diffs.req_u64("diff_count").unwrap(), 2);
+
+    let first_replay = fs::read_dir(tel_dir.join("replays"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .find(|n| !n.ends_with(".tmp"))
+        .expect("M-1: deploy telemetry `replays = all` must capture replay slices");
+    let replay_hash = first_replay.strip_suffix(".json").unwrap_or(&first_replay);
+    let replay = run_wrela_ok_json(&[
+        "obs",
+        "replay",
+        replay_hash,
+        "--primary-spec",
+        deploy_primary.to_str().unwrap(),
+        "--spec",
+        deploy_shadow.to_str().unwrap(),
+        "--telemetry-dir",
+        tel_dir.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(replay.req_bool("verified_sha256").unwrap());
+
+    let feed_out = tmp.join("feed_m1");
+    let feed = run_wrela_ok_json(&[
+        "obs",
+        "feed",
+        "--out",
+        feed_out.to_str().unwrap(),
+        "--telemetry-dir",
+        tel_dir.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(feed.req_u64("diff_count").unwrap(), 2);
+    assert!(feed.req_u64("replay_count").unwrap() >= 2);
 
     let _ = fs::remove_dir_all(&tmp);
 }

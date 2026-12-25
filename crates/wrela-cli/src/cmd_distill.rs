@@ -227,9 +227,9 @@ pub fn charge_unpaid_parent_stdlib_modules(
         }
     }
 
-    let extra_charge: usize = charged_modules
-        .values()
-        .fold(0usize, |acc, &sz| acc.saturating_add(sz as usize));
+    let extra_charge: usize = charged_modules.values().fold(0usize, |acc, &sz| {
+        acc.saturating_add(usize::try_from(sz).unwrap_or(usize::MAX))
+    });
     if extra_charge > 0 {
         let adjusted_after = mdl_report.after_total.saturating_add(extra_charge);
         if adjusted_after >= mdl_report.before_total {
@@ -255,12 +255,15 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
         &["--lib", "--baseline", "--refactored", "--jobs", "--cas", "--root"],
         &["--append", "--dry-run", "--json"],
     )?;
+    f.ensure_no_positionals("distill")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let append = f.flag_bool("--append");
     let jobs: usize = match f.flag_str("--jobs") {
         Some(raw) => {
-            let n = parse_u64_token(raw)? as usize;
+            let v = parse_u64_token(raw)?;
+            let n = usize::try_from(v)
+                .map_err(|_| format!("--jobs ({v}) exceeds platform usize"))?;
             if n == 0 {
                 return Err("--jobs must be >= 1".to_string());
             }
@@ -624,6 +627,7 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
 
 pub fn cmd_stdlib(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(args, &["--cas", "--root"], &["--json"])?;
+    f.ensure_no_positionals("stdlib")?;
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let explicit_root = f.flag_str("--root");
     let current_kid = match explicit_root {

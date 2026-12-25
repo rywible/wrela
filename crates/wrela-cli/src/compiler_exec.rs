@@ -12,11 +12,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use wrela_gate::cas::{
     ActiveCompiler, AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry,
+    VerifiedCompilerRecord,
 };
-use wrela_gate::comparator::{BUNDLED_PARALLEL_KERNELS, wait_with_timeout};
+use wrela_gate::comparator::wait_with_timeout;
 use wrela_gate::elf::{
-    MAX_INPUT_WORDS, MAX_OUTPUT_WORDS, decode_program_bytes, encode_program_bytes,
-    read_program_file, run_machine_qemu, run_pure_qemu,
+    MAX_INPUT_WORDS, decode_program_bytes, encode_program_bytes, read_program_file,
+    run_compiler_qemu, run_pure_qemu,
 };
 use wrela_gate::json::JsonValue;
 use wrela_gate::kernel_id::kernel_identity_digest;
@@ -34,10 +35,12 @@ use wrela_spec::{
 use crate::{admit_internal, resolve_composition_style};
 use crate::cli::{
     ParsedFlags, find_on_path, load_and_check_spec, min_n_for_spec, next_tmp_seq, parse_u64_token,
-    representative_n_for_spec, resolve_cas_store, resolve_repo_root, verify_kernel_id_unchanged,
+    reject_hollow_v3_behavior, reject_path_overlapping_any_cas, representative_n_for_spec,
+    resolve_cas_store, resolve_repo_root, verify_kernel_id_unchanged,
 };
 
 const COMPILER_SANDBOX_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_EVAL_COMPILER_COUNT: u64 = 10_000;
 
 pub struct MaterializedCompiler {
     pub path: PathBuf,
@@ -89,8 +92,7 @@ pub fn materialize_compiler(
             ..
         } => {
             let tmp_dir = env::temp_dir();
-            let mut tmp_path = None;
-            let mut file = None;
+            let mut created: Option<(PathBuf, fs::File)> = None;
             for _ in 0..64 {
                 let seq = next_tmp_seq();
                 let candidate = tmp_dir.join(format!(
@@ -104,8 +106,7 @@ pub fn materialize_compiler(
                     .open(&candidate)
                 {
                     Ok(f) => {
-                        tmp_path = Some(candidate);
-                        file = Some(f);
+                        created = Some((candidate, f));
                         break;
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -114,10 +115,9 @@ pub fn materialize_compiler(
                     }
                 }
             }
-            let tmp = tmp_path.ok_or_else(|| {
+            let (tmp, mut f) = created.ok_or_else(|| {
                 "failed to allocate unique temp file for Stage-2 compiler".to_string()
             })?;
-            let mut f = file.unwrap();
             if let Err(e) = f.write_all(&binary_bytes) {
                 drop(f);
                 let _ = fs::remove_file(&tmp);
@@ -380,7 +380,11 @@ pub fn decode_compiler_out_wire(out_wire: &[u64]) -> Result<(Vec<u32>, CostBound
             "Stage-2 compiler emitted invalid instruction word count {word_count_u64} (must be in 1..={MAX_PROGRAM_WORDS})"
         ));
     }
-    let word_count = word_count_u64 as usize;
+    let word_count = usize::try_from(word_count_u64).map_err(|_| {
+        format!(
+            "Stage-2 compiler emitted word count {word_count_u64} exceeding platform usize"
+        )
+    })?;
     let packed = &out_wire[21..];
     let expected_packed = word_count.div_ceil(2);
     if packed.len() != expected_packed {
@@ -412,48 +416,40 @@ pub fn decode_compiler_out_wire(out_wire: &[u64]) -> Result<(Vec<u32>, CostBound
     Ok((validated_words, cost_bound))
 }
 
-fn six_root_kernel_names() -> Vec<String> {
-    let mut names = Vec::with_capacity(1 + BUNDLED_PARALLEL_KERNELS.len());
-    names.push("Lean default".to_string());
-    for &(name, _, _, _) in BUNDLED_PARALLEL_KERNELS {
-        names.push(name.to_string());
+fn reject_writable_output_target(
+    path: &Path,
+    label: &str,
+    cas_root: &Path,
+    repo_root: &Path,
+) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing symlink for {label} at '{}'",
+                    path.display()
+                ));
+            }
+            if !meta.file_type().is_file() {
+                return Err(format!(
+                    "refusing non-regular file for {label} at '{}'",
+                    path.display()
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!("failed to inspect {label} '{}': {e}", path.display()));
+        }
     }
-    names.sort();
-    names
+    let _ = reject_path_overlapping_any_cas(path, label, cas_root, repo_root, false)?;
+    Ok(())
 }
 
-fn compile_with_verified_stage2(
-    f: &ParsedFlags,
-    spec_bytes: &[u8],
+fn compile_spec_via_verified_stage2_qemu(
+    comp: &VerifiedCompilerRecord,
     checked: &CheckedSpec,
-    cas: &CasStore,
-    root: &Path,
-) -> Result<(), String> {
-    let kernel_id = kernel_identity_digest(root).map_err(|e| e.to_string())?;
-    let ActiveCompiler::VerifiedStage2 {
-        record_digest: compiler_record_digest,
-        manifest,
-        binary_bytes,
-    } = cas
-        .resolve_active_compiler(Some(kernel_id))
-        .map_err(|e| e.to_string())?;
-
-    let proof_export_digest = manifest.proof_export_digest.ok_or_else(|| {
-        "Stage-2 compiler in .cas/heads/compiler lacks a 6-kernel CompilerSound proof export; admit via `wrela admit-compiler`"
-            .to_string()
-    })?;
-    // Verify the CompilerSound proof export blob is present & SHA-256 intact in `.cas/objects/`.
-    let _ = cas
-        .get_verified_object(proof_export_digest)
-        .map_err(|e| format!("verified Stage-2 compiler proof export corrupt or missing: {e}"))?;
-
-    let compiler_words = decode_program_bytes(&binary_bytes).map_err(|e| {
-        format!(
-            "Stage-2 compiler '{}' in .cas/heads/compiler is not a valid RV64IM binary: {e}",
-            manifest.name
-        )
-    })?;
-
+) -> Result<(Vec<u32>, CostBound, u64), String> {
     let spec_wire = encode_spec_wire(&checked.lowered);
     if spec_wire.is_empty() || spec_wire.len() > MAX_INPUT_WORDS {
         return Err(format!(
@@ -464,18 +460,10 @@ fn compile_with_verified_stage2(
     }
 
     let started = Instant::now();
-    let run_out = run_machine_qemu(
-        &compiler_words,
-        &spec_wire,
-        0,
-        [0, 0, 0],
-        MAX_OUTPUT_WORDS,
-        0,
-    )
-    .map_err(|e| {
+    let run_out = run_compiler_qemu(&comp.words, &spec_wire).map_err(|e| {
         format!(
             "verified Stage-2 compiler '{}' failed during sandboxed QEMU execution: {e}",
-            manifest.name
+            comp.name
         )
     })?;
     let wall_ms = started.elapsed().as_millis() as u64;
@@ -483,78 +471,70 @@ fn compile_with_verified_stage2(
     if run_out.status != 0 {
         return Err(format!(
             "verified Stage-2 compiler '{}' rejected/does not support spec '{}' (returned x10={}, expected 0)",
-            manifest.name,
+            comp.name,
             checked.name(),
             run_out.status
         ));
     }
-    let out_len = usize::try_from(run_out.reply).map_err(|_| {
+    let out_len = usize::try_from(run_out.out_len).map_err(|_| {
         format!(
             "verified Stage-2 compiler '{}' returned invalid output length x11={}",
-            manifest.name, run_out.reply
+            comp.name, run_out.out_len
         )
     })?;
-    if out_len > run_out.post_state.len() {
+    if out_len > run_out.out_words.len() {
         return Err(format!(
             "verified Stage-2 compiler '{}' returned x11={out_len} exceeding OUT_BASE buffer ({})",
-            manifest.name,
-            run_out.post_state.len()
+            comp.name,
+            run_out.out_words.len()
         ));
     }
 
-    let (out_words, out_bound) = decode_compiler_out_wire(&run_out.post_state[..out_len])?;
-    let out_bin_bytes = encode_program_bytes(&out_words);
-
-    let mut written_out_dir: Option<PathBuf> = None;
-    let mut written_bin_path: Option<PathBuf> = None;
-    if let Some(p) = f.flag_str("--out") {
-        let out_dir = PathBuf::from(p);
-        let _ = reject_path_overlapping_cas(&out_dir, "--out", cas.root(), true)?;
-        let default_repo_cas = root.join(".cas");
-        if default_repo_cas != cas.root() {
-            let _ = reject_path_overlapping_cas(&out_dir, "--out", &default_repo_cas, true)?;
-        }
-        fs::create_dir_all(&out_dir)
-            .map_err(|e| format!("failed to create --out {}: {e}", out_dir.display()))?;
-        let bin_path = out_dir.join("prog.bin");
-        fs::write(&bin_path, &out_bin_bytes)
-            .map_err(|e| format!("failed to write {}: {e}", bin_path.display()))?;
-        let cost_path = out_dir.join("cost.csv");
-        fs::write(&cost_path, format!("{}\n", out_bound.to_csv()))
-            .map_err(|e| format!("failed to write {}: {e}", cost_path.display()))?;
-        written_out_dir = Some(out_dir);
-        written_bin_path = Some(bin_path);
+    let (out_words, out_bound) = decode_compiler_out_wire(&run_out.out_words[..out_len])?;
+    if !out_bound.within_budget(&checked.lowered) {
+        return Err(format!(
+            "verified Stage-2 compiler '{}' emitted CostBound '{}' exceeding spec '{}' budget",
+            comp.name,
+            out_bound.to_csv(),
+            checked.name()
+        ));
     }
+    Ok((out_words, out_bound, wall_ms))
+}
 
-    verify_kernel_id_unchanged(root, kernel_id)?;
-
+fn build_stage2_app_receipt(
+    comp: &VerifiedCompilerRecord,
+    spec_bytes: &[u8],
+    checked: &CheckedSpec,
+    out_words: &[u32],
+    out_bin_bytes: &[u8],
+    out_bound: CostBound,
+    wall_ms: u64,
+) -> Result<AdmissionReceipt, String> {
     let spec_digest = sha256(spec_bytes);
-    let bin_digest = sha256(&out_bin_bytes);
+    let bin_digest = sha256(out_bin_bytes);
     let min_n = min_n_for_spec(checked);
     let rep_n = representative_n_for_spec(checked);
     let rep_cost = out_bound.eval(rep_n);
     let composition_style = resolve_composition_style(&checked.lowered, None)?;
-    let niche = classify_rv64_niche(&out_words, false, composition_style);
-    let kernel_names = six_root_kernel_names();
-    let k_count = kernel_names.len() as u64;
+    let niche = classify_rv64_niche(out_words, false, composition_style);
 
-    // Chain the admitted application receipt cryptographically to `.cas/heads/compiler`:
-    // `challenge_export_digest` records `compiler_record_digest` (the InstallRecord in `.cas/objects/`
-    // linking to VerifiedCompilerManifest -> C.bin + CompilerSound proof export) and
-    // `proof_export_digest` records the 6/6 verified CompilerSound proof export digest.
-    let receipt = AdmissionReceipt::new(
+    // Chain the admitted application receipt cryptographically to the verified Stage-2 compiler
+    // via `checker_mode: "compiler:<compiler_bin_digest>"` (copying exact kernel quorum metadata
+    // from the verified `CompilerAdmission` receipt; never forging `"root"` or overloading exports).
+    Ok(AdmissionReceipt::new(
         ReceiptBody {
             schema_version: 2,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(checked.behavior_id),
             deploy_id: Some(checked.deploy_id),
-            kernel_id,
-            checker_mode: "root".to_string(),
+            kernel_id: comp.receipt.body.kernel_id,
+            checker_mode: format!("compiler:{}", comp.receipt.body.bin_digest),
             sandboxed: true,
             spec_digest: Some(spec_digest),
             bin_digest,
-            challenge_export_digest: Some(compiler_record_digest),
-            proof_export_digest: Some(proof_export_digest),
+            challenge_export_digest: None,
+            proof_export_digest: None,
             solution_source_digest: None,
             stdlib_digest: None,
             cost_bound: out_bound,
@@ -564,59 +544,165 @@ fn compile_with_verified_stage2(
             code_bytes: out_bin_bytes.len() as u64,
             composition_style,
             niche,
-            kernels_ok: k_count,
-            kernels_total: k_count,
-            kernel_names,
+            kernels_ok: comp.receipt.body.kernels_ok,
+            kernels_total: comp.receipt.body.kernels_total,
+            kernel_names: comp.receipt.body.kernel_names.clone(),
         },
         ReceiptTelemetry::now(wall_ms),
-    );
+    ))
+}
 
-    let blobs: [&[u8]; 2] = [spec_bytes, out_bin_bytes.as_slice()];
-    let outcome = cas
-        .admit_verified_app(
-            &receipt,
-            &blobs,
-            f.flag_bool("--promote"),
-            f.flag_bool("--strict-5d"),
-        )
+fn compile_with_verified_stage2(
+    f: &ParsedFlags,
+    spec_bytes: &[u8],
+    checked: &CheckedSpec,
+    cas: &CasStore,
+    root: &Path,
+) -> Result<(), String> {
+    reject_hollow_v3_behavior(checked, "compile")?;
+
+    let kernel_id = kernel_identity_digest(root).map_err(|e| e.to_string())?;
+    let comp = cas
+        .verify_compiler_head(kernel_id)
         .map_err(|e| e.to_string())?;
+
+    let (out_words, out_bound, wall_ms) = compile_spec_via_verified_stage2_qemu(&comp, checked)?;
+    let out_bin_bytes = encode_program_bytes(&out_words);
+    let bin_digest = sha256(&out_bin_bytes);
+
+    // Check TOCTOU TCB kernel_id drift STRICTLY BEFORE writing to `--out` OR mutating `.cas/`!
+    verify_kernel_id_unchanged(root, kernel_id)?;
+
+    let mut written_out_dir: Option<PathBuf> = None;
+    let mut written_bin_path: Option<PathBuf> = None;
+    if let Some(p) = f.flag_str("--out") {
+        let out_dir = PathBuf::from(p);
+        match fs::symlink_metadata(&out_dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "refusing symlink for --out directory '{}'",
+                        out_dir.display()
+                    ));
+                }
+                if !meta.file_type().is_dir() {
+                    return Err(format!(
+                        "refusing non-directory path for --out '{}'",
+                        out_dir.display()
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!(
+                    "failed to inspect --out '{}': {e}",
+                    out_dir.display()
+                ));
+            }
+        }
+        let _ = reject_path_overlapping_any_cas(&out_dir, "--out", cas.root(), root, true)?;
+        fs::create_dir_all(&out_dir)
+            .map_err(|e| format!("failed to create --out {}: {e}", out_dir.display()))?;
+        let _ = reject_path_overlapping_any_cas(&out_dir, "--out", cas.root(), root, true)?;
+
+        let bin_path = out_dir.join("prog.bin");
+        let cost_path = out_dir.join("cost.csv");
+        reject_writable_output_target(&bin_path, "<out>/prog.bin", cas.root(), root)?;
+        reject_writable_output_target(&cost_path, "<out>/cost.csv", cas.root(), root)?;
+
+        fs::write(&bin_path, &out_bin_bytes)
+            .map_err(|e| format!("failed to write {}: {e}", bin_path.display()))?;
+        fs::write(&cost_path, format!("{}\n", out_bound.to_csv()))
+            .map_err(|e| format!("failed to write {}: {e}", cost_path.display()))?;
+        written_out_dir = Some(out_dir);
+        written_bin_path = Some(bin_path);
+    }
+
+    let should_admit = f.flag_bool("--admit") || f.flag_bool("--promote");
+    let composition_style = resolve_composition_style(&checked.lowered, None)?;
+    let niche = classify_rv64_niche(&out_words, false, composition_style);
+    let checker_mode = format!("compiler:{}", comp.receipt.body.bin_digest);
+
+    let outcome = if should_admit {
+        let receipt = build_stage2_app_receipt(
+            &comp,
+            spec_bytes,
+            checked,
+            &out_words,
+            &out_bin_bytes,
+            out_bound,
+            wall_ms,
+        )?;
+        let blobs: [&[u8]; 2] = [spec_bytes, out_bin_bytes.as_slice()];
+        Some(
+            cas.admit_verified_app(
+                &receipt,
+                &blobs,
+                f.flag_bool("--promote"),
+                f.flag_bool("--strict-5d"),
+            )
+            .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
 
     if f.flag_bool("--json") {
         let out = JsonValue::object(vec![
-            ("compiler_name", JsonValue::from(manifest.name.as_str())),
+            ("compiler_name", JsonValue::from(comp.name.as_str())),
             ("compiler_tier", JsonValue::from("verified_stage2")),
             (
                 "compiler_record_digest",
-                JsonValue::Str(compiler_record_digest.to_hex()),
+                JsonValue::Str(comp.record_digest.to_hex()),
+            ),
+            (
+                "compiler_receipt_id",
+                JsonValue::Str(comp.receipt.receipt_id.to_hex()),
             ),
             (
                 "compiler_bin_digest",
-                JsonValue::Str(manifest.bin_digest.to_hex()),
+                JsonValue::Str(comp.receipt.body.bin_digest.to_hex()),
             ),
             (
                 "compiler_proof_export_digest",
-                JsonValue::Str(proof_export_digest.to_hex()),
+                match comp.receipt.body.proof_export_digest {
+                    Some(d) => JsonValue::Str(d.to_hex()),
+                    None => JsonValue::Null,
+                },
             ),
+            ("checker_mode", JsonValue::Str(checker_mode)),
             ("per_program_lean_invoked", JsonValue::Bool(false)),
-            ("admitted", JsonValue::Bool(true)),
-            ("receipt_id", JsonValue::Str(outcome.receipt_id.to_hex())),
+            ("admitted", JsonValue::Bool(outcome.is_some())),
+            (
+                "receipt_id",
+                match &outcome {
+                    Some(o) => JsonValue::Str(o.receipt_id.to_hex()),
+                    None => JsonValue::Null,
+                },
+            ),
             ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
             ("deploy_id", JsonValue::Str(checked.deploy_id.to_hex())),
             ("bin_digest", JsonValue::Str(bin_digest.to_hex())),
             ("word_count", JsonValue::from(out_words.len())),
             ("cost_bound", JsonValue::Str(out_bound.to_csv())),
             ("wall_time_ms", JsonValue::Uint(wall_ms)),
-            ("was_genesis", JsonValue::Bool(outcome.was_genesis)),
+            (
+                "was_genesis",
+                JsonValue::Bool(outcome.as_ref().is_some_and(|o| o.was_genesis)),
+            ),
             (
                 "promoted_head_record",
-                match outcome.promoted_head_record {
+                match outcome.as_ref().and_then(|o| o.promoted_head_record) {
                     Some(d) => JsonValue::Str(d.to_hex()),
                     None => JsonValue::Null,
                 },
             ),
             (
                 "archive_outcome",
-                JsonValue::from(format!("{:?}", outcome.archive_outcome)),
+                match &outcome {
+                    Some(o) => JsonValue::from(format!("{:?}", o.archive_outcome)),
+                    None => JsonValue::Null,
+                },
             ),
             ("niche", niche.to_json()),
             (
@@ -635,20 +721,30 @@ fn compile_with_verified_stage2(
             ),
         ]);
         println!("{}", out.to_pretty_string());
-    } else {
+    } else if let Some(ref o) = outcome {
         println!(
             "Stage-2 compiled & admitted '{}' ({}) via verified compiler '{}' -> receipt {} ({} words, cost={}, {}ms, zero per-program Lean)",
             checked.name(),
             checked.behavior_id,
-            manifest.name,
-            outcome.receipt_id,
+            comp.name,
+            o.receipt_id,
             out_words.len(),
             out_bound.to_csv(),
             wall_ms
         );
-        if let Some(rec) = outcome.promoted_head_record {
+        if let Some(rec) = o.promoted_head_record {
             println!("Active verified head updated: {rec}");
         }
+    } else {
+        println!(
+            "Stage-2 compiled '{}' ({}) via verified compiler '{}' ({} words, cost={}, {}ms, not admitted; pass --admit or --promote to write to .cas/)",
+            checked.name(),
+            checked.behavior_id,
+            comp.name,
+            out_words.len(),
+            out_bound.to_csv(),
+            wall_ms
+        );
     }
     Ok(())
 }
@@ -666,6 +762,7 @@ pub fn cmd_compile(args: &[String]) -> Result<(), String> {
         ],
         &["--admit", "--promote", "--strict-5d", "--json"],
     )?;
+    f.ensure_max_positionals(1, "compile")?;
     let spec_arg = match (f.flag_str("--spec"), f.positionals.first()) {
         (Some(_), Some(_)) => {
             return Err(
@@ -689,14 +786,14 @@ pub fn cmd_compile(args: &[String]) -> Result<(), String> {
 
     // When no external Stage-1 `--compiler` is passed, execute the formally verified Stage-2
     // RV64IM compiler (`C.bin`) from `.cas/heads/compiler` directly on `encode_spec_wire` via
-    // sandboxed QEMU and admit into `.cas/` without per-program Lean checking!
+    // sandboxed QEMU (admitting into `.cas/` iff `--admit` or `--promote` is requested).
     if f.flag_str("--compiler").is_none() {
         return compile_with_verified_stage2(&f, &spec_bytes, &checked, &cas, &root);
     }
 
-    if f.flag_bool("--admit") || f.flag_bool("--promote") {
+    if f.flag_bool("--admit") || f.flag_bool("--promote") || f.flag_bool("--strict-5d") {
         return Err(
-            "external Stage-1 `--compiler` output is unverified and cannot use `--admit`/`--promote`; run `wrela admit` for 6-kernel verification"
+            "external Stage-1 `--compiler` output is unverified and cannot use `--admit`/`--promote`/`--strict-5d`; run `wrela admit` for 6-kernel verification"
                 .to_string(),
         );
     }
@@ -705,7 +802,7 @@ pub fn cmd_compile(args: &[String]) -> Result<(), String> {
     let (out_dir, _scratch_guard, ephemeral_scratch) = match f.flag_str("--out") {
         Some(p) => {
             let pb = PathBuf::from(p);
-            let _ = reject_path_overlapping_cas(&pb, "--out", cas.root(), true)?;
+            let _ = reject_path_overlapping_any_cas(&pb, "--out", cas.root(), &root, true)?;
             (pb, None, false)
         }
         None => {
@@ -713,6 +810,13 @@ pub fn cmd_compile(args: &[String]) -> Result<(), String> {
                 .flag_str("--scratch-dir")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| root.join(".scratch"));
+            let _ = reject_path_overlapping_any_cas(
+                &scratch_root,
+                "--scratch-dir",
+                cas.root(),
+                &root,
+                true,
+            )?;
             let short = &checked.behavior_id.to_hex()[..12];
             let prefix = format!("compile_{}_{}", checked.name(), short);
             let guard = TempDirGuard::create_in_scratch(&scratch_root, &prefix, cas.root())?;
@@ -797,6 +901,7 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
         ],
         &["--admit", "--deterministic-tests", "--json"],
     )?;
+    f.ensure_no_positionals("eval-compiler")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let seed = match f.flag_str("--seed") {
@@ -804,19 +909,30 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
         None => 2026,
     };
     let count = match f.flag_str("--count") {
-        Some(s) => parse_u64_token(s)? as usize,
+        Some(s) => {
+            let raw = parse_u64_token(s)?;
+            if raw == 0 || raw > MAX_EVAL_COMPILER_COUNT {
+                return Err(format!(
+                    "--count must be in 1..={MAX_EVAL_COMPILER_COUNT}, got {raw}"
+                ));
+            }
+            usize::try_from(raw)
+                .map_err(|_| format!("--count ({raw}) exceeds platform usize"))?
+        }
         None => 12,
     };
-    if count == 0 {
-        return Err("--count must be >= 1".to_string());
-    }
     let jobs = match f.flag_str("--jobs") {
-        Some(s) => parse_u64_token(s)? as usize,
+        Some(s) => {
+            let raw = parse_u64_token(s)?;
+            let n = usize::try_from(raw)
+                .map_err(|_| format!("--jobs ({raw}) exceeds platform usize"))?;
+            if n == 0 {
+                return Err("--jobs must be >= 1".to_string());
+            }
+            n
+        }
         None => 1,
     };
-    if jobs == 0 {
-        return Err("--jobs must be >= 1".to_string());
-    }
     let do_admit = f.flag_bool("--admit");
     let runtime_salt = if f.flag_bool("--deterministic-tests") {
         0u64
@@ -833,14 +949,47 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
     let defaults_bytes = fs::read(root.join("wrela").join("defaults.wrela"))
         .map_err(|e| format!("failed to read wrela/defaults.wrela: {e}"))?;
 
-    let compiler = materialize_compiler(f.flag_str("--compiler"), &cas, &root)?;
+    enum EvalCompilerTarget {
+        ExternalStage1(MaterializedCompiler),
+        VerifiedStage2 {
+            comp: Box<VerifiedCompilerRecord>,
+            kernel_id: wrela_gate::kernel_id::KernelId,
+        },
+    }
+
+    let target = match f.flag_str("--compiler") {
+        Some(explicit) => {
+            EvalCompilerTarget::ExternalStage1(materialize_compiler(Some(explicit), &cas, &root)?)
+        }
+        None => {
+            let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+            let comp = cas
+                .verify_compiler_head(kernel_id)
+                .map_err(|e| e.to_string())?;
+            EvalCompilerTarget::VerifiedStage2 {
+                comp: Box::new(comp),
+                kernel_id,
+            }
+        }
+    };
+    let (compiler_name, compiler_tier) = match &target {
+        EvalCompilerTarget::ExternalStage1(c) => (c.name.clone(), c.tier),
+        EvalCompilerTarget::VerifiedStage2 { comp, .. } => (comp.name.clone(), "verified_stage2"),
+    };
 
     // Stage strictly inside ephemeral `.scratch/` (cleaned automatically by RAII TempDirGuard,
-    // removing `.scratch/` itself if empty). Never touches `.cas/` for staging!
+    // removing `.scratch/` itself if empty). Reject overlap with BOTH `cas.root()` and `root/.cas`.
     let scratch_root = f
         .flag_str("--scratch-dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join(".scratch"));
+    let _ = reject_path_overlapping_any_cas(
+        &scratch_root,
+        "--scratch-dir",
+        cas.root(),
+        &root,
+        true,
+    )?;
     let eval_guard =
         TempDirGuard::create_in_scratch(&scratch_root, &format!("eval_{seed}"), cas.root())?;
     let eval_dir = eval_guard.path();
@@ -870,7 +1019,7 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
         for _ in 0..worker_count {
             let specs_ref = &specs;
             let defaults_ref = &defaults_bytes;
-            let compiler_ref = &compiler;
+            let target_ref = &target;
             let root_ref = &root;
             let cas_ref = &cas;
             let specs_dir_ref = &specs_dir;
@@ -890,97 +1039,154 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
                     let orig_bid = checked.behavior_id;
                     let orig_did = checked.deploy_id;
 
-                    let spec_file = specs_dir_ref.join(format!("{}.wrela", generated.name));
-                    fs::write(&spec_file, &generated.source)
-                        .map_err(|e| format!("failed to write generated spec: {e}"))?;
-                    let out_dir = eval_dir.join(format!("out_{idx}"));
-
                     let eval_res: Result<usize, String> = (|| {
-                        invoke_compiler(compiler_ref, &spec_file, &out_dir, root_ref, cas_ref)?;
-
-                        let post_bytes = fs::read(&spec_file).map_err(|e| {
-                            format!("failed to re-read spec_file after compiler run: {e}")
+                        let min_len = usize::try_from(generated.min_len).map_err(|_| {
+                            format!("generated min_len ({}) exceeds platform usize", generated.min_len)
                         })?;
-                        let post_sha = sha256(&post_bytes);
-                        if post_sha != orig_spec_sha {
-                            return Err(format!(
-                                "spec_file TOCTOU tampering detected: expected SHA-256 {orig_spec_sha}, found {post_sha}"
-                            ));
-                        }
-
-                        let bin_path = out_dir.join("prog.bin");
-                        ensure_regular_file(&bin_path)?;
-                        let cost_csv_opt = optional_regular_file(&out_dir.join("cost.csv"))?;
-                        let cost_txt_opt = optional_regular_file(&out_dir.join("cost.txt"))?;
-                        let sol_lean_opt = optional_regular_file(&out_dir.join("Solution.lean"))?;
-                        let (_, words) =
-                            read_program_file(&bin_path).map_err(|e| e.to_string())?;
+                        let max_len = usize::try_from(generated.max_len).map_err(|_| {
+                            format!("generated max_len ({}) exceeds platform usize", generated.max_len)
+                        })?;
                         let test_seed = seed
                             ^ runtime_salt
                             ^ (idx as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-                        let test_inputs = generate_pure_test_inputs(
-                            generated.min_len as usize,
-                            generated.max_len as usize,
-                            test_seed,
-                        );
-                        for tc in &test_inputs {
-                            let actual = run_pure_qemu(&words, &tc.xs, tc.arg)
-                                .map_err(|e| format!("qemu failure on '{}': {e}", tc.label))?;
-                            let ok = verify_pure_output(generated, &tc.xs, tc.arg, actual)?;
-                            if !ok {
-                                return Err(format!(
-                                    "wrong output on '{}' (len={}, arg={}): got {actual}",
-                                    tc.label,
-                                    tc.xs.len(),
-                                    tc.arg
-                                ));
+                        let test_inputs = generate_pure_test_inputs(min_len, max_len, test_seed);
+
+                        match target_ref {
+                            EvalCompilerTarget::VerifiedStage2 { comp, kernel_id } => {
+                                let (words, out_bound, comp_wall_ms) =
+                                    compile_spec_via_verified_stage2_qemu(comp, &checked)?;
+                                for tc in &test_inputs {
+                                    let actual = run_pure_qemu(&words, &tc.xs, tc.arg).map_err(
+                                        |e| format!("qemu failure on '{}': {e}", tc.label),
+                                    )?;
+                                    let ok = verify_pure_output(generated, &tc.xs, tc.arg, actual)?;
+                                    if !ok {
+                                        return Err(format!(
+                                            "wrong output on '{}' (len={}, arg={}): got {actual}",
+                                            tc.label,
+                                            tc.xs.len(),
+                                            tc.arg
+                                        ));
+                                    }
+                                }
+                                if do_admit {
+                                    verify_kernel_id_unchanged(root_ref, *kernel_id)?;
+                                    let out_bin_bytes = encode_program_bytes(&words);
+                                    let receipt = build_stage2_app_receipt(
+                                        comp,
+                                        generated.source.as_bytes(),
+                                        &checked,
+                                        &words,
+                                        &out_bin_bytes,
+                                        out_bound,
+                                        comp_wall_ms,
+                                    )?;
+                                    let blobs: [&[u8]; 2] =
+                                        [generated.source.as_bytes(), out_bin_bytes.as_slice()];
+                                    let _ = cas_ref
+                                        .admit_verified_app(&receipt, &blobs, false, false)
+                                        .map_err(|e| e.to_string())?;
+                                }
                             }
-                        }
-                        if do_admit {
-                            let cost_path = cost_csv_opt.or(cost_txt_opt).ok_or_else(|| {
-                                format!(
-                                    "--admit requires regular file cost.csv or cost.txt in '{}'",
-                                    out_dir.display()
-                                )
-                            })?;
-                            ensure_regular_file(&cost_path)?;
-                            let cost_csv = fs::read_to_string(&cost_path)
-                                .map_err(|e| format!("--admit requires cost.csv/cost.txt: {e}"))?;
-                            let sol_lean = sol_lean_opt.ok_or_else(|| {
-                                format!(
-                                    "--admit requires regular file Solution.lean in '{}'",
-                                    out_dir.display()
-                                )
-                            })?;
-                            ensure_regular_file(&sol_lean)?;
+                            EvalCompilerTarget::ExternalStage1(compiler_ref) => {
+                                let spec_file =
+                                    specs_dir_ref.join(format!("{}.wrela", generated.name));
+                                fs::write(&spec_file, &generated.source)
+                                    .map_err(|e| format!("failed to write generated spec: {e}"))?;
+                                let out_dir = eval_dir.join(format!("out_{idx}"));
 
-                            let immutable_spec =
-                                admit_specs_dir_ref.join(format!("{}.wrela", generated.name));
-                            fs::write(&immutable_spec, &generated.source).map_err(|e| {
-                                format!("failed to write immutable admit spec copy: {e}")
-                            })?;
+                                invoke_compiler(
+                                    compiler_ref,
+                                    &spec_file,
+                                    &out_dir,
+                                    root_ref,
+                                    cas_ref,
+                                )?;
 
-                            let admit_args = vec![
-                                "--spec".to_string(),
-                                immutable_spec.display().to_string(),
-                                "--bin".to_string(),
-                                bin_path.display().to_string(),
-                                "--cost".to_string(),
-                                cost_csv.trim().to_string(),
-                                "--solution-lean".to_string(),
-                                sol_lean.display().to_string(),
-                                "--cas".to_string(),
-                                cas_ref.root().display().to_string(),
-                                "--root".to_string(),
-                                root_ref.display().to_string(),
-                            ];
-                            let admit_res = admit_internal(&admit_args, true)?;
-                            if admit_res.behavior_id != orig_bid || admit_res.deploy_id != orig_did
-                            {
-                                return Err(format!(
-                                    "admitted receipt identity mismatch: expected ({orig_bid}, {orig_did}), got ({}, {})",
-                                    admit_res.behavior_id, admit_res.deploy_id
-                                ));
+                                let post_bytes = fs::read(&spec_file).map_err(|e| {
+                                    format!("failed to re-read spec_file after compiler run: {e}")
+                                })?;
+                                let post_sha = sha256(&post_bytes);
+                                if post_sha != orig_spec_sha {
+                                    return Err(format!(
+                                        "spec_file TOCTOU tampering detected: expected SHA-256 {orig_spec_sha}, found {post_sha}"
+                                    ));
+                                }
+
+                                let bin_path = out_dir.join("prog.bin");
+                                ensure_regular_file(&bin_path)?;
+                                let cost_csv_opt =
+                                    optional_regular_file(&out_dir.join("cost.csv"))?;
+                                let cost_txt_opt =
+                                    optional_regular_file(&out_dir.join("cost.txt"))?;
+                                let sol_lean_opt =
+                                    optional_regular_file(&out_dir.join("Solution.lean"))?;
+                                let (_, words) =
+                                    read_program_file(&bin_path).map_err(|e| e.to_string())?;
+                                for tc in &test_inputs {
+                                    let actual = run_pure_qemu(&words, &tc.xs, tc.arg).map_err(
+                                        |e| format!("qemu failure on '{}': {e}", tc.label),
+                                    )?;
+                                    let ok = verify_pure_output(generated, &tc.xs, tc.arg, actual)?;
+                                    if !ok {
+                                        return Err(format!(
+                                            "wrong output on '{}' (len={}, arg={}): got {actual}",
+                                            tc.label,
+                                            tc.xs.len(),
+                                            tc.arg
+                                        ));
+                                    }
+                                }
+                                if do_admit {
+                                    let cost_path =
+                                        cost_csv_opt.or(cost_txt_opt).ok_or_else(|| {
+                                            format!(
+                                                "--admit requires regular file cost.csv or cost.txt in '{}'",
+                                                out_dir.display()
+                                            )
+                                        })?;
+                                    ensure_regular_file(&cost_path)?;
+                                    let cost_csv = fs::read_to_string(&cost_path).map_err(|e| {
+                                        format!("--admit requires cost.csv/cost.txt: {e}")
+                                    })?;
+                                    let sol_lean = sol_lean_opt.ok_or_else(|| {
+                                        format!(
+                                            "--admit requires regular file Solution.lean in '{}'",
+                                            out_dir.display()
+                                        )
+                                    })?;
+                                    ensure_regular_file(&sol_lean)?;
+
+                                    let immutable_spec = admit_specs_dir_ref
+                                        .join(format!("{}.wrela", generated.name));
+                                    fs::write(&immutable_spec, &generated.source).map_err(|e| {
+                                        format!("failed to write immutable admit spec copy: {e}")
+                                    })?;
+
+                                    let admit_args = vec![
+                                        "--spec".to_string(),
+                                        immutable_spec.display().to_string(),
+                                        "--bin".to_string(),
+                                        bin_path.display().to_string(),
+                                        "--cost".to_string(),
+                                        cost_csv.trim().to_string(),
+                                        "--solution-lean".to_string(),
+                                        sol_lean.display().to_string(),
+                                        "--cas".to_string(),
+                                        cas_ref.root().display().to_string(),
+                                        "--root".to_string(),
+                                        root_ref.display().to_string(),
+                                    ];
+                                    let admit_res = admit_internal(&admit_args, true)?;
+                                    if admit_res.behavior_id != orig_bid
+                                        || admit_res.deploy_id != orig_did
+                                    {
+                                        return Err(format!(
+                                            "admitted receipt identity mismatch: expected ({orig_bid}, {orig_did}), got ({}, {})",
+                                            admit_res.behavior_id, admit_res.deploy_id
+                                        ));
+                                    }
+                                }
                             }
                         }
                         Ok(test_inputs.len())
@@ -1030,8 +1236,8 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
 
     if f.flag_bool("--json") {
         let out = JsonValue::object(vec![
-            ("compiler", JsonValue::from(compiler.name.as_str())),
-            ("compiler_tier", JsonValue::from(compiler.tier)),
+            ("compiler", JsonValue::from(compiler_name.as_str())),
+            ("compiler_tier", JsonValue::from(compiler_tier)),
             ("seed", JsonValue::Uint(seed)),
             ("passed", JsonValue::from(passed)),
             ("total", JsonValue::from(specs.len())),
@@ -1042,7 +1248,7 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
     } else {
         println!(
             "eval-compiler '{}' (seed={seed}): {passed}/{} held-out specs passed",
-            compiler.name,
+            compiler_name,
             specs.len()
         );
     }

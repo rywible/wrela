@@ -125,6 +125,16 @@ pub struct MachineRunOutput {
     pub effects: Vec<EffectRecord>,
 }
 
+/// Decoded output returned by executing a verified Stage-2 compiler (`CompilerSound`) on
+/// `qemu-riscv64`. `CompilerSound` constrains `x10` (status: `0` = ok) and `x11` (output wire
+/// word count in `OUT_BASE`), NOT caller-saved `x12`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompilerRunOutput {
+    pub status: u64,
+    pub out_len: u64,
+    pub out_words: Vec<u64>,
+}
+
 /// Unified execution output returned by `run_verified_binary`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerifiedRunOutput {
@@ -998,6 +1008,48 @@ pub fn run_machine_qemu(
         VerifiedRunOutput::Machine(out) => Ok(out),
         VerifiedRunOutput::Pure(_) => unreachable!("Machine mode always yields Machine output"),
     }
+}
+
+/// Executes a formally verified Stage-2 RV64IM compiler (`CompilerSound`) on sandboxed
+/// `qemu-riscv64` under `initMachineState compilerWords spec_wire 0 0 0 0`, reading
+/// `(x10 = status, x11 = out_len, OUT_BASE[0..MAX_OUTPUT_WORDS])` and ignoring caller-saved `x12`
+/// (which `CompilerSound` does not constrain).
+pub fn run_compiler_qemu(
+    words: &[u32],
+    spec_wire: &[u64],
+) -> Result<CompilerRunOutput, ElfError> {
+    let mode = ElfMode::Machine {
+        cmd: 0,
+        args: [0, 0, 0],
+        out_words: MAX_OUTPUT_WORDS,
+        max_effects: 0,
+    };
+    let elf = build_static_elf64(words, spec_wire, mode)?;
+    let stdout = exec_elf_qemu(&elf, DEFAULT_QEMU_TIMEOUT)?;
+
+    let expected = 24 + MAX_OUTPUT_WORDS * 8;
+    if stdout.len() != expected {
+        return Err(ElfError::BadOutputLength {
+            expected,
+            actual: stdout.len(),
+        });
+    }
+    let status = u64::from_le_bytes(stdout[0..8].try_into().unwrap());
+    let out_len = u64::from_le_bytes(stdout[8..16].try_into().unwrap());
+    // Intentionally ignore `stdout[16..24]` (caller-saved x12): `CompilerSound` constrains
+    // `x10` and `x11` only, so a valid verified compiler may clobber `x12`.
+    let mut out_words = Vec::with_capacity(MAX_OUTPUT_WORDS);
+    for idx in 0..MAX_OUTPUT_WORDS {
+        let base = 24 + idx * 8;
+        out_words.push(u64::from_le_bytes(
+            stdout[base..base + 8].try_into().unwrap(),
+        ));
+    }
+    Ok(CompilerRunOutput {
+        status,
+        out_len,
+        out_words,
+    })
 }
 
 

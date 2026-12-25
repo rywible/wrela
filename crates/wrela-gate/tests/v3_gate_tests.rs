@@ -678,15 +678,26 @@ fn intent_bridge_live_probe_imply_lint_and_zero_scratch_leftovers_and_tcb_exclus
     let fake_cas = scratch_parent.join(".cas");
     fs::create_dir_all(&fake_cas).unwrap();
 
-    // Guard check: attempting to place scratch inside `.cas/` MUST fail closed!
+    // Guard check: attempting to place scratch inside `.cas/` MUST fail closed,
+    // including `<repo_root>/.cas` EVEN when `opts.cas_root` points to a DIFFERENT directory (M-4)!
     let bad_opts = IntentOptions {
         scratch_root: Some(fake_cas.join("sub")),
         cas_root: Some(fake_cas.clone()),
         ..IntentOptions::default()
     };
     let overlap_err = run_probe(&root, Path::new("specs/search_argmin.wrela"), &bad_opts)
-        .expect_err("scratch overlapping .cas/ must fail closed");
+        .expect_err("scratch overlapping explicit cas_root must fail closed");
     assert!(matches!(overlap_err, IntentError::ScratchError(_)));
+
+    let bad_repo_cas_opts = IntentOptions {
+        scratch_root: Some(root.join(".cas").join("sneaky")),
+        cas_root: Some(fake_cas.clone()),
+        ..IntentOptions::default()
+    };
+    let repo_overlap_err =
+        run_probe(&root, Path::new("specs/search_argmin.wrela"), &bad_repo_cas_opts)
+            .expect_err("M-4: scratch overlapping <repo_root>/.cas must fail closed even with custom --cas");
+    assert!(matches!(repo_overlap_err, IntentError::ScratchError(_)));
 
     let opts = IntentOptions {
         scratch_root: Some(custom_scratch.clone()),
@@ -878,6 +889,35 @@ theorem spec_impossible :\n\
     // 5b. Positive live 6/6 kernel verification + atomic CAS admission into `.cas/heads/refutation/<bid>`!
     let cas_dir = fresh_temp_dir("live_refute_cas");
     let cas = CasStore::new(&cas_dir);
+    let kid = kernel_identity_digest(&root).unwrap();
+
+    // H-1: Stale expected_kernel_id aborts BEFORE any `.cas/` mutation!
+    let stale_kid = KernelId::new(sha256(b"stale_expected_kid_h1"));
+    assert!(
+        verify_and_admit_refutation(
+            &root,
+            &cas,
+            bid,
+            &spec,
+            &spec_bytes,
+            Some(&valid_solution),
+            None,
+            &[],
+            None,
+            None,
+            stale_kid,
+        )
+        .is_err(),
+        "H-1: mismatched expected_kernel_id must abort refutation before CAS mutation"
+    );
+    assert!(
+        !cas_dir.join("heads").exists(),
+        "H-1: aborted refutation must NOT mutate .cas/"
+    );
+
+    // M-3: Pass out-of-band stdlib digest + blob and verify refutation receipt records & persists it!
+    let oob_stdlib_blob = b"OOB_STDLIB_MARKER_M3".to_vec();
+    let oob_stdlib_digest = sha256(&oob_stdlib_blob);
     let admitted = verify_and_admit_refutation(
         &root,
         &cas,
@@ -887,6 +927,9 @@ theorem spec_impossible :\n\
         Some(&valid_solution),
         None,
         &[],
+        Some(oob_stdlib_digest),
+        Some(&oob_stdlib_blob),
+        kid,
     )
     .expect("real SpecImpossible proof MUST pass ALL 6/6 independent sandboxed kernels");
 
@@ -895,8 +938,17 @@ theorem spec_impossible :\n\
     assert_eq!(admitted.verdict.kernels_ok, 6);
     assert_eq!(admitted.verdict.kernels_total, 6);
     assert_eq!(admitted.receipt.body.kind, ReceiptKind::RefutationAdmission);
+    assert_eq!(
+        admitted.receipt.body.stdlib_digest,
+        Some(oob_stdlib_digest),
+        "M-3: refutation receipt must record stdlib_digest"
+    );
+    assert_eq!(
+        cas.get_verified_object(oob_stdlib_digest).unwrap(),
+        oob_stdlib_blob,
+        "M-3: out-of-band stdlib blob must be persisted in .cas/objects/"
+    );
 
-    let kid = kernel_identity_digest(&root).unwrap();
     let verified = cas
         .verify_refutation_head(bid, Some(kid))
         .expect("admitted refutation head must verify");
@@ -996,18 +1048,58 @@ fn live_six_kernel_prior_epoch_receipt_lifting_into_cas_and_qemu_exec() {
     ));
 
     // Audit-G C1: `verify_and_lift_receipt` MUST reject untrusted/unattested prior_epoch_kid!
-    let untrusted_err =
-        verify_and_lift_receipt(&root, &cas, v2_receipt.receipt_id, &checked.lowered)
-            .expect_err("verify_and_lift_receipt MUST reject unattested prior-epoch kernel_id");
+    let untrusted_err = verify_and_lift_receipt(
+        &root,
+        &cas,
+        v2_receipt.receipt_id,
+        checked.behavior_id,
+        &checked.lowered,
+    )
+    .expect_err("verify_and_lift_receipt MUST reject unattested prior-epoch kernel_id");
     assert!(matches!(untrusted_err, ComparatorError::InvalidInput(_)));
+
+    // Audit-I C-3 + H-1: Mismatched expected_behavior_id or stale expected_kernel_id rejects BEFORE Lean/CAS mutation!
+    let wrong_bid = BehaviorId::new(sha256(b"wrong_lift_behavior_id"));
+    assert!(
+        verify_and_lift_receipt_with_trusted_epochs(
+            &root,
+            &cas,
+            v2_receipt.receipt_id,
+            wrong_bid,
+            &checked.lowered,
+            &[prior_epoch_kid],
+            current_kid,
+        )
+        .is_err(),
+        "C-3: mismatched expected_behavior_id MUST fail fast"
+    );
+    assert!(
+        verify_and_lift_receipt_with_trusted_epochs(
+            &root,
+            &cas,
+            v2_receipt.receipt_id,
+            checked.behavior_id,
+            &checked.lowered,
+            &[prior_epoch_kid],
+            prior_epoch_kid,
+        )
+        .is_err(),
+        "H-1: mismatched expected_kernel_id MUST abort before CAS mutation"
+    );
+    assert!(
+        !cas.head_path(&HeadSlot::Lift(checked.behavior_id)).exists(),
+        "H-1: aborted lift must NOT create .cas/heads/lift/"
+    );
 
     // Lifting with an explicit attested `trusted_source_kernel_ids` allowlist passes ALL 6/6 kernels!
     let lifted = verify_and_lift_receipt_with_trusted_epochs(
         &root,
         &cas,
         v2_receipt.receipt_id,
+        checked.behavior_id,
         &checked.lowered,
         &[prior_epoch_kid],
+        current_kid,
     )
     .expect("verify_and_lift_receipt_with_trusted_epochs MUST pass ALL 6/6 independent sandboxed kernels");
 
@@ -1210,6 +1302,7 @@ fn audit_g_c2_refutation_rejects_mismatched_spec_bytes_behavior_id_and_lowered_s
 
     let cas_dir = fresh_temp_dir("c2_refute_binding");
     let cas = CasStore::new(&cas_dir);
+    let kid = kernel_identity_digest(&root).unwrap();
 
     // Attack 1: Attempt to refute `search_argmin` using `impossible_pigeonhole`'s LoweredSpec!
     let err_spec_swap = verify_and_admit_refutation(
@@ -1221,6 +1314,9 @@ fn audit_g_c2_refutation_rejects_mismatched_spec_bytes_behavior_id_and_lowered_s
         Some("import Wrela.Constitution.Lift\n"),
         None,
         &[],
+        None,
+        None,
+        kid,
     )
     .expect_err("refutation with mismatched LoweredSpec MUST fail closed");
     assert!(matches!(err_spec_swap, ComparatorError::InvalidInput(_)));
@@ -1235,6 +1331,9 @@ fn audit_g_c2_refutation_rejects_mismatched_spec_bytes_behavior_id_and_lowered_s
         Some("import Wrela.Constitution.Lift\n"),
         None,
         &[],
+        None,
+        None,
+        kid,
     )
     .expect_err("refutation with mismatched behavior_id MUST fail closed");
     assert!(matches!(err_bid_swap, ComparatorError::InvalidInput(_)));
@@ -1250,6 +1349,9 @@ fn audit_g_c2_refutation_rejects_mismatched_spec_bytes_behavior_id_and_lowered_s
         Some("import Wrela.Constitution.Lift\n"),
         None,
         &[],
+        None,
+        None,
+        kid,
     )
     .expect_err("hand-built LoweredSpec diverging from checked spec_bytes MUST fail closed");
     assert!(matches!(err_hand_mismatch, ComparatorError::InvalidInput(_)));
@@ -1264,6 +1366,9 @@ fn audit_g_c2_refutation_rejects_mismatched_spec_bytes_behavior_id_and_lowered_s
         Some("import Wrela.Constitution.Lift\n"),
         None,
         &[],
+        None,
+        None,
+        kid,
     )
     .expect_err("invalid UTF-8 spec_bytes MUST fail closed");
     assert!(matches!(err_utf8, ComparatorError::InvalidInput(_)));
@@ -1277,6 +1382,9 @@ fn audit_g_c2_refutation_rejects_mismatched_spec_bytes_behavior_id_and_lowered_s
         Some("import Wrela.Constitution.Lift\n"),
         None,
         &[],
+        None,
+        None,
+        kid,
     )
     .expect_err("unparseable spec_bytes MUST fail closed");
     assert!(matches!(err_parse, ComparatorError::InvalidInput(_)));
@@ -1456,8 +1564,10 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
                 &root,
                 &cas,
                 unanchored.receipt_id,
+                checked.behavior_id,
                 &checked.lowered,
                 &[src_kid],
+                dst_kid,
             )
             .is_err(),
             "verify_and_lift_receipt_with_trusted_epochs MUST reject unanchored source receipt"
@@ -1507,8 +1617,10 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
                 &root,
                 &cas,
                 src.receipt_id,
+                checked.behavior_id,
                 &checked.lowered,
                 &[src_kid],
+                dst_kid,
             )
             .is_err()
         );
@@ -1541,8 +1653,10 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
                 &root,
                 &cas,
                 src_bad_deploy.receipt_id,
+                checked.behavior_id,
                 &checked.lowered,
                 &[src_kid],
+                dst_kid,
             )
             .is_err(),
             "deploy_id mismatch MUST be rejected"
@@ -1572,8 +1686,10 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
                 &root,
                 &cas2,
                 src_over.receipt_id,
+                checked.behavior_id,
                 &checked.lowered,
                 &[src_kid],
+                dst_kid,
             )
             .is_err(),
             "over-budget cost_bound MUST be rejected"
@@ -1585,8 +1701,10 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
                 &root,
                 &cas2,
                 src_over.receipt_id,
+                checked.behavior_id,
                 &imp_spec,
                 &[src_kid],
+                dst_kid,
             )
             .is_err()
         );

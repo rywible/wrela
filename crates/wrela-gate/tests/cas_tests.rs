@@ -664,10 +664,52 @@ fn stage3_sandboxed_receipt_archive_stdlib_recovery_compiler_sha_and_strict5d_mi
     assert!(store.gc(false).is_ok());
 
     // 5. Tampering with Stage-2 verified compiler blob fails SHA-256 check in resolve_active_compiler!
-    let comp_bytes = b"#!/bin/sh\nexit 0\n";
-    let comp_digest = sha256(comp_bytes);
+    let comp_words = [0x0000_0513u32, 0x0000_8067u32];
+    let comp_bytes = encode_program_bytes(&comp_words);
+    let comp_digest = sha256(&comp_bytes);
+    let comp_ch = CasStore::encode_export_for_storage(b"{\"compiler_ch\":1}\n").unwrap();
+    let comp_pf = CasStore::encode_export_for_storage(b"{\"compiler_pf\":1}\n").unwrap();
+    let comp_rcpt = AdmissionReceipt::new(
+        ReceiptBody {
+            schema_version: 2,
+            kind: ReceiptKind::CompilerAdmission,
+            behavior_id: None,
+            deploy_id: None,
+            kernel_id: kid1,
+            checker_mode: "root".to_string(),
+            sandboxed: true,
+            spec_digest: None,
+            bin_digest: comp_digest,
+            challenge_export_digest: Some(sha256(&comp_ch)),
+            proof_export_digest: Some(sha256(&comp_pf)),
+            solution_source_digest: None,
+            stdlib_digest: None,
+            cost_bound: CostBound::from_linear(0, 4, 0, 0, 0, 1, 0, 0),
+            min_n: 1,
+            representative_n: 1,
+            representative_cost: CostVec { alu: 4, mem: 0, branch: 1, mul_div: 0 },
+            code_bytes: comp_bytes.len() as u64,
+            composition_style: CompositionStyle::Standalone,
+            niche: classify_rv64_niche(&comp_words, false, CompositionStyle::Standalone),
+            kernels_ok: 6,
+            kernels_total: 6,
+            kernel_names: vec![
+                "Lean default".into(),
+                "Lean paranoid".into(),
+                "lean4lean".into(),
+                "nanoda".into(),
+                "con-leche".into(),
+                "con-ron".into(),
+            ],
+        },
+        ReceiptTelemetry::now(1),
+    );
     store
-        .install_verified_compiler("stage2_c", comp_bytes, None, CostBound::zero(), kid1, "test")
+        .admit_verified_compiler(
+            &comp_rcpt,
+            &[comp_bytes.as_slice(), comp_ch.as_slice(), comp_pf.as_slice()],
+            "verified Stage-2 CompilerSound admission 'stage2_c'",
+        )
         .unwrap();
     assert!(matches!(
         store.resolve_active_compiler(Some(kid1)),
@@ -1166,6 +1208,182 @@ fn audit_h3_m6_m8_l10_bare_relative_toctou_archive_bound_and_checker_obj() {
     ));
     fs::write(&chk_obj_path, &orig_chk_obj).unwrap();
     assert!(store.verify_checker_head(chk_dig, kid).is_ok());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_i_c1_compiler_admission_lineage_transitive_trust_recovery_and_gc() {
+    let (dir, store) = temp_cas();
+    let kid = KernelId::new(sha256(b"kernel_audit_i_c1"));
+    let other_kid = KernelId::new(sha256(b"kernel_audit_i_c1_other"));
+    let bid = BehaviorId::new(sha256(b"behavior_audit_i_c1"));
+    let six_kernels = vec![
+        "Lean default".into(),
+        "Lean paranoid".into(),
+        "lean4lean".into(),
+        "nanoda".into(),
+        "con-leche".into(),
+        "con-ron".into(),
+    ];
+
+    let mk_compiler = |words: &[u32], tag: &str| {
+        let bin_bytes = encode_program_bytes(words);
+        let ch = CasStore::encode_export_for_storage(format!("{{\"ch\":\"{tag}\"}}\n").as_bytes())
+            .unwrap();
+        let pf = CasStore::encode_export_for_storage(format!("{{\"pf\":\"{tag}\"}}\n").as_bytes())
+            .unwrap();
+        let src = format!("-- solution {tag}\n").into_bytes();
+        let rcpt = AdmissionReceipt::new(
+            ReceiptBody {
+                schema_version: 2,
+                kind: ReceiptKind::CompilerAdmission,
+                behavior_id: None,
+                deploy_id: None,
+                kernel_id: kid,
+                checker_mode: "root".to_string(),
+                sandboxed: true,
+                spec_digest: None,
+                bin_digest: sha256(&bin_bytes),
+                challenge_export_digest: Some(sha256(&ch)),
+                proof_export_digest: Some(sha256(&pf)),
+                solution_source_digest: Some(sha256(&src)),
+                stdlib_digest: None,
+                cost_bound: CostBound::from_linear(0, 8, 0, 0, 0, 1, 0, 0),
+                min_n: 1,
+                representative_n: 1,
+                representative_cost: CostVec { alu: 8, mem: 0, branch: 1, mul_div: 0 },
+                code_bytes: bin_bytes.len() as u64,
+                composition_style: CompositionStyle::Standalone,
+                niche: classify_rv64_niche(words, false, CompositionStyle::Standalone),
+                kernels_ok: 6,
+                kernels_total: 6,
+                kernel_names: six_kernels.clone(),
+            },
+            ReceiptTelemetry::now(1),
+        );
+        (rcpt, bin_bytes, ch, pf, src)
+    };
+
+    // 1. Admit C1 into `.cas/heads/compiler` with real CompilerAdmission receipt.
+    let (c1_rcpt, c1_bin, c1_ch, c1_pf, c1_src) =
+        mk_compiler(&[0x0010_0513, 0x0000_8067], "c1");
+    store
+        .admit_verified_compiler(
+            &c1_rcpt,
+            &[&c1_bin, &c1_ch, &c1_pf, &c1_src],
+            "verified Stage-2 CompilerSound admission 'compiler_v1'",
+        )
+        .expect("admit C1 must succeed");
+    let v1 = store.verify_compiler_head(kid).expect("verify C1 head");
+    assert_eq!(v1.name, "compiler_v1");
+    assert_eq!(v1.receipt.receipt_id, c1_rcpt.receipt_id);
+    assert!(matches!(
+        store.verify_compiler_head(other_kid),
+        Err(CasError::KernelIdMismatch { .. })
+    ));
+
+    // 2. Admit an App compiled by C1 (`checker_mode: "compiler:<C1_bin_digest>"`).
+    let app_words = [0x0020_0513u32, 0x0000_8067u32];
+    let app_bin = encode_program_bytes(&app_words);
+    let app_spec = b"spec s { input xs: Array<U64>[1..4] output y: U64 ensure y == 2 }\n";
+    let app_rcpt = AdmissionReceipt::new(
+        ReceiptBody {
+            schema_version: 2,
+            kind: ReceiptKind::AppAdmission,
+            behavior_id: Some(bid),
+            deploy_id: Some(DeployId::new(sha256(b"dep_c1"))),
+            kernel_id: kid,
+            checker_mode: format!("compiler:{}", c1_rcpt.body.bin_digest),
+            sandboxed: true,
+            spec_digest: Some(sha256(app_spec)),
+            bin_digest: sha256(&app_bin),
+            challenge_export_digest: None,
+            proof_export_digest: None,
+            solution_source_digest: None,
+            stdlib_digest: None,
+            cost_bound: CostBound::from_linear(0, 4, 0, 0, 0, 1, 0, 0),
+            min_n: 1,
+            representative_n: 4,
+            representative_cost: CostVec { alu: 4, mem: 0, branch: 1, mul_div: 0 },
+            code_bytes: app_bin.len() as u64,
+            composition_style: CompositionStyle::Standalone,
+            niche: classify_rv64_niche(&app_words, false, CompositionStyle::Standalone),
+            kernels_ok: 6,
+            kernels_total: 6,
+            kernel_names: six_kernels.clone(),
+        },
+        ReceiptTelemetry::now(1),
+    );
+    store
+        .admit_verified_app(&app_rcpt, &[&app_bin, app_spec], false, false)
+        .expect("Stage-2 compiler-chained AppAdmission must succeed");
+    assert!(store.resolve_verified_app_binary(bid, None, kid).is_ok());
+
+    // 3. Forged `checker_mode: "compiler:<unregistered>"` MUST fail closed!
+    let mut forged_body = app_rcpt.body.clone();
+    forged_body.checker_mode = format!("compiler:{}", sha256(b"unregistered_compiler"));
+    let forged_rcpt = AdmissionReceipt::new(forged_body, ReceiptTelemetry::now(1));
+    assert!(
+        store
+            .admit_verified_app(&forged_rcpt, &[&app_bin, app_spec], false, false)
+            .is_err(),
+        "forged compiler:<unregistered> receipt MUST be rejected"
+    );
+
+    // 4. Upgrade `.cas/heads/compiler` from C1 -> C2; historical App compiled by C1 MUST STILL verify!
+    let (c2_rcpt, c2_bin, c2_ch, c2_pf, c2_src) =
+        mk_compiler(&[0x0030_0513, 0x0000_8067], "c2");
+    store
+        .admit_verified_compiler(
+            &c2_rcpt,
+            &[&c2_bin, &c2_ch, &c2_pf, &c2_src],
+            "verified Stage-2 CompilerSound admission 'compiler_v2'",
+        )
+        .expect("upgrade to C2 must succeed");
+    let v2 = store.verify_compiler_head(kid).expect("verify C2 head");
+    assert_eq!(v2.lineage_len, 2);
+    assert_eq!(v2.name, "compiler_v2");
+    assert!(
+        store.resolve_verified_app_binary(bid, None, kid).is_ok(),
+        "upgrading C.bin along HeadSlot::Compiler lineage must NOT break historical Stage-2 app receipts"
+    );
+
+    // 5. GC retains BOTH C1 and C2 receipts + exports referenced by lineage & active Stage-2 app!
+    let garbage = store.put_verified_object(b"orphan_compiler_gc_blob").unwrap();
+    let gc = store.gc(false).unwrap();
+    assert_eq!(gc.deleted_objects, 1);
+    assert_eq!(gc.deleted_receipts, 0);
+    assert!(store.get_verified_object(garbage).is_err());
+    assert!(store.resolve_verified_app_binary(bid, None, kid).is_ok());
+
+    // 6. Tampering with C1's proof export fails closed on `resolve_verified_app_binary` for App!
+    let c1_pf_path = store.object_path(sha256(&c1_pf));
+    let orig_c1_pf = fs::read(&c1_pf_path).unwrap();
+    fs::write(&c1_pf_path, b"TAMPERED_COMPILER_PROOF").unwrap();
+    assert!(matches!(
+        store.resolve_verified_app_binary(bid, None, kid),
+        Err(CasError::CorruptObject { .. })
+    ));
+    fs::write(&c1_pf_path, &orig_c1_pf).unwrap();
+    assert!(store.resolve_verified_app_binary(bid, None, kid).is_ok());
+
+    // 7. Deleting `.cas/heads/compiler` triggers `RecoveryRequired`, and `recover_compiler_head` restores it!
+    let comp_head = store.head_path(&HeadSlot::Compiler);
+    fs::remove_file(&comp_head).unwrap();
+    assert!(matches!(
+        store.gc(false),
+        Err(CasError::RecoveryRequired { .. })
+    ));
+    assert!(matches!(
+        store.resolve_verified_app_binary(bid, None, kid),
+        Err(CasError::RecoveryRequired { .. })
+    ));
+    store
+        .recover_compiler_head(c1_rcpt.receipt_id, kid, "recover compiler C1", false)
+        .expect("recover_compiler_head must restore missing compiler head");
+    assert!(store.resolve_verified_app_binary(bid, None, kid).is_ok());
+    assert!(store.gc(false).is_ok());
 
     let _ = fs::remove_dir_all(&dir);
 }

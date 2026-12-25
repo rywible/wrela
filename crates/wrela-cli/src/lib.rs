@@ -7,6 +7,7 @@
 
 pub mod cli;
 pub mod cmd_distill;
+pub mod cmd_intent;
 pub mod cmd_v3;
 pub mod compiler_exec;
 
@@ -30,9 +31,9 @@ use wrela_gate::comparator::{
     wait_with_timeout,
 };
 use wrela_gate::elf::{
-    EFFECT_BASE, ElfMode, HALT_ADDR, IN_BASE, INIT_SP, MAX_EFFECTS, MAX_INPUT_WORDS, OUT_BASE,
-    VerifiedRunOutput, decode_program_bytes, read_program_file, run_machine_qemu, run_pure_qemu,
-    run_pure_qemu_v2, run_verified_binary,
+    EFFECT_BASE, ElfMode, HALT_ADDR, IN_BASE, INIT_SP, MAX_EFFECTS, MAX_INPUT_WORDS,
+    MAX_OUTPUT_WORDS, OUT_BASE, VerifiedRunOutput, decode_program_bytes, read_program_file,
+    run_machine_qemu, run_pure_qemu, run_pure_qemu_v2, run_verified_binary,
 };
 use wrela_gate::json::{JsonValue, parse_json};
 use wrela_gate::kernel_id::{
@@ -45,24 +46,26 @@ use wrela_gate::zstd_codec::{is_zstd_bytes, zstd_decompress};
 use wrela_obs::{cmd_diff_shadow as obs_cmd_diff_shadow, run_obs_subcommand};
 use wrela_serve::{
     CapabilityManifest, ReplayCapturePolicy, SecretScrubber, ServeCliExtFlags, ServeConfig,
-    ServeOptions, ServeRuntime, ShadowTarget, TelemetrySink, TopologyBinding,
+    ServeOptions, ServeRuntime, ShadowTarget, TelemetryPolicy, TelemetrySink, TopologyBinding,
     default_telemetry_dir, validate_state_domain,
 };
 use wrela_spec::{
-    AuditZoom, BehaviorId, CostBound, DeployId, Digest, LoweredSpec, MAX_PURE_ABI_ARGS,
-    render_english_audit_zoomed, sha256,
+    AuditZoom, BehaviorId, CostBound, DeployId, DeployTelemetryConfig, Digest, LoweredSpec,
+    MAX_PURE_ABI_ARGS, render_english_audit_zoomed, sha256,
 };
 
 use crate::cli::{
     ParsedFlags, find_on_path, load_and_check_spec, materialize_verified_stdlib_mounts,
     min_n_for_spec, parse_pure_arrays_from_flags, parse_pure_scalars_from_flags, parse_three_args,
-    parse_u64_csv, parse_u64_token, print_help, representative_n_for_spec, resolve_cas_store,
+    parse_u64_csv, parse_u64_token, print_help, reject_hollow_v3_behavior,
+    reject_path_overlapping_any_cas, representative_n_for_spec, resolve_cas_store,
     resolve_repo_root, verify_kernel_id_unchanged,
 };
 use crate::cmd_distill::{cmd_distill, cmd_stdlib};
+use crate::cmd_intent::{cmd_imply, cmd_lint_spec, cmd_probe};
 use crate::cmd_v3::{
-    cmd_admit_compiler, cmd_imply, cmd_lift_receipt, cmd_lint_spec, cmd_probe, cmd_refute,
-    extended_spec_kind_str, spec_v3_meta_to_json, validate_stage2_cost_ceiling,
+    cmd_admit_compiler, cmd_lift_receipt, cmd_refute, extended_spec_kind_str, spec_v3_meta_to_json,
+    validate_stage2_cost_ceiling,
 };
 use crate::compiler_exec::{canonicalize_or_abs, cmd_compile, cmd_eval_compiler};
 
@@ -121,6 +124,7 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
 
 fn cmd_check_spec(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(args, &["--root", "--zoom", "--spec"], &["--json"])?;
+    f.ensure_max_positionals(1, "check-spec")?;
     let spec_arg = match (f.flag_str("--spec"), f.positionals.first()) {
         (Some(_), Some(_)) => {
             return Err(
@@ -163,8 +167,10 @@ fn cmd_check_spec(args: &[String]) -> Result<(), String> {
         Some(AuditZoom::Full) | None => "full",
     };
     let audit_text = match zoom_opt {
-        Some(zoom) => render_english_audit_zoomed(&checked.ast, &checked.lowered, None, zoom),
-        None => checked.english_audit.clone(),
+        Some(AuditZoom::Summary) => {
+            render_english_audit_zoomed(&checked.ast, &checked.lowered, None, AuditZoom::Summary)
+        }
+        Some(AuditZoom::Full) | None => checked.english_audit.clone(),
     };
     let v3_meta_json = spec_v3_meta_to_json(&checked.v3_meta);
 
@@ -209,6 +215,7 @@ fn cmd_check_spec(args: &[String]) -> Result<(), String> {
 
 fn cmd_kernel_id(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(args, &["--root"], &["--json"])?;
+    f.ensure_no_positionals("kernel-id")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let identity = compute_kernel_identity(&root).map_err(|e| e.to_string())?;
 
@@ -257,6 +264,7 @@ fn cmd_kernel_id(args: &[String]) -> Result<(), String> {
 
 fn cmd_capabilities(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(args, &["--cas", "--root"], &["--json"])?;
+    f.ensure_no_positionals("capabilities")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
 
@@ -531,6 +539,7 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
         ],
         &["--promote", "--strict-5d", "--json"],
     )?;
+    f.ensure_no_positionals("admit")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
@@ -548,6 +557,7 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
 
     let spec_path = Path::new(f.req_str("--spec")?);
     let (spec_bytes, checked) = load_and_check_spec(spec_path, &root)?;
+    reject_hollow_v3_behavior(&checked, "admit")?;
     let composition_style = resolve_composition_style(&checked.lowered, requested_style)?;
 
     let bin_path = Path::new(f.req_str("--bin")?);
@@ -564,6 +574,19 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
 
     match checker_mode {
         CheckerMode::VerifiedK1(k1_digest) => {
+            if composition_style == CompositionStyle::Modular {
+                return Err(
+                    "--composition-style 'modular' requires 6-kernel root verification (`--checker root`) to inspect exported RelocatableContract proof terms; it cannot be used with --checker <k1_hash>"
+                        .to_string(),
+                );
+            }
+            if !cost_bound.within_budget(&checked.lowered) {
+                return Err(format!(
+                    "candidate --cost '{}' exceeds spec '{}' budget (WithinBudget check failed before K1 admission)",
+                    cost_bound.to_csv(),
+                    checked.name()
+                ));
+            }
             let checker_receipt = cas
                 .verify_checker_head(k1_digest, kernel_id)
                 .map_err(|e| e.to_string())?;
@@ -899,6 +922,7 @@ fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
         &["--bin", "--cost", "--solution-lean", "--cas", "--root"],
         &["--json"],
     )?;
+    f.ensure_no_positionals("admit-checker")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
@@ -1007,6 +1031,7 @@ fn cmd_promote(args: &[String]) -> Result<(), String> {
         &["--spec", "--receipt", "--cas", "--root"],
         &["--strict-5d", "--json"],
     )?;
+    f.ensure_no_positionals("promote")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
@@ -1068,6 +1093,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         ],
         &["--allow-budget-mismatch", "--json"],
     )?;
+    f.ensure_no_positionals("run")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
@@ -1198,6 +1224,12 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
             }
         }
         LoweredSpec::Machine(_) | LoweredSpec::Compose(_) => {
+            if f.flag_str("--input2").is_some() || f.flag_str("--inputs").is_some() {
+                return Err(
+                    "--input2 and --inputs are only valid for pure specifications; machine/compose specifications accept --state <csv> or --input <csv>"
+                        .to_string(),
+                );
+            }
             if f.flag_str("--state").is_some() && f.flag_str("--input").is_some() {
                 return Err("specify either --state <csv> or --input <csv>, not both".to_string());
             }
@@ -1212,7 +1244,16 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
             let expected_words = checked.lowered.state_word_count();
 
             let out_words = match f.flag_str("--out-words") {
-                Some(s) => parse_u64_token(s)? as usize,
+                Some(s) => {
+                    let v = parse_u64_token(s)?;
+                    if v > MAX_OUTPUT_WORDS as u64 {
+                        return Err(format!(
+                            "--out-words ({v}) exceeds ABI limit MAX_OUTPUT_WORDS ({MAX_OUTPUT_WORDS})"
+                        ));
+                    }
+                    usize::try_from(v)
+                        .map_err(|_| format!("--out-words ({v}) exceeds platform usize"))?
+                }
                 None => expected_words,
             };
             if out_words != expected_words {
@@ -1237,7 +1278,12 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                 None => 0,
             };
             let cmd_args = parse_three_args(&f)?;
-            let max_effects = checked.max_effects() as usize;
+            let max_effects = usize::try_from(checked.max_effects()).map_err(|_| {
+                format!(
+                    "spec max_effects ({}) exceeds platform usize",
+                    checked.max_effects()
+                )
+            })?;
 
             let out = run_machine_qemu(
                 &verified.words,
@@ -1402,6 +1448,75 @@ fn partition_serve_args(args: &[String]) -> Result<PartitionedServeArgs, String>
     })
 }
 
+/// Maps a `.wrela` `deploy telemetry { ... }` block onto `wrela-serve`'s `TelemetryPolicy`,
+/// translating grammar synonyms (`"none"` -> `"never"`, `"all"` -> `"always"`,
+/// `"on_reject"` -> `"on_divergence_or_reject"`, `otlp("<path>")` -> `otlp_file:<path>`,
+/// `prometheus("<path>")` -> `prometheus_file:<path>`, `wrela_collector("<addr>")` ->
+/// `wrela_collector:<addr>`) and failing closed on invalid or incomplete configurations.
+pub fn map_deploy_telemetry_policy(
+    dt: &DeployTelemetryConfig,
+    base: &TelemetryPolicy,
+    has_cli_retention: bool,
+    has_cli_max_bytes: bool,
+    has_cli_replays: bool,
+    has_cli_sink: bool,
+) -> Result<TelemetryPolicy, String> {
+    let mut policy = base.clone();
+    if !has_cli_retention && dt.retention_secs > 0 {
+        policy.retention_secs = dt.retention_secs;
+    }
+    if !has_cli_max_bytes && dt.max_size_bytes > 0 {
+        policy.max_size_bytes = dt.max_size_bytes;
+    }
+    if !has_cli_replays {
+        let mapped_replays = match dt.replays.trim() {
+            "none" | "never" => "never",
+            "all" | "always" => "always",
+            "on_reject" | "on_divergence_or_reject" => "on_divergence_or_reject",
+            other => other,
+        };
+        policy.replays = ReplayCapturePolicy::parse(mapped_replays)
+            .map_err(|e| format!("invalid deploy telemetry replays policy '{}': {e}", dt.replays))?;
+    }
+    if !has_cli_sink {
+        let sink_kind = dt.sink.trim();
+        let sink_str = match (sink_kind, dt.sink_endpoint.as_deref()) {
+            ("local_ring", None) => "local_ring".to_string(),
+            ("local_ring", Some(ep)) => {
+                return Err(format!(
+                    "deploy telemetry sink 'local_ring' does not accept an endpoint ('{ep}')"
+                ));
+            }
+            ("otlp", Some(ep)) => format!("otlp_file:{ep}"),
+            ("otlp", None) => {
+                return Err(
+                    "deploy telemetry sink 'otlp' requires a file path endpoint, e.g. otlp(\"out.json\")"
+                        .to_string(),
+                );
+            }
+            ("prometheus", Some(ep)) => format!("prometheus_file:{ep}"),
+            ("prometheus", None) => {
+                return Err(
+                    "deploy telemetry sink 'prometheus' requires a file path endpoint, e.g. prometheus(\"out.prom\")"
+                        .to_string(),
+                );
+            }
+            ("wrela_collector", Some(ep)) => format!("wrela_collector:{ep}"),
+            ("wrela_collector", None) => {
+                return Err(
+                    "deploy telemetry sink 'wrela_collector' requires a loopback address endpoint, e.g. wrela_collector(\"127.0.0.1:9000\")"
+                        .to_string(),
+                );
+            }
+            (other, Some(ep)) => format!("{other}:{ep}"),
+            (other, None) => other.to_string(),
+        };
+        policy.sink = TelemetrySink::parse(&sink_str)
+            .map_err(|e| format!("invalid deploy telemetry sink '{}': {e}", dt.sink))?;
+    }
+    Ok(policy)
+}
+
 fn cmd_serve(args: &[String]) -> Result<(), String> {
     let partitioned = partition_serve_args(args)?;
     let ext = ServeCliExtFlags::parse(&partitioned.ext_args)?;
@@ -1424,6 +1539,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         ],
         &["--allow-budget-mismatch", "--json"],
     )?;
+    f.ensure_no_positionals("serve")?;
 
     let events_opt = f.flag_str("--events");
     let tcp_opt = f.flag_str("--tcp");
@@ -1470,29 +1586,46 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
     let allow_budget_mismatch = f.flag_bool("--allow-budget-mismatch");
 
     // Apply `deploy telemetry { ... }` defaults from the spec unless overridden by CLI flags.
-    let mut telemetry_policy = ext.telemetry_policy.clone();
-    if let Some(dt) = checked.deploy_telemetry() {
-        if !partitioned.has_cli_retention && dt.retention_secs > 0 {
-            telemetry_policy.retention_secs = dt.retention_secs;
-        }
-        if !partitioned.has_cli_max_bytes && dt.max_size_bytes > 0 {
-            telemetry_policy.max_size_bytes = dt.max_size_bytes;
-        }
-        if !partitioned.has_cli_replays
-            && let Ok(rp) = ReplayCapturePolicy::parse(&dt.replays)
-        {
-            telemetry_policy.replays = rp;
-        }
-        if !partitioned.has_cli_sink {
-            let sink_str = match &dt.sink_endpoint {
-                Some(ep) if dt.sink != "local_ring" => format!("{}:{ep}", dt.sink),
-                _ => dt.sink.clone(),
-            };
-            if let Ok(sk) = TelemetrySink::parse(&sink_str) {
-                telemetry_policy.sink = sk;
-            }
-        }
+    let telemetry_policy = match checked.deploy_telemetry() {
+        Some(dt) => map_deploy_telemetry_policy(
+            dt,
+            &ext.telemetry_policy,
+            partitioned.has_cli_retention,
+            partitioned.has_cli_max_bytes,
+            partitioned.has_cli_replays,
+            partitioned.has_cli_sink,
+        )?,
+        None => ext.telemetry_policy.clone(),
+    };
+
+    // Guard ALL writable runtime paths against BOTH `cas.root()` AND default `<root>/.cas`!
+    let _ = reject_path_overlapping_any_cas(
+        &telemetry_dir,
+        "--telemetry-dir",
+        cas.root(),
+        &root,
+        true,
+    )?;
+    if let Some(sf) = f.flag_str("--state-file") {
+        let _ = reject_path_overlapping_any_cas(
+            Path::new(sf),
+            "--state-file",
+            cas.root(),
+            &root,
+            false,
+        )?;
     }
+    if let Some(ol) = f.flag_str("--out-log") {
+        let _ = reject_path_overlapping_any_cas(
+            Path::new(ol),
+            "--out-log",
+            cas.root(),
+            &root,
+            false,
+        )?;
+    }
+    telemetry_policy.validate_with_telemetry_dir(Some(cas.root()), Some(&telemetry_dir))?;
+    telemetry_policy.validate_with_telemetry_dir(Some(&root.join(".cas")), Some(&telemetry_dir))?;
 
     let mut primary_scrubber =
         SecretScrubber::from_indices(checked.secret_word_indices().iter().copied());
@@ -1610,34 +1743,97 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn extract_flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+const OBS_KNOWN_VALUE_FLAGS: &[&str] = &[
+    "--telemetry-dir",
+    "--max-size-bytes",
+    "--retention-secs",
+    "--shadow",
+    "--primary-run",
+    "--shadow-run",
+    "--primary-spec",
+    "--shadow-spec",
+    "--events",
+    "--init-state",
+    "--spec",
+    "--receipt",
+    "--secret-override",
+    "--out",
+    "--scratch-dir",
+    "--held-out-seeds",
+    "--cas",
+    "--root",
+];
+
+/// Extracts the last value supplied for `flag` in `args`, skipping paired values of other
+/// `known_value_flags` so flag values cannot be misinterpreted as flag names.
+pub fn extract_flag_value<'a>(
+    args: &'a [String],
+    flag: &str,
+    known_value_flags: &[&str],
+) -> Option<&'a str> {
     let prefix = format!("{flag}=");
+    let mut found: Option<&'a str> = None;
     let mut i = 0usize;
     while i < args.len() {
-        if let Some(val) = args[i].strip_prefix(&prefix) {
-            return Some(val);
+        let arg = args[i].as_str();
+        if let Some(val) = arg.strip_prefix(&prefix) {
+            found = Some(val);
+            i += 1;
+            continue;
         }
-        if args[i] == flag {
-            return args.get(i + 1).map(String::as_str);
+        if arg == flag {
+            if let Some(val) = args.get(i + 1) {
+                found = Some(val.as_str());
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if known_value_flags.contains(&arg) {
+            i += 2;
+            continue;
         }
         i += 1;
     }
-    None
+    found
+}
+
+fn guard_obs_paths_against_any_cas(
+    args: &[String],
+    cas_root: &Path,
+    repo_root: &Path,
+) -> Result<(), String> {
+    for flag in ["--telemetry-dir", "--out", "--scratch-dir"] {
+        if let Some(raw) = extract_flag_value(args, flag, OBS_KNOWN_VALUE_FLAGS) {
+            let _ = reject_path_overlapping_any_cas(
+                Path::new(raw),
+                flag,
+                cas_root,
+                repo_root,
+                true,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn cmd_diff_shadow(args: &[String]) -> Result<(), String> {
-    let root_flag = extract_flag_value(args, "--root");
-    let cas_flag = extract_flag_value(args, "--cas");
+    let root_flag = extract_flag_value(args, "--root", OBS_KNOWN_VALUE_FLAGS);
+    let cas_flag = extract_flag_value(args, "--cas", OBS_KNOWN_VALUE_FLAGS);
     let root = resolve_repo_root(root_flag);
     let cas = resolve_cas_store(cas_flag, root_flag);
+    guard_obs_paths_against_any_cas(args, cas.root(), &root)?;
     obs_cmd_diff_shadow(args, &root, &cas)
 }
 
 fn cmd_obs(args: &[String]) -> Result<(), String> {
-    let root_flag = extract_flag_value(args, "--root");
-    let cas_flag = extract_flag_value(args, "--cas");
+    let sub_args = args.get(1..).unwrap_or(&[]);
+    let root_flag = extract_flag_value(sub_args, "--root", OBS_KNOWN_VALUE_FLAGS);
+    let cas_flag = extract_flag_value(sub_args, "--cas", OBS_KNOWN_VALUE_FLAGS);
     let root = resolve_repo_root(root_flag);
     let cas = resolve_cas_store(cas_flag, root_flag);
+    guard_obs_paths_against_any_cas(sub_args, cas.root(), &root)?;
     run_obs_subcommand(args, &root, &cas)
 }
 
@@ -1847,6 +2043,7 @@ fn cmd_eval_bin(args: &[String]) -> Result<(), String> {
         ],
         &["--out-is-array", "--json"],
     )?;
+    f.ensure_no_positionals("eval-bin")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let diff_runner = root
         .join(".lake")
@@ -1884,7 +2081,16 @@ fn cmd_eval_bin(args: &[String]) -> Result<(), String> {
             }
             let out_is_array = f.flag_bool("--out-is-array");
             let out_words = match f.flag_str("--out-words") {
-                Some(s) => parse_u64_token(s)? as usize,
+                Some(s) => {
+                    let v = parse_u64_token(s)?;
+                    if v > MAX_OUTPUT_WORDS as u64 {
+                        return Err(format!(
+                            "--out-words ({v}) exceeds ABI limit MAX_OUTPUT_WORDS ({MAX_OUTPUT_WORDS})"
+                        ));
+                    }
+                    usize::try_from(v)
+                        .map_err(|_| format!("--out-words ({v}) exceeds platform usize"))?
+                }
                 None => 1,
             };
             let elf_mode = ElfMode::Pure {
@@ -1964,6 +2170,12 @@ fn cmd_eval_bin(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "machine" => {
+            if f.flag_str("--input2").is_some() || f.flag_str("--inputs").is_some() {
+                return Err(
+                    "--input2 and --inputs are only valid for pure mode; machine mode accepts --state <csv> or --input <csv>"
+                        .to_string(),
+                );
+            }
             let raw_in = f
                 .flag_str("--state")
                 .or_else(|| f.flag_str("--input"))
@@ -1975,11 +2187,29 @@ fn cmd_eval_bin(args: &[String]) -> Result<(), String> {
             };
             let cmd_args = parse_three_args(&f)?;
             let out_words = match f.flag_str("--out-words") {
-                Some(s) => parse_u64_token(s)? as usize,
+                Some(s) => {
+                    let v = parse_u64_token(s)?;
+                    if v > MAX_OUTPUT_WORDS as u64 {
+                        return Err(format!(
+                            "--out-words ({v}) exceeds ABI limit MAX_OUTPUT_WORDS ({MAX_OUTPUT_WORDS})"
+                        ));
+                    }
+                    usize::try_from(v)
+                        .map_err(|_| format!("--out-words ({v}) exceeds platform usize"))?
+                }
                 None => inputs.len(),
             };
             let max_effects = match f.flag_str("--max-effects") {
-                Some(s) => parse_u64_token(s)? as usize,
+                Some(s) => {
+                    let v = parse_u64_token(s)?;
+                    if v > MAX_EFFECTS as u64 {
+                        return Err(format!(
+                            "--max-effects ({v}) exceeds ABI limit MAX_EFFECTS ({MAX_EFFECTS})"
+                        ));
+                    }
+                    usize::try_from(v)
+                        .map_err(|_| format!("--max-effects ({v}) exceeds platform usize"))?
+                }
                 None => MAX_EFFECTS,
             };
             let elf_mode = ElfMode::Machine {
@@ -2101,8 +2331,10 @@ fn cmd_try_proof(args: &[String]) -> Result<(), String> {
         ],
         &["--json"],
     )?;
+    f.ensure_no_positionals("try-proof")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
+    reject_hollow_v3_behavior(&checked, "try-proof")?;
     let (_, words) = read_program_file(Path::new(f.req_str("--bin")?))
         .map_err(|e| e.to_string())?;
     let cost =
@@ -2148,6 +2380,7 @@ fn cmd_try_proof(args: &[String]) -> Result<(), String> {
 
 fn cmd_ls(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(args, &["--cas", "--spec", "--root"], &["--json"])?;
+    f.ensure_no_positionals("ls")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
 
@@ -2219,6 +2452,7 @@ fn cmd_ls(args: &[String]) -> Result<(), String> {
 
 fn cmd_inspect(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(args, &["--cas"], &["--json"])?;
+    f.ensure_max_positionals(1, "inspect")?;
     let target = f.positionals.first().ok_or_else(|| {
         "usage: wrela inspect <digest_or_slot> [--cas <dir>] [--json]".to_string()
     })?;
@@ -2319,6 +2553,7 @@ fn cmd_inspect(args: &[String]) -> Result<(), String> {
 
 fn cmd_gc(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(args, &["--cas"], &["--dry-run", "--json"])?;
+    f.ensure_no_positionals("gc")?;
     let cas = resolve_cas_store(f.flag_str("--cas"), None);
     let rep = cas.gc(f.flag_bool("--dry-run")).map_err(|e| e.to_string())?;
 
@@ -2348,13 +2583,22 @@ fn cmd_recover(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(
         args,
         &["--spec", "--receipt", "--reason", "--cas", "--root"],
-        &["--stdlib", "--force-rollback", "--json"],
+        &["--stdlib", "--compiler", "--force-rollback", "--json"],
     )?;
+    f.ensure_no_positionals("recover")?;
+    let mode_count = usize::from(f.flag_str("--spec").is_some())
+        + usize::from(f.flag_bool("--stdlib"))
+        + usize::from(f.flag_bool("--compiler"));
+    if mode_count > 1 {
+        return Err(
+            "specify exactly one of --spec <spec.wrela>, --stdlib, or --compiler".to_string(),
+        );
+    }
     if f.flag_bool("--stdlib") {
-        if f.flag_str("--spec").is_some() {
-            return Err("specify either --spec <spec.wrela> or --stdlib, not both".to_string());
-        }
         return recover_stdlib_with_flags(&f);
+    }
+    if f.flag_bool("--compiler") {
+        return recover_compiler_with_flags(&f);
     }
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
@@ -2396,7 +2640,38 @@ fn cmd_recover_stdlib(args: &[String]) -> Result<(), String> {
         &["--receipt", "--reason", "--cas", "--root"],
         &["--force-rollback", "--json"],
     )?;
+    f.ensure_no_positionals("recover-stdlib")?;
     recover_stdlib_with_flags(&f)
+}
+
+fn recover_compiler_with_flags(f: &ParsedFlags) -> Result<(), String> {
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let receipt_id = Digest::from_hex(f.req_str("--receipt")?)
+        .map_err(|e| format!("invalid --receipt digest: {e}"))?;
+    let reason = f
+        .flag_str("--reason")
+        .unwrap_or("explicit operator Stage-2 compiler recovery");
+
+    let rec_digest = cas
+        .recover_compiler_head(receipt_id, kernel_id, reason, f.flag_bool("--force-rollback"))
+        .map_err(|e| e.to_string())?;
+
+    if f.flag_bool("--json") {
+        let out = JsonValue::object(vec![
+            ("slot", JsonValue::from("compiler")),
+            ("receipt_id", JsonValue::Str(receipt_id.to_hex())),
+            ("install_record_digest", JsonValue::Str(rec_digest.to_hex())),
+        ]);
+        println!("{}", out.to_pretty_string());
+    } else {
+        println!(
+            "Recovered verified Stage-2 compiler head from receipt {} (record {})",
+            receipt_id, rec_digest
+        );
+    }
+    Ok(())
 }
 
 fn recover_stdlib_with_flags(f: &ParsedFlags) -> Result<(), String> {

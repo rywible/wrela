@@ -6,14 +6,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use wrela_cli::cli::{
-    load_and_check_spec, min_n_for_spec, representative_n_for_spec, verify_kernel_id_unchanged,
+    ParsedFlags, load_and_check_spec, min_n_for_spec, representative_n_for_spec,
+    verify_kernel_id_unchanged,
 };
 use wrela_cli::cmd_distill::{
     charge_unpaid_parent_stdlib_modules, parse_refactored_entries, validate_append_baseline_reuse,
 };
 use wrela_cli::compiler_exec::{ensure_regular_file, invoke_compiler, materialize_compiler};
 use wrela_cli::{
-    DIFF_RUNNER_TIMEOUT, load_stdlib_modules_for_proof, resolve_composition_style, run_cli,
+    DIFF_RUNNER_TIMEOUT, extract_flag_value, load_stdlib_modules_for_proof,
+    map_deploy_telemetry_policy, resolve_composition_style, run_cli,
     run_rv64_diff_runner_sandboxed, verify_modular_composition_export,
 };
 use wrela_gate::cas::{
@@ -479,7 +481,7 @@ fn cli_pure_verified_cas_ephemeral_scratch_compile_distill_obs_and_gc() {
     let compiler_script = repo.join("mock_compiler.sh");
     fs::write(
         &compiler_script,
-        "#!/bin/sh\nset -e\nmkdir -p \"$3\"\nprintf '\\x13\\x05\\x00\\x00\\x67\\x80\\x00\\x00' > \"$3/prog.bin\"\n",
+        "#!/bin/sh\nset -e\nmkdir -p \"$3\"\nprintf '\\023\\005\\000\\000\\147\\200\\000\\000' > \"$3/prog.bin\"\n",
     )
     .unwrap();
     use std::os::unix::fs::PermissionsExt as _;
@@ -967,17 +969,54 @@ deploy s8 { budget steps <= 128 }
     assert_eq!(parsed[1].cost_spec.as_deref(), Some("4,8,1,2,2,1,0,0"));
     assert_eq!(parsed[1].proof_path, PathBuf::from("r2.lean"));
 
-    cas.install_verified_compiler(
-        "stage2_c",
-        b"#!/bin/sh\nexit 0\n",
-        None,
-        CostBound::zero(),
-        kid,
-        "test",
+    let comp_words = [0x0000_0513u32, 0x0000_8067u32];
+    let comp_bytes = encode_program_bytes(&comp_words);
+    let comp_ch = CasStore::encode_export_for_storage(b"{\"ch\":1}\n").unwrap();
+    let comp_pf = CasStore::encode_export_for_storage(b"{\"pf\":1}\n").unwrap();
+    let comp_rcpt = AdmissionReceipt::new(
+        ReceiptBody {
+            schema_version: 2,
+            kind: ReceiptKind::CompilerAdmission,
+            behavior_id: None,
+            deploy_id: None,
+            kernel_id: kid,
+            checker_mode: "root".to_string(),
+            sandboxed: true,
+            spec_digest: None,
+            bin_digest: sha256(&comp_bytes),
+            challenge_export_digest: Some(sha256(&comp_ch)),
+            proof_export_digest: Some(sha256(&comp_pf)),
+            solution_source_digest: None,
+            stdlib_digest: None,
+            cost_bound: CostBound::from_linear(0, 4, 0, 0, 0, 1, 0, 0),
+            min_n: 1,
+            representative_n: 1,
+            representative_cost: CostVec { alu: 4, mem: 0, branch: 1, mul_div: 0 },
+            code_bytes: comp_bytes.len() as u64,
+            composition_style: CompositionStyle::Standalone,
+            niche: classify_rv64_niche(&comp_words, false, CompositionStyle::Standalone),
+            kernels_ok: 6,
+            kernels_total: 6,
+            kernel_names: vec![
+                "Lean default".into(),
+                "Lean paranoid".into(),
+                "lean4lean".into(),
+                "nanoda".into(),
+                "con-leche".into(),
+                "con-ron".into(),
+            ],
+        },
+        ReceiptTelemetry::now(1),
+    );
+    cas.admit_verified_compiler(
+        &comp_rcpt,
+        &[comp_bytes.as_slice(), comp_ch.as_slice(), comp_pf.as_slice()],
+        "verified Stage-2 CompilerSound admission 'stage2_c'",
     )
     .unwrap();
     let mat_ok = materialize_compiler(None, &cas, &repo).expect("valid root materializes");
     assert_eq!(mat_ok.tier, "verified_stage2");
+    assert_eq!(mat_ok.name, "stage2_c");
     assert!(mat_ok.path.is_file());
     drop(mat_ok);
 
@@ -1085,7 +1124,7 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
                  if echo TAMPER > \"$1\" 2>/dev/null; then exit 41; fi\n\
                  if echo PWN > '{}' 2>/dev/null; then exit 42; fi\n\
                  mkdir -p \"$3\"\n\
-                 printf '\\x13\\x05\\x00\\x00\\x67\\x80\\x00\\x00' > \"$3/prog.bin\"\n",
+                 printf '\\023\\005\\000\\000\\147\\200\\000\\000' > \"$3/prog.bin\"\n",
             pwn_target.display()
         ),
     )
@@ -1629,7 +1668,7 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
     let dummy_compiler = repo.join("dummy_comp.sh");
     fs::write(
         &dummy_compiler,
-        "#!/bin/sh\nmkdir -p \"$3\"\nprintf '\\x13\\x05\\x00\\x00\\x67\\x80\\x00\\x00' > \"$3/prog.bin\"\n",
+        "#!/bin/sh\nmkdir -p \"$3\"\nprintf '\\023\\005\\000\\000\\147\\200\\000\\000' > \"$3/prog.bin\"\n",
     )
     .unwrap();
     let mut perms = fs::metadata(&dummy_compiler).unwrap().permissions();
@@ -1707,7 +1746,7 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
     fs::write(
         &sym_cost_comp,
         "#!/bin/sh\nset -e\nmkdir -p \"$3\"\n\
-             printf '\\x13\\x05\\x00\\x00\\x67\\x80\\x00\\x00' > \"$3/prog.bin\"\n\
+             printf '\\023\\005\\000\\000\\147\\200\\000\\000' > \"$3/prog.bin\"\n\
              echo '1,1,0,0,0,1,0,0' > \"$3/real_cost.txt\"\n\
              ln -s real_cost.txt \"$3/cost.txt\"\n",
     )
@@ -1756,7 +1795,7 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
     fs::write(
         &sym_bin_comp,
         "#!/bin/sh\nset -e\nmkdir -p \"$3\"\n\
-             printf '\\x13\\x05\\x00\\x00\\x67\\x80\\x00\\x00' > \"$3/real_prog.bin\"\n\
+             printf '\\023\\005\\000\\000\\147\\200\\000\\000' > \"$3/real_prog.bin\"\n\
              ln -s real_prog.bin \"$3/prog.bin\"\n",
     )
     .unwrap();
@@ -2122,7 +2161,9 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         .unwrap();
     assert_eq!(resolved_comp.receipt.body.composition_style, CompositionStyle::Fused);
 
-    run_cli_args(&[
+    // Audit-I L-4: `--composition-style modular` MUST be rejected under `VerifiedK1`
+    // because K1 has no proof export to verify RelocatableContract theorem references!
+    let err_k1_modular = run_cli_args(&[
         "admit",
         "--spec",
         comp_path.to_str().unwrap(),
@@ -2139,7 +2180,46 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         "--root",
         repo.to_str().unwrap(),
     ])
-    .expect("compose spec with --composition-style modular must admit cleanly");
+    .expect_err("L-4: --composition-style modular MUST be rejected under VerifiedK1");
+    assert!(
+        err_k1_modular.contains("modular") && err_k1_modular.contains("root"),
+        "got: {err_k1_modular}"
+    );
+
+    // Audit-I H-2: over-budget `--cost` MUST be rejected under `VerifiedK1` before execution!
+    let err_k1_over_budget = run_cli_args(&[
+        "admit",
+        "--spec",
+        comp_path.to_str().unwrap(),
+        "--bin",
+        cand_bin.to_str().unwrap(),
+        "--cost",
+        "0,999999,0,0,0,0,0,0",
+        "--checker",
+        &k1_ok_dig.to_hex(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        repo.to_str().unwrap(),
+    ])
+    .expect_err("H-2: over-budget cost MUST be rejected under VerifiedK1");
+    assert!(
+        err_k1_over_budget.contains("WithinBudget") || err_k1_over_budget.contains("exceeds"),
+        "got: {err_k1_over_budget}"
+    );
+
+    // Distinct Fused vs Modular receipts admitted via root mode still occupy distinct MAP-Elites cells.
+    let mut modular_body = resolved_comp.receipt.body.clone();
+    modular_body.checker_mode = "root".to_string();
+    modular_body.composition_style = CompositionStyle::Modular;
+    modular_body.niche = classify_rv64_niche(
+        &[0x0000_0513, 0x0000_8067],
+        false,
+        CompositionStyle::Modular,
+    );
+    let modular_rcpt = AdmissionReceipt::new(modular_body, ReceiptTelemetry::now(1));
+    cas.admit_verified_app(&modular_rcpt, &[], false, false)
+        .expect("root modular compose receipt must admit cleanly");
     let (_, comp_arch) = cas.read_archive(comp_checked.behavior_id).unwrap().unwrap();
     assert_eq!(
         comp_arch.cells.len(),
@@ -2148,4 +2228,337 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
     );
 
     let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn audit_i_m1_m2_m4_h4_l1_l3_l4_cli_hardening_regressions() {
+    let repo = make_fake_tcb_workspace("audit_i_cli_hardening");
+    let cas_dir = make_temp_dir("audit_i_custom_cas");
+
+    // 1. M-1: Telemetry policy mapping translates all `.wrela` grammar synonyms & fails closed on invalid configs.
+    let base_policy = wrela_serve::TelemetryPolicy::default();
+    for (raw_replays, expected) in [
+        ("none", wrela_serve::ReplayCapturePolicy::Never),
+        ("all", wrela_serve::ReplayCapturePolicy::Always),
+        ("on_reject", wrela_serve::ReplayCapturePolicy::OnDivergenceOrReject),
+        (
+            "on_divergence_or_reject",
+            wrela_serve::ReplayCapturePolicy::OnDivergenceOrReject,
+        ),
+    ] {
+        let dt = wrela_spec::DeployTelemetryConfig {
+            retention_secs: 3600,
+            retention_ns: 3_600_000_000_000,
+            max_size_bytes: 1024 * 1024,
+            replays: raw_replays.to_string(),
+            sink: "local_ring".to_string(),
+            sink_endpoint: None,
+        };
+        let mapped = map_deploy_telemetry_policy(&dt, &base_policy, false, false, false, false)
+            .expect("valid grammar synonym must map cleanly");
+        assert_eq!(mapped.replays, expected);
+        assert_eq!(mapped.retention_secs, 3600);
+        assert_eq!(mapped.max_size_bytes, 1024 * 1024);
+    }
+
+    let dt_otlp = wrela_spec::DeployTelemetryConfig {
+        retention_secs: 0,
+        retention_ns: 0,
+        max_size_bytes: 0,
+        replays: "all".to_string(),
+        sink: "otlp".to_string(),
+        sink_endpoint: Some("/tmp/wrela_otlp.json".to_string()),
+    };
+    let mapped_otlp =
+        map_deploy_telemetry_policy(&dt_otlp, &base_policy, false, false, false, false).unwrap();
+    assert_eq!(
+        mapped_otlp.sink,
+        wrela_serve::TelemetrySink::OtlpFile(PathBuf::from("/tmp/wrela_otlp.json"))
+    );
+
+    let dt_prom = wrela_spec::DeployTelemetryConfig {
+        retention_secs: 0,
+        retention_ns: 0,
+        max_size_bytes: 0,
+        replays: "none".to_string(),
+        sink: "prometheus".to_string(),
+        sink_endpoint: Some("/tmp/wrela.prom".to_string()),
+    };
+    let mapped_prom =
+        map_deploy_telemetry_policy(&dt_prom, &base_policy, false, false, false, false).unwrap();
+    assert_eq!(
+        mapped_prom.sink,
+        wrela_serve::TelemetrySink::PrometheusFile(PathBuf::from("/tmp/wrela.prom"))
+    );
+
+    let dt_bad_replays = wrela_spec::DeployTelemetryConfig {
+        retention_secs: 0,
+        retention_ns: 0,
+        max_size_bytes: 0,
+        replays: "bogus_policy".to_string(),
+        sink: "local_ring".to_string(),
+        sink_endpoint: None,
+    };
+    assert!(
+        map_deploy_telemetry_policy(&dt_bad_replays, &base_policy, false, false, false, false)
+            .is_err(),
+        "M-1: invalid deploy telemetry replays MUST return Err"
+    );
+
+    let dt_missing_ep = wrela_spec::DeployTelemetryConfig {
+        retention_secs: 0,
+        retention_ns: 0,
+        max_size_bytes: 0,
+        replays: "none".to_string(),
+        sink: "otlp".to_string(),
+        sink_endpoint: None,
+    };
+    assert!(
+        map_deploy_telemetry_policy(&dt_missing_ep, &base_policy, false, false, false, false)
+            .is_err(),
+        "M-1: otlp sink without endpoint MUST return Err"
+    );
+
+    // 2. L-1: Unknown single-dash flags (`-j`, etc.) and stray extra positionals are rejected!
+    let bad_single_dash = ParsedFlags::parse(
+        &["-j".to_string(), "4".to_string()],
+        &["--jobs"],
+        &["--json"],
+    );
+    assert!(
+        bad_single_dash.is_err(),
+        "L-1: unknown single-dash flag `-j` MUST be rejected"
+    );
+    let spec_path = repo.join("budget_spec.wrela");
+    fs::write(
+        &spec_path,
+        "spec budget_spec {\n  input xs: Array<U64>[1..8]\n  output y: U64\n  ensure y == sum(xs)\n  budget steps <= 7 * len(xs) + 19\n}\n",
+    )
+    .unwrap();
+    let err_stray_pos = run_cli_args(&[
+        "kernel-id",
+        "unexpected_extra_positional",
+        "--root",
+        repo.to_str().unwrap(),
+    ])
+    .expect_err("L-1: stray positional on kernel-id MUST fail");
+    assert!(err_stray_pos.contains("unexpected positional"), "got: {err_stray_pos}");
+
+    let err_extra_spec = run_cli_args(&[
+        "check-spec",
+        spec_path.to_str().unwrap(),
+        "second_stray_arg",
+        "--root",
+        repo.to_str().unwrap(),
+    ])
+    .expect_err("L-1: second positional on check-spec MUST fail");
+    assert!(
+        err_extra_spec.contains("unexpected extra positional"),
+        "got: {err_extra_spec}"
+    );
+
+    // 3. L-3: `extract_flag_value` uses last-match semantics and skips paired flag values!
+    let known = &["--shadow", "--cas", "--root", "--out"];
+    let args_last: Vec<String> = vec![
+        "--cas".into(),
+        "/first".into(),
+        "--cas=/second".into(),
+        "--cas".into(),
+        "/third".into(),
+    ];
+    assert_eq!(extract_flag_value(&args_last, "--cas", known), Some("/third"));
+    let args_paired: Vec<String> = vec![
+        "--shadow".into(),
+        "--cas".into(),
+        "--root".into(),
+        "/real_root".into(),
+    ];
+    assert_eq!(extract_flag_value(&args_paired, "--cas", known), None);
+    assert_eq!(
+        extract_flag_value(&args_paired, "--root", known),
+        Some("/real_root")
+    );
+
+    // 4. L-4: External Stage-1 `compile --compiler` rejects `--strict-5d`; machine `run` rejects `--input2`/`--inputs`!
+    let mock_comp = repo.join("mock_l4.sh");
+    fs::write(&mock_comp, "#!/bin/sh\nexit 0\n").unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut perms = fs::metadata(&mock_comp).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&mock_comp, perms).unwrap();
+    let err_strict = run_cli_args(&[
+        "compile",
+        spec_path.to_str().unwrap(),
+        "--compiler",
+        mock_comp.to_str().unwrap(),
+        "--strict-5d",
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        repo.to_str().unwrap(),
+    ])
+    .expect_err("L-4: --strict-5d MUST be rejected on external Stage-1 compile");
+    assert!(err_strict.contains("--strict-5d"), "got: {err_strict}");
+
+    // 5. H-4: Hostile numeric flags on `eval-bin` and `eval-compiler` return clean Err (no panic)!
+    let bin_path = repo.join("tiny_h4.bin");
+    fs::write(&bin_path, encode_program_bytes(&[0x0000_0513, 0x0000_8067])).unwrap();
+    let err_out_words = run_cli_args(&[
+        "eval-bin",
+        "--bin",
+        bin_path.to_str().unwrap(),
+        "--mode",
+        "pure",
+        "--input",
+        "1,2",
+        "--out-is-array",
+        "--out-words",
+        "18446744073709551615",
+        "--root",
+        repo.to_str().unwrap(),
+    ])
+    .expect_err("H-4: huge --out-words MUST return clean Err");
+    assert!(err_out_words.contains("MAX_OUTPUT_WORDS"), "got: {err_out_words}");
+
+    let err_max_eff = run_cli_args(&[
+        "eval-bin",
+        "--bin",
+        bin_path.to_str().unwrap(),
+        "--mode",
+        "machine",
+        "--input",
+        "1",
+        "--max-effects",
+        "18446744073709551615",
+        "--root",
+        repo.to_str().unwrap(),
+    ])
+    .expect_err("H-4: huge --max-effects MUST return clean Err");
+    assert!(err_max_eff.contains("MAX_EFFECTS"), "got: {err_max_eff}");
+
+    let err_count = run_cli_args(&[
+        "eval-compiler",
+        "--compiler",
+        mock_comp.to_str().unwrap(),
+        "--count",
+        "18446744073709551615",
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        repo.to_str().unwrap(),
+    ])
+    .expect_err("H-4: huge --count MUST return clean Err");
+    assert!(err_count.contains("10000"), "got: {err_count}");
+
+    // 6. M-4: Even when `--cas` points to a custom directory, paths overlapping `<root>/.cas` MUST be rejected!
+    let default_repo_cas = repo.join(".cas");
+    fs::create_dir_all(&default_repo_cas).unwrap();
+    let err_eval_scratch_cas = run_cli_args(&[
+        "eval-compiler",
+        "--compiler",
+        mock_comp.to_str().unwrap(),
+        "--count",
+        "1",
+        "--scratch-dir",
+        default_repo_cas.join("sub").to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        repo.to_str().unwrap(),
+    ])
+    .expect_err("M-4: eval-compiler --scratch-dir inside <root>/.cas MUST fail even with custom --cas");
+    assert!(
+        err_eval_scratch_cas.contains("overlapping pure-verified CAS"),
+        "got: {err_eval_scratch_cas}"
+    );
+
+    let err_probe_scratch_cas = run_cli_args(&[
+        "probe",
+        spec_path.to_str().unwrap(),
+        "--scratch-dir",
+        default_repo_cas.join("sub").to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        repo.to_str().unwrap(),
+    ])
+    .expect_err("M-4: probe --scratch-dir inside <root>/.cas MUST fail even with custom --cas");
+    assert!(
+        err_probe_scratch_cas.contains("overlapping pure-verified CAS"),
+        "got: {err_probe_scratch_cas}"
+    );
+
+    let caps_path = repo.join("caps_m4.json");
+    fs::write(&caps_path, r#"{"allowed_effects":[],"allow_tcp_send":false}"#).unwrap();
+    let events_path = repo.join("events_m4.ndjson");
+    fs::write(&events_path, "").unwrap();
+    let mach_spec = repo.join("mach_m4.wrela");
+    fs::write(
+        &mach_spec,
+        "machine mach_m4 {\n  state durable x : U64 = 0\n  on inc() -> Result<U64, Reject> {\n    next x = x + 1\n    reply ok(x)\n  }\n}\n",
+    )
+    .unwrap();
+    let err_serve_tel_cas = run_cli_args(&[
+        "serve",
+        "--spec",
+        mach_spec.to_str().unwrap(),
+        "--caps",
+        caps_path.to_str().unwrap(),
+        "--events",
+        events_path.to_str().unwrap(),
+        "--telemetry-dir",
+        default_repo_cas.join("tel").to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        repo.to_str().unwrap(),
+    ])
+    .expect_err("M-4: serve --telemetry-dir inside <root>/.cas MUST fail even with custom --cas");
+    assert!(
+        err_serve_tel_cas.contains("overlapping pure-verified CAS"),
+        "got: {err_serve_tel_cas}"
+    );
+
+    // 7. M-2: `check-spec --zoom full` preserves explicit step budget!
+    if let Some(bin) = compiled_wrela_bin() {
+        let out_default = Command::new(&bin)
+            .args([
+                "check-spec",
+                spec_path.to_str().unwrap(),
+                "--root",
+                repo.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        let out_full = Command::new(&bin)
+            .args([
+                "check-spec",
+                spec_path.to_str().unwrap(),
+                "--zoom",
+                "full",
+                "--root",
+                repo.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(out_default.status.success() && out_full.status.success());
+        let j_def = parse_json(String::from_utf8_lossy(&out_default.stdout).trim()).unwrap();
+        let j_full = parse_json(String::from_utf8_lossy(&out_full.stdout).trim()).unwrap();
+        let full_audit = j_full.req_str("english_audit").unwrap();
+        assert_eq!(
+            j_def.req_str("english_audit").unwrap(),
+            full_audit,
+            "M-2: --zoom full must preserve explicit step budget identical to default audit"
+        );
+        assert!(
+            full_audit.contains("Step budget: at most 7/1*n + 0*log2(n) + 0*n^2 + 19 steps.")
+                && !full_audit.contains("Step budget: default"),
+            "M-2: explicit step budget missing or marked default in --zoom full audit: {full_audit}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&repo);
+    let _ = fs::remove_dir_all(&cas_dir);
 }

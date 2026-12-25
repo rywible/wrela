@@ -1018,12 +1018,24 @@ impl VerifiedCompilerManifest {
     }
 }
 
+/// Resolved & cryptographically verified Stage-2 compiler record from `.cas/heads/compiler`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedCompilerRecord {
+    pub record_digest: Digest,
+    pub lineage_len: usize,
+    pub name: String,
+    pub receipt: AdmissionReceipt,
+    pub binary_bytes: Vec<u8>,
+    pub words: Vec<u32>,
+}
+
 /// Active verified compiler dispatch target resolved from `.cas/heads/compiler`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveCompiler {
     VerifiedStage2 {
         record_digest: Digest,
         manifest: VerifiedCompilerManifest,
+        receipt: AdmissionReceipt,
         binary_bytes: Vec<u8>,
     },
 }

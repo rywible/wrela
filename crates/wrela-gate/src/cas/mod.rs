@@ -721,8 +721,12 @@ impl CasStore {
     /// Verifies receipt sandboxing, paranoid kernel quorum, and transitive `checker_mode` trust:
     /// - `"root"` passes directly after sandbox + quorum checks.
     /// - `"k1:<hex>"` is permitted ONLY for `AppAdmission` and MUST transitively resolve
-    ///   `.cas/verified/heads/checker/<hex>` with matching `kernel_id`, `sandboxed == true`,
-    ///   `checker_mode == "root"`, and 6/6 root kernels.
+    ///   `.cas/heads/checker/<hex>` with matching `kernel_id`, `sandboxed == true`,
+    ///   `checker_mode == "root"`, and >=6 root kernels.
+    /// - `"compiler:<hex>"` is permitted ONLY for `AppAdmission` and MUST transitively resolve
+    ///   a `CompilerAdmission` receipt for `<hex>` along `.cas/heads/compiler`'s verified
+    ///   `InstallRecord` lineage with matching `kernel_id`, `sandboxed == true`,
+    ///   `checker_mode == "root"`, >=6 root kernels, and intact binary + export blobs.
     pub(crate) fn verify_receipt_checker_trust(
         &self,
         receipt: &AdmissionReceipt,
@@ -753,6 +757,33 @@ impl CasStore {
                         reason: format!(
                             "K1 checker receipt {} must be rooted in 'root', found '{}'",
                             k1_rcpt.receipt_id, k1_rcpt.body.checker_mode
+                        ),
+                    });
+                }
+                Ok(())
+            }
+            s if s.starts_with("compiler:") => {
+                if receipt.body.kind != ReceiptKind::AppAdmission {
+                    return Err(CasError::CorruptReceipt {
+                        path: self.receipt_path(receipt.receipt_id),
+                        reason: format!(
+                            "checker_mode '{s}' is only valid for AppAdmission receipts"
+                        ),
+                    });
+                }
+                let hex = &s["compiler:".len()..];
+                let comp_digest = Digest::from_hex(hex).map_err(|e| CasError::CorruptReceipt {
+                    path: self.receipt_path(receipt.receipt_id),
+                    reason: format!("invalid compiler digest in checker_mode '{s}': {e}"),
+                })?;
+                let kid = expected_kernel_id.unwrap_or(receipt.body.kernel_id);
+                let comp_rcpt = self.verify_compiler_in_lineage(comp_digest, kid)?;
+                if comp_rcpt.body.checker_mode != "root" {
+                    return Err(CasError::CorruptReceipt {
+                        path: self.receipt_path(comp_rcpt.receipt_id),
+                        reason: format!(
+                            "Stage-2 compiler receipt {} must be rooted in 'root', found '{}'",
+                            comp_rcpt.receipt_id, comp_rcpt.body.checker_mode
                         ),
                     });
                 }
@@ -2049,7 +2080,13 @@ impl CasStore {
         }
         let receipt_id = self.put_verified_receipt(receipt)?;
         let slot = HeadSlot::Checker(receipt.body.bin_digest);
-        let prev = self.read_head(&slot)?.map(|h| h.record_digest);
+        let prev = match self.read_head(&slot)? {
+            Some(existing) => {
+                let _ = self.verify_install_chain(&slot, existing.record_digest)?;
+                Some(existing.record_digest)
+            }
+            None => None,
+        };
         self.write_install_head_locked(
             &slot,
             receipt_id,
@@ -2378,36 +2415,281 @@ impl CasStore {
         self.read_verified_stdlib_with_kernel()
     }
 
-    /// Installs an optional Stage-2 formally proved compiler into `.cas/verified/heads/compiler`.
-    #[allow(dead_code)]
-    pub fn install_verified_compiler(
+    // -----------------------------------------------------------------------
+    // Verified Stage-2 Compiler Admission (`.cas/heads/compiler`)
+    // -----------------------------------------------------------------------
+
+    fn check_compiler_head_not_orphaned(&self) -> Result<(), CasError> {
+        if self.head_path(&HeadSlot::Compiler).is_file() {
+            return Ok(());
+        }
+        let orphans: Vec<Digest> = self
+            .list_verified_receipts()?
+            .into_iter()
+            .filter(|r| r.body.kind == ReceiptKind::CompilerAdmission)
+            .map(|r| r.receipt_id)
+            .collect();
+        if !orphans.is_empty() {
+            return Err(CasError::RecoveryRequired {
+                reason: "head file .cas/heads/compiler is missing while prior verified compiler receipts exist; refusing to silently reset".to_string(),
+                behavior_id: None,
+                orphan_receipts: orphans,
+            });
+        }
+        Ok(())
+    }
+
+    fn verify_compiler_receipt_integrity(
         &self,
-        name: impl Into<String>,
-        binary_bytes: &[u8],
-        proof_export_bytes: Option<&[u8]>,
-        cost_bound: CostBound,
-        kernel_id: KernelId,
+        receipt_id: Digest,
+        expected_kernel_id: Option<KernelId>,
+    ) -> Result<(AdmissionReceipt, Vec<u8>, Vec<u32>), CasError> {
+        let receipt = self.get_verified_receipt(receipt_id)?;
+        let obj_bytes = self.get_verified_object(receipt_id)?;
+        if obj_bytes != receipt.body.canonical_json_bytes() {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(receipt_id),
+                reason: "objects/ copy diverges from receipts/ canonical body".to_string(),
+            });
+        }
+        if receipt.body.kind != ReceiptKind::CompilerAdmission {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(receipt_id),
+                reason: format!("receipt {receipt_id} is not a CompilerAdmission receipt"),
+            });
+        }
+        if let Some(expected) = expected_kernel_id
+            && receipt.body.kernel_id != expected
+        {
+            return Err(CasError::KernelIdMismatch {
+                expected,
+                actual: receipt.body.kernel_id,
+                context: format!("verified compiler receipt {receipt_id}"),
+            });
+        }
+        self.verify_receipt_kernel_quorum(&receipt)?;
+        if receipt.body.checker_mode != "root" {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(receipt_id),
+                reason: format!(
+                    "compiler receipt {receipt_id} must have checker_mode 'root', found '{}'",
+                    receipt.body.checker_mode
+                ),
+            });
+        }
+        let challenge_digest =
+            receipt
+                .body
+                .challenge_export_digest
+                .ok_or_else(|| CasError::CorruptReceipt {
+                    path: self.receipt_path(receipt_id),
+                    reason: "compiler receipt missing required challenge_export_digest".to_string(),
+                })?;
+        let proof_digest =
+            receipt
+                .body
+                .proof_export_digest
+                .ok_or_else(|| CasError::CorruptReceipt {
+                    path: self.receipt_path(receipt_id),
+                    reason: "compiler receipt missing required proof_export_digest".to_string(),
+                })?;
+        for obj in receipt.body.referenced_object_digests() {
+            let _ = self.get_verified_object(obj)?;
+        }
+        let _ = self.get_verified_export_object(challenge_digest)?;
+        let _ = self.get_verified_export_object(proof_digest)?;
+        let bin_bytes = self.get_verified_object(receipt.body.bin_digest)?;
+        let words = decode_program_bytes(&bin_bytes)
+            .map_err(|e| CasError::InvalidInput(format!("corrupt verified Stage-2 compiler binary: {e}")))?;
+        Ok((receipt, bin_bytes, words))
+    }
+
+    /// Admits a 6-kernel-verified Stage-2 `CompilerSound` compiler receipt and its verified blobs
+    /// (`C.bin`, challenge export, proof export, solution source) into `.cas/heads/compiler`
+    /// atomically under `lock_exclusive()`, chaining `prev_record_digest` along `HeadSlot::Compiler`.
+    pub fn admit_verified_compiler(
+        &self,
+        receipt: &AdmissionReceipt,
+        blobs: &[&[u8]],
         reason: impl Into<String>,
     ) -> Result<Digest, CasError> {
         let _lock = self.lock_exclusive()?;
         self.ensure_verified_layout()?;
-        let bin_digest = self.put_verified_object(binary_bytes)?;
-        let proof_export_digest = match proof_export_bytes {
-            Some(b) => Some(self.put_verified_object(b)?),
+        if receipt.body.kind != ReceiptKind::CompilerAdmission {
+            return Err(CasError::InvalidInput(
+                "expected CompilerAdmission receipt".to_string(),
+            ));
+        }
+        if receipt.body.checker_mode != "root" {
+            return Err(CasError::InvalidInput(format!(
+                "CompilerAdmission receipt must have checker_mode 'root', found '{}'",
+                receipt.body.checker_mode
+            )));
+        }
+        let challenge_digest = receipt.body.challenge_export_digest.ok_or_else(|| {
+            CasError::InvalidInput(
+                "CompilerAdmission receipt must have challenge_export_digest".to_string(),
+            )
+        })?;
+        let proof_digest = receipt.body.proof_export_digest.ok_or_else(|| {
+            CasError::InvalidInput(
+                "CompilerAdmission receipt must have proof_export_digest".to_string(),
+            )
+        })?;
+        self.verify_receipt_checker_trust(receipt, None)?;
+        self.check_compiler_head_not_orphaned()?;
+
+        let slot = HeadSlot::Compiler;
+        let prev = match self.read_head(&slot)? {
+            Some(existing) => {
+                let _ = self.verify_install_chain(&slot, existing.record_digest)?;
+                Some(existing.record_digest)
+            }
             None => None,
         };
-        let manifest = VerifiedCompilerManifest {
-            schema_version: 2,
-            name: name.into(),
-            bin_digest,
-            proof_export_digest,
-            cost_bound,
-        };
-        let man_bytes = manifest.to_json().to_canonical_string().into_bytes();
-        let man_digest = self.put_verified_object(&man_bytes)?;
+
+        for blob in blobs {
+            let _ = self.put_verified_object(blob)?;
+        }
+        for obj in receipt.body.referenced_object_digests() {
+            let _ = self.get_verified_object(obj)?;
+        }
+        let _ = self.get_verified_export_object(challenge_digest)?;
+        let _ = self.get_verified_export_object(proof_digest)?;
+        let bin_bytes = self.get_verified_object(receipt.body.bin_digest)?;
+        let _ = decode_program_bytes(&bin_bytes)
+            .map_err(|e| CasError::InvalidInput(format!("invalid Stage-2 compiler binary: {e}")))?;
+
+        let receipt_id = self.put_verified_receipt(receipt)?;
+        self.write_install_head_locked(
+            &slot,
+            receipt_id,
+            prev,
+            receipt.body.kernel_id,
+            reason,
+        )
+    }
+
+    /// Resolves and cryptographically verifies the active Stage-2 compiler head at
+    /// `.cas/heads/compiler`, checking checksummed head integrity, full `InstallRecord` lineage,
+    /// `expected_kernel_id`, `CompilerAdmission` receipt integrity, `sandboxed == true`,
+    /// `checker_mode == "root"`, >=6 kernel quorum, export integrity, and RV64IM binary validity.
+    pub fn verify_compiler_head(
+        &self,
+        expected_kernel_id: KernelId,
+    ) -> Result<VerifiedCompilerRecord, CasError> {
+        self.check_compiler_head_not_orphaned()?;
         let slot = HeadSlot::Compiler;
-        let prev = self.read_head(&slot)?.map(|h| h.record_digest);
-        self.write_install_head_locked(&slot, man_digest, prev, kernel_id, reason)
+        let head = self
+            .read_head(&slot)?
+            .ok_or(CasError::MissingCompiler)?;
+        let chain = self.verify_install_chain(&slot, head.record_digest)?;
+        let head_rec = &chain[0].1;
+        if head_rec.kernel_id != expected_kernel_id {
+            return Err(CasError::KernelIdMismatch {
+                expected: expected_kernel_id,
+                actual: head_rec.kernel_id,
+                context: "verified Stage-2 compiler head".to_string(),
+            });
+        }
+        let (receipt, binary_bytes, words) =
+            self.verify_compiler_receipt_integrity(head_rec.target_digest, Some(expected_kernel_id))?;
+        let name = extract_compiler_name(&head_rec.reason, receipt.body.bin_digest);
+        Ok(VerifiedCompilerRecord {
+            record_digest: head.record_digest,
+            lineage_len: chain.len(),
+            name,
+            receipt,
+            binary_bytes,
+            words,
+        })
+    }
+
+    /// Verifies a Stage-2 compiler identified by `bin_digest` along `.cas/heads/compiler`'s
+    /// hash-linked `InstallRecord` lineage under `expected_kernel_id` so upgrading `C.bin`
+    /// never invalidates historical Stage-2 receipts verified by an earlier compiler in lineage.
+    pub fn verify_compiler_in_lineage(
+        &self,
+        bin_digest: Digest,
+        expected_kernel_id: KernelId,
+    ) -> Result<AdmissionReceipt, CasError> {
+        self.check_compiler_head_not_orphaned()?;
+        let slot = HeadSlot::Compiler;
+        let head = self.read_head(&slot)?.ok_or_else(|| CasError::NotFound {
+            what: format!("verified Stage-2 compiler {bin_digest}"),
+        })?;
+        let chain = self.verify_install_chain(&slot, head.record_digest)?;
+        let mut mismatched_kid: Option<KernelId> = None;
+        for (_, rec) in &chain {
+            let candidate_rcpt = self.get_verified_receipt(rec.target_digest)?;
+            if candidate_rcpt.body.kind != ReceiptKind::CompilerAdmission {
+                return Err(CasError::CorruptReceipt {
+                    path: self.receipt_path(candidate_rcpt.receipt_id),
+                    reason: format!(
+                        "HeadSlot::Compiler lineage target {} is not a CompilerAdmission receipt",
+                        candidate_rcpt.receipt_id
+                    ),
+                });
+            }
+            if candidate_rcpt.body.bin_digest == bin_digest {
+                if rec.kernel_id != expected_kernel_id {
+                    mismatched_kid = Some(rec.kernel_id);
+                    continue;
+                }
+                let (verified_rcpt, _, _) = self
+                    .verify_compiler_receipt_integrity(rec.target_digest, Some(expected_kernel_id))?;
+                return Ok(verified_rcpt);
+            }
+        }
+        if let Some(actual) = mismatched_kid {
+            return Err(CasError::KernelIdMismatch {
+                expected: expected_kernel_id,
+                actual,
+                context: format!("verified Stage-2 compiler {bin_digest}"),
+            });
+        }
+        Err(CasError::NotFound {
+            what: format!(
+                "verified Stage-2 compiler {bin_digest} anchored in .cas/heads/compiler lineage"
+            ),
+        })
+    }
+
+    /// Explicitly recovers a missing or corrupt `.cas/heads/compiler` head from an existing
+    /// verified `CompilerAdmission` receipt.
+    pub fn recover_compiler_head(
+        &self,
+        receipt_id: Digest,
+        kernel_id: KernelId,
+        reason: impl Into<String>,
+        force_rollback: bool,
+    ) -> Result<Digest, CasError> {
+        let _lock = self.lock_exclusive()?;
+        let (receipt, _, _) = self.verify_compiler_receipt_integrity(receipt_id, Some(kernel_id))?;
+        let _ = self.put_verified_receipt(&receipt)?;
+
+        let slot = HeadSlot::Compiler;
+        let prev = match self.read_head(&slot) {
+            Ok(Some(existing_head)) => {
+                if self
+                    .verify_install_chain(&slot, existing_head.record_digest)
+                    .is_ok()
+                {
+                    if !force_rollback {
+                        return Err(CasError::InvalidInput(format!(
+                            "verified compiler head is healthy (record {}); refusing to overwrite without --force-rollback",
+                            existing_head.record_digest
+                        )));
+                    }
+                    Some(existing_head.record_digest)
+                } else {
+                    None
+                }
+            }
+            Ok(None) | Err(_) => None,
+        };
+
+        self.write_install_head_locked(&slot, receipt_id, prev, kernel_id, reason)
     }
 
     // -----------------------------------------------------------------------
@@ -2550,6 +2832,7 @@ impl CasStore {
         &self,
         expected_kernel_id: Option<KernelId>,
     ) -> Result<ActiveCompiler, CasError> {
+        self.check_compiler_head_not_orphaned()?;
         let slot = HeadSlot::Compiler;
         if let Some(head) = self.read_head(&slot)? {
             let chain = self.verify_install_chain(&slot, head.record_digest)?;
@@ -2563,17 +2846,19 @@ impl CasStore {
                     context: "verified Stage-2 compiler head".to_string(),
                 });
             }
-            let val = self.get_verified_json_object(head_rec.target_digest)?;
-            let manifest = VerifiedCompilerManifest::from_json(&val).map_err(|reason| {
-                CasError::CorruptRecord {
-                    digest: head_rec.target_digest,
-                    reason,
-                }
-            })?;
-            let binary_bytes = self.get_verified_object(manifest.bin_digest)?;
+            let (receipt, binary_bytes, _) = self
+                .verify_compiler_receipt_integrity(head_rec.target_digest, Some(head_rec.kernel_id))?;
+            let manifest = VerifiedCompilerManifest {
+                schema_version: 2,
+                name: extract_compiler_name(&head_rec.reason, receipt.body.bin_digest),
+                bin_digest: receipt.body.bin_digest,
+                proof_export_digest: receipt.body.proof_export_digest,
+                cost_bound: receipt.body.cost_bound,
+            };
             return Ok(ActiveCompiler::VerifiedStage2 {
                 record_digest: head.record_digest,
                 manifest,
+                receipt,
                 binary_bytes,
             });
         }
@@ -2743,13 +3028,53 @@ impl CasStore {
             }
         }
 
-        // 3. BFS over canonical verified blobs in `.cas/verified/objects/`.
-        while let Some(digest) = queue.pop_front() {
-            let bytes = self.get_verified_object(digest)?;
-            for child in extract_canonical_blob_references(&bytes) {
-                if live.insert(child) {
-                    queue.push_back(child);
+        // 3. BFS over canonical verified blobs in `.cas/objects/`, plus transitive retention
+        //    of Stage-2 `CompilerAdmission` / `CheckerAdmission` receipts referenced via
+        //    `checker_mode` (`"compiler:<hex>"` / `"k1:<hex>"`) by live `AppAdmission` receipts.
+        loop {
+            while let Some(digest) = queue.pop_front() {
+                let bytes = self.get_verified_object(digest)?;
+                for child in extract_canonical_blob_references(&bytes) {
+                    if live.insert(child) {
+                        queue.push_back(child);
+                    }
                 }
+            }
+            let mut added_transitive = false;
+            for r in &all_receipts {
+                if r.body.kind != ReceiptKind::AppAdmission || !live.contains(&r.receipt_id) {
+                    continue;
+                }
+                if let Some(hex) = r.body.checker_mode.strip_prefix("compiler:")
+                    && let Ok(comp_bin) = Digest::from_hex(hex)
+                {
+                    for cr in &all_receipts {
+                        if cr.body.kind == ReceiptKind::CompilerAdmission
+                            && cr.body.bin_digest == comp_bin
+                            && cr.body.kernel_id == r.body.kernel_id
+                            && live.insert(cr.receipt_id)
+                        {
+                            queue.push_back(cr.receipt_id);
+                            added_transitive = true;
+                        }
+                    }
+                } else if let Some(hex) = r.body.checker_mode.strip_prefix("k1:")
+                    && let Ok(k1_bin) = Digest::from_hex(hex)
+                {
+                    for kr in &all_receipts {
+                        if kr.body.kind == ReceiptKind::CheckerAdmission
+                            && kr.body.bin_digest == k1_bin
+                            && kr.body.kernel_id == r.body.kernel_id
+                            && live.insert(kr.receipt_id)
+                        {
+                            queue.push_back(kr.receipt_id);
+                            added_transitive = true;
+                        }
+                    }
+                }
+            }
+            if !added_transitive {
+                break;
             }
         }
 
@@ -2852,6 +3177,16 @@ impl CasStore {
             dry_run,
         })
     }
+}
+
+fn extract_compiler_name(reason: &str, bin_digest: Digest) -> String {
+    if let Some(after_quote) = reason.split('\'').nth(1) {
+        let trimmed = after_quote.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    format!("compiler_{}", &bin_digest.to_hex()[..12])
 }
 
 fn extract_canonical_blob_references(bytes: &[u8]) -> Vec<Digest> {

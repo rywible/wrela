@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::json::{JsonValue, parse_json};
-use crate::scratch::TempDirGuard;
+use crate::scratch::{TempDirGuard, reject_path_overlapping_cas};
 
 /// Default wall-clock timeout for a single `wrela_intent_solver.py` invocation.
 pub const DEFAULT_INTENT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -379,6 +379,11 @@ fn invoke_intent_solver(
         .cas_root
         .clone()
         .unwrap_or_else(|| repo_root.join(".cas"));
+
+    // Guard against overlapping BOTH explicit `cas_root` AND default `<repo_root>/.cas`.
+    let default_repo_cas = repo_root.join(".cas");
+    reject_path_overlapping_cas(&scratch_root, "--scratch-dir", &default_repo_cas, true)
+        .map_err(IntentError::ScratchError)?;
 
     // Ephemeral `.scratch/` staging directory guaranteed to be deleted on drop (and prunes
     // `.scratch/` itself if empty), rejecting any overlap with pure-verified `.cas/`.

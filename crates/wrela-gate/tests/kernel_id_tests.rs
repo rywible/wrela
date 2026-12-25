@@ -63,6 +63,7 @@ fn make_fake_tcb_repo() -> PathBuf {
         ("crates/wrela-cli/src/main.rs", "fn main() {}\n"),
         ("crates/wrela-cli/src/lib.rs", "pub fn run_cli() {}\n"),
         ("crates/wrela-cli/src/cli.rs", "pub struct Cli;\n"),
+        ("crates/wrela-cli/src/cmd_intent.rs", "pub fn intent_v1() {}\n"),
         ("crates/wrela-cli/src/compiler_exec.rs", "pub fn ce() {}\n"),
         ("crates/wrela-cli/src/cmd_distill.rs", "pub fn dist() {}\n"),
         ("crates/wrela-cli/tests/cli_tests.rs", "#[test] fn clit() {}\n"),
@@ -90,6 +91,13 @@ fn deterministic_and_invariant_to_non_tcb_crates_and_policy_but_sensitive_to_tcb
     assert!(
         !id1.files.iter().any(|f| f.rel_path == EXCLUDED_PROCGEN_PATH),
         "procgen.rs must be excluded from TCB file list"
+    );
+    assert!(
+        !id1
+            .files
+            .iter()
+            .any(|f| f.rel_path == EXCLUDED_CLI_INTENT_PATH),
+        "crates/wrela-cli/src/cmd_intent.rs must be excluded from TCB file list"
     );
     assert!(
         !id1.files
@@ -132,6 +140,11 @@ fn deterministic_and_invariant_to_non_tcb_crates_and_policy_but_sensitive_to_tcb
     fs::write(
         repo.join(EXCLUDED_PROCGEN_PATH),
         "pub fn procgen_v2_rewritten() { let _ = 99; }\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join(EXCLUDED_CLI_INTENT_PATH),
+        "pub fn intent_v2_rewritten() { let _ = 77; }\n",
     )
     .unwrap();
     fs::write(

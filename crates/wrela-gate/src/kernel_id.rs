@@ -33,11 +33,13 @@ pub const FIXED_TCB_FILES: &[&str] = &[
 pub const EXCLUDED_POLICY_PATH: &str = "crates/wrela-gate/src/policy.rs";
 pub const EXCLUDED_PROCGEN_PATH: &str = "crates/wrela-gate/src/procgen.rs";
 pub const EXCLUDED_INTENT_PATH: &str = "crates/wrela-gate/src/intent.rs";
+pub const EXCLUDED_CLI_INTENT_PATH: &str = "crates/wrela-cli/src/cmd_intent.rs";
 pub const EXCLUDED_DIFF_RUNNER_PATH: &str = "Wrela/Isa/DiffRunner.lean";
 pub const EXCLUDED_NON_TCB_PATHS: &[&str] = &[
     EXCLUDED_POLICY_PATH,
     EXCLUDED_PROCGEN_PATH,
     EXCLUDED_INTENT_PATH,
+    EXCLUDED_CLI_INTENT_PATH,
     EXCLUDED_DIFF_RUNNER_PATH,
 ];
 
@@ -163,7 +165,7 @@ impl std::error::Error for KernelIdError {}
 /// - All `.rs` files in `crates/wrela-spec/src/`
 /// - All `.rs` files in `crates/wrela-gate/src/` EXCEPT `policy.rs`, `procgen.rs`, and `intent.rs`
 /// - All `.rs` files in `crates/wrela-serve/src/`
-/// - All `.rs` files in `crates/wrela-cli/src/`
+/// - All `.rs` files in `crates/wrela-cli/src/` EXCEPT `cmd_intent.rs`
 ///
 /// Strictly excluded: `crates/wrela-dst/**`, `crates/wrela-obs/**`, and all `tests/**`.
 pub fn compute_kernel_identity(repo_root: &Path) -> Result<KernelIdentity, KernelIdError> {

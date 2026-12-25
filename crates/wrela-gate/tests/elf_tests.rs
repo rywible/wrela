@@ -235,3 +235,35 @@ fn audit_l10_run_command_with_timeout_caps_stdout_and_stderr() {
         other => panic!("expected QemuFailed, got {other:?}"),
     }
 }
+
+#[test]
+fn audit_i_m5_run_compiler_qemu_ignores_clobbered_caller_saved_x12() {
+    // Valid Stage-2 compiler (`CompilerSound`) that clobbers caller-saved `x12 = 999`,
+    // writes `42` into `OUT_BASE[0]`, sets `x10 = 0` (ok) and `x11 = 1` (1 output word),
+    // and returns. `run_machine_qemu(..., max_effects = 0)` MUST reject with EffectCountOverflow,
+    // while `run_compiler_qemu` MUST succeed cleanly!
+    let words = [
+        stub_addi(5, 0, 42),   // t0 = 42
+        stub_sd(16, 5, 0),     // OUT_BASE[0] = 42
+        stub_addi(10, 0, 0),   // x10 = 0 (status ok)
+        stub_addi(11, 0, 1),   // x11 = 1 (out_len = 1)
+        stub_addi(12, 0, 999), // x12 = 999 (caller-saved scratch clobber!)
+        RET,
+    ];
+
+    let mach_err = run_machine_qemu(&words, &[7], 0, [0, 0, 0], 1, 0)
+        .expect_err("run_machine_qemu with max_effects=0 must reject x12=999");
+    assert_eq!(
+        mach_err,
+        ElfError::EffectCountOverflow {
+            returned: 999,
+            max_effects: 0,
+        }
+    );
+
+    let comp_out = run_compiler_qemu(&words, &[7])
+        .expect("run_compiler_qemu MUST ignore caller-saved x12 per CompilerSound");
+    assert_eq!(comp_out.status, 0);
+    assert_eq!(comp_out.out_len, 1);
+    assert_eq!(comp_out.out_words[0], 42);
+}

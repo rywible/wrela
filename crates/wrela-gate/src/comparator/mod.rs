@@ -3259,6 +3259,10 @@ pub struct AdmittedRefutation {
 /// independent parallel sandboxed kernels** and atomically admits the verified
 /// `RefutationAdmission` receipt + zstd-compressed proof exports into
 /// `.cas/heads/refutation/<behavior_id>`.
+///
+/// Enforces `expected_kernel_id` BEFORE running Lean AND strictly BEFORE mutating `.cas/`
+/// (preventing TOCTOU `kernel_id` drift), fails closed on hollow v3+ behavioral specs,
+/// records `stdlib_digest`, and persists any out-of-band stdlib blob into `.cas/objects/`.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_and_admit_refutation(
     repo_root: &Path,
@@ -3269,8 +3273,19 @@ pub fn verify_and_admit_refutation(
     solution_lean: Option<&str>,
     precomputed_solution_export: Option<&[u8]>,
     stdlib_mounts: &[StdlibMount],
+    stdlib_digest: Option<Digest>,
+    stdlib_out_of_band_blob: Option<&[u8]>,
+    expected_kernel_id: KernelId,
 ) -> Result<AdmittedRefutation, ComparatorError> {
     let start = Instant::now();
+
+    let before_kid = kernel_identity_digest(repo_root)
+        .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute kernel_id: {e}")))?;
+    if before_kid != expected_kernel_id {
+        return Err(ComparatorError::InvalidInput(format!(
+            "TCB kernel_id mismatch before refutation verification (expected={expected_kernel_id}, actual={before_kid}); aborting"
+        )));
+    }
 
     // Cryptographically bind `spec_bytes` -> `checked.behavior_id` and `checked.lowered`
     // so an attacker can NEVER admit a refutation under a mismatched `behavior_id` or `LoweredSpec`.
@@ -3287,6 +3302,12 @@ pub fn verify_and_admit_refutation(
             "refutation spec_bytes failed wrela_spec::check_source: {e}"
         ))
     })?;
+    if checked.v3_meta.has_v3_plus_behavior {
+        return Err(ComparatorError::InvalidInput(format!(
+            "refusing to refute v3+ behavioral spec '{}': v3+ behavioral constructs lower to a stub LoweredSpec without full Lean semantics",
+            checked.name()
+        )));
+    }
     if checked.behavior_id != behavior_id {
         return Err(ComparatorError::InvalidInput(format!(
             "refutation behavior_id mismatch: supplied {behavior_id}, parsed spec_bytes has {}",
@@ -3309,8 +3330,15 @@ pub fn verify_and_admit_refutation(
         stdlib_mounts,
     )?;
 
-    let kernel_id = kernel_identity_digest(repo_root)
+    // Check TOCTOU TCB kernel_id drift STRICTLY BEFORE any `.cas/` mutation!
+    let after_kid = kernel_identity_digest(repo_root)
         .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute kernel_id: {e}")))?;
+    if after_kid != expected_kernel_id {
+        return Err(ComparatorError::InvalidInput(format!(
+            "TCB kernel_id drifted during refutation verification (before={expected_kernel_id}, after={after_kid}); aborting before CAS mutation"
+        )));
+    }
+
     let ch_stored = CasStore::encode_export_for_storage(&artifacts.challenge_export)
         .map_err(ComparatorError::Cas)?;
     let sol_stored = CasStore::encode_export_for_storage(&artifacts.solution_export)
@@ -3336,7 +3364,7 @@ pub fn verify_and_admit_refutation(
             kind: ReceiptKind::RefutationAdmission,
             behavior_id: Some(behavior_id),
             deploy_id: None,
-            kernel_id,
+            kernel_id: expected_kernel_id,
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: Some(spec_digest),
@@ -3344,7 +3372,7 @@ pub fn verify_and_admit_refutation(
             challenge_export_digest: Some(ch_digest),
             proof_export_digest: Some(sol_digest),
             solution_source_digest: sol_src_digest,
-            stdlib_digest: None,
+            stdlib_digest,
             cost_bound: CostBound::zero(),
             min_n: 1,
             representative_n: 1,
@@ -3368,6 +3396,9 @@ pub fn verify_and_admit_refutation(
     let mut blobs: Vec<&[u8]> = vec![spec_bytes, &ch_stored, &sol_stored];
     if let Some(src) = solution_lean {
         blobs.push(src.as_bytes());
+    }
+    if let Some(oob) = stdlib_out_of_band_blob {
+        blobs.push(oob);
     }
     let outcome = cas
         .admit_verified_refutation(
@@ -3498,6 +3529,7 @@ pub fn verify_and_lift_receipt(
     repo_root: &Path,
     cas: &CasStore,
     source_receipt_id: Digest,
+    expected_behavior_id: BehaviorId,
     spec: &LoweredSpec,
 ) -> Result<AdmittedLift, ComparatorError> {
     let target_kernel_id = kernel_identity_digest(repo_root)
@@ -3506,31 +3538,43 @@ pub fn verify_and_lift_receipt(
         repo_root,
         cas,
         source_receipt_id,
+        expected_behavior_id,
         spec,
         &[target_kernel_id],
+        target_kernel_id,
     )
 }
 
 /// Cryptographically validates an anchored prior-epoch verified v2 `AppAdmission` receipt in
 /// `.cas/` whose `source_kernel_id` is explicitly attested in `trusted_source_kernel_ids`,
-/// parses & binds its verified `spec_digest` blob via `wrela_spec::check_source`, checks
-/// `cost_bound.within_budget(spec)` and transitive `checker_mode` trust (preserving
-/// `source_receipt.body.checker_mode` without laundering), verifies
-/// `Wrela.Constitution.Lift.totalCorrect_v2_to_v3` + `withinBudget_v2_to_v3` across ALL
-/// **6/6 independent parallel sandboxed kernels**, and atomically chains & admits a verified
-/// `LiftReceipt` + `LiftAdmission` receipt into `.cas/heads/lift/<behavior_id>` bound to the
-/// current `kernel_id`.
+/// verifies `source_receipt.body.behavior_id == Some(expected_behavior_id)`, parses & binds its
+/// verified `spec_digest` blob via `wrela_spec::check_source`, checks `cost_bound.within_budget(spec)`
+/// and transitive `checker_mode` trust (preserving `source_receipt.body.checker_mode` without
+/// laundering), verifies `Wrela.Constitution.Lift.totalCorrect_v2_to_v3` + `withinBudget_v2_to_v3`
+/// across ALL **6/6 independent parallel sandboxed kernels**, checks TOCTOU `expected_kernel_id`
+/// drift strictly BEFORE mutating `.cas/`, and atomically chains & admits a verified
+/// `LiftReceipt` + `LiftAdmission` receipt into `.cas/heads/lift/<behavior_id>`.
 pub fn verify_and_lift_receipt_with_trusted_epochs(
     repo_root: &Path,
     cas: &CasStore,
     source_receipt_id: Digest,
+    expected_behavior_id: BehaviorId,
     spec: &LoweredSpec,
     trusted_source_kernel_ids: &[KernelId],
+    expected_kernel_id: KernelId,
 ) -> Result<AdmittedLift, ComparatorError> {
     let start = Instant::now();
 
-    // 1. Validate prior-epoch source v2 receipt integrity, App/Archive anchoring,
-    //    `checker_mode` trust, required digests, and ALL referenced objects in `.cas/`.
+    let before_kid = kernel_identity_digest(repo_root)
+        .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute kernel_id: {e}")))?;
+    if before_kid != expected_kernel_id {
+        return Err(ComparatorError::InvalidInput(format!(
+            "TCB kernel_id mismatch before lift verification (expected={expected_kernel_id}, actual={before_kid}); aborting"
+        )));
+    }
+
+    // 1. Validate prior-epoch source v2 receipt integrity, behavior_id match, App/Archive
+    //    anchoring, `checker_mode` trust, required digests, and ALL referenced objects in `.cas/`.
     let raw_source = cas
         .get_verified_receipt(source_receipt_id)
         .map_err(ComparatorError::Cas)?;
@@ -3545,6 +3589,11 @@ pub fn verify_and_lift_receipt_with_trusted_epochs(
             "source receipt {source_receipt_id} missing behavior_id"
         ))
     })?;
+    if behavior_id != expected_behavior_id {
+        return Err(ComparatorError::InvalidInput(format!(
+            "source receipt {source_receipt_id} behavior_id ({behavior_id}) does not match supplied spec behavior_id ({expected_behavior_id})"
+        )));
+    }
     let source_receipt = cas
         .verify_source_app_receipt_for_lift(behavior_id, source_receipt_id)
         .map_err(ComparatorError::Cas)?;
@@ -3582,6 +3631,12 @@ pub fn verify_and_lift_receipt_with_trusted_epochs(
             "source receipt {source_receipt_id} spec blob failed wrela_spec::check_source: {e}"
         ))
     })?;
+    if checked.v3_meta.has_v3_plus_behavior {
+        return Err(ComparatorError::InvalidInput(format!(
+            "refusing to lift v3+ behavioral spec '{}': v3+ behavioral constructs lower to a stub LoweredSpec without full Lean semantics",
+            checked.name()
+        )));
+    }
     if checked.behavior_id != behavior_id {
         return Err(ComparatorError::InvalidInput(format!(
             "source receipt {source_receipt_id} behavior_id {behavior_id} diverges from parsed spec blob {}",
@@ -3635,9 +3690,15 @@ pub fn verify_and_lift_receipt_with_trusted_epochs(
         Some(&["Wrela.Constitution.Lift.totalCorrect_v2_to_v3"]),
     )?;
 
-    // 6. Chain canonical `LiftReceipt` referencing original v2 `source_receipt_id` + 6/6 lift proof exports.
-    let target_kernel_id = kernel_identity_digest(repo_root)
+    // 6. Check TOCTOU TCB kernel_id drift STRICTLY BEFORE any `.cas/` mutation!
+    let after_kid = kernel_identity_digest(repo_root)
         .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute kernel_id: {e}")))?;
+    if after_kid != expected_kernel_id {
+        return Err(ComparatorError::InvalidInput(format!(
+            "TCB kernel_id drifted during lift verification (before={expected_kernel_id}, after={after_kid}); aborting before CAS mutation"
+        )));
+    }
+    let target_kernel_id = expected_kernel_id;
     let ch_stored = CasStore::encode_export_for_storage(&artifacts.challenge_export)
         .map_err(ComparatorError::Cas)?;
     let sol_stored = CasStore::encode_export_for_storage(&artifacts.solution_export)
