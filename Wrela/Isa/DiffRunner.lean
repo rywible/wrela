@@ -63,10 +63,19 @@ private structure TestConfig where
   inWordsCount : Nat                  := 0
   memWrites    : Array (Word × Word)  := #[]
   entropyWords : Array Word           := #[]
+  seedOpst     : Array SeedOpst       := #[]
   outCount     : Nat                  := 8
   maxSteps     : Nat                  := 10000
   initPC       : Word                 := CODE_BASE
   haltAddr     : Word                 := HALT_ADDR
+
+private def parseSeedOpst (s : String) : Option SeedOpst :=
+  match s.trimAscii.toString with
+  | "bist" => some .bist
+  | "wait" => some .wait
+  | "es16" => some .es16
+  | "dead" => some .dead
+  | _      => none
 
 private def optToExcept {α : Type} (msg : String) : Option α → Except String α
   | some x => .ok x
@@ -129,6 +138,12 @@ private def parseConfig (input : String) : Except String TestConfig := do
         let v ← optToExcept s!"invalid hex64 entropy_word: {tok}" (parseHex64 tok)
         arr := arr.push v
       cfg := { cfg with entropyWords := arr }
+    | "seed_opst" :: ws =>
+      let mut arr := cfg.seedOpst
+      for tok in ws do
+        let v ← optToExcept s!"invalid seed_opst: {tok}" (parseSeedOpst tok)
+        arr := arr.push v
+      cfg := { cfg with seedOpst := arr }
     | ["out_count", nStr] =>
       let n ← optToExcept s!"invalid out_count: {nStr}" (parseDecNat nStr)
       if n ≤ 1024 then
@@ -187,12 +202,13 @@ private def formatJsonVRegs (s : MachineState) : String :=
 private def runTest (cfg : TestConfig) : String :=
   let initMem := buildInitMem cfg.memWrites
   let s0 : MachineState :=
-    { regs        := fun r => cfg.regs[r.toBitVec5.toNat]!
-      mem         := initMem
-      code        := loadWords CODE_BASE cfg.words.toList
-      pc          := cfg.initPC
-      cost        := CostVec.zero
-      entropyTape := fun i => cfg.entropyWords.getD i 0#64 }
+    { regs         := fun r => cfg.regs[r.toBitVec5.toNat]!
+      mem          := initMem
+      code         := loadWords CODE_BASE cfg.words.toList
+      pc           := cfg.initPC
+      cost         := CostVec.zero
+      entropyTape  := fun i => cfg.entropyWords.getD i 0#64
+      seedOpstTape := fun i => cfg.seedOpst.getD i .es16 }
   let (status, steps, sFinal) := runUntilHalt cfg.maxSteps 0 cfg.haltAddr s0
   let regHexes :=
     (List.range 32).map (fun i =>
@@ -215,7 +231,9 @@ private def runTest (cfg : TestConfig) : String :=
       s!"\"total\":{c.total}" ++
     "}," ++
     s!"\"vl\":{sFinal.vl}," ++
+    s!"\"vtype\":{sFinal.vtype.toNat}," ++
     s!"\"vill\":{if sFinal.vill then "true" else "false"}," ++
+    s!"\"entropyIdx\":{sFinal.entropyIdx}," ++
     s!"\"regs\":{formatJsonStringArray regHexes}," ++
     s!"\"vregs\":{formatJsonVRegs sFinal}," ++
     s!"\"out\":{formatJsonStringArray outHexes}" ++

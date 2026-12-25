@@ -2055,9 +2055,42 @@ theorem loadWords_map_encode_decode (base : Word) (prog : List Instr) (k : Nat)
 
 /-! ## Architectural Machine State -/
 
+/-- RISC-V Zkr `seed` CSR (`0x015`) operational state (`OPST`, bits `[31:30]`).
+    Per RISC-V Cryptography Extensions Vol. I §4.2:
+    - `bist` (`0b00`): Built-In Self-Test; bits `[15:0]` must be 0.
+    - `wait` (`0b01`): Insufficient entropy; consumer must retry; bits `[15:0]` must be 0.
+    - `es16` (`0b10`): 16 bits of conditioned entropy in bits `[15:0]`.
+    - `dead` (`0b11`): Unrecoverable hardware error; consumer must abort; bits `[15:0]` must be 0. -/
+inductive SeedOpst where
+  | bist
+  | wait
+  | es16
+  | dead
+  deriving DecidableEq, BEq, Repr
+
+/-- Encode `SeedOpst` into its 2-bit architectural `OPST` field (`bits [31:30]`). -/
+def SeedOpst.toBitVec2 : SeedOpst → BitVec 2
+  | .bist => 0#2
+  | .wait => 1#2
+  | .es16 => 2#2
+  | .dead => 3#2
+
+/-- Format a Zkr `seed` CSR (`0x015`) read result from operational state `opst` and raw
+    entropy word `raw`. Per RISC-V Zkr §4.2, entropy bits `[15:0]` are populated ONLY when
+    `opst = .es16`; for `bist`, `wait`, and `dead` bits `[15:0]` are zeroed. -/
+def formatSeedWord (opst : SeedOpst) (raw : Word) : Word :=
+  match opst with
+  | .bist => 0x00000000#64
+  | .wait => 0x40000000#64
+  | .es16 => 0x80000000#64 ||| (raw &&& 0x000000000000ffff#64)
+  | .dead => 0xc0000000#64
+
 /-- Complete RV64IM + Zbb + RVV 1.0 (`VLEN=128, SEW=64, LMUL=1`) + A/FENCE/Zkr
     machine state over raw 32-bit machine words.
-    All extension fields carry defaults so base RV64IM `MachineState` literals remain valid. -/
+    All extension fields carry defaults so base RV64IM `MachineState` literals remain valid.
+    `seedOpstTape` defaults to `es16` for backward compatibility with deterministic oracle tests,
+    while specs quantify over arbitrary `SeedOpst` tapes so verified Zkr consumers must inspect
+    `bits [31:30] == 2#2` and handle `wait`/`bist`/`dead`. -/
 structure MachineState where
   regs          : Reg → Word
   mem           : Word → BitVec 8
@@ -2069,7 +2102,9 @@ structure MachineState where
   vtype         : BitVec 11         := 0#11
   vill          : Bool              := true
   lrReservation : Option Word       := none
+  lrFresh       : Bool              := false
   entropyTape   : Nat → Word        := fun _ => 0#64
+  seedOpstTape  : Nat → SeedOpst    := fun _ => .es16
   entropyIdx    : Nat               := 0
 
 /-- Read an architectural register (`x0` always reads as 0). -/
@@ -2085,13 +2120,27 @@ def MachineState.setReg (s : MachineState) (r : Reg) (v : Word) : MachineState :
 def MachineState.setPC (s : MachineState) (pc' : Word) : MachineState :=
   { s with pc := pc' }
 
+/-- Conservatively clear any active `LR.D`/`SC.D` reservation set (RISC-V A §8.3). -/
+def MachineState.clearLrReservation (s : MachineState) : MachineState :=
+  { s with lrReservation := none, lrFresh := false }
+
 /-- Update byte memory (any store invalidates an active LR/SC reservation). -/
 def MachineState.setMem (s : MachineState) (m' : Word → BitVec 8) : MachineState :=
-  { s with mem := m', lrReservation := none }
+  { s with mem := m', lrReservation := none, lrFresh := false }
 
-/-- Accumulate instruction resource cost. -/
+/-- Accumulate instruction resource cost, conservatively invalidating any active
+    `LR.D` reservation on non-constrained memory (`c.mem > 0`) or control-flow
+    (`c.branch > 0`) instructions per RISC-V A §8.3. When `s.lrFresh = true`
+    (transient pulse installed by `LR.D` in the current step), the new reservation
+    is retained and `lrFresh` is unconditionally reset to `false`. -/
 def MachineState.addCost (s : MachineState) (c : CostVec) : MachineState :=
-  { s with cost := s.cost + c }
+  { s with
+    cost := s.cost + c
+    lrReservation :=
+      if s.lrFresh then s.lrReservation
+      else if c.mem > 0 || c.branch > 0 then none
+      else s.lrReservation
+    lrFresh := false }
 
 /-- Read 128-bit vector register `idx` (`0..31`) as two 64-bit lanes `(lane0, lane1)`. -/
 def MachineState.getVReg (s : MachineState) (idx : BitVec 5) : Word × Word :=
@@ -2179,6 +2228,8 @@ theorem MachineState.cost_setReg (s : MachineState) (r : Reg) (v : Word) :
     (s.setReg r v).lrReservation = s.lrReservation := by unfold MachineState.setReg; split <;> rfl
 @[simp] theorem MachineState.entropyTape_setReg (s : MachineState) (r : Reg) (v : Word) :
     (s.setReg r v).entropyTape = s.entropyTape := by unfold MachineState.setReg; split <;> rfl
+@[simp] theorem MachineState.seedOpstTape_setReg (s : MachineState) (r : Reg) (v : Word) :
+    (s.setReg r v).seedOpstTape = s.seedOpstTape := by unfold MachineState.setReg; split <;> rfl
 @[simp] theorem MachineState.entropyIdx_setReg (s : MachineState) (r : Reg) (v : Word) :
     (s.setReg r v).entropyIdx = s.entropyIdx := by unfold MachineState.setReg; split <;> rfl
 
@@ -2188,6 +2239,7 @@ theorem MachineState.cost_setReg (s : MachineState) (r : Reg) (v : Word) :
 @[simp] theorem MachineState.vill_setPC (s : MachineState) (p : Word) : (s.setPC p).vill = s.vill := rfl
 @[simp] theorem MachineState.lrReservation_setPC (s : MachineState) (p : Word) : (s.setPC p).lrReservation = s.lrReservation := rfl
 @[simp] theorem MachineState.entropyTape_setPC (s : MachineState) (p : Word) : (s.setPC p).entropyTape = s.entropyTape := rfl
+@[simp] theorem MachineState.seedOpstTape_setPC (s : MachineState) (p : Word) : (s.setPC p).seedOpstTape = s.seedOpstTape := rfl
 @[simp] theorem MachineState.entropyIdx_setPC (s : MachineState) (p : Word) : (s.setPC p).entropyIdx = s.entropyIdx := rfl
 
 @[simp] theorem MachineState.vregs_setMem (s : MachineState) (m : Word → BitVec 8) : (s.setMem m).vregs = s.vregs := rfl
@@ -2196,15 +2248,66 @@ theorem MachineState.cost_setReg (s : MachineState) (r : Reg) (v : Word) :
 @[simp] theorem MachineState.vill_setMem (s : MachineState) (m : Word → BitVec 8) : (s.setMem m).vill = s.vill := rfl
 @[simp] theorem MachineState.lrReservation_setMem (s : MachineState) (m : Word → BitVec 8) : (s.setMem m).lrReservation = none := rfl
 @[simp] theorem MachineState.entropyTape_setMem (s : MachineState) (m : Word → BitVec 8) : (s.setMem m).entropyTape = s.entropyTape := rfl
+@[simp] theorem MachineState.seedOpstTape_setMem (s : MachineState) (m : Word → BitVec 8) : (s.setMem m).seedOpstTape = s.seedOpstTape := rfl
 @[simp] theorem MachineState.entropyIdx_setMem (s : MachineState) (m : Word → BitVec 8) : (s.setMem m).entropyIdx = s.entropyIdx := rfl
 
 @[simp] theorem MachineState.vregs_addCost (s : MachineState) (c : CostVec) : (s.addCost c).vregs = s.vregs := rfl
 @[simp] theorem MachineState.vl_addCost (s : MachineState) (c : CostVec) : (s.addCost c).vl = s.vl := rfl
 @[simp] theorem MachineState.vtype_addCost (s : MachineState) (c : CostVec) : (s.addCost c).vtype = s.vtype := rfl
 @[simp] theorem MachineState.vill_addCost (s : MachineState) (c : CostVec) : (s.addCost c).vill = s.vill := rfl
-@[simp] theorem MachineState.lrReservation_addCost (s : MachineState) (c : CostVec) : (s.addCost c).lrReservation = s.lrReservation := rfl
+@[simp] theorem MachineState.lrReservation_addCost (s : MachineState) (c : CostVec) :
+    (s.addCost c).lrReservation =
+      if s.lrFresh then s.lrReservation
+      else if c.mem > 0 || c.branch > 0 then none
+      else s.lrReservation := rfl
+@[simp] theorem MachineState.lrFresh_addCost (s : MachineState) (c : CostVec) : (s.addCost c).lrFresh = false := rfl
+@[simp] theorem MachineState.lrFresh_setReg (s : MachineState) (r : Reg) (v : Word) :
+    (s.setReg r v).lrFresh = s.lrFresh := by unfold MachineState.setReg; split <;> rfl
+@[simp] theorem MachineState.lrFresh_setPC (s : MachineState) (p : Word) : (s.setPC p).lrFresh = s.lrFresh := rfl
+@[simp] theorem MachineState.lrFresh_setMem (s : MachineState) (m : Word → BitVec 8) : (s.setMem m).lrFresh = false := rfl
+@[simp] theorem MachineState.lrFresh_clearLrReservation (s : MachineState) : s.clearLrReservation.lrFresh = false := rfl
+theorem MachineState.lrReservation_addCost_none (s : MachineState) (c : CostVec)
+    (h : s.lrReservation = none) :
+    (s.addCost c).lrReservation = none := by
+  simp [MachineState.addCost, h]
+theorem MachineState.lrReservation_addCost_mem (s : MachineState) (c : CostVec)
+    (hf : s.lrFresh = false) (hm : 0 < c.mem) :
+    (s.addCost c).lrReservation = none := by
+  simp [MachineState.addCost, hf, hm]
+theorem MachineState.lrReservation_addCost_branch (s : MachineState) (c : CostVec)
+    (hf : s.lrFresh = false) (hb : 0 < c.branch) :
+    (s.addCost c).lrReservation = none := by
+  simp [MachineState.addCost, hf, hb]
+theorem MachineState.lrReservation_addCost_alu (s : MachineState) (k : Nat) :
+    (s.addCost { alu := k }).lrReservation = s.lrReservation := by
+  simp [MachineState.addCost]
 @[simp] theorem MachineState.entropyTape_addCost (s : MachineState) (c : CostVec) : (s.addCost c).entropyTape = s.entropyTape := rfl
+@[simp] theorem MachineState.seedOpstTape_addCost (s : MachineState) (c : CostVec) : (s.addCost c).seedOpstTape = s.seedOpstTape := rfl
 @[simp] theorem MachineState.entropyIdx_addCost (s : MachineState) (c : CostVec) : (s.addCost c).entropyIdx = s.entropyIdx := rfl
+
+@[simp] theorem MachineState.pc_clearLrReservation (s : MachineState) : s.clearLrReservation.pc = s.pc := rfl
+@[simp] theorem MachineState.regs_clearLrReservation (s : MachineState) : s.clearLrReservation.regs = s.regs := rfl
+@[simp] theorem MachineState.getReg_clearLrReservation (s : MachineState) (r : Reg) : s.clearLrReservation.getReg r = s.getReg r := rfl
+@[simp] theorem MachineState.mem_clearLrReservation (s : MachineState) : s.clearLrReservation.mem = s.mem := rfl
+@[simp] theorem MachineState.code_clearLrReservation (s : MachineState) : s.clearLrReservation.code = s.code := rfl
+@[simp] theorem MachineState.cost_clearLrReservation (s : MachineState) : s.clearLrReservation.cost = s.cost := rfl
+@[simp] theorem MachineState.vregs_clearLrReservation (s : MachineState) : s.clearLrReservation.vregs = s.vregs := rfl
+@[simp] theorem MachineState.getVReg_clearLrReservation (s : MachineState) (idx : BitVec 5) : s.clearLrReservation.getVReg idx = s.getVReg idx := rfl
+@[simp] theorem MachineState.vl_clearLrReservation (s : MachineState) : s.clearLrReservation.vl = s.vl := rfl
+@[simp] theorem MachineState.vtype_clearLrReservation (s : MachineState) : s.clearLrReservation.vtype = s.vtype := rfl
+@[simp] theorem MachineState.vill_clearLrReservation (s : MachineState) : s.clearLrReservation.vill = s.vill := rfl
+@[simp] theorem MachineState.lrReservation_clearLrReservation (s : MachineState) : s.clearLrReservation.lrReservation = none := rfl
+@[simp] theorem MachineState.entropyTape_clearLrReservation (s : MachineState) : s.clearLrReservation.entropyTape = s.entropyTape := rfl
+@[simp] theorem MachineState.seedOpstTape_clearLrReservation (s : MachineState) : s.clearLrReservation.seedOpstTape = s.seedOpstTape := rfl
+@[simp] theorem MachineState.entropyIdx_clearLrReservation (s : MachineState) : s.clearLrReservation.entropyIdx = s.entropyIdx := rfl
+
+theorem MachineState.clearLrReservation_eq_self (s : MachineState)
+    (h : s.lrReservation = none) (hf : s.lrFresh = false) :
+    s.clearLrReservation = s := by
+  cases s
+  simp only [MachineState.clearLrReservation] at h hf ⊢
+  subst h; subst hf
+  rfl
 
 @[simp] theorem MachineState.getVReg_setReg (s : MachineState) (r : Reg) (v : Word) (idx : BitVec 5) :
     (s.setReg r v).getVReg idx = s.getVReg idx := by simp [MachineState.getVReg]
@@ -2430,7 +2533,7 @@ def execInstr (s : MachineState) (i : Instr) : Option MachineState :=
     some ((s.setReg rd (immU64 imm)).setPC pc4)
   | .AUIPC rd imm =>
     some ((s.setReg rd (s.pc + immU64 imm)).setPC pc4)
-  -- RV64I Loads
+  -- RV64I Loads (non-constrained per RISC-V A §8.3; reservation invalidated on `addCost { mem := 1 }` in `step`)
   | .LB rd rs1 imm =>
     let addr := s.getReg rs1 + BitVec.signExtend 64 imm
     if isValidAlignedAddr addr 1 then
@@ -2466,7 +2569,7 @@ def execInstr (s : MachineState) (i : Instr) : Option MachineState :=
     if isValidAlignedAddr addr 4 then
       some ((s.setReg rd (BitVec.zeroExtend 64 (readWord s.mem addr))).setPC pc4)
     else none
-  -- RV64I Stores
+  -- RV64I Stores (setMem clears lrReservation)
   | .SB rs1 rs2 imm =>
     let addr := s.getReg rs1 + BitVec.signExtend 64 imm
     if isValidAlignedAddr addr 1 then
@@ -2487,7 +2590,8 @@ def execInstr (s : MachineState) (i : Instr) : Option MachineState :=
     if isValidAlignedAddr addr 8 then
       some ((s.setMem (writeDword s.mem addr (s.getReg rs2))).setPC pc4)
     else none
-  -- RV64I Branches (IALIGN=32: fault only when taken and target is misaligned)
+  -- RV64I Branches (IALIGN=32: fault only when taken and target is misaligned;
+  -- reservation invalidated on `addCost { branch := 1 }` in `step`)
   | .BEQ rs1 rs2 imm =>
     if s.getReg rs1 == s.getReg rs2 then
       let target := s.pc + BitVec.signExtend 64 imm
@@ -2524,7 +2628,8 @@ def execInstr (s : MachineState) (i : Instr) : Option MachineState :=
       if isAlignedPC target then some (s.setPC target) else none
     else
       some (s.setPC pc4)
-  -- RV64I Jumps (IALIGN=32: target must be 4-byte aligned before rd/pc update)
+  -- RV64I Jumps (IALIGN=32: target must be 4-byte aligned before rd/pc update;
+  -- reservation invalidated on `addCost { branch := 1 }` in `step`)
   | .JAL rd imm =>
     let target := s.pc + BitVec.signExtend 64 imm
     if isAlignedPC target then some ((s.setReg rd pc4).setPC target) else none
@@ -2589,7 +2694,7 @@ inductive ExtInstr where
   | vmv_x_s    (rd : Reg) (vs2 : BitVec 5)
   | vmv_v_x    (vd : BitVec 5) (rs1 : Reg)
   | vmv_v_i    (vd : BitVec 5) (simm5 : BitVec 5)
-  -- RV64A + FENCE + Zkr (11)
+  -- RV64A + FENCE / FENCE.TSO + Zkr (12)
   | lr_d       (rd rs1 : Reg) (aq rl : Bool)
   | sc_d       (rd rs1 rs2 : Reg) (aq rl : Bool)
   | amoswap_d  (rd rs1 rs2 : Reg) (aq rl : Bool)
@@ -2600,6 +2705,7 @@ inductive ExtInstr where
   | amominu_d  (rd rs1 rs2 : Reg) (aq rl : Bool)
   | amomaxu_d  (rd rs1 rs2 : Reg) (aq rl : Bool)
   | fence      (pred succ : BitVec 4)
+  | fence_tso
   | seed       (rd : Reg)
   deriving DecidableEq, BEq, Repr
 
@@ -2612,9 +2718,10 @@ def instrCostExt : ExtInstr → CostVec
   | .vmv_x_s .. | .vmv_v_x .. | .vmv_v_i .. => { alu := 1 }
   | .vle64 .. | .vse64 .. => { mem := 1 }
   | .vmul_vv .. => { mulDiv := 1 }
-  -- RV64A + FENCE + Zkr (11)
+  -- RV64A + FENCE / FENCE.TSO + Zkr (12)
   | .lr_d .. | .sc_d .. | .amoswap_d .. | .amoadd_d .. | .amoand_d ..
-  | .amoor_d .. | .amoxor_d .. | .amominu_d .. | .amomaxu_d .. | .fence .. => { mem := 1 }
+  | .amoor_d .. | .amoxor_d .. | .amominu_d .. | .amomaxu_d ..
+  | .fence .. | .fence_tso => { mem := 1 }
   | .seed .. => { alu := 1 }
 
 @[simp]
@@ -2670,11 +2777,14 @@ def extEncAmo (f5 : BitVec 5) (aq rl : Bool) (rs2 rs1 rd : Reg) : InstWord :=
 def extEncFence (pred succ : BitVec 4) : InstWord :=
   BitVec.ofNat 32 (0x0f + succ.toNat * 1048576 + pred.toNat * 16777216)
 
+/-- Encode `FENCE.TSO` (`fm = 0b1000`, `pred = 0b0011`, `succ = 0b0011`, `0x8330000f`). -/
+def extEncFenceTso : InstWord := 0x8330000f#32
+
 /-- Encode Zkr `SEED` (`csrrw rd, 0x015, x0`). -/
 def extEncSeed (rd : Reg) : InstWord :=
   encI 0x015#12 .x0 0x1#3 rd 0x73#7
 
-/-- Bit-exact 32-bit encoder for all 26 extension instructions. -/
+/-- Bit-exact 32-bit encoder for all extension instructions. -/
 def encodeExt : ExtInstr → InstWord
   -- Zbb (5)
   | .clz  rd rs1     => encI 0x600#12 rs1 0x1#3 rd 0x13#7
@@ -2693,7 +2803,7 @@ def encodeExt : ExtInstr → InstWord
   | .vmv_x_s    rd vs2        => extEncOPV 0x10#6 true vs2 0x00#5 0x2#3 (Reg.toBitVec5 rd)
   | .vmv_v_x    vd rs1        => extEncOPV 0x17#6 true 0x00#5 (Reg.toBitVec5 rs1) 0x4#3 vd
   | .vmv_v_i    vd simm5      => extEncOPV 0x17#6 true 0x00#5 simm5 0x3#3 vd
-  -- RV64A + FENCE + Zkr (11)
+  -- RV64A + FENCE / FENCE.TSO + Zkr (12)
   | .lr_d      rd rs1     aq rl => extEncAmo 0x02#5 aq rl .x0 rs1 rd
   | .sc_d      rd rs1 rs2 aq rl => extEncAmo 0x03#5 aq rl rs2 rs1 rd
   | .amoswap_d rd rs1 rs2 aq rl => extEncAmo 0x01#5 aq rl rs2 rs1 rd
@@ -2704,6 +2814,7 @@ def encodeExt : ExtInstr → InstWord
   | .amominu_d rd rs1 rs2 aq rl => extEncAmo 0x18#5 aq rl rs2 rs1 rd
   | .amomaxu_d rd rs1 rs2 aq rl => extEncAmo 0x1c#5 aq rl rs2 rs1 rd
   | .fence     pred succ        => extEncFence pred succ
+  | .fence_tso                  => extEncFenceTso
   | .seed      rd               => extEncSeed rd
 
 private def decodeExtOp57 (w : InstWord) : Option ExtInstr :=
@@ -2817,8 +2928,15 @@ def decodeExt (w : InstWord) : Option ExtInstr :=
     if (w.extractLsb' 7 5).toNat == 0 then
       if (w.extractLsb' 12 3).toNat == 0 then
         if (w.extractLsb' 15 5).toNat == 0 then
-          if (w.extractLsb' 28 4).toNat == 0 then
+          let fm := (w.extractLsb' 28 4).toNat
+          if fm == 0 then
             some (.fence (w.extractLsb' 24 4) (w.extractLsb' 20 4))
+          else if fm == 0x8 then
+            if (w.extractLsb' 24 4).toNat == 0x3 then
+              if (w.extractLsb' 20 4).toNat == 0x3 then
+                some .fence_tso
+              else none
+            else none
           else none
         else none
       else none
@@ -3240,6 +3358,8 @@ theorem decodeExt_encodeExt (e : ExtInstr) : decodeExt (encodeExt e) = some e :=
     have h := extract_extEncFence pred succ
     unfold encodeExt decodeExt; dsimp only
     rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2]; rfl
+  | fence_tso =>
+    rfl
   | seed rd =>
     have h := extract_extEncSeed rd
     unfold encodeExt decodeExt; dsimp only
@@ -3323,6 +3443,8 @@ theorem decode_encodeExt_none (e : ExtInstr) : decode (encodeExt e) = none := by
   | fence pred succ =>
     have h := extract_extEncFence pred succ
     unfold encodeExt decode; dsimp only; rw [h.1]; rfl
+  | fence_tso =>
+    rfl
   | seed rd =>
     have h := extract_extEncSeed rd
     unfold encodeExt decode; dsimp only; rw [h.1]; rfl
@@ -3353,9 +3475,16 @@ def extCpop64 (w : Word) : Word := BitVec.ofNat 64 (extCpopNat w)
 def extMinu64 (a b : Word) : Word := if BitVec.ult a b then a else b
 def extMaxu64 (a b : Word) : Word := if BitVec.ult a b then b else a
 
+/-- Supported `vtypei` configuration: `SEW = 64`, `LMUL = 1`, `tu` (`vta = 0`),
+    `mu` (`vma = 0`), zero reserved bits `[10:8]` (exact encoding `0x018`).
+    Restricting to `tu, mu` guarantees tail and masked-off lanes remain undisturbed
+    per RVV 1.0 §3.4.3 and prevents verified code from unsoundly relying on undisturbed
+    `ta`/`ma` lanes. -/
 def extIsValidVTypeE64M1 (vtypei : BitVec 11) : Bool :=
   (vtypei.extractLsb' 0 3 == 0#3) &&
   (vtypei.extractLsb' 3 3 == 3#3) &&
+  (vtypei.extractLsb' 6 1 == 0#1) &&
+  (vtypei.extractLsb' 7 1 == 0#1) &&
   (vtypei.extractLsb' 8 3 == 0#3)
 
 def extIsConfiguredE64M1 (s : MachineState) : Bool :=
@@ -3365,7 +3494,7 @@ def extLaneActive (s : MachineState) (vm : Bool) (idx : Nat) : Bool :=
   decide (idx < s.vl) && (vm || (s.vregs 0).1.getLsbD idx)
 
 def extFormatSeedES16 (raw : Word) : Word :=
-  0x80000000#64 ||| (raw &&& 0x000000000000ffff#64)
+  formatSeedWord .es16 raw
 
 /-- Execute a single decoded `ExtInstr` (without modifying `cost`). -/
 def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
@@ -3383,23 +3512,21 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
   | .maxu rd rs1 rs2 =>
     some ((s.setReg rd (extMaxu64 (s.getReg rs1) (s.getReg rs2))).setPC pc4)
   -- RVV 1.0 (10)
+  -- Per RVV 1.0 §6.1 & §3.4.3: unsupported `vtypei` (or `vsetvli x0, x0, vtypei`
+  -- when `!extIsConfiguredE64M1`) does NOT trap — it advances PC, sets `vill := true`,
+  -- `vtype := 0#11`, `vl := 0`, and writes `0#64` to `rd`.
   | .vsetvli rd rs1 vtypei =>
     if !extIsValidVTypeE64M1 vtypei then
-      none
+      some (((s.setReg rd 0#64).setVConfig 0#11 0 true).setPC pc4)
+    else if rs1 ≠ .x0 then
+      let newVl := min (s.getReg rs1).toNat 2
+      some (((s.setReg rd (BitVec.ofNat 64 newVl)).setVConfig vtypei newVl false).setPC pc4)
+    else if rd ≠ .x0 then
+      some (((s.setReg rd 2#64).setVConfig vtypei 2 false).setPC pc4)
+    else if extIsConfiguredE64M1 s then
+      some (((s.setReg rd (BitVec.ofNat 64 s.vl)).setVConfig vtypei s.vl false).setPC pc4)
     else
-      let newVl? : Option Nat :=
-        if rs1 ≠ .x0 then
-          some (min (s.getReg rs1).toNat 2)
-        else if rd ≠ .x0 then
-          some 2
-        else if extIsConfiguredE64M1 s then
-          some s.vl
-        else
-          none
-      match newVl? with
-      | none => none
-      | some newVl =>
-        some (((s.setReg rd (BitVec.ofNat 64 newVl)).setVConfig vtypei newVl false).setPC pc4)
+      some (((s.setReg rd 0#64).setVConfig 0#11 0 true).setPC pc4)
   | .vle64 vd rs1 vm =>
     if !extIsConfiguredE64M1 s then none
     else if !vm && vd == 0#5 then none
@@ -3496,7 +3623,7 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
     let addr := s.getReg rs1
     if isValidAlignedAddr addr 8 then
       let val := readDword s.mem addr
-      some { (s.setReg rd val).setPC pc4 with lrReservation := some addr }
+      some { (s.setReg rd val).setPC pc4 with lrReservation := some addr, lrFresh := true }
     else none
   | .sc_d rd rs1 rs2 _aq _rl =>
     let addr := s.getReg rs1
@@ -3505,7 +3632,7 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
         let mem' := writeDword s.mem addr (s.getReg rs2)
         some (((s.setMem mem').setReg rd 0#64).setPC pc4)
       else
-        some { (s.setReg rd 1#64).setPC pc4 with lrReservation := none }
+        some { (s.setReg rd 1#64).setPC pc4 with lrReservation := none, lrFresh := false }
     else none
   | .amoswap_d rd rs1 rs2 _aq _rl =>
     let addr := s.getReg rs1
@@ -3566,10 +3693,17 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
       some (((s.setMem mem').setReg rd old).setPC pc4)
     else none
   | .fence _pred _succ =>
-    some (s.setPC pc4)
+    some ((s.setPC pc4).clearLrReservation)
+  | .fence_tso =>
+    some ((s.setPC pc4).clearLrReservation)
   | .seed rd =>
-    let val := extFormatSeedES16 (s.entropyTape s.entropyIdx)
-    some { (s.setReg rd val).setPC pc4 with entropyIdx := s.entropyIdx + 1 }
+    -- Per RISC-V Zicsr §9.1: when `rd = x0`, CSR read side-effects are suppressed
+    -- (`entropyIdx` MUST NOT increment); reservation is conservatively cleared per A §8.3.
+    if rd == .x0 then
+      some ((s.setPC pc4).clearLrReservation)
+    else
+      let val := formatSeedWord (s.seedOpstTape s.entropyIdx) (s.entropyTape s.entropyIdx)
+      some { ((s.setReg rd val).setPC pc4).clearLrReservation with entropyIdx := s.entropyIdx + 1 }
 
 /-- Single architectural step: fetch raw 32-bit word at `s.pc`, decode as base RV64IM
     or (when base `decode` returns `none`) as an extension instruction (`Zbb`, `RVV 1.0`,
@@ -3666,25 +3800,17 @@ theorem execExt_cost {s s' : MachineState} {e : ExtInstr} (h : execExt s e = som
     s'.cost = s.cost := by
   cases e <;> simp only [execExt] at h
   all_goals
-    try split at h
+    repeat (any_goals split at h)
     all_goals
-      try split at h
-      all_goals
-        try split at h
-        all_goals
-          cases h <;> simp
+      cases h <;> simp
 
 theorem execExt_code {s s' : MachineState} {e : ExtInstr} (h : execExt s e = some s') :
     s'.code = s.code := by
   cases e <;> simp only [execExt] at h
   all_goals
-    try split at h
+    repeat (any_goals split at h)
     all_goals
-      try split at h
-      all_goals
-        try split at h
-        all_goals
-          cases h <;> simp
+      cases h <;> simp
 
 theorem step_cost {s s' : MachineState} (h : step s = some s') :
     ∃ i, s'.cost = s.cost + instrCost i := by
@@ -3912,6 +4038,30 @@ theorem step_AUIPC (s : MachineState) (rd : Reg) (imm : BitVec 20)
     step s = some (((s.setReg rd (s.pc + immU64 imm)).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
   rw [step_encode s (.AUIPC rd imm) h trivial]; rfl
 
+/-- Every architectural `step` unconditionally leaves `lrFresh = false`. -/
+theorem step_lrFresh_false {s s' : MachineState} (h : step s = some s') :
+    s'.lrFresh = false := by
+  unfold step at h
+  cases hw : s.code s.pc with
+  | none => simp [hw] at h
+  | some w =>
+    simp only [hw] at h
+    cases hd : decode w with
+    | some i =>
+      simp only [hd] at h
+      cases he : execInstr s i with
+      | none => simp [he] at h
+      | some s1 => simp only [he, Option.some.injEq] at h; subst h; rfl
+    | none =>
+      simp only [hd] at h
+      cases hx : decodeExt w with
+      | none => simp [hx] at h
+      | some e =>
+        simp only [hx] at h
+        cases he : execExt s e with
+        | none => simp [he] at h
+        | some s1 => simp only [he, Option.some.injEq] at h; subst h; rfl
+
 theorem step_LD (s : MachineState) (rd rs1 : Reg) (imm : BitVec 12)
     (h : s.code s.pc = some (encode (.LD rd rs1 imm)))
     (haddr : isValidAlignedAddr (s.getReg rs1 + BitVec.signExtend 64 imm) 8 = true) :
@@ -4080,6 +4230,20 @@ theorem step_VSETVLI_vlmax (s : MachineState) (rd : Reg) (vtypei : BitVec 11)
   rw [step_encodeExt s (.vsetvli rd .x0 vtypei) h]
   simp [execExt, instrCostExt, hvt, hrd]
 
+theorem step_VSETVLI_invalid (s : MachineState) (rd rs1 : Reg) (vtypei : BitVec 11)
+    (h : s.code s.pc = some (encodeExt (.vsetvli rd rs1 vtypei)))
+    (hvt : extIsValidVTypeE64M1 vtypei = false) :
+    step s = some ((((s.setReg rd 0#64).setVConfig 0#11 0 true).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+  rw [step_encodeExt s (.vsetvli rd rs1 vtypei) h]
+  simp [execExt, instrCostExt, hvt]
+
+theorem step_VSETVLI_x0_x0_unconfigured (s : MachineState) (vtypei : BitVec 11)
+    (h : s.code s.pc = some (encodeExt (.vsetvli .x0 .x0 vtypei)))
+    (hcfg : extIsConfiguredE64M1 s = false) :
+    step s = some ((((s.setReg .x0 0#64).setVConfig 0#11 0 true).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+  rw [step_encodeExt s (.vsetvli .x0 .x0 vtypei) h]
+  cases hvt : extIsValidVTypeE64M1 vtypei <;> simp [execExt, instrCostExt, hvt, hcfg]
+
 theorem step_VLE64_unmasked (s : MachineState) (vd : BitVec 5) (rs1 : Reg)
     (h : s.code s.pc = some (encodeExt (.vle64 vd rs1 true)))
     (hcfg : extIsConfiguredE64M1 s = true)
@@ -4161,7 +4325,77 @@ theorem step_VMV_V_I (s : MachineState) (vd simm5 : BitVec 5)
 
 theorem step_FENCE (s : MachineState) (pred succ : BitVec 4)
     (h : s.code s.pc = some (encodeExt (.fence pred succ))) :
-    step s = some ((s.setPC (s.pc + 4#64)).addCost { mem := 1 }) := by
+    step s = some (((s.setPC (s.pc + 4#64)).clearLrReservation).addCost { mem := 1 }) := by
   rw [step_encodeExt s (.fence pred succ) h]; rfl
+
+theorem step_FENCE_TSO (s : MachineState)
+    (h : s.code s.pc = some (encodeExt .fence_tso)) :
+    step s = some (((s.setPC (s.pc + 4#64)).clearLrReservation).addCost { mem := 1 }) := by
+  rw [step_encodeExt s .fence_tso h]; rfl
+
+theorem step_SEED_x0 (s : MachineState)
+    (h : s.code s.pc = some (encodeExt (.seed .x0))) :
+    step s = some (((s.setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
+  rw [step_encodeExt s (.seed .x0) h]; rfl
+
+theorem step_SEED_nonzero (s : MachineState) (rd : Reg) (hrd : rd ≠ .x0)
+    (h : s.code s.pc = some (encodeExt (.seed rd))) :
+    step s = some (({ ((s.setReg rd (formatSeedWord (s.seedOpstTape s.entropyIdx) (s.entropyTape s.entropyIdx))).setPC (s.pc + 4#64)).clearLrReservation with
+      entropyIdx := s.entropyIdx + 1 }).addCost { alu := 1 }) := by
+  rw [step_encodeExt s (.seed rd) h]
+  have hne : (rd == .x0) = false := by cases rd <;> first | exact absurd rfl hrd | rfl
+  simp [execExt, instrCostExt, hne]
+
+/-! ## Conservative LR.D Reservation Invalidation Theorems on `Rv64.step` (Audit-B #4) -/
+
+theorem step_LR_D_sets_lrReservation (s : MachineState) (rd rs1 : Reg) (aq rl : Bool)
+    (h : s.code s.pc = some (encodeExt (.lr_d rd rs1 aq rl)))
+    (haddr : isValidAlignedAddr (s.getReg rs1) 8 = true) :
+    ∃ s', step s = some s' ∧ s'.lrReservation = some (s.getReg rs1) ∧ s'.lrFresh = false := by
+  rw [step_encodeExt s (.lr_d rd rs1 aq rl) h]
+  simp only [execExt, instrCostExt, haddr, ↓reduceIte, Option.map_some]
+  exact ⟨_, rfl, rfl, rfl⟩
+
+theorem step_ADDI_preserves_lrReservation (s : MachineState) (rd rs1 : Reg) (imm : BitVec 12)
+    (h : s.code s.pc = some (encode (.ADDI rd rs1 imm))) :
+    ∃ s', step s = some s' ∧ s'.lrReservation = s.lrReservation ∧ s'.lrFresh = false := by
+  rw [step_ADDI s rd rs1 imm h]
+  exact ⟨_, rfl, by simp [MachineState.addCost], rfl⟩
+
+theorem step_LD_clears_lrReservation (s : MachineState) (rd rs1 : Reg) (imm : BitVec 12)
+    (hf : s.lrFresh = false)
+    (h : s.code s.pc = some (encode (.LD rd rs1 imm)))
+    (haddr : isValidAlignedAddr (s.getReg rs1 + BitVec.signExtend 64 imm) 8 = true) :
+    ∃ s', step s = some s' ∧ s'.lrReservation = none ∧ s'.lrFresh = false := by
+  rw [step_LD s rd rs1 imm h haddr]
+  exact ⟨_, rfl, by simp [MachineState.addCost, hf], rfl⟩
+
+theorem step_BEQ_clears_lrReservation (s : MachineState) (rs1 rs2 : Reg) (imm : BitVec 13)
+    (hf : s.lrFresh = false)
+    (h : s.code s.pc = some (encode (.BEQ rs1 rs2 imm))) (hv : imm.toNat % 2 = 0)
+    (halign : (s.getReg rs1 == s.getReg rs2) = true →
+      isAlignedPC (s.pc + BitVec.signExtend 64 imm) = true) :
+    ∃ s', step s = some s' ∧ s'.lrReservation = none ∧ s'.lrFresh = false := by
+  rw [step_BEQ s rs1 rs2 imm h hv halign]
+  exact ⟨_, rfl, by simp [MachineState.addCost, hf], rfl⟩
+
+theorem step_FENCE_clears_lrReservation (s : MachineState) (pred succ : BitVec 4)
+    (h : s.code s.pc = some (encodeExt (.fence pred succ))) :
+    ∃ s', step s = some s' ∧ s'.lrReservation = none ∧ s'.lrFresh = false := by
+  rw [step_FENCE s pred succ h]
+  exact ⟨_, rfl, rfl, rfl⟩
+
+theorem step_FENCE_TSO_clears_lrReservation (s : MachineState)
+    (h : s.code s.pc = some (encodeExt .fence_tso)) :
+    ∃ s', step s = some s' ∧ s'.lrReservation = none ∧ s'.lrFresh = false := by
+  rw [step_FENCE_TSO s h]
+  exact ⟨_, rfl, rfl, rfl⟩
+
+theorem step_SEED_clears_lrReservation (s : MachineState) (rd : Reg)
+    (h : s.code s.pc = some (encodeExt (.seed rd))) :
+    ∃ s', step s = some s' ∧ s'.lrReservation = none ∧ s'.lrFresh = false := by
+  by_cases hrd : rd = .x0
+  · subst hrd; rw [step_SEED_x0 s h]; exact ⟨_, rfl, rfl, rfl⟩
+  · rw [step_SEED_nonzero s rd hrd h]; exact ⟨_, rfl, rfl, rfl⟩
 
 end Wrela.Isa.Rv64

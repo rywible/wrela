@@ -31,12 +31,20 @@ def VTYPEI_E64_M1_TUMU : BitVec 11 := 0x018#11
 /-- Standard `vtypei` encoding for `e64, m1, ta, ma` (`vsew = 3`, `vlmul = 0`, `vta = 1`, `vma = 1`). -/
 def VTYPEI_E64_M1_TAMA : BitVec 11 := 0x0d8#11
 
-/-- Check whether `vtypei` configures the supported `SEW = 64, LMUL = 1` mode
-    with zero reserved upper bits `[10:8]`. -/
+/-- Check whether `vtypei` configures the supported `SEW = 64, LMUL = 1, tu, mu` mode
+    (`vlmul = 0`, `vsew = 3`, `vta = 0`, `vma = 0`, reserved bits `[10:8] = 0`, i.e., `0x018`).
+    Restricting to `tu, mu` guarantees tail and masked-off lanes remain undisturbed per
+    RVV 1.0 §3.4.3 and prevents verified code from unsoundly relying on undisturbed `ta`/`ma` lanes. -/
 def isValidVTypeE64M1 (vtypei : BitVec 11) : Bool :=
   (vtypei.extractLsb' 0 3 == 0#3) &&
   (vtypei.extractLsb' 3 3 == 3#3) &&
+  (vtypei.extractLsb' 6 1 == 0#1) &&
+  (vtypei.extractLsb' 7 1 == 0#1) &&
   (vtypei.extractLsb' 8 3 == 0#3)
+
+theorem isValidVTypeE64M1_tumu : isValidVTypeE64M1 VTYPEI_E64_M1_TUMU = true := rfl
+
+theorem isValidVTypeE64M1_tama_false : isValidVTypeE64M1 VTYPEI_E64_M1_TAMA = false := rfl
 
 /-! ## Architectural Vector Registers (`v0`..`v31`) -/
 
@@ -877,8 +885,14 @@ theorem VState.getVReg_setVReg_ne (s : VState) (v v' : VReg) (val : VRegVal) (hn
     Notes on exact RVV 1.0 architectural rules modeled here:
     - For `VLEN = 128`, `SEW = 64`, `LMUL = 1`, `VLMAX = 2` so `vl = min AVL 2` is
       uniquely determined by RVV 1.0 Section 6.2 (even for `AVL = 3`, `ceil(3/2) = 2 = VLMAX`).
-    - Tail and inactive elements remain undisturbed (exact for `tu`/`mu` and a valid
-      compliant implementation of `ta`/`ma`, matching `qemu-riscv64` 8.2.2).
+    - Supported configurations require `tu, mu` (`vta = 0 ∧ vma = 0`, `vtypei = 0x018`),
+      so tail and masked-off elements are architecturally guaranteed to remain undisturbed
+      per RVV 1.0 Section 3.4.3.
+    - Per RVV 1.0 Section 6.1 & 3.4.3, `vsetvli` on any unsupported `vtypei` (including
+      `ta`/`ma`, reserved bits, or other SEW/LMUL) or `vsetvli x0, x0, vtypei` when
+      `!isConfiguredE64M1` does NOT trap: it advances `pc := pc + 4` and sets
+      `vill := true, vtype := 0#11, vl := 0, rd := 0#64`. Subsequent vector instructions
+      trap (`none`) while `vill = true` until a valid `vsetvli` re-configures `vtype`.
     - Masked destination overlap `vd == v0` when `vm = false` faults (`none`) for
       `vle64`, `vadd_vv`, `vsub_vv`, `vmul_vv` (RVV 1.0 Section 5.3), while `vredsum_vs`
       and `vse64` permit `v0`.
@@ -891,25 +905,36 @@ def execV (s : VState) (i : VInstr) : Option VState :=
   match i with
   | .vsetvli rd rs1 vtypei =>
     if !isValidVTypeE64M1 vtypei then
-      none
+      some { s with
+        base  := (s.base.setReg rd 0#64).setPC pc4
+        vtype := 0#11
+        vl    := 0
+        vill  := true }
+    else if rs1 ≠ .x0 then
+      let newVl := min (s.base.getReg rs1).toNat VLMAX_E64_M1
+      some { s with
+        base  := (s.base.setReg rd (BitVec.ofNat 64 newVl)).setPC pc4
+        vtype := vtypei
+        vl    := newVl
+        vill  := false }
+    else if rd ≠ .x0 then
+      some { s with
+        base  := (s.base.setReg rd (BitVec.ofNat 64 VLMAX_E64_M1)).setPC pc4
+        vtype := vtypei
+        vl    := VLMAX_E64_M1
+        vill  := false }
+    else if s.isConfiguredE64M1 then
+      some { s with
+        base  := (s.base.setReg rd (BitVec.ofNat 64 s.vl)).setPC pc4
+        vtype := vtypei
+        vl    := s.vl
+        vill  := false }
     else
-      let newVl? : Option Nat :=
-        if rs1 ≠ .x0 then
-          some (min (s.base.getReg rs1).toNat VLMAX_E64_M1)
-        else if rd ≠ .x0 then
-          some VLMAX_E64_M1
-        else if s.isConfiguredE64M1 then
-          some s.vl
-        else
-          none
-      match newVl? with
-      | none => none
-      | some newVl =>
-        some { s with
-          base  := (s.base.setReg rd (BitVec.ofNat 64 newVl)).setPC pc4
-          vtype := vtypei
-          vl    := newVl
-          vill  := false }
+      some { s with
+        base  := (s.base.setReg rd 0#64).setPC pc4
+        vtype := 0#11
+        vl    := 0
+        vill  := true }
   | .vle64 vd rs1 vm =>
     if !s.isConfiguredE64M1 then none
     else if !vm && vd == .v0 then none
@@ -1032,102 +1057,48 @@ def stepWithVN : Nat → VState → Option VState
 theorem execV_cost {s s' : VState} {i : VInstr} (h : execV s i = some s') :
     s'.base.cost = s.base.cost := by
   cases i <;> simp only [execV] at h
-  · split at h
-    · cases h
-    · split at h
-      · cases h
-      · cases h; simp
-  · split at h
-    · cases h
-    · split at h
-      · cases h
-      · split at h
-        · cases h
-        · cases h; simp [VState.setPC, VState.setVReg]
-  · split at h
-    · cases h
-    · split at h
-      · cases h
-      · cases h; simp
-  · split at h
-    · cases h
-    · split at h
-      · cases h
-      · cases h; simp [VState.setPC, VState.setVReg]
-  · split at h
-    · cases h
-    · split at h
-      · cases h
-      · cases h; simp [VState.setPC, VState.setVReg]
-  · split at h
-    · cases h
-    · split at h
-      · cases h
-      · cases h; simp [VState.setPC, VState.setVReg]
-  · split at h
-    · cases h
-    · split at h
-      · cases h; simp [VState.setPC]
-      · cases h; simp [VState.setPC, VState.setVReg]
-  · split at h
-    · cases h
-    · cases h; simp
-  · split at h
-    · cases h
-    · cases h; simp [VState.setPC, VState.setVReg]
-  · split at h
-    · cases h
-    · cases h; simp [VState.setPC, VState.setVReg]
+  all_goals
+    repeat (any_goals split at h)
+    all_goals
+      cases h <;> simp [VState.setPC, VState.setVReg]
 
 theorem execV_code {s s' : VState} {i : VInstr} (h : execV s i = some s') :
     s'.base.code = s.base.code := by
   cases i <;> simp only [execV] at h
-  · split at h
-    · cases h
-    · split at h
-      · cases h
-      · cases h; simp
-  · split at h
-    · cases h
-    · split at h
-      · cases h
-      · split at h
-        · cases h
-        · cases h; simp [VState.setPC, VState.setVReg]
-  · split at h
-    · cases h
-    · split at h
-      · cases h
-      · cases h; simp
-  · split at h
-    · cases h
-    · split at h
-      · cases h
-      · cases h; simp [VState.setPC, VState.setVReg]
-  · split at h
-    · cases h
-    · split at h
-      · cases h
-      · cases h; simp [VState.setPC, VState.setVReg]
-  · split at h
-    · cases h
-    · split at h
-      · cases h
-      · cases h; simp [VState.setPC, VState.setVReg]
-  · split at h
-    · cases h
-    · split at h
-      · cases h; simp [VState.setPC]
-      · cases h; simp [VState.setPC, VState.setVReg]
-  · split at h
-    · cases h
-    · cases h; simp
-  · split at h
-    · cases h
-    · cases h; simp [VState.setPC, VState.setVReg]
-  · split at h
-    · cases h
-    · cases h; simp [VState.setPC, VState.setVReg]
+  all_goals
+    repeat (any_goals split at h)
+    all_goals
+      cases h <;> simp [VState.setPC, VState.setVReg]
+
+/-- Per RVV 1.0 §6.1 & §3.4.3: `vsetvli` with any unsupported `vtypei` does NOT trap —
+    it advances `pc := pc + 4` and sets `vill := true, vtype := 0#11, vl := 0, rd := 0#64`. -/
+theorem execV_vsetvli_invalid_sets_vill (s : VState) (rd rs1 : Reg) (vtypei : BitVec 11)
+    (hbad : isValidVTypeE64M1 vtypei = false) :
+    execV s (.vsetvli rd rs1 vtypei) =
+      some { s with
+        base  := (s.base.setReg rd 0#64).setPC (s.base.pc + 4#64)
+        vtype := 0#11
+        vl    := 0
+        vill  := true } := by
+  simp [execV, hbad]
+
+/-- Per RVV 1.0 §6.2: `vsetvli x0, x0, vtypei` when unconfigured (`!isConfiguredE64M1`)
+    does NOT trap — it advances `pc := pc + 4` and sets `vill := true, vtype := 0#11, vl := 0`. -/
+theorem execV_vsetvli_x0_x0_unconfigured_sets_vill (s : VState) (vtypei : BitVec 11)
+    (hcfg : s.isConfiguredE64M1 = false) :
+    execV s (.vsetvli .x0 .x0 vtypei) =
+      some { s with
+        base  := (s.base.setReg .x0 0#64).setPC (s.base.pc + 4#64)
+        vtype := 0#11
+        vl    := 0
+        vill  := true } := by
+  cases hvt : isValidVTypeE64M1 vtypei <;> simp [execV, hvt, hcfg]
+
+/-- Any subsequent vector arithmetic instruction traps (`none`) while `vill = true`. -/
+theorem execV_vadd_traps_when_vill (s : VState) (vd vs2 vs1 : VReg) (vm : Bool)
+    (hvill : s.vill = true) :
+    execV s (.vadd_vv vd vs2 vs1 vm) = none := by
+  simp [execV, VState.isConfiguredE64M1, hvill]
 
 theorem stepWithV_encodeV (s : VState) (i : VInstr)
     (hfetch : s.base.code s.base.pc = some (encodeV i)) :
@@ -1262,6 +1233,939 @@ theorem vecDotPairCost_dominates_scalar :
   · exact ⟨by decide, by decide, by decide, by decide⟩
   · decide
 
+/-! ## Real Encoded-Kernel `stepN` Dominance: RVV 1.0 vs Scalar RV64IM `dot_product` (Audit-B #16) -/
+
+/-- Pure specification of 64-bit wrapping dot product over two word lists. -/
+def dotProductList : List Word → List Word → Word
+  | x :: xs, y :: ys => x * y + dotProductList xs ys
+  | _, _ => 0#64
+
+/-- Indexed tail-recursive dot product over slices starting at index `k` of length `rem`. -/
+def dotProductAux (a b : List Word) : Nat → Nat → Word → Word
+  | 0, _, acc => acc
+  | rem + 1, k, acc => dotProductAux a b rem (k + 1) (acc + a.getD k 0#64 * b.getD k 0#64)
+
+private theorem dotProductAux_add_acc (a b : List Word) (rem k : Nat) (acc1 acc2 : Word) :
+    dotProductAux a b rem k (acc1 + acc2) = acc1 + dotProductAux a b rem k acc2 := by
+  induction rem generalizing k acc2 with
+  | zero => rfl
+  | succ rem' ih =>
+    simp only [dotProductAux]
+    rw [BitVec.add_assoc acc1 acc2 _, ih]
+
+private theorem dotProductAux_eq_dotProductList_drop (a b : List Word) (k : Nat)
+    (hlen : a.length = b.length) (hk : k ≤ a.length) :
+    dotProductAux a b (a.length - k) k 0#64 = dotProductList (a.drop k) (b.drop k) := by
+  have hgen : ∀ rem, k + rem = a.length →
+      dotProductAux a b rem k 0#64 = dotProductList (a.drop k) (b.drop k) := by
+    intro rem
+    induction rem generalizing k with
+    | zero =>
+      intro hsum
+      have hka : k = a.length := by omega
+      have hkb : k = b.length := by omega
+      simp [dotProductAux, List.drop_eq_nil_of_le (Nat.le_of_eq hka.symm),
+            List.drop_eq_nil_of_le (Nat.le_of_eq hkb.symm), dotProductList]
+    | succ rem' ih =>
+      intro hsum
+      have hk_a : k < a.length := by omega
+      have hk_b : k < b.length := by omega
+      rw [List.drop_eq_getElem_cons hk_a, List.drop_eq_getElem_cons hk_b]
+      simp only [dotProductAux, dotProductList, BitVec.zero_add]
+      have hgeta : a.getD k 0#64 = a[k]'hk_a := by
+        simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk_a]
+      have hgetb : b.getD k 0#64 = b[k]'hk_b := by
+        simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk_b]
+      rw [hgeta, hgetb]
+      conv => lhs; rw [← BitVec.add_zero (a[k]'hk_a * b[k]'hk_b)]
+      rw [dotProductAux_add_acc, ih (k + 1) (by omega) (by omega)]
+  exact hgen (a.length - k) (by omega)
+
+private theorem dotProductAux_eq_dotProductList (a b : List Word) (hlen : a.length = b.length) :
+    dotProductAux a b a.length 0 0#64 = dotProductList a b := by
+  have h := dotProductAux_eq_dotProductList_drop a b 0 hlen (Nat.zero_le _)
+  simpa using h
+
+/-- Encoded 13-word scalar RV64IM `dot_product` binary:
+    prologue (`SLLI`, `ADD`, `ADDI`), scalar loop (`LD`, `LD`, `MUL`, `ADD`,
+    pointer increments `ADDI +8`, counter `ADDI -1`, `BNE`), and epilogue (`ADDI`, `JALR`). -/
+def scalarDotProg : List InstWord :=
+  [ encode (.SLLI .x6  .x11 3#6)
+  , encode (.ADD  .x7  .x10 .x6)
+  , encode (.ADDI .x12 .x0  0#12)
+  , encode (.LD   .x5  .x10 0#12)
+  , encode (.LD   .x6  .x7  0#12)
+  , encode (.MUL  .x5  .x5  .x6)
+  , encode (.ADD  .x12 .x12 .x5)
+  , encode (.ADDI .x10 .x10 8#12)
+  , encode (.ADDI .x7  .x7  8#12)
+  , encode (.ADDI .x11 .x11 0xfff#12)
+  , encode (.BNE  .x11 .x0  (BitVec.ofNat 13 (8192 - 28)))
+  , encode (.ADDI .x10 .x12 0#12)
+  , encode (.JALR .x0  .x1  0#12) ]
+
+/-- Encoded 22-word RVV 1.0 (`VLEN=128, SEW=64, LMUL=1, tu, mu`) `dot_product` binary:
+    prologue + first 2-lane chunk (`SLLI`, `ADD`, `vsetvli`, `vle64` × 2, `vmul.vv`, `SUB`, `BEQ`),
+    vector loop (`ADDI +16` × 2, `vsetvli`, `vle64` × 2, `vmul.vv`, `vadd.vv`, `SUB`, `BNE`),
+    VLMAX restore (`vsetvli x5, x0, 0x018`), horizontal reduction (`vmv.v.i`, `vredsum.vs`,
+    `vmv.x.s`), and return (`JALR`). -/
+def rvvDotProg : List InstWord :=
+  [ encode    (.SLLI .x6  .x11 3#6)
+  , encode    (.ADD  .x7  .x10 .x6)
+  , encodeExt (.vsetvli .x5 .x11 VTYPEI_E64_M1_TUMU)
+  , encodeExt (.vle64 1#5 .x10 true)
+  , encodeExt (.vle64 2#5 .x7  true)
+  , encodeExt (.vmul_vv 4#5 1#5 2#5 true)
+  , encode    (.SUB  .x11 .x11 .x5)
+  , encode    (.BEQ  .x11 .x0  44#13)
+  , encode    (.ADDI .x10 .x10 16#12)
+  , encode    (.ADDI .x7  .x7  16#12)
+  , encodeExt (.vsetvli .x5 .x11 VTYPEI_E64_M1_TUMU)
+  , encodeExt (.vle64 1#5 .x10 true)
+  , encodeExt (.vle64 2#5 .x7  true)
+  , encodeExt (.vmul_vv 3#5 1#5 2#5 true)
+  , encodeExt (.vadd_vv 4#5 4#5 3#5 true)
+  , encode    (.SUB  .x11 .x11 .x5)
+  , encode    (.BNE  .x11 .x0  (BitVec.ofNat 13 (8192 - 32)))
+  , encodeExt (.vsetvli .x5 .x0 VTYPEI_E64_M1_TUMU)
+  , encodeExt (.vmv_v_i 5#5 0#5)
+  , encodeExt (.vredsum_vs 4#5 4#5 5#5 true)
+  , encodeExt (.vmv_x_s .x10 4#5)
+  , encode    (.JALR .x0  .x1  0#12) ]
+
+/-- Standard flat-memory ABI initial state for running an encoded `dot_product` binary on
+    arrays `a, b` stored contiguously at `IN_BASE`: `x1 = HALT_ADDR`, `x10 = IN_BASE`,
+    `x11 = a.length`. -/
+def initDotKernelState (prog : List InstWord) (a b : List Word) : MachineState :=
+  { regs := fun
+      | .x1  => HALT_ADDR
+      | .x10 => IN_BASE
+      | .x11 => BitVec.ofNat 64 a.length
+      | _    => 0#64
+    mem  := initMemWords IN_BASE (a ++ b)
+    code := loadWords CODE_BASE prog
+    pc   := CODE_BASE
+    cost := CostVec.zero }
+
+private theorem dot_mk_reg {s : MachineState} {rd : Reg} {v pc' : Word} {c : CostVec}
+    (hrd : rd ≠ .x0)
+    (hstep : step s = some (((s.setReg rd v).setPC pc').addCost c)) :
+    ∃ s', step s = some s' ∧ s'.pc = pc' ∧ s'.code = s.code ∧ s'.mem = s.mem ∧
+      s'.cost = s.cost + c ∧ (∀ r, s'.getReg r = if r = rd then v else s.getReg r) ∧
+      (∀ idx, s'.getVReg idx = s.getVReg idx) ∧
+      s'.vl = s.vl ∧ s'.vtype = s.vtype ∧ s'.vill = s.vill :=
+  ⟨_, hstep, rfl, by simp, by simp, by simp,
+   fun r => by by_cases h : r = rd <;> simp [h, hrd],
+   fun idx => by simp, by simp, by simp, by simp⟩
+
+private theorem dot_mk_pc {s : MachineState} {pc' : Word} {c : CostVec}
+    (hstep : step s = some ((s.setPC pc').addCost c)) :
+    ∃ s', step s = some s' ∧ s'.pc = pc' ∧ s'.code = s.code ∧ s'.mem = s.mem ∧
+      s'.cost = s.cost + c ∧ (∀ r, s'.getReg r = s.getReg r) ∧
+      (∀ idx, s'.getVReg idx = s.getVReg idx) ∧
+      s'.vl = s.vl ∧ s'.vtype = s.vtype ∧ s'.vill = s.vill :=
+  ⟨_, hstep, rfl, rfl, rfl, rfl, fun _ => rfl, fun _ => rfl, rfl, rfl, rfl⟩
+
+private theorem dot_mk_vsetvli {s : MachineState} {rd : Reg} {v pc' : Word}
+    {vt : BitVec 11} {newVl : Nat} {c : CostVec}
+    (hrd : rd ≠ .x0)
+    (hstep : step s = some ((((s.setReg rd v).setVConfig vt newVl false).setPC pc').addCost c)) :
+    ∃ s', step s = some s' ∧ s'.pc = pc' ∧ s'.code = s.code ∧ s'.mem = s.mem ∧
+      s'.cost = s.cost + c ∧ (∀ r, s'.getReg r = if r = rd then v else s.getReg r) ∧
+      (∀ idx, s'.getVReg idx = s.getVReg idx) ∧
+      s'.vl = newVl ∧ s'.vtype = vt ∧ s'.vill = false :=
+  ⟨_, hstep, rfl, by simp, by simp, by simp,
+   fun r => by by_cases h : r = rd <;> simp [h, hrd],
+   fun idx => by simp, by simp, by simp, by simp⟩
+
+private theorem dot_mk_vreg {s : MachineState} {vd : BitVec 5} {val : Word × Word}
+    {pc' : Word} {c : CostVec}
+    (hstep : step s = some (((s.setVReg vd val).setPC pc').addCost c)) :
+    ∃ s', step s = some s' ∧ s'.pc = pc' ∧ s'.code = s.code ∧ s'.mem = s.mem ∧
+      s'.cost = s.cost + c ∧ (∀ r, s'.getReg r = s.getReg r) ∧
+      (∀ idx, s'.getVReg idx = if idx = vd then val else s.getVReg idx) ∧
+      s'.vl = s.vl ∧ s'.vtype = s.vtype ∧ s'.vill = s.vill :=
+  ⟨_, hstep, rfl, rfl, rfl, rfl, fun _ => rfl,
+   fun idx => by by_cases h : idx = vd <;> simp [h], rfl, rfl, rfl⟩
+
+private theorem dot_ptr_toNat (k : Nat) (hk : k ≤ 1024) :
+    (IN_BASE + BitVec.ofNat 64 (8 * k)).toNat = IN_BASE.toNat + 8 * k := by
+  have hb : IN_BASE.toNat = 0x40000000 := rfl
+  rw [BitVec.toNat_add, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+
+private theorem dot_ptr_valid (k : Nat) (hk : k < 1024) :
+    isValidAlignedAddr (IN_BASE + BitVec.ofNat 64 (8 * k)) 8 = true := by
+  rw [isValidAlignedAddr_eq_true, dot_ptr_toNat k (by omega)]
+  have hb : IN_BASE.toNat = 0x40000000 := rfl
+  have hr : RAM_BASE.toNat = 0x40000000 := rfl
+  have he : RAM_END.toNat = 0x40010000 := rfl
+  omega
+
+private theorem dot_ptr_add8 (k : Nat) (hk : k < 1024) :
+    (IN_BASE + BitVec.ofNat 64 (8 * k)) + 8#64 = IN_BASE + BitVec.ofNat 64 (8 * (k + 1)) := by
+  apply BitVec.eq_of_toNat_eq
+  have hb : IN_BASE.toNat = 0x40000000 := rfl
+  have h8 : (8#64 : Word).toNat = 8 := rfl
+  rw [BitVec.toNat_add, dot_ptr_toNat k (by omega), h8, dot_ptr_toNat (k + 1) hk,
+      Nat.mod_eq_of_lt (by omega)]
+  omega
+
+private theorem dot_ptr_add8_imm (k : Nat) (hk : k < 1024) :
+    (IN_BASE + BitVec.ofNat 64 (8 * k)) + BitVec.signExtend 64 8#12 =
+      IN_BASE + BitVec.ofNat 64 (8 * (k + 1)) := by
+  have h8 : BitVec.signExtend 64 8#12 = 8#64 := rfl
+  rw [h8]; exact dot_ptr_add8 k hk
+
+private theorem dot_ptr_add16_imm (k : Nat) (hk : k + 2 ≤ 1024) :
+    (IN_BASE + BitVec.ofNat 64 (8 * k)) + BitVec.signExtend 64 16#12 =
+      IN_BASE + BitVec.ofNat 64 (8 * (k + 2)) := by
+  apply BitVec.eq_of_toNat_eq
+  have hb : IN_BASE.toNat = 0x40000000 := rfl
+  have h16 : (BitVec.signExtend 64 16#12).toNat = 16 := rfl
+  rw [BitVec.toNat_add, dot_ptr_toNat k (by omega), h16, dot_ptr_toNat (k + 2) hk,
+      Nat.mod_eq_of_lt (by omega)]
+  omega
+
+private theorem dot_sll3_mul8 (n : Nat) (hn : n ≤ 1024) :
+    BitVec.ofNat 64 n <<< 3 = BitVec.ofNat 64 (8 * n) := by
+  apply BitVec.eq_of_toNat_eq
+  simp only [BitVec.toNat_shiftLeft, BitVec.toNat_ofNat, Nat.shiftLeft_eq]
+  rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  omega
+
+private theorem dot_bv64_toNat_lt (k : Nat) (hk : k ≤ 1024) :
+    (BitVec.ofNat 64 k).toNat = k := by
+  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+
+private theorem dot_bv64_sub (a b : Nat) (hba : b ≤ a) (ha : a ≤ 1024) :
+    BitVec.ofNat 64 a - BitVec.ofNat 64 b = BitVec.ofNat 64 (a - b) := by
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_sub, dot_bv64_toNat_lt a ha, dot_bv64_toNat_lt b (by omega),
+      dot_bv64_toNat_lt (a - b) (by omega)]
+  omega
+
+private theorem dot_bv64_add_neg1 (k : Nat) (h1 : 1 ≤ k) (hk : k ≤ 1024) :
+    BitVec.ofNat 64 k + BitVec.signExtend 64 0xfff#12 = BitVec.ofNat 64 (k - 1) := by
+  apply BitVec.eq_of_toNat_eq
+  have hm1 : (BitVec.signExtend 64 0xfff#12).toNat = 2 ^ 64 - 1 := rfl
+  rw [BitVec.toNat_add, dot_bv64_toNat_lt k hk, hm1, dot_bv64_toNat_lt (k - 1) (by omega)]
+  omega
+
+private theorem dot_read_a (a b : List Word) (k : Nat) (hk : k < a.length)
+    (hsum : a.length + b.length ≤ 1024) :
+    readDword (initMemWords IN_BASE (a ++ b)) (IN_BASE + BitVec.ofNat 64 (8 * k)) =
+      a.getD k 0#64 := by
+  rw [readDword_initMemWords IN_BASE (a ++ b) k (by simp; omega) (by simp; omega),
+      List.getElem_append_left hk]
+  simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk]
+
+private theorem dot_read_b (a b : List Word) (k : Nat) (hlen : a.length = b.length)
+    (hk : k < a.length) (hsum : a.length + b.length ≤ 1024) :
+    readDword (initMemWords IN_BASE (a ++ b)) (IN_BASE + BitVec.ofNat 64 (8 * (a.length + k))) =
+      b.getD k 0#64 := by
+  have hbk : k < b.length := by omega
+  rw [readDword_initMemWords IN_BASE (a ++ b) (a.length + k) (by simp; omega) (by simp; omega),
+      List.getElem_append_right (Nat.le_add_right _ _)]
+  simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hbk]
+
+private theorem dot_bv_add3 (a b c : Word) : (a + c) + b = (a + b) + c := by
+  rw [BitVec.add_assoc, BitVec.add_comm c b, ← BitVec.add_assoc]
+
+private theorem dot_bv_add4 (a b c d : Word) : (a + c) + (b + d) = ((a + b) + c) + d := by
+  rw [← BitVec.add_assoc, dot_bv_add3 a b c, BitVec.add_assoc, BitVec.add_assoc]
+
+private theorem dot_costVec_add_mk (a1 m1 b1 d1 a2 m2 b2 d2 : Nat) :
+    ({ alu := a1, mem := m1, branch := b1, mulDiv := d1 } : CostVec) +
+      { alu := a2, mem := m2, branch := b2, mulDiv := d2 } =
+    { alu := a1 + a2, mem := m1 + m2, branch := b1 + b2, mulDiv := d1 + d2 } := rfl
+
+private theorem dot_isCfg (s : MachineState)
+    (hvill : s.vill = false) (hvt : s.vtype = VTYPEI_E64_M1_TUMU) (hvl : s.vl ≤ 2) :
+    extIsConfiguredE64M1 s = true := by
+  unfold extIsConfiguredE64M1
+  rw [hvill, hvt]
+  have hv : extIsValidVTypeE64M1 VTYPEI_E64_M1_TUMU = true := rfl
+  simp [hv, hvl]
+
+/-- Exact multi-step `stepN` execution theorem for the encoded scalar RV64IM `scalarDotProg`
+    binary: halts at `HALT_ADDR` in `8*n + 5` steps with `x10 = dotProductList a b` and exact
+    4-axis cost `{ alu := 4*n + 4, mem := 2*n, branch := n + 1, mulDiv := n }`. -/
+theorem scalarDotProg_exec (a b : List Word)
+    (hlen : a.length = b.length) (hpos : 1 ≤ a.length) (hbound : a.length + b.length ≤ 1024) :
+    ∃ sScal,
+      stepN (8 * a.length + 5) (initDotKernelState scalarDotProg a b) = some sScal ∧
+      sScal.pc = HALT_ADDR ∧
+      sScal.getReg .x10 = dotProductList a b ∧
+      sScal.cost = { alu := 4 * a.length + 4, mem := 2 * a.length, branch := a.length + 1, mulDiv := a.length } := by
+  have hc0  : loadWords CODE_BASE scalarDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 0))  = some (encode (.SLLI .x6 .x11 3#6)) := by rw [loadWords_at _ _ 0 (by decide)]; rfl
+  have hc1  : loadWords CODE_BASE scalarDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 1))  = some (encode (.ADD .x7 .x10 .x6)) := by rw [loadWords_at _ _ 1 (by decide)]; rfl
+  have hc2  : loadWords CODE_BASE scalarDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 2))  = some (encode (.ADDI .x12 .x0 0#12)) := by rw [loadWords_at _ _ 2 (by decide)]; rfl
+  have hc3  : loadWords CODE_BASE scalarDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 3))  = some (encode (.LD .x5 .x10 0#12)) := by rw [loadWords_at _ _ 3 (by decide)]; rfl
+  have hc4  : loadWords CODE_BASE scalarDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 4))  = some (encode (.LD .x6 .x7 0#12)) := by rw [loadWords_at _ _ 4 (by decide)]; rfl
+  have hc5  : loadWords CODE_BASE scalarDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 5))  = some (encode (.MUL .x5 .x5 .x6)) := by rw [loadWords_at _ _ 5 (by decide)]; rfl
+  have hc6  : loadWords CODE_BASE scalarDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 6))  = some (encode (.ADD .x12 .x12 .x5)) := by rw [loadWords_at _ _ 6 (by decide)]; rfl
+  have hc7  : loadWords CODE_BASE scalarDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 7))  = some (encode (.ADDI .x10 .x10 8#12)) := by rw [loadWords_at _ _ 7 (by decide)]; rfl
+  have hc8  : loadWords CODE_BASE scalarDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 8))  = some (encode (.ADDI .x7 .x7 8#12)) := by rw [loadWords_at _ _ 8 (by decide)]; rfl
+  have hc9  : loadWords CODE_BASE scalarDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 9))  = some (encode (.ADDI .x11 .x11 0xfff#12)) := by rw [loadWords_at _ _ 9 (by decide)]; rfl
+  have hc10 : loadWords CODE_BASE scalarDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 10)) = some (encode (.BNE .x11 .x0 (BitVec.ofNat 13 (8192 - 28)))) := by rw [loadWords_at _ _ 10 (by decide)]; rfl
+  have hc11 : loadWords CODE_BASE scalarDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 11)) = some (encode (.ADDI .x10 .x12 0#12)) := by rw [loadWords_at _ _ 11 (by decide)]; rfl
+  have hc12 : loadWords CODE_BASE scalarDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 12)) = some (encode (.JALR .x0 .x1 0#12)) := by rw [loadWords_at _ _ 12 (by decide)]; rfl
+  -- Scalar loop induction on `rem >= 1`
+  have hloop : ∀ (rem : Nat) (s : MachineState) (k : Nat) (acc : Word),
+      1 ≤ rem → k + rem = a.length →
+      s.code = loadWords CODE_BASE scalarDotProg →
+      s.mem = initMemWords IN_BASE (a ++ b) →
+      s.pc = CODE_BASE + 12#64 →
+      s.getReg .x1 = HALT_ADDR →
+      s.getReg .x10 = IN_BASE + BitVec.ofNat 64 (8 * k) →
+      s.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 * (a.length + k)) →
+      s.getReg .x11 = BitVec.ofNat 64 rem →
+      s.getReg .x12 = acc →
+      ∃ s', stepN (8 * rem) s = some s' ∧
+        s'.pc = CODE_BASE + 44#64 ∧
+        s'.code = loadWords CODE_BASE scalarDotProg ∧
+        s'.getReg .x1 = HALT_ADDR ∧
+        s'.getReg .x12 = dotProductAux a b rem k acc ∧
+        s'.cost = s.cost + { alu := 4 * rem, mem := 2 * rem, branch := rem, mulDiv := rem } := by
+    intro rem
+    induction rem with
+    | zero => intro _ _ _ h1; omega
+    | succ rem' ih =>
+      intro s k acc _ hsum hsc hsm hpc hx1 hx10 hx7 hx11 hx12
+      have hk_lt : k < a.length := by omega
+      have hadd0 : ∀ x : Word, x + BitVec.signExtend 64 0#12 = x := fun x => by
+        change x + 0#64 = x; exact BitVec.add_zero x
+      obtain ⟨s1, hs1, hp1', hcd1', hm1', hco1, hr1, _, _, _, _⟩ :=
+        dot_mk_reg (by decide)
+          (step_LD s .x5 .x10 0#12 (by rw [hsc, hpc]; exact hc3)
+            (by rw [hx10, hadd0]; exact dot_ptr_valid k (by omega)))
+      have hp1 : s1.pc = CODE_BASE + 16#64 := by rw [hp1', hpc]; rfl
+      have hcd1 : s1.code = loadWords CODE_BASE scalarDotProg := by rw [hcd1', hsc]
+      have hx7_1 : s1.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 * (a.length + k)) := by simp [hr1, hx7]
+      have hx5_1 : s1.getReg .x5 = a.getD k 0#64 := by
+        rw [hr1]; simp only [↓reduceIte, hx10, hadd0, hsm]; exact dot_read_a a b k hk_lt hbound
+      obtain ⟨s2, hs2, hp2', hcd2', hm2', hco2, hr2, _, _, _, _⟩ :=
+        dot_mk_reg (by decide)
+          (step_LD s1 .x6 .x7 0#12 (by rw [hcd1, hp1]; exact hc4)
+            (by rw [hx7_1, hadd0]; exact dot_ptr_valid (a.length + k) (by omega)))
+      have hp2 : s2.pc = CODE_BASE + 20#64 := by rw [hp2', hp1]; rfl
+      have hcd2 : s2.code = loadWords CODE_BASE scalarDotProg := by rw [hcd2', hcd1]
+      have hx6_2 : s2.getReg .x6 = b.getD k 0#64 := by
+        rw [hr2]; simp only [↓reduceIte, hx7_1, hadd0, hm1', hsm]; exact dot_read_b a b k hlen hk_lt hbound
+      obtain ⟨s3, hs3, hp3', hcd3', hm3', hco3, hr3, _, _, _, _⟩ :=
+        dot_mk_reg (by decide) (step_MUL s2 .x5 .x5 .x6 (by rw [hcd2, hp2]; exact hc5))
+      have hp3 : s3.pc = CODE_BASE + 24#64 := by rw [hp3', hp2]; rfl
+      have hcd3 : s3.code = loadWords CODE_BASE scalarDotProg := by rw [hcd3', hcd2]
+      have hx5_3 : s3.getReg .x5 = a.getD k 0#64 * b.getD k 0#64 := by
+        rw [hr3]; simp only [↓reduceIte]; rw [hx6_2, hr2]
+        simp only [show Reg.x5 ≠ Reg.x6 by decide, ↓reduceIte, hx5_1]
+      obtain ⟨s4, hs4, hp4', hcd4', hm4', hco4, hr4, _, _, _, _⟩ :=
+        dot_mk_reg (by decide) (step_ADD s3 .x12 .x12 .x5 (by rw [hcd3, hp3]; exact hc6))
+      have hp4 : s4.pc = CODE_BASE + 28#64 := by rw [hp4', hp3]; rfl
+      have hcd4 : s4.code = loadWords CODE_BASE scalarDotProg := by rw [hcd4', hcd3]
+      have hx12_4 : s4.getReg .x12 = acc + a.getD k 0#64 * b.getD k 0#64 := by
+        rw [hr4]; simp only [↓reduceIte]; rw [hx5_3]
+        rw [hr3]; simp only [show Reg.x12 ≠ Reg.x5 by decide, ↓reduceIte]
+        rw [hr2]; simp only [show Reg.x12 ≠ Reg.x6 by decide, ↓reduceIte]
+        rw [hr1]; simp only [show Reg.x12 ≠ Reg.x5 by decide, ↓reduceIte, hx12]
+      obtain ⟨s5, hs5, hp5', hcd5', hm5', hco5, hr5, _, _, _, _⟩ :=
+        dot_mk_reg (by decide) (step_ADDI s4 .x10 .x10 8#12 (by rw [hcd4, hp4]; exact hc7))
+      have hp5 : s5.pc = CODE_BASE + 32#64 := by rw [hp5', hp4]; rfl
+      have hcd5 : s5.code = loadWords CODE_BASE scalarDotProg := by rw [hcd5', hcd4]
+      have hx10_5 : s5.getReg .x10 = IN_BASE + BitVec.ofNat 64 (8 * (k + 1)) := by
+        rw [hr5]; simp only [↓reduceIte, hr4, hr3, hr2, hr1, reduceCtorEq, hx10]
+        exact dot_ptr_add8_imm k (by omega)
+      obtain ⟨s6, hs6, hp6', hcd6', hm6', hco6, hr6, _, _, _, _⟩ :=
+        dot_mk_reg (by decide) (step_ADDI s5 .x7 .x7 8#12 (by rw [hcd5, hp5]; exact hc8))
+      have hp6 : s6.pc = CODE_BASE + 36#64 := by rw [hp6', hp5]; rfl
+      have hcd6 : s6.code = loadWords CODE_BASE scalarDotProg := by rw [hcd6', hcd5]
+      have hx7_6 : s6.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 * (a.length + (k + 1))) := by
+        rw [hr6]; simp only [↓reduceIte, hr5, hr4, hr3, hr2, hr1, reduceCtorEq, hx7]
+        have h := dot_ptr_add8_imm (a.length + k) (by omega)
+        rw [show a.length + k + 1 = a.length + (k + 1) by omega] at h; exact h
+      obtain ⟨s7, hs7, hp7', hcd7', hm7', hco7, hr7, _, _, _, _⟩ :=
+        dot_mk_reg (by decide) (step_ADDI s6 .x11 .x11 0xfff#12 (by rw [hcd6, hp6]; exact hc9))
+      have hp7 : s7.pc = CODE_BASE + 40#64 := by rw [hp7', hp6]; rfl
+      have hcd7 : s7.code = loadWords CODE_BASE scalarDotProg := by rw [hcd7', hcd6]
+      have hx11_7 : s7.getReg .x11 = BitVec.ofNat 64 rem' := by
+        rw [hr7]; simp only [↓reduceIte, hr6, hr5, hr4, hr3, hr2, hr1, reduceCtorEq, hx11]
+        exact dot_bv64_add_neg1 (rem' + 1) (by omega) (by omega)
+      obtain ⟨s8, hs8, hp8', hcd8', hm8', hco8, hr8, _, _, _, _⟩ :=
+        dot_mk_pc
+          (step_BNE s7 .x11 .x0 (BitVec.ofNat 13 (8192 - 28)) (by rw [hcd7, hp7]; exact hc10)
+            (by decide) (fun _ => by rw [hp7]; rfl))
+      have hrun8 : stepN 8 s = some s8 := by
+        rw [stepN_cons 7 s s1 hs1, stepN_cons 6 s1 s2 hs2, stepN_cons 5 s2 s3 hs3,
+            stepN_cons 4 s3 s4 hs4, stepN_cons 3 s4 s5 hs5, stepN_cons 2 s5 s6 hs6,
+            stepN_cons 1 s6 s7 hs7, stepN_cons 0 s7 s8 hs8, stepN_zero]
+      have hcost8 : s8.cost = s.cost + { alu := 4, mem := 2, branch := 1, mulDiv := 1 } := by
+        rw [hco8, hco7, hco6, hco5, hco4, hco3, hco2, hco1]
+        simp only [CostVec.add_assoc]; rfl
+      cases rem' with
+      | zero =>
+        have hne_f : (s7.getReg .x11 != s7.getReg .x0) = false := by rw [hx11_7]; rfl
+        have hpc_exit : s8.pc = CODE_BASE + 44#64 := by
+          rw [hp8', hne_f]; simp only [Bool.false_eq_true, ↓reduceIte, hp7]; rfl
+        refine ⟨s8, hrun8, hpc_exit, by rw [hcd8', hcd7],
+          by simp [hr8, hr7, hr6, hr5, hr4, hr3, hr2, hr1, hx1],
+          by simp only [dotProductAux, hr8, hr7, hr6, hr5, reduceCtorEq, ↓reduceIte, hx12_4],
+          hcost8⟩
+      | succ rem'' =>
+        have hne_t : (s7.getReg .x11 != s7.getReg .x0) = true := by
+          rw [hx11_7, MachineState.getReg_x0, bne_iff_ne]
+          intro hz
+          have hn := congrArg BitVec.toNat hz
+          rw [dot_bv64_toNat_lt (rem'' + 1) (by omega)] at hn
+          have h0 : (0#64 : Word).toNat = 0 := rfl
+          omega
+        have hpc_back : s8.pc = CODE_BASE + 12#64 := by
+          rw [hp8', hne_t]; simp only [↓reduceIte, hp7]; rfl
+        obtain ⟨sf, hrf, hpf, hcdf, hx1f, hx12f, hcostf⟩ :=
+          ih s8 (k + 1) (acc + a.getD k 0#64 * b.getD k 0#64) (by omega) (by omega)
+            (by rw [hcd8', hcd7])
+            (by rw [hm8', hm7', hm6', hm5', hm4', hm3', hm2', hm1', hsm])
+            hpc_back
+            (by simp [hr8, hr7, hr6, hr5, hr4, hr3, hr2, hr1, hx1])
+            (by simp [hr8, hr7, hr6, hx10_5])
+            (by simp [hr8, hr7, hx7_6])
+            (by rw [hr8, hx11_7])
+            (by simp [hr8, hr7, hr6, hr5, hx12_4])
+        refine ⟨sf, ?_, hpf, hcdf, hx1f, hx12f, ?_⟩
+        · have hsteps : 8 * (rem'' + 2) = 8 + 8 * (rem'' + 1) := by omega
+          rw [hsteps]; exact stepN_trans hrun8 hrf
+        · rw [hcostf, hcost8, CostVec.add_assoc]
+          congr 1; simp only [dot_costVec_add_mk]; congr 1 <;> omega
+  -- Prologue (3 steps) + Loop (8*n steps) + Epilogue (2 steps)
+  let s0 := initDotKernelState scalarDotProg a b
+  have hs0_fetch : s0.code s0.pc = some (encode (.SLLI .x6 .x11 3#6)) := by
+    simpa [s0, initDotKernelState] using hc0
+  obtain ⟨p1, hp0, hp1', hcd1', hm1', hco1, hr1, _, _, _, _⟩ :=
+    dot_mk_reg (by decide) (step_SLLI s0 .x6 .x11 3#6 hs0_fetch)
+  have hp1 : p1.pc = CODE_BASE + 4#64 := by rw [hp1']; rfl
+  have hcd1 : p1.code = loadWords CODE_BASE scalarDotProg := by rw [hcd1']; rfl
+  obtain ⟨p2, hp1s, hp2', hcd2', hm2', hco2, hr2, _, _, _, _⟩ :=
+    dot_mk_reg (by decide) (step_ADD p1 .x7 .x10 .x6 (by rw [hcd1, hp1]; exact hc1))
+  have hp2 : p2.pc = CODE_BASE + 8#64 := by rw [hp2', hp1]; rfl
+  have hcd2 : p2.code = loadWords CODE_BASE scalarDotProg := by rw [hcd2', hcd1]
+  obtain ⟨p3, hp2s, hp3', hcd3', hm3', hco3, hr3, _, _, _, _⟩ :=
+    dot_mk_reg (by decide) (step_ADDI p2 .x12 .x0 0#12 (by rw [hcd2, hp2]; exact hc2))
+  have hp3 : p3.pc = CODE_BASE + 12#64 := by rw [hp3', hp2]; rfl
+  have hcd3 : p3.code = loadWords CODE_BASE scalarDotProg := by rw [hcd3', hcd2]
+  have hp3_x7 : p3.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 * (a.length + 0)) := by
+    simp only [hr3, hr2, hr1, reduceCtorEq, ↓reduceIte, Nat.add_zero]
+    change IN_BASE + BitVec.ofNat 64 a.length <<< 3 = IN_BASE + BitVec.ofNat 64 (8 * a.length)
+    exact congrArg (IN_BASE + ·) (dot_sll3_mul8 a.length (by omega))
+  obtain ⟨sl, hrl, hpl, hcdl, hx1l, hx12l, hcostl⟩ :=
+    hloop a.length p3 0 0#64 hpos (by omega) hcd3
+      (by rw [hm3', hm2', hm1']; rfl) hp3
+      (by simp only [hr3, hr2, hr1, reduceCtorEq, ↓reduceIte]; rfl)
+      (by simp only [hr3, hr2, hr1, reduceCtorEq, ↓reduceIte]; rfl)
+      hp3_x7
+      (by simp only [hr3, hr2, hr1, reduceCtorEq, ↓reduceIte]; rfl)
+      (by rw [hr3]; rfl)
+  obtain ⟨e1, he1, he1_pc', he1_cd', _, he1_co, he1_r, _, _, _, _⟩ :=
+    dot_mk_reg (by decide) (step_ADDI sl .x10 .x12 0#12 (by rw [hcdl, hpl]; exact hc11))
+  have he1_pc : e1.pc = CODE_BASE + 48#64 := by rw [he1_pc', hpl]; rfl
+  have he1_x1 : e1.getReg .x1 = HALT_ADDR := by simp [he1_r, hx1l]
+  have he2_raw := step_JALR e1 .x0 .x1 0#12 (by rw [he1_cd', hcdl, he1_pc]; exact hc12) (by rw [he1_x1]; rfl)
+  simp only [MachineState.setReg_x0] at he2_raw
+  obtain ⟨e2, he2, he2_pc', _, _, he2_co, he2_r, _, _, _, _⟩ := dot_mk_pc he2_raw
+  have hrun_pro : stepN 3 s0 = some p3 := by
+    rw [stepN_cons 2 s0 p1 hp0, stepN_cons 1 p1 p2 hp1s, stepN_cons 0 p2 p3 hp2s, stepN_zero]
+  have hrun_epi : stepN 2 sl = some e2 := by
+    rw [stepN_cons 1 sl e1 he1, stepN_cons 0 e1 e2 he2, stepN_zero]
+  refine ⟨e2, ?_, by rw [he2_pc', he1_x1]; rfl, ?_, ?_⟩
+  · have hsteps : 8 * a.length + 5 = (3 + 8 * a.length) + 2 := by omega
+    rw [hsteps]
+    exact stepN_trans (stepN_trans hrun_pro hrl) hrun_epi
+  · rw [he2_r, he1_r]; simp only [↓reduceIte, hx12l]
+    have h0 : BitVec.signExtend 64 0#12 = 0#64 := rfl
+    rw [h0, BitVec.add_zero, dotProductAux_eq_dotProductList a b hlen]
+  · rw [he2_co, he1_co, hcostl, hco3, hco2, hco1]
+    have hs0c : s0.cost = { alu := 0, mem := 0, branch := 0, mulDiv := 0 } := rfl
+    rw [hs0c]
+    simp only [dot_costVec_add_mk]
+    congr 1 <;> omega
+
+/-- Exact multi-step `stepN` execution theorem for the encoded RVV 1.0 `rvvDotProg` binary
+    (including `vsetvli`, `vle64`, `vmul.vv`, `vadd.vv`, pointer increments, loop branches,
+    `vmv.v.i`, `vredsum.vs`, `vmv.x.s`, and `JALR`): halts at `HALT_ADDR` with
+    `x10 = dotProductList a b` and proved 4-axis hardware cost bound. -/
+theorem rvvDotProg_exec (a b : List Word)
+    (hlen : a.length = b.length) (hpos : 1 ≤ a.length) (hbound : a.length + b.length ≤ 1024) :
+    ∃ stepsVec sVec,
+      stepN stepsVec (initDotKernelState rvvDotProg a b) = some sVec ∧
+      sVec.pc = HALT_ADDR ∧
+      sVec.getReg .x10 = dotProductList a b ∧
+      sVec.cost.le
+        { alu    := if a.length ≤ 2 then 7 else 8 + 5 * ((a.length - 1) / 2)
+          mem    := 2 * ((a.length + 1) / 2)
+          branch := (a.length + 1) / 2 + 1
+          mulDiv := (a.length + 1) / 2 } := by
+  have hc0  : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 0))  = some (encode (.SLLI .x6 .x11 3#6)) := by rw [loadWords_at _ _ 0 (by decide)]; rfl
+  have hc1  : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 1))  = some (encode (.ADD .x7 .x10 .x6)) := by rw [loadWords_at _ _ 1 (by decide)]; rfl
+  have hc2  : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 2))  = some (encodeExt (.vsetvli .x5 .x11 VTYPEI_E64_M1_TUMU)) := by rw [loadWords_at _ _ 2 (by decide)]; rfl
+  have hc3  : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 3))  = some (encodeExt (.vle64 1#5 .x10 true)) := by rw [loadWords_at _ _ 3 (by decide)]; rfl
+  have hc4  : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 4))  = some (encodeExt (.vle64 2#5 .x7 true)) := by rw [loadWords_at _ _ 4 (by decide)]; rfl
+  have hc5  : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 5))  = some (encodeExt (.vmul_vv 4#5 1#5 2#5 true)) := by rw [loadWords_at _ _ 5 (by decide)]; rfl
+  have hc6  : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 6))  = some (encode (.SUB .x11 .x11 .x5)) := by rw [loadWords_at _ _ 6 (by decide)]; rfl
+  have hc7  : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 7))  = some (encode (.BEQ .x11 .x0 44#13)) := by rw [loadWords_at _ _ 7 (by decide)]; rfl
+  have hc8  : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 8))  = some (encode (.ADDI .x10 .x10 16#12)) := by rw [loadWords_at _ _ 8 (by decide)]; rfl
+  have hc9  : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 9))  = some (encode (.ADDI .x7 .x7 16#12)) := by rw [loadWords_at _ _ 9 (by decide)]; rfl
+  have hc10 : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 10)) = some (encodeExt (.vsetvli .x5 .x11 VTYPEI_E64_M1_TUMU)) := by rw [loadWords_at _ _ 10 (by decide)]; rfl
+  have hc11 : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 11)) = some (encodeExt (.vle64 1#5 .x10 true)) := by rw [loadWords_at _ _ 11 (by decide)]; rfl
+  have hc12 : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 12)) = some (encodeExt (.vle64 2#5 .x7 true)) := by rw [loadWords_at _ _ 12 (by decide)]; rfl
+  have hc13 : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 13)) = some (encodeExt (.vmul_vv 3#5 1#5 2#5 true)) := by rw [loadWords_at _ _ 13 (by decide)]; rfl
+  have hc14 : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 14)) = some (encodeExt (.vadd_vv 4#5 4#5 3#5 true)) := by rw [loadWords_at _ _ 14 (by decide)]; rfl
+  have hc15 : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 15)) = some (encode (.SUB .x11 .x11 .x5)) := by rw [loadWords_at _ _ 15 (by decide)]; rfl
+  have hc16 : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 16)) = some (encode (.BNE .x11 .x0 (BitVec.ofNat 13 (8192 - 32)))) := by rw [loadWords_at _ _ 16 (by decide)]; rfl
+  have hc17 : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 17)) = some (encodeExt (.vsetvli .x5 .x0 VTYPEI_E64_M1_TUMU)) := by rw [loadWords_at _ _ 17 (by decide)]; rfl
+  have hc18 : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 18)) = some (encodeExt (.vmv_v_i 5#5 0#5)) := by rw [loadWords_at _ _ 18 (by decide)]; rfl
+  have hc19 : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 19)) = some (encodeExt (.vredsum_vs 4#5 4#5 5#5 true)) := by rw [loadWords_at _ _ 19 (by decide)]; rfl
+  have hc20 : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 20)) = some (encodeExt (.vmv_x_s .x10 4#5)) := by rw [loadWords_at _ _ 20 (by decide)]; rfl
+  have hc21 : loadWords CODE_BASE rvvDotProg (CODE_BASE + BitVec.ofNat 64 (4 * 21)) = some (encode (.JALR .x0 .x1 0#12)) := by rw [loadWords_at _ _ 21 (by decide)]; rfl
+  -- Epilogue helper (w18..w21: vmv.v.i, vredsum.vs, vmv.x.s, jalr)
+  have hepi : ∀ (s : MachineState) (r0 r1 : Word),
+      s.code = loadWords CODE_BASE rvvDotProg →
+      s.pc = CODE_BASE + 72#64 →
+      s.getReg .x1 = HALT_ADDR →
+      s.vill = false → s.vtype = VTYPEI_E64_M1_TUMU → 1 ≤ s.vl → s.vl ≤ 2 →
+      s.getVReg 4#5 = (r0, r1) →
+      ∃ sf, stepN 4 s = some sf ∧ sf.pc = HALT_ADDR ∧
+        sf.getReg .x10 = (if s.vl = 1 then r0 else r0 + r1) ∧
+        sf.cost = s.cost + { alu := 3, mem := 0, branch := 1, mulDiv := 0 } := by
+    intro s r0 r1 hsc hpc hx1 hvill hvt hvl1 hvl2 hv4
+    have hcfg : extIsConfiguredE64M1 s = true := dot_isCfg s hvill hvt hvl2
+    obtain ⟨e1, he1, he1_pc', he1_cd', _, he1_c, he1_r, he1_v, he1_vl, he1_vt, he1_vill⟩ :=
+      dot_mk_vreg (step_VMV_V_I s 5#5 0#5 (by rw [hsc, hpc]; exact hc18) hcfg)
+    have he1_pc : e1.pc = CODE_BASE + 76#64 := by rw [he1_pc', hpc]; rfl
+    have he1_cd : e1.code = loadWords CODE_BASE rvvDotProg := by rw [he1_cd', hsc]
+    have he1_cfg : extIsConfiguredE64M1 e1 = true := dot_isCfg e1 (by rw [he1_vill, hvill]) (by rw [he1_vt, hvt]) (by rw [he1_vl]; exact hvl2)
+    have he1_v5_1 : (e1.getVReg 5#5).1 = 0#64 := by
+      rw [he1_v 5#5]; have h0 : 0 < s.vl := by omega
+      simp only [↓reduceIte, h0]; rfl
+    have he1_v4 : e1.getVReg 4#5 = (r0, r1) := by rw [he1_v 4#5]; simp [hv4]
+    obtain ⟨e2, he2, he2_pc', he2_cd', _, he2_c, he2_r, he2_v, he2_vl, he2_vt, he2_vill⟩ :=
+      dot_mk_vreg (step_VREDSUM_VS_unmasked e1 4#5 4#5 5#5 (by rw [he1_cd, he1_pc]; exact hc19) he1_cfg (by rw [he1_vl]; omega))
+    have he2_pc : e2.pc = CODE_BASE + 80#64 := by rw [he2_pc', he1_pc]; rfl
+    have he2_cd : e2.code = loadWords CODE_BASE rvvDotProg := by rw [he2_cd', he1_cd]
+    have he2_cfg : extIsConfiguredE64M1 e2 = true := dot_isCfg e2 (by rw [he2_vill, he1_vill, hvill]) (by rw [he2_vt, he1_vt, hvt]) (by rw [he2_vl, he1_vl]; exact hvl2)
+    have he2_v4_1 : (e2.getVReg 4#5).1 = (if s.vl = 1 then r0 else r0 + r1) := by
+      rw [he2_v 4#5]; simp only [↓reduceIte, he1_v5_1, he1_v4, he1_vl]
+      have h0 : 0 < s.vl := by omega
+      by_cases h1 : s.vl = 1
+      · simp [h1]
+      · have h2 : 1 < s.vl := by omega
+        simp [h1, h0, h2]
+    obtain ⟨e3, he3, he3_pc', he3_cd', _, he3_c, he3_r, _, _, _, _⟩ :=
+      dot_mk_reg (by decide) (step_VMV_X_S e2 .x10 4#5 (by rw [he2_cd, he2_pc]; exact hc20) he2_cfg)
+    have he3_pc : e3.pc = CODE_BASE + 84#64 := by rw [he3_pc', he2_pc]; rfl
+    have he3_x1 : e3.getReg .x1 = HALT_ADDR := by simp [he3_r, he2_r, he1_r, hx1]
+    have he4_raw := step_JALR e3 .x0 .x1 0#12 (by rw [he3_cd', he2_cd, he3_pc]; exact hc21) (by rw [he3_x1]; rfl)
+    simp only [MachineState.setReg_x0] at he4_raw
+    obtain ⟨e4, he4, he4_pc', _, _, he4_c, he4_r, _, _, _, _⟩ := dot_mk_pc he4_raw
+    refine ⟨e4,
+      by rw [stepN_cons 3 s e1 he1, stepN_cons 2 e1 e2 he2, stepN_cons 1 e2 e3 he3, stepN_cons 0 e3 e4 he4, stepN_zero],
+      by rw [he4_pc', he3_x1]; rfl,
+      by simp only [he4_r, he3_r, ↓reduceIte, he2_v4_1],
+      by rw [he4_c, he3_c, he2_c, he1_c, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc]; rfl⟩
+  -- Vector loop (w8..w16) by induction on `chunks = (rem + 1) / 2`
+  have hloop : ∀ (chunks : Nat) (s : MachineState) (k rem : Nat) (acc0 acc1 : Word),
+      2 ≤ k → k + rem = a.length → 1 ≤ rem → chunks = (rem + 1) / 2 →
+      s.code = loadWords CODE_BASE rvvDotProg →
+      s.mem = initMemWords IN_BASE (a ++ b) →
+      s.pc = CODE_BASE + 32#64 →
+      s.getReg .x1 = HALT_ADDR →
+      s.getReg .x10 = IN_BASE + BitVec.ofNat 64 (8 * (k - 2)) →
+      s.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 * (a.length + (k - 2))) →
+      s.getReg .x11 = BitVec.ofNat 64 rem →
+      s.getVReg 4#5 = (acc0, acc1) →
+      ∃ steps s' r0 r1,
+        stepN steps s = some s' ∧
+        s'.pc = CODE_BASE + 68#64 ∧
+        s'.code = loadWords CODE_BASE rvvDotProg ∧
+        s'.getReg .x1 = HALT_ADDR ∧
+        s'.getVReg 4#5 = (r0, r1) ∧
+        r0 + r1 = dotProductAux a b rem k (acc0 + acc1) ∧
+        s'.cost.le (s.cost + { alu := 5 * chunks, mem := 2 * chunks, branch := chunks, mulDiv := chunks }) := by
+    intro chunks
+    induction chunks with
+    | zero => intro _ _ rem _ _ _ _ hrem1 hch; omega
+    | succ chunks' ih =>
+      intro s k rem acc0 acc1 hk2 hsum hrem1 hch hsc hsm hpc hx1 hx10 hx7 hx11 hv4
+      have hk_lt : k < a.length := by omega
+      have hkm2 : k - 2 + 2 = k := by omega
+      obtain ⟨s1, hs1, hp1', hcd1', hm1', hco1, hr1, hv1, _, _, _⟩ :=
+        dot_mk_reg (by decide) (step_ADDI s .x10 .x10 16#12 (by rw [hsc, hpc]; exact hc8))
+      have hp1 : s1.pc = CODE_BASE + 36#64 := by rw [hp1', hpc]; rfl
+      have hcd1 : s1.code = loadWords CODE_BASE rvvDotProg := by rw [hcd1', hsc]
+      have hx10_1 : s1.getReg .x10 = IN_BASE + BitVec.ofNat 64 (8 * k) := by
+        rw [hr1]; simp only [↓reduceIte, hx10]
+        have h := dot_ptr_add16_imm (k - 2) (by omega)
+        rw [hkm2] at h; exact h
+      obtain ⟨s2, hs2, hp2', hcd2', hm2', hco2, hr2, hv2, _, _, _⟩ :=
+        dot_mk_reg (by decide) (step_ADDI s1 .x7 .x7 16#12 (by rw [hcd1, hp1]; exact hc9))
+      have hp2 : s2.pc = CODE_BASE + 40#64 := by rw [hp2', hp1]; rfl
+      have hcd2 : s2.code = loadWords CODE_BASE rvvDotProg := by rw [hcd2', hcd1]
+      have hx7_2 : s2.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 * (a.length + k)) := by
+        rw [hr2]; simp only [↓reduceIte, hr1, reduceCtorEq, hx7]
+        have h := dot_ptr_add16_imm (a.length + (k - 2)) (by omega)
+        rw [show a.length + (k - 2) + 2 = a.length + k by omega] at h; exact h
+      have hx11_2 : s2.getReg .x11 = BitVec.ofNat 64 rem := by simp [hr2, hr1, hx11]
+      let vlNow : Nat := min rem 2
+      have hvlNow_eq : min (s2.getReg .x11).toNat 2 = vlNow := by
+        rw [hx11_2, dot_bv64_toNat_lt rem (by omega)]
+      obtain ⟨s3, hs3, hp3', hcd3', hm3', hco3, hr3, hv3, hvl3, hvt3, hvill3⟩ :=
+        dot_mk_vsetvli (by decide)
+          (step_VSETVLI_rs1 s2 .x5 .x11 VTYPEI_E64_M1_TUMU (by rw [hcd2, hp2]; exact hc10) rfl (by decide))
+      have hp3 : s3.pc = CODE_BASE + 44#64 := by rw [hp3', hp2]; rfl
+      have hcd3 : s3.code = loadWords CODE_BASE rvvDotProg := by rw [hcd3', hcd2]
+      have hvl3' : s3.vl = vlNow := by rw [hvl3, hvlNow_eq]
+      have hcfg3 : extIsConfiguredE64M1 s3 = true := dot_isCfg s3 hvill3 hvt3 (by rw [hvl3']; omega)
+      have hx10_3 : s3.getReg .x10 = IN_BASE + BitVec.ofNat 64 (8 * k) := by simp [hr3, hr2, hx10_1]
+      have hx7_3 : s3.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 * (a.length + k)) := by simp [hr3, hx7_2]
+      have hsm3 : s3.mem = initMemWords IN_BASE (a ++ b) := by rw [hm3', hm2', hm1', hsm]
+      obtain ⟨s4, hs4, hp4', hcd4', hm4', hco4, hr4, hv4s, hvl4, hvt4, hvill4⟩ :=
+        dot_mk_vreg (step_VLE64_unmasked s3 1#5 .x10 (by rw [hcd3, hp3]; exact hc11) hcfg3
+          (fun _ => by rw [hx10_3]; exact dot_ptr_valid k (by omega))
+          (fun h1lt => by
+            rw [hvl3'] at h1lt
+            rw [hx10_3, dot_ptr_add8 k (by omega)]
+            exact dot_ptr_valid (k + 1) (by omega)))
+      have hp4 : s4.pc = CODE_BASE + 48#64 := by rw [hp4', hp3]; rfl
+      have hcd4 : s4.code = loadWords CODE_BASE rvvDotProg := by rw [hcd4', hcd3]
+      have hcfg4 : extIsConfiguredE64M1 s4 = true := dot_isCfg s4 (by rw [hvill4, hvill3]) (by rw [hvt4, hvt3]) (by rw [hvl4, hvl3']; omega)
+      have hx7_4 : s4.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 * (a.length + k)) := by rw [hr4, hx7_3]
+      obtain ⟨s5, hs5, hp5', hcd5', hm5', hco5, hr5, hv5s, hvl5, hvt5, hvill5⟩ :=
+        dot_mk_vreg (step_VLE64_unmasked s4 2#5 .x7 (by rw [hcd4, hp4]; exact hc12) hcfg4
+          (fun _ => by rw [hx7_4]; exact dot_ptr_valid (a.length + k) (by omega))
+          (fun h1lt => by
+            rw [hvl4, hvl3'] at h1lt
+            rw [hx7_4, dot_ptr_add8 (a.length + k) (by omega), show a.length + k + 1 = a.length + (k + 1) by omega]
+            exact dot_ptr_valid (a.length + (k + 1)) (by omega)))
+      have hp5 : s5.pc = CODE_BASE + 52#64 := by rw [hp5', hp4]; rfl
+      have hcd5 : s5.code = loadWords CODE_BASE rvvDotProg := by rw [hcd5', hcd4]
+      have hcfg5 : extIsConfiguredE64M1 s5 = true := dot_isCfg s5 (by rw [hvill5, hvill4, hvill3]) (by rw [hvt5, hvt4, hvt3]) (by rw [hvl5, hvl4, hvl3']; omega)
+      obtain ⟨s6, hs6, hp6', hcd6', hm6', hco6, hr6, hv6s, hvl6, hvt6, hvill6⟩ :=
+        dot_mk_vreg (step_VMUL_VV_unmasked s5 3#5 1#5 2#5 (by rw [hcd5, hp5]; exact hc13) hcfg5)
+      have hp6 : s6.pc = CODE_BASE + 56#64 := by rw [hp6', hp5]; rfl
+      have hcd6 : s6.code = loadWords CODE_BASE rvvDotProg := by rw [hcd6', hcd5]
+      have hcfg6 : extIsConfiguredE64M1 s6 = true := dot_isCfg s6 (by rw [hvill6, hvill5, hvill4, hvill3]) (by rw [hvt6, hvt5, hvt4, hvt3]) (by rw [hvl6, hvl5, hvl4, hvl3']; omega)
+      obtain ⟨s7, hs7, hp7', hcd7', hm7', hco7, hr7, hv7s, _, _, _⟩ :=
+        dot_mk_vreg (step_VADD_VV_unmasked s6 4#5 4#5 3#5 (by rw [hcd6, hp6]; exact hc14) hcfg6)
+      have hp7 : s7.pc = CODE_BASE + 60#64 := by rw [hp7', hp6]; rfl
+      have hcd7 : s7.code = loadWords CODE_BASE rvvDotProg := by rw [hcd7', hcd6]
+      have hs7_x11 : s7.getReg .x11 = BitVec.ofNat 64 rem := by simp [hr7, hr6, hr5, hr4, hr3, hx11_2]
+      have hs7_x5 : s7.getReg .x5 = BitVec.ofNat 64 vlNow := by simp [hr7, hr6, hr5, hr4, hr3, hvlNow_eq]
+      obtain ⟨s8, hs8, hp8', hcd8', hm8', hco8, hr8, hv8s, _, _, _⟩ :=
+        dot_mk_reg (by decide) (step_SUB s7 .x11 .x11 .x5 (by rw [hcd7, hp7]; exact hc15))
+      have hp8 : s8.pc = CODE_BASE + 64#64 := by rw [hp8', hp7]; rfl
+      have hcd8 : s8.code = loadWords CODE_BASE rvvDotProg := by rw [hcd8', hcd7]
+      have hs8_x11 : s8.getReg .x11 = BitVec.ofNat 64 (rem - vlNow) := by
+        rw [hr8]; simp only [↓reduceIte, hs7_x11, hs7_x5]
+        exact dot_bv64_sub rem vlNow (Nat.min_le_left _ _) (by omega)
+      obtain ⟨s9, hs9, hp9', hcd9', hm9', hco9, hr9, hv9s, _, _, _⟩ :=
+        dot_mk_pc (step_BNE s8 .x11 .x0 (BitVec.ofNat 13 (8192 - 32)) (by rw [hcd8, hp8]; exact hc16)
+          (by decide) (fun _ => by rw [hp8]; rfl))
+      have hrun9 : stepN 9 s = some s9 := by
+        rw [stepN_cons 8 s s1 hs1, stepN_cons 7 s1 s2 hs2, stepN_cons 6 s2 s3 hs3,
+            stepN_cons 5 s3 s4 hs4, stepN_cons 4 s4 s5 hs5, stepN_cons 3 s5 s6 hs6,
+            stepN_cons 2 s6 s7 hs7, stepN_cons 1 s7 s8 hs8, stepN_cons 0 s8 s9 hs9, stepN_zero]
+      have hcost9 : s9.cost = s.cost + { alu := 5, mem := 2, branch := 1, mulDiv := 1 } := by
+        rw [hco9, hco8, hco7, hco6, hco5, hco4, hco3, hco2, hco1]
+        simp only [CostVec.add_assoc]; rfl
+      have hs6_v4 : s6.getVReg 4#5 = (acc0, acc1) := by
+        rw [hv6s 4#5]; simp only [show (4#5 : BitVec 5) ≠ 3#5 by decide, ↓reduceIte]
+        rw [hv5s 4#5]; simp only [show (4#5 : BitVec 5) ≠ 2#5 by decide, ↓reduceIte]
+        rw [hv4s 4#5]; simp only [show (4#5 : BitVec 5) ≠ 1#5 by decide, ↓reduceIte]
+        rw [hv3 4#5, hv2 4#5, hv1 4#5, hv4]
+      have hv1_0 : (s5.getVReg 1#5).1 = a.getD k 0#64 := by
+        rw [hv5s 1#5]; simp only [show (1#5 : BitVec 5) ≠ 2#5 by decide, ↓reduceIte]
+        rw [hv4s 1#5]; simp only [↓reduceIte, hvl3', show 0 < vlNow by omega, hsm3, hx10_3]
+        exact dot_read_a a b k hk_lt hbound
+      have hv2_0 : (s5.getVReg 2#5).1 = b.getD k 0#64 := by
+        rw [hv5s 2#5]; simp only [↓reduceIte, hvl4, hvl3', show 0 < vlNow by omega, hm4', hsm3, hx7_4]
+        exact dot_read_b a b k hlen hk_lt hbound
+      have hv3_0 : (s6.getVReg 3#5).1 = a.getD k 0#64 * b.getD k 0#64 := by
+        rw [hv6s 3#5]; simp only [↓reduceIte, hvl5, hvl4, hvl3', show 0 < vlNow by omega, hv1_0, hv2_0]
+      have hv4_lane0 : (s9.getVReg 4#5).1 = acc0 + a.getD k 0#64 * b.getD k 0#64 := by
+        rw [hv9s 4#5, hv8s 4#5, hv7s 4#5]
+        simp only [↓reduceIte, hvl6, hvl5, hvl4, hvl3', show 0 < vlNow by omega, hs6_v4, hv3_0]
+      cases chunks' with
+      | zero =>
+        have hrem_sub : rem - vlNow = 0 := by omega
+        have hne_f : (s8.getReg .x11 != s8.getReg .x0) = false := by rw [hs8_x11, hrem_sub]; rfl
+        have hpc_exit : s9.pc = CODE_BASE + 68#64 := by
+          rw [hp9', hne_f]; simp only [Bool.false_eq_true, ↓reduceIte, hp8]; rfl
+        by_cases hrem1_eq : rem = 1
+        · have hvl_eq1 : vlNow = 1 := by omega
+          have hv4_lane1 : (s9.getVReg 4#5).2 = acc1 := by
+            rw [hv9s 4#5, hv8s 4#5, hv7s 4#5]
+            simp only [↓reduceIte, hvl6, hvl5, hvl4, hvl3', hvl_eq1, Nat.lt_irrefl, hs6_v4]
+          refine ⟨9, s9, acc0 + a.getD k 0#64 * b.getD k 0#64, acc1, hrun9, hpc_exit,
+            by rw [hcd9', hcd8],
+            by simp [hr9, hr8, hr7, hr6, hr5, hr4, hr3, hr2, hr1, hx1],
+            Prod.ext hv4_lane0 hv4_lane1, ?_, by rw [hcost9]; exact CostVec.le_refl _⟩
+          rw [hrem1_eq]; simp only [dotProductAux]; exact dot_bv_add3 acc0 acc1 _
+        · have hrem_eq2 : rem = 2 := by omega
+          have hvl_eq2 : vlNow = 2 := by omega
+          have hk1_lt : k + 1 < a.length := by omega
+          have hv1_1 : (s5.getVReg 1#5).2 = a.getD (k + 1) 0#64 := by
+            rw [hv5s 1#5]; simp only [show (1#5 : BitVec 5) ≠ 2#5 by decide, ↓reduceIte]
+            rw [hv4s 1#5]; simp only [↓reduceIte, hvl3', hvl_eq2, show 1 < 2 by decide, hsm3, hx10_3]
+            rw [dot_ptr_add8 k (by omega)]; exact dot_read_a a b (k + 1) hk1_lt hbound
+          have hv2_1 : (s5.getVReg 2#5).2 = b.getD (k + 1) 0#64 := by
+            rw [hv5s 2#5]; simp only [↓reduceIte, hvl4, hvl3', hvl_eq2, show 1 < 2 by decide, hm4', hsm3, hx7_4]
+            rw [dot_ptr_add8 (a.length + k) (by omega), show a.length + k + 1 = a.length + (k + 1) by omega]
+            exact dot_read_b a b (k + 1) hlen hk1_lt hbound
+          have hv3_1 : (s6.getVReg 3#5).2 = a.getD (k + 1) 0#64 * b.getD (k + 1) 0#64 := by
+            rw [hv6s 3#5]; simp only [↓reduceIte, hvl5, hvl4, hvl3', hvl_eq2, show 1 < 2 by decide, hv1_1, hv2_1]
+          have hv4_lane1 : (s9.getVReg 4#5).2 = acc1 + a.getD (k + 1) 0#64 * b.getD (k + 1) 0#64 := by
+            rw [hv9s 4#5, hv8s 4#5, hv7s 4#5]
+            simp only [↓reduceIte, hvl6, hvl5, hvl4, hvl3', hvl_eq2, show 1 < 2 by decide, hs6_v4, hv3_1]
+          refine ⟨9, s9, acc0 + a.getD k 0#64 * b.getD k 0#64, acc1 + a.getD (k + 1) 0#64 * b.getD (k + 1) 0#64,
+            hrun9, hpc_exit, by rw [hcd9', hcd8],
+            by simp [hr9, hr8, hr7, hr6, hr5, hr4, hr3, hr2, hr1, hx1],
+            Prod.ext hv4_lane0 hv4_lane1, ?_, by rw [hcost9]; exact CostVec.le_refl _⟩
+          rw [hrem_eq2]; simp only [dotProductAux]; exact dot_bv_add4 acc0 acc1 _ _
+      | succ chunks'' =>
+        have hvl_eq2 : vlNow = 2 := by omega
+        have hk1_lt : k + 1 < a.length := by omega
+        have hv1_1 : (s5.getVReg 1#5).2 = a.getD (k + 1) 0#64 := by
+          rw [hv5s 1#5]; simp only [show (1#5 : BitVec 5) ≠ 2#5 by decide, ↓reduceIte]
+          rw [hv4s 1#5]; simp only [↓reduceIte, hvl3', hvl_eq2, show 1 < 2 by decide, hsm3, hx10_3]
+          rw [dot_ptr_add8 k (by omega)]; exact dot_read_a a b (k + 1) hk1_lt hbound
+        have hv2_1 : (s5.getVReg 2#5).2 = b.getD (k + 1) 0#64 := by
+          rw [hv5s 2#5]; simp only [↓reduceIte, hvl4, hvl3', hvl_eq2, show 1 < 2 by decide, hm4', hsm3, hx7_4]
+          rw [dot_ptr_add8 (a.length + k) (by omega), show a.length + k + 1 = a.length + (k + 1) by omega]
+          exact dot_read_b a b (k + 1) hlen hk1_lt hbound
+        have hv3_1 : (s6.getVReg 3#5).2 = a.getD (k + 1) 0#64 * b.getD (k + 1) 0#64 := by
+          rw [hv6s 3#5]; simp only [↓reduceIte, hvl5, hvl4, hvl3', hvl_eq2, show 1 < 2 by decide, hv1_1, hv2_1]
+        have hv4_lane1 : (s9.getVReg 4#5).2 = acc1 + a.getD (k + 1) 0#64 * b.getD (k + 1) 0#64 := by
+          rw [hv9s 4#5, hv8s 4#5, hv7s 4#5]
+          simp only [↓reduceIte, hvl6, hvl5, hvl4, hvl3', hvl_eq2, show 1 < 2 by decide, hs6_v4, hv3_1]
+        have hne_t : (s8.getReg .x11 != s8.getReg .x0) = true := by
+          rw [hs8_x11, MachineState.getReg_x0, bne_iff_ne]
+          intro hz
+          have hn := congrArg BitVec.toNat hz
+          rw [dot_bv64_toNat_lt (rem - vlNow) (by omega)] at hn
+          have h0 : (0#64 : Word).toNat = 0 := rfl
+          omega
+        have hpc_loop : s9.pc = CODE_BASE + 32#64 := by
+          rw [hp9', hne_t]; simp only [↓reduceIte, hp8]; rfl
+        obtain ⟨str, se, r0, r1, hrr, hpe, hce, hx1e, hv4e, hsum_e, hcoe⟩ :=
+          ih s9 (k + 2) (rem - 2) (acc0 + a.getD k 0#64 * b.getD k 0#64) (acc1 + a.getD (k + 1) 0#64 * b.getD (k + 1) 0#64)
+            (by omega) (by omega) (by omega) (by omega)
+            (by rw [hcd9', hcd8])
+            (by rw [hm9', hm8', hm7', hm6', hm5', hm4', hsm3])
+            hpc_loop
+            (by simp [hr9, hr8, hr7, hr6, hr5, hr4, hr3, hr2, hr1, hx1])
+            (by simp only [hr9, hr8, hr7, hr6, hr5, hr4, hr3, hr2, reduceCtorEq, ↓reduceIte, hx10_1, Nat.add_sub_cancel])
+            (by simp only [hr9, hr8, hr7, hr6, hr5, hr4, hr3, reduceCtorEq, ↓reduceIte, hx7_2, Nat.add_sub_cancel])
+            (by rw [hr9, hs8_x11, hvl_eq2])
+            (Prod.ext hv4_lane0 hv4_lane1)
+        refine ⟨9 + str, se, r0, r1, stepN_trans hrun9 hrr, hpe, hce, hx1e, hv4e, ?_, ?_⟩
+        · rw [hsum_e, dot_bv_add4 acc0 acc1 _ _]
+          have hrem_split : rem = (rem - 2) + 2 := by omega
+          conv => rhs; rw [hrem_split]
+          rfl
+        · rw [hcost9] at hcoe
+          obtain ⟨ha, hm, hb, hd⟩ := hcoe
+          refine ⟨?_, ?_, ?_, ?_⟩ <;> simp at ha hm hb hd ⊢ <;> omega
+  -- Prologue & first chunk (w0..w7)
+  let s0 := initDotKernelState rvvDotProg a b
+  have hs0_fetch : s0.code s0.pc = some (encode (.SLLI .x6 .x11 3#6)) := by
+    simpa [s0, initDotKernelState] using hc0
+  obtain ⟨p1, hp0, hp1', hcd1', hm1', hco1, hr1, _, _, _, _⟩ :=
+    dot_mk_reg (by decide) (step_SLLI s0 .x6 .x11 3#6 hs0_fetch)
+  have hp1 : p1.pc = CODE_BASE + 4#64 := by rw [hp1']; rfl
+  have hcd1 : p1.code = loadWords CODE_BASE rvvDotProg := by rw [hcd1']; rfl
+  obtain ⟨p2, hp1s, hp2', hcd2', hm2', hco2, hr2, _, _, _, _⟩ :=
+    dot_mk_reg (by decide) (step_ADD p1 .x7 .x10 .x6 (by rw [hcd1, hp1]; exact hc1))
+  have hp2 : p2.pc = CODE_BASE + 8#64 := by rw [hp2', hp1]; rfl
+  have hcd2 : p2.code = loadWords CODE_BASE rvvDotProg := by rw [hcd2', hcd1]
+  have hp2_x11 : p2.getReg .x11 = BitVec.ofNat 64 a.length := by
+    simp only [hr2, hr1, reduceCtorEq, ↓reduceIte]; rfl
+  have hp2_x10 : p2.getReg .x10 = IN_BASE + BitVec.ofNat 64 (8 * 0) := by
+    simp only [hr2, hr1, reduceCtorEq, ↓reduceIte]; rfl
+  have hp2_x7 : p2.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 * (a.length + 0)) := by
+    simp only [hr2, hr1, reduceCtorEq, ↓reduceIte, Nat.add_zero]
+    change IN_BASE + BitVec.ofNat 64 a.length <<< 3 = IN_BASE + BitVec.ofNat 64 (8 * a.length)
+    exact congrArg (IN_BASE + ·) (dot_sll3_mul8 a.length (by omega))
+  let vl0 : Nat := min a.length 2
+  have hvl0_eq : min (p2.getReg .x11).toNat 2 = vl0 := by
+    rw [hp2_x11, dot_bv64_toNat_lt a.length (by omega)]
+  obtain ⟨p3, hp2s, hp3', hcd3', hm3', hco3, hr3, _, hvl3, hvt3, hvill3⟩ :=
+    dot_mk_vsetvli (by decide)
+      (step_VSETVLI_rs1 p2 .x5 .x11 VTYPEI_E64_M1_TUMU (by rw [hcd2, hp2]; exact hc2) rfl (by decide))
+  have hp3 : p3.pc = CODE_BASE + 12#64 := by rw [hp3', hp2]; rfl
+  have hcd3 : p3.code = loadWords CODE_BASE rvvDotProg := by rw [hcd3', hcd2]
+  have hvl3' : p3.vl = vl0 := by rw [hvl3, hvl0_eq]
+  have hcfg3 : extIsConfiguredE64M1 p3 = true := dot_isCfg p3 hvill3 hvt3 (by rw [hvl3']; omega)
+  have hp3_x10 : p3.getReg .x10 = IN_BASE + BitVec.ofNat 64 (8 * 0) := by simp [hr3, hp2_x10]
+  have hp3_x7 : p3.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 * (a.length + 0)) := by simp [hr3, hp2_x7]
+  have hsm3 : p3.mem = initMemWords IN_BASE (a ++ b) := by rw [hm3', hm2', hm1']; rfl
+  obtain ⟨p4, hp3s, hp4', hcd4', hm4', hco4, hr4, hv4, hvl4, hvt4, hvill4⟩ :=
+    dot_mk_vreg (step_VLE64_unmasked p3 1#5 .x10 (by rw [hcd3, hp3]; exact hc3) hcfg3
+      (fun _ => by rw [hp3_x10]; exact dot_ptr_valid 0 (by omega))
+      (fun h1lt => by rw [hvl3'] at h1lt; rw [hp3_x10, dot_ptr_add8 0 (by omega)]; exact dot_ptr_valid 1 (by omega)))
+  have hp4 : p4.pc = CODE_BASE + 16#64 := by rw [hp4', hp3]; rfl
+  have hcd4 : p4.code = loadWords CODE_BASE rvvDotProg := by rw [hcd4', hcd3]
+  have hcfg4 : extIsConfiguredE64M1 p4 = true := dot_isCfg p4 (by rw [hvill4, hvill3]) (by rw [hvt4, hvt3]) (by rw [hvl4, hvl3']; omega)
+  have hp4_x7 : p4.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 * (a.length + 0)) := by rw [hr4, hp3_x7]
+  obtain ⟨p5, hp4s, hp5', hcd5', hm5', hco5, hr5, hv5, hvl5, hvt5, hvill5⟩ :=
+    dot_mk_vreg (step_VLE64_unmasked p4 2#5 .x7 (by rw [hcd4, hp4]; exact hc4) hcfg4
+      (fun _ => by rw [hp4_x7]; exact dot_ptr_valid (a.length + 0) (by omega))
+      (fun h1lt => by rw [hvl4, hvl3'] at h1lt; rw [hp4_x7, dot_ptr_add8 (a.length + 0) (by omega)]; exact dot_ptr_valid (a.length + 1) (by omega)))
+  have hp5 : p5.pc = CODE_BASE + 20#64 := by rw [hp5', hp4]; rfl
+  have hcd5 : p5.code = loadWords CODE_BASE rvvDotProg := by rw [hcd5', hcd4]
+  have hcfg5 : extIsConfiguredE64M1 p5 = true := dot_isCfg p5 (by rw [hvill5, hvill4, hvill3]) (by rw [hvt5, hvt4, hvt3]) (by rw [hvl5, hvl4, hvl3']; omega)
+  obtain ⟨p6, hp5s, hp6', hcd6', hm6', hco6, hr6, hv6, hvl6, hvt6, hvill6⟩ :=
+    dot_mk_vreg (step_VMUL_VV_unmasked p5 4#5 1#5 2#5 (by rw [hcd5, hp5]; exact hc5) hcfg5)
+  have hp6 : p6.pc = CODE_BASE + 24#64 := by rw [hp6', hp5]; rfl
+  have hcd6 : p6.code = loadWords CODE_BASE rvvDotProg := by rw [hcd6', hcd5]
+  have hp6_x11 : p6.getReg .x11 = BitVec.ofNat 64 a.length := by simp [hr6, hr5, hr4, hr3, hp2_x11]
+  have hp6_x5 : p6.getReg .x5 = BitVec.ofNat 64 vl0 := by simp [hr6, hr5, hr4, hr3, hvl0_eq]
+  obtain ⟨p7, hp6s, hp7', hcd7', hm7', hco7, hr7, hv7, hvl7, hvt7, hvill7⟩ :=
+    dot_mk_reg (by decide) (step_SUB p6 .x11 .x11 .x5 (by rw [hcd6, hp6]; exact hc6))
+  have hp7 : p7.pc = CODE_BASE + 28#64 := by rw [hp7', hp6]; rfl
+  have hcd7 : p7.code = loadWords CODE_BASE rvvDotProg := by rw [hcd7', hcd6]
+  have hp7_x11 : p7.getReg .x11 = BitVec.ofNat 64 (a.length - vl0) := by
+    rw [hr7]; simp only [↓reduceIte, hp6_x11, hp6_x5]
+    exact dot_bv64_sub a.length vl0 (Nat.min_le_left _ _) (by omega)
+  obtain ⟨p8, hp7s, hp8', hcd8', hm8', hco8, hr8, hv8, hvl8, hvt8, hvill8⟩ :=
+    dot_mk_pc (step_BEQ p7 .x11 .x0 44#13 (by rw [hcd7, hp7]; exact hc7) (by decide) (fun _ => by rw [hp7]; rfl))
+  have hrun_pro : stepN 8 s0 = some p8 := by
+    rw [stepN_cons 7 s0 p1 hp0, stepN_cons 6 p1 p2 hp1s, stepN_cons 5 p2 p3 hp2s,
+        stepN_cons 4 p3 p4 hp3s, stepN_cons 3 p4 p5 hp4s, stepN_cons 2 p5 p6 hp5s,
+        stepN_cons 1 p6 p7 hp6s, stepN_cons 0 p7 p8 hp7s, stepN_zero]
+  have hp8_cost : p8.cost = { alu := 4, mem := 2, branch := 1, mulDiv := 1 } := by
+    rw [hco8, hco7, hco6, hco5, hco4, hco3, hco2, hco1]; rfl
+  have hp8_x1 : p8.getReg .x1 = HALT_ADDR := by
+    simp only [hr8, hr7, hr6, hr5, hr4, hr3, hr2, hr1, reduceCtorEq, ↓reduceIte]; rfl
+  have hp5_v1_0 : (p5.getVReg 1#5).1 = a.getD 0 0#64 := by
+    rw [hv5 1#5]; simp only [show (1#5 : BitVec 5) ≠ 2#5 by decide, ↓reduceIte]
+    rw [hv4 1#5]; simp only [↓reduceIte, hvl3', show 0 < vl0 by omega, hsm3, hp3_x10]
+    exact dot_read_a a b 0 (by omega) hbound
+  have hp5_v2_0 : (p5.getVReg 2#5).1 = b.getD 0 0#64 := by
+    rw [hv5 2#5]; simp only [↓reduceIte, hvl4, hvl3', show 0 < vl0 by omega, hm4', hsm3, hp4_x7]
+    exact dot_read_b a b 0 hlen (by omega) hbound
+  have hp8_v4_0 : (p8.getVReg 4#5).1 = a.getD 0 0#64 * b.getD 0 0#64 := by
+    rw [hv8 4#5, hv7 4#5, hv6 4#5]
+    simp only [↓reduceIte, hvl5, hvl4, hvl3', show 0 < vl0 by omega, hp5_v1_0, hp5_v2_0]
+  by_cases hle2 : a.length ≤ 2
+  · have hsub0 : a.length - vl0 = 0 := by omega
+    have heq0 : (p7.getReg .x11 == p7.getReg .x0) = true := by rw [hp7_x11, hsub0]; rfl
+    have hp8_pc : p8.pc = CODE_BASE + 72#64 := by rw [hp8', heq0]; simp only [↓reduceIte, hp7]; rfl
+    have hp8_vl : p8.vl = vl0 := by rw [hvl8, hvl7, hvl6, hvl5, hvl4, hvl3']
+    obtain ⟨sf, hre, hpf, hx10f, hcf⟩ := hepi p8 (p8.getVReg 4#5).1 (p8.getVReg 4#5).2
+      (by rw [hcd8', hcd7]) hp8_pc hp8_x1
+      (by rw [hvill8, hvill7, hvill6, hvill5, hvill4, hvill3])
+      (by rw [hvt8, hvt7, hvt6, hvt5, hvt4, hvt3])
+      (by rw [hp8_vl]; omega) (by rw [hp8_vl]; omega) rfl
+    refine ⟨8 + 4, sf, stepN_trans hrun_pro hre, hpf, ?_, ?_⟩
+    · rw [hx10f, hp8_vl, hp8_v4_0, ← dotProductAux_eq_dotProductList a b hlen]
+      by_cases h1 : a.length = 1
+      · have hvl1 : vl0 = 1 := by omega
+        simp only [hvl1, ↓reduceIte, h1, dotProductAux, BitVec.zero_add]
+      · have h2 : a.length = 2 := by omega
+        have hvl2 : vl0 = 2 := by omega
+        have hp5_v1_1 : (p5.getVReg 1#5).2 = a.getD 1 0#64 := by
+          rw [hv5 1#5]; simp only [show (1#5 : BitVec 5) ≠ 2#5 by decide, ↓reduceIte]
+          rw [hv4 1#5]; simp only [↓reduceIte, hvl3', hvl2, show 1 < 2 by decide, hsm3, hp3_x10]
+          rw [dot_ptr_add8 0 (by omega)]; exact dot_read_a a b 1 (by omega) hbound
+        have hp5_v2_1 : (p5.getVReg 2#5).2 = b.getD 1 0#64 := by
+          rw [hv5 2#5]; simp only [↓reduceIte, hvl4, hvl3', hvl2, show 1 < 2 by decide, hm4', hsm3, hp4_x7]
+          rw [dot_ptr_add8 (a.length + 0) (by omega), Nat.add_zero]
+          exact dot_read_b a b 1 hlen (by omega) hbound
+        have hp8_v4_1 : (p8.getVReg 4#5).2 = a.getD 1 0#64 * b.getD 1 0#64 := by
+          rw [hv8 4#5, hv7 4#5, hv6 4#5]
+          simp only [↓reduceIte, hvl5, hvl4, hvl3', hvl2, show 1 < 2 by decide, hp5_v1_1, hp5_v2_1]
+        simp only [hvl2, show (2 : Nat) ≠ 1 by decide, ↓reduceIte, hp8_v4_1, h2, dotProductAux, BitVec.zero_add]
+    · rw [hcf, hp8_cost]
+      refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [hle2] <;> omega
+  · have hvl2 : vl0 = 2 := by omega
+    have hp5_v1_1 : (p5.getVReg 1#5).2 = a.getD 1 0#64 := by
+      rw [hv5 1#5]; simp only [show (1#5 : BitVec 5) ≠ 2#5 by decide, ↓reduceIte]
+      rw [hv4 1#5]; simp only [↓reduceIte, hvl3', hvl2, show 1 < 2 by decide, hsm3, hp3_x10]
+      rw [dot_ptr_add8 0 (by omega)]; exact dot_read_a a b 1 (by omega) hbound
+    have hp5_v2_1 : (p5.getVReg 2#5).2 = b.getD 1 0#64 := by
+      rw [hv5 2#5]; simp only [↓reduceIte, hvl4, hvl3', hvl2, show 1 < 2 by decide, hm4', hsm3, hp4_x7]
+      rw [dot_ptr_add8 (a.length + 0) (by omega), Nat.add_zero]
+      exact dot_read_b a b 1 hlen (by omega) hbound
+    have hp8_v4_1 : (p8.getVReg 4#5).2 = a.getD 1 0#64 * b.getD 1 0#64 := by
+      rw [hv8 4#5, hv7 4#5, hv6 4#5]
+      simp only [↓reduceIte, hvl5, hvl4, hvl3', hvl2, show 1 < 2 by decide, hp5_v1_1, hp5_v2_1]
+    have heq_f : (p7.getReg .x11 == p7.getReg .x0) = false := by
+      rw [hp7_x11, hvl2, MachineState.getReg_x0]
+      apply beq_false_of_ne; intro hz
+      have hn := congrArg BitVec.toNat hz
+      rw [dot_bv64_toNat_lt (a.length - 2) (by omega)] at hn
+      have h0 : (0#64 : Word).toNat = 0 := rfl
+      omega
+    have hp8_pc : p8.pc = CODE_BASE + 32#64 := by rw [hp8', heq_f]; simp only [Bool.false_eq_true, ↓reduceIte, hp7]; rfl
+    let chunks := (a.length - 2 + 1) / 2
+    obtain ⟨stl, sd, r0, r1, hrl, hpd, hcd, hx1d, hv4d, hsum_d, hcod⟩ :=
+      hloop chunks p8 2 (a.length - 2) (a.getD 0 0#64 * b.getD 0 0#64) (a.getD 1 0#64 * b.getD 1 0#64)
+        (Nat.le_refl 2) (by omega) (by omega) rfl
+        (by rw [hcd8', hcd7])
+        (by rw [hm8', hm7', hm6', hm5', hm4', hsm3])
+        hp8_pc hp8_x1
+        (by simp only [hr8, hr7, hr6, hr5, hr4, hr3, reduceCtorEq, ↓reduceIte, hp2_x10])
+        (by simp only [hr8, hr7, hr6, hr5, hr4, hr3, reduceCtorEq, ↓reduceIte, hp2_x7])
+        (by rw [hr8, hp7_x11, hvl2])
+        (Prod.ext hp8_v4_0 hp8_v4_1)
+    obtain ⟨sv, hsv, hsv_pc', hsv_cd', _, hsv_c, hsv_r, hsv_v, hsv_vl, hsv_vt, hsv_vill⟩ :=
+      dot_mk_vsetvli (by decide)
+        (step_VSETVLI_vlmax sd .x5 VTYPEI_E64_M1_TUMU (by rw [hcd, hpd]; exact hc17) rfl (by decide))
+    have hsv_pc : sv.pc = CODE_BASE + 72#64 := by rw [hsv_pc', hpd]; rfl
+    obtain ⟨sf, hre, hpf, hx10f, hcf⟩ := hepi sv r0 r1
+      (by rw [hsv_cd', hcd]) hsv_pc (by simp [hsv_r, hx1d]) hsv_vill hsv_vt
+      (by rw [hsv_vl]; decide) (by rw [hsv_vl]; decide) (by rw [hsv_v 4#5, hv4d])
+    refine ⟨(8 + stl) + 1 + 4, sf,
+      stepN_trans (stepN_trans (stepN_trans hrun_pro hrl) (by rw [stepN_cons 0 sd sv hsv, stepN_zero])) hre,
+      hpf, ?_, ?_⟩
+    · rw [hx10f, hsv_vl]; simp only [show (2 : Nat) ≠ 1 by decide, ↓reduceIte, hsum_d]
+      rw [← dotProductAux_eq_dotProductList a b hlen]
+      have hlen_split : a.length = (a.length - 2) + 2 := by omega
+      conv => rhs; rw [hlen_split]
+      simp only [dotProductAux, BitVec.zero_add]
+    · rw [hcf, hsv_c]; rw [hp8_cost] at hcod; obtain ⟨ha, hm, hb, hd⟩ := hcod
+      refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [hle2, chunks] at ha hm hb hd ⊢ <;> omega
+
+/-- Flagship real encoded-kernel dominance theorem (closes Audit-B #16):
+    Comparing actual `Wrela.Isa.Rv64.stepN` execution of the encoded RVV 1.0 `dot_product`
+    binary (`rvvDotProg`, including `vsetvli`, pointer increments, loop branches, `vredsum.vs`,
+    and `vmv.x.s`) against the encoded scalar RV64IM `dot_product` binary (`scalarDotProg`) on
+    ANY equal-length input arrays `a, b` (`1 ≤ n ≤ 512`):
+    1. Both binaries halt at `HALT_ADDR` and compute the exact same `dotProductList a b` in `x10`.
+    2. The RVV 1.0 binary strictly dominates the scalar RV64IM binary on ALL 4 hardware cost axes
+       (`sVec.cost.le sScal.cost ∧ sVec.cost.total < sScal.cost.total`). -/
+theorem rvvDotProg_dominates_scalarDotProg
+    (a b : List Word)
+    (hlen : a.length = b.length)
+    (hpos : 1 ≤ a.length)
+    (hbound : a.length + b.length ≤ 1024) :
+    ∃ (stepsVec stepsScal : Nat) (sVec sScal : MachineState),
+      stepN stepsVec (initDotKernelState rvvDotProg a b) = some sVec ∧
+      stepN stepsScal (initDotKernelState scalarDotProg a b) = some sScal ∧
+      sVec.pc = HALT_ADDR ∧
+      sScal.pc = HALT_ADDR ∧
+      sVec.getReg .x10 = dotProductList a b ∧
+      sScal.getReg .x10 = dotProductList a b ∧
+      sVec.cost.le sScal.cost ∧
+      sVec.cost.total < sScal.cost.total := by
+  obtain ⟨stepsVec, sVec, hrunV, hpcV, hx10V, hcostV⟩ := rvvDotProg_exec a b hlen hpos hbound
+  obtain ⟨sScal, hrunS, hpcS, hx10S, hcostS⟩ := scalarDotProg_exec a b hlen hpos hbound
+  obtain ⟨haV, hmV, hbV, hdV⟩ := hcostV
+  refine ⟨stepsVec, 8 * a.length + 5, sVec, sScal, hrunV, hrunS, hpcV, hpcS, hx10V, hx10S, ?_, ?_⟩
+  · rw [hcostS]
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> dsimp only at haV hmV hbV hdV ⊢ <;> split at haV <;> omega
+  · rw [hcostS]
+    simp only [CostVec.total]
+    dsimp only at haV hmV hbV hdV
+    split at haV <;> omega
+
 /-! ## Equivalence with Unified `Wrela.Isa.Rv64.step` -/
 
 /-- Embed a `VInstr` into the unified `Rv64.ExtInstr` type. -/
@@ -1307,13 +2211,20 @@ private theorem stripVBase_setMem (s : MachineState) (m : Word → BitVec 8) :
     stripVBase (s.setMem m) = (stripVBase s).setMem m := rfl
 
 private theorem stripVBase_addCost (s : MachineState) (c : CostVec) :
-    stripVBase (s.addCost c) = (stripVBase s).addCost c := rfl
+    stripVBase (s.addCost c) = (stripVBase s).addCost c := by
+  simp [stripVBase, MachineState.addCost]
 
 private theorem stripVBase_setVReg (s : MachineState) (idx : BitVec 5) (val : Word × Word) :
     stripVBase (s.setVReg idx val) = stripVBase s := rfl
 
 private theorem stripVBase_setVConfig (s : MachineState) (vt : BitVec 11) (vl : Nat) (vill : Bool) :
     stripVBase (s.setVConfig vt vl vill) = stripVBase s := rfl
+
+private theorem stripVBase_clearLrReservation (s : MachineState) :
+    stripVBase s.clearLrReservation = stripVBase s := rfl
+
+private theorem toVState_clearLrReservation (s : MachineState) :
+    toVState s.clearLrReservation = toVState s := rfl
 
 private theorem toVState_setVReg (s : MachineState) (v : VReg) (l0 l1 : Word) :
     toVState (s.setVReg v.toBitVec5 (l0, l1)) = (toVState s).setVReg v ⟨l0, l1⟩ := by
@@ -1331,7 +2242,9 @@ private theorem toVState_setPC (s : MachineState) (p : Word) :
     toVState (s.setPC p) = (toVState s).setPC p := rfl
 
 private theorem toVState_addCost (s : MachineState) (c : CostVec) :
-    toVState (s.addCost c) = (toVState s).addCost c := rfl
+    toVState (s.addCost c) = (toVState s).addCost c := by
+  unfold toVState VState.addCost
+  simp [stripVBase_addCost]
 
 private theorem extIsConfigured_eq (s : MachineState) :
     extIsConfiguredE64M1 s = (toVState s).isConfiguredE64M1 := rfl
@@ -1349,39 +2262,43 @@ theorem execExt_toExt_toVState (s : MachineState) (i : VInstr) :
   | vsetvli rd rs1 vtypei =>
     unfold VInstr.toExt execExt execV
     dsimp only
-    change (if !isValidVTypeE64M1 vtypei then none else _).map toVState = _
+    have hbody : ∀ (v : Word) (vt : BitVec 11) (newVl : Nat) (vill : Bool),
+        toVState (((s.setReg rd v).setVConfig vt newVl vill).setPC (s.pc + 4#64)) =
+        { toVState s with
+          base  := ((toVState s).base.setReg rd v).setPC ((toVState s).base.pc + 4#64)
+          vtype := vt
+          vl    := newVl
+          vill  := vill } := fun v vt newVl vill => by
+      unfold toVState
+      simp only [stripVBase_setPC, stripVBase_setVConfig, stripVBase_setReg,
+        MachineState.vregs_setPC, MachineState.vregs_setVConfig, MachineState.vregs_setReg,
+        MachineState.vtype_setPC, MachineState.vtype_setVConfig,
+        MachineState.vl_setPC, MachineState.vl_setVConfig,
+        MachineState.vill_setPC, MachineState.vill_setVConfig]
+      rfl
+    have hvt_eq : extIsValidVTypeE64M1 vtypei = isValidVTypeE64M1 vtypei := rfl
+    rw [hvt_eq]
     cases hv : isValidVTypeE64M1 vtypei with
-    | false => rfl
+    | false =>
+      simp only [Bool.not_false, ↓reduceIte, Option.map_some]
+      exact congrArg some (hbody 0#64 0#11 0 true)
     | true =>
       simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      have hbody : ∀ newVl : Nat,
-          toVState (((s.setReg rd (BitVec.ofNat 64 newVl)).setVConfig vtypei newVl false).setPC (s.pc + 4#64)) =
-          { toVState s with
-            base  := ((toVState s).base.setReg rd (BitVec.ofNat 64 newVl)).setPC ((toVState s).base.pc + 4#64)
-            vtype := vtypei
-            vl    := newVl
-            vill  := false } := fun newVl => by
-        unfold toVState
-        simp only [stripVBase_setPC, stripVBase_setVConfig, stripVBase_setReg,
-          MachineState.vregs_setPC, MachineState.vregs_setVConfig, MachineState.vregs_setReg,
-          MachineState.vtype_setPC, MachineState.vtype_setVConfig,
-          MachineState.vl_setPC, MachineState.vl_setVConfig,
-          MachineState.vill_setPC, MachineState.vill_setVConfig]
-        rfl
-      have hopt :
-          (if rs1 ≠ .x0 then some (min (s.getReg rs1).toNat 2)
-           else if rd ≠ .x0 then some 2
-           else if extIsConfiguredE64M1 s = true then some s.vl else none) =
-          (if rs1 ≠ .x0 then some (min ((toVState s).base.getReg rs1).toNat VLMAX_E64_M1)
-           else if rd ≠ .x0 then some VLMAX_E64_M1
-           else if (toVState s).isConfiguredE64M1 = true then some (toVState s).vl else none) := by
-        rw [hgetReg, extIsConfigured_eq]; rfl
-      rw [hopt]
-      cases (if rs1 ≠ .x0 then some (min ((toVState s).base.getReg rs1).toNat VLMAX_E64_M1)
-             else if rd ≠ .x0 then some VLMAX_E64_M1
-             else if (toVState s).isConfiguredE64M1 = true then some (toVState s).vl else none) with
-      | none => rfl
-      | some newVl => exact congrArg some (hbody newVl)
+      by_cases hrs1 : rs1 = .x0
+      · subst hrs1
+        simp only [ne_eq, not_true_eq_false, ↓reduceIte]
+        by_cases hrd : rd = .x0
+        · subst hrd
+          simp only [not_true_eq_false, ↓reduceIte, extIsConfigured_eq]
+          by_cases hcfg : (toVState s).isConfiguredE64M1 = true
+          · simp only [hcfg, ↓reduceIte, Option.map_some]
+            exact congrArg some (hbody _ vtypei s.vl false)
+          · simp only [hcfg]
+            exact congrArg some (hbody 0#64 0#11 0 true)
+        · simp only [hrd, not_false_eq_true, ↓reduceIte, Option.map_some]
+          exact congrArg some (hbody 2#64 vtypei 2 false)
+      · simp only [ne_eq, hrs1, not_false_eq_true, ↓reduceIte, Option.map_some, hgetReg]
+        exact congrArg some (hbody _ vtypei (min (s.getReg rs1).toNat VLMAX_E64_M1) false)
   | vle64 vd rs1 vm =>
     have hvd0 : (vd.toBitVec5 == 0#5) = (vd == .v0) := by cases vd <;> rfl
     unfold VInstr.toExt execExt execV
@@ -1399,7 +2316,8 @@ theorem execExt_toExt_toVState (s : MachineState) (i : VInstr) :
             (toVState s).laneActive vm 1 && !isValidAlignedAddr (s.getReg rs1 + 8#64) 8) with
         | true => rfl
         | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some, toVState_setPC, toVState_setVReg]
+          simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some,
+            toVState_setPC, toVState_setVReg]
           rfl
   | vse64 vs3 rs1 vm =>
     unfold VInstr.toExt execExt execV

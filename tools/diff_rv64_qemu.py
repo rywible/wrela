@@ -312,6 +312,7 @@ def AMOXOR_D(rd: int, rs1: int, rs2: int, aq: int = 0, rl: int = 0) -> int: retu
 def AMOMINU_D(rd: int, rs1: int, rs2: int, aq: int = 0, rl: int = 0) -> int: return _mark("AMOMINU_D", _enc_amo(0x18, aq, rl, rs2, rs1, rd))
 def AMOMAXU_D(rd: int, rs1: int, rs2: int, aq: int = 0, rl: int = 0) -> int: return _mark("AMOMAXU_D", _enc_amo(0x1C, aq, rl, rs2, rs1, rd))
 def FENCE(pred: int = 0xF, succ: int = 0xF) -> int: return _mark("FENCE", ((pred & 0xF) << 24) | ((succ & 0xF) << 20) | 0x0F)
+def FENCE_TSO() -> int: return _mark("FENCE", 0x8330000F)
 def SEED(rd: int) -> int: return _mark("SEED", _enc_i(0x015, 0, 0x1, rd, 0x73))
 
 ECALL = 0x00000073
@@ -330,6 +331,7 @@ class TestCase:
     in_words: List[int] = field(default_factory=list)
     ram_writes: List[Tuple[int, int]] = field(default_factory=list)
     entropy_words: List[int] = field(default_factory=list)
+    seed_opst: List[str] = field(default_factory=list)
     out_count: int = 8
     max_steps: int = 10000
     append_ret: bool = True
@@ -534,6 +536,8 @@ def run_lean(tc: TestCase, runner_bin: Path) -> dict:
         lines.append(f"ram 0x{addr & MASK64:016x} 0x{val & MASK64:016x}")
     if tc.entropy_words:
         lines.append("entropy_words " + " ".join(f"0x{v & MASK64:016x}" for v in tc.entropy_words))
+    if tc.seed_opst:
+        lines.append("seed_opst " + " ".join(tc.seed_opst))
     lines.append(f"out_count {tc.out_count}")
     lines.append(f"max_steps {tc.max_steps}")
     payload = "\n".join(lines) + "\n"
@@ -1584,67 +1588,89 @@ def build_directed_tests() -> List[TestCase]:
         ))
 
     # 12. RVV 1.0 integer subset (10 instructions: VSETVLI, VLE64, VSE64, VADD_VV, VSUB_VV,
-    #     VMUL_VV, VREDSUM_VS, VMV_X_S, VMV_V_X, VMV_V_I) across vl in {0,1,2}, tumu/tama, masked/unmasked
-    for vt_name, vt in [("tumu", VTYPEI_E64_M1_TUMU), ("tama", VTYPEI_E64_M1_TAMA)]:
-        tests.append(TestCase(
-            name=f"directed_rvv_vsetvli_modes_{vt_name}",
-            init_regs={5: 0, 6: 1, 7: 2, 8: 3, 9: 512, 28: NEG1},
-            words=[
-                VSETVLI(10, 5, vt),   # AVL=0 -> vl=0
-                VSETVLI(11, 6, vt),   # AVL=1 -> vl=1
-                VSETVLI(12, 7, vt),   # AVL=2 -> vl=2
-                VSETVLI(13, 8, vt),   # AVL=3 -> vl=2
-                VSETVLI(14, 9, vt),   # AVL=512 -> vl=2
-                VSETVLI(15, 28, vt),  # AVL=UINT64_MAX -> vl=2
-                VSETVLI(16, 6, vt),   # vl=1
-                VSETVLI(0, 0, vt),    # keep vl=1 (rd=x0, rs1=x0)
-                VSETVLI(17, 0, vt),   # VLMAX=2 (rd!=x0, rs1=x0)
-            ],
-            out_count=0,
-            expected_cost=(9, 0, 1, 0),
-        ))
+    #     VMUL_VV, VREDSUM_VS, VMV_X_S, VMV_V_X, VMV_V_I) across vl in {0,1,2}, tu/mu, masked/unmasked,
+    #     plus `vsetvli` `vill = true` on invalid `vtypei` and recovery vs QEMU!
+    vt = VTYPEI_E64_M1_TUMU
+    tests.append(TestCase(
+        name="directed_rvv_vsetvli_modes_tumu",
+        init_regs={5: 0, 6: 1, 7: 2, 8: 3, 9: 512, 28: NEG1},
+        words=[
+            VSETVLI(10, 5, vt),   # AVL=0 -> vl=0
+            VSETVLI(11, 6, vt),   # AVL=1 -> vl=1
+            VSETVLI(12, 7, vt),   # AVL=2 -> vl=2
+            VSETVLI(13, 8, vt),   # AVL=3 -> vl=2
+            VSETVLI(14, 9, vt),   # AVL=512 -> vl=2
+            VSETVLI(15, 28, vt),  # AVL=UINT64_MAX -> vl=2
+            VSETVLI(16, 6, vt),   # vl=1
+            VSETVLI(0, 0, vt),    # keep vl=1 (rd=x0, rs1=x0)
+            VSETVLI(17, 0, vt),   # VLMAX=2 (rd!=x0, rs1=x0)
+        ],
+        out_count=0,
+        expected_cost=(9, 0, 1, 0),
+    ))
 
-        tests.append(TestCase(
-            name=f"directed_rvv_arith_and_mem_{vt_name}",
-            in_words=[
-                0xFFFFFFFFFFFFFFFF, 0x8000000000000001,
-                0x0000000000000005, 0x0000000000000003,
-            ],
-            init_regs={5: IN_BASE, 6: IN_BASE + 16, 7: OUT_BASE, 8: 2, 9: 1, 28: 0xDEADBEEF12345678},
-            words=[
-                VSETVLI(10, 8, vt),          # vl=2
-                VLE64(1, 5, 1),              # v1 = a[0..2)
-                VLE64(2, 6, 1),              # v2 = b[0..2)
-                VADD_VV(3, 1, 2, 1),         # v3 = v1 + v2
-                VSUB_VV(4, 1, 2, 1),         # v4 = v1 - v2
-                VMUL_VV(5, 1, 2, 1),         # v5 = v1 * v2
-                VSE64(3, 7, 1),              # out[0..1] = v3
-                ADDI(7, 7, 16),
-                VSE64(4, 7, 1),              # out[2..3] = v4
-                ADDI(7, 7, 16),
-                VSE64(5, 7, 1),              # out[4..5] = v5
-                # Tail-undisturbed vl=1 test + vmv.v.x / vmv.v.i / vmv.x.s
-                VMV_V_X(6, 28),              # v6 = (0xdeadbeef12345678, 0xdeadbeef12345678)
-                VSETVLI(11, 9, vt),          # vl=1
-                VMV_V_I(6, -1),              # v6[0] = -1, v6[1] undisturbed!
-                VADD_VV(6, 6, 2, 1),         # v6[0] = -1 + 5 = 4, v6[1] undisturbed!
-                VMV_X_S(12, 6),              # x12 = 4
-                VSETVLI(13, 8, vt),          # vl=2
-                ADDI(7, 7, 16),
-                VSE64(6, 7, 1),              # out[6..7] = (4, 0xdeadbeef12345678)
-                # vmv.x.s with vl=0
-                VSETVLI(14, 0, vt),          # vl=2
-                ADDI(29, 0, 0),
-                VSETVLI(15, 29, vt),         # vl=0
-                VMV_X_S(16, 5),              # x16 = v5[0] even when vl=0!
-                VMV_V_I(6, -16),             # vl=0 -> no-op
-                VMV_V_X(6, 28),              # vl=0 -> no-op
-                VLE64(6, 5, 1),              # vl=0 -> no-op
-                VSE64(6, 7, 1),              # vl=0 -> no-op
-            ],
-            out_count=8,
-            expected_cost=(18, 8, 1, 1),
-        ))
+    tests.append(TestCase(
+        name="directed_rvv_vsetvli_vill_and_recovery",
+        init_regs={
+            5: 2,
+            11: 0xDEADBEEF12345678,
+            12: 0xCAFEBABE87654321,
+            13: 0x0123456789ABCDEF,
+        },
+        words=[
+            VSETVLI(10, 5, vt),                # valid e64,m1,tu,mu -> x10=2, vill=false
+            VSETVLI(11, 5, 0x118, track=False), # reserved bit 8 set -> x11:=0, vl:=0, vill:=true (no trap!)
+            VSETVLI(12, 5, 0x020, track=False), # unsupported SEW=128 -> x12:=0, vl:=0, vill:=true (no trap!)
+            VSETVLI(13, 5, 0x01C, track=False), # reserved LMUL=4 -> x13:=0, vl:=0, vill:=true (no trap!)
+            VSETVLI(14, 5, vt),                # recover to valid e64,m1,tu,mu -> x14=2, vill=false
+            VMV_V_I(1, 7),                     # verify vector unit operational again
+            VMV_X_S(15, 1),                    # x15 = 7
+        ],
+        out_count=0,
+        expected_cost=(7, 0, 1, 0),
+    ))
+
+    tests.append(TestCase(
+        name="directed_rvv_arith_and_mem_tumu",
+        in_words=[
+            0xFFFFFFFFFFFFFFFF, 0x8000000000000001,
+            0x0000000000000005, 0x0000000000000003,
+        ],
+        init_regs={5: IN_BASE, 6: IN_BASE + 16, 7: OUT_BASE, 8: 2, 9: 1, 28: 0xDEADBEEF12345678},
+        words=[
+            VSETVLI(10, 8, vt),          # vl=2
+            VLE64(1, 5, 1),              # v1 = a[0..2)
+            VLE64(2, 6, 1),              # v2 = b[0..2)
+            VADD_VV(3, 1, 2, 1),         # v3 = v1 + v2
+            VSUB_VV(4, 1, 2, 1),         # v4 = v1 - v2
+            VMUL_VV(5, 1, 2, 1),         # v5 = v1 * v2
+            VSE64(3, 7, 1),              # out[0..1] = v3
+            ADDI(7, 7, 16),
+            VSE64(4, 7, 1),              # out[2..3] = v4
+            ADDI(7, 7, 16),
+            VSE64(5, 7, 1),              # out[4..5] = v5
+            # Tail-undisturbed vl=1 test + vmv.v.x / vmv.v.i / vmv.x.s
+            VMV_V_X(6, 28),              # v6 = (0xdeadbeef12345678, 0xdeadbeef12345678)
+            VSETVLI(11, 9, vt),          # vl=1
+            VMV_V_I(6, -1),              # v6[0] = -1, v6[1] undisturbed!
+            VADD_VV(6, 6, 2, 1),         # v6[0] = -1 + 5 = 4, v6[1] undisturbed!
+            VMV_X_S(12, 6),              # x12 = 4
+            VSETVLI(13, 8, vt),          # vl=2
+            ADDI(7, 7, 16),
+            VSE64(6, 7, 1),              # out[6..7] = (4, 0xdeadbeef12345678)
+            # vmv.x.s with vl=0
+            VSETVLI(14, 0, vt),          # vl=2
+            ADDI(29, 0, 0),
+            VSETVLI(15, 29, vt),         # vl=0
+            VMV_X_S(16, 5),              # x16 = v5[0] even when vl=0!
+            VMV_V_I(6, -16),             # vl=0 -> no-op
+            VMV_V_X(6, 28),              # vl=0 -> no-op
+            VLE64(6, 5, 1),              # vl=0 -> no-op
+            VSE64(6, 7, 1),              # vl=0 -> no-op
+        ],
+        out_count=8,
+        expected_cost=(18, 8, 1, 1),
+    ))
 
     # Masked RVV 1.0 tests across all 4 two-lane masks (v0 in {0,1,2,3}) and vredsum.vs (vl in {1,2})
     for mask_bits in [0, 1, 2, 3]:
@@ -1692,8 +1718,9 @@ def build_directed_tests() -> List[TestCase]:
                 expected_cost=(19, 6, 1, 1),
             ))
 
-    # 13. RV64A + FENCE + Zkr (11 instructions: LR_D, SC_D, 7 AMO*.D, FENCE, SEED)
-    # LR.D / SC.D success, address mismatch, no-LR failure, SD invalidation, FENCE preservation, double SC
+    # 13. RV64A + FENCE / FENCE.TSO + Zkr (LR_D, SC_D, 7 AMO*.D, FENCE, FENCE.TSO, SEED)
+    # Constrained LR.D + ALU + SC.D success, address mismatch, no-LR failure, SD invalidation,
+    # double SC, FENCE pred/succ flags, and FENCE.TSO (fm=0b1000, pred=rw, succ=rw).
     tests.append(TestCase(
         name="directed_rv64a_lr_sc_fence",
         init_regs={
@@ -1707,9 +1734,9 @@ def build_directed_tests() -> List[TestCase]:
         words=[
             # 1) SC without prior LR -> fails (x10 = 1), RAM unchanged
             SC_D(10, 5, 7, aq=0, rl=0),
-            # 2) LR + FENCE + SC on same addr -> succeeds (x12 = 0), RAM[0] := x7
+            # 2) Constrained LR + base ALU + SC on same addr -> succeeds (x12 = 0), RAM[0] := x7
             LR_D(11, 5, aq=1, rl=0),
-            FENCE(0xF, 0xF),
+            ADDI(18, 11, 1),
             SC_D(12, 5, 7, aq=0, rl=1),
             # 3) Second SC after consumed reservation -> fails (x13 = 1)
             SC_D(13, 5, 8, aq=1, rl=1),
@@ -1720,13 +1747,15 @@ def build_directed_tests() -> List[TestCase]:
             LR_D(16, 6, aq=1, rl=1),
             SD(6, 9, 0),
             SC_D(17, 6, 8, aq=0, rl=0),
-            # 6) Different FENCE pred/succ flags
+            # 6) Different FENCE pred/succ flags + FENCE.TSO (0x8330000f)
+            FENCE(0xF, 0xF),
             FENCE(0x3, 0x3),
             FENCE(0x1, 0x2),
             FENCE(0x0, 0x0),
+            FENCE_TSO(),
         ],
         out_count=2,
-        expected_cost=(0, 13, 1, 0),
+        expected_cost=(1, 14, 1, 0),
     ))
 
     # All 7 64-bit AMOs across edge operands and aq/rl combinations + verifying LR invalidation
@@ -1764,17 +1793,19 @@ def build_directed_tests() -> List[TestCase]:
             expected_cost=(7, 10, 1, 0),
         ))
 
-    # Zkr SEED differential test (validates OPST=ES16 on QEMU and bit-exact low 32 bits vs Lean)
+    # Zkr SEED differential test (validates OPST=ES16 on QEMU, rd=x0 side-effect suppression,
+    # and bit-exact low 32 bits vs Lean)
     tests.append(TestCase(
         name="directed_zkr_seed",
         words=[
+            SEED(0),   # x0 discard: MUST NOT increment entropyIdx (Zicsr §9.1)!
             SEED(10),
+            SEED(0),   # x0 discard between real reads: MUST NOT shift tape index!
             SEED(11),
             SEED(12),
-            SEED(0),   # x0 discard
         ],
         out_count=0,
-        expected_cost=(4, 0, 1, 0),
+        expected_cost=(5, 0, 1, 0),
         seed_regs=[10, 11, 12],
     ))
 
@@ -1782,9 +1813,18 @@ def build_directed_tests() -> List[TestCase]:
 
 
 def run_lean_only_extension_checks(runner_bin: Path) -> Tuple[int, List[str]]:
-    """Checks Lean-side ISA semantics where QEMU 8.2.2 has a documented erratum:
-       RVV 1.0 Section 14.1 `vredsum.vs` with `vl == 0` must leave `vd` undisturbed."""
+    """Checks Lean-side ISA semantics for:
+       1) RVV 1.0 §14.1 `vredsum.vs` with `vl == 0` (QEMU 8.2.2 erratum);
+       2) RVV 1.0 §6.1 & §3.4.3 `vsetvli` setting `vill = true, vl = 0, vtype = 0, rd = 0`
+          on unsupported `vtypei` (including `ta/ma` 0x0d8) and `vsetvli x0, x0` when unconfigured;
+       3) Zkr `seed` CSR `OPST` states (`bist`, `wait`, `es16`, `dead`) & `rd = x0` suppression;
+       4) RV64A §8.3 conservative `lrReservation` invalidation on loads, branches, `FENCE`,
+          `FENCE.TSO`, and `SEED`."""
     errors: List[str] = []
+    total = 0
+
+    # Check 1: RVV 1.0 §14.1 vredsum.vs with vl == 0
+    total += 1
     tc = TestCase(
         name="lean_rvv_vredsum_vl0_undisturbed",
         init_regs={5: 2, 6: 0, 7: 0x1122334455667788, 8: 0x99AABBCCDDEEFF00, 9: 0x0000000000000005},
@@ -1803,15 +1843,107 @@ def run_lean_only_extension_checks(runner_bin: Path) -> Tuple[int, List[str]]:
     res = run_lean(tc, runner_bin)
     if res["status"] != "halted":
         errors.append(f"{tc.name}: expected halted, got {res['status']}")
-        return 1, errors
-    cost = res["cost"]
-    if (cost["alu"], cost["mem"], cost["branch"], cost["mulDiv"]) != tc.expected_cost:
-        errors.append(f"{tc.name}: unexpected cost {cost}")
-    x12 = int(res["regs"][12], 16)
-    v4 = [int(h, 16) for h in res["vregs"][4]]
-    if x12 != 0x1122334455667788 or v4 != [0x1122334455667788, 0x1122334455667788]:
-        errors.append(f"{tc.name}: v4 was modified under vl=0! x12=0x{x12:016x} v4={[hex(v) for v in v4]}")
-    return 1, errors
+    else:
+        cost = res["cost"]
+        if (cost["alu"], cost["mem"], cost["branch"], cost["mulDiv"]) != tc.expected_cost:
+            errors.append(f"{tc.name}: unexpected cost {cost}")
+        x12 = int(res["regs"][12], 16)
+        v4 = [int(h, 16) for h in res["vregs"][4]]
+        if x12 != 0x1122334455667788 or v4 != [0x1122334455667788, 0x1122334455667788]:
+            errors.append(f"{tc.name}: v4 was modified under vl=0! x12=0x{x12:016x} v4={[hex(v) for v in v4]}")
+
+    # Check 2: RVV 1.0 vsetvli sets vill=true, vl=0, vtype=0, rd=0 without trapping
+    total += 1
+    tc_vill = TestCase(
+        name="lean_rvv_vsetvli_vill_states",
+        init_regs={5: 2, 10: 0xAAAA, 11: 0xBBBB, 12: 0xCCCC},
+        words=[
+            VSETVLI(10, 5, VTYPEI_E64_M1_TAMA, track=False),  # ta/ma unsupported -> vill=true, x10=0
+            VSETVLI(11, 5, 0x010, track=False),               # e32,m1 unsupported -> vill=true, x11=0
+            VSETVLI(12, 5, 0x118, track=False),               # reserved bit 8 -> vill=true, x12=0
+            VSETVLI(0, 0, VTYPEI_E64_M1_TUMU, track=False),   # x0,x0 while vill=true -> stays vill=true
+        ],
+        out_count=0,
+        expected_cost=(4, 0, 1, 0),
+    )
+    res_v = run_lean(tc_vill, runner_bin)
+    if res_v["status"] != "halted":
+        errors.append(f"{tc_vill.name}: expected halted, got {res_v['status']}")
+    else:
+        if not res_v["vill"] or res_v["vl"] != 0 or res_v["vtype"] != 0:
+            errors.append(f"{tc_vill.name}: expected vill=true,vl=0,vtype=0, got {res_v['vill']},{res_v['vl']},{res_v['vtype']}")
+        for r in (10, 11, 12):
+            if int(res_v["regs"][r], 16) != 0:
+                errors.append(f"{tc_vill.name}: expected x{r}=0, got {res_v['regs'][r]}")
+
+    # Check 3: Zkr seed OPST (bist/wait/es16/dead) + rd=x0 side-effect suppression
+    total += 1
+    tc_seed = TestCase(
+        name="lean_zkr_seed_opst_and_x0_suppression",
+        entropy_words=[0x1111, 0x2222, 0x3333, 0x4444],
+        seed_opst=["bist", "wait", "es16", "dead"],
+        words=[
+            SEED(0),   # suppressed: entropyIdx stays 0
+            SEED(10),  # idx 0 -> bist -> 0x00000000
+            SEED(0),   # suppressed: entropyIdx stays 1
+            SEED(11),  # idx 1 -> wait -> 0x40000000
+            SEED(12),  # idx 2 -> es16 -> 0x80003333
+            SEED(13),  # idx 3 -> dead -> 0xc0000000
+            SEED(0),   # suppressed: entropyIdx stays 4
+        ],
+        out_count=0,
+        expected_cost=(7, 0, 1, 0),
+    )
+    res_s = run_lean(tc_seed, runner_bin)
+    if res_s["status"] != "halted":
+        errors.append(f"{tc_seed.name}: expected halted, got {res_s['status']}")
+    else:
+        expected_seed = {10: 0x00000000, 11: 0x40000000, 12: 0x80003333, 13: 0xC0000000}
+        for r, want in expected_seed.items():
+            got = int(res_s["regs"][r], 16)
+            if got != want:
+                errors.append(f"{tc_seed.name}: x{r}=0x{got:016x} != expected 0x{want:016x}")
+        if res_s["entropyIdx"] != 4:
+            errors.append(f"{tc_seed.name}: entropyIdx={res_s['entropyIdx']} != 4 (x0 suppression failed!)")
+
+    # Check 4: RV64A §8.3 conservative lrReservation invalidation on LD, BEQ, FENCE, FENCE.TSO, SEED
+    total += 1
+    tc_lr = TestCase(
+        name="lean_rv64a_conservative_lr_invalidation",
+        init_regs={5: OUT_BASE, 6: OUT_BASE + 8, 7: 0xABCDEF0123456789},
+        ram_writes=[(OUT_BASE, 0x1111111111111111), (OUT_BASE + 8, 0x2222222222222222)],
+        words=[
+            # 1) LD between LR and SC -> must invalidate (x10 = 1)
+            LR_D(20, 5), LD(21, 6, 0), SC_D(10, 5, 7),
+            # 2) BEQ (not taken) between LR and SC -> must invalidate (x11 = 1)
+            LR_D(20, 5), BEQ(5, 6, 4), SC_D(11, 5, 7),
+            # 3) FENCE between LR and SC -> must invalidate (x12 = 1)
+            LR_D(20, 5), FENCE(0xF, 0xF), SC_D(12, 5, 7),
+            # 4) FENCE.TSO between LR and SC -> must invalidate (x13 = 1)
+            LR_D(20, 5), FENCE_TSO(), SC_D(13, 5, 7),
+            # 5) SEED x0 between LR and SC -> must invalidate (x14 = 1)
+            LR_D(20, 5), SEED(0), SC_D(14, 5, 7),
+            # 6) SEED x22 between LR and SC -> must invalidate (x15 = 1)
+            LR_D(20, 5), SEED(22), SC_D(15, 5, 7),
+            # 7) Constrained ALU (ADDI) between LR and SC -> MUST SUCCEED (x16 = 0)
+            LR_D(20, 5), ADDI(23, 20, 1), SC_D(16, 5, 7),
+        ],
+        out_count=1,
+    )
+    res_lr = run_lean(tc_lr, runner_bin)
+    if res_lr["status"] != "halted":
+        errors.append(f"{tc_lr.name}: expected halted, got {res_lr['status']}")
+    else:
+        for r in (10, 11, 12, 13, 14, 15):
+            got = int(res_lr["regs"][r], 16)
+            if got != 1:
+                errors.append(f"{tc_lr.name}: expected conservative SC fail x{r}=1, got {got}")
+        if int(res_lr["regs"][16], 16) != 0:
+            errors.append(f"{tc_lr.name}: constrained LR+ADDI+SC unexpectedly failed (x16={res_lr['regs'][16]})")
+        if int(res_lr["out"][0], 16) != 0xABCDEF0123456789:
+            errors.append(f"{tc_lr.name}: constrained SC did not write OUT_BASE (got {res_lr['out'][0]})")
+
+    return total, errors
 
 
 # ---------------------------------------------------------------------------
@@ -1874,6 +2006,11 @@ def build_negative_fault_tests() -> List[NegativeFaultTest]:
             expected_pc=CODE_BASE,
         ),
         NegativeFaultTest(
+            name="fault_illegal_fence_tso_wrong_pred_succ",
+            words=[0x8FF0000F],
+            expected_pc=CODE_BASE,
+        ),
+        NegativeFaultTest(
             name="fault_illegal_fence_nonzero_rd",
             words=[0x0FF0008F],
             expected_pc=CODE_BASE,
@@ -1896,23 +2033,42 @@ def build_negative_fault_tests() -> List[NegativeFaultTest]:
             init_regs={5: 1, 6: 2},
             expected_pc=CODE_BASE,
         ),
-        # RVV 1.0 fault cases (unconfigured vill=true, invalid vtypei, vd==v0 masked overlap, misaligned/OOB)
+        # RVV 1.0 fault cases (unconfigured vill=true, invalid vtypei sets vill=true then vector op faults,
+        # vd==v0 masked overlap, misaligned/OOB)
         NegativeFaultTest(
             name="fault_rvv_unconfigured_vadd",
             words=[VADD_VV(1, 2, 3, 1)],
             expected_pc=CODE_BASE,
         ),
         NegativeFaultTest(
-            name="fault_rvv_invalid_vtypei_sew32",
-            words=[VSETVLI(5, 6, 0x010, track=False)],  # e32, m1 (unsupported SEW)
-            init_regs={6: 2},
-            expected_pc=CODE_BASE,
+            name="fault_rvv_invalid_vtypei_sew32_then_vadd",
+            words=[VSETVLI(5, 6, 0x010, track=False), VADD_VV(1, 2, 3, 1)],  # e32,m1 sets vill=true, vadd faults!
+            init_regs={5: 0xDEAD, 6: 2},
+            expected_steps=1,
+            expected_pc=CODE_BASE + 4,
+            expected_regs={5: 0},
         ),
         NegativeFaultTest(
-            name="fault_rvv_invalid_vtypei_lmul2",
-            words=[VSETVLI(5, 6, 0x019, track=False)],  # e64, m2 (unsupported LMUL)
-            init_regs={6: 2},
-            expected_pc=CODE_BASE,
+            name="fault_rvv_invalid_vtypei_lmul2_then_vadd",
+            words=[VSETVLI(5, 6, 0x019, track=False), VADD_VV(1, 2, 3, 1)],  # e64,m2 sets vill=true, vadd faults!
+            init_regs={5: 0xBEEF, 6: 2},
+            expected_steps=1,
+            expected_pc=CODE_BASE + 4,
+            expected_regs={5: 0},
+        ),
+        NegativeFaultTest(
+            name="fault_rvv_tama_sets_vill_then_vadd",
+            words=[VSETVLI(5, 6, VTYPEI_E64_M1_TAMA, track=False), VADD_VV(1, 2, 3, 1)],  # ta,ma sets vill=true!
+            init_regs={5: 0xCAFE, 6: 2},
+            expected_steps=1,
+            expected_pc=CODE_BASE + 4,
+            expected_regs={5: 0},
+        ),
+        NegativeFaultTest(
+            name="fault_rvv_vsetvli_x0_x0_unconfigured_then_vadd",
+            words=[VSETVLI(0, 0, VTYPEI_E64_M1_TUMU, track=False), VADD_VV(1, 2, 3, 1)],
+            expected_steps=1,
+            expected_pc=CODE_BASE + 4,
         ),
         NegativeFaultTest(
             name="fault_rvv_masked_vadd_vd_v0_overlap",
@@ -2254,7 +2410,7 @@ def build_random_tests(count: int = 60, seed: int = 0x5752454C41) -> List[TestCa
             init_regs[6] = rng.choice([1, 2])
             work_regs = list(range(7, 32))
             vregs = [1, 2, 3, 4, 5, 6, 7]
-            words.append(VSETVLI(rng.choice(work_regs), 6, rng.choice([VTYPEI_E64_M1_TUMU, VTYPEI_E64_M1_TAMA])))
+            words.append(VSETVLI(rng.choice(work_regs), 6, VTYPEI_E64_M1_TUMU))
             words.append(VMV_V_X(0, rng.choice(work_regs)))
             for v in vregs:
                 words.append(VMV_V_X(v, rng.choice(work_regs)))
