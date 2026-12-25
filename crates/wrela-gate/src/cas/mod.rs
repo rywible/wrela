@@ -9,6 +9,8 @@
 //! - `receipts/<sha256>.json`
 //! - `heads/app/<behavior_id>`
 //! - `heads/archive/<behavior_id>`
+//! - `heads/refutation/<behavior_id>`
+//! - `heads/lift/<behavior_id>`
 //! - `heads/checker/<bin_sha256>`
 //! - `heads/compiler`
 //! - `heads/stdlib`
@@ -176,6 +178,8 @@ impl CasStore {
             self.receipts_dir(),
             self.heads_dir().join("app"),
             self.heads_dir().join("archive"),
+            self.heads_dir().join("refutation"),
+            self.heads_dir().join("lift"),
             self.heads_dir().join("checker"),
         ] {
             fs::create_dir_all(&dir).map_err(|e| CasError::Io {
@@ -526,6 +530,8 @@ impl CasStore {
         let receipts = self.list_verified_receipts()?;
         let mut missing_apps: BTreeMap<BehaviorId, Vec<Digest>> = BTreeMap::new();
         let mut missing_archives: BTreeMap<BehaviorId, Vec<Digest>> = BTreeMap::new();
+        let mut missing_refutations: BTreeMap<BehaviorId, Vec<Digest>> = BTreeMap::new();
+        let mut missing_lifts: BTreeMap<BehaviorId, Vec<Digest>> = BTreeMap::new();
         let mut missing_checkers: Vec<Digest> = Vec::new();
         let mut missing_compilers: Vec<Digest> = Vec::new();
         let mut missing_stdlibs: Vec<Digest> = Vec::new();
@@ -542,6 +548,27 @@ impl CasStore {
                     }
                     if !self.head_path(&HeadSlot::Archive(bid)).is_file() {
                         missing_archives.entry(bid).or_default().push(r.receipt_id);
+                    }
+                }
+                ReceiptKind::RefutationAdmission => {
+                    let bid = r.body.behavior_id.ok_or_else(|| CasError::CorruptReceipt {
+                        path: self.receipt_path(r.receipt_id),
+                        reason: "RefutationAdmission receipt missing behavior_id".to_string(),
+                    })?;
+                    if !self.head_path(&HeadSlot::Refutation(bid)).is_file() {
+                        missing_refutations
+                            .entry(bid)
+                            .or_default()
+                            .push(r.receipt_id);
+                    }
+                }
+                ReceiptKind::LiftAdmission => {
+                    let bid = r.body.behavior_id.ok_or_else(|| CasError::CorruptReceipt {
+                        path: self.receipt_path(r.receipt_id),
+                        reason: "LiftAdmission receipt missing behavior_id".to_string(),
+                    })?;
+                    if !self.head_path(&HeadSlot::Lift(bid)).is_file() {
+                        missing_lifts.entry(bid).or_default().push(r.receipt_id);
                     }
                 }
                 ReceiptKind::CheckerAdmission => {
@@ -585,6 +612,20 @@ impl CasStore {
         if let Some((bid, orphans)) = missing_archives.into_iter().next() {
             return Err(CasError::RecoveryRequired {
                 reason: "verified app head or receipts exist without an authoritative archive head in .cas/heads/archive/".to_string(),
+                behavior_id: Some(bid),
+                orphan_receipts: orphans,
+            });
+        }
+        if let Some((bid, orphans)) = missing_refutations.into_iter().next() {
+            return Err(CasError::RecoveryRequired {
+                reason: "verified refutation receipts exist without an authoritative head in .cas/heads/refutation/".to_string(),
+                behavior_id: Some(bid),
+                orphan_receipts: orphans,
+            });
+        }
+        if let Some((bid, orphans)) = missing_lifts.into_iter().next() {
+            return Err(CasError::RecoveryRequired {
+                reason: "verified lift receipts exist without an authoritative head in .cas/heads/lift/".to_string(),
                 behavior_id: Some(bid),
                 orphan_receipts: orphans,
             });
@@ -1173,6 +1214,513 @@ impl CasStore {
         )
     }
 
+    // -----------------------------------------------------------------------
+    // Verified CAS Refutation Proofs (`SpecImpossible`, `.cas/heads/refutation/<bid>`)
+    // -----------------------------------------------------------------------
+
+    fn check_refutation_head_not_orphaned(&self, behavior_id: BehaviorId) -> Result<(), CasError> {
+        if self.head_path(&HeadSlot::Refutation(behavior_id)).is_file() {
+            return Ok(());
+        }
+        let orphans: Vec<Digest> = self
+            .list_verified_receipts()?
+            .into_iter()
+            .filter(|r| {
+                r.body.kind == ReceiptKind::RefutationAdmission
+                    && r.body.behavior_id == Some(behavior_id)
+            })
+            .map(|r| r.receipt_id)
+            .collect();
+        if !orphans.is_empty() {
+            return Err(CasError::RecoveryRequired {
+                reason: "head file .cas/heads/refutation/<behavior_id> is missing while prior verified refutation receipts exist; refusing to silently reset".to_string(),
+                behavior_id: Some(behavior_id),
+                orphan_receipts: orphans,
+            });
+        }
+        Ok(())
+    }
+
+    /// Admits a 6-kernel-verified `Wrela.Constitution.Lift.SpecImpossible` refutation proof
+    /// receipt and its verified blobs into `.cas/heads/refutation/<behavior_id>` atomically
+    /// under `lock_exclusive()`.
+    pub fn admit_verified_refutation(
+        &self,
+        receipt: &AdmissionReceipt,
+        blobs: &[&[u8]],
+        reason: impl Into<String>,
+    ) -> Result<RefutationAdmissionOutcome, CasError> {
+        let _lock = self.lock_exclusive()?;
+        self.ensure_verified_layout()?;
+
+        let behavior_id = receipt.body.behavior_id.ok_or_else(|| {
+            CasError::InvalidInput("RefutationAdmission receipt must have behavior_id".to_string())
+        })?;
+        if receipt.body.kind != ReceiptKind::RefutationAdmission {
+            return Err(CasError::InvalidInput(
+                "expected RefutationAdmission receipt".to_string(),
+            ));
+        }
+        self.verify_receipt_checker_trust(receipt, None)?;
+        self.check_refutation_head_not_orphaned(behavior_id)?;
+
+        for blob in blobs {
+            let _ = self.put_verified_object(blob)?;
+        }
+        for obj in receipt.body.referenced_object_digests() {
+            let _ = self.get_verified_object(obj)?;
+        }
+
+        let receipt_id = self.put_verified_receipt(receipt)?;
+        let slot = HeadSlot::Refutation(behavior_id);
+        let prev = self.read_head(&slot)?.map(|h| h.record_digest);
+        let record_digest = self.write_install_head_locked(
+            &slot,
+            receipt_id,
+            prev,
+            receipt.body.kernel_id,
+            reason,
+        )?;
+        Ok(RefutationAdmissionOutcome {
+            receipt_id,
+            record_digest,
+        })
+    }
+
+    /// Resolves and cryptographically verifies `.cas/heads/refutation/<behavior_id>`,
+    /// checking checksummed head integrity, full `InstallRecord` hash chain, optional
+    /// `expected_kernel_id`, `RefutationAdmission` receipt integrity in both `receipts/` and
+    /// `objects/`, 6/6 sandboxed root kernel quorum, and SHA-256 of EVERY referenced blob.
+    pub fn verify_refutation_head(
+        &self,
+        behavior_id: BehaviorId,
+        expected_kernel_id: Option<KernelId>,
+    ) -> Result<VerifiedRefutationRecord, CasError> {
+        self.check_refutation_head_not_orphaned(behavior_id)?;
+
+        let slot = HeadSlot::Refutation(behavior_id);
+        let head = self.read_head(&slot)?.ok_or_else(|| CasError::NotFound {
+            what: format!("verified refutation head for behavior {behavior_id}"),
+        })?;
+        let chain = self.verify_install_chain(&slot, head.record_digest)?;
+        let head_rec = &chain[0].1;
+        if let Some(expected) = expected_kernel_id
+            && head_rec.kernel_id != expected
+        {
+            return Err(CasError::KernelIdMismatch {
+                expected,
+                actual: head_rec.kernel_id,
+                context: format!("verified refutation head {behavior_id}"),
+            });
+        }
+
+        let receipt_id = head_rec.target_digest;
+        let receipt = self.get_verified_receipt(receipt_id)?;
+        let obj_bytes = self.get_verified_object(receipt_id)?;
+        if obj_bytes != receipt.body.canonical_json_bytes() {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(receipt_id),
+                reason: "objects/ copy diverges from receipts/ canonical body".to_string(),
+            });
+        }
+        if receipt.body.kind != ReceiptKind::RefutationAdmission
+            || receipt.body.behavior_id != Some(behavior_id)
+        {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(receipt_id),
+                reason: format!(
+                    "refutation receipt {receipt_id} kind or behavior_id mismatch for {behavior_id}"
+                ),
+            });
+        }
+        if receipt.body.kernel_id != head_rec.kernel_id {
+            return Err(CasError::KernelIdMismatch {
+                expected: head_rec.kernel_id,
+                actual: receipt.body.kernel_id,
+                context: format!("refutation receipt {receipt_id}"),
+            });
+        }
+        self.verify_receipt_checker_trust(&receipt, expected_kernel_id)?;
+
+        let _ = self.get_verified_object(receipt.body.bin_digest)?;
+        let spec_bytes = match receipt.body.spec_digest {
+            Some(d) => Some(self.get_verified_object(d)?),
+            None => None,
+        };
+        let challenge_export = match receipt.body.challenge_export_digest {
+            Some(d) => Some(self.get_verified_export_object(d)?),
+            None => None,
+        };
+        let proof_export = match receipt.body.proof_export_digest {
+            Some(d) => Some(self.get_verified_export_object(d)?),
+            None => None,
+        };
+        let solution_source = match receipt.body.solution_source_digest {
+            Some(d) => Some(self.get_verified_object(d)?),
+            None => None,
+        };
+
+        Ok(VerifiedRefutationRecord {
+            record_digest: head.record_digest,
+            lineage_len: chain.len(),
+            receipt,
+            spec_bytes,
+            challenge_export,
+            proof_export,
+            solution_source,
+        })
+    }
+
+    /// Explicitly recovers a missing or corrupt `.cas/heads/refutation/<behavior_id>` head
+    /// from an existing verified `RefutationAdmission` receipt.
+    pub fn recover_refutation_head(
+        &self,
+        behavior_id: BehaviorId,
+        receipt_id: Digest,
+        kernel_id: KernelId,
+        reason: impl Into<String>,
+        force_rollback: bool,
+    ) -> Result<Digest, CasError> {
+        let _lock = self.lock_exclusive()?;
+        let receipt = self.get_verified_receipt(receipt_id)?;
+        if receipt.body.kind != ReceiptKind::RefutationAdmission
+            || receipt.body.behavior_id != Some(behavior_id)
+        {
+            return Err(CasError::InvalidInput(format!(
+                "receipt {receipt_id} is not a RefutationAdmission for behavior {behavior_id}"
+            )));
+        }
+        if receipt.body.kernel_id != kernel_id {
+            return Err(CasError::KernelIdMismatch {
+                expected: kernel_id,
+                actual: receipt.body.kernel_id,
+                context: format!("recover_refutation_head {receipt_id}"),
+            });
+        }
+        self.verify_receipt_checker_trust(&receipt, Some(kernel_id))?;
+        for obj in receipt.body.referenced_object_digests() {
+            let _ = self.get_verified_object(obj)?;
+        }
+        let _ = self.put_verified_receipt(&receipt)?;
+        let obj_bytes = self.get_verified_object(receipt_id)?;
+        if obj_bytes != receipt.body.canonical_json_bytes() {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(receipt_id),
+                reason: "objects/ copy diverges from receipts/ canonical body".to_string(),
+            });
+        }
+
+        let slot = HeadSlot::Refutation(behavior_id);
+        let prev = match self.read_head(&slot) {
+            Ok(Some(existing_head)) => {
+                if self
+                    .verify_install_chain(&slot, existing_head.record_digest)
+                    .is_ok()
+                {
+                    if !force_rollback {
+                        return Err(CasError::InvalidInput(format!(
+                            "verified refutation head {} is healthy (record {}); refusing to overwrite without --force-rollback",
+                            slot.canonical_slot_key(),
+                            existing_head.record_digest
+                        )));
+                    }
+                    Some(existing_head.record_digest)
+                } else {
+                    None
+                }
+            }
+            Ok(None) | Err(_) => None,
+        };
+
+        self.write_install_head_locked(&slot, receipt_id, prev, kernel_id, reason)
+    }
+
+    // -----------------------------------------------------------------------
+    // Prior-Epoch Verified Receipt Lifting (`LiftReceipt`, `.cas/heads/lift/<bid>`)
+    // -----------------------------------------------------------------------
+
+    fn check_lift_head_not_orphaned(&self, behavior_id: BehaviorId) -> Result<(), CasError> {
+        if self.head_path(&HeadSlot::Lift(behavior_id)).is_file() {
+            return Ok(());
+        }
+        let orphans: Vec<Digest> = self
+            .list_verified_receipts()?
+            .into_iter()
+            .filter(|r| {
+                r.body.kind == ReceiptKind::LiftAdmission && r.body.behavior_id == Some(behavior_id)
+            })
+            .map(|r| r.receipt_id)
+            .collect();
+        if !orphans.is_empty() {
+            return Err(CasError::RecoveryRequired {
+                reason: "head file .cas/heads/lift/<behavior_id> is missing while prior verified lift receipts exist; refusing to silently reset".to_string(),
+                behavior_id: Some(behavior_id),
+                orphan_receipts: orphans,
+            });
+        }
+        Ok(())
+    }
+
+    /// Admits a 6-kernel-verified prior-epoch v2 -> v3 `LiftReceipt` (`totalCorrect_v2_to_v3`)
+    /// chained to an existing verified v2 `AppAdmission` receipt into `.cas/heads/lift/<behavior_id>`
+    /// atomically under `lock_exclusive()`.
+    pub fn admit_verified_lift(
+        &self,
+        receipt: &AdmissionReceipt,
+        lift_manifest: &LiftReceipt,
+        blobs: &[&[u8]],
+        reason: impl Into<String>,
+    ) -> Result<LiftAdmissionOutcome, CasError> {
+        let _lock = self.lock_exclusive()?;
+        self.ensure_verified_layout()?;
+
+        let behavior_id = lift_manifest.behavior_id;
+        if receipt.body.kind != ReceiptKind::LiftAdmission
+            || receipt.body.behavior_id != Some(behavior_id)
+        {
+            return Err(CasError::InvalidInput(format!(
+                "expected LiftAdmission receipt for behavior {behavior_id}"
+            )));
+        }
+        if receipt.body.kernel_id != lift_manifest.target_kernel_id {
+            return Err(CasError::KernelIdMismatch {
+                expected: lift_manifest.target_kernel_id,
+                actual: receipt.body.kernel_id,
+                context: format!("lift receipt target_kernel_id for {behavior_id}"),
+            });
+        }
+        if receipt.body.bin_digest != lift_manifest.bin_digest {
+            return Err(CasError::InvalidInput(
+                "LiftAdmission receipt bin_digest does not match LiftReceipt manifest".to_string(),
+            ));
+        }
+        if receipt.body.cost_bound != lift_manifest.cost_bound {
+            return Err(CasError::InvalidInput(
+                "LiftAdmission receipt cost_bound does not match LiftReceipt manifest".to_string(),
+            ));
+        }
+        self.verify_receipt_checker_trust(receipt, None)?;
+        self.check_lift_head_not_orphaned(behavior_id)?;
+
+        // Cryptographically validate the original verified v2 source receipt in `.cas/`
+        // (explicitly allowing prior-epoch `source_kernel_id != target_kernel_id`).
+        let source_receipt = self.get_verified_receipt(lift_manifest.source_receipt_id)?;
+        let src_obj_bytes = self.get_verified_object(lift_manifest.source_receipt_id)?;
+        if src_obj_bytes != source_receipt.body.canonical_json_bytes() {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(lift_manifest.source_receipt_id),
+                reason: "source receipt objects/ copy diverges from receipts/ canonical body"
+                    .to_string(),
+            });
+        }
+        if source_receipt.body.kind != ReceiptKind::AppAdmission
+            || source_receipt.body.behavior_id != Some(behavior_id)
+        {
+            return Err(CasError::InvalidInput(format!(
+                "source receipt {} is not an AppAdmission for behavior {behavior_id}",
+                lift_manifest.source_receipt_id
+            )));
+        }
+        if source_receipt.body.kernel_id != lift_manifest.source_kernel_id {
+            return Err(CasError::KernelIdMismatch {
+                expected: lift_manifest.source_kernel_id,
+                actual: source_receipt.body.kernel_id,
+                context: format!("source v2 receipt {}", lift_manifest.source_receipt_id),
+            });
+        }
+        if source_receipt.body.bin_digest != lift_manifest.bin_digest
+            || source_receipt.body.cost_bound != lift_manifest.cost_bound
+        {
+            return Err(CasError::InvalidInput(format!(
+                "source receipt {} binary or cost_bound does not match LiftReceipt manifest",
+                lift_manifest.source_receipt_id
+            )));
+        }
+        self.verify_receipt_kernel_quorum(&source_receipt)?;
+
+        let lift_manifest_bytes = lift_manifest.canonical_json_bytes();
+        let lift_manifest_digest = sha256(&lift_manifest_bytes);
+        if receipt.body.solution_source_digest != Some(lift_manifest_digest) {
+            return Err(CasError::InvalidInput(format!(
+                "LiftAdmission solution_source_digest {:?} must equal LiftReceipt manifest digest {lift_manifest_digest}",
+                receipt.body.solution_source_digest
+            )));
+        }
+
+        for blob in blobs {
+            let _ = self.put_verified_object(blob)?;
+        }
+        let _ = self.put_verified_object(&lift_manifest_bytes)?;
+
+        // Verify all referenced objects on both receipt and LiftReceipt manifest pass SHA-256.
+        for obj in receipt.body.referenced_object_digests() {
+            let _ = self.get_verified_object(obj)?;
+        }
+        for obj in lift_manifest.referenced_object_digests() {
+            let _ = self.get_verified_object(obj)?;
+        }
+        let bin_bytes = self.get_verified_object(lift_manifest.bin_digest)?;
+        let _ = decode_program_bytes(&bin_bytes)
+            .map_err(|e| CasError::InvalidInput(format!("corrupt lifted binary: {e}")))?;
+
+        let receipt_id = self.put_verified_receipt(receipt)?;
+        let slot = HeadSlot::Lift(behavior_id);
+        let prev = self.read_head(&slot)?.map(|h| h.record_digest);
+        let record_digest = self.write_install_head_locked(
+            &slot,
+            receipt_id,
+            prev,
+            lift_manifest.target_kernel_id,
+            reason,
+        )?;
+        Ok(LiftAdmissionOutcome {
+            receipt_id,
+            lift_manifest_digest,
+            record_digest,
+        })
+    }
+
+    /// Resolves and cryptographically verifies `.cas/heads/lift/<behavior_id>`, verifying:
+    /// 1. Checksummed head integrity and full `InstallRecord` hash chain,
+    /// 2. Target `kernel_id` match (if `expected_kernel_id` is supplied),
+    /// 3. `LiftAdmission` receipt in both `receipts/` and `objects/` + 6/6 sandboxed root quorum,
+    /// 4. Canonical `LiftReceipt` manifest + zstd `totalCorrect_v2_to_v3` challenge/solution exports,
+    /// 5. Original prior-epoch verified v2 `source_receipt` integrity + quorum, and
+    /// 6. Binary blob SHA-256 and valid RV64 word decoding.
+    pub fn verify_lift_head(
+        &self,
+        behavior_id: BehaviorId,
+        expected_kernel_id: Option<KernelId>,
+    ) -> Result<VerifiedLiftRecord, CasError> {
+        self.check_lift_head_not_orphaned(behavior_id)?;
+
+        let slot = HeadSlot::Lift(behavior_id);
+        let head = self.read_head(&slot)?.ok_or_else(|| CasError::NotFound {
+            what: format!("verified lift head for behavior {behavior_id}"),
+        })?;
+        let chain = self.verify_install_chain(&slot, head.record_digest)?;
+        let head_rec = &chain[0].1;
+        if let Some(expected) = expected_kernel_id
+            && head_rec.kernel_id != expected
+        {
+            return Err(CasError::KernelIdMismatch {
+                expected,
+                actual: head_rec.kernel_id,
+                context: format!("verified lift head {behavior_id}"),
+            });
+        }
+
+        let receipt_id = head_rec.target_digest;
+        let receipt = self.get_verified_receipt(receipt_id)?;
+        let obj_bytes = self.get_verified_object(receipt_id)?;
+        if obj_bytes != receipt.body.canonical_json_bytes() {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(receipt_id),
+                reason: "objects/ copy diverges from receipts/ canonical body".to_string(),
+            });
+        }
+        if receipt.body.kind != ReceiptKind::LiftAdmission
+            || receipt.body.behavior_id != Some(behavior_id)
+        {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(receipt_id),
+                reason: format!(
+                    "lift receipt {receipt_id} kind or behavior_id mismatch for {behavior_id}"
+                ),
+            });
+        }
+        if receipt.body.kernel_id != head_rec.kernel_id {
+            return Err(CasError::KernelIdMismatch {
+                expected: head_rec.kernel_id,
+                actual: receipt.body.kernel_id,
+                context: format!("lift receipt {receipt_id}"),
+            });
+        }
+        self.verify_receipt_checker_trust(&receipt, expected_kernel_id)?;
+
+        let manifest_digest = receipt.body.solution_source_digest.ok_or_else(|| {
+            CasError::CorruptReceipt {
+                path: self.receipt_path(receipt_id),
+                reason: "LiftAdmission receipt missing LiftReceipt manifest digest".to_string(),
+            }
+        })?;
+        let manifest_val = self.get_verified_json_object(manifest_digest)?;
+        let lift_manifest = LiftReceipt::from_json(&manifest_val).map_err(|reason| {
+            CasError::CorruptRecord {
+                digest: manifest_digest,
+                reason,
+            }
+        })?;
+        if lift_manifest.behavior_id != behavior_id
+            || lift_manifest.target_kernel_id != receipt.body.kernel_id
+            || lift_manifest.bin_digest != receipt.body.bin_digest
+            || lift_manifest.cost_bound != receipt.body.cost_bound
+        {
+            return Err(CasError::CorruptRecord {
+                digest: manifest_digest,
+                reason: "LiftReceipt manifest fields diverge from LiftAdmission receipt".to_string(),
+            });
+        }
+
+        // Verify lift proof exports and lift solution source blobs pass SHA-256 (+ zstd decode).
+        let _ = self.get_verified_export_object(lift_manifest.lift_challenge_export_digest)?;
+        let _ = self.get_verified_export_object(lift_manifest.lift_proof_export_digest)?;
+        let _ = self.get_verified_object(lift_manifest.lift_solution_source_digest)?;
+
+        // Verify original prior-epoch v2 source receipt & its objects.
+        let source_receipt = self.get_verified_receipt(lift_manifest.source_receipt_id)?;
+        let src_obj_bytes = self.get_verified_object(lift_manifest.source_receipt_id)?;
+        if src_obj_bytes != source_receipt.body.canonical_json_bytes() {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(lift_manifest.source_receipt_id),
+                reason: "source receipt objects/ copy diverges from receipts/ canonical body"
+                    .to_string(),
+            });
+        }
+        if source_receipt.body.kind != ReceiptKind::AppAdmission
+            || source_receipt.body.behavior_id != Some(behavior_id)
+            || source_receipt.body.kernel_id != lift_manifest.source_kernel_id
+            || source_receipt.body.bin_digest != lift_manifest.bin_digest
+        {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(lift_manifest.source_receipt_id),
+                reason: "source receipt metadata diverges from LiftReceipt manifest".to_string(),
+            });
+        }
+        self.verify_receipt_kernel_quorum(&source_receipt)?;
+
+        let bin_bytes = self.get_verified_object(lift_manifest.bin_digest)?;
+        let words = decode_program_bytes(&bin_bytes)
+            .map_err(|e| CasError::InvalidInput(format!("corrupt lifted binary: {e}")))?;
+
+        Ok(VerifiedLiftRecord {
+            record_digest: head.record_digest,
+            lineage_len: chain.len(),
+            receipt,
+            lift_manifest,
+            source_receipt,
+            bin_bytes,
+            words,
+        })
+    }
+
+    /// Resolves a verified executable binary from a lifted prior-epoch v2 -> v3 receipt head
+    /// at `.cas/heads/lift/<behavior_id>` bound to `expected_kernel_id`.
+    pub fn resolve_verified_lifted_binary(
+        &self,
+        behavior_id: BehaviorId,
+        expected_kernel_id: KernelId,
+    ) -> Result<VerifiedExecutable, CasError> {
+        let rec = self.verify_lift_head(behavior_id, Some(expected_kernel_id))?;
+        Ok(VerifiedExecutable {
+            receipt: rec.receipt,
+            record_digest: rec.record_digest,
+            lineage_len: rec.lineage_len,
+            bin_bytes: rec.bin_bytes,
+            words: rec.words,
+        })
+    }
+
     /// Admits a verified Stage-2 `K1` checker (`CheckerSound`) and its verified blobs into
     /// `.cas/verified/heads/checker/<bin_digest>` atomically under `lock_exclusive()`.
     pub fn admit_verified_checker(
@@ -1740,7 +2288,7 @@ impl CasStore {
             return Ok(out);
         }
 
-        for subdir in ["app", "archive", "checker"] {
+        for subdir in ["app", "archive", "refutation", "lift", "checker"] {
             let p = heads_dir.join(subdir);
             if !p.is_dir() {
                 continue;
@@ -1808,6 +2356,8 @@ impl CasStore {
         let mut live: BTreeSet<Digest> = BTreeSet::new();
         let mut queue: VecDeque<Digest> = VecDeque::new();
         let mut healthy_app_head_kernels: BTreeMap<BehaviorId, KernelId> = BTreeMap::new();
+        let mut healthy_refutation_head_kernels: BTreeMap<BehaviorId, KernelId> = BTreeMap::new();
+        let mut healthy_lift_head_kernels: BTreeMap<BehaviorId, KernelId> = BTreeMap::new();
         let mut healthy_checker_head_kernels: BTreeMap<Digest, KernelId> = BTreeMap::new();
         let mut healthy_compiler_head_kernel: Option<KernelId> = None;
         let mut healthy_stdlib_head_kernel: Option<KernelId> = None;
@@ -1820,6 +2370,12 @@ impl CasStore {
             match slot {
                 HeadSlot::App(bid) => {
                     healthy_app_head_kernels.insert(*bid, head_kid);
+                }
+                HeadSlot::Refutation(bid) => {
+                    healthy_refutation_head_kernels.insert(*bid, head_kid);
+                }
+                HeadSlot::Lift(bid) => {
+                    healthy_lift_head_kernels.insert(*bid, head_kid);
                 }
                 HeadSlot::Checker(bin) => {
                     healthy_checker_head_kernels.insert(*bin, head_kid);
@@ -1850,6 +2406,16 @@ impl CasStore {
                     .body
                     .behavior_id
                     .and_then(|bid| healthy_app_head_kernels.get(&bid).copied())
+                    .is_some_and(|head_kid| r.body.kernel_id != head_kid),
+                ReceiptKind::RefutationAdmission => r
+                    .body
+                    .behavior_id
+                    .and_then(|bid| healthy_refutation_head_kernels.get(&bid).copied())
+                    .is_some_and(|head_kid| r.body.kernel_id != head_kid),
+                ReceiptKind::LiftAdmission => r
+                    .body
+                    .behavior_id
+                    .and_then(|bid| healthy_lift_head_kernels.get(&bid).copied())
                     .is_some_and(|head_kid| r.body.kernel_id != head_kid),
                 ReceiptKind::CheckerAdmission => healthy_checker_head_kernels
                     .get(&r.body.bin_digest)
@@ -1942,6 +2508,14 @@ impl CasStore {
                     .body
                     .behavior_id
                     .is_some_and(|bid| healthy_app_head_kernels.contains_key(&bid)),
+                ReceiptKind::RefutationAdmission => r
+                    .body
+                    .behavior_id
+                    .is_some_and(|bid| healthy_refutation_head_kernels.contains_key(&bid)),
+                ReceiptKind::LiftAdmission => r
+                    .body
+                    .behavior_id
+                    .is_some_and(|bid| healthy_lift_head_kernels.contains_key(&bid)),
                 ReceiptKind::CheckerAdmission => {
                     healthy_checker_head_kernels.contains_key(&r.body.bin_digest)
                 }
@@ -1998,6 +2572,9 @@ fn extract_canonical_blob_references(bytes: &[u8]) -> Vec<Digest> {
     }
     if let Ok(stdlib) = StdlibManifest::from_json(&val) {
         return stdlib.all_blob_digests();
+    }
+    if let Ok(lift) = LiftReceipt::from_json(&val) {
+        return lift.referenced_object_digests();
     }
     if let Ok(comp) = VerifiedCompilerManifest::from_json(&val) {
         let mut refs = vec![comp.bin_digest];

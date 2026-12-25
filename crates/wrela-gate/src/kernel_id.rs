@@ -26,15 +26,18 @@ pub const FIXED_TCB_FILES: &[&str] = &[
 
 /// Relative paths explicitly excluded from `kernel_id`: tuning anti-goodharting
 /// promotion policy (`policy.rs`), held-out eval generation (`procgen.rs`),
+/// Z3 Intent Engine heuristic bridge (`intent.rs`),
 /// offline ISA differential test runner (`Wrela/Isa/DiffRunner.lean`),
 /// non-TCB crates (`crates/wrela-dst/`, `crates/wrela-obs/`), and all `tests/`
 /// directories must never invalidate verified proofs or alter `kernel_id`.
 pub const EXCLUDED_POLICY_PATH: &str = "crates/wrela-gate/src/policy.rs";
 pub const EXCLUDED_PROCGEN_PATH: &str = "crates/wrela-gate/src/procgen.rs";
+pub const EXCLUDED_INTENT_PATH: &str = "crates/wrela-gate/src/intent.rs";
 pub const EXCLUDED_DIFF_RUNNER_PATH: &str = "Wrela/Isa/DiffRunner.lean";
 pub const EXCLUDED_NON_TCB_PATHS: &[&str] = &[
     EXCLUDED_POLICY_PATH,
     EXCLUDED_PROCGEN_PATH,
+    EXCLUDED_INTENT_PATH,
     EXCLUDED_DIFF_RUNNER_PATH,
 ];
 
@@ -158,7 +161,7 @@ impl std::error::Error for KernelIdError {}
 /// - `wrela/GRAMMAR.md`, `wrela/defaults.wrela`
 /// - All `.lean` files in `Wrela/` EXCEPT `Wrela/Isa/DiffRunner.lean`
 /// - All `.rs` files in `crates/wrela-spec/src/`
-/// - All `.rs` files in `crates/wrela-gate/src/` EXCEPT `policy.rs` and `procgen.rs`
+/// - All `.rs` files in `crates/wrela-gate/src/` EXCEPT `policy.rs`, `procgen.rs`, and `intent.rs`
 /// - All `.rs` files in `crates/wrela-serve/src/`
 /// - All `.rs` files in `crates/wrela-cli/src/`
 ///

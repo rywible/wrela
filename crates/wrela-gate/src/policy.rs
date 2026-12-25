@@ -1718,4 +1718,1036 @@ pub fn check_mdl_distill(
     })
 }
 
+// ---------------------------------------------------------------------------
+// Exact Float-Free Statistical Promotion Gates (`deploy optimize` / `critic`)
+// Anti-Goodharting: Wilson Score CI, Hoeffding CI, Empirical-Bernstein CI,
+// and Wald Sequential Probability Ratio Test (SPRT) using exact integer math.
+// ---------------------------------------------------------------------------
+
+/// Fixed-point parts-per-million scale (`1_000_000` == 1.000000) for float-free probabilities.
+pub const STAT_SCALE_PPM: u64 = 1_000_000;
+
+/// Maximum binomial trial count guaranteed overflow-free in `u128` Wilson score arithmetic.
+pub const MAX_STAT_TRIALS: u64 = 100_000_000;
+
+/// Conservative float-free confidence tiers matching `.wrela` `confidence >= p / q`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ConfidenceLevel {
+    /// 95% confidence (`alpha = 0.05`).
+    Confidence95,
+    /// 99% confidence (`alpha = 0.01`).
+    Confidence99,
+    /// 99.9% confidence (`alpha = 0.001`).
+    Confidence999,
+}
+
+impl ConfidenceLevel {
+    /// Selects the tightest conservative tier satisfying `tier >= num / den`.
+    pub fn from_rational(num: u64, den: u64) -> Result<Self, StatisticalGateError> {
+        if den == 0 || num == 0 || num >= den {
+            return Err(StatisticalGateError::InvalidConfig(format!(
+                "confidence rational {num}/{den} must lie strictly in (0, 1)"
+            )));
+        }
+        let n = num as u128;
+        let d = den as u128;
+        if n * 100 <= 95 * d {
+            Ok(Self::Confidence95)
+        } else if n * 100 <= 99 * d {
+            Ok(Self::Confidence99)
+        } else if n * 1000 <= 999 * d {
+            Ok(Self::Confidence999)
+        } else {
+            Err(StatisticalGateError::InvalidConfig(format!(
+                "requested confidence {num}/{den} exceeds maximum supported tier 999/1000"
+            )))
+        }
+    }
+
+    /// Type-I error rate `alpha` scaled by `STAT_SCALE_PPM`.
+    pub const fn alpha_ppm(self) -> u64 {
+        match self {
+            Self::Confidence95 => 50_000,
+            Self::Confidence99 => 10_000,
+            Self::Confidence999 => 1_000,
+        }
+    }
+
+    /// Conservative ceiling of two-sided normal critical value squared `z_{1 - alpha/2}^2 * 10^6`.
+    pub const fn z_squared_ppm(self) -> u64 {
+        match self {
+            Self::Confidence95 => 3_841_460,  // 1.959964^2 = 3.841459
+            Self::Confidence99 => 6_634_900,  // 2.575829^2 = 6.634897
+            Self::Confidence999 => 10_827_570, // 3.290527^2 = 10.827568
+        }
+    }
+
+    /// Conservative ceiling of `ln(2 / alpha) * 10^6` for two-sided Hoeffding intervals.
+    pub const fn ln_two_over_alpha_ppm(self) -> u64 {
+        match self {
+            Self::Confidence95 => 3_688_880, // ln(40) = 3.6888795
+            Self::Confidence99 => 5_298_318, // ln(200) = 5.2983174
+            Self::Confidence999 => 7_600_903, // ln(2000) = 7.6009025
+        }
+    }
+
+    /// Conservative ceiling of `ln(4 / alpha) * 10^6` for Maurer-Pontil Empirical-Bernstein CIs.
+    pub const fn ln_four_over_alpha_ppm(self) -> u64 {
+        match self {
+            Self::Confidence95 => 4_382_027, // ln(80) = 4.3820266
+            Self::Confidence99 => 5_991_465, // ln(400) = 5.9914645
+            Self::Confidence999 => 8_294_050, // ln(4000) = 8.2940496
+        }
+    }
+}
+
+/// Optimization direction for empirical `deploy optimize` objectives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptimizationDirection {
+    Maximize,
+    Minimize,
+}
+
+/// Error returned when statistical gate inputs are malformed or out of domain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatisticalGateError {
+    InvalidSample(String),
+    InvalidConfig(String),
+}
+
+impl fmt::Display for StatisticalGateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidSample(msg) => write!(f, "invalid statistical sample: {msg}"),
+            Self::InvalidConfig(msg) => write!(f, "invalid statistical gate config: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for StatisticalGateError {}
+
+/// Exact integer floor square root `floor(sqrt(n))` in `u128` (zero floats).
+pub const fn isqrt_floor_u128(n: u128) -> u128 {
+    if n < 2 {
+        return n;
+    }
+    let shift = (128 - n.leading_zeros()).div_ceil(2);
+    let mut x0 = 1u128 << shift;
+    loop {
+        let x1 = (x0 + n / x0) >> 1;
+        if x1 >= x0 {
+            return x0;
+        }
+        x0 = x1;
+    }
+}
+
+/// Exact integer ceiling square root `ceil(sqrt(n))` in `u128` (zero floats).
+pub const fn isqrt_ceil_u128(n: u128) -> u128 {
+    let r = isqrt_floor_u128(n);
+    if r * r < n { r + 1 } else { r }
+}
+
+/// Exact float-free natural logarithm `ln(num / den)` scaled by `1_000_000_000` (nanoscale, `10^9`).
+///
+/// Uses binary argument reduction into `[1, 2)` and the rapidly convergent odd Taylor series
+/// `ln((1 + u) / (1 - u)) = 2 * sum_{m >= 0} u^{2m+1} / (2m+1)` for `u = (r - 1) / (r + 1) in [0, 1/3)`.
+/// Accurate to within `<= 2` units in the 9th decimal place with zero floating-point operations.
+pub fn ln_ratio_nano(num: u128, den: u128) -> Result<i128, StatisticalGateError> {
+    const INTERNAL_SCALE: u128 = 1_000_000_000_000; // 10^12
+    const LN2_INTERNAL: u128 = 693_147_180_560; // ln(2) * 10^12 = 693147180559.9453
+
+    if num == 0 || den == 0 {
+        return Err(StatisticalGateError::InvalidSample(
+            "ln_ratio_nano requires strictly positive numerator and denominator".to_string(),
+        ));
+    }
+    if num == den {
+        return Ok(0);
+    }
+    if num < den {
+        return ln_ratio_nano(den, num).map(|v| -v);
+    }
+
+    // Reduce `(num, den)` so both fit cleanly below 2^60 before scaling by 10^12.
+    let mut a = num;
+    let mut b = den;
+    while a > (1u128 << 60) && b > (1u128 << 60) {
+        a >>= 1;
+        b >>= 1;
+    }
+
+    // Compute `k = floor(log2(a / b))` and bring `a / b'` into `[1, 2)`.
+    let mut k: u128 = 0;
+    while b <= (u128::MAX >> 1) && (b << 1) <= a {
+        b <<= 1;
+        k += 1;
+    }
+    // If `a` is still >= 2*b because `b` approached `u128::MAX / 2`, right-shift `a`.
+    while a >= b.saturating_mul(2) {
+        a >>= 1;
+        k += 1;
+    }
+    // Keep `a + b` safely below 2^62 so `(a - b) * 10^12` never overflows `u128`.
+    while a > (1u128 << 60) {
+        a >>= 1;
+        b >>= 1;
+        if b == 0 {
+            b = 1;
+        }
+    }
+
+    // `u = (a - b) / (a + b) in [0, 1/3)`.
+    let diff = a.saturating_sub(b);
+    let sum_ab = a + b;
+    let u = (diff * INTERNAL_SCALE) / sum_ab;
+    let u2 = (u * u) / INTERNAL_SCALE;
+
+    let mut term = u;
+    let mut series: u128 = 0;
+    for m in 0u128..20 {
+        if term == 0 {
+            break;
+        }
+        series = series.saturating_add(term / (2 * m + 1));
+        term = (term * u2) / INTERNAL_SCALE;
+    }
+
+    let total_internal = k
+        .saturating_mul(LN2_INTERNAL)
+        .saturating_add(series.saturating_mul(2));
+    let total_nano = (total_internal + 500) / 1_000;
+    i128::try_from(total_nano).map_err(|_| {
+        StatisticalGateError::InvalidSample("ln_ratio_nano result overflowed i128".to_string())
+    })
+}
+
+/// Conservative integer-scaled Wilson confidence interval over `[0, 1_000_000]` (ppm).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConfidenceIntervalPpm {
+    pub successes: u64,
+    pub trials: u64,
+    pub point_ppm: u64,
+    pub lower_ppm: u64,
+    pub upper_ppm: u64,
+    pub confidence: ConfidenceLevel,
+}
+
+impl ConfidenceIntervalPpm {
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::object(vec![
+            ("successes", JsonValue::Uint(self.successes)),
+            ("trials", JsonValue::Uint(self.trials)),
+            ("point_ppm", JsonValue::Uint(self.point_ppm)),
+            ("lower_ppm", JsonValue::Uint(self.lower_ppm)),
+            ("upper_ppm", JsonValue::Uint(self.upper_ppm)),
+            ("alpha_ppm", JsonValue::Uint(self.confidence.alpha_ppm())),
+        ])
+    }
+}
+
+/// Computes an exact float-free **Wilson score confidence interval** in parts-per-million (`[0, 1_000_000]`).
+///
+/// The lower bound rounds strictly **down** (floor) and the upper bound rounds strictly **up** (ceil),
+/// guaranteeing the integer interval is a mathematically conservative superset of the real Wilson CI.
+pub fn wilson_interval_ppm(
+    successes: u64,
+    trials: u64,
+    confidence: ConfidenceLevel,
+) -> Result<ConfidenceIntervalPpm, StatisticalGateError> {
+    if trials == 0 {
+        return Err(StatisticalGateError::InvalidSample(
+            "Wilson interval requires trials >= 1".to_string(),
+        ));
+    }
+    if trials > MAX_STAT_TRIALS {
+        return Err(StatisticalGateError::InvalidSample(format!(
+            "trial count {trials} exceeds MAX_STAT_TRIALS ({MAX_STAT_TRIALS})"
+        )));
+    }
+    if successes > trials {
+        return Err(StatisticalGateError::InvalidSample(format!(
+            "successes ({successes}) cannot exceed trials ({trials})"
+        )));
+    }
+
+    let s = STAT_SCALE_PPM as u128;
+    let n = trials as u128;
+    let k = successes as u128;
+    let z2 = confidence.z_squared_ppm() as u128;
+
+    // Exact Wilson score formula with z^2 = z2 / S:
+    //   center = (2*n*k*S + n*z2) / (2*n*(n*S + z2))
+    //   radius = sqrt(4*n*S*z2*k*(n - k) + n^2*z2^2) / (2*n*(n*S + z2))
+    let denom = 2u128
+        .checked_mul(n)
+        .and_then(|v| v.checked_mul(n * s + z2))
+        .ok_or_else(|| StatisticalGateError::InvalidSample("Wilson denominator overflow".to_string()))?;
+
+    let center_num = 2u128
+        .checked_mul(n)
+        .and_then(|v| v.checked_mul(k))
+        .and_then(|v| v.checked_mul(s))
+        .and_then(|v| v.checked_add(n * z2))
+        .ok_or_else(|| StatisticalGateError::InvalidSample("Wilson center overflow".to_string()))?;
+
+    let var_term = 4u128
+        .checked_mul(n)
+        .and_then(|v| v.checked_mul(s))
+        .and_then(|v| v.checked_mul(z2))
+        .and_then(|v| v.checked_mul(k))
+        .and_then(|v| v.checked_mul(n - k))
+        .ok_or_else(|| StatisticalGateError::InvalidSample("Wilson variance term overflow".to_string()))?;
+
+    let z_term = (n * z2)
+        .checked_mul(n * z2)
+        .ok_or_else(|| StatisticalGateError::InvalidSample("Wilson z^4 term overflow".to_string()))?;
+
+    let radicand = var_term
+        .checked_add(z_term)
+        .ok_or_else(|| StatisticalGateError::InvalidSample("Wilson radicand overflow".to_string()))?;
+
+    // Ceiling sqrt ensures conservative outward expansion on both ends.
+    let rad_num = isqrt_ceil_u128(radicand);
+
+    let lower_ppm = (center_num.saturating_sub(rad_num) * s) / denom;
+    let upper_ppm = ((center_num + rad_num) * s).div_ceil(denom).min(s);
+    let point_ppm = (k * s) / n;
+
+    Ok(ConfidenceIntervalPpm {
+        successes,
+        trials,
+        point_ppm: point_ppm as u64,
+        lower_ppm: lower_ppm as u64,
+        upper_ppm: upper_ppm as u64,
+        confidence,
+    })
+}
+
+/// Conservative integer-scaled confidence interval for a bounded continuous/fixed-point metric
+/// (e.g., cross-entropy in milli-bits, regret in fixed-point units, or latency in microseconds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScalarConfidenceInterval {
+    pub trials: u64,
+    pub mean_scaled: i64,
+    pub half_width_scaled: u64,
+    pub lower_scaled: i64,
+    pub upper_scaled: i64,
+    pub confidence: ConfidenceLevel,
+}
+
+impl ScalarConfidenceInterval {
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::object(vec![
+            ("trials", JsonValue::Uint(self.trials)),
+            ("mean_scaled", JsonValue::Int(self.mean_scaled)),
+            ("half_width_scaled", JsonValue::Uint(self.half_width_scaled)),
+            ("lower_scaled", JsonValue::Int(self.lower_scaled)),
+            ("upper_scaled", JsonValue::Int(self.upper_scaled)),
+            ("alpha_ppm", JsonValue::Uint(self.confidence.alpha_ppm())),
+        ])
+    }
+}
+
+/// Computes an exact float-free **Hoeffding confidence interval** for an empirical mean of `trials`
+/// independent observations bounded in an interval of width `range_width` (`b - a`).
+///
+/// Half-width: `ceil(range_width * sqrt(ln(2 / alpha) / (2 * trials)))`.
+pub fn hoeffding_interval(
+    mean_scaled: i64,
+    trials: u64,
+    range_width: u64,
+    confidence: ConfidenceLevel,
+) -> Result<ScalarConfidenceInterval, StatisticalGateError> {
+    if trials == 0 {
+        return Err(StatisticalGateError::InvalidSample(
+            "Hoeffding interval requires trials >= 1".to_string(),
+        ));
+    }
+    if range_width == 0 {
+        return Err(StatisticalGateError::InvalidSample(
+            "Hoeffding interval requires range_width >= 1".to_string(),
+        ));
+    }
+    let w = range_width as u128;
+    let l2 = confidence.ln_two_over_alpha_ppm() as u128;
+    let num = w
+        .checked_mul(w)
+        .and_then(|w2| w2.checked_mul(l2))
+        .ok_or_else(|| StatisticalGateError::InvalidSample("Hoeffding numerator overflow".to_string()))?;
+    let den = 2u128
+        .checked_mul(trials as u128)
+        .and_then(|v| v.checked_mul(STAT_SCALE_PPM as u128))
+        .ok_or_else(|| StatisticalGateError::InvalidSample("Hoeffding denominator overflow".to_string()))?;
+
+    let half_u128 = isqrt_ceil_u128(num.div_ceil(den));
+    let half_width_scaled = u64::try_from(half_u128).unwrap_or(u64::MAX);
+    let half_i64 = i64::try_from(half_width_scaled).unwrap_or(i64::MAX);
+
+    Ok(ScalarConfidenceInterval {
+        trials,
+        mean_scaled,
+        half_width_scaled,
+        lower_scaled: mean_scaled.saturating_sub(half_i64),
+        upper_scaled: mean_scaled.saturating_add(half_i64),
+        confidence,
+    })
+}
+
+/// Computes an exact float-free **Maurer-Pontil Empirical-Bernstein confidence interval**
+/// for `trials >= 2` independent observations bounded in an interval of width `range_width`,
+/// with sample variance `sample_variance_scaled` (in squared fixed-point units).
+///
+/// Half-width:
+/// `ceil(sqrt(2 * sample_variance * ln(4 / alpha) / n)) + ceil(7 * range_width * ln(4 / alpha) / (3 * (n - 1)))`.
+///
+/// Tight low-variance metrics achieve narrow intervals, while high-variance noisy metrics
+/// expand aggressively and block Goodharted promotions!
+pub fn empirical_bernstein_interval(
+    mean_scaled: i64,
+    sample_variance_scaled: u64,
+    trials: u64,
+    range_width: u64,
+    confidence: ConfidenceLevel,
+) -> Result<ScalarConfidenceInterval, StatisticalGateError> {
+    if trials < 2 {
+        return Err(StatisticalGateError::InvalidSample(
+            "Empirical-Bernstein interval requires trials >= 2".to_string(),
+        ));
+    }
+    if range_width == 0 {
+        return Err(StatisticalGateError::InvalidSample(
+            "Empirical-Bernstein interval requires range_width >= 1".to_string(),
+        ));
+    }
+
+    let s = STAT_SCALE_PPM as u128;
+    let n = trials as u128;
+    let l4 = confidence.ln_four_over_alpha_ppm() as u128;
+
+    let var_num = 2u128
+        .checked_mul(sample_variance_scaled as u128)
+        .and_then(|v| v.checked_mul(l4))
+        .ok_or_else(|| {
+            StatisticalGateError::InvalidSample(
+                "Empirical-Bernstein variance term overflow".to_string(),
+            )
+        })?;
+    let var_den = n.checked_mul(s).ok_or_else(|| {
+        StatisticalGateError::InvalidSample(
+            "Empirical-Bernstein variance denominator overflow".to_string(),
+        )
+    })?;
+    let var_rad = isqrt_ceil_u128(var_num.div_ceil(var_den));
+
+    let tail_num = 7u128
+        .checked_mul(range_width as u128)
+        .and_then(|v| v.checked_mul(l4))
+        .ok_or_else(|| {
+            StatisticalGateError::InvalidSample("Empirical-Bernstein tail term overflow".to_string())
+        })?;
+    let tail_den = 3u128
+        .checked_mul(n - 1)
+        .and_then(|v| v.checked_mul(s))
+        .ok_or_else(|| {
+            StatisticalGateError::InvalidSample(
+                "Empirical-Bernstein tail denominator overflow".to_string(),
+            )
+        })?;
+    let tail_rad = tail_num.div_ceil(tail_den);
+
+    let half_u128 = var_rad.saturating_add(tail_rad);
+    let half_width_scaled = u64::try_from(half_u128).unwrap_or(u64::MAX);
+    let half_i64 = i64::try_from(half_width_scaled).unwrap_or(i64::MAX);
+
+    Ok(ScalarConfidenceInterval {
+        trials,
+        mean_scaled,
+        half_width_scaled,
+        lower_scaled: mean_scaled.saturating_sub(half_i64),
+        upper_scaled: mean_scaled.saturating_add(half_i64),
+        confidence,
+    })
+}
+
+/// Decision of a float-free Wald Sequential Probability Ratio Test (SPRT).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SprtVerdict {
+    /// Log-likelihood ratio reached upper boundary `A = ln((1 - beta) / alpha)`: accept `H1`.
+    AcceptH1,
+    /// Log-likelihood ratio reached lower boundary `B = ln(beta / (1 - alpha))`: accept `H0` (reject `H1`).
+    RejectH1,
+    /// Evidence remains between `(B, A)`: insufficient evidence to promote; keep sampling.
+    ContinueSampling,
+}
+
+/// Full report of a float-free Bernoulli Wald SPRT evaluation (nanoscale `10^9` log-likelihood ratio).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SprtReport {
+    pub verdict: SprtVerdict,
+    pub llr_nano: i128,
+    pub upper_boundary_nano: i128,
+    pub lower_boundary_nano: i128,
+    pub successes: u64,
+    pub trials: u64,
+}
+
+/// Runs an exact float-free **Wald Sequential Probability Ratio Test (SPRT)** testing
+/// `H0: p = p0_ppm / 10^6` against `H1: p = p1_ppm / 10^6` with Type-I error `alpha_ppm`
+/// and Type-II error `beta_ppm`.
+pub fn wald_sprt_bernoulli(
+    successes: u64,
+    trials: u64,
+    p0_ppm: u64,
+    p1_ppm: u64,
+    alpha_ppm: u64,
+    beta_ppm: u64,
+) -> Result<SprtReport, StatisticalGateError> {
+    if trials == 0 || successes > trials {
+        return Err(StatisticalGateError::InvalidSample(format!(
+            "invalid SPRT sample: successes={successes}, trials={trials}"
+        )));
+    }
+    if p0_ppm == 0
+        || p0_ppm >= STAT_SCALE_PPM
+        || p1_ppm == 0
+        || p1_ppm >= STAT_SCALE_PPM
+        || p0_ppm == p1_ppm
+    {
+        return Err(StatisticalGateError::InvalidConfig(format!(
+            "SPRT hypotheses p0_ppm={p0_ppm} and p1_ppm={p1_ppm} must be distinct and strictly in (0, {STAT_SCALE_PPM})"
+        )));
+    }
+    if alpha_ppm == 0
+        || beta_ppm == 0
+        || alpha_ppm >= STAT_SCALE_PPM / 2
+        || beta_ppm >= STAT_SCALE_PPM / 2
+    {
+        return Err(StatisticalGateError::InvalidConfig(format!(
+            "SPRT error rates alpha_ppm={alpha_ppm}, beta_ppm={beta_ppm} must lie in (0, 500_000)"
+        )));
+    }
+
+    let s = STAT_SCALE_PPM as u128;
+    let ln_p1_p0 = ln_ratio_nano(p1_ppm as u128, p0_ppm as u128)?;
+    let ln_q1_q0 = ln_ratio_nano(s - p1_ppm as u128, s - p0_ppm as u128)?;
+
+    let k = successes as i128;
+    let f = (trials - successes) as i128;
+    let llr_nano = k
+        .checked_mul(ln_p1_p0)
+        .and_then(|a| f.checked_mul(ln_q1_q0).and_then(|b| a.checked_add(b)))
+        .ok_or_else(|| StatisticalGateError::InvalidSample("SPRT LLR overflow".to_string()))?;
+
+    // Conservative +10 / -10 nano slack absorbs the <=2 nano Taylor rounding tolerance so
+    // borderline values NEVER falsely trigger `AcceptH1`.
+    let upper_boundary_nano = ln_ratio_nano(s - beta_ppm as u128, alpha_ppm as u128)? + 10;
+    let lower_boundary_nano = ln_ratio_nano(beta_ppm as u128, s - alpha_ppm as u128)? - 10;
+
+    let verdict = if llr_nano >= upper_boundary_nano {
+        SprtVerdict::AcceptH1
+    } else if llr_nano <= lower_boundary_nano {
+        SprtVerdict::RejectH1
+    } else {
+        SprtVerdict::ContinueSampling
+    };
+
+    Ok(SprtReport {
+        verdict,
+        llr_nano,
+        upper_boundary_nano,
+        lower_boundary_nano,
+        successes,
+        trials,
+    })
+}
+
+/// Configuration for a float-free anti-Goodharting statistical promotion gate (`deploy optimize`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatisticalGateConfig {
+    pub direction: OptimizationDirection,
+    pub confidence: ConfidenceLevel,
+    pub min_held_out_samples: u64,
+    /// Minimum required gap between disjoint confidence intervals (`ppm` for binomial, fixed-point units for scalar).
+    pub min_effect_margin: u64,
+    /// Optional absolute threshold (`require metric >= T` for Maximize or `<= T` for Minimize with confidence).
+    pub required_threshold: Option<i64>,
+    /// When `true` on binomial gates, additionally requires Wald SPRT `AcceptH1` above baseline.
+    pub require_sprt: bool,
+    /// Type-II error rate `beta` in ppm for SPRT (defaults to matching `confidence.alpha_ppm()`).
+    pub sprt_beta_ppm: u64,
+}
+
+impl StatisticalGateConfig {
+    pub const fn new(
+        direction: OptimizationDirection,
+        confidence: ConfidenceLevel,
+        min_held_out_samples: u64,
+    ) -> Self {
+        Self {
+            direction,
+            confidence,
+            min_held_out_samples,
+            min_effect_margin: 0,
+            required_threshold: None,
+            require_sprt: true,
+            sprt_beta_ppm: confidence.alpha_ppm(),
+        }
+    }
+}
+
+/// Binomial empirical evaluation sample (held-out split required; optional training split for Goodharting audit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BinomialEvalSample {
+    pub held_out_successes: u64,
+    pub held_out_trials: u64,
+    pub held_out_dataset_digest: Option<Digest>,
+    pub train_successes: Option<u64>,
+    pub train_trials: Option<u64>,
+    pub train_dataset_digest: Option<Digest>,
+}
+
+impl BinomialEvalSample {
+    pub const fn held_out_only(successes: u64, trials: u64) -> Self {
+        Self {
+            held_out_successes: successes,
+            held_out_trials: trials,
+            held_out_dataset_digest: None,
+            train_successes: None,
+            train_trials: None,
+            train_dataset_digest: None,
+        }
+    }
+}
+
+/// Bounded continuous/fixed-point empirical evaluation sample (e.g. cross-entropy in milli-bits).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScalarMetricSample {
+    pub held_out_mean_scaled: i64,
+    /// Optional sample variance in squared fixed-point units (enables variance-aware Empirical-Bernstein CI).
+    pub held_out_variance_scaled: Option<u64>,
+    pub held_out_trials: u64,
+    pub range_width_scaled: u64,
+    pub held_out_dataset_digest: Option<Digest>,
+    pub train_mean_scaled: Option<i64>,
+    pub train_dataset_digest: Option<Digest>,
+}
+
+/// Specific anti-Goodharting rejection reason returned by statistical promotion gates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatisticalRejectionReason {
+    TrainHeldOutLeakage,
+    InsufficientHeldOutSamples {
+        candidate_trials: u64,
+        baseline_trials: u64,
+        required: u64,
+    },
+    TrainOnlyGoodharting {
+        detail: String,
+    },
+    OverlappingConfidenceIntervals {
+        detail: String,
+    },
+    EffectMarginTooSmall {
+        observed_gap: i64,
+        required_margin: u64,
+    },
+    ThresholdNotMet {
+        bound_value: i64,
+        required_threshold: i64,
+    },
+    SprtNotAccepted {
+        verdict: SprtVerdict,
+        llr_nano: i128,
+        upper_boundary_nano: i128,
+    },
+}
+
+/// Outcome of a binomial (`wilson` + `SPRT`) held-out statistical promotion gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinomialPromotionDecision {
+    pub accepted: bool,
+    pub candidate_ci: ConfidenceIntervalPpm,
+    pub baseline_ci: ConfidenceIntervalPpm,
+    pub sprt: Option<SprtReport>,
+    pub rejection: Option<StatisticalRejectionReason>,
+}
+
+/// Outcome of a scalar metric (`Empirical-Bernstein` / `Hoeffding`) held-out statistical promotion gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScalarPromotionDecision {
+    pub accepted: bool,
+    pub candidate_ci: ScalarConfidenceInterval,
+    pub baseline_ci: ScalarConfidenceInterval,
+    pub rejection: Option<StatisticalRejectionReason>,
+}
+
+fn check_dataset_leakage(
+    cand_held: Option<Digest>,
+    cand_train: Option<Digest>,
+    base_held: Option<Digest>,
+    base_train: Option<Digest>,
+) -> bool {
+    if let (Some(h), Some(t)) = (cand_held, cand_train)
+        && h == t
+    {
+        return true;
+    }
+    if let (Some(h), Some(t)) = (base_held, base_train)
+        && h == t
+    {
+        return true;
+    }
+    false
+}
+
+/// Evaluates an anti-Goodharting binomial held-out promotion gate (Wilson score CI + Wald SPRT).
+///
+/// Accepts ONLY when:
+/// 1. Held-out and training datasets are disjoint (no dataset-digest leakage).
+/// 2. Both candidate and baseline have `>= config.min_held_out_samples` held-out samples.
+/// 3. Candidate's conservative Wilson CI is strictly disjoint from and improves upon baseline's
+///    Wilson CI by at least `config.min_effect_margin` ppm (rejecting noisy small-`n` lucky seeds
+///    and training-only Goodharting).
+/// 4. Optional absolute `required_threshold` is met by the conservative worst-case bound.
+/// 5. When `config.require_sprt` is enabled, Wald SPRT reaches `SprtVerdict::AcceptH1`.
+pub fn evaluate_binomial_promotion(
+    candidate: &BinomialEvalSample,
+    baseline: &BinomialEvalSample,
+    config: &StatisticalGateConfig,
+) -> Result<BinomialPromotionDecision, StatisticalGateError> {
+    let cand_ci = wilson_interval_ppm(
+        candidate.held_out_successes,
+        candidate.held_out_trials,
+        config.confidence,
+    )?;
+    let base_ci = wilson_interval_ppm(
+        baseline.held_out_successes,
+        baseline.held_out_trials,
+        config.confidence,
+    )?;
+
+    if check_dataset_leakage(
+        candidate.held_out_dataset_digest,
+        candidate.train_dataset_digest,
+        baseline.held_out_dataset_digest,
+        baseline.train_dataset_digest,
+    ) {
+        return Ok(BinomialPromotionDecision {
+            accepted: false,
+            candidate_ci: cand_ci,
+            baseline_ci: base_ci,
+            sprt: None,
+            rejection: Some(StatisticalRejectionReason::TrainHeldOutLeakage),
+        });
+    }
+
+    if candidate.held_out_trials < config.min_held_out_samples
+        || baseline.held_out_trials < config.min_held_out_samples
+    {
+        return Ok(BinomialPromotionDecision {
+            accepted: false,
+            candidate_ci: cand_ci,
+            baseline_ci: base_ci,
+            sprt: None,
+            rejection: Some(StatisticalRejectionReason::InsufficientHeldOutSamples {
+                candidate_trials: candidate.held_out_trials,
+                baseline_trials: baseline.held_out_trials,
+                required: config.min_held_out_samples,
+            }),
+        });
+    }
+
+    let train_improved = match (
+        candidate.train_successes,
+        candidate.train_trials,
+        baseline.train_successes,
+        baseline.train_trials,
+    ) {
+        (Some(cs), Some(ct), Some(bs), Some(bt)) if ct > 0 && bt > 0 => match config.direction {
+            OptimizationDirection::Maximize => (cs as u128) * (bt as u128) > (bs as u128) * (ct as u128),
+            OptimizationDirection::Minimize => (cs as u128) * (bt as u128) < (bs as u128) * (ct as u128),
+        },
+        _ => false,
+    };
+
+    let (strictly_disjoint, observed_gap, worst_bound_for_threshold) = match config.direction {
+        OptimizationDirection::Maximize => (
+            cand_ci.lower_ppm > base_ci.upper_ppm,
+            cand_ci.lower_ppm as i64 - base_ci.upper_ppm as i64,
+            cand_ci.lower_ppm as i64,
+        ),
+        OptimizationDirection::Minimize => (
+            cand_ci.upper_ppm < base_ci.lower_ppm,
+            base_ci.lower_ppm as i64 - cand_ci.upper_ppm as i64,
+            cand_ci.upper_ppm as i64,
+        ),
+    };
+
+    if !strictly_disjoint {
+        let reason = if train_improved {
+            StatisticalRejectionReason::TrainOnlyGoodharting {
+                detail: format!(
+                    "training split improved but held-out Wilson CIs overlap: candidate=[{}, {}] ppm vs baseline=[{}, {}] ppm",
+                    cand_ci.lower_ppm, cand_ci.upper_ppm, base_ci.lower_ppm, base_ci.upper_ppm
+                ),
+            }
+        } else {
+            StatisticalRejectionReason::OverlappingConfidenceIntervals {
+                detail: format!(
+                    "held-out Wilson CIs overlap or fail direction: candidate=[{}, {}] ppm vs baseline=[{}, {}] ppm",
+                    cand_ci.lower_ppm, cand_ci.upper_ppm, base_ci.lower_ppm, base_ci.upper_ppm
+                ),
+            }
+        };
+        return Ok(BinomialPromotionDecision {
+            accepted: false,
+            candidate_ci: cand_ci,
+            baseline_ci: base_ci,
+            sprt: None,
+            rejection: Some(reason),
+        });
+    }
+
+    if (observed_gap as u64) < config.min_effect_margin {
+        return Ok(BinomialPromotionDecision {
+            accepted: false,
+            candidate_ci: cand_ci,
+            baseline_ci: base_ci,
+            sprt: None,
+            rejection: Some(StatisticalRejectionReason::EffectMarginTooSmall {
+                observed_gap,
+                required_margin: config.min_effect_margin,
+            }),
+        });
+    }
+
+    if let Some(req_thresh) = config.required_threshold {
+        let meets = match config.direction {
+            OptimizationDirection::Maximize => worst_bound_for_threshold >= req_thresh,
+            OptimizationDirection::Minimize => worst_bound_for_threshold <= req_thresh,
+        };
+        if !meets {
+            return Ok(BinomialPromotionDecision {
+                accepted: false,
+                candidate_ci: cand_ci,
+                baseline_ci: base_ci,
+                sprt: None,
+                rejection: Some(StatisticalRejectionReason::ThresholdNotMet {
+                    bound_value: worst_bound_for_threshold,
+                    required_threshold: req_thresh,
+                }),
+            });
+        }
+    }
+
+    let sprt_report = if config.require_sprt {
+        // Test H0 = baseline conservative bound vs H1 = candidate observed held-out rate (strictly separated inside (0, 1)).
+        let (p0, p1) = match config.direction {
+            OptimizationDirection::Maximize => (
+                base_ci.upper_ppm.clamp(1, STAT_SCALE_PPM - 2),
+                cand_ci.point_ppm.clamp(2, STAT_SCALE_PPM - 1),
+            ),
+            OptimizationDirection::Minimize => (
+                base_ci.lower_ppm.clamp(2, STAT_SCALE_PPM - 1),
+                cand_ci.point_ppm.clamp(1, STAT_SCALE_PPM - 2),
+            ),
+        };
+        if p0 == p1 {
+            return Ok(BinomialPromotionDecision {
+                accepted: false,
+                candidate_ci: cand_ci,
+                baseline_ci: base_ci,
+                sprt: None,
+                rejection: Some(StatisticalRejectionReason::OverlappingConfidenceIntervals {
+                    detail: "SPRT boundary probabilities collapsed to equal values".to_string(),
+                }),
+            });
+        }
+        let rep = wald_sprt_bernoulli(
+            candidate.held_out_successes,
+            candidate.held_out_trials,
+            p0,
+            p1,
+            config.confidence.alpha_ppm(),
+            config.sprt_beta_ppm,
+        )?;
+        if rep.verdict != SprtVerdict::AcceptH1 {
+            return Ok(BinomialPromotionDecision {
+                accepted: false,
+                candidate_ci: cand_ci,
+                baseline_ci: base_ci,
+                sprt: Some(rep),
+                rejection: Some(StatisticalRejectionReason::SprtNotAccepted {
+                    verdict: rep.verdict,
+                    llr_nano: rep.llr_nano,
+                    upper_boundary_nano: rep.upper_boundary_nano,
+                }),
+            });
+        }
+        Some(rep)
+    } else {
+        None
+    };
+
+    Ok(BinomialPromotionDecision {
+        accepted: true,
+        candidate_ci: cand_ci,
+        baseline_ci: base_ci,
+        sprt: sprt_report,
+        rejection: None,
+    })
+}
+
+/// Evaluates an anti-Goodharting scalar-metric held-out promotion gate (e.g. cross-entropy,
+/// regret, or fixed-point score) using Empirical-Bernstein CIs when sample variance is supplied
+/// or Hoeffding CIs otherwise.
+pub fn evaluate_metric_promotion(
+    candidate: &ScalarMetricSample,
+    baseline: &ScalarMetricSample,
+    config: &StatisticalGateConfig,
+) -> Result<ScalarPromotionDecision, StatisticalGateError> {
+    let cand_ci = match candidate.held_out_variance_scaled {
+        Some(var) => empirical_bernstein_interval(
+            candidate.held_out_mean_scaled,
+            var,
+            candidate.held_out_trials,
+            candidate.range_width_scaled,
+            config.confidence,
+        )?,
+        None => hoeffding_interval(
+            candidate.held_out_mean_scaled,
+            candidate.held_out_trials,
+            candidate.range_width_scaled,
+            config.confidence,
+        )?,
+    };
+    let base_ci = match baseline.held_out_variance_scaled {
+        Some(var) => empirical_bernstein_interval(
+            baseline.held_out_mean_scaled,
+            var,
+            baseline.held_out_trials,
+            baseline.range_width_scaled,
+            config.confidence,
+        )?,
+        None => hoeffding_interval(
+            baseline.held_out_mean_scaled,
+            baseline.held_out_trials,
+            baseline.range_width_scaled,
+            config.confidence,
+        )?,
+    };
+
+    if check_dataset_leakage(
+        candidate.held_out_dataset_digest,
+        candidate.train_dataset_digest,
+        baseline.held_out_dataset_digest,
+        baseline.train_dataset_digest,
+    ) {
+        return Ok(ScalarPromotionDecision {
+            accepted: false,
+            candidate_ci: cand_ci,
+            baseline_ci: base_ci,
+            rejection: Some(StatisticalRejectionReason::TrainHeldOutLeakage),
+        });
+    }
+
+    if candidate.held_out_trials < config.min_held_out_samples
+        || baseline.held_out_trials < config.min_held_out_samples
+    {
+        return Ok(ScalarPromotionDecision {
+            accepted: false,
+            candidate_ci: cand_ci,
+            baseline_ci: base_ci,
+            rejection: Some(StatisticalRejectionReason::InsufficientHeldOutSamples {
+                candidate_trials: candidate.held_out_trials,
+                baseline_trials: baseline.held_out_trials,
+                required: config.min_held_out_samples,
+            }),
+        });
+    }
+
+    let train_improved = match (candidate.train_mean_scaled, baseline.train_mean_scaled) {
+        (Some(cm), Some(bm)) => match config.direction {
+            OptimizationDirection::Maximize => cm > bm,
+            OptimizationDirection::Minimize => cm < bm,
+        },
+        _ => false,
+    };
+
+    let (strictly_disjoint, observed_gap, worst_bound_for_threshold) = match config.direction {
+        OptimizationDirection::Maximize => (
+            cand_ci.lower_scaled > base_ci.upper_scaled,
+            cand_ci.lower_scaled.saturating_sub(base_ci.upper_scaled),
+            cand_ci.lower_scaled,
+        ),
+        OptimizationDirection::Minimize => (
+            cand_ci.upper_scaled < base_ci.lower_scaled,
+            base_ci.lower_scaled.saturating_sub(cand_ci.upper_scaled),
+            cand_ci.upper_scaled,
+        ),
+    };
+
+    if !strictly_disjoint {
+        let reason = if train_improved {
+            StatisticalRejectionReason::TrainOnlyGoodharting {
+                detail: format!(
+                    "training metric improved but held-out CIs overlap: candidate=[{}, {}] vs baseline=[{}, {}]",
+                    cand_ci.lower_scaled, cand_ci.upper_scaled, base_ci.lower_scaled, base_ci.upper_scaled
+                ),
+            }
+        } else {
+            StatisticalRejectionReason::OverlappingConfidenceIntervals {
+                detail: format!(
+                    "held-out metric CIs overlap or fail direction: candidate=[{}, {}] vs baseline=[{}, {}]",
+                    cand_ci.lower_scaled, cand_ci.upper_scaled, base_ci.lower_scaled, base_ci.upper_scaled
+                ),
+            }
+        };
+        return Ok(ScalarPromotionDecision {
+            accepted: false,
+            candidate_ci: cand_ci,
+            baseline_ci: base_ci,
+            rejection: Some(reason),
+        });
+    }
+
+    if (observed_gap as u64) < config.min_effect_margin {
+        return Ok(ScalarPromotionDecision {
+            accepted: false,
+            candidate_ci: cand_ci,
+            baseline_ci: base_ci,
+            rejection: Some(StatisticalRejectionReason::EffectMarginTooSmall {
+                observed_gap,
+                required_margin: config.min_effect_margin,
+            }),
+        });
+    }
+
+    if let Some(req_thresh) = config.required_threshold {
+        let meets = match config.direction {
+            OptimizationDirection::Maximize => worst_bound_for_threshold >= req_thresh,
+            OptimizationDirection::Minimize => worst_bound_for_threshold <= req_thresh,
+        };
+        if !meets {
+            return Ok(ScalarPromotionDecision {
+                accepted: false,
+                candidate_ci: cand_ci,
+                baseline_ci: base_ci,
+                rejection: Some(StatisticalRejectionReason::ThresholdNotMet {
+                    bound_value: worst_bound_for_threshold,
+                    required_threshold: req_thresh,
+                }),
+            });
+        }
+    }
+
+    Ok(ScalarPromotionDecision {
+        accepted: true,
+        candidate_ci: cand_ci,
+        baseline_ci: base_ci,
+        rejection: None,
+    })
+}
+
 

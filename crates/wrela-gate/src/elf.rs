@@ -57,6 +57,23 @@ const RET_SAVE_A2_OFF: i32 = 0x10;
 const DEFAULT_QEMU_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_QEMU_OUTPUT_BYTES: u64 = 64 * 1024;
 
+/// Canonical QEMU RISC-V CPU profile enabling Wrela v3 verified ISA extensions:
+/// RV64IM + Zbb (bitmanip), RVV 1.0 (`v=true,vlen=128`), and Zkr (`seed`).
+pub const QEMU_RISCV64_CPU_FLAGS: &str = "rv64,zbb=true,v=true,vlen=128,zkr=true";
+
+/// Returns `true` iff `word` is the exact Zkr entropy CSR instruction
+/// `csrrw rd, seed(0x015), x0` (`opcode=0x73, funct3=1, rs1=x0, csr=0x015`),
+/// matching `Wrela.Isa.Rv64A.decodeA`.
+pub const fn is_zkr_seed_word(word: u32) -> bool {
+    (word & 0xffff_f07f) == 0x0150_1073
+}
+
+/// Returns `true` iff `word` uses a forbidden RV64 SYSTEM opcode `0x73`
+/// (`ecall`, `ebreak`, or any non-Zkr CSR instruction).
+pub const fn is_forbidden_system_word(word: u32) -> bool {
+    (word & 0x7f) == 0x73 && !is_zkr_seed_word(word)
+}
+
 static TMP_ELF_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Canonical 4-word outbound effect record read from `EFFECT_BASE` (`0x40006000`).
@@ -184,7 +201,7 @@ pub fn decode_program_bytes(bytes: &[u8]) -> Result<Vec<u32>, ElfError> {
     let mut words = Vec::with_capacity(word_count);
     for (idx, &chunk) in chunks.iter().enumerate() {
         let word = u32::from_le_bytes(chunk);
-        if (word & 0x7f) == 0x73 {
+        if is_forbidden_system_word(word) {
             return Err(ElfError::InvalidBinary {
                 message: format!(
                     "program word {idx} (0x{word:08x}) uses forbidden RV64 SYSTEM opcode 0x73 (ecall/ebreak/CSR)"
@@ -292,7 +309,7 @@ pub fn build_static_elf64(
         });
     }
     for (idx, &word) in words.iter().enumerate() {
-        if (word & 0x7f) == 0x73 {
+        if is_forbidden_system_word(word) {
             return Err(ElfError::InvalidBinary {
                 message: format!(
                     "candidate word {idx} (0x{word:08x}) uses forbidden RV64 SYSTEM opcode 0x73 (ecall/ebreak/CSR)"
@@ -719,6 +736,8 @@ fn exec_elf_qemu(elf_bytes: &[u8], timeout: Duration) -> Result<Vec<u8>, ElfErro
         "--die-with-parent".into(),
         "--".into(),
         qemu_bin.as_os_str().to_os_string(),
+        "-cpu".into(),
+        QEMU_RISCV64_CPU_FLAGS.into(),
         tmp_path.as_os_str().to_os_string(),
     ]);
 

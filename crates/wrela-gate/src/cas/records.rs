@@ -123,6 +123,8 @@ impl std::error::Error for CasError {}
 pub enum HeadSlot {
     App(BehaviorId),
     Archive(BehaviorId),
+    Refutation(BehaviorId),
+    Lift(BehaviorId),
     Checker(Digest),
     Compiler,
     Stdlib,
@@ -133,6 +135,8 @@ impl HeadSlot {
         match self {
             Self::App(_) => InstallKind::App,
             Self::Archive(_) => InstallKind::Archive,
+            Self::Refutation(_) => InstallKind::Refutation,
+            Self::Lift(_) => InstallKind::Lift,
             Self::Checker(_) => InstallKind::Checker,
             Self::Compiler => InstallKind::Compiler,
             Self::Stdlib => InstallKind::Stdlib,
@@ -143,6 +147,8 @@ impl HeadSlot {
         match self {
             Self::App(bid) => format!("app/{bid}"),
             Self::Archive(bid) => format!("archive/{bid}"),
+            Self::Refutation(bid) => format!("refutation/{bid}"),
+            Self::Lift(bid) => format!("lift/{bid}"),
             Self::Checker(bin) => format!("checker/{bin}"),
             Self::Compiler => "compiler".to_string(),
             Self::Stdlib => "stdlib".to_string(),
@@ -153,6 +159,8 @@ impl HeadSlot {
         match self {
             Self::App(bid) => PathBuf::from("app").join(bid.to_hex()),
             Self::Archive(bid) => PathBuf::from("archive").join(bid.to_hex()),
+            Self::Refutation(bid) => PathBuf::from("refutation").join(bid.to_hex()),
+            Self::Lift(bid) => PathBuf::from("lift").join(bid.to_hex()),
             Self::Checker(bin) => PathBuf::from("checker").join(bin.to_hex()),
             Self::Compiler => PathBuf::from("compiler"),
             Self::Stdlib => PathBuf::from("stdlib"),
@@ -178,6 +186,17 @@ impl HeadSlot {
             })?;
             return Ok(Self::Archive(bid));
         }
+        if let Some(hex) = s.strip_prefix("refutation/") {
+            let bid = BehaviorId::from_hex(hex).map_err(|e| {
+                CasError::InvalidInput(format!("invalid refutation behavior_id: {e}"))
+            })?;
+            return Ok(Self::Refutation(bid));
+        }
+        if let Some(hex) = s.strip_prefix("lift/") {
+            let bid = BehaviorId::from_hex(hex)
+                .map_err(|e| CasError::InvalidInput(format!("invalid lift behavior_id: {e}")))?;
+            return Ok(Self::Lift(bid));
+        }
         if let Some(hex) = s.strip_prefix("checker/") {
             let dig = Digest::from_hex(hex)
                 .map_err(|e| CasError::InvalidInput(format!("invalid checker digest: {e}")))?;
@@ -194,6 +213,8 @@ impl HeadSlot {
 pub enum InstallKind {
     App,
     Archive,
+    Refutation,
+    Lift,
     Checker,
     Compiler,
     Stdlib,
@@ -204,6 +225,8 @@ impl InstallKind {
         match self {
             Self::App => "app_head",
             Self::Archive => "archive_head",
+            Self::Refutation => "refutation_head",
+            Self::Lift => "lift_head",
             Self::Checker => "checker_head",
             Self::Compiler => "compiler_head",
             Self::Stdlib => "stdlib_head",
@@ -214,6 +237,8 @@ impl InstallKind {
         match s {
             "app_head" => Ok(Self::App),
             "archive_head" => Ok(Self::Archive),
+            "refutation_head" => Ok(Self::Refutation),
+            "lift_head" => Ok(Self::Lift),
             "checker_head" => Ok(Self::Checker),
             "compiler_head" => Ok(Self::Compiler),
             "stdlib_head" => Ok(Self::Stdlib),
@@ -359,6 +384,8 @@ impl ChecksummedHead {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReceiptKind {
     AppAdmission,
+    RefutationAdmission,
+    LiftAdmission,
     CheckerAdmission,
     CompilerAdmission,
     StdlibAdmission,
@@ -368,6 +395,8 @@ impl ReceiptKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::AppAdmission => "app_admission",
+            Self::RefutationAdmission => "refutation_admission",
+            Self::LiftAdmission => "lift_admission",
             Self::CheckerAdmission => "checker_admission",
             Self::CompilerAdmission => "compiler_admission",
             Self::StdlibAdmission => "stdlib_admission",
@@ -377,6 +406,8 @@ impl ReceiptKind {
     pub fn parse(s: &str) -> Result<Self, String> {
         match s {
             "app_admission" => Ok(Self::AppAdmission),
+            "refutation_admission" => Ok(Self::RefutationAdmission),
+            "lift_admission" => Ok(Self::LiftAdmission),
             "checker_admission" => Ok(Self::CheckerAdmission),
             "compiler_admission" => Ok(Self::CompilerAdmission),
             "stdlib_admission" => Ok(Self::StdlibAdmission),
@@ -1025,4 +1056,145 @@ pub struct GcReport {
     pub deleted_receipts: usize,
     pub reclaimed_bytes: u64,
     pub dry_run: bool,
+}
+
+/// Outcome of admitting a 6-kernel-verified `SpecImpossible` refutation proof into `.cas/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefutationAdmissionOutcome {
+    pub receipt_id: Digest,
+    pub record_digest: Digest,
+}
+
+/// Resolved & cryptographically verified CAS refutation record from `.cas/heads/refutation/<bid>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedRefutationRecord {
+    pub record_digest: Digest,
+    pub lineage_len: usize,
+    pub receipt: AdmissionReceipt,
+    pub spec_bytes: Option<Vec<u8>>,
+    pub challenge_export: Option<Vec<u8>>,
+    pub proof_export: Option<Vec<u8>>,
+    pub solution_source: Option<Vec<u8>>,
+}
+
+/// Canonical manifest chaining a verified prior-epoch v2 `AppAdmission` receipt into a v3+
+/// lifted receipt via `Wrela.Constitution.Lift.totalCorrect_v2_to_v3`, stored content-addressed
+/// in `.cas/objects/<lift_manifest_digest>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiftReceipt {
+    pub schema_version: u64,
+    pub behavior_id: BehaviorId,
+    pub source_receipt_id: Digest,
+    pub source_kernel_id: KernelId,
+    pub target_kernel_id: KernelId,
+    pub bin_digest: Digest,
+    pub cost_bound: CostBound,
+    pub lift_challenge_export_digest: Digest,
+    pub lift_proof_export_digest: Digest,
+    pub lift_solution_source_digest: Digest,
+}
+
+impl LiftReceipt {
+    pub fn canonical_json_bytes(&self) -> Vec<u8> {
+        self.to_json().to_canonical_string().into_bytes()
+    }
+
+    pub fn digest(&self) -> Digest {
+        sha256(&self.canonical_json_bytes())
+    }
+
+    pub fn referenced_object_digests(&self) -> Vec<Digest> {
+        vec![
+            self.source_receipt_id,
+            self.bin_digest,
+            self.lift_challenge_export_digest,
+            self.lift_proof_export_digest,
+            self.lift_solution_source_digest,
+        ]
+    }
+
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::object(vec![
+            ("record_type", JsonValue::from("lift_receipt")),
+            ("schema_version", JsonValue::Uint(self.schema_version)),
+            ("behavior_id", JsonValue::Str(self.behavior_id.to_hex())),
+            (
+                "source_receipt_id",
+                JsonValue::Str(self.source_receipt_id.to_hex()),
+            ),
+            (
+                "source_kernel_id",
+                JsonValue::Str(self.source_kernel_id.to_hex()),
+            ),
+            (
+                "target_kernel_id",
+                JsonValue::Str(self.target_kernel_id.to_hex()),
+            ),
+            ("bin_digest", JsonValue::Str(self.bin_digest.to_hex())),
+            ("cost_bound_csv", JsonValue::Str(self.cost_bound.to_csv())),
+            (
+                "lift_challenge_export_digest",
+                JsonValue::Str(self.lift_challenge_export_digest.to_hex()),
+            ),
+            (
+                "lift_proof_export_digest",
+                JsonValue::Str(self.lift_proof_export_digest.to_hex()),
+            ),
+            (
+                "lift_solution_source_digest",
+                JsonValue::Str(self.lift_solution_source_digest.to_hex()),
+            ),
+        ])
+    }
+
+    pub fn from_json(val: &JsonValue) -> Result<Self, String> {
+        if val.req_str("record_type")? != "lift_receipt" {
+            return Err("not a lift_receipt".to_string());
+        }
+        Ok(Self {
+            schema_version: val.req_u64("schema_version")?,
+            behavior_id: BehaviorId::from_hex(val.req_str("behavior_id")?)
+                .map_err(|e| format!("invalid behavior_id: {e}"))?,
+            source_receipt_id: Digest::from_hex(val.req_str("source_receipt_id")?)
+                .map_err(|e| format!("invalid source_receipt_id: {e}"))?,
+            source_kernel_id: KernelId::from_hex(val.req_str("source_kernel_id")?)
+                .map_err(|e| format!("invalid source_kernel_id: {e}"))?,
+            target_kernel_id: KernelId::from_hex(val.req_str("target_kernel_id")?)
+                .map_err(|e| format!("invalid target_kernel_id: {e}"))?,
+            bin_digest: Digest::from_hex(val.req_str("bin_digest")?)
+                .map_err(|e| format!("invalid bin_digest: {e}"))?,
+            cost_bound: CostBound::parse(val.req_str("cost_bound_csv")?)
+                .map_err(|e| format!("invalid cost_bound_csv: {e}"))?,
+            lift_challenge_export_digest: Digest::from_hex(
+                val.req_str("lift_challenge_export_digest")?,
+            )
+            .map_err(|e| format!("invalid lift_challenge_export_digest: {e}"))?,
+            lift_proof_export_digest: Digest::from_hex(val.req_str("lift_proof_export_digest")?)
+                .map_err(|e| format!("invalid lift_proof_export_digest: {e}"))?,
+            lift_solution_source_digest: Digest::from_hex(
+                val.req_str("lift_solution_source_digest")?,
+            )
+            .map_err(|e| format!("invalid lift_solution_source_digest: {e}"))?,
+        })
+    }
+}
+
+/// Outcome of admitting a 6-kernel-verified prior-epoch v2 -> v3 `LiftReceipt` into `.cas/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiftAdmissionOutcome {
+    pub receipt_id: Digest,
+    pub lift_manifest_digest: Digest,
+    pub record_digest: Digest,
+}
+
+/// Resolved & cryptographically verified lifted receipt chain from `.cas/heads/lift/<bid>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedLiftRecord {
+    pub record_digest: Digest,
+    pub lineage_len: usize,
+    pub receipt: AdmissionReceipt,
+    pub lift_manifest: LiftReceipt,
+    pub source_receipt: AdmissionReceipt,
+    pub bin_bytes: Vec<u8>,
+    pub words: Vec<u32>,
 }

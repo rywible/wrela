@@ -14,15 +14,21 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use wrela_spec::{
-    CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CostBound, Digest, LEAN_SPECIAL_CONSTS,
-    LoweredSpec, MAX_PROGRAM_WORDS, PERMITTED_AXIOMS, encode_cost_bound_wire, encode_spec_wire,
-    sha256,
+    BehaviorId, CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CostBound, CostVec, Digest,
+    LEAN_SPECIAL_CONSTS, LoweredSpec, MAX_PROGRAM_WORDS, PERMITTED_AXIOMS, emit_wrela_spec_lean,
+    encode_cost_bound_wire, encode_spec_wire, sha256,
 };
 
-use crate::cas::{CasError, CasStore, atomic_write};
-use crate::elf::MAX_INPUT_WORDS;
+use crate::cas::{
+    AdmissionReceipt, CasError, CasStore, LiftAdmissionOutcome, LiftReceipt, ReceiptBody,
+    ReceiptKind, ReceiptTelemetry, RefutationAdmissionOutcome, atomic_write,
+};
+use crate::elf::{MAX_INPUT_WORDS, decode_program_bytes};
 use crate::json::{JsonValue, parse_json};
 use crate::kernel_id::{EXCLUDED_DIFF_RUNNER_PATH, KernelId, kernel_identity_digest};
+use crate::policy::{
+    CompositionStyle, ControlStyle, IsaProfile, NicheKey, ReuseBucket, SizeBucket,
+};
 use crate::zstd_codec::{is_zstd_bytes, zstd_compress};
 
 /// Minimum number of independent proof kernels required for `--paranoid` admission.
@@ -61,6 +67,23 @@ pub const COMPILER_THEOREM_NAMES: &[&str] = &[
     "compiler_words_exact",
     "compiler_cost_exact",
     "compiler_sound",
+];
+
+/// Definition hole names for CAS refutation (`Wrela.Constitution.Lift.SpecImpossible`) challenges.
+pub const REFUTE_DEF_NAMES: &[&str] = &[];
+
+/// Theorem names for CAS refutation (`Wrela.Constitution.Lift.SpecImpossible`) challenges.
+pub const REFUTE_THEOREM_NAMES: &[&str] = &["spec_impossible"];
+
+/// Definition hole names for prior-epoch v2 -> v3 receipt lifting (`totalCorrect_v2_to_v3`).
+pub const LIFT_DEF_NAMES: &[&str] = &["liftedWords", "liftedCostBound"];
+
+/// Theorem names for prior-epoch v2 -> v3 receipt lifting (`totalCorrect_v2_to_v3`).
+pub const LIFT_THEOREM_NAMES: &[&str] = &[
+    "lifted_words_exact",
+    "lifted_cost_exact",
+    "lifted_total_correct_v2_to_v3",
+    "lifted_within_budget_v2_to_v3",
 ];
 
 static TEMP_COMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1366,6 +1389,81 @@ pub fn sync_trusted_wrela_oleans(repo_root: &Path) -> Result<(), ComparatorError
         });
     }
     // Invalidate any cached TrustedLeanEnv entry for this repo_root so fresh `.lake/build` paths are picked up.
+    if let Some(cache) = TRUSTED_LEAN_ENV_CACHE.get() {
+        let key = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+        let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+        guard.remove(&key);
+    }
+    Ok(())
+}
+
+/// Returns `true` iff the exact `Wrela` + `Wrela.Constitution.Lift` `.olean` transitive
+/// closure exists and is at least as new as its corresponding `.lean` sources and build files.
+pub fn wrela_lift_oleans_fresh(repo_root: &Path) -> bool {
+    const LIFT_MODULES: &[&str] = &[
+        "Wrela",
+        "Wrela/Isa/Rv64",
+        "Wrela/Semantics",
+        "Wrela/Constitution/Defaults",
+        "Wrela/Constitution/Bridge",
+        "Wrela/Core/DataAndStreams",
+        "Wrela/Core/HyperProbReflect",
+        "Wrela/Constitution/Lift",
+    ];
+    let olean_root = repo_root.join(".lake").join("build").join("lib").join("lean");
+    let lift_olean = olean_root
+        .join("Wrela")
+        .join("Constitution")
+        .join("Lift.olean");
+    let Some(lift_mtime) = file_mtime(&lift_olean) else {
+        return false;
+    };
+    for fixed in ["Wrela.lean", "lakefile.toml", "lake-manifest.json", "lean-toolchain"] {
+        let Some(src_mtime) = file_mtime(&repo_root.join(fixed)) else {
+            return false;
+        };
+        if src_mtime > lift_mtime {
+            return false;
+        }
+    }
+    for &stem in LIFT_MODULES {
+        let Some(src_mtime) = file_mtime(&repo_root.join(format!("{stem}.lean"))) else {
+            return false;
+        };
+        let Some(olean_mtime) = file_mtime(&olean_root.join(format!("{stem}.olean"))) else {
+            return false;
+        };
+        if src_mtime > olean_mtime || src_mtime > lift_mtime {
+            return false;
+        }
+    }
+    true
+}
+
+/// Synchronizes `Wrela` AND `Wrela.Constitution.Lift` `.olean`s (required by CAS refutation
+/// proofs `SpecImpossible` and prior-epoch receipt lifting `totalCorrect_v2_to_v3`).
+/// Serialized via `LAKE_BUILD_LOCK`.
+pub fn sync_trusted_wrela_lift_oleans(repo_root: &Path) -> Result<(), ComparatorError> {
+    let _guard = LAKE_BUILD_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if wrela_lift_oleans_fresh(repo_root) {
+        return Ok(());
+    }
+    let output = Command::new("lake")
+        .args(["build", "Wrela", "Wrela.Constitution.Lift"])
+        .current_dir(repo_root)
+        .output()
+        .map_err(|e| ComparatorError::Io {
+            path: Some(repo_root.to_path_buf()),
+            message: format!("failed to invoke `lake build Wrela Wrela.Constitution.Lift`: {e}"),
+        })?;
+    if !output.status.success() {
+        return Err(ComparatorError::LeanBuildFailed {
+            stage: "lake build Wrela Wrela.Constitution.Lift".to_string(),
+            stderr: combine_process_output(&output),
+        });
+    }
     if let Some(cache) = TRUSTED_LEAN_ENV_CACHE.get() {
         let key = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
         let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -3094,4 +3192,424 @@ pub fn run_try_proof(
 /// Convenience helper returning standard app challenge definition & theorem names.
 pub fn app_challenge_names() -> (&'static [&'static str], &'static [&'static str]) {
     (CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES)
+}
+
+// ---------------------------------------------------------------------------
+// CAS Refutation Proofs (`Wrela.Constitution.Lift.SpecImpossible`)
+// ---------------------------------------------------------------------------
+
+/// Emits a `Challenge.lean` file for 6-kernel CAS refutation proof verification
+/// referencing `Wrela.Constitution.Lift.SpecImpossible` on the lowered spec term.
+pub fn emit_refute_challenge_lean(spec: &LoweredSpec) -> Result<String, ComparatorError> {
+    let spec_term = emit_wrela_spec_lean(spec);
+    emit_refute_challenge_lean_from_term(&spec_term)
+}
+
+/// Emits a `Challenge.lean` file for 6-kernel CAS refutation proof verification
+/// from an explicit Lean `Wrela.Semantics.WrelaSpec` expression.
+pub fn emit_refute_challenge_lean_from_term(spec_term: &str) -> Result<String, ComparatorError> {
+    let trimmed = spec_term.trim();
+    if trimmed.is_empty() {
+        return Err(ComparatorError::InvalidInput(
+            "refutation spec term must be non-empty".to_string(),
+        ));
+    }
+    Ok(format!(
+        "import Wrela.Constitution.Lift\n\n\
+theorem spec_impossible :\n\
+    Wrela.Constitution.Lift.SpecImpossible {trimmed} := sorry\n"
+    ))
+}
+
+/// Verifies a `Wrela.Constitution.Lift.SpecImpossible` refutation proof for `spec` across
+/// ALL **6/6 independent parallel sandboxed kernels** (`Lean default`, `Lean paranoid`,
+/// `lean4lean`, `nanoda`, `con-leche`, `con-ron`), enforcing strict axiom hygiene and
+/// semantic presence of `Wrela.Constitution.Lift.SpecImpossible` in the exported proof cone.
+pub fn verify_refutation_proof(
+    repo_root: &Path,
+    spec: &LoweredSpec,
+    solution_lean: Option<&str>,
+    precomputed_solution_export: Option<&[u8]>,
+    stdlib_mounts: &[StdlibMount],
+) -> Result<VerificationArtifacts, ComparatorError> {
+    let challenge_lean = emit_refute_challenge_lean(spec)?;
+    sync_trusted_wrela_lift_oleans(repo_root)?;
+    verify_challenge_and_solution_impl(
+        repo_root,
+        &challenge_lean,
+        solution_lean,
+        precomputed_solution_export,
+        stdlib_mounts,
+        REFUTE_DEF_NAMES,
+        REFUTE_THEOREM_NAMES,
+        false,
+        Some(&["Wrela.Constitution.Lift.SpecImpossible"]),
+    )
+}
+
+/// Output of end-to-end 6-kernel refutation verification + CAS admission.
+#[derive(Debug, Clone)]
+pub struct AdmittedRefutation {
+    pub outcome: RefutationAdmissionOutcome,
+    pub receipt: AdmissionReceipt,
+    pub verdict: ComparatorVerdict,
+}
+
+/// Verifies a `Wrela.Constitution.Lift.SpecImpossible` refutation proof across all **6/6
+/// independent parallel sandboxed kernels** and atomically admits the verified
+/// `RefutationAdmission` receipt + zstd-compressed proof exports into
+/// `.cas/heads/refutation/<behavior_id>`.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_and_admit_refutation(
+    repo_root: &Path,
+    cas: &CasStore,
+    behavior_id: BehaviorId,
+    spec: &LoweredSpec,
+    spec_bytes: &[u8],
+    solution_lean: Option<&str>,
+    precomputed_solution_export: Option<&[u8]>,
+    stdlib_mounts: &[StdlibMount],
+) -> Result<AdmittedRefutation, ComparatorError> {
+    let start = Instant::now();
+    let artifacts = verify_refutation_proof(
+        repo_root,
+        spec,
+        solution_lean,
+        precomputed_solution_export,
+        stdlib_mounts,
+    )?;
+
+    let kernel_id = kernel_identity_digest(repo_root)
+        .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute kernel_id: {e}")))?;
+    let ch_stored = CasStore::encode_export_for_storage(&artifacts.challenge_export)
+        .map_err(ComparatorError::Cas)?;
+    let sol_stored = CasStore::encode_export_for_storage(&artifacts.solution_export)
+        .map_err(ComparatorError::Cas)?;
+
+    let spec_digest = sha256(spec_bytes);
+    let ch_digest = sha256(&ch_stored);
+    let sol_digest = sha256(&sol_stored);
+    let sol_src_digest = solution_lean.map(|s| sha256(s.as_bytes()));
+
+    let kernel_names: Vec<String> = artifacts
+        .verdict
+        .kernel_details
+        .iter()
+        .map(|k| k.name.clone())
+        .collect();
+    let k_ok = artifacts.verdict.kernels_ok as u64;
+    let k_total = artifacts.verdict.kernels_total as u64;
+
+    let receipt = AdmissionReceipt::new(
+        ReceiptBody {
+            schema_version: 2,
+            kind: ReceiptKind::RefutationAdmission,
+            behavior_id: Some(behavior_id),
+            deploy_id: None,
+            kernel_id,
+            checker_mode: "root".to_string(),
+            sandboxed: true,
+            spec_digest: Some(spec_digest),
+            bin_digest: spec_digest,
+            challenge_export_digest: Some(ch_digest),
+            proof_export_digest: Some(sol_digest),
+            solution_source_digest: sol_src_digest,
+            stdlib_digest: None,
+            cost_bound: CostBound::zero(),
+            min_n: 1,
+            representative_n: 1,
+            representative_cost: CostVec::default(),
+            code_bytes: spec_bytes.len() as u64,
+            composition_style: CompositionStyle::Standalone,
+            niche: NicheKey {
+                control_style: ControlStyle::Branchless,
+                isa_profile: IsaProfile::Rv64I,
+                size_bucket: SizeBucket::Tiny,
+                reuse_bucket: ReuseBucket::Standalone,
+                composition_style: CompositionStyle::Standalone,
+            },
+            kernels_ok: k_ok,
+            kernels_total: k_total,
+            kernel_names,
+        },
+        ReceiptTelemetry::now(start.elapsed().as_millis() as u64),
+    );
+
+    let mut blobs: Vec<&[u8]> = vec![spec_bytes, &ch_stored, &sol_stored];
+    if let Some(src) = solution_lean {
+        blobs.push(src.as_bytes());
+    }
+    let outcome = cas
+        .admit_verified_refutation(
+            &receipt,
+            &blobs,
+            format!(
+                "verified SpecImpossible refutation for behavior {behavior_id} (receipt {})",
+                receipt.receipt_id
+            ),
+        )
+        .map_err(ComparatorError::Cas)?;
+
+    Ok(AdmittedRefutation {
+        outcome,
+        receipt,
+        verdict: artifacts.verdict,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Prior-Epoch Receipt Lifting (`Wrela.Constitution.Lift.totalCorrect_v2_to_v3`)
+// ---------------------------------------------------------------------------
+
+/// Emits a `Challenge.lean` file instantiating conservative v2 -> v3 receipt lifting
+/// (`Wrela.Constitution.Lift.TotalCorrectV3` and `WithinBudgetV3`) for `(spec, words, cost)`.
+pub fn emit_lift_challenge_lean(
+    spec: &LoweredSpec,
+    words: &[u32],
+    cost: &CostBound,
+) -> Result<String, ComparatorError> {
+    if words.is_empty() || words.len() > MAX_PROGRAM_WORDS {
+        return Err(ComparatorError::InvalidInput(format!(
+            "lifted binary length ({} words) outside valid ABI range 1..={MAX_PROGRAM_WORDS}",
+            words.len()
+        )));
+    }
+    if !cost.is_valid() {
+        return Err(ComparatorError::InvalidInput(
+            "lifted CostBound must have linear denominator >= 1 on every axis".to_string(),
+        ));
+    }
+    let spec_term = emit_wrela_spec_lean(spec);
+    let words_list = words
+        .iter()
+        .map(|w| format!("0x{w:08x}#32"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let cost_literal = cost.to_lean_literal();
+
+    Ok(format!(
+        "import Wrela.Constitution.Lift\n\n\
+def liftedWords : List (BitVec 32) := sorry\n\n\
+def liftedCostBound : Wrela.Constitution.CostBound := sorry\n\n\
+theorem lifted_words_exact :\n\
+    liftedWords = [{words_list}] := sorry\n\n\
+theorem lifted_cost_exact :\n\
+    liftedCostBound = {cost_literal} := sorry\n\n\
+theorem lifted_total_correct_v2_to_v3 :\n\
+    Wrela.Constitution.TotalCorrect {spec_term} liftedWords liftedCostBound → \
+    Wrela.Constitution.Lift.TotalCorrectV3 (Wrela.Constitution.Lift.liftSpecV2ToV3 {spec_term}) liftedWords liftedCostBound := sorry\n\n\
+theorem lifted_within_budget_v2_to_v3 :\n\
+    Wrela.Constitution.WithinBudget {spec_term} liftedCostBound → \
+    Wrela.Constitution.Lift.WithinBudgetV3 (Wrela.Constitution.Lift.liftSpecV2ToV3 {spec_term}) ({{ maxStepsPerChunk := none, expectedBound := none }} : Wrela.Constitution.Lift.DeployBudgetV3) liftedWords liftedCostBound := sorry\n"
+    ))
+}
+
+/// Emits the canonical constructive zero-sorry Lean `Solution.lean` lifting a verified v2
+/// receipt into v3 via `Wrela.Constitution.Lift.totalCorrect_v2_to_v3` and `withinBudget_v2_to_v3`.
+pub fn emit_lift_solution_lean(
+    spec: &LoweredSpec,
+    words: &[u32],
+    cost: &CostBound,
+) -> Result<String, ComparatorError> {
+    if words.is_empty() || words.len() > MAX_PROGRAM_WORDS {
+        return Err(ComparatorError::InvalidInput(format!(
+            "lifted binary length ({} words) outside valid ABI range 1..={MAX_PROGRAM_WORDS}",
+            words.len()
+        )));
+    }
+    if !cost.is_valid() {
+        return Err(ComparatorError::InvalidInput(
+            "lifted CostBound must have linear denominator >= 1 on every axis".to_string(),
+        ));
+    }
+    let spec_term = emit_wrela_spec_lean(spec);
+    let words_list = words
+        .iter()
+        .map(|w| format!("0x{w:08x}#32"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let cost_literal = cost.to_lean_literal();
+
+    Ok(format!(
+        "import Wrela.Constitution.Lift\n\n\
+def liftedWords : List (BitVec 32) := [{words_list}]\n\n\
+def liftedCostBound : Wrela.Constitution.CostBound := {cost_literal}\n\n\
+theorem lifted_words_exact :\n\
+    liftedWords = [{words_list}] := rfl\n\n\
+theorem lifted_cost_exact :\n\
+    liftedCostBound = {cost_literal} := rfl\n\n\
+theorem lifted_total_correct_v2_to_v3 :\n\
+    Wrela.Constitution.TotalCorrect {spec_term} liftedWords liftedCostBound → \
+    Wrela.Constitution.Lift.TotalCorrectV3 (Wrela.Constitution.Lift.liftSpecV2ToV3 {spec_term}) liftedWords liftedCostBound :=\n  \
+Wrela.Constitution.Lift.totalCorrect_v2_to_v3 {spec_term} liftedWords liftedCostBound\n\n\
+theorem lifted_within_budget_v2_to_v3 :\n\
+    Wrela.Constitution.WithinBudget {spec_term} liftedCostBound → \
+    Wrela.Constitution.Lift.WithinBudgetV3 (Wrela.Constitution.Lift.liftSpecV2ToV3 {spec_term}) ({{ maxStepsPerChunk := none, expectedBound := none }} : Wrela.Constitution.Lift.DeployBudgetV3) liftedWords liftedCostBound :=\n  \
+Wrela.Constitution.Lift.withinBudget_v2_to_v3 {spec_term} ({{ maxStepsPerChunk := none, expectedBound := none }} : Wrela.Constitution.Lift.DeployBudgetV3) liftedWords liftedCostBound\n"
+    ))
+}
+
+/// Output of end-to-end 6-kernel prior-epoch receipt lifting (`verify_and_lift_receipt`).
+#[derive(Debug, Clone)]
+pub struct AdmittedLift {
+    pub outcome: LiftAdmissionOutcome,
+    pub receipt: AdmissionReceipt,
+    pub lift_manifest: LiftReceipt,
+    pub verdict: ComparatorVerdict,
+}
+
+/// Cryptographically validates a prior-epoch verified v2 `AppAdmission` receipt in `.cas/`,
+/// verifies `Wrela.Constitution.Lift.totalCorrect_v2_to_v3` + `withinBudget_v2_to_v3` on its
+/// exact `(spec, words, cost_bound)` across ALL **6/6 independent parallel sandboxed kernels**,
+/// and atomically chains & admits a verified `LiftReceipt` + `LiftAdmission` receipt into
+/// `.cas/heads/lift/<behavior_id>` bound to the current `kernel_id`!
+pub fn verify_and_lift_receipt(
+    repo_root: &Path,
+    cas: &CasStore,
+    source_receipt_id: Digest,
+    spec: &LoweredSpec,
+) -> Result<AdmittedLift, ComparatorError> {
+    let start = Instant::now();
+
+    // 1. Validate prior-epoch source v2 receipt integrity in `.cas/` (receipts/ + objects/ + binary).
+    let source_receipt = cas
+        .get_verified_receipt(source_receipt_id)
+        .map_err(ComparatorError::Cas)?;
+    let src_obj_bytes = cas
+        .get_verified_object(source_receipt_id)
+        .map_err(ComparatorError::Cas)?;
+    if src_obj_bytes != source_receipt.body.canonical_json_bytes() {
+        return Err(ComparatorError::Cas(CasError::CorruptReceipt {
+            path: cas.receipt_path(source_receipt_id),
+            reason: "source receipt objects/ copy diverges from receipts/ canonical body"
+                .to_string(),
+        }));
+    }
+    if source_receipt.body.kind != ReceiptKind::AppAdmission {
+        return Err(ComparatorError::InvalidInput(format!(
+            "source receipt {source_receipt_id} must be an AppAdmission receipt (found '{}')",
+            source_receipt.body.kind.as_str()
+        )));
+    }
+    let behavior_id = source_receipt.body.behavior_id.ok_or_else(|| {
+        ComparatorError::InvalidInput(format!(
+            "source receipt {source_receipt_id} missing behavior_id"
+        ))
+    })?;
+    if !source_receipt.body.sandboxed
+        || source_receipt.body.kernels_total < MIN_PARANOID_KERNELS as u64
+        || source_receipt.body.kernels_ok != source_receipt.body.kernels_total
+    {
+        return Err(ComparatorError::InvalidInput(format!(
+            "source receipt {source_receipt_id} fails sandboxed {MIN_PARANOID_KERNELS}-kernel quorum"
+        )));
+    }
+
+    let bin_bytes = cas
+        .get_verified_object(source_receipt.body.bin_digest)
+        .map_err(ComparatorError::Cas)?;
+    let words = decode_program_bytes(&bin_bytes)
+        .map_err(|e| ComparatorError::InvalidInput(format!("invalid source binary: {e}")))?;
+
+    // 2. Emit lift Challenge.lean + Solution.lean invoking `Wrela.Constitution.Lift.totalCorrect_v2_to_v3`.
+    let challenge_lean = emit_lift_challenge_lean(spec, &words, &source_receipt.body.cost_bound)?;
+    let solution_lean = emit_lift_solution_lean(spec, &words, &source_receipt.body.cost_bound)?;
+
+    // 3. Verify across ALL 6/6 independent parallel sandboxed kernels!
+    sync_trusted_wrela_lift_oleans(repo_root)?;
+    let artifacts = verify_challenge_and_solution_impl(
+        repo_root,
+        &challenge_lean,
+        Some(&solution_lean),
+        None,
+        &[],
+        LIFT_DEF_NAMES,
+        LIFT_THEOREM_NAMES,
+        false,
+        Some(&["Wrela.Constitution.Lift.totalCorrect_v2_to_v3"]),
+    )?;
+
+    // 4. Chain canonical `LiftReceipt` referencing original v2 `source_receipt_id` + 6/6 lift proof exports.
+    let target_kernel_id = kernel_identity_digest(repo_root)
+        .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute kernel_id: {e}")))?;
+    let ch_stored = CasStore::encode_export_for_storage(&artifacts.challenge_export)
+        .map_err(ComparatorError::Cas)?;
+    let sol_stored = CasStore::encode_export_for_storage(&artifacts.solution_export)
+        .map_err(ComparatorError::Cas)?;
+
+    let lift_ch_digest = sha256(&ch_stored);
+    let lift_sol_digest = sha256(&sol_stored);
+    let lift_src_digest = sha256(solution_lean.as_bytes());
+
+    let lift_manifest = LiftReceipt {
+        schema_version: 1,
+        behavior_id,
+        source_receipt_id,
+        source_kernel_id: source_receipt.body.kernel_id,
+        target_kernel_id,
+        bin_digest: source_receipt.body.bin_digest,
+        cost_bound: source_receipt.body.cost_bound,
+        lift_challenge_export_digest: lift_ch_digest,
+        lift_proof_export_digest: lift_sol_digest,
+        lift_solution_source_digest: lift_src_digest,
+    };
+    let lift_manifest_digest = lift_manifest.digest();
+
+    let kernel_names: Vec<String> = artifacts
+        .verdict
+        .kernel_details
+        .iter()
+        .map(|k| k.name.clone())
+        .collect();
+    let k_ok = artifacts.verdict.kernels_ok as u64;
+    let k_total = artifacts.verdict.kernels_total as u64;
+
+    let receipt = AdmissionReceipt::new(
+        ReceiptBody {
+            schema_version: 2,
+            kind: ReceiptKind::LiftAdmission,
+            behavior_id: Some(behavior_id),
+            deploy_id: source_receipt.body.deploy_id,
+            kernel_id: target_kernel_id,
+            checker_mode: "root".to_string(),
+            sandboxed: true,
+            spec_digest: source_receipt.body.spec_digest,
+            bin_digest: source_receipt.body.bin_digest,
+            challenge_export_digest: Some(lift_ch_digest),
+            proof_export_digest: Some(lift_sol_digest),
+            solution_source_digest: Some(lift_manifest_digest),
+            stdlib_digest: None,
+            cost_bound: source_receipt.body.cost_bound,
+            min_n: source_receipt.body.min_n,
+            representative_n: source_receipt.body.representative_n,
+            representative_cost: source_receipt.body.representative_cost,
+            code_bytes: source_receipt.body.code_bytes,
+            composition_style: source_receipt.body.composition_style,
+            niche: source_receipt.body.niche,
+            kernels_ok: k_ok,
+            kernels_total: k_total,
+            kernel_names,
+        },
+        ReceiptTelemetry::now(start.elapsed().as_millis() as u64),
+    );
+
+    let blobs: Vec<&[u8]> = vec![&ch_stored, &sol_stored, solution_lean.as_bytes()];
+    let outcome = cas
+        .admit_verified_lift(
+            &receipt,
+            &lift_manifest,
+            &blobs,
+            format!(
+                "lifted v2 receipt {source_receipt_id} (epoch {}) to epoch {target_kernel_id} via totalCorrect_v2_to_v3",
+                source_receipt.body.kernel_id
+            ),
+        )
+        .map_err(ComparatorError::Cas)?;
+
+    Ok(AdmittedLift {
+        outcome,
+        receipt,
+        lift_manifest,
+        verdict: artifacts.verdict,
+    })
 }
