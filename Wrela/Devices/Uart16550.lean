@@ -1,8 +1,10 @@
 /-
   Wrela.Devices.Uart16550: Audited NS16550A MMIO UART model for QEMU `virt`
   (`base = 0x10000000`, `THR/RBR = +0`, `LSR = +5` with `THRE` bit 5),
-  with linear transmit trace `uartTxTrace` and proved byte-sequence emission
-  and non-UART memory preservation theorems.
+  with DLAB-safe init order (`LCR` first, then `IER` and `FCR`), fallible
+  `Option UartBusState` byte transmit (never silently dropping bytes when
+  `THRE = false`), linear transmit trace `uartTxTrace`, and proved
+  byte-sequence emission and non-UART memory preservation theorems.
 -/
 
 import Wrela.Isa.Rv64Priv
@@ -126,25 +128,34 @@ def busWriteByte (s : UartBusState) (addr : Word) (v : BitVec 8) : UartBusState 
   else
     { s with ram := writeByte s.ram addr v }
 
-/-- Standard bare-metal NS16550A initialization sequence (8N1, DLAB=0, FIFOs enabled, IRQs off). -/
+/-- Standard bare-metal NS16550A initialization sequence:
+    1. Write `LCR = 0x03` (`+3`) FIRST to set 8N1 and clear `DLAB = 0`,
+    2. Write `IER = 0x00` (`+1`) with `DLAB = 0` guaranteed (disables IRQs, never writes `DLM`),
+    3. Write `FCR = 0x01` (`+2`) to enable FIFOs. -/
 def uartInit (s : UartBusState) : UartBusState :=
-  let s1 := busWriteByte s  (UART0_BASE + 1#64) 0x00#8      -- IER = 0 (disable IRQs)
-  let s2 := busWriteByte s1 (UART0_BASE + 3#64) UART_LCR_8N1 -- LCR = 0x03 (8N1, DLAB=0)
-  let s3 := busWriteByte s2 (UART0_BASE + 2#64) 0x01#8      -- FCR = 0x01 (enable FIFO)
+  let s1 := busWriteByte s  (UART0_BASE + 3#64) UART_LCR_8N1 -- LCR = 0x03 (8N1, DLAB=0) FIRST
+  let s2 := busWriteByte s1 (UART0_BASE + 1#64) 0x00#8       -- IER = 0x00 (disable IRQs)
+  let s3 := busWriteByte s2 (UART0_BASE + 2#64) 0x01#8       -- FCR = 0x01 (enable FIFO)
   s3
 
-/-- Transmit a single byte via NS16550A: polls `LSR` (`UART0_BASE + 5`) for `THRE` (bit 5)
-    and writes `b` to `THR` (`UART0_BASE + 0`). -/
-def uartPutByte (s : UartBusState) (b : BitVec 8) : UartBusState :=
+/-- Transmit a single byte via NS16550A: polls `LSR` (`UART0_BASE + 5`) for `THRE` (bit 5).
+    Returns `some s'` after writing `b` to `THR` (`UART0_BASE + 0`), or `none` when
+    `THRE = false` (never silently dropping a byte!). -/
+def uartPutByte (s : UartBusState) (b : BitVec 8) : Option UartBusState :=
   let (lsrVal, s1) := busReadByte s (UART0_BASE + 5#64)
   if (lsrVal &&& UART_LSR_THRE) != 0#8 then
-    busWriteByte s1 UART0_BASE b
+    some (busWriteByte s1 UART0_BASE b)
   else
-    s1
+    none
 
-/-- Transmit a sequence of bytes in order via `uartPutByte`. -/
-def uartPutBytes (s : UartBusState) (bs : List (BitVec 8)) : UartBusState :=
-  bs.foldl uartPutByte s
+/-- Transmit a sequence of bytes in order via `uartPutByte`, failing with `none` if any
+    byte encounters `THRE = false`. -/
+def uartPutBytes (s : UartBusState) : List (BitVec 8) → Option UartBusState
+  | [] => some s
+  | b :: rest =>
+    match uartPutByte s b with
+    | none => none
+    | some s' => uartPutBytes s' rest
 
 /-- Convert an ASCII string into its list of 8-bit byte values. -/
 def asciiBytes (str : String) : List (BitVec 8) :=
@@ -170,6 +181,12 @@ private theorem lsr_thre_when_ready (u : Uart16550State) (hr : u.txReady = true)
   rw [hr]
   cases u.rxFifo.isEmpty <;> decide
 
+private theorem lsr_thre_when_not_ready (u : Uart16550State) (hr : u.txReady = false) :
+    ((u.lsr &&& UART_LSR_THRE) != 0#8) = false := by
+  unfold Uart16550State.lsr
+  rw [hr]
+  cases u.rxFifo.isEmpty <;> decide
+
 /-- Writing to any non-UART address leaves the UART state and `uartTxTrace` invariant. -/
 theorem busWriteByte_nonUart_preserves_uart (s : UartBusState) (addr : Word) (v : BitVec 8)
     (h : isUartAddr addr = false) :
@@ -182,65 +199,115 @@ theorem busWriteByte_uart_preserves_ram (s : UartBusState) (addr : Word) (v : Bi
     (busWriteByte s addr v).ram = s.ram := by
   simp [busWriteByte, h]
 
-/-- `uartInit` clears DLAB (8N1), preserves `txReady` and `uartTxTrace`, and never modifies RAM. -/
+/-- `uartInit` writes `LCR = 0x03` first (clearing `DLAB` regardless of prior state),
+    then guarantees `IER = 0x00` and `FCR = 0x01`, while preserving `txReady`,
+    `uartTxTrace`, and all non-UART RAM. -/
 theorem uartInit_spec (s : UartBusState) :
     (uartInit s).uart.dlab = false ∧
+    (uartInit s).uart.lcr = UART_LCR_8N1 ∧
+    (uartInit s).uart.ier = 0x00#8 ∧
+    (uartInit s).uart.fcr = 0x01#8 ∧
     (uartInit s).uart.txReady = s.uart.txReady ∧
     (uartInit s).uart.uartTxTrace = s.uart.uartTxTrace ∧
     (uartInit s).ram = s.ram := by
   unfold uartInit busWriteByte uartMmioWrite
   simp only [isUartAddr_off1, isUartAddr_off2, isUartAddr_off3,
              uartOffset_off1, uartOffset_off2, uartOffset_off3, ↓reduceIte]
-  cases s.uart.dlab <;> simp [Uart16550State.dlab, UART_LCR_8N1, UART_LCR_DLAB]
+  simp [Uart16550State.dlab, UART_LCR_8N1, UART_LCR_DLAB]
+
+/-- When `THRE = false` (`txReady = false`), `uartPutByte` returns `none` rather than
+    silently dropping the byte. -/
+theorem uartPutByte_none_when_not_ready (s : UartBusState) (b : BitVec 8)
+    (hnot : s.uart.txReady = false) :
+    uartPutByte s b = none := by
+  have hthre := lsr_thre_when_not_ready s.uart hnot
+  unfold uartPutByte busReadByte uartMmioRead
+  simp only [isUartAddr_off5, uartOffset_off5, ↓reduceIte, hthre, Bool.false_eq_true]
 
 /-- Single-byte transmission theorem: when `txReady = true` and `dlab = false`,
-    `uartPutByte s b` appends `b` to `uartTxTrace`, preserves readiness and DLAB=0,
-    and leaves non-UART RAM completely unchanged. -/
+    `uartPutByte s b` succeeds with `some s'`, appends `b` to `uartTxTrace`, preserves
+    readiness and `DLAB = 0`, and leaves non-UART RAM completely unchanged. -/
 theorem uartPutByte_spec (s : UartBusState) (b : BitVec 8)
     (hready : s.uart.txReady = true) (hdlab : s.uart.dlab = false) :
-    (uartPutByte s b).uart.uartTxTrace = s.uart.uartTxTrace ++ [b] ∧
-    (uartPutByte s b).uart.txReady = true ∧
-    (uartPutByte s b).uart.dlab = false ∧
-    (uartPutByte s b).ram = s.ram := by
+    ∃ s', uartPutByte s b = some s' ∧
+      s'.uart.uartTxTrace = s.uart.uartTxTrace ++ [b] ∧
+      s'.uart.txReady = true ∧
+      s'.uart.dlab = false ∧
+      s'.ram = s.ram := by
   have hthre := lsr_thre_when_ready s.uart hready
   unfold uartPutByte busReadByte busWriteByte uartMmioRead uartMmioWrite
   simp only [isUartAddr_off5, isUartAddr_base, uartOffset_off5, uartOffset_base, ↓reduceIte]
   simp only [hthre, ↓reduceIte, hdlab, Bool.false_eq_true, hready]
-  refine ⟨trivial, trivial, ?_, trivial⟩
+  refine ⟨_, rfl, rfl, rfl, ?_, rfl⟩
   simpa [Uart16550State.dlab] using hdlab
 
+/-- Sequential composition of `uartPutBytes` over concatenated byte lists. -/
+theorem uartPutBytes_append (s : UartBusState) (bs1 bs2 : List (BitVec 8)) :
+    uartPutBytes s (bs1 ++ bs2) =
+      match uartPutBytes s bs1 with
+      | none => none
+      | some s1 => uartPutBytes s1 bs2 := by
+  induction bs1 generalizing s with
+  | nil => rfl
+  | cons b rest ih =>
+    simp only [List.cons_append, uartPutBytes]
+    cases uartPutByte s b with
+    | none => rfl
+    | some s' => exact ih s'
+
 /-- Byte-sequence transmission theorem: transmitting any byte list `bs` via `uartPutBytes`
-    emits the exact byte sequence `bs` onto `uartTxTrace` and leaves all non-UART memory
-    completely unchanged. -/
+    when `txReady = true` and `dlab = false` succeeds with `some s'`, emits the exact
+    byte sequence `bs` onto `uartTxTrace`, and leaves all non-UART memory unchanged. -/
 theorem uartPutBytes_emits_exact_trace (s : UartBusState) (bs : List (BitVec 8))
     (hready : s.uart.txReady = true) (hdlab : s.uart.dlab = false) :
-    (uartPutBytes s bs).uart.uartTxTrace = s.uart.uartTxTrace ++ bs ∧
-    (uartPutBytes s bs).uart.txReady = true ∧
-    (uartPutBytes s bs).uart.dlab = false ∧
-    (uartPutBytes s bs).ram = s.ram := by
+    ∃ s', uartPutBytes s bs = some s' ∧
+      s'.uart.uartTxTrace = s.uart.uartTxTrace ++ bs ∧
+      s'.uart.txReady = true ∧
+      s'.uart.dlab = false ∧
+      s'.ram = s.ram := by
   induction bs generalizing s with
   | nil =>
-    simp [uartPutBytes, hready, hdlab]
+    exact ⟨s, rfl, by simp, hready, hdlab, rfl⟩
   | cons b rest ih =>
-    unfold uartPutBytes at *
-    simp only [List.foldl_cons]
-    have ⟨htrace1, hready1, hdlab1, hram1⟩ := uartPutByte_spec s b hready hdlab
-    have ⟨htrace2, hready2, hdlab2, hram2⟩ := ih (uartPutByte s b) hready1 hdlab1
-    refine ⟨?_, hready2, hdlab2, by rw [hram2, hram1]⟩
-    rw [htrace2, htrace1, List.append_assoc]
-    rfl
+    obtain ⟨s1, hput, htrace1, hready1, hdlab1, hram1⟩ := uartPutByte_spec s b hready hdlab
+    obtain ⟨s2, hrest, htrace2, hready2, hdlab2, hram2⟩ := ih s1 hready1 hdlab1
+    refine ⟨s2, ?_, ?_, hready2, hdlab2, by rw [hram2, hram1]⟩
+    · simp only [uartPutBytes, hput, hrest]
+    · rw [htrace2, htrace1, List.append_assoc]; rfl
 
-/-- Starting from a freshly initialized UART with an empty trace, `uartPutBytes` emits
-    the exact ASCII bytes of `msg` with zero modification to non-UART memory. -/
+/-- Starting from a freshly initialized UART with an empty trace, `uartPutBytes` succeeds
+    and emits the exact ASCII bytes of `msg` with zero modification to non-UART memory. -/
 theorem uartPutBytes_ascii_exact (ram : Word → BitVec 8) (msg : String) :
     let s0 : UartBusState := uartInit { ram := ram, uart := {} }
-    let s1 : UartBusState := uartPutBytes s0 (asciiBytes msg)
-    s1.uart.uartTxTrace = asciiBytes msg ∧ s1.ram = ram := by
+    ∃ s1, uartPutBytes s0 (asciiBytes msg) = some s1 ∧
+      s1.uart.uartTxTrace = asciiBytes msg ∧
+      s1.uart.ier = 0x00#8 ∧
+      s1.ram = ram := by
   dsimp only
-  have ⟨hdlab, hready, htrace, hram⟩ := uartInit_spec { ram := ram, uart := {} }
-  have ⟨ht2, _, _, hr2⟩ := uartPutBytes_emits_exact_trace
-    (uartInit { ram := ram, uart := {} }) (asciiBytes msg) hready hdlab
-  refine ⟨?_, by rw [hr2, hram]⟩
+  have ⟨hdlab, _, hier, _, hready, htrace, hram⟩ := uartInit_spec { ram := ram, uart := {} }
+  obtain ⟨s1, hput, ht2, _, _, hr2⟩ :=
+    uartPutBytes_emits_exact_trace (uartInit { ram := ram, uart := {} }) (asciiBytes msg) hready hdlab
+  have hierPres : ∀ (st : UartBusState) (bs : List (BitVec 8)) (st' : UartBusState),
+      uartPutBytes st bs = some st' → st'.uart.ier = st.uart.ier := by
+    intro st bs
+    induction bs generalizing st with
+    | nil => intro st' h; cases h; rfl
+    | cons b rest ih =>
+      intro st' h
+      simp only [uartPutBytes] at h
+      cases hp : uartPutByte st b with
+      | none => rw [hp] at h; cases h
+      | some st1 =>
+        rw [hp] at h
+        have h1 : st1.uart.ier = st.uart.ier := by
+          unfold uartPutByte busReadByte busWriteByte uartMmioRead uartMmioWrite at hp
+          simp only [isUartAddr_off5, isUartAddr_base, uartOffset_off5, uartOffset_base, ↓reduceIte] at hp
+          split at hp
+          · cases hp
+            cases st.uart.dlab <;> cases st.uart.txReady <;> rfl
+          · cases hp
+        exact (ih st1 st' h).trans h1
+  refine ⟨s1, hput, ?_, (hierPres _ _ _ hput).trans hier, by rw [hr2, hram]⟩
   rw [ht2, htrace]
   rfl
 

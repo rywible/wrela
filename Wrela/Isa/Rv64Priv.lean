@@ -99,11 +99,23 @@ def csrMinPrivRank (addr : BitVec 12) : Nat :=
 def csrIsReadOnly (addr : BitVec 12) : Bool :=
   (addr.extractLsb' 10 2) == 3#2
 
-/-- Architectural CSR access permission check. -/
+/-- Architectural CSR access permission check (privilege level + read-only bits). -/
 def csrAccessAllowed (mode : PrivMode) (addr : BitVec 12) (isWrite : Bool) : Bool :=
   decide (csrMinPrivRank addr ≤ mode.rank) && !(isWrite && csrIsReadOnly addr)
 
-/-- Machine and Supervisor CSR register file. -/
+/-- Architectural `sstatus` view mask over `mstatus` (RV64: SIE, SPIE, UBE, SPP, VS, FS, XS, SUM, MXR, UXL, SD).
+    Excludes all M-mode-only fields (`MIE`, `MPIE`, `MPP`, `MPRV`, `TVM`, `TW`, `TSR`, `SXL`). -/
+def SSTATUS_MASK : Word := 0x80000003000DE762#64
+
+/-- Standard Supervisor interrupt bit mask (`SSIP/SSIE` bit 1, `STIP/STIE` bit 5, `SEIP/SEIE` bit 9). -/
+def S_IRQ_MASK : Word := 0x0000000000000222#64
+
+/-- Supervisor-writable `sip` mask (`SSIP`, bit 1; `STIP` and `SEIP` are read-only in `sip`). -/
+def SIP_WRITE_MASK : Word := 0x0000000000000002#64
+
+/-- Machine and Supervisor CSR register file.
+    `sstatus`, `sie`, and `sip` are NOT stored as separate split-brain fields; they are
+    architectural masked views over `mstatus`, `mie`, and `mip` respectively. -/
 structure CsrFile where
   mstatus  : Word := 0#64
   mtvec    : Word := 0#64
@@ -112,7 +124,6 @@ structure CsrFile where
   mtval    : Word := 0#64
   medeleg  : Word := 0#64
   mideleg  : Word := 0#64
-  sstatus  : Word := 0#64
   stvec    : Word := 0#64
   sepc     : Word := 0#64
   scause   : Word := 0#64
@@ -120,13 +131,41 @@ structure CsrFile where
   satp     : Word := 0#64
   mie      : Word := 0#64
   mip      : Word := 0#64
-  sie      : Word := 0#64
-  sip      : Word := 0#64
   pmpcfg0  : Word := 0#64
   pmpaddr0 : Word := 0#64
   deriving DecidableEq, BEq, Repr
 
-/-- Read a modeled CSR by 12-bit address. -/
+/-- Architectural `sstatus` read view (`mstatus &&& SSTATUS_MASK`). -/
+def CsrFile.sstatusView (c : CsrFile) : Word :=
+  c.mstatus &&& SSTATUS_MASK
+
+/-- Architectural `sstatus` write through masked update of `mstatus`. -/
+def CsrFile.writeSstatus (c : CsrFile) (v : Word) : CsrFile :=
+  { c with mstatus := (c.mstatus &&& (~~~SSTATUS_MASK)) ||| (v &&& SSTATUS_MASK) }
+
+/-- Active Supervisor interrupt visibility mask (`mideleg &&& S_IRQ_MASK`). -/
+def CsrFile.sieMask (c : CsrFile) : Word :=
+  c.mideleg &&& S_IRQ_MASK
+
+/-- Architectural `sie` read view (`mie &&& mideleg &&& S_IRQ_MASK`). -/
+def CsrFile.sieView (c : CsrFile) : Word :=
+  c.mie &&& c.sieMask
+
+/-- Architectural `sie` write through delegated-masked update of `mie`. -/
+def CsrFile.writeSie (c : CsrFile) (v : Word) : CsrFile :=
+  let mask := c.sieMask
+  { c with mie := (c.mie &&& (~~~mask)) ||| (v &&& mask) }
+
+/-- Architectural `sip` read view (`mip &&& mideleg &&& S_IRQ_MASK`). -/
+def CsrFile.sipView (c : CsrFile) : Word :=
+  c.mip &&& c.sieMask
+
+/-- Architectural `sip` write through delegated-SSIP-masked update of `mip`. -/
+def CsrFile.writeSip (c : CsrFile) (v : Word) : CsrFile :=
+  let wmask := c.sieMask &&& SIP_WRITE_MASK
+  { c with mip := (c.mip &&& (~~~wmask)) ||| (v &&& wmask) }
+
+/-- Read a modeled CSR by 12-bit address (`sstatus`/`sie`/`sip` read masked views of `mstatus`/`mie`/`mip`). -/
 def CsrFile.read (c : CsrFile) (addr : BitVec 12) : Option Word :=
   if addr == CSR_MSTATUS then some c.mstatus
   else if addr == CSR_MTVEC then some c.mtvec
@@ -135,7 +174,7 @@ def CsrFile.read (c : CsrFile) (addr : BitVec 12) : Option Word :=
   else if addr == CSR_MTVAL then some c.mtval
   else if addr == CSR_MEDELEG then some c.medeleg
   else if addr == CSR_MIDELEG then some c.mideleg
-  else if addr == CSR_SSTATUS then some c.sstatus
+  else if addr == CSR_SSTATUS then some c.sstatusView
   else if addr == CSR_STVEC then some c.stvec
   else if addr == CSR_SEPC then some c.sepc
   else if addr == CSR_SCAUSE then some c.scause
@@ -143,13 +182,13 @@ def CsrFile.read (c : CsrFile) (addr : BitVec 12) : Option Word :=
   else if addr == CSR_SATP then some c.satp
   else if addr == CSR_MIE then some c.mie
   else if addr == CSR_MIP then some c.mip
-  else if addr == CSR_SIE then some c.sie
-  else if addr == CSR_SIP then some c.sip
+  else if addr == CSR_SIE then some c.sieView
+  else if addr == CSR_SIP then some c.sipView
   else if addr == CSR_PMPCFG0 then some c.pmpcfg0
   else if addr == CSR_PMPADDR0 then some c.pmpaddr0
   else none
 
-/-- Write a modeled CSR by 12-bit address. -/
+/-- Write a modeled CSR by 12-bit address (`sstatus`/`sie`/`sip` write masked views into `mstatus`/`mie`/`mip`). -/
 def CsrFile.write (c : CsrFile) (addr : BitVec 12) (v : Word) : Option CsrFile :=
   if addr == CSR_MSTATUS then some { c with mstatus := v }
   else if addr == CSR_MTVEC then some { c with mtvec := v }
@@ -158,7 +197,7 @@ def CsrFile.write (c : CsrFile) (addr : BitVec 12) (v : Word) : Option CsrFile :
   else if addr == CSR_MTVAL then some { c with mtval := v }
   else if addr == CSR_MEDELEG then some { c with medeleg := v }
   else if addr == CSR_MIDELEG then some { c with mideleg := v }
-  else if addr == CSR_SSTATUS then some { c with sstatus := v }
+  else if addr == CSR_SSTATUS then some (c.writeSstatus v)
   else if addr == CSR_STVEC then some { c with stvec := v }
   else if addr == CSR_SEPC then some { c with sepc := v }
   else if addr == CSR_SCAUSE then some { c with scause := v }
@@ -166,8 +205,8 @@ def CsrFile.write (c : CsrFile) (addr : BitVec 12) (v : Word) : Option CsrFile :
   else if addr == CSR_SATP then some { c with satp := v }
   else if addr == CSR_MIE then some { c with mie := v }
   else if addr == CSR_MIP then some { c with mip := v }
-  else if addr == CSR_SIE then some { c with sie := v }
-  else if addr == CSR_SIP then some { c with sip := v }
+  else if addr == CSR_SIE then some (c.writeSie v)
+  else if addr == CSR_SIP then some (c.writeSip v)
   else if addr == CSR_PMPCFG0 then some { c with pmpcfg0 := v }
   else if addr == CSR_PMPADDR0 then some { c with pmpaddr0 := v }
   else none
@@ -657,12 +696,59 @@ def trapVectorTarget (tvec : Word) (c : TrapCause) : Word :=
 
 /-- Helper: test bit `k` of a 64-bit word. -/
 def testBit64 (w : Word) (k : Nat) : Bool :=
-  (w.extractLsb' k 1) == 1#1
+  w.getLsbD k
 
 /-- Helper: set or clear bit `k` of a 64-bit word. -/
 def setBit64 (w : Word) (k : Nat) (b : Bool) : Word :=
   let mask : Word := 1#64 <<< k
   if b then w ||| mask else w &&& (~~~mask)
+
+/-- Full CSR access check enforcing `mstatus.TVM` (bit 20) trapping S-mode `satp` reads/writes. -/
+def csrAccessAllowedWithMstatus (mode : PrivMode) (mstatus : Word) (addr : BitVec 12)
+    (isWrite : Bool) : Bool :=
+  csrAccessAllowed mode addr isWrite &&
+  !(mode == .S && addr == CSR_SATP && testBit64 mstatus 20)
+
+theorem testBit64_setBit64_false (w : Word) (k : Nat) (hk : k < 64) :
+    testBit64 (setBit64 w k false) k = false := by
+  unfold testBit64 setBit64
+  simp [hk]
+
+theorem writeSstatus_preserves_masked_out_bit (c : CsrFile) (v : Word) (k : Nat)
+    (hk : k < 64) (hmask : testBit64 SSTATUS_MASK k = false) :
+    testBit64 (c.writeSstatus v).mstatus k = testBit64 c.mstatus k := by
+  unfold testBit64 at hmask ⊢
+  unfold CsrFile.writeSstatus
+  simp only [BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_not, hk, hmask,
+             decide_true, Bool.not_false, Bool.and_true, Bool.and_false, Bool.or_false]
+
+/-- Writing `CSR_SSTATUS` can never alter M-mode control bits (`MIE`, `MPIE`, `MPP`, `MPRV`, `TVM`, `TW`, `TSR`). -/
+theorem writeSstatus_preserves_m_control_bits (c : CsrFile) (v : Word) :
+    testBit64 (c.writeSstatus v).mstatus 3  = testBit64 c.mstatus 3  ∧
+    testBit64 (c.writeSstatus v).mstatus 7  = testBit64 c.mstatus 7  ∧
+    testBit64 (c.writeSstatus v).mstatus 11 = testBit64 c.mstatus 11 ∧
+    testBit64 (c.writeSstatus v).mstatus 12 = testBit64 c.mstatus 12 ∧
+    testBit64 (c.writeSstatus v).mstatus 17 = testBit64 c.mstatus 17 ∧
+    testBit64 (c.writeSstatus v).mstatus 20 = testBit64 c.mstatus 20 ∧
+    testBit64 (c.writeSstatus v).mstatus 21 = testBit64 c.mstatus 21 ∧
+    testBit64 (c.writeSstatus v).mstatus 22 = testBit64 c.mstatus 22 :=
+  ⟨writeSstatus_preserves_masked_out_bit c v 3  (by omega) (by decide),
+   writeSstatus_preserves_masked_out_bit c v 7  (by omega) (by decide),
+   writeSstatus_preserves_masked_out_bit c v 11 (by omega) (by decide),
+   writeSstatus_preserves_masked_out_bit c v 12 (by omega) (by decide),
+   writeSstatus_preserves_masked_out_bit c v 17 (by omega) (by decide),
+   writeSstatus_preserves_masked_out_bit c v 20 (by omega) (by decide),
+   writeSstatus_preserves_masked_out_bit c v 21 (by omega) (by decide),
+   writeSstatus_preserves_masked_out_bit c v 22 (by omega) (by decide)⟩
+
+theorem read_sstatus_eq_masked_mstatus (c : CsrFile) :
+    c.read CSR_SSTATUS = some (c.mstatus &&& SSTATUS_MASK) := rfl
+
+theorem read_sie_eq_masked_mie (c : CsrFile) :
+    c.read CSR_SIE = some (c.mie &&& (c.mideleg &&& S_IRQ_MASK)) := rfl
+
+theorem read_sip_eq_masked_mip (c : CsrFile) :
+    c.read CSR_SIP = some (c.mip &&& (c.mideleg &&& S_IRQ_MASK)) := rfl
 
 /-- Update `mstatus` on trap entry to M-mode (`MPIE := MIE`, `MIE := 0`, `MPP := prev`). -/
 def mstatusOnMTrap (mstatus : Word) (prev : PrivMode) : Word :=
@@ -672,26 +758,43 @@ def mstatusOnMTrap (mstatus : Word) (prev : PrivMode) : Word :=
   let s3 := s2 &&& (~~~(3#64 <<< 11))
   s3 ||| (BitVec.zeroExtend 64 prev.toBits <<< 11)
 
-/-- Update `mstatus` on `mret` (`MIE := MPIE`, `MPIE := 1`, `MPP := U`). -/
+/-- Update `mstatus` on `mret` (`MIE := MPIE`, `MPIE := 1`, `MPP := U`, and clear `MPRV`
+    whenever returning to a privilege mode `< M`). -/
 def mstatusOnMret (mstatus : Word) : Word :=
+  let prevMpp := mstatus.extractLsb' 11 2
   let mpie := testBit64 mstatus 7
   let s1 := setBit64 mstatus 3 mpie
   let s2 := setBit64 s1 7 true
-  s2 &&& (~~~(3#64 <<< 11))
+  let s3 := s2 &&& (~~~(3#64 <<< 11))
+  if prevMpp != 3#2 then setBit64 s3 17 false else s3
 
-/-- Update `sstatus` on trap entry to S-mode (`SPIE := SIE`, `SIE := 0`, `SPP := prev == S`). -/
-def sstatusOnSTrap (sstatus : Word) (prev : PrivMode) : Word :=
-  let sie := testBit64 sstatus 1
-  let s1 := setBit64 sstatus 5 sie
+/-- Update `mstatus` on trap entry to S-mode (`SPIE := SIE`, `SIE := 0`, `SPP := prev == S`). -/
+def sstatusOnSTrap (mstatus : Word) (prev : PrivMode) : Word :=
+  let sie := testBit64 mstatus 1
+  let s1 := setBit64 mstatus 5 sie
   let s2 := setBit64 s1 1 false
   setBit64 s2 8 (prev == .S)
 
-/-- Update `sstatus` on `sret` (`SIE := SPIE`, `SPIE := 1`, `SPP := 0`). -/
-def sstatusOnSret (sstatus : Word) : Word :=
-  let spie := testBit64 sstatus 5
-  let s1 := setBit64 sstatus 1 spie
+/-- Update `mstatus` on `sret` (`SIE := SPIE`, `SPIE := 1`, `SPP := 0`, and clear `MPRV`
+    since `sret` always transitions to a privilege mode `< M`). -/
+def sstatusOnSret (mstatus : Word) : Word :=
+  let spie := testBit64 mstatus 5
+  let s1 := setBit64 mstatus 1 spie
   let s2 := setBit64 s1 5 true
-  setBit64 s2 8 false
+  let s3 := setBit64 s2 8 false
+  setBit64 s3 17 false
+
+theorem mstatusOnMret_clears_mprv_when_lt_M (mstatus : Word)
+    (hlt : mstatus.extractLsb' 11 2 ≠ 3#2) :
+    testBit64 (mstatusOnMret mstatus) 17 = false := by
+  unfold mstatusOnMret
+  have hne : (mstatus.extractLsb' 11 2 != 3#2) = true := bne_iff_ne.mpr hlt
+  simp only [hne, ↓reduceIte]
+  exact testBit64_setBit64_false _ 17 (by omega)
+
+theorem sstatusOnSret_clears_mprv (mstatus : Word) :
+    testBit64 (sstatusOnSret mstatus) 17 = false :=
+  testBit64_setBit64_false _ 17 (by omega)
 
 /-- Complete Privileged RV64 architectural state extending `MachineState`. -/
 structure PrivState where
@@ -711,12 +814,12 @@ def isDelegatedToS (s : PrivState) (cause : TrapCause) : Bool :=
 /-- Deliver a synchronous exception or interrupt according to RISC-V M/S delegation rules. -/
 def takeTrap (s : PrivState) (cause : TrapCause) (tval : Word) : PrivState :=
   if isDelegatedToS s cause then
-    let sstatus' := sstatusOnSTrap s.csrs.sstatus s.priv
+    let mstatus' := sstatusOnSTrap s.csrs.mstatus s.priv
     let csrs' := { s.csrs with
       sepc    := s.base.pc
       scause  := cause.toWord
       stval   := tval
-      sstatus := sstatus'
+      mstatus := mstatus'
     }
     { base := s.base.setPC (trapVectorTarget s.csrs.stvec cause)
       priv := .S
@@ -733,7 +836,8 @@ def takeTrap (s : PrivState) (cause : TrapCause) (tval : Word) : PrivState :=
       priv := .M
       csrs := csrs' }
 
-/-- Execute `mret`: legal only in M-mode; restores privilege from `mstatus.MPP` and PC from `mepc`. -/
+/-- Execute `mret`: legal only in M-mode; restores privilege from `mstatus.MPP`, PC from `mepc`,
+    and clears `mstatus.MPRV` whenever returning to `< M`. -/
 def mret (s : PrivState) : Option PrivState :=
   if s.priv != .M then
     none
@@ -746,25 +850,26 @@ def mret (s : PrivState) : Option PrivState :=
              priv := nextPriv
              csrs := csrs' }
 
-/-- Execute `sret`: legal in M-mode or S-mode (when TSR=0); restores privilege from `sstatus.SPP` and PC from `sepc`. -/
+/-- Execute `sret`: legal in M-mode or S-mode (when TSR=0); restores privilege from `mstatus.SPP`,
+    PC from `sepc`, and clears `mstatus.MPRV`. -/
 def sret (s : PrivState) : Option PrivState :=
   if s.priv == .U then
     none
   else if s.priv == .S && testBit64 s.csrs.mstatus 22 then
     none
   else
-    let nextPriv : PrivMode := if testBit64 s.csrs.sstatus 8 then .S else .U
-    let csrs' := { s.csrs with sstatus := sstatusOnSret s.csrs.sstatus }
+    let nextPriv : PrivMode := if testBit64 s.csrs.mstatus 8 then .S else .U
+    let csrs' := { s.csrs with mstatus := sstatusOnSret s.csrs.mstatus }
     some { base := s.base.setPC s.csrs.sepc
            priv := nextPriv
            csrs := csrs' }
 
-/-- Execute a single decoded privileged instruction. -/
+/-- Execute a single decoded privileged instruction (enforcing `TVM`, `TW`, `TSR`, and CSR privileges). -/
 def execPrivInstr (s : PrivState) (i : PrivInstr) : Option PrivState :=
   let pc4 := s.base.pc + 4#64
   match i with
   | .CSRRW rd rs1 csr =>
-    if !csrAccessAllowed s.priv csr true then none
+    if !csrAccessAllowedWithMstatus s.priv s.csrs.mstatus csr true then none
     else
       match s.csrs.read csr with
       | none => none
@@ -775,7 +880,7 @@ def execPrivInstr (s : PrivState) (i : PrivInstr) : Option PrivState :=
           some { s with base := (s.base.setReg rd oldVal).setPC pc4, csrs := csrs' }
   | .CSRRS rd rs1 csr =>
     let doWrite := rs1 != .x0
-    if !csrAccessAllowed s.priv csr doWrite then none
+    if !csrAccessAllowedWithMstatus s.priv s.csrs.mstatus csr doWrite then none
     else
       match s.csrs.read csr with
       | none => none
@@ -789,7 +894,7 @@ def execPrivInstr (s : PrivState) (i : PrivInstr) : Option PrivState :=
           some { s with base := (s.base.setReg rd oldVal).setPC pc4 }
   | .CSRRC rd rs1 csr =>
     let doWrite := rs1 != .x0
-    if !csrAccessAllowed s.priv csr doWrite then none
+    if !csrAccessAllowedWithMstatus s.priv s.csrs.mstatus csr doWrite then none
     else
       match s.csrs.read csr with
       | none => none
@@ -817,9 +922,55 @@ def execPrivInstr (s : PrivState) (i : PrivInstr) : Option PrivState :=
     else some { s with base := s.base.setPC pc4 }
   | .WFI =>
     if s.priv == .U then none
+    else if s.priv == .S && testBit64 s.csrs.mstatus 21 then none
     else some { s with base := s.base.setPC pc4 }
   | .FENCE _ _ _ _ _ =>
     some { s with base := s.base.setPC pc4 }
+
+/-- Combined base RV64IM + Privileged instruction decode check: returns `true` iff `w`
+    decodes cleanly under `Wrela.Isa.Rv64.decode` or `Wrela.Isa.Rv64Priv.decodePriv`. -/
+def isValidRv64OrPrivWord (w : InstWord) : Bool :=
+  (Wrela.Isa.Rv64.decode w).isSome || (decodePriv w).isSome
+
+theorem isValidRv64OrPrivWord_iff (w : InstWord) :
+    isValidRv64OrPrivWord w = true ↔
+    (∃ i, Wrela.Isa.Rv64.decode w = some i) ∨ (∃ p, decodePriv w = some p) := by
+  unfold isValidRv64OrPrivWord
+  rw [Bool.or_eq_true]
+  constructor
+  · rintro (h | h)
+    · cases hd : Wrela.Isa.Rv64.decode w with
+      | none => rw [hd] at h; cases h
+      | some i => exact Or.inl ⟨i, rfl⟩
+    · cases hp : decodePriv w with
+      | none => rw [hp] at h; cases h
+      | some p => exact Or.inr ⟨p, rfl⟩
+  · rintro (⟨i, hi⟩ | ⟨p, hp⟩)
+    · left; rw [hi]; rfl
+    · right; rw [hp]; rfl
+
+/-- When `mstatus.TVM = 1`, S-mode reads/writes of `satp` and `SFENCE.VMA` all trap (`none`). -/
+theorem execPrivInstr_tvm_traps_satp_in_S (s : PrivState) (rd rs1 rs2 : Reg)
+    (hS : s.priv = .S) (htvm : testBit64 s.csrs.mstatus 20 = true) :
+    execPrivInstr s (.CSRRW rd rs1 CSR_SATP) = none ∧
+    execPrivInstr s (.CSRRS rd rs1 CSR_SATP) = none ∧
+    execPrivInstr s (.CSRRC rd rs1 CSR_SATP) = none ∧
+    execPrivInstr s (.SFENCE_VMA rs1 rs2) = none := by
+  have hSS : (PrivMode.S == PrivMode.S) = true := rfl
+  have hSU : (PrivMode.S == PrivMode.U) = false := rfl
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · simp [execPrivInstr, csrAccessAllowedWithMstatus, hS, htvm, hSS]
+  · simp [execPrivInstr, csrAccessAllowedWithMstatus, hS, htvm, hSS]
+  · simp [execPrivInstr, csrAccessAllowedWithMstatus, hS, htvm, hSS]
+  · simp [execPrivInstr, hS, htvm, hSS, hSU]
+
+/-- When `mstatus.TW = 1`, S-mode execution of `WFI` traps (`none`). -/
+theorem execPrivInstr_tw_traps_wfi_in_S (s : PrivState)
+    (hS : s.priv = .S) (htw : testBit64 s.csrs.mstatus 21 = true) :
+    execPrivInstr s .WFI = none := by
+  have hSS : (PrivMode.S == PrivMode.S) = true := rfl
+  have hSU : (PrivMode.S == PrivMode.U) = false := rfl
+  simp [execPrivInstr, hS, htw, hSS, hSU]
 
 /-- Taking a trap never lowers the privilege level. -/
 theorem takeTrap_never_lowers_priv (s : PrivState) (cause : TrapCause) (tval : Word) :
@@ -848,10 +999,12 @@ theorem sret_denied_in_U {s : PrivState} (h : s.priv = .U) : sret s = none := by
 theorem mret_to_S_sets_priv_and_pc (s : PrivState)
     (hM : s.priv = .M)
     (hMPP : s.csrs.mstatus.extractLsb' 11 2 = 1#2) :
-    ∃ s', mret s = some s' ∧ s'.priv = .S ∧ s'.base.pc = s.csrs.mepc := by
+    ∃ s', mret s = some s' ∧ s'.priv = .S ∧ s'.base.pc = s.csrs.mepc ∧
+          testBit64 s'.csrs.mstatus 17 = false := by
   unfold mret
   rw [hM, hMPP]
-  refine ⟨_, rfl, rfl, rfl⟩
+  refine ⟨_, rfl, rfl, rfl, ?_⟩
+  exact mstatusOnMret_clears_mprv_when_lt_M s.csrs.mstatus (by rw [hMPP]; decide)
 
 /-! ## Sv39 Three-Level Page-Table Translation -/
 
@@ -912,6 +1065,14 @@ def pteWellFormed (pte : Word) : Bool :=
 /-- A valid PTE is a leaf iff `R = 1` or `X = 1` (since `R = 0 ∧ W = 1` is invalid). -/
 def pteIsLeaf (pte : Word) : Bool := pteR pte || pteX pte
 
+/-- Non-leaf Sv39 PTEs must have reserved bits `D = 0`, `A = 0`, `U = 0`. -/
+def pteNonLeafReservedZero (pte : Word) : Bool :=
+  !(pteD pte || pteA pte || pteU pte)
+
+/-- W^X policy predicate on a leaf PTE: no page may be simultaneously writable and executable. -/
+def pteWxOk (pte : Word) : Bool :=
+  !(pteW pte && pteX pte)
+
 /-- Construct a well-formed base Sv39 64-bit PTE from its 44-bit PPN and permission bits. -/
 def mkSv39Pte (ppn : BitVec 44) (v r w x u g a d : Bool) : Word :=
   let flags : Nat :=
@@ -970,8 +1131,9 @@ def pteAddr (tablePpn : BitVec 44) (vpn : BitVec 9) : Word :=
   paOfPpnOff tablePpn (BitVec.ofNat 12 (vpn.toNat * 8))
 
 /-- Three-level Sv39 hardware page-table walk (`level 2 -> level 1 -> level 0`).
-    Checks canonical VA, PTE validity/reserved/R-W invariants, superpage PPN alignment,
-    and privilege/RWX/A/D permissions. Returns `some pa` on success or `none` on page fault. -/
+    Checks canonical VA, PTE validity/reserved/R-W invariants, non-leaf `D=A=U=0` rule,
+    superpage PPN alignment, and privilege/RWX/A/D permissions. Returns `some pa` on success
+    or `none` on page fault. -/
 def sv39Walk (mem : Word → BitVec 8) (rootPpn : BitVec 44) (va : Word)
     (mode : PrivMode) (acc : AccessType) (sum : Bool := false) (mxr : Bool := false) :
     Option Word :=
@@ -987,6 +1149,8 @@ def sv39Walk (mem : Word → BitVec 8) (rootPpn : BitVec 44) (va : Word)
         some (paOfPpnOff (leafPpn2 pte2 va) (vaPageOff va))
       else
         none
+    else if !pteNonLeafReservedZero pte2 then
+      none
     else
       -- Level 1 (2 MiB entries)
       let pte1 := readDword mem (pteAddr (ptePpn pte2) (vaVpn1 va))
@@ -997,6 +1161,8 @@ def sv39Walk (mem : Word → BitVec 8) (rootPpn : BitVec 44) (va : Word)
           some (paOfPpnOff (leafPpn1 pte1 va) (vaPageOff va))
         else
           none
+      else if !pteNonLeafReservedZero pte1 then
+        none
       else
         -- Level 0 (4 KiB entries; non-leaf at level 0 is a page fault)
         let pte0 := readDword mem (pteAddr (ptePpn pte1) (vaVpn0 va))
@@ -1007,16 +1173,34 @@ def sv39Walk (mem : Word → BitVec 8) (rootPpn : BitVec 44) (va : Word)
         else
           none
 
-/-- Top-level address translation respecting privilege mode and `satp.MODE`. -/
-def sv39Translate (mem : Word → BitVec 8) (satp : Word) (va : Word)
-    (mode : PrivMode) (acc : AccessType) (sum : Bool := false) (mxr : Bool := false) :
-    Option Word :=
-  if mode == .M || satpMode satp == SATP_MODE_BARE then
-    some va
-  else if satpMode satp == SATP_MODE_SV39 then
-    sv39Walk mem (satpRootPpn satp) va mode acc sum mxr
+/-- Extract `mstatus.MPRV` (bit 17), `SUM` (bit 18), `MXR` (bit 19), and `MPP` (`[12:11]`). -/
+def mstatusMprv (mstatus : Word) : Bool := testBit64 mstatus 17
+def mstatusSum  (mstatus : Word) : Bool := testBit64 mstatus 18
+def mstatusMxr  (mstatus : Word) : Bool := testBit64 mstatus 19
+def mstatusMpp  (mstatus : Word) : Option PrivMode :=
+  PrivMode.ofBits (mstatus.extractLsb' 11 2)
+
+/-- Effective privilege mode for memory translation accounting for `mstatus.MPRV` and `MPP`
+    (affects M-mode loads/stores only; never instruction fetches). -/
+def effectivePrivMode (mode : PrivMode) (acc : AccessType) (mstatus : Word) : Option PrivMode :=
+  if mode == .M && acc != .Exec && mstatusMprv mstatus then
+    mstatusMpp mstatus
   else
-    none
+    some mode
+
+/-- Top-level address translation respecting `mstatus` (`SUM`, `MXR`, `MPRV`, `MPP`) and `satp.MODE`. -/
+def sv39Translate (mem : Word → BitVec 8) (satp : Word) (va : Word)
+    (mode : PrivMode) (acc : AccessType) (mstatus : Word := 0#64) :
+    Option Word :=
+  match effectivePrivMode mode acc mstatus with
+  | none => none
+  | some effMode =>
+    if effMode == .M || satpMode satp == SATP_MODE_BARE then
+      some va
+    else if satpMode satp == SATP_MODE_SV39 then
+      sv39Walk mem (satpRootPpn satp) va effMode acc (mstatusSum mstatus) (mstatusMxr mstatus)
+    else
+      none
 
 /-! ## Sv39 Helper Lemmas & Page-Table Isolation Theorems -/
 
@@ -1089,8 +1273,247 @@ theorem pteReservedZero_mkSv39Pte (ppn : BitVec 44) (v r w x u g a d : Bool) :
   apply BitVec.eq_of_toNat_eq
   exact bv_extract_pack _ (flags + ppn.toNat * 1024) 0 0 54 10 (by omega) (by omega) (by omega) (by omega)
 
+private theorem testBit64_ofNat_lt (n k : Nat) (hk : k < 64) :
+    testBit64 (BitVec.ofNat 64 n) k = decide (n / 2 ^ k % 2 = 1) := by
+  unfold testBit64
+  rw [BitVec.getLsbD_ofNat]
+  simp only [hk, decide_true, Bool.true_and, Nat.testBit, Nat.shiftRight_eq_div_pow]
+  rw [Nat.and_comm, Nat.and_one_is_mod]
+  cases hmod : n / 2 ^ k % 2 with
+  | zero => rfl
+  | succ m =>
+    have hlt : n / 2 ^ k % 2 < 2 := Nat.mod_lt _ (by decide)
+    have hm : m = 0 := by omega
+    subst hm; rfl
+
+private def boolBit (b : Bool) : Nat := if b then 1 else 0
+
+private theorem boolBit_le_one (b : Bool) : boolBit b ≤ 1 := by
+  cases b <;> decide
+
+private theorem boolBit_false : boolBit false = 0 := rfl
+private theorem boolBit_true  : boolBit true  = 1 := rfl
+
+private theorem mkSv39Pte_eq_boolBits (ppn : BitVec 44) (v r w x u g a d : Bool) :
+    mkSv39Pte ppn v r w x u g a d =
+      BitVec.ofNat 64
+        (boolBit v + boolBit r * 2 + boolBit w * 4 + boolBit x * 8 +
+         boolBit u * 16 + boolBit g * 32 + boolBit a * 64 + boolBit d * 128 +
+         ppn.toNat * 1024) := by
+  unfold mkSv39Pte boolBit
+  congr 1
+  have h1 : (if r then 2 else 0) = (if r then 1 else 0) * 2 := by cases r <;> rfl
+  have h2 : (if w then 4 else 0) = (if w then 1 else 0) * 4 := by cases w <;> rfl
+  have h3 : (if x then 8 else 0) = (if x then 1 else 0) * 8 := by cases x <;> rfl
+  have h4 : (if u then 16 else 0) = (if u then 1 else 0) * 16 := by cases u <;> rfl
+  have h5 : (if g then 32 else 0) = (if g then 1 else 0) * 32 := by cases g <;> rfl
+  have h6 : (if a then 64 else 0) = (if a then 1 else 0) * 64 := by cases a <;> rfl
+  have h7 : (if d then 128 else 0) = (if d then 1 else 0) * 128 := by cases d <;> rfl
+  rw [h1, h2, h3, h4, h5, h6, h7]
+
+private theorem pte_flag_mkSv39Pte (ppn : BitVec 44) (v r w x u g a d : Bool) (k : Nat) (hk : k < 8) :
+    testBit64 (mkSv39Pte ppn v r w x u g a d) k =
+      decide ((boolBit v + boolBit r * 2 + boolBit w * 4 + boolBit x * 8 +
+               boolBit u * 16 + boolBit g * 32 + boolBit a * 64 + boolBit d * 128 +
+               ppn.toNat * 1024) / 2 ^ k % 2 = 1) := by
+  rw [mkSv39Pte_eq_boolBits]
+  exact testBit64_ofNat_lt _ k (by omega)
+
+private theorem bool_decide_bit_eq (n : Nat) (b : Bool) (h : n % 2 = boolBit b) :
+    decide (n % 2 = 1) = b := by
+  rw [h]; cases b <;> rfl
+
+@[simp] theorem pteV_mkSv39Pte (ppn : BitVec 44) (v r w x u g a d : Bool) :
+    pteV (mkSv39Pte ppn v r w x u g a d) = v := by
+  unfold pteV; rw [pte_flag_mkSv39Pte _ _ _ _ _ _ _ _ _ 0 (by omega)]
+  apply bool_decide_bit_eq
+  rw [show (2 : Nat) ^ 0 = 1 from rfl]
+  have hv := boolBit_le_one v
+  omega
+
+@[simp] theorem pteR_mkSv39Pte (ppn : BitVec 44) (v r w x u g a d : Bool) :
+    pteR (mkSv39Pte ppn v r w x u g a d) = r := by
+  unfold pteR; rw [pte_flag_mkSv39Pte _ _ _ _ _ _ _ _ _ 1 (by omega)]
+  apply bool_decide_bit_eq
+  rw [show (2 : Nat) ^ 1 = 2 from rfl]
+  have hv := boolBit_le_one v; have hr := boolBit_le_one r
+  omega
+
+@[simp] theorem pteW_mkSv39Pte (ppn : BitVec 44) (v r w x u g a d : Bool) :
+    pteW (mkSv39Pte ppn v r w x u g a d) = w := by
+  unfold pteW; rw [pte_flag_mkSv39Pte _ _ _ _ _ _ _ _ _ 2 (by omega)]
+  apply bool_decide_bit_eq
+  rw [show (2 : Nat) ^ 2 = 4 from rfl]
+  have hv := boolBit_le_one v; have hr := boolBit_le_one r; have hw := boolBit_le_one w
+  omega
+
+@[simp] theorem pteX_mkSv39Pte (ppn : BitVec 44) (v r w x u g a d : Bool) :
+    pteX (mkSv39Pte ppn v r w x u g a d) = x := by
+  unfold pteX; rw [pte_flag_mkSv39Pte _ _ _ _ _ _ _ _ _ 3 (by omega)]
+  apply bool_decide_bit_eq
+  rw [show (2 : Nat) ^ 3 = 8 from rfl]
+  have hv := boolBit_le_one v; have hr := boolBit_le_one r
+  have hw := boolBit_le_one w; have hx := boolBit_le_one x
+  omega
+
+@[simp] theorem pteU_mkSv39Pte (ppn : BitVec 44) (v r w x u g a d : Bool) :
+    pteU (mkSv39Pte ppn v r w x u g a d) = u := by
+  unfold pteU; rw [pte_flag_mkSv39Pte _ _ _ _ _ _ _ _ _ 4 (by omega)]
+  apply bool_decide_bit_eq
+  rw [show (2 : Nat) ^ 4 = 16 from rfl]
+  have hv := boolBit_le_one v; have hr := boolBit_le_one r
+  have hw := boolBit_le_one w; have hx := boolBit_le_one x; have hu := boolBit_le_one u
+  omega
+
+@[simp] theorem pteA_mkSv39Pte (ppn : BitVec 44) (v r w x u g a d : Bool) :
+    pteA (mkSv39Pte ppn v r w x u g a d) = a := by
+  unfold pteA; rw [pte_flag_mkSv39Pte _ _ _ _ _ _ _ _ _ 6 (by omega)]
+  apply bool_decide_bit_eq
+  rw [show (2 : Nat) ^ 6 = 64 from rfl]
+  have hv := boolBit_le_one v; have hr := boolBit_le_one r; have hw := boolBit_le_one w
+  have hx := boolBit_le_one x; have hu := boolBit_le_one u; have hg := boolBit_le_one g
+  have ha := boolBit_le_one a
+  omega
+
+@[simp] theorem pteD_mkSv39Pte (ppn : BitVec 44) (v r w x u g a d : Bool) :
+    pteD (mkSv39Pte ppn v r w x u g a d) = d := by
+  unfold pteD; rw [pte_flag_mkSv39Pte _ _ _ _ _ _ _ _ _ 7 (by omega)]
+  apply bool_decide_bit_eq
+  rw [show (2 : Nat) ^ 7 = 128 from rfl]
+  have hv := boolBit_le_one v; have hr := boolBit_le_one r; have hw := boolBit_le_one w
+  have hx := boolBit_le_one x; have hu := boolBit_le_one u; have hg := boolBit_le_one g
+  have ha := boolBit_le_one a; have hd := boolBit_le_one d
+  omega
+
+@[simp] theorem pteIsLeaf_mkSv39Pte (ppn : BitVec 44) (v r w x u g a d : Bool) :
+    pteIsLeaf (mkSv39Pte ppn v r w x u g a d) = (r || x) := by
+  simp [pteIsLeaf]
+
+@[simp] theorem pteWxOk_mkSv39Pte (ppn : BitVec 44) (v r w x u g a d : Bool) :
+    pteWxOk (mkSv39Pte ppn v r w x u g a d) = !(w && x) := by
+  simp [pteWxOk]
+
+@[simp] theorem pteWellFormed_zero : pteWellFormed 0#64 = false := by decide
+
+/-- Construct a byte-addressable physical memory image `Word → BitVec 8` from a 64-bit PTE
+    table function `tbl : BitVec 44 → BitVec 9 → Word` (little-endian). -/
+def mkPtMem (tbl : BitVec 44 → BitVec 9 → Word) : Word → BitVec 8 :=
+  fun addr =>
+    if addr.extractLsb' 56 8 == 0#8 then
+      let pte := tbl (addr.extractLsb' 12 44) (addr.extractLsb' 3 9)
+      pte.extractLsb' ((addr.extractLsb' 0 3).toNat * 8) 8
+    else
+      0#8
+
+private theorem mkPtMem_pteByte (tbl : BitVec 44 → BitVec 9 → Word)
+    (tablePpn : BitVec 44) (vpn : BitVec 9) (k : Nat) (hk : k < 8) :
+    mkPtMem tbl (pteAddr tablePpn vpn + BitVec.ofNat 64 k) =
+      (tbl tablePpn vpn).extractLsb' (k * 8) 8 := by
+  have hp := tablePpn.isLt
+  have hv := vpn.isLt
+  have haddr : pteAddr tablePpn vpn + BitVec.ofNat 64 k =
+      BitVec.ofNat 64 (k + vpn.toNat * 8 + tablePpn.toNat * 4096) := by
+    apply BitVec.eq_of_toNat_eq
+    unfold pteAddr paOfPpnOff
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat]
+    have h1 : vpn.toNat * 8 < 4096 := by omega
+    rw [Nat.mod_eq_of_lt h1]
+    have h2 : vpn.toNat * 8 + tablePpn.toNat * 4096 < 2 ^ 64 := by omega
+    rw [Nat.mod_eq_of_lt h2, Nat.mod_eq_of_lt (by omega : k < 2 ^ 64)]
+    rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+    omega
+  rw [haddr]
+  unfold mkPtMem
+  have h56 : ((BitVec.ofNat 64 (k + vpn.toNat * 8 + tablePpn.toNat * 4096)).extractLsb' 56 8) = 0#8 := by
+    apply BitVec.eq_of_toNat_eq
+    exact bv_extract_pack _ (k + vpn.toNat * 8 + tablePpn.toNat * 4096) 0 0 56 8
+      (by omega) (by omega) (by omega) (by omega)
+  have h12 : ((BitVec.ofNat 64 (k + vpn.toNat * 8 + tablePpn.toNat * 4096)).extractLsb' 12 44) = tablePpn := by
+    apply BitVec.eq_of_toNat_eq
+    exact bv_extract_pack _ (k + vpn.toNat * 8) tablePpn.toNat 0 12 44
+      (by omega) (by omega) (by omega) (by omega)
+  have h3 : ((BitVec.ofNat 64 (k + vpn.toNat * 8 + tablePpn.toNat * 4096)).extractLsb' 3 9) = vpn := by
+    apply BitVec.eq_of_toNat_eq
+    exact bv_extract_pack _ k vpn.toNat tablePpn.toNat 3 9
+      (by omega) (by omega) (by omega) (by omega)
+  have h0 : ((BitVec.ofNat 64 (k + vpn.toNat * 8 + tablePpn.toNat * 4096)).extractLsb' 0 3).toNat = k := by
+    exact bv_extract_pack _ 0 k (vpn.toNat + tablePpn.toNat * 512) 0 3
+      (by omega) (by omega) (by omega) (by omega)
+  simp only [h56, beq_self_eq_true, ↓reduceIte, h12, h3, h0]
+
+private theorem nat_reassemble_u64_p (n : Nat) (h : n < 2 ^ 64) :
+    (n / 1 % 2 ^ 8 +
+     n / 2 ^ 8 % 2 ^ 8 * 2 ^ 8 +
+     n / 2 ^ 16 % 2 ^ 8 * 2 ^ 16 +
+     n / 2 ^ 24 % 2 ^ 8 * 2 ^ 24 +
+     n / 2 ^ 32 % 2 ^ 8 * 2 ^ 32 +
+     n / 2 ^ 40 % 2 ^ 8 * 2 ^ 40 +
+     n / 2 ^ 48 % 2 ^ 8 * 2 ^ 48 +
+     n / 2 ^ 56 % 2 ^ 8 * 2 ^ 56) % 2 ^ 64 = n := by
+  have s7 := nat_div_mod_lt_p n (2 ^ 56) (2 ^ 8) (by omega)
+  have s6 := nat_split_p n (2 ^ 48) (2 ^ 8)
+  have s5 := nat_split_p n (2 ^ 40) (2 ^ 8)
+  have s4 := nat_split_p n (2 ^ 32) (2 ^ 8)
+  have s3 := nat_split_p n (2 ^ 24) (2 ^ 8)
+  have s2 := nat_split_p n (2 ^ 16) (2 ^ 8)
+  have s1 := nat_split_p n (2 ^ 8) (2 ^ 8)
+  have s0 : n / 1 % 2 ^ 8 + n / 2 ^ 8 * 2 ^ 8 = n := by
+    rw [Nat.div_one, Nat.mul_comm, Nat.add_comm]
+    exact Nat.div_add_mod n (2 ^ 8)
+  have hsum :
+      n / 1 % 2 ^ 8 + n / 2 ^ 8 % 2 ^ 8 * 2 ^ 8 + n / 2 ^ 16 % 2 ^ 8 * 2 ^ 16 +
+      n / 2 ^ 24 % 2 ^ 8 * 2 ^ 24 + n / 2 ^ 32 % 2 ^ 8 * 2 ^ 32 +
+      n / 2 ^ 40 % 2 ^ 8 * 2 ^ 40 + n / 2 ^ 48 % 2 ^ 8 * 2 ^ 48 +
+      n / 2 ^ 56 % 2 ^ 8 * 2 ^ 56 = n := by
+    rw [s7]
+    calc
+      n / 1 % 2 ^ 8 + n / 2 ^ 8 % 2 ^ 8 * 2 ^ 8 + n / 2 ^ 16 % 2 ^ 8 * 2 ^ 16 +
+          n / 2 ^ 24 % 2 ^ 8 * 2 ^ 24 + n / 2 ^ 32 % 2 ^ 8 * 2 ^ 32 +
+          n / 2 ^ 40 % 2 ^ 8 * 2 ^ 40 + n / 2 ^ 48 % 2 ^ 8 * 2 ^ 48 +
+          n / 2 ^ 56 * 2 ^ 56
+        = n / 1 % 2 ^ 8 + n / 2 ^ 8 % 2 ^ 8 * 2 ^ 8 + n / 2 ^ 16 % 2 ^ 8 * 2 ^ 16 +
+          n / 2 ^ 24 % 2 ^ 8 * 2 ^ 24 + n / 2 ^ 32 % 2 ^ 8 * 2 ^ 32 +
+          n / 2 ^ 40 % 2 ^ 8 * 2 ^ 40 +
+          (n / 2 ^ 48 % 2 ^ 8 + n / (2 ^ 48 * 2 ^ 8) * 2 ^ 8) * 2 ^ 48 := by omega
+      _ = n / 1 % 2 ^ 8 + n / 2 ^ 8 % 2 ^ 8 * 2 ^ 8 + n / 2 ^ 16 % 2 ^ 8 * 2 ^ 16 +
+          n / 2 ^ 24 % 2 ^ 8 * 2 ^ 24 + n / 2 ^ 32 % 2 ^ 8 * 2 ^ 32 +
+          (n / 2 ^ 40 % 2 ^ 8 + n / (2 ^ 40 * 2 ^ 8) * 2 ^ 8) * 2 ^ 40 := by rw [s6]; omega
+      _ = n / 1 % 2 ^ 8 + n / 2 ^ 8 % 2 ^ 8 * 2 ^ 8 + n / 2 ^ 16 % 2 ^ 8 * 2 ^ 16 +
+          n / 2 ^ 24 % 2 ^ 8 * 2 ^ 24 +
+          (n / 2 ^ 32 % 2 ^ 8 + n / (2 ^ 32 * 2 ^ 8) * 2 ^ 8) * 2 ^ 32 := by rw [s5]; omega
+      _ = n / 1 % 2 ^ 8 + n / 2 ^ 8 % 2 ^ 8 * 2 ^ 8 + n / 2 ^ 16 % 2 ^ 8 * 2 ^ 16 +
+          (n / 2 ^ 24 % 2 ^ 8 + n / (2 ^ 24 * 2 ^ 8) * 2 ^ 8) * 2 ^ 24 := by rw [s4]; omega
+      _ = n / 1 % 2 ^ 8 + n / 2 ^ 8 % 2 ^ 8 * 2 ^ 8 +
+          (n / 2 ^ 16 % 2 ^ 8 + n / (2 ^ 16 * 2 ^ 8) * 2 ^ 8) * 2 ^ 16 := by rw [s3]; omega
+      _ = n / 1 % 2 ^ 8 +
+          (n / 2 ^ 8 % 2 ^ 8 + n / (2 ^ 8 * 2 ^ 8) * 2 ^ 8) * 2 ^ 8 := by rw [s2]; omega
+      _ = n := by rw [s1]; exact s0
+  rw [hsum, Nat.mod_eq_of_lt h]
+
+/-- Reading any 8-byte PTE slot `(tablePpn, vpn)` from `mkPtMem tbl` returns `tbl tablePpn vpn`. -/
+@[simp]
+theorem readDword_mkPtMem (tbl : BitVec 44 → BitVec 9 → Word)
+    (tablePpn : BitVec 44) (vpn : BitVec 9) :
+    readDword (mkPtMem tbl) (pteAddr tablePpn vpn) = tbl tablePpn vpn := by
+  have h0 : mkPtMem tbl (pteAddr tablePpn vpn) = (tbl tablePpn vpn).extractLsb' 0 8 := by
+    have := mkPtMem_pteByte tbl tablePpn vpn 0 (by omega)
+    simpa using this
+  have h1 := mkPtMem_pteByte tbl tablePpn vpn 1 (by omega)
+  have h2 := mkPtMem_pteByte tbl tablePpn vpn 2 (by omega)
+  have h3 := mkPtMem_pteByte tbl tablePpn vpn 3 (by omega)
+  have h4 := mkPtMem_pteByte tbl tablePpn vpn 4 (by omega)
+  have h5 := mkPtMem_pteByte tbl tablePpn vpn 5 (by omega)
+  have h6 := mkPtMem_pteByte tbl tablePpn vpn 6 (by omega)
+  have h7 := mkPtMem_pteByte tbl tablePpn vpn 7 (by omega)
+  apply BitVec.eq_of_toNat_eq
+  unfold readDword
+  rw [h0, h1, h2, h3, h4, h5, h6, h7]
+  simp only [BitVec.toNat_ofNat, BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  exact nat_reassemble_u64_p (tbl tablePpn vpn).toNat (tbl tablePpn vpn).isLt
+
 /-- Inductive characterization of a resolved leaf PTE and effective 4 KiB PPN
-    reachable from `rootPpn` in memory `mem` for virtual address `va`. -/
+    reachable from `rootPpn` in memory `mem` for virtual address `va`
+    (enforcing non-leaf `D=A=U=0` at levels 2 and 1). -/
 inductive Sv39Leaf (mem : Word → BitVec 8) (rootPpn : BitVec 44) (va : Word) :
     Word → BitVec 44 → Prop where
   | level2 (pte2 : Word)
@@ -1104,6 +1527,7 @@ inductive Sv39Leaf (mem : Word → BitVec 8) (rootPpn : BitVec 44) (va : Word) :
       (hread2 : readDword mem (pteAddr rootPpn (vaVpn2 va)) = pte2)
       (hwf2 : pteWellFormed pte2 = true)
       (hptr2 : pteIsLeaf pte2 = false)
+      (hnl2 : pteNonLeafReservedZero pte2 = true)
       (hread1 : readDword mem (pteAddr (ptePpn pte2) (vaVpn1 va)) = pte1)
       (hwf1 : pteWellFormed pte1 = true)
       (hleaf1 : pteIsLeaf pte1 = true)
@@ -1113,13 +1537,46 @@ inductive Sv39Leaf (mem : Word → BitVec 8) (rootPpn : BitVec 44) (va : Word) :
       (hread2 : readDword mem (pteAddr rootPpn (vaVpn2 va)) = pte2)
       (hwf2 : pteWellFormed pte2 = true)
       (hptr2 : pteIsLeaf pte2 = false)
+      (hnl2 : pteNonLeafReservedZero pte2 = true)
       (hread1 : readDword mem (pteAddr (ptePpn pte2) (vaVpn1 va)) = pte1)
       (hwf1 : pteWellFormed pte1 = true)
       (hptr1 : pteIsLeaf pte1 = false)
+      (hnl1 : pteNonLeafReservedZero pte1 = true)
       (hread0 : readDword mem (pteAddr (ptePpn pte1) (vaVpn0 va)) = pte0)
       (hwf0 : pteWellFormed pte0 = true)
       (hleaf0 : pteIsLeaf pte0 = true) :
       Sv39Leaf mem rootPpn va pte0 (ptePpn pte0)
+
+/-- `Sv39Leaf` resolves a unique `(pte, effPpn)` for any fixed `(mem, rootPpn, va)`. -/
+theorem Sv39Leaf.deterministic {mem : Word → BitVec 8} {rootPpn : BitVec 44} {va : Word}
+    {pteA pteB : Word} {ppnA ppnB : BitVec 44}
+    (hA : Sv39Leaf mem rootPpn va pteA ppnA)
+    (hB : Sv39Leaf mem rootPpn va pteB ppnB) :
+    pteA = pteB ∧ ppnA = ppnB := by
+  match hA, hB with
+  | .level2 p2 hr2 _ _ _ _, .level2 p2' hr2' _ _ _ _ =>
+    have heq : p2 = p2' := hr2.symm.trans hr2'; subst heq; exact ⟨rfl, rfl⟩
+  | .level2 p2 hr2 _ hl2 _ _, .level1 p2' _ hr2' _ hp2' _ _ _ _ _ =>
+    have heq : p2 = p2' := hr2.symm.trans hr2'; rw [heq, hp2'] at hl2; cases hl2
+  | .level2 p2 hr2 _ hl2 _ _, .level0 p2' _ _ hr2' _ hp2' _ _ _ _ _ _ _ _ =>
+    have heq : p2 = p2' := hr2.symm.trans hr2'; rw [heq, hp2'] at hl2; cases hl2
+  | .level1 p2 _ hr2 _ hp2 _ _ _ _ _, .level2 p2' hr2' _ hl2' _ _ =>
+    have heq : p2 = p2' := hr2.symm.trans hr2'; rw [heq, hl2'] at hp2; cases hp2
+  | .level1 p2 p1 hr2 _ _ _ hr1 _ _ _, .level1 p2' p1' hr2' _ _ _ hr1' _ _ _ =>
+    have heq2 : p2 = p2' := hr2.symm.trans hr2'; subst heq2
+    have heq1 : p1 = p1' := hr1.symm.trans hr1'; subst heq1; exact ⟨rfl, rfl⟩
+  | .level1 p2 p1 hr2 _ _ _ hr1 _ hl1 _, .level0 p2' p1' _ hr2' _ _ _ hr1' _ hp1' _ _ _ _ =>
+    have heq2 : p2 = p2' := hr2.symm.trans hr2'; subst heq2
+    have heq1 : p1 = p1' := hr1.symm.trans hr1'; rw [heq1, hp1'] at hl1; cases hl1
+  | .level0 p2 _ _ hr2 _ hp2 _ _ _ _ _ _ _ _, .level2 p2' hr2' _ hl2' _ _ =>
+    have heq : p2 = p2' := hr2.symm.trans hr2'; rw [heq, hl2'] at hp2; cases hp2
+  | .level0 p2 p1 _ hr2 _ _ _ hr1 _ hp1 _ _ _ _, .level1 p2' p1' hr2' _ _ _ hr1' _ hl1' _ =>
+    have heq2 : p2 = p2' := hr2.symm.trans hr2'; subst heq2
+    have heq1 : p1 = p1' := hr1.symm.trans hr1'; rw [heq1, hl1'] at hp1; cases hp1
+  | .level0 p2 p1 p0 hr2 _ _ _ hr1 _ _ _ hr0 _ _, .level0 p2' p1' p0' hr2' _ _ _ hr1' _ _ _ hr0' _ _ =>
+    have heq2 : p2 = p2' := hr2.symm.trans hr2'; subst heq2
+    have heq1 : p1 = p1' := hr1.symm.trans hr1'; subst heq1
+    have heq0 : p0 = p0' := hr0.symm.trans hr0'; subst heq0; exact ⟨rfl, rfl⟩
 
 /-- Every successful `sv39Walk` resolves a reachable `Sv39Leaf` whose effective PPN equals
     `paPpn pa` and whose leaf PTE satisfies `ptePermOk`. -/
@@ -1155,40 +1612,108 @@ theorem sv39Walk_implies_leaf {mem : Word → BitVec 8} {va pa : Word}
             h.symm, by rw [← h, paPpn_paOfPpnOff], hperm⟩
       | false =>
         simp only [hleaf2, Bool.false_eq_true, ↓reduceIte] at h
-        generalize hpte1 : readDword mem (pteAddr (ptePpn pte2) (vaVpn1 va)) = pte1 at h
-        cases hwf1 : pteWellFormed pte1 with
-        | false => simp [hwf1] at h
+        cases hnl2 : pteNonLeafReservedZero pte2 with
+        | false => simp [hnl2] at h
         | true =>
-          simp only [hwf1, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
-          cases hleaf1 : pteIsLeaf pte1 with
+          simp only [hnl2, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+          generalize hpte1 : readDword mem (pteAddr (ptePpn pte2) (vaVpn1 va)) = pte1 at h
+          cases hwf1 : pteWellFormed pte1 with
+          | false => simp [hwf1] at h
           | true =>
-            simp only [hleaf1, ↓reduceIte] at h
-            cases hc1 : (ptePpn0 pte1 == 0#9 && ptePermOk pte1 mode acc sum mxr) with
-            | false => simp [hc1] at h
+            simp only [hwf1, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+            cases hleaf1 : pteIsLeaf pte1 with
             | true =>
-              simp only [hc1, ↓reduceIte, Option.some.injEq] at h
-              have ⟨ha0, hperm⟩ := Bool.and_eq_true_iff.mp hc1
-              refine ⟨pte1, leafPpn1 pte1 va,
-                Sv39Leaf.level1 pte2 pte1 hpte2 hwf2 hleaf2 hpte1 hwf1 hleaf1 (beq_iff_eq.mp ha0),
-                h.symm, by rw [← h, paPpn_paOfPpnOff], hperm⟩
-          | false =>
-            simp only [hleaf1, Bool.false_eq_true, ↓reduceIte] at h
-            generalize hpte0 : readDword mem (pteAddr (ptePpn pte1) (vaVpn0 va)) = pte0 at h
-            cases hwf0 : pteWellFormed pte0 with
-            | false => simp [hwf0] at h
-            | true =>
-              cases hleaf0 : pteIsLeaf pte0 with
-              | false => simp [hwf0, hleaf0] at h
+              simp only [hleaf1, ↓reduceIte] at h
+              cases hc1 : (ptePpn0 pte1 == 0#9 && ptePermOk pte1 mode acc sum mxr) with
+              | false => simp [hc1] at h
               | true =>
-                simp only [hwf0, hleaf0, Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte] at h
-                cases hperm : ptePermOk pte0 mode acc sum mxr with
-                | false => simp [hperm] at h
+                simp only [hc1, ↓reduceIte, Option.some.injEq] at h
+                have ⟨ha0, hperm⟩ := Bool.and_eq_true_iff.mp hc1
+                refine ⟨pte1, leafPpn1 pte1 va,
+                  Sv39Leaf.level1 pte2 pte1 hpte2 hwf2 hleaf2 hnl2 hpte1 hwf1 hleaf1 (beq_iff_eq.mp ha0),
+                  h.symm, by rw [← h, paPpn_paOfPpnOff], hperm⟩
+            | false =>
+              simp only [hleaf1, Bool.false_eq_true, ↓reduceIte] at h
+              cases hnl1 : pteNonLeafReservedZero pte1 with
+              | false => simp [hnl1] at h
+              | true =>
+                simp only [hnl1, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+                generalize hpte0 : readDword mem (pteAddr (ptePpn pte1) (vaVpn0 va)) = pte0 at h
+                cases hwf0 : pteWellFormed pte0 with
+                | false => simp [hwf0] at h
                 | true =>
-                  simp only [hperm, ↓reduceIte, Option.some.injEq] at h
-                  refine ⟨pte0, ptePpn pte0,
-                    Sv39Leaf.level0 pte2 pte1 pte0 hpte2 hwf2 hleaf2 hpte1 hwf1 hleaf1
-                      hpte0 hwf0 hleaf0,
-                    h.symm, by rw [← h, paPpn_paOfPpnOff], hperm⟩
+                  cases hleaf0 : pteIsLeaf pte0 with
+                  | false => simp [hwf0, hleaf0] at h
+                  | true =>
+                    simp only [hwf0, hleaf0, Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte] at h
+                    cases hperm : ptePermOk pte0 mode acc sum mxr with
+                    | false => simp [hperm] at h
+                    | true =>
+                      simp only [hperm, ↓reduceIte, Option.some.injEq] at h
+                      refine ⟨pte0, ptePpn pte0,
+                        Sv39Leaf.level0 pte2 pte1 pte0 hpte2 hwf2 hleaf2 hnl2 hpte1 hwf1 hleaf1 hnl1
+                          hpte0 hwf0 hleaf0,
+                        h.symm, by rw [← h, paPpn_paOfPpnOff], hperm⟩
+
+/-- Non-leaf Sv39 PTEs with any of `D`, `A`, or `U` set are rejected by `sv39Walk`. -/
+theorem sv39Walk_rejects_nonleaf_l2_dau (mem : Word → BitVec 8) (root : BitVec 44) (va : Word)
+    (mode : PrivMode) (acc : AccessType) (sum mxr : Bool)
+    (hptr : pteIsLeaf (readDword mem (pteAddr root (vaVpn2 va))) = false)
+    (hdau : (pteD (readDword mem (pteAddr root (vaVpn2 va))) ||
+             pteA (readDword mem (pteAddr root (vaVpn2 va))) ||
+             pteU (readDword mem (pteAddr root (vaVpn2 va)))) = true) :
+    sv39Walk mem root va mode acc sum mxr = none := by
+  unfold sv39Walk
+  cases isCanonicalSv39 va <;> simp [hptr, pteNonLeafReservedZero, hdau]
+
+/-- W^X policy invariant: every reachable leaf PTE of `rootPpn` satisfies `!(W ∧ X)`. -/
+def Sv39WxEnforced (mem : Word → BitVec 8) (rootPpn : BitVec 44) : Prop :=
+  ∀ va pte effPpn, Sv39Leaf mem rootPpn va pte effPpn → pteWxOk pte = true
+
+/-- W^X Isolation Theorem: under `Sv39WxEnforced`, NO virtual address can be simultaneously
+    translated for `.Write` and `.Exec` under ANY privilege modes or `SUM`/`MXR` settings. -/
+theorem sv39_wx_no_write_and_exec
+    {mem : Word → BitVec 8} {rootPpn : BitVec 44}
+    (hwx : Sv39WxEnforced mem rootPpn)
+    {va paW paE : Word} {mW mE : PrivMode} {sW sE xW xE : Bool}
+    (hW : sv39Walk mem rootPpn va mW .Write sW xW = some paW)
+    (hE : sv39Walk mem rootPpn va mE .Exec  sE xE = some paE) :
+    False := by
+  obtain ⟨pteW_, ppnW, hleafW, _, _, hpermW⟩ := sv39Walk_implies_leaf hW
+  obtain ⟨pteE_, ppnE, hleafE, _, _, hpermE⟩ := sv39Walk_implies_leaf hE
+  have ⟨heq, _⟩ := hleafW.deterministic hleafE
+  subst heq
+  have hwxLeaf := hwx va pteW_ ppnW hleafW
+  unfold ptePermOk at hpermW hpermE
+  unfold pteWxOk at hwxLeaf
+  cases hwb : pteW pteW_ <;> cases hxb : pteX pteW_ <;> simp_all
+
+/-- When `mstatus.MPRV = 1` and `mstatus.MPP = S`, M-mode loads/stores translate through Sv39
+    using S-mode privilege (`SUM`/`MXR` from `mstatus`), while M-mode instruction fetches
+    bypass translation. -/
+theorem sv39Translate_mprv_applies_to_data_not_exec
+    (mem : Word → BitVec 8) (satp va mstatus : Word)
+    (hsatp : satpMode satp = SATP_MODE_SV39)
+    (hmprv : mstatusMprv mstatus = true)
+    (hmpp : mstatusMpp mstatus = some .S) :
+    sv39Translate mem satp va .M .Read mstatus =
+      sv39Walk mem (satpRootPpn satp) va .S .Read (mstatusSum mstatus) (mstatusMxr mstatus) ∧
+    sv39Translate mem satp va .M .Write mstatus =
+      sv39Walk mem (satpRootPpn satp) va .S .Write (mstatusSum mstatus) (mstatusMxr mstatus) ∧
+    sv39Translate mem satp va .M .Exec mstatus = some va := by
+  have hne : (SATP_MODE_SV39 == SATP_MODE_BARE) = false := by decide
+  have hMM : (PrivMode.M == PrivMode.M) = true := rfl
+  have hSM : (PrivMode.S == PrivMode.M) = false := rfl
+  have hRE : (AccessType.Read != AccessType.Exec) = true := rfl
+  have hWE : (AccessType.Write != AccessType.Exec) = true := rfl
+  have hEE : (AccessType.Exec != AccessType.Exec) = false := rfl
+  refine ⟨?_, ?_, ?_⟩
+  · unfold sv39Translate effectivePrivMode
+    simp [hMM, hSM, hRE, hmprv, hmpp, hsatp, hne]
+  · unfold sv39Translate effectivePrivMode
+    simp [hMM, hSM, hWE, hmprv, hmpp, hsatp, hne]
+  · unfold sv39Translate effectivePrivMode
+    simp [hMM, hEE]
 
 /-- Every reachable effective 4 KiB leaf PPN of `rootPpn` lies in the half-open PPN range `[lo, hi)`. -/
 def Sv39LeavesInRange (mem : Word → BitVec 8) (rootPpn : BitVec 44) (lo hi : Nat) : Prop :=

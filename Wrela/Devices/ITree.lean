@@ -1,8 +1,11 @@
 /-
   Wrela.Devices.ITree: Audited coinductive / step-indexed Streaming Capability `ECALL`
-  Interaction Tree (`EcallITree`) modeling unbounded capability-mediated syscalls
-  (`emit_uart`, `blk_read`, `blk_write`, `yield`) with productive silent-step (`tau`)
-  bounds and the capability-allowlist soundness theorem (`itree_respects_caps`).
+  Interaction Tree (`EcallITree`) parameterized by a stateful world transition
+  `StatefulEcallEnv World := World → (ev : EcallEvent) → EcallResponse ev × World`,
+  modeling capability-mediated syscalls (`emit_uart`, `blk_read`, `blk_write`, `yield`)
+  with productive silent-step (`tau`) bounds, capability-allowlist soundness
+  (`itree_respects_caps`), and stateful `blk_write` -> `blk_read` read-your-writes
+  consistency (`blk_write_read_consistent`).
 -/
 
 namespace Wrela.Devices.ITree
@@ -66,7 +69,19 @@ theorem capAllowedBool_eq_true_iff (allowed : List EcallCap) (ev : EcallEvent) :
       | inl heq => exact Or.inl heq
       | inr htail => exact Or.inr (ih.mpr htail)
 
-/-! ## Coinductive / Step-Indexed `EcallITree` -/
+theorem capAllowedBool_eq_false_iff (allowed : List EcallCap) (ev : EcallEvent) :
+    capAllowedBool allowed ev = false ↔ ¬ CapAllowed allowed ev := by
+  constructor
+  · intro hf hallow
+    have ht := (capAllowedBool_eq_true_iff allowed ev).mpr hallow
+    rw [hf] at ht
+    cases ht
+  · intro hn
+    cases hb : capAllowedBool allowed ev with
+    | false => rfl
+    | true => exact absurd ((capAllowedBool_eq_true_iff allowed ev).mp hb) hn
+
+/-! ## Coinductive / Step-Indexed `EcallITree` Over Stateful World Transitions -/
 
 /-- One productive unfolding layer of an `EcallITree` over continuation state `κ`. -/
 inductive EcallNode (α : Type) (κ : Type) where
@@ -82,46 +97,63 @@ structure EcallITree (α : Type) where
   init   : State
   unfold : State → EcallNode α State
 
-/-- Step-indexed execution outcome after running up to `fuel` unfolding steps. -/
-inductive RunResult (α : Type) where
-  | halted       (val : α) (trace : List EcallEvent)
-  | ongoing      (trace : List EcallEvent)
-  | capViolation (ev : EcallEvent) (trace : List EcallEvent)
+/-- Step-indexed execution outcome after running up to `fuel` unfolding steps over `World`. -/
+inductive RunResult (World : Type) (α : Type) where
+  | halted       (val : α) (world : World) (trace : List EcallEvent)
+  | ongoing      (world : World) (trace : List EcallEvent)
+  | capViolation (ev : EcallEvent) (world : World) (trace : List EcallEvent)
 
 /-- Extract the syscall event trace recorded by a `RunResult`. -/
-def RunResult.trace {α : Type} : RunResult α → List EcallEvent
-  | .halted _ tr         => tr
-  | .ongoing tr          => tr
-  | .capViolation _ tr   => tr
+def RunResult.trace {World α : Type} : RunResult World α → List EcallEvent
+  | .halted _ _ tr       => tr
+  | .ongoing _ tr        => tr
+  | .capViolation _ _ tr => tr
+
+/-- Extract the final `World` state recorded by a `RunResult`. -/
+def RunResult.world {World α : Type} : RunResult World α → World
+  | .halted _ w _        => w
+  | .ongoing w _         => w
+  | .capViolation _ w _  => w
 
 /-- True iff execution did not trigger any capability violation. -/
-def RunResult.noViolation {α : Type} : RunResult α → Prop
-  | .halted _ _          => True
-  | .ongoing _           => True
-  | .capViolation _ _    => False
+def RunResult.noViolation {World α : Type} : RunResult World α → Prop
+  | .halted _ _ _        => True
+  | .ongoing _ _         => True
+  | .capViolation _ _ _  => False
 
-/-- Environment response oracle supplying responses to allowed syscalls. -/
+/-- Stateful world-transition environment supplying syscall responses and updated world state. -/
+abbrev StatefulEcallEnv (World : Type) :=
+  World → (ev : EcallEvent) → EcallResponse ev × World
+
+/-- Stateless response oracle (retained as a special case over `World = Unit`). -/
 abbrev EcallEnv := (ev : EcallEvent) → EcallResponse ev
 
-/-- Step-indexed interpreter for an `EcallITree` from an arbitrary internal state `s`,
-    enforcing the capability allowlist `allowed` before every `vis` syscall. -/
-def runFrom {α : Type} (t : EcallITree α) (allowed : List EcallCap) (env : EcallEnv) :
-    Nat → t.State → List EcallEvent → RunResult α
-  | 0, _, acc => .ongoing acc
-  | n + 1, s, acc =>
+/-- Lift a stateless `EcallEnv` to a `StatefulEcallEnv Unit`. -/
+def liftStatelessEnv (env : EcallEnv) : StatefulEcallEnv Unit :=
+  fun w ev => (env ev, w)
+
+/-- Step-indexed stateful interpreter for an `EcallITree` from an arbitrary internal state `s`
+    and world state `w`, enforcing the capability allowlist `allowed` before every `vis`
+    syscall and threading the updated world `w'` into the continuation. -/
+def runFrom {World α : Type} (t : EcallITree α) (allowed : List EcallCap)
+    (env : StatefulEcallEnv World) :
+    Nat → t.State → World → List EcallEvent → RunResult World α
+  | 0, _, w, acc => .ongoing w acc
+  | n + 1, s, w, acc =>
     match t.unfold s with
-    | .ret a => .halted a acc
-    | .tau s' => runFrom t allowed env n s' acc
+    | .ret a => .halted a w acc
+    | .tau s' => runFrom t allowed env n s' w acc
     | .vis ev k =>
       if capAllowedBool allowed ev then
-        runFrom t allowed env n (k (env ev)) (acc ++ [ev])
+        let (resp, w') := env w ev
+        runFrom t allowed env n (k resp) w' (acc ++ [ev])
       else
-        .capViolation ev acc
+        .capViolation ev w acc
 
-/-- Execute up to `fuel` steps of an `EcallITree` from its initial state. -/
-def runITree {α : Type} (fuel : Nat) (allowed : List EcallCap) (env : EcallEnv)
-    (t : EcallITree α) : RunResult α :=
-  runFrom t allowed env fuel t.init []
+/-- Execute up to `fuel` steps of an `EcallITree` from its initial state and initial world `w0`. -/
+def runITree {World α : Type} (fuel : Nat) (allowed : List EcallCap)
+    (env : StatefulEcallEnv World) (w0 : World) (t : EcallITree α) : RunResult World α :=
+  runFrom t allowed env fuel t.init w0 []
 
 /-! ## Productive Silent-Step (`tau`) Bounds & Coinductive Capability Invariants -/
 
@@ -164,28 +196,28 @@ def AllowlistSafe {α : Type} (allowed : List EcallCap) (t : EcallITree α) : Pr
       | .tau s' => Inv s'
       | .vis ev k => CapAllowed allowed ev ∧ ∀ r, Inv (k r)
 
-/-! ## Core Theorems: Capability-Allowlist Soundness & Productive Progress -/
+/-! ## Core Theorems: Stateful Capability-Allowlist Soundness & Productive Progress -/
 
-private theorem runFrom_respects_caps {α : Type} (t : EcallITree α)
-    (allowed : List EcallCap) (env : EcallEnv)
+private theorem runFrom_respects_caps {World α : Type} (t : EcallITree α)
+    (allowed : List EcallCap) (env : StatefulEcallEnv World)
     (Inv : t.State → Prop)
     (hInv : ∀ s, Inv s →
       match t.unfold s with
       | .ret _ => True
       | .tau s' => Inv s'
       | .vis ev k => CapAllowed allowed ev ∧ ∀ r, Inv (k r)) :
-    ∀ (fuel : Nat) (s : t.State) (acc : List EcallEvent),
+    ∀ (fuel : Nat) (s : t.State) (w : World) (acc : List EcallEvent),
       Inv s →
       (∀ e ∈ acc, CapAllowed allowed e) →
-      (runFrom t allowed env fuel s acc).noViolation ∧
-      (∀ e ∈ (runFrom t allowed env fuel s acc).trace, CapAllowed allowed e) := by
+      (runFrom t allowed env fuel s w acc).noViolation ∧
+      (∀ e ∈ (runFrom t allowed env fuel s w acc).trace, CapAllowed allowed e) := by
   intro fuel
   induction fuel with
   | zero =>
-    intro s acc _ hacc
+    intro s w acc _ hacc
     exact ⟨trivial, hacc⟩
   | succ n ih =>
-    intro s acc hs hacc
+    intro s w acc hs hacc
     unfold runFrom
     have hstep := hInv s hs
     cases hu : t.unfold s with
@@ -193,13 +225,13 @@ private theorem runFrom_respects_caps {α : Type} (t : EcallITree α)
       exact ⟨trivial, hacc⟩
     | tau s' =>
       rw [hu] at hstep
-      exact ih s' acc hstep hacc
+      exact ih s' w acc hstep hacc
     | vis ev k =>
       rw [hu] at hstep
       have hcap : CapAllowed allowed ev := hstep.1
       have hbool : capAllowedBool allowed ev = true := (capAllowedBool_eq_true_iff allowed ev).mpr hcap
       simp only [hbool, ↓reduceIte]
-      apply ih (k (env ev)) (acc ++ [ev]) (hstep.2 (env ev))
+      apply ih (k (env w ev).1) (env w ev).2 (acc ++ [ev]) (hstep.2 (env w ev).1)
       intro e he
       rw [List.mem_append] at he
       cases he with
@@ -209,38 +241,38 @@ private theorem runFrom_respects_caps {α : Type} (t : EcallITree α)
         rw [hsing]
         exact hcap
 
-/-- Capability-Allowlist Soundness Theorem (`itree_respects_caps`):
-    For ANY unbounded `EcallITree` satisfying `AllowlistSafe allowed t`, ANY finite observation
-    horizon `fuel`, and ANY environment response oracle `env`:
+/-- Stateful Capability-Allowlist Soundness Theorem (`itree_respects_caps`):
+    For ANY `EcallITree` satisfying `AllowlistSafe allowed t`, ANY finite observation
+    horizon `fuel`, ANY stateful world transition `env`, and ANY initial world `w0`:
     1. Execution NEVER suffers a capability violation (`noViolation`), AND
     2. Every emitted syscall event in the trace requires only capabilities in `allowed`. -/
-theorem itree_respects_caps {α : Type} {allowed : List EcallCap} {t : EcallITree α}
-    (hsafe : AllowlistSafe allowed t) (fuel : Nat) (env : EcallEnv) :
-    (runITree fuel allowed env t).noViolation ∧
-    ∀ ev ∈ (runITree fuel allowed env t).trace, CapAllowed allowed ev := by
+theorem itree_respects_caps {World α : Type} {allowed : List EcallCap} {t : EcallITree α}
+    (hsafe : AllowlistSafe allowed t) (fuel : Nat) (env : StatefulEcallEnv World) (w0 : World) :
+    (runITree fuel allowed env w0 t).noViolation ∧
+    ∀ ev ∈ (runITree fuel allowed env w0 t).trace, CapAllowed allowed ev := by
   obtain ⟨Inv, hinit, hstep⟩ := hsafe
-  exact runFrom_respects_caps t allowed env Inv hstep fuel t.init [] hinit (by intro e he; cases he)
+  exact runFrom_respects_caps t allowed env Inv hstep fuel t.init w0 [] hinit (by intro e he; cases he)
 
 /-- Runtime Monitor Soundness (even for untrusted trees): EVERY event recorded in the
     trace of `runITree` is guaranteed to lie inside `allowed`, because any disallowed
-    syscall immediately traps before being emitted. -/
-theorem runITree_monitor_trace_sound {α : Type} (t : EcallITree α)
-    (allowed : List EcallCap) (env : EcallEnv) (fuel : Nat) :
-    ∀ ev ∈ (runITree fuel allowed env t).trace, CapAllowed allowed ev := by
-  suffices h : ∀ (n : Nat) (s : t.State) (acc : List EcallEvent),
+    syscall immediately traps before being executed against the world. -/
+theorem runITree_monitor_trace_sound {World α : Type} (t : EcallITree α)
+    (allowed : List EcallCap) (env : StatefulEcallEnv World) (w0 : World) (fuel : Nat) :
+    ∀ ev ∈ (runITree fuel allowed env w0 t).trace, CapAllowed allowed ev := by
+  suffices h : ∀ (n : Nat) (s : t.State) (w : World) (acc : List EcallEvent),
       (∀ e ∈ acc, CapAllowed allowed e) →
-      ∀ ev ∈ (runFrom t allowed env n s acc).trace, CapAllowed allowed ev by
-    exact h fuel t.init [] (by intro e he; cases he)
+      ∀ ev ∈ (runFrom t allowed env n s w acc).trace, CapAllowed allowed ev by
+    exact h fuel t.init w0 [] (by intro e he; cases he)
   intro n
   induction n with
   | zero =>
-    intro s acc hacc; exact hacc
+    intro s w acc hacc; exact hacc
   | succ m ih =>
-    intro s acc hacc
+    intro s w acc hacc
     unfold runFrom
     cases hu : t.unfold s with
     | ret a => exact hacc
-    | tau s' => exact ih s' acc hacc
+    | tau s' => exact ih s' w acc hacc
     | vis ev k =>
       cases hb : capAllowedBool allowed ev with
       | false =>
@@ -248,7 +280,7 @@ theorem runITree_monitor_trace_sound {α : Type} (t : EcallITree α)
         exact hacc
       | true =>
         simp only [hb, ↓reduceIte]
-        apply ih (k (env ev)) (acc ++ [ev])
+        apply ih (k (env w ev).1) (env w ev).2 (acc ++ [ev])
         intro e he
         rw [List.mem_append] at he
         cases he with
@@ -259,38 +291,38 @@ theorem runITree_monitor_trace_sound {α : Type} (t : EcallITree α)
           exact (capAllowedBool_eq_true_iff allowed ev).mp hb
 
 /-- Productive Progress Theorem: from any state satisfying `ReachesObsWithin t k s`,
-    running `k + 1` steps cannot silently livelock on `tau`: if execution is still
-    `ongoing`, it strictly emitted at least one visible syscall (`acc.length < tr.length`). -/
-theorem productive_progress {α : Type} (t : EcallITree α)
-    (allowed : List EcallCap) (env : EcallEnv) :
-    ∀ (k : Nat) (s : t.State) (acc : List EcallEvent),
+    running `k + 1` steps over any stateful world cannot silently livelock on `tau`:
+    if execution is still `ongoing`, it strictly emitted at least one visible syscall. -/
+theorem productive_progress {World α : Type} (t : EcallITree α)
+    (allowed : List EcallCap) (env : StatefulEcallEnv World) :
+    ∀ (k : Nat) (s : t.State) (w : World) (acc : List EcallEvent),
       ReachesObsWithin t k s →
-      match runFrom t allowed env (k + 1) s acc with
-      | .halted _ tr       => acc.length ≤ tr.length
-      | .capViolation _ tr => acc.length ≤ tr.length
-      | .ongoing tr        => acc.length < tr.length := by
-  have hmono : ∀ (m : Nat) (s : t.State) (acc : List EcallEvent),
-      acc.length ≤ (runFrom t allowed env m s acc).trace.length := by
+      match runFrom t allowed env (k + 1) s w acc with
+      | .halted _ _ tr       => acc.length ≤ tr.length
+      | .capViolation _ _ tr => acc.length ≤ tr.length
+      | .ongoing _ tr        => acc.length < tr.length := by
+  have hmono : ∀ (m : Nat) (s : t.State) (w : World) (acc : List EcallEvent),
+      acc.length ≤ (runFrom t allowed env m s w acc).trace.length := by
     intro m
     induction m with
-    | zero => intro s acc; exact Nat.le_refl _
+    | zero => intro s w acc; exact Nat.le_refl _
     | succ r ihr =>
-      intro s acc
+      intro s w acc
       unfold runFrom
       cases hu : t.unfold s with
       | ret a => simp [RunResult.trace]
-      | tau s' => exact ihr s' acc
+      | tau s' => exact ihr s' w acc
       | vis ev k =>
         dsimp only
         cases hb : capAllowedBool allowed ev with
         | false => simp [RunResult.trace]
         | true =>
           simp only [↓reduceIte]
-          have h1 := ihr (k (env ev)) (acc ++ [ev])
+          have h1 := ihr (k (env w ev).1) (env w ev).2 (acc ++ [ev])
           simp only [List.length_append, List.length_singleton] at h1
           omega
-  intro k s acc hreach
-  induction hreach generalizing acc with
+  intro k s w acc hreach
+  induction hreach generalizing w acc with
   | ret k s a hu =>
     unfold runFrom; rw [hu]; exact Nat.le_refl _
   | vis k s ev cont hu =>
@@ -301,19 +333,134 @@ theorem productive_progress {α : Type} (t : EcallITree α)
       exact Nat.le_refl _
     | true =>
       simp only [↓reduceIte]
-      have hlen := hmono k (cont (env ev)) (acc ++ [ev])
+      have hlen := hmono k (cont (env w ev).1) (env w ev).2 (acc ++ [ev])
       simp only [List.length_append, List.length_singleton] at hlen
-      cases hr : runFrom t allowed env k (cont (env ev)) (acc ++ [ev]) with
-      | halted v tr => rw [hr] at hlen; simp [RunResult.trace] at hlen; omega
-      | ongoing tr => rw [hr] at hlen; simp [RunResult.trace] at hlen; omega
-      | capViolation e tr => rw [hr] at hlen; simp [RunResult.trace] at hlen; omega
+      cases hr : runFrom t allowed env k (cont (env w ev).1) (env w ev).2 (acc ++ [ev]) with
+      | halted v w' tr => rw [hr] at hlen; simp [RunResult.trace] at hlen; omega
+      | ongoing w' tr => rw [hr] at hlen; simp [RunResult.trace] at hlen; omega
+      | capViolation e w' tr => rw [hr] at hlen; simp [RunResult.trace] at hlen; omega
   | tau k s s' hu hnext ih =>
     unfold runFrom; rw [hu]
-    exact ih acc
+    exact ih w acc
+
+/-! ## Concrete Stateful OS World & Block Read-Your-Writes Consistency -/
+
+/-- Stateful bare-metal OS syscall world tracking UART TX output, 512B block storage,
+    and scheduler yield count. -/
+structure OsWorld where
+  uartLog : List (BitVec 8) := []
+  disk    : Nat → SectorBytes
+  yields  : Nat := 0
+
+/-- Stateful OS syscall handler implementing `emit_uart`, `blk_read`, `blk_write`, and `yield`. -/
+def osWorldEnv : StatefulEcallEnv OsWorld
+  | w, .emit_uart b => ((), { w with uartLog := w.uartLog ++ [b] })
+  | w, .blk_read sec => (w.disk sec, w)
+  | w, .blk_write sec data =>
+    (true, { w with disk := fun s => if s = sec then data else w.disk s })
+  | w, .yield => ((), { w with yields := w.yields + 1 })
+
+/-- State machine for a finite capability-monitored `blk_write` -> `blk_read` program. -/
+inductive WriteReadState where
+  | doWrite
+  | doRead (writeOk : Bool)
+  | done   (writeOk : Bool) (readData : SectorBytes)
+
+/-- Finite `EcallITree` that writes `data` to `sector`, then reads `sector` back and
+    returns `(writeOk, readBack)`. -/
+def writeThenReadITree (sector : Nat) (data : SectorBytes) : EcallITree (Bool × SectorBytes) where
+  State  := WriteReadState
+  init   := .doWrite
+  unfold := fun
+    | .doWrite        => .vis (.blk_write sector data) (fun ok => .doRead ok)
+    | .doRead ok      => .vis (.blk_read sector)       (fun rd => .done ok rd)
+    | .done ok rd     => .ret (ok, rd)
+
+theorem writeThenReadITree_allowlistSafe (allowed : List EcallCap)
+    (sector : Nat) (data : SectorBytes)
+    (hW : EcallCap.blkWrite ∈ allowed) (hR : EcallCap.blkRead ∈ allowed) :
+    AllowlistSafe allowed (writeThenReadITree sector data) := by
+  refine ⟨fun _ => True, trivial, ?_⟩
+  intro st _
+  cases st with
+  | doWrite => exact ⟨hW, fun _ => trivial⟩
+  | doRead _ => exact ⟨hR, fun _ => trivial⟩
+  | done _ _ => exact trivial
+
+theorem writeThenReadITree_productive (sector : Nat) (data : SectorBytes) :
+    ProductiveBound (writeThenReadITree sector data) 0 := by
+  refine ⟨fun _ => True, ⟨trivial, ?_⟩, ?_⟩
+  · intro st _
+    cases st <;> simp [writeThenReadITree]
+  · intro st _
+    cases st with
+    | doWrite =>
+      exact @ReachesObsWithin.vis _ (writeThenReadITree sector data) 0 .doWrite
+        (.blk_write sector data) (fun ok => .doRead ok) rfl
+    | doRead ok =>
+      exact @ReachesObsWithin.vis _ (writeThenReadITree sector data) 0 (.doRead ok)
+        (.blk_read sector) (fun rd => .done ok rd) rfl
+    | done ok rd =>
+      exact @ReachesObsWithin.ret _ (writeThenReadITree sector data) 0 (.done ok rd)
+        (ok, rd) rfl
+
+/-- Stateful Block Read-Your-Writes Consistency Theorem (`blk_write_read_consistent`):
+    Under any capability allowlist permitting `.blkWrite` and `.blkRead`, running
+    `writeThenReadITree sector data` against `osWorldEnv` with `fuel ≥ 3`:
+    1. Halts cleanly returning `(true, data)` (exact read-your-writes consistency!),
+    2. Updates `wFinal.disk sector = data` while preserving every other sector and `uartLog`,
+    3. Suffers ZERO capability violations, and emits only allowed syscalls. -/
+theorem blk_write_read_consistent
+    (w0 : OsWorld) (sector : Nat) (data : SectorBytes)
+    (allowed : List EcallCap)
+    (hW : EcallCap.blkWrite ∈ allowed)
+    (hR : EcallCap.blkRead ∈ allowed)
+    (fuel : Nat) (hfuel : 3 ≤ fuel) :
+    ∃ wFinal,
+      runITree fuel allowed osWorldEnv w0 (writeThenReadITree sector data) =
+        .halted (true, data) wFinal [.blk_write sector data, .blk_read sector] ∧
+      wFinal.disk sector = data ∧
+      (∀ other, other ≠ sector → wFinal.disk other = w0.disk other) ∧
+      wFinal.uartLog = w0.uartLog ∧
+      (runITree fuel allowed osWorldEnv w0 (writeThenReadITree sector data)).noViolation ∧
+      ∀ ev ∈ (runITree fuel allowed osWorldEnv w0 (writeThenReadITree sector data)).trace,
+        CapAllowed allowed ev := by
+  obtain ⟨k, rfl⟩ : ∃ k, fuel = k + 3 := ⟨fuel - 3, by omega⟩
+  have hcapW : capAllowedBool allowed (.blk_write sector data) = true :=
+    (capAllowedBool_eq_true_iff allowed _).mpr hW
+  have hcapR : capAllowedBool allowed (.blk_read sector) = true :=
+    (capAllowedBool_eq_true_iff allowed _).mpr hR
+  let w1 : OsWorld := { w0 with disk := fun s => if s = sector then data else w0.disk s }
+  have hrun :
+      runITree (k + 3) allowed osWorldEnv w0 (writeThenReadITree sector data) =
+        .halted (true, data) w1 [.blk_write sector data, .blk_read sector] := by
+    unfold runITree
+    simp only [runFrom, writeThenReadITree, hcapW, hcapR, osWorldEnv, ↓reduceIte,
+               List.nil_append, List.cons_append]
+    rfl
+  have hsafe := writeThenReadITree_allowlistSafe allowed sector data hW hR
+  have ⟨hnoViol, htr⟩ := itree_respects_caps hsafe (k + 3) osWorldEnv w0
+  refine ⟨w1, hrun, ?_, ?_, rfl, hnoViol, htr⟩
+  · simp [w1]
+  · intro other hne; simp [w1, hne]
+
+/-- Negative Capability Enforcement: without `.blkWrite ∈ allowed`, `writeThenReadITree`
+    immediately traps with `.capViolation` BEFORE modifying `w0.disk`. -/
+theorem blk_write_denied_without_cap
+    (w0 : OsWorld) (sector : Nat) (data : SectorBytes)
+    (allowed : List EcallCap) (hnoW : EcallCap.blkWrite ∉ allowed)
+    (fuel : Nat) (hfuel : 1 ≤ fuel) :
+    runITree fuel allowed osWorldEnv w0 (writeThenReadITree sector data) =
+      .capViolation (.blk_write sector data) w0 [] := by
+  obtain ⟨k, rfl⟩ : ∃ k, fuel = k + 1 := ⟨fuel - 1, by omega⟩
+  have hfalse : capAllowedBool allowed (.blk_write sector data) = false :=
+    (capAllowedBool_eq_false_iff allowed _).mpr hnoW
+  unfold runITree
+  simp only [runFrom, writeThenReadITree, hfalse, Bool.false_eq_true, ↓reduceIte]
 
 /-! ## Streaming Kernel ITree Constructors -/
 
-/-- Emit a finite list of `EcallEvent`s sequentially, then return `retVal` (0 `tau` steps!). -/
+/-- Emit a finite list of `EcallEvent`s sequentially, then return `retVal` (0 `tau` steps). -/
 def ofEventList {α : Type} (events : List EcallEvent) (retVal : α) : EcallITree α where
   State  := List EcallEvent
   init   := events
@@ -322,7 +469,7 @@ def ofEventList {α : Type} (events : List EcallEvent) (retVal : α) : EcallITre
     | ev :: rest => .vis ev (fun _ => rest)
 
 /-- Unbounded streaming OS daemon: emits an initial boot event list, then loops forever
-    issuing `EcallEvent.yield` (strictly 0-`tau` productive!). -/
+    issuing `EcallEvent.yield` (strictly 0-`tau` productive). -/
 def bootThenYieldStream (bootEvents : List EcallEvent) : EcallITree Empty where
   State  := List EcallEvent
   init   := bootEvents
