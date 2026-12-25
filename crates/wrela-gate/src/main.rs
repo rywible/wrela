@@ -2,13 +2,15 @@
 
 mod cas;
 mod comparator;
+mod dst;
 mod elf;
 mod json;
 mod kernel_id;
 mod policy;
 mod procgen;
+mod serve;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -16,34 +18,41 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use wrela_spec::{
-    BehaviorId, CheckedSpec, DeployId, Digest, LinearCostBound, LoweredSpec, MachineTask,
+    BehaviorId, CheckedSpec, CostBound, DeployId, Digest, LoweredSpec, MAX_PURE_ABI_ARGS,
     check_bytes, sha256,
 };
 
 use crate::cas::{
     ActiveCompiler, AdmissionReceipt, CasError, CasStore, HeadSlot, InstallRecord, ReceiptBody,
-    ReceiptKind, ReceiptTelemetry, StdlibManifest, VerifiedCompilerManifest,
+    ReceiptKind, ReceiptTelemetry, StdlibManifest, StdlibModulePayload, VerifiedCompilerManifest,
+    VerifiedStdlibRecord,
 };
 use crate::comparator::{
-    CHECKER_DEF_NAMES, CHECKER_THEOREM_NAMES, CheckerMode, app_challenge_names,
-    collect_stdlib_sources, emit_checker_challenge_lean, encode_checker_input_wire,
-    export_references_any_const, run_try_proof, validate_stdlib_module_name,
-    verify_challenge_and_solution, verify_checker_mode, verify_stdlib_module, wait_with_timeout,
+    CHECKER_DEF_NAMES, CHECKER_THEOREM_NAMES, CheckerMode, StdlibMount, app_challenge_names,
+    collect_stdlib_sources, emit_checker_challenge_lean, encode_checker_payload,
+    export_references_any_const, run_try_proof, sync_trusted_wrela_oleans,
+    validate_stdlib_module_name, verify_challenge_and_solution,
+    verify_challenge_and_solution_presynced, verify_checker_mode, verify_stdlib_module,
+    wait_with_timeout,
 };
 use crate::elf::{
-    HALT_ADDR, IN_BASE, INIT_SP, OUT_BASE, decode_program_bytes, read_program_file,
-    run_machine_qemu, run_pure_qemu,
+    EFFECT_BASE, ElfMode, HALT_ADDR, IN_BASE, INIT_SP, MAX_EFFECTS, MAX_INPUT_WORDS, OUT_BASE,
+    VerifiedRunOutput, decode_program_bytes, read_program_file, run_machine_qemu, run_pure_qemu,
+    run_pure_qemu_v2, run_verified_binary,
 };
 use crate::json::{JsonValue, parse_json};
 use crate::kernel_id::{
     EXCLUDED_NON_TCB_PATHS, EXCLUDED_POLICY_PATH, KernelId, compute_kernel_identity,
     kernel_identity_digest,
 };
-use crate::policy::{DistillPair, check_mdl_distill, classify_rv64_niche};
+use crate::policy::{
+    CompositionStyle, DistillPair, MdlReport, check_mdl_distill, classify_rv64_niche,
+};
 use crate::procgen::{
     check_generated_spec, generate_pure_test_inputs, generate_specs, verify_pure_output,
 };
@@ -86,6 +95,8 @@ fn run_cli(args: &[String]) -> Result<(), String> {
         "admit-checker" => cmd_admit_checker(rest),
         "promote" => cmd_promote(rest),
         "run" => cmd_run(rest),
+        "serve" => serve::cmd_serve(rest),
+        "dst" => dst::cmd_dst(rest),
         "eval-bin" => cmd_eval_bin(rest),
         "try-proof" => cmd_try_proof(rest),
         "ls" => cmd_ls(rest),
@@ -121,24 +132,37 @@ SUBCOMMANDS:
       Install a Stage-1 untrusted compiler under .cas/unverified/compilers/.
   compile <spec.wrela> [--out <dir>] [--cas <dir>] [--compiler <path>] [--root <dir>] [--json]
       Invoke active compiler (Stage-2 verified if present, else Stage-1 unverified) into staging.
-  admit --spec <spec.wrela> --bin <prog.bin> --cost <csv>
+  admit --spec <spec.wrela> --bin <prog.bin> --cost <bound>
         [--solution-lean <file> | --solution-export <file>]
-        [--checker root|<k1_hash>] [--proof-payload <csv>] [--promote] [--strict-5d]
+        [--checker root|<k1_hash>] [--proof-payload <csv>]
+        [--composition-style <standalone|modular|fused>] [--promote] [--strict-5d]
         [--stdlib <file_or_dir>] [--cas <dir>] [--root <dir>] [--json]
       Verify candidate via 6-kernel --paranoid comparator (or verified K1 checker) and admit into .cas/verified/.
-  admit-checker --bin <k1.bin> --cost <csv> --solution-lean <file>
+  admit-checker --bin <k1.bin> --cost <bound> --solution-lean <file>
         [--cas <dir>] [--root <dir>] [--json]
       Verify a Stage-2 fast checker (CheckerSound) and admit into .cas/verified/heads/checker/.
   promote --spec <spec.wrela> --receipt <digest> [--strict-5d] [--cas <dir>] [--root <dir>] [--json]
       Promote a verified receipt to .cas/verified/heads/app/<behavior_id> under monotone dominance.
-  run --spec <spec.wrela> [--receipt <digest>] --input <csv>
-      [--arg <u64>] [--cmd <u64> --args <a0,a1,a2>] [--out-words <n>]
+  run --spec <spec.wrela> [--receipt <digest>]
+      (--input <csv> [--input2 <csv>] | --inputs <a;b;...> | --state <csv>)
+      [--arg <u64> | --args <csv> | --a0 <u64> --a1 <u64> --a2 <u64>]
+      [--cmd <u64|handler>] [--out-words <n>]
       [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
       Execute ONLY verified binaries from .cas/verified/ on qemu-riscv64.
-  eval-bin --bin <prog.bin> --mode <pure|machine> --input <csv>
-      [--arg <u64>] [--cmd <u64> --args <a0,a1,a2>] [--out-words <n>] [--root <dir>] [--json]
+  serve --spec <spec.wrela> --caps <caps.json>
+      [--state-file <state.json>] [--init-state <csv>] [--out-log <effects.ndjson>]
+      (--events <events.ndjson> | --tcp <127.0.0.1:port>) [--max-events <n>]
+      [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
+      Audited host runtime with verified-only loading, capability gating, and atomic durable_on_ack.
+  dst --spec <spec.wrela> [--seed <u64>] [--steps <n>] [--init-state <csv>]
+      [--drop-rate <0..100>] [--dup-rate <0..100>] [--reorder-rate <0..100>] [--crash-rate <0..100>]
+      [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
+      Deterministic simulation tester running the real verified binary under seeded faults and crashes.
+  eval-bin --bin <prog.bin> --mode <pure|machine> --input <csv> [--input2 <csv> | --inputs <a;b;...>]
+      [--arg <u64> | --args <csv> | --a0 <u64> --a1 <u64> --a2 <u64>]
+      [--cmd <u64>] [--out-words <n>] [--out-is-array] [--max-effects <n>] [--root <dir>] [--json]
       Execute an untrusted local RV64IM binary via Lean rv64_diff_runner (when built) + qemu-riscv64.
-  try-proof --spec <spec.wrela> --bin <prog.bin> --cost <csv> --solution-lean <file>
+  try-proof --spec <spec.wrela> --bin <prog.bin> --cost <bound> --solution-lean <file>
       [--stdlib <file_or_dir>] [--root <dir>] [--json]
       Run fast single-kernel Lean elaboration feedback on a candidate proof.
   ls [--cas <dir>] [--spec <spec.wrela>] [--root <dir>] [--json]
@@ -147,8 +171,8 @@ SUBCOMMANDS:
       Verify and display a head slot (app/<id>, archive/<id>, checker/<id>, compiler, stdlib) or digest.
   distill --lib <Lib.lean> --baseline <s1:p1,s2:p2,...>
       --refactored <s1:p1[,s2:p2] | s1:b1:cost1:p1,...>
-      [--dry-run] [--cas <dir>] [--root <dir>] [--json]
-      Verify refactored proofs via 6-kernel --paranoid comparator, check MDL compression, and admit stdlib.
+      [--append] [--jobs <n>] [--dry-run] [--cas <dir>] [--root <dir>] [--json]
+      Verify refactored proofs via 6-kernel --paranoid comparator, check MDL compression, and admit stdlib DAG.
   stdlib [--cas <dir>] [--root <dir>] [--json]
       Display active verified distilled stdlib metadata.
   eval-compiler [--compiler <path>] [--seed <u64>] [--count <n>] [--admit] [--deterministic-tests]
@@ -168,14 +192,18 @@ SUBCOMMANDS:
 // Boundary parsing helpers
 // ---------------------------------------------------------------------------
 
-struct ParsedFlags {
+pub(crate) struct ParsedFlags {
     positionals: Vec<String>,
     values: BTreeMap<String, String>,
     bools: BTreeMap<String, bool>,
 }
 
 impl ParsedFlags {
-    fn parse(args: &[String], value_flags: &[&str], bool_flags: &[&str]) -> Result<Self, String> {
+    pub(crate) fn parse(
+        args: &[String],
+        value_flags: &[&str],
+        bool_flags: &[&str],
+    ) -> Result<Self, String> {
         let mut positionals = Vec::new();
         let mut values = BTreeMap::new();
         let mut bools = BTreeMap::new();
@@ -220,21 +248,21 @@ impl ParsedFlags {
         })
     }
 
-    fn flag_bool(&self, flag: &str) -> bool {
+    pub(crate) fn flag_bool(&self, flag: &str) -> bool {
         self.bools.get(flag).copied().unwrap_or(false)
     }
 
-    fn flag_str(&self, flag: &str) -> Option<&str> {
+    pub(crate) fn flag_str(&self, flag: &str) -> Option<&str> {
         self.values.get(flag).map(String::as_str)
     }
 
-    fn req_str(&self, flag: &str) -> Result<&str, String> {
+    pub(crate) fn req_str(&self, flag: &str) -> Result<&str, String> {
         self.flag_str(flag)
             .ok_or_else(|| format!("missing required option '{flag}'"))
     }
 }
 
-fn resolve_repo_root(flag: Option<&str>) -> PathBuf {
+pub(crate) fn resolve_repo_root(flag: Option<&str>) -> PathBuf {
     if let Some(r) = flag {
         return PathBuf::from(r);
     }
@@ -249,7 +277,7 @@ fn resolve_repo_root(flag: Option<&str>) -> PathBuf {
     cwd
 }
 
-fn resolve_cas_store(cas_flag: Option<&str>, root_flag: Option<&str>) -> CasStore {
+pub(crate) fn resolve_cas_store(cas_flag: Option<&str>, root_flag: Option<&str>) -> CasStore {
     if let Some(c) = cas_flag {
         return CasStore::new(c);
     }
@@ -274,7 +302,7 @@ fn load_and_check_spec(spec_path: &Path, root: &Path) -> Result<(Vec<u8>, Checke
     Ok((spec_bytes, checked))
 }
 
-fn parse_u64_token(raw: &str) -> Result<u64, String> {
+pub(crate) fn parse_u64_token(raw: &str) -> Result<u64, String> {
     let s = raw.trim();
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         u64::from_str_radix(hex, 16)
@@ -285,7 +313,7 @@ fn parse_u64_token(raw: &str) -> Result<u64, String> {
     }
 }
 
-fn parse_u64_csv(raw: &str) -> Result<Vec<u64>, String> {
+pub(crate) fn parse_u64_csv(raw: &str) -> Result<Vec<u64>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
@@ -293,19 +321,95 @@ fn parse_u64_csv(raw: &str) -> Result<Vec<u64>, String> {
     trimmed.split(',').map(parse_u64_token).collect()
 }
 
-fn parse_three_args(raw: Option<&str>) -> Result<[u64; 3], String> {
-    let Some(s) = raw else {
-        return Ok([0, 0, 0]);
-    };
-    let vals = parse_u64_csv(s)?;
-    if vals.len() > 3 {
-        return Err(format!("--args accepts at most 3 U64 values, got {}", vals.len()));
+fn parse_three_args(f: &ParsedFlags) -> Result<[u64; 3], String> {
+    let has_individual =
+        f.flag_str("--a0").is_some() || f.flag_str("--a1").is_some() || f.flag_str("--a2").is_some();
+    if f.flag_str("--args").is_some() && has_individual {
+        return Err("specify either --args <a0,a1,a2> or --a0/--a1/--a2, not both".to_string());
+    }
+    if let Some(s) = f.flag_str("--args") {
+        let vals = parse_u64_csv(s)?;
+        if vals.len() > 3 {
+            return Err(format!(
+                "--args accepts at most 3 U64 values, got {}",
+                vals.len()
+            ));
+        }
+        let mut out = [0u64; 3];
+        for (i, v) in vals.into_iter().enumerate() {
+            out[i] = v;
+        }
+        return Ok(out);
     }
     let mut out = [0u64; 3];
-    for (i, v) in vals.into_iter().enumerate() {
-        out[i] = v;
+    for (idx, flag) in ["--a0", "--a1", "--a2"].iter().enumerate() {
+        if let Some(s) = f.flag_str(flag) {
+            out[idx] = parse_u64_token(s)?;
+        }
     }
     Ok(out)
+}
+
+fn parse_pure_arrays_from_flags(f: &ParsedFlags) -> Result<Vec<Vec<u64>>, String> {
+    if let Some(raw_multi) = f.flag_str("--inputs") {
+        if f.flag_str("--input").is_some() || f.flag_str("--input2").is_some() {
+            return Err("specify either --inputs <a;b;...> or --input/--input2, not both".to_string());
+        }
+        if raw_multi.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut arrays = Vec::new();
+        for part in raw_multi.split(';') {
+            arrays.push(parse_u64_csv(part)?);
+        }
+        return Ok(arrays);
+    }
+    let mut arrays = Vec::new();
+    if let Some(raw1) = f.flag_str("--input") {
+        arrays.push(parse_u64_csv(raw1)?);
+    }
+    if let Some(raw2) = f.flag_str("--input2") {
+        if arrays.is_empty() {
+            return Err("--input2 requires --input".to_string());
+        }
+        arrays.push(parse_u64_csv(raw2)?);
+    }
+    Ok(arrays)
+}
+
+fn parse_pure_scalars_from_flags(f: &ParsedFlags) -> Result<Vec<u64>, String> {
+    let has_individual =
+        f.flag_str("--a0").is_some() || f.flag_str("--a1").is_some() || f.flag_str("--a2").is_some();
+    let modes = usize::from(f.flag_str("--arg").is_some())
+        + usize::from(f.flag_str("--args").is_some())
+        + usize::from(has_individual);
+    if modes > 1 {
+        return Err("specify at most one of --arg, --args, or --a0/--a1/--a2".to_string());
+    }
+    if let Some(s) = f.flag_str("--arg") {
+        return Ok(vec![parse_u64_token(s)?]);
+    }
+    if let Some(s) = f.flag_str("--args") {
+        return parse_u64_csv(s);
+    }
+    if has_individual {
+        let mut out = Vec::new();
+        let highest = if f.flag_str("--a2").is_some() {
+            3
+        } else if f.flag_str("--a1").is_some() {
+            2
+        } else {
+            1
+        };
+        for flag in ["--a0", "--a1", "--a2"].iter().take(highest) {
+            out.push(match f.flag_str(flag) {
+                Some(s) => parse_u64_token(s)?,
+                None => 0,
+            });
+        }
+        return Ok(out);
+    }
+    Ok(Vec::new())
 }
 
 fn find_on_path(bin: &str) -> Option<PathBuf> {
@@ -320,33 +424,11 @@ fn find_on_path(bin: &str) -> Option<PathBuf> {
 }
 
 fn representative_n_for_spec(spec: &CheckedSpec) -> u64 {
-    match &spec.lowered {
-        Some(LoweredSpec::Pure { max_len, .. }) => *max_len,
-        Some(LoweredSpec::Machine {
-            task: MachineTask::Ledger { accounts },
-            ..
-        }) => *accounts,
-        Some(LoweredSpec::Machine {
-            task: MachineTask::Seats { .. },
-            ..
-        })
-        | None => 1,
-    }
+    spec.representative_n()
 }
 
 fn min_n_for_spec(spec: &CheckedSpec) -> u64 {
-    match &spec.lowered {
-        Some(LoweredSpec::Pure { min_len, .. }) => *min_len,
-        Some(LoweredSpec::Machine {
-            task: MachineTask::Ledger { accounts },
-            ..
-        }) => *accounts,
-        Some(LoweredSpec::Machine {
-            task: MachineTask::Seats { .. },
-            ..
-        })
-        | None => 1,
-    }
+    spec.size_range().0
 }
 
 // ---------------------------------------------------------------------------
@@ -362,29 +444,34 @@ fn cmd_check_spec(args: &[String]) -> Result<(), String> {
     let root = resolve_repo_root(f.flag_str("--root"));
     let (_, checked) = load_and_check_spec(Path::new(spec_arg), &root)?;
 
-    let lowered_lean = checked.emit_wrela_spec_lean().ok();
+    let lowered_lean = checked.emit_wrela_spec_lean();
+    let kind_str = match &checked.lowered {
+        LoweredSpec::Pure(_) => "pure",
+        LoweredSpec::Machine(_) => "machine",
+        LoweredSpec::Compose(_) => "compose",
+    };
+    let (min_n, max_n) = checked.size_range();
     if f.flag_bool("--json") {
         let out = JsonValue::object(vec![
             ("name", JsonValue::from(checked.name())),
+            ("kind", JsonValue::from(kind_str)),
             ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
             ("deploy_id", JsonValue::Str(checked.deploy_id.to_hex())),
+            ("representative_n", JsonValue::Uint(checked.representative_n())),
             (
-                "lowered_lean",
-                match lowered_lean {
-                    Some(s) => JsonValue::Str(s),
-                    None => JsonValue::Null,
-                },
+                "size_range",
+                JsonValue::Array(vec![JsonValue::Uint(min_n), JsonValue::Uint(max_n)]),
             ),
+            ("max_effects", JsonValue::Uint(checked.max_effects())),
+            ("lowered_lean", JsonValue::Str(lowered_lean)),
             ("english_audit", JsonValue::Str(checked.english_audit)),
         ]);
         println!("{}", out.to_pretty_string());
     } else {
-        println!("Spec:        {}", checked.name());
+        println!("Spec:        {} ({kind_str})", checked.name());
         println!("BehaviorId:  {}", checked.behavior_id);
         println!("DeployId:    {}", checked.deploy_id);
-        if let Some(lean) = lowered_lean {
-            println!("WrelaSpec:   {lean}");
-        }
+        println!("WrelaSpec:   {lowered_lean}");
         println!("Audit:\n{}", checked.english_audit);
     }
     Ok(())
@@ -499,7 +586,7 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
             (
                 "verified_stdlib",
                 match &stdlib_head {
-                    Some((_, man, _)) => man.to_json(),
+                    Some(rec) => rec.manifest.to_json(),
                     None => JsonValue::Null,
                 },
             ),
@@ -536,7 +623,13 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
         println!(
             "Verified stdlib:             {}",
             stdlib_head
-                .map(|(_, m, _)| m.lib_name)
+                .map(|rec| rec
+                    .manifest
+                    .modules
+                    .iter()
+                    .map(|m| m.module_name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "))
                 .unwrap_or_else(|| "none".to_string())
         );
         println!("Verified K1 checkers:        {}", checkers.len());
@@ -994,11 +1087,60 @@ fn cmd_compile(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+struct TempDirGuard {
+    dir: PathBuf,
+}
+
+impl TempDirGuard {
+    fn create(prefix: &str) -> Result<Self, String> {
+        let base = env::temp_dir();
+        for _ in 0..64 {
+            let seq = CLI_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = base.join(format!("wrela_{prefix}_{}_{seq}", std::process::id()));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Ok(Self { dir }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("failed to create temp dir {}: {e}", dir.display())),
+            }
+        }
+        Err(format!("failed to allocate unique temp dir for '{prefix}'"))
+    }
+
+    fn path(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
 struct LoadedStdlib {
-    modules: Vec<(String, Vec<u8>)>,
+    mounts: Vec<StdlibMount>,
     const_names: Vec<String>,
     digest: Option<Digest>,
     out_of_band_blob: Option<Vec<u8>>,
+    _olean_dir: Option<TempDirGuard>,
+}
+
+fn materialize_verified_stdlib_mounts(
+    rec: &crate::cas::VerifiedStdlibRecord,
+) -> Result<(Vec<StdlibMount>, TempDirGuard), String> {
+    let dir = TempDirGuard::create("stdlib_mounts")?;
+    let mut mounts = Vec::with_capacity(rec.modules.len());
+    for m in &rec.modules {
+        let olean_path = dir.path().join(format!("{}.olean", m.entry.module_name));
+        fs::write(&olean_path, &m.olean_bytes).map_err(|e| {
+            format!(
+                "failed to materialize verified stdlib .olean '{}': {e}",
+                m.entry.module_name
+            )
+        })?;
+        mounts.push(StdlibMount::from_olean(&m.entry.module_name, olean_path));
+    }
+    Ok((mounts, dir))
 }
 
 fn load_stdlib_modules_for_proof(
@@ -1014,56 +1156,56 @@ fn load_stdlib_modules_for_proof(
         }
 
         // Fast path: if `--stdlib <path>` already matches the active current-epoch verified
-        // stdlib in `.cas/verified/heads/stdlib`, reuse it without re-verifying.
-        if modules.len() == 1
-            && let Ok(Some((_, ref man, _))) = cas.verify_verified_stdlib(kernel_id)
-            && man.lib_name == modules[0].0
-            && man.lib_source_digest == sha256(&modules[0].1)
+        // stdlib DAG in `.cas/verified/heads/stdlib`, reuse its verified `.olean`s directly.
+        if let Ok(Some(rec)) = cas.verify_verified_stdlib(kernel_id)
+            && rec.modules.len() == modules.len()
+            && rec
+                .modules
+                .iter()
+                .zip(modules.iter())
+                .all(|(vm, (name, bytes))| {
+                    vm.entry.module_name == *name && vm.entry.source_digest == sha256(bytes)
+                })
         {
-            let const_names = if !man.exported_consts.is_empty() {
-                man.exported_consts.clone()
-            } else {
-                let lib_src = std::str::from_utf8(&modules[0].1).map_err(|e| {
-                    format!("verified stdlib '{}' is not valid UTF-8: {e}", man.lib_name)
-                })?;
-                let (_, consts, _) =
-                    verify_stdlib_module(root, &man.lib_name, lib_src).map_err(|e| {
-                        format!(
-                            "6-kernel paranoid verification failed for stdlib '{}': {e}",
-                            man.lib_name
-                        )
-                    })?;
-                consts
-            };
+            let (mounts, dir) = materialize_verified_stdlib_mounts(&rec)?;
+            let const_names = rec.manifest.all_const_names();
             return Ok(LoadedStdlib {
-                modules,
+                mounts,
                 const_names,
-                digest: Some(man.lib_source_digest),
+                digest: Some(rec.receipt_id),
                 out_of_band_blob: None,
+                _olean_dir: Some(dir),
             });
         }
 
-        // Out-of-band `--stdlib <path>`: verify EVERY module across all 6 paranoid kernels,
-        // strict axiom checks, and macro/extern/implemented_by/csimp/initialize checks FIRST!
+        // Out-of-band `--stdlib <path>`: verify EVERY module in topological order across all 6
+        // paranoid kernels, strict axiom checks, and Trojan checks FIRST!
+        let dir = TempDirGuard::create("oob_stdlib")?;
+        let mut mounts = Vec::with_capacity(modules.len());
         let mut combined = Vec::new();
         let mut all_const_names = Vec::new();
         for (name, bytes) in &modules {
             let lib_src = std::str::from_utf8(bytes)
                 .map_err(|e| format!("--stdlib module '{name}' is not valid UTF-8: {e}"))?;
-            let (_, consts, _) = verify_stdlib_module(root, name, lib_src).map_err(|e| {
+            let art = verify_stdlib_module(root, name, lib_src, &mounts).map_err(|e| {
                 format!("6-kernel paranoid verification failed for --stdlib '{name}': {e}")
             })?;
-            all_const_names.extend(consts);
+            let olean_path = dir.path().join(format!("{name}.olean"));
+            fs::write(&olean_path, &art.olean_bytes)
+                .map_err(|e| format!("failed to write verified --stdlib .olean '{name}': {e}"))?;
+            mounts.push(StdlibMount::from_olean(name, olean_path));
+            all_const_names.extend(art.const_names);
             combined.extend_from_slice(name.as_bytes());
             combined.push(0);
             combined.extend_from_slice(bytes);
         }
         let d = sha256(&combined);
         return Ok(LoadedStdlib {
-            modules,
+            mounts,
             const_names: all_const_names,
             digest: Some(d),
             out_of_band_blob: Some(combined),
+            _olean_dir: Some(dir),
         });
     }
 
@@ -1072,37 +1214,23 @@ fn load_stdlib_modules_for_proof(
         Err(CasError::KernelIdMismatch { .. }) => None,
         Err(e) => return Err(e.to_string()),
     };
-    if let Some((_, manifest, bytes)) = active_verified {
-        let const_names = if !manifest.exported_consts.is_empty() {
-            manifest.exported_consts
-        } else {
-            let lib_src = std::str::from_utf8(&bytes).map_err(|e| {
-                format!(
-                    "verified stdlib '{}' is not valid UTF-8: {e}",
-                    manifest.lib_name
-                )
-            })?;
-            let (_, consts, _) =
-                verify_stdlib_module(root, &manifest.lib_name, lib_src).map_err(|e| {
-                    format!(
-                        "6-kernel paranoid verification failed for stdlib '{}': {e}",
-                        manifest.lib_name
-                    )
-                })?;
-            consts
-        };
+    if let Some(rec) = active_verified {
+        let (mounts, dir) = materialize_verified_stdlib_mounts(&rec)?;
+        let const_names = rec.manifest.all_const_names();
         return Ok(LoadedStdlib {
-            modules: vec![(manifest.lib_name, bytes)],
+            mounts,
             const_names,
-            digest: Some(manifest.lib_source_digest),
+            digest: Some(rec.receipt_id),
             out_of_band_blob: None,
+            _olean_dir: Some(dir),
         });
     }
     Ok(LoadedStdlib {
-        modules: Vec::new(),
+        mounts: Vec::new(),
         const_names: Vec::new(),
         digest: None,
         out_of_band_blob: None,
+        _olean_dir: None,
     })
 }
 
@@ -1123,6 +1251,51 @@ struct AdmitResult {
     deploy_id: DeployId,
 }
 
+const MODULAR_COMPOSITION_SYMBOLS: &[&str] = &[
+    "Wrela.Constitution.RelocatableContract",
+    "Wrela.Constitution.relocatable_call_lemma",
+    "Wrela.Constitution.relocatable_call_lemma_getReg",
+];
+
+fn resolve_composition_style(
+    lowered: &LoweredSpec,
+    requested: Option<CompositionStyle>,
+) -> Result<CompositionStyle, String> {
+    match lowered {
+        LoweredSpec::Pure(_) | LoweredSpec::Machine(_) => match requested {
+            None | Some(CompositionStyle::Standalone) => Ok(CompositionStyle::Standalone),
+            Some(other) => Err(format!(
+                "--composition-style '{}' is only valid for `compose` specifications; '{}' requires 'standalone'",
+                other.as_str(),
+                lowered.name()
+            )),
+        },
+        LoweredSpec::Compose(_) => match requested {
+            None => Ok(CompositionStyle::Fused),
+            Some(CompositionStyle::Modular) => Ok(CompositionStyle::Modular),
+            Some(CompositionStyle::Fused) => Ok(CompositionStyle::Fused),
+            Some(CompositionStyle::Standalone) => Err(format!(
+                "--composition-style 'standalone' is invalid for `compose` specification '{}'; use 'modular' or 'fused'",
+                lowered.name()
+            )),
+        },
+    }
+}
+
+fn verify_modular_composition_export(solution_export: &[u8]) -> Result<(), String> {
+    let syms: Vec<String> = MODULAR_COMPOSITION_SYMBOLS
+        .iter()
+        .map(|&s| s.to_string())
+        .collect();
+    if !export_references_any_const(solution_export, &syms) {
+        return Err(
+            "--composition-style 'modular' requires the verified proof export to semantically reference a relocatable composition theorem (Wrela.Constitution.RelocatableContract, Wrela.Constitution.relocatable_call_lemma, or Wrela.Constitution.relocatable_call_lemma_getReg)"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 fn cmd_admit(args: &[String]) -> Result<(), String> {
     let _ = admit_internal(args, false)?;
     Ok(())
@@ -1139,6 +1312,7 @@ fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, String> {
             "--solution-export",
             "--checker",
             "--proof-payload",
+            "--composition-style",
             "--stdlib",
             "--cas",
             "--root",
@@ -1155,14 +1329,20 @@ fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, String> {
     };
     verify_checker_mode(&checker_mode, &cas, kernel_id).map_err(|e| e.to_string())?;
 
+    let requested_style = match f.flag_str("--composition-style") {
+        Some(raw) => Some(CompositionStyle::parse(raw)?),
+        None => None,
+    };
+
     let spec_path = Path::new(f.req_str("--spec")?);
     let (spec_bytes, checked) = load_and_check_spec(spec_path, &root)?;
+    let composition_style = resolve_composition_style(&checked.lowered, requested_style)?;
 
     let bin_path = Path::new(f.req_str("--bin")?);
     let (bin_bytes, words) = read_program_file(bin_path).map_err(|e| e.to_string())?;
 
-    let cost_bound = LinearCostBound::parse_csv(f.req_str("--cost")?)
-        .map_err(|e| format!("invalid --cost: {e}"))?;
+    let cost_bound =
+        CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
 
     let spec_digest = sha256(&spec_bytes);
     let bin_digest = sha256(&bin_bytes);
@@ -1180,18 +1360,13 @@ fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, String> {
                 .get_verified_object(k1_digest)
                 .map_err(|e| e.to_string())?;
             let k1_words = decode_program_bytes(&k1_bytes).map_err(|e| e.to_string())?;
-            let lowered = checked.lowered.as_ref().ok_or_else(|| {
-                format!(
-                    "spec '{}' did not lower to a built-in WrelaSpec; cannot encode K1 checker wire input",
-                    checked.name()
-                )
-            })?;
             let proof_payload = match f.flag_str("--proof-payload") {
                 Some(raw) => parse_u64_csv(raw)?,
                 None => Vec::new(),
             };
-            let wire = encode_checker_input_wire(lowered, &words, &cost_bound, &proof_payload)
-                .map_err(|e| e.to_string())?;
+            let wire =
+                encode_checker_payload(&checked.lowered, &words, &cost_bound, &proof_payload)
+                    .map_err(|e| e.to_string())?;
 
             let started = Instant::now();
             let k1_rc = run_pure_qemu(&k1_words, &wire, 0).map_err(|e| {
@@ -1207,10 +1382,10 @@ fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, String> {
 
             verify_kernel_id_unchanged(&root, kernel_id)?;
 
-            let niche = classify_rv64_niche(&words, false);
+            let niche = classify_rv64_niche(&words, false, composition_style);
             let receipt = AdmissionReceipt::new(
                 ReceiptBody {
-                    schema_version: 1,
+                    schema_version: 2,
                     kind: ReceiptKind::AppAdmission,
                     behavior_id: Some(checked.behavior_id),
                     deploy_id: Some(checked.deploy_id),
@@ -1228,6 +1403,7 @@ fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, String> {
                     representative_n: rep_n,
                     representative_cost: rep_cost,
                     code_bytes: bin_bytes.len() as u64,
+                    composition_style,
                     niche,
                     kernels_ok: checker_receipt.body.kernels_ok,
                     kernels_total: checker_receipt.body.kernels_total,
@@ -1267,6 +1443,10 @@ fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, String> {
                         (
                             "archive_outcome",
                             JsonValue::from(format!("{:?}", outcome.archive_outcome)),
+                        ),
+                        (
+                            "composition_style",
+                            JsonValue::from(composition_style.as_str()),
                         ),
                         ("niche", niche.to_json()),
                     ]);
@@ -1332,10 +1512,6 @@ fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, String> {
 
             let loaded_stdlib =
                 load_stdlib_modules_for_proof(f.flag_str("--stdlib"), &cas, &root, kernel_id)?;
-            let stdlib_mods = loaded_stdlib.modules;
-            let stdlib_const_names = loaded_stdlib.const_names;
-            let stored_stdlib_digest = loaded_stdlib.digest;
-            let out_of_band_stdlib_blob = loaded_stdlib.out_of_band_blob;
             let (def_names, thm_names) = app_challenge_names();
 
             let started = Instant::now();
@@ -1344,7 +1520,7 @@ fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, String> {
                 &challenge_lean,
                 sol_lean_src.as_deref(),
                 sol_export_bytes.as_deref(),
-                &stdlib_mods,
+                &loaded_stdlib.mounts,
                 def_names,
                 thm_names,
             )
@@ -1354,18 +1530,27 @@ fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, String> {
             // Ensure TCB sources did not drift while Lean compilation/comparator ran!
             verify_kernel_id_unchanged(&root, kernel_id)?;
 
+            // When `--composition-style modular` is claimed under Root mode, semantically verify
+            // that the kernel proof export actually uses a relocatable composition theorem!
+            if composition_style == CompositionStyle::Modular {
+                verify_modular_composition_export(&artifacts.solution_export)?;
+            }
+
             let ch_exp_digest = sha256(&artifacts.challenge_export);
             let sol_exp_digest = sha256(&artifacts.solution_export);
             let sol_src_digest = sol_lean_src.as_ref().map(|s| sha256(s.as_bytes()));
 
             // Compute ReuseBucket::StdlibBacked SEMANTICALLY from the kernel proof export.
-            let uses_stdlib = !stdlib_const_names.is_empty()
-                && export_references_any_const(&artifacts.solution_export, &stdlib_const_names);
-            let niche = classify_rv64_niche(&words, uses_stdlib);
+            let uses_stdlib = !loaded_stdlib.const_names.is_empty()
+                && export_references_any_const(
+                    &artifacts.solution_export,
+                    &loaded_stdlib.const_names,
+                );
+            let niche = classify_rv64_niche(&words, uses_stdlib, composition_style);
 
             let receipt = AdmissionReceipt::new(
                 ReceiptBody {
-                    schema_version: 1,
+                    schema_version: 2,
                     kind: ReceiptKind::AppAdmission,
                     behavior_id: Some(checked.behavior_id),
                     deploy_id: Some(checked.deploy_id),
@@ -1377,12 +1562,13 @@ fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, String> {
                     challenge_export_digest: Some(ch_exp_digest),
                     proof_export_digest: Some(sol_exp_digest),
                     solution_source_digest: sol_src_digest,
-                    stdlib_digest: stored_stdlib_digest,
+                    stdlib_digest: loaded_stdlib.digest,
                     cost_bound,
                     min_n,
                     representative_n: rep_n,
                     representative_cost: rep_cost,
                     code_bytes: bin_bytes.len() as u64,
+                    composition_style,
                     niche,
                     kernels_ok: artifacts.verdict.kernels_ok as u64,
                     kernels_total: artifacts.verdict.kernels_total as u64,
@@ -1405,7 +1591,7 @@ fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, String> {
             if let Some(ref s) = sol_lean_src {
                 blobs.push(s.as_bytes());
             }
-            if let Some(ref b) = out_of_band_stdlib_blob {
+            if let Some(ref b) = loaded_stdlib.out_of_band_blob {
                 blobs.push(b.as_slice());
             }
 
@@ -1437,6 +1623,10 @@ fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, String> {
                             "archive_outcome",
                             JsonValue::from(format!("{:?}", outcome.archive_outcome)),
                         ),
+                        (
+                            "composition_style",
+                            JsonValue::from(composition_style.as_str()),
+                        ),
                         ("niche", niche.to_json()),
                         ("verdict", artifacts.verdict.to_json()),
                     ]);
@@ -1465,22 +1655,19 @@ fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, String> {
     }
 }
 
-fn validate_checker_cost_ceiling(cost_bound: &LinearCostBound) -> Result<(), String> {
-    let sum_per_n = cost_bound
-        .alu_per_n
-        .checked_add(cost_bound.mem_per_n)
-        .and_then(|v| v.checked_add(cost_bound.branch_per_n))
-        .and_then(|v| v.checked_add(cost_bound.mul_div_per_n));
-    let sum_const = cost_bound
-        .alu_const
-        .checked_add(cost_bound.mem_const)
-        .and_then(|v| v.checked_add(cost_bound.branch_const))
-        .and_then(|v| v.checked_add(cost_bound.mul_div_const));
-    if sum_per_n.is_none_or(|v| v > MAX_CHECKER_BOUND_PER_N)
-        || sum_const.is_none_or(|v| v > MAX_CHECKER_BOUND_CONST)
+fn validate_checker_cost_ceiling(cost_bound: &CostBound) -> Result<(), String> {
+    if !cost_bound.is_valid() {
+        return Err("checker cost bound has zero denominator".to_string());
+    }
+    let max_n = MAX_INPUT_WORDS as u64;
+    let max_total: u128 = (MAX_CHECKER_BOUND_PER_N as u128)
+        .saturating_mul(max_n as u128)
+        .saturating_add(MAX_CHECKER_BOUND_CONST as u128);
+    if cost_bound.total_steps_u128(max_n) > max_total
+        || cost_bound.total_steps_u128(0) > MAX_CHECKER_BOUND_CONST as u128
     {
         return Err(format!(
-            "checker cost bound '{}' exceeds ceiling (total_per_n <= {MAX_CHECKER_BOUND_PER_N}, total_const <= {MAX_CHECKER_BOUND_CONST})",
+            "checker cost bound '{}' exceeds ceiling (total_steps(0) <= {MAX_CHECKER_BOUND_CONST}, total_steps({max_n}) <= {max_total})",
             cost_bound.to_csv()
         ));
     }
@@ -1499,8 +1686,8 @@ fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
 
     let bin_path = Path::new(f.req_str("--bin")?);
     let (bin_bytes, words) = read_program_file(bin_path).map_err(|e| e.to_string())?;
-    let cost_bound = LinearCostBound::parse_csv(f.req_str("--cost")?)
-        .map_err(|e| format!("invalid --cost: {e}"))?;
+    let cost_bound =
+        CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
     validate_checker_cost_ceiling(&cost_bound)?;
     let sol_src = fs::read_to_string(f.req_str("--solution-lean")?)
         .map_err(|e| format!("failed to read --solution-lean: {e}"))?;
@@ -1531,7 +1718,7 @@ fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
 
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 1,
+            schema_version: 2,
             kind: ReceiptKind::CheckerAdmission,
             behavior_id: None,
             deploy_id: None,
@@ -1549,7 +1736,8 @@ fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
             representative_n: 1,
             representative_cost: cost_bound.eval(1),
             code_bytes: bin_bytes.len() as u64,
-            niche: classify_rv64_niche(&words, false),
+            composition_style: CompositionStyle::Standalone,
+            niche: classify_rv64_niche(&words, false, CompositionStyle::Standalone),
             kernels_ok: artifacts.verdict.kernels_ok as u64,
             kernels_total: artifacts.verdict.kernels_total as u64,
             kernel_names: artifacts
@@ -1646,9 +1834,15 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
             "--spec",
             "--receipt",
             "--input",
+            "--input2",
+            "--inputs",
+            "--state",
             "--arg",
-            "--cmd",
             "--args",
+            "--a0",
+            "--a1",
+            "--a2",
+            "--cmd",
             "--out-words",
             "--cas",
             "--root",
@@ -1683,143 +1877,232 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         ));
     }
 
-    let inputs = parse_u64_csv(f.req_str("--input")?)?;
-    let is_machine = match &checked.lowered {
-        Some(LoweredSpec::Machine { .. }) => true,
-        Some(LoweredSpec::Pure { .. }) => false,
-        None => f.flag_str("--cmd").is_some(),
-    };
-
-    if is_machine {
-        let cmd = match f.flag_str("--cmd") {
-            Some(s) => parse_u64_token(s)?,
-            None => 0,
-        };
-        let cmd_args = parse_three_args(f.flag_str("--args"))?;
-        let default_out_words = match checked.lowered {
-            Some(LoweredSpec::Machine {
-                task: MachineTask::Seats { .. },
-                ..
-            }) => 1,
-            Some(LoweredSpec::Machine {
-                task: MachineTask::Ledger { accounts },
-                ..
-            }) => accounts as usize,
-            _ => inputs.len(),
-        };
-        let out_words = match f.flag_str("--out-words") {
-            Some(s) => parse_u64_token(s)? as usize,
-            None => default_out_words,
-        };
-
-        // Validate `--input` and `--out-words` against `machineDomain` BEFORE invoking QEMU.
-        if let Some(LoweredSpec::Machine { task, .. }) = checked.lowered {
-            match task {
-                MachineTask::Seats { cap } => {
-                    if inputs.len() != 1 {
-                        return Err(format!(
-                            "input violates seats machineDomain: expected exactly 1 state word, got {}",
-                            inputs.len()
-                        ));
-                    }
-                    if cap < 64 && (inputs[0] >> cap) != 0 {
-                        return Err(format!(
-                            "input 0x{:x} violates seats machineDomain: bit >= cap ({cap}) is set",
-                            inputs[0]
-                        ));
-                    }
-                    if out_words != 1 {
-                        return Err(format!(
-                            "--out-words ({out_words}) violates seats machineDomain: expected 1"
-                        ));
-                    }
-                }
-                MachineTask::Ledger { accounts } => {
-                    let expected = accounts as usize;
-                    if inputs.len() != expected {
-                        return Err(format!(
-                            "input violates ledger machineDomain: expected exactly {expected} account words, got {}",
-                            inputs.len()
-                        ));
-                    }
-                    if out_words != expected {
-                        return Err(format!(
-                            "--out-words ({out_words}) violates ledger machineDomain: expected {expected}"
-                        ));
-                    }
-                }
+    match &checked.lowered {
+        LoweredSpec::Pure(p) => {
+            if f.flag_str("--cmd").is_some()
+                || f.flag_str("--out-words").is_some()
+                || f.flag_str("--state").is_some()
+            {
+                return Err(
+                    "--cmd, --state, and --out-words are only valid for machine/compose specifications"
+                        .to_string(),
+                );
             }
-        }
-
-        let out = run_machine_qemu(&verified.words, &inputs, cmd, cmd_args, out_words)
-            .map_err(|e| e.to_string())?;
-
-        if f.flag_bool("--json") {
-            let val = JsonValue::object(vec![
-                ("mode", JsonValue::from("machine")),
-                ("verified", JsonValue::Bool(true)),
-                ("receipt_id", JsonValue::Str(verified.receipt.receipt_id.to_hex())),
-                ("bin_digest", JsonValue::Str(verified.receipt.body.bin_digest.to_hex())),
-                ("record_digest", JsonValue::Str(verified.record_digest.to_hex())),
-                ("lineage_len", JsonValue::from(verified.lineage_len)),
-                ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
-                ("status", JsonValue::Uint(out.status)),
-                ("reply", JsonValue::Uint(out.reply)),
-                (
-                    "post_state",
-                    JsonValue::Array(out.post_state.into_iter().map(JsonValue::Uint).collect()),
-                ),
-            ]);
-            println!("{}", val.to_pretty_string());
-        } else {
-            let state_str = out
-                .post_state
-                .iter()
-                .map(u64::to_string)
-                .collect::<Vec<_>>()
-                .join(",");
-            println!(
-                "status={} reply={} post_state=[{}] (verified receipt={})",
-                out.status, out.reply, state_str, verified.receipt.receipt_id
-            );
-        }
-    } else {
-        if f.flag_str("--cmd").is_some() || f.flag_str("--out-words").is_some() {
-            return Err("--cmd and --out-words are only valid for machine specifications".to_string());
-        }
-        // Validate `--input` against `pureDomain` BEFORE invoking QEMU.
-        if let Some(LoweredSpec::Pure {
-            min_len, max_len, ..
-        }) = checked.lowered
-        {
-            let n = inputs.len() as u64;
-            if n < min_len || n > max_len {
+            let arrays = parse_pure_arrays_from_flags(&f)?;
+            if arrays.len() != p.array_bounds.len() {
                 return Err(format!(
-                    "input length ({n}) violates pureDomain [{min_len}..{max_len}]"
+                    "spec '{}' expects {} input array(s), got {}",
+                    checked.name(),
+                    p.array_bounds.len(),
+                    arrays.len()
                 ));
             }
-        }
-        let extra_arg = match f.flag_str("--arg") {
-            Some(s) => parse_u64_token(s)?,
-            None => 0,
-        };
-        let result =
-            run_pure_qemu(&verified.words, &inputs, extra_arg).map_err(|e| e.to_string())?;
+            let mut flat_inputs = Vec::new();
+            let mut meta_vec = Vec::with_capacity(MAX_PURE_ABI_ARGS);
+            for (idx, (arr, &(min_len, max_len))) in
+                arrays.iter().zip(p.array_bounds.iter()).enumerate()
+            {
+                let n = arr.len() as u64;
+                if n < min_len || n > max_len {
+                    return Err(format!(
+                        "input array {idx} length ({n}) violates pureDomain [{min_len}..{max_len}]"
+                    ));
+                }
+                meta_vec.push(n);
+                flat_inputs.extend_from_slice(arr);
+            }
+            if flat_inputs.len() > MAX_INPUT_WORDS {
+                return Err(format!(
+                    "total input array words ({}) exceeds ABI limit ({MAX_INPUT_WORDS})",
+                    flat_inputs.len()
+                ));
+            }
+            let scalars = parse_pure_scalars_from_flags(&f)?;
+            if scalars.len() > p.scalar_count {
+                return Err(format!(
+                    "spec '{}' expects at most {} scalar arg(s), got {}",
+                    checked.name(),
+                    p.scalar_count,
+                    scalars.len()
+                ));
+            }
+            for idx in 0..p.scalar_count {
+                meta_vec.push(scalars.get(idx).copied().unwrap_or(0));
+            }
+            if meta_vec.len() > MAX_PURE_ABI_ARGS {
+                return Err(format!(
+                    "spec metadata argument count ({}) exceeds ABI limit ({MAX_PURE_ABI_ARGS})",
+                    meta_vec.len()
+                ));
+            }
+            let mut meta_args = [0u64; 5];
+            for (idx, &v) in meta_vec.iter().enumerate() {
+                meta_args[idx] = v;
+            }
 
-        if f.flag_bool("--json") {
-            let val = JsonValue::object(vec![
-                ("mode", JsonValue::from("pure")),
-                ("verified", JsonValue::Bool(true)),
-                ("receipt_id", JsonValue::Str(verified.receipt.receipt_id.to_hex())),
-                ("bin_digest", JsonValue::Str(verified.receipt.body.bin_digest.to_hex())),
-                ("record_digest", JsonValue::Str(verified.record_digest.to_hex())),
-                ("lineage_len", JsonValue::from(verified.lineage_len)),
-                ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
-                ("result", JsonValue::Uint(result)),
-            ]);
-            println!("{}", val.to_pretty_string());
-        } else {
-            println!("{result}");
+            let out = run_pure_qemu_v2(
+                &verified.words,
+                &flat_inputs,
+                meta_args,
+                p.out_words,
+                p.out_is_array,
+            )
+            .map_err(|e| e.to_string())?;
+
+            if f.flag_bool("--json") {
+                let result_val = if p.out_is_array {
+                    JsonValue::Array(out.out_words.into_iter().map(JsonValue::Uint).collect())
+                } else {
+                    JsonValue::Uint(out.scalar)
+                };
+                let val = JsonValue::object(vec![
+                    ("mode", JsonValue::from("pure")),
+                    ("verified", JsonValue::Bool(true)),
+                    ("receipt_id", JsonValue::Str(verified.receipt.receipt_id.to_hex())),
+                    ("bin_digest", JsonValue::Str(verified.receipt.body.bin_digest.to_hex())),
+                    ("record_digest", JsonValue::Str(verified.record_digest.to_hex())),
+                    ("lineage_len", JsonValue::from(verified.lineage_len)),
+                    ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
+                    ("out_is_array", JsonValue::Bool(p.out_is_array)),
+                    ("result", result_val),
+                ]);
+                println!("{}", val.to_pretty_string());
+            } else if p.out_is_array {
+                let s = out
+                    .out_words
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                println!("[{s}]");
+            } else {
+                println!("{}", out.scalar);
+            }
+        }
+        LoweredSpec::Machine(_) | LoweredSpec::Compose(_) => {
+            if f.flag_str("--state").is_some() && f.flag_str("--input").is_some() {
+                return Err("specify either --state <csv> or --input <csv>, not both".to_string());
+            }
+            let raw_state = f
+                .flag_str("--state")
+                .or_else(|| f.flag_str("--input"))
+                .ok_or_else(|| {
+                    "missing required state vector (--state <csv> or --input <csv>)".to_string()
+                })?;
+            let state_words = parse_u64_csv(raw_state)?;
+            serve::validate_state_domain(&checked.lowered, &state_words)?;
+            let expected_words = checked.lowered.state_word_count();
+
+            let out_words = match f.flag_str("--out-words") {
+                Some(s) => parse_u64_token(s)? as usize,
+                None => expected_words,
+            };
+            if out_words != expected_words {
+                return Err(format!(
+                    "--out-words ({out_words}) violates machineDomain: expected {expected_words}"
+                ));
+            }
+
+            let cmd = match f.flag_str("--cmd") {
+                Some(raw) => {
+                    if let Ok(num) = parse_u64_token(raw) {
+                        num
+                    } else if let Some(h) = checked.handlers().iter().find(|h| h.name == raw) {
+                        h.cmd_id
+                    } else {
+                        return Err(format!(
+                            "invalid --cmd '{raw}': neither a U64 nor a handler name of '{}'",
+                            checked.name()
+                        ));
+                    }
+                }
+                None => 0,
+            };
+            let cmd_args = parse_three_args(&f)?;
+            let max_effects = checked.max_effects() as usize;
+
+            let out = run_machine_qemu(
+                &verified.words,
+                &state_words,
+                cmd,
+                cmd_args,
+                out_words,
+                max_effects,
+            )
+            .map_err(|e| e.to_string())?;
+
+            let effect_decls = checked.effect_decls();
+            let effects_json: Vec<JsonValue> = out
+                .effects
+                .iter()
+                .map(|rec| {
+                    let decl = effect_decls.iter().find(|d| d.tag == rec.tag);
+                    let port = decl.map(|d| d.name.as_str()).unwrap_or("unknown");
+                    let arity = decl.map(|d| d.arity.min(3)).unwrap_or(3);
+                    let raw = [rec.arg0, rec.arg1, rec.arg2];
+                    JsonValue::object(vec![
+                        ("tag", JsonValue::Uint(rec.tag)),
+                        ("port", JsonValue::from(port)),
+                        (
+                            "args",
+                            JsonValue::Array(raw[..arity].iter().copied().map(JsonValue::Uint).collect()),
+                        ),
+                    ])
+                })
+                .collect();
+
+            let mode_str = if checked.lowered.is_compose() {
+                "compose"
+            } else {
+                "machine"
+            };
+            if f.flag_bool("--json") {
+                let val = JsonValue::object(vec![
+                    ("mode", JsonValue::from(mode_str)),
+                    ("verified", JsonValue::Bool(true)),
+                    ("receipt_id", JsonValue::Str(verified.receipt.receipt_id.to_hex())),
+                    ("bin_digest", JsonValue::Str(verified.receipt.body.bin_digest.to_hex())),
+                    ("record_digest", JsonValue::Str(verified.record_digest.to_hex())),
+                    ("lineage_len", JsonValue::from(verified.lineage_len)),
+                    ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
+                    ("status", JsonValue::Uint(out.status)),
+                    ("reply", JsonValue::Uint(out.reply)),
+                    (
+                        "post_state",
+                        JsonValue::Array(out.post_state.into_iter().map(JsonValue::Uint).collect()),
+                    ),
+                    ("effects", JsonValue::Array(effects_json)),
+                ]);
+                println!("{}", val.to_pretty_string());
+            } else {
+                let state_str = out
+                    .post_state
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let effs_str = out
+                    .effects
+                    .iter()
+                    .map(|rec| {
+                        let decl = effect_decls.iter().find(|d| d.tag == rec.tag);
+                        let port = decl.map(|d| d.name.as_str()).unwrap_or("?");
+                        let arity = decl.map(|d| d.arity.min(3)).unwrap_or(3);
+                        let raw = [rec.arg0, rec.arg1, rec.arg2];
+                        let a = raw[..arity]
+                            .iter()
+                            .map(u64::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        format!("{port}({a})")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                println!(
+                    "status={} reply={} post_state=[{}] effects=[{}] (verified receipt={})",
+                    out.status, out.reply, state_str, effs_str, verified.receipt.receipt_id
+                );
+            }
         }
     }
     Ok(())
@@ -1828,6 +2111,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
 struct DiffRunnerOutput {
     x10: u64,
     x11: u64,
+    x12: u64,
     out: Vec<u64>,
     cost_alu: u64,
     cost_mem: u64,
@@ -1840,15 +2124,27 @@ fn run_rv64_diff_runner_sandboxed(
     runner_bin: &Path,
     words: &[u32],
     inputs: &[u64],
-    is_machine: bool,
-    arg_or_cmd: u64,
-    cmd_args: [u64; 3],
-    out_words: usize,
+    mode: ElfMode,
 ) -> Result<DiffRunnerOutput, String> {
     let bwrap_bin = find_on_path("bwrap").ok_or_else(|| {
         "`bwrap` not found on PATH; refusing to execute rv64_diff_runner unsandboxed".to_string()
     })?;
     let abs_runner = canonicalize_or_abs(runner_bin)?;
+
+    let out_count = match mode {
+        ElfMode::Pure {
+            out_words,
+            out_is_array,
+            ..
+        } => {
+            if out_is_array {
+                out_words
+            } else {
+                0
+            }
+        }
+        ElfMode::Machine { out_words, .. } => out_words,
+    };
 
     let mut cfg = String::new();
     cfg.push_str("words");
@@ -1859,13 +2155,22 @@ fn run_rv64_diff_runner_sandboxed(
     cfg.push_str(&format!("reg 1 0x{HALT_ADDR:016x}\n"));
     cfg.push_str(&format!("reg 2 0x{INIT_SP:016x}\n"));
     cfg.push_str(&format!("reg 10 0x{IN_BASE:016x}\n"));
-    cfg.push_str(&format!("reg 11 0x{:016x}\n", inputs.len() as u64));
-    cfg.push_str(&format!("reg 12 0x{arg_or_cmd:016x}\n"));
-    if is_machine {
-        cfg.push_str(&format!("reg 13 0x{:016x}\n", cmd_args[0]));
-        cfg.push_str(&format!("reg 14 0x{:016x}\n", cmd_args[1]));
-        cfg.push_str(&format!("reg 15 0x{:016x}\n", cmd_args[2]));
-        cfg.push_str(&format!("reg 16 0x{OUT_BASE:016x}\n"));
+    match mode {
+        ElfMode::Pure { meta_args, .. } => {
+            for (idx, &v) in meta_args.iter().enumerate() {
+                cfg.push_str(&format!("reg {} 0x{v:016x}\n", 11 + idx));
+            }
+            cfg.push_str(&format!("reg 16 0x{OUT_BASE:016x}\n"));
+        }
+        ElfMode::Machine { cmd, args, .. } => {
+            cfg.push_str(&format!("reg 11 0x{:016x}\n", inputs.len() as u64));
+            cfg.push_str(&format!("reg 12 0x{cmd:016x}\n"));
+            cfg.push_str(&format!("reg 13 0x{:016x}\n", args[0]));
+            cfg.push_str(&format!("reg 14 0x{:016x}\n", args[1]));
+            cfg.push_str(&format!("reg 15 0x{:016x}\n", args[2]));
+            cfg.push_str(&format!("reg 16 0x{OUT_BASE:016x}\n"));
+            cfg.push_str(&format!("reg 17 0x{EFFECT_BASE:016x}\n"));
+        }
     }
     if !inputs.is_empty() {
         cfg.push_str("in_words");
@@ -1874,7 +2179,7 @@ fn run_rv64_diff_runner_sandboxed(
         }
         cfg.push('\n');
     }
-    cfg.push_str(&format!("out_count {out_words}\n"));
+    cfg.push_str(&format!("out_count {out_count}\n"));
     cfg.push_str("max_steps 1000000\n");
 
     let mut bwrap_args: Vec<OsString> = vec![
@@ -1961,7 +2266,12 @@ fn run_rv64_diff_runner_sandboxed(
             .as_str()
             .ok_or_else(|| "rv64_diff_runner reg[11] not string".to_string())?,
     )?;
-    let mut out = Vec::with_capacity(out_words);
+    let x12 = parse_u64_token(
+        regs[12]
+            .as_str()
+            .ok_or_else(|| "rv64_diff_runner reg[12] not string".to_string())?,
+    )?;
+    let mut out = Vec::with_capacity(out_count);
     for item in parsed.req_array("out")? {
         let s = item
             .as_str()
@@ -1972,6 +2282,7 @@ fn run_rv64_diff_runner_sandboxed(
     Ok(DiffRunnerOutput {
         x10,
         x11,
+        x12,
         out,
         cost_alu: cost_obj.req_u64("alu")?,
         cost_mem: cost_obj.req_u64("mem")?,
@@ -1988,13 +2299,20 @@ fn cmd_eval_bin(args: &[String]) -> Result<(), String> {
             "--bin",
             "--mode",
             "--input",
+            "--input2",
+            "--inputs",
+            "--state",
             "--arg",
-            "--cmd",
             "--args",
+            "--a0",
+            "--a1",
+            "--a2",
+            "--cmd",
             "--out-words",
+            "--max-effects",
             "--root",
         ],
-        &["--json"],
+        &["--out-is-array", "--json"],
     )?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let diff_runner = root
@@ -2007,41 +2325,82 @@ fn cmd_eval_bin(args: &[String]) -> Result<(), String> {
     let (_, words) = read_program_file(Path::new(f.req_str("--bin")?))
         .map_err(|e| e.to_string())?;
     let mode = f.req_str("--mode")?;
-    let inputs = parse_u64_csv(f.req_str("--input")?)?;
 
     match mode {
         "pure" => {
-            let arg = match f.flag_str("--arg") {
-                Some(s) => parse_u64_token(s)?,
-                None => 0,
+            let arrays = parse_pure_arrays_from_flags(&f)?;
+            let scalars = parse_pure_scalars_from_flags(&f)?;
+            let mut flat_inputs = Vec::new();
+            let mut meta_vec = Vec::with_capacity(MAX_PURE_ABI_ARGS);
+            for arr in &arrays {
+                meta_vec.push(arr.len() as u64);
+                flat_inputs.extend_from_slice(arr);
+            }
+            for &s in &scalars {
+                meta_vec.push(s);
+            }
+            if meta_vec.len() > MAX_PURE_ABI_ARGS {
+                return Err(format!(
+                    "pure metadata args ({}) exceeds ABI limit ({MAX_PURE_ABI_ARGS})",
+                    meta_vec.len()
+                ));
+            }
+            let mut meta_args = [0u64; 5];
+            for (idx, &v) in meta_vec.iter().enumerate() {
+                meta_args[idx] = v;
+            }
+            let out_is_array = f.flag_bool("--out-is-array");
+            let out_words = match f.flag_str("--out-words") {
+                Some(s) => parse_u64_token(s)? as usize,
+                None => 1,
             };
+            let elf_mode = ElfMode::Pure {
+                meta_args,
+                out_words,
+                out_is_array,
+            };
+
             let isa_out = if has_diff_runner {
                 Some(run_rv64_diff_runner_sandboxed(
                     &diff_runner,
                     &words,
-                    &inputs,
-                    false,
-                    arg,
-                    [0, 0, 0],
-                    0,
+                    &flat_inputs,
+                    elf_mode,
                 )?)
             } else {
                 None
             };
-            let result = run_pure_qemu(&words, &inputs, arg).map_err(|e| e.to_string())?;
-            if let Some(ref isa) = isa_out
-                && isa.x10 != result
-            {
-                return Err(format!(
-                    "Lean Wrela.Isa.Rv64 (x10={}) and qemu-riscv64 (x10={result}) disagreed",
-                    isa.x10
-                ));
+            let VerifiedRunOutput::Pure(out) = run_verified_binary(&words, &flat_inputs, elf_mode)
+                .map_err(|e| e.to_string())?
+            else {
+                unreachable!()
+            };
+            if let Some(ref isa) = isa_out {
+                if out_is_array {
+                    if isa.out != out.out_words {
+                        return Err(format!(
+                            "Lean Wrela.Isa.Rv64 (out={:?}) and qemu-riscv64 (out={:?}) disagreed",
+                            isa.out, out.out_words
+                        ));
+                    }
+                } else if isa.x10 != out.scalar {
+                    return Err(format!(
+                        "Lean Wrela.Isa.Rv64 (x10={}) and qemu-riscv64 (x10={}) disagreed",
+                        isa.x10, out.scalar
+                    ));
+                }
             }
             if f.flag_bool("--json") {
+                let result_val = if out_is_array {
+                    JsonValue::Array(out.out_words.into_iter().map(JsonValue::Uint).collect())
+                } else {
+                    JsonValue::Uint(out.scalar)
+                };
                 let mut fields = vec![
                     ("mode", JsonValue::from("pure")),
                     ("verified", JsonValue::Bool(false)),
-                    ("result", JsonValue::Uint(result)),
+                    ("out_is_array", JsonValue::Bool(out_is_array)),
+                    ("result", result_val),
                     ("isa_checked", JsonValue::Bool(isa_out.is_some())),
                 ];
                 if let Some(ref isa) = isa_out {
@@ -2058,45 +2417,93 @@ fn cmd_eval_bin(args: &[String]) -> Result<(), String> {
                 }
                 let val = JsonValue::object(fields);
                 println!("{}", val.to_pretty_string());
+            } else if out_is_array {
+                let s = out
+                    .out_words
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                println!("[{s}]");
             } else {
-                println!("{result}");
+                println!("{}", out.scalar);
             }
             Ok(())
         }
         "machine" => {
+            let raw_in = f
+                .flag_str("--state")
+                .or_else(|| f.flag_str("--input"))
+                .ok_or_else(|| "missing required --input <csv> (or --state <csv>)".to_string())?;
+            let inputs = parse_u64_csv(raw_in)?;
             let cmd = match f.flag_str("--cmd") {
                 Some(s) => parse_u64_token(s)?,
                 None => 0,
             };
-            let cmd_args = parse_three_args(f.flag_str("--args"))?;
+            let cmd_args = parse_three_args(&f)?;
             let out_words = match f.flag_str("--out-words") {
                 Some(s) => parse_u64_token(s)? as usize,
                 None => inputs.len(),
             };
+            let max_effects = match f.flag_str("--max-effects") {
+                Some(s) => parse_u64_token(s)? as usize,
+                None => MAX_EFFECTS,
+            };
+            let elf_mode = ElfMode::Machine {
+                cmd,
+                args: cmd_args,
+                out_words,
+                max_effects,
+            };
+
             let isa_out = if has_diff_runner {
                 Some(run_rv64_diff_runner_sandboxed(
                     &diff_runner,
                     &words,
                     &inputs,
-                    true,
-                    cmd,
-                    cmd_args,
-                    out_words,
+                    elf_mode,
                 )?)
             } else {
                 None
             };
-            let out = run_machine_qemu(&words, &inputs, cmd, cmd_args, out_words)
+            let out = run_machine_qemu(&words, &inputs, cmd, cmd_args, out_words, max_effects)
                 .map_err(|e| e.to_string())?;
             if let Some(ref isa) = isa_out
-                && (isa.x10 != out.status || isa.x11 != out.reply || isa.out != out.post_state)
+                && (isa.x10 != out.status
+                    || isa.x11 != out.reply
+                    || isa.x12 != out.effects.len() as u64
+                    || isa.out != out.post_state)
             {
                 return Err(format!(
-                    "Lean Wrela.Isa.Rv64 (status={}, reply={}, post={:?}) and qemu-riscv64 (status={}, reply={}, post={:?}) disagreed",
-                    isa.x10, isa.x11, isa.out, out.status, out.reply, out.post_state
+                    "Lean Wrela.Isa.Rv64 (status={}, reply={}, effs={}, post={:?}) and qemu-riscv64 (status={}, reply={}, effs={}, post={:?}) disagreed",
+                    isa.x10,
+                    isa.x11,
+                    isa.x12,
+                    isa.out,
+                    out.status,
+                    out.reply,
+                    out.effects.len(),
+                    out.post_state
                 ));
             }
             if f.flag_bool("--json") {
+                let effs_json: Vec<JsonValue> = out
+                    .effects
+                    .iter()
+                    .map(|e| {
+                        JsonValue::object(vec![
+                            ("tag", JsonValue::Uint(e.tag)),
+                            (
+                                "args",
+                                JsonValue::Array(vec![
+                                    JsonValue::Uint(e.arg0),
+                                    JsonValue::Uint(e.arg1),
+                                    JsonValue::Uint(e.arg2),
+                                ]),
+                            ),
+                        ])
+                    })
+                    .collect();
                 let mut fields = vec![
                     ("mode", JsonValue::from("machine")),
                     ("verified", JsonValue::Bool(false)),
@@ -2108,6 +2515,7 @@ fn cmd_eval_bin(args: &[String]) -> Result<(), String> {
                             out.post_state.into_iter().map(JsonValue::Uint).collect(),
                         ),
                     ),
+                    ("effects", JsonValue::Array(effs_json)),
                     ("isa_checked", JsonValue::Bool(isa_out.is_some())),
                 ];
                 if let Some(ref isa) = isa_out {
@@ -2131,7 +2539,13 @@ fn cmd_eval_bin(args: &[String]) -> Result<(), String> {
                     .map(u64::to_string)
                     .collect::<Vec<_>>()
                     .join(",");
-                println!("status={} reply={} post_state=[{}]", out.status, out.reply, state_str);
+                println!(
+                    "status={} reply={} post_state=[{}] effects={}",
+                    out.status,
+                    out.reply,
+                    state_str,
+                    out.effects.len()
+                );
             }
             Ok(())
         }
@@ -2158,19 +2572,23 @@ fn cmd_try_proof(args: &[String]) -> Result<(), String> {
     let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
     let (_, words) = read_program_file(Path::new(f.req_str("--bin")?))
         .map_err(|e| e.to_string())?;
-    let cost = LinearCostBound::parse_csv(f.req_str("--cost")?)
-        .map_err(|e| format!("invalid --cost: {e}"))?;
+    let cost =
+        CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
     let challenge = checked
         .emit_challenge_lean(&words, &cost)
         .map_err(|e| format!("failed to emit Challenge.lean: {e}"))?;
     let solution = fs::read_to_string(f.req_str("--solution-lean")?)
         .map_err(|e| format!("failed to read --solution-lean: {e}"))?;
-    let stdlib_mods = match f.flag_str("--stdlib") {
-        Some(p) => collect_stdlib_sources(Path::new(p)).map_err(|e| e.to_string())?,
+    let stdlib_mounts: Vec<StdlibMount> = match f.flag_str("--stdlib") {
+        Some(p) => collect_stdlib_sources(Path::new(p))
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|(name, bytes)| StdlibMount::from_source(name, bytes))
+            .collect(),
         None => Vec::new(),
     };
 
-    let rep = run_try_proof(&root, &challenge, &solution, &stdlib_mods)
+    let rep = run_try_proof(&root, &challenge, &solution, &stdlib_mounts)
         .map_err(|e| e.to_string())?;
 
     if f.flag_bool("--json") {
@@ -2479,26 +2897,138 @@ fn parse_refactored_entries(raw: &str) -> Result<Vec<RefactoredDistillEntry>, St
     Ok(out)
 }
 
-fn parse_cost_spec(raw: &str) -> Result<LinearCostBound, String> {
+fn parse_cost_spec(raw: &str) -> Result<CostBound, String> {
     let p = Path::new(raw);
     if p.is_file() {
         let txt = fs::read_to_string(p)
             .map_err(|e| format!("failed to read cost file {}: {e}", p.display()))?;
-        LinearCostBound::parse_csv(txt.trim())
+        CostBound::parse(txt.trim())
             .map_err(|e| format!("invalid cost file {}: {e}", p.display()))
     } else {
-        LinearCostBound::parse_csv(raw).map_err(|e| format!("invalid cost '{raw}': {e}"))
+        CostBound::parse(raw).map_err(|e| format!("invalid cost '{raw}': {e}"))
     }
+}
+
+fn validate_append_baseline_reuse(
+    existing: &VerifiedStdlibRecord,
+    spec_name: &str,
+    behavior_id: BehaviorId,
+    baseline_stdlib_digest: Option<Digest>,
+) -> Result<(), String> {
+    if existing.manifest.spec_behavior_ids.contains(&behavior_id)
+        && baseline_stdlib_digest != Some(existing.receipt_id)
+    {
+        return Err(format!(
+            "distill --append rejected: spec '{}' ({}) is already in active stdlib spec_behavior_ids, so its admitted baseline receipt must record stdlib_digest == {} (found {:?})",
+            spec_name,
+            behavior_id,
+            existing.receipt_id,
+            baseline_stdlib_digest.map(|d| d.to_hex())
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_baseline_stdlib_module_digests(
+    cas: &CasStore,
+    baseline_stdlib_digest: Option<Digest>,
+) -> BTreeSet<(String, Digest)> {
+    let mut covered = BTreeSet::new();
+    let Some(dig) = baseline_stdlib_digest else {
+        return covered;
+    };
+    let Ok(rcpt) = cas.get_verified_receipt(dig) else {
+        return covered;
+    };
+    if rcpt.body.kind != ReceiptKind::StdlibAdmission {
+        return covered;
+    }
+    let Some(man_dig) = rcpt.body.stdlib_digest else {
+        return covered;
+    };
+    let Ok(val) = cas.get_verified_json_object(man_dig) else {
+        return covered;
+    };
+    let Ok(manifest) = StdlibManifest::from_json(&val) else {
+        return covered;
+    };
+    for m in manifest.modules {
+        covered.insert((m.module_name, m.source_digest));
+    }
+    covered
+}
+
+/// Charges the `library_size` of every existing parent stdlib module semantically referenced
+/// by any refactored proof `P'_i` whose baseline receipt `stdlib_digest` did not already
+/// record that parent module (charged once per newly referenced parent module), and re-verifies
+/// strict MDL compression `after_total < before_total`.
+fn charge_unpaid_parent_stdlib_modules(
+    cas: &CasStore,
+    existing: &VerifiedStdlibRecord,
+    verified_exports: &[(Option<Digest>, Vec<u8>)],
+    mdl_report: &mut MdlReport,
+) -> Result<Vec<(String, u64)>, String> {
+    let mut charged_modules: BTreeMap<String, u64> = BTreeMap::new();
+    for (baseline_stdlib_digest, solution_export) in verified_exports {
+        if *baseline_stdlib_digest == Some(existing.receipt_id) {
+            continue;
+        }
+        let already_paid = resolve_baseline_stdlib_module_digests(cas, *baseline_stdlib_digest);
+        for parent_mod in &existing.manifest.modules {
+            if charged_modules.contains_key(&parent_mod.module_name) {
+                continue;
+            }
+            if already_paid.contains(&(parent_mod.module_name.clone(), parent_mod.source_digest)) {
+                continue;
+            }
+            if export_references_any_const(solution_export, &parent_mod.const_names) {
+                charged_modules.insert(parent_mod.module_name.clone(), parent_mod.library_size);
+            }
+        }
+    }
+
+    let extra_charge: usize = charged_modules
+        .values()
+        .fold(0usize, |acc, &sz| acc.saturating_add(sz as usize));
+    if extra_charge > 0 {
+        let adjusted_after = mdl_report.after_total.saturating_add(extra_charge);
+        if adjusted_after >= mdl_report.before_total {
+            let names: Vec<String> = charged_modules
+                .iter()
+                .map(|(n, s)| format!("{n}({s})"))
+                .collect();
+            return Err(format!(
+                "MDL compression gate rejected after charging newly referenced parent stdlib module(s) [{}]: adjusted after_total ({adjusted_after}) >= before_total ({})",
+                names.join(", "),
+                mdl_report.before_total
+            ));
+        }
+        mdl_report.after_total = adjusted_after;
+        mdl_report.saved_units = mdl_report.before_total - adjusted_after;
+    }
+    Ok(charged_modules.into_iter().collect())
 }
 
 fn cmd_distill(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(
         args,
-        &["--lib", "--baseline", "--refactored", "--cas", "--root"],
-        &["--dry-run", "--json"],
+        &["--lib", "--baseline", "--refactored", "--jobs", "--cas", "--root"],
+        &["--append", "--dry-run", "--json"],
     )?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let append = f.flag_bool("--append");
+    let jobs: usize = match f.flag_str("--jobs") {
+        Some(raw) => {
+            let n = parse_u64_token(raw)? as usize;
+            if n == 0 {
+                return Err("--jobs must be >= 1".to_string());
+            }
+            n
+        }
+        None => 1,
+    };
+
     let lib_path = Path::new(f.req_str("--lib")?);
     let lib_name = lib_path
         .file_stem()
@@ -2566,7 +3096,7 @@ fn cmd_distill(args: &[String]) -> Result<(), String> {
     }
 
     // 1. Check strict MDL compression & real library usage across k >= 2 distinct behaviors.
-    let mdl_report =
+    let mut mdl_report =
         check_mdl_distill(&lib_name, &lib_src, &distill_pairs).map_err(|e| e.to_string())?;
 
     let dry_run = f.flag_bool("--dry-run");
@@ -2576,8 +3106,24 @@ fn cmd_distill(args: &[String]) -> Result<(), String> {
         let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
         cas.check_recovery_invariant().map_err(|e| e.to_string())?;
 
+        // If `--append`, load the active verified stdlib DAG and capture its `record_digest`
+        // to close TOCTOU races under `lock_exclusive()` at commit time.
+        let existing_stdlib = if append {
+            cas.verify_verified_stdlib(kernel_id)
+                .map_err(|e| e.to_string())?
+        } else {
+            None
+        };
+        let expected_parent_record = existing_stdlib.as_ref().map(|r| r.record_digest);
+        let (mut parent_mounts, _parent_mount_dir) = match existing_stdlib.as_ref() {
+            Some(rec) => {
+                let (mounts, dir) = materialize_verified_stdlib_mounts(rec)?;
+                (mounts, Some(dir))
+            }
+            None => (Vec::new(), None),
+        };
+
         let (def_names, thm_names) = app_challenge_names();
-        let candidate_stdlib_mods = vec![(lib_name.clone(), lib_bytes.clone())];
 
         // 2a. Verify all baseline receipts exist AND have authenticated solution_source_digest
         //     before running heavy 6-kernel checks (rejects unauthenticated --solution-export baselines!).
@@ -2592,6 +3138,15 @@ fn cmd_distill(args: &[String]) -> Result<(), String> {
                         checked.name()
                     )
                 })?;
+
+            if let Some(ref existing) = existing_stdlib {
+                validate_append_baseline_reuse(
+                    existing,
+                    checked.name(),
+                    checked.behavior_id,
+                    verified_baseline.receipt.body.stdlib_digest,
+                )?;
+            }
 
             let Some(expected_src_digest) = verified_baseline.receipt.body.solution_source_digest
             else {
@@ -2616,18 +3171,29 @@ fn cmd_distill(args: &[String]) -> Result<(), String> {
         }
 
         // 2b. Verify `--lib` module itself across ALL 6 paranoid kernels + strict axiom checks
-        //     and extract the exact kernel constant list declared in `<lib_name>`.
-        let (lib_export, lib_const_names, lib_verdict) =
-            verify_stdlib_module(&root, &lib_name, &lib_src).map_err(|e| {
+        //     (mounting verified parent modules read-only when `--append` is active).
+        let lib_art =
+            verify_stdlib_module(&root, &lib_name, &lib_src, &parent_mounts).map_err(|e| {
                 format!("6-kernel paranoid verification failed for --lib '{lib_name}': {e}")
             })?;
         verify_kernel_id_unchanged(&root, kernel_id)?;
 
-        // 2c. For EVERY spec pair:
-        //    Run full sandboxed 6-kernel `--paranoid` verification on the refactored proof with
-        //    the candidate `--lib` module loaded in `sol_ws` (isolated from `Challenge.lean`),
-        //    AND verify semantically that `artifacts.solution_export` references at least one
-        //    constant declared in `<lib_name>`.
+        // Stage the newly verified `.olean` alongside parent mounts for refactored-proof verification!
+        let cand_olean_dir = TempDirGuard::create("distill_cand_olean")?;
+        let cand_olean_path = cand_olean_dir.path().join(format!("{lib_name}.olean"));
+        fs::write(&cand_olean_path, &lib_art.olean_bytes)
+            .map_err(|e| format!("failed to write candidate stdlib .olean: {e}"))?;
+        parent_mounts.push(StdlibMount::from_olean(&lib_name, cand_olean_path));
+        let candidate_mounts = parent_mounts;
+
+        // Pre-prepare Challenge.lean strings for all refactored specs before fanning out workers.
+        struct RefVerifyJob {
+            spec_name: String,
+            behavior_id: BehaviorId,
+            ref_challenge: String,
+            refactored_proof: String,
+        }
+        let mut verify_jobs = Vec::with_capacity(checked_ref_items.len());
         for ((checked, entry, _baseline_proof, refactored_proof), verified_baseline) in
             checked_ref_items.iter().zip(verified_baselines.iter())
         {
@@ -2642,7 +3208,6 @@ fn cmd_distill(args: &[String]) -> Result<(), String> {
                     verified_baseline.receipt.body.cost_bound,
                 ),
             };
-
             let ref_challenge = checked
                 .emit_challenge_lean(&ref_words, &ref_cost)
                 .map_err(|e| {
@@ -2651,74 +3216,170 @@ fn cmd_distill(args: &[String]) -> Result<(), String> {
                         checked.name()
                     )
                 })?;
+            verify_jobs.push(RefVerifyJob {
+                spec_name: checked.name().to_string(),
+                behavior_id: checked.behavior_id,
+                ref_challenge,
+                refactored_proof: refactored_proof.clone(),
+            });
+        }
 
-            let artifacts = verify_challenge_and_solution(
-                &root,
-                &ref_challenge,
-                Some(refactored_proof),
-                None,
-                &candidate_stdlib_mods,
-                def_names,
-                thm_names,
-            )
-            .map_err(|e| {
-                format!(
-                    "6-kernel paranoid verification failed for refactored proof of '{}' with --lib '{}': {e}",
-                    checked.name(),
-                    lib_name
-                )
-            })?;
+        // Sync trusted Wrela `.olean`s once before parallel workers start.
+        sync_trusted_wrela_oleans(&root).map_err(|e| e.to_string())?;
 
-            if !export_references_any_const(&artifacts.solution_export, &lib_const_names) {
-                return Err(format!(
-                    "refactored proof for '{}' ({}) does not semantically reference any constant from '{}' in its exported kernel proof term",
-                    checked.name(),
-                    checked.behavior_id,
-                    lib_name
-                ));
+        // 2c. Verify EVERY refactored proof across all 6 paranoid kernels (in parallel when `--jobs > 1`)
+        //     AND verify semantically that `solution_export` references at least one constant from `<lib_name>`.
+        let worker_count = jobs.min(verify_jobs.len()).max(1);
+        let next_idx = AtomicUsize::new(0);
+        let first_error: Mutex<Option<String>> = Mutex::new(None);
+        let collected_exports: Mutex<Vec<Option<Vec<u8>>>> =
+            Mutex::new(vec![None; verify_jobs.len()]);
+
+        std::thread::scope(|scope| {
+            for _ in 0..worker_count {
+                scope.spawn(|| loop {
+                    if first_error
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .is_some()
+                    {
+                        break;
+                    }
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    let Some(job) = verify_jobs.get(idx) else {
+                        break;
+                    };
+                    let res = verify_challenge_and_solution_presynced(
+                        &root,
+                        &job.ref_challenge,
+                        Some(&job.refactored_proof),
+                        None,
+                        &candidate_mounts,
+                        def_names,
+                        thm_names,
+                    )
+                    .map_err(|e| {
+                        format!(
+                            "6-kernel paranoid verification failed for refactored proof of '{}' with --lib '{}': {e}",
+                            job.spec_name, lib_name
+                        )
+                    })
+                    .and_then(|artifacts| {
+                        if !export_references_any_const(
+                            &artifacts.solution_export,
+                            &lib_art.const_names,
+                        ) {
+                            Err(format!(
+                                "refactored proof for '{}' ({}) does not semantically reference any constant from '{}' in its exported kernel proof term",
+                                job.spec_name, job.behavior_id, lib_name
+                            ))
+                        } else {
+                            Ok(artifacts.solution_export)
+                        }
+                    });
+                    match res {
+                        Ok(export_bytes) => {
+                            let mut guard = collected_exports
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner());
+                            guard[idx] = Some(export_bytes);
+                        }
+                        Err(err) => {
+                            let mut guard = first_error.lock().unwrap_or_else(|p| p.into_inner());
+                            if guard.is_none() {
+                                *guard = Some(err);
+                            }
+                            break;
+                        }
+                    }
+                });
             }
+        });
+
+        if let Some(err) = first_error.into_inner().unwrap_or_else(|p| p.into_inner()) {
+            return Err(err);
+        }
+
+        // 2d. Charge any existing parent stdlib modules referenced by any refactored proof P'_i
+        //     that were NOT already recorded in that spec's baseline receipt `stdlib_digest`.
+        if let Some(ref existing) = existing_stdlib {
+            let exports_vec = collected_exports
+                .into_inner()
+                .unwrap_or_else(|p| p.into_inner());
+            let mut verified_exports = Vec::with_capacity(exports_vec.len());
+            for (vb, exp_opt) in verified_baselines.iter().zip(exports_vec) {
+                let exp = exp_opt.ok_or_else(|| {
+                    "internal error: missing verified solution_export for refactored proof"
+                        .to_string()
+                })?;
+                verified_exports.push((vb.receipt.body.stdlib_digest, exp));
+            }
+            let _ = charge_unpaid_parent_stdlib_modules(
+                &cas,
+                existing,
+                &verified_exports,
+                &mut mdl_report,
+            )?;
         }
 
         // Ensure TCB sources did not drift during stdlib + refactored proof verification!
         verify_kernel_id_unchanged(&root, kernel_id)?;
 
         // 3. Only AFTER `--lib` AND all k >= 2 baselines + refactored proofs pass 6-kernel
-        //    verification, semantic dependency check, and strict MDL compression, admit stdlib.
-        let lib_kernel_names: Vec<String> = lib_verdict
+        //    verification, semantic dependency check, and strict MDL compression, admit stdlib DAG.
+        let lib_kernel_names: Vec<String> = lib_art
+            .verdict
             .kernel_details
             .iter()
             .map(|k| k.name.clone())
             .collect();
-        let (rec_dig, rcpt_id, _) = cas
+        let (rec_dig, rcpt_id, manifest) = cas
             .install_verified_stdlib(
-                &lib_bytes,
+                StdlibModulePayload {
+                    module_name: &lib_name,
+                    source_bytes: &lib_bytes,
+                    olean_bytes: &lib_art.olean_bytes,
+                    export_bytes: &lib_art.export_bytes,
+                    const_names: lib_art.const_names,
+                    deps: lib_art.deps,
+                    library_size: mdl_report.lib_size as u64,
+                },
                 behavior_ids,
                 &mdl_report,
-                lib_const_names,
-                Some(&lib_export),
                 lib_kernel_names,
                 kernel_id,
+                append,
+                expected_parent_record,
             )
             .map_err(|e| e.to_string())?;
-        Some((rec_dig, rcpt_id))
+        Some((rec_dig, rcpt_id, manifest.modules.len()))
     };
 
     if f.flag_bool("--json") {
         let out = JsonValue::object(vec![
             ("accepted", JsonValue::Bool(true)),
             ("dry_run", JsonValue::Bool(dry_run)),
+            ("append", JsonValue::Bool(append)),
+            ("jobs", JsonValue::from(jobs)),
             ("mdl", mdl_report.to_json()),
             (
                 "install_record_digest",
                 match installed_rec {
-                    Some((d, _)) => JsonValue::Str(d.to_hex()),
+                    Some((d, _, _)) => JsonValue::Str(d.to_hex()),
                     None => JsonValue::Null,
                 },
             ),
             (
                 "receipt_id",
                 match installed_rec {
-                    Some((_, r)) => JsonValue::Str(r.to_hex()),
+                    Some((_, r, _)) => JsonValue::Str(r.to_hex()),
+                    None => JsonValue::Null,
+                },
+            ),
+            (
+                "stdlib_module_count",
+                match installed_rec {
+                    Some((_, _, n)) => JsonValue::from(n),
                     None => JsonValue::Null,
                 },
             ),
@@ -2726,7 +3387,7 @@ fn cmd_distill(args: &[String]) -> Result<(), String> {
         println!("{}", out.to_pretty_string());
     } else {
         println!(
-            "MDL distill '{}' ACCEPTED: {} -> {} (lib={}, saved={} across {} specs){}",
+            "MDL distill '{}' ACCEPTED: {} -> {} (lib={}, saved={} across {} specs, append={append}, jobs={jobs}){}",
             mdl_report.lib_name,
             mdl_report.before_total,
             mdl_report.after_total,
@@ -2761,9 +3422,12 @@ fn cmd_stdlib(args: &[String]) -> Result<(), String> {
         let out = match active {
             Some(rec) => {
                 let kid_matches = current_kid.map(|c| c == rec.kernel_id);
+                let total_source_bytes: usize =
+                    rec.modules.iter().map(|m| m.source_bytes.len()).sum();
                 JsonValue::object(vec![
                     ("installed", JsonValue::Bool(true)),
                     ("record_digest", JsonValue::Str(rec.record_digest.to_hex())),
+                    ("receipt_id", JsonValue::Str(rec.receipt_id.to_hex())),
                     ("kernel_id", JsonValue::Str(rec.kernel_id.to_hex())),
                     (
                         "kernel_id_matches",
@@ -2772,7 +3436,8 @@ fn cmd_stdlib(args: &[String]) -> Result<(), String> {
                             None => JsonValue::Null,
                         },
                     ),
-                    ("source_bytes", JsonValue::from(rec.source_bytes.len())),
+                    ("module_count", JsonValue::from(rec.modules.len())),
+                    ("total_source_bytes", JsonValue::from(total_source_bytes)),
                     ("manifest", rec.manifest.to_json()),
                 ])
             }
@@ -2787,10 +3452,27 @@ fn cmd_stdlib(args: &[String]) -> Result<(), String> {
                     Some(_) => "STALE kernel_id",
                     None => "kernel_id unchecked",
                 };
+                let mod_summary = rec
+                    .manifest
+                    .modules
+                    .iter()
+                    .map(|m| {
+                        if m.deps.is_empty() {
+                            format!("{} ({} consts)", m.module_name, m.const_names.len())
+                        } else {
+                            format!(
+                                "{} [deps:{}] ({} consts)",
+                                m.module_name,
+                                m.deps.join("+"),
+                                m.const_names.len()
+                            )
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" -> ");
                 println!(
-                    "Verified stdlib: {} ({} bytes, saved={} units across {} specs, record={}, kernel_id={} [{}])",
-                    rec.manifest.lib_name,
-                    rec.source_bytes.len(),
+                    "Verified stdlib DAG ({} module(s)): {mod_summary} (saved={} units across {} specs, record={}, kernel_id={} [{}])",
+                    rec.manifest.modules.len(),
                     rec.manifest.mdl_saved_units,
                     rec.manifest.spec_behavior_ids.len(),
                     rec.record_digest,
@@ -2895,29 +3577,18 @@ fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
             let cost_txt_opt = optional_regular_file(&out_dir.join("cost.txt"))?;
             let sol_lean_opt = optional_regular_file(&out_dir.join("Solution.lean"))?;
             let (_, words) = read_program_file(&bin_path).map_err(|e| e.to_string())?;
-            let Some(LoweredSpec::Pure {
-                min_len, max_len, ..
-            }) = checked.lowered.as_ref()
-            else {
-                return Err("expected pure lowered spec".to_string());
-            };
             let test_seed = seed
                 ^ runtime_salt
                 ^ (idx as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
             let test_inputs = generate_pure_test_inputs(
-                *min_len as usize,
-                *max_len as usize,
+                generated.min_len as usize,
+                generated.max_len as usize,
                 test_seed,
             );
             for tc in &test_inputs {
                 let actual = run_pure_qemu(&words, &tc.xs, tc.arg)
                     .map_err(|e| format!("qemu failure on '{}': {e}", tc.label))?;
-                let ok = verify_pure_output(
-                    checked.lowered.as_ref().unwrap(),
-                    &tc.xs,
-                    tc.arg,
-                    actual,
-                )?;
+                let ok = verify_pure_output(generated, &tc.xs, tc.arg, actual)?;
                 if !ok {
                     return Err(format!(
                         "wrong output on '{}' (len={}, arg={}): got {actual}",
@@ -3195,6 +3866,8 @@ mod tests {
             ("Wrela/Constitution/Bridge.lean", b"-- bridge\n"),
             ("crates/wrela-spec/src/lib.rs", b"pub fn s() {}\n"),
             ("crates/wrela-gate/src/main.rs", b"fn main() {}\n"),
+            ("crates/wrela-gate/src/serve.rs", b"pub fn serve() {}\n"),
+            ("crates/wrela-gate/src/dst.rs", b"pub fn dst() {}\n"),
             ("crates/wrela-gate/src/policy.rs", b"pub fn p() {}\n"),
             ("crates/wrela-gate/src/procgen.rs", b"pub fn g() {}\n"),
         ];
@@ -3249,13 +3922,14 @@ mod tests {
         ])
         .expect("in-process eval-bin pure must succeed");
 
-        // Machine binary: post_state[0] = IN_BASE[0] | (1 << 0) when cmd == 0; status = 0, reply = 7
+        // Machine binary: post_state[0] = IN_BASE[0] | (1 << 0) when cmd == 0; status = 0, reply = 7, effect_count = 0
         let mach_words = [
             0x0005_3283u32, // ld t0, 0(a0)
             0x0012_e293u32, // ori t0, t0, 1
             0x0058_3023u32, // sd t0, 0(a6)
             0x0000_0513u32, // addi a0, x0, 0
             0x0070_0593u32, // addi a1, x0, 7
+            0x0000_0613u32, // addi a2, x0, 0 (effect_count = 0)
             0x0000_8067u32, // ret
         ];
         let mach_bin = tmp.join("mach.bin");
@@ -3407,16 +4081,7 @@ spec demo_sum {
                 proof_export_digest: None,
                 solution_source_digest: None,
                 stdlib_digest: None,
-                cost_bound: LinearCostBound {
-                    alu_per_n: 5,
-                    alu_const: 4,
-                    mem_per_n: 1,
-                    mem_const: 0,
-                    branch_per_n: 2,
-                    branch_const: 2,
-                    mul_div_per_n: 0,
-                    mul_div_const: 0,
-                },
+                cost_bound: CostBound::from_linear(5, 4, 1, 0, 2, 2, 0, 0),
                 min_n: 1,
                 representative_n: 8,
                 representative_cost: CostVec {
@@ -3426,7 +4091,8 @@ spec demo_sum {
                     mul_div: 0,
                 },
                 code_bytes: bin_bytes.len() as u64,
-                niche: classify_rv64_niche(&sum_words, false),
+                composition_style: CompositionStyle::Standalone,
+                niche: classify_rv64_niche(&sum_words, false, CompositionStyle::Standalone),
                 kernels_ok: 6,
                 kernels_total: 6,
                 kernel_names: vec![
@@ -3787,11 +4453,17 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
         .unwrap();
         let kid = kernel_identity_digest(&repo).unwrap();
         cas.install_verified_stdlib(
-            shared.as_bytes(),
+            StdlibModulePayload {
+                module_name: "CommonLemmas",
+                source_bytes: shared.as_bytes(),
+                olean_bytes: b"fake_common_lemmas_olean",
+                export_bytes: b"{\"mod\":\"CommonLemmas\"}\n",
+                const_names: vec!["CommonLemmas.shared_bound".to_string()],
+                deps: Vec::new(),
+                library_size: mdl_rep.lib_size as u64,
+            },
             vec![c1.behavior_id, c2.behavior_id],
             &mdl_rep,
-            vec!["CommonLemmas.shared_bound".to_string()],
-            None,
             vec![
                 "Lean default".into(),
                 "Lean paranoid".into(),
@@ -3801,6 +4473,8 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
                 "con-ron".into(),
             ],
             kid,
+            false,
+            None,
         )
         .unwrap();
 
@@ -3870,12 +4544,13 @@ deploy s8 { budget steps <= 128 }
                 proof_export_digest: None,
                 solution_source_digest: None,
                 stdlib_digest: None,
-                cost_bound: LinearCostBound::default(),
+                cost_bound: CostBound::zero(),
                 min_n: 1,
                 representative_n: 1,
                 representative_cost: CostVec { alu: 10, mem: 0, branch: 0, mul_div: 0 },
                 code_bytes: dummy_bin.len() as u64,
-                niche: classify_rv64_niche(&dummy_words, false),
+                composition_style: CompositionStyle::Standalone,
+                niche: classify_rv64_niche(&dummy_words, false, CompositionStyle::Standalone),
                 kernels_ok: 6,
                 kernels_total: 6,
                 kernel_names: vec![
@@ -3969,12 +4644,13 @@ deploy s8 { budget steps <= 128 }
                 proof_export_digest: None,
                 solution_source_digest: None,
                 stdlib_digest: None,
-                cost_bound: LinearCostBound::default(),
+                cost_bound: CostBound::zero(),
                 min_n: 4,
                 representative_n: 4,
                 representative_cost: CostVec { alu: 10, mem: 0, branch: 0, mul_div: 0 },
                 code_bytes: dummy_bin.len() as u64,
-                niche: classify_rv64_niche(&dummy_words, false),
+                composition_style: CompositionStyle::Standalone,
+                niche: classify_rv64_niche(&dummy_words, false, CompositionStyle::Standalone),
                 kernels_ok: 6,
                 kernels_total: 6,
                 kernel_names: vec![
@@ -4073,8 +4749,15 @@ deploy s8 { budget steps <= 128 }
         assert_eq!(parsed[1].proof_path, PathBuf::from("r2.lean"));
 
         // 4. L3: `materialize_compiler` propagates `kernel_identity_digest` errors instead of `.ok()`!
-        cas.install_verified_compiler("stage2_c", b"#!/bin/sh\nexit 0\n", None, kid, "test")
-            .unwrap();
+        cas.install_verified_compiler(
+            "stage2_c",
+            b"#!/bin/sh\nexit 0\n",
+            None,
+            CostBound::zero(),
+            kid,
+            "test",
+        )
+        .unwrap();
         let mat_ok = materialize_compiler(None, &cas, &repo).expect("valid root materializes");
         assert_eq!(mat_ok.tier, "verified_stage2");
         assert!(mat_ok.path.is_file());
@@ -4288,20 +4971,31 @@ deploy s8 { budget steps <= 128 }
         .expect_err("admit-checker MUST reject u64::MAX bounds");
         assert!(k1_max_err.contains("exceeds ceiling"), "got: {k1_max_err}");
 
+        // Candidate 2-word pure binary: `addi a0, x0, 0; ret`
+        let cand_bin = repo.join("cand_2w.bin");
+        fs::write(&cand_bin, encode_program_bytes(&[0x0000_0513, 0x0000_8067])).unwrap();
+        let sum_spec = repo.join("sum_k1.wrela");
+        fs::write(
+            &sum_spec,
+            "spec sum_k1 {\n  input xs: Array<U64>[1..8]\n  output y: U64\n  ensure y == sum(xs)\n}\n",
+        )
+        .unwrap();
+        let (_, sum_checked) = load_and_check_spec(&sum_spec, &repo).unwrap();
+
         // Install two verified K1 checkers into `.cas/verified/heads/checker/`:
-        //   k1_accept: checks wire[15] (cand_words.len()) == 2 -> returns 0 iff 2 words!
-        //     ld t0, 120(a0)   -> 0x07853283
-        //     addi a0, t0, -2  -> 0xffe28513
-        //     ret              -> 0x00008067
+        //   k1_accept: checks wire[count_idx] (cand_words.len()) == 2 -> returns 0 iff 2 words!
         //   k1_reject: always returns 1 (`addi a0, x0, 1; ret`)
-        let k1_accept_words = [0x0785_3283u32, 0xffe2_8513u32, 0x0000_8067u32];
+        let count_word_idx = wrela_spec::encode_spec_wire(&sum_checked.lowered).len() + 20;
+        let count_byte_off = (count_word_idx * 8) as u32;
+        let ld_t0_count = ((count_byte_off & 0x0fff) << 20) | (10 << 15) | (0x3 << 12) | (5 << 7) | 0x03;
+        let k1_accept_words = [ld_t0_count, 0xffe2_8513u32, 0x0000_8067u32];
         let k1_reject_words = [0x0010_0513u32, 0x0000_8067u32];
         let admit_k1 = |words: &[u32]| -> Digest {
             let bytes = encode_program_bytes(words);
             let dig = sha256(&bytes);
             let rcpt = AdmissionReceipt::new(
                 ReceiptBody {
-                    schema_version: 1,
+                    schema_version: 2,
                     kind: ReceiptKind::CheckerAdmission,
                     behavior_id: None,
                     deploy_id: None,
@@ -4314,21 +5008,13 @@ deploy s8 { budget steps <= 128 }
                     proof_export_digest: None,
                     solution_source_digest: None,
                     stdlib_digest: None,
-                    cost_bound: LinearCostBound {
-                        alu_per_n: 0,
-                        alu_const: 4,
-                        mem_per_n: 0,
-                        mem_const: 1,
-                        branch_per_n: 0,
-                        branch_const: 1,
-                        mul_div_per_n: 0,
-                        mul_div_const: 0,
-                    },
+                    cost_bound: CostBound::from_linear(0, 4, 0, 1, 0, 1, 0, 0),
                     min_n: 1,
                     representative_n: 1,
                     representative_cost: CostVec { alu: 4, mem: 1, branch: 1, mul_div: 0 },
                     code_bytes: bytes.len() as u64,
-                    niche: classify_rv64_niche(words, false),
+                    composition_style: CompositionStyle::Standalone,
+                    niche: classify_rv64_niche(words, false, CompositionStyle::Standalone),
                     kernels_ok: 6,
                     kernels_total: 6,
                     kernel_names: six_kernels.clone(),
@@ -4340,16 +5026,6 @@ deploy s8 { budget steps <= 128 }
         };
         let k1_accept_dig = admit_k1(&k1_accept_words);
         let k1_reject_dig = admit_k1(&k1_reject_words);
-
-        // Candidate 2-word pure binary: `addi a0, x0, 0; ret`
-        let cand_bin = repo.join("cand_2w.bin");
-        fs::write(&cand_bin, encode_program_bytes(&[0x0000_0513, 0x0000_8067])).unwrap();
-        let sum_spec = repo.join("sum_k1.wrela");
-        fs::write(
-            &sum_spec,
-            "spec sum_k1 {\n  input xs: Array<U64>[1..8]\n  output y: U64\n  ensure y == sum(xs)\n}\n",
-        )
-        .unwrap();
 
         // Rejecting K1 checker MUST fail closed (never falls back to root, never writes app head)!
         let err_k1_rej = run_cli_args(&[
@@ -4369,11 +5045,51 @@ deploy s8 { budget steps <= 128 }
         ])
         .expect_err("rejecting K1 checker MUST fail closed");
         assert!(err_k1_rej.contains("REJECTED"), "got: {err_k1_rej}");
-        let (_, sum_checked) = load_and_check_spec(&sum_spec, &repo).unwrap();
         assert!(cas.read_head(&HeadSlot::App(sum_checked.behavior_id)).unwrap().is_none());
 
-        // Accepting K1 checker executes on QEMU over encoded wire, admits receipt stamped `k1:<hash>`,
-        // and `wrela run` verifies the transitive `app -> k1 -> 6/6 root` chain!
+        // Pure spec MUST reject `--composition-style modular` and `--composition-style fused`!
+        let err_pure_mod = run_cli_args(&[
+            "admit",
+            "--spec",
+            sum_spec.to_str().unwrap(),
+            "--bin",
+            cand_bin.to_str().unwrap(),
+            "--cost",
+            "alu=1,mem=0,branch=1,mul_div=0",
+            "--composition-style",
+            "modular",
+            "--checker",
+            &k1_accept_dig.to_hex(),
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            repo.to_str().unwrap(),
+        ])
+        .expect_err("pure spec MUST reject --composition-style modular");
+        assert!(err_pure_mod.contains("only valid for `compose`"), "got: {err_pure_mod}");
+
+        let err_pure_fus = run_cli_args(&[
+            "admit",
+            "--spec",
+            sum_spec.to_str().unwrap(),
+            "--bin",
+            cand_bin.to_str().unwrap(),
+            "--cost",
+            "alu=1,mem=0,branch=1,mul_div=0",
+            "--composition-style",
+            "fused",
+            "--checker",
+            &k1_accept_dig.to_hex(),
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            repo.to_str().unwrap(),
+        ])
+        .expect_err("pure spec MUST reject --composition-style fused");
+        assert!(err_pure_fus.contains("only valid for `compose`"), "got: {err_pure_fus}");
+
+        // Accepting K1 checker executes on QEMU over encoded v2 wire, admits receipt stamped
+        // `k1:<hash>` with `CompositionStyle::Standalone`, and `wrela run` verifies the transitive chain!
         run_cli_args(&[
             "admit",
             "--spec",
@@ -4381,7 +5097,9 @@ deploy s8 { budget steps <= 128 }
             "--bin",
             cand_bin.to_str().unwrap(),
             "--cost",
-            "0,1,0,0,0,1,0,0",
+            "alu=1,mem=0,branch=1,mul_div=0",
+            "--composition-style",
+            "standalone",
             "--checker",
             &k1_accept_dig.to_hex(),
             "--proof-payload",
@@ -4397,6 +5115,8 @@ deploy s8 { budget steps <= 128 }
             .resolve_verified_app_binary(sum_checked.behavior_id, None, kid)
             .expect("transitive k1 trust chain must resolve cleanly");
         assert_eq!(resolved.receipt.body.checker_mode, format!("k1:{k1_accept_dig}"));
+        assert_eq!(resolved.receipt.body.composition_style, CompositionStyle::Standalone);
+        assert_eq!(resolved.receipt.body.niche.composition_style, CompositionStyle::Standalone);
         assert!(resolved.receipt.body.sandboxed);
 
         // 5. P0 #4: `wrela distill` rejects baselines without authenticated `solution_source_digest`!
@@ -4465,13 +5185,21 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
         };
         let (_, stdlib_rcpt, _) = cas
             .install_verified_stdlib(
-                shared.as_bytes(),
+                StdlibModulePayload {
+                    module_name: "MyLib",
+                    source_bytes: shared.as_bytes(),
+                    olean_bytes: b"mylib_olean",
+                    export_bytes: b"{\"mod\":\"MyLib\"}\n",
+                    const_names: vec!["shared_bound".into()],
+                    deps: Vec::new(),
+                    library_size: 20,
+                },
                 vec![sum_checked.behavior_id],
                 &mdl,
-                vec!["shared_bound".into()],
-                None,
                 six_kernels,
                 kid,
+                false,
+                None,
             )
             .unwrap();
         fs::remove_file(cas.head_path(&HeadSlot::Stdlib)).unwrap();
@@ -4505,7 +5233,8 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
         }
 
         // Verify `admit_internal(..., quiet=true)` and `eval-compiler --json` emit a single clean
-        // JSON document (zero leading non-JSON lines) when run via the compiled `wrela` binary.
+        // JSON document (zero leading non-JSON lines) when run via the compiled `wrela` binary
+        // against a v2-compatible compiler producing real RV64IM argmin/argmax binaries.
         let Some(bin) = compiled_wrela_bin() else {
             return;
         };
@@ -4514,20 +5243,75 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
             .unwrap()
             .parent()
             .unwrap();
-        let compiler_v1 = real_repo_root
-            .join("cas_seed")
-            .join("compiler_v1")
-            .join("wrela_compiler_v1.py");
-        if !compiler_v1.is_file() {
-            return;
-        }
         let tmp = make_temp_dir("eval_clean_json");
         let cas_dir = tmp.join("cas");
+        let compiler_v2 = tmp.join("test_v2_compiler.py");
+        let compiler_src = r#"#!/usr/bin/env python3
+import argparse, pathlib, re, struct, sys
+
+def enc_i(imm, rs1, funct3, rd, op):
+    return ((imm & 0xFFF) << 20) | ((rs1 & 31) << 15) | ((funct3 & 7) << 12) | ((rd & 31) << 7) | (op & 0x7F)
+
+def enc_b(imm, rs2, rs1, funct3, op=0x63):
+    u = imm & 0x1FFF
+    return (((u >> 12) & 1) << 31) | (((u >> 5) & 0x3F) << 25) | ((rs2 & 31) << 20) | ((rs1 & 31) << 15) | ((funct3 & 7) << 12) | (((u >> 1) & 0xF) << 8) | (((u >> 11) & 1) << 7) | op
+
+def enc_j(imm, rd, op=0x6F):
+    u = imm & 0x1FFFFF
+    return (((u >> 20) & 1) << 31) | (((u >> 1) & 0x3FF) << 21) | (((u >> 11) & 1) << 20) | (((u >> 12) & 0xFF) << 12) | ((rd & 31) << 7) | op
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("spec")
+    p.add_argument("--out", required=True)
+    p.add_argument("--opt", default="fast")
+    p.add_argument("--stdlib", default=None)
+    args = p.parse_args()
+    txt = pathlib.Path(args.spec).read_text()
+    is_argmax = bool(re.search(r"forall\s+(\w+)\s+in\s+0\.\.len\(\w+\):\s+\w+\[\1\]\s*<=\s*\w+\[\w+\]", txt))
+    is_largest = "tie largest_index" in txt
+    # x5=best_idx, x6=best_val, x7=i, x28=ptr, x29=val; a0(x10)=IN_BASE, a1(x11)=len
+    if is_argmax:
+        skip_br = enc_b(12, 6, 29, 0x6) if is_largest else enc_b(12, 29, 6, 0x7)  # bltu x29,x6 / bgeu x6,x29
+    else:
+        skip_br = enc_b(12, 29, 6, 0x6) if is_largest else enc_b(12, 6, 29, 0x7)  # bltu x6,x29 / bgeu x29,x6
+    words = [
+        enc_i(0, 0, 0, 5, 0x13),      # 0: addi x5, x0, 0
+        enc_i(0, 10, 3, 6, 0x03),     # 1: ld x6, 0(a0)
+        enc_i(1, 0, 0, 7, 0x13),      # 2: addi x7, x0, 1
+        enc_i(8, 10, 0, 28, 0x13),    # 3: addi x28, a0, 8
+        enc_b(32, 11, 7, 0x7),        # 4: bgeu x7, a1, done (12)
+        enc_i(0, 28, 3, 29, 0x03),    # 5: ld x29, 0(x28)
+        skip_br,                      # 6: skip update -> 9
+        enc_i(0, 7, 0, 5, 0x13),      # 7: addi x5, x7, 0
+        enc_i(0, 29, 0, 6, 0x13),     # 8: addi x6, x29, 0
+        enc_i(1, 7, 0, 7, 0x13),      # 9: addi x7, x7, 1
+        enc_i(8, 28, 0, 28, 0x13),    # 10: addi x28, x28, 8
+        enc_j(-28, 0),                # 11: jal x0, loop (4)
+        enc_i(0, 5, 0, 10, 0x13),     # 12: addi a0, x5, 0
+        enc_i(0, 1, 0, 0, 0x67),      # 13: jalr x0, 0(ra)
+    ]
+    out_dir = pathlib.Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "prog.bin").write_bytes(b"".join(struct.pack("<I", w) for w in words))
+    (out_dir / "cost.txt").write_text("0,0,5,1,10,0,0,1,1,2,0,0,2,1,2,0,0,0,1,0\n")
+
+if __name__ == "__main__":
+    main()
+"#;
+        fs::write(&compiler_v2, compiler_src).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mut perms = fs::metadata(&compiler_v2).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&compiler_v2, perms).unwrap();
+        }
         let out = Command::new(&bin)
             .args([
                 "eval-compiler",
                 "--compiler",
-                compiler_v1.to_str().unwrap(),
+                compiler_v2.to_str().unwrap(),
                 "--seed",
                 "2026",
                 "--count",
@@ -4542,8 +5326,9 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
             .expect("eval-compiler invocation");
         assert!(
             out.status.success(),
-            "eval-compiler failed: {}",
-            String::from_utf8_lossy(&out.stderr)
+            "eval-compiler failed: {}\nstdout: {}",
+            String::from_utf8_lossy(&out.stderr),
+            String::from_utf8_lossy(&out.stdout)
         );
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
@@ -4591,24 +5376,32 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
             spec_count: 2,
         };
         cas.install_verified_stdlib(
-            b"theorem ok : True := trivial\n",
+            StdlibModulePayload {
+                module_name: "EpochLib",
+                source_bytes: b"theorem ok : True := trivial\n",
+                olean_bytes: b"epoch_lib_olean",
+                export_bytes: b"{\"mod\":\"EpochLib\"}\n",
+                const_names: vec!["EpochLib.ok".into()],
+                deps: Vec::new(),
+                library_size: 20,
+            },
             vec![bid],
             &mdl,
-            vec!["EpochLib.ok".into()],
-            None,
             six_kernels,
             kid1,
+            false,
+            None,
         )
         .unwrap();
 
         let loaded_same = load_stdlib_modules_for_proof(None, &cas, &repo, kid1)
             .expect("matching epoch stdlib must auto-load");
-        assert_eq!(loaded_same.modules.len(), 1);
+        assert_eq!(loaded_same.mounts.len(), 1);
         assert!(loaded_same.digest.is_some());
 
         let loaded_new_epoch = load_stdlib_modules_for_proof(None, &cas, &repo, kid2)
             .expect("stale-epoch stdlib must be skipped (not deadlock) under new kernel_id");
-        assert!(loaded_new_epoch.modules.is_empty());
+        assert!(loaded_new_epoch.mounts.is_empty());
         assert!(loaded_new_epoch.digest.is_none());
 
         // Corrupt heads/stdlib checksum -> MUST still fail closed (never silently treated as None)!
@@ -4799,16 +5592,372 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
             &early_exit_runner,
             &[0x0000_8067],
             &big_inputs,
-            false,
-            0,
-            [0, 0, 0],
-            0,
+            ElfMode::Pure {
+                meta_args: [big_inputs.len() as u64, 0, 0, 0, 0],
+                out_words: 1,
+                out_is_array: false,
+            },
         )
         .err()
         .expect("early-exiting runner must fail and surface stderr");
         assert!(
             runner_err.contains("RUNNER_DIAG_MARKER"),
             "expected stderr to surface even on early exit/BrokenPipe, got: {runner_err}"
+        );
+
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style() {
+        let repo = make_fake_tcb_workspace("audit_h2_h4_h5");
+        let cas_dir = repo.join(".cas");
+        let cas = CasStore::new(&cas_dir);
+        let kid = kernel_identity_digest(&repo).unwrap();
+        let six_kernels = vec![
+            "Lean default".into(),
+            "Lean paranoid".into(),
+            "lean4lean".into(),
+            "nanoda".into(),
+            "con-leche".into(),
+            "con-ron".into(),
+        ];
+
+        // 1. HIGH #2: `cmd_run` rejects a machine state that passes length/bitset checks but
+        //    violates a real lowered `WPred` invariant (`tokens <= 10`) BEFORE QEMU!
+        let rl_path = repo.join("rl_run.wrela");
+        fs::write(
+            &rl_path,
+            "machine rl_run {\n  param cap : U64 = 10\n  state durable tokens : U64 = 10\n  invariant tokens <= cap\n  on poke() -> Result<U64, Reject> { reply ok(tokens) }\n  budget steps <= 64\n}\n",
+        )
+        .unwrap();
+        let (rl_bytes, rl_checked) = load_and_check_spec(&rl_path, &repo).unwrap();
+        let rl_words = [0x0000_0513u32, 0x0000_8067u32];
+        let rl_bin = encode_program_bytes(&rl_words);
+        let rl_rcpt = AdmissionReceipt::new(
+            ReceiptBody {
+                schema_version: 2,
+                kind: ReceiptKind::AppAdmission,
+                behavior_id: Some(rl_checked.behavior_id),
+                deploy_id: Some(rl_checked.deploy_id),
+                kernel_id: kid,
+                checker_mode: "root".to_string(),
+                sandboxed: true,
+                spec_digest: Some(sha256(&rl_bytes)),
+                bin_digest: sha256(&rl_bin),
+                challenge_export_digest: None,
+                proof_export_digest: None,
+                solution_source_digest: None,
+                stdlib_digest: None,
+                cost_bound: CostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
+                min_n: 1,
+                representative_n: 1,
+                representative_cost: CostVec { alu: 2, mem: 0, branch: 1, mul_div: 0 },
+                code_bytes: rl_bin.len() as u64,
+                composition_style: CompositionStyle::Standalone,
+                niche: classify_rv64_niche(&rl_words, false, CompositionStyle::Standalone),
+                kernels_ok: 6,
+                kernels_total: 6,
+                kernel_names: six_kernels.clone(),
+            },
+            ReceiptTelemetry::now(1),
+        );
+        cas.admit_verified_app(&rl_rcpt, &[rl_bin.as_slice(), rl_bytes.as_slice()], false, false)
+            .unwrap();
+        let err_run_inv = run_cli_args(&[
+            "run",
+            "--spec",
+            rl_path.to_str().unwrap(),
+            "--state",
+            "11",
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            repo.to_str().unwrap(),
+        ])
+        .expect_err("wrela run must reject state violating lowered machine invariant tokens <= 10");
+        assert!(
+            err_run_inv.contains("machineDomain") && err_run_inv.contains("invariant"),
+            "got: {err_run_inv}"
+        );
+
+        // 2. HIGH #4: `wrela distill --append` double-counting & free-riding prevention!
+        let bid1 = BehaviorId::new(sha256(b"distill_s1"));
+        let bid2 = BehaviorId::new(sha256(b"distill_s2"));
+        let mdl_parent = MdlReport {
+            lib_name: "ParentLib".to_string(),
+            lib_size: 400,
+            before_total: 1000,
+            after_total: 500,
+            saved_units: 500,
+            spec_count: 2,
+        };
+        let (_, parent_rcpt_id, _) = cas
+            .install_verified_stdlib(
+                StdlibModulePayload {
+                    module_name: "ParentLib",
+                    source_bytes: b"theorem parent_lemma : True := trivial\n",
+                    olean_bytes: b"PARENT_OLEAN",
+                    export_bytes: b"{}\n",
+                    const_names: vec!["ParentLib.parent_lemma".into()],
+                    deps: Vec::new(),
+                    library_size: 400,
+                },
+                vec![bid1, bid2],
+                &mdl_parent,
+                six_kernels.clone(),
+                kid,
+                false,
+                None,
+            )
+            .unwrap();
+        let existing_stdlib = cas.verify_verified_stdlib(kid).unwrap().unwrap();
+
+        // 2a. Reusing bid1 from `existing.manifest.spec_behavior_ids` without baseline
+        //     `stdlib_digest == Some(existing.receipt_id)` MUST be rejected!
+        assert!(
+            validate_append_baseline_reuse(&existing_stdlib, "s1", bid1, None)
+                .unwrap_err()
+                .contains("stdlib_digest")
+        );
+        assert!(
+            validate_append_baseline_reuse(&existing_stdlib, "s1", bid1, Some(sha256(b"older")))
+                .unwrap_err()
+                .contains("stdlib_digest")
+        );
+        assert!(
+            validate_append_baseline_reuse(&existing_stdlib, "s1", bid1, Some(parent_rcpt_id))
+                .is_ok()
+        );
+
+        // 2b. Free-riding on `ParentLib` (size 400) by new specs whose baselines had
+        //     `stdlib_digest == None`: charging `ParentLib` pushes after_total (200 + 400 = 600)
+        //     >= before_total (500) -> REJECTED!
+        let parent_ref_export = concat!(
+            "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"ParentLib\"}}\n",
+            "{\"in\":2,\"str\":{\"pre\":1,\"str\":\"parent_lemma\"}}\n",
+            "{\"const\":{\"levels\":[],\"name\":2}}\n",
+        )
+        .as_bytes()
+        .to_vec();
+        let mut mdl_freeride = MdlReport {
+            lib_name: "TinyJunk".to_string(),
+            lib_size: 20,
+            before_total: 500,
+            after_total: 200,
+            saved_units: 300,
+            spec_count: 2,
+        };
+        let err_free = charge_unpaid_parent_stdlib_modules(
+            &cas,
+            &existing_stdlib,
+            &[(None, parent_ref_export.clone()), (None, parent_ref_export.clone())],
+            &mut mdl_freeride,
+        )
+        .expect_err("free-riding on ParentLib must be rejected when charged size breaks MDL");
+        assert!(err_free.contains("ParentLib(400)"), "got: {err_free}");
+
+        // 2c. When strict compression STILL holds after charging `ParentLib` ONCE (not twice!),
+        //     after_total increases by 400 (once) and succeeds!
+        let mut mdl_still_compresses = MdlReport {
+            lib_name: "GoodExt".to_string(),
+            lib_size: 20,
+            before_total: 900,
+            after_total: 200,
+            saved_units: 700,
+            spec_count: 2,
+        };
+        let charged = charge_unpaid_parent_stdlib_modules(
+            &cas,
+            &existing_stdlib,
+            &[(None, parent_ref_export.clone()), (None, parent_ref_export.clone())],
+            &mut mdl_still_compresses,
+        )
+        .expect("charging ParentLib once should still compress 900 -> 600");
+        assert_eq!(charged, vec![("ParentLib".to_string(), 400)]);
+        assert_eq!(mdl_still_compresses.after_total, 600);
+        assert_eq!(mdl_still_compresses.saved_units, 300);
+
+        // 2d. When baseline ALREADY recorded `parent_rcpt_id`, ParentLib is NOT double-charged!
+        let mut mdl_already_paid = MdlReport {
+            lib_name: "GoodExt2".to_string(),
+            lib_size: 20,
+            before_total: 500,
+            after_total: 200,
+            saved_units: 300,
+            spec_count: 2,
+        };
+        let charged_none = charge_unpaid_parent_stdlib_modules(
+            &cas,
+            &existing_stdlib,
+            &[
+                (Some(parent_rcpt_id), parent_ref_export.clone()),
+                (Some(parent_rcpt_id), parent_ref_export),
+            ],
+            &mut mdl_already_paid,
+        )
+        .expect("parent already recorded in baseline stdlib_digest must not be double-charged");
+        assert!(charged_none.is_empty());
+        assert_eq!(mdl_already_paid.after_total, 200);
+
+        // 3. HIGH #5: `--composition-style` consistency & `Modular` relocatable symbol verification!
+        let comp_path = repo.join("comp_style.wrela");
+        fs::write(
+            &comp_path,
+            "machine cs_a {\n  state durable x : U64 = 0\n  on ping(v : U64) -> Result<U64, Reject> {\n    next x = v\n    reply ok(x)\n  }\n}\ncompose comp_style {\n  use a : cs_a\n  expose on ping(v : U64) -> a.ping(v)\n  budget steps <= 128\n}\n",
+        )
+        .unwrap();
+        let (_, comp_checked) = load_and_check_spec(&comp_path, &repo).unwrap();
+
+        // Pure & Machine allow ONLY Standalone; Compose defaults to Fused and rejects Standalone.
+        assert_eq!(
+            resolve_composition_style(&rl_checked.lowered, None).unwrap(),
+            CompositionStyle::Standalone
+        );
+        assert!(resolve_composition_style(&rl_checked.lowered, Some(CompositionStyle::Modular)).is_err());
+        assert!(resolve_composition_style(&rl_checked.lowered, Some(CompositionStyle::Fused)).is_err());
+        assert_eq!(
+            resolve_composition_style(&comp_checked.lowered, None).unwrap(),
+            CompositionStyle::Fused
+        );
+        assert_eq!(
+            resolve_composition_style(&comp_checked.lowered, Some(CompositionStyle::Modular)).unwrap(),
+            CompositionStyle::Modular
+        );
+        assert_eq!(
+            resolve_composition_style(&comp_checked.lowered, Some(CompositionStyle::Fused)).unwrap(),
+            CompositionStyle::Fused
+        );
+        assert!(
+            resolve_composition_style(&comp_checked.lowered, Some(CompositionStyle::Standalone))
+                .unwrap_err()
+                .contains("standalone")
+        );
+
+        // `verify_modular_composition_export` rejects exports without relocatable symbols and accepts valid ones!
+        let plain_export = b"{\"in\":1,\"str\":{\"pre\":0,\"str\":\"Wrela\"}}\n";
+        assert!(
+            verify_modular_composition_export(plain_export)
+                .unwrap_err()
+                .contains("RelocatableContract")
+        );
+        for sym in ["RelocatableContract", "relocatable_call_lemma", "relocatable_call_lemma_getReg"] {
+            let modular_export = format!(
+                "{{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"Wrela\"}}}}\n\
+                 {{\"in\":2,\"str\":{{\"pre\":1,\"str\":\"Constitution\"}}}}\n\
+                 {{\"in\":3,\"str\":{{\"pre\":2,\"str\":\"{sym}\"}}}}\n\
+                 {{\"const\":{{\"levels\":[],\"name\":3}}}}\n"
+            );
+            verify_modular_composition_export(modular_export.as_bytes())
+                .unwrap_or_else(|e| panic!("symbol {sym} must satisfy modular verification: {e}"));
+        }
+
+        // End-to-end CLI check on Compose spec with a K1 checker returning 0:
+        //   - rejects `--composition-style standalone`
+        //   - defaults to `Fused` when omitted
+        //   - accepts `--composition-style modular`
+        let k1_ok_words = [0x0000_0513u32, 0x0000_8067u32]; // addi a0, x0, 0; ret
+        let k1_ok_bytes = encode_program_bytes(&k1_ok_words);
+        let k1_ok_dig = sha256(&k1_ok_bytes);
+        let k1_rcpt = AdmissionReceipt::new(
+            ReceiptBody {
+                schema_version: 2,
+                kind: ReceiptKind::CheckerAdmission,
+                behavior_id: None,
+                deploy_id: None,
+                kernel_id: kid,
+                checker_mode: "root".to_string(),
+                sandboxed: true,
+                spec_digest: None,
+                bin_digest: k1_ok_dig,
+                challenge_export_digest: None,
+                proof_export_digest: None,
+                solution_source_digest: None,
+                stdlib_digest: None,
+                cost_bound: CostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
+                min_n: 1,
+                representative_n: 1,
+                representative_cost: CostVec { alu: 2, mem: 0, branch: 1, mul_div: 0 },
+                code_bytes: k1_ok_bytes.len() as u64,
+                composition_style: CompositionStyle::Standalone,
+                niche: classify_rv64_niche(&k1_ok_words, false, CompositionStyle::Standalone),
+                kernels_ok: 6,
+                kernels_total: 6,
+                kernel_names: six_kernels,
+            },
+            ReceiptTelemetry::now(1),
+        );
+        cas.admit_verified_checker(&k1_rcpt, &[k1_ok_bytes.as_slice()])
+            .unwrap();
+        let cand_bin = repo.join("comp_cand.bin");
+        fs::write(&cand_bin, &k1_ok_bytes).unwrap();
+
+        let err_comp_standalone = run_cli_args(&[
+            "admit",
+            "--spec",
+            comp_path.to_str().unwrap(),
+            "--bin",
+            cand_bin.to_str().unwrap(),
+            "--cost",
+            "0,2,0,0,0,1,0,0",
+            "--composition-style",
+            "standalone",
+            "--checker",
+            &k1_ok_dig.to_hex(),
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            repo.to_str().unwrap(),
+        ])
+        .expect_err("compose spec MUST reject --composition-style standalone");
+        assert!(err_comp_standalone.contains("standalone"), "got: {err_comp_standalone}");
+
+        // Omitting `--composition-style` on compose spec defaults to `Fused`!
+        run_cli_args(&[
+            "admit",
+            "--spec",
+            comp_path.to_str().unwrap(),
+            "--bin",
+            cand_bin.to_str().unwrap(),
+            "--cost",
+            "0,2,0,0,0,1,0,0",
+            "--checker",
+            &k1_ok_dig.to_hex(),
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            repo.to_str().unwrap(),
+        ])
+        .expect("compose spec with default style must admit as Fused");
+        let resolved_comp = cas
+            .resolve_verified_app_binary(comp_checked.behavior_id, None, kid)
+            .unwrap();
+        assert_eq!(resolved_comp.receipt.body.composition_style, CompositionStyle::Fused);
+
+        // Explicit `--composition-style modular` on compose spec succeeds and records Modular niche!
+        run_cli_args(&[
+            "admit",
+            "--spec",
+            comp_path.to_str().unwrap(),
+            "--bin",
+            cand_bin.to_str().unwrap(),
+            "--cost",
+            "0,2,0,0,0,1,0,0",
+            "--composition-style",
+            "modular",
+            "--checker",
+            &k1_ok_dig.to_hex(),
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            repo.to_str().unwrap(),
+        ])
+        .expect("compose spec with --composition-style modular must admit cleanly");
+        let (_, comp_arch) = cas.read_archive(comp_checked.behavior_id).unwrap().unwrap();
+        assert_eq!(
+            comp_arch.cells.len(),
+            2,
+            "Fused and Modular compose admissions must occupy distinct MAP-Elites cells"
         );
 
         let _ = fs::remove_dir_all(&repo);

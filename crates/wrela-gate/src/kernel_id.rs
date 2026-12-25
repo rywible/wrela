@@ -6,7 +6,7 @@ use std::str::FromStr;
 use wrela_spec::{Digest, DigestParseError, Hasher, sha256};
 
 /// Domain separator for the Wrela trusted computing base identity digest.
-pub const KERNEL_ID_DOMAIN: &str = "wrela.kernel_id.v1";
+pub const KERNEL_ID_DOMAIN: &str = "wrela.kernel_id.v2";
 
 /// Fixed audited Git TCB files outside dynamically walked Lean/Rust trees (relative to repository root).
 pub const FIXED_TCB_FILES: &[&str] = &[
@@ -23,15 +23,20 @@ pub const FIXED_TCB_FILES: &[&str] = &[
 ];
 
 /// Relative paths explicitly excluded from `kernel_id`: tuning anti-goodharting
-/// promotion policy (`policy.rs`), held-out eval generation (`procgen.rs`), or the
-/// offline ISA differential test runner (`Wrela/Isa/DiffRunner.lean`) must
-/// never invalidate verified proofs or alter `kernel_id`.
+/// promotion policy (`policy.rs`), held-out eval generation (`procgen.rs`),
+/// deterministic simulation testing (`dst.rs`), or the offline ISA differential
+/// test runner (`Wrela/Isa/DiffRunner.lean`) must never invalidate verified proofs
+/// or alter `kernel_id`. Note: `crates/wrela-gate/src/serve.rs` IS included in
+/// `kernel_id` because it is the audited host runtime enforcing `durable_on_ack`
+/// and capability allowlists.
 pub const EXCLUDED_POLICY_PATH: &str = "crates/wrela-gate/src/policy.rs";
 pub const EXCLUDED_PROCGEN_PATH: &str = "crates/wrela-gate/src/procgen.rs";
+pub const EXCLUDED_DST_PATH: &str = "crates/wrela-gate/src/dst.rs";
 pub const EXCLUDED_DIFF_RUNNER_PATH: &str = "Wrela/Isa/DiffRunner.lean";
 pub const EXCLUDED_NON_TCB_PATHS: &[&str] = &[
     EXCLUDED_POLICY_PATH,
     EXCLUDED_PROCGEN_PATH,
+    EXCLUDED_DST_PATH,
     EXCLUDED_DIFF_RUNNER_PATH,
 ];
 
@@ -128,7 +133,8 @@ impl std::error::Error for KernelIdError {}
 /// - `wrela/GRAMMAR.md`, `wrela/defaults.wrela`
 /// - All `.lean` files in `Wrela/` EXCEPT `Wrela/Isa/DiffRunner.lean`
 /// - All `.rs` files in `crates/wrela-spec/src/`
-/// - All `.rs` files in `crates/wrela-gate/src/` EXCEPT `policy.rs` and `procgen.rs`
+/// - All `.rs` files in `crates/wrela-gate/src/` EXCEPT `policy.rs`, `procgen.rs`, and `dst.rs`
+///   (`serve.rs` is INCLUDED as part of the audited host TCB)
 pub fn compute_kernel_identity(repo_root: &Path) -> Result<KernelIdentity, KernelIdError> {
     let mut rel_paths: Vec<String> = FIXED_TCB_FILES.iter().map(|s| (*s).to_string()).collect();
 
@@ -285,6 +291,8 @@ mod tests {
             ("crates/wrela-gate/src/cas.rs", "pub struct C;\n"),
             ("crates/wrela-gate/src/elf.rs", "pub struct E;\n"),
             ("crates/wrela-gate/src/comparator.rs", "pub struct B;\n"),
+            ("crates/wrela-gate/src/serve.rs", "pub struct S;\n"),
+            ("crates/wrela-gate/src/dst.rs", "pub fn dst_v1() {}\n"),
             ("crates/wrela-gate/src/policy.rs", "pub fn policy_v1() {}\n"),
             ("crates/wrela-gate/src/procgen.rs", "pub fn procgen_v1() {}\n"),
         ];
@@ -312,6 +320,16 @@ mod tests {
             "procgen.rs must be excluded from TCB file list"
         );
         assert!(
+            !id1.files.iter().any(|f| f.rel_path == EXCLUDED_DST_PATH),
+            "dst.rs must be excluded from TCB file list"
+        );
+        assert!(
+            id1.files
+                .iter()
+                .any(|f| f.rel_path == "crates/wrela-gate/src/serve.rs"),
+            "serve.rs MUST be included in TCB file list"
+        );
+        assert!(
             id1.files
                 .iter()
                 .any(|f| f.rel_path == "crates/wrela-gate/src/comparator.rs")
@@ -319,7 +337,7 @@ mod tests {
         assert!(id1.files.iter().any(|f| f.rel_path == "lean-toolchain"));
         assert!(id1.files.iter().any(|f| f.rel_path == "Cargo.toml"));
 
-        // Editing policy.rs and procgen.rs MUST NOT change kernel_id.
+        // Editing policy.rs, procgen.rs, and dst.rs MUST NOT change kernel_id.
         fs::write(
             repo.join(EXCLUDED_POLICY_PATH),
             "pub fn policy_v2_completely_rewritten() { let _ = 42; }\n",
@@ -330,11 +348,29 @@ mod tests {
             "pub fn procgen_v2_rewritten() { let _ = 99; }\n",
         )
         .unwrap();
+        fs::write(
+            repo.join(EXCLUDED_DST_PATH),
+            "pub fn dst_v2_rewritten() { let _ = 123; }\n",
+        )
+        .unwrap();
         let id_after_non_tcb = compute_kernel_identity(&repo).unwrap();
         assert_eq!(
             id1.kernel_id, id_after_non_tcb.kernel_id,
-            "editing policy.rs or procgen.rs must not alter kernel_id"
+            "editing policy.rs, procgen.rs, or dst.rs must not alter kernel_id"
         );
+
+        // Editing serve.rs MUST change kernel_id (audited host runtime).
+        fs::write(
+            repo.join("crates/wrela-gate/src/serve.rs"),
+            "pub struct S2;\n",
+        )
+        .unwrap();
+        let id_after_serve = compute_kernel_identity(&repo).unwrap();
+        assert_ne!(
+            id1.kernel_id, id_after_serve.kernel_id,
+            "editing serve.rs must alter kernel_id"
+        );
+        fs::write(repo.join("crates/wrela-gate/src/serve.rs"), "pub struct S;\n").unwrap();
 
         // Editing lean-toolchain MUST change kernel_id.
         fs::write(repo.join("lean-toolchain"), "leanprover/lean4:v4.99.0\n").unwrap();
@@ -443,6 +479,12 @@ mod tests {
                 "missing dynamically walked Lean TCB file {lean_tcb}"
             );
         }
+        assert!(
+            id.files
+                .iter()
+                .any(|f| f.rel_path == "crates/wrela-gate/src/serve.rs"),
+            "missing audited host runtime crates/wrela-gate/src/serve.rs in TCB"
+        );
         for &excluded in EXCLUDED_NON_TCB_PATHS {
             assert!(
                 !id.files.iter().any(|f| f.rel_path == excluded),

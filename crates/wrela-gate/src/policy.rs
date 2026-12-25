@@ -6,8 +6,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::str::FromStr;
 
-use wrela_spec::{BehaviorId, CostVec, Digest};
+use wrela_spec::{BehaviorId, CostBound, CostVec, Digest};
 
 use crate::json::JsonValue;
 
@@ -25,6 +26,7 @@ pub enum DominanceVerdict {
 /// Returns `Dominates` iff `new <= old` on every axis of `(alu, mem, branch, mul_div)`
 /// and strictly `<` on at least one axis. Trading cheaper ALU for higher `mul_div`,
 /// `mem`, or `branch` returns `Incomparable` and is never promoted.
+#[cfg(test)]
 pub const fn compare_runtime_cost(new: CostVec, old: CostVec) -> DominanceVerdict {
     if new.alu == old.alu
         && new.mem == old.mem
@@ -41,103 +43,168 @@ pub const fn compare_runtime_cost(new: CostVec, old: CostVec) -> DominanceVerdic
     }
 }
 
-/// Compares two candidates across all 5 monotone axes `(alu, mem, branch, mul_div, code_bytes)`.
-pub const fn compare_5d_cost(
-    new: CostVec,
-    new_bytes: usize,
-    old: CostVec,
-    old_bytes: usize,
+/// Compares two unified `CostBound`s over `[min_n..=max_n]` with representative point `rep_n`
+/// using exact `u128` evaluation via `wrela_spec::CostBound::dominates_range_with_rep`.
+pub fn compare_cost_bound_range_with_rep(
+    new: &CostBound,
+    old: &CostBound,
+    min_n: u64,
+    max_n: u64,
+    rep_n: u64,
 ) -> DominanceVerdict {
-    let new_b = new_bytes as u64;
-    let old_b = old_bytes as u64;
-    if new.alu == old.alu
-        && new.mem == old.mem
-        && new.branch == old.branch
-        && new.mul_div == old.mul_div
-        && new_b == old_b
-    {
-        return DominanceVerdict::Equal;
+    if min_n > max_n {
+        return DominanceVerdict::Incomparable;
     }
-    let new_le_old = new.alu <= old.alu
-        && new.mem <= old.mem
-        && new.branch <= old.branch
-        && new.mul_div <= old.mul_div
-        && new_b <= old_b;
-    if new_le_old {
+    if new.dominates_range_with_rep(min_n, max_n, rep_n, old) {
         return DominanceVerdict::Dominates;
     }
-    let old_le_new = old.alu <= new.alu
-        && old.mem <= new.mem
-        && old.branch <= new.branch
-        && old.mul_div <= new.mul_div
-        && old_b <= new_b;
-    if old_le_new {
+    if old.dominates_range_with_rep(min_n, max_n, rep_n, new) {
         return DominanceVerdict::Dominated;
     }
-    DominanceVerdict::Incomparable
+    let all_eq = (min_n..=max_n).all(|n| {
+        new.alu.eval_u128(n) == old.alu.eval_u128(n)
+            && new.mem.eval_u128(n) == old.mem.eval_u128(n)
+            && new.branch.eval_u128(n) == old.branch.eval_u128(n)
+            && new.mul_div.eval_u128(n) == old.mul_div.eval_u128(n)
+    });
+    if all_eq {
+        DominanceVerdict::Equal
+    } else {
+        DominanceVerdict::Incomparable
+    }
 }
 
-/// Compares two candidates across all 5 monotone axes at BOTH `min_n` and `max_n`
-/// `(min_n_cost, max_n_cost, code_bytes)` — universal dominance over `[min_n, max_n]`
-/// for affine cost bounds.
-pub const fn compare_5d_range_cost(
-    new_min: CostVec,
-    new_max: CostVec,
+const fn cost_bound_le_at_u128(a: &CostBound, b: &CostBound, n: u64) -> bool {
+    a.alu.eval_u128(n) <= b.alu.eval_u128(n)
+        && a.mem.eval_u128(n) <= b.mem.eval_u128(n)
+        && a.branch.eval_u128(n) <= b.branch.eval_u128(n)
+        && a.mul_div.eval_u128(n) <= b.mul_div.eval_u128(n)
+}
+
+/// Compares two unified `CostBound`s plus `code_bytes` across all 5 monotone axes over every
+/// `n in min_n..=max_n` using exact `u128` evaluation (catches small-`n` and interior
+/// rational/logarithmic/quadratic crossings).
+///
+/// 5D dominance requires `<=` across ALL `n in min_n..=max_n` (and `new_bytes <= old_bytes`)
+/// plus strict `<` on at least one of the 5 axes at `rep_n` (consistent with
+/// `compare_cost_bound_range_with_rep`).
+pub fn compare_5d_cost_bound_range(
+    new: &CostBound,
     new_bytes: usize,
-    old_min: CostVec,
-    old_max: CostVec,
+    old: &CostBound,
     old_bytes: usize,
+    min_n: u64,
+    max_n: u64,
+    rep_n: u64,
 ) -> DominanceVerdict {
-    let new_b = new_bytes as u64;
-    let old_b = old_bytes as u64;
-    let eq = new_min.alu == old_min.alu
-        && new_min.mem == old_min.mem
-        && new_min.branch == old_min.branch
-        && new_min.mul_div == old_min.mul_div
-        && new_max.alu == old_max.alu
-        && new_max.mem == old_max.mem
-        && new_max.branch == old_max.branch
-        && new_max.mul_div == old_max.mul_div
-        && new_b == old_b;
-    if eq {
-        return DominanceVerdict::Equal;
+    if min_n > max_n {
+        return DominanceVerdict::Incomparable;
     }
-    let new_le_old = new_min.alu <= old_min.alu
-        && new_min.mem <= old_min.mem
-        && new_min.branch <= old_min.branch
-        && new_min.mul_div <= old_min.mul_div
-        && new_max.alu <= old_max.alu
-        && new_max.mem <= old_max.mem
-        && new_max.branch <= old_max.branch
-        && new_max.mul_div <= old_max.mul_div
-        && new_b <= old_b;
-    if new_le_old {
-        return DominanceVerdict::Dominates;
+    let mut new_le_old = new_bytes <= old_bytes;
+    let mut old_le_new = old_bytes <= new_bytes;
+    for n in min_n..=max_n {
+        let (na, nm, nb, nmd) = (
+            new.alu.eval_u128(n),
+            new.mem.eval_u128(n),
+            new.branch.eval_u128(n),
+            new.mul_div.eval_u128(n),
+        );
+        let (oa, om, ob, omd) = (
+            old.alu.eval_u128(n),
+            old.mem.eval_u128(n),
+            old.branch.eval_u128(n),
+            old.mul_div.eval_u128(n),
+        );
+        if na > oa || nm > om || nb > ob || nmd > omd {
+            new_le_old = false;
+        }
+        if oa > na || om > nm || ob > nb || omd > nmd {
+            old_le_new = false;
+        }
+        if !new_le_old && !old_le_new {
+            return DominanceVerdict::Incomparable;
+        }
     }
-    let old_le_new = old_min.alu <= new_min.alu
-        && old_min.mem <= new_min.mem
-        && old_min.branch <= new_min.branch
-        && old_min.mul_div <= new_min.mul_div
-        && old_max.alu <= new_max.alu
-        && old_max.mem <= new_max.mem
-        && old_max.branch <= new_max.branch
-        && old_max.mul_div <= new_max.mul_div
-        && old_b <= new_b;
-    if old_le_new {
-        return DominanceVerdict::Dominated;
+    if new_le_old && old_le_new {
+        DominanceVerdict::Equal
+    } else if new_le_old {
+        let strict_at_rep = new.dominates_at(rep_n, old)
+            || (cost_bound_le_at_u128(new, old, rep_n) && new_bytes < old_bytes);
+        if strict_at_rep {
+            DominanceVerdict::Dominates
+        } else {
+            DominanceVerdict::Incomparable
+        }
+    } else if old_le_new {
+        let strict_at_rep = old.dominates_at(rep_n, new)
+            || (cost_bound_le_at_u128(old, new, rep_n) && old_bytes < new_bytes);
+        if strict_at_rep {
+            DominanceVerdict::Dominated
+        } else {
+            DominanceVerdict::Incomparable
+        }
+    } else {
+        DominanceVerdict::Incomparable
     }
-    DominanceVerdict::Incomparable
 }
 
-/// Verified candidate metrics used for 5-axis Pareto frontier and MAP-Elites ranking.
+/// Verified candidate metrics persisted in MAP-Elites cells and 5-axis Pareto frontier,
+/// carrying full `[min_n..=max_n]` `CostBound` metadata for exact `u128` dominance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CandidateMetrics {
     pub receipt_id: Digest,
     pub cost: CostVec,
+    pub cost_bound: CostBound,
+    pub min_n: u64,
+    pub max_n: u64,
     pub code_bytes: usize,
 }
 
+/// Alias emphasizing full-range `[min_n..=max_n]` archive entry persistence.
+#[allow(dead_code)]
+pub type ArchiveEntry = CandidateMetrics;
+
 impl CandidateMetrics {
+    #[cfg(test)]
+    pub fn from_cost_bound(
+        receipt_id: Digest,
+        cost_bound: CostBound,
+        min_n: u64,
+        max_n: u64,
+        code_bytes: usize,
+    ) -> Self {
+        Self {
+            receipt_id,
+            cost: cost_bound.eval(max_n),
+            cost_bound,
+            min_n,
+            max_n,
+            code_bytes,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn from_constant_cost(receipt_id: Digest, cost: CostVec, code_bytes: usize) -> Self {
+        let cost_bound = CostBound::from_linear(
+            0,
+            cost.alu,
+            0,
+            cost.mem,
+            0,
+            cost.branch,
+            0,
+            cost.mul_div,
+        );
+        Self {
+            receipt_id,
+            cost,
+            cost_bound,
+            min_n: 1,
+            max_n: 1,
+            code_bytes,
+        }
+    }
+
     pub fn to_json(&self) -> JsonValue {
         JsonValue::object(vec![
             ("receipt_id", JsonValue::Str(self.receipt_id.to_hex())),
@@ -145,6 +212,9 @@ impl CandidateMetrics {
             ("mem", JsonValue::Uint(self.cost.mem)),
             ("branch", JsonValue::Uint(self.cost.branch)),
             ("mul_div", JsonValue::Uint(self.cost.mul_div)),
+            ("cost_bound_csv", JsonValue::Str(self.cost_bound.to_csv())),
+            ("min_n", JsonValue::Uint(self.min_n)),
+            ("max_n", JsonValue::Uint(self.max_n)),
             ("code_bytes", JsonValue::Uint(self.code_bytes as u64)),
         ])
     }
@@ -158,46 +228,105 @@ impl CandidateMetrics {
             branch: val.req_u64("branch")?,
             mul_div: val.req_u64("mul_div")?,
         };
+        let cost_bound = match val.get("cost_bound_csv") {
+            Some(v) => {
+                let s = v
+                    .as_str()
+                    .ok_or_else(|| "field 'cost_bound_csv' must be a string".to_string())?;
+                CostBound::parse(s)
+                    .map_err(|e| format!("invalid candidate cost_bound_csv: {e}"))?
+            }
+            None => CostBound::from_linear(
+                0,
+                cost.alu,
+                0,
+                cost.mem,
+                0,
+                cost.branch,
+                0,
+                cost.mul_div,
+            ),
+        };
+        let min_n = match val.get("min_n") {
+            Some(v) => v
+                .as_u64()
+                .ok_or_else(|| "field 'min_n' must be a u64".to_string())?,
+            None => 1,
+        };
+        let max_n = match val.get("max_n") {
+            Some(v) => v
+                .as_u64()
+                .ok_or_else(|| "field 'max_n' must be a u64".to_string())?,
+            None => min_n,
+        };
+        if min_n > max_n {
+            return Err(format!(
+                "invalid archive entry range: min_n ({min_n}) > max_n ({max_n})"
+            ));
+        }
         let code_bytes = usize::try_from(val.req_u64("code_bytes")?)
             .map_err(|_| "code_bytes overflows usize".to_string())?;
         Ok(Self {
             receipt_id,
             cost,
+            cost_bound,
+            min_n,
+            max_n,
             code_bytes,
         })
     }
 }
 
-/// Computes the 5-axis Pareto frontier (`alu`, `mem`, `branch`, `mul_div`, `code_bytes`),
-/// deduplicating identical 5D metric tuples so equal-cost receipts do not accumulate.
+/// Computes the 5-axis Pareto frontier (`alu`, `mem`, `branch`, `mul_div`, `code_bytes`) using
+/// full `[min_n..=max_n]` exact `u128` `CostBound` dominance, deduplicating equal 5D bounds so
+/// equal-cost receipts do not accumulate.
 ///
 /// Returns the canonically sorted receipt digests of all candidates that are not strictly
-/// 5D-dominated by any other candidate in `candidates`.
+/// 5D-dominated over `[min_n..=max_n]` by any other candidate in `candidates`.
 pub fn pareto_frontier(candidates: &[CandidateMetrics]) -> Vec<Digest> {
     let mut unique: BTreeMap<Digest, &CandidateMetrics> = BTreeMap::new();
     for c in candidates {
         unique.entry(c.receipt_id).or_insert(c);
     }
     let list: Vec<&CandidateMetrics> = unique.values().copied().collect();
-    let mut by_metrics: BTreeMap<(u64, u64, u64, u64, usize), Digest> = BTreeMap::new();
+    let mut kept: Vec<&CandidateMetrics> = Vec::new();
     for (i, c) in list.iter().enumerate() {
         let is_dominated = list.iter().enumerate().any(|(j, other)| {
-            i != j
-                && compare_5d_cost(other.cost, other.code_bytes, c.cost, c.code_bytes)
-                    == DominanceVerdict::Dominates
+            if i == j {
+                return false;
+            }
+            let lo = other.min_n.min(c.min_n);
+            let hi = other.max_n.max(c.max_n);
+            compare_5d_cost_bound_range(
+                &other.cost_bound,
+                other.code_bytes,
+                &c.cost_bound,
+                c.code_bytes,
+                lo,
+                hi,
+                hi,
+            ) == DominanceVerdict::Dominates
         });
         if !is_dominated {
-            let key = (
-                c.cost.alu,
-                c.cost.mem,
-                c.cost.branch,
-                c.cost.mul_div,
-                c.code_bytes,
-            );
-            by_metrics.entry(key).or_insert(c.receipt_id);
+            let already_equal = kept.iter().any(|k| {
+                let lo = k.min_n.min(c.min_n);
+                let hi = k.max_n.max(c.max_n);
+                compare_5d_cost_bound_range(
+                    &k.cost_bound,
+                    k.code_bytes,
+                    &c.cost_bound,
+                    c.code_bytes,
+                    lo,
+                    hi,
+                    hi,
+                ) == DominanceVerdict::Equal
+            });
+            if !already_equal {
+                kept.push(c);
+            }
         }
     }
-    let mut frontier: Vec<Digest> = by_metrics.into_values().collect();
+    let mut frontier: Vec<Digest> = kept.into_iter().map(|c| c.receipt_id).collect();
     frontier.sort();
     frontier
 }
@@ -304,6 +433,49 @@ impl ReuseBucket {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum CompositionStyle {
+    #[default]
+    Standalone,
+    Modular,
+    Fused,
+}
+
+impl CompositionStyle {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Standalone => "standalone",
+            Self::Modular => "modular",
+            Self::Fused => "fused",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim() {
+            "standalone" => Ok(Self::Standalone),
+            "modular" => Ok(Self::Modular),
+            "fused" => Ok(Self::Fused),
+            other => Err(format!(
+                "unknown composition_style '{other}' (expected 'standalone', 'modular', or 'fused')"
+            )),
+        }
+    }
+}
+
+impl fmt::Display for CompositionStyle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for CompositionStyle {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
 /// Structural diversity niche key for MAP-Elites archiving.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NicheKey {
@@ -311,6 +483,7 @@ pub struct NicheKey {
     pub isa_profile: IsaProfile,
     pub size_bucket: SizeBucket,
     pub reuse_bucket: ReuseBucket,
+    pub composition_style: CompositionStyle,
 }
 
 impl NicheKey {
@@ -320,6 +493,10 @@ impl NicheKey {
             ("isa_profile", JsonValue::from(self.isa_profile.as_str())),
             ("size_bucket", JsonValue::from(self.size_bucket.as_str())),
             ("reuse_bucket", JsonValue::from(self.reuse_bucket.as_str())),
+            (
+                "composition_style",
+                JsonValue::from(self.composition_style.as_str()),
+            ),
         ])
     }
 
@@ -329,6 +506,7 @@ impl NicheKey {
             isa_profile: IsaProfile::parse(val.req_str("isa_profile")?)?,
             size_bucket: SizeBucket::parse(val.req_str("size_bucket")?)?,
             reuse_bucket: ReuseBucket::parse(val.req_str("reuse_bucket")?)?,
+            composition_style: CompositionStyle::parse(val.req_str("composition_style")?)?,
         })
     }
 }
@@ -337,11 +515,12 @@ impl fmt::Display for NicheKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{}/{}/{}/{}",
+            "{}/{}/{}/{}/{}",
             self.control_style.as_str(),
             self.isa_profile.as_str(),
             self.size_bucket.as_str(),
-            self.reuse_bucket.as_str()
+            self.reuse_bucket.as_str(),
+            self.composition_style.as_str()
         )
     }
 }
@@ -355,7 +534,11 @@ impl fmt::Display for NicheKey {
 ///   any other `JALR` (`0x67`) marks `Branching` (and follows fallthrough if `rd != x0`).
 /// - `IsaProfile::Rv64IM` is triggered ONLY by reachable M-extension instructions (ignoring dead
 ///   unreachable `MUL`/`DIV` instructions placed after `ret`).
-pub fn classify_rv64_niche(words: &[u32], uses_stdlib: bool) -> NicheKey {
+pub fn classify_rv64_niche(
+    words: &[u32],
+    uses_stdlib: bool,
+    composition_style: CompositionStyle,
+) -> NicheKey {
     const RET_INSN: u32 = 0x0000_8067;
 
     let mut visited = vec![false; words.len()];
@@ -459,6 +642,7 @@ pub fn classify_rv64_niche(words: &[u32], uses_stdlib: bool) -> NicheKey {
         } else {
             ReuseBucket::Standalone
         },
+        composition_style,
     }
 }
 
@@ -484,8 +668,9 @@ impl MapElitesArchive {
     }
 
     /// Inserts a verified candidate into its MAP-Elites niche cell (replacing only when
-    /// empty, strictly dominating on runtime `CostVec`, or equal runtime cost with smaller
-    /// `code_bytes`) and updates the 5-axis Pareto frontier.
+    /// empty, strictly dominating across the full `[min_n..=max_n]` exact `u128` `CostBound`
+    /// range, or equal `CostBound` across `[min_n..=max_n]` with smaller `code_bytes`) and
+    /// updates the full-range 5-axis Pareto frontier.
     pub fn record(
         &mut self,
         niche: NicheKey,
@@ -496,17 +681,27 @@ impl MapElitesArchive {
                 self.cells.insert(niche, candidate.clone());
                 ArchiveInsertOutcome::InsertedNewNiche
             }
-            Some(existing) => match compare_runtime_cost(candidate.cost, existing.cost) {
-                DominanceVerdict::Dominates => {
-                    self.cells.insert(niche, candidate.clone());
-                    ArchiveInsertOutcome::ReplacedDominated
+            Some(existing) => {
+                let lo = candidate.min_n.min(existing.min_n);
+                let hi = candidate.max_n.max(existing.max_n);
+                match compare_cost_bound_range_with_rep(
+                    &candidate.cost_bound,
+                    &existing.cost_bound,
+                    lo,
+                    hi,
+                    hi,
+                ) {
+                    DominanceVerdict::Dominates => {
+                        self.cells.insert(niche, candidate.clone());
+                        ArchiveInsertOutcome::ReplacedDominated
+                    }
+                    DominanceVerdict::Equal if candidate.code_bytes < existing.code_bytes => {
+                        self.cells.insert(niche, candidate.clone());
+                        ArchiveInsertOutcome::ReplacedSmallerCode
+                    }
+                    _ => ArchiveInsertOutcome::KeptExisting,
                 }
-                DominanceVerdict::Equal if candidate.code_bytes < existing.code_bytes => {
-                    self.cells.insert(niche, candidate.clone());
-                    ArchiveInsertOutcome::ReplacedSmallerCode
-                }
-                _ => ArchiveInsertOutcome::KeptExisting,
-            },
+            }
         };
 
         // Recompute 5-axis Pareto frontier over previous frontier + new candidate.
@@ -548,7 +743,7 @@ impl MapElitesArchive {
             .collect();
         let pareto_arr = self.pareto.iter().map(CandidateMetrics::to_json).collect();
         JsonValue::object(vec![
-            ("schema_version", JsonValue::Uint(1)),
+            ("schema_version", JsonValue::Uint(2)),
             ("kind", JsonValue::from("archive_snapshot")),
             ("cells", JsonValue::Array(cells_arr)),
             ("pareto", JsonValue::Array(pareto_arr)),
@@ -1565,26 +1760,26 @@ mod tests {
 
     #[test]
     fn pareto_frontier_5d_preserves_incomparable_and_drops_dominated() {
-        let c1 = CandidateMetrics {
-            receipt_id: sha256(b"c1"),
-            cost: CostVec { alu: 10, mem: 4, branch: 2, mul_div: 0 },
-            code_bytes: 32,
-        };
-        let c2 = CandidateMetrics {
-            receipt_id: sha256(b"c2"),
-            cost: CostVec { alu: 12, mem: 4, branch: 2, mul_div: 0 },
-            code_bytes: 40, // strictly dominated by c1 on both alu and code_bytes
-        };
-        let c3 = CandidateMetrics {
-            receipt_id: sha256(b"c3"),
-            cost: CostVec { alu: 8, mem: 4, branch: 2, mul_div: 0 },
-            code_bytes: 64, // faster alu than c1, larger code -> Pareto incomparable
-        };
-        let c4 = CandidateMetrics {
-            receipt_id: sha256(b"c4"),
-            cost: CostVec { alu: 10, mem: 3, branch: 2, mul_div: 0 },
-            code_bytes: 32, // strictly dominates c1 (fewer mem, same else)
-        };
+        let c1 = CandidateMetrics::from_constant_cost(
+            sha256(b"c1"),
+            CostVec { alu: 10, mem: 4, branch: 2, mul_div: 0 },
+            32,
+        );
+        let c2 = CandidateMetrics::from_constant_cost(
+            sha256(b"c2"),
+            CostVec { alu: 12, mem: 4, branch: 2, mul_div: 0 },
+            40, // strictly dominated by c1 on both alu and code_bytes
+        );
+        let c3 = CandidateMetrics::from_constant_cost(
+            sha256(b"c3"),
+            CostVec { alu: 8, mem: 4, branch: 2, mul_div: 0 },
+            64, // faster alu than c1, larger code -> Pareto incomparable
+        );
+        let c4 = CandidateMetrics::from_constant_cost(
+            sha256(b"c4"),
+            CostVec { alu: 10, mem: 3, branch: 2, mul_div: 0 },
+            32, // strictly dominates c1 (fewer mem, same else)
+        );
 
         let frontier = pareto_frontier(&[c1.clone(), c2.clone(), c3.clone(), c4.clone()]);
         assert_eq!(frontier.len(), 2);
@@ -1599,11 +1794,12 @@ mod tests {
         // Branchless RV64I tiny program: 2 instructions (8 bytes)
         let addi = 0x00100513u32; // addi a0, x0, 1
         let ret = 0x00008067u32;  // jalr x0, ra, 0
-        let n1 = classify_rv64_niche(&[addi, ret], false);
+        let n1 = classify_rv64_niche(&[addi, ret], false, CompositionStyle::Standalone);
         assert_eq!(n1.control_style, ControlStyle::Branchless);
         assert_eq!(n1.isa_profile, IsaProfile::Rv64I);
         assert_eq!(n1.size_bucket, SizeBucket::Tiny);
         assert_eq!(n1.reuse_bucket, ReuseBucket::Standalone);
+        assert_eq!(n1.composition_style, CompositionStyle::Standalone);
 
         // Branching RV64IM small program: 10 instructions (40 bytes) with BEQ (0x63) + MUL (op=0x33, f7=1)
         let beq = 0x00050463u32;
@@ -1611,35 +1807,42 @@ mod tests {
         let mut prog = vec![addi; 8];
         prog.push(beq);
         prog.push(mul);
-        let n2 = classify_rv64_niche(&prog, true);
+        let n2 = classify_rv64_niche(&prog, true, CompositionStyle::Modular);
         assert_eq!(n2.control_style, ControlStyle::Branching);
         assert_eq!(n2.isa_profile, IsaProfile::Rv64IM);
         assert_eq!(n2.size_bucket, SizeBucket::Small);
         assert_eq!(n2.reuse_bucket, ReuseBucket::StdlibBacked);
+        assert_eq!(n2.composition_style, CompositionStyle::Modular);
+
+        // Distinct CompositionStyle occupies its own MAP-Elites cell and round-trips JSON/Display.
+        let n_fused = classify_rv64_niche(&[addi, ret], false, CompositionStyle::Fused);
+        assert_ne!(n1, n_fused);
+        assert_eq!(n_fused.to_string(), "branchless/rv64i/tiny/standalone/fused");
+        assert_eq!(NicheKey::from_json(&n_fused.to_json()).unwrap(), n_fused);
+        assert_eq!("standalone".parse::<CompositionStyle>().unwrap(), CompositionStyle::Standalone);
+        assert_eq!("modular".parse::<CompositionStyle>().unwrap(), CompositionStyle::Modular);
+        assert_eq!("fused".parse::<CompositionStyle>().unwrap(), CompositionStyle::Fused);
+        assert!("bogus".parse::<CompositionStyle>().is_err());
 
         let mut archive = MapElitesArchive::new();
-        let e1 = CandidateMetrics {
-            receipt_id: sha256(b"e1"),
-            cost: CostVec { alu: 10, mem: 2, branch: 1, mul_div: 0 },
-            code_bytes: 16,
-        };
+        let e1 = CandidateMetrics::from_constant_cost(
+            sha256(b"e1"),
+            CostVec { alu: 10, mem: 2, branch: 1, mul_div: 0 },
+            16,
+        );
         assert_eq!(archive.record(n1, e1.clone()), ArchiveInsertOutcome::InsertedNewNiche);
 
         // Equal runtime cost, smaller code -> replaces in cell
-        let e2 = CandidateMetrics {
-            receipt_id: sha256(b"e2"),
-            cost: e1.cost,
-            code_bytes: 8,
-        };
+        let e2 = CandidateMetrics::from_constant_cost(sha256(b"e2"), e1.cost, 8);
         assert_eq!(archive.record(n1, e2.clone()), ArchiveInsertOutcome::ReplacedSmallerCode);
         assert_eq!(archive.cells[&n1].receipt_id, e2.receipt_id);
 
         // Incomparable runtime cost -> does not overwrite cell, but kept on Pareto frontier!
-        let e3 = CandidateMetrics {
-            receipt_id: sha256(b"e3"),
-            cost: CostVec { alu: 8, mem: 3, branch: 1, mul_div: 0 },
-            code_bytes: 12,
-        };
+        let e3 = CandidateMetrics::from_constant_cost(
+            sha256(b"e3"),
+            CostVec { alu: 8, mem: 3, branch: 1, mul_div: 0 },
+            12,
+        );
         assert_eq!(archive.record(n1, e3.clone()), ArchiveInsertOutcome::KeptExisting);
         assert_eq!(archive.cells[&n1].receipt_id, e2.receipt_id);
         assert!(archive.pareto.iter().any(|p| p.receipt_id == e3.receipt_id));
@@ -1955,41 +2158,37 @@ end JunkLib
         //    a) JALR loop (with zero 0x63 B-type branches) is classified as Branching.
         let auipc_t0_0 = 0x0000_0297u32; // auipc t0, 0
         let jalr_x0_t0 = 0x0002_8067u32; // jalr x0, t0, 0 (NOT ret!)
-        let n_jalr = classify_rv64_niche(&[auipc_t0_0, jalr_x0_t0], false);
+        let n_jalr = classify_rv64_niche(&[auipc_t0_0, jalr_x0_t0], false, CompositionStyle::Standalone);
         assert_eq!(n_jalr.control_style, ControlStyle::Branching);
         assert_eq!(n_jalr.isa_profile, IsaProfile::Rv64I);
 
         //    b) JAL loop is classified as Branching.
         let jal_self = 0x0000_006fu32; // jal x0, 0
-        let n_jal = classify_rv64_niche(&[jal_self], false);
+        let n_jal = classify_rv64_niche(&[jal_self], false, CompositionStyle::Standalone);
         assert_eq!(n_jal.control_style, ControlStyle::Branching);
 
         //    c) Dead unreachable MUL placed after `ret` (0x0000_8067) is ignored -> Rv64I + Branchless!
         let addi = 0x0010_0513u32;
         let ret = 0x0000_8067u32;
         let mul = (0x01 << 25) | 0x33;
-        let n_dead_mul = classify_rv64_niche(&[addi, ret, mul], false);
+        let n_dead_mul = classify_rv64_niche(&[addi, ret, mul], false, CompositionStyle::Standalone);
         assert_eq!(n_dead_mul.control_style, ControlStyle::Branchless);
         assert_eq!(n_dead_mul.isa_profile, IsaProfile::Rv64I);
 
         //    d) Reachable MUL via conditional branch IS classified as Branching + Rv64IM!
         let beq_plus8 = 0x0000_0463u32; // beq x0, x0, +8 -> jumps to word 2 (mul)
-        let n_live_mul = classify_rv64_niche(&[beq_plus8, ret, mul, ret], false);
+        let n_live_mul = classify_rv64_niche(&[beq_plus8, ret, mul, ret], false, CompositionStyle::Standalone);
         assert_eq!(n_live_mul.control_style, ControlStyle::Branching);
         assert_eq!(n_live_mul.isa_profile, IsaProfile::Rv64IM);
 
         // 3. 5D-metric Pareto deduplication prevents equal-cost duplicate receipts piling up.
         let mut archive = MapElitesArchive::new();
         let cost = CostVec { alu: 10, mem: 4, branch: 2, mul_div: 0 };
-        let niche = classify_rv64_niche(&[addi, ret], false);
+        let niche = classify_rv64_niche(&[addi, ret], false, CompositionStyle::Standalone);
         for i in 0u8..5 {
             archive.record(
                 niche,
-                CandidateMetrics {
-                    receipt_id: sha256(&[b'd', i]),
-                    cost,
-                    code_bytes: 32,
-                },
+                CandidateMetrics::from_constant_cost(sha256(&[b'd', i]), cost, 32),
             );
         }
         assert_eq!(
@@ -1998,20 +2197,127 @@ end JunkLib
             "identical 5D metric tuples must deduplicate to 1 Pareto entry"
         );
 
-        // 4. `compare_5d_range_cost` rejects n=1 regressions even when n=max improves!
-        let old_min = CostVec { alu: 5, mem: 1, branch: 3, mul_div: 0 };
-        let old_max = CostVec { alu: 5120, mem: 1024, branch: 3072, mul_div: 0 };
-        let reg_min = CostVec { alu: 16, mem: 1, branch: 2, mul_div: 0 }; // 3.2x ALU regression at n=1!
-        let reg_max = CostVec { alu: 3088, mem: 1024, branch: 2048, mul_div: 0 };
+        // 4. Unified CostBound dominance rejects n=1 regressions even when n=max improves,
+        //    and handles rational/logarithmic bounds via exact u128 `dominates_range_with_rep`!
+        let old_b = CostBound::from_linear(5, 0, 1, 0, 3, 0, 0, 0);
+        let reg_b = CostBound::from_linear(3, 13, 1, 0, 2, 0, 0, 0); // 3.2x ALU regression at n=1!
         assert_eq!(
-            compare_5d_range_cost(reg_min, reg_max, 56, old_min, old_max, 56),
+            compare_5d_cost_bound_range(&reg_b, 56, &old_b, 56, 1, 1024, 1024),
             DominanceVerdict::Incomparable
         );
-        let better_min = CostVec { alu: 4, mem: 1, branch: 2, mul_div: 0 };
-        let better_max = CostVec { alu: 3072, mem: 1024, branch: 2048, mul_div: 0 };
         assert_eq!(
-            compare_5d_range_cost(better_min, better_max, 56, old_min, old_max, 56),
+            compare_cost_bound_range_with_rep(&reg_b, &old_b, 1, 1024, 1024),
+            DominanceVerdict::Incomparable
+        );
+        let better_b = CostBound::parse("alu=3/2*n+0,mem=1*n+0,branch=2*n+0,mul_div=0").unwrap();
+        assert_eq!(
+            compare_5d_cost_bound_range(&better_b, 56, &old_b, 56, 1, 1024, 1024),
             DominanceVerdict::Dominates
         );
+        assert_eq!(
+            compare_cost_bound_range_with_rep(&better_b, &old_b, 1, 1024, 1024),
+            DominanceVerdict::Dominates
+        );
+
+        // Modular vs Fused coexist in distinct MAP-Elites cells without overwriting each other.
+        let n_mod = classify_rv64_niche(&[addi, ret], false, CompositionStyle::Modular);
+        let n_fus = classify_rv64_niche(&[addi, ret], false, CompositionStyle::Fused);
+        let mut comp_archive = MapElitesArchive::new();
+        assert_eq!(
+            comp_archive.record(
+                n_mod,
+                CandidateMetrics::from_constant_cost(
+                    sha256(b"mod"),
+                    CostVec { alu: 12, mem: 4, branch: 2, mul_div: 0 },
+                    64,
+                ),
+            ),
+            ArchiveInsertOutcome::InsertedNewNiche
+        );
+        assert_eq!(
+            comp_archive.record(
+                n_fus,
+                CandidateMetrics::from_constant_cost(
+                    sha256(b"fus"),
+                    CostVec { alu: 8, mem: 3, branch: 1, mul_div: 0 },
+                    96,
+                ),
+            ),
+            ArchiveInsertOutcome::InsertedNewNiche
+        );
+        assert_eq!(comp_archive.cells.len(), 2);
+        assert_eq!(comp_archive.pareto.len(), 2);
+    }
+
+    #[test]
+    fn audit_m8_5d_range_dominance_and_archive_n1_regression_blocking() {
+        // 1. compare_5d_cost_bound_range: `new <= old` everywhere across [1..=1024], strictly
+        //    smaller at n=1, EQUAL at rep_n=1024, and equal code_bytes -> Incomparable (not Dominates!).
+        let old_eq_rep = CostBound::from_linear(1, 1024, 1, 0, 1, 0, 0, 0); // alu(1)=1025, alu(1024)=2048
+        let new_eq_rep = CostBound::from_linear(2, 0, 1, 0, 1, 0, 0, 0); // alu(1)=2, alu(1024)=2048
+        assert_eq!(
+            compare_cost_bound_range_with_rep(&new_eq_rep, &old_eq_rep, 1, 1024, 1024),
+            DominanceVerdict::Incomparable
+        );
+        assert_eq!(
+            compare_5d_cost_bound_range(&new_eq_rep, 64, &old_eq_rep, 64, 1, 1024, 1024),
+            DominanceVerdict::Incomparable
+        );
+        assert_eq!(
+            compare_5d_cost_bound_range(&old_eq_rep, 64, &new_eq_rep, 64, 1, 1024, 1024),
+            DominanceVerdict::Incomparable
+        );
+        // With strictly smaller code_bytes, `new` DOES strictly dominate on axis 5!
+        assert_eq!(
+            compare_5d_cost_bound_range(&new_eq_rep, 60, &old_eq_rep, 64, 1, 1024, 1024),
+            DominanceVerdict::Dominates
+        );
+        assert_eq!(
+            compare_5d_cost_bound_range(&old_eq_rep, 64, &new_eq_rep, 60, 1, 1024, 1024),
+            DominanceVerdict::Dominated
+        );
+
+        // 2. MapElitesArchive full [min_n..=max_n] dominance blocks n=1 regression!
+        let addi = 0x0010_0513u32;
+        let ret = 0x0000_8067u32;
+        let niche = classify_rv64_niche(&[addi, ret], false, CompositionStyle::Standalone);
+        let base_bound = CostBound::from_linear(5, 0, 1, 0, 3, 0, 0, 0); // n=1: alu=5; n=1024: alu=5120
+        let reg_bound = CostBound::from_linear(3, 13, 1, 0, 2, 0, 0, 0); // n=1: alu=16 (>5!); n=1024: alu=3085
+        let dom_bound = CostBound::from_linear(3, 0, 1, 0, 2, 0, 0, 0); // dominates at EVERY n in 1..=1024
+
+        let base_entry = ArchiveEntry::from_cost_bound(sha256(b"base"), base_bound, 1, 1024, 56);
+        let reg_entry = ArchiveEntry::from_cost_bound(sha256(b"reg"), reg_bound, 1, 1024, 56);
+        let dom_entry = ArchiveEntry::from_cost_bound(sha256(b"dom"), dom_bound, 1, 1024, 56);
+
+        let mut archive = MapElitesArchive::new();
+        assert_eq!(
+            archive.record(niche, base_entry.clone()),
+            ArchiveInsertOutcome::InsertedNewNiche
+        );
+        // n=1 regression MUST NOT replace cell and MUST NOT evict baseline from Pareto frontier!
+        assert_eq!(
+            archive.record(niche, reg_entry.clone()),
+            ArchiveInsertOutcome::KeptExisting
+        );
+        assert_eq!(archive.cells[&niche].receipt_id, base_entry.receipt_id);
+        assert_eq!(archive.pareto.len(), 2);
+        assert!(archive.pareto.iter().any(|p| p.receipt_id == base_entry.receipt_id));
+        assert!(archive.pareto.iter().any(|p| p.receipt_id == reg_entry.receipt_id));
+
+        // JSON round-trip preserves full CostBound, min_n, and max_n!
+        let roundtrip = MapElitesArchive::from_json(&archive.to_json()).unwrap();
+        assert_eq!(roundtrip, archive);
+        assert_eq!(roundtrip.cells[&niche].cost_bound, base_bound);
+        assert_eq!(roundtrip.cells[&niche].min_n, 1);
+        assert_eq!(roundtrip.cells[&niche].max_n, 1024);
+
+        // Truly dominating bound across ALL n in 1..=1024 DOES replace cell and evicts BOTH others!
+        assert_eq!(
+            archive.record(niche, dom_entry.clone()),
+            ArchiveInsertOutcome::ReplacedDominated
+        );
+        assert_eq!(archive.cells[&niche].receipt_id, dom_entry.receipt_id);
+        assert_eq!(archive.pareto.len(), 1);
+        assert_eq!(archive.pareto[0].receipt_id, dom_entry.receipt_id);
     }
 }

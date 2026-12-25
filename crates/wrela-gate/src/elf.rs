@@ -10,13 +10,14 @@ use std::time::{Duration, Instant};
 
 use wrela_spec::MAX_PROGRAM_WORDS;
 
-/// Flat-memory RV64IM ABI constants matching `wrela/GRAMMAR.md`.
+/// Flat-memory RV64IM ABI constants matching `wrela/GRAMMAR.md` (v2).
 pub const ELF_HDR_VADDR: u64 = 0x3fff_f000;
 pub const ELF_HDR_SIZE: u64 = 0x0000_1000;
 pub const RAM_BASE: u64 = 0x4000_0000;
 pub const RAM_SIZE: u64 = 0x0001_0000;
 pub const IN_BASE: u64 = 0x4000_0000;
 pub const OUT_BASE: u64 = 0x4000_4000;
+pub const EFFECT_BASE: u64 = 0x4000_6000;
 pub const SCRATCH_BASE: u64 = 0x4000_8000;
 pub const INIT_SP: u64 = 0x4000_fff0;
 pub const RAM_END: u64 = 0x4001_0000;
@@ -29,9 +30,10 @@ pub const CODE_SEG_SIZE: u64 = 0x0000_2000;
 
 pub const MAX_INPUT_WORDS: usize = 1024;
 pub const MAX_OUTPUT_WORDS: usize = 1024;
+pub const MAX_EFFECTS: usize = 64;
 
 // Offsets inside the read-only (`PF_R`) ELF header page [0x3ffff000, 0x40000000), strictly below RAM_BASE.
-// Addressed from t0 = 0x40000000 using signed 12-bit offsets [-0x800, -0x7b8].
+// Addressed from t0 = 0x40000000 using signed 12-bit offsets [-0x800, -0x7a8].
 const INIT_TABLE_FILE_OFF: usize = 0x0800; // vaddr 0x3ffff800 == RAM_BASE - 0x800
 const INIT_RA_OFF: i32 = -0x800;
 const INIT_SP_OFF: i32 = -0x7f8;
@@ -42,35 +44,67 @@ const INIT_A3_OFF: i32 = -0x7d8;
 const INIT_A4_OFF: i32 = -0x7d0;
 const INIT_A5_OFF: i32 = -0x7c8;
 const INIT_A6_OFF: i32 = -0x7c0;
-const INIT_OUT_BYTES_OFF: i32 = -0x7b8;
-// Halt trampoline saves final (a0, a1) into writable RAM at IN_BASE (0x40000000..0x40000010),
-// which is unused after the candidate reaches HALT_ADDR and disjoint from OUT_BASE (0x40004000).
+const INIT_A7_OFF: i32 = -0x7b8;
+const INIT_OUT_BYTES_OFF: i32 = -0x7b0;
+const INIT_EFF_BYTES_OFF: i32 = -0x7a8;
+// Halt trampoline saves final (a0, a1, a2) into writable RAM at IN_BASE (0x40000000..0x40000018),
+// which is unused after the candidate reaches HALT_ADDR and disjoint from OUT_BASE (0x40004000)
+// and EFFECT_BASE (0x40006000).
 const RET_SAVE_A0_OFF: i32 = 0x0;
 const RET_SAVE_A1_OFF: i32 = 0x8;
+const RET_SAVE_A2_OFF: i32 = 0x10;
 
 const DEFAULT_QEMU_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_QEMU_OUTPUT_BYTES: u64 = 64 * 1024;
 
 static TMP_ELF_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Canonical 4-word outbound effect record read from `EFFECT_BASE` (`0x40006000`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectRecord {
+    pub tag: u64,
+    pub arg0: u64,
+    pub arg1: u64,
+    pub arg2: u64,
+}
 
 /// Execution ABI mode for wrapping raw verified RV64IM words in a static ELF64 image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ElfMode {
     Pure {
-        extra_arg: u64,
+        meta_args: [u64; 5],
+        out_words: usize,
+        out_is_array: bool,
     },
     Machine {
         cmd: u64,
         args: [u64; 3],
         out_words: usize,
+        max_effects: usize,
     },
 }
 
-/// Decoded output returned by executing a stateful machine binary on `qemu-riscv64`.
+/// Decoded output returned by executing a pure binary on `qemu-riscv64`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PureRunOutput {
+    pub scalar: u64,
+    pub out_words: Vec<u64>,
+}
+
+/// Decoded output returned by executing a stateful machine or composite binary on `qemu-riscv64`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachineRunOutput {
     pub status: u64,
     pub reply: u64,
     pub post_state: Vec<u64>,
+    pub effects: Vec<EffectRecord>,
+}
+
+/// Unified execution output returned by `run_verified_binary`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifiedRunOutput {
+    Pure(PureRunOutput),
+    Machine(MachineRunOutput),
 }
 
 /// Error returned when validating raw RV64IM binaries, building ELF64 images, or running QEMU.
@@ -82,6 +116,7 @@ pub enum ElfError {
     QemuFailed { exit_code: Option<i32>, stderr: String },
     QemuTimeout { timeout_ms: u64 },
     BadOutputLength { expected: usize, actual: usize },
+    EffectCountOverflow { returned: u64, max_effects: usize },
 }
 
 impl fmt::Display for ElfError {
@@ -107,6 +142,13 @@ impl fmt::Display for ElfError {
             Self::BadOutputLength { expected, actual } => write!(
                 f,
                 "qemu-riscv64 output length mismatch: expected {expected} bytes, got {actual}"
+            ),
+            Self::EffectCountOverflow {
+                returned,
+                max_effects,
+            } => write!(
+                f,
+                "binary returned effect_count ({returned}) exceeding max_effects ({max_effects})"
             ),
         }
     }
@@ -225,15 +267,15 @@ fn put_u64(buf: &mut [u8], off: usize, v: u64) {
     buf[off..off + 8].copy_from_slice(&v.to_le_bytes());
 }
 
-/// Builds a minimal static RV64IM ELF64 executable matching the exact Wrela flat-memory ABI.
+/// Builds a minimal static RV64IM ELF64 executable matching the exact Wrela v2 flat-memory ABI.
 ///
 /// Memory layout (3 `PT_LOAD` segments):
 /// - `PT_LOAD` 0 (`PF_R` read-only, offset `0x0000`, vaddr `0x3ffff000`, size `0x1000`):
 ///   ELF64 header + 3 phdrs + read-only ABI init register table (`0x3ffff800`).
-///   Any guest write to `0x3ffff000..0x40000000` (including `INIT_OUT_BYTES_OFF`) traps with SIGSEGV.
+///   Any guest write to `0x3ffff000..0x40000000` traps with SIGSEGV.
 /// - `PT_LOAD` 1 (`PF_R | PF_W`, offset `0x1000`, vaddr `0x40000000`, size `0x10000`):
-///   `IN_BASE` (`0x40000000..0x40004000`), `OUT_BASE` (`0x40004000..0x40008000`),
-///   `SCRATCH_BASE` (`0x40008000..0x40010000`).
+///   `IN_BASE` (`0x40000000..0x40004000`), `OUT_BASE` (`0x40004000..0x40006000`),
+///   `EFFECT_BASE` (`0x40006000..0x40008000`), `SCRATCH_BASE` (`0x40008000..0x40010000`).
 /// - `PT_LOAD` 2 (`PF_R | PF_X`, offset `0x11000`, vaddr `0x80000000`, size `0x2000`):
 ///   candidate RV64IM words verbatim at `CODE_BASE` (`0x80000000..0x80000ff0`),
 ///   `_start` (`0x80000ff0`), `HALT_ADDR` (`0x80001000`), bootstrap stub (`0x800010f0`).
@@ -267,19 +309,47 @@ pub fn build_static_elf64(
             ),
         });
     }
-    if let ElfMode::Machine { out_words, .. } = mode
-        && out_words > MAX_OUTPUT_WORDS
-    {
-        return Err(ElfError::InvalidInput {
-            message: format!(
-                "output word count {out_words} exceeds MAX_OUTPUT_WORDS ({MAX_OUTPUT_WORDS})"
-            ),
-        });
+    match mode {
+        ElfMode::Pure {
+            out_words,
+            out_is_array,
+            ..
+        } => {
+            if out_is_array && out_words > MAX_OUTPUT_WORDS {
+                return Err(ElfError::InvalidInput {
+                    message: format!(
+                        "pure output word count {out_words} exceeds MAX_OUTPUT_WORDS ({MAX_OUTPUT_WORDS})"
+                    ),
+                });
+            }
+        }
+        ElfMode::Machine {
+            out_words,
+            max_effects,
+            ..
+        } => {
+            if out_words > MAX_OUTPUT_WORDS {
+                return Err(ElfError::InvalidInput {
+                    message: format!(
+                        "output word count {out_words} exceeds MAX_OUTPUT_WORDS ({MAX_OUTPUT_WORDS})"
+                    ),
+                });
+            }
+            if max_effects > MAX_EFFECTS {
+                return Err(ElfError::InvalidInput {
+                    message: format!(
+                        "max_effects ({max_effects}) exceeds ABI limit MAX_EFFECTS ({MAX_EFFECTS})"
+                    ),
+                });
+            }
+        }
     }
 
     const {
         assert!(RAM_BASE - ELF_HDR_VADDR == ELF_HDR_SIZE);
         assert!(RAM_END - RAM_BASE == RAM_SIZE);
+        assert!(OUT_BASE < EFFECT_BASE && EFFECT_BASE < SCRATCH_BASE);
+        assert!(EFFECT_BASE + (MAX_EFFECTS as u64) * 32 <= SCRATCH_BASE);
         assert!(INIT_SP >= SCRATCH_BASE && INIT_SP < RAM_END);
     }
 
@@ -328,32 +398,56 @@ pub fn build_static_elf64(
     // -----------------------------------------------------------------------
     // Initial ABI register table at 0x3ffff800 (file offset 0x0800, read-only)
     // -----------------------------------------------------------------------
-    let (a2, a3, a4, a5, a6, out_bytes) = match mode {
-        ElfMode::Pure { extra_arg } => (extra_arg, 0, 0, 0, 0, 0u64),
+    let (a1, a2, a3, a4, a5, a6, a7, out_bytes, eff_bytes) = match mode {
+        ElfMode::Pure {
+            meta_args,
+            out_words,
+            out_is_array,
+        } => (
+            meta_args[0],
+            meta_args[1],
+            meta_args[2],
+            meta_args[3],
+            meta_args[4],
+            OUT_BASE,
+            0u64,
+            if out_is_array {
+                (out_words as u64) * 8
+            } else {
+                0u64
+            },
+            0u64,
+        ),
         ElfMode::Machine {
             cmd,
             args,
             out_words,
+            max_effects,
         } => (
+            input_words.len() as u64,
             cmd,
             args[0],
             args[1],
             args[2],
             OUT_BASE,
+            EFFECT_BASE,
             (out_words as u64) * 8,
+            (max_effects as u64) * 32,
         ),
     };
-    let init_regs: [u64; 10] = [
-        HALT_ADDR,               // x1 (ra)
-        INIT_SP,                 // x2 (sp)
-        IN_BASE,                 // x10 (a0)
-        input_words.len() as u64, // x11 (a1)
-        a2,                      // x12 (a2)
-        a3,                      // x13 (a3)
-        a4,                      // x14 (a4)
-        a5,                      // x15 (a5)
-        a6,                      // x16 (a6)
-        out_bytes,               // OUT_BASE byte count for machine halt dump
+    let init_regs: [u64; 12] = [
+        HALT_ADDR, // x1 (ra)
+        INIT_SP,   // x2 (sp)
+        IN_BASE,   // x10 (a0)
+        a1,        // x11 (a1)
+        a2,        // x12 (a2)
+        a3,        // x13 (a3)
+        a4,        // x14 (a4)
+        a5,        // x15 (a5)
+        a6,        // x16 (a6 = OUT_BASE)
+        a7,        // x17 (a7 = 0 for Pure, EFFECT_BASE for Machine)
+        out_bytes, // OUT_BASE byte count for halt dump
+        eff_bytes, // EFFECT_BASE byte count for machine halt dump
     ];
     for (idx, &val) in init_regs.iter().enumerate() {
         put_u64(&mut image, INIT_TABLE_FILE_OFF + idx * 8, val);
@@ -384,26 +478,46 @@ pub fn build_static_elf64(
     // -----------------------------------------------------------------------
     // Halt & stdout result trampoline at HALT_ADDR = 0x80001000
     // -----------------------------------------------------------------------
-    let mut halt_stub = Vec::with_capacity(20);
-    // t0 (x5) = 0x40000000 (RAM_BASE); save a0 (x10) and a1 (x11) into writable RAM at 0x40000000..0x40000010.
+    let mut halt_stub = Vec::with_capacity(32);
+    // t0 (x5) = 0x40000000 (RAM_BASE); save a0 (x10), a1 (x11), and a2 (x12) into writable RAM
+    // at 0x40000000..0x40000018.
     halt_stub.push(stub_lui(5, (RAM_BASE >> 12) as u32));
     halt_stub.push(stub_sd(5, 10, RET_SAVE_A0_OFF));
     halt_stub.push(stub_sd(5, 11, RET_SAVE_A1_OFF));
+    halt_stub.push(stub_sd(5, 12, RET_SAVE_A2_OFF));
 
     match mode {
-        ElfMode::Pure { .. } => {
-            // SYS_write(fd=1, buf=0x40000000, len=8)
+        ElfMode::Pure {
+            out_words,
+            out_is_array,
+            ..
+        } => {
+            // SYS_write(fd=1, buf=0x40000000, len=8) -> [a0]
             halt_stub.push(stub_addi(10, 0, 1));
             halt_stub.push(stub_addi(11, 5, RET_SAVE_A0_OFF));
             halt_stub.push(stub_addi(12, 0, 8));
             halt_stub.push(stub_addi(17, 0, 64));
             halt_stub.push(STUB_ECALL);
+
+            if out_is_array && out_words > 0 {
+                // Reload t0 = 0x40000000 defensively, then SYS_write(1, OUT_BASE, out_bytes)
+                halt_stub.push(stub_lui(5, (RAM_BASE >> 12) as u32));
+                halt_stub.push(stub_addi(10, 0, 1));
+                halt_stub.push(stub_lui(11, (OUT_BASE >> 12) as u32));
+                halt_stub.push(stub_ld(12, 5, INIT_OUT_BYTES_OFF));
+                halt_stub.push(stub_addi(17, 0, 64));
+                halt_stub.push(STUB_ECALL);
+            }
         }
-        ElfMode::Machine { out_words, .. } => {
-            // SYS_write(fd=1, buf=0x40000000, len=16) -> [a0, a1]
+        ElfMode::Machine {
+            out_words,
+            max_effects,
+            ..
+        } => {
+            // SYS_write(fd=1, buf=0x40000000, len=24) -> [a0=status, a1=reply, a2=effect_count]
             halt_stub.push(stub_addi(10, 0, 1));
             halt_stub.push(stub_addi(11, 5, RET_SAVE_A0_OFF));
-            halt_stub.push(stub_addi(12, 0, 16));
+            halt_stub.push(stub_addi(12, 0, 24));
             halt_stub.push(stub_addi(17, 0, 64));
             halt_stub.push(STUB_ECALL);
 
@@ -413,6 +527,16 @@ pub fn build_static_elf64(
                 halt_stub.push(stub_addi(10, 0, 1));
                 halt_stub.push(stub_lui(11, (OUT_BASE >> 12) as u32));
                 halt_stub.push(stub_ld(12, 5, INIT_OUT_BYTES_OFF));
+                halt_stub.push(stub_addi(17, 0, 64));
+                halt_stub.push(STUB_ECALL);
+            }
+
+            if max_effects > 0 {
+                // Reload t0 = 0x40000000 defensively, then SYS_write(1, EFFECT_BASE, eff_bytes)
+                halt_stub.push(stub_lui(5, (RAM_BASE >> 12) as u32));
+                halt_stub.push(stub_addi(10, 0, 1));
+                halt_stub.push(stub_lui(11, (EFFECT_BASE >> 12) as u32));
+                halt_stub.push(stub_ld(12, 5, INIT_EFF_BYTES_OFF));
                 halt_stub.push(stub_addi(17, 0, 64));
                 halt_stub.push(STUB_ECALL);
             }
@@ -432,13 +556,13 @@ pub fn build_static_elf64(
 
     // -----------------------------------------------------------------------
     // Bootstrap stub at BOOTSTRAP_ADDR = 0x800010f0
-    // Clears all non-ABI GPRs, loads ra/sp/a0..a6 from 0x3ffff800, jumps to CODE_BASE.
+    // Clears all non-ABI GPRs, loads ra/sp/a0..a7 from 0x3ffff800, jumps to CODE_BASE.
     // -----------------------------------------------------------------------
     let mut boot_stub = Vec::with_capacity(40);
     for reg in 3u32..=9u32 {
         boot_stub.push(stub_addi(reg, 0, 0));
     }
-    for reg in 17u32..=31u32 {
+    for reg in 18u32..=31u32 {
         boot_stub.push(stub_addi(reg, 0, 0));
     }
     boot_stub.push(stub_lui(5, (RAM_BASE >> 12) as u32));
@@ -451,6 +575,7 @@ pub fn build_static_elf64(
     boot_stub.push(stub_ld(14, 5, INIT_A4_OFF));
     boot_stub.push(stub_ld(15, 5, INIT_A5_OFF));
     boot_stub.push(stub_ld(16, 5, INIT_A6_OFF));
+    boot_stub.push(stub_ld(17, 5, INIT_A7_OFF));
     boot_stub.push(stub_addi(5, 0, 0)); // clear t0 so every non-ABI register is 0
 
     let cur_pc = BOOTSTRAP_ADDR + (boot_stub.len() as u64) * 4;
@@ -621,23 +746,25 @@ fn run_command_with_timeout(
             message: format!("failed to spawn '{}': {e}", Path::new(program).display()),
         })?;
 
-    let mut stdout_pipe = child.stdout.take().ok_or_else(|| ElfError::Io {
+    let stdout_pipe = child.stdout.take().ok_or_else(|| ElfError::Io {
         path: None,
         message: "missing child stdout pipe".to_string(),
     })?;
-    let mut stderr_pipe = child.stderr.take().ok_or_else(|| ElfError::Io {
+    let stderr_pipe = child.stderr.take().ok_or_else(|| ElfError::Io {
         path: None,
         message: "missing child stderr pipe".to_string(),
     })?;
 
     let out_handle = thread::spawn(move || {
         let mut buf = Vec::new();
-        let _ = stdout_pipe.read_to_end(&mut buf);
+        let _ = stdout_pipe
+            .take(MAX_QEMU_OUTPUT_BYTES + 1)
+            .read_to_end(&mut buf);
         buf
     });
     let err_handle = thread::spawn(move || {
         let mut buf = Vec::new();
-        let _ = stderr_pipe.read_to_end(&mut buf);
+        let _ = stderr_pipe.take(MAX_QEMU_OUTPUT_BYTES).read_to_end(&mut buf);
         buf
     });
 
@@ -685,57 +812,151 @@ fn run_command_with_timeout(
     Ok(stdout)
 }
 
-/// Executes raw RV64IM words in `Pure` mode on `qemu-riscv64`, returning `x10` (`a0`).
-pub fn run_pure_qemu(words: &[u32], xs: &[u64], extra_arg: u64) -> Result<u64, ElfError> {
-    let elf = build_static_elf64(words, xs, ElfMode::Pure { extra_arg })?;
+/// Executes verified raw RV64IM words inside `bwrap`-sandboxed `qemu-riscv64` with timeout
+/// enforcement under the unified Wrela v2 flat-memory ABI (`Pure` or `Machine`/`Compose`).
+pub fn run_verified_binary(
+    words: &[u32],
+    input_words: &[u64],
+    mode: ElfMode,
+) -> Result<VerifiedRunOutput, ElfError> {
+    let elf = build_static_elf64(words, input_words, mode)?;
     let stdout = exec_elf_qemu(&elf, DEFAULT_QEMU_TIMEOUT)?;
-    if stdout.len() != 8 {
-        return Err(ElfError::BadOutputLength {
-            expected: 8,
-            actual: stdout.len(),
-        });
+
+    match mode {
+        ElfMode::Pure {
+            out_words,
+            out_is_array,
+            ..
+        } => {
+            let extra_bytes = if out_is_array { out_words * 8 } else { 0 };
+            let expected = 8 + extra_bytes;
+            if stdout.len() != expected {
+                return Err(ElfError::BadOutputLength {
+                    expected,
+                    actual: stdout.len(),
+                });
+            }
+            let scalar = u64::from_le_bytes(stdout[0..8].try_into().unwrap());
+            let mut arr = Vec::with_capacity(if out_is_array { out_words } else { 0 });
+            if out_is_array {
+                for idx in 0..out_words {
+                    let base = 8 + idx * 8;
+                    arr.push(u64::from_le_bytes(stdout[base..base + 8].try_into().unwrap()));
+                }
+            }
+            Ok(VerifiedRunOutput::Pure(PureRunOutput {
+                scalar,
+                out_words: arr,
+            }))
+        }
+        ElfMode::Machine {
+            out_words,
+            max_effects,
+            ..
+        } => {
+            let expected = 24 + out_words * 8 + max_effects * 32;
+            if stdout.len() != expected {
+                return Err(ElfError::BadOutputLength {
+                    expected,
+                    actual: stdout.len(),
+                });
+            }
+            let status = u64::from_le_bytes(stdout[0..8].try_into().unwrap());
+            let reply = u64::from_le_bytes(stdout[8..16].try_into().unwrap());
+            let effect_count = u64::from_le_bytes(stdout[16..24].try_into().unwrap());
+            if effect_count > max_effects as u64 {
+                return Err(ElfError::EffectCountOverflow {
+                    returned: effect_count,
+                    max_effects,
+                });
+            }
+
+            let mut post_state = Vec::with_capacity(out_words);
+            for idx in 0..out_words {
+                let base = 24 + idx * 8;
+                post_state.push(u64::from_le_bytes(stdout[base..base + 8].try_into().unwrap()));
+            }
+
+            let eff_base = 24 + out_words * 8;
+            let eff_len = effect_count as usize;
+            let mut effects = Vec::with_capacity(eff_len);
+            for idx in 0..eff_len {
+                let rec_off = eff_base + idx * 32;
+                effects.push(EffectRecord {
+                    tag: u64::from_le_bytes(stdout[rec_off..rec_off + 8].try_into().unwrap()),
+                    arg0: u64::from_le_bytes(
+                        stdout[rec_off + 8..rec_off + 16].try_into().unwrap(),
+                    ),
+                    arg1: u64::from_le_bytes(
+                        stdout[rec_off + 16..rec_off + 24].try_into().unwrap(),
+                    ),
+                    arg2: u64::from_le_bytes(
+                        stdout[rec_off + 24..rec_off + 32].try_into().unwrap(),
+                    ),
+                });
+            }
+
+            Ok(VerifiedRunOutput::Machine(MachineRunOutput {
+                status,
+                reply,
+                post_state,
+                effects,
+            }))
+        }
     }
-    Ok(u64::from_le_bytes(stdout[..8].try_into().unwrap()))
 }
 
-/// Executes raw RV64IM words in `Machine` mode on `qemu-riscv64`, returning
-/// `(a0 = status, a1 = reply, OUT_BASE[0..out_words])`.
+/// Executes raw RV64IM words in full v2 `Pure` mode on sandboxed `qemu-riscv64`.
+pub fn run_pure_qemu_v2(
+    words: &[u32],
+    input_words: &[u64],
+    meta_args: [u64; 5],
+    out_words: usize,
+    out_is_array: bool,
+) -> Result<PureRunOutput, ElfError> {
+    match run_verified_binary(
+        words,
+        input_words,
+        ElfMode::Pure {
+            meta_args,
+            out_words,
+            out_is_array,
+        },
+    )? {
+        VerifiedRunOutput::Pure(out) => Ok(out),
+        VerifiedRunOutput::Machine(_) => unreachable!("Pure mode always yields Pure output"),
+    }
+}
+
+/// Convenience wrapper for single-array scalar `Pure` execution on sandboxed `qemu-riscv64`.
+pub fn run_pure_qemu(words: &[u32], xs: &[u64], extra_arg: u64) -> Result<u64, ElfError> {
+    let out = run_pure_qemu_v2(words, xs, [xs.len() as u64, extra_arg, 0, 0, 0], 1, false)?;
+    Ok(out.scalar)
+}
+
+/// Executes raw RV64IM words in `Machine` / `Compose` mode on sandboxed `qemu-riscv64`, returning
+/// `(a0 = status, a1 = reply, OUT_BASE[0..out_words], EFFECT_BASE[0..a2])`.
 pub fn run_machine_qemu(
     words: &[u32],
     state_words: &[u64],
     cmd: u64,
     args: [u64; 3],
     out_words: usize,
+    max_effects: usize,
 ) -> Result<MachineRunOutput, ElfError> {
-    let elf = build_static_elf64(
+    match run_verified_binary(
         words,
         state_words,
         ElfMode::Machine {
             cmd,
             args,
             out_words,
+            max_effects,
         },
-    )?;
-    let stdout = exec_elf_qemu(&elf, DEFAULT_QEMU_TIMEOUT)?;
-    let expected = 8 * (2 + out_words);
-    if stdout.len() != expected {
-        return Err(ElfError::BadOutputLength {
-            expected,
-            actual: stdout.len(),
-        });
+    )? {
+        VerifiedRunOutput::Machine(out) => Ok(out),
+        VerifiedRunOutput::Pure(_) => unreachable!("Machine mode always yields Machine output"),
     }
-    let status = u64::from_le_bytes(stdout[0..8].try_into().unwrap());
-    let reply = u64::from_le_bytes(stdout[8..16].try_into().unwrap());
-    let mut post_state = Vec::with_capacity(out_words);
-    for idx in 0..out_words {
-        let base = 16 + idx * 8;
-        post_state.push(u64::from_le_bytes(stdout[base..base + 8].try_into().unwrap()));
-    }
-    Ok(MachineRunOutput {
-        status,
-        reply,
-        post_state,
-    })
 }
 
 #[cfg(test)]
@@ -747,12 +968,6 @@ mod tests {
     #[test]
     fn qemu_pure_mode_reads_in_base_len_and_extra_arg() {
         // Computes: a0 = IN_BASE[0] + IN_BASE[1] + a1 (len) + a2 (extra_arg)
-        //   ld  t0, 0(a0)      -> 0x00053283
-        //   ld  t1, 8(a0)      -> 0x00853303
-        //   add t0, t0, t1     -> 0x006282b3
-        //   add t0, t0, a1     -> 0x00b282b3
-        //   add a0, t0, a2     -> 0x00c28533
-        //   ret                -> 0x00008067
         let words = [
             0x0005_3283u32,
             0x0085_3303u32,
@@ -768,35 +983,118 @@ mod tests {
     }
 
     #[test]
-    fn qemu_machine_mode_reads_state_writes_out_base_and_returns_status_reply() {
-        // Reads pre-state words [s0, s1] from IN_BASE (a0),
-        // writes post-state [s0 - arg0 (a3), s1 + arg0 (a3)] to OUT_BASE (a6),
-        // sets status a0 = cmd (a2), reply a1 = arg1 (a4) + arg2 (a5), and returns.
-        //   ld  t0, 0(a0)      -> 0x00053283
-        //   ld  t1, 8(a0)      -> 0x00853303
-        //   sub t0, t0, a3     -> 0x40d282b3
-        //   add t1, t1, a3     -> 0x00d30333
-        //   sd  t0, 0(a6)      -> 0x00583023
-        //   sd  t1, 8(a6)      -> 0x00683423
-        //   addi a0, a2, 0     -> 0x00060513
-        //   add  a1, a4, a5    -> 0x00f705b3
-        //   ret                -> 0x00008067
+    fn qemu_pure_multi_array_and_array_output_via_out_base() {
+        // Concatenated inputs in IN_BASE: xs=[10, 20], ys=[3, 4]
+        // meta_args: x11 = 2 (len xs), x12 = 2 (len ys), x13 = 5 (scalar bias)
+        // Computes OUT_BASE[0] = xs[0] + ys[0] + x13 = 18, OUT_BASE[1] = xs[1] + ys[1] + x13 = 29
+        // and returns x10 = x11 + x12 = 4.
         let words = [
-            0x0005_3283u32,
-            0x0085_3303u32,
-            0x40d2_82b3u32,
-            0x00d3_0333u32,
-            0x0058_3023u32,
-            0x0068_3423u32,
-            0x0006_0513u32,
-            0x00f7_05b3u32,
+            stub_ld(5, 10, 0),    // t0 = xs[0]
+            stub_ld(6, 10, 16),   // t1 = ys[0]
+            0x0062_82b3u32,       // add t0, t0, t1
+            0x00d2_82b3u32,       // add t0, t0, a3 (x13)
+            stub_sd(16, 5, 0),    // OUT_BASE[0] = t0
+            stub_ld(5, 10, 8),    // t0 = xs[1]
+            stub_ld(6, 10, 24),   // t1 = ys[1]
+            0x0062_82b3u32,       // add t0, t0, t1
+            0x00d2_82b3u32,       // add t0, t0, a3 (x13)
+            stub_sd(16, 5, 8),    // OUT_BASE[1] = t0
+            0x00c5_8533u32,       // add a0, a1, a2 (2 + 2 = 4)
             RET,
         ];
-        let out = run_machine_qemu(&words, &[500, 100], 0, [75, 11, 31], 2)
-            .expect("qemu-riscv64 machine run must succeed");
+        let out = run_pure_qemu_v2(&words, &[10, 20, 3, 4], [2, 2, 5, 0, 0], 2, true)
+            .expect("multi-array pure array-output run must succeed");
+        assert_eq!(out.scalar, 4);
+        assert_eq!(out.out_words, vec![18, 29]);
+    }
+
+    #[test]
+    fn qemu_machine_mode_reads_state_writes_out_base_and_effect_base_and_checks_overflow() {
+        // Reads pre-state [s0, s1] from IN_BASE (x10),
+        // writes post-state [s0 - a3, s1 + a3] to OUT_BASE (x16),
+        // writes 2 EffectRecords to EFFECT_BASE (x17):
+        //   effect 0: (tag=1, arg0=100, arg1=200, arg2=300)
+        //   effect 1: (tag=2, arg0=7,   arg1=8,   arg2=9)
+        // returns x10 (status) = 0, x11 (reply) = a4 + a5, x12 (effect_count) = 2.
+        let words = [
+            stub_ld(5, 10, 0),      // t0 = s0
+            stub_ld(6, 10, 8),      // t1 = s1
+            0x40d2_82b3u32,         // sub t0, t0, a3
+            0x00d3_0333u32,         // add t1, t1, a3
+            stub_sd(16, 5, 0),      // OUT_BASE[0] = t0
+            stub_sd(16, 6, 8),      // OUT_BASE[1] = t1
+            // Effect 0 at EFFECT_BASE + 0..32
+            stub_addi(7, 0, 1),
+            stub_sd(17, 7, 0),
+            stub_addi(7, 0, 100),
+            stub_sd(17, 7, 8),
+            stub_addi(7, 0, 200),
+            stub_sd(17, 7, 16),
+            stub_addi(7, 0, 300),
+            stub_sd(17, 7, 24),
+            // Effect 1 at EFFECT_BASE + 32..64
+            stub_addi(7, 0, 2),
+            stub_sd(17, 7, 32),
+            stub_addi(7, 0, 7),
+            stub_sd(17, 7, 40),
+            stub_addi(7, 0, 8),
+            stub_sd(17, 7, 48),
+            stub_addi(7, 0, 9),
+            stub_sd(17, 7, 56),
+            // Return registers: a0 = cmd (a2), a1 = a4 + a5, a2 = 2
+            stub_addi(10, 12, 0),
+            0x00f7_05b3u32,         // add a1, a4, a5
+            stub_addi(12, 0, 2),    // effect_count = 2
+            RET,
+        ];
+
+        let out = run_machine_qemu(&words, &[500, 100], 0, [75, 11, 31], 2, 4)
+            .expect("qemu-riscv64 machine run with EFFECT_BASE must succeed");
         assert_eq!(out.status, 0);
         assert_eq!(out.reply, 42);
         assert_eq!(out.post_state, vec![425, 175]);
+        assert_eq!(
+            out.effects,
+            vec![
+                EffectRecord {
+                    tag: 1,
+                    arg0: 100,
+                    arg1: 200,
+                    arg2: 300,
+                },
+                EffectRecord {
+                    tag: 2,
+                    arg0: 7,
+                    arg1: 8,
+                    arg2: 9,
+                },
+            ]
+        );
+
+        // Fail closed when binary returns effect_count (2) > max_effects (1)!
+        let overflow_err = run_machine_qemu(&words, &[500, 100], 0, [75, 11, 31], 2, 1)
+            .expect_err("effect_count > max_effects MUST fail closed");
+        assert_eq!(
+            overflow_err,
+            ElfError::EffectCountOverflow {
+                returned: 2,
+                max_effects: 1,
+            }
+        );
+
+        // Reject max_effects > MAX_EFFECTS (64) at build time!
+        let bad_max = build_static_elf64(
+            &[RET],
+            &[0],
+            ElfMode::Machine {
+                cmd: 0,
+                args: [0, 0, 0],
+                out_words: 1,
+                max_effects: MAX_EFFECTS + 1,
+            },
+        )
+        .expect_err("max_effects > MAX_EFFECTS must fail");
+        assert!(matches!(bad_max, ElfError::InvalidInput { .. }));
     }
 
     #[test]
@@ -818,8 +1116,16 @@ mod tests {
                 "unexpected error for 0x{bad_word:08x}: {err}"
             );
 
-            let elf_err = build_static_elf64(&[bad_word, RET], &[1], ElfMode::Pure { extra_arg: 0 })
-                .expect_err("build_static_elf64 must reject RV64 SYSTEM opcode 0x73");
+            let elf_err = build_static_elf64(
+                &[bad_word, RET],
+                &[1],
+                ElfMode::Pure {
+                    meta_args: [1, 0, 0, 0, 0],
+                    out_words: 1,
+                    out_is_array: false,
+                },
+            )
+            .expect_err("build_static_elf64 must reject RV64 SYSTEM opcode 0x73");
             assert!(
                 elf_err.to_string().contains("0x73"),
                 "unexpected ELF error for 0x{bad_word:08x}: {elf_err}"
@@ -828,9 +1134,17 @@ mod tests {
     }
 
     #[test]
-    fn elf_header_page_is_read_only_and_write_to_0x3ffff848_faults_on_qemu() {
-        let elf = build_static_elf64(&[RET], &[1], ElfMode::Pure { extra_arg: 0 })
-            .expect("build_static_elf64 must succeed");
+    fn elf_header_page_is_read_only_and_write_to_ro_init_table_faults_on_qemu() {
+        let elf = build_static_elf64(
+            &[RET],
+            &[1],
+            ElfMode::Pure {
+                meta_args: [1, 0, 0, 0, 0],
+                out_words: 1,
+                out_is_array: false,
+            },
+        )
+        .expect("build_static_elf64 must succeed");
 
         // Verify e_phnum == 3 and exact PT_LOAD permissions/ranges:
         //   PT_LOAD 0: PF_R (4), [0x3ffff000, 0x40000000)
@@ -856,14 +1170,55 @@ mod tests {
         assert_eq!((phdr_flags(1), phdr_vaddr(1), phdr_size(1)), (6, 0x4000_0000, 0x10000));
         assert_eq!((phdr_flags(2), phdr_vaddr(2), phdr_size(2)), (5, 0x8000_0000, 0x2000));
 
-        // Attempt to overwrite `INIT_OUT_BYTES_OFF` at 0x3ffff848 (a0 = 0x40000000, offset -0x7b8)
-        // via `sd x0, -0x7b8(a0); ret` -> MUST fault with SIGSEGV on qemu-riscv64!
-        let overwrite_hdr = [stub_sd(10, 0, INIT_OUT_BYTES_OFF), RET];
-        let err = run_pure_qemu(&overwrite_hdr, &[42], 0)
-            .expect_err("write to read-only ELF header page 0x3ffff848 MUST fault");
-        assert!(
-            matches!(err, ElfError::QemuFailed { .. }),
-            "expected QemuFailed on read-only header write, got: {err:?}"
-        );
+        // Attempt to overwrite `INIT_OUT_BYTES_OFF` and `INIT_EFF_BYTES_OFF` in the RO ELF header page
+        // via `sd x0, offset(a0); ret` -> MUST fault with SIGSEGV on qemu-riscv64!
+        for ro_off in [INIT_OUT_BYTES_OFF, INIT_EFF_BYTES_OFF] {
+            let overwrite_hdr = [stub_sd(10, 0, ro_off), RET];
+            let err = run_pure_qemu(&overwrite_hdr, &[42], 0)
+                .expect_err("write to read-only ELF header page MUST fault");
+            assert!(
+                matches!(err, ElfError::QemuFailed { .. }),
+                "expected QemuFailed on read-only header write at offset {ro_off}, got: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn audit_l10_run_command_with_timeout_caps_stdout_and_stderr() {
+        // Emit 200 KiB of zeros on stdout -> must be capped at MAX_QEMU_OUTPUT_BYTES + 1!
+        let sh = std::ffi::OsStr::new("/bin/sh");
+        let args = [
+            std::ffi::OsStr::new("-c"),
+            std::ffi::OsStr::new("dd if=/dev/zero bs=4096 count=50 2>/dev/null; exit 0"),
+        ];
+        // Command may either succeed (capped) or get SIGPIPE once reader closes after cap.
+        match run_command_with_timeout(sh, &args, Duration::from_secs(5)) {
+            Ok(out) => assert_eq!(out.len(), (MAX_QEMU_OUTPUT_BYTES + 1) as usize),
+            Err(ElfError::QemuFailed { stderr, .. }) => {
+                assert!(stderr.len() <= MAX_QEMU_OUTPUT_BYTES as usize);
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+
+        // Emit 200 KiB on stderr and exit 1 -> stderr in QemuFailed must be capped at 64 KiB!
+        let err_args = [
+            std::ffi::OsStr::new("-c"),
+            std::ffi::OsStr::new(
+                "dd if=/dev/zero bs=4096 count=50 2>/dev/null | tr '\\0' 'x' >&2; exit 1",
+            ),
+        ];
+        let err = run_command_with_timeout(sh, &err_args, Duration::from_secs(5))
+            .expect_err("non-zero exit must fail");
+        match err {
+            ElfError::QemuFailed { stderr, .. } => {
+                assert!(
+                    stderr.len() <= MAX_QEMU_OUTPUT_BYTES as usize,
+                    "stderr length {} exceeded cap {}",
+                    stderr.len(),
+                    MAX_QEMU_OUTPUT_BYTES
+                );
+            }
+            other => panic!("expected QemuFailed, got {other:?}"),
+        }
     }
 }

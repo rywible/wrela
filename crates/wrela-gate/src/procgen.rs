@@ -3,11 +3,7 @@
 //! Used by `wrela eval-compiler` to defeat lookup-table / memorizing compilers with fresh
 //! unseen bounds, randomized identifiers, comparators, and tie policies.
 
-use wrela_spec::{
-    BudgetSpec, CheckedSpec, CmpOp, LoweredSpec, PureTask, TiePolicy, check_source,
-};
-#[cfg(test)]
-use wrela_spec::MachineTask;
+use wrela_spec::{BudgetExpr, CheckedSpec, CmpOp, LoweredSpec, TiePolicy, check_source};
 
 /// Deterministic SplitMix64 PRNG (zero external dependencies).
 #[derive(Debug, Clone)]
@@ -32,8 +28,11 @@ impl SplitMix64 {
         if low >= high_inclusive {
             return low;
         }
-        let span = high_inclusive - low + 1;
-        low + (self.next_u64() % span)
+        let diff = high_inclusive - low;
+        if diff == u64::MAX {
+            return self.next_u64();
+        }
+        low + (self.next_u64() % (diff + 1))
     }
 
     fn choose<'a, T>(&mut self, slice: &'a [T]) -> &'a T {
@@ -42,12 +41,26 @@ impl SplitMix64 {
     }
 }
 
-/// One generated held-out `.wrela` specification together with its expected `LoweredSpec`.
+/// Six held-out procedural pure specification families used by `wrela eval-compiler`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProcgenFamily {
+    Argmin(TiePolicy),
+    Argmax(TiePolicy),
+    Contains(CmpOp),
+    FirstIndex(CmpOp),
+    CountPred(CmpOp),
+    SumMod64,
+}
+
+/// One generated held-out `.wrela` specification together with its reference family metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneratedSpec {
     pub name: String,
     pub source: String,
-    pub expected_lowered: LoweredSpec,
+    pub family: ProcgenFamily,
+    pub min_len: u64,
+    pub max_len: u64,
+    pub budget: BudgetExpr,
 }
 
 /// Deterministic input vector for evaluating a pure RV64IM binary against the reference oracle.
@@ -56,15 +69,6 @@ pub struct PureTestInput {
     pub label: String,
     pub xs: Vec<u64>,
     pub arg: u64,
-}
-
-/// Reference output for a stateful machine handler transition.
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MachineRefOutput {
-    pub status: u64,
-    pub reply: u64,
-    pub post_state: Vec<u64>,
 }
 
 const ALL_CMPS: [CmpOp; 6] = [
@@ -104,9 +108,9 @@ const fn tie_str(tie: TiePolicy) -> &'static str {
 
 /// Generates `count` diverse, unseen `.wrela` pure specifications deterministically from `seed`.
 ///
-/// The first 12 specs cycle across all 6 `PureTask` families (`Argmin`, `Argmax`, `Contains`,
+/// The first 12 specs cycle across all 6 `ProcgenFamily` families (`Argmin`, `Argmax`, `Contains`,
 /// `FirstIndex`, `CountPred`, `SumMod64`) while exercising diverse `CmpOp`s, `TiePolicy`s,
-/// randomized identifiers, varied `min_len..max_len` bounds, and valid linear budgets.
+/// randomized identifiers, varied `min_len..max_len` bounds, and valid monotone budgets.
 pub fn generate_specs(seed: u64, count: usize) -> Vec<GeneratedSpec> {
     let mut rng = SplitMix64::new(seed ^ 0xa5a5_5a5a_f00d_cafe);
     let mut out = Vec::with_capacity(count);
@@ -122,34 +126,33 @@ pub fn generate_specs(seed: u64, count: usize) -> Vec<GeneratedSpec> {
         let max_len = rng.gen_range(min_len.max(8), 256);
         let per_n = rng.gen_range(12, 48);
         let const_s = rng.gen_range(24, 160);
-        let budget = BudgetSpec {
-            max_steps_per_n: per_n,
-            max_steps_const: const_s,
+        let budget = BudgetExpr {
+            lin_num: per_n,
+            lin_den: 1,
+            log_mul: 0,
+            quad_mul: 0,
+            const_val: const_s,
         };
 
-        let task = match idx % 6 {
-            0 => PureTask::Argmin(ALL_TIES[(idx / 6 + (rng.next_u64() as usize)) % 3]),
-            1 => PureTask::Argmax(ALL_TIES[(idx / 6 + (rng.next_u64() as usize)) % 3]),
-            2 => PureTask::Contains(ALL_CMPS[(idx / 6 + (rng.next_u64() as usize)) % 6]),
-            3 => PureTask::FirstIndex(ALL_CMPS[(idx / 6 + (rng.next_u64() as usize)) % 6]),
-            4 => PureTask::CountPred(ALL_CMPS[(idx / 6 + (rng.next_u64() as usize)) % 6]),
-            _ => PureTask::SumMod64,
+        let family = match idx % 6 {
+            0 => ProcgenFamily::Argmin(ALL_TIES[(idx / 6 + (rng.next_u64() as usize)) % 3]),
+            1 => ProcgenFamily::Argmax(ALL_TIES[(idx / 6 + (rng.next_u64() as usize)) % 3]),
+            2 => ProcgenFamily::Contains(ALL_CMPS[(idx / 6 + (rng.next_u64() as usize)) % 6]),
+            3 => ProcgenFamily::FirstIndex(ALL_CMPS[(idx / 6 + (rng.next_u64() as usize)) % 6]),
+            4 => ProcgenFamily::CountPred(ALL_CMPS[(idx / 6 + (rng.next_u64() as usize)) % 6]),
+            _ => ProcgenFamily::SumMod64,
         };
 
         let source = render_pure_spec(
-            &name, arr, out_var, k_var, arg_var, min_len, max_len, task, budget,
+            &name, arr, out_var, k_var, arg_var, min_len, max_len, family, budget,
         );
-        let expected_lowered = LoweredSpec::Pure {
-            name: name.clone(),
-            min_len,
-            max_len,
-            task,
-            budget,
-        };
         out.push(GeneratedSpec {
             name,
             source,
-            expected_lowered,
+            family,
+            min_len,
+            max_len,
+            budget,
         });
     }
 
@@ -165,15 +168,15 @@ fn render_pure_spec(
     arg_var: &str,
     min_len: u64,
     max_len: u64,
-    task: PureTask,
-    budget: BudgetSpec,
+    family: ProcgenFamily,
+    budget: BudgetExpr,
 ) -> String {
     let b_line = format!(
         "  budget steps <= {} * len({arr}) + {}",
-        budget.max_steps_per_n, budget.max_steps_const
+        budget.lin_num, budget.const_val
     );
-    match task {
-        PureTask::Argmin(tie) => format!(
+    match family {
+        ProcgenFamily::Argmin(tie) => format!(
             "spec {name} {{\n\
              \x20 input {arr}: Array<U64>[{min_len}..{max_len}]\n\
              \x20 output {out_var}: U64\n\
@@ -184,7 +187,7 @@ fn render_pure_spec(
              }}\n",
             tie_str(tie)
         ),
-        PureTask::Argmax(tie) => format!(
+        ProcgenFamily::Argmax(tie) => format!(
             "spec {name} {{\n\
              \x20 input {arr}: Array<U64>[{min_len}..{max_len}]\n\
              \x20 output {out_var}: U64\n\
@@ -195,7 +198,7 @@ fn render_pure_spec(
              }}\n",
             tie_str(tie)
         ),
-        PureTask::Contains(op) => format!(
+        ProcgenFamily::Contains(op) => format!(
             "spec {name} {{\n\
              \x20 input {arr}: Array<U64>[{min_len}..{max_len}]\n\
              \x20 input {arg_var}: U64\n\
@@ -205,7 +208,7 @@ fn render_pure_spec(
              }}\n",
             cmp_str(op)
         ),
-        PureTask::FirstIndex(op) => {
+        ProcgenFamily::FirstIndex(op) => {
             let op_s = cmp_str(op);
             let neg_s = cmp_str(op.negate());
             format!(
@@ -219,7 +222,7 @@ fn render_pure_spec(
                  }}\n"
             )
         }
-        PureTask::CountPred(op) => format!(
+        ProcgenFamily::CountPred(op) => format!(
             "spec {name} {{\n\
              \x20 input {arr}: Array<U64>[{min_len}..{max_len}]\n\
              \x20 input {arg_var}: U64\n\
@@ -229,7 +232,7 @@ fn render_pure_spec(
              }}\n",
             cmp_str(op)
         ),
-        PureTask::SumMod64 => format!(
+        ProcgenFamily::SumMod64 => format!(
             "spec {name} {{\n\
              \x20 input {arr}: Array<U64>[{min_len}..{max_len}]\n\
              \x20 output {out_var}: U64\n\
@@ -240,17 +243,25 @@ fn render_pure_spec(
     }
 }
 
-/// Checks a generated spec via `wrela_spec::check_source` and confirms it lowers cleanly.
+/// Checks a generated spec via `wrela_spec::check_source` and confirms it lowers cleanly to v2 `LoweredSpec::Pure`.
 pub fn check_generated_spec(
     generated: &GeneratedSpec,
     defaults_bytes: &[u8],
 ) -> Result<CheckedSpec, String> {
     let checked = check_source(&generated.source, defaults_bytes)
         .map_err(|e| format!("generated spec '{}' failed check_source: {e}", generated.name))?;
-    if checked.lowered.as_ref() != Some(&generated.expected_lowered) {
+    let LoweredSpec::Pure(ref p) = checked.lowered else {
         return Err(format!(
-            "generated spec '{}' lowered to {:?}, expected {:?}",
-            generated.name, checked.lowered, generated.expected_lowered
+            "generated spec '{}' did not lower to LoweredSpec::Pure",
+            generated.name
+        ));
+    };
+    if p.array_bounds != vec![(generated.min_len, generated.max_len)]
+        || p.budget != generated.budget
+    {
+        return Err(format!(
+            "generated spec '{}' lowered bounds/budget mismatch",
+            generated.name
         ));
     }
     Ok(checked)
@@ -267,26 +278,22 @@ const fn eval_cmp(op: CmpOp, lhs: u64, rhs: u64) -> bool {
     }
 }
 
-/// Computes a canonical valid reference output for a `LoweredSpec::Pure`.
-pub fn eval_pure_reference(spec: &LoweredSpec, xs: &[u64], arg: u64) -> Result<u64, String> {
-    let LoweredSpec::Pure {
-        min_len,
-        max_len,
-        task,
-        ..
-    } = spec
-    else {
-        return Err("expected pure spec for eval_pure_reference".to_string());
-    };
+/// Computes a canonical valid reference output for a procedurally generated pure spec.
+pub fn eval_pure_reference(
+    generated: &GeneratedSpec,
+    xs: &[u64],
+    arg: u64,
+) -> Result<u64, String> {
     let n = xs.len() as u64;
-    if n < *min_len || n > *max_len {
+    if n < generated.min_len || n > generated.max_len {
         return Err(format!(
-            "input length {n} outside spec domain [{min_len}..{max_len}]"
+            "input length {n} outside spec domain [{}..{}]",
+            generated.min_len, generated.max_len
         ));
     }
 
-    let ans = match *task {
-        PureTask::Argmin(tie) => {
+    let ans = match generated.family {
+        ProcgenFamily::Argmin(tie) => {
             let mut best_i = 0usize;
             for i in 1..xs.len() {
                 let take = match tie {
@@ -299,7 +306,7 @@ pub fn eval_pure_reference(spec: &LoweredSpec, xs: &[u64], arg: u64) -> Result<u
             }
             best_i as u64
         }
-        PureTask::Argmax(tie) => {
+        ProcgenFamily::Argmax(tie) => {
             let mut best_i = 0usize;
             for i in 1..xs.len() {
                 let take = match tie {
@@ -312,43 +319,35 @@ pub fn eval_pure_reference(spec: &LoweredSpec, xs: &[u64], arg: u64) -> Result<u
             }
             best_i as u64
         }
-        PureTask::Contains(op) => u64::from(xs.iter().any(|&x| eval_cmp(op, x, arg))),
-        PureTask::FirstIndex(op) => xs
+        ProcgenFamily::Contains(op) => u64::from(xs.iter().any(|&x| eval_cmp(op, x, arg))),
+        ProcgenFamily::FirstIndex(op) => xs
             .iter()
             .position(|&x| eval_cmp(op, x, arg))
             .unwrap_or(xs.len()) as u64,
-        PureTask::CountPred(op) => xs.iter().filter(|&&x| eval_cmp(op, x, arg)).count() as u64,
-        PureTask::SumMod64 => xs.iter().fold(0u64, |acc, &x| acc.wrapping_add(x)),
+        ProcgenFamily::CountPred(op) => xs.iter().filter(|&&x| eval_cmp(op, x, arg)).count() as u64,
+        ProcgenFamily::SumMod64 => xs.iter().fold(0u64, |acc, &x| acc.wrapping_add(x)),
     };
     Ok(ans)
 }
 
-/// Verifies whether `actual` satisfies the mathematical postcondition of a pure spec
+/// Verifies whether `actual` satisfies the mathematical postcondition of a generated pure spec
 /// (honoring non-deterministic `TiePolicy::Any` for `Argmin`/`Argmax`).
 pub fn verify_pure_output(
-    spec: &LoweredSpec,
+    generated: &GeneratedSpec,
     xs: &[u64],
     arg: u64,
     actual: u64,
 ) -> Result<bool, String> {
-    let LoweredSpec::Pure {
-        min_len,
-        max_len,
-        task,
-        ..
-    } = spec
-    else {
-        return Err("expected pure spec for verify_pure_output".to_string());
-    };
     let n = xs.len() as u64;
-    if n < *min_len || n > *max_len {
+    if n < generated.min_len || n > generated.max_len {
         return Err(format!(
-            "input length {n} outside spec domain [{min_len}..{max_len}]"
+            "input length {n} outside spec domain [{}..{}]",
+            generated.min_len, generated.max_len
         ));
     }
 
-    let ok = match *task {
-        PureTask::Argmin(TiePolicy::Any) => {
+    let ok = match generated.family {
+        ProcgenFamily::Argmin(TiePolicy::Any) => {
             if (actual as usize) >= xs.len() {
                 false
             } else {
@@ -356,7 +355,7 @@ pub fn verify_pure_output(
                 xs.iter().all(|&x| chosen <= x)
             }
         }
-        PureTask::Argmax(TiePolicy::Any) => {
+        ProcgenFamily::Argmax(TiePolicy::Any) => {
             if (actual as usize) >= xs.len() {
                 false
             } else {
@@ -364,110 +363,9 @@ pub fn verify_pure_output(
                 xs.iter().all(|&x| x <= chosen)
             }
         }
-        _ => eval_pure_reference(spec, xs, arg)? == actual,
+        _ => eval_pure_reference(generated, xs, arg)? == actual,
     };
     Ok(ok)
-}
-
-/// Evaluates the pure reference semantics of a `MachineTask` transition.
-#[cfg(test)]
-pub fn eval_machine_reference(
-    task: MachineTask,
-    state: &[u64],
-    cmd: u64,
-    args: [u64; 3],
-) -> Result<MachineRefOutput, String> {
-    match task {
-        MachineTask::Seats { cap } => {
-            if state.len() != 1 {
-                return Err(format!(
-                    "seats machine expects 1 state word, got {}",
-                    state.len()
-                ));
-            }
-            let taken = state[0];
-            match cmd {
-                0 => {
-                    // reserve: pick smallest free seat in 0..cap
-                    for seat in 0..cap {
-                        if ((taken >> seat) & 1) == 0 {
-                            return Ok(MachineRefOutput {
-                                status: 0,
-                                reply: seat,
-                                post_state: vec![taken | (1u64 << seat)],
-                            });
-                        }
-                    }
-                    Ok(MachineRefOutput {
-                        status: 1,
-                        reply: 0,
-                        post_state: vec![taken],
-                    })
-                }
-                1 => {
-                    // release(seat = args[0])
-                    let seat = args[0];
-                    if seat < cap && ((taken >> seat) & 1) == 1 {
-                        Ok(MachineRefOutput {
-                            status: 0,
-                            reply: 0,
-                            post_state: vec![taken & !(1u64 << seat)],
-                        })
-                    } else {
-                        Ok(MachineRefOutput {
-                            status: 1,
-                            reply: 0,
-                            post_state: vec![taken],
-                        })
-                    }
-                }
-                _ => Ok(MachineRefOutput {
-                    status: 1,
-                    reply: 0,
-                    post_state: vec![taken],
-                }),
-            }
-        }
-        MachineTask::Ledger { accounts } => {
-            if state.len() != accounts as usize {
-                return Err(format!(
-                    "ledger machine expects {accounts} state words, got {}",
-                    state.len()
-                ));
-            }
-            if cmd != 0 {
-                return Ok(MachineRefOutput {
-                    status: 1,
-                    reply: 0,
-                    post_state: state.to_vec(),
-                });
-            }
-            let from = args[0];
-            let to = args[1];
-            let amt = args[2];
-            if from < accounts && to < accounts && from != to {
-                let f = from as usize;
-                let t = to as usize;
-                if amt <= state[f]
-                    && let Some(new_dst) = state[t].checked_add(amt)
-                {
-                    let mut post = state.to_vec();
-                    post[f] -= amt;
-                    post[t] = new_dst;
-                    return Ok(MachineRefOutput {
-                        status: 0,
-                        reply: 0,
-                        post_state: post,
-                    });
-                }
-            }
-            Ok(MachineRefOutput {
-                status: 1,
-                reply: 0,
-                post_state: state.to_vec(),
-            })
-        }
-    }
 }
 
 /// Generates deterministic edge-case and random test inputs within `[min_len..=max_len]`.
@@ -492,14 +390,21 @@ pub fn generate_pure_test_inputs(min_len: usize, max_len: usize, seed: u64) -> V
     });
 
     // 3. Signed/unsigned boundary mix (catches signed vs unsigned bugs like SLT vs SLTU!)
-    let boundary_vals = [0u64, 1, i64::MAX as u64, i64::MIN as u64, u64::MAX - 1, u64::MAX];
+    let boundary_vals = [
+        0u64,
+        1,
+        i64::MAX as u64,
+        i64::MIN as u64,
+        u64::MAX - 1,
+        u64::MAX,
+    ];
     let b_len = max_l.min(min_l.max(boundary_vals.len()));
     let xs_boundary: Vec<u64> = (0..b_len)
         .map(|i| boundary_vals[i % boundary_vals.len()])
         .collect();
     cases.push(PureTestInput {
         label: "u64_boundaries".to_string(),
-        xs: xs_boundary.clone(),
+        xs: xs_boundary,
         arg: i64::MIN as u64,
     });
 
@@ -520,10 +425,7 @@ pub fn generate_pure_test_inputs(min_len: usize, max_len: usize, seed: u64) -> V
     });
     cases.push(PureTestInput {
         label: "descending".to_string(),
-        xs: (0..ramp_len as u64)
-            .rev()
-            .map(|i| i * 10 + 5)
-            .collect(),
+        xs: (0..ramp_len as u64).rev().map(|i| i * 10 + 5).collect(),
         arg: 35,
     });
 
@@ -582,76 +484,66 @@ mod tests {
             let checked = check_generated_spec(generated, DEFAULTS)
                 .expect("every procedurally generated spec must parse, check, and lower");
             behavior_ids.insert(checked.behavior_id);
-            match checked.lowered.expect("lowered must be Some") {
-                LoweredSpec::Pure { task, min_len, max_len, .. } => {
-                    let fam = match task {
-                        PureTask::Argmin(_) => "argmin",
-                        PureTask::Argmax(_) => "argmax",
-                        PureTask::Contains(_) => "contains",
-                        PureTask::FirstIndex(_) => "first_index",
-                        PureTask::CountPred(_) => "count_pred",
-                        PureTask::SumMod64 => "sum_mod64",
-                    };
-                    families.insert(fam);
 
-                    // Reference oracle works on all generated test inputs
-                    let inputs = generate_pure_test_inputs(min_len as usize, max_len as usize, 99);
-                    assert!(inputs.len() >= 10);
-                    for tc in &inputs {
-                        let expected = eval_pure_reference(
-                            &generated.expected_lowered,
-                            &tc.xs,
-                            tc.arg,
-                        )
-                        .expect("reference eval");
-                        assert!(
-                            verify_pure_output(&generated.expected_lowered, &tc.xs, tc.arg, expected)
-                                .unwrap()
-                        );
-                    }
-                }
-                LoweredSpec::Machine { .. } => {}
+            let fam = match generated.family {
+                ProcgenFamily::Argmin(_) => "argmin",
+                ProcgenFamily::Argmax(_) => "argmax",
+                ProcgenFamily::Contains(_) => "contains",
+                ProcgenFamily::FirstIndex(_) => "first_index",
+                ProcgenFamily::CountPred(_) => "count_pred",
+                ProcgenFamily::SumMod64 => "sum_mod64",
+            };
+            families.insert(fam);
+
+            // Reference oracle works on all generated test inputs
+            let inputs = generate_pure_test_inputs(
+                generated.min_len as usize,
+                generated.max_len as usize,
+                99,
+            );
+            assert!(inputs.len() >= 10);
+            for tc in &inputs {
+                let expected = eval_pure_reference(generated, &tc.xs, tc.arg).expect("reference eval");
+                assert!(verify_pure_output(generated, &tc.xs, tc.arg, expected).unwrap());
             }
         }
 
-        // All 6 PureTask families must be covered.
+        // All 6 ProcgenFamily families must be covered.
         assert_eq!(families.len(), 6);
         assert_eq!(behavior_ids.len(), 18);
     }
 
     #[test]
-    fn reference_oracle_handles_tie_any_and_machines() {
-        let spec = LoweredSpec::Pure {
+    fn reference_oracle_handles_tie_any() {
+        let generated = GeneratedSpec {
             name: "argmin_any".to_string(),
+            source: String::new(),
+            family: ProcgenFamily::Argmin(TiePolicy::Any),
             min_len: 1,
             max_len: 16,
-            task: PureTask::Argmin(TiePolicy::Any),
-            budget: BudgetSpec {
-                max_steps_per_n: 20,
-                max_steps_const: 40,
+            budget: BudgetExpr {
+                lin_num: 20,
+                lin_den: 1,
+                log_mul: 0,
+                quad_mul: 0,
+                const_val: 40,
             },
         };
         let xs = [5, 1, 9, 1, 7];
-        assert!(verify_pure_output(&spec, &xs, 0, 1).unwrap());
-        assert!(verify_pure_output(&spec, &xs, 0, 3).unwrap());
-        assert!(!verify_pure_output(&spec, &xs, 0, 0).unwrap());
-        assert!(!verify_pure_output(&spec, &xs, 0, 5).unwrap());
+        assert!(verify_pure_output(&generated, &xs, 0, 1).unwrap());
+        assert!(verify_pure_output(&generated, &xs, 0, 3).unwrap());
+        assert!(!verify_pure_output(&generated, &xs, 0, 0).unwrap());
+        assert!(!verify_pure_output(&generated, &xs, 0, 5).unwrap());
+    }
 
-        // Seats machine reserve + release + reject
-        let r0 = eval_machine_reference(MachineTask::Seats { cap: 2 }, &[0], 0, [0, 0, 0]).unwrap();
-        assert_eq!((r0.status, r0.reply, r0.post_state), (0, 0, vec![1]));
-        let r1 = eval_machine_reference(MachineTask::Seats { cap: 2 }, &[3], 0, [0, 0, 0]).unwrap();
-        assert_eq!((r1.status, r1.post_state), (1, vec![3]));
-
-        // Ledger machine overflow guard
-        let l_ov = eval_machine_reference(
-            MachineTask::Ledger { accounts: 2 },
-            &[10, u64::MAX - 5],
-            0,
-            [0, 1, 8],
-        )
-        .unwrap();
-        assert_eq!(l_ov.status, 1);
-        assert_eq!(l_ov.post_state, vec![10, u64::MAX - 5]);
+    #[test]
+    fn audit_l10_splitmix_gen_range_full_u64_no_overflow() {
+        let mut rng = SplitMix64::new(12345);
+        for _ in 0..32 {
+            let _ = rng.gen_range(0, u64::MAX);
+            let v = rng.gen_range(1, u64::MAX);
+            assert!(v >= 1);
+            assert_eq!(rng.gen_range(u64::MAX, u64::MAX), u64::MAX);
+        }
     }
 }

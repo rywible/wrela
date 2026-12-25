@@ -27,16 +27,16 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use wrela_spec::{BehaviorId, CostVec, DeployId, Digest, Hasher, LinearCostBound, sha256};
+use wrela_spec::{BehaviorId, CostBound, CostVec, DeployId, Digest, Hasher, sha256};
 
 use crate::comparator::{MIN_PARANOID_KERNELS, validate_stdlib_module_name};
 use crate::elf::decode_program_bytes;
 use crate::json::{JsonValue, parse_json};
 use crate::kernel_id::KernelId;
 use crate::policy::{
-    ArchiveInsertOutcome, CandidateMetrics, ControlStyle, DominanceVerdict, IsaProfile,
-    MapElitesArchive, MdlReport, NicheKey, ReuseBucket, SizeBucket, compare_5d_range_cost,
-    compare_runtime_cost,
+    ArchiveInsertOutcome, CandidateMetrics, CompositionStyle, ControlStyle, DominanceVerdict,
+    IsaProfile, MapElitesArchive, MdlReport, NicheKey, ReuseBucket, SizeBucket,
+    compare_5d_cost_bound_range, compare_cost_bound_range_with_rep,
 };
 
 const HEAD_CHECKSUM_DOMAIN: &str = "wrela.cas.head.v1";
@@ -160,10 +160,16 @@ impl Drop for CasLockGuard {
 /// writes to `<name>.<pid>.<seq>.tmp` in the same directory, calls `file.sync_all()`,
 /// atomically renames into `path`, and fsyncs the parent directory.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), CasError> {
-    let parent = path.parent().ok_or_else(|| CasError::Io {
-        path: path.to_path_buf(),
-        message: "target path has no parent directory".to_string(),
-    })?;
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        Some(_) => Path::new("."),
+        None => {
+            return Err(CasError::Io {
+                path: path.to_path_buf(),
+                message: "target path has no parent directory".to_string(),
+            });
+        }
+    };
     fs::create_dir_all(parent).map_err(|e| CasError::Io {
         path: parent.to_path_buf(),
         message: e.to_string(),
@@ -467,6 +473,7 @@ impl ChecksummedHead {
 pub enum ReceiptKind {
     AppAdmission,
     CheckerAdmission,
+    CompilerAdmission,
     StdlibAdmission,
 }
 
@@ -475,6 +482,7 @@ impl ReceiptKind {
         match self {
             Self::AppAdmission => "app_admission",
             Self::CheckerAdmission => "checker_admission",
+            Self::CompilerAdmission => "compiler_admission",
             Self::StdlibAdmission => "stdlib_admission",
         }
     }
@@ -483,6 +491,7 @@ impl ReceiptKind {
         match s {
             "app_admission" => Ok(Self::AppAdmission),
             "checker_admission" => Ok(Self::CheckerAdmission),
+            "compiler_admission" => Ok(Self::CompilerAdmission),
             "stdlib_admission" => Ok(Self::StdlibAdmission),
             other => Err(format!("unknown receipt kind '{other}'")),
         }
@@ -506,11 +515,12 @@ pub struct ReceiptBody {
     pub proof_export_digest: Option<Digest>,
     pub solution_source_digest: Option<Digest>,
     pub stdlib_digest: Option<Digest>,
-    pub cost_bound: LinearCostBound,
+    pub cost_bound: CostBound,
     pub min_n: u64,
     pub representative_n: u64,
     pub representative_cost: CostVec,
     pub code_bytes: u64,
+    pub composition_style: CompositionStyle,
     pub niche: NicheKey,
     pub kernels_ok: u64,
     pub kernels_total: u64,
@@ -570,6 +580,10 @@ impl ReceiptBody {
                 ]),
             ),
             ("code_bytes", JsonValue::Uint(self.code_bytes)),
+            (
+                "composition_style",
+                JsonValue::from(self.composition_style.as_str()),
+            ),
             ("niche", self.niche.to_json()),
             ("kernels_ok", JsonValue::Uint(self.kernels_ok)),
             ("kernels_total", JsonValue::Uint(self.kernels_total)),
@@ -608,7 +622,7 @@ impl ReceiptBody {
         let proof_export_digest = opt_dig("proof_export_digest")?;
         let solution_source_digest = opt_dig("solution_source_digest")?;
         let stdlib_digest = opt_dig("stdlib_digest")?;
-        let cost_bound = LinearCostBound::parse_csv(val.req_str("cost_bound_csv")?)
+        let cost_bound = CostBound::parse(val.req_str("cost_bound_csv")?)
             .map_err(|e| format!("invalid cost_bound_csv: {e}"))?;
         let min_n = val.req_u64("min_n")?;
         let representative_n = val.req_u64("representative_n")?;
@@ -620,6 +634,7 @@ impl ReceiptBody {
             mul_div: rc_obj.req_u64("mul_div")?,
         };
         let code_bytes = val.req_u64("code_bytes")?;
+        let composition_style = CompositionStyle::parse(val.req_str("composition_style")?)?;
         let niche = NicheKey::from_json(val.req_object("niche")?)?;
         let kernels_ok = val.req_u64("kernels_ok")?;
         let kernels_total = val.req_u64("kernels_total")?;
@@ -649,6 +664,7 @@ impl ReceiptBody {
             representative_n,
             representative_cost,
             code_bytes,
+            composition_style,
             niche,
             kernels_ok,
             kernels_total,
@@ -680,6 +696,9 @@ impl ReceiptBody {
         CandidateMetrics {
             receipt_id,
             cost: self.representative_cost,
+            cost_bound: self.cost_bound,
+            min_n: self.min_n,
+            max_n: self.representative_n,
             code_bytes: self.code_bytes as usize,
         }
     }
@@ -812,75 +831,153 @@ impl AdmissionReceipt {
     }
 }
 
-/// Verified distilled stdlib manifest stored in `.cas/verified/objects/<manifest_digest>`.
+/// Single verified module node in a multi-module stdlib DAG.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StdlibModuleEntry {
+    pub module_name: String,
+    pub source_digest: Digest,
+    pub olean_digest: Digest,
+    pub export_digest: Digest,
+    pub const_names: Vec<String>,
+    pub deps: Vec<String>,
+    pub library_size: u64,
+}
+
+impl StdlibModuleEntry {
+    pub fn to_json(&self) -> JsonValue {
+        let mut consts = self.const_names.clone();
+        consts.sort();
+        consts.dedup();
+        let mut deps = self.deps.clone();
+        deps.sort();
+        deps.dedup();
+        JsonValue::object(vec![
+            ("module_name", JsonValue::from(self.module_name.as_str())),
+            ("source_digest", JsonValue::Str(self.source_digest.to_hex())),
+            ("olean_digest", JsonValue::Str(self.olean_digest.to_hex())),
+            ("export_digest", JsonValue::Str(self.export_digest.to_hex())),
+            (
+                "const_names",
+                JsonValue::Array(consts.into_iter().map(JsonValue::Str).collect()),
+            ),
+            (
+                "deps",
+                JsonValue::Array(deps.into_iter().map(JsonValue::Str).collect()),
+            ),
+            ("library_size", JsonValue::Uint(self.library_size)),
+        ])
+    }
+
+    pub fn from_json(val: &JsonValue) -> Result<Self, String> {
+        let mut const_names = Vec::new();
+        for item in val.req_array("const_names")? {
+            let s = item
+                .as_str()
+                .ok_or_else(|| "const_names entry must be string".to_string())?;
+            const_names.push(s.to_string());
+        }
+        let mut deps = Vec::new();
+        for item in val.req_array("deps")? {
+            let s = item
+                .as_str()
+                .ok_or_else(|| "deps entry must be string".to_string())?;
+            deps.push(s.to_string());
+        }
+        Ok(Self {
+            module_name: val.req_str("module_name")?.to_string(),
+            source_digest: Digest::from_hex(val.req_str("source_digest")?)
+                .map_err(|e| format!("invalid source_digest: {e}"))?,
+            olean_digest: Digest::from_hex(val.req_str("olean_digest")?)
+                .map_err(|e| format!("invalid olean_digest: {e}"))?,
+            export_digest: Digest::from_hex(val.req_str("export_digest")?)
+                .map_err(|e| format!("invalid export_digest: {e}"))?,
+            const_names,
+            deps,
+            library_size: val.req_u64("library_size")?,
+        })
+    }
+
+    pub fn blob_digests(&self) -> [Digest; 3] {
+        [self.source_digest, self.olean_digest, self.export_digest]
+    }
+}
+
+/// Verified multi-module distilled stdlib DAG manifest stored in
+/// `.cas/verified/objects/<manifest_digest>` (modules stored in strict topological order:
+/// dependencies always precede dependents).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StdlibManifest {
     pub schema_version: u64,
-    pub lib_name: String,
-    pub lib_source_digest: Digest,
+    pub modules: Vec<StdlibModuleEntry>,
     pub spec_behavior_ids: Vec<BehaviorId>,
-    pub exported_consts: Vec<String>,
-    pub mdl_lib_size: u64,
     pub mdl_before_total: u64,
     pub mdl_after_total: u64,
     pub mdl_saved_units: u64,
 }
 
 impl StdlibManifest {
-    pub fn from_report(
-        lib_source_digest: Digest,
-        spec_behavior_ids: Vec<BehaviorId>,
-        exported_consts: Vec<String>,
-        report: &MdlReport,
-    ) -> Self {
-        let mut ids = spec_behavior_ids;
-        ids.sort();
-        ids.dedup();
-        let mut consts = exported_consts;
-        consts.sort();
-        consts.dedup();
-        Self {
-            schema_version: 1,
-            lib_name: report.lib_name.clone(),
-            lib_source_digest,
-            spec_behavior_ids: ids,
-            exported_consts: consts,
-            mdl_lib_size: report.lib_size as u64,
-            mdl_before_total: report.before_total as u64,
-            mdl_after_total: report.after_total as u64,
-            mdl_saved_units: report.saved_units as u64,
+    /// Validates non-emptiness, module names, uniqueness, and strict topological DAG ordering.
+    pub fn validate_dag(&self) -> Result<(), String> {
+        if self.modules.is_empty() {
+            return Err("StdlibManifest must contain at least one module".to_string());
         }
+        let mut seen = BTreeSet::new();
+        for m in &self.modules {
+            validate_stdlib_module_name(&m.module_name).map_err(|e| e.to_string())?;
+            for dep in &m.deps {
+                if !seen.contains(dep.as_str()) {
+                    return Err(format!(
+                        "StdlibManifest DAG violation: module '{}' depends on '{}' which does not appear earlier in topological order",
+                        m.module_name, dep
+                    ));
+                }
+            }
+            if !seen.insert(m.module_name.as_str()) {
+                return Err(format!(
+                    "StdlibManifest contains duplicate module '{}'",
+                    m.module_name
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns all constant names exported across every module in the DAG.
+    pub fn all_const_names(&self) -> Vec<String> {
+        let mut out = BTreeSet::new();
+        for m in &self.modules {
+            for c in &m.const_names {
+                out.insert(c.clone());
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Returns all blob digests (`source_digest`, `olean_digest`, `export_digest`) across every
+    /// module in `self.modules` for canonical GC tracing.
+    pub fn all_blob_digests(&self) -> Vec<Digest> {
+        let mut out = Vec::with_capacity(self.modules.len() * 3);
+        for m in &self.modules {
+            out.extend_from_slice(&m.blob_digests());
+        }
+        out
     }
 
     pub fn to_json(&self) -> JsonValue {
+        let mut ids = self.spec_behavior_ids.clone();
+        ids.sort();
+        ids.dedup();
         JsonValue::object(vec![
             ("record_type", JsonValue::from("stdlib_manifest")),
             ("schema_version", JsonValue::Uint(self.schema_version)),
-            ("lib_name", JsonValue::from(self.lib_name.as_str())),
             (
-                "lib_source_digest",
-                JsonValue::Str(self.lib_source_digest.to_hex()),
+                "modules",
+                JsonValue::Array(self.modules.iter().map(StdlibModuleEntry::to_json).collect()),
             ),
             (
                 "spec_behavior_ids",
-                JsonValue::Array(
-                    self.spec_behavior_ids
-                        .iter()
-                        .map(|b| JsonValue::Str(b.to_hex()))
-                        .collect(),
-                ),
+                JsonValue::Array(ids.into_iter().map(|b| JsonValue::Str(b.to_hex())).collect()),
             ),
-            (
-                "exported_consts",
-                JsonValue::Array(
-                    self.exported_consts
-                        .iter()
-                        .cloned()
-                        .map(JsonValue::Str)
-                        .collect(),
-                ),
-            ),
-            ("mdl_lib_size", JsonValue::Uint(self.mdl_lib_size)),
             ("mdl_before_total", JsonValue::Uint(self.mdl_before_total)),
             ("mdl_after_total", JsonValue::Uint(self.mdl_after_total)),
             ("mdl_saved_units", JsonValue::Uint(self.mdl_saved_units)),
@@ -890,6 +987,10 @@ impl StdlibManifest {
     pub fn from_json(val: &JsonValue) -> Result<Self, String> {
         if val.req_str("record_type")? != "stdlib_manifest" {
             return Err("not a stdlib_manifest".to_string());
+        }
+        let mut modules = Vec::new();
+        for item in val.req_array("modules")? {
+            modules.push(StdlibModuleEntry::from_json(item)?);
         }
         let mut ids = Vec::new();
         for item in val.req_array("spec_behavior_ids")? {
@@ -901,35 +1002,47 @@ impl StdlibManifest {
                     .map_err(|e| format!("invalid spec_behavior_id: {e}"))?,
             );
         }
-        let mut exported_consts = Vec::new();
-        for item in val.req_array("exported_consts")? {
-            let s = item
-                .as_str()
-                .ok_or_else(|| "exported_consts entry must be string".to_string())?;
-            exported_consts.push(s.to_string());
-        }
-        Ok(Self {
+        let manifest = Self {
             schema_version: val.req_u64("schema_version")?,
-            lib_name: val.req_str("lib_name")?.to_string(),
-            lib_source_digest: Digest::from_hex(val.req_str("lib_source_digest")?)
-                .map_err(|e| format!("invalid lib_source_digest: {e}"))?,
+            modules,
             spec_behavior_ids: ids,
-            exported_consts,
-            mdl_lib_size: val.req_u64("mdl_lib_size")?,
             mdl_before_total: val.req_u64("mdl_before_total")?,
             mdl_after_total: val.req_u64("mdl_after_total")?,
             mdl_saved_units: val.req_u64("mdl_saved_units")?,
-        })
+        };
+        manifest.validate_dag()?;
+        Ok(manifest)
     }
 }
 
-/// Resolved verified stdlib record with its head `InstallRecord.kernel_id`.
+/// Verified payload for installing or appending one module into the stdlib DAG.
+pub struct StdlibModulePayload<'a> {
+    pub module_name: &'a str,
+    pub source_bytes: &'a [u8],
+    pub olean_bytes: &'a [u8],
+    pub export_bytes: &'a [u8],
+    pub const_names: Vec<String>,
+    pub deps: Vec<String>,
+    pub library_size: u64,
+}
+
+/// One resolved, SHA-256 verified stdlib module from `.cas/verified/objects/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedStdlibModule {
+    pub entry: StdlibModuleEntry,
+    pub source_bytes: Vec<u8>,
+    pub olean_bytes: Vec<u8>,
+    pub export_bytes: Vec<u8>,
+}
+
+/// Resolved verified stdlib DAG record with its head `InstallRecord.kernel_id` and receipt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedStdlibRecord {
     pub record_digest: Digest,
+    pub receipt_id: Digest,
     pub kernel_id: KernelId,
     pub manifest: StdlibManifest,
-    pub source_bytes: Vec<u8>,
+    pub modules: Vec<VerifiedStdlibModule>,
 }
 
 /// Optional Stage-2 formally proved compiler manifest stored in `.cas/verified/objects/<digest>`.
@@ -939,6 +1052,7 @@ pub struct VerifiedCompilerManifest {
     pub name: String,
     pub bin_digest: Digest,
     pub proof_export_digest: Option<Digest>,
+    pub cost_bound: CostBound,
 }
 
 impl VerifiedCompilerManifest {
@@ -955,6 +1069,7 @@ impl VerifiedCompilerManifest {
                     None => JsonValue::Null,
                 },
             ),
+            ("cost_bound_csv", JsonValue::Str(self.cost_bound.to_csv())),
         ])
     }
 
@@ -970,12 +1085,17 @@ impl VerifiedCompilerManifest {
             ),
             Some(_) => return Err("proof_export_digest must be string or null".to_string()),
         };
+        let cost_bound = match val.get("cost_bound_csv").and_then(JsonValue::as_str) {
+            Some(s) => CostBound::parse(s).map_err(|e| format!("invalid cost_bound_csv: {e}"))?,
+            None => CostBound::zero(),
+        };
         Ok(Self {
             schema_version: val.req_u64("schema_version")?,
             name: val.req_str("name")?.to_string(),
             bin_digest: Digest::from_hex(val.req_str("bin_digest")?)
                 .map_err(|e| format!("invalid bin_digest: {e}"))?,
             proof_export_digest,
+            cost_bound,
         })
     }
 }
@@ -1471,6 +1591,7 @@ impl CasStore {
         let mut missing_apps: BTreeMap<BehaviorId, Vec<Digest>> = BTreeMap::new();
         let mut missing_archives: BTreeMap<BehaviorId, Vec<Digest>> = BTreeMap::new();
         let mut missing_checkers: Vec<Digest> = Vec::new();
+        let mut missing_compilers: Vec<Digest> = Vec::new();
         let mut missing_stdlibs: Vec<Digest> = Vec::new();
 
         for r in &receipts {
@@ -1493,6 +1614,11 @@ impl CasStore {
                         .is_file()
                     {
                         missing_checkers.push(r.receipt_id);
+                    }
+                }
+                ReceiptKind::CompilerAdmission => {
+                    if !self.head_path(&HeadSlot::Compiler).is_file() {
+                        missing_compilers.push(r.receipt_id);
                     }
                 }
                 ReceiptKind::StdlibAdmission => {
@@ -1532,6 +1658,13 @@ impl CasStore {
                 reason: "verified checker receipts exist without an authoritative head in .cas/verified/heads/checker/".to_string(),
                 behavior_id: None,
                 orphan_receipts: missing_checkers,
+            });
+        }
+        if !missing_compilers.is_empty() {
+            return Err(CasError::RecoveryRequired {
+                reason: "verified compiler receipts exist without an authoritative head in .cas/verified/heads/compiler".to_string(),
+                behavior_id: None,
+                orphan_receipts: missing_compilers,
             });
         }
         if !missing_stdlibs.is_empty() {
@@ -1808,13 +1941,25 @@ impl CasStore {
             digest: man_digest,
             reason,
         })?;
-        validate_stdlib_module_name(&manifest.lib_name)
-            .map_err(|e| CasError::InvalidInput(e.to_string()))?;
-        let _ = self.get_verified_object(manifest.lib_source_digest)?;
+        for m in &manifest.modules {
+            validate_stdlib_module_name(&m.module_name)
+                .map_err(|e| CasError::InvalidInput(e.to_string()))?;
+            for blob_digest in m.blob_digests() {
+                let _ = self.get_verified_object(blob_digest)?;
+            }
+        }
         for obj in receipt.body.referenced_object_digests() {
             let _ = self.get_verified_object(obj)?;
         }
         let _ = self.put_verified_receipt(&receipt)?;
+        let obj_bytes = self.get_verified_object(receipt_id)?;
+        if obj_bytes != receipt.body.canonical_json_bytes() {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(receipt_id),
+                reason: "verified/objects copy diverges from verified/receipts canonical body"
+                    .to_string(),
+            });
+        }
 
         let slot = HeadSlot::Stdlib;
         let prev = match self.read_head(&slot) {
@@ -1837,7 +1982,7 @@ impl CasStore {
             Ok(None) | Err(_) => None,
         };
 
-        self.write_install_head_locked(&slot, man_digest, prev, kernel_id, reason)
+        self.write_install_head_locked(&slot, receipt_id, prev, kernel_id, reason)
     }
 
     // -----------------------------------------------------------------------
@@ -2026,18 +2171,23 @@ impl CasStore {
         let old_max_cost = old_receipt.body.cost_bound.eval(max_n);
 
         let verdict = if strict_5d {
-            let cand_min_cost = candidate.body.cost_bound.eval(min_n);
-            let old_min_cost = old_receipt.body.cost_bound.eval(min_n);
-            compare_5d_range_cost(
-                cand_min_cost,
-                cand_max_cost,
+            compare_5d_cost_bound_range(
+                &candidate.body.cost_bound,
                 candidate.body.code_bytes as usize,
-                old_min_cost,
-                old_max_cost,
+                &old_receipt.body.cost_bound,
                 old_receipt.body.code_bytes as usize,
+                min_n,
+                max_n,
+                max_n,
             )
         } else {
-            compare_runtime_cost(cand_max_cost, old_max_cost)
+            compare_cost_bound_range_with_rep(
+                &candidate.body.cost_bound,
+                &old_receipt.body.cost_bound,
+                min_n,
+                max_n,
+                max_n,
+            )
         };
 
         if verdict != DominanceVerdict::Dominates {
@@ -2141,6 +2291,14 @@ impl CasStore {
             });
         }
         let receipt = self.get_verified_receipt(head_rec.target_digest)?;
+        let obj_bytes = self.get_verified_object(receipt.receipt_id)?;
+        if obj_bytes != receipt.body.canonical_json_bytes() {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(receipt.receipt_id),
+                reason: "verified/objects copy diverges from verified/receipts canonical body"
+                    .to_string(),
+            });
+        }
         if receipt.body.kind != ReceiptKind::CheckerAdmission
             || receipt.body.bin_digest != bin_digest
         {
@@ -2170,43 +2328,112 @@ impl CasStore {
         Ok(receipt)
     }
 
-    /// Installs a verified distilled stdlib manifest into `.cas/verified/heads/stdlib` AND
-    /// persists a verified `ReceiptKind::StdlibAdmission` receipt in `.cas/verified/receipts/`.
+    /// Installs (or appends to) a verified multi-module distilled stdlib DAG into
+    /// `.cas/verified/heads/stdlib` AND persists a verified `ReceiptKind::StdlibAdmission`
+    /// receipt in `.cas/verified/receipts/`.
+    ///
+    /// When `append == true`, verifies under `lock_exclusive()` that the active stdlib head
+    /// `record_digest` still matches `expected_parent_record` (failing closed on concurrent
+    /// TOCTOU modification).
     #[allow(clippy::too_many_arguments)]
     pub fn install_verified_stdlib(
         &self,
-        lib_source_bytes: &[u8],
+        module: StdlibModulePayload<'_>,
         spec_behavior_ids: Vec<BehaviorId>,
         mdl_report: &MdlReport,
-        exported_consts: Vec<String>,
-        lib_export_bytes: Option<&[u8]>,
         kernel_names: Vec<String>,
         kernel_id: KernelId,
+        append: bool,
+        expected_parent_record: Option<Digest>,
     ) -> Result<(Digest, Digest, StdlibManifest), CasError> {
-        validate_stdlib_module_name(&mdl_report.lib_name)
+        validate_stdlib_module_name(module.module_name)
             .map_err(|e| CasError::InvalidInput(e.to_string()))?;
-        let _lock = self.lock_exclusive()?;
-        self.ensure_verified_layout()?;
-        let lib_digest = self.put_verified_object(lib_source_bytes)?;
-        let proof_export_digest = match lib_export_bytes {
-            Some(bytes) => Some(self.put_verified_object(bytes)?),
-            None => None,
-        };
-        let manifest =
-            StdlibManifest::from_report(lib_digest, spec_behavior_ids, exported_consts, mdl_report);
-        let man_bytes = manifest.to_json().to_canonical_string().into_bytes();
-        let man_digest = self.put_verified_object(&man_bytes)?;
-
         if kernel_names.len() < MIN_PARANOID_KERNELS {
             return Err(CasError::InvalidInput(format!(
                 "stdlib admission requires at least {MIN_PARANOID_KERNELS} passing kernels, got {}",
                 kernel_names.len()
             )));
         }
+
+        let _lock = self.lock_exclusive()?;
+        self.ensure_verified_layout()?;
+
+        let source_digest = sha256(module.source_bytes);
+        let olean_digest = sha256(module.olean_bytes);
+        let export_digest = sha256(module.export_bytes);
+
+        let mut const_names = module.const_names;
+        const_names.sort();
+        const_names.dedup();
+        let mut deps = module.deps;
+        deps.sort();
+        deps.dedup();
+
+        let new_entry = StdlibModuleEntry {
+            module_name: module.module_name.to_string(),
+            source_digest,
+            olean_digest,
+            export_digest,
+            const_names,
+            deps,
+            library_size: module.library_size,
+        };
+
+        let mut modules = Vec::new();
+        let mut merged_bids = spec_behavior_ids;
+        if append {
+            let existing = self.verify_verified_stdlib(kernel_id)?;
+            let actual_parent = existing.as_ref().map(|r| r.record_digest);
+            if actual_parent != expected_parent_record {
+                return Err(CasError::InvalidInput(format!(
+                    "concurrent modification detected on heads/stdlib during --append (expected parent record {:?}, found {:?})",
+                    expected_parent_record.map(|d| d.to_hex()),
+                    actual_parent.map(|d| d.to_hex()),
+                )));
+            }
+            if let Some(existing) = existing {
+                if existing
+                    .manifest
+                    .modules
+                    .iter()
+                    .any(|m| m.module_name == new_entry.module_name)
+                {
+                    return Err(CasError::InvalidInput(format!(
+                        "stdlib DAG already contains module '{}'",
+                        new_entry.module_name
+                    )));
+                }
+                modules.extend(existing.manifest.modules);
+                merged_bids.extend(existing.manifest.spec_behavior_ids);
+            }
+        }
+        modules.push(new_entry);
+        merged_bids.sort();
+        merged_bids.dedup();
+
+        let manifest = StdlibManifest {
+            schema_version: 2,
+            modules,
+            spec_behavior_ids: merged_bids,
+            mdl_before_total: mdl_report.before_total as u64,
+            mdl_after_total: mdl_report.after_total as u64,
+            mdl_saved_units: mdl_report.saved_units as u64,
+        };
+        manifest
+            .validate_dag()
+            .map_err(CasError::InvalidInput)?;
+
+        let _ = self.put_verified_object(module.source_bytes)?;
+        let _ = self.put_verified_object(module.olean_bytes)?;
+        let _ = self.put_verified_object(module.export_bytes)?;
+
+        let man_bytes = manifest.to_json().to_canonical_string().into_bytes();
+        let man_digest = self.put_verified_object(&man_bytes)?;
+
         let k_count = kernel_names.len() as u64;
         let receipt = AdmissionReceipt::new(
             ReceiptBody {
-                schema_version: 1,
+                schema_version: 2,
                 kind: ReceiptKind::StdlibAdmission,
                 behavior_id: None,
                 deploy_id: None,
@@ -2214,21 +2441,23 @@ impl CasStore {
                 checker_mode: "root".to_string(),
                 sandboxed: true,
                 spec_digest: None,
-                bin_digest: lib_digest,
+                bin_digest: source_digest,
                 challenge_export_digest: None,
-                proof_export_digest,
-                solution_source_digest: Some(lib_digest),
+                proof_export_digest: Some(export_digest),
+                solution_source_digest: Some(source_digest),
                 stdlib_digest: Some(man_digest),
-                cost_bound: LinearCostBound::default(),
+                cost_bound: CostBound::zero(),
                 min_n: 1,
                 representative_n: 1,
                 representative_cost: CostVec::default(),
-                code_bytes: lib_source_bytes.len() as u64,
+                code_bytes: module.source_bytes.len() as u64,
+                composition_style: CompositionStyle::Standalone,
                 niche: NicheKey {
                     control_style: ControlStyle::Branchless,
                     isa_profile: IsaProfile::Rv64I,
                     size_bucket: SizeBucket::Tiny,
                     reuse_bucket: ReuseBucket::StdlibBacked,
+                    composition_style: CompositionStyle::Standalone,
                 },
                 kernels_ok: k_count,
                 kernels_total: k_count,
@@ -2242,19 +2471,29 @@ impl CasStore {
         let prev = self.read_head(&slot)?.map(|h| h.record_digest);
         let rec_digest = self.write_install_head_locked(
             &slot,
-            man_digest,
+            receipt_id,
             prev,
             kernel_id,
             format!(
-                "MDL distill '{}' saved {} units across {} specs (receipt {})",
-                mdl_report.lib_name, mdl_report.saved_units, mdl_report.spec_count, receipt_id
+                "MDL distill '{}' (append={append}, modules={}) saved {} units across {} specs (receipt {})",
+                mdl_report.lib_name,
+                manifest.modules.len(),
+                mdl_report.saved_units,
+                mdl_report.spec_count,
+                receipt_id
             ),
         )?;
         Ok((rec_digest, receipt_id, manifest))
     }
 
-    /// Reads the active distilled stdlib from `.cas/verified/heads/stdlib` along with its
-    /// `InstallRecord.kernel_id` (verifying head checksum, lineage chain, and object hashes).
+    /// Reads the active verified multi-module stdlib DAG from `.cas/verified/heads/stdlib`,
+    /// verifying:
+    /// 1. Checksummed head integrity,
+    /// 2. Full `InstallRecord` hash chain,
+    /// 3. `StdlibAdmission` receipt SHA-256 (in both `receipts/` and `objects/`),
+    ///    `sandboxed == true`, and 6/6 paranoid root kernel quorum,
+    /// 4. `StdlibManifest` topological DAG validity, and
+    /// 5. SHA-256 of EVERY module's `source_digest`, `olean_digest`, and `export_digest`!
     pub fn read_verified_stdlib_with_kernel(
         &self,
     ) -> Result<Option<VerifiedStdlibRecord>, CasError> {
@@ -2264,27 +2503,73 @@ impl CasStore {
         };
         let chain = self.verify_install_chain(&slot, head.record_digest)?;
         let head_rec = &chain[0].1;
-        let man_digest = head_rec.target_digest;
+        let receipt_id = head_rec.target_digest;
+        let receipt = self.get_verified_receipt(receipt_id)?;
+        let obj_bytes = self.get_verified_object(receipt_id)?;
+        if obj_bytes != receipt.body.canonical_json_bytes() {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(receipt_id),
+                reason: "verified/objects copy diverges from verified/receipts canonical body"
+                    .to_string(),
+            });
+        }
+        if receipt.body.kind != ReceiptKind::StdlibAdmission {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(receipt_id),
+                reason: format!(
+                    "stdlib head target {receipt_id} is not a StdlibAdmission receipt"
+                ),
+            });
+        }
+        if receipt.body.kernel_id != head_rec.kernel_id {
+            return Err(CasError::KernelIdMismatch {
+                expected: head_rec.kernel_id,
+                actual: receipt.body.kernel_id,
+                context: format!("stdlib receipt {receipt_id}"),
+            });
+        }
+        self.verify_receipt_checker_trust(&receipt, Some(head_rec.kernel_id))?;
+
+        let man_digest = receipt.body.stdlib_digest.ok_or_else(|| CasError::CorruptReceipt {
+            path: self.receipt_path(receipt_id),
+            reason: "StdlibAdmission receipt missing stdlib_digest".to_string(),
+        })?;
         let val = self.get_verified_json_object(man_digest)?;
         let manifest = StdlibManifest::from_json(&val).map_err(|reason| CasError::CorruptRecord {
             digest: man_digest,
             reason,
         })?;
-        let source_bytes = self.get_verified_object(manifest.lib_source_digest)?;
+
+        let mut modules = Vec::with_capacity(manifest.modules.len());
+        for entry in &manifest.modules {
+            let source_bytes = self.get_verified_object(entry.source_digest)?;
+            let olean_bytes = self.get_verified_object(entry.olean_digest)?;
+            let export_bytes = self.get_verified_object(entry.export_digest)?;
+            modules.push(VerifiedStdlibModule {
+                entry: entry.clone(),
+                source_bytes,
+                olean_bytes,
+                export_bytes,
+            });
+        }
+
         Ok(Some(VerifiedStdlibRecord {
             record_digest: head.record_digest,
+            receipt_id,
             kernel_id: head_rec.kernel_id,
             manifest,
-            source_bytes,
+            modules,
         }))
     }
 
-    /// Reads and verifies the active distilled stdlib from `.cas/verified/heads/stdlib`,
-    /// failing closed with `CasError::KernelIdMismatch` if bound to a stale `kernel_id`.
+    /// Reads and verifies the active distilled stdlib DAG from `.cas/verified/heads/stdlib`,
+    /// failing closed with `CasError::KernelIdMismatch` if bound to a stale `kernel_id`, and
+    /// verifying `InstallRecord` lineage, `sandboxed == true`, quorum, and SHA-256 of EVERY
+    /// module's `source_digest`, `olean_digest`, and `export_digest`.
     pub fn verify_verified_stdlib(
         &self,
         expected_kernel_id: KernelId,
-    ) -> Result<Option<(Digest, StdlibManifest, Vec<u8>)>, CasError> {
+    ) -> Result<Option<VerifiedStdlibRecord>, CasError> {
         let Some(rec) = self.read_verified_stdlib_with_kernel()? else {
             return Ok(None);
         };
@@ -2295,16 +2580,12 @@ impl CasStore {
                 context: "verified stdlib head".to_string(),
             });
         }
-        Ok(Some((rec.record_digest, rec.manifest, rec.source_bytes)))
+        Ok(Some(rec))
     }
 
-    /// Reads and verifies the active distilled stdlib from `.cas/verified/heads/stdlib`.
-    pub fn read_verified_stdlib(
-        &self,
-    ) -> Result<Option<(Digest, StdlibManifest, Vec<u8>)>, CasError> {
-        Ok(self
-            .read_verified_stdlib_with_kernel()?
-            .map(|rec| (rec.record_digest, rec.manifest, rec.source_bytes)))
+    /// Reads and verifies the active distilled stdlib DAG from `.cas/verified/heads/stdlib`.
+    pub fn read_verified_stdlib(&self) -> Result<Option<VerifiedStdlibRecord>, CasError> {
+        self.read_verified_stdlib_with_kernel()
     }
 
     /// Installs an optional Stage-2 formally proved compiler into `.cas/verified/heads/compiler`.
@@ -2314,6 +2595,7 @@ impl CasStore {
         name: impl Into<String>,
         binary_bytes: &[u8],
         proof_export_bytes: Option<&[u8]>,
+        cost_bound: CostBound,
         kernel_id: KernelId,
         reason: impl Into<String>,
     ) -> Result<Digest, CasError> {
@@ -2325,10 +2607,11 @@ impl CasStore {
             None => None,
         };
         let manifest = VerifiedCompilerManifest {
-            schema_version: 1,
+            schema_version: 2,
             name: name.into(),
             bin_digest,
             proof_export_digest,
+            cost_bound,
         };
         let man_bytes = manifest.to_json().to_canonical_string().into_bytes();
         let man_digest = self.put_verified_object(&man_bytes)?;
@@ -2713,8 +2996,9 @@ impl CasStore {
         let mut queue: VecDeque<Digest> = VecDeque::new();
         let mut healthy_app_head_kernels: BTreeMap<BehaviorId, KernelId> = BTreeMap::new();
         let mut healthy_checker_head_kernels: BTreeMap<Digest, KernelId> = BTreeMap::new();
+        let mut healthy_compiler_head_kernel: Option<KernelId> = None;
         let mut healthy_stdlib_head_kernel: Option<KernelId> = None;
-        let mut live_stdlib_manifests: BTreeSet<Digest> = BTreeSet::new();
+        let mut live_stdlib_targets: BTreeSet<Digest> = BTreeSet::new();
 
         for (slot, head) in &heads {
             // Validate every head's full InstallRecord lineage first.
@@ -2727,10 +3011,13 @@ impl CasStore {
                 HeadSlot::Checker(bin) => {
                     healthy_checker_head_kernels.insert(*bin, head_kid);
                 }
+                HeadSlot::Compiler => {
+                    healthy_compiler_head_kernel = Some(head_kid);
+                }
                 HeadSlot::Stdlib => {
                     healthy_stdlib_head_kernel = Some(head_kid);
                     for (_, rec) in &chain {
-                        live_stdlib_manifests.insert(rec.target_digest);
+                        live_stdlib_targets.insert(rec.target_digest);
                     }
                 }
                 _ => {}
@@ -2741,8 +3028,8 @@ impl CasStore {
         }
 
         // Retain unpromoted receipts whose `kernel_id != head_rec.kernel_id` (so new-epoch
-        // receipts survive GC before promotion) AND StdlibAdmission receipts anchored to any
-        // live StdlibManifest in `heads/stdlib`'s lineage.
+        // receipts survive GC before promotion) AND StdlibAdmission receipts anchored to
+        // `heads/stdlib`'s lineage.
         let all_receipts = self.list_verified_receipts()?;
         for r in &all_receipts {
             let keep = match r.body.kind {
@@ -2755,11 +3042,13 @@ impl CasStore {
                     .get(&r.body.bin_digest)
                     .copied()
                     .is_some_and(|head_kid| r.body.kernel_id != head_kid),
+                ReceiptKind::CompilerAdmission => healthy_compiler_head_kernel
+                    .is_some_and(|head_kid| r.body.kernel_id != head_kid),
                 ReceiptKind::StdlibAdmission => {
-                    let anchored = r
-                        .body
-                        .stdlib_digest
-                        .is_some_and(|m| live_stdlib_manifests.contains(&m));
+                    let anchored = live_stdlib_targets.contains(&r.receipt_id)
+                        || r.body
+                            .stdlib_digest
+                            .is_some_and(|m| live_stdlib_targets.contains(&m));
                     let cross_epoch = healthy_stdlib_head_kernel
                         .is_some_and(|head_kid| r.body.kernel_id != head_kid);
                     anchored || cross_epoch
@@ -2843,6 +3132,7 @@ impl CasStore {
                 ReceiptKind::CheckerAdmission => {
                     healthy_checker_head_kernels.contains_key(&r.body.bin_digest)
                 }
+                ReceiptKind::CompilerAdmission => healthy_compiler_head_kernel.is_some(),
                 ReceiptKind::StdlibAdmission => healthy_stdlib_head_kernel.is_some(),
             };
             if head_healthy {
@@ -2918,7 +3208,7 @@ fn extract_canonical_blob_references(bytes: &[u8]) -> Vec<Digest> {
         return archive.referenced_receipts();
     }
     if let Ok(stdlib) = StdlibManifest::from_json(&val) {
-        return vec![stdlib.lib_source_digest];
+        return stdlib.all_blob_digests();
     }
     if let Ok(comp) = VerifiedCompilerManifest::from_json(&val) {
         let mut refs = vec![comp.bin_digest];
@@ -2987,7 +3277,7 @@ mod tests {
         let spec_digest = sha256(&spec_bytes);
         let proof_digest = sha256(&proof_bytes);
         let body = ReceiptBody {
-            schema_version: 1,
+            schema_version: 2,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(bid),
             deploy_id: Some(DeployId::new(sha256(b"deploy"))),
@@ -3000,21 +3290,22 @@ mod tests {
             proof_export_digest: Some(proof_digest),
             solution_source_digest: None,
             stdlib_digest: None,
-            cost_bound: LinearCostBound {
-                alu_per_n: 0,
-                alu_const: cost.alu,
-                mem_per_n: 0,
-                mem_const: cost.mem,
-                branch_per_n: 0,
-                branch_const: cost.branch,
-                mul_div_per_n: 0,
-                mul_div_const: cost.mul_div,
-            },
+            cost_bound: CostBound::from_linear(
+                0,
+                cost.alu,
+                0,
+                cost.mem,
+                0,
+                cost.branch,
+                0,
+                cost.mul_div,
+            ),
             min_n: 1,
             representative_n: 1,
             representative_cost: cost,
             code_bytes: bin_bytes.len() as u64,
-            niche: classify_rv64_niche(words, false),
+            composition_style: CompositionStyle::Standalone,
+            niche: classify_rv64_niche(words, false, CompositionStyle::Standalone),
             kernels_ok: 6,
             kernels_total: 6,
             kernel_names: vec![
@@ -3374,11 +3665,17 @@ mod tests {
         };
         assert!(matches!(
             store.install_verified_stdlib(
-                b"theorem x : True := trivial\n",
+                StdlibModulePayload {
+                    module_name: "Init",
+                    source_bytes: b"theorem x : True := trivial\n",
+                    olean_bytes: b"fake_olean",
+                    export_bytes: b"{}\n",
+                    const_names: vec!["Init.x".to_string()],
+                    deps: Vec::new(),
+                    library_size: 10,
+                },
                 vec![bid],
                 &bad_mdl,
-                vec!["Init.x".to_string()],
-                None,
                 vec![
                     "Lean default".into(),
                     "Lean paranoid".into(),
@@ -3388,6 +3685,8 @@ mod tests {
                     "con-ron".into(),
                 ],
                 kid1,
+                false,
+                None,
             ),
             Err(CasError::InvalidInput(ref m)) if m.contains("reserved module")
         ));
@@ -3481,16 +3780,7 @@ mod tests {
             &[0x0010_0513, 0x0000_8067],
             CostVec { alu: 5120, mem: 1024, branch: 3072, mul_div: 0 },
         );
-        r_base.body.cost_bound = LinearCostBound {
-            alu_per_n: 5,
-            alu_const: 0,
-            mem_per_n: 1,
-            mem_const: 0,
-            branch_per_n: 3,
-            branch_const: 0,
-            mul_div_per_n: 0,
-            mul_div_const: 0,
-        };
+        r_base.body.cost_bound = CostBound::from_linear(5, 0, 1, 0, 3, 0, 0, 0);
         r_base.body.min_n = 1;
         r_base.body.representative_n = 1024;
         r_base.body.representative_cost = r_base.body.cost_bound.eval(1024);
@@ -3505,16 +3795,7 @@ mod tests {
             &[0x0020_0513, 0x0000_8067],
             CostVec { alu: 3085, mem: 1024, branch: 2048, mul_div: 0 },
         );
-        r_reg.body.cost_bound = LinearCostBound {
-            alu_per_n: 3,
-            alu_const: 13,
-            mem_per_n: 1,
-            mem_const: 0,
-            branch_per_n: 2,
-            branch_const: 0,
-            mul_div_per_n: 0,
-            mul_div_const: 0,
-        };
+        r_reg.body.cost_bound = CostBound::from_linear(3, 13, 1, 0, 2, 0, 0, 0);
         r_reg.body.min_n = 1;
         r_reg.body.representative_n = 1024;
         r_reg.body.representative_cost = r_reg.body.cost_bound.eval(1024);
@@ -3554,13 +3835,21 @@ mod tests {
         };
         let (_, stdlib_rcpt_id, _) = store
             .install_verified_stdlib(
-                b"theorem ok : True := trivial\n",
+                StdlibModulePayload {
+                    module_name: "GoodLib",
+                    source_bytes: b"theorem ok : True := trivial\n",
+                    olean_bytes: b"good_lib_olean_bytes",
+                    export_bytes: b"{\"export\":\"good_lib\"}\n",
+                    const_names: vec!["GoodLib.ok".into()],
+                    deps: Vec::new(),
+                    library_size: 20,
+                },
                 vec![bid],
                 &mdl,
-                vec!["GoodLib.ok".into()],
-                None,
                 six_kernels,
                 kid1,
+                false,
+                None,
             )
             .unwrap();
         assert!(store.receipt_path(stdlib_rcpt_id).is_file());
@@ -3674,6 +3963,414 @@ mod tests {
                 .receipt_id,
             r1.receipt_id
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase2_multi_module_stdlib_dag_gc_tamper_and_composition_style() {
+        let (dir, store) = temp_cas();
+        let kid = KernelId::new(sha256(b"kernel_dag_v2"));
+        let bid1 = BehaviorId::new(sha256(b"bid_dag_1"));
+        let bid2 = BehaviorId::new(sha256(b"bid_dag_2"));
+        let six_kernels = vec![
+            "Lean default".into(),
+            "Lean paranoid".into(),
+            "lean4lean".into(),
+            "nanoda".into(),
+            "con-leche".into(),
+            "con-ron".into(),
+        ];
+
+        // 1. Install base stdlib module BaseLib.
+        let mdl1 = MdlReport {
+            lib_name: "BaseLib".to_string(),
+            lib_size: 25,
+            before_total: 200,
+            after_total: 120,
+            saved_units: 80,
+            spec_count: 2,
+        };
+        let (rec1, _rcpt1, man1) = store
+            .install_verified_stdlib(
+                StdlibModulePayload {
+                    module_name: "BaseLib",
+                    source_bytes: b"theorem base_thm : True := trivial\n",
+                    olean_bytes: b"BASE_LIB_OLEAN_V1",
+                    export_bytes: b"{\"mod\":\"BaseLib\"}\n",
+                    const_names: vec!["BaseLib.base_thm".into()],
+                    deps: Vec::new(),
+                    library_size: 25,
+                },
+                vec![bid1],
+                &mdl1,
+                six_kernels.clone(),
+                kid,
+                false,
+                None,
+            )
+            .unwrap();
+        assert_eq!(man1.modules.len(), 1);
+
+        // 2. Append dependent module DerivedLib depending on BaseLib (topological order preserved).
+        let mdl2 = MdlReport {
+            lib_name: "DerivedLib".to_string(),
+            lib_size: 30,
+            before_total: 250,
+            after_total: 140,
+            saved_units: 110,
+            spec_count: 2,
+        };
+        let (rec2, _rcpt2, man2) = store
+            .install_verified_stdlib(
+                StdlibModulePayload {
+                    module_name: "DerivedLib",
+                    source_bytes: b"import BaseLib\ntheorem derived_thm : True := BaseLib.base_thm\n",
+                    olean_bytes: b"DERIVED_LIB_OLEAN_V1",
+                    export_bytes: b"{\"mod\":\"DerivedLib\"}\n",
+                    const_names: vec!["DerivedLib.derived_thm".into()],
+                    deps: vec!["BaseLib".into()],
+                    library_size: 30,
+                },
+                vec![bid2],
+                &mdl2,
+                six_kernels.clone(),
+                kid,
+                true,
+                Some(rec1),
+            )
+            .unwrap();
+        assert_eq!(man2.modules.len(), 2);
+        assert_eq!(man2.modules[0].module_name, "BaseLib");
+        assert_eq!(man2.modules[1].module_name, "DerivedLib");
+        assert_eq!(man2.modules[1].deps, vec!["BaseLib".to_string()]);
+
+        // Duplicate module append is rejected!
+        let dup_err = store
+            .install_verified_stdlib(
+                StdlibModulePayload {
+                    module_name: "BaseLib",
+                    source_bytes: b"theorem base_thm2 : True := trivial\n",
+                    olean_bytes: b"DUP",
+                    export_bytes: b"{}\n",
+                    const_names: vec!["BaseLib.base_thm2".into()],
+                    deps: Vec::new(),
+                    library_size: 10,
+                },
+                vec![bid1],
+                &mdl1,
+                six_kernels.clone(),
+                kid,
+                true,
+                Some(rec2),
+            )
+            .expect_err("duplicate stdlib module name must be rejected");
+        assert!(dup_err.to_string().contains("already contains module"));
+
+        // Missing dependency in DAG is rejected!
+        let bad_dep_err = store
+            .install_verified_stdlib(
+                StdlibModulePayload {
+                    module_name: "OrphanDepLib",
+                    source_bytes: b"theorem x : True := trivial\n",
+                    olean_bytes: b"ORPHAN",
+                    export_bytes: b"{}\n",
+                    const_names: vec!["OrphanDepLib.x".into()],
+                    deps: vec!["NonExistentParent".into()],
+                    library_size: 10,
+                },
+                vec![bid1],
+                &mdl2,
+                six_kernels,
+                kid,
+                true,
+                Some(rec2),
+            )
+            .expect_err("missing dependency in stdlib DAG must be rejected");
+        assert!(bad_dep_err.to_string().contains("DAG violation"));
+
+        // 3. GC retains ALL 3 blob digests (source, olean, export) for BOTH BaseLib and DerivedLib!
+        let garbage = store.put_verified_object(b"unreferenced garbage").unwrap();
+        let gc_rep = store.gc(false, false).unwrap();
+        assert_eq!(gc_rep.deleted_objects, 1);
+        assert!(store.get_verified_object(garbage).is_err());
+
+        let verified = store.verify_verified_stdlib(kid).unwrap().unwrap();
+        assert_eq!(verified.modules.len(), 2);
+        assert_eq!(verified.modules[0].olean_bytes, b"BASE_LIB_OLEAN_V1");
+        assert_eq!(verified.modules[1].olean_bytes, b"DERIVED_LIB_OLEAN_V1");
+
+        // 4. Tampering with DerivedLib's `.olean` blob fails closed in `verify_verified_stdlib`!
+        let olean_path = store.object_path(verified.modules[1].entry.olean_digest);
+        let orig_olean = fs::read(&olean_path).unwrap();
+        fs::write(&olean_path, b"TAMPERED_OLEAN").unwrap();
+        assert!(matches!(
+            store.verify_verified_stdlib(kid),
+            Err(CasError::CorruptObject { .. })
+        ));
+        fs::write(&olean_path, &orig_olean).unwrap();
+        assert!(store.verify_verified_stdlib(kid).is_ok());
+
+        // 5. CompositionStyle round-trips in ReceiptBody & MAP-Elites cells!
+        let (mut r_mod, b_mod) = make_app_receipt(
+            bid1,
+            kid,
+            &[0x0010_0513, 0x0000_8067],
+            CostVec { alu: 12, mem: 4, branch: 2, mul_div: 0 },
+        );
+        r_mod.body.composition_style = CompositionStyle::Modular;
+        r_mod.body.niche =
+            classify_rv64_niche(&[0x0010_0513, 0x0000_8067], false, CompositionStyle::Modular);
+        r_mod.receipt_id = r_mod.body.receipt_id();
+        admit_helper(&store, &r_mod, &b_mod, false, false).unwrap();
+
+        let (mut r_fus, b_fus) = make_app_receipt(
+            bid1,
+            kid,
+            &[0x0020_0513, 0x0000_8067],
+            CostVec { alu: 8, mem: 3, branch: 1, mul_div: 0 },
+        );
+        r_fus.body.composition_style = CompositionStyle::Fused;
+        r_fus.body.niche =
+            classify_rv64_niche(&[0x0020_0513, 0x0000_8067], false, CompositionStyle::Fused);
+        r_fus.receipt_id = r_fus.body.receipt_id();
+        admit_helper(&store, &r_fus, &b_fus, true, false).unwrap();
+
+        let resolved = store.resolve_verified_app_binary(bid1, None, kid).unwrap();
+        assert_eq!(resolved.receipt.body.composition_style, CompositionStyle::Fused);
+        let (_, arch) = store.read_archive(bid1).unwrap().unwrap();
+        assert_eq!(arch.cells.len(), 2, "Modular and Fused must occupy distinct archive cells");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audit_h3_bare_relative_atomic_write_subprocess_entry() {
+        if std::env::var_os("WRELA_CAS_BARE_REL_ATOMIC_TEST").is_none() {
+            return;
+        }
+        atomic_write(Path::new("bare_state.json"), b"{\"ok\":true}\n")
+            .expect("atomic_write must succeed for bare relative filename");
+    }
+
+    #[test]
+    fn audit_h3_m6_m8_l10_bare_relative_toctou_archive_bound_and_checker_obj() {
+        use std::process::Command;
+
+        let (dir, store) = temp_cas();
+        let kid = KernelId::new(sha256(b"kernel_audit_cas"));
+        let bid = BehaviorId::new(sha256(b"bid_audit_cas"));
+        let six_kernels = vec![
+            "Lean default".into(),
+            "Lean paranoid".into(),
+            "lean4lean".into(),
+            "nanoda".into(),
+            "con-leche".into(),
+            "con-ron".into(),
+        ];
+
+        // 1. HIGH #3: Bare relative path (`atomic_write(Path::new("bare_state.json"), ...)`)
+        //    tested in an isolated child process with cwd = temp subdir.
+        let rel_dir = dir.join("bare_rel_cwd");
+        fs::create_dir_all(&rel_dir).unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .current_dir(&rel_dir)
+            .env("WRELA_CAS_BARE_REL_ATOMIC_TEST", "1")
+            .args([
+                "--exact",
+                "cas::tests::audit_h3_bare_relative_atomic_write_subprocess_entry",
+                "--nocapture",
+            ])
+            .status()
+            .expect("spawn bare relative atomic_write subprocess");
+        assert!(status.success(), "bare relative atomic_write subprocess failed");
+        assert_eq!(
+            fs::read_to_string(rel_dir.join("bare_state.json")).unwrap(),
+            "{\"ok\":true}\n"
+        );
+
+        // 2. MEDIUM #6: TOCTOU race on heads/stdlib during --append fails closed on stale parent!
+        let mdl1 = MdlReport {
+            lib_name: "LibA".to_string(),
+            lib_size: 20,
+            before_total: 200,
+            after_total: 100,
+            saved_units: 100,
+            spec_count: 2,
+        };
+        let (rec1, _, _) = store
+            .install_verified_stdlib(
+                StdlibModulePayload {
+                    module_name: "LibA",
+                    source_bytes: b"theorem a : True := trivial\n",
+                    olean_bytes: b"LIBA_OLEAN",
+                    export_bytes: b"{\"mod\":\"LibA\"}\n",
+                    const_names: vec!["LibA.a".into()],
+                    deps: Vec::new(),
+                    library_size: 20,
+                },
+                vec![bid],
+                &mdl1,
+                six_kernels.clone(),
+                kid,
+                true,
+                None,
+            )
+            .unwrap();
+        // Passing stale `expected_parent_record = None` when `rec1` already exists MUST fail!
+        let toctou_none = store
+            .install_verified_stdlib(
+                StdlibModulePayload {
+                    module_name: "LibB",
+                    source_bytes: b"theorem b : True := trivial\n",
+                    olean_bytes: b"LIBB_OLEAN",
+                    export_bytes: b"{\"mod\":\"LibB\"}\n",
+                    const_names: vec!["LibB.b".into()],
+                    deps: Vec::new(),
+                    library_size: 20,
+                },
+                vec![bid],
+                &mdl1,
+                six_kernels.clone(),
+                kid,
+                true,
+                None,
+            )
+            .expect_err("stale None expected_parent_record must fail closed");
+        assert!(toctou_none.to_string().contains("concurrent modification"));
+
+        let (_rec2, _, _) = store
+            .install_verified_stdlib(
+                StdlibModulePayload {
+                    module_name: "LibB",
+                    source_bytes: b"theorem b : True := trivial\n",
+                    olean_bytes: b"LIBB_OLEAN",
+                    export_bytes: b"{\"mod\":\"LibB\"}\n",
+                    const_names: vec!["LibB.b".into()],
+                    deps: Vec::new(),
+                    library_size: 20,
+                },
+                vec![bid],
+                &mdl1,
+                six_kernels.clone(),
+                kid,
+                true,
+                Some(rec1),
+            )
+            .unwrap();
+        // Passing stale `Some(rec1)` after `rec2` landed MUST fail!
+        let toctou_stale = store
+            .install_verified_stdlib(
+                StdlibModulePayload {
+                    module_name: "LibC",
+                    source_bytes: b"theorem c : True := trivial\n",
+                    olean_bytes: b"LIBC_OLEAN",
+                    export_bytes: b"{\"mod\":\"LibC\"}\n",
+                    const_names: vec!["LibC.c".into()],
+                    deps: Vec::new(),
+                    library_size: 20,
+                },
+                vec![bid],
+                &mdl1,
+                six_kernels.clone(),
+                kid,
+                true,
+                Some(rec1),
+            )
+            .expect_err("stale Some(rec1) expected_parent_record must fail closed");
+        assert!(toctou_stale.to_string().contains("concurrent modification"));
+
+        // 3. MEDIUM #8: Archive persisted by `admit_verified_app` blocks n=1 regressions!
+        let (mut r_base, b_base) = make_app_receipt(
+            bid,
+            kid,
+            &[0x0010_0513, 0x0000_8067],
+            CostVec { alu: 5120, mem: 1024, branch: 3072, mul_div: 0 },
+        );
+        r_base.body.cost_bound = CostBound::from_linear(5, 0, 1, 0, 3, 0, 0, 0);
+        r_base.body.min_n = 1;
+        r_base.body.representative_n = 1024;
+        r_base.body.representative_cost = r_base.body.cost_bound.eval(1024);
+        r_base.receipt_id = r_base.body.receipt_id();
+        admit_helper(&store, &r_base, &b_base, false, false).unwrap();
+
+        let (mut r_reg, b_reg) = make_app_receipt(
+            bid,
+            kid,
+            &[0x0020_0513, 0x0000_8067],
+            CostVec { alu: 3085, mem: 1024, branch: 2048, mul_div: 0 },
+        );
+        r_reg.body.cost_bound = CostBound::from_linear(3, 13, 1, 0, 2, 0, 0, 0);
+        r_reg.body.min_n = 1;
+        r_reg.body.representative_n = 1024;
+        r_reg.body.representative_cost = r_reg.body.cost_bound.eval(1024);
+        r_reg.receipt_id = r_reg.body.receipt_id();
+        let out_reg = admit_helper(&store, &r_reg, &b_reg, false, false).unwrap();
+        assert_eq!(
+            out_reg.archive_outcome,
+            ArchiveInsertOutcome::KeptExisting,
+            "n=1 regression must NOT replace MAP-Elites cell even when n=1024 improves"
+        );
+        let (_, arch) = store.read_archive(bid).unwrap().unwrap();
+        assert_eq!(arch.cells[&r_base.body.niche].receipt_id, r_base.receipt_id);
+        assert_eq!(arch.cells[&r_base.body.niche].min_n, 1);
+        assert_eq!(arch.cells[&r_base.body.niche].max_n, 1024);
+        assert_eq!(arch.pareto.len(), 2);
+
+        // 4. LOW #10d: `verify_checker_head` verifies canonical receipt object in verified/objects/!
+        let chk_bytes = encode_program_bytes(&[0x0000_0513, 0x0000_8067]);
+        let chk_dig = sha256(&chk_bytes);
+        let chk_rcpt = AdmissionReceipt::new(
+            ReceiptBody {
+                schema_version: 2,
+                kind: ReceiptKind::CheckerAdmission,
+                behavior_id: None,
+                deploy_id: None,
+                kernel_id: kid,
+                checker_mode: "root".to_string(),
+                sandboxed: true,
+                spec_digest: None,
+                bin_digest: chk_dig,
+                challenge_export_digest: None,
+                proof_export_digest: None,
+                solution_source_digest: None,
+                stdlib_digest: None,
+                cost_bound: CostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
+                min_n: 1,
+                representative_n: 1,
+                representative_cost: CostVec { alu: 2, mem: 0, branch: 1, mul_div: 0 },
+                code_bytes: chk_bytes.len() as u64,
+                composition_style: CompositionStyle::Standalone,
+                niche: classify_rv64_niche(
+                    &[0x0000_0513, 0x0000_8067],
+                    false,
+                    CompositionStyle::Standalone,
+                ),
+                kernels_ok: 6,
+                kernels_total: 6,
+                kernel_names: six_kernels,
+            },
+            ReceiptTelemetry::now(1),
+        );
+        store
+            .admit_verified_checker(&chk_rcpt, &[chk_bytes.as_slice()])
+            .unwrap();
+        assert!(store.verify_checker_head(chk_dig, kid).is_ok());
+
+        let chk_obj_path = store.object_path(chk_rcpt.receipt_id);
+        let orig_chk_obj = fs::read(&chk_obj_path).unwrap();
+        fs::remove_file(&chk_obj_path).unwrap();
+        assert!(matches!(
+            store.verify_checker_head(chk_dig, kid),
+            Err(CasError::NotFound { .. })
+        ));
+        fs::write(&chk_obj_path, b"TAMPERED_CHECKER_RECEIPT_OBJ").unwrap();
+        assert!(matches!(
+            store.verify_checker_head(chk_dig, kid),
+            Err(CasError::CorruptObject { .. })
+        ));
+        fs::write(&chk_obj_path, &orig_chk_obj).unwrap();
+        assert!(store.verify_checker_head(chk_dig, kid).is_ok());
 
         let _ = fs::remove_dir_all(&dir);
     }
