@@ -16,6 +16,7 @@ use wrela_gate::elf::{
 use wrela_gate::json::JsonValue;
 use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
 use wrela_gate::policy::{DominanceVerdict, compare_runtime_cost};
+use wrela_serve::validate_state_domain;
 use wrela_spec::{
     BehaviorId, CheckedSpec, CostVec, Digest, HandlerMeta, Hasher, LoweredPureSpec, LoweredSpec,
     MAX_PURE_ABI_ARGS, StateFieldMeta, sha256,
@@ -24,7 +25,9 @@ use wrela_spec::{
 use crate::cli::{
     DstFlags, load_and_check_spec, parse_u64_csv, resolve_cas_store, resolve_repo_root,
 };
-use crate::rv64_cost::{add_cost, measure_rv64im_dynamic_cost, static_rv64_cost};
+use crate::rv64_cost::{
+    add_cost, measure_rv64im_dynamic_cost, static_rv64_cost, try_static_rv64_cost,
+};
 use crate::{SplitMix64, derive_dst_init_state, generate_sim_message_public};
 
 const COMPARE_TRACE_DOMAIN: &str = "wrela.dst.compare_specs.v1";
@@ -200,6 +203,7 @@ pub struct CostComparison {
     pub right_code_bytes: usize,
     pub left_receipt_cost: Option<CostVec>,
     pub right_receipt_cost: Option<CostVec>,
+    pub dynamic_comparable: bool,
     pub dynamic_verdict: DominanceVerdict,
     pub static_verdict: DominanceVerdict,
     pub cost_source: String,
@@ -227,6 +231,10 @@ impl CostComparison {
                     Some(c) => cost_vec_to_json(c),
                     None => JsonValue::Null,
                 },
+            ),
+            (
+                "dynamic_comparable",
+                JsonValue::Bool(self.dynamic_comparable),
             ),
             (
                 "dynamic_verdict",
@@ -488,9 +496,42 @@ pub fn run_compare_specs(
                             v.len()
                         ));
                     }
+                    validate_state_domain(&left.lowered, v).map_err(|e| {
+                        format!(
+                            "--init-state violates left spec '{}' domain: {e}",
+                            left.name()
+                        )
+                    })?;
+                    validate_state_domain(&right.lowered, v).map_err(|e| {
+                        format!(
+                            "--init-state violates right spec '{}' domain: {e}",
+                            right.name()
+                        )
+                    })?;
                     v.clone()
                 }
-                None => derive_dst_init_state(&left.lowered, left.state_fields()),
+                None => {
+                    let cand_left = derive_dst_init_state(&left.lowered, left.state_fields());
+                    if validate_state_domain(&left.lowered, &cand_left).is_ok()
+                        && validate_state_domain(&right.lowered, &cand_left).is_ok()
+                    {
+                        cand_left
+                    } else {
+                        let cand_right =
+                            derive_dst_init_state(&right.lowered, right.state_fields());
+                        if validate_state_domain(&left.lowered, &cand_right).is_ok()
+                            && validate_state_domain(&right.lowered, &cand_right).is_ok()
+                        {
+                            cand_right
+                        } else {
+                            return Err(format!(
+                                "derived init_state does not satisfy both '{}' and '{}' state domains; supply an explicit --init-state",
+                                left.name(),
+                                right.name()
+                            ));
+                        }
+                    }
+                }
             };
             let max_effects = left.max_effects().max(right.max_effects()) as usize;
             let kind = if left.lowered.is_compose() || right.lowered.is_compose() {
@@ -797,8 +838,12 @@ fn compare_pure_raw(
     let right_bytes = encode_program_bytes(right.words);
     let left_sha = sha256(&left_bytes);
     let right_sha = sha256(&right_bytes);
-    let left_static = static_rv64_cost(left.words);
-    let right_static = static_rv64_cost(right.words);
+    let left_static_opt = try_static_rv64_cost(left.words);
+    let right_static_opt = try_static_rv64_cost(right.words);
+    let left_static = left_static_opt.unwrap_or_else(|| static_rv64_cost(left.words));
+    let right_static = right_static_opt.unwrap_or_else(|| static_rv64_cost(right.words));
+    let left_fallback_step = left.receipt_cost.unwrap_or(left_static);
+    let right_fallback_step = right.receipt_cost.unwrap_or(right_static);
 
     let mut rng = SplitMix64::new(config.seed ^ 0xc0a9_a5e5_900d_0001);
     let mut trace = init_compare_trace(left_sha, right_sha, "pure", config.seed, config.steps);
@@ -808,9 +853,11 @@ fn compare_pure_raw(
     let mut reply_diffs = 0usize;
     let mut post_state_diffs = 0usize;
     let mut divergences = Vec::new();
-    let mut left_total_cost = CostVec::default();
-    let mut right_total_cost = CostVec::default();
-    let mut all_dynamic = true;
+    let mut left_dynamic_total = CostVec::default();
+    let mut right_dynamic_total = CostVec::default();
+    let mut left_fallback_total = CostVec::default();
+    let mut right_fallback_total = CostVec::default();
+    let mut dynamic_comparable = true;
 
     for step in 0..config.steps {
         let mut flat_inputs = Vec::new();
@@ -874,29 +921,33 @@ fn compare_pure_raw(
             unreachable!();
         };
 
-        let left_step_cost =
-            match measure_rv64im_dynamic_cost(left.words, &flat_inputs, elf_mode, MAX_DYNAMIC_COST_STEPS) {
-                Some(c) => c,
-                None => {
-                    all_dynamic = false;
-                    left.receipt_cost.unwrap_or(left_static)
-                }
-            };
-        let right_step_cost = match measure_rv64im_dynamic_cost(
+        let left_dyn = measure_rv64im_dynamic_cost(
+            left.words,
+            &flat_inputs,
+            elf_mode,
+            MAX_DYNAMIC_COST_STEPS,
+        );
+        let right_dyn = measure_rv64im_dynamic_cost(
             right.words,
             &flat_inputs,
             elf_mode,
             MAX_DYNAMIC_COST_STEPS,
-        ) {
-            Some(c) => c,
-            None => {
-                all_dynamic = false;
-                right.receipt_cost.unwrap_or(right_static)
+        );
+        left_fallback_total = add_cost(left_fallback_total, left_fallback_step);
+        right_fallback_total = add_cost(right_fallback_total, right_fallback_step);
+
+        // NEVER mix one side's dynamic loop cost against the other side's static/receipt fallback!
+        let (left_step_cost, right_step_cost) = match (left_dyn, right_dyn) {
+            (Some(lc), Some(rc)) => {
+                left_dynamic_total = add_cost(left_dynamic_total, lc);
+                right_dynamic_total = add_cost(right_dynamic_total, rc);
+                (lc, rc)
+            }
+            _ => {
+                dynamic_comparable = false;
+                (left_fallback_step, right_fallback_step)
             }
         };
-
-        left_total_cost = add_cost(left_total_cost, left_step_cost);
-        right_total_cost = add_cost(right_total_cost, right_step_cost);
 
         let left_out = SideStepOutcome {
             status: 0,
@@ -944,6 +995,26 @@ fn compare_pure_raw(
         hash_compare_step(&mut trace, step, &left_out, &right_out);
     }
 
+    let (left_total_cost, right_total_cost, dynamic_verdict, cost_source) = if dynamic_comparable {
+        (
+            left_dynamic_total,
+            right_dynamic_total,
+            compare_runtime_cost(left_dynamic_total, right_dynamic_total),
+            "rv64im_dynamic".to_string(),
+        )
+    } else {
+        (
+            left_fallback_total,
+            right_fallback_total,
+            DominanceVerdict::Incomparable,
+            "static_fallback".to_string(),
+        )
+    };
+    let static_verdict = match (left_static_opt, right_static_opt) {
+        (Some(ls), Some(rs)) => compare_runtime_cost(ls, rs),
+        _ => DominanceVerdict::Incomparable,
+    };
+
     let trace_digest = finalize_compare_trace(trace, left_total_cost, right_total_cost);
     let cost = CostComparison {
         left_total_cost,
@@ -954,13 +1025,10 @@ fn compare_pure_raw(
         right_code_bytes: right_bytes.len(),
         left_receipt_cost: left.receipt_cost,
         right_receipt_cost: right.receipt_cost,
-        dynamic_verdict: compare_runtime_cost(left_total_cost, right_total_cost),
-        static_verdict: compare_runtime_cost(left_static, right_static),
-        cost_source: if all_dynamic {
-            "rv64im_dynamic".to_string()
-        } else {
-            "static_fallback".to_string()
-        },
+        dynamic_comparable,
+        dynamic_verdict,
+        static_verdict,
+        cost_source,
     };
 
     Ok(CompareSpecsReport {
@@ -998,8 +1066,12 @@ fn compare_machine_pair(
     let right_bytes = encode_program_bytes(right.words);
     let left_sha = sha256(&left_bytes);
     let right_sha = sha256(&right_bytes);
-    let left_static = static_rv64_cost(left.words);
-    let right_static = static_rv64_cost(right.words);
+    let left_static_opt = try_static_rv64_cost(left.words);
+    let right_static_opt = try_static_rv64_cost(right.words);
+    let left_static = left_static_opt.unwrap_or_else(|| static_rv64_cost(left.words));
+    let right_static = right_static_opt.unwrap_or_else(|| static_rv64_cost(right.words));
+    let left_fallback_step = left.receipt_cost.unwrap_or(left_static);
+    let right_fallback_step = right.receipt_cost.unwrap_or(right_static);
 
     let mut rng = SplitMix64::new(config.seed ^ 0xc0a9_a5e5_900d_0002);
     let mut trace = init_compare_trace(left_sha, right_sha, kind, config.seed, config.steps);
@@ -1017,9 +1089,11 @@ fn compare_machine_pair(
     let mut post_state_diffs = 0usize;
     let mut effect_diffs = 0usize;
     let mut divergences = Vec::new();
-    let mut left_total_cost = CostVec::default();
-    let mut right_total_cost = CostVec::default();
-    let mut all_dynamic = true;
+    let mut left_dynamic_total = CostVec::default();
+    let mut right_dynamic_total = CostVec::default();
+    let mut left_fallback_total = CostVec::default();
+    let mut right_fallback_total = CostVec::default();
+    let mut dynamic_comparable = true;
 
     for step in 0..config.steps {
         let (cmd, args) = match &gen_source {
@@ -1072,33 +1146,33 @@ fn compare_machine_pair(
             unreachable!();
         };
 
-        let left_step_cost = match measure_rv64im_dynamic_cost(
+        let left_dyn = measure_rv64im_dynamic_cost(
             left.words,
             &pre_left,
             elf_mode,
             MAX_DYNAMIC_COST_STEPS,
-        ) {
-            Some(c) => c,
-            None => {
-                all_dynamic = false;
-                left.receipt_cost.unwrap_or(left_static)
-            }
-        };
-        let right_step_cost = match measure_rv64im_dynamic_cost(
+        );
+        let right_dyn = measure_rv64im_dynamic_cost(
             right.words,
             &pre_right,
             elf_mode,
             MAX_DYNAMIC_COST_STEPS,
-        ) {
-            Some(c) => c,
-            None => {
-                all_dynamic = false;
-                right.receipt_cost.unwrap_or(right_static)
+        );
+        left_fallback_total = add_cost(left_fallback_total, left_fallback_step);
+        right_fallback_total = add_cost(right_fallback_total, right_fallback_step);
+
+        // NEVER mix one side's dynamic loop cost against the other side's static/receipt fallback!
+        let (left_step_cost, right_step_cost) = match (left_dyn, right_dyn) {
+            (Some(lc), Some(rc)) => {
+                left_dynamic_total = add_cost(left_dynamic_total, lc);
+                right_dynamic_total = add_cost(right_dynamic_total, rc);
+                (lc, rc)
+            }
+            _ => {
+                dynamic_comparable = false;
+                (left_fallback_step, right_fallback_step)
             }
         };
-
-        left_total_cost = add_cost(left_total_cost, left_step_cost);
-        right_total_cost = add_cost(right_total_cost, right_step_cost);
 
         if lo.status == 0 {
             left_state = lo.post_state.clone();
@@ -1166,6 +1240,26 @@ fn compare_machine_pair(
         hash_compare_step(&mut trace, step, &left_out, &right_out);
     }
 
+    let (left_total_cost, right_total_cost, dynamic_verdict, cost_source) = if dynamic_comparable {
+        (
+            left_dynamic_total,
+            right_dynamic_total,
+            compare_runtime_cost(left_dynamic_total, right_dynamic_total),
+            "rv64im_dynamic".to_string(),
+        )
+    } else {
+        (
+            left_fallback_total,
+            right_fallback_total,
+            DominanceVerdict::Incomparable,
+            "static_fallback".to_string(),
+        )
+    };
+    let static_verdict = match (left_static_opt, right_static_opt) {
+        (Some(ls), Some(rs)) => compare_runtime_cost(ls, rs),
+        _ => DominanceVerdict::Incomparable,
+    };
+
     let trace_digest = finalize_compare_trace(trace, left_total_cost, right_total_cost);
     let cost = CostComparison {
         left_total_cost,
@@ -1176,13 +1270,10 @@ fn compare_machine_pair(
         right_code_bytes: right_bytes.len(),
         left_receipt_cost: left.receipt_cost,
         right_receipt_cost: right.receipt_cost,
-        dynamic_verdict: compare_runtime_cost(left_total_cost, right_total_cost),
-        static_verdict: compare_runtime_cost(left_static, right_static),
-        cost_source: if all_dynamic {
-            "rv64im_dynamic".to_string()
-        } else {
-            "static_fallback".to_string()
-        },
+        dynamic_comparable,
+        dynamic_verdict,
+        static_verdict,
+        cost_source,
     };
 
     Ok(CompareSpecsReport {

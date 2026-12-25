@@ -33,6 +33,15 @@ const VOTE_SIG_DOMAIN: &str = "wrela.dst.cluster.vote.v1";
 const TX_DIGEST_DOMAIN: &str = "wrela.dst.cluster.tx.v1";
 const BFT_ACCOUNTS: usize = 16;
 const BFT_INITIAL_SUPPLY: u64 = 1_000_000;
+const MAX_SAFE_CLOCK_SKEW_MS: u64 = (i64::MAX as u64) / 2;
+const PROPOSAL_INTERVAL_MS: i64 = 40;
+const HEARTBEAT_INTERVAL_MS: i64 = 30;
+const HEARTBEAT_TIMEOUT_MS: i64 = 110;
+const VIEW_TIMEOUT_MS: i64 = 160;
+const ROUND_TIMEOUT_DELTA_MS: i64 = 35;
+const CAUSAL_PROPOSAL_INTERVAL_MS: i64 = 70;
+const MSG_EXPIRY_MS: i64 = 160;
+const MSG_FUTURE_SKEW_MS: i64 = 160;
 
 /// Consistency semantics verified on every tick of multi-node Cluster DST.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,6 +225,22 @@ impl EquivocationBlameProof {
     }
 }
 
+/// Negative-testing probes that inject a simulated storage/state/cert fault on an honest node
+/// to verify that `ClusterDst`'s per-tick invariant checker detects it as a hard safety violation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClusterSafetyProbe {
+    /// Normal honest execution (no checker-defeat fault injected).
+    None,
+    /// Drops the last entry from an honest node's committed WAL after >= 2 commits.
+    DropCommittedWalEntry,
+    /// Mutates the digest of entry 0 in an honest node's committed WAL after >= 1 commit.
+    MutateCommittedWalEntry,
+    /// Corrupts an honest node's `durable_state` (preserving conserved sum) without changing log length.
+    CorruptDurableState,
+    /// Strips quorum signatures from a stored `CausalCert` on an honest node after >= 1 causal commit.
+    ForgeCausalCert,
+}
+
 /// Final per-node state summary included in `ClusterDstReport`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClusterNodeSummary {
@@ -223,6 +248,7 @@ pub struct ClusterNodeSummary {
     pub is_byzantine: bool,
     pub committed_len: usize,
     pub final_state: Vec<u64>,
+    pub final_live_state: Vec<u64>,
     pub clock_offset_ms: i64,
     pub slashed_mask: u64,
     pub pre_fsync_crashes: u64,
@@ -239,6 +265,16 @@ impl ClusterNodeSummary {
             (
                 "final_state",
                 JsonValue::Array(self.final_state.iter().copied().map(JsonValue::Uint).collect()),
+            ),
+            (
+                "final_live_state",
+                JsonValue::Array(
+                    self.final_live_state
+                        .iter()
+                        .copied()
+                        .map(JsonValue::Uint)
+                        .collect(),
+                ),
             ),
             ("clock_offset_ms", JsonValue::Int(self.clock_offset_ms)),
             ("slashed_mask", JsonValue::Uint(self.slashed_mask)),
@@ -273,6 +309,8 @@ pub struct ClusterDstReport {
     pub packets_duplicated: u64,
     pub packets_reordered: u64,
     pub clock_skew_events: u64,
+    pub view_changes: u64,
+    pub clock_expired_messages: u64,
     pub pre_fsync_crashes: u64,
     pub post_fsync_crashes: u64,
     pub byzantine_equivocations_injected: u64,
@@ -323,6 +361,11 @@ impl ClusterDstReport {
             ),
             ("packets_reordered", JsonValue::Uint(self.packets_reordered)),
             ("clock_skew_events", JsonValue::Uint(self.clock_skew_events)),
+            ("view_changes", JsonValue::Uint(self.view_changes)),
+            (
+                "clock_expired_messages",
+                JsonValue::Uint(self.clock_expired_messages),
+            ),
             ("pre_fsync_crashes", JsonValue::Uint(self.pre_fsync_crashes)),
             (
                 "post_fsync_crashes",
@@ -382,7 +425,7 @@ impl ClusterDstReport {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "CLUSTER-DST [{}] PASSED (nodes={}, faulty={}, quorum={}, ticks={}, seed={}, backend={}, commits={} [min={}..max={}], safety_checks={}, safety_violations={}, blame_proofs={}, partitions={} [drops={}], pkt_drop={}, pkt_dup={}, pkt_reorder={}, pre_crash={}, post_crash={}, skew_events={}, bin_execs={}, trace={})",
+            "CLUSTER-DST [{}] PASSED (nodes={}, faulty={}, quorum={}, ticks={}, seed={}, backend={}, commits={} [min={}..max={}], safety_checks={}, safety_violations={}, blame_proofs={}, view_changes={}, clock_expired={}, partitions={} [drops={}], pkt_drop={}, pkt_dup={}, pkt_reorder={}, pre_crash={}, post_crash={}, skew_events={}, bin_execs={}, trace={})",
             self.consistency.as_str(),
             self.nodes,
             self.faulty,
@@ -396,6 +439,8 @@ impl ClusterDstReport {
             self.safety_checks_passed,
             self.safety_violations,
             self.blame_proofs_collected,
+            self.view_changes,
+            self.clock_expired_messages,
             self.partition_events,
             self.partition_drops,
             self.packets_dropped,
@@ -418,6 +463,7 @@ impl ClusterDstReport {
 const PHASE_PREPARE: u8 = 1;
 const PHASE_COMMIT: u8 = 2;
 const PHASE_CAUSAL: u8 = 3;
+const PHASE_VIEW_CHANGE: u8 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct ClusterTx {
@@ -489,6 +535,14 @@ struct CausalOp {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct PrepareCert {
+    seq: u64,
+    view: u64,
+    digest: u64,
+    votes: Vec<SignedVote>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct CommitCert {
     seq: u64,
     view: u64,
@@ -510,6 +564,14 @@ enum ClusterMessage {
         seq: u64,
         tx: ClusterTx,
         digest: u64,
+        lock_cert: Option<PrepareCert>,
+    },
+    Heartbeat {
+        view: u64,
+        seq: u64,
+    },
+    ViewChange {
+        vote: SignedVote,
     },
     PrepareVote {
         tx: ClusterTx,
@@ -529,7 +591,49 @@ enum ClusterMessage {
         vote: SignedVote,
     },
     SyncCausalCert(CausalCert),
+    VoteEvidence(SignedVote),
     BlameEvidence(EquivocationBlameProof),
+}
+
+enum OutgoingAction {
+    Broadcast(ClusterMessage),
+    Unicast { dst: usize, msg: ClusterMessage },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CommittedLinearWatermark {
+    seq: u64,
+    tx_id: u64,
+    digest: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CommittedCausalWatermark {
+    op_id: u64,
+    origin: usize,
+    origin_seq: u64,
+    digest: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct NodeWalHighWaterMark {
+    linear_entries: Vec<CommittedLinearWatermark>,
+    causal_entries: Vec<CommittedCausalWatermark>,
+}
+
+#[derive(Debug, Clone)]
+struct CanonicalLinearReplay {
+    states: Vec<Vec<u64>>,
+    digests: Vec<u64>,
+}
+
+impl CanonicalLinearReplay {
+    fn new(init_durable_state: Vec<u64>) -> Self {
+        Self {
+            states: vec![init_durable_state],
+            digests: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -589,6 +693,7 @@ struct LockedSlot {
     view: u64,
     digest: u64,
     tx: ClusterTx,
+    prepare_cert: PrepareCert,
 }
 
 #[derive(Debug, Clone)]
@@ -607,9 +712,15 @@ struct ClusterNode {
     durable_causal_origin_digests: BTreeMap<(usize, u64), u64>,
     durable_vector_clock: Vec<u64>,
     durable_causal_next_seq: u64,
+    /// Pending self-originated causal op for `durable_vector_clock[id] + 1` so crashes/drops
+    /// can safely re-broadcast without equivocating or creating `origin_seq` gaps.
+    durable_causal_pending_own: Option<(CausalOp, SignedVote)>,
     /// `(phase, view, seq) -> SignedVote`: persisted BEFORE emitting any vote so honest nodes
     /// NEVER equivocate across crash-recovery!
     durable_votes_cast: BTreeMap<(u8, u64, u64), SignedVote>,
+    /// `(view, seq) -> ClusterTx`: persisted proposal for honest leader re-broadcast without
+    /// ever generating a conflicting transaction for the same `(view, seq)`.
+    durable_proposals: BTreeMap<(u64, u64), ClusterTx>,
     /// `seq -> LockedSlot`: Tendermint/PBFT lock persisted BEFORE sending CommitVote!
     durable_locks: BTreeMap<u64, LockedSlot>,
     durable_slashed: u64,
@@ -617,11 +728,19 @@ struct ClusterNode {
     // Pre-fsync staging buffer (dropped on pre-fsync power cut!)
     pending_wal: Option<PendingWalCommit>,
 
+    // Per-node skewed-clock local protocol timers
+    local_round: u64,
+    last_round_activity_local_ms: i64,
+    last_heartbeat_seen_local_ms: i64,
+    last_proposal_local_ms: i64,
+    last_heartbeat_sent_local_ms: i64,
+
     // Ephemeral RAM state (WIPED completely on ANY crash!)
     live_state: Vec<u64>,
     ephemeral_prepare_votes: BTreeMap<(u64, u64, u64), BTreeMap<usize, SignedVote>>,
     ephemeral_commit_votes: BTreeMap<(u64, u64, u64), BTreeMap<usize, SignedVote>>,
     ephemeral_causal_votes: BTreeMap<(usize, u64, u64), BTreeMap<usize, SignedVote>>,
+    ephemeral_view_changes: BTreeMap<(u64, u64), BTreeSet<usize>>,
     ephemeral_seen_votes: BTreeMap<(usize, u8, u64, u64), SignedVote>,
     ephemeral_tx_cache: BTreeMap<u64, ClusterTx>,
     ephemeral_causal_ready: BTreeMap<u64, CausalCert>,
@@ -634,13 +753,22 @@ struct ClusterNode {
 }
 
 impl ClusterNode {
-    fn new(id: usize, is_byzantine: bool, nodes: usize, init_state: Vec<u64>, skew: i64) -> Self {
+    fn new(
+        id: usize,
+        is_byzantine: bool,
+        nodes: usize,
+        init_state: Vec<u64>,
+        backend: &ClusterNodeBackend,
+        skew: i64,
+    ) -> Self {
+        let durable_init = backend.reset_ephemeral_words(&init_state);
+        let t0 = local_time_ms(0, skew);
         Self {
             id,
             is_byzantine,
             clock_offset_ms: skew,
             crashed_until_tick: None,
-            durable_state: init_state.clone(),
+            durable_state: durable_init,
             durable_linear_log: Vec::new(),
             durable_causal_log: Vec::new(),
             durable_causal_applied_ids: BTreeSet::new(),
@@ -648,14 +776,22 @@ impl ClusterNode {
             durable_causal_origin_digests: BTreeMap::new(),
             durable_vector_clock: vec![0u64; nodes],
             durable_causal_next_seq: 1,
+            durable_causal_pending_own: None,
             durable_votes_cast: BTreeMap::new(),
+            durable_proposals: BTreeMap::new(),
             durable_locks: BTreeMap::new(),
             durable_slashed: 0,
             pending_wal: None,
+            local_round: 0,
+            last_round_activity_local_ms: t0,
+            last_heartbeat_seen_local_ms: t0,
+            last_proposal_local_ms: t0.saturating_sub(PROPOSAL_INTERVAL_MS),
+            last_heartbeat_sent_local_ms: t0.saturating_sub(HEARTBEAT_INTERVAL_MS),
             live_state: init_state,
             ephemeral_prepare_votes: BTreeMap::new(),
             ephemeral_commit_votes: BTreeMap::new(),
             ephemeral_causal_votes: BTreeMap::new(),
+            ephemeral_view_changes: BTreeMap::new(),
             ephemeral_seen_votes: BTreeMap::new(),
             ephemeral_tx_cache: BTreeMap::new(),
             ephemeral_causal_ready: BTreeMap::new(),
@@ -681,10 +817,20 @@ impl ClusterNode {
         self.ephemeral_prepare_votes.clear();
         self.ephemeral_commit_votes.clear();
         self.ephemeral_causal_votes.clear();
+        self.ephemeral_view_changes.clear();
         self.ephemeral_seen_votes.clear();
         self.ephemeral_tx_cache.clear();
         self.ephemeral_causal_ready.clear();
         self.ephemeral_inflight_proposals = 0;
+    }
+
+    fn reset_round_timers(&mut self, tick: u64, new_round: u64) {
+        let now_ms = local_time_ms(tick, self.clock_offset_ms);
+        self.local_round = new_round;
+        self.last_round_activity_local_ms = now_ms;
+        self.last_heartbeat_seen_local_ms = now_ms;
+        self.last_proposal_local_ms = now_ms.saturating_sub(PROPOSAL_INTERVAL_MS);
+        self.last_heartbeat_sent_local_ms = now_ms.saturating_sub(HEARTBEAT_INTERVAL_MS);
     }
 
     fn is_alive(&self, tick: u64) -> bool {
@@ -813,8 +959,7 @@ impl ClusterNetwork {
             self.packets_reordered += 1;
         }
 
-        let base_ms = (tick as i64).saturating_mul(10);
-        let ts = base_ms.saturating_add(sender_clock_offset_ms);
+        let ts = local_time_ms(tick, sender_clock_offset_ms);
         let eid = self.next_event_id;
         self.next_event_id += 1;
         self.queue.push(Reverse(NetworkEvent {
@@ -871,14 +1016,22 @@ impl ClusterNetwork {
 
 /// Runs the multi-node deterministic Cluster DST engine for `config.ticks` ticks.
 pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, String> {
+    run_cluster_dst_with_probe(config, ClusterSafetyProbe::None)
+}
+
+/// Runs the multi-node deterministic Cluster DST engine with an optional negative-testing
+/// safety probe (used to verify that the per-tick invariant checker catches WAL drops,
+/// committed-entry mutations, lagging durable-state corruption, and forged causal certs).
+pub fn run_cluster_dst_with_probe(
+    config: &ClusterDstConfig,
+    probe: ClusterSafetyProbe,
+) -> Result<ClusterDstReport, String> {
     validate_cluster_config(config)?;
 
     let honest_nodes = config.nodes - config.faulty;
-    let quorum_size = if config.faulty > 0 {
-        2 * config.faulty + 1
-    } else {
-        (config.nodes / 2) + 1
-    };
+    // General BFT quorum intersection `2Q - N >= f + 1` with `Q <= N - f` for all `N >= 3f + 1`.
+    let quorum_size = (config.nodes + config.faulty) / 2 + 1;
+    let view_change_quorum = config.faulty + 1;
 
     let init_state = config.backend.initial_state();
     let initial_conserved_sum = conserved_sum(&config.backend, &init_state);
@@ -894,6 +1047,7 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
             is_byz,
             config.nodes,
             init_state.clone(),
+            &config.backend,
             skew,
         ));
     }
@@ -922,18 +1076,23 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
         trace.update_len_prefixed(d.as_bytes());
     }
 
+    let mut wal_high_water: Vec<NodeWalHighWaterMark> =
+        vec![NodeWalHighWaterMark::default(); honest_nodes];
+    let mut canonical_linear =
+        CanonicalLinearReplay::new(config.backend.reset_ephemeral_words(&init_state));
     let mut blame_index: BTreeSet<(usize, u8, u64, u64, u64, u64)> = BTreeSet::new();
     let mut blame_proofs: Vec<EquivocationBlameProof> = Vec::new();
     let mut global_tx_id: u64 = 1;
     let mut global_op_id: u64 = 1;
-    let mut current_view: u64 = 0;
-    let mut last_progress_tick: u64 = 0;
     let mut proposals_sent: u64 = 0;
     let mut clock_skew_events: u64 = 0;
+    let mut view_changes: u64 = 0;
+    let mut clock_expired_messages: u64 = 0;
     let mut byz_equiv_injected: u64 = 0;
     let mut total_commits: u64 = 0;
     let mut safety_checks_passed: u64 = 0;
     let mut causal_edges_verified: u64 = 0;
+    let mut probe_fired = false;
 
     let num_accounts = config.backend.num_accounts();
 
@@ -941,7 +1100,7 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
         // 1. Update asymmetric partitions (partial synchrony: periodic partition + heal).
         net.update_partitions(tick, &mut rng, &mut trace);
 
-        // 2. Bounded per-node clock skew drift.
+        // 2. Bounded per-node clock skew drift (clamped to `i64::MAX / 2` to prevent overflow).
         if config.clock_skew_ms > 0 && tick.is_multiple_of(25) {
             for node in &mut nodes {
                 node.clock_offset_ms = sample_clock_skew(&mut rng, config.clock_skew_ms);
@@ -981,14 +1140,11 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
                     } else {
                         // POST-fsync power cut: WAL commits atomically FIRST, then power dies and
                         // ephemeral RAM resets!
-                        let committed_msg = apply_pending_wal_fsync(
-                            node,
-                            pending,
-                            &config.backend,
-                            tick,
-                        )?;
-                        total_commits += 1;
-                        last_progress_tick = tick;
+                        let committed_msg =
+                            apply_pending_wal_fsync(node, pending, &config.backend, tick)?;
+                        if committed_msg.is_some() {
+                            total_commits += 1;
+                        }
                         if let Some(gossip) = committed_msg {
                             let skew = node.clock_offset_ms;
                             net.broadcast(tick, node_id, skew, gossip, &mut rng);
@@ -1003,14 +1159,11 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
                         continue;
                     }
                 } else {
-                    let committed_msg = apply_pending_wal_fsync(
-                        node,
-                        pending,
-                        &config.backend,
-                        tick,
-                    )?;
-                    total_commits += 1;
-                    last_progress_tick = tick;
+                    let committed_msg =
+                        apply_pending_wal_fsync(node, pending, &config.backend, tick)?;
+                    if committed_msg.is_some() {
+                        total_commits += 1;
+                    }
                     trace.update(&[0x20u8]);
                     trace.update(&tick.to_le_bytes());
                     trace.update(&(node_id as u64).to_le_bytes());
@@ -1033,13 +1186,34 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
             }
         }
 
-        // 4. Deliver all network events scheduled for `tick`.
+        // 4. Deliver all network events scheduled for `tick` (enforcing skewed-clock expiry on
+        //    ephemeral proposals & heartbeats).
         let ready_events = net.pop_ready(tick);
         for ev in ready_events {
             let dst = ev.dst;
             if dst >= honest_nodes || !nodes[dst].is_alive(tick) {
                 continue;
             }
+            let dst_local_ms = local_time_ms(tick, nodes[dst].clock_offset_ms);
+            if matches!(
+                ev.msg,
+                ClusterMessage::Propose { .. }
+                    | ClusterMessage::Heartbeat { .. }
+                    | ClusterMessage::CausalPropose { .. }
+            ) {
+                let age_ms = dst_local_ms.saturating_sub(ev.sender_timestamp_ms);
+                let future_ms = ev.sender_timestamp_ms.saturating_sub(dst_local_ms);
+                if age_ms > MSG_EXPIRY_MS || future_ms > MSG_FUTURE_SKEW_MS {
+                    clock_expired_messages += 1;
+                    trace.update(&[0x31u8]);
+                    trace.update(&tick.to_le_bytes());
+                    trace.update(&(ev.src as u64).to_le_bytes());
+                    trace.update(&(dst as u64).to_le_bytes());
+                    trace.update(&age_ms.to_le_bytes());
+                    continue;
+                }
+            }
+
             trace.update(&[0x30u8]);
             trace.update(&tick.to_le_bytes());
             trace.update(&(ev.src as u64).to_le_bytes());
@@ -1048,73 +1222,339 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
 
             let outgoing = handle_honest_message(
                 &mut nodes[dst],
+                ev.src,
                 ev.msg,
                 tick,
+                config.nodes,
                 quorum_size,
+                view_change_quorum,
                 honest_nodes,
                 &mut blame_index,
                 &mut blame_proofs,
             )?;
             let skew = nodes[dst].clock_offset_ms;
-            for out_msg in outgoing {
-                net.broadcast(tick, dst, skew, out_msg, &mut rng);
+            for action in outgoing {
+                match action {
+                    OutgoingAction::Broadcast(out_msg) => {
+                        net.broadcast(tick, dst, skew, out_msg, &mut rng);
+                    }
+                    OutgoingAction::Unicast {
+                        dst: target,
+                        msg: out_msg,
+                    } => {
+                        net.send(tick, dst, target, skew, out_msg, &mut rng);
+                    }
+                }
             }
         }
 
-        // 5. Mode-specific proposal, state-sync, and Byzantine equivocation injection!
+        // 5. Mode-specific skewed-clock timers, proposals, state-sync, evidence gossip, and
+        //    real Byzantine split-brain equivocation attacks!
         match config.consistency {
             ConsistencyModel::Linearizable => {
-                // View-change advancement if no commit progress for a window.
-                if tick.saturating_sub(last_progress_tick) >= 18 && tick.is_multiple_of(9) {
-                    current_view = current_view.saturating_add(1);
-                }
+                // 5a. Per-node skewed-clock view-change timeouts, proposals, and heartbeats.
+                for (node_id, node) in nodes.iter_mut().enumerate().take(honest_nodes) {
+                    if !node.is_alive(tick) {
+                        continue;
+                    }
+                    let now_local_ms = local_time_ms(tick, node.clock_offset_ms);
+                    let cur_seq = node.durable_linear_log.len() as u64;
 
-                // Periodically propose next sequence slot from the view leader (or honest fallback).
-                if tick.is_multiple_of(6) {
-                    let target_seq = nodes[0..honest_nodes]
-                        .iter()
-                        .map(|n| n.durable_linear_log.len() as u64)
-                        .max()
-                        .unwrap_or(0);
-                    let leader = ((target_seq as usize) + (current_view as usize)) % config.nodes;
-                    if leader < honest_nodes
-                        && nodes[leader].is_alive(tick)
-                        && nodes[leader].durable_linear_log.len() as u64 == target_seq
-                    {
-                        // Tendermint/PBFT locking rule: if leader holds a lock on `target_seq`,
-                        // it MUST re-propose its locked value!
-                        let tx = if let Some(lock) = nodes[leader].durable_locks.get(&target_seq) {
-                            lock.tx.clone()
-                        } else {
-                            let tx = generate_cluster_tx(global_tx_id, num_accounts, &mut rng);
-                            global_tx_id += 1;
-                            tx
-                        };
-                        let digest = tx.digest();
-                        nodes[leader].ephemeral_inflight_proposals += 1;
-                        let skew = nodes[leader].clock_offset_ms;
+                    let round_delta_ms =
+                        (node.local_round.min(8) as i64) * ROUND_TIMEOUT_DELTA_MS;
+                    let view_timed_out = now_local_ms
+                        .saturating_sub(node.last_round_activity_local_ms)
+                        >= VIEW_TIMEOUT_MS + round_delta_ms;
+                    let hb_timed_out = now_local_ms
+                        .saturating_sub(node.last_heartbeat_seen_local_ms)
+                        >= HEARTBEAT_TIMEOUT_MS + round_delta_ms;
+
+                    if view_timed_out || hb_timed_out {
+                        let new_round = node.local_round.saturating_add(1);
+                        node.reset_round_timers(tick, new_round);
+                        let vc_vote = sign_vote(
+                            node_id,
+                            PHASE_VIEW_CHANGE,
+                            new_round,
+                            cur_seq,
+                            0,
+                        );
+                        node.ephemeral_view_changes
+                            .entry((cur_seq, new_round))
+                            .or_default()
+                            .insert(node_id);
+                        let skew = node.clock_offset_ms;
                         net.broadcast(
                             tick,
-                            leader,
+                            node_id,
                             skew,
-                            ClusterMessage::Propose {
-                                view: current_view,
-                                seq: target_seq,
-                                tx,
-                                digest,
-                            },
+                            ClusterMessage::ViewChange { vote: vc_vote },
                             &mut rng,
                         );
-                        proposals_sent += 1;
-                    } else if leader >= honest_nodes {
-                        // Byzantine leader slot -> advance view quickly while Byzantine peer
-                        // injects conflicting equivocating proposals/votes!
-                        current_view = current_view.saturating_add(1);
+                        view_changes += 1;
+                        trace.update(&[0x32u8]);
+                        trace.update(&tick.to_le_bytes());
+                        trace.update(&(node_id as u64).to_le_bytes());
+                        trace.update(&cur_seq.to_le_bytes());
+                        trace.update(&new_round.to_le_bytes());
+                    }
+
+                    let round = node.local_round;
+                    if round > 0 && tick.is_multiple_of(4) {
+                        let vc_vote = sign_vote(node_id, PHASE_VIEW_CHANGE, round, cur_seq, 0);
+                        let skew = node.clock_offset_ms;
+                        net.broadcast(
+                            tick,
+                            node_id,
+                            skew,
+                            ClusterMessage::ViewChange { vote: vc_vote },
+                            &mut rng,
+                        );
+                    }
+                    // Periodically re-gossip our already-cast Prepare/Commit votes for `(round, cur_seq)`
+                    // so peers recovering from crashes or packet drops can complete quorum without equivocating!
+                    if tick.is_multiple_of(5) {
+                        let skew = node.clock_offset_ms;
+                        if let Some(pv) = node
+                            .durable_votes_cast
+                            .get(&(PHASE_PREPARE, round, cur_seq))
+                            .cloned()
+                            && let Some(tx) = node
+                                .ephemeral_tx_cache
+                                .get(&pv.digest)
+                                .cloned()
+                                .or_else(|| {
+                                    node.durable_proposals
+                                        .get(&(round, cur_seq))
+                                        .filter(|t| t.digest() == pv.digest)
+                                        .cloned()
+                                })
+                        {
+                            net.broadcast(
+                                tick,
+                                node_id,
+                                skew,
+                                ClusterMessage::PrepareVote { tx, vote: pv },
+                                &mut rng,
+                            );
+                        }
+                        if let Some(cv) = node
+                            .durable_votes_cast
+                            .get(&(PHASE_COMMIT, round, cur_seq))
+                            .cloned()
+                            && let Some(tx) = node
+                                .durable_locks
+                                .get(&cur_seq)
+                                .filter(|l| l.digest == cv.digest)
+                                .map(|l| l.tx.clone())
+                                .or_else(|| node.ephemeral_tx_cache.get(&cv.digest).cloned())
+                        {
+                            net.broadcast(
+                                tick,
+                                node_id,
+                                skew,
+                                ClusterMessage::CommitVote { tx, vote: cv },
+                                &mut rng,
+                            );
+                        }
+                    }
+
+                    let leader = ((cur_seq as usize) + (round as usize)) % config.nodes;
+                    if leader == node_id {
+                        let skew = node.clock_offset_ms;
+                        if now_local_ms.saturating_sub(node.last_proposal_local_ms)
+                            >= PROPOSAL_INTERVAL_MS
+                        {
+                            // Tendermint/PBFT locking + POLCA + single-proposal-per-round rule:
+                            // if leader holds a lock on `cur_seq`, it MUST re-propose its locked
+                            // value along with its `PrepareCert` (POLCA) so any peer stuck on an
+                            // older lock safely unlocks!
+                            let (tx, lock_cert) =
+                                if let Some(lock) = node.durable_locks.get(&cur_seq) {
+                                    (lock.tx.clone(), Some(lock.prepare_cert.clone()))
+                                } else if let Some(prev_tx) =
+                                    node.durable_proposals.get(&(round, cur_seq))
+                                {
+                                    (prev_tx.clone(), None)
+                                } else {
+                                    let tx =
+                                        generate_cluster_tx(global_tx_id, num_accounts, &mut rng);
+                                    global_tx_id += 1;
+                                    node.durable_proposals
+                                        .insert((round, cur_seq), tx.clone());
+                                    (tx, None)
+                                };
+                            let digest = tx.digest();
+                            node.ephemeral_inflight_proposals += 1;
+                            node.last_proposal_local_ms = now_local_ms;
+                            node.last_heartbeat_sent_local_ms = now_local_ms;
+                            net.broadcast(
+                                tick,
+                                node_id,
+                                skew,
+                                ClusterMessage::Propose {
+                                    view: round,
+                                    seq: cur_seq,
+                                    tx,
+                                    digest,
+                                    lock_cert,
+                                },
+                                &mut rng,
+                            );
+                            proposals_sent += 1;
+                        } else if now_local_ms
+                            .saturating_sub(node.last_heartbeat_sent_local_ms)
+                            >= HEARTBEAT_INTERVAL_MS
+                        {
+                            node.last_heartbeat_sent_local_ms = now_local_ms;
+                            net.broadcast(
+                                tick,
+                                node_id,
+                                skew,
+                                ClusterMessage::Heartbeat {
+                                    view: round,
+                                    seq: cur_seq,
+                                },
+                                &mut rng,
+                            );
+                        }
                     }
                 }
 
-                // Periodic state-sync gossip of latest CommitCerts so partitioned/crashed peers catch up.
-                if tick.is_multiple_of(12) {
+                // 5b. Real Byzantine leader split-brain attack (do NOT skip Byzantine leader views!).
+                //     When a Byzantine peer is view leader for an honest node's `(seq, round)`,
+                //     it actively sends conflicting `Propose` + `PrepareVote` + `CommitVote` subsets
+                //     to disjoint subsets of honest nodes (even vs odd honest indices).
+                if config.faulty > 0 {
+                    let mut byz_leader_slots: BTreeSet<(usize, u64, u64)> = BTreeSet::new();
+                    for node in &nodes[0..honest_nodes] {
+                        if !node.is_alive(tick) {
+                            continue;
+                        }
+                        let seq = node.durable_linear_log.len() as u64;
+                        let round = node.local_round;
+                        let leader = ((seq as usize) + (round as usize)) % config.nodes;
+                        if leader >= honest_nodes {
+                            byz_leader_slots.insert((leader, round, seq));
+                        }
+                    }
+                    for (byz_id, round, seq) in byz_leader_slots {
+                        let byz_now_ms = local_time_ms(tick, nodes[byz_id].clock_offset_ms);
+                        if byz_now_ms.saturating_sub(nodes[byz_id].last_proposal_local_ms)
+                            < PROPOSAL_INTERVAL_MS
+                        {
+                            continue;
+                        }
+                        nodes[byz_id].last_proposal_local_ms = byz_now_ms;
+                        let tx_a = generate_cluster_tx(
+                            0x8000_0000 + global_tx_id,
+                            num_accounts,
+                            &mut rng,
+                        );
+                        global_tx_id += 1;
+                        let tx_b = generate_cluster_tx(
+                            0x8000_0000 + global_tx_id,
+                            num_accounts,
+                            &mut rng,
+                        );
+                        global_tx_id += 1;
+                        let da = tx_a.digest();
+                        let db = tx_b.digest();
+                        if da != db {
+                            let va_prep = sign_vote(byz_id, PHASE_PREPARE, round, seq, da);
+                            let vb_prep = sign_vote(byz_id, PHASE_PREPARE, round, seq, db);
+                            let va_comm = sign_vote(byz_id, PHASE_COMMIT, round, seq, da);
+                            let vb_comm = sign_vote(byz_id, PHASE_COMMIT, round, seq, db);
+                            let skew = nodes[byz_id].clock_offset_ms;
+                            for h in 0..honest_nodes {
+                                if h % 2 == 0 {
+                                    net.send(
+                                        tick,
+                                        byz_id,
+                                        h,
+                                        skew,
+                                        ClusterMessage::Propose {
+                                            view: round,
+                                            seq,
+                                            tx: tx_a.clone(),
+                                            digest: da,
+                                            lock_cert: None,
+                                        },
+                                        &mut rng,
+                                    );
+                                    net.send(
+                                        tick,
+                                        byz_id,
+                                        h,
+                                        skew,
+                                        ClusterMessage::PrepareVote {
+                                            tx: tx_a.clone(),
+                                            vote: va_prep.clone(),
+                                        },
+                                        &mut rng,
+                                    );
+                                    net.send(
+                                        tick,
+                                        byz_id,
+                                        h,
+                                        skew,
+                                        ClusterMessage::CommitVote {
+                                            tx: tx_a.clone(),
+                                            vote: va_comm.clone(),
+                                        },
+                                        &mut rng,
+                                    );
+                                } else {
+                                    net.send(
+                                        tick,
+                                        byz_id,
+                                        h,
+                                        skew,
+                                        ClusterMessage::Propose {
+                                            view: round,
+                                            seq,
+                                            tx: tx_b.clone(),
+                                            digest: db,
+                                            lock_cert: None,
+                                        },
+                                        &mut rng,
+                                    );
+                                    net.send(
+                                        tick,
+                                        byz_id,
+                                        h,
+                                        skew,
+                                        ClusterMessage::PrepareVote {
+                                            tx: tx_b.clone(),
+                                            vote: vb_prep.clone(),
+                                        },
+                                        &mut rng,
+                                    );
+                                    net.send(
+                                        tick,
+                                        byz_id,
+                                        h,
+                                        skew,
+                                        ClusterMessage::CommitVote {
+                                            tx: tx_b.clone(),
+                                            vote: vb_comm.clone(),
+                                        },
+                                        &mut rng,
+                                    );
+                                }
+                            }
+                            byz_equiv_injected += 1;
+                            trace.update(&[0x42u8]);
+                            trace.update(&tick.to_le_bytes());
+                            trace.update(&(byz_id as u64).to_le_bytes());
+                            trace.update(&round.to_le_bytes());
+                            trace.update(&seq.to_le_bytes());
+                        }
+                    }
+                }
+
+                // 5c. Periodic state-sync gossip of latest CommitCerts so partitioned/crashed peers catch up.
+                if tick.is_multiple_of(6) {
                     for src in 0..honest_nodes {
                         if !nodes[src].is_alive(tick) || nodes[src].durable_linear_log.is_empty() {
                             continue;
@@ -1141,17 +1581,17 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
                     }
                 }
 
-                // Byzantine equivocation injection: send conflicting validly-signed votes for the
-                // SAME (phase, view, seq) to honest peers so equivocation detection & blame proofs fire!
+                // 5d. Periodic split-brain Byzantine voter equivocation: send conflicting
+                //     PrepareVote / CommitVote subsets to disjoint honest peer subsets!
                 if config.faulty > 0
                     && tick.is_multiple_of(10)
                     && rng.chance_percent(config.byzantine_rate)
                 {
-                    let seq_slot = nodes[0..honest_nodes]
+                    let (seq_slot, target_round) = nodes[0..honest_nodes]
                         .iter()
-                        .map(|n| n.durable_linear_log.len() as u64)
+                        .map(|n| (n.durable_linear_log.len() as u64, n.local_round))
                         .max()
-                        .unwrap_or(0);
+                        .unwrap_or((0, 0));
                     for (byz_id, byz_node) in
                         nodes.iter().enumerate().take(config.nodes).skip(honest_nodes)
                     {
@@ -1170,54 +1610,106 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
                         let da = tx_a.digest();
                         let db = tx_b.digest();
                         if da != db {
-                            let va = sign_vote(byz_id, PHASE_PREPARE, current_view, seq_slot, da);
-                            let vb = sign_vote(byz_id, PHASE_PREPARE, current_view, seq_slot, db);
+                            let va_prep =
+                                sign_vote(byz_id, PHASE_PREPARE, target_round, seq_slot, da);
+                            let vb_prep =
+                                sign_vote(byz_id, PHASE_PREPARE, target_round, seq_slot, db);
+                            let va_comm =
+                                sign_vote(byz_id, PHASE_COMMIT, target_round, seq_slot, da);
+                            let vb_comm =
+                                sign_vote(byz_id, PHASE_COMMIT, target_round, seq_slot, db);
                             let skew = byz_node.clock_offset_ms;
                             for h in 0..honest_nodes {
-                                net.send(
-                                    tick,
-                                    byz_id,
-                                    h,
-                                    skew,
-                                    ClusterMessage::PrepareVote {
-                                        tx: tx_a.clone(),
-                                        vote: va.clone(),
-                                    },
-                                    &mut rng,
-                                );
-                                net.send(
-                                    tick,
-                                    byz_id,
-                                    h,
-                                    skew,
-                                    ClusterMessage::PrepareVote {
-                                        tx: tx_b.clone(),
-                                        vote: vb.clone(),
-                                    },
-                                    &mut rng,
-                                );
+                                if h % 2 == 0 {
+                                    net.send(
+                                        tick,
+                                        byz_id,
+                                        h,
+                                        skew,
+                                        ClusterMessage::PrepareVote {
+                                            tx: tx_a.clone(),
+                                            vote: va_prep.clone(),
+                                        },
+                                        &mut rng,
+                                    );
+                                    net.send(
+                                        tick,
+                                        byz_id,
+                                        h,
+                                        skew,
+                                        ClusterMessage::CommitVote {
+                                            tx: tx_a.clone(),
+                                            vote: va_comm.clone(),
+                                        },
+                                        &mut rng,
+                                    );
+                                } else {
+                                    net.send(
+                                        tick,
+                                        byz_id,
+                                        h,
+                                        skew,
+                                        ClusterMessage::PrepareVote {
+                                            tx: tx_b.clone(),
+                                            vote: vb_prep.clone(),
+                                        },
+                                        &mut rng,
+                                    );
+                                    net.send(
+                                        tick,
+                                        byz_id,
+                                        h,
+                                        skew,
+                                        ClusterMessage::CommitVote {
+                                            tx: tx_b.clone(),
+                                            vote: vb_comm.clone(),
+                                        },
+                                        &mut rng,
+                                    );
+                                }
                             }
                             byz_equiv_injected += 1;
                             trace.update(&[0x40u8]);
                             trace.update(&tick.to_le_bytes());
                             trace.update(&(byz_id as u64).to_le_bytes());
-                            trace.update(&current_view.to_le_bytes());
+                            trace.update(&target_round.to_le_bytes());
                             trace.update(&seq_slot.to_le_bytes());
                         }
                     }
                 }
             }
             ConsistencyModel::Causal => {
-                // Periodically originate new causally-dependent operations from honest nodes.
-                if tick.is_multiple_of(8) {
-                    let origin = (rng.next_u64() as usize) % honest_nodes;
-                    if nodes[origin].is_alive(tick) {
-                        let origin_seq = nodes[origin].durable_causal_next_seq;
-                        nodes[origin].durable_causal_next_seq += 1;
+                // 5a. Drive causal op origination from each honest node's local skewed clock.
+                //     Strict per-origin monotonic `origin_seq = durable_vector_clock[origin] + 1`
+                //     with durable pending-op replay on drop/crash so no origin_seq gap stalls!
+                for origin in 0..honest_nodes {
+                    if !nodes[origin].is_alive(tick) {
+                        continue;
+                    }
+                    let now_local_ms = local_time_ms(tick, nodes[origin].clock_offset_ms);
+                    if now_local_ms.saturating_sub(nodes[origin].last_proposal_local_ms)
+                        < CAUSAL_PROPOSAL_INTERVAL_MS
+                    {
+                        continue;
+                    }
+                    // Stagger origin ticks deterministically via rng so multiple origins interleave.
+                    if honest_nodes > 1 && !(rng.next_u64() as usize).is_multiple_of(honest_nodes) {
+                        continue;
+                    }
+                    nodes[origin].last_proposal_local_ms = now_local_ms;
+                    let expected_next_seq = nodes[origin].durable_vector_clock[origin] + 1;
+
+                    let (op, vote) = if let Some((pending_op, pending_vote)) =
+                        nodes[origin].durable_causal_pending_own.clone()
+                        && pending_op.origin_seq == expected_next_seq
+                    {
+                        (pending_op, pending_vote)
+                    } else {
+                        let origin_seq = expected_next_seq;
+                        nodes[origin].durable_causal_next_seq = origin_seq + 1;
                         let mut sender_vc = nodes[origin].durable_vector_clock.clone();
                         sender_vc[origin] = origin_seq;
 
-                        // Link causal dependencies (`deps`) to the latest 1..=2 applied ops on `origin`.
                         let mut deps = Vec::new();
                         let log_len = nodes[origin].durable_causal_log.len();
                         if log_len >= 1 {
@@ -1234,7 +1726,13 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
                         global_tx_id += 1;
                         let op_id = global_op_id;
                         global_op_id += 1;
-                        let digest = compute_causal_op_digest(origin, origin_seq, &deps, &tx);
+                        let digest = compute_causal_op_digest(
+                            origin,
+                            origin_seq,
+                            &deps,
+                            &sender_vc,
+                            &tx,
+                        );
                         let op = CausalOp {
                             op_id,
                             origin,
@@ -1244,31 +1742,36 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
                             tx,
                             digest,
                         };
-                        let vote = sign_vote(origin, PHASE_CAUSAL, origin as u64, origin_seq, digest);
+                        let vote =
+                            sign_vote(origin, PHASE_CAUSAL, origin as u64, origin_seq, digest);
                         nodes[origin]
                             .durable_votes_cast
                             .insert((PHASE_CAUSAL, origin as u64, origin_seq), vote.clone());
-                        nodes[origin].ephemeral_inflight_proposals += 1;
-                        let skew = nodes[origin].clock_offset_ms;
-                        net.broadcast(
-                            tick,
-                            origin,
-                            skew,
-                            ClusterMessage::CausalPropose { op, vote },
-                            &mut rng,
-                        );
-                        proposals_sent += 1;
-                    }
+                        nodes[origin].durable_causal_pending_own =
+                            Some((op.clone(), vote.clone()));
+                        (op, vote)
+                    };
+
+                    nodes[origin].ephemeral_inflight_proposals += 1;
+                    let skew = nodes[origin].clock_offset_ms;
+                    net.broadcast(
+                        tick,
+                        origin,
+                        skew,
+                        ClusterMessage::CausalPropose { op, vote },
+                        &mut rng,
+                    );
+                    proposals_sent += 1;
                 }
 
-                // Try staging any causally ready buffered ops on every alive honest node.
+                // 5b. Try staging any causally ready buffered ops on every alive honest node.
                 for node in nodes.iter_mut().take(honest_nodes) {
                     if node.is_alive(tick) {
                         maybe_stage_ready_causal_op(node, tick);
                     }
                 }
 
-                // Periodic causal cert anti-entropy sync so crashed/partitioned peers catch up!
+                // 5c. Periodic causal cert anti-entropy sync so crashed/partitioned peers catch up!
                 if tick.is_multiple_of(12) {
                     for src in 0..honest_nodes {
                         if !nodes[src].is_alive(tick) || nodes[src].durable_causal_log.is_empty() {
@@ -1300,7 +1803,7 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
                     }
                 }
 
-                // Byzantine causal equivocation injection.
+                // 5d. Split-brain Byzantine causal equivocation injection (disjoint subsets).
                 if config.faulty > 0
                     && tick.is_multiple_of(10)
                     && rng.chance_percent(config.byzantine_rate)
@@ -1321,15 +1824,19 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
                             &mut rng,
                         );
                         global_tx_id += 1;
-                        let da = compute_causal_op_digest(byz_id, byz_seq, &[], &tx_a);
-                        let db = compute_causal_op_digest(byz_id, byz_seq, &[], &tx_b);
+                        let mut byz_vc = vec![0u64; config.nodes];
+                        byz_vc[byz_id] = byz_seq;
+                        let da =
+                            compute_causal_op_digest(byz_id, byz_seq, &[], &byz_vc, &tx_a);
+                        let db =
+                            compute_causal_op_digest(byz_id, byz_seq, &[], &byz_vc, &tx_b);
                         if da != db {
                             let op_a = CausalOp {
                                 op_id: 0x9000_0000 + global_op_id,
                                 origin: byz_id,
                                 origin_seq: byz_seq,
                                 deps: Vec::new(),
-                                sender_vc: vec![0u64; config.nodes],
+                                sender_vc: byz_vc.clone(),
                                 tx: tx_a,
                                 digest: da,
                             };
@@ -1339,7 +1846,7 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
                                 origin: byz_id,
                                 origin_seq: byz_seq,
                                 deps: Vec::new(),
-                                sender_vc: vec![0u64; config.nodes],
+                                sender_vc: byz_vc,
                                 tx: tx_b,
                                 digest: db,
                             };
@@ -1348,28 +1855,31 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
                             let vb = sign_vote(byz_id, PHASE_CAUSAL, byz_id as u64, byz_seq, db);
                             let skew = byz_node.clock_offset_ms;
                             for h in 0..honest_nodes {
-                                net.send(
-                                    tick,
-                                    byz_id,
-                                    h,
-                                    skew,
-                                    ClusterMessage::CausalVote {
-                                        op: op_a.clone(),
-                                        vote: va.clone(),
-                                    },
-                                    &mut rng,
-                                );
-                                net.send(
-                                    tick,
-                                    byz_id,
-                                    h,
-                                    skew,
-                                    ClusterMessage::CausalVote {
-                                        op: op_b.clone(),
-                                        vote: vb.clone(),
-                                    },
-                                    &mut rng,
-                                );
+                                if h % 2 == 0 {
+                                    net.send(
+                                        tick,
+                                        byz_id,
+                                        h,
+                                        skew,
+                                        ClusterMessage::CausalVote {
+                                            op: op_a.clone(),
+                                            vote: va.clone(),
+                                        },
+                                        &mut rng,
+                                    );
+                                } else {
+                                    net.send(
+                                        tick,
+                                        byz_id,
+                                        h,
+                                        skew,
+                                        ClusterMessage::CausalVote {
+                                            op: op_b.clone(),
+                                            vote: vb.clone(),
+                                        },
+                                        &mut rng,
+                                    );
+                                }
                             }
                             byz_equiv_injected += 1;
                             trace.update(&[0x41u8]);
@@ -1382,16 +1892,62 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
             }
         }
 
+        // 5e. Periodic peer-to-peer evidence gossip so split-brain equivocation sent to
+        //     disjoint honest subsets is exchanged and proven even under drops/partitions.
+        if honest_nodes >= 2 && tick.is_multiple_of(8) {
+            for (src, src_node) in nodes.iter().enumerate().take(honest_nodes) {
+                if !src_node.is_alive(tick) || src_node.ephemeral_seen_votes.is_empty() {
+                    continue;
+                }
+                let vote_count = src_node.ephemeral_seen_votes.len();
+                let pick_idx = (rng.next_u64() as usize) % vote_count;
+                if let Some(vote) = src_node
+                    .ephemeral_seen_votes
+                    .values()
+                    .nth(pick_idx)
+                    .cloned()
+                {
+                    let mut dst = (rng.next_u64() as usize) % (honest_nodes - 1);
+                    if dst >= src {
+                        dst += 1;
+                    }
+                    let skew = src_node.clock_offset_ms;
+                    net.send(
+                        tick,
+                        src,
+                        dst,
+                        skew,
+                        ClusterMessage::VoteEvidence(vote),
+                        &mut rng,
+                    );
+                }
+            }
+        }
+
+        // Optional negative-testing probe injected right before per-tick invariant verification
+        // (strictly after `wal_high_water` has recorded at least one prior tick's committed WAL).
+        if !probe_fired && probe != ClusterSafetyProbe::None {
+            probe_fired = apply_safety_probe(
+                probe,
+                config.consistency,
+                &mut nodes[0..honest_nodes],
+                &wal_high_water,
+            );
+        }
+
         // 6. PER-TICK GLOBAL SAFETY & INVARIANT VERIFICATION across ALL honest nodes!
         let verified_edges = verify_cluster_tick_invariants(
             tick,
             &nodes[0..honest_nodes],
             config.consistency,
+            config.nodes,
             quorum_size,
             honest_nodes,
             &config.backend,
             initial_conserved_sum,
             &blame_proofs,
+            &mut wal_high_water,
+            &mut canonical_linear,
         )?;
         safety_checks_passed += 1;
         causal_edges_verified = causal_edges_verified.max(verified_edges);
@@ -1453,6 +2009,7 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
             is_byzantine: node.is_byzantine,
             committed_len,
             final_state: node.durable_state.clone(),
+            final_live_state: node.live_state.clone(),
             clock_offset_ms: node.clock_offset_ms,
             slashed_mask: node.durable_slashed,
             pre_fsync_crashes: node.pre_fsync_crashes,
@@ -1483,6 +2040,8 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
         packets_duplicated: net.packets_duplicated,
         packets_reordered: net.packets_reordered,
         clock_skew_events,
+        view_changes,
+        clock_expired_messages,
         pre_fsync_crashes,
         post_fsync_crashes,
         byzantine_equivocations_injected: byz_equiv_injected,
@@ -1498,6 +2057,117 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
         node_summaries,
         trace_digest,
     })
+}
+
+fn apply_safety_probe(
+    probe: ClusterSafetyProbe,
+    consistency: ConsistencyModel,
+    honest: &mut [ClusterNode],
+    wal_high_water: &[NodeWalHighWaterMark],
+) -> bool {
+    match probe {
+        ClusterSafetyProbe::None => false,
+        ClusterSafetyProbe::DropCommittedWalEntry => match consistency {
+            ConsistencyModel::Linearizable => {
+                if let Some((idx, node)) = honest
+                    .iter_mut()
+                    .enumerate()
+                    .find(|(i, n)| wal_high_water[*i].linear_entries.len() >= 2 && n.durable_linear_log.len() >= 2)
+                {
+                    let target_len = wal_high_water[idx].linear_entries.len() - 1;
+                    node.durable_linear_log.truncate(target_len);
+                    return true;
+                }
+                false
+            }
+            ConsistencyModel::Causal => {
+                if let Some((idx, node)) = honest
+                    .iter_mut()
+                    .enumerate()
+                    .find(|(i, n)| wal_high_water[*i].causal_entries.len() >= 2 && n.durable_causal_log.len() >= 2)
+                {
+                    let target_len = wal_high_water[idx].causal_entries.len() - 1;
+                    node.durable_causal_log.truncate(target_len);
+                    return true;
+                }
+                false
+            }
+        },
+        ClusterSafetyProbe::MutateCommittedWalEntry => match consistency {
+            ConsistencyModel::Linearizable => {
+                if let Some((_, node)) = honest
+                    .iter_mut()
+                    .enumerate()
+                    .find(|(i, n)| !wal_high_water[*i].linear_entries.is_empty() && !n.durable_linear_log.is_empty())
+                {
+                    node.durable_linear_log[0].digest ^= 1;
+                    return true;
+                }
+                false
+            }
+            ConsistencyModel::Causal => {
+                if let Some((_, node)) = honest
+                    .iter_mut()
+                    .enumerate()
+                    .find(|(i, n)| !wal_high_water[*i].causal_entries.is_empty() && !n.durable_causal_log.is_empty())
+                {
+                    node.durable_causal_log[0].digest ^= 1;
+                    return true;
+                }
+                false
+            }
+        },
+        ClusterSafetyProbe::CorruptDurableState => {
+            if consistency != ConsistencyModel::Linearizable {
+                return false;
+            }
+            // Prefer corrupting a node whose log length differs from another honest node
+            // (testing lagging-replica corruption detection), else the first committed node.
+            let lengths: Vec<usize> = honest.iter().map(|n| n.durable_linear_log.len()).collect();
+            let target_idx = lengths
+                .iter()
+                .enumerate()
+                .find(|&(i, &len)| {
+                    len >= 1
+                        && !wal_high_water[i].linear_entries.is_empty()
+                        && honest[i].durable_state.len() >= 2
+                        && lengths.iter().filter(|&&l| l == len).count() == 1
+                })
+                .or_else(|| {
+                    lengths.iter().enumerate().find(|&(i, &len)| {
+                        len >= 1
+                            && !wal_high_water[i].linear_entries.is_empty()
+                            && honest[i].durable_state.len() >= 2
+                    })
+                })
+                .map(|(i, _)| i);
+            if let Some(idx) = target_idx {
+                // Perturb two words by +1/-1 so conserved sum STILL holds, testing replay check!
+                honest[idx].durable_state[0] = honest[idx].durable_state[0].wrapping_add(1);
+                honest[idx].durable_state[1] = honest[idx].durable_state[1].wrapping_sub(1);
+                honest[idx].live_state = honest[idx].durable_state.clone();
+                return true;
+            }
+            false
+        }
+        ClusterSafetyProbe::ForgeCausalCert => {
+            if consistency != ConsistencyModel::Causal {
+                return false;
+            }
+            if let Some((_, node)) = honest
+                .iter_mut()
+                .enumerate()
+                .find(|(i, n)| !wal_high_water[*i].causal_entries.is_empty() && !n.durable_causal_log.is_empty())
+            {
+                let op_id = node.durable_causal_log[0].op_id;
+                if let Some(cert) = node.durable_causal_certs.get_mut(&op_id) {
+                    cert.votes.truncate(1);
+                    return true;
+                }
+            }
+            false
+        }
+    }
 }
 
 fn validate_cluster_config(config: &ClusterDstConfig) -> Result<(), String> {
@@ -1557,13 +2227,19 @@ fn validate_cluster_config(config: &ClusterDstConfig) -> Result<(), String> {
     Ok(())
 }
 
+fn local_time_ms(tick: u64, clock_offset_ms: i64) -> i64 {
+    let base_ms = i64::try_from(tick).unwrap_or(i64::MAX).saturating_mul(10);
+    base_ms.saturating_add(clock_offset_ms)
+}
+
 fn sample_clock_skew(rng: &mut SplitMix64, max_skew_ms: u64) -> i64 {
     if max_skew_ms == 0 {
         return 0;
     }
-    let span = max_skew_ms.saturating_mul(2);
+    let clamped = max_skew_ms.min(MAX_SAFE_CLOCK_SKEW_MS);
+    let span = clamped.saturating_mul(2);
     let raw = rng.gen_range(0, span);
-    (raw as i64).saturating_sub(max_skew_ms as i64)
+    (raw as i64) - (clamped as i64)
 }
 
 fn generate_cluster_tx(tx_id: u64, num_accounts: u64, rng: &mut SplitMix64) -> ClusterTx {
@@ -1581,7 +2257,13 @@ fn generate_cluster_tx(tx_id: u64, num_accounts: u64, rng: &mut SplitMix64) -> C
     }
 }
 
-fn compute_causal_op_digest(origin: usize, origin_seq: u64, deps: &[u64], tx: &ClusterTx) -> u64 {
+fn compute_causal_op_digest(
+    origin: usize,
+    origin_seq: u64,
+    deps: &[u64],
+    sender_vc: &[u64],
+    tx: &ClusterTx,
+) -> u64 {
     let mut h = Hasher::new();
     h.update_domain("wrela.dst.cluster.causal_op.v1");
     h.update(&(origin as u64).to_le_bytes());
@@ -1590,9 +2272,19 @@ fn compute_causal_op_digest(origin: usize, origin_seq: u64, deps: &[u64], tx: &C
     for &d in deps {
         h.update(&d.to_le_bytes());
     }
+    h.update(&(sender_vc.len() as u64).to_le_bytes());
+    for &v in sender_vc {
+        h.update(&v.to_le_bytes());
+    }
     h.update(&tx.digest().to_le_bytes());
     let dig = h.finalize();
     u64::from_le_bytes(dig.as_bytes()[0..8].try_into().unwrap())
+}
+
+enum VoteRecordOutcome {
+    AlreadySeen,
+    NewlyRecorded,
+    Equivocation(EquivocationBlameProof),
 }
 
 fn record_vote_and_check_equivocation(
@@ -1602,9 +2294,9 @@ fn record_vote_and_check_equivocation(
     honest_nodes: usize,
     blame_index: &mut BTreeSet<(usize, u8, u64, u64, u64, u64)>,
     blame_proofs: &mut Vec<EquivocationBlameProof>,
-) -> Result<Option<EquivocationBlameProof>, String> {
+) -> Result<VoteRecordOutcome, String> {
     if !verify_vote_sig(vote) {
-        return Ok(None);
+        return Ok(VoteRecordOutcome::AlreadySeen);
     }
     let key = (vote.signer, vote.phase, vote.view, vote.seq);
     if let Some(prev) = node.ephemeral_seen_votes.get(&key) {
@@ -1636,23 +2328,28 @@ fn record_vote_and_check_equivocation(
             if blame_index.insert((proof.culprit, proof.phase, proof.view, proof.seq, da, db)) {
                 blame_proofs.push(proof.clone());
             }
-            return Ok(Some(proof));
+            return Ok(VoteRecordOutcome::Equivocation(proof));
         }
+        Ok(VoteRecordOutcome::AlreadySeen)
     } else {
         node.ephemeral_seen_votes.insert(key, vote.clone());
+        Ok(VoteRecordOutcome::NewlyRecorded)
     }
-    Ok(None)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_honest_message(
     node: &mut ClusterNode,
+    src: usize,
     msg: ClusterMessage,
     tick: u64,
+    total_nodes: usize,
     quorum_size: usize,
+    view_change_quorum: usize,
     honest_nodes: usize,
     blame_index: &mut BTreeSet<(usize, u8, u64, u64, u64, u64)>,
     blame_proofs: &mut Vec<EquivocationBlameProof>,
-) -> Result<Vec<ClusterMessage>, String> {
+) -> Result<Vec<OutgoingAction>, String> {
     let mut out = Vec::new();
 
     match msg {
@@ -1678,18 +2375,122 @@ fn handle_honest_message(
                 }
             }
         }
+        ClusterMessage::VoteEvidence(vote) => {
+            if let VoteRecordOutcome::Equivocation(proof) = record_vote_and_check_equivocation(
+                node,
+                &vote,
+                tick,
+                honest_nodes,
+                blame_index,
+                blame_proofs,
+            )? {
+                out.push(OutgoingAction::Broadcast(ClusterMessage::BlameEvidence(
+                    proof,
+                )));
+            }
+        }
+        ClusterMessage::Heartbeat { view, seq } => {
+            let cur_seq = node.durable_linear_log.len() as u64;
+            let expected_leader = ((seq as usize) + (view as usize)) % total_nodes;
+            if seq == cur_seq
+                && view == node.local_round
+                && src == expected_leader
+                && !node.is_slashed(src)
+            {
+                node.last_heartbeat_seen_local_ms = local_time_ms(tick, node.clock_offset_ms);
+            }
+        }
+        ClusterMessage::ViewChange { vote } => {
+            if vote.phase != PHASE_VIEW_CHANGE || vote.digest != 0 || !verify_vote_sig(&vote) {
+                return Ok(out);
+            }
+            if node.is_slashed(vote.signer) {
+                return Ok(out);
+            }
+            let cur_seq = node.durable_linear_log.len() as u64;
+            if vote.seq != cur_seq || vote.view <= node.local_round {
+                return Ok(out);
+            }
+            node.ephemeral_view_changes
+                .entry((cur_seq, vote.view))
+                .or_default()
+                .insert(vote.signer);
+
+            // Tendermint f+1 skip-ahead: if >= `view_change_quorum` distinct peers are at
+            // rounds strictly above `node.local_round`, advance to the highest round supported
+            // by at least `view_change_quorum` peers (bounded by an honest peer's round).
+            let mut max_round_by_signer: BTreeMap<usize, u64> = BTreeMap::new();
+            for (&(s, r), signers) in &node.ephemeral_view_changes {
+                if s == cur_seq && r > node.local_round {
+                    for &signer in signers {
+                        let e = max_round_by_signer.entry(signer).or_insert(0);
+                        if r > *e {
+                            *e = r;
+                        }
+                    }
+                }
+            }
+            if max_round_by_signer.len() >= view_change_quorum {
+                let mut rounds: Vec<u64> = max_round_by_signer.into_values().collect();
+                rounds.sort_unstable();
+                let target_round = rounds[rounds.len() - view_change_quorum];
+                if target_round > node.local_round {
+                    node.reset_round_timers(tick, target_round);
+                    let my_vc =
+                        sign_vote(node.id, PHASE_VIEW_CHANGE, target_round, cur_seq, 0);
+                    node.ephemeral_view_changes
+                        .entry((cur_seq, target_round))
+                        .or_default()
+                        .insert(node.id);
+                    out.push(OutgoingAction::Broadcast(ClusterMessage::ViewChange {
+                        vote: my_vc,
+                    }));
+                }
+            }
+        }
         ClusterMessage::Propose {
             view,
             seq,
             tx,
             digest,
+            lock_cert,
         } => {
             if tx.digest() != digest {
                 return Ok(out);
             }
             let cur_seq = node.durable_linear_log.len() as u64;
-            if seq != cur_seq {
+            let expected_leader = ((seq as usize) + (view as usize)) % total_nodes;
+            if seq != cur_seq
+                || view != node.local_round
+                || src != expected_leader
+                || node.is_slashed(src)
+            {
                 return Ok(out);
+            }
+            node.last_heartbeat_seen_local_ms = local_time_ms(tick, node.clock_offset_ms);
+            // Tendermint POLCA rule: a valid higher-view `PrepareCert` for `(seq, digest)` safely
+            // unlocks any older lock on `seq` (mathematically impossible if an older value committed).
+            if let Some(cert) = lock_cert
+                && cert.seq == seq
+                && cert.digest == digest
+                && cert.view < view
+                && verify_prepare_cert(&cert, quorum_size)
+            {
+                let should_upgrade = match node.durable_locks.get(&seq) {
+                    None => true,
+                    Some(prev) => cert.view > prev.view,
+                };
+                if should_upgrade {
+                    node.durable_locks.insert(
+                        seq,
+                        LockedSlot {
+                            view: cert.view,
+                            digest,
+                            tx: tx.clone(),
+                            prepare_cert: cert,
+                        },
+                    );
+                }
             }
             // Enforce Tendermint/PBFT durable lock: if locked on `seq`, ONLY vote for locked digest!
             if let Some(lock) = node.durable_locks.get(&seq)
@@ -1699,22 +2500,26 @@ fn handle_honest_message(
             }
             let vote_key = (PHASE_PREPARE, view, seq);
             if let Some(existing) = node.durable_votes_cast.get(&vote_key) {
-                if existing.digest != digest {
-                    return Ok(out);
+                if existing.digest == digest {
+                    // Repopulate tx cache after crash recovery; periodic re-gossip handles bounded resends.
+                    node.ephemeral_tx_cache.insert(digest, tx);
                 }
                 return Ok(out);
             }
             let vote = sign_vote(node.id, PHASE_PREPARE, view, seq, digest);
             node.durable_votes_cast.insert(vote_key, vote.clone());
             node.ephemeral_tx_cache.insert(digest, tx.clone());
-            out.push(ClusterMessage::PrepareVote { tx, vote });
+            out.push(OutgoingAction::Broadcast(ClusterMessage::PrepareVote {
+                tx,
+                vote,
+            }));
         }
         ClusterMessage::PrepareVote { tx, vote } => {
             if vote.phase != PHASE_PREPARE || tx.digest() != vote.digest || !verify_vote_sig(&vote)
             {
                 return Ok(out);
             }
-            if let Some(proof) = record_vote_and_check_equivocation(
+            match record_vote_and_check_equivocation(
                 node,
                 &vote,
                 tick,
@@ -1722,8 +2527,23 @@ fn handle_honest_message(
                 blame_index,
                 blame_proofs,
             )? {
-                out.push(ClusterMessage::BlameEvidence(proof));
-                return Ok(out);
+                VoteRecordOutcome::Equivocation(proof) => {
+                    out.push(OutgoingAction::Broadcast(ClusterMessage::BlameEvidence(
+                        proof,
+                    )));
+                    return Ok(out);
+                }
+                VoteRecordOutcome::NewlyRecorded => {
+                    // Forward newly observed peer votes across the even/odd honest subset boundary!
+                    if vote.signer != node.id && honest_nodes >= 2 {
+                        let ring_peer = (node.id + 1) % honest_nodes;
+                        out.push(OutgoingAction::Unicast {
+                            dst: ring_peer,
+                            msg: ClusterMessage::VoteEvidence(vote.clone()),
+                        });
+                    }
+                }
+                VoteRecordOutcome::AlreadySeen => {}
             }
             if node.is_slashed(vote.signer) {
                 return Ok(out);
@@ -1742,8 +2562,8 @@ fn handle_honest_message(
             let count = bucket.len();
 
             if count >= quorum_size {
-                // PrepareQC formed: durably lock `(seq, digest)` BEFORE casting CommitVote!
-                // A higher-view PrepareQC safely upgrades any older lock (Tendermint rule).
+                // PrepareQC formed: durably lock `(seq, digest)` along with its verifiable POLCA
+                // `PrepareCert` BEFORE casting CommitVote!
                 let should_lock = match node.durable_locks.get(&vote.seq) {
                     None => true,
                     Some(prev) => {
@@ -1752,12 +2572,19 @@ fn handle_honest_message(
                     }
                 };
                 if should_lock {
+                    let prepare_cert = PrepareCert {
+                        seq: vote.seq,
+                        view: vote.view,
+                        digest: vote.digest,
+                        votes: bucket.values().cloned().collect(),
+                    };
                     node.durable_locks.insert(
                         vote.seq,
                         LockedSlot {
                             view: vote.view,
                             digest: vote.digest,
                             tx: tx.clone(),
+                            prepare_cert,
                         },
                     );
                     let commit_key = (PHASE_COMMIT, vote.view, vote.seq);
@@ -1765,7 +2592,10 @@ fn handle_honest_message(
                         let cv =
                             sign_vote(node.id, PHASE_COMMIT, vote.view, vote.seq, vote.digest);
                         node.durable_votes_cast.insert(commit_key, cv.clone());
-                        out.push(ClusterMessage::CommitVote { tx, vote: cv });
+                        out.push(OutgoingAction::Broadcast(ClusterMessage::CommitVote {
+                            tx,
+                            vote: cv,
+                        }));
                     }
                 }
             }
@@ -1774,7 +2604,7 @@ fn handle_honest_message(
             if vote.phase != PHASE_COMMIT || tx.digest() != vote.digest || !verify_vote_sig(&vote) {
                 return Ok(out);
             }
-            if let Some(proof) = record_vote_and_check_equivocation(
+            match record_vote_and_check_equivocation(
                 node,
                 &vote,
                 tick,
@@ -1782,8 +2612,22 @@ fn handle_honest_message(
                 blame_index,
                 blame_proofs,
             )? {
-                out.push(ClusterMessage::BlameEvidence(proof));
-                return Ok(out);
+                VoteRecordOutcome::Equivocation(proof) => {
+                    out.push(OutgoingAction::Broadcast(ClusterMessage::BlameEvidence(
+                        proof,
+                    )));
+                    return Ok(out);
+                }
+                VoteRecordOutcome::NewlyRecorded => {
+                    if vote.signer != node.id && honest_nodes >= 2 {
+                        let ring_peer = (node.id + 1) % honest_nodes;
+                        out.push(OutgoingAction::Unicast {
+                            dst: ring_peer,
+                            msg: ClusterMessage::VoteEvidence(vote.clone()),
+                        });
+                    }
+                }
+                VoteRecordOutcome::AlreadySeen => {}
             }
             if node.is_slashed(vote.signer) {
                 return Ok(out);
@@ -1826,9 +2670,7 @@ fn handle_honest_message(
             }
         }
         ClusterMessage::CausalPropose { op, vote } => {
-            let expected_digest =
-                compute_causal_op_digest(op.origin, op.origin_seq, &op.deps, &op.tx);
-            if op.digest != expected_digest
+            if !is_well_formed_causal_op(&op, total_nodes)
                 || vote.phase != PHASE_CAUSAL
                 || vote.digest != op.digest
                 || vote.view != op.origin as u64
@@ -1837,7 +2679,7 @@ fn handle_honest_message(
             {
                 return Ok(out);
             }
-            if let Some(proof) = record_vote_and_check_equivocation(
+            match record_vote_and_check_equivocation(
                 node,
                 &vote,
                 tick,
@@ -1845,8 +2687,22 @@ fn handle_honest_message(
                 blame_index,
                 blame_proofs,
             )? {
-                out.push(ClusterMessage::BlameEvidence(proof));
-                return Ok(out);
+                VoteRecordOutcome::Equivocation(proof) => {
+                    out.push(OutgoingAction::Broadcast(ClusterMessage::BlameEvidence(
+                        proof,
+                    )));
+                    return Ok(out);
+                }
+                VoteRecordOutcome::NewlyRecorded => {
+                    if vote.signer != node.id && honest_nodes >= 2 {
+                        let ring_peer = (node.id + 1) % honest_nodes;
+                        out.push(OutgoingAction::Unicast {
+                            dst: ring_peer,
+                            msg: ClusterMessage::VoteEvidence(vote.clone()),
+                        });
+                    }
+                }
+                VoteRecordOutcome::AlreadySeen => {}
             }
             if node.is_slashed(vote.signer) || node.is_slashed(op.origin) {
                 return Ok(out);
@@ -1868,16 +2724,14 @@ fn handle_honest_message(
                     op.digest,
                 );
                 node.durable_votes_cast.insert(cast_key, my_vote.clone());
-                out.push(ClusterMessage::CausalVote {
+                out.push(OutgoingAction::Broadcast(ClusterMessage::CausalVote {
                     op: op.clone(),
                     vote: my_vote,
-                });
+                }));
             }
         }
         ClusterMessage::CausalVote { op, vote } => {
-            let expected_digest =
-                compute_causal_op_digest(op.origin, op.origin_seq, &op.deps, &op.tx);
-            if op.digest != expected_digest
+            if !is_well_formed_causal_op(&op, total_nodes)
                 || vote.phase != PHASE_CAUSAL
                 || vote.digest != op.digest
                 || vote.view != op.origin as u64
@@ -1886,7 +2740,7 @@ fn handle_honest_message(
             {
                 return Ok(out);
             }
-            if let Some(proof) = record_vote_and_check_equivocation(
+            match record_vote_and_check_equivocation(
                 node,
                 &vote,
                 tick,
@@ -1894,8 +2748,22 @@ fn handle_honest_message(
                 blame_index,
                 blame_proofs,
             )? {
-                out.push(ClusterMessage::BlameEvidence(proof));
-                return Ok(out);
+                VoteRecordOutcome::Equivocation(proof) => {
+                    out.push(OutgoingAction::Broadcast(ClusterMessage::BlameEvidence(
+                        proof,
+                    )));
+                    return Ok(out);
+                }
+                VoteRecordOutcome::NewlyRecorded => {
+                    if vote.signer != node.id && honest_nodes >= 2 {
+                        let ring_peer = (node.id + 1) % honest_nodes;
+                        out.push(OutgoingAction::Unicast {
+                            dst: ring_peer,
+                            msg: ClusterMessage::VoteEvidence(vote.clone()),
+                        });
+                    }
+                }
+                VoteRecordOutcome::AlreadySeen => {}
             }
             if node.is_slashed(vote.signer) || node.is_slashed(op.origin) {
                 return Ok(out);
@@ -1917,7 +2785,7 @@ fn handle_honest_message(
         }
         ClusterMessage::SyncCausalCert(cert) => {
             if !node.durable_causal_applied_ids.contains(&cert.op.op_id)
-                && verify_causal_cert(&cert, quorum_size)
+                && verify_causal_cert(&cert, quorum_size, total_nodes)
             {
                 node.ephemeral_causal_ready
                     .entry(cert.op.op_id)
@@ -1930,6 +2798,47 @@ fn handle_honest_message(
     Ok(out)
 }
 
+fn is_well_formed_causal_op(op: &CausalOp, total_nodes: usize) -> bool {
+    if op.origin >= total_nodes || op.origin_seq == 0 || op.sender_vc.len() != total_nodes {
+        return false;
+    }
+    if op.sender_vc[op.origin] != op.origin_seq {
+        return false;
+    }
+    let expected_digest =
+        compute_causal_op_digest(op.origin, op.origin_seq, &op.deps, &op.sender_vc, &op.tx);
+    op.digest == expected_digest
+}
+
+fn is_causal_op_ready(node: &ClusterNode, op: &CausalOp) -> bool {
+    if node.durable_causal_applied_ids.contains(&op.op_id) {
+        return false;
+    }
+    if op.origin >= node.durable_vector_clock.len()
+        || op.sender_vc.len() != node.durable_vector_clock.len()
+    {
+        return false;
+    }
+    // Strict per-origin FIFO monotonicity: `origin_seq == vc[origin] + 1`.
+    if op.origin_seq != node.durable_vector_clock[op.origin].saturating_add(1) {
+        return false;
+    }
+    if op.sender_vc[op.origin] != op.origin_seq {
+        return false;
+    }
+    // Vector-clock causal delivery condition: for all other peers p != origin,
+    // `sender_vc[p] <= local_vc[p]`.
+    for (p, &sv) in op.sender_vc.iter().enumerate() {
+        if p != op.origin && sv > node.durable_vector_clock[p] {
+            return false;
+        }
+    }
+    // Explicit causal dependency list must also be satisfied.
+    op.deps
+        .iter()
+        .all(|d| node.durable_causal_applied_ids.contains(d))
+}
+
 fn maybe_stage_ready_causal_op(node: &mut ClusterNode, tick: u64) {
     if node.pending_wal.is_some() {
         return;
@@ -1937,14 +2846,7 @@ fn maybe_stage_ready_causal_op(node: &mut ClusterNode, tick: u64) {
     let ready_id = node
         .ephemeral_causal_ready
         .iter()
-        .find(|(op_id, cert)| {
-            !node.durable_causal_applied_ids.contains(op_id)
-                && cert
-                    .op
-                    .deps
-                    .iter()
-                    .all(|d| node.durable_causal_applied_ids.contains(d))
-        })
+        .find(|(_, cert)| is_causal_op_ready(node, &cert.op))
         .map(|(&op_id, _)| op_id);
 
     if let Some(op_id) = ready_id
@@ -1978,6 +2880,21 @@ fn verify_blame_proof(proof: &EquivocationBlameProof) -> bool {
     proof.sig_a == exp_a && proof.sig_b == exp_b
 }
 
+fn verify_prepare_cert(cert: &PrepareCert, quorum_size: usize) -> bool {
+    let mut signers = BTreeSet::new();
+    for v in &cert.votes {
+        if v.phase == PHASE_PREPARE
+            && v.view == cert.view
+            && v.seq == cert.seq
+            && v.digest == cert.digest
+            && verify_vote_sig(v)
+        {
+            signers.insert(v.signer);
+        }
+    }
+    signers.len() >= quorum_size
+}
+
 fn verify_commit_cert(cert: &CommitCert, quorum_size: usize) -> bool {
     if cert.tx.digest() != cert.digest {
         return false;
@@ -1996,14 +2913,8 @@ fn verify_commit_cert(cert: &CommitCert, quorum_size: usize) -> bool {
     signers.len() >= quorum_size
 }
 
-fn verify_causal_cert(cert: &CausalCert, quorum_size: usize) -> bool {
-    let expected = compute_causal_op_digest(
-        cert.op.origin,
-        cert.op.origin_seq,
-        &cert.op.deps,
-        &cert.op.tx,
-    );
-    if cert.op.digest != expected {
+fn verify_causal_cert(cert: &CausalCert, quorum_size: usize, total_nodes: usize) -> bool {
+    if !is_well_formed_causal_op(&cert.op, total_nodes) {
         return false;
     }
     let mut signers = BTreeSet::new();
@@ -2018,6 +2929,63 @@ fn verify_causal_cert(cert: &CausalCert, quorum_size: usize) -> bool {
         }
     }
     signers.len() >= quorum_size
+}
+
+fn replay_tx_canonical(
+    prev_durable: &[u64],
+    tx: &ClusterTx,
+    backend: &ClusterNodeBackend,
+    tick: u64,
+) -> Result<Vec<u64>, String> {
+    match backend {
+        ClusterNodeBackend::BftPaymentLedger => {
+            let mut next = prev_durable.to_vec();
+            let src = tx.args[0] as usize;
+            let dst = tx.args[1] as usize;
+            let amt = tx.args[2];
+            if src < next.len()
+                && dst < next.len()
+                && src != dst
+                && amt > 0
+                && next[src] >= amt
+                && next[dst].checked_add(amt).is_some()
+            {
+                next[src] -= amt;
+                next[dst] += amt;
+            }
+            Ok(next)
+        }
+        ClusterNodeBackend::VerifiedRv64Binary {
+            words,
+            max_effects,
+            ..
+        } => {
+            let pre = backend.reset_ephemeral_words(prev_durable);
+            let out = run_verified_binary(
+                words,
+                &pre,
+                ElfMode::Machine {
+                    cmd: tx.cmd,
+                    args: tx.args,
+                    out_words: pre.len(),
+                    max_effects: *max_effects,
+                },
+            )
+            .map_err(|e| format!("canonical replay at tick {tick} RV64IM execution failed: {e}"))?;
+            let VerifiedRunOutput::Machine(m) = out else {
+                unreachable!();
+            };
+            if m.status == 0 {
+                Ok(backend.reset_ephemeral_words(&m.post_state))
+            } else if m.post_state != pre {
+                Err(format!(
+                    "canonical replay at tick {tick}: rejected RV64IM step mutated state"
+                ))
+            } else {
+                Ok(pre)
+            }
+        }
+    }
 }
 
 fn apply_tx_to_state(
@@ -2049,7 +3017,9 @@ fn apply_tx_to_state(
             max_effects,
             ..
         } => {
-            let pre = node.durable_state.clone();
+            // Execute against `&node.live_state` (NOT `&node.durable_state`) so ephemeral words
+            // genuinely evolve in live RAM and stay wiped after crash recovery!
+            let pre = node.live_state.clone();
             let out = run_verified_binary(
                 words,
                 &pre,
@@ -2071,14 +3041,16 @@ fn apply_tx_to_state(
             };
             node.binary_executions += 1;
             if m.status == 0 {
-                node.durable_state = m.post_state;
+                node.live_state = m.post_state.clone();
+                // Persist ONLY durable words into `durable_state` (resetting ephemeral words
+                // according to `durable_mask` so crashes can NEVER resurrect ephemeral state!).
+                node.durable_state = backend.reset_ephemeral_words(&m.post_state);
             } else if m.post_state != pre {
                 return Err(format!(
                     "cluster node {} tick {tick}: rejected RV64IM step mutated state",
                     node.id
                 ));
             }
-            node.live_state = node.durable_state.clone();
             Ok(())
         }
     }
@@ -2102,31 +3074,27 @@ fn apply_pending_wal_fsync(
                 digest: cert.digest,
                 cert: cert.clone(),
             });
+            node.reset_round_timers(tick, 0);
             Ok(Some(ClusterMessage::SyncCommitCert(cert)))
         }
         PendingWalCommit::Causal { cert, .. } => {
             if node.durable_causal_applied_ids.contains(&cert.op.op_id) {
                 return Ok(None);
             }
-            // Enforce causal readiness right at fsync barrier too!
-            if !cert
-                .op
-                .deps
-                .iter()
-                .all(|d| node.durable_causal_applied_ids.contains(d))
-            {
+            // Enforce full causal + vector-clock readiness right at the fsync barrier too!
+            if !is_causal_op_ready(node, &cert.op) {
                 node.ephemeral_causal_ready.insert(cert.op.op_id, cert);
                 return Ok(None);
             }
             apply_tx_to_state(node, &cert.op.tx, backend, tick)?;
-            for (dst_vc, &src_vc) in node
-                .durable_vector_clock
-                .iter_mut()
-                .zip(cert.op.sender_vc.iter())
+            node.durable_vector_clock[cert.op.origin] = cert.op.origin_seq;
+            if cert.op.origin == node.id
+                && node
+                    .durable_causal_pending_own
+                    .as_ref()
+                    .is_some_and(|(p, _)| p.origin_seq <= cert.op.origin_seq)
             {
-                if src_vc > *dst_vc {
-                    *dst_vc = src_vc;
-                }
+                node.durable_causal_pending_own = None;
             }
             node.durable_causal_origin_digests
                 .insert((cert.op.origin, cert.op.origin_seq), cert.op.digest);
@@ -2170,11 +3138,14 @@ fn verify_cluster_tick_invariants(
     tick: u64,
     honest: &[ClusterNode],
     consistency: ConsistencyModel,
+    total_nodes: usize,
     quorum_size: usize,
     honest_nodes: usize,
     backend: &ClusterNodeBackend,
     initial_sum: Option<u64>,
     blame_proofs: &[EquivocationBlameProof],
+    wal_high_water: &mut [NodeWalHighWaterMark],
+    canonical_linear: &mut CanonicalLinearReplay,
 ) -> Result<u64, String> {
     // 1. Every blame proof must be cryptographically valid and target ONLY a Byzantine node!
     for bp in blame_proofs {
@@ -2192,8 +3163,22 @@ fn verify_cluster_tick_invariants(
         }
     }
 
-    // 2. Per-node conservation & lowered domain invariants.
+    // 2. Per-node conservation, ephemeral/durable separation, and lowered domain invariants.
     for node in honest {
+        let projected_durable = backend.reset_ephemeral_words(&node.durable_state);
+        if node.durable_state != projected_durable {
+            return Err(format!(
+                "CLUSTER EPHEMERAL LEAK VIOLATION at tick {tick}: node {} durable_state contains non-reset ephemeral words ({:?} vs {:?})",
+                node.id, node.durable_state, projected_durable
+            ));
+        }
+        let projected_live = backend.reset_ephemeral_words(&node.live_state);
+        if projected_live != node.durable_state {
+            return Err(format!(
+                "CLUSTER STATE CONSISTENCY VIOLATION at tick {tick}: node {} live_state durable projection {:?} != durable_state {:?}",
+                node.id, projected_live, node.durable_state
+            ));
+        }
         if let Some(expected_sum) = initial_sum {
             let cur_durable = conserved_sum(backend, &node.durable_state).unwrap_or(0);
             if cur_durable != expected_sum {
@@ -2232,16 +3217,39 @@ fn verify_cluster_tick_invariants(
 
     let mut causal_edges = 0u64;
 
-    // 3. Cross-node consistency invariant!
+    // 3. Cross-node consistency, monotonic committed-WAL persistence, and replay verification!
     match consistency {
         ConsistencyModel::Linearizable => {
-            // Every committed entry on every honest node has a valid `2f + 1` quorum certificate,
-            // and ALL pairs of honest nodes agree bit-for-bit on every committed log prefix!
-            for node in honest {
-                for (idx, entry) in node.durable_linear_log.iter().enumerate() {
-                    if entry.seq != idx as u64 {
+            // 3a. Monotonic committed-WAL high-water check + per-entry quorum cert check.
+            for (idx, node) in honest.iter().enumerate() {
+                let hwm = &mut wal_high_water[idx].linear_entries;
+                if node.durable_linear_log.len() < hwm.len() {
+                    return Err(format!(
+                        "CLUSTER WAL MONOTONICITY VIOLATION at tick {tick}: honest node {} durable_linear_log shrank from {} to {} (dropped committed WAL entries)",
+                        node.id,
+                        hwm.len(),
+                        node.durable_linear_log.len()
+                    ));
+                }
+                for (i, prev) in hwm.iter().enumerate() {
+                    let cur = &node.durable_linear_log[i];
+                    if cur.seq != prev.seq || cur.tx_id != prev.tx_id || cur.digest != prev.digest {
                         return Err(format!(
-                            "CLUSTER SAFETY VIOLATION at tick {tick}: node {} committed log gap at idx={idx}, seq={}",
+                            "CLUSTER WAL MONOTONICITY VIOLATION at tick {tick}: honest node {} mutated committed linear entry at index {i}: prev=({}, {}, {}) vs cur=({}, {}, {})",
+                            node.id,
+                            prev.seq,
+                            prev.tx_id,
+                            prev.digest,
+                            cur.seq,
+                            cur.tx_id,
+                            cur.digest
+                        ));
+                    }
+                }
+                for (entry_idx, entry) in node.durable_linear_log.iter().enumerate() {
+                    if entry.seq != entry_idx as u64 {
+                        return Err(format!(
+                            "CLUSTER SAFETY VIOLATION at tick {tick}: node {} committed log gap at idx={entry_idx}, seq={}",
                             node.id, entry.seq
                         ));
                     }
@@ -2252,7 +3260,16 @@ fn verify_cluster_tick_invariants(
                         ));
                     }
                 }
+                for entry in &node.durable_linear_log[hwm.len()..] {
+                    hwm.push(CommittedLinearWatermark {
+                        seq: entry.seq,
+                        tx_id: entry.tx_id,
+                        digest: entry.digest,
+                    });
+                }
             }
+
+            // 3b. Pairwise committed log prefix agreement across all honest nodes.
             for i in 0..honest.len() {
                 for j in (i + 1)..honest.len() {
                     let common = honest[i]
@@ -2269,25 +3286,110 @@ fn verify_cluster_tick_invariants(
                             ));
                         }
                     }
-                    if honest[i].durable_linear_log.len() == honest[j].durable_linear_log.len()
-                        && honest[i].durable_state != honest[j].durable_state
+                }
+            }
+
+            // 3c. Canonical deterministic replay of `durable_state` for EVERY honest node's
+            //     committed prefix (catching lagging-replica state corruption even when log
+            //     lengths differ across honest nodes!).
+            if let Some(longest) = honest
+                .iter()
+                .max_by_key(|n| n.durable_linear_log.len())
+            {
+                let target_len = longest.durable_linear_log.len();
+                while canonical_linear.digests.len() < target_len {
+                    let seq = canonical_linear.digests.len();
+                    let entry = &longest.durable_linear_log[seq];
+                    let prev_state = &canonical_linear.states[seq];
+                    let next_state =
+                        replay_tx_canonical(prev_state, &entry.cert.tx, backend, tick)?;
+                    canonical_linear.digests.push(entry.digest);
+                    canonical_linear.states.push(next_state);
+                }
+            }
+            for node in honest {
+                let len = node.durable_linear_log.len();
+                for s in 0..len {
+                    let entry = &node.durable_linear_log[s];
+                    if entry.digest != canonical_linear.digests[s]
+                        || entry.cert.tx.digest() != canonical_linear.digests[s]
                     {
                         return Err(format!(
-                            "CLUSTER STATE DIVERGENCE at tick {tick}: honest nodes {} and {} have equal log len {} but differing durable_state",
-                            honest[i].id,
-                            honest[j].id,
-                            honest[i].durable_linear_log.len()
+                            "CLUSTER LINEARIZABILITY VIOLATION at tick {tick}: honest node {} seq {s} digest {} disagrees with canonical digest {}",
+                            node.id, entry.digest, canonical_linear.digests[s]
                         ));
                     }
+                }
+                if node.durable_state != canonical_linear.states[len] {
+                    return Err(format!(
+                        "CLUSTER REPLAY STATE VIOLATION at tick {tick}: honest node {} (log_len={len}) durable_state {:?} != canonical replayed state {:?}",
+                        node.id, node.durable_state, canonical_linear.states[len]
+                    ));
                 }
             }
         }
         ConsistencyModel::Causal => {
-            // 1. Causal `happens-before` partial order on every honest node:
-            //    every dependency `dep in op.deps` must appear strictly BEFORE `op`!
-            for node in honest {
+            // 3a. Monotonic committed-WAL tracking, per-entry `verify_causal_cert`,
+            //     per-origin monotonic `origin_seq`, and `sender_vc` causal ordering!
+            for (idx, node) in honest.iter().enumerate() {
+                let hwm = &mut wal_high_water[idx].causal_entries;
+                if node.durable_causal_log.len() < hwm.len() {
+                    return Err(format!(
+                        "CLUSTER WAL MONOTONICITY VIOLATION at tick {tick}: honest node {} durable_causal_log shrank from {} to {} (dropped committed WAL entries)",
+                        node.id,
+                        hwm.len(),
+                        node.durable_causal_log.len()
+                    ));
+                }
+                for (i, prev) in hwm.iter().enumerate() {
+                    let cur = &node.durable_causal_log[i];
+                    if cur.op_id != prev.op_id
+                        || cur.origin != prev.origin
+                        || cur.origin_seq != prev.origin_seq
+                        || cur.digest != prev.digest
+                    {
+                        return Err(format!(
+                            "CLUSTER WAL MONOTONICITY VIOLATION at tick {tick}: honest node {} mutated committed causal entry at index {i}: prev=({}, {}, {}, {}) vs cur=({}, {}, {}, {})",
+                            node.id,
+                            prev.op_id,
+                            prev.origin,
+                            prev.origin_seq,
+                            prev.digest,
+                            cur.op_id,
+                            cur.origin,
+                            cur.origin_seq,
+                            cur.digest
+                        ));
+                    }
+                }
+
+                if node.durable_causal_applied_ids.len() != node.durable_causal_log.len() {
+                    return Err(format!(
+                        "CLUSTER CAUSAL VIOLATION at tick {tick}: node {} applied_ids len ({}) != durable_causal_log len ({})",
+                        node.id,
+                        node.durable_causal_applied_ids.len(),
+                        node.durable_causal_log.len()
+                    ));
+                }
+
                 let mut pos_by_id: BTreeMap<u64, usize> = BTreeMap::new();
+                let mut replayed_vc = vec![0u64; total_nodes];
                 for (pos, op) in node.durable_causal_log.iter().enumerate() {
+                    // Verify quorum-certified `CausalCert` on EVERY committed causal entry!
+                    let Some(cert) = node.durable_causal_certs.get(&op.op_id) else {
+                        return Err(format!(
+                            "CLUSTER CAUSAL CERT VIOLATION at tick {tick}: node {} op {} missing stored CausalCert",
+                            node.id, op.op_id
+                        ));
+                    };
+                    if cert.op != *op || !verify_causal_cert(cert, quorum_size, total_nodes) {
+                        return Err(format!(
+                            "CLUSTER CAUSAL CERT VIOLATION at tick {tick}: node {} op {} lacks valid {quorum_size}-quorum CausalCert",
+                            node.id, op.op_id
+                        ));
+                    }
+
+                    // Explicit `deps` happens-before partial order.
                     for &dep in &op.deps {
                         match pos_by_id.get(&dep) {
                             Some(&dep_pos) if dep_pos < pos => {
@@ -2307,11 +3409,57 @@ fn verify_cluster_tick_invariants(
                             node.id, op.op_id
                         ));
                     }
+
+                    // Strict per-origin monotonic `origin_seq` and `sender_vc` causal ordering!
+                    if op.origin >= total_nodes || op.sender_vc.len() != total_nodes {
+                        return Err(format!(
+                            "CLUSTER CAUSAL VIOLATION at tick {tick}: node {} op {} has invalid origin/sender_vc",
+                            node.id, op.op_id
+                        ));
+                    }
+                    let expected_origin_seq = replayed_vc[op.origin] + 1;
+                    if op.origin_seq != expected_origin_seq {
+                        return Err(format!(
+                            "CLUSTER CAUSAL VIOLATION at tick {tick}: node {} op {} non-monotonic origin_seq {} for origin {} (expected {expected_origin_seq})",
+                            node.id, op.op_id, op.origin_seq, op.origin
+                        ));
+                    }
+                    if op.sender_vc[op.origin] != op.origin_seq {
+                        return Err(format!(
+                            "CLUSTER CAUSAL VIOLATION at tick {tick}: node {} op {} sender_vc[origin]={} != origin_seq={}",
+                            node.id, op.op_id, op.sender_vc[op.origin], op.origin_seq
+                        ));
+                    }
+                    for (peer, &sv) in op.sender_vc.iter().enumerate() {
+                        if peer != op.origin && sv > replayed_vc[peer] {
+                            return Err(format!(
+                                "CLUSTER CAUSAL VIOLATION at tick {tick}: node {} applied op {} with sender_vc[{peer}]={sv} > local_vc[{peer}]={}",
+                                node.id, op.op_id, replayed_vc[peer]
+                            ));
+                        }
+                    }
+                    replayed_vc[op.origin] = op.origin_seq;
+                }
+
+                if replayed_vc != node.durable_vector_clock {
+                    return Err(format!(
+                        "CLUSTER CAUSAL VIOLATION at tick {tick}: node {} durable_vector_clock {:?} != replayed vc {:?}",
+                        node.id, node.durable_vector_clock, replayed_vc
+                    ));
+                }
+
+                for op in &node.durable_causal_log[hwm.len()..] {
+                    hwm.push(CommittedCausalWatermark {
+                        op_id: op.op_id,
+                        origin: op.origin,
+                        origin_seq: op.origin_seq,
+                        digest: op.digest,
+                    });
                 }
             }
 
-            // 2. Cross-node causal conflict freedom: no two honest nodes ever apply conflicting
-            //    digests for the same `(origin, origin_seq)`!
+            // 3b. Cross-node causal conflict freedom: no two honest nodes ever apply conflicting
+            //     digests for the same `(origin, origin_seq)`!
             for i in 0..honest.len() {
                 for j in (i + 1)..honest.len() {
                     for (slot, &dig_a) in &honest[i].durable_causal_origin_digests {

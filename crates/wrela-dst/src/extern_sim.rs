@@ -217,7 +217,12 @@ impl MockPostgres {
         // and STILL attempted another Postgres write!
         if self.confirmed_msgs.contains(&msg_id) {
             self.double_write_violations += 1;
-            let existing_amount = self.rows.get(&msg_id).map_or(0, |r| r.amount);
+            let existing_amount = if let Some(existing) = self.rows.get_mut(&msg_id) {
+                existing.write_count = existing.write_count.saturating_add(1);
+                existing.amount
+            } else {
+                0
+            };
             return Err(ExternViolation::DoubleWrite {
                 step,
                 msg_id,
@@ -231,25 +236,30 @@ impl MockPostgres {
 
         // Case 2: `msg_id` was durably committed earlier during an ambiguous timeout or
         // pre-fsync worker crash — retry resolves via `pg_upsert_if_absent` (ON CONFLICT DO NOTHING)
-        // iff the payload matches; conflicting payload is a hard double-write violation!
-        if let Some(existing) = self.rows.get(&msg_id) {
+        // iff the payload matches; conflicting payload or non-ambiguous duplicate is a hard
+        // double-write violation!
+        if let Some(existing) = self.rows.get_mut(&msg_id) {
             if !self.ambiguous_msgs.contains(&msg_id) {
+                existing.write_count = existing.write_count.saturating_add(1);
+                let existing_amount = existing.amount;
                 self.double_write_violations += 1;
                 return Err(ExternViolation::DoubleWrite {
                     step,
                     msg_id,
-                    existing_amount: existing.amount,
+                    existing_amount,
                     attempted_amount: amount,
                     tx_id,
                     detail: "attempted second write to non-ambiguous committed row".to_string(),
                 });
             }
             if existing.amount != amount {
+                existing.write_count = existing.write_count.saturating_add(1);
+                let existing_amount = existing.amount;
                 self.double_write_violations += 1;
                 return Err(ExternViolation::DoubleWrite {
                     step,
                     msg_id,
-                    existing_amount: existing.amount,
+                    existing_amount,
                     attempted_amount: amount,
                     tx_id,
                     detail: "ambiguous retry attempted to overwrite committed row with different amount"
@@ -267,6 +277,8 @@ impl MockPostgres {
             }
 
             // Primary-key `ON CONFLICT (msg_id) DO NOTHING`: zero extra write!
+            // Cleanly committed now, so clear ambiguity unless a later pre-fsync crash marks it.
+            self.ambiguous_msgs.remove(&msg_id);
             self.idempotent_upsert_dedups += 1;
             self.commits_succeeded += 1;
             return Ok(PgCommitOutcome::Committed);
@@ -289,15 +301,52 @@ impl MockPostgres {
                 write_count: 1,
             },
         );
-        self.ambiguous_msgs.insert(msg_id);
 
+        // ONLY mark ambiguous on TimeoutAmbiguous (or an explicit pre-fsync crash via
+        // `mark_ambiguous_crash`), NEVER on a clean `Committed` outcome!
         if rng.chance_percent(self.ambiguous_commit_timeout_rate) {
+            self.ambiguous_msgs.insert(msg_id);
             self.ambiguous_timeouts_injected += 1;
             return Ok(PgCommitOutcome::TimeoutAmbiguous);
         }
 
         self.commits_succeeded += 1;
         Ok(PgCommitOutcome::Committed)
+    }
+
+    /// Marks `msg_id` as ambiguous after a pre-fsync worker crash following a Postgres commit,
+    /// allowing an idempotent `ON CONFLICT DO NOTHING` retry with the identical payload.
+    pub fn mark_ambiguous_crash(&mut self, msg_id: u64) {
+        if self.rows.contains_key(&msg_id) && !self.confirmed_msgs.contains(&msg_id) {
+            self.ambiguous_msgs.insert(msg_id);
+        }
+    }
+
+    /// Records a hard double-write violation (e.g., >1 `TAG_PG_COMMIT` for the same `msg_id`
+    /// within a single transition) and increments `existing.write_count` when present.
+    pub fn record_double_write_violation(
+        &mut self,
+        step: usize,
+        tx_id: u64,
+        msg_id: u64,
+        attempted_amount: u64,
+        detail: impl Into<String>,
+    ) -> ExternViolation {
+        self.double_write_violations += 1;
+        let existing_amount = if let Some(existing) = self.rows.get_mut(&msg_id) {
+            existing.write_count = existing.write_count.saturating_add(1);
+            existing.amount
+        } else {
+            attempted_amount
+        };
+        ExternViolation::DoubleWrite {
+            step,
+            msg_id,
+            existing_amount,
+            attempted_amount,
+            tx_id,
+            detail: detail.into(),
+        }
     }
 
     /// Marks `msg_id` as durably acknowledged by the worker (after worker `fsync`).
@@ -319,15 +368,6 @@ impl MockPostgres {
 
     /// Verifies that every committed row has `write_count == 1` and zero violations occurred.
     pub fn verify_no_double_writes(&self, step: usize) -> Result<(), ExternViolation> {
-        if self.double_write_violations > 0 {
-            return Err(ExternViolation::StateInvariantViolation {
-                step,
-                detail: format!(
-                    "MockPostgres recorded {} double-write violation(s)",
-                    self.double_write_violations
-                ),
-            });
-        }
         for row in self.rows.values() {
             if row.write_count != 1 {
                 return Err(ExternViolation::DoubleWrite {
@@ -339,6 +379,15 @@ impl MockPostgres {
                     detail: format!("row write_count={} != 1", row.write_count),
                 });
             }
+        }
+        if self.double_write_violations > 0 {
+            return Err(ExternViolation::StateInvariantViolation {
+                step,
+                detail: format!(
+                    "MockPostgres recorded {} double-write violation(s)",
+                    self.double_write_violations
+                ),
+            });
         }
         Ok(())
     }
@@ -867,10 +916,12 @@ impl ExternFaultSim {
             }
 
             // Periodically inject an invalid worker call to test atomic reject + zero effects.
+            // Out-of-range msg_id is always >= 64 (outside the 64-bit bitset) so `--max-msg-id < 64`
+            // does not trigger false harness rejections.
             if self.rng.chance_percent(self.config.invalid_call_rate) {
                 let (bad_cmd, bad_msg, bad_tag) = match self.rng.next_u64() % 3 {
                     0 => (1 + (self.rng.next_u64() % 3), 0, 999),
-                    1 => (0, max_msg + (self.rng.next_u64() % 8), 999),
+                    1 => (0, 64 + (self.rng.next_u64() % 8), 999),
                     _ => (0, 0, 0),
                 };
                 let pre_state = self.worker_state.clone();
@@ -949,16 +1000,45 @@ impl ExternFaultSim {
                 continue;
             }
 
-            // Validate effect tags and strict PG_COMMIT-before-RMQ_ACK order inside the emitted batch.
+            // Validate effect tags, strict delivery-to-effect argument binding, and strict
+            // PG_COMMIT-before-RMQ_ACK order inside the emitted batch.
             let mut saw_pg_commit_in_batch = false;
             for eff in &out.effects {
                 match eff.tag {
                     TAG_PG_COMMIT => {
+                        if eff.arg0 != delivery.delivery_tag
+                            || eff.arg1 != delivery.msg_id
+                            || eff.arg2 != delivery.payload
+                        {
+                            return Err(ExternViolation::StateInvariantViolation {
+                                step,
+                                detail: format!(
+                                    "PG_COMMIT argument binding mismatch: expected (tag={}, msg_id={}, payload={}), got ({}, {}, {})",
+                                    delivery.delivery_tag,
+                                    delivery.msg_id,
+                                    delivery.payload,
+                                    eff.arg0,
+                                    eff.arg1,
+                                    eff.arg2
+                                ),
+                            }
+                            .to_string());
+                        }
                         saw_pg_commit_in_batch = true;
                     }
                     TAG_RMQ_ACK => {
                         let ack_tag = eff.arg0;
                         let ack_msg = eff.arg1;
+                        if ack_tag != delivery.delivery_tag || ack_msg != delivery.msg_id {
+                            return Err(ExternViolation::StateInvariantViolation {
+                                step,
+                                detail: format!(
+                                    "RMQ_ACK argument binding mismatch: expected (tag={}, msg_id={}), got ({}, {})",
+                                    delivery.delivery_tag, delivery.msg_id, ack_tag, ack_msg
+                                ),
+                            }
+                            .to_string());
+                        }
                         let pg_already_has_msg = self.pg.commit_seq(ack_msg).is_some();
                         if !saw_pg_commit_in_batch && !pg_already_has_msg {
                             let viol = self.rmq.record_ordering_violation(
@@ -992,7 +1072,26 @@ impl ExternFaultSim {
             let mut crash_tag = 0u8;
 
             if out.effects.is_empty() {
-                // Idempotent duplicate dedup path (`rmq_pg_worker.bin` saw bit set -> 0 effects, 0 DB writes!).
+                // Only accept empty effects as an idempotent duplicate dedup when the worker's
+                // pre-state bitset genuinely had `delivery.msg_id` marked processed, reply == 0,
+                // and state was unchanged — NEVER fabricate an ACK for an unprocessed message!
+                let pre_bit_set = pre_state.first().is_some_and(|&bits| {
+                    delivery.msg_id < 64 && ((bits >> delivery.msg_id) & 1) == 1
+                });
+                if !pre_bit_set || out.reply != 0 || out.post_state != pre_state {
+                    return Err(ExternViolation::StateInvariantViolation {
+                        step,
+                        detail: format!(
+                            "worker returned empty effects for non-dedup/unprocessed delivery (msg_id={}, delivery_tag={}, pre_bit_set={}, reply={}, state_mutated={})",
+                            delivery.msg_id,
+                            delivery.delivery_tag,
+                            pre_bit_set,
+                            out.reply,
+                            out.post_state != pre_state
+                        ),
+                    }
+                    .to_string());
+                }
                 let ack_seq = self.next_seq();
                 self.rmq
                     .record_ack(step, delivery.delivery_tag, delivery.msg_id, ack_seq, &self.pg)
@@ -1002,14 +1101,29 @@ impl ExternFaultSim {
             } else {
                 // Execute effects strictly in emitted order: Postgres FIRST, RabbitMQ ACK strictly AFTER!
                 let mut pg_committed_msg: Option<u64> = None;
+                let mut pg_commits_in_batch: BTreeMap<u64, usize> = BTreeMap::new();
+                let mut saw_rmq_ack = false;
+                let mut pre_fsync_checked = false;
                 let mut aborted = false;
 
-                for eff in &out.effects {
+                for (eff_idx, eff) in out.effects.iter().enumerate() {
                     match eff.tag {
                         TAG_PG_COMMIT => {
                             let tx_id = eff.arg0;
                             let eff_msg = eff.arg1;
                             let eff_amt = eff.arg2;
+                            let seen_count = pg_commits_in_batch.entry(eff_msg).or_insert(0);
+                            *seen_count += 1;
+                            if *seen_count > 1 {
+                                let viol = self.pg.record_double_write_violation(
+                                    step,
+                                    tx_id,
+                                    eff_msg,
+                                    eff_amt,
+                                    "worker emitted >1 TAG_PG_COMMIT for the same msg_id within a single transition",
+                                );
+                                return Err(viol.to_string());
+                            }
                             let commit_seq = self.next_seq();
                             let outcome = self
                                 .pg
@@ -1029,6 +1143,21 @@ impl ExternFaultSim {
                                 }
                                 PgCommitOutcome::Deadlocked
                                 | PgCommitOutcome::TimeoutAmbiguous => {
+                                    // Even if the first commit deadlocked or timed out, reject
+                                    // intra-batch duplicate TAG_PG_COMMIT for the same msg_id!
+                                    let has_later_dup = out.effects[eff_idx + 1..]
+                                        .iter()
+                                        .any(|e| e.tag == TAG_PG_COMMIT && e.arg1 == eff_msg);
+                                    if has_later_dup {
+                                        let viol = self.pg.record_double_write_violation(
+                                            step,
+                                            tx_id,
+                                            eff_msg,
+                                            eff_amt,
+                                            "worker emitted >1 TAG_PG_COMMIT for the same msg_id within a single transition",
+                                        );
+                                        return Err(viol.to_string());
+                                    }
                                     // Roll back worker state and NACK-requeue — NEVER send RMQ_ACK!
                                     self.worker_state = pre_state.clone();
                                     self.rmq.nack_requeue(&delivery);
@@ -1040,15 +1169,19 @@ impl ExternFaultSim {
                         TAG_RMQ_ACK => {
                             // Simulate pre-fsync worker crash AFTER Postgres committed but BEFORE
                             // worker durability & RMQ_ACK!
-                            if let Some(_committed_m) = pg_committed_msg
-                                && self.rng.chance_percent(self.config.pre_fsync_crash_rate)
+                            if let Some(committed_m) = pg_committed_msg
+                                && !pre_fsync_checked
                             {
-                                pre_fsync_crashes += 1;
-                                crash_tag = 1;
-                                self.worker_state = pre_state.clone();
-                                self.rmq.nack_requeue(&delivery);
-                                aborted = true;
-                                break;
+                                pre_fsync_checked = true;
+                                if self.rng.chance_percent(self.config.pre_fsync_crash_rate) {
+                                    pre_fsync_crashes += 1;
+                                    crash_tag = 1;
+                                    self.pg.mark_ambiguous_crash(committed_m);
+                                    self.worker_state = pre_state.clone();
+                                    self.rmq.nack_requeue(&delivery);
+                                    aborted = true;
+                                    break;
+                                }
                             }
 
                             // Persist worker's durable post_state BEFORE sending RMQ_ACK.
@@ -1061,6 +1194,7 @@ impl ExternFaultSim {
                             self.rmq
                                 .record_ack(step, eff.arg0, eff.arg1, ack_seq, &self.pg)
                                 .map_err(|e| e.to_string())?;
+                            saw_rmq_ack = true;
                         }
                         TAG_PG_ROLLBACK => {}
                         TAG_RMQ_NACK => {
@@ -1071,6 +1205,33 @@ impl ExternFaultSim {
                                 ExternViolation::UndeclaredEffect { step, tag: other }.to_string()
                             );
                         }
+                    }
+                }
+
+                if !aborted
+                    && let Some(committed_m) = pg_committed_msg
+                {
+                    // Enforce pre-fsync crash rate before committing worker_state even if
+                    // TAG_RMQ_ACK was omitted from the effect batch.
+                    if !pre_fsync_checked
+                        && self.rng.chance_percent(self.config.pre_fsync_crash_rate)
+                    {
+                        pre_fsync_crashes += 1;
+                        crash_tag = 1;
+                        self.pg.mark_ambiguous_crash(committed_m);
+                        self.worker_state = pre_state.clone();
+                        self.rmq.nack_requeue(&delivery);
+                        aborted = true;
+                    }
+                    if !aborted && !saw_rmq_ack {
+                        return Err(ExternViolation::StateInvariantViolation {
+                            step,
+                            detail: format!(
+                                "missing RMQ_ACK after clean non-ambiguous PG_COMMIT (msg_id={}, delivery_tag={})",
+                                committed_m, delivery.delivery_tag
+                            ),
+                        }
+                        .to_string());
                     }
                 }
 

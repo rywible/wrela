@@ -32,8 +32,9 @@ pub mod extern_sim;
 pub mod rv64_cost;
 
 pub use crate::cluster::{
-    ClusterDstConfig, ClusterDstReport, ClusterNodeBackend, ClusterNodeSummary, ConsistencyModel,
-    EquivocationBlameProof, run_cluster_dst,
+    ClusterDstConfig, ClusterDstReport, ClusterNodeBackend, ClusterNodeSummary,
+    ClusterSafetyProbe, ConsistencyModel, EquivocationBlameProof, run_cluster_dst,
+    run_cluster_dst_with_probe,
 };
 pub use crate::compare::{
     CompareBinaryMode, CompareInput, CompareSpecsConfig, CompareSpecsReport, CostComparison,
@@ -45,7 +46,7 @@ pub use crate::extern_sim::{
     TAG_PG_ROLLBACK, TAG_RMQ_ACK, TAG_RMQ_NACK,
 };
 pub use crate::rv64_cost::{
-    classify_rv64_word_cost, measure_rv64im_dynamic_cost, static_rv64_cost,
+    classify_rv64_word_cost, measure_rv64im_dynamic_cost, static_rv64_cost, try_static_rv64_cost,
 };
 
 const DST_TRACE_DOMAIN: &str = "wrela.dst.trace.v1";
