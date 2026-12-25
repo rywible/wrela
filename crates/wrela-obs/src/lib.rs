@@ -42,16 +42,18 @@ pub use feed::{
     HeldOutSeedPolicy, RESERVED_HELD_OUT_SEED_RANGE, export_obs_feed,
 };
 pub use replay::{
-    REPLAY_TRACE_DOMAIN, RecordedStepOutcome, ReplayComparison, ReplayEvent, ReplayOptions,
-    ReplayReport, ReplayRunResult, ReplaySlice, ReplayStepDiff, ReplayStepResult,
-    compare_replay_runs, execute_verified_replay, replay_slice,
+    MAX_REPLAY_DST_STEPS, REPLAY_TRACE_DOMAIN, RecordedStepOutcome, ReplayComparison, ReplayEvent,
+    ReplayOptions, ReplayReport, ReplayRunResult, ReplaySlice, ReplayStepDiff, ReplayStepResult,
+    compare_replay_runs, execute_verified_replay, execute_verified_replay_with_overrides,
+    replay_slice,
 };
 pub use storage::{
     DEFAULT_MAX_SIZE_BYTES, DEFAULT_RETENTION_SECS, PruneReport, REDACTED_MARKER,
-    TelemetryDiskUsage, TelemetryLayout, TelemetryRetentionConfig, current_unix_secs,
-    find_unredacted_secret_leaks, format_bps_pct, format_bytes_human, is_secret_key, parse_u64_csv,
-    parse_u64_token, percentile_nearest_rank, read_ndjson_file, scrub_and_verify_secrets,
-    scrub_secret_fields, verify_no_unredacted_secrets, write_zst_ndjson_file,
+    REDACTED_SECRET_MARKER, TelemetryDiskUsage, TelemetryLayout, TelemetryRetentionConfig,
+    current_unix_secs, find_unredacted_secret_leaks, format_bps_pct, format_bytes_human,
+    is_redacted_marker, is_secret_key, parse_u64_csv, parse_u64_token, percentile_nearest_rank,
+    read_ndjson_file, scrub_and_verify_secrets, scrub_secret_fields, verify_no_unredacted_secrets,
+    write_zst_ndjson_file,
 };
 pub use top::{
     CostHeadroomSummary, HandlerMetricsSummary, LatencyStats, TopReport, build_top_from_records,
@@ -80,7 +82,7 @@ SUBCOMMANDS:
   diff-shadow [same options as diffs]
       Alias for `wrela diff-shadow` live/offline Primary vs. Shadow scorecard comparison.
   replay <sha256_or_prefix> [--spec <alt.wrela>] [--primary-spec <orig.wrela>]
-      [--receipt <sha256>] [--verify-only] [--allow-budget-mismatch]
+      [--receipt <sha256>] [--secret-override <idx=u64>] [--verify-only] [--allow-budget-mismatch]
       [--telemetry-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
       Verify SHA-256 integrity of replays/<sha256>[.json] and replay deterministically against
       the verified RV64IM binary in .cas/ (and optionally side-by-side against --spec <alt.wrela>).
@@ -95,6 +97,7 @@ SUBCOMMANDS:
 pub(crate) struct ObsFlags {
     pub(crate) positionals: Vec<String>,
     values: BTreeMap<String, String>,
+    multi_values: BTreeMap<String, Vec<String>>,
     bools: BTreeMap<String, bool>,
 }
 
@@ -106,6 +109,7 @@ impl ObsFlags {
     ) -> Result<Self, String> {
         let mut positionals = Vec::new();
         let mut values = BTreeMap::new();
+        let mut multi_values: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut bools = BTreeMap::new();
         let mut i = 0usize;
         while i < args.len() {
@@ -117,6 +121,10 @@ impl ObsFlags {
                 let val = &arg[eq_idx + 1..];
                 if value_flags.contains(&flag) {
                     values.insert(flag.to_string(), val.to_string());
+                    multi_values
+                        .entry(flag.to_string())
+                        .or_default()
+                        .push(val.to_string());
                     i += 1;
                     continue;
                 }
@@ -132,6 +140,10 @@ impl ObsFlags {
                     return Err(format!("flag '{arg}' requires a value"));
                 };
                 values.insert(arg.clone(), val.clone());
+                multi_values
+                    .entry(arg.clone())
+                    .or_default()
+                    .push(val.clone());
                 i += 2;
                 continue;
             }
@@ -144,12 +156,17 @@ impl ObsFlags {
         Ok(Self {
             positionals,
             values,
+            multi_values,
             bools,
         })
     }
 
     pub(crate) fn flag_str(&self, k: &str) -> Option<&str> {
         self.values.get(k).map(String::as_str)
+    }
+
+    pub(crate) fn flag_strs(&self, k: &str) -> &[String] {
+        self.multi_values.get(k).map_or(&[], Vec::as_slice)
     }
 
     pub(crate) fn flag_bool(&self, k: &str) -> bool {
@@ -277,6 +294,64 @@ fn cmd_obs_diffs(args: &[String], repo_root: &Path, cas: &CasStore) -> Result<()
     Ok(())
 }
 
+struct ParsedSecretOverrides {
+    state: BTreeMap<usize, u64>,
+    args: BTreeMap<(usize, usize), u64>,
+}
+
+fn parse_secret_overrides(raw_flags: &[String]) -> Result<ParsedSecretOverrides, String> {
+    let mut state_overrides = BTreeMap::new();
+    let mut arg_overrides = BTreeMap::new();
+    for raw in raw_flags {
+        for entry in raw.split(',') {
+            let trimmed = entry.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Some((lhs, rhs)) = trimmed.split_once('=') else {
+                return Err(format!(
+                    "invalid --secret-override '{trimmed}' (expected <idx=u64> or arg:<event_idx>:<arg_idx>=<u64>)"
+                ));
+            };
+            let val = parse_u64_token(rhs).map_err(|e| {
+                format!("invalid value in --secret-override '{trimmed}': {e}")
+            })?;
+            let lhs_trim = lhs.trim();
+            if let Some(arg_spec) = lhs_trim.strip_prefix("arg:") {
+                let (ev_idx, arg_idx) = if let Some((ev_s, arg_s)) = arg_spec.split_once(':') {
+                    let ev = ev_s.trim().parse::<usize>().map_err(|e| {
+                        format!("invalid event index in --secret-override '{trimmed}': {e}")
+                    })?;
+                    let ai = arg_s.trim().parse::<usize>().map_err(|e| {
+                        format!("invalid arg index in --secret-override '{trimmed}': {e}")
+                    })?;
+                    (ev, ai)
+                } else {
+                    let ai = arg_spec.trim().parse::<usize>().map_err(|e| {
+                        format!("invalid arg index in --secret-override '{trimmed}': {e}")
+                    })?;
+                    (0usize, ai)
+                };
+                if arg_idx >= 3 {
+                    return Err(format!(
+                        "invalid arg index {arg_idx} in --secret-override '{trimmed}' (must be 0, 1, or 2)"
+                    ));
+                }
+                arg_overrides.insert((ev_idx, arg_idx), val);
+            } else {
+                let idx = lhs_trim.parse::<usize>().map_err(|e| {
+                    format!("invalid word index in --secret-override '{trimmed}': {e}")
+                })?;
+                state_overrides.insert(idx, val);
+            }
+        }
+    }
+    Ok(ParsedSecretOverrides {
+        state: state_overrides,
+        args: arg_overrides,
+    })
+}
+
 fn cmd_obs_replay(args: &[String], repo_root: &Path, cas: &CasStore) -> Result<(), String> {
     let f = ObsFlags::parse(
         args,
@@ -284,6 +359,7 @@ fn cmd_obs_replay(args: &[String], repo_root: &Path, cas: &CasStore) -> Result<(
             "--spec",
             "--primary-spec",
             "--receipt",
+            "--secret-override",
             "--telemetry-dir",
             "--cas",
             "--root",
@@ -291,7 +367,7 @@ fn cmd_obs_replay(args: &[String], repo_root: &Path, cas: &CasStore) -> Result<(
         &["--allow-budget-mismatch", "--verify-only", "--json"],
     )?;
     let hash_arg = f.positionals.first().ok_or_else(|| {
-        "usage: wrela obs replay <sha256_or_prefix> [--spec <alt.wrela>] [--telemetry-dir <dir>] [--json]"
+        "usage: wrela obs replay <sha256_or_prefix> [--spec <alt.wrela>] [--secret-override <idx=u64>] [--telemetry-dir <dir>] [--json]"
             .to_string()
     })?;
     let layout = resolve_layout(&f, repo_root, cas)?;
@@ -299,6 +375,7 @@ fn cmd_obs_replay(args: &[String], repo_root: &Path, cas: &CasStore) -> Result<(
         .flag_str("--receipt")
         .map(|h| Digest::from_hex(h).map_err(|e| format!("invalid --receipt digest: {e}")))
         .transpose()?;
+    let overrides = parse_secret_overrides(f.flag_strs("--secret-override"))?;
     let opts = ReplayOptions {
         spec_path: f.flag_str("--spec").map(PathBuf::from),
         primary_spec_path: f.flag_str("--primary-spec").map(PathBuf::from),
@@ -306,6 +383,8 @@ fn cmd_obs_replay(args: &[String], repo_root: &Path, cas: &CasStore) -> Result<(
         kernel_id_override: None,
         allow_budget_mismatch: f.flag_bool("--allow-budget-mismatch"),
         verify_only: f.flag_bool("--verify-only"),
+        secret_overrides: overrides.state,
+        arg_secret_overrides: overrides.args,
     };
     let report = replay_slice(&layout, hash_arg, repo_root, cas, &opts)?;
 

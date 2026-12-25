@@ -22,6 +22,15 @@ pub const DEFAULT_MAX_SIZE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Canonical redaction replacement written for scrubbed `secret` fields.
 pub const REDACTED_MARKER: &str = "[REDACTED]";
 
+/// Canonical redaction replacement written by `wrela-serve` for Core #3 `secret` fields.
+pub const REDACTED_SECRET_MARKER: &str = wrela_serve::REDACTED_SECRET_MARKER;
+
+/// Returns `true` when `s` is a recognized canonical redaction marker
+/// (`"[REDACTED]"` or `"[REDACTED_SECRET]"`).
+pub fn is_redacted_marker(s: &str) -> bool {
+    s == REDACTED_MARKER || s == REDACTED_SECRET_MARKER
+}
+
 /// Operational retention and hard disk-size bounds mirroring `deploy { telemetry { ... } }`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TelemetryRetentionConfig {
@@ -701,7 +710,7 @@ impl TelemetryLayout {
             });
         }
 
-        // Phase 1: Age-based TTL pruning (`now_unix_secs - ts > retention_secs`).
+        // Phase 1: Age-based TTL pruning (`now_unix_secs - ts >= retention_secs`).
         let mut survivors: Vec<(u64, String, PathBuf, u64)> = Vec::new();
         for (dir, kind_label) in [(self.runs_dir(), "runs"), (self.replays_dir(), "replays")] {
             if !dir.is_dir() {
@@ -737,7 +746,7 @@ impl TelemetryLayout {
             entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
             for (ts, rel, path, size) in entries {
-                let expired = now_unix_secs.saturating_sub(ts) > config.retention_secs;
+                let expired = now_unix_secs.saturating_sub(ts) >= config.retention_secs;
                 if expired {
                     if !dry_run {
                         fs::remove_file(&path).map_err(|e| {
@@ -767,7 +776,7 @@ impl TelemetryLayout {
                 for rec in &recs {
                     if let Some(ts) = extract_json_timestamp(rec) {
                         any_ts = true;
-                        if now_unix_secs.saturating_sub(ts) > config.retention_secs {
+                        if now_unix_secs.saturating_sub(ts) >= config.retention_secs {
                             pruned_here += 1;
                             continue;
                         }
@@ -802,7 +811,7 @@ impl TelemetryLayout {
                     let meta = fs::symlink_metadata(&path)
                         .map_err(|e| format!("failed to stat {}: {e}", path.display()))?;
                     let mtime = file_mtime_secs(&meta);
-                    if now_unix_secs.saturating_sub(mtime) > config.retention_secs {
+                    if now_unix_secs.saturating_sub(mtime) >= config.retention_secs {
                         records_pruned += recs.len();
                         if !dry_run {
                             fs::remove_file(&path).map_err(|e| {
@@ -1031,6 +1040,7 @@ fn file_mtime_secs(meta: &fs::Metadata) -> u64 {
 
 fn extract_json_timestamp(val: &JsonValue) -> Option<u64> {
     for key in [
+        "timestamp_unix_secs",
         "timestamp_secs",
         "ts_unix_secs",
         "started_unix_secs",
@@ -1060,11 +1070,23 @@ fn extract_file_timestamp(path: &Path, meta: &fs::Metadata) -> u64 {
 // Secret scrubbing & leakage verifier
 // ---------------------------------------------------------------------------
 
-/// Returns `true` when `key` identifies a `secret`-graded or credential field.
-pub fn is_secret_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
+fn strip_array_index_suffix(s: &str) -> &str {
+    let mut cur = s.trim();
+    while cur.ends_with(']') {
+        let Some(open) = cur.rfind('[') else {
+            break;
+        };
+        cur = &cur[..open];
+    }
+    cur
+}
+
+fn is_secret_key_segment(lower_seg: &str) -> bool {
+    if lower_seg.is_empty() || lower_seg == "is_secret" {
+        return false;
+    }
     matches!(
-        lower.as_str(),
+        lower_seg,
         "secret"
             | "secrets"
             | "password"
@@ -1082,20 +1104,55 @@ pub fn is_secret_key(key: &str) -> bool {
             | "access_key"
             | "client_secret"
             | "signing_key"
-    ) || lower.starts_with("secret_")
-        || lower.ends_with("_secret")
-        || lower.ends_with("_password")
-        || lower.ends_with("_passwd")
-        || lower.ends_with("_token")
-        || lower.ends_with("_api_key")
-        || lower.ends_with("_apikey")
-        || lower.ends_with("_private_key")
-        || lower.ends_with("_credential")
-        || lower.ends_with("_credentials")
-        || lower.ends_with("_signing_key")
-        || lower.starts_with("auth_")
-        || lower.starts_with("private_")
-        || lower.starts_with("bearer_")
+    ) || lower_seg.starts_with("secret_")
+        || lower_seg.ends_with("_secret")
+        || lower_seg.ends_with("_password")
+        || lower_seg.ends_with("_passwd")
+        || lower_seg.ends_with("_token")
+        || lower_seg.ends_with("_api_key")
+        || lower_seg.ends_with("_apikey")
+        || lower_seg.ends_with("_private_key")
+        || lower_seg.ends_with("_credential")
+        || lower_seg.ends_with("_credentials")
+        || lower_seg.ends_with("_signing_key")
+        || lower_seg.starts_with("auth_")
+        || lower_seg.starts_with("private_")
+        || lower_seg.starts_with("bearer_")
+}
+
+/// Returns `true` when `key` identifies a `secret`-graded or credential field.
+///
+/// Strips trailing `[...]` array index suffixes and checks BOTH the full normalized key
+/// and every `.`-separated compose segment / leaf (e.g. `"auth.secret_nonce"`,
+/// `"vault.password"`, `"api_secret[0]"`, `"password[0]"`).
+pub fn is_secret_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    let full_norm = strip_array_index_suffix(&lower);
+    if is_secret_key_segment(full_norm) {
+        return true;
+    }
+    if lower.contains('.') {
+        for seg in lower.split('.') {
+            if is_secret_key_segment(strip_array_index_suffix(seg)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_secret_grade_metadata_key(lower: &str) -> bool {
+    matches!(
+        lower,
+        "grade"
+            | "secrecy"
+            | "classification"
+            | "is_secret"
+            | "confidential"
+            | "field"
+            | "type"
+            | "name"
+    )
 }
 
 fn object_is_secret_graded(entries: &[(String, JsonValue)]) -> bool {
@@ -1114,8 +1171,9 @@ fn object_is_secret_graded(entries: &[(String, JsonValue)]) -> bool {
 }
 
 /// Recursively redacts any JSON object key whose name marks a `secret`-graded or credential
-/// field, as well as values inside Core #3 `{"grade": "secret", "value": ...}` tagged objects,
-/// so secrets never leak into telemetry or exported feed bundles.
+/// field, as well as every non-metadata key inside Core #3 secret-graded objects
+/// (such as `{"grade": "secret", ...}` or `{"is_secret": true, ...}`), so secrets never
+/// leak into telemetry or exported feed bundles.
 pub fn scrub_secret_fields(val: &JsonValue) -> JsonValue {
     match val {
         JsonValue::Array(items) => {
@@ -1128,9 +1186,12 @@ pub fn scrub_secret_fields(val: &JsonValue) -> JsonValue {
                     .iter()
                     .map(|(k, v)| {
                         let lower = k.to_ascii_lowercase();
-                        let redact_tagged_payload = tagged_secret
-                            && matches!(lower.as_str(), "value" | "data" | "payload" | "raw");
-                        if is_secret_key(k) || redact_tagged_payload {
+                        let should_redact = if tagged_secret {
+                            !is_secret_grade_metadata_key(&lower)
+                        } else {
+                            is_secret_key(k)
+                        };
+                        if should_redact {
                             (k.clone(), JsonValue::from(REDACTED_MARKER))
                         } else {
                             (k.clone(), scrub_secret_fields(v))
@@ -1144,7 +1205,7 @@ pub fn scrub_secret_fields(val: &JsonValue) -> JsonValue {
 }
 
 fn string_has_unredacted_secret_marker(s: &str) -> Option<&'static str> {
-    if s == REDACTED_MARKER {
+    if is_redacted_marker(s) {
         return None;
     }
     const PREFIX_MARKERS: &[(&str, &str)] = &[
@@ -1170,15 +1231,15 @@ fn string_has_unredacted_secret_marker(s: &str) -> Option<&'static str> {
     }
     if let Some(rest) = s.strip_prefix("Bearer ")
         && !rest.trim().is_empty()
-        && rest.trim() != REDACTED_MARKER
+        && !is_redacted_marker(rest.trim())
     {
         return Some("unredacted 'Bearer ' authorization token");
     }
-    if let Some(pos) = s.find("AKIA") {
+    for (pos, _) in s.match_indices("AKIA") {
         let rest = &s[pos + 4..];
         if rest.len() >= 16
-            && rest[..16]
-                .bytes()
+            && rest.as_bytes()[..16]
+                .iter()
                 .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
         {
             return Some("AWS access key marker 'AKIA...'");
@@ -1199,14 +1260,17 @@ fn collect_secret_leaks(val: &JsonValue, path: &str, out: &mut Vec<String>) {
             for (k, v) in entries {
                 let child_path = format!("{path}.{k}");
                 let lower = k.to_ascii_lowercase();
-                let is_tagged_payload = tagged_secret
-                    && matches!(lower.as_str(), "value" | "data" | "payload" | "raw");
-                if is_secret_key(k) || is_tagged_payload {
+                let must_be_redacted = if tagged_secret {
+                    !is_secret_grade_metadata_key(&lower)
+                } else {
+                    is_secret_key(k)
+                };
+                if must_be_redacted {
                     let is_safe = matches!(v, JsonValue::Null)
-                        || v.as_str() == Some(REDACTED_MARKER);
+                        || v.as_str().is_some_and(is_redacted_marker);
                     if !is_safe {
                         out.push(format!(
-                            "{child_path}: unredacted secret field (expected {REDACTED_MARKER})"
+                            "{child_path}: unredacted secret field (expected {REDACTED_MARKER} or {REDACTED_SECRET_MARKER})"
                         ));
                     }
                 } else {

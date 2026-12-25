@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,10 +10,17 @@ use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
 use wrela_gate::policy::{CompositionStyle, classify_rv64_niche};
 use wrela_gate::zstd_codec::is_zstd_bytes;
 use wrela_obs::{
-    FeedExportOptions, HeldOutSeedAction, HeldOutSeedPolicy, ReplayOptions, TelemetryLayout,
-    TelemetryRetentionConfig, build_shadow_scorecard, cmd_diff_shadow, compare_captured_files,
+    CapturedRunEvent, FeedExportOptions, HeldOutSeedAction, HeldOutSeedPolicy,
+    LatencyDeltaSummary, MAX_REPLAY_DST_STEPS, REDACTED_SECRET_MARKER, ReplayOptions, ReplaySlice,
+    TelemetryLayout, TelemetryRetentionConfig, build_shadow_scorecard, build_top_from_records,
+    cmd_diff_shadow, compare_captured_files, compare_captured_streams,
     compare_live_specs_on_events, compare_telemetry_runs, compute_top_report, export_obs_feed,
-    replay_slice, run_obs_subcommand, scrub_secret_fields, verify_no_unredacted_secrets,
+    find_unredacted_secret_leaks, is_secret_key, replay_slice, run_obs_subcommand,
+    scrub_secret_fields, verify_no_unredacted_secrets,
+};
+use wrela_serve::{
+    CapabilityManifest, ReplayCapturePolicy, SecretScrubber, ServeConfig, ServeOptions,
+    ServeRuntime, ShadowTarget, TelemetryPolicy,
 };
 use wrela_spec::{CheckedSpec, CostBound, CostVec, check_bytes, sha256};
 
@@ -1743,6 +1751,1522 @@ fn obs_feed_scrubbing_held_out_seed_isolation_and_cas_rejection() {
     assert!(eph.ephemeral_scratch);
     assert!(eph.export_dir.to_string_lossy().contains("obs_feed_"));
     assert!(!dir.join(".scratch").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// 7. Audit-F Regression Suite (C1, C2, C3, H2, M1, M2, M6, L2)
+// ---------------------------------------------------------------------------
+
+/// Two-word stateful spec with a secret PIN word and bounded invariant (`bal <= 10000`)
+/// used to test C1 secret-redacted replay overrides and M6 domain validation.
+const SECRET_VAULT_SPEC: &str = r#"
+machine secret_vault {
+  state durable bal : U64 = 100
+  state durable pin : U64 = 777
+  effect audit(kind : U64, amt : U64, after : U64)
+  invariant bal <= 10000
+
+  on deposit(amt : U64, supplied_pin : U64) -> Result<U64, Reject> {
+    require amt > 0
+    require supplied_pin == pin
+    require bal + amt <= 10000
+    next bal = bal + amt
+    emit audit(1, amt, bal)
+    reply ok(bal)
+  }
+
+  budget steps <= 128
+  budget effects <= 2
+}
+"#;
+
+/// Builds real RV64IM machine code for `secret_vault`:
+/// - `IN_BASE[0] = bal`, `IN_BASE[1] = pin`
+/// - `cmd = 0 (deposit)`, `a3 = amt`, `a4 = supplied_pin`
+fn secret_vault_words() -> Vec<u32> {
+    let add = |rd, rs1, rs2| enc_r(0x00, rs2, rs1, 0x0, rd);
+    let beq = |rs1, rs2, off| enc_b(0x0, rs1, rs2, off);
+    let bne = |rs1, rs2, off| enc_b(0x1, rs1, rs2, off);
+    let bltu = |rs1, rs2, off| enc_b(0x6, rs1, rs2, off);
+
+    // 10000 = (2000 * 5) -> build via addi/add in registers:
+    // Use cap = 10000 = 2000 + 2000 + 2000 + 2000 + 2000? Even simpler: 10000 = (1250 << 3),
+    // and 1250 fits in 12-bit signed immediate!
+    let slli = |rd: u32, rs1: u32, shamt: u32| {
+        ((shamt & 0x3f) << 20) | ((rs1 & 0x1f) << 15) | (0x1 << 12) | ((rd & 0x1f) << 7) | 0x13
+    };
+
+    let reject_idx: i32 = 22;
+    let p = vec![
+        enc_ld(5, 10, 0),                     // 0: t0 = bal
+        enc_ld(6, 10, 8),                     // 1: t1 = pin
+        enc_sd(16, 5, 0),                     // 2: OUT[0] = bal
+        enc_sd(16, 6, 8),                     // 3: OUT[1] = pin
+        bne(12, 0, (reject_idx - 4) * 4),     // 4: cmd != 0 -> reject
+        beq(13, 0, (reject_idx - 5) * 4),     // 5: amt == 0 -> reject
+        bne(14, 6, (reject_idx - 6) * 4),     // 6: supplied_pin != pin -> reject
+        add(7, 5, 13),                        // 7: t2 = bal + amt
+        bltu(7, 5, (reject_idx - 8) * 4),     // 8: overflow -> reject
+        enc_addi(28, 0, 1250),                // 9: t3 = 1250
+        slli(28, 28, 3),                      // 10: t3 = 10000
+        bltu(28, 7, (reject_idx - 11) * 4),   // 11: 10000 < new_bal -> reject
+        enc_sd(16, 7, 0),                     // 12: OUT[0] = new_bal
+        enc_sd(17, 0, 0),                     // 13: eff.tag = 0
+        enc_addi(29, 0, 1),                   // 14: t4 = 1
+        enc_sd(17, 29, 8),                    // 15: eff.arg0 = 1
+        enc_sd(17, 13, 16),                   // 16: eff.arg1 = amt
+        enc_sd(17, 7, 24),                    // 17: eff.arg2 = new_bal
+        enc_addi(10, 0, 0),                   // 18: status = 0
+        enc_addi(11, 7, 0),                   // 19: reply = new_bal
+        enc_addi(12, 0, 1),                   // 20: effect_count = 1
+        RET,                                  // 21
+        // --- reject (22..26) ---
+        enc_addi(10, 0, 1),                   // 22: status = 1
+        enc_addi(11, 0, 0),                   // 23: reply = 0
+        enc_addi(12, 0, 0),                   // 24: effect_count = 0
+        RET,                                  // 25
+    ];
+    assert_eq!(p.len(), 26);
+    p
+}
+
+#[test]
+fn audit_f_c1_singular_wrela_serve_replay_slice_and_secret_redacted_overrides() {
+    let dir = temp_dir("audit_f_c1");
+    let cas_root = dir.join(".cas");
+    let cas = CasStore::new(&cas_root);
+    let tel_dir = dir.join("telemetry");
+    let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
+    let repo_root = workspace_root();
+    let kid = kernel_identity_digest(&repo_root).unwrap();
+
+    let checked = check_bytes(SECRET_VAULT_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let words = secret_vault_words();
+    let _receipt = admit_binary(
+        &cas,
+        &checked,
+        SECRET_VAULT_SPEC.as_bytes(),
+        &words,
+        kid,
+        CostVec {
+            alu: 18,
+            mem: 8,
+            branch: 4,
+            mul_div: 0,
+        },
+    );
+
+    // 1. Exact `wrela-serve` singular `"event"` + top-level `"primary_outcome"` slice WITH
+    //    secret-redacted `pre_state` (`[100, "[REDACTED_SECRET]"]`), secret-redacted event arg
+    //    (`[50, "[REDACTED_SECRET]"]`), and `redacted_word_indices: [1]`.
+    let serve_style_slice = JsonValue::object(vec![
+        ("schema_version", JsonValue::Uint(1)),
+        ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
+        ("deploy_id", JsonValue::Str(checked.deploy_id.to_hex())),
+        ("kernel_id", JsonValue::Str(kid.to_hex())),
+        ("entropy_seed", JsonValue::Uint(9001)),
+        ("steps", JsonValue::Uint(1)),
+        (
+            "pre_state",
+            JsonValue::Array(vec![
+                JsonValue::Uint(100),
+                JsonValue::from(REDACTED_SECRET_MARKER),
+            ]),
+        ),
+        (
+            "event",
+            JsonValue::object(vec![
+                ("cmd", JsonValue::Uint(0)),
+                ("handler", JsonValue::from("deposit")),
+                (
+                    "args",
+                    JsonValue::Array(vec![
+                        JsonValue::Uint(50),
+                        JsonValue::from(REDACTED_SECRET_MARKER),
+                    ]),
+                ),
+            ]),
+        ),
+        (
+            "primary_outcome",
+            JsonValue::object(vec![
+                ("decision", JsonValue::from("ok")),
+                ("status", JsonValue::Uint(0)),
+                ("reply", JsonValue::Uint(150)),
+                ("durable_seq", JsonValue::Uint(1)),
+                (
+                    "effects",
+                    JsonValue::Array(vec![JsonValue::object(vec![
+                        ("index", JsonValue::Uint(0)),
+                        ("tag", JsonValue::Uint(0)),
+                        ("port", JsonValue::from("audit")),
+                        (
+                            "args",
+                            JsonValue::Array(vec![
+                                JsonValue::Uint(1),
+                                JsonValue::Uint(50),
+                                JsonValue::Uint(150),
+                            ]),
+                        ),
+                        (
+                            "raw",
+                            JsonValue::object(vec![
+                                ("tag", JsonValue::Uint(0)),
+                                ("arg0", JsonValue::Uint(1)),
+                                ("arg1", JsonValue::Uint(50)),
+                                ("arg2", JsonValue::Uint(150)),
+                            ]),
+                        ),
+                    ])]),
+                ),
+                (
+                    "post_state",
+                    JsonValue::Array(vec![
+                        JsonValue::Uint(150),
+                        JsonValue::from(REDACTED_SECRET_MARKER),
+                    ]),
+                ),
+            ]),
+        ),
+        ("shadow_outcomes", JsonValue::Array(Vec::new())),
+        ("diverged", JsonValue::Bool(false)),
+        (
+            "redacted_word_indices",
+            JsonValue::Array(vec![JsonValue::Uint(1)]),
+        ),
+    ]);
+
+    let dig = layout.put_replay_slice(&serve_style_slice).unwrap();
+    let dig_hex = dig.to_hex();
+
+    // `verify_only: true` MUST succeed cleanly even with redacted slots!
+    let verify_rep = replay_slice(
+        &layout,
+        &dig_hex,
+        &repo_root,
+        &cas,
+        &ReplayOptions {
+            verify_only: true,
+            ..ReplayOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(verify_rep.verified_sha256);
+    assert!(verify_rep.original_run.is_none());
+
+    // Executing WITHOUT overrides MUST fail closed naming redacted pre_state word index `1`!
+    let err_missing_state =
+        replay_slice(&layout, &dig_hex, &repo_root, &cas, &ReplayOptions::default()).unwrap_err();
+    assert!(
+        err_missing_state.contains("[1]") && err_missing_state.contains("secret-redacted"),
+        "expected redacted pre_state diagnostic naming [1], got: {err_missing_state}"
+    );
+
+    // Providing only pre_state override MUST still fail closed naming redacted event arg index `[1]`!
+    let mut state_only = BTreeMap::new();
+    state_only.insert(1usize, 777u64);
+    let err_missing_arg = replay_slice(
+        &layout,
+        &dig_hex,
+        &repo_root,
+        &cas,
+        &ReplayOptions {
+            secret_overrides: state_only.clone(),
+            ..ReplayOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err_missing_arg.contains("event #0") && err_missing_arg.contains("[1]"),
+        "expected redacted arg diagnostic naming event #0 [1], got: {err_missing_arg}"
+    );
+
+    // Providing BOTH state & arg overrides executes deterministically and matches `primary_outcome`!
+    let mut arg_ov = BTreeMap::new();
+    arg_ov.insert((0usize, 1usize), 777u64);
+    let ok_rep = replay_slice(
+        &layout,
+        &dig_hex,
+        &repo_root,
+        &cas,
+        &ReplayOptions {
+            secret_overrides: state_only,
+            arg_secret_overrides: arg_ov,
+            ..ReplayOptions::default()
+        },
+    )
+    .unwrap();
+    let orig = ok_rep.original_run.as_ref().unwrap();
+    assert_eq!(orig.accepted_count, 1);
+    assert_eq!(orig.final_state, vec![150, 777]);
+    assert_eq!(orig.matches_recorded_production, Some(true));
+
+    // CLI `--secret-override` flag (both state `1=777` and arg `arg:1=777`) works end-to-end!
+    run_obs_subcommand(
+        &[
+            "replay".into(),
+            dig_hex.clone(),
+            "--secret-override".into(),
+            "1=777".into(),
+            "--secret-override".into(),
+            "arg:1=777".into(),
+            "--telemetry-dir".into(),
+            tel_dir.to_str().unwrap().into(),
+            "--json".into(),
+        ],
+        &repo_root,
+        &cas,
+    )
+    .unwrap();
+
+    // 2. Also verify `"[REDACTED]"` marker + `"redacted_arg_indices"` metadata works identically.
+    let redacted_alt = JsonValue::object(vec![
+        ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
+        ("kernel_id", JsonValue::Str(kid.to_hex())),
+        (
+            "pre_state",
+            JsonValue::Array(vec![JsonValue::Uint(100), JsonValue::from("[REDACTED]")]),
+        ),
+        (
+            "event",
+            JsonValue::object(vec![
+                ("cmd", JsonValue::Uint(0)),
+                ("args", JsonValue::Array(vec![JsonValue::Uint(25), JsonValue::Uint(0)])),
+                ("redacted_arg_indices", JsonValue::Array(vec![JsonValue::Uint(1)])),
+            ]),
+        ),
+    ]);
+    let parsed_alt = ReplaySlice::from_json(&redacted_alt).unwrap();
+    assert_eq!(parsed_alt.pre_state, Some(vec![Some(100), None]));
+    assert_eq!(parsed_alt.redacted_word_indices, vec![1]);
+    assert_eq!(parsed_alt.events.len(), 1);
+    assert_eq!(parsed_alt.events[0].args, [Some(25), None, Some(0)]);
+    assert_eq!(parsed_alt.events[0].redacted_arg_indices, vec![1]);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_f_c2_wrela_serve_shadow_diff_schema_capability_denied_and_only_divergences() {
+    let dir = temp_dir("audit_f_c2");
+    let cas_root = dir.join(".cas");
+    fs::create_dir_all(&cas_root).unwrap();
+    let cas = CasStore::new(&cas_root);
+    let tel_dir = dir.join("telemetry");
+    let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
+
+    let cost_headroom = |alu: u64, mem: u64, br: u64, md: u64| {
+        JsonValue::object(vec![
+            ("representative_n", JsonValue::Uint(1)),
+            (
+                "cost_vec",
+                JsonValue::object(vec![
+                    ("alu", JsonValue::Uint(alu)),
+                    ("mem", JsonValue::Uint(mem)),
+                    ("branch", JsonValue::Uint(br)),
+                    ("mul_div", JsonValue::Uint(md)),
+                    ("total", JsonValue::Uint(alu + mem + br + md)),
+                ]),
+            ),
+            (
+                "cost_bound",
+                JsonValue::object(vec![
+                    ("alu", JsonValue::Uint(100)),
+                    ("mem", JsonValue::Uint(40)),
+                    ("branch", JsonValue::Uint(20)),
+                    ("mul_div", JsonValue::Uint(0)),
+                    ("total_steps", JsonValue::Uint(160)),
+                ]),
+            ),
+        ])
+    };
+
+    // Exact `wrela-serve` `ShadowDiffRecord::to_json` fixtures!
+    let records = vec![
+        // Record 0: `capability_denied` with `primary_status: 0` vs shadow `ok` with `shadow_status: 0`!
+        JsonValue::object(vec![
+            ("schema_version", JsonValue::Uint(1)),
+            ("run_id", JsonValue::from("run_serve_1")),
+            ("event_seq", JsonValue::Uint(1)),
+            ("timestamp_unix_secs", JsonValue::Uint(1_700_000_001)),
+            ("handler", JsonValue::from("withdraw")),
+            ("cmd", JsonValue::Uint(1)),
+            ("shadow_id", JsonValue::from("shadow_0_vault_v2")),
+            ("shadow_mode", JsonValue::from("CAPTURE_ONLY")),
+            ("diverged", JsonValue::Bool(true)),
+            ("decision_diff", JsonValue::Bool(true)),
+            ("primary_decision", JsonValue::from("capability_denied")),
+            ("shadow_decision", JsonValue::from("ok")),
+            ("primary_status", JsonValue::Uint(0)),
+            ("shadow_status", JsonValue::Uint(0)),
+            ("reply_diff", JsonValue::Bool(false)),
+            ("primary_reply", JsonValue::Uint(0)),
+            ("shadow_reply", JsonValue::Uint(0)),
+            (
+                "effect_sequence_diff",
+                JsonValue::object(vec![
+                    ("diverged", JsonValue::Bool(false)),
+                    ("primary_effects", JsonValue::Array(Vec::new())),
+                    ("shadow_effects", JsonValue::Array(Vec::new())),
+                ]),
+            ),
+            ("state_diff_diverged", JsonValue::Bool(false)),
+            ("state_diff", JsonValue::Array(Vec::new())),
+            (
+                "latency_us",
+                JsonValue::object(vec![
+                    ("primary", JsonValue::Uint(120)),
+                    ("shadow", JsonValue::Uint(90)),
+                    ("delta", JsonValue::Int(-30)),
+                ]),
+            ),
+            ("primary_cost_headroom", cost_headroom(40, 20, 10, 0)),
+            ("shadow_cost_headroom", cost_headroom(30, 16, 8, 0)),
+            (
+                "critic",
+                JsonValue::object(vec![
+                    ("primary_score", JsonValue::Int(500)),
+                    ("shadow_score", JsonValue::Int(800)),
+                    ("delta", JsonValue::Int(300)),
+                ]),
+            ),
+            ("error", JsonValue::Null),
+        ]),
+        // Record 1: Nested `effect_sequence_diff` order-only swap + nested `state_diff`!
+        JsonValue::object(vec![
+            ("schema_version", JsonValue::Uint(1)),
+            ("run_id", JsonValue::from("run_serve_1")),
+            ("event_seq", JsonValue::Uint(2)),
+            ("timestamp_unix_secs", JsonValue::Uint(1_700_000_002)),
+            ("handler", JsonValue::from("deposit")),
+            ("cmd", JsonValue::Uint(0)),
+            ("shadow_id", JsonValue::from("shadow_0_vault_v2")),
+            ("shadow_mode", JsonValue::from("CAPTURE_ONLY")),
+            ("diverged", JsonValue::Bool(true)),
+            ("decision_diff", JsonValue::Bool(false)),
+            ("primary_decision", JsonValue::from("ok")),
+            ("shadow_decision", JsonValue::from("ok")),
+            ("primary_status", JsonValue::Uint(0)),
+            ("shadow_status", JsonValue::Uint(0)),
+            ("reply_diff", JsonValue::Bool(false)),
+            ("primary_reply", JsonValue::Uint(150)),
+            ("shadow_reply", JsonValue::Uint(150)),
+            (
+                "effect_sequence_diff",
+                JsonValue::object(vec![
+                    ("diverged", JsonValue::Bool(true)),
+                    ("order_only_diff", JsonValue::Bool(true)),
+                    (
+                        "primary_effects",
+                        JsonValue::Array(vec![
+                            JsonValue::object(vec![
+                                ("index", JsonValue::Uint(0)),
+                                ("tag", JsonValue::Uint(0)),
+                                ("port", JsonValue::from("audit")),
+                                ("args", JsonValue::Array(vec![JsonValue::Uint(1)])),
+                            ]),
+                            JsonValue::object(vec![
+                                ("index", JsonValue::Uint(1)),
+                                ("tag", JsonValue::Uint(1)),
+                                ("port", JsonValue::from("notify")),
+                                ("args", JsonValue::Array(vec![JsonValue::Uint(2)])),
+                            ]),
+                        ]),
+                    ),
+                    (
+                        "shadow_effects",
+                        JsonValue::Array(vec![
+                            JsonValue::object(vec![
+                                ("index", JsonValue::Uint(0)),
+                                ("tag", JsonValue::Uint(1)),
+                                ("port", JsonValue::from("notify")),
+                                ("args", JsonValue::Array(vec![JsonValue::Uint(2)])),
+                            ]),
+                            JsonValue::object(vec![
+                                ("index", JsonValue::Uint(1)),
+                                ("tag", JsonValue::Uint(0)),
+                                ("port", JsonValue::from("audit")),
+                                ("args", JsonValue::Array(vec![JsonValue::Uint(1)])),
+                            ]),
+                        ]),
+                    ),
+                ]),
+            ),
+            ("state_diff_diverged", JsonValue::Bool(true)),
+            (
+                "state_diff",
+                JsonValue::Array(vec![JsonValue::object(vec![
+                    ("word_index", JsonValue::Uint(0)),
+                    ("field", JsonValue::from("bal")),
+                    ("redacted", JsonValue::Bool(false)),
+                    ("diverged", JsonValue::Bool(true)),
+                    ("primary", JsonValue::Uint(150)),
+                    ("shadow", JsonValue::Uint(151)),
+                ])]),
+            ),
+            (
+                "latency_us",
+                JsonValue::object(vec![
+                    ("primary", JsonValue::Uint(200)),
+                    ("shadow", JsonValue::Uint(150)),
+                    ("delta", JsonValue::Int(-50)),
+                ]),
+            ),
+            ("primary_cost_headroom", cost_headroom(40, 20, 10, 0)),
+            ("shadow_cost_headroom", cost_headroom(30, 16, 8, 0)),
+            (
+                "critic",
+                JsonValue::object(vec![
+                    ("primary_score", JsonValue::Int(700)),
+                    ("shadow_score", JsonValue::Int(900)),
+                    ("delta", JsonValue::Int(200)),
+                ]),
+            ),
+            ("error", JsonValue::Null),
+        ]),
+        // Record 2: Purely state-divergent record via `state_diff` only (no flat fields).
+        JsonValue::object(vec![
+            ("schema_version", JsonValue::Uint(1)),
+            ("run_id", JsonValue::from("run_serve_1")),
+            ("event_seq", JsonValue::Uint(3)),
+            ("timestamp_unix_secs", JsonValue::Uint(1_700_000_003)),
+            ("shadow_id", JsonValue::from("shadow_0_vault_v2")),
+            ("diverged", JsonValue::Bool(true)),
+            ("decision_diff", JsonValue::Bool(false)),
+            ("primary_decision", JsonValue::from("ok")),
+            ("shadow_decision", JsonValue::from("ok")),
+            ("primary_status", JsonValue::Uint(0)),
+            ("shadow_status", JsonValue::Uint(0)),
+            ("reply_diff", JsonValue::Bool(false)),
+            ("primary_reply", JsonValue::Uint(5)),
+            ("shadow_reply", JsonValue::Uint(5)),
+            ("state_diff_diverged", JsonValue::Bool(true)),
+            (
+                "state_diff",
+                JsonValue::Array(vec![JsonValue::object(vec![
+                    ("word_index", JsonValue::Uint(1)),
+                    ("field", JsonValue::from("secret_pin")),
+                    ("redacted", JsonValue::Bool(true)),
+                    ("diverged", JsonValue::Bool(true)),
+                    ("primary", JsonValue::from(REDACTED_SECRET_MARKER)),
+                    ("shadow", JsonValue::from(REDACTED_SECRET_MARKER)),
+                ])]),
+            ),
+        ]),
+        // Record 3: Matching non-divergent `wrela-serve` record.
+        JsonValue::object(vec![
+            ("schema_version", JsonValue::Uint(1)),
+            ("run_id", JsonValue::from("run_serve_1")),
+            ("event_seq", JsonValue::Uint(4)),
+            ("timestamp_unix_secs", JsonValue::Uint(1_700_000_004)),
+            ("shadow_id", JsonValue::from("shadow_0_vault_v2")),
+            ("diverged", JsonValue::Bool(false)),
+            ("decision_diff", JsonValue::Bool(false)),
+            ("primary_decision", JsonValue::from("ok")),
+            ("shadow_decision", JsonValue::from("ok")),
+            ("primary_status", JsonValue::Uint(0)),
+            ("shadow_status", JsonValue::Uint(0)),
+            ("reply_diff", JsonValue::Bool(false)),
+            ("primary_reply", JsonValue::Uint(10)),
+            ("shadow_reply", JsonValue::Uint(10)),
+            (
+                "effect_sequence_diff",
+                JsonValue::object(vec![
+                    ("diverged", JsonValue::Bool(false)),
+                    ("primary_effects", JsonValue::Array(Vec::new())),
+                    ("shadow_effects", JsonValue::Array(Vec::new())),
+                ]),
+            ),
+            ("state_diff_diverged", JsonValue::Bool(false)),
+            ("state_diff", JsonValue::Array(Vec::new())),
+        ]),
+    ];
+
+    layout.write_shadow_diffs_ndjson(&records).unwrap();
+    let loaded = layout.read_shadow_diffs_ndjson().unwrap();
+    let sc = build_shadow_scorecard(&loaded, None).unwrap();
+
+    assert_eq!(sc.total_events_compared, 4);
+    assert_eq!(sc.total_divergent_events, 3);
+    assert_eq!(sc.decision_divergences, 1); // `capability_denied` vs `ok` caught despite both status=0!
+    assert_eq!(sc.effect_sequence_divergences, 1);
+    assert_eq!(sc.effect_order_only_divergences, 1);
+    assert_eq!(sc.state_divergences, 2);
+
+    let pair = &sc.shadows[0];
+    assert_eq!(pair.primary_reject_shadow_ok, 1);
+    assert_eq!(pair.matching_events, 1);
+    assert_eq!(pair.latency.samples, 2);
+    assert_eq!(pair.latency.primary_p50_us, 120);
+    assert_eq!(pair.latency.shadow_p50_us, 90);
+    assert_eq!(pair.latency.delta_p50_us, -30);
+    assert_eq!(pair.latency.primary_p99_us, 200);
+    assert_eq!(pair.latency.shadow_p99_us, 150);
+    assert_eq!(pair.cost.samples, 2);
+    assert_eq!(pair.cost.dominance, "shadow_dominates");
+    assert_eq!(pair.cost.delta_avg_total, -16);
+    assert_eq!(pair.critic.samples, 2);
+    assert_eq!(pair.critic.primary_mean, 600);
+    assert_eq!(pair.critic.shadow_mean, 850);
+    assert_eq!(pair.critic.verdict, "shadow_better");
+
+    // `obs feed --only-divergences` MUST export ALL 3 divergent `wrela-serve` records and drop Record 3!
+    let feed_out = dir.join("feed_only_div");
+    let feed = export_obs_feed(
+        &layout,
+        &dir,
+        &cas,
+        &FeedExportOptions {
+            out_dir: Some(feed_out),
+            only_divergences: true,
+            ..FeedExportOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(feed.diff_count, 3);
+    assert!(feed.scrubbing_verified);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_f_c3_m1_obs_top_serve_metrics_zero_axis_and_tightest_bound_merge() {
+    let dir = temp_dir("audit_f_c3_m1");
+    let cas_root = dir.join(".cas");
+    fs::create_dir_all(&cas_root).unwrap();
+    let tel_dir = dir.join("telemetry");
+    let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
+
+    // Run manifest using nested `primary.cost_bound` (C3).
+    layout
+        .write_run_manifest(
+            "run_manifest_bound",
+            &JsonValue::object(vec![
+                ("run_id", JsonValue::from("run_manifest_bound")),
+                ("started_unix_secs", JsonValue::Uint(1_700_000_000)),
+                (
+                    "primary",
+                    JsonValue::object(vec![(
+                        "cost_bound",
+                        JsonValue::object(vec![
+                            ("alu", JsonValue::Uint(100)),
+                            ("mem", JsonValue::Uint(40)),
+                            ("branch", JsonValue::Uint(20)),
+                            ("mul_div", JsonValue::Uint(0)),
+                            ("total_steps", JsonValue::Uint(160)),
+                        ]),
+                    )]),
+                ),
+            ]),
+        )
+        .unwrap();
+
+    // Exact `wrela-serve` `metrics.zst` records!
+    let metrics = vec![
+        // Handler `serve_op`: uses `latency_p50_us`, `latency_p99_us`, `latency_max_us`,
+        // `fsync_p50_us`, `fsync_p99_us`, `outbound_effect_count`, and nested `cost_headroom`.
+        JsonValue::object(vec![
+            ("schema_version", JsonValue::Uint(1)),
+            ("run_id", JsonValue::from("run_serve_2")),
+            ("timestamp_unix_secs", JsonValue::Uint(1_700_000_050)),
+            ("handler", JsonValue::from("serve_op")),
+            ("ok_count", JsonValue::Uint(8)),
+            ("reject_count", JsonValue::Uint(2)),
+            ("capability_denied_count", JsonValue::Uint(0)),
+            ("total_count", JsonValue::Uint(10)),
+            ("latency_p50_us", JsonValue::Uint(45)),
+            ("latency_p99_us", JsonValue::Uint(120)),
+            ("latency_max_us", JsonValue::Uint(150)),
+            ("fsync_p50_us", JsonValue::Uint(300)),
+            ("fsync_p99_us", JsonValue::Uint(800)),
+            ("fsync_total_us", JsonValue::Uint(3200)),
+            ("outbound_effect_count", JsonValue::Uint(16)),
+            (
+                "cost_headroom",
+                JsonValue::object(vec![
+                    ("representative_n", JsonValue::Uint(1)),
+                    (
+                        "cost_vec",
+                        JsonValue::object(vec![
+                            ("alu", JsonValue::Uint(25)),
+                            ("mem", JsonValue::Uint(10)),
+                            ("branch", JsonValue::Uint(5)),
+                            ("mul_div", JsonValue::Uint(0)),
+                            ("total", JsonValue::Uint(40)),
+                        ]),
+                    ),
+                    (
+                        "cost_bound",
+                        JsonValue::object(vec![
+                            ("alu", JsonValue::Uint(100)),
+                            ("mem", JsonValue::Uint(40)),
+                            ("branch", JsonValue::Uint(20)),
+                            ("mul_div", JsonValue::Uint(0)),
+                            ("total_steps", JsonValue::Uint(160)),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]),
+        // Handler `zero_mul_div_violator` (M1): total 26 <= 160, BUT `mul_div = 1 > bound.mul_div = 0`!
+        JsonValue::object(vec![
+            ("run_id", JsonValue::from("run_manifest_bound")),
+            ("handler", JsonValue::from("zero_mul_div_violator")),
+            ("ok_count", JsonValue::Uint(1)),
+            ("latency_p50_us", JsonValue::Uint(10)),
+            ("latency_p99_us", JsonValue::Uint(10)),
+            (
+                "cost_vec",
+                JsonValue::object(vec![
+                    ("alu", JsonValue::Uint(10)),
+                    ("mem", JsonValue::Uint(10)),
+                    ("branch", JsonValue::Uint(5)),
+                    ("mul_div", JsonValue::Uint(1)),
+                ]),
+            ),
+        ]),
+        // Handler `tightened_handler` (M1): older looser bound (alu=200), then newer tighter bound (alu=50),
+        // observed alu=80 -> componentwise `min()` MUST select bound.alu=50 and flag budget_exceeded!
+        JsonValue::object(vec![
+            ("handler", JsonValue::from("tightened_handler")),
+            ("ok_count", JsonValue::Uint(1)),
+            ("latency_us", JsonValue::Uint(20)),
+            (
+                "cost_vec",
+                JsonValue::object(vec![
+                    ("alu", JsonValue::Uint(80)),
+                    ("mem", JsonValue::Uint(10)),
+                    ("branch", JsonValue::Uint(5)),
+                    ("mul_div", JsonValue::Uint(0)),
+                ]),
+            ),
+            (
+                "cost_bound",
+                JsonValue::object(vec![
+                    ("alu", JsonValue::Uint(200)),
+                    ("mem", JsonValue::Uint(100)),
+                    ("branch", JsonValue::Uint(50)),
+                    ("mul_div", JsonValue::Uint(10)),
+                ]),
+            ),
+        ]),
+        JsonValue::object(vec![
+            ("handler", JsonValue::from("tightened_handler")),
+            ("ok_count", JsonValue::Uint(1)),
+            ("latency_us", JsonValue::Uint(25)),
+            (
+                "cost_vec",
+                JsonValue::object(vec![
+                    ("alu", JsonValue::Uint(40)),
+                    ("mem", JsonValue::Uint(10)),
+                    ("branch", JsonValue::Uint(5)),
+                    ("mul_div", JsonValue::Uint(0)),
+                ]),
+            ),
+            (
+                "cost_bound",
+                JsonValue::object(vec![
+                    ("alu", JsonValue::Uint(50)),
+                    ("mem", JsonValue::Uint(40)),
+                    ("branch", JsonValue::Uint(20)),
+                    ("mul_div", JsonValue::Uint(0)),
+                ]),
+            ),
+        ]),
+        // Handler `scalar_bound_only` (M1): scalar-only bound (no per-axis bound) MUST NOT trigger
+        // false zero-axis violation when observed `mul_div = 5` and total = 30 <= 160!
+        JsonValue::object(vec![
+            ("handler", JsonValue::from("scalar_bound_only")),
+            ("ok_count", JsonValue::Uint(1)),
+            ("latency_us", JsonValue::Uint(15)),
+            (
+                "cost_vec",
+                JsonValue::object(vec![
+                    ("alu", JsonValue::Uint(10)),
+                    ("mem", JsonValue::Uint(10)),
+                    ("branch", JsonValue::Uint(5)),
+                    ("mul_div", JsonValue::Uint(5)),
+                ]),
+            ),
+            ("cost_bound", JsonValue::Uint(160)),
+        ]),
+    ];
+
+    layout.write_metrics_ndjson(&metrics).unwrap();
+    let report = compute_top_report(&layout, TelemetryRetentionConfig::default()).unwrap();
+
+    // Check `serve_op` (C3):
+    let serve_op = report
+        .handlers
+        .iter()
+        .find(|h| h.handler == "serve_op")
+        .unwrap();
+    assert_eq!(serve_op.ok_count, 8);
+    assert_eq!(serve_op.reject_count, 2);
+    assert_eq!(serve_op.latency.p50_us, 45);
+    assert_eq!(serve_op.latency.p99_us, 120);
+    assert_eq!(serve_op.latency.max_us, 150);
+    assert_eq!(serve_op.fsync.p50_us, 300);
+    assert_eq!(serve_op.fsync.p99_us, 800);
+    assert_eq!(serve_op.fsync.total_us, 3200);
+    assert_eq!(serve_op.total_effects, 16);
+    assert_eq!(serve_op.effects_per_1000_events, 1600);
+    assert!(serve_op.cost_headroom.has_bound);
+    assert!(!serve_op.cost_headroom.budget_exceeded);
+    assert_eq!(serve_op.cost_headroom.observed_max_total, 40);
+    assert_eq!(serve_op.cost_headroom.bound_total, 160);
+    assert_eq!(serve_op.cost_headroom.total_headroom_bps, 7500);
+
+    // Check `zero_mul_div_violator` (M1):
+    let zmd = report
+        .handlers
+        .iter()
+        .find(|h| h.handler == "zero_mul_div_violator")
+        .unwrap();
+    assert!(zmd.cost_headroom.has_bound);
+    assert!(
+        zmd.cost_headroom.budget_exceeded,
+        "observed mul_div=1 > bound mul_div=0 must trigger budget_exceeded"
+    );
+    assert_eq!(zmd.cost_headroom.mul_div_headroom_bps, Some(0));
+    assert_eq!(zmd.cost_headroom.min_axis_headroom_bps, 0);
+
+    // Check `tightened_handler` (M1 tightest `min()` bound merge):
+    let tight = report
+        .handlers
+        .iter()
+        .find(|h| h.handler == "tightened_handler")
+        .unwrap();
+    assert_eq!(tight.cost_headroom.bound.alu, 50);
+    assert_eq!(tight.cost_headroom.bound.mem, 40);
+    assert_eq!(tight.cost_headroom.bound.branch, 20);
+    assert_eq!(tight.cost_headroom.bound.mul_div, 0);
+    assert_eq!(tight.cost_headroom.bound_total, 110);
+    assert!(
+        tight.cost_headroom.budget_exceeded,
+        "tighter bound (alu=50) must not be masked by older looser bound (alu=200)"
+    );
+    assert_eq!(tight.cost_headroom.alu_headroom_bps, Some(0));
+
+    // Check `scalar_bound_only` (M1):
+    let scalar_only = build_top_from_records(
+        "mem",
+        Vec::new(),
+        std::slice::from_ref(&metrics[4]),
+        0,
+        0,
+        Default::default(),
+        TelemetryRetentionConfig::default(),
+    )
+    .unwrap();
+    let sc_h = &scalar_only.handlers[0];
+    assert!(sc_h.cost_headroom.has_bound);
+    assert!(!sc_h.cost_headroom.budget_exceeded);
+    assert_eq!(sc_h.cost_headroom.mul_div_headroom_bps, None);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_f_h2_c3_l2_secret_keys_graded_payloads_multi_akia_and_ttl_ge() {
+    // 1. H2: compose-flattened keys & array-indexed keys!
+    for key in [
+        "auth.secret_nonce",
+        "vault.password",
+        "api_secret[0]",
+        "password[0]",
+        "vault.secrets[0]",
+        "auth[0].client_secret[2]",
+        "svc.sub.auth_token[1]",
+    ] {
+        assert!(is_secret_key(key), "expected '{key}' to be classified secret");
+    }
+    for key in ["bal", "vault.bal[0]", "is_secret", "handler"] {
+        assert!(
+            !is_secret_key(key),
+            "expected '{key}' NOT to be classified as a secret payload key"
+        );
+    }
+
+    // 2. H2: graded secret objects redact EVERY non-metadata key (`words`, `val`, `amount`, `primary`, `shadow`)!
+    let graded_doc = JsonValue::object(vec![
+        ("auth.secret_nonce", JsonValue::from("raw_nonce_123")),
+        ("vault.password", JsonValue::from("hunter2")),
+        ("api_secret[0]", JsonValue::from("k_raw_0")),
+        ("password[0]", JsonValue::from("pw_0")),
+        (
+            "sealed_bid",
+            JsonValue::object(vec![
+                ("grade", JsonValue::from("secret")),
+                ("field", JsonValue::from("bid")),
+                ("type", JsonValue::from("U64")),
+                ("name", JsonValue::from("sealed_bid")),
+                ("words", JsonValue::Array(vec![JsonValue::Uint(42), JsonValue::Uint(99)])),
+                ("val", JsonValue::Uint(1234)),
+                ("amount", JsonValue::Uint(5000)),
+                ("primary", JsonValue::Uint(10)),
+                ("shadow", JsonValue::Uint(20)),
+            ]),
+        ),
+        (
+            "flagged_secret",
+            JsonValue::object(vec![
+                ("is_secret", JsonValue::Bool(true)),
+                ("words", JsonValue::Array(vec![JsonValue::Uint(777)])),
+                ("amount", JsonValue::Uint(888)),
+            ]),
+        ),
+    ]);
+    let raw_leaks = find_unredacted_secret_leaks(&graded_doc);
+    assert!(raw_leaks.iter().any(|l| l.contains("auth.secret_nonce")));
+    assert!(raw_leaks.iter().any(|l| l.contains("vault.password")));
+    assert!(raw_leaks.iter().any(|l| l.contains("api_secret[0]")));
+    assert!(raw_leaks.iter().any(|l| l.contains("password[0]")));
+    assert!(raw_leaks.iter().any(|l| l.contains("sealed_bid.words")));
+    assert!(raw_leaks.iter().any(|l| l.contains("sealed_bid.val")));
+    assert!(raw_leaks.iter().any(|l| l.contains("sealed_bid.amount")));
+    assert!(raw_leaks.iter().any(|l| l.contains("sealed_bid.primary")));
+    assert!(raw_leaks.iter().any(|l| l.contains("sealed_bid.shadow")));
+    assert!(raw_leaks.iter().any(|l| l.contains("flagged_secret")));
+
+    // Non-secret outer key containing an `is_secret: true` graded object tests per-field redaction directly!
+    let flagged_obj = JsonValue::object(vec![
+        (
+            "graded_entry",
+            JsonValue::object(vec![
+                ("is_secret", JsonValue::Bool(true)),
+                ("words", JsonValue::Array(vec![JsonValue::Uint(777)])),
+                ("amount", JsonValue::Uint(888)),
+            ]),
+        ),
+    ]);
+    let flagged_leaks = find_unredacted_secret_leaks(&flagged_obj);
+    assert!(flagged_leaks.iter().any(|l| l.contains("graded_entry.words")));
+    assert!(flagged_leaks.iter().any(|l| l.contains("graded_entry.amount")));
+    let scrubbed_flagged = scrub_secret_fields(&flagged_obj);
+    verify_no_unredacted_secrets(&scrubbed_flagged).unwrap();
+    assert!(
+        scrubbed_flagged
+            .get("graded_entry")
+            .unwrap()
+            .req_bool("is_secret")
+            .unwrap()
+    );
+    assert_eq!(
+        scrubbed_flagged
+            .get("graded_entry")
+            .unwrap()
+            .req_str("words")
+            .unwrap(),
+        "[REDACTED]"
+    );
+
+    let scrubbed = scrub_secret_fields(&graded_doc);
+    verify_no_unredacted_secrets(&scrubbed).unwrap();
+    let scrubbed_str = scrubbed.to_pretty_string();
+    for forbidden in ["raw_nonce_123", "hunter2", "k_raw_0", "pw_0", "1234", "5000", "777", "888"] {
+        assert!(
+            !scrubbed_str.contains(forbidden),
+            "scrubbed output leaked '{forbidden}': {scrubbed_str}"
+        );
+    }
+    // Metadata keys preserved!
+    assert_eq!(
+        scrubbed.get("sealed_bid").unwrap().req_str("grade").unwrap(),
+        "secret"
+    );
+    assert_eq!(
+        scrubbed.get("sealed_bid").unwrap().req_str("field").unwrap(),
+        "bid"
+    );
+
+    // 3. C3: `verify_no_unredacted_secrets` accepts BOTH `"[REDACTED]"` AND `"[REDACTED_SECRET]"`!
+    let serve_redacted = JsonValue::object(vec![
+        ("password", JsonValue::from(REDACTED_SECRET_MARKER)),
+        ("api_secret[0]", JsonValue::from("[REDACTED]")),
+        ("authorization", JsonValue::from(REDACTED_SECRET_MARKER)),
+        ("note", JsonValue::from("Bearer [REDACTED_SECRET]")),
+        (
+            "sealed_bid",
+            JsonValue::object(vec![
+                ("grade", JsonValue::from("secret")),
+                ("primary", JsonValue::from(REDACTED_SECRET_MARKER)),
+                ("shadow", JsonValue::from(REDACTED_SECRET_MARKER)),
+            ]),
+        ),
+    ]);
+    verify_no_unredacted_secrets(&serve_redacted).unwrap();
+    assert!(
+        verify_no_unredacted_secrets(&JsonValue::object(vec![(
+            "note",
+            JsonValue::from("Bearer unredacted_jwt_token")
+        )]))
+        .is_err()
+    );
+
+    // 4. L2: multi-match `"AKIA"` scanner catches a valid key AFTER an earlier false-positive `"AKIA"`
+    //    (including multi-byte UTF-8 after the first `"AKIA"` without panicking)!
+    let multi_akia = JsonValue::object(vec![(
+        "note",
+        JsonValue::from("decoy AKIA_short and AKIAéééééééééééééééé real AKIAIOSFODNN7EXAMPLE end"),
+    )]);
+    let akia_err = verify_no_unredacted_secrets(&multi_akia).unwrap_err();
+    assert!(
+        akia_err.contains("AKIA"),
+        "expected multi-match AKIA detection, got: {akia_err}"
+    );
+
+    // 5. C3 + L2: `timestamp_unix_secs` recognized AND TTL `age >= retention_secs` boundary!
+    let dir = temp_dir("audit_f_ttl_ge");
+    let cas_root = dir.join(".cas");
+    fs::create_dir_all(&cas_root).unwrap();
+    let tel_dir = dir.join("telemetry");
+    let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
+
+    let now: u64 = 1_700_010_000;
+    let retention: u64 = 3_600;
+    // Exact boundary `age == retention` MUST expire; `age == retention - 1` MUST survive!
+    layout
+        .write_run_manifest(
+            "run_exact_boundary",
+            &JsonValue::object(vec![
+                ("run_id", JsonValue::from("run_exact_boundary")),
+                ("timestamp_unix_secs", JsonValue::Uint(now - retention)),
+            ]),
+        )
+        .unwrap();
+    layout
+        .write_run_manifest(
+            "run_fresh_one_sec",
+            &JsonValue::object(vec![
+                ("run_id", JsonValue::from("run_fresh_one_sec")),
+                ("timestamp_unix_secs", JsonValue::Uint(now - retention + 1)),
+            ]),
+        )
+        .unwrap();
+    layout
+        .write_metrics_ndjson(&[
+            JsonValue::object(vec![
+                ("handler", JsonValue::from("op")),
+                ("timestamp_unix_secs", JsonValue::Uint(now - retention)),
+                ("latency_p50_us", JsonValue::Uint(10)),
+            ]),
+            JsonValue::object(vec![
+                ("handler", JsonValue::from("op")),
+                ("timestamp_unix_secs", JsonValue::Uint(now - retention + 1)),
+                ("latency_p50_us", JsonValue::Uint(20)),
+            ]),
+        ])
+        .unwrap();
+
+    let prune_rep = layout
+        .prune(
+            TelemetryRetentionConfig {
+                retention_secs: retention,
+                max_size_bytes: 10 * 1024 * 1024,
+            },
+            now,
+            false,
+        )
+        .unwrap();
+    assert_eq!(prune_rep.files_removed, 1);
+    assert_eq!(prune_rep.records_pruned, 1);
+    let remaining_runs = layout.list_run_manifests().unwrap();
+    assert_eq!(remaining_runs.len(), 1);
+    assert_eq!(remaining_runs[0].0, "run_fresh_one_sec");
+    let remaining_metrics = layout.read_metrics_ndjson().unwrap();
+    assert_eq!(remaining_metrics.len(), 1);
+    assert_eq!(remaining_metrics[0].req_u64("latency_p50_us").unwrap(), 20);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_f_m2_held_out_string_hex_array_seeds_run_manifest_crosscheck_and_keep_scratch() {
+    let policy = HeldOutSeedPolicy::default();
+
+    // 1. Decimal string, hex string, and plural seed arrays MUST ALL be caught!
+    for (label, doc) in [
+        (
+            "decimal_str",
+            JsonValue::object(vec![("seed", JsonValue::from("2026"))]),
+        ),
+        (
+            "hex_str",
+            JsonValue::object(vec![("entropy_seed", JsonValue::from("0x7e1d0001"))]),
+        ),
+        (
+            "seeds_array",
+            JsonValue::object(vec![(
+                "seeds",
+                JsonValue::Array(vec![JsonValue::Uint(42), JsonValue::Uint(2026)]),
+            )]),
+        ),
+        (
+            "eval_seeds_hex_array",
+            JsonValue::object(vec![(
+                "eval_seeds",
+                JsonValue::Array(vec![JsonValue::from("0x7E1D0005")]),
+            )]),
+        ),
+        (
+            "held_out_seeds_array",
+            JsonValue::object(vec![(
+                "held_out_seeds",
+                JsonValue::Array(vec![JsonValue::from("2027")]),
+            )]),
+        ),
+    ] {
+        let violations = policy.find_violations(&doc);
+        assert!(
+            !violations.is_empty(),
+            "expected held-out seed violation for case '{label}'"
+        );
+    }
+
+    // 2. Cross-check `runs/*.json` manifests referenced by exported diffs/replays!
+    let dir = temp_dir("audit_f_m2");
+    let cas_root = dir.join(".cas");
+    fs::create_dir_all(&cas_root).unwrap();
+    let cas = CasStore::new(&cas_root);
+    let tel_dir = dir.join("telemetry");
+    let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
+
+    let clean_bid = "11".repeat(32);
+    let tainted_bid = "22".repeat(32);
+
+    layout
+        .write_run_manifest(
+            "run_clean",
+            &JsonValue::object(vec![
+                ("run_id", JsonValue::from("run_clean")),
+                ("primary_behavior_id", JsonValue::Str(clean_bid.clone())),
+                ("dataset", JsonValue::from("production")),
+            ]),
+        )
+        .unwrap();
+    layout
+        .write_run_manifest(
+            "run_tainted",
+            &JsonValue::object(vec![
+                ("run_id", JsonValue::from("run_tainted")),
+                ("primary_behavior_id", JsonValue::Str(tainted_bid.clone())),
+                ("dataset", JsonValue::from("held_out_promotion_suite")),
+            ]),
+        )
+        .unwrap();
+
+    // Clean diff referencing `run_clean`, plus innocent-looking diff referencing `run_tainted`!
+    let diff_clean = JsonValue::object(vec![
+        ("run_id", JsonValue::from("run_clean")),
+        ("event_seq", JsonValue::Uint(1)),
+        ("diverged", JsonValue::Bool(true)),
+    ]);
+    let diff_from_tainted_run = JsonValue::object(vec![
+        ("run_id", JsonValue::from("run_tainted")),
+        ("event_seq", JsonValue::Uint(2)),
+        ("diverged", JsonValue::Bool(true)),
+    ]);
+    layout
+        .write_shadow_diffs_ndjson(&[diff_clean.clone(), diff_from_tainted_run])
+        .unwrap();
+
+    // Replay without `run_id` matching `tainted_bid`, plus clean replay matching `clean_bid`.
+    let _clean_replay = layout
+        .put_replay_slice(&JsonValue::object(vec![
+            ("behavior_id", JsonValue::Str(clean_bid)),
+            ("entropy_seed", JsonValue::Uint(100)),
+        ]))
+        .unwrap();
+    let _tainted_replay = layout
+        .put_replay_slice(&JsonValue::object(vec![
+            ("behavior_id", JsonValue::Str(tainted_bid)),
+            ("entropy_seed", JsonValue::Uint(101)),
+        ]))
+        .unwrap();
+
+    // Default `Reject` MUST fail closed on referenced tainted run manifest!
+    let err_tainted = export_obs_feed(
+        &layout,
+        &dir,
+        &cas,
+        &FeedExportOptions {
+            out_dir: Some(dir.join("out_reject")),
+            ..FeedExportOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err_tainted.contains("run_tainted"),
+        "expected error referencing tainted run manifest, got: {err_tainted}"
+    );
+
+    // `Strip` mode MUST strip BOTH the tainted-run diff AND the tainted-run replay, exporting ONLY clean ones!
+    let stripped = export_obs_feed(
+        &layout,
+        &dir,
+        &cas,
+        &FeedExportOptions {
+            out_dir: Some(dir.join("out_strip")),
+            policy: HeldOutSeedPolicy::default().with_action(HeldOutSeedAction::Strip),
+            ..FeedExportOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(stripped.diff_count, 1);
+    assert_eq!(stripped.replay_count, 1);
+    assert_eq!(stripped.stripped_held_out_diffs, 1);
+    assert_eq!(stripped.stripped_held_out_replays, 1);
+
+    // 3. `--keep-scratch`: symlink `scratch_root` rejected AND rapid same-second calls never collide!
+    let real_scratch = dir.join("real_scratch");
+    fs::create_dir_all(&real_scratch).unwrap();
+    let sym_scratch = dir.join("sym_scratch");
+    std::os::unix::fs::symlink(&real_scratch, &sym_scratch).unwrap();
+    let sym_err = export_obs_feed(
+        &layout,
+        &dir,
+        &cas,
+        &FeedExportOptions {
+            scratch_dir: Some(sym_scratch),
+            keep_scratch: true,
+            policy: HeldOutSeedPolicy::default().with_action(HeldOutSeedAction::Strip),
+            ..FeedExportOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        sym_err.contains("symlink"),
+        "expected symlink rejection on --keep-scratch scratch_root, got: {sym_err}"
+    );
+
+    let keep1 = export_obs_feed(
+        &layout,
+        &dir,
+        &cas,
+        &FeedExportOptions {
+            scratch_dir: Some(real_scratch.clone()),
+            keep_scratch: true,
+            policy: HeldOutSeedPolicy::default().with_action(HeldOutSeedAction::Strip),
+            ..FeedExportOptions::default()
+        },
+    )
+    .unwrap();
+    let keep2 = export_obs_feed(
+        &layout,
+        &dir,
+        &cas,
+        &FeedExportOptions {
+            scratch_dir: Some(real_scratch),
+            keep_scratch: true,
+            policy: HeldOutSeedPolicy::default().with_action(HeldOutSeedAction::Strip),
+            ..FeedExportOptions::default()
+        },
+    )
+    .unwrap();
+    assert_ne!(
+        keep1.export_dir, keep2.export_dir,
+        "rapid same-second --keep-scratch calls must produce unique directories"
+    );
+    assert!(keep1.bundle_path.is_file());
+    assert!(keep2.bundle_path.is_file());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_f_m6_stream_mismatch_latency_truncation_domain_validation_and_steps_cap() {
+    // 1. `compare_captured_streams`: unmatched trailing events MUST count as divergences!
+    let make_ev = |seq: u64| CapturedRunEvent {
+        seq,
+        handler: Some("op".to_string()),
+        status: "ok".to_string(),
+        reply: JsonValue::Uint(seq),
+        effects: Vec::new(),
+        state: JsonValue::Array(vec![JsonValue::Uint(seq)]),
+        latency_us: Some(10),
+        cost: None,
+        critic_score: None,
+        replay_digest: None,
+    };
+    let p_stream = vec![make_ev(0), make_ev(1), make_ev(2)];
+    let s_stream = vec![make_ev(0)];
+    let sc = compare_captured_streams("p", "s", &p_stream, &s_stream);
+    assert_eq!(sc.total_events_compared, 3);
+    assert_eq!(sc.total_divergent_events, 2);
+    assert_eq!(sc.decision_divergences, 2);
+    assert_eq!(sc.shadows[0].matching_events, 1);
+    assert_eq!(sc.shadows[0].divergent_events, 2);
+    assert!(
+        sc.shadows[0].sample_divergences[0]
+            .req_bool("stream_length_mismatch")
+            .unwrap()
+    );
+
+    // 2. `LatencyDeltaSummary::from_pairs`: MUST slice both sides to `samples`!
+    let lat = LatencyDeltaSummary::from_pairs(&[10, 20, 999_999], &[10, 20]);
+    assert_eq!(lat.samples, 2);
+    assert_eq!(lat.primary_p99_us, 20);
+    assert_eq!(lat.shadow_p99_us, 20);
+    assert_eq!(lat.delta_p99_us, 0);
+
+    // 3. `ReplaySlice::from_json`: cap `steps <= MAX_REPLAY_DST_STEPS` (100_000)!
+    let over_cap = JsonValue::object(vec![
+        ("seed", JsonValue::Uint(7)),
+        ("steps", JsonValue::Uint((MAX_REPLAY_DST_STEPS as u64) + 1)),
+    ]);
+    let cap_err = ReplaySlice::from_json(&over_cap).unwrap_err();
+    assert!(
+        cap_err.contains("steps") && cap_err.contains("100000"),
+        "expected steps cap error, got: {cap_err}"
+    );
+    let at_cap = JsonValue::object(vec![
+        ("seed", JsonValue::Uint(7)),
+        ("steps", JsonValue::Uint(MAX_REPLAY_DST_STEPS as u64)),
+    ]);
+    assert_eq!(
+        ReplaySlice::from_json(&at_cap).unwrap().steps,
+        Some(MAX_REPLAY_DST_STEPS)
+    );
+
+    // 4. `compare_live_specs_on_events` shadow `init_state` length mismatch + domain validation
+    //    AND `execute_verified_replay` `pre_state` domain validation!
+    let dir = temp_dir("audit_f_m6");
+    let cas_root = dir.join(".cas");
+    let cas = CasStore::new(&cas_root);
+    let tel_dir = dir.join("telemetry");
+    let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
+    let repo_root = workspace_root();
+    let kid = kernel_identity_digest(&repo_root).unwrap();
+
+    let v1_checked = check_bytes(VAULT_V1_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let sv_checked = check_bytes(SECRET_VAULT_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let _ = admit_binary(
+        &cas,
+        &v1_checked,
+        VAULT_V1_SPEC.as_bytes(),
+        &vault_words(true),
+        kid,
+        CostVec {
+            alu: 24,
+            mem: 10,
+            branch: 4,
+            mul_div: 0,
+        },
+    );
+    let _ = admit_binary(
+        &cas,
+        &sv_checked,
+        SECRET_VAULT_SPEC.as_bytes(),
+        &secret_vault_words(),
+        kid,
+        CostVec {
+            alu: 18,
+            mem: 8,
+            branch: 4,
+            mul_div: 0,
+        },
+    );
+
+    // Shadow (`secret_vault`) has 2 state words while primary (`vault_v1`) has 1:
+    // passing 1-word `--init-state` MUST fail explicitly (never silently fall back to defaults)!
+    let mismatch_err = compare_live_specs_on_events(
+        &v1_checked,
+        &sv_checked,
+        &cas,
+        kid,
+        &[],
+        Some(&[100]),
+        false,
+    )
+    .unwrap_err();
+    assert!(
+        mismatch_err.contains("shadow") && mismatch_err.contains("state_word_count"),
+        "expected shadow init_state length mismatch error, got: {mismatch_err}"
+    );
+
+    // Domain validation in `compare_live_specs_on_events`: `bal = 50000` violates `invariant bal <= 10000`!
+    let domain_err = compare_live_specs_on_events(
+        &sv_checked,
+        &sv_checked,
+        &cas,
+        kid,
+        &[],
+        Some(&[50_000, 777]),
+        false,
+    )
+    .unwrap_err();
+    assert!(
+        domain_err.contains("domain") || domain_err.contains("invariant"),
+        "expected domain invariant rejection, got: {domain_err}"
+    );
+
+    // Domain validation in `execute_verified_replay`: `pre_state = [50000, 777]` violates `bal <= 10000`!
+    let bad_domain_slice = JsonValue::object(vec![
+        ("behavior_id", JsonValue::Str(sv_checked.behavior_id.to_hex())),
+        ("kernel_id", JsonValue::Str(kid.to_hex())),
+        (
+            "pre_state",
+            JsonValue::Array(vec![JsonValue::Uint(50_000), JsonValue::Uint(777)]),
+        ),
+        (
+            "event",
+            JsonValue::object(vec![
+                ("cmd", JsonValue::Uint(0)),
+                ("args", JsonValue::Array(vec![JsonValue::Uint(1), JsonValue::Uint(777)])),
+            ]),
+        ),
+    ]);
+    let bad_dig = layout.put_replay_slice(&bad_domain_slice).unwrap();
+    let replay_dom_err = replay_slice(
+        &layout,
+        &bad_dig.to_hex(),
+        &repo_root,
+        &cas,
+        &ReplayOptions::default(),
+    )
+    .unwrap_err();
+    assert!(
+        replay_dom_err.contains("domain") || replay_dom_err.contains("invariant"),
+        "expected replay pre_state domain validation error, got: {replay_dom_err}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_f_end_to_end_live_wrela_serve_to_wrela_obs_pipeline() {
+    let dir = temp_dir("audit_f_e2e_serve_obs");
+    let cas_root = dir.join(".cas");
+    let cas = CasStore::new(&cas_root);
+    let tel_dir = dir.join("telemetry");
+    let repo_root = workspace_root();
+    let kid = kernel_identity_digest(&repo_root).unwrap();
+
+    let v1_checked = check_bytes(VAULT_V1_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let v2_checked = check_bytes(VAULT_V2_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let _ = admit_binary(
+        &cas,
+        &v1_checked,
+        VAULT_V1_SPEC.as_bytes(),
+        &vault_words(true),
+        kid,
+        CostVec {
+            alu: 24,
+            mem: 10,
+            branch: 4,
+            mul_div: 0,
+        },
+    );
+    let _ = admit_binary(
+        &cas,
+        &v2_checked,
+        VAULT_V2_SPEC.as_bytes(),
+        &vault_words(false),
+        kid,
+        CostVec {
+            alu: 20,
+            mem: 10,
+            branch: 4,
+            mul_div: 0,
+        },
+    );
+
+    // Deny `audit` capability so primary hits `capability_denied` while `CAPTURE_ONLY` shadow succeeds!
+    let deny_manifest = CapabilityManifest {
+        allowed_effects: Vec::new(),
+        allow_tcp_send: false,
+        max_timer_delay_ms: None,
+        tcp_bind: None,
+    };
+    let tel_policy = TelemetryPolicy {
+        replays: ReplayCapturePolicy::Always,
+        ..TelemetryPolicy::default()
+    };
+
+    let opts = ServeOptions::from_config(ServeConfig {
+        state_file: None,
+        init_state: Some(vec![100]),
+        out_log: None,
+        telemetry_dir: Some(tel_dir.clone()),
+        allow_budget_mismatch: false,
+    })
+    .with_shadow(ShadowTarget::new(v2_checked.clone()).with_init_state(vec![100]))
+    .with_telemetry_policy(tel_policy)
+    .with_secret_scrubber(SecretScrubber::new());
+
+    let mut runtime = ServeRuntime::load_with_options(
+        v1_checked.clone(),
+        deny_manifest,
+        &cas,
+        kid,
+        opts,
+    )
+    .unwrap();
+    let _ = runtime
+        .process_event(&JsonValue::object(vec![
+            ("handler", JsonValue::from("deposit")),
+            ("args", JsonValue::Array(vec![JsonValue::Uint(50)])),
+        ]))
+        .unwrap();
+    let _ = runtime.flush_telemetry().unwrap();
+
+    // Now consume `wrela-serve`'s ACTUAL on-disk artifacts with EVERY `wrela-obs` engine!
+    let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
+
+    // 1. `obs top`: reads `runs/*.json` and `metrics.zst` cleanly!
+    let top = compute_top_report(&layout, TelemetryRetentionConfig::default()).unwrap();
+    assert_eq!(top.runs.len(), 1);
+    assert_eq!(top.handlers.len(), 1);
+    assert_eq!(top.handlers[0].handler, "deposit");
+    assert_eq!(top.handlers[0].capability_denied_count, 1);
+    assert!(top.handlers[0].cost_headroom.has_cost_data);
+    assert!(top.handlers[0].cost_headroom.has_bound);
+
+    // 2. `obs diffs`: catches `capability_denied` vs shadow `ok` as a decision divergence!
+    let diffs = layout.read_shadow_diffs_ndjson().unwrap();
+    assert_eq!(diffs.len(), 1);
+    let sc = build_shadow_scorecard(&diffs, None).unwrap();
+    assert_eq!(sc.total_events_compared, 1);
+    assert_eq!(sc.total_divergent_events, 1);
+    assert_eq!(sc.decision_divergences, 1);
+    assert_eq!(sc.shadows[0].cost.dominance, "shadow_dominates");
+
+    // 3. `obs replay`: replays `wrela-serve`'s ACTUAL singular-`event` replay slice!
+    let replay_dig = runtime.last_replay_digest().unwrap();
+    let rep = replay_slice(
+        &layout,
+        &replay_dig.to_hex(),
+        &repo_root,
+        &cas,
+        &ReplayOptions::default(),
+    )
+    .unwrap();
+    assert!(rep.verified_sha256);
+    let orig = rep.original_run.as_ref().unwrap();
+    assert_eq!(orig.steps.len(), 1);
+    assert_eq!(orig.steps[0].cmd, 0);
+    assert_eq!(orig.steps[0].args, [50, 0, 0]);
+    assert_eq!(orig.final_state, vec![150]);
+
+    // 4. `obs feed --only-divergences`: retains `wrela-serve`'s divergence and verifies scrubbing!
+    let feed_out = dir.join("feed_e2e");
+    let feed = export_obs_feed(
+        &layout,
+        &dir,
+        &cas,
+        &FeedExportOptions {
+            out_dir: Some(feed_out),
+            only_divergences: true,
+            ..FeedExportOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(feed.diff_count, 1);
+    assert_eq!(feed.replay_count, 1);
+    assert!(feed.scrubbing_verified);
 
     let _ = fs::remove_dir_all(&dir);
 }

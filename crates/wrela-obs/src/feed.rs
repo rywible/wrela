@@ -2,17 +2,18 @@
 //! (or explicit `--out` strictly outside `.cas/`) with anti-Goodharting held-out promotion
 //! seed isolation and strict secret redaction verification.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use wrela_gate::cas::{CasStore, atomic_write};
 use wrela_gate::json::JsonValue;
-use wrela_gate::scratch::{TempDirGuard, reject_path_overlapping_cas};
+use wrela_gate::scratch::{TempDirGuard, next_scratch_seq, reject_path_overlapping_cas};
 
 use crate::storage::{
-    TelemetryLayout, current_unix_secs, scrub_and_verify_secrets, verify_no_unredacted_secrets,
+    TelemetryLayout, current_unix_secs, parse_u64_token, scrub_and_verify_secrets,
+    scrub_secret_fields, verify_no_unredacted_secrets,
 };
 
 /// Default reserved `eval-compiler` and statistical promotion seeds that MUST NEVER leak into
@@ -82,6 +83,59 @@ impl HeldOutSeedPolicy {
         out
     }
 
+    fn check_seed_container(&self, v: &JsonValue, path: &str, out: &mut Vec<String>) {
+        match v {
+            JsonValue::Uint(seed) => {
+                if self.is_seed_reserved(*seed) {
+                    out.push(format!(
+                        "{path}: matches reserved held-out promotion/eval-compiler seed {seed}"
+                    ));
+                }
+            }
+            JsonValue::Int(n) => {
+                if let Ok(seed) = u64::try_from(*n)
+                    && self.is_seed_reserved(seed)
+                {
+                    out.push(format!(
+                        "{path}: matches reserved held-out promotion/eval-compiler seed {seed}"
+                    ));
+                }
+            }
+            JsonValue::Str(s) => {
+                let trimmed = s.trim();
+                if let Ok(seed) = parse_u64_token(trimmed) {
+                    if self.is_seed_reserved(seed) {
+                        out.push(format!(
+                            "{path}: matches reserved held-out promotion/eval-compiler seed {seed} (from string '{trimmed}')"
+                        ));
+                    }
+                } else if trimmed.contains(',') {
+                    for (idx, part) in trimmed.split(',').enumerate() {
+                        if let Ok(seed) = parse_u64_token(part)
+                            && self.is_seed_reserved(seed)
+                        {
+                            out.push(format!(
+                                "{path}[{idx}]: matches reserved held-out promotion/eval-compiler seed {seed} (from csv '{}')",
+                                part.trim()
+                            ));
+                        }
+                    }
+                }
+            }
+            JsonValue::Array(items) => {
+                for (idx, item) in items.iter().enumerate() {
+                    let item_path = format!("{path}[{idx}]");
+                    match item {
+                        JsonValue::Object(_) => self.collect_violations(item, &item_path, out),
+                        _ => self.check_seed_container(item, &item_path, out),
+                    }
+                }
+            }
+            JsonValue::Object(_) => self.collect_violations(v, path, out),
+            JsonValue::Null | JsonValue::Bool(_) => {}
+        }
+    }
+
     fn collect_violations(&self, val: &JsonValue, path: &str, out: &mut Vec<String>) {
         match val {
             JsonValue::Array(items) => {
@@ -101,13 +155,15 @@ impl HeldOutSeedPolicy {
                             | "promotion_seed"
                             | "rng_seed"
                             | "held_out_seed"
+                            | "seeds"
+                            | "eval_seeds"
+                            | "held_out_seeds"
+                            | "promotion_seeds"
+                            | "entropy_seeds"
+                            | "rng_seeds"
                     );
-                    if is_seed_key && let Some(seed) = v.as_u64() {
-                        if self.is_seed_reserved(seed) {
-                            out.push(format!(
-                                "{child_path}: matches reserved held-out promotion/eval-compiler seed {seed}"
-                            ));
-                        }
+                    if is_seed_key {
+                        self.check_seed_container(v, &child_path, out);
                         continue;
                     }
                     if self.reject_held_out_markers {
@@ -220,6 +276,168 @@ impl FeedExportReport {
     }
 }
 
+struct TaintedBehaviorRun {
+    run_id: String,
+    behavior_id: String,
+    deploy_id: Option<String>,
+    violations: Vec<String>,
+}
+
+struct TaintedRunIndex {
+    by_run_id: BTreeMap<String, Vec<String>>,
+    by_replay_digest: BTreeMap<String, Vec<(String, Vec<String>)>>,
+    by_behavior: Vec<TaintedBehaviorRun>,
+}
+
+impl TaintedRunIndex {
+    fn build(runs: &[(String, JsonValue)], policy: &HeldOutSeedPolicy) -> Self {
+        let mut by_run_id: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut by_replay_digest: BTreeMap<String, Vec<(String, Vec<String>)>> = BTreeMap::new();
+        let mut by_behavior: Vec<TaintedBehaviorRun> = Vec::new();
+
+        for (stem, manifest) in runs {
+            let violations = policy.find_violations(manifest);
+            if violations.is_empty() {
+                continue;
+            }
+            let manifest_run_id = manifest
+                .get("run_id")
+                .and_then(JsonValue::as_str)
+                .unwrap_or(stem.as_str());
+            by_run_id.insert(stem.clone(), violations.clone());
+            if manifest_run_id != stem.as_str() {
+                by_run_id.insert(manifest_run_id.to_string(), violations.clone());
+            }
+
+            for list_key in ["replay_digests", "replays"] {
+                if let Some(arr) = manifest.get(list_key).and_then(JsonValue::as_array) {
+                    for item in arr {
+                        let dig_opt = item
+                            .as_str()
+                            .or_else(|| item.get("digest").and_then(JsonValue::as_str));
+                        if let Some(dig) = dig_opt {
+                            by_replay_digest
+                                .entry(dig.to_ascii_lowercase())
+                                .or_default()
+                                .push((stem.clone(), violations.clone()));
+                        }
+                    }
+                }
+            }
+
+            let bid = manifest
+                .get("primary_behavior_id")
+                .or_else(|| manifest.get("behavior_id"))
+                .and_then(JsonValue::as_str);
+            if let Some(b) = bid {
+                let deploy_id = manifest
+                    .get("primary_deploy_id")
+                    .or_else(|| manifest.get("deploy_id"))
+                    .and_then(JsonValue::as_str)
+                    .map(|s| s.to_ascii_lowercase());
+                by_behavior.push(TaintedBehaviorRun {
+                    run_id: stem.clone(),
+                    behavior_id: b.to_ascii_lowercase(),
+                    deploy_id,
+                    violations,
+                });
+            }
+        }
+
+        Self {
+            by_run_id,
+            by_replay_digest,
+            by_behavior,
+        }
+    }
+
+    fn violations_for_record(&self, rec: &JsonValue, replay_digest_hex: Option<&str>) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut referenced_runs = BTreeSet::new();
+        collect_referenced_run_ids(rec, &mut referenced_runs);
+
+        for rid in &referenced_runs {
+            if let Some(vs) = self.by_run_id.get(rid) {
+                for v in vs {
+                    out.push(format!("referenced run manifest runs/{rid}.json ({v})"));
+                }
+            }
+        }
+
+        if let Some(dig) = replay_digest_hex
+            && let Some(entries) = self.by_replay_digest.get(&dig.to_ascii_lowercase())
+        {
+            for (rid, vs) in entries {
+                if !referenced_runs.contains(rid) {
+                    for v in vs {
+                        out.push(format!("referenced run manifest runs/{rid}.json ({v})"));
+                    }
+                }
+            }
+        }
+
+        // If a record/replay does not carry an explicit `run_id` (such as `wrela-serve` replay slices),
+        // cross-check tainted run manifests matching its `(behavior_id, deploy_id)` identity.
+        if referenced_runs.is_empty()
+            && let Some(bid) = rec
+                .get("behavior_id")
+                .or_else(|| rec.get("primary_behavior_id"))
+                .and_then(JsonValue::as_str)
+        {
+            let bid_lower = bid.to_ascii_lowercase();
+            let rec_did = rec
+                .get("deploy_id")
+                .or_else(|| rec.get("primary_deploy_id"))
+                .and_then(JsonValue::as_str)
+                .map(|s| s.to_ascii_lowercase());
+            for tainted in &self.by_behavior {
+                if tainted.behavior_id != bid_lower {
+                    continue;
+                }
+                let deploy_matches = match (&tainted.deploy_id, &rec_did) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                };
+                if deploy_matches {
+                    for v in &tainted.violations {
+                        out.push(format!(
+                            "matching run manifest runs/{}.json ({v})",
+                            tainted.run_id
+                        ));
+                    }
+                }
+            }
+        }
+
+        out
+    }
+}
+
+fn collect_referenced_run_ids(val: &JsonValue, out: &mut BTreeSet<String>) {
+    match val {
+        JsonValue::Array(items) => {
+            for item in items {
+                collect_referenced_run_ids(item, out);
+            }
+        }
+        JsonValue::Object(entries) => {
+            for (k, v) in entries {
+                if matches!(
+                    k.to_ascii_lowercase().as_str(),
+                    "run_id" | "primary_run_id" | "shadow_run_id"
+                ) && let Some(s) = v.as_str()
+                    && !s.is_empty()
+                {
+                    out.insert(s.to_string());
+                } else {
+                    collect_referenced_run_ids(v, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Exports scrubbed, held-out-isolated divergence slices and content-addressed replay fixtures
 /// to `--out` or ephemeral `.scratch/obs_feed_<ts>/` (strictly outside `.cas/`).
 pub fn export_obs_feed(
@@ -228,6 +446,8 @@ pub fn export_obs_feed(
     cas: &CasStore,
     opts: &FeedExportOptions,
 ) -> Result<FeedExportReport, String> {
+    let run_manifests = layout.list_run_manifests()?;
+    let tainted_runs = TaintedRunIndex::build(&run_manifests, &opts.policy);
     let raw_diffs = layout.read_shadow_diffs_ndjson()?;
     let replay_digests = layout.list_replay_digests()?;
 
@@ -238,7 +458,8 @@ pub fn export_obs_feed(
         if opts.only_divergences && !is_divergent_diff_record(diff) {
             continue;
         }
-        let violations = opts.policy.find_violations(diff);
+        let mut violations = opts.policy.find_violations(diff);
+        violations.extend(tainted_runs.violations_for_record(diff, None));
         if !violations.is_empty() {
             match opts.policy.action {
                 HeldOutSeedAction::Reject => {
@@ -263,7 +484,9 @@ pub fn export_obs_feed(
 
     for dig in &replay_digests {
         let slice = layout.get_replay_slice(*dig)?;
-        let violations = opts.policy.find_violations(&slice);
+        let dig_hex = dig.to_hex();
+        let mut violations = opts.policy.find_violations(&slice);
+        violations.extend(tainted_runs.violations_for_record(&slice, Some(&dig_hex)));
         if !violations.is_empty() {
             match opts.policy.action {
                 HeldOutSeedAction::Reject => {
@@ -282,7 +505,7 @@ pub fn export_obs_feed(
             .map_err(|e| format!("replay slice {dig} failed secret verification: {e}"))?;
         let tagged_slice = tag_held_out_isolated(scrubbed_slice);
         exported_replays.push(JsonValue::object(vec![
-            ("digest", JsonValue::Str(dig.to_hex())),
+            ("digest", JsonValue::Str(dig_hex)),
             ("held_out_isolated", JsonValue::Bool(true)),
             ("slice", tagged_slice),
         ]));
@@ -332,7 +555,7 @@ pub fn export_obs_feed(
 
     // Resolve output directory strictly outside `.cas/`.
     let (export_dir, _scratch_guard, ephemeral_scratch) = if let Some(ref out_pb) = opts.out_dir {
-        reject_symlink_out_dir(out_pb)?;
+        reject_symlink_dir(out_pb, "--out")?;
         let _ = reject_path_overlapping_cas(out_pb, "--out", cas.root(), true)?;
         fs::create_dir_all(out_pb)
             .map_err(|e| format!("failed to create --out dir {}: {e}", out_pb.display()))?;
@@ -343,13 +566,38 @@ pub fn export_obs_feed(
             .clone()
             .unwrap_or_else(|| repo_root.join(".scratch"));
         let prefix = format!("obs_feed_{now_ts}");
+        reject_symlink_dir(&scratch_root, "--scratch-dir")?;
         if opts.keep_scratch {
             let _ = reject_path_overlapping_cas(&scratch_root, "--scratch-dir", cas.root(), true)?;
-            let dir = scratch_root.join(format!("{prefix}_{}", std::process::id()));
-            fs::create_dir_all(&dir).map_err(|e| {
+            fs::create_dir_all(&scratch_root).map_err(|e| {
                 format!(
-                    "failed to create persistent scratch dir {}: {e}",
-                    dir.display()
+                    "failed to create persistent scratch root {}: {e}",
+                    scratch_root.display()
+                )
+            })?;
+            let mut allocated = None;
+            for _ in 0..64 {
+                let seq = next_scratch_seq();
+                let candidate =
+                    scratch_root.join(format!("{prefix}_{}_{seq}", std::process::id()));
+                match fs::create_dir(&candidate) {
+                    Ok(()) => {
+                        allocated = Some(candidate);
+                        break;
+                    }
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                    Err(e) => {
+                        return Err(format!(
+                            "failed to create persistent scratch dir {}: {e}",
+                            candidate.display()
+                        ));
+                    }
+                }
+            }
+            let dir = allocated.ok_or_else(|| {
+                format!(
+                    "failed to allocate unique persistent scratch dir under {}",
+                    scratch_root.display()
                 )
             })?;
             (dir, None, false)
@@ -405,22 +653,22 @@ pub fn export_obs_feed(
     })
 }
 
-fn reject_symlink_out_dir(path: &Path) -> Result<(), String> {
+fn reject_symlink_dir(path: &Path, label: &str) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
-                return Err(format!("refusing symlink for --out {}", path.display()));
+                return Err(format!("refusing symlink for {label} {}", path.display()));
             }
             if !meta.file_type().is_dir() {
                 return Err(format!(
-                    "refusing non-directory path for --out {}",
+                    "refusing non-directory path for {label} {}",
                     path.display()
                 ));
             }
             Ok(())
         }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("failed to inspect --out {}: {e}", path.display())),
+        Err(e) => Err(format!("failed to inspect {label} {}: {e}", path.display())),
     }
 }
 
@@ -448,10 +696,47 @@ fn encode_ndjson_lines(records: &[JsonValue]) -> String {
 }
 
 fn is_divergent_diff_record(rec: &JsonValue) -> bool {
-    if rec.get("decision_diverged").and_then(JsonValue::as_bool) == Some(true)
+    if rec.get("diverged").and_then(JsonValue::as_bool) == Some(true)
+        || rec.get("decision_diff").and_then(JsonValue::as_bool) == Some(true)
+        || rec.get("decision_diverged").and_then(JsonValue::as_bool) == Some(true)
+        || rec.get("reply_diff").and_then(JsonValue::as_bool) == Some(true)
         || rec.get("reply_diverged").and_then(JsonValue::as_bool) == Some(true)
         || rec.get("effects_diverged").and_then(JsonValue::as_bool) == Some(true)
+        || rec.get("state_diff_diverged").and_then(JsonValue::as_bool) == Some(true)
         || rec.get("state_diverged").and_then(JsonValue::as_bool) == Some(true)
+    {
+        return true;
+    }
+    if rec
+        .get("error")
+        .is_some_and(|v| !matches!(v, JsonValue::Null))
+    {
+        return true;
+    }
+    if let Some(eff_diff) = rec.get("effect_sequence_diff") {
+        if eff_diff.get("diverged").and_then(JsonValue::as_bool) == Some(true) {
+            return true;
+        }
+        if let (Some(a), Some(b)) = (
+            eff_diff.get("primary_effects"),
+            eff_diff.get("shadow_effects"),
+        ) && a.to_canonical_string() != b.to_canonical_string()
+        {
+            return true;
+        }
+    }
+    if let Some(arr) = rec.get("state_diff").and_then(JsonValue::as_array)
+        && arr.iter().any(|entry| {
+            entry
+                .get("diverged")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true)
+        })
+    {
+        return true;
+    }
+    if let (Some(a), Some(b)) = (rec.get("primary_decision"), rec.get("shadow_decision"))
+        && a.to_canonical_string() != b.to_canonical_string()
     {
         return true;
     }
@@ -470,8 +755,13 @@ fn is_divergent_diff_record(rec: &JsonValue) -> bool {
     {
         return true;
     }
-    if let (Some(a), Some(b)) = (rec.get("primary_state"), rec.get("shadow_state"))
-        && a.to_canonical_string() != b.to_canonical_string()
+    if let (Some(a), Some(b)) = (
+        rec.get("primary_state")
+            .or_else(|| rec.get("primary_post_state")),
+        rec.get("shadow_state")
+            .or_else(|| rec.get("shadow_post_state")),
+    ) && scrub_secret_fields(a).to_canonical_string()
+        != scrub_secret_fields(b).to_canonical_string()
     {
         return true;
     }

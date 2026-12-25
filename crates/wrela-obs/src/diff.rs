@@ -18,7 +18,7 @@ use wrela_gate::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_bin
 use wrela_gate::json::JsonValue;
 use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
 use wrela_gate::policy::{DominanceVerdict, compare_runtime_cost};
-use wrela_serve::{DEFAULT_TELEMETRY_DIR, default_init_state};
+use wrela_serve::{DEFAULT_TELEMETRY_DIR, default_init_state, validate_state_domain};
 use wrela_spec::{CheckedSpec, CostVec, LoweredSpec, check_bytes};
 
 use crate::storage::{
@@ -109,7 +109,8 @@ impl CapturedRunEvent {
             .get("handler")
             .and_then(JsonValue::as_str)
             .map(ToOwned::to_owned);
-        let status = normalize_status_opt(val.get("status").or_else(|| val.get("decision")))
+        let status = normalize_status_opt(val.get("decision"))
+            .or_else(|| normalize_status_opt(val.get("status")))
             .unwrap_or_else(|| "ok".to_string());
         let reply = val
             .get("reply")
@@ -132,7 +133,9 @@ impl CapturedRunEvent {
             .or_else(|| val.get("wall_us"))
             .and_then(JsonValue::as_u64);
         let cost = val
-            .get("cost_vec")
+            .get("cost_headroom")
+            .and_then(|h| h.get("cost_vec"))
+            .or_else(|| val.get("cost_vec"))
             .or_else(|| val.get("cost"))
             .and_then(parse_cost_vec_obj);
         let critic_score = extract_critic_score(val.get("critic_score").or_else(|| val.get("critic")));
@@ -172,12 +175,13 @@ pub struct LatencyDeltaSummary {
 
 impl LatencyDeltaSummary {
     pub fn from_pairs(primary: &[u64], shadow: &[u64]) -> Self {
-        let samples = primary.len().min(shadow.len()) as u64;
-        if samples == 0 {
+        let count = primary.len().min(shadow.len());
+        if count == 0 {
             return Self::default();
         }
-        let mut ps = primary.to_vec();
-        let mut ss = shadow.to_vec();
+        let samples = count as u64;
+        let mut ps = primary[..count].to_vec();
+        let mut ss = shadow[..count].to_vec();
         ps.sort_unstable();
         ss.sort_unstable();
         let p50 = percentile_nearest_rank(&ps, 50);
@@ -743,21 +747,19 @@ pub fn build_shadow_scorecard(
         }
         acc.total_events_compared += 1;
 
-        // 1. Decision comparison (`ok` vs `reject`).
-        let p_status = normalize_status_opt(
-            rec.get("primary_status")
-                .or_else(|| rec.get("primary_decision")),
-        );
-        let s_status = normalize_status_opt(
-            rec.get("shadow_status")
-                .or_else(|| rec.get("shadow_decision")),
-        );
+        // 1. Decision comparison (prefer `primary_decision`/`shadow_decision` over numeric status
+        //    so `capability_denied` with status 0 is never misclassified as `ok`).
+        let p_status = normalize_status_opt(rec.get("primary_decision"))
+            .or_else(|| normalize_status_opt(rec.get("primary_status")));
+        let s_status = normalize_status_opt(rec.get("shadow_decision"))
+            .or_else(|| normalize_status_opt(rec.get("shadow_status")));
+        let explicit_decision_div = rec
+            .get("decision_diff")
+            .or_else(|| rec.get("decision_diverged"))
+            .and_then(JsonValue::as_bool);
         let decision_div = match (&p_status, &s_status) {
-            (Some(ps), Some(ss)) => ps != ss,
-            _ => rec
-                .get("decision_diverged")
-                .and_then(JsonValue::as_bool)
-                .unwrap_or(false),
+            (Some(ps), Some(ss)) => ps != ss || explicit_decision_div == Some(true),
+            _ => explicit_decision_div.unwrap_or(false),
         };
         if decision_div {
             acc.decision_divergences += 1;
@@ -769,22 +771,41 @@ pub fn build_shadow_scorecard(
         }
 
         // 2. Reply comparison.
+        let explicit_reply_div = rec
+            .get("reply_diff")
+            .or_else(|| rec.get("reply_diverged"))
+            .and_then(JsonValue::as_bool);
         let reply_div = match (rec.get("primary_reply"), rec.get("shadow_reply")) {
-            (Some(pr), Some(sr)) => pr.to_canonical_string() != sr.to_canonical_string(),
-            _ => rec
-                .get("reply_diverged")
-                .and_then(JsonValue::as_bool)
-                .unwrap_or(false),
+            (Some(pr), Some(sr)) => {
+                pr.to_canonical_string() != sr.to_canonical_string()
+                    || explicit_reply_div == Some(true)
+            }
+            _ => explicit_reply_div.unwrap_or(false),
         };
         if reply_div {
             acc.reply_divergences += 1;
         }
 
-        // 3. Order-sensitive `EffectRecord` sequence comparison.
-        let (eff_div, eff_order_only) = match (
-            rec.get("primary_effects").and_then(JsonValue::as_array),
-            rec.get("shadow_effects").and_then(JsonValue::as_array),
-        ) {
+        // 3. Order-sensitive `EffectRecord` sequence comparison (nested `effect_sequence_diff`
+        //    and flat legacy fields).
+        let eff_obj = rec.get("effect_sequence_diff");
+        let pe_opt = eff_obj
+            .and_then(|o| o.get("primary_effects"))
+            .or_else(|| rec.get("primary_effects"))
+            .and_then(JsonValue::as_array);
+        let se_opt = eff_obj
+            .and_then(|o| o.get("shadow_effects"))
+            .or_else(|| rec.get("shadow_effects"))
+            .and_then(JsonValue::as_array);
+        let explicit_eff_div = eff_obj
+            .and_then(|o| o.get("diverged"))
+            .or_else(|| rec.get("effects_diverged"))
+            .and_then(JsonValue::as_bool);
+        let explicit_order_only = eff_obj
+            .and_then(|o| o.get("order_only_diff"))
+            .or_else(|| rec.get("effect_order_only"))
+            .and_then(JsonValue::as_bool);
+        let (eff_div, eff_order_only) = match (pe_opt, se_opt) {
             (Some(pe), Some(se)) => {
                 let p_effs = pe
                     .iter()
@@ -796,14 +817,19 @@ pub fn build_shadow_scorecard(
                     .map(CapturedEffect::from_json)
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|e| format!("shadow diff record #{idx} shadow_effects: {e}"))?;
-                compare_effect_sequences(&p_effs, &s_effs)
+                let (cmp_div, cmp_order_only) = compare_effect_sequences(&p_effs, &s_effs);
+                let div = cmp_div || explicit_eff_div == Some(true);
+                let order_only = if cmp_div {
+                    cmp_order_only || explicit_order_only == Some(true)
+                } else {
+                    div && explicit_order_only == Some(true)
+                };
+                (div, order_only)
             }
-            _ => (
-                rec.get("effects_diverged")
-                    .and_then(JsonValue::as_bool)
-                    .unwrap_or(false),
-                false,
-            ),
+            _ => {
+                let div = explicit_eff_div.unwrap_or(false);
+                (div, div && explicit_order_only == Some(true))
+            }
         };
         if eff_div {
             acc.effect_sequence_divergences += 1;
@@ -812,7 +838,8 @@ pub fn build_shadow_scorecard(
             }
         }
 
-        // 4. Scrubbed state comparison (secrets already redacted above!).
+        // 4. Scrubbed state comparison (supports both flat states and `wrela-serve`
+        //    `state_diff_diverged` / `state_diff` arrays).
         let state_div = match (
             rec.get("primary_state")
                 .or_else(|| rec.get("primary_post_state")),
@@ -820,46 +847,90 @@ pub fn build_shadow_scorecard(
                 .or_else(|| rec.get("shadow_post_state")),
         ) {
             (Some(ps), Some(ss)) => ps.to_canonical_string() != ss.to_canonical_string(),
-            _ => rec
-                .get("state_diverged")
-                .and_then(JsonValue::as_bool)
-                .unwrap_or(false),
+            _ => {
+                let explicit_state_div = rec
+                    .get("state_diff_diverged")
+                    .or_else(|| rec.get("state_diverged"))
+                    .and_then(JsonValue::as_bool);
+                let diff_arr_div = rec
+                    .get("state_diff")
+                    .and_then(JsonValue::as_array)
+                    .is_some_and(|arr| {
+                        arr.iter().any(|entry| {
+                            entry
+                                .get("diverged")
+                                .and_then(JsonValue::as_bool)
+                                .unwrap_or(true)
+                        })
+                    });
+                explicit_state_div == Some(true) || diff_arr_div
+            }
         };
         if state_div {
             acc.state_divergences += 1;
         }
 
-        // 5. Wall-clock latency microseconds.
-        if let (Some(pl), Some(sl)) = (
-            rec.get("primary_latency_us").and_then(JsonValue::as_u64),
-            rec.get("shadow_latency_us").and_then(JsonValue::as_u64),
-        ) {
+        // 5. Wall-clock latency microseconds (nested `latency_us: {primary, shadow, delta}` and flat).
+        let lat_obj = rec.get("latency_us");
+        let p_lat = lat_obj
+            .and_then(|o| o.get("primary"))
+            .and_then(JsonValue::as_u64)
+            .or_else(|| rec.get("primary_latency_us").and_then(JsonValue::as_u64));
+        let s_lat = lat_obj
+            .and_then(|o| o.get("shadow"))
+            .and_then(JsonValue::as_u64)
+            .or_else(|| rec.get("shadow_latency_us").and_then(JsonValue::as_u64))
+            .or_else(|| {
+                let pl = p_lat?;
+                let delta = lat_obj?.get("delta")?.as_i64()?;
+                let computed = i128::from(pl) + i128::from(delta);
+                Some(computed.clamp(0, i128::from(u64::MAX)) as u64)
+            });
+        if let (Some(pl), Some(sl)) = (p_lat, s_lat) {
             acc.primary_latencies.push(pl);
             acc.shadow_latencies.push(sl);
         }
 
-        // 6. 4-axis `CostVec`.
+        // 6. 4-axis `CostVec` (nested `*_cost_headroom.cost_vec` and flat `*_cost` / `*_cost_vec`).
         let p_cost = rec
-            .get("primary_cost")
+            .get("primary_cost_headroom")
+            .and_then(|h| h.get("cost_vec"))
+            .or_else(|| rec.get("primary_cost"))
             .or_else(|| rec.get("primary_cost_vec"))
             .and_then(parse_cost_vec_obj);
         let s_cost = rec
-            .get("shadow_cost")
+            .get("shadow_cost_headroom")
+            .and_then(|h| h.get("cost_vec"))
+            .or_else(|| rec.get("shadow_cost"))
             .or_else(|| rec.get("shadow_cost_vec"))
             .and_then(parse_cost_vec_obj);
         if let (Some(pc), Some(sc)) = (p_cost, s_cost) {
             acc.cost_pairs.push((pc, sc));
         }
 
-        // 7. `[CRITIC]` score comparison.
-        let p_crit = extract_critic_score(
-            rec.get("primary_critic_score")
-                .or_else(|| rec.get("primary_critic")),
-        );
-        let s_crit = extract_critic_score(
-            rec.get("shadow_critic_score")
-                .or_else(|| rec.get("shadow_critic")),
-        );
+        // 7. `[CRITIC]` score comparison (nested `critic: {primary_score, shadow_score, delta}` and flat).
+        let critic_obj = rec.get("critic");
+        let p_crit = critic_obj
+            .and_then(|c| extract_critic_score(c.get("primary_score")))
+            .or_else(|| {
+                extract_critic_score(
+                    rec.get("primary_critic_score")
+                        .or_else(|| rec.get("primary_critic")),
+                )
+            });
+        let s_crit = critic_obj
+            .and_then(|c| extract_critic_score(c.get("shadow_score")))
+            .or_else(|| {
+                extract_critic_score(
+                    rec.get("shadow_critic_score")
+                        .or_else(|| rec.get("shadow_critic")),
+                )
+            })
+            .or_else(|| {
+                let pc = p_crit?;
+                let delta = critic_obj?.get("delta")?.as_i64()?;
+                Some(pc.saturating_add(delta))
+            });
         if let (Some(pc), Some(sc)) = (p_crit, s_crit) {
             acc.critic_pairs.push((pc, sc));
         }
@@ -868,7 +939,12 @@ pub fn build_shadow_scorecard(
             acc.replay_digests.insert(dig.to_string());
         }
 
-        let any_div = decision_div || reply_div || eff_div || state_div;
+        let explicit_diverged = rec.get("diverged").and_then(JsonValue::as_bool) == Some(true);
+        let has_error = rec
+            .get("error")
+            .is_some_and(|v| !matches!(v, JsonValue::Null));
+        let any_div =
+            decision_div || reply_div || eff_div || state_div || explicit_diverged || has_error;
         if any_div {
             acc.divergent_events += 1;
             if acc.sample_divergences.len() < MAX_SAMPLE_DIVERGENCES {
@@ -991,6 +1067,56 @@ pub fn compare_captured_streams(
         }
     }
 
+    // Account for any unmatched trailing events when stream lengths differ (never silently drop!).
+    let max_len = primary.len().max(shadow.len());
+    for idx in n..max_len {
+        acc.total_events_compared += 1;
+        acc.divergent_events += 1;
+        acc.decision_divergences += 1;
+
+        let (seq, missing_side, p_status, s_status, has_effects, digest_opt) =
+            if let Some(p) = primary.get(idx) {
+                (
+                    p.seq,
+                    "shadow",
+                    p.status.as_str(),
+                    "missing",
+                    !p.effects.is_empty(),
+                    p.replay_digest.as_ref(),
+                )
+            } else {
+                let s = &shadow[idx];
+                (
+                    s.seq,
+                    "primary",
+                    "missing",
+                    s.status.as_str(),
+                    !s.effects.is_empty(),
+                    s.replay_digest.as_ref(),
+                )
+            };
+
+        if has_effects {
+            acc.effect_sequence_divergences += 1;
+        }
+        if let Some(d) = digest_opt {
+            acc.replay_digests.insert(d.clone());
+        }
+
+        if acc.sample_divergences.len() < MAX_SAMPLE_DIVERGENCES {
+            acc.sample_divergences.push(JsonValue::object(vec![
+                ("event_seq", JsonValue::Uint(seq)),
+                ("stream_length_mismatch", JsonValue::Bool(true)),
+                ("missing_side", JsonValue::from(missing_side)),
+                ("primary_len", JsonValue::from(primary.len())),
+                ("shadow_len", JsonValue::from(shadow.len())),
+                ("decision_diverged", JsonValue::Bool(true)),
+                ("primary_status", JsonValue::from(p_status)),
+                ("shadow_status", JsonValue::from(s_status)),
+            ]));
+        }
+    }
+
     let mut map = BTreeMap::new();
     map.insert(shadow_id.to_string(), acc);
     assemble_scorecard("captured_streams", map)
@@ -1094,8 +1220,9 @@ pub fn compare_live_specs_on_events(
         Some(v) => {
             if v.len() != p_words_len {
                 return Err(format!(
-                    "--init-state length ({}) != primary state_word_count ({p_words_len})",
-                    v.len()
+                    "--init-state length ({}) != primary '{}' state_word_count ({p_words_len})",
+                    v.len(),
+                    primary_spec.name()
                 ));
             }
             v.to_vec()
@@ -1103,9 +1230,30 @@ pub fn compare_live_specs_on_events(
         None => default_init_state(primary_spec.state_fields()),
     };
     let mut s_state = match init_state {
-        Some(v) if v.len() == s_words_len => v.to_vec(),
-        _ => default_init_state(shadow_spec.state_fields()),
+        Some(v) => {
+            if v.len() != s_words_len {
+                return Err(format!(
+                    "--init-state length ({}) != shadow '{}' state_word_count ({s_words_len})",
+                    v.len(),
+                    shadow_spec.name()
+                ));
+            }
+            v.to_vec()
+        }
+        None => default_init_state(shadow_spec.state_fields()),
     };
+    validate_state_domain(&primary_spec.lowered, &p_state).map_err(|e| {
+        format!(
+            "primary '{}' initial state domain validation failed: {e}",
+            primary_spec.name()
+        )
+    })?;
+    validate_state_domain(&shadow_spec.lowered, &s_state).map_err(|e| {
+        format!(
+            "shadow '{}' initial state domain validation failed: {e}",
+            shadow_spec.name()
+        )
+    })?;
 
     let p_max_eff = primary_spec.max_effects() as usize;
     let s_max_eff = shadow_spec.max_effects() as usize;

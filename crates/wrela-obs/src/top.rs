@@ -389,24 +389,187 @@ pub fn compute_top_report(
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ExtractedBound {
+    vec: CostVec,
+    total: u64,
+    has_per_axis: bool,
+}
+
+impl ExtractedBound {
+    fn merge_tightest(self, other: Self) -> Self {
+        let total = self.total.min(other.total);
+        match (self.has_per_axis, other.has_per_axis) {
+            (true, true) => Self {
+                vec: CostVec {
+                    alu: self.vec.alu.min(other.vec.alu),
+                    mem: self.vec.mem.min(other.vec.mem),
+                    branch: self.vec.branch.min(other.vec.branch),
+                    mul_div: self.vec.mul_div.min(other.vec.mul_div),
+                },
+                total,
+                has_per_axis: true,
+            },
+            (true, false) => Self {
+                vec: self.vec,
+                total,
+                has_per_axis: true,
+            },
+            (false, true) => Self {
+                vec: other.vec,
+                total,
+                has_per_axis: true,
+            },
+            (false, false) => Self {
+                vec: CostVec::default(),
+                total,
+                has_per_axis: false,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LatencySummaryRecord {
+    weight: u64,
+    min_us: Option<u64>,
+    p50_us: Option<u64>,
+    p95_us: Option<u64>,
+    p99_us: Option<u64>,
+    max_us: Option<u64>,
+    total_us: Option<u64>,
+}
+
+#[derive(Default)]
+struct LatencyAccum {
+    raw_samples: Vec<u64>,
+    summary_samples: u64,
+    summary_p50s: Vec<u64>,
+    summary_p95s: Vec<u64>,
+    summary_p99s: Vec<u64>,
+    summary_max: u64,
+    summary_min: Option<u64>,
+    summary_total_us: u64,
+    has_summary_total: bool,
+}
+
+impl LatencyAccum {
+    fn extend_raw(&mut self, samples: &[u64]) {
+        self.raw_samples.extend_from_slice(samples);
+    }
+
+    fn record_summary(&mut self, rec: LatencySummaryRecord) {
+        let count = rec.weight.max(1);
+        self.summary_samples = self.summary_samples.saturating_add(count);
+        if let Some(p50) = rec.p50_us {
+            self.summary_p50s.push(p50);
+        }
+        if let Some(p95) = rec.p95_us {
+            self.summary_p95s.push(p95);
+        }
+        if let Some(p99) = rec.p99_us {
+            self.summary_p99s.push(p99);
+        }
+        let rec_max = rec
+            .max_us
+            .or(rec.p99_us)
+            .or(rec.p95_us)
+            .or(rec.p50_us)
+            .unwrap_or(0);
+        self.summary_max = self.summary_max.max(rec_max);
+        let rec_min = rec
+            .min_us
+            .or(rec.p50_us)
+            .or(rec.p95_us)
+            .or(rec.p99_us)
+            .or(rec.max_us);
+        if let Some(m) = rec_min {
+            self.summary_min = Some(match self.summary_min {
+                Some(cur) => cur.min(m),
+                None => m,
+            });
+        }
+        if let Some(tot) = rec.total_us {
+            self.summary_total_us = self.summary_total_us.saturating_add(tot);
+            self.has_summary_total = true;
+        }
+    }
+
+    fn finalize(self) -> LatencyStats {
+        if self.summary_samples == 0 {
+            return LatencyStats::from_samples(&self.raw_samples);
+        }
+        let mut p50_vals = self.summary_p50s;
+        let sum_p99 = self.summary_p99s.iter().copied().max();
+        let sum_p95 = self.summary_p95s.iter().copied().max();
+        let sum_p50 = if !p50_vals.is_empty() {
+            p50_vals.sort_unstable();
+            percentile_nearest_rank(&p50_vals, 50)
+        } else {
+            sum_p95.or(sum_p99).unwrap_or(self.summary_max)
+        };
+        let eff_p99 = sum_p99.unwrap_or(self.summary_max.max(sum_p50));
+        let eff_p95 = sum_p95.unwrap_or(eff_p99);
+        let eff_max = self.summary_max.max(eff_p99).max(eff_p95).max(sum_p50);
+        let eff_min = self.summary_min.unwrap_or(sum_p50).min(eff_max);
+        let eff_total = if self.has_summary_total {
+            self.summary_total_us
+        } else {
+            sum_p50.saturating_mul(self.summary_samples)
+        };
+
+        if self.raw_samples.is_empty() {
+            let mean_us = eff_total / self.summary_samples.max(1);
+            return LatencyStats {
+                samples: self.summary_samples,
+                min_us: eff_min,
+                p50_us: sum_p50,
+                p95_us: eff_p95,
+                p99_us: eff_p99,
+                max_us: eff_max,
+                mean_us,
+                total_us: eff_total,
+            };
+        }
+
+        let raw = LatencyStats::from_samples(&self.raw_samples);
+        let samples = raw.samples.saturating_add(self.summary_samples);
+        p50_vals.push(raw.p50_us);
+        p50_vals.sort_unstable();
+        let merged_p50 = percentile_nearest_rank(&p50_vals, 50);
+        let merged_total = raw.total_us.saturating_add(eff_total);
+        LatencyStats {
+            samples,
+            min_us: raw.min_us.min(eff_min),
+            p50_us: merged_p50,
+            p95_us: raw.p95_us.max(eff_p95),
+            p99_us: raw.p99_us.max(eff_p99),
+            max_us: raw.max_us.max(eff_max),
+            mean_us: merged_total / samples.max(1),
+            total_us: merged_total,
+        }
+    }
+}
+
 #[derive(Default)]
 struct HandlerAccum {
     ok_count: u64,
     reject_count: u64,
     capability_denied_count: u64,
-    latencies: Vec<u64>,
-    fsyncs: Vec<u64>,
+    latencies: LatencyAccum,
+    fsyncs: LatencyAccum,
     total_effects: u64,
     has_cost_data: bool,
     observed_max: CostVec,
     observed_max_total: u64,
     has_bound: bool,
+    has_per_axis_bound: bool,
     bound: CostVec,
     bound_total: u64,
 }
 
 impl HandlerAccum {
-    fn record_cost(&mut self, observed: Option<(CostVec, u64)>, bound: Option<(CostVec, u64)>) {
+    fn record_cost(&mut self, observed: Option<(CostVec, u64)>, bound: Option<ExtractedBound>) {
         if let Some((cv, total)) = observed {
             self.has_cost_data = true;
             self.observed_max.alu = self.observed_max.alu.max(cv.alu);
@@ -415,15 +578,26 @@ impl HandlerAccum {
             self.observed_max.mul_div = self.observed_max.mul_div.max(cv.mul_div);
             self.observed_max_total = self.observed_max_total.max(total.max(cv.total()));
         }
-        if let Some((bv, btotal)) = bound {
-            let eff_total = btotal.max(bv.total());
-            if eff_total > 0 {
-                self.has_bound = true;
-                self.bound.alu = self.bound.alu.max(bv.alu);
-                self.bound.mem = self.bound.mem.max(bv.mem);
-                self.bound.branch = self.bound.branch.max(bv.branch);
-                self.bound.mul_div = self.bound.mul_div.max(bv.mul_div);
-                self.bound_total = self.bound_total.max(eff_total);
+        if let Some(b) = bound {
+            let eff_total = b.total.max(b.vec.total());
+            if b.has_per_axis || eff_total > 0 {
+                if !self.has_bound {
+                    self.has_bound = true;
+                    self.bound_total = eff_total;
+                } else {
+                    self.bound_total = self.bound_total.min(eff_total);
+                }
+                if b.has_per_axis {
+                    if !self.has_per_axis_bound {
+                        self.has_per_axis_bound = true;
+                        self.bound = b.vec;
+                    } else {
+                        self.bound.alu = self.bound.alu.min(b.vec.alu);
+                        self.bound.mem = self.bound.mem.min(b.vec.mem);
+                        self.bound.branch = self.bound.branch.min(b.vec.branch);
+                        self.bound.mul_div = self.bound.mul_div.min(b.vec.mul_div);
+                    }
+                }
             }
         }
     }
@@ -441,6 +615,7 @@ impl HandlerAccum {
             self.observed_max,
             self.observed_max_total,
             self.has_bound,
+            self.has_per_axis_bound,
             self.bound,
             self.bound_total,
         );
@@ -451,8 +626,8 @@ impl HandlerAccum {
             reject_count: self.reject_count,
             capability_denied_count: self.capability_denied_count,
             acceptance_rate_bps,
-            latency: LatencyStats::from_samples(&self.latencies),
-            fsync: LatencyStats::from_samples(&self.fsyncs),
+            latency: self.latencies.finalize(),
+            fsync: self.fsyncs.finalize(),
             total_effects: self.total_effects,
             effects_per_1000_events,
             effects_per_1000_ok,
@@ -471,13 +646,16 @@ pub fn build_top_from_records(
     disk_usage: TelemetryDiskUsage,
     retention: TelemetryRetentionConfig,
 ) -> Result<TopReport, String> {
-    // Extract optional fallback CostBound from run manifests (keyed by run_id + global default).
-    let mut run_bounds: BTreeMap<String, (CostVec, u64)> = BTreeMap::new();
-    let mut default_run_bound: Option<(CostVec, u64)> = None;
+    // Extract optional fallback CostBound from run manifests (keyed by run_id + tightest global default).
+    let mut run_bounds: BTreeMap<String, ExtractedBound> = BTreeMap::new();
+    let mut default_run_bound: Option<ExtractedBound> = None;
     for (run_id, manifest) in &runs {
         if let Some(b) = extract_bound_from_json(manifest) {
             run_bounds.insert(run_id.clone(), b);
-            default_run_bound = Some(b);
+            default_run_bound = Some(match default_run_bound {
+                Some(cur) => cur.merge_tightest(b),
+                None => b,
+            });
         }
     }
 
@@ -492,8 +670,11 @@ pub fn build_top_from_records(
             .to_string();
 
         let (ok_n, rej_n, cap_denied_n) = extract_event_counts(rec);
-        let latencies = extract_latency_samples(rec);
-        let fsyncs = extract_fsync_samples(rec);
+        let event_count = ok_n
+            .saturating_add(rej_n)
+            .saturating_add(cap_denied_n);
+        let (lat_raw, lat_summary) = extract_latency_data(rec, event_count);
+        let (fsync_raw, fsync_summary) = extract_fsync_data(rec, ok_n);
         let effects = extract_effect_count(rec);
         let observed_cost = extract_observed_cost(rec);
         let fallback_bound = rec
@@ -507,8 +688,14 @@ pub fn build_top_from_records(
         entry.ok_count = entry.ok_count.saturating_add(ok_n);
         entry.reject_count = entry.reject_count.saturating_add(rej_n);
         entry.capability_denied_count = entry.capability_denied_count.saturating_add(cap_denied_n);
-        entry.latencies.extend_from_slice(&latencies);
-        entry.fsyncs.extend_from_slice(&fsyncs);
+        entry.latencies.extend_raw(&lat_raw);
+        if let Some(sum) = lat_summary {
+            entry.latencies.record_summary(sum);
+        }
+        entry.fsyncs.extend_raw(&fsync_raw);
+        if let Some(sum) = fsync_summary {
+            entry.fsyncs.record_summary(sum);
+        }
         entry.total_effects = entry.total_effects.saturating_add(effects);
         entry.record_cost(observed_cost, bound_cost);
 
@@ -517,8 +704,14 @@ pub fn build_top_from_records(
         global.capability_denied_count = global
             .capability_denied_count
             .saturating_add(cap_denied_n);
-        global.latencies.extend_from_slice(&latencies);
-        global.fsyncs.extend_from_slice(&fsyncs);
+        global.latencies.extend_raw(&lat_raw);
+        if let Some(sum) = lat_summary {
+            global.latencies.record_summary(sum);
+        }
+        global.fsyncs.extend_raw(&fsync_raw);
+        if let Some(sum) = fsync_summary {
+            global.fsyncs.record_summary(sum);
+        }
         global.total_effects = global.total_effects.saturating_add(effects);
         global.record_cost(observed_cost, bound_cost);
     }
@@ -624,38 +817,101 @@ fn extract_event_counts(rec: &JsonValue) -> (u64, u64, u64) {
     (1, 0, 0)
 }
 
-fn extract_latency_samples(rec: &JsonValue) -> Vec<u64> {
+fn extract_latency_data(
+    rec: &JsonValue,
+    event_count: u64,
+) -> (Vec<u64>, Option<LatencySummaryRecord>) {
     if let Some(arr) = rec.get("latency_samples_us").and_then(JsonValue::as_array) {
         let vals: Vec<u64> = arr.iter().filter_map(JsonValue::as_u64).collect();
         if !vals.is_empty() {
-            return vals;
+            return (vals, None);
         }
     }
-    for key in ["latency_us", "wall_us", "duration_us", "p99_us", "p50_us"] {
+    for key in ["latency_us", "wall_us", "duration_us"] {
         if let Some(v) = rec.get(key).and_then(JsonValue::as_u64) {
-            return vec![v];
+            return (vec![v], None);
         }
     }
-    Vec::new()
+    let p50_us = rec
+        .get("latency_p50_us")
+        .or_else(|| rec.get("p50_us"))
+        .and_then(JsonValue::as_u64);
+    let p95_us = rec
+        .get("latency_p95_us")
+        .or_else(|| rec.get("p95_us"))
+        .and_then(JsonValue::as_u64);
+    let p99_us = rec
+        .get("latency_p99_us")
+        .or_else(|| rec.get("p99_us"))
+        .and_then(JsonValue::as_u64);
+    let max_us = rec
+        .get("latency_max_us")
+        .or_else(|| rec.get("max_us"))
+        .and_then(JsonValue::as_u64);
+    let min_us = rec
+        .get("latency_min_us")
+        .or_else(|| rec.get("min_us"))
+        .and_then(JsonValue::as_u64);
+    let total_us = rec.get("latency_total_us").and_then(JsonValue::as_u64);
+    if p50_us.is_some() || p95_us.is_some() || p99_us.is_some() || max_us.is_some() {
+        return (
+            Vec::new(),
+            Some(LatencySummaryRecord {
+                weight: event_count.max(1),
+                min_us,
+                p50_us,
+                p95_us,
+                p99_us,
+                max_us,
+                total_us,
+            }),
+        );
+    }
+    (Vec::new(), None)
 }
 
-fn extract_fsync_samples(rec: &JsonValue) -> Vec<u64> {
+fn extract_fsync_data(rec: &JsonValue, ok_count: u64) -> (Vec<u64>, Option<LatencySummaryRecord>) {
     if let Some(arr) = rec.get("fsync_samples_us").and_then(JsonValue::as_array) {
         let vals: Vec<u64> = arr.iter().filter_map(JsonValue::as_u64).collect();
         if !vals.is_empty() {
-            return vals;
+            return (vals, None);
         }
     }
     for key in ["fsync_us", "fsync_overhead_us", "durable_fsync_us"] {
         if let Some(v) = rec.get(key).and_then(JsonValue::as_u64) {
-            return vec![v];
+            return (vec![v], None);
         }
     }
-    Vec::new()
+    let p50_us = rec.get("fsync_p50_us").and_then(JsonValue::as_u64);
+    let p95_us = rec.get("fsync_p95_us").and_then(JsonValue::as_u64);
+    let p99_us = rec.get("fsync_p99_us").and_then(JsonValue::as_u64);
+    let max_us = rec.get("fsync_max_us").and_then(JsonValue::as_u64);
+    let min_us = rec.get("fsync_min_us").and_then(JsonValue::as_u64);
+    let total_us = rec.get("fsync_total_us").and_then(JsonValue::as_u64);
+    if p50_us.is_some() || p95_us.is_some() || p99_us.is_some() || max_us.is_some() {
+        return (
+            Vec::new(),
+            Some(LatencySummaryRecord {
+                weight: ok_count.max(1),
+                min_us,
+                p50_us,
+                p95_us,
+                p99_us,
+                max_us,
+                total_us,
+            }),
+        );
+    }
+    (Vec::new(), None)
 }
 
 fn extract_effect_count(rec: &JsonValue) -> u64 {
-    for key in ["effects_count", "effects_dispatched", "effect_count"] {
+    for key in [
+        "outbound_effect_count",
+        "effects_count",
+        "effects_dispatched",
+        "effect_count",
+    ] {
         if let Some(v) = rec.get(key).and_then(JsonValue::as_u64) {
             return v;
         }
@@ -688,12 +944,26 @@ pub(crate) fn parse_cost_vec_obj(val: &JsonValue) -> Option<CostVec> {
 }
 
 fn extract_observed_cost(rec: &JsonValue) -> Option<(CostVec, u64)> {
+    for headroom_key in ["cost_headroom", "primary_cost_headroom"] {
+        if let Some(h) = rec.get(headroom_key)
+            && let Some(v) = h.get("cost_vec")
+            && let Some(cv) = parse_cost_vec_obj(v)
+        {
+            let total = v
+                .get("total")
+                .or_else(|| v.get("total_steps"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or_else(|| cv.total());
+            return Some((cv, total));
+        }
+    }
     for key in ["cost_vec", "cost", "observed_cost"] {
         if let Some(v) = rec.get(key)
             && let Some(cv) = parse_cost_vec_obj(v)
         {
             let total = v
                 .get("total")
+                .or_else(|| v.get("total_steps"))
                 .and_then(JsonValue::as_u64)
                 .unwrap_or_else(|| cv.total());
             return Some((cv, total));
@@ -728,7 +998,40 @@ fn extract_observed_cost(rec: &JsonValue) -> Option<(CostVec, u64)> {
     None
 }
 
-fn extract_bound_from_json(rec: &JsonValue) -> Option<(CostVec, u64)> {
+fn parse_bound_value(v: &JsonValue, eval_n: u64) -> Option<ExtractedBound> {
+    if let Some(csv) = v.as_str()
+        && let Ok(cb) = CostBound::parse(csv)
+    {
+        let cv = cb.eval(eval_n);
+        return Some(ExtractedBound {
+            vec: cv,
+            total: cv.total(),
+            has_per_axis: true,
+        });
+    }
+    if let Some(cv) = parse_cost_vec_obj(v) {
+        let total = v
+            .get("total")
+            .or_else(|| v.get("total_steps"))
+            .and_then(JsonValue::as_u64)
+            .unwrap_or_else(|| cv.total());
+        return Some(ExtractedBound {
+            vec: cv,
+            total,
+            has_per_axis: true,
+        });
+    }
+    if let Some(total) = v.as_u64() {
+        return Some(ExtractedBound {
+            vec: CostVec::default(),
+            total,
+            has_per_axis: false,
+        });
+    }
+    None
+}
+
+fn extract_bound_from_json(rec: &JsonValue) -> Option<ExtractedBound> {
     let eval_n = rec
         .get("input_n")
         .or_else(|| rec.get("representative_n"))
@@ -736,28 +1039,66 @@ fn extract_bound_from_json(rec: &JsonValue) -> Option<(CostVec, u64)> {
         .and_then(JsonValue::as_u64)
         .unwrap_or(1);
 
-    if let Some(csv) = rec.get("cost_bound_csv").and_then(JsonValue::as_str)
-        && let Ok(cb) = CostBound::parse(csv)
-    {
-        let cv = cb.eval(eval_n);
-        return Some((cv, cv.total()));
+    for headroom_key in ["cost_headroom", "primary_cost_headroom"] {
+        if let Some(h) = rec.get(headroom_key) {
+            let h_eval_n = h
+                .get("representative_n")
+                .or_else(|| h.get("input_n"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(eval_n);
+            if let Some(csv) = h.get("cost_bound_csv").and_then(JsonValue::as_str)
+                && let Ok(cb) = CostBound::parse(csv)
+            {
+                let cv = cb.eval(h_eval_n);
+                return Some(ExtractedBound {
+                    vec: cv,
+                    total: cv.total(),
+                    has_per_axis: true,
+                });
+            }
+            if let Some(v) = h.get("cost_bound")
+                && let Some(b) = parse_bound_value(v, h_eval_n)
+            {
+                return Some(b);
+            }
+            if let Some(total) = h
+                .get("cost_bound_total")
+                .or_else(|| h.get("budget_steps"))
+                .and_then(JsonValue::as_u64)
+            {
+                return Some(ExtractedBound {
+                    vec: CostVec::default(),
+                    total,
+                    has_per_axis: false,
+                });
+            }
+        }
     }
-    if let Some(v) = rec.get("cost_bound") {
-        if let Some(csv) = v.as_str()
+
+    if let Some(primary_obj) = rec.get("primary")
+        && primary_obj.as_object().is_some()
+        && let Some(b) = extract_bound_from_json(primary_obj)
+    {
+        return Some(b);
+    }
+
+    for csv_key in ["primary_cost_bound_csv", "cost_bound_csv"] {
+        if let Some(csv) = rec.get(csv_key).and_then(JsonValue::as_str)
             && let Ok(cb) = CostBound::parse(csv)
         {
             let cv = cb.eval(eval_n);
-            return Some((cv, cv.total()));
+            return Some(ExtractedBound {
+                vec: cv,
+                total: cv.total(),
+                has_per_axis: true,
+            });
         }
-        if let Some(cv) = parse_cost_vec_obj(v) {
-            let total = v
-                .get("total")
-                .and_then(JsonValue::as_u64)
-                .unwrap_or_else(|| cv.total());
-            return Some((cv, total));
-        }
-        if let Some(total) = v.as_u64() {
-            return Some((CostVec::default(), total));
+    }
+    for bound_key in ["primary_cost_bound", "cost_bound"] {
+        if let Some(v) = rec.get(bound_key)
+            && let Some(b) = parse_bound_value(v, eval_n)
+        {
+            return Some(b);
         }
     }
     let has_flat = rec.get("bound_alu").is_some()
@@ -788,21 +1129,32 @@ fn extract_bound_from_json(rec: &JsonValue) -> Option<(CostVec, u64)> {
             .or_else(|| rec.get("budget_steps"))
             .and_then(JsonValue::as_u64)
             .unwrap_or_else(|| cv.total());
-        return Some((cv, total));
+        return Some(ExtractedBound {
+            vec: cv,
+            total,
+            has_per_axis: true,
+        });
     }
     if let Some(total) = rec
         .get("cost_bound_total")
         .or_else(|| rec.get("budget_steps"))
         .and_then(JsonValue::as_u64)
     {
-        return Some((CostVec::default(), total));
+        return Some(ExtractedBound {
+            vec: CostVec::default(),
+            total,
+            has_per_axis: false,
+        });
     }
     None
 }
 
-fn axis_headroom_bps(observed: u64, bound: u64) -> Option<u64> {
-    if bound == 0 {
+fn axis_headroom_bps(observed: u64, bound: u64, has_per_axis: bool) -> Option<u64> {
+    if !has_per_axis {
         return None;
+    }
+    if bound == 0 {
+        return if observed > 0 { Some(0) } else { None };
     }
     if observed >= bound {
         Some(0)
@@ -818,10 +1170,11 @@ fn compute_cost_headroom(
     observed_max: CostVec,
     observed_max_total: u64,
     has_bound: bool,
+    has_per_axis_bound: bool,
     bound: CostVec,
     bound_total: u64,
 ) -> CostHeadroomSummary {
-    if !has_bound || bound_total == 0 {
+    if !has_bound || (!has_per_axis_bound && bound_total == 0) {
         return CostHeadroomSummary {
             has_cost_data,
             has_bound: false,
@@ -839,11 +1192,15 @@ fn compute_cost_headroom(
         };
     }
 
-    let total_headroom_bps = axis_headroom_bps(observed_max_total, bound_total).unwrap_or(0);
-    let alu_h = axis_headroom_bps(observed_max.alu, bound.alu);
-    let mem_h = axis_headroom_bps(observed_max.mem, bound.mem);
-    let branch_h = axis_headroom_bps(observed_max.branch, bound.branch);
-    let mul_div_h = axis_headroom_bps(observed_max.mul_div, bound.mul_div);
+    let total_headroom_bps = if bound_total == 0 {
+        if observed_max_total > 0 { 0 } else { 10_000 }
+    } else {
+        axis_headroom_bps(observed_max_total, bound_total, true).unwrap_or(0)
+    };
+    let alu_h = axis_headroom_bps(observed_max.alu, bound.alu, has_per_axis_bound);
+    let mem_h = axis_headroom_bps(observed_max.mem, bound.mem, has_per_axis_bound);
+    let branch_h = axis_headroom_bps(observed_max.branch, bound.branch, has_per_axis_bound);
+    let mul_div_h = axis_headroom_bps(observed_max.mul_div, bound.mul_div, has_per_axis_bound);
 
     let min_axis = [alu_h, mem_h, branch_h, mul_div_h]
         .into_iter()
@@ -852,10 +1209,11 @@ fn compute_cost_headroom(
         .unwrap_or(total_headroom_bps);
 
     let budget_exceeded = observed_max_total > bound_total
-        || (bound.alu > 0 && observed_max.alu > bound.alu)
-        || (bound.mem > 0 && observed_max.mem > bound.mem)
-        || (bound.branch > 0 && observed_max.branch > bound.branch)
-        || (bound.mul_div > 0 && observed_max.mul_div > bound.mul_div);
+        || (has_per_axis_bound
+            && (observed_max.alu > bound.alu
+                || observed_max.mem > bound.mem
+                || observed_max.branch > bound.branch
+                || observed_max.mul_div > bound.mul_div));
 
     CostHeadroomSummary {
         has_cost_data,

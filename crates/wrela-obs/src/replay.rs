@@ -6,6 +6,7 @@
 //! `wrela_gate::elf::run_verified_binary`, and optionally compares side-by-side against a new
 //! draft `--spec <alt.wrela>` to prove a fix resolves a production incident.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,13 +16,17 @@ use wrela_gate::cas::CasStore;
 use wrela_gate::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_binary};
 use wrela_gate::json::JsonValue;
 use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
-use wrela_serve::default_init_state;
+use wrela_serve::{default_init_state, validate_state_domain};
 use wrela_spec::{BehaviorId, CheckedSpec, Digest, Hasher, LoweredSpec, check_bytes};
 
-use crate::storage::TelemetryLayout;
+use crate::storage::{TelemetryLayout, is_redacted_marker};
 
 /// Domain separator for deterministic `wrela obs replay` execution digests.
 pub const REPLAY_TRACE_DOMAIN: &str = "wrela.obs.replay.v1";
+
+/// Hard upper bound on `ReplaySlice::steps` for DST replay fallback to prevent DoS loops
+/// on crafted replay slices.
+pub const MAX_REPLAY_DST_STEPS: usize = 100_000;
 
 /// Optional recorded production outcome attached to a replay event for regression checking.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,13 +34,17 @@ pub struct RecordedStepOutcome {
     pub status: u64,
     pub status_is_exact: bool,
     pub reply: u64,
-    pub post_state: Option<Vec<u64>>,
+    pub post_state: Option<Vec<Option<u64>>>,
     pub effects: Option<Vec<EffectRecord>>,
 }
 
 impl RecordedStepOutcome {
     pub fn from_json(val: &JsonValue) -> Result<Self, String> {
-        let (status, status_is_exact) = match val.get("status").or_else(|| val.get("decision")) {
+        let (status, status_is_exact) = match val
+            .get("status")
+            .filter(|v| !matches!(v, JsonValue::Null))
+            .or_else(|| val.get("decision"))
+        {
             Some(v) => {
                 if let Some(code) = v.as_u64() {
                     (code, true)
@@ -54,7 +63,7 @@ impl RecordedStepOutcome {
         let post_state = val
             .get("post_state")
             .and_then(JsonValue::as_array)
-            .map(parse_u64_array)
+            .map(parse_opt_u64_array)
             .transpose()?;
         let effects = val
             .get("effects")
@@ -76,7 +85,8 @@ impl RecordedStepOutcome {
 pub struct ReplayEvent {
     pub cmd: Option<u64>,
     pub handler: Option<String>,
-    pub args: [u64; 3],
+    pub args: [Option<u64>; 3],
+    pub redacted_arg_indices: Vec<usize>,
     pub recorded: Option<RecordedStepOutcome>,
 }
 
@@ -88,25 +98,46 @@ impl ReplayEvent {
             .and_then(JsonValue::as_str)
             .map(ToOwned::to_owned);
         if cmd.is_none() && handler.is_none() {
-            return Err("replay event must specify either 'cmd' (u64) or 'handler' (string)".to_string());
+            return Err(
+                "replay event must specify either 'cmd' (u64) or 'handler' (string)".to_string(),
+            );
         }
-        let mut args = [0u64; 3];
+        let mut args: [Option<u64>; 3] = [Some(0), Some(0), Some(0)];
+        let mut redacted_args = BTreeSet::new();
         if let Some(arr) = val.get("args").and_then(JsonValue::as_array) {
             if arr.len() > 3 {
                 return Err(format!(
-                    "replay event 'args' accepts at most 3 u64 values, got {}",
+                    "replay event 'args' accepts at most 3 values, got {}",
                     arr.len()
                 ));
             }
             for (i, item) in arr.iter().enumerate() {
-                args[i] = item
-                    .as_u64()
-                    .ok_or_else(|| format!("replay event args[{i}] must be u64"))?;
+                let parsed = parse_opt_u64_value(item, &format!("replay event args[{i}]"))?;
+                if parsed.is_none() {
+                    redacted_args.insert(i);
+                }
+                args[i] = parsed;
             }
         } else {
             for (i, key) in ["a0", "a1", "a2"].iter().enumerate() {
-                if let Some(v) = val.get(key).and_then(JsonValue::as_u64) {
-                    args[i] = v;
+                if let Some(v) = val.get(key)
+                    && !matches!(v, JsonValue::Null)
+                {
+                    let parsed = parse_opt_u64_value(v, &format!("replay event '{key}'"))?;
+                    if parsed.is_none() {
+                        redacted_args.insert(i);
+                    }
+                    args[i] = parsed;
+                }
+            }
+        }
+        if let Some(idx_val) = val.get("redacted_arg_indices")
+            && !matches!(idx_val, JsonValue::Null)
+        {
+            for idx in parse_usize_array(idx_val, "redacted_arg_indices")? {
+                redacted_args.insert(idx);
+                if idx < 3 {
+                    args[idx] = None;
                 }
             }
         }
@@ -114,14 +145,30 @@ impl ReplayEvent {
             .get("expected")
             .or_else(|| val.get("recorded"))
             .or_else(|| val.get("production_outcome"))
+            .filter(|v| !matches!(v, JsonValue::Null))
             .map(RecordedStepOutcome::from_json)
             .transpose()?;
         Ok(Self {
             cmd,
             handler,
             args,
+            redacted_arg_indices: redacted_args.into_iter().collect(),
             recorded,
         })
+    }
+
+    fn apply_redacted_arg_indices(&mut self, indices: &[usize]) {
+        if indices.is_empty() {
+            return;
+        }
+        let mut set: BTreeSet<usize> = self.redacted_arg_indices.iter().copied().collect();
+        for &idx in indices {
+            set.insert(idx);
+            if idx < 3 {
+                self.args[idx] = None;
+            }
+        }
+        self.redacted_arg_indices = set.into_iter().collect();
     }
 
     fn resolve_cmd(&self, checked: Option<&CheckedSpec>) -> Result<u64, String> {
@@ -158,18 +205,25 @@ impl ReplayEvent {
 }
 
 /// Parsed content-addressed replay slice `(pre_state, events, entropy_seed)`.
+///
+/// Accepts BOTH plural `"events": [...]` (with optional per-event `"recorded"` outcome)
+/// AND singular `"event": {"cmd", "handler", "args"}` + top-level `"primary_outcome"`
+/// (exact `wrela-serve` wire schema), as well as redacted secret slots (`"[REDACTED_SECRET]"`
+/// / `"[REDACTED]"`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplaySlice {
     pub spec_name: Option<String>,
     pub behavior_id: Option<BehaviorId>,
     pub receipt_id: Option<Digest>,
     pub kernel_id: Option<KernelId>,
-    pub pre_state: Option<Vec<u64>>,
+    pub pre_state: Option<Vec<Option<u64>>>,
+    pub redacted_word_indices: Vec<usize>,
+    pub redacted_arg_indices: Vec<usize>,
     pub max_effects: Option<usize>,
     pub entropy_seed: u64,
     pub steps: Option<usize>,
     pub events: Vec<ReplayEvent>,
-    pub expected_final_state: Option<Vec<u64>>,
+    pub expected_final_state: Option<Vec<Option<u64>>>,
     pub expected_replay_digest: Option<Digest>,
 }
 
@@ -201,11 +255,41 @@ impl ReplaySlice {
             ),
             None => None,
         };
-        let pre_state = val
+
+        let mut pre_state = val
             .get("pre_state")
             .and_then(JsonValue::as_array)
-            .map(parse_u64_array)
+            .map(parse_opt_u64_array)
             .transpose()?;
+
+        let mut redacted_words = BTreeSet::new();
+        if let Some(ref st) = pre_state {
+            for (idx, w) in st.iter().enumerate() {
+                if w.is_none() {
+                    redacted_words.insert(idx);
+                }
+            }
+        }
+        if let Some(rw_val) = val.get("redacted_word_indices")
+            && !matches!(rw_val, JsonValue::Null)
+        {
+            for idx in parse_usize_array(rw_val, "redacted_word_indices")? {
+                redacted_words.insert(idx);
+                if let Some(ref mut st) = pre_state
+                    && idx < st.len()
+                {
+                    st[idx] = None;
+                }
+            }
+        }
+
+        let redacted_arg_indices = match val.get("redacted_arg_indices") {
+            Some(v) if !matches!(v, JsonValue::Null) => {
+                parse_usize_array(v, "redacted_arg_indices")?
+            }
+            _ => Vec::new(),
+        };
+
         let max_effects = val
             .get("max_effects")
             .and_then(JsonValue::as_u64)
@@ -215,22 +299,51 @@ impl ReplaySlice {
             .and_then(JsonValue::as_u64)
             .or_else(|| val.get("seed").and_then(JsonValue::as_u64))
             .unwrap_or(0);
-        let steps = val
-            .get("steps")
-            .and_then(JsonValue::as_u64)
-            .map(|s| s.max(1) as usize);
-        let events = match val.get("events").and_then(JsonValue::as_array) {
-            Some(arr) => arr
+        let steps = match val.get("steps") {
+            None | Some(JsonValue::Null) => None,
+            Some(v) => {
+                let s = v
+                    .as_u64()
+                    .ok_or_else(|| "replay slice 'steps' must be a u64".to_string())?;
+                if s > MAX_REPLAY_DST_STEPS as u64 {
+                    return Err(format!(
+                        "replay slice 'steps' ({s}) exceeds maximum allowed ({MAX_REPLAY_DST_STEPS})"
+                    ));
+                }
+                Some(s.max(1) as usize)
+            }
+        };
+
+        let primary_outcome = val
+            .get("primary_outcome")
+            .filter(|v| !matches!(v, JsonValue::Null))
+            .map(RecordedStepOutcome::from_json)
+            .transpose()?;
+
+        let mut events = match val.get("events").and_then(JsonValue::as_array) {
+            Some(arr) if !arr.is_empty() => arr
                 .iter()
                 .map(ReplayEvent::from_json)
                 .collect::<Result<Vec<_>, _>>()?,
-            None => Vec::new(),
+            _ => match val.get("event").filter(|v| !matches!(v, JsonValue::Null)) {
+                Some(ev_val) => vec![ReplayEvent::from_json(ev_val)?],
+                None => Vec::new(),
+            },
         };
+        if events.len() == 1 {
+            if events[0].recorded.is_none() {
+                events[0].recorded = primary_outcome;
+            }
+            if !redacted_arg_indices.is_empty() {
+                events[0].apply_redacted_arg_indices(&redacted_arg_indices);
+            }
+        }
+
         let expected_final_state = val
             .get("expected_final_state")
             .or_else(|| val.get("recorded_final_state"))
             .and_then(JsonValue::as_array)
-            .map(parse_u64_array)
+            .map(parse_opt_u64_array)
             .transpose()?;
         let expected_replay_digest = match val
             .get("expected_replay_digest")
@@ -250,6 +363,8 @@ impl ReplaySlice {
             receipt_id,
             kernel_id,
             pre_state,
+            redacted_word_indices: redacted_words.into_iter().collect(),
+            redacted_arg_indices,
             max_effects,
             entropy_seed,
             steps,
@@ -528,6 +643,10 @@ pub struct ReplayOptions {
     pub allow_budget_mismatch: bool,
     /// Only verify SHA-256 integrity without executing a binary.
     pub verify_only: bool,
+    /// Optional substitute words (`state_word_index -> u64`) for secret-redacted `pre_state` slots.
+    pub secret_overrides: BTreeMap<usize, u64>,
+    /// Optional substitute words (`(event_index, arg_index) -> u64`) for secret-redacted event `args` slots.
+    pub arg_secret_overrides: BTreeMap<(usize, usize), u64>,
 }
 
 /// Complete report produced by `wrela obs replay <sha256>`.
@@ -739,7 +858,7 @@ pub fn replay_slice(
 
         if let Some(bid) = original_bid {
             let receipt_id = opts.receipt_override.or(slice.receipt_id);
-            let run = execute_verified_replay(
+            let run = execute_verified_replay_with_overrides(
                 slice_digest,
                 &slice,
                 bid,
@@ -750,6 +869,8 @@ pub fn replay_slice(
                 trusted_kid,
                 "original",
                 opts.allow_budget_mismatch,
+                &opts.secret_overrides,
+                &opts.arg_secret_overrides,
             )?;
             original_run = Some(run);
         }
@@ -760,7 +881,7 @@ pub fn replay_slice(
             } else {
                 "spec"
             };
-            let run = execute_verified_replay(
+            let run = execute_verified_replay_with_overrides(
                 slice_digest,
                 &slice,
                 alt.behavior_id,
@@ -771,6 +892,8 @@ pub fn replay_slice(
                 trusted_kid,
                 label,
                 opts.allow_budget_mismatch,
+                &opts.secret_overrides,
+                &opts.arg_secret_overrides,
             )?;
             if original_run.is_some() {
                 candidate_run = Some(run);
@@ -798,14 +921,29 @@ pub fn replay_slice(
 
     // DST fallback when slice stores `(seed, steps, pre_state)` without an explicit `events` array.
     let dst_report = if let Some(spec) = alt_checked.as_ref().or(primary_checked.as_ref()) {
+        let steps = slice.steps.unwrap_or(10);
+        if steps > MAX_REPLAY_DST_STEPS {
+            return Err(format!(
+                "replay slice 'steps' ({steps}) exceeds maximum allowed ({MAX_REPLAY_DST_STEPS})"
+            ));
+        }
+        let init_state = if slice.pre_state.is_some() || !slice.redacted_word_indices.is_empty() {
+            Some(resolve_replay_pre_state(
+                &slice,
+                Some(spec),
+                &opts.secret_overrides,
+            )?)
+        } else {
+            None
+        };
         let cfg = DstConfig {
             seed: if slice.entropy_seed == 0 {
                 1
             } else {
                 slice.entropy_seed
             },
-            steps: slice.steps.unwrap_or(10),
-            init_state: slice.pre_state.clone(),
+            steps,
+            init_state,
             allow_budget_mismatch: opts.allow_budget_mismatch,
             ..DstConfig::default()
         };
@@ -841,6 +979,43 @@ pub fn execute_verified_replay(
     label: &str,
     allow_budget_mismatch: bool,
 ) -> Result<ReplayRunResult, String> {
+    let empty_state_overrides = BTreeMap::new();
+    let empty_arg_overrides = BTreeMap::new();
+    execute_verified_replay_with_overrides(
+        slice_digest,
+        slice,
+        behavior_id,
+        receipt_id,
+        checked_override,
+        repo_root,
+        cas,
+        kernel_id,
+        label,
+        allow_budget_mismatch,
+        &empty_state_overrides,
+        &empty_arg_overrides,
+    )
+}
+
+/// Executes every event in `slice` deterministically against the cryptographically verified
+/// RV64IM binary for `behavior_id` in `.cas/`, applying optional caller-supplied substitute
+/// words for any secret-redacted `pre_state` or event `args` slots (failing closed if any
+/// redacted slot lacks an override).
+#[allow(clippy::too_many_arguments)]
+pub fn execute_verified_replay_with_overrides(
+    slice_digest: Digest,
+    slice: &ReplaySlice,
+    behavior_id: BehaviorId,
+    receipt_id: Option<Digest>,
+    checked_override: Option<&CheckedSpec>,
+    repo_root: &Path,
+    cas: &CasStore,
+    kernel_id: KernelId,
+    label: &str,
+    allow_budget_mismatch: bool,
+    secret_overrides: &BTreeMap<usize, u64>,
+    arg_secret_overrides: &BTreeMap<(usize, usize), u64>,
+) -> Result<ReplayRunResult, String> {
     let verified = cas
         .resolve_verified_app_binary(behavior_id, receipt_id, kernel_id)
         .map_err(|e| format!("failed to load verified binary {behavior_id} for replay: {e}"))?;
@@ -862,7 +1037,7 @@ pub fn execute_verified_replay(
     }
 
     // Attempt to recover checked spec from CAS `spec_digest` when caller did not pass `--spec`,
-    // enabling automatic handler-name resolution and exact `max_effects`/`state_word_count`.
+    // enabling automatic handler-name resolution, domain validation, and exact `max_effects`.
     let recovered_spec = if checked_override.is_none() {
         try_load_spec_from_cas(cas, verified.receipt.body.spec_digest, repo_root)
     } else {
@@ -870,27 +1045,13 @@ pub fn execute_verified_replay(
     };
     let effective_spec = checked_override.or(recovered_spec.as_ref());
 
-    let pre_state = match (&slice.pre_state, effective_spec) {
-        (Some(st), Some(spec)) => {
-            let expected = spec.lowered.state_word_count();
-            if st.len() != expected {
-                return Err(format!(
-                    "replay slice pre_state length ({}) does not match spec '{}' state_word_count ({expected})",
-                    st.len(),
-                    spec.name()
-                ));
-            }
-            st.clone()
-        }
-        (Some(st), None) => st.clone(),
-        (None, Some(spec)) => default_init_state(spec.state_fields()),
-        (None, None) => {
-            return Err(
-                "replay slice with events requires 'pre_state' (or a spec to derive initial state)"
-                    .to_string(),
-            );
-        }
-    };
+    let pre_state = resolve_replay_pre_state(slice, effective_spec, secret_overrides)?;
+
+    // Resolve all event args up front so redacted arg slots fail closed before any execution.
+    let mut resolved_event_args: Vec<[u64; 3]> = Vec::with_capacity(slice.events.len());
+    for (idx, ev) in slice.events.iter().enumerate() {
+        resolved_event_args.push(resolve_replay_event_args(idx, ev, arg_secret_overrides)?);
+    }
 
     let out_words = pre_state.len();
     let max_effects = effective_spec
@@ -919,6 +1080,7 @@ pub fn execute_verified_replay(
 
     for (idx, ev) in slice.events.iter().enumerate() {
         let cmd = ev.resolve_cmd(effective_spec)?;
+        let args = resolved_event_args[idx];
         let step_pre = state.clone();
 
         let VerifiedRunOutput::Machine(out) = run_verified_binary(
@@ -926,7 +1088,7 @@ pub fn execute_verified_replay(
             &step_pre,
             ElfMode::Machine {
                 cmd,
-                args: ev.args,
+                args,
                 out_words,
                 max_effects,
             },
@@ -966,7 +1128,7 @@ pub fn execute_verified_replay(
             let state_ok = rec
                 .post_state
                 .as_ref()
-                .is_none_or(|exp| exp == &out.post_state);
+                .is_none_or(|exp| opt_state_matches(exp, &out.post_state));
             let eff_ok = rec.effects.as_ref().is_none_or(|exp| exp == &out.effects);
             let ok = status_ok && reply_ok && state_ok && eff_ok;
             if !ok {
@@ -977,7 +1139,7 @@ pub fn execute_verified_replay(
 
         hasher.update(&(idx as u64).to_le_bytes());
         hasher.update(&cmd.to_le_bytes());
-        for a in ev.args {
+        for a in args {
             hasher.update(&a.to_le_bytes());
         }
         hasher.update(&out.status.to_le_bytes());
@@ -996,7 +1158,7 @@ pub fn execute_verified_replay(
         steps_out.push(ReplayStepResult {
             index: idx,
             cmd,
-            args: ev.args,
+            args,
             status: out.status,
             reply: out.reply,
             pre_state: step_pre,
@@ -1013,7 +1175,7 @@ pub fn execute_verified_replay(
 
     if let Some(ref exp_final) = slice.expected_final_state {
         any_recorded = true;
-        if exp_final != &state {
+        if !opt_state_matches(exp_final, &state) {
             all_recorded_matched = false;
         }
     }
@@ -1142,21 +1304,183 @@ fn try_load_spec_from_cas(
     check_bytes(&spec_bytes, &defaults_bytes).ok()
 }
 
-fn parse_u64_array(arr: &[JsonValue]) -> Result<Vec<u64>, String> {
+fn resolve_replay_pre_state(
+    slice: &ReplaySlice,
+    effective_spec: Option<&CheckedSpec>,
+    secret_overrides: &BTreeMap<usize, u64>,
+) -> Result<Vec<u64>, String> {
+    let resolved = match (&slice.pre_state, effective_spec) {
+        (Some(raw), spec_opt) => {
+            if let Some(spec) = spec_opt {
+                let expected = spec.lowered.state_word_count();
+                if raw.len() != expected {
+                    return Err(format!(
+                        "replay slice pre_state length ({}) does not match spec '{}' state_word_count ({expected})",
+                        raw.len(),
+                        spec.name()
+                    ));
+                }
+            }
+            let mut missing = Vec::new();
+            let mut out = Vec::with_capacity(raw.len());
+            for (idx, slot) in raw.iter().enumerate() {
+                let is_redacted = slot.is_none() || slice.redacted_word_indices.contains(&idx);
+                if is_redacted {
+                    if let Some(&sub) = secret_overrides.get(&idx) {
+                        out.push(sub);
+                    } else {
+                        missing.push(idx);
+                    }
+                } else {
+                    out.push(slot.unwrap_or(0));
+                }
+            }
+            for &idx in &slice.redacted_word_indices {
+                if idx >= raw.len() && !missing.contains(&idx) {
+                    missing.push(idx);
+                }
+            }
+            if !missing.is_empty() {
+                missing.sort_unstable();
+                missing.dedup();
+                return Err(format!(
+                    "cannot execute replay: slice contains secret-redacted pre_state word index(es) {missing:?}; supply substitute words via --secret-override <idx=u64> (or ReplayOptions::secret_overrides), or pass --verify-only to verify SHA-256 integrity without executing"
+                ));
+            }
+            out
+        }
+        (None, Some(spec)) => {
+            let mut st = default_init_state(spec.state_fields());
+            if !slice.redacted_word_indices.is_empty() {
+                let mut missing = Vec::new();
+                for &idx in &slice.redacted_word_indices {
+                    if let Some(&sub) = secret_overrides.get(&idx)
+                        && idx < st.len()
+                    {
+                        st[idx] = sub;
+                    } else {
+                        missing.push(idx);
+                    }
+                }
+                if !missing.is_empty() {
+                    missing.sort_unstable();
+                    missing.dedup();
+                    return Err(format!(
+                        "cannot execute replay: slice declares secret-redacted pre_state word index(es) {missing:?}; supply substitute words via --secret-override <idx=u64> (or ReplayOptions::secret_overrides), or pass --verify-only to verify SHA-256 integrity without executing"
+                    ));
+                }
+            }
+            st
+        }
+        (None, None) => {
+            return Err(
+                "replay slice with events requires 'pre_state' (or a spec to derive initial state)"
+                    .to_string(),
+            );
+        }
+    };
+
+    if let Some(spec) = effective_spec {
+        validate_state_domain(&spec.lowered, &resolved).map_err(|e| {
+            format!(
+                "replay slice pre_state failed domain validation for '{}': {e}",
+                spec.name()
+            )
+        })?;
+    }
+    Ok(resolved)
+}
+
+fn resolve_replay_event_args(
+    event_idx: usize,
+    ev: &ReplayEvent,
+    arg_secret_overrides: &BTreeMap<(usize, usize), u64>,
+) -> Result<[u64; 3], String> {
+    let mut out = [0u64; 3];
+    let mut missing = Vec::new();
+    for (arg_idx, slot) in ev.args.iter().enumerate() {
+        let is_redacted = slot.is_none() || ev.redacted_arg_indices.contains(&arg_idx);
+        if is_redacted {
+            if let Some(&sub) = arg_secret_overrides.get(&(event_idx, arg_idx)) {
+                out[arg_idx] = sub;
+            } else {
+                missing.push(arg_idx);
+            }
+        } else {
+            out[arg_idx] = slot.unwrap_or(0);
+        }
+    }
+    for &arg_idx in &ev.redacted_arg_indices {
+        if arg_idx >= 3 && !missing.contains(&arg_idx) {
+            missing.push(arg_idx);
+        }
+    }
+    if !missing.is_empty() {
+        missing.sort_unstable();
+        missing.dedup();
+        return Err(format!(
+            "cannot execute replay: event #{event_idx} contains secret-redacted arg index(es) {missing:?}; supply substitute values via --secret-override arg:{event_idx}:<arg_idx>=<u64> (or ReplayOptions::arg_secret_overrides), or pass --verify-only to verify SHA-256 integrity without executing"
+        ));
+    }
+    Ok(out)
+}
+
+fn opt_state_matches(expected: &[Option<u64>], actual: &[u64]) -> bool {
+    expected.len() == actual.len()
+        && expected
+            .iter()
+            .zip(actual)
+            .all(|(exp, act)| exp.is_none_or(|v| v == *act))
+}
+
+fn parse_opt_u64_value(val: &JsonValue, ctx: &str) -> Result<Option<u64>, String> {
+    if let Some(n) = val.as_u64() {
+        return Ok(Some(n));
+    }
+    if let Some(s) = val.as_str()
+        && is_redacted_marker(s)
+    {
+        return Ok(None);
+    }
+    Err(format!(
+        "{ctx} must be u64 or a redaction marker ([REDACTED] / [REDACTED_SECRET])"
+    ))
+}
+
+fn parse_opt_u64_array(arr: &[JsonValue]) -> Result<Vec<Option<u64>>, String> {
     arr.iter()
-        .map(|v| {
-            v.as_u64()
-                .ok_or_else(|| "state array entries must be u64".to_string())
-        })
+        .enumerate()
+        .map(|(i, v)| parse_opt_u64_value(v, &format!("state array entry [{i}]")))
         .collect()
 }
 
+fn parse_usize_array(val: &JsonValue, field: &str) -> Result<Vec<usize>, String> {
+    let arr = val
+        .as_array()
+        .ok_or_else(|| format!("replay slice '{field}' must be an array of indices"))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for (i, item) in arr.iter().enumerate() {
+        let n = item
+            .as_u64()
+            .ok_or_else(|| format!("replay slice '{field}[{i}]' must be a non-negative integer"))?;
+        let idx = usize::try_from(n)
+            .map_err(|_| format!("replay slice '{field}[{i}]' ({n}) exceeds usize::MAX"))?;
+        out.push(idx);
+    }
+    Ok(out)
+}
+
 fn parse_effect_record(val: &JsonValue) -> Result<EffectRecord, String> {
-    let tag = val
+    // Prefer `wrela-serve`'s exact `CapturedEffect.raw` object when present.
+    let src = val
+        .get("raw")
+        .filter(|r| r.as_object().is_some())
+        .unwrap_or(val);
+    let tag = src
         .get("tag")
         .and_then(JsonValue::as_u64)
         .ok_or_else(|| "effect record missing u64 'tag'".to_string())?;
-    let (arg0, arg1, arg2) = if let Some(arr) = val.get("args").and_then(JsonValue::as_array) {
+    let (arg0, arg1, arg2) = if let Some(arr) = src.get("args").and_then(JsonValue::as_array) {
         (
             arr.first().and_then(JsonValue::as_u64).unwrap_or(0),
             arr.get(1).and_then(JsonValue::as_u64).unwrap_or(0),
@@ -1164,9 +1488,9 @@ fn parse_effect_record(val: &JsonValue) -> Result<EffectRecord, String> {
         )
     } else {
         (
-            val.get("arg0").and_then(JsonValue::as_u64).unwrap_or(0),
-            val.get("arg1").and_then(JsonValue::as_u64).unwrap_or(0),
-            val.get("arg2").and_then(JsonValue::as_u64).unwrap_or(0),
+            src.get("arg0").and_then(JsonValue::as_u64).unwrap_or(0),
+            src.get("arg1").and_then(JsonValue::as_u64).unwrap_or(0),
+            src.get("arg2").and_then(JsonValue::as_u64).unwrap_or(0),
         )
     };
     Ok(EffectRecord {
