@@ -1,0 +1,680 @@
+use std::fmt;
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use wrela_spec::MAX_PROGRAM_WORDS;
+
+/// Flat-memory RV64IM ABI constants matching `wrela/GRAMMAR.md`.
+pub const ELF_RW_VADDR: u64 = 0x3fff_f000;
+pub const ELF_RW_SIZE: u64 = 0x0001_1000;
+pub const RAM_BASE: u64 = 0x4000_0000;
+pub const IN_BASE: u64 = 0x4000_0000;
+pub const OUT_BASE: u64 = 0x4000_4000;
+pub const SCRATCH_BASE: u64 = 0x4000_8000;
+pub const INIT_SP: u64 = 0x4000_fff0;
+pub const RAM_END: u64 = 0x4001_0000;
+
+pub const CODE_BASE: u64 = 0x8000_0000;
+pub const START_ADDR: u64 = 0x8000_0ff0;
+pub const HALT_ADDR: u64 = 0x8000_1000;
+pub const BOOTSTRAP_ADDR: u64 = 0x8000_10f0;
+pub const CODE_SEG_SIZE: u64 = 0x0000_2000;
+
+pub const MAX_INPUT_WORDS: usize = 1024;
+pub const MAX_OUTPUT_WORDS: usize = 1024;
+
+// Offsets inside the RW ELF header page [0x3ffff000, 0x40000000), strictly below RAM_BASE.
+// Addressed from t0 = 0x40000000 using signed 12-bit offsets [-0x800, -0x6f8].
+const INIT_TABLE_FILE_OFF: usize = 0x0800; // vaddr 0x3ffff800 == RAM_BASE - 0x800
+const INIT_RA_OFF: i32 = -0x800;
+const INIT_SP_OFF: i32 = -0x7f8;
+const INIT_A0_OFF: i32 = -0x7f0;
+const INIT_A1_OFF: i32 = -0x7e8;
+const INIT_A2_OFF: i32 = -0x7e0;
+const INIT_A3_OFF: i32 = -0x7d8;
+const INIT_A4_OFF: i32 = -0x7d0;
+const INIT_A5_OFF: i32 = -0x7c8;
+const INIT_A6_OFF: i32 = -0x7c0;
+const INIT_OUT_BYTES_OFF: i32 = -0x7b8;
+const RET_SAVE_A0_OFF: i32 = -0x700; // vaddr 0x3ffff900
+const RET_SAVE_A1_OFF: i32 = -0x6f8; // vaddr 0x3ffff908
+
+const DEFAULT_QEMU_TIMEOUT: Duration = Duration::from_secs(10);
+
+static TMP_ELF_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Execution ABI mode for wrapping raw verified RV64IM words in a static ELF64 image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElfMode {
+    Pure {
+        extra_arg: u64,
+    },
+    Machine {
+        cmd: u64,
+        args: [u64; 3],
+        out_words: usize,
+    },
+}
+
+/// Decoded output returned by executing a stateful machine binary on `qemu-riscv64`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachineRunOutput {
+    pub status: u64,
+    pub reply: u64,
+    pub post_state: Vec<u64>,
+}
+
+/// Error returned when validating raw RV64IM binaries, building ELF64 images, or running QEMU.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ElfError {
+    InvalidBinary { message: String },
+    InvalidInput { message: String },
+    Io { path: Option<PathBuf>, message: String },
+    QemuFailed { exit_code: Option<i32>, stderr: String },
+    QemuTimeout { timeout_ms: u64 },
+    BadOutputLength { expected: usize, actual: usize },
+}
+
+impl fmt::Display for ElfError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidBinary { message } => write!(f, "invalid RV64IM binary: {message}"),
+            Self::InvalidInput { message } => write!(f, "invalid ABI input: {message}"),
+            Self::Io {
+                path: Some(p),
+                message,
+            } => write!(f, "I/O error at {}: {message}", p.display()),
+            Self::Io {
+                path: None,
+                message,
+            } => write!(f, "I/O error: {message}"),
+            Self::QemuFailed { exit_code, stderr } => write!(
+                f,
+                "qemu-riscv64 exited unsuccessfully (code={exit_code:?}): {stderr}"
+            ),
+            Self::QemuTimeout { timeout_ms } => {
+                write!(f, "qemu-riscv64 timed out after {timeout_ms} ms")
+            }
+            Self::BadOutputLength { expected, actual } => write!(
+                f,
+                "qemu-riscv64 output length mismatch: expected {expected} bytes, got {actual}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ElfError {}
+
+/// Parses raw little-endian 32-bit RV64IM instruction words from bytes at a boundary.
+pub fn decode_program_bytes(bytes: &[u8]) -> Result<Vec<u32>, ElfError> {
+    if bytes.is_empty() {
+        return Err(ElfError::InvalidBinary {
+            message: "program binary is empty".to_string(),
+        });
+    }
+    if !bytes.len().is_multiple_of(4) {
+        return Err(ElfError::InvalidBinary {
+            message: format!(
+                "program binary length ({} bytes) is not a multiple of 4",
+                bytes.len()
+            ),
+        });
+    }
+    let word_count = bytes.len() / 4;
+    if word_count > MAX_PROGRAM_WORDS {
+        return Err(ElfError::InvalidBinary {
+            message: format!(
+                "program length ({word_count} words) exceeds ABI limit ({MAX_PROGRAM_WORDS} words)"
+            ),
+        });
+    }
+    let (chunks, rem) = bytes.as_chunks::<4>();
+    debug_assert!(rem.is_empty());
+    let mut words = Vec::with_capacity(word_count);
+    for &chunk in chunks {
+        words.push(u32::from_le_bytes(chunk));
+    }
+    Ok(words)
+}
+
+/// Reads and validates a raw RV64IM binary file (`prog.bin`).
+pub fn read_program_file(path: &Path) -> Result<(Vec<u8>, Vec<u32>), ElfError> {
+    let bytes = fs::read(path).map_err(|e| ElfError::Io {
+        path: Some(path.to_path_buf()),
+        message: e.to_string(),
+    })?;
+    let words = decode_program_bytes(&bytes)?;
+    Ok((bytes, words))
+}
+
+#[cfg(test)]
+/// Encodes validated RV64IM instruction words back into canonical little-endian bytes.
+pub fn encode_program_bytes(words: &[u32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(words.len() * 4);
+    for &w in words {
+        out.extend_from_slice(&w.to_le_bytes());
+    }
+    out
+}
+
+// Fixed RV64I trampoline word helpers — used ONLY for the tiny static ELF64 bootstrap
+// and Linux SYS_write / SYS_exit halt trampoline, NEVER to re-encode candidate programs.
+const fn stub_lui(rd: u32, imm20: u32) -> u32 {
+    ((imm20 & 0x000f_ffff) << 12) | ((rd & 0x1f) << 7) | 0x37
+}
+
+const fn stub_addi(rd: u32, rs1: u32, imm12: i32) -> u32 {
+    (((imm12 as u32) & 0x0fff) << 20) | ((rs1 & 0x1f) << 15) | ((rd & 0x1f) << 7) | 0x13
+}
+
+const fn stub_ld(rd: u32, rs1: u32, imm12: i32) -> u32 {
+    (((imm12 as u32) & 0x0fff) << 20)
+        | ((rs1 & 0x1f) << 15)
+        | (0x3 << 12)
+        | ((rd & 0x1f) << 7)
+        | 0x03
+}
+
+const fn stub_sd(rs1: u32, rs2: u32, imm12: i32) -> u32 {
+    let u = (imm12 as u32) & 0x0fff;
+    ((u >> 5) << 25)
+        | ((rs2 & 0x1f) << 20)
+        | ((rs1 & 0x1f) << 15)
+        | (0x3 << 12)
+        | ((u & 0x1f) << 7)
+        | 0x23
+}
+
+const fn stub_jal(rd: u32, imm21: i32) -> u32 {
+    let u = (imm21 as u32) & 0x001f_ffff;
+    let b20 = (u >> 20) & 0x1;
+    let b10_1 = (u >> 1) & 0x3ff;
+    let b11 = (u >> 11) & 0x1;
+    let b19_12 = (u >> 12) & 0xff;
+    (b20 << 31) | (b10_1 << 21) | (b11 << 20) | (b19_12 << 12) | ((rd & 0x1f) << 7) | 0x6f
+}
+
+const STUB_ECALL: u32 = 0x0000_0073;
+
+fn put_u16(buf: &mut [u8], off: usize, v: u16) {
+    buf[off..off + 2].copy_from_slice(&v.to_le_bytes());
+}
+
+fn put_u32(buf: &mut [u8], off: usize, v: u32) {
+    buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+fn put_u64(buf: &mut [u8], off: usize, v: u64) {
+    buf[off..off + 8].copy_from_slice(&v.to_le_bytes());
+}
+
+/// Builds a minimal static RV64IM ELF64 executable matching the exact Wrela flat-memory ABI.
+///
+/// Memory layout:
+/// - `PT_LOAD` 0 (RW, offset `0x0000`, vaddr `0x3ffff000`, size `0x11000`):
+///   ELF64 header + 2 phdrs (`0x3ffff000..0x40000000`), `IN_BASE` (`0x40000000..0x40004000`),
+///   `OUT_BASE` (`0x40004000..0x40008000`), `SCRATCH_BASE` (`0x40008000..0x40010000`).
+/// - `PT_LOAD` 1 (RX, offset `0x11000`, vaddr `0x80000000`, size `0x2000`):
+///   candidate RV64IM words verbatim at `CODE_BASE` (`0x80000000..0x80000ff0`),
+///   `_start` (`0x80000ff0`), `HALT_ADDR` (`0x80001000`), bootstrap stub (`0x800010f0`).
+pub fn build_static_elf64(
+    words: &[u32],
+    input_words: &[u64],
+    mode: ElfMode,
+) -> Result<Vec<u8>, ElfError> {
+    if words.is_empty() || words.len() > MAX_PROGRAM_WORDS {
+        return Err(ElfError::InvalidBinary {
+            message: format!(
+                "candidate word count {} outside valid ABI range 1..={MAX_PROGRAM_WORDS}",
+                words.len()
+            ),
+        });
+    }
+    if input_words.len() > MAX_INPUT_WORDS {
+        return Err(ElfError::InvalidInput {
+            message: format!(
+                "input word count {} exceeds MAX_LEN ({MAX_INPUT_WORDS})",
+                input_words.len()
+            ),
+        });
+    }
+    if let ElfMode::Machine { out_words, .. } = mode
+        && out_words > MAX_OUTPUT_WORDS
+    {
+        return Err(ElfError::InvalidInput {
+            message: format!(
+                "output word count {out_words} exceeds MAX_OUTPUT_WORDS ({MAX_OUTPUT_WORDS})"
+            ),
+        });
+    }
+
+    const {
+        assert!(RAM_END - ELF_RW_VADDR == ELF_RW_SIZE);
+        assert!(INIT_SP >= SCRATCH_BASE && INIT_SP < RAM_END);
+    }
+
+    let rw_len = ELF_RW_SIZE as usize;
+    let rx_len = CODE_SEG_SIZE as usize;
+    let mut image = vec![0u8; rw_len + rx_len];
+
+    // -----------------------------------------------------------------------
+    // ELF64 header (64 bytes at offset 0x0000, vaddr 0x3ffff000)
+    // -----------------------------------------------------------------------
+    image[0..4].copy_from_slice(b"\x7fELF");
+    image[4] = 2; // ELFCLASS64
+    image[5] = 1; // ELFDATA2LSB
+    image[6] = 1; // EV_CURRENT
+    image[7] = 0; // ELFOSABI_NONE
+    put_u16(&mut image, 16, 2); // e_type = ET_EXEC
+    put_u16(&mut image, 18, 243); // e_machine = EM_RISCV
+    put_u32(&mut image, 20, 1); // e_version = EV_CURRENT
+    put_u64(&mut image, 24, START_ADDR); // e_entry = 0x80000ff0
+    put_u64(&mut image, 32, 64); // e_phoff = 64
+    put_u64(&mut image, 40, 0); // e_shoff = 0
+    put_u32(&mut image, 48, 0); // e_flags = 0
+    put_u16(&mut image, 52, 64); // e_ehsize = 64
+    put_u16(&mut image, 54, 56); // e_phentsize = 56
+    put_u16(&mut image, 56, 2); // e_phnum = 2
+    put_u16(&mut image, 58, 0); // e_shentsize = 0
+    put_u16(&mut image, 60, 0); // e_shnum = 0
+    put_u16(&mut image, 62, 0); // e_shstrndx = 0
+
+    // Program header 0: PT_LOAD RW [0x3ffff000, 0x40010000) at file offset 0x0000
+    write_phdr(&mut image, 64, 6, 0, ELF_RW_VADDR, ELF_RW_SIZE);
+    // Program header 1: PT_LOAD RX [0x80000000, 0x80002000) at file offset 0x11000
+    write_phdr(&mut image, 64 + 56, 5, ELF_RW_SIZE, CODE_BASE, CODE_SEG_SIZE);
+
+    // -----------------------------------------------------------------------
+    // Initial ABI register table at 0x3ffff800 (file offset 0x0800)
+    // -----------------------------------------------------------------------
+    let (a2, a3, a4, a5, a6, out_bytes) = match mode {
+        ElfMode::Pure { extra_arg } => (extra_arg, 0, 0, 0, 0, 0u64),
+        ElfMode::Machine {
+            cmd,
+            args,
+            out_words,
+        } => (
+            cmd,
+            args[0],
+            args[1],
+            args[2],
+            OUT_BASE,
+            (out_words as u64) * 8,
+        ),
+    };
+    let init_regs: [u64; 10] = [
+        HALT_ADDR,               // x1 (ra)
+        INIT_SP,                 // x2 (sp)
+        IN_BASE,                 // x10 (a0)
+        input_words.len() as u64, // x11 (a1)
+        a2,                      // x12 (a2)
+        a3,                      // x13 (a3)
+        a4,                      // x14 (a4)
+        a5,                      // x15 (a5)
+        a6,                      // x16 (a6)
+        out_bytes,               // OUT_BASE byte count for machine halt dump
+    ];
+    for (idx, &val) in init_regs.iter().enumerate() {
+        put_u64(&mut image, INIT_TABLE_FILE_OFF + idx * 8, val);
+    }
+
+    // -----------------------------------------------------------------------
+    // Input U64 words at IN_BASE = 0x40000000 (file offset 0x1000)
+    // -----------------------------------------------------------------------
+    let in_file_off = (IN_BASE - ELF_RW_VADDR) as usize;
+    for (idx, &val) in input_words.iter().enumerate() {
+        put_u64(&mut image, in_file_off + idx * 8, val);
+    }
+
+    // -----------------------------------------------------------------------
+    // Candidate raw RV64IM words verbatim at CODE_BASE = 0x80000000 (file offset 0x11000)
+    // -----------------------------------------------------------------------
+    let code_file_off = rw_len;
+    for (idx, &w) in words.iter().enumerate() {
+        put_u32(&mut image, code_file_off + idx * 4, w);
+    }
+
+    // -----------------------------------------------------------------------
+    // _start at START_ADDR = 0x80000ff0: JAL x0, BOOTSTRAP_ADDR - START_ADDR (+0x100)
+    // -----------------------------------------------------------------------
+    let start_file_off = code_file_off + (START_ADDR - CODE_BASE) as usize;
+    let jump_to_bootstrap = (BOOTSTRAP_ADDR as i64 - START_ADDR as i64) as i32;
+    put_u32(&mut image, start_file_off, stub_jal(0, jump_to_bootstrap));
+
+    // -----------------------------------------------------------------------
+    // Halt & stdout result trampoline at HALT_ADDR = 0x80001000
+    // -----------------------------------------------------------------------
+    let mut halt_stub = Vec::with_capacity(20);
+    // t0 (x5) = 0x40000000 (RAM_BASE); save a0 (x10) and a1 (x11) at 0x3ffff900..0x3ffff910.
+    halt_stub.push(stub_lui(5, (RAM_BASE >> 12) as u32));
+    halt_stub.push(stub_sd(5, 10, RET_SAVE_A0_OFF));
+    halt_stub.push(stub_sd(5, 11, RET_SAVE_A1_OFF));
+
+    match mode {
+        ElfMode::Pure { .. } => {
+            // SYS_write(fd=1, buf=0x3ffff900, len=8)
+            halt_stub.push(stub_addi(10, 0, 1));
+            halt_stub.push(stub_addi(11, 5, RET_SAVE_A0_OFF));
+            halt_stub.push(stub_addi(12, 0, 8));
+            halt_stub.push(stub_addi(17, 0, 64));
+            halt_stub.push(STUB_ECALL);
+        }
+        ElfMode::Machine { out_words, .. } => {
+            // SYS_write(fd=1, buf=0x3ffff900, len=16) -> [a0, a1]
+            halt_stub.push(stub_addi(10, 0, 1));
+            halt_stub.push(stub_addi(11, 5, RET_SAVE_A0_OFF));
+            halt_stub.push(stub_addi(12, 0, 16));
+            halt_stub.push(stub_addi(17, 0, 64));
+            halt_stub.push(STUB_ECALL);
+
+            if out_words > 0 {
+                // Reload t0 = 0x40000000 defensively, then SYS_write(1, OUT_BASE, out_bytes)
+                halt_stub.push(stub_lui(5, (RAM_BASE >> 12) as u32));
+                halt_stub.push(stub_addi(10, 0, 1));
+                halt_stub.push(stub_lui(11, (OUT_BASE >> 12) as u32));
+                halt_stub.push(stub_ld(12, 5, INIT_OUT_BYTES_OFF));
+                halt_stub.push(stub_addi(17, 0, 64));
+                halt_stub.push(STUB_ECALL);
+            }
+        }
+    }
+    // SYS_exit(0)
+    halt_stub.push(stub_addi(10, 0, 0));
+    halt_stub.push(stub_addi(17, 0, 93));
+    halt_stub.push(STUB_ECALL);
+
+    let max_halt_words = ((BOOTSTRAP_ADDR - HALT_ADDR) / 4) as usize;
+    debug_assert!(halt_stub.len() <= max_halt_words);
+    let halt_file_off = code_file_off + (HALT_ADDR - CODE_BASE) as usize;
+    for (idx, &w) in halt_stub.iter().enumerate() {
+        put_u32(&mut image, halt_file_off + idx * 4, w);
+    }
+
+    // -----------------------------------------------------------------------
+    // Bootstrap stub at BOOTSTRAP_ADDR = 0x800010f0
+    // Clears all non-ABI GPRs, loads ra/sp/a0..a6 from 0x3ffff800, jumps to CODE_BASE.
+    // -----------------------------------------------------------------------
+    let mut boot_stub = Vec::with_capacity(40);
+    for reg in 3u32..=9u32 {
+        boot_stub.push(stub_addi(reg, 0, 0));
+    }
+    for reg in 17u32..=31u32 {
+        boot_stub.push(stub_addi(reg, 0, 0));
+    }
+    boot_stub.push(stub_lui(5, (RAM_BASE >> 12) as u32));
+    boot_stub.push(stub_ld(1, 5, INIT_RA_OFF));
+    boot_stub.push(stub_ld(2, 5, INIT_SP_OFF));
+    boot_stub.push(stub_ld(10, 5, INIT_A0_OFF));
+    boot_stub.push(stub_ld(11, 5, INIT_A1_OFF));
+    boot_stub.push(stub_ld(12, 5, INIT_A2_OFF));
+    boot_stub.push(stub_ld(13, 5, INIT_A3_OFF));
+    boot_stub.push(stub_ld(14, 5, INIT_A4_OFF));
+    boot_stub.push(stub_ld(15, 5, INIT_A5_OFF));
+    boot_stub.push(stub_ld(16, 5, INIT_A6_OFF));
+    boot_stub.push(stub_addi(5, 0, 0)); // clear t0 so every non-ABI register is 0
+
+    let cur_pc = BOOTSTRAP_ADDR + (boot_stub.len() as u64) * 4;
+    let back_offset = (CODE_BASE as i64 - cur_pc as i64) as i32;
+    boot_stub.push(stub_jal(0, back_offset));
+
+    let boot_file_off = code_file_off + (BOOTSTRAP_ADDR - CODE_BASE) as usize;
+    for (idx, &w) in boot_stub.iter().enumerate() {
+        put_u32(&mut image, boot_file_off + idx * 4, w);
+    }
+
+    Ok(image)
+}
+
+fn write_phdr(buf: &mut [u8], off: usize, p_flags: u32, p_offset: u64, p_vaddr: u64, p_size: u64) {
+    put_u32(buf, off, 1); // p_type = PT_LOAD
+    put_u32(buf, off + 4, p_flags);
+    put_u64(buf, off + 8, p_offset);
+    put_u64(buf, off + 16, p_vaddr);
+    put_u64(buf, off + 24, p_vaddr); // p_paddr
+    put_u64(buf, off + 32, p_size); // p_filesz
+    put_u64(buf, off + 40, p_size); // p_memsz
+    put_u64(buf, off + 48, 0x1000); // p_align
+}
+
+fn exec_elf_qemu(elf_bytes: &[u8], timeout: Duration) -> Result<Vec<u8>, ElfError> {
+    let seq = TMP_ELF_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = std::env::temp_dir().join(format!(
+        "wrela_run_{}_{}.elf",
+        std::process::id(),
+        seq
+    ));
+
+    let write_res = (|| -> Result<(), ElfError> {
+        fs::write(&tmp_path, elf_bytes).map_err(|e| ElfError::Io {
+            path: Some(tmp_path.clone()),
+            message: e.to_string(),
+        })?;
+        let mut perms = fs::metadata(&tmp_path)
+            .map_err(|e| ElfError::Io {
+                path: Some(tmp_path.clone()),
+                message: e.to_string(),
+            })?
+            .permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&tmp_path, perms).map_err(|e| ElfError::Io {
+            path: Some(tmp_path.clone()),
+            message: e.to_string(),
+        })?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    let result = run_command_with_timeout("qemu-riscv64", &[tmp_path.as_os_str()], timeout);
+    let _ = fs::remove_file(&tmp_path);
+    result
+}
+
+fn run_command_with_timeout(
+    program: &str,
+    args: &[&std::ffi::OsStr],
+    timeout: Duration,
+) -> Result<Vec<u8>, ElfError> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| ElfError::Io {
+            path: None,
+            message: format!("failed to spawn '{program}': {e}"),
+        })?;
+
+    let mut stdout_pipe = child.stdout.take().ok_or_else(|| ElfError::Io {
+        path: None,
+        message: "missing child stdout pipe".to_string(),
+    })?;
+    let mut stderr_pipe = child.stderr.take().ok_or_else(|| ElfError::Io {
+        path: None,
+        message: "missing child stderr pipe".to_string(),
+    })?;
+
+    let out_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let err_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr_pipe.read_to_end(&mut buf);
+        buf
+    });
+
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
+                    return Err(ElfError::QemuTimeout {
+                        timeout_ms: timeout.as_millis() as u64,
+                    });
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = out_handle.join();
+                let _ = err_handle.join();
+                return Err(ElfError::Io {
+                    path: None,
+                    message: format!("error waiting on '{program}': {e}"),
+                });
+            }
+        }
+    };
+
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+
+    if !status.success() {
+        return Err(ElfError::QemuFailed {
+            exit_code: status.code(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        });
+    }
+
+    Ok(stdout)
+}
+
+/// Executes raw RV64IM words in `Pure` mode on `qemu-riscv64`, returning `x10` (`a0`).
+pub fn run_pure_qemu(words: &[u32], xs: &[u64], extra_arg: u64) -> Result<u64, ElfError> {
+    let elf = build_static_elf64(words, xs, ElfMode::Pure { extra_arg })?;
+    let stdout = exec_elf_qemu(&elf, DEFAULT_QEMU_TIMEOUT)?;
+    if stdout.len() != 8 {
+        return Err(ElfError::BadOutputLength {
+            expected: 8,
+            actual: stdout.len(),
+        });
+    }
+    Ok(u64::from_le_bytes(stdout[..8].try_into().unwrap()))
+}
+
+/// Executes raw RV64IM words in `Machine` mode on `qemu-riscv64`, returning
+/// `(a0 = status, a1 = reply, OUT_BASE[0..out_words])`.
+pub fn run_machine_qemu(
+    words: &[u32],
+    state_words: &[u64],
+    cmd: u64,
+    args: [u64; 3],
+    out_words: usize,
+) -> Result<MachineRunOutput, ElfError> {
+    let elf = build_static_elf64(
+        words,
+        state_words,
+        ElfMode::Machine {
+            cmd,
+            args,
+            out_words,
+        },
+    )?;
+    let stdout = exec_elf_qemu(&elf, DEFAULT_QEMU_TIMEOUT)?;
+    let expected = 8 * (2 + out_words);
+    if stdout.len() != expected {
+        return Err(ElfError::BadOutputLength {
+            expected,
+            actual: stdout.len(),
+        });
+    }
+    let status = u64::from_le_bytes(stdout[0..8].try_into().unwrap());
+    let reply = u64::from_le_bytes(stdout[8..16].try_into().unwrap());
+    let mut post_state = Vec::with_capacity(out_words);
+    for idx in 0..out_words {
+        let base = 16 + idx * 8;
+        post_state.push(u64::from_le_bytes(stdout[base..base + 8].try_into().unwrap()));
+    }
+    Ok(MachineRunOutput {
+        status,
+        reply,
+        post_state,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RET: u32 = 0x0000_8067; // jalr x0, ra, 0
+
+    #[test]
+    fn qemu_pure_mode_reads_in_base_len_and_extra_arg() {
+        // Computes: a0 = IN_BASE[0] + IN_BASE[1] + a1 (len) + a2 (extra_arg)
+        //   ld  t0, 0(a0)      -> 0x00053283
+        //   ld  t1, 8(a0)      -> 0x00853303
+        //   add t0, t0, t1     -> 0x006282b3
+        //   add t0, t0, a1     -> 0x00b282b3
+        //   add a0, t0, a2     -> 0x00c28533
+        //   ret                -> 0x00008067
+        let words = [
+            0x0005_3283u32,
+            0x0085_3303u32,
+            0x0062_82b3u32,
+            0x00b2_82b3u32,
+            0x00c2_8533u32,
+            RET,
+        ];
+        let xs = [100u64, 250u64, 999u64];
+        let extra = 7u64;
+        let result = run_pure_qemu(&words, &xs, extra).expect("qemu-riscv64 pure run must succeed");
+        assert_eq!(result, 100 + 250 + 3 + 7);
+    }
+
+    #[test]
+    fn qemu_machine_mode_reads_state_writes_out_base_and_returns_status_reply() {
+        // Reads pre-state words [s0, s1] from IN_BASE (a0),
+        // writes post-state [s0 - arg0 (a3), s1 + arg0 (a3)] to OUT_BASE (a6),
+        // sets status a0 = cmd (a2), reply a1 = arg1 (a4) + arg2 (a5), and returns.
+        //   ld  t0, 0(a0)      -> 0x00053283
+        //   ld  t1, 8(a0)      -> 0x00853303
+        //   sub t0, t0, a3     -> 0x40d282b3
+        //   add t1, t1, a3     -> 0x00d30333
+        //   sd  t0, 0(a6)      -> 0x00583023
+        //   sd  t1, 8(a6)      -> 0x00683423
+        //   addi a0, a2, 0     -> 0x00060513
+        //   add  a1, a4, a5    -> 0x00f705b3
+        //   ret                -> 0x00008067
+        let words = [
+            0x0005_3283u32,
+            0x0085_3303u32,
+            0x40d2_82b3u32,
+            0x00d3_0333u32,
+            0x0058_3023u32,
+            0x0068_3423u32,
+            0x0006_0513u32,
+            0x00f7_05b3u32,
+            RET,
+        ];
+        let out = run_machine_qemu(&words, &[500, 100], 0, [75, 11, 31], 2)
+            .expect("qemu-riscv64 machine run must succeed");
+        assert_eq!(out.status, 0);
+        assert_eq!(out.reply, 42);
+        assert_eq!(out.post_state, vec![425, 175]);
+    }
+
+    #[test]
+    fn rejects_invalid_binary_sizes() {
+        assert!(decode_program_bytes(&[]).is_err());
+        assert!(decode_program_bytes(&[1, 2, 3]).is_err());
+        let too_big = vec![0u8; (MAX_PROGRAM_WORDS + 1) * 4];
+        assert!(decode_program_bytes(&too_big).is_err());
+    }
+}

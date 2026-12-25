@@ -1,0 +1,2620 @@
+//! Unified crash-safe Content-Addressed Store (`.cas/`) with explicit verified vs unverified
+//! trust separation, OS advisory exclusive locking (`File::lock()`), atomic fsync+rename writes,
+//! hash-linked `InstallRecord` lineage, `RecoveryRequired` fail-closed guard, and canonical
+//! blob-traced garbage collection.
+//!
+//! Layout under `<cas_root>`:
+//! - `lock`
+//! - `verified/`
+//!   - `objects/<sha256>`
+//!   - `receipts/<sha256>.json`
+//!   - `heads/app/<behavior_id>`
+//!   - `heads/archive/<behavior_id>`
+//!   - `heads/checker/<bin_sha256>`
+//!   - `heads/compiler`
+//!   - `heads/stdlib`
+//! - `unverified/`
+//!   - `staging/`
+//!   - `compilers/` (`<sha256>`, `<sha256>.json`, `active.json`)
+//!   - `tools/`
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use wrela_spec::{BehaviorId, CostVec, DeployId, Digest, Hasher, LinearCostBound, sha256};
+
+use crate::elf::decode_program_bytes;
+use crate::json::{JsonValue, parse_json};
+use crate::kernel_id::KernelId;
+use crate::policy::{
+    ArchiveInsertOutcome, CandidateMetrics, DominanceVerdict, MapElitesArchive, MdlReport,
+    NicheKey, compare_5d_cost, compare_runtime_cost,
+};
+
+const HEAD_CHECKSUM_DOMAIN: &str = "wrela.cas.head.v1";
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Error returned by CAS operations (always fail-closed on integrity or recovery violations).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CasError {
+    Io {
+        path: PathBuf,
+        message: String,
+    },
+    NotFound {
+        what: String,
+    },
+    CorruptObject {
+        expected: Digest,
+        actual: Digest,
+        path: PathBuf,
+    },
+    CorruptHead {
+        path: PathBuf,
+        reason: String,
+    },
+    CorruptReceipt {
+        path: PathBuf,
+        reason: String,
+    },
+    CorruptRecord {
+        digest: Digest,
+        reason: String,
+    },
+    KernelIdMismatch {
+        expected: KernelId,
+        actual: KernelId,
+        context: String,
+    },
+    RecoveryRequired {
+        reason: String,
+        behavior_id: Option<BehaviorId>,
+        orphan_receipts: Vec<Digest>,
+    },
+    PromotionRejected {
+        verdict: DominanceVerdict,
+        reason: String,
+    },
+    MissingCompiler,
+    InvalidInput(String),
+}
+
+impl fmt::Display for CasError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io { path, message } => {
+                write!(f, "CAS I/O error at {}: {message}", path.display())
+            }
+            Self::NotFound { what } => write!(f, "CAS item not found: {what}"),
+            Self::CorruptObject {
+                expected,
+                actual,
+                path,
+            } => write!(
+                f,
+                "corrupt verified object {}: expected SHA-256 {expected}, found {actual}",
+                path.display()
+            ),
+            Self::CorruptHead { path, reason } => {
+                write!(f, "corrupt verified head {}: {reason}", path.display())
+            }
+            Self::CorruptReceipt { path, reason } => {
+                write!(f, "corrupt verified receipt {}: {reason}", path.display())
+            }
+            Self::CorruptRecord { digest, reason } => {
+                write!(f, "corrupt InstallRecord {digest}: {reason}")
+            }
+            Self::KernelIdMismatch {
+                expected,
+                actual,
+                context,
+            } => write!(
+                f,
+                "kernel_id mismatch ({context}): current TCB is {expected}, artifact bound to {actual}"
+            ),
+            Self::RecoveryRequired {
+                reason,
+                behavior_id,
+                orphan_receipts,
+            } => {
+                write!(f, "RecoveryRequired: {reason}")?;
+                if let Some(bid) = behavior_id {
+                    write!(f, " (behavior_id={bid})")?;
+                }
+                write!(f, " [{} orphan receipt(s)]", orphan_receipts.len())
+            }
+            Self::PromotionRejected { verdict, reason } => {
+                write!(f, "promotion rejected ({verdict:?}): {reason}")
+            }
+            Self::MissingCompiler => f.write_str(
+                "no active compiler installed (run `wrela install-compiler <path>` or pass `--compiler`)",
+            ),
+            Self::InvalidInput(msg) => write!(f, "invalid CAS input: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for CasError {}
+
+/// RAII exclusive OS advisory lock guard on `<cas_root>/lock` (zero `unsafe`).
+pub struct CasLockGuard {
+    file: File,
+}
+
+impl Drop for CasLockGuard {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+/// Crash-safe atomic write primitive:
+/// writes to `<name>.<pid>.<seq>.tmp` in the same directory, calls `file.sync_all()`,
+/// atomically renames into `path`, and fsyncs the parent directory.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), CasError> {
+    let parent = path.parent().ok_or_else(|| CasError::Io {
+        path: path.to_path_buf(),
+        message: "target path has no parent directory".to_string(),
+    })?;
+    fs::create_dir_all(parent).map_err(|e| CasError::Io {
+        path: parent.to_path_buf(),
+        message: e.to_string(),
+    })?;
+
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "blob".to_string());
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!("{file_name}.{}.{seq}.tmp", std::process::id()));
+
+    let write_res = (|| -> Result<(), CasError> {
+        let mut f = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp_path)
+            .map_err(|e| CasError::Io {
+                path: tmp_path.clone(),
+                message: e.to_string(),
+            })?;
+        f.write_all(bytes).map_err(|e| CasError::Io {
+            path: tmp_path.clone(),
+            message: e.to_string(),
+        })?;
+        f.sync_all().map_err(|e| CasError::Io {
+            path: tmp_path.clone(),
+            message: e.to_string(),
+        })?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(CasError::Io {
+            path: path.to_path_buf(),
+            message: format!("atomic rename failed: {e}"),
+        });
+    }
+
+    sync_dir(parent)?;
+    Ok(())
+}
+
+fn sync_dir(dir: &Path) -> Result<(), CasError> {
+    let d = File::open(dir).map_err(|e| CasError::Io {
+        path: dir.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    d.sync_all().map_err(|e| CasError::Io {
+        path: dir.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    Ok(())
+}
+
+/// Verified head slot discriminator matching `.cas/verified/heads/*`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HeadSlot {
+    App(BehaviorId),
+    Archive(BehaviorId),
+    Checker(Digest),
+    Compiler,
+    Stdlib,
+}
+
+impl HeadSlot {
+    pub fn kind(&self) -> InstallKind {
+        match self {
+            Self::App(_) => InstallKind::App,
+            Self::Archive(_) => InstallKind::Archive,
+            Self::Checker(_) => InstallKind::Checker,
+            Self::Compiler => InstallKind::Compiler,
+            Self::Stdlib => InstallKind::Stdlib,
+        }
+    }
+
+    pub fn canonical_slot_key(&self) -> String {
+        match self {
+            Self::App(bid) => format!("app/{bid}"),
+            Self::Archive(bid) => format!("archive/{bid}"),
+            Self::Checker(bin) => format!("checker/{bin}"),
+            Self::Compiler => "compiler".to_string(),
+            Self::Stdlib => "stdlib".to_string(),
+        }
+    }
+
+    pub fn rel_path(&self) -> PathBuf {
+        match self {
+            Self::App(bid) => PathBuf::from("app").join(bid.to_hex()),
+            Self::Archive(bid) => PathBuf::from("archive").join(bid.to_hex()),
+            Self::Checker(bin) => PathBuf::from("checker").join(bin.to_hex()),
+            Self::Compiler => PathBuf::from("compiler"),
+            Self::Stdlib => PathBuf::from("stdlib"),
+        }
+    }
+
+    pub fn parse_slot_key(raw: &str) -> Result<Self, CasError> {
+        let s = raw.trim();
+        if s == "compiler" {
+            return Ok(Self::Compiler);
+        }
+        if s == "stdlib" {
+            return Ok(Self::Stdlib);
+        }
+        if let Some(hex) = s.strip_prefix("app/") {
+            let bid = BehaviorId::from_hex(hex)
+                .map_err(|e| CasError::InvalidInput(format!("invalid app behavior_id: {e}")))?;
+            return Ok(Self::App(bid));
+        }
+        if let Some(hex) = s.strip_prefix("archive/") {
+            let bid = BehaviorId::from_hex(hex).map_err(|e| {
+                CasError::InvalidInput(format!("invalid archive behavior_id: {e}"))
+            })?;
+            return Ok(Self::Archive(bid));
+        }
+        if let Some(hex) = s.strip_prefix("checker/") {
+            let dig = Digest::from_hex(hex)
+                .map_err(|e| CasError::InvalidInput(format!("invalid checker digest: {e}")))?;
+            return Ok(Self::Checker(dig));
+        }
+        Err(CasError::InvalidInput(format!(
+            "unrecognized verified head slot '{s}'"
+        )))
+    }
+}
+
+/// Kind of immutable `InstallRecord` stored in `.cas/verified/objects/<sha256>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallKind {
+    App,
+    Archive,
+    Checker,
+    Compiler,
+    Stdlib,
+}
+
+impl InstallKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::App => "app_head",
+            Self::Archive => "archive_head",
+            Self::Checker => "checker_head",
+            Self::Compiler => "compiler_head",
+            Self::Stdlib => "stdlib_head",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "app_head" => Ok(Self::App),
+            "archive_head" => Ok(Self::Archive),
+            "checker_head" => Ok(Self::Checker),
+            "compiler_head" => Ok(Self::Compiler),
+            "stdlib_head" => Ok(Self::Stdlib),
+            other => Err(format!("unknown InstallKind '{other}'")),
+        }
+    }
+}
+
+/// Immutable hash-linked lineage record stored in `.cas/verified/objects/<record_digest>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallRecord {
+    pub schema_version: u64,
+    pub kind: InstallKind,
+    pub slot: String,
+    pub target_digest: Digest,
+    pub prev_record_digest: Option<Digest>,
+    pub kernel_id: KernelId,
+    pub reason: String,
+}
+
+impl InstallRecord {
+    pub fn to_json(&self) -> JsonValue {
+        let prev = match self.prev_record_digest {
+            Some(d) => JsonValue::Str(d.to_hex()),
+            None => JsonValue::Null,
+        };
+        JsonValue::object(vec![
+            ("record_type", JsonValue::from("install_record")),
+            ("schema_version", JsonValue::Uint(self.schema_version)),
+            ("kind", JsonValue::from(self.kind.as_str())),
+            ("slot", JsonValue::from(self.slot.as_str())),
+            ("target_digest", JsonValue::Str(self.target_digest.to_hex())),
+            ("prev_record_digest", prev),
+            ("kernel_id", JsonValue::Str(self.kernel_id.to_hex())),
+            ("reason", JsonValue::from(self.reason.as_str())),
+        ])
+    }
+
+    pub fn from_json(val: &JsonValue) -> Result<Self, String> {
+        if val.req_str("record_type")? != "install_record" {
+            return Err("not an install_record".to_string());
+        }
+        let schema_version = val.req_u64("schema_version")?;
+        let kind = InstallKind::parse(val.req_str("kind")?)?;
+        let slot = val.req_str("slot")?.to_string();
+        let target_digest = Digest::from_hex(val.req_str("target_digest")?)
+            .map_err(|e| format!("invalid target_digest: {e}"))?;
+        let prev_record_digest = match val.get("prev_record_digest") {
+            Some(JsonValue::Null) | None => None,
+            Some(JsonValue::Str(s)) => Some(
+                Digest::from_hex(s).map_err(|e| format!("invalid prev_record_digest: {e}"))?,
+            ),
+            Some(_) => return Err("prev_record_digest must be string or null".to_string()),
+        };
+        let kernel_id = KernelId::from_hex(val.req_str("kernel_id")?)
+            .map_err(|e| format!("invalid kernel_id: {e}"))?;
+        let reason = val.req_str("reason")?.to_string();
+        Ok(Self {
+            schema_version,
+            kind,
+            slot,
+            target_digest,
+            prev_record_digest,
+            kernel_id,
+            reason,
+        })
+    }
+}
+
+/// Checksummed head file format stored at `.cas/verified/heads/<slot>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChecksummedHead {
+    pub record_digest: Digest,
+    pub head_sha256: Digest,
+}
+
+impl ChecksummedHead {
+    pub fn compute_checksum(slot_key: &str, record_digest: Digest) -> Digest {
+        let mut h = Hasher::new();
+        h.update_domain(HEAD_CHECKSUM_DOMAIN);
+        h.update_len_prefixed(slot_key.as_bytes());
+        h.update_len_prefixed(record_digest.as_bytes());
+        h.finalize()
+    }
+
+    pub fn new(slot_key: &str, record_digest: Digest) -> Self {
+        Self {
+            record_digest,
+            head_sha256: Self::compute_checksum(slot_key, record_digest),
+        }
+    }
+
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::object(vec![
+            ("record_digest", JsonValue::Str(self.record_digest.to_hex())),
+            ("head_sha256", JsonValue::Str(self.head_sha256.to_hex())),
+        ])
+    }
+
+    pub fn parse_and_verify(slot_key: &str, bytes: &[u8], path: &Path) -> Result<Self, CasError> {
+        let text = std::str::from_utf8(bytes).map_err(|e| CasError::CorruptHead {
+            path: path.to_path_buf(),
+            reason: format!("non-UTF-8 head file: {e}"),
+        })?;
+        let val = parse_json(text).map_err(|e| CasError::CorruptHead {
+            path: path.to_path_buf(),
+            reason: format!("malformed head JSON: {e}"),
+        })?;
+        let record_hex = val.req_str("record_digest").map_err(|reason| CasError::CorruptHead {
+            path: path.to_path_buf(),
+            reason,
+        })?;
+        let checksum_hex = val.req_str("head_sha256").map_err(|reason| CasError::CorruptHead {
+            path: path.to_path_buf(),
+            reason,
+        })?;
+        let record_digest = Digest::from_hex(record_hex).map_err(|e| CasError::CorruptHead {
+            path: path.to_path_buf(),
+            reason: format!("invalid record_digest hex: {e}"),
+        })?;
+        let head_sha256 = Digest::from_hex(checksum_hex).map_err(|e| CasError::CorruptHead {
+            path: path.to_path_buf(),
+            reason: format!("invalid head_sha256 hex: {e}"),
+        })?;
+        let expected = Self::compute_checksum(slot_key, record_digest);
+        if head_sha256 != expected {
+            return Err(CasError::CorruptHead {
+                path: path.to_path_buf(),
+                reason: format!(
+                    "head_sha256 mismatch for slot '{slot_key}': expected {expected}, found {head_sha256}"
+                ),
+            });
+        }
+        Ok(Self {
+            record_digest,
+            head_sha256,
+        })
+    }
+}
+
+/// Kind of immutable verified admission receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiptKind {
+    AppAdmission,
+    CheckerAdmission,
+}
+
+impl ReceiptKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AppAdmission => "app_admission",
+            Self::CheckerAdmission => "checker_admission",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "app_admission" => Ok(Self::AppAdmission),
+            "checker_admission" => Ok(Self::CheckerAdmission),
+            other => Err(format!("unknown receipt kind '{other}'")),
+        }
+    }
+}
+
+/// Deterministic canonical body of a verified admission receipt.
+/// Its canonical JSON SHA-256 IS the immutable `receipt_id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceiptBody {
+    pub schema_version: u64,
+    pub kind: ReceiptKind,
+    pub behavior_id: Option<BehaviorId>,
+    pub deploy_id: Option<DeployId>,
+    pub kernel_id: KernelId,
+    pub checker_mode: String,
+    pub spec_digest: Option<Digest>,
+    pub bin_digest: Digest,
+    pub challenge_export_digest: Option<Digest>,
+    pub proof_export_digest: Option<Digest>,
+    pub solution_source_digest: Option<Digest>,
+    pub stdlib_digest: Option<Digest>,
+    pub cost_bound: LinearCostBound,
+    pub representative_n: u64,
+    pub representative_cost: CostVec,
+    pub code_bytes: u64,
+    pub niche: NicheKey,
+    pub kernels_ok: u64,
+    pub kernels_total: u64,
+    pub kernel_names: Vec<String>,
+}
+
+impl ReceiptBody {
+    pub fn canonical_json_bytes(&self) -> Vec<u8> {
+        self.to_json().to_canonical_string().into_bytes()
+    }
+
+    pub fn receipt_id(&self) -> Digest {
+        sha256(&self.canonical_json_bytes())
+    }
+
+    pub fn to_json(&self) -> JsonValue {
+        let opt_dig = |d: Option<Digest>| match d {
+            Some(v) => JsonValue::Str(v.to_hex()),
+            None => JsonValue::Null,
+        };
+        let mut names = self.kernel_names.clone();
+        names.sort();
+        JsonValue::object(vec![
+            ("record_type", JsonValue::from("receipt_body")),
+            ("schema_version", JsonValue::Uint(self.schema_version)),
+            ("kind", JsonValue::from(self.kind.as_str())),
+            (
+                "behavior_id",
+                opt_dig(self.behavior_id.map(|b| b.digest())),
+            ),
+            ("deploy_id", opt_dig(self.deploy_id.map(|d| d.digest()))),
+            ("kernel_id", JsonValue::Str(self.kernel_id.to_hex())),
+            ("checker_mode", JsonValue::from(self.checker_mode.as_str())),
+            ("spec_digest", opt_dig(self.spec_digest)),
+            ("bin_digest", JsonValue::Str(self.bin_digest.to_hex())),
+            (
+                "challenge_export_digest",
+                opt_dig(self.challenge_export_digest),
+            ),
+            ("proof_export_digest", opt_dig(self.proof_export_digest)),
+            (
+                "solution_source_digest",
+                opt_dig(self.solution_source_digest),
+            ),
+            ("stdlib_digest", opt_dig(self.stdlib_digest)),
+            ("cost_bound_csv", JsonValue::Str(self.cost_bound.to_csv())),
+            ("representative_n", JsonValue::Uint(self.representative_n)),
+            (
+                "representative_cost",
+                JsonValue::object(vec![
+                    ("alu", JsonValue::Uint(self.representative_cost.alu)),
+                    ("mem", JsonValue::Uint(self.representative_cost.mem)),
+                    ("branch", JsonValue::Uint(self.representative_cost.branch)),
+                    ("mul_div", JsonValue::Uint(self.representative_cost.mul_div)),
+                ]),
+            ),
+            ("code_bytes", JsonValue::Uint(self.code_bytes)),
+            ("niche", self.niche.to_json()),
+            ("kernels_ok", JsonValue::Uint(self.kernels_ok)),
+            ("kernels_total", JsonValue::Uint(self.kernels_total)),
+            (
+                "kernel_names",
+                JsonValue::Array(names.into_iter().map(JsonValue::Str).collect()),
+            ),
+        ])
+    }
+
+    pub fn from_json(val: &JsonValue) -> Result<Self, String> {
+        if val.req_str("record_type")? != "receipt_body" {
+            return Err("not a receipt_body".to_string());
+        }
+        let opt_dig = |key: &str| -> Result<Option<Digest>, String> {
+            match val.get(key) {
+                None | Some(JsonValue::Null) => Ok(None),
+                Some(JsonValue::Str(s)) => {
+                    Digest::from_hex(s).map(Some).map_err(|e| format!("invalid {key}: {e}"))
+                }
+                Some(_) => Err(format!("field '{key}' must be string or null")),
+            }
+        };
+        let schema_version = val.req_u64("schema_version")?;
+        let kind = ReceiptKind::parse(val.req_str("kind")?)?;
+        let behavior_id = opt_dig("behavior_id")?.map(BehaviorId::new);
+        let deploy_id = opt_dig("deploy_id")?.map(DeployId::new);
+        let kernel_id = KernelId::from_hex(val.req_str("kernel_id")?)
+            .map_err(|e| format!("invalid kernel_id: {e}"))?;
+        let checker_mode = val.req_str("checker_mode")?.to_string();
+        let spec_digest = opt_dig("spec_digest")?;
+        let bin_digest = Digest::from_hex(val.req_str("bin_digest")?)
+            .map_err(|e| format!("invalid bin_digest: {e}"))?;
+        let challenge_export_digest = opt_dig("challenge_export_digest")?;
+        let proof_export_digest = opt_dig("proof_export_digest")?;
+        let solution_source_digest = opt_dig("solution_source_digest")?;
+        let stdlib_digest = opt_dig("stdlib_digest")?;
+        let cost_bound = LinearCostBound::parse_csv(val.req_str("cost_bound_csv")?)
+            .map_err(|e| format!("invalid cost_bound_csv: {e}"))?;
+        let representative_n = val.req_u64("representative_n")?;
+        let rc_obj = val.req_object("representative_cost")?;
+        let representative_cost = CostVec {
+            alu: rc_obj.req_u64("alu")?,
+            mem: rc_obj.req_u64("mem")?,
+            branch: rc_obj.req_u64("branch")?,
+            mul_div: rc_obj.req_u64("mul_div")?,
+        };
+        let code_bytes = val.req_u64("code_bytes")?;
+        let niche = NicheKey::from_json(val.req_object("niche")?)?;
+        let kernels_ok = val.req_u64("kernels_ok")?;
+        let kernels_total = val.req_u64("kernels_total")?;
+        let mut kernel_names = Vec::new();
+        for item in val.req_array("kernel_names")? {
+            let s = item
+                .as_str()
+                .ok_or_else(|| "kernel_names entries must be strings".to_string())?;
+            kernel_names.push(s.to_string());
+        }
+        Ok(Self {
+            schema_version,
+            kind,
+            behavior_id,
+            deploy_id,
+            kernel_id,
+            checker_mode,
+            spec_digest,
+            bin_digest,
+            challenge_export_digest,
+            proof_export_digest,
+            solution_source_digest,
+            stdlib_digest,
+            cost_bound,
+            representative_n,
+            representative_cost,
+            code_bytes,
+            niche,
+            kernels_ok,
+            kernels_total,
+            kernel_names,
+        })
+    }
+
+    pub fn referenced_object_digests(&self) -> Vec<Digest> {
+        let mut out = vec![self.bin_digest];
+        if let Some(d) = self.spec_digest {
+            out.push(d);
+        }
+        if let Some(d) = self.challenge_export_digest {
+            out.push(d);
+        }
+        if let Some(d) = self.proof_export_digest {
+            out.push(d);
+        }
+        if let Some(d) = self.solution_source_digest {
+            out.push(d);
+        }
+        if let Some(d) = self.stdlib_digest {
+            out.push(d);
+        }
+        out
+    }
+
+    pub fn to_candidate_metrics(&self, receipt_id: Digest) -> CandidateMetrics {
+        CandidateMetrics {
+            receipt_id,
+            cost: self.representative_cost,
+            code_bytes: self.code_bytes as usize,
+        }
+    }
+}
+
+/// Non-deterministic execution telemetry separated from canonical `ReceiptBody`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceiptTelemetry {
+    pub wall_time_ms: u64,
+    pub recorded_unix_secs: u64,
+}
+
+impl ReceiptTelemetry {
+    pub fn now(wall_time_ms: u64) -> Self {
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        Self {
+            wall_time_ms,
+            recorded_unix_secs: secs,
+        }
+    }
+
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::object(vec![
+            ("wall_time_ms", JsonValue::Uint(self.wall_time_ms)),
+            ("recorded_unix_secs", JsonValue::Uint(self.recorded_unix_secs)),
+        ])
+    }
+
+    pub fn from_json(val: &JsonValue) -> Result<Self, String> {
+        Ok(Self {
+            wall_time_ms: val.req_u64("wall_time_ms")?,
+            recorded_unix_secs: val.req_u64("recorded_unix_secs")?,
+        })
+    }
+}
+
+/// Complete immutable admission receipt stored at `.cas/verified/receipts/<receipt_id>.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmissionReceipt {
+    pub receipt_id: Digest,
+    pub body: ReceiptBody,
+    pub telemetry: ReceiptTelemetry,
+}
+
+impl AdmissionReceipt {
+    pub fn new(body: ReceiptBody, telemetry: ReceiptTelemetry) -> Self {
+        let receipt_id = body.receipt_id();
+        Self {
+            receipt_id,
+            body,
+            telemetry,
+        }
+    }
+
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::object(vec![
+            ("receipt_id", JsonValue::Str(self.receipt_id.to_hex())),
+            ("canonical_body", self.body.to_json()),
+            ("telemetry", self.telemetry.to_json()),
+        ])
+    }
+
+    pub fn parse_and_verify(
+        expected_id: Digest,
+        bytes: &[u8],
+        path: &Path,
+    ) -> Result<Self, CasError> {
+        let text = std::str::from_utf8(bytes).map_err(|e| CasError::CorruptReceipt {
+            path: path.to_path_buf(),
+            reason: format!("non-UTF-8 receipt: {e}"),
+        })?;
+        let val = parse_json(text).map_err(|e| CasError::CorruptReceipt {
+            path: path.to_path_buf(),
+            reason: format!("malformed receipt JSON: {e}"),
+        })?;
+        let claimed_id = val
+            .req_str("receipt_id")
+            .and_then(|h| Digest::from_hex(h).map_err(|e| format!("invalid receipt_id: {e}")))
+            .map_err(|reason| CasError::CorruptReceipt {
+                path: path.to_path_buf(),
+                reason,
+            })?;
+        let body_val = val
+            .req_object("canonical_body")
+            .map_err(|reason| CasError::CorruptReceipt {
+                path: path.to_path_buf(),
+                reason,
+            })?;
+        let body = ReceiptBody::from_json(body_val).map_err(|reason| CasError::CorruptReceipt {
+            path: path.to_path_buf(),
+            reason,
+        })?;
+        let tel_val = val
+            .req_object("telemetry")
+            .map_err(|reason| CasError::CorruptReceipt {
+                path: path.to_path_buf(),
+                reason,
+            })?;
+        let telemetry =
+            ReceiptTelemetry::from_json(tel_val).map_err(|reason| CasError::CorruptReceipt {
+                path: path.to_path_buf(),
+                reason,
+            })?;
+
+        let actual_id = body.receipt_id();
+        if claimed_id != expected_id || actual_id != expected_id {
+            return Err(CasError::CorruptReceipt {
+                path: path.to_path_buf(),
+                reason: format!(
+                    "receipt digest mismatch: filename={expected_id}, field={claimed_id}, computed={actual_id}"
+                ),
+            });
+        }
+        Ok(Self {
+            receipt_id: actual_id,
+            body,
+            telemetry,
+        })
+    }
+}
+
+/// Verified distilled stdlib manifest stored in `.cas/verified/objects/<manifest_digest>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StdlibManifest {
+    pub schema_version: u64,
+    pub lib_name: String,
+    pub lib_source_digest: Digest,
+    pub spec_behavior_ids: Vec<BehaviorId>,
+    pub mdl_lib_size: u64,
+    pub mdl_before_total: u64,
+    pub mdl_after_total: u64,
+    pub mdl_saved_units: u64,
+}
+
+impl StdlibManifest {
+    pub fn from_report(
+        lib_source_digest: Digest,
+        spec_behavior_ids: Vec<BehaviorId>,
+        report: &MdlReport,
+    ) -> Self {
+        let mut ids = spec_behavior_ids;
+        ids.sort();
+        ids.dedup();
+        Self {
+            schema_version: 1,
+            lib_name: report.lib_name.clone(),
+            lib_source_digest,
+            spec_behavior_ids: ids,
+            mdl_lib_size: report.lib_size as u64,
+            mdl_before_total: report.before_total as u64,
+            mdl_after_total: report.after_total as u64,
+            mdl_saved_units: report.saved_units as u64,
+        }
+    }
+
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::object(vec![
+            ("record_type", JsonValue::from("stdlib_manifest")),
+            ("schema_version", JsonValue::Uint(self.schema_version)),
+            ("lib_name", JsonValue::from(self.lib_name.as_str())),
+            (
+                "lib_source_digest",
+                JsonValue::Str(self.lib_source_digest.to_hex()),
+            ),
+            (
+                "spec_behavior_ids",
+                JsonValue::Array(
+                    self.spec_behavior_ids
+                        .iter()
+                        .map(|b| JsonValue::Str(b.to_hex()))
+                        .collect(),
+                ),
+            ),
+            ("mdl_lib_size", JsonValue::Uint(self.mdl_lib_size)),
+            ("mdl_before_total", JsonValue::Uint(self.mdl_before_total)),
+            ("mdl_after_total", JsonValue::Uint(self.mdl_after_total)),
+            ("mdl_saved_units", JsonValue::Uint(self.mdl_saved_units)),
+        ])
+    }
+
+    pub fn from_json(val: &JsonValue) -> Result<Self, String> {
+        if val.req_str("record_type")? != "stdlib_manifest" {
+            return Err("not a stdlib_manifest".to_string());
+        }
+        let mut ids = Vec::new();
+        for item in val.req_array("spec_behavior_ids")? {
+            let s = item
+                .as_str()
+                .ok_or_else(|| "spec_behavior_ids entry must be string".to_string())?;
+            ids.push(
+                BehaviorId::from_hex(s)
+                    .map_err(|e| format!("invalid spec_behavior_id: {e}"))?,
+            );
+        }
+        Ok(Self {
+            schema_version: val.req_u64("schema_version")?,
+            lib_name: val.req_str("lib_name")?.to_string(),
+            lib_source_digest: Digest::from_hex(val.req_str("lib_source_digest")?)
+                .map_err(|e| format!("invalid lib_source_digest: {e}"))?,
+            spec_behavior_ids: ids,
+            mdl_lib_size: val.req_u64("mdl_lib_size")?,
+            mdl_before_total: val.req_u64("mdl_before_total")?,
+            mdl_after_total: val.req_u64("mdl_after_total")?,
+            mdl_saved_units: val.req_u64("mdl_saved_units")?,
+        })
+    }
+}
+
+/// Optional Stage-2 formally proved compiler manifest stored in `.cas/verified/objects/<digest>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedCompilerManifest {
+    pub schema_version: u64,
+    pub name: String,
+    pub bin_digest: Digest,
+    pub proof_export_digest: Option<Digest>,
+}
+
+impl VerifiedCompilerManifest {
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::object(vec![
+            ("record_type", JsonValue::from("verified_compiler_manifest")),
+            ("schema_version", JsonValue::Uint(self.schema_version)),
+            ("name", JsonValue::from(self.name.as_str())),
+            ("bin_digest", JsonValue::Str(self.bin_digest.to_hex())),
+            (
+                "proof_export_digest",
+                match self.proof_export_digest {
+                    Some(d) => JsonValue::Str(d.to_hex()),
+                    None => JsonValue::Null,
+                },
+            ),
+        ])
+    }
+
+    pub fn from_json(val: &JsonValue) -> Result<Self, String> {
+        if val.req_str("record_type")? != "verified_compiler_manifest" {
+            return Err("not a verified_compiler_manifest".to_string());
+        }
+        let proof_export_digest = match val.get("proof_export_digest") {
+            None | Some(JsonValue::Null) => None,
+            Some(JsonValue::Str(s)) => Some(
+                Digest::from_hex(s)
+                    .map_err(|e| format!("invalid proof_export_digest: {e}"))?,
+            ),
+            Some(_) => return Err("proof_export_digest must be string or null".to_string()),
+        };
+        Ok(Self {
+            schema_version: val.req_u64("schema_version")?,
+            name: val.req_str("name")?.to_string(),
+            bin_digest: Digest::from_hex(val.req_str("bin_digest")?)
+                .map_err(|e| format!("invalid bin_digest: {e}"))?,
+            proof_export_digest,
+        })
+    }
+}
+
+/// Stage-1 untrusted compiler metadata stored strictly under `.cas/unverified/compilers/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnverifiedCompilerRecord {
+    pub name: String,
+    pub sha256: Digest,
+    pub source_path: String,
+    pub size_bytes: u64,
+    pub installed_unix_secs: u64,
+}
+
+impl UnverifiedCompilerRecord {
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::object(vec![
+            ("name", JsonValue::from(self.name.as_str())),
+            ("sha256", JsonValue::Str(self.sha256.to_hex())),
+            ("source_path", JsonValue::from(self.source_path.as_str())),
+            ("size_bytes", JsonValue::Uint(self.size_bytes)),
+            (
+                "installed_unix_secs",
+                JsonValue::Uint(self.installed_unix_secs),
+            ),
+        ])
+    }
+
+    pub fn from_json(val: &JsonValue) -> Result<Self, String> {
+        Ok(Self {
+            name: val.req_str("name")?.to_string(),
+            sha256: Digest::from_hex(val.req_str("sha256")?)
+                .map_err(|e| format!("invalid compiler sha256: {e}"))?,
+            source_path: val.req_str("source_path")?.to_string(),
+            size_bytes: val.req_u64("size_bytes")?,
+            installed_unix_secs: val.req_u64("installed_unix_secs")?,
+        })
+    }
+}
+
+/// Active compiler dispatch target resolved by `wrela compile`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActiveCompiler {
+    VerifiedStage2 {
+        record_digest: Digest,
+        manifest: VerifiedCompilerManifest,
+        binary_bytes: Vec<u8>,
+    },
+    UnverifiedStage1 {
+        record: UnverifiedCompilerRecord,
+        binary_path: PathBuf,
+    },
+}
+
+/// Outcome of admitting a verified RV64IM application into `.cas/verified/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppAdmissionOutcome {
+    pub receipt_id: Digest,
+    pub archive_outcome: ArchiveInsertOutcome,
+    pub archive_record_digest: Digest,
+    pub promoted_head_record: Option<Digest>,
+    pub was_genesis: bool,
+}
+
+/// Verified executable resolved strictly from `.cas/verified/` for `wrela run`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedExecutable {
+    pub receipt: AdmissionReceipt,
+    pub record_digest: Digest,
+    pub lineage_len: usize,
+    pub bin_bytes: Vec<u8>,
+    pub words: Vec<u32>,
+}
+
+/// Summary report returned by canonical blob-traced `CasStore::gc`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GcReport {
+    pub live_objects: usize,
+    pub deleted_objects: usize,
+    pub reclaimed_bytes: u64,
+    pub dry_run: bool,
+    pub pruned_unverified_files: usize,
+    pub pruned_unverified_bytes: u64,
+}
+
+/// Unified crash-safe Content-Addressed Store enforcing explicit `.cas/verified/` vs
+/// `.cas/unverified/` isolation.
+#[derive(Debug, Clone)]
+pub struct CasStore {
+    root: PathBuf,
+}
+
+impl CasStore {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn lock_path(&self) -> PathBuf {
+        self.root.join("lock")
+    }
+
+    // --- Verified tree paths (Gatekeeper-only writes) ---
+    pub fn verified_dir(&self) -> PathBuf {
+        self.root.join("verified")
+    }
+
+    pub fn verified_objects_dir(&self) -> PathBuf {
+        self.verified_dir().join("objects")
+    }
+
+    pub fn verified_receipts_dir(&self) -> PathBuf {
+        self.verified_dir().join("receipts")
+    }
+
+    pub fn verified_heads_dir(&self) -> PathBuf {
+        self.verified_dir().join("heads")
+    }
+
+    pub fn head_path(&self, slot: &HeadSlot) -> PathBuf {
+        self.verified_heads_dir().join(slot.rel_path())
+    }
+
+    pub fn object_path(&self, digest: Digest) -> PathBuf {
+        self.verified_objects_dir().join(digest.to_hex())
+    }
+
+    pub fn receipt_path(&self, receipt_id: Digest) -> PathBuf {
+        self.verified_receipts_dir()
+            .join(format!("{}.json", receipt_id.to_hex()))
+    }
+
+    // --- Unverified tree paths (Agent workspace, zero soundness trust) ---
+    pub fn unverified_dir(&self) -> PathBuf {
+        self.root.join("unverified")
+    }
+
+    pub fn unverified_staging_dir(&self) -> PathBuf {
+        self.unverified_dir().join("staging")
+    }
+
+    pub fn unverified_compilers_dir(&self) -> PathBuf {
+        self.unverified_dir().join("compilers")
+    }
+
+    pub fn unverified_tools_dir(&self) -> PathBuf {
+        self.unverified_dir().join("tools")
+    }
+
+    /// Ensures the `.cas/verified/` directory tree exists (used only for verified gatekeeper writes).
+    pub fn ensure_verified_layout(&self) -> Result<(), CasError> {
+        for dir in [
+            self.verified_objects_dir(),
+            self.verified_receipts_dir(),
+            self.verified_heads_dir().join("app"),
+            self.verified_heads_dir().join("archive"),
+            self.verified_heads_dir().join("checker"),
+        ] {
+            fs::create_dir_all(&dir).map_err(|e| CasError::Io {
+                path: dir,
+                message: e.to_string(),
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Ensures the `.cas/unverified/` workspace directory tree exists (never touches `.cas/verified/`).
+    pub fn ensure_unverified_layout(&self) -> Result<(), CasError> {
+        for dir in [
+            self.unverified_staging_dir(),
+            self.unverified_compilers_dir(),
+            self.unverified_tools_dir(),
+        ] {
+            fs::create_dir_all(&dir).map_err(|e| CasError::Io {
+                path: dir,
+                message: e.to_string(),
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Acquires an OS advisory exclusive lock on `<cas_root>/lock` via `File::lock()`.
+    pub fn lock_exclusive(&self) -> Result<CasLockGuard, CasError> {
+        fs::create_dir_all(&self.root).map_err(|e| CasError::Io {
+            path: self.root.clone(),
+            message: e.to_string(),
+        })?;
+        let lp = self.lock_path();
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lp)
+            .map_err(|e| CasError::Io {
+                path: lp.clone(),
+                message: e.to_string(),
+            })?;
+        file.lock().map_err(|e| CasError::Io {
+            path: lp,
+            message: format!("failed to acquire exclusive CAS lock: {e}"),
+        })?;
+        Ok(CasLockGuard { file })
+    }
+
+    // -----------------------------------------------------------------------
+    // Verified object store (`.cas/verified/objects/<sha256>`)
+    // -----------------------------------------------------------------------
+
+    /// Atomically writes a verified content-addressed object into `.cas/verified/objects/<sha256>`.
+    pub fn put_verified_object(&self, bytes: &[u8]) -> Result<Digest, CasError> {
+        let digest = sha256(bytes);
+        let path = self.object_path(digest);
+        if path.exists() {
+            // Verify existing object on disk is intact (defense in depth).
+            let existing = fs::read(&path).map_err(|e| CasError::Io {
+                path: path.clone(),
+                message: e.to_string(),
+            })?;
+            let actual = sha256(&existing);
+            if actual != digest {
+                return Err(CasError::CorruptObject {
+                    expected: digest,
+                    actual,
+                    path,
+                });
+            }
+            return Ok(digest);
+        }
+        atomic_write(&path, bytes)?;
+        Ok(digest)
+    }
+
+    /// Reads an object from `.cas/verified/objects/<sha256>`, failing closed if tampered.
+    pub fn get_verified_object(&self, digest: Digest) -> Result<Vec<u8>, CasError> {
+        let path = self.object_path(digest);
+        if !path.is_file() {
+            return Err(CasError::NotFound {
+                what: format!("verified object {digest}"),
+            });
+        }
+        let bytes = fs::read(&path).map_err(|e| CasError::Io {
+            path: path.clone(),
+            message: e.to_string(),
+        })?;
+        let actual = sha256(&bytes);
+        if actual != digest {
+            return Err(CasError::CorruptObject {
+                expected: digest,
+                actual,
+                path,
+            });
+        }
+        Ok(bytes)
+    }
+
+    /// Reads and parses a verified JSON object from `.cas/verified/objects/<digest>`.
+    pub fn get_verified_json_object(&self, digest: Digest) -> Result<JsonValue, CasError> {
+        let bytes = self.get_verified_object(digest)?;
+        let text = std::str::from_utf8(&bytes).map_err(|e| CasError::CorruptRecord {
+            digest,
+            reason: format!("non-UTF-8 JSON object: {e}"),
+        })?;
+        parse_json(text).map_err(|e| CasError::CorruptRecord {
+            digest,
+            reason: format!("malformed JSON object: {e}"),
+        })
+    }
+
+    // -----------------------------------------------------------------------
+    // Verified receipts (`.cas/verified/receipts/<sha256>.json`)
+    // -----------------------------------------------------------------------
+
+    /// Persists an immutable admission receipt in `.cas/verified/receipts/<id>.json` AND stores
+    /// its canonical body bytes in `.cas/verified/objects/<id>` so lineage tracing is self-contained.
+    pub fn put_verified_receipt(&self, receipt: &AdmissionReceipt) -> Result<Digest, CasError> {
+        let canonical_bytes = receipt.body.canonical_json_bytes();
+        let computed = sha256(&canonical_bytes);
+        if computed != receipt.receipt_id {
+            return Err(CasError::InvalidInput(format!(
+                "receipt_id {} does not match canonical body SHA-256 {computed}",
+                receipt.receipt_id
+            )));
+        }
+        self.put_verified_object(&canonical_bytes)?;
+        let path = self.receipt_path(computed);
+        if !path.exists() {
+            let pretty = receipt.to_json().to_pretty_string();
+            atomic_write(&path, pretty.as_bytes())?;
+        } else {
+            // Verify integrity of existing receipt on disk.
+            let _ = self.get_verified_receipt(computed)?;
+        }
+        Ok(computed)
+    }
+
+    /// Reads and cryptographically verifies an admission receipt from `.cas/verified/receipts/`.
+    pub fn get_verified_receipt(&self, receipt_id: Digest) -> Result<AdmissionReceipt, CasError> {
+        let path = self.receipt_path(receipt_id);
+        if !path.is_file() {
+            return Err(CasError::NotFound {
+                what: format!("verified receipt {receipt_id}"),
+            });
+        }
+        let bytes = fs::read(&path).map_err(|e| CasError::Io {
+            path: path.clone(),
+            message: e.to_string(),
+        })?;
+        AdmissionReceipt::parse_and_verify(receipt_id, &bytes, &path)
+    }
+
+    /// Lists and verifies all admission receipts in `.cas/verified/receipts/`.
+    pub fn list_verified_receipts(&self) -> Result<Vec<AdmissionReceipt>, CasError> {
+        let dir = self.verified_receipts_dir();
+        if !dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut filenames = Vec::new();
+        for entry_res in fs::read_dir(&dir).map_err(|e| CasError::Io {
+            path: dir.clone(),
+            message: e.to_string(),
+        })? {
+            let entry = entry_res.map_err(|e| CasError::Io {
+                path: dir.clone(),
+                message: e.to_string(),
+            })?;
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".tmp") {
+                continue;
+            }
+            filenames.push((name, path));
+        }
+        filenames.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut receipts = Vec::with_capacity(filenames.len());
+        for (name, path) in filenames {
+            let hex = name
+                .strip_suffix(".json")
+                .ok_or_else(|| CasError::CorruptReceipt {
+                    path: path.clone(),
+                    reason: format!("unexpected non-.json file '{name}' in verified/receipts"),
+                })?;
+            let id = Digest::from_hex(hex).map_err(|e| CasError::CorruptReceipt {
+                path: path.clone(),
+                reason: format!("invalid receipt filename digest: {e}"),
+            })?;
+            let bytes = fs::read(&path).map_err(|e| CasError::Io {
+                path: path.clone(),
+                message: e.to_string(),
+            })?;
+            receipts.push(AdmissionReceipt::parse_and_verify(id, &bytes, &path)?);
+        }
+        Ok(receipts)
+    }
+
+    // -----------------------------------------------------------------------
+    // Checksummed verified heads & InstallRecord hash chains
+    // -----------------------------------------------------------------------
+
+    /// Reads and verifies a checksummed head under `.cas/verified/heads/<slot>`.
+    pub fn read_head(&self, slot: &HeadSlot) -> Result<Option<ChecksummedHead>, CasError> {
+        let path = self.head_path(slot);
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let bytes = fs::read(&path).map_err(|e| CasError::Io {
+            path: path.clone(),
+            message: e.to_string(),
+        })?;
+        let head = ChecksummedHead::parse_and_verify(&slot.canonical_slot_key(), &bytes, &path)?;
+        Ok(Some(head))
+    }
+
+    /// Writes a new `InstallRecord` into `.cas/verified/objects/` and atomically updates the
+    /// checksummed head file `.cas/verified/heads/<slot>`. Caller MUST hold `lock_exclusive()`.
+    fn write_install_head_locked(
+        &self,
+        slot: &HeadSlot,
+        target_digest: Digest,
+        prev_record_digest: Option<Digest>,
+        kernel_id: KernelId,
+        reason: impl Into<String>,
+    ) -> Result<Digest, CasError> {
+        self.ensure_verified_layout()?;
+        let record = InstallRecord {
+            schema_version: 1,
+            kind: slot.kind(),
+            slot: slot.canonical_slot_key(),
+            target_digest,
+            prev_record_digest,
+            kernel_id,
+            reason: reason.into(),
+        };
+        let rec_bytes = record.to_json().to_canonical_string().into_bytes();
+        let rec_digest = self.put_verified_object(&rec_bytes)?;
+        let head = ChecksummedHead::new(&slot.canonical_slot_key(), rec_digest);
+        let head_bytes = head.to_json().to_pretty_string().into_bytes();
+        atomic_write(&self.head_path(slot), &head_bytes)?;
+        Ok(rec_digest)
+    }
+
+    /// Reads and cryptographically verifies the entire hash-linked `InstallRecord` chain
+    /// starting at `head_record_digest` down to genesis (`prev_record_digest == None`).
+    pub fn verify_install_chain(
+        &self,
+        slot: &HeadSlot,
+        head_record_digest: Digest,
+    ) -> Result<Vec<(Digest, InstallRecord)>, CasError> {
+        let expected_slot = slot.canonical_slot_key();
+        let expected_kind = slot.kind();
+        let mut chain = Vec::new();
+        let mut visited = BTreeSet::new();
+        let mut cur = Some(head_record_digest);
+
+        while let Some(digest) = cur {
+            if !visited.insert(digest) {
+                return Err(CasError::CorruptRecord {
+                    digest,
+                    reason: "cycle detected in InstallRecord prev_record_digest chain".to_string(),
+                });
+            }
+            let val = self.get_verified_json_object(digest)?;
+            let rec = InstallRecord::from_json(&val).map_err(|reason| CasError::CorruptRecord {
+                digest,
+                reason,
+            })?;
+            if rec.slot != expected_slot {
+                return Err(CasError::CorruptRecord {
+                    digest,
+                    reason: format!(
+                        "InstallRecord slot mismatch: expected '{expected_slot}', found '{}'",
+                        rec.slot
+                    ),
+                });
+            }
+            if rec.kind != expected_kind {
+                return Err(CasError::CorruptRecord {
+                    digest,
+                    reason: format!(
+                        "InstallRecord kind mismatch: expected '{}', found '{}'",
+                        expected_kind.as_str(),
+                        rec.kind.as_str()
+                    ),
+                });
+            }
+            cur = rec.prev_record_digest;
+            chain.push((digest, rec));
+        }
+        Ok(chain)
+    }
+
+    /// Reads the active `MapElitesArchive` snapshot from `.cas/verified/heads/archive/<behavior_id>`.
+    pub fn read_archive(
+        &self,
+        behavior_id: BehaviorId,
+    ) -> Result<Option<(Digest, MapElitesArchive)>, CasError> {
+        let slot = HeadSlot::Archive(behavior_id);
+        let Some(head) = self.read_head(&slot)? else {
+            return Ok(None);
+        };
+        let chain = self.verify_install_chain(&slot, head.record_digest)?;
+        let target = chain[0].1.target_digest;
+        let val = self.get_verified_json_object(target)?;
+        let archive = MapElitesArchive::from_json(&val).map_err(|reason| CasError::CorruptRecord {
+            digest: target,
+            reason,
+        })?;
+        Ok(Some((head.record_digest, archive)))
+    }
+
+    // -----------------------------------------------------------------------
+    // RecoveryRequired fail-closed guard
+    // -----------------------------------------------------------------------
+
+    /// Verifies that no verified receipt exists without an authoritative verified head.
+    ///
+    /// Fails closed with `CasError::RecoveryRequired` if:
+    /// - `.cas/verified/receipts/` is non-empty while `.cas/verified/heads/app/` is empty
+    ///   (for app receipts), OR
+    /// - any `AppAdmission` receipt's `behavior_id` lacks `.cas/verified/heads/app/<behavior_id>`, OR
+    /// - any `CheckerAdmission` receipt's `bin_digest` lacks `.cas/verified/heads/checker/<bin_digest>`.
+    pub fn check_recovery_invariant(&self) -> Result<(), CasError> {
+        let receipts = self.list_verified_receipts()?;
+        if receipts.is_empty() {
+            return Ok(());
+        }
+
+        let mut missing_apps: BTreeMap<BehaviorId, Vec<Digest>> = BTreeMap::new();
+        let mut missing_checkers: Vec<Digest> = Vec::new();
+
+        for r in &receipts {
+            match r.body.kind {
+                ReceiptKind::AppAdmission => {
+                    let bid = r.body.behavior_id.ok_or_else(|| CasError::CorruptReceipt {
+                        path: self.receipt_path(r.receipt_id),
+                        reason: "AppAdmission receipt missing behavior_id".to_string(),
+                    })?;
+                    if !self.head_path(&HeadSlot::App(bid)).is_file() {
+                        missing_apps.entry(bid).or_default().push(r.receipt_id);
+                    }
+                }
+                ReceiptKind::CheckerAdmission => {
+                    if !self
+                        .head_path(&HeadSlot::Checker(r.body.bin_digest))
+                        .is_file()
+                    {
+                        missing_checkers.push(r.receipt_id);
+                    }
+                }
+            }
+        }
+
+        if let Some((bid, orphans)) = missing_apps.into_iter().next() {
+            return Err(CasError::RecoveryRequired {
+                reason: "verified receipts exist in .cas/verified/receipts/ without an authoritative head in .cas/verified/heads/app/".to_string(),
+                behavior_id: Some(bid),
+                orphan_receipts: orphans,
+            });
+        }
+        if !missing_checkers.is_empty() {
+            return Err(CasError::RecoveryRequired {
+                reason: "verified checker receipts exist without an authoritative head in .cas/verified/heads/checker/".to_string(),
+                behavior_id: None,
+                orphan_receipts: missing_checkers,
+            });
+        }
+        Ok(())
+    }
+
+    fn check_app_head_not_orphaned(&self, behavior_id: BehaviorId) -> Result<(), CasError> {
+        if self.head_path(&HeadSlot::App(behavior_id)).is_file() {
+            return Ok(());
+        }
+        let receipts = self.list_verified_receipts()?;
+        let orphans: Vec<Digest> = receipts
+            .into_iter()
+            .filter(|r| {
+                r.body.kind == ReceiptKind::AppAdmission && r.body.behavior_id == Some(behavior_id)
+            })
+            .map(|r| r.receipt_id)
+            .collect();
+        if !orphans.is_empty() {
+            return Err(CasError::RecoveryRequired {
+                reason: "head file .cas/verified/heads/app/<behavior_id> is missing while prior verified receipts exist; refusing to silently reset to genesis".to_string(),
+                behavior_id: Some(behavior_id),
+                orphan_receipts: orphans,
+            });
+        }
+        Ok(())
+    }
+
+    /// Explicitly recovers a missing verified app head from an existing verified receipt.
+    pub fn recover_app_head(
+        &self,
+        behavior_id: BehaviorId,
+        receipt_id: Digest,
+        kernel_id: KernelId,
+        reason: impl Into<String>,
+    ) -> Result<Digest, CasError> {
+        let _lock = self.lock_exclusive()?;
+        let receipt = self.get_verified_receipt(receipt_id)?;
+        if receipt.body.kind != ReceiptKind::AppAdmission
+            || receipt.body.behavior_id != Some(behavior_id)
+        {
+            return Err(CasError::InvalidInput(format!(
+                "receipt {receipt_id} is not an AppAdmission for behavior {behavior_id}"
+            )));
+        }
+        if receipt.body.kernel_id != kernel_id {
+            return Err(CasError::KernelIdMismatch {
+                expected: kernel_id,
+                actual: receipt.body.kernel_id,
+                context: format!("recover_app_head {receipt_id}"),
+            });
+        }
+        // Verify all referenced blobs exist and pass SHA-256 verification.
+        for obj in receipt.body.referenced_object_digests() {
+            let _ = self.get_verified_object(obj)?;
+        }
+        let app_slot = HeadSlot::App(behavior_id);
+        let prev = self.read_head(&app_slot)?.map(|h| h.record_digest);
+        let rec = self.write_install_head_locked(
+            &app_slot,
+            receipt_id,
+            prev,
+            kernel_id,
+            reason,
+        )?;
+        // Also ensure archive head includes this receipt.
+        let (prev_arch, mut archive) = match self.read_archive(behavior_id)? {
+            Some((d, a)) => (Some(d), a),
+            None => (None, MapElitesArchive::new()),
+        };
+        archive.record(
+            receipt.body.niche,
+            receipt.body.to_candidate_metrics(receipt_id),
+        );
+        let arch_bytes = archive.to_json().to_canonical_string().into_bytes();
+        let arch_blob = self.put_verified_object(&arch_bytes)?;
+        let _ = self.write_install_head_locked(
+            &HeadSlot::Archive(behavior_id),
+            arch_blob,
+            prev_arch,
+            kernel_id,
+            "recover archive head",
+        )?;
+        Ok(rec)
+    }
+
+    // -----------------------------------------------------------------------
+    // Verified admissions & promotion (`.cas/verified/`)
+    // -----------------------------------------------------------------------
+
+    /// Admits a verified RV64IM application receipt into `.cas/verified/`.
+    ///
+    /// - Checks `RecoveryRequired` fail-closed guard if `heads/app/<behavior_id>` is missing.
+    /// - Persists the receipt and updates `.cas/verified/heads/archive/<behavior_id>` (MAP-Elites + Pareto).
+    /// - On genesis (0 prior receipts for `<behavior_id>`), establishes the initial verified head
+    ///   at `.cas/verified/heads/app/<behavior_id>`.
+    /// - If `promote` is true on a non-genesis head, advances `.cas/verified/heads/app/<behavior_id>`
+    ///   ONLY when the new candidate strictly dominates the active head on runtime `CostVec`.
+    pub fn admit_verified_app(
+        &self,
+        receipt: &AdmissionReceipt,
+        promote: bool,
+        strict_5d: bool,
+    ) -> Result<AppAdmissionOutcome, CasError> {
+        let _lock = self.lock_exclusive()?;
+        self.ensure_verified_layout()?;
+
+        let behavior_id = receipt.body.behavior_id.ok_or_else(|| {
+            CasError::InvalidInput("AppAdmission receipt must have behavior_id".to_string())
+        })?;
+        if receipt.body.kind != ReceiptKind::AppAdmission {
+            return Err(CasError::InvalidInput(
+                "expected AppAdmission receipt".to_string(),
+            ));
+        }
+
+        // Fail closed if head was deleted while prior verified receipts exist!
+        self.check_app_head_not_orphaned(behavior_id)?;
+
+        // Verify referenced blobs exist and pass SHA-256 verification before admitting receipt.
+        for obj in receipt.body.referenced_object_digests() {
+            let _ = self.get_verified_object(obj)?;
+        }
+
+        let receipt_id = self.put_verified_receipt(receipt)?;
+
+        // Update MAP-Elites + 5-axis Pareto archive head.
+        let arch_slot = HeadSlot::Archive(behavior_id);
+        let (prev_arch, mut archive) = match self.read_archive(behavior_id)? {
+            Some((d, a)) => (Some(d), a),
+            None => (None, MapElitesArchive::new()),
+        };
+        let archive_outcome = archive.record(
+            receipt.body.niche,
+            receipt.body.to_candidate_metrics(receipt_id),
+        );
+        let arch_bytes = archive.to_json().to_canonical_string().into_bytes();
+        let arch_blob = self.put_verified_object(&arch_bytes)?;
+        let archive_record_digest = self.write_install_head_locked(
+            &arch_slot,
+            arch_blob,
+            prev_arch,
+            receipt.body.kernel_id,
+            format!("archive admission {receipt_id} ({archive_outcome:?})"),
+        )?;
+
+        // Update app head if genesis OR explicitly promoted via monotone dominance.
+        let app_slot = HeadSlot::App(behavior_id);
+        let existing_head = self.read_head(&app_slot)?;
+        let (was_genesis, promoted_head_record) = match existing_head {
+            None => {
+                let rec_dig = self.write_install_head_locked(
+                    &app_slot,
+                    receipt_id,
+                    None,
+                    receipt.body.kernel_id,
+                    format!("genesis verified admission {receipt_id}"),
+                )?;
+                (true, Some(rec_dig))
+            }
+            Some(cur_head) if promote => {
+                let rec_dig = self.promote_app_locked(
+                    behavior_id,
+                    cur_head,
+                    receipt,
+                    strict_5d,
+                )?;
+                (false, Some(rec_dig))
+            }
+            Some(_) => (false, None),
+        };
+
+        Ok(AppAdmissionOutcome {
+            receipt_id,
+            archive_outcome,
+            archive_record_digest,
+            promoted_head_record,
+            was_genesis,
+        })
+    }
+
+    /// Promotes an already-admitted verified receipt to `.cas/verified/heads/app/<behavior_id>`
+    /// iff it strictly dominates the current active head under monotone `CostVec` (or 5D with `strict_5d`).
+    pub fn promote_verified_app(
+        &self,
+        behavior_id: BehaviorId,
+        receipt_id: Digest,
+        expected_kernel_id: KernelId,
+        strict_5d: bool,
+    ) -> Result<Digest, CasError> {
+        let _lock = self.lock_exclusive()?;
+        self.check_app_head_not_orphaned(behavior_id)?;
+
+        let receipt = self.get_verified_receipt(receipt_id)?;
+        if receipt.body.kind != ReceiptKind::AppAdmission
+            || receipt.body.behavior_id != Some(behavior_id)
+        {
+            return Err(CasError::InvalidInput(format!(
+                "receipt {receipt_id} does not belong to behavior {behavior_id}"
+            )));
+        }
+        if receipt.body.kernel_id != expected_kernel_id {
+            return Err(CasError::KernelIdMismatch {
+                expected: expected_kernel_id,
+                actual: receipt.body.kernel_id,
+                context: format!("promote receipt {receipt_id}"),
+            });
+        }
+        for obj in receipt.body.referenced_object_digests() {
+            let _ = self.get_verified_object(obj)?;
+        }
+
+        let app_slot = HeadSlot::App(behavior_id);
+        let cur_head = self.read_head(&app_slot)?.ok_or_else(|| CasError::NotFound {
+            what: format!("verified app head for {behavior_id}"),
+        })?;
+        self.promote_app_locked(behavior_id, cur_head, &receipt, strict_5d)
+    }
+
+    fn promote_app_locked(
+        &self,
+        behavior_id: BehaviorId,
+        cur_head: ChecksummedHead,
+        candidate: &AdmissionReceipt,
+        strict_5d: bool,
+    ) -> Result<Digest, CasError> {
+        let app_slot = HeadSlot::App(behavior_id);
+        let chain = self.verify_install_chain(&app_slot, cur_head.record_digest)?;
+        let old_receipt_id = chain[0].1.target_digest;
+        let old_receipt = self.get_verified_receipt(old_receipt_id)?;
+
+        let verdict = if strict_5d {
+            compare_5d_cost(
+                candidate.body.representative_cost,
+                candidate.body.code_bytes as usize,
+                old_receipt.body.representative_cost,
+                old_receipt.body.code_bytes as usize,
+            )
+        } else {
+            compare_runtime_cost(
+                candidate.body.representative_cost,
+                old_receipt.body.representative_cost,
+            )
+        };
+
+        if verdict != DominanceVerdict::Dominates {
+            return Err(CasError::PromotionRejected {
+                verdict,
+                reason: format!(
+                    "candidate {:?} ({}B) does not strictly dominate active head {:?} ({}B)",
+                    candidate.body.representative_cost,
+                    candidate.body.code_bytes,
+                    old_receipt.body.representative_cost,
+                    old_receipt.body.code_bytes
+                ),
+            });
+        }
+
+        self.write_install_head_locked(
+            &app_slot,
+            candidate.receipt_id,
+            Some(cur_head.record_digest),
+            candidate.body.kernel_id,
+            format!(
+                "monotone promotion over {old_receipt_id} (strict_5d={strict_5d})"
+            ),
+        )
+    }
+
+    /// Admits a verified Stage-2 `K1` checker (`CheckerSound`) into `.cas/verified/heads/checker/<bin_digest>`.
+    pub fn admit_verified_checker(&self, receipt: &AdmissionReceipt) -> Result<Digest, CasError> {
+        let _lock = self.lock_exclusive()?;
+        self.ensure_verified_layout()?;
+        if receipt.body.kind != ReceiptKind::CheckerAdmission {
+            return Err(CasError::InvalidInput(
+                "expected CheckerAdmission receipt".to_string(),
+            ));
+        }
+        for obj in receipt.body.referenced_object_digests() {
+            let _ = self.get_verified_object(obj)?;
+        }
+        let receipt_id = self.put_verified_receipt(receipt)?;
+        let slot = HeadSlot::Checker(receipt.body.bin_digest);
+        let prev = self.read_head(&slot)?.map(|h| h.record_digest);
+        self.write_install_head_locked(
+            &slot,
+            receipt_id,
+            prev,
+            receipt.body.kernel_id,
+            format!("verified K1 checker admission {receipt_id}"),
+        )
+    }
+
+    /// Verifies that a Stage-2 `K1` checker exists in `.cas/verified/heads/checker/<bin_digest>`,
+    /// passes SHA-256 + `InstallRecord` lineage checks, and matches `expected_kernel_id`.
+    pub fn verify_checker_head(
+        &self,
+        bin_digest: Digest,
+        expected_kernel_id: KernelId,
+    ) -> Result<AdmissionReceipt, CasError> {
+        let slot = HeadSlot::Checker(bin_digest);
+        let head = self.read_head(&slot)?.ok_or_else(|| CasError::NotFound {
+            what: format!("verified checker {bin_digest}"),
+        })?;
+        let chain = self.verify_install_chain(&slot, head.record_digest)?;
+        let head_rec = &chain[0].1;
+        if head_rec.kernel_id != expected_kernel_id {
+            return Err(CasError::KernelIdMismatch {
+                expected: expected_kernel_id,
+                actual: head_rec.kernel_id,
+                context: format!("checker head {bin_digest}"),
+            });
+        }
+        let receipt = self.get_verified_receipt(head_rec.target_digest)?;
+        if receipt.body.kind != ReceiptKind::CheckerAdmission
+            || receipt.body.bin_digest != bin_digest
+        {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(receipt.receipt_id),
+                reason: "checker receipt bin_digest mismatch".to_string(),
+            });
+        }
+        if receipt.body.kernel_id != expected_kernel_id {
+            return Err(CasError::KernelIdMismatch {
+                expected: expected_kernel_id,
+                actual: receipt.body.kernel_id,
+                context: format!("checker receipt {}", receipt.receipt_id),
+            });
+        }
+        let _ = self.get_verified_object(bin_digest)?;
+        Ok(receipt)
+    }
+
+    /// Installs a verified distilled stdlib manifest into `.cas/verified/heads/stdlib`.
+    pub fn install_verified_stdlib(
+        &self,
+        lib_source_bytes: &[u8],
+        spec_behavior_ids: Vec<BehaviorId>,
+        mdl_report: &MdlReport,
+        kernel_id: KernelId,
+    ) -> Result<(Digest, StdlibManifest), CasError> {
+        let _lock = self.lock_exclusive()?;
+        self.ensure_verified_layout()?;
+        let lib_digest = self.put_verified_object(lib_source_bytes)?;
+        let manifest = StdlibManifest::from_report(lib_digest, spec_behavior_ids, mdl_report);
+        let man_bytes = manifest.to_json().to_canonical_string().into_bytes();
+        let man_digest = self.put_verified_object(&man_bytes)?;
+        let slot = HeadSlot::Stdlib;
+        let prev = self.read_head(&slot)?.map(|h| h.record_digest);
+        let rec_digest = self.write_install_head_locked(
+            &slot,
+            man_digest,
+            prev,
+            kernel_id,
+            format!(
+                "MDL distill '{}' saved {} units across {} specs",
+                mdl_report.lib_name, mdl_report.saved_units, mdl_report.spec_count
+            ),
+        )?;
+        Ok((rec_digest, manifest))
+    }
+
+    /// Reads and verifies the active distilled stdlib from `.cas/verified/heads/stdlib`.
+    pub fn read_verified_stdlib(&self) -> Result<Option<(Digest, StdlibManifest, Vec<u8>)>, CasError> {
+        let slot = HeadSlot::Stdlib;
+        let Some(head) = self.read_head(&slot)? else {
+            return Ok(None);
+        };
+        let chain = self.verify_install_chain(&slot, head.record_digest)?;
+        let man_digest = chain[0].1.target_digest;
+        let val = self.get_verified_json_object(man_digest)?;
+        let manifest = StdlibManifest::from_json(&val).map_err(|reason| CasError::CorruptRecord {
+            digest: man_digest,
+            reason,
+        })?;
+        let src_bytes = self.get_verified_object(manifest.lib_source_digest)?;
+        Ok(Some((head.record_digest, manifest, src_bytes)))
+    }
+
+    /// Installs an optional Stage-2 formally proved compiler into `.cas/verified/heads/compiler`.
+    #[allow(dead_code)]
+    pub fn install_verified_compiler(
+        &self,
+        name: impl Into<String>,
+        binary_bytes: &[u8],
+        proof_export_bytes: Option<&[u8]>,
+        kernel_id: KernelId,
+        reason: impl Into<String>,
+    ) -> Result<Digest, CasError> {
+        let _lock = self.lock_exclusive()?;
+        self.ensure_verified_layout()?;
+        let bin_digest = self.put_verified_object(binary_bytes)?;
+        let proof_export_digest = match proof_export_bytes {
+            Some(b) => Some(self.put_verified_object(b)?),
+            None => None,
+        };
+        let manifest = VerifiedCompilerManifest {
+            schema_version: 1,
+            name: name.into(),
+            bin_digest,
+            proof_export_digest,
+        };
+        let man_bytes = manifest.to_json().to_canonical_string().into_bytes();
+        let man_digest = self.put_verified_object(&man_bytes)?;
+        let slot = HeadSlot::Compiler;
+        let prev = self.read_head(&slot)?.map(|h| h.record_digest);
+        self.write_install_head_locked(&slot, man_digest, prev, kernel_id, reason)
+    }
+
+    // -----------------------------------------------------------------------
+    // Defense-in-depth verified execution resolver for `wrela run`
+    // -----------------------------------------------------------------------
+
+    /// Resolves and cryptographically verifies an executable RV64IM binary strictly from
+    /// `.cas/verified/` (never from `.cas/unverified/` or arbitrary filesystem paths).
+    ///
+    /// Verifies:
+    /// 1. Checksummed head integrity (`.cas/verified/heads/app/<behavior_id>`).
+    /// 2. Full `InstallRecord` hash chain (`prev_record_digest` down to genesis).
+    /// 3. Exact `kernel_identity_digest()` match.
+    /// 4. Receipt canonical body digest integrity in both `receipts/` and `objects/`.
+    /// 5. Binary blob SHA-256 integrity in `objects/<bin_digest>`.
+    pub fn resolve_verified_app_binary(
+        &self,
+        behavior_id: BehaviorId,
+        specific_receipt: Option<Digest>,
+        expected_kernel_id: KernelId,
+    ) -> Result<VerifiedExecutable, CasError> {
+        self.check_app_head_not_orphaned(behavior_id)?;
+
+        let app_slot = HeadSlot::App(behavior_id);
+        let app_head = self.read_head(&app_slot)?.ok_or_else(|| CasError::NotFound {
+            what: format!("verified app head for behavior {behavior_id}"),
+        })?;
+        let app_chain = self.verify_install_chain(&app_slot, app_head.record_digest)?;
+
+        let (record_digest, lineage_len, receipt_id) = match specific_receipt {
+            None => {
+                let head_rec = &app_chain[0].1;
+                if head_rec.kernel_id != expected_kernel_id {
+                    return Err(CasError::KernelIdMismatch {
+                        expected: expected_kernel_id,
+                        actual: head_rec.kernel_id,
+                        context: format!("verified app head {behavior_id}"),
+                    });
+                }
+                (app_chain[0].0, app_chain.len(), head_rec.target_digest)
+            }
+            Some(req_id) => {
+                // Verify the requested receipt is anchored either in the app head lineage
+                // or in the verified archive head/snapshot for this behavior.
+                if let Some((rec_dig, rec)) = app_chain
+                    .iter()
+                    .find(|(_, r)| r.target_digest == req_id)
+                {
+                    if rec.kernel_id != expected_kernel_id {
+                        return Err(CasError::KernelIdMismatch {
+                            expected: expected_kernel_id,
+                            actual: rec.kernel_id,
+                            context: format!("verified lineage record {rec_dig}"),
+                        });
+                    }
+                    (*rec_dig, app_chain.len(), req_id)
+                } else {
+                    let Some((arch_rec_dig, archive)) = self.read_archive(behavior_id)? else {
+                        return Err(CasError::NotFound {
+                            what: format!(
+                                "verified receipt {req_id} in lineage/archive for {behavior_id}"
+                            ),
+                        });
+                    };
+                    if !archive.referenced_receipts().contains(&req_id) {
+                        return Err(CasError::NotFound {
+                            what: format!(
+                                "verified receipt {req_id} is not anchored in verified lineage or archive for {behavior_id}"
+                            ),
+                        });
+                    }
+                    (arch_rec_dig, app_chain.len(), req_id)
+                }
+            }
+        };
+
+        let receipt = self.get_verified_receipt(receipt_id)?;
+        // Cross-check canonical receipt object in verified/objects/ as well.
+        let obj_bytes = self.get_verified_object(receipt_id)?;
+        if obj_bytes != receipt.body.canonical_json_bytes() {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(receipt_id),
+                reason: "verified/objects copy diverges from verified/receipts canonical body"
+                    .to_string(),
+            });
+        }
+        if receipt.body.kind != ReceiptKind::AppAdmission
+            || receipt.body.behavior_id != Some(behavior_id)
+        {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(receipt_id),
+                reason: format!(
+                    "receipt {receipt_id} behavior_id does not match requested behavior {behavior_id}"
+                ),
+            });
+        }
+        if receipt.body.kernel_id != expected_kernel_id {
+            return Err(CasError::KernelIdMismatch {
+                expected: expected_kernel_id,
+                actual: receipt.body.kernel_id,
+                context: format!("verified receipt {receipt_id}"),
+            });
+        }
+
+        let bin_bytes = self.get_verified_object(receipt.body.bin_digest)?;
+        let words = decode_program_bytes(&bin_bytes)
+            .map_err(|e| CasError::InvalidInput(format!("corrupt verified binary: {e}")))?;
+
+        Ok(VerifiedExecutable {
+            receipt,
+            record_digest,
+            lineage_len,
+            bin_bytes,
+            words,
+        })
+    }
+
+    // -----------------------------------------------------------------------
+    // Unverified Stage-1 compiler workspace (`.cas/unverified/compilers/`)
+    // -----------------------------------------------------------------------
+
+    /// Installs an untrusted Stage-1 compiler strictly into `.cas/unverified/compilers/`.
+    /// NEVER writes to or creates anything under `.cas/verified/`.
+    pub fn install_unverified_compiler(
+        &self,
+        src_path: &Path,
+        name_override: Option<&str>,
+    ) -> Result<UnverifiedCompilerRecord, CasError> {
+        let _lock = self.lock_exclusive()?;
+        if !src_path.is_file() {
+            return Err(CasError::NotFound {
+                what: format!("compiler executable {}", src_path.display()),
+            });
+        }
+        let bytes = fs::read(src_path).map_err(|e| CasError::Io {
+            path: src_path.to_path_buf(),
+            message: e.to_string(),
+        })?;
+        if bytes.is_empty() {
+            return Err(CasError::InvalidInput(
+                "compiler executable is empty".to_string(),
+            ));
+        }
+
+        self.ensure_unverified_layout()?;
+        let digest = sha256(&bytes);
+        let dest_bin = self.unverified_compilers_dir().join(digest.to_hex());
+        atomic_write(&dest_bin, &bytes)?;
+        let mut perms = fs::metadata(&dest_bin)
+            .map_err(|e| CasError::Io {
+                path: dest_bin.clone(),
+                message: e.to_string(),
+            })?
+            .permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&dest_bin, perms).map_err(|e| CasError::Io {
+            path: dest_bin.clone(),
+            message: e.to_string(),
+        })?;
+
+        let name = name_override
+            .map(str::to_string)
+            .or_else(|| {
+                src_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| "compiler".to_string());
+        let installed_unix_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let record = UnverifiedCompilerRecord {
+            name,
+            sha256: digest,
+            source_path: src_path.display().to_string(),
+            size_bytes: bytes.len() as u64,
+            installed_unix_secs,
+        };
+        let meta_bytes = record.to_json().to_pretty_string().into_bytes();
+        let meta_path = self
+            .unverified_compilers_dir()
+            .join(format!("{}.json", digest.to_hex()));
+        atomic_write(&meta_path, &meta_bytes)?;
+
+        let active_path = self.unverified_compilers_dir().join("active.json");
+        atomic_write(&active_path, &meta_bytes)?;
+
+        Ok(record)
+    }
+
+    /// Reads the active Stage-1 untrusted compiler pointer from `.cas/unverified/compilers/active.json`.
+    pub fn read_active_unverified_compiler(
+        &self,
+    ) -> Result<Option<(UnverifiedCompilerRecord, PathBuf)>, CasError> {
+        let active_path = self.unverified_compilers_dir().join("active.json");
+        if !active_path.is_file() {
+            return Ok(None);
+        }
+        let text = fs::read_to_string(&active_path).map_err(|e| CasError::Io {
+            path: active_path.clone(),
+            message: e.to_string(),
+        })?;
+        let val = parse_json(&text).map_err(|e| CasError::InvalidInput(format!(
+            "malformed {}: {e}",
+            active_path.display()
+        )))?;
+        let rec = UnverifiedCompilerRecord::from_json(&val)
+            .map_err(|e| CasError::InvalidInput(format!("invalid active.json: {e}")))?;
+        let bin_path = self.unverified_compilers_dir().join(rec.sha256.to_hex());
+        if !bin_path.is_file() {
+            return Err(CasError::NotFound {
+                what: format!("unverified compiler binary {}", bin_path.display()),
+            });
+        }
+        Ok(Some((rec, bin_path)))
+    }
+
+    /// Resolves the active compiler: prefers a Stage-2 verified compiler in
+    /// `.cas/verified/heads/compiler` if present, otherwise falls back to
+    /// `.cas/unverified/compilers/active.json`.
+    pub fn resolve_active_compiler(
+        &self,
+        expected_kernel_id: Option<KernelId>,
+    ) -> Result<ActiveCompiler, CasError> {
+        let slot = HeadSlot::Compiler;
+        if let Some(head) = self.read_head(&slot)? {
+            let chain = self.verify_install_chain(&slot, head.record_digest)?;
+            let head_rec = &chain[0].1;
+            if let Some(expected) = expected_kernel_id
+                && head_rec.kernel_id != expected
+            {
+                return Err(CasError::KernelIdMismatch {
+                    expected,
+                    actual: head_rec.kernel_id,
+                    context: "verified Stage-2 compiler head".to_string(),
+                });
+            }
+            let val = self.get_verified_json_object(head_rec.target_digest)?;
+            let manifest = VerifiedCompilerManifest::from_json(&val).map_err(|reason| {
+                CasError::CorruptRecord {
+                    digest: head_rec.target_digest,
+                    reason,
+                }
+            })?;
+            let binary_bytes = self.get_verified_object(manifest.bin_digest)?;
+            return Ok(ActiveCompiler::VerifiedStage2 {
+                record_digest: head.record_digest,
+                manifest,
+                binary_bytes,
+            });
+        }
+
+        if let Some((record, binary_path)) = self.read_active_unverified_compiler()? {
+            return Ok(ActiveCompiler::UnverifiedStage1 {
+                record,
+                binary_path,
+            });
+        }
+
+        Err(CasError::MissingCompiler)
+    }
+
+    // -----------------------------------------------------------------------
+    // Head enumeration (`.cas/verified/heads/`)
+    // -----------------------------------------------------------------------
+
+    /// Lists all verified head slots currently present under `.cas/verified/heads/`.
+    pub fn list_verified_heads(&self) -> Result<Vec<(HeadSlot, ChecksummedHead)>, CasError> {
+        let mut out = Vec::new();
+        let heads_dir = self.verified_heads_dir();
+        if !heads_dir.is_dir() {
+            return Ok(out);
+        }
+
+        for subdir in ["app", "archive", "checker"] {
+            let p = heads_dir.join(subdir);
+            if !p.is_dir() {
+                continue;
+            }
+            let mut names = Vec::new();
+            for entry_res in fs::read_dir(&p).map_err(|e| CasError::Io {
+                path: p.clone(),
+                message: e.to_string(),
+            })? {
+                let entry = entry_res.map_err(|e| CasError::Io {
+                    path: p.clone(),
+                    message: e.to_string(),
+                })?;
+                if !entry.path().is_file() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".tmp") {
+                    continue;
+                }
+                names.push(name);
+            }
+            names.sort();
+            for name in names {
+                let slot_key = format!("{subdir}/{name}");
+                let slot = HeadSlot::parse_slot_key(&slot_key).map_err(|_| {
+                    CasError::CorruptHead {
+                        path: p.join(&name),
+                        reason: format!("invalid head filename '{name}' in {subdir}/"),
+                    }
+                })?;
+                if let Some(head) = self.read_head(&slot)? {
+                    out.push((slot, head));
+                }
+            }
+        }
+
+        for single in [HeadSlot::Compiler, HeadSlot::Stdlib] {
+            if let Some(head) = self.read_head(&single)? {
+                out.push((single, head));
+            }
+        }
+
+        Ok(out)
+    }
+
+    // -----------------------------------------------------------------------
+    // Canonical blob-traced GC on `.cas/verified/objects/`
+    // -----------------------------------------------------------------------
+
+    /// Performs canonical blob-traced garbage collection on `.cas/verified/objects/` under
+    /// exclusive lock.
+    ///
+    /// - Enforces `RecoveryRequired` fail-closed guard BEFORE deleting anything.
+    /// - Traces live digests exclusively by verifying checksummed heads, walking `InstallRecord`
+    ///   `prev_record_digest` chains, and parsing verified canonical JSON blobs in `objects/`.
+    /// - Never relies on any mutable `.meta` index or anything in `.cas/unverified/`.
+    /// - When `prune_unverified` is true, also cleans `.cas/unverified/staging/` without ever
+    ///   touching `.cas/verified/`.
+    pub fn gc(&self, dry_run: bool, prune_unverified: bool) -> Result<GcReport, CasError> {
+        let _lock = self.lock_exclusive()?;
+
+        // 1. Fail closed if verified heads are missing while verified receipts exist!
+        self.check_recovery_invariant()?;
+
+        // 2. Gather root record digests from every checksummed verified head.
+        let heads = self.list_verified_heads()?;
+        let mut live: BTreeSet<Digest> = BTreeSet::new();
+        let mut queue: VecDeque<Digest> = VecDeque::new();
+
+        for (slot, head) in &heads {
+            // Validate every head's full InstallRecord lineage first.
+            let _ = self.verify_install_chain(slot, head.record_digest)?;
+            if live.insert(head.record_digest) {
+                queue.push_back(head.record_digest);
+            }
+        }
+
+        // 3. BFS over canonical verified blobs in `.cas/verified/objects/`.
+        while let Some(digest) = queue.pop_front() {
+            let bytes = self.get_verified_object(digest)?;
+            for child in extract_canonical_blob_references(&bytes) {
+                if live.insert(child) {
+                    queue.push_back(child);
+                }
+            }
+        }
+
+        // 4. Scan `.cas/verified/objects/` and delete only unreferenced blobs.
+        let mut deleted_objects = 0usize;
+        let mut reclaimed_bytes = 0u64;
+        let obj_dir = self.verified_objects_dir();
+        if obj_dir.is_dir() {
+            let mut entries = Vec::new();
+            for entry_res in fs::read_dir(&obj_dir).map_err(|e| CasError::Io {
+                path: obj_dir.clone(),
+                message: e.to_string(),
+            })? {
+                let entry = entry_res.map_err(|e| CasError::Io {
+                    path: obj_dir.clone(),
+                    message: e.to_string(),
+                })?;
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".tmp") {
+                    continue;
+                }
+                entries.push((name, path));
+            }
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+            for (name, path) in entries {
+                let is_live = Digest::from_hex(&name)
+                    .map(|d| live.contains(&d))
+                    .unwrap_or(false);
+                if !is_live {
+                    let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    if !dry_run {
+                        fs::remove_file(&path).map_err(|e| CasError::Io {
+                            path: path.clone(),
+                            message: e.to_string(),
+                        })?;
+                    }
+                    deleted_objects += 1;
+                    reclaimed_bytes = reclaimed_bytes.saturating_add(size);
+                }
+            }
+            if !dry_run && deleted_objects > 0 {
+                sync_dir(&obj_dir)?;
+            }
+        }
+
+        // 5. Optional `--prune-unverified`: clean `.cas/unverified/staging/` ONLY.
+        let mut pruned_unverified_files = 0usize;
+        let mut pruned_unverified_bytes = 0u64;
+        if prune_unverified {
+            let staging = self.unverified_staging_dir();
+            if staging.is_dir() {
+                let (files, bytes) = count_dir_tree(&staging)?;
+                pruned_unverified_files = files;
+                pruned_unverified_bytes = bytes;
+                if !dry_run {
+                    fs::remove_dir_all(&staging).map_err(|e| CasError::Io {
+                        path: staging.clone(),
+                        message: e.to_string(),
+                    })?;
+                    fs::create_dir_all(&staging).map_err(|e| CasError::Io {
+                        path: staging,
+                        message: e.to_string(),
+                    })?;
+                }
+            }
+        }
+
+        Ok(GcReport {
+            live_objects: live.len(),
+            deleted_objects,
+            reclaimed_bytes,
+            dry_run,
+            pruned_unverified_files,
+            pruned_unverified_bytes,
+        })
+    }
+}
+
+fn extract_canonical_blob_references(bytes: &[u8]) -> Vec<Digest> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    let Ok(val) = parse_json(text) else {
+        return Vec::new();
+    };
+
+    if let Ok(rec) = InstallRecord::from_json(&val) {
+        let mut refs = vec![rec.target_digest];
+        if let Some(prev) = rec.prev_record_digest {
+            refs.push(prev);
+        }
+        return refs;
+    }
+    if let Ok(body) = ReceiptBody::from_json(&val) {
+        return body.referenced_object_digests();
+    }
+    if let Ok(archive) = MapElitesArchive::from_json(&val) {
+        return archive.referenced_receipts();
+    }
+    if let Ok(stdlib) = StdlibManifest::from_json(&val) {
+        return vec![stdlib.lib_source_digest];
+    }
+    if let Ok(comp) = VerifiedCompilerManifest::from_json(&val) {
+        let mut refs = vec![comp.bin_digest];
+        if let Some(p) = comp.proof_export_digest {
+            refs.push(p);
+        }
+        return refs;
+    }
+    Vec::new()
+}
+
+fn count_dir_tree(dir: &Path) -> Result<(usize, u64), CasError> {
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    for entry_res in fs::read_dir(dir).map_err(|e| CasError::Io {
+        path: dir.to_path_buf(),
+        message: e.to_string(),
+    })? {
+        let entry = entry_res.map_err(|e| CasError::Io {
+            path: dir.to_path_buf(),
+            message: e.to_string(),
+        })?;
+        let p = entry.path();
+        if p.is_dir() {
+            let (f, b) = count_dir_tree(&p)?;
+            files += f;
+            bytes = bytes.saturating_add(b);
+        } else if p.is_file() {
+            files += 1;
+            bytes = bytes.saturating_add(fs::metadata(&p).map(|m| m.len()).unwrap_or(0));
+        }
+    }
+    Ok((files, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::elf::encode_program_bytes;
+    use crate::policy::classify_rv64_niche;
+
+    static CAS_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_cas() -> (PathBuf, CasStore) {
+        let seq = CAS_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "wrela_cas_test_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let store = CasStore::new(&dir);
+        (dir, store)
+    }
+
+    fn make_app_receipt(
+        store: &CasStore,
+        bid: BehaviorId,
+        kernel_id: KernelId,
+        words: &[u32],
+        cost: CostVec,
+    ) -> AdmissionReceipt {
+        store.ensure_verified_layout().unwrap();
+        let bin_bytes = encode_program_bytes(words);
+        let bin_digest = store.put_verified_object(&bin_bytes).unwrap();
+        let spec_digest = store.put_verified_object(b"spec demo {}").unwrap();
+        let proof_digest = store.put_verified_object(b"{\"export\":1}").unwrap();
+        let body = ReceiptBody {
+            schema_version: 1,
+            kind: ReceiptKind::AppAdmission,
+            behavior_id: Some(bid),
+            deploy_id: Some(DeployId::new(sha256(b"deploy"))),
+            kernel_id,
+            checker_mode: "root".to_string(),
+            spec_digest: Some(spec_digest),
+            bin_digest,
+            challenge_export_digest: None,
+            proof_export_digest: Some(proof_digest),
+            solution_source_digest: None,
+            stdlib_digest: None,
+            cost_bound: LinearCostBound {
+                alu_per_n: 0,
+                alu_const: cost.alu,
+                mem_per_n: 0,
+                mem_const: cost.mem,
+                branch_per_n: 0,
+                branch_const: cost.branch,
+                mul_div_per_n: 0,
+                mul_div_const: cost.mul_div,
+            },
+            representative_n: 1,
+            representative_cost: cost,
+            code_bytes: bin_bytes.len() as u64,
+            niche: classify_rv64_niche(words, false),
+            kernels_ok: 6,
+            kernels_total: 6,
+            kernel_names: vec![
+                "Lean default".to_string(),
+                "Lean paranoid".to_string(),
+                "lean4lean".to_string(),
+                "nanoda".to_string(),
+                "con-leche".to_string(),
+                "con-ron".to_string(),
+            ],
+        };
+        AdmissionReceipt::new(body, ReceiptTelemetry::now(12))
+    }
+
+    #[test]
+    fn install_chain_tamper_detection_recovery_guard_and_gc() {
+        let (dir, store) = temp_cas();
+        let kid = KernelId::new(sha256(b"kernel_v1"));
+        let bid = BehaviorId::new(sha256(b"behavior_1"));
+
+        // 1. Genesis admission creates verified head + archive head.
+        let r1 = make_app_receipt(
+            &store,
+            bid,
+            kid,
+            &[0x0010_0513, 0x0000_8067],
+            CostVec { alu: 10, mem: 4, branch: 2, mul_div: 0 },
+        );
+        let out1 = store.admit_verified_app(&r1, false, false).unwrap();
+        assert!(out1.was_genesis);
+        assert!(out1.promoted_head_record.is_some());
+
+        // 2. Monotone improvement promotes & links prev_record_digest.
+        let r2 = make_app_receipt(
+            &store,
+            bid,
+            kid,
+            &[0x0020_0513, 0x0000_8067],
+            CostVec { alu: 8, mem: 4, branch: 2, mul_div: 0 },
+        );
+        let out2 = store.admit_verified_app(&r2, true, false).unwrap();
+        assert!(!out2.was_genesis);
+        let head2 = store.read_head(&HeadSlot::App(bid)).unwrap().unwrap();
+        let chain = store
+            .verify_install_chain(&HeadSlot::App(bid), head2.record_digest)
+            .unwrap();
+        assert_eq!(chain.len(), 2);
+        assert_eq!(chain[0].1.prev_record_digest, Some(chain[1].0));
+
+        // 3. Verified binary resolution checks SHA-256, lineage, and kernel_id.
+        let exec = store
+            .resolve_verified_app_binary(bid, None, kid)
+            .expect("verified resolution must succeed");
+        assert_eq!(exec.words, vec![0x0020_0513, 0x0000_8067]);
+        assert_eq!(exec.lineage_len, 2);
+
+        // Stale kernel_id fails closed!
+        let stale_kid = KernelId::new(sha256(b"kernel_v2"));
+        assert!(matches!(
+            store.resolve_verified_app_binary(bid, None, stale_kid),
+            Err(CasError::KernelIdMismatch { .. })
+        ));
+
+        // 4. Orphan blob deleted by canonical blob-traced GC while live chain stays intact.
+        let orphan = store.put_verified_object(b"unreferenced garbage blob").unwrap();
+        let gc_rep = store.gc(false, false).unwrap();
+        assert_eq!(gc_rep.deleted_objects, 1);
+        assert!(gc_rep.live_objects >= 6);
+        assert!(matches!(
+            store.get_verified_object(orphan),
+            Err(CasError::NotFound { .. })
+        ));
+        // Both r1 and r2 binaries stay alive through the prev_record_digest chain!
+        assert!(store.get_verified_object(r1.body.bin_digest).is_ok());
+        assert!(store.get_verified_object(r2.body.bin_digest).is_ok());
+
+        // 5. Tampering with a verified object, head checksum, or historical InstallRecord fails closed.
+        let bin_path = store.object_path(r2.body.bin_digest);
+        let orig_bytes = fs::read(&bin_path).unwrap();
+        fs::write(&bin_path, b"TAMPERED").unwrap();
+        assert!(matches!(
+            store.resolve_verified_app_binary(bid, None, kid),
+            Err(CasError::CorruptObject { .. })
+        ));
+        fs::write(&bin_path, &orig_bytes).unwrap();
+
+        // Tamper with historical genesis InstallRecord in the prev_record_digest chain.
+        let genesis_rec_path = store.object_path(chain[1].0);
+        let orig_genesis = fs::read(&genesis_rec_path).unwrap();
+        fs::write(&genesis_rec_path, b"{\"tampered\":true}").unwrap();
+        assert!(matches!(
+            store.resolve_verified_app_binary(bid, None, kid),
+            Err(CasError::CorruptObject { .. })
+        ));
+        fs::write(&genesis_rec_path, &orig_genesis).unwrap();
+
+        // Tamper with head checksum.
+        let head_path = store.head_path(&HeadSlot::App(bid));
+        let orig_head = fs::read(&head_path).unwrap();
+        fs::write(
+            &head_path,
+            format!(
+                "{{\"record_digest\":\"{}\",\"head_sha256\":\"{}\"}}",
+                head2.record_digest,
+                sha256(b"wrong")
+            ),
+        )
+        .unwrap();
+        assert!(matches!(
+            store.resolve_verified_app_binary(bid, None, kid),
+            Err(CasError::CorruptHead { .. })
+        ));
+        fs::write(&head_path, &orig_head).unwrap();
+
+        // 6. Deleting verified app head while receipts exist triggers RecoveryRequired fail-closed!
+        fs::remove_file(store.head_path(&HeadSlot::App(bid))).unwrap();
+        assert!(matches!(
+            store.gc(false, false),
+            Err(CasError::RecoveryRequired { .. })
+        ));
+        let r3 = make_app_receipt(
+            &store,
+            bid,
+            kid,
+            &[0x0030_0513, 0x0000_8067],
+            CostVec { alu: 6, mem: 4, branch: 2, mul_div: 0 },
+        );
+        assert!(matches!(
+            store.admit_verified_app(&r3, true, false),
+            Err(CasError::RecoveryRequired { .. })
+        ));
+
+        // Explicit recovery restores head cleanly.
+        store
+            .recover_app_head(bid, r2.receipt_id, kid, "operator recovery")
+            .unwrap();
+        assert!(store.resolve_verified_app_binary(bid, None, kid).is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verified_and_unverified_isolation_and_deletion_independence() {
+        let (dir, store) = temp_cas();
+        let kid = KernelId::new(sha256(b"kernel_iso"));
+        let bid = BehaviorId::new(sha256(b"behavior_iso"));
+
+        // Stage-1 compiler installs ONLY under .cas/unverified/compilers/, NEVER under .cas/verified/!
+        let fake_compiler = dir.join("fake_stage1.sh");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&fake_compiler, b"#!/bin/sh\nexit 0\n").unwrap();
+        let comp_rec = store
+            .install_unverified_compiler(&fake_compiler, Some("stage1"))
+            .unwrap();
+        assert!(
+            store
+                .unverified_compilers_dir()
+                .join(comp_rec.sha256.to_hex())
+                .is_file()
+        );
+        assert!(store.unverified_compilers_dir().join("active.json").is_file());
+        assert!(
+            !store.verified_dir().exists(),
+            "Stage-1 compiler install must NEVER create or write under .cas/verified/"
+        );
+
+        // Admit a verified binary into .cas/verified/ and drop draft junk into .cas/unverified/staging/.
+        let r1 = make_app_receipt(
+            &store,
+            bid,
+            kid,
+            &[0x0050_0513, 0x0000_8067],
+            CostVec { alu: 4, mem: 0, branch: 1, mul_div: 0 },
+        );
+        store.admit_verified_app(&r1, false, false).unwrap();
+        let draft = store.unverified_staging_dir().join("draft.bin");
+        fs::create_dir_all(store.unverified_staging_dir()).unwrap();
+        fs::write(&draft, b"untrusted draft bytes").unwrap();
+
+        // --prune-unverified cleans staging without touching verified objects or compilers.
+        let gc_prune = store.gc(false, true).unwrap();
+        assert_eq!(gc_prune.pruned_unverified_files, 1);
+        assert!(!draft.exists());
+        assert!(store.unverified_compilers_dir().join("active.json").is_file());
+        assert!(store.resolve_verified_app_binary(bid, None, kid).is_ok());
+
+        // Deleting .cas/unverified/ COMPLETELY does NOT affect .cas/verified/ reads, gc, or run!
+        fs::remove_dir_all(store.unverified_dir()).unwrap();
+        assert!(!store.unverified_dir().exists());
+        let exec = store
+            .resolve_verified_app_binary(bid, None, kid)
+            .expect("verified resolution must survive complete deletion of .cas/unverified/");
+        assert_eq!(exec.words, vec![0x0050_0513, 0x0000_8067]);
+        let gc_after = store.gc(false, false).unwrap();
+        assert_eq!(gc_after.deleted_objects, 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
