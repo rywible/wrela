@@ -10,11 +10,12 @@
 //! Strictly excluded from `kernel_id` (`crates/wrela-dst/`).
 
 use std::collections::VecDeque;
+use std::path::Path;
 
 use wrela_gate::cas::CasStore;
-use wrela_gate::elf::{ElfMode, VerifiedRunOutput, run_verified_binary};
+use wrela_gate::elf::{ElfMode, VerifiedRunOutput, read_program_file, run_verified_binary};
 use wrela_gate::json::JsonValue;
-use wrela_gate::kernel_id::KernelId;
+use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
 use wrela_serve::{
     default_init_state, extract_durable_words, reconstruct_state_from_durable,
     validate_state_domain,
@@ -22,6 +23,29 @@ use wrela_serve::{
 use wrela_spec::{
     BehaviorId, CheckedSpec, Digest, Durability, HandlerMeta, Hasher, LoweredSpec, StateFieldMeta,
     Type,
+};
+
+pub mod cli;
+pub mod cluster;
+pub mod compare;
+pub mod extern_sim;
+pub mod rv64_cost;
+
+pub use crate::cluster::{
+    ClusterDstConfig, ClusterDstReport, ClusterNodeBackend, ClusterNodeSummary, ConsistencyModel,
+    EquivocationBlameProof, run_cluster_dst,
+};
+pub use crate::compare::{
+    CompareBinaryMode, CompareInput, CompareSpecsConfig, CompareSpecsReport, CostComparison,
+    SideStepOutcome, StepDivergence, cmd_compare_specs, run_compare_binaries, run_compare_specs,
+};
+pub use crate::extern_sim::{
+    ExternFaultSim, ExternFaultSimConfig, ExternFaultSimReport, ExternViolation, MockPostgres,
+    MockRabbitMq, PgCommitOutcome, PgRow, RmqAckRecord, RmqDelivery, TAG_PG_COMMIT,
+    TAG_PG_ROLLBACK, TAG_RMQ_ACK, TAG_RMQ_NACK,
+};
+pub use crate::rv64_cost::{
+    classify_rv64_word_cost, measure_rv64im_dynamic_cost, static_rv64_cost,
 };
 
 const DST_TRACE_DOMAIN: &str = "wrela.dst.trace.v1";
@@ -356,6 +380,25 @@ fn generate_sim_message(
     SimMessage { cmd: h.cmd_id, args }
 }
 
+pub(crate) fn generate_sim_message_public(
+    rng: &mut SplitMix64,
+    handlers: &[HandlerMeta],
+    fields: &[StateFieldMeta],
+    has_gateway_inv: bool,
+    sim_clock: &mut u64,
+    timer_skews: &mut u64,
+) -> (u64, [u64; 3]) {
+    let msg = generate_sim_message(
+        rng,
+        handlers,
+        fields,
+        has_gateway_inv,
+        sim_clock,
+        timer_skews,
+    );
+    (msg.cmd, msg.args)
+}
+
 /// Runs the deterministic simulation tester against the REAL verified RV64IM binary
 /// stored in `.cas/heads/app/<behavior_id>`.
 pub fn run_dst(
@@ -649,4 +692,274 @@ pub fn run_dst(
         trace_digest,
         final_state: state,
     })
+}
+
+/// Unified CLI entrypoint for `wrela dst` supporting:
+/// - Single-node DST (`--spec <spec.wrela> ...`)
+/// - v4 Multi-node Cluster DST (`--cluster --nodes <N> --faulty <f> --ticks <T> ...`)
+/// - v3 Fault-injecting external Postgres/RabbitMQ simulator (`--extern-sim --bin <worker.bin> ...`)
+pub fn cmd_dst(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--cluster") {
+        return cmd_dst_cluster(args);
+    }
+    if args.iter().any(|a| a == "--extern-sim") {
+        return cmd_dst_extern_sim(args);
+    }
+    cmd_dst_single_node(args)
+}
+
+fn cmd_dst_single_node(args: &[String]) -> Result<(), String> {
+    let f = cli::DstFlags::parse(
+        args,
+        &[
+            "--spec",
+            "--seed",
+            "--steps",
+            "--init-state",
+            "--drop-rate",
+            "--dup-rate",
+            "--reorder-rate",
+            "--crash-rate",
+            "--cas",
+            "--root",
+        ],
+        &["--allow-budget-mismatch", "--json"],
+    )?;
+
+    let root = cli::resolve_repo_root(f.flag_str("--root"));
+    let cas = cli::resolve_cas_store(f.flag_str("--cas"), &root);
+    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let (_, checked) = cli::load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
+
+    let mut cfg = DstConfig::default();
+    cfg.seed = f.parse_u64_opt("--seed", cfg.seed)?;
+    cfg.steps = f.parse_usize_opt("--steps", cfg.steps)?;
+    cfg.drop_rate = f.parse_pct("--drop-rate", cfg.drop_rate)?;
+    cfg.dup_rate = f.parse_pct("--dup-rate", cfg.dup_rate)?;
+    cfg.reorder_rate = f.parse_pct("--reorder-rate", cfg.reorder_rate)?;
+    cfg.crash_rate = f.parse_pct("--crash-rate", cfg.crash_rate)?;
+    cfg.init_state = match f.flag_str("--init-state") {
+        Some(raw) => Some(cli::parse_u64_csv(raw)?),
+        None => None,
+    };
+    cfg.allow_budget_mismatch = f.flag_bool("--allow-budget-mismatch");
+
+    let report = run_dst(&checked, &cas, kernel_id, &cfg)?;
+
+    if f.flag_bool("--json") {
+        println!("{}", report.to_json().to_pretty_string());
+    } else {
+        println!(
+            "DST '{}' PASSED (seed={}, steps={}, executed={}, accepted={}, rejected={}, drops={}, dups={}, reorders={}, pre_crash={}, post_crash={}, effects={}, invariants={}, trace={})",
+            report.spec_name,
+            report.seed,
+            report.steps,
+            report.executed,
+            report.accepted,
+            report.rejected,
+            report.dropped,
+            report.duplicated,
+            report.reordered,
+            report.pre_fsync_crashes,
+            report.post_fsync_crashes,
+            report.effects_dispatched,
+            report.invariants_checked,
+            report.trace_digest
+        );
+    }
+    Ok(())
+}
+
+fn cmd_dst_cluster(args: &[String]) -> Result<(), String> {
+    let f = cli::DstFlags::parse(
+        args,
+        &[
+            "--nodes",
+            "--faulty",
+            "--ticks",
+            "--seed",
+            "--partition-rate",
+            "--drop-rate",
+            "--dup-rate",
+            "--reorder-rate",
+            "--crash-rate",
+            "--clock-skew-ms",
+            "--byzantine-rate",
+            "--consistency",
+            "--spec",
+            "--bin",
+            "--init-state",
+            "--max-effects",
+            "--cas",
+            "--root",
+        ],
+        &["--cluster", "--allow-budget-mismatch", "--json"],
+    )?;
+
+    let mut cfg = ClusterDstConfig::default();
+    cfg.nodes = f.parse_usize_opt("--nodes", cfg.nodes)?;
+    cfg.faulty = f.parse_usize_opt("--faulty", cfg.faulty)?;
+    cfg.ticks = f.parse_u64_opt("--ticks", cfg.ticks)?;
+    cfg.seed = f.parse_u64_opt("--seed", cfg.seed)?;
+    cfg.partition_rate = f.parse_pct("--partition-rate", cfg.partition_rate)?;
+    cfg.drop_rate = f.parse_pct("--drop-rate", cfg.drop_rate)?;
+    cfg.dup_rate = f.parse_pct("--dup-rate", cfg.dup_rate)?;
+    cfg.reorder_rate = f.parse_pct("--reorder-rate", cfg.reorder_rate)?;
+    cfg.crash_rate = f.parse_pct("--crash-rate", cfg.crash_rate)?;
+    cfg.clock_skew_ms = f.parse_u64_opt("--clock-skew-ms", cfg.clock_skew_ms)?;
+    cfg.byzantine_rate = f.parse_pct("--byzantine-rate", cfg.byzantine_rate)?;
+    if let Some(raw_c) = f.flag_str("--consistency") {
+        cfg.consistency = ConsistencyModel::parse(raw_c)?;
+    }
+
+    let explicit_init = match f.flag_str("--init-state") {
+        Some(raw) => Some(cli::parse_u64_csv(raw)?),
+        None => None,
+    };
+
+    if let Some(bin_path) = f.flag_str("--bin") {
+        let (_, words) = read_program_file(Path::new(bin_path))
+            .map_err(|e| format!("failed to read --bin {bin_path}: {e}"))?;
+        let init_state = explicit_init.unwrap_or_else(|| vec![100, 100, 100, 100]);
+        let durable_mask = vec![true; init_state.len()];
+        let conserved_slice = Some((0, init_state.len()));
+        cfg.backend = ClusterNodeBackend::VerifiedRv64Binary {
+            label: bin_path.to_string(),
+            words,
+            init_state,
+            max_effects: f.parse_usize_opt("--max-effects", 4)?,
+            durable_mask,
+            checked: None,
+            conserved_slice,
+        };
+    } else if let Some(spec_path) = f.flag_str("--spec") {
+        let root = cli::resolve_repo_root(f.flag_str("--root"));
+        let cas = cli::resolve_cas_store(f.flag_str("--cas"), &root);
+        let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+        let (_, checked) = cli::load_and_check_spec(Path::new(spec_path), &root)?;
+        if matches!(checked.lowered, LoweredSpec::Pure(_)) {
+            return Err(format!(
+                "`wrela dst --cluster --spec` requires a stateful machine or compose spec; '{}' is pure",
+                checked.name()
+            ));
+        }
+        let verified = cas
+            .resolve_verified_app_binary(checked.behavior_id, None, kernel_id)
+            .map_err(|e| format!("failed to load verified binary for '{}': {e}", checked.name()))?;
+        if !f.flag_bool("--allow-budget-mismatch")
+            && verified.receipt.body.deploy_id != Some(checked.deploy_id)
+        {
+            return Err(format!(
+                "verified receipt {} deploy_id mismatch for '{}' (pass --allow-budget-mismatch to override)",
+                verified.receipt.receipt_id,
+                checked.name()
+            ));
+        }
+        let fields = checked.state_fields();
+        let init_state = match explicit_init {
+            Some(v) => {
+                if v.len() != checked.lowered.state_word_count() {
+                    return Err(format!(
+                        "--init-state length ({}) != spec state_word_count ({})",
+                        v.len(),
+                        checked.lowered.state_word_count()
+                    ));
+                }
+                v
+            }
+            None => derive_dst_init_state(&checked.lowered, fields),
+        };
+        let mut durable_mask = vec![false; init_state.len()];
+        let mut conserved_slice = None;
+        for field in fields {
+            let is_dur = field.durability == Durability::Durable;
+            for idx in field.offset..field.offset + field.word_count {
+                if idx < durable_mask.len() {
+                    durable_mask[idx] = is_dur;
+                }
+            }
+            if is_dur
+                && (is_field_named(field, "bal") || is_field_named(field, "balances"))
+                && matches!(field.ty, Type::ArrayU64 { .. })
+            {
+                conserved_slice = Some((field.offset, field.word_count));
+            }
+        }
+        let max_effects = checked.max_effects() as usize;
+        cfg.backend = ClusterNodeBackend::VerifiedRv64Binary {
+            label: checked.name().to_string(),
+            words: verified.words,
+            init_state,
+            max_effects,
+            durable_mask,
+            checked: Some(Box::new(checked)),
+            conserved_slice,
+        };
+    }
+
+    let report = run_cluster_dst(&cfg)?;
+    if f.flag_bool("--json") {
+        println!("{}", report.to_json().to_pretty_string());
+    } else {
+        print!("{}", report.format_summary());
+    }
+    Ok(())
+}
+
+fn cmd_dst_extern_sim(args: &[String]) -> Result<(), String> {
+    let f = cli::DstFlags::parse(
+        args,
+        &[
+            "--bin",
+            "--seed",
+            "--steps",
+            "--max-msg-id",
+            "--deadlock-rate",
+            "--timeout-rate",
+            "--dup-rate",
+            "--reorder-rate",
+            "--invalid-rate",
+            "--crash-rate",
+        ],
+        &["--extern-sim", "--json"],
+    )?;
+
+    let mut cfg = ExternFaultSimConfig::default();
+    cfg.seed = f.parse_u64_opt("--seed", cfg.seed)?;
+    cfg.steps = f.parse_usize_opt("--steps", cfg.steps)?;
+    cfg.max_msg_id = f.parse_u64_opt("--max-msg-id", cfg.max_msg_id)?;
+    cfg.deadlock_rate = f.parse_pct("--deadlock-rate", cfg.deadlock_rate)?;
+    cfg.ambiguous_commit_timeout_rate =
+        f.parse_pct("--timeout-rate", cfg.ambiguous_commit_timeout_rate)?;
+    cfg.duplicate_delivery_rate = f.parse_pct("--dup-rate", cfg.duplicate_delivery_rate)?;
+    cfg.reorder_rate = f.parse_pct("--reorder-rate", cfg.reorder_rate)?;
+    cfg.invalid_call_rate = f.parse_pct("--invalid-rate", cfg.invalid_call_rate)?;
+    cfg.pre_fsync_crash_rate = f.parse_pct("--crash-rate", cfg.pre_fsync_crash_rate)?;
+
+    let bin_path = f.req_str("--bin")?;
+    let report = ExternFaultSim::run_binary_file(cfg, Path::new(bin_path))?;
+    if f.flag_bool("--json") {
+        println!("{}", report.to_json().to_pretty_string());
+    } else {
+        println!(
+            "EXTERN-SIM '{}' PASSED (seed={}, steps={}, deliveries={}, commits={}, unique_rows={}, dedups={}, deadlocks={}, timeouts={}, idempotent_upserts={}, rmq_dups={}, rmq_reorders={}, acked={}, double_writes={}, ack_before_commit={}, trace={})",
+            bin_path,
+            report.seed,
+            report.steps,
+            report.deliveries_processed,
+            report.fresh_commits,
+            report.pg_unique_rows_committed,
+            report.duplicate_dedups,
+            report.pg_deadlocks_injected,
+            report.pg_ambiguous_timeouts_injected,
+            report.pg_idempotent_upsert_dedups,
+            report.rmq_duplicates_injected,
+            report.rmq_reorders_injected,
+            report.rmq_acked,
+            report.double_write_violations,
+            report.ack_before_commit_violations,
+            report.trace_digest
+        );
+    }
+    Ok(())
 }
