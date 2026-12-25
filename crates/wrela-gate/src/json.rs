@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt;
 
 /// Error returned while parsing or querying JSON data at system boundaries.
@@ -435,6 +436,7 @@ impl<'a> Parser<'a> {
         self.depth += 1;
         self.pos += 1; // '{'
         let mut entries = Vec::new();
+        let mut seen_keys = HashSet::new();
         self.skip_ws();
         if self.peek() == Some(b'}') {
             self.pos += 1;
@@ -443,6 +445,7 @@ impl<'a> Parser<'a> {
         }
         loop {
             self.skip_ws();
+            let key_start = self.pos;
             if self.peek() != Some(b'"') {
                 return Err(JsonError::new(
                     self.pos,
@@ -450,6 +453,12 @@ impl<'a> Parser<'a> {
                 ));
             }
             let key = self.parse_string()?;
+            if !seen_keys.insert(key.clone()) {
+                return Err(JsonError::new(
+                    key_start,
+                    format!("duplicate key '{key}' in JSON object"),
+                ));
+            }
             self.skip_ws();
             if self.bump() != Some(b':') {
                 return Err(JsonError::new(
@@ -735,5 +744,20 @@ mod tests {
         ] {
             assert!(parse_json(bad).is_err(), "expected error for `{bad}`");
         }
+    }
+
+    #[test]
+    fn rejects_duplicate_object_keys() {
+        let err1 = parse_json(r#"{"k": 1, "k": 2}"#).expect_err("duplicate key must fail");
+        assert!(err1.message.contains("duplicate key 'k'"), "got: {err1}");
+
+        // Unicode-escaped duplicate key must also be rejected!
+        let err2 = parse_json(r#"{"nested": {"a": true, "\u0061": false}}"#)
+            .expect_err("escaped duplicate key must fail");
+        assert!(err2.message.contains("duplicate key 'a'"), "got: {err2}");
+
+        // Same key in distinct sibling objects is valid.
+        let ok = parse_json(r#"[{"k": 1}, {"k": 2}]"#).expect("distinct objects may share keys");
+        assert_eq!(ok.as_array().unwrap().len(), 2);
     }
 }

@@ -1,11 +1,16 @@
 //! Six-kernel Lean `--paranoid` comparator bouncer, cone-filtered `leanexport` driver,
 //! fast `try-proof` feedback runner, and Stage-2 `CheckerMode` (`CheckerSound`) support.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use wrela_spec::{
     CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, Digest, LEAN_SPECIAL_CONSTS, LinearCostBound,
@@ -18,6 +23,50 @@ use crate::kernel_id::KernelId;
 
 /// Minimum number of independent proof kernels required for `--paranoid` admission.
 pub const MIN_PARANOID_KERNELS: usize = 6;
+
+/// Default wall-clock timeout for sandboxed Lean compilation, inspection, and export.
+const DEFAULT_SANDBOX_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Reserved Lean top-level module names that untrusted stdlib modules may NEVER shadow.
+pub const RESERVED_STDLIB_MODULES: &[&str] = &[
+    "Init",
+    "Std",
+    "Lean",
+    "Wrela",
+    "Challenge",
+    "Solution",
+    "Core",
+    "Lake",
+];
+
+/// Validates that an untrusted distilled stdlib module name is a clean single-segment ASCII
+/// Lean identifier and does NOT collide (exact or top-level segment) with any reserved module.
+pub fn validate_stdlib_module_name(name: &str) -> Result<(), ComparatorError> {
+    if name.is_empty() {
+        return Err(ComparatorError::InvalidInput(
+            "stdlib module name must be non-empty".to_string(),
+        ));
+    }
+    let top = name.split('.').next().unwrap_or("");
+    if RESERVED_STDLIB_MODULES.contains(&top) || RESERVED_STDLIB_MODULES.contains(&name) {
+        return Err(ComparatorError::InvalidInput(format!(
+            "stdlib module name '{name}' collides with reserved module '{top}'"
+        )));
+    }
+    let mut chars = name.chars();
+    let first = chars.next().unwrap();
+    if !first.is_ascii_alphabetic() {
+        return Err(ComparatorError::InvalidInput(format!(
+            "stdlib module name '{name}' must start with an ASCII letter"
+        )));
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(ComparatorError::InvalidInput(format!(
+            "stdlib module name '{name}' must be a valid single-segment ASCII Lean identifier"
+        )));
+    }
+    Ok(())
+}
 
 /// Definition hole names for Stage-2 `CheckerSound` challenge files.
 pub const CHECKER_DEF_NAMES: &[&str] = &["checkerWords", "checkerCostBound"];
@@ -270,11 +319,111 @@ pub fn build_comparator_config_json(
     ])
 }
 
-/// Strictly parses a `lake comparator --paranoid --json` stdout payload into `ComparatorVerdict`.
-///
-/// Rejects unless `judgement == "accepted"`, `sandboxed == true`, `kernels_total >= 6`,
-/// `kernels_ok == kernels_total`, and no pipeline stage failed.
+/// Strictly parses a `lake comparator --paranoid --json` stdout payload into `ComparatorVerdict`
+/// against the default application challenge definition & theorem names.
+#[allow(dead_code)]
 pub fn parse_comparator_report(json_str: &str) -> Result<ComparatorVerdict, ComparatorError> {
+    parse_comparator_report_for(json_str, CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES)
+}
+
+fn parse_string_array_field(obj: &JsonValue, key: &str) -> Result<Vec<String>, ComparatorError> {
+    let arr = obj
+        .get(key)
+        .and_then(JsonValue::as_array)
+        .ok_or_else(|| {
+            ComparatorError::MalformedReport(format!(
+                "report.config.{key} must be an array of strings"
+            ))
+        })?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item.as_str().ok_or_else(|| {
+            ComparatorError::MalformedReport(format!(
+                "report.config.{key} contains non-string element"
+            ))
+        })?;
+        out.push(s.to_string());
+    }
+    Ok(out)
+}
+
+fn string_slice_matches_exact_set(actual: &[String], expected: &[&str]) -> bool {
+    let actual_set: BTreeSet<&str> = actual.iter().map(String::as_str).collect();
+    let expected_set: BTreeSet<&str> = expected.iter().copied().collect();
+    actual.len() == actual_set.len() && actual_set == expected_set
+}
+
+/// Strictly parses a `lake comparator --paranoid --json` stdout payload into `ComparatorVerdict`,
+/// validating that:
+/// - `judgement == "accepted"`,
+/// - `sandboxed == true`,
+/// - `compare_statements` and `check_axioms` are BOTH present with `"judgement": "success"`,
+/// - `report.config` is a present, non-null JSON object matching `Challenge`/`Solution`,
+///   `expected_defs`, `expected_theorems`, `PERMITTED_AXIOMS`, and empty/null `external_kernels`,
+/// - `kernel_reports` has at least `MIN_PARANOID_KERNELS` unique kernels and ALL passed, and
+/// - zero pipeline stages failed.
+pub fn parse_comparator_report_for(
+    json_str: &str,
+    expected_defs: &[&str],
+    expected_theorems: &[&str],
+) -> Result<ComparatorVerdict, ComparatorError> {
+    parse_comparator_report_with_modules(
+        json_str,
+        "Challenge",
+        "Solution",
+        expected_defs,
+        expected_theorems,
+    )
+}
+
+fn check_empty_or_null_external_kernels(cfg: &JsonValue) -> Result<Option<String>, ComparatorError> {
+    for key in ["external_kernels", "external_kernels?"] {
+        if let Some(val) = cfg.get(key) {
+            match val {
+                JsonValue::Null => {}
+                JsonValue::Object(entries) if entries.is_empty() => {}
+                JsonValue::Object(entries) => {
+                    let names: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+                    return Ok(Some(format!(
+                        "report.config.{key} must be empty/null under --paranoid, found {:?}",
+                        names
+                    )));
+                }
+                _ => {
+                    return Err(ComparatorError::MalformedReport(format!(
+                        "report.config.{key} must be an object or null"
+                    )));
+                }
+            }
+        }
+    }
+    for key in ["enable_nanoda", "enable_nanoda?"] {
+        if let Some(val) = cfg.get(key) {
+            match val {
+                JsonValue::Null | JsonValue::Bool(false) => {}
+                JsonValue::Bool(true) => {
+                    return Ok(Some(format!(
+                        "report.config.{key} must be false/null under --paranoid"
+                    )));
+                }
+                _ => {
+                    return Err(ComparatorError::MalformedReport(format!(
+                        "report.config.{key} must be a bool or null"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn parse_comparator_report_with_modules(
+    json_str: &str,
+    expected_challenge_module: &str,
+    expected_solution_module: &str,
+    expected_defs: &[&str],
+    expected_theorems: &[&str],
+) -> Result<ComparatorVerdict, ComparatorError> {
     let trimmed = json_str.trim();
     if trimmed.is_empty() {
         return Err(ComparatorError::MalformedReport(
@@ -294,21 +443,55 @@ pub fn parse_comparator_report(json_str: &str) -> Result<ComparatorVerdict, Comp
         .req_object("report")
         .map_err(ComparatorError::MalformedReport)?;
 
-    // Collect declared definitions & theorems from `report.config` if present.
-    let mut decls = Vec::new();
-    if let Some(cfg) = report.get("config") {
-        for key in ["definition_names", "theorem_names"] {
-            if let Some(arr) = cfg.get(key).and_then(JsonValue::as_array) {
-                for item in arr {
-                    if let Some(name) = item.as_str() {
-                        decls.push(name.to_string());
-                    }
-                }
-            }
-        }
+    // Require `report.config` to be a present, non-null JSON object matching expected parameters.
+    let cfg = report.req_object("config").map_err(|_| {
+        ComparatorError::MalformedReport(
+            "report.config must be a present, non-null JSON object".to_string(),
+        )
+    })?;
+    let cfg_challenge_mod = cfg
+        .req_str("challenge_module")
+        .map_err(ComparatorError::MalformedReport)?;
+    let cfg_solution_mod = cfg
+        .req_str("solution_module")
+        .map_err(ComparatorError::MalformedReport)?;
+    let cfg_defs = parse_string_array_field(cfg, "definition_names")?;
+    let cfg_thms = parse_string_array_field(cfg, "theorem_names")?;
+    let cfg_axioms = parse_string_array_field(cfg, "permitted_axioms")?;
+
+    let mut decls = Vec::with_capacity(cfg_defs.len() + cfg_thms.len());
+    decls.extend(cfg_defs.iter().cloned());
+    decls.extend(cfg_thms.iter().cloned());
+
+    let mut config_mismatch: Option<String> = None;
+    if cfg_challenge_mod != expected_challenge_module {
+        config_mismatch = Some(format!(
+            "report.config.challenge_module mismatch: expected '{expected_challenge_module}', got '{cfg_challenge_mod}'"
+        ));
+    } else if cfg_solution_mod != expected_solution_module {
+        config_mismatch = Some(format!(
+            "report.config.solution_module mismatch: expected '{expected_solution_module}', got '{cfg_solution_mod}'"
+        ));
+    } else if !string_slice_matches_exact_set(&cfg_defs, expected_defs) {
+        config_mismatch = Some(format!(
+            "report.config.definition_names mismatch: expected {:?}, got {:?}",
+            expected_defs, cfg_defs
+        ));
+    } else if !string_slice_matches_exact_set(&cfg_thms, expected_theorems) {
+        config_mismatch = Some(format!(
+            "report.config.theorem_names mismatch: expected {:?}, got {:?}",
+            expected_theorems, cfg_thms
+        ));
+    } else if !string_slice_matches_exact_set(&cfg_axioms, PERMITTED_AXIOMS) {
+        config_mismatch = Some(format!(
+            "report.config.permitted_axioms mismatch: expected {:?}, got {:?}",
+            PERMITTED_AXIOMS, cfg_axioms
+        ));
+    } else if let Some(ext_err) = check_empty_or_null_external_kernels(cfg)? {
+        config_mismatch = Some(ext_err);
     }
 
-    // Inspect ordered pipeline stages for the first failure.
+    // Inspect ordered pipeline stages for the first explicit failure.
     let mut failure_stage: Option<String> = None;
     let mut failure_reason: Option<String> = None;
     const STAGES: &[&str] = &[
@@ -338,8 +521,9 @@ pub fn parse_comparator_report(json_str: &str) -> Result<ComparatorVerdict, Comp
         }
     }
 
-    // Parse all kernel reports deterministically (sorted by kernel name).
+    // Parse all kernel reports deterministically (sorted by kernel name) and assert uniqueness.
     let mut kernel_details = Vec::new();
+    let mut seen_kernels = BTreeSet::new();
     if let Some(kr_val) = report.get("kernel_reports")
         && !matches!(kr_val, JsonValue::Null)
     {
@@ -350,6 +534,11 @@ pub fn parse_comparator_report(json_str: &str) -> Result<ComparatorVerdict, Comp
         sorted.sort_by(|a, b| a.0.cmp(&b.0));
 
         for (name, detail) in sorted {
+            if !seen_kernels.insert(name.as_str()) {
+                return Err(ComparatorError::MalformedReport(format!(
+                    "duplicate kernel name '{name}' in report.kernel_reports"
+                )));
+            }
             let j = detail
                 .get("judgement")
                 .and_then(JsonValue::as_str)
@@ -368,9 +557,31 @@ pub fn parse_comparator_report(json_str: &str) -> Result<ComparatorVerdict, Comp
     let kernels_total = kernel_details.len();
     let kernels_ok = kernel_details.iter().filter(|k| k.passed).count();
 
+    // Verify mandatory stages `compare_statements` and `check_axioms` are BOTH present and `"success"`.
+    let mut mandatory_stage_failure: Option<(String, String)> = None;
+    for mandatory in ["compare_statements", "check_axioms"] {
+        let status = report
+            .get(mandatory)
+            .filter(|v| !matches!(v, JsonValue::Null))
+            .and_then(|v| v.get("judgement"))
+            .and_then(JsonValue::as_str);
+        if status != Some("success") {
+            mandatory_stage_failure = Some((
+                mandatory.to_string(),
+                format!(
+                    "mandatory stage '{mandatory}' must have judgement 'success' (found {:?})",
+                    status
+                ),
+            ));
+            break;
+        }
+    }
+
     let mut accepted = raw_judgement == "accepted"
         && sandboxed
+        && config_mismatch.is_none()
         && failure_stage.is_none()
+        && mandatory_stage_failure.is_none()
         && kernels_total >= MIN_PARANOID_KERNELS
         && kernels_ok == kernels_total;
 
@@ -380,7 +591,15 @@ pub fn parse_comparator_report(json_str: &str) -> Result<ComparatorVerdict, Comp
             failure_stage = Some("sandbox".to_string());
             failure_reason = Some("comparator executed without bwrap sandbox".to_string());
         }
-    } else if failure_stage.is_none() && (kernels_total < MIN_PARANOID_KERNELS || kernels_ok != kernels_total) {
+    } else if let Some(cfg_err) = config_mismatch {
+        accepted = false;
+        if failure_stage.is_none() {
+            failure_stage = Some("config".to_string());
+            failure_reason = Some(cfg_err);
+        }
+    } else if failure_stage.is_none()
+        && (kernels_total < MIN_PARANOID_KERNELS || kernels_ok != kernels_total)
+    {
         accepted = false;
         failure_stage = Some("kernel_reports".to_string());
         let failed_names: Vec<String> = kernel_details
@@ -403,6 +622,174 @@ pub fn parse_comparator_report(json_str: &str) -> Result<ComparatorVerdict, Comp
             failure_reason = Some(format!(
                 "insufficient paranoid kernels: got {kernels_total}, required at least {MIN_PARANOID_KERNELS}"
             ));
+        }
+    } else if let Some((mstage, mreason)) = mandatory_stage_failure {
+        accepted = false;
+        if failure_stage.is_none() {
+            failure_stage = Some(mstage);
+            failure_reason = Some(mreason);
+        }
+    } else if raw_judgement != "accepted" && failure_stage.is_none() {
+        accepted = false;
+        failure_stage = Some("judgement".to_string());
+        failure_reason = Some(format!("top-level judgement was '{raw_judgement}'"));
+    }
+
+    Ok(ComparatorVerdict {
+        accepted,
+        sandboxed,
+        kernels_ok,
+        kernels_total,
+        kernel_details,
+        decls,
+        failure_stage,
+        failure_reason,
+    })
+}
+
+/// Strictly parses a `lake check --paranoid --json --from-export` stdout payload into `ComparatorVerdict`,
+/// enforcing `judgement == "accepted"`, `sandboxed == true`, mandatory `check_axioms == "success"`,
+/// zero failed stages, and at least `MIN_PARANOID_KERNELS` unique passing kernels.
+pub fn parse_check_report(
+    json_str: &str,
+    decls: Vec<String>,
+) -> Result<ComparatorVerdict, ComparatorError> {
+    let trimmed = json_str.trim();
+    if trimmed.is_empty() {
+        return Err(ComparatorError::MalformedReport(
+            "empty stdout from lake check".to_string(),
+        ));
+    }
+    let root = parse_json(trimmed)
+        .map_err(|e| ComparatorError::MalformedReport(format!("JSON parse error: {e}")))?;
+
+    let raw_judgement = root
+        .req_str("judgement")
+        .map_err(ComparatorError::MalformedReport)?;
+    let sandboxed = root
+        .req_bool("sandboxed")
+        .map_err(ComparatorError::MalformedReport)?;
+    let report = root
+        .req_object("report")
+        .map_err(ComparatorError::MalformedReport)?;
+
+    let mut failure_stage: Option<String> = None;
+    let mut failure_reason: Option<String> = None;
+    const CHECK_STAGES: &[&str] = &["resolve_dependencies", "build_report", "check_axioms"];
+    for &stage in CHECK_STAGES {
+        if let Some(stage_val) = report.get(stage)
+            && !matches!(stage_val, JsonValue::Null)
+            && let Some(j) = stage_val.get("judgement").and_then(JsonValue::as_str)
+            && j != "success"
+            && j != "skipped"
+        {
+            failure_stage = Some(stage.to_string());
+            let msg = extract_stage_output_message(stage_val);
+            failure_reason = Some(if msg.is_empty() {
+                format!("stage '{stage}' returned judgement '{j}'")
+            } else {
+                msg
+            });
+            break;
+        }
+    }
+
+    let mut kernel_details = Vec::new();
+    let mut seen_kernels = BTreeSet::new();
+    if let Some(kr_val) = report.get("kernel_reports")
+        && !matches!(kr_val, JsonValue::Null)
+    {
+        let entries = kr_val.as_object().ok_or_else(|| {
+            ComparatorError::MalformedReport("report.kernel_reports must be an object".to_string())
+        })?;
+        let mut sorted: Vec<&(String, JsonValue)> = entries.iter().collect();
+        sorted.sort_by(|a, b| a.0.cmp(&b.0));
+
+        for (name, detail) in sorted {
+            if !seen_kernels.insert(name.as_str()) {
+                return Err(ComparatorError::MalformedReport(format!(
+                    "duplicate kernel name '{name}' in report.kernel_reports"
+                )));
+            }
+            let j = detail
+                .get("judgement")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("unknown");
+            let passed = j == "success";
+            let message = extract_stage_output_message(detail);
+            kernel_details.push(KernelDetail {
+                name: name.clone(),
+                passed,
+                judgement: j.to_string(),
+                message,
+            });
+        }
+    }
+
+    let kernels_total = kernel_details.len();
+    let kernels_ok = kernel_details.iter().filter(|k| k.passed).count();
+
+    let ax_status = report
+        .get("check_axioms")
+        .filter(|v| !matches!(v, JsonValue::Null))
+        .and_then(|v| v.get("judgement"))
+        .and_then(JsonValue::as_str);
+    let mandatory_ax_failure = if ax_status != Some("success") {
+        Some((
+            "check_axioms".to_string(),
+            format!(
+                "mandatory stage 'check_axioms' must have judgement 'success' (found {:?})",
+                ax_status
+            ),
+        ))
+    } else {
+        None
+    };
+
+    let mut accepted = raw_judgement == "accepted"
+        && sandboxed
+        && failure_stage.is_none()
+        && mandatory_ax_failure.is_none()
+        && kernels_total >= MIN_PARANOID_KERNELS
+        && kernels_ok == kernels_total;
+
+    if !sandboxed {
+        accepted = false;
+        if failure_stage.is_none() {
+            failure_stage = Some("sandbox".to_string());
+            failure_reason = Some("lake check executed without bwrap sandbox".to_string());
+        }
+    } else if failure_stage.is_none()
+        && (kernels_total < MIN_PARANOID_KERNELS || kernels_ok != kernels_total)
+    {
+        accepted = false;
+        failure_stage = Some("kernel_reports".to_string());
+        let failed_names: Vec<String> = kernel_details
+            .iter()
+            .filter(|k| !k.passed)
+            .map(|k| {
+                if k.message.is_empty() {
+                    format!("{} ({})", k.name, k.judgement)
+                } else {
+                    format!("{}: {}", k.name, k.message)
+                }
+            })
+            .collect();
+        if !failed_names.is_empty() {
+            failure_reason = Some(format!(
+                "kernel verification failed ({kernels_ok}/{kernels_total}): {}",
+                failed_names.join("; ")
+            ));
+        } else {
+            failure_reason = Some(format!(
+                "insufficient paranoid kernels: got {kernels_total}, required at least {MIN_PARANOID_KERNELS}"
+            ));
+        }
+    } else if let Some((mstage, mreason)) = mandatory_ax_failure {
+        accepted = false;
+        if failure_stage.is_none() {
+            failure_stage = Some(mstage);
+            failure_reason = Some(mreason);
         }
     } else if raw_judgement != "accepted" && failure_stage.is_none() {
         accepted = false;
@@ -463,16 +850,25 @@ struct TempWorkspace {
 
 impl TempWorkspace {
     fn create(prefix: &str) -> Result<Self, ComparatorError> {
-        let seq = TEMP_COMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "wrela_{prefix}_{}_{seq}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).map_err(|e| ComparatorError::Io {
-            path: Some(dir.clone()),
-            message: e.to_string(),
-        })?;
-        Ok(Self { dir })
+        let base = std::env::temp_dir();
+        for _ in 0..64 {
+            let seq = TEMP_COMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = base.join(format!("wrela_{prefix}_{}_{seq}", std::process::id()));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Ok(Self { dir }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(ComparatorError::Io {
+                        path: Some(dir),
+                        message: e.to_string(),
+                    });
+                }
+            }
+        }
+        Err(ComparatorError::Io {
+            path: Some(base),
+            message: format!("failed to allocate unique temporary workspace for '{prefix}'"),
+        })
     }
 
     fn path(&self) -> &Path {
@@ -486,7 +882,8 @@ impl Drop for TempWorkspace {
     }
 }
 
-/// Collects `.lean` stdlib source files from a file path or directory (sorted deterministically).
+/// Collects `.lean` stdlib source files from a file path or directory (sorted deterministically),
+/// validating every module name against `validate_stdlib_module_name`.
 pub fn collect_stdlib_sources(path: &Path) -> Result<Vec<(String, Vec<u8>)>, ComparatorError> {
     if path.is_file() {
         let name = path
@@ -496,6 +893,7 @@ pub fn collect_stdlib_sources(path: &Path) -> Result<Vec<(String, Vec<u8>)>, Com
                 ComparatorError::InvalidInput(format!("invalid stdlib path {}", path.display()))
             })?
             .to_string();
+        validate_stdlib_module_name(&name)?;
         let bytes = fs::read(path).map_err(|e| ComparatorError::Io {
             path: Some(path.to_path_buf()),
             message: e.to_string(),
@@ -517,8 +915,11 @@ pub fn collect_stdlib_sources(path: &Path) -> Result<Vec<(String, Vec<u8>)>, Com
                 let name = p
                     .file_stem()
                     .and_then(|s| s.to_str())
-                    .unwrap_or("Stdlib")
+                    .ok_or_else(|| {
+                        ComparatorError::InvalidInput(format!("invalid stdlib filename {}", p.display()))
+                    })?
                     .to_string();
+                validate_stdlib_module_name(&name)?;
                 let bytes = fs::read(&p).map_err(|e| ComparatorError::Io {
                     path: Some(p.clone()),
                     message: e.to_string(),
@@ -535,65 +936,495 @@ pub fn collect_stdlib_sources(path: &Path) -> Result<Vec<(String, Vec<u8>)>, Com
     )))
 }
 
-fn compile_lean_module(
-    repo_root: &Path,
-    work_dir: &Path,
-    module_name: &str,
-    lean_file: &Path,
-) -> Result<PathBuf, ComparatorError> {
-    let olean_path = work_dir.join(format!("{module_name}.olean"));
+/// Trusted Lean binary paths and environment variables resolved ONCE on the host from `repo_root`
+/// (with zero untrusted code or untrusted modules present), then passed read-only into `bwrap`.
+#[derive(Debug, Clone)]
+struct TrustedLeanEnv {
+    lean_bin: PathBuf,
+    leanexport_bin: Option<PathBuf>,
+    lean_path: String,
+    lean_sysroot: Option<PathBuf>,
+    ld_library_path: Option<String>,
+}
+
+impl TrustedLeanEnv {
+    /// Returns the trusted `LEAN_PATH` with `<extra_dir>` APPENDED AFTER all trusted entries
+    /// (`<sysroot/lib/lean>:<repo/.lake/build/lib/lean>:<extra_dir>`), so untrusted modules
+    /// can NEVER shadow `Init`, `Std`, `Lean`, `Lake`, or `Wrela`.
+    fn lean_path_with_appended(&self, extra_dir: &Path) -> String {
+        if self.lean_path.is_empty() {
+            extra_dir.display().to_string()
+        } else {
+            format!("{}:{}", self.lean_path, extra_dir.display())
+        }
+    }
+
+    /// Minimal deterministic `PATH` inside `bwrap` exposing only `/usr/bin:/bin` plus the
+    /// resolved Lean toolchain `bin` directory(ies).
+    fn sandbox_path_env(&self) -> String {
+        let mut parts: Vec<String> = vec!["/usr/bin".to_string(), "/bin".to_string()];
+        let mut push_parent = |p: &Path| {
+            if let Some(parent) = p.parent() {
+                let s = parent.display().to_string();
+                if !s.is_empty() && !parts.contains(&s) {
+                    parts.push(s);
+                }
+            }
+        };
+        push_parent(&self.lean_bin);
+        if let Some(ref exp) = self.leanexport_bin {
+            push_parent(exp);
+        }
+        if let Some(ref sysroot) = self.lean_sysroot {
+            let bin_dir = sysroot.join("bin");
+            let s = bin_dir.display().to_string();
+            if bin_dir.is_dir() && !parts.contains(&s) {
+                parts.push(s);
+            }
+        }
+        parts.join(":")
+    }
+
+    /// Returns ONLY the exact trusted host paths that must be `--ro-bind`ed back over the
+    /// masked `/home`, `/root`, `/run`, `/var`, `/tmp` tmpfs mounts inside `bwrap`.
+    fn sandbox_readable_paths(&self, extra_readable: &[PathBuf]) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut add_if_exists = |p: PathBuf| {
+            if p.exists() && seen.insert(p.clone()) {
+                if let Ok(canon) = fs::canonicalize(&p)
+                    && canon != p
+                    && seen.insert(canon.clone())
+                {
+                    out.push(canon);
+                }
+                out.push(p);
+            }
+        };
+
+        if let Some(ref sysroot) = self.lean_sysroot {
+            add_if_exists(sysroot.clone());
+        }
+        if let Some(parent) = self.lean_bin.parent() {
+            add_if_exists(parent.to_path_buf());
+        }
+        if let Some(ref exp) = self.leanexport_bin
+            && let Some(parent) = exp.parent()
+        {
+            add_if_exists(parent.to_path_buf());
+        }
+        for entry in std::env::split_paths(&self.lean_path) {
+            if !entry.as_os_str().is_empty() {
+                add_if_exists(entry);
+            }
+        }
+        if let Some(ref ld) = self.ld_library_path {
+            for entry in std::env::split_paths(ld) {
+                if !entry.as_os_str().is_empty() {
+                    add_if_exists(entry);
+                }
+            }
+        }
+        for p in extra_readable {
+            add_if_exists(p.clone());
+        }
+        out
+    }
+
+    fn sandbox_env_vars(&self, appended_ws: &Path) -> Vec<(&'static str, String)> {
+        let mut pairs = vec![
+            ("PATH", self.sandbox_path_env()),
+            ("LEAN_PATH", self.lean_path_with_appended(appended_ws)),
+        ];
+        if let Some(ref sysroot) = self.lean_sysroot {
+            pairs.push(("LEAN_SYSROOT", sysroot.display().to_string()));
+        }
+        if let Some(ref ld) = self.ld_library_path {
+            pairs.push(("LD_LIBRARY_PATH", ld.clone()));
+        }
+        pairs
+    }
+}
+
+fn find_exe_on_path(bin: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(bin);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Synchronizes `.lake/build/lib/lean/Wrela/**/*.olean` with the exact `.lean` sources hashed
+/// into `kernel_id` BEFORE compiling or verifying any candidate or stdlib module.
+fn sync_trusted_wrela_oleans(repo_root: &Path) -> Result<(), ComparatorError> {
     let output = Command::new("lake")
-        .args([
-            "env",
-            "sh",
-            "-c",
-            "LEAN_PATH=\"$1:$LEAN_PATH\" exec lean -o \"$2\" \"$3\"",
-            "_",
-        ])
-        .arg(work_dir)
-        .arg(&olean_path)
-        .arg(lean_file)
+        .args(["build", "Wrela"])
         .current_dir(repo_root)
         .output()
         .map_err(|e| ComparatorError::Io {
-            path: Some(lean_file.to_path_buf()),
-            message: format!("failed to invoke `lake env lean`: {e}"),
+            path: Some(repo_root.to_path_buf()),
+            message: format!("failed to invoke `lake build Wrela`: {e}"),
         })?;
 
     if !output.status.success() {
-        let mut msg = String::from_utf8_lossy(&output.stderr).into_owned();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if !stdout.trim().is_empty() {
-            if !msg.is_empty() {
-                msg.push('\n');
-            }
-            msg.push_str(&stdout);
+        return Err(ComparatorError::LeanBuildFailed {
+            stage: "lake build Wrela".to_string(),
+            stderr: combine_process_output(&output),
+        });
+    }
+    Ok(())
+}
+
+fn parse_trusted_lean_env_markers(stdout: &str) -> Result<TrustedLeanEnv, ComparatorError> {
+    let mut lean_str: Option<String> = None;
+    let mut leanexport_str: Option<String> = None;
+    let mut sysroot_str: Option<String> = None;
+    let mut raw_lean_path: Option<String> = None;
+    let mut ld_library_path: Option<String> = None;
+
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if let Some(v) = line.strip_prefix("WRELA_ENV_LEAN=") {
+            lean_str = Some(v.trim().to_string());
+        } else if let Some(v) = line.strip_prefix("WRELA_ENV_LEANEXPORT=") {
+            leanexport_str = Some(v.trim().to_string());
+        } else if let Some(v) = line.strip_prefix("WRELA_ENV_SYSROOT=") {
+            sysroot_str = Some(v.trim().to_string());
+        } else if let Some(v) = line.strip_prefix("WRELA_ENV_LEAN_PATH=") {
+            raw_lean_path = Some(v.trim().to_string());
+        } else if let Some(v) = line.strip_prefix("WRELA_ENV_LD_LIBRARY_PATH=") {
+            ld_library_path = Some(v.trim().to_string());
         }
+    }
+
+    let lean_s = lean_str.unwrap_or_default();
+    if lean_s.is_empty() {
+        return Err(ComparatorError::Io {
+            path: None,
+            message: "`lake env` did not emit a non-empty WRELA_ENV_LEAN marker".to_string(),
+        });
+    }
+
+    let lean_sysroot = sysroot_str
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    // Prefer real binaries inside `lean_sysroot/bin` over elan shims (since `~/.elan/bin`
+    // is masked by `--tmpfs /home` inside `bwrap`, while `lean_sysroot` is bound read-only).
+    let lean_bin = lean_sysroot
+        .as_ref()
+        .map(|sr| sr.join("bin").join("lean"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from(&lean_s));
+    let leanexport_bin = lean_sysroot
+        .as_ref()
+        .map(|sr| sr.join("bin").join("leanexport"))
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            leanexport_str
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        });
+
+    let mut lean_path_entries: Vec<PathBuf> = Vec::new();
+    // Prepend `<sysroot>/lib/lean` ahead of project LEAN_PATH so Init/Std/Lean/Lake are
+    // guaranteed to precede any appended untrusted workspace directory!
+    if let Some(ref sysroot) = lean_sysroot {
+        let std_lib = sysroot.join("lib").join("lean");
+        if std_lib.is_dir() {
+            lean_path_entries.push(std_lib);
+        }
+    }
+    if let Some(lp) = raw_lean_path {
+        for entry in std::env::split_paths(&lp) {
+            if !entry.as_os_str().is_empty() && !lean_path_entries.contains(&entry) {
+                lean_path_entries.push(entry);
+            }
+        }
+    }
+    let lean_path = std::env::join_paths(&lean_path_entries)
+        .map(|os| os.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| {
+            lean_path_entries
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(":")
+        });
+
+    Ok(TrustedLeanEnv {
+        lean_bin,
+        leanexport_bin,
+        lean_path,
+        lean_sysroot,
+        ld_library_path: ld_library_path.filter(|s| !s.is_empty()),
+    })
+}
+
+fn resolve_trusted_lean_env(repo_root: &Path) -> Result<TrustedLeanEnv, ComparatorError> {
+    let probe_script = concat!(
+        "lean_bin=\"$(command -v lean || true)\"\n",
+        "leanexport_bin=\"$(command -v leanexport || true)\"\n",
+        "sysroot=\"${LEAN_SYSROOT:-}\"\n",
+        "if [ -z \"$sysroot\" ] && [ -n \"$lean_bin\" ]; then\n",
+        "  sysroot=\"$(\"$lean_bin\" --print-prefix 2>/dev/null || true)\"\n",
+        "fi\n",
+        "printf 'WRELA_ENV_LEAN=%s\\n' \"$lean_bin\"\n",
+        "printf 'WRELA_ENV_LEANEXPORT=%s\\n' \"$leanexport_bin\"\n",
+        "printf 'WRELA_ENV_SYSROOT=%s\\n' \"$sysroot\"\n",
+        "printf 'WRELA_ENV_LEAN_PATH=%s\\n' \"${LEAN_PATH:-}\"\n",
+        "printf 'WRELA_ENV_LD_LIBRARY_PATH=%s\\n' \"${LD_LIBRARY_PATH:-}\"\n",
+    );
+    let output = Command::new("lake")
+        .args(["env", "sh", "-c", probe_script])
+        .current_dir(repo_root)
+        .output()
+        .map_err(|e| ComparatorError::Io {
+            path: Some(repo_root.to_path_buf()),
+            message: format!("failed to resolve trusted Lean environment via `lake env`: {e}"),
+        })?;
+
+    if !output.status.success() {
+        return Err(ComparatorError::LeanBuildFailed {
+            stage: "resolve trusted lake env".to_string(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        });
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_trusted_lean_env_markers(&stdout)
+}
+
+fn build_bwrap_args(
+    work_dir: &Path,
+    writable: bool,
+    readable_paths: &[PathBuf],
+    args: &[&OsStr],
+    envs: &[(&str, &str)],
+) -> Vec<OsString> {
+    let mut bwrap_args: Vec<OsString> = vec![
+        "--ro-bind".into(),
+        "/".into(),
+        "/".into(),
+    ];
+    // Mask sensitive host directories (mirroring Lake/CLI/Check.lean:buildSandboxArgs).
+    for mask_dir in ["/home", "/root", "/run", "/run/user", "/var", "/tmp"] {
+        if Path::new(mask_dir).exists() {
+            bwrap_args.push("--tmpfs".into());
+            bwrap_args.push(mask_dir.into());
+        }
+    }
+    bwrap_args.extend([
+        OsString::from("--dir"),
+        "/tmp/home".into(),
+        "--dev".into(),
+        "/dev".into(),
+        "--proc".into(),
+        "/proc".into(),
+        "--clearenv".into(),
+    ]);
+
+    // Selectively bind back ONLY explicitly trusted readable host paths (toolchain, LEAN_PATH).
+    let mut bound = BTreeSet::new();
+    for p in readable_paths {
+        if p.exists() && bound.insert(p.clone()) {
+            bwrap_args.push("--ro-bind".into());
+            bwrap_args.push(p.as_os_str().to_os_string());
+            bwrap_args.push(p.as_os_str().to_os_string());
+        }
+    }
+
+    // Mount work_dir writable ONLY during compilation (`writable == true`); read-only otherwise.
+    bwrap_args.push(if writable { "--bind" } else { "--ro-bind" }.into());
+    bwrap_args.push(work_dir.as_os_str().to_os_string());
+    bwrap_args.push(work_dir.as_os_str().to_os_string());
+
+    let mut has_path = false;
+    for &(k, v) in envs {
+        if k == "HOME" {
+            continue;
+        }
+        if k == "PATH" {
+            has_path = true;
+        }
+        bwrap_args.push("--setenv".into());
+        bwrap_args.push(k.into());
+        bwrap_args.push(v.into());
+    }
+    if !has_path {
+        bwrap_args.push("--setenv".into());
+        bwrap_args.push("PATH".into());
+        bwrap_args.push("/usr/bin:/bin".into());
+    }
+    // Always set HOME last so it wins over any caller-supplied value.
+    bwrap_args.extend([
+        OsString::from("--setenv"),
+        "HOME".into(),
+        "/tmp/home".into(),
+        "--unshare-all".into(),
+        "--new-session".into(),
+        "--die-with-parent".into(),
+        "--chdir".into(),
+        work_dir.as_os_str().to_os_string(),
+        "--".into(),
+    ]);
+    for arg in args {
+        bwrap_args.push(arg.to_os_string());
+    }
+    bwrap_args
+}
+
+fn wait_with_timeout(
+    mut child: std::process::Child,
+    work_dir: &Path,
+    timeout: Duration,
+) -> Result<Output, ComparatorError> {
+    let mut stdout_pipe = child.stdout.take().ok_or_else(|| ComparatorError::Io {
+        path: Some(work_dir.to_path_buf()),
+        message: "missing sandbox child stdout pipe".to_string(),
+    })?;
+    let mut stderr_pipe = child.stderr.take().ok_or_else(|| ComparatorError::Io {
+        path: Some(work_dir.to_path_buf()),
+        message: "missing sandbox child stderr pipe".to_string(),
+    })?;
+
+    let out_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let err_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr_pipe.read_to_end(&mut buf);
+        buf
+    });
+
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
+                    return Err(ComparatorError::LeanBuildFailed {
+                        stage: "bwrap sandbox timeout".to_string(),
+                        stderr: format!(
+                            "sandboxed process exceeded wall-clock timeout of {} s",
+                            timeout.as_secs()
+                        ),
+                    });
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = out_handle.join();
+                let _ = err_handle.join();
+                return Err(ComparatorError::Io {
+                    path: Some(work_dir.to_path_buf()),
+                    message: format!("error waiting on sandboxed child: {e}"),
+                });
+            }
+        }
+    };
+
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Runs a command inside a hardened `bwrap` sandbox mirroring `Lake/CLI/Check.lean:buildSandboxArgs`:
+/// - clears host environment (`env_clear()` + `--clearenv`),
+/// - binds `/` read-only and masks `/home`, `/root`, `/run`, `/run/user`, `/var`, `/tmp`,
+/// - selectively `--ro-bind`s back ONLY trusted `readable_paths`,
+/// - binds `work_dir` writable ONLY when `writable == true` (read-only otherwise),
+/// - isolates all namespaces (`--unshare-all --new-session --die-with-parent`),
+/// - enforces a wall-clock timeout.
+pub(crate) fn run_in_bwrap_sandbox(
+    work_dir: &Path,
+    writable: bool,
+    readable_paths: &[PathBuf],
+    args: &[&OsStr],
+    envs: &[(&str, &str)],
+) -> Result<Output, ComparatorError> {
+    let bwrap_bin = find_exe_on_path("bwrap").ok_or_else(|| ComparatorError::Io {
+        path: Some(work_dir.to_path_buf()),
+        message: "`bwrap` not found on PATH; refusing to run untrusted code unsandboxed"
+            .to_string(),
+    })?;
+    let bwrap_args = build_bwrap_args(work_dir, writable, readable_paths, args, envs);
+    let child = Command::new(&bwrap_bin)
+        .env_clear()
+        .args(&bwrap_args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| ComparatorError::Io {
+            path: Some(work_dir.to_path_buf()),
+            message: format!("failed to invoke `bwrap` sandbox: {e}"),
+        })?;
+    wait_with_timeout(child, work_dir, DEFAULT_SANDBOX_TIMEOUT)
+}
+
+fn compile_lean_module_trusted(
+    env: &TrustedLeanEnv,
+    challenge_ws: &Path,
+    module_name: &str,
+    lean_file: &Path,
+) -> Result<PathBuf, ComparatorError> {
+    let olean_path = challenge_ws.join(format!("{module_name}.olean"));
+    let mut cmd = Command::new(&env.lean_bin);
+    cmd.arg("-o")
+        .arg(&olean_path)
+        .arg(lean_file)
+        .current_dir(challenge_ws)
+        .env("LEAN_PATH", env.lean_path_with_appended(challenge_ws))
+        .env("PATH", env.sandbox_path_env());
+    if let Some(ref sysroot) = env.lean_sysroot {
+        cmd.env("LEAN_SYSROOT", sysroot);
+    }
+    if let Some(ref ld) = env.ld_library_path {
+        cmd.env("LD_LIBRARY_PATH", ld);
+    }
+    let output = cmd.output().map_err(|e| ComparatorError::Io {
+        path: Some(lean_file.to_path_buf()),
+        message: format!("failed to invoke trusted lean compiler: {e}"),
+    })?;
+
+    if !output.status.success() {
         return Err(ComparatorError::LeanBuildFailed {
             stage: format!("compile {module_name}"),
-            stderr: msg,
+            stderr: combine_process_output(&output),
         });
     }
     Ok(olean_path)
 }
 
-fn export_lean_module(
-    repo_root: &Path,
-    work_dir: &Path,
+fn export_lean_module_trusted(
+    env: &TrustedLeanEnv,
+    challenge_ws: &Path,
     module_name: &str,
     def_names: &[&str],
     theorem_names: &[&str],
 ) -> Result<Vec<u8>, ComparatorError> {
-    let mut cmd = Command::new("lake");
-    cmd.args([
-        "env",
-        "sh",
-        "-c",
-        "LEAN_PATH=\"$1:$LEAN_PATH\" shift; mod=\"$1\"; shift; exec leanexport \"$mod\" -- \"$@\"",
-        "_",
-    ]);
-    cmd.arg(work_dir);
-    cmd.arg(module_name);
+    let leanexport_bin = env.leanexport_bin.as_ref().ok_or_else(|| {
+        ComparatorError::ExportFailed {
+            module: module_name.to_string(),
+            stderr: "`leanexport` binary not found in trusted `lake env` PATH".to_string(),
+        }
+    })?;
+    let mut cmd = Command::new(leanexport_bin);
+    cmd.arg(module_name).arg("--");
     for &c in LEAN_SPECIAL_CONSTS {
         cmd.arg(c);
     }
@@ -603,11 +1434,18 @@ fn export_lean_module(
     for &t in theorem_names {
         cmd.arg(t);
     }
-    cmd.current_dir(repo_root);
-
+    cmd.current_dir(challenge_ws)
+        .env("LEAN_PATH", env.lean_path_with_appended(challenge_ws))
+        .env("PATH", env.sandbox_path_env());
+    if let Some(ref sysroot) = env.lean_sysroot {
+        cmd.env("LEAN_SYSROOT", sysroot);
+    }
+    if let Some(ref ld) = env.ld_library_path {
+        cmd.env("LD_LIBRARY_PATH", ld);
+    }
     let output = cmd.output().map_err(|e| ComparatorError::Io {
         path: None,
-        message: format!("failed to invoke `lake env leanexport`: {e}"),
+        message: format!("failed to invoke trusted `leanexport`: {e}"),
     })?;
 
     if !output.status.success() {
@@ -625,6 +1463,509 @@ fn export_lean_module(
     Ok(output.stdout)
 }
 
+fn compile_lean_module_sandboxed(
+    env: &TrustedLeanEnv,
+    sol_ws: &Path,
+    module_name: &str,
+    lean_file: &Path,
+) -> Result<PathBuf, ComparatorError> {
+    let olean_path = sol_ws.join(format!("{module_name}.olean"));
+    let args: Vec<&OsStr> = vec![
+        env.lean_bin.as_os_str(),
+        OsStr::new("-o"),
+        olean_path.as_os_str(),
+        lean_file.as_os_str(),
+    ];
+    let readable = env.sandbox_readable_paths(&[]);
+    let env_owned = env.sandbox_env_vars(sol_ws);
+    let env_refs: Vec<(&str, &str)> = env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let output = run_in_bwrap_sandbox(sol_ws, true, &readable, &args, &env_refs)?;
+    if !output.status.success() {
+        return Err(ComparatorError::LeanBuildFailed {
+            stage: format!("compile {module_name} (sandboxed)"),
+            stderr: combine_process_output(&output),
+        });
+    }
+    Ok(olean_path)
+}
+
+fn export_lean_module_sandboxed(
+    env: &TrustedLeanEnv,
+    sol_ws: &Path,
+    module_name: &str,
+    root_consts: &[&str],
+) -> Result<Vec<u8>, ComparatorError> {
+    let leanexport_bin = env.leanexport_bin.as_ref().ok_or_else(|| {
+        ComparatorError::ExportFailed {
+            module: module_name.to_string(),
+            stderr: "`leanexport` binary not found in trusted `lake env` PATH".to_string(),
+        }
+    })?;
+    let mut args: Vec<&OsStr> = vec![
+        leanexport_bin.as_os_str(),
+        OsStr::new(module_name),
+        OsStr::new("--"),
+    ];
+    let mut seen = BTreeSet::new();
+    for &c in LEAN_SPECIAL_CONSTS {
+        if seen.insert(c) {
+            args.push(OsStr::new(c));
+        }
+    }
+    for &r in root_consts {
+        if seen.insert(r) {
+            args.push(OsStr::new(r));
+        }
+    }
+    let readable = env.sandbox_readable_paths(&[]);
+    let env_owned = env.sandbox_env_vars(sol_ws);
+    let env_refs: Vec<(&str, &str)> = env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    // Export runs with work_dir mounted strictly READ-ONLY (`writable == false`).
+    let output = run_in_bwrap_sandbox(sol_ws, false, &readable, &args, &env_refs)?;
+    if !output.status.success() {
+        return Err(ComparatorError::ExportFailed {
+            module: module_name.to_string(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        });
+    }
+    if output.stdout.is_empty() {
+        return Err(ComparatorError::ExportFailed {
+            module: module_name.to_string(),
+            stderr: "leanexport produced empty output".to_string(),
+        });
+    }
+    Ok(output.stdout)
+}
+
+/// Inspects a compiled stdlib `.olean` inside the read-only `bwrap` sandbox using Lean's own
+/// `Environment` (`env.header.moduleData[idx]!.constNames`) — zero regex parsing of Lean syntax.
+///
+/// Immediately rejects any custom `axiom`, `opaque`, `quot`, `partial`, or `unsafe` declarations,
+/// and rejects empty libraries declaring neither theorems nor definitions.
+fn inspect_stdlib_module_sandboxed(
+    env: &TrustedLeanEnv,
+    lib_ws: &Path,
+    lib_name: &str,
+) -> Result<Vec<String>, ComparatorError> {
+    let inspect_ws = TempWorkspace::create("stdlib_inspect")?;
+    let script_path = inspect_ws.path().join("Inspect.lean");
+    let script = concat!(
+        "import Lean\n",
+        "open Lean\n",
+        "def main (args : List String) : IO Unit := do\n",
+        "  let modStr := args.head!\n",
+        "  initSearchPath (← findSysroot)\n",
+        "  let modName := Syntax.decodeNameLit (\"`\" ++ modStr) |>.get!\n",
+        "  let env ← importModules #[{ module := modName }] {}\n",
+        "  let some idx := env.getModuleIdx? modName\n",
+        "    | throw (IO.userError s!\"module not found: {modStr}\")\n",
+        "  let mdata := env.header.moduleData[idx]!\n",
+        "  for n in mdata.constNames do\n",
+        "    if let some ci := env.constants.find? n then\n",
+        "      let kind := match ci with\n",
+        "        | .axiomInfo _ => \"axiom\"\n",
+        "        | .opaqueInfo _ => \"opaque\"\n",
+        "        | .quotInfo _ => \"quot\"\n",
+        "        | .thmInfo _ => \"thm\"\n",
+        "        | .defnInfo v => if v.safety == DefinitionSafety.safe then \"def\" else \"unsafe_def\"\n",
+        "        | .inductInfo v => if v.isUnsafe then \"unsafe_induct\" else \"induct\"\n",
+        "        | .ctorInfo v => if v.isUnsafe then \"unsafe_ctor\" else \"ctor\"\n",
+        "        | .recInfo v => if v.isUnsafe then \"unsafe_rec\" else \"rec\"\n",
+        "      let obj := Json.mkObj [(\"kind\", Json.str kind), (\"name\", Json.str n.toString)]\n",
+        "      IO.println s!\"WRELA_CONST_JSON:{obj.compress}\"\n",
+    );
+    fs::write(&script_path, script).map_err(|e| ComparatorError::Io {
+        path: Some(script_path.clone()),
+        message: e.to_string(),
+    })?;
+
+    let args: Vec<&OsStr> = vec![
+        env.lean_bin.as_os_str(),
+        OsStr::new("--run"),
+        script_path.as_os_str(),
+        OsStr::new(lib_name),
+    ];
+    let readable = env.sandbox_readable_paths(&[inspect_ws.path().to_path_buf()]);
+    let env_owned = env.sandbox_env_vars(lib_ws);
+    let env_refs: Vec<(&str, &str)> = env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let output = run_in_bwrap_sandbox(lib_ws, false, &readable, &args, &env_refs)?;
+    if !output.status.success() {
+        return Err(ComparatorError::LeanBuildFailed {
+            stage: format!("inspect stdlib {lib_name} (sandboxed)"),
+            stderr: combine_process_output(&output),
+        });
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut all_consts = Vec::new();
+    let mut has_thm_or_def = false;
+    let mut seen = BTreeSet::new();
+
+    for line in stdout.lines() {
+        let Some(payload) = line.strip_prefix("WRELA_CONST_JSON:") else {
+            continue;
+        };
+        let obj = parse_json(payload).map_err(|e| {
+            ComparatorError::MalformedReport(format!(
+                "invalid inspector JSON line for stdlib '{lib_name}': {e}"
+            ))
+        })?;
+        let kind = obj
+            .req_str("kind")
+            .map_err(ComparatorError::MalformedReport)?;
+        let name = obj
+            .req_str("name")
+            .map_err(ComparatorError::MalformedReport)?
+            .to_string();
+
+        match kind {
+            "axiom" => {
+                return Err(ComparatorError::InvalidInput(format!(
+                    "stdlib module '{lib_name}' declares forbidden custom axiom '{name}'"
+                )));
+            }
+            "opaque" => {
+                return Err(ComparatorError::InvalidInput(format!(
+                    "stdlib module '{lib_name}' declares forbidden opaque/partial constant '{name}'"
+                )));
+            }
+            "quot" => {
+                return Err(ComparatorError::InvalidInput(format!(
+                    "stdlib module '{lib_name}' declares forbidden quotient constant '{name}'"
+                )));
+            }
+            "unsafe_def" | "unsafe_induct" | "unsafe_ctor" | "unsafe_rec" => {
+                return Err(ComparatorError::InvalidInput(format!(
+                    "stdlib module '{lib_name}' declares forbidden unsafe/partial constant '{name}' ({kind})"
+                )));
+            }
+            "thm" | "def" => {
+                has_thm_or_def = true;
+                if seen.insert(name.clone()) {
+                    all_consts.push(name);
+                }
+            }
+            "induct" | "ctor" | "rec" => {
+                if seen.insert(name.clone()) {
+                    all_consts.push(name);
+                }
+            }
+            other => {
+                return Err(ComparatorError::MalformedReport(format!(
+                    "unexpected constant kind '{other}' in stdlib '{lib_name}'"
+                )));
+            }
+        }
+    }
+
+    if !has_thm_or_def {
+        return Err(ComparatorError::InvalidInput(format!(
+            "stdlib module '{lib_name}' declares zero safe theorems or definitions"
+        )));
+    }
+
+    Ok(all_consts)
+}
+
+/// Splits a Lean dotted constant name into exact hierarchical segments, stripping French
+/// guillemet delimiters (`«...»`) around individual segments while preserving dots inside them.
+fn parse_lean_const_name_segments(name: &str) -> Vec<String> {
+    let bytes = name.as_bytes();
+    let len = bytes.len();
+    let mut segs = Vec::new();
+    let mut cur = String::new();
+    let mut i = 0usize;
+
+    while i < len {
+        if name[i..].starts_with('«') {
+            let open_len = '«'.len_utf8();
+            let rest = &name[i + open_len..];
+            if let Some(rel) = rest.find('»') {
+                cur.push_str(&rest[..rel]);
+                i += open_len + rel + '»'.len_utf8();
+                continue;
+            }
+            cur.push_str(rest);
+            break;
+        }
+        if bytes[i] == b'.' {
+            if !cur.is_empty() {
+                segs.push(std::mem::take(&mut cur));
+            }
+            i += 1;
+            continue;
+        }
+        let ch = name[i..].chars().next().unwrap();
+        cur.push(ch);
+        i += ch.len_utf8();
+    }
+    if !cur.is_empty() {
+        segs.push(cur);
+    }
+    segs
+}
+
+struct ParsedExportConsts {
+    names: BTreeMap<u64, Vec<String>>,
+    referenced_or_declared_ids: BTreeSet<u64>,
+    axiom_ids: BTreeSet<u64>,
+}
+
+fn parse_export_ndjson_consts(export_ndjson: &[u8]) -> Result<ParsedExportConsts, ComparatorError> {
+    let text = std::str::from_utf8(export_ndjson).map_err(|e| {
+        ComparatorError::MalformedReport(format!("NDJSON export is not valid UTF-8: {e}"))
+    })?;
+    let mut names: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+    names.insert(0, Vec::new());
+    let mut referenced_or_declared_ids = BTreeSet::new();
+    let mut axiom_ids = BTreeSet::new();
+
+    for (line_no, raw_line) in text.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let val = parse_json(line).map_err(|e| {
+            ComparatorError::MalformedReport(format!(
+                "malformed NDJSON line {} in leanexport output: {e}",
+                line_no + 1
+            ))
+        })?;
+
+        if let Some(name_id) = val.get("in").and_then(JsonValue::as_u64) {
+            if let Some(str_obj) = val.get("str")
+                && let (Some(pre), Some(seg)) = (
+                    str_obj.get("pre").and_then(JsonValue::as_u64),
+                    str_obj.get("str").and_then(JsonValue::as_str),
+                )
+            {
+                let mut segs = names.get(&pre).cloned().unwrap_or_default();
+                segs.push(seg.to_string());
+                names.insert(name_id, segs);
+            } else if let Some(num_obj) = val.get("num")
+                && let (Some(pre), Some(num)) = (
+                    num_obj.get("pre").and_then(JsonValue::as_u64),
+                    num_obj.get("i").and_then(JsonValue::as_u64),
+                )
+            {
+                let mut segs = names.get(&pre).cloned().unwrap_or_default();
+                segs.push(num.to_string());
+                names.insert(name_id, segs);
+            }
+            continue;
+        }
+
+        // Kernel `Expr.const` reference inside any exported proof term / type.
+        if let Some(const_obj) = val.get("const")
+            && let Some(name_id) = const_obj.get("name").and_then(JsonValue::as_u64)
+        {
+            referenced_or_declared_ids.insert(name_id);
+        }
+
+        // Exported declarations in the transitive dependency cone.
+        for key in ["thm", "def", "opaque"] {
+            if let Some(decl_obj) = val.get(key)
+                && let Some(name_id) = decl_obj.get("name").and_then(JsonValue::as_u64)
+            {
+                referenced_or_declared_ids.insert(name_id);
+            }
+        }
+        if let Some(ax_obj) = val.get("axiom")
+            && let Some(name_id) = ax_obj.get("name").and_then(JsonValue::as_u64)
+        {
+            referenced_or_declared_ids.insert(name_id);
+            axiom_ids.insert(name_id);
+        }
+        if let Some(ind_obj) = val.get("inductive") {
+            for arr_key in ["types", "ctors", "recs"] {
+                if let Some(items) = ind_obj.get(arr_key).and_then(JsonValue::as_array) {
+                    for item in items {
+                        if let Some(name_id) = item.get("name").and_then(JsonValue::as_u64) {
+                            referenced_or_declared_ids.insert(name_id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(ParsedExportConsts {
+        names,
+        referenced_or_declared_ids,
+        axiom_ids,
+    })
+}
+
+/// Checks **semantically** whether a cone-filtered `leanexport` NDJSON payload references or
+/// depends on at least one constant listed in `lib_consts` (matching exact hierarchical Lean
+/// `Name` segments from `Expr.const` / exported declarations — immune to comments, strings,
+/// unused `import`/`open`, or binder-name spoofing).
+pub fn export_references_any_const(export_ndjson: &[u8], lib_consts: &[String]) -> bool {
+    if lib_consts.is_empty() {
+        return false;
+    }
+    let Ok(parsed) = parse_export_ndjson_consts(export_ndjson) else {
+        return false;
+    };
+    let target_sets: BTreeSet<Vec<String>> = lib_consts
+        .iter()
+        .map(|c| parse_lean_const_name_segments(c))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if target_sets.is_empty() {
+        return false;
+    }
+    parsed.referenced_or_declared_ids.iter().any(|id| {
+        parsed
+            .names
+            .get(id)
+            .is_some_and(|segs| target_sets.contains(segs))
+    })
+}
+
+/// Defense-in-depth NDJSON axiom check: verifies that EVERY `"axiom"` record present anywhere
+/// in `export_ndjson` (used or unused) is in `PERMITTED_AXIOMS`.
+pub fn verify_export_axioms_permitted(export_ndjson: &[u8]) -> Result<(), ComparatorError> {
+    let parsed = parse_export_ndjson_consts(export_ndjson)?;
+    let allowed: BTreeSet<Vec<String>> = PERMITTED_AXIOMS
+        .iter()
+        .map(|&a| parse_lean_const_name_segments(a))
+        .collect();
+    for id in parsed.axiom_ids {
+        let segs = parsed.names.get(&id).cloned().unwrap_or_default();
+        if !allowed.contains(&segs) {
+            return Err(ComparatorError::InvalidInput(format!(
+                "exported module contains forbidden axiom '{}'",
+                segs.join(".")
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Runs `lake check --paranoid --json --from-export <export_path>` inside a clean temporary
+/// workspace with zero pre-existing `.lake` directory.
+fn run_lake_check_from_export(
+    repo_root: &Path,
+    lib_export: &[u8],
+    decls: Vec<String>,
+) -> Result<ComparatorVerdict, ComparatorError> {
+    let check_ws = TempWorkspace::create("stdlib_check")?;
+    let check_dir = check_ws.path();
+
+    for file_name in ["lean-toolchain", "lake-manifest.json"] {
+        let src = repo_root.join(file_name);
+        let dst = check_dir.join(file_name);
+        fs::copy(&src, &dst).map_err(|e| ComparatorError::Io {
+            path: Some(src),
+            message: format!("failed to copy {file_name} into check workspace: {e}"),
+        })?;
+    }
+
+    let lakefile = "name = \"wrela_stdlib_check_sandbox\"\nversion = \"0.1.0\"\n";
+    fs::write(check_dir.join("lakefile.toml"), lakefile).map_err(|e| ComparatorError::Io {
+        path: Some(check_dir.join("lakefile.toml")),
+        message: e.to_string(),
+    })?;
+
+    let exp_path = check_dir.join("stdlib.ndjson");
+    fs::write(&exp_path, lib_export).map_err(|e| ComparatorError::Io {
+        path: Some(exp_path.clone()),
+        message: e.to_string(),
+    })?;
+
+    let output = Command::new("lake")
+        .args(["check", "--paranoid", "--json", "--from-export"])
+        .arg(&exp_path)
+        .current_dir(check_dir)
+        .output()
+        .map_err(|e| ComparatorError::Io {
+            path: None,
+            message: format!("failed to invoke `lake check`: {e}"),
+        })?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let exit_code = output.status.code();
+    if stdout.trim().is_empty() {
+        return Err(ComparatorError::MalformedReport(format!(
+            "lake check produced empty stdout (exit code {exit_code:?}): {}",
+            stderr.trim()
+        )));
+    }
+    let mut verdict = parse_check_report(&stdout, decls).map_err(|err| match err {
+        ComparatorError::MalformedReport(msg) => ComparatorError::MalformedReport(format!(
+            "{msg} (exit code {exit_code:?}, stderr: {})",
+            stderr.trim()
+        )),
+        other => other,
+    })?;
+    if !output.status.success() {
+        verdict.accepted = false;
+        if verdict.failure_stage.is_none() {
+            verdict.failure_stage = Some("process_exit".to_string());
+            verdict.failure_reason = Some(format!(
+                "lake check exited with non-zero status {exit_code:?}: {}",
+                stderr.trim()
+            ));
+        }
+    }
+    Ok(verdict)
+}
+
+/// Verifies a candidate distilled stdlib module `<lib_name>.lean` itself across ALL 6 paranoid
+/// kernels and strict axiom checks before allowing `wrela distill` to admit it:
+/// 1. Validates `lib_name` via `validate_stdlib_module_name`.
+/// 2. Synchronizes `Wrela` `.olean`s via `lake build Wrela` and resolves trusted Lean env.
+/// 3. Compiles `<lib_name>.lean` inside the hardened `bwrap` sandbox.
+/// 4. Inspects `env.header.moduleData[idx]!.constNames` in a read-only `bwrap` sandbox,
+///    immediately rejecting custom `axiom`, `opaque`, `quot`, `partial`, or `unsafe` declarations.
+/// 5. Cone-exports all declared constants via `leanexport` in read-only `bwrap` and enforces
+///    `verify_export_axioms_permitted`.
+/// 6. Runs `lake check --paranoid --json --from-export` across all 6 paranoid kernels + `check_axioms`.
+pub fn verify_stdlib_module(
+    repo_root: &Path,
+    lib_name: &str,
+    lib_src: &str,
+) -> Result<(Vec<u8>, Vec<String>, ComparatorVerdict), ComparatorError> {
+    validate_stdlib_module_name(lib_name)?;
+    sync_trusted_wrela_oleans(repo_root)?;
+    let trusted_env = resolve_trusted_lean_env(repo_root)?;
+
+    let lib_ws = TempWorkspace::create("stdlib")?;
+    let lib_lean_path = lib_ws.path().join(format!("{lib_name}.lean"));
+    fs::write(&lib_lean_path, lib_src).map_err(|e| ComparatorError::Io {
+        path: Some(lib_lean_path.clone()),
+        message: e.to_string(),
+    })?;
+
+    compile_lean_module_sandboxed(&trusted_env, lib_ws.path(), lib_name, &lib_lean_path)?;
+    let lib_const_names = inspect_stdlib_module_sandboxed(&trusted_env, lib_ws.path(), lib_name)?;
+    let root_refs: Vec<&str> = lib_const_names.iter().map(String::as_str).collect();
+    let lib_export =
+        export_lean_module_sandboxed(&trusted_env, lib_ws.path(), lib_name, &root_refs)?;
+    verify_export_axioms_permitted(&lib_export)?;
+
+    let verdict = run_lake_check_from_export(repo_root, &lib_export, lib_const_names.clone())?;
+    if !verdict.accepted {
+        return Err(ComparatorError::Rejected(verdict));
+    }
+
+    Ok((lib_export, lib_const_names, verdict))
+}
+
+fn combine_process_output(output: &Output) -> String {
+    let mut msg = String::from_utf8_lossy(&output.stderr).into_owned();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !stdout.trim().is_empty() {
+        if !msg.is_empty() {
+            msg.push('\n');
+        }
+        msg.push_str(&stdout);
+    }
+    msg
+}
+
 /// Output of full 6-kernel paranoid verification (exports + strict verdict).
 #[derive(Debug, Clone)]
 pub struct VerificationArtifacts {
@@ -633,9 +1974,10 @@ pub struct VerificationArtifacts {
     pub verdict: ComparatorVerdict,
 }
 
-/// Compiles `Challenge.lean` (and optional `Solution.lean` + stdlib modules) into cone-filtered
-/// NDJSON exports inside an isolated temp workspace without mutating `<repo_root>/.lake`, then
-/// runs `lake comparator --paranoid --json --from-export` in a clean sandboxed directory.
+/// Compiles `Challenge.lean` in its own isolated directory with ZERO untrusted stdlib modules
+/// on `LEAN_PATH`, compiles untrusted `stdlib_modules` + `Solution.lean` and exports `Solution`
+/// inside a hardened `bwrap` sandbox, then runs
+/// `lake comparator --paranoid --json --from-export` in a clean workspace.
 pub fn verify_challenge_and_solution(
     repo_root: &Path,
     challenge_lean: &str,
@@ -645,50 +1987,76 @@ pub fn verify_challenge_and_solution(
     def_names: &[&str],
     theorem_names: &[&str],
 ) -> Result<VerificationArtifacts, ComparatorError> {
-    let build_ws = TempWorkspace::create("export")?;
-
-    // Compile any provided stdlib modules into the isolated temp workspace first.
-    for (mod_name, src_bytes) in stdlib_modules {
-        let p = build_ws.path().join(format!("{mod_name}.lean"));
-        fs::write(&p, src_bytes).map_err(|e| ComparatorError::Io {
-            path: Some(p.clone()),
-            message: e.to_string(),
-        })?;
-        compile_lean_module(repo_root, build_ws.path(), mod_name, &p)?;
+    match (solution_lean, precomputed_solution_export) {
+        (Some(_), Some(_)) => {
+            return Err(ComparatorError::InvalidInput(
+                "specify exactly one of --solution-lean or --solution-export, not both".to_string(),
+            ));
+        }
+        (None, None) => {
+            return Err(ComparatorError::InvalidInput(
+                "must provide either --solution-lean or --solution-export".to_string(),
+            ));
+        }
+        _ => {}
     }
 
-    // Compile and export Challenge.lean
-    let ch_lean_path = build_ws.path().join("Challenge.lean");
+    for (mod_name, _) in stdlib_modules {
+        validate_stdlib_module_name(mod_name)?;
+    }
+
+    sync_trusted_wrela_oleans(repo_root)?;
+    let trusted_env = resolve_trusted_lean_env(repo_root)?;
+
+    // 1. Compile and export Challenge.lean in its OWN isolated workspace with ZERO untrusted stdlib!
+    let challenge_ws = TempWorkspace::create("challenge")?;
+    let ch_lean_path = challenge_ws.path().join("Challenge.lean");
     fs::write(&ch_lean_path, challenge_lean).map_err(|e| ComparatorError::Io {
         path: Some(ch_lean_path.clone()),
         message: e.to_string(),
     })?;
-    compile_lean_module(repo_root, build_ws.path(), "Challenge", &ch_lean_path)?;
-    let challenge_export = export_lean_module(
-        repo_root,
-        build_ws.path(),
+    compile_lean_module_trusted(&trusted_env, challenge_ws.path(), "Challenge", &ch_lean_path)?;
+    let challenge_export = export_lean_module_trusted(
+        &trusted_env,
+        challenge_ws.path(),
         "Challenge",
         def_names,
         theorem_names,
     )?;
 
-    // Compile and export Solution.lean (or use pre-exported NDJSON)
+    // 2. Compile untrusted stdlib modules + Solution.lean and export Solution INSIDE `bwrap`!
     let solution_export = match (solution_lean, precomputed_solution_export) {
-        (_, Some(exp)) => exp.to_vec(),
+        (None, Some(exp)) => exp.to_vec(),
         (Some(sol_src), None) => {
-            let sol_lean_path = build_ws.path().join("Solution.lean");
+            let sol_ws = TempWorkspace::create("solution")?;
+            for (mod_name, src_bytes) in stdlib_modules {
+                let p = sol_ws.path().join(format!("{mod_name}.lean"));
+                fs::write(&p, src_bytes).map_err(|e| ComparatorError::Io {
+                    path: Some(p.clone()),
+                    message: e.to_string(),
+                })?;
+                compile_lean_module_sandboxed(&trusted_env, sol_ws.path(), mod_name, &p)?;
+            }
+            let sol_lean_path = sol_ws.path().join("Solution.lean");
             fs::write(&sol_lean_path, sol_src).map_err(|e| ComparatorError::Io {
                 path: Some(sol_lean_path.clone()),
                 message: e.to_string(),
             })?;
-            compile_lean_module(repo_root, build_ws.path(), "Solution", &sol_lean_path)?;
-            export_lean_module(
-                repo_root,
-                build_ws.path(),
+            compile_lean_module_sandboxed(
+                &trusted_env,
+                sol_ws.path(),
                 "Solution",
-                def_names,
-                theorem_names,
-            )?
+                &sol_lean_path,
+            )?;
+            let mut export_roots: Vec<&str> = Vec::with_capacity(def_names.len() + theorem_names.len());
+            export_roots.extend_from_slice(def_names);
+            export_roots.extend_from_slice(theorem_names);
+            export_lean_module_sandboxed(&trusted_env, sol_ws.path(), "Solution", &export_roots)?
+        }
+        (Some(_), Some(_)) => {
+            return Err(ComparatorError::InvalidInput(
+                "specify exactly one of --solution-lean or --solution-export, not both".to_string(),
+            ));
         }
         (None, None) => {
             return Err(ComparatorError::InvalidInput(
@@ -777,59 +2145,70 @@ pub fn run_comparator_from_exports(
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if output.status.code() == Some(2) && stdout.trim().is_empty() {
+    let exit_code = output.status.code();
+    if stdout.trim().is_empty() {
         return Err(ComparatorError::MalformedReport(format!(
-            "lake comparator could not start (exit code 2): {stderr}"
+            "lake comparator produced empty stdout (exit code {exit_code:?}): {}",
+            stderr.trim()
         )));
     }
-    parse_comparator_report(&stdout)
+    let mut verdict =
+        parse_comparator_report_for(&stdout, def_names, theorem_names).map_err(|err| match err {
+            ComparatorError::MalformedReport(msg) => ComparatorError::MalformedReport(format!(
+                "{msg} (exit code {exit_code:?}, stderr: {})",
+                stderr.trim()
+            )),
+            other => other,
+        })?;
+    if !output.status.success() {
+        verdict.accepted = false;
+        if verdict.failure_stage.is_none() {
+            verdict.failure_stage = Some("process_exit".to_string());
+            verdict.failure_reason = Some(format!(
+                "lake comparator exited with non-zero status {exit_code:?}: {}",
+                stderr.trim()
+            ));
+        }
+    }
+    Ok(verdict)
 }
 
-/// Fast single-kernel Lean elaboration feedback (`wrela try-proof`) without running all 6 kernels.
+/// Fast single-kernel Lean elaboration feedback (`wrela try-proof`) executed inside a
+/// hardened `bwrap` sandbox without running all 6 kernels.
 pub fn run_try_proof(
     repo_root: &Path,
-    challenge_lean: &str,
+    _challenge_lean: &str,
     solution_lean: &str,
     stdlib_modules: &[(String, Vec<u8>)],
 ) -> Result<TryProofReport, ComparatorError> {
-    let ws = TempWorkspace::create("tryproof")?;
+    for (mod_name, _) in stdlib_modules {
+        validate_stdlib_module_name(mod_name)?;
+    }
+
+    let trusted_env = resolve_trusted_lean_env(repo_root)?;
+    let sol_ws = TempWorkspace::create("tryproof")?;
     for (mod_name, src_bytes) in stdlib_modules {
-        let p = ws.path().join(format!("{mod_name}.lean"));
+        let p = sol_ws.path().join(format!("{mod_name}.lean"));
         fs::write(&p, src_bytes).map_err(|e| ComparatorError::Io {
             path: Some(p.clone()),
             message: e.to_string(),
         })?;
-        compile_lean_module(repo_root, ws.path(), mod_name, &p)?;
+        compile_lean_module_sandboxed(&trusted_env, sol_ws.path(), mod_name, &p)?;
     }
 
-    let ch_path = ws.path().join("Challenge.lean");
-    let sol_path = ws.path().join("Solution.lean");
-    fs::write(&ch_path, challenge_lean).map_err(|e| ComparatorError::Io {
-        path: Some(ch_path.clone()),
-        message: e.to_string(),
-    })?;
+    let sol_path = sol_ws.path().join("Solution.lean");
     fs::write(&sol_path, solution_lean).map_err(|e| ComparatorError::Io {
         path: Some(sol_path.clone()),
         message: e.to_string(),
     })?;
 
-    // Elaborate Solution.lean and verify it compiles cleanly against Wrela + stdlib.
-    let output = Command::new("lake")
-        .args([
-            "env",
-            "sh",
-            "-c",
-            "LEAN_PATH=\"$1:$LEAN_PATH\" exec lean \"$2\"",
-            "_",
-        ])
-        .arg(ws.path())
-        .arg(&sol_path)
-        .current_dir(repo_root)
-        .output()
-        .map_err(|e| ComparatorError::Io {
-            path: Some(sol_path),
-            message: format!("failed to invoke `lake env lean`: {e}"),
-        })?;
+    // Elaborate Solution.lean inside read-only `bwrap` (no `-o` output needed) with trusted
+    // LEAN_PATH taking strict precedence over `sol_ws`.
+    let args: Vec<&OsStr> = vec![trusted_env.lean_bin.as_os_str(), sol_path.as_os_str()];
+    let readable = trusted_env.sandbox_readable_paths(&[]);
+    let env_owned = trusted_env.sandbox_env_vars(sol_ws.path());
+    let env_refs: Vec<(&str, &str)> = env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let output = run_in_bwrap_sandbox(sol_ws.path(), false, &readable, &args, &env_refs)?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -1048,9 +2427,6 @@ mod tests {
         assert!(verify_checker_mode(&CheckerMode::Root, &cas, kid).is_ok());
         assert!(verify_checker_mode(&CheckerMode::VerifiedK1(bin_digest), &cas, kid).is_err());
 
-        cas.ensure_verified_layout().unwrap();
-        let stored_bin = cas.put_verified_object(&bin_bytes).unwrap();
-        assert_eq!(stored_bin, bin_digest);
         let receipt = AdmissionReceipt::new(
             ReceiptBody {
                 schema_version: 1,
@@ -1081,12 +2457,638 @@ mod tests {
             },
             ReceiptTelemetry::now(1),
         );
-        cas.admit_verified_checker(&receipt).unwrap();
+        cas.admit_verified_checker(&receipt, &[bin_bytes.as_slice()])
+            .unwrap();
 
         assert!(verify_checker_mode(&CheckerMode::VerifiedK1(bin_digest), &cas, kid).is_ok());
         let other_kid = KernelId::new(sha256(b"k_v2"));
         assert!(verify_checker_mode(&CheckerMode::VerifiedK1(bin_digest), &cas, other_kid).is_err());
 
         let _ = fs::remove_dir_all(&cas_dir);
+    }
+
+    #[test]
+    fn c1_validate_stdlib_module_name_blocks_reserved_and_invalid_names() {
+        for bad in [
+            "",
+            "Init",
+            "Init.Core",
+            "Std",
+            "Lean",
+            "Wrela",
+            "Wrela.Semantics",
+            "Challenge",
+            "Solution",
+            "Core",
+            "Lake",
+            "../Evil",
+            "Foo/Bar",
+            "Foo.Bar",
+            "123Bad",
+            "_Under",
+            "bad-name",
+            "bad name",
+        ] {
+            assert!(
+                validate_stdlib_module_name(bad).is_err(),
+                "expected validate_stdlib_module_name to reject `{bad}`"
+            );
+        }
+        for ok in ["CommonLemmas", "SharedLib", "My_Lib2", "Rv64Helpers"] {
+            assert!(
+                validate_stdlib_module_name(ok).is_ok(),
+                "expected validate_stdlib_module_name to accept `{ok}`"
+            );
+        }
+    }
+
+    #[test]
+    fn c2_h5_bwrap_sandbox_hides_env_secrets_masks_home_and_enforces_rw_and_ro() {
+        let sol_ws = TempWorkspace::create("bwrap_test").expect("create sol_ws");
+
+        // Create a host directory under /var/tmp (masked by `--tmpfs /var`).
+        let seq = TEMP_COMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let outside_dir = PathBuf::from("/var/tmp").join(format!(
+            "wrela_bwrap_outside_{}_{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&outside_dir).expect("create outside host dir");
+
+        // 1. Inside writable `sol_ws`, shell executes and writes succeed.
+        let ok_out = run_in_bwrap_sandbox(
+            sol_ws.path(),
+            true,
+            &[],
+            &[
+                OsStr::new("/bin/sh"),
+                OsStr::new("-c"),
+                OsStr::new("echo ok > inside.txt && echo ok"),
+            ],
+            &[],
+        )
+        .expect("bwrap execution must succeed");
+        assert!(
+            ok_out.status.success(),
+            "expected bwrap inside write to succeed, stderr={}",
+            String::from_utf8_lossy(&ok_out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&ok_out.stdout).trim(), "ok");
+        assert_eq!(
+            fs::read_to_string(sol_ws.path().join("inside.txt"))
+                .unwrap()
+                .trim(),
+            "ok"
+        );
+
+        // 2. Writing outside `sol_ws` into host directory MUST fail and leave no file on host!
+        let escape_target = outside_dir.join("escaped.txt");
+        let bad_cmd = format!("echo pwn > '{}'", escape_target.display());
+        let bad_out = run_in_bwrap_sandbox(
+            sol_ws.path(),
+            true,
+            &[],
+            &[OsStr::new("/bin/sh"), OsStr::new("-c"), OsStr::new(&bad_cmd)],
+            &[],
+        )
+        .expect("bwrap execution must return Output");
+        assert!(
+            !bad_out.status.success(),
+            "bwrap MUST block writes outside sol_ws!"
+        );
+        assert!(
+            !escape_target.exists(),
+            "escaped file must NOT exist on host filesystem"
+        );
+
+        // 3. `writable == false` MUST block writing even inside `sol_ws`!
+        let ro_out = run_in_bwrap_sandbox(
+            sol_ws.path(),
+            false,
+            &[],
+            &[
+                OsStr::new("/bin/sh"),
+                OsStr::new("-c"),
+                OsStr::new("echo ro_fail > ro_blocked.txt"),
+            ],
+            &[],
+        )
+        .expect("read-only bwrap execution must return Output");
+        assert!(
+            !ro_out.status.success(),
+            "bwrap with writable=false MUST block writes inside work_dir"
+        );
+        assert!(!sol_ws.path().join("ro_blocked.txt").exists());
+
+        // 4. Host `$HOME` is masked by empty `--tmpfs /home` and `$HOME` inside sandbox is `/tmp/home`!
+        let real_home = std::env::var("HOME").unwrap_or_else(|_| "/home".to_string());
+        let home_probe = format!(
+            "printf 'HOME=%s\\n' \"$HOME\"; ls -A /home | wc -l; test -e '{}' && echo LEAKED || echo MASKED",
+            real_home
+        );
+        let home_out = run_in_bwrap_sandbox(
+            sol_ws.path(),
+            false,
+            &[],
+            &[OsStr::new("/bin/sh"), OsStr::new("-c"), OsStr::new(&home_probe)],
+            &[],
+        )
+        .expect("home probe must succeed");
+        assert!(home_out.status.success());
+        let home_txt = String::from_utf8_lossy(&home_out.stdout);
+        let home_lines: Vec<&str> = home_txt.lines().map(str::trim).collect();
+        assert_eq!(home_lines.first().copied(), Some("HOME=/tmp/home"));
+        assert_eq!(
+            home_lines.get(1).copied(),
+            Some("0"),
+            "/home must be empty tmpfs when no /home readable_paths are bound, got:\n{home_txt}"
+        );
+        if real_home.starts_with("/home/") || real_home.starts_with("/root") {
+            assert_eq!(
+                home_lines.get(2).copied(),
+                Some("MASKED"),
+                "real host $HOME must be masked inside sandbox, got:\n{home_txt}"
+            );
+        }
+
+        // 5. Host env secrets (including WRELA_TEST_SECRET=topsecret AND inherited CARGO_* vars)
+        //    are completely hidden by both `cmd.env_clear()` and `bwrap --clearenv`!
+        let bwrap_bin = find_exe_on_path("bwrap").expect("bwrap on PATH");
+        let bwrap_args = build_bwrap_args(
+            sol_ws.path(),
+            false,
+            &[],
+            &[
+                OsStr::new("/bin/sh"),
+                OsStr::new("-c"),
+                OsStr::new("printf 'SECRET=%s\\nCARGO=%s\\n' \"${WRELA_TEST_SECRET:-UNSET}\" \"${CARGO_MANIFEST_DIR:-UNSET}\""),
+            ],
+            &[],
+        );
+        // Inject WRELA_TEST_SECRET=topsecret into bwrap's own process env to prove `--clearenv` strips it!
+        let secret_out = Command::new(&bwrap_bin)
+            .env("WRELA_TEST_SECRET", "topsecret")
+            .args(&bwrap_args)
+            .output()
+            .expect("bwrap --clearenv probe must succeed");
+        assert!(secret_out.status.success());
+        let secret_txt = String::from_utf8_lossy(&secret_out.stdout);
+        assert!(
+            secret_txt.contains("SECRET=UNSET"),
+            "WRELA_TEST_SECRET leaked into sandbox: {secret_txt}"
+        );
+        assert!(
+            secret_txt.contains("CARGO=UNSET"),
+            "CARGO_MANIFEST_DIR leaked into sandbox: {secret_txt}"
+        );
+
+        // Also check `run_in_bwrap_sandbox` directly leaks zero host env vars (like CARGO_MANIFEST_DIR).
+        let env_out = run_in_bwrap_sandbox(
+            sol_ws.path(),
+            false,
+            &[],
+            &[
+                OsStr::new("/bin/sh"),
+                OsStr::new("-c"),
+                OsStr::new("printf 'CARGO=%s\\nSECRET=%s\\n' \"${CARGO_MANIFEST_DIR:-UNSET}\" \"${WRELA_TEST_SECRET:-UNSET}\""),
+            ],
+            &[],
+        )
+        .expect("env probe must succeed");
+        assert!(env_out.status.success());
+        let env_txt = String::from_utf8_lossy(&env_out.stdout);
+        assert!(env_txt.contains("CARGO=UNSET"), "got: {env_txt}");
+        assert!(env_txt.contains("SECRET=UNSET"), "got: {env_txt}");
+
+        let _ = fs::remove_dir_all(&outside_dir);
+    }
+
+    #[test]
+    fn h2_verify_challenge_and_solution_rejects_both_lean_and_export() {
+        let err = verify_challenge_and_solution(
+            Path::new("."),
+            "import Wrela.Constitution.Bridge\n",
+            Some("theorem x : True := trivial\n"),
+            Some(b"{}\n"),
+            &[],
+            CHALLENGE_DEF_NAMES,
+            CHALLENGE_THEOREM_NAMES,
+        )
+        .expect_err("providing both --solution-lean and --solution-export MUST fail");
+        assert!(
+            matches!(err, ComparatorError::InvalidInput(ref m) if m.contains("not both")),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn h3_h4_export_semantic_const_check_and_axiom_check_and_lake_check_report() {
+        // Minimal valid Lean 4 NDJSON export snippet:
+        // name 1 = CommonLemmas, name 2 = CommonLemmas.shared_bound,
+        // name 3 = «CommonLemmas.shared_bound» (single-segment guillemet binder spoof!)
+        let ndjson_with_const = concat!(
+            "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"CommonLemmas\"}}\n",
+            "{\"in\":2,\"str\":{\"pre\":1,\"str\":\"shared_bound\"}}\n",
+            "{\"ie\":1,\"const\":{\"name\":2,\"us\":[]}}\n",
+            "{\"thm\":{\"all\":[2],\"levelParams\":[],\"name\":2,\"type\":1,\"value\":1}}\n",
+        );
+        assert!(export_references_any_const(
+            ndjson_with_const.as_bytes(),
+            &["CommonLemmas.shared_bound".to_string()],
+        ));
+        assert!(!export_references_any_const(
+            ndjson_with_const.as_bytes(),
+            &["CommonLemmas.other_lemma".to_string()],
+        ));
+
+        // Spoof attempt: binder name `«CommonLemmas.shared_bound»` in `"lam"` + string literal `"CommonLemmas.shared_bound"`.
+        let ndjson_spoof = concat!(
+            "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"CommonLemmas.shared_bound\"}}\n",
+            "{\"ie\":1,\"strVal\":\"CommonLemmas.shared_bound\"}\n",
+            "{\"ie\":2,\"lam\":{\"binderInfo\":\"default\",\"body\":1,\"name\":1,\"type\":1}}\n",
+        );
+        assert!(
+            !export_references_any_const(
+                ndjson_spoof.as_bytes(),
+                &["CommonLemmas.shared_bound".to_string()],
+            ),
+            "binder/string spoof must NOT count as semantic constant reference"
+        );
+
+        // Axiom check: permitted axioms pass; sorryAx / Lean.ofReduceBool / custom axiom fail!
+        let ndjson_ok_ax = concat!(
+            "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"propext\"}}\n",
+            "{\"in\":2,\"str\":{\"pre\":0,\"str\":\"Quot\"}}\n",
+            "{\"in\":3,\"str\":{\"pre\":2,\"str\":\"sound\"}}\n",
+            "{\"axiom\":{\"isUnsafe\":false,\"levelParams\":[],\"name\":1,\"type\":0}}\n",
+            "{\"axiom\":{\"isUnsafe\":false,\"levelParams\":[],\"name\":3,\"type\":0}}\n",
+        );
+        assert!(verify_export_axioms_permitted(ndjson_ok_ax.as_bytes()).is_ok());
+
+        for bad_ax_ndjson in [
+            "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"sorryAx\"}}\n{\"axiom\":{\"isUnsafe\":false,\"levelParams\":[],\"name\":1,\"type\":0}}\n",
+            "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"Lean\"}}\n{\"in\":2,\"str\":{\"pre\":1,\"str\":\"ofReduceBool\"}}\n{\"axiom\":{\"isUnsafe\":false,\"levelParams\":[],\"name\":2,\"type\":0}}\n",
+            "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"EvilAxiom\"}}\n{\"axiom\":{\"isUnsafe\":false,\"levelParams\":[],\"name\":1,\"type\":0}}\n",
+        ] {
+            assert!(
+                verify_export_axioms_permitted(bad_ax_ndjson.as_bytes()).is_err(),
+                "expected forbidden axiom rejection for {bad_ax_ndjson}"
+            );
+        }
+
+        // parse_check_report accepts valid 6/6 sandboxed `lake check --paranoid --json` report.
+        let mut kr_entries = Vec::new();
+        for &(name, j, _) in ALL_SIX_OK {
+            kr_entries.push((
+                name.to_string(),
+                JsonValue::object(vec![
+                    ("judgement", JsonValue::from(j)),
+                    ("output", JsonValue::object(vec![("str", JsonValue::object(vec![("string", JsonValue::from(""))]))])),
+                ]),
+            ));
+        }
+        let check_ok_json = JsonValue::object(vec![
+            ("version", JsonValue::from("0.1.0")),
+            ("sandboxed", JsonValue::Bool(true)),
+            ("judgement", JsonValue::from("accepted")),
+            (
+                "report",
+                JsonValue::object(vec![
+                    ("resolve_dependencies", JsonValue::object(vec![("judgement", JsonValue::from("skipped"))])),
+                    ("build_report", JsonValue::object(vec![("judgement", JsonValue::from("skipped"))])),
+                    ("check_axioms", JsonValue::object(vec![("judgement", JsonValue::from("success"))])),
+                    ("kernel_reports", JsonValue::Object(kr_entries)),
+                ]),
+            ),
+        ])
+        .to_compact_string();
+        let v_ok = parse_check_report(&check_ok_json, vec!["CommonLemmas.shared_bound".into()]).unwrap();
+        assert!(v_ok.accepted);
+        assert_eq!(v_ok.kernels_ok, 6);
+
+        let check_bad_ax = check_ok_json.replace("\"check_axioms\":{\"judgement\":\"success\"}", "\"check_axioms\":{\"judgement\":\"failure\"}");
+        let v_bad = parse_check_report(&check_bad_ax, vec![]).unwrap();
+        assert!(!v_bad.accepted);
+        assert_eq!(v_bad.failure_stage.as_deref(), Some("check_axioms"));
+    }
+
+    #[test]
+    fn m8_keyed_env_markers_and_strict_report_config_validation() {
+        // 1. Keyed env marker parsing ignores arbitrary warning prelude/postlude lines.
+        let noisy_stdout = "\
+warning: some unrelated lake message
+WRELA_ENV_LEAN=/opt/lean/bin/lean
+WRELA_ENV_LEANEXPORT=/opt/lean/bin/leanexport
+WRELA_ENV_SYSROOT=/opt/lean
+WRELA_ENV_LEAN_PATH=/repo/.lake/build/lib/lean
+WRELA_ENV_LD_LIBRARY_PATH=
+trailing noise
+";
+        let env = parse_trusted_lean_env_markers(noisy_stdout).expect("keyed markers must parse");
+        assert_eq!(env.lean_bin, PathBuf::from("/opt/lean/bin/lean"));
+        assert_eq!(env.leanexport_bin, Some(PathBuf::from("/opt/lean/bin/leanexport")));
+        assert_eq!(env.lean_sysroot, Some(PathBuf::from("/opt/lean")));
+        assert_eq!(env.lean_path, "/repo/.lake/build/lib/lean");
+        // Appending sol_ws puts sol_ws AFTER trusted LEAN_PATH!
+        assert_eq!(
+            env.lean_path_with_appended(Path::new("/tmp/sol_ws")),
+            "/repo/.lake/build/lib/lean:/tmp/sol_ws"
+        );
+
+        // 2. Missing or null `report.config` MUST fail closed with MalformedReport!
+        let missing_cfg = r#"{
+            "sandboxed": true,
+            "judgement": "accepted",
+            "report": {
+                "compare_statements": {"judgement": "success"},
+                "check_axioms": {"judgement": "success"},
+                "kernel_reports": {
+                    "Lean default": {"judgement": "success"},
+                    "Lean paranoid": {"judgement": "success"},
+                    "lean4lean": {"judgement": "success"},
+                    "nanoda": {"judgement": "success"},
+                    "con-leche": {"judgement": "success"},
+                    "con-ron": {"judgement": "success"}
+                }
+            }
+        }"#;
+        assert!(matches!(
+            parse_comparator_report(missing_cfg),
+            Err(ComparatorError::MalformedReport(_))
+        ));
+
+        let null_cfg = missing_cfg.replace("\"compare_statements\":", "\"config\": null, \"compare_statements\":");
+        assert!(matches!(
+            parse_comparator_report(&null_cfg),
+            Err(ComparatorError::MalformedReport(_))
+        ));
+
+        // 3. Mismatched challenge_module or solution_module rejected!
+        let raw_valid = six_kernel_report_json(
+            "accepted",
+            true,
+            ALL_SIX_OK,
+            &[
+                ("compare_statements", "success", ""),
+                ("check_axioms", "success", ""),
+            ],
+        );
+        let wrong_ch = raw_valid.replace("\"challenge_module\":\"Challenge\"", "\"challenge_module\":\"Evil\"");
+        let v_ch = parse_comparator_report(&wrong_ch).unwrap();
+        assert!(!v_ch.accepted);
+        assert_eq!(v_ch.failure_stage.as_deref(), Some("config"));
+
+        let wrong_sol = raw_valid.replace("\"solution_module\":\"Solution\"", "\"solution_module\":\"Evil\"");
+        let v_sol = parse_comparator_report(&wrong_sol).unwrap();
+        assert!(!v_sol.accepted);
+        assert_eq!(v_sol.failure_stage.as_deref(), Some("config"));
+
+        // 4. Non-empty `external_kernels` or `external_kernels?` rejected!
+        for ext_key in ["external_kernels", "external_kernels?"] {
+            let with_ext = raw_valid.replace(
+                "\"permitted_axioms\":",
+                &format!("\"{ext_key}\":{{\"fake\":[\"/bin/true\"]}},\"permitted_axioms\":"),
+            );
+            let v_ext = parse_comparator_report(&with_ext).unwrap();
+            assert!(!v_ext.accepted, "{ext_key} with non-empty map MUST be rejected");
+            assert_eq!(v_ext.failure_stage.as_deref(), Some("config"));
+        }
+
+        // Empty or null `external_kernels` IS accepted!
+        let with_null_ext = raw_valid.replace(
+            "\"permitted_axioms\":",
+            "\"external_kernels\":null,\"permitted_axioms\":",
+        );
+        assert!(parse_comparator_report(&with_null_ext).unwrap().accepted);
+
+        let with_empty_ext = raw_valid.replace(
+            "\"permitted_axioms\":",
+            "\"external_kernels\":{},\"permitted_axioms\":",
+        );
+        assert!(parse_comparator_report(&with_empty_ext).unwrap().accepted);
+    }
+
+    #[test]
+    fn h2_h3_rejects_missing_or_skipped_mandatory_stages_duplicate_keys_and_mismatched_config() {
+        // 1. Missing compare_statements rejected even with 6/6 kernels & judgement=accepted!
+        let missing_cmp = six_kernel_report_json(
+            "accepted",
+            true,
+            ALL_SIX_OK,
+            &[("check_axioms", "success", "")],
+        );
+        let v_mc = parse_comparator_report(&missing_cmp).unwrap();
+        assert!(!v_mc.accepted);
+        assert_eq!(v_mc.failure_stage.as_deref(), Some("compare_statements"));
+
+        // 2. Skipped check_axioms rejected even with 6/6 kernels & judgement=accepted!
+        let skipped_ax = six_kernel_report_json(
+            "accepted",
+            true,
+            ALL_SIX_OK,
+            &[
+                ("compare_statements", "success", ""),
+                ("check_axioms", "skipped", ""),
+            ],
+        );
+        let v_sa = parse_comparator_report(&skipped_ax).unwrap();
+        assert!(!v_sa.accepted);
+        assert_eq!(v_sa.failure_stage.as_deref(), Some("check_axioms"));
+
+        // 3. Mismatched config (e.g. sorryAx added to permitted_axioms) rejected!
+        let raw_valid = six_kernel_report_json(
+            "accepted",
+            true,
+            ALL_SIX_OK,
+            &[
+                ("compare_statements", "success", ""),
+                ("check_axioms", "success", ""),
+            ],
+        );
+        let tampered_cfg = raw_valid.replace(
+            "\"Classical.choice\"",
+            "\"Classical.choice\",\"sorryAx\"",
+        );
+        let v_cfg = parse_comparator_report(&tampered_cfg).unwrap();
+        assert!(!v_cfg.accepted);
+        assert_eq!(v_cfg.failure_stage.as_deref(), Some("config"));
+
+        // 4. Mismatched expected theorem names via parse_comparator_report_for rejected!
+        let v_wrong_thms =
+            parse_comparator_report_for(&raw_valid, CHECKER_DEF_NAMES, CHECKER_THEOREM_NAMES)
+                .unwrap();
+        assert!(!v_wrong_thms.accepted);
+        assert_eq!(v_wrong_thms.failure_stage.as_deref(), Some("config"));
+
+        // 5. Duplicate kernel key in raw JSON rejected by strict parser!
+        let dup_kernel_json = r#"{
+            "sandboxed": true,
+            "judgement": "accepted",
+            "report": {
+                "config": {
+                    "challenge_module": "Challenge",
+                    "solution_module": "Solution",
+                    "definition_names": ["candidateWords", "candidateCostBound"],
+                    "theorem_names": ["candidate_words_exact", "candidate_cost_exact", "candidate_total_correct", "candidate_budget_ok", "spec_non_vacuous"],
+                    "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"]
+                },
+                "compare_statements": {"judgement": "success"},
+                "check_axioms": {"judgement": "success"},
+                "kernel_reports": {
+                    "Lean default": {"judgement": "success"},
+                    "Lean default": {"judgement": "success"},
+                    "Lean paranoid": {"judgement": "success"},
+                    "lean4lean": {"judgement": "success"},
+                    "nanoda": {"judgement": "success"},
+                    "con-leche": {"judgement": "success"}
+                }
+            }
+        }"#;
+        assert!(matches!(
+            parse_comparator_report(dup_kernel_json),
+            Err(ComparatorError::MalformedReport(_))
+        ));
+    }
+
+    #[test]
+    fn h3_h4_h5_live_sandboxed_lean_compile_inspect_export_and_anti_shadowing() {
+        // Resolve the Lean 4.37.1 sysroot directly via `lean --print-prefix` (NO `lake` invoked!).
+        let Some(lean_on_path) = find_exe_on_path("lean") else {
+            return;
+        };
+        let prefix_out = Command::new(&lean_on_path)
+            .arg("--print-prefix")
+            .output()
+            .expect("lean --print-prefix");
+        if !prefix_out.status.success() {
+            return;
+        }
+        let sysroot = PathBuf::from(String::from_utf8_lossy(&prefix_out.stdout).trim());
+        let lean_bin = sysroot.join("bin").join("lean");
+        let leanexport_bin = sysroot.join("bin").join("leanexport");
+        if !lean_bin.is_file() || !leanexport_bin.is_file() {
+            return;
+        }
+        let trusted_env = TrustedLeanEnv {
+            lean_bin,
+            leanexport_bin: Some(leanexport_bin),
+            lean_path: sysroot.join("lib").join("lean").display().to_string(),
+            lean_sysroot: Some(sysroot),
+            ld_library_path: None,
+        };
+
+        // 1. Valid stdlib with `def` + `theorem` compiles, inspects, exports, and passes axiom check!
+        let good_ws = TempWorkspace::create("live_good_lib").unwrap();
+        let good_lean = good_ws.path().join("GoodLib.lean");
+        fs::write(
+            &good_lean,
+            "namespace GoodLib\ndef helper (x : Nat) : Nat := x + 1\ntheorem helper_pos (x : Nat) : 0 < helper x := Nat.succ_pos x\nend GoodLib\n",
+        )
+        .unwrap();
+        compile_lean_module_sandboxed(&trusted_env, good_ws.path(), "GoodLib", &good_lean)
+            .expect("GoodLib must compile inside hardened bwrap");
+        let good_consts = inspect_stdlib_module_sandboxed(&trusted_env, good_ws.path(), "GoodLib")
+            .expect("GoodLib inspection must succeed");
+        assert!(good_consts.contains(&"GoodLib.helper".to_string()));
+        assert!(good_consts.contains(&"GoodLib.helper_pos".to_string()));
+        let good_refs: Vec<&str> = good_consts.iter().map(String::as_str).collect();
+        let good_export =
+            export_lean_module_sandboxed(&trusted_env, good_ws.path(), "GoodLib", &good_refs)
+                .expect("GoodLib export must succeed in read-only bwrap");
+        verify_export_axioms_permitted(&good_export).expect("GoodLib must use only permitted axioms");
+
+        // 2. Semantic dependency check on compiled Solution using vs NOT using GoodLib!
+        let sol_used = good_ws.path().join("SolUsed.lean");
+        fs::write(
+            &sol_used,
+            "import GoodLib\ntheorem goal : 0 < GoodLib.helper 5 := GoodLib.helper_pos 5\n",
+        )
+        .unwrap();
+        compile_lean_module_sandboxed(&trusted_env, good_ws.path(), "SolUsed", &sol_used).unwrap();
+        let exp_used =
+            export_lean_module_sandboxed(&trusted_env, good_ws.path(), "SolUsed", &["goal"])
+                .unwrap();
+        assert!(export_references_any_const(&exp_used, &good_consts));
+
+        let sol_unused = good_ws.path().join("SolUnused.lean");
+        fs::write(
+            &sol_unused,
+            "import GoodLib\nopen GoodLib\ntheorem goal : True := trivial\n",
+        )
+        .unwrap();
+        compile_lean_module_sandboxed(&trusted_env, good_ws.path(), "SolUnused", &sol_unused)
+            .unwrap();
+        let exp_unused =
+            export_lean_module_sandboxed(&trusted_env, good_ws.path(), "SolUnused", &["goal"])
+                .unwrap();
+        assert!(
+            !export_references_any_const(&exp_unused, &good_consts),
+            "unused `import`/`open` must NOT pass semantic export constant check"
+        );
+
+        // 3. Anti-shadowing: corrupt `Init.olean` placed inside `sol_ws` cannot shadow trusted Init!
+        fs::write(good_ws.path().join("Init.olean"), b"not a valid olean").unwrap();
+        let sol_shadow = good_ws.path().join("SolShadow.lean");
+        fs::write(&sol_shadow, "theorem still_ok : 1 + 1 = 2 := rfl\n").unwrap();
+        compile_lean_module_sandboxed(&trusted_env, good_ws.path(), "SolShadow", &sol_shadow)
+            .expect("trusted sysroot/lib/lean MUST precede sol_ws on LEAN_PATH");
+
+        // 4. Custom `axiom` and `opaque` in stdlib are rejected by `inspect_stdlib_module_sandboxed`!
+        let ax_ws = TempWorkspace::create("live_bad_ax").unwrap();
+        let ax_lean = ax_ws.path().join("BadAx.lean");
+        fs::write(&ax_lean, "axiom evil : False\ntheorem ok : True := trivial\n").unwrap();
+        compile_lean_module_sandboxed(&trusted_env, ax_ws.path(), "BadAx", &ax_lean).unwrap();
+        let ax_err = inspect_stdlib_module_sandboxed(&trusted_env, ax_ws.path(), "BadAx")
+            .expect_err("custom axiom in stdlib MUST be rejected");
+        assert!(ax_err.to_string().contains("forbidden custom axiom"), "got: {ax_err}");
+
+        let op_ws = TempWorkspace::create("live_bad_op").unwrap();
+        let op_lean = op_ws.path().join("BadOp.lean");
+        fs::write(&op_lean, "opaque sneaky : Nat := 0\ntheorem ok : True := trivial\n").unwrap();
+        compile_lean_module_sandboxed(&trusted_env, op_ws.path(), "BadOp", &op_lean).unwrap();
+        let op_err = inspect_stdlib_module_sandboxed(&trusted_env, op_ws.path(), "BadOp")
+            .expect_err("opaque in stdlib MUST be rejected");
+        assert!(op_err.to_string().contains("forbidden opaque"), "got: {op_err}");
+
+        // 5. Private unused `sorry` AND `native_decide` in stdlib are caught by export axiom check!
+        let sorry_ws = TempWorkspace::create("live_bad_sorry").unwrap();
+        let sorry_lean = sorry_ws.path().join("BadSorry.lean");
+        fs::write(
+            &sorry_lean,
+            "private theorem hidden_lie : False := sorry\ntheorem ok : True := trivial\n",
+        )
+        .unwrap();
+        compile_lean_module_sandboxed(&trusted_env, sorry_ws.path(), "BadSorry", &sorry_lean)
+            .unwrap();
+        let sorry_consts =
+            inspect_stdlib_module_sandboxed(&trusted_env, sorry_ws.path(), "BadSorry").unwrap();
+        let sorry_refs: Vec<&str> = sorry_consts.iter().map(String::as_str).collect();
+        let sorry_export =
+            export_lean_module_sandboxed(&trusted_env, sorry_ws.path(), "BadSorry", &sorry_refs)
+                .unwrap();
+        let sorry_err = verify_export_axioms_permitted(&sorry_export)
+            .expect_err("private unused sorry in stdlib MUST be rejected");
+        assert!(sorry_err.to_string().contains("sorryAx"), "got: {sorry_err}");
+
+        let nat_ws = TempWorkspace::create("live_bad_native").unwrap();
+        let nat_lean = nat_ws.path().join("BadNative.lean");
+        fs::write(&nat_lean, "theorem sneaky : 1 + 1 = 2 := by native_decide\n").unwrap();
+        compile_lean_module_sandboxed(&trusted_env, nat_ws.path(), "BadNative", &nat_lean).unwrap();
+        // Layer 1: Lean 4.37.1 `native_decide` emits an internal custom axiom caught by inspector!
+        let nat_inspect_err = inspect_stdlib_module_sandboxed(&trusted_env, nat_ws.path(), "BadNative")
+            .expect_err("native_decide in stdlib MUST be rejected by inspector");
+        assert!(
+            nat_inspect_err.to_string().contains("forbidden custom axiom"),
+            "got: {nat_inspect_err}"
+        );
+        // Layer 2 (defense-in-depth): even exporting `sneaky` directly fails NDJSON axiom check!
+        let nat_export =
+            export_lean_module_sandboxed(&trusted_env, nat_ws.path(), "BadNative", &["sneaky"])
+                .unwrap();
+        let nat_err = verify_export_axioms_permitted(&nat_export)
+            .expect_err("native_decide in stdlib MUST also be rejected by export axiom check");
+        assert!(
+            nat_err.to_string().contains("forbidden axiom"),
+            "got: {nat_err}"
+        );
     }
 }

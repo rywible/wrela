@@ -690,6 +690,7 @@ fn check_budgets(
         validate_linear_expr(&b.expr, env)?;
         all.push(b.expr.clone());
     }
+    let mut seen_deploy = false;
     for d in deploys {
         if d.name.node != spec_name {
             return Err(SpecError::UnboundIdent {
@@ -697,6 +698,13 @@ fn check_budgets(
                 name: d.name.node.clone(),
             });
         }
+        if seen_deploy {
+            return Err(SpecError::Parse {
+                span: d.span,
+                message: format!("duplicate 'deploy' block for '{spec_name}'"),
+            });
+        }
+        seen_deploy = true;
         if d.budgets.len() > 1 {
             return Err(SpecError::Parse {
                 span: d.budgets[1].span,
@@ -1113,9 +1121,14 @@ fn eval_trivial_truth(expr: &Expr, env: &Env) -> TrivialTruth {
             TrivialTruth::AlwaysFalse => TrivialTruth::AlwaysTrue,
             TrivialTruth::Unknown => TrivialTruth::Unknown,
         },
-        Expr::Exists { body, .. } => {
-            if eval_trivial_truth(&body.node, env) == TrivialTruth::AlwaysFalse {
+        Expr::Exists { lo, hi, body, .. } => {
+            let body_truth = eval_trivial_truth(&body.node, env);
+            if body_truth == TrivialTruth::AlwaysFalse {
                 TrivialTruth::AlwaysFalse
+            } else if body_truth == TrivialTruth::AlwaysTrue
+                && range_known_non_empty(&lo.node, &hi.node, env)
+            {
+                TrivialTruth::AlwaysTrue
             } else {
                 TrivialTruth::Unknown
             }
@@ -1156,12 +1169,15 @@ fn eval_trivial_truth(expr: &Expr, env: &Env) -> TrivialTruth {
                 if l == TrivialTruth::AlwaysFalse && r == TrivialTruth::AlwaysFalse {
                     return TrivialTruth::AlwaysFalse;
                 }
-                if is_direct_contradiction(&lhs.node, &rhs.node) {
+                if is_direct_tautology_disjunction(&lhs.node, &rhs.node) {
                     return TrivialTruth::AlwaysTrue;
                 }
                 TrivialTruth::Unknown
             }
             BinOp::Implies => {
+                if expr_eq_structural(&lhs.node, &rhs.node) {
+                    return TrivialTruth::AlwaysTrue;
+                }
                 let l = eval_trivial_truth(&lhs.node, env);
                 let r = eval_trivial_truth(&rhs.node, env);
                 if l == TrivialTruth::AlwaysFalse || r == TrivialTruth::AlwaysTrue {
@@ -1173,6 +1189,9 @@ fn eval_trivial_truth(expr: &Expr, env: &Env) -> TrivialTruth {
                 }
             }
             BinOp::Iff => {
+                if expr_eq_structural(&lhs.node, &rhs.node) {
+                    return TrivialTruth::AlwaysTrue;
+                }
                 let l = eval_trivial_truth(&lhs.node, env);
                 let r = eval_trivial_truth(&rhs.node, env);
                 match (l, r) {
@@ -1219,6 +1238,21 @@ fn eval_trivial_truth(expr: &Expr, env: &Env) -> TrivialTruth {
                     match cmp {
                         CmpOp::Gt => return TrivialTruth::AlwaysFalse,
                         CmpOp::Le => return TrivialTruth::AlwaysTrue,
+                        _ => {}
+                    }
+                }
+                // Unsigned U64 upper-bound tautologies/contradictions against u64::MAX
+                if let Some(u64::MAX) = eval_const_u64(&rhs.node, env) {
+                    match cmp {
+                        CmpOp::Gt => return TrivialTruth::AlwaysFalse,
+                        CmpOp::Le => return TrivialTruth::AlwaysTrue,
+                        _ => {}
+                    }
+                }
+                if let Some(u64::MAX) = eval_const_u64(&lhs.node, env) {
+                    match cmp {
+                        CmpOp::Lt => return TrivialTruth::AlwaysFalse,
+                        CmpOp::Ge => return TrivialTruth::AlwaysTrue,
                         _ => {}
                     }
                 }
@@ -1305,6 +1339,57 @@ const fn cmp_contradicts(a: CmpOp, b: CmpOp) -> bool {
             | (CmpOp::Le, CmpOp::Gt)
             | (CmpOp::Gt, CmpOp::Eq | CmpOp::Le | CmpOp::Lt)
             | (CmpOp::Ge, CmpOp::Lt)
+    )
+}
+
+fn is_direct_tautology_disjunction(a: &Expr, b: &Expr) -> bool {
+    if let Expr::Not(inner) = a
+        && expr_eq_structural(&inner.node, b)
+    {
+        return true;
+    }
+    if let Expr::Not(inner) = b
+        && expr_eq_structural(a, &inner.node)
+    {
+        return true;
+    }
+    if let (
+        Expr::Binary {
+            op: op1,
+            lhs: l1,
+            rhs: r1,
+        },
+        Expr::Binary {
+            op: op2,
+            lhs: l2,
+            rhs: r2,
+        },
+    ) = (a, b)
+        && let (Some(c1), Some(c2)) = (CmpOp::from_binop(*op1), CmpOp::from_binop(*op2))
+    {
+        let same_dir = expr_eq_structural(&l1.node, &l2.node)
+            && expr_eq_structural(&r1.node, &r2.node);
+        let rev_dir = expr_eq_structural(&l1.node, &r2.node)
+            && expr_eq_structural(&r1.node, &l2.node);
+        if same_dir && cmp_exhaustive(c1, c2) {
+            return true;
+        }
+        if rev_dir && cmp_exhaustive(c1, c2.flip()) {
+            return true;
+        }
+    }
+    false
+}
+
+const fn cmp_exhaustive(a: CmpOp, b: CmpOp) -> bool {
+    matches!(
+        (a, b),
+        (CmpOp::Eq, CmpOp::Ne)
+            | (CmpOp::Ne, CmpOp::Eq | CmpOp::Le | CmpOp::Ge)
+            | (CmpOp::Lt, CmpOp::Ge)
+            | (CmpOp::Le, CmpOp::Gt | CmpOp::Ge | CmpOp::Ne)
+            | (CmpOp::Gt, CmpOp::Le)
+            | (CmpOp::Ge, CmpOp::Lt | CmpOp::Le | CmpOp::Ne)
     )
 }
 
@@ -1674,13 +1759,26 @@ fn match_arr_elem_cmp(expr: &Expr, arr: &str, idx1: &str, idx2: &str) -> Option<
     )
 }
 
-fn is_var_plus_one(expr: &Expr, name: &str) -> bool {
+fn set_once<T: PartialEq>(slot: &mut Option<T>, val: T) -> bool {
+    match slot {
+        Some(prev) => *prev == val,
+        None => {
+            *slot = Some(val);
+            true
+        }
+    }
+}
+
+fn is_add_of(expr: &Expr, a_fn: impl Fn(&Expr) -> bool, b_fn: impl Fn(&Expr) -> bool) -> bool {
     matches!(
         expr,
         Expr::Binary { op: BinOp::Add, lhs, rhs }
-            if (is_var(&lhs.node, name) && matches!(rhs.node, Expr::Int(1)))
-                || (is_var(&rhs.node, name) && matches!(lhs.node, Expr::Int(1)))
+            if (a_fn(&lhs.node) && b_fn(&rhs.node)) || (b_fn(&lhs.node) && a_fn(&rhs.node))
     )
+}
+
+fn is_var_plus_one(expr: &Expr, name: &str) -> bool {
+    is_add_of(expr, |e| is_var(e, name), |e| matches!(e, Expr::Int(1)))
 }
 
 fn match_sum_mod64(conjuncts: &[&Spanned<Expr>], arr: &str, out: &str) -> bool {
@@ -1706,6 +1804,7 @@ fn match_argmin_or_argmax(
     let mut has_bound = false;
     let mut direction: Option<bool> = None; // Some(true) = argmin, Some(false) = argmax
     let mut inferred_tie: Option<TiePolicy> = None;
+    let mut tie_strict_cmps: Vec<CmpOp> = Vec::new();
 
     for c in conjuncts {
         // out < len(arr)
@@ -1719,17 +1818,15 @@ fn match_argmin_or_argmax(
             if is_zero(&lo.node) && is_len(&hi.node, arr) {
                 match match_arr_elem_cmp(&body.node, arr, out, j) {
                     Some(CmpOp::Le) => {
-                        if direction == Some(false) {
+                        if !set_once(&mut direction, true) {
                             return None;
                         }
-                        direction = Some(true);
                         continue;
                     }
                     Some(CmpOp::Ge) => {
-                        if direction == Some(true) {
+                        if !set_once(&mut direction, false) {
                             return None;
                         }
-                        direction = Some(false);
                         continue;
                     }
                     _ => {}
@@ -1745,11 +1842,15 @@ fn match_argmin_or_argmax(
                     && match_arr_elem_cmp(&lhs.node, arr, out, j) == Some(CmpOp::Eq) {
                         match is_var_cmp(&rhs.node, |e| is_var(e, out), |e| is_var(e, j)) {
                             Some(CmpOp::Le) => {
-                                inferred_tie = Some(TiePolicy::Smallest);
+                                if !set_once(&mut inferred_tie, TiePolicy::Smallest) {
+                                    return None;
+                                }
                                 continue;
                             }
                             Some(CmpOp::Ge) => {
-                                inferred_tie = Some(TiePolicy::Largest);
+                                if !set_once(&mut inferred_tie, TiePolicy::Largest) {
+                                    return None;
+                                }
                                 continue;
                             }
                             _ => {}
@@ -1757,23 +1858,29 @@ fn match_argmin_or_argmax(
                     }
             }
             // forall j in 0..out: xs[out] < xs[j] (argmin smallest) / xs[out] > xs[j] (argmax smallest) / xs[j] != xs[out]
-            if is_zero(&lo.node) && is_var(&hi.node, out)
-                && matches!(
-                    match_arr_elem_cmp(&body.node, arr, out, j),
-                    Some(CmpOp::Lt | CmpOp::Gt | CmpOp::Ne)
-                ) {
-                    inferred_tie = Some(TiePolicy::Smallest);
-                    continue;
+            if is_zero(&lo.node)
+                && is_var(&hi.node, out)
+                && let Some(op @ (CmpOp::Lt | CmpOp::Gt | CmpOp::Ne)) =
+                    match_arr_elem_cmp(&body.node, arr, out, j)
+            {
+                if !set_once(&mut inferred_tie, TiePolicy::Smallest) {
+                    return None;
                 }
+                tie_strict_cmps.push(op);
+                continue;
+            }
             // forall j in out + 1..len(arr): xs[out] < xs[j] / xs[out] > xs[j] / xs[j] != xs[out]
-            if is_var_plus_one(&lo.node, out) && is_len(&hi.node, arr)
-                && matches!(
-                    match_arr_elem_cmp(&body.node, arr, out, j),
-                    Some(CmpOp::Lt | CmpOp::Gt | CmpOp::Ne)
-                ) {
-                    inferred_tie = Some(TiePolicy::Largest);
-                    continue;
+            if is_var_plus_one(&lo.node, out)
+                && is_len(&hi.node, arr)
+                && let Some(op @ (CmpOp::Lt | CmpOp::Gt | CmpOp::Ne)) =
+                    match_arr_elem_cmp(&body.node, arr, out, j)
+            {
+                if !set_once(&mut inferred_tie, TiePolicy::Largest) {
+                    return None;
                 }
+                tie_strict_cmps.push(op);
+                continue;
+            }
         }
         // Unrecognized ensure clause -> do not misclassify!
         return None;
@@ -1783,6 +1890,16 @@ fn match_argmin_or_argmax(
         return None;
     }
     let is_min = direction?;
+    for op in tie_strict_cmps {
+        let valid = if is_min {
+            matches!(op, CmpOp::Lt | CmpOp::Ne)
+        } else {
+            matches!(op, CmpOp::Gt | CmpOp::Ne)
+        };
+        if !valid {
+            return None;
+        }
+    }
     let tie = match (explicit_tie, inferred_tie) {
         (Some(e), Some(i)) if e != i => return None,
         (Some(e), _) => e,
@@ -1995,11 +2112,15 @@ fn match_first_index_hit_branch(expr: &Spanned<Expr>, arr: &str, scalar: &str, o
             continue;
         }
         if let Some(op) = match_arr_cmp_scalar(&p.node, arr, out, scalar) {
-            hit_op = Some(op);
+            if !set_once(&mut hit_op, op) {
+                return None;
+            }
             continue;
         }
         if let Some(op) = match_forall_not_over_range(&p.node, arr, scalar, |e| is_var(e, out)) {
-            prefix_op = Some(op);
+            if !set_once(&mut prefix_op, op) {
+                return None;
+            }
             continue;
         }
         return None;
@@ -2023,7 +2144,9 @@ fn match_first_index_miss_branch(expr: &Spanned<Expr>, arr: &str, scalar: &str, 
             continue;
         }
         if let Some(op) = match_forall_not_over_range(&p.node, arr, scalar, |e| is_len(e, arr)) {
-            miss_op = Some(op);
+            if !set_once(&mut miss_op, op) {
+                return None;
+            }
             continue;
         }
         return None;
@@ -2043,7 +2166,7 @@ fn match_first_index(
 ) -> Option<CmpOp> {
     // Form A: disjunction `(hit) || (miss)` with optional `out <= len(arr)`
     {
-        let mut disj_op = None;
+        let mut disj_op: Option<CmpOp> = None;
         let mut all_ok = true;
         for c in conjuncts {
             if is_var_cmp(&c.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Le) {
@@ -2059,18 +2182,26 @@ fn match_first_index(
                     match_first_index_hit_branch(lhs, arr, scalar, out),
                     match_first_index_miss_branch(rhs, arr, scalar, out),
                 )
-                    && op1 == op2 {
-                        disj_op = Some(op1);
-                        continue;
+                    && op1 == op2
+                {
+                    if !set_once(&mut disj_op, op1) {
+                        all_ok = false;
+                        break;
                     }
+                    continue;
+                }
                 if let (Some(op1), Some(op2)) = (
                     match_first_index_miss_branch(lhs, arr, scalar, out),
                     match_first_index_hit_branch(rhs, arr, scalar, out),
                 )
-                    && op1 == op2 {
-                        disj_op = Some(op1);
-                        continue;
+                    && op1 == op2
+                {
+                    if !set_once(&mut disj_op, op1) {
+                        all_ok = false;
+                        break;
                     }
+                    continue;
+                }
             }
             all_ok = false;
             break;
@@ -2082,23 +2213,29 @@ fn match_first_index(
     }
 
     // Form B: factored clauses
-    // - bound: out <= len(arr) (optional if implied)
+    // - explicit bound: `out <= len(arr)` (required unless bidirectional `<->` covers BOTH `out < len(arr)` and `out == len(arr)`)
     // - hit/miss link: (out < len(arr)) <-> exists j in 0..len(arr): pred(j)
     //   OR (out == len(arr)) <-> forall j in 0..len(arr): !pred(j)
     //   OR (exists j in 0..len(arr): pred(j)) -> out < len(arr)
     // - hit property: (out < len(arr)) -> pred(out)  OR  out == len(arr) || pred(out)
     // - minimality: forall j in 0..out: !pred(j)
+    let mut has_le_bound = false;
+    let mut has_lt_iff = false;
+    let mut has_eq_iff = false;
     let mut exists_op: Option<CmpOp> = None;
     let mut hit_prop_op: Option<CmpOp> = None;
     let mut prefix_op: Option<CmpOp> = None;
 
     for c in conjuncts {
         if is_var_cmp(&c.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Le) {
+            has_le_bound = true;
             continue;
         }
         // Minimality: forall j in 0..out: !pred(j)
         if let Some(op) = match_forall_not_over_range(&c.node, arr, scalar, |e| is_var(e, out)) {
-            prefix_op = Some(op);
+            if !set_once(&mut prefix_op, op) {
+                return None;
+            }
             continue;
         }
         // Minimality variant: forall j in 0..len(arr): (j < out -> !pred(j))
@@ -2114,7 +2251,9 @@ fn match_first_index(
                         && let Some(op) =
                             match_arr_cmp_scalar(&rhs.node, arr, &var.node, scalar).map(CmpOp::negate)
                         {
-                            prefix_op = Some(op);
+                            if !set_once(&mut prefix_op, op) {
+                                return None;
+                            }
                             continue;
                         }
         // Hit/miss equivalence via <-> or ==
@@ -2126,26 +2265,38 @@ fn match_first_index(
         {
             if is_var_cmp(&lhs.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Lt)
                 && let Some(op) = match_exists_over_full_array(&rhs.node, arr, scalar) {
-                    exists_op = Some(op);
+                    if !set_once(&mut exists_op, op) {
+                        return None;
+                    }
+                    has_lt_iff = true;
                     continue;
                 }
             if is_var_cmp(&rhs.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Lt)
                 && let Some(op) = match_exists_over_full_array(&lhs.node, arr, scalar) {
-                    exists_op = Some(op);
+                    if !set_once(&mut exists_op, op) {
+                        return None;
+                    }
+                    has_lt_iff = true;
                     continue;
                 }
             if is_var_cmp(&lhs.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Eq)
                 && let Some(op) =
                     match_forall_not_over_range(&rhs.node, arr, scalar, |e| is_len(e, arr))
                 {
-                    exists_op = Some(op);
+                    if !set_once(&mut exists_op, op) {
+                        return None;
+                    }
+                    has_eq_iff = true;
                     continue;
                 }
             if is_var_cmp(&rhs.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Eq)
                 && let Some(op) =
                     match_forall_not_over_range(&lhs.node, arr, scalar, |e| is_len(e, arr))
                 {
-                    exists_op = Some(op);
+                    if !set_once(&mut exists_op, op) {
+                        return None;
+                    }
+                    has_eq_iff = true;
                     continue;
                 }
         }
@@ -2158,19 +2309,25 @@ fn match_first_index(
         {
             if is_var_cmp(&lhs.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Lt)
                 && let Some(op) = match_arr_cmp_scalar(&rhs.node, arr, out, scalar) {
-                    hit_prop_op = Some(op);
+                    if !set_once(&mut hit_prop_op, op) {
+                        return None;
+                    }
                     continue;
                 }
             if is_var_cmp(&rhs.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Lt)
                 && let Some(op) = match_exists_over_full_array(&lhs.node, arr, scalar) {
-                    exists_op = Some(op);
+                    if !set_once(&mut exists_op, op) {
+                        return None;
+                    }
                     continue;
                 }
             if is_var_cmp(&lhs.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Eq)
                 && let Some(op) =
                     match_forall_not_over_range(&rhs.node, arr, scalar, |e| is_len(e, arr))
                 {
-                    exists_op = Some(op);
+                    if !set_once(&mut exists_op, op) {
+                        return None;
+                    }
                     continue;
                 }
         }
@@ -2189,19 +2346,24 @@ fn match_first_index(
                 || matches!(&rhs.node, Expr::Not(i) if is_var_cmp(&i.node, |e| is_var(e, out), |e| is_len(e, arr)) == Some(CmpOp::Lt));
             if lhs_is_miss
                 && let Some(op) = match_arr_cmp_scalar(&rhs.node, arr, out, scalar) {
-                    hit_prop_op = Some(op);
+                    if !set_once(&mut hit_prop_op, op) {
+                        return None;
+                    }
                     continue;
                 }
             if rhs_is_miss
                 && let Some(op) = match_arr_cmp_scalar(&lhs.node, arr, out, scalar) {
-                    hit_prop_op = Some(op);
+                    if !set_once(&mut hit_prop_op, op) {
+                        return None;
+                    }
                     continue;
                 }
         }
         return None;
     }
 
-    if exists_op.is_some() && exists_op == hit_prop_op && hit_prop_op == prefix_op {
+    let bound_covered = has_le_bound || (has_lt_iff && has_eq_iff);
+    if bound_covered && exists_op.is_some() && exists_op == hit_prop_op && hit_prop_op == prefix_op {
         exists_op
     } else {
         None
@@ -2217,28 +2379,32 @@ fn lower_machine_spec(
     if states.len() != 1 {
         return Ok(None);
     }
-    let (state_name, _durability, state_ty, _init) = &states[0];
+    let (state_name, durability, state_ty, init) = &states[0];
 
     // 1. Seats machine pattern: 1 Bitset<W> state + 2 handlers (reserve, release)
     if let Type::Bitset { width } = *state_ty
-        && let Some(cap) = match_seats_machine(spec, state_name, width, params)? {
-            return Ok(Some(LoweredSpec::Machine {
-                name: spec.name.node.clone(),
-                task: MachineTask::Seats { cap },
-                budget,
-            }));
-        }
+        && let Some(cap) =
+            match_seats_machine(spec, state_name, *durability, *init, width, params)?
+    {
+        return Ok(Some(LoweredSpec::Machine {
+            name: spec.name.node.clone(),
+            task: MachineTask::Seats { cap },
+            budget,
+        }));
+    }
 
     // 2. Ledger machine pattern: 1 fixed-length Array<U64>[N] state + 1 3-arg transfer handler
     if let Type::ArrayU64 { min_len, max_len } = *state_ty
         && min_len == max_len
-            && let Some(accounts) = match_ledger_machine(spec, state_name, min_len, params)? {
-                return Ok(Some(LoweredSpec::Machine {
-                    name: spec.name.node.clone(),
-                    task: MachineTask::Ledger { accounts },
-                    budget,
-                }));
-            }
+        && let Some(accounts) =
+            match_ledger_machine(spec, state_name, *durability, *init, min_len, params)?
+    {
+        return Ok(Some(LoweredSpec::Machine {
+            name: spec.name.node.clone(),
+            task: MachineTask::Ledger { accounts },
+            budget,
+        }));
+    }
 
     Ok(None)
 }
@@ -2277,9 +2443,19 @@ fn is_not_bit_call(expr: &Expr, state: &str, idx_var: &str) -> bool {
 fn match_seats_machine(
     spec: &MachineSpec,
     state_name: &str,
+    durability: Durability,
+    init: Option<&Spanned<Expr>>,
     bitset_width: u64,
     params: &HashMap<String, u64>,
 ) -> Result<Option<u64>, SpecError> {
+    if durability != Durability::Durable {
+        return Ok(None);
+    }
+    if let Some(init_expr) = init
+        && !matches!(init_expr.node, Expr::Int(0))
+    {
+        return Ok(None);
+    }
     if spec.handlers.len() != 2 {
         return Ok(None);
     }
@@ -2289,54 +2465,110 @@ fn match_seats_machine(
 
     for h in &spec.handlers {
         if h.params.is_empty() && matches!(h.ok_type.node, TypeExpr::U64) {
-            // Check reserve pattern: pick s in 0..cap where !bit(state, s); next state = set_bit(state, s); reply ok(s)
+            if reserve_cap.is_some() {
+                return Ok(None);
+            }
+            // Reserve pattern:
+            //   optional single `require exists s in 0..cap: !bit(state, s)`
+            //   EXACTLY ONE `pick s in 0..cap where !bit(state, s) tie smallest`
+            //   EXACTLY ONE `next state = set_bit(state, s)`
+            //   EXACTLY ONE `reply ok(s)`
+            let mut reqs: Vec<&Spanned<Expr>> = Vec::new();
             let mut picked: Option<(String, u64, Span)> = None;
             let mut has_set = false;
             let mut has_reply = false;
             for stmt in &h.body {
                 match stmt {
+                    HandlerStmt::Require(e) => flatten_and(e, &mut reqs),
                     HandlerStmt::Pick {
                         var,
                         lo,
                         hi,
                         pred,
+                        tie,
                         span,
-                        ..
                     } => {
-                        if is_zero(&lo.node) && is_not_bit_call(&pred.node, state_name, &var.node)
-                            && let Some(cap) = eval_const_from_params(&hi.node, params, None) {
-                                picked = Some((var.node.clone(), cap, *span));
-                            }
+                        if picked.is_some() {
+                            return Ok(None);
+                        }
+                        if *tie != Some(PickTiePolicy::Smallest) {
+                            return Ok(None);
+                        }
+                        if !is_zero(&lo.node) || !is_not_bit_call(&pred.node, state_name, &var.node)
+                        {
+                            return Ok(None);
+                        }
+                        let Some(cap) = eval_const_from_params(&hi.node, params, None) else {
+                            return Ok(None);
+                        };
+                        picked = Some((var.node.clone(), cap, *span));
                     }
                     HandlerStmt::Next { target, value, .. } => {
-                        if let (Some((pick_var, _, _)), LValue::Var(lhs)) = (&picked, target)
-                            && lhs.node == state_name
-                                && let Expr::SetBit { target: bt, index } = &value.node
-                                    && is_var(&bt.node, state_name) && is_var(&index.node, pick_var)
-                                    {
-                                        has_set = true;
-                                    }
+                        if has_set {
+                            return Ok(None);
+                        }
+                        let (Some((pick_var, _, _)), LValue::Var(lhs)) = (&picked, target) else {
+                            return Ok(None);
+                        };
+                        if lhs.node != state_name {
+                            return Ok(None);
+                        }
+                        let Expr::SetBit { target: bt, index } = &value.node else {
+                            return Ok(None);
+                        };
+                        if !is_var(&bt.node, state_name) || !is_var(&index.node, pick_var) {
+                            return Ok(None);
+                        }
+                        has_set = true;
                     }
                     HandlerStmt::Reply {
                         kind: ReplyKind::Ok(expr),
                         ..
                     } => {
-                        if let Some((pick_var, _, _)) = &picked
-                            && is_var(&expr.node, pick_var) {
-                                has_reply = true;
-                            }
+                        if has_reply {
+                            return Ok(None);
+                        }
+                        let Some((pick_var, _, _)) = &picked else {
+                            return Ok(None);
+                        };
+                        if !is_var(&expr.node, pick_var) {
+                            return Ok(None);
+                        }
+                        has_reply = true;
                     }
-                    HandlerStmt::Label(_) | HandlerStmt::Require(_) => {}
                     HandlerStmt::Reply {
                         kind: ReplyKind::Reject,
                         ..
-                    } => {}
+                    } => return Ok(None),
+                    HandlerStmt::Label(_) => {}
                 }
             }
-            if let (Some((_, cap, span)), true, true) = (picked, has_set, has_reply) {
-                reserve_cap = Some((cap, span));
+            let (Some((_, cap, span)), true, true) = (picked, has_set, has_reply) else {
+                return Ok(None);
+            };
+            // Allow zero requires, or at most the single exact `exists x in 0..cap: !bit(state, x)`.
+            if reqs.len() > 1 {
+                return Ok(None);
             }
-        } else if h.params.len() == 1 && matches!(h.ok_type.node, TypeExpr::Unit) {
+            if let Some(req) = reqs.first() {
+                let Expr::Exists { var, lo, hi, body } = &req.node else {
+                    return Ok(None);
+                };
+                if !is_zero(&lo.node)
+                    || eval_const_from_params(&hi.node, params, None) != Some(cap)
+                    || !is_not_bit_call(&body.node, state_name, &var.node)
+                {
+                    return Ok(None);
+                }
+            }
+            reserve_cap = Some((cap, span));
+        } else if h.params.len() == 1
+            && matches!(h.params[0].ty.node, TypeExpr::U64)
+            && matches!(h.ok_type.node, TypeExpr::Unit)
+        {
+            if release_cap.is_some() {
+                return Ok(None);
+            }
             let seat_param = &h.params[0].name.node;
             let mut reqs = Vec::new();
             let mut has_clear = false;
@@ -2344,23 +2576,36 @@ fn match_seats_machine(
             for stmt in &h.body {
                 match stmt {
                     HandlerStmt::Require(e) => flatten_and(e, &mut reqs),
+                    HandlerStmt::Pick { .. } => return Ok(None),
                     HandlerStmt::Next { target, value, .. } => {
-                        if let LValue::Var(lhs) = target
-                            && lhs.node == state_name
-                                && let Expr::ClearBit { target: bt, index } = &value.node
-                                    && is_var(&bt.node, state_name)
-                                        && is_var(&index.node, seat_param)
-                                    {
-                                        has_clear = true;
-                                    }
+                        if has_clear {
+                            return Ok(None);
+                        }
+                        let LValue::Var(lhs) = target else {
+                            return Ok(None);
+                        };
+                        if lhs.node != state_name {
+                            return Ok(None);
+                        }
+                        let Expr::ClearBit { target: bt, index } = &value.node else {
+                            return Ok(None);
+                        };
+                        if !is_var(&bt.node, state_name) || !is_var(&index.node, seat_param) {
+                            return Ok(None);
+                        }
+                        has_clear = true;
                     }
                     HandlerStmt::Reply {
                         kind: ReplyKind::Ok(expr),
                         ..
                     } if matches!(expr.node, Expr::Unit) => {
+                        if has_reply {
+                            return Ok(None);
+                        }
                         has_reply = true;
                     }
-                    _ => {}
+                    HandlerStmt::Reply { .. } => return Ok(None),
+                    HandlerStmt::Label(_) => {}
                 }
             }
             let mut bound_cap: Option<(u64, Span)> = None;
@@ -2376,184 +2621,295 @@ fn match_seats_machine(
                 {
                     has_bit_req = true;
                 } else if let Expr::Binary { op, lhs, rhs } = &r.node
-                    && let Some(cmp) = CmpOp::from_binop(*op) {
-                        if is_var(&lhs.node, seat_param) && cmp == CmpOp::Lt {
-                            if let Some(c) = eval_const_from_params(&rhs.node, params, None) {
-                                bound_cap = Some((c, r.span));
-                            }
-                        } else if is_var(&rhs.node, seat_param) && cmp == CmpOp::Gt
-                            && let Some(c) = eval_const_from_params(&lhs.node, params, None) {
-                                bound_cap = Some((c, r.span));
-                            }
+                    && let Some(cmp) = CmpOp::from_binop(*op)
+                {
+                    let matched_c = if is_var(&lhs.node, seat_param) && cmp == CmpOp::Lt {
+                        eval_const_from_params(&rhs.node, params, None)
+                    } else if is_var(&rhs.node, seat_param) && cmp == CmpOp::Gt {
+                        eval_const_from_params(&lhs.node, params, None)
+                    } else {
+                        None
+                    };
+                    let Some(c) = matched_c else {
+                        return Ok(None);
+                    };
+                    if let Some((prev_c, _)) = bound_cap
+                        && prev_c != c
+                    {
+                        return Ok(None);
                     }
+                    bound_cap = Some((c, r.span));
+                } else {
+                    return Ok(None);
+                }
             }
-            if let (Some((cap, span)), true, true, true) =
+            let (Some((cap, span)), true, true, true) =
                 (bound_cap, has_bit_req, has_clear, has_reply)
-            {
-                release_cap = Some((cap, span));
-            }
+            else {
+                return Ok(None);
+            };
+            release_cap = Some((cap, span));
+        } else {
+            return Ok(None);
         }
     }
 
-    if let (Some((rcap, rspan)), Some((lcap, _))) = (reserve_cap, release_cap) {
-        if rcap != lcap {
-            return Err(SpecError::InvalidDomain {
-                span: rspan,
-                message: format!(
-                    "seats handlers disagree on capacity ({rcap} vs {lcap})"
-                ),
-            });
+    let (Some((rcap, rspan)), Some((lcap, _))) = (reserve_cap, release_cap) else {
+        return Ok(None);
+    };
+
+    // Invariants must be empty OR contain ONLY `popcount(state) <= cap` (or `<= width` when `cap == width`).
+    let mut inv_conjuncts = Vec::new();
+    for inv in &spec.invariants {
+        flatten_and(inv, &mut inv_conjuncts);
+    }
+    for inv in inv_conjuncts {
+        let is_popcount_state = |e: &Expr| {
+            matches!(e, Expr::Popcount(inner) if is_var(&inner.node, state_name))
+        };
+        let is_cap_const = |e: &Expr| {
+            eval_const_from_params(e, params, None)
+                .is_some_and(|v| v == rcap || (rcap == bitset_width && v == bitset_width))
+        };
+        if is_var_cmp(&inv.node, is_popcount_state, is_cap_const) != Some(CmpOp::Le) {
+            return Ok(None);
         }
-        if rcap == 0 || rcap > MAX_SEATS_CAP || rcap > bitset_width {
-            return Err(SpecError::InvalidDomain {
-                span: rspan,
-                message: format!(
-                    "seats capacity ({rcap}) must satisfy 1 <= cap <= min({MAX_SEATS_CAP}, bitset width {bitset_width})"
-                ),
-            });
-        }
-        return Ok(Some(rcap));
     }
 
-    Ok(None)
+    if rcap != lcap {
+        return Err(SpecError::InvalidDomain {
+            span: rspan,
+            message: format!("seats handlers disagree on capacity ({rcap} vs {lcap})"),
+        });
+    }
+    if rcap == 0 || rcap > MAX_SEATS_CAP || rcap > bitset_width {
+        return Err(SpecError::InvalidDomain {
+            span: rspan,
+            message: format!(
+                "seats capacity ({rcap}) must satisfy 1 <= cap <= min({MAX_SEATS_CAP}, bitset width {bitset_width})"
+            ),
+        });
+    }
+    Ok(Some(rcap))
 }
 
 fn match_ledger_machine(
     spec: &MachineSpec,
     state_name: &str,
+    durability: Durability,
+    init: Option<&Spanned<Expr>>,
     array_len: u64,
     params: &HashMap<String, u64>,
 ) -> Result<Option<u64>, SpecError> {
+    if durability != Durability::Durable || init.is_some() {
+        return Ok(None);
+    }
+    // Invariants must be empty OR contain ONLY trivial conservation `sum(bal) == sum(bal)`.
+    let mut inv_conjuncts = Vec::new();
+    for inv in &spec.invariants {
+        flatten_and(inv, &mut inv_conjuncts);
+    }
+    for inv in inv_conjuncts {
+        let is_trivial_sum_eq = matches!(
+            &inv.node,
+            Expr::Binary { op: BinOp::Eq, lhs, rhs }
+                if matches!(&lhs.node, Expr::Sum(a) if a.node == state_name)
+                    && matches!(&rhs.node, Expr::Sum(b) if b.node == state_name)
+        );
+        if !is_trivial_sum_eq {
+            return Ok(None);
+        }
+    }
+
     if spec.handlers.len() != 1 {
         return Ok(None);
     }
     let h = &spec.handlers[0];
-    if h.params.len() != 3 || !matches!(h.ok_type.node, TypeExpr::Unit) {
+    if h.params.len() != 3
+        || !h
+            .params
+            .iter()
+            .all(|p| matches!(p.ty.node, TypeExpr::U64))
+        || !matches!(h.ok_type.node, TypeExpr::Unit)
+    {
         return Ok(None);
     }
 
-    let p0 = h.params[0].name.node.as_str();
-    let p1 = h.params[1].name.node.as_str();
-    let p2 = h.params[2].name.node.as_str();
+    // Exact ABI parameter order: (from_v, to_v, amt_v) all distinct.
+    let from_v = h.params[0].name.node.as_str();
+    let to_v = h.params[1].name.node.as_str();
+    let amt_v = h.params[2].name.node.as_str();
+    if from_v == to_v || from_v == amt_v || to_v == amt_v {
+        return Ok(None);
+    }
 
-    // Identify (from, to, amount) structurally from the `next` statements:
-    // `next bal[from] = bal[from] - amount`
-    // `next bal[to]   = bal[to]   + amount`
-    let mut from_var: Option<String> = None;
-    let mut to_var: Option<String> = None;
-    let mut amount_from: Option<String> = None;
-    let mut amount_to: Option<String> = None;
+    // Require EXACTLY 2 `next` statements (debit `bal[from] = bal[from] - amt`,
+    // credit `bal[to] = bal[to] + amt`), ZERO extra/duplicate `next`, ZERO `pick`,
+    // and EXACTLY 1 `reply ok(())`.
+    let mut has_debit = false;
+    let mut has_credit = false;
     let mut reqs = Vec::new();
     let mut has_ok_unit = false;
 
     for stmt in &h.body {
         match stmt {
             HandlerStmt::Require(e) => flatten_and(e, &mut reqs),
+            HandlerStmt::Pick { .. } => return Ok(None),
             HandlerStmt::Next { target, value, .. } => {
-                if let LValue::Index { array, index, .. } = target
-                    && array.node == state_name
-                        && let Expr::Var(idx_name) = &index.node
-                            && let Expr::Binary { op, lhs, rhs } = &value.node {
-                                match op {
-                                    BinOp::Sub => {
-                                        if is_arr_idx(&lhs.node, state_name, idx_name)
-                                            && let Expr::Var(amt) = &rhs.node {
-                                                from_var = Some(idx_name.clone());
-                                                amount_from = Some(amt.clone());
-                                            }
-                                    }
-                                    BinOp::Add => {
-                                        if is_arr_idx(&lhs.node, state_name, idx_name) {
-                                            if let Expr::Var(amt) = &rhs.node {
-                                                to_var = Some(idx_name.clone());
-                                                amount_to = Some(amt.clone());
-                                            }
-                                        } else if is_arr_idx(&rhs.node, state_name, idx_name)
-                                            && let Expr::Var(amt) = &lhs.node {
-                                                to_var = Some(idx_name.clone());
-                                                amount_to = Some(amt.clone());
-                                            }
-                                    }
-                                    _ => {}
-                                }
-                            }
+                let LValue::Index { array, index, .. } = target else {
+                    return Ok(None);
+                };
+                if array.node != state_name {
+                    return Ok(None);
+                }
+                let is_debit = is_var(&index.node, from_v)
+                    && matches!(
+                        &value.node,
+                        Expr::Binary { op: BinOp::Sub, lhs, rhs }
+                            if is_arr_idx(&lhs.node, state_name, from_v)
+                                && is_var(&rhs.node, amt_v)
+                    );
+                let is_credit = is_var(&index.node, to_v)
+                    && is_add_of(
+                        &value.node,
+                        |e| is_arr_idx(e, state_name, to_v),
+                        |e| is_var(e, amt_v),
+                    );
+                if is_debit {
+                    if has_debit {
+                        return Ok(None);
+                    }
+                    has_debit = true;
+                } else if is_credit {
+                    if has_credit {
+                        return Ok(None);
+                    }
+                    has_credit = true;
+                } else {
+                    return Ok(None);
+                }
             }
             HandlerStmt::Reply {
                 kind: ReplyKind::Ok(expr),
                 ..
             } if matches!(expr.node, Expr::Unit) => {
+                if has_ok_unit {
+                    return Ok(None);
+                }
                 has_ok_unit = true;
             }
-            _ => {}
+            HandlerStmt::Reply { .. } => return Ok(None),
+            HandlerStmt::Label(_) => {}
         }
     }
 
-    let (Some(from_v), Some(to_v), Some(amt1), Some(amt2)) =
-        (from_var, to_var, amount_from, amount_to)
-    else {
-        return Ok(None);
-    };
-    if !has_ok_unit || amt1 != amt2 || from_v == to_v {
-        return Ok(None);
-    }
-    let amt_v = amt1;
-    // All three handler parameters must be accounted for as (from, to, amount)
-    let param_set = [p0, p1, p2];
-    if !param_set.contains(&from_v.as_str())
-        || !param_set.contains(&to_v.as_str())
-        || !param_set.contains(&amt_v.as_str())
-    {
+    if !has_debit || !has_credit || !has_ok_unit {
         return Ok(None);
     }
 
-    // Verify required guards: from < N, to < N, amount <= bal[from]
+    // Verify `require` clauses match EXACTLY the 5 guards (with ZERO extra/unrecognized guards):
+    // 1. `from < accounts`
+    // 2. `to < accounts`
+    // 3. `from != to` (or `to != from`)
+    // 4. `amt <= bal[from]` (or `bal[from] >= amt`)
+    // 5. no-overflow: `bal[to] + amt >= bal[to]` (or `amt + bal[to] >= bal[to]` or
+    //    `bal[to] <= bal[to] + amt` or `bal[to] + amt >= amt`)
     let mut from_bound: Option<(u64, Span)> = None;
     let mut to_bound: Option<(u64, Span)> = None;
+    let mut has_distinct_check = false;
     let mut has_balance_check = false;
+    let mut has_overflow_check = false;
+
+    let is_credit_sum = |e: &Expr| {
+        is_add_of(
+            e,
+            |x| is_arr_idx(x, state_name, to_v),
+            |x| is_var(x, amt_v),
+        )
+    };
 
     for r in reqs {
+        // Guard 3: `from != to` / `to != from` / `!(from == to)`
+        let is_distinct = is_var_cmp(&r.node, |e| is_var(e, from_v), |e| is_var(e, to_v))
+            == Some(CmpOp::Ne)
+            || matches!(
+                &r.node,
+                Expr::Not(inner)
+                    if is_var_cmp(&inner.node, |e| is_var(e, from_v), |e| is_var(e, to_v))
+                        == Some(CmpOp::Eq)
+            );
+        if is_distinct {
+            has_distinct_check = true;
+            continue;
+        }
+
+        // Guard 4: `amt <= bal[from]` or `bal[from] >= amt`
+        if is_var_cmp(
+            &r.node,
+            |e| is_var(e, amt_v),
+            |e| is_arr_idx(e, state_name, from_v),
+        ) == Some(CmpOp::Le)
+        {
+            has_balance_check = true;
+            continue;
+        }
+
+        // Guard 5: no-overflow guard
+        if is_var_cmp(&r.node, is_credit_sum, |e| is_arr_idx(e, state_name, to_v))
+            == Some(CmpOp::Ge)
+            || is_var_cmp(&r.node, is_credit_sum, |e| is_var(e, amt_v)) == Some(CmpOp::Ge)
+        {
+            has_overflow_check = true;
+            continue;
+        }
+
+        // Guards 1 & 2: `from < N` or `to < N`
         if let Expr::Binary { op, lhs, rhs } = &r.node
-            && let Some(cmp) = CmpOp::from_binop(*op) {
-                // from < N
-                if is_var(&lhs.node, &from_v) && cmp == CmpOp::Lt {
-                    if let Some(n) =
-                        eval_const_from_params(&rhs.node, params, Some((state_name, array_len)))
-                    {
-                        from_bound = Some((n, r.span));
-                    }
-                } else if is_var(&rhs.node, &from_v) && cmp == CmpOp::Gt
-                    && let Some(n) =
-                        eval_const_from_params(&lhs.node, params, Some((state_name, array_len)))
-                    {
-                        from_bound = Some((n, r.span));
-                    }
-                // to < N
-                if is_var(&lhs.node, &to_v) && cmp == CmpOp::Lt {
-                    if let Some(n) =
-                        eval_const_from_params(&rhs.node, params, Some((state_name, array_len)))
-                    {
-                        to_bound = Some((n, r.span));
-                    }
-                } else if is_var(&rhs.node, &to_v) && cmp == CmpOp::Gt
-                    && let Some(n) =
-                        eval_const_from_params(&lhs.node, params, Some((state_name, array_len)))
-                    {
-                        to_bound = Some((n, r.span));
-                    }
-                // amount <= bal[from] or bal[from] >= amount
-                if (is_var(&lhs.node, &amt_v)
-                    && is_arr_idx(&rhs.node, state_name, &from_v)
-                    && cmp == CmpOp::Le)
-                    || (is_arr_idx(&lhs.node, state_name, &from_v)
-                        && is_var(&rhs.node, &amt_v)
-                        && cmp == CmpOp::Ge)
+            && let Some(cmp) = CmpOp::from_binop(*op)
+        {
+            if let Some(n) = if is_var(&lhs.node, from_v) && cmp == CmpOp::Lt {
+                eval_const_from_params(&rhs.node, params, Some((state_name, array_len)))
+            } else if is_var(&rhs.node, from_v) && cmp == CmpOp::Gt {
+                eval_const_from_params(&lhs.node, params, Some((state_name, array_len)))
+            } else {
+                None
+            } {
+                if let Some((prev, _)) = from_bound
+                    && prev != n
                 {
-                    has_balance_check = true;
+                    return Ok(None);
                 }
+                from_bound = Some((n, r.span));
+                continue;
             }
+            if let Some(n) = if is_var(&lhs.node, to_v) && cmp == CmpOp::Lt {
+                eval_const_from_params(&rhs.node, params, Some((state_name, array_len)))
+            } else if is_var(&rhs.node, to_v) && cmp == CmpOp::Gt {
+                eval_const_from_params(&lhs.node, params, Some((state_name, array_len)))
+            } else {
+                None
+            } {
+                if let Some((prev, _)) = to_bound
+                    && prev != n
+                {
+                    return Ok(None);
+                }
+                to_bound = Some((n, r.span));
+                continue;
+            }
+        }
+
+        // Unrecognized extra `require` guard -> do not lower!
+        return Ok(None);
     }
 
-    let (Some((fb, fspan)), Some((tb, _)), true) = (from_bound, to_bound, has_balance_check) else {
+    let (Some((fb, fspan)), Some((tb, _)), true, true, true) = (
+        from_bound,
+        to_bound,
+        has_distinct_check,
+        has_balance_check,
+        has_overflow_check,
+    ) else {
         return Ok(None);
     };
     if fb != tb || fb != array_len {

@@ -523,8 +523,106 @@ impl fmt::Display for PolicyError {
 
 impl std::error::Error for PolicyError {}
 
+fn is_lean_ident_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_' || ch == '\''
+}
+
+/// If `s` starts with a Lean 4 character literal (`'a'`, `'\"'`, `'\\'`, `'\''`, `'\x41'`, `'\u0041'`),
+/// returns its exact byte length.
+fn match_lean_char_literal(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.first() != Some(&b'\'') {
+        return None;
+    }
+    let rest = &s[1..];
+    let first = rest.chars().next()?;
+    if first == '\\' {
+        let after_bs = &rest[1..];
+        let esc = after_bs.chars().next()?;
+        match esc {
+            'x' => {
+                let hex = after_bs.get(1..3)?;
+                if hex.bytes().all(|b| b.is_ascii_hexdigit())
+                    && after_bs.as_bytes().get(3) == Some(&b'\'')
+                {
+                    return Some(1 + 1 + 1 + 2 + 1);
+                }
+                None
+            }
+            'u' => {
+                let hex = after_bs.get(1..5)?;
+                if hex.bytes().all(|b| b.is_ascii_hexdigit())
+                    && after_bs.as_bytes().get(5) == Some(&b'\'')
+                {
+                    return Some(1 + 1 + 1 + 4 + 1);
+                }
+                None
+            }
+            '\n' | '\r' => None,
+            c => {
+                let close_idx = 1 + 1 + c.len_utf8();
+                if bytes.get(close_idx) == Some(&b'\'') {
+                    Some(close_idx + 1)
+                } else {
+                    None
+                }
+            }
+        }
+    } else if first == '\'' || first == '\n' || first == '\r' {
+        None
+    } else {
+        let close_idx = 1 + first.len_utf8();
+        if bytes.get(close_idx) == Some(&b'\'') {
+            Some(close_idx + 1)
+        } else {
+            None
+        }
+    }
+}
+
+/// If `s` starts with a Lean 4 raw string literal (`r#*"..."#*`, where `\` does NOT escape `"`),
+/// returns its exact byte length.
+fn match_lean_raw_string(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.first() != Some(&b'r') {
+        return None;
+    }
+    let mut hashes = 0usize;
+    while bytes.get(1 + hashes) == Some(&b'#') {
+        hashes += 1;
+    }
+    if bytes.get(1 + hashes) != Some(&b'"') {
+        return None;
+    }
+    let mut i = 1 + hashes + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'"'
+            && i + 1 + hashes <= bytes.len()
+            && bytes[i + 1..i + 1 + hashes].iter().all(|&b| b == b'#')
+        {
+            return Some(i + 1 + hashes);
+        }
+        i += 1;
+    }
+    Some(bytes.len())
+}
+
+/// If `s` starts with a Lean 4 French guillemet identifier (`«...»`), returns its exact byte length.
+/// Inside `«...»`, quotes and comment markers do NOT start strings or comments.
+fn match_lean_guillemet_ident(s: &str) -> Option<usize> {
+    if !s.starts_with('«') {
+        return None;
+    }
+    let open_len = '«'.len_utf8();
+    match s[open_len..].find('»') {
+        Some(rel) => Some(open_len + rel + '»'.len_utf8()),
+        None => Some(s.len()),
+    }
+}
+
 /// Strips Lean 4 line comments (`-- ...`) and nested block comments (`/- ... -/`),
-/// preserving string literals verbatim.
+/// preserving string literals, raw string literals (`r#*"..."#*`), French guillemet
+/// identifiers (`«...»`), and character literals (`'\"'`, `'\\'`, `'\''`, `'"'`) verbatim.
 pub fn strip_lean_comments(lean_src: &str) -> String {
     let bytes = lean_src.as_bytes();
     let len = bytes.len();
@@ -532,6 +630,7 @@ pub fn strip_lean_comments(lean_src: &str) -> String {
     let mut i = 0usize;
     let mut block_depth = 0usize;
     let mut in_string = false;
+    let mut prev_is_ident = false;
 
     while i < len {
         if in_string {
@@ -547,6 +646,7 @@ pub fn strip_lean_comments(lean_src: &str) -> String {
             out.push(ch);
             if ch == '"' {
                 in_string = false;
+                prev_is_ident = false;
             }
             i += ch.len_utf8();
             continue;
@@ -561,6 +661,7 @@ pub fn strip_lean_comments(lean_src: &str) -> String {
                 i += 2;
                 if block_depth == 0 {
                     out.push(' ');
+                    prev_is_ident = false;
                 }
             } else {
                 let ch = lean_src[i..].chars().next().unwrap();
@@ -575,6 +676,7 @@ pub fn strip_lean_comments(lean_src: &str) -> String {
                 i += 1;
             }
             out.push('\n');
+            prev_is_ident = false;
             continue;
         }
 
@@ -584,11 +686,102 @@ pub fn strip_lean_comments(lean_src: &str) -> String {
             continue;
         }
 
+        if let Some(glen) = match_lean_guillemet_ident(&lean_src[i..]) {
+            out.push_str(&lean_src[i..i + glen]);
+            prev_is_ident = true;
+            i += glen;
+            continue;
+        }
+
+        if !prev_is_ident
+            && let Some(rlen) = match_lean_raw_string(&lean_src[i..])
+        {
+            out.push_str(&lean_src[i..i + rlen]);
+            prev_is_ident = false;
+            i += rlen;
+            continue;
+        }
+
+        if bytes[i] == b'\''
+            && !prev_is_ident
+            && let Some(clen) = match_lean_char_literal(&lean_src[i..])
+        {
+            out.push_str(&lean_src[i..i + clen]);
+            prev_is_ident = false;
+            i += clen;
+            continue;
+        }
+
         let ch = lean_src[i..].chars().next().unwrap();
         if ch == '"' {
             in_string = true;
+            prev_is_ident = false;
+        } else {
+            prev_is_ident = is_lean_ident_char(ch);
         }
         out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+/// Strips Lean comments AND replaces string/raw-string/char literal contents with empty
+/// placeholders (`""` / `''`), while preserving French guillemet identifiers (`«...»`),
+/// so literal contents can never spoof `import`, `open`, or library token checks.
+fn strip_lean_comments_and_literals(lean_src: &str) -> String {
+    let stripped = strip_lean_comments(lean_src);
+    let bytes = stripped.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+    let mut prev_is_ident = false;
+
+    while i < len {
+        if let Some(glen) = match_lean_guillemet_ident(&stripped[i..]) {
+            out.push_str(&stripped[i..i + glen]);
+            prev_is_ident = true;
+            i += glen;
+            continue;
+        }
+        if !prev_is_ident
+            && let Some(rlen) = match_lean_raw_string(&stripped[i..])
+        {
+            out.push_str(" \"\" ");
+            i += rlen;
+            prev_is_ident = false;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            out.push_str(" \"\" ");
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    let ch = stripped[i + 1..].chars().next().unwrap_or(' ');
+                    i += 1 + ch.len_utf8();
+                    continue;
+                }
+                let ch = stripped[i..].chars().next().unwrap();
+                i += ch.len_utf8();
+                if ch == '"' {
+                    break;
+                }
+            }
+            prev_is_ident = false;
+            continue;
+        }
+        if bytes[i] == b'\''
+            && !prev_is_ident
+            && let Some(clen) = match_lean_char_literal(&stripped[i..])
+        {
+            out.push_str(" '' ");
+            i += clen;
+            prev_is_ident = false;
+            continue;
+        }
+        let ch = stripped[i..].chars().next().unwrap();
+        out.push(ch);
+        prev_is_ident = is_lean_ident_char(ch);
         i += ch.len_utf8();
     }
 
@@ -600,14 +793,19 @@ pub fn strip_lean_comments(lean_src: &str) -> String {
 /// Comment padding and indentation inflation add zero units, preventing trivial MDL gaming.
 pub fn normalized_proof_size(lean_src: &str) -> usize {
     let stripped = strip_lean_comments(lean_src);
-    let mut normalized = String::with_capacity(stripped.len());
+    let bytes = stripped.as_bytes();
+    let len = bytes.len();
+    let mut normalized = String::with_capacity(len);
     let mut prev_was_ws = false;
     let mut prev_was_word = false;
+    let mut prev_char_was_ident = false;
     let mut in_string = false;
     let mut escape = false;
+    let mut i = 0usize;
 
-    for ch in stripped.chars() {
+    while i < len {
         if in_string {
+            let ch = stripped[i..].chars().next().unwrap();
             normalized.push(ch);
             if escape {
                 escape = false;
@@ -616,12 +814,56 @@ pub fn normalized_proof_size(lean_src: &str) -> usize {
             } else if ch == '"' {
                 in_string = false;
                 prev_was_word = false;
+                prev_char_was_ident = false;
             }
+            i += ch.len_utf8();
             continue;
         }
 
+        if let Some(glen) = match_lean_guillemet_ident(&stripped[i..]) {
+            if prev_was_ws && prev_was_word {
+                normalized.push(' ');
+            }
+            normalized.push_str(&stripped[i..i + glen]);
+            prev_was_ws = false;
+            prev_was_word = true;
+            prev_char_was_ident = true;
+            i += glen;
+            continue;
+        }
+
+        if !prev_char_was_ident
+            && let Some(rlen) = match_lean_raw_string(&stripped[i..])
+        {
+            if prev_was_ws && prev_was_word {
+                normalized.push(' ');
+            }
+            normalized.push_str(&stripped[i..i + rlen]);
+            prev_was_ws = false;
+            prev_was_word = false;
+            prev_char_was_ident = false;
+            i += rlen;
+            continue;
+        }
+
+        if bytes[i] == b'\''
+            && !prev_char_was_ident
+            && let Some(clen) = match_lean_char_literal(&stripped[i..])
+        {
+            normalized.push_str(&stripped[i..i + clen]);
+            prev_was_ws = false;
+            prev_was_word = false;
+            prev_char_was_ident = false;
+            i += clen;
+            continue;
+        }
+
+        let ch = stripped[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+
         if ch.is_whitespace() {
             prev_was_ws = true;
+            prev_char_was_ident = false;
             continue;
         }
 
@@ -631,6 +873,9 @@ pub fn normalized_proof_size(lean_src: &str) -> usize {
         }
         if ch == '"' {
             in_string = true;
+            prev_char_was_ident = false;
+        } else {
+            prev_char_was_ident = is_lean_ident_char(ch);
         }
         normalized.push(ch);
         prev_was_ws = false;
@@ -640,21 +885,440 @@ pub fn normalized_proof_size(lean_src: &str) -> usize {
     normalized.len()
 }
 
-fn proof_uses_library(refactored_src: &str, lib_name: &str) -> bool {
-    let stripped = strip_lean_comments(refactored_src);
-    let import_match = stripped.lines().any(|line| {
-        let mut parts = line.split_whitespace();
-        match (parts.next(), parts.next()) {
-            (Some("import"), Some(target)) => target == lib_name || target.starts_with(&format!("{lib_name}.")),
-            (Some("open"), Some(target)) => target == lib_name || target.starts_with(&format!("{lib_name}.")),
-            _ => false,
+#[derive(Debug, Clone)]
+struct LeanToken {
+    text: String,
+    is_ident: bool,
+    line: usize,
+}
+
+fn tokenize_lean_code(code: &str) -> Vec<LeanToken> {
+    let bytes = code.as_bytes();
+    let len = bytes.len();
+    let mut tokens = Vec::new();
+    let mut i = 0usize;
+    let mut line = 1usize;
+
+    while i < len {
+        let ch = code[i..].chars().next().unwrap();
+        if ch.is_whitespace() {
+            if ch == '\n' {
+                line += 1;
+            }
+            i += ch.len_utf8();
+            continue;
         }
-    });
-    if import_match {
-        return true;
+
+        // Skip `@[...]` attribute blocks so modifiers/declarations immediately following are visible.
+        if ch == '@' && bytes.get(i + 1) == Some(&b'[') {
+            i += 2;
+            let mut depth = 1usize;
+            while i < len && depth > 0 {
+                let c = code[i..].chars().next().unwrap();
+                if c == '\n' {
+                    line += 1;
+                } else if c == '[' {
+                    depth += 1;
+                } else if c == ']' {
+                    depth -= 1;
+                }
+                i += c.len_utf8();
+            }
+            continue;
+        }
+
+        // Dotted or guillemet identifier (e.g. `Foo.bar`, `«a b».c`, `helper'`).
+        if ch == '«' || ch.is_alphabetic() || ch == '_' {
+            let start_line = line;
+            let mut ident = String::new();
+            loop {
+                if let Some(glen) = match_lean_guillemet_ident(&code[i..]) {
+                    for c in code[i..i + glen].chars() {
+                        if c == '\n' {
+                            line += 1;
+                        }
+                    }
+                    ident.push_str(&code[i..i + glen]);
+                    i += glen;
+                } else if i < len {
+                    let c = code[i..].chars().next().unwrap();
+                    if c.is_alphanumeric() || c == '_' || c == '\'' {
+                        ident.push(c);
+                        i += c.len_utf8();
+                        while i < len {
+                            let c2 = code[i..].chars().next().unwrap();
+                            if is_lean_ident_char(c2) {
+                                ident.push(c2);
+                                i += c2.len_utf8();
+                            } else {
+                                break;
+                            }
+                        }
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+
+                // Continue across `.` if followed by another identifier segment.
+                if i < len && bytes[i] == b'.' && i + 1 < len {
+                    let next_ch = code[i + 1..].chars().next().unwrap();
+                    if next_ch == '«' || next_ch.is_alphabetic() || next_ch == '_' {
+                        ident.push('.');
+                        i += 1;
+                        continue;
+                    }
+                }
+                break;
+            }
+            tokens.push(LeanToken {
+                text: ident,
+                is_ident: true,
+                line: start_line,
+            });
+            continue;
+        }
+
+        tokens.push(LeanToken {
+            text: ch.to_string(),
+            is_ident: false,
+            line,
+        });
+        i += ch.len_utf8();
     }
-    let qualified = format!("{lib_name}.");
-    stripped.contains(&qualified)
+
+    tokens
+}
+
+fn split_lean_name_segments(name: &str) -> Vec<&str> {
+    let bytes = name.as_bytes();
+    let len = bytes.len();
+    let mut segs = Vec::new();
+    let mut seg_start = 0usize;
+    let mut i = 0usize;
+    while i < len {
+        if let Some(glen) = match_lean_guillemet_ident(&name[i..]) {
+            i += glen;
+            continue;
+        }
+        if bytes[i] == b'.' {
+            if i > seg_start {
+                segs.push(&name[seg_start..i]);
+            }
+            i += 1;
+            seg_start = i;
+            continue;
+        }
+        let ch = name[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+    }
+    if seg_start < len {
+        segs.push(&name[seg_start..]);
+    }
+    segs
+}
+
+/// Extracts concrete public/protected declaration names from a Lean 4 library source file
+/// (ignoring comments, string/raw-string/char literals, and `private` declarations).
+///
+/// For each declaration, records its full namespace-qualified name as well as every dotted
+/// suffix (including the leaf identifier) so both qualified (`<Lib>.foo`) and `open <Lib>`
+/// unqualified (`foo`) references can be checked strictly against real declarations.
+pub fn extract_lean_declared_names(lib_src: &str) -> BTreeSet<String> {
+    const MODIFIERS: &[&str] = &[
+        "private",
+        "protected",
+        "noncomputable",
+        "partial",
+        "unsafe",
+        "scoped",
+        "local",
+        "meta",
+    ];
+    const DECL_KEYWORDS: &[&str] = &[
+        "theorem",
+        "lemma",
+        "def",
+        "abbrev",
+        "structure",
+        "inductive",
+        "class",
+        "instance",
+    ];
+
+    let code = strip_lean_comments_and_literals(lib_src);
+    let tokens = tokenize_lean_code(&code);
+    let mut declared = BTreeSet::new();
+    // Each entry is Some(ns_segment) for a `namespace` segment or None for a `section`.
+    let mut scopes: Vec<Option<String>> = Vec::new();
+
+    let mut i = 0usize;
+    let mut is_private = false;
+
+    while i < tokens.len() {
+        let tok = &tokens[i];
+        if !tok.is_ident {
+            is_private = false;
+            i += 1;
+            continue;
+        }
+        let word = tok.text.as_str();
+
+        if word == "namespace" {
+            is_private = false;
+            if let Some(next) = tokens.get(i + 1)
+                && next.is_ident
+                && next.line == tok.line
+            {
+                for seg in split_lean_name_segments(&next.text) {
+                    scopes.push(Some(seg.to_string()));
+                }
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+
+        if word == "section" {
+            is_private = false;
+            scopes.push(None);
+            if let Some(next) = tokens.get(i + 1)
+                && next.is_ident
+                && next.line == tok.line
+                && !DECL_KEYWORDS.contains(&next.text.as_str())
+                && !MODIFIERS.contains(&next.text.as_str())
+            {
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+
+        if word == "end" {
+            is_private = false;
+            if let Some(next) = tokens.get(i + 1)
+                && next.is_ident
+                && next.line == tok.line
+                && !DECL_KEYWORDS.contains(&next.text.as_str())
+                && !MODIFIERS.contains(&next.text.as_str())
+                && !matches!(next.text.as_str(), "namespace" | "section" | "end")
+            {
+                let count = split_lean_name_segments(&next.text).len().max(1);
+                for _ in 0..count {
+                    scopes.pop();
+                }
+                i += 2;
+                continue;
+            }
+            scopes.pop();
+            i += 1;
+            continue;
+        }
+
+        if MODIFIERS.contains(&word) {
+            if word == "private" {
+                is_private = true;
+            }
+            i += 1;
+            continue;
+        }
+
+        if DECL_KEYWORDS.contains(&word) {
+            let skip_private = is_private;
+            is_private = false;
+            if let Some(name_tok) = tokens.get(i + 1)
+                && name_tok.is_ident
+                && !DECL_KEYWORDS.contains(&name_tok.text.as_str())
+                && !MODIFIERS.contains(&name_tok.text.as_str())
+            {
+                if !skip_private {
+                    let mut full_segs: Vec<String> =
+                        scopes.iter().filter_map(|s| s.clone()).collect();
+                    for seg in split_lean_name_segments(&name_tok.text) {
+                        full_segs.push(seg.to_string());
+                    }
+                    // Record full qualified name and every dotted suffix (including leaf).
+                    for start in 0..full_segs.len() {
+                        declared.insert(full_segs[start..].join("."));
+                    }
+                }
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+
+        is_private = false;
+        i += 1;
+    }
+
+    declared
+}
+
+fn contains_qualified_lib_ref(
+    line: &str,
+    lib_name: &str,
+    declared_names: &BTreeSet<String>,
+) -> bool {
+    let prefix = format!("{lib_name}.");
+    for tok in tokenize_lean_code(line) {
+        if !tok.is_ident {
+            continue;
+        }
+        if let Some(rest) = tok.text.strip_prefix(&prefix)
+            && !rest.is_empty()
+        {
+            if declared_names.is_empty() {
+                return true;
+            }
+            if declared_names.contains(&tok.text) || declared_names.contains(rest) {
+                return true;
+            }
+            // Also allow nested member access on a declared structure/inductive (e.g. `Lib.Pair.mk`).
+            let segs = split_lean_name_segments(rest);
+            if segs.first().is_some_and(|first| declared_names.contains(*first)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn snippet_references_declared_name(snippet: &str, declared_names: &BTreeSet<String>) -> bool {
+    if declared_names.is_empty() {
+        return false;
+    }
+    for tok in tokenize_lean_code(snippet) {
+        if !tok.is_ident {
+            continue;
+        }
+        if declared_names.contains(&tok.text) {
+            return true;
+        }
+        let segs = split_lean_name_segments(&tok.text);
+        if segs.len() > 1
+            && segs.first().is_some_and(|first| declared_names.contains(*first))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn line_opens_lib<'a>(line: &'a str, lib_name: &str) -> (bool, Option<&'a str>) {
+    let trimmed = line.trim();
+    let Some(after_open) = trimmed
+        .strip_prefix("open")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+    else {
+        return (false, None);
+    };
+    let (header, inline_after_in) = match after_open.find(" in ") {
+        Some(idx) => (&after_open[..idx], Some(&after_open[idx + 4..])),
+        None => match after_open.strip_suffix(" in") {
+            Some(h) => (h, Some("")),
+            None => (after_open, None),
+        },
+    };
+    let prefix = format!("{lib_name}.");
+    let opens = header.split_whitespace().any(|tok| {
+        let clean = tok.trim_matches(|c: char| matches!(c, '(' | ')' | '{' | '}' | ','));
+        clean == lib_name || clean.starts_with(&prefix)
+    });
+    (opens, inline_after_in)
+}
+
+/// Checks that `refactored_src` BOTH actually imports `lib_name` (via an `import <Lib>` line
+/// outside comments/strings) AND contains a real code reference to a concrete declaration from
+/// `lib_src` — either qualified (`<Lib>.<decl>`) or after `open <Lib>` referencing a declared
+/// name from `extract_lean_declared_names(lib_src)` outside comments/strings/import/open lines.
+pub fn proof_uses_library(refactored_src: &str, lib_name: &str, lib_src: &str) -> bool {
+    let declared_names = extract_lean_declared_names(lib_src);
+    if declared_names.is_empty() {
+        return false;
+    }
+
+    let code = strip_lean_comments_and_literals(refactored_src);
+    let prefix = format!("{lib_name}.");
+
+    let has_import = code.lines().any(|line| {
+        let mut parts = line.split_whitespace();
+        matches!(
+            (parts.next(), parts.next(), parts.next()),
+            (Some("import"), Some(target), None)
+                if target == lib_name || target.starts_with(&prefix)
+        )
+    });
+    if !has_import {
+        return false;
+    }
+
+    let mut opened = false;
+    let mut in_body = false;
+
+    for line in code.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let first_tok = trimmed.split_whitespace().next().unwrap_or("");
+        if first_tok == "import" {
+            continue;
+        }
+        let (line_is_open, inline_rest) = line_opens_lib(trimmed, lib_name);
+        if line_is_open {
+            opened = true;
+            if let Some(rest) = inline_rest
+                && !rest.trim().is_empty()
+                && (contains_qualified_lib_ref(rest, lib_name, &declared_names)
+                    || snippet_references_declared_name(rest, &declared_names))
+            {
+                return true;
+            }
+            continue;
+        }
+        if first_tok == "open" {
+            continue;
+        }
+
+        // Qualified `<Lib>.<decl>` outside comments, strings, and import/open directives.
+        if contains_qualified_lib_ref(trimmed, lib_name, &declared_names) {
+            return true;
+        }
+
+        if opened {
+            let starts_decl = matches!(
+                first_tok,
+                "def"
+                    | "theorem"
+                    | "lemma"
+                    | "abbrev"
+                    | "example"
+                    | "instance"
+                    | "private"
+                    | "protected"
+                    | "noncomputable"
+            );
+            if starts_decl {
+                in_body = false;
+            }
+            if let Some(idx) = trimmed.find(":=") {
+                in_body = true;
+                let rhs = &trimmed[idx + 2..];
+                if snippet_references_declared_name(rhs, &declared_names) {
+                    return true;
+                }
+            } else if in_body && snippet_references_declared_name(trimmed, &declared_names) {
+                return true;
+            }
+        }
+    }
+
+    false
 }
 
 /// Evaluates the Wake-Sleep Minimum Description Length (MDL) compression gate for `wrela distill`.
@@ -693,7 +1357,7 @@ pub fn check_mdl_distill(
                 behavior_id: pair.behavior_id,
             });
         }
-        if !proof_uses_library(&pair.refactored_proof, lib_name) {
+        if !proof_uses_library(&pair.refactored_proof, lib_name, lib_src) {
             return Err(PolicyError::UnusedLibrary {
                 lib_name: lib_name.to_string(),
                 behavior_id: pair.behavior_id,
@@ -967,6 +1631,169 @@ theorem loop_inv_step (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) 
                 ]
             ),
             Err(PolicyError::NoMdlCompression { .. })
+        ));
+    }
+
+    #[test]
+    fn c1_strip_comments_handles_char_literals_and_proof_uses_library_blocks_spoofing() {
+        // Char literals `'\"'`, `'"'`, `'\\'`, `'\''` must NEVER open a string literal.
+        let src_with_chars = "\
+def q1 : Char := '\\\"' -- comment after escaped quote
+def q2 : Char := '\"'  -- comment after raw quote
+def bs : Char := '\\\\' /- block comment -/
+def sq : Char := '\\'' -- comment after escaped single quote
+theorem prime' (x' : Nat) : x' = x' := rfl -- comment after prime ident
+";
+        let stripped = strip_lean_comments(src_with_chars);
+        assert!(!stripped.contains("comment after"), "got:\n{stripped}");
+        assert!(!stripped.contains("block comment"), "got:\n{stripped}");
+        assert!(stripped.contains("'\\\"'"));
+        assert!(stripped.contains("'\"'"));
+        assert!(stripped.contains("'\\\\'"));
+        assert!(stripped.contains("'\\''"));
+        assert!(stripped.contains("theorem prime'"));
+
+        let shared_lib_src = "namespace SharedLib\ntheorem helper : Nat := 0\nend SharedLib\n";
+
+        // String literal `"Init."` or `"SharedLib.foo"` must NOT count as library usage!
+        assert!(!proof_uses_library(
+            "import SharedLib\ndef s := \"SharedLib.helper\"\n",
+            "SharedLib",
+            shared_lib_src,
+        ));
+        assert!(!proof_uses_library(
+            "import Init\ndef s := \"Init.foo\"\n",
+            "Init",
+            "def foo : Nat := 0\n",
+        ));
+
+        // Bare `import SharedLib` without any code usage MUST be rejected!
+        assert!(!proof_uses_library(
+            "import SharedLib\ntheorem p : True := trivial\n",
+            "SharedLib",
+            shared_lib_src,
+        ));
+
+        // Qualified reference without `import SharedLib` MUST be rejected!
+        assert!(!proof_uses_library(
+            "theorem p : Nat := SharedLib.helper\n",
+            "SharedLib",
+            shared_lib_src,
+        ));
+
+        // Char literal `'\"'` cannot be used to smuggle commented-out `SharedLib.helper`!
+        assert!(!proof_uses_library(
+            "import SharedLib\ndef c := '\\\"'\n-- SharedLib.helper\n",
+            "SharedLib",
+            shared_lib_src,
+        ));
+
+        // Bare `open SharedLib` with zero code usage (or only string literal) MUST be rejected!
+        assert!(!proof_uses_library(
+            "import SharedLib\nopen SharedLib\n",
+            "SharedLib",
+            shared_lib_src,
+        ));
+        assert!(!proof_uses_library(
+            "import SharedLib\nopen SharedLib\ndef s := \"helper\"\n",
+            "SharedLib",
+            shared_lib_src,
+        ));
+
+        // Valid `import` + qualified `<Lib>.<ident>` succeeds.
+        assert!(proof_uses_library(
+            "import SharedLib\ntheorem p : Nat := SharedLib.helper\n",
+            "SharedLib",
+            shared_lib_src,
+        ));
+
+        // Valid `import` + `open <Lib>` + real code usage of declared name succeeds.
+        assert!(proof_uses_library(
+            "import SharedLib\nopen SharedLib\ntheorem p : Nat := by\n  exact helper\n",
+            "SharedLib",
+            shared_lib_src,
+        ));
+    }
+
+    #[test]
+    fn h4_raw_strings_guillemets_and_unused_open_junk_lib_spoofing_blocked() {
+        // 1. Raw strings (`r#"\"#` and `r#"\""#`): `\` does NOT escape `"`!
+        let raw_str_src = "def a := r#\"\\\"# -- trailing comment 1\ndef b := r#\"\\\"\"# /- block -/\ndef c := r\"\\\"\n";
+        let stripped_raw = strip_lean_comments(raw_str_src);
+        assert!(
+            !stripped_raw.contains("trailing comment"),
+            "raw string `r#\"\\\"#` must close before comment, got:\n{stripped_raw}"
+        );
+        assert!(
+            !stripped_raw.contains("block"),
+            "raw string `r#\"\\\"\"#` must close before block comment, got:\n{stripped_raw}"
+        );
+        assert!(stripped_raw.contains("r#\"\\\"#"));
+        assert!(stripped_raw.contains("r#\"\\\"\"#"));
+
+        // Normalized proof size must NOT inflate via comments after `r#"\"#` or `r#"\""#`!
+        let base_raw = "def a := r#\"\\\"#\ndef b := r#\"\\\"\"#\n";
+        let padded_raw = "def a := r#\"\\\"# -- huge comment padding 1234567890\ndef b := r#\"\\\"\"# /- huge block comment -/\n";
+        assert_eq!(normalized_proof_size(base_raw), normalized_proof_size(padded_raw));
+
+        // 2. French guillemet identifiers (`«"»`, `«-- x»`): `"` inside `«...»` must NOT start a string!
+        let guil_src = "def «\"» : Nat := 1 -- comment after guillemet quote\ndef «-- not comment» : Nat := 2\n";
+        let stripped_guil = strip_lean_comments(guil_src);
+        assert!(
+            !stripped_guil.contains("comment after guillemet"),
+            "guillemet `«\"»` must not open string literal, got:\n{stripped_guil}"
+        );
+        assert!(stripped_guil.contains("«-- not comment»"));
+
+        let base_guil = "def «\"» : Nat := 1\n";
+        let padded_guil = "def «\"» : Nat := 1 -- massive fake padding for MDL gaming\n";
+        assert_eq!(normalized_proof_size(base_guil), normalized_proof_size(padded_guil));
+
+        // 3. Raw strings and guillemets CANNOT smuggle fake library usage!
+        let junk_lib_src = "\
+namespace JunkLib
+private theorem secret_only : True := trivial
+theorem unused_helper : True := trivial
+end JunkLib
+";
+        assert!(!proof_uses_library(
+            "import JunkLib\ndef s := r#\"\\\"#\n-- JunkLib.unused_helper\n",
+            "JunkLib",
+            junk_lib_src,
+        ));
+        assert!(!proof_uses_library(
+            "import JunkLib\ndef s := r#\"JunkLib.unused_helper\"#\n",
+            "JunkLib",
+            junk_lib_src,
+        ));
+        assert!(!proof_uses_library(
+            "import JunkLib\ndef «\"» := 1\n-- JunkLib.unused_helper\n",
+            "JunkLib",
+            junk_lib_src,
+        ));
+
+        // 4. Unused `open JunkLib` with ordinary code identifiers (e.g. `trivial`, `Nat.add`) MUST be rejected!
+        assert!(!proof_uses_library(
+            "import JunkLib\nopen JunkLib\ntheorem p : True := trivial\n",
+            "JunkLib",
+            junk_lib_src,
+        ));
+        assert!(!proof_uses_library(
+            "import JunkLib\nopen JunkLib\ntheorem p (x : Nat) : x = x := by\n  exact rfl\n",
+            "JunkLib",
+            junk_lib_src,
+        ));
+        // Referencing a `private` declaration from JunkLib does NOT count!
+        assert!(!proof_uses_library(
+            "import JunkLib\nopen JunkLib\ntheorem p : True := secret_only\n",
+            "JunkLib",
+            junk_lib_src,
+        ));
+        // Referencing a real public declaration from JunkLib DOES succeed!
+        assert!(proof_uses_library(
+            "import JunkLib\nopen JunkLib\ntheorem p : True := unused_helper\n",
+            "JunkLib",
+            junk_lib_src,
         ));
     }
 }

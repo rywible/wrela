@@ -29,6 +29,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use wrela_spec::{BehaviorId, CostVec, DeployId, Digest, Hasher, LinearCostBound, sha256};
 
+use crate::comparator::{MIN_PARANOID_KERNELS, validate_stdlib_module_name};
 use crate::elf::decode_program_bytes;
 use crate::json::{JsonValue, parse_json};
 use crate::kernel_id::KernelId;
@@ -1000,6 +1001,7 @@ pub struct VerifiedExecutable {
 pub struct GcReport {
     pub live_objects: usize,
     pub deleted_objects: usize,
+    pub deleted_receipts: usize,
     pub reclaimed_bytes: u64,
     pub dry_run: bool,
     pub pruned_unverified_files: usize,
@@ -1479,13 +1481,32 @@ impl CasStore {
         Ok(())
     }
 
-    /// Explicitly recovers a missing verified app head from an existing verified receipt.
+    fn verify_receipt_kernel_quorum(&self, receipt: &AdmissionReceipt) -> Result<(), CasError> {
+        if receipt.body.kernels_total < MIN_PARANOID_KERNELS as u64
+            || receipt.body.kernels_ok != receipt.body.kernels_total
+        {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(receipt.receipt_id),
+                reason: format!(
+                    "receipt {} fails paranoid kernel quorum ({}/{}, required >= {MIN_PARANOID_KERNELS})",
+                    receipt.receipt_id, receipt.body.kernels_ok, receipt.body.kernels_total
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// Explicitly recovers a missing or corrupt verified app head from an existing verified receipt.
+    ///
+    /// Refuses to overwrite an existing healthy `heads/app/<behavior_id>` unless
+    /// `force_rollback` is explicitly `true`.
     pub fn recover_app_head(
         &self,
         behavior_id: BehaviorId,
         receipt_id: Digest,
         kernel_id: KernelId,
         reason: impl Into<String>,
+        force_rollback: bool,
     ) -> Result<Digest, CasError> {
         let _lock = self.lock_exclusive()?;
         let receipt = self.get_verified_receipt(receipt_id)?;
@@ -1496,6 +1517,7 @@ impl CasStore {
                 "receipt {receipt_id} is not an AppAdmission for behavior {behavior_id}"
             )));
         }
+        self.verify_receipt_kernel_quorum(&receipt)?;
         if receipt.body.kernel_id != kernel_id {
             return Err(CasError::KernelIdMismatch {
                 expected: kernel_id,
@@ -1507,8 +1529,40 @@ impl CasStore {
         for obj in receipt.body.referenced_object_digests() {
             let _ = self.get_verified_object(obj)?;
         }
+        // Ensure canonical receipt body exists in verified/objects/<receipt_id> and matches verbatim.
+        let _ = self.put_verified_receipt(&receipt)?;
+        let obj_bytes = self.get_verified_object(receipt_id)?;
+        if obj_bytes != receipt.body.canonical_json_bytes() {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(receipt_id),
+                reason: "verified/objects copy diverges from verified/receipts canonical body"
+                    .to_string(),
+            });
+        }
+
         let app_slot = HeadSlot::App(behavior_id);
-        let prev = self.read_head(&app_slot)?.map(|h| h.record_digest);
+        let prev = match self.read_head(&app_slot) {
+            Ok(Some(existing_head)) => {
+                if self
+                    .verify_install_chain(&app_slot, existing_head.record_digest)
+                    .is_ok()
+                {
+                    if !force_rollback {
+                        return Err(CasError::InvalidInput(format!(
+                            "verified app head {} is healthy (record {}); refusing to overwrite without --force-rollback",
+                            app_slot.canonical_slot_key(),
+                            existing_head.record_digest
+                        )));
+                    }
+                    Some(existing_head.record_digest)
+                } else {
+                    // Existing head chain is corrupt; allow recovery from verified receipt.
+                    None
+                }
+            }
+            Ok(None) | Err(_) => None,
+        };
+
         let rec = self.write_install_head_locked(
             &app_slot,
             receipt_id,
@@ -1517,9 +1571,9 @@ impl CasStore {
             reason,
         )?;
         // Also ensure archive head includes this receipt.
-        let (prev_arch, mut archive) = match self.read_archive(behavior_id)? {
-            Some((d, a)) => (Some(d), a),
-            None => (None, MapElitesArchive::new()),
+        let (prev_arch, mut archive) = match self.read_archive(behavior_id) {
+            Ok(Some((d, a))) => (Some(d), a),
+            _ => (None, MapElitesArchive::new()),
         };
         archive.record(
             receipt.body.niche,
@@ -1541,17 +1595,21 @@ impl CasStore {
     // Verified admissions & promotion (`.cas/verified/`)
     // -----------------------------------------------------------------------
 
-    /// Admits a verified RV64IM application receipt into `.cas/verified/`.
+    /// Admits a verified RV64IM application receipt and its raw verified object blobs into
+    /// `.cas/verified/` atomically under `lock_exclusive()`.
     ///
     /// - Checks `RecoveryRequired` fail-closed guard if `heads/app/<behavior_id>` is missing.
+    /// - When `promote` is true on a non-genesis head, verifies monotone dominance (or
+    ///   `kernel_id` epoch upgrade) BEFORE writing objects, receipts, or archive state.
+    /// - Writes all provided `blobs` under the exclusive lock so concurrent `gc` can never
+    ///   race with object admission.
     /// - Persists the receipt and updates `.cas/verified/heads/archive/<behavior_id>` (MAP-Elites + Pareto).
     /// - On genesis (0 prior receipts for `<behavior_id>`), establishes the initial verified head
     ///   at `.cas/verified/heads/app/<behavior_id>`.
-    /// - If `promote` is true on a non-genesis head, advances `.cas/verified/heads/app/<behavior_id>`
-    ///   ONLY when the new candidate strictly dominates the active head on runtime `CostVec`.
     pub fn admit_verified_app(
         &self,
         receipt: &AdmissionReceipt,
+        blobs: &[&[u8]],
         promote: bool,
         strict_5d: bool,
     ) -> Result<AppAdmissionOutcome, CasError> {
@@ -1566,9 +1624,30 @@ impl CasStore {
                 "expected AppAdmission receipt".to_string(),
             ));
         }
+        self.verify_receipt_kernel_quorum(receipt)?;
 
         // Fail closed if head was deleted while prior verified receipts exist!
         self.check_app_head_not_orphaned(behavior_id)?;
+
+        // If promoting onto an existing head, validate promotion eligibility BEFORE writing
+        // any objects, receipts, or archive updates (atomic reject on failed promotion).
+        let app_slot = HeadSlot::App(behavior_id);
+        let existing_head = self.read_head(&app_slot)?;
+        if let Some(ref cur_head) = existing_head
+            && promote
+        {
+            let _ = self.check_promotion_eligible_locked(
+                behavior_id,
+                cur_head,
+                receipt,
+                strict_5d,
+            )?;
+        }
+
+        // Write all verified blobs under the exclusive lock (eliminates GC lock race).
+        for blob in blobs {
+            let _ = self.put_verified_object(blob)?;
+        }
 
         // Verify referenced blobs exist and pass SHA-256 verification before admitting receipt.
         for obj in receipt.body.referenced_object_digests() {
@@ -1597,9 +1676,7 @@ impl CasStore {
             format!("archive admission {receipt_id} ({archive_outcome:?})"),
         )?;
 
-        // Update app head if genesis OR explicitly promoted via monotone dominance.
-        let app_slot = HeadSlot::App(behavior_id);
-        let existing_head = self.read_head(&app_slot)?;
+        // Update app head if genesis OR explicitly promoted via monotone dominance / epoch upgrade.
         let (was_genesis, promoted_head_record) = match existing_head {
             None => {
                 let rec_dig = self.write_install_head_locked(
@@ -1612,12 +1689,8 @@ impl CasStore {
                 (true, Some(rec_dig))
             }
             Some(cur_head) if promote => {
-                let rec_dig = self.promote_app_locked(
-                    behavior_id,
-                    cur_head,
-                    receipt,
-                    strict_5d,
-                )?;
+                let rec_dig =
+                    self.promote_app_locked(behavior_id, cur_head, receipt, strict_5d)?;
                 (false, Some(rec_dig))
             }
             Some(_) => (false, None),
@@ -1633,7 +1706,8 @@ impl CasStore {
     }
 
     /// Promotes an already-admitted verified receipt to `.cas/verified/heads/app/<behavior_id>`
-    /// iff it strictly dominates the current active head under monotone `CostVec` (or 5D with `strict_5d`).
+    /// iff it strictly dominates the current active head under monotone `CostVec` (or 5D with `strict_5d`),
+    /// OR upgrades across a `kernel_id` TCB epoch boundary.
     pub fn promote_verified_app(
         &self,
         behavior_id: BehaviorId,
@@ -1652,6 +1726,7 @@ impl CasStore {
                 "receipt {receipt_id} does not belong to behavior {behavior_id}"
             )));
         }
+        self.verify_receipt_kernel_quorum(&receipt)?;
         if receipt.body.kernel_id != expected_kernel_id {
             return Err(CasError::KernelIdMismatch {
                 expected: expected_kernel_id,
@@ -1662,6 +1737,14 @@ impl CasStore {
         for obj in receipt.body.referenced_object_digests() {
             let _ = self.get_verified_object(obj)?;
         }
+        let obj_bytes = self.get_verified_object(receipt_id)?;
+        if obj_bytes != receipt.body.canonical_json_bytes() {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(receipt_id),
+                reason: "verified/objects copy diverges from verified/receipts canonical body"
+                    .to_string(),
+            });
+        }
 
         let app_slot = HeadSlot::App(behavior_id);
         let cur_head = self.read_head(&app_slot)?.ok_or_else(|| CasError::NotFound {
@@ -1670,17 +1753,23 @@ impl CasStore {
         self.promote_app_locked(behavior_id, cur_head, &receipt, strict_5d)
     }
 
-    fn promote_app_locked(
+    fn check_promotion_eligible_locked(
         &self,
         behavior_id: BehaviorId,
-        cur_head: ChecksummedHead,
+        cur_head: &ChecksummedHead,
         candidate: &AdmissionReceipt,
         strict_5d: bool,
-    ) -> Result<Digest, CasError> {
+    ) -> Result<(Digest, bool), CasError> {
         let app_slot = HeadSlot::App(behavior_id);
         let chain = self.verify_install_chain(&app_slot, cur_head.record_digest)?;
         let old_receipt_id = chain[0].1.target_digest;
         let old_receipt = self.get_verified_receipt(old_receipt_id)?;
+
+        // Allow promotion when upgrading across a kernel_id TCB epoch boundary so a stale
+        // epoch receipt can never deadlock promotion after a TCB fix.
+        if old_receipt.body.kernel_id != candidate.body.kernel_id {
+            return Ok((old_receipt_id, true));
+        }
 
         let verdict = if strict_5d {
             compare_5d_cost(
@@ -1709,25 +1798,55 @@ impl CasStore {
             });
         }
 
+        Ok((old_receipt_id, false))
+    }
+
+    fn promote_app_locked(
+        &self,
+        behavior_id: BehaviorId,
+        cur_head: ChecksummedHead,
+        candidate: &AdmissionReceipt,
+        strict_5d: bool,
+    ) -> Result<Digest, CasError> {
+        let app_slot = HeadSlot::App(behavior_id);
+        let (old_receipt_id, is_epoch_upgrade) =
+            self.check_promotion_eligible_locked(behavior_id, &cur_head, candidate, strict_5d)?;
+
+        let reason = if is_epoch_upgrade {
+            format!(
+                "kernel_id epoch upgrade to {} replacing stale head {old_receipt_id}",
+                candidate.body.kernel_id
+            )
+        } else {
+            format!("monotone promotion over {old_receipt_id} (strict_5d={strict_5d})")
+        };
+
         self.write_install_head_locked(
             &app_slot,
             candidate.receipt_id,
             Some(cur_head.record_digest),
             candidate.body.kernel_id,
-            format!(
-                "monotone promotion over {old_receipt_id} (strict_5d={strict_5d})"
-            ),
+            reason,
         )
     }
 
-    /// Admits a verified Stage-2 `K1` checker (`CheckerSound`) into `.cas/verified/heads/checker/<bin_digest>`.
-    pub fn admit_verified_checker(&self, receipt: &AdmissionReceipt) -> Result<Digest, CasError> {
+    /// Admits a verified Stage-2 `K1` checker (`CheckerSound`) and its verified blobs into
+    /// `.cas/verified/heads/checker/<bin_digest>` atomically under `lock_exclusive()`.
+    pub fn admit_verified_checker(
+        &self,
+        receipt: &AdmissionReceipt,
+        blobs: &[&[u8]],
+    ) -> Result<Digest, CasError> {
         let _lock = self.lock_exclusive()?;
         self.ensure_verified_layout()?;
         if receipt.body.kind != ReceiptKind::CheckerAdmission {
             return Err(CasError::InvalidInput(
                 "expected CheckerAdmission receipt".to_string(),
             ));
+        }
+        self.verify_receipt_kernel_quorum(receipt)?;
+        for blob in blobs {
+            let _ = self.put_verified_object(blob)?;
         }
         for obj in receipt.body.referenced_object_digests() {
             let _ = self.get_verified_object(obj)?;
@@ -1745,7 +1864,7 @@ impl CasStore {
     }
 
     /// Verifies that a Stage-2 `K1` checker exists in `.cas/verified/heads/checker/<bin_digest>`,
-    /// passes SHA-256 + `InstallRecord` lineage checks, and matches `expected_kernel_id`.
+    /// passes SHA-256 + `InstallRecord` lineage + paranoid quorum checks, and matches `expected_kernel_id`.
     pub fn verify_checker_head(
         &self,
         bin_digest: Digest,
@@ -1773,6 +1892,7 @@ impl CasStore {
                 reason: "checker receipt bin_digest mismatch".to_string(),
             });
         }
+        self.verify_receipt_kernel_quorum(&receipt)?;
         if receipt.body.kernel_id != expected_kernel_id {
             return Err(CasError::KernelIdMismatch {
                 expected: expected_kernel_id,
@@ -1792,6 +1912,8 @@ impl CasStore {
         mdl_report: &MdlReport,
         kernel_id: KernelId,
     ) -> Result<(Digest, StdlibManifest), CasError> {
+        validate_stdlib_module_name(&mdl_report.lib_name)
+            .map_err(|e| CasError::InvalidInput(e.to_string()))?;
         let _lock = self.lock_exclusive()?;
         self.ensure_verified_layout()?;
         let lib_digest = self.put_verified_object(lib_source_bytes)?;
@@ -1915,13 +2037,31 @@ impl CasStore {
                     }
                     (*rec_dig, app_chain.len(), req_id)
                 } else {
-                    let Some((arch_rec_dig, archive)) = self.read_archive(behavior_id)? else {
+                    let arch_slot = HeadSlot::Archive(behavior_id);
+                    let Some(arch_head) = self.read_head(&arch_slot)? else {
                         return Err(CasError::NotFound {
                             what: format!(
                                 "verified receipt {req_id} in lineage/archive for {behavior_id}"
                             ),
                         });
                     };
+                    let arch_chain =
+                        self.verify_install_chain(&arch_slot, arch_head.record_digest)?;
+                    let arch_rec = &arch_chain[0].1;
+                    if arch_rec.kernel_id != expected_kernel_id {
+                        return Err(CasError::KernelIdMismatch {
+                            expected: expected_kernel_id,
+                            actual: arch_rec.kernel_id,
+                            context: format!("verified archive head {behavior_id}"),
+                        });
+                    }
+                    let val = self.get_verified_json_object(arch_rec.target_digest)?;
+                    let archive = MapElitesArchive::from_json(&val).map_err(|reason| {
+                        CasError::CorruptRecord {
+                            digest: arch_rec.target_digest,
+                            reason,
+                        }
+                    })?;
                     if !archive.referenced_receipts().contains(&req_id) {
                         return Err(CasError::NotFound {
                             what: format!(
@@ -1929,7 +2069,7 @@ impl CasStore {
                             ),
                         });
                     }
-                    (arch_rec_dig, app_chain.len(), req_id)
+                    (arch_head.record_digest, app_chain.len(), req_id)
                 }
             }
         };
@@ -1954,6 +2094,7 @@ impl CasStore {
                 ),
             });
         }
+        self.verify_receipt_kernel_quorum(&receipt)?;
         if receipt.body.kernel_id != expected_kernel_id {
             return Err(CasError::KernelIdMismatch {
                 expected: expected_kernel_id,
@@ -2203,12 +2344,45 @@ impl CasStore {
         let heads = self.list_verified_heads()?;
         let mut live: BTreeSet<Digest> = BTreeSet::new();
         let mut queue: VecDeque<Digest> = VecDeque::new();
+        let mut healthy_app_head_kernels: BTreeMap<BehaviorId, KernelId> = BTreeMap::new();
+        let mut healthy_checker_head_kernels: BTreeMap<Digest, KernelId> = BTreeMap::new();
 
         for (slot, head) in &heads {
             // Validate every head's full InstallRecord lineage first.
-            let _ = self.verify_install_chain(slot, head.record_digest)?;
+            let chain = self.verify_install_chain(slot, head.record_digest)?;
+            let head_kid = chain[0].1.kernel_id;
+            match slot {
+                HeadSlot::App(bid) => {
+                    healthy_app_head_kernels.insert(*bid, head_kid);
+                }
+                HeadSlot::Checker(bin) => {
+                    healthy_checker_head_kernels.insert(*bin, head_kid);
+                }
+                _ => {}
+            }
             if live.insert(head.record_digest) {
                 queue.push_back(head.record_digest);
+            }
+        }
+
+        // Retain unpromoted receipts whose `kernel_id != head_rec.kernel_id` (and their objects)
+        // so new-epoch receipts are never garbage-collected before `wrela promote` upgrades the epoch.
+        let all_receipts = self.list_verified_receipts()?;
+        for r in &all_receipts {
+            let head_kid_opt = match r.body.kind {
+                ReceiptKind::AppAdmission => r
+                    .body
+                    .behavior_id
+                    .and_then(|bid| healthy_app_head_kernels.get(&bid).copied()),
+                ReceiptKind::CheckerAdmission => {
+                    healthy_checker_head_kernels.get(&r.body.bin_digest).copied()
+                }
+            };
+            if let Some(head_kid) = head_kid_opt
+                && r.body.kernel_id != head_kid
+                && live.insert(r.receipt_id)
+            {
+                queue.push_back(r.receipt_id);
             }
         }
 
@@ -2222,7 +2396,7 @@ impl CasStore {
             }
         }
 
-        // 4. Scan `.cas/verified/objects/` and delete only unreferenced blobs.
+        // 4a. Scan `.cas/verified/objects/` and delete only unreferenced blobs.
         let mut deleted_objects = 0usize;
         let mut reclaimed_bytes = 0u64;
         let obj_dir = self.verified_objects_dir();
@@ -2269,6 +2443,40 @@ impl CasStore {
             }
         }
 
+        // 4b. Clean up unreferenced unpromoted `receipts/<id>.json` whose head is healthy
+        // (missing heads already failed closed with `RecoveryRequired` in Step 1, and
+        // cross-epoch receipts were already retained in `live` above).
+        let mut deleted_receipts = 0usize;
+        for r in all_receipts {
+            if live.contains(&r.receipt_id) {
+                continue;
+            }
+            let head_healthy = match r.body.kind {
+                ReceiptKind::AppAdmission => r
+                    .body
+                    .behavior_id
+                    .is_some_and(|bid| healthy_app_head_kernels.contains_key(&bid)),
+                ReceiptKind::CheckerAdmission => {
+                    healthy_checker_head_kernels.contains_key(&r.body.bin_digest)
+                }
+            };
+            if head_healthy {
+                let rpath = self.receipt_path(r.receipt_id);
+                let size = fs::metadata(&rpath).map(|m| m.len()).unwrap_or(0);
+                if !dry_run {
+                    fs::remove_file(&rpath).map_err(|e| CasError::Io {
+                        path: rpath.clone(),
+                        message: e.to_string(),
+                    })?;
+                }
+                deleted_receipts += 1;
+                reclaimed_bytes = reclaimed_bytes.saturating_add(size);
+            }
+        }
+        if !dry_run && deleted_receipts > 0 {
+            sync_dir(&self.verified_receipts_dir())?;
+        }
+
         // 5. Optional `--prune-unverified`: clean `.cas/unverified/staging/` ONLY.
         let mut pruned_unverified_files = 0usize;
         let mut pruned_unverified_bytes = 0u64;
@@ -2294,6 +2502,7 @@ impl CasStore {
         Ok(GcReport {
             live_objects: live.len(),
             deleted_objects,
+            deleted_receipts,
             reclaimed_bytes,
             dry_run,
             pruned_unverified_files,
@@ -2381,17 +2590,17 @@ mod tests {
     }
 
     fn make_app_receipt(
-        store: &CasStore,
         bid: BehaviorId,
         kernel_id: KernelId,
         words: &[u32],
         cost: CostVec,
-    ) -> AdmissionReceipt {
-        store.ensure_verified_layout().unwrap();
+    ) -> (AdmissionReceipt, Vec<Vec<u8>>) {
         let bin_bytes = encode_program_bytes(words);
-        let bin_digest = store.put_verified_object(&bin_bytes).unwrap();
-        let spec_digest = store.put_verified_object(b"spec demo {}").unwrap();
-        let proof_digest = store.put_verified_object(b"{\"export\":1}").unwrap();
+        let spec_bytes = b"spec demo {}".to_vec();
+        let proof_bytes = b"{\"export\":1}".to_vec();
+        let bin_digest = sha256(&bin_bytes);
+        let spec_digest = sha256(&spec_bytes);
+        let proof_digest = sha256(&proof_bytes);
         let body = ReceiptBody {
             schema_version: 1,
             kind: ReceiptKind::AppAdmission,
@@ -2430,7 +2639,21 @@ mod tests {
                 "con-ron".to_string(),
             ],
         };
-        AdmissionReceipt::new(body, ReceiptTelemetry::now(12))
+        (
+            AdmissionReceipt::new(body, ReceiptTelemetry::now(12)),
+            vec![bin_bytes, spec_bytes, proof_bytes],
+        )
+    }
+
+    fn admit_helper(
+        store: &CasStore,
+        receipt: &AdmissionReceipt,
+        blobs: &[Vec<u8>],
+        promote: bool,
+        strict_5d: bool,
+    ) -> Result<AppAdmissionOutcome, CasError> {
+        let refs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
+        store.admit_verified_app(receipt, &refs, promote, strict_5d)
     }
 
     #[test]
@@ -2440,26 +2663,24 @@ mod tests {
         let bid = BehaviorId::new(sha256(b"behavior_1"));
 
         // 1. Genesis admission creates verified head + archive head.
-        let r1 = make_app_receipt(
-            &store,
+        let (r1, b1) = make_app_receipt(
             bid,
             kid,
             &[0x0010_0513, 0x0000_8067],
             CostVec { alu: 10, mem: 4, branch: 2, mul_div: 0 },
         );
-        let out1 = store.admit_verified_app(&r1, false, false).unwrap();
+        let out1 = admit_helper(&store, &r1, &b1, false, false).unwrap();
         assert!(out1.was_genesis);
         assert!(out1.promoted_head_record.is_some());
 
         // 2. Monotone improvement promotes & links prev_record_digest.
-        let r2 = make_app_receipt(
-            &store,
+        let (r2, b2) = make_app_receipt(
             bid,
             kid,
             &[0x0020_0513, 0x0000_8067],
             CostVec { alu: 8, mem: 4, branch: 2, mul_div: 0 },
         );
-        let out2 = store.admit_verified_app(&r2, true, false).unwrap();
+        let out2 = admit_helper(&store, &r2, &b2, true, false).unwrap();
         assert!(!out2.was_genesis);
         let head2 = store.read_head(&HeadSlot::App(bid)).unwrap().unwrap();
         let chain = store
@@ -2486,6 +2707,7 @@ mod tests {
         let orphan = store.put_verified_object(b"unreferenced garbage blob").unwrap();
         let gc_rep = store.gc(false, false).unwrap();
         assert_eq!(gc_rep.deleted_objects, 1);
+        assert_eq!(gc_rep.deleted_receipts, 0);
         assert!(gc_rep.live_objects >= 6);
         assert!(matches!(
             store.get_verified_object(orphan),
@@ -2539,21 +2761,20 @@ mod tests {
             store.gc(false, false),
             Err(CasError::RecoveryRequired { .. })
         ));
-        let r3 = make_app_receipt(
-            &store,
+        let (r3, b3) = make_app_receipt(
             bid,
             kid,
             &[0x0030_0513, 0x0000_8067],
             CostVec { alu: 6, mem: 4, branch: 2, mul_div: 0 },
         );
         assert!(matches!(
-            store.admit_verified_app(&r3, true, false),
+            admit_helper(&store, &r3, &b3, true, false),
             Err(CasError::RecoveryRequired { .. })
         ));
 
-        // Explicit recovery restores head cleanly.
+        // Explicit recovery restores missing head cleanly without --force-rollback.
         store
-            .recover_app_head(bid, r2.receipt_id, kid, "operator recovery")
+            .recover_app_head(bid, r2.receipt_id, kid, "operator recovery", false)
             .unwrap();
         assert!(store.resolve_verified_app_binary(bid, None, kid).is_ok());
 
@@ -2586,14 +2807,13 @@ mod tests {
         );
 
         // Admit a verified binary into .cas/verified/ and drop draft junk into .cas/unverified/staging/.
-        let r1 = make_app_receipt(
-            &store,
+        let (r1, b1) = make_app_receipt(
             bid,
             kid,
             &[0x0050_0513, 0x0000_8067],
             CostVec { alu: 4, mem: 0, branch: 1, mul_div: 0 },
         );
-        store.admit_verified_app(&r1, false, false).unwrap();
+        admit_helper(&store, &r1, &b1, false, false).unwrap();
         let draft = store.unverified_staging_dir().join("draft.bin");
         fs::create_dir_all(store.unverified_staging_dir()).unwrap();
         fs::write(&draft, b"untrusted draft bytes").unwrap();
@@ -2614,6 +2834,211 @@ mod tests {
         assert_eq!(exec.words, vec![0x0050_0513, 0x0000_8067]);
         let gc_after = store.gc(false, false).unwrap();
         assert_eq!(gc_after.deleted_objects, 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn m5_m6_m7_m8_l4_gc_dangling_receipts_recover_guard_epoch_upgrade_and_quorum() {
+        let (dir, store) = temp_cas();
+        let kid1 = KernelId::new(sha256(b"kernel_epoch_1"));
+        let kid2 = KernelId::new(sha256(b"kernel_epoch_2"));
+        let bid = BehaviorId::new(sha256(b"behavior_sec"));
+
+        // 1. Genesis under epoch 1 (all blobs written inside admit_verified_app under lock — M7).
+        let (r1, b1) = make_app_receipt(
+            bid,
+            kid1,
+            &[0x0010_0513, 0x0000_8067],
+            CostVec { alu: 10, mem: 4, branch: 2, mul_div: 0 },
+        );
+        admit_helper(&store, &r1, &b1, false, false).unwrap();
+
+        // 2. M5 atomicity: rejected --promote leaves zero dangling receipts or blobs!
+        let (r_worse, b_worse) = make_app_receipt(
+            bid,
+            kid1,
+            &[0x0090_0513, 0x0000_8067],
+            CostVec { alu: 20, mem: 8, branch: 4, mul_div: 0 },
+        );
+        assert!(matches!(
+            admit_helper(&store, &r_worse, &b_worse, true, false),
+            Err(CasError::PromotionRejected { .. })
+        ));
+        assert!(!store.receipt_path(r_worse.receipt_id).exists());
+        assert!(!store.object_path(r_worse.body.bin_digest).exists());
+
+        // 3. M5 GC cleans unreferenced unpromoted dominated receipts (zero dangling receipts after gc).
+        admit_helper(&store, &r_worse, &b_worse, false, false).unwrap();
+        assert!(store.receipt_path(r_worse.receipt_id).exists());
+        let gc_rep = store.gc(false, false).unwrap();
+        assert_eq!(gc_rep.deleted_receipts, 1);
+        assert!(!store.receipt_path(r_worse.receipt_id).exists());
+        assert!(!store.object_path(r_worse.body.bin_digest).exists());
+        // Every remaining receipt on disk has all its referenced objects intact.
+        let remaining = store.list_verified_receipts().unwrap();
+        assert_eq!(remaining.len(), 1);
+        for rec in &remaining {
+            for obj in rec.body.referenced_object_digests() {
+                assert!(store.get_verified_object(obj).is_ok());
+            }
+        }
+
+        // 4. M6 recover_app_head refuses overwriting healthy head without force_rollback=true.
+        let (r2, b2) = make_app_receipt(
+            bid,
+            kid1,
+            &[0x0020_0513, 0x0000_8067],
+            CostVec { alu: 8, mem: 4, branch: 2, mul_div: 0 },
+        );
+        admit_helper(&store, &r2, &b2, true, false).unwrap();
+        let err_healthy = store
+            .recover_app_head(bid, r1.receipt_id, kid1, "sneaky rollback", false)
+            .expect_err("recover must refuse overwriting healthy head without force_rollback");
+        assert!(err_healthy.to_string().contains("--force-rollback"));
+        // With force_rollback=true, explicit rollback succeeds and links lineage.
+        store
+            .recover_app_head(bid, r1.receipt_id, kid1, "explicit rollback", true)
+            .unwrap();
+        assert_eq!(
+            store
+                .resolve_verified_app_binary(bid, None, kid1)
+                .unwrap()
+                .receipt
+                .receipt_id,
+            r1.receipt_id
+        );
+
+        // 5. M8 promote allows kernel_id epoch upgrade even with equal/non-dominating cost!
+        let (r_epoch2, b_epoch2) = make_app_receipt(
+            bid,
+            kid2,
+            &[0x0030_0513, 0x0000_8067],
+            CostVec { alu: 12, mem: 5, branch: 3, mul_div: 0 },
+        );
+        admit_helper(&store, &r_epoch2, &b_epoch2, true, false)
+            .expect("epoch upgrade across kernel_id must be allowed");
+        assert_eq!(
+            store
+                .resolve_verified_app_binary(bid, None, kid2)
+                .unwrap()
+                .receipt
+                .receipt_id,
+            r_epoch2.receipt_id
+        );
+
+        // 6. L4: degraded kernel quorum (5/6 or 5/5) is rejected at admission AND resolution!
+        let (mut r_bad_q, b_bad_q) = make_app_receipt(
+            bid,
+            kid2,
+            &[0x0040_0513, 0x0000_8067],
+            CostVec { alu: 1, mem: 0, branch: 0, mul_div: 0 },
+        );
+        r_bad_q.body.kernels_ok = 5;
+        r_bad_q.body.kernels_total = 6;
+        r_bad_q.receipt_id = r_bad_q.body.receipt_id();
+        assert!(matches!(
+            admit_helper(&store, &r_bad_q, &b_bad_q, false, false),
+            Err(CasError::CorruptReceipt { .. })
+        ));
+
+        // 7. L4: archive lookup path re-verifies arch_rec.kernel_id == expected_kernel_id!
+        // Create a non-promoted Pareto-incomparable candidate under kid2 (faster alu=7, higher mem=5 vs r2's alu=8, mem=4).
+        let (r_pareto, b_pareto) = make_app_receipt(
+            bid,
+            kid2,
+            &[0x0050_0513, 0x0000_0013, 0x0000_8067],
+            CostVec { alu: 7, mem: 5, branch: 2, mul_div: 0 },
+        );
+        admit_helper(&store, &r_pareto, &b_pareto, false, false).unwrap();
+        // Resolving r_pareto under kid2 succeeds via archive lookup.
+        assert_eq!(
+            store
+                .resolve_verified_app_binary(bid, Some(r_pareto.receipt_id), kid2)
+                .unwrap()
+                .receipt
+                .receipt_id,
+            r_pareto.receipt_id
+        );
+        // Resolving r_pareto under kid1 fails with KernelIdMismatch on archive head.
+        assert!(matches!(
+            store.resolve_verified_app_binary(bid, Some(r_pareto.receipt_id), kid1),
+            Err(CasError::KernelIdMismatch { ref context, .. }) if context.contains("archive head")
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn l9_cas_recover_promote_stdlib_defense_and_gc_epoch_retention() {
+        let (dir, store) = temp_cas();
+        let kid1 = KernelId::new(sha256(b"kernel_l9_v1"));
+        let kid2 = KernelId::new(sha256(b"kernel_l9_v2"));
+        let bid = BehaviorId::new(sha256(b"behavior_l9"));
+
+        // 1. Defense-in-depth: install_verified_stdlib rejects reserved module names directly in CAS.
+        let bad_mdl = MdlReport {
+            lib_name: "Init".to_string(),
+            lib_size: 10,
+            before_total: 100,
+            after_total: 50,
+            saved_units: 50,
+            spec_count: 2,
+        };
+        assert!(matches!(
+            store.install_verified_stdlib(b"theorem x : True := trivial\n", vec![bid], &bad_mdl, kid1),
+            Err(CasError::InvalidInput(ref m)) if m.contains("reserved module")
+        ));
+
+        // 2. Genesis under kid1, then admit a non-promoted dominated candidate under kid2.
+        let (r1, b1) = make_app_receipt(
+            bid,
+            kid1,
+            &[0x0010_0513, 0x0000_8067],
+            CostVec { alu: 8, mem: 2, branch: 1, mul_div: 0 },
+        );
+        admit_helper(&store, &r1, &b1, false, false).unwrap();
+
+        let (r_new_epoch, b_new_epoch) = make_app_receipt(
+            bid,
+            kid2,
+            &[0x0020_0513, 0x0000_8067],
+            CostVec { alu: 20, mem: 8, branch: 4, mul_div: 0 },
+        );
+        admit_helper(&store, &r_new_epoch, &b_new_epoch, false, false).unwrap();
+
+        // GC MUST retain r_new_epoch (and all its objects) because its kernel_id != head_rec.kernel_id!
+        let gc_rep = store.gc(false, false).unwrap();
+        assert_eq!(gc_rep.deleted_receipts, 0);
+        assert!(store.receipt_path(r_new_epoch.receipt_id).is_file());
+        assert!(store.get_verified_object(r_new_epoch.receipt_id).is_ok());
+        assert!(store.get_verified_object(r_new_epoch.body.bin_digest).is_ok());
+
+        // 3. promote_verified_app checks verified/objects/<receipt_id> matches canonical bytes.
+        let rec_obj_path = store.object_path(r_new_epoch.receipt_id);
+        let orig_rec_obj = fs::read(&rec_obj_path).unwrap();
+        fs::remove_file(&rec_obj_path).unwrap();
+        assert!(matches!(
+            store.promote_verified_app(bid, r_new_epoch.receipt_id, kid2, false),
+            Err(CasError::NotFound { .. })
+        ));
+        fs::write(&rec_obj_path, &orig_rec_obj).unwrap();
+
+        // Now promote succeeds cleanly across the epoch boundary!
+        store
+            .promote_verified_app(bid, r_new_epoch.receipt_id, kid2, false)
+            .expect("new-epoch receipt retained across GC must promote cleanly");
+
+        // 4. recover_app_head restores missing objects/<receipt_id> via put_verified_receipt.
+        fs::remove_file(store.head_path(&HeadSlot::App(bid))).unwrap();
+        fs::remove_file(&rec_obj_path).unwrap();
+        store
+            .recover_app_head(bid, r_new_epoch.receipt_id, kid2, "restore missing obj", false)
+            .expect("recover_app_head must restore canonical receipt object");
+        assert_eq!(
+            store.get_verified_object(r_new_epoch.receipt_id).unwrap(),
+            r_new_epoch.body.canonical_json_bytes()
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

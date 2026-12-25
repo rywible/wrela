@@ -8,19 +8,32 @@ use wrela_spec::{Digest, DigestParseError, Hasher, sha256};
 /// Domain separator for the Wrela trusted computing base identity digest.
 pub const KERNEL_ID_DOMAIN: &str = "wrela.kernel_id.v1";
 
-/// Fixed audited Git TCB files outside Rust crates (relative to repository root).
+/// Fixed audited Git TCB files outside dynamically walked Lean/Rust trees (relative to repository root).
 pub const FIXED_TCB_FILES: &[&str] = &[
+    "Cargo.lock",
+    "Cargo.toml",
+    "Wrela.lean",
+    "crates/wrela-gate/Cargo.toml",
+    "crates/wrela-spec/Cargo.toml",
+    "lake-manifest.json",
+    "lakefile.toml",
+    "lean-toolchain",
     "wrela/GRAMMAR.md",
     "wrela/defaults.wrela",
-    "Wrela/Isa/Rv64.lean",
-    "Wrela/Semantics.lean",
-    "Wrela/Constitution/Defaults.lean",
-    "Wrela/Constitution/Bridge.lean",
 ];
 
-/// Relative path explicitly excluded from `kernel_id`: tuning anti-goodharting
-/// promotion policy must never invalidate verified proofs or alter `kernel_id`.
+/// Relative paths explicitly excluded from `kernel_id`: tuning anti-goodharting
+/// promotion policy (`policy.rs`), held-out eval generation (`procgen.rs`), or the
+/// offline ISA differential test runner (`Wrela/Isa/DiffRunner.lean`) must
+/// never invalidate verified proofs or alter `kernel_id`.
 pub const EXCLUDED_POLICY_PATH: &str = "crates/wrela-gate/src/policy.rs";
+pub const EXCLUDED_PROCGEN_PATH: &str = "crates/wrela-gate/src/procgen.rs";
+pub const EXCLUDED_DIFF_RUNNER_PATH: &str = "Wrela/Isa/DiffRunner.lean";
+pub const EXCLUDED_NON_TCB_PATHS: &[&str] = &[
+    EXCLUDED_POLICY_PATH,
+    EXCLUDED_PROCGEN_PATH,
+    EXCLUDED_DIFF_RUNNER_PATH,
+];
 
 /// Branded digest identifying the exact audited Wrela trusted computing base.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -95,7 +108,7 @@ impl fmt::Display for KernelIdError {
                 full_path.display()
             ),
             Self::EmptyCrateSrc { rel_dir } => {
-                write!(f, "no .rs source files found under TCB directory '{rel_dir}'")
+                write!(f, "no source files found under TCB directory '{rel_dir}'")
             }
             Self::Io { path, message } => {
                 write!(f, "I/O error reading TCB path {}: {message}", path.display())
@@ -110,23 +123,29 @@ impl std::error::Error for KernelIdError {}
 /// audited Git TCB file set relative to `repo_root`.
 ///
 /// Included files (canonically sorted by forward-slash relative path):
-/// - `wrela/GRAMMAR.md`
-/// - `wrela/defaults.wrela`
-/// - `Wrela/Isa/Rv64.lean`
-/// - `Wrela/Semantics.lean`
-/// - `Wrela/Constitution/Defaults.lean`
-/// - `Wrela/Constitution/Bridge.lean`
+/// - `Cargo.toml`, `Cargo.lock`, `crates/wrela-spec/Cargo.toml`, `crates/wrela-gate/Cargo.toml`
+/// - `lean-toolchain`, `lakefile.toml`, `lake-manifest.json`, `Wrela.lean`
+/// - `wrela/GRAMMAR.md`, `wrela/defaults.wrela`
+/// - All `.lean` files in `Wrela/` EXCEPT `Wrela/Isa/DiffRunner.lean`
 /// - All `.rs` files in `crates/wrela-spec/src/`
-/// - All `.rs` files in `crates/wrela-gate/src/` EXCEPT `crates/wrela-gate/src/policy.rs`
+/// - All `.rs` files in `crates/wrela-gate/src/` EXCEPT `policy.rs` and `procgen.rs`
 pub fn compute_kernel_identity(repo_root: &Path) -> Result<KernelIdentity, KernelIdError> {
     let mut rel_paths: Vec<String> = FIXED_TCB_FILES.iter().map(|s| (*s).to_string()).collect();
 
-    collect_rs_files(repo_root, "crates/wrela-spec/src", &mut rel_paths, None)?;
-    collect_rs_files(
+    collect_ext_files(
+        repo_root,
+        "Wrela",
+        ".lean",
+        &mut rel_paths,
+        EXCLUDED_NON_TCB_PATHS,
+    )?;
+    collect_ext_files(repo_root, "crates/wrela-spec/src", ".rs", &mut rel_paths, &[])?;
+    collect_ext_files(
         repo_root,
         "crates/wrela-gate/src",
+        ".rs",
         &mut rel_paths,
-        Some(EXCLUDED_POLICY_PATH),
+        EXCLUDED_NON_TCB_PATHS,
     )?;
 
     rel_paths.sort();
@@ -169,11 +188,12 @@ pub fn kernel_identity_digest(repo_root: &Path) -> Result<KernelId, KernelIdErro
     compute_kernel_identity(repo_root).map(|id| id.kernel_id)
 }
 
-fn collect_rs_files(
+fn collect_ext_files(
     repo_root: &Path,
     rel_dir: &str,
+    ext: &str,
     out: &mut Vec<String>,
-    exclude_rel_path: Option<&str>,
+    excluded_rel_paths: &[&str],
 ) -> Result<(), KernelIdError> {
     let dir_path = repo_root.join(rel_dir);
     if !dir_path.is_dir() {
@@ -183,7 +203,7 @@ fn collect_rs_files(
         });
     }
     let before = out.len();
-    walk_rs_dir(&dir_path, rel_dir, out, exclude_rel_path)?;
+    walk_ext_dir(&dir_path, rel_dir, ext, out, excluded_rel_paths)?;
     if out.len() == before {
         return Err(KernelIdError::EmptyCrateSrc {
             rel_dir: rel_dir.to_string(),
@@ -192,11 +212,12 @@ fn collect_rs_files(
     Ok(())
 }
 
-fn walk_rs_dir(
+fn walk_ext_dir(
     dir: &Path,
     rel_prefix: &str,
+    ext: &str,
     out: &mut Vec<String>,
-    exclude_rel_path: Option<&str>,
+    excluded_rel_paths: &[&str],
 ) -> Result<(), KernelIdError> {
     let entries = fs::read_dir(dir).map_err(|e| KernelIdError::Io {
         path: dir.to_path_buf(),
@@ -216,9 +237,9 @@ fn walk_rs_dir(
     for (name, path) in children {
         let rel = format!("{rel_prefix}/{name}");
         if path.is_dir() {
-            walk_rs_dir(&path, &rel, out, exclude_rel_path)?;
-        } else if path.is_file() && name.ends_with(".rs") {
-            if exclude_rel_path == Some(rel.as_str()) {
+            walk_ext_dir(&path, &rel, ext, out, excluded_rel_paths)?;
+        } else if path.is_file() && name.ends_with(ext) {
+            if excluded_rel_paths.contains(&rel.as_str()) {
                 continue;
             }
             out.push(rel);
@@ -243,6 +264,14 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&dir);
         let files = [
+            ("lean-toolchain", "leanprover/lean4:v4.37.1\n"),
+            ("lakefile.toml", "name = \"wrela\"\n"),
+            ("lake-manifest.json", "{\"version\": \"1.1.0\"}\n"),
+            ("Wrela.lean", "import Wrela.Constitution.Bridge\n"),
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/wrela-spec\", \"crates/wrela-gate\"]\n"),
+            ("Cargo.lock", "version = 4\n"),
+            ("crates/wrela-spec/Cargo.toml", "[package]\nname = \"wrela-spec\"\n"),
+            ("crates/wrela-gate/Cargo.toml", "[package]\nname = \"wrela-gate\"\n"),
             ("wrela/GRAMMAR.md", "# grammar v1\n"),
             ("wrela/defaults.wrela", "defaults wrela_v1 {}\n"),
             ("Wrela/Isa/Rv64.lean", "-- rv64 isa\n"),
@@ -257,6 +286,7 @@ mod tests {
             ("crates/wrela-gate/src/elf.rs", "pub struct E;\n"),
             ("crates/wrela-gate/src/comparator.rs", "pub struct B;\n"),
             ("crates/wrela-gate/src/policy.rs", "pub fn policy_v1() {}\n"),
+            ("crates/wrela-gate/src/procgen.rs", "pub fn procgen_v1() {}\n"),
         ];
         for (rel, content) in files {
             let full = dir.join(rel);
@@ -278,28 +308,59 @@ mod tests {
             "policy.rs must be excluded from TCB file list"
         );
         assert!(
+            !id1.files.iter().any(|f| f.rel_path == EXCLUDED_PROCGEN_PATH),
+            "procgen.rs must be excluded from TCB file list"
+        );
+        assert!(
             id1.files
                 .iter()
                 .any(|f| f.rel_path == "crates/wrela-gate/src/comparator.rs")
         );
+        assert!(id1.files.iter().any(|f| f.rel_path == "lean-toolchain"));
+        assert!(id1.files.iter().any(|f| f.rel_path == "Cargo.toml"));
 
-        // Editing policy.rs MUST NOT change kernel_id.
+        // Editing policy.rs and procgen.rs MUST NOT change kernel_id.
         fs::write(
             repo.join(EXCLUDED_POLICY_PATH),
             "pub fn policy_v2_completely_rewritten() { let _ = 42; }\n",
         )
         .unwrap();
-        let id_after_policy = compute_kernel_identity(&repo).unwrap();
+        fs::write(
+            repo.join(EXCLUDED_PROCGEN_PATH),
+            "pub fn procgen_v2_rewritten() { let _ = 99; }\n",
+        )
+        .unwrap();
+        let id_after_non_tcb = compute_kernel_identity(&repo).unwrap();
         assert_eq!(
-            id1.kernel_id, id_after_policy.kernel_id,
-            "editing policy.rs must not alter kernel_id"
+            id1.kernel_id, id_after_non_tcb.kernel_id,
+            "editing policy.rs or procgen.rs must not alter kernel_id"
+        );
+
+        // Editing lean-toolchain MUST change kernel_id.
+        fs::write(repo.join("lean-toolchain"), "leanprover/lean4:v4.99.0\n").unwrap();
+        let id_after_toolchain = compute_kernel_identity(&repo).unwrap();
+        assert_ne!(
+            id1.kernel_id, id_after_toolchain.kernel_id,
+            "editing lean-toolchain must alter kernel_id"
+        );
+
+        // Editing Cargo.toml MUST change kernel_id.
+        fs::write(
+            repo.join("Cargo.toml"),
+            "[workspace]\n# modified\nmembers = [\"crates/wrela-spec\", \"crates/wrela-gate\"]\n",
+        )
+        .unwrap();
+        let id_after_cargo = compute_kernel_identity(&repo).unwrap();
+        assert_ne!(
+            id_after_toolchain.kernel_id, id_after_cargo.kernel_id,
+            "editing Cargo.toml must alter kernel_id"
         );
 
         // Editing Wrela/Isa/Rv64.lean MUST change kernel_id.
         fs::write(repo.join("Wrela/Isa/Rv64.lean"), "-- rv64 isa modified\n").unwrap();
         let id_after_rv64 = compute_kernel_identity(&repo).unwrap();
         assert_ne!(
-            id1.kernel_id, id_after_rv64.kernel_id,
+            id_after_cargo.kernel_id, id_after_rv64.kernel_id,
             "editing Wrela/Isa/Rv64.lean must alter kernel_id"
         );
 
@@ -315,11 +376,78 @@ mod tests {
             "editing comparator.rs must alter kernel_id"
         );
 
-        // Deleting a required TCB file MUST fail closed.
-        fs::remove_file(repo.join("Wrela/Constitution/Bridge.lean")).unwrap();
+        // Adding/editing Wrela/Isa/DiffRunner.lean MUST NOT alter kernel_id.
+        fs::write(
+            repo.join(EXCLUDED_DIFF_RUNNER_PATH),
+            "-- offline diff runner\n",
+        )
+        .unwrap();
+        let id_after_diff_runner = compute_kernel_identity(&repo).unwrap();
+        assert_eq!(
+            id_after_comp.kernel_id, id_after_diff_runner.kernel_id,
+            "adding or editing Wrela/Isa/DiffRunner.lean must not alter kernel_id"
+        );
+        assert!(
+            !id_after_diff_runner
+                .files
+                .iter()
+                .any(|f| f.rel_path == EXCLUDED_DIFF_RUNNER_PATH),
+            "Wrela/Isa/DiffRunner.lean must be excluded from TCB file list"
+        );
+
+        // Adding a new Lean module under Wrela/ MUST automatically alter kernel_id!
+        fs::write(repo.join("Wrela/Extra.lean"), "-- new TCB module\n").unwrap();
+        let id_after_extra = compute_kernel_identity(&repo).unwrap();
+        assert_ne!(
+            id_after_comp.kernel_id, id_after_extra.kernel_id,
+            "adding Wrela/Extra.lean must automatically alter kernel_id"
+        );
+        assert!(
+            id_after_extra
+                .files
+                .iter()
+                .any(|f| f.rel_path == "Wrela/Extra.lean"),
+            "Wrela/Extra.lean must be picked up dynamically"
+        );
+
+        // Deleting a required fixed TCB file MUST fail closed.
+        fs::remove_file(repo.join("Wrela.lean")).unwrap();
         let err = compute_kernel_identity(&repo).expect_err("missing TCB file must fail");
         assert!(matches!(err, KernelIdError::MissingTcbFile { .. }));
 
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn real_repo_computes_kernel_identity_cleanly() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let id = compute_kernel_identity(repo_root).expect("real repo TCB must be complete");
+        for &fixed in FIXED_TCB_FILES {
+            assert!(
+                id.files.iter().any(|f| f.rel_path == fixed),
+                "missing fixed TCB file {fixed}"
+            );
+        }
+        for lean_tcb in [
+            "Wrela/Constitution/Bridge.lean",
+            "Wrela/Constitution/Defaults.lean",
+            "Wrela/Isa/Rv64.lean",
+            "Wrela/Semantics.lean",
+        ] {
+            assert!(
+                id.files.iter().any(|f| f.rel_path == lean_tcb),
+                "missing dynamically walked Lean TCB file {lean_tcb}"
+            );
+        }
+        for &excluded in EXCLUDED_NON_TCB_PATHS {
+            assert!(
+                !id.files.iter().any(|f| f.rel_path == excluded),
+                "non-TCB file {excluded} must be excluded"
+            );
+        }
     }
 }

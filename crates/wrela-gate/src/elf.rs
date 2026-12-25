@@ -1,7 +1,7 @@
 use std::fmt;
-use std::fs;
-use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -137,8 +137,16 @@ pub fn decode_program_bytes(bytes: &[u8]) -> Result<Vec<u32>, ElfError> {
     let (chunks, rem) = bytes.as_chunks::<4>();
     debug_assert!(rem.is_empty());
     let mut words = Vec::with_capacity(word_count);
-    for &chunk in chunks {
-        words.push(u32::from_le_bytes(chunk));
+    for (idx, &chunk) in chunks.iter().enumerate() {
+        let word = u32::from_le_bytes(chunk);
+        if (word & 0x7f) == 0x73 {
+            return Err(ElfError::InvalidBinary {
+                message: format!(
+                    "program word {idx} (0x{word:08x}) uses forbidden RV64 SYSTEM opcode 0x73 (ecall/ebreak/CSR)"
+                ),
+            });
+        }
+        words.push(word);
     }
     Ok(words)
 }
@@ -235,6 +243,15 @@ pub fn build_static_elf64(
                 words.len()
             ),
         });
+    }
+    for (idx, &word) in words.iter().enumerate() {
+        if (word & 0x7f) == 0x73 {
+            return Err(ElfError::InvalidBinary {
+                message: format!(
+                    "candidate word {idx} (0x{word:08x}) uses forbidden RV64 SYSTEM opcode 0x73 (ecall/ebreak/CSR)"
+                ),
+            });
+        }
     }
     if input_words.len() > MAX_INPUT_WORDS {
         return Err(ElfError::InvalidInput {
@@ -442,49 +459,139 @@ fn write_phdr(buf: &mut [u8], off: usize, p_flags: u32, p_offset: u64, p_vaddr: 
     put_u64(buf, off + 48, 0x1000); // p_align
 }
 
+fn find_exe_on_path(bin: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(bin);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn path_under_masked_dir(path: &Path) -> bool {
+    const MASKED: &[&str] = &["/home", "/root", "/run", "/var", "/tmp"];
+    MASKED.iter().any(|m| path.starts_with(m))
+}
+
 fn exec_elf_qemu(elf_bytes: &[u8], timeout: Duration) -> Result<Vec<u8>, ElfError> {
-    let seq = TMP_ELF_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = std::env::temp_dir().join(format!(
-        "wrela_run_{}_{}.elf",
-        std::process::id(),
-        seq
-    ));
+    let bwrap_bin = find_exe_on_path("bwrap").ok_or_else(|| ElfError::Io {
+        path: None,
+        message: "`bwrap` not found on PATH; refusing to execute qemu-riscv64 unsandboxed"
+            .to_string(),
+    })?;
+    let qemu_bin = find_exe_on_path("qemu-riscv64").ok_or_else(|| ElfError::Io {
+        path: None,
+        message: "`qemu-riscv64` not found on PATH".to_string(),
+    })?;
 
-    let write_res = (|| -> Result<(), ElfError> {
-        fs::write(&tmp_path, elf_bytes).map_err(|e| ElfError::Io {
-            path: Some(tmp_path.clone()),
-            message: e.to_string(),
-        })?;
-        let mut perms = fs::metadata(&tmp_path)
-            .map_err(|e| ElfError::Io {
-                path: Some(tmp_path.clone()),
-                message: e.to_string(),
-            })?
-            .permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&tmp_path, perms).map_err(|e| ElfError::Io {
-            path: Some(tmp_path.clone()),
-            message: e.to_string(),
-        })?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
+    let tmp_dir = std::env::temp_dir();
+    let mut tmp_path = None;
+    let mut file = None;
+    for _ in 0..64 {
+        let seq = TMP_ELF_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = tmp_dir.join(format!("wrela_run_{}_{}.elf", std::process::id(), seq));
+        match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o700)
+            .open(&candidate)
+        {
+            Ok(f) => {
+                tmp_path = Some(candidate);
+                file = Some(f);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(ElfError::Io {
+                    path: Some(candidate),
+                    message: e.to_string(),
+                });
+            }
+        }
     }
 
-    let result = run_command_with_timeout("qemu-riscv64", &[tmp_path.as_os_str()], timeout);
+    let tmp_path = tmp_path.ok_or_else(|| ElfError::Io {
+        path: Some(tmp_dir),
+        message: "failed to allocate unique temporary ELF file".to_string(),
+    })?;
+    let mut file = file.unwrap();
+
+    if let Err(e) = file.write_all(elf_bytes) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ElfError::Io {
+            path: Some(tmp_path),
+            message: e.to_string(),
+        });
+    }
+    // Close write handle before executing the ELF binary.
+    drop(file);
+
+    let mut bwrap_args: Vec<std::ffi::OsString> = vec![
+        "--ro-bind".into(),
+        "/".into(),
+        "/".into(),
+    ];
+    for mask_dir in ["/home", "/root", "/run", "/run/user", "/var", "/tmp"] {
+        if Path::new(mask_dir).exists() {
+            bwrap_args.push("--tmpfs".into());
+            bwrap_args.push(mask_dir.into());
+        }
+    }
+    bwrap_args.extend([
+        std::ffi::OsString::from("--dev"),
+        "/dev".into(),
+        "--proc".into(),
+        "/proc".into(),
+        "--clearenv".into(),
+    ]);
+    if path_under_masked_dir(&qemu_bin)
+        && let Some(parent) = qemu_bin.parent()
+    {
+        bwrap_args.push("--ro-bind".into());
+        bwrap_args.push(parent.as_os_str().to_os_string());
+        bwrap_args.push(parent.as_os_str().to_os_string());
+    }
+    if let Ok(canon_qemu) = fs::canonicalize(&qemu_bin)
+        && canon_qemu != qemu_bin
+        && path_under_masked_dir(&canon_qemu)
+        && let Some(parent) = canon_qemu.parent()
+    {
+        bwrap_args.push("--ro-bind".into());
+        bwrap_args.push(parent.as_os_str().to_os_string());
+        bwrap_args.push(parent.as_os_str().to_os_string());
+    }
+    bwrap_args.extend([
+        std::ffi::OsString::from("--ro-bind"),
+        tmp_path.as_os_str().to_os_string(),
+        tmp_path.as_os_str().to_os_string(),
+        "--setenv".into(),
+        "PATH".into(),
+        "/usr/bin:/bin".into(),
+        "--unshare-all".into(),
+        "--new-session".into(),
+        "--die-with-parent".into(),
+        "--".into(),
+        qemu_bin.as_os_str().to_os_string(),
+        tmp_path.as_os_str().to_os_string(),
+    ]);
+
+    let arg_refs: Vec<&std::ffi::OsStr> = bwrap_args.iter().map(|s| s.as_os_str()).collect();
+    let result = run_command_with_timeout(bwrap_bin.as_os_str(), &arg_refs, timeout);
     let _ = fs::remove_file(&tmp_path);
     result
 }
 
 fn run_command_with_timeout(
-    program: &str,
+    program: &std::ffi::OsStr,
     args: &[&std::ffi::OsStr],
     timeout: Duration,
 ) -> Result<Vec<u8>, ElfError> {
     let mut child = Command::new(program)
+        .env_clear()
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -492,7 +599,7 @@ fn run_command_with_timeout(
         .spawn()
         .map_err(|e| ElfError::Io {
             path: None,
-            message: format!("failed to spawn '{program}': {e}"),
+            message: format!("failed to spawn '{}': {e}", Path::new(program).display()),
         })?;
 
     let mut stdout_pipe = child.stdout.take().ok_or_else(|| ElfError::Io {
@@ -537,7 +644,10 @@ fn run_command_with_timeout(
                 let _ = err_handle.join();
                 return Err(ElfError::Io {
                     path: None,
-                    message: format!("error waiting on '{program}': {e}"),
+                    message: format!(
+                        "error waiting on '{}': {e}",
+                        Path::new(program).display()
+                    ),
                 });
             }
         }
@@ -676,5 +786,25 @@ mod tests {
         assert!(decode_program_bytes(&[1, 2, 3]).is_err());
         let too_big = vec![0u8; (MAX_PROGRAM_WORDS + 1) * 4];
         assert!(decode_program_bytes(&too_big).is_err());
+    }
+
+    #[test]
+    fn rejects_system_opcode_0x73_ecall_ebreak_csr() {
+        for bad_word in [0x0000_0073u32, 0x0010_0073u32, 0x3000_2573u32] {
+            let bytes = encode_program_bytes(&[0x0000_0513, bad_word, RET]);
+            let err = decode_program_bytes(&bytes)
+                .expect_err("decode_program_bytes must reject RV64 SYSTEM opcode 0x73");
+            assert!(
+                err.to_string().contains("0x73"),
+                "unexpected error for 0x{bad_word:08x}: {err}"
+            );
+
+            let elf_err = build_static_elf64(&[bad_word, RET], &[1], ElfMode::Pure { extra_arg: 0 })
+                .expect_err("build_static_elf64 must reject RV64 SYSTEM opcode 0x73");
+            assert!(
+                elf_err.to_string().contains("0x73"),
+                "unexpected ELF error for 0x{bad_word:08x}: {elf_err}"
+            );
+        }
     }
 }

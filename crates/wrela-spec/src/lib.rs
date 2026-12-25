@@ -747,29 +747,32 @@ mod tests {
             Err(SpecError::InvalidDomain { .. })
         ));
 
-        // Ledger accounts == 1 and accounts == 65
-        for bad_accounts in [1u64, 65u64] {
-            let ledger = format!(
+        // Ledger accounts == 1 (caught as DeadGuard via from < 1 && to < 1 && from != to) and accounts == 65 (InvalidDomain)
+        let ledger_template = |accounts: u64| {
+            format!(
                 r#"
                 machine l_bad {{
-                  param accounts: U64 = {bad_accounts}
-                  state durable bal: Array<U64>[{bad_accounts}]
+                  param accounts: U64 = {accounts}
+                  state durable bal: Array<U64>[{accounts}]
                   on transfer(from: U64, to: U64, amt: U64) -> Result<Unit, Reject> {{
                     require from < accounts
                     require to < accounts
+                    require from != to
                     require amt <= bal[from]
+                    require bal[to] + amt >= bal[to]
                     next bal[from] = bal[from] - amt
                     next bal[to] = bal[to] + amt
                     reply ok(())
                   }}
                 }}
                 "#
-            );
-            assert!(
-                matches!(check_source(&ledger, DEFAULTS), Err(SpecError::InvalidDomain { .. })),
-                "expected InvalidDomain for ledger accounts={bad_accounts}"
-            );
-        }
+            )
+        };
+        assert!(check_source(&ledger_template(1), DEFAULTS).is_err());
+        assert!(matches!(
+            check_source(&ledger_template(65), DEFAULTS),
+            Err(SpecError::InvalidDomain { .. })
+        ));
     }
 
     #[test]
@@ -1130,5 +1133,531 @@ mod tests {
         assert_ne!(c1.deploy_id, c2.deploy_id);
         assert_ne!(c1.behavior_id, c3.behavior_id);
         assert_ne!(c1.deploy_id, c3.deploy_id);
+    }
+
+    // -----------------------------------------------------------------------
+    // Security & soundness regression tests (C3, C4, H4, H5, M4 + real specs)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn real_repo_specs_all_check_and_lower_cleanly() {
+        let seats = check_source(include_str!("../../../specs/seats.wrela"), DEFAULTS)
+            .expect("specs/seats.wrela must check");
+        assert_eq!(
+            seats.lowered,
+            Some(LoweredSpec::Machine {
+                name: "seats".to_string(),
+                task: MachineTask::Seats { cap: 64 },
+                budget: BudgetSpec {
+                    max_steps_per_n: 0,
+                    max_steps_const: 128,
+                },
+            })
+        );
+
+        let ledger = check_source(include_str!("../../../specs/ledger.wrela"), DEFAULTS)
+            .expect("specs/ledger.wrela must check");
+        assert_eq!(
+            ledger.lowered,
+            Some(LoweredSpec::Machine {
+                name: "ledger".to_string(),
+                task: MachineTask::Ledger { accounts: 4 },
+                budget: BudgetSpec {
+                    max_steps_per_n: 0,
+                    max_steps_const: 128,
+                },
+            })
+        );
+
+        let argmin = check_source(include_str!("../../../specs/search_argmin.wrela"), DEFAULTS)
+            .expect("specs/search_argmin.wrela must check");
+        assert_eq!(
+            argmin.lowered,
+            Some(LoweredSpec::Pure {
+                name: "search_argmin".to_string(),
+                min_len: 1,
+                max_len: 1024,
+                task: PureTask::Argmin(TiePolicy::Smallest),
+                budget: BudgetSpec {
+                    max_steps_per_n: 10,
+                    max_steps_const: 10,
+                },
+            })
+        );
+
+        let argmax = check_source(include_str!("../../../specs/search_argmax.wrela"), DEFAULTS)
+            .expect("specs/search_argmax.wrela must check");
+        assert_eq!(
+            argmax.lowered,
+            Some(LoweredSpec::Pure {
+                name: "search_argmax".to_string(),
+                min_len: 1,
+                max_len: 1024,
+                task: PureTask::Argmax(TiePolicy::Smallest),
+                budget: BudgetSpec {
+                    max_steps_per_n: 10,
+                    max_steps_const: 10,
+                },
+            })
+        );
+
+        let contains = check_source(include_str!("../../../specs/array_contains.wrela"), DEFAULTS)
+            .expect("specs/array_contains.wrela must check");
+        assert_eq!(
+            contains.lowered,
+            Some(LoweredSpec::Pure {
+                name: "array_contains".to_string(),
+                min_len: 1,
+                max_len: 1024,
+                task: PureTask::Contains(CmpOp::Eq),
+                budget: BudgetSpec {
+                    max_steps_per_n: 10,
+                    max_steps_const: 10,
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn c3_ledger_rejects_missing_guards_swapped_abi_and_extra_clauses() {
+        // Missing `src != dst`
+        let no_distinct = r#"
+            machine l1 {
+              param accounts: U64 = 4
+              state durable bal: Array<U64>[4]
+              on transfer(src: U64, dst: U64, amt: U64) -> Result<Unit, Reject> {
+                require src < accounts
+                require dst < accounts
+                require amt <= bal[src]
+                require bal[dst] + amt >= bal[dst]
+                next bal[src] = bal[src] - amt
+                next bal[dst] = bal[dst] + amt
+                reply ok(())
+              }
+            }
+        "#;
+        assert_eq!(check_source(no_distinct, DEFAULTS).unwrap().lowered, None);
+
+        // Missing overflow guard
+        let no_overflow = r#"
+            machine l2 {
+              param accounts: U64 = 4
+              state durable bal: Array<U64>[4]
+              on transfer(src: U64, dst: U64, amt: U64) -> Result<Unit, Reject> {
+                require src < accounts
+                require dst < accounts
+                require src != dst
+                require amt <= bal[src]
+                next bal[src] = bal[src] - amt
+                next bal[dst] = bal[dst] + amt
+                reply ok(())
+              }
+            }
+        "#;
+        assert_eq!(check_source(no_overflow, DEFAULTS).unwrap().lowered, None);
+
+        // Swapped ABI parameter order `(dst, src, amt)`
+        let swapped_abi = r#"
+            machine l3 {
+              param accounts: U64 = 4
+              state durable bal: Array<U64>[4]
+              on transfer(dst: U64, src: U64, amt: U64) -> Result<Unit, Reject> {
+                require src < accounts
+                require dst < accounts
+                require src != dst
+                require amt <= bal[src]
+                require bal[dst] + amt >= bal[dst]
+                next bal[src] = bal[src] - amt
+                next bal[dst] = bal[dst] + amt
+                reply ok(())
+              }
+            }
+        "#;
+        assert_eq!(check_source(swapped_abi, DEFAULTS).unwrap().lowered, None);
+
+        // Extra unrecognized `require` guard
+        let extra_req = r#"
+            machine l4 {
+              param accounts: U64 = 4
+              state durable bal: Array<U64>[4]
+              on transfer(src: U64, dst: U64, amt: U64) -> Result<Unit, Reject> {
+                require src < accounts
+                require dst < accounts
+                require src != dst
+                require amt <= bal[src]
+                require bal[dst] + amt >= bal[dst]
+                require amt <= 100
+                next bal[src] = bal[src] - amt
+                next bal[dst] = bal[dst] + amt
+                reply ok(())
+              }
+            }
+        "#;
+        assert_eq!(check_source(extra_req, DEFAULTS).unwrap().lowered, None);
+
+        // Extra `next` update
+        let extra_next = r#"
+            machine l5 {
+              param accounts: U64 = 4
+              state durable bal: Array<U64>[4]
+              on transfer(src: U64, dst: U64, amt: U64) -> Result<Unit, Reject> {
+                require src < accounts
+                require dst < accounts
+                require src != dst
+                require amt <= bal[src]
+                require bal[dst] + amt >= bal[dst]
+                next bal[src] = bal[src] - amt
+                next bal[dst] = bal[dst] + amt
+                next bal[0] = 0
+                reply ok(())
+              }
+            }
+        "#;
+        assert_eq!(check_source(extra_next, DEFAULTS).unwrap().lowered, None);
+
+        // Non-trivial extra invariant
+        let extra_inv = r#"
+            machine l6 {
+              param accounts: U64 = 4
+              state durable bal: Array<U64>[4]
+              invariant bal[0] >= 10
+              on transfer(src: U64, dst: U64, amt: U64) -> Result<Unit, Reject> {
+                require src < accounts
+                require dst < accounts
+                require src != dst
+                require amt <= bal[src]
+                require bal[dst] + amt >= bal[dst]
+                next bal[src] = bal[src] - amt
+                next bal[dst] = bal[dst] + amt
+                reply ok(())
+              }
+            }
+        "#;
+        assert_eq!(check_source(extra_inv, DEFAULTS).unwrap().lowered, None);
+
+        // Ephemeral state must not lower
+        let ephemeral = r#"
+            machine l7 {
+              param accounts: U64 = 4
+              state ephemeral bal: Array<U64>[4]
+              on transfer(src: U64, dst: U64, amt: U64) -> Result<Unit, Reject> {
+                require src < accounts
+                require dst < accounts
+                require src != dst
+                require amt <= bal[src]
+                require bal[dst] + amt >= bal[dst]
+                next bal[src] = bal[src] - amt
+                next bal[dst] = bal[dst] + amt
+                reply ok(())
+              }
+            }
+        "#;
+        assert_eq!(check_source(ephemeral, DEFAULTS).unwrap().lowered, None);
+
+        // Alternate valid overflow guards (`bal[dst] <= bal[dst] + amt` and `amt + bal[dst] >= amt`)
+        let alt_ov = r#"
+            machine l_ok {
+              param accounts: U64 = 4
+              state durable bal: Array<U64>[4]
+              on transfer(src: U64, dst: U64, amt: U64) -> Result<Unit, Reject> {
+                require src < accounts
+                require dst < accounts
+                require dst != src
+                require bal[src] >= amt
+                require bal[dst] <= amt + bal[dst]
+                next bal[src] = bal[src] - amt
+                next bal[dst] = amt + bal[dst]
+                reply ok(())
+              }
+            }
+        "#;
+        assert!(matches!(
+            check_source(alt_ov, DEFAULTS).unwrap().lowered,
+            Some(LoweredSpec::Machine {
+                task: MachineTask::Ledger { accounts: 4 },
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn c4_seats_rejects_wrong_tie_extra_require_extra_invariant_and_nonzero_init() {
+        let base_seats = |tie: &str, extra_inv: &str, extra_res_req: &str, extra_rel_req: &str, init: &str, dur: &str| {
+            format!(
+                r#"
+                machine s_test {{
+                  param cap: U64 = 16
+                  state {dur} taken: Bitset<16> {init}
+                  {extra_inv}
+                  on reserve() -> Result<U64, Reject> {{
+                    {extra_res_req}
+                    pick s in 0..cap where !bit(taken, s) {tie}
+                    next taken = set_bit(taken, s)
+                    reply ok(s)
+                  }}
+                  on release(seat: U64) -> Result<Unit, Reject> {{
+                    require seat < cap
+                    require bit(taken, seat)
+                    {extra_rel_req}
+                    next taken = clear_bit(taken, seat)
+                    reply ok(())
+                  }}
+                }}
+                "#
+            )
+        };
+
+        // Tie largest, tie any, and omitted tie must NOT lower to MachineTask::Seats!
+        for bad_tie in ["tie largest", "tie any", ""] {
+            let src = base_seats(bad_tie, "", "", "", "= 0", "durable");
+            assert_eq!(
+                check_source(&src, DEFAULTS).unwrap().lowered,
+                None,
+                "tie `{bad_tie}` must not lower to Seats"
+            );
+        }
+
+        // Extra unrecognized require on reserve or release
+        let extra_res = base_seats("tie smallest", "", "require popcount(taken) < 4", "", "= 0", "durable");
+        assert_eq!(check_source(&extra_res, DEFAULTS).unwrap().lowered, None);
+
+        let extra_rel = base_seats("tie smallest", "", "", "require seat != 0", "= 0", "durable");
+        assert_eq!(check_source(&extra_rel, DEFAULTS).unwrap().lowered, None);
+
+        // Extra unrecognized invariant
+        let extra_inv = base_seats("tie smallest", "invariant popcount(taken) <= 4", "", "", "= 0", "durable");
+        assert_eq!(check_source(&extra_inv, DEFAULTS).unwrap().lowered, None);
+
+        // Non-zero init and ephemeral state
+        let nonzero_init = base_seats("tie smallest", "", "", "", "= 1", "durable");
+        assert_eq!(check_source(&nonzero_init, DEFAULTS).unwrap().lowered, None);
+
+        let eph = base_seats("tie smallest", "", "", "", "= 0", "ephemeral");
+        assert_eq!(check_source(&eph, DEFAULTS).unwrap().lowered, None);
+
+        // Exact optional `require exists s in 0..cap: !bit(taken, s)` IS still accepted
+        let with_exists_req = base_seats(
+            "tie smallest",
+            "invariant popcount(taken) <= cap",
+            "require exists x in 0..cap: !bit(taken, x)",
+            "",
+            "= 0",
+            "durable",
+        );
+        assert!(matches!(
+            check_source(&with_exists_req, DEFAULTS).unwrap().lowered,
+            Some(LoweredSpec::Machine {
+                task: MachineTask::Seats { cap: 16 },
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn h4_and_h5_first_index_and_argmin_argmax_soundness_regressions() {
+        // H5: argmin with `xs[idx] > xs[j]` on prefix must NOT lower
+        let bad_argmin_gt = r#"
+            spec bad_argmin {
+              input xs: Array<U64>[1..16]
+              output idx: U64
+              ensure idx < len(xs)
+              ensure forall j in 0..len(xs): xs[idx] <= xs[j]
+              ensure forall j in 0..idx: xs[idx] > xs[j]
+            }
+        "#;
+        assert_eq!(check_source(bad_argmin_gt, DEFAULTS).unwrap().lowered, None);
+
+        // H5: argmax with `xs[idx] < xs[j]` on prefix must NOT lower
+        let bad_argmax_lt = r#"
+            spec bad_argmax {
+              input xs: Array<U64>[1..16]
+              output idx: U64
+              ensure idx < len(xs)
+              ensure forall j in 0..len(xs): xs[j] <= xs[idx]
+              ensure forall j in 0..idx: xs[idx] < xs[j]
+            }
+        "#;
+        assert_eq!(check_source(bad_argmax_lt, DEFAULTS).unwrap().lowered, None);
+
+        // H5: conflicting inferred ties (both smallest AND largest) must NOT lower
+        let conflicting_tie = r#"
+            spec bad_tie {
+              input xs: Array<U64>[1..16]
+              output idx: U64
+              ensure idx < len(xs)
+              ensure forall j in 0..len(xs): xs[idx] <= xs[j]
+              ensure forall j in 0..idx: xs[idx] < xs[j]
+              ensure forall j in idx + 1..len(xs): xs[idx] < xs[j]
+            }
+        "#;
+        assert_eq!(check_source(conflicting_tie, DEFAULTS).unwrap().lowered, None);
+
+        // H4: Form B firstIndex WITHOUT `out <= len(arr)` and only one-sided `<->` must NOT lower
+        let no_le_bound = r#"
+            spec bad_first_unbound {
+              input xs: Array<U64>[1..16]
+              input target: U64
+              output pos: U64
+              ensure pos < len(xs) <-> exists j in 0..len(xs): xs[j] == target
+              ensure pos < len(xs) -> xs[pos] == target
+              ensure forall j in 0..pos: xs[j] != target
+            }
+        "#;
+        assert_eq!(check_source(no_le_bound, DEFAULTS).unwrap().lowered, None);
+
+        // H4: Form B firstIndex WITHOUT `out <= len(arr)` WITH BOTH `<->` links DOES lower
+        let both_iff_bound = r#"
+            spec ok_first_both_iff {
+              input xs: Array<U64>[1..16]
+              input target: U64
+              output pos: U64
+              ensure pos < len(xs) <-> exists j in 0..len(xs): xs[j] == target
+              ensure pos == len(xs) <-> forall j in 0..len(xs): xs[j] != target
+              ensure pos < len(xs) -> xs[pos] == target
+              ensure forall j in 0..pos: xs[j] != target
+            }
+        "#;
+        assert!(matches!(
+            check_source(both_iff_bound, DEFAULTS).unwrap().lowered,
+            Some(LoweredSpec::Pure {
+                task: PureTask::FirstIndex(CmpOp::Eq),
+                ..
+            })
+        ));
+
+        // H4: conflicting prefix_op clauses in firstIndex must NOT lower
+        let conflicting_prefix = r#"
+            spec bad_first_prefix {
+              input xs: Array<U64>[1..16]
+              input target: U64
+              output pos: U64
+              ensure pos <= len(xs)
+              ensure pos < len(xs) <-> exists j in 0..len(xs): xs[j] == target
+              ensure pos < len(xs) -> xs[pos] == target
+              ensure forall j in 0..pos: xs[j] < target
+              ensure forall j in 0..pos: xs[j] != target
+            }
+        "#;
+        assert_eq!(check_source(conflicting_prefix, DEFAULTS).unwrap().lowered, None);
+    }
+
+    #[test]
+    fn m4_rejects_vacuous_exists_implication_and_duplicate_deploy() {
+        let vacuous_exists = r#"
+            spec vac_ex {
+              input xs: Array<U64>[1..10]
+              output y: U64
+              ensure exists j in 0..len(xs): xs[j] >= 0
+            }
+        "#;
+        assert!(matches!(
+            check_source(vacuous_exists, DEFAULTS),
+            Err(SpecError::VacuousSpec { .. })
+        ));
+
+        let vacuous_implies = r#"
+            spec vac_imp {
+              input x: U64
+              output y: U64
+              ensure y == 0 -> y == 0
+            }
+        "#;
+        assert!(matches!(
+            check_source(vacuous_implies, DEFAULTS),
+            Err(SpecError::VacuousSpec { .. })
+        ));
+
+        let vacuous_iff = r#"
+            spec vac_iff {
+              input x: U64
+              output y: U64
+              ensure y == x <-> y == x
+            }
+        "#;
+        assert!(matches!(
+            check_source(vacuous_iff, DEFAULTS),
+            Err(SpecError::VacuousSpec { .. })
+        ));
+
+        let dup_deploy = r#"
+            spec s_dup_dep {
+              input xs: Array<U64>[1..10]
+              output y: U64
+              ensure y == sum(xs)
+            }
+            deploy s_dup_dep {
+              budget steps <= 10 * len(xs) + 10
+            }
+            deploy s_dup_dep {
+              budget steps <= 20 * len(xs) + 20
+            }
+        "#;
+        assert!(matches!(
+            check_source(dup_deploy, DEFAULTS),
+            Err(SpecError::Parse { .. })
+        ));
+    }
+
+    #[test]
+    fn m6_or_disjunction_tautology_and_u64_max_bounds() {
+        // Non-tautological disjunctions MUST be accepted (no longer falsely rejected via cmp_contradicts).
+        for ok_expr in [
+            "y == x || y < x",
+            "y == x || y > x",
+            "y < x || y > x",
+            "!(y < x || y > x)",
+            "!(y == x || y < x)",
+            "x == y || y > x",
+        ] {
+            let src = format!(
+                "spec ok_disj {{ input x: U64 output y: U64 ensure {ok_expr} }}"
+            );
+            assert!(
+                check_source(&src, DEFAULTS).is_ok(),
+                "expected valid spec for `{ok_expr}`, got {:?}",
+                check_source(&src, DEFAULTS)
+            );
+        }
+
+        // Exhaustive comparison disjunctions and u64::MAX tautologies MUST be rejected as VacuousSpec.
+        for vacuous_expr in [
+            "y <= 18446744073709551615",
+            "18446744073709551615 >= y",
+            "y + 0 <= 18446744073709551615",
+            "y <= x || y >= x",
+            "y == x || y != x",
+            "y < x || y >= x",
+            "y <= x || y > x",
+            "y <= x || y != x",
+            "y >= x || y != x",
+            "y <= x || x <= y",
+            "!(y == x) || y == x",
+        ] {
+            let src = format!(
+                "spec vac_disj {{ input x: U64 output y: U64 ensure {vacuous_expr} }}"
+            );
+            assert!(
+                matches!(check_source(&src, DEFAULTS), Err(SpecError::VacuousSpec { .. })),
+                "expected VacuousSpec for `{vacuous_expr}`, got {:?}",
+                check_source(&src, DEFAULTS)
+            );
+        }
+
+        // Impossible u64::MAX bounds (including non-Var LHS/RHS) MUST be rejected as DeadGuard.
+        for dead_expr in [
+            "y + 0 > 18446744073709551615",
+            "18446744073709551615 < y + 0",
+            "y > 18446744073709551615",
+            "18446744073709551615 < y",
+        ] {
+            let src = format!(
+                "spec dead_max {{ input x: U64 output y: U64 ensure {dead_expr} }}"
+            );
+            assert!(
+                matches!(check_source(&src, DEFAULTS), Err(SpecError::DeadGuard { .. })),
+                "expected DeadGuard for `{dead_expr}`, got {:?}",
+                check_source(&src, DEFAULTS)
+            );
+        }
     }
 }
