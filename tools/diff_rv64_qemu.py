@@ -1,0 +1,1106 @@
+#!/usr/bin/env python3
+"""Differential oracle testing Wrela.Isa.Rv64 (rv64_diff_runner) against real qemu-riscv64.
+
+Covers all 62 RV64IM instructions with directed edge-case tests and deterministic
+randomized multi-instruction programs (straight-line, memory-access, branching/looping).
+Exits non-zero on ANY register, output RAM, or execution status mismatch.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Sequence, Tuple
+
+# Flat-memory ABI constants (must match Wrela.Isa.Rv64 and wrela/GRAMMAR.md)
+RAM_BASE = 0x40000000
+RAM_END = 0x40010000
+IN_BASE = 0x40000000
+OUT_BASE = 0x40004000
+SCRATCH_BASE = 0x40008000
+INIT_SP = 0x4000FFF0
+HARNESS_BASE = 0x50000000
+CODE_BASE = 0x80000000
+HALT_ADDR = 0x80001000
+ENTRY_ADDR = 0x80001800
+
+MASK64 = (1 << 64) - 1
+INT64_MIN = 0x8000000000000000
+INT64_MAX = 0x7FFFFFFFFFFFFFFF
+NEG1 = 0xFFFFFFFFFFFFFFFF
+INT32_MIN = 0xFFFFFFFF80000000
+
+ALL_62_MNEMONICS = {
+    # RV64I R-type (10)
+    "ADD", "SUB", "SLL", "SLT", "SLTU", "XOR", "SRL", "SRA", "OR", "AND",
+    # RV64I I-type ALU (9)
+    "ADDI", "SLTI", "SLTIU", "XORI", "ORI", "ANDI", "SLLI", "SRLI", "SRAI",
+    # RV64I W-type (9)
+    "ADDW", "SUBW", "SLLW", "SRLW", "SRAW", "ADDIW", "SLLIW", "SRLIW", "SRAIW",
+    # RV64I Upper (2)
+    "LUI", "AUIPC",
+    # RV64I Loads (7)
+    "LB", "LH", "LW", "LD", "LBU", "LHU", "LWU",
+    # RV64I Stores (4)
+    "SB", "SH", "SW", "SD",
+    # RV64I Branches (6)
+    "BEQ", "BNE", "BLT", "BGE", "BLTU", "BGEU",
+    # RV64I Jumps (2)
+    "JAL", "JALR",
+    # RV64M Mul/Div (13)
+    "MUL", "MULH", "MULHSU", "MULHU", "DIV", "DIVU", "REM", "REMU",
+    "MULW", "DIVW", "DIVUW", "REMW", "REMUW",
+}
+
+COVERED_MNEMONICS: set[str] = set()
+
+
+# ---------------------------------------------------------------------------
+# RV64IM bit-exact machine-word encoders
+# ---------------------------------------------------------------------------
+
+def _enc_r(funct7: int, rs2: int, rs1: int, funct3: int, rd: int, opcode: int) -> int:
+    return (
+        ((funct7 & 0x7F) << 25)
+        | ((rs2 & 0x1F) << 20)
+        | ((rs1 & 0x1F) << 15)
+        | ((funct3 & 0x7) << 12)
+        | ((rd & 0x1F) << 7)
+        | (opcode & 0x7F)
+    )
+
+
+def _enc_i(imm: int, rs1: int, funct3: int, rd: int, opcode: int) -> int:
+    return (
+        ((imm & 0xFFF) << 20)
+        | ((rs1 & 0x1F) << 15)
+        | ((funct3 & 0x7) << 12)
+        | ((rd & 0x1F) << 7)
+        | (opcode & 0x7F)
+    )
+
+
+def _enc_s(imm: int, rs2: int, rs1: int, funct3: int, opcode: int = 0x23) -> int:
+    u = imm & 0xFFF
+    hi7 = (u >> 5) & 0x7F
+    lo5 = u & 0x1F
+    return (
+        (hi7 << 25)
+        | ((rs2 & 0x1F) << 20)
+        | ((rs1 & 0x1F) << 15)
+        | ((funct3 & 0x7) << 12)
+        | (lo5 << 7)
+        | (opcode & 0x7F)
+    )
+
+
+def _enc_b(imm: int, rs2: int, rs1: int, funct3: int, opcode: int = 0x63) -> int:
+    assert imm % 2 == 0 and -4096 <= imm <= 4094, f"invalid B-type imm: {imm}"
+    u = imm & 0x1FFF
+    b12 = (u >> 12) & 0x1
+    b10_5 = (u >> 5) & 0x3F
+    b4_1 = (u >> 1) & 0xF
+    b11 = (u >> 11) & 0x1
+    return (
+        (b12 << 31)
+        | (b10_5 << 25)
+        | ((rs2 & 0x1F) << 20)
+        | ((rs1 & 0x1F) << 15)
+        | ((funct3 & 0x7) << 12)
+        | (b4_1 << 8)
+        | (b11 << 7)
+        | (opcode & 0x7F)
+    )
+
+
+def _enc_u(imm20: int, rd: int, opcode: int) -> int:
+    return ((imm20 & 0xFFFFF) << 12) | ((rd & 0x1F) << 7) | (opcode & 0x7F)
+
+
+def _enc_j(imm: int, rd: int, opcode: int = 0x6F) -> int:
+    assert imm % 2 == 0 and -(1 << 20) <= imm <= (1 << 20) - 2, f"invalid J-type imm: {imm}"
+    u = imm & 0x1FFFFF
+    b20 = (u >> 20) & 0x1
+    b10_1 = (u >> 1) & 0x3FF
+    b11 = (u >> 11) & 0x1
+    b19_12 = (u >> 12) & 0xFF
+    return (
+        (b20 << 31)
+        | (b10_1 << 21)
+        | (b11 << 20)
+        | (b19_12 << 12)
+        | ((rd & 0x1F) << 7)
+        | (opcode & 0x7F)
+    )
+
+
+def _mark(name: str, word: int, track: bool = True) -> int:
+    if track:
+        COVERED_MNEMONICS.add(name)
+    return word
+
+
+# RV64I R-type
+def ADD(rd: int, rs1: int, rs2: int) -> int: return _mark("ADD", _enc_r(0x00, rs2, rs1, 0x0, rd, 0x33))
+def SUB(rd: int, rs1: int, rs2: int) -> int: return _mark("SUB", _enc_r(0x20, rs2, rs1, 0x0, rd, 0x33))
+def SLL(rd: int, rs1: int, rs2: int) -> int: return _mark("SLL", _enc_r(0x00, rs2, rs1, 0x1, rd, 0x33))
+def SLT(rd: int, rs1: int, rs2: int) -> int: return _mark("SLT", _enc_r(0x00, rs2, rs1, 0x2, rd, 0x33))
+def SLTU(rd: int, rs1: int, rs2: int) -> int: return _mark("SLTU", _enc_r(0x00, rs2, rs1, 0x3, rd, 0x33))
+def XOR(rd: int, rs1: int, rs2: int) -> int: return _mark("XOR", _enc_r(0x00, rs2, rs1, 0x4, rd, 0x33))
+def SRL(rd: int, rs1: int, rs2: int) -> int: return _mark("SRL", _enc_r(0x00, rs2, rs1, 0x5, rd, 0x33))
+def SRA(rd: int, rs1: int, rs2: int) -> int: return _mark("SRA", _enc_r(0x20, rs2, rs1, 0x5, rd, 0x33))
+def OR(rd: int, rs1: int, rs2: int) -> int: return _mark("OR", _enc_r(0x00, rs2, rs1, 0x6, rd, 0x33))
+def AND(rd: int, rs1: int, rs2: int) -> int: return _mark("AND", _enc_r(0x00, rs2, rs1, 0x7, rd, 0x33))
+
+# RV64I I-type ALU
+def ADDI(rd: int, rs1: int, imm: int, track: bool = True) -> int: return _mark("ADDI", _enc_i(imm, rs1, 0x0, rd, 0x13), track)
+def SLTI(rd: int, rs1: int, imm: int) -> int: return _mark("SLTI", _enc_i(imm, rs1, 0x2, rd, 0x13))
+def SLTIU(rd: int, rs1: int, imm: int) -> int: return _mark("SLTIU", _enc_i(imm, rs1, 0x3, rd, 0x13))
+def XORI(rd: int, rs1: int, imm: int) -> int: return _mark("XORI", _enc_i(imm, rs1, 0x4, rd, 0x13))
+def ORI(rd: int, rs1: int, imm: int) -> int: return _mark("ORI", _enc_i(imm, rs1, 0x6, rd, 0x13))
+def ANDI(rd: int, rs1: int, imm: int) -> int: return _mark("ANDI", _enc_i(imm, rs1, 0x7, rd, 0x13))
+def SLLI(rd: int, rs1: int, shamt: int) -> int: return _mark("SLLI", _enc_i(shamt & 0x3F, rs1, 0x1, rd, 0x13))
+def SRLI(rd: int, rs1: int, shamt: int) -> int: return _mark("SRLI", _enc_i(shamt & 0x3F, rs1, 0x5, rd, 0x13))
+def SRAI(rd: int, rs1: int, shamt: int) -> int: return _mark("SRAI", _enc_i((0x10 << 6) | (shamt & 0x3F), rs1, 0x5, rd, 0x13))
+
+# RV64I W-type
+def ADDW(rd: int, rs1: int, rs2: int) -> int: return _mark("ADDW", _enc_r(0x00, rs2, rs1, 0x0, rd, 0x3B))
+def SUBW(rd: int, rs1: int, rs2: int) -> int: return _mark("SUBW", _enc_r(0x20, rs2, rs1, 0x0, rd, 0x3B))
+def SLLW(rd: int, rs1: int, rs2: int) -> int: return _mark("SLLW", _enc_r(0x00, rs2, rs1, 0x1, rd, 0x3B))
+def SRLW(rd: int, rs1: int, rs2: int) -> int: return _mark("SRLW", _enc_r(0x00, rs2, rs1, 0x5, rd, 0x3B))
+def SRAW(rd: int, rs1: int, rs2: int) -> int: return _mark("SRAW", _enc_r(0x20, rs2, rs1, 0x5, rd, 0x3B))
+def ADDIW(rd: int, rs1: int, imm: int) -> int: return _mark("ADDIW", _enc_i(imm, rs1, 0x0, rd, 0x1B))
+def SLLIW(rd: int, rs1: int, shamt: int) -> int: return _mark("SLLIW", _enc_i(shamt & 0x1F, rs1, 0x1, rd, 0x1B))
+def SRLIW(rd: int, rs1: int, shamt: int) -> int: return _mark("SRLIW", _enc_i(shamt & 0x1F, rs1, 0x5, rd, 0x1B))
+def SRAIW(rd: int, rs1: int, shamt: int) -> int: return _mark("SRAIW", _enc_i((0x20 << 5) | (shamt & 0x1F), rs1, 0x5, rd, 0x1B))
+
+# RV64I Upper
+def LUI(rd: int, imm20: int, track: bool = True) -> int: return _mark("LUI", _enc_u(imm20, rd, 0x37), track)
+def AUIPC(rd: int, imm20: int) -> int: return _mark("AUIPC", _enc_u(imm20, rd, 0x17))
+
+# RV64I Loads
+def LB(rd: int, rs1: int, imm: int) -> int: return _mark("LB", _enc_i(imm, rs1, 0x0, rd, 0x03))
+def LH(rd: int, rs1: int, imm: int) -> int: return _mark("LH", _enc_i(imm, rs1, 0x1, rd, 0x03))
+def LW(rd: int, rs1: int, imm: int) -> int: return _mark("LW", _enc_i(imm, rs1, 0x2, rd, 0x03))
+def LD(rd: int, rs1: int, imm: int, track: bool = True) -> int: return _mark("LD", _enc_i(imm, rs1, 0x3, rd, 0x03), track)
+def LBU(rd: int, rs1: int, imm: int) -> int: return _mark("LBU", _enc_i(imm, rs1, 0x4, rd, 0x03))
+def LHU(rd: int, rs1: int, imm: int) -> int: return _mark("LHU", _enc_i(imm, rs1, 0x5, rd, 0x03))
+def LWU(rd: int, rs1: int, imm: int) -> int: return _mark("LWU", _enc_i(imm, rs1, 0x6, rd, 0x03))
+
+# RV64I Stores (rs1 = base, rs2 = value)
+def SB(rs1: int, rs2: int, imm: int) -> int: return _mark("SB", _enc_s(imm, rs2, rs1, 0x0))
+def SH(rs1: int, rs2: int, imm: int) -> int: return _mark("SH", _enc_s(imm, rs2, rs1, 0x1))
+def SW(rs1: int, rs2: int, imm: int) -> int: return _mark("SW", _enc_s(imm, rs2, rs1, 0x2))
+def SD(rs1: int, rs2: int, imm: int, track: bool = True) -> int: return _mark("SD", _enc_s(imm, rs2, rs1, 0x3), track)
+
+# RV64I Branches
+def BEQ(rs1: int, rs2: int, imm: int) -> int: return _mark("BEQ", _enc_b(imm, rs2, rs1, 0x0))
+def BNE(rs1: int, rs2: int, imm: int) -> int: return _mark("BNE", _enc_b(imm, rs2, rs1, 0x1))
+def BLT(rs1: int, rs2: int, imm: int) -> int: return _mark("BLT", _enc_b(imm, rs2, rs1, 0x4))
+def BGE(rs1: int, rs2: int, imm: int) -> int: return _mark("BGE", _enc_b(imm, rs2, rs1, 0x5))
+def BLTU(rs1: int, rs2: int, imm: int) -> int: return _mark("BLTU", _enc_b(imm, rs2, rs1, 0x6))
+def BGEU(rs1: int, rs2: int, imm: int) -> int: return _mark("BGEU", _enc_b(imm, rs2, rs1, 0x7))
+
+# RV64I Jumps
+def JAL(rd: int, imm: int, track: bool = True) -> int: return _mark("JAL", _enc_j(imm, rd), track)
+def JALR(rd: int, rs1: int, imm: int, track: bool = True) -> int: return _mark("JALR", _enc_i(imm, rs1, 0x0, rd, 0x67), track)
+
+# RV64M Mul / Div
+def MUL(rd: int, rs1: int, rs2: int) -> int: return _mark("MUL", _enc_r(0x01, rs2, rs1, 0x0, rd, 0x33))
+def MULH(rd: int, rs1: int, rs2: int) -> int: return _mark("MULH", _enc_r(0x01, rs2, rs1, 0x1, rd, 0x33))
+def MULHSU(rd: int, rs1: int, rs2: int) -> int: return _mark("MULHSU", _enc_r(0x01, rs2, rs1, 0x2, rd, 0x33))
+def MULHU(rd: int, rs1: int, rs2: int) -> int: return _mark("MULHU", _enc_r(0x01, rs2, rs1, 0x3, rd, 0x33))
+def DIV(rd: int, rs1: int, rs2: int) -> int: return _mark("DIV", _enc_r(0x01, rs2, rs1, 0x4, rd, 0x33))
+def DIVU(rd: int, rs1: int, rs2: int) -> int: return _mark("DIVU", _enc_r(0x01, rs2, rs1, 0x5, rd, 0x33))
+def REM(rd: int, rs1: int, rs2: int) -> int: return _mark("REM", _enc_r(0x01, rs2, rs1, 0x6, rd, 0x33))
+def REMU(rd: int, rs1: int, rs2: int) -> int: return _mark("REMU", _enc_r(0x01, rs2, rs1, 0x7, rd, 0x33))
+def MULW(rd: int, rs1: int, rs2: int) -> int: return _mark("MULW", _enc_r(0x01, rs2, rs1, 0x0, rd, 0x3B))
+def DIVW(rd: int, rs1: int, rs2: int) -> int: return _mark("DIVW", _enc_r(0x01, rs2, rs1, 0x4, rd, 0x3B))
+def DIVUW(rd: int, rs1: int, rs2: int) -> int: return _mark("DIVUW", _enc_r(0x01, rs2, rs1, 0x5, rd, 0x3B))
+def REMW(rd: int, rs1: int, rs2: int) -> int: return _mark("REMW", _enc_r(0x01, rs2, rs1, 0x6, rd, 0x3B))
+def REMUW(rd: int, rs1: int, rs2: int) -> int: return _mark("REMUW", _enc_r(0x01, rs2, rs1, 0x7, rd, 0x3B))
+
+ECALL = 0x00000073
+RET = _enc_i(0, 1, 0x0, 0, 0x67)  # jalr x0, x1, 0
+
+
+# ---------------------------------------------------------------------------
+# Testcase representation
+# ---------------------------------------------------------------------------
+
+@dataclass
+class TestCase:
+    name: str
+    words: List[int]
+    init_regs: Dict[int, int] = field(default_factory=dict)
+    in_words: List[int] = field(default_factory=list)
+    ram_writes: List[Tuple[int, int]] = field(default_factory=list)
+    out_count: int = 8
+    max_steps: int = 10000
+    append_ret: bool = True
+
+
+# ---------------------------------------------------------------------------
+# Static ELF64 generator + qemu-riscv64 executor
+# ---------------------------------------------------------------------------
+
+def build_elf64(tc: TestCase) -> bytes:
+    """Build a static RV64IM ELF64 executable matching the exact Wrela flat-memory ABI."""
+    words = list(tc.words)
+    if tc.append_ret:
+        words.append(RET)
+    assert len(words) <= 1020, f"program too large: {len(words)} words"
+
+    # Segment 0: Wrela RAM [0x40000000, 0x40010000)
+    ram = bytearray(0x10000)
+    for idx, val in enumerate(tc.in_words):
+        off = idx * 8
+        struct.pack_into("<Q", ram, off, val & MASK64)
+    for addr, val in tc.ram_writes:
+        assert RAM_BASE <= addr and addr + 8 <= RAM_END
+        struct.pack_into("<Q", ram, addr - RAM_BASE, val & MASK64)
+
+    # Segment 1: Harness data page [0x50000000, 0x50001000)
+    harness = bytearray(0x1000)
+    regs_arr = [0] * 32
+    regs_arr[1] = HALT_ADDR
+    regs_arr[2] = INIT_SP
+    for r, v in tc.init_regs.items():
+        if 1 <= r <= 31:
+            regs_arr[r] = v & MASK64
+    for i in range(32):
+        struct.pack_into("<Q", harness, i * 8, regs_arr[i])
+
+    # Segment 2: Code + Trampolines [0x80000000, 0x80002000)
+    code = bytearray(0x2000)
+    for idx, w in enumerate(words):
+        struct.pack_into("<I", code, idx * 4, w & 0xFFFFFFFF)
+
+    # Halt & dump trampoline at HALT_ADDR = 0x80001000 (offset 0x1000 in code seg)
+    # Uses x1 as base pointer to HARNESS_BASE, preserving & dumping x0 and x2..x31 verbatim.
+    tramp: List[int] = [
+        LUI(1, HARNESS_BASE >> 12, track=False),  # x1 = 0x50000000
+        SD(1, 0, 0x100, track=False),              # out_regs[0] = 0
+        SD(1, 0, 0x108, track=False),              # out_regs[1] = 0 (placeholder)
+    ]
+    for r in range(2, 32):
+        tramp.append(SD(1, r, 0x100 + 8 * r, track=False))
+    # write(1, 0x50000100, 256)
+    tramp.extend([
+        ADDI(10, 0, 1, track=False),
+        ADDI(11, 1, 0x100, track=False),
+        ADDI(12, 0, 256, track=False),
+        ADDI(17, 0, 64, track=False),
+        ECALL,
+    ])
+    # write(1, OUT_BASE, out_count * 8)
+    out_bytes = tc.out_count * 8
+    if out_bytes > 0:
+        assert out_bytes <= 2040, "out_count too large for single addi"
+        tramp.extend([
+            ADDI(10, 0, 1, track=False),
+            LUI(11, OUT_BASE >> 12, track=False),
+            ADDI(12, 0, out_bytes, track=False),
+            ADDI(17, 0, 64, track=False),
+            ECALL,
+        ])
+    # exit_group(0)
+    tramp.extend([
+        ADDI(10, 0, 0, track=False),
+        ADDI(17, 0, 94, track=False),
+        ECALL,
+    ])
+    for idx, w in enumerate(tramp):
+        struct.pack_into("<I", code, 0x1000 + idx * 4, w & 0xFFFFFFFF)
+
+    # Entry shim at ENTRY_ADDR = 0x80001800 (offset 0x1800 in code seg)
+    # Loads ALL initial registers x1..x31 from HARNESS_BASE, then jumps to CODE_BASE via jal x0.
+    entry: List[int] = [LUI(31, HARNESS_BASE >> 12, track=False)]
+    for r in range(1, 31):
+        entry.append(LD(r, 31, 8 * r, track=False))
+    entry.append(LD(31, 31, 8 * 31, track=False))
+    cur_pc = ENTRY_ADDR + len(entry) * 4
+    entry.append(JAL(0, CODE_BASE - cur_pc, track=False))
+    for idx, w in enumerate(entry):
+        struct.pack_into("<I", code, 0x1800 + idx * 4, w & 0xFFFFFFFF)
+
+    # ELF64 header + 3 PT_LOAD program headers
+    e_ident = b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 8
+    ehdr = struct.pack(
+        "<16sHHIQQQIHHHHHH",
+        e_ident,
+        2,           # ET_EXEC
+        243,         # EM_RISCV
+        1,           # EV_CURRENT
+        ENTRY_ADDR,  # e_entry
+        64,          # e_phoff
+        0,           # e_shoff
+        0,           # e_flags
+        64,          # e_ehsize
+        56,          # e_phentsize
+        3,           # e_phnum
+        0,           # e_shentsize
+        0,           # e_shnum
+        0,           # e_shstrndx
+    )
+
+    def phdr(p_flags: int, p_offset: int, p_vaddr: int, p_size: int) -> bytes:
+        return struct.pack(
+            "<IIQQQQQQ",
+            1,         # PT_LOAD
+            p_flags,
+            p_offset,
+            p_vaddr,
+            p_vaddr,
+            p_size,
+            p_size,
+            0x1000,
+        )
+
+    phdrs = (
+        phdr(6, 0x1000, RAM_BASE, len(ram))
+        + phdr(6, 0x11000, HARNESS_BASE, len(harness))
+        + phdr(5, 0x12000, CODE_BASE, len(code))
+    )
+    header_page = ehdr + phdrs
+    header_page += b"\x00" * (0x1000 - len(header_page))
+    return header_page + bytes(ram) + bytes(harness) + bytes(code)
+
+
+def run_qemu(tc: TestCase, tmpdir: Path) -> Tuple[List[int], List[int]]:
+    elf_bytes = build_elf64(tc)
+    elf_path = tmpdir / "prog.elf"
+    elf_path.write_bytes(elf_bytes)
+    os.chmod(elf_path, 0o755)
+    proc = subprocess.run(
+        ["qemu-riscv64", str(elf_path)],
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"qemu-riscv64 failed on '{tc.name}' (rc={proc.returncode}): {proc.stderr.decode(errors='replace')}"
+        )
+    expected_len = 256 + tc.out_count * 8
+    if len(proc.stdout) != expected_len:
+        raise RuntimeError(
+            f"qemu-riscv64 short/long dump on '{tc.name}': got {len(proc.stdout)} bytes, expected {expected_len}"
+        )
+    regs = list(struct.unpack("<32Q", proc.stdout[:256]))
+    out = list(struct.unpack(f"<{tc.out_count}Q", proc.stdout[256:])) if tc.out_count else []
+    return regs, out
+
+
+def run_lean(tc: TestCase, runner_bin: Path) -> dict:
+    words = list(tc.words)
+    if tc.append_ret:
+        words.append(RET)
+    lines = [
+        "words " + " ".join(f"0x{w & 0xFFFFFFFF:08x}" for w in words),
+        f"reg 1 0x{HALT_ADDR:016x}",
+        f"reg 2 0x{INIT_SP:016x}",
+    ]
+    for r, v in sorted(tc.init_regs.items()):
+        lines.append(f"reg {r} 0x{v & MASK64:016x}")
+    if tc.in_words:
+        lines.append("in_words " + " ".join(f"0x{v & MASK64:016x}" for v in tc.in_words))
+    for addr, val in tc.ram_writes:
+        lines.append(f"ram 0x{addr & MASK64:016x} 0x{val & MASK64:016x}")
+    lines.append(f"out_count {tc.out_count}")
+    lines.append(f"max_steps {tc.max_steps}")
+    payload = "\n".join(lines) + "\n"
+
+    proc = subprocess.run(
+        [str(runner_bin)],
+        input=payload,
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"rv64_diff_runner failed on '{tc.name}' (rc={proc.returncode}): {proc.stderr}"
+        )
+    return json.loads(proc.stdout)
+
+
+def compare_testcase(tc: TestCase, runner_bin: Path, tmpdir: Path) -> List[str]:
+    errors: List[str] = []
+    lean_res = run_lean(tc, runner_bin)
+    if lean_res["status"] != "halted":
+        errors.append(
+            f"Lean status={lean_res['status']} pc={lean_res['pc']} steps={lean_res['steps']} (expected halted)"
+        )
+        return errors
+    if lean_res["cost"]["total"] != lean_res["steps"]:
+        errors.append(
+            f"Lean cost.total={lean_res['cost']['total']} != steps={lean_res['steps']}"
+        )
+    qemu_regs, qemu_out = run_qemu(tc, tmpdir)
+    lean_regs = [int(h, 16) for h in lean_res["regs"]]
+    lean_out = [int(h, 16) for h in lean_res["out"]]
+
+    # Compare x0 and x2..x31 (x1 is overwritten by the QEMU halt trampoline)
+    for r in [0] + list(range(2, 32)):
+        if lean_regs[r] != qemu_regs[r]:
+            errors.append(
+                f"x{r} mismatch: lean=0x{lean_regs[r]:016x} qemu=0x{qemu_regs[r]:016x}"
+            )
+    for i in range(tc.out_count):
+        if lean_out[i] != qemu_out[i]:
+            errors.append(
+                f"out[{i}] mismatch: lean=0x{lean_out[i]:016x} qemu=0x{qemu_out[i]:016x}"
+            )
+    return errors
+
+
+# ---------------------------------------------------------------------------
+# Directed edge-case test suite (all 62 RV64IM instructions)
+# ---------------------------------------------------------------------------
+
+def build_directed_tests() -> List[TestCase]:
+    tests: List[TestCase] = []
+
+    # 1. RV64I R-type ALU edge cases
+    r_pairs = [
+        ("zero_one", 0, 1),
+        ("neg1_neg1", NEG1, NEG1),
+        ("min_max", INT64_MIN, INT64_MAX),
+        ("max_min", INT64_MAX, INT64_MIN),
+        ("mixed_shift64", 0xFEDCBA9876543210, 64),
+        ("mixed_shift65", 0xFEDCBA9876543210, 65),
+        ("mixed_shift63", 0x8000000000000001, 63),
+        ("pos_shift31", 0x7123456789ABCDEF, 31),
+        ("neg_shift_mask", 0x80000000000000F0, 0xFFFFFFFFFFFFFFFF),
+    ]
+    for label, a, b in r_pairs:
+        tests.append(TestCase(
+            name=f"directed_rtype_{label}",
+            init_regs={5: a, 6: b},
+            words=[
+                ADD(10, 5, 6),
+                SUB(11, 5, 6),
+                SLL(12, 5, 6),
+                SLT(13, 5, 6),
+                SLTU(14, 5, 6),
+                XOR(15, 5, 6),
+                SRL(16, 5, 6),
+                SRA(17, 5, 6),
+                OR(18, 5, 6),
+                AND(19, 5, 6),
+            ],
+            out_count=0,
+        ))
+
+    # 2. RV64I I-type ALU edge cases (signed/unsigned immediates & 6-bit shifts)
+    for label, a in [
+        ("zero", 0),
+        ("neg1", NEG1),
+        ("int64_min", INT64_MIN),
+        ("int64_max", INT64_MAX),
+        ("pattern", 0x87654321FEDCBA98),
+    ]:
+        tests.append(TestCase(
+            name=f"directed_itype_imm_{label}",
+            init_regs={5: a},
+            words=[
+                ADDI(10, 5, 2047),
+                ADDI(11, 5, -2048),
+                ADDI(12, 5, -1),
+                SLTI(13, 5, 0),
+                SLTI(14, 5, -1),
+                SLTI(15, 5, 2047),
+                SLTIU(16, 5, 1),     # seqz idiom
+                SLTIU(17, 5, -1),    # unsigned < 0xffffffffffffffff
+                SLTIU(18, 5, -2048),
+                XORI(19, 5, -1),     # bitwise not
+                XORI(20, 5, 0x555),
+                ORI(21, 5, -2048),
+                ORI(22, 5, 0x2AA),
+                ANDI(23, 5, -16),
+                ANDI(24, 5, 0x7FF),
+            ],
+            out_count=0,
+        ))
+
+    for shamt in [0, 1, 7, 31, 32, 62, 63]:
+        tests.append(TestCase(
+            name=f"directed_itype_shift6_{shamt}",
+            init_regs={5: 0x8123456789ABCDEF, 6: 0x7123456789ABCDEF},
+            words=[
+                SLLI(10, 5, shamt),
+                SRLI(11, 5, shamt),
+                SRAI(12, 5, shamt),
+                SLLI(13, 6, shamt),
+                SRLI(14, 6, shamt),
+                SRAI(15, 6, shamt),
+            ],
+            out_count=0,
+        ))
+
+    # 3. RV64I W-type (32-bit sign-extension, 5-bit shift mask, upper-32 garbage)
+    w_cases = [
+        ("wrap_neg", 0xDEADBEEF7FFFFFFF, 0xCAFEBABE00000001),
+        ("wrap_pos", 0x1234567880000000, 0xABCDEF0180000000),
+        ("shift32_wrap0", 0x0000000080000000, 32),  # 5-bit mask -> shift by 0, sign-extend bit 31!
+        ("shift33_wrap1", 0xDEADBEEF80000001, 33),  # 5-bit mask -> shift by 1
+        ("shift63_wrap31", 0x1111111180000001, 63), # 5-bit mask -> shift by 31
+        ("pos32_garbage_hi", 0xFFFFFFFF76543210, 0xFFFFFFFF00000005),
+    ]
+    for label, a, b in w_cases:
+        tests.append(TestCase(
+            name=f"directed_wtype_{label}",
+            init_regs={5: a, 6: b},
+            words=[
+                ADDW(10, 5, 6),
+                SUBW(11, 5, 6),
+                SLLW(12, 5, 6),
+                SRLW(13, 5, 6),
+                SRAW(14, 5, 6),
+                ADDIW(15, 5, 1),
+                ADDIW(16, 5, -1),
+                ADDIW(17, 5, -2048),
+            ],
+            out_count=0,
+        ))
+
+    for shamt in [0, 1, 15, 31]:
+        tests.append(TestCase(
+            name=f"directed_wtype_shift5_{shamt}",
+            init_regs={5: 0x0000000080000001, 6: 0xFFFFFFFF7FFFFFFE},
+            words=[
+                SLLIW(10, 5, shamt),
+                SRLIW(11, 5, shamt),
+                SRAIW(12, 5, shamt),
+                SLLIW(13, 6, shamt),
+                SRLIW(14, 6, shamt),
+                SRAIW(15, 6, shamt),
+            ],
+            out_count=0,
+        ))
+
+    # 4. RV64I Upper immediates (LUI bit-31 sign extension, AUIPC PC-relative)
+    tests.append(TestCase(
+        name="directed_lui_auipc",
+        words=[
+            LUI(10, 0x00000),
+            LUI(11, 0x12345),
+            LUI(12, 0x7FFFF),
+            LUI(13, 0x80000),  # must sign-extend to 0xffffffff80000000!
+            LUI(14, 0xFFFFF),  # must sign-extend to 0xfffffffffffff000!
+            AUIPC(15, 0x00000),
+            AUIPC(16, 0x00001),
+            AUIPC(17, 0x7FFFF),
+            AUIPC(18, 0x80000),
+            AUIPC(19, 0xFFFFF),
+        ],
+        out_count=0,
+    ))
+
+    # 5. RV64I Loads & Stores (little-endian layout, sign vs zero extension, partial overwrites)
+    tests.append(TestCase(
+        name="directed_loads_all_widths",
+        in_words=[0x89ABCDEF01234567, 0x7F8000FF80017FFF],
+        init_regs={5: IN_BASE, 6: IN_BASE + 8},
+        words=[
+            # Read bytes from 0x89abcdef01234567 (LE bytes: 67, 45, 23, 01, ef, cd, ab, 89)
+            LB(10, 5, 0),    # +0x67
+            LBU(11, 5, 0),   # +0x67
+            LB(12, 5, 4),    # -0x11 (0xffffffffffffffef)
+            LBU(13, 5, 4),   # +0xef
+            LB(14, 5, 7),    # 0xffffffffffffff89
+            LBU(15, 5, 7),   # 0x89
+            # Halfwords (LE: 4567, 0123, cdef, 89ab)
+            LH(16, 5, 0),    # +0x4567
+            LHU(17, 5, 0),   # +0x4567
+            LH(18, 5, 4),    # 0xffffffffffffcdef
+            LHU(19, 5, 4),   # +0xcdef
+            LH(20, 5, 6),    # 0xffffffffffff89ab
+            LHU(21, 5, 6),   # +0x89ab
+            # Words (LE: 01234567, 89abcdef)
+            LW(22, 5, 0),    # +0x01234567
+            LWU(23, 5, 0),   # +0x01234567
+            LW(24, 5, 4),    # 0xffffffff89abcdef
+            LWU(25, 5, 4),   # 0x0000000089abcdef
+            # Doubleword + negative offset load from x6
+            LD(26, 5, 0),
+            LD(27, 6, -8),
+            LB(28, 6, -1),   # byte 7 of first dword = 0x89 (sign-extended)
+            LHU(29, 6, 0),   # 0x7fff
+            LH(30, 6, 2),    # 0xffffffffffff8001
+            LW(31, 6, 4),    # +0x7f8000ff
+        ],
+        out_count=0,
+    ))
+
+    tests.append(TestCase(
+        name="directed_stores_little_endian",
+        init_regs={
+            5: OUT_BASE,
+            6: 0x0123456789ABCDEF,
+            7: 0x1122334455667788,
+            8: 0xAABBCCDDEEFF9900,
+            9: OUT_BASE + 24,
+        },
+        words=[
+            SD(5, 6, 0),       # out[0] = 0x0123456789abcdef
+            SD(5, 7, 8),       # out[1] = 0x1122334455667788
+            SB(5, 8, 9),       # overwrite byte 1 of out[1] with 0x00
+            SB(5, 6, 15),      # overwrite byte 7 of out[1] with 0xef
+            SH(5, 6, 10),      # overwrite bytes 2..3 of out[1] with 0xcdef
+            SW(5, 8, 12),      # overwrite bytes 4..7 of out[1] with 0xeeff9900
+            SD(9, 8, -8),      # negative offset -> out[2] = 0xaabbccddeeff9900
+            SW(9, 6, 0),       # out[3] low word = 0x89abcdef
+            SH(9, 7, 4),       # out[3] bytes 4..5 = 0x7788
+            SB(9, 8, 7),       # out[3] byte 7 = 0x00
+            # Read back via LD/LWU/LHU/LBU to also verify reg values
+            LD(10, 5, 0),
+            LD(11, 5, 8),
+            LD(12, 5, 16),
+            LD(13, 5, 24),
+        ],
+        out_count=4,
+    ))
+
+    # 6. RV64I Branches (all 6 branches, taken AND not-taken, signed/unsigned edges + backward loop)
+    branch_edges = [
+        ("eq_zero", 0, 0),
+        ("zero_neg1", 0, NEG1),
+        ("neg1_zero", NEG1, 0),
+        ("min_max", INT64_MIN, INT64_MAX),
+        ("max_min", INT64_MAX, INT64_MIN),
+        ("min_min", INT64_MIN, INT64_MIN),
+        ("one_two", 1, 2),
+        ("two_one", 2, 1),
+    ]
+    for label, a, b in branch_edges:
+        # For each branch, if taken skip +8 (jump over addi 0), else execute addi 0 and jump +8 over addi 1
+        # Simpler: set reg=1, branch +8 if taken to skip setting reg=0!
+        words: List[int] = []
+        branch_ops = [
+            (10, BEQ),
+            (11, BNE),
+            (12, BLT),
+            (13, BGE),
+            (14, BLTU),
+            (15, BGEU),
+        ]
+        for rd, br in branch_ops:
+            words.extend([
+                ADDI(rd, 0, 1),
+                br(5, 6, 8),       # if taken, skip next instruction
+                ADDI(rd, 0, 0),    # executed only if NOT taken
+            ])
+        tests.append(TestCase(
+            name=f"directed_branches_{label}",
+            init_regs={5: a, 6: b},
+            words=words,
+            out_count=0,
+        ))
+
+    # Backward branch loop + large forward branch offset (exercises B-type bit scrambling)
+    tests.append(TestCase(
+        name="directed_branch_backward_loop",
+        init_regs={5: 10, 6: 0, 7: 0},
+        words=[
+            # loop at idx 0: x6 += x5; x5 -= 1; bne x5, x0, -8
+            ADD(6, 6, 5),      # 0x00
+            ADDI(5, 5, -1),    # 0x04
+            BNE(5, 0, -8),     # 0x08 -> back to 0x00 (negative offset!)
+            # forward skip across 12 instructions (+52 bytes)
+            BEQ(0, 0, 52),     # 0x0c -> jumps to idx 16 (0x40)
+            *[ADDI(7, 7, 1) for _ in range(12)],
+            ADDI(10, 6, 100),  # idx 16 (0x40): should be 55 + 100 = 155, x7 stays 0
+        ],
+        out_count=0,
+    ))
+
+    # 7. RV64I Jumps: JAL (forward, backward, rd=x0, rd=x1), JALR (odd target LSB clear, rd==rs1)
+    tests.append(TestCase(
+        name="directed_jal_forward_backward",
+        words=[
+            JAL(10, 16),          # 0x00: x10 = CODE_BASE+4, jump to 0x10 (idx 4)
+            ADDI(11, 0, 99),      # 0x04: skipped
+            ADDI(12, 12, 7),      # 0x08 (idx 2): target of backward JAL
+            JAL(0, 16),           # 0x0c (idx 3): rd=x0, jump forward to 0x1c (idx 7)
+            ADDI(12, 0, 5),       # 0x10 (idx 4): landed from forward JAL
+            JAL(13, -12),         # 0x14 (idx 5): x13 = CODE_BASE+0x18, jump backward to 0x08 (idx 2)
+            ADDI(14, 0, 88),      # 0x18 (idx 6): skipped
+            ADDI(15, 12, 1),      # 0x1c (idx 7): x15 = 13
+        ],
+        out_count=0,
+    ))
+
+    tests.append(TestCase(
+        name="directed_jal_x1_and_jalr_odd_lsb_and_rd_eq_rs1",
+        init_regs={
+            5: CODE_BASE + 16 + 1,  # ODD address -> LSB must be cleared to CODE_BASE + 16!
+            6: CODE_BASE + 28,      # target for rd==rs1 test
+            7: HALT_ADDR,           # backup halt address in x7 since we overwrite x1!
+        },
+        words=[
+            JAL(1, 8),             # 0x00: writes link CODE_BASE+4 into x1, jumps to 0x08
+            ADDI(20, 0, 999),      # 0x04: skipped
+            ADD(10, 1, 0),         # 0x08: copy x1 -> x10 so we verify x1 got CODE_BASE+4!
+            JALR(11, 5, 0),        # 0x0c: x5 is ODD (CODE_BASE+17), must land at CODE_BASE+16 (idx 4), x11=CODE_BASE+16
+            ADDI(12, 0, 42),       # 0x10 (idx 4): landed from odd JALR!
+            JALR(6, 6, 1),         # 0x14 (idx 5): rd==rs1 AND odd imm (+1)! Target = (CODE_BASE+29)&~1 = CODE_BASE+28 (idx 7), x6 = CODE_BASE+24!
+            ADDI(21, 0, 888),      # 0x18 (idx 6): skipped
+            ADDI(13, 0, 77),       # 0x1c (idx 7): landed from rd==rs1 JALR!
+            JALR(0, 7, 0),         # 0x20 (idx 8): return to HALT_ADDR via x7
+        ],
+        append_ret=False,
+        out_count=0,
+    ))
+
+    # 8. x0 immutability across ALU, upper, load, jump, mul/div
+    tests.append(TestCase(
+        name="directed_x0_immutability",
+        in_words=[0x123456789ABCDEF0],
+        init_regs={5: 0xCAFEBABE12345678, 6: IN_BASE, 7: 3},
+        words=[
+            ADD(0, 5, 7),
+            ADDI(0, 5, 123),
+            LUI(0, 0xFFFFF),
+            AUIPC(0, 0x12345),
+            LD(0, 6, 0),
+            JAL(0, 4),
+            MUL(0, 5, 7),
+            DIV(0, 5, 0),
+            ADD(10, 0, 0),
+            ADDI(11, 0, 0),
+            OR(12, 0, 0),
+        ],
+        out_count=0,
+    ))
+
+    # 9. RV64M Multiply (MUL, MULH, MULHSU, MULHU, MULW) across all sign/overflow corners
+    mul_pairs = [
+        ("zero_neg1", 0, NEG1),
+        ("pos_pos", 0x123456789ABCDEF0, 0x0FEDCBA987654321),
+        ("pos_neg", 0x0000000000000007, NEG1),
+        ("neg_pos", NEG1, 0x0000000000000007),
+        ("neg_neg", NEG1, NEG1),
+        ("min_min", INT64_MIN, INT64_MIN),
+        ("min_neg1", INT64_MIN, NEG1),
+        ("max_max", INT64_MAX, INT64_MAX),
+        ("max_min", INT64_MAX, INT64_MIN),
+        ("hi_garbage_w", 0xDEADBEEF80000001, 0xCAFEBABE00000003),
+    ]
+    for label, a, b in mul_pairs:
+        tests.append(TestCase(
+            name=f"directed_rv64m_mul_{label}",
+            init_regs={5: a, 6: b},
+            words=[
+                MUL(10, 5, 6),
+                MULH(11, 5, 6),
+                MULHSU(12, 5, 6),
+                MULHU(13, 5, 6),
+                MULW(14, 5, 6),
+            ],
+            out_count=0,
+        ))
+
+    # 10. RV64M Divide / Remainder (DIV, DIVU, REM, REMU, DIVW, DIVUW, REMW, REMUW)
+    # Including ALL RISC-V spec corner cases!
+    div_pairs = [
+        ("div_by_zero_pos", 12345, 0),
+        ("div_by_zero_neg", NEG1, 0),
+        ("div_by_zero_min", INT64_MIN, 0),
+        ("div_by_zero_zero", 0, 0),
+        ("div_by_zero_hi_garbage", 0xDEADBEEF80000005, 0xCAFEBABE00000000),  # 32-bit divisor is 0, upper 32 of dividend != sign!
+        ("div_by_zero_hi_garbage_pos32", 0xFFFFFFFF0000002A, 0x1234567800000000),  # REMW/REMUW must sext32(0x2a)=+0x2a!
+        ("int64_min_div_neg1", INT64_MIN, NEG1),
+        ("int32_min_div_neg1", INT32_MIN, NEG1),
+        ("int32_min_div_neg1_garbage", 0x1234567880000000, 0x00000000FFFFFFFF),
+        ("divuw_bit31_sext", 0x0000000080000000, 1),   # DIVUW -> 0xffffffff80000000!
+        ("remuw_bit31_sext", 0x0000000080000005, 0x0000000080000006),  # REMUW -> 0xffffffff80000005!
+        ("trunc_neg7_pos2", (-7) & MASK64, 2),
+        ("trunc_pos7_neg2", 7, (-2) & MASK64),
+        ("trunc_neg7_neg2", (-7) & MASK64, (-2) & MASK64),
+        ("trunc_pos7_pos2", 7, 2),
+        ("unsigned_huge", NEG1, 3),
+        ("min_div_2", INT64_MIN, 2),
+        ("min_div_neg2", INT64_MIN, (-2) & MASK64),
+        ("small_div_big", 5, 10),
+    ]
+    for label, a, b in div_pairs:
+        tests.append(TestCase(
+            name=f"directed_rv64m_div_{label}",
+            init_regs={5: a, 6: b},
+            words=[
+                DIV(10, 5, 6),
+                DIVU(11, 5, 6),
+                REM(12, 5, 6),
+                REMU(13, 5, 6),
+                DIVW(14, 5, 6),
+                DIVUW(15, 5, 6),
+                REMW(16, 5, 6),
+                REMUW(17, 5, 6),
+            ],
+            out_count=0,
+        ))
+
+    return tests
+
+
+# ---------------------------------------------------------------------------
+# Deterministic randomized multi-instruction program generator
+# ---------------------------------------------------------------------------
+
+def _rand_val(rng: random.Random) -> int:
+    edges = [
+        0, 1, 2, 3, 7, 31, 32, 63, 64, 127, 128, 255,
+        0x7FFFFFFF, 0x80000000, 0xFFFFFFFF,
+        INT32_MIN, INT64_MAX, INT64_MIN, NEG1, (-2) & MASK64, (-7) & MASK64,
+    ]
+    if rng.random() < 0.35:
+        return rng.choice(edges)
+    return rng.getrandbits(64)
+
+
+def _rand_alu_or_m_instr(rng: random.Random, regs: Sequence[int]) -> int:
+    rd = rng.choice(regs)
+    rs1 = rng.choice(regs)
+    rs2 = rng.choice(regs)
+    imm12 = rng.randint(-2048, 2047)
+    sh6 = rng.randint(0, 63)
+    sh5 = rng.randint(0, 31)
+    imm20 = rng.randint(0, 0xFFFFF)
+    choices = [
+        lambda: ADD(rd, rs1, rs2),
+        lambda: SUB(rd, rs1, rs2),
+        lambda: SLL(rd, rs1, rs2),
+        lambda: SLT(rd, rs1, rs2),
+        lambda: SLTU(rd, rs1, rs2),
+        lambda: XOR(rd, rs1, rs2),
+        lambda: SRL(rd, rs1, rs2),
+        lambda: SRA(rd, rs1, rs2),
+        lambda: OR(rd, rs1, rs2),
+        lambda: AND(rd, rs1, rs2),
+        lambda: ADDI(rd, rs1, imm12),
+        lambda: SLTI(rd, rs1, imm12),
+        lambda: SLTIU(rd, rs1, imm12),
+        lambda: XORI(rd, rs1, imm12),
+        lambda: ORI(rd, rs1, imm12),
+        lambda: ANDI(rd, rs1, imm12),
+        lambda: SLLI(rd, rs1, sh6),
+        lambda: SRLI(rd, rs1, sh6),
+        lambda: SRAI(rd, rs1, sh6),
+        lambda: ADDW(rd, rs1, rs2),
+        lambda: SUBW(rd, rs1, rs2),
+        lambda: SLLW(rd, rs1, rs2),
+        lambda: SRLW(rd, rs1, rs2),
+        lambda: SRAW(rd, rs1, rs2),
+        lambda: ADDIW(rd, rs1, imm12),
+        lambda: SLLIW(rd, rs1, sh5),
+        lambda: SRLIW(rd, rs1, sh5),
+        lambda: SRAIW(rd, rs1, sh5),
+        lambda: LUI(rd, imm20),
+        lambda: AUIPC(rd, imm20),
+        lambda: MUL(rd, rs1, rs2),
+        lambda: MULH(rd, rs1, rs2),
+        lambda: MULHSU(rd, rs1, rs2),
+        lambda: MULHU(rd, rs1, rs2),
+        lambda: DIV(rd, rs1, rs2),
+        lambda: DIVU(rd, rs1, rs2),
+        lambda: REM(rd, rs1, rs2),
+        lambda: REMU(rd, rs1, rs2),
+        lambda: MULW(rd, rs1, rs2),
+        lambda: DIVW(rd, rs1, rs2),
+        lambda: DIVUW(rd, rs1, rs2),
+        lambda: REMW(rd, rs1, rs2),
+        lambda: REMUW(rd, rs1, rs2),
+    ]
+    return rng.choice(choices)()
+
+
+def build_random_tests(count: int = 50, seed: int = 0x5752454C41) -> List[TestCase]:
+    rng = random.Random(seed)
+    tests: List[TestCase] = []
+
+    for i in range(count):
+        kind = i % 3
+        init_regs: Dict[int, int] = {r: _rand_val(rng) for r in range(3, 32)}
+        in_words = [_rand_val(rng) for _ in range(16)]
+        words: List[int] = []
+
+        if kind == 0:
+            # Straight-line random RV64IM ALU + Mul/Div + Upper across x3..x31
+            work_regs = list(range(3, 32))
+            for _ in range(rng.randint(25, 60)):
+                words.append(_rand_alu_or_m_instr(rng, work_regs))
+            tests.append(TestCase(
+                name=f"random_straight_{i:02d}",
+                words=words,
+                init_regs=init_regs,
+                in_words=in_words,
+                out_count=4,
+            ))
+
+        elif kind == 1:
+            # Memory-intensive random program: keep x3=IN_BASE, x4=OUT_BASE, x5=SCRATCH_BASE
+            init_regs[3] = IN_BASE
+            init_regs[4] = OUT_BASE
+            init_regs[5] = SCRATCH_BASE
+            work_regs = list(range(6, 32))
+            for _ in range(rng.randint(30, 60)):
+                p = rng.random()
+                if p < 0.45:
+                    words.append(_rand_alu_or_m_instr(rng, work_regs))
+                elif p < 0.75:
+                    # Aligned load from IN_BASE, OUT_BASE, or SCRATCH_BASE
+                    base = rng.choice([3, 4, 5])
+                    rd = rng.choice(work_regs)
+                    op = rng.choice(["LB", "LBU", "LH", "LHU", "LW", "LWU", "LD"])
+                    if op in ("LB", "LBU"):
+                        off = rng.randint(0, 63)
+                        words.append(LB(rd, base, off) if op == "LB" else LBU(rd, base, off))
+                    elif op in ("LH", "LHU"):
+                        off = rng.randrange(0, 64, 2)
+                        words.append(LH(rd, base, off) if op == "LH" else LHU(rd, base, off))
+                    elif op in ("LW", "LWU"):
+                        off = rng.randrange(0, 64, 4)
+                        words.append(LW(rd, base, off) if op == "LW" else LWU(rd, base, off))
+                    else:
+                        off = rng.randrange(0, 64, 8)
+                        words.append(LD(rd, base, off))
+                else:
+                    # Aligned store to OUT_BASE or SCRATCH_BASE
+                    base = rng.choice([4, 5])
+                    rs2 = rng.choice(work_regs)
+                    op = rng.choice(["SB", "SH", "SW", "SD"])
+                    if op == "SB":
+                        words.append(SB(base, rs2, rng.randint(0, 63)))
+                    elif op == "SH":
+                        words.append(SH(base, rs2, rng.randrange(0, 64, 2)))
+                    elif op == "SW":
+                        words.append(SW(base, rs2, rng.randrange(0, 64, 4)))
+                    else:
+                        words.append(SD(base, rs2, rng.randrange(0, 64, 8)))
+            tests.append(TestCase(
+                name=f"random_mem_{i:02d}",
+                words=words,
+                init_regs=init_regs,
+                in_words=in_words,
+                out_count=8,
+            ))
+
+        else:
+            # Control-flow random program: bounded loop + forward conditional branches + JAL/JALR subroutine + RAM
+            init_regs[3] = IN_BASE
+            init_regs[4] = OUT_BASE
+            init_regs[5] = rng.randint(4, 12)  # loop counter
+            work_regs = list(range(6, 30))     # x30 = link for internal JAL, x31 = temp
+            branch_fns = [BEQ, BNE, BLT, BGE, BLTU, BGEU]
+
+            # Loop body at idx 0
+            loop_body: List[int] = []
+            for _ in range(rng.randint(5, 10)):
+                if rng.random() < 0.25:
+                    # Forward conditional branch skipping 2 ALU instructions
+                    br = rng.choice(branch_fns)
+                    r1, r2 = rng.choice(work_regs), rng.choice(work_regs)
+                    loop_body.append(br(r1, r2, 12))
+                    loop_body.append(_rand_alu_or_m_instr(rng, work_regs))
+                    loop_body.append(_rand_alu_or_m_instr(rng, work_regs))
+                else:
+                    loop_body.append(_rand_alu_or_m_instr(rng, work_regs))
+            # Store rolling accumulator to OUT_BASE + 8 * ((counter - 1) & 7)
+            loop_body.extend([
+                ADDI(5, 5, -1),
+                ANDI(31, 5, 7),
+                SLLI(31, 31, 3),
+                ADD(31, 4, 31),
+                SD(31, rng.choice(work_regs), 0),
+            ])
+            back_off = -4 * len(loop_body)
+            loop_body.append(BNE(5, 0, back_off))
+            words.extend(loop_body)
+
+            # Call a small subroutine via JAL x30, return via JALR x0, x30, 0
+            # Emit: jal x30, +8; jal x0, sub_end; <subroutine body>; jalr x0, x30, 0
+            sub_body = [_rand_alu_or_m_instr(rng, work_regs) for _ in range(rng.randint(4, 8))]
+            sub_body.append(SD(4, rng.choice(work_regs), 56))  # write out[7]
+            sub_body.append(JALR(0, 30, 0))
+            words.append(JAL(30, 8))                          # call sub_body
+            words.append(JAL(0, 4 * (len(sub_body) + 1)))     # skip sub_body to RET
+            words.extend(sub_body)
+
+            tests.append(TestCase(
+                name=f"random_ctrl_{i:02d}",
+                words=words,
+                init_regs=init_regs,
+                in_words=in_words,
+                out_count=8,
+            ))
+
+    return tests
+
+
+def main() -> int:
+    repo_root = Path(__file__).resolve().parent.parent
+    runner_bin = repo_root / ".lake" / "build" / "bin" / "rv64_diff_runner"
+    if not runner_bin.is_file():
+        print(f"ERROR: missing runner binary at {runner_bin} (run `lake build rv64_diff_runner`)", file=sys.stderr)
+        return 2
+
+    t0 = time.monotonic()
+    directed = build_directed_tests()
+    randomized = build_random_tests(count=50, seed=0x5752454C41)
+
+    missing_mnemonics = sorted(ALL_62_MNEMONICS - COVERED_MNEMONICS)
+    if missing_mnemonics:
+        print(f"ERROR: directed/random suite missed instructions: {missing_mnemonics}", file=sys.stderr)
+        return 2
+
+    directed_passed = 0
+    randomized_passed = 0
+    mismatches = 0
+
+    with tempfile.TemporaryDirectory(prefix="wrela_diff_rv64_") as td:
+        tmpdir = Path(td)
+        for tc in directed:
+            errs = compare_testcase(tc, runner_bin, tmpdir)
+            if errs:
+                mismatches += 1
+                print(f"FAIL [directed] {tc.name}:", file=sys.stderr)
+                for e in errs:
+                    print(f"  {e}", file=sys.stderr)
+            else:
+                directed_passed += 1
+
+        for tc in randomized:
+            errs = compare_testcase(tc, runner_bin, tmpdir)
+            if errs:
+                mismatches += 1
+                print(f"FAIL [random]   {tc.name}:", file=sys.stderr)
+                for e in errs:
+                    print(f"  {e}", file=sys.stderr)
+            else:
+                randomized_passed += 1
+
+    elapsed = time.monotonic() - t0
+    print(
+        f"RV64IM differential oracle (Lean Wrela.Isa.Rv64 vs qemu-riscv64):\n"
+        f"  Instructions covered: {len(COVERED_MNEMONICS)}/{len(ALL_62_MNEMONICS)}\n"
+        f"  Directed tests:       {directed_passed}/{len(directed)} passed\n"
+        f"  Randomized tests:     {randomized_passed}/{len(randomized)} passed\n"
+        f"  Mismatches:           {mismatches}\n"
+        f"  Elapsed:              {elapsed:.2f}s"
+    )
+    return 0 if mismatches == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
