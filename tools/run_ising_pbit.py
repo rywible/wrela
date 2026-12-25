@@ -20,8 +20,6 @@ import sys
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-import numpy as np
-
 
 # ---------------------------------------------------------------------------
 # Deterministic 64-bit Entropy Tape (SplitMix64, matching Core #7 `Nat -> U64`)
@@ -56,11 +54,11 @@ def spin_val(b: bool) -> int:
     return 1 if b else -1
 
 
-def bits_to_spins(bits: Sequence[bool]) -> np.ndarray:
-    return np.array([1 if b else -1 for b in bits], dtype=np.int64)
+def bits_to_spins(bits: Sequence[bool]) -> List[int]:
+    return [1 if b else -1 for b in bits]
 
 
-def spins_to_bits(spins: np.ndarray) -> List[bool]:
+def spins_to_bits(spins: Sequence[int]) -> List[bool]:
     return [bool(int(v) > 0) for v in spins]
 
 
@@ -73,43 +71,44 @@ class IsingHamiltonian:
     """Symmetric, zero-diagonal exact integer Ising Hamiltonian `(J, h)`."""
 
     n: int
-    J: np.ndarray  # shape (n, n), int64, symmetric, zero diagonal
-    h: np.ndarray  # shape (n,), int64
+    J: List[List[int]]  # shape (n, n), exact ints, symmetric, zero diagonal
+    h: List[int]  # shape (n,), exact ints
 
     def __post_init__(self) -> None:
-        if self.J.shape != (self.n, self.n):
-            raise ValueError(f"J shape {self.J.shape} != ({self.n}, {self.n})")
-        if self.h.shape != (self.n,):
-            raise ValueError(f"h shape {self.h.shape} != ({self.n},)")
-        if not np.array_equal(self.J, self.J.T):
-            raise ValueError("J must be strictly symmetric")
-        if np.any(np.diag(self.J) != 0):
-            raise ValueError("J must have strictly zero diagonal")
+        if len(self.J) != self.n or any(len(row) != self.n for row in self.J):
+            raise ValueError(f"J shape != ({self.n}, {self.n})")
+        if len(self.h) != self.n:
+            raise ValueError(f"h shape {len(self.h)} != {self.n}")
+        for i in range(self.n):
+            if self.J[i][i] != 0:
+                raise ValueError("J must have strictly zero diagonal")
+            for j in range(i + 1, self.n):
+                if self.J[i][j] != self.J[j][i]:
+                    raise ValueError("J must be strictly symmetric")
 
-    def energy(self, spins: np.ndarray) -> int:
+    def energy(self, spins: Sequence[int]) -> int:
         """Exact integer energy: -sum_{i < j} J_{ij} s_i s_j - sum_i h_i s_i."""
-        # Use Python arbitrary-precision int to avoid any overflow.
         s = [int(x) for x in spins]
         quad = 0
         for j in range(self.n):
             sj = s[j]
-            row = self.J[:, j]
             for i in range(j):
-                c = int(row[i])
+                c = self.J[i][j]
                 if c:
                     quad += c * s[i] * sj
         lin = 0
         for i in range(self.n):
-            hi = int(self.h[i])
+            hi = self.h[i]
             if hi:
                 lin += hi * s[i]
         return -quad - lin
 
-    def local_field(self, spins: np.ndarray, idx: int) -> int:
+    def local_field(self, spins: Sequence[int], idx: int) -> int:
         """Exact integer local field: sum_j J_{idx, j} s_j + h_{idx}."""
-        return int(np.dot(self.J[idx], spins)) + int(self.h[idx])
+        row = self.J[idx]
+        return sum(row[j] * spins[j] for j in range(self.n)) + self.h[idx]
 
-    def single_flip_delta(self, spins: np.ndarray, idx: int) -> int:
+    def single_flip_delta(self, spins: Sequence[int], idx: int) -> int:
         """Exact `E(flip s idx) - E(s) = 2 * s_idx * localField(s, idx)`."""
         return 2 * int(spins[idx]) * self.local_field(spins, idx)
 
@@ -131,13 +130,13 @@ class WeightedGraph:
         return sum(w for i, j, w in self.edges if bits[i] != bits[j])
 
     def to_hamiltonian(self) -> IsingHamiltonian:
-        J = np.zeros((self.n, self.n), dtype=np.int64)
-        h = np.zeros((self.n,), dtype=np.int64)
+        J = [[0] * self.n for _ in range(self.n)]
+        h = [0] * self.n
         for i, j, w in self.edges:
             if not (0 <= i < j < self.n):
                 raise ValueError(f"invalid edge ({i}, {j}) for n={self.n}")
-            J[i, j] -= w
-            J[j, i] -= w
+            J[i][j] -= w
+            J[j][i] -= w
         return IsingHamiltonian(self.n, J, h)
 
 
@@ -165,15 +164,15 @@ class Sat2Formula:
 
     def to_hamiltonian(self) -> IsingHamiltonian:
         """Exact quadratic Ising encoding matching `sat2Hamiltonian` in `IsingPbit.lean`."""
-        J = np.zeros((self.n, self.n), dtype=np.int64)
-        h = np.zeros((self.n,), dtype=np.int64)
+        J = [[0] * self.n for _ in range(self.n)]
+        h = [0] * self.n
         for c in self.clauses:
             if not (0 <= c.i < c.j < self.n):
                 raise ValueError(f"invalid 2-SAT clause indices ({c.i}, {c.j})")
             a = spin_val(c.b1)
             b = spin_val(c.b2)
-            J[c.i, c.j] += -(a * b)
-            J[c.j, c.i] += -(a * b)
+            J[c.i][c.j] += -(a * b)
+            J[c.j][c.i] += -(a * b)
             h[c.i] += a
             h[c.j] += b
         return IsingHamiltonian(self.n, J, h)
@@ -184,21 +183,24 @@ class Sat2Formula:
 # ---------------------------------------------------------------------------
 
 
-def trotter_replica_coupling(replicas: np.ndarray) -> int:
+def trotter_replica_coupling(replicas: List[List[int]]) -> int:
     """Ferromagnetic inter-replica correlation sum with periodic imaginary time."""
-    P, n = replicas.shape
+    P = len(replicas)
+    n = len(replicas[0]) if P else 0
     total = 0
     for k in range(P):
         k_next = (k + 1) % P
-        total += int(np.dot(replicas[k], replicas[k_next]))
+        rk = replicas[k]
+        rkn = replicas[k_next]
+        total += sum(rk[i] * rkn[i] for i in range(n))
     return total
 
 
 def trotter_energy_scaled(
-    H: IsingHamiltonian, replicas: np.ndarray, gamma_num: int, gamma_den: int
+    H: IsingHamiltonian, replicas: List[List[int]], gamma_num: int, gamma_den: int
 ) -> int:
     """Exact cleared-denominator Trotter energy `P * gammaDen * E_Trotter`."""
-    P = replicas.shape[0]
+    P = len(replicas)
     classical_sum = sum(H.energy(replicas[k]) for k in range(P))
     coupling = trotter_replica_coupling(replicas)
     return gamma_den * classical_sum - P * gamma_num * coupling
@@ -277,22 +279,22 @@ def run_stoquastic_trotter_guarded(
     tape = EntropyTape(seed)
 
     # Deterministic initial replica configuration from entropy tape.
-    replicas = np.empty((n_replicas, H.n), dtype=np.int64)
+    replicas: List[List[int]] = [[1] * H.n for _ in range(n_replicas)]
     tape_cursor = 0
     for k in range(n_replicas):
         w = tape.word(tape_cursor)
         tape_cursor += 1
         for i in range(H.n):
-            replicas[k, i] = 1 if ((w >> (i % 64)) & 1) else -1
+            replicas[k][i] = 1 if ((w >> (i % 64)) & 1) else -1
 
-    def best_replica_state() -> Tuple[int, np.ndarray]:
+    def best_replica_state() -> Tuple[int, List[int]]:
         best_e = H.energy(replicas[0])
-        best_s = replicas[0].copy()
+        best_s = list(replicas[0])
         for k in range(1, n_replicas):
             ek = H.energy(replicas[k])
             if ek < best_e:
                 best_e = ek
-                best_s = replicas[k].copy()
+                best_s = list(replicas[k])
         return best_e, best_s
 
     initial_best_energy, best_spins = best_replica_state()
@@ -328,13 +330,13 @@ def run_stoquastic_trotter_guarded(
                 if n_replicas <= 1:
                     dE_quant = 0
                 else:
-                    nbr_sum = int(replicas[k_prev, i]) + int(replicas[k_next, i])
-                    dE_quant = 2 * int(replicas[k, i]) * nbr_sum
+                    nbr_sum = replicas[k_prev][i] + replicas[k_next][i]
+                    dE_quant = 2 * replicas[k][i] * nbr_sum
                 dE_scaled = gamma_den * dE_class + n_replicas * gamma_num * dE_quant
                 if accept_delta_exact(
                     n_replicas, gamma_den, beta_num, beta_den, dE_scaled, u
                 ):
-                    replicas[k, i] = -replicas[k, i]
+                    replicas[k][i] = -replicas[k][i]
                     accepted_single += 1
 
         # 2. Non-local imaginary-time worldline cluster flip (quantum tunneling move).
@@ -349,7 +351,8 @@ def run_stoquastic_trotter_guarded(
         if accept_delta_exact(
             n_replicas, gamma_den, beta_num, beta_den, dE_cluster_scaled, accept_word
         ):
-            replicas[:, site] = -replicas[:, site]
+            for k in range(n_replicas):
+                replicas[k][site] = -replicas[k][site]
             accepted_cluster += 1
 
         # Track lowest classical energy replica and filter through verified classical guard.
