@@ -220,16 +220,22 @@ def accept_delta_exact(
 
 @dataclass
 class TrotterSchedule:
-    """Exact rational annealing schedule: transverse field Gamma decreases while beta increases."""
+    """
+    Exact rational Suzuki-Trotter annealing schedule:
+    inter-replica ferromagnetic coupling `J_perp = gamma_num / gamma_den` ramps UPWARD
+    (`1 -> 32`) as transverse field `Gamma -> 0` (matching `J_perp = (1/2beta) ln coth(beta*Gamma/P)`),
+    while inverse temperature `beta = beta_num / beta_den` increases (`2/8 -> 128/8`).
+    """
 
     gamma_den: int = 16
     beta_den: int = 8
 
     def params_at(self, step: int, total_steps: int) -> Tuple[int, int, int, int]:
-        # Linear rational ramp: gamma_num goes from 32 -> 1, beta_num goes from 2 -> 128.
+        # Linear rational ramp: J_perp numerator `gamma_num` increases 1 -> 32 as Gamma -> 0,
+        # while `beta_num` increases 2 -> 128.
         if total_steps <= 1:
-            return (1, self.gamma_den, 128, self.beta_den)
-        gamma_num = max(1, 32 - (31 * step) // (total_steps - 1))
+            return (32, self.gamma_den, 128, self.beta_den)
+        gamma_num = 1 + (31 * step) // (total_steps - 1)
         beta_num = 2 + (126 * step) // (total_steps - 1)
         return (gamma_num, self.gamma_den, beta_num, self.beta_den)
 
@@ -279,12 +285,15 @@ def run_stoquastic_trotter_guarded(
     tape = EntropyTape(seed)
 
     # Deterministic initial replica configuration from entropy tape.
+    # Draw ceil(H.n / 64) independent 64-bit entropy words per replica (eliminating spin aliasing for H.n > 64).
     replicas: List[List[int]] = [[1] * H.n for _ in range(n_replicas)]
+    words_per_replica = (H.n + 63) // 64
     tape_cursor = 0
     for k in range(n_replicas):
-        w = tape.word(tape_cursor)
-        tape_cursor += 1
+        rep_words = [tape.word(tape_cursor + w_idx) for w_idx in range(words_per_replica)]
+        tape_cursor += words_per_replica
         for i in range(H.n):
+            w = rep_words[i // 64]
             replicas[k][i] = 1 if ((w >> (i % 64)) & 1) else -1
 
     def best_replica_state() -> Tuple[int, List[int]]:
@@ -315,6 +324,7 @@ def run_stoquastic_trotter_guarded(
         committed_bits = init_bits
     else:
         guard_rejections += 1
+    last_checked_spins = list(best_spins)
 
     for step in range(steps):
         gamma_num, gamma_den, beta_num, beta_den = sched.params_at(step, steps)
@@ -366,18 +376,19 @@ def run_stoquastic_trotter_guarded(
                 committed_bits = cand_bits
             else:
                 guard_rejections += 1
+            last_checked_spins = list(best_spins)
 
         if ((step + 1) % checkpoint_stride == 0) or (step + 1 == steps):
             checkpoints.append((step + 1, best_energy))
 
-    # Final classical guard check on the lowest-energy replica.
+    # Final classical guard check only if `best_spins` was not already verified.
     final_bits = spins_to_bits(best_spins)
-    guard_checks += 1
-    guard_accepted = guard_fn(final_bits)
-    if guard_accepted:
-        committed_bits = final_bits
-    else:
-        guard_rejections += 1
+    if best_spins != last_checked_spins:
+        guard_checks += 1
+        if guard_fn(final_bits):
+            committed_bits = final_bits
+        else:
+            guard_rejections += 1
 
     out_bits = committed_bits if committed_bits is not None else final_bits
     out_energy = H.energy(bits_to_spins(out_bits))
@@ -537,6 +548,72 @@ def run_self_test(seed: int, n_replicas: int, steps: int, as_json: bool) -> int:
         assert e0 + len(sat2.clauses) == 4 * sat2.unsat_count(bits), (
             "sat2_energy_identity mismatch!"
         )
+
+    # 2b. Verify exact Trotter single-flip and cluster-flip energy deltas across P in {1, 2, 4, n_replicas}
+    #     matching `trotterEnergyScaled_singleFlip_eq_delta` & `trotterReplicaCoupling_clusterFlip_invariant`.
+    sched_check = TrotterSchedule()
+    g0, _, b0, _ = sched_check.params_at(0, max(2, steps))
+    g1, _, b1, _ = sched_check.params_at(max(2, steps) - 1, max(2, steps))
+    assert g0 == 1 and g1 == 32 and g0 < g1, (
+        f"Expected J_perp (gamma_num) to ramp upward 1 -> 32, got {g0} -> {g1}"
+    )
+    assert b0 == 2 and b1 == 128 and b0 < b1, (
+        f"Expected beta_num to ramp upward 2 -> 128, got {b0} -> {b1}"
+    )
+    for P_test in sorted({1, 2, 4, n_replicas}):
+        reps = [
+            [1 if ((tape_check.word(200 + 31 * P_test + k) >> i) & 1) else -1 for i in range(g.n)]
+            for k in range(P_test)
+        ]
+        g_num, g_den = 7, 16
+        e_trot_0 = trotter_energy_scaled(H_mc, reps, g_num, g_den)
+        coup_0 = trotter_replica_coupling(reps)
+        # Check single-spin flip delta against full recomputation on every replica/site sample.
+        for k in range(P_test):
+            k_prev = (k + P_test - 1) % P_test
+            k_next = (k + 1) % P_test
+            for site in (0, 3, g.n - 1):
+                dE_class = H_mc.single_flip_delta(reps[k], site)
+                dE_quant = 0 if P_test <= 1 else 2 * reps[k][site] * (reps[k_prev][site] + reps[k_next][site])
+                dE_scaled = g_den * dE_class + P_test * g_num * dE_quant
+                reps_flipped = [r.copy() for r in reps]
+                reps_flipped[k][site] = -reps_flipped[k][site]
+                e_trot_1 = trotter_energy_scaled(H_mc, reps_flipped, g_num, g_den)
+                assert e_trot_1 - e_trot_0 == dE_scaled, (
+                    f"trotter_energy_scaled single-flip mismatch (P={P_test}, k={k}, site={site})"
+                )
+        # Check worldline cluster flip preserves coupling & matches exact dE_cluster_scaled.
+        for site in (0, 5, g.n - 1):
+            dE_cluster_class = sum(H_mc.single_flip_delta(reps[k], site) for k in range(P_test))
+            dE_cluster_scaled = g_den * dE_cluster_class
+            reps_cluster = [r.copy() for r in reps]
+            for k in range(P_test):
+                reps_cluster[k][site] = -reps_cluster[k][site]
+            assert trotter_replica_coupling(reps_cluster) == coup_0, (
+                f"trotter_replica_coupling not invariant under cluster flip (P={P_test}, site={site})"
+            )
+            e_trot_c = trotter_energy_scaled(H_mc, reps_cluster, g_num, g_den)
+            assert e_trot_c - e_trot_0 == dE_cluster_scaled, (
+                f"trotter_energy_scaled cluster-flip mismatch (P={P_test}, site={site})"
+            )
+
+    # 2c. Verify H.n > 64 draws ceil(n / 64) independent entropy words per replica (no i % 64 aliasing).
+    n_large = 80
+    H_large = IsingHamiltonian(n_large, [[0] * n_large for _ in range(n_large)], [0] * n_large)
+    res_large = run_stoquastic_trotter_guarded(
+        "aliasing_check_80spins",
+        H_large,
+        lambda bits: len(bits) == n_large,
+        "spin_count",
+        lambda bits: len(bits),
+        lambda bits, e: e == 0,
+        n_replicas=2,
+        steps=0,
+        seed=seed ^ 0x55AA55AA,
+    )
+    assert res_large.best_bits[:16] != res_large.best_bits[64:80], (
+        "Spin aliasing detected between indices 0..15 and 64..79 for H.n > 64!"
+    )
 
     # 3. Live stoquastic Trotter search on Weighted Petersen Max-Cut behind verified guard.
     def mc_guard(bits: Sequence[bool]) -> bool:
@@ -720,8 +797,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--json", action="store_true", help="Emit JSON summary.")
     args = parser.parse_args(argv)
 
-    if args.self_test or True:
+    if args.self_test:
         return run_self_test(args.seed, args.replicas, args.steps, args.json)
+    parser.print_help()
+    return 0
 
 
 if __name__ == "__main__":

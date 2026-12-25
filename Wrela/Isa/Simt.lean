@@ -64,6 +64,96 @@ def buildMaskAux (p : LaneId → Bool) : Nat → Nat
 def buildMask (p : LaneId → Bool) : PredMask :=
   BitVec.ofNat 32 (buildMaskAux p WarpSize)
 
+private theorem buildMaskAux_lt (p : LaneId → Bool) :
+    ∀ k : Nat, buildMaskAux p k < 2 ^ k
+  | 0 => by simp [buildMaskAux]
+  | k + 1 => by
+    unfold buildMaskAux
+    have ih := buildMaskAux_lt p k
+    have hpow : 2 ^ (k + 1) = 2 ^ k + 2 ^ k := by
+      rw [Nat.pow_succ]; omega
+    rw [hpow]
+    split
+    · split <;> omega
+    · omega
+
+private theorem buildMaskAux_bit (p : LaneId → Bool) :
+    ∀ (k i : Nat),
+      (buildMaskAux p k / 2 ^ i) % 2 =
+        if h : i < k ∧ i < WarpSize then (if p ⟨i, h.2⟩ then 1 else 0) else 0
+  | 0, i => by
+    simp [buildMaskAux]
+  | k + 1, i => by
+    unfold buildMaskAux
+    by_cases hik : i < k
+    · have ih := buildMaskAux_bit p k i
+      have hdiv_pow : 2 ^ k = 2 ^ i * 2 ^ (k - i) := by
+        rw [← Nat.pow_add]; congr 1; omega
+      have heven : 2 ^ (k - i) % 2 = 0 := by
+        have hsub : k - i = (k - i - 1) + 1 := by omega
+        rw [hsub, Nat.pow_succ]; omega
+      have hadd_div : ∀ c : Nat, ((buildMaskAux p k + c * 2 ^ k) / 2 ^ i) % 2 =
+          (buildMaskAux p k / 2 ^ i) % 2 := by
+        intro c
+        have h1 : buildMaskAux p k + c * 2 ^ k = buildMaskAux p k + (c * 2 ^ (k - i)) * 2 ^ i := by
+          rw [hdiv_pow, Nat.mul_comm (2 ^ i) (2 ^ (k - i)), ← Nat.mul_assoc]
+        have hmul_even : (c * 2 ^ (k - i)) % 2 = 0 := by
+          rw [Nat.mul_mod, heven]; simp
+        rw [h1, Nat.add_mul_div_right _ _ (Nat.pow_pos (by decide : 0 < 2)),
+            Nat.add_mod, hmul_even, Nat.add_zero, Nat.mod_mod]
+      have hterm : ((buildMaskAux p k +
+          if h : k < WarpSize then if p ⟨k, h⟩ then 2 ^ k else 0 else 0) / 2 ^ i) % 2 =
+          (buildMaskAux p k / 2 ^ i) % 2 := by
+        split
+        · split
+          · simpa [Nat.one_mul] using hadd_div 1
+          · simp
+        · simp
+      rw [hterm, ih]
+      by_cases hiw : i < WarpSize
+      · have h1 : i < k ∧ i < WarpSize := ⟨hik, hiw⟩
+        have h2 : i < k + 1 ∧ i < WarpSize := ⟨by omega, hiw⟩
+        simp [h1, h2]
+      · simp [hiw]
+    · by_cases heq : i = k
+      · subst heq
+        have hlt := buildMaskAux_lt p i
+        by_cases hiw : i < WarpSize
+        · have hcond : i < i + 1 ∧ i < WarpSize := ⟨Nat.lt_succ_self i, hiw⟩
+          cases hp : p ⟨i, hiw⟩
+          · simp only [hiw, ↓reduceDIte, hcond, and_self, hp, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
+            rw [Nat.div_eq_of_lt hlt]
+          · simp only [hiw, ↓reduceDIte, hcond, and_self, hp, ↓reduceIte]
+            have h1 : buildMaskAux p i + 2 ^ i = buildMaskAux p i + 1 * 2 ^ i := by omega
+            rw [h1, Nat.add_mul_div_right _ _ (Nat.pow_pos (by decide : 0 < 2)),
+                Nat.div_eq_of_lt hlt]
+        · simp only [hiw, ↓reduceDIte, Nat.add_zero, and_false]
+          rw [Nat.div_eq_of_lt hlt]
+      · have hgt : k + 1 ≤ i := by omega
+        have hlt := buildMaskAux_lt p (k + 1)
+        have hpow_le : 2 ^ (k + 1) ≤ 2 ^ i := Nat.pow_le_pow_right (by decide) hgt
+        have hlt_i : buildMaskAux p k +
+            (if h : k < WarpSize then if p ⟨k, h⟩ then 2 ^ k else 0 else 0) < 2 ^ i := by
+          unfold buildMaskAux at hlt
+          omega
+        rw [Nat.div_eq_of_lt hlt_i]
+        have hn : ¬ (i < k + 1 ∧ i < WarpSize) := by omega
+        simp [hn]
+
+/-- Exact characterization of `buildMask`: lane `l` is active in `buildMask p` iff `p l = true`. -/
+@[simp]
+theorem laneActive_buildMask (p : LaneId → Bool) (l : LaneId) :
+    laneActive (buildMask p) l = p l := by
+  unfold laneActive buildMask
+  rw [BitVec.getLsbD_ofNat]
+  have hlt : l.val < 32 := l.isLt
+  simp only [hlt, decide_true, Bool.true_and, Nat.testBit, Nat.shiftRight_eq_div_pow]
+  have hbit := buildMaskAux_bit p WarpSize l.val
+  have hcond : l.val < WarpSize ∧ l.val < WarpSize := ⟨hlt, hlt⟩
+  simp only [hcond, and_self, ↓reduceDIte] at hbit
+  rw [Nat.and_comm 1 _, Nat.and_one_is_mod, hbit]
+  cases p l <;> simp
+
 /-- Per-lane 64-bit architectural register file (`x0` hardwired to 0). -/
 abbrev RegFile := Reg → Word
 
@@ -124,32 +214,74 @@ def allActiveValidSramAux (mask : PredMask) (addrs : LaneId → Nat) : Nat → B
 def allActiveValidSram (mask : PredMask) (addrs : LaneId → Nat) : Bool :=
   allActiveValidSramAux mask addrs WarpSize
 
-/-- Count how many active lanes in `[0, k)` target shared SRAM bank `bank`. -/
+/-- True iff some active lane `j < k` already accesses shared SRAM word address `addr`. -/
+def addrSeenBefore (mask : PredMask) (addrs : LaneId → Nat) (addr : Nat) : Nat → Bool
+  | 0 => false
+  | j + 1 =>
+    addrSeenBefore mask addrs addr j ||
+      if h : j < WarpSize then
+        laneActive mask ⟨j, h⟩ && (addrs ⟨j, h⟩ == addr)
+      else false
+
+/-- Count distinct word addresses accessed by active lanes in `[0, k)` targeting
+    shared SRAM bank `bank` (deduplicating identical addresses for hardware `SLD_SRAM`
+    uniform broadcasts: 32 lanes reading the SAME address = 1 cycle, NOT 32-way conflict!). -/
 def bankCountAux (mask : PredMask) (addrs : LaneId → Nat) (bank : Nat) : Nat → Nat
   | 0 => 0
   | k + 1 =>
     bankCountAux mask addrs bank k +
       if h : k < WarpSize then
-        if laneActive mask ⟨k, h⟩ && sramBank (addrs ⟨k, h⟩) == bank then 1 else 0
+        let addr := addrs ⟨k, h⟩
+        if laneActive mask ⟨k, h⟩ && (sramBank addr == bank) &&
+           !(addrSeenBefore mask addrs addr k) then 1 else 0
       else 0
 
-/-- Total number of active lanes targeting shared SRAM bank `bank`. -/
+/-- Total number of distinct word addresses accessed by active lanes in shared SRAM bank `bank`
+    (load broadcast-deduplicated). -/
 def bankCount (mask : PredMask) (addrs : LaneId → Nat) (bank : Nat) : Nat :=
   bankCountAux mask addrs bank WarpSize
+
+/-- Count active store lanes in `[0, k)` targeting shared SRAM bank `bank`
+    (stores serialize without broadcast deduplication). -/
+def storeBankCountAux (mask : PredMask) (addrs : LaneId → Nat) (bank : Nat) : Nat → Nat
+  | 0 => 0
+  | k + 1 =>
+    storeBankCountAux mask addrs bank k +
+      if h : k < WarpSize then
+        if laneActive mask ⟨k, h⟩ && (sramBank (addrs ⟨k, h⟩) == bank) then 1 else 0
+      else 0
+
+/-- Total number of active store lanes targeting shared SRAM bank `bank`. -/
+def storeBankCount (mask : PredMask) (addrs : LaneId → Nat) (bank : Nat) : Nat :=
+  storeBankCountAux mask addrs bank WarpSize
 
 /-- Maximum active-lane load across banks `[0, b)`. -/
 def maxBankCountAux (mask : PredMask) (addrs : LaneId → Nat) : Nat → Nat
   | 0 => 0
   | b + 1 => Nat.max (maxBankCountAux mask addrs b) (bankCount mask addrs b)
 
-/-- Worst-case bank load across all 32 shared SRAM banks (serialization depth). -/
+/-- Worst-case distinct-address bank load across all 32 shared SRAM banks (load serialization depth). -/
 def maxBankCount (mask : PredMask) (addrs : LaneId → Nat) : Nat :=
   maxBankCountAux mask addrs SramBanks
 
-/-- Exact SRAM cycle count for a warp memory transaction: `1` cycle when conflict-free
-    (or masked-off), and `maxBankCount` cycles when bank conflicts serialize accesses. -/
+/-- Maximum active store lanes across banks `[0, b)`. -/
+def maxStoreBankCountAux (mask : PredMask) (addrs : LaneId → Nat) : Nat → Nat
+  | 0 => 0
+  | b + 1 => Nat.max (maxStoreBankCountAux mask addrs b) (storeBankCount mask addrs b)
+
+/-- Worst-case bank serialization depth for shared SRAM stores (`SST_SRAM`). -/
+def maxStoreBankCount (mask : PredMask) (addrs : LaneId → Nat) : Nat :=
+  maxStoreBankCountAux mask addrs SramBanks
+
+/-- Exact SRAM cycle count for a warp load (`SLD_SRAM`): `1` cycle when conflict-free
+    or uniform broadcast (same address across all active lanes), and `maxBankCount` cycles
+    when distinct addresses collide on the same bank. -/
 def sramCycles (mask : PredMask) (addrs : LaneId → Nat) : Nat :=
   Nat.max 1 (maxBankCount mask addrs)
+
+/-- Exact SRAM cycle count for a warp store (`SST_SRAM`). -/
+def sramStoreCycles (mask : PredMask) (addrs : LaneId → Nat) : Nat :=
+  Nat.max 1 (maxStoreBankCount mask addrs)
 
 /-- Bank conflict penalty cycles above the conflict-free 1-cycle baseline. -/
 def bankConflictPenalty (mask : PredMask) (addrs : LaneId → Nat) : Nat :=
@@ -170,7 +302,7 @@ private theorem bankCountAux_le (mask : PredMask) (addrs : LaneId → Nat) (bank
     unfold bankCountAux
     have ih := bankCountAux_le mask addrs bank k
     split
-    · split <;> omega
+    · dsimp only; split <;> omega
     · omega
 
 /-- Every SRAM bank is accessed by at most `WarpSize` (32) active lanes. -/
@@ -253,12 +385,13 @@ private theorem bankCountAux_le_one_of_injective (mask : PredMask) (addrs : Lane
           have hEq := hinj i k hi hk heq hb
           omega
         rw [hzero]
+        dsimp only
         split <;> omega
       · have hbeq : (sramBank (addrs ⟨k, hk⟩) == bank) = false := by
           cases h : (sramBank (addrs ⟨k, hk⟩) == bank)
           · rfl
           · exact absurd (eq_of_beq h) hb
-        simp only [hbeq, Bool.and_false]
+        simp only [hbeq, Bool.and_false, Bool.false_and]
         exact bankCountAux_le_one_of_injective mask addrs bank hinj k
     · rw [Nat.add_zero]
       exact bankCountAux_le_one_of_injective mask addrs bank hinj k
@@ -290,6 +423,67 @@ theorem unitStride_sramCycles (mask : PredMask) (base : Nat) :
     sramCycles mask (fun l => base + l.val) = 1 ∧
     bankConflictPenalty mask (fun l => base + l.val) = 0 :=
   sramCycles_eq_one_of_conflictFree (unitStride_isConflictFree mask base)
+
+private theorem bankCountAux_broadcast_inv (mask : PredMask) (addr0 bank : Nat) :
+    ∀ k : Nat,
+      (bankCountAux mask (fun _ => addr0) bank k = 0 ∧
+        (addrSeenBefore mask (fun _ => addr0) addr0 k = false ∨ sramBank addr0 ≠ bank)) ∨
+      (bankCountAux mask (fun _ => addr0) bank k = 1 ∧
+        addrSeenBefore mask (fun _ => addr0) addr0 k = true)
+  | 0 => Or.inl ⟨rfl, Or.inl rfl⟩
+  | k + 1 => by
+    have hseen_step : addrSeenBefore mask (fun _ => addr0) addr0 (k + 1) =
+        (addrSeenBefore mask (fun _ => addr0) addr0 k ||
+          if hk : k < WarpSize then laneActive mask ⟨k, hk⟩ else false) := by
+      rw [addrSeenBefore]; simp
+    have hcnt_step : bankCountAux mask (fun _ => addr0) bank (k + 1) =
+        bankCountAux mask (fun _ => addr0) bank k +
+          if hk : k < WarpSize then
+            if laneActive mask ⟨k, hk⟩ && (sramBank addr0 == bank) &&
+               !(addrSeenBefore mask (fun _ => addr0) addr0 k) then 1 else 0
+          else 0 := rfl
+    rw [hcnt_step, hseen_step]
+    rcases bankCountAux_broadcast_inv mask addr0 bank k with ⟨hcnt, hseen⟩ | ⟨hcnt, hseen⟩
+    · rw [hcnt]
+      by_cases hk : k < WarpSize
+      · simp only [hk, ↓reduceDIte]
+        rcases hseen with hfalse | hne
+        · rw [hfalse]
+          cases laneActive mask ⟨k, hk⟩
+          · exact Or.inl ⟨by simp, Or.inl rfl⟩
+          · by_cases hbk : (sramBank addr0 == bank) = true
+            · exact Or.inr ⟨by simp [hbk], rfl⟩
+            · have hbkf : (sramBank addr0 == bank) = false := Bool.eq_false_iff.mpr hbk
+              exact Or.inl ⟨by simp [hbkf], Or.inr (fun heq => hbk (beq_iff_eq.mpr heq))⟩
+        · have hbk : (sramBank addr0 == bank) = false := beq_false_of_ne hne
+          exact Or.inl ⟨by simp [hbk], Or.inr hne⟩
+      · simp only [hk, ↓reduceDIte, Nat.add_zero, Bool.or_false]
+        exact Or.inl ⟨trivial, hseen⟩
+    · rw [hcnt, hseen]
+      by_cases hk : k < WarpSize
+      · simp only [hk, ↓reduceDIte, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
+                   Nat.add_zero, Bool.true_or]
+        exact Or.inr ⟨trivial, trivial⟩
+      · simp only [hk, ↓reduceDIte, Nat.add_zero, Bool.true_or]
+        exact Or.inr ⟨trivial, trivial⟩
+
+/-- **Uniform Broadcast Conflict-Freedom Theorem (`uniformBroadcast_isConflictFree`):**
+    When all active lanes read the SAME shared SRAM address `addr0` via `SLD_SRAM`,
+    address deduplication yields `bankCount ≤ 1` on EVERY bank (hardware broadcast). -/
+theorem uniformBroadcast_isConflictFree (mask : PredMask) (addr0 : Nat) :
+    isConflictFree mask (fun _ => addr0) := by
+  intro bank _
+  unfold bankCount
+  rcases bankCountAux_broadcast_inv mask addr0 bank WarpSize with ⟨h0, _⟩ | ⟨h1, _⟩
+  · omega
+  · omega
+
+/-- All 32 lanes reading the SAME shared SRAM address (`SLD_SRAM` uniform broadcast) execute
+    in strictly `1` SRAM cycle with `0` bank conflict penalty (NOT a 32-way conflict!). -/
+theorem uniformBroadcast_sramCycles (mask : PredMask) (addr0 : Nat) :
+    sramCycles mask (fun _ => addr0) = 1 ∧
+    bankConflictPenalty mask (fun _ => addr0) = 0 :=
+  sramCycles_eq_one_of_conflictFree (uniformBroadcast_isConflictFree mask addr0)
 
 /-- Write active lane values to shared SRAM deterministically in ascending lane order (`0 .. 31`). -/
 def writeSramLanesAux (sram : SharedSram) (mask : PredMask)
@@ -747,6 +941,7 @@ structure WarpState where
   code         : Word → Option InstWord
   pc           : Word
   barrierEpoch : Nat
+  barrierLog   : List (BitVec 5) := []
   halted       : Bool
   cost         : SimtCostVec
 
@@ -756,13 +951,32 @@ def WarpState.writeActiveReg (s : WarpState) (rd : Reg) (f : LaneId → Word) : 
     lanes := fun l =>
       if laneActive s.activeMask l then (s.lanes l).set rd (f l) else s.lanes l }
 
-/-- Barrier synchronization primitive: forbids barriers inside divergent mask frames,
-    advances `barrierEpoch` by 1, advances `pc` by 4, and charges 1 sync cycle. -/
-def barSync (s : WarpState) (_barId : BitVec 5) : Option (WarpState × SimtCostVec) :=
-  if s.maskStack.isEmpty then
-    some ({ s with pc := s.pc + 4#64, barrierEpoch := s.barrierEpoch + 1 }, { sync := 1 })
+/-- Barrier synchronization primitive: strictly forbids barriers under ANY divergent warp
+    (`s.maskStack.isEmpty && s.activeMask == allLanesMask` required!), records `barId` in
+    `barrierLog`, advances `barrierEpoch` by 1, advances `pc` by 4, and charges 1 sync cycle. -/
+def barSync (s : WarpState) (barId : BitVec 5) : Option (WarpState × SimtCostVec) :=
+  if s.maskStack.isEmpty && s.activeMask == allLanesMask then
+    some ({ s with
+              pc := s.pc + 4#64
+              barrierEpoch := s.barrierEpoch + 1
+              barrierLog := barId :: s.barrierLog },
+          { sync := 1 })
   else
     none
+
+/-- **Divergent Barrier Rejection Theorem (`barSync_rejects_divergent`):**
+    `barSync` unconditionally faults (`none`) whenever the warp is divergent — whether due
+    to a non-empty `maskStack` OR a non-full `activeMask` (even with empty `maskStack`!). -/
+theorem barSync_rejects_divergent (s : WarpState) (barId : BitVec 5)
+    (hdiv : !s.maskStack.isEmpty ∨ s.activeMask ≠ allLanesMask) :
+    barSync s barId = none := by
+  unfold barSync
+  rcases hdiv with hne | hmask
+  · have hfalse : s.maskStack.isEmpty = false := by
+      cases h : s.maskStack.isEmpty <;> simp [h] at hne ⊢
+    simp [hfalse]
+  · have hfalse : (s.activeMask == allLanesMask) = false := beq_false_of_ne hmask
+    simp [hfalse]
 
 /-- Execute one decoded `SimtInstr` in lockstep across the 32 warp lanes, returning the
     post-state and its exact `SimtCostVec` increment (or `none` on SRAM bounds / barrier fault). -/
@@ -809,7 +1023,7 @@ def execSimtInstr (s : WarpState) (i : SimtInstr) : Option (WarpState × SimtCos
     if allActiveValidSram s.activeMask addrs then
       let sram' := writeSramLanes s.sram s.activeMask addrs (fun l => (s.lanes l).get rsVal)
       some ({ s with sram := sram', pc := pc4 },
-            { sram := sramCycles s.activeMask addrs, divergence := divC })
+            { sram := sramStoreCycles s.activeMask addrs, divergence := divC })
     else
       none
   | .SHFL_XOR rd rs1 laneMask =>
@@ -820,14 +1034,14 @@ def execSimtInstr (s : WarpState) (i : SimtInstr) : Option (WarpState × SimtCos
   | .SET_MASK_LT rs1 rs2 =>
     let newMask := buildMask (fun l =>
       laneActive s.activeMask l && BitVec.ult ((s.lanes l).get rs1) ((s.lanes l).get rs2))
-    let extraDiv := if newMask == s.activeMask then 0 else 1
     some ({ s with activeMask := newMask, maskStack := s.activeMask :: s.maskStack, pc := pc4 },
-          { alu := 1, divergence := extraDiv })
+          { alu := 1, divergence := divergencePenalty newMask })
   | .POP_MASK =>
     match s.maskStack with
     | [] => none
     | prev :: rest =>
-      some ({ s with activeMask := prev, maskStack := rest, pc := pc4 }, { divergence := 1 })
+      some ({ s with activeMask := prev, maskStack := rest, pc := pc4 },
+            { alu := 1, divergence := divC })
   | .SHALT =>
     some ({ s with halted := true, pc := pc4 }, { sync := 1 })
 
@@ -1156,6 +1370,7 @@ private theorem step_butterflyStage (s : WarpState) (delta : BitVec 5)
       s'.code = s.code ∧
       s'.pc = s.pc + 8#64 ∧
       s'.barrierEpoch = s.barrierEpoch ∧
+      s'.barrierLog = s.barrierLog ∧
       s'.cost = s.cost + { alu := 2 } ∧
       (∀ l : LaneId, (s'.lanes l).get .x10 =
         butterflyStepVal (fun j => (s.lanes j).get .x10) delta l) := by
@@ -1176,7 +1391,7 @@ private theorem step_butterflyStage (s : WarpState) (delta : BitVec 5)
   have hs2 : stepWarp s1 = some s2 := by
     rw [stepWarp_encode s1 (.SADD .x10 .x10 .x11) hs1_nh hs1_code]
     simp [execSimtInstr, hs1_mask, WarpState.writeActiveReg, s2]
-  refine ⟨s2, ?_, hs1_nh, hs1_mask, rfl, rfl, rfl, ?_, rfl, ?_, ?_⟩
+  refine ⟨s2, ?_, hs1_nh, hs1_mask, rfl, rfl, rfl, ?_, rfl, rfl, ?_, ?_⟩
   · simp [stepWarpN, hs1, hs2]
   · change s.pc + 4#64 + 4#64 = s.pc + 8#64
     rw [BitVec.add_assoc]; rfl
@@ -1251,7 +1466,7 @@ theorem simt_warp_reduction_equiv (base : Word) (vals : LaneId → Word) :
     change s0.code base = _; rw [hpc0]; exact hc 0 (by omega)
   have hc1 : s0.code (s0.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
     exact hc 1 (by omega)
-  obtain ⟨s1, hs1, hnh1, hm1, hms1, _, hcd1, hpc1, hbe1, hcost1, hv1⟩ :=
+  obtain ⟨s1, hs1, hnh1, hm1, hms1, _, hcd1, hpc1, hbe1, _, hcost1, hv1⟩ :=
     step_butterflyStage s0 1#5 rfl rfl hc0 hc1
   -- Stage 1: delta = 2#5 (steps 2..3)
   have hpc1' : s1.pc = base + 8#64 := hpc1
@@ -1259,7 +1474,7 @@ theorem simt_warp_reduction_equiv (base : Word) (vals : LaneId → Word) :
     rw [hcd1, hpc1']; exact hc 2 (by omega)
   have hc3 : s1.code (s1.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
     rw [hcd1, hpc1', hadd 8 4]; exact hc 3 (by omega)
-  obtain ⟨s2, hs2, hnh2, hm2, hms2, _, hcd2, hpc2, hbe2, hcost2, hv2⟩ :=
+  obtain ⟨s2, hs2, hnh2, hm2, hms2, _, hcd2, hpc2, hbe2, _, hcost2, hv2⟩ :=
     step_butterflyStage s1 2#5 hnh1 hm1 hc2 hc3
   -- Stage 2: delta = 4#5 (steps 4..5)
   have hpc2' : s2.pc = base + 16#64 := by rw [hpc2, hpc1', hadd 8 8]
@@ -1267,7 +1482,7 @@ theorem simt_warp_reduction_equiv (base : Word) (vals : LaneId → Word) :
     rw [hcd2, hcd1, hpc2']; exact hc 4 (by omega)
   have hc5 : s2.code (s2.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
     rw [hcd2, hcd1, hpc2', hadd 16 4]; exact hc 5 (by omega)
-  obtain ⟨s3, hs3, hnh3, hm3, hms3, _, hcd3, hpc3, hbe3, hcost3, hv3⟩ :=
+  obtain ⟨s3, hs3, hnh3, hm3, hms3, _, hcd3, hpc3, hbe3, _, hcost3, hv3⟩ :=
     step_butterflyStage s2 4#5 hnh2 hm2 hc4 hc5
   -- Stage 3: delta = 8#5 (steps 6..7)
   have hpc3' : s3.pc = base + 24#64 := by rw [hpc3, hpc2', hadd 16 8]
@@ -1275,7 +1490,7 @@ theorem simt_warp_reduction_equiv (base : Word) (vals : LaneId → Word) :
     rw [hcd3, hcd2, hcd1, hpc3']; exact hc 6 (by omega)
   have hc7 : s3.code (s3.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
     rw [hcd3, hcd2, hcd1, hpc3', hadd 24 4]; exact hc 7 (by omega)
-  obtain ⟨s4, hs4, hnh4, hm4, hms4, _, hcd4, hpc4, hbe4, hcost4, hv4⟩ :=
+  obtain ⟨s4, hs4, hnh4, hm4, hms4, _, hcd4, hpc4, hbe4, _, hcost4, hv4⟩ :=
     step_butterflyStage s3 8#5 hnh3 hm3 hc6 hc7
   -- Stage 4: delta = 16#5 (steps 8..9)
   have hpc4' : s4.pc = base + 32#64 := by rw [hpc4, hpc3', hadd 24 8]
@@ -1283,7 +1498,7 @@ theorem simt_warp_reduction_equiv (base : Word) (vals : LaneId → Word) :
     rw [hcd4, hcd3, hcd2, hcd1, hpc4']; exact hc 8 (by omega)
   have hc9 : s4.code (s4.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
     rw [hcd4, hcd3, hcd2, hcd1, hpc4', hadd 32 4]; exact hc 9 (by omega)
-  obtain ⟨s5, hs5, hnh5, hm5, hms5, _, hcd5, hpc5, hbe5, hcost5, hv5⟩ :=
+  obtain ⟨s5, hs5, hnh5, hm5, hms5, _, hcd5, hpc5, hbe5, _, hcost5, hv5⟩ :=
     step_butterflyStage s4 16#5 hnh4 hm4 hc8 hc9
   -- Final BAR_SYNC 0#5 (step 10)
   have hpc5' : s5.pc = base + 40#64 := by rw [hpc5, hpc4', hadd 32 8]
@@ -1292,14 +1507,16 @@ theorem simt_warp_reduction_equiv (base : Word) (vals : LaneId → Word) :
   have hms5' : s5.maskStack = [] := by rw [hms5, hms4, hms3, hms2, hms1]; rfl
   have hbar : stepWarp s5 = some
       { s5 with pc := s5.pc + 4#64, barrierEpoch := s5.barrierEpoch + 1,
+                barrierLog := 0#5 :: s5.barrierLog,
                 cost := s5.cost + { sync := 1 } } := by
     rw [stepWarp_encode s5 (.BAR_SYNC 0#5) hnh5 hc10]
-    simp [execSimtInstr, barSync, hms5']
+    simp [execSimtInstr, barSync, hms5', hm5]
   -- Combine all 11 steps
   have hstep10 : stepWarpN 10 s0 = some s5 :=
     stepWarpN_trans (stepWarpN_trans (stepWarpN_trans (stepWarpN_trans hs1 hs2) hs3) hs4) hs5
   have hstep11 : stepWarpN 11 s0 = some
       { s5 with pc := s5.pc + 4#64, barrierEpoch := s5.barrierEpoch + 1,
+                barrierLog := 0#5 :: s5.barrierLog,
                 cost := s5.cost + { sync := 1 } } := by
     exact stepWarpN_trans hstep10 (by rw [stepWarpN_one]; exact hbar)
   -- Track treeSum invariant across stages 0..5
@@ -1350,5 +1567,326 @@ theorem simt_warp_reduction_equiv (base : Word) (vals : LaneId → Word) :
   · dsimp only
     rw [hcost5, hcost4, hcost3, hcost2, hcost1]
     rfl
+
+/-! ## Inactive-Lane Register Preservation Under `SET_MASK_LT` -/
+
+/-- Any instruction executed via `execSimtInstr` leaves every inactive lane's register file
+    strictly untouched. -/
+theorem execSimtInstr_preserves_inactive_lane {s s' : WarpState} {i : SimtInstr} {dc : SimtCostVec}
+    (h : execSimtInstr s i = some (s', dc)) (l : LaneId)
+    (hinact : laneActive s.activeMask l = false) :
+    s'.lanes l = s.lanes l := by
+  cases i <;> dsimp only [execSimtInstr, barSync, WarpState.writeActiveReg] at h
+  all_goals
+    first
+    | (cases h; first | rfl | simp [hinact])
+    | (split at h
+       · first | (cases h; first | rfl | simp [hinact]) | cases h
+       · first | (cases h; first | rfl | simp [hinact]) | cases h)
+
+/-- **Predicated Divergence Safety (`setMaskLt_preserves_inactive_lane_regs`):**
+    Executing `SET_MASK_LT rs1 rs2` disables every lane `l` failing `rs1 <u rs2`
+    (`laneActive s1.activeMask l = false` via `laneActive_buildMask`), and ANY subsequent
+    SIMT instruction `i` leaves lane `l`'s entire architectural `RegFile` strictly invariant! -/
+theorem setMaskLt_preserves_inactive_lane_regs (s s1 s2 : WarpState)
+    (rs1 rs2 : Reg) (i : SimtInstr) (dc1 dc2 : SimtCostVec) (l : LaneId)
+    (hmask : execSimtInstr s (.SET_MASK_LT rs1 rs2) = some (s1, dc1))
+    (hnext : execSimtInstr s1 i = some (s2, dc2))
+    (hfail : BitVec.ult ((s.lanes l).get rs1) ((s.lanes l).get rs2) = false) :
+    laneActive s1.activeMask l = false ∧ s2.lanes l = s.lanes l := by
+  simp only [execSimtInstr, Option.some.injEq, Prod.mk.injEq] at hmask
+  obtain ⟨rfl, _⟩ := hmask
+  have hinact : laneActive
+      (buildMask (fun j => laneActive s.activeMask j &&
+        BitVec.ult ((s.lanes j).get rs1) ((s.lanes j).get rs2))) l = false := by
+    rw [laneActive_buildMask]
+    simp [hfail]
+  exact ⟨hinact, execSimtInstr_preserves_inactive_lane hnext l hinact⟩
+
+/-! ## `SLD_SRAM` Load-and-Reduce Equivalence & 1-Cycle Broadcast Theorems -/
+
+private theorem allActiveValidSramAux_of_all (mask : PredMask) (addrs : LaneId → Nat)
+    (hvalid : ∀ l : LaneId, addrs l < SramWords) :
+    ∀ k : Nat, allActiveValidSramAux mask addrs k = true
+  | 0 => rfl
+  | k + 1 => by
+    unfold allActiveValidSramAux
+    rw [allActiveValidSramAux_of_all mask addrs hvalid k]
+    split
+    · next hk =>
+      split
+      · simp [isValidSramAddr, hvalid ⟨k, hk⟩]
+      · rfl
+    · rfl
+
+theorem allActiveValidSram_of_all (mask : PredMask) (addrs : LaneId → Nat)
+    (hvalid : ∀ l : LaneId, addrs l < SramWords) :
+    allActiveValidSram mask addrs = true :=
+  allActiveValidSramAux_of_all mask addrs hvalid WarpSize
+
+/-- 14-instruction SRAM-resident SIMT load-and-reduce kernel:
+    loads 32 contiguous words `sram (baseWord + l)` via unit-stride `SLD_SRAM` (1 cycle,
+    0 bank conflicts) and executes the 5-stage XOR-butterfly warp reduction + `BAR_SYNC 0`. -/
+def sramLoadReduceInstrs : List SimtInstr :=
+  [ .SLANEID  .x12
+  , .SADD     .x12 .x12 .x13
+  , .SLD_SRAM .x10 .x12 0#12 ] ++ warpReduceInstrs
+
+/-- Encoded 32-bit machine words of the 14-instruction SRAM load-and-reduce kernel. -/
+def sramLoadReduceWords : List InstWord :=
+  sramLoadReduceInstrs.map encodeSimt
+
+/-- Clean initial warp state for executing `sramLoadReduceWords` starting at `pcBase`,
+    with `x13 = baseWord` in every lane and shared SRAM contents `sram`. -/
+def initSramLoadReduceState (pcBase : Word) (baseWord : Nat) (sram : SharedSram) : WarpState :=
+  { lanes        := fun _ => RegFile.zero.set .x13 (BitVec.ofNat 64 baseWord)
+    activeMask   := allLanesMask
+    maskStack    := []
+    sram         := sram
+    code         := loadWords pcBase sramLoadReduceWords
+    pc           := pcBase
+    barrierEpoch := 0
+    barrierLog   := []
+    halted       := false
+    cost         := SimtCostVec.zero }
+
+private theorem code_sramLoadReduce_at (pcBase : Word) (k : Nat) (hk : k < 14) (instr : SimtInstr)
+    (heq : sramLoadReduceInstrs[k]'(by
+      have hlen : sramLoadReduceInstrs.length = 14 := rfl; omega) = instr) :
+    loadWords pcBase sramLoadReduceWords (pcBase + BitVec.ofNat 64 (4 * k)) =
+      some (encodeSimt instr) := by
+  have hlen : sramLoadReduceInstrs.length = 14 := rfl
+  rw [← heq, loadWords_at pcBase sramLoadReduceWords k (by omega)]
+  unfold sramLoadReduceWords
+  rw [List.getElem?_eq_getElem (by simp [hlen]; omega)]
+  simp
+
+/-- **`SLD_SRAM` Load-and-Reduce Equivalence Theorem (`simt_sram_load_and_reduce_equiv`):**
+    For ANY shared SRAM contents `sram` and ANY in-bounds base word offset
+    `baseWord + WarpSize ≤ SramWords`, executing the encoded 14-instruction
+    `sramLoadReduceWords` binary (`SLANEID; SADD; SLD_SRAM; 5×(SHFL_XOR+SADD); BAR_SYNC 0`)
+    succeeds deterministically, loads all 32 words in strictly `1` conflict-free SRAM cycle,
+    places `warpLaneSum (fun l => sram (baseWord + l.val))` into `x10` of EVERY lane `l`,
+    records `0#5` in `barrierLog`, and incurs exact cost
+    `{ alu := 12, sram := 1, sync := 1, divergence := 0 }`! -/
+theorem simt_sram_load_and_reduce_equiv (pcBase : Word) (baseWord : Nat) (sram : SharedSram)
+    (hinbounds : baseWord + WarpSize ≤ SramWords) :
+    ∃ sFinal : WarpState,
+      stepWarpN 14 (initSramLoadReduceState pcBase baseWord sram) = some sFinal ∧
+      (∀ l : LaneId, (sFinal.lanes l).get .x10 = warpLaneSum (fun j => sram (baseWord + j.val))) ∧
+      sFinal.barrierEpoch = 1 ∧
+      sFinal.barrierLog = [0#5] ∧
+      sFinal.cost = { alu := 12, sram := 1, sync := 1, divergence := 0 } := by
+  let s0 := initSramLoadReduceState pcBase baseWord sram
+  have hc : ∀ k (hk : k < 14) (instr : SimtInstr),
+      sramLoadReduceInstrs[k]'(by have : sramLoadReduceInstrs.length = 14 := rfl; omega) = instr →
+      s0.code (pcBase + BitVec.ofNat 64 (4 * k)) = some (encodeSimt instr) :=
+    fun k hk instr heq => code_sramLoadReduce_at pcBase k hk instr heq
+  have hadd : ∀ a b : Nat, pcBase + BitVec.ofNat 64 a + BitVec.ofNat 64 b =
+      pcBase + BitVec.ofNat 64 (a + b) := by
+    intro a b
+    rw [BitVec.add_assoc]
+    congr 1
+    apply BitVec.eq_of_toNat_eq
+    simp [BitVec.toNat_add, BitVec.toNat_ofNat]
+  -- Step 0: SLANEID x12
+  have hc0 : s0.code s0.pc = some (encodeSimt (.SLANEID .x12)) := by
+    have h0 := hc 0 (by omega) (.SLANEID .x12) rfl
+    have hpc0 : pcBase + BitVec.ofNat 64 (4 * 0) = pcBase := by simp
+    rw [hpc0] at h0
+    exact h0
+  let s1 : WarpState :=
+    { (s0.writeActiveReg .x12 (fun l => BitVec.ofNat 64 l.val)) with
+      pc := pcBase + 4#64
+      cost := { alu := 1 } }
+  have hs1 : stepWarp s0 = some s1 := by
+    rw [stepWarp_encode s0 (.SLANEID .x12) rfl hc0]
+    simp only [execSimtInstr, Option.map_some]
+    rfl
+  -- Step 1: SADD x12, x12, x13
+  have hc1 : s1.code s1.pc = some (encodeSimt (.SADD .x12 .x12 .x13)) :=
+    hc 1 (by omega) (.SADD .x12 .x12 .x13) rfl
+  let s2 : WarpState :=
+    { (s1.writeActiveReg .x12 (fun l => BitVec.ofNat 64 (baseWord + l.val))) with
+      pc := pcBase + 8#64
+      cost := { alu := 2 } }
+  have hs2 : stepWarp s1 = some s2 := by
+    rw [stepWarp_encode s1 (.SADD .x12 .x12 .x13) rfl hc1]
+    have hx12 : (Reg.x12 : Reg) ≠ .x0 := by decide
+    have hx13 : (Reg.x13 : Reg) ≠ .x0 := by decide
+    have hne : (Reg.x13 : Reg) ≠ .x12 := by decide
+    have hsum : ∀ l : LaneId,
+        (s1.lanes l).get .x12 + (s1.lanes l).get .x13 = BitVec.ofNat 64 (baseWord + l.val) := by
+      intro l
+      simp only [s1, s0, initSramLoadReduceState, WarpState.writeActiveReg,
+        laneActive_allLanesMask, ↓reduceIte,
+        RegFile.get_set_same _ .x12 _ hx12,
+        RegFile.get_set_ne _ .x12 .x13 _ hne,
+        RegFile.get_set_same _ .x13 _ hx13]
+      apply BitVec.eq_of_toNat_eq
+      simp only [BitVec.toNat_add, BitVec.toNat_ofNat]
+      have hbw : baseWord < 2 ^ 64 := by unfold SramWords WarpSize at hinbounds; omega
+      have hlv : l.val < 2 ^ 64 := by have := l.isLt; unfold WarpSize at this; omega
+      have htot : baseWord + l.val < 2 ^ 64 := by
+        have := l.isLt; unfold SramWords WarpSize at hinbounds this; omega
+      rw [Nat.mod_eq_of_lt hlv, Nat.mod_eq_of_lt hbw, Nat.mod_eq_of_lt htot, Nat.add_comm]
+      exact Nat.mod_eq_of_lt htot
+    have hpc2 : s1.pc + 4#64 = pcBase + 8#64 := hadd 4 4
+    have hfun : (fun l : LaneId => (s1.lanes l).get .x12 + (s1.lanes l).get .x13) =
+        (fun l : LaneId => BitVec.ofNat 64 (baseWord + l.val)) := funext hsum
+    simp only [execSimtInstr, Option.map_some, hpc2, hfun]
+    rfl
+  -- Step 2: SLD_SRAM x10, x12, 0#12
+  have hc2 : s2.code s2.pc = some (encodeSimt (.SLD_SRAM .x10 .x12 0#12)) :=
+    hc 2 (by omega) (.SLD_SRAM .x10 .x12 0#12) rfl
+  have haddrs : (fun l : LaneId => ((s2.lanes l).get .x12 + BitVec.signExtend 64 0#12).toNat) =
+      (fun l : LaneId => baseWord + l.val) := by
+    funext l
+    have hx12 : (Reg.x12 : Reg) ≠ .x0 := by decide
+    have hse0 : BitVec.signExtend 64 0#12 = 0#64 := by decide
+    simp only [s2, WarpState.writeActiveReg, s1, s0, initSramLoadReduceState,
+      laneActive_allLanesMask, ↓reduceIte, RegFile.get_set_same _ .x12 _ hx12, hse0,
+      BitVec.add_zero, BitVec.toNat_ofNat]
+    have hlt := l.isLt
+    unfold SramWords WarpSize at hinbounds hlt
+    exact Nat.mod_eq_of_lt (by omega)
+  have hvalid : allActiveValidSram allLanesMask (fun l => baseWord + l.val) = true :=
+    allActiveValidSram_of_all allLanesMask (fun l => baseWord + l.val) (fun l => by
+      have hlt := l.isLt; unfold SramWords WarpSize at hinbounds hlt ⊢; omega)
+  have hcyc : sramCycles allLanesMask (fun l => baseWord + l.val) = 1 :=
+    (unitStride_sramCycles allLanesMask baseWord).1
+  let s3 : WarpState :=
+    { (s2.writeActiveReg .x10 (fun l => sram (baseWord + l.val))) with
+      pc := pcBase + 12#64
+      cost := { alu := 2, sram := 1 } }
+  have hs3 : stepWarp s2 = some s3 := by
+    rw [stepWarp_encode s2 (.SLD_SRAM .x10 .x12 0#12) rfl hc2]
+    have hpc3 : s2.pc + 4#64 = pcBase + 12#64 := hadd 8 4
+    have haddrL : ∀ l : LaneId, ((s2.lanes l).get .x12 + BitVec.signExtend 64 0#12).toNat = baseWord + l.val :=
+      fun l => congrFun haddrs l
+    simp only [execSimtInstr, haddrL, hpc3]
+    have hm2 : s2.activeMask = allLanesMask := rfl
+    have hsram2 : s2.sram = sram := rfl
+    rw [hm2, hsram2, hvalid, hcyc]
+    simp only [↓reduceIte, Option.map_some]
+    rfl
+  -- Steps 3..12: 5 butterfly stages (strides 1, 2, 4, 8, 16)
+  have hcd3 : s3.code = s0.code := rfl
+  have hc3 : s3.code s3.pc = some (encodeSimt (.SHFL_XOR .x11 .x10 1#5)) :=
+    hc 3 (by omega) (.SHFL_XOR .x11 .x10 1#5) rfl
+  have hc4 : s3.code (s3.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
+    rw [hcd3]; change s0.code (pcBase + 12#64 + 4#64) = _; rw [hadd 12 4]
+    exact hc 4 (by omega) (.SADD .x10 .x10 .x11) rfl
+  obtain ⟨t1, ht1, hnh1, hm1, hms1, _, hcdt1, hpct1, hbet1, hbl1, hcostt1, hvt1⟩ :=
+    step_butterflyStage s3 1#5 rfl rfl hc3 hc4
+  have hpct1' : t1.pc = pcBase + 20#64 := by rw [hpct1]; exact hadd 12 8
+  have hc5 : t1.code t1.pc = some (encodeSimt (.SHFL_XOR .x11 .x10 2#5)) := by
+    rw [hcdt1, hcd3, hpct1']; exact hc 5 (by omega) (.SHFL_XOR .x11 .x10 2#5) rfl
+  have hc6 : t1.code (t1.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
+    rw [hcdt1, hcd3, hpct1', hadd 20 4]; exact hc 6 (by omega) (.SADD .x10 .x10 .x11) rfl
+  obtain ⟨t2, ht2, hnh2, hm2, hms2, _, hcdt2, hpct2, hbet2, hbl2, hcostt2, hvt2⟩ :=
+    step_butterflyStage t1 2#5 hnh1 hm1 hc5 hc6
+  have hpct2' : t2.pc = pcBase + 28#64 := by rw [hpct2, hpct1', hadd 20 8]
+  have hc7 : t2.code t2.pc = some (encodeSimt (.SHFL_XOR .x11 .x10 4#5)) := by
+    rw [hcdt2, hcdt1, hcd3, hpct2']; exact hc 7 (by omega) (.SHFL_XOR .x11 .x10 4#5) rfl
+  have hc8 : t2.code (t2.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
+    rw [hcdt2, hcdt1, hcd3, hpct2', hadd 28 4]; exact hc 8 (by omega) (.SADD .x10 .x10 .x11) rfl
+  obtain ⟨t3, ht3, hnh3, hm3, hms3, _, hcdt3, hpct3, hbet3, hbl3, hcostt3, hvt3⟩ :=
+    step_butterflyStage t2 4#5 hnh2 hm2 hc7 hc8
+  have hpct3' : t3.pc = pcBase + 36#64 := by rw [hpct3, hpct2', hadd 28 8]
+  have hc9 : t3.code t3.pc = some (encodeSimt (.SHFL_XOR .x11 .x10 8#5)) := by
+    rw [hcdt3, hcdt2, hcdt1, hcd3, hpct3']; exact hc 9 (by omega) (.SHFL_XOR .x11 .x10 8#5) rfl
+  have hc10 : t3.code (t3.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
+    rw [hcdt3, hcdt2, hcdt1, hcd3, hpct3', hadd 36 4]; exact hc 10 (by omega) (.SADD .x10 .x10 .x11) rfl
+  obtain ⟨t4, ht4, hnh4, hm4, hms4, _, hcdt4, hpct4, hbet4, hbl4, hcostt4, hvt4⟩ :=
+    step_butterflyStage t3 8#5 hnh3 hm3 hc9 hc10
+  have hpct4' : t4.pc = pcBase + 44#64 := by rw [hpct4, hpct3', hadd 36 8]
+  have hc11 : t4.code t4.pc = some (encodeSimt (.SHFL_XOR .x11 .x10 16#5)) := by
+    rw [hcdt4, hcdt3, hcdt2, hcdt1, hcd3, hpct4']; exact hc 11 (by omega) (.SHFL_XOR .x11 .x10 16#5) rfl
+  have hc12 : t4.code (t4.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
+    rw [hcdt4, hcdt3, hcdt2, hcdt1, hcd3, hpct4', hadd 44 4]; exact hc 12 (by omega) (.SADD .x10 .x10 .x11) rfl
+  obtain ⟨t5, ht5, hnh5, hm5, hms5, _, hcdt5, hpct5, hbet5, hbl5, hcostt5, hvt5⟩ :=
+    step_butterflyStage t4 16#5 hnh4 hm4 hc11 hc12
+  -- Step 13: BAR_SYNC 0#5
+  have hpct5' : t5.pc = pcBase + 52#64 := by rw [hpct5, hpct4', hadd 44 8]
+  have hc13 : t5.code t5.pc = some (encodeSimt (.BAR_SYNC 0#5)) := by
+    rw [hcdt5, hcdt4, hcdt3, hcdt2, hcdt1, hcd3, hpct5']; exact hc 13 (by omega) (.BAR_SYNC 0#5) rfl
+  have hms5' : t5.maskStack = [] := by rw [hms5, hms4, hms3, hms2, hms1]; rfl
+  have hblog : t5.barrierLog = [] := by rw [hbl5, hbl4, hbl3, hbl2, hbl1]; rfl
+  have hbar : stepWarp t5 = some
+      { t5 with pc := t5.pc + 4#64, barrierEpoch := t5.barrierEpoch + 1,
+                barrierLog := 0#5 :: t5.barrierLog,
+                cost := t5.cost + { sync := 1 } } := by
+    rw [stepWarp_encode t5 (.BAR_SYNC 0#5) hnh5 hc13]
+    simp [execSimtInstr, barSync, hms5', hm5]
+  -- Chain all 14 steps
+  have hload3 : stepWarpN 3 s0 = some s3 := by
+    simp [stepWarpN, hs1, hs2, hs3]
+  have hred10 : stepWarpN 10 s3 = some t5 :=
+    stepWarpN_trans (stepWarpN_trans (stepWarpN_trans (stepWarpN_trans ht1 ht2) ht3) ht4) ht5
+  have hstep14 : stepWarpN 14 s0 = some
+      { t5 with pc := t5.pc + 4#64, barrierEpoch := t5.barrierEpoch + 1,
+                barrierLog := 0#5 :: t5.barrierLog,
+                cost := t5.cost + { sync := 1 } } :=
+    stepWarpN_trans (stepWarpN_trans hload3 hred10) (by rw [stepWarpN_one]; exact hbar)
+  -- Track treeSum invariant on `vals := fun j => sram (baseWord + j.val)`
+  let vals : LaneId → Word := fun j => sram (baseWord + j.val)
+  have h0_val : ∀ l : LaneId, (s3.lanes l).get .x10 = treeSum vals 0 ((l.val / 2 ^ 0) * 2 ^ 0) := by
+    intro l
+    rw [treeSum0_eq]
+    have hx10 : (Reg.x10 : Reg) ≠ .x0 := by decide
+    simp [s3, WarpState.writeActiveReg, s2, s1, s0, initSramLoadReduceState,
+          laneActive_allLanesMask, RegFile.get_set_same _ .x10 _ hx10, vals]
+  have h1_val : ∀ l : LaneId, (t1.lanes l).get .x10 = treeSum vals 1 ((l.val / 2 ^ 1) * 2 ^ 1) := by
+    intro l; rw [hvt1 l]
+    rw [show (fun j => (s3.lanes j).get .x10) = (fun j => treeSum vals 0 ((j.val / 2 ^ 0) * 2 ^ 0)) from funext h0_val]
+    exact butterflyStepVal_treeSum vals 0 (by omega) l
+  have h2_val : ∀ l : LaneId, (t2.lanes l).get .x10 = treeSum vals 2 ((l.val / 2 ^ 2) * 2 ^ 2) := by
+    intro l; rw [hvt2 l]
+    rw [show (fun j => (t1.lanes j).get .x10) = (fun j => treeSum vals 1 ((j.val / 2 ^ 1) * 2 ^ 1)) from funext h1_val]
+    exact butterflyStepVal_treeSum vals 1 (by omega) l
+  have h3_val : ∀ l : LaneId, (t3.lanes l).get .x10 = treeSum vals 3 ((l.val / 2 ^ 3) * 2 ^ 3) := by
+    intro l; rw [hvt3 l]
+    rw [show (fun j => (t2.lanes j).get .x10) = (fun j => treeSum vals 2 ((j.val / 2 ^ 2) * 2 ^ 2)) from funext h2_val]
+    exact butterflyStepVal_treeSum vals 2 (by omega) l
+  have h4_val : ∀ l : LaneId, (t4.lanes l).get .x10 = treeSum vals 4 ((l.val / 2 ^ 4) * 2 ^ 4) := by
+    intro l; rw [hvt4 l]
+    rw [show (fun j => (t3.lanes j).get .x10) = (fun j => treeSum vals 3 ((j.val / 2 ^ 3) * 2 ^ 3)) from funext h3_val]
+    exact butterflyStepVal_treeSum vals 3 (by omega) l
+  have h5_val : ∀ l : LaneId, (t5.lanes l).get .x10 = warpLaneSum vals := by
+    intro l; rw [hvt5 l]
+    rw [show (fun j => (t4.lanes j).get .x10) = (fun j => treeSum vals 4 ((j.val / 2 ^ 4) * 2 ^ 4)) from funext h4_val,
+        butterflyStepVal_treeSum vals 4 (by omega) l]
+    have hdiv : l.val / 2 ^ 5 = 0 := Nat.div_eq_of_lt l.isLt
+    rw [hdiv, Nat.zero_mul, treeSum5_eq_warpLaneSum]
+  refine ⟨_, hstep14, h5_val, ?_, ?_, ?_⟩
+  · dsimp only; rw [hbet5, hbet4, hbet3, hbet2, hbet1]; rfl
+  · dsimp only; rw [hblog]
+  · dsimp only; rw [hcostt5, hcostt4, hcostt3, hcostt2, hcostt1]; rfl
+
+/-- Executing `SLD_SRAM` with all 32 lanes reading the SAME valid address `addr0` (uniform
+    broadcast) completes in strictly `1` SRAM cycle (`sram := 1, divergence := 0`). -/
+theorem simt_sram_broadcast_one_cycle (s : WarpState) (rd rsBase : Reg) (addr0 : Nat)
+    (hmask : s.activeMask = allLanesMask)
+    (haddr : ∀ l : LaneId, (s.lanes l).get rsBase = BitVec.ofNat 64 addr0)
+    (hvalid : addr0 < SramWords) :
+    ∃ s',
+      execSimtInstr s (.SLD_SRAM rd rsBase 0#12) = some (s', { sram := 1, divergence := 0 }) ∧
+      (rd ≠ .x0 → ∀ l : LaneId, (s'.lanes l).get rd = s.sram addr0) := by
+  have haddrL : ∀ l : LaneId, ((s.lanes l).get rsBase + BitVec.signExtend 64 0#12).toNat = addr0 := by
+    intro l
+    have hse0 : BitVec.signExtend 64 0#12 = 0#64 := by decide
+    rw [haddr l, hse0, BitVec.add_zero, BitVec.toNat_ofNat]
+    unfold SramWords at hvalid
+    exact Nat.mod_eq_of_lt (by omega)
+  have hok : allActiveValidSram allLanesMask (fun _ => addr0) = true :=
+    allActiveValidSram_of_all allLanesMask (fun _ => addr0) (fun _ => hvalid)
+  have hcyc : sramCycles allLanesMask (fun _ => addr0) = 1 :=
+    (uniformBroadcast_sramCycles allLanesMask addr0).1
+  refine ⟨{ s.writeActiveReg rd (fun _ => s.sram addr0) with pc := s.pc + 4#64 }, ?_, ?_⟩
+  · unfold execSimtInstr
+    simp only [haddrL, hmask, hok, hcyc, divergencePenalty, beq_self_eq_true, ↓reduceIte]
+  · intro hrd l
+    simp [WarpState.writeActiveReg, hmask, RegFile.get_set_same _ rd _ hrd]
 
 end Wrela.Isa.Simt

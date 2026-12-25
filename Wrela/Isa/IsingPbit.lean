@@ -601,10 +601,11 @@ structure TrotterState (P n : Nat) where
   betaDenPos  : 0 < betaDen
   stepIdx     : Nat
 
-/-- Stoquasticity condition: non-negative transverse-field inter-replica coupling
-    `gammaNum / gammaDen ≥ 0` with `gammaDen > 0` (zero quantum sign problem). -/
+/-- Non-trivial stoquasticity condition: strictly positive transverse-field inter-replica
+    coupling `gammaNum / gammaDen > 0` (`gammaNum > 0 ∧ gammaDen > 0`, ferromagnetic along
+    imaginary time ⇒ strictly sign-problem-free / stoquastic). -/
 def isStoquasticCoupling (gammaNum gammaDen : Nat) : Prop :=
-  0 < gammaDen ∧ 0 ≤ gammaNum
+  0 < gammaNum ∧ 0 < gammaDen
 
 /-- Sum of classical Ising energies across all `P` Trotter replicas. -/
 def trotterClassicalSum {P n : Nat} (H : IsingHamiltonian n)
@@ -670,6 +671,108 @@ theorem trotterReplicaCoupling_uniform {P n : Nat} (hP : 0 < P) (s : SpinConfig 
   intro i hi
   simp [spinAt_lt _ i hi]
 
+/-- Exact rational Trotter energy of uniform replicas (`∀ k, replicas k = s`):
+    `E_Trotter(s, ..., s) == E_H(s) - (gammaNum * P * n) / gammaDen`. -/
+theorem trotterEnergy_uniform {P n : Nat} (hP : 0 < P)
+    (H : IsingHamiltonian n) (st : TrotterState P n) (s : SpinConfig n) :
+    (trotterEnergy hP H { st with replicas := fun _ => s }).equiv
+      (ExactRat.sub (ExactRat.ofInt (isingEnergy H s))
+        { num := (st.gammaNum : Int) * (P : Int) * (n : Int)
+          den := st.gammaDen
+          denPos := st.gammaDenPos }) := by
+  have hclass : trotterClassicalSum H (fun _ : Fin P => s) = (P : Int) * isingEnergy H s := by
+    unfold trotterClassicalSum
+    rw [← sumInt_const P (isingEnergy H s)]
+    exact sumInt_congr P _ _ (fun k hk => by simp [hk])
+  have hcoup : trotterReplicaCoupling hP (fun _ : Fin P => s) = (P : Int) * (n : Int) :=
+    trotterReplicaCoupling_uniform hP s
+  unfold ExactRat.equiv trotterEnergy trotterEnergyScaled ExactRat.sub ExactRat.add ExactRat.neg
+    ExactRat.ofInt
+  dsimp only
+  rw [hclass, hcoup]
+  simp only [Int.natCast_mul, Int.natCast_one, Int.one_mul, Int.mul_one]
+  have h1 :
+      (st.gammaDen : Int) * ((P : Int) * isingEnergy H s) * (st.gammaDen : Int) =
+      (isingEnergy H s * (st.gammaDen : Int)) * ((P : Int) * (st.gammaDen : Int)) := by
+    rw [Int.mul_comm (P : Int) (isingEnergy H s), ← Int.mul_assoc,
+        Int.mul_comm (st.gammaDen : Int) (isingEnergy H s), Int.mul_assoc, Int.mul_assoc]
+  have h2 :
+      (P : Int) * (st.gammaNum : Int) * ((P : Int) * (n : Int)) * (st.gammaDen : Int) =
+      (st.gammaNum : Int) * (P : Int) * (n : Int) * ((P : Int) * (st.gammaDen : Int)) := by
+    calc (P : Int) * (st.gammaNum : Int) * ((P : Int) * (n : Int)) * (st.gammaDen : Int)
+        = ((st.gammaNum : Int) * (P : Int)) * ((n : Int) * (P : Int)) * (st.gammaDen : Int) := by
+          rw [Int.mul_comm (P : Int) (st.gammaNum : Int), Int.mul_comm (P : Int) (n : Int)]
+      _ = (st.gammaNum : Int) * (P : Int) * (n : Int) * ((P : Int) * (st.gammaDen : Int)) := by
+          rw [← Int.mul_assoc ((st.gammaNum : Int) * (P : Int)) (n : Int) (P : Int),
+              Int.mul_assoc ((st.gammaNum : Int) * (P : Int) * (n : Int)) (P : Int) (st.gammaDen : Int)]
+  rw [Int.sub_mul, Int.add_mul, Int.neg_mul, h1, h2]
+  omega
+
+/-- When transverse coupling vanishes (`gammaNum = 0`), uniform replicas recover the exact
+    classical Ising energy `isingEnergy H s`. -/
+theorem trotterEnergy_uniform_zero_gamma {P n : Nat} (hP : 0 < P)
+    (H : IsingHamiltonian n) (st : TrotterState P n) (s : SpinConfig n)
+    (hg0 : st.gammaNum = 0) :
+    (trotterEnergy hP H { st with replicas := fun _ => s }).equiv
+      (ExactRat.ofInt (isingEnergy H s)) := by
+  cases st with
+  | mk reps gNum gDen gDenPos bNum bDen bDenPos stepIdx =>
+    dsimp only at hg0 ⊢
+    subst hg0
+    have hu := trotterEnergy_uniform hP H
+      { replicas := reps, gammaNum := 0, gammaDen := gDen, gammaDenPos := gDenPos,
+        betaNum := bNum, betaDen := bDen, betaDenPos := bDenPos, stepIdx := stepIdx } s
+    unfold ExactRat.equiv ExactRat.ofInt at hu ⊢
+    unfold ExactRat.sub ExactRat.add ExactRat.neg at hu
+    dsimp only at hu ⊢
+    simp only [Int.natCast_zero, Int.zero_mul, Int.neg_zero, Int.add_zero, Nat.one_mul,
+      Int.natCast_one, Int.mul_one] at hu ⊢
+    have hdenNe : (gDen : Int) ≠ 0 := by omega
+    have hmul :
+        (trotterEnergy hP H
+          { replicas := fun _ => s, gammaNum := 0, gammaDen := gDen, gammaDenPos := gDenPos,
+            betaNum := bNum, betaDen := bDen, betaDenPos := bDenPos, stepIdx := stepIdx }).num *
+          (gDen : Int) =
+        (isingEnergy H s *
+          ((trotterEnergy hP H
+            { replicas := fun _ => s, gammaNum := 0, gammaDen := gDen, gammaDenPos := gDenPos,
+              betaNum := bNum, betaDen := bDen, betaDenPos := bDenPos, stepIdx := stepIdx }).den : Int)) *
+          (gDen : Int) := by
+      rw [hu, Int.mul_assoc, Int.mul_assoc]
+      congr 1
+      rw [Int.mul_comm (gDen : Int)]
+    exact Int.eq_of_mul_eq_mul_right hdenNe hmul
+
+/-- Under non-trivial stoquastic coupling (`isStoquasticCoupling st.gammaNum st.gammaDen`),
+    the ferromagnetic inter-replica coupling weight is strictly positive and every replica
+    configuration satisfies the exact alignment lower bound on `trotterEnergyScaled`. -/
+theorem trotterEnergyScaled_stoquastic_alignment_bound {P n : Nat} (hP : 0 < P)
+    (H : IsingHamiltonian n) (st : TrotterState P n)
+    (hstoq : isStoquasticCoupling st.gammaNum st.gammaDen) :
+    0 < (P : Int) * (st.gammaNum : Int) ∧
+    (st.gammaDen : Int) * trotterClassicalSum H st.replicas -
+      (P : Int) * (st.gammaNum : Int) * ((P : Int) * (n : Int)) ≤
+      trotterEnergyScaled hP H st := by
+  have hpos : 0 < (P : Int) * (st.gammaNum : Int) := by
+    have h1 : (0 : Int) < (P : Int) := by omega
+    have h2 : (0 : Int) < (st.gammaNum : Int) := by have := hstoq.1; omega
+    exact Int.mul_pos h1 h2
+  refine ⟨hpos, ?_⟩
+  unfold trotterEnergyScaled
+  have hle := trotterReplicaCoupling_le_max hP st.replicas
+  have hmul := Int.mul_le_mul_of_nonneg_left hle (Int.le_of_lt hpos)
+  omega
+
+/-- Flip spin `i` in a single Trotter replica `k`. -/
+def flipReplicaSpin {P n : Nat} (replicas : Fin P → SpinConfig n)
+    (k : Fin P) (i : Fin n) : Fin P → SpinConfig n :=
+  fun r => if r = k then flipSpin (replicas r) i else replicas r
+
+/-- Non-local imaginary-time worldline cluster flip across all `P` replicas at site `i`. -/
+def clusterFlipReplicas {P n : Nat} (replicas : Fin P → SpinConfig n)
+    (i : Fin n) : Fin P → SpinConfig n :=
+  fun r => flipSpin (replicas r) i
+
 /-- Exact cleared-denominator energy delta when flipping spin `i` in Trotter replica `k`. -/
 def trotterSingleFlipDelta {P n : Nat} (hP : 0 < P) (H : IsingHamiltonian n)
     (st : TrotterState P n) (k : Fin P) (i : Fin n) : Int :=
@@ -684,6 +787,287 @@ def trotterSingleFlipDelta {P n : Nat} (hP : 0 < P) (H : IsingHamiltonian n)
       2 * spinVal (s i) * nbrSum
   (st.gammaDen : Int) * dE_class + (P : Int) * (st.gammaNum : Int) * dE_quant
 
+private theorem mod_add_one_eq_iff {P k k0 : Nat} (hP2 : 2 ≤ P) (hk : k < P) (hk0 : k0 < P) :
+    (k + 1) % P = k0 ↔ k = (k0 + P - 1) % P := by
+  by_cases hz : k0 = 0
+  · subst hz
+    have hprev : (0 + P - 1) % P = P - 1 := by
+      have h0 : 0 + P - 1 = P - 1 := by omega
+      rw [h0]
+      exact Nat.mod_eq_of_lt (by omega)
+    rw [hprev]
+    constructor
+    · intro h
+      by_cases hlt : k + 1 < P
+      · rw [Nat.mod_eq_of_lt hlt] at h; omega
+      · omega
+    · intro h; subst h
+      have hsum : P - 1 + 1 = P := by omega
+      rw [hsum, Nat.mod_self]
+  · have hprev : (k0 + P - 1) % P = k0 - 1 := by
+      have h1 : k0 + P - 1 = (k0 - 1) + P := by omega
+      rw [h1, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+    rw [hprev]
+    constructor
+    · intro h
+      by_cases hlt : k + 1 < P
+      · rw [Nat.mod_eq_of_lt hlt] at h; omega
+      · have hEq : k + 1 = P := by omega
+        rw [hEq, Nat.mod_self] at h; omega
+    · intro h; subst h
+      have h1 : k0 - 1 + 1 = k0 := by omega
+      rw [h1, Nat.mod_eq_of_lt hk0]
+
+private theorem prev_ne_self {P k0 : Nat} (hP2 : 2 ≤ P) (hk0 : k0 < P) :
+    (k0 + P - 1) % P ≠ k0 := by
+  by_cases hz : k0 = 0
+  · subst hz
+    have hprev : (0 + P - 1) % P = P - 1 := by
+      have h0 : 0 + P - 1 = P - 1 := by omega
+      rw [h0]
+      exact Nat.mod_eq_of_lt (by omega)
+    rw [hprev]; omega
+  · have hprev : (k0 + P - 1) % P = k0 - 1 := by
+      have h1 : k0 + P - 1 = (k0 - 1) + P := by omega
+      rw [h1, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+    rw [hprev]; omega
+
+private theorem next_ne_self {P k0 : Nat} (hP2 : 2 ≤ P) (hk0 : k0 < P) :
+    (k0 + 1) % P ≠ k0 := by
+  by_cases hlt : k0 + 1 < P
+  · rw [Nat.mod_eq_of_lt hlt]; omega
+  · have hEq : k0 + 1 = P := by omega
+    rw [hEq, Nat.mod_self]; omega
+
+private theorem trotterClassicalSum_singleFlip {P n : Nat} (H : IsingHamiltonian n)
+    (replicas : Fin P → SpinConfig n) (k0 : Fin P) (i0 : Fin n) :
+    trotterClassicalSum H (flipReplicaSpin replicas k0 i0) - trotterClassicalSum H replicas =
+      2 * spinVal (replicas k0 i0) * localField H (replicas k0) i0 := by
+  unfold trotterClassicalSum
+  rw [← sumInt_sub]
+  rw [sumInt_single P k0.val _ k0.isLt]
+  · simp only [k0.isLt, ↓reduceDIte, flipReplicaSpin, ↓reduceIte]
+    exact isingEnergy_flip H (replicas k0) i0
+  · intro k hk hne
+    simp only [hk, ↓reduceDIte, flipReplicaSpin]
+    have hfinNe : (⟨k, hk⟩ : Fin P) ≠ k0 := fun h => hne (congrArg Fin.val h)
+    simp [hfinNe]
+
+private theorem trotterReplicaCoupling_singleFlip {P n : Nat} (hP : 0 < P)
+    (replicas : Fin P → SpinConfig n) (k0 : Fin P) (i0 : Fin n) :
+    trotterReplicaCoupling hP (flipReplicaSpin replicas k0 i0) -
+      trotterReplicaCoupling hP replicas =
+    if P ≤ 1 then 0
+    else
+      -(2 * spinVal (replicas k0 i0) *
+        (spinVal (replicas ⟨(k0.val + P - 1) % P, Nat.mod_lt _ hP⟩ i0) +
+         spinVal (replicas ⟨(k0.val + 1) % P, Nat.mod_lt _ hP⟩ i0))) := by
+  let r' := flipReplicaSpin replicas k0 i0
+  have hspin_ne : ∀ (a : Fin P) (j : Nat) (hj : j < n), j ≠ i0.val →
+      spinAt (r' a) j = spinAt (replicas a) j := by
+    intro a j hj hne
+    unfold r' flipReplicaSpin
+    by_cases ha : a = k0
+    · subst ha
+      simp only [↓reduceIte]
+      rw [spinAt_flip (replicas a) i0 j hj]
+      simp [hne]
+    · simp [ha]
+  have hspin_eq : ∀ (a : Fin P),
+      spinAt (r' a) i0.val =
+        if a = k0 then -spinVal (replicas k0 i0) else spinVal (replicas a i0) := by
+    intro a
+    unfold r' flipReplicaSpin
+    by_cases ha : a = k0
+    · subst ha
+      simp only [↓reduceIte]
+      rw [spinAt_flip (replicas a) i0 i0.val i0.isLt, spinAt_lt _ i0.val i0.isLt]
+      simp
+    · simp only [ha, ↓reduceIte]
+      exact spinAt_lt _ i0.val i0.isLt
+  have hterm : ∀ (k : Nat) (hk : k < P),
+      let kFin : Fin P := ⟨k, hk⟩
+      let kNext : Fin P := ⟨(k + 1) % P, Nat.mod_lt _ hP⟩
+      sumInt n (fun j => spinAt (r' kFin) j * spinAt (r' kNext) j) -
+      sumInt n (fun j => spinAt (replicas kFin) j * spinAt (replicas kNext) j) =
+        spinAt (r' kFin) i0.val * spinAt (r' kNext) i0.val -
+        spinVal (replicas kFin i0) * spinVal (replicas kNext i0) := by
+    intro k hk
+    dsimp only
+    rw [← sumInt_sub]
+    rw [sumInt_single n i0.val _ i0.isLt]
+    · rw [spinAt_lt (replicas ⟨k, hk⟩) i0.val i0.isLt,
+          spinAt_lt (replicas ⟨(k + 1) % P, Nat.mod_lt _ hP⟩) i0.val i0.isLt]
+    · intro j hj hne
+      rw [hspin_ne _ j hj hne, hspin_ne _ j hj hne]
+      omega
+  unfold trotterReplicaCoupling
+  rw [← sumInt_sub]
+  by_cases hP1 : P ≤ 1
+  · simp only [hP1, ↓reduceIte]
+    apply sumInt_zero_fn
+    intro k hk
+    simp only [hk, ↓reduceDIte]
+    rw [hterm k hk]
+    have hPeq : P = 1 := by omega
+    have hk0_eq : (⟨k, hk⟩ : Fin P) = k0 := Fin.ext (by omega)
+    have hkn_eq : (⟨(k + 1) % P, Nat.mod_lt _ hP⟩ : Fin P) = k0 := Fin.ext (by omega)
+    rw [hspin_eq, hspin_eq, hk0_eq, hkn_eq]
+    simp [Int.neg_mul, Int.mul_neg]
+  · simp only [hP1, ↓reduceIte]
+    have hP2 : 2 ≤ P := by omega
+    let kPrev : Fin P := ⟨(k0.val + P - 1) % P, Nat.mod_lt _ hP⟩
+    let kNext0 : Fin P := ⟨(k0.val + 1) % P, Nat.mod_lt _ hP⟩
+    have hprev_ne : kPrev.val ≠ k0.val := prev_ne_self hP2 k0.isLt
+    have hnext_ne : kNext0.val ≠ k0.val := next_ne_self hP2 k0.isLt
+    have hpoint : ∀ k, k < P →
+        (if hk : k < P then
+          sumInt n (fun j => spinAt (r' ⟨k, hk⟩) j * spinAt (r' ⟨(k + 1) % P, Nat.mod_lt _ hP⟩) j)
+        else 0) -
+        (if hk : k < P then
+          sumInt n (fun j => spinAt (replicas ⟨k, hk⟩) j * spinAt (replicas ⟨(k + 1) % P, Nat.mod_lt _ hP⟩) j)
+        else 0) =
+        (if k = k0.val then -(2 * spinVal (replicas k0 i0) * spinVal (replicas kNext0 i0)) else 0) +
+        (if k = kPrev.val then -(2 * spinVal (replicas k0 i0) * spinVal (replicas kPrev i0)) else 0) := by
+      intro k hk
+      simp only [hk, ↓reduceDIte]
+      rw [hterm k hk, hspin_eq, hspin_eq]
+      by_cases h1 : k = k0.val
+      · have hfin : (⟨k, hk⟩ : Fin P) = k0 := Fin.ext h1
+        have hkn : (⟨(k + 1) % P, Nat.mod_lt _ hP⟩ : Fin P) = kNext0 := Fin.ext (by simp [kNext0, h1])
+        have hkn_ne : kNext0 ≠ k0 := fun h => hnext_ne (congrArg Fin.val h)
+        have hne_prev : k ≠ kPrev.val := by omega
+        rw [hfin, hkn]
+        simp only [↓reduceIte, hkn_ne, hne_prev, Int.neg_mul]
+        have hmul : 2 * spinVal (replicas k0 i0) * spinVal (replicas kNext0 i0) =
+            spinVal (replicas k0 i0) * spinVal (replicas kNext0 i0) +
+            spinVal (replicas k0 i0) * spinVal (replicas kNext0 i0) := by
+          rw [Int.mul_assoc]; omega
+        omega
+      · have hfin_ne : (⟨k, hk⟩ : Fin P) ≠ k0 := fun h => h1 (congrArg Fin.val h)
+        by_cases h2 : k = kPrev.val
+        · have hfp : (⟨k, hk⟩ : Fin P) = kPrev := Fin.ext h2
+          have hkn_val : (k + 1) % P = k0.val :=
+            (mod_add_one_eq_iff hP2 hk k0.isLt).mpr h2
+          have hkn : (⟨(k + 1) % P, Nat.mod_lt _ hP⟩ : Fin P) = k0 := Fin.ext hkn_val
+          have hprev_ne_fin : kPrev ≠ k0 := fun h => hprev_ne (congrArg Fin.val h)
+          rw [hkn, hfp]
+          simp only [hprev_ne_fin, ↓reduceIte, h2, Int.mul_neg]
+          rw [Int.mul_comm (spinVal (replicas kPrev i0)) (spinVal (replicas k0 i0))]
+          have hmul : 2 * spinVal (replicas k0 i0) * spinVal (replicas kPrev i0) =
+              spinVal (replicas k0 i0) * spinVal (replicas kPrev i0) +
+              spinVal (replicas k0 i0) * spinVal (replicas kPrev i0) := by
+            rw [Int.mul_assoc]; omega
+          omega
+        · have hkn_ne_val : (k + 1) % P ≠ k0.val := by
+            intro heq
+            exact h2 ((mod_add_one_eq_iff hP2 hk k0.isLt).mp heq)
+          have hkn_ne : (⟨(k + 1) % P, Nat.mod_lt _ hP⟩ : Fin P) ≠ k0 :=
+            fun h => hkn_ne_val (congrArg Fin.val h)
+          simp [hfin_ne, hkn_ne, h1, h2]
+    rw [sumInt_congr P _ _ hpoint, sumInt_add]
+    have hs1 : sumInt P (fun k =>
+        if k = k0.val then -(2 * spinVal (replicas k0 i0) * spinVal (replicas kNext0 i0)) else 0) =
+      -(2 * spinVal (replicas k0 i0) * spinVal (replicas kNext0 i0)) := by
+      rw [sumInt_single P k0.val _ k0.isLt (fun k _ hne => by simp [hne])]
+      simp
+    have hs2 : sumInt P (fun k =>
+        if k = kPrev.val then -(2 * spinVal (replicas k0 i0) * spinVal (replicas kPrev i0)) else 0) =
+      -(2 * spinVal (replicas k0 i0) * spinVal (replicas kPrev i0)) := by
+      rw [sumInt_single P kPrev.val _ kPrev.isLt (fun k _ hne => by simp [hne])]
+      simp
+    dsimp only [kPrev, kNext0] at hs1 hs2
+    rw [hs1, hs2, Int.mul_add]
+    omega
+
+/-- **Exact Single-Spin-Flip Trotter Energy Delta Theorem (`trotterEnergyScaled_singleFlip_eq_delta`):**
+    For ALL replica counts `P ≥ 1`, flipping spin `i` in replica `k` changes the cleared-denominator
+    Trotter energy `trotterEnergyScaled` by **identically** `trotterSingleFlipDelta hP H st k i`! -/
+theorem trotterEnergyScaled_singleFlip_eq_delta {P n : Nat} (hP : 0 < P)
+    (H : IsingHamiltonian n) (st : TrotterState P n) (k : Fin P) (i : Fin n) :
+    trotterEnergyScaled hP H { st with replicas := flipReplicaSpin st.replicas k i } -
+      trotterEnergyScaled hP H st =
+    trotterSingleFlipDelta hP H st k i := by
+  unfold trotterEnergyScaled trotterSingleFlipDelta
+  dsimp only
+  have hcl := trotterClassicalSum_singleFlip H st.replicas k i
+  have hcp := trotterReplicaCoupling_singleFlip hP st.replicas k i
+  have h1 : (st.gammaDen : Int) * trotterClassicalSum H (flipReplicaSpin st.replicas k i) -
+      (st.gammaDen : Int) * trotterClassicalSum H st.replicas =
+      (st.gammaDen : Int) * (2 * spinVal (st.replicas k i) * localField H (st.replicas k) i) := by
+    rw [← Int.mul_sub, hcl]
+  have h2 : (P : Int) * (st.gammaNum : Int) *
+      trotterReplicaCoupling hP (flipReplicaSpin st.replicas k i) -
+      (P : Int) * (st.gammaNum : Int) * trotterReplicaCoupling hP st.replicas =
+      (P : Int) * (st.gammaNum : Int) *
+        (if P ≤ 1 then 0
+         else
+           -(2 * spinVal (st.replicas k i) *
+             (spinVal (st.replicas ⟨(k.val + P - 1) % P, Nat.mod_lt _ hP⟩ i) +
+              spinVal (st.replicas ⟨(k.val + 1) % P, Nat.mod_lt _ hP⟩ i)))) := by
+    rw [← Int.mul_sub, hcp]
+  split at h2
+  · next hle =>
+    simp only [hle, ↓reduceIte, Int.mul_zero] at h2 ⊢
+    omega
+  · next hgt =>
+    simp only [hgt, ↓reduceIte] at h2 ⊢
+    rw [Int.mul_neg] at h2
+    omega
+
+/-- **Worldline Cluster-Flip Coupling Invariance Theorem (`trotterReplicaCoupling_clusterFlip_invariant`):**
+    Simultaneously flipping spin `i` across ALL `P` Trotter replicas leaves the
+    ferromagnetic imaginary-time coupling `trotterReplicaCoupling` strictly invariant! -/
+theorem trotterReplicaCoupling_clusterFlip_invariant {P n : Nat} (hP : 0 < P)
+    (replicas : Fin P → SpinConfig n) (i : Fin n) :
+    trotterReplicaCoupling hP (clusterFlipReplicas replicas i) =
+      trotterReplicaCoupling hP replicas := by
+  unfold trotterReplicaCoupling clusterFlipReplicas
+  apply sumInt_congr
+  intro k hk
+  simp only [hk, ↓reduceDIte]
+  apply sumInt_congr
+  intro j hj
+  rw [spinAt_flip _ i j hj, spinAt_flip _ i j hj]
+  by_cases hji : j = i.val
+  · simp [hji, Int.neg_mul, Int.mul_neg]
+  · simp [hji]
+
+/-- Exact cleared-denominator Trotter energy delta of a non-local worldline cluster flip:
+    depends purely on the sum of classical single-flip deltas across all `P` replicas
+    (inter-replica transverse coupling cancels identically!). -/
+theorem trotterEnergyScaled_clusterFlip_eq_delta {P n : Nat} (hP : 0 < P)
+    (H : IsingHamiltonian n) (st : TrotterState P n) (i : Fin n) :
+    trotterEnergyScaled hP H { st with replicas := clusterFlipReplicas st.replicas i } -
+      trotterEnergyScaled hP H st =
+    (st.gammaDen : Int) * sumInt P (fun k =>
+      if hk : k < P then
+        2 * spinVal (st.replicas ⟨k, hk⟩ i) * localField H (st.replicas ⟨k, hk⟩) i
+      else 0) := by
+  unfold trotterEnergyScaled
+  dsimp only
+  rw [trotterReplicaCoupling_clusterFlip_invariant hP st.replicas i]
+  have hcl : trotterClassicalSum H (clusterFlipReplicas st.replicas i) -
+      trotterClassicalSum H st.replicas =
+      sumInt P (fun k =>
+        if hk : k < P then
+          2 * spinVal (st.replicas ⟨k, hk⟩ i) * localField H (st.replicas ⟨k, hk⟩) i
+        else 0) := by
+    unfold trotterClassicalSum clusterFlipReplicas
+    rw [← sumInt_sub]
+    apply sumInt_congr
+    intro k hk
+    simp only [hk, ↓reduceDIte]
+    exact isingEnergy_flip H (st.replicas ⟨k, hk⟩) i
+  have hmul : (st.gammaDen : Int) * trotterClassicalSum H (clusterFlipReplicas st.replicas i) -
+      (st.gammaDen : Int) * trotterClassicalSum H st.replicas =
+      (st.gammaDen : Int) * sumInt P (fun k =>
+        if hk : k < P then
+          2 * spinVal (st.replicas ⟨k, hk⟩ i) * localField H (st.replicas ⟨k, hk⟩) i
+        else 0) := by
+    rw [← Int.mul_sub, hcl]
+  omega
+
 /-- Float-free exact rational Glauber/Metropolis acceptance test driven by 64-bit entropy `u`.
     Always accepts `dEScaled ≤ 0`; for `dEScaled > 0`, accepts with exact rational probability
     `1 / (1 + (betaNum / betaDen) * (dEScaled / (P * gammaDen)))`. -/
@@ -696,28 +1080,29 @@ def acceptDeltaExact (P gammaDen betaNum betaDen : Nat) (dEScaled : Int) (u : U6
     let denom : Nat := numer + betaNum * dPos
     decide (u.toNat * denom < numer * (2 ^ 64))
 
-/-- Deterministic single-spin Glauber/Metropolis update on one Trotter replica. -/
+/-- Deterministic single-spin Glauber/Metropolis update on one Trotter replica
+    consuming distinct entropy words `tape (base + 0..2)` with `base = 5 * st.stepIdx`. -/
 def trotterGlauberStep {P n : Nat} (hP : 0 < P) (hn : 0 < n) (H : IsingHamiltonian n)
     (st : TrotterState P n) (tape : EntropyTape) : TrotterState P n :=
-  let base := 4 * st.stepIdx
+  let base := 5 * st.stepIdx
   let k : Fin P := ⟨(tape base).toNat % P, Nat.mod_lt _ hP⟩
   let i : Fin n := ⟨(tape (base + 1)).toNat % n, Nat.mod_lt _ hn⟩
   let u : U64   := tape (base + 2)
   let dE := trotterSingleFlipDelta hP H st k i
   if acceptDeltaExact P st.gammaDen st.betaNum st.betaDen dE u then
-    { st with replicas := fun r => if r = k then flipSpin (st.replicas r) i else st.replicas r }
+    { st with replicas := flipReplicaSpin st.replicas k i }
   else
     st
 
 /-- Non-local imaginary-time worldline cluster flip across all `P` Trotter replicas at site `i`
-    (quantum tunneling move escaping classical local minima). -/
+    (quantum tunneling move escaping classical local minima), consuming independent entropy words
+    `tape (base + 3)` for site selection and `tape (base + 4)` for acceptance. -/
 def worldlineClusterFlip {P n : Nat} (hP : 0 < P) (hn : 0 < n) (H : IsingHamiltonian n)
     (st : TrotterState P n) (tape : EntropyTape) : TrotterState P n :=
-  let base := 4 * st.stepIdx
+  let base := 5 * st.stepIdx
   let i : Fin n := ⟨(tape (base + 3)).toNat % n, Nat.mod_lt _ hn⟩
-  let u : U64   := tape (base + 3) ^^^ 0x9e3779b97f4a7c15#64
-  let proposedReplicas : Fin P → SpinConfig n := fun r => flipSpin (st.replicas r) i
-  let stProp : TrotterState P n := { st with replicas := proposedReplicas }
+  let u : U64   := tape (base + 4)
+  let stProp : TrotterState P n := { st with replicas := clusterFlipReplicas st.replicas i }
   let dE := trotterEnergyScaled hP H stProp - trotterEnergyScaled hP H st
   if acceptDeltaExact P st.gammaDen st.betaNum st.betaDen dE u then stProp else st
 
@@ -884,23 +1269,84 @@ theorem guarded_trotter_soundness {P n : Nat} (hP : 0 < P) (hn : 0 < n)
     denotePureValid d inp (spinConfigToWords accepted) :=
   guarded_pbit_soundness d inp (bestReplica hP H (trotterRun hP hn H tape steps init)) accepted h
 
-/-- RV64-checkable guard soundness bridge: if an RV64IM checker program implements
-    `verifiedPureGuard d inp` (returning `x10 = 1#64` iff the guard passes), then
-    every candidate accepted by running that RV64IM binary satisfies `denotePureValid d inp`. -/
-theorem rv64_guard_bridge_soundness {n : Nat} (d : PureSpecDef) (inp : PureInput)
-    (cand : SpinConfig n) (initState finalState : MachineState) (steps : Nat)
-    (hrun : stepN steps initState = some finalState)
-    (himpl : finalState.getReg .x10 = if verifiedPureGuard d inp cand then 1#64 else 0#64)
-    (hacc : finalState.getReg .x10 = 1#64) :
-    denotePureValid d inp (spinConfigToWords cand) := by
-  have _ := hrun
-  cases hg : verifiedPureGuard d inp cand with
-  | true =>
-    exact ((verifiedPureGuard_eq_true_iff d inp cand).mp hg).2
-  | false =>
-    rw [hg] at himpl
-    rw [hacc] at himpl
-    exact absurd himpl (by decide)
+/-! ## Explicit `{0, 1}` Booleanity Constraints on `.wrela` Output Words -/
+
+/-- Explicit booleanity predicate asserting `outWord i = 0#64 ∨ outWord i = 1#64`. -/
+def boolOutPred (i : Nat) : WPred :=
+  WPred.or
+    (WPred.cmp .eq (WExpr.outWord i) (WExpr.lit 0#64))
+    (WPred.cmp .eq (WExpr.outWord i) (WExpr.lit 1#64))
+
+/-- Explicit list of booleanity predicates `[boolOutPred 0, ..., boolOutPred (n - 1)]`
+    ruling out arbitrary non-binary output words such as `[0#64, 1#64, 2#64]`. -/
+def boolOutPreds : Nat → List WPred
+  | 0     => []
+  | k + 1 => boolOutPreds k ++ [boolOutPred k]
+
+/-- Decode a candidate `List U64` into a `SpinConfig n` (`1#64 ↦ true`, otherwise `false`). -/
+def wordsToSpinConfig (n : Nat) (out : List U64) : SpinConfig n :=
+  fun i => out.getD i.val 0#64 == 1#64
+
+private theorem mem_boolOutPreds_iff (n : Nat) (p : WPred) :
+    p ∈ boolOutPreds n ↔ ∃ i, i < n ∧ p = boolOutPred i := by
+  induction n with
+  | zero =>
+    simp [boolOutPreds]
+  | succ k ih =>
+    unfold boolOutPreds
+    rw [List.mem_append, List.mem_singleton, ih]
+    constructor
+    · rintro (⟨i, hi, rfl⟩ | rfl)
+      · exact ⟨i, by omega, rfl⟩
+      · exact ⟨k, Nat.lt_succ_self k, rfl⟩
+    · rintro ⟨i, hi, rfl⟩
+      by_cases heq : i = k
+      · subst heq; exact Or.inr rfl
+      · exact Or.inl ⟨i, by omega, rfl⟩
+
+private theorem evalPred_boolOutPred_iff (inp : PureInput) (out : List U64) (i : Nat) :
+    evalPred (EvalEnv.ofPure inp out) (boolOutPred i) ↔
+      out.getD i 0#64 = 0#64 ∨ out.getD i 0#64 = 1#64 := by
+  simp [boolOutPred, evalPred, evalCmp, evalExpr, EvalEnv.ofPure]
+
+theorem evalPreds_boolOutPreds_iff (inp : PureInput) (out : List U64) (n : Nat) :
+    (∀ p ∈ boolOutPreds n, evalPred (EvalEnv.ofPure inp out) p) ↔
+      ∀ i, i < n → out.getD i 0#64 = 0#64 ∨ out.getD i 0#64 = 1#64 := by
+  constructor
+  · intro h i hi
+    exact (evalPred_boolOutPred_iff inp out i).mp
+      (h (boolOutPred i) ((mem_boolOutPreds_iff n (boolOutPred i)).mpr ⟨i, hi, rfl⟩))
+  · intro h p hp
+    obtain ⟨i, hi, rfl⟩ := (mem_boolOutPreds_iff n p).mp hp
+    exact (evalPred_boolOutPred_iff inp out i).mpr (h i hi)
+
+theorem spinConfigToWords_satisfies_boolOutPreds {n : Nat} (inp : PureInput) (s : SpinConfig n) :
+    ∀ p ∈ boolOutPreds n, evalPred (EvalEnv.ofPure inp (spinConfigToWords s)) p := by
+  rw [evalPreds_boolOutPreds_iff]
+  intro i hi
+  rw [spinConfigToWords_getD s ⟨i, hi⟩]
+  cases s ⟨i, hi⟩ <;> simp
+
+/-- Every length-`n` word list whose entries lie in `{0#64, 1#64}` is the exact encoding
+    `spinConfigToWords (wordsToSpinConfig n out)` of a genuine binary `SpinConfig n`. -/
+theorem spinConfigToWords_wordsToSpinConfig {n : Nat} (out : List U64)
+    (hlen : out.length = n)
+    (hbool : ∀ i, i < n → out.getD i 0#64 = 0#64 ∨ out.getD i 0#64 = 1#64) :
+    spinConfigToWords (wordsToSpinConfig n out) = out := by
+  apply List.ext_getElem
+  · rw [spinConfigToWords_length, hlen]
+  · intro i h1 h2
+    have hi : i < n := by omega
+    have hgetL : (spinConfigToWords (wordsToSpinConfig n out))[i]'h1 =
+        (spinConfigToWords (wordsToSpinConfig n out)).getD i 0#64 := by
+      simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h1]
+    have hgetR : out[i]'h2 = out.getD i 0#64 := by
+      simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h2]
+    rw [hgetL, hgetR, spinConfigToWords_getD (wordsToSpinConfig n out) ⟨i, hi⟩]
+    unfold wordsToSpinConfig
+    rcases hbool i hi with h0 | h1v
+    · rw [h0]; decide
+    · rw [h1v]; decide
 
 /-! ## Ground-State Equivalence Theorem 1: Weighted Max-Cut (`maxCut_ising_ground_state_equiv`) -/
 
@@ -980,14 +1426,16 @@ private def maxCutOuterExpr {n : Nat} (G : WeightedGraph n) : Nat → WExpr
   | 0     => WExpr.lit 0#64
   | j + 1 => WExpr.binOp .add (maxCutOuterExpr G j) (maxCutInnerExpr G j j)
 
-/-- Explicit `.wrela` `PureSpecDef` expressing Weighted Max-Cut (`cutValue G s ≥ targetCut`). -/
+/-- Explicit `.wrela` `PureSpecDef` expressing Weighted Max-Cut with mandatory `{0, 1}`
+    booleanity (`∀ i < n, outWord i = 0#64 ∨ outWord i = 1#64`) AND `cutValue G s ≥ targetCut`. -/
 def maxCutWrelaSpec {n : Nat} (G : WeightedGraph n) (targetCut : Nat) : PureSpecDef :=
   { arrayBounds := []
     scalarCount := 0
     outWords    := n
     outIsArray  := true
     requires    := []
-    ensures     := [WPred.cmp .ge (maxCutOuterExpr G n) (WExpr.lit (BitVec.ofNat 64 targetCut))]
+    ensures     := boolOutPreds n ++
+      [WPred.cmp .ge (maxCutOuterExpr G n) (WExpr.lit (BitVec.ofNat 64 targetCut))]
     tie         := .any
     budget      := { constVal := 1 } }
 
@@ -1154,29 +1602,506 @@ private theorem cutValue_bounds {n : Nat} (G : WeightedGraph n) (s : SpinConfig 
     · exact hnn i j hi hj
 
 /-- **Weighted Max-Cut `.wrela` Spec Bridge Theorem (`maxCut_wrela_spec_equiv`):**
-    For any non-negative weighted graph `G` with `totalEdgeWeight G < 2^64` and threshold
-    `targetCut < 2^64`, `spinConfigToWords s` satisfies the `.wrela` spec `maxCutWrelaSpec G targetCut`
-    **if and only if** `cutValue G s ≥ targetCut`.
-    In particular, when `targetCut` equals the optimal cut value, `s` satisfies the `.wrela`
-    spec **if and only if** `s` is a ground state of `maxCutHamiltonian G`! -/
+    For any non-negative weighted graph `G` with `totalEdgeWeight G < 2^64`, threshold
+    `targetCut < 2^64`, and **arbitrary candidate word list `out : List U64`**,
+    `out` satisfies `maxCutWrelaSpec G targetCut` **if and only if** `out = spinConfigToWords s`
+    for a genuine binary partition `s : SpinConfig n` achieving `cutValue G s ≥ targetCut`.
+    Non-binary outputs (e.g. `[0#64, 1#64, 2#64]`) are unconditionally rejected! -/
 theorem maxCut_wrela_spec_equiv {n : Nat} (G : WeightedGraph n) (inp : PureInput)
-    (targetCut : Nat) (s : SpinConfig n)
+    (targetCut : Nat) (out : List U64)
     (hnn : ∀ i j, i < j → j < n → 0 ≤ G.w i j)
     (hfit : totalEdgeWeight G < (2 ^ 64 : Int))
     (htfit : targetCut < 2 ^ 64) :
-    denotePureValid (maxCutWrelaSpec G targetCut) inp (spinConfigToWords s) ↔
+    denotePureValid (maxCutWrelaSpec G targetCut) inp out ↔
+      ∃ s : SpinConfig n, out = spinConfigToWords s ∧ (targetCut : Int) ≤ cutValue G s := by
+  have hcut_iff : ∀ s : SpinConfig n,
+      evalPred (EvalEnv.ofPure inp (spinConfigToWords s))
+        (WPred.cmp .ge (maxCutOuterExpr G n) (WExpr.lit (BitVec.ofNat 64 targetCut))) ↔
       (targetCut : Int) ≤ cutValue G s := by
-  have hbounds := cutValue_bounds G s hnn
-  have heval := eval_maxCutOuterExpr G inp s hnn n (Nat.le_refl n)
+    intro s
+    have hbounds := cutValue_bounds G s hnn
+    have heval := eval_maxCutOuterExpr G inp s hnn n (Nat.le_refl n)
+    simp only [evalPred, evalCmp]
+    rw [heval]
+    unfold evalExpr
+    change BitVec.ule (BitVec.ofNat 64 targetCut) (BitVec.ofNat 64 (cutValue G s).toNat) = true ↔ _
+    simp only [BitVec.ule, BitVec.toNat_ofNat, decide_eq_true_eq]
+    have hcut_lt : (cutValue G s).toNat < 2 ^ 64 := by omega
+    rw [Nat.mod_eq_of_lt htfit, Nat.mod_eq_of_lt hcut_lt]
+    omega
   unfold denotePureValid maxCutWrelaSpec denotePureEnsures
-  simp only [spinConfigToWords_length, true_and, List.mem_singleton, forall_eq, evalPred, evalCmp]
-  rw [heval]
-  unfold evalExpr
-  change BitVec.ule (BitVec.ofNat 64 targetCut) (BitVec.ofNat 64 (cutValue G s).toNat) = true ↔ _
-  simp only [BitVec.ule, BitVec.toNat_ofNat, decide_eq_true_eq]
-  have hcut_lt : (cutValue G s).toNat < 2 ^ 64 := by omega
-  rw [Nat.mod_eq_of_lt htfit, Nat.mod_eq_of_lt hcut_lt]
-  omega
+  dsimp only
+  constructor
+  · intro ⟨hlen, hens⟩
+    have hbool : ∀ i, i < n → out.getD i 0#64 = 0#64 ∨ out.getD i 0#64 = 1#64 :=
+      (evalPreds_boolOutPreds_iff inp out n).mp (fun p hp => hens p (List.mem_append_left _ hp))
+    let s := wordsToSpinConfig n out
+    have houtEq : out = spinConfigToWords s :=
+      (spinConfigToWords_wordsToSpinConfig out hlen hbool).symm
+    have hge := hens _ (List.mem_append_right _ (List.Mem.head _))
+    rw [houtEq] at hge
+    exact ⟨s, houtEq, (hcut_iff s).mp hge⟩
+  · rintro ⟨s, rfl, hcut⟩
+    refine ⟨spinConfigToWords_length s, ?_⟩
+    intro p hp
+    rcases List.mem_append.mp hp with hb | hc
+    · exact spinConfigToWords_satisfies_boolOutPreds inp s p hb
+    · simp only [List.mem_singleton] at hc
+      subst hc
+      exact (hcut_iff s).mpr hcut
+
+/-- Unit-weight triangle graph `K_3` on 3 vertices (true Max-Cut = 2). -/
+def triangleK3 : WeightedGraph 3 :=
+  { w        := fun i j => if i ≠ j ∧ i < 3 ∧ j < 3 then 1 else 0
+    symm     := fun i j hi hj => by
+      by_cases hne : i = j
+      · subst hne; simp
+      · have hne' : j ≠ i := fun h => hne h.symm
+        simp [hne, hne', hi, hj]
+    zeroDiag := fun i _ => by simp }
+
+/-- Every binary partition of `K_3` cuts at most 2 of its 3 edges. -/
+theorem triangleK3_maxCut_le_two (s : SpinConfig 3) : cutValue triangleK3 s ≤ 2 := by
+  have h0 : s ⟨0, by omega⟩ = s 0 := rfl
+  have h1 : s ⟨1, by omega⟩ = s 1 := rfl
+  have h2 : s ⟨2, by omega⟩ = s 2 := rfl
+  simp only [cutValue, sumPairs, sumInt, triangleK3]
+  simp only [show (0 : Nat) < 3 by decide, show (1 : Nat) < 3 by decide,
+             show (2 : Nat) < 3 by decide, ↓reduceDIte]
+  rw [h0, h1, h2]
+  cases s 0 <;> cases s 1 <;> cases s 2 <;> decide
+
+/-- Explicit soundness witness: non-binary output `[0#64, 1#64, 2#64]` on triangle `K_3`
+    (which would otherwise fake a 3-cut under pairwise `!=` alone) is strictly REJECTED
+    by `maxCutWrelaSpec triangleK3 targetCut` for EVERY `targetCut`! -/
+theorem triangleK3_rejects_nonbinary (inp : PureInput) (targetCut : Nat) :
+    ¬ denotePureValid (maxCutWrelaSpec triangleK3 targetCut) inp [0#64, 1#64, 2#64] := by
+  intro hv
+  have hens := hv.2
+  have hb2 : evalPred (EvalEnv.ofPure inp [0#64, 1#64, 2#64]) (boolOutPred 2) :=
+    hens (boolOutPred 2) (List.mem_append_left _
+      ((mem_boolOutPreds_iff 3 (boolOutPred 2)).mpr ⟨2, by omega, rfl⟩))
+  have h2 := (evalPred_boolOutPred_iff inp [0#64, 1#64, 2#64] 2).mp hb2
+  simp at h2
+
+/-! ## Real Encoded RV64IM Classical Guard Binary & Non-Vacuous `rv64_guard_bridge_soundness` -/
+
+/-- Concrete 20-instruction branchless RV64IM classical guard program for `maxCutWrelaSpec triangleK3 2`.
+    Reads candidate words `(w0, w1, w2)` from RAM at `x5 + 0/8/16`, checks strict `{0, 1}`
+    booleanity of all 3 words (`w <u 2`), computes exact `K_3` cut weight
+    `1[w0 ≠ w1] + 1[w0 ≠ w2] + 1[w1 ≠ w2]`, checks `cut ≥ 2`, writes `1#64` (accept) or
+    `0#64` (reject) into `x10`, and halts via `JALR x0, x1, 0`. -/
+def rv64K3GuardInstrs : List Instr :=
+  [ .LD    .x11 .x5  0#12     -- 0:  x11 := w0
+  , .LD    .x12 .x5  8#12     -- 1:  x12 := w1
+  , .LD    .x13 .x5  16#12    -- 2:  x13 := w2
+  , .SLTIU .x14 .x11 2#12     -- 3:  x14 := (w0 <u 2)
+  , .SLTIU .x15 .x12 2#12     -- 4:  x15 := (w1 <u 2)
+  , .SLTIU .x16 .x13 2#12     -- 5:  x16 := (w2 <u 2)
+  , .AND   .x14 .x14 .x15     -- 6:  x14 := bool(w0) & bool(w1)
+  , .AND   .x14 .x14 .x16     -- 7:  x14 := bool(w0) & bool(w1) & bool(w2)
+  , .XOR   .x15 .x11 .x12     -- 8:  x15 := w0 ^ w1
+  , .SLTU  .x15 .x0  .x15     -- 9:  x15 := (w0 != w1)
+  , .XOR   .x16 .x11 .x13     -- 10: x16 := w0 ^ w2
+  , .SLTU  .x16 .x0  .x16     -- 11: x16 := (w0 != w2)
+  , .XOR   .x17 .x12 .x13     -- 12: x17 := w1 ^ w2
+  , .SLTU  .x17 .x0  .x17     -- 13: x17 := (w1 != w2)
+  , .ADD   .x15 .x15 .x16     -- 14: x15 := e01 + e02
+  , .ADD   .x15 .x15 .x17     -- 15: x15 := e01 + e02 + e12
+  , .SLTIU .x15 .x15 2#12     -- 16: x15 := (cut <u 2)
+  , .XORI  .x15 .x15 1#12     -- 17: x15 := (cut >= 2)
+  , .AND   .x10 .x14 .x15     -- 18: x10 := allBool & (cut >= 2)
+  , .JALR  .x0  .x1  0#12 ]   -- 19: halt to HALT_ADDR
+
+/-- Encoded raw 32-bit RV64IM machine words of `rv64K3GuardInstrs`. -/
+def rv64K3GuardWords : List InstWord :=
+  rv64K3GuardInstrs.map encode
+
+/-- Construct the initial RV64IM machine state loading `candWords` into RAM at `RAM_BASE`
+    (`x5 = RAM_BASE`, `x1 = HALT_ADDR`) and executing `words` from `CODE_BASE`. -/
+def initRv64GuardState (words : List InstWord) (candWords : List Word) : MachineState :=
+  { regs := fun r => match r with
+      | .x1 => HALT_ADDR
+      | .x5 => RAM_BASE
+      | _   => 0#64
+    mem  := initMemWords RAM_BASE candWords
+    code := loadWords CODE_BASE words
+    pc   := CODE_BASE
+    cost := CostVec.zero }
+
+/-- Pure boolean specification of the `K_3` Max-Cut (`targetCut = 2`) + booleanity guard
+    over arbitrary 64-bit triple `(w0, w1, w2)`. -/
+def k3GuardCheckBool (w0 w1 w2 : Word) : Bool :=
+  let b0 := BitVec.ult w0 2#64
+  let b1 := BitVec.ult w1 2#64
+  let b2 := BitVec.ult w2 2#64
+  let c01 : Nat := if w0 != w1 then 1 else 0
+  let c02 : Nat := if w0 != w2 then 1 else 0
+  let c12 : Nat := if w1 != w2 then 1 else 0
+  b0 && b1 && b2 && decide (2 ≤ c01 + c02 + c12)
+
+private theorem bitvec_xor_ult_zero (a b : Word) :
+    (if BitVec.ult 0#64 (a ^^^ b) then (1#64 : Word) else 0#64) =
+      if a != b then 1#64 else 0#64 := by
+  by_cases hab : a = b
+  · subst hab
+    simp [BitVec.xor_self]
+  · have hne : a ^^^ b ≠ 0#64 := by
+      intro hxor
+      apply hab
+      have h1 : (a ^^^ b) ^^^ b = 0#64 ^^^ b := congrArg (· ^^^ b) hxor
+      simpa [BitVec.xor_assoc, BitVec.xor_self] using h1
+    have hpos : 0 < (a ^^^ b).toNat := by
+      cases h : (a ^^^ b).toNat with
+      | zero =>
+        exfalso
+        apply hne
+        exact BitVec.eq_of_toNat_eq h
+      | succ _ => exact Nat.succ_pos _
+    have hult : BitVec.ult 0#64 (a ^^^ b) = true := decide_eq_true hpos
+    have hbn : (a != b) = true := bne_iff_ne.mpr hab
+    simp [hult, hbn]
+
+private theorem rv64K3Guard_code_at (k : Nat) (hk : k < 20) (instr : Instr)
+    (heq : rv64K3GuardInstrs[k]'(by
+      have hlen : rv64K3GuardInstrs.length = 20 := rfl; omega) = instr) :
+    loadWords CODE_BASE rv64K3GuardWords (CODE_BASE + BitVec.ofNat 64 (4 * k)) =
+      some (encode instr) := by
+  rw [← heq]
+  exact loadWords_map_encode CODE_BASE rv64K3GuardInstrs k
+    (by have hlen : rv64K3GuardInstrs.length = 20 := rfl; omega) (by omega)
+
+/-- Exact execution proof for the actual encoded RV64IM guard binary `rv64K3GuardWords`:
+    running `Wrela.Isa.Rv64.stepN 20` on ANY arbitrary triple `[w0, w1, w2]` halts at
+    `HALT_ADDR` in 20 steps (`alu := 16, mem := 3, branch := 1`) with
+    `x10 = if k3GuardCheckBool w0 w1 w2 then 1#64 else 0#64`. -/
+theorem rv64K3Guard_stepN_exact (w0 w1 w2 : Word) :
+    ∃ sFinal : MachineState,
+      stepN 20 (initRv64GuardState rv64K3GuardWords [w0, w1, w2]) = some sFinal ∧
+      sFinal.pc = HALT_ADDR ∧
+      sFinal.cost = { alu := 16, mem := 3, branch := 1, mulDiv := 0 } ∧
+      sFinal.getReg .x10 = if k3GuardCheckBool w0 w1 w2 then 1#64 else 0#64 := by
+  let s0 := initRv64GuardState rv64K3GuardWords [w0, w1, w2]
+  have hcode : ∀ (s : MachineState) (k : Nat) (hk : k < 20) (instr : Instr),
+      s.code = s0.code → s.pc = CODE_BASE + BitVec.ofNat 64 (4 * k) →
+      rv64K3GuardInstrs[k]'(by have : rv64K3GuardInstrs.length = 20 := rfl; omega) = instr →
+      s.code s.pc = some (encode instr) := by
+    intro s k hk instr hcd hpc heq
+    rw [hcd, hpc]
+    exact rv64K3Guard_code_at k hk instr heq
+  have hm0 : readDword s0.mem (RAM_BASE + BitVec.signExtend 64 0#12) = w0 := by
+    have h := readDword_initMemWords RAM_BASE [w0, w1, w2] 0 (by simp) (by simp)
+    simpa [s0, initRv64GuardState] using h
+  have hm1 : readDword s0.mem (RAM_BASE + BitVec.signExtend 64 8#12) = w1 := by
+    have h := readDword_initMemWords RAM_BASE [w0, w1, w2] 1 (by simp) (by simp)
+    simpa [s0, initRv64GuardState] using h
+  have hm2 : readDword s0.mem (RAM_BASE + BitVec.signExtend 64 16#12) = w2 := by
+    have h := readDword_initMemWords RAM_BASE [w0, w1, w2] 2 (by simp) (by simp)
+    simpa [s0, initRv64GuardState] using h
+  -- Step 0: LD x11, 0(x5)
+  have hc0 : s0.code s0.pc = some (encode (.LD .x11 .x5 0#12)) :=
+    hcode s0 0 (by omega) (.LD .x11 .x5 0#12) rfl
+      (by show CODE_BASE = CODE_BASE + BitVec.ofNat 64 (4 * 0); decide) rfl
+  have hs0 : step s0 = some (((s0.setReg .x11 w0).setPC (CODE_BASE + 4#64)).addCost { mem := 1 }) := by
+    have h := step_LD s0 .x11 .x5 0#12 hc0
+      (by simp [s0, initRv64GuardState, MachineState.getReg]; decide)
+    have hrx5 : s0.getReg .x5 = RAM_BASE := rfl
+    rw [hrx5, hm0] at h
+    exact h
+  let s1 := ((s0.setReg .x11 w0).setPC (CODE_BASE + 4#64)).addCost { mem := 1 }
+  -- Step 1: LD x12, 8(x5)
+  have hs1 : step s1 = some (((s1.setReg .x12 w1).setPC (CODE_BASE + 8#64)).addCost { mem := 1 }) := by
+    have h := step_LD s1 .x12 .x5 8#12 (hcode s1 1 (by omega) (.LD .x12 .x5 8#12) rfl rfl rfl)
+      (by simp [s1, s0, initRv64GuardState, MachineState.getReg, MachineState.setReg]; decide)
+    have hrx5 : s1.getReg .x5 = RAM_BASE := rfl
+    have hmem : s1.mem = s0.mem := rfl
+    rw [hrx5, hmem, hm1] at h
+    exact h
+  let s2 := ((s1.setReg .x12 w1).setPC (CODE_BASE + 8#64)).addCost { mem := 1 }
+  -- Step 2: LD x13, 16(x5)
+  have hs2 : step s2 = some (((s2.setReg .x13 w2).setPC (CODE_BASE + 12#64)).addCost { mem := 1 }) := by
+    have h := step_LD s2 .x13 .x5 16#12 (hcode s2 2 (by omega) (.LD .x13 .x5 16#12) rfl rfl rfl)
+      (by simp [s2, s1, s0, initRv64GuardState, MachineState.getReg, MachineState.setReg]; decide)
+    have hrx5 : s2.getReg .x5 = RAM_BASE := rfl
+    have hmem : s2.mem = s0.mem := rfl
+    rw [hrx5, hmem, hm2] at h
+    exact h
+  let s3 := ((s2.setReg .x13 w2).setPC (CODE_BASE + 12#64)).addCost { mem := 1 }
+  let b0w : Word := if BitVec.ult w0 2#64 then 1#64 else 0#64
+  let b1w : Word := if BitVec.ult w1 2#64 then 1#64 else 0#64
+  let b2w : Word := if BitVec.ult w2 2#64 then 1#64 else 0#64
+  -- Step 3: SLTIU x14, x11, 2
+  have hs3 : step s3 = some (((s3.setReg .x14 b0w).setPC (CODE_BASE + 16#64)).addCost { alu := 1 }) := by
+    have h := step_SLTIU s3 .x14 .x11 2#12 (hcode s3 3 (by omega) (.SLTIU .x14 .x11 2#12) rfl rfl rfl)
+    have hr : s3.getReg .x11 = w0 := rfl
+    rw [hr] at h; exact h
+  let s4 := ((s3.setReg .x14 b0w).setPC (CODE_BASE + 16#64)).addCost { alu := 1 }
+  -- Step 4: SLTIU x15, x12, 2
+  have hs4 : step s4 = some (((s4.setReg .x15 b1w).setPC (CODE_BASE + 20#64)).addCost { alu := 1 }) := by
+    have h := step_SLTIU s4 .x15 .x12 2#12 (hcode s4 4 (by omega) (.SLTIU .x15 .x12 2#12) rfl rfl rfl)
+    have hr : s4.getReg .x12 = w1 := rfl
+    rw [hr] at h; exact h
+  let s5 := ((s4.setReg .x15 b1w).setPC (CODE_BASE + 20#64)).addCost { alu := 1 }
+  -- Step 5: SLTIU x16, x13, 2
+  have hs5 : step s5 = some (((s5.setReg .x16 b2w).setPC (CODE_BASE + 24#64)).addCost { alu := 1 }) := by
+    have h := step_SLTIU s5 .x16 .x13 2#12 (hcode s5 5 (by omega) (.SLTIU .x16 .x13 2#12) rfl rfl rfl)
+    have hr : s5.getReg .x13 = w2 := rfl
+    rw [hr] at h; exact h
+  let s6 := ((s5.setReg .x16 b2w).setPC (CODE_BASE + 24#64)).addCost { alu := 1 }
+  -- Step 6: AND x14, x14, x15
+  have hs6 : step s6 = some (((s6.setReg .x14 (b0w &&& b1w)).setPC (CODE_BASE + 28#64)).addCost { alu := 1 }) := by
+    have h := step_AND s6 .x14 .x14 .x15 (hcode s6 6 (by omega) (.AND .x14 .x14 .x15) rfl rfl rfl)
+    have hr1 : s6.getReg .x14 = b0w := rfl
+    have hr2 : s6.getReg .x15 = b1w := rfl
+    rw [hr1, hr2] at h; exact h
+  let s7 := ((s6.setReg .x14 (b0w &&& b1w)).setPC (CODE_BASE + 28#64)).addCost { alu := 1 }
+  let allBoolW : Word := (b0w &&& b1w) &&& b2w
+  -- Step 7: AND x14, x14, x16
+  have hs7 : step s7 = some (((s7.setReg .x14 allBoolW).setPC (CODE_BASE + 32#64)).addCost { alu := 1 }) := by
+    have h := step_AND s7 .x14 .x14 .x16 (hcode s7 7 (by omega) (.AND .x14 .x14 .x16) rfl rfl rfl)
+    have hr1 : s7.getReg .x14 = b0w &&& b1w := rfl
+    have hr2 : s7.getReg .x16 = b2w := rfl
+    rw [hr1, hr2] at h; exact h
+  let s8 := ((s7.setReg .x14 allBoolW).setPC (CODE_BASE + 32#64)).addCost { alu := 1 }
+  -- Step 8: XOR x15, x11, x12
+  have hs8 : step s8 = some (((s8.setReg .x15 (w0 ^^^ w1)).setPC (CODE_BASE + 36#64)).addCost { alu := 1 }) := by
+    have h := step_XOR s8 .x15 .x11 .x12 (hcode s8 8 (by omega) (.XOR .x15 .x11 .x12) rfl rfl rfl)
+    have hr1 : s8.getReg .x11 = w0 := rfl
+    have hr2 : s8.getReg .x12 = w1 := rfl
+    rw [hr1, hr2] at h; exact h
+  let s9 := ((s8.setReg .x15 (w0 ^^^ w1)).setPC (CODE_BASE + 36#64)).addCost { alu := 1 }
+  let e01w : Word := if w0 != w1 then 1#64 else 0#64
+  -- Step 9: SLTU x15, x0, x15
+  have hs9 : step s9 = some (((s9.setReg .x15 e01w).setPC (CODE_BASE + 40#64)).addCost { alu := 1 }) := by
+    have h := step_SLTU s9 .x15 .x0 .x15 (hcode s9 9 (by omega) (.SLTU .x15 .x0 .x15) rfl rfl rfl)
+    have hr1 : s9.getReg .x0 = 0#64 := rfl
+    have hr2 : s9.getReg .x15 = w0 ^^^ w1 := rfl
+    rw [hr1, hr2, bitvec_xor_ult_zero] at h; exact h
+  let s10 := ((s9.setReg .x15 e01w).setPC (CODE_BASE + 40#64)).addCost { alu := 1 }
+  -- Step 10: XOR x16, x11, x13
+  have hs10 : step s10 = some (((s10.setReg .x16 (w0 ^^^ w2)).setPC (CODE_BASE + 44#64)).addCost { alu := 1 }) := by
+    have h := step_XOR s10 .x16 .x11 .x13 (hcode s10 10 (by omega) (.XOR .x16 .x11 .x13) rfl rfl rfl)
+    have hr1 : s10.getReg .x11 = w0 := rfl
+    have hr2 : s10.getReg .x13 = w2 := rfl
+    rw [hr1, hr2] at h; exact h
+  let s11 := ((s10.setReg .x16 (w0 ^^^ w2)).setPC (CODE_BASE + 44#64)).addCost { alu := 1 }
+  let e02w : Word := if w0 != w2 then 1#64 else 0#64
+  -- Step 11: SLTU x16, x0, x16
+  have hs11 : step s11 = some (((s11.setReg .x16 e02w).setPC (CODE_BASE + 48#64)).addCost { alu := 1 }) := by
+    have h := step_SLTU s11 .x16 .x0 .x16 (hcode s11 11 (by omega) (.SLTU .x16 .x0 .x16) rfl rfl rfl)
+    have hr1 : s11.getReg .x0 = 0#64 := rfl
+    have hr2 : s11.getReg .x16 = w0 ^^^ w2 := rfl
+    rw [hr1, hr2, bitvec_xor_ult_zero] at h; exact h
+  let s12 := ((s11.setReg .x16 e02w).setPC (CODE_BASE + 48#64)).addCost { alu := 1 }
+  -- Step 12: XOR x17, x12, x13
+  have hs12 : step s12 = some (((s12.setReg .x17 (w1 ^^^ w2)).setPC (CODE_BASE + 52#64)).addCost { alu := 1 }) := by
+    have h := step_XOR s12 .x17 .x12 .x13 (hcode s12 12 (by omega) (.XOR .x17 .x12 .x13) rfl rfl rfl)
+    have hr1 : s12.getReg .x12 = w1 := rfl
+    have hr2 : s12.getReg .x13 = w2 := rfl
+    rw [hr1, hr2] at h; exact h
+  let s13 := ((s12.setReg .x17 (w1 ^^^ w2)).setPC (CODE_BASE + 52#64)).addCost { alu := 1 }
+  let e12w : Word := if w1 != w2 then 1#64 else 0#64
+  -- Step 13: SLTU x17, x0, x17
+  have hs13 : step s13 = some (((s13.setReg .x17 e12w).setPC (CODE_BASE + 56#64)).addCost { alu := 1 }) := by
+    have h := step_SLTU s13 .x17 .x0 .x17 (hcode s13 13 (by omega) (.SLTU .x17 .x0 .x17) rfl rfl rfl)
+    have hr1 : s13.getReg .x0 = 0#64 := rfl
+    have hr2 : s13.getReg .x17 = w1 ^^^ w2 := rfl
+    rw [hr1, hr2, bitvec_xor_ult_zero] at h; exact h
+  let s14 := ((s13.setReg .x17 e12w).setPC (CODE_BASE + 56#64)).addCost { alu := 1 }
+  -- Step 14: ADD x15, x15, x16
+  have hs14 : step s14 = some (((s14.setReg .x15 (e01w + e02w)).setPC (CODE_BASE + 60#64)).addCost { alu := 1 }) := by
+    have h := step_ADD s14 .x15 .x15 .x16 (hcode s14 14 (by omega) (.ADD .x15 .x15 .x16) rfl rfl rfl)
+    have hr1 : s14.getReg .x15 = e01w := rfl
+    have hr2 : s14.getReg .x16 = e02w := rfl
+    rw [hr1, hr2] at h; exact h
+  let s15 := ((s14.setReg .x15 (e01w + e02w)).setPC (CODE_BASE + 60#64)).addCost { alu := 1 }
+  let cutW : Word := (e01w + e02w) + e12w
+  -- Step 15: ADD x15, x15, x17
+  have hs15 : step s15 = some (((s15.setReg .x15 cutW).setPC (CODE_BASE + 64#64)).addCost { alu := 1 }) := by
+    have h := step_ADD s15 .x15 .x15 .x17 (hcode s15 15 (by omega) (.ADD .x15 .x15 .x17) rfl rfl rfl)
+    have hr1 : s15.getReg .x15 = e01w + e02w := rfl
+    have hr2 : s15.getReg .x17 = e12w := rfl
+    rw [hr1, hr2] at h; exact h
+  let s16 := ((s15.setReg .x15 cutW).setPC (CODE_BASE + 64#64)).addCost { alu := 1 }
+  let lt2W : Word := if BitVec.ult cutW 2#64 then 1#64 else 0#64
+  -- Step 16: SLTIU x15, x15, 2
+  have hs16 : step s16 = some (((s16.setReg .x15 lt2W).setPC (CODE_BASE + 68#64)).addCost { alu := 1 }) := by
+    have h := step_SLTIU s16 .x15 .x15 2#12 (hcode s16 16 (by omega) (.SLTIU .x15 .x15 2#12) rfl rfl rfl)
+    have hr : s16.getReg .x15 = cutW := rfl
+    rw [hr] at h; exact h
+  let s17 := ((s16.setReg .x15 lt2W).setPC (CODE_BASE + 68#64)).addCost { alu := 1 }
+  let ge2W : Word := lt2W ^^^ 1#64
+  -- Step 17: XORI x15, x15, 1
+  have hs17 : step s17 = some (((s17.setReg .x15 ge2W).setPC (CODE_BASE + 72#64)).addCost { alu := 1 }) := by
+    have h := step_XORI s17 .x15 .x15 1#12 (hcode s17 17 (by omega) (.XORI .x15 .x15 1#12) rfl rfl rfl)
+    have hr : s17.getReg .x15 = lt2W := rfl
+    rw [hr] at h; exact h
+  let s18 := ((s17.setReg .x15 ge2W).setPC (CODE_BASE + 72#64)).addCost { alu := 1 }
+  let outW : Word := allBoolW &&& ge2W
+  -- Step 18: AND x10, x14, x15
+  have hs18 : step s18 = some (((s18.setReg .x10 outW).setPC (CODE_BASE + 76#64)).addCost { alu := 1 }) := by
+    have h := step_AND s18 .x10 .x14 .x15 (hcode s18 18 (by omega) (.AND .x10 .x14 .x15) rfl rfl rfl)
+    have hr1 : s18.getReg .x14 = allBoolW := rfl
+    have hr2 : s18.getReg .x15 = ge2W := rfl
+    rw [hr1, hr2] at h; exact h
+  let s19 := ((s18.setReg .x10 outW).setPC (CODE_BASE + 76#64)).addCost { alu := 1 }
+  -- Step 19: JALR x0, x1, 0
+  have hs19x1 : s19.getReg .x1 = HALT_ADDR := rfl
+  have hs19 : step s19 = some (((s19.setReg .x0 (s19.pc + 4#64)).setPC HALT_ADDR).addCost { branch := 1 }) := by
+    have h := step_JALR s19 .x0 .x1 0#12 (hcode s19 19 (by omega) (.JALR .x0 .x1 0#12) rfl rfl rfl) (by rw [hs19x1]; decide)
+    have htarget : (HALT_ADDR + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64 = HALT_ADDR := by decide
+    rw [hs19x1, htarget] at h
+    exact h
+  let s20 := ((s19.setReg .x0 (s19.pc + 4#64)).setPC HALT_ADDR).addCost { branch := 1 }
+  refine ⟨s20, ?_, rfl, rfl, ?_⟩
+  · rw [stepN_cons _ _ _ hs0, stepN_cons _ _ _ hs1, stepN_cons _ _ _ hs2, stepN_cons _ _ _ hs3,
+        stepN_cons _ _ _ hs4, stepN_cons _ _ _ hs5, stepN_cons _ _ _ hs6, stepN_cons _ _ _ hs7,
+        stepN_cons _ _ _ hs8, stepN_cons _ _ _ hs9, stepN_cons _ _ _ hs10, stepN_cons _ _ _ hs11,
+        stepN_cons _ _ _ hs12, stepN_cons _ _ _ hs13, stepN_cons _ _ _ hs14, stepN_cons _ _ _ hs15,
+        stepN_cons _ _ _ hs16, stepN_cons _ _ _ hs17, stepN_cons _ _ _ hs18, stepN_cons _ _ _ hs19,
+        stepN_zero]
+  · have hx10 : s20.getReg .x10 = outW := by
+      simp [s20, s19, MachineState.getReg, MachineState.setReg]
+    rw [hx10]
+    unfold outW allBoolW ge2W lt2W cutW b0w b1w b2w e01w e02w e12w k3GuardCheckBool
+    dsimp only
+    cases BitVec.ult w0 2#64 <;> cases BitVec.ult w1 2#64 <;> cases BitVec.ult w2 2#64 <;>
+      cases (w0 != w1) <;> cases (w0 != w2) <;> cases (w1 != w2) <;> decide
+
+private theorem triangleK3_nonneg : ∀ i j, i < j → j < 3 → 0 ≤ triangleK3.w i j := by
+  intro i j _ _
+  unfold triangleK3
+  dsimp only
+  split <;> omega
+
+private theorem triangleK3_total_lt : totalEdgeWeight triangleK3 < (2 ^ 64 : Int) := by
+  unfold totalEdgeWeight sumPairs sumInt triangleK3
+  decide
+
+private theorem k3GuardCheckBool_iff_valid (inp : PureInput) (w0 w1 w2 : Word) :
+    k3GuardCheckBool w0 w1 w2 = true ↔
+      denotePureValid (maxCutWrelaSpec triangleK3 2) inp [w0, w1, w2] := by
+  rw [maxCut_wrela_spec_equiv triangleK3 inp 2 [w0, w1, w2] triangleK3_nonneg triangleK3_total_lt (by decide)]
+  unfold k3GuardCheckBool
+  dsimp only
+  have hult2 : ∀ w : Word, BitVec.ult w 2#64 = true ↔ (w = 0#64 ∨ w = 1#64) := by
+    intro w
+    simp only [BitVec.ult, BitVec.toNat_ofNat, decide_eq_true_eq]
+    constructor
+    · intro h
+      have hlt : w.toNat < 2 := by omega
+      rcases (show w.toNat = 0 ∨ w.toNat = 1 by omega) with h0 | h1
+      · exact Or.inl (BitVec.eq_of_toNat_eq h0)
+      · exact Or.inr (BitVec.eq_of_toNat_eq h1)
+    · rintro (rfl | rfl) <;> decide
+  constructor
+  · intro h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨⟨⟨hb0, hb1⟩, hb2⟩, hcut⟩ := h
+    have hw0 := (hult2 w0).mp hb0
+    have hw1 := (hult2 w1).mp hb1
+    have hw2 := (hult2 w2).mp hb2
+    let s : SpinConfig 3 := fun idx =>
+      match idx.val with
+      | 0 => w0 == 1#64
+      | 1 => w1 == 1#64
+      | _ => w2 == 1#64
+    refine ⟨s, ?_, ?_⟩
+    · rcases hw0 with rfl | rfl <;> rcases hw1 with rfl | rfl <;> rcases hw2 with rfl | rfl <;>
+        rfl
+    · rcases hw0 with rfl | rfl <;> rcases hw1 with rfl | rfl <;> rcases hw2 with rfl | rfl <;>
+        simp [cutValue, sumPairs, sumInt, triangleK3, s] at hcut ⊢
+  · rintro ⟨s, hEq, hcut⟩
+    have h0 : w0 = if s 0 then 1#64 else 0#64 := by
+      have h := congrArg (fun l => l.getD 0 0#64) hEq
+      rw [spinConfigToWords_getD s ⟨0, by omega⟩] at h
+      exact h
+    have h1 : w1 = if s 1 then 1#64 else 0#64 := by
+      have h := congrArg (fun l => l.getD 1 0#64) hEq
+      rw [spinConfigToWords_getD s ⟨1, by omega⟩] at h
+      exact h
+    have h2 : w2 = if s 2 then 1#64 else 0#64 := by
+      have h := congrArg (fun l => l.getD 2 0#64) hEq
+      rw [spinConfigToWords_getD s ⟨2, by omega⟩] at h
+      exact h
+    have hf0 : s ⟨0, by omega⟩ = s 0 := rfl
+    have hf1 : s ⟨1, by omega⟩ = s 1 := rfl
+    have hf2 : s ⟨2, by omega⟩ = s 2 := rfl
+    simp only [cutValue, sumPairs, sumInt, triangleK3] at hcut
+    simp only [show (0 : Nat) < 3 by decide, show (1 : Nat) < 3 by decide,
+               show (2 : Nat) < 3 by decide, ↓reduceDIte] at hcut
+    rw [hf0, hf1, hf2] at hcut
+    rw [h0, h1, h2]
+    revert hcut
+    cases s 0 <;> cases s 1 <;> cases s 2 <;> decide
+
+/-- **Actual Encoded RV64IM Guard Completeness & Equivalence:**
+    Running `Wrela.Isa.Rv64.stepN 20` on the actual encoded binary `rv64K3GuardWords` computes
+    `verifiedPureGuard (maxCutWrelaSpec triangleK3 2) inp cand` directly into register `x10`! -/
+theorem rv64K3Guard_computes_verifiedPureGuard (inp : PureInput) (cand : SpinConfig 3) :
+    ∃ sFinal : MachineState,
+      stepN 20 (initRv64GuardState rv64K3GuardWords (spinConfigToWords cand)) = some sFinal ∧
+      sFinal.pc = HALT_ADDR ∧
+      sFinal.getReg .x10 =
+        if verifiedPureGuard (maxCutWrelaSpec triangleK3 2) inp cand then 1#64 else 0#64 := by
+  have hlist : spinConfigToWords cand =
+      [ if cand ⟨0, by omega⟩ then 1#64 else 0#64
+      , if cand ⟨1, by omega⟩ then 1#64 else 0#64
+      , if cand ⟨2, by omega⟩ then 1#64 else 0#64 ] := rfl
+  rw [hlist]
+  obtain ⟨sFinal, hrun, hpc, _, hx10⟩ := rv64K3Guard_stepN_exact
+    (if cand ⟨0, by omega⟩ then 1#64 else 0#64)
+    (if cand ⟨1, by omega⟩ then 1#64 else 0#64)
+    (if cand ⟨2, by omega⟩ then 1#64 else 0#64)
+  refine ⟨sFinal, hrun, hpc, ?_⟩
+  rw [hx10]
+  have heq : k3GuardCheckBool
+      (if cand ⟨0, by omega⟩ then 1#64 else 0#64)
+      (if cand ⟨1, by omega⟩ then 1#64 else 0#64)
+      (if cand ⟨2, by omega⟩ then 1#64 else 0#64) =
+      verifiedPureGuard (maxCutWrelaSpec triangleK3 2) inp cand := by
+    apply Bool.eq_iff_iff.mpr
+    rw [k3GuardCheckBool_iff_valid inp, ← hlist, verifiedPureGuard_eq_true_iff]
+    simp [maxCutWrelaSpec]
+  rw [heq]
+
+/-- **Non-Vacuous RV64IM Guard Bridge Soundness (`rv64_guard_bridge_soundness`):**
+    Executing the actual encoded 20-instruction RV64IM guard binary `rv64K3GuardWords` via
+    `Wrela.Isa.Rv64.stepN 20` on ANY arbitrary candidate triple `[w0, w1, w2]`:
+    if `stepN 20` halts with `x10 = 1#64`, then `[w0, w1, w2]` provably satisfies
+    `denotePureValid (maxCutWrelaSpec triangleK3 2) inp [w0, w1, w2]` AND equals
+    `spinConfigToWords s` for a binary partition `s : SpinConfig 3` with `cutValue triangleK3 s ≥ 2`! -/
+theorem rv64_guard_bridge_soundness (inp : PureInput) (w0 w1 w2 : Word)
+    (finalState : MachineState)
+    (hrun : stepN 20 (initRv64GuardState rv64K3GuardWords [w0, w1, w2]) = some finalState)
+    (hacc : finalState.getReg .x10 = 1#64) :
+    denotePureValid (maxCutWrelaSpec triangleK3 2) inp [w0, w1, w2] ∧
+    ∃ s : SpinConfig 3, [w0, w1, w2] = spinConfigToWords s ∧ 2 ≤ cutValue triangleK3 s := by
+  obtain ⟨sExact, hExact, _, _, hx10⟩ := rv64K3Guard_stepN_exact w0 w1 w2
+  have hstEq : finalState = sExact := Option.some.inj (hrun.symm.trans hExact)
+  subst hstEq
+  rw [hacc] at hx10
+  have hcheck : k3GuardCheckBool w0 w1 w2 = true := by
+    cases hk : k3GuardCheckBool w0 w1 w2 with
+    | true => rfl
+    | false =>
+      rw [hk] at hx10
+      exact absurd hx10 (by decide)
+  have hval := (k3GuardCheckBool_iff_valid inp w0 w1 w2).mp hcheck
+  exact ⟨hval, (maxCut_wrela_spec_equiv triangleK3 inp 2 [w0, w1, w2]
+    triangleK3_nonneg triangleK3_total_lt (by decide)).mp hval⟩
+
+/-- Executing the actual encoded RV64IM guard binary on the adversarial non-binary triple
+    `[0#64, 1#64, 2#64]` halts cleanly at `HALT_ADDR` with `x10 = 0#64` (REJECTED). -/
+theorem rv64K3Guard_rejects_nonbinary :
+    ∃ sFinal : MachineState,
+      stepN 20 (initRv64GuardState rv64K3GuardWords [0#64, 1#64, 2#64]) = some sFinal ∧
+      sFinal.pc = HALT_ADDR ∧
+      sFinal.getReg .x10 = 0#64 := by
+  obtain ⟨sFinal, hrun, hpc, _, hx10⟩ := rv64K3Guard_stepN_exact 0#64 1#64 2#64
+  refine ⟨sFinal, hrun, hpc, ?_⟩
+  rw [hx10]
+  decide
 
 /-! ## Ground-State Equivalence Theorem 2: Exact 2-SAT & Max-2-SAT (`exactSat_ising_ground_state_equiv`) -/
 
@@ -1376,14 +2301,15 @@ def sat2ClausePred {n : Nat} (c : Clause2 n) : WPred :=
     (WPred.cmp .eq (WExpr.outWord c.i.val) (WExpr.lit (if c.b1 then 1#64 else 0#64)))
     (WPred.cmp .eq (WExpr.outWord c.j.val) (WExpr.lit (if c.b2 then 1#64 else 0#64)))
 
-/-- Explicit `.wrela` `PureSpecDef` expressing exact satisfaction of a 2-SAT formula `cs`. -/
+/-- Explicit `.wrela` `PureSpecDef` expressing exact satisfaction of a 2-SAT formula `cs`
+    with mandatory `{0, 1}` booleanity (`∀ i < n, outWord i = 0#64 ∨ outWord i = 1#64`). -/
 def sat2WrelaSpec {n : Nat} (cs : List (Clause2 n)) : PureSpecDef :=
   { arrayBounds := []
     scalarCount := 0
     outWords    := n
     outIsArray  := true
     requires    := []
-    ensures     := cs.map sat2ClausePred
+    ensures     := boolOutPreds n ++ cs.map sat2ClausePred
     tie         := .any
     budget      := { constVal := 1 } }
 
@@ -1396,34 +2322,65 @@ private theorem evalPred_sat2ClausePred {n : Nat} (c : Clause2 n)
     spinConfigToWords_getD s c.i, spinConfigToWords_getD s c.j]
   cases c.b1 <;> cases c.b2 <;> cases s c.i <;> cases s c.j <;> decide
 
-/-- Exact `.wrela` denotational equivalence for `sat2WrelaSpec`. -/
+/-- Exact `.wrela` denotational equivalence for `sat2WrelaSpec` over arbitrary `out : List U64`. -/
 theorem sat2WrelaSpec_valid_iff {n : Nat} (cs : List (Clause2 n))
-    (inp : PureInput) (s : SpinConfig n) :
-    denotePureValid (sat2WrelaSpec cs) inp (spinConfigToWords s) ↔ sat2Satisfies cs s := by
+    (inp : PureInput) (out : List U64) :
+    denotePureValid (sat2WrelaSpec cs) inp out ↔
+      ∃ s : SpinConfig n, out = spinConfigToWords s ∧ sat2Satisfies cs s := by
   unfold denotePureValid sat2WrelaSpec denotePureEnsures sat2Satisfies
-  simp only [spinConfigToWords_length, true_and, List.mem_map]
+  dsimp only
   constructor
-  · intro h c hc
-    exact (evalPred_sat2ClausePred c inp s).mp (h (sat2ClausePred c) ⟨c, hc, rfl⟩)
-  · intro h p hp
-    rcases hp with ⟨c, hc, rfl⟩
-    exact (evalPred_sat2ClausePred c inp s).mpr (h c hc)
+  · intro ⟨hlen, hens⟩
+    have hbool : ∀ i, i < n → out.getD i 0#64 = 0#64 ∨ out.getD i 0#64 = 1#64 :=
+      (evalPreds_boolOutPreds_iff inp out n).mp (fun p hp => hens p (List.mem_append_left _ hp))
+    let s := wordsToSpinConfig n out
+    have houtEq : out = spinConfigToWords s :=
+      (spinConfigToWords_wordsToSpinConfig out hlen hbool).symm
+    refine ⟨s, houtEq, ?_⟩
+    intro c hc
+    have hp := hens (sat2ClausePred c)
+      (List.mem_append_right _ (List.mem_map.mpr ⟨c, hc, rfl⟩))
+    rw [houtEq] at hp
+    exact (evalPred_sat2ClausePred c inp s).mp hp
+  · rintro ⟨s, rfl, hsat⟩
+    refine ⟨spinConfigToWords_length s, ?_⟩
+    intro p hp
+    rcases List.mem_append.mp hp with hb | hc
+    · exact spinConfigToWords_satisfies_boolOutPreds inp s p hb
+    · obtain ⟨c, hcmem, rfl⟩ := List.mem_map.mp hc
+      exact (evalPred_sat2ClausePred c inp s).mpr (hsat c hcmem)
 
 /-- **End-to-End Exact-SAT `.wrela` Spec ↔ Ising Ground-State Equivalence Theorem:**
-    For any satisfiable 2-SAT formula `cs`, a spin configuration `s` is a ground state
-    of `sat2Hamiltonian cs` **if and only if** `spinConfigToWords s` satisfies the
-    `.wrela` specification `sat2WrelaSpec cs` **if and only if** `verifiedGuard` accepts `s`. -/
+    For any satisfiable 2-SAT formula `cs` and **arbitrary candidate word list `out : List U64`**,
+    `out` satisfies the `.wrela` specification `sat2WrelaSpec cs` **if and only if**
+    `out = spinConfigToWords s` for a binary assignment `s : SpinConfig n` that is a ground state
+    of `sat2Hamiltonian cs` AND is accepted by `verifiedGuard`. -/
 theorem exactSat_wrela_spec_equiv {n : Nat} (cs : List (Clause2 n))
     (hsat : ∃ s0 : SpinConfig n, sat2Satisfies cs s0)
-    (inp : PureInput) (s : SpinConfig n) :
-    (isGroundState (sat2Hamiltonian cs) s ↔
-      denotePureValid (sat2WrelaSpec cs) inp (spinConfigToWords s)) ∧
-    (verifiedGuard (.pure (sat2WrelaSpec cs)) inp s = true ↔
-      sat2Satisfies cs s) := by
+    (inp : PureInput) (out : List U64) :
+    denotePureValid (sat2WrelaSpec cs) inp out ↔
+      ∃ s : SpinConfig n,
+        out = spinConfigToWords s ∧
+        isGroundState (sat2Hamiltonian cs) s ∧
+        verifiedGuard (.pure (sat2WrelaSpec cs)) inp s = true := by
+  rw [sat2WrelaSpec_valid_iff cs inp out]
   constructor
-  · rw [exactSat_ising_ground_state_equiv cs hsat s, sat2WrelaSpec_valid_iff cs inp s]
-  · unfold verifiedGuard
-    rw [verifiedPureGuard_eq_true_iff (sat2WrelaSpec cs) inp s, sat2WrelaSpec_valid_iff cs inp s]
-    simp [sat2WrelaSpec]
+  · rintro ⟨s, rfl, hs⟩
+    refine ⟨s, rfl, (exactSat_ising_ground_state_equiv cs hsat s).mpr hs, ?_⟩
+    unfold verifiedGuard
+    rw [verifiedPureGuard_eq_true_iff (sat2WrelaSpec cs) inp s]
+    exact ⟨rfl, (sat2WrelaSpec_valid_iff cs inp (spinConfigToWords s)).mpr ⟨s, rfl, hs⟩⟩
+  · rintro ⟨s, rfl, hgs, _⟩
+    exact ⟨s, rfl, (exactSat_ising_ground_state_equiv cs hsat s).mp hgs⟩
+
+/-- Non-binary outputs (e.g. `[0#64, 1#64, 2#64]`) are strictly rejected by `sat2WrelaSpec`. -/
+theorem sat2WrelaSpec_rejects_nonbinary (cs : List (Clause2 3)) (inp : PureInput) :
+    ¬ denotePureValid (sat2WrelaSpec cs) inp [0#64, 1#64, 2#64] := by
+  intro hv
+  have hb2 : evalPred (EvalEnv.ofPure inp [0#64, 1#64, 2#64]) (boolOutPred 2) :=
+    hv.2 (boolOutPred 2) (List.mem_append_left _
+      ((mem_boolOutPreds_iff 3 (boolOutPred 2)).mpr ⟨2, by omega, rfl⟩))
+  have h2 := (evalPred_boolOutPred_iff inp [0#64, 1#64, 2#64] 2).mp hb2
+  simp at h2
 
 end Wrela.Isa.IsingPbit

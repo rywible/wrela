@@ -446,6 +446,205 @@ theorem stepMesh_channel_meta (m : MeshState) (cid : Nat) :
 def meshFifosValid (m : MeshState) : Prop :=
   ∀ cid : Nat, cid < m.numChannels → (m.channels cid).valid
 
+/-- True iff `cid` is bound to an input port actually consumed by `pe.op`. -/
+def peUsesInputPort (pe : ProcessingElement) (cid : Nat) : Prop :=
+  match pe.op with
+  | .mac   => pe.in0 = some cid ∨ pe.in1 = some cid
+  | .add   => pe.in0 = some cid ∨ pe.in1 = some cid
+  | .mux   => pe.in0 = some cid ∨ pe.in1 = some cid ∨ pe.in2 = some cid
+  | .delay => pe.in0 = some cid
+  | .pass  => pe.in0 = some cid
+
+/-- True iff `cid` is bound to any input port (`in0`, `in1`, or `in2`) of `pe`. -/
+def peHasInputPort (pe : ProcessingElement) (cid : Nat) : Prop :=
+  pe.in0 = some cid ∨ pe.in1 = some cid ∨ pe.in2 = some cid
+
+/-- Structural topology well-formedness of a spatial dataflow mesh:
+    enforces exact bidirectional agreement between PE port IDs (`in0/in1/in2/out`),
+    channel `producer`/`consumer`, geometric endpoints `srcCoord`/`dstCoord` = PE `coord`,
+    `< numChannels` / `< numPEs` bounds, and op-port discipline (`peHasInputPort → peUsesInputPort`). -/
+def meshWellFormed (m : MeshState) : Prop :=
+  (∀ cid, cid < m.numChannels →
+    (∀ p, (m.channels cid).producer = some p →
+      p < m.numPEs ∧ (m.pes p).out = some cid ∧ (m.channels cid).srcCoord = (m.pes p).coord) ∧
+    (∀ c, (m.channels cid).consumer = some c →
+      c < m.numPEs ∧ peUsesInputPort (m.pes c) cid ∧ (m.channels cid).dstCoord = (m.pes c).coord)) ∧
+  (∀ p, p < m.numPEs →
+    (∀ cid, peHasInputPort (m.pes p) cid →
+      peUsesInputPort (m.pes p) cid ∧ cid < m.numChannels ∧
+      (m.channels cid).consumer = some p ∧ (m.channels cid).dstCoord = (m.pes p).coord) ∧
+    (∀ cid, (m.pes p).out = some cid →
+      cid < m.numChannels ∧ (m.channels cid).producer = some p ∧
+      (m.channels cid).srcCoord = (m.pes p).coord))
+
+/-- Every PE's geometric coordinate, op, and port bindings are invariant under `stepMesh`. -/
+theorem stepMesh_pe_meta (m : MeshState) (pid : Nat) :
+    ((stepMesh m).pes pid).coord = (m.pes pid).coord ∧
+    ((stepMesh m).pes pid).op = (m.pes pid).op ∧
+    ((stepMesh m).pes pid).in0 = (m.pes pid).in0 ∧
+    ((stepMesh m).pes pid).in1 = (m.pes pid).in1 ∧
+    ((stepMesh m).pes pid).in2 = (m.pes pid).in2 ∧
+    ((stepMesh m).pes pid).out = (m.pes pid).out := by
+  unfold stepMesh
+  dsimp only
+  split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `meshWellFormed` is strictly invariant across single and multi-tick synchronous runs. -/
+theorem stepMesh_preserves_wellFormed (m : MeshState) (hwf : meshWellFormed m) :
+    meshWellFormed (stepMesh m) := by
+  obtain ⟨hch, hpe⟩ := hwf
+  have huses : ∀ pid cid, peUsesInputPort ((stepMesh m).pes pid) cid ↔ peUsesInputPort (m.pes pid) cid := by
+    intro pid cid
+    obtain ⟨_, hop, hi0, hi1, hi2, _⟩ := stepMesh_pe_meta m pid
+    unfold peUsesInputPort
+    rw [hop, hi0, hi1, hi2]
+  have hhas : ∀ pid cid, peHasInputPort ((stepMesh m).pes pid) cid ↔ peHasInputPort (m.pes pid) cid := by
+    intro pid cid
+    obtain ⟨_, _, hi0, hi1, hi2, _⟩ := stepMesh_pe_meta m pid
+    unfold peHasInputPort
+    rw [hi0, hi1, hi2]
+  refine ⟨fun cid hcid => ⟨fun p hp => ?_, fun c hc => ?_⟩,
+          fun p hp => ⟨fun cid hcid => ?_, fun cid hcid => ?_⟩⟩
+  · obtain ⟨hpLt, hout, hsrc⟩ := (hch cid hcid).1 p hp
+    obtain ⟨hcoord, _, _, _, _, houtEq⟩ := stepMesh_pe_meta m p
+    exact ⟨hpLt, houtEq.trans hout, hsrc.trans hcoord.symm⟩
+  · obtain ⟨hcLt, hu, hdst⟩ := (hch cid hcid).2 c hc
+    obtain ⟨hcoord, _, _, _, _, _⟩ := stepMesh_pe_meta m c
+    exact ⟨hcLt, (huses c cid).mpr hu, hdst.trans hcoord.symm⟩
+  · have hhas' := (hhas p cid).mp hcid
+    obtain ⟨hu, hcidLt, hcons, hdst⟩ := (hpe p hp).1 cid hhas'
+    obtain ⟨hcoord, _, _, _, _, _⟩ := stepMesh_pe_meta m p
+    exact ⟨(huses p cid).mpr hu, hcidLt, hcons, hdst.trans hcoord.symm⟩
+  · obtain ⟨hcoord, _, _, _, _, houtEq⟩ := stepMesh_pe_meta m p
+    obtain ⟨hcidLt, hprod, hsrc⟩ := (hpe p hp).2 cid (houtEq ▸ hcid)
+    exact ⟨hcidLt, hprod, hsrc.trans hcoord.symm⟩
+
+theorem stepMeshN_preserves_wellFormed (t : Nat) (m : MeshState) (hwf : meshWellFormed m) :
+    meshWellFormed (stepMeshN t m) := by
+  induction t generalizing m with
+  | zero => exact hwf
+  | succ k ih => exact ih (stepMesh m) (stepMesh_preserves_wellFormed m hwf)
+
+private theorem peInputsReady_implies_nonempty {m : MeshState} {pe : ProcessingElement} {cid : Nat}
+    (huse : peUsesInputPort pe cid) (hready : peInputsReady m pe = true) :
+    (m.channels cid).queue ≠ [] := by
+  unfold peUsesInputPort at huse
+  unfold peInputsReady portHasToken FifoChannel.isEmpty at hready
+  cases hop : pe.op <;> simp only [hop] at huse hready
+  · rcases huse with h0 | h1
+    · rw [h0] at hready; simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at hready; exact hready.1
+    · rw [h1] at hready; simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at hready; exact hready.2
+  · rcases huse with h0 | h1
+    · rw [h0] at hready; simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at hready; exact hready.1
+    · rw [h1] at hready; simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at hready; exact hready.2
+  · rcases huse with h0 | h1 | h2
+    · rw [h0] at hready; simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at hready; exact hready.1.1
+    · rw [h1] at hready; simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at hready; exact hready.1.2
+    · rw [h2] at hready; simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at hready; exact hready.2
+  · rw [huse] at hready; simp only [Bool.not_eq_true', List.isEmpty_eq_false_iff] at hready; exact hready
+  · rw [huse] at hready; simp only [Bool.not_eq_true', List.isEmpty_eq_false_iff] at hready; exact hready
+
+/-- **No-Drop Token Conservation Theorem (`stepMesh_no_drop_token_conservation`):**
+    Under `meshWellFormed m`, whenever channel `cid`'s producer `ppid` fires (`peFires m ppid = true`),
+    `stepMesh` GUARANTEES the channel has available capacity (`q1.length < ch.capacity`) so the
+    pushed token `(evalPE m (m.pes ppid)).1` is NEVER silently dropped! -/
+theorem stepMesh_no_drop_token_conservation (m : MeshState) (cid ppid : Nat)
+    (hwf : meshWellFormed m) (hcid : cid < m.numChannels)
+    (hprod : (m.channels cid).producer = some ppid)
+    (hfire : peFires m ppid = true) :
+    let ch := m.channels cid
+    let doPop := match ch.consumer with | some cpid => peFires m cpid | none => false
+    let q1 := if doPop then ch.queue.tail else ch.queue
+    ((stepMesh m).channels cid).queue = q1 ++ [(evalPE m (m.pes ppid)).1] ∧
+    ((stepMesh m).channels cid).queue.length = q1.length + 1 := by
+  have hfireOrig := hfire
+  obtain ⟨_, hout, _⟩ := (hwf.1 cid hcid).1 ppid hprod
+  unfold peFires at hfire
+  simp only [Bool.and_eq_true] at hfire
+  have houtReady : peOutputReady m (m.pes ppid) = true := hfire.2
+  unfold peOutputReady at houtReady
+  rw [hout] at houtReady
+  dsimp only at houtReady
+  unfold FifoChannel.canPush at houtReady
+  have hlt : (m.channels cid).queue.length < (m.channels cid).capacity := of_decide_eq_true houtReady
+  have hq1_le : (if (match (m.channels cid).consumer with
+      | some cpid => peFires m cpid | none => false) = true
+      then (m.channels cid).queue.tail else (m.channels cid).queue).length ≤
+      (m.channels cid).queue.length := by
+    by_cases hcond : (match (m.channels cid).consumer with
+        | some cpid => peFires m cpid | none => false) = true
+    · simp only [hcond, ↓reduceIte]
+      cases (m.channels cid).queue <;> simp
+    · simp only [hcond]
+      exact Nat.le_refl _
+  have hq1_lt : (if (match (m.channels cid).consumer with
+      | some cpid => peFires m cpid | none => false) = true
+      then (m.channels cid).queue.tail else (m.channels cid).queue).length <
+      (m.channels cid).capacity := Nat.lt_of_le_of_lt hq1_le hlt
+  dsimp only
+  unfold stepMesh FifoChannel.syncUpdate
+  dsimp only
+  rw [hprod]
+  simp only [hfireOrig, ↓reduceIte, hq1_lt]
+  exact ⟨trivial, by simp⟩
+
+/-- **Exact Per-Channel 1-for-1 Token Balance Theorem (`stepMesh_channel_token_balance`):**
+    Under `meshWellFormed m`, every channel `cid < m.numChannels` satisfies exact conservation
+    `q_after.length + popped = q_before.length + pushed` (zero silent drops, zero phantom pops). -/
+theorem stepMesh_channel_token_balance (m : MeshState) (cid : Nat)
+    (hwf : meshWellFormed m) (hcid : cid < m.numChannels) :
+    let ch := m.channels cid
+    let popped : Nat := match ch.consumer with
+      | some cpid => if peFires m cpid then 1 else 0
+      | none => 0
+    let pushed : Nat := match ch.producer with
+      | some ppid => if peFires m ppid then 1 else 0
+      | none => 0
+    ((stepMesh m).channels cid).queue.length + popped = ch.queue.length + pushed := by
+  dsimp only
+  have hpop_len :
+      (if (match (m.channels cid).consumer with
+          | some cpid => peFires m cpid | none => false) = true
+        then (m.channels cid).queue.tail else (m.channels cid).queue).length +
+      (match (m.channels cid).consumer with
+        | some cpid => if peFires m cpid then 1 else 0 | none => 0) =
+      (m.channels cid).queue.length := by
+    cases hcons : (m.channels cid).consumer with
+    | none => simp
+    | some cpid =>
+      dsimp only
+      by_cases hf : peFires m cpid = true
+      · simp only [hf, ↓reduceIte]
+        obtain ⟨_, huse, _⟩ := (hwf.1 cid hcid).2 cpid hcons
+        have hready : peInputsReady m (m.pes cpid) = true := by
+          unfold peFires at hf; simp only [Bool.and_eq_true] at hf; exact hf.1.2
+        have hne := peInputsReady_implies_nonempty huse hready
+        have htail : ∀ (l : List Word), l ≠ [] → l.tail.length + 1 = l.length := by
+          intro l hl
+          cases l with
+          | nil => exact absurd rfl hl
+          | cons _ _ => simp
+        exact htail (m.channels cid).queue hne
+      · simp [hf]
+  cases hprod : (m.channels cid).producer with
+  | none =>
+    unfold stepMesh FifoChannel.syncUpdate
+    dsimp only
+    rw [hprod]
+    simpa [Nat.add_zero] using hpop_len
+  | some ppid =>
+    cases hfp : peFires m ppid with
+    | false =>
+      unfold stepMesh FifoChannel.syncUpdate
+      dsimp only
+      rw [hprod]
+      simp only [hfp, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
+      exact hpop_len
+    | true =>
+      have ⟨_, hlen⟩ := stepMesh_no_drop_token_conservation m cid ppid hwf hcid hprod hfp
+      simp only [hfp, ↓reduceIte]
+      omega
+
 /-- Predicate: every active mesh channel lies within spatial light-cone radius `r`. -/
 def meshWithinLightCone (r : Nat) (m : MeshState) : Prop :=
   ∀ cid : Nat, cid < m.numChannels →
@@ -483,24 +682,358 @@ theorem stepMeshN_cost_le (t : Nat) (m : MeshState) : m.cost.le (stepMeshN t m).
   | zero => exact DataflowCostVec.le_refl _
   | succ k ih => exact DataflowCostVec.le_trans (stepMesh_cost_le m) (ih (stepMesh m))
 
-/-- Backpressure safety theorem: if PE `pid` is stalled by a full output FIFO (`peStalls = true`),
-    then it does NOT fire (`peFires = false`), incurs `backpressureStalls = 1` in `peTickCost`,
-    and any input channel whose consumer is `pid` retains its head token unpopped (assuming no push). -/
+/-- **Backpressure Safety Theorem (`backpressure_prevents_fire_and_charges_stall`):**
+    If PE `pid` is stalled by a full output FIFO (`peStalls m pid = true`), then:
+    1. `pid` does NOT fire (`peFires m pid = false`),
+    2. `peTickCost m pid` charges strictly `{ backpressureStalls := 1 }`,
+    3. across `stepMesh m`, PE `pid`'s local register `reg` remains strictly unchanged, AND
+    4. across `stepMesh m`, EVERY non-empty input channel whose consumer is `pid` keeps its
+       head token strictly unpopped (even if an upstream producer pushes on the same tick!). -/
 theorem backpressure_prevents_fire_and_charges_stall (m : MeshState) (pid : Nat)
     (hst : peStalls m pid = true) :
-    peFires m pid = false ∧ peTickCost m pid = { backpressureStalls := 1 } := by
+    peFires m pid = false ∧
+    peTickCost m pid = { backpressureStalls := 1 } ∧
+    ((stepMesh m).pes pid).reg = (m.pes pid).reg ∧
+    (∀ cid, (m.channels cid).consumer = some pid →
+      (m.channels cid).queue ≠ [] →
+      ((stepMesh m).channels cid).peek = (m.channels cid).peek) := by
   unfold peStalls at hst
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at hst
   have hnf : peFires m pid = false := by
     unfold peFires
     simp [hst.2]
-  refine ⟨hnf, ?_⟩
-  unfold peTickCost
-  rw [hnf]
   have hst' : peStalls m pid = true := by
     unfold peStalls
     simp [hst.1.1, hst.1.2, hst.2]
-  simp [hst']
+  refine ⟨hnf, ?_, ?_, ?_⟩
+  · unfold peTickCost
+    rw [hnf]
+    simp [hst']
+  · unfold stepMesh
+    dsimp only
+    rw [hnf]
+    rfl
+  · intro cid hcons hne
+    unfold stepMesh FifoChannel.syncUpdate FifoChannel.peek
+    dsimp only
+    rw [hcons]
+    dsimp only
+    simp only [hnf, Bool.false_eq_true, ↓reduceIte]
+    cases hq : (m.channels cid).queue with
+    | nil => exact absurd hq hne
+    | cons x xs =>
+      cases (match (m.channels cid).producer with
+          | some ppid => if peFires m ppid then some (evalPE m (m.pes ppid)).1 else none
+          | none => none) with
+      | none => rfl
+      | some v =>
+        dsimp only
+        split <;> rfl
+
+/-- Under `meshWellFormed m`, every bound input channel of a stalled PE is guaranteed
+    non-empty and retains its exact head token unpopped across `stepMesh m`. -/
+theorem backpressure_preserves_bound_input_heads (m : MeshState) (pid cid : Nat)
+    (hwf : meshWellFormed m) (hst : peStalls m pid = true)
+    (hin : peHasInputPort (m.pes pid) cid) :
+    ((stepMesh m).channels cid).peek = (m.channels cid).peek := by
+  have hstCopy := hst
+  unfold peStalls at hstCopy
+  simp only [Bool.and_eq_true, Bool.not_eq_true'] at hstCopy
+  have hpLt : pid < m.numPEs := of_decide_eq_true hstCopy.1.1
+  obtain ⟨huse, _, hcons, _⟩ := (hwf.2 pid hpLt).1 cid hin
+  have hne := peInputsReady_implies_nonempty huse hstCopy.1.2
+  exact (backpressure_prevents_fire_and_charges_stall m pid hst).2.2.2 cid hcons hne
+
+/-! ## Genuine Causal Light-Cone Independence Theorem -/
+
+/-- Structural topology equivalence of two meshes: identical PE and channel geometry/bindings
+    (may differ in dynamic state: PE registers, channel FIFO queues, and accumulated cost). -/
+def meshSameTopology (m1 m2 : MeshState) : Prop :=
+  m1.numPEs = m2.numPEs ∧
+  m1.numChannels = m2.numChannels ∧
+  (∀ p, p < m1.numPEs →
+    (m1.pes p).coord = (m2.pes p).coord ∧
+    (m1.pes p).op = (m2.pes p).op ∧
+    (m1.pes p).in0 = (m2.pes p).in0 ∧
+    (m1.pes p).in1 = (m2.pes p).in1 ∧
+    (m1.pes p).in2 = (m2.pes p).in2 ∧
+    (m1.pes p).out = (m2.pes p).out) ∧
+  (∀ cid, cid < m1.numChannels →
+    (m1.channels cid).srcCoord = (m2.channels cid).srcCoord ∧
+    (m1.channels cid).dstCoord = (m2.channels cid).dstCoord ∧
+    (m1.channels cid).producer = (m2.channels cid).producer ∧
+    (m1.channels cid).consumer = (m2.channels cid).consumer ∧
+    (m1.channels cid).capacity = (m2.channels cid).capacity)
+
+/-- True iff channel `cid` is incident (as producer or consumer) to some PE within
+    Manhattan distance `R` of `center`. -/
+def channelTouchesWithin (m : MeshState) (center : Coord) (R : Nat) (cid : Nat) : Prop :=
+  (∃ p, (m.channels cid).producer = some p ∧ wireLength (m.pes p).coord center ≤ R) ∨
+  (∃ c, (m.channels cid).consumer = some c ∧ wireLength (m.pes c).coord center ≤ R)
+
+/-- Spatial state agreement within Manhattan ball `B(center, R)`:
+    all PEs within distance `R` of `center` agree on `reg`, and all channels touching
+    any PE within distance `R` of `center` agree on `queue`. -/
+def meshAgreeWithin (m1 m2 : MeshState) (center : Coord) (R : Nat) : Prop :=
+  (∀ p, p < m1.numPEs → wireLength (m1.pes p).coord center ≤ R →
+    (m1.pes p).reg = (m2.pes p).reg) ∧
+  (∀ cid, cid < m1.numChannels → channelTouchesWithin m1 center R cid →
+    (m1.channels cid).queue = (m2.channels cid).queue)
+
+theorem stepMesh_preserves_sameTopology {m1 m2 : MeshState} (ht : meshSameTopology m1 m2) :
+    meshSameTopology (stepMesh m1) (stepMesh m2) := by
+  obtain ⟨hnPE, hnCh, hpe, hch⟩ := ht
+  refine ⟨hnPE, hnCh, fun p hp => ?_, fun cid hcid => ?_⟩
+  · obtain ⟨c1, o1, i01, i11, i21, out1⟩ := stepMesh_pe_meta m1 p
+    obtain ⟨c2, o2, i02, i12, i22, out2⟩ := stepMesh_pe_meta m2 p
+    obtain ⟨hc, ho, hi0, hi1, hi2, hout⟩ := hpe p hp
+    exact ⟨c1.trans (hc.trans c2.symm), o1.trans (ho.trans o2.symm),
+           i01.trans (hi0.trans i02.symm), i11.trans (hi1.trans i12.symm),
+           i21.trans (hi2.trans i22.symm), out1.trans (hout.trans out2.symm)⟩
+  · exact hch cid hcid
+
+private theorem pe_local_agree {m1 m2 : MeshState} {center : Coord} {R p : Nat}
+    (ht : meshSameTopology m1 m2) (hwf : meshWellFormed m1)
+    (hag : meshAgreeWithin m1 m2 center R)
+    (hp : p < m1.numPEs) (hdist : wireLength (m1.pes p).coord center ≤ R) :
+    peFires m1 p = peFires m2 p ∧ evalPE m1 (m1.pes p) = evalPE m2 (m2.pes p) := by
+  obtain ⟨hnPE, _, hpe, hch⟩ := ht
+  obtain ⟨_, hop, hi0, hi1, hi2, hout⟩ := hpe p hp
+  have hreg : (m1.pes p).reg = (m2.pes p).reg := hag.1 p hp hdist
+  have hport : ∀ (opt : Option Nat),
+      (∀ cid, opt = some cid → peHasInputPort (m1.pes p) cid) →
+      portHasToken m1 opt = portHasToken m2 opt ∧ readPortHead m1 opt = readPortHead m2 opt := by
+    intro opt hopt
+    cases opt with
+    | none => exact ⟨rfl, rfl⟩
+    | some cid =>
+      obtain ⟨_, hcidLt, hcons, _⟩ := (hwf.2 p hp).1 cid (hopt cid rfl)
+      have htouch : channelTouchesWithin m1 center R cid := Or.inr ⟨p, hcons, hdist⟩
+      have hq := hag.2 cid hcidLt htouch
+      unfold portHasToken readPortHead FifoChannel.isEmpty FifoChannel.peek
+      dsimp only
+      rw [hq]
+      exact ⟨rfl, rfl⟩
+  have hp0 := hport (m1.pes p).in0 (fun _ h => Or.inl h)
+  have hp1 := hport (m1.pes p).in1 (fun _ h => Or.inr (Or.inl h))
+  have hp2 := hport (m1.pes p).in2 (fun _ h => Or.inr (Or.inr h))
+  have hinReady : peInputsReady m1 (m1.pes p) = peInputsReady m2 (m2.pes p) := by
+    unfold peInputsReady
+    rw [← hop, ← hi0, ← hi1, ← hi2]
+    cases (m1.pes p).op <;> simp [hp0.1, hp1.1, hp2.1]
+  have houtReady : peOutputReady m1 (m1.pes p) = peOutputReady m2 (m2.pes p) := by
+    unfold peOutputReady
+    rw [← hout]
+    cases ho : (m1.pes p).out with
+    | none => rfl
+    | some cid =>
+      obtain ⟨hcidLt, hprod, _⟩ := (hwf.2 p hp).2 cid ho
+      have htouch : channelTouchesWithin m1 center R cid := Or.inl ⟨p, hprod, hdist⟩
+      have hq := hag.2 cid hcidLt htouch
+      have hcap := (hch cid hcidLt).2.2.2.2
+      unfold FifoChannel.canPush
+      dsimp only
+      rw [hq, hcap]
+  have hfires : peFires m1 p = peFires m2 p := by
+    unfold peFires
+    rw [hnPE, hinReady, houtReady]
+  have heval : evalPE m1 (m1.pes p) = evalPE m2 (m2.pes p) := by
+    unfold evalPE
+    rw [← hop, ← hi0, ← hi1, ← hi2, ← hreg, hp0.2, hp1.2, hp2.2]
+  exact ⟨hfires, heval⟩
+
+/-- Single-tick light-cone contraction lemma: under `meshWithinLightCone r m1`, agreement on
+    the Manhattan ball of radius `R + r` around `center` implies agreement on radius `R`
+    after one synchronous tick `stepMesh` (accounting for BOTH forward dataflow and backward
+    backpressure!). -/
+theorem stepMesh_lightCone_shrink {m1 m2 : MeshState} {center : Coord} {r R : Nat}
+    (ht : meshSameTopology m1 m2) (hwf : meshWellFormed m1) (hlc : meshWithinLightCone r m1)
+    (hag : meshAgreeWithin m1 m2 center (R + r)) :
+    meshAgreeWithin (stepMesh m1) (stepMesh m2) center R := by
+  have hch := ht.2.2.2
+  refine ⟨fun p hp hdist => ?_, fun cid hcid htouch => ?_⟩
+  · have hcoord : ((stepMesh m1).pes p).coord = (m1.pes p).coord := (stepMesh_pe_meta m1 p).1
+    rw [hcoord] at hdist
+    have hdist' : wireLength (m1.pes p).coord center ≤ R + r := Nat.le_trans hdist (Nat.le_add_right R r)
+    have ⟨hf, hev⟩ := pe_local_agree ht hwf hag hp hdist'
+    have hreg := hag.1 p hp hdist'
+    unfold stepMesh
+    dsimp only
+    rw [hf]
+    split
+    · exact congrArg Prod.snd hev
+    · exact hreg
+  · have htouch1 : channelTouchesWithin m1 center R cid := by
+      rcases htouch with ⟨p, hp, hd⟩ | ⟨c, hc, hd⟩
+      · exact Or.inl ⟨p, hp, (stepMesh_pe_meta m1 p).1 ▸ hd⟩
+      · exact Or.inr ⟨c, hc, (stepMesh_pe_meta m1 c).1 ▸ hd⟩
+    have htouchR : channelTouchesWithin m1 center (R + r) cid := by
+      rcases htouch1 with ⟨p, hp, hd⟩ | ⟨c, hc, hd⟩
+      · exact Or.inl ⟨p, hp, Nat.le_trans hd (Nat.le_add_right R r)⟩
+      · exact Or.inr ⟨c, hc, Nat.le_trans hd (Nat.le_add_right R r)⟩
+    have hq : (m1.channels cid).queue = (m2.channels cid).queue := hag.2 cid hcid htouchR
+    obtain ⟨_, _, hprodEq, hconsEq, hcapEq⟩ := hch cid hcid
+    have hwl : wireLength (m1.channels cid).srcCoord (m1.channels cid).dstCoord ≤ r := hlc cid hcid
+    have hprod_dist : ∀ p, (m1.channels cid).producer = some p →
+        wireLength (m1.pes p).coord center ≤ R + r := by
+      intro p hp
+      rcases htouch1 with ⟨p', hp', hd⟩ | ⟨c', hc', hd⟩
+      · have heq : p = p' := Option.some.inj (hp.symm.trans hp')
+        subst heq; exact Nat.le_trans hd (Nat.le_add_right R r)
+      · obtain ⟨_, _, hsrc⟩ := (hwf.1 cid hcid).1 p hp
+        obtain ⟨_, _, hdst⟩ := (hwf.1 cid hcid).2 c' hc'
+        have hd' : wireLength (m1.channels cid).dstCoord center ≤ R := by rw [hdst]; exact hd
+        rw [← hsrc]
+        have htri := wireLength_triangle (m1.channels cid).srcCoord (m1.channels cid).dstCoord center
+        omega
+    have hcons_dist : ∀ c, (m1.channels cid).consumer = some c →
+        wireLength (m1.pes c).coord center ≤ R + r := by
+      intro c hc
+      rcases htouch1 with ⟨p', hp', hd⟩ | ⟨c', hc', hd⟩
+      · obtain ⟨_, _, hsrc⟩ := (hwf.1 cid hcid).1 p' hp'
+        obtain ⟨_, _, hdst⟩ := (hwf.1 cid hcid).2 c hc
+        have hd' : wireLength (m1.channels cid).srcCoord center ≤ R := by rw [hsrc]; exact hd
+        rw [← hdst]
+        have htri := wireLength_triangle (m1.channels cid).dstCoord (m1.channels cid).srcCoord center
+        rw [wireLength_symm (m1.channels cid).dstCoord (m1.channels cid).srcCoord] at htri
+        omega
+      · have heq : c = c' := Option.some.inj (hc.symm.trans hc')
+        subst heq; exact Nat.le_trans hd (Nat.le_add_right R r)
+    have hdoPop : (match (m1.channels cid).consumer with | some c => peFires m1 c | none => false) =
+        (match (m2.channels cid).consumer with | some c => peFires m2 c | none => false) := by
+      rw [← hconsEq]
+      cases hc : (m1.channels cid).consumer with
+      | none => rfl
+      | some c =>
+        have hcLt := ((hwf.1 cid hcid).2 c hc).1
+        exact (pe_local_agree ht hwf hag hcLt (hcons_dist c hc)).1
+    have hpushVal :
+        (match (m1.channels cid).producer with
+          | some p => if peFires m1 p then some (evalPE m1 (m1.pes p)).1 else none | none => none) =
+        (match (m2.channels cid).producer with
+          | some p => if peFires m2 p then some (evalPE m2 (m2.pes p)).1 else none | none => none) := by
+      rw [← hprodEq]
+      cases hp : (m1.channels cid).producer with
+      | none => rfl
+      | some p =>
+        dsimp only
+        have hpLt := ((hwf.1 cid hcid).1 p hp).1
+        have ⟨hf, hev⟩ := pe_local_agree ht hwf hag hpLt (hprod_dist p hp)
+        rw [hf, hev]
+    unfold stepMesh FifoChannel.syncUpdate
+    dsimp only
+    rw [hdoPop, hpushVal, hq, hcapEq]
+
+private theorem stepMeshN_preserves_sameTopology (t : Nat) {m1 m2 : MeshState}
+    (ht : meshSameTopology m1 m2) :
+    meshSameTopology (stepMeshN t m1) (stepMeshN t m2) := by
+  induction t generalizing m1 m2 with
+  | zero => exact ht
+  | succ k ih => exact ih (stepMesh_preserves_sameTopology ht)
+
+private theorem stepMeshN_numPEs (t : Nat) (m : MeshState) :
+    (stepMeshN t m).numPEs = m.numPEs := by
+  induction t generalizing m with
+  | zero => rfl
+  | succ k ih => exact ih (stepMesh m)
+
+private theorem stepMeshN_numChannels (t : Nat) (m : MeshState) :
+    (stepMeshN t m).numChannels = m.numChannels := by
+  induction t generalizing m with
+  | zero => rfl
+  | succ k ih => exact ih (stepMesh m)
+
+private theorem stepMeshN_pe_coord (t : Nat) (m : MeshState) (q : Nat) :
+    ((stepMeshN t m).pes q).coord = (m.pes q).coord := by
+  induction t generalizing m with
+  | zero => rfl
+  | succ k ih => exact (ih (stepMesh m)).trans (stepMesh_pe_meta m q).1
+
+/-- Multi-tick light-cone contraction theorem: agreement within radius `R + t * r` at tick `0`
+    implies agreement within radius `R` after `t` synchronous ticks. -/
+theorem stepMeshN_lightCone_shrink (t : Nat) {m1 m2 : MeshState} {center : Coord} {r R : Nat}
+    (ht : meshSameTopology m1 m2) (hwf : meshWellFormed m1) (hlc : meshWithinLightCone r m1)
+    (hag : meshAgreeWithin m1 m2 center (R + t * r)) :
+    meshAgreeWithin (stepMeshN t m1) (stepMeshN t m2) center R := by
+  induction t generalizing m1 m2 R with
+  | zero =>
+    simpa [stepMeshN] using hag
+  | succ k ih =>
+    have hmul : R + (k + 1) * r = (R + k * r) + r := by
+      rw [Nat.succ_mul, Nat.add_assoc]
+    rw [hmul] at hag
+    have hstep := stepMesh_lightCone_shrink ht hwf hlc hag
+    exact ih (stepMesh_preserves_sameTopology ht)
+      (stepMesh_preserves_wellFormed m1 hwf)
+      (fun cid hcid => hlc cid hcid)
+      hstep
+
+/-- **Causal Light-Cone Independence Theorem (`causal_light_cone_independence`):**
+    Suppose two well-formed meshes `m1` and `m2` share identical topology with spatial
+    light-cone radius `r`, and differ ONLY at source PE `p` (its local register and/or any
+    external input channels with `producer = none, consumer = some p`).
+    Then for ANY target PE `q < m1.numPEs` and ANY tick count `t` strictly inside the causal
+    horizon **`t * r < wireLength (m1.pes p).coord (m1.pes q).coord`** (equivalently
+    `t < dist(p, q) / r` for `r > 0`), after `t` synchronous ticks:
+    1. PE `q`'s local register is bit-for-bit identical,
+    2. PE `q`'s firing decision and combinational output are bit-for-bit identical, AND
+    3. EVERY channel touching PE `q` (all input & output FIFOs of `q`) has identical queue! -/
+theorem causal_light_cone_independence {m1 m2 : MeshState} {r p q t : Nat}
+    (ht : meshSameTopology m1 m2) (hwf : meshWellFormed m1) (hlc : meshWithinLightCone r m1)
+    (hq : q < m1.numPEs)
+    (hdiffPE : ∀ u, u < m1.numPEs → u ≠ p → (m1.pes u).reg = (m2.pes u).reg)
+    (hdiffCh : ∀ cid, cid < m1.numChannels →
+      ¬ ((m1.channels cid).producer = none ∧ (m1.channels cid).consumer = some p) →
+      (m1.channels cid).queue = (m2.channels cid).queue)
+    (hhorizon : t * r < wireLength (m1.pes p).coord (m1.pes q).coord) :
+    let m1' := stepMeshN t m1
+    let m2' := stepMeshN t m2
+    (m1'.pes q).reg = (m2'.pes q).reg ∧
+    peFires m1' q = peFires m2' q ∧
+    evalPE m1' (m1'.pes q) = evalPE m2' (m2'.pes q) ∧
+    (∀ cid, cid < m1.numChannels →
+      ((m1.channels cid).producer = some q ∨ (m1.channels cid).consumer = some q) →
+      (m1'.channels cid).queue = (m2'.channels cid).queue) := by
+  have hag0 : meshAgreeWithin m1 m2 (m1.pes q).coord (0 + t * r) := by
+    rw [Nat.zero_add]
+    refine ⟨fun u hu hdist => ?_, fun cid hcid htouch => ?_⟩
+    · apply hdiffPE u hu
+      intro hup
+      subst hup
+      omega
+    · apply hdiffCh cid hcid
+      rintro ⟨hprodNone, hconsP⟩
+      rcases htouch with ⟨u, hprodU, _⟩ | ⟨c, hconsC, hdist⟩
+      · rw [hprodNone] at hprodU; cases hprodU
+      · have hcp : c = p := Option.some.inj (hconsC.symm.trans hconsP)
+        subst hcp
+        omega
+  have hagt := stepMeshN_lightCone_shrink t ht hwf hlc hag0
+  have htop_t := stepMeshN_preserves_sameTopology t ht
+  have hwf_t : meshWellFormed (stepMeshN t m1) := stepMeshN_preserves_wellFormed t m1 hwf
+  have hnumPE := stepMeshN_numPEs t m1
+  have hnumCh := stepMeshN_numChannels t m1
+  have hcoordQ := stepMeshN_pe_coord t m1 q
+  have hq' : q < (stepMeshN t m1).numPEs := hnumPE ▸ hq
+  have hdist0 : wireLength ((stepMeshN t m1).pes q).coord (m1.pes q).coord ≤ 0 := by
+    rw [hcoordQ, wireLength_self]; exact Nat.le_refl 0
+  have hreg := hagt.1 q hq' hdist0
+  have ⟨hf, hev⟩ := pe_local_agree htop_t hwf_t hagt hq' hdist0
+  refine ⟨hreg, hf, hev, fun cid hcid hinc => ?_⟩
+  have hchMeta : ∀ k (m : MeshState),
+      ((stepMeshN k m).channels cid).producer = (m.channels cid).producer ∧
+      ((stepMeshN k m).channels cid).consumer = (m.channels cid).consumer := by
+    intro k
+    induction k with
+    | zero => intro m; exact ⟨rfl, rfl⟩
+    | succ k ih =>
+      intro m
+      exact ih (stepMesh m)
+  have htouch0 : channelTouchesWithin (stepMeshN t m1) (m1.pes q).coord 0 cid := by
+    rcases hinc with hp | hc
+    · exact Or.inl ⟨q, (hchMeta t m1).1.trans hp, hdist0⟩
+    · exact Or.inr ⟨q, (hchMeta t m1).2.trans hc, hdist0⟩
+  exact hagt.2 cid (hnumCh ▸ hcid) htouch0
 
 /-! ## 1D MAC Systolic Array & Proved Dot-Product Equivalence Theorem -/
 
@@ -620,6 +1153,86 @@ theorem systolicDotMesh_withinLightCone_one (xs ys : List Word) (cap : Nat) :
   have h1 := systolicDotMesh_wireLength_one xs ys cap cid hcid
   unfold FifoChannel.wireLen at h1
   omega
+
+/-- `systolicDotMesh xs ys cap` satisfies strict structural topology well-formedness `meshWellFormed`. -/
+theorem systolicDotMesh_wellFormed (xs ys : List Word) (cap : Nat) :
+    meshWellFormed (systolicDotMesh xs ys cap) := by
+  unfold meshWellFormed systolicDotMesh systolicChannelInit systolicPE
+  dsimp only
+  constructor
+  · intro cid hcid
+    constructor
+    · intro p hp
+      by_cases h0 : cid = 0
+      · subst h0; simp at hp
+      · have hnz : (cid == 0) = false := beq_false_of_ne h0
+        simp only [hnz, Bool.false_eq_true, ↓reduceIte] at hp ⊢
+        by_cases hle : cid ≤ xs.length
+        · simp only [hle, ↓reduceIte, Option.some.injEq] at hp ⊢
+          subst hp
+          refine ⟨by omega, ?_, ?_⟩
+          · congr 1; omega
+          · rfl
+        · simp [hle] at hp
+    · intro c hc
+      by_cases h0 : cid = 0
+      · subst h0
+        simp only [beq_self_eq_true, ↓reduceIte] at hc ⊢
+        by_cases hpos : 0 < xs.length
+        · simp only [hpos, ↓reduceIte, Option.some.injEq] at hc
+          subst hc
+          exact ⟨hpos, Or.inl rfl, rfl⟩
+        · simp [hpos] at hc
+      · have hnz : (cid == 0) = false := beq_false_of_ne h0
+        simp only [hnz, Bool.false_eq_true, ↓reduceIte] at hc ⊢
+        by_cases hle : cid ≤ xs.length
+        · simp only [hle, ↓reduceIte] at hc ⊢
+          by_cases hlt : cid < xs.length
+          · simp only [hlt, ↓reduceIte, Option.some.injEq] at hc
+            subst hc
+            refine ⟨hlt, Or.inl rfl, ?_⟩
+            congr 1; omega
+          · simp [hlt] at hc
+        · simp only [hle, ↓reduceIte, Option.some.injEq] at hc ⊢
+          subst hc
+          have hsubLt : cid - (xs.length + 1) < xs.length := by omega
+          refine ⟨hsubLt, Or.inr ?_, rfl⟩
+          exact congrArg some (Nat.add_sub_of_le (by omega))
+  · intro p hp
+    constructor
+    · intro cid hhas
+      unfold peHasInputPort at hhas
+      rcases hhas with h0 | h1 | h2
+      · simp only [Option.some.injEq] at h0
+        subst h0
+        refine ⟨Or.inl rfl, by omega, ?_, ?_⟩
+        · by_cases hp0 : p = 0
+          · subst hp0; simp [hp]
+          · have hnz : (p == 0) = false := beq_false_of_ne hp0
+            have hle : p ≤ xs.length := by omega
+            simp [hnz, hle, hp]
+        · by_cases hp0 : p = 0
+          · subst hp0; simp
+          · have hnz : (p == 0) = false := beq_false_of_ne hp0
+            have hle : p ≤ xs.length := by omega
+            simp only [hnz, Bool.false_eq_true, ↓reduceIte, hle]
+            congr 1; omega
+      · simp only [Option.some.injEq] at h1
+        subst h1
+        have hnz : (xs.length + 1 + p == 0) = false := beq_false_of_ne (by omega)
+        have hnle : ¬ (xs.length + 1 + p ≤ xs.length) := by omega
+        have hsub : xs.length + 1 + p - (xs.length + 1) = p := by omega
+        refine ⟨Or.inr rfl, by omega, ?_, ?_⟩
+        · simp [hnz, hnle, hsub]
+        · simp [hnz, hnle, hsub]
+      · cases h2
+    · intro cid hout
+      simp only [Option.some.injEq] at hout
+      subst hout
+      have hnz : (p + 1 == 0) = false := beq_false_of_ne (by omega)
+      have hle : p + 1 ≤ xs.length := by omega
+      have hsub : p + 1 - 1 = p := by omega
+      exact ⟨by omega, by simp [hnz, hle, hsub], by simp [hnz, hle, hsub]⟩
 
 /-- Initial bounded FIFO validity for `systolicDotMesh` whenever `1 ≤ cap`. -/
 theorem systolicDotMesh_fifosValid (xs ys : List Word) (cap : Nat) (hcap : 1 ≤ cap) :
@@ -1089,5 +1702,427 @@ theorem systolic_dot_product_equiv (xs ys : List Word) (hlen : xs.length = ys.le
   · exact stepMeshN_preserves_fifosValid xs.length _ (systolicDotMesh_fifosValid xs ys cap hcap)
   · rw [hrun]
     rfl
+
+/-! ## Multi-Wave Pipelined Systolic Execution & Dynamic Backpressure-Stall Proofs -/
+
+/-- 2-PE weight-stationary MAC systolic mesh pre-loaded with TWO pipelined input waves
+    `waveA = [a0, a1]` and `waveB = [b0, b1]` against weights `[w0, w1]` (`cap = 2`).
+    Exercises simultaneous multi-PE firing in tick 2 (2 MACs/cycle spatial pipelining). -/
+def systolicTwoWaveMesh (a0 a1 b0 b1 w0 w1 : Word) : MeshState :=
+  let base := systolicDotMesh [a0, a1] [w0, w1] 2
+  { base with
+    channels := fun cid =>
+      let ch := base.channels cid
+      match cid with
+      | 0 => { ch with queue := [0#64, 0#64] }
+      | 3 => { ch with queue := [a0, b0] }
+      | 4 => { ch with queue := [a1, b1] }
+      | _ => ch }
+
+theorem systolicTwoWaveMesh_wellFormed (a0 a1 b0 b1 w0 w1 : Word) :
+    meshWellFormed (systolicTwoWaveMesh a0 a1 b0 b1 w0 w1) := by
+  have hbase := systolicDotMesh_wellFormed [a0, a1] [w0, w1] 2
+  have hmeta : ∀ cid,
+      ((systolicTwoWaveMesh a0 a1 b0 b1 w0 w1).channels cid).srcCoord =
+        ((systolicDotMesh [a0, a1] [w0, w1] 2).channels cid).srcCoord ∧
+      ((systolicTwoWaveMesh a0 a1 b0 b1 w0 w1).channels cid).dstCoord =
+        ((systolicDotMesh [a0, a1] [w0, w1] 2).channels cid).dstCoord ∧
+      ((systolicTwoWaveMesh a0 a1 b0 b1 w0 w1).channels cid).producer =
+        ((systolicDotMesh [a0, a1] [w0, w1] 2).channels cid).producer ∧
+      ((systolicTwoWaveMesh a0 a1 b0 b1 w0 w1).channels cid).consumer =
+        ((systolicDotMesh [a0, a1] [w0, w1] 2).channels cid).consumer := by
+    intro cid
+    unfold systolicTwoWaveMesh
+    dsimp only
+    match cid with
+    | 0 | 3 | 4 => exact ⟨rfl, rfl, rfl, rfl⟩
+    | 1 | 2 | _ + 5 => exact ⟨rfl, rfl, rfl, rfl⟩
+  obtain ⟨hch, hpe⟩ := hbase
+  refine ⟨fun cid hcid => ⟨fun p hp => ?_, fun c hc => ?_⟩,
+          fun p hp => ⟨fun cid hhas => ?_, fun cid hout => ?_⟩⟩
+  · have ⟨hsrc, _, hprod, _⟩ := hmeta cid
+    obtain ⟨hpLt, hout, hsrc0⟩ := (hch cid hcid).1 p (hprod ▸ hp)
+    exact ⟨hpLt, hout, hsrc.trans hsrc0⟩
+  · have ⟨_, hdst, _, hcons⟩ := hmeta cid
+    obtain ⟨hcLt, hu, hdst0⟩ := (hch cid hcid).2 c (hcons ▸ hc)
+    exact ⟨hcLt, hu, hdst.trans hdst0⟩
+  · obtain ⟨hu, hcidLt, hcons0, hdst0⟩ := (hpe p hp).1 cid hhas
+    have ⟨_, hdst, _, hcons⟩ := hmeta cid
+    exact ⟨hu, hcidLt, hcons.trans hcons0, hdst.trans hdst0⟩
+  · obtain ⟨hcidLt, hprod0, hsrc0⟩ := (hpe p hp).2 cid hout
+    have ⟨hsrc, _, hprod, _⟩ := hmeta cid
+    exact ⟨hcidLt, hprod.trans hprod0, hsrc.trans hsrc0⟩
+
+theorem systolicTwoWaveMesh_fifosValid (a0 a1 b0 b1 w0 w1 : Word) :
+    meshFifosValid (systolicTwoWaveMesh a0 a1 b0 b1 w0 w1) := by
+  intro cid hcid
+  unfold systolicTwoWaveMesh systolicDotMesh at hcid ⊢
+  dsimp only at hcid ⊢
+  match cid with
+  | 0 | 1 | 2 | 3 | 4 => simp [FifoChannel.valid, systolicChannelInit]
+  | _ + 5 => simp only [List.length_cons, List.length_nil] at hcid; omega
+
+private def twoWaveState (w0 w1 : Word) (q0 q1 q2 q3 q4 : List Word) (c : DataflowCostVec) : MeshState :=
+  let base := systolicDotMesh [0#64, 0#64] [w0, w1] 2
+  { base with
+    channels := fun cid =>
+      let ch := base.channels cid
+      match cid with
+      | 0 => { ch with queue := q0 }
+      | 1 => { ch with queue := q1 }
+      | 2 => { ch with queue := q2 }
+      | 3 => { ch with queue := q3 }
+      | 4 => { ch with queue := q4 }
+      | _ => ch
+    cost := c }
+
+private theorem systolicTwoWaveMesh_eq_twoWaveState (a0 a1 b0 b1 w0 w1 : Word) :
+    systolicTwoWaveMesh a0 a1 b0 b1 w0 w1 =
+      twoWaveState w0 w1 [0#64, 0#64] [] [] [a0, b0] [a1, b1] DataflowCostVec.zero := by
+  unfold systolicTwoWaveMesh twoWaveState systolicDotMesh
+  dsimp only
+  congr 1
+  funext cid
+  match cid with
+  | 0 | 1 | 2 | 3 | 4 => simp [systolicChannelInit]
+  | n + 5 => simp [systolicChannelInit]
+
+private theorem twoWaveState_peFires_ge2 (w0 w1 : Word) (q0 q1 q2 q3 q4 : List Word)
+    (c : DataflowCostVec) (n : Nat) :
+    peFires (twoWaveState w0 w1 q0 q1 q2 q3 q4 c) (n + 2) = false := by
+  unfold peFires
+  have hlt : ¬ (n + 2 < 2) := by omega
+  simp [twoWaveState, systolicDotMesh, hlt]
+
+private theorem twoWaveState_ch_ge5 (w0 w1 : Word) (q0 q1 q2 q3 q4 : List Word)
+    (c : DataflowCostVec) (n : Nat) :
+    ((twoWaveState w0 w1 q0 q1 q2 q3 q4 c).channels (n + 5)).producer = none ∧
+    ((twoWaveState w0 w1 q0 q1 q2 q3 q4 c).channels (n + 5)).consumer = some (n + 2) := by
+  have hsub : n + 5 - 3 = n + 2 := by omega
+  exact ⟨by simp [twoWaveState, systolicDotMesh, systolicChannelInit],
+         by simp [twoWaveState, systolicDotMesh, systolicChannelInit, hsub]⟩
+
+private theorem twoWaveState_step1 (a0 a1 b0 b1 w0 w1 : Word) :
+    stepMesh (twoWaveState w0 w1 [0#64, 0#64] [] [] [a0, b0] [a1, b1] DataflowCostVec.zero) =
+      twoWaveState w0 w1 [0#64] [a0 * w0] [] [b0] [a1, b1]
+        { ticks := 1, peOps := 1, macOps := 1, tokensMoved := 1, wireEnergy := 1, backpressureStalls := 0 } := by
+  unfold stepMesh
+  dsimp only
+  congr 1
+  · funext pid
+    match pid with
+    | 0 | 1 =>
+      simp [twoWaveState, systolicDotMesh, systolicPE, systolicChannelInit, peFires,
+            peInputsReady, peOutputReady, portHasToken, FifoChannel.isEmpty, FifoChannel.canPush, evalPE]
+    | n + 2 =>
+      rw [twoWaveState_peFires_ge2]; rfl
+  · funext cid
+    match cid with
+    | 0 | 1 | 2 | 3 | 4 =>
+      simp [twoWaveState, systolicDotMesh, systolicPE, systolicChannelInit, peFires,
+            peInputsReady, peOutputReady, portHasToken, FifoChannel.isEmpty, FifoChannel.canPush,
+            FifoChannel.syncUpdate, evalPE, readPortHead, FifoChannel.peek]
+    | n + 5 =>
+      have ⟨hp, hc⟩ := twoWaveState_ch_ge5 w0 w1 [0#64, 0#64] [] [] [a0, b0] [a1, b1] DataflowCostVec.zero n
+      rw [hp, hc]; dsimp only; rw [twoWaveState_peFires_ge2]; rfl
+
+private theorem twoWaveState_step2 (a0 a1 b0 b1 w0 w1 : Word) :
+    stepMesh (twoWaveState w0 w1 [0#64] [a0 * w0] [] [b0] [a1, b1]
+      { ticks := 1, peOps := 1, macOps := 1, tokensMoved := 1, wireEnergy := 1, backpressureStalls := 0 }) =
+      twoWaveState w0 w1 [] [b0 * w0] [a0 * w0 + a1 * w1] [] [b1]
+        { ticks := 2, peOps := 3, macOps := 3, tokensMoved := 3, wireEnergy := 3, backpressureStalls := 0 } := by
+  unfold stepMesh
+  dsimp only
+  congr 1
+  · funext pid
+    match pid with
+    | 0 | 1 =>
+      simp [twoWaveState, systolicDotMesh, systolicPE, systolicChannelInit, peFires,
+            peInputsReady, peOutputReady, portHasToken, FifoChannel.isEmpty, FifoChannel.canPush, evalPE]
+    | n + 2 =>
+      rw [twoWaveState_peFires_ge2]; rfl
+  · funext cid
+    match cid with
+    | 0 | 1 | 2 | 3 | 4 =>
+      simp [twoWaveState, systolicDotMesh, systolicPE, systolicChannelInit, peFires,
+            peInputsReady, peOutputReady, portHasToken, FifoChannel.isEmpty, FifoChannel.canPush,
+            FifoChannel.syncUpdate, evalPE, readPortHead, FifoChannel.peek]
+    | n + 5 =>
+      have ⟨hp, hc⟩ := twoWaveState_ch_ge5 w0 w1 [0#64] [a0 * w0] [] [b0] [a1, b1]
+        { ticks := 1, peOps := 1, macOps := 1, tokensMoved := 1, wireEnergy := 1, backpressureStalls := 0 } n
+      rw [hp, hc]; dsimp only; rw [twoWaveState_peFires_ge2]; rfl
+
+private theorem twoWaveState_step3 (a0 a1 b0 b1 w0 w1 : Word) :
+    stepMesh (twoWaveState w0 w1 [] [b0 * w0] [a0 * w0 + a1 * w1] [] [b1]
+      { ticks := 2, peOps := 3, macOps := 3, tokensMoved := 3, wireEnergy := 3, backpressureStalls := 0 }) =
+      twoWaveState w0 w1 [] [] [a0 * w0 + a1 * w1, b0 * w0 + b1 * w1] [] []
+        { ticks := 3, peOps := 4, macOps := 4, tokensMoved := 4, wireEnergy := 4, backpressureStalls := 0 } := by
+  unfold stepMesh
+  dsimp only
+  congr 1
+  · funext pid
+    match pid with
+    | 0 | 1 =>
+      simp [twoWaveState, systolicDotMesh, systolicPE, systolicChannelInit, peFires,
+            peInputsReady, peOutputReady, portHasToken, FifoChannel.isEmpty, FifoChannel.canPush, evalPE]
+    | n + 2 =>
+      rw [twoWaveState_peFires_ge2]; rfl
+  · funext cid
+    match cid with
+    | 0 | 1 | 2 | 3 | 4 =>
+      simp [twoWaveState, systolicDotMesh, systolicPE, systolicChannelInit, peFires,
+            peInputsReady, peOutputReady, portHasToken, FifoChannel.isEmpty, FifoChannel.canPush,
+            FifoChannel.syncUpdate, evalPE, readPortHead, FifoChannel.peek]
+    | n + 5 =>
+      have ⟨hp, hc⟩ := twoWaveState_ch_ge5 w0 w1 [] [b0 * w0] [a0 * w0 + a1 * w1] [] [b1]
+        { ticks := 2, peOps := 3, macOps := 3, tokensMoved := 3, wireEnergy := 3, backpressureStalls := 0 } n
+      rw [hp, hc]; dsimp only; rw [twoWaveState_peFires_ge2]; rfl
+
+/-- **Multi-Wave Pipelined Systolic Execution Theorem (`systolic_two_wave_pipeline_equiv`):**
+    Executing `systolicTwoWaveMesh a0 a1 b0 b1 w0 w1` for `3` ticks (`N + W - 1 = 2 + 2 - 1`)
+    over arbitrary 64-bit words:
+    1. Fires BOTH PE 0 (wave B) AND PE 1 (wave A) simultaneously during tick 2 (`macOps = 3` after 2 ticks),
+    2. Emits BOTH exact inner products `[dotProductList [a0, a1] [w0, w1], dotProductList [b0, b1] [w0, w1]]`
+       into output channel 2 after 3 ticks,
+    3. Achieves 4 MAC ops in 3 ticks (`ticks = 3, macOps = 4, wireEnergy = 4, backpressureStalls = 0`)
+       with `meshWellFormed` and `meshFifosValid` preserved! -/
+theorem systolic_two_wave_pipeline_equiv (a0 a1 b0 b1 w0 w1 : Word) :
+    let m0 := systolicTwoWaveMesh a0 a1 b0 b1 w0 w1
+    let m1 := stepMesh m0
+    let m2 := stepMesh m1
+    let m3 := stepMeshN 3 m0
+    peFires m1 0 = true ∧
+    peFires m1 1 = true ∧
+    m2.cost.macOps = 3 ∧
+    (m3.channels 2).queue = [dotProductList [a0, a1] [w0, w1], dotProductList [b0, b1] [w0, w1]] ∧
+    m3.cost = { ticks := 3, peOps := 4, macOps := 4, tokensMoved := 4,
+                wireEnergy := 4, backpressureStalls := 0 } ∧
+    meshWellFormed m3 ∧
+    meshFifosValid m3 := by
+  dsimp only
+  have hm0 := systolicTwoWaveMesh_eq_twoWaveState a0 a1 b0 b1 w0 w1
+  have hm1 : stepMesh (systolicTwoWaveMesh a0 a1 b0 b1 w0 w1) =
+      twoWaveState w0 w1 [0#64] [a0 * w0] [] [b0] [a1, b1]
+        { ticks := 1, peOps := 1, macOps := 1, tokensMoved := 1, wireEnergy := 1, backpressureStalls := 0 } := by
+    rw [hm0]; exact twoWaveState_step1 a0 a1 b0 b1 w0 w1
+  have hm2 : stepMesh (stepMesh (systolicTwoWaveMesh a0 a1 b0 b1 w0 w1)) =
+      twoWaveState w0 w1 [] [b0 * w0] [a0 * w0 + a1 * w1] [] [b1]
+        { ticks := 2, peOps := 3, macOps := 3, tokensMoved := 3, wireEnergy := 3, backpressureStalls := 0 } := by
+    rw [hm1]; exact twoWaveState_step2 a0 a1 b0 b1 w0 w1
+  have hm3 : stepMeshN 3 (systolicTwoWaveMesh a0 a1 b0 b1 w0 w1) =
+      twoWaveState w0 w1 [] [] [a0 * w0 + a1 * w1, b0 * w0 + b1 * w1] [] []
+        { ticks := 3, peOps := 4, macOps := 4, tokensMoved := 4, wireEnergy := 4, backpressureStalls := 0 } := by
+    unfold stepMeshN; rw [hm1]; unfold stepMeshN; rw [twoWaveState_step2]; unfold stepMeshN
+    rw [twoWaveState_step3]; rfl
+  have hf0 : peFires (stepMesh (systolicTwoWaveMesh a0 a1 b0 b1 w0 w1)) 0 = true := by
+    rw [hm1]; simp [twoWaveState, systolicDotMesh, systolicPE, systolicChannelInit, peFires,
+                    peInputsReady, peOutputReady, portHasToken, FifoChannel.isEmpty, FifoChannel.canPush]
+  have hf1 : peFires (stepMesh (systolicTwoWaveMesh a0 a1 b0 b1 w0 w1)) 1 = true := by
+    rw [hm1]; simp [twoWaveState, systolicDotMesh, systolicPE, systolicChannelInit, peFires,
+                    peInputsReady, peOutputReady, portHasToken, FifoChannel.isEmpty, FifoChannel.canPush]
+  have hdot : [a0 * w0 + a1 * w1, b0 * w0 + b1 * w1] =
+      [dotProductList [a0, a1] [w0, w1], dotProductList [b0, b1] [w0, w1]] := by
+    simp [dotProductList]
+  refine ⟨hf0, hf1, ?_, ?_, ?_,
+    stepMeshN_preserves_wellFormed 3 _ (systolicTwoWaveMesh_wellFormed a0 a1 b0 b1 w0 w1),
+    stepMeshN_preserves_fifosValid 3 _ (systolicTwoWaveMesh_fifosValid a0 a1 b0 b1 w0 w1)⟩
+  · rw [hm2]; rfl
+  · rw [hm3]; exact hdot
+  · rw [hm3]; rfl
+
+/-- 2-PE spatial backpressure-stall-and-recovery test mesh:
+    - PE 0 at `(0, 0)`: `.delay` with `reg = regInit`, `in0 = ch 0` (`[inTok]`), `out = ch 1`
+    - PE 1 at `(1, 0)`: `.pass`, `in0 = ch 1` (capacity 1, FULL with `[fullTok]`), `out = ch 2` (`[]`, cap 2). -/
+def backpressureChainMesh (inTok fullTok regInit : Word) : MeshState :=
+  { numPEs      := 2
+    numChannels := 3
+    pes         := fun pid =>
+      match pid with
+      | 0 => { coord := (0, 0), op := .delay, reg := regInit, in0 := some 0, out := some 1 }
+      | _ => { coord := (1, 0), op := .pass,  reg := 0#64,    in0 := some 1, out := some 2 }
+    channels    := fun cid =>
+      match cid with
+      | 0 => { srcCoord := (0, 1), dstCoord := (0, 0), producer := none,   consumer := some 0, capacity := 1, queue := [inTok] }
+      | 1 => { srcCoord := (0, 0), dstCoord := (1, 0), producer := some 0, consumer := some 1, capacity := 1, queue := [fullTok] }
+      | _ => { srcCoord := (1, 0), dstCoord := (2, 0), producer := some 1, consumer := none,   capacity := 2, queue := [] }
+    cost        := DataflowCostVec.zero }
+
+theorem backpressureChainMesh_wellFormed (inTok fullTok regInit : Word) :
+    meshWellFormed (backpressureChainMesh inTok fullTok regInit) := by
+  unfold meshWellFormed backpressureChainMesh
+  dsimp only
+  constructor
+  · intro cid hcid
+    match cid with
+    | 0 => exact ⟨fun _ h => (by cases h), fun c h => (by cases h; exact ⟨by omega, rfl, rfl⟩)⟩
+    | 1 => exact ⟨fun p h => (by cases h; exact ⟨by omega, rfl, rfl⟩),
+                  fun c h => (by cases h; exact ⟨by omega, rfl, rfl⟩)⟩
+    | 2 => exact ⟨fun p h => (by cases h; exact ⟨by omega, rfl, rfl⟩),
+                  fun _ h => (by cases h)⟩
+    | _ + 3 => omega
+  · intro p hp
+    match p with
+    | 0 =>
+      refine ⟨fun cid hhas => ?_, fun cid hout => ?_⟩
+      · rcases hhas with h0 | h1 | h2
+        · cases h0; exact ⟨rfl, by omega, rfl, rfl⟩
+        · cases h1
+        · cases h2
+      · cases hout; exact ⟨by omega, rfl, rfl⟩
+    | 1 =>
+      refine ⟨fun cid hhas => ?_, fun cid hout => ?_⟩
+      · rcases hhas with h0 | h1 | h2
+        · cases h0; exact ⟨rfl, by omega, rfl, rfl⟩
+        · cases h1
+        · cases h2
+      · cases hout; exact ⟨by omega, rfl, rfl⟩
+    | _ + 2 => omega
+
+theorem backpressureChainMesh_fifosValid (inTok fullTok regInit : Word) :
+    meshFifosValid (backpressureChainMesh inTok fullTok regInit) := by
+  intro cid hcid
+  unfold backpressureChainMesh at hcid ⊢
+  dsimp only at hcid ⊢
+  match cid with
+  | 0 | 1 | 2 => simp [FifoChannel.valid]
+  | _ + 3 => omega
+
+private def bpState (reg0 : Word) (q0 q1 q2 : List Word) (c : DataflowCostVec) : MeshState :=
+  { numPEs      := 2
+    numChannels := 3
+    pes         := fun pid =>
+      match pid with
+      | 0 => { coord := (0, 0), op := .delay, reg := reg0, in0 := some 0, out := some 1 }
+      | _ => { coord := (1, 0), op := .pass,  reg := 0#64, in0 := some 1, out := some 2 }
+    channels    := fun cid =>
+      match cid with
+      | 0 => { srcCoord := (0, 1), dstCoord := (0, 0), producer := none,   consumer := some 0, capacity := 1, queue := q0 }
+      | 1 => { srcCoord := (0, 0), dstCoord := (1, 0), producer := some 0, consumer := some 1, capacity := 1, queue := q1 }
+      | _ => { srcCoord := (1, 0), dstCoord := (2, 0), producer := some 1, consumer := none,   capacity := 2, queue := q2 }
+    cost        := c }
+
+private theorem bpState_peFires_ge2 (reg0 : Word) (q0 q1 q2 : List Word)
+    (c : DataflowCostVec) (n : Nat) :
+    peFires (bpState reg0 q0 q1 q2 c) (n + 2) = false := by
+  unfold peFires
+  have hlt : ¬ (n + 2 < 2) := by omega
+  simp [bpState, hlt]
+
+private theorem bpState_step1 (inTok fullTok regInit : Word) :
+    stepMesh (bpState regInit [inTok] [fullTok] [] DataflowCostVec.zero) =
+      bpState regInit [inTok] [] [fullTok]
+        { ticks := 1, peOps := 1, macOps := 0, tokensMoved := 1, wireEnergy := 1, backpressureStalls := 1 } := by
+  unfold stepMesh
+  dsimp only
+  congr 1
+  · funext pid
+    match pid with
+    | 0 | 1 =>
+      simp [bpState, peFires, peInputsReady, peOutputReady, portHasToken,
+            FifoChannel.isEmpty, FifoChannel.canPush, evalPE]
+    | n + 2 =>
+      rw [bpState_peFires_ge2]; rfl
+  · funext cid
+    match cid with
+    | 0 | 1 =>
+      simp [bpState, peFires, peInputsReady, peOutputReady, portHasToken,
+            FifoChannel.isEmpty, FifoChannel.canPush, FifoChannel.syncUpdate]
+    | n + 2 =>
+      simp [bpState, peFires, peInputsReady, peOutputReady, portHasToken,
+            FifoChannel.isEmpty, FifoChannel.canPush, FifoChannel.syncUpdate, evalPE,
+            readPortHead, FifoChannel.peek]
+
+private theorem bpState_step2 (inTok fullTok regInit : Word) :
+    stepMesh (bpState regInit [inTok] [] [fullTok]
+      { ticks := 1, peOps := 1, macOps := 0, tokensMoved := 1, wireEnergy := 1, backpressureStalls := 1 }) =
+      bpState inTok [] [regInit] [fullTok]
+        { ticks := 2, peOps := 2, macOps := 0, tokensMoved := 2, wireEnergy := 2, backpressureStalls := 1 } := by
+  unfold stepMesh
+  dsimp only
+  congr 1
+  · funext pid
+    match pid with
+    | 0 | 1 =>
+      simp [bpState, peFires, peInputsReady, peOutputReady, portHasToken,
+            FifoChannel.isEmpty, FifoChannel.canPush, evalPE, readPortHead, FifoChannel.peek]
+    | n + 2 =>
+      rw [bpState_peFires_ge2]; rfl
+  · funext cid
+    match cid with
+    | 0 | 1 =>
+      simp [bpState, peFires, peInputsReady, peOutputReady, portHasToken,
+            FifoChannel.isEmpty, FifoChannel.canPush, FifoChannel.syncUpdate, evalPE]
+    | n + 2 =>
+      simp [bpState, peFires, peInputsReady, peOutputReady, portHasToken,
+            FifoChannel.isEmpty, FifoChannel.canPush, FifoChannel.syncUpdate]
+
+private theorem bpState_step3 (inTok fullTok regInit : Word) :
+    stepMesh (bpState inTok [] [regInit] [fullTok]
+      { ticks := 2, peOps := 2, macOps := 0, tokensMoved := 2, wireEnergy := 2, backpressureStalls := 1 }) =
+      bpState inTok [] [] [fullTok, regInit]
+        { ticks := 3, peOps := 3, macOps := 0, tokensMoved := 3, wireEnergy := 3, backpressureStalls := 1 } := by
+  unfold stepMesh
+  dsimp only
+  congr 1
+  · funext pid
+    match pid with
+    | 0 | 1 =>
+      simp [bpState, peFires, peInputsReady, peOutputReady, portHasToken,
+            FifoChannel.isEmpty, FifoChannel.canPush, evalPE]
+    | n + 2 =>
+      rw [bpState_peFires_ge2]; rfl
+  · funext cid
+    match cid with
+    | 0 | 1 =>
+      simp [bpState, peFires, peInputsReady, peOutputReady, portHasToken,
+            FifoChannel.isEmpty, FifoChannel.canPush, FifoChannel.syncUpdate]
+    | n + 2 =>
+      simp [bpState, peFires, peInputsReady, peOutputReady, portHasToken,
+            FifoChannel.isEmpty, FifoChannel.canPush, FifoChannel.syncUpdate, evalPE,
+            readPortHead, FifoChannel.peek]
+
+/-- **Dynamic Backpressure Stall & Recovery Execution Proof (`backpressure_stall_and_recovery_exec`):**
+    On `backpressureChainMesh inTok fullTok regInit`:
+    - Tick 1: PE 0 stalls on full `ch 1` (`peStalls = true`, `backpressureStalls = 1`,
+      `ch 0` keeps `[inTok]` unpopped, `(pes 0).reg` stays `regInit`), while PE 1 drains `fullTok` into `ch 2`.
+    - Tick 2: PE 0 unblocks and fires, latching `inTok` into `(pes 0).reg` and pushing `regInit` into `ch 1`.
+    - Tick 3: PE 1 forwards `regInit` into `ch 2 = [fullTok, regInit]` with zero token loss! -/
+theorem backpressure_stall_and_recovery_exec (inTok fullTok regInit : Word) :
+    let m0 := backpressureChainMesh inTok fullTok regInit
+    let m1 := stepMesh m0
+    let m2 := stepMeshN 2 m0
+    let m3 := stepMeshN 3 m0
+    peStalls m0 0 = true ∧
+    (m1.channels 0).queue = [inTok] ∧
+    (m1.pes 0).reg = regInit ∧
+    (m1.channels 1).queue = [] ∧
+    (m1.channels 2).queue = [fullTok] ∧
+    m1.cost.backpressureStalls = 1 ∧
+    (m2.channels 0).queue = [] ∧
+    (m2.pes 0).reg = inTok ∧
+    (m2.channels 1).queue = [regInit] ∧
+    (m3.channels 2).queue = [fullTok, regInit] ∧
+    m3.cost = { ticks := 3, peOps := 3, macOps := 0, tokensMoved := 3,
+                wireEnergy := 3, backpressureStalls := 1 } := by
+  dsimp only
+  have hm0 : backpressureChainMesh inTok fullTok regInit =
+      bpState regInit [inTok] [fullTok] [] DataflowCostVec.zero := rfl
+  have hm1 : stepMesh (backpressureChainMesh inTok fullTok regInit) =
+      bpState regInit [inTok] [] [fullTok]
+        { ticks := 1, peOps := 1, macOps := 0, tokensMoved := 1, wireEnergy := 1, backpressureStalls := 1 } := by
+    rw [hm0]; exact bpState_step1 inTok fullTok regInit
+  have hm2 : stepMeshN 2 (backpressureChainMesh inTok fullTok regInit) =
+      bpState inTok [] [regInit] [fullTok]
+        { ticks := 2, peOps := 2, macOps := 0, tokensMoved := 2, wireEnergy := 2, backpressureStalls := 1 } := by
+    unfold stepMeshN; rw [hm1]; unfold stepMeshN; rw [bpState_step2]; rfl
+  have hm3 : stepMeshN 3 (backpressureChainMesh inTok fullTok regInit) =
+      bpState inTok [] [] [fullTok, regInit]
+        { ticks := 3, peOps := 3, macOps := 0, tokensMoved := 3, wireEnergy := 3, backpressureStalls := 1 } := by
+    unfold stepMeshN; rw [hm1]; unfold stepMeshN; rw [bpState_step2]; unfold stepMeshN; rw [bpState_step3]; rfl
+  have hst0 : peStalls (backpressureChainMesh inTok fullTok regInit) 0 = true := by
+    simp [backpressureChainMesh, peStalls, peInputsReady, peOutputReady, portHasToken,
+          FifoChannel.isEmpty, FifoChannel.canPush]
+  rw [hm1, hm2, hm3]
+  exact ⟨hst0, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end Wrela.Isa.Dataflow
