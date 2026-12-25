@@ -1,0 +1,1089 @@
+/-
+  Wrela.Constitution.SpecBridge: Unified v3+v4 Constitutional Bridge connecting the
+  8 Core Primitives, parameterized v3/v4 memory & code frames, and Vocab.Physics
+  to RV64IM architectural execution (`Wrela.Isa.Rv64`) without modifying any v2
+  constitutional constants (`MAX_CODE_WORDS = 1020`, `MAX_ARRAY_LEN = 1024`).
+
+  Provides unified machine-level proof obligations and soundness theorems:
+    1. Parameterized v3+v4 frames (`MAX_V3_CODE_WORDS = 4096`, `MAX_V3_ARRAY_LEN = 4096`,
+       `ENTROPY_BASE`, `BYTES_OUT_BASE`) with proved alignment and region disjointness
+    2. `TotalCorrectStream` (RV64IM execution ↔ `ProductiveStream` + DBSP `len(delta)` bounds)
+    3. `TotalCorrectBiRel` (paired forward/inverse RV64IM binaries ↔ `BiRel` + `RoundTripSound`)
+    4. `TotalCorrectConstantTime` (`stepNWithObs` ↔ `ConstantTimeNI` / `DeclassifyingNI` + `TotalCorrect`)
+    5. `TotalCorrectRandomized` (entropy-tape RV64IM execution ↔ `ExpectedStepsBound` + `FinDist`)
+    6. `TotalCorrectSelfStab` (RV64IM machine recovery execution ↔ `SelfStabilizing K`)
+    7. `TotalCorrectPhysics` (fixed-point RV64IM binaries ↔ `Vocab.OpticsPBR`/`Acoustics`/`CelStyle`)
+    8. `v2_embed_into_v3_bridge` (lossless v2 `TotalCorrect` → `TotalCorrectV3` embedding)
+
+  Soundness discipline:
+    - ZERO `sorry`, ZERO custom axioms (strictly `{propext, Quot.sound, Classical.choice}`),
+      ZERO `native_decide` / `bv_decide`, ZERO floats.
+-/
+import Wrela.Semantics
+import Wrela.Constitution.Bridge
+import Wrela.Constitution.Lift
+import Wrela.Core.DataAndStreams
+import Wrela.Core.RelationsAndOwnership
+import Wrela.Core.HyperProbReflect
+import Wrela.Vocab.Physics
+
+namespace Wrela.Constitution.SpecBridge
+
+open Wrela.Isa.Rv64
+open Wrela.Semantics
+open Wrela.Constitution
+open Wrela.Constitution.Lift
+open Wrela.Core.DataAndStreams
+open Wrela.Core.RelationsAndOwnership
+open Wrela.Core.HyperProbReflect
+open Wrela.Vocab
+
+/-! ============================================================================
+    Section 1: Parameterized v3+v4 Memory & Code Frames (Preserving v2 Bounds)
+    ============================================================================ -/
+
+/-- Extended v3+v4 maximum RV64IM instruction word count (`16 KiB` code region),
+    strictly extending v2's preserved `MAX_CODE_WORDS = 1020`. -/
+def MAX_V3_CODE_WORDS : Nat := 4096
+
+/-- Extended v3+v4 maximum array / byte-buffer element count (`4096`),
+    strictly extending v2's preserved `MAX_ARRAY_LEN = 1024`. -/
+def MAX_V3_ARRAY_LEN : Nat := 4096
+
+/-- Maximum pre-populated 64-bit entropy-tape words per v3+ randomized invocation (`2 KiB`). -/
+def MAX_V3_ENTROPY_WORDS : Nat := 256
+
+/-- Maximum dynamic output payload length in bytes at `BYTES_OUT_BASE` (`4 KiB`). -/
+def MAX_V3_BYTES_OUT : Nat := 4096
+
+/-- Dedicated 8-byte-aligned RV64 RAM base for mapped `EntropyTape` words
+    (`[0x4000a000, 0x4000c000)`, disjoint from v2 `IN_BASE`, `OUT_BASE`, `EFFECT_BASE`,
+    lower scratch `[0x40008000, 0x4000a000)`, and stack below `INIT_SP = 0x4000fff0`). -/
+def ENTROPY_BASE : Word := 0x4000a000#64
+
+/-- Dedicated 8-byte-aligned RV64 RAM base for dynamic length-prefixed byte buffers
+    (`[0x4000c000, 0x4000e000)`: 8-byte `U64` length header at `BYTES_OUT_BASE`, followed by
+    up to `MAX_V3_BYTES_OUT = 4096` payload bytes at `BYTES_OUT_BASE + 8`). -/
+def BYTES_OUT_BASE : Word := 0x4000c000#64
+
+/-- Extended v3+v4 halt address strictly past `CODE_BASE + 4 * MAX_V3_CODE_WORDS` (`0x80004000`). -/
+def V3_HALT_ADDR : Word := 0x80004000#64
+
+/-- Parameterized v3+v4 execution frame extending `RelocatableFrame` with entropy-tape
+    and dynamic byte-output regions plus explicit per-frame code/array capacity bounds. -/
+structure V3Frame where
+  base         : RelocatableFrame
+  entropyBase  : Word
+  bytesOutBase : Word
+  maxCodeWords : Nat
+  maxArrayLen  : Nat
+  deriving DecidableEq, BEq, Repr
+
+/-- Standard v2-compatible v3+v4 execution frame: keeps `base := standardFrame` verbatim
+    (including `HALT_ADDR = 0x80001000`) while exposing `ENTROPY_BASE`, `BYTES_OUT_BASE`,
+    and extended capacity bounds `MAX_V3_CODE_WORDS` / `MAX_V3_ARRAY_LEN`. -/
+def standardV3Frame : V3Frame :=
+  { base         := standardFrame
+    entropyBase  := ENTROPY_BASE
+    bytesOutBase := BYTES_OUT_BASE
+    maxCodeWords := MAX_V3_CODE_WORDS
+    maxArrayLen  := MAX_V3_ARRAY_LEN }
+
+/-- Extended-code v3+v4 execution frame placing `haltAddr := V3_HALT_ADDR` (`0x80004000`)
+    so full 4096-word binaries execute without overlapping `HALT_ADDR`. -/
+def extendedV3Frame : V3Frame :=
+  { base         := { standardFrame with haltAddr := V3_HALT_ADDR }
+    entropyBase  := ENTROPY_BASE
+    bytesOutBase := BYTES_OUT_BASE
+    maxCodeWords := MAX_V3_CODE_WORDS
+    maxArrayLen  := MAX_V3_ARRAY_LEN }
+
+/-- Constitutional backward-compatibility invariant: v2 bounds `MAX_CODE_WORDS = 1020` and
+    `MAX_ARRAY_LEN = 1024` are untouched and strictly bounded by v3+v4 capacities. -/
+theorem v2_constants_preserved :
+    MAX_CODE_WORDS = 1020 ∧
+    MAX_ARRAY_LEN = 1024 ∧
+    MAX_CODE_WORDS ≤ MAX_V3_CODE_WORDS ∧
+    MAX_ARRAY_LEN ≤ MAX_V3_ARRAY_LEN := by
+  unfold MAX_CODE_WORDS MAX_ARRAY_LEN MAX_V3_CODE_WORDS MAX_V3_ARRAY_LEN
+  omega
+
+/-- Every mapped entropy-tape slot `ENTROPY_BASE + 8 * k` (`k < MAX_V3_ENTROPY_WORDS`) is a
+    valid 8-byte-aligned RV64 RAM address. -/
+theorem entropyBase_valid_dword (k : Nat) (hk : k < MAX_V3_ENTROPY_WORDS) :
+    isValidAlignedAddr (ENTROPY_BASE + BitVec.ofNat 64 (8 * k)) 8 = true := by
+  rw [isValidAlignedAddr_eq_true]
+  unfold MAX_V3_ENTROPY_WORDS at hk
+  simp only [ENTROPY_BASE, RAM_BASE, RAM_END, BitVec.toNat_add, BitVec.toNat_ofNat]
+  omega
+
+/-- The dynamic byte-output length header word at `BYTES_OUT_BASE` is a valid 8-byte-aligned RAM address. -/
+theorem bytesOutBase_header_valid_dword :
+    isValidAlignedAddr BYTES_OUT_BASE 8 = true := by
+  rw [isValidAlignedAddr_eq_true]
+  simp only [BYTES_OUT_BASE, RAM_BASE, RAM_END]
+  decide
+
+/-- Every dynamic byte-output payload address `BYTES_OUT_BASE + 8 + k` (`k < MAX_V3_BYTES_OUT`)
+    is a valid 1-byte-aligned RV64 RAM address. -/
+theorem bytesOutBase_valid_byte (k : Nat) (hk : k < MAX_V3_BYTES_OUT) :
+    isValidAlignedAddr (BYTES_OUT_BASE + 8#64 + BitVec.ofNat 64 k) 1 = true := by
+  rw [isValidAlignedAddr_eq_true]
+  unfold MAX_V3_BYTES_OUT at hk
+  simp only [BYTES_OUT_BASE, RAM_BASE, RAM_END, BitVec.toNat_add, BitVec.toNat_ofNat]
+  omega
+
+/-- `V3_HALT_ADDR` satisfies RV64I 4-byte instruction alignment (`IALIGN = 32`). -/
+theorem v3HaltAddr_aligned : isAlignedPC V3_HALT_ADDR = true := by
+  decide
+
+private theorem memDisjoint_of_range_lt {b1 b2 : Word} {l1 l2 : Nat}
+    (h : b1.toNat + l1 ≤ b2.toNat) :
+    MemDisjoint (inAddrRange b1 l1) (inAddrRange b2 l2) := by
+  intro a ha
+  unfold inAddrRange at ha ⊢
+  simp only [decide_eq_true_eq, decide_eq_false_iff_not] at ha ⊢
+  omega
+
+/-- Pairwise memory-region disjointness of v3+ `ENTROPY_BASE` (`8 KiB`) and `BYTES_OUT_BASE`
+    (`8 KiB`) from each other and from all v2 ABI regions (`IN_BASE`, `OUT_BASE`, `EFFECT_BASE`). -/
+theorem v3_regions_disjoint :
+    MemDisjoint (inAddrRange IN_BASE (8 * MAX_ARRAY_LEN)) (inAddrRange ENTROPY_BASE 8192) ∧
+    MemDisjoint (inAddrRange OUT_BASE (8 * MAX_ARRAY_LEN)) (inAddrRange ENTROPY_BASE 8192) ∧
+    MemDisjoint (inAddrRange EFFECT_BASE (32 * MAX_EFFECTS)) (inAddrRange ENTROPY_BASE 8192) ∧
+    MemDisjoint (inAddrRange IN_BASE (8 * MAX_ARRAY_LEN)) (inAddrRange BYTES_OUT_BASE 8192) ∧
+    MemDisjoint (inAddrRange OUT_BASE (8 * MAX_ARRAY_LEN)) (inAddrRange BYTES_OUT_BASE 8192) ∧
+    MemDisjoint (inAddrRange EFFECT_BASE (32 * MAX_EFFECTS)) (inAddrRange BYTES_OUT_BASE 8192) ∧
+    MemDisjoint (inAddrRange ENTROPY_BASE 8192) (inAddrRange BYTES_OUT_BASE 8192) := by
+  refine ⟨memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide)⟩
+
+/-- Read a dynamic length-prefixed byte buffer from `bytesOutBase`:
+    header `U64` at `bytesOutBase` gives byte count (capped at `MAX_V3_BYTES_OUT`),
+    followed by contiguous payload bytes at `bytesOutBase + 8`. -/
+def readBytesOutAt (bytesOutBase : Word) (m : Word → BitVec 8) : Bytes :=
+  let rawLen := (readDword m bytesOutBase).toNat
+  let byteLen := min rawLen MAX_V3_BYTES_OUT
+  (List.range byteLen).map (fun k =>
+    UInt8.ofBitVec (m (bytesOutBase + 8#64 + BitVec.ofNat 64 k)))
+
+@[simp]
+theorem readBytesOutAt_length_le (bytesOutBase : Word) (m : Word → BitVec 8) :
+    (readBytesOutAt bytesOutBase m).length ≤ MAX_V3_BYTES_OUT := by
+  unfold readBytesOutAt
+  simp only [List.length_map, List.length_range]
+  exact Nat.min_le_right _ _
+
+/-- Overlay `count` contiguous 64-bit words `[tape 0, ..., tape (count - 1)]` from an
+    `EntropyTape` into `[entropyBase, entropyBase + 8 * count)` while leaving every byte
+    outside untouched. -/
+def writeEntropyWords (entropyBase : Word) (tape : EntropyTape) (count : Nat)
+    (m : Word → BitVec 8) : Word → BitVec 8 :=
+  fun addr =>
+    if inAddrRange entropyBase (8 * count) addr then
+      initMemWords entropyBase ((List.range count).map tape) addr
+    else
+      m addr
+
+/-- Writing entropy-tape words leaves every byte outside `[entropyBase, entropyBase + 8 * count)`
+    strictly untouched. -/
+theorem writeEntropyWords_preserves_outside (entropyBase : Word) (tape : EntropyTape)
+    (count : Nat) (m : Word → BitVec 8) :
+    FramePreserves (inAddrRange entropyBase (8 * count)) m
+      (writeEntropyWords entropyBase tape count m) := by
+  intro a ha
+  unfold writeEntropyWords
+  simp [ha]
+
+/-- Reading back word `k < count` from `writeEntropyWords` at `entropyBase + 8 * k`
+    recovers `tape k` bit-for-bit. -/
+theorem readDword_writeEntropyWords_same (entropyBase : Word) (tape : EntropyTape)
+    (count k : Nat) (m : Word → BitVec 8)
+    (hk : k < count) (hbound : entropyBase.toNat + 8 * count ≤ 2 ^ 64) :
+    readDword (writeEntropyWords entropyBase tape count m)
+      (entropyBase + BitVec.ofNat 64 (8 * k)) = tape k := by
+  have hbyte : ∀ j : Nat, j < 8 →
+      writeEntropyWords entropyBase tape count m
+        (entropyBase + BitVec.ofNat 64 (8 * k) + BitVec.ofNat 64 j) =
+      initMemWords entropyBase ((List.range count).map tape)
+        (entropyBase + BitVec.ofNat 64 (8 * k) + BitVec.ofNat 64 j) := by
+    intro j hj
+    unfold writeEntropyWords
+    have hin : inAddrRange entropyBase (8 * count)
+        (entropyBase + BitVec.ofNat 64 (8 * k) + BitVec.ofNat 64 j) = true := by
+      unfold inAddrRange
+      simp only [decide_eq_true_eq, BitVec.toNat_add, BitVec.toNat_ofNat]
+      omega
+    simp [hin]
+  have h0 : writeEntropyWords entropyBase tape count m (entropyBase + BitVec.ofNat 64 (8 * k)) =
+      initMemWords entropyBase ((List.range count).map tape) (entropyBase + BitVec.ofNat 64 (8 * k)) := by
+    have hb := hbyte 0 (by decide)
+    simpa using hb
+  have h1 := hbyte 1 (by decide)
+  have h2 := hbyte 2 (by decide)
+  have h3 := hbyte 3 (by decide)
+  have h4 := hbyte 4 (by decide)
+  have h5 := hbyte 5 (by decide)
+  have h6 := hbyte 6 (by decide)
+  have h7 := hbyte 7 (by decide)
+  have hrd : readDword (writeEntropyWords entropyBase tape count m)
+      (entropyBase + BitVec.ofNat 64 (8 * k)) =
+      readDword (initMemWords entropyBase ((List.range count).map tape))
+        (entropyBase + BitVec.ofNat 64 (8 * k)) := by
+    unfold readDword
+    rw [h0, h1, h2, h3, h4, h5, h6, h7]
+  rw [hrd]
+  have hlen : ((List.range count).map tape).length = count := by simp
+  have hrdInit := readDword_initMemWords entropyBase ((List.range count).map tape) k
+    (by rw [hlen]; exact hk) (by rw [hlen]; omega)
+  rw [hrdInit]
+  simp
+
+/-! ============================================================================
+    Section 2: `TotalCorrectStream` (Core #1: Productive Streams + DBSP Bounds)
+    ============================================================================ -/
+
+/-- Architectural ABI adapter connecting an abstract stream `(S, I, O)` to flat-memory
+    RV64IM state/chunk words and a change-proportional `deltaLen` metric. -/
+structure StreamAbiAdapter (S I O : Type) where
+  encodeState : S → List Word
+  encodeChunk : I → List Word
+  decodeState : MachineState → S
+  decodeOut   : MachineState → O
+  deltaLen    : I → Nat
+
+/-- Initial RV64IM machine state for executing one stream chunk inside `frame`.
+    Register ABI:
+    - `x1 = frame.base.haltAddr`, `x2 = frame.base.spInit`
+    - `x10 = frame.base.inBase` (holds `stWords ++ chunkWords`)
+    - `x11 = stWords.length`, `x12 = chunkWords.length`
+    - `x16 = frame.base.outBase`, `x17 = frame.bytesOutBase`. -/
+def initStreamChunkState (frame : V3Frame) (words : List InstWord)
+    (stWords chunkWords : List Word) : MachineState :=
+  { regs := fun r => match r with
+      | .x1  => frame.base.haltAddr
+      | .x2  => frame.base.spInit
+      | .x10 => frame.base.inBase
+      | .x11 => BitVec.ofNat 64 stWords.length
+      | .x12 => BitVec.ofNat 64 chunkWords.length
+      | .x16 => frame.base.outBase
+      | .x17 => frame.bytesOutBase
+      | _    => 0#64
+    mem  := initMemWords frame.base.inBase (stWords ++ chunkWords)
+    code := loadWords frame.base.codeBase words
+    pc   := frame.base.codeBase
+    cost := CostVec.zero }
+
+/-- Unified constitutional obligation linking RV64IM `stepN` execution to a coinductive
+    `ProductiveStream` specification with change-proportional DBSP (`len(delta)`) bounds. -/
+def TotalCorrectStream {S I O : Type}
+    (frame : V3Frame)
+    (spec : StreamSpec S I O)
+    (abi : StreamAbiAdapter S I O)
+    (words : List InstWord)
+    (bound : CostBound)
+    (dbspSlope dbspOverhead : Nat) : Prop :=
+  bound.valid ∧
+  words.length ≤ frame.maxCodeWords ∧
+  ProductiveStream spec ∧
+  (∀ dLen : Nat, bound.totalSteps dLen ≤ dbspSlope * dLen + dbspOverhead) ∧
+  ∀ (st : S) (inp : I),
+    ∃ (steps : Nat) (s' : MachineState) (st' : S) (out : O) (specTicks : Nat),
+      stepN steps (initStreamChunkState frame words (abi.encodeState st) (abi.encodeChunk inp)) =
+        some s' ∧
+      s'.pc = frame.base.haltAddr ∧
+      s'.cost.le (bound.eval (abi.deltaLen inp)) ∧
+      specTicks ≤ spec.chunkBound ∧
+      runChunkFuel spec st inp spec.chunkBound = some (st', out, specTicks) ∧
+      abi.decodeState s' = st' ∧
+      abi.decodeOut s' = out
+
+/-- Every RV64IM binary satisfying `TotalCorrectStream` enforces the change-proportional
+    DBSP step budget `DBSPCostBound (fun d => bound.totalSteps d.length) dbspSlope dbspOverhead`
+    AND executes every individual chunk in `≤ dbspSlope * abi.deltaLen inp + dbspOverhead`
+    actual RV64IM steps. -/
+theorem totalCorrectStream_implies_dbsp_bound {S I O : Type}
+    {frame : V3Frame} {spec : StreamSpec S I O} {abi : StreamAbiAdapter S I O}
+    {words : List InstWord} {bound : CostBound} {dbspSlope dbspOverhead : Nat}
+    (htc : TotalCorrectStream frame spec abi words bound dbspSlope dbspOverhead) :
+    DBSPCostBound (fun d : Delta => bound.totalSteps d.length) dbspSlope dbspOverhead ∧
+    ∀ (st : S) (inp : I),
+      ∃ (steps : Nat) (s' : MachineState) (st' : S) (out : O) (specTicks : Nat),
+        stepN steps (initStreamChunkState frame words (abi.encodeState st) (abi.encodeChunk inp)) =
+          some s' ∧
+        s'.pc = frame.base.haltAddr ∧
+        steps ≤ dbspSlope * abi.deltaLen inp + dbspOverhead ∧
+        specTicks ≤ spec.chunkBound ∧
+        runChunkFuel spec st inp spec.chunkBound = some (st', out, specTicks) ∧
+        abi.decodeState s' = st' ∧
+        abi.decodeOut s' = out := by
+  obtain ⟨_, _, _, hdbsp, hchunk⟩ := htc
+  refine ⟨fun d => hdbsp d.length, fun st inp => ?_⟩
+  obtain ⟨steps, s', st', out, ticks, hrun, hhalt, hcost, hticks, hspec, hdst, hdout⟩ :=
+    hchunk st inp
+  have hstepsLe : steps ≤ bound.totalSteps (abi.deltaLen inp) :=
+    totalCorrect_implies_steps_le rfl hrun hcost
+  exact ⟨steps, s', st', out, ticks, hrun, hhalt,
+    Nat.le_trans hstepsLe (hdbsp (abi.deltaLen inp)), hticks, hspec, hdst, hdout⟩
+
+/-- Infinite-horizon progress theorem for `TotalCorrectStream`:
+    running a verified RV64IM stream binary chunk-by-chunk over ANY infinite input stream
+    `inputs : Nat → I` halts cleanly on EVERY chunk `k : Nat`, matches `runStreamAt spec inputs k`
+    bit-for-bit, and stays strictly within `dbspSlope * deltaLen (inputs k) + dbspOverhead` steps! -/
+theorem totalCorrectStream_progress {S I O : Type}
+    {frame : V3Frame} {spec : StreamSpec S I O} {abi : StreamAbiAdapter S I O}
+    {words : List InstWord} {bound : CostBound} {dbspSlope dbspOverhead : Nat}
+    (htc : TotalCorrectStream frame spec abi words bound dbspSlope dbspOverhead)
+    (inputs : Nat → I) :
+    ∀ k : Nat,
+      ∃ (stPrev stNext : S) (out : O) (specTicks rvSteps : Nat) (s' : MachineState),
+        runStreamAt spec inputs k = some (stNext, out, specTicks) ∧
+        specTicks ≤ spec.chunkBound ∧
+        stepN rvSteps
+          (initStreamChunkState frame words (abi.encodeState stPrev) (abi.encodeChunk (inputs k))) =
+          some s' ∧
+        s'.pc = frame.base.haltAddr ∧
+        rvSteps ≤ dbspSlope * abi.deltaLen (inputs k) + dbspOverhead ∧
+        abi.decodeState s' = stNext ∧
+        abi.decodeOut s' = out := by
+  have ⟨_, hchunk⟩ := totalCorrectStream_implies_dbsp_bound htc
+  intro k
+  induction k with
+  | zero =>
+    obtain ⟨steps, s', st', out, ticks, hrun, hhalt, hle, hticks, hspec, hdst, hdout⟩ :=
+      hchunk spec.initState (inputs 0)
+    exact ⟨spec.initState, st', out, ticks, steps, s', hspec, hticks, hrun, hhalt, hle, hdst, hdout⟩
+  | succ k ih =>
+    obtain ⟨_, stPrev, _, _, _, _, hprev, _, _, _, _, _, _⟩ := ih
+    obtain ⟨steps, s', stNext, out, ticks, hrun, hhalt, hle, hticks, hspec, hdst, hdout⟩ :=
+      hchunk stPrev (inputs (k + 1))
+    refine ⟨stPrev, stNext, out, ticks, steps, s', ?_, hticks, hrun, hhalt, hle, hdst, hdout⟩
+    unfold runStreamAt
+    rw [hprev]
+    exact hspec
+
+/-- Soundness rejection theorem: NO RV64IM binary can ever satisfy `TotalCorrectStream`
+    for a divergent/stuttering stream (`stutteringStream`). -/
+theorem totalCorrectStream_rejects_stuttering
+    (frame : V3Frame) (chunkBound : Nat) (abi : StreamAbiAdapter Nat Nat Nat)
+    (words : List InstWord) (bound : CostBound) (slope overhead : Nat) :
+    ¬ TotalCorrectStream frame (stutteringStream chunkBound) abi words bound slope overhead := by
+  intro htc
+  exact non_productive_stream_rejected chunkBound htc.2.2.1
+
+/-! ============================================================================
+    Section 3: `TotalCorrectBiRel` (Core #2: Bidirectional RV64IM Binaries)
+    ============================================================================ -/
+
+/-- Architectural ABI adapter pairing bidirectional types `(A, B)` with RV64IM `PureInput`
+    encodings and halted-state decoders. -/
+structure BiRelAbi (A B : Type) where
+  encodeA : A → PureInput
+  encodeB : B → PureInput
+  decodeA : MachineState → Option A
+  decodeB : MachineState → Option B
+
+/-- Symmetric flip of a `BiRelAbi`. -/
+def BiRelAbi.symm {A B : Type} (abi : BiRelAbi A B) : BiRelAbi B A :=
+  { encodeA := abi.encodeB
+    encodeB := abi.encodeA
+    decodeA := abi.decodeB
+    decodeB := abi.decodeA }
+
+/-- Unified constitutional obligation linking a paired forward/inverse RV64IM binary pair
+    `(fwdWords, invWords)` with bounds `(fwdBound, invBound)` to a `BiRel A B` satisfying
+    `RoundTripSound br`. -/
+def TotalCorrectBiRel {A B : Type}
+    (frame : V3Frame)
+    (br : BiRel A B)
+    (abi : BiRelAbi A B)
+    (fwdWords invWords : List InstWord)
+    (fwdBound invBound : CostBound) : Prop :=
+  fwdBound.valid ∧
+  invBound.valid ∧
+  fwdWords.length ≤ frame.maxCodeWords ∧
+  invWords.length ≤ frame.maxCodeWords ∧
+  RoundTripSound br ∧
+  (∀ (a : A),
+    ∃ (steps : Nat) (s' : MachineState),
+      stepN steps (initPureStateAtFrame frame.base fwdWords (abi.encodeA a)) = some s' ∧
+      s'.pc = frame.base.haltAddr ∧
+      s'.cost.le (fwdBound.eval (pureInputSize (abi.encodeA a).arrays)) ∧
+      abi.decodeB s' = br.fwd a) ∧
+  (∀ (b : B),
+    ∃ (steps : Nat) (s' : MachineState),
+      stepN steps (initPureStateAtFrame frame.base invWords (abi.encodeB b)) = some s' ∧
+      s'.pc = frame.base.haltAddr ∧
+      s'.cost.le (invBound.eval (pureInputSize (abi.encodeB b).arrays)) ∧
+      abi.decodeA s' = br.inv b)
+
+/-- Symmetry of `TotalCorrectBiRel`: swapping `(fwdWords, invWords)` and `(fwdBound, invBound)`
+    certifies the flipped bidirectional relation `br.symm`. -/
+theorem totalCorrectBiRel_symm {A B : Type}
+    {frame : V3Frame} {br : BiRel A B} {abi : BiRelAbi A B}
+    {fwdWords invWords : List InstWord} {fwdBound invBound : CostBound}
+    (htc : TotalCorrectBiRel frame br abi fwdWords invWords fwdBound invBound) :
+    TotalCorrectBiRel frame br.symm abi.symm invWords fwdWords invBound fwdBound := by
+  obtain ⟨hfv, hiv, hflen, hilen, hrt, hfwd, hinv⟩ := htc
+  exact ⟨hiv, hfv, hilen, hflen, BiRel.roundTrip_symm hrt, hinv, hfwd⟩
+
+/-- Machine-level round-trip soundness theorem for `TotalCorrectBiRel`:
+    for ANY related pair `br.rel a b`, executing `fwdWords` on `a` halts with `some b`
+    within `fwdBound` steps, AND executing `invWords` on `b` recovers `some a` within
+    `invBound` steps! -/
+theorem totalCorrectBiRel_roundTrip_exec {A B : Type}
+    {frame : V3Frame} {br : BiRel A B} {abi : BiRelAbi A B}
+    {fwdWords invWords : List InstWord} {fwdBound invBound : CostBound}
+    (htc : TotalCorrectBiRel frame br abi fwdWords invWords fwdBound invBound)
+    {a : A} {b : B} (hrel : br.rel a b) :
+    (∃ stepsF sF,
+      stepN stepsF (initPureStateAtFrame frame.base fwdWords (abi.encodeA a)) = some sF ∧
+      sF.pc = frame.base.haltAddr ∧
+      stepsF ≤ fwdBound.totalSteps (pureInputSize (abi.encodeA a).arrays) ∧
+      abi.decodeB sF = some b) ∧
+    (∃ stepsI sI,
+      stepN stepsI (initPureStateAtFrame frame.base invWords (abi.encodeB b)) = some sI ∧
+      sI.pc = frame.base.haltAddr ∧
+      stepsI ≤ invBound.totalSteps (pureInputSize (abi.encodeB b).arrays) ∧
+      abi.decodeA sI = some a) := by
+  obtain ⟨_, _, _, _, hrt, hfwd, hinv⟩ := htc
+  have ⟨hbrFwd, hbrInv⟩ := (hrt a b).mp hrel
+  obtain ⟨stepsF, sF, hrunF, hhaltF, hcostF, hdecF⟩ := hfwd a
+  obtain ⟨stepsI, sI, hrunI, hhaltI, hcostI, hdecI⟩ := hinv b
+  refine ⟨⟨stepsF, sF, hrunF, hhaltF, totalCorrect_implies_steps_le rfl hrunF hcostF,
+            hdecF.trans hbrFwd⟩,
+          ⟨stepsI, sI, hrunI, hhaltI, totalCorrect_implies_steps_le rfl hrunI hcostI,
+            hdecI.trans hbrInv⟩⟩
+
+/-! ============================================================================
+    Section 4: `TotalCorrectConstantTime` (Core #3 + Core #6: `stepNWithObs`)
+    ============================================================================ -/
+
+/-- Unified constitutional obligation coupling functional `TotalCorrect` with 2-run
+    trace-emitting `DeclassifyingNI` over `stepNWithObs` (`Rv64RunOutcome`).
+    Specializes to strict `ConstantTimeNI` when `declassifyFn := fun _ => ()`. -/
+def TotalCorrectConstantTime {In PubOut Decl : Type}
+    (spec : WrelaSpec)
+    (words : List InstWord)
+    (bound : CostBound)
+    (initSt : In → MachineState)
+    (publicEq : In → In → Prop)
+    (declassifyFn : In → Decl)
+    (extractPub : MachineState → PubOut) : Prop :=
+  TotalCorrect spec words bound ∧
+  (∀ inp, (initSt inp).code = loadWords CODE_BASE words) ∧
+  DeclassifyingNI publicEq declassifyFn (Rv64RunOutcome initSt HALT_ADDR extractPub)
+
+/-- Strict constant-time equivalence: with unit declassification `fun _ => ()`,
+    `TotalCorrectConstantTime` is strictly equivalent to `TotalCorrect` + `ConstantTimeNI`. -/
+theorem totalCorrectConstantTime_strict_iff {In PubOut : Type}
+    (spec : WrelaSpec) (words : List InstWord) (bound : CostBound)
+    (initSt : In → MachineState) (publicEq : In → In → Prop)
+    (extractPub : MachineState → PubOut) :
+    TotalCorrectConstantTime spec words bound initSt publicEq (fun _ => ()) extractPub ↔
+      (TotalCorrect spec words bound ∧
+       (∀ inp, (initSt inp).code = loadWords CODE_BASE words) ∧
+       ConstantTimeNI publicEq (Rv64RunOutcome initSt HALT_ADDR extractPub)) := by
+  unfold TotalCorrectConstantTime
+  rw [← constantTimeNI_iff_declassifyingNI_unit]
+
+/-- Multi-step constant-time trace & cost equality theorem:
+    under `TotalCorrectConstantTime`, any two halted `stepNWithObs` runs agreeing on
+    `publicEq` and `declassifyFn` produce identical public outputs, identical `ObsEvent`
+    side-channel traces, identical step counts (`steps1 = steps2`), identical `CostVec`s,
+    AND matching underlying `Rv64.stepN` states. -/
+theorem totalCorrectConstantTime_trace_and_stepN {In PubOut Decl : Type}
+    {spec : WrelaSpec} {words : List InstWord} {bound : CostBound}
+    {initSt : In → MachineState} {publicEq : In → In → Prop}
+    {declassifyFn : In → Decl} {extractPub : MachineState → PubOut}
+    (htc : TotalCorrectConstantTime spec words bound initSt publicEq declassifyFn extractPub)
+    {in1 in2 : In} {steps1 steps2 : Nat} {s1' s2' : MachineState} {tr1 tr2 : List ObsEvent}
+    (hpub : publicEq in1 in2)
+    (hdecl : declassifyFn in1 = declassifyFn in2)
+    (hrun1 : stepNWithObs steps1 (initSt in1) = some (s1', tr1))
+    (hrun2 : stepNWithObs steps2 (initSt in2) = some (s2', tr2))
+    (hhalt1 : s1'.pc = HALT_ADDR)
+    (hhalt2 : s2'.pc = HALT_ADDR) :
+    extractPub s1' = extractPub s2' ∧
+    tr1 = tr2 ∧
+    steps1 = steps2 ∧
+    s1'.cost = s2'.cost ∧
+    stepN steps1 (initSt in1) = some s1' ∧
+    stepN steps2 (initSt in2) = some s2' := by
+  have hni := htc.2.2 in1 in2
+    { pubOut := extractPub s1', trace := tr1, cost := s1'.cost }
+    { pubOut := extractPub s2', trace := tr2, cost := s2'.cost }
+    hpub hdecl
+    ⟨steps1, s1', hrun1, hhalt1, rfl, rfl⟩
+    ⟨steps2, s2', hrun2, hhalt2, rfl, rfl⟩
+  dsimp only at hni
+  have hlen1 : tr1.length = steps1 := stepNWithObs_length hrun1
+  have hlen2 : tr2.length = steps2 := stepNWithObs_length hrun2
+  have hstepsEq : steps1 = steps2 := by
+    rw [← hlen1, ← hlen2, hni.2.1]
+  have hs1 : stepN steps1 (initSt in1) = some s1' := by
+    have h := stepNWithObs_fst_eq_stepN steps1 (initSt in1)
+    rw [hrun1] at h
+    exact h.symm
+  have hs2 : stepN steps2 (initSt in2) = some s2' := by
+    have h := stepNWithObs_fst_eq_stepN steps2 (initSt in2)
+    rw [hrun2] at h
+    exact h.symm
+  exact ⟨hni.1, hni.2.1, hstepsEq, hni.2.2, hs1, hs2⟩
+
+/-- Concrete 2-scalar pure spec: receives `(pub, sec)` in `(x11, x12)` and ensures `out[0] == pub`. -/
+def pubPassthroughSpec : PureSpecDef where
+  arrayBounds := []
+  scalarCount := 2
+  outWords    := 1
+  outIsArray  := false
+  requires    := []
+  ensures     := [.cmp .eq (.outWord 0) (.scalar 0)]
+  tie         := .any
+  budget      := { linNum := 0, linDen := 1, constVal := 4 }
+
+/-- Exact 2-instruction `CostBound` (`1 ALU + 1 Branch`) for `ctConstTimeProg`. -/
+def ctConstTimeBound : CostBound where
+  alu    := { constVal := 1 }
+  mem    := { constVal := 0 }
+  branch := { constVal := 1 }
+  mulDiv := { constVal := 0 }
+
+/-- Proved concrete RV64IM witness of `TotalCorrectConstantTime`:
+    `ctConstTimeProg` (`ADDI x10, x11, 0; JALR x0, x1, 0`) simultaneously satisfies
+    functional `TotalCorrect (.pure pubPassthroughSpec)` AND strict `ConstantTimeNI`
+    via `stepNWithObs`! -/
+theorem ctConstTimeProg_totalCorrectConstantTime :
+    TotalCorrectConstantTime
+      (.pure pubPassthroughSpec)
+      ctConstTimeProg
+      ctConstTimeBound
+      (initPubSecState ctConstTimeProg)
+      (fun (a b : U64 × U64) => a.1 = b.1)
+      (fun _ => ())
+      (fun s => s.getReg .x10) := by
+  rw [totalCorrectConstantTime_strict_iff]
+  refine ⟨?_, fun _ => rfl, ctConstTimeProg_constantTimeNI⟩
+  refine ⟨by decide, by decide, ?_⟩
+  intro inp hdom
+  obtain ⟨_, _, _, _, hArrLen, hScLen, _, _, _⟩ := hdom
+  have hcode0 : (initPureState ctConstTimeProg inp).code CODE_BASE =
+      some (encode (.ADDI .x10 .x11 0#12)) := by
+    simpa [initPureState, initPureStateAtFrame, standardFrame, ctConstTimeProg] using
+      loadWords_at CODE_BASE ctConstTimeProg 0 (by decide)
+  have hcode1 : (initPureState ctConstTimeProg inp).code (CODE_BASE + 4#64) =
+      some (encode (.JALR .x0 .x1 0#12)) := by
+    simpa [initPureState, initPureStateAtFrame, standardFrame, ctConstTimeProg] using
+      loadWords_at CODE_BASE ctConstTimeProg 1 (by decide)
+  have hArrNil : inp.arrays = [] := List.eq_nil_of_length_eq_zero hArrLen
+  have hmeta0 : (pureMetaArgs inp).getD 0 0#64 = inp.scalars.getD 0 0#64 := by
+    simp [pureMetaArgs, hArrNil]
+  have hs0x11 : (initPureState ctConstTimeProg inp).getReg .x11 = inp.scalars.getD 0 0#64 := by
+    simpa [initPureState, initPureStateAtFrame, standardFrame, initPureRegsAt, MachineState.getReg]
+      using hmeta0
+  have hstep0 : step (initPureState ctConstTimeProg inp) =
+      some (((initPureState ctConstTimeProg inp).setReg .x10
+              ((inp.scalars.getD 0 0#64) + 0#64)
+              |>.setPC (CODE_BASE + 4#64)).addCost { alu := 1 }) := by
+    have hs := step_ADDI (initPureState ctConstTimeProg inp) .x10 .x11 0#12 hcode0
+    have hse0 : BitVec.signExtend 64 0#12 = 0#64 := by decide
+    have hpc0 : (initPureState ctConstTimeProg inp).pc = CODE_BASE := rfl
+    rw [hs0x11, hse0, hpc0] at hs
+    exact hs
+  let s1 := (((initPureState ctConstTimeProg inp).setReg .x10
+              ((inp.scalars.getD 0 0#64) + 0#64)
+              |>.setPC (CODE_BASE + 4#64)).addCost { alu := 1 })
+  have hs1code : s1.code s1.pc = some (encode (.JALR .x0 .x1 0#12)) := by
+    simpa [s1] using hcode1
+  have hs1x1 : s1.getReg .x1 = HALT_ADDR := by
+    simp [s1, initPureState, initPureStateAtFrame, standardFrame, initPureRegsAt,
+          MachineState.getReg, MachineState.setReg]
+  have halign : isAlignedPC ((s1.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64) = true := by
+    rw [hs1x1]; decide
+  have hstep1 := step_JALR s1 .x0 .x1 0#12 hs1code halign
+  let s2 := (((s1.setReg .x0 (s1.pc + 4#64)).setPC
+              ((s1.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 })
+  refine ⟨2, s2, ?_, ?_, ?_, ?_⟩
+  · change stepN 2 (initPureState ctConstTimeProg inp) = some s2
+    rw [stepN_cons _ _ _ hstep0, stepN_cons _ _ _ hstep1, stepN_zero]
+  · simp only [s2, MachineState.pc_addCost, MachineState.pc_setPC, hs1x1]
+    decide
+  · show s2.cost.le (ctConstTimeBound.eval (pureInputSize inp.arrays))
+    have hc : s2.cost = { alu := 1, mem := 0, branch := 1, mulDiv := 0 } := rfl
+    rw [hc]
+    simp [CostVec.le, ctConstTimeBound, CostBound.eval, AxisBound.eval, ceilDiv]
+  · have hx10 : s2.getReg .x10 = inp.scalars.getD 0 0#64 := by
+      simp [s2, s1, MachineState.getReg, MachineState.setReg]
+    simp only [pubPassthroughSpec, Bool.false_eq_true, ↓reduceIte, denotePureValid,
+               denotePureEnsures, List.length_singleton, true_and, List.mem_singleton]
+    intro p hp
+    subst hp
+    simp [evalPred, evalCmp, evalExpr, EvalEnv.ofPure, hx10]
+
+/-- Adversarial constant-time rejection: `leakyBranchProg` CANNOT satisfy
+    `TotalCorrectConstantTime` for any spec or cost bound. -/
+theorem leakyBranchProg_fails_totalCorrectConstantTime
+    (spec : WrelaSpec) (bound : CostBound) :
+    ¬ TotalCorrectConstantTime spec leakyBranchProg bound
+        (initPubSecState leakyBranchProg)
+        (fun (a b : U64 × U64) => a.1 = b.1)
+        (fun _ => ())
+        (fun s => s.getReg .x10) := by
+  intro htc
+  have hstrict := (totalCorrectConstantTime_strict_iff spec leakyBranchProg bound
+    (initPubSecState leakyBranchProg) (fun (a b : U64 × U64) => a.1 = b.1)
+    (fun s => s.getReg .x10)).mp htc
+  exact leakyBranchProg_not_constantTimeNI hstrict.2.2
+
+/-! ============================================================================
+    Section 5: `TotalCorrectRandomized` (Core #7: Entropy-Tape RV64IM Execution)
+    ============================================================================ -/
+
+/-- Initial RV64IM machine state for a randomized pure specification executing inside `frame`
+    with `entropyWords` words from `tape` mapped at `frame.entropyBase` (`x17 = entropyBase`,
+    `x18 = entropyWords`), preserving v2 pure input arguments `x10..x16` verbatim. -/
+def initRandomizedState (frame : V3Frame) (words : List InstWord) (inp : PureInput)
+    (tape : EntropyTape) (entropyWords : Nat) : MachineState :=
+  let baseSt := initPureStateAtFrame frame.base words inp
+  { baseSt with
+    regs := fun r => match r with
+      | .x17 => frame.entropyBase
+      | .x18 => BitVec.ofNat 64 entropyWords
+      | _    => baseSt.regs r
+    mem  := writeEntropyWords frame.entropyBase tape entropyWords baseSt.mem }
+
+@[simp]
+theorem initRandomizedState_cost (frame : V3Frame) (words : List InstWord) (inp : PureInput)
+    (tape : EntropyTape) (entropyWords : Nat) :
+    (initRandomizedState frame words inp tape entropyWords).cost = CostVec.zero := rfl
+
+@[simp]
+theorem initRandomizedState_x17 (frame : V3Frame) (words : List InstWord) (inp : PureInput)
+    (tape : EntropyTape) (entropyWords : Nat) :
+    (initRandomizedState frame words inp tape entropyWords).getReg .x17 = frame.entropyBase := rfl
+
+/-- Unified constitutional obligation linking entropy-tape RV64IM execution to
+    exact-rational `ExpectedStepsBound` and `FinDist EntropyTape` while guaranteeing
+    worst-case termination (`worstBound`) and functional postcondition soundness for every tape. -/
+def TotalCorrectRandomized
+    (frame : V3Frame)
+    (d : PureSpecDef)
+    (words : List InstWord)
+    (worstBound : CostBound)
+    (tapeDist : FinDist EntropyTape)
+    (entropyWords : Nat)
+    (stepsOf : PureInput → EntropyTape → Nat)
+    (expectedBound : PureInput → NNRat) : Prop :=
+  worstBound.valid ∧
+  words.length ≤ frame.maxCodeWords ∧
+  entropyWords ≤ MAX_V3_ENTROPY_WORDS ∧
+  ExpectedStepsBound (pureDomain d) tapeDist stepsOf expectedBound ∧
+  ∀ (inp : PureInput) (tape : EntropyTape),
+    pureDomain d inp →
+    ∃ s',
+      stepN (stepsOf inp tape) (initRandomizedState frame words inp tape entropyWords) = some s' ∧
+      s'.pc = frame.base.haltAddr ∧
+      s'.cost.le (worstBound.eval (pureInputSize inp.arrays)) ∧
+      denotePureValid d inp
+        (if d.outIsArray then readOutWordsAt frame.base.outBase s'.mem d.outWords
+         else [s'.getReg .x10])
+
+/-- Expected-steps and worst-case-envelope theorem for `TotalCorrectRandomized`:
+    for every admissible input `inp`, the exact rational expected steps `E_{tape}[stepsOf inp tape]`
+    is bounded BOTH by `expectedBound inp` AND by the deterministic worst-case ceiling
+    `NNRat.ofNat (worstBound.totalSteps (pureInputSize inp.arrays))`! -/
+theorem totalCorrectRandomized_expected_le_bounds
+    {frame : V3Frame} {d : PureSpecDef} {words : List InstWord} {worstBound : CostBound}
+    {tapeDist : FinDist EntropyTape} {entropyWords : Nat}
+    {stepsOf : PureInput → EntropyTape → Nat} {expectedBound : PureInput → NNRat}
+    (htc : TotalCorrectRandomized frame d words worstBound tapeDist entropyWords stepsOf expectedBound)
+    (inp : PureInput) (hdom : pureDomain d inp) :
+    NNRat.le (expectedSteps tapeDist (stepsOf inp)) (expectedBound inp) ∧
+    NNRat.le (expectedSteps tapeDist (stepsOf inp))
+      (NNRat.ofNat (worstBound.totalSteps (pureInputSize inp.arrays))) := by
+  obtain ⟨_, _, _, hexp, hrun⟩ := htc
+  refine ⟨hexp inp hdom, ?_⟩
+  have hpoint : ∀ tape : EntropyTape,
+      stepsOf inp tape ≤ worstBound.totalSteps (pureInputSize inp.arrays) := by
+    intro tape
+    obtain ⟨s', hstep, _, hcost, _⟩ := hrun inp tape hdom
+    exact totalCorrect_implies_steps_le rfl hstep hcost
+  exact NNRat.le_trans
+    (expectedSteps_mono tapeDist (stepsOf inp)
+      (fun _ => worstBound.totalSteps (pureInputSize inp.arrays)) hpoint)
+    (NNRat.le_of_equiv (expectedSteps_const tapeDist _))
+
+/-- Exact probability-1 soundness theorem for `TotalCorrectRandomized`:
+    for any admissible input `inp` and any deterministic output extractor `outOf` agreeing
+    with the RV64IM binary's halted output, every decidable property `good` implied by
+    `denotePureValid d inp` holds with exact rational probability `1` under `tapeDist`. -/
+theorem totalCorrectRandomized_prob_one
+    {frame : V3Frame} {d : PureSpecDef} {words : List InstWord} {worstBound : CostBound}
+    {tapeDist : FinDist EntropyTape} {entropyWords : Nat}
+    {stepsOf : PureInput → EntropyTape → Nat} {expectedBound : PureInput → NNRat}
+    (htc : TotalCorrectRandomized frame d words worstBound tapeDist entropyWords stepsOf expectedBound)
+    (inp : PureInput) (hdom : pureDomain d inp)
+    (outOf : EntropyTape → List U64)
+    (hmatch : ∀ tape s',
+      stepN (stepsOf inp tape) (initRandomizedState frame words inp tape entropyWords) = some s' →
+      outOf tape = (if d.outIsArray then readOutWordsAt frame.base.outBase s'.mem d.outWords
+                    else [s'.getReg .x10]))
+    (good : List U64 → Bool)
+    (hgood : ∀ out, denotePureValid d inp out → good out = true) :
+    NNRat.equiv (probOf (FinDist.map outOf tapeDist) good) NNRat.one := by
+  rw [probOf_map]
+  have hall : (fun tape => good (outOf tape)) = (fun _ => true) := by
+    funext tape
+    obtain ⟨s', hstep, _, _, hval⟩ := htc.2.2.2.2 inp tape hdom
+    rw [hmatch tape s' hstep]
+    exact hgood _ hval
+  rw [hall]
+  exact probOf_true tapeDist
+
+/-! ============================================================================
+    Section 6: `TotalCorrectSelfStab` (Core #4: RV64IM `SelfStabilizing K`)
+    ============================================================================ -/
+
+/-- Unified constitutional obligation linking RV64IM machine execution (`stepN`) to
+    `SelfStabilizing K` (`recover within K steps`) from ANY arbitrary corrupted state
+    of length `machineStateLen d`. -/
+def TotalCorrectSelfStab
+    (frame : V3Frame)
+    (d : MachineSpecDef)
+    (K : Nat)
+    (recoverCmd : Word)
+    (stepFn : List Word → List Word)
+    (words : List InstWord)
+    (bound : CostBound) : Prop :=
+  bound.valid ∧
+  words.length ≤ frame.maxCodeWords ∧
+  SelfStabilizing K (fun st => st.length = machineStateLen d → machineDomain d st) stepFn ∧
+  (∀ st : List Word, st.length = machineStateLen d → (stepFn st).length = machineStateLen d) ∧
+  ∀ st : List Word,
+    st.length = machineStateLen d →
+    ∃ steps s',
+      stepN steps (initMachineStateAtFrame frame.base words st recoverCmd 0#64 0#64 0#64) =
+        some s' ∧
+      s'.pc = frame.base.haltAddr ∧
+      s'.cost.le (bound.eval (machineStateLen d)) ∧
+      readOutWordsAt frame.base.outBase s'.mem (machineStateLen d) = stepFn st
+
+/-- Inductive `n`-round RV64IM recovery execution trace accumulating total instruction steps
+    across sequential calls to `recoverCmd`. -/
+inductive Rv64RecoverTrace (frame : V3Frame) (d : MachineSpecDef)
+    (recoverCmd : Word) (words : List InstWord) :
+    Nat → List Word → List Word → Nat → Prop where
+  | zero (st : List Word) :
+      Rv64RecoverTrace frame d recoverCmd words 0 st st 0
+  | succ {n totalPrev stepCur : Nat} {st0 stPrev stNext : List Word} {s' : MachineState}
+      (hprev : Rv64RecoverTrace frame d recoverCmd words n st0 stPrev totalPrev)
+      (hrun : stepN stepCur
+        (initMachineStateAtFrame frame.base words stPrev recoverCmd 0#64 0#64 0#64) = some s')
+      (hhalt : s'.pc = frame.base.haltAddr)
+      (hnext : readOutWordsAt frame.base.outBase s'.mem (machineStateLen d) = stNext) :
+      Rv64RecoverTrace frame d recoverCmd words (n + 1) st0 stNext (totalPrev + stepCur)
+
+private theorem iterStep_length_preserved {stepFn : List Word → List Word} {len : Nat}
+    (hlen : ∀ st : List Word, st.length = len → (stepFn st).length = len)
+    (n : Nat) (st0 : List Word) (h0 : st0.length = len) :
+    (stepFn^[n] st0).length = len := by
+  induction n with
+  | zero => exact h0
+  | succ k ih => exact hlen _ ih
+
+/-- Machine-level self-stabilization convergence theorem:
+    from ANY arbitrary corrupted state `st0` of length `machineStateLen d` and ANY
+    recovery horizon `n ≥ K`, executing the RV64IM binary `n` times succeeds in at most
+    `n * bound.totalSteps (machineStateLen d)` total RV64IM steps and lands in a valid state
+    strictly satisfying `machineDomain d`! -/
+theorem totalCorrectSelfStab_recovers
+    {frame : V3Frame} {d : MachineSpecDef} {K : Nat} {recoverCmd : Word}
+    {stepFn : List Word → List Word} {words : List InstWord} {bound : CostBound}
+    (htc : TotalCorrectSelfStab frame d K recoverCmd stepFn words bound)
+    (st0 : List Word) (h0 : st0.length = machineStateLen d) :
+    ∀ n : Nat,
+      ∃ totalSteps : Nat,
+        Rv64RecoverTrace frame d recoverCmd words n st0 (stepFn^[n] st0) totalSteps ∧
+        totalSteps ≤ n * bound.totalSteps (machineStateLen d) ∧
+        (n ≥ K → machineDomain d (stepFn^[n] st0)) := by
+  obtain ⟨_, _, hstab, hlen, hstep⟩ := htc
+  intro n
+  induction n with
+  | zero =>
+    refine ⟨0, Rv64RecoverTrace.zero st0, Nat.zero_le _, fun hge => ?_⟩
+    exact hstab st0 0 hge h0
+  | succ k ih =>
+    obtain ⟨prevSteps, htrace, hprevLe, _⟩ := ih
+    have hkLen : (stepFn^[k] st0).length = machineStateLen d :=
+      iterStep_length_preserved hlen k st0 h0
+    obtain ⟨curSteps, s', hrun, hhalt, hcost, hout⟩ := hstep (stepFn^[k] st0) hkLen
+    have hcurLe : curSteps ≤ bound.totalSteps (machineStateLen d) :=
+      totalCorrect_implies_steps_le rfl hrun hcost
+    refine ⟨prevSteps + curSteps,
+            Rv64RecoverTrace.succ htrace hrun hhalt hout,
+            ?_,
+            fun hge => ?_⟩
+    · have hmul : (k + 1) * bound.totalSteps (machineStateLen d) =
+          k * bound.totalSteps (machineStateLen d) + bound.totalSteps (machineStateLen d) :=
+        Nat.succ_mul k _
+      omega
+    · exact hstab st0 (k + 1) hge (iterStep_length_preserved hlen (k + 1) st0 h0)
+
+/-! ============================================================================
+    Section 7: `TotalCorrectPhysics` (Fixed-Point RV64IM ↔ `Vocab.Physics`)
+    ============================================================================ -/
+
+/-- Decode an architectural two's-complement 64-bit RV64IM word as a `Fixed scale` value. -/
+def wordToFixed (scale : Nat) (w : Word) : Fixed scale :=
+  ⟨I64.toSignedInt w⟩
+
+/-- Decode an architectural two's-complement 64-bit RV64IM word into exact `WRat` (`raw / scale`). -/
+def wordToWRat (scale : Nat) (hs : scale > 0) (w : Word) : WRat :=
+  (wordToFixed scale w).toWRat hs
+
+/-- Unified float-free physics obligation selector spanning all three `Vocab.Physics` domains:
+    - `opticsPBR`: energy-conserving Lambertian + specular BRDF radiance (`Real ± eps`)
+    - `acousticsWave`: CFL-stable 1D finite-difference wave equation energy (`Real ± eps`)
+    - `celStyle`: luminance band quantization + exact volume-conserving squash-and-stretch (`Real ± eps`). -/
+inductive PhysicsObligation (scale : Nat) (hs : scale > 0) where
+  | opticsPBR
+      (mat : OpticsPBR.PBRMaterial)
+      (cosThetaI cosThetaH L_in eps : WRat)
+      (hi0 : WRat.le WRat.zero cosThetaI) (hi1 : WRat.le cosThetaI WRat.one)
+      (hh0 : WRat.le WRat.zero cosThetaH) (hh1 : WRat.le cosThetaH WRat.one)
+      (hLin : WRat.le WRat.zero L_in)
+  | acousticsWave
+      (gridN : Nat)
+      (c : WRat)
+      (p1 p0 : Nat → WRat)
+      (hp1 : Acoustics.ZeroBoundary gridN p1)
+      (hp0 : Acoustics.ZeroBoundary gridN p0)
+      (hc0 : WRat.le WRat.zero c)
+      (hc1 : WRat.le c WRat.one)
+      (timeStep : Nat)
+      (eps : WRat)
+  | celStyle
+      (bands : List (WRat × WRat))
+      (defaultLevel lum : WRat)
+      (squashX : WRat)
+      (hsxPos : WRat.lt WRat.zero squashX)
+      (eps : WRat)
+
+/-- Postcondition predicate matching decoded fixed-point RV64IM output words against a
+    `PhysicsObligation` from `Wrela.Vocab`. -/
+def physicsOutputSatisfies {scale : Nat} {hs : scale > 0}
+    (ob : PhysicsObligation scale hs) (outWords : List Word) : Prop :=
+  match ob with
+  | .opticsPBR mat ci ch L_in eps _ _ _ _ _ =>
+    1 ≤ outWords.length ∧
+    OpticsPBR.MonteCarloRadianceBound
+      (wordToWRat scale hs (outWords.getD 0 0#64))
+      (OpticsPBR.outgoingRadiance mat ci ch L_in)
+      eps
+  | .acousticsWave gridN c p1 p0 _ _ _ _ t eps =>
+    let cur := Acoustics.wavePairAt gridN c p1 p0 t
+    1 ≤ outWords.length ∧
+    RealBound
+      (wordToWRat scale hs (outWords.getD 0 0#64))
+      (Acoustics.waveEnergy gridN c cur.1 cur.2)
+      eps
+  | .celStyle bands defaultLevel lum sx hsxPos eps =>
+    let ss := CelStyle.makeSquashStretch sx hsxPos
+    3 ≤ outWords.length ∧
+    RealBound
+      (wordToWRat scale hs (outWords.getD 0 0#64))
+      (CelStyle.celQuantize bands defaultLevel lum)
+      eps ∧
+    RealBound (wordToWRat scale hs (outWords.getD 1 0#64)) ss.scaleX eps ∧
+    RealBound (wordToWRat scale hs (outWords.getD 2 0#64)) ss.scaleY eps
+
+/-- Unified constitutional obligation linking fixed-point RV64IM binaries to
+    `Vocab.OpticsPBR`, `Vocab.Acoustics`, and `Vocab.CelStyle` physical bounds. -/
+def TotalCorrectPhysics {In : Type}
+    (frame : V3Frame)
+    (scale : Nat) (hs : scale > 0)
+    (domain : In → Prop)
+    (encodeIn : In → PureInput)
+    (obligation : In → PhysicsObligation scale hs)
+    (outWordCount : Nat)
+    (words : List InstWord)
+    (bound : CostBound) : Prop :=
+  bound.valid ∧
+  words.length ≤ frame.maxCodeWords ∧
+  1 ≤ outWordCount ∧
+  outWordCount ≤ frame.maxArrayLen ∧
+  ∀ inp : In,
+    domain inp →
+    ∃ steps s',
+      stepN steps (initPureStateAtFrame frame.base words (encodeIn inp)) = some s' ∧
+      s'.pc = frame.base.haltAddr ∧
+      s'.cost.le (bound.eval (pureInputSize (encodeIn inp).arrays)) ∧
+      physicsOutputSatisfies (obligation inp)
+        (if outWordCount == 1 then [s'.getReg .x10]
+         else readOutWordsAt frame.base.outBase s'.mem outWordCount)
+
+/-- OpticsPBR soundness corollary: any fixed-point RV64IM binary certified under
+    `TotalCorrectPhysics` for an `opticsPBR` obligation tracks an exact energy-conserving
+    radiance (`0 ≤ L_out ≤ L_in`) within `± eps`. -/
+theorem totalCorrectPhysics_optics_energy_conserving {In : Type}
+    {frame : V3Frame} {scale : Nat} {hs : scale > 0}
+    {domain : In → Prop} {encodeIn : In → PureInput}
+    {obligation : In → PhysicsObligation scale hs}
+    {outWordCount : Nat} {words : List InstWord} {bound : CostBound}
+    (htc : TotalCorrectPhysics frame scale hs domain encodeIn obligation outWordCount words bound)
+    (inp : In) (hdom : domain inp)
+    {mat : OpticsPBR.PBRMaterial} {ci ch L_in eps : WRat}
+    {hi0 : WRat.le WRat.zero ci} {hi1 : WRat.le ci WRat.one}
+    {hh0 : WRat.le WRat.zero ch} {hh1 : WRat.le ch WRat.one}
+    {hLin : WRat.le WRat.zero L_in}
+    (hob : obligation inp = .opticsPBR mat ci ch L_in eps hi0 hi1 hh0 hh1 hLin) :
+    ∃ steps s',
+      stepN steps (initPureStateAtFrame frame.base words (encodeIn inp)) = some s' ∧
+      s'.pc = frame.base.haltAddr ∧
+      steps ≤ bound.totalSteps (pureInputSize (encodeIn inp).arrays) ∧
+      WRat.le WRat.zero (OpticsPBR.outgoingRadiance mat ci ch L_in) ∧
+      WRat.le (OpticsPBR.outgoingRadiance mat ci ch L_in) L_in ∧
+      OpticsPBR.MonteCarloRadianceBound
+        (wordToWRat scale hs
+          ((if outWordCount == 1 then [s'.getReg .x10]
+            else readOutWordsAt frame.base.outBase s'.mem outWordCount).getD 0 0#64))
+        (OpticsPBR.outgoingRadiance mat ci ch L_in)
+        eps := by
+  obtain ⟨_, _, _, _, hrun⟩ := htc
+  obtain ⟨steps, s', hstep, hhalt, hcost, hphys⟩ := hrun inp hdom
+  rw [hob] at hphys
+  have ⟨hge0, hleIn⟩ := OpticsPBR.brdf_energy_conserving mat ci ch L_in hi0 hi1 hh0 hh1 hLin
+  exact ⟨steps, s', hstep, hhalt, totalCorrect_implies_steps_le rfl hstep hcost,
+    hge0, hleIn, hphys.2⟩
+
+/-- Acoustics CFL stability corollary: any fixed-point RV64IM binary certified under
+    `TotalCorrectPhysics` for an `acousticsWave` obligation tracks the exact conserved,
+    non-negative CFL wave energy `waveEnergy gridN c p1 p0` within `± eps` at every step `t`. -/
+theorem totalCorrectPhysics_acoustics_cfl_stable {In : Type}
+    {frame : V3Frame} {scale : Nat} {hs : scale > 0}
+    {domain : In → Prop} {encodeIn : In → PureInput}
+    {obligation : In → PhysicsObligation scale hs}
+    {outWordCount : Nat} {words : List InstWord} {bound : CostBound}
+    (htc : TotalCorrectPhysics frame scale hs domain encodeIn obligation outWordCount words bound)
+    (inp : In) (hdom : domain inp)
+    {gridN : Nat} {c : WRat} {p1 p0 : Nat → WRat}
+    {hp1 : Acoustics.ZeroBoundary gridN p1} {hp0 : Acoustics.ZeroBoundary gridN p0}
+    {hc0 : WRat.le WRat.zero c} {hc1 : WRat.le c WRat.one}
+    {t : Nat} {eps : WRat}
+    (hob : obligation inp = .acousticsWave gridN c p1 p0 hp1 hp0 hc0 hc1 t eps) :
+    ∃ steps s',
+      stepN steps (initPureStateAtFrame frame.base words (encodeIn inp)) = some s' ∧
+      s'.pc = frame.base.haltAddr ∧
+      steps ≤ bound.totalSteps (pureInputSize (encodeIn inp).arrays) ∧
+      WRat.le WRat.zero (Acoustics.waveEnergy gridN c p1 p0) ∧
+      RealBound
+        (wordToWRat scale hs
+          ((if outWordCount == 1 then [s'.getReg .x10]
+            else readOutWordsAt frame.base.outBase s'.mem outWordCount).getD 0 0#64))
+        (Acoustics.waveEnergy gridN c p1 p0)
+        eps := by
+  obtain ⟨_, _, _, _, hrun⟩ := htc
+  obtain ⟨steps, s', hstep, hhalt, hcost, hphys⟩ := hrun inp hdom
+  rw [hob] at hphys
+  have ⟨hcons, hnonneg, _⟩ := Acoustics.wave_cfl_stable gridN c p1 p0 hp1 hp0 hc0 hc1 t
+  have hrb := hphys.2
+  have hnonneg0 : WRat.le WRat.zero (Acoustics.waveEnergy gridN c p1 p0) :=
+    WRat.le_of_eqv_right hnonneg hcons
+  let outQ := wordToWRat scale hs
+    ((if outWordCount == 1 then [s'.getReg .x10]
+      else readOutWordsAt frame.base.outBase s'.mem outWordCount).getD 0 0#64)
+  have hrb0 : RealBound outQ (Acoustics.waveEnergy gridN c p1 p0) eps := by
+    refine ⟨hrb.1, ?_⟩
+    have hsub := WRat.sub_eqv_sub (WRat.eqv_refl outQ) hcons
+    exact WRat.le_of_eqv_left (WRat.abs_eqv_of_eqv (WRat.eqv_symm hsub)) hrb.2
+  exact ⟨steps, s', hstep, hhalt, totalCorrect_implies_steps_le rfl hstep hcost, hnonneg0, hrb0⟩
+
+/-- CelStyle soundness corollary: any fixed-point RV64IM binary certified under
+    `TotalCorrectPhysics` for a `celStyle` obligation tracks a valid quantized palette band
+    within `± eps` AND an exact volume-conserving squash-and-stretch deformation (`scaleX * scaleY = 1`). -/
+theorem totalCorrectPhysics_cel_palette_and_volume {In : Type}
+    {frame : V3Frame} {scale : Nat} {hs : scale > 0}
+    {domain : In → Prop} {encodeIn : In → PureInput}
+    {obligation : In → PhysicsObligation scale hs}
+    {outWordCount : Nat} {words : List InstWord} {bound : CostBound}
+    (htc : TotalCorrectPhysics frame scale hs domain encodeIn obligation outWordCount words bound)
+    (inp : In) (hdom : domain inp)
+    {bands : List (WRat × WRat)} {defLvl lum sx : WRat}
+    {hsxPos : WRat.lt WRat.zero sx} {eps : WRat}
+    (hob : obligation inp = .celStyle bands defLvl lum sx hsxPos eps) :
+    (CelStyle.celQuantize bands defLvl lum = defLvl ∨
+     CelStyle.celQuantize bands defLvl lum ∈ bands.map Prod.snd) ∧
+    CelStyle.volumeConserved (CelStyle.makeSquashStretch sx hsxPos) ∧
+    ∃ steps s',
+      stepN steps (initPureStateAtFrame frame.base words (encodeIn inp)) = some s' ∧
+      s'.pc = frame.base.haltAddr ∧
+      steps ≤ bound.totalSteps (pureInputSize (encodeIn inp).arrays) ∧
+      RealBound
+        (wordToWRat scale hs
+          ((if outWordCount == 1 then [s'.getReg .x10]
+            else readOutWordsAt frame.base.outBase s'.mem outWordCount).getD 0 0#64))
+        (CelStyle.celQuantize bands defLvl lum)
+        eps := by
+  obtain ⟨_, _, _, _, hrun⟩ := htc
+  obtain ⟨steps, s', hstep, hhalt, hcost, hphys⟩ := hrun inp hdom
+  rw [hob] at hphys
+  exact ⟨CelStyle.celQuantize_in_palette bands defLvl lum,
+         CelStyle.squashStretch_volume_conserved sx hsxPos,
+         steps, s', hstep, hhalt, totalCorrect_implies_steps_le rfl hstep hcost, hphys.2.1⟩
+
+/-! ============================================================================
+    Section 8: Unified v2 → v3+v4 Constitutional Embedding (`v2_embed_into_v3_bridge`)
+    ============================================================================ -/
+
+/-- Helper extracting `words.length ≤ MAX_CODE_WORDS` from any v2 `TotalCorrect` receipt. -/
+theorem totalCorrect_code_len_le_v2 {spec : WrelaSpec} {words : List InstWord} {bound : CostBound}
+    (htc : TotalCorrect spec words bound) :
+    words.length ≤ MAX_CODE_WORDS := by
+  cases spec with
+  | pure _    => exact htc.2.1
+  | machine _ => exact htc.2.1
+  | compose _ => exact htc.2.1
+
+/-- Unified v2 → v3+v4 Constitutional Bridge embedding theorem:
+    ANY v2 `TotalCorrect spec words bound` proof lifts cleanly into
+    `Wrela.Constitution.Lift.TotalCorrectV3 (liftSpecV2ToV3 spec) words bound`
+    with ZERO re-proving of the binary, while simultaneously preserving
+    `standardV3Frame` ABI compatibility and `words.length ≤ MAX_V3_CODE_WORDS`. -/
+theorem v2_embed_into_v3_bridge
+    (spec : WrelaSpec) (words : List InstWord) (bound : CostBound)
+    (htc : TotalCorrect spec words bound) :
+    TotalCorrectV3 (liftSpecV2ToV3 spec) words bound ∧
+    TotalCorrectAtFrame standardV3Frame.base spec words bound ∧
+    words.length ≤ MAX_V3_CODE_WORDS := by
+  have hlenV2 : words.length ≤ MAX_CODE_WORDS := totalCorrect_code_len_le_v2 htc
+  have hlenV3 : words.length ≤ MAX_V3_CODE_WORDS :=
+    Nat.le_trans hlenV2 v2_constants_preserved.2.2.1
+  exact ⟨totalCorrect_v2_to_v3 spec words bound htc, htc, hlenV3⟩
+
+/-- Direct projection yielding `TotalCorrectV3 (liftSpecV2ToV3 spec) words bound`
+    from any v2 `TotalCorrect spec words bound` proof. -/
+theorem v2_embed_into_v3_totalCorrectV3
+    (spec : WrelaSpec) (words : List InstWord) (bound : CostBound)
+    (htc : TotalCorrect spec words bound) :
+    TotalCorrectV3 (liftSpecV2ToV3 spec) words bound :=
+  (v2_embed_into_v3_bridge spec words bound htc).1
+
+/-- Stratified Core #8 bridge: any v2 `TotalCorrect` + `WithinBudget` binary whose canonical
+    wire bytes `specWire` decode to `spec` immediately lifts to BOTH `TotalCorrectV3` AND
+    level-0 stratified satisfaction (`stratifiedSatisfies 0 (.base specWire) words`). -/
+theorem v2_embed_into_v3_and_stratified
+    (spec : WrelaSpec) (specWire : List U64) (words : List InstWord) (bound : CostBound)
+    (hdec : decodeSpecWire specWire = some spec)
+    (htc : TotalCorrect spec words bound)
+    (hwb : WithinBudget spec bound) :
+    TotalCorrectV3 (liftSpecV2ToV3 spec) words bound ∧
+    stratifiedSatisfies 0 (.base specWire) words :=
+  ⟨v2_embed_into_v3_totalCorrectV3 spec words bound htc,
+   ⟨spec, bound, hdec, htc, hwb⟩⟩
+
+end Wrela.Constitution.SpecBridge
