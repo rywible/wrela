@@ -1,182 +1,72 @@
-# Wrela v2 Roadmap: Host Effects & Machine Composition
+# Wrela v2 Roadmap: Greenfield Open-World Semantics, Host Effects, and Machine Composition
 
-This document specifies the next two architectural milestones after v1 (standalone `spec` and `machine` verification over RV64IM):
-
-1. **Host Effects (Pattern 1 — Effects as Data):** letting verified `.wrela` machines drive real networking, storage, and timers through a tiny audited host shell without ever executing raw OS syscalls.
-2. **Machine Composition:** building larger systems by composing verified `.wrela` machines declaratively, enabling both scalable **assume-guarantee** verification and **cross-boundary zero-copy fusion** in the CAS.
+This document specifies Wrela v2 as a clean greenfield architecture across Phases 2.0 through 2D, built directly on the audited RV64IM ISA (`Wrela.Isa.Rv64`), 6-kernel paranoid Lean verification, `.cas/verified/` vs `.cas/unverified/` isolation, and sandboxed `qemu-riscv64` execution. There is no v1/v2 dual-compatibility layer: v1's 8 fixed task shapes, `LinearCostBound`, and `TotalCorrectV2` split are replaced by one unified model.
 
 ---
 
-## 1. Host Effects (Pattern 1: Pure Verified Core + Audited Host Shell)
+## 0. Phase 2.0 — Open-World `.wrela` Semantics, Inherent Anti-Vacuity, and Richer Cost Bounds
 
-### Core Principle
-
-Verified RV64IM binaries remain 100% pure, deterministic, total, and memory-sandboxed. They never invoke raw Linux syscalls (`open`, `socket`, `epoll`, `ioctl`). Instead, OS and network interactions cross a **typed, capability-bounded data boundary**:
-
-- **Inbound OS/network events** enter a `machine` as ordinary `on` handler calls.
-- **Outbound effects** are emitted by the handler as a deterministic, ordered list of typed effect records.
-- **An audited host runtime** owns the real file descriptors, sockets, timers, and disk syncs, translating between the OS and the verified binary.
-
-This matches the constitutional guarantees already declared in `wrela/defaults.wrela` (`exact_effect_order`, `atomic_snapshot`, `durable_on_ack`).
-
-### Surface Language Extensions (`wrela/GRAMMAR.md`, `crates/wrela-spec/`)
-
-Add typed `effect` port declarations and `emit` statements to `machine` blocks:
-
-```wrela
-machine EchoLedger {
-  state durable total: U64 = 0
-
-  effect tcp_send(conn: U64, payload: U64)
-  effect set_timer(deadline_ms: U64)
-
-  on deposit(conn: U64, amount: U64) -> Result<U64, Reject> {
-    require amount > 0
-    require total + amount >= total
-    next total = total + amount
-    emit tcp_send(conn, total)
-    reply ok(total)
-  }
-}
-```
-
-Automatic constitutional rules enforced without boilerplate:
-
-1. **Exact effect order (`exact_effect_order`):** the emitted list of effects matches the exact order of `emit` statements along the taken handler path.
-2. **Zero effects on rejection (`atomic_snapshot`):** if any `require` guard fails (`reject`), post-state equals pre-state **and** the emitted effect list is strictly empty (`[]`).
-3. **Durability ordering (`durable_on_ack`):** unless explicitly opted out in the spec, the host runtime commits `durable` state (`fsync`) before executing outbound client/network effects.
-4. **Effect-count budget:** `deploy` / `budget` bounds the maximum number of emitted effects per handler invocation so effect buffers remain statically bounded.
-
-### Formal Semantics (`Wrela/Semantics.lean`)
-
-`Wrela/Semantics.lean` stays completely independent of RISC-V and Linux:
-
-- Machine transition semantics extend from:
-  ```text
-  (pre_state, event) -> (status, reply, post_state)
-  ```
-  to:
-  ```text
-  (pre_state, event) -> (status, reply, post_state, effects : List Effect)
-  ```
-- Proofs quantify universally over **all** well-typed inbound events (malformed packets, timeouts, out-of-order deliveries, error ACKs, retry storms). Neither the OS kernel nor network reliability is assumed or modeled inside Lean.
-
-### Flat-Memory RV64IM ABI Extension (`Wrela/Constitution/Bridge.lean`)
-
-Preserve v1's flat-memory sandbox and add a bounded outbound effect buffer:
-
-- Pass `(effect_buf_ptr, effect_buf_cap)` in ABI registers (or carve a dedicated `EFFECT_BASE` slice within `RAM_BASE..RAM_END`), returning `effect_count` in a return register.
-- Encode each emitted effect as a fixed canonical tagged record (`tag`, `arg0`, `arg1`, ... / length-prefixed bytes).
-- `TotalCorrect` proves that every written effect record stays strictly within buffer bounds and decodes identically to `Wrela.Semantics`'s `effects : List Effect`.
-
-### Audited Host Runtime (`wrela serve` in `crates/wrela-gate/`)
-
-Add a small, audited host runner in Git outside the proof kernel:
-
-1. **Verified load only:** loads the active binary strictly from `.cas/verified/heads/app/<behavior_id>`, verifying SHA-256 integrity, `InstallRecord` lineage, and `kernel_identity_digest()`.
-2. **Event loop:** reads real OS events (TCP/UDP sockets, timers, storage completions), marshals them into `IN_BASE`, and executes the verified binary.
-3. **Commit & dispatch:** if `durable_on_ack = true` and `status == ok`, persists updated `durable` state (`fsync`) first, then executes `[Effect_1, Effect_2, ...]` in exact order.
-4. **Capability enforcement:** every effect port is bound at launch time to an explicit capability allowlist (e.g., specific bound socket/port or storage namespace). Emitted effects referencing ungranted handles are refused by the runtime.
-5. **Deterministic Simulation Testing (DST):** provide a deterministic in-memory simulation driver using the exact same `(state, event) -> (state', effects)` interface to test packet loss, reordering, timer skew, and mid-write power loss under reproducible seeds before running on real OS sockets.
-
-### Trust Boundary Summary
-
-- **Mathematically proved (6 paranoid kernels):** state invariants, protocol state transitions, exact effect order, atomic rollback with zero emitted effects on rejection, memory safety, and worst-case step/cost bounds across all valid inputs.
-- **Trusted at the outer edge (small & human-audited):** the thin host effect-driver shim translating typed `Effect` records to OS syscalls + capability checks, plus the underlying OS kernel and hardware.
+1. **Unified Open-World AST in `Wrela/Semantics.lean` (zero RISC-V imports):**
+   - Positional (de Bruijn) expression and predicate AST (`WExpr`, `WPred`) with total `evalExpr`, `evalPred`, computable `evalPredBool`, and proved `evalPredBool_eq_true_iff`.
+   - One unified `WrelaSpec` type with three constructors:
+     - `WrelaSpec.pure (def : PureSpecDef)` for arbitrary multi-array / multi-scalar / array-output pure specs with `require` preconditions, `ensures`, `tie`, and `BudgetExpr`.
+     - `WrelaSpec.machine (def : MachineSpecDef)` for arbitrary stateful machines with `durable`/`ephemeral` fields, `old(x)` pre-state access, `invariants`, `effect` ports, `emit` statements, bounded `maxEffects`, and `BudgetExpr`.
+     - `WrelaSpec.compose (def : ComposeSpecDef)` for multi-machine `compose` blocks with bounded deterministic routed effects, exposed handlers/effects, cross-machine invariants, and `BudgetExpr`.
+2. **Inherent Anti-Vacuity in `Challenge.lean` (Zero `expect non_vacuous` Boilerplate):**
+   - **Pointwise non-vacuity for pure specs:** `(∃ inp, pureDomain def inp) ∧ (∀ inp, pureDomain def inp → ∃ out, out.length = def.outWords ∧ ¬ denotePureValid def inp out)`. Combined with `TotalCorrect`, neither total vacuity nor partial "accept-everything on `n > 1`" loopholes can pass.
+   - **Per-handler non-vacuity for machines and composites:** every individual `on` handler (and every `expose on` handler) must have at least one valid state where it accepts (`status = 0`), when guarded by `require`/`pick` at least one valid state where it rejects (`status = 1`), and at least one forbidden output. Dead handlers cannot enter `.cas/verified/`.
+3. **Extended Surface Grammar (`wrela/GRAMMAR.md`, `crates/wrela-spec/`):**
+   - Pure spec `require` preconditions, `/`, `%`, bitwise `&`, `|`, `^`, `<<`, `>>`, `if ... then ... else ...`, `min(...)`, `max(...)`, `let x = e in body`, `sum(j in lo..hi: expr)`, `old(x)` in machines, `ephemeral` state, multiple input arrays, array/multi-word outputs, and contextual `ok` (usable as an identifier outside `reply`).
+   - Direct open-world AST lowering in `crates/wrela-spec/` with zero shape pattern matching.
+4. **Unified Rational and Non-Linear `CostBound`:**
+   - One `CostBound` type storing four `AxisBound { linNum, linDen, logMul, quadMul, constVal }` structs (`linDen >= 1`), evaluated at `n` as `ceil(linNum * n / linDen) + logMul * natLog2(n) + quadMul * n^2 + constVal`.
+   - Supports 2x/4x unrolling (`3/2 * n`), `O(log n)` binary search, and `O(n^2)` pairwise checks, while still parsing 8-field linear shorthand CSV (`a1,a0,m1,m0,b1,b0,md1,md0`), 20-field CSV, and readable named syntax (`alu=3/2*n+4,...`).
+5. **Multi-Module Distilled Stdlib, Symbolic-Exec Pack, & Parallel Verification:**
+   - `.cas/verified/heads/stdlib` stores a verified multi-module library DAG (`StdlibManifest.modules`), supporting composable libraries (`wrela distill --append`) and parallel refactored-proof verification (`wrela distill --jobs <N>`).
+   - Seed library `cas_seed/stdlib_seed/WrelaSymExec.lean` provides reusable RV64IM symbolic-execution lemmas alongside `WrelaRv64Lib.lean`.
 
 ---
 
-## 2. Machine Composition
+## 1. Phase 2A — Host Effects (Effects as Data)
 
-### Core Principle
+Verified RV64IM binaries remain 100% pure, deterministic, total, and memory-sandboxed. They never invoke raw OS syscalls. OS and network interactions cross a typed, capability-bounded data boundary:
 
-Complex systems are specified as compositions of smaller, reusable `.wrela` `machine`s (and pure `spec`s). The `.wrela` file specifies **what** the wired system does; the CAS chooses **how** to compile it—either as modular separately-verified components or as a single fused binary.
-
-### Surface Language Extensions (`wrela/GRAMMAR.md`, `crates/wrela-spec/`)
-
-Add a `compose` block (or composite `machine`) that instantiates child machines, routes emitted effects to peer `on` handlers, exposes external boundary ports, and states cross-machine invariants:
-
-```wrela
-compose PaymentGateway {
-  use seats  : Seats
-  use ledger : Ledger
-
-  route seats.charge_requested(from, to, amt) -> ledger.transfer(from, to, amt)
-  route ledger.transfer_settled(id, ok)       -> seats.confirm(id, ok)
-
-  expose on reserve_and_pay(...) -> seats.reserve(...)
-  expose effect tcp_send
-
-  invariant seats_backed_by_ledger: ...
-}
-```
-
-Automatic frontend checks in `crates/wrela-spec/`:
-
-1. **Port & signature matching:** every `route` matches emitted effect payload types to the target `on` handler parameters.
-2. **Bounded dispatch / acyclicity:** synchronous routing graphs must be acyclic (or declare an explicit static hop bound so total step budgets remain provably finite).
-3. **Automatic non-vacuity:** the composite system must remain non-vacuous under all cross-machine invariants.
-4. **Canonical hashing:** a composite's `BehaviorId` hashes its canonical wiring graph, cross-machine invariants, and each child machine's `BehaviorId` (never child implementation hashes).
-
-### Formal Semantics (`Wrela/Semantics.lean`)
-
-Composite semantics remain pure mathematics with zero ISA dependencies:
-
-- **Product state:** `State(C) = State(M_1) × State(M_2) × ... × State(M_k)`.
-- **Routed step semantics:** an external event triggers its target child handler; routed internal effects are delivered deterministically according to the declared `route` edges until a bounded quiescent step returns `(post_state, external_effects)`.
-- **Cross-machine invariants:** every composite transition must preserve all child invariants **and** every composite-level `invariant`.
-
-### Two CAS Compilation Modes (Verified Against the Same Spec)
-
-Because `.wrela` constrains only observable composite behavior, CAS agents can produce—and prove—two fundamentally different realizations:
-
-#### Mode A: Modular Assume-Guarantee Composition (Verification Scalability)
-
-For large systems (dozens of machines), re-proving every child's RV64IM instructions from scratch does not scale. Instead:
-
-1. Reuse already-verified child binaries from `.cas/verified/objects/` (importing their proved contracts via `.cas/verified/heads/stdlib` or verified theorems).
-2. Emit a small dispatch/glue binary wiring child calls together.
-3. Prove only:
-   - Each child binary satisfies its `BehaviorId` contract (already proved),
-   - Child state/scratch regions are pairwise disjoint (no aliasing or clobbering),
-   - The glue faithfully routes arguments, replies, rollback semantics, and effects, and
-   - The sum of child + glue `CostVec` bounds meets the composite `deploy` budget.
-
-#### Mode B: Cross-Boundary Fusion (Microkernel Specs, Monolithic Speed)
-
-An optimizing CAS compiler or agent is also free to **inline and fuse** multiple composed machines into a **single zero-copy RV64IM binary**—eliminating intermediate marshaling, dispatch overhead, and redundant checks—provided it submits a valid proof that the fused binary satisfies `TotalCorrect` and `WithinBudget` for the composed `WrelaSpec`.
-
-In `policy.rs`, the MAP-Elites diversity archive tracks `modular` vs. `fused` implementations in distinct structural niches so clean modular builds survive alongside aggressive fused builds while monotone dominance governs active promotion.
-
-### ABI Readiness (`Wrela/Constitution/Bridge.lean`)
-
-v1's calling convention (`a0` = `IN_BASE`, `a6` = `OUT_BASE`, `sp` = stack, `ra` = return address) already passes pointers in registers. To support in-process modular calls cleanly in v2:
-
-- Parameterize `Bridge.lean` over relocatable code and data base addresses (`code_base`, `in_base`, `out_base`, `scratch_base`, `effect_base`) using PC-relative RV64IM addressing (`AUIPC`) and non-overlapping frame ranges.
-- Support isolated address-space execution (e.g., separate sandboxes or future MMU virtual address spaces) where each child binary keeps fixed virtual bases and communicates across verified IPC buffers.
+- **Inbound events** enter a `machine` as `on` handler calls.
+- **Outbound effects** are emitted by `emit <port>(args...)` as a deterministic ordered `List EffectRecord`.
+- **Automatic constitutional guarantees:**
+  1. `exact_effect_order`: emitted `List EffectRecord` matches the exact `emit` sequence of the taken handler.
+  2. `atomic_snapshot`: if any `require` or `pick` fails (`reject`), post-state equals pre-state **and** emitted effects are strictly `[]`.
+  3. `durable_on_ack`: host runtime commits `durable` state (`fsync`) strictly before executing outbound effects.
+  4. Static `budget effects <= N` (capped at `<= 64` records in `EFFECT_BASE = 0x40006000..0x40007fff`, 4 `U64` words per record: `(tag, arg0, arg1, arg2)`).
 
 ---
 
-## 3. Compatibility & `kernel_id` Epoch Transition
+## 2. Phase 2B — Audited Host Runtime (`wrela serve`) and Deterministic Simulation Testing (`wrela dst`)
 
-- Adding v2 grammar constructs, `List Effect` / composite semantics, and the extended ABI updates the audited files hashed by `kernel_identity_digest()` (bumping the domain separator to `wrela.kernel_id.v2`).
-- All v1 `.wrela` files remain valid v2 inputs (a v1 `machine` is simply a machine with zero `effect` declarations and empty emitted effect lists).
-- Existing v1 receipts stay immutably preserved under `.cas/verified/receipts/` tagged with their v1 `kernel_id`; v2 admissions bind to the v2 `kernel_id`.
-
----
-
-## 4. Phased Implementation Plan
-
-- **Phase 2A (Effects core):** extend `wrela/GRAMMAR.md`, `crates/wrela-spec/`, `Wrela/Semantics.lean`, and `Wrela/Constitution/Bridge.lean` with `effect` declarations, `emit`, `List Effect` output buffers, and proved `exact_effect_order` + zero-effect-on-reject guarantees.
-- **Phase 2B (Host runtime & DST):** add `wrela serve` and capability manifests in `crates/wrela-gate/`, plus the deterministic simulation testing harness for networked/durable machines.
-- **Phase 2C (Composition core):** add `compose` syntax, static routing/acyclicity checks, product semantics in `Wrela/Semantics.lean`, and relocatable buffer framing in `Wrela/Constitution/Bridge.lean`.
-- **Phase 2D (CAS modular + fused proofs):** prove a two-machine composite via assume-guarantee modular reuse first, then admit a competing cross-boundary fused binary that dominates on `CostVec`.
+- **`wrela serve`:** thin audited host runner in `crates/wrela-gate/src/serve.rs` that loads binaries strictly from `.cas/verified/heads/app/<behavior_id>` (verifying SHA-256, `InstallRecord` lineage, `sandboxed == true`, and `kernel_id`), enforces an explicit JSON capability allowlist manifest (refusing ungranted ports/handles), atomically persists `durable` state (`atomic_write` + `sync_all`) before firing outbound effects, and supports both NDJSON event streams and real loopback TCP sockets (`127.0.0.1:0`).
+- **`wrela dst`:** seeded deterministic simulation tester in `crates/wrela-gate/src/dst.rs` executing the real verified RV64IM binary under simulated packet drops, reordering, duplicate deliveries, timer skew, and mid-write power loss (crash before and after `fsync`), asserting durability and safety invariants across reproducible seeds.
 
 ---
 
-## Explicitly Deferred Beyond v2
+## 3. Phase 2C — Machine Composition and Relocatable ABI
 
-- Bare-metal hardware/MMIO device drivers (`FENCE`, DMA ownership, hardware device models).
-- Capability-based streaming `ECALL` / Interaction Tree semantics inside `Wrela/Isa/Rv64.lean`.
-- Additional hardware ISA targets (e.g., `Wrela/Isa/AArch64.lean`).
-- Stage-2 self-verified fast checkers (`K1.bin`) and once-verified compilers (`C.bin`), whose `.cas/verified/heads/` slots are already reserved by v1.
+- **`compose` blocks (`use`, `route`, `expose`, `invariant`, `max_hops`):** static port-signature matching, acyclicity/hop-bound checking, and canonical composite `BehaviorId` hashing wiring + child `BehaviorId`s (never child binary hashes).
+- **Product-state routed semantics (`Wrela/Semantics.lean`):** deterministic depth-first bounded delivery of routed effects across child machines, atomic rollback across all children with zero external effects on any reject or hop overflow, preserving all child and composite invariants.
+- **Relocatable ABI (`Wrela/Constitution/Bridge.lean`):** `RelocatableFrame`, `TotalCorrectAtFrame`, `RelocatableContract`, and `relocatable_call_lemma` parameterize code, input, output, effect, and scratch regions so independently verified child binaries compose safely over disjoint memory frames.
+
+---
+
+## 4. Phase 2D — Modular Reuse vs Cross-Boundary Fusion
+
+CAS agents prove two competing realizations under the exact same composite `BehaviorId` (`specs/v2/payment_gateway.wrela`):
+
+- **Mode A (`modular`):** assume-guarantee composition reusing independently verified child contracts (`gw_seats`, `gw_ledger`) over disjoint relocatable frames.
+- **Mode B (`fused`):** single zero-copy fused RV64IM binary strictly dominating Mode A on `CostVec`.
+
+`policy.rs` tracks `CompositionStyle` (`Standalone | Modular | Fused`) in MAP-Elites niches so clean modular builds remain archived alongside faster fused builds while monotone dominance governs active promotion.
+
+---
+
+## 5. Domain Separation
+
+- `kernel_id.rs` uses domain separator `wrela.kernel_id.v2`, binding all verified receipts and heads to the exact greenfield v2 TCB file set.
