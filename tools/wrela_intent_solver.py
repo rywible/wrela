@@ -21,16 +21,20 @@ Architecture invariants:
 from __future__ import annotations
 
 import argparse
+import atexit
 import dataclasses
 from dataclasses import dataclass, field
+from fractions import Fraction
 import glob
 import json
 import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -72,11 +76,36 @@ def popcount64(v: int) -> int:
 # Section 1: Ephemeral .scratch/ Manager & Live /usr/bin/z3 SMT-LIB2 Runner
 # =============================================================================
 
+_ACTIVE_SCRATCH_SESSIONS: List["ScratchSession"] = []
+_SCRATCH_SIGNAL_LOCK = threading.Lock()
+_ORIG_SIGTERM_HANDLER: Any = None
+_ORIG_SIGINT_HANDLER: Any = None
+_SIGNAL_HANDLERS_INSTALLED: bool = False
+
+
+def _cleanup_all_active_scratch_sessions() -> None:
+    for sess in reversed(list(_ACTIVE_SCRATCH_SESSIONS)):
+        try:
+            sess.cleanup()
+        except Exception:
+            pass
+
+
+def _scratch_signal_handler(signum: int, _frame: Any) -> None:
+    # Ensure unwinding happens cleanly via SystemExit so active Z3 subprocesses are killed
+    # before ScratchSession.__exit__ removes .scratch/intent_* directories.
+    raise SystemExit(128 + signum)
+
+
+atexit.register(_cleanup_all_active_scratch_sessions)
+
+
 class ScratchSession:
     """Manages an ephemeral per-run directory strictly inside `.scratch/`.
 
-    Guarantees cleanup on exit via `try/finally` (and `__exit__`), removing the run
-    directory and pruning `.scratch/` itself if empty. Never touches `.cas/`.
+    Guarantees cleanup on exit via `try/finally` (and `__exit__`), signal handlers
+    for `SIGTERM`/`SIGINT`, and an `atexit` safety hook, removing the run directory
+    and pruning `.scratch/` itself if empty. Never touches `.cas/`.
     """
 
     def __init__(self, base_scratch: Optional[Path] = None) -> None:
@@ -87,12 +116,30 @@ class ScratchSession:
         self.run_dir: Optional[Path] = None
         self.cleaned: bool = False
         self._seq: int = 0
+        self._registered: bool = False
 
     def __enter__(self) -> "ScratchSession":
+        global _ORIG_SIGTERM_HANDLER, _ORIG_SIGINT_HANDLER, _SIGNAL_HANDLERS_INSTALLED
         self.base_scratch.mkdir(parents=True, exist_ok=True)
         slug = f"intent_{os.getpid()}_{uuid.uuid4().hex[:8]}"
         self.run_dir = self.base_scratch / slug
         self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.cleaned = False
+        with _SCRATCH_SIGNAL_LOCK:
+            _ACTIVE_SCRATCH_SESSIONS.append(self)
+            self._registered = True
+            if (
+                not _SIGNAL_HANDLERS_INSTALLED
+                and threading.current_thread() is threading.main_thread()
+            ):
+                try:
+                    _ORIG_SIGTERM_HANDLER = signal.getsignal(signal.SIGTERM)
+                    _ORIG_SIGINT_HANDLER = signal.getsignal(signal.SIGINT)
+                    signal.signal(signal.SIGTERM, _scratch_signal_handler)
+                    signal.signal(signal.SIGINT, _scratch_signal_handler)
+                    _SIGNAL_HANDLERS_INSTALLED = True
+                except (ValueError, OSError):
+                    pass
         return self
 
     def write_smt(self, label: str, content: str) -> Path:
@@ -117,7 +164,32 @@ class ScratchSession:
         self.cleaned = True
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        self.cleanup()
+        global _ORIG_SIGTERM_HANDLER, _ORIG_SIGINT_HANDLER, _SIGNAL_HANDLERS_INSTALLED
+        try:
+            self.cleanup()
+        finally:
+            with _SCRATCH_SIGNAL_LOCK:
+                if self._registered:
+                    try:
+                        _ACTIVE_SCRATCH_SESSIONS.remove(self)
+                    except ValueError:
+                        pass
+                    self._registered = False
+                if (
+                    _SIGNAL_HANDLERS_INSTALLED
+                    and not _ACTIVE_SCRATCH_SESSIONS
+                    and threading.current_thread() is threading.main_thread()
+                ):
+                    try:
+                        if _ORIG_SIGTERM_HANDLER is not None:
+                            signal.signal(signal.SIGTERM, _ORIG_SIGTERM_HANDLER)
+                        if _ORIG_SIGINT_HANDLER is not None:
+                            signal.signal(signal.SIGINT, _ORIG_SIGINT_HANDLER)
+                    except (ValueError, OSError):
+                        pass
+                    _ORIG_SIGTERM_HANDLER = None
+                    _ORIG_SIGINT_HANDLER = None
+                    _SIGNAL_HANDLERS_INSTALLED = False
 
 
 def parse_sexps(text: str) -> List[Any]:
@@ -289,6 +361,10 @@ class Z3Runner:
             lines.append("(set-option :smt.core.minimize true)")
         if want_model or get_values:
             lines.append("(set-option :produce-models true)")
+        if "wrela_argmax" in smt_body and "(declare-fun wrela_argmax" not in smt_body:
+            lines.append("(declare-fun wrela_argmax ((Array (_ BitVec 64) (_ BitVec 64)) (Array (_ BitVec 64) Bool)) (_ BitVec 64))")
+        if "wrela_argmin" in smt_body and "(declare-fun wrela_argmin" not in smt_body:
+            lines.append("(declare-fun wrela_argmin ((Array (_ BitVec 64) (_ BitVec 64)) (Array (_ BitVec 64) Bool)) (_ BitVec 64))")
         lines.append(smt_body)
         lines.append("(check-sat)")
         if want_unsat_core:
@@ -303,23 +379,35 @@ class Z3Runner:
         smt_path = self.scratch.write_smt(label, script)
         self.query_count += 1
         t0 = time.perf_counter()
+        proc = subprocess.Popen(
+            [self.z3_path, "-smt2", str(smt_path)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
         try:
-            proc = subprocess.run(
-                [self.z3_path, "-smt2", str(smt_path)],
-                capture_output=True,
-                text=True,
-                timeout=timeout_sec or self.timeout_sec,
-                check=False,
-            )
+            raw_out, raw_err = proc.communicate(timeout=timeout_sec or self.timeout_sec)
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             self.total_z3_ms += elapsed_ms
         except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.communicate(timeout=2.0)
+            except Exception:
+                pass
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             self.total_z3_ms += elapsed_ms
             return Z3Result(status="unknown", elapsed_ms=elapsed_ms, error_message="z3 timeout")
+        except BaseException:
+            proc.kill()
+            try:
+                proc.wait(timeout=2.0)
+            except Exception:
+                pass
+            raise
 
-        stdout = proc.stdout.strip()
-        stderr = proc.stderr.strip()
+        stdout = (raw_out or "").strip()
+        stderr = (raw_err or "").strip()
         sexps = parse_sexps(stdout)
 
         status = "unknown"
@@ -1022,6 +1110,20 @@ class WrelaParser:
             return -v if v is not None else None
         if expr.kind == "var" and expr.var in self.ast.params:
             return self.ast.params[expr.var].int_val
+        if expr.kind == "call" and expr.var in ("fixed_raw", "to_i64") and len(expr.args) == 1:
+            return self._eval_const_expr(expr.args[0])
+        if expr.kind == "binop" and expr.lhs is not None and expr.rhs is not None:
+            a = self._eval_const_expr(expr.lhs)
+            b = self._eval_const_expr(expr.rhs)
+            if a is not None and b is not None:
+                if expr.op == "+":
+                    return a + b
+                if expr.op == "-":
+                    return a - b
+                if expr.op == "*":
+                    return a * b
+                if expr.op == "/" and b != 0 and a % b == 0:
+                    return a // b
         return None
 
     def parse_enum_decl(self) -> None:
@@ -1587,33 +1689,36 @@ class WrelaParser:
                     end_pos = self.tokens[max(0, self.pos - 1)].end_pos
                     stmts.append(HandlerStmt(kind="reply", line=tok.line, raw=self.slice_src(tok.pos, end_pos), reply_kind="expr", expr=re_expr))
             elif kw == "if":
-                self.advance()
-                cond = self.parse_expr(stop_at_brace=True)
-                self.match("then")
-                then_stmts: List[HandlerStmt] = []
-                else_stmts: List[HandlerStmt] = []
-                if self.match("{"):
-                    then_stmts, _ = self.parse_handler_stmts()
-                if self.match("else"):
-                    if self.match("{"):
-                        else_stmts, _ = self.parse_handler_stmts()
-                end_pos = self.tokens[max(0, self.pos - 1)].end_pos
-                stmts.append(
-                    HandlerStmt(
-                        kind="if",
-                        line=tok.line,
-                        raw=self.slice_src(tok.pos, end_pos),
-                        expr=cond,
-                        then_stmts=then_stmts,
-                        else_stmts=else_stmts,
-                    )
-                )
+                stmts.append(self._parse_if_stmt())
             else:
                 if self.peek().val == "{":
                     self.skip_balanced_braces()
                 else:
                     self.advance()
         return stmts, hlabel
+
+    def _parse_if_stmt(self) -> HandlerStmt:
+        tok = self.expect("if")
+        cond = self.parse_expr(stop_at_brace=True)
+        self.match("then")
+        then_stmts: List[HandlerStmt] = []
+        else_stmts: List[HandlerStmt] = []
+        if self.match("{"):
+            then_stmts, _ = self.parse_handler_stmts()
+        if self.match("else"):
+            if self.peek().val == "if":
+                else_stmts = [self._parse_if_stmt()]
+            elif self.match("{"):
+                else_stmts, _ = self.parse_handler_stmts()
+        end_pos = self.tokens[max(0, self.pos - 1)].end_pos
+        return HandlerStmt(
+            kind="if",
+            line=tok.line,
+            raw=self.slice_src(tok.pos, end_pos),
+            expr=cond,
+            then_stmts=then_stmts,
+            else_stmts=else_stmts,
+        )
 
     def parse_lvalue(self) -> Expr:
         tok = self.advance()
@@ -2276,13 +2381,18 @@ def expr_uses_temporal_or_exotic(e: Optional[Expr]) -> bool:
         "always", "eventually", "happens_before", "blame", "incentive_compatible",
         "honest", "valid_submitted", "committed", "prob", "Dist", "do",
         "verify_cert", "satisfies_at_level", "spec_level", "behavior_id_of",
-        "quote", "attest", "pow_mod", "bag_count",
+        "spec_behavior_id", "quote", "attest", "pow_mod", "bag_count",
+        "bag_size", "bag_from_counts", "crn_step", "digest_u64",
+        "measure_q0", "measure_q1", "fair",
     ):
         return True
     if e.kind in ("over", "new_channel", "unknown"):
         return True
     if e.kind in ("forall", "exists"):
-        return True
+        # Untyped quantifiers (e.g., hyperproperty `forall run1, run2: ...`) are exotic;
+        # typed quantifiers (`forall v : U64 : ...`) are supported via SMT-LIB2 quantifiers!
+        if not e.vars or any(vty is None for _, vty in e.vars):
+            return True
     for sub in (e.lhs, e.rhs, e.lo, e.hi, e.cond, e.then_e, e.else_e, e.body):
         if expr_uses_temporal_or_exotic(sub):
             return True
@@ -2333,6 +2443,36 @@ def is_signed_type(ty: Optional[TypeRef]) -> bool:
         return True
     if ty.name == "Array" and ty.elem_type is not None:
         return is_signed_type(ty.elem_type)
+    if ty.name == "Map" and ty.val_type is not None:
+        return is_signed_type(ty.val_type)
+    return False
+
+
+def _type_uses_rat_or_real(ty: Optional[TypeRef]) -> bool:
+    if ty is None:
+        return False
+    if ty.name in ("Rat", "Real"):
+        return True
+    if ty.elem_type is not None and _type_uses_rat_or_real(ty.elem_type):
+        return True
+    if ty.key_type is not None and _type_uses_rat_or_real(ty.key_type):
+        return True
+    if ty.val_type is not None and _type_uses_rat_or_real(ty.val_type):
+        return True
+    return False
+
+
+def _machine_uses_rat_or_real(ast: SpecFileAST, m: MachineDecl) -> bool:
+    for p in m.params:
+        if _type_uses_rat_or_real(p.ty):
+            return True
+    for s in m.states:
+        if _type_uses_rat_or_real(s.ty):
+            return True
+    for h in m.handlers:
+        for p in h.params:
+            if _type_uses_rat_or_real(p.ty):
+                return True
     return False
 
 
@@ -2344,14 +2484,151 @@ class WrelaSemanticsEvaluator:
     ever be reported.
     """
 
-    def __init__(self, ast: SpecFileAST, params: Optional[Dict[str, int]] = None) -> None:
+    def __init__(self, ast: SpecFileAST, params: Optional[Dict[str, Any]] = None) -> None:
         self.ast = ast
-        self.params: Dict[str, int] = {}
+        self.params: Dict[str, Any] = {}
+        self.param_types: Dict[str, TypeRef] = {}
         for k, p in ast.params.items():
+            self.param_types[k] = p.ty
             if p.int_val is not None:
-                self.params[k] = p.int_val
+                self.params[k] = Fraction(p.int_val, 1) if _type_uses_rat_or_real(p.ty) else p.int_val
+        # Second pass: evaluate non-trivial param expressions (e.g., fixed_raw(-10000), Rat 1/10)
+        for k, p in ast.params.items():
+            if k not in self.params and p.value_expr is not None:
+                val = self._eval_param_decl(p)
+                if val is not None:
+                    self.params[k] = val
         if params:
             self.params.update(params)
+
+    def _eval_param_decl(self, p: ParamDecl) -> Any:
+        if p.int_val is not None:
+            return Fraction(p.int_val, 1) if _type_uses_rat_or_real(p.ty) else p.int_val
+        if p.value_expr is None:
+            return None
+        try:
+            if _type_uses_rat_or_real(p.ty):
+                return self._eval_rat_const(p.value_expr)
+            signed = {k for k, t in self.param_types.items() if is_signed_type(t)}
+            return self.eval_expr(p.value_expr, {}, signed_vars=signed, var_types=self.param_types)
+        except Exception:
+            return None
+
+    def _eval_rat_const(self, e: Optional[Expr]) -> Optional[Fraction]:
+        if e is None:
+            return None
+        if e.kind == "int":
+            return Fraction(int(e.val), 1)
+        if e.kind == "unary" and e.op == "-":
+            r = self._eval_rat_const(e.rhs)
+            return -r if r is not None else None
+        if e.kind == "var" and e.var in self.params:
+            v = self.params[e.var]
+            return v if isinstance(v, Fraction) else Fraction(int(v), 1)
+        if e.kind == "binop" and e.lhs is not None and e.rhs is not None:
+            a = self._eval_rat_const(e.lhs)
+            b = self._eval_rat_const(e.rhs)
+            if a is not None and b is not None:
+                if e.op == "+":
+                    return a + b
+                if e.op == "-":
+                    return a - b
+                if e.op == "*":
+                    return a * b
+                if e.op == "/" and b != 0:
+                    return a / b
+        return None
+
+    def _build_local_evaluator(self, m: MachineDecl) -> Tuple["WrelaSemanticsEvaluator", Dict[str, TypeRef]]:
+        local_params = dict(self.params)
+        local_param_types = dict(self.param_types)
+        ev = WrelaSemanticsEvaluator(self.ast, local_params)
+        ev.param_types.update(local_param_types)
+        for p in m.params:
+            ev.param_types[p.name] = p.ty
+            val = ev._eval_param_decl(p)
+            if val is not None:
+                ev.params[p.name] = val
+        return ev, dict(ev.param_types)
+
+    def _default_value_for_type(self, ty: Optional[TypeRef]) -> Any:
+        if ty is None:
+            return 0
+        if ty.name == "Bool":
+            return False
+        if ty.name in ("Rat", "Real"):
+            return Fraction(0, 1)
+        if ty.name == "Map":
+            return {}
+        if ty.name == "Array":
+            n = resolve_dim(ty.max_len, self.ast.params, 1)
+            return [self._default_value_for_type(ty.elem_type) for _ in range(n)]
+        if ty.name in self.ast.structs:
+            _, sfields = self.ast.structs[ty.name]
+            return {sf.name: self._default_value_for_type(sf.ty) for sf in sfields}
+        return 0
+
+    def _resolve_expr_type(self, e: Optional[Expr], var_types: Dict[str, TypeRef]) -> Optional[TypeRef]:
+        if e is None:
+            return None
+        k = e.kind
+        if k == "var":
+            if e.var in var_types:
+                return var_types[e.var]
+            if e.var in self.param_types:
+                return self.param_types[e.var]
+            if e.var in self.ast.params:
+                return self.ast.params[e.var].ty
+            return None
+        if k == "field":
+            lhs_ty = self._resolve_expr_type(e.lhs, var_types)
+            if lhs_ty is not None and lhs_ty.name in self.ast.structs:
+                _, sfields = self.ast.structs[lhs_ty.name]
+                for sf in sfields:
+                    if sf.name == e.var:
+                        return sf.ty
+            return None
+        if k == "index":
+            lhs_ty = self._resolve_expr_type(e.lhs, var_types)
+            if lhs_ty is not None:
+                if lhs_ty.name == "Array":
+                    return lhs_ty.elem_type
+                if lhs_ty.name == "Map":
+                    return lhs_ty.val_type
+            return None
+        if k == "struct_lit" and e.var in self.ast.structs:
+            return TypeRef(name=e.var)
+        if k == "call":
+            if e.var == "old" and e.args:
+                return self._resolve_expr_type(e.args[0], var_types)
+            if e.var in ("fixed_raw", "to_i64", "abs"):
+                return TypeRef(name="I64")
+            if e.var in ("min", "max", "clamp") and e.args:
+                for a in e.args:
+                    at = self._resolve_expr_type(a, var_types)
+                    if is_signed_type(at):
+                        return at
+                return self._resolve_expr_type(e.args[0], var_types)
+            if e.var in self.ast.defs:
+                return self.ast.defs[e.var].ret_type
+            return None
+        if k == "ite":
+            tt = self._resolve_expr_type(e.then_e, var_types)
+            et = self._resolve_expr_type(e.else_e, var_types)
+            if is_signed_type(tt):
+                return tt
+            if is_signed_type(et):
+                return et
+            return tt or et
+        if k == "let":
+            vt = self._resolve_expr_type(e.lhs, var_types)
+            vt2 = dict(var_types)
+            if vt is not None:
+                vt2[e.var] = vt
+            else:
+                vt2.pop(e.var, None)
+            return self._resolve_expr_type(e.body, vt2)
+        return None
 
     def eval_expr(
         self,
@@ -2359,8 +2636,10 @@ class WrelaSemanticsEvaluator:
         env: Dict[str, Any],
         old_env: Optional[Dict[str, Any]] = None,
         signed_vars: Optional[Set[str]] = None,
+        var_types: Optional[Dict[str, TypeRef]] = None,
     ) -> Any:
         signed_vars = signed_vars or set()
+        var_types = var_types or {}
         k = e.kind
         if k == "int":
             return int(e.val)
@@ -2381,51 +2660,96 @@ class WrelaSemanticsEvaluator:
                 return ev
             raise KeyError(f"Unbound identifier in evaluator: {e.var}")
         if k == "array_lit":
-            return [self.eval_expr(a, env, old_env, signed_vars) for a in e.args]
+            return [self.eval_expr(a, env, old_env, signed_vars, var_types) for a in e.args]
+        if k == "list_comp":
+            lo = u64(int(self.eval_expr(e.lo, env, old_env, signed_vars, var_types)))
+            hi = u64(int(self.eval_expr(e.hi, env, old_env, signed_vars, var_types)))
+            if hi - lo > 4096:
+                raise ValueError(f"Range too large to evaluate: {lo}..{hi}")
+            out_list = []
+            for j in range(lo, hi):
+                env2 = dict(env)
+                env2[e.var] = j
+                out_list.append(self.eval_expr(e.body, env2, old_env, signed_vars, var_types))
+            return out_list
+        if k == "struct_lit":
+            return {
+                fn: self.eval_expr(fv, env, old_env, signed_vars, var_types)
+                for fn, fv in e.fields.items()
+            }
         if k == "index":
-            arr = self.eval_expr(e.lhs, env, old_env, signed_vars)
-            idx = int(self.eval_expr(e.rhs, env, old_env, signed_vars))
+            arr = self.eval_expr(e.lhs, env, old_env, signed_vars, var_types)
+            idx = int(self.eval_expr(e.rhs, env, old_env, signed_vars, var_types))
             if isinstance(arr, list):
                 return arr[idx] if 0 <= idx < len(arr) else 0
             if isinstance(arr, dict):
                 return arr.get(idx, 0)
             return 0
         if k == "field":
-            obj = self.eval_expr(e.lhs, env, old_env, signed_vars)
+            obj = self.eval_expr(e.lhs, env, old_env, signed_vars, var_types)
             if isinstance(obj, dict) and e.var in obj:
                 return obj[e.var]
             raise KeyError(f"Missing field {e.var}")
         if k == "unary":
-            v = self.eval_expr(e.rhs, env, old_env, signed_vars)
+            v = self.eval_expr(e.rhs, env, old_env, signed_vars, var_types)
             if e.op == "!":
                 return not self._as_bool(v)
             if e.op == "-":
-                return -int(v)
+                if isinstance(v, Fraction):
+                    return -v
+                return i64(-int(v))
             if e.op == "~":
                 return u64(~int(v))
         if k == "binop":
             op = e.op
             if op == "&&":
-                return self._as_bool(self.eval_expr(e.lhs, env, old_env, signed_vars)) and self._as_bool(
-                    self.eval_expr(e.rhs, env, old_env, signed_vars)
+                return self._as_bool(self.eval_expr(e.lhs, env, old_env, signed_vars, var_types)) and self._as_bool(
+                    self.eval_expr(e.rhs, env, old_env, signed_vars, var_types)
                 )
             if op == "||":
-                return self._as_bool(self.eval_expr(e.lhs, env, old_env, signed_vars)) or self._as_bool(
-                    self.eval_expr(e.rhs, env, old_env, signed_vars)
+                return self._as_bool(self.eval_expr(e.lhs, env, old_env, signed_vars, var_types)) or self._as_bool(
+                    self.eval_expr(e.rhs, env, old_env, signed_vars, var_types)
                 )
             if op == "->":
-                return (not self._as_bool(self.eval_expr(e.lhs, env, old_env, signed_vars))) or self._as_bool(
-                    self.eval_expr(e.rhs, env, old_env, signed_vars)
+                return (not self._as_bool(self.eval_expr(e.lhs, env, old_env, signed_vars, var_types))) or self._as_bool(
+                    self.eval_expr(e.rhs, env, old_env, signed_vars, var_types)
                 )
             if op == "<->":
-                return self._as_bool(self.eval_expr(e.lhs, env, old_env, signed_vars)) == self._as_bool(
-                    self.eval_expr(e.rhs, env, old_env, signed_vars)
+                return self._as_bool(self.eval_expr(e.lhs, env, old_env, signed_vars, var_types)) == self._as_bool(
+                    self.eval_expr(e.rhs, env, old_env, signed_vars, var_types)
                 )
-            a = self.eval_expr(e.lhs, env, old_env, signed_vars)
-            b = self.eval_expr(e.rhs, env, old_env, signed_vars)
+            a = self.eval_expr(e.lhs, env, old_env, signed_vars, var_types)
+            b = self.eval_expr(e.rhs, env, old_env, signed_vars, var_types)
             if isinstance(a, bool) and isinstance(b, bool) and op in ("==", "!="):
                 return (a == b) if op == "==" else (a != b)
-            is_signed = self._expr_is_signed(e.lhs, signed_vars) or self._expr_is_signed(e.rhs, signed_vars)
+            if isinstance(a, dict) and isinstance(b, dict) and op in ("==", "!="):
+                return (a == b) if op == "==" else (a != b)
+            if isinstance(a, Fraction) or isinstance(b, Fraction):
+                af = a if isinstance(a, Fraction) else Fraction(int(a), 1)
+                bf = b if isinstance(b, Fraction) else Fraction(int(b), 1)
+                if op == "==":
+                    return af == bf
+                if op == "!=":
+                    return af != bf
+                if op == "<":
+                    return af < bf
+                if op == "<=":
+                    return af <= bf
+                if op == ">":
+                    return af > bf
+                if op == ">=":
+                    return af >= bf
+                if op == "+":
+                    return af + bf
+                if op == "-":
+                    return af - bf
+                if op == "*":
+                    return af * bf
+                if op == "/":
+                    return Fraction(0, 1) if bf == 0 else af / bf
+            is_signed = self._expr_is_signed(e.lhs, signed_vars, var_types) or self._expr_is_signed(
+                e.rhs, signed_vars, var_types
+            )
             ai = i64(int(a)) if is_signed else u64(int(a))
             bi = i64(int(b)) if is_signed else u64(int(b))
             if op == "==":
@@ -2450,12 +2774,22 @@ class WrelaSemanticsEvaluator:
                 if bi == 0:
                     return 0
                 if is_signed:
-                    return int(ai / bi)
-                return ai // bi
+                    # Exact zero-float truncating signed division matching RV64 DIV and Z3 bvsdiv
+                    q = abs(ai) // abs(bi)
+                    if (ai < 0) ^ (bi < 0):
+                        q = -q
+                    return i64(q)
+                return u64(ai // bi)
             if op == "%":
                 if bi == 0:
                     return ai
-                return ai % bi
+                if is_signed:
+                    # Exact zero-float truncating signed remainder matching RV64 REM and Z3 bvsrem
+                    q = abs(ai) // abs(bi)
+                    if (ai < 0) ^ (bi < 0):
+                        q = -q
+                    return i64(ai - q * bi)
+                return u64(ai % bi)
             if op == "&":
                 return u64(ai & bi)
             if op == "|":
@@ -2467,98 +2801,208 @@ class WrelaSemanticsEvaluator:
             if op == ">>":
                 return u64(u64(ai) >> (bi % 64))
         if k == "ite":
-            cond = self._as_bool(self.eval_expr(e.cond, env, old_env, signed_vars))
-            return self.eval_expr(e.then_e if cond else e.else_e, env, old_env, signed_vars)
+            cond = self._as_bool(self.eval_expr(e.cond, env, old_env, signed_vars, var_types))
+            return self.eval_expr(e.then_e if cond else e.else_e, env, old_env, signed_vars, var_types)
         if k == "let":
-            val = self.eval_expr(e.lhs, env, old_env, signed_vars)
+            val = self.eval_expr(e.lhs, env, old_env, signed_vars, var_types)
             env2 = dict(env)
             env2[e.var] = val
-            return self.eval_expr(e.body, env2, old_env, signed_vars)
+            sv2 = set(signed_vars)
+            if self._expr_is_signed(e.lhs, signed_vars, var_types):
+                sv2.add(e.var)
+            else:
+                sv2.discard(e.var)
+            vt2 = dict(var_types)
+            lt = self._resolve_expr_type(e.lhs, var_types)
+            if lt is not None:
+                vt2[e.var] = lt
+            else:
+                vt2.pop(e.var, None)
+            return self.eval_expr(e.body, env2, old_env, sv2, vt2)
+        if k in ("forall", "exists"):
+            # Finite exact evaluation for Bool / enum quantifiers; quick falsification / Z3 deferral for 64-bit domains
+            finite_domains: List[Tuple[str, Optional[TypeRef], List[Any]]] = []
+            exact = True
+            for vname, vty in e.vars:
+                if vty is None:
+                    raise ValueError(f"Untyped quantifier variable '{vname}' in evaluator")
+                if vty.name == "Bool":
+                    finite_domains.append((vname, vty, [False, True]))
+                elif vty.name in self.ast.enums:
+                    finite_domains.append((vname, vty, list(range(len(self.ast.enums[vty.name])))))
+                elif vty.name in ("U64", "I64", "U8", "Fixed"):
+                    exact = False
+                    samples = [0, 1, -1] if is_signed_type(vty) else [0, 1, 2]
+                    finite_domains.append((vname, vty, samples))
+                else:
+                    raise ValueError(f"Unsupported quantifier domain '{vty.name}' in evaluator")
+
+            def _recurse_q(idx: int, cur_e: Dict[str, Any], cur_sv: Set[str], cur_vt: Dict[str, TypeRef]) -> bool:
+                if idx == len(finite_domains):
+                    return self._as_bool(self.eval_expr(e.body, cur_e, old_env, cur_sv, cur_vt))
+                vn, vt, dom = finite_domains[idx]
+                for dv in dom:
+                    e2 = dict(cur_e)
+                    e2[vn] = dv
+                    sv2 = set(cur_sv)
+                    if is_signed_type(vt):
+                        sv2.add(vn)
+                    else:
+                        sv2.discard(vn)
+                    vt2 = dict(cur_vt)
+                    if vt is not None:
+                        vt2[vn] = vt
+                    res_b = _recurse_q(idx + 1, e2, sv2, vt2)
+                    if k == "forall" and not res_b:
+                        return False
+                    if k == "exists" and res_b:
+                        return True
+                return True if k == "forall" else False
+
+            sample_res = _recurse_q(0, env, signed_vars, var_types)
+            if exact:
+                return sample_res
+            if k == "forall" and not sample_res:
+                return False
+            if k == "exists" and sample_res:
+                return True
+            raise ValueError(f"Infinite-domain quantifier '{k}' requires SMT solver")
         if k == "forall_range":
-            lo = u64(int(self.eval_expr(e.lo, env, old_env, signed_vars)))
-            hi = u64(int(self.eval_expr(e.hi, env, old_env, signed_vars)))
+            lo = u64(int(self.eval_expr(e.lo, env, old_env, signed_vars, var_types)))
+            hi = u64(int(self.eval_expr(e.hi, env, old_env, signed_vars, var_types)))
             if hi - lo > 4096:
                 raise ValueError(f"Range too large to evaluate: {lo}..{hi}")
             for j in range(lo, hi):
                 env2 = dict(env)
                 env2[e.var] = j
-                if not self._as_bool(self.eval_expr(e.body, env2, old_env, signed_vars)):
+                sv2 = set(signed_vars)
+                sv2.discard(e.var)
+                if not self._as_bool(self.eval_expr(e.body, env2, old_env, sv2, var_types)):
                     return False
             return True
         if k == "exists_range":
-            lo = u64(int(self.eval_expr(e.lo, env, old_env, signed_vars)))
-            hi = u64(int(self.eval_expr(e.hi, env, old_env, signed_vars)))
+            lo = u64(int(self.eval_expr(e.lo, env, old_env, signed_vars, var_types)))
+            hi = u64(int(self.eval_expr(e.hi, env, old_env, signed_vars, var_types)))
             if hi - lo > 4096:
                 raise ValueError(f"Range too large to evaluate: {lo}..{hi}")
             for j in range(lo, hi):
                 env2 = dict(env)
                 env2[e.var] = j
-                if self._as_bool(self.eval_expr(e.body, env2, old_env, signed_vars)):
+                sv2 = set(signed_vars)
+                sv2.discard(e.var)
+                if self._as_bool(self.eval_expr(e.body, env2, old_env, sv2, var_types)):
                     return True
             return False
         if k == "sum_range":
-            lo = u64(int(self.eval_expr(e.lo, env, old_env, signed_vars)))
-            hi = u64(int(self.eval_expr(e.hi, env, old_env, signed_vars)))
-            is_signed = self._expr_is_signed(e.body, signed_vars)
+            lo = u64(int(self.eval_expr(e.lo, env, old_env, signed_vars, var_types)))
+            hi = u64(int(self.eval_expr(e.hi, env, old_env, signed_vars, var_types)))
+            is_signed = self._expr_is_signed(e.body, signed_vars, var_types)
             acc = 0
             for j in range(lo, hi):
                 env2 = dict(env)
                 env2[e.var] = j
-                v = int(self.eval_expr(e.body, env2, old_env, signed_vars))
+                v = int(self.eval_expr(e.body, env2, old_env, signed_vars, var_types))
                 acc = i64(acc + v) if is_signed else u64(acc + v)
             return acc
         if k == "count_range":
-            lo = u64(int(self.eval_expr(e.lo, env, old_env, signed_vars)))
-            hi = u64(int(self.eval_expr(e.hi, env, old_env, signed_vars)))
+            lo = u64(int(self.eval_expr(e.lo, env, old_env, signed_vars, var_types)))
+            hi = u64(int(self.eval_expr(e.hi, env, old_env, signed_vars, var_types)))
             cnt = 0
             for j in range(lo, hi):
                 env2 = dict(env)
                 env2[e.var] = j
-                if self._as_bool(self.eval_expr(e.body, env2, old_env, signed_vars)):
+                if self._as_bool(self.eval_expr(e.body, env2, old_env, signed_vars, var_types)):
                     cnt += 1
             return u64(cnt)
         if k == "call":
             fn = e.var
             if fn == "len":
-                arr = self.eval_expr(e.args[0], env, old_env, signed_vars)
+                arr = self.eval_expr(e.args[0], env, old_env, signed_vars, var_types)
                 return len(arr) if isinstance(arr, (list, dict)) else 0
+            if fn == "contains":
+                mp = self.eval_expr(e.args[0], env, old_env, signed_vars, var_types)
+                key = u64(int(self.eval_expr(e.args[1], env, old_env, signed_vars, var_types)))
+                return isinstance(mp, dict) and key in mp
             if fn == "old":
                 if old_env is None:
-                    return self.eval_expr(e.args[0], env, old_env, signed_vars)
-                return self.eval_expr(e.args[0], old_env, old_env, signed_vars)
+                    return self.eval_expr(e.args[0], env, old_env, signed_vars, var_types)
+                return self.eval_expr(e.args[0], old_env, old_env, signed_vars, var_types)
+            if fn in ("fixed_raw", "to_i64"):
+                v = self.eval_expr(e.args[0], env, old_env, signed_vars, var_types)
+                return i64(int(v))
+            if fn == "mem_range":
+                base = u64(int(self.eval_expr(e.args[0], env, old_env, signed_vars, var_types)))
+                length = u64(int(self.eval_expr(e.args[1], env, old_env, signed_vars, var_types)))
+                return (base, length)
+            if fn == "disjoint":
+                r1 = self.eval_expr(e.args[0], env, old_env, signed_vars, var_types)
+                r2 = self.eval_expr(e.args[1], env, old_env, signed_vars, var_types)
+                if isinstance(r1, tuple) and isinstance(r2, tuple) and len(r1) == 2 and len(r2) == 2:
+                    b1, l1 = int(r1[0]), int(r1[1])
+                    b2, l2 = int(r2[0]), int(r2[1])
+                    return (b1 + l1 <= b2) or (b2 + l2 <= b1)
+                raise ValueError("Unsupported arguments to disjoint()")
+            if fn == "mask_index":
+                idx = u64(int(self.eval_expr(e.args[0], env, old_env, signed_vars, var_types)))
+                cap = u64(int(self.eval_expr(e.args[1], env, old_env, signed_vars, var_types)))
+                return idx if idx < cap else 0
             if fn == "bit":
-                w = u64(int(self.eval_expr(e.args[0], env, old_env, signed_vars)))
-                b = u64(int(self.eval_expr(e.args[1], env, old_env, signed_vars)))
+                w = u64(int(self.eval_expr(e.args[0], env, old_env, signed_vars, var_types)))
+                b = u64(int(self.eval_expr(e.args[1], env, old_env, signed_vars, var_types)))
                 return 1 if (b < 64 and ((w >> b) & 1) == 1) else 0
             if fn == "set_bit":
-                w = u64(int(self.eval_expr(e.args[0], env, old_env, signed_vars)))
-                b = u64(int(self.eval_expr(e.args[1], env, old_env, signed_vars)))
+                w = u64(int(self.eval_expr(e.args[0], env, old_env, signed_vars, var_types)))
+                b = u64(int(self.eval_expr(e.args[1], env, old_env, signed_vars, var_types)))
                 return u64(w | (1 << b)) if b < 64 else w
             if fn == "clear_bit":
-                w = u64(int(self.eval_expr(e.args[0], env, old_env, signed_vars)))
-                b = u64(int(self.eval_expr(e.args[1], env, old_env, signed_vars)))
+                w = u64(int(self.eval_expr(e.args[0], env, old_env, signed_vars, var_types)))
+                b = u64(int(self.eval_expr(e.args[1], env, old_env, signed_vars, var_types)))
                 return u64(w & ~(1 << b)) if b < 64 else w
             if fn == "popcount":
-                w = u64(int(self.eval_expr(e.args[0], env, old_env, signed_vars)))
+                w = u64(int(self.eval_expr(e.args[0], env, old_env, signed_vars, var_types)))
                 return popcount64(w)
             if fn == "min":
-                a = int(self.eval_expr(e.args[0], env, old_env, signed_vars))
-                b = int(self.eval_expr(e.args[1], env, old_env, signed_vars))
+                is_s = self._expr_is_signed(e.args[0], signed_vars, var_types) or self._expr_is_signed(
+                    e.args[1], signed_vars, var_types
+                )
+                va = self.eval_expr(e.args[0], env, old_env, signed_vars, var_types)
+                vb = self.eval_expr(e.args[1], env, old_env, signed_vars, var_types)
+                if isinstance(va, Fraction) or isinstance(vb, Fraction):
+                    return va if va <= vb else vb
+                a = i64(int(va)) if is_s else u64(int(va))
+                b = i64(int(vb)) if is_s else u64(int(vb))
                 return a if a <= b else b
             if fn == "max":
-                a = int(self.eval_expr(e.args[0], env, old_env, signed_vars))
-                b = int(self.eval_expr(e.args[1], env, old_env, signed_vars))
+                is_s = self._expr_is_signed(e.args[0], signed_vars, var_types) or self._expr_is_signed(
+                    e.args[1], signed_vars, var_types
+                )
+                va = self.eval_expr(e.args[0], env, old_env, signed_vars, var_types)
+                vb = self.eval_expr(e.args[1], env, old_env, signed_vars, var_types)
+                if isinstance(va, Fraction) or isinstance(vb, Fraction):
+                    return vb if va <= vb else va
+                a = i64(int(va)) if is_s else u64(int(va))
+                b = i64(int(vb)) if is_s else u64(int(vb))
                 return b if a <= b else a
             if fn == "abs":
-                a = i64(int(self.eval_expr(e.args[0], env, old_env, signed_vars)))
-                return abs(a)
+                va = self.eval_expr(e.args[0], env, old_env, signed_vars, var_types)
+                if isinstance(va, Fraction):
+                    return abs(va)
+                a = i64(int(va))
+                # Wrap via i64 so abs(I64_MIN) == I64_MIN, matching Z3 wrela_abs and RV64
+                return i64(abs(a))
             if fn == "clamp":
-                x = int(self.eval_expr(e.args[0], env, old_env, signed_vars))
-                lo = int(self.eval_expr(e.args[1], env, old_env, signed_vars))
-                hi = int(self.eval_expr(e.args[2], env, old_env, signed_vars))
+                is_s = any(self._expr_is_signed(arg, signed_vars, var_types) for arg in e.args)
+                vx = self.eval_expr(e.args[0], env, old_env, signed_vars, var_types)
+                vlo = self.eval_expr(e.args[1], env, old_env, signed_vars, var_types)
+                vhi = self.eval_expr(e.args[2], env, old_env, signed_vars, var_types)
+                if any(isinstance(z, Fraction) for z in (vx, vlo, vhi)):
+                    return max(vlo, min(vhi, vx))
+                x = i64(int(vx)) if is_s else u64(int(vx))
+                lo = i64(int(vlo)) if is_s else u64(int(vlo))
+                hi = i64(int(vhi)) if is_s else u64(int(vhi))
                 return max(lo, min(hi, x))
             if fn == "sum":
-                arr = self.eval_expr(e.args[0], env, old_env, signed_vars)
+                arr = self.eval_expr(e.args[0], env, old_env, signed_vars, var_types)
                 if isinstance(arr, list):
                     acc = 0
                     for v in arr:
@@ -2566,7 +3010,7 @@ class WrelaSemanticsEvaluator:
                     return acc
                 return 0
             if fn == "argmax":
-                mp = self.eval_expr(e.args[0], env, old_env, signed_vars)
+                mp = self.eval_expr(e.args[0], env, old_env, signed_vars, var_types)
                 if isinstance(mp, dict):
                     if not mp:
                         return 0
@@ -2580,7 +3024,7 @@ class WrelaSemanticsEvaluator:
                     return best_i
                 return 0
             if fn == "argmin":
-                mp = self.eval_expr(e.args[0], env, old_env, signed_vars)
+                mp = self.eval_expr(e.args[0], env, old_env, signed_vars, var_types)
                 if isinstance(mp, dict):
                     if not mp:
                         return 0
@@ -2596,31 +3040,89 @@ class WrelaSemanticsEvaluator:
             if fn in self.ast.defs and self.ast.defs[fn].body is not None:
                 df = self.ast.defs[fn]
                 env2 = dict(env)
+                sv2 = set(signed_vars)
+                vt2 = dict(var_types)
                 for pd, aexpr in zip(df.params, e.args):
-                    env2[pd.name] = self.eval_expr(aexpr, env, old_env, signed_vars)
-                return self.eval_expr(df.body, env2, old_env, signed_vars)
+                    env2[pd.name] = self.eval_expr(aexpr, env, old_env, signed_vars, var_types)
+                    vt2[pd.name] = pd.ty
+                    if is_signed_type(pd.ty):
+                        sv2.add(pd.name)
+                    else:
+                        sv2.discard(pd.name)
+                return self.eval_expr(df.body, env2, old_env, sv2, vt2)
         raise ValueError(f"Unsupported expression in Python evaluator: {e.kind} {e.var} {e.op}")
 
-    def _expr_is_signed(self, e: Optional[Expr], signed_vars: Set[str]) -> bool:
+    def _expr_is_signed(
+        self,
+        e: Optional[Expr],
+        signed_vars: Set[str],
+        var_types: Optional[Dict[str, TypeRef]] = None,
+    ) -> bool:
         if e is None:
             return False
-        if e.kind == "unary" and e.op == "-":
+        var_types = var_types or {}
+        k = e.kind
+        if k == "unary" and e.op == "-":
             return True
-        if e.kind == "var":
-            return e.var in signed_vars
-        if e.kind == "index":
-            return self._expr_is_signed(e.lhs, signed_vars)
-        if e.kind == "binop":
-            return self._expr_is_signed(e.lhs, signed_vars) or self._expr_is_signed(e.rhs, signed_vars)
+        if k == "var":
+            if e.var in signed_vars:
+                return True
+            if e.var in var_types and is_signed_type(var_types[e.var]):
+                return True
+            if e.var in self.param_types and is_signed_type(self.param_types[e.var]):
+                return True
+            if e.var in self.ast.params and is_signed_type(self.ast.params[e.var].ty):
+                return True
+            return False
+        if k == "field":
+            ft = self._resolve_expr_type(e, var_types)
+            return is_signed_type(ft)
+        if k == "index":
+            return self._expr_is_signed(e.lhs, signed_vars, var_types)
+        if k == "binop":
+            return self._expr_is_signed(e.lhs, signed_vars, var_types) or self._expr_is_signed(
+                e.rhs, signed_vars, var_types
+            )
+        if k == "ite":
+            return self._expr_is_signed(e.then_e, signed_vars, var_types) or self._expr_is_signed(
+                e.else_e, signed_vars, var_types
+            )
+        if k == "let":
+            sv2 = set(signed_vars)
+            if self._expr_is_signed(e.lhs, signed_vars, var_types):
+                sv2.add(e.var)
+            else:
+                sv2.discard(e.var)
+            vt2 = dict(var_types)
+            lt = self._resolve_expr_type(e.lhs, var_types)
+            if lt is not None:
+                vt2[e.var] = lt
+            else:
+                vt2.pop(e.var, None)
+            return self._expr_is_signed(e.body, sv2, vt2)
+        if k == "call":
+            fn = e.var
+            if fn in ("fixed_raw", "to_i64", "abs"):
+                return True
+            if fn == "old" and e.args:
+                return self._expr_is_signed(e.args[0], signed_vars, var_types)
+            if fn in ("min", "max", "clamp"):
+                return any(self._expr_is_signed(a, signed_vars, var_types) for a in e.args)
+            if fn in self.ast.defs:
+                return is_signed_type(self.ast.defs[fn].ret_type)
+            return False
         return False
 
     @staticmethod
     def _as_bool(v: Any) -> bool:
         if isinstance(v, bool):
             return v
+        if isinstance(v, Fraction):
+            return v != 0
         return int(v) != 0
 
     def check_pure_domain(self, spec: PureSpecDecl, inp: Dict[str, Any]) -> bool:
+        var_types = {d.name: d.ty for d in spec.inputs + spec.outputs}
         signed_vars = {d.name for d in spec.inputs + spec.outputs if is_signed_type(d.ty)}
         for decl in spec.inputs:
             if decl.name not in inp:
@@ -2642,11 +3144,15 @@ class WrelaSemanticsEvaluator:
         for req in spec.requires:
             if req.expr is None or expr_uses_temporal_or_exotic(req.expr):
                 continue
-            if not self._as_bool(self.eval_expr(req.expr, inp, signed_vars=signed_vars)):
+            try:
+                if not self._as_bool(self.eval_expr(req.expr, inp, signed_vars=signed_vars, var_types=var_types)):
+                    return False
+            except Exception:
                 return False
         return True
 
     def check_pure_ensures(self, spec: PureSpecDecl, inp: Dict[str, Any], out: Dict[str, Any]) -> bool:
+        var_types = {d.name: d.ty for d in spec.inputs + spec.outputs}
         signed_vars = {d.name for d in spec.inputs + spec.outputs if is_signed_type(d.ty)}
         env = dict(inp)
         env.update(out)
@@ -2664,7 +3170,10 @@ class WrelaSemanticsEvaluator:
         for ens in spec.ensures:
             if ens.expr is None or expr_uses_temporal_or_exotic(ens.expr):
                 continue
-            if not self._as_bool(self.eval_expr(ens.expr, env, signed_vars=signed_vars)):
+            try:
+                if not self._as_bool(self.eval_expr(ens.expr, env, signed_vars=signed_vars, var_types=var_types)):
+                    return False
+            except Exception:
                 return False
         return True
 
@@ -2694,53 +3203,66 @@ class WrelaSemanticsEvaluator:
 
     def machine_init_state(self, m: MachineDecl) -> Dict[str, Any]:
         st: Dict[str, Any] = {}
-        local_params = dict(self.params)
-        for p in m.params:
-            if p.int_val is not None:
-                local_params[p.name] = p.int_val
-        ev = WrelaSemanticsEvaluator(self.ast, local_params)
+        ev, var_types = self._build_local_evaluator(m)
+        signed_vars = {k for k, t in var_types.items() if is_signed_type(t)}
         for sd in m.states:
+            var_types[sd.name] = sd.ty
+            if is_signed_type(sd.ty):
+                signed_vars.add(sd.name)
             if sd.init_expr is not None:
                 try:
-                    val = ev.eval_expr(sd.init_expr, st)
+                    val = ev.eval_expr(sd.init_expr, st, signed_vars=signed_vars, var_types=var_types)
                     if sd.ty.name == "Bool":
                         st[sd.name] = bool(val)
+                    elif sd.ty.name in ("Rat", "Real"):
+                        st[sd.name] = val if isinstance(val, Fraction) else Fraction(int(val), 1)
                     elif sd.ty.name == "Array":
                         n = resolve_dim(sd.ty.max_len, self.ast.params, 1)
                         if isinstance(val, list):
-                            st[sd.name] = (val + [0] * n)[:n]
+                            pad = [ev._default_value_for_type(sd.ty.elem_type) for _ in range(max(0, n - len(val)))]
+                            st[sd.name] = (val + pad)[:n]
                         else:
-                            st[sd.name] = [int(val)] * n
+                            st[sd.name] = [val] * n
+                    elif sd.ty.name in self.ast.structs and isinstance(val, dict):
+                        st[sd.name] = val
                     else:
-                        st[sd.name] = int(val)
+                        st[sd.name] = i64(int(val)) if is_signed_type(sd.ty) else u64(int(val))
                     continue
                 except Exception:
                     pass
-            # Default initializers matching Wrela/Constitution/Lift.lean (all zeros / false / empty map)
-            if sd.ty.name == "Bool":
-                st[sd.name] = False
-            elif sd.ty.name == "Array":
-                n = resolve_dim(sd.ty.max_len, self.ast.params, 1)
-                st[sd.name] = [0] * n
-            elif sd.ty.name == "Map":
-                st[sd.name] = {}
-            else:
-                st[sd.name] = 0
+            # Default initializers matching Wrela/Constitution/Lift.lean (all zeros / false / empty map / zero structs)
+            st[sd.name] = ev._default_value_for_type(sd.ty)
         return st
 
-    def check_machine_domain(self, m: MachineDecl, st: Dict[str, Any]) -> bool:
-        local_params = dict(self.params)
-        for p in m.params:
-            if p.int_val is not None:
-                local_params[p.name] = p.int_val
-        ev = WrelaSemanticsEvaluator(self.ast, local_params)
+    def check_machine_domain_detailed(
+        self, m: MachineDecl, st: Dict[str, Any]
+    ) -> Tuple[bool, List[Dict[str, Any]]]:
+        ev, var_types = self._build_local_evaluator(m)
+        for s in m.states:
+            var_types[s.name] = s.ty
         signed_vars = {s.name for s in m.states if is_signed_type(s.ty)}
+        signed_vars.update(k for k, t in var_types.items() if is_signed_type(t))
+        eval_errors: List[Dict[str, Any]] = []
         for inv in m.invariants:
             if inv.expr is None or expr_uses_temporal_or_exotic(inv.expr):
                 continue
-            if not ev._as_bool(ev.eval_expr(inv.expr, st, st, signed_vars)):
-                return False
-        return True
+            try:
+                if not ev._as_bool(ev.eval_expr(inv.expr, st, st, signed_vars, var_types)):
+                    return False, eval_errors
+            except (KeyError, ValueError, TypeError) as exc:
+                eval_errors.append({
+                    "badge": "[ASSUMED]",
+                    "target": m.name,
+                    "kind": "unverified_invariant_eval",
+                    "line": inv.line,
+                    "raw": inv.raw,
+                    "reason": str(exc),
+                })
+        return True, eval_errors
+
+    def check_machine_domain(self, m: MachineDecl, st: Dict[str, Any]) -> bool:
+        ok, _ = self.check_machine_domain_detailed(m, st)
+        return ok
 
     def step_machine(
         self,
@@ -2750,24 +3272,22 @@ class WrelaSemanticsEvaluator:
         args: Dict[str, Any],
     ) -> Tuple[int, Any, Dict[str, Any], List[Tuple[str, List[Any]]]]:
         """Execute one deterministic transition matching Wrela.Semantics.denoteMachineDetStep."""
-        local_params = dict(self.params)
-        for p in m.params:
-            if p.int_val is not None:
-                local_params[p.name] = p.int_val
-        ev = WrelaSemanticsEvaluator(self.ast, local_params)
-        signed_vars = {s.name for s in m.states if is_signed_type(s.ty)}
-        signed_vars.update(p.name for p in handler.params if is_signed_type(p.ty))
+        ev, var_types = self._build_local_evaluator(m)
+        for s in m.states:
+            var_types[s.name] = s.ty
+        for p in handler.params:
+            var_types[p.name] = p.ty
+        signed_vars = {k for k, t in var_types.items() if is_signed_type(t)}
+
+        def clone_val(v: Any) -> Any:
+            if isinstance(v, list):
+                return [clone_val(x) for x in v]
+            if isinstance(v, dict):
+                return {kk: clone_val(vv) for kk, vv in v.items()}
+            return v
 
         def clone_state(s: Dict[str, Any]) -> Dict[str, Any]:
-            out_s: Dict[str, Any] = {}
-            for k, v in s.items():
-                if isinstance(v, list):
-                    out_s[k] = list(v)
-                elif isinstance(v, dict):
-                    out_s[k] = dict(v)
-                else:
-                    out_s[k] = v
-            return out_s
+            return {k: clone_val(v) for k, v in s.items()}
 
         cur = clone_state(pre_st)
         env = dict(cur)
@@ -2783,15 +3303,19 @@ class WrelaSemanticsEvaluator:
             for st in stmts:
                 if st.kind == "require":
                     if st.expr is not None and not expr_uses_temporal_or_exotic(st.expr):
-                        if not ev._as_bool(ev.eval_expr(st.expr, env, old_env, signed_vars)):
+                        if not ev._as_bool(ev.eval_expr(st.expr, env, old_env, signed_vars, var_types)):
+                            return False
+                elif st.kind == "ensure":
+                    if st.expr is not None and not expr_uses_temporal_or_exotic(st.expr):
+                        if not ev._as_bool(ev.eval_expr(st.expr, env, old_env, signed_vars, var_types)):
                             return False
                 elif st.kind == "pick":
-                    lo = u64(int(ev.eval_expr(st.lo, env, old_env, signed_vars)))
-                    hi = u64(int(ev.eval_expr(st.hi, env, old_env, signed_vars)))
+                    lo = u64(int(ev.eval_expr(st.lo, env, old_env, signed_vars, var_types)))
+                    hi = u64(int(ev.eval_expr(st.hi, env, old_env, signed_vars, var_types)))
                     cands: List[int] = []
                     for v in range(lo, min(hi, lo + 1024)):
                         env[st.var] = v
-                        if ev._as_bool(ev.eval_expr(st.pred, env, old_env, signed_vars)):
+                        if ev._as_bool(ev.eval_expr(st.pred, env, old_env, signed_vars, var_types)):
                             cands.append(v)
                             if st.tie in ("smallest", "any"):
                                 break
@@ -2801,36 +3325,56 @@ class WrelaSemanticsEvaluator:
                     env[st.var] = chosen
                 elif st.kind == "let":
                     if st.expr is not None and not expr_uses_temporal_or_exotic(st.expr):
-                        env[st.var] = ev.eval_expr(st.expr, env, old_env, signed_vars)
+                        env[st.var] = ev.eval_expr(st.expr, env, old_env, signed_vars, var_types)
+                        if ev._expr_is_signed(st.expr, signed_vars, var_types):
+                            signed_vars.add(st.var)
+                        else:
+                            signed_vars.discard(st.var)
+                        lt = ev._resolve_expr_type(st.expr, var_types)
+                        if lt is not None:
+                            var_types[st.var] = lt
                 elif st.kind == "next":
                     if st.target is not None and st.expr is not None and not expr_uses_temporal_or_exotic(st.expr):
-                        val = ev.eval_expr(st.expr, env, old_env, signed_vars)
+                        val = ev.eval_expr(st.expr, env, old_env, signed_vars, var_types)
                         if st.target.kind == "var":
-                            # Normalize bool state fields
                             st_decl = next((s for s in m.states if s.name == st.target.var), None)
                             if st_decl and st_decl.ty.name == "Bool":
                                 val = ev._as_bool(val)
+                            elif st_decl and is_signed_type(st_decl.ty) and isinstance(val, int) and not isinstance(val, bool):
+                                val = i64(val)
+                            elif st_decl and st_decl.ty.name in ("U64", "Bitset", "U8") and isinstance(val, int) and not isinstance(val, bool):
+                                val = u64(val)
                             cur[st.target.var] = val
                             env[st.target.var] = val
                         elif st.target.kind == "index" and st.target.lhs and st.target.lhs.kind == "var":
                             aname = st.target.lhs.var
-                            idx = u64(int(ev.eval_expr(st.target.rhs, env, old_env, signed_vars)))
+                            idx = u64(int(ev.eval_expr(st.target.rhs, env, old_env, signed_vars, var_types)))
                             container = cur.get(aname)
+                            st_decl = next((s for s in m.states if s.name == aname), None)
+                            if st_decl and isinstance(val, int) and not isinstance(val, bool):
+                                val = i64(val) if is_signed_type(st_decl.ty) else u64(val)
                             if isinstance(container, list) and 0 <= idx < len(container):
                                 container[idx] = val
                                 env[aname] = container
                             elif isinstance(container, dict):
                                 container[idx] = val
                                 env[aname] = container
+                        elif st.target.kind == "field" and st.target.lhs and st.target.lhs.kind == "var":
+                            sname = st.target.lhs.var
+                            if isinstance(cur.get(sname), dict):
+                                cur[sname][st.target.var] = val
+                                env[sname] = cur[sname]
                 elif st.kind == "emit":
-                    eval_args = [
-                        ev.eval_expr(a, env, old_env, signed_vars)
-                        for a in st.args
-                        if not expr_uses_temporal_or_exotic(a)
-                    ]
+                    eval_args = []
+                    for a in st.args:
+                        if not expr_uses_temporal_or_exotic(a):
+                            try:
+                                eval_args.append(ev.eval_expr(a, env, old_env, signed_vars, var_types))
+                            except Exception:
+                                eval_args.append(0)
                     emits.append((st.port, eval_args))
                 elif st.kind == "if":
-                    cond_ok = ev._as_bool(ev.eval_expr(st.expr, env, old_env, signed_vars))
+                    cond_ok = ev._as_bool(ev.eval_expr(st.expr, env, old_env, signed_vars, var_types))
                     branch = st.then_stmts if cond_ok else st.else_stmts
                     if not exec_stmts(branch):
                         return False
@@ -2838,10 +3382,13 @@ class WrelaSemanticsEvaluator:
                     if st.reply_kind == "reject":
                         return False
                     if st.expr is not None and not expr_uses_temporal_or_exotic(st.expr):
-                        reply_val = ev.eval_expr(st.expr, env, old_env, signed_vars)
+                        reply_val = ev.eval_expr(st.expr, env, old_env, signed_vars, var_types)
             return True
 
-        accepted = exec_stmts(handler.stmts)
+        try:
+            accepted = exec_stmts(handler.stmts)
+        except (KeyError, ValueError, TypeError):
+            return 1, 0, clone_state(pre_st), []
         if not accepted:
             return 1, 0, clone_state(pre_st), []
         return status, reply_val, cur, emits
@@ -2904,10 +3451,12 @@ def _compact_state(st: Dict[str, Any]) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     for k, v in st.items():
         if isinstance(v, list) and len(v) > 8:
-            nz = {str(i): val for i, val in enumerate(v) if val != 0}
+            nz = {str(i): val for i, val in enumerate(v) if val != 0 and val is not False}
             out[k] = {"length": len(v), "nonzero": nz}
         elif isinstance(v, dict):
-            out[k] = {str(kk): vv for kk, vv in sorted(v.items())}
+            out[k] = {str(kk): vv for kk, vv in sorted(v.items(), key=lambda kv: str(kv[0]))}
+        elif isinstance(v, Fraction):
+            out[k] = f"{v.numerator}/{v.denominator}"
         else:
             out[k] = v
     return out
@@ -2924,6 +3473,8 @@ SMT_PRELUDE_BV64 = """\
   (ite (= b #x0000000000000000) a (bvurem a b)))
 (define-fun wrela_sdiv ((a (_ BitVec 64)) (b (_ BitVec 64))) (_ BitVec 64)
   (ite (= b #x0000000000000000) #x0000000000000000 (bvsdiv a b)))
+(define-fun wrela_srem ((a (_ BitVec 64)) (b (_ BitVec 64))) (_ BitVec 64)
+  (ite (= b #x0000000000000000) a (bvsrem a b)))
 (define-fun wrela_shl ((a (_ BitVec 64)) (b (_ BitVec 64))) (_ BitVec 64)
   (bvshl a (bvurem b (_ bv64 64))))
 (define-fun wrela_shr ((a (_ BitVec 64)) (b (_ BitVec 64))) (_ BitVec 64)
@@ -2959,12 +3510,12 @@ SMT_PRELUDE_BV64 = """\
 
 @dataclass
 class SymBinding:
-    kind: str  # "bv64", "bool", "array_scalar", "array_smt", "map_bounded", "struct"
+    kind: str  # "bv64", "bool", "array_scalar", "array_smt", "map_smt", "struct"
     smt: str = ""
     elems: List[str] = field(default_factory=list)
     length: int = 0
     len_smt: str = ""
-    present: List[str] = field(default_factory=list)  # for bounded map
+    present_smt: str = ""  # for unbounded map_smt: (Array (_ BitVec 64) Bool)
     fields: Dict[str, "SymBinding"] = field(default_factory=dict)  # for struct
     signed: bool = False
     is_u8: bool = False
@@ -2981,6 +3532,24 @@ class SmtEncoder:
                 self.params[k] = p.int_val
         if params:
             self.params.update(params)
+        self._q_counter: int = 0
+        self.bounded_approximation: bool = False
+        self.approximation_reasons: List[str] = []
+        self.uses_quantifiers: bool = False
+        self.aux_assertions: List[str] = []
+        self._aux_seen: Set[str] = set()
+
+    def reset_tracking(self) -> None:
+        self.bounded_approximation = False
+        self.approximation_reasons = []
+        self.uses_quantifiers = False
+        self.aux_assertions = []
+        self._aux_seen = set()
+
+    def mark_bounded_approximation(self, reason: str) -> None:
+        self.bounded_approximation = True
+        if reason not in self.approximation_reasons:
+            self.approximation_reasons.append(reason)
 
     def _const_int(self, e: Expr, env: Dict[str, SymBinding]) -> Optional[int]:
         if e.kind == "int":
@@ -2993,6 +3562,8 @@ class SmtEncoder:
                 return int(env[e.var].smt[2:], 16)
             if e.var in self.params:
                 return self.params[e.var]
+        if e.kind == "call" and e.var in ("fixed_raw", "to_i64") and len(e.args) == 1:
+            return self._const_int(e.args[0], env)
         if e.kind == "call" and e.var == "len" and e.args and e.args[0].kind == "var":
             b = env.get(e.args[0].var)
             if b is not None and not b.len_smt:
@@ -3004,17 +3575,58 @@ class SmtEncoder:
                 return (a + b) if e.op == "+" else (a - b)
         return None
 
-    def _is_signed(self, e: Optional[Expr], env: Dict[str, SymBinding]) -> bool:
+    def _is_signed(
+        self,
+        e: Optional[Expr],
+        env: Dict[str, SymBinding],
+        old_env: Optional[Dict[str, SymBinding]] = None,
+    ) -> bool:
         if e is None:
             return False
-        if e.kind == "unary" and e.op == "-":
+        k = e.kind
+        if k == "unary" and e.op == "-":
             return True
-        if e.kind == "var" and e.var in env:
-            return env[e.var].signed
-        if e.kind == "index":
-            return self._is_signed(e.lhs, env)
-        if e.kind == "binop":
-            return self._is_signed(e.lhs, env) or self._is_signed(e.rhs, env)
+        if k == "var":
+            if e.var in env:
+                return env[e.var].signed
+            if e.var in self.ast.params:
+                return is_signed_type(self.ast.params[e.var].ty)
+            return False
+        if k == "field":
+            if e.lhs is not None:
+                if e.lhs.kind == "var" and e.lhs.var in env:
+                    b = env[e.lhs.var]
+                    if b.kind == "struct" and e.var in b.fields:
+                        return b.fields[e.var].signed
+                elif e.lhs.kind == "call" and e.lhs.var == "old" and e.lhs.args:
+                    base_env = old_env if old_env is not None else env
+                    if e.lhs.args[0].kind == "var" and e.lhs.args[0].var in base_env:
+                        b = base_env[e.lhs.args[0].var]
+                        if b.kind == "struct" and e.var in b.fields:
+                            return b.fields[e.var].signed
+            return False
+        if k == "index":
+            return self._is_signed(e.lhs, env, old_env)
+        if k == "binop":
+            return self._is_signed(e.lhs, env, old_env) or self._is_signed(e.rhs, env, old_env)
+        if k == "ite":
+            return self._is_signed(e.then_e, env, old_env) or self._is_signed(e.else_e, env, old_env)
+        if k == "let":
+            env2 = dict(env)
+            env2[e.var] = SymBinding(kind="bv64", signed=self._is_signed(e.lhs, env, old_env))
+            return self._is_signed(e.body, env2, old_env)
+        if k == "call":
+            fn = e.var
+            if fn in ("fixed_raw", "to_i64", "abs"):
+                return True
+            if fn == "old" and e.args:
+                base_env = old_env if old_env is not None else env
+                return self._is_signed(e.args[0], base_env, base_env)
+            if fn in ("min", "max", "clamp"):
+                return any(self._is_signed(a, env, old_env) for a in e.args)
+            if fn in self.ast.defs:
+                return is_signed_type(self.ast.defs[fn].ret_type)
+            return False
         return False
 
     def encode_bool(
@@ -3038,6 +3650,26 @@ class SmtEncoder:
         if kind == "bv64":
             return t
         return f"(ite {t} {bv64_hex(1)} {bv64_hex(0)})"
+
+    def _register_map_extremum_axiom(self, fn: str, val_arr: str, pres_arr: str) -> str:
+        uf = "wrela_argmax" if fn == "argmax" else "wrela_argmin"
+        term = f"({uf} {val_arr} {pres_arr})"
+        if term not in self._aux_seen:
+            self._aux_seen.add(term)
+            self._q_counter += 1
+            kv = f"__q_amk_{self._q_counter}"
+            self.uses_quantifiers = True
+            cmp_le = "bvule" if fn == "argmax" else "bvuge"
+            ax = (
+                f"(let ((__r {term})) "
+                f"(ite (exists (({kv} (_ BitVec 64))) (select {pres_arr} {kv})) "
+                f"(and (select {pres_arr} __r) "
+                f"(forall (({kv} (_ BitVec 64))) (=> (select {pres_arr} {kv}) ({cmp_le} (select {val_arr} {kv}) (select {val_arr} __r)))) "
+                f"(forall (({kv} (_ BitVec 64))) (=> (and (select {pres_arr} {kv}) (= (select {val_arr} {kv}) (select {val_arr} __r))) (bvule __r {kv})))) "
+                f"(= __r {bv64_hex(0)})))"
+            )
+            self.aux_assertions.append(ax)
+        return term
 
     def encode_term(
         self,
@@ -3076,11 +3708,19 @@ class SmtEncoder:
             if e.op == "~":
                 return f"(bvnot {self.encode_bv64(e.rhs, env, old_env)})", "bv64"
         if k == "field":
-            if e.lhs and e.lhs.kind == "var" and e.lhs.var in env:
-                b = env[e.lhs.var]
-                if b.kind == "struct" and e.var in b.fields:
-                    fb = b.fields[e.var]
-                    return fb.smt, fb.kind
+            if e.lhs is not None:
+                if e.lhs.kind == "var" and e.lhs.var in env:
+                    b = env[e.lhs.var]
+                    if b.kind == "struct" and e.var in b.fields:
+                        fb = b.fields[e.var]
+                        return fb.smt, fb.kind
+                elif e.lhs.kind == "call" and e.lhs.var == "old" and e.lhs.args:
+                    base_env = old_env if old_env is not None else env
+                    if e.lhs.args[0].kind == "var" and e.lhs.args[0].var in base_env:
+                        b = base_env[e.lhs.args[0].var]
+                        if b.kind == "struct" and e.var in b.fields:
+                            fb = b.fields[e.var]
+                            return fb.smt, fb.kind
             raise ValueError(f"Unsupported struct field access in SMT: {e.lhs}.{e.var}")
         if k == "index":
             if e.lhs and e.lhs.kind == "var" and e.lhs.var in env:
@@ -3099,12 +3739,9 @@ class SmtEncoder:
                 if b.kind == "array_smt":
                     idx_smt = self.encode_bv64(e.rhs, env, old_env)
                     return f"(ite (bvult {idx_smt} {bv64_hex(b.length)}) (select {b.smt} {idx_smt}) {bv64_hex(0)})", "bv64"
-                if b.kind == "map_bounded":
+                if b.kind == "map_smt":
                     idx_smt = self.encode_bv64(e.rhs, env, old_env)
-                    acc = bv64_hex(0)
-                    for i in range(len(b.elems) - 1, -1, -1):
-                        acc = f"(ite (and (= {idx_smt} {bv64_hex(i)}) {b.present[i]}) {b.elems[i]} {acc})"
-                    return acc, "bv64"
+                    return f"(ite (select {b.present_smt} {idx_smt}) (select {b.smt} {idx_smt}) {bv64_hex(0)})", "bv64"
             raise ValueError(f"Unsupported array index in SMT: {e.lhs}")
         if k == "binop":
             op = e.op
@@ -3128,7 +3765,7 @@ class SmtEncoder:
                         tr = f"(ite {tr} {bv64_hex(1)} {bv64_hex(0)})"
                     eq = f"(= {tl} {tr})"
                 return (eq if op == "==" else f"(not {eq})"), "bool"
-            signed = self._is_signed(e.lhs, env) or self._is_signed(e.rhs, env)
+            signed = self._is_signed(e.lhs, env, old_env) or self._is_signed(e.rhs, env, old_env)
             a = self.encode_bv64(e.lhs, env, old_env)
             b = self.encode_bv64(e.rhs, env, old_env)
             if op == "<":
@@ -3143,10 +3780,11 @@ class SmtEncoder:
                 "+": "bvadd", "-": "bvsub", "*": "bvmul",
                 "&": "bvand", "|": "bvor", "^": "bvxor",
                 "<<": "wrela_shl", ">>": "wrela_shr",
-                "%": "wrela_urem",
             }
             if op == "/":
                 return f"({'wrela_sdiv' if signed else 'wrela_udiv'} {a} {b})", "bv64"
+            if op == "%":
+                return f"({'wrela_srem' if signed else 'wrela_urem'} {a} {b})", "bv64"
             if op in bv_ops:
                 return f"({bv_ops[op]} {a} {b})", "bv64"
         if k == "ite":
@@ -3163,12 +3801,61 @@ class SmtEncoder:
         if k == "let":
             val_t, val_k = self.encode_term(e.lhs, env, old_env)
             env2 = dict(env)
-            env2[e.var] = SymBinding(kind=val_k, smt=val_t, signed=self._is_signed(e.lhs, env))
+            env2[e.var] = SymBinding(kind=val_k, smt=val_t, signed=self._is_signed(e.lhs, env, old_env))
             return self.encode_term(e.body, env2, old_env)
+        if k in ("forall", "exists"):
+            binders: List[str] = []
+            domain_guards: List[str] = []
+            env2 = dict(env)
+            for vname, vty in e.vars:
+                if vty is None:
+                    raise ValueError(f"Untyped quantifier variable '{vname}' cannot be SMT-encoded")
+                self._q_counter += 1
+                qv = f"__q_{vname}_{self._q_counter}"
+                if vty.name == "Bool":
+                    binders.append(f"({qv} Bool)")
+                    env2[vname] = SymBinding(kind="bool", smt=qv)
+                elif vty.name in ("U64", "I64", "U8", "Fixed", "Bitset") or vty.name in self.ast.enums:
+                    binders.append(f"({qv} (_ BitVec 64))")
+                    env2[vname] = SymBinding(kind="bv64", smt=qv, signed=is_signed_type(vty), is_u8=(vty.name == "U8"))
+                    if vty.name == "U8":
+                        domain_guards.append(f"(bvule {qv} {bv64_hex(255)})")
+                    elif vty.name in self.ast.enums:
+                        domain_guards.append(f"(bvult {qv} {bv64_hex(len(self.ast.enums[vty.name]))})")
+                elif vty.name in self.ast.structs:
+                    _, sfields = self.ast.structs[vty.name]
+                    fmap: Dict[str, SymBinding] = {}
+                    for sf in sfields:
+                        fqv = f"{qv}__{sf.name}"
+                        if sf.ty.name == "Bool":
+                            binders.append(f"({fqv} Bool)")
+                            fmap[sf.name] = SymBinding(kind="bool", smt=fqv)
+                        elif sf.ty.name in ("U64", "I64", "U8", "Fixed", "Bitset") or sf.ty.name in self.ast.enums:
+                            binders.append(f"({fqv} (_ BitVec 64))")
+                            fmap[sf.name] = SymBinding(kind="bv64", smt=fqv, signed=is_signed_type(sf.ty), is_u8=(sf.ty.name == "U8"))
+                            if sf.ty.name == "U8":
+                                domain_guards.append(f"(bvule {fqv} {bv64_hex(255)})")
+                            elif sf.ty.name in self.ast.enums:
+                                domain_guards.append(f"(bvult {fqv} {bv64_hex(len(self.ast.enums[sf.ty.name]))})")
+                        else:
+                            raise ValueError(f"Unsupported struct field type '{sf.ty.name}' in quantifier")
+                    env2[vname] = SymBinding(kind="struct", fields=fmap)
+                else:
+                    raise ValueError(f"Unsupported quantifier variable type '{vty.name}'")
+            if not binders:
+                raise ValueError("Empty quantifier variable list")
+            self.uses_quantifiers = True
+            body_smt = self.encode_bool(e.body, env2, old_env)
+            if domain_guards:
+                dg = domain_guards[0] if len(domain_guards) == 1 else f"(and {' '.join(domain_guards)})"
+                body_smt = f"(=> {dg} {body_smt})" if k == "forall" else f"(and {dg} {body_smt})"
+            return f"({k} ({' '.join(binders)}) {body_smt})", "bool"
         if k in ("forall_range", "exists_range"):
             lo_c = self._const_int(e.lo, env)
             hi_c = self._const_int(e.hi, env)
-            if lo_c is not None and hi_c is not None and (hi_c - lo_c) <= 128:
+            if lo_c is not None and hi_c is not None and 0 <= lo_c and hi_c <= lo_c:
+                return ("true" if k == "forall_range" else "false"), "bool"
+            if lo_c is not None and hi_c is not None and 0 <= lo_c and (hi_c - lo_c) <= 128:
                 parts: List[str] = []
                 for j in range(lo_c, hi_c):
                     env2 = dict(env)
@@ -3178,24 +3865,25 @@ class SmtEncoder:
                     return ("true" if k == "forall_range" else "false"), "bool"
                 op_name = "and" if k == "forall_range" else "or"
                 return (parts[0] if len(parts) == 1 else f"({op_name} {' '.join(parts)})"), "bool"
-            # Symbolic bounded unroll (cap 64)
+            # True SMT-LIB2 bitvector quantifier for symbolic or large (>128) ranges — ZERO truncation!
+            self._q_counter += 1
+            qvar = f"__q_{e.var}_{self._q_counter}"
+            self.uses_quantifiers = True
             lo_s = self.encode_bv64(e.lo, env, old_env)
             hi_s = self.encode_bv64(e.hi, env, old_env)
-            cap = hi_c if (hi_c is not None and hi_c <= 64) else 16
-            parts = []
-            for j in range(0, cap):
-                jv = bv64_hex(j)
-                in_rng = f"(and (bvule {lo_s} {jv}) (bvult {jv} {hi_s}))"
-                env2 = dict(env)
-                env2[e.var] = SymBinding(kind="bv64", smt=jv)
-                bp = self.encode_bool(e.body, env2, old_env)
-                parts.append(f"(=> {in_rng} {bp})" if k == "forall_range" else f"(and {in_rng} {bp})")
-            op_name = "and" if k == "forall_range" else "or"
-            return (f"({op_name} {' '.join(parts)})" if parts else ("true" if k == "forall_range" else "false")), "bool"
+            env2 = dict(env)
+            env2[e.var] = SymBinding(kind="bv64", smt=qvar)
+            bp = self.encode_bool(e.body, env2, old_env)
+            in_rng = f"(and (bvule {lo_s} {qvar}) (bvult {qvar} {hi_s}))"
+            if k == "forall_range":
+                return f"(forall (({qvar} (_ BitVec 64))) (=> {in_rng} {bp}))", "bool"
+            return f"(exists (({qvar} (_ BitVec 64))) (and {in_rng} {bp}))", "bool"
         if k == "sum_range":
             lo_c = self._const_int(e.lo, env)
             hi_c = self._const_int(e.hi, env)
-            if lo_c is not None and hi_c is not None and (hi_c - lo_c) <= 128:
+            if lo_c is not None and hi_c is not None and 0 <= lo_c and hi_c <= lo_c:
+                return bv64_hex(0), "bv64"
+            if lo_c is not None and hi_c is not None and 0 <= lo_c and (hi_c - lo_c) <= 128:
                 acc = bv64_hex(0)
                 for j in range(lo_c, hi_c):
                     env2 = dict(env)
@@ -3203,6 +3891,7 @@ class SmtEncoder:
                     term = self.encode_bv64(e.body, env2, old_env)
                     acc = term if acc == bv64_hex(0) else f"(bvadd {acc} {term})"
                 return acc, "bv64"
+            self.mark_bounded_approximation(f"sum_range({e.var}) unrolled with bounded cap=16")
             lo_s = self.encode_bv64(e.lo, env, old_env)
             hi_s = self.encode_bv64(e.hi, env, old_env)
             acc = bv64_hex(0)
@@ -3217,7 +3906,9 @@ class SmtEncoder:
         if k == "count_range":
             lo_c = self._const_int(e.lo, env)
             hi_c = self._const_int(e.hi, env)
-            if lo_c is not None and hi_c is not None and (hi_c - lo_c) <= 128:
+            if lo_c is not None and hi_c is not None and 0 <= lo_c and hi_c <= lo_c:
+                return bv64_hex(0), "bv64"
+            if lo_c is not None and hi_c is not None and 0 <= lo_c and (hi_c - lo_c) <= 128:
                 acc = bv64_hex(0)
                 for j in range(lo_c, hi_c):
                     env2 = dict(env)
@@ -3226,6 +3917,7 @@ class SmtEncoder:
                     inc = f"(ite {bp} {bv64_hex(1)} {bv64_hex(0)})"
                     acc = inc if acc == bv64_hex(0) else f"(bvadd {acc} {inc})"
                 return acc, "bv64"
+            self.mark_bounded_approximation(f"count_range({e.var}) unrolled with bounded cap=16")
             lo_s = self.encode_bv64(e.lo, env, old_env)
             hi_s = self.encode_bv64(e.hi, env, old_env)
             acc = bv64_hex(0)
@@ -3242,12 +3934,41 @@ class SmtEncoder:
             if fn == "len":
                 if e.args and e.args[0].kind == "var" and e.args[0].var in env:
                     b = env[e.args[0].var]
+                    if b.kind == "map_smt":
+                        raise ValueError("Symbolic len(Map) is not directly encodable in BV64 SMT")
                     return (b.len_smt if b.len_smt else bv64_hex(b.length)), "bv64"
-                return bv64_hex(0), "bv64"
+                raise ValueError("Unsupported len() argument in SMT")
+            if fn == "contains":
+                if len(e.args) == 2 and e.args[0].kind == "var" and e.args[0].var in env:
+                    b = env[e.args[0].var]
+                    if b.kind == "map_smt":
+                        ks = self.encode_bv64(e.args[1], env, old_env)
+                        return f"(select {b.present_smt} {ks})", "bool"
+                raise ValueError("Unsupported contains() call in SMT")
             if fn == "old":
                 if old_env is not None:
                     return self.encode_term(e.args[0], old_env, old_env)
                 return self.encode_term(e.args[0], env, old_env)
+            if fn in ("fixed_raw", "to_i64"):
+                return self.encode_bv64(e.args[0], env, old_env), "bv64"
+            if fn == "disjoint":
+                if (
+                    len(e.args) == 2
+                    and e.args[0].kind == "call" and e.args[0].var == "mem_range" and len(e.args[0].args) == 2
+                    and e.args[1].kind == "call" and e.args[1].var == "mem_range" and len(e.args[1].args) == 2
+                ):
+                    b1 = self.encode_bv64(e.args[0].args[0], env, old_env)
+                    l1 = self.encode_bv64(e.args[0].args[1], env, old_env)
+                    b2 = self.encode_bv64(e.args[1].args[0], env, old_env)
+                    l2 = self.encode_bv64(e.args[1].args[1], env, old_env)
+                    e1 = f"(bvadd {b1} {l1})"
+                    e2 = f"(bvadd {b2} {l2})"
+                    return f"(or (and (bvule {b1} {e1}) (bvule {e1} {b2})) (and (bvule {b2} {e2}) (bvule {e2} {b1})))", "bool"
+                raise ValueError("Unsupported disjoint() arguments in SMT")
+            if fn == "mask_index":
+                idx = self.encode_bv64(e.args[0], env, old_env)
+                cap = self.encode_bv64(e.args[1], env, old_env)
+                return f"(ite (bvult {idx} {cap}) {idx} {bv64_hex(0)})", "bv64"
             if fn == "bit":
                 w = self.encode_bv64(e.args[0], env, old_env)
                 b = self.encode_bv64(e.args[1], env, old_env)
@@ -3259,10 +3980,10 @@ class SmtEncoder:
             if fn == "popcount":
                 return f"(wrela_popcount {self.encode_bv64(e.args[0], env, old_env)})", "bv64"
             if fn == "min":
-                signed = self._is_signed(e.args[0], env) or self._is_signed(e.args[1], env)
+                signed = self._is_signed(e.args[0], env, old_env) or self._is_signed(e.args[1], env, old_env)
                 return f"({'wrela_smin' if signed else 'wrela_min'} {self.encode_bv64(e.args[0], env, old_env)} {self.encode_bv64(e.args[1], env, old_env)})", "bv64"
             if fn == "max":
-                signed = self._is_signed(e.args[0], env) or self._is_signed(e.args[1], env)
+                signed = self._is_signed(e.args[0], env, old_env) or self._is_signed(e.args[1], env, old_env)
                 return f"({'wrela_smax' if signed else 'wrela_max'} {self.encode_bv64(e.args[0], env, old_env)} {self.encode_bv64(e.args[1], env, old_env)})", "bv64"
             if fn == "abs":
                 return f"(wrela_abs {self.encode_bv64(e.args[0], env, old_env)})", "bv64"
@@ -3270,7 +3991,7 @@ class SmtEncoder:
                 x = self.encode_bv64(e.args[0], env, old_env)
                 lo = self.encode_bv64(e.args[1], env, old_env)
                 hi = self.encode_bv64(e.args[2], env, old_env)
-                signed = self._is_signed(e.args[0], env) or self._is_signed(e.args[1], env)
+                signed = any(self._is_signed(arg, env, old_env) for arg in e.args)
                 mn = "wrela_smin" if signed else "wrela_min"
                 mx = "wrela_smax" if signed else "wrela_max"
                 return f"({mx} {lo} ({mn} {hi} {x}))", "bv64"
@@ -3283,36 +4004,46 @@ class SmtEncoder:
                             acc = f"(bvadd {acc} {el})"
                         return acc, "bv64"
                     if b.kind == "array_smt":
+                        if b.length > 64:
+                            self.mark_bounded_approximation(f"sum({e.args[0].var}) truncated at 64/{b.length}")
                         acc = bv64_hex(0)
                         for i in range(min(b.length, 64)):
                             term = f"(select {b.smt} {bv64_hex(i)})"
                             acc = term if acc == bv64_hex(0) else f"(bvadd {acc} {term})"
                         return acc, "bv64"
-                return bv64_hex(0), "bv64"
+                raise ValueError(f"Unsupported sum() argument in SMT: {e.args}")
             if fn in ("argmax", "argmin"):
                 if e.args and e.args[0].kind == "var" and e.args[0].var in env:
                     b = env[e.args[0].var]
-                    if b.kind == "map_bounded":
+                    if b.kind == "map_smt":
+                        return self._register_map_extremum_axiom(fn, b.smt, b.present_smt), "bv64"
+                    if b.kind == "array_scalar" and b.elems:
                         cmp_op = "bvugt" if fn == "argmax" else "bvult"
-                        # Deterministic tie-break (smallest index) over present entries; 0 if empty
                         best_k = bv64_hex(0)
-                        best_v = bv64_hex(0)
-                        any_p = "false"
-                        for i in range(len(b.elems)):
-                            p = b.present[i]
-                            v = b.elems[i]
-                            better = f"(and {p} (or (not {any_p}) ({cmp_op} {v} {best_v})))"
+                        best_v = b.elems[0]
+                        for i in range(1, len(b.elems)):
+                            better = f"({cmp_op} {b.elems[i]} {best_v})"
                             best_k = f"(ite {better} {bv64_hex(i)} {best_k})"
-                            best_v = f"(ite {better} {v} {best_v})"
-                            any_p = f"(or {any_p} {p})"
+                            best_v = f"(ite {better} {b.elems[i]} {best_v})"
                         return best_k, "bv64"
-                return bv64_hex(0), "bv64"
+                raise ValueError(f"Unsupported {fn}() argument in SMT")
             if fn in self.ast.defs and self.ast.defs[fn].body is not None:
                 df = self.ast.defs[fn]
                 env2 = dict(env)
                 for pd, aexpr in zip(df.params, e.args):
-                    at, ak = self.encode_term(aexpr, env, old_env)
-                    env2[pd.name] = SymBinding(kind=ak, smt=at, signed=is_signed_type(pd.ty))
+                    if aexpr.kind == "var" and aexpr.var in env and env[aexpr.var].kind == "struct":
+                        env2[pd.name] = env[aexpr.var]
+                    elif aexpr.kind == "struct_lit" and aexpr.var in self.ast.structs:
+                        _, sfields = self.ast.structs[aexpr.var]
+                        fmap: Dict[str, SymBinding] = {}
+                        for sf in sfields:
+                            if sf.name in aexpr.fields:
+                                ft, fk = self.encode_term(aexpr.fields[sf.name], env, old_env)
+                                fmap[sf.name] = SymBinding(kind=fk, smt=ft, signed=is_signed_type(sf.ty))
+                        env2[pd.name] = SymBinding(kind="struct", fields=fmap)
+                    else:
+                        at, ak = self.encode_term(aexpr, env, old_env)
+                        env2[pd.name] = SymBinding(kind=ak, smt=at, signed=is_signed_type(pd.ty))
                 return self.encode_term(df.body, env2, old_env)
         raise ValueError(f"Unsupported SMT expression: kind={k} op={e.op} var={e.var}")
 
@@ -3329,28 +4060,98 @@ class PureSmtLayout:
     input_vars: List[str]
     output_vars: List[str]
     array_lens: Dict[str, int]
+    input_decls_smt: List[str] = field(default_factory=list)
+    output_decls_smt: List[str] = field(default_factory=list)
+    input_domain_assertions: List[Tuple[str, str]] = field(default_factory=list)
+    output_domain_assertions: List[Tuple[str, str]] = field(default_factory=list)
 
 
-def choose_probe_lengths(spec: PureSpecDecl, params: Dict[str, ParamDecl]) -> List[int]:
+def _extract_len_boundary_constants(exprs: Sequence[Optional[Expr]], params: Dict[str, ParamDecl]) -> Set[int]:
+    """Scan pure requires/ensures for integer constants compared against `len(...)`."""
+    found: Set[int] = set()
+
+    def const_val(e: Optional[Expr]) -> Optional[int]:
+        if e is None:
+            return None
+        if e.kind == "int":
+            return int(e.val)
+        if e.kind == "var" and e.var in params and params[e.var].int_val is not None:
+            return int(params[e.var].int_val)
+        return None
+
+    def is_len_call(e: Optional[Expr]) -> bool:
+        return e is not None and e.kind == "call" and e.var == "len"
+
+    def walk(e: Optional[Expr]) -> None:
+        if e is None:
+            return
+        if e.kind == "binop" and e.op in ("==", "!=", "<", "<=", ">", ">="):
+            if is_len_call(e.lhs):
+                cv = const_val(e.rhs)
+                if cv is not None and 0 <= cv <= MAX_ARRAY_LEN:
+                    found.update({cv - 1, cv, cv + 1})
+            elif is_len_call(e.rhs):
+                cv = const_val(e.lhs)
+                if cv is not None and 0 <= cv <= MAX_ARRAY_LEN:
+                    found.update({cv - 1, cv, cv + 1})
+        for sub in (e.lhs, e.rhs, e.lo, e.hi, e.cond, e.then_e, e.else_e, e.body):
+            walk(sub)
+        for a in e.args:
+            walk(a)
+        for v in e.fields.values():
+            walk(v)
+
+    for ex in exprs:
+        walk(ex)
+    return found
+
+
+def choose_probe_lengths(
+    spec: PureSpecDecl,
+    params: Dict[str, ParamDecl],
+    *,
+    for_lint: bool = False,
+) -> List[int]:
     """Choose representative concrete array lengths inside declared `[min_len, max_len]`."""
     arr_decls = [d for d in spec.inputs + spec.outputs if d.ty.name in ("Array", "Bytes")]
     if not arr_decls:
         return [1]
-    min_all = max(resolve_dim(d.ty.min_len, params, 0) for d in arr_decls)
-    max_all = min(resolve_dim(d.ty.max_len, params, MAX_ARRAY_LEN) for d in arr_decls)
+    in_arrs = [d for d in spec.inputs if d.ty.name in ("Array", "Bytes")]
+    ref_decls = in_arrs if in_arrs else arr_decls
+    min_all = max(resolve_dim(d.ty.min_len, params, 0) for d in ref_decls)
+    max_all = min(resolve_dim(d.ty.max_len, params, MAX_ARRAY_LEN) for d in ref_decls)
     if min_all > max_all:
-        # Use primary array bounds independently
-        d0 = arr_decls[0]
-        lo = resolve_dim(d0.ty.min_len, params, 1)
-        hi = resolve_dim(d0.ty.max_len, params, 4)
-        return [lo] if lo == hi else sorted({lo, min(hi, max(lo, 2)), min(hi, max(lo, 3))})
+        d0 = ref_decls[0]
+        min_all = resolve_dim(d0.ty.min_len, params, 1)
+        max_all = resolve_dim(d0.ty.max_len, params, 4)
     if min_all == max_all:
         return [min_all]
-    cands = [min_all]
+
+    len_bounds = _extract_len_boundary_constants(
+        [c.expr for c in spec.requires] + [c.expr for c in spec.ensures],
+        params,
+    )
+    cands: List[int] = [min_all]
+    if min_all + 1 <= max_all and (min_all + 1) not in cands:
+        cands.append(min_all + 1)
     for target in (1, 2, 3, 4):
         if min_all <= target <= max_all and target not in cands:
             cands.append(target)
-    return cands[:4]
+    for kb in sorted(len_bounds):
+        if min_all <= kb <= max_all and kb not in cands:
+            cands.append(kb)
+    if for_lint:
+        if max_all <= 64:
+            if max_all not in cands:
+                cands.append(max_all)
+        else:
+            for extra in (16,):
+                if min_all <= extra <= max_all and extra not in cands:
+                    cands.append(extra)
+            if len_bounds and max_all not in cands and max_all <= 128:
+                cands.append(max_all)
+        return sorted(set(cands))
+    return cands[:6]
 
 
 def build_pure_smt_layout(
@@ -3362,7 +4163,11 @@ def build_pure_smt_layout(
     output_suffix: str = "",
 ) -> PureSmtLayout:
     decls: List[str] = []
+    in_decls: List[str] = []
+    out_decls: List[str] = []
     dom: List[Tuple[str, str]] = []
+    in_dom: List[Tuple[str, str]] = []
+    out_dom: List[Tuple[str, str]] = []
     env: Dict[str, SymBinding] = {}
     in_vars: List[str] = []
     out_vars: List[str] = []
@@ -3370,7 +4175,18 @@ def build_pure_smt_layout(
 
     def add_decl(d: VarDecl, sfx: str, is_output: bool) -> None:
         vlist = out_vars if is_output else in_vars
+        dlist = out_decls if is_output else in_decls
+        dom_list = out_dom if is_output else in_dom
         signed = is_signed_type(d.ty)
+
+        def emit_decl(stmt: str) -> None:
+            decls.append(stmt)
+            dlist.append(stmt)
+
+        def emit_dom(name: str, expr_s: str) -> None:
+            dom.append((name, expr_s))
+            dom_list.append((name, expr_s))
+
         if d.ty.name in ("Array", "Bytes"):
             lo = resolve_dim(d.ty.min_len, ast.params, 0)
             hi = resolve_dim(d.ty.max_len, ast.params, MAX_ARRAY_LEN)
@@ -3378,48 +4194,78 @@ def build_pure_smt_layout(
                 length = lo
                 len_smt = ""
             elif is_output and lo == 0:
-                # Dynamic output length bounded by arr_len
                 length = max(1, min(hi, arr_len))
                 lname = f"len_{d.name}{sfx}"
-                decls.append(f"(declare-const {lname} (_ BitVec 64))")
-                dom.append((f"dom_{lname}", f"(and (bvule {bv64_hex(lo)} {lname}) (bvule {lname} {bv64_hex(length)}))"))
+                emit_decl(f"(declare-const {lname} (_ BitVec 64))")
+                emit_dom(f"dom_{lname}", f"(and (bvule {bv64_hex(lo)} {lname}) (bvule {lname} {bv64_hex(length)}))")
                 vlist.append(lname)
                 len_smt = lname
             else:
                 length = max(lo, min(hi, arr_len))
                 len_smt = ""
-            elems: List[str] = []
             is_u8 = d.ty.name == "Bytes" or (d.ty.elem_type is not None and d.ty.elem_type.name == "U8")
-            for i in range(length):
-                en = f"{d.name}{sfx}_{i}"
-                decls.append(f"(declare-const {en} (_ BitVec 64))")
-                vlist.append(en)
-                elems.append(en)
+            if length <= 16:
+                elems: List[str] = []
+                for i in range(length):
+                    en = f"{d.name}{sfx}_{i}"
+                    emit_decl(f"(declare-const {en} (_ BitVec 64))")
+                    vlist.append(en)
+                    elems.append(en)
+                    if is_u8:
+                        emit_dom(f"dom_{en}_u8", f"(bvule {en} {bv64_hex(255)})")
+                env[d.name] = SymBinding(
+                    kind="array_scalar",
+                    elems=elems,
+                    length=length,
+                    len_smt=len_smt,
+                    signed=signed,
+                    is_u8=is_u8,
+                )
+            else:
+                an = f"{d.name}{sfx}"
+                emit_decl(f"(declare-const {an} (Array (_ BitVec 64) (_ BitVec 64)))")
+                vlist.append(an)
                 if is_u8:
-                    dom.append((f"dom_{en}_u8", f"(bvule {en} {bv64_hex(255)})"))
-            env[d.name] = SymBinding(
-                kind="array_scalar",
-                elems=elems,
-                length=length,
-                len_smt=len_smt,
-                signed=signed,
-                is_u8=is_u8,
-            )
+                    emit_dom(
+                        f"dom_{an}_u8",
+                        f"(forall ((__q_u8i (_ BitVec 64))) (=> (bvult __q_u8i {bv64_hex(length)}) (bvule (select {an} __q_u8i) {bv64_hex(255)})))",
+                    )
+                env[d.name] = SymBinding(
+                    kind="array_smt",
+                    smt=an,
+                    length=length,
+                    len_smt=len_smt,
+                    signed=signed,
+                    is_u8=is_u8,
+                )
             array_lens[d.name] = length
         elif d.ty.name == "Bool":
             vn = f"{d.name}{sfx}"
-            decls.append(f"(declare-const {vn} Bool)")
+            emit_decl(f"(declare-const {vn} Bool)")
             vlist.append(vn)
             env[d.name] = SymBinding(kind="bool", smt=vn)
+        elif d.ty.name in ast.structs:
+            _, sfields = ast.structs[d.ty.name]
+            fmap: Dict[str, SymBinding] = {}
+            for sf in sfields:
+                fvn = f"{d.name}{sfx}__{sf.name}"
+                if sf.ty.name == "Bool":
+                    emit_decl(f"(declare-const {fvn} Bool)")
+                    fmap[sf.name] = SymBinding(kind="bool", smt=fvn)
+                else:
+                    emit_decl(f"(declare-const {fvn} (_ BitVec 64))")
+                    fmap[sf.name] = SymBinding(kind="bv64", smt=fvn, signed=is_signed_type(sf.ty))
+                vlist.append(fvn)
+            env[d.name] = SymBinding(kind="struct", fields=fmap)
         else:
             vn = f"{d.name}{sfx}"
-            decls.append(f"(declare-const {vn} (_ BitVec 64))")
+            emit_decl(f"(declare-const {vn} (_ BitVec 64))")
             vlist.append(vn)
             is_u8 = d.ty.name == "U8"
             if is_u8:
-                dom.append((f"dom_{vn}_u8", f"(bvule {vn} {bv64_hex(255)})"))
+                emit_dom(f"dom_{vn}_u8", f"(bvule {vn} {bv64_hex(255)})")
             elif d.ty.name in ast.enums:
-                dom.append((f"dom_{vn}_enum", f"(bvult {vn} {bv64_hex(len(ast.enums[d.ty.name]))})"))
+                emit_dom(f"dom_{vn}_enum", f"(bvult {vn} {bv64_hex(len(ast.enums[d.ty.name]))})")
             env[d.name] = SymBinding(kind="bv64", smt=vn, signed=signed, is_u8=is_u8)
 
     for d in spec.inputs:
@@ -3429,7 +4275,13 @@ def build_pure_smt_layout(
         for d in spec.outputs:
             add_decl(d, osfx, is_output=True)
 
-    return PureSmtLayout(decls, dom, env, in_vars, out_vars, array_lens)
+    return PureSmtLayout(
+        decls, dom, env, in_vars, out_vars, array_lens,
+        input_decls_smt=in_decls,
+        output_decls_smt=out_decls,
+        input_domain_assertions=in_dom,
+        output_domain_assertions=out_dom,
+    )
 
 
 def encode_pure_tie_constraint(
@@ -3438,33 +4290,50 @@ def encode_pure_tie_constraint(
     env: Dict[str, SymBinding],
     arr_len: int,
 ) -> Optional[str]:
-    """Encode `tie smallest_index` / `tie largest_index` as a quantifier-free SMT formula."""
+    """Encode `tie smallest_index` / `tie largest_index` as an exact SMT formula."""
     if spec.tie not in ("smallest_index", "largest_index") or len(spec.outputs) != 1:
         return None
     oname = spec.outputs[0].name
     obind = env.get(oname)
     if obind is None or obind.kind != "bv64":
         return None
-    # Check candidate indices 0..arr_len-1
-    clauses: List[str] = []
-    for cand in range(arr_len):
-        env_c = dict(env)
-        env_c[oname] = SymBinding(kind="bv64", smt=bv64_hex(cand), signed=obind.signed)
-        ens_terms: List[str] = []
-        for ens in spec.ensures:
-            if ens.expr is None or expr_uses_temporal_or_exotic(ens.expr):
+    if arr_len <= 64:
+        clauses: List[str] = []
+        for cand in range(arr_len):
+            env_c = dict(env)
+            env_c[oname] = SymBinding(kind="bv64", smt=bv64_hex(cand), signed=obind.signed)
+            ens_terms: List[str] = []
+            for ens in spec.ensures:
+                if ens.expr is None or expr_uses_temporal_or_exotic(ens.expr):
+                    continue
+                ens_terms.append(enc.encode_bool(ens.expr, env_c))
+            if not ens_terms:
                 continue
-            ens_terms.append(enc.encode_bool(ens.expr, env_c))
-        if not ens_terms:
-            continue
-        ens_c = ens_terms[0] if len(ens_terms) == 1 else f"(and {' '.join(ens_terms)})"
-        if spec.tie == "smallest_index":
-            clauses.append(f"(=> (bvult {bv64_hex(cand)} {obind.smt}) (not {ens_c}))")
-        else:
-            clauses.append(f"(=> (bvult {obind.smt} {bv64_hex(cand)}) (not {ens_c}))")
-    if not clauses:
+            ens_c = ens_terms[0] if len(ens_terms) == 1 else f"(and {' '.join(ens_terms)})"
+            if spec.tie == "smallest_index":
+                clauses.append(f"(=> (bvult {bv64_hex(cand)} {obind.smt}) (not {ens_c}))")
+            else:
+                clauses.append(f"(=> (bvult {obind.smt} {bv64_hex(cand)}) (not {ens_c}))")
+        if not clauses:
+            return None
+        return clauses[0] if len(clauses) == 1 else f"(and {' '.join(clauses)})"
+    # General exact BV64 quantifier for large arr_len > 64
+    enc._q_counter += 1
+    cv = f"__q_tie_{enc._q_counter}"
+    enc.uses_quantifiers = True
+    env_c = dict(env)
+    env_c[oname] = SymBinding(kind="bv64", smt=cv, signed=obind.signed)
+    ens_terms = [
+        enc.encode_bool(ens.expr, env_c)
+        for ens in spec.ensures
+        if ens.expr is not None and not expr_uses_temporal_or_exotic(ens.expr)
+    ]
+    if not ens_terms:
         return None
-    return clauses[0] if len(clauses) == 1 else f"(and {' '.join(clauses)})"
+    ens_c = ens_terms[0] if len(ens_terms) == 1 else f"(and {' '.join(ens_terms)})"
+    if spec.tie == "smallest_index":
+        return f"(forall (({cv} (_ BitVec 64))) (=> (bvult {cv} {obind.smt}) (not {ens_c})))"
+    return f"(forall (({cv} (_ BitVec 64))) (=> (and (bvugt {cv} {obind.smt}) (bvult {cv} {bv64_hex(arr_len)})) (not {ens_c})))"
 
 
 def extract_pure_values_from_model(
@@ -3473,6 +4342,7 @@ def extract_pure_values_from_model(
     arr_lens: Dict[str, int],
     in_suffix: str = "",
     out_suffix: str = "",
+    ast: Optional[SpecFileAST] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     inp: Dict[str, Any] = {}
     out: Dict[str, Any] = {}
@@ -3484,6 +4354,16 @@ def extract_pure_values_from_model(
             lname = f"len_{d.name}{sfx}"
             if lname in model:
                 n = int(model[lname])
+            an = f"{d.name}{sfx}"
+            if an in model and isinstance(model[an], dict):
+                raw_arr = model[an]
+                default_v = int(raw_arr.get("__default__", 0))
+                vals = [i64(default_v) if signed else u64(default_v)] * n
+                for k, v in raw_arr.items():
+                    if isinstance(k, int) and 0 <= k < n:
+                        vi = int(v) if not isinstance(v, bool) else int(v)
+                        vals[k] = i64(vi) if signed else u64(vi)
+                return vals
             vals = []
             for idx in range(n):
                 raw = model.get(f"{d.name}{sfx}_{idx}", 0)
@@ -3492,6 +4372,17 @@ def extract_pure_values_from_model(
             return vals
         if d.ty.name == "Bool":
             return bool(model.get(f"{d.name}{sfx}", False))
+        if ast is not None and d.ty.name in ast.structs:
+            _, sfields = ast.structs[d.ty.name]
+            fdict: Dict[str, Any] = {}
+            for sf in sfields:
+                raw_v = model.get(f"{d.name}{sfx}__{sf.name}", False if sf.ty.name == "Bool" else 0)
+                if sf.ty.name == "Bool":
+                    fdict[sf.name] = bool(raw_v)
+                else:
+                    vi = int(raw_v) if not isinstance(raw_v, bool) else int(raw_v)
+                    fdict[sf.name] = i64(vi) if is_signed_type(sf.ty) else u64(vi)
+            return fdict
         raw = model.get(f"{d.name}{sfx}", 0)
         v = int(raw) if not isinstance(raw, bool) else int(raw)
         return i64(v) if signed else u64(v)
@@ -3507,6 +4398,9 @@ def extract_pure_values_from_model(
 # Machine SMT Builder Helpers (State Encoding & Bounded Transition Encoding)
 # =============================================================================
 
+_SCALAR_SMT_TYPES = {"U64", "I64", "U8", "Bool", "Fixed", "Bitset"}
+
+
 def declare_machine_state_step(
     ast: SpecFileAST,
     m: MachineDecl,
@@ -3514,7 +4408,11 @@ def declare_machine_state_step(
     params: Dict[str, int],
     map_cap: int = DEFAULT_MAP_CAP,
 ) -> Tuple[List[str], Dict[str, SymBinding], List[str]]:
-    """Declare SMT-LIB2 variables for machine state at step `step`."""
+    """Declare SMT-LIB2 variables for machine state at step `step`.
+
+    Maps (`Map<K, V>`) are encoded with UNBOUNDED SMT arrays `(Array BV64 BV64)`
+    plus presence `(Array BV64 Bool)` — ZERO synthetic key-range cap.
+    """
     decls: List[str] = []
     env: Dict[str, SymBinding] = {}
     tracked: List[str] = []
@@ -3543,17 +4441,30 @@ def declare_machine_state_step(
                 tracked.append(an)
                 env[sd.name] = SymBinding(kind="array_smt", smt=an, length=n, signed=signed)
         elif sd.ty.name == "Map":
-            elems = []
-            pres = []
-            for i in range(map_cap):
-                pn = f"{pfx}{sd.name}_p_{i}"
-                vn = f"{pfx}{sd.name}_v_{i}"
-                decls.append(f"(declare-const {pn} Bool)")
-                decls.append(f"(declare-const {vn} (_ BitVec 64))")
-                tracked.extend([pn, vn])
-                pres.append(pn)
-                elems.append(vn)
-            env[sd.name] = SymBinding(kind="map_bounded", elems=elems, present=pres, length=map_cap)
+            val_arr = f"{pfx}{sd.name}_val"
+            pres_arr = f"{pfx}{sd.name}_pres"
+            decls.append(f"(declare-const {val_arr} (Array (_ BitVec 64) (_ BitVec 64)))")
+            decls.append(f"(declare-const {pres_arr} (Array (_ BitVec 64) Bool))")
+            tracked.extend([val_arr, pres_arr])
+            env[sd.name] = SymBinding(
+                kind="map_smt",
+                smt=val_arr,
+                present_smt=pres_arr,
+                signed=is_signed_type(sd.ty.val_type),
+            )
+        elif sd.ty.name in ast.structs:
+            _, sfields = ast.structs[sd.ty.name]
+            fmap: Dict[str, SymBinding] = {}
+            for sf in sfields:
+                fvn = f"{pfx}{sd.name}__{sf.name}"
+                if sf.ty.name == "Bool":
+                    decls.append(f"(declare-const {fvn} Bool)")
+                    fmap[sf.name] = SymBinding(kind="bool", smt=fvn)
+                else:
+                    decls.append(f"(declare-const {fvn} (_ BitVec 64))")
+                    fmap[sf.name] = SymBinding(kind="bv64", smt=fvn, signed=is_signed_type(sf.ty))
+                tracked.append(fvn)
+            env[sd.name] = SymBinding(kind="struct", fields=fmap)
         else:
             vn = f"{pfx}{sd.name}"
             decls.append(f"(declare-const {vn} (_ BitVec 64))")
@@ -3585,16 +4496,51 @@ def declare_handler_args_smt(
                 if sf.ty.name == "Bool":
                     decls.append(f"(declare-const {fvn} Bool)")
                     fmap[sf.name] = SymBinding(kind="bool", smt=fvn)
-                else:
+                elif sf.ty.name in _SCALAR_SMT_TYPES or sf.ty.name in ast.enums:
                     decls.append(f"(declare-const {fvn} (_ BitVec 64))")
                     fmap[sf.name] = SymBinding(kind="bv64", smt=fvn, signed=is_signed_type(sf.ty))
+                else:
+                    raise ValueError(f"Unsupported struct field type in handler arg: {p.name}.{sf.name} : {sf.ty.raw}")
                 tracked.append(fvn)
             env[p.name] = SymBinding(kind="struct", fields=fmap)
-        else:
+        elif p.ty.name in _SCALAR_SMT_TYPES or p.ty.name in ast.enums:
             decls.append(f"(declare-const {vn} (_ BitVec 64))")
             env[p.name] = SymBinding(kind="bv64", smt=vn, signed=is_signed_type(p.ty))
             tracked.append(vn)
+        else:
+            raise ValueError(f"Unsupported handler parameter type in SMT: {p.name} : {p.ty.raw}")
     return decls, env, tracked
+
+
+def extract_handler_args_from_model(
+    ast: SpecFileAST,
+    h: HandlerDecl,
+    model: Dict[str, Any],
+    prefix: str = "arg_",
+) -> Dict[str, Any]:
+    """Reconstruct concrete Python handler arguments (including struct dicts) from a Z3 model."""
+    out: Dict[str, Any] = {}
+    for p in h.params:
+        vn = f"{prefix}{p.name}"
+        if p.ty.name == "Bool":
+            out[p.name] = bool(model.get(vn, False))
+        elif p.ty.name in ast.structs:
+            _, sfields = ast.structs[p.ty.name]
+            fdict: Dict[str, Any] = {}
+            for sf in sfields:
+                fvn = f"{vn}__{sf.name}"
+                raw_v = model.get(fvn, False if sf.ty.name == "Bool" else 0)
+                if sf.ty.name == "Bool":
+                    fdict[sf.name] = bool(raw_v)
+                else:
+                    vi = int(raw_v) if not isinstance(raw_v, bool) else int(raw_v)
+                    fdict[sf.name] = i64(vi) if is_signed_type(sf.ty) else u64(vi)
+            out[p.name] = fdict
+        else:
+            raw_v = model.get(vn, 0)
+            vi = int(raw_v) if not isinstance(raw_v, bool) else int(raw_v)
+            out[p.name] = i64(vi) if is_signed_type(p.ty) else u64(vi)
+    return out
 
 
 def encode_machine_init_constraint(
@@ -3611,17 +4557,33 @@ def encode_machine_init_constraint(
         if b.kind == "bool":
             eqs.append(f"(= {b.smt} {'true' if val else 'false'})")
         elif b.kind == "bv64":
-            eqs.append(f"(= {b.smt} {bv64_hex(int(val))})")
+            iv = int(val) if not isinstance(val, (dict, list, Fraction)) else 0
+            eqs.append(f"(= {b.smt} {bv64_hex(iv)})")
         elif b.kind == "array_scalar":
             for i, el in enumerate(b.elems):
-                v = int(val[i]) if isinstance(val, list) and i < len(val) else 0
+                raw_e = val[i] if isinstance(val, list) and i < len(val) else 0
+                v = int(raw_e) if not isinstance(raw_e, (dict, list, Fraction)) else 0
                 eqs.append(f"(= {el} {bv64_hex(v)})")
         elif b.kind == "array_smt":
+            arr_expr = f"((as const (Array (_ BitVec 64) (_ BitVec 64))) {bv64_hex(0)})"
+            if isinstance(val, list):
+                for i, raw_e in enumerate(val):
+                    iv = int(raw_e) if not isinstance(raw_e, (dict, list, Fraction)) else 0
+                    if iv != 0:
+                        arr_expr = f"(store {arr_expr} {bv64_hex(i)} {bv64_hex(iv)})"
+            eqs.append(f"(= {b.smt} {arr_expr})")
+        elif b.kind == "map_smt":
+            eqs.append(f"(= {b.present_smt} ((as const (Array (_ BitVec 64) Bool)) false))")
             eqs.append(f"(= {b.smt} ((as const (Array (_ BitVec 64) (_ BitVec 64))) {bv64_hex(0)}))")
-        elif b.kind == "map_bounded":
-            for i in range(b.length):
-                eqs.append(f"(= {b.present[i]} false)")
-                eqs.append(f"(= {b.elems[i]} {bv64_hex(0)})")
+        elif b.kind == "struct":
+            sdict = val if isinstance(val, dict) else {}
+            for fn, fb in b.fields.items():
+                fv = sdict.get(fn, False if fb.kind == "bool" else 0)
+                if fb.kind == "bool":
+                    eqs.append(f"(= {fb.smt} {'true' if fv else 'false'})")
+                else:
+                    iv = int(fv) if not isinstance(fv, (dict, list, Fraction)) else 0
+                    eqs.append(f"(= {fb.smt} {bv64_hex(iv)})")
     return eqs
 
 
@@ -3629,16 +4591,52 @@ def encode_machine_invariants(
     enc: SmtEncoder,
     m: MachineDecl,
     env: Dict[str, SymBinding],
+    unverified_out: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Tuple[str, int, str, str]]:
-    """Return list of `(clause_id, line, raw, smt_bool)` for all single-state invariants."""
+    """Return list of `(clause_id, line, raw, smt_bool)` for all SMT-encodable invariants.
+
+    Any invariant that cannot be encoded is explicitly recorded in `unverified_out`
+    so invariants are NEVER silently dropped.
+    """
     out: List[Tuple[str, int, str, str]] = []
+    if _machine_uses_rat_or_real(enc.ast, m):
+        for inv in m.invariants:
+            if unverified_out is not None:
+                unverified_out.append({
+                    "badge": "[ASSUMED]",
+                    "target": m.name,
+                    "kind": "unverified_invariant",
+                    "line": inv.line,
+                    "raw": inv.raw,
+                    "reason": "Exact Rat/Real arithmetic not supported in BV64 SMT",
+                })
+        return out
+
     for idx, inv in enumerate(m.invariants, 1):
         if inv.expr is None or expr_uses_temporal_or_exotic(inv.expr):
+            if unverified_out is not None:
+                unverified_out.append({
+                    "badge": "[ASSUMED]",
+                    "target": m.name,
+                    "kind": "unverified_invariant",
+                    "line": inv.line,
+                    "raw": inv.raw,
+                    "reason": "Temporal or exotic expression not encodable in BV64 SMT",
+                })
             continue
         try:
             smt = enc.encode_bool(inv.expr, env, env)
             out.append((f"inv_{idx}_L{inv.line}", inv.line, inv.raw, smt))
-        except Exception:
+        except Exception as exc:
+            if unverified_out is not None:
+                unverified_out.append({
+                    "badge": "[ASSUMED]",
+                    "target": m.name,
+                    "kind": "unverified_invariant",
+                    "line": inv.line,
+                    "raw": inv.raw,
+                    "reason": str(exc),
+                })
             continue
     # Add enum range invariants for enum-typed state fields
     for sd in m.states:
@@ -3657,18 +4655,21 @@ def encode_handler_transition(
     arg_env: Dict[str, SymBinding],
     pick_var_smt: Optional[str] = None,
 ) -> Tuple[List[Tuple[str, int, str, str]], str, Optional[str]]:
-    """Encode a handler's guards and state transition from `pre_env` -> `post_env`.
+    """Encode a handler's guards, post-state ensures, and state transition from `pre_env` -> `post_env`.
 
     Returns:
       (named_guards: [(id, line, raw, smt)], transition_eq_smt, reply_smt)
     """
+    if _machine_uses_rat_or_real(enc.ast, m):
+        raise ValueError("Exact Rat/Real arithmetic not supported in BV64 SMT")
+
     guards: List[Tuple[str, int, str, str]] = []
     cur_env: Dict[str, SymBinding] = dict(pre_env)
     cur_env.update(arg_env)
     old_env: Dict[str, SymBinding] = dict(pre_env)
     old_env.update(arg_env)
 
-    # Enum domain guards on handler arguments
+    # Enum domain and U8 guards on handler arguments
     for p in h.params:
         if p.ty.name in enc.ast.enums and p.name in arg_env:
             guards.append((
@@ -3676,6 +4677,13 @@ def encode_handler_transition(
                 p.line,
                 f"{p.name} : {p.ty.name}",
                 f"(bvult {arg_env[p.name].smt} {bv64_hex(len(enc.ast.enums[p.ty.name]))})",
+            ))
+        elif p.ty.name == "U8" and p.name in arg_env:
+            guards.append((
+                f"arg_{h.name}_{p.name}_u8",
+                p.line,
+                f"{p.name} : U8",
+                f"(bvule {arg_env[p.name].smt} {bv64_hex(255)})",
             ))
 
     reply_smt: Optional[str] = None
@@ -3691,9 +4699,17 @@ def encode_handler_transition(
 
         for idx, st in enumerate(stmts, 1):
             if st.kind == "require":
-                if st.expr is not None and not expr_uses_temporal_or_exotic(st.expr):
+                if st.expr is not None:
+                    if expr_uses_temporal_or_exotic(st.expr):
+                        raise ValueError(f"Unsupported exotic expression in require: {st.raw}")
                     smt = enc.encode_bool(st.expr, local_env, old_env)
                     local_guards.append((f"{guard_prefix}req_{h.name}_{idx}_L{st.line}", st.line, st.raw, smt))
+            elif st.kind == "ensure":
+                if st.expr is not None:
+                    if expr_uses_temporal_or_exotic(st.expr):
+                        raise ValueError(f"Unsupported exotic expression in ensure: {st.raw}")
+                    smt = enc.encode_bool(st.expr, local_env, old_env)
+                    local_guards.append((f"{guard_prefix}ens_{h.name}_{idx}_L{st.line}", st.line, st.raw, smt))
             elif st.kind == "pick":
                 pv = pick_var_smt or f"pick_{h.name}_{st.var}"
                 lo_s = enc.encode_bv64(st.lo, local_env, old_env)
@@ -3721,7 +4737,7 @@ def encode_handler_transition(
                 elif st.tie in ("smallest", "largest"):
                     lo_c = enc._const_int(st.lo, local_env)
                     hi_c = enc._const_int(st.hi, local_env)
-                    if lo_c is not None and hi_c is not None and (hi_c - lo_c) <= 64:
+                    if lo_c is not None and hi_c is not None and 0 <= lo_c and (hi_c - lo_c) <= 64:
                         tparts = []
                         for j in range(lo_c, hi_c):
                             env_j = dict(local_env)
@@ -3733,68 +4749,88 @@ def encode_handler_transition(
                                 tparts.append(f"(=> (bvult {pv} {bv64_hex(j)}) (not {pj}))")
                         if tparts:
                             rng_s = f"(and {rng_s} {' '.join(tparts)})"
+                    else:
+                        # Exact SMT quantifier for arbitrary-width or symbolic `pick` tie-breaking!
+                        enc._q_counter += 1
+                        alt_v = f"__q_alt_{st.var}_{enc._q_counter}"
+                        enc.uses_quantifiers = True
+                        env_alt = dict(local_env)
+                        env_alt[st.var] = SymBinding(kind="bv64", smt=alt_v)
+                        pred_alt = enc.encode_bool(st.pred, env_alt, old_env)
+                        if st.tie == "smallest":
+                            tie_q = f"(forall (({alt_v} (_ BitVec 64))) (=> (and (bvule {lo_s} {alt_v}) (bvult {alt_v} {pv})) (not {pred_alt})))"
+                        else:
+                            tie_q = f"(forall (({alt_v} (_ BitVec 64))) (=> (and (bvugt {alt_v} {pv}) (bvult {alt_v} {hi_s})) (not {pred_alt})))"
+                        rng_s = f"(and {rng_s} {tie_q})"
                 local_guards.append((f"{guard_prefix}pick_{h.name}_{idx}_L{st.line}", st.line, st.raw, rng_s))
             elif st.kind == "let":
-                if st.expr is not None and not expr_uses_temporal_or_exotic(st.expr):
-                    vt, vk = enc.encode_term(st.expr, local_env, old_env)
-                    local_env[st.var] = SymBinding(kind=vk, smt=vt, signed=enc._is_signed(st.expr, local_env))
+                if st.expr is not None:
+                    if expr_uses_temporal_or_exotic(st.expr):
+                        raise ValueError(f"Unsupported exotic expression in let: {st.raw}")
+                    if st.expr.kind == "struct_lit" and st.expr.var in enc.ast.structs:
+                        _, sfields = enc.ast.structs[st.expr.var]
+                        fmap: Dict[str, SymBinding] = {}
+                        for sf in sfields:
+                            if sf.name in st.expr.fields:
+                                ft, fk = enc.encode_term(st.expr.fields[sf.name], local_env, old_env)
+                                fmap[sf.name] = SymBinding(kind=fk, smt=ft, signed=is_signed_type(sf.ty))
+                        local_env[st.var] = SymBinding(kind="struct", fields=fmap)
+                    else:
+                        vt, vk = enc.encode_term(st.expr, local_env, old_env)
+                        local_env[st.var] = SymBinding(kind=vk, smt=vt, signed=enc._is_signed(st.expr, local_env, old_env))
             elif st.kind == "next":
-                if st.target is not None and st.expr is not None and not expr_uses_temporal_or_exotic(st.expr):
-                    if st.target.kind == "var" and st.target.var in local_env:
-                        old_b = local_env[st.target.var]
-                        if old_b.kind == "bool":
-                            nt = enc.encode_bool(st.expr, local_env, old_env)
-                            local_env[st.target.var] = SymBinding(kind="bool", smt=nt)
-                        else:
-                            nt = enc.encode_bv64(st.expr, local_env, old_env)
-                            local_env[st.target.var] = SymBinding(kind="bv64", smt=nt, signed=old_b.signed)
-                    elif st.target.kind == "index" and st.target.lhs and st.target.lhs.kind == "var":
-                        aname = st.target.lhs.var
-                        if aname in local_env:
-                            ab = local_env[aname]
-                            idx_s = enc.encode_bv64(st.target.rhs, local_env, old_env)
-                            val_s = enc.encode_bv64(st.expr, local_env, old_env)
-                            if ab.kind == "array_scalar":
-                                new_elems = [
-                                    f"(ite (= {idx_s} {bv64_hex(i)}) {val_s} {ab.elems[i]})"
-                                    for i in range(len(ab.elems))
-                                ]
-                                local_env[aname] = SymBinding(
-                                    kind="array_scalar",
-                                    elems=new_elems,
-                                    length=ab.length,
-                                    signed=ab.signed,
-                                )
-                            elif ab.kind == "array_smt":
-                                new_arr = f"(ite (bvult {idx_s} {bv64_hex(ab.length)}) (store {ab.smt} {idx_s} {val_s}) {ab.smt})"
-                                local_env[aname] = SymBinding(
-                                    kind="array_smt",
-                                    smt=new_arr,
-                                    length=ab.length,
-                                    signed=ab.signed,
-                                )
-                            elif ab.kind == "map_bounded":
-                                new_pres = [
-                                    f"(ite (= {idx_s} {bv64_hex(i)}) true {ab.present[i]})"
-                                    for i in range(ab.length)
-                                ]
-                                new_elems = [
-                                    f"(ite (= {idx_s} {bv64_hex(i)}) {val_s} {ab.elems[i]})"
-                                    for i in range(ab.length)
-                                ]
-                                # Bound key to map_cap in symbolic exploration so models stay sound
-                                local_guards.append((
-                                    f"{guard_prefix}map_cap_{h.name}_{idx}_L{st.line}",
-                                    st.line,
-                                    f"key < {ab.length} (bounded map model)",
-                                    f"(bvult {idx_s} {bv64_hex(ab.length)})",
-                                ))
-                                local_env[aname] = SymBinding(
-                                    kind="map_bounded",
-                                    elems=new_elems,
-                                    present=new_pres,
-                                    length=ab.length,
-                                )
+                if st.target is None or st.expr is None:
+                    raise ValueError(f"Malformed next statement: {st.raw}")
+                if expr_uses_temporal_or_exotic(st.expr):
+                    raise ValueError(f"Unsupported exotic expression in next update: {st.raw}")
+                if st.target.kind == "var" and st.target.var in local_env:
+                    old_b = local_env[st.target.var]
+                    if old_b.kind == "bool":
+                        nt = enc.encode_bool(st.expr, local_env, old_env)
+                        local_env[st.target.var] = SymBinding(kind="bool", smt=nt)
+                    elif old_b.kind == "bv64":
+                        nt = enc.encode_bv64(st.expr, local_env, old_env)
+                        local_env[st.target.var] = SymBinding(kind="bv64", smt=nt, signed=old_b.signed)
+                    else:
+                        raise ValueError(f"Unsupported whole-collection next update: {st.raw}")
+                elif st.target.kind == "index" and st.target.lhs and st.target.lhs.kind == "var" and st.target.lhs.var in local_env:
+                    aname = st.target.lhs.var
+                    ab = local_env[aname]
+                    idx_s = enc.encode_bv64(st.target.rhs, local_env, old_env)
+                    val_s = enc.encode_bv64(st.expr, local_env, old_env)
+                    if ab.kind == "array_scalar":
+                        new_elems = [
+                            f"(ite (= {idx_s} {bv64_hex(i)}) {val_s} {ab.elems[i]})"
+                            for i in range(len(ab.elems))
+                        ]
+                        local_env[aname] = SymBinding(
+                            kind="array_scalar",
+                            elems=new_elems,
+                            length=ab.length,
+                            signed=ab.signed,
+                        )
+                    elif ab.kind == "array_smt":
+                        new_arr = f"(ite (bvult {idx_s} {bv64_hex(ab.length)}) (store {ab.smt} {idx_s} {val_s}) {ab.smt})"
+                        local_env[aname] = SymBinding(
+                            kind="array_smt",
+                            smt=new_arr,
+                            length=ab.length,
+                            signed=ab.signed,
+                        )
+                    elif ab.kind == "map_smt":
+                        # Unbounded SMT array store — ZERO synthetic key-range guard!
+                        new_pres = f"(store {ab.present_smt} {idx_s} true)"
+                        new_vals = f"(store {ab.smt} {idx_s} {val_s})"
+                        local_env[aname] = SymBinding(
+                            kind="map_smt",
+                            smt=new_vals,
+                            present_smt=new_pres,
+                            signed=ab.signed,
+                        )
+                    else:
+                        raise ValueError(f"Unsupported indexed next target kind '{ab.kind}': {st.raw}")
+                else:
+                    raise ValueError(f"Unsupported next target in SMT: {st.raw}")
             elif st.kind == "if":
                 cond_s = enc.encode_bool(st.expr, local_env, old_env)
                 t_env, t_guards, t_rep = apply_stmt_list(st.then_stmts, local_env, f"{guard_prefix}then_")
@@ -3827,13 +4863,19 @@ def encode_handler_transition(
                             length=tb.length,
                             signed=tb.signed,
                         )
-                    elif tb.kind == "map_bounded":
+                    elif tb.kind == "map_smt":
                         merged[sd.name] = SymBinding(
-                            kind="map_bounded",
-                            elems=[f"(ite {cond_s} {te} {ee})" for te, ee in zip(tb.elems, eb.elems)],
-                            present=[f"(ite {cond_s} {tp} {ep})" for tp, ep in zip(tb.present, eb.present)],
-                            length=tb.length,
+                            kind="map_smt",
+                            smt=f"(ite {cond_s} {tb.smt} {eb.smt})",
+                            present_smt=f"(ite {cond_s} {tb.present_smt} {eb.present_smt})",
+                            signed=tb.signed,
                         )
+                    elif tb.kind == "struct":
+                        mf: Dict[str, SymBinding] = {}
+                        for fn, tfb in tb.fields.items():
+                            efb = eb.fields[fn]
+                            mf[fn] = SymBinding(kind=tfb.kind, smt=f"(ite {cond_s} {tfb.smt} {efb.smt})", signed=tfb.signed)
+                        merged[sd.name] = SymBinding(kind="struct", fields=mf)
                 local_env = merged
                 if t_rep or e_rep:
                     local_reply = f"(ite {cond_s} {t_rep or bv64_hex(0)} {e_rep or bv64_hex(0)})"
@@ -3841,7 +4883,12 @@ def encode_handler_transition(
                 if st.reply_kind == "reject":
                     local_guards.append((f"{guard_prefix}reject_{h.name}_L{st.line}", st.line, st.raw, "false"))
                 elif st.expr is not None and not expr_uses_temporal_or_exotic(st.expr):
-                    local_reply = enc.encode_bv64(st.expr, local_env, old_env)
+                    if st.expr.kind == "struct_lit":
+                        local_reply = bv64_hex(0)
+                    elif st.expr.kind == "var" and st.expr.var in local_env and local_env[st.expr.var].kind == "struct":
+                        local_reply = bv64_hex(0)
+                    else:
+                        local_reply = enc.encode_bv64(st.expr, local_env, old_env)
         return local_env, local_guards, local_reply
 
     final_env, guards, reply_smt = apply_stmt_list(h.stmts, cur_env)
@@ -3856,11 +4903,13 @@ def encode_handler_transition(
         elif pb.kind == "array_scalar":
             for pe, fe in zip(pb.elems, fb.elems):
                 eq_parts.append(f"(= {pe} {fe})")
-        elif pb.kind == "map_bounded":
-            for pp, fp in zip(pb.present, fb.present):
-                eq_parts.append(f"(= {pp} {fp})")
-            for pe, fe in zip(pb.elems, fb.elems):
-                eq_parts.append(f"(= {pe} {fe})")
+        elif pb.kind == "map_smt":
+            eq_parts.append(f"(= {pb.present_smt} {fb.present_smt})")
+            eq_parts.append(f"(= {pb.smt} {fb.smt})")
+        elif pb.kind == "struct":
+            for fn, pfb in pb.fields.items():
+                ffb = fb.fields[fn]
+                eq_parts.append(f"(= {pfb.smt} {ffb.smt})")
     trans_eq = "true" if not eq_parts else (eq_parts[0] if len(eq_parts) == 1 else f"(and {' '.join(eq_parts)})")
     return guards, trans_eq, reply_smt
 
@@ -3898,15 +4947,55 @@ def extract_machine_state_from_model(
                             vals[k] = i64(int(v)) if signed else u64(int(v))
                 st[sd.name] = vals
         elif sd.ty.name == "Map":
+            pres_raw = model.get(f"{pfx}{sd.name}_pres", {})
+            val_raw = model.get(f"{pfx}{sd.name}_val", {})
             mp: Dict[int, int] = {}
-            for i in range(map_cap):
-                if bool(model.get(f"{pfx}{sd.name}_p_{i}", False)):
-                    mp[i] = u64(int(model.get(f"{pfx}{sd.name}_v_{i}", 0)))
+            val_signed = is_signed_type(sd.ty.val_type)
+            default_v = int(val_raw.get("__default__", 0)) if isinstance(val_raw, dict) else 0
+            if isinstance(pres_raw, dict):
+                for kk, present_flag in pres_raw.items():
+                    if kk == "__default__":
+                        continue
+                    if bool(present_flag):
+                        raw_v = val_raw.get(kk, default_v) if isinstance(val_raw, dict) else 0
+                        v_int = int(raw_v) if not isinstance(raw_v, bool) else int(raw_v)
+                        mp[u64(int(kk))] = i64(v_int) if val_signed else u64(v_int)
             st[sd.name] = mp
+        elif sd.ty.name in ast.structs:
+            _, sfields = ast.structs[sd.ty.name]
+            fdict: Dict[str, Any] = {}
+            for sf in sfields:
+                raw_v = model.get(f"{pfx}{sd.name}__{sf.name}", False if sf.ty.name == "Bool" else 0)
+                if sf.ty.name == "Bool":
+                    fdict[sf.name] = bool(raw_v)
+                else:
+                    vi = int(raw_v) if not isinstance(raw_v, bool) else int(raw_v)
+                    fdict[sf.name] = i64(vi) if is_signed_type(sf.ty) else u64(vi)
+            st[sd.name] = fdict
         else:
             v = int(model.get(f"{pfx}{sd.name}", 0))
             st[sd.name] = i64(v) if signed else u64(v)
     return st
+
+
+def _flatten_arg_scalars(args_dict: Dict[str, Any]) -> List[int]:
+    out: List[int] = []
+    for v in args_dict.values():
+        if isinstance(v, dict):
+            out.extend(_flatten_arg_scalars(v))
+        elif isinstance(v, list):
+            for x in v:
+                if isinstance(x, dict):
+                    out.extend(_flatten_arg_scalars(x))
+                else:
+                    out.append(u64(int(x)))
+        elif isinstance(v, bool):
+            out.append(1 if v else 0)
+        elif isinstance(v, int):
+            out.append(u64(v))
+        else:
+            out.append(0)
+    return out
 
 
 # =============================================================================
@@ -3969,16 +5058,16 @@ def generate_lean_trace_witness_stub(
     calls: List[str] = []
     for step in verified_trace.get("prefix_trace", []):
         cid = step["cmd_id"]
-        avals = list(step["args"].values())
-        a0 = u64(int(avals[0])) if len(avals) > 0 else 0
-        a1 = u64(int(avals[1])) if len(avals) > 1 else 0
-        a2 = u64(int(avals[2])) if len(avals) > 2 else 0
+        avals = _flatten_arg_scalars(step["args"])
+        a0 = avals[0] if len(avals) > 0 else 0
+        a1 = avals[1] if len(avals) > 1 else 0
+        a2 = avals[2] if len(avals) > 2 else 0
         calls.append(f"{{ cmd := {cid}#64, a0 := {a0}#64, a1 := {a1}#64, a2 := {a2}#64 }}")
     tc = verified_trace["target_call"]
-    tavals = list(tc["args"].values())
-    ta0 = u64(int(tavals[0])) if len(tavals) > 0 else 0
-    ta1 = u64(int(tavals[1])) if len(tavals) > 1 else 0
-    ta2 = u64(int(tavals[2])) if len(tavals) > 2 else 0
+    tavals = _flatten_arg_scalars(tc["args"])
+    ta0 = tavals[0] if len(tavals) > 0 else 0
+    ta1 = tavals[1] if len(tavals) > 1 else 0
+    ta2 = tavals[2] if len(tavals) > 2 else 0
     trace_lean = "[" + ", ".join(calls) + "]"
     safe_h = re.sub(r"[^A-Za-z0-9_]", "_", handler_name)
     return "\n".join([
@@ -4061,6 +5150,7 @@ def run_probe_mode(
     findings: List[Dict[str, Any]] = []
     verified_guarantees: List[Dict[str, Any]] = []
     boundary_witnesses: List[Dict[str, Any]] = []
+    unverified_clauses: List[Dict[str, Any]] = []
     ev = WrelaSemanticsEvaluator(ast)
     enc = SmtEncoder(ast)
 
@@ -4068,11 +5158,11 @@ def run_probe_mode(
     for spec in ast.pure_specs:
         if spec.kind not in ("spec", "relate"):
             continue
-        _probe_pure_spec(ast, spec, z3, ev, enc, findings, verified_guarantees, boundary_witnesses, emit_lean)
+        _probe_pure_spec(ast, spec, z3, ev, enc, findings, verified_guarantees, boundary_witnesses, emit_lean, unverified_clauses)
 
     # Probe every machine / protocol
     for m in ast.machines:
-        _probe_machine(ast, m, z3, ev, enc, findings, verified_guarantees, boundary_witnesses, emit_lean)
+        _probe_machine(ast, m, z3, ev, enc, findings, verified_guarantees, boundary_witnesses, emit_lean, unverified_clauses)
 
     spec_name = _primary_name(ast)
     spec_kind = _primary_kind(ast)
@@ -4082,6 +5172,7 @@ def run_probe_mode(
         "findings": findings,
         "verified_guarantees": verified_guarantees,
         "boundary_witnesses": boundary_witnesses,
+        "unverified_clauses": unverified_clauses,
         "loophole_count": sum(1 for f in findings if f.get("severity") in ("high", "medium")),
         "extern_assumptions": _summarize_externs(ast),
         "critic_objectives": _summarize_critics(ast),
@@ -4099,6 +5190,7 @@ def _probe_pure_spec(
     verified_guarantees: List[Dict[str, Any]],
     boundary_witnesses: List[Dict[str, Any]],
     emit_lean: bool,
+    unverified_clauses: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     lengths = choose_probe_lengths(spec, ast.params)
     nondet_found = False
@@ -4106,6 +5198,7 @@ def _probe_pure_spec(
     vacuous_found = False
 
     for arr_len in lengths:
+        enc.reset_tracking()
         layout = build_pure_smt_layout(ast, spec, arr_len)
         req_terms: List[str] = []
         ens_terms: List[str] = []
@@ -4121,64 +5214,72 @@ def _probe_pure_spec(
 
         if not ens_terms:
             continue
+        base_bounded = enc.bounded_approximation
+        base_aux = list(enc.aux_assertions)
 
         # 1. Constant / trivial output satisfaction probe (CEGIS over scalar output)
-        if not const_found and len(spec.outputs) == 1 and spec.outputs[0].ty.name not in ("Array", "Bytes", "Struct"):
+        if not const_found and not base_bounded and len(spec.outputs) == 1 and spec.outputs[0].ty.name not in ("Array", "Bytes", "Struct"):
             oname = spec.outputs[0].name
             obind = layout.env[oname]
             if obind.kind == "bv64":
-                # Check if constant 0 satisfies EVERY valid input at this length
                 cand_c = 0
                 if arr_len >= 2 or len(lengths) == 1:
-                    tie_s = encode_pure_tie_constraint(enc, spec, layout.env, arr_len)
-                    valid_conj = list(ens_terms)
-                    if tie_s:
-                        valid_conj.append(tie_s)
-                    valid_smt = valid_conj[0] if len(valid_conj) == 1 else f"(and {' '.join(valid_conj)})"
-                    smt_lines = [SMT_PRELUDE_BV64]
-                    smt_lines.extend(layout.decls_smt)
-                    for _, ds in layout.domain_assertions:
-                        smt_lines.append(f"(assert {ds})")
-                    for rt in req_terms:
-                        smt_lines.append(f"(assert {rt})")
-                    smt_lines.append(f"(assert (= {obind.smt} {bv64_hex(cand_c)}))")
-                    smt_lines.append(f"(assert (not {valid_smt}))")
-                    res = z3.solve(f"probe_const_{spec.name}_n{arr_len}", "\n".join(smt_lines))
-                    if res.status == "unsat":
-                        # Confirm domain is non-empty at this length!
-                        dom_smt = [SMT_PRELUDE_BV64] + layout.decls_smt + [f"(assert {ds})" for _, ds in layout.domain_assertions] + [f"(assert {rt})" for rt in req_terms]
-                        dom_res = z3.solve(f"probe_const_dom_{spec.name}_n{arr_len}", "\n".join(dom_smt), get_values=layout.input_vars)
-                        if dom_res.status == "sat":
-                            wit_inp, _ = extract_pure_values_from_model(spec, dom_res.model, layout.array_lens)
-                            wit_out = {oname: cand_c}
-                            if ev.check_pure_valid(spec, wit_inp, wit_out):
-                                const_found = True
-                                sev = "high" if arr_len >= 2 or not any(d.ty.name in ("Array", "Bytes") for d in spec.inputs) else "info"
-                                finding: Dict[str, Any] = {
-                                    "badge": "[PROVED]",
-                                    "category": "constant_output_loophole",
-                                    "severity": sev,
-                                    "target": spec.name,
-                                    "array_len": arr_len,
-                                    "certified": True,
-                                    "scenario": (
-                                        f"At input length {arr_len}, a trivial constant implementation always returning "
-                                        f"`{oname} = {cand_c}` satisfies 100% of `{spec.name}` (Z3 proved NO counterexample input exists). "
-                                        f"Example certified witness: input={wit_inp} -> output={wit_out}."
-                                    ),
-                                    "witness": {"input": wit_inp, "output": wit_out},
-                                    "suggested_fix": (
-                                        f"Strengthen `ensure` clauses on `{oname}` so output genuinely depends on the input values for all lengths (including len={arr_len})."
-                                    ),
-                                }
-                                if emit_lean:
-                                    finding["lean_witness_stub"] = generate_lean_pure_witness_stub(
-                                        spec.name, wit_inp, wit_out, note="constant-output satisfaction"
-                                    )
-                                findings.append(finding)
+                    enc.reset_tracking()
+                    try:
+                        tie_s = encode_pure_tie_constraint(enc, spec, layout.env, arr_len)
+                    except Exception:
+                        tie_s = None
+                    if not enc.bounded_approximation:
+                        valid_conj = list(ens_terms)
+                        if tie_s:
+                            valid_conj.append(tie_s)
+                        valid_smt = valid_conj[0] if len(valid_conj) == 1 else f"(and {' '.join(valid_conj)})"
+                        smt_lines = [SMT_PRELUDE_BV64]
+                        smt_lines.extend(layout.decls_smt)
+                        for ax in base_aux + enc.aux_assertions:
+                            smt_lines.append(f"(assert {ax})")
+                        for _, ds in layout.domain_assertions:
+                            smt_lines.append(f"(assert {ds})")
+                        for rt in req_terms:
+                            smt_lines.append(f"(assert {rt})")
+                        smt_lines.append(f"(assert (= {obind.smt} {bv64_hex(cand_c)}))")
+                        smt_lines.append(f"(assert (not {valid_smt}))")
+                        res = z3.solve(f"probe_const_{spec.name}_n{arr_len}", "\n".join(smt_lines))
+                        if res.status == "unsat":
+                            dom_smt = [SMT_PRELUDE_BV64] + layout.decls_smt + [f"(assert {ax})" for ax in base_aux] + [f"(assert {ds})" for _, ds in layout.domain_assertions] + [f"(assert {rt})" for rt in req_terms]
+                            dom_res = z3.solve(f"probe_const_dom_{spec.name}_n{arr_len}", "\n".join(dom_smt), get_values=layout.input_vars)
+                            if dom_res.status == "sat":
+                                wit_inp, _ = extract_pure_values_from_model(spec, dom_res.model, layout.array_lens, ast=ast)
+                                wit_out = {oname: cand_c}
+                                if ev.check_pure_valid(spec, wit_inp, wit_out):
+                                    const_found = True
+                                    sev = "high" if arr_len >= 2 or not any(d.ty.name in ("Array", "Bytes") for d in spec.inputs) else "info"
+                                    finding: Dict[str, Any] = {
+                                        "badge": "[PROVED]",
+                                        "category": "constant_output_loophole",
+                                        "severity": sev,
+                                        "target": spec.name,
+                                        "array_len": arr_len,
+                                        "certified": True,
+                                        "scenario": (
+                                            f"At input length {arr_len}, a trivial constant implementation always returning "
+                                            f"`{oname} = {cand_c}` satisfies 100% of `{spec.name}` (Z3 proved NO counterexample input exists). "
+                                            f"Example certified witness: input={wit_inp} -> output={wit_out}."
+                                        ),
+                                        "witness": {"input": wit_inp, "output": wit_out},
+                                        "suggested_fix": (
+                                            f"Strengthen `ensure` clauses on `{oname}` so output genuinely depends on the input values for all lengths (including len={arr_len})."
+                                        ),
+                                    }
+                                    if emit_lean:
+                                        finding["lean_witness_stub"] = generate_lean_pure_witness_stub(
+                                            spec.name, wit_inp, wit_out, note="constant-output satisfaction"
+                                        )
+                                    findings.append(finding)
 
         # 2. Nondeterministic underspecification loophole: ∃ inp, out1, out2: valid(inp, out1) ∧ valid(inp, out2) ∧ out1 != out2
         if not nondet_found:
+            enc.reset_tracking()
             layout1 = build_pure_smt_layout(ast, spec, arr_len, suffix="", include_outputs=True, output_suffix="_o1")
             layout2 = build_pure_smt_layout(ast, spec, arr_len, suffix="", include_outputs=True, output_suffix="_o2")
             try:
@@ -4205,6 +5306,8 @@ def _probe_pure_spec(
                         if dl not in seen_decls:
                             smt_lines.append(dl)
                             seen_decls.add(dl)
+                    for ax in enc.aux_assertions:
+                        smt_lines.append(f"(assert {ax})")
                     seen_dom: Set[str] = set()
                     for dn, ds in layout1.domain_assertions + layout2.domain_assertions:
                         if dn not in seen_dom:
@@ -4225,9 +5328,8 @@ def _probe_pure_spec(
                     qvars = list(dict.fromkeys(layout1.input_vars + layout1.output_vars + layout2.output_vars))
                     res = z3.solve(f"probe_nondet_{spec.name}_n{arr_len}", "\n".join(smt_lines), get_values=qvars)
                     if res.status == "sat":
-                        wit_inp, out1 = extract_pure_values_from_model(spec, res.model, layout1.array_lens, "", "_o1")
-                        _, out2 = extract_pure_values_from_model(spec, res.model, layout2.array_lens, "", "_o2")
-                        # INDEPENDENT SELF-CERTIFICATION
+                        wit_inp, out1 = extract_pure_values_from_model(spec, res.model, layout1.array_lens, "", "_o1", ast=ast)
+                        _, out2 = extract_pure_values_from_model(spec, res.model, layout2.array_lens, "", "_o2", ast=ast)
                         if (
                             out1 != out2
                             and ev.check_pure_valid(spec, wit_inp, out1)
@@ -4259,19 +5361,18 @@ def _probe_pure_spec(
                                     spec.name, wit_inp, out1, out2, note="nondeterministic underspecification"
                                 )
                             findings.append(finding)
-                    elif res.status == "unsat" and arr_len >= 2:
+                    elif res.status == "unsat" and arr_len >= 2 and not enc.bounded_approximation:
                         verified_guarantees.append({
                             "badge": "[PROVED]",
                             "target": spec.name,
                             "property": f"Deterministic unique output at len={arr_len} (with tie={spec.tie})",
                         })
-                        # Secondary Evil Genie tie-sensitivity check: if `tie` were omitted, does underspecification appear?
                         if spec.tie != "any":
                             smt_notie = [l for l in smt_lines if l not in (f"(assert {tie1})", f"(assert {tie2})")]
                             res_nt = z3.solve(f"probe_tiesens_{spec.name}_n{arr_len}", "\n".join(smt_notie), get_values=qvars)
                             if res_nt.status == "sat":
-                                wi_nt, o1_nt = extract_pure_values_from_model(spec, res_nt.model, layout1.array_lens, "", "_o1")
-                                _, o2_nt = extract_pure_values_from_model(spec, res_nt.model, layout2.array_lens, "", "_o2")
+                                wi_nt, o1_nt = extract_pure_values_from_model(spec, res_nt.model, layout1.array_lens, "", "_o1", ast=ast)
+                                _, o2_nt = extract_pure_values_from_model(spec, res_nt.model, layout2.array_lens, "", "_o2", ast=ast)
                                 if o1_nt != o2_nt and ev.check_pure_ensures(spec, wi_nt, o1_nt) and ev.check_pure_ensures(spec, wi_nt, o2_nt):
                                     findings.append({
                                         "badge": "[PROVED]",
@@ -4290,18 +5391,15 @@ def _probe_pure_spec(
             except Exception:
                 pass
 
-        # 3. Partial vacuity / unconstrained-output probe (3 distinct arbitrary outputs valid on same input, e.g. 0, 1, 0xDEADBEEF)
+        # 3. Partial vacuity / unconstrained-output probe
         if not vacuous_found and len(spec.outputs) == 1 and spec.outputs[0].ty.name == "U64":
             oname = spec.outputs[0].name
             obind = layout.env[oname]
             try:
-                # Check if ∃ inp: domain(inp) ∧ ensures(inp, 0) ∧ ensures(inp, 1) ∧ ensures(inp, 0xDEADBEEF) ∧ ensures(inp, U64_MAX)
+                enc.reset_tracking()
                 test_vals = [0, 1, 0xDEADBEEF, U64_MAX]
-                smt_lines = [SMT_PRELUDE_BV64]
-                for dl in layout.decls_smt:
-                    if f" {obind.smt} " not in dl:
-                        smt_lines.append(dl)
-                for _, ds in layout.domain_assertions:
+                smt_lines = [SMT_PRELUDE_BV64] + list(layout.input_decls_smt)
+                for _, ds in layout.input_domain_assertions:
                     smt_lines.append(f"(assert {ds})")
                 for rt in req_terms:
                     smt_lines.append(f"(assert {rt})")
@@ -4311,9 +5409,11 @@ def _probe_pure_spec(
                     for e in spec.ensures:
                         if e.expr and not expr_uses_temporal_or_exotic(e.expr):
                             smt_lines.append(f"(assert {enc.encode_bool(e.expr, env_tv)})")
+                for ax in base_aux + enc.aux_assertions:
+                    smt_lines.append(f"(assert {ax})")
                 res_v = z3.solve(f"probe_vac_{spec.name}_n{arr_len}", "\n".join(smt_lines), get_values=layout.input_vars)
                 if res_v.status == "sat":
-                    wit_inp, _ = extract_pure_values_from_model(spec, res_v.model, layout.array_lens)
+                    wit_inp, _ = extract_pure_values_from_model(spec, res_v.model, layout.array_lens, ast=ast)
                     if all(ev.check_pure_ensures(spec, wit_inp, {oname: tv}) for tv in test_vals):
                         vacuous_found = True
                         findings.append({
@@ -4367,6 +5467,13 @@ def _probe_pure_boundaries(
 ) -> None:
     arr_inputs = [d for d in spec.inputs if d.ty.name in ("Array", "Bytes")]
     scenarios: List[Tuple[str, int, Any]] = []
+
+    def _elem_smt(env: Dict[str, SymBinding], dn: str, idx: int) -> str:
+        b = env[dn]
+        if b.kind == "array_scalar":
+            return b.elems[idx]
+        return f"(select {b.smt} {bv64_hex(idx)})"
+
     if arr_inputs:
         d0 = arr_inputs[0]
         lo = resolve_dim(d0.ty.min_len, ast.params, 1)
@@ -4379,12 +5486,12 @@ def _probe_pure_boundaries(
                 scenarios.append((
                     "u64_max_boundary",
                     n_eq,
-                    lambda env, dn=d0.name: f"(= {env[dn].elems[0]} {bv64_hex(U64_MAX)})",
+                    lambda env, dn=d0.name: f"(= {_elem_smt(env, dn, 0)} {bv64_hex(U64_MAX)})",
                 ))
             scenarios.append((
                 "all_equal_array",
                 n_eq,
-                lambda env, dn=d0.name: f"(= {env[dn].elems[0]} {env[dn].elems[1]})",
+                lambda env, dn=d0.name: f"(= {_elem_smt(env, dn, 0)} {_elem_smt(env, dn, 1)})",
             ))
     elif spec.inputs:
         d0 = spec.inputs[0]
@@ -4392,6 +5499,7 @@ def _probe_pure_boundaries(
             scenarios.append(("u64_max_boundary", 1, lambda env, dn=d0.name: f"(= {env[dn].smt} {bv64_hex(U64_MAX)})"))
 
     for label, arr_len, extra_fn in scenarios:
+        enc.reset_tracking()
         layout = build_pure_smt_layout(ast, spec, arr_len)
         try:
             smt_lines = [SMT_PRELUDE_BV64] + layout.decls_smt
@@ -4406,11 +5514,13 @@ def _probe_pure_boundaries(
             tie_s = encode_pure_tie_constraint(enc, spec, layout.env, arr_len)
             if tie_s:
                 smt_lines.append(f"(assert {tie_s})")
+            for ax in enc.aux_assertions:
+                smt_lines.append(f"(assert {ax})")
             smt_lines.append(f"(assert {extra_fn(layout.env)})")
             qvars = list(dict.fromkeys(layout.input_vars + layout.output_vars))
             res = z3.solve(f"probe_bound_{spec.name}_{label}", "\n".join(smt_lines), get_values=qvars)
             if res.status == "sat":
-                wit_inp, wit_out = extract_pure_values_from_model(spec, res.model, layout.array_lens)
+                wit_inp, wit_out = extract_pure_values_from_model(spec, res.model, layout.array_lens, ast=ast)
                 if ev.check_pure_valid(spec, wit_inp, wit_out):
                     boundary_witnesses.append({
                         "badge": "[PROVED]",
@@ -4424,6 +5534,15 @@ def _probe_pure_boundaries(
             continue
 
 
+def _local_int_params(ev: WrelaSemanticsEvaluator, m: MachineDecl, base_params: Dict[str, int]) -> Dict[str, int]:
+    local_params = dict(base_params)
+    local_ev, _ = ev._build_local_evaluator(m)
+    for k, v in local_ev.params.items():
+        if isinstance(v, int) and not isinstance(v, bool):
+            local_params[k] = v
+    return local_params
+
+
 def _probe_machine(
     ast: SpecFileAST,
     m: MachineDecl,
@@ -4434,36 +5553,38 @@ def _probe_machine(
     verified_guarantees: List[Dict[str, Any]],
     boundary_witnesses: List[Dict[str, Any]],
     emit_lean: bool,
+    unverified_clauses: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
-    local_params = dict(enc.params)
-    for p in m.params:
-        if p.int_val is not None:
-            local_params[p.name] = p.int_val
+    local_params = _local_int_params(ev, m, enc.params)
     m_enc = SmtEncoder(ast, local_params)
 
     # 1. Check for tautological / vacuous invariants (`not inv` is UNSAT!)
     st_decls, env0, _ = declare_machine_state_step(ast, m, 0, local_params)
-    for inv_id, inv_line, inv_raw, inv_smt in encode_machine_invariants(m_enc, m, env0):
-        if inv_id.startswith("dom_"):
-            continue
-        res = z3.solve(
-            f"probe_taut_{m.name}_{inv_id}",
-            "\n".join([SMT_PRELUDE_BV64] + st_decls + [f"(assert (not {inv_smt}))"]),
-        )
-        if res.status == "unsat":
-            findings.append({
-                "badge": "[PROVED]",
-                "category": "tautological_invariant",
-                "severity": "medium",
-                "target": m.name,
-                "line": inv_line,
-                "certified": True,
-                "scenario": (
-                    f"Invariant `{inv_raw}` (line {inv_line}) is a logical tautology — it holds for EVERY "
-                    f"possible bit pattern and constrains zero state fields."
-                ),
-                "suggested_fix": "Replace with a non-trivial invariant (e.g., `sum(bal) == INITIAL_SUPPLY` or an explicit upper bound).",
-            })
+    m_unv: List[Dict[str, Any]] = []
+    m_enc.reset_tracking()
+    invs0 = encode_machine_invariants(m_enc, m, env0, unverified_out=m_unv)
+    if unverified_clauses is not None:
+        unverified_clauses.extend(m_unv)
+    if not m_enc.bounded_approximation:
+        for inv_id, inv_line, inv_raw, inv_smt in invs0:
+            if inv_id.startswith("dom_"):
+                continue
+            q = [SMT_PRELUDE_BV64] + st_decls + [f"(assert {ax})" for ax in m_enc.aux_assertions] + [f"(assert (not {inv_smt}))"]
+            res = z3.solve(f"probe_taut_{m.name}_{inv_id}", "\n".join(q))
+            if res.status == "unsat":
+                findings.append({
+                    "badge": "[PROVED]",
+                    "category": "tautological_invariant",
+                    "severity": "medium",
+                    "target": m.name,
+                    "line": inv_line,
+                    "certified": True,
+                    "scenario": (
+                        f"Invariant `{inv_raw}` (line {inv_line}) is a logical tautology — it holds for EVERY "
+                        f"possible bit pattern and constrains zero state fields."
+                    ),
+                    "suggested_fix": "Replace with a non-trivial invariant (e.g., `sum(bal) == INITIAL_SUPPLY` or an explicit upper bound).",
+                })
 
     # 2. Check unconstrained / unused state fields & ignored handler arguments
     written_states: Set[str] = set()
@@ -4517,6 +5638,8 @@ def _collect_handler_refs(stmts: List[HandlerStmt], used: Set[str], written: Set
             elif st.target.kind == "index" and st.target.lhs and st.target.lhs.kind == "var":
                 written.add(st.target.lhs.var)
                 collect_referenced_vars(st.target.rhs, used)
+            elif st.target.kind == "field" and st.target.lhs and st.target.lhs.kind == "var":
+                written.add(st.target.lhs.var)
         if st.kind == "if":
             _collect_handler_refs(st.then_stmts, used, written)
             _collect_handler_refs(st.else_stmts, used, written)
@@ -4537,10 +5660,14 @@ def _probe_machine_handler(
 ) -> None:
     st0_decls, env0, st0_vars = declare_machine_state_step(ast, m, 0, local_params)
     st1_decls, env1, st1_vars = declare_machine_state_step(ast, m, 1, local_params)
-    arg_decls, arg_env, arg_vars = declare_handler_args_smt(ast, h, prefix="arg_")
+    try:
+        arg_decls, arg_env, arg_vars = declare_handler_args_smt(ast, h, prefix="arg_")
+    except Exception:
+        return
 
     has_pick = any(st.kind == "pick" for st in h.stmts)
     pick_decls = ["(declare-const pick_val (_ BitVec 64))"] if has_pick else []
+    m_enc.reset_tracking()
     try:
         invs0 = encode_machine_invariants(m_enc, m, env0)
         guards, trans_eq, _ = encode_handler_transition(
@@ -4548,23 +5675,26 @@ def _probe_machine_handler(
         )
     except Exception:
         return
+    base_bounded = m_enc.bounded_approximation
 
     base_smt = [SMT_PRELUDE_BV64] + st0_decls + st1_decls + arg_decls + pick_decls
+    for ax in m_enc.aux_assertions:
+        base_smt.append(f"(assert {ax})")
     for _, _, _, ismt in invs0:
         base_smt.append(f"(assert {ismt})")
     for _, _, _, gsmt in guards:
         base_smt.append(f"(assert {gsmt})")
     base_smt.append(f"(assert {trans_eq})")
 
+    # Helper: finite empty-map hints for SAT witness extraction when maps are unconstrained
+    map_states = [sd for sd in m.states if sd.ty.name == "Map"]
+    empty_map_hints = [
+        f"(assert (= {env0[ms.name].present_smt} ((as const (Array (_ BitVec 64) Bool)) false)))"
+        for ms in map_states
+    ]
+
     def extract_args(model: Dict[str, Any]) -> Dict[str, Any]:
-        out_a: Dict[str, Any] = {}
-        for p in h.params:
-            v = model.get(f"arg_{p.name}", False if p.ty.name == "Bool" else 0)
-            if p.ty.name == "Bool":
-                out_a[p.name] = bool(v)
-            else:
-                out_a[p.name] = i64(int(v)) if is_signed_type(p.ty) else u64(int(v))
-        return out_a
+        return extract_handler_args_from_model(ast, h, model, prefix="arg_")
 
     # Probe A: Zero-amount / zero-value argument accepted (e.g., amt=0 transfer, amount=0 bid)
     amount_params = [
@@ -4573,8 +5703,11 @@ def _probe_machine_handler(
         and any(tok in p.name.lower() for tok in ("amt", "amount", "cost", "val", "qty", "bid", "price"))
     ]
     for ap in amount_params:
-        q = list(base_smt) + [f"(assert (= arg_{ap.name} {bv64_hex(0)}))"]
+        q = list(base_smt) + empty_map_hints + [f"(assert (= arg_{ap.name} {bv64_hex(0)}))"]
         res = z3.solve(f"probe_zero_{m.name}_{h.name}_{ap.name}", "\n".join(q), get_values=st0_vars + arg_vars)
+        if res.status != "sat" and empty_map_hints:
+            q_fb = list(base_smt) + [f"(assert (= arg_{ap.name} {bv64_hex(0)}))"]
+            res = z3.solve(f"probe_zero_fb_{m.name}_{h.name}_{ap.name}", "\n".join(q_fb), get_values=st0_vars + arg_vars)
         if res.status == "sat":
             pre_st = extract_machine_state_from_model(ast, m, res.model, 0)
             args = extract_args(res.model)
@@ -4627,7 +5760,7 @@ def _probe_machine_handler(
                         "witness": {"pre_state": _compact_state(pre_st), "args": args, "post_state": _compact_state(post_st)},
                         "suggested_fix": f"Add `require {p0.name} != {p1.name}` inside `on {h.name}(...)`.",
                     })
-            elif res.status == "unsat":
+            elif res.status == "unsat" and not base_bounded:
                 verified_guarantees.append({
                     "badge": "[PROVED]",
                     "target": f"{m.name}.{h.name}",
@@ -4637,7 +5770,6 @@ def _probe_machine_handler(
     # Probe C: Nondeterministic `pick ... tie any` loophole
     for st in h.stmts:
         if st.kind == "pick" and st.tie == "any":
-            # Query two distinct valid picks v1 != v2 in same state
             try:
                 p_decls = ["(declare-const pv1 (_ BitVec 64))", "(declare-const pv2 (_ BitVec 64))"]
                 lo_s = m_enc.encode_bv64(st.lo, {**env0, **arg_env}, env0)
@@ -4680,16 +5812,15 @@ def _probe_machine_handler(
             except Exception:
                 pass
 
-    # Probe D: `argmax(map)` / `argmin(map)` tie-breaking ambiguity AND empty-map acceptance (e.g. SealedAuction.close()!)
+    # Probe D: `argmax(map)` / `argmin(map)` tie-breaking ambiguity AND empty-map acceptance (unbounded map_smt!)
     uses_argmax = any(expr_contains_call(st.expr, "argmax") for st in h.stmts)
     uses_argmin = any(expr_contains_call(st.expr, "argmin") for st in h.stmts)
-    map_states = [sd for sd in m.states if sd.ty.name == "Map"]
     if (uses_argmax or uses_argmin) and map_states:
         ms = map_states[0]
         mb = env0[ms.name]
         op_name = "argmax" if uses_argmax else "argmin"
-        # D1: Empty-map acceptance from init!
-        empty_cond = "(and " + " ".join(f"(not {p})" for p in mb.present) + ")"
+        # D1: Empty-map acceptance!
+        empty_cond = f"(= {mb.present_smt} ((as const (Array (_ BitVec 64) Bool)) false))"
         q_empty = list(base_smt) + [f"(assert {empty_cond})"]
         res_empty = z3.solve(f"probe_empty_{m.name}_{h.name}", "\n".join(q_empty), get_values=st0_vars + arg_vars)
         if res_empty.status == "sat":
@@ -4718,48 +5849,47 @@ def _probe_machine_handler(
                     "suggested_fix": f"Add `require len({ms.name}) > 0` (or track `bid_count > 0`) before calling `{op_name}({ms.name})` in `on {h.name}()`.",
                 })
 
-        # D2: Tied highest/lowest values in map -> underspecified winner!
-        tie_conds: List[str] = []
-        cmp_ge = "bvuge" if uses_argmax else "bvule"
-        for i in range(mb.length):
-            for j in range(i + 1, mb.length):
-                other_le = [f"(=> {mb.present[k]} ({cmp_ge} {mb.elems[i]} {mb.elems[k]}))" for k in range(mb.length)]
-                tie_conds.append(
-                    f"(and {mb.present[i]} {mb.present[j]} (= {mb.elems[i]} {mb.elems[j]}) (bvugt {mb.elems[i]} {bv64_hex(0)}) {' '.join(other_le)})"
-                )
-        if tie_conds:
-            q_tie = list(base_smt) + [f"(assert (or {' '.join(tie_conds)}))"]
-            res_tie = z3.solve(f"probe_maptie_{m.name}_{h.name}", "\n".join(q_tie), get_values=st0_vars + arg_vars)
-            if res_tie.status == "sat":
-                pre_st = extract_machine_state_from_model(ast, m, res_tie.model, 0)
-                args = extract_args(res_tie.model)
-                mp_val = pre_st[ms.name]
-                if isinstance(mp_val, dict) and len(mp_val) >= 2:
-                    ext_val = max(mp_val.values()) if uses_argmax else min(mp_val.values())
-                    tied_keys = sorted(k for k, v in mp_val.items() if v == ext_val)
-                    status, _, _, _ = ev.step_machine(m, pre_st, h, args)
-                    if status == 0 and len(tied_keys) >= 2 and ev.check_machine_domain(m, pre_st):
-                        findings.append({
-                            "badge": "[PROVED]",
-                            "category": "nondeterministic_argmax_tie",
-                            "severity": "high",
-                            "target": f"{m.name}.{h.name}",
-                            "line": h.line,
-                            "certified": True,
-                            "scenario": (
-                                f"Evil Genie tie-breaking loophole in `{m.name}.{h.name}`: `{op_name}({ms.name})` "
-                                f"has NO tie-breaking rule! With `{ms.name} = {mp_val}`, users {tied_keys[0]} and {tied_keys[1]} "
-                                f"tie at `{ext_val}`, so both `winner = {tied_keys[0]}` and `winner = {tied_keys[1]}` satisfy `{op_name}`."
-                            ),
-                            "witness": {
-                                "pre_state": _compact_state(pre_st),
-                                "tied_candidates": tied_keys,
-                                "tied_value": ext_val,
-                            },
-                            "suggested_fix": f"Specify an explicit deterministic tie-breaker (e.g., `tie smallest_index` or earliest-bid timestamp) for `{op_name}({ms.name})`.",
-                        })
+        # D2: Tied highest/lowest values in map -> underspecified winner (concrete 2-entry witness over arbitrary 64-bit keys!)
+        q_tie = list(base_smt) + [
+            "(declare-const __tie_k1 (_ BitVec 64))",
+            "(declare-const __tie_k2 (_ BitVec 64))",
+            "(declare-const __tie_v (_ BitVec 64))",
+            "(assert (not (= __tie_k1 __tie_k2)))",
+            f"(assert (bvugt __tie_v {bv64_hex(0)}))",
+            f"(assert (= {mb.present_smt} (store (store ((as const (Array (_ BitVec 64) Bool)) false) __tie_k1 true) __tie_k2 true)))",
+            f"(assert (= {mb.smt} (store (store ((as const (Array (_ BitVec 64) (_ BitVec 64))) {bv64_hex(0)}) __tie_k1 __tie_v) __tie_k2 __tie_v)))",
+        ]
+        res_tie = z3.solve(f"probe_maptie_{m.name}_{h.name}", "\n".join(q_tie), get_values=st0_vars + arg_vars)
+        if res_tie.status == "sat":
+            pre_st = extract_machine_state_from_model(ast, m, res_tie.model, 0)
+            args = extract_args(res_tie.model)
+            mp_val = pre_st[ms.name]
+            if isinstance(mp_val, dict) and len(mp_val) >= 2:
+                ext_val = max(mp_val.values()) if uses_argmax else min(mp_val.values())
+                tied_keys = sorted(k for k, v in mp_val.items() if v == ext_val)
+                status, _, _, _ = ev.step_machine(m, pre_st, h, args)
+                if status == 0 and len(tied_keys) >= 2 and ev.check_machine_domain(m, pre_st):
+                    findings.append({
+                        "badge": "[PROVED]",
+                        "category": "nondeterministic_argmax_tie",
+                        "severity": "high",
+                        "target": f"{m.name}.{h.name}",
+                        "line": h.line,
+                        "certified": True,
+                        "scenario": (
+                            f"Evil Genie tie-breaking loophole in `{m.name}.{h.name}`: `{op_name}({ms.name})` "
+                            f"has NO tie-breaking rule! With `{ms.name} = {mp_val}`, users {tied_keys[0]} and {tied_keys[1]} "
+                            f"tie at `{ext_val}`, so both `winner = {tied_keys[0]}` and `winner = {tied_keys[1]}` satisfy `{op_name}`."
+                        ),
+                        "witness": {
+                            "pre_state": _compact_state(pre_st),
+                            "tied_candidates": tied_keys,
+                            "tied_value": ext_val,
+                        },
+                        "suggested_fix": f"Specify an explicit deterministic tie-breaker (e.g., `tie smallest_index` or earliest-bid timestamp) for `{op_name}({ms.name})`.",
+                    })
 
-    # Probe E: Map overwrite / bid retraction loophole (writing `next m[k] = val` without monotonicity or duplicate guard)
+    # Probe E: Map overwrite / bid retraction loophole (unbounded map_smt over arbitrary 64-bit keys!)
     for st in h.stmts:
         if (
             st.kind == "next"
@@ -4768,18 +5898,21 @@ def _probe_machine_handler(
             and st.target.lhs is not None
             and st.target.lhs.kind == "var"
             and st.target.lhs.var in env0
-            and env0[st.target.lhs.var].kind == "map_bounded"
+            and env0[st.target.lhs.var].kind == "map_smt"
         ):
             mname = st.target.lhs.var
             mb = env0[mname]
-            idx_s = m_enc.encode_bv64(st.target.rhs, {**env0, **arg_env}, env0)
-            val_s = m_enc.encode_bv64(st.expr, {**env0, **arg_env}, env0)
-            # Can user overwrite an EXISTING higher bid with a strictly LOWER value (even 0)?
-            ow_cases = [
-                f"(and (= {idx_s} {bv64_hex(i)}) {mb.present[i]} (bvult {val_s} {mb.elems[i]}))"
-                for i in range(mb.length)
+            try:
+                idx_s = m_enc.encode_bv64(st.target.rhs, {**env0, **arg_env}, env0)
+                val_s = m_enc.encode_bv64(st.expr, {**env0, **arg_env}, env0)
+            except Exception:
+                continue
+            q_ow = list(base_smt) + [
+                "(declare-const __ow_old_v (_ BitVec 64))",
+                f"(assert (= {mb.present_smt} (store ((as const (Array (_ BitVec 64) Bool)) false) {idx_s} true)))",
+                f"(assert (= {mb.smt} (store ((as const (Array (_ BitVec 64) (_ BitVec 64))) {bv64_hex(0)}) {idx_s} __ow_old_v)))",
+                f"(assert (bvult {val_s} __ow_old_v))",
             ]
-            q_ow = list(base_smt) + [f"(assert (or {' '.join(ow_cases)}))"]
             res_ow = z3.solve(f"probe_overwrite_{m.name}_{h.name}", "\n".join(q_ow), get_values=st0_vars + arg_vars)
             if res_ow.status == "sat":
                 pre_st = extract_machine_state_from_model(ast, m, res_ow.model, 0)
@@ -4809,8 +5942,11 @@ def _probe_machine_handler(
     # Probe F: Boundary-extreme (`u64::MAX`) accepted witness
     if u64_params:
         p0 = u64_params[0]
-        q_max = list(base_smt) + [f"(assert (= arg_{p0.name} {bv64_hex(U64_MAX)}))"]
+        q_max = list(base_smt) + empty_map_hints + [f"(assert (= arg_{p0.name} {bv64_hex(U64_MAX)}))"]
         res_max = z3.solve(f"probe_u64max_{m.name}_{h.name}", "\n".join(q_max), get_values=st0_vars + arg_vars)
+        if res_max.status != "sat" and empty_map_hints:
+            q_max_fb = list(base_smt) + [f"(assert (= arg_{p0.name} {bv64_hex(U64_MAX)}))"]
+            res_max = z3.solve(f"probe_u64max_fb_{m.name}_{h.name}", "\n".join(q_max_fb), get_values=st0_vars + arg_vars)
         if res_max.status == "sat":
             pre_st = extract_machine_state_from_model(ast, m, res_max.model, 0)
             args = extract_args(res_max.model)
@@ -4840,6 +5976,8 @@ def run_imply_mode(
     topology_checks: List[Dict[str, Any]] = []
     impossibilities: List[Dict[str, Any]] = []
     cost_breakdown: List[Dict[str, Any]] = []
+    warnings: List[Dict[str, Any]] = []
+    unverified_clauses: List[Dict[str, Any]] = []
 
     enc = SmtEncoder(ast)
     ev = WrelaSemanticsEvaluator(ast)
@@ -4847,7 +5985,7 @@ def run_imply_mode(
     # 1. Prove logical consequences for pure specs
     for spec in ast.pure_specs:
         if spec.kind in ("spec", "relate"):
-            _imply_pure_spec(ast, spec, z3, enc, implications)
+            _imply_pure_spec(ast, spec, z3, enc, implications, unverified_clauses)
         if spec.kind == "stream" and spec.within_steps_unbounded:
             impossibilities.append({
                 "badge": "[PROVED]",
@@ -4859,7 +5997,7 @@ def run_imply_mode(
 
     # 2. Prove logical consequences for machines
     for m in ast.machines:
-        _imply_machine(ast, m, z3, ev, enc, implications)
+        _imply_machine(ast, m, z3, ev, enc, implications, warnings, unverified_clauses)
 
     # 3. Analyze deploy topologies & compose fault models via Z3 (QF_LIA + unsat cores!)
     _imply_deploy_and_topology(ast, z3, implications, topology_checks, impossibilities)
@@ -4874,6 +6012,8 @@ def run_imply_mode(
         "topology_checks": topology_checks,
         "impossibilities": impossibilities,
         "cost_breakdown": cost_breakdown,
+        "warnings": warnings,
+        "unverified_clauses": unverified_clauses,
         "extern_assumptions": _summarize_externs(ast),
         "critic_objectives": _summarize_critics(ast),
         "ok": len(impossibilities) == 0,
@@ -4886,8 +6026,10 @@ def _imply_pure_spec(
     z3: Z3Runner,
     enc: SmtEncoder,
     implications: List[Dict[str, Any]],
+    unverified_clauses: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     arr_len = min(choose_probe_lengths(spec, ast.params)[-1], 4)
+    enc.reset_tracking()
     layout = build_pure_smt_layout(ast, spec, arr_len)
     try:
         reqs = [enc.encode_bool(r.expr, layout.env) for r in spec.requires if r.expr and not expr_uses_temporal_or_exotic(r.expr)]
@@ -4896,8 +6038,22 @@ def _imply_pure_spec(
         return
     if not enss:
         return
-    tie_s = encode_pure_tie_constraint(enc, spec, layout.env, arr_len)
-    base = [SMT_PRELUDE_BV64] + layout.decls_smt
+    try:
+        tie_s = encode_pure_tie_constraint(enc, spec, layout.env, arr_len)
+    except Exception:
+        tie_s = None
+    if enc.bounded_approximation:
+        if unverified_clauses is not None:
+            unverified_clauses.append({
+                "badge": "[ASSUMED]",
+                "target": spec.name,
+                "kind": "bounded_approximation",
+                "line": spec.line,
+                "raw": ", ".join(enc.approximation_reasons),
+                "reason": "Skipped [PROVED] UNSAT implications due to bounded SMT approximation",
+            })
+        return
+    base = [SMT_PRELUDE_BV64] + layout.decls_smt + [f"(assert {ax})" for ax in enc.aux_assertions]
     for _, ds in layout.domain_assertions:
         base.append(f"(assert {ds})")
     for rt in reqs:
@@ -4927,6 +6083,7 @@ def _imply_pure_spec(
                 break
 
     # Check uniqueness / determinism implication
+    enc.reset_tracking()
     layout1 = build_pure_smt_layout(ast, spec, arr_len, suffix="", include_outputs=True, output_suffix="_o1")
     layout2 = build_pure_smt_layout(ast, spec, arr_len, suffix="", include_outputs=True, output_suffix="_o2")
     try:
@@ -4935,6 +6092,8 @@ def _imply_pure_spec(
         ens2 = [enc.encode_bool(e.expr, layout2.env) for e in spec.ensures if e.expr and not expr_uses_temporal_or_exotic(e.expr)]
         tie1 = encode_pure_tie_constraint(enc, spec, layout1.env, arr_len)
         tie2 = encode_pure_tie_constraint(enc, spec, layout2.env, arr_len)
+        if enc.bounded_approximation:
+            return
         diffs = []
         for od in spec.outputs:
             b1, b2 = layout1.env[od.name], layout2.env[od.name]
@@ -4950,6 +6109,8 @@ def _imply_pure_spec(
                 if dl not in seen:
                     q_det.append(dl)
                     seen.add(dl)
+            for ax in enc.aux_assertions:
+                q_det.append(f"(assert {ax})")
             seen_d = set()
             for dn, ds in layout1.domain_assertions + layout2.domain_assertions:
                 if dn not in seen_d:
@@ -5150,6 +6311,8 @@ def _try_prove_conservation_qf_lia(
                 if lr:
                     cur_env[st.var] = lr
             elif st.kind == "next" and st.target is not None:
+                if st.target.kind == "var" and st.target.var == arr_sd.name:
+                    return False
                 if (
                     st.target.kind == "index"
                     and st.target.lhs
@@ -5196,41 +6359,99 @@ def _imply_machine(
     ev: WrelaSemanticsEvaluator,
     enc: SmtEncoder,
     implications: List[Dict[str, Any]],
+    warnings: Optional[List[Dict[str, Any]]] = None,
+    unverified_clauses: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
-    local_params = dict(enc.params)
-    for p in m.params:
-        if p.int_val is not None:
-            local_params[p.name] = p.int_val
+    local_params = _local_int_params(ev, m, enc.params)
     m_enc = SmtEncoder(ast, local_params)
 
     st0_decls, env0, _ = declare_machine_state_step(ast, m, 0, local_params)
     st1_decls, env1, _ = declare_machine_state_step(ast, m, 1, local_params)
-    invs0 = encode_machine_invariants(m_enc, m, env0)
+    m_unv_invs: List[Dict[str, Any]] = []
+    m_enc.reset_tracking()
+    invs0 = encode_machine_invariants(m_enc, m, env0, unverified_out=m_unv_invs)
     invs1 = encode_machine_invariants(m_enc, m, env1)
+    invs_bounded = m_enc.bounded_approximation
+    invs_aux = list(m_enc.aux_assertions)
+    if unverified_clauses is not None:
+        unverified_clauses.extend(m_unv_invs)
+    if invs_bounded and unverified_clauses is not None:
+        unverified_clauses.append({
+            "badge": "[ASSUMED]",
+            "target": m.name,
+            "kind": "bounded_approximation",
+            "line": m.line,
+            "raw": ", ".join(m_enc.approximation_reasons),
+            "reason": "Machine invariants used bounded SMT approximation; universal UNSAT [PROVED] theorems disabled.",
+        })
 
-    # Pre-encode all handlers once for inductive checks
-    encoded_handlers: List[Tuple[HandlerDecl, List[str], List[Tuple[str, int, str, str]], str, Optional[str]]] = []
+    # Pre-encode all handlers once for inductive checks, tracking ANY skipped handler explicitly!
+    encoded_handlers: List[Tuple[HandlerDecl, List[str], List[Tuple[str, int, str, str]], str, Optional[str], List[str]]] = []
+    skipped_handlers: List[str] = []
+    skipped_reasons: Dict[str, str] = {}
     for h in m.handlers:
-        arg_decls, arg_env, _ = declare_handler_args_smt(ast, h, prefix="arg_")
-        has_pick = any(st.kind == "pick" for st in h.stmts)
-        if has_pick:
-            arg_decls.append("(declare-const pick_val (_ BitVec 64))")
+        h_enc = SmtEncoder(ast, local_params)
         try:
+            arg_decls, arg_env, _ = declare_handler_args_smt(ast, h, prefix="arg_")
+            has_pick = any(st.kind == "pick" for st in h.stmts)
+            if has_pick:
+                arg_decls.append("(declare-const pick_val (_ BitVec 64))")
             guards, trans_eq, rep_smt = encode_handler_transition(
-                m_enc, m, h, env0, env1, arg_env, pick_var_smt=("pick_val" if has_pick else None)
+                h_enc, m, h, env0, env1, arg_env, pick_var_smt=("pick_val" if has_pick else None)
             )
-            encoded_handlers.append((h, arg_decls, guards, trans_eq, rep_smt))
-        except Exception:
-            continue
+            if h_enc.bounded_approximation:
+                reason = f"bounded SMT approximation ({', '.join(h_enc.approximation_reasons)})"
+                skipped_handlers.append(h.name)
+                skipped_reasons[h.name] = reason
+                if unverified_clauses is not None:
+                    unverified_clauses.append({
+                        "badge": "[ASSUMED]",
+                        "target": f"{m.name}.{h.name}",
+                        "kind": "skipped_handler",
+                        "line": h.line,
+                        "raw": f"on {h.name}(...)",
+                        "reason": reason,
+                    })
+            else:
+                encoded_handlers.append((h, arg_decls, guards, trans_eq, rep_smt, list(h_enc.aux_assertions)))
+        except Exception as exc:
+            skipped_handlers.append(h.name)
+            skipped_reasons[h.name] = str(exc)
+            if unverified_clauses is not None:
+                unverified_clauses.append({
+                    "badge": "[ASSUMED]",
+                    "target": f"{m.name}.{h.name}",
+                    "kind": "skipped_handler",
+                    "line": h.line,
+                    "raw": f"on {h.name}(...)",
+                    "reason": str(exc),
+                })
+
+    if skipped_handlers and warnings is not None:
+        warnings.append({
+            "badge": "[ASSUMED]",
+            "target": m.name,
+            "category": "skipped_handlers",
+            "skipped_handlers": list(skipped_handlers),
+            "reasons": dict(skipped_reasons),
+            "message": (
+                f"Skipped {len(skipped_handlers)}/{len(m.handlers)} handler(s) in `{m.name}` "
+                f"({', '.join(skipped_handlers)}); universal all-handler [PROVED] theorems disabled."
+            ),
+        })
+
+    all_handlers_encoded = (len(encoded_handlers) == len(m.handlers) and len(m.handlers) > 0 and not skipped_handlers)
 
     def check_all_handlers_preserve(prop_smt_fn: Any, label: str) -> bool:
-        if not encoded_handlers:
+        if not all_handlers_encoded or invs_bounded:
             return False
-        for h, arg_decls, guards, trans_eq, rep_smt in encoded_handlers:
+        for h, arg_decls, guards, trans_eq, rep_smt, h_aux in encoded_handlers:
             prop = prop_smt_fn(h, rep_smt)
             if prop is None:
                 return False
             q = [SMT_PRELUDE_BV64] + st0_decls + st1_decls + arg_decls
+            for ax in invs_aux + h_aux:
+                q.append(f"(assert {ax})")
             for _, _, _, ismt in invs0:
                 q.append(f"(assert {ismt})")
             for _, _, _, gsmt in guards:
@@ -5242,10 +6463,10 @@ def _imply_machine(
                 return False
         return True
 
-    # 1. Inductive invariant preservation across all handlers (skip giant BV arrays > 8 elements; use QF_LIA below)
+    # 1. Inductive invariant preservation across all handlers (only if ALL invariants & handlers encoded!)
     has_large_scalar_arr = any(env0[sd.name].kind == "array_scalar" and len(env0[sd.name].elems) > 8 for sd in m.states)
     real_invs1 = [ismt for iid, _, _, ismt in invs1 if not iid.startswith("dom_")]
-    if real_invs1 and not has_large_scalar_arr:
+    if real_invs1 and not m_unv_invs and not has_large_scalar_arr:
         inv1_conj = real_invs1[0] if len(real_invs1) == 1 else f"(and {' '.join(real_invs1)})"
         if check_all_handlers_preserve(lambda _h, _r: inv1_conj, "inductive_inv"):
             implications.append({
@@ -5256,29 +6477,28 @@ def _imply_machine(
             })
 
     # 2. Hidden conservation law for bounded numeric array states (`sum(arr') == sum(arr)`)
-    for sd in m.states:
-        b0, b1 = env0[sd.name], env1[sd.name]
-        if b0.kind == "array_scalar" and len(b0.elems) >= 2:
-            proved_cons = False
-            if len(b0.elems) > 6:
+    if all_handlers_encoded and not invs_bounded:
+        for sd in m.states:
+            b0, b1 = env0[sd.name], env1[sd.name]
+            if b0.kind == "array_scalar" and len(b0.elems) >= 2:
                 proved_cons = _try_prove_conservation_qf_lia(ast, m, sd, local_params, z3)
-            else:
-                s0 = b0.elems[0]
-                s1 = b1.elems[0]
-                for e0, e1 in zip(b0.elems[1:], b1.elems[1:]):
-                    s0 = f"(bvadd {s0} {e0})"
-                    s1 = f"(bvadd {s1} {e1})"
-                proved_cons = check_all_handlers_preserve(lambda _h, _r, x0=s0, x1=s1: f"(= {x1} {x0})", f"conserve_{sd.name}")
-            if proved_cons:
-                implications.append({
-                    "badge": "[PROVED]",
-                    "target": m.name,
-                    "category": "value_conservation",
-                    "statement": (
-                        f"Hidden conservation law: every accepting transition in `{m.name}` strictly preserves "
-                        f"`sum({sd.name})'` == `sum({sd.name})` with zero overflow (proved via Z3 UNSAT across all {len(m.handlers)} handler(s))."
-                    ),
-                })
+                if not proved_cons and len(b0.elems) <= 6:
+                    s0 = b0.elems[0]
+                    s1 = b1.elems[0]
+                    for e0, e1 in zip(b0.elems[1:], b1.elems[1:]):
+                        s0 = f"(bvadd {s0} {e0})"
+                        s1 = f"(bvadd {s1} {e1})"
+                    proved_cons = check_all_handlers_preserve(lambda _h, _r, x0=s0, x1=s1: f"(= {x1} {x0})", f"conserve_{sd.name}")
+                if proved_cons:
+                    implications.append({
+                        "badge": "[PROVED]",
+                        "target": m.name,
+                        "category": "value_conservation",
+                        "statement": (
+                            f"Hidden conservation law: every accepting transition in `{m.name}` strictly preserves "
+                            f"`sum({sd.name})'` == `sum({sd.name})` with zero overflow (proved via Z3 UNSAT across all {len(m.handlers)} handler(s))."
+                        ),
+                    })
 
     # 3. Monotonicity & irreversible one-way latch detection (`closed: false -> true` forever, monotonic counters)
     for sd in m.states:
@@ -5287,8 +6507,10 @@ def _imply_machine(
             if check_all_handlers_preserve(lambda _h, _r, p0=b0.smt, p1=b1.smt: f"(=> {p0} {p1})", f"latch_{sd.name}"):
                 # Also check if once true, ALL handlers reject (terminal absorption!)
                 terminal = True
-                for h, arg_decls, guards, trans_eq, _ in encoded_handlers:
+                for h, arg_decls, guards, trans_eq, _, h_aux in encoded_handlers:
                     q = [SMT_PRELUDE_BV64] + st0_decls + st1_decls + arg_decls
+                    for ax in invs_aux + h_aux:
+                        q.append(f"(assert {ax})")
                     for _, _, _, ismt in invs0:
                         q.append(f"(assert {ismt})")
                     q.append(f"(assert {b0.smt})")
@@ -5308,8 +6530,10 @@ def _imply_machine(
             if check_all_handlers_preserve(lambda _h, _r, x0=b0.smt, x1=b1.smt: f"(bvuge {x1} {x0})", f"mono_{sd.name}"):
                 # Filter out never-modified fields so we only report genuine monotonic progressions
                 changed = False
-                for h, arg_decls, guards, trans_eq, _ in encoded_handlers:
+                for h, arg_decls, guards, trans_eq, _, h_aux in encoded_handlers:
                     q = [SMT_PRELUDE_BV64] + st0_decls + st1_decls + arg_decls
+                    for ax in invs_aux + h_aux:
+                        q.append(f"(assert {ax})")
                     for _, _, _, ismt in invs0:
                         q.append(f"(assert {ismt})")
                     for _, _, _, gsmt in guards:
@@ -5328,38 +6552,34 @@ def _imply_machine(
                     })
 
     # 4. Per-handler reply upper bounds (e.g., `seats.reserve` -> `reply < 64`, `fraud_risk_scorer.score_tx` -> `reply <= 800`)
-    has_unbounded_map = any(sd.ty.name == "Map" for sd in m.states)
-    for h, arg_decls, guards, trans_eq, rep_smt in encoded_handlers:
-        if rep_smt is None or (h.ret_type and h.ret_type.elem_type and h.ret_type.elem_type.name == "Unit"):
-            continue
-        # Do not claim an artificial upper bound derived from bounded-map key approximation
-        if has_unbounded_map and any(
-            expr_contains_call(st.expr, "argmax") or expr_contains_call(st.expr, "argmin")
-            for st in h.stmts
-        ):
-            continue
-        candidate_bounds: List[Tuple[int, str]] = []
-        for pname, pval in local_params.items():
-            if 0 < pval <= 100000:
-                candidate_bounds.append((pval, pname))
-        candidate_bounds.extend([(63, "63 (< 64)"), (64, "64"), (100, "100"), (1000, "1000")])
-        candidate_bounds.sort(key=lambda x: x[0])
-        for bval, blabel in candidate_bounds:
-            q = [SMT_PRELUDE_BV64] + st0_decls + st1_decls + arg_decls
-            for _, _, _, ismt in invs0:
-                q.append(f"(assert {ismt})")
-            for _, _, _, gsmt in guards:
-                q.append(f"(assert {gsmt})")
-            q.append(f"(assert {trans_eq})")
-            q.append(f"(assert (bvugt {rep_smt} {bv64_hex(bval)}))")
-            if z3.solve(f"imply_rep_{m.name}_{h.name}_{bval}", "\n".join(q)).status == "unsat":
-                implications.append({
-                    "badge": "[PROVED]",
-                    "target": f"{m.name}.{h.name}",
-                    "category": "bounded_reply",
-                    "statement": f"Handler `{m.name}.{h.name}` implies a fixed reply upper bound `reply <= {bval}` ({blabel}).",
-                })
-                break
+    if not invs_bounded:
+        for h, arg_decls, guards, trans_eq, rep_smt, h_aux in encoded_handlers:
+            if rep_smt is None or (h.ret_type and h.ret_type.elem_type and h.ret_type.elem_type.name == "Unit"):
+                continue
+            candidate_bounds: List[Tuple[int, str]] = []
+            for pname, pval in local_params.items():
+                if 0 < pval <= 100000:
+                    candidate_bounds.append((pval, pname))
+            candidate_bounds.extend([(63, "63 (< 64)"), (64, "64"), (100, "100"), (1000, "1000")])
+            candidate_bounds.sort(key=lambda x: x[0])
+            for bval, blabel in candidate_bounds:
+                q = [SMT_PRELUDE_BV64] + st0_decls + st1_decls + arg_decls
+                for ax in invs_aux + h_aux:
+                    q.append(f"(assert {ax})")
+                for _, _, _, ismt in invs0:
+                    q.append(f"(assert {ismt})")
+                for _, _, _, gsmt in guards:
+                    q.append(f"(assert {gsmt})")
+                q.append(f"(assert {trans_eq})")
+                q.append(f"(assert (bvugt {rep_smt} {bv64_hex(bval)}))")
+                if z3.solve(f"imply_rep_{m.name}_{h.name}_{bval}", "\n".join(q)).status == "unsat":
+                    implications.append({
+                        "badge": "[PROVED]",
+                        "target": f"{m.name}.{h.name}",
+                        "category": "bounded_reply",
+                        "statement": f"Handler `{m.name}.{h.name}` implies a fixed reply upper bound `reply <= {bval}` ({blabel}).",
+                    })
+                    break
 
     # 5. Confidentiality / Declassification summary if secret fields exist
     sec_fields = [s.name for s in m.states if s.is_secret]
@@ -5478,7 +6698,7 @@ def _imply_deploy_and_topology(
                 impossibilities.append(item)
             elif res_full.status == "unsat":
                 item = {
-                    "badge": "[PROVED]",
+                    "badge": "[ASSUMED]",
                     "check": "quorum_rtt_plus_wal_vs_p99_latency",
                     "status": "IMPOSSIBLE",
                     "target": dep.name,
@@ -5486,10 +6706,10 @@ def _imply_deploy_and_topology(
                     "unsat_core": res_full.unsat_core,
                     "lines": [topo.cross_node_rtt_line, dep.p99_latency_line],
                     "message": (
-                        f"PHYSICALLY IMPOSSIBLE latency+WAL contract in `{dep.name}`: "
+                        f"IMPOSSIBLE latency+WAL contract under assumed {wal_us / 1000.0:g} ms WAL fsync in `{dep.name}`: "
                         f"BFT {quorum_rounds}-round quorum RTT ({quorum_rounds} * {rtt_ms:g} ms = {net_min_ms:g} ms) "
                         f"already consumes 100% of `p99_latency <= {p99_ms:g} ms` leaving 0 ms headroom; "
-                        f"adding `durable_wal = true` fsync (~{wal_us / 1000.0:g} ms) yields {full_min_ms:g} ms > {p99_ms:g} ms "
+                        f"adding assumed `durable_wal = true` fsync (~{wal_us / 1000.0:g} ms) yields {full_min_ms:g} ms > {p99_ms:g} ms "
                         f"(Z3 UNSAT core: {res_full.unsat_core})."
                     ),
                     "suggested_fix": f"Relax `p99_latency <= {int(math.ceil(full_min_ms + 15))} ms`, lower `max_rtt <= 35 ms`, or use pipelined/optimistic 1-RTT fast path.",
@@ -5499,7 +6719,7 @@ def _imply_deploy_and_topology(
             else:
                 headroom_ms = p99_ms - full_min_ms
                 topology_checks.append({
-                    "badge": "[PROVED]",
+                    "badge": "[ASSUMED]" if has_wal else "[PROVED]",
                     "check": "quorum_rtt_vs_p99_latency",
                     "status": "FEASIBLE",
                     "target": dep.name,
@@ -5667,28 +6887,11 @@ def _imply_deploy_and_topology(
                 topology_checks.append(item)
                 impossibilities.append(item)
 
-        # --- Check 5: FLP impossibility (asynchronous network + deterministic liveness) ---
-        if net_model == "asynchronous" and comp and any("eventually" in inv.raw for inv in comp.invariants):
-            has_entropy = any(m.entropies for m in ast.machines)
-            if not has_entropy:
-                item = {
-                    "badge": "[PROVED]",
-                    "check": "flp_async_consensus",
-                    "status": "IMPOSSIBLE",
-                    "target": comp.name,
-                    "z3_status": "unsat",
-                    "unsat_core": ["network_model asynchronous", "deterministic eventually liveness"],
-                    "message": f"FLP Impossibility in `{comp.name}`: deterministic `eventually` consensus liveness cannot be achieved under `network_model asynchronous` with `f >= 1`.",
-                    "suggested_fix": "Use `network_model partial_synchrony` or add randomized `entropy` tape consensus.",
-                }
-                topology_checks.append(item)
-                impossibilities.append(item)
-
-        # Positive implication: colocation savings
+        # Positive implication: colocation savings (heuristic transport estimate)
         for svc_a, svc_b in topo.colocated_pairs:
             rtt_saved = (topo.cross_node_max_rtt_us / 1000.0) if topo.cross_node_max_rtt_us else 0.0
             implications.append({
-                "badge": "[PROVED]",
+                "badge": "[ASSUMED]",
                 "target": dep.name,
                 "category": "colocation_fusion",
                 "statement": (
@@ -5697,9 +6900,73 @@ def _imply_deploy_and_topology(
                 ),
             })
 
+    # --- Check 5: FLP impossibility (live Z3 QF_LIA encoding requiring f >= 1 + async + deterministic consensus) ---
+    has_entropy = any(m.entropies for m in ast.machines)
+    for comp in ast.composes:
+        if comp.network_model != "asynchronous":
+            continue
+        has_eventually = any("eventually" in inv.raw for inv in comp.invariants)
+        has_consensus_struct = (
+            (comp.at_most_n is not None and comp.at_most_n >= 2)
+            or len(comp.uses) >= 1
+            or any(
+                kw in inv.raw.lower()
+                for inv in comp.invariants
+                for kw in ("agree", "commit", "decide", "consensus", "quorum", "consistent")
+            )
+        )
+        if not (has_eventually and has_consensus_struct):
+            continue
+        f_comp = comp.at_most_f if comp.at_most_f is not None else (1 if comp.fault_model else 0)
+        det_cons = 0 if has_entropy else 1
+        smt_flp = f"""\
+(set-logic QF_LIA)
+(declare-const f Int)
+(declare-const net_async Int)
+(declare-const deterministic_consensus Int)
+(assert (! (= f {f_comp}) :named c_at_most_f))
+(assert (! (= net_async 1) :named c_network_asynchronous))
+(assert (! (= deterministic_consensus {det_cons}) :named c_deterministic_consensus))
+(assert (! (=> (and (= net_async 1) (= deterministic_consensus 1)) (= f 0)) :named law_flp_impossibility))
+"""
+        res_flp = z3.solve(f"topo_flp_{comp.name}", smt_flp, want_unsat_core=True)
+        if res_flp.status == "unsat":
+            item = {
+                "badge": "[PROVED]",
+                "check": "flp_async_consensus",
+                "status": "IMPOSSIBLE",
+                "target": comp.name,
+                "z3_status": "unsat",
+                "unsat_core": res_flp.unsat_core,
+                "message": (
+                    f"FLP Impossibility in `{comp.name}`: deterministic `eventually` consensus liveness "
+                    f"cannot be achieved under `network_model asynchronous` with `f = {f_comp} >= 1` "
+                    f"(Z3 QF_LIA UNSAT core: {res_flp.unsat_core})."
+                ),
+                "suggested_fix": "Use `network_model partial_synchrony`, set `at_most 0` faults, or add randomized `entropy` tape consensus.",
+            }
+            topology_checks.append(item)
+            impossibilities.append(item)
+        elif res_flp.status == "sat":
+            topology_checks.append({
+                "badge": "[PROVED]",
+                "check": "flp_async_consensus",
+                "status": "FEASIBLE",
+                "target": comp.name,
+                "z3_status": "sat",
+                "message": (
+                    f"FLP constraint satisfied in `{comp.name}` (`f = {f_comp}`, "
+                    f"`deterministic_consensus = {det_cons}` -> Z3 QF_LIA SAT)."
+                ),
+            })
+
 
 def _price_guarantees(ast: SpecFileAST) -> List[Dict[str, Any]]:
-    """Compute transparent CostVec / latency / memory price tags for every guarantee in the spec."""
+    """Compute transparent CostVec / latency / memory price estimates for every guarantee in the spec.
+
+    All heuristic cost/latency deltas are explicitly tagged `[ASSUMED]` (and Pareto/critic
+    objectives `[CRITIC]`) rather than `[PROVED]`.
+    """
     items: List[Dict[str, Any]] = []
 
     has_secret = any(s.is_secret for m in ast.machines for s in m.states) or any(
@@ -5736,7 +7003,7 @@ def _price_guarantees(ast: SpecFileAST) -> List[Dict[str, Any]]:
                 if "target" in pinfo:
                     all_targets.append(pinfo["target"])
 
-    # Base specification CostVec estimate
+    # Base specification CostVec estimate (heuristic model -> [ASSUMED])
     state_words = 0
     for m in ast.machines:
         for s in m.states:
@@ -5750,12 +7017,12 @@ def _price_guarantees(ast: SpecFileAST) -> List[Dict[str, Any]]:
     base_mem = max(4, 2 * min(max(state_words, 2), 64))
     base_br = max(2, 2 * sum(len(m.handlers) for m in ast.machines) + 2 * len(ast.pure_specs))
     items.append({
-        "badge": "[PROVED]",
-        "guarantee": "Core functional semantics & atomic rollback (RV64IM baseline)",
+        "badge": "[ASSUMED]",
+        "guarantee": "Core functional semantics & atomic rollback (RV64IM baseline estimate)",
         "cost_vec": {"alu": base_alu, "mem": base_mem, "branch": base_br, "mul_div": 0},
         "latency_delta_ms": 0.01,
         "memory_bytes": max(64, state_words * 8),
-        "notes": "Baseline scalar RV64IM verified state-machine / pure kernel with flat-memory ABI.",
+        "notes": "Heuristic baseline scalar RV64IM state-machine / pure kernel estimate with flat-memory ABI.",
     })
 
     # Constant-time branchless non-interference price tag
@@ -5764,13 +7031,13 @@ def _price_guarantees(ast: SpecFileAST) -> List[Dict[str, Any]]:
         ct_mem = 8
         ct_br = -base_br // 2  # eliminates secret-dependent branches via branchless masking/cmov
         items.append({
-            "badge": "[PROVED]",
-            "guarantee": "Constant-time 2-run secrecy (branchless non-interference)",
+            "badge": "[ASSUMED]",
+            "guarantee": "Constant-time 2-run secrecy (branchless non-interference estimate)",
             "cost_vec_delta": {"alu": ct_alu, "mem": ct_mem, "branch": ct_br, "mul_div": 0},
             "latency_delta_ms": 0.02,
             "memory_bytes": 64,
             "notes": (
-                "Replaces secret-dependent branches/early-exits with fixed-iteration branchless scans "
+                "Estimated overhead of replacing secret-dependent branches/early-exits with fixed-iteration branchless scans "
                 "(identical PC trace, memory trace, and CostVec across all secret inputs)."
             ),
         })
@@ -5798,14 +7065,14 @@ def _price_guarantees(ast: SpecFileAST) -> List[Dict[str, Any]]:
             n_rep = max(dep.topology.replicas.values()) if dep.topology.replicas else 4
             sig_mul = 32 * n_rep if is_bft else 0
             items.append({
-                "badge": "[PROVED]",
+                "badge": "[ASSUMED]",
                 "guarantee": f"{'Byzantine 2-RTT quorum' if is_bft else 'Crash 1-RTT quorum'} (`max_rtt = {rtt_ms:g} ms`, `replicas = {n_rep}`)",
                 "cost_vec_delta": {"alu": 16 * n_rep, "mem": 8 * n_rep, "branch": 4 * n_rep, "mul_div": sig_mul},
                 "latency_delta_ms": rounds * rtt_ms,
                 "memory_bytes": 512 * n_rep,
                 "notes": (
                     f"{rounds} synchronous cross-node round-trip(s) ({rounds * rtt_ms:g} ms network floor) "
-                    f"+ quorum signature/digest verification across {n_rep} replicas."
+                    f"+ estimated quorum signature/digest verification across {n_rep} replicas."
                 ),
             })
 
@@ -5813,47 +7080,47 @@ def _price_guarantees(ast: SpecFileAST) -> List[Dict[str, Any]]:
     if has_recover:
         k_steps = min(m.recover_within for m in ast.machines if m.recover_within is not None)
         items.append({
-            "badge": "[PROVED]",
+            "badge": "[ASSUMED]",
             "guarantee": f"Self-stabilization (`recover within {k_steps} steps`)",
             "cost_vec_delta": {"alu": 10, "mem": 4, "branch": 2, "mul_div": 0},
             "latency_delta_ms": 0.005,
             "memory_bytes": 32,
-            "notes": f"Adds invariant scrub/repair path guaranteeing convergence from any corrupted state in <= {k_steps} step(s).",
+            "notes": f"Estimated invariant scrub/repair path guaranteeing convergence from any corrupted state in <= {k_steps} step(s).",
         })
 
     # Zbb bit-manipulation ISA savings
     if has_bitops or any("zbb" in t.lower() for t in all_targets):
         items.append({
-            "badge": "[PROVED]",
+            "badge": "[ASSUMED]",
             "guarantee": "RISC-V `Zbb` extension (`CPOP`, `CTZ`, `CLZ`, `MINU`, `MAXU`)",
             "cost_vec_delta": {"alu": -17, "mem": 0, "branch": -2, "mul_div": 0},
             "latency_delta_ms": -0.005,
             "memory_bytes": -64,
-            "notes": "Replaces 18-op scalar SWAR `popcount`/`ctz` loop with single-cycle `CPOP`/`CTZ` instructions.",
+            "notes": "Estimated savings replacing 18-op scalar SWAR `popcount`/`ctz` loop with single-cycle `CPOP`/`CTZ` instructions.",
         })
 
     # RVV 1.0 SIMD vector savings
     if has_array_loop or any("rvv" in t.lower() or "imv" in t.lower() for t in all_targets):
         items.append({
-            "badge": "[PROVED]",
+            "badge": "[ASSUMED]",
             "guarantee": "RISC-V `RVV 1.0` integer SIMD vectorization (VLEN >= 256, 4x–8x lane parallelism)",
             "cost_vec_delta": {"alu": "-75% per-element (4x–8x)", "mem": "-75% load/store ops", "branch": "-75% loop branches", "mul_div": "-75% vector MAC"},
             "latency_delta_ms": -0.02,
             "memory_bytes": 0,
-            "notes": "Strict `CostVec` Pareto dominance over scalar RV64IM on array scans/filters/dot-products (+2 ALU `VSETVLI` setup).",
+            "notes": "Estimated `CostVec` savings over scalar RV64IM on array scans/filters/dot-products (+2 ALU `VSETVLI` setup).",
         })
 
     # Telemetry storage bounds
     for dep in ast.deploys:
         if dep.telemetry:
             items.append({
-                "badge": "[PROVED]",
+                "badge": "[ASSUMED]",
                 "guarantee": f"Native telemetry + automatic `secret` scrubbing (`{dep.telemetry.get('sink', 'local_ring')}`)",
                 "cost_vec_delta": {"alu": 4, "mem": 4, "branch": 0, "mul_div": 0},
                 "latency_delta_ms": 0.01,
                 "memory_bytes": 0,
                 "notes": (
-                    f"Bounded strictly in `deploy` (`retention={dep.telemetry.get('retention', 'default')}`, "
+                    f"Estimated telemetry overhead bounded strictly in `deploy` (`retention={dep.telemetry.get('retention', 'default')}`, "
                     f"`max_size={dep.telemetry.get('max_size', 'default')}`); zero impact on `BehaviorId`."
                 ),
             })
@@ -5887,17 +7154,22 @@ def run_lint_mode(
     reachability_reports: List[Dict[str, Any]] = []
     garden_of_eden: List[Dict[str, Any]] = []
     vacuity_issues: List[Dict[str, Any]] = []
+    unverified_clauses: List[Dict[str, Any]] = []
     lean_stubs: List[Dict[str, Any]] = []
     ev = WrelaSemanticsEvaluator(ast)
     enc = SmtEncoder(ast)
 
     # 1. Lint pure / relate / stream specs
     for spec in ast.pure_specs:
-        _lint_pure_spec(ast, spec, z3, ev, enc, unsat_cores, vacuity_issues, lean_stubs, emit_lean)
+        _lint_pure_spec(ast, spec, z3, ev, enc, unsat_cores, vacuity_issues, lean_stubs, emit_lean, unverified_clauses)
 
     # 2. Lint machines / protocols
     for m in ast.machines:
-        _lint_machine(ast, m, z3, ev, enc, max_steps, unsat_cores, reachability_reports, garden_of_eden, vacuity_issues, lean_stubs, emit_lean)
+        _lint_machine(
+            ast, m, z3, ev, enc, max_steps,
+            unsat_cores, reachability_reports, garden_of_eden, vacuity_issues,
+            lean_stubs, emit_lean, unverified_clauses,
+        )
 
     # 3. Check deploy zero-budget errors
     for dep in ast.deploys:
@@ -5919,10 +7191,47 @@ def run_lint_mode(
         "reachability": reachability_reports,
         "garden_of_eden": garden_of_eden,
         "vacuity_issues": vacuity_issues,
+        "unverified_clauses": unverified_clauses,
         "lean_stubs": lean_stubs,
         "extern_assumptions": _summarize_externs(ast),
         "critic_objectives": _summarize_critics(ast),
     }
+
+
+def _bind_concrete_inputs_smt(
+    spec: PureSpecDecl,
+    layout: PureSmtLayout,
+    wit_inp: Dict[str, Any],
+) -> List[str]:
+    eqs: List[str] = []
+    for d in spec.inputs:
+        b = layout.env.get(d.name)
+        val = wit_inp.get(d.name)
+        if b is None:
+            continue
+        if b.kind == "bool":
+            eqs.append(f"(= {b.smt} {'true' if val else 'false'})")
+        elif b.kind == "bv64":
+            eqs.append(f"(= {b.smt} {bv64_hex(int(val))})")
+        elif b.kind == "array_scalar" and isinstance(val, list):
+            for i, el in enumerate(b.elems):
+                v = int(val[i]) if i < len(val) else 0
+                eqs.append(f"(= {el} {bv64_hex(v)})")
+        elif b.kind == "array_smt" and isinstance(val, list):
+            arr_e = f"((as const (Array (_ BitVec 64) (_ BitVec 64))) {bv64_hex(0)})"
+            for i, v in enumerate(val):
+                iv = int(v)
+                if iv != 0:
+                    arr_e = f"(store {arr_e} {bv64_hex(i)} {bv64_hex(iv)})"
+            eqs.append(f"(= {b.smt} {arr_e})")
+        elif b.kind == "struct" and isinstance(val, dict):
+            for fn, fb in b.fields.items():
+                fv = val.get(fn, False if fb.kind == "bool" else 0)
+                if fb.kind == "bool":
+                    eqs.append(f"(= {fb.smt} {'true' if fv else 'false'})")
+                else:
+                    eqs.append(f"(= {fb.smt} {bv64_hex(int(fv))})")
+    return eqs
 
 
 def _lint_pure_spec(
@@ -5935,6 +7244,7 @@ def _lint_pure_spec(
     vacuity_issues: List[Dict[str, Any]],
     lean_stubs: List[Dict[str, Any]],
     emit_lean: bool,
+    unverified_clauses: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     # Check non-productive stream or zero inline budget
     if spec.within_steps_unbounded:
@@ -5958,38 +7268,124 @@ def _lint_pure_spec(
     if spec.kind not in ("spec", "relate"):
         return
 
-    lengths = choose_probe_lengths(spec, ast.params)
+    lengths = choose_probe_lengths(spec, ast.params, for_lint=True)
+    any_admissible_len = False
+    dom_unsat_samples: List[Tuple[int, List[str], Dict[str, Dict[str, Any]]]] = []
+    recorded_unverified_keys: Set[Tuple[str, int, str]] = set()
+
+    def _rec_unv(kind: str, line: int, raw: str, reason: str) -> None:
+        if unverified_clauses is None:
+            return
+        key = (kind, line, raw)
+        if key not in recorded_unverified_keys:
+            recorded_unverified_keys.add(key)
+            unverified_clauses.append({
+                "badge": "[ASSUMED]",
+                "target": spec.name,
+                "kind": kind,
+                "line": line,
+                "raw": raw,
+                "reason": reason,
+            })
+
     for arr_len in lengths:
+        enc.reset_tracking()
         layout = build_pure_smt_layout(ast, spec, arr_len)
+        req_clause_meta: Dict[str, Dict[str, Any]] = {}
         clause_meta: Dict[str, Dict[str, Any]] = {}
-        smt_lines = [SMT_PRELUDE_BV64] + layout.decls_smt
-        for dn, ds in layout.domain_assertions:
-            smt_lines.append(f"(assert (! {ds} :named {dn}))")
+
+        in_dom_lines: List[str] = []
+        for dn, ds in layout.input_domain_assertions:
+            in_dom_lines.append(f"(assert (! {ds} :named {dn}))")
+            meta = {"id": dn, "line": spec.line, "raw": f"domain constraint ({dn})", "is_domain": True}
+            req_clause_meta[dn] = meta
+            clause_meta[dn] = meta
+        out_dom_lines: List[str] = []
+        for dn, ds in layout.output_domain_assertions:
+            out_dom_lines.append(f"(assert (! {ds} :named {dn}))")
             clause_meta[dn] = {"id": dn, "line": spec.line, "raw": f"domain constraint ({dn})", "is_domain": True}
 
+        req_smt_entries: List[Tuple[str, str]] = []
+        ens_smt_entries: List[Tuple[str, str]] = []
         encoded_any_ens = False
-        try:
-            for idx, r in enumerate(spec.requires, 1):
-                if r.expr is None or expr_uses_temporal_or_exotic(r.expr):
-                    continue
+        req_had_unverified = False
+
+        for idx, r in enumerate(spec.requires, 1):
+            if r.expr is None or expr_uses_temporal_or_exotic(r.expr):
+                _rec_unv("unverified_require", r.line, r.raw, "Temporal or exotic require expression not encodable in BV64 SMT")
+                req_had_unverified = True
+                continue
+            try:
                 cid = f"c_req_{idx}_L{r.line}"
                 r_smt = enc.encode_bool(r.expr, layout.env)
-                smt_lines.append(f"(assert (! {r_smt} :named {cid}))")
-                clause_meta[cid] = {"id": cid, "line": r.line, "raw": r.raw, "kind": "require"}
-            for idx, e in enumerate(spec.ensures, 1):
-                if e.expr is None or expr_uses_temporal_or_exotic(e.expr):
-                    continue
+                req_smt_entries.append((cid, r_smt))
+                meta = {"id": cid, "line": r.line, "raw": r.raw, "kind": "require"}
+                req_clause_meta[cid] = meta
+                clause_meta[cid] = meta
+            except Exception as exc:
+                _rec_unv("unverified_require", r.line, r.raw, str(exc))
+                req_had_unverified = True
+
+        req_bounded = enc.bounded_approximation
+        req_aux = list(enc.aux_assertions)
+
+        # Step A: Check whether `domain_in(inp) ∧ requires(inp)` is satisfiable at `arr_len`.
+        smt_in = (
+            [SMT_PRELUDE_BV64]
+            + layout.input_decls_smt
+            + [f"(assert {ax})" for ax in req_aux]
+            + in_dom_lines
+            + [f"(assert (! {rs} :named {cid}))" for cid, rs in req_smt_entries]
+        )
+        res_in = z3.solve(
+            f"lint_pure_in_{spec.name}_n{arr_len}",
+            "\n".join(smt_in),
+            want_unsat_core=True,
+            get_values=layout.input_vars,
+        )
+        if res_in.status == "unsat":
+            if not req_bounded:
+                dom_unsat_samples.append((arr_len, list(res_in.unsat_core), req_clause_meta))
+            else:
+                _rec_unv("bounded_approximation", spec.line, ", ".join(enc.approximation_reasons), "Bounded approximation prevented UNSAT claim on requires")
+            continue
+        if res_in.status == "sat":
+            any_admissible_len = True
+            admissible_wit_inp: Optional[Dict[str, Any]] = extract_pure_values_from_model(
+                spec, res_in.model, layout.array_lens, ast=ast
+            )[0]
+        else:
+            admissible_wit_inp = None
+
+        for idx, e in enumerate(spec.ensures, 1):
+            if e.expr is None or expr_uses_temporal_or_exotic(e.expr):
+                _rec_unv("unverified_ensure", e.line, e.raw, "Temporal or exotic ensure expression not encodable in BV64 SMT")
+                continue
+            try:
                 cid = f"c_ens_{idx}_L{e.line}"
                 e_smt = enc.encode_bool(e.expr, layout.env)
-                smt_lines.append(f"(assert (! {e_smt} :named {cid}))")
+                ens_smt_entries.append((cid, e_smt))
                 clause_meta[cid] = {"id": cid, "line": e.line, "raw": e.raw, "kind": "ensure"}
                 encoded_any_ens = True
-        except Exception:
-            continue
+            except Exception as exc:
+                _rec_unv("unverified_ensure", e.line, e.raw, str(exc))
 
         if not encoded_any_ens:
             continue
 
+        joint_bounded = enc.bounded_approximation
+        joint_aux = list(enc.aux_assertions)
+
+        # Step B: Check joint satisfiability (`∃ inp, out: domain ∧ requires ∧ ensures`) for minimal unsat core
+        smt_lines = (
+            [SMT_PRELUDE_BV64]
+            + layout.decls_smt
+            + [f"(assert {ax})" for ax in joint_aux]
+            + in_dom_lines
+            + out_dom_lines
+            + [f"(assert (! {rs} :named {cid}))" for cid, rs in req_smt_entries]
+            + [f"(assert (! {es} :named {cid}))" for cid, es in ens_smt_entries]
+        )
         qvars = list(dict.fromkeys(layout.input_vars + layout.output_vars))
         res = z3.solve(
             f"lint_pure_{spec.name}_n{arr_len}",
@@ -5998,30 +7394,26 @@ def _lint_pure_spec(
             get_values=qvars,
         )
         if res.status == "unsat":
+            if joint_bounded:
+                _rec_unv(
+                    "bounded_approximation",
+                    spec.line,
+                    ", ".join(enc.approximation_reasons),
+                    f"UNSAT at len={arr_len} relied on bounded SMT approximation; downgraded from [PROVED]",
+                )
+                continue
             core_list = [
                 clause_meta[c] for c in res.unsat_core
                 if c in clause_meta and not clause_meta[c].get("is_domain")
             ]
             if not core_list:
                 core_list = [clause_meta[c] for c in res.unsat_core if c in clause_meta]
-            # Find an admissible input witness (satisfies requires alone) for Lean SpecImpossible scaffold
-            wit_inp: Optional[Dict[str, Any]] = None
-            dom_only = [SMT_PRELUDE_BV64] + layout.decls_smt
-            for _, ds in layout.domain_assertions:
-                dom_only.append(f"(assert {ds})")
-            for r in spec.requires:
-                if r.expr and not expr_uses_temporal_or_exotic(r.expr):
-                    dom_only.append(f"(assert {enc.encode_bool(r.expr, layout.env)})")
-            res_dom = z3.solve(f"lint_pure_dom_{spec.name}_n{arr_len}", "\n".join(dom_only), get_values=layout.input_vars)
-            if res_dom.status == "sat":
-                wit_inp, _ = extract_pure_values_from_model(spec, res_dom.model, layout.array_lens)
-
             scaffold = generate_lean_refutation_scaffold(
                 spec.name,
                 "pure",
                 f"Minimal {len(core_list)}-clause Z3 unsat core at array len={arr_len}",
                 core_list,
-                witness_inp=wit_inp,
+                witness_inp=admissible_wit_inp,
             )
             entry = {
                 "badge": "[PROVED]",
@@ -6033,7 +7425,7 @@ def _lint_pure_spec(
                     f"minimal Z3 unsat core has {len(core_list)} conflicting clause(s)."
                 ),
                 "core_clauses": sorted(core_list, key=lambda x: x["line"]),
-                "admissible_input_witness": wit_inp,
+                "admissible_input_witness": admissible_wit_inp,
                 "lean_refutation_scaffold": scaffold,
             }
             unsat_cores.append(entry)
@@ -6041,27 +7433,129 @@ def _lint_pure_spec(
                 lean_stubs.append({"target": spec.name, "kind": "SpecImpossible", "lean": scaffold})
             return
 
-        if res.status == "sat":
-            # Also check pointwise non-vacuity (`∃ inp, domain(inp) ∧ ∀ out, valid(inp, out)` -> partial_vacuous!)
+        if res.status == "sat" and not joint_bounded and not req_had_unverified:
+            # Step C: Universal totality check (`∃ inp, domain(inp) ∧ req(inp) ∧ ∀ out, ¬(domain_out(out) ∧ ens(inp, out))`)
+            all_scalar_outputs = (
+                len(spec.outputs) >= 1
+                and all(layout.env[od.name].kind in ("bv64", "bool") for od in spec.outputs)
+            )
+            if all_scalar_outputs and res_in.status == "sat":
+                enc_tot = SmtEncoder(ast, enc.params)
+                env_q = dict(layout.env)
+                out_binders: List[str] = []
+                out_dom_conds: List[str] = []
+                for od in spec.outputs:
+                    ob = layout.env[od.name]
+                    qv = f"__q_tot_{od.name}"
+                    if ob.kind == "bool":
+                        out_binders.append(f"({qv} Bool)")
+                        env_q[od.name] = SymBinding(kind="bool", smt=qv)
+                    else:
+                        out_binders.append(f"({qv} (_ BitVec 64))")
+                        env_q[od.name] = SymBinding(kind="bv64", smt=qv, signed=ob.signed, is_u8=ob.is_u8)
+                        if ob.is_u8:
+                            out_dom_conds.append(f"(bvule {qv} {bv64_hex(255)})")
+                        elif od.ty.name in ast.enums:
+                            out_dom_conds.append(f"(bvult {qv} {bv64_hex(len(ast.enums[od.ty.name]))})")
+                try:
+                    ens_q_terms = [
+                        enc_tot.encode_bool(e.expr, env_q)
+                        for e in spec.ensures
+                        if e.expr is not None and not expr_uses_temporal_or_exotic(e.expr)
+                    ]
+                    if ens_q_terms and not enc_tot.bounded_approximation:
+                        all_out_conds = out_dom_conds + ens_q_terms
+                        valid_out_smt = all_out_conds[0] if len(all_out_conds) == 1 else f"(and {' '.join(all_out_conds)})"
+                        smt_tot = (
+                            [SMT_PRELUDE_BV64]
+                            + layout.input_decls_smt
+                            + [f"(assert {ax})" for ax in req_aux + enc_tot.aux_assertions]
+                            + [f"(assert {ds})" for _, ds in layout.input_domain_assertions]
+                            + [f"(assert {rs})" for _, rs in req_smt_entries]
+                            + [f"(assert (forall ({' '.join(out_binders)}) (not {valid_out_smt})))"]
+                        )
+                        res_tot = z3.solve(
+                            f"lint_tot_{spec.name}_n{arr_len}",
+                            "\n".join(smt_tot),
+                            get_values=layout.input_vars,
+                            timeout_sec=(1.5 if arr_len >= 4 else 4.0),
+                        )
+                        if res_tot.status == "sat":
+                            wit_inp_tot, _ = extract_pure_values_from_model(
+                                spec, res_tot.model, layout.array_lens, ast=ast
+                            )
+                            # Self-certify counterexample: confirm wit_inp_tot is admissible AND quantifier-free Z3 proves NO out exists!
+                            if ev.check_pure_domain(spec, wit_inp_tot):
+                                concrete_eqs = _bind_concrete_inputs_smt(spec, layout, wit_inp_tot)
+                                smt_cert = (
+                                    [SMT_PRELUDE_BV64]
+                                    + layout.decls_smt
+                                    + [f"(assert {ax})" for ax in joint_aux]
+                                    + [f"(assert {eq})" for eq in concrete_eqs]
+                                    + out_dom_lines
+                                    + [f"(assert (! {es} :named {cid}))" for cid, es in ens_smt_entries]
+                                )
+                                res_cert = z3.solve(
+                                    f"lint_tot_cert_{spec.name}_n{arr_len}",
+                                    "\n".join(smt_cert),
+                                    want_unsat_core=True,
+                                )
+                                if res_cert.status == "unsat":
+                                    core_list = [
+                                        clause_meta[c] for c in res_cert.unsat_core
+                                        if c in clause_meta and not clause_meta[c].get("is_domain")
+                                    ]
+                                    if not core_list:
+                                        core_list = [clause_meta[cid] for cid, _ in ens_smt_entries if cid in clause_meta]
+                                    scaffold = generate_lean_refutation_scaffold(
+                                        spec.name,
+                                        "pure",
+                                        f"Non-total pure spec (SpecImpossible): admissible input {wit_inp_tot} has NO valid output at len={arr_len}",
+                                        core_list,
+                                        witness_inp=wit_inp_tot,
+                                    )
+                                    unsat_cores.append({
+                                        "badge": "[PROVED]",
+                                        "target": spec.name,
+                                        "kind": "non_total_pure_spec",
+                                        "array_len": arr_len,
+                                        "reason": (
+                                            f"Spec `{spec.name}` is NON-TOTAL (SpecImpossible) at len={arr_len}: "
+                                            f"admissible input {wit_inp_tot} satisfies all `require` clauses yet NO output satisfies `ensure`."
+                                        ),
+                                        "core_clauses": sorted(core_list, key=lambda x: x["line"]),
+                                        "admissible_input_witness": wit_inp_tot,
+                                        "lean_refutation_scaffold": scaffold,
+                                    })
+                                    if emit_lean:
+                                        lean_stubs.append({"target": spec.name, "kind": "SpecImpossible", "lean": scaffold})
+                                    return
+                except Exception:
+                    pass
+
+            # Step E: Pointwise non-vacuity (`∃ inp, domain(inp) ∧ ∀ out, valid(inp, out)` -> partial_vacuous!)
             if len(spec.outputs) == 1 and spec.outputs[0].ty.name == "U64":
                 oname = spec.outputs[0].name
-                obind = layout.env[oname]
-                smt_vac = [SMT_PRELUDE_BV64] + [dl for dl in layout.decls_smt if f" {obind.smt} " not in dl]
-                for _, ds in layout.domain_assertions:
-                    smt_vac.append(f"(assert {ds})")
-                for r in spec.requires:
-                    if r.expr and not expr_uses_temporal_or_exotic(r.expr):
-                        smt_vac.append(f"(assert {enc.encode_bool(r.expr, layout.env)})")
-                # Use universal quantifier over the single 64-bit output word to prove TRUE vacuity!
+                enc_vac = SmtEncoder(ast, enc.params)
                 env_q = dict(layout.env)
                 env_q[oname] = SymBinding(kind="bv64", smt="__q_out")
-                ens_q = [enc.encode_bool(e.expr, env_q) for e in spec.ensures if e.expr and not expr_uses_temporal_or_exotic(e.expr)]
-                if ens_q:
+                try:
+                    ens_q = [enc_vac.encode_bool(e.expr, env_q) for e in spec.ensures if e.expr and not expr_uses_temporal_or_exotic(e.expr)]
+                except Exception:
+                    ens_q = []
+                if ens_q and not enc_vac.bounded_approximation:
                     ens_all = ens_q[0] if len(ens_q) == 1 else f"(and {' '.join(ens_q)})"
-                    smt_vac.append(f"(assert (forall ((__q_out (_ BitVec 64))) {ens_all}))")
+                    smt_vac = (
+                        [SMT_PRELUDE_BV64]
+                        + layout.input_decls_smt
+                        + [f"(assert {ax})" for ax in req_aux + enc_vac.aux_assertions]
+                        + [f"(assert {ds})" for _, ds in layout.input_domain_assertions]
+                        + [f"(assert {rs})" for _, rs in req_smt_entries]
+                        + [f"(assert (forall ((__q_out (_ BitVec 64))) {ens_all}))"]
+                    )
                     res_vac = z3.solve(f"lint_vac_{spec.name}_n{arr_len}", "\n".join(smt_vac), get_values=layout.input_vars)
                     if res_vac.status == "sat":
-                        wi, _ = extract_pure_values_from_model(spec, res_vac.model, layout.array_lens)
+                        wi, _ = extract_pure_values_from_model(spec, res_vac.model, layout.array_lens, ast=ast)
                         if ev.check_pure_domain(spec, wi) and all(ev.check_pure_ensures(spec, wi, {oname: v}) for v in (0, 1, 42, U64_MAX)):
                             vacuity_issues.append({
                                 "badge": "[PROVED]",
@@ -6074,6 +7568,36 @@ def _lint_pure_spec(
                                 ),
                                 "witness_input": wi,
                             })
+
+    # Step D: If NO probed length had any admissible input (`domain_in ∧ requires` UNSAT across ALL lengths!)
+    if not any_admissible_len and dom_unsat_samples:
+        sample_len, sample_core_ids, sample_meta = dom_unsat_samples[0]
+        core_list = [
+            sample_meta[c] for c in sample_core_ids
+            if c in sample_meta and not sample_meta[c].get("is_domain")
+        ]
+        if not core_list:
+            core_list = [sample_meta[c] for c in sample_core_ids if c in sample_meta]
+        scaffold = generate_lean_refutation_scaffold(
+            spec.name,
+            "pure",
+            f"Unsatisfiable input domain across all probed lengths {lengths}",
+            core_list,
+        )
+        unsat_cores.append({
+            "badge": "[PROVED]",
+            "target": spec.name,
+            "kind": "unsatisfiable_requires_domain",
+            "array_len": sample_len,
+            "reason": (
+                f"Spec `{spec.name}` has an empty/unsatisfiable input domain (`require` clauses are UNSAT "
+                f"across all probed array lengths {lengths})."
+            ),
+            "core_clauses": sorted(core_list, key=lambda x: x["line"]),
+            "lean_refutation_scaffold": scaffold,
+        })
+        if emit_lean:
+            lean_stubs.append({"target": spec.name, "kind": "SpecImpossible", "lean": scaffold})
 
 
 def _lint_machine(
@@ -6089,21 +7613,34 @@ def _lint_machine(
     vacuity_issues: List[Dict[str, Any]],
     lean_stubs: List[Dict[str, Any]],
     emit_lean: bool,
+    unverified_clauses: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
-    local_params = dict(enc.params)
-    for p in m.params:
-        if p.int_val is not None:
-            local_params[p.name] = p.int_val
+    local_params = _local_int_params(ev, m, enc.params)
     m_enc = SmtEncoder(ast, local_params)
 
-    # Check 0: Verify init state satisfies invariants (`machineDomain d (machineInitState d)`)
+    # Check 0: Verify init state satisfies invariants via BOTH Python evaluator AND live Z3 SMT!
     init_st = ev.machine_init_state(m)
-    init_ok = ev.check_machine_domain(m, init_st)
-    if not init_ok:
-        st0_decls, env0, _ = declare_machine_state_step(ast, m, 0, local_params)
-        init_eqs = encode_machine_init_constraint(ast, m, env0, ev)
-        invs0 = encode_machine_invariants(m_enc, m, env0)
-        smt_init = [SMT_PRELUDE_BV64] + st0_decls
+    py_init_ok, py_eval_errors = ev.check_machine_domain_detailed(m, init_st)
+
+    st0_decls, env0, _ = declare_machine_state_step(ast, m, 0, local_params)
+    init_eqs = encode_machine_init_constraint(ast, m, env0, ev)
+    m_unverified_invs: List[Dict[str, Any]] = []
+    m_enc.reset_tracking()
+    invs0 = encode_machine_invariants(m_enc, m, env0, unverified_out=m_unverified_invs)
+    init_invs_bounded = m_enc.bounded_approximation
+    init_aux = list(m_enc.aux_assertions)
+
+    if unverified_clauses is not None:
+        unverified_clauses.extend(m_unverified_invs)
+        existing_unv = {(u.get("target"), u.get("line"), u.get("raw")) for u in m_unverified_invs}
+        for ee in py_eval_errors:
+            if (ee.get("target"), ee.get("line"), ee.get("raw")) not in existing_unv:
+                unverified_clauses.append(ee)
+
+    init_ok = py_init_ok
+    smt_init_core: List[Dict[str, Any]] = []
+    if invs0 or not py_init_ok:
+        smt_init = [SMT_PRELUDE_BV64] + st0_decls + [f"(assert {ax})" for ax in init_aux]
         cmeta: Dict[str, Dict[str, Any]] = {}
         for idx, eq in enumerate(init_eqs, 1):
             cid = f"c_init_{idx}"
@@ -6113,29 +7650,44 @@ def _lint_machine(
             smt_init.append(f"(assert (! {ismt} :named {iid}))")
             cmeta[iid] = {"id": iid, "line": iline, "raw": iraw}
         res_i = z3.solve(f"lint_init_{m.name}", "\n".join(smt_init), want_unsat_core=True)
-        core = [cmeta[c] for c in res_i.unsat_core if c in cmeta]
+        if res_i.status == "unsat":
+            if init_invs_bounded:
+                if unverified_clauses is not None:
+                    unverified_clauses.append({
+                        "badge": "[ASSUMED]",
+                        "target": m.name,
+                        "kind": "bounded_approximation",
+                        "line": m.line,
+                        "raw": ", ".join(m_enc.approximation_reasons),
+                        "reason": "Init-invariant UNSAT relied on bounded SMT approximation; downgraded from [PROVED]",
+                    })
+            else:
+                init_ok = False
+                smt_init_core = [cmeta[c] for c in res_i.unsat_core if c in cmeta]
+
+    if not init_ok:
         unsat_cores.append({
             "badge": "[PROVED]",
             "target": m.name,
             "kind": "init_violates_invariant",
             "reason": f"Initial state of `{m.name}` violates declared state invariant(s).",
-            "core_clauses": core,
+            "core_clauses": smt_init_core,
         })
 
     # Per-handler analysis: (A) domain-satisfiable check + unsat core, (B) bounded init-reachability k=0..max_steps
     for h in m.handlers:
-        # (A) Check if handler can accept from ANY invariant-valid state (v2 NonVacuous) with named assertions for unsat core!
+        h_enc = SmtEncoder(ast, local_params)
         st0_decls, env0, st0_vars = declare_machine_state_step(ast, m, 0, local_params)
         st1_decls, env1, st1_vars = declare_machine_state_step(ast, m, 1, local_params)
-        arg_decls, arg_env, arg_vars = declare_handler_args_smt(ast, h, prefix="arg_")
         has_pick = any(st.kind == "pick" for st in h.stmts)
         pick_decls = ["(declare-const pick_val (_ BitVec 64))"] if has_pick else []
 
         try:
-            invs0 = encode_machine_invariants(m_enc, m, env0)
-            invs1 = encode_machine_invariants(m_enc, m, env1)
+            arg_decls, arg_env, arg_vars = declare_handler_args_smt(ast, h, prefix="arg_")
+            invs0 = encode_machine_invariants(h_enc, m, env0)
+            invs1 = encode_machine_invariants(h_enc, m, env1)
             guards, trans_eq, _ = encode_handler_transition(
-                m_enc, m, h, env0, env1, arg_env, pick_var_smt=("pick_val" if has_pick else None)
+                h_enc, m, h, env0, env1, arg_env, pick_var_smt=("pick_val" if has_pick else None)
             )
         except Exception as exc:
             reachability_reports.append({
@@ -6146,10 +7698,27 @@ def _lint_machine(
                 "status": "skipped_exotic_ast",
                 "note": str(exc),
             })
+            if unverified_clauses is not None:
+                unverified_clauses.append({
+                    "badge": "[ASSUMED]",
+                    "target": f"{m.name}.{h.name}",
+                    "kind": "unverified_handler",
+                    "line": h.line,
+                    "raw": f"on {h.name}(...)",
+                    "reason": str(exc),
+                })
             continue
 
+        h_bounded = h_enc.bounded_approximation
         cmeta = {}
-        smt_dom = [SMT_PRELUDE_BV64] + st0_decls + st1_decls + arg_decls + pick_decls
+        smt_dom = (
+            [SMT_PRELUDE_BV64]
+            + st0_decls
+            + st1_decls
+            + arg_decls
+            + pick_decls
+            + [f"(assert {ax})" for ax in h_enc.aux_assertions]
+        )
         for iid, iline, iraw, ismt in invs0:
             cid = f"pre_{iid}"
             smt_dom.append(f"(assert (! {ismt} :named {cid}))")
@@ -6172,6 +7741,24 @@ def _lint_machine(
         )
 
         if res_dom.status == "unsat":
+            if h_bounded:
+                if unverified_clauses is not None:
+                    unverified_clauses.append({
+                        "badge": "[ASSUMED]",
+                        "target": f"{m.name}.{h.name}",
+                        "kind": "bounded_approximation",
+                        "line": h.line,
+                        "raw": ", ".join(h_enc.approximation_reasons),
+                        "reason": f"Handler `{m.name}.{h.name}` UNSAT relied on bounded SMT approximation; downgraded from [PROVED]",
+                    })
+                reachability_reports.append({
+                    "badge": "[ASSUMED]",
+                    "machine": m.name,
+                    "handler": h.name,
+                    "cmd_id": h.cmd_id,
+                    "status": "bounded_approx_unproved",
+                })
+                continue
             core_clauses = [
                 cmeta[c] for c in res_dom.unsat_core
                 if c in cmeta and not cmeta[c].get("is_internal")
@@ -6201,11 +7788,20 @@ def _lint_machine(
 
         # Domain-valid state witness exists! Record it in case init-reachability fails (Garden of Eden!).
         dom_witness_state = extract_machine_state_from_model(ast, m, res_dom.model, 0) if res_dom.status == "sat" else None
-        dom_witness_args: Dict[str, Any] = {}
-        if res_dom.status == "sat":
-            for p in h.params:
-                v = res_dom.model.get(f"arg_{p.name}", False if p.ty.name == "Bool" else 0)
-                dom_witness_args[p.name] = bool(v) if p.ty.name == "Bool" else (i64(int(v)) if is_signed_type(p.ty) else u64(int(v)))
+        dom_witness_args = extract_handler_args_from_model(ast, h, res_dom.model, prefix="arg_") if res_dom.status == "sat" else {}
+
+        # If init itself violates machine invariants (already reported in unsat_cores), do NOT
+        # emit cascading false-positive Garden-of-Eden errors for handlers!
+        if not init_ok:
+            reachability_reports.append({
+                "badge": "[ASSUMED]",
+                "machine": m.name,
+                "handler": h.name,
+                "cmd_id": h.cmd_id,
+                "status": "skipped_invalid_init",
+                "note": "Initial state violates machine invariant(s); init-reachability skipped.",
+            })
+            continue
 
         # (B) Bounded symbolic reachability from `init` for k = 0..max_steps
         found_witness: Optional[Dict[str, Any]] = None
@@ -6217,10 +7813,11 @@ def _lint_machine(
                 found_k = k
                 break
 
+        trust_badge = "[ASSUMED]" if (m_unverified_invs or h_bounded) else "[PROVED]"
         if found_witness is not None and found_k is not None:
             lean_wit = generate_lean_trace_witness_stub(m.name, h.name, found_witness)
             rep_entry: Dict[str, Any] = {
-                "badge": "[PROVED]",
+                "badge": trust_badge,
                 "machine": m.name,
                 "handler": h.name,
                 "cmd_id": h.cmd_id,
@@ -6235,8 +7832,7 @@ def _lint_machine(
             reachability_reports.append(rep_entry)
         else:
             # Handler IS satisfiable in an invariant state (dom_witness_state) yet UNREACHABLE from init in 0..max_steps!
-            # Bonus: attempt 1-step inductive invariant proof of unconditional unreachability (`init_field == c` preserved by all handlers)
-            inductive_proof = _try_prove_inductive_unreachable(ast, m, h, local_params, z3, ev, m_enc)
+            inductive_proof = None if h_bounded else _try_prove_inductive_unreachable(ast, m, h, local_params, z3, ev, m_enc)
             scaffold = generate_lean_refutation_scaffold(
                 m.name,
                 "machine",
@@ -6248,7 +7844,7 @@ def _lint_machine(
                 unreachable_handler=h.name,
             )
             goe_entry: Dict[str, Any] = {
-                "badge": "[PROVED]",
+                "badge": trust_badge,
                 "machine": m.name,
                 "handler": h.name,
                 "cmd_id": h.cmd_id,
@@ -6270,7 +7866,7 @@ def _lint_machine(
             }
             garden_of_eden.append(goe_entry)
             reachability_reports.append({
-                "badge": "[PROVED]",
+                "badge": trust_badge,
                 "machine": m.name,
                 "handler": h.name,
                 "cmd_id": h.cmd_id,
@@ -6294,8 +7890,10 @@ def _z3_bounded_reach_handler(
 ) -> Optional[Dict[str, Any]]:
     """Bounded symbolic model checking from `init` for `k` prefix steps followed by accepting `target_h`.
 
+    Uses `declare_handler_args_smt` + `extract_handler_args_from_model` (full struct parameter support).
     Every Z3 model is independently re-executed and self-certified by `ev.verify_trace_from_init`!
     """
+    r_enc = SmtEncoder(ast, local_params)
     smt_lines = [SMT_PRELUDE_BV64]
     step_envs: List[Dict[str, SymBinding]] = []
     tracked_vars: List[str] = []
@@ -6311,76 +7909,59 @@ def _z3_bounded_reach_handler(
     # Assert step 0 == init_state and invariants(st_0)
     for eq in encode_machine_init_constraint(ast, m, step_envs[0], ev):
         smt_lines.append(f"(assert {eq})")
-    for _, _, _, ismt in encode_machine_invariants(m_enc, m, step_envs[0]):
+    for _, _, _, ismt in encode_machine_invariants(r_enc, m, step_envs[0]):
         smt_lines.append(f"(assert {ismt})")
 
     # Prefix steps t = 0 .. k-1
     step_cmd_vars: List[str] = []
-    step_arg_maps: List[Dict[Tuple[int, str], str]] = []
     for t in range(0, k):
         cmd_v = f"cmd_{t}"
         smt_lines.append(f"(declare-const {cmd_v} (_ BitVec 64))")
         smt_lines.append(f"(assert (bvult {cmd_v} {bv64_hex(len(m.handlers))}))")
         tracked_vars.append(cmd_v)
         step_cmd_vars.append(cmd_v)
-        amap: Dict[Tuple[int, str], str] = {}
 
         for h in m.handlers:
-            aenv: Dict[str, SymBinding] = {}
-            for p in h.params:
-                an = f"t{t}_h{h.cmd_id}_{p.name}"
-                if p.ty.name == "Bool":
-                    smt_lines.append(f"(declare-const {an} Bool)")
-                    aenv[p.name] = SymBinding(kind="bool", smt=an)
-                else:
-                    smt_lines.append(f"(declare-const {an} (_ BitVec 64))")
-                    aenv[p.name] = SymBinding(kind="bv64", smt=an, signed=is_signed_type(p.ty))
-                tracked_vars.append(an)
-                amap[(h.cmd_id, p.name)] = an
-            has_pick = any(st.kind == "pick" for st in h.stmts)
-            pv = f"t{t}_h{h.cmd_id}_pick" if has_pick else None
-            if pv:
-                smt_lines.append(f"(declare-const {pv} (_ BitVec 64))")
+            pfx = f"t{t}_h{h.cmd_id}_"
             try:
+                a_decls, aenv, a_vars = declare_handler_args_smt(ast, h, prefix=pfx)
+                smt_lines.extend(a_decls)
+                tracked_vars.extend(a_vars)
+                has_pick = any(st.kind == "pick" for st in h.stmts)
+                pv = f"t{t}_h{h.cmd_id}_pick" if has_pick else None
+                if pv:
+                    smt_lines.append(f"(declare-const {pv} (_ BitVec 64))")
                 guards, trans_eq, _ = encode_handler_transition(
-                    m_enc, m, h, step_envs[t], step_envs[t + 1], aenv, pick_var_smt=pv
+                    r_enc, m, h, step_envs[t], step_envs[t + 1], aenv, pick_var_smt=pv
                 )
                 g_conj = "true" if not guards else (guards[0][3] if len(guards) == 1 else f"(and {' '.join(g[3] for g in guards)})")
                 smt_lines.append(f"(assert (=> (= {cmd_v} {bv64_hex(h.cmd_id)}) (and {g_conj} {trans_eq})))")
             except Exception:
                 smt_lines.append(f"(assert (not (= {cmd_v} {bv64_hex(h.cmd_id)})))")
-        step_arg_maps.append(amap)
-        for _, _, _, ismt in encode_machine_invariants(m_enc, m, step_envs[t + 1]):
+        for _, _, _, ismt in encode_machine_invariants(r_enc, m, step_envs[t + 1]):
             smt_lines.append(f"(assert {ismt})")
 
     # Final step k: target handler accepts and preserves invariants at k+1
-    targ_env: Dict[str, SymBinding] = {}
-    targ_names: Dict[str, str] = {}
-    for p in target_h.params:
-        an = f"targ_{p.name}"
-        if p.ty.name == "Bool":
-            smt_lines.append(f"(declare-const {an} Bool)")
-            targ_env[p.name] = SymBinding(kind="bool", smt=an)
-        else:
-            smt_lines.append(f"(declare-const {an} (_ BitVec 64))")
-            targ_env[p.name] = SymBinding(kind="bv64", smt=an, signed=is_signed_type(p.ty))
-        tracked_vars.append(an)
-        targ_names[p.name] = an
-    has_tpick = any(st.kind == "pick" for st in target_h.stmts)
-    tpv = "targ_pick" if has_tpick else None
-    if tpv:
-        smt_lines.append(f"(declare-const {tpv} (_ BitVec 64))")
     try:
+        targ_decls, targ_env, targ_vars = declare_handler_args_smt(ast, target_h, prefix="targ_")
+        smt_lines.extend(targ_decls)
+        tracked_vars.extend(targ_vars)
+        has_tpick = any(st.kind == "pick" for st in target_h.stmts)
+        tpv = "targ_pick" if has_tpick else None
+        if tpv:
+            smt_lines.append(f"(declare-const {tpv} (_ BitVec 64))")
         tguards, ttrans, _ = encode_handler_transition(
-            m_enc, m, target_h, step_envs[k], step_envs[k + 1], targ_env, pick_var_smt=tpv
+            r_enc, m, target_h, step_envs[k], step_envs[k + 1], targ_env, pick_var_smt=tpv
         )
     except Exception:
         return None
     for _, _, _, gs in tguards:
         smt_lines.append(f"(assert {gs})")
     smt_lines.append(f"(assert {ttrans})")
-    for _, _, _, ismt in encode_machine_invariants(m_enc, m, step_envs[k + 1]):
+    for _, _, _, ismt in encode_machine_invariants(r_enc, m, step_envs[k + 1]):
         smt_lines.append(f"(assert {ismt})")
+    for ax in r_enc.aux_assertions:
+        smt_lines.append(f"(assert {ax})")
 
     res = z3.solve(
         f"reach_{m.name}_{target_h.name}_k{k}",
@@ -6390,7 +7971,7 @@ def _z3_bounded_reach_handler(
     if res.status != "sat":
         return None
 
-    # Reconstruct concrete prefix trace and target call
+    # Reconstruct concrete prefix trace and target call (including struct dicts!)
     h_by_id = {h.cmd_id: h for h in m.handlers}
     trace: List[Tuple[str, Dict[str, Any]]] = []
     for t in range(0, k):
@@ -6398,17 +7979,10 @@ def _z3_bounded_reach_handler(
         h = h_by_id.get(cid)
         if h is None:
             return None
-        hargs: Dict[str, Any] = {}
-        for p in h.params:
-            an = step_arg_maps[t][(cid, p.name)]
-            raw_v = res.model.get(an, False if p.ty.name == "Bool" else 0)
-            hargs[p.name] = bool(raw_v) if p.ty.name == "Bool" else (i64(int(raw_v)) if is_signed_type(p.ty) else u64(int(raw_v)))
+        hargs = extract_handler_args_from_model(ast, h, res.model, prefix=f"t{t}_h{cid}_")
         trace.append((h.name, hargs))
 
-    targs: Dict[str, Any] = {}
-    for p in target_h.params:
-        raw_v = res.model.get(targ_names[p.name], False if p.ty.name == "Bool" else 0)
-        targs[p.name] = bool(raw_v) if p.ty.name == "Bool" else (i64(int(raw_v)) if is_signed_type(p.ty) else u64(int(raw_v)))
+    targs = extract_handler_args_from_model(ast, target_h, res.model, prefix="targ_")
 
     # SELF-CERTIFICATION against independent Python Wrela/Semantics evaluator!
     certified, verified_trace = ev.verify_trace_from_init(m, trace, target_h.name, targs)
@@ -6430,7 +8004,10 @@ def _try_prove_inductive_unreachable(
     init_st = ev.machine_init_state(m)
     st0_decls, env0, _ = declare_machine_state_step(ast, m, 0, local_params)
     st1_decls, env1, _ = declare_machine_state_step(ast, m, 1, local_params)
-    invs0 = encode_machine_invariants(m_enc, m, env0)
+    inv_enc = SmtEncoder(ast, local_params)
+    invs0 = encode_machine_invariants(inv_enc, m, env0)
+    if inv_enc.bounded_approximation:
+        return None
 
     for sd in m.states:
         b0, b1 = env0[sd.name], env1[sd.name]
@@ -6446,27 +8023,23 @@ def _try_prove_inductive_unreachable(
             cand1 = f"(= {b1.smt} {bv64_hex(int(init_val))})"
             desc = f"{sd.name} == {int(init_val)}"
 
-        # 1. Check that cand0 blocks target_h from accepting
-        targ_decls: List[str] = []
-        targ_env: Dict[str, SymBinding] = {}
-        for p in target_h.params:
-            vn = f"arg_{p.name}"
-            if p.ty.name == "Bool":
-                targ_decls.append(f"(declare-const {vn} Bool)")
-                targ_env[p.name] = SymBinding(kind="bool", smt=vn)
-            else:
-                targ_decls.append(f"(declare-const {vn} (_ BitVec 64))")
-                targ_env[p.name] = SymBinding(kind="bv64", smt=vn, signed=is_signed_type(p.ty))
-        has_tpick = any(st.kind == "pick" for st in target_h.stmts)
-        if has_tpick:
-            targ_decls.append("(declare-const tpick (_ BitVec 64))")
+        # 1. Check that cand0 blocks target_h from accepting (full struct param support!)
+        t_enc = SmtEncoder(ast, local_params)
         try:
+            targ_decls, targ_env, _ = declare_handler_args_smt(ast, target_h, prefix="arg_")
+            has_tpick = any(st.kind == "pick" for st in target_h.stmts)
+            if has_tpick:
+                targ_decls.append("(declare-const tpick (_ BitVec 64))")
             tguards, _, _ = encode_handler_transition(
-                m_enc, m, target_h, env0, env1, targ_env, pick_var_smt=("tpick" if has_tpick else None)
+                t_enc, m, target_h, env0, env1, targ_env, pick_var_smt=("tpick" if has_tpick else None)
             )
+            if t_enc.bounded_approximation:
+                continue
         except Exception:
             continue
         q_blk = [SMT_PRELUDE_BV64] + st0_decls + st1_decls + targ_decls
+        for ax in inv_enc.aux_assertions + t_enc.aux_assertions:
+            q_blk.append(f"(assert {ax})")
         for _, _, _, ismt in invs0:
             q_blk.append(f"(assert {ismt})")
         q_blk.append(f"(assert {cand0})")
@@ -6475,30 +8048,27 @@ def _try_prove_inductive_unreachable(
         if z3.solve(f"ind_blk_{m.name}_{sd.name}_{target_h.name}", "\n".join(q_blk)).status != "unsat":
             continue
 
-        # 2. Check that EVERY handler preserves cand0 -> cand1
+        # 2. Check that EVERY handler preserves cand0 -> cand1 (fail closed on any skipped/bounded handler!)
         preserved = True
         for h in m.handlers:
-            adecls: List[str] = []
-            aenv: Dict[str, SymBinding] = {}
-            for p in h.params:
-                vn = f"arg_{p.name}"
-                if p.ty.name == "Bool":
-                    adecls.append(f"(declare-const {vn} Bool)")
-                    aenv[p.name] = SymBinding(kind="bool", smt=vn)
-                else:
-                    adecls.append(f"(declare-const {vn} (_ BitVec 64))")
-                    aenv[p.name] = SymBinding(kind="bv64", smt=vn, signed=is_signed_type(p.ty))
-            hp = any(st.kind == "pick" for st in h.stmts)
-            if hp:
-                adecls.append("(declare-const hpick (_ BitVec 64))")
+            h_enc = SmtEncoder(ast, local_params)
             try:
+                adecls, aenv, _ = declare_handler_args_smt(ast, h, prefix="arg_")
+                hp = any(st.kind == "pick" for st in h.stmts)
+                if hp:
+                    adecls.append("(declare-const hpick (_ BitVec 64))")
                 guards, trans_eq, _ = encode_handler_transition(
-                    m_enc, m, h, env0, env1, aenv, pick_var_smt=("hpick" if hp else None)
+                    h_enc, m, h, env0, env1, aenv, pick_var_smt=("hpick" if hp else None)
                 )
+                if h_enc.bounded_approximation:
+                    preserved = False
+                    break
             except Exception:
                 preserved = False
                 break
             q_pr = [SMT_PRELUDE_BV64] + st0_decls + st1_decls + adecls
+            for ax in inv_enc.aux_assertions + h_enc.aux_assertions:
+                q_pr.append(f"(assert {ax})")
             for _, _, _, ismt in invs0:
                 q_pr.append(f"(assert {ismt})")
             q_pr.append(f"(assert {cand0})")
@@ -6731,7 +8301,20 @@ def render_controlled_english(payload: Dict[str, Any], zoom: str = "full") -> st
                 else:
                     lines.append(f"  - {rr['badge']} [{rr['machine']}.{rr['handler']}] {rr['status']}")
 
-    # Shared Zoomed External [ASSUMED] and Empirical [CRITIC] sections
+    # Shared Zoomed External [ASSUMED], Warnings/Unverified, and Empirical [CRITIC] sections
+    if payload.get("warnings"):
+        lines.append("")
+        lines.append("## Solver Warnings (`[ASSUMED]`)")
+        for w in payload["warnings"]:
+            lines.append(f"  - {w.get('badge', '[ASSUMED]')} [{w.get('target', '?')}] {w.get('message', '')}")
+    if payload.get("unverified_clauses"):
+        lines.append("")
+        lines.append(f"## Unverified / Unsupported Clauses (`[ASSUMED]`, count={len(payload['unverified_clauses'])})")
+        for uc in payload["unverified_clauses"]:
+            lines.append(
+                f"  - {uc.get('badge', '[ASSUMED]')} [{uc.get('target', '?')}] line {uc.get('line', 0)} "
+                f"({uc.get('kind', '?')}): {uc.get('raw', '')} — {uc.get('reason', '')}"
+            )
     if payload.get("extern_assumptions"):
         lines.append("")
         lines.append("## External Service Contracts (`[ASSUMED]`)")
@@ -7080,7 +8663,467 @@ deploy BadCluster {
         ),
     )
 
-    # Test 19: Verify ZERO leftover files in `.scratch/` and ZERO writes to `.cas/`!
+    # Helper for inline Audit-E regression tests using an isolated ScratchSession
+    def run_inline(mode: str, filename: str, src: str, emit_lean: bool = False) -> Dict[str, Any]:
+        sess = ScratchSession(scratch_root)
+        try:
+            with sess:
+                sp = sess.run_dir / filename
+                sp.write_text(src, encoding="utf-8")
+                return execute_mode(mode, sp, z3_path=z3_path, scratch_base=scratch_root, emit_lean=emit_lean)
+        finally:
+            sess.cleanup()
+
+    # Test 20 (Audit-E C-1): Unbounded Map<K, V> without synthetic `key < 4` guard
+    c1a = run_inline("imply", "map_latch_bug.wrela", """\
+machine map_latch_bug {
+  state durable m : Map<U64, U64>
+  state durable locked : Bool = false
+  on lock() -> Result<Unit, Reject> {
+    next locked = true
+    reply ok(())
+  }
+  on backdoor_unlock(k : U64) -> Result<Unit, Reject> {
+    require k == 5
+    next m[k] = 1
+    next locked = false
+    reply ok(())
+  }
+}
+""")
+    c1b = run_inline("lint", "map_ge4.wrela", """\
+machine map_ge4 {
+  state durable m : Map<U64, U64>
+  on put_high(k : U64, v : U64) -> Result<Unit, Reject> {
+    require k >= 4
+    next m[k] = v
+    reply ok(())
+  }
+}
+""")
+    c1c = run_inline("lint", "map_arm_fire.wrela", """\
+machine map_arm_fire {
+  state durable m : Map<U64, U64>
+  state durable ready : Bool = false
+  on arm(k : U64) -> Result<Unit, Reject> {
+    require k == 5
+    next m[k] = 1
+    next ready = true
+    reply ok(())
+  }
+  on fire() -> Result<Unit, Reject> {
+    require ready
+    reply ok(())
+  }
+}
+""")
+    c1a_latches = [i for i in c1a["implications"] if i["category"] == "irreversible_latch"]
+    c1c_rmap = {r["handler"]: r for r in c1c["reachability"]}
+    record(
+        "audit_e_c1_unbounded_map",
+        len(c1a_latches) == 0
+        and c1b["ok"] is True
+        and len(c1b["unsat_cores"]) == 0
+        and c1c["ok"] is True
+        and len(c1c["garden_of_eden"]) == 0
+        and c1c_rmap.get("fire", {}).get("steps_from_init") == 1,
+        f"C-1a latches={len(c1a_latches)}, C-1b ok={c1b['ok']}, C-1c fire_k={c1c_rmap.get('fire', {}).get('steps_from_init')}",
+    )
+
+    # Test 21 (Audit-E C-2): Never emit universal [PROVED] theorem when any handler was skipped
+    c2_bad_arg = run_inline("imply", "conserve_cheat_badarg.wrela", """\
+machine conserve_cheat {
+  state durable bal : Array<U64>[4]
+  on transfer(src : U64, dst : U64, amt : U64) -> Result<Unit, Reject> {
+    require src < 4
+    require dst < 4
+    require src != dst
+    require amt <= bal[src]
+    require bal[dst] + amt >= bal[dst]
+    next bal[src] = bal[src] - amt
+    next bal[dst] = bal[dst] + amt
+    reply ok(())
+  }
+  on mint_secret(x : BadArg) -> Result<Unit, Reject> {
+    next bal[0] = bal[0] + pow_mod(x, 2, 100)
+    reply ok(())
+  }
+}
+""")
+    c2_u64_pow = run_inline("imply", "conserve_cheat_pow.wrela", """\
+machine conserve_cheat_pow {
+  state durable bal : Array<U64>[4]
+  on transfer(src : U64, dst : U64, amt : U64) -> Result<Unit, Reject> {
+    require src < 4
+    require dst < 4
+    require src != dst
+    require amt <= bal[src]
+    require bal[dst] + amt >= bal[dst]
+    next bal[src] = bal[src] - amt
+    next bal[dst] = bal[dst] + amt
+    reply ok(())
+  }
+  on mint_secret(x : U64) -> Result<Unit, Reject> {
+    next bal[0] = bal[0] + pow_mod(x, 2, 100)
+    reply ok(())
+  }
+}
+""")
+    c2_no_cons = (
+        not any(i["category"] == "value_conservation" for i in c2_bad_arg["implications"])
+        and not any(i["category"] == "value_conservation" for i in c2_u64_pow["implications"])
+    )
+    c2_warns = (
+        any("mint_secret" in w.get("skipped_handlers", []) for w in c2_bad_arg.get("warnings", []))
+        and any("mint_secret" in w.get("skipped_handlers", []) for w in c2_u64_pow.get("warnings", []))
+    )
+    record(
+        "audit_e_c2_no_silent_handler_drop",
+        c2_no_cons and c2_warns,
+        f"conserve_cheat: no_false_conservation={c2_no_cons}, skipped_warnings={c2_warns}",
+    )
+
+    # Test 22 (Audit-E H-1): Quantified range encoding (no silent truncation at cap 16) + bounded approx guard
+    h1a = run_inline("lint", "impossible_forall_20.wrela", """\
+spec impossible_forall_20 {
+  input n : U64
+  output y : U64
+  require n == 20
+  ensure forall i in 0..n: i < 16
+  ensure y == 0
+}
+""")
+    h1b = run_inline("lint", "impossible_const_200.wrela", """\
+spec impossible_const_200 {
+  input x : U64
+  output y : U64
+  ensure forall i in 0..200: i < 50
+  ensure y == x
+}
+""")
+    h1c = run_inline("lint", "sat_exists_20.wrela", """\
+spec sat_exists_20 {
+  input n : U64
+  output y : U64
+  require n == 20
+  ensure exists i in 16..n: i == 16
+  ensure y == n
+}
+""")
+    h1d_approx = run_inline("lint", "approx_sum_range.wrela", """\
+spec approx_sum_range {
+  input n : U64
+  output y : U64
+  require n == 20
+  ensure sum(i in 0..n: 1) == 20
+  ensure y == n
+}
+""")
+    record(
+        "audit_e_h1_quantifier_range_no_truncation",
+        h1a["ok"] is False
+        and h1b["ok"] is False
+        and h1c["ok"] is True
+        and not any(u.get("badge") == "[PROVED]" for u in h1d_approx["unsat_cores"])
+        and any(u.get("kind") == "bounded_approximation" for u in h1d_approx.get("unverified_clauses", [])),
+        f"H-1a ok={h1a['ok']}, H-1b ok={h1b['ok']}, H-1c ok={h1c['ok']}, H-1d downgraded_approx={len(h1d_approx.get('unverified_clauses', []))}",
+    )
+
+    # Test 23 (Audit-E H-2): Pure spec universal totality & boundary probe lengths
+    h2a = run_inline("lint", "partial_impossible.wrela", """\
+spec partial_impossible {
+  input x : U64
+  output y : U64
+  ensure x == 0 && y == 0
+}
+""")
+    h2b = run_inline("lint", "impossible_len_lt10.wrela", """\
+spec impossible_len_lt10 {
+  input xs : Array<U64>[1..64]
+  output y : U64
+  ensure len(xs) < 10 && y == 0
+}
+""")
+    h2c = run_inline("lint", "valid_min_len10.wrela", """\
+spec valid_min_len10 {
+  input xs : Array<U64>[1..64]
+  output y : U64
+  require len(xs) >= 10
+  ensure y == xs[0]
+}
+""")
+    h2a_wit = h2a["unsat_cores"][0].get("admissible_input_witness") if h2a["unsat_cores"] else None
+    record(
+        "audit_e_h2_pure_totality_and_probe_lengths",
+        h2a["ok"] is False
+        and isinstance(h2a_wit, dict)
+        and h2a_wit.get("x") != 0
+        and h2b["ok"] is False
+        and h2c["ok"] is True,
+        f"H-2a wit={h2a_wit}, H-2b ok={h2b['ok']}, H-2c ok={h2c['ok']}",
+    )
+
+    # Test 24 (Audit-E H-3): Typed forall invariants, handler ensure enforcement, and unverified_clauses
+    h3a = run_inline("lint", "bad_forall_inv.wrela", """\
+machine bad_forall_inv {
+  state durable x : U64 = 0
+  invariant forall v : U64 : v != v
+  on inc() -> Result<U64, Reject> {
+    next x = x + 1
+    reply ok(x)
+  }
+}
+""")
+    h3b = run_inline("lint", "dead_ensure_handler.wrela", """\
+machine dead_ensure_handler {
+  state durable x : U64 = 0
+  on bad() -> Result<U64, Reject> {
+    ensure false
+    reply ok(x)
+  }
+}
+""")
+    record(
+        "audit_e_h3_invariants_and_handler_ensure",
+        h3a["ok"] is False
+        and h3b["ok"] is False
+        and any(u["kind"] == "dead_handler_unsat_core" for u in h3b["unsat_cores"]),
+        f"H-3a ok={h3a['ok']}, H-3b ok={h3b['ok']} kinds={[u['kind'] for u in h3b['unsat_cores']]}",
+    )
+
+    # Test 25 (Audit-E H-4): Struct handler params in bounded reachability + bft_payment_cluster no false Garden-of-Eden
+    h4a = run_inline("lint", "struct_svc.wrela", """\
+struct Req {
+  a : U64,
+  b : Bool
+}
+machine struct_svc {
+  state durable total : U64 = 0
+  on add(r : Req) -> Result<U64, Reject> {
+    require r.a > 0
+    require r.a < 100
+    next total = total + r.a
+    reply ok(total)
+  }
+}
+""", emit_lean=True)
+    h4b = execute_mode("lint", repo_root / "specs/v4/bft_payment_cluster.wrela", z3_path=z3_path, scratch_base=scratch_root)
+    h4b_goe = {g["handler"] for g in h4b["garden_of_eden"]}
+    record(
+        "audit_e_h4_struct_handler_params",
+        h4a["ok"] is True
+        and h4a["reachability"][0]["status"] == "init_reachable"
+        and h4a["reachability"][0]["steps_from_init"] == 0
+        and h4a["reachability"][0]["certified"] is True
+        and "report_equivocation" not in h4b_goe
+        and "commit_quorum_tx" not in h4b_goe,
+        f"struct_svc k={h4a['reachability'][0].get('steps_from_init')}, bft_payment_cluster goe={sorted(h4b_goe)}",
+    )
+
+    # Test 26 (Audit-E H-5): Signedness propagation (old/field/ite/let/min/max/clamp/abs), wrela_srem, and zero-float evaluator
+    h5a = run_inline("lint", "signed_old_bug.wrela", """\
+machine signed_old_bug {
+  state durable x : I64 = -5
+  on dec() -> Result<I64, Reject> {
+    require old(x) < 0
+    next x = x - 1
+    reply ok(x)
+  }
+}
+""")
+    h5b = run_inline("lint", "signed_field_bug.wrela", """\
+struct SignedReq {
+  delta : I64
+}
+machine signed_field_bug {
+  state durable v : I64 = 0
+  on apply(r : SignedReq) -> Result<I64, Reject> {
+    require r.delta < 0
+    require r.delta > -100
+    next v = v + r.delta
+    reply ok(v)
+  }
+}
+""")
+    h5c = run_inline("lint", "signed_mod_bug.wrela", """\
+spec signed_mod_bug {
+  input a : I64
+  input b : I64
+  output r : I64
+  require a == -7 && b == 3
+  ensure r == a % b && r == -1
+}
+""")
+    h5d = run_inline("lint", "big_i64_div.wrela", """\
+spec big_i64_div {
+  input a : I64
+  output r : I64
+  require a == 9007199254740993
+  ensure r == a / 1 && r == 9007199254740993
+}
+""")
+    # Direct evaluator unit checks for zero-float division, signed remainder, and abs(I64_MIN)
+    ev_h5 = WrelaSemanticsEvaluator(SpecFileAST(path="<h5_unit>"))
+    p_div = WrelaParser("spec _t { input a : I64 input b : I64 output r : I64 ensure r == a / b }", "<h5_div>").parse_file()
+    p_rem = WrelaParser("spec _t { input a : I64 input b : I64 output r : I64 ensure r == a % b }", "<h5_rem>").parse_file()
+    p_abs = WrelaParser("spec _t { input a : I64 output r : I64 ensure r == abs(a) }", "<h5_abs>").parse_file()
+    ev_div_ok = ev_h5.check_pure_ensures(p_div.pure_specs[0], {"a": 9007199254740993, "b": 1}, {"r": 9007199254740993})
+    ev_div_neg_ok = ev_h5.check_pure_ensures(p_div.pure_specs[0], {"a": -7, "b": 3}, {"r": -2})
+    ev_rem_ok = ev_h5.check_pure_ensures(p_rem.pure_specs[0], {"a": -7, "b": 3}, {"r": -1})
+    ev_abs_min_ok = ev_h5.check_pure_ensures(p_abs.pure_specs[0], {"a": I64_MIN}, {"r": I64_MIN})
+    record(
+        "audit_e_h5_signed_bv_and_evaluator",
+        h5a["ok"] is True
+        and h5b["ok"] is True
+        and h5c["ok"] is True
+        and h5d["ok"] is True
+        and ev_div_ok and ev_div_neg_ok and ev_rem_ok and ev_abs_min_ok,
+        f"H-5a={h5a['ok']}, H-5b={h5b['ok']}, H-5c={h5c['ok']}, H-5d={h5d['ok']}, ev=({ev_div_ok},{ev_div_neg_ok},{ev_rem_ok},{ev_abs_min_ok})",
+    )
+
+    # Test 27 (Audit-E M-1): Large state array (>16 elements) non-zero initializer preserved in SMT
+    m1 = run_inline("lint", "large_arr_nonzero.wrela", """\
+machine large_arr_nonzero {
+  state durable a : Array<U64>[20] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  invariant a[0] == 1
+  on touch() -> Result<U64, Reject> {
+    require a[0] == 1
+    reply ok(a[0])
+  }
+}
+""")
+    record(
+        "audit_e_m1_large_array_nonzero_init",
+        m1["ok"] is True and m1["reachability"][0]["status"] == "init_reachable",
+        f"large_arr_nonzero ok={m1['ok']}, status={m1['reachability'][0].get('status')}",
+    )
+
+    # Test 28 (Audit-E M-2): Real Z3 QF_LIA FLP check (f=0 feasible, f>=1 UNSAT) & honest [ASSUMED] WAL/pricing badges
+    m2_zero = run_inline("imply", "async_zero_fault.wrela", """\
+compose AsyncZeroFault {
+  fault_model crash
+  network_model asynchronous
+  at_most 0 of 3 faulty among Node
+  invariant always(eventually(agreed))
+}
+""")
+    m2_one = run_inline("imply", "async_one_fault.wrela", """\
+compose AsyncOneFault {
+  fault_model crash
+  network_model asynchronous
+  at_most 1 of 3 faulty among Node
+  invariant always(eventually(agreed))
+}
+""")
+    wal_imp_entries = [x for x in imp_bft["impossibilities"] if x["check"] == "quorum_rtt_plus_wal_vs_p99_latency"]
+    wal_badge_ok = bool(wal_imp_entries) and all(x["badge"] == "[ASSUMED]" for x in wal_imp_entries)
+    pricing_badges_ok = all(
+        cb["badge"] in ("[ASSUMED]", "[CRITIC]") for cb in imp_bft["cost_breakdown"] + imp_auc["cost_breakdown"]
+    )
+    record(
+        "audit_e_m2_flp_z3_and_honest_badges",
+        m2_zero["ok"] is True
+        and len(m2_zero["impossibilities"]) == 0
+        and m2_zero["z3_queries"] >= 1
+        and m2_one["ok"] is False
+        and any(x["check"] == "flp_async_consensus" for x in m2_one["impossibilities"])
+        and m2_one["z3_queries"] >= 1
+        and wal_badge_ok
+        and pricing_badges_ok,
+        f"AsyncZeroFault ok={m2_zero['ok']} (q={m2_zero['z3_queries']}), AsyncOneFault ok={m2_one['ok']} (q={m2_one['z3_queries']}), wal_assumed={wal_badge_ok}, pricing_assumed={pricing_badges_ok}",
+    )
+
+    # Test 29 (Audit-E M-3): Zero unhandled exceptions across all 8 previously-crashing repository specs
+    m3_specs = [
+        "specs/v3/online_bandit.wrela",
+        "specs/v4/delegated_cert.wrela",
+        "specs/v4/linear_dma_buffer.wrela",
+        "specs/v5/baremetal_virtio_os.wrela",
+        "specs/v5/cheri_compartment.wrela",
+        "specs/v5/crn_majority.wrela",
+        "specs/v5/spiking_coincidence.wrela",
+        "specs/v5/thermostat_ode.wrela",
+    ]
+    m3_crashes: List[str] = []
+    for sp_rel in m3_specs:
+        try:
+            execute_mode("lint", repo_root / sp_rel, z3_path=z3_path, scratch_base=scratch_root)
+        except Exception as exc:
+            m3_crashes.append(f"{sp_rel}: {type(exc).__name__}: {exc}")
+    record(
+        "audit_e_m3_zero_crashes_real_specs",
+        len(m3_crashes) == 0,
+        f"Linted {len(m3_specs)}/{len(m3_specs)} previously-crashing repo specs cleanly (crashes={len(m3_crashes)})",
+        {"crashes": m3_crashes},
+    )
+
+    # Test 30 (Audit-E M-4): Quantified `pick` tie-breaking when range width > 64
+    m4 = run_inline("imply", "pick_big_inv.wrela", """\
+machine pick_big_inv {
+  state durable last : U64 = 50
+  invariant last == 50
+  on step() -> Result<U64, Reject> {
+    pick s in 0..100 where s >= 50 tie smallest
+    next last = s
+    reply ok(s)
+  }
+}
+""")
+    m4_inv = [i for i in m4["implications"] if i["category"] == "inductive_invariant"]
+    record(
+        "audit_e_m4_pick_large_range_tie_breaking",
+        m4["ok"] is True and len(m4_inv) == 1,
+        f"pick_big_inv inductive_invariant proved={len(m4_inv) == 1}",
+    )
+
+    # Test 31 (Audit-E M-5): Live SIGTERM cleans up `.scratch/intent_*` with zero leftovers!
+    sig_scratch = scratch_root / f"sigterm_probe_{os.getpid()}_{uuid.uuid4().hex[:6]}"
+    sig_scratch.mkdir(parents=True, exist_ok=True)
+    sig_leftovers: List[str] = []
+    sig_seen_dir = False
+    sig_rc: Optional[int] = None
+    try:
+        cmd = [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--mode", "lint",
+            "--scratch-dir", str(sig_scratch),
+            "--max-steps", "8",
+            str(repo_root / "specs/v3/rmq_pg_worker.wrela"),
+        ]
+        if z3_path:
+            cmd.extend(["--z3", z3_path])
+        child = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.perf_counter() + 5.0
+        while time.perf_counter() < deadline:
+            if child.poll() is not None:
+                break
+            entries = list(sig_scratch.glob("intent_*"))
+            if entries:
+                sig_seen_dir = True
+                child.send_signal(signal.SIGTERM)
+                break
+            time.sleep(0.01)
+        if child.poll() is None:
+            child.send_signal(signal.SIGTERM)
+        sig_rc = child.wait(timeout=5.0)
+        sig_leftovers = [str(p.name) for p in sig_scratch.glob("intent_*")] if sig_scratch.exists() else []
+    finally:
+        if sig_scratch.exists():
+            shutil.rmtree(sig_scratch, ignore_errors=True)
+        if scratch_root.exists():
+            try:
+                if not any(scratch_root.iterdir()):
+                    scratch_root.rmdir()
+            except OSError:
+                pass
+    record(
+        "audit_e_m5_sigterm_zero_scratch_leak",
+        len(sig_leftovers) == 0 and sig_seen_dir,
+        f"SIGTERM test: saw_intent_dir={sig_seen_dir}, child_rc={sig_rc}, leftovers={sig_leftovers}",
+    )
+
+    # Test 32: Verify ZERO leftover files in `.scratch/` and ZERO writes to `.cas/`!
     leftover = list(scratch_root.rglob("*")) if scratch_root.exists() else []
     record(
         "scratch_zero_leftover_files",
