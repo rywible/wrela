@@ -18,8 +18,8 @@ use std::time::Duration;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-use wrela_gate::json::{JsonValue, parse_json};
-use wrela_gate::scratch::reject_path_overlapping_cas;
+use wrela_admit::cas::reject_path_overlapping_cas;
+use wrela_admit::json::{JsonValue, parse_json};
 
 use crate::outbox::atomic_write_private;
 use crate::scrub::SecretScrubber;

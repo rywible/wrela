@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use wrela_gate::json::JsonValue;
+use wrela_admit::json::JsonValue;
 use wrela_spec::{
     CheckedSpec, Expr, HandlerMeta, HandlerStmt, LoweredMachineSpec, LoweredSpec, ReplyKind,
     StateFieldMeta, TopItem, WExpr, WPred,

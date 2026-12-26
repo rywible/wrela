@@ -1,0 +1,15 @@
+[package]
+name = "wrela-obs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wrela-spec = { path = "../../crates/wrela-spec" }
+wrela-admit = { path = "../../tcb/wrela-admit" }
+wrela-policy = { path = "../wrela-policy" }
+wrela-serve = { path = "../../crates/wrela-serve" }
+wrela-dst = { path = "../wrela-dst" }
+
+[lints]
+workspace = true

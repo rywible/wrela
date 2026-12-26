@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 wrela-spec = { path = "../wrela-spec" }
-wrela-gate = { path = "../wrela-gate" }
+wrela-admit = { path = "../../tcb/wrela-admit" }
 
 [lints]
 workspace = true

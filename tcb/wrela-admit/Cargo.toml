@@ -1,0 +1,16 @@
+[package]
+name = "wrela-admit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "wrela_admit"
+path = "src/lib.rs"
+
+[[bin]]
+name = "wrela-admit"
+path = "src/main.rs"
+
+[lints]
+workspace = true

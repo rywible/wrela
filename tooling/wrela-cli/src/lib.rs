@@ -1,0 +1,2948 @@
+#![forbid(unsafe_code)]
+
+//! Tier 2A Wrela CLI crate delegating mathematical admission, refutation, lifting,
+//! stdlib verification, and `try-proof` strictly to the adjacent Tier 0A `wrela-admit` binary.
+//!
+//! Strictly EXCLUDED from `core_kernel_id` (`wrela.kernel_id.v4`).
+
+pub mod admit_exec;
+pub mod cli;
+pub mod cmd_distill;
+pub mod cmd_intent;
+pub mod cmd_lifecycle;
+pub mod compiler_exec;
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use wrela_admit::cas::{
+    CasError, CasStore, CompositionStyle, HeadSlot, InstallRecord, IsaProfile, LiftReceipt,
+    ReceiptKind, StdlibManifest, find_zstd_bin, is_zstd_bytes, zstd_decompress,
+};
+use wrela_admit::elf::{
+    EFFECT_BASE, ElfMode, HALT_ADDR, IN_BASE, INIT_SP, MAX_EFFECTS, MAX_INPUT_WORDS,
+    MAX_OUTPUT_WORDS, OUT_BASE, VerifiedRunOutput, decode_program_bytes, read_program_file,
+    read_program_file_with_zkr, run_machine_qemu_with_zkr, run_pure_qemu_v2_with_zkr,
+    run_verified_binary_with_zkr,
+};
+use wrela_admit::json::{JsonValue, parse_json};
+use wrela_admit::kernel_id::{
+    CoreKernelId, EXCLUDED_NON_TCB_PATHS, EXCLUDED_NON_TCB_PREFIXES, EXCLUDED_POLICY_PATH,
+    KERNEL_ID_DOMAIN, TargetConeId, compute_core_kernel_identity, core_kernel_identity_digest,
+    runtime_identity_digest,
+};
+use wrela_dst::{cmd_compare_specs, cmd_dst as dst_cmd_entry};
+use wrela_obs::{cmd_diff_shadow as obs_cmd_diff_shadow, run_obs_subcommand};
+use wrela_policy::bridge::{
+    to_admit_behavior_id, to_admit_deploy_id, to_admit_digest, to_spec_digest,
+};
+use wrela_policy::cas_admin::{CasAdminExt, VerifiedCompilerManifest};
+use wrela_policy::challenge::{
+    BWRAP_TMPFS_SIZE_BYTES, CheckerMode, StdlibMount, collect_stdlib_sources,
+    encode_checker_payload, export_references_any_const_from_roots, verify_checker_mode,
+    wait_with_timeout,
+};
+use wrela_policy::policy::evaluate_critic_eval_json;
+use wrela_policy::scratch::TempDirGuard;
+use wrela_serve::{
+    CapabilityManifest, ReplayCapturePolicy, SecretScrubber, ServeCliExtFlags, ServeConfig,
+    ServeOptions, ServeRuntime, ShadowTarget, TelemetryPolicy, TelemetrySink, TopologyBinding,
+    default_telemetry_dir, validate_state_domain,
+};
+use wrela_spec::{
+    AuditZoom, BehaviorId, CHALLENGE_THEOREM_NAMES, CheckedSpec, CostBound, DeployId,
+    DeployTelemetryConfig, Digest, LoweredSpec, LoweredSpecV3, MAX_PURE_ABI_ARGS,
+    render_english_audit_zoomed, sha256,
+};
+
+use crate::admit_exec::{
+    push_stdlib_mount_args, resolve_lean_tools_via_admit, run_wrela_admit_json,
+    sync_oleans_via_admit, try_proof_via_admit, verify_stdlib_via_admit,
+};
+use crate::cli::{
+    ParsedFlags, enforce_target_isa_on_v2, find_on_path, load_and_check_spec,
+    materialize_verified_stdlib_mounts, min_n_for_spec, parse_pure_arrays_from_flags,
+    parse_pure_scalars_from_flags, parse_three_args, parse_u64_csv, parse_u64_token, print_help,
+    reject_path_overlapping_any_cas, reject_unlowered_v3_behavior,
+    reject_unverified_v3_deploy_clauses_on_v2, reject_v3_behavior_for_v2_only_path,
+    representative_n_for_spec, resolve_cas_store, resolve_repo_root, spec_allows_zkr,
+};
+use crate::cmd_distill::{cmd_distill, cmd_stdlib};
+use crate::cmd_intent::{cmd_imply, cmd_lint_spec, cmd_probe};
+use crate::cmd_lifecycle::{
+    cmd_admit_compiler, cmd_lift_receipt, cmd_refute, extended_spec_kind_str, spec_v3_meta_to_json,
+    validate_stage2_cost_ceiling,
+};
+use crate::compiler_exec::{canonicalize_or_abs, cmd_compile, cmd_eval_compiler};
+
+pub const DIFF_RUNNER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Top-level CLI dispatcher for `wrela`.
+pub fn run_cli(args: &[String]) -> Result<(), String> {
+    let Some(first) = args.first().map(String::as_str) else {
+        print_help();
+        return Ok(());
+    };
+    if matches!(first, "-h" | "--help" | "help") {
+        print_help();
+        return Ok(());
+    }
+    let rest = &args[1..];
+    match first {
+        "check-spec" => cmd_check_spec(rest),
+        "probe" => cmd_probe(rest),
+        "imply" => cmd_imply(rest),
+        "lint-spec" => cmd_lint_spec(rest),
+        "compare-specs" => cmd_compare_specs(rest),
+        "diff-shadow" => cmd_diff_shadow(rest),
+        "kernel-id" => cmd_kernel_id(rest),
+        "capabilities" => cmd_capabilities(rest),
+        "compile" => cmd_compile(rest),
+        "admit" => cmd_admit(rest),
+        "admit-checker" => cmd_admit_checker(rest),
+        "admit-compiler" => cmd_admit_compiler(rest),
+        "refute" => cmd_refute(rest),
+        "lift-receipt" => cmd_lift_receipt(rest),
+        "promote" => cmd_promote(rest),
+        "run" => cmd_run(rest),
+        "serve" => cmd_serve(rest),
+        "dst" => dst_cmd_entry(rest),
+        "obs" => cmd_obs(rest),
+        "eval-bin" => cmd_eval_bin(rest),
+        "try-proof" => cmd_try_proof(rest),
+        "ls" => cmd_ls(rest),
+        "inspect" => cmd_inspect(rest),
+        "distill" => cmd_distill(rest),
+        "stdlib" => cmd_stdlib(rest),
+        "eval-compiler" => cmd_eval_compiler(rest),
+        "gc" => cmd_gc(rest),
+        "recover" => cmd_recover(rest),
+        "recover-stdlib" => cmd_recover_stdlib(rest),
+        other => Err(format!(
+            "unknown subcommand '{other}' (run `wrela --help` for usage)"
+        )),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Subcommand implementations
+// ---------------------------------------------------------------------------
+
+fn cmd_check_spec(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(args, &["--root", "--zoom", "--spec"], &["--json"])?;
+    f.ensure_max_positionals(1, "check-spec")?;
+    let spec_arg = match (f.flag_str("--spec"), f.positionals.first()) {
+        (Some(_), Some(_)) => {
+            return Err(
+                "specify either positional <spec.wrela> or --spec <spec.wrela>, not both"
+                    .to_string(),
+            );
+        }
+        (Some(s), None) => s,
+        (None, Some(s)) => s.as_str(),
+        (None, None) => {
+            return Err(
+                "usage: wrela check-spec <spec.wrela> [--zoom summary|full] [--json] [--root <dir>]"
+                    .to_string(),
+            );
+        }
+    };
+    let zoom_opt = match f.flag_str("--zoom") {
+        None => None,
+        Some("summary") => Some(AuditZoom::Summary),
+        Some("full") => Some(AuditZoom::Full),
+        Some(other) => {
+            return Err(format!(
+                "invalid --zoom '{other}' (expected 'summary' or 'full')"
+            ));
+        }
+    };
+
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let (_, checked) = load_and_check_spec(Path::new(spec_arg), &root)?;
+
+    let lowered_lean = checked.emit_wrela_spec_lean();
+    let kind_str = match &checked.lowered {
+        LoweredSpec::Pure(_) => "pure",
+        LoweredSpec::Machine(_) => "machine",
+        LoweredSpec::Compose(_) => "compose",
+    };
+    let (min_n, max_n) = checked.size_range();
+    let zoom_label = match zoom_opt {
+        Some(AuditZoom::Summary) => "summary",
+        Some(AuditZoom::Full) | None => "full",
+    };
+    let audit_text = match zoom_opt {
+        Some(AuditZoom::Summary) => {
+            render_english_audit_zoomed(&checked.ast, &checked.lowered, None, AuditZoom::Summary)
+        }
+        Some(AuditZoom::Full) | None => checked.english_audit.clone(),
+    };
+    let v3_meta_json = spec_v3_meta_to_json(&checked.v3_meta);
+
+    if f.flag_bool("--json") {
+        let out = JsonValue::object(vec![
+            ("name", JsonValue::from(checked.name())),
+            ("kind", JsonValue::from(kind_str)),
+            ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
+            ("deploy_id", JsonValue::Str(checked.deploy_id.to_hex())),
+            ("representative_n", JsonValue::Uint(checked.representative_n())),
+            (
+                "size_range",
+                JsonValue::Array(vec![JsonValue::Uint(min_n), JsonValue::Uint(max_n)]),
+            ),
+            ("max_effects", JsonValue::Uint(checked.max_effects())),
+            ("zoom", JsonValue::from(zoom_label)),
+            ("lowered_lean", JsonValue::Str(lowered_lean)),
+            ("english_audit", JsonValue::Str(audit_text)),
+            ("v3_metadata", v3_meta_json),
+        ]);
+        println!("{}", out.to_pretty_string());
+    } else {
+        println!("Spec:        {} ({kind_str})", checked.name());
+        println!("BehaviorId:  {}", checked.behavior_id);
+        println!("DeployId:    {}", checked.deploy_id);
+        if checked.v3_meta.is_v3_plus {
+            println!(
+                "V3Metadata:  kind={} target={} secrets={} vocabs={} critic={} hyper={}",
+                extended_spec_kind_str(checked.v3_meta.spec_kind),
+                checked.v3_meta.target_isa.as_deref().unwrap_or("default"),
+                checked.v3_meta.secret_fields.len(),
+                checked.v3_meta.vocab_imports.len(),
+                checked.v3_meta.has_critic,
+                checked.v3_meta.has_hyperproperty
+            );
+        }
+        println!("WrelaSpec:   {lowered_lean}");
+        println!("Audit ({zoom_label}):\n{audit_text}");
+    }
+    Ok(())
+}
+
+fn cmd_kernel_id(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(args, &["--root"], &["--json"])?;
+    f.ensure_no_positionals("kernel-id")?;
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let identity = compute_core_kernel_identity(&root).map_err(|e| e.to_string())?;
+    let runtime_id = runtime_identity_digest(&root).ok();
+
+    if f.flag_bool("--json") {
+        let files_arr = identity
+            .files
+            .iter()
+            .map(|e| {
+                JsonValue::object(vec![
+                    ("path", JsonValue::from(e.rel_path.as_str())),
+                    ("sha256", JsonValue::Str(e.sha256.to_hex())),
+                    ("bytes", JsonValue::from(e.bytes)),
+                ])
+            })
+            .collect();
+        let out = JsonValue::object(vec![
+            ("domain", JsonValue::from(KERNEL_ID_DOMAIN)),
+            (
+                "core_kernel_id",
+                JsonValue::Str(identity.core_kernel_id.to_hex()),
+            ),
+            (
+                "kernel_id",
+                JsonValue::Str(identity.core_kernel_id.to_hex()),
+            ),
+            (
+                "empty_target_cone_id",
+                JsonValue::Str(TargetConeId::empty().to_hex()),
+            ),
+            (
+                "runtime_id",
+                match runtime_id {
+                    Some(rid) => JsonValue::Str(rid.to_hex()),
+                    None => JsonValue::Null,
+                },
+            ),
+            ("excluded_policy_path", JsonValue::from(EXCLUDED_POLICY_PATH)),
+            (
+                "excluded_non_tcb_paths",
+                JsonValue::Array(
+                    EXCLUDED_NON_TCB_PATHS
+                        .iter()
+                        .map(|&p| JsonValue::from(p))
+                        .collect(),
+                ),
+            ),
+            (
+                "excluded_non_tcb_prefixes",
+                JsonValue::Array(
+                    EXCLUDED_NON_TCB_PREFIXES
+                        .iter()
+                        .map(|&p| JsonValue::from(p))
+                        .collect(),
+                ),
+            ),
+            ("file_count", JsonValue::from(identity.files.len())),
+            ("files", JsonValue::Array(files_arr)),
+        ]);
+        println!("{}", out.to_pretty_string());
+    } else {
+        println!("{}", identity.core_kernel_id);
+    }
+    Ok(())
+}
+
+fn resolve_pinned_tool_path(
+    tool: &str,
+    lean_tools: Option<&crate::admit_exec::ResolvedLeanTools>,
+) -> Option<PathBuf> {
+    let candidate = match tool {
+        "lean" => lean_tools
+            .and_then(|e| e.lean.clone())
+            .filter(|p| p.is_file())
+            .or_else(|| find_on_path("lean")),
+        "lake" => lean_tools
+            .and_then(|e| e.lake.clone())
+            .filter(|p| p.is_file())
+            .or_else(|| find_on_path("lake")),
+        "leanexport" => lean_tools
+            .and_then(|e| e.leanexport.clone())
+            .filter(|p| p.is_file())
+            .or_else(|| find_on_path("leanexport")),
+        "zstd" => find_zstd_bin().ok().or_else(|| find_on_path("zstd")),
+        other => find_on_path(other),
+    }?;
+    Some(fs::canonicalize(&candidate).unwrap_or(candidate))
+}
+
+fn sha256_file_hex(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    Some(sha256(&bytes).to_hex())
+}
+
+fn cmd_capabilities(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(args, &["--cas", "--root"], &["--warm-cache", "--json"])?;
+    f.ensure_no_positionals("capabilities")?;
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+
+    let lean_tools = resolve_lean_tools_via_admit(&root).ok();
+    let tools = ["qemu-riscv64", "bwrap", "lake", "lean", "leanexport", "zstd"];
+    let mut tool_entries: Vec<(String, JsonValue)> = Vec::with_capacity(tools.len());
+    let mut tool_digest_entries: Vec<(String, JsonValue)> = Vec::with_capacity(tools.len());
+    for &t in &tools {
+        let resolved = resolve_pinned_tool_path(t, lean_tools.as_ref());
+        let digest = resolved.as_deref().and_then(sha256_file_hex);
+        tool_entries.push((
+            t.to_string(),
+            match &resolved {
+                Some(p) => JsonValue::Str(p.display().to_string()),
+                None => JsonValue::Null,
+            },
+        ));
+        tool_digest_entries.push((
+            t.to_string(),
+            match digest {
+                Some(h) => JsonValue::Str(h),
+                None => JsonValue::Null,
+            },
+        ));
+    }
+
+    let kid_res = core_kernel_identity_digest(&root);
+    let runtime_res = runtime_identity_digest(&root);
+    if f.flag_bool("--warm-cache") {
+        let _ = kid_res
+            .as_ref()
+            .map_err(|e| format!("cannot warm .olean cache without valid core_kernel_id: {e}"))?;
+        sync_oleans_via_admit(&root, "wrela")?;
+    }
+
+    let stage2_compiler = cas.read_head(&HeadSlot::Compiler).ok().flatten();
+    let stdlib_head = cas.read_verified_stdlib().ok().flatten();
+    let verified_heads = cas.list_verified_heads().unwrap_or_default();
+    let checkers: Vec<String> = verified_heads
+        .iter()
+        .filter_map(|(slot, _)| match slot {
+            HeadSlot::Checker(d) => Some(d.to_hex()),
+            _ => None,
+        })
+        .collect();
+
+    if f.flag_bool("--json") {
+        let out = JsonValue::object(vec![
+            ("root", JsonValue::Str(root.display().to_string())),
+            ("cas_root", JsonValue::Str(cas.root().display().to_string())),
+            (
+                "core_kernel_id",
+                match &kid_res {
+                    Ok(k) => JsonValue::Str(k.to_hex()),
+                    Err(e) => JsonValue::Str(format!("unavailable: {e}")),
+                },
+            ),
+            (
+                "kernel_id",
+                match &kid_res {
+                    Ok(k) => JsonValue::Str(k.to_hex()),
+                    Err(e) => JsonValue::Str(format!("unavailable: {e}")),
+                },
+            ),
+            (
+                "runtime_id",
+                match &runtime_res {
+                    Ok(r) => JsonValue::Str(r.to_hex()),
+                    Err(e) => JsonValue::Str(format!("unavailable: {e}")),
+                },
+            ),
+            ("tools", JsonValue::Object(tool_entries)),
+            ("tool_digests", JsonValue::Object(tool_digest_entries)),
+            ("base_cone_cache", JsonValue::Null),
+            (
+                "stage2_verified_compiler_record",
+                match &stage2_compiler {
+                    Some(h) => JsonValue::Str(h.record_digest.to_hex()),
+                    None => JsonValue::Null,
+                },
+            ),
+            (
+                "verified_stdlib",
+                match &stdlib_head {
+                    Some(rec) => rec.manifest.to_json(),
+                    None => JsonValue::Null,
+                },
+            ),
+            (
+                "verified_checkers",
+                JsonValue::Array(checkers.into_iter().map(JsonValue::Str).collect()),
+            ),
+        ]);
+        println!("{}", out.to_pretty_string());
+    } else {
+        println!("Root:     {}", root.display());
+        println!("CAS:      {}", cas.root().display());
+        match &kid_res {
+            Ok(k) => println!("KernelId: {k}"),
+            Err(e) => println!("KernelId: unavailable ({e})"),
+        }
+        println!("Tools:");
+        for ((name, val), (_, dig)) in tool_entries.iter().zip(tool_digest_entries.iter()) {
+            let status = val.as_str().unwrap_or("MISSING");
+            let sha_note = dig
+                .as_str()
+                .map(|h| format!(" (sha256:{}..)", &h[..12.min(h.len())]))
+                .unwrap_or_default();
+            println!("  {name:<14} {status}{sha_note}");
+        }
+        println!(
+            "Stage-2 verified compiler:   {}",
+            stage2_compiler
+                .map(|h| h.record_digest.to_hex())
+                .unwrap_or_else(|| "none".to_string())
+        );
+        println!(
+            "Verified stdlib:             {}",
+            stdlib_head
+                .map(|rec| rec
+                    .manifest
+                    .modules
+                    .iter()
+                    .map(|m| m.module_name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "))
+                .unwrap_or_else(|| "none".to_string())
+        );
+        println!("Verified K1 checkers:        {}", checkers.len());
+    }
+    Ok(())
+}
+
+pub struct LoadedStdlib {
+    pub mounts: Vec<StdlibMount>,
+    pub const_names: Vec<String>,
+    pub target_modules: Vec<String>,
+    pub digest: Option<Digest>,
+    pub out_of_band_blob: Option<Vec<u8>>,
+    _olean_dir: Option<TempDirGuard>,
+}
+
+pub fn load_stdlib_modules_for_proof(
+    stdlib_flag: Option<&str>,
+    cas: &CasStore,
+    root: &Path,
+    kernel_id: CoreKernelId,
+) -> Result<LoadedStdlib, String> {
+    if let Some(p) = stdlib_flag {
+        let modules = collect_stdlib_sources(Path::new(p)).map_err(|e| e.to_string())?;
+        if modules.is_empty() {
+            return Err(format!("no .lean stdlib modules found at '{p}'"));
+        }
+
+        if let Ok(Some(rec)) = cas.verify_verified_stdlib(kernel_id, Some(root))
+            && rec.modules.len() == modules.len()
+            && rec
+                .modules
+                .iter()
+                .zip(modules.iter())
+                .all(|(vm, (name, bytes))| {
+                    vm.entry.module_name == *name
+                        && vm.entry.source_digest == to_admit_digest(sha256(bytes))
+                })
+        {
+            let (mounts, dir) = materialize_verified_stdlib_mounts(&rec)?;
+            let const_names = rec.manifest.all_const_names();
+            return Ok(LoadedStdlib {
+                mounts,
+                const_names,
+                target_modules: rec.target_modules,
+                digest: Some(to_spec_digest(rec.receipt_id)),
+                out_of_band_blob: None,
+                _olean_dir: Some(dir),
+            });
+        }
+
+        let dir = TempDirGuard::create("oob_stdlib")?;
+        let mut mounts = Vec::with_capacity(modules.len());
+        let mut combined = Vec::new();
+        let mut all_const_names = Vec::new();
+        let mut target_mods = BTreeSet::new();
+        for (name, bytes) in &modules {
+            let lib_src = std::str::from_utf8(bytes)
+                .map_err(|e| format!("--stdlib module '{name}' is not valid UTF-8: {e}"))?;
+            let art = verify_stdlib_via_admit(root, name, lib_src, &mounts).map_err(|e| {
+                format!("6-kernel paranoid verification failed for --stdlib '{name}': {e}")
+            })?;
+            let olean_path = dir.path().join(format!("{name}.olean"));
+            fs::write(&olean_path, &art.olean_bytes)
+                .map_err(|e| format!("failed to write verified --stdlib .olean '{name}': {e}"))?;
+            mounts.push(StdlibMount::from_olean_with_source(
+                name,
+                olean_path,
+                bytes.clone(),
+            ));
+            all_const_names.extend(art.const_names);
+            target_mods.extend(art.target_modules);
+            combined.extend_from_slice(name.as_bytes());
+            combined.push(0);
+            combined.extend_from_slice(bytes);
+        }
+        let d = sha256(&combined);
+        return Ok(LoadedStdlib {
+            mounts,
+            const_names: all_const_names,
+            target_modules: target_mods.into_iter().collect(),
+            digest: Some(d),
+            out_of_band_blob: Some(combined),
+            _olean_dir: Some(dir),
+        });
+    }
+
+    let active_verified = match cas.verify_verified_stdlib(kernel_id, Some(root)) {
+        Ok(v) => v,
+        Err(CasError::CoreKernelIdMismatch { .. } | CasError::TargetConeIdMismatch { .. }) => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    if let Some(rec) = active_verified {
+        let (mounts, dir) = materialize_verified_stdlib_mounts(&rec)?;
+        let const_names = rec.manifest.all_const_names();
+        return Ok(LoadedStdlib {
+            mounts,
+            const_names,
+            target_modules: rec.target_modules,
+            digest: Some(to_spec_digest(rec.receipt_id)),
+            out_of_band_blob: None,
+            _olean_dir: Some(dir),
+        });
+    }
+    Ok(LoadedStdlib {
+        mounts: Vec::new(),
+        const_names: Vec::new(),
+        target_modules: Vec::new(),
+        digest: None,
+        out_of_band_blob: None,
+        _olean_dir: None,
+    })
+}
+
+pub struct AdmitResult {
+    pub receipt_id: Digest,
+    pub behavior_id: BehaviorId,
+    pub deploy_id: DeployId,
+}
+
+const MODULAR_COMPOSITION_SYMBOLS: &[&str] = &[
+    "WrelaCore.Constitution.RelocatableContract",
+    "WrelaCore.Constitution.relocatable_call_lemma",
+    "WrelaCore.Constitution.relocatable_call_lemma_getReg",
+];
+
+pub fn resolve_composition_style(
+    lowered: &LoweredSpec,
+    requested: Option<CompositionStyle>,
+) -> Result<CompositionStyle, String> {
+    match lowered {
+        LoweredSpec::Pure(_) | LoweredSpec::Machine(_) => match requested {
+            None | Some(CompositionStyle::Standalone) => Ok(CompositionStyle::Standalone),
+            Some(other) => Err(format!(
+                "--composition-style '{}' is only valid for `compose` specifications; '{}' requires 'standalone'",
+                other.as_str(),
+                lowered.name()
+            )),
+        },
+        LoweredSpec::Compose(_) => match requested {
+            None => Ok(CompositionStyle::Fused),
+            Some(CompositionStyle::Modular) => Ok(CompositionStyle::Modular),
+            Some(CompositionStyle::Fused) => Ok(CompositionStyle::Fused),
+            Some(CompositionStyle::Standalone) => Err(format!(
+                "--composition-style 'standalone' is invalid for `compose` specification '{}'; use 'modular' or 'fused'",
+                lowered.name()
+            )),
+        },
+    }
+}
+
+pub fn resolve_composition_style_for_checked(
+    checked: &CheckedSpec,
+    requested: Option<CompositionStyle>,
+) -> Result<CompositionStyle, String> {
+    if let Some(ref v3) = checked.lowered_v3 {
+        match v3 {
+            LoweredSpecV3::Compose(_) => match requested {
+                None => Ok(CompositionStyle::Fused),
+                Some(CompositionStyle::Modular) => Ok(CompositionStyle::Modular),
+                Some(CompositionStyle::Fused) => Ok(CompositionStyle::Fused),
+                Some(CompositionStyle::Standalone) => Err(format!(
+                    "--composition-style 'standalone' is invalid for `compose` specification '{}'; use 'modular' or 'fused'",
+                    checked.name()
+                )),
+            },
+            _ => match requested {
+                None | Some(CompositionStyle::Standalone) => Ok(CompositionStyle::Standalone),
+                Some(other) => Err(format!(
+                    "--composition-style '{}' is only valid for `compose` specifications; '{}' requires 'standalone'",
+                    other.as_str(),
+                    checked.name()
+                )),
+            },
+        }
+    } else {
+        resolve_composition_style(&checked.lowered, requested)
+    }
+}
+
+pub fn verify_modular_composition_export(solution_export: &[u8]) -> Result<(), String> {
+    let syms: Vec<String> = MODULAR_COMPOSITION_SYMBOLS
+        .iter()
+        .map(|&s| s.to_string())
+        .collect();
+    if !export_references_any_const_from_roots(solution_export, CHALLENGE_THEOREM_NAMES, &syms) {
+        return Err(
+            "--composition-style 'modular' requires the verified proof export to semantically reference a relocatable composition theorem (WrelaCore.Constitution.RelocatableContract, WrelaCore.Constitution.relocatable_call_lemma, or WrelaCore.Constitution.relocatable_call_lemma_getReg)"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn cmd_admit(args: &[String]) -> Result<(), String> {
+    let _ = admit_internal(args, false)?;
+    Ok(())
+}
+
+pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, String> {
+    let f = ParsedFlags::parse(
+        args,
+        &[
+            "--spec",
+            "--bin",
+            "--cost",
+            "--solution-lean",
+            "--solution-export",
+            "--checker",
+            "--proof-payload",
+            "--composition-style",
+            "--stdlib",
+            "--cas",
+            "--root",
+        ],
+        &["--promote", "--strict-5d", "--json"],
+    )?;
+    f.ensure_no_positionals("admit")?;
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+
+    let checker_mode = match f.flag_str("--checker") {
+        Some(raw) => CheckerMode::parse(raw).map_err(|e| e.to_string())?,
+        None => CheckerMode::Root,
+    };
+    verify_checker_mode(&checker_mode, &cas, kernel_id).map_err(|e| e.to_string())?;
+
+    let requested_style = match f.flag_str("--composition-style") {
+        Some(raw) => Some(CompositionStyle::parse(raw)?),
+        None => None,
+    };
+
+    let spec_arg = f.req_str("--spec")?;
+    let spec_path = Path::new(spec_arg);
+    let (_, checked) = load_and_check_spec(spec_path, &root)?;
+    reject_unlowered_v3_behavior(&checked, "admit")?;
+    reject_unverified_v3_deploy_clauses_on_v2(&checked, "admit")?;
+    let composition_style = resolve_composition_style_for_checked(&checked, requested_style)?;
+
+    let allow_zkr = spec_allows_zkr(&checked);
+    let bin_arg = f.req_str("--bin")?;
+    let (_, words) = read_program_file_with_zkr(Path::new(bin_arg), allow_zkr)
+        .map_err(|e| e.to_string())?;
+    enforce_target_isa_on_v2(&checked, &words, composition_style, "admit")?;
+
+    let cost_bound =
+        CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
+
+    let min_n = min_n_for_spec(&checked);
+    let rep_n = representative_n_for_spec(&checked);
+
+    let tmp = TempDirGuard::create("cli_admit")?;
+    let mut admit_args = vec![
+        "admit".to_string(),
+        "--spec".to_string(),
+        spec_arg.to_string(),
+        "--bin".to_string(),
+        bin_arg.to_string(),
+        "--cost".to_string(),
+        cost_bound.to_csv(),
+        "--behavior-id".to_string(),
+        checked.behavior_id.to_hex(),
+        "--deploy-id".to_string(),
+        checked.deploy_id.to_hex(),
+        "--min-n".to_string(),
+        min_n.to_string(),
+        "--rep-n".to_string(),
+        rep_n.to_string(),
+        "--composition-style".to_string(),
+        composition_style.as_str().to_string(),
+        "--cas".to_string(),
+        cas.root().display().to_string(),
+        "--root".to_string(),
+        root.display().to_string(),
+        "--json".to_string(),
+    ];
+    if allow_zkr {
+        admit_args.push("--allow-zkr".to_string());
+    }
+    if f.flag_bool("--promote") {
+        admit_args.push("--promote".to_string());
+    }
+    if f.flag_bool("--strict-5d") {
+        admit_args.push("--strict-5d".to_string());
+    }
+
+    match checker_mode {
+        CheckerMode::VerifiedK1(k1_digest) => {
+            reject_v3_behavior_for_v2_only_path(&checked, "admit --checker <k1_hash>")?;
+            if f.flag_str("--solution-lean").is_some()
+                || f.flag_str("--solution-export").is_some()
+                || f.flag_str("--stdlib").is_some()
+            {
+                return Err(
+                    "conflicting flags: --checker <k1_hash> cannot be combined with --solution-lean, --solution-export, or --stdlib (use --proof-payload for K1 certificates or --checker root for Lean proofs)"
+                        .to_string(),
+                );
+            }
+            if composition_style == CompositionStyle::Modular {
+                return Err(
+                    "--composition-style 'modular' requires 6-kernel root verification (`--checker root`) to inspect exported RelocatableContract proof terms; it cannot be used with --checker <k1_hash>"
+                        .to_string(),
+                );
+            }
+            if !cost_bound.within_budget(&checked.lowered) {
+                return Err(format!(
+                    "candidate --cost '{}' exceeds spec '{}' budget (WithinBudget check failed before K1 admission)",
+                    cost_bound.to_csv(),
+                    checked.name()
+                ));
+            }
+            let proof_payload = match f.flag_str("--proof-payload") {
+                Some(raw) => parse_u64_csv(raw)?,
+                None => Vec::new(),
+            };
+            let wire =
+                encode_checker_payload(&checked.lowered, &words, &cost_bound, &proof_payload)?;
+            let mut wire_bytes = Vec::with_capacity(wire.len() * 8);
+            for w in wire {
+                wire_bytes.extend_from_slice(&w.to_le_bytes());
+            }
+            let wire_path = tmp.path().join("checker_wire.bin");
+            fs::write(&wire_path, &wire_bytes)
+                .map_err(|e| format!("failed to stage checker wire payload: {e}"))?;
+
+            admit_args.push("--checker".to_string());
+            admit_args.push(k1_digest.to_hex());
+            admit_args.push("--checker-wire-file".to_string());
+            admit_args.push(wire_path.display().to_string());
+
+            let out = run_wrela_admit_json(&admit_args)?;
+            let receipt_id = Digest::from_hex(out.req_str("receipt_id")?)
+                .map_err(|e| format!("invalid receipt_id from wrela-admit: {e}"))?;
+
+            if !quiet {
+                if f.flag_bool("--json") {
+                    println!("{}", out.to_pretty_string());
+                } else {
+                    println!(
+                        "Admitted receipt {} for {} via verified K1 checker {} (x10=0)",
+                        receipt_id,
+                        checked.name(),
+                        k1_digest,
+                    );
+                    if let Some(rec) = out.get("promoted_head_record").and_then(JsonValue::as_str) {
+                        println!("Active verified head updated: {rec}");
+                    }
+                }
+            }
+
+            Ok(AdmitResult {
+                receipt_id,
+                behavior_id: checked.behavior_id,
+                deploy_id: checked.deploy_id,
+            })
+        }
+        CheckerMode::Root => {
+            if f.flag_str("--proof-payload").is_some() {
+                return Err(
+                    "--proof-payload is only valid when using --checker <k1_hash>".to_string(),
+                );
+            }
+            if f.flag_str("--solution-lean").is_some() && f.flag_str("--solution-export").is_some()
+            {
+                return Err(
+                    "specify exactly one of --solution-lean or --solution-export, not both"
+                        .to_string(),
+                );
+            }
+            if f.flag_str("--solution-lean").is_none() && f.flag_str("--solution-export").is_none()
+            {
+                return Err(
+                    "must specify either --solution-lean <file> or --solution-export <file>"
+                        .to_string(),
+                );
+            }
+
+            let challenge_lean = if checked.lowered_v3.is_some() {
+                checked
+                    .emit_v3_challenge_lean(&words, &cost_bound)
+                    .map_err(|e| format!("failed to emit v3 Challenge.lean: {e}"))?
+            } else {
+                checked
+                    .emit_challenge_lean(&words, &cost_bound)
+                    .map_err(|e| format!("failed to emit Challenge.lean: {e}"))?
+            };
+            let ch_path = tmp.path().join("Challenge.lean");
+            fs::write(&ch_path, &challenge_lean)
+                .map_err(|e| format!("failed to write staged Challenge.lean: {e}"))?;
+
+            let loaded_stdlib =
+                load_stdlib_modules_for_proof(f.flag_str("--stdlib"), &cas, &root, kernel_id)?;
+
+            admit_args.push("--challenge-lean".to_string());
+            admit_args.push(ch_path.display().to_string());
+            if let Some(p) = f.flag_str("--solution-lean") {
+                admit_args.push("--solution-lean".to_string());
+                admit_args.push(p.to_string());
+            }
+            if let Some(p) = f.flag_str("--solution-export") {
+                admit_args.push("--solution-export".to_string());
+                admit_args.push(p.to_string());
+            }
+            push_stdlib_mount_args(&mut admit_args, tmp.path(), "stdlib", &loaded_stdlib.mounts)?;
+            if let Some(d) = loaded_stdlib.digest {
+                admit_args.push("--stdlib-digest".to_string());
+                admit_args.push(d.to_hex());
+            }
+            if let Some(ref oob) = loaded_stdlib.out_of_band_blob {
+                let oob_path = tmp.path().join("stdlib_oob.bin");
+                fs::write(&oob_path, oob)
+                    .map_err(|e| format!("failed to write stdlib OOB blob: {e}"))?;
+                admit_args.push("--stdlib-oob-blob".to_string());
+                admit_args.push(oob_path.display().to_string());
+            }
+            for cn in &loaded_stdlib.const_names {
+                admit_args.push("--stdlib-const-name".to_string());
+                admit_args.push(cn.clone());
+            }
+            for tm in &loaded_stdlib.target_modules {
+                admit_args.push("--stdlib-target-module".to_string());
+                admit_args.push(tm.clone());
+            }
+
+            let out = run_wrela_admit_json(&admit_args)?;
+            let receipt_id = Digest::from_hex(out.req_str("receipt_id")?)
+                .map_err(|e| format!("invalid receipt_id from wrela-admit: {e}"))?;
+
+            if !quiet {
+                if f.flag_bool("--json") {
+                    println!("{}", out.to_pretty_string());
+                } else {
+                    let v = out.req_object("verdict")?;
+                    println!(
+                        "Admitted receipt {} for {} ({}/{} kernels)",
+                        receipt_id,
+                        checked.name(),
+                        v.req_u64("kernels_ok")?,
+                        v.req_u64("kernels_total")?,
+                    );
+                    if let Some(rec) = out.get("promoted_head_record").and_then(JsonValue::as_str) {
+                        println!("Active verified head updated: {rec}");
+                    }
+                }
+            }
+
+            Ok(AdmitResult {
+                receipt_id,
+                behavior_id: checked.behavior_id,
+                deploy_id: checked.deploy_id,
+            })
+        }
+    }
+}
+
+fn validate_checker_cost_ceiling(cost_bound: &CostBound) -> Result<(), String> {
+    validate_stage2_cost_ceiling(cost_bound, "checker")
+}
+
+fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(
+        args,
+        &["--bin", "--cost", "--solution-lean", "--cas", "--root"],
+        &["--json"],
+    )?;
+    f.ensure_no_positionals("admit-checker")?;
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+
+    let bin_arg = f.req_str("--bin")?;
+    let _ = read_program_file(Path::new(bin_arg)).map_err(|e| e.to_string())?;
+    let cost_bound =
+        CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
+    validate_checker_cost_ceiling(&cost_bound)?;
+    let sol_arg = f.req_str("--solution-lean")?;
+
+    let admit_args = vec![
+        "admit-checker".to_string(),
+        "--bin".to_string(),
+        bin_arg.to_string(),
+        "--cost".to_string(),
+        cost_bound.to_csv(),
+        "--solution-lean".to_string(),
+        sol_arg.to_string(),
+        "--cas".to_string(),
+        cas.root().display().to_string(),
+        "--root".to_string(),
+        root.display().to_string(),
+        "--json".to_string(),
+    ];
+    let out = run_wrela_admit_json(&admit_args)?;
+
+    if f.flag_bool("--json") {
+        println!("{}", out.to_pretty_string());
+    } else {
+        println!(
+            "Admitted verified Stage-2 checker {} (receipt {}, record {})",
+            out.req_str("checker_bin_digest")?,
+            out.req_str("receipt_id")?,
+            out.req_str("install_record_digest")?,
+        );
+    }
+    Ok(())
+}
+
+fn cmd_promote(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(
+        args,
+        &["--spec", "--receipt", "--critic-eval", "--cas", "--root"],
+        &["--strict-5d", "--json"],
+    )?;
+    f.ensure_no_positionals("promote")?;
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
+    let receipt_id = Digest::from_hex(f.req_str("--receipt")?)
+        .map_err(|e| format!("invalid --receipt digest: {e}"))?;
+
+    let critic_gate = match f.flag_str("--critic-eval") {
+        Some(eval_path) => {
+            let raw = fs::read_to_string(eval_path)
+                .map_err(|e| format!("failed to read --critic-eval '{eval_path}': {e}"))?;
+            let val = parse_json(&raw)
+                .map_err(|e| format!("invalid JSON in --critic-eval '{eval_path}': {e}"))?;
+            let report = evaluate_critic_eval_json(&val)?;
+            if !report.accepted {
+                let reason = report
+                    .rejection_reason
+                    .map(|r| format!("{r:?}"))
+                    .unwrap_or_else(|| "statistical gate rejected".to_string());
+                return Err(format!(
+                    "statistical critic promotion gate rejected ({}): {}",
+                    report.kind, reason
+                ));
+            }
+            Some(report)
+        }
+        None => None,
+    };
+
+    let rec_digest = cas
+        .promote_verified_app(
+            to_admit_behavior_id(checked.behavior_id),
+            to_admit_digest(receipt_id),
+            kernel_id,
+            Some(&root),
+            f.flag_bool("--strict-5d"),
+        )
+        .map_err(|e| e.to_string())?;
+
+    if f.flag_bool("--json") {
+        let mut fields = vec![
+            ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
+            ("receipt_id", JsonValue::Str(receipt_id.to_hex())),
+            ("install_record_digest", JsonValue::Str(rec_digest.to_hex())),
+        ];
+        if let Some(ref report) = critic_gate {
+            fields.push(("statistical_gate", report.detail_json.clone()));
+        }
+        let out = JsonValue::object(fields);
+        println!("{}", out.to_pretty_string());
+    } else {
+        println!(
+            "Promoted receipt {} to active verified head app/{} (record {}){}",
+            receipt_id,
+            checked.behavior_id,
+            rec_digest,
+            match &critic_gate {
+                Some(r) => format!(" [statistical gate '{}': accepted]", r.kind),
+                None => String::new(),
+            }
+        );
+    }
+    Ok(())
+}
+
+fn cmd_run(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--bin" || a.starts_with("--bin=")) {
+        return Err(
+            "`wrela run` executes ONLY verified binaries from .cas/ (no `--bin` bypass); use `wrela eval-bin` for untrusted local binaries"
+                .to_string(),
+        );
+    }
+
+    let f = ParsedFlags::parse(
+        args,
+        &[
+            "--spec",
+            "--receipt",
+            "--input",
+            "--input2",
+            "--inputs",
+            "--state",
+            "--arg",
+            "--args",
+            "--a0",
+            "--a1",
+            "--a2",
+            "--cmd",
+            "--out-words",
+            "--cas",
+            "--root",
+        ],
+        &["--allow-budget-mismatch", "--allow-lifted", "--json"],
+    )?;
+    f.ensure_no_positionals("run")?;
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
+
+    let specific_receipt = match f.flag_str("--receipt") {
+        Some(hex) => Some(
+            Digest::from_hex(hex).map_err(|e| format!("invalid --receipt digest: {e}"))?,
+        ),
+        None => None,
+    };
+
+    let verified = match cas.resolve_verified_app_binary(
+        to_admit_behavior_id(checked.behavior_id),
+        specific_receipt.map(to_admit_digest),
+        kernel_id,
+        Some(&root),
+    ) {
+        Ok(v) => v,
+        Err(app_err) if f.flag_bool("--allow-lifted") && specific_receipt.is_none() => cas
+            .resolve_verified_lifted_binary(
+                to_admit_behavior_id(checked.behavior_id),
+                kernel_id,
+                Some(&root),
+            )
+            .map_err(|_| app_err.to_string())?,
+        Err(e) => return Err(e.to_string()),
+    };
+    let is_lifted = verified.receipt.body.kind == ReceiptKind::LiftAdmission;
+    let allow_zkr =
+        spec_allows_zkr(&checked) && verified.receipt.body.niche.isa_profile == IsaProfile::Rv64ImaZkr;
+
+    if !f.flag_bool("--allow-budget-mismatch")
+        && verified.receipt.body.deploy_id != Some(to_admit_deploy_id(checked.deploy_id))
+    {
+        return Err(format!(
+            "verified receipt {} deploy_id ({:?}) does not match spec deploy_id ({}); re-admit for this budget or pass --allow-budget-mismatch",
+            verified.receipt.receipt_id,
+            verified.receipt.body.deploy_id.map(|d| d.to_hex()),
+            checked.deploy_id
+        ));
+    }
+
+    match &checked.lowered {
+        LoweredSpec::Pure(p) => {
+            if f.flag_str("--cmd").is_some()
+                || f.flag_str("--out-words").is_some()
+                || f.flag_str("--state").is_some()
+            {
+                return Err(
+                    "--cmd, --state, and --out-words are only valid for machine/compose specifications"
+                        .to_string(),
+                );
+            }
+            let arrays = parse_pure_arrays_from_flags(&f)?;
+            if arrays.len() != p.array_bounds.len() {
+                return Err(format!(
+                    "spec '{}' expects {} input array(s), got {}",
+                    checked.name(),
+                    p.array_bounds.len(),
+                    arrays.len()
+                ));
+            }
+            let mut flat_inputs = Vec::new();
+            let mut meta_vec = Vec::with_capacity(MAX_PURE_ABI_ARGS);
+            for (idx, (arr, &(min_len, max_len))) in
+                arrays.iter().zip(p.array_bounds.iter()).enumerate()
+            {
+                let n = arr.len() as u64;
+                if n < min_len || n > max_len {
+                    return Err(format!(
+                        "input array {idx} length ({n}) violates pureDomain [{min_len}..{max_len}]"
+                    ));
+                }
+                meta_vec.push(n);
+                flat_inputs.extend_from_slice(arr);
+            }
+            if flat_inputs.len() > MAX_INPUT_WORDS {
+                return Err(format!(
+                    "total input array words ({}) exceeds ABI limit ({MAX_INPUT_WORDS})",
+                    flat_inputs.len()
+                ));
+            }
+            let scalars = parse_pure_scalars_from_flags(&f)?;
+            if scalars.len() > p.scalar_count {
+                return Err(format!(
+                    "spec '{}' expects at most {} scalar arg(s), got {}",
+                    checked.name(),
+                    p.scalar_count,
+                    scalars.len()
+                ));
+            }
+            for idx in 0..p.scalar_count {
+                meta_vec.push(scalars.get(idx).copied().unwrap_or(0));
+            }
+            if meta_vec.len() > MAX_PURE_ABI_ARGS {
+                return Err(format!(
+                    "spec metadata argument count ({}) exceeds ABI limit ({MAX_PURE_ABI_ARGS})",
+                    meta_vec.len()
+                ));
+            }
+            let mut meta_args = [0u64; 5];
+            for (idx, &v) in meta_vec.iter().enumerate() {
+                meta_args[idx] = v;
+            }
+
+            let out = run_pure_qemu_v2_with_zkr(
+                &verified.words,
+                &flat_inputs,
+                meta_args,
+                p.out_words,
+                p.out_is_array,
+                allow_zkr,
+            )
+            .map_err(|e| e.to_string())?;
+
+            if f.flag_bool("--json") {
+                let result_val = if p.out_is_array {
+                    JsonValue::Array(out.out_words.into_iter().map(JsonValue::Uint).collect())
+                } else {
+                    JsonValue::Uint(out.scalar)
+                };
+                let val = JsonValue::object(vec![
+                    ("mode", JsonValue::from("pure")),
+                    ("verified", JsonValue::Bool(true)),
+                    ("lifted", JsonValue::Bool(is_lifted)),
+                    ("receipt_id", JsonValue::Str(verified.receipt.receipt_id.to_hex())),
+                    ("bin_digest", JsonValue::Str(verified.receipt.body.bin_digest.to_hex())),
+                    ("record_digest", JsonValue::Str(verified.record_digest.to_hex())),
+                    ("lineage_len", JsonValue::from(verified.lineage_len)),
+                    ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
+                    ("out_is_array", JsonValue::Bool(p.out_is_array)),
+                    ("result", result_val),
+                ]);
+                println!("{}", val.to_pretty_string());
+            } else if p.out_is_array {
+                let s = out
+                    .out_words
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                println!("[{s}]");
+            } else {
+                println!("{}", out.scalar);
+            }
+        }
+        LoweredSpec::Machine(_) | LoweredSpec::Compose(_) => {
+            if f.flag_str("--input2").is_some() || f.flag_str("--inputs").is_some() {
+                return Err(
+                    "--input2 and --inputs are only valid for pure specifications; machine/compose specifications accept --state <csv> or --input <csv>"
+                        .to_string(),
+                );
+            }
+            if f.flag_str("--state").is_some() && f.flag_str("--input").is_some() {
+                return Err("specify either --state <csv> or --input <csv>, not both".to_string());
+            }
+            let raw_state = f
+                .flag_str("--state")
+                .or_else(|| f.flag_str("--input"))
+                .ok_or_else(|| {
+                    "missing required state vector (--state <csv> or --input <csv>)".to_string()
+                })?;
+            let state_words = parse_u64_csv(raw_state)?;
+            validate_state_domain(&checked.lowered, &state_words)?;
+            let expected_words = checked.lowered.state_word_count();
+
+            let out_words = match f.flag_str("--out-words") {
+                Some(s) => {
+                    let v = parse_u64_token(s)?;
+                    if v > MAX_OUTPUT_WORDS as u64 {
+                        return Err(format!(
+                            "--out-words ({v}) exceeds ABI limit MAX_OUTPUT_WORDS ({MAX_OUTPUT_WORDS})"
+                        ));
+                    }
+                    usize::try_from(v)
+                        .map_err(|_| format!("--out-words ({v}) exceeds platform usize"))?
+                }
+                None => expected_words,
+            };
+            if out_words != expected_words {
+                return Err(format!(
+                    "--out-words ({out_words}) violates machineDomain: expected {expected_words}"
+                ));
+            }
+
+            let cmd = match f.flag_str("--cmd") {
+                Some(raw) => {
+                    if let Ok(num) = parse_u64_token(raw) {
+                        num
+                    } else if let Some(h) = checked.handlers().iter().find(|h| h.name == raw) {
+                        h.cmd_id
+                    } else {
+                        return Err(format!(
+                            "invalid --cmd '{raw}': neither a U64 nor a handler name of '{}'",
+                            checked.name()
+                        ));
+                    }
+                }
+                None => 0,
+            };
+            let cmd_args = parse_three_args(&f)?;
+            let max_effects = usize::try_from(checked.max_effects()).map_err(|_| {
+                format!(
+                    "spec max_effects ({}) exceeds platform usize",
+                    checked.max_effects()
+                )
+            })?;
+
+            let out = run_machine_qemu_with_zkr(
+                &verified.words,
+                &state_words,
+                cmd,
+                cmd_args,
+                out_words,
+                max_effects,
+                allow_zkr,
+            )
+            .map_err(|e| e.to_string())?;
+
+            let effect_decls = checked.effect_decls();
+            let effects_json: Vec<JsonValue> = out
+                .effects
+                .iter()
+                .map(|rec| {
+                    let decl = effect_decls.iter().find(|d| d.tag == rec.tag);
+                    let port = decl.map(|d| d.name.as_str()).unwrap_or("unknown");
+                    let arity = decl.map(|d| d.arity.min(3)).unwrap_or(3);
+                    let raw = [rec.arg0, rec.arg1, rec.arg2];
+                    JsonValue::object(vec![
+                        ("tag", JsonValue::Uint(rec.tag)),
+                        ("port", JsonValue::from(port)),
+                        (
+                            "args",
+                            JsonValue::Array(
+                                raw[..arity].iter().copied().map(JsonValue::Uint).collect(),
+                            ),
+                        ),
+                    ])
+                })
+                .collect();
+
+            let mode_str = if checked.lowered.is_compose() {
+                "compose"
+            } else {
+                "machine"
+            };
+            if f.flag_bool("--json") {
+                let val = JsonValue::object(vec![
+                    ("mode", JsonValue::from(mode_str)),
+                    ("verified", JsonValue::Bool(true)),
+                    ("lifted", JsonValue::Bool(is_lifted)),
+                    ("receipt_id", JsonValue::Str(verified.receipt.receipt_id.to_hex())),
+                    ("bin_digest", JsonValue::Str(verified.receipt.body.bin_digest.to_hex())),
+                    ("record_digest", JsonValue::Str(verified.record_digest.to_hex())),
+                    ("lineage_len", JsonValue::from(verified.lineage_len)),
+                    ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
+                    ("status", JsonValue::Uint(out.status)),
+                    ("reply", JsonValue::Uint(out.reply)),
+                    (
+                        "post_state",
+                        JsonValue::Array(out.post_state.into_iter().map(JsonValue::Uint).collect()),
+                    ),
+                    ("effects", JsonValue::Array(effects_json)),
+                ]);
+                println!("{}", val.to_pretty_string());
+            } else {
+                let state_str = out
+                    .post_state
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let effs_str = out
+                    .effects
+                    .iter()
+                    .map(|rec| {
+                        let decl = effect_decls.iter().find(|d| d.tag == rec.tag);
+                        let port = decl.map(|d| d.name.as_str()).unwrap_or("?");
+                        let arity = decl.map(|d| d.arity.min(3)).unwrap_or(3);
+                        let raw = [rec.arg0, rec.arg1, rec.arg2];
+                        let a = raw[..arity]
+                            .iter()
+                            .map(u64::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        format!("{port}({a})")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                println!(
+                    "status={} reply={} post_state=[{}] effects=[{}] (verified receipt={})",
+                    out.status, out.reply, state_str, effs_str, verified.receipt.receipt_id
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+struct PartitionedServeArgs {
+    core_args: Vec<String>,
+    ext_args: Vec<String>,
+    has_cli_retention: bool,
+    has_cli_max_bytes: bool,
+    has_cli_replays: bool,
+    has_cli_sink: bool,
+}
+
+fn partition_serve_args(args: &[String]) -> Result<PartitionedServeArgs, String> {
+    let mut core_args = Vec::with_capacity(args.len());
+    let mut ext_args = Vec::new();
+    let mut has_cli_retention = false;
+    let mut has_cli_max_bytes = false;
+    let mut has_cli_replays = false;
+    let mut has_cli_sink = false;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = &args[i];
+        let (raw_flag, inline_val) = match arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (arg.as_str(), None),
+        };
+        let mapped_ext = match raw_flag {
+            "--shadow" => Some("--shadow"),
+            "--secret-fields" => Some("--secret-fields"),
+            "--telemetry-retention-secs" => {
+                has_cli_retention = true;
+                Some("--telemetry-retention-secs")
+            }
+            "--telemetry-max-bytes" => {
+                has_cli_max_bytes = true;
+                Some("--telemetry-max-bytes")
+            }
+            "--telemetry-replays" | "--replay-capture" => {
+                has_cli_replays = true;
+                Some("--telemetry-replays")
+            }
+            "--telemetry-sink" => {
+                has_cli_sink = true;
+                Some("--telemetry-sink")
+            }
+            "--topology" => Some("--topology"),
+            _ => None,
+        };
+        if let Some(ext_flag) = mapped_ext {
+            if let Some(val) = inline_val {
+                ext_args.push(format!("{ext_flag}={val}"));
+                i += 1;
+            } else {
+                let Some(val) = args.get(i + 1) else {
+                    return Err(format!("flag '{raw_flag}' requires a value"));
+                };
+                ext_args.push(ext_flag.to_string());
+                ext_args.push(val.clone());
+                i += 2;
+            }
+        } else {
+            core_args.push(arg.clone());
+            i += 1;
+        }
+    }
+
+    Ok(PartitionedServeArgs {
+        core_args,
+        ext_args,
+        has_cli_retention,
+        has_cli_max_bytes,
+        has_cli_replays,
+        has_cli_sink,
+    })
+}
+
+/// Maps a `.wrela` `deploy telemetry { ... }` block onto `wrela-serve`'s `TelemetryPolicy`,
+/// translating grammar synonyms (`"none"` -> `"never"`, `"all"` -> `"always"`,
+/// `"on_reject"` -> `"on_divergence_or_reject"`, `otlp("<path>")` -> `otlp_file:<path>`,
+/// `prometheus("<path>")` -> `prometheus_file:<path>`, `wrela_collector("<addr>")` ->
+/// `wrela_collector:<addr>`) and failing closed on invalid or incomplete configurations.
+pub fn map_deploy_telemetry_policy(
+    dt: &DeployTelemetryConfig,
+    base: &TelemetryPolicy,
+    has_cli_retention: bool,
+    has_cli_max_bytes: bool,
+    has_cli_replays: bool,
+    has_cli_sink: bool,
+) -> Result<TelemetryPolicy, String> {
+    let mut policy = base.clone();
+    if !has_cli_retention && dt.retention_secs > 0 {
+        policy.retention_secs = dt.retention_secs;
+    }
+    if !has_cli_max_bytes && dt.max_size_bytes > 0 {
+        policy.max_size_bytes = dt.max_size_bytes;
+    }
+    if !has_cli_replays {
+        let mapped_replays = match dt.replays.trim() {
+            "none" | "never" => "never",
+            "all" | "always" => "always",
+            "on_reject" | "on_divergence_or_reject" => "on_divergence_or_reject",
+            other => other,
+        };
+        policy.replays = ReplayCapturePolicy::parse(mapped_replays)
+            .map_err(|e| format!("invalid deploy telemetry replays policy '{}': {e}", dt.replays))?;
+    }
+    if !has_cli_sink {
+        let sink_kind = dt.sink.trim();
+        let sink_str = match (sink_kind, dt.sink_endpoint.as_deref()) {
+            ("local_ring", None) => "local_ring".to_string(),
+            ("local_ring", Some(ep)) => {
+                return Err(format!(
+                    "deploy telemetry sink 'local_ring' does not accept an endpoint ('{ep}')"
+                ));
+            }
+            ("otlp", Some(ep)) => format!("otlp_file:{ep}"),
+            ("otlp", None) => {
+                return Err(
+                    "deploy telemetry sink 'otlp' requires a file path endpoint, e.g. otlp(\"out.json\")"
+                        .to_string(),
+                );
+            }
+            ("prometheus", Some(ep)) => format!("prometheus_file:{ep}"),
+            ("prometheus", None) => {
+                return Err(
+                    "deploy telemetry sink 'prometheus' requires a file path endpoint, e.g. prometheus(\"out.prom\")"
+                        .to_string(),
+                );
+            }
+            ("wrela_collector", Some(ep)) => format!("wrela_collector:{ep}"),
+            ("wrela_collector", None) => {
+                return Err(
+                    "deploy telemetry sink 'wrela_collector' requires a loopback address endpoint, e.g. wrela_collector(\"127.0.0.1:9000\")"
+                        .to_string(),
+                );
+            }
+            (other, Some(ep)) => format!("{other}:{ep}"),
+            (other, None) => other.to_string(),
+        };
+        policy.sink = TelemetrySink::parse(&sink_str)
+            .map_err(|e| format!("invalid deploy telemetry sink '{}': {e}", dt.sink))?;
+    }
+    Ok(policy)
+}
+
+fn cmd_serve(args: &[String]) -> Result<(), String> {
+    let partitioned = partition_serve_args(args)?;
+    let ext = ServeCliExtFlags::parse(&partitioned.ext_args)?;
+
+    let f = ParsedFlags::parse(
+        &partitioned.core_args,
+        &[
+            "--spec",
+            "--receipt",
+            "--caps",
+            "--state-file",
+            "--init-state",
+            "--out-log",
+            "--telemetry-dir",
+            "--events",
+            "--tcp",
+            "--max-events",
+            "--cas",
+            "--root",
+        ],
+        &["--allow-budget-mismatch", "--json"],
+    )?;
+    f.ensure_no_positionals("serve")?;
+
+    let events_opt = f.flag_str("--events");
+    let tcp_opt = f.flag_str("--tcp");
+    match (events_opt, tcp_opt) {
+        (Some(_), Some(_)) => {
+            return Err(
+                "specify exactly one of --events <ndjson> or --tcp <loopback:port>, not both"
+                    .to_string(),
+            );
+        }
+        (None, None) => {
+            return Err(
+                "must specify either --events <ndjson> or --tcp <loopback:port>".to_string(),
+            );
+        }
+        _ => {}
+    }
+
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let (spec_bytes, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
+    let primary_source = String::from_utf8_lossy(&spec_bytes).into_owned();
+
+    let manifest = CapabilityManifest::from_file(Path::new(f.req_str("--caps")?))?;
+    let init_state = match f.flag_str("--init-state") {
+        Some(raw) => Some(parse_u64_csv(raw)?),
+        None => None,
+    };
+    let max_events = match f.flag_str("--max-events") {
+        Some(raw) => {
+            let n = parse_u64_token(raw)?;
+            if n == 0 {
+                return Err("--max-events must be >= 1".to_string());
+            }
+            Some(n)
+        }
+        None => None,
+    };
+    let telemetry_dir = f
+        .flag_str("--telemetry-dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_telemetry_dir(&root));
+    let allow_budget_mismatch = f.flag_bool("--allow-budget-mismatch");
+
+    // Apply `deploy telemetry { ... }` defaults from the spec unless overridden by CLI flags.
+    let telemetry_policy = match checked.deploy_telemetry() {
+        Some(dt) => map_deploy_telemetry_policy(
+            dt,
+            &ext.telemetry_policy,
+            partitioned.has_cli_retention,
+            partitioned.has_cli_max_bytes,
+            partitioned.has_cli_replays,
+            partitioned.has_cli_sink,
+        )?,
+        None => ext.telemetry_policy.clone(),
+    };
+
+    // Guard ALL writable runtime paths against BOTH `cas.root()` AND default `<root>/.cas`!
+    let _ = reject_path_overlapping_any_cas(
+        &telemetry_dir,
+        "--telemetry-dir",
+        cas.root(),
+        &root,
+        true,
+    )?;
+    if let Some(sf) = f.flag_str("--state-file") {
+        let _ = reject_path_overlapping_any_cas(
+            Path::new(sf),
+            "--state-file",
+            cas.root(),
+            &root,
+            false,
+        )?;
+    }
+    if let Some(ol) = f.flag_str("--out-log") {
+        let _ = reject_path_overlapping_any_cas(
+            Path::new(ol),
+            "--out-log",
+            cas.root(),
+            &root,
+            false,
+        )?;
+    }
+    telemetry_policy.validate_with_telemetry_dir(Some(cas.root()), Some(&telemetry_dir))?;
+    telemetry_policy.validate_with_telemetry_dir(Some(&root.join(".cas")), Some(&telemetry_dir))?;
+
+    let mut primary_scrubber =
+        SecretScrubber::from_indices(checked.secret_word_indices().iter().copied());
+    primary_scrubber.add_word_indices(ext.secret_fields.iter().copied());
+
+    let mut shadow_targets = Vec::with_capacity(ext.shadows.len());
+    for shadow_arg in &ext.shadows {
+        let (s_bytes, s_checked) = load_and_check_spec(&shadow_arg.spec_path, &root)?;
+        let mut s_scrubber =
+            SecretScrubber::from_indices(s_checked.secret_word_indices().iter().copied());
+        s_scrubber.add_word_indices(ext.secret_fields.iter().copied());
+        let s_word_count = s_checked.lowered.state_word_count();
+        let s_init = init_state
+            .as_ref()
+            .filter(|st| {
+                st.len() == s_word_count && validate_state_domain(&s_checked.lowered, st).is_ok()
+            })
+            .cloned();
+        let mut target = ShadowTarget::new(s_checked)
+            .with_source(String::from_utf8_lossy(&s_bytes).into_owned())
+            .with_secret_scrubber(s_scrubber)
+            .with_allow_budget_mismatch(allow_budget_mismatch);
+        if let Some(rid) = shadow_arg.receipt_id {
+            target = target.with_receipt_id(rid);
+        }
+        if let Some(st) = s_init {
+            target = target.with_init_state(st);
+        }
+        shadow_targets.push(target);
+    }
+
+    let mut options = ServeOptions::from_config(ServeConfig {
+        state_file: f.flag_str("--state-file").map(PathBuf::from),
+        init_state,
+        out_log: f.flag_str("--out-log").map(PathBuf::from),
+        telemetry_dir: Some(telemetry_dir),
+        allow_budget_mismatch,
+    })
+    .with_primary_source(primary_source)
+    .with_telemetry_policy(telemetry_policy)
+    .with_secret_scrubber(primary_scrubber)
+    .with_shadows(shadow_targets)
+    .with_repo_root(root.clone());
+
+    if let Some(raw_rcpt) = f.flag_str("--receipt") {
+        let rid = Digest::from_hex(raw_rcpt)
+            .map_err(|e| format!("invalid --receipt digest '{raw_rcpt}': {e}"))?;
+        options = options.with_primary_receipt_id(rid);
+    }
+    if let Some(ref topo_path) = ext.topology_path {
+        let topo = TopologyBinding::from_file(topo_path)?;
+        options = options.with_topology(topo);
+    }
+
+    let mut runtime =
+        ServeRuntime::load_with_options(checked, manifest.clone(), &cas, kernel_id, options)?;
+
+    if let Some(events_path) = events_opt {
+        let responses = runtime.run_events_file(Path::new(events_path), max_events)?;
+        let _ = runtime.flush_telemetry()?;
+        let summary = runtime.summary();
+        if f.flag_bool("--json") {
+            let mut summary_json = summary.to_json(Some(&responses));
+            if !runtime.shadow_runtime().is_empty()
+                && let JsonValue::Object(ref mut entries) = summary_json
+            {
+                entries.push((
+                    "shadow_mode".to_string(),
+                    JsonValue::from(wrela_serve::SHADOW_CAPTURE_ONLY_MODE),
+                ));
+                entries.push((
+                    "shadow_count".to_string(),
+                    JsonValue::from(runtime.shadow_runtime().instances().len()),
+                ));
+                entries.push((
+                    "shadow_diffs_count".to_string(),
+                    JsonValue::from(runtime.all_shadow_diffs().len()),
+                ));
+            }
+            println!("{}", summary_json.to_pretty_string());
+        } else {
+            println!(
+                "serve '{}' complete: total={} accepted={} rejected={} capability_denials={} effects_dispatched={} durable_seq={}{}",
+                summary.spec_name,
+                summary.total_events,
+                summary.accepted_events,
+                summary.rejected_events,
+                summary.capability_denials,
+                summary.effects_dispatched,
+                summary.durable_seq,
+                if runtime.shadow_runtime().is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " shadows={} (CAPTURE_ONLY, diffs={})",
+                        runtime.shadow_runtime().instances().len(),
+                        runtime.all_shadow_diffs().len()
+                    )
+                }
+            );
+        }
+        return Ok(());
+    }
+
+    if let Some(tcp_addr_raw) = tcp_opt {
+        let bind_addr = manifest.validate_tcp_bind(tcp_addr_raw)?;
+        runtime.run_tcp_server(bind_addr, max_events, |local_addr| {
+            println!("LISTENING {local_addr}");
+            std::io::stdout()
+                .flush()
+                .map_err(|e| format!("failed to flush stdout: {e}"))
+        })?;
+        let _ = runtime.flush_telemetry()?;
+    }
+
+    Ok(())
+}
+
+const OBS_KNOWN_VALUE_FLAGS: &[&str] = &[
+    "--telemetry-dir",
+    "--max-size-bytes",
+    "--retention-secs",
+    "--shadow",
+    "--primary-run",
+    "--shadow-run",
+    "--primary-spec",
+    "--shadow-spec",
+    "--events",
+    "--init-state",
+    "--spec",
+    "--receipt",
+    "--secret-override",
+    "--out",
+    "--scratch-dir",
+    "--held-out-seeds",
+    "--cas",
+    "--root",
+];
+
+/// Extracts the last value supplied for `flag` in `args`, skipping paired values of other
+/// `known_value_flags` so flag values cannot be misinterpreted as flag names.
+pub fn extract_flag_value<'a>(
+    args: &'a [String],
+    flag: &str,
+    known_value_flags: &[&str],
+) -> Option<&'a str> {
+    let prefix = format!("{flag}=");
+    let mut found: Option<&'a str> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if let Some(val) = arg.strip_prefix(&prefix) {
+            found = Some(val);
+            i += 1;
+            continue;
+        }
+        if arg == flag {
+            if let Some(val) = args.get(i + 1) {
+                found = Some(val.as_str());
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if known_value_flags.contains(&arg) {
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    found
+}
+
+fn guard_obs_paths_against_any_cas(
+    args: &[String],
+    cas_root: &Path,
+    repo_root: &Path,
+) -> Result<(), String> {
+    for flag in ["--telemetry-dir", "--out", "--scratch-dir"] {
+        if let Some(raw) = extract_flag_value(args, flag, OBS_KNOWN_VALUE_FLAGS) {
+            let _ = reject_path_overlapping_any_cas(
+                Path::new(raw),
+                flag,
+                cas_root,
+                repo_root,
+                true,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn cmd_diff_shadow(args: &[String]) -> Result<(), String> {
+    let root_flag = extract_flag_value(args, "--root", OBS_KNOWN_VALUE_FLAGS);
+    let cas_flag = extract_flag_value(args, "--cas", OBS_KNOWN_VALUE_FLAGS);
+    let root = resolve_repo_root(root_flag);
+    let cas = resolve_cas_store(cas_flag, root_flag);
+    guard_obs_paths_against_any_cas(args, cas.root(), &root)?;
+    obs_cmd_diff_shadow(args, &root, &cas)
+}
+
+fn cmd_obs(args: &[String]) -> Result<(), String> {
+    let sub_args = args.get(1..).unwrap_or(&[]);
+    let root_flag = extract_flag_value(sub_args, "--root", OBS_KNOWN_VALUE_FLAGS);
+    let cas_flag = extract_flag_value(sub_args, "--cas", OBS_KNOWN_VALUE_FLAGS);
+    let root = resolve_repo_root(root_flag);
+    let cas = resolve_cas_store(cas_flag, root_flag);
+    guard_obs_paths_against_any_cas(sub_args, cas.root(), &root)?;
+    run_obs_subcommand(args, &root, &cas)
+}
+
+pub struct DiffRunnerOutput {
+    pub x10: u64,
+    pub x11: u64,
+    pub x12: u64,
+    pub out: Vec<u64>,
+    pub cost_alu: u64,
+    pub cost_mem: u64,
+    pub cost_branch: u64,
+    pub cost_mul_div: u64,
+    pub cost_total: u64,
+}
+
+pub fn run_rv64_diff_runner_sandboxed(
+    runner_bin: &Path,
+    words: &[u32],
+    inputs: &[u64],
+    mode: ElfMode,
+) -> Result<DiffRunnerOutput, String> {
+    let bwrap_bin = find_on_path("bwrap").ok_or_else(|| {
+        "`bwrap` not found on PATH; refusing to execute rv64_diff_runner unsandboxed".to_string()
+    })?;
+    let abs_runner = canonicalize_or_abs(runner_bin)?;
+
+    let out_count = match mode {
+        ElfMode::Pure {
+            out_words,
+            out_is_array,
+            ..
+        } => {
+            if out_is_array {
+                out_words
+            } else {
+                0
+            }
+        }
+        ElfMode::Machine { out_words, .. } => out_words,
+    };
+
+    let mut cfg = String::new();
+    cfg.push_str("words");
+    for &w in words {
+        cfg.push_str(&format!(" 0x{w:08x}"));
+    }
+    cfg.push('\n');
+    cfg.push_str(&format!("reg 1 0x{HALT_ADDR:016x}\n"));
+    cfg.push_str(&format!("reg 2 0x{INIT_SP:016x}\n"));
+    cfg.push_str(&format!("reg 10 0x{IN_BASE:016x}\n"));
+    match mode {
+        ElfMode::Pure { meta_args, .. } => {
+            for (idx, &v) in meta_args.iter().enumerate() {
+                cfg.push_str(&format!("reg {} 0x{v:016x}\n", 11 + idx));
+            }
+            cfg.push_str(&format!("reg 16 0x{OUT_BASE:016x}\n"));
+        }
+        ElfMode::Machine { cmd, args, .. } => {
+            cfg.push_str(&format!("reg 11 0x{:016x}\n", inputs.len() as u64));
+            cfg.push_str(&format!("reg 12 0x{cmd:016x}\n"));
+            cfg.push_str(&format!("reg 13 0x{:016x}\n", args[0]));
+            cfg.push_str(&format!("reg 14 0x{:016x}\n", args[1]));
+            cfg.push_str(&format!("reg 15 0x{:016x}\n", args[2]));
+            cfg.push_str(&format!("reg 16 0x{OUT_BASE:016x}\n"));
+            cfg.push_str(&format!("reg 17 0x{EFFECT_BASE:016x}\n"));
+        }
+    }
+    if !inputs.is_empty() {
+        cfg.push_str("in_words");
+        for &v in inputs {
+            cfg.push_str(&format!(" 0x{v:016x}"));
+        }
+        cfg.push('\n');
+    }
+    cfg.push_str(&format!("out_count {out_count}\n"));
+    cfg.push_str("max_steps 1000000\n");
+
+    let mut bwrap_args: Vec<OsString> = vec![
+        "--ro-bind".into(),
+        "/".into(),
+        "/".into(),
+    ];
+    for mask_dir in ["/home", "/root", "/run", "/run/user", "/var", "/tmp"] {
+        if Path::new(mask_dir).exists() {
+            bwrap_args.push("--size".into());
+            bwrap_args.push(BWRAP_TMPFS_SIZE_BYTES.into());
+            bwrap_args.push("--tmpfs".into());
+            bwrap_args.push(mask_dir.into());
+        }
+    }
+    bwrap_args.extend([
+        OsString::from("--dev"),
+        "/dev".into(),
+        "--proc".into(),
+        "/proc".into(),
+        "--clearenv".into(),
+        "--ro-bind".into(),
+        abs_runner.as_os_str().to_os_string(),
+        abs_runner.as_os_str().to_os_string(),
+        "--setenv".into(),
+        "PATH".into(),
+        "/usr/bin:/bin".into(),
+        "--unshare-all".into(),
+        "--hostname".into(),
+        "wrela-sandbox".into(),
+        "--new-session".into(),
+        "--die-with-parent".into(),
+        "--".into(),
+        abs_runner.as_os_str().to_os_string(),
+    ]);
+
+    let mut child = Command::new(&bwrap_bin)
+        .env_clear()
+        .args(&bwrap_args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to spawn sandboxed rv64_diff_runner: {e}"))?;
+    if let Some(mut stdin_pipe) = child.stdin.take()
+        && let Err(e) = stdin_pipe.write_all(cfg.as_bytes())
+        && e.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        drop(stdin_pipe);
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("failed to write config to rv64_diff_runner: {e}"));
+    }
+    let output = wait_with_timeout(child, Path::new("/"), DIFF_RUNNER_TIMEOUT)
+        .map_err(|e| format!("rv64_diff_runner failed: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "rv64_diff_runner exited with {:?}: {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed = parse_json(stdout.trim())
+        .map_err(|e| format!("malformed rv64_diff_runner JSON output: {e}"))?;
+    let status = parsed.req_str("status")?;
+    if status != "halted" {
+        let pc = parsed.get("pc").and_then(JsonValue::as_str).unwrap_or("?");
+        let steps = parsed.get("steps").and_then(JsonValue::as_u64).unwrap_or(0);
+        return Err(format!(
+            "rv64_diff_runner rejected binary: Lean WrelaCore.Isa.Rv64 terminated with status='{status}' at pc={pc} after {steps} steps (expected 'halted')"
+        ));
+    }
+    let regs = parsed.req_array("regs")?;
+    if regs.len() < 32 {
+        return Err("rv64_diff_runner output missing 32 registers".to_string());
+    }
+    let x10 = parse_u64_token(
+        regs[10]
+            .as_str()
+            .ok_or_else(|| "rv64_diff_runner reg[10] not string".to_string())?,
+    )?;
+    let x11 = parse_u64_token(
+        regs[11]
+            .as_str()
+            .ok_or_else(|| "rv64_diff_runner reg[11] not string".to_string())?,
+    )?;
+    let x12 = parse_u64_token(
+        regs[12]
+            .as_str()
+            .ok_or_else(|| "rv64_diff_runner reg[12] not string".to_string())?,
+    )?;
+    let mut out = Vec::with_capacity(out_count);
+    for item in parsed.req_array("out")? {
+        let s = item
+            .as_str()
+            .ok_or_else(|| "rv64_diff_runner out entry not string".to_string())?;
+        out.push(parse_u64_token(s)?);
+    }
+    let cost_obj = parsed.req_object("cost")?;
+    Ok(DiffRunnerOutput {
+        x10,
+        x11,
+        x12,
+        out,
+        cost_alu: cost_obj.req_u64("alu")?,
+        cost_mem: cost_obj.req_u64("mem")?,
+        cost_branch: cost_obj.req_u64("branch")?,
+        cost_mul_div: cost_obj.req_u64("mulDiv")?,
+        cost_total: cost_obj.req_u64("total")?,
+    })
+}
+
+fn cmd_eval_bin(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(
+        args,
+        &[
+            "--bin",
+            "--mode",
+            "--input",
+            "--input2",
+            "--inputs",
+            "--state",
+            "--arg",
+            "--args",
+            "--a0",
+            "--a1",
+            "--a2",
+            "--cmd",
+            "--out-words",
+            "--max-effects",
+            "--root",
+        ],
+        &["--out-is-array", "--require-isa-oracle", "--allow-zkr", "--json"],
+    )?;
+    f.ensure_no_positionals("eval-bin")?;
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let diff_runner = root
+        .join(".lake")
+        .join("build")
+        .join("bin")
+        .join("rv64_diff_runner");
+    let has_diff_runner = diff_runner.is_file();
+    if !has_diff_runner {
+        if f.flag_bool("--require-isa-oracle") {
+            return Err(format!(
+                "--require-isa-oracle failed: Lean rv64_diff_runner binary not found at {} (build it with `lake build rv64_diff_runner`)",
+                diff_runner.display()
+            ));
+        }
+        if !f.flag_bool("--json") {
+            eprintln!(
+                "WARNING: rv64_diff_runner not found at {}; running QEMU-only evaluation without Lean WrelaCore.Isa.Rv64 cross-check (pass --require-isa-oracle to fail closed)",
+                diff_runner.display()
+            );
+        }
+    }
+    let isa_oracle_warning: Option<String> = if !has_diff_runner {
+        Some(format!(
+            "rv64_diff_runner not found at {}; QEMU-only evaluation without Lean WrelaCore.Isa.Rv64 cross-check",
+            diff_runner.display()
+        ))
+    } else {
+        None
+    };
+
+    let allow_zkr = f.flag_bool("--allow-zkr");
+    let (_, words) = read_program_file_with_zkr(Path::new(f.req_str("--bin")?), allow_zkr)
+        .map_err(|e| e.to_string())?;
+    let mode = f.req_str("--mode")?;
+
+    match mode {
+        "pure" => {
+            let arrays = parse_pure_arrays_from_flags(&f)?;
+            let scalars = parse_pure_scalars_from_flags(&f)?;
+            let mut flat_inputs = Vec::new();
+            let mut meta_vec = Vec::with_capacity(MAX_PURE_ABI_ARGS);
+            for arr in &arrays {
+                meta_vec.push(arr.len() as u64);
+                flat_inputs.extend_from_slice(arr);
+            }
+            for &s in &scalars {
+                meta_vec.push(s);
+            }
+            if meta_vec.len() > MAX_PURE_ABI_ARGS {
+                return Err(format!(
+                    "pure metadata args ({}) exceeds ABI limit ({MAX_PURE_ABI_ARGS})",
+                    meta_vec.len()
+                ));
+            }
+            let mut meta_args = [0u64; 5];
+            for (idx, &v) in meta_vec.iter().enumerate() {
+                meta_args[idx] = v;
+            }
+            let out_is_array = f.flag_bool("--out-is-array");
+            let out_words = match f.flag_str("--out-words") {
+                Some(s) => {
+                    let v = parse_u64_token(s)?;
+                    if v > MAX_OUTPUT_WORDS as u64 {
+                        return Err(format!(
+                            "--out-words ({v}) exceeds ABI limit MAX_OUTPUT_WORDS ({MAX_OUTPUT_WORDS})"
+                        ));
+                    }
+                    usize::try_from(v)
+                        .map_err(|_| format!("--out-words ({v}) exceeds platform usize"))?
+                }
+                None => 1,
+            };
+            let elf_mode = ElfMode::Pure {
+                meta_args,
+                out_words,
+                out_is_array,
+            };
+
+            let isa_out = if has_diff_runner {
+                Some(run_rv64_diff_runner_sandboxed(
+                    &diff_runner,
+                    &words,
+                    &flat_inputs,
+                    elf_mode,
+                )?)
+            } else {
+                None
+            };
+            let VerifiedRunOutput::Pure(out) =
+                run_verified_binary_with_zkr(&words, &flat_inputs, elf_mode, allow_zkr)
+                    .map_err(|e| e.to_string())?
+            else {
+                unreachable!()
+            };
+            if let Some(ref isa) = isa_out {
+                if out_is_array {
+                    if isa.out != out.out_words {
+                        return Err(format!(
+                            "Lean WrelaCore.Isa.Rv64 (out={:?}) and qemu-riscv64 (out={:?}) disagreed",
+                            isa.out, out.out_words
+                        ));
+                    }
+                } else if isa.x10 != out.scalar {
+                    return Err(format!(
+                        "Lean WrelaCore.Isa.Rv64 (x10={}) and qemu-riscv64 (x10={}) disagreed",
+                        isa.x10, out.scalar
+                    ));
+                }
+            }
+            if f.flag_bool("--json") {
+                let result_val = if out_is_array {
+                    JsonValue::Array(out.out_words.into_iter().map(JsonValue::Uint).collect())
+                } else {
+                    JsonValue::Uint(out.scalar)
+                };
+                let mut fields = vec![
+                    ("mode", JsonValue::from("pure")),
+                    ("verified", JsonValue::Bool(false)),
+                    ("out_is_array", JsonValue::Bool(out_is_array)),
+                    ("result", result_val),
+                    ("isa_checked", JsonValue::Bool(isa_out.is_some())),
+                ];
+                if let Some(ref warn) = isa_oracle_warning {
+                    fields.push(("isa_oracle_warning", JsonValue::Str(warn.clone())));
+                }
+                if let Some(ref isa) = isa_out {
+                    fields.push((
+                        "cost",
+                        JsonValue::object(vec![
+                            ("alu", JsonValue::Uint(isa.cost_alu)),
+                            ("mem", JsonValue::Uint(isa.cost_mem)),
+                            ("branch", JsonValue::Uint(isa.cost_branch)),
+                            ("mul_div", JsonValue::Uint(isa.cost_mul_div)),
+                            ("total", JsonValue::Uint(isa.cost_total)),
+                        ]),
+                    ));
+                }
+                let val = JsonValue::object(fields);
+                println!("{}", val.to_pretty_string());
+            } else if out_is_array {
+                let s = out
+                    .out_words
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                println!("[{s}]");
+            } else {
+                println!("{}", out.scalar);
+            }
+            Ok(())
+        }
+        "machine" => {
+            if f.flag_str("--input2").is_some() || f.flag_str("--inputs").is_some() {
+                return Err(
+                    "--input2 and --inputs are only valid for pure mode; machine mode accepts --state <csv> or --input <csv>"
+                        .to_string(),
+                );
+            }
+            let raw_in = f
+                .flag_str("--state")
+                .or_else(|| f.flag_str("--input"))
+                .ok_or_else(|| "missing required --input <csv> (or --state <csv>)".to_string())?;
+            let inputs = parse_u64_csv(raw_in)?;
+            let cmd = match f.flag_str("--cmd") {
+                Some(s) => parse_u64_token(s)?,
+                None => 0,
+            };
+            let cmd_args = parse_three_args(&f)?;
+            let out_words = match f.flag_str("--out-words") {
+                Some(s) => {
+                    let v = parse_u64_token(s)?;
+                    if v > MAX_OUTPUT_WORDS as u64 {
+                        return Err(format!(
+                            "--out-words ({v}) exceeds ABI limit MAX_OUTPUT_WORDS ({MAX_OUTPUT_WORDS})"
+                        ));
+                    }
+                    usize::try_from(v)
+                        .map_err(|_| format!("--out-words ({v}) exceeds platform usize"))?
+                }
+                None => inputs.len(),
+            };
+            let max_effects = match f.flag_str("--max-effects") {
+                Some(s) => {
+                    let v = parse_u64_token(s)?;
+                    if v > MAX_EFFECTS as u64 {
+                        return Err(format!(
+                            "--max-effects ({v}) exceeds ABI limit MAX_EFFECTS ({MAX_EFFECTS})"
+                        ));
+                    }
+                    usize::try_from(v)
+                        .map_err(|_| format!("--max-effects ({v}) exceeds platform usize"))?
+                }
+                None => MAX_EFFECTS,
+            };
+            let elf_mode = ElfMode::Machine {
+                cmd,
+                args: cmd_args,
+                out_words,
+                max_effects,
+            };
+
+            let isa_out = if has_diff_runner {
+                Some(run_rv64_diff_runner_sandboxed(
+                    &diff_runner,
+                    &words,
+                    &inputs,
+                    elf_mode,
+                )?)
+            } else {
+                None
+            };
+            let out = run_machine_qemu_with_zkr(
+                &words,
+                &inputs,
+                cmd,
+                cmd_args,
+                out_words,
+                max_effects,
+                allow_zkr,
+            )
+            .map_err(|e| e.to_string())?;
+            if let Some(ref isa) = isa_out
+                && (isa.x10 != out.status
+                    || isa.x11 != out.reply
+                    || isa.x12 != out.effects.len() as u64
+                    || isa.out != out.post_state)
+            {
+                return Err(format!(
+                    "Lean WrelaCore.Isa.Rv64 (status={}, reply={}, effs={}, post={:?}) and qemu-riscv64 (status={}, reply={}, effs={}, post={:?}) disagreed",
+                    isa.x10,
+                    isa.x11,
+                    isa.x12,
+                    isa.out,
+                    out.status,
+                    out.reply,
+                    out.effects.len(),
+                    out.post_state
+                ));
+            }
+            if f.flag_bool("--json") {
+                let effs_json: Vec<JsonValue> = out
+                    .effects
+                    .iter()
+                    .map(|e| {
+                        JsonValue::object(vec![
+                            ("tag", JsonValue::Uint(e.tag)),
+                            (
+                                "args",
+                                JsonValue::Array(vec![
+                                    JsonValue::Uint(e.arg0),
+                                    JsonValue::Uint(e.arg1),
+                                    JsonValue::Uint(e.arg2),
+                                ]),
+                            ),
+                        ])
+                    })
+                    .collect();
+                let mut fields = vec![
+                    ("mode", JsonValue::from("machine")),
+                    ("verified", JsonValue::Bool(false)),
+                    ("status", JsonValue::Uint(out.status)),
+                    ("reply", JsonValue::Uint(out.reply)),
+                    (
+                        "post_state",
+                        JsonValue::Array(
+                            out.post_state.into_iter().map(JsonValue::Uint).collect(),
+                        ),
+                    ),
+                    ("effects", JsonValue::Array(effs_json)),
+                    ("isa_checked", JsonValue::Bool(isa_out.is_some())),
+                ];
+                if let Some(ref warn) = isa_oracle_warning {
+                    fields.push(("isa_oracle_warning", JsonValue::Str(warn.clone())));
+                }
+                if let Some(ref isa) = isa_out {
+                    fields.push((
+                        "cost",
+                        JsonValue::object(vec![
+                            ("alu", JsonValue::Uint(isa.cost_alu)),
+                            ("mem", JsonValue::Uint(isa.cost_mem)),
+                            ("branch", JsonValue::Uint(isa.cost_branch)),
+                            ("mul_div", JsonValue::Uint(isa.cost_mul_div)),
+                            ("total", JsonValue::Uint(isa.cost_total)),
+                        ]),
+                    ));
+                }
+                let val = JsonValue::object(fields);
+                println!("{}", val.to_pretty_string());
+            } else {
+                let state_str = out
+                    .post_state
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                println!(
+                    "status={} reply={} post_state=[{}] effects={}",
+                    out.status,
+                    out.reply,
+                    state_str,
+                    out.effects.len()
+                );
+            }
+            Ok(())
+        }
+        other => Err(format!(
+            "invalid --mode '{other}' (expected 'pure' or 'machine')"
+        )),
+    }
+}
+
+fn cmd_try_proof(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(
+        args,
+        &[
+            "--spec",
+            "--bin",
+            "--cost",
+            "--solution-lean",
+            "--stdlib",
+            "--cas",
+            "--root",
+        ],
+        &["--json"],
+    )?;
+    f.ensure_no_positionals("try-proof")?;
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
+    reject_unlowered_v3_behavior(&checked, "try-proof")?;
+    reject_unverified_v3_deploy_clauses_on_v2(&checked, "try-proof")?;
+    let allow_zkr = spec_allows_zkr(&checked);
+    let (_, words) = read_program_file_with_zkr(Path::new(f.req_str("--bin")?), allow_zkr)
+        .map_err(|e| e.to_string())?;
+    enforce_target_isa_on_v2(&checked, &words, CompositionStyle::Standalone, "try-proof")?;
+    let cost =
+        CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
+    let challenge = if checked.lowered_v3.is_some() {
+        checked
+            .emit_v3_challenge_lean(&words, &cost)
+            .map_err(|e| format!("failed to emit v3 Challenge.lean: {e}"))?
+    } else {
+        checked
+            .emit_challenge_lean(&words, &cost)
+            .map_err(|e| format!("failed to emit Challenge.lean: {e}"))?
+    };
+    let solution = fs::read_to_string(f.req_str("--solution-lean")?)
+        .map_err(|e| format!("failed to read --solution-lean: {e}"))?;
+    // Match `wrela admit`: when `--stdlib` is omitted, automatically load the active verified
+    // stdlib DAG from `.cas/heads/stdlib` (if bound to the current `kernel_id`).
+    let mut _cas_stdlib_guard: Option<TempDirGuard> = None;
+    let stdlib_mounts: Vec<StdlibMount> = match f.flag_str("--stdlib") {
+        Some(p) => collect_stdlib_sources(Path::new(p))
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|(name, bytes)| StdlibMount::from_source(name, bytes))
+            .collect(),
+        None => {
+            if let Ok(kid) = core_kernel_identity_digest(&root) {
+                match cas.verify_verified_stdlib(kid, Some(&root)) {
+                    Ok(Some(rec)) => {
+                        let (mounts, dir) = materialize_verified_stdlib_mounts(&rec)?;
+                        _cas_stdlib_guard = Some(dir);
+                        mounts
+                    }
+                    Ok(None)
+                    | Err(
+                        CasError::CoreKernelIdMismatch { .. }
+                        | CasError::TargetConeIdMismatch { .. },
+                    ) => Vec::new(),
+                    Err(e) => return Err(e.to_string()),
+                }
+            } else {
+                Vec::new()
+            }
+        }
+    };
+
+    let rep = try_proof_via_admit(&root, &challenge, &solution, &stdlib_mounts)?;
+
+    if f.flag_bool("--json") {
+        let out = JsonValue::object(vec![
+            ("ok", JsonValue::Bool(rep.ok)),
+            ("stdout", JsonValue::Str(rep.stdout.clone())),
+            ("stderr", JsonValue::Str(rep.stderr.clone())),
+        ]);
+        println!("{}", out.to_pretty_string());
+    } else if rep.ok {
+        println!(
+            "try-proof OK (single-kernel feedback only; run `wrela admit` for 6-kernel admission)"
+        );
+    } else {
+        eprintln!("try-proof FAILED:\n{}{}", rep.stderr, rep.stdout);
+    }
+
+    if rep.ok {
+        Ok(())
+    } else {
+        Err("try-proof failed".to_string())
+    }
+}
+
+fn cmd_ls(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(args, &["--cas", "--spec", "--root"], &["--json"])?;
+    f.ensure_no_positionals("ls")?;
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+
+    let filter_bid: Option<wrela_admit::sha256::BehaviorId> = match f.flag_str("--spec") {
+        Some(sp) => Some(to_admit_behavior_id(
+            load_and_check_spec(Path::new(sp), &root)?.1.behavior_id,
+        )),
+        None => None,
+    };
+
+    let heads = cas.list_verified_heads().map_err(|e| e.to_string())?;
+
+    let mut head_items = Vec::new();
+    for (slot, head) in &heads {
+        if let Some(bid) = filter_bid {
+            let matches = match slot {
+                HeadSlot::App(b)
+                | HeadSlot::Archive(b)
+                | HeadSlot::Refutation(b)
+                | HeadSlot::Lift(b) => *b == bid,
+                _ => false,
+            };
+            if !matches {
+                continue;
+            }
+        }
+        let chain = cas
+            .verify_install_chain(slot, head.record_digest)
+            .map_err(|e| e.to_string())?;
+        let top = &chain[0].1;
+        head_items.push(JsonValue::object(vec![
+            ("slot", JsonValue::Str(slot.canonical_slot_key())),
+            ("record_digest", JsonValue::Str(head.record_digest.to_hex())),
+            ("target_digest", JsonValue::Str(top.target_digest.to_hex())),
+            (
+                "core_kernel_id",
+                JsonValue::Str(top.core_kernel_id.to_hex()),
+            ),
+            ("kernel_id", JsonValue::Str(top.core_kernel_id.to_hex())),
+            (
+                "target_cone_id",
+                JsonValue::Str(top.target_cone_id.to_hex()),
+            ),
+            ("lineage_len", JsonValue::from(chain.len())),
+            ("reason", JsonValue::Str(top.reason.clone())),
+        ]));
+    }
+
+    let archive_json = match filter_bid {
+        Some(bid) => cas
+            .read_archive(bid)
+            .map_err(|e| e.to_string())?
+            .map(|(_, a)| a.to_json()),
+        None => None,
+    };
+
+    if f.flag_bool("--json") {
+        let out = JsonValue::object(vec![
+            ("verified_heads", JsonValue::Array(head_items)),
+            ("archive", archive_json.unwrap_or(JsonValue::Null)),
+        ]);
+        println!("{}", out.to_pretty_string());
+    } else {
+        println!("Verified heads ({}):", head_items.len());
+        for item in &head_items {
+            println!(
+                "  {} -> target={} (lineage={}, kernel={})",
+                item.req_str("slot").unwrap_or(""),
+                &item.req_str("target_digest").unwrap_or("")
+                    [..12.min(item.req_str("target_digest").unwrap_or("").len())],
+                item.req_u64("lineage_len").unwrap_or(0),
+                &item.req_str("kernel_id").unwrap_or("")
+                    [..12.min(item.req_str("kernel_id").unwrap_or("").len())],
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cmd_inspect(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(args, &["--cas", "--root"], &["--json"])?;
+    f.ensure_max_positionals(1, "inspect")?;
+    let target = f.positionals.first().ok_or_else(|| {
+        "usage: wrela inspect <digest_or_slot> [--cas <dir>] [--root <dir>] [--json]".to_string()
+    })?;
+    let explicit_root = f.flag_str("--root");
+    let cas = resolve_cas_store(f.flag_str("--cas"), explicit_root);
+    let current_kid = match explicit_root {
+        Some(r) => Some(core_kernel_identity_digest(Path::new(r)).map_err(|e| e.to_string())?),
+        None => core_kernel_identity_digest(&resolve_repo_root(None)).ok(),
+    };
+
+    let out = if let Ok(slot) = HeadSlot::parse_slot_key(target) {
+        let head = cas
+            .read_head(&slot)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("verified head '{}' not found", slot.canonical_slot_key()))?;
+        let chain = cas
+            .verify_install_chain(&slot, head.record_digest)
+            .map_err(|e| e.to_string())?;
+        let head_kid = chain[0].1.core_kernel_id;
+        let head_cone = chain[0].1.target_cone_id;
+        if let (Some(_), Some(expected)) = (explicit_root, current_kid)
+            && head_kid != expected
+        {
+            return Err(format!(
+                "core_kernel_id mismatch for head '{}': expected {expected}, found {head_kid}",
+                slot.canonical_slot_key()
+            ));
+        }
+        let kid_matches = current_kid.map(|c| c == head_kid);
+        let lineage: Vec<JsonValue> = chain
+            .iter()
+            .map(|(dig, rec)| {
+                JsonValue::object(vec![
+                    ("record_digest", JsonValue::Str(dig.to_hex())),
+                    ("record", rec.to_json()),
+                ])
+            })
+            .collect();
+        let target_dig = chain[0].1.target_digest;
+        let target_json = cas
+            .get_verified_json_object(target_dig)
+            .unwrap_or_else(|_| JsonValue::Str(format!("binary object {target_dig}")));
+        JsonValue::object(vec![
+            ("kind", JsonValue::from("verified_head")),
+            ("slot", JsonValue::Str(slot.canonical_slot_key())),
+            ("core_kernel_id", JsonValue::Str(head_kid.to_hex())),
+            ("kernel_id", JsonValue::Str(head_kid.to_hex())),
+            ("target_cone_id", JsonValue::Str(head_cone.to_hex())),
+            (
+                "kernel_id_matches",
+                match kid_matches {
+                    Some(b) => JsonValue::Bool(b),
+                    None => JsonValue::Null,
+                },
+            ),
+            ("head", head.to_json()),
+            ("lineage", JsonValue::Array(lineage)),
+            ("target", target_json),
+        ])
+    } else if let Ok(dig) = wrela_admit::sha256::Digest::from_hex(target) {
+        if cas.receipt_path(dig).is_file() {
+            let receipt = cas.get_verified_receipt(dig).map_err(|e| e.to_string())?;
+            if let (Some(_), Some(expected)) = (explicit_root, current_kid)
+                && receipt.body.core_kernel_id != expected
+            {
+                return Err(format!(
+                    "core_kernel_id mismatch for receipt {dig}: expected {expected}, found {}",
+                    receipt.body.core_kernel_id
+                ));
+            }
+            let kid_matches = current_kid.map(|c| c == receipt.body.core_kernel_id);
+            JsonValue::object(vec![
+                ("kind", JsonValue::from("verified_receipt")),
+                (
+                    "kernel_id_matches",
+                    match kid_matches {
+                        Some(b) => JsonValue::Bool(b),
+                        None => JsonValue::Null,
+                    },
+                ),
+                ("receipt", receipt.to_json()),
+            ])
+        } else {
+            let disk_path = cas.object_path(dig);
+            match cas.get_verified_object(dig) {
+                Ok(bytes) => {
+                    if is_zstd_bytes(&bytes) {
+                        let raw = zstd_decompress(&bytes)
+                            .map_err(|e| format!("corrupt zstd verified object {dig}: {e}"))?;
+                        JsonValue::object(vec![
+                            ("kind", JsonValue::from("verified_zstd_object")),
+                            ("digest", JsonValue::Str(dig.to_hex())),
+                            ("compressed", JsonValue::Bool(true)),
+                            ("bytes", JsonValue::from(bytes.len())),
+                            ("uncompressed_bytes", JsonValue::from(raw.len())),
+                        ])
+                    } else if let Ok(text) = std::str::from_utf8(&bytes)
+                        && let Ok(parsed) = parse_json(text)
+                    {
+                        let obj_kind = if let Ok(rec) = InstallRecord::from_json(&parsed) {
+                            if let (Some(_), Some(expected)) = (explicit_root, current_kid)
+                                && rec.core_kernel_id != expected
+                            {
+                                return Err(format!(
+                                    "core_kernel_id mismatch for install_record {dig}: expected {expected}, found {}",
+                                    rec.core_kernel_id
+                                ));
+                            }
+                            "install_record"
+                        } else if StdlibManifest::from_json(&parsed).is_ok() {
+                            "stdlib_manifest"
+                        } else if VerifiedCompilerManifest::from_json(&parsed).is_ok() {
+                            "verified_compiler_manifest"
+                        } else if LiftReceipt::from_json(&parsed).is_ok() {
+                            "lift_receipt"
+                        } else {
+                            "verified_json_object"
+                        };
+                        JsonValue::object(vec![
+                            ("kind", JsonValue::from(obj_kind)),
+                            ("digest", JsonValue::Str(dig.to_hex())),
+                            ("bytes", JsonValue::from(bytes.len())),
+                            ("payload", parsed),
+                        ])
+                    } else {
+                        JsonValue::object(vec![
+                            ("kind", JsonValue::from("verified_binary_object")),
+                            ("digest", JsonValue::Str(dig.to_hex())),
+                            ("bytes", JsonValue::from(bytes.len())),
+                            (
+                                "rv64_words",
+                                match decode_program_bytes(&bytes) {
+                                    Ok(w) => JsonValue::from(w.len()),
+                                    Err(_) => JsonValue::Null,
+                                },
+                            ),
+                        ])
+                    }
+                }
+                Err(CasError::CorruptObject { .. })
+                    if disk_path.is_file()
+                        && fs::read(&disk_path)
+                            .map(|b| is_zstd_bytes(&b))
+                            .unwrap_or(false) =>
+                {
+                    let raw = cas
+                        .get_verified_export_object(dig)
+                        .map_err(|e| e.to_string())?;
+                    let compressed_len = fs::metadata(&disk_path).map(|m| m.len()).unwrap_or(0);
+                    JsonValue::object(vec![
+                        ("kind", JsonValue::from("verified_zstd_object")),
+                        ("digest", JsonValue::Str(dig.to_hex())),
+                        ("compressed", JsonValue::Bool(true)),
+                        ("bytes", JsonValue::Uint(compressed_len)),
+                        ("uncompressed_bytes", JsonValue::from(raw.len())),
+                    ])
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    } else {
+        return Err(format!(
+            "'{target}' is neither a valid verified head slot nor a 64-hex SHA-256 digest"
+        ));
+    };
+
+    let _ = f.flag_bool("--json");
+    println!("{}", out.to_pretty_string());
+    Ok(())
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() || meta.file_type().is_file() {
+        return meta.len();
+    }
+    if !meta.file_type().is_dir() {
+        return 0;
+    }
+    let mut total = 0u64;
+    if let Ok(rd) = fs::read_dir(path) {
+        for entry in rd.flatten() {
+            total = total.saturating_add(dir_size_bytes(&entry.path()));
+        }
+    }
+    total
+}
+
+fn prune_stale_runtime_cache(
+    root: &Path,
+    current_kid: CoreKernelId,
+    dry_run: bool,
+) -> Result<(usize, u64), String> {
+    let cache_root = root.join(".wrela-runtime").join("cache");
+    if !cache_root.is_dir() {
+        return Ok((0, 0));
+    }
+    let current_hex = current_kid.to_hex();
+    let mut pruned_dirs = 0usize;
+    let mut reclaimed_bytes = 0u64;
+    let mut entries = Vec::new();
+    for entry_res in fs::read_dir(&cache_root)
+        .map_err(|e| format!("failed to read {}: {e}", cache_root.display()))?
+    {
+        let entry =
+            entry_res.map_err(|e| format!("failed to read entry in {}: {e}", cache_root.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        entries.push((name, entry.path()));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    for (name, path) in entries {
+        if name == current_hex {
+            continue;
+        }
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|e| format!("failed to inspect cache entry {}: {e}", path.display()))?;
+        let sz = dir_size_bytes(&path);
+        if !dry_run {
+            if meta.file_type().is_dir() && !meta.file_type().is_symlink() {
+                fs::remove_dir_all(&path).map_err(|e| {
+                    format!("failed to remove stale cache dir {}: {e}", path.display())
+                })?;
+            } else {
+                fs::remove_file(&path).map_err(|e| {
+                    format!("failed to remove stale cache entry {}: {e}", path.display())
+                })?;
+            }
+        }
+        pruned_dirs += 1;
+        reclaimed_bytes = reclaimed_bytes.saturating_add(sz);
+    }
+    Ok((pruned_dirs, reclaimed_bytes))
+}
+
+fn cmd_gc(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(args, &["--cas", "--root"], &["--dry-run", "--json"])?;
+    f.ensure_no_positionals("gc")?;
+    let explicit_root = f.flag_str("--root");
+    let cas = resolve_cas_store(f.flag_str("--cas"), explicit_root);
+    let dry_run = f.flag_bool("--dry-run");
+    let current_kid = match explicit_root {
+        Some(r) => Some((
+            PathBuf::from(r),
+            core_kernel_identity_digest(Path::new(r)).map_err(|e| e.to_string())?,
+        )),
+        None => {
+            let inferred = resolve_repo_root(None);
+            core_kernel_identity_digest(&inferred)
+                .ok()
+                .map(|k| (inferred, k))
+        }
+    };
+
+    let rep = cas.gc(dry_run).map_err(|e| e.to_string())?;
+    let (pruned_cache_dirs, reclaimed_cache_bytes) = match current_kid {
+        Some((ref root_dir, kid)) => prune_stale_runtime_cache(root_dir, kid, dry_run)?,
+        None => (0, 0),
+    };
+
+    if f.flag_bool("--json") {
+        let out = JsonValue::object(vec![
+            ("live_objects", JsonValue::from(rep.live_objects)),
+            ("deleted_objects", JsonValue::from(rep.deleted_objects)),
+            ("deleted_receipts", JsonValue::from(rep.deleted_receipts)),
+            ("reclaimed_bytes", JsonValue::Uint(rep.reclaimed_bytes)),
+            ("pruned_cache_dirs", JsonValue::from(pruned_cache_dirs)),
+            (
+                "reclaimed_cache_bytes",
+                JsonValue::Uint(reclaimed_cache_bytes),
+            ),
+            ("dry_run", JsonValue::Bool(rep.dry_run)),
+        ]);
+        println!("{}", out.to_pretty_string());
+    } else {
+        println!(
+            "GC{}: live={} deleted_objects={} deleted_receipts={} reclaimed={}B pruned_cache_dirs={} reclaimed_cache={}B",
+            if rep.dry_run { " [dry-run]" } else { "" },
+            rep.live_objects,
+            rep.deleted_objects,
+            rep.deleted_receipts,
+            rep.reclaimed_bytes,
+            pruned_cache_dirs,
+            reclaimed_cache_bytes
+        );
+    }
+    Ok(())
+}
+
+fn cmd_recover(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(
+        args,
+        &["--spec", "--receipt", "--reason", "--cas", "--root"],
+        &["--stdlib", "--compiler", "--force-rollback", "--json"],
+    )?;
+    f.ensure_no_positionals("recover")?;
+    let mode_count = usize::from(f.flag_str("--spec").is_some())
+        + usize::from(f.flag_bool("--stdlib"))
+        + usize::from(f.flag_bool("--compiler"));
+    if mode_count > 1 {
+        return Err(
+            "specify exactly one of --spec <spec.wrela>, --stdlib, or --compiler".to_string(),
+        );
+    }
+    if f.flag_bool("--stdlib") {
+        return recover_stdlib_with_flags(&f);
+    }
+    if f.flag_bool("--compiler") {
+        return recover_compiler_with_flags(&f);
+    }
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
+    let receipt_id = Digest::from_hex(f.req_str("--receipt")?)
+        .map_err(|e| format!("invalid --receipt digest: {e}"))?;
+    let reason = f.flag_str("--reason").unwrap_or("explicit operator recovery");
+
+    let rec_digest = cas
+        .recover_app_head(
+            to_admit_behavior_id(checked.behavior_id),
+            to_admit_digest(receipt_id),
+            kernel_id,
+            Some(&root),
+            reason,
+            f.flag_bool("--force-rollback"),
+        )
+        .map_err(|e| e.to_string())?;
+
+    if f.flag_bool("--json") {
+        let out = JsonValue::object(vec![
+            ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
+            ("receipt_id", JsonValue::Str(receipt_id.to_hex())),
+            ("install_record_digest", JsonValue::Str(rec_digest.to_hex())),
+        ]);
+        println!("{}", out.to_pretty_string());
+    } else {
+        println!(
+            "Recovered verified app head app/{} from receipt {} (record {})",
+            checked.behavior_id, receipt_id, rec_digest
+        );
+    }
+    Ok(())
+}
+
+fn cmd_recover_stdlib(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(
+        args,
+        &["--receipt", "--reason", "--cas", "--root"],
+        &["--force-rollback", "--json"],
+    )?;
+    f.ensure_no_positionals("recover-stdlib")?;
+    recover_stdlib_with_flags(&f)
+}
+
+fn recover_compiler_with_flags(f: &ParsedFlags) -> Result<(), String> {
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let receipt_id = Digest::from_hex(f.req_str("--receipt")?)
+        .map_err(|e| format!("invalid --receipt digest: {e}"))?;
+    let reason = f
+        .flag_str("--reason")
+        .unwrap_or("explicit operator Stage-2 compiler recovery");
+
+    let rec_digest = cas
+        .recover_compiler_head(
+            to_admit_digest(receipt_id),
+            kernel_id,
+            reason,
+            f.flag_bool("--force-rollback"),
+        )
+        .map_err(|e| e.to_string())?;
+
+    if f.flag_bool("--json") {
+        let out = JsonValue::object(vec![
+            ("slot", JsonValue::from("compiler")),
+            ("receipt_id", JsonValue::Str(receipt_id.to_hex())),
+            ("install_record_digest", JsonValue::Str(rec_digest.to_hex())),
+        ]);
+        println!("{}", out.to_pretty_string());
+    } else {
+        println!(
+            "Recovered verified Stage-2 compiler head from receipt {} (record {})",
+            receipt_id, rec_digest
+        );
+    }
+    Ok(())
+}
+
+fn recover_stdlib_with_flags(f: &ParsedFlags) -> Result<(), String> {
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let receipt_id = Digest::from_hex(f.req_str("--receipt")?)
+        .map_err(|e| format!("invalid --receipt digest: {e}"))?;
+    let reason = f
+        .flag_str("--reason")
+        .unwrap_or("explicit operator stdlib recovery");
+
+    let rec_digest = cas
+        .recover_stdlib_head(
+            to_admit_digest(receipt_id),
+            kernel_id,
+            Some(&root),
+            reason,
+            f.flag_bool("--force-rollback"),
+        )
+        .map_err(|e| e.to_string())?;
+
+    if f.flag_bool("--json") {
+        let out = JsonValue::object(vec![
+            ("slot", JsonValue::from("stdlib")),
+            ("receipt_id", JsonValue::Str(receipt_id.to_hex())),
+            ("install_record_digest", JsonValue::Str(rec_digest.to_hex())),
+        ]);
+        println!("{}", out.to_pretty_string());
+    } else {
+        println!(
+            "Recovered verified stdlib head from receipt {} (record {})",
+            receipt_id, rec_digest
+        );
+    }
+    Ok(())
+}

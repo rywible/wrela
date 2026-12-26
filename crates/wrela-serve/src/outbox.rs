@@ -15,7 +15,7 @@ use std::sync::{Mutex, OnceLock};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-use wrela_gate::json::{JsonValue, parse_json};
+use wrela_admit::json::{JsonValue, parse_json};
 use wrela_spec::BehaviorId;
 
 use crate::{DispatchedEffect, reject_symlink_or_non_regular};
