@@ -1989,6 +1989,14 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
         assert!(refute.contains("theorem spec_impossible :"));
         assert!(refute.contains("Wrela.Constitution.V3Semantics.SpecImpossibleV3 ("));
         assert!(refute.contains(&spec_lean));
+
+        if let Ok(dump_dir) = std::env::var("WRELA_DUMP_V3_CHALLENGES") {
+            let dump_path = std::path::Path::new(&dump_dir);
+            let _ = fs::create_dir_all(dump_path);
+            let stem = rel_str.replace(['/', '.'], "_");
+            fs::write(dump_path.join(format!("{stem}_Challenge.lean")), &chal).unwrap();
+            fs::write(dump_path.join(format!("{stem}_Refute.lean")), &refute).unwrap();
+        }
     }
 
     assert_eq!(v2_count, 11, "expected 11 pure v2 specs");
@@ -2068,10 +2076,9 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
     assert_eq!(om.extern_ports[0].name, "rv64_virt_mmio");
     assert_eq!(om.extern_ports[0].assumptions.len(), 3);
     assert!(
-        om.extern_ports[0]
-            .assumptions
-            .iter()
-            .any(|a| a.contains("uart_lsr_tx_empty_bit"))
+        os.emit_v3_spec_lean()
+            .unwrap()
+            .contains("uart_lsr_tx_empty_bit")
     );
 
     // 5. Machine with recover via handler + nested ifElse (self_stab_counter.wrela)
@@ -2127,8 +2134,8 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
     .unwrap();
     let rsel_dep = rsel.deploy_budget_v3.unwrap();
     assert_eq!(rsel_dep.step_budget.quad_mul, 4);
-    assert_eq!(rsel_dep.expected_steps_num, 12 * 1024 + 32);
-    assert_eq!(rsel_dep.expected_steps_den, 1);
+    assert_eq!(rsel_dep.expected_steps_num, Some(12 * 1024 + 32));
+    assert_eq!(rsel_dep.expected_steps_den, Some(1));
 
     // 9. Async Compose with recursive children, routes, exposedHandlers, exposedEffects (bft_payment_cluster.wrela)
     let bft = check_source(
@@ -2163,8 +2170,8 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
     assert_eq!(cs.invariants.len(), 6);
     assert_eq!(cs.handlers.len(), 2);
     let crn_dep = crn.deploy_budget_v3.unwrap();
-    assert_eq!(crn_dep.expected_steps_num, 4 * 64 * 6);
-    assert_eq!(crn_dep.expected_steps_den, 1);
+    assert_eq!(crn_dep.expected_steps_num, Some(4 * 64 * 6));
+    assert_eq!(crn_dep.expected_steps_den, Some(1));
 
     // 11. Protocol with roles, states, effects, invariants, steps (session_escrow.wrela)
     let escrow = check_source(
@@ -2330,7 +2337,8 @@ fn v3_spec_lean_strict_deploy_and_label_invariance() {
     assert_eq!(lean_a, lean_b);
     assert!(!lean_a.contains("untrusted label alpha"));
     assert!(!lean_b.contains("COMPLETELY DIFFERENT"));
-    assert!(lean_a.contains("(x >= 0)"));
+    assert!(lean_a.contains("V3BinOp.ge"));
+    assert!(lean_a.contains("(Wrela.Constitution.V3Semantics.V3Expr.var \"x\")"));
 }
 
 #[test]
@@ -2344,8 +2352,8 @@ fn v3_fail_closed_rejects_hollow_specs_invalid_programs_and_preserves_v2_bit_exa
         stream_within_steps: None,
         encode_step_budget: None,
         decode_step_budget: None,
-        expected_steps_num: 0,
-        expected_steps_den: 1,
+        expected_steps_num: None,
+        expected_steps_den: None,
     };
     let valid_cost = CostBound::from_linear(1, 8, 0, 4, 0, 2, 0, 0);
 
@@ -2417,7 +2425,8 @@ fn v3_fail_closed_rejects_hollow_specs_invalid_programs_and_preserves_v2_bit_exa
     ));
     // Zero-denominator expectedStepsDen rejected
     let bad_deploy = DeployBudgetV3Spec {
-        expected_steps_den: 0,
+        expected_steps_num: Some(10),
+        expected_steps_den: Some(0),
         ..*v3_deploy
     };
     assert!(matches!(

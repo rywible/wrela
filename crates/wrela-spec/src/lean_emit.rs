@@ -20,7 +20,7 @@ use crate::checker::{
 pub const MAX_PROGRAM_WORDS: usize = 1020;
 
 /// Extended v3/v4/v5 maximum RV64IM instruction count matching `Wrela.Constitution.SpecBridge.MAX_V3_CODE_WORDS`.
-pub const MAX_V3_PROGRAM_WORDS: usize = 4096;
+pub const MAX_V3_PROGRAM_WORDS: usize = MAX_PROGRAM_WORDS;
 
 /// Single-source-of-truth definition holes expected in `Challenge.lean` by `lake comparator`.
 pub const CHALLENGE_DEF_NAMES: &[&str] = &["candidateWords", "candidateCostBound"];
@@ -2116,7 +2116,7 @@ fn emit_v3_type(out: &mut String, ty: &LoweredV3Type) {
         LoweredV3Type::RealEps { eps_num, eps_den } => {
             let _ = write!(
                 out,
-                "(Wrela.Constitution.V3Semantics.V3Type.realEps {eps_num} {eps_den})"
+                "(Wrela.Constitution.V3Semantics.V3Type.realEps ({eps_num} : Int) {eps_den})"
             );
         }
         LoweredV3Type::Bytes { min_len, max_len } => {
@@ -2675,6 +2675,12 @@ fn emit_v3_effect_decl(out: &mut String, eff: &LoweredV3EffectDecl) {
     out.push_str(" }");
 }
 
+fn emit_v3_name_nat_pair(out: &mut String, (name, n): &(String, u64)) {
+    out.push('(');
+    emit_lean_string(out, name);
+    let _ = write!(out, ", {n})");
+}
+
 fn emit_v3_extern_port(out: &mut String, ep: &LoweredV3ExternPort) {
     out.push_str("{ name := ");
     emit_lean_string(out, &ep.name);
@@ -2683,7 +2689,7 @@ fn emit_v3_extern_port(out: &mut String, ep: &LoweredV3ExternPort) {
     out.push_str(", events := ");
     emit_list(out, &ep.events, |o, s| emit_lean_string(o, s));
     out.push_str(", assumptions := ");
-    emit_list(out, &ep.assumptions, |o, s| emit_lean_string(o, s));
+    emit_list(out, &ep.assumptions, emit_v3_expr);
     out.push_str(" }");
 }
 
@@ -2763,7 +2769,7 @@ fn emit_v3_crn_rule(out: &mut String, r: &LoweredV3CrnRule) {
     emit_list(out, &r.products, |o, s| emit_lean_string(o, s));
     let _ = write!(
         out,
-        ", rateNum := {}, rateDen := {} }}",
+        ", rateNum := ({} : Int), rateDen := {} }}",
         r.rate_num, r.rate_den
     );
 }
@@ -2801,7 +2807,7 @@ fn emit_v3_pure_spec(out: &mut String, p: &LoweredV3PureSpec) {
     out.push_str(", outputs := ");
     emit_list(out, &p.outputs, emit_v3_var_decl);
     out.push_str(", entropies := ");
-    emit_list(out, &p.entropies, emit_v3_var_decl);
+    emit_list(out, &p.entropies, emit_v3_name_nat_pair);
     out.push_str(", requires := ");
     emit_list(out, &p.requires, emit_v3_expr);
     out.push_str(", ensures := ");
@@ -2823,7 +2829,7 @@ fn emit_v3_machine_spec(out: &mut String, m: &LoweredV3MachineSpec) {
     out.push_str(", externPorts := ");
     emit_list(out, &m.extern_ports, emit_v3_extern_port);
     out.push_str(", entropies := ");
-    emit_list(out, &m.entropies, emit_v3_var_decl);
+    emit_list(out, &m.entropies, emit_v3_name_nat_pair);
     out.push_str(", invariants := ");
     emit_list(out, &m.invariants, emit_v3_expr);
     out.push_str(", recovers := ");
@@ -2847,7 +2853,7 @@ fn emit_v3_stream_spec(out: &mut String, s: &LoweredV3StreamSpec) {
     out.push_str(", outputs := ");
     emit_list(out, &s.outputs, emit_v3_var_decl);
     out.push_str(", entropies := ");
-    emit_list(out, &s.entropies, emit_v3_var_decl);
+    emit_list(out, &s.entropies, emit_v3_name_nat_pair);
     out.push_str(", invariants := ");
     emit_list(out, &s.invariants, emit_v3_expr);
     out.push_str(", chunkStmts := ");
@@ -2927,11 +2933,11 @@ fn emit_v3_compose_spec(out: &mut String, c: &LoweredV3ComposeSpec) {
         o.push(')');
     });
     out.push_str(", spawns := ");
-    emit_list(out, &c.spawns, |o, (alias, m)| {
+    emit_list(out, &c.spawns, |o, (alias, target_machine)| {
         o.push('(');
         emit_lean_string(o, alias);
         o.push_str(", ");
-        emit_v3_machine_spec(o, m);
+        emit_lean_string(o, target_machine);
         o.push(')');
     });
     out.push_str(", routes := ");
@@ -2967,7 +2973,7 @@ fn emit_v3_crn_spec(out: &mut String, crn: &LoweredV3CrnSpec) {
         &crn.vocabs,
     );
     out.push_str(", populations := ");
-    emit_list(out, &crn.populations, emit_v3_var_decl);
+    emit_list(out, &crn.populations, emit_v3_name_nat_pair);
     out.push_str(", rules := ");
     emit_list(out, &crn.rules, emit_v3_crn_rule);
     out.push_str(", states := ");
@@ -3029,6 +3035,15 @@ fn emit_option_budget(out: &mut String, opt: Option<BudgetExpr>) {
     }
 }
 
+fn emit_option_nat(out: &mut String, opt: Option<u64>) {
+    match opt {
+        Some(n) => {
+            let _ = write!(out, "(some {n})");
+        }
+        None => out.push_str("none"),
+    }
+}
+
 /// Emits the canonical `Wrela.Constitution.V3Semantics.DeployBudgetV3Spec` Lean 4 structure
 /// literal containing strictly deploy-only budgets.
 pub fn emit_v3_deploy_budget_lean(deploy: &DeployBudgetV3Spec) -> String {
@@ -3041,11 +3056,11 @@ pub fn emit_v3_deploy_budget_lean(deploy: &DeployBudgetV3Spec) -> String {
     emit_option_budget(&mut out, deploy.encode_step_budget);
     out.push_str(", decodeStepBudget := ");
     emit_option_budget(&mut out, deploy.decode_step_budget);
-    let _ = write!(
-        out,
-        ", expectedStepsNum := {}, expectedStepsDen := {} }}",
-        deploy.expected_steps_num, deploy.expected_steps_den
-    );
+    out.push_str(", expectedStepsNum := ");
+    emit_option_nat(&mut out, deploy.expected_steps_num);
+    out.push_str(", expectedStepsDen := ");
+    emit_option_nat(&mut out, deploy.expected_steps_den);
+    out.push_str(" }");
     out
 }
 

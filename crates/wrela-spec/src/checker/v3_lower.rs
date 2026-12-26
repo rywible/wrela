@@ -8,7 +8,7 @@ use crate::ast::{
     ReplyKind, Secrecy, SpecError, SpecFile, Spanned, StateDecl, StreamSpec, StructDecl, TopItem,
     TypeExpr, UseVocabDecl, VarDecl, VocabItem,
 };
-use crate::canonical::{canonical_expr_string, canonical_type_string};
+use crate::canonical::canonical_type_string;
 use crate::token::Span;
 
 use super::v3::{eval_param_u64, lower_v3_budget_expr, type_len_bounds};
@@ -330,13 +330,13 @@ pub struct LoweredV3EffectDecl {
 }
 
 /// External port trust boundary matching `Wrela.Constitution.V3Semantics.V3ExternPort`.
-/// Assumptions ALWAYS carry canonical formal predicates — NEVER untrusted `label` prose.
+/// Assumptions ALWAYS carry lossless formal `LoweredV3Expr` predicates — NEVER untrusted `label` prose.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3ExternPort {
     pub name: String,
     pub effects: Vec<String>,
     pub events: Vec<String>,
-    pub assumptions: Vec<String>,
+    pub assumptions: Vec<LoweredV3Expr>,
 }
 
 /// Two-run hyperproperty clause matching `Wrela.Constitution.V3Semantics.V3HyperClause`.
@@ -466,7 +466,7 @@ pub struct LoweredV3PureSpec {
     pub vocabs: Vec<String>,
     pub inputs: Vec<LoweredV3VarDecl>,
     pub outputs: Vec<LoweredV3VarDecl>,
-    pub entropies: Vec<LoweredV3VarDecl>,
+    pub entropies: Vec<(String, u64)>,
     pub requires: Vec<LoweredV3Expr>,
     pub ensures: Vec<LoweredV3Expr>,
     pub tie: TiePolicy,
@@ -486,7 +486,7 @@ pub struct LoweredV3MachineSpec {
     pub states: Vec<LoweredV3StateDecl>,
     pub effects: Vec<LoweredV3EffectDecl>,
     pub extern_ports: Vec<LoweredV3ExternPort>,
-    pub entropies: Vec<LoweredV3VarDecl>,
+    pub entropies: Vec<(String, u64)>,
     pub invariants: Vec<LoweredV3Expr>,
     pub recovers: Vec<LoweredV3RecoverClause>,
     pub hypers: Vec<LoweredV3HyperClause>,
@@ -506,7 +506,7 @@ pub struct LoweredV3StreamSpec {
     pub states: Vec<LoweredV3StateDecl>,
     pub inputs: Vec<LoweredV3VarDecl>,
     pub outputs: Vec<LoweredV3VarDecl>,
-    pub entropies: Vec<LoweredV3VarDecl>,
+    pub entropies: Vec<(String, u64)>,
     pub invariants: Vec<LoweredV3Expr>,
     pub chunk_stmts: Vec<LoweredV3Stmt>,
     pub requires: Vec<LoweredV3Expr>,
@@ -561,7 +561,7 @@ pub struct LoweredV3ComposeSpec {
     pub defs: Vec<LoweredV3DefDecl>,
     pub vocabs: Vec<String>,
     pub children: Vec<(String, LoweredV3MachineSpec)>,
-    pub spawns: Vec<(String, LoweredV3MachineSpec)>,
+    pub spawns: Vec<(String, String)>,
     pub routes: Vec<LoweredV3RouteEdge>,
     pub exposed_handlers: Vec<LoweredV3ExposedHandler>,
     pub exposed_effects: Vec<(String, String, String)>,
@@ -580,7 +580,7 @@ pub struct LoweredV3CrnSpec {
     pub enums: Vec<LoweredV3EnumDecl>,
     pub defs: Vec<LoweredV3DefDecl>,
     pub vocabs: Vec<String>,
-    pub populations: Vec<LoweredV3VarDecl>,
+    pub populations: Vec<(String, u64)>,
     pub rules: Vec<LoweredV3CrnRule>,
     pub states: Vec<LoweredV3StateDecl>,
     pub invariants: Vec<LoweredV3Expr>,
@@ -635,13 +635,10 @@ impl LoweredSpecV3 {
                     && p.steps.iter().all(|st| !st.stmts.is_empty())
             }
             Self::Compose(c) => {
-                (!c.children.is_empty() || !c.spawns.is_empty())
+                !c.children.is_empty()
                     && c.children
                         .iter()
                         .all(|(_, ch)| !ch.handlers.is_empty() && ch.handlers.iter().all(|h| !h.stmts.is_empty()))
-                    && c.spawns
-                        .iter()
-                        .all(|(_, sp)| !sp.handlers.is_empty() && sp.handlers.iter().all(|h| !h.stmts.is_empty()))
             }
             Self::Crn(crn) => {
                 !crn.populations.is_empty() && (!crn.rules.is_empty() || !crn.handlers.is_empty())
@@ -659,14 +656,18 @@ pub struct DeployBudgetV3Spec {
     pub stream_within_steps: Option<BudgetExpr>,
     pub encode_step_budget: Option<BudgetExpr>,
     pub decode_step_budget: Option<BudgetExpr>,
-    pub expected_steps_num: u64,
-    pub expected_steps_den: u64,
+    pub expected_steps_num: Option<u64>,
+    pub expected_steps_den: Option<u64>,
 }
 
 impl DeployBudgetV3Spec {
     pub const fn is_valid(&self) -> bool {
         self.step_budget.is_valid()
-            && self.expected_steps_den >= 1
+            && match (self.expected_steps_num, self.expected_steps_den) {
+                (Some(n), Some(d)) => n > 0 && d >= 1,
+                (None, None) => true,
+                _ => false,
+            }
             && match self.stream_within_steps {
                 Some(b) => b.is_valid(),
                 None => true,
@@ -941,7 +942,7 @@ fn collect_file_top_context(ast: &SpecFile) -> Result<FileTopContext<'_>, SpecEr
                 defs.push(lower_inductive_as_def(ind, &param_vals)?);
             }
             TopItem::ExternPort(ep) => {
-                extern_ports.push(lower_extern_port(ep));
+                extern_ports.push(lower_extern_port(ep, &param_vals)?);
             }
             TopItem::Vocab(vb) => {
                 push_unique(&mut vocabs, &vb.name.node);
@@ -971,14 +972,15 @@ fn collect_file_top_context(ast: &SpecFile) -> Result<FileTopContext<'_>, SpecEr
                             defs.push(lower_inductive_as_def(ind, &param_vals)?);
                         }
                         VocabItem::ExternPort(ep) => {
-                            extern_ports.push(lower_extern_port(ep));
+                            extern_ports.push(lower_extern_port(ep, &param_vals)?);
                         }
                         VocabItem::Assume(a) => {
+                            let mut ectx = ExprLowerCtx::new(&param_vals, &[]);
                             extern_ports.push(LoweredV3ExternPort {
                                 name: format!("{}_assume", vb.name.node),
                                 effects: Vec::new(),
                                 events: Vec::new(),
-                                assumptions: vec![canonical_expr_string(&a.expr.node)],
+                                assumptions: vec![lower_expr(&a.expr, &mut ectx)?],
                             });
                         }
                         VocabItem::Invariant(inv) => {
@@ -1179,18 +1181,19 @@ fn lower_machine_spec(
     }
 
     for ep in &spec.extern_ports {
-        extern_ports.push(lower_extern_port(ep));
+        extern_ports.push(lower_extern_port(ep, &param_vals)?);
     }
     if !spec.assumes.is_empty() {
+        let mut ectx = ExprLowerCtx::new(&param_vals, &[]);
+        let mut assumptions = Vec::with_capacity(spec.assumes.len());
+        for a in &spec.assumes {
+            assumptions.push(lower_expr(&a.expr, &mut ectx)?);
+        }
         extern_ports.push(LoweredV3ExternPort {
             name: format!("{}_assumptions", spec.name.node),
             effects: Vec::new(),
             events: Vec::new(),
-            assumptions: spec
-                .assumes
-                .iter()
-                .map(|a| canonical_expr_string(&a.expr.node))
-                .collect(),
+            assumptions,
         });
     }
 
@@ -1706,7 +1709,7 @@ fn lower_compose_spec(
         children.push((u.alias.node.clone(), child_v3));
     }
 
-    // Recursively lower EVERY `spawn` child machine as a full `LoweredV3MachineSpec`.
+    // Recursively lower EVERY `spawn` child machine into `children` AND record `(alias, machine)` in `spawns`.
     let mut spawns = Vec::with_capacity(comp.spawns.len());
     for sp in &comp.spawns {
         let Some(&m) = top.machines_by_name.get(&sp.machine.node) else {
@@ -1729,7 +1732,10 @@ fn lower_compose_spec(
                 });
             }
         }
-        spawns.push((sp.alias.node.clone(), child_v3));
+        if !children.iter().any(|(a, _)| a == &sp.alias.node) {
+            children.push((sp.alias.node.clone(), child_v3));
+        }
+        spawns.push((sp.alias.node.clone(), sp.machine.node.clone()));
     }
 
     let routes: Vec<LoweredV3RouteEdge> = comp
@@ -1875,20 +1881,18 @@ fn lower_crn_spec(
 
     let mut populations = Vec::with_capacity(crn.populations.len());
     for pop in &crn.populations {
-        if let Some(ref cap) = pop.cap {
-            let cap_val = resolve_dim_strict(cap, &param_vals)?;
+        let cap_val = if let Some(ref cap) = pop.cap {
+            let v = resolve_dim_strict(cap, &param_vals)?;
             params.push(LoweredV3ParamDecl {
                 name: format!("__pop_cap_{}", pop.name.node),
                 ty: LoweredV3Type::U64,
-                val: LoweredV3Expr::U64Lit(cap_val),
+                val: LoweredV3Expr::U64Lit(v),
             });
-        }
-        populations.push(LoweredV3VarDecl {
-            name: pop.name.node.clone(),
-            ty: LoweredV3Type::Bag {
-                inner: Box::new(LoweredV3Type::Named(pop.species.node.clone())),
-            },
-        });
+            v
+        } else {
+            1
+        };
+        populations.push((pop.name.node.clone(), cap_val));
     }
 
     let mut rules = Vec::with_capacity(crn.rules.len());
@@ -2013,16 +2017,16 @@ fn extract_deploy_budget_v3(
             .saturating_mul(rep_n as u128)
             .saturating_add(non_lin.saturating_mul(lin_den));
         if raw_num == 0 {
-            (0, 1)
+            (Some(1), Some(1))
         } else {
             let g = gcd_u128(raw_num, lin_den).max(1);
             (
-                (raw_num / g).min(u64::MAX as u128) as u64,
-                (lin_den / g).max(1).min(u64::MAX as u128) as u64,
+                Some((raw_num / g).min(u64::MAX as u128) as u64),
+                Some((lin_den / g).max(1).min(u64::MAX as u128) as u64),
             )
         }
     } else {
-        (0, 1)
+        (None, None)
     };
 
     Ok(DeployBudgetV3Spec {
@@ -2190,34 +2194,35 @@ fn lower_state_decl(
     })
 }
 
-fn lower_extern_port(ep: &ExternPortDecl) -> LoweredV3ExternPort {
-    LoweredV3ExternPort {
+fn lower_extern_port(
+    ep: &ExternPortDecl,
+    params: &HashMap<String, u64>,
+) -> Result<LoweredV3ExternPort, SpecError> {
+    let mut ectx = ExprLowerCtx::new(params, &[]);
+    let mut assumptions = Vec::with_capacity(ep.assumes.len());
+    for a in &ep.assumes {
+        assumptions.push(lower_expr(&a.expr, &mut ectx)?);
+    }
+    Ok(LoweredV3ExternPort {
         name: ep.name.node.clone(),
         effects: ep.effects.iter().map(|e| e.name.node.clone()).collect(),
         events: ep.events.iter().map(|e| e.name.node.clone()).collect(),
-        // NEVER emit untrusted `a.label` prose; ALWAYS emit canonical formal predicate!
-        assumptions: ep
-            .assumes
-            .iter()
-            .map(|a| canonical_expr_string(&a.expr.node))
-            .collect(),
-    }
+        // NEVER emit untrusted `a.label` prose; ALWAYS emit lossless formal `V3Expr` predicates!
+        assumptions,
+    })
 }
 
 fn lower_entropy_decls(
     decls: &[EntropyDecl],
     params: &HashMap<String, u64>,
-) -> Result<Vec<LoweredV3VarDecl>, SpecError> {
+) -> Result<Vec<(String, u64)>, SpecError> {
     let mut out = Vec::with_capacity(decls.len());
     for ent in decls {
         let len = match &ent.len {
             Some(d) => resolve_dim_strict(d, params)?,
             None => 0,
         };
-        out.push(LoweredV3VarDecl {
-            name: ent.name.node.clone(),
-            ty: LoweredV3Type::Entropy { len },
-        });
+        out.push((ent.name.node.clone(), len));
     }
     Ok(out)
 }
