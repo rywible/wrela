@@ -2775,16 +2775,17 @@ if should_run_pillar "v4-5"; then
 fi
 
 # ---------------------------------------------------------------------------
-# v4-6: 18-Class Hardening Adversarial Cheat Suite (bwrap-sandboxed)
+# v4-6: Native v4 E2E Live `wrela try-proof`/`admit` + 18-Class Hardening Cheats
 # ---------------------------------------------------------------------------
 if should_run_pillar "v4-6"; then
   ensure_wrela_core_built
   ensure_wrela_built
   TV4_6=$(date +%s)
-  banner "PILLAR v4-6: 18-Class Hardening Adversarial Cheat Suite (bwrap-sandboxed)"
+  banner "PILLAR v4-6: Native v4 E2E Live wrela try-proof/admit + 18-Class Hardening Cheats"
+  python3 cas_seed/v3_e2e_proofs/v4/gen_and_verify_v4_e2e.py
   WRELA_BIN="$WRELA" python3 cas_seed/cheats/audit_hardening/verify_hardening_cheats.py
   V4_6_SECS=$(( $(date +%s) - TV4_6 ))
-  record_pillar "v4-6" "v4" "18-class hardening adversarial cheats" "PASS" "$V4_6_SECS"
+  record_pillar "v4-6" "v4" "Native v4 E2E + 18 hardening cheats" "PASS" "$V4_6_SECS"
   echo "  Pillar v4-6 complete (${V4_6_SECS}s)"
 fi
 
