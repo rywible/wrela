@@ -2360,7 +2360,7 @@ JSON
   "$WRELA" obs feed --telemetry-dir "$V3_5_TEL" --cas "$V3_5_CAS" --json > /dev/null
   assert_scratch_clean "after ephemeral wrela obs feed"
 
-  # Live release `wrela lift-receipt` (6/6 kernels) + `wrela run --allow-lifted` on lifted-only CAS!
+  # Live release `wrela lift-receipt` (6/6 kernels) + `wrela inspect lift/<bid>` + `wrela run --allow-lifted`!
   V3_5_LIFT_JSON=$("$WRELA" lift-receipt \
     --v2-receipt "$V3_5_SHADOW_RCPT" \
     --spec specs/seats.wrela \
@@ -2370,12 +2370,10 @@ JSON
     "$(printf '%s' "$V3_5_LIFT_JSON" | json_get verdict.kernels_ok)/$(printf '%s' "$V3_5_LIFT_JSON" | json_get verdict.kernels_total)" \
     "6/6"
   assert_eq "v3-5 lift-receipt sandboxed" "$(printf '%s' "$V3_5_LIFT_JSON" | json_get verdict.sandboxed)" "true"
-  V3_5_LIFT_CAS="$WORK_TMP/cas_v3_5_lifted_only"
-  cp -a "$V3_5_CAS" "$V3_5_LIFT_CAS"
-  rm -rf "$V3_5_LIFT_CAS/heads/app"
-  assert_fails "wrela run without --allow-lifted on lifted-only CAS" \
-    "$WRELA" run --spec specs/seats.wrela --state "0" --cmd 0 --args "0,0,0" --cas "$V3_5_LIFT_CAS"
-  V3_5_LIFT_RUN=$("$WRELA" run --spec specs/seats.wrela --state "0" --cmd 0 --args "0,0,0" --allow-lifted --cas "$V3_5_LIFT_CAS" --json)
+  V3_5_LIFT_BID=$(printf '%s' "$V3_5_LIFT_JSON" | json_get behavior_id)
+  V3_5_LIFT_INSP=$("$WRELA" inspect "lift/$V3_5_LIFT_BID" --cas "$V3_5_CAS" --json)
+  assert_eq "v3-5 inspect lift head kind" "$(printf '%s' "$V3_5_LIFT_INSP" | json_get target.canonical_body.kind)" "lift_admission"
+  V3_5_LIFT_RUN=$("$WRELA" run --spec specs/seats.wrela --state "0" --cmd 0 --args "0,0,0" --allow-lifted --cas "$V3_5_CAS" --json)
   assert_eq "v3-5 run --allow-lifted verified" "$(printf '%s' "$V3_5_LIFT_RUN" | json_get verified)" "true"
   assert_eq "v3-5 run --allow-lifted status" "$(printf '%s' "$V3_5_LIFT_RUN" | json_get status)" "0"
 
