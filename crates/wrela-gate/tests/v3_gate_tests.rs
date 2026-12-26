@@ -2611,7 +2611,7 @@ open Wrela.Constitution.V3Semantics
 
 theorem spec_impossible :
     Wrela.Constitution.V3Semantics.SpecImpossibleV3 ({spec_term}) := by
-  refine ⟨[.bytes [0, 0]], ?_, ?_⟩
+  refine Or.inl ⟨[.bytes [0, 0]], ?_, ?_⟩
   · refine ⟨by decide, (fun _ hp => by cases hp), ⟨rfl, fun i hi _ => ?_⟩, (fun _ hr => by cases hr)⟩
     have hi0 : i = 0 := by simp at hi; omega
     subst hi0
@@ -2621,9 +2621,13 @@ theorem spec_impossible :
     rcases out with _ | ⟨ov, _ | _⟩
     · cases hens.1.1
     · have h0 := hens.2 _ (List.mem_singleton.mpr rfl)
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at h0
-      simp [v3ExprHasTypedQuant, evalV3Expr, v3PureEnv, evalV3Params, lookupStr,
-            v3ValOrd, v3ValToNat?] at h0
+      simp only [evalV3Pred, V3_EVAL_FUEL, evalV3PredValAux, v3PureEnv] at h0
+      have hq : v3ExprHasTypedQuantIn [] V3_QUANT_SCAN_FUEL
+          (V3Expr.binOp .and
+            (V3Expr.binOp .lt ((V3Expr.var "b").index (.u64Lit 0#64)) ((V3Expr.var "b").index (.u64Lit 1#64)))
+            (V3Expr.binOp .lt ((V3Expr.var "b").index (.u64Lit 1#64)) ((V3Expr.var "b").index (.u64Lit 0#64)))) = false := by decide
+      simp [hq, evalV3Expr, v3EntropyBindings, V3Env.lookup, evalV3Params,
+            lookupStr, v3ValOrd, v3ValToNat?] at h0
     · cases hens.1.1
 "#
     );

@@ -44,6 +44,11 @@ const DEFAULT_COMPARATOR_TIMEOUT: Duration = Duration::from_secs(300);
 /// (prevents `#eval` / runaway output OOM bombs while draining excess bytes safely).
 pub const MAX_CAPTURE_BYTES: usize = 32 * 1024 * 1024;
 
+/// Maximum bytes captured from read-only `leanexport` stdout (256 MiB, aligned with
+/// `MAX_ZSTD_OUTPUT_BYTES` so large v3/v4/v5 `V3Semantics` proof cones export cleanly
+/// while remaining strictly bounded against OOM bombs).
+pub const MAX_LEANEXPORT_CAPTURE_BYTES: usize = crate::zstd_codec::MAX_ZSTD_OUTPUT_BYTES;
+
 /// Maximum tmpfs size (64 MiB) applied to every `bwrap --tmpfs` mask mount.
 pub const BWRAP_TMPFS_SIZE_BYTES: &str = "67108864";
 
@@ -2428,6 +2433,26 @@ pub fn run_in_bwrap_sandbox_with_timeout(
     envs: &[(&str, &str)],
     timeout: Duration,
 ) -> Result<Output, ComparatorError> {
+    run_in_bwrap_sandbox_with_timeout_and_limit(
+        work_dir,
+        writable,
+        readable_paths,
+        args,
+        envs,
+        timeout,
+        MAX_CAPTURE_BYTES,
+    )
+}
+
+pub fn run_in_bwrap_sandbox_with_timeout_and_limit(
+    work_dir: &Path,
+    writable: bool,
+    readable_paths: &[PathBuf],
+    args: &[&OsStr],
+    envs: &[(&str, &str)],
+    timeout: Duration,
+    max_capture_bytes: usize,
+) -> Result<Output, ComparatorError> {
     let bwrap_bin = find_exe_on_path("bwrap").ok_or_else(|| ComparatorError::Io {
         path: Some(work_dir.to_path_buf()),
         message: "`bwrap` not found on PATH; refusing to run untrusted code unsandboxed"
@@ -2445,7 +2470,7 @@ pub fn run_in_bwrap_sandbox_with_timeout(
             path: Some(work_dir.to_path_buf()),
             message: format!("failed to invoke `bwrap` sandbox: {e}"),
         })?;
-    wait_with_timeout(child, work_dir, timeout)
+    wait_with_timeout_bounded(child, work_dir, timeout, max_capture_bytes)
 }
 
 /// Builds the exact `nanoda_bin` JSON configuration matching `Lake/CLI/Check.lean:565-573`.
@@ -2834,8 +2859,17 @@ pub fn export_lean_module_sandboxed(
     let readable = env.sandbox_readable_paths(&extra_ro);
     let env_owned = env.sandbox_env_vars(ro_stdlib_dir, sol_ws);
     let env_refs: Vec<(&str, &str)> = env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    // Export runs with work_dir mounted strictly READ-ONLY (`writable == false`).
-    let output = run_in_bwrap_sandbox(sol_ws, false, &readable, &args, &env_refs)?;
+    // Export runs with work_dir mounted strictly READ-ONLY (`writable == false`) and a
+    // 256 MiB stdout cap aligned with `MAX_ZSTD_OUTPUT_BYTES` so large `V3Semantics` cones fit.
+    let output = run_in_bwrap_sandbox_with_timeout_and_limit(
+        sol_ws,
+        false,
+        &readable,
+        &args,
+        &env_refs,
+        DEFAULT_SANDBOX_TIMEOUT,
+        MAX_LEANEXPORT_CAPTURE_BYTES,
+    )?;
     if !output.status.success() {
         return Err(ComparatorError::ExportFailed {
             module: module_name.to_string(),
@@ -4507,7 +4541,7 @@ Wrela.Constitution.Lift.totalCorrect_v2_to_v3 {spec_term} liftedWords liftedCost
 theorem lifted_within_budget_v2_to_v3 :\n\
     Wrela.Constitution.WithinBudget {spec_term} liftedCostBound → \
     Wrela.Constitution.Lift.WithinBudgetV3 (Wrela.Constitution.Lift.liftSpecV2ToV3 {spec_term}) ({{ maxStepsPerChunk := none, expectedBound := none }} : Wrela.Constitution.Lift.DeployBudgetV3) liftedWords liftedCostBound :=\n  \
-Wrela.Constitution.Lift.withinBudget_v2_to_v3 {spec_term} ({{ maxStepsPerChunk := none, expectedBound := none }} : Wrela.Constitution.Lift.DeployBudgetV3) liftedWords liftedCostBound\n"
+Wrela.Constitution.Lift.withinBudget_v2_to_v3 {spec_term} liftedWords liftedCostBound\n"
     ))
 }
 

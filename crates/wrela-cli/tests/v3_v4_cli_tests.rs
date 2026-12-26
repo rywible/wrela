@@ -2280,7 +2280,7 @@ theorem candidate_total_correct :
         unfold CostVec.le
         simp [s2, s1, init0, initV3PureState, CostVec.zero, MachineState.addCost,
               candidateCostBound, CostBound.eval, AxisBound.eval]
-      have hspec : v3PureSpecHolds d [.bytes bs] [.u64 (BitVec.ofNat 64 bs.length)] := by
+      have hspec : v3PureSpecHolds d [.bytes bs] [.u64 (BitVec.ofNat 64 bs.length)] none := by
         refine ⟨⟨rfl, fun i hi _ => ?_⟩, ?_⟩
         · have hi0 : i = 0 := by simp [d] at hi; omega
           subst hi0
@@ -2288,9 +2288,23 @@ theorem candidate_total_correct :
         · intro ens hens
           simp only [d, List.mem_singleton] at hens
           subst hens
-          unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
-          simp [v3ExprHasTypedQuant, evalV3Expr, v3PureEnv, d, evalV3Params, lookupStr, v3ValEqAux]
-      exact ⟨2, s2, [.u64 (BitVec.ofNat 64 bs.length)], hstepN, hpc2, hcost, hdec, hspec⟩
+          simp only [evalV3Pred, V3_EVAL_FUEL, evalV3PredValAux, v3PureEnv, d]
+          have hq : v3ExprHasTypedQuantIn [] V3_QUANT_SCAN_FUEL (V3Expr.binOp .eq (.var "n") (.len (.var "data"))) = false := by decide
+          simp [hq, evalV3Expr, v3EntropyBindings, V3Env.lookup, evalV3Params, lookupStr, v3ValEqAux]
+      have hblen : 1 ≤ bs.length ∧ bs.length ≤ 4 := by
+        have hty := hdom.2.2.1.2 0 (by simp) (by simp)
+        simp [V3Val.hasType, V3_TYPE_FUEL, V3Val.hasTypeBool] at hty
+        omega
+      have hencMem : (v3PureEncodeInputs d [.bytes bs]).1.length ≤ V3_IN_MAX_WORDS := by
+        rcases bs with _ | ⟨b0, _ | ⟨b1, _ | ⟨b2, _ | ⟨b3, _ | _⟩⟩⟩⟩ <;>
+          simp [d, v3PureEncodeInputs, v3PureEncodeInputs.go, encodeV3Val, encodeV3ValAux,
+                V3_TYPE_FUEL, isV3MemoryArgType, isV3SingleScalarType,
+                Wrela.Core.DataAndStreams.packBytesToU64,
+                Wrela.Core.DataAndStreams.packChunksLE, V3_IN_MAX_WORDS] at hblen ⊢
+      have hencMeta : (v3PureEncodeInputs d [.bytes bs]).2.length ≤ 5 := by
+        simp [d, v3PureEncodeInputs, v3PureEncodeInputs.go, isV3MemoryArgType,
+              isV3SingleScalarType, V3_TYPE_FUEL, V3Type.unwrapGraded]
+      exact ⟨hencMem, hencMeta, 2, s2, [.u64 (BitVec.ofNat 64 bs.length)], hstepN, hpc2, hcost, hdec, hspec⟩
     | _ =>
       have hty := hdom.2.2.1.2 0 (by simp) (by simp)
       simp [V3Val.hasType, V3_TYPE_FUEL, V3Val.hasTypeBool] at hty
@@ -2298,15 +2312,15 @@ theorem candidate_total_correct :
 
 theorem candidate_budget_ok :
     Wrela.Constitution.V3Semantics.WithinBudgetV3Spec ({spec_term}) ({deploy_term}) candidateCostBound := by
-  refine ⟨by decide, by decide, by decide, ?_, trivial, trivial, trivial, trivial⟩
+  refine ⟨by decide, by decide, by decide, ?_, trivial, trivial, trivial, trivial, trivial, trivial⟩
   intro n hlo hhi
   simp [CostBound.totalSteps, CostBound.eval, CostVec.total, AxisBound.eval,
         Wrela.Semantics.BudgetExpr.eval, candidateCostBound, Wrela.Semantics.ceilDiv]
 
 theorem spec_non_vacuous :
     Wrela.Constitution.V3Semantics.NonVacuousV3 ({spec_term}) := by
-  refine ⟨by decide, by decide, ?_, ?_⟩
-  · refine ⟨[.bytes [0]], [.u64 1#64], ?_, ?_⟩
+  refine ⟨by decide, by decide, (fun _ _ _ hr => by cases hr), ?_, ?_⟩
+  · refine ⟨[.bytes [0]], none, [.u64 1#64], rfl, ?_, ?_⟩
     · refine ⟨by decide, (fun _ hp => by cases hp), ⟨rfl, fun i hi _ => ?_⟩, (fun _ hr => by cases hr)⟩
       have hi0 : i = 0 := by simp at hi; omega
       subst hi0
@@ -2318,9 +2332,10 @@ theorem spec_non_vacuous :
       · intro ens hens
         simp only [List.mem_singleton] at hens
         subst hens
-        unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
-        simp [v3ExprHasTypedQuant, evalV3Expr, v3PureEnv, evalV3Params, lookupStr, v3ValEqAux]
-  · refine ⟨[.bytes [0]], [.u64 0#64], ?_, ⟨rfl, fun i hi _ => ?_⟩, ?_⟩
+        simp only [evalV3Pred, V3_EVAL_FUEL, evalV3PredValAux, v3PureEnv]
+        have hq : v3ExprHasTypedQuantIn [] V3_QUANT_SCAN_FUEL (V3Expr.binOp .eq (.var "n") (.len (.var "data"))) = false := by decide
+        simp [hq, evalV3Expr, v3EntropyBindings, V3Env.lookup, evalV3Params, lookupStr, v3ValEqAux]
+  · refine ⟨[.bytes [0]], none, [.u64 0#64], rfl, ?_, ⟨rfl, fun i hi _ => ?_⟩, ?_⟩
     · refine ⟨by decide, (fun _ hp => by cases hp), ⟨rfl, fun i hi _ => ?_⟩, (fun _ hr => by cases hr)⟩
       have hi0 : i = 0 := by simp at hi; omega
       subst hi0
@@ -2330,8 +2345,9 @@ theorem spec_non_vacuous :
       rfl
     · intro hbad
       have h0 := hbad.2 _ (List.mem_singleton.mpr rfl)
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at h0
-      simp [v3ExprHasTypedQuant, evalV3Expr, v3PureEnv, evalV3Params, lookupStr, v3ValEqAux] at h0
+      simp only [evalV3Pred, V3_EVAL_FUEL, evalV3PredValAux, v3PureEnv] at h0
+      have hq : v3ExprHasTypedQuantIn [] V3_QUANT_SCAN_FUEL (V3Expr.binOp .eq (.var "n") (.len (.var "data"))) = false := by decide
+      simp [hq, evalV3Expr, v3EntropyBindings, V3Env.lookup, evalV3Params, lookupStr, v3ValEqAux] at h0
 "#
     )
 }
@@ -2749,7 +2765,7 @@ open Wrela.Constitution.V3Semantics
 
 theorem spec_impossible :
     Wrela.Constitution.V3Semantics.SpecImpossibleV3 ({imp_spec_term}) := by
-  refine ⟨[.bytes [0, 0]], ?_, ?_⟩
+  refine Or.inl ⟨[.bytes [0, 0]], ?_, ?_⟩
   · refine ⟨by decide, (fun _ hp => by cases hp), ⟨rfl, fun i hi _ => ?_⟩, (fun _ hr => by cases hr)⟩
     have hi0 : i = 0 := by simp at hi; omega
     subst hi0
@@ -2759,9 +2775,13 @@ theorem spec_impossible :
     rcases out with _ | ⟨ov, _ | _⟩
     · cases hens.1.1
     · have h0 := hens.2 _ (List.mem_singleton.mpr rfl)
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at h0
-      simp [v3ExprHasTypedQuant, evalV3Expr, v3PureEnv, evalV3Params, lookupStr,
-            v3ValOrd, v3ValToNat?] at h0
+      simp only [evalV3Pred, V3_EVAL_FUEL, evalV3PredValAux, v3PureEnv] at h0
+      have hq : v3ExprHasTypedQuantIn [] V3_QUANT_SCAN_FUEL
+          (V3Expr.binOp .and
+            (V3Expr.binOp .lt ((V3Expr.var "b").index (.u64Lit 0#64)) ((V3Expr.var "b").index (.u64Lit 1#64)))
+            (V3Expr.binOp .lt ((V3Expr.var "b").index (.u64Lit 1#64)) ((V3Expr.var "b").index (.u64Lit 0#64)))) = false := by decide
+      simp [hq, evalV3Expr, v3EntropyBindings, V3Env.lookup, evalV3Params,
+            lookupStr, v3ValOrd, v3ValToNat?] at h0
     · cases hens.1.1
 "#
     );
