@@ -574,9 +574,10 @@ fn blocking3_k1_checker_mode_rejects_mismatched_wire_allow_zkr_and_modular() {
     let (beh_p, dep_p, bid_v, did_v) = write_simple_pure_tlvs(&root, &tmp, "b3", "s", Some(4), 1);
     let (bid, did) = (bid_v.to_hex(), did_v.to_hex());
 
-    // Minimal valid PureSpecDef wire:
-    // tag=0, arrayBounds=[1: (1,4)], scalarCount=0, outWords=1, outIsArray=0, reqs=0, ens=0, tie=0, budget=(0,1,0,0,64)
-    let valid_spec_wire: Vec<u64> = vec![0, 1, 1, 4, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 64];
+    // Exact PureSpecDef wire matching `spec s { input xs: Array<U64>[1..4] output y: U64 ensure y == 1 }`:
+    // tag=0, arrayBounds=[1:(1,4)], scalarCount=0, outWords=1, outIsArray=0, reqs=0,
+    // ens=[1: Cmp(Eq=0, OutWord(0), Lit(1))], tie=0, budget=(64,1,0,0,256)
+    let valid_spec_wire: Vec<u64> = vec![0, 1, 1, 4, 0, 1, 0, 0, 1, 2, 0, 4, 0, 0, 1, 0, 64, 1, 0, 0, 256];
     let write_wire = |name: &str, words_u64: &[u64]| -> PathBuf {
         let p = tmp.join(name);
         let mut raw = Vec::with_capacity(words_u64.len() * 8);
@@ -618,6 +619,26 @@ fn blocking3_k1_checker_mode_rejects_mismatched_wire_allow_zkr_and_modular() {
         "--checker", &k1_dig.to_hex(), "--checker-wire-file", bad_cost_p.to_str().unwrap(),
     ]);
     assert!(!o2.status.success(), "K1 mode MUST reject mismatched CostBound in wire");
+
+    // 2b. Syntactically valid DIFFERENT WrelaSpec prefix in wire (ensures = [] vs ensure y == 1) -> REJECTED!
+    let mut bad_spec_wire: Vec<u64> = vec![0, 1, 1, 4, 0, 1, 0, 0, 0, 0, 64, 1, 0, 0, 256];
+    bad_spec_wire.extend_from_slice(&cost.to_wire_words());
+    bad_spec_wire.push(cand_words.len() as u64);
+    bad_spec_wire.push((cand_words[0] as u64) | ((cand_words[1] as u64) << 32));
+    let bad_spec_p = write_wire("bad_spec.wire", &bad_spec_wire);
+    let o2b = run_admit(&[
+        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
+        "--spec", spec_path.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
+        "--bin", cand_path.to_str().unwrap(),
+        "--cost", &cost.to_csv(), "--behavior-id", &bid, "--deploy-id", &did,
+        "--checker", &k1_dig.to_hex(), "--checker-wire-file", bad_spec_p.to_str().unwrap(),
+    ]);
+    assert!(!o2b.status.success(), "K1 mode MUST reject mismatched WrelaSpec prefix in wire");
+    assert!(
+        String::from_utf8_lossy(&o2b.stderr).contains("WrelaSpec prefix does not match"),
+        "expected K1 WrelaSpec mismatch error, got: {}",
+        String::from_utf8_lossy(&o2b.stderr)
+    );
 
     // 3. `--allow-zkr` in K1 mode -> REJECTED!
     let o3 = run_admit(&[
@@ -1158,7 +1179,7 @@ fn r2_4_inverted_min_n_rep_n_and_monotone_promotion_range_bypass_rejected() {
     let spec_path = tmp.join("spec.wrela");
     fs::write(&spec_path, "spec s { input xs: Array<U64>[1..1024] output y: U64 ensure y == 1 }\n").unwrap();
     let (beh_p, dep_p, bid, did) = write_simple_pure_tlvs(&root, &tmp, "r24", "s", Some(1024), 1);
-    let spec_wire: Vec<u64> = vec![0, 1, 1, 1024, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 100_000];
+    let spec_wire: Vec<u64> = vec![0, 1, 1, 1024, 0, 1, 0, 0, 1, 2, 0, 4, 0, 0, 1, 0, 64, 1, 0, 0, 256];
     let mk_wire = |name: &str, cost: &CostBound| -> PathBuf {
         let mut w = spec_wire.clone();
         w.extend_from_slice(&cost.to_wire_words());

@@ -561,6 +561,9 @@ fn compute_child_machine_v3_meta(child_file: &SpecFile, m: &MachineSpec) -> Exte
             push_unique_str(out, n);
         }
     };
+    for st in &m.states {
+        record_linear(&st.ty.node, &mut meta.linear_types);
+    }
     for eff in &m.effects {
         for p in &eff.params {
             record_linear(&p.ty.node, &mut meta.linear_types);
