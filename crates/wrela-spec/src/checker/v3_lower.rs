@@ -1,15 +1,17 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    BinOp, BudgetClause, ChunkStmt, ComposeEnsureClause, ComposeSpec, CrnSpec, DefDecl,
-    DeployBlock, DimExpr, Durability, EntropyDecl, EnumDecl, Expr, ExternPortDecl, FaultModel,
-    HandlerStmt, HyperBody, HyperClause, HyperpropertyBlock, InductiveDecl, LValue, LValueSegment,
-    MachineSpec, NetworkModel, OnHandler, ParamDecl, ProtocolBlock, PureSpec, RelateSpec,
-    ReplyKind, Secrecy, SpecError, SpecFile, Spanned, StateDecl, StreamSpec, StructDecl, TopItem,
-    TypeExpr, UseVocabDecl, VarDecl, VocabItem,
+    BinOp, BudgetClause, ChannelMode, ChunkStmt, ComposeEnsureClause, ComposeSpec, CrnSpec,
+    DefDecl, DeployBlock, DimExpr, Durability, EffectDecl, EntropyDecl, EnumDecl, Expr,
+    ExternPortDecl, FaultModel, HandlerStmt, HyperBody, HyperClause, HyperpropertyBlock,
+    InductiveDecl, LValue, LValueSegment, MachineSpec, NetworkModel, OnHandler, ParamDecl,
+    ProtocolBlock, PureSpec, RelateSpec, ReplyKind, Secrecy, SpecError, SpecFile, Spanned,
+    StateDecl, StreamSpec, StructDecl, TopItem, TypeExpr, UseVocabDecl, VarDecl, VocabBlock,
+    VocabItem,
 };
 use crate::canonical::canonical_type_string;
 use crate::token::Span;
+use crate::vocab::{ResolvedVocabs, resolve_vocabs_for_file};
 
 use super::v3::{eval_param_u64, lower_v3_budget_expr, type_len_bounds};
 use super::{
@@ -17,8 +19,15 @@ use super::{
     TiePolicy, gcd_u128, nat_log2,
 };
 
-/// Maximum recursion depth for lossless v3/v4/v5 type, expression, and statement lowering.
+/// Maximum recursion depth for lossless v3/v4/v5 expression and statement lowering.
 const MAX_V3_LOWER_DEPTH: usize = 128;
+
+/// Maximum type nesting depth matching `Wrela.Constitution.V3Semantics.V3_TYPE_FUEL = 32`.
+const MAX_V3_TYPE_DEPTH: usize = 32;
+
+/// Canonical non-zero entropy word count for unsized `entropy rng : Entropy`, matching
+/// `Wrela.Constitution.V3Semantics.DEFAULT_V3_ENTROPY_WORDS = 16`.
+pub const DEFAULT_V3_ENTROPY_WORDS: u64 = 16;
 
 // ---------------------------------------------------------------------------
 // Frozen `Wrela.Constitution.V3Semantics` Rust Mirror Types
@@ -432,6 +441,7 @@ pub struct LoweredV3RouteEdge {
     pub src_eff: String,
     pub dst_alias: String,
     pub dst_cmd: String,
+    pub arg_map: Vec<u64>,
 }
 
 /// Composition exposed handler matching `Wrela.Constitution.V3Semantics.V3ExposedHandler`.
@@ -658,6 +668,7 @@ pub struct DeployBudgetV3Spec {
     pub decode_step_budget: Option<BudgetExpr>,
     pub expected_steps_num: Option<u64>,
     pub expected_steps_den: Option<u64>,
+    pub expected_step_budget: Option<BudgetExpr>,
 }
 
 impl DeployBudgetV3Spec {
@@ -667,6 +678,10 @@ impl DeployBudgetV3Spec {
                 (Some(n), Some(d)) => n > 0 && d >= 1,
                 (None, None) => true,
                 _ => false,
+            }
+            && match self.expected_step_budget {
+                Some(b) => b.is_valid(),
+                None => true,
             }
             && match self.stream_within_steps {
                 Some(b) => b.is_valid(),
@@ -695,6 +710,12 @@ struct FileTopContext<'a> {
     defs: Vec<LoweredV3DefDecl>,
     vocabs: Vec<String>,
     extern_ports: Vec<LoweredV3ExternPort>,
+    port_effects: Vec<&'a EffectDecl>,
+    vocab_invariants: Vec<LoweredV3Expr>,
+    var_types: HashMap<String, TypeExpr>,
+    def_ret_types: HashMap<String, TypeExpr>,
+    def_param_types: HashMap<String, Vec<TypeExpr>>,
+    struct_field_types: HashMap<(String, String), TypeExpr>,
     hyperprops_by_target: HashMap<String, Vec<&'a HyperpropertyBlock>>,
     machines_by_name: HashMap<String, &'a MachineSpec>,
     deploys_by_name: HashMap<String, &'a DeployBlock>,
@@ -703,14 +724,31 @@ struct FileTopContext<'a> {
 struct ExprLowerCtx<'a> {
     params: &'a HashMap<String, u64>,
     hyper_runs: &'a [&'a str],
+    var_types: HashMap<String, TypeExpr>,
+    def_ret_types: &'a HashMap<String, TypeExpr>,
+    def_param_types: &'a HashMap<String, Vec<TypeExpr>>,
+    struct_field_types: &'a HashMap<(String, String), TypeExpr>,
+    alias_field_types: HashMap<(String, String), TypeExpr>,
     depth: usize,
 }
 
 impl<'a> ExprLowerCtx<'a> {
-    fn new(params: &'a HashMap<String, u64>, hyper_runs: &'a [&'a str]) -> Self {
+    fn from_maps(
+        params: &'a HashMap<String, u64>,
+        hyper_runs: &'a [&'a str],
+        var_types: HashMap<String, TypeExpr>,
+        def_ret_types: &'a HashMap<String, TypeExpr>,
+        def_param_types: &'a HashMap<String, Vec<TypeExpr>>,
+        struct_field_types: &'a HashMap<(String, String), TypeExpr>,
+    ) -> Self {
         Self {
             params,
             hyper_runs,
+            var_types,
+            def_ret_types,
+            def_param_types,
+            struct_field_types,
+            alias_field_types: HashMap::new(),
             depth: 0,
         }
     }
@@ -741,10 +779,30 @@ impl<'a> ExprLowerCtx<'a> {
 /// (`LoweredSpecV3`) and deploy-budget (`DeployBudgetV3Spec`) structures matching the frozen
 /// `Wrela.Constitution.V3Semantics` Lean schema.
 ///
+/// Resolves built-in external vocabularies automatically; callers that already resolved disk and
+/// built-in vocabularies via `resolve_vocabs_for_file` should call `lower_v3_file_with_vocabs`.
+///
 /// Fails closed with `Err(SpecError::...)` on vocab-only files, empty `ensures`, empty `handlers`,
 /// unbound type dimensions, or unsupported AST constructs — NEVER emits hollow stubs.
 pub fn lower_v3_file(
     ast: &SpecFile,
+    v3_meta: &SpecV3Metadata,
+    lowered_v2: &LoweredSpec,
+    explicit_effect_budget: Option<u64>,
+) -> Result<(LoweredSpecV3, DeployBudgetV3Spec), SpecError> {
+    let resolved_vocabs = resolve_vocabs_for_file(ast, None)?;
+    lower_v3_file_with_vocabs(
+        ast,
+        &resolved_vocabs,
+        v3_meta,
+        lowered_v2,
+        explicit_effect_budget,
+    )
+}
+
+pub(super) fn lower_v3_file_with_vocabs(
+    ast: &SpecFile,
+    resolved_vocabs: &ResolvedVocabs,
     v3_meta: &SpecV3Metadata,
     lowered_v2: &LoweredSpec,
     explicit_effect_budget: Option<u64>,
@@ -757,7 +815,7 @@ pub fn lower_v3_file(
         });
     }
 
-    let top = collect_file_top_context(ast)?;
+    let top = collect_file_top_context(ast, resolved_vocabs)?;
 
     // Deterministic primary-item selection strictly mirroring `checker::v3::check_v3_file` Pass 3
     // (behavioral items only, zero dependence on deploy blocks!).
@@ -793,7 +851,7 @@ pub fn lower_v3_file(
                 comp.budgets.as_slice(),
             )
         } else if let Some(&m) = machines.first() {
-            let (lowered, lparams) = lower_machine_spec(m, &top, true)?;
+            let (lowered, lparams) = lower_machine_spec(m, &top)?;
             (
                 LoweredSpecV3::Machine(lowered),
                 m.name.node.as_str(),
@@ -882,7 +940,173 @@ pub fn lower_v3_file(
 // Top-level File Context Collection
 // ---------------------------------------------------------------------------
 
-fn collect_file_top_context(ast: &SpecFile) -> Result<FileTopContext<'_>, SpecError> {
+fn prescan_vocab_types(
+    vb: &VocabBlock,
+    var_types: &mut HashMap<String, TypeExpr>,
+    def_ret_types: &mut HashMap<String, TypeExpr>,
+    def_param_types: &mut HashMap<String, Vec<TypeExpr>>,
+    struct_field_types: &mut HashMap<(String, String), TypeExpr>,
+) {
+    for vi in &vb.items {
+        match vi {
+            VocabItem::Param(p) => {
+                var_types.insert(p.name.node.clone(), p.ty.node.clone());
+            }
+            VocabItem::Struct(st) => {
+                for f in &st.fields {
+                    struct_field_types
+                        .insert((st.name.node.clone(), f.name.node.clone()), f.ty.node.clone());
+                }
+            }
+            VocabItem::Def(d) => {
+                def_ret_types.insert(d.name.node.clone(), d.ret_ty.node.clone());
+                def_param_types.insert(
+                    d.name.node.clone(),
+                    d.params.iter().map(|p| p.ty.node.clone()).collect(),
+                );
+            }
+            VocabItem::Inductive(ind) => {
+                def_ret_types.insert(ind.name.node.clone(), TypeExpr::Bool);
+                def_param_types.insert(
+                    ind.name.node.clone(),
+                    ind.params.iter().map(|p| p.ty.node.clone()).collect(),
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_vocab_block<'a>(
+    vb: &'a VocabBlock,
+    param_vals: &mut HashMap<String, u64>,
+    params: &mut Vec<LoweredV3ParamDecl>,
+    structs: &mut Vec<LoweredV3StructDecl>,
+    enums: &mut Vec<LoweredV3EnumDecl>,
+    defs: &mut Vec<LoweredV3DefDecl>,
+    vocabs: &mut Vec<String>,
+    extern_ports: &mut Vec<LoweredV3ExternPort>,
+    port_effects: &mut Vec<&'a EffectDecl>,
+    vocab_invariants: &mut Vec<LoweredV3Expr>,
+    var_types: &HashMap<String, TypeExpr>,
+    def_ret_types: &HashMap<String, TypeExpr>,
+    def_param_types: &HashMap<String, Vec<TypeExpr>>,
+    struct_field_types: &HashMap<(String, String), TypeExpr>,
+) -> Result<(), SpecError> {
+    push_unique(vocabs, &vb.name.node);
+    let mut vocab_assumes: Vec<LoweredV3Expr> = Vec::new();
+    for vi in &vb.items {
+        match vi {
+            VocabItem::UseVocab(uv) => {
+                let entry = format_use_vocab(uv);
+                push_unique(vocabs, &entry);
+            }
+            VocabItem::Param(p) => {
+                let lowered = lower_param_decl(
+                    p,
+                    param_vals,
+                    var_types,
+                    def_ret_types,
+                    def_param_types,
+                    struct_field_types,
+                )?;
+                if let Some(v) = eval_param_u64(p, param_vals) {
+                    param_vals.insert(p.name.node.clone(), v);
+                }
+                upsert_param(params, lowered);
+            }
+            VocabItem::Struct(st) => {
+                upsert_struct(structs, lower_struct_decl(st, param_vals)?);
+            }
+            VocabItem::Enum(en) => {
+                upsert_enum(enums, lower_enum_decl(en, param_vals)?);
+            }
+            VocabItem::Def(d) => {
+                upsert_def(
+                    defs,
+                    lower_def_decl(
+                        d,
+                        param_vals,
+                        var_types,
+                        def_ret_types,
+                        def_param_types,
+                        struct_field_types,
+                    )?,
+                );
+            }
+            VocabItem::Inductive(ind) => {
+                upsert_def(
+                    defs,
+                    lower_inductive_as_def(
+                        ind,
+                        param_vals,
+                        var_types,
+                        def_ret_types,
+                        def_param_types,
+                        struct_field_types,
+                    )?,
+                );
+            }
+            VocabItem::ExternPort(ep) => {
+                for eff in &ep.effects {
+                    push_unique_port_effect(port_effects, eff);
+                }
+                upsert_extern_port(
+                    extern_ports,
+                    lower_extern_port(
+                        ep,
+                        param_vals,
+                        var_types,
+                        def_ret_types,
+                        def_param_types,
+                        struct_field_types,
+                    )?,
+                );
+            }
+            VocabItem::Assume(a) => {
+                let mut ectx = ExprLowerCtx::from_maps(
+                    param_vals,
+                    &[],
+                    var_types.clone(),
+                    def_ret_types,
+                    def_param_types,
+                    struct_field_types,
+                );
+                vocab_assumes.push(lower_expr(&a.expr, &mut ectx)?);
+            }
+            VocabItem::Invariant(inv) => {
+                let mut ectx = ExprLowerCtx::from_maps(
+                    param_vals,
+                    &[],
+                    var_types.clone(),
+                    def_ret_types,
+                    def_param_types,
+                    struct_field_types,
+                );
+                vocab_invariants.push(lower_expr(inv, &mut ectx)?);
+            }
+            VocabItem::Label(_) => {}
+        }
+    }
+    if !vocab_assumes.is_empty() {
+        upsert_extern_port(
+            extern_ports,
+            LoweredV3ExternPort {
+                name: format!("{}_assumptions", vb.name.node),
+                effects: Vec::new(),
+                events: Vec::new(),
+                assumptions: vocab_assumes,
+            },
+        );
+    }
+    Ok(())
+}
+
+fn collect_file_top_context<'a>(
+    ast: &'a SpecFile,
+    resolved_vocabs: &'a ResolvedVocabs,
+) -> Result<FileTopContext<'a>, SpecError> {
     let mut param_vals: HashMap<String, u64> = HashMap::new();
     let mut params: Vec<LoweredV3ParamDecl> = Vec::new();
     let mut structs: Vec<LoweredV3StructDecl> = Vec::new();
@@ -890,9 +1114,85 @@ fn collect_file_top_context(ast: &SpecFile) -> Result<FileTopContext<'_>, SpecEr
     let mut defs: Vec<LoweredV3DefDecl> = Vec::new();
     let mut vocabs: Vec<String> = Vec::new();
     let mut extern_ports: Vec<LoweredV3ExternPort> = Vec::new();
-    let mut hyperprops_by_target: HashMap<String, Vec<&HyperpropertyBlock>> = HashMap::new();
-    let mut machines_by_name: HashMap<String, &MachineSpec> = HashMap::new();
-    let mut deploys_by_name: HashMap<String, &DeployBlock> = HashMap::new();
+    let mut port_effects: Vec<&'a EffectDecl> = Vec::new();
+    let mut vocab_invariants: Vec<LoweredV3Expr> = Vec::new();
+    let mut var_types: HashMap<String, TypeExpr> = HashMap::new();
+    let mut def_ret_types: HashMap<String, TypeExpr> = HashMap::new();
+    let mut def_param_types: HashMap<String, Vec<TypeExpr>> = HashMap::new();
+    let mut struct_field_types: HashMap<(String, String), TypeExpr> = HashMap::new();
+    let mut hyperprops_by_target: HashMap<String, Vec<&'a HyperpropertyBlock>> = HashMap::new();
+    let mut machines_by_name: HashMap<String, &'a MachineSpec> = HashMap::new();
+    let mut deploys_by_name: HashMap<String, &'a DeployBlock> = HashMap::new();
+
+    // Pre-scan all external vocabularies and top-level declarations so expression type inference
+    // (especially Rat/Real propagation for `1 / 4`, `1 / 2`) sees forward-referenced defs & structs.
+    for ext_vb in &resolved_vocabs.external_vocabs {
+        prescan_vocab_types(
+            ext_vb,
+            &mut var_types,
+            &mut def_ret_types,
+            &mut def_param_types,
+            &mut struct_field_types,
+        );
+    }
+    for item in &ast.items {
+        match item {
+            TopItem::Param(p) => {
+                var_types.insert(p.name.node.clone(), p.ty.node.clone());
+            }
+            TopItem::Struct(st) => {
+                for f in &st.fields {
+                    struct_field_types
+                        .insert((st.name.node.clone(), f.name.node.clone()), f.ty.node.clone());
+                }
+            }
+            TopItem::Def(d) => {
+                def_ret_types.insert(d.name.node.clone(), d.ret_ty.node.clone());
+                def_param_types.insert(
+                    d.name.node.clone(),
+                    d.params.iter().map(|p| p.ty.node.clone()).collect(),
+                );
+            }
+            TopItem::Inductive(ind) => {
+                def_ret_types.insert(ind.name.node.clone(), TypeExpr::Bool);
+                def_param_types.insert(
+                    ind.name.node.clone(),
+                    ind.params.iter().map(|p| p.ty.node.clone()).collect(),
+                );
+            }
+            TopItem::Vocab(vb) => {
+                prescan_vocab_types(
+                    vb,
+                    &mut var_types,
+                    &mut def_ret_types,
+                    &mut def_param_types,
+                    &mut struct_field_types,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    // Load resolved external vocabularies first (topologically ordered) so imported enums,
+    // structs, params, defs, extern ports, and port effects are present in `LoweredSpecV3`.
+    for ext_vb in &resolved_vocabs.external_vocabs {
+        collect_vocab_block(
+            ext_vb,
+            &mut param_vals,
+            &mut params,
+            &mut structs,
+            &mut enums,
+            &mut defs,
+            &mut vocabs,
+            &mut extern_ports,
+            &mut port_effects,
+            &mut vocab_invariants,
+            &var_types,
+            &def_ret_types,
+            &def_param_types,
+            &struct_field_types,
+        )?;
+    }
 
     for item in &ast.items {
         match item {
@@ -905,96 +1205,110 @@ fn collect_file_top_context(ast: &SpecFile) -> Result<FileTopContext<'_>, SpecEr
                 push_unique(&mut vocabs, &entry);
             }
             TopItem::Stratified(s) => {
-                params.push(LoweredV3ParamDecl {
-                    name: "__stratified_level".to_string(),
-                    ty: LoweredV3Type::SpecLevel { lvl: s.level },
-                    val: LoweredV3Expr::U64Lit(s.level),
-                });
+                upsert_param(
+                    &mut params,
+                    LoweredV3ParamDecl {
+                        name: "__stratified_level".to_string(),
+                        ty: LoweredV3Type::SpecLevel { lvl: s.level },
+                        val: LoweredV3Expr::U64Lit(s.level),
+                    },
+                );
             }
             TopItem::Param(p) => {
-                let lowered = lower_param_decl(p, &param_vals)?;
+                let lowered = lower_param_decl(
+                    p,
+                    &param_vals,
+                    &var_types,
+                    &def_ret_types,
+                    &def_param_types,
+                    &struct_field_types,
+                )?;
                 if let Some(v) = eval_param_u64(p, &param_vals) {
                     param_vals.insert(p.name.node.clone(), v);
                 }
-                params.push(lowered);
+                upsert_param(&mut params, lowered);
             }
             TopItem::Principal(pr) => {
+                // Emit a strictly valid `U64` principal cardinality param (never ill-typed
+                // `Named("Principal")` which collapses `v3ParamsValid` to `False`!).
                 let count_expr = match &pr.count {
                     Some(dim) => LoweredV3Expr::U64Lit(resolve_dim_strict(dim, &param_vals)?),
                     None => LoweredV3Expr::U64Lit(1),
                 };
-                params.push(LoweredV3ParamDecl {
-                    name: format!("__principal_{}", pr.name.node),
-                    ty: LoweredV3Type::Named("Principal".to_string()),
-                    val: count_expr,
-                });
+                upsert_param(
+                    &mut params,
+                    LoweredV3ParamDecl {
+                        name: format!("__principal_{}", pr.name.node),
+                        ty: LoweredV3Type::U64,
+                        val: count_expr,
+                    },
+                );
             }
             TopItem::Struct(st) => {
-                structs.push(lower_struct_decl(st, &param_vals)?);
+                upsert_struct(&mut structs, lower_struct_decl(st, &param_vals)?);
             }
             TopItem::Enum(en) => {
-                enums.push(lower_enum_decl(en, &param_vals)?);
+                upsert_enum(&mut enums, lower_enum_decl(en, &param_vals)?);
             }
             TopItem::Def(d) => {
-                defs.push(lower_def_decl(d, &param_vals)?);
+                upsert_def(
+                    &mut defs,
+                    lower_def_decl(
+                        d,
+                        &param_vals,
+                        &var_types,
+                        &def_ret_types,
+                        &def_param_types,
+                        &struct_field_types,
+                    )?,
+                );
             }
             TopItem::Inductive(ind) => {
-                defs.push(lower_inductive_as_def(ind, &param_vals)?);
+                upsert_def(
+                    &mut defs,
+                    lower_inductive_as_def(
+                        ind,
+                        &param_vals,
+                        &var_types,
+                        &def_ret_types,
+                        &def_param_types,
+                        &struct_field_types,
+                    )?,
+                );
             }
             TopItem::ExternPort(ep) => {
-                extern_ports.push(lower_extern_port(ep, &param_vals)?);
+                for eff in &ep.effects {
+                    push_unique_port_effect(&mut port_effects, eff);
+                }
+                upsert_extern_port(
+                    &mut extern_ports,
+                    lower_extern_port(
+                        ep,
+                        &param_vals,
+                        &var_types,
+                        &def_ret_types,
+                        &def_param_types,
+                        &struct_field_types,
+                    )?,
+                );
             }
             TopItem::Vocab(vb) => {
-                push_unique(&mut vocabs, &vb.name.node);
-                for vi in &vb.items {
-                    match vi {
-                        VocabItem::UseVocab(uv) => {
-                            let entry = format_use_vocab(uv);
-                            push_unique(&mut vocabs, &entry);
-                        }
-                        VocabItem::Param(p) => {
-                            let lowered = lower_param_decl(p, &param_vals)?;
-                            if let Some(v) = eval_param_u64(p, &param_vals) {
-                                param_vals.insert(p.name.node.clone(), v);
-                            }
-                            params.push(lowered);
-                        }
-                        VocabItem::Struct(st) => {
-                            structs.push(lower_struct_decl(st, &param_vals)?);
-                        }
-                        VocabItem::Enum(en) => {
-                            enums.push(lower_enum_decl(en, &param_vals)?);
-                        }
-                        VocabItem::Def(d) => {
-                            defs.push(lower_def_decl(d, &param_vals)?);
-                        }
-                        VocabItem::Inductive(ind) => {
-                            defs.push(lower_inductive_as_def(ind, &param_vals)?);
-                        }
-                        VocabItem::ExternPort(ep) => {
-                            extern_ports.push(lower_extern_port(ep, &param_vals)?);
-                        }
-                        VocabItem::Assume(a) => {
-                            let mut ectx = ExprLowerCtx::new(&param_vals, &[]);
-                            extern_ports.push(LoweredV3ExternPort {
-                                name: format!("{}_assume", vb.name.node),
-                                effects: Vec::new(),
-                                events: Vec::new(),
-                                assumptions: vec![lower_expr(&a.expr, &mut ectx)?],
-                            });
-                        }
-                        VocabItem::Invariant(inv) => {
-                            let mut ectx = ExprLowerCtx::new(&param_vals, &[]);
-                            defs.push(LoweredV3DefDecl {
-                                name: format!("__vocab_{}_inv_{}", vb.name.node, defs.len()),
-                                params: Vec::new(),
-                                ret_ty: LoweredV3Type::Bool,
-                                body: lower_expr(inv, &mut ectx)?,
-                            });
-                        }
-                        VocabItem::Label(_) => {}
-                    }
-                }
+                collect_vocab_block(
+                    vb,
+                    &mut param_vals,
+                    &mut params,
+                    &mut structs,
+                    &mut enums,
+                    &mut defs,
+                    &mut vocabs,
+                    &mut extern_ports,
+                    &mut port_effects,
+                    &mut vocab_invariants,
+                    &var_types,
+                    &def_ret_types,
+                    &def_param_types,
+                    &struct_field_types,
+                )?;
             }
             TopItem::Hyperproperty(hp) => {
                 hyperprops_by_target
@@ -1026,6 +1340,12 @@ fn collect_file_top_context(ast: &SpecFile) -> Result<FileTopContext<'_>, SpecEr
         defs,
         vocabs,
         extern_ports,
+        port_effects,
+        vocab_invariants,
+        var_types,
+        def_ret_types,
+        def_param_types,
+        struct_field_types,
         hyperprops_by_target,
         machines_by_name,
         deploys_by_name,
@@ -1065,8 +1385,18 @@ fn lower_pure_spec(spec: &PureSpec, top: &FileTopContext<'_>) -> Result<PureLowe
         });
     }
 
-    let (params, param_vals) = extend_lowered_params(&top.params, &top.param_vals, &spec.params)?;
+    let (params, param_vals, local_var_types) =
+        extend_lowered_params(&top.params, &top.param_vals, &spec.params, top)?;
     let vocabs = merge_vocabs(&top.vocabs, &spec.vocab_uses);
+
+    let mut ectx = ExprLowerCtx::from_maps(
+        &param_vals,
+        &[],
+        local_var_types,
+        &top.def_ret_types,
+        &top.def_param_types,
+        &top.struct_field_types,
+    );
 
     let mut inputs = Vec::with_capacity(spec.inputs.len());
     let mut array_lens = HashMap::new();
@@ -1074,17 +1404,20 @@ fn lower_pure_spec(spec: &PureSpec, top: &FileTopContext<'_>) -> Result<PureLowe
         if let Some(bounds) = type_len_bounds(&inp.ty.node, &param_vals) {
             array_lens.insert(inp.name.node.clone(), bounds);
         }
+        ectx.var_types
+            .insert(inp.name.node.clone(), inp.ty.node.clone());
         inputs.push(lower_var_decl(inp, &param_vals)?);
     }
 
     let mut outputs = Vec::with_capacity(spec.outputs.len());
     for out in &spec.outputs {
+        ectx.var_types
+            .insert(out.name.node.clone(), out.ty.node.clone());
         outputs.push(lower_var_decl(out, &param_vals)?);
     }
 
     let entropies = lower_entropy_decls(&spec.entropies, &param_vals)?;
 
-    let mut ectx = ExprLowerCtx::new(&param_vals, &[]);
     let mut requires = Vec::with_capacity(spec.requires.len());
     for req in &spec.requires {
         requires.push(lower_expr(req, &mut ectx)?);
@@ -1098,7 +1431,13 @@ fn lower_pure_spec(spec: &PureSpec, top: &FileTopContext<'_>) -> Result<PureLowe
         .ties
         .first()
         .map_or(TiePolicy::Any, |t| TiePolicy::from(t.node));
-    let hypers = lower_all_hypers(&spec.hypers, &spec.name.node, top, &param_vals)?;
+    let hypers = lower_all_hypers(
+        &spec.hypers,
+        &spec.name.node,
+        top,
+        &param_vals,
+        &ectx.var_types,
+    )?;
 
     Ok((
         LoweredV3PureSpec {
@@ -1124,7 +1463,6 @@ fn lower_pure_spec(spec: &PureSpec, top: &FileTopContext<'_>) -> Result<PureLowe
 fn lower_machine_spec(
     spec: &MachineSpec,
     top: &FileTopContext<'_>,
-    include_top_decls: bool,
 ) -> Result<(LoweredV3MachineSpec, HashMap<String, u64>), SpecError> {
     if spec.handlers.is_empty() {
         return Err(SpecError::VacuousSpec {
@@ -1136,40 +1474,38 @@ fn lower_machine_spec(
         });
     }
 
-    let (base_params, base_structs, base_enums, mut defs, base_vocabs, mut extern_ports) =
-        if include_top_decls {
-            (
-                top.params.as_slice(),
-                top.structs.clone(),
-                top.enums.clone(),
-                top.defs.clone(),
-                top.vocabs.as_slice(),
-                top.extern_ports.clone(),
-            )
-        } else {
-            (
-                &[][..],
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                &[][..],
-                Vec::new(),
-            )
-        };
+    let mut defs = top.defs.clone();
+    let mut extern_ports = top.extern_ports.clone();
 
-    let (params, param_vals) = extend_lowered_params(base_params, &top.param_vals, &spec.params)?;
-    let vocabs = merge_vocabs(base_vocabs, &spec.vocab_uses);
+    let (params, param_vals, mut machine_var_types) =
+        extend_lowered_params(&top.params, &top.param_vals, &spec.params, top)?;
+    let vocabs = merge_vocabs(&top.vocabs, &spec.vocab_uses);
 
     let mut states = Vec::with_capacity(spec.states.len());
     for st in &spec.states {
-        states.push(lower_state_decl(st, &param_vals)?);
+        machine_var_types.insert(st.name.node.clone(), st.ty.node.clone());
+        states.push(lower_state_decl(
+            st,
+            &param_vals,
+            &machine_var_types,
+            &top.def_ret_types,
+            &top.def_param_types,
+            &top.struct_field_types,
+        )?);
     }
 
+    // Collect local `spec.effects` first (tags 0..spec.effects.len()) and gather all available
+    // imported / extern-port effects so emitted imported effects receive real tags & param types.
     let mut effects = Vec::with_capacity(spec.effects.len());
     let mut effect_tags: HashMap<String, u64> = HashMap::new();
+    let mut effect_param_types: HashMap<String, Vec<TypeExpr>> = HashMap::new();
     for (idx, eff) in spec.effects.iter().enumerate() {
         let tag = idx as u64;
         effect_tags.insert(eff.name.node.clone(), tag);
+        effect_param_types.insert(
+            eff.name.node.clone(),
+            eff.params.iter().map(|p| p.ty.node.clone()).collect(),
+        );
         let mut eff_params = Vec::with_capacity(eff.params.len());
         for p in &eff.params {
             eff_params.push(lower_var_decl(p, &param_vals)?);
@@ -1181,25 +1517,58 @@ fn lower_machine_spec(
         });
     }
 
+    let mut available_port_effects: Vec<&EffectDecl> = top.port_effects.clone();
     for ep in &spec.extern_ports {
-        extern_ports.push(lower_extern_port(ep, &param_vals)?);
+        for eff in &ep.effects {
+            push_unique_port_effect(&mut available_port_effects, eff);
+        }
+        upsert_extern_port(
+            &mut extern_ports,
+            lower_extern_port(
+                ep,
+                &param_vals,
+                &machine_var_types,
+                &top.def_ret_types,
+                &top.def_param_types,
+                &top.struct_field_types,
+            )?,
+        );
     }
+    for eff in &available_port_effects {
+        effect_param_types
+            .entry(eff.name.node.clone())
+            .or_insert_with(|| eff.params.iter().map(|p| p.ty.node.clone()).collect());
+    }
+
+    let mut ectx = ExprLowerCtx::from_maps(
+        &param_vals,
+        &[],
+        machine_var_types.clone(),
+        &top.def_ret_types,
+        &top.def_param_types,
+        &top.struct_field_types,
+    );
+
     if !spec.assumes.is_empty() {
-        let mut ectx = ExprLowerCtx::new(&param_vals, &[]);
         let mut assumptions = Vec::with_capacity(spec.assumes.len());
         for a in &spec.assumes {
             assumptions.push(lower_expr(&a.expr, &mut ectx)?);
         }
-        extern_ports.push(LoweredV3ExternPort {
-            name: format!("{}_assumptions", spec.name.node),
-            effects: Vec::new(),
-            events: Vec::new(),
-            assumptions,
-        });
+        // Aligns directly with `V3Semantics.v3ExternPortTriggered` (`effects = [] ∧ events = [] ∧
+        // assumptions ≠ []` triggers on every accepting transition).
+        upsert_extern_port(
+            &mut extern_ports,
+            LoweredV3ExternPort {
+                name: format!("{}_assumptions", spec.name.node),
+                effects: Vec::new(),
+                events: Vec::new(),
+                assumptions,
+            },
+        );
     }
 
-    // Preserve ODE clauses losslessly as typed helper definitions.
-    let mut ectx = ExprLowerCtx::new(&param_vals, &[]);
+    // Preserve ODE clauses losslessly as typed helper definitions (in `Real` expression context).
+    let real_hint = TypeExpr::Real { eps: None };
     for ode in &spec.odes {
         defs.push(LoweredV3DefDecl {
             name: format!("__ode_{}", ode.var.node),
@@ -1208,13 +1577,14 @@ fn lower_machine_spec(
                 eps_num: 0,
                 eps_den: 1,
             },
-            body: lower_expr(&ode.rhs, &mut ectx)?,
+            body: lower_expr_expected(&ode.rhs, Some(&real_hint), &mut ectx)?,
         });
     }
 
     let entropies = lower_entropy_decls(&spec.entropies, &param_vals)?;
 
-    let mut invariants = Vec::with_capacity(spec.invariants.len());
+    let mut invariants = Vec::with_capacity(top.vocab_invariants.len() + spec.invariants.len());
+    invariants.extend(top.vocab_invariants.iter().cloned());
     for inv in &spec.invariants {
         invariants.push(lower_expr(inv, &mut ectx)?);
     }
@@ -1228,7 +1598,13 @@ fn lower_machine_spec(
         })
         .collect();
 
-    let hypers = lower_all_hypers(&spec.hypers, &spec.name.node, top, &param_vals)?;
+    let hypers = lower_all_hypers(
+        &spec.hypers,
+        &spec.name.node,
+        top,
+        &param_vals,
+        &machine_var_types,
+    )?;
 
     let mut handlers = Vec::with_capacity(spec.handlers.len());
     for (idx, h) in spec.handlers.iter().enumerate() {
@@ -1236,16 +1612,28 @@ fn lower_machine_spec(
             h,
             idx as u64,
             &param_vals,
+            &machine_var_types,
+            top,
             &mut effect_tags,
+            &effect_param_types,
         )?);
     }
+
+    // Populate `effects` with emitted imported effects (preserving their exact handler emission
+    // tags) and any remaining declared extern-port effects so `decodeV3EffectRecord?` succeeds.
+    append_port_and_emitted_effects(
+        &mut effects,
+        &mut effect_tags,
+        &available_port_effects,
+        &param_vals,
+    )?;
 
     Ok((
         LoweredV3MachineSpec {
             name: spec.name.node.clone(),
             params,
-            structs: base_structs,
-            enums: base_enums,
+            structs: top.structs.clone(),
+            enums: top.enums.clone(),
             defs,
             vocabs,
             states,
@@ -1288,12 +1676,21 @@ fn lower_stream_spec(
         });
     }
 
-    let (params, param_vals) = extend_lowered_params(&top.params, &top.param_vals, &spec.params)?;
+    let (params, param_vals, mut stream_var_types) =
+        extend_lowered_params(&top.params, &top.param_vals, &spec.params, top)?;
     let vocabs = merge_vocabs(&top.vocabs, &spec.vocab_uses);
 
     let mut states = Vec::with_capacity(spec.states.len());
     for st in &spec.states {
-        states.push(lower_state_decl(st, &param_vals)?);
+        stream_var_types.insert(st.name.node.clone(), st.ty.node.clone());
+        states.push(lower_state_decl(
+            st,
+            &param_vals,
+            &stream_var_types,
+            &top.def_ret_types,
+            &top.def_param_types,
+            &top.struct_field_types,
+        )?);
     }
 
     let mut inputs = Vec::with_capacity(spec.inputs.len());
@@ -1302,18 +1699,28 @@ fn lower_stream_spec(
         if let Some(bounds) = type_len_bounds(&inp.ty.node, &param_vals) {
             array_lens.insert(inp.name.node.clone(), bounds);
         }
+        stream_var_types.insert(inp.name.node.clone(), inp.ty.node.clone());
         inputs.push(lower_var_decl(inp, &param_vals)?);
     }
 
     let mut outputs = Vec::with_capacity(spec.outputs.len());
     for out in &spec.outputs {
+        stream_var_types.insert(out.name.node.clone(), out.ty.node.clone());
         outputs.push(lower_var_decl(out, &param_vals)?);
     }
 
     let entropies = lower_entropy_decls(&spec.entropies, &param_vals)?;
 
-    let mut ectx = ExprLowerCtx::new(&param_vals, &[]);
-    let mut invariants = Vec::with_capacity(spec.invariants.len());
+    let mut ectx = ExprLowerCtx::from_maps(
+        &param_vals,
+        &[],
+        stream_var_types.clone(),
+        &top.def_ret_types,
+        &top.def_param_types,
+        &top.struct_field_types,
+    );
+    let mut invariants = Vec::with_capacity(top.vocab_invariants.len() + spec.invariants.len());
+    invariants.extend(top.vocab_invariants.iter().cloned());
     for inv in &spec.invariants {
         invariants.push(lower_expr(inv, &mut ectx)?);
     }
@@ -1329,10 +1736,35 @@ fn lower_stream_spec(
     }
 
     let mut effect_tags: HashMap<String, u64> = HashMap::new();
+    let effect_param_types: HashMap<String, Vec<TypeExpr>> = top
+        .port_effects
+        .iter()
+        .map(|eff| {
+            (
+                eff.name.node.clone(),
+                eff.params.iter().map(|p| p.ty.node.clone()).collect(),
+            )
+        })
+        .collect();
+    let reply_ty = spec.outputs.first().map(|o| &o.ty.node);
     let mut chunk_stmts = Vec::new();
     if let Some(ref chunk) = spec.chunk {
+        let mut cctx = ExprLowerCtx::from_maps(
+            &param_vals,
+            &[],
+            stream_var_types.clone(),
+            &top.def_ret_types,
+            &top.def_param_types,
+            &top.struct_field_types,
+        );
         for stmt in &chunk.body {
-            if let Some(lowered) = lower_chunk_stmt(stmt, &param_vals, &mut effect_tags)? {
+            if let Some(lowered) = lower_chunk_stmt(
+                stmt,
+                &mut cctx,
+                &mut effect_tags,
+                &effect_param_types,
+                reply_ty,
+            )? {
                 chunk_stmts.push(lowered);
             }
         }
@@ -1348,7 +1780,13 @@ fn lower_stream_spec(
         });
     }
 
-    let hypers = lower_all_hypers(&spec.hypers, &spec.name.node, top, &param_vals)?;
+    let hypers = lower_all_hypers(
+        &spec.hypers,
+        &spec.name.node,
+        top,
+        &param_vals,
+        &stream_var_types,
+    )?;
 
     Ok((
         LoweredV3StreamSpec {
@@ -1394,7 +1832,8 @@ fn lower_relate_spec(
         });
     }
 
-    let (params, param_vals) = extend_lowered_params(&top.params, &top.param_vals, &spec.params)?;
+    let (params, param_vals, mut relate_var_types) =
+        extend_lowered_params(&top.params, &top.param_vals, &spec.params, top)?;
     let vocabs = merge_vocabs(&top.vocabs, &spec.vocab_uses);
 
     let mut array_lens = HashMap::new();
@@ -1405,10 +1844,19 @@ fn lower_relate_spec(
         array_lens.insert(spec.rhs.name.node.clone(), bounds);
     }
 
+    relate_var_types.insert(spec.lhs.name.node.clone(), spec.lhs.ty.node.clone());
+    relate_var_types.insert(spec.rhs.name.node.clone(), spec.rhs.ty.node.clone());
     let lhs = lower_var_decl(&spec.lhs, &param_vals)?;
     let rhs = lower_var_decl(&spec.rhs, &param_vals)?;
 
-    let mut ectx = ExprLowerCtx::new(&param_vals, &[]);
+    let mut ectx = ExprLowerCtx::from_maps(
+        &param_vals,
+        &[],
+        relate_var_types.clone(),
+        &top.def_ret_types,
+        &top.def_param_types,
+        &top.struct_field_types,
+    );
     let mut requires = Vec::with_capacity(spec.requires.len());
     for req in &spec.requires {
         requires.push(lower_expr(req, &mut ectx)?);
@@ -1428,7 +1876,13 @@ fn lower_relate_spec(
 
     // Preserve any inline or top-level hyperproperties on `relate` via helper defs so nothing is dropped.
     let mut defs = top.defs.clone();
-    let hypers = lower_all_hypers(&spec.hypers, &spec.name.node, top, &param_vals)?;
+    let hypers = lower_all_hypers(
+        &spec.hypers,
+        &spec.name.node,
+        top,
+        &param_vals,
+        &relate_var_types,
+    )?;
     for (idx, hc) in hypers.into_iter().enumerate() {
         defs.push(LoweredV3DefDecl {
             name: format!("__relate_hyper_{idx}_{}_{}", hc.run1, hc.run2),
@@ -1480,20 +1934,34 @@ fn lower_protocol_spec(
         });
     }
 
-    let (params, param_vals) = extend_lowered_params(&top.params, &top.param_vals, &proto.params)?;
+    let (params, param_vals, mut proto_var_types) =
+        extend_lowered_params(&top.params, &top.param_vals, &proto.params, top)?;
     let vocabs = merge_vocabs(&top.vocabs, &proto.vocab_uses);
     let roles: Vec<String> = proto.roles.iter().map(|r| r.node.clone()).collect();
 
     let mut states = Vec::with_capacity(proto.states.len());
     for st in &proto.states {
-        states.push(lower_state_decl(st, &param_vals)?);
+        proto_var_types.insert(st.name.node.clone(), st.ty.node.clone());
+        states.push(lower_state_decl(
+            st,
+            &param_vals,
+            &proto_var_types,
+            &top.def_ret_types,
+            &top.def_param_types,
+            &top.struct_field_types,
+        )?);
     }
 
     let mut effects = Vec::with_capacity(proto.effects.len());
     let mut effect_tags: HashMap<String, u64> = HashMap::new();
+    let mut effect_param_types: HashMap<String, Vec<TypeExpr>> = HashMap::new();
     for (idx, eff) in proto.effects.iter().enumerate() {
         let tag = idx as u64;
         effect_tags.insert(eff.name.node.clone(), tag);
+        effect_param_types.insert(
+            eff.name.node.clone(),
+            eff.params.iter().map(|p| p.ty.node.clone()).collect(),
+        );
         let mut eff_params = Vec::with_capacity(eff.params.len());
         for p in &eff.params {
             eff_params.push(lower_var_decl(p, &param_vals)?);
@@ -1504,15 +1972,34 @@ fn lower_protocol_spec(
             params: eff_params,
         });
     }
+    for eff in &top.port_effects {
+        effect_param_types
+            .entry(eff.name.node.clone())
+            .or_insert_with(|| eff.params.iter().map(|p| p.ty.node.clone()).collect());
+    }
 
-    let mut ectx = ExprLowerCtx::new(&param_vals, &[]);
-    let mut invariants = Vec::with_capacity(proto.invariants.len());
+    let mut ectx = ExprLowerCtx::from_maps(
+        &param_vals,
+        &[],
+        proto_var_types.clone(),
+        &top.def_ret_types,
+        &top.def_param_types,
+        &top.struct_field_types,
+    );
+    let mut invariants = Vec::with_capacity(top.vocab_invariants.len() + proto.invariants.len());
+    invariants.extend(top.vocab_invariants.iter().cloned());
     for inv in &proto.invariants {
         invariants.push(lower_expr(inv, &mut ectx)?);
     }
 
     let mut defs = top.defs.clone();
-    let hypers = lower_all_hypers(&proto.hypers, &proto.name.node, top, &param_vals)?;
+    let hypers = lower_all_hypers(
+        &proto.hypers,
+        &proto.name.node,
+        top,
+        &param_vals,
+        &proto_var_types,
+    )?;
     for (idx, hc) in hypers.into_iter().enumerate() {
         defs.push(LoweredV3DefDecl {
             name: format!("__protocol_hyper_{idx}_{}_{}", hc.run1, hc.run2),
@@ -1524,19 +2011,35 @@ fn lower_protocol_spec(
 
     let mut steps = Vec::with_capacity(proto.steps.len());
     for (idx, step) in proto.steps.iter().enumerate() {
+        let mut step_var_types = proto_var_types.clone();
         let mut step_params = Vec::with_capacity(step.params.len());
         for p in &step.params {
+            step_var_types.insert(p.name.node.clone(), p.ty.node.clone());
             step_params.push(lower_var_decl(p, &param_vals)?);
         }
         let ok_ty = lower_type(&step.ok_type, &param_vals, 0)?;
 
         let mut stmts = Vec::with_capacity(step.whens.len() + step.body.len());
-        let mut wctx = ExprLowerCtx::new(&param_vals, &[]);
+        let mut wctx = ExprLowerCtx::from_maps(
+            &param_vals,
+            &[],
+            step_var_types,
+            &top.def_ret_types,
+            &top.def_param_types,
+            &top.struct_field_types,
+        );
         for w in &step.whens {
             stmts.push(LoweredV3Stmt::Req(lower_expr(w, &mut wctx)?));
         }
         for stmt in &step.body {
-            if let Some(lowered) = lower_handler_stmt(stmt, &param_vals, &mut effect_tags, 0)? {
+            if let Some(lowered) = lower_handler_stmt(
+                stmt,
+                &mut wctx,
+                &mut effect_tags,
+                &effect_param_types,
+                &step.ok_type.node,
+                0,
+            )? {
                 stmts.push(lowered);
             }
         }
@@ -1558,6 +2061,13 @@ fn lower_protocol_spec(
         });
     }
 
+    append_port_and_emitted_effects(
+        &mut effects,
+        &mut effect_tags,
+        &top.port_effects,
+        &param_vals,
+    )?;
+
     Ok((
         LoweredV3ProtocolSpec {
             name: proto.name.node.clone(),
@@ -1574,6 +2084,19 @@ fn lower_protocol_spec(
         },
         param_vals,
     ))
+}
+
+fn channel_mode_mask(is_async: bool, modes: &[ChannelMode]) -> u64 {
+    let mut mask = if is_async { 16u64 } else { 0u64 };
+    for m in modes {
+        match m {
+            ChannelMode::Lossy => mask |= 1,
+            ChannelMode::Duplicating => mask |= 2,
+            ChannelMode::Reordering => mask |= 4,
+            ChannelMode::Reliable => mask |= 8,
+        }
+    }
+    mask
 }
 
 fn lower_compose_spec(
@@ -1593,99 +2116,155 @@ fn lower_compose_spec(
     let mut params = top.params.clone();
     let mut defs = top.defs.clone();
     let vocabs = merge_vocabs(&top.vocabs, &comp.vocab_uses);
+    let mut compose_var_types = top.var_types.clone();
+    let mut channel_ids: HashMap<String, (u64, TypeExpr)> = HashMap::new();
 
-    // Preserve compose-local principals, channels, fault/network models, at_most, utilities, refines
-    // losslessly so zero behavioral clauses are dropped.
+    // Preserve compose-local metadata ONLY via strictly `V3Val.hasTypeBool`-valid typed params
+    // (`U64`, `Bool`, `Chan<T> = U64Lit`, `Bytes = StrLit`) so `v3ParamsValid` NEVER collapses!
     for pr in &comp.principals {
         let count_expr = match &pr.count {
             Some(dim) => LoweredV3Expr::U64Lit(resolve_dim_strict(dim, &top.param_vals)?),
             None => LoweredV3Expr::U64Lit(1),
         };
-        params.push(LoweredV3ParamDecl {
-            name: format!("__principal_{}", pr.name.node),
-            ty: LoweredV3Type::Named("Principal".to_string()),
-            val: count_expr,
-        });
+        upsert_param(
+            &mut params,
+            LoweredV3ParamDecl {
+                name: format!("__principal_{}", pr.name.node),
+                ty: LoweredV3Type::U64,
+                val: count_expr,
+            },
+        );
     }
     if let Some(ref fm) = comp.fault_model {
-        let label = match fm.node {
-            FaultModel::CrashStop => "crash_stop",
-            FaultModel::CrashRecovery => "crash_recovery",
-            FaultModel::Byzantine => "byzantine",
+        let code = match fm.node {
+            FaultModel::CrashStop => 0u64,
+            FaultModel::CrashRecovery => 1u64,
+            FaultModel::Byzantine => 2u64,
         };
-        params.push(LoweredV3ParamDecl {
-            name: "__fault_model".to_string(),
-            ty: LoweredV3Type::Named("FaultModel".to_string()),
-            val: LoweredV3Expr::StrLit(label.to_string()),
-        });
+        upsert_param(
+            &mut params,
+            LoweredV3ParamDecl {
+                name: "__fault_model".to_string(),
+                ty: LoweredV3Type::U64,
+                val: LoweredV3Expr::U64Lit(code),
+            },
+        );
     }
     if let Some(ref nm) = comp.network_model {
-        let label = match nm.node {
-            NetworkModel::Synchronous => "synchronous",
-            NetworkModel::PartialSynchrony => "partial_synchrony",
-            NetworkModel::Asynchronous => "asynchronous",
+        let code = match nm.node {
+            NetworkModel::Synchronous => 0u64,
+            NetworkModel::PartialSynchrony => 1u64,
+            NetworkModel::Asynchronous => 2u64,
         };
-        params.push(LoweredV3ParamDecl {
-            name: "__network_model".to_string(),
-            ty: LoweredV3Type::Named("NetworkModel".to_string()),
-            val: LoweredV3Expr::StrLit(label.to_string()),
-        });
+        upsert_param(
+            &mut params,
+            LoweredV3ParamDecl {
+                name: "__network_model".to_string(),
+                ty: LoweredV3Type::U64,
+                val: LoweredV3Expr::U64Lit(code),
+            },
+        );
     }
     for (idx, am) in comp.at_most.iter().enumerate() {
-        let mut args = vec![
-            LoweredV3Expr::U64Lit(am.faulty),
-            LoweredV3Expr::U64Lit(am.total),
-        ];
-        if let Some(ref among) = am.among {
-            args.push(LoweredV3Expr::StrLit(among.node.clone()));
-        }
-        params.push(LoweredV3ParamDecl {
-            name: format!("__at_most_{idx}"),
-            ty: LoweredV3Type::Bool,
-            val: LoweredV3Expr::Call {
-                fn_name: "at_most_faulty".to_string(),
-                args,
+        upsert_param(
+            &mut params,
+            LoweredV3ParamDecl {
+                name: format!("__at_most_{idx}"),
+                ty: LoweredV3Type::Bool,
+                val: LoweredV3Expr::BinOp {
+                    op: LoweredV3BinOp::Le,
+                    lhs: Box::new(LoweredV3Expr::U64Lit(am.faulty)),
+                    rhs: Box::new(LoweredV3Expr::U64Lit(am.total)),
+                },
             },
-        });
+        );
     }
     for ch in &comp.channels {
         let elem = lower_type(&ch.elem_ty, &top.param_vals, 0)?;
-        let mode_strs: Vec<LoweredV3Expr> = ch
-            .modes
-            .iter()
-            .map(|m| LoweredV3Expr::StrLit(format!("{m:?}")))
-            .collect();
-        params.push(LoweredV3ParamDecl {
-            name: format!("__channel_{}", ch.name.node),
-            ty: LoweredV3Type::Chan {
-                inner: Box::new(elem),
+        let mode_mask = channel_mode_mask(ch.is_async, &ch.modes);
+        channel_ids.insert(
+            ch.name.node.clone(),
+            (
+                mode_mask,
+                TypeExpr::Chan {
+                    elem: Box::new(ch.elem_ty.clone()),
+                },
+            ),
+        );
+        compose_var_types.insert(
+            ch.name.node.clone(),
+            TypeExpr::Chan {
+                elem: Box::new(ch.elem_ty.clone()),
             },
-            val: LoweredV3Expr::ArrayLit(mode_strs),
-        });
+        );
+        upsert_param(
+            &mut params,
+            LoweredV3ParamDecl {
+                name: format!("__channel_{}", ch.name.node),
+                ty: LoweredV3Type::Chan {
+                    inner: Box::new(elem),
+                },
+                val: LoweredV3Expr::U64Lit(mode_mask),
+            },
+        );
     }
-    for nc in &comp.new_channels {
+    for (idx, nc) in comp.new_channels.iter().enumerate() {
         let elem = lower_type(&nc.elem_ty, &top.param_vals, 0)?;
-        params.push(LoweredV3ParamDecl {
-            name: format!("__new_channel_{}", nc.name.node),
-            ty: LoweredV3Type::Chan {
-                inner: Box::new(elem),
+        let chan_id = idx as u64;
+        channel_ids.insert(
+            nc.name.node.clone(),
+            (
+                chan_id,
+                TypeExpr::Chan {
+                    elem: Box::new(nc.elem_ty.clone()),
+                },
+            ),
+        );
+        compose_var_types.insert(
+            nc.name.node.clone(),
+            TypeExpr::Chan {
+                elem: Box::new(nc.elem_ty.clone()),
             },
-            val: LoweredV3Expr::UnitLit,
-        });
+        );
+        upsert_param(
+            &mut params,
+            LoweredV3ParamDecl {
+                name: format!("__new_channel_{}", nc.name.node),
+                ty: LoweredV3Type::Chan {
+                    inner: Box::new(elem),
+                },
+                val: LoweredV3Expr::U64Lit(chan_id),
+            },
+        );
     }
     for (idx, rf) in comp.refines.iter().enumerate() {
-        params.push(LoweredV3ParamDecl {
-            name: format!("__refines_{idx}"),
-            ty: LoweredV3Type::Named("Refines".to_string()),
-            val: LoweredV3Expr::StrLit(rf.node.clone()),
-        });
+        upsert_param(
+            &mut params,
+            LoweredV3ParamDecl {
+                name: format!("__refines_{idx}"),
+                ty: LoweredV3Type::Bytes {
+                    min_len: 0,
+                    max_len: rf.node.len() as u64,
+                },
+                val: LoweredV3Expr::StrLit(rf.node.clone()),
+            },
+        );
     }
     for util in &comp.utilities {
+        let mut u_var_types = compose_var_types.clone();
         let mut u_params = Vec::with_capacity(util.params.len());
         for p in &util.params {
+            u_var_types.insert(p.name.node.clone(), p.ty.node.clone());
             u_params.push(lower_var_decl(p, &top.param_vals)?);
         }
-        let mut ectx = ExprLowerCtx::new(&top.param_vals, &[]);
+        let mut ectx = ExprLowerCtx::from_maps(
+            &top.param_vals,
+            &[],
+            u_var_types,
+            &top.def_ret_types,
+            &top.def_param_types,
+            &top.struct_field_types,
+        );
         defs.push(LoweredV3DefDecl {
             name: format!("__utility_{}", util.principal.node),
             params: u_params,
@@ -1694,8 +2273,10 @@ fn lower_compose_spec(
         });
     }
 
-    // Recursively lower EVERY `use` child machine as a full `LoweredV3MachineSpec`.
-    let mut children = Vec::with_capacity(comp.uses.len());
+    let mut alias_field_types: HashMap<(String, String), TypeExpr> = HashMap::new();
+
+    // Recursively lower EVERY `use` child machine WITH full top-level params/structs/enums/defs!
+    let mut children = Vec::with_capacity(comp.uses.len() + comp.spawns.len());
     for u in &comp.uses {
         let Some(&m) = top.machines_by_name.get(&u.machine.node) else {
             return Err(SpecError::InvalidComposition {
@@ -1706,11 +2287,17 @@ fn lower_compose_spec(
                 ),
             });
         };
-        let (child_v3, _) = lower_machine_spec(m, top, false)?;
+        for st in &m.states {
+            alias_field_types.insert(
+                (u.alias.node.clone(), st.name.node.clone()),
+                st.ty.node.clone(),
+            );
+        }
+        let (child_v3, _) = lower_machine_spec(m, top)?;
         children.push((u.alias.node.clone(), child_v3));
     }
 
-    // Recursively lower EVERY `spawn` child machine into `children` AND record `(alias, machine)` in `spawns`.
+    // Recursively lower EVERY `spawn` child machine WITH full top-level decls AND record in `spawns`.
     let mut spawns = Vec::with_capacity(comp.spawns.len());
     for sp in &comp.spawns {
         let Some(&m) = top.machines_by_name.get(&sp.machine.node) else {
@@ -1722,15 +2309,48 @@ fn lower_compose_spec(
                 ),
             });
         };
-        let (mut child_v3, _) = lower_machine_spec(m, top, false)?;
+        for st in &m.states {
+            alias_field_types.insert(
+                (sp.alias.node.clone(), st.name.node.clone()),
+                st.ty.node.clone(),
+            );
+        }
+        let (mut child_v3, _) = lower_machine_spec(m, top)?;
         if !sp.args.is_empty() {
-            let mut ectx = ExprLowerCtx::new(&top.param_vals, &[]);
+            let mut ectx = ExprLowerCtx::from_maps(
+                &top.param_vals,
+                &[],
+                compose_var_types.clone(),
+                &top.def_ret_types,
+                &top.def_param_types,
+                &top.struct_field_types,
+            );
             for (arg_idx, arg) in sp.args.iter().enumerate() {
-                child_v3.params.push(LoweredV3ParamDecl {
-                    name: format!("__spawn_arg_{arg_idx}"),
-                    ty: LoweredV3Type::U64,
-                    val: lower_expr(arg, &mut ectx)?,
-                });
+                let (arg_ty, arg_val) = if let Expr::Var(ref name) = arg.node
+                    && let Some(&(cid, ref cty)) = channel_ids.get(name)
+                {
+                    let lowered_ty =
+                        lower_type(&Spanned::new(cty.clone(), arg.span), &top.param_vals, 0)?;
+                    (lowered_ty, LoweredV3Expr::U64Lit(cid))
+                } else {
+                    let inferred = infer_expr_type(&arg.node, &ectx, 0);
+                    let lowered_ty = match &inferred {
+                        Some(t) => {
+                            lower_type(&Spanned::new(t.clone(), arg.span), &top.param_vals, 0)?
+                        }
+                        None => LoweredV3Type::U64,
+                    };
+                    let val = lower_expr_expected(arg, inferred.as_ref(), &mut ectx)?;
+                    (lowered_ty, val)
+                };
+                upsert_param(
+                    &mut child_v3.params,
+                    LoweredV3ParamDecl {
+                        name: format!("__spawn_arg_{arg_idx}"),
+                        ty: arg_ty,
+                        val: arg_val,
+                    },
+                );
             }
         }
         if !children.iter().any(|(a, _)| a == &sp.alias.node) {
@@ -1739,16 +2359,39 @@ fn lower_compose_spec(
         spawns.push((sp.alias.node.clone(), sp.machine.node.clone()));
     }
 
-    let routes: Vec<LoweredV3RouteEdge> = comp
-        .routes
-        .iter()
-        .map(|r| LoweredV3RouteEdge {
+    // Preserve explicit `RouteDecl` argument-index projection (`arg_map`) matching
+    // `Wrela.Constitution.V3Semantics.V3RouteEdge.argMap`.
+    let mut routes = Vec::with_capacity(comp.routes.len());
+    for r in &comp.routes {
+        let mut arg_map = Vec::with_capacity(r.dst_args.len());
+        for dst_arg in &r.dst_args {
+            let Some(pos) = r
+                .src_params
+                .iter()
+                .position(|sp| sp.node == dst_arg.node)
+            else {
+                return Err(SpecError::InvalidComposition {
+                    span: dst_arg.span,
+                    message: format!(
+                        "route '{}.{} -> {}.{}' references argument '{}' not bound in source effect parameters",
+                        r.src_alias.node,
+                        r.src_effect.node,
+                        r.dst_alias.node,
+                        r.dst_handler.node,
+                        dst_arg.node
+                    ),
+                });
+            };
+            arg_map.push(pos as u64);
+        }
+        routes.push(LoweredV3RouteEdge {
             src_alias: r.src_alias.node.clone(),
             src_eff: r.src_effect.node.clone(),
             dst_alias: r.dst_alias.node.clone(),
             dst_cmd: r.dst_handler.node.clone(),
-        })
-        .collect();
+            arg_map,
+        });
+    }
 
     let mut exposed_handlers = Vec::with_capacity(comp.exposed_handlers.len());
     for (idx, eh) in comp.exposed_handlers.iter().enumerate() {
@@ -1787,8 +2430,18 @@ fn lower_compose_spec(
         })
         .collect();
 
-    let mut ectx = ExprLowerCtx::new(&top.param_vals, &[]);
-    let mut invariants = Vec::with_capacity(comp.invariants.len());
+    let mut ectx = ExprLowerCtx::from_maps(
+        &top.param_vals,
+        &[],
+        compose_var_types.clone(),
+        &top.def_ret_types,
+        &top.def_param_types,
+        &top.struct_field_types,
+    );
+    ectx.alias_field_types = alias_field_types;
+
+    let mut invariants = Vec::with_capacity(top.vocab_invariants.len() + comp.invariants.len());
+    invariants.extend(top.vocab_invariants.iter().cloned());
     for inv in &comp.invariants {
         invariants.push(lower_expr(inv, &mut ectx)?);
     }
@@ -1818,7 +2471,13 @@ fn lower_compose_spec(
     }
 
     // Preserve compose hyperproperties losslessly as helper definitions.
-    let hypers = lower_all_hypers(&comp.hypers, &comp.name.node, top, &top.param_vals)?;
+    let hypers = lower_all_hypers(
+        &comp.hypers,
+        &comp.name.node,
+        top,
+        &top.param_vals,
+        &compose_var_types,
+    )?;
     for (idx, hc) in hypers.into_iter().enumerate() {
         defs.push(LoweredV3DefDecl {
             name: format!("__compose_hyper_{idx}_{}_{}", hc.run1, hc.run2),
@@ -1872,23 +2531,45 @@ fn lower_crn_spec(
         });
     }
 
-    let (mut params, param_vals) = extend_lowered_params(&top.params, &top.param_vals, &crn.params)?;
+    let (mut params, param_vals, mut crn_var_types) =
+        extend_lowered_params(&top.params, &top.param_vals, &crn.params, top)?;
     let vocabs = merge_vocabs(&top.vocabs, &crn.vocab_uses);
 
     let mut enums = top.enums.clone();
     for en in &crn.enums {
-        enums.push(lower_enum_decl(en, &param_vals)?);
+        upsert_enum(&mut enums, lower_enum_decl(en, &param_vals)?);
+    }
+
+    // Place the primary declared `PopulationDecl.species` enum at index `0` so
+    // `V3Semantics.v3CrnSpeciesNames` / `v3CrnAllStates` (`d.enums.head?`) ALWAYS selects
+    // the exact population species enum rather than an unrelated top-level enum!
+    if let Some(first_pop) = crn.populations.first()
+        && let Some(pos) = enums.iter().position(|e| e.name == first_pop.species.node)
+        && pos > 0
+    {
+        let species_enum = enums.remove(pos);
+        enums.insert(0, species_enum);
     }
 
     let mut populations = Vec::with_capacity(crn.populations.len());
     for pop in &crn.populations {
+        crn_var_types.insert(
+            pop.name.node.clone(),
+            TypeExpr::Bag {
+                species: pop.species.clone(),
+                cap: pop.cap.clone(),
+            },
+        );
         let cap_val = if let Some(ref cap) = pop.cap {
             let v = resolve_dim_strict(cap, &param_vals)?;
-            params.push(LoweredV3ParamDecl {
-                name: format!("__pop_cap_{}", pop.name.node),
-                ty: LoweredV3Type::U64,
-                val: LoweredV3Expr::U64Lit(v),
-            });
+            upsert_param(
+                &mut params,
+                LoweredV3ParamDecl {
+                    name: format!("__pop_cap_{}", pop.name.node),
+                    ty: LoweredV3Type::U64,
+                    val: LoweredV3Expr::U64Lit(v),
+                },
+            );
             v
         } else {
             1
@@ -1918,11 +2599,27 @@ fn lower_crn_spec(
 
     let mut states = Vec::with_capacity(crn.states.len());
     for st in &crn.states {
-        states.push(lower_state_decl(st, &param_vals)?);
+        crn_var_types.insert(st.name.node.clone(), st.ty.node.clone());
+        states.push(lower_state_decl(
+            st,
+            &param_vals,
+            &crn_var_types,
+            &top.def_ret_types,
+            &top.def_param_types,
+            &top.struct_field_types,
+        )?);
     }
 
-    let mut ectx = ExprLowerCtx::new(&param_vals, &[]);
-    let mut invariants = Vec::with_capacity(crn.invariants.len());
+    let mut ectx = ExprLowerCtx::from_maps(
+        &param_vals,
+        &[],
+        crn_var_types.clone(),
+        &top.def_ret_types,
+        &top.def_param_types,
+        &top.struct_field_types,
+    );
+    let mut invariants = Vec::with_capacity(top.vocab_invariants.len() + crn.invariants.len());
+    invariants.extend(top.vocab_invariants.iter().cloned());
     for inv in &crn.invariants {
         invariants.push(lower_expr(inv, &mut ectx)?);
     }
@@ -1933,13 +2630,17 @@ fn lower_crn_spec(
     }
 
     let mut effect_tags: HashMap<String, u64> = HashMap::new();
+    let effect_param_types: HashMap<String, Vec<TypeExpr>> = HashMap::new();
     let mut handlers = Vec::with_capacity(crn.handlers.len());
     for (idx, h) in crn.handlers.iter().enumerate() {
         handlers.push(lower_handler_def(
             h,
             idx as u64,
             &param_vals,
+            &crn_var_types,
+            top,
             &mut effect_tags,
+            &effect_param_types,
         )?);
     }
 
@@ -2038,6 +2739,7 @@ fn extract_deploy_budget_v3(
         decode_step_budget,
         expected_steps_num,
         expected_steps_den,
+        expected_step_budget: expected_budget,
     })
 }
 
@@ -2045,30 +2747,57 @@ fn extract_deploy_budget_v3(
 // Declaration, Type, Expression, LValue, and Statement Lowerers
 // ---------------------------------------------------------------------------
 
+type ExtendedParamsResult = (
+    Vec<LoweredV3ParamDecl>,
+    HashMap<String, u64>,
+    HashMap<String, TypeExpr>,
+);
+
 fn extend_lowered_params(
     base_decls: &[LoweredV3ParamDecl],
     base_vals: &HashMap<String, u64>,
     local_decls: &[ParamDecl],
-) -> Result<(Vec<LoweredV3ParamDecl>, HashMap<String, u64>), SpecError> {
+    top: &FileTopContext<'_>,
+) -> Result<ExtendedParamsResult, SpecError> {
     let mut decls = base_decls.to_vec();
     let mut vals = base_vals.clone();
+    let mut var_types = top.var_types.clone();
     for p in local_decls {
-        let lowered = lower_param_decl(p, &vals)?;
+        let lowered = lower_param_decl(
+            p,
+            &vals,
+            &var_types,
+            &top.def_ret_types,
+            &top.def_param_types,
+            &top.struct_field_types,
+        )?;
         if let Some(v) = eval_param_u64(p, &vals) {
             vals.insert(p.name.node.clone(), v);
         }
-        decls.push(lowered);
+        var_types.insert(p.name.node.clone(), p.ty.node.clone());
+        upsert_param(&mut decls, lowered);
     }
-    Ok((decls, vals))
+    Ok((decls, vals, var_types))
 }
 
 fn lower_param_decl(
     p: &ParamDecl,
     params: &HashMap<String, u64>,
+    var_types: &HashMap<String, TypeExpr>,
+    def_ret_types: &HashMap<String, TypeExpr>,
+    def_param_types: &HashMap<String, Vec<TypeExpr>>,
+    struct_field_types: &HashMap<(String, String), TypeExpr>,
 ) -> Result<LoweredV3ParamDecl, SpecError> {
     let ty = lower_type(&p.ty, params, 0)?;
-    let mut ectx = ExprLowerCtx::new(params, &[]);
-    let val = lower_expr_with_type_hint(&p.expr, &p.ty.node, &mut ectx)?;
+    let mut ectx = ExprLowerCtx::from_maps(
+        params,
+        &[],
+        var_types.clone(),
+        def_ret_types,
+        def_param_types,
+        struct_field_types,
+    );
+    let val = lower_expr_expected(&p.expr, Some(&p.ty.node), &mut ectx)?;
     Ok(LoweredV3ParamDecl {
         name: p.name.node.clone(),
         ty,
@@ -2122,14 +2851,27 @@ fn lower_enum_decl(
 fn lower_def_decl(
     d: &DefDecl,
     params: &HashMap<String, u64>,
+    var_types: &HashMap<String, TypeExpr>,
+    def_ret_types: &HashMap<String, TypeExpr>,
+    def_param_types: &HashMap<String, Vec<TypeExpr>>,
+    struct_field_types: &HashMap<(String, String), TypeExpr>,
 ) -> Result<LoweredV3DefDecl, SpecError> {
+    let mut local_var_types = var_types.clone();
     let mut fn_params = Vec::with_capacity(d.params.len());
     for p in &d.params {
+        local_var_types.insert(p.name.node.clone(), p.ty.node.clone());
         fn_params.push(lower_var_decl(p, params)?);
     }
     let ret_ty = lower_type(&d.ret_ty, params, 0)?;
-    let mut ectx = ExprLowerCtx::new(params, &[]);
-    let body = lower_expr_with_type_hint(&d.body, &d.ret_ty.node, &mut ectx)?;
+    let mut ectx = ExprLowerCtx::from_maps(
+        params,
+        &[],
+        local_var_types,
+        def_ret_types,
+        def_param_types,
+        struct_field_types,
+    );
+    let body = lower_expr_expected(&d.body, Some(&d.ret_ty.node), &mut ectx)?;
     Ok(LoweredV3DefDecl {
         name: d.name.node.clone(),
         params: fn_params,
@@ -2138,9 +2880,33 @@ fn lower_def_decl(
     })
 }
 
+/// Folds a slice of expressions into a balanced binary `Or` tree (depth `ceil(log2(N))`),
+/// eliminating linear stack-overflow / Lean evaluation-fuel DoS and panic-prone `.expect()`.
+fn fold_balanced_or(exprs: &mut [Option<LoweredV3Expr>]) -> Option<LoweredV3Expr> {
+    match exprs.len() {
+        0 => None,
+        1 => exprs[0].take(),
+        n => {
+            let mid = n / 2;
+            let (left, right) = exprs.split_at_mut(mid);
+            let lhs = fold_balanced_or(left)?;
+            let rhs = fold_balanced_or(right)?;
+            Some(LoweredV3Expr::BinOp {
+                op: LoweredV3BinOp::Or,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            })
+        }
+    }
+}
+
 fn lower_inductive_as_def(
     ind: &InductiveDecl,
     params: &HashMap<String, u64>,
+    var_types: &HashMap<String, TypeExpr>,
+    def_ret_types: &HashMap<String, TypeExpr>,
+    def_param_types: &HashMap<String, Vec<TypeExpr>>,
+    struct_field_types: &HashMap<(String, String), TypeExpr>,
 ) -> Result<LoweredV3DefDecl, SpecError> {
     if ind.rules.is_empty() {
         return Err(SpecError::VacuousSpec {
@@ -2151,39 +2917,71 @@ fn lower_inductive_as_def(
             ),
         });
     }
+    if ind.rules.len() > MAX_V3_LOWER_DEPTH {
+        return Err(SpecError::Parse {
+            span: ind.span,
+            message: format!(
+                "inductive predicate '{}' rule count ({}) exceeds limit ({MAX_V3_LOWER_DEPTH})",
+                ind.name.node,
+                ind.rules.len()
+            ),
+        });
+    }
+    let mut local_var_types = var_types.clone();
     let mut fn_params = Vec::with_capacity(ind.params.len());
     for p in &ind.params {
+        local_var_types.insert(p.name.node.clone(), p.ty.node.clone());
         fn_params.push(lower_var_decl(p, params)?);
     }
-    let mut ectx = ExprLowerCtx::new(params, &[]);
-    let mut iter = ind.rules.iter();
-    let first = iter.next().expect("non-empty rules checked above");
-    let mut acc = lower_expr(&first.body, &mut ectx)?;
-    for rule in iter {
-        let rhs = lower_expr(&rule.body, &mut ectx)?;
-        acc = LoweredV3Expr::BinOp {
-            op: LoweredV3BinOp::Or,
-            lhs: Box::new(acc),
-            rhs: Box::new(rhs),
-        };
+    let mut ectx = ExprLowerCtx::from_maps(
+        params,
+        &[],
+        local_var_types,
+        def_ret_types,
+        def_param_types,
+        struct_field_types,
+    );
+    let mut lowered_rules: Vec<Option<LoweredV3Expr>> = Vec::with_capacity(ind.rules.len());
+    for rule in &ind.rules {
+        lowered_rules.push(Some(lower_expr(&rule.body, &mut ectx)?));
     }
+    let Some(body) = fold_balanced_or(&mut lowered_rules) else {
+        return Err(SpecError::VacuousSpec {
+            span: ind.span,
+            message: format!(
+                "inductive predicate '{}' must declare at least one case rule",
+                ind.name.node
+            ),
+        });
+    };
     Ok(LoweredV3DefDecl {
         name: ind.name.node.clone(),
         params: fn_params,
         ret_ty: LoweredV3Type::Bool,
-        body: acc,
+        body,
     })
 }
 
 fn lower_state_decl(
     st: &StateDecl,
     params: &HashMap<String, u64>,
+    var_types: &HashMap<String, TypeExpr>,
+    def_ret_types: &HashMap<String, TypeExpr>,
+    def_param_types: &HashMap<String, Vec<TypeExpr>>,
+    struct_field_types: &HashMap<(String, String), TypeExpr>,
 ) -> Result<LoweredV3StateDecl, SpecError> {
     let ty = lower_type(&st.ty, params, 0)?;
     let init = match &st.init {
         Some(expr) => {
-            let mut ectx = ExprLowerCtx::new(params, &[]);
-            Some(lower_expr_with_type_hint(expr, &st.ty.node, &mut ectx)?)
+            let mut ectx = ExprLowerCtx::from_maps(
+                params,
+                &[],
+                var_types.clone(),
+                def_ret_types,
+                def_param_types,
+                struct_field_types,
+            );
+            Some(lower_expr_expected(expr, Some(&st.ty.node), &mut ectx)?)
         }
         None => None,
     };
@@ -2198,8 +2996,19 @@ fn lower_state_decl(
 fn lower_extern_port(
     ep: &ExternPortDecl,
     params: &HashMap<String, u64>,
+    var_types: &HashMap<String, TypeExpr>,
+    def_ret_types: &HashMap<String, TypeExpr>,
+    def_param_types: &HashMap<String, Vec<TypeExpr>>,
+    struct_field_types: &HashMap<(String, String), TypeExpr>,
 ) -> Result<LoweredV3ExternPort, SpecError> {
-    let mut ectx = ExprLowerCtx::new(params, &[]);
+    let mut ectx = ExprLowerCtx::from_maps(
+        params,
+        &[],
+        var_types.clone(),
+        def_ret_types,
+        def_param_types,
+        struct_field_types,
+    );
     let mut assumptions = Vec::with_capacity(ep.assumes.len());
     for a in &ep.assumes {
         assumptions.push(lower_expr(&a.expr, &mut ectx)?);
@@ -2220,8 +3029,15 @@ fn lower_entropy_decls(
     let mut out = Vec::with_capacity(decls.len());
     for ent in decls {
         let len = match &ent.len {
-            Some(d) => resolve_dim_strict(d, params)?,
-            None => 0,
+            Some(d) => {
+                let resolved = resolve_dim_strict(d, params)?;
+                if resolved == 0 {
+                    DEFAULT_V3_ENTROPY_WORDS
+                } else {
+                    resolved
+                }
+            }
+            None => DEFAULT_V3_ENTROPY_WORDS,
         };
         out.push((ent.name.node.clone(), len));
     }
@@ -2233,14 +3049,15 @@ fn lower_all_hypers(
     target_name: &str,
     top: &FileTopContext<'_>,
     params: &HashMap<String, u64>,
+    var_types: &HashMap<String, TypeExpr>,
 ) -> Result<Vec<LoweredV3HyperClause>, SpecError> {
     let mut out = Vec::new();
     for h in inline {
-        out.push(lower_hyper_body(&h.body, params)?);
+        out.push(lower_hyper_body(&h.body, params, var_types, top)?);
     }
     if let Some(hps) = top.hyperprops_by_target.get(target_name) {
         for hp in hps {
-            out.push(lower_hyper_body(&hp.body, params)?);
+            out.push(lower_hyper_body(&hp.body, params, var_types, top)?);
         }
     }
     Ok(out)
@@ -2249,28 +3066,63 @@ fn lower_all_hypers(
 fn lower_hyper_body(
     body: &HyperBody,
     params: &HashMap<String, u64>,
+    var_types: &HashMap<String, TypeExpr>,
+    top: &FileTopContext<'_>,
 ) -> Result<LoweredV3HyperClause, SpecError> {
     match body {
         HyperBody::ForallRuns { run1, run2, body } => {
             let runs = [run1.node.as_str(), run2.node.as_str()];
-            let mut ectx = ExprLowerCtx::new(params, &runs);
+            let mut ectx = ExprLowerCtx::from_maps(
+                params,
+                &runs,
+                var_types.clone(),
+                &top.def_ret_types,
+                &top.def_param_types,
+                &top.struct_field_types,
+            );
             Ok(LoweredV3HyperClause {
                 run1: run1.node.clone(),
                 run2: run2.node.clone(),
                 body: lower_expr(body, &mut ectx)?,
             })
         }
-        HyperBody::ConstantTime => Ok(LoweredV3HyperClause {
-            run1: "run1".to_string(),
-            run2: "run2".to_string(),
-            body: LoweredV3Expr::Call {
-                fn_name: "constant_time".to_string(),
-                args: vec![
-                    LoweredV3Expr::Var("run1".to_string()),
-                    LoweredV3Expr::Var("run2".to_string()),
-                ],
-            },
-        }),
+        HyperBody::ConstantTime => {
+            // Desugar directly into the canonical 2-run constant-time noninterference formula
+            // matching `Wrela.Constitution.V3Semantics` (`v3HyperRunBindings` & `constant_time`).
+            let eq_field = |field: &str| LoweredV3Expr::BinOp {
+                op: LoweredV3BinOp::Eq,
+                lhs: Box::new(LoweredV3Expr::HyperField {
+                    run_var: "run1".to_string(),
+                    field_name: field.to_string(),
+                }),
+                rhs: Box::new(LoweredV3Expr::HyperField {
+                    run_var: "run2".to_string(),
+                    field_name: field.to_string(),
+                }),
+            };
+            let and_expr = |lhs: LoweredV3Expr, rhs: LoweredV3Expr| LoweredV3Expr::BinOp {
+                op: LoweredV3BinOp::And,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+            let premise = and_expr(eq_field("public_inputs"), eq_field("declassified"));
+            let conclusion = and_expr(
+                eq_field("public_outputs"),
+                and_expr(
+                    eq_field("branch_trace"),
+                    and_expr(eq_field("mem_trace"), eq_field("cost")),
+                ),
+            );
+            Ok(LoweredV3HyperClause {
+                run1: "run1".to_string(),
+                run2: "run2".to_string(),
+                body: LoweredV3Expr::BinOp {
+                    op: LoweredV3BinOp::Implies,
+                    lhs: Box::new(premise),
+                    rhs: Box::new(conclusion),
+                },
+            })
+        }
         HyperBody::DiffPrivate(rat) => {
             if rat.den == 0 || rat.num < 0 {
                 return Err(SpecError::InvalidDomain {
@@ -2300,17 +3152,37 @@ fn lower_handler_def(
     handler: &OnHandler,
     cmd_id: u64,
     params: &HashMap<String, u64>,
+    base_var_types: &HashMap<String, TypeExpr>,
+    top: &FileTopContext<'_>,
     effect_tags: &mut HashMap<String, u64>,
+    effect_param_types: &HashMap<String, Vec<TypeExpr>>,
 ) -> Result<LoweredV3HandlerDef, SpecError> {
+    let mut h_var_types = base_var_types.clone();
     let mut h_params = Vec::with_capacity(handler.params.len());
     for p in &handler.params {
+        h_var_types.insert(p.name.node.clone(), p.ty.node.clone());
         h_params.push(lower_var_decl(p, params)?);
     }
     let ok_ty = lower_type(&handler.ok_type, params, 0)?;
 
+    let mut ectx = ExprLowerCtx::from_maps(
+        params,
+        &[],
+        h_var_types,
+        &top.def_ret_types,
+        &top.def_param_types,
+        &top.struct_field_types,
+    );
     let mut stmts = Vec::with_capacity(handler.body.len());
     for stmt in &handler.body {
-        if let Some(lowered) = lower_handler_stmt(stmt, params, effect_tags, 0)? {
+        if let Some(lowered) = lower_handler_stmt(
+            stmt,
+            &mut ectx,
+            effect_tags,
+            effect_param_types,
+            &handler.ok_type.node,
+            0,
+        )? {
             stmts.push(lowered);
         }
     }
@@ -2343,10 +3215,67 @@ fn resolve_effect_tag(effect_tags: &mut HashMap<String, u64>, name: &str) -> u64
     }
 }
 
+fn append_port_and_emitted_effects(
+    effects: &mut Vec<LoweredV3EffectDecl>,
+    effect_tags: &mut HashMap<String, u64>,
+    port_effects: &[&EffectDecl],
+    params: &HashMap<String, u64>,
+) -> Result<(), SpecError> {
+    let mut existing: HashSet<String> = effects.iter().map(|e| e.name.clone()).collect();
+    let port_by_name: HashMap<&str, &EffectDecl> = port_effects
+        .iter()
+        .map(|e| (e.name.node.as_str(), *e))
+        .collect();
+
+    // 1. Add every effect emitted by handlers that was not locally declared in `spec.effects`,
+    //    strictly ordered by its assigned emission tag so tag numbering stays deterministic.
+    let mut emitted_missing: Vec<(u64, String)> = effect_tags
+        .iter()
+        .filter(|(name, _)| !existing.contains(*name))
+        .map(|(name, &tag)| (tag, name.clone()))
+        .collect();
+    emitted_missing.sort_by_key(|(tag, _)| *tag);
+
+    for (tag, name) in emitted_missing {
+        let mut eff_params = Vec::new();
+        if let Some(decl) = port_by_name.get(name.as_str()) {
+            for p in &decl.params {
+                eff_params.push(lower_var_decl(p, params)?);
+            }
+        }
+        existing.insert(name.clone());
+        effects.push(LoweredV3EffectDecl {
+            name,
+            tag,
+            params: eff_params,
+        });
+    }
+
+    // 2. Append any remaining declared extern-port / imported-vocab effects not emitted directly.
+    for decl in port_effects {
+        if existing.insert(decl.name.node.clone()) {
+            let tag = resolve_effect_tag(effect_tags, &decl.name.node);
+            let mut eff_params = Vec::with_capacity(decl.params.len());
+            for p in &decl.params {
+                eff_params.push(lower_var_decl(p, params)?);
+            }
+            effects.push(LoweredV3EffectDecl {
+                name: decl.name.node.clone(),
+                tag,
+                params: eff_params,
+            });
+        }
+    }
+
+    Ok(())
+}
+
 fn lower_handler_stmt(
     stmt: &HandlerStmt,
-    params: &HashMap<String, u64>,
+    ectx: &mut ExprLowerCtx<'_>,
     effect_tags: &mut HashMap<String, u64>,
+    effect_param_types: &HashMap<String, Vec<TypeExpr>>,
+    ok_ty: &TypeExpr,
     depth: usize,
 ) -> Result<Option<LoweredV3Stmt>, SpecError> {
     if depth >= MAX_V3_LOWER_DEPTH {
@@ -2355,14 +3284,20 @@ fn lower_handler_stmt(
             message: format!("handler statement nesting depth exceeds limit ({MAX_V3_LOWER_DEPTH})"),
         });
     }
-    let mut ectx = ExprLowerCtx::new(params, &[]);
     let lowered = match stmt {
-        HandlerStmt::Require(e) => LoweredV3Stmt::Req(lower_expr(e, &mut ectx)?),
-        HandlerStmt::Ensure(e) => LoweredV3Stmt::Ens(lower_expr(e, &mut ectx)?),
-        HandlerStmt::Let { name, value, .. } => LoweredV3Stmt::LetBind {
-            name: name.node.clone(),
-            val: lower_expr(value, &mut ectx)?,
-        },
+        HandlerStmt::Require(e) => LoweredV3Stmt::Req(lower_expr(e, ectx)?),
+        HandlerStmt::Ensure(e) => LoweredV3Stmt::Ens(lower_expr(e, ectx)?),
+        HandlerStmt::Let { name, value, .. } => {
+            let inferred = infer_expr_type(&value.node, ectx, 0);
+            let val = lower_expr_expected(value, inferred.as_ref(), ectx)?;
+            if let Some(ty) = inferred {
+                ectx.var_types.insert(name.node.clone(), ty);
+            }
+            LoweredV3Stmt::LetBind {
+                name: name.node.clone(),
+                val,
+            }
+        }
         HandlerStmt::Pick {
             var,
             lo,
@@ -2370,36 +3305,48 @@ fn lower_handler_stmt(
             pred,
             tie,
             ..
-        } => LoweredV3Stmt::Pick {
-            var: var.node.clone(),
-            lo: lower_expr(lo, &mut ectx)?,
-            hi: lower_expr(hi, &mut ectx)?,
-            pred: lower_expr(pred, &mut ectx)?,
-            tie: tie.map_or(TiePolicy::Any, TiePolicy::from),
-        },
+        } => {
+            let lowered_lo = lower_expr(lo, ectx)?;
+            let lowered_hi = lower_expr(hi, ectx)?;
+            let prev = ectx.var_types.insert(var.node.clone(), TypeExpr::U64);
+            let lowered_pred = lower_expr(pred, ectx)?;
+            restore_var_type(&mut ectx.var_types, &var.node, prev);
+            ectx.var_types.insert(var.node.clone(), TypeExpr::U64);
+            LoweredV3Stmt::Pick {
+                var: var.node.clone(),
+                lo: lowered_lo,
+                hi: lowered_hi,
+                pred: lowered_pred,
+                tie: tie.map_or(TiePolicy::Any, TiePolicy::from),
+            }
+        }
         HandlerStmt::Declassify {
             expr,
             to_principal,
             when_cond,
             ..
         } => LoweredV3Stmt::Declassify {
-            expr: lower_expr(expr, &mut ectx)?,
+            expr: lower_expr(expr, ectx)?,
             when_opt: match when_cond {
-                Some(w) => Some(lower_expr(w, &mut ectx)?),
+                Some(w) => Some(lower_expr(w, ectx)?),
                 None => None,
             },
             to_opt: to_principal.as_ref().map(|p| p.node.clone()),
         },
         HandlerStmt::PersistBarrier { .. } => LoweredV3Stmt::PersistBarrier,
-        HandlerStmt::Next { target, value, .. } => LoweredV3Stmt::NextAssign {
-            lv: lower_lvalue(target, &mut ectx)?,
-            val: lower_expr(value, &mut ectx)?,
-        },
+        HandlerStmt::Next { target, value, .. } => {
+            let target_ty = infer_lvalue_type(target, ectx);
+            let lv = lower_lvalue(target, ectx)?;
+            let val = lower_expr_expected(value, target_ty.as_ref(), ectx)?;
+            LoweredV3Stmt::NextAssign { lv, val }
+        }
         HandlerStmt::Emit { port, args, .. } => {
             let tag = resolve_effect_tag(effect_tags, &port.node);
+            let param_tys = effect_param_types.get(&port.node);
             let mut lowered_args = Vec::with_capacity(args.len());
-            for a in args {
-                lowered_args.push(lower_expr(a, &mut ectx)?);
+            for (idx, a) in args.iter().enumerate() {
+                let expected = param_tys.and_then(|tys| tys.get(idx));
+                lowered_args.push(lower_expr_expected(a, expected, ectx)?);
             }
             LoweredV3Stmt::EmitEff {
                 name: port.node.clone(),
@@ -2413,21 +3360,33 @@ fn lower_handler_stmt(
             else_body,
             ..
         } => {
-            let lowered_cond = lower_expr(cond, &mut ectx)?;
+            let lowered_cond = lower_expr(cond, ectx)?;
+            let saved_var_types = ectx.var_types.clone();
             let mut thens = Vec::with_capacity(then_body.len());
             for s in then_body {
-                if let Some(ls) = lower_handler_stmt(s, params, effect_tags, depth + 1)? {
+                if let Some(ls) =
+                    lower_handler_stmt(s, ectx, effect_tags, effect_param_types, ok_ty, depth + 1)?
+                {
                     thens.push(ls);
                 }
             }
+            ectx.var_types = saved_var_types.clone();
             let mut elses = Vec::new();
             if let Some(eb) = else_body {
                 for s in eb {
-                    if let Some(ls) = lower_handler_stmt(s, params, effect_tags, depth + 1)? {
+                    if let Some(ls) = lower_handler_stmt(
+                        s,
+                        ectx,
+                        effect_tags,
+                        effect_param_types,
+                        ok_ty,
+                        depth + 1,
+                    )? {
                         elses.push(ls);
                     }
                 }
             }
+            ectx.var_types = saved_var_types;
             LoweredV3Stmt::IfElse {
                 cond: lowered_cond,
                 thens,
@@ -2435,7 +3394,7 @@ fn lower_handler_stmt(
             }
         }
         HandlerStmt::Reply { kind, .. } => match kind {
-            ReplyKind::Ok(e) => LoweredV3Stmt::ReplyOk(lower_expr(e, &mut ectx)?),
+            ReplyKind::Ok(e) => LoweredV3Stmt::ReplyOk(lower_expr_expected(e, Some(ok_ty), ectx)?),
             ReplyKind::Reject => LoweredV3Stmt::ReplyReject,
         },
         // Untrusted prose labels are strictly excluded from behavioral semantics.
@@ -2446,26 +3405,38 @@ fn lower_handler_stmt(
 
 fn lower_chunk_stmt(
     stmt: &ChunkStmt,
-    params: &HashMap<String, u64>,
+    ectx: &mut ExprLowerCtx<'_>,
     effect_tags: &mut HashMap<String, u64>,
+    effect_param_types: &HashMap<String, Vec<TypeExpr>>,
+    reply_ty: Option<&TypeExpr>,
 ) -> Result<Option<LoweredV3Stmt>, SpecError> {
-    let mut ectx = ExprLowerCtx::new(params, &[]);
     let lowered = match stmt {
-        ChunkStmt::Require(e) => LoweredV3Stmt::Req(lower_expr(e, &mut ectx)?),
-        ChunkStmt::Ensure(e) => LoweredV3Stmt::Ens(lower_expr(e, &mut ectx)?),
-        ChunkStmt::Let { name, value, .. } => LoweredV3Stmt::LetBind {
-            name: name.node.clone(),
-            val: lower_expr(value, &mut ectx)?,
-        },
-        ChunkStmt::Next { target, value, .. } => LoweredV3Stmt::NextAssign {
-            lv: lower_lvalue(target, &mut ectx)?,
-            val: lower_expr(value, &mut ectx)?,
-        },
+        ChunkStmt::Require(e) => LoweredV3Stmt::Req(lower_expr(e, ectx)?),
+        ChunkStmt::Ensure(e) => LoweredV3Stmt::Ens(lower_expr(e, ectx)?),
+        ChunkStmt::Let { name, value, .. } => {
+            let inferred = infer_expr_type(&value.node, ectx, 0);
+            let val = lower_expr_expected(value, inferred.as_ref(), ectx)?;
+            if let Some(ty) = inferred {
+                ectx.var_types.insert(name.node.clone(), ty);
+            }
+            LoweredV3Stmt::LetBind {
+                name: name.node.clone(),
+                val,
+            }
+        }
+        ChunkStmt::Next { target, value, .. } => {
+            let target_ty = infer_lvalue_type(target, ectx);
+            let lv = lower_lvalue(target, ectx)?;
+            let val = lower_expr_expected(value, target_ty.as_ref(), ectx)?;
+            LoweredV3Stmt::NextAssign { lv, val }
+        }
         ChunkStmt::Emit { port, args, .. } => {
             let tag = resolve_effect_tag(effect_tags, &port.node);
+            let param_tys = effect_param_types.get(&port.node);
             let mut lowered_args = Vec::with_capacity(args.len());
-            for a in args {
-                lowered_args.push(lower_expr(a, &mut ectx)?);
+            for (idx, a) in args.iter().enumerate() {
+                let expected = param_tys.and_then(|tys| tys.get(idx));
+                lowered_args.push(lower_expr_expected(a, expected, ectx)?);
             }
             LoweredV3Stmt::EmitEff {
                 name: port.node.clone(),
@@ -2473,7 +3444,9 @@ fn lower_chunk_stmt(
                 args: lowered_args,
             }
         }
-        ChunkStmt::Reply { value, .. } => LoweredV3Stmt::ReplyOk(lower_expr(value, &mut ectx)?),
+        ChunkStmt::Reply { value, .. } => {
+            LoweredV3Stmt::ReplyOk(lower_expr_expected(value, reply_ty, ectx)?)
+        }
         ChunkStmt::Label(_) => return Ok(None),
     };
     Ok(Some(lowered))
@@ -2486,7 +3459,20 @@ fn lower_lvalue(lv: &LValue, ctx: &mut ExprLowerCtx<'_>) -> Result<LoweredV3LVal
             base: Box::new(LoweredV3LValue::Var(array.node.clone())),
             idx: lower_expr(index, ctx)?,
         }),
-        LValue::Chain { base, segments, .. } => {
+        LValue::Chain {
+            base,
+            segments,
+            span,
+        } => {
+            if segments.len() > MAX_V3_LOWER_DEPTH {
+                return Err(SpecError::Parse {
+                    span: *span,
+                    message: format!(
+                        "lvalue chain depth ({}) exceeds limit ({MAX_V3_LOWER_DEPTH})",
+                        segments.len()
+                    ),
+                });
+            }
             let mut acc = LoweredV3LValue::Var(base.node.clone());
             for seg in segments {
                 acc = match seg {
@@ -2526,10 +3512,10 @@ fn lower_type(
     params: &HashMap<String, u64>,
     depth: usize,
 ) -> Result<LoweredV3Type, SpecError> {
-    if depth >= MAX_V3_LOWER_DEPTH {
+    if depth >= MAX_V3_TYPE_DEPTH {
         return Err(SpecError::Parse {
             span: ty.span,
-            message: format!("type nesting depth exceeds limit ({MAX_V3_LOWER_DEPTH})"),
+            message: format!("type nesting depth exceeds limit ({MAX_V3_TYPE_DEPTH})"),
         });
     }
     match &ty.node {
@@ -2630,7 +3616,9 @@ fn lower_type(
         }
         TypeExpr::Named(name) => Ok(LoweredV3Type::Named(name.clone())),
         TypeExpr::Cert => Ok(LoweredV3Type::Named("Cert".to_string())),
-        TypeExpr::Entropy => Ok(LoweredV3Type::Entropy { len: 0 }),
+        TypeExpr::Entropy => Ok(LoweredV3Type::Entropy {
+            len: DEFAULT_V3_ENTROPY_WORDS,
+        }),
         TypeExpr::Dist { inner } => Ok(LoweredV3Type::Dist {
             inner: Box::new(lower_type(inner, params, depth + 1)?),
         }),
@@ -2661,58 +3649,263 @@ fn lower_type(
     }
 }
 
-fn lower_expr_with_type_hint(
-    expr: &Spanned<Expr>,
-    ty: &TypeExpr,
-    ctx: &mut ExprLowerCtx<'_>,
-) -> Result<LoweredV3Expr, SpecError> {
+fn is_rat_or_real_type(ty: &TypeExpr) -> bool {
+    matches!(ty.strip_grade(), TypeExpr::Rat | TypeExpr::Real { .. })
+}
+
+fn container_elem_type(ty: &TypeExpr) -> Option<TypeExpr> {
     match ty.strip_grade() {
-        TypeExpr::Rat | TypeExpr::Real { .. } => {
-            if let Expr::Binary {
-                op: BinOp::Div,
-                lhs,
-                rhs,
-            } = &expr.node
-                && let Expr::Int(den) = rhs.node
-                && den >= 1
-            {
-                let signed_num = match &lhs.node {
-                    Expr::Int(n) => i64::try_from(*n).ok(),
-                    Expr::Neg(inner) => match inner.node {
-                        Expr::Int(n) => {
-                            if n <= i64::MAX as u64 {
-                                Some(-(n as i64))
-                            } else if n == (i64::MAX as u64) + 1 {
-                                Some(i64::MIN)
-                            } else {
-                                None
-                            }
-                        }
-                        _ => None,
+        TypeExpr::Array { elem, .. } => Some(elem.node.clone()),
+        TypeExpr::ArrayU64 { .. } => Some(TypeExpr::U64),
+        TypeExpr::Bytes { .. } => Some(TypeExpr::U8),
+        TypeExpr::Map { val, .. } => Some(val.node.clone()),
+        TypeExpr::Set { elem, .. } | TypeExpr::Dist { inner: elem } => Some(elem.node.clone()),
+        _ => None,
+    }
+}
+
+fn infer_lvalue_type(lv: &LValue, ctx: &ExprLowerCtx<'_>) -> Option<TypeExpr> {
+    match lv {
+        LValue::Var(v) => ctx.var_types.get(&v.node).cloned(),
+        LValue::Index { array, .. } => ctx
+            .var_types
+            .get(&array.node)
+            .and_then(container_elem_type),
+        LValue::Chain { base, segments, .. } => {
+            let mut cur = ctx.var_types.get(&base.node).cloned()?;
+            for seg in segments {
+                cur = match seg {
+                    LValueSegment::Field(f) => match cur.strip_grade() {
+                        TypeExpr::Named(sname) => ctx
+                            .struct_field_types
+                            .get(&(sname.clone(), f.node.clone()))
+                            .cloned()?,
+                        _ => return None,
                     },
-                    _ => None,
+                    LValueSegment::Index(_) => container_elem_type(&cur)?,
                 };
-                if let Some(num) = signed_num {
-                    let rat = crate::ast::RatLit {
-                        num,
-                        den,
-                        span: expr.span,
-                    };
-                    let (n, d) = rat.normalized_parts();
-                    return Ok(LoweredV3Expr::RatLit { num: n, den: d });
+            }
+            Some(cur)
+        }
+    }
+}
+
+fn infer_field_type(base_ty: &TypeExpr, field: &str, ctx: &ExprLowerCtx<'_>) -> Option<TypeExpr> {
+    match base_ty.strip_grade() {
+        TypeExpr::Named(sname) => ctx
+            .struct_field_types
+            .get(&(sname.clone(), field.to_string()))
+            .cloned(),
+        _ => None,
+    }
+}
+
+fn infer_expr_type(expr: &Expr, ctx: &ExprLowerCtx<'_>, depth: usize) -> Option<TypeExpr> {
+    if depth >= MAX_V3_TYPE_DEPTH {
+        return None;
+    }
+    match expr {
+        Expr::Bool(_) => Some(TypeExpr::Bool),
+        Expr::Unit => Some(TypeExpr::Unit),
+        Expr::Var(name) => ctx.var_types.get(name).cloned(),
+        Expr::OldVar(ident) => ctx.var_types.get(&ident.node).cloned(),
+        Expr::OldExpr(inner) => infer_expr_type(&inner.node, ctx, depth + 1),
+        Expr::FieldAccess { alias, field } | Expr::OldField { alias, field } => {
+            if let Some(ty) = ctx
+                .alias_field_types
+                .get(&(alias.node.clone(), field.node.clone()))
+            {
+                return Some(ty.clone());
+            }
+            if ctx.is_hyper_run(&alias.node) {
+                return ctx.var_types.get(&field.node).cloned();
+            }
+            ctx.var_types
+                .get(&alias.node)
+                .and_then(|bt| infer_field_type(bt, &field.node, ctx))
+        }
+        Expr::FieldIndex { alias, field, .. } | Expr::OldFieldIndex { alias, field, .. } => {
+            let ft = if let Some(ty) = ctx
+                .alias_field_types
+                .get(&(alias.node.clone(), field.node.clone()))
+            {
+                Some(ty.clone())
+            } else {
+                ctx.var_types
+                    .get(&alias.node)
+                    .and_then(|bt| infer_field_type(bt, &field.node, ctx))
+            }?;
+            container_elem_type(&ft)
+        }
+        Expr::Index { array, .. } | Expr::OldIndex { array, .. } => ctx
+            .var_types
+            .get(&array.node)
+            .and_then(container_elem_type),
+        Expr::PostfixField { base, field } => {
+            if let Expr::Var(ref alias) = base.node {
+                if let Some(ty) = ctx
+                    .alias_field_types
+                    .get(&(alias.clone(), field.node.clone()))
+                {
+                    return Some(ty.clone());
+                }
+                if ctx.is_hyper_run(alias) {
+                    return ctx.var_types.get(&field.node).cloned();
                 }
             }
+            let bt = infer_expr_type(&base.node, ctx, depth + 1)?;
+            infer_field_type(&bt, &field.node, ctx)
         }
-        TypeExpr::I64 => {
-            if let Expr::Int(n) = expr.node
-                && let Ok(v) = i64::try_from(n)
+        Expr::PostfixIndex { base, .. } => {
+            let bt = infer_expr_type(&base.node, ctx, depth + 1)?;
+            container_elem_type(&bt)
+        }
+        Expr::Prob(_) | Expr::Expected(_) => Some(TypeExpr::Rat),
+        Expr::Len(_) | Expr::LenExpr(_) | Expr::Popcount(_) | Expr::Log2(_) | Expr::Count { .. } => {
+            Some(TypeExpr::U64)
+        }
+        Expr::Not(_)
+        | Expr::Bit { .. }
+        | Expr::Forall { .. }
+        | Expr::Exists { .. }
+        | Expr::ForallTyped { .. }
+        | Expr::ExistsTyped { .. }
+        | Expr::HappensBefore { .. }
+        | Expr::Always(_)
+        | Expr::Eventually(_)
+        | Expr::Until { .. }
+        | Expr::Fair(_)
+        | Expr::Knows { .. }
+        | Expr::CommonKnowledge(_)
+        | Expr::FrameOwns(_)
+        | Expr::FrameEmp
+        | Expr::FrameDisjoint { .. } => Some(TypeExpr::Bool),
+        Expr::Neg(inner) => infer_expr_type(&inner.node, ctx, depth + 1),
+        Expr::Min { lhs, rhs } | Expr::Max { lhs, rhs } => {
+            let lt = infer_expr_type(&lhs.node, ctx, depth + 1);
+            let rt = infer_expr_type(&rhs.node, ctx, depth + 1);
+            if lt.as_ref().is_some_and(is_rat_or_real_type)
+                || rt.as_ref().is_some_and(is_rat_or_real_type)
             {
-                return Ok(LoweredV3Expr::I64Lit(v));
+                Some(TypeExpr::Rat)
+            } else {
+                lt.or(rt)
             }
         }
-        _ => {}
+        Expr::Binary { op, lhs, rhs } => match op {
+            BinOp::Eq
+            | BinOp::Ne
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::And
+            | BinOp::Or
+            | BinOp::Implies
+            | BinOp::Iff => Some(TypeExpr::Bool),
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
+                let lt = infer_expr_type(&lhs.node, ctx, depth + 1);
+                let rt = infer_expr_type(&rhs.node, ctx, depth + 1);
+                if lt.as_ref().is_some_and(is_rat_or_real_type)
+                    || rt.as_ref().is_some_and(is_rat_or_real_type)
+                {
+                    Some(TypeExpr::Rat)
+                } else {
+                    lt.or(rt)
+                }
+            }
+            _ => Some(TypeExpr::U64),
+        },
+        Expr::Ite {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            let tt = infer_expr_type(&then_branch.node, ctx, depth + 1);
+            let et = infer_expr_type(&else_branch.node, ctx, depth + 1);
+            if tt.as_ref().is_some_and(is_rat_or_real_type)
+                || et.as_ref().is_some_and(is_rat_or_real_type)
+            {
+                Some(TypeExpr::Rat)
+            } else {
+                tt.or(et)
+            }
+        }
+        Expr::Let { var, value, body } => {
+            if let Some(vt) = infer_expr_type(&value.node, ctx, depth + 1) {
+                let mut child_ctx = ExprLowerCtx::from_maps(
+                    ctx.params,
+                    ctx.hyper_runs,
+                    ctx.var_types.clone(),
+                    ctx.def_ret_types,
+                    ctx.def_param_types,
+                    ctx.struct_field_types,
+                );
+                child_ctx.alias_field_types = ctx.alias_field_types.clone();
+                child_ctx.var_types.insert(var.node.clone(), vt);
+                infer_expr_type(&body.node, &child_ctx, depth + 1)
+            } else {
+                infer_expr_type(&body.node, ctx, depth + 1)
+            }
+        }
+        Expr::StructLit { name, .. } => Some(TypeExpr::Named(name.node.clone())),
+        Expr::EnumVariant { enum_name, .. } => Some(TypeExpr::Named(enum_name.node.clone())),
+        Expr::Call { name, args } => match name.node.as_str() {
+            "to_real" | "prob" | "expected" => Some(TypeExpr::Rat),
+            "to_i64" => Some(TypeExpr::I64),
+            "abs" | "min" | "max" | "clamp" => {
+                for a in args {
+                    if let Some(at) = infer_expr_type(&a.node, ctx, depth + 1)
+                        && is_rat_or_real_type(&at)
+                    {
+                        return Some(TypeExpr::Rat);
+                    }
+                }
+                args.first()
+                    .and_then(|a| infer_expr_type(&a.node, ctx, depth + 1))
+            }
+            other => ctx.def_ret_types.get(other).cloned(),
+        },
+        Expr::NewChan(elem_ty) => Some(TypeExpr::Chan {
+            elem: elem_ty.clone(),
+        }),
+        _ => None,
     }
-    lower_expr(expr, ctx)
+}
+
+fn try_extract_rat_lit(
+    lhs: &Spanned<Expr>,
+    rhs: &Spanned<Expr>,
+    span: Span,
+) -> Option<(i64, u64)> {
+    let Expr::Int(den) = rhs.node else {
+        return None;
+    };
+    if den == 0 {
+        return None;
+    }
+    let signed_num = match &lhs.node {
+        Expr::Int(n) => i64::try_from(*n).ok(),
+        Expr::Neg(inner) => match inner.node {
+            Expr::Int(n) => {
+                if n <= i64::MAX as u64 {
+                    Some(-(n as i64))
+                } else if n == (i64::MAX as u64) + 1 {
+                    Some(i64::MIN)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    }?;
+    let rat = crate::ast::RatLit {
+        num: signed_num,
+        den,
+        span,
+    };
+    Some(rat.normalized_parts())
 }
 
 fn lower_field_access(alias: &str, field: &str, ctx: &ExprLowerCtx<'_>) -> LoweredV3Expr {
@@ -2730,18 +3923,36 @@ fn lower_field_access(alias: &str, field: &str, ctx: &ExprLowerCtx<'_>) -> Lower
 }
 
 fn lower_expr(expr: &Spanned<Expr>, ctx: &mut ExprLowerCtx<'_>) -> Result<LoweredV3Expr, SpecError> {
+    lower_expr_expected(expr, None, ctx)
+}
+
+fn lower_expr_expected(
+    expr: &Spanned<Expr>,
+    expected: Option<&TypeExpr>,
+    ctx: &mut ExprLowerCtx<'_>,
+) -> Result<LoweredV3Expr, SpecError> {
     ctx.enter(expr.span)?;
-    let res = lower_expr_inner(expr, ctx);
+    let res = lower_expr_inner(expr, expected, ctx);
     ctx.exit();
     res
 }
 
 fn lower_expr_inner(
     expr: &Spanned<Expr>,
+    expected: Option<&TypeExpr>,
     ctx: &mut ExprLowerCtx<'_>,
 ) -> Result<LoweredV3Expr, SpecError> {
+    let is_rat_ctx = expected.is_some_and(is_rat_or_real_type);
+
     match &expr.node {
-        Expr::Int(v) => Ok(LoweredV3Expr::U64Lit(*v)),
+        Expr::Int(v) => {
+            if expected.is_some_and(|t| matches!(t.strip_grade(), TypeExpr::I64))
+                && let Ok(signed) = i64::try_from(*v)
+            {
+                return Ok(LoweredV3Expr::I64Lit(signed));
+            }
+            Ok(LoweredV3Expr::U64Lit(*v))
+        }
         Expr::Bool(b) => Ok(LoweredV3Expr::BoolLit(*b)),
         Expr::Unit => Ok(LoweredV3Expr::UnitLit),
         Expr::Var(name) => Ok(LoweredV3Expr::Var(name.clone())),
@@ -2784,7 +3995,9 @@ fn lower_expr_inner(
             base: Box::new(lower_field_access(&alias.node, &field.node, ctx)),
             idx: Box::new(lower_expr(index, ctx)?),
         }))),
-        Expr::OldExpr(inner) => Ok(LoweredV3Expr::Old(Box::new(lower_expr(inner, ctx)?))),
+        Expr::OldExpr(inner) => Ok(LoweredV3Expr::Old(Box::new(lower_expr_expected(
+            inner, expected, ctx,
+        )?))),
         Expr::Bit { target, index } => Ok(LoweredV3Expr::Call {
             fn_name: "bit".to_string(),
             args: vec![lower_expr(target, ctx)?, lower_expr(index, ctx)?],
@@ -2801,14 +4014,40 @@ fn lower_expr_inner(
             fn_name: "popcount".to_string(),
             args: vec![lower_expr(inner, ctx)?],
         }),
-        Expr::Min { lhs, rhs } => Ok(LoweredV3Expr::Call {
-            fn_name: "min".to_string(),
-            args: vec![lower_expr(lhs, ctx)?, lower_expr(rhs, ctx)?],
-        }),
-        Expr::Max { lhs, rhs } => Ok(LoweredV3Expr::Call {
-            fn_name: "max".to_string(),
-            args: vec![lower_expr(lhs, ctx)?, lower_expr(rhs, ctx)?],
-        }),
+        Expr::Min { lhs, rhs } => {
+            let rat_op = is_rat_ctx
+                || infer_expr_type(&lhs.node, ctx, 0)
+                    .as_ref()
+                    .is_some_and(is_rat_or_real_type)
+                || infer_expr_type(&rhs.node, ctx, 0)
+                    .as_ref()
+                    .is_some_and(is_rat_or_real_type);
+            let child_exp = if rat_op { Some(&TypeExpr::Rat) } else { None };
+            Ok(LoweredV3Expr::Call {
+                fn_name: "min".to_string(),
+                args: vec![
+                    lower_expr_expected(lhs, child_exp, ctx)?,
+                    lower_expr_expected(rhs, child_exp, ctx)?,
+                ],
+            })
+        }
+        Expr::Max { lhs, rhs } => {
+            let rat_op = is_rat_ctx
+                || infer_expr_type(&lhs.node, ctx, 0)
+                    .as_ref()
+                    .is_some_and(is_rat_or_real_type)
+                || infer_expr_type(&rhs.node, ctx, 0)
+                    .as_ref()
+                    .is_some_and(is_rat_or_real_type);
+            let child_exp = if rat_op { Some(&TypeExpr::Rat) } else { None };
+            Ok(LoweredV3Expr::Call {
+                fn_name: "max".to_string(),
+                args: vec![
+                    lower_expr_expected(lhs, child_exp, ctx)?,
+                    lower_expr_expected(rhs, child_exp, ctx)?,
+                ],
+            })
+        }
         Expr::Log2(inner) => Ok(LoweredV3Expr::Call {
             fn_name: "log2".to_string(),
             args: vec![lower_expr(inner, ctx)?],
@@ -2825,23 +4064,48 @@ fn lower_expr_inner(
             fn_name: "sum".to_string(),
             args: vec![lower_expr(inner, ctx)?],
         }),
-        Expr::SumRange { var, lo, hi, body } => Ok(LoweredV3Expr::SumRange {
-            var: var.node.clone(),
-            lo: Box::new(lower_expr(lo, ctx)?),
-            hi: Box::new(lower_expr(hi, ctx)?),
-            body: Box::new(lower_expr(body, ctx)?),
-        }),
-        Expr::Count { var, lo, hi, body } => Ok(LoweredV3Expr::CountRange {
-            var: var.node.clone(),
-            lo: Box::new(lower_expr(lo, ctx)?),
-            hi: Box::new(lower_expr(hi, ctx)?),
-            body: Box::new(lower_expr(body, ctx)?),
-        }),
+        Expr::SumRange { var, lo, hi, body } => {
+            let lowered_lo = lower_expr(lo, ctx)?;
+            let lowered_hi = lower_expr(hi, ctx)?;
+            let prev = ctx.var_types.insert(var.node.clone(), TypeExpr::U64);
+            let lowered_body = lower_expr_expected(body, expected, ctx)?;
+            restore_var_type(&mut ctx.var_types, &var.node, prev);
+            Ok(LoweredV3Expr::SumRange {
+                var: var.node.clone(),
+                lo: Box::new(lowered_lo),
+                hi: Box::new(lowered_hi),
+                body: Box::new(lowered_body),
+            })
+        }
+        Expr::Count { var, lo, hi, body } => {
+            let lowered_lo = lower_expr(lo, ctx)?;
+            let lowered_hi = lower_expr(hi, ctx)?;
+            let prev = ctx.var_types.insert(var.node.clone(), TypeExpr::U64);
+            let lowered_body = lower_expr(body, ctx)?;
+            restore_var_type(&mut ctx.var_types, &var.node, prev);
+            Ok(LoweredV3Expr::CountRange {
+                var: var.node.clone(),
+                lo: Box::new(lowered_lo),
+                hi: Box::new(lowered_hi),
+                body: Box::new(lowered_body),
+            })
+        }
         Expr::Not(inner) => Ok(LoweredV3Expr::UnOp {
             op: LoweredV3UnOp::Not,
             expr: Box::new(lower_expr(inner, ctx)?),
         }),
         Expr::Neg(inner) => {
+            if is_rat_ctx
+                && let Expr::Binary {
+                    op: BinOp::Div,
+                    lhs,
+                    rhs,
+                } = &inner.node
+                && let Some((num, den)) = try_extract_rat_lit(lhs, rhs, inner.span)
+                && let Some(neg_num) = num.checked_neg()
+            {
+                return Ok(LoweredV3Expr::RatLit { num: neg_num, den });
+            }
             if let Expr::Int(v) = inner.node {
                 if v <= i64::MAX as u64 {
                     return Ok(LoweredV3Expr::I64Lit(-(v as i64)));
@@ -2852,7 +4116,11 @@ fn lower_expr_inner(
             }
             Ok(LoweredV3Expr::UnOp {
                 op: LoweredV3UnOp::Neg,
-                expr: Box::new(lower_expr(inner, ctx)?),
+                expr: Box::new(lower_expr_expected(
+                    inner,
+                    if is_rat_ctx { Some(&TypeExpr::Rat) } else { None },
+                    ctx,
+                )?),
             })
         }
         Expr::BitNot(inner) => Ok(LoweredV3Expr::UnOp {
@@ -2863,44 +4131,128 @@ fn lower_expr_inner(
             cond,
             then_branch,
             else_branch,
-        } => Ok(LoweredV3Expr::Ite {
-            cond: Box::new(lower_expr(cond, ctx)?),
-            then_expr: Box::new(lower_expr(then_branch, ctx)?),
-            else_expr: Box::new(lower_expr(else_branch, ctx)?),
-        }),
-        Expr::Let { var, value, body } => Ok(LoweredV3Expr::LetIn {
-            name: var.node.clone(),
-            val: Box::new(lower_expr(value, ctx)?),
-            body: Box::new(lower_expr(body, ctx)?),
-        }),
-        Expr::Forall { var, lo, hi, body } => Ok(LoweredV3Expr::ForallRange {
-            var: var.node.clone(),
-            lo: Box::new(lower_expr(lo, ctx)?),
-            hi: Box::new(lower_expr(hi, ctx)?),
-            body: Box::new(lower_expr(body, ctx)?),
-        }),
-        Expr::Exists { var, lo, hi, body } => Ok(LoweredV3Expr::ExistsRange {
-            var: var.node.clone(),
-            lo: Box::new(lower_expr(lo, ctx)?),
-            hi: Box::new(lower_expr(hi, ctx)?),
-            body: Box::new(lower_expr(body, ctx)?),
-        }),
-        Expr::Binary { op, lhs, rhs } => Ok(LoweredV3Expr::BinOp {
-            op: LoweredV3BinOp::from(*op),
-            lhs: Box::new(lower_expr(lhs, ctx)?),
-            rhs: Box::new(lower_expr(rhs, ctx)?),
-        }),
+        } => {
+            let lowered_cond = lower_expr(cond, ctx)?;
+            let branch_exp = if expected.is_some() {
+                expected.cloned()
+            } else {
+                let tt = infer_expr_type(&then_branch.node, ctx, 0);
+                let et = infer_expr_type(&else_branch.node, ctx, 0);
+                if tt.as_ref().is_some_and(is_rat_or_real_type)
+                    || et.as_ref().is_some_and(is_rat_or_real_type)
+                {
+                    Some(TypeExpr::Rat)
+                } else {
+                    None
+                }
+            };
+            Ok(LoweredV3Expr::Ite {
+                cond: Box::new(lowered_cond),
+                then_expr: Box::new(lower_expr_expected(then_branch, branch_exp.as_ref(), ctx)?),
+                else_expr: Box::new(lower_expr_expected(else_branch, branch_exp.as_ref(), ctx)?),
+            })
+        }
+        Expr::Let { var, value, body } => {
+            let val_ty = infer_expr_type(&value.node, ctx, 0);
+            let lowered_val = lower_expr_expected(value, val_ty.as_ref(), ctx)?;
+            let prev = match val_ty {
+                Some(ty) => ctx.var_types.insert(var.node.clone(), ty),
+                None => ctx.var_types.remove(&var.node),
+            };
+            let lowered_body = lower_expr_expected(body, expected, ctx)?;
+            restore_var_type(&mut ctx.var_types, &var.node, prev);
+            Ok(LoweredV3Expr::LetIn {
+                name: var.node.clone(),
+                val: Box::new(lowered_val),
+                body: Box::new(lowered_body),
+            })
+        }
+        Expr::Forall { var, lo, hi, body } => {
+            let lowered_lo = lower_expr(lo, ctx)?;
+            let lowered_hi = lower_expr(hi, ctx)?;
+            let prev = ctx.var_types.insert(var.node.clone(), TypeExpr::U64);
+            let lowered_body = lower_expr(body, ctx)?;
+            restore_var_type(&mut ctx.var_types, &var.node, prev);
+            Ok(LoweredV3Expr::ForallRange {
+                var: var.node.clone(),
+                lo: Box::new(lowered_lo),
+                hi: Box::new(lowered_hi),
+                body: Box::new(lowered_body),
+            })
+        }
+        Expr::Exists { var, lo, hi, body } => {
+            let lowered_lo = lower_expr(lo, ctx)?;
+            let lowered_hi = lower_expr(hi, ctx)?;
+            let prev = ctx.var_types.insert(var.node.clone(), TypeExpr::U64);
+            let lowered_body = lower_expr(body, ctx)?;
+            restore_var_type(&mut ctx.var_types, &var.node, prev);
+            Ok(LoweredV3Expr::ExistsRange {
+                var: var.node.clone(),
+                lo: Box::new(lowered_lo),
+                hi: Box::new(lowered_hi),
+                body: Box::new(lowered_body),
+            })
+        }
+        Expr::Binary { op, lhs, rhs } => {
+            if is_rat_ctx
+                && *op == BinOp::Div
+                && let Some((num, den)) = try_extract_rat_lit(lhs, rhs, expr.span)
+            {
+                return Ok(LoweredV3Expr::RatLit { num, den });
+            }
+            let operand_exp = match op {
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                    let lt = infer_expr_type(&lhs.node, ctx, 0);
+                    let rt = infer_expr_type(&rhs.node, ctx, 0);
+                    if lt.as_ref().is_some_and(is_rat_or_real_type)
+                        || rt.as_ref().is_some_and(is_rat_or_real_type)
+                    {
+                        Some(&TypeExpr::Rat)
+                    } else {
+                        None
+                    }
+                }
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
+                    if is_rat_ctx
+                        || infer_expr_type(&lhs.node, ctx, 0)
+                            .as_ref()
+                            .is_some_and(is_rat_or_real_type)
+                        || infer_expr_type(&rhs.node, ctx, 0)
+                            .as_ref()
+                            .is_some_and(is_rat_or_real_type)
+                    {
+                        Some(&TypeExpr::Rat)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            Ok(LoweredV3Expr::BinOp {
+                op: LoweredV3BinOp::from(*op),
+                lhs: Box::new(lower_expr_expected(lhs, operand_exp, ctx)?),
+                rhs: Box::new(lower_expr_expected(rhs, operand_exp, ctx)?),
+            })
+        }
         Expr::ArrayLit(elems) => {
+            let elem_exp = expected.and_then(container_elem_type);
             let mut out = Vec::with_capacity(elems.len());
             for e in elems {
-                out.push(lower_expr(e, ctx)?);
+                out.push(lower_expr_expected(e, elem_exp.as_ref(), ctx)?);
             }
             Ok(LoweredV3Expr::ArrayLit(out))
         }
         Expr::StructLit { name, fields } => {
             let mut out = Vec::with_capacity(fields.len());
             for (fname, fexpr) in fields {
-                out.push((fname.node.clone(), lower_expr(fexpr, ctx)?));
+                let f_exp = ctx
+                    .struct_field_types
+                    .get(&(name.node.clone(), fname.node.clone()))
+                    .cloned();
+                out.push((
+                    fname.node.clone(),
+                    lower_expr_expected(fexpr, f_exp.as_ref(), ctx)?,
+                ));
             }
             Ok(LoweredV3Expr::StructLit {
                 name: name.node.clone(),
@@ -2913,8 +4265,20 @@ fn lower_expr_inner(
             args,
         } => {
             let mut out = Vec::with_capacity(args.len());
-            for a in args {
-                out.push(lower_expr(a, ctx)?);
+            for (idx, a) in args.iter().enumerate() {
+                let arg_exp = if idx == 0 {
+                    match (expected.map(TypeExpr::strip_grade), variant.node.as_str()) {
+                        (Some(TypeExpr::Option { inner }), "Some") => Some(inner.node.clone()),
+                        (Some(TypeExpr::Result { ok, .. }), "Ok") => Some(ok.node.clone()),
+                        (Some(TypeExpr::Result { err: Some(e), .. }), "Err") => {
+                            Some(e.node.clone())
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                out.push(lower_expr_expected(a, arg_exp.as_ref(), ctx)?);
             }
             Ok(LoweredV3Expr::EnumLit {
                 enum_name: enum_name.node.clone(),
@@ -2923,9 +4287,22 @@ fn lower_expr_inner(
             })
         }
         Expr::Call { name, args } => {
+            let poly_rat = matches!(name.node.as_str(), "abs" | "min" | "max" | "clamp")
+                && (is_rat_ctx
+                    || args.iter().any(|a| {
+                        infer_expr_type(&a.node, ctx, 0)
+                            .as_ref()
+                            .is_some_and(is_rat_or_real_type)
+                    }));
+            let param_tys = ctx.def_param_types.get(&name.node).cloned();
             let mut out = Vec::with_capacity(args.len());
-            for a in args {
-                out.push(lower_expr(a, ctx)?);
+            for (idx, a) in args.iter().enumerate() {
+                let arg_exp = if poly_rat {
+                    Some(&TypeExpr::Rat)
+                } else {
+                    param_tys.as_ref().and_then(|tys| tys.get(idx))
+                };
+                out.push(lower_expr_expected(a, arg_exp, ctx)?);
             }
             Ok(LoweredV3Expr::Call {
                 fn_name: name.node.clone(),
@@ -2957,9 +4334,32 @@ fn lower_expr_inner(
                     message: "typed forall quantifier must bind at least one variable".to_string(),
                 });
             }
-            let mut acc = lower_expr(body, ctx)?;
+            let extra_depth = binders.len().saturating_sub(1);
+            if ctx.depth.saturating_add(extra_depth) >= MAX_V3_LOWER_DEPTH {
+                return Err(SpecError::Parse {
+                    span: expr.span,
+                    message: format!(
+                        "typed forall binder depth exceeds limit ({MAX_V3_LOWER_DEPTH})"
+                    ),
+                });
+            }
+            let mut saved_types: Vec<(String, Option<TypeExpr>)> =
+                Vec::with_capacity(binders.len());
+            for (bvar, bty) in binders {
+                let prev = ctx
+                    .var_types
+                    .insert(bvar.node.clone(), bty.node.clone());
+                saved_types.push((bvar.node.clone(), prev));
+            }
+            ctx.depth += extra_depth;
+            let body_res = lower_expr(body, ctx);
+            ctx.depth = ctx.depth.saturating_sub(extra_depth);
+            for (name, prev) in saved_types.into_iter().rev() {
+                restore_var_type(&mut ctx.var_types, &name, prev);
+            }
+            let mut acc = body_res?;
             for (bvar, bty) in binders.iter().rev() {
-                let lty = lower_type(bty, ctx.params, ctx.depth)?;
+                let lty = lower_type(bty, ctx.params, 0)?;
                 acc = LoweredV3Expr::ForallTyped {
                     var: bvar.node.clone(),
                     ty: lty,
@@ -2975,9 +4375,32 @@ fn lower_expr_inner(
                     message: "typed exists quantifier must bind at least one variable".to_string(),
                 });
             }
-            let mut acc = lower_expr(body, ctx)?;
+            let extra_depth = binders.len().saturating_sub(1);
+            if ctx.depth.saturating_add(extra_depth) >= MAX_V3_LOWER_DEPTH {
+                return Err(SpecError::Parse {
+                    span: expr.span,
+                    message: format!(
+                        "typed exists binder depth exceeds limit ({MAX_V3_LOWER_DEPTH})"
+                    ),
+                });
+            }
+            let mut saved_types: Vec<(String, Option<TypeExpr>)> =
+                Vec::with_capacity(binders.len());
+            for (bvar, bty) in binders {
+                let prev = ctx
+                    .var_types
+                    .insert(bvar.node.clone(), bty.node.clone());
+                saved_types.push((bvar.node.clone(), prev));
+            }
+            ctx.depth += extra_depth;
+            let body_res = lower_expr(body, ctx);
+            ctx.depth = ctx.depth.saturating_sub(extra_depth);
+            for (name, prev) in saved_types.into_iter().rev() {
+                restore_var_type(&mut ctx.var_types, &name, prev);
+            }
+            let mut acc = body_res?;
             for (bvar, bty) in binders.iter().rev() {
-                let lty = lower_type(bty, ctx.params, ctx.depth)?;
+                let lty = lower_type(bty, ctx.params, 0)?;
                 acc = LoweredV3Expr::ExistsTyped {
                     var: bvar.node.clone(),
                     ty: lty,
@@ -3014,9 +4437,10 @@ fn lower_expr_inner(
                 Some(r) => LoweredV3Expr::Var(r.node.clone()),
                 None => LoweredV3Expr::UnitLit,
             };
+            let var_ty = ctx.var_types.get(&var.node).cloned();
             Ok(LoweredV3Expr::CausalDo {
                 var: var.node.clone(),
-                val: Box::new(lower_expr(value, ctx)?),
+                val: Box::new(lower_expr_expected(value, var_ty.as_ref(), ctx)?),
                 target: Box::new(target),
             })
         }
@@ -3067,6 +4491,67 @@ fn lower_expr_inner(
             fn_name: "disjoint".to_string(),
             args: vec![lower_expr(lhs, ctx)?, lower_expr(rhs, ctx)?],
         }),
+    }
+}
+
+fn restore_var_type(
+    var_types: &mut HashMap<String, TypeExpr>,
+    name: &str,
+    prev: Option<TypeExpr>,
+) {
+    match prev {
+        Some(ty) => {
+            var_types.insert(name.to_string(), ty);
+        }
+        None => {
+            var_types.remove(name);
+        }
+    }
+}
+
+fn upsert_param(list: &mut Vec<LoweredV3ParamDecl>, item: LoweredV3ParamDecl) {
+    if let Some(slot) = list.iter_mut().find(|p| p.name == item.name) {
+        *slot = item;
+    } else {
+        list.push(item);
+    }
+}
+
+fn upsert_struct(list: &mut Vec<LoweredV3StructDecl>, item: LoweredV3StructDecl) {
+    if let Some(slot) = list.iter_mut().find(|s| s.name == item.name) {
+        *slot = item;
+    } else {
+        list.push(item);
+    }
+}
+
+fn upsert_enum(list: &mut Vec<LoweredV3EnumDecl>, item: LoweredV3EnumDecl) {
+    if let Some(slot) = list.iter_mut().find(|e| e.name == item.name) {
+        *slot = item;
+    } else {
+        list.push(item);
+    }
+}
+
+fn upsert_def(list: &mut Vec<LoweredV3DefDecl>, item: LoweredV3DefDecl) {
+    if let Some(slot) = list.iter_mut().find(|d| d.name == item.name) {
+        *slot = item;
+    } else {
+        list.push(item);
+    }
+}
+
+fn upsert_extern_port(list: &mut Vec<LoweredV3ExternPort>, item: LoweredV3ExternPort) {
+    if let Some(slot) = list.iter_mut().find(|p| p.name == item.name) {
+        *slot = item;
+    } else {
+        list.push(item);
+    }
+}
+
+fn push_unique_port_effect<'a>(list: &mut Vec<&'a EffectDecl>, item: &'a EffectDecl) {
+    if !list.iter().any(|e| e.name.node == item.name.node) {
+        list.push(item);
     }
 }
 

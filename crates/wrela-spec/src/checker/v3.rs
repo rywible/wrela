@@ -1070,8 +1070,9 @@ fn check_v3_file_with_resolved_vocabs(
     )?;
 
     if result.v3_meta.spec_kind != ExtendedSpecKind::Vocab {
-        let (lowered_v3, deploy_budget_v3) = super::v3_lower::lower_v3_file(
+        let (lowered_v3, deploy_budget_v3) = super::v3_lower::lower_v3_file_with_vocabs(
             file,
+            resolved_vocabs,
             &result.v3_meta,
             &result.lowered,
             result.explicit_effect_budget,
@@ -1241,8 +1242,16 @@ fn validate_remaining_deploys(
             )?;
         } else if let Some(&crn) = crns.iter().find(|c| c.name.node == target) {
             let local_params = extend_params(&ctx.top_params, &crn.params);
-            let (_, wc) =
-                build_state_fields(&crn.states, &local_params, ctx, &mut scratch_meta, None, 0)?;
+            let (_, pop_wc) = build_crn_population_fields(crn, &local_params, ctx)?;
+            let (_, state_wc) = build_state_fields(
+                &crn.states,
+                &local_params,
+                ctx,
+                &mut scratch_meta,
+                None,
+                pop_wc,
+            )?;
+            let wc = pop_wc.saturating_add(state_wc);
             let _ = validate_and_extract_deploy_meta(
                 deploy,
                 &local_params,
@@ -4469,6 +4478,69 @@ fn build_v3_protocol_output(
     })
 }
 
+fn build_crn_population_fields(
+    crn: &CrnSpec,
+    params: &HashMap<String, u64>,
+    ctx: &V3Context<'_>,
+) -> Result<(Vec<StateFieldMeta>, usize), SpecError> {
+    let mut fields = Vec::with_capacity(crn.populations.len());
+    let mut offset = 0usize;
+    for pop in &crn.populations {
+        let species_enum = crn
+            .enums
+            .iter()
+            .find(|e| e.name.node == pop.species.node)
+            .or_else(|| ctx.enums.get(&pop.species.node).copied());
+        let wc = species_enum.map_or(1, |ed| ed.variants.len().max(1));
+        let new_offset = offset
+            .checked_add(wc)
+            .ok_or_else(|| SpecError::InvalidDomain {
+                span: pop.span,
+                message: format!(
+                    "CRN population '{}' overflows state word budget",
+                    pop.name.node
+                ),
+            })?;
+        if new_offset > MAX_STATE_WORDS {
+            return Err(SpecError::InvalidDomain {
+                span: pop.span,
+                message: format!(
+                    "CRN '{}' total state words ({new_offset}) exceeds limit ({MAX_STATE_WORDS})",
+                    crn.name.node
+                ),
+            });
+        }
+        let cap_val = pop
+            .cap
+            .as_ref()
+            .and_then(|d| resolve_dim_opt(&d.node, params))
+            .unwrap_or(1);
+        let mut init_words = vec![0u64; wc];
+        if let Some(first) = init_words.first_mut() {
+            *first = cap_val;
+        }
+        let ty = if wc == 1 {
+            Type::U64
+        } else {
+            Type::ArrayU64 {
+                min_len: wc as u64,
+                max_len: wc as u64,
+            }
+        };
+        fields.push(StateFieldMeta {
+            name: pop.name.node.clone(),
+            durability: crate::ast::Durability::Durable,
+            offset,
+            word_count: wc,
+            ty,
+            init_words,
+            has_explicit_init: false,
+        });
+        offset = new_offset;
+    }
+    Ok((fields, offset))
+}
+
 fn build_v3_crn_output(
     crn: &CrnSpec,
     deploy: Option<&DeployBlock>,
@@ -4477,8 +4549,16 @@ fn build_v3_crn_output(
 ) -> Result<CheckOutput, SpecError> {
     meta.spec_kind = ExtendedSpecKind::Crn;
     let local_params = extend_params(&ctx.top_params, &crn.params);
-    let (fields, state_word_count) =
-        build_state_fields(&crn.states, &local_params, ctx, &mut meta, None, 0)?;
+    let (mut fields, pop_wc) = build_crn_population_fields(crn, &local_params, ctx)?;
+    let (state_fields, state_wc) =
+        build_state_fields(&crn.states, &local_params, ctx, &mut meta, None, pop_wc)?;
+    fields.extend(state_fields);
+    let state_word_count = pop_wc
+        .checked_add(state_wc)
+        .ok_or_else(|| SpecError::InvalidDomain {
+            span: crn.span,
+            message: format!("CRN '{}' state word count overflows", crn.name.node),
+        })?;
     let handler_metas: Vec<HandlerMeta> = crn
         .handlers
         .iter()
@@ -4566,36 +4646,56 @@ fn build_v3_compose_output<'a>(
     let mut global_offset = 0usize;
     let empty_arrs = HashMap::new();
 
+    // Include BOTH `use` and deduplicated `spawn` child machines in `children` and
+    // `state_word_count` so `v3.rs` matches `V3Semantics.v3ComposeStateSize` and `v3_lower.rs`.
+    let mut child_entries: Vec<(&str, &str, Span)> =
+        Vec::with_capacity(comp.uses.len() + comp.spawns.len());
+    let mut seen_child_aliases: BTreeSet<&str> = BTreeSet::new();
     for u in &comp.uses {
-        let Some(&m) = mach_map.get(u.machine.node.as_str()) else {
+        if seen_child_aliases.insert(u.alias.node.as_str()) {
+            child_entries.push((u.alias.node.as_str(), u.machine.node.as_str(), u.machine.span));
+        }
+    }
+    for sp in &comp.spawns {
+        if seen_child_aliases.insert(sp.alias.node.as_str()) {
+            child_entries.push((
+                sp.alias.node.as_str(),
+                sp.machine.node.as_str(),
+                sp.machine.span,
+            ));
+        }
+    }
+
+    for (alias, machine_name, machine_span) in child_entries {
+        let Some(&m) = mach_map.get(machine_name) else {
             return Err(SpecError::InvalidComposition {
-                span: u.machine.span,
+                span: machine_span,
                 message: format!(
-                    "compose '{}' references unknown machine '{}'",
-                    comp.name.node, u.machine.node
+                    "compose '{}' references unknown machine '{machine_name}'",
+                    comp.name.node
                 ),
             });
         };
-        alias_to_machine.insert(u.alias.node.as_str(), m);
+        alias_to_machine.insert(alias, m);
         let local_params = extend_params(&ctx.top_params, &m.params);
         let (child_fields, child_wc) = build_state_fields(
             &m.states,
             &local_params,
             ctx,
             &mut meta,
-            Some(&u.alias.node),
+            Some(alias),
             global_offset,
         )?;
         flattened_fields.extend(child_fields.clone());
         global_offset = global_offset
             .checked_add(child_wc)
             .ok_or_else(|| SpecError::InvalidDomain {
-                span: u.machine.span,
+                span: machine_span,
                 message: "compose state word count overflows".to_string(),
             })?;
         if global_offset > MAX_STATE_WORDS {
             return Err(SpecError::InvalidDomain {
-                span: u.machine.span,
+                span: machine_span,
                 message: format!(
                     "compose '{}' total state words ({global_offset}) exceeds limit ({MAX_STATE_WORDS})",
                     comp.name.node
@@ -4635,8 +4735,8 @@ fn build_v3_compose_output<'a>(
         }
         let child_max_effects = child_explicit_effects.unwrap_or(m.effects.len() as u64);
 
-        child_aliases.push(u.alias.node.clone());
-        child_machine_names.push(u.machine.node.clone());
+        child_aliases.push(alias.to_string());
+        child_machine_names.push(machine_name.to_string());
         children.push(LoweredMachineSpec {
             name: m.name.node.clone(),
             fields: child_fields,

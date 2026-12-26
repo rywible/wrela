@@ -19,7 +19,9 @@ use crate::checker::{
 /// Maximum RV64IM instruction count between `CODE_BASE` (`0x80000000`) and `START_ADDR` (`0x80000ff0`).
 pub const MAX_PROGRAM_WORDS: usize = 1020;
 
-/// Extended v3/v4/v5 maximum RV64IM instruction count matching `Wrela.Constitution.SpecBridge.MAX_V3_CODE_WORDS`.
+/// Maximum RV64IM instruction count for v3/v4/v5 challenges, matching `MAX_PROGRAM_WORDS = 1020`
+/// (`Wrela.Constitution.V3Semantics.MAX_CODE_WORDS = 1020`, fitting between `CODE_BASE` `0x80000000`
+/// and `START_ADDR` `0x80000ff0`).
 pub const MAX_V3_PROGRAM_WORDS: usize = MAX_PROGRAM_WORDS;
 
 /// Single-source-of-truth definition holes expected in `Challenge.lean` by `lake comparator`.
@@ -4381,6 +4383,10 @@ fn emit_v3_route_edge(out: &mut String, r: &LoweredV3RouteEdge) {
     emit_lean_string(out, &r.dst_alias);
     out.push_str(", dstCmd := ");
     emit_lean_string(out, &r.dst_cmd);
+    out.push_str(", argMap := ");
+    emit_list(out, &r.arg_map, |o, idx| {
+        let _ = write!(o, "{idx}");
+    });
     out.push_str(" }");
 }
 
@@ -4696,6 +4702,8 @@ pub fn emit_v3_deploy_budget_lean(deploy: &DeployBudgetV3Spec) -> String {
     emit_option_nat(&mut out, deploy.expected_steps_num);
     out.push_str(", expectedStepsDen := ");
     emit_option_nat(&mut out, deploy.expected_steps_den);
+    out.push_str(", expectedStepBudget := ");
+    emit_option_budget(&mut out, deploy.expected_step_budget);
     out.push_str(" }");
     out
 }

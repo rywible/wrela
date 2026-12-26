@@ -2030,6 +2030,22 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
         assert!(chal.contains("Wrela.Constitution.V3Semantics.NonVacuousV3 ("));
         assert!(chal.contains(&spec_lean));
         assert!(chal.contains(&deploy_lean));
+        // Audit-J1 global invariants across all 27 executable v3/v4/v5 specs:
+        assert!(
+            !spec_lean.contains("V3Type.entropy 0"),
+            "{rel_str}: unsized Entropy must lower to canonical 16 words, never 0"
+        );
+        assert!(
+            !spec_lean.contains("V3Type.named \"Principal\"")
+                && !spec_lean.contains("V3Type.named \"FaultModel\"")
+                && !spec_lean.contains("V3Type.named \"NetworkModel\"")
+                && !spec_lean.contains("V3Type.named \"Refines\""),
+            "{rel_str}: ill-typed synthetic V3ParamDecl must never be emitted"
+        );
+        assert!(
+            deploy_lean.contains("expectedStepBudget := "),
+            "{rel_str}: DeployBudgetV3Spec must emit expectedStepBudget"
+        );
 
         let refute = emit_v3_refute_challenge_lean(v3);
         assert_eq!(refute, checked.emit_v3_refute_challenge_lean().unwrap());
@@ -2407,6 +2423,7 @@ fn v3_fail_closed_rejects_hollow_specs_invalid_programs_and_preserves_v2_bit_exa
         decode_step_budget: None,
         expected_steps_num: None,
         expected_steps_den: None,
+        expected_step_budget: None,
     };
     let valid_cost = CostBound::from_linear(1, 8, 0, 4, 0, 2, 0, 0);
 
@@ -2486,4 +2503,605 @@ fn v3_fail_closed_rejects_hollow_specs_invalid_programs_and_preserves_v2_bit_exa
         emit_v3_challenge_lean(v3_spec, &bad_deploy, &[0x0000_8067], &valid_cost),
         Err(SpecError::InvalidCostBound { .. })
     ));
+}
+
+// ---------------------------------------------------------------------------
+// 9. Audit-J1 Companion Rust Lowering & Emission Hardening Regression Suite
+//    (C1 #2, C3 #2/#3, H4 #1/#5, H5 #2/#3, H6, M2, M3, M5, L1)
+// ---------------------------------------------------------------------------
+
+fn expr_contains(e: &LoweredV3Expr, pred: &dyn Fn(&LoweredV3Expr) -> bool) -> bool {
+    if pred(e) {
+        return true;
+    }
+    match e {
+        LoweredV3Expr::Old(inner)
+        | LoweredV3Expr::UnOp { expr: inner, .. }
+        | LoweredV3Expr::Len(inner)
+        | LoweredV3Expr::ForallTyped { body: inner, .. }
+        | LoweredV3Expr::ExistsTyped { body: inner, .. } => expr_contains(inner, pred),
+        LoweredV3Expr::BinOp { lhs, rhs, .. }
+        | LoweredV3Expr::Index { base: lhs, idx: rhs }
+        | LoweredV3Expr::LetIn { val: lhs, body: rhs, .. }
+        | LoweredV3Expr::CausalDo {
+            val: lhs,
+            target: rhs,
+            ..
+        } => expr_contains(lhs, pred) || expr_contains(rhs, pred),
+        LoweredV3Expr::Ite {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            expr_contains(cond, pred)
+                || expr_contains(then_expr, pred)
+                || expr_contains(else_expr, pred)
+        }
+        LoweredV3Expr::Field { base, .. } => expr_contains(base, pred),
+        LoweredV3Expr::StructLit { fields, .. } => {
+            fields.iter().any(|(_, fe)| expr_contains(fe, pred))
+        }
+        LoweredV3Expr::ArrayLit(xs)
+        | LoweredV3Expr::EnumLit { args: xs, .. }
+        | LoweredV3Expr::Call { args: xs, .. } => xs.iter().any(|x| expr_contains(x, pred)),
+        LoweredV3Expr::ForallRange { lo, hi, body, .. }
+        | LoweredV3Expr::ExistsRange { lo, hi, body, .. }
+        | LoweredV3Expr::SumRange { lo, hi, body, .. }
+        | LoweredV3Expr::CountRange { lo, hi, body, .. } => {
+            expr_contains(lo, pred) || expr_contains(hi, pred) || expr_contains(body, pred)
+        }
+        _ => false,
+    }
+}
+
+fn expr_or_depth(e: &LoweredV3Expr) -> usize {
+    match e {
+        LoweredV3Expr::BinOp {
+            op: LoweredV3BinOp::Or,
+            lhs,
+            rhs,
+        } => 1 + expr_or_depth(lhs).max(expr_or_depth(rhs)),
+        _ => 0,
+    }
+}
+
+#[test]
+fn audit_j1_c1_unsized_entropy_lowers_to_canonical_16_words() {
+    for (label, src) in [
+        (
+            "randomized_select",
+            include_str!("../../../specs/v3/randomized_select.wrela"),
+        ),
+        (
+            "causal_pricing",
+            include_str!("../../../specs/v3/causal_pricing.wrela"),
+        ),
+        (
+            "zk_commit_proof",
+            include_str!("../../../specs/v5/zk_commit_proof.wrela"),
+        ),
+    ] {
+        let checked = check_source(src, DEFAULTS).unwrap();
+        let LoweredSpecV3::Pure(ref p) = *checked.lowered_v3.as_ref().unwrap() else {
+            panic!("expected Pure for {label}");
+        };
+        assert_eq!(p.entropies.len(), 1, "{label}: expected 1 entropy decl");
+        assert_eq!(
+            p.entropies[0].1, 16,
+            "{label}: unsized Entropy must lower to DEFAULT_V3_ENTROPY_WORDS (16), never 0"
+        );
+    }
+
+    let crn = check_source(
+        include_str!("../../../specs/v5/crn_majority.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let LoweredSpecV3::Crn(ref cs) = *crn.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Crn");
+    };
+    let interact = cs
+        .handlers
+        .iter()
+        .find(|h| h.name == "interact")
+        .expect("interact handler");
+    assert_eq!(
+        interact.params[0].ty,
+        LoweredV3Type::Entropy { len: 16 },
+        "Entropy type param must lower to canonical len=16"
+    );
+    let lean = crn.emit_v3_spec_lean().unwrap();
+    assert!(lean.contains("V3Type.entropy 16"));
+    assert!(!lean.contains("V3Type.entropy 0"));
+}
+
+#[test]
+fn audit_j1_c3_compose_valid_params_child_decls_and_route_arg_map() {
+    let bft_src = load_bft_payment_cluster_for_test(include_str!(
+        "../../../specs/v4/bft_payment_cluster.wrela"
+    ));
+    let bft = check_source(&bft_src, DEFAULTS).unwrap();
+    let LoweredSpecV3::Compose(ref bc) = *bft.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Compose");
+    };
+
+    // 1. ZERO invalid synthetic V3ParamDecls (no Named("Principal")/FaultModel/NetworkModel/Refines,
+    //    no unknown Call("at_most_faulty"), no Chan = ArrayLit/UnitLit).
+    for p in &bc.params {
+        if let LoweredV3Type::Named(ref n) = p.ty {
+            assert!(
+                !matches!(n.as_str(), "Principal" | "FaultModel" | "NetworkModel" | "Refines"),
+                "ill-typed synthetic param '{}' has invalid type Named({n})",
+                p.name
+            );
+        }
+        if matches!(p.ty, LoweredV3Type::Chan { .. }) {
+            assert!(
+                matches!(p.val, LoweredV3Expr::U64Lit(_)),
+                "channel param '{}' must lower to U64Lit matching V3Val.hasTypeBool",
+                p.name
+            );
+        }
+        assert!(
+            !expr_contains(&p.val, &|e| matches!(
+                e,
+                LoweredV3Expr::Call { fn_name, .. } if fn_name == "at_most_faulty"
+            )),
+            "at_most param '{}' must not emit unbound Call(\"at_most_faulty\")",
+            p.name
+        );
+    }
+    let at_most = bc
+        .params
+        .iter()
+        .find(|p| p.name == "__at_most_0")
+        .expect("__at_most_0 param");
+    assert_eq!(at_most.ty, LoweredV3Type::Bool);
+    assert_eq!(
+        at_most.val,
+        LoweredV3Expr::BinOp {
+            op: LoweredV3BinOp::Le,
+            lhs: Box::new(LoweredV3Expr::U64Lit(1)),
+            rhs: Box::new(LoweredV3Expr::U64Lit(4)),
+        }
+    );
+
+    // 2. Child machines inherit top-level params/structs so child domains never collapse.
+    let ledger = bc
+        .children
+        .iter()
+        .find(|(alias, _)| alias == "ledger")
+        .map(|(_, m)| m)
+        .expect("ledger child");
+    assert!(
+        ledger.params.iter().any(|p| p.name == "MAX_ACCOUNTS"),
+        "compose child 'ledger' must inherit top-level param MAX_ACCOUNTS"
+    );
+    assert!(
+        ledger.structs.iter().any(|s| s.name == "TxRecord"),
+        "compose child 'ledger' must inherit top-level struct TxRecord"
+    );
+
+    // 3. RouteDecl argument projection preserved as `arg_map` and emitted as `argMap := [...]`.
+    assert_eq!(bc.routes.len(), 1);
+    assert_eq!(bc.routes[0].arg_map, vec![0, 1]);
+    let bft_lean = bft.emit_v3_spec_lean().unwrap();
+    assert!(bft_lean.contains("argMap := [0, 1]"));
+
+    // 4. Reordered route arguments `route a.ev(x, y, z) -> b.handle(z, x)` -> `arg_map == [2, 0]`
+    //    plus `spawn` state_word_count parity (M5).
+    let reordered_compose = r#"
+        machine sender {
+          state durable count : U64 = 0
+          effect ev(x : U64, y : U64, z : U64)
+          on send(a : U64, b : U64, c : U64) -> Result<U64, Reject> {
+            next count = count + 1
+            emit ev(a, b, c)
+            reply ok(count)
+          }
+        }
+        machine receiver {
+          state durable last_z : U64 = 0
+          state durable last_x : U64 = 0
+          on handle(p : U64, q : U64) -> Result<U64, Reject> {
+            next last_z = p
+            next last_x = q
+            reply ok(p + q)
+          }
+        }
+        async compose routed_sys {
+          use a : sender
+          spawn b : receiver()
+          route a.ev(x, y, z) -> b.handle(z, x)
+          expose on trigger(u : U64, v : U64, w : U64) -> a.send(u, v, w)
+        }
+    "#;
+    let rc = check_source(reordered_compose, DEFAULTS).unwrap();
+    let LoweredSpecV3::Compose(ref rc_v3) = *rc.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Compose");
+    };
+    assert_eq!(rc_v3.routes.len(), 1);
+    assert_eq!(rc_v3.routes[0].arg_map, vec![2, 0]);
+    assert!(rc.emit_v3_spec_lean().unwrap().contains("argMap := [2, 0]"));
+    // M5: state_word_count includes BOTH `use a` (1 word) AND `spawn b` (2 words) = 3 words!
+    assert_eq!(rc.lowered.state_word_count(), 3);
+}
+
+#[test]
+fn audit_j1_h5_h4_imported_vocab_effects_extern_ports_and_vocab_invariants() {
+    // 1. `rmq_pg_worker.wrela`: imported Postgres & RabbitMQ vocab effects populate `m.effects`
+    //    with canonical tags `0..=5` and real typed parameters (matching `decodeV3EffectRecord?`).
+    let worker = check_source(
+        include_str!("../../../specs/v3/rmq_pg_worker.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let LoweredSpecV3::Machine(ref wm) = *worker.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Machine");
+    };
+    let expected_effects = [
+        ("pg_begin", 0u64, 1usize),
+        ("pg_upsert_if_absent", 1u64, 3usize),
+        ("pg_commit", 2u64, 1usize),
+        ("rmq_ack", 3u64, 1usize),
+        ("pg_rollback", 4u64, 1usize),
+        ("rmq_nack_requeue", 5u64, 1usize),
+    ];
+    assert_eq!(wm.effects.len(), expected_effects.len());
+    for ((name, tag, arity), actual) in expected_effects.iter().zip(wm.effects.iter()) {
+        assert_eq!(actual.name, *name);
+        assert_eq!(actual.tag, *tag);
+        assert_eq!(actual.params.len(), *arity);
+        assert!(actual.params.iter().all(|p| p.ty == LoweredV3Type::U64));
+    }
+    assert!(
+        wm.enums.iter().any(|e| e.name == "PgCommitOutcome"),
+        "imported Postgres enum PgCommitOutcome must be present in LoweredV3MachineSpec"
+    );
+    assert!(
+        wm.extern_ports.iter().any(|ep| ep.name == "pg_db")
+            && wm.extern_ports.iter().any(|ep| ep.name == "rmq_broker"),
+        "imported Postgres/RabbitMQ extern ports must be present in LoweredV3MachineSpec"
+    );
+
+    // 2. Inline vocab with `invariant` + `assume` + `extern port` effect:
+    //    vocab invariant lands directly in `m.invariants`, assume port has non-empty assumptions
+    //    matching `v3ExternPortTriggered`, and vocab port effect lands in `m.effects`.
+    let vocab_machine = r#"
+        vocab Store {
+          param STORE_LIMIT : U64 = 100
+          extern port kv {
+            effect kv_put(k : U64, v : U64)
+            assume "kv keys bounded": k_ok == 1
+          }
+          assume "store initialized": store_ready == 1
+          invariant STORE_LIMIT >= 1
+        }
+        machine app {
+          use vocab Store
+          state durable count : U64 = 0
+          on write(k : U64, v : U64) -> Result<U64, Reject> {
+            require count < STORE_LIMIT
+            next count = count + 1
+            emit kv_put(k, v)
+            reply ok(count)
+          }
+        }
+    "#;
+    let vm_checked = check_source(vocab_machine, DEFAULTS).unwrap();
+    let LoweredSpecV3::Machine(ref vm) = *vm_checked.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Machine");
+    };
+    assert_eq!(vm.effects.len(), 1);
+    assert_eq!(vm.effects[0].name, "kv_put");
+    assert_eq!(vm.effects[0].tag, 0);
+    assert_eq!(vm.effects[0].params.len(), 2);
+    assert!(
+        !vm.invariants.is_empty(),
+        "H4 #5: VocabItem::Invariant must be lifted into machine invariants"
+    );
+    assert!(
+        vm.defs.iter().all(|d| !d.name.starts_with("__vocab_")),
+        "H4 #5: VocabItem::Invariant must not be buried in an uncalled __vocab_* def"
+    );
+    let assume_port = vm
+        .extern_ports
+        .iter()
+        .find(|ep| ep.name == "Store_assumptions")
+        .expect("vocab assume port");
+    assert!(assume_port.effects.is_empty() && assume_port.events.is_empty());
+    assert_eq!(assume_port.assumptions.len(), 1);
+}
+
+#[test]
+fn audit_j1_h6_rational_division_literals_inside_expressions_lower_to_rat_lit() {
+    // 1. `thermostat_ode.wrela`: `require abs(measured_temp - temp) <= 1 / 4` MUST lower `1 / 4`
+    //    to `RatLit { num: 1, den: 4 }` (NEVER integer floor division `BinOp(Div, 1, 4)` -> 0!).
+    let thermo = check_source(
+        include_str!("../../../specs/v5/thermostat_ode.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let LoweredSpecV3::Machine(ref tm) = *thermo.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Machine");
+    };
+    let handler = &tm.handlers[0];
+    let has_quarter_rat = handler.stmts.iter().any(|st| match st {
+        LoweredV3Stmt::Req(e) => {
+            expr_contains(e, &|n| matches!(n, LoweredV3Expr::RatLit { num: 1, den: 4 }))
+        }
+        _ => false,
+    });
+    assert!(
+        has_quarter_rat,
+        "thermostat_ode require `abs(measured_temp - temp) <= 1 / 4` must contain RatLit(1, 4)"
+    );
+    let has_int_div_quarter = handler.stmts.iter().any(|st| match st {
+        LoweredV3Stmt::Req(e) => expr_contains(e, &|n| {
+            matches!(
+                n,
+                LoweredV3Expr::BinOp {
+                    op: LoweredV3BinOp::Div,
+                    lhs,
+                    rhs
+                } if matches!(**lhs, LoweredV3Expr::U64Lit(1))
+                    && matches!(**rhs, LoweredV3Expr::U64Lit(4))
+            )
+        }),
+        _ => false,
+    });
+    assert!(
+        !has_int_div_quarter,
+        "thermostat_ode `1 / 4` must NOT lower to integer floor division BinOp(Div, 1, 4)"
+    );
+
+    // `def heater_input` Ite branches: `1 / 1` and `0 / 1` -> RatLit!
+    let heater_def = tm
+        .defs
+        .iter()
+        .find(|d| d.name == "heater_input")
+        .expect("heater_input def");
+    assert!(expr_contains(&heater_def.body, &|n| {
+        matches!(n, LoweredV3Expr::RatLit { num: 1, den: 1 })
+    }));
+    assert!(expr_contains(&heater_def.body, &|n| {
+        matches!(n, LoweredV3Expr::RatLit { num: 0, den: 1 })
+    }));
+
+    // 2. `fixed_sqrt.wrela`: `require eps >= 1 / 16384` -> `RatLit { num: 1, den: 16384 }`!
+    let fsqrt = check_source(
+        include_str!("../../../specs/v4/fixed_sqrt.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let LoweredSpecV3::Pure(ref fp) = *fsqrt.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Pure");
+    };
+    assert!(fp.requires.iter().any(|r| {
+        expr_contains(r, &|n| {
+            matches!(n, LoweredV3Expr::RatLit { num: 1, den: 16384 })
+        })
+    }));
+
+    // 3. `quantum_bell_dj.wrela`: `prob(...) == 1 / 2` -> `RatLit { num: 1, den: 2 }`!
+    let qbdj = check_source(
+        include_str!("../../../specs/v5/quantum_bell_dj.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let LoweredSpecV3::Pure(ref qp) = *qbdj.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Pure");
+    };
+    assert!(qp.ensures.iter().any(|e| {
+        expr_contains(e, &|n| matches!(n, LoweredV3Expr::RatLit { num: 1, den: 2 }))
+    }));
+
+    // 4. Non-rational integer division MUST remain `BinOp::Div` (zero false positives)!
+    let cheri = check_source(
+        include_str!("../../../specs/v5/cheri_compartment.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let cheri_lean = cheri.emit_v3_spec_lean().unwrap();
+    assert!(cheri_lean.contains("V3BinOp.div"));
+}
+
+#[test]
+fn audit_j1_m2_constant_time_hyper_desugars_to_explicit_two_run_formula() {
+    let ct_src = r#"
+        spec ct_mask {
+          input secret_key : U64 secret
+          input a : U64
+          output out : U64 secret
+          hyper constant_time
+          ensure out == (a ^ secret_key)
+        }
+    "#;
+    let checked = check_source(ct_src, DEFAULTS).unwrap();
+    let LoweredSpecV3::Pure(ref p) = *checked.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Pure");
+    };
+    assert_eq!(p.hypers.len(), 1);
+    let body = &p.hypers[0].body;
+    assert!(
+        !expr_contains(body, &|e| matches!(
+            e,
+            LoweredV3Expr::Call { fn_name, .. } if fn_name == "constant_time"
+        )),
+        "HyperBody::ConstantTime must desugar into explicit 2-run V3Expr formula"
+    );
+    for field in [
+        "public_inputs",
+        "declassified",
+        "public_outputs",
+        "branch_trace",
+        "mem_trace",
+        "cost",
+    ] {
+        assert!(
+            expr_contains(body, &|e| matches!(
+                e,
+                LoweredV3Expr::HyperField { field_name, .. } if field_name == field
+            )),
+            "desugared constant_time formula must constrain hyperField '{field}'"
+        );
+    }
+    assert!(matches!(
+        body,
+        LoweredV3Expr::BinOp {
+            op: LoweredV3BinOp::Implies,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn audit_j1_m3_balanced_inductive_lowering_and_depth_caps() {
+    // 1. 16-rule inductive predicate lowers to a balanced binary Or tree of depth 4 (NOT 15!).
+    let mut rules_src = String::new();
+    for i in 0..16 {
+        rules_src.push_str(&format!("  case r{i}: x == {i}\n"));
+    }
+    let ind_src = format!(
+        "inductive small_set(x : U64) {{\n{rules_src}}}\n\
+         spec check_set {{\n\
+           input x : U64\n\
+           output ok : Bool\n\
+           ensure ok == small_set(x)\n\
+         }}\n"
+    );
+    let checked = check_source(&ind_src, DEFAULTS).unwrap();
+    let LoweredSpecV3::Pure(ref p) = *checked.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Pure");
+    };
+    assert_eq!(p.defs.len(), 1);
+    assert_eq!(
+        expr_or_depth(&p.defs[0].body),
+        4,
+        "16-rule inductive predicate must fold into balanced Or tree of depth 4"
+    );
+
+    // 2. Over-cap inductive rule count (> 128) rejected cleanly (no stack overflow / DoS!).
+    let mut huge_rules = String::new();
+    for i in 0..130 {
+        huge_rules.push_str(&format!("  case r{i}: x == {i}\n"));
+    }
+    let huge_ind = format!(
+        "inductive huge_set(x : U64) {{\n{huge_rules}}}\n\
+         spec check_huge {{\n\
+           input x : U64\n\
+           output ok : Bool\n\
+           ensure ok == huge_set(x)\n\
+         }}\n"
+    );
+    assert!(
+        matches!(check_source(&huge_ind, DEFAULTS), Err(SpecError::Parse { .. })),
+        "inductive predicate exceeding MAX_V3_LOWER_DEPTH rules must fail closed"
+    );
+
+    // 3. Type nesting depth cap at 32 (matching V3_TYPE_FUEL = 32): depth 33 rejected!
+    let mut deep_ty = "U64".to_string();
+    for _ in 0..33 {
+        deep_ty = format!("Option<{deep_ty}>");
+    }
+    let deep_ty_src = format!(
+        "spec deep_type_test {{\n\
+           input x : {deep_ty}\n\
+           output y : {deep_ty}\n\
+           ensure y == x\n\
+         }}\n"
+    );
+    assert!(
+        matches!(
+            check_source(&deep_ty_src, DEFAULTS),
+            Err(SpecError::Parse { .. })
+        ),
+        "type nesting depth > 32 must be rejected cleanly"
+    );
+
+    // 4. ForallTyped binder count exceeding MAX_V3_LOWER_DEPTH (128) rejected cleanly!
+    let binders = (0..130)
+        .map(|i| format!("b{i} : U64"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let deep_quant = format!(
+        "spec deep_q {{\n\
+           input x : U64\n\
+           output y : U64\n\
+           ensure y == x && (forall {binders}: b0 == b0)\n\
+         }}\n"
+    );
+    assert!(
+        matches!(
+            check_source(&deep_quant, DEFAULTS),
+            Err(SpecError::Parse { .. })
+        ),
+        "ForallTyped with > 128 binders must be rejected cleanly"
+    );
+}
+
+#[test]
+fn audit_j1_m5_h4_expected_step_budget_crn_species_and_state_word_parity() {
+    // 1. `randomized_select.wrela` populates parametric `expected_step_budget` and emits it!
+    let rsel = check_source(
+        include_str!("../../../specs/v3/randomized_select.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let rsel_dep = rsel.deploy_budget_v3.unwrap();
+    assert_eq!(
+        rsel_dep.expected_step_budget,
+        Some(BudgetExpr {
+            lin_num: 12,
+            lin_den: 1,
+            log_mul: 0,
+            quad_mul: 0,
+            const_val: 32,
+        })
+    );
+    let rsel_dep_lean = rsel.emit_v3_deploy_budget_lean().unwrap();
+    assert!(rsel_dep_lean.contains(
+        "expectedStepBudget := (some { linNum := 12, linDen := 1, logMul := 0, quadMul := 0, constVal := 32 })"
+    ));
+
+    // 2. `crn_majority.wrela`: `expected_step_budget` populated AND `state_word_count == 6`
+    //    (4 population words for 4-variant `AgentState` + 2 state words, matching `v3CrnStateSize`).
+    let crn = check_source(
+        include_str!("../../../specs/v5/crn_majority.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    assert_eq!(crn.lowered.state_word_count(), 6);
+    assert_eq!(
+        crn.deploy_budget_v3.unwrap().expected_step_budget,
+        Some(BudgetExpr::constant(4 * 64 * 6))
+    );
+
+    // 3. H4 #1: CRN with an unrelated enum declared BEFORE the population species enum MUST place
+    //    the declared `pop.species` enum at `enums[0]` so `V3Semantics.d.enums.head?` picks it!
+    let multi_enum_crn = r#"
+        enum UnrelatedMode { Idle, Busy }
+        enum Particle { Alpha, Beta, Gamma }
+        crn reaction {
+          population vessel : Bag<Particle>[8]
+          state durable step_count : U64 = 0
+          rule convert: Alpha + Beta -> Gamma + Gamma rate 1
+          invariant bag_size(vessel) == 8
+          on step(rng : Entropy) -> Result<U64, Reject> {
+            next vessel = crn_step(vessel, rng)
+            next step_count = step_count + 1
+            reply ok(step_count)
+          }
+        }
+    "#;
+    let me = check_source(multi_enum_crn, DEFAULTS).unwrap();
+    let LoweredSpecV3::Crn(ref me_crn) = *me.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Crn");
+    };
+    assert_eq!(
+        me_crn.enums[0].name, "Particle",
+        "CRN population species enum must be placed first for V3Semantics d.enums.head?"
+    );
+    // 3 words for `Bag<Particle>` + 1 word for `step_count` = 4 words!
+    assert_eq!(me.lowered.state_word_count(), 4);
 }
