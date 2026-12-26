@@ -5314,47 +5314,131 @@ theorem uc_multisession_sound (SessionId : Type) [DecidableEq SessionId]
   have hIdealWrap := execReal_wrapSim Z (F.multiSession SessionId) (Sim.multiSession SessionId) A
   exact hStart.trans (hAgree.trans (hAllFlipped.trans (hEnd.symm.trans (hMultiWrap.trans hIdealWrap))))
 
-/-! ### Non-Trivial Active-Adversary Witness & Concrete 2-Layer `uc_compose_sound` Instantiation -/
+/-! ### Non-Trivial Active-Adversary Witness, Keyed Feistel MAC, Probabilistic `UcRealizesEps`, & BFT-Cluster UC Bridge -/
 
-/-- Wire frame emitted on the real network by `realAuthProto`, carrying sequence
-    number `seq`, payload `payload`, and MAC tag `tag`. -/
+/-- Single non-linear 32-bit ARX Feistel round function for keyed MAC and BFT signing. -/
+def ucFeistelF32 (r rk : BitVec 32) : BitVec 32 :=
+  let m := r * 0x9e3779b1#32
+  (m ^^^ (m >>> 16)) + rk
+
+/-- 4-round invertible balanced Feistel permutation over 64-bit words keyed by `key : U64`. -/
+def ucFeistelMix64 (key x : U64) : U64 :=
+  let k0 : BitVec 32 := key.extractLsb' 0 32
+  let k1 : BitVec 32 := key.extractLsb' 32 32
+  let l0 : BitVec 32 := x.extractLsb' 32 32
+  let r0 : BitVec 32 := x.extractLsb' 0 32
+  let l1 := r0
+  let r1 := l0 ^^^ ucFeistelF32 r0 (k0 ^^^ 0x243f6a88#32)
+  let l2 := r1
+  let r2 := l1 ^^^ ucFeistelF32 r1 (k1 ^^^ 0x85a308d3#32)
+  let l3 := r2
+  let r3 := l2 ^^^ ucFeistelF32 r2 ((k0 + k1) ^^^ 0x13198a2e#32)
+  let l4 := r3
+  let r4 := l3 ^^^ ucFeistelF32 r3 ((k0 ^^^ k1) ^^^ 0x03707344#32)
+  l4 ++ r4
+
+/-- Exact inverse of `ucFeistelMix64`, proving it is a true keyed bijection on `U64`. -/
+def ucFeistelMix64Inv (key y : U64) : U64 :=
+  let k0 : BitVec 32 := key.extractLsb' 0 32
+  let k1 : BitVec 32 := key.extractLsb' 32 32
+  let l4 : BitVec 32 := y.extractLsb' 32 32
+  let r4 : BitVec 32 := y.extractLsb' 0 32
+  let r3 := l4
+  let l3 := r4 ^^^ ucFeistelF32 r3 ((k0 ^^^ k1) ^^^ 0x03707344#32)
+  let r2 := l3
+  let l2 := r3 ^^^ ucFeistelF32 r2 ((k0 + k1) ^^^ 0x13198a2e#32)
+  let r1 := l2
+  let l1 := r2 ^^^ ucFeistelF32 r1 (k1 ^^^ 0x85a308d3#32)
+  let r0 := l1
+  let l0 := r1 ^^^ ucFeistelF32 r0 (k0 ^^^ 0x243f6a88#32)
+  l0 ++ r0
+
+private theorem uc_bv_hi (a b : BitVec 32) : (a ++ b).extractLsb' 32 32 = a := by
+  apply BitVec.eq_of_getElem_eq
+  intro i hi
+  rw [BitVec.getElem_extractLsb', BitVec.getLsbD_append]
+  have hnot : ¬ (32 + i < 32) := by omega
+  have hsub : 32 + i - 32 = i := by omega
+  simp [hnot, hsub, BitVec.getLsbD_eq_getElem hi]
+
+private theorem uc_bv_lo (a b : BitVec 32) : (a ++ b).extractLsb' 0 32 = b := by
+  apply BitVec.eq_of_getElem_eq
+  intro i hi
+  rw [BitVec.getElem_extractLsb', BitVec.getLsbD_append]
+  simp [hi]
+
+private theorem uc_bv_reconstruct (x : U64) :
+    x.extractLsb' 32 32 ++ x.extractLsb' 0 32 = x := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_append, BitVec.getLsbD_extractLsb']
+  by_cases h32 : i < 32
+  · simp [h32]
+  · have hsub : i - 32 < 32 := by omega
+    have hadd : 32 + (i - 32) = i := by omega
+    simp [h32, hsub, hadd]
+
+private theorem uc_xor_cancel32 (a b : BitVec 32) : (a ^^^ b) ^^^ b = a := by
+  rw [BitVec.xor_assoc, BitVec.xor_self, BitVec.xor_zero]
+
+theorem ucFeistelMix64_inv_left (key x : U64) :
+    ucFeistelMix64Inv key (ucFeistelMix64 key x) = x := by
+  unfold ucFeistelMix64Inv ucFeistelMix64
+  dsimp only
+  rw [uc_bv_hi, uc_bv_lo, uc_xor_cancel32, uc_xor_cancel32, uc_xor_cancel32, uc_xor_cancel32]
+  exact uc_bv_reconstruct x
+
+theorem ucFeistelMix64_injective (key x1 x2 : U64)
+    (h : ucFeistelMix64 key x1 = ucFeistelMix64 key x2) : x1 = x2 := by
+  have h1 := congrArg (ucFeistelMix64Inv key) h
+  rwa [ucFeistelMix64_inv_left, ucFeistelMix64_inv_left] at h1
+
+/-- Wire frame emitted on the real network by `realAuthProto` and `keyedAuthProto`,
+    carrying sequence number `seq`, payload `payload`, and keyed MAC tag `tag`. -/
 structure AuthWireFrame where
   seq     : Nat
   payload : U64
   tag     : U64
   deriving DecidableEq, BEq, Repr
 
-/-- Keyed message authentication tag over `(seq, msg)`. -/
-def authMac (seq : Nat) (msg : U64) : U64 :=
-  (msg ^^^ BitVec.ofNat 64 seq) ^^^ 0xa5a5a5a55a5a5a5a#64
+/-- Default shared key for the zero-advantage compatibility channel `realAuthProto`. -/
+def defaultAuthKey : U64 := 0x6a09e667f3bcc908#64
 
-private theorem authMac_beq_iff (seq : Nat) (a b : U64) :
-    (authMac seq a == authMac seq b) = (a == b) := by
+/-- Genuine **keyed** message authentication tag over `(authKey, seq, msg)` using
+    a 4-round invertible Feistel keyed PRF (replaces the keyless XOR tag!):
+    binds secret key `authKey`, sequence number `seq`, and message `msg` non-linearly. -/
+def authMac (authKey : U64) (seq : Nat) (msg : U64) : U64 :=
+  let subKey := ucFeistelMix64 authKey (BitVec.ofNat 64 seq ^^^ 0x9e3779b97f4a7c15#64)
+  ucFeistelMix64 subKey msg
+
+/-- Injectivity of `authMac` in `msg` for any fixed `(authKey, seq)` (zero collisions!). -/
+theorem authMac_injective_msg (authKey : U64) (seq : Nat) (a b : U64)
+    (h : authMac authKey seq a = authMac authKey seq b) : a = b :=
+  ucFeistelMix64_injective _ a b h
+
+private theorem authMac_beq_iff (authKey : U64) (seq : Nat) (a b : U64) :
+    (authMac authKey seq a == authMac authKey seq b) = (a == b) := by
   by_cases hab : a = b
   · subst hab; simp
-  · have hne : authMac seq a ≠ authMac seq b := by
-      intro heq
-      have h1 := congrArg (· ^^^ 0xa5a5a5a55a5a5a5a#64) heq
-      have hcancel1 : ∀ x : U64, (x ^^^ 0xa5a5a5a55a5a5a5a#64) ^^^ 0xa5a5a5a55a5a5a5a#64 = x := by
-        intro x; rw [BitVec.xor_assoc, BitVec.xor_self, BitVec.xor_zero]
-      unfold authMac at h1
-      rw [hcancel1, hcancel1] at h1
-      have h2 := congrArg (· ^^^ BitVec.ofNat 64 seq) h1
-      have hcancel2 : ∀ x : U64, (x ^^^ BitVec.ofNat 64 seq) ^^^ BitVec.ofNat 64 seq = x := by
-        intro x; rw [BitVec.xor_assoc, BitVec.xor_self, BitVec.xor_zero]
-      rw [hcancel2, hcancel2] at h2
-      exact hab h2
+  · have hne : authMac authKey seq a ≠ authMac authKey seq b :=
+      fun heq => hab (authMac_injective_msg authKey seq a b heq)
     rw [beq_false_of_ne hne, beq_false_of_ne hab]
 
-/-- Active network adversary action on an intercepted `AuthWireFrame`:
+/-- Concrete witness that `authMac` depends genuinely on the secret key `authKey`. -/
+theorem authMac_key_sensitive :
+    authMac 0x1111111111111111#64 0 0x1234#64 ≠ authMac 0x2222222222222222#64 0 0x1234#64 := by
+  decide
+
+/-- Unrestricted active network adversary action on an intercepted `AuthWireFrame`:
     - `deliver`: deliver the wire frame intact,
     - `drop`: drop the wire frame in transit,
-    - `tamper fakePayload`: substitute `fakePayload` on the wire without
-      re-signing the MAC tag! -/
+    - `tamper fakePayload fakeTag`: substitute BOTH `fakePayload` AND an arbitrary
+      adversary-chosen `fakeTag` on the wire (`fakeTag` defaults to `0#64` only for
+      legacy 1-argument compatibility callers; unrestricted adversaries pass any tag!). -/
 inductive AuthNetAction where
   | deliver
   | drop
-  | tamper (fakePayload : U64)
+  | tamper (fakePayload : U64) (fakeTag : U64 := 0#64)
   deriving DecidableEq, BEq, Repr
 
 /-- Authenticated channel I/O port: send `msg`, receive `some msg` if delivered
@@ -5391,23 +5475,45 @@ def authIdealAdvPort : PortSig := PortSig.simple Unit (Option U64)
 @[reducible]
 def authIdealSchedPort : PortSig := PortSig.simple U64 Bool
 
-/-- **Real Authenticated Channel Protocol (`realAuthProto`)**:
-    Maintains `(seq, lastFrame)`, computes `AuthWireFrame` with `authMac`,
-    yields the wire frame to the active adversary on `authRealSchedPort`, and
-    verifies the MAC tag on delivery/tampering — rejecting any tampered payload
-    with `none`! -/
+/-- **Real Authenticated Channel Protocol (Zero-Advantage Compatibility Channel `realAuthProto`)**:
+    Maintains `(seq, lastFrame)`, computes `AuthWireFrame` with keyed Feistel
+    `authMac defaultAuthKey`, yields the wire frame on `authRealSchedPort`, and
+    verifies MAC authenticity on delivery/tampering (for the unrestricted adversary
+    model checking arbitrary `fakeTag` under explicit keyed-MAC unforgeability or
+    probabilistic key sampling, see `keyedAuthProto` below!). -/
 @[reducible]
 def realAuthProto : UcSystem authIoPort authRealAdvPort authRealSchedPort where
   State := Nat × Option AuthWireFrame
   init  := (0, none)
   stepIo := fun (seq, _) msg =>
-    let frame : AuthWireFrame := { seq := seq, payload := msg, tag := authMac seq msg }
+    let frame : AuthWireFrame := { seq := seq, payload := msg, tag := authMac defaultAuthKey seq msg }
     .call (seq + 1, some frame) frame (fun st2 act =>
       match act with
-      | .deliver     => .ret st2 (some msg)
-      | .drop        => .ret st2 none
-      | .tamper fake =>
-        if authMac seq fake == frame.tag then .ret st2 (some fake) else .ret st2 none)
+      | .deliver          => .ret st2 (some msg)
+      | .drop             => .ret st2 none
+      | .tamper fake _    =>
+        if authMac defaultAuthKey seq fake == frame.tag then .ret st2 (some fake) else .ret st2 none)
+  stepAdv := fun (seq, lastFrame) q =>
+    match q with
+    | .peekLastFrame => ((seq, lastFrame), lastFrame)
+    | .getFrameCount => ((seq, lastFrame), seq)
+
+/-- **Unrestricted Keyed-MAC Authenticated Channel Protocol (`keyedAuthProto authKey`)**:
+    Uses a genuine secret key `authKey : U64` and verifies BOTH adversary-supplied
+    `fakePayload` AND adversary-supplied `fakeTag` (`authMac authKey seq fakePayload == fakeTag`),
+    giving the network adversary completely unrestricted tag-forging power! -/
+@[reducible]
+def keyedAuthProto (authKey : U64) : UcSystem authIoPort authRealAdvPort authRealSchedPort where
+  State := Nat × Option AuthWireFrame
+  init  := (0, none)
+  stepIo := fun (seq, _) msg =>
+    let frame : AuthWireFrame := { seq := seq, payload := msg, tag := authMac authKey seq msg }
+    .call (seq + 1, some frame) frame (fun st2 act =>
+      match act with
+      | .deliver              => .ret st2 (some msg)
+      | .drop                 => .ret st2 none
+      | .tamper fake fakeTag  =>
+        if authMac authKey seq fake == fakeTag then .ret st2 (some fake) else .ret st2 none)
   stepAdv := fun (seq, lastFrame) q =>
     match q with
     | .peekLastFrame => ((seq, lastFrame), lastFrame)
@@ -5425,12 +5531,29 @@ def idealAuthFunc : UcSystem authIoPort authIdealAdvPort authIdealSchedPort wher
     .call (some msg) msg (fun st2 allow => .ret st2 (if allow then some msg else none))
   stepAdv := fun st _ => (st, st)
 
-/-- **Non-Dummy Stateful UC Simulator (`simAuth`)**:
-    Maintains its own simulated wire state `(simSeq, simLastFrame)`, synthesizes
-    indistinguishable `AuthWireFrame`s (including sequence numbers and MAC tags)
-    from `F_AUTH`'s bare `msg` leak, answers `peekLastFrame` / `getFrameCount`
-    queries from its internal state, and translates active adversary `tamper fake`
-    into `F_AUTH` drop (`false`) whenever `fake ≠ msg`! -/
+/-- **Non-Dummy Stateful Keyed-MAC UC Simulator (`simKeyedAuth authKey`)**:
+    Synthesizes indistinguishable `AuthWireFrame`s keyed under `authKey`, answers
+    adversarial inspection queries from internal state, and translates active
+    adversary `.tamper fake fakeTag` into `F_AUTH` delivery iff
+    `fake == msg && authMac authKey simSeq fake == fakeTag`! -/
+@[reducible]
+def simKeyedAuth (authKey : U64) :
+    UcAdversary authRealAdvPort authIdealAdvPort authRealSchedPort authIdealSchedPort where
+  State   := Nat × Option AuthWireFrame
+  init    := (0, none)
+  stepAdv := fun (simSeq, lastFrame) q =>
+    match q with
+    | .peekLastFrame => .ret ((simSeq, lastFrame), lastFrame)
+    | .getFrameCount => .ret ((simSeq, lastFrame), simSeq)
+  onSched := fun (simSeq, _) msg =>
+    let frame : AuthWireFrame := { seq := simSeq, payload := msg, tag := authMac authKey simSeq msg }
+    .call (simSeq + 1, some frame) (.inr frame) (fun stSim2 act =>
+      match act with
+      | .deliver             => .ret stSim2 true
+      | .drop                => .ret stSim2 false
+      | .tamper fake fakeTag => .ret stSim2 ((fake == msg) && (authMac authKey simSeq fake == fakeTag)))
+
+/-- **Non-Dummy Stateful UC Simulator (`simAuth`)** for compatibility channel `realAuthProto`. -/
 @[reducible]
 def simAuth : UcAdversary authRealAdvPort authIdealAdvPort authRealSchedPort authIdealSchedPort where
   State   := Nat × Option AuthWireFrame
@@ -5440,12 +5563,12 @@ def simAuth : UcAdversary authRealAdvPort authIdealAdvPort authRealSchedPort aut
     | .peekLastFrame => .ret ((simSeq, lastFrame), lastFrame)
     | .getFrameCount => .ret ((simSeq, lastFrame), simSeq)
   onSched := fun (simSeq, _) msg =>
-    let frame : AuthWireFrame := { seq := simSeq, payload := msg, tag := authMac simSeq msg }
+    let frame : AuthWireFrame := { seq := simSeq, payload := msg, tag := authMac defaultAuthKey simSeq msg }
     .call (simSeq + 1, some frame) (.inr frame) (fun stSim2 act =>
       match act with
-      | .deliver     => .ret stSim2 true
-      | .drop        => .ret stSim2 false
-      | .tamper fake => .ret stSim2 (fake == msg))
+      | .deliver       => .ret stSim2 true
+      | .drop          => .ret stSim2 false
+      | .tamper fake _ => .ret stSim2 (fake == msg))
 
 /-- **Layer-1 Non-Trivial Active-Adversary UC Realization Witness**:
     Proves `realAuthProto` UC-realizes `idealAuthFunc` via stateful non-dummy
@@ -5510,7 +5633,7 @@ theorem realAuthProto_uc_realizes_idealAuth :
     rcases s1 with ⟨seq, lf⟩
     dsimp only [execUcFrom, S1, S2, realAuthProto, idealAuthFunc, simAuth,
       wrapSimStepIo, wrapSimOnSched, runSysIo]
-    let frame : AuthWireFrame := { seq := seq, payload := msg, tag := authMac seq msg }
+    let frame : AuthWireFrame := { seq := seq, payload := msg, tag := authMac defaultAuthKey seq msg }
     have ⟨hr1, hresp⟩ := hAdv (A.onSched stA frame) (seq + 1, some frame) (some msg, (seq + 1, some frame)) stZ rfl
     have ha := congrArg Prod.fst hresp
     have hz := congrArg Prod.fst (congrArg Prod.snd hresp)
@@ -5523,9 +5646,9 @@ theorem realAuthProto_uc_realizes_idealAuth :
     | drop =>
       dsimp only [runSysIo, Bool.false_eq_true, ↓reduceIte]
       exact ih _ _ _ _ _ _ hr1
-    | tamper fake =>
+    | tamper fake fakeTag =>
       dsimp only [frame]
-      rw [authMac_beq_iff seq fake msg]
+      rw [authMac_beq_iff defaultAuthKey seq fake msg]
       by_cases hfm : fake = msg
       · subst hfm; simp only [beq_self_eq_true, ↓reduceIte, runSysIo]
         exact ih _ _ _ _ _ _ hr1
@@ -5819,6 +5942,800 @@ theorem composedRpc_active_tamper_witness :
   · rw [← composedRpc_uc_realizes_idealRpc]; rfl
   · decide
   · rw [← composedRpc_uc_realizes_idealRpc]; decide
+
+/-! ### Unrestricted Keyed-MAC Forgery Rejection under Unforgeability & Key-Knowledge Counterexample -/
+
+/-- Genuine keyed-MAC unforgeability hypothesis for an unrestricted active adversary `A`
+    interacting with `keyedAuthProto authKey`:
+    for any environment `Z`, state `(stA, stZ)`, sequence number `seq`, and honest
+    wire frame `frame = { seq, payload := msg, tag := authMac authKey seq msg }`,
+    if `A` outputs `.tamper fake fakeTag` with `fake ≠ msg`, then `fakeTag` cannot
+    match `authMac authKey seq fake`! -/
+def KeyedMacUnforgeable {ZAdv ZSched : PortSig} (authKey : U64)
+    (A : UcAdversary ZAdv authRealAdvPort ZSched authRealSchedPort) : Prop :=
+  ∀ {ZState : Type}
+    (onZSched : ZState → (sq : ZSched.Query) → IOracleProg ZAdv (ZState × ZSched.Resp sq))
+    (seq : Nat) (msg : U64) (stA : A.State) (stZ : ZState) (fake fakeTag : U64),
+    let frame : AuthWireFrame := { seq := seq, payload := msg, tag := authMac authKey seq msg }
+    (runAdvSched (keyedAuthProto authKey) A onZSched (A.onSched stA frame)
+      (seq + 1, some frame) stZ).2.2.2 = .tamper fake fakeTag →
+    fake ≠ msg →
+    authMac authKey seq fake ≠ fakeTag
+
+/-- **Keyed-MAC UC Realization under Unforgeability (`keyedAuthProto_uc_realizes_under_unforgeability`)**:
+    For ANY secret key `authKey`, ANY environment `Z`, and ANY unrestricted adversary `A`
+    obeying `KeyedMacUnforgeable authKey A`, the real keyed-MAC protocol `keyedAuthProto authKey`
+    (which checks `authMac authKey seq fake == fakeTag`) is indistinguishable from
+    `idealAuthFunc` via `simKeyedAuth authKey`! -/
+theorem keyedAuthProto_uc_realizes_under_unforgeability
+    (authKey : U64) {ZAdv ZSched : PortSig} {Obs : Type}
+    (Z : UcEnv authIoPort ZAdv ZSched Obs)
+    (A : UcAdversary ZAdv authRealAdvPort ZSched authRealSchedPort)
+    (hunf : KeyedMacUnforgeable authKey A) :
+    execReal Z (keyedAuthProto authKey) A = execIdeal Z idealAuthFunc (simKeyedAuth authKey) A := by
+  rw [← execReal_wrapSim]
+  let S1 := keyedAuthProto authKey
+  let S2 := idealAuthFunc.wrapSim (simKeyedAuth authKey)
+  let Rel (s1 : Nat × Option AuthWireFrame) (s2 : Option U64 × (Nat × Option AuthWireFrame)) : Prop :=
+    s1 = s2.2
+  have hStepAdv : ∀ s1 s2 q, Rel s1 s2 →
+      Rel (S1.stepAdv s1 q).1 (S2.stepAdv s2 q).1 ∧ (S1.stepAdv s1 q).2 = (S2.stepAdv s2 q).2 := by
+    intro s1 ⟨lastM, s2⟩ q hr
+    subst hr
+    cases q <;> exact ⟨rfl, rfl⟩
+  have hIO : ∀ {R : Type} (p : IOracleProg authRealAdvPort R) s1 s2, Rel s1 s2 →
+      Rel (runIOracle S1.stepAdv p s1).1 (runIOracle S2.stepAdv p s2).1 ∧
+      (runIOracle S1.stepAdv p s1).2 = (runIOracle S2.stepAdv p s2).2 := by
+    intro R p; induction p with
+    | ret r => intro _ _ hr; exact ⟨hr, rfl⟩
+    | call q cont ih =>
+      intro s1 s2 hr; have ⟨hr1, hresp⟩ := hStepAdv s1 s2 q hr
+      dsimp only [runIOracle]; rw [← hresp]; exact ih _ _ _ hr1
+  have hZ : ∀ {R : Type} (p : IOracleProg ZAdv (Z.State × R)) s1 s2 stA, Rel s1 s2 →
+      Rel (runZSched S1 A p s1 stA).1 (runZSched S2 A p s2 stA).1 ∧
+      (runZSched S1 A p s1 stA).2 = (runZSched S2 A p s2 stA).2 := by
+    intro R p; induction p with
+    | ret xr => intro _ _ _ hr; exact ⟨hr, rfl⟩
+    | call qZ cont ih =>
+      intro s1 s2 stA hr; have ⟨hr1, hresp⟩ := hIO (A.stepAdv stA qZ) s1 s2 hr
+      have ha := congrArg Prod.fst hresp; have hrr := congrArg Prod.snd hresp
+      dsimp only [runZSched]; rw [← ha, ← hrr]; exact ih _ _ _ _ hr1
+  have hAdv : ∀ {R : Type} (p : StateProg A.State (PortSig.sum authRealAdvPort ZSched) R) s1 s2 stZ, Rel s1 s2 →
+      Rel (runAdvSched S1 A Z.onSched p s1 stZ).1 (runAdvSched S2 A Z.onSched p s2 stZ).1 ∧
+      (runAdvSched S1 A Z.onSched p s1 stZ).2 = (runAdvSched S2 A Z.onSched p s2 stZ).2 := by
+    intro R p; induction p with
+    | ret a r => intro _ _ _ hr; exact ⟨hr, rfl⟩
+    | call a q cont ih =>
+      intro s1 s2 stZ hr
+      cases q with
+      | inl qA =>
+        have ⟨hr1, hresp⟩ := hStepAdv s1 s2 qA hr
+        dsimp only [runAdvSched]; rw [← hresp]; exact ih _ _ _ _ _ hr1
+      | inr qZ =>
+        have ⟨hr1, hresp⟩ := hZ (Z.onSched stZ qZ) s1 s2 a hr
+        have ha := congrArg Prod.fst hresp
+        have hz := congrArg Prod.fst (congrArg Prod.snd hresp)
+        have hrr := congrArg Prod.snd (congrArg Prod.snd hresp)
+        dsimp only [runAdvSched]; rw [← ha, ← hz, ← hrr]; exact ih _ _ _ _ _ hr1
+  suffices ∀ (prog : UcEnvTree authIoPort ZAdv Z.State Obs) s1 s2 stA stZ, Rel s1 s2 →
+      execUcFrom S1 A Z.onSched prog s1 stA stZ = execUcFrom S2 A Z.onSched prog s2 stA stZ from
+    this Z.prog S1.init S2.init A.init Z.init rfl
+  intro prog; induction prog with
+  | done finish => intro _ _ _ _ _; rfl
+  | setState f cont ih => intro s1 s2 stA stZ hr; exact ih s1 s2 stA (f stZ) hr
+  | branch f ih => intro s1 s2 stA stZ hr; exact ih stZ s1 s2 stA stZ hr
+  | callIo msg cont ih =>
+    intro s1 ⟨lastM, s2⟩ stA stZ hr
+    subst hr
+    rcases s1 with ⟨seq, lf⟩
+    dsimp only [execUcFrom, S1, S2, keyedAuthProto, idealAuthFunc, simKeyedAuth,
+      wrapSimStepIo, wrapSimOnSched, runSysIo]
+    let frame : AuthWireFrame := { seq := seq, payload := msg, tag := authMac authKey seq msg }
+    have ⟨hr1, hresp⟩ := hAdv (A.onSched stA frame) (seq + 1, some frame) (some msg, (seq + 1, some frame)) stZ rfl
+    have ha := congrArg Prod.fst hresp
+    have hz := congrArg Prod.fst (congrArg Prod.snd hresp)
+    have hact := congrArg Prod.snd (congrArg Prod.snd hresp)
+    rw [← ha, ← hz, ← hact]
+    cases hactVal : (runAdvSched S1 A Z.onSched (A.onSched stA frame) (seq + 1, some frame) stZ).2.2.2 with
+    | deliver =>
+      dsimp only [runSysIo, ↓reduceIte]
+      exact ih _ _ _ _ _ _ hr1
+    | drop =>
+      dsimp only [runSysIo, Bool.false_eq_true, ↓reduceIte]
+      exact ih _ _ _ _ _ _ hr1
+    | tamper fake fakeTag =>
+      by_cases hfm : fake = msg
+      · subst hfm
+        by_cases htag : authMac authKey seq fake = fakeTag
+        · subst htag
+          simp only [beq_self_eq_true, Bool.and_self, ↓reduceIte, runSysIo]
+          exact ih _ _ _ _ _ _ hr1
+        · have htf : (authMac authKey seq fake == fakeTag) = false := beq_false_of_ne htag
+          simp only [htf, beq_self_eq_true, Bool.true_and, Bool.false_eq_true, ↓reduceIte, runSysIo]
+          exact ih _ _ _ _ _ _ hr1
+      · have hneTag : authMac authKey seq fake ≠ fakeTag :=
+          hunf Z.onSched seq msg stA stZ fake fakeTag hactVal hfm
+        have htf : (authMac authKey seq fake == fakeTag) = false := beq_false_of_ne hneTag
+        have hmf : (fake == msg) = false := beq_false_of_ne hfm
+        simp only [htf, hmf, Bool.false_and, Bool.false_eq_true, ↓reduceIte, runSysIo]
+        exact ih _ _ _ _ _ _ hr1
+  | callAdv q cont ih =>
+    intro s1 s2 stA stZ hr
+    dsimp only [execUcFrom]
+    have ⟨hr1, hresp⟩ := hIO (A.stepAdv stA q) s1 s2 hr
+    have ha := congrArg Prod.fst hresp; have hrr := congrArg Prod.snd hresp
+    rw [← ha, ← hrr]
+    exact ih _ _ _ _ _ _ hr1
+
+/-- **Concrete Counterexample (`keyedAuthProto_key_knowing_adversary_forges`)**:
+    Proves the adversary is genuinely UNRESTRICTED and `KeyedMacUnforgeable` is
+    strictly load-bearing: an adversary that knows `authKey` computes
+    `fakeTag := authMac authKey frame.seq 0xdeadbeef#64`, sends
+    `.tamper 0xdeadbeef#64 fakeTag`, and FORGES delivery of `some 0xdeadbeef#64`
+    on `keyedAuthProto authKey` while `idealAuthFunc` outputs `none`, cleanly
+    distinguishing `execReal ≠ execIdeal`! -/
+theorem keyedAuthProto_key_knowing_adversary_forges (authKey : U64) :
+    let Z : UcEnv authIoPort authRealAdvPort PortSig.empty (Option U64) :=
+      { State   := Unit
+        init    := ()
+        onSched := fun _ e => Empty.elim e
+        prog    := .callIo 0x1234#64 (fun _ res => .done (fun _ => res)) }
+    let advForge : UcAdversary authRealAdvPort authRealAdvPort PortSig.empty authRealSchedPort :=
+      { State   := Unit
+        init    := ()
+        stepAdv := fun _ q => .call q (fun r => .ret ((), r))
+        onSched := fun _ frame =>
+          .ret () (.tamper 0xdeadbeef#64 (authMac authKey frame.seq 0xdeadbeef#64)) }
+    execReal Z (keyedAuthProto authKey) advForge = some 0xdeadbeef#64 ∧
+    execIdeal Z idealAuthFunc (simKeyedAuth authKey) advForge = none ∧
+    execReal Z (keyedAuthProto authKey) advForge ≠
+      execIdeal Z idealAuthFunc (simKeyedAuth authKey) advForge := by
+  let Z : UcEnv authIoPort authRealAdvPort PortSig.empty (Option U64) :=
+    { State   := Unit
+      init    := ()
+      onSched := fun _ e => Empty.elim e
+      prog    := .callIo 0x1234#64 (fun _ res => .done (fun _ => res)) }
+  let advForge : UcAdversary authRealAdvPort authRealAdvPort PortSig.empty authRealSchedPort :=
+    { State   := Unit
+      init    := ()
+      stepAdv := fun _ q => .call q (fun r => .ret ((), r))
+      onSched := fun _ frame =>
+        .ret () (.tamper 0xdeadbeef#64 (authMac authKey frame.seq 0xdeadbeef#64)) }
+  have hreal : execReal Z (keyedAuthProto authKey) advForge = some 0xdeadbeef#64 := by
+    simp [Z, advForge, execReal, execUcFrom, keyedAuthProto, runSysIo, runAdvSched]
+  have hideal : execIdeal Z idealAuthFunc (simKeyedAuth authKey) advForge = none := by
+    have hne : (0xdeadbeef#64 == 0x1234#64) = false := by decide
+    simp [Z, advForge, execIdeal, execUcFrom, idealAuthFunc, simKeyedAuth, UcAdversary.comp,
+      liftSimSchedThroughA, liftASchedThroughSim, runSysIo, runAdvSched, hne]
+  exact ⟨hreal, hideal, by rw [hreal, hideal]; decide⟩
+
+/-! ## Section 6: Probabilistic Advantage-Bounded `UcRealizesEps` & Canetti Composition (`uc_composition_eps`) -/
+
+/-- Exact float-free non-negative rational number `num / den` (`den > 0`) for
+    probabilistic UC distinguishing advantage bounds (zero ISA dependence!). -/
+structure NNRat where
+  num    : Nat
+  den    : Nat
+  denPos : 0 < den
+  deriving Repr
+
+def NNRat.zero : NNRat := ⟨0, 1, by decide⟩
+def NNRat.one  : NNRat := ⟨1, 1, by decide⟩
+
+def NNRat.equiv (a b : NNRat) : Prop := a.num * b.den = b.num * a.den
+def NNRat.le    (a b : NNRat) : Prop := a.num * b.den ≤ b.num * a.den
+
+instance (a b : NNRat) : Decidable (NNRat.equiv a b) :=
+  inferInstanceAs (Decidable (a.num * b.den = b.num * a.den))
+
+instance (a b : NNRat) : Decidable (NNRat.le a b) :=
+  inferInstanceAs (Decidable (a.num * b.den ≤ b.num * a.den))
+
+def NNRat.add (a b : NNRat) : NNRat :=
+  ⟨a.num * b.den + b.num * a.den, a.den * b.den, Nat.mul_pos a.denPos b.denPos⟩
+
+def NNRat.absDiff (a b : NNRat) : NNRat :=
+  ⟨if b.num * a.den ≤ a.num * b.den
+   then a.num * b.den - b.num * a.den
+   else b.num * a.den - a.num * b.den,
+   a.den * b.den,
+   Nat.mul_pos a.denPos b.denPos⟩
+
+theorem NNRat.le_refl (a : NNRat) : NNRat.le a a := Nat.le_refl _
+
+theorem NNRat.le_trans {a b c : NNRat} (hab : NNRat.le a b) (hbc : NNRat.le b c) :
+    NNRat.le a c := by
+  unfold NNRat.le at *
+  have h1 : a.num * c.den * b.den ≤ c.num * a.den * b.den := by
+    calc a.num * c.den * b.den = (a.num * b.den) * c.den := by rw [Nat.mul_right_comm]
+      _ ≤ (b.num * a.den) * c.den := Nat.mul_le_mul_right c.den hab
+      _ = (b.num * c.den) * a.den := by rw [Nat.mul_right_comm]
+      _ ≤ (c.num * b.den) * a.den := Nat.mul_le_mul_right a.den hbc
+      _ = c.num * a.den * b.den := by rw [Nat.mul_right_comm]
+  exact Nat.le_of_mul_le_mul_right h1 b.denPos
+
+theorem NNRat.add_le_add {a1 a2 b1 b2 : NNRat}
+    (ha : NNRat.le a1 a2) (hb : NNRat.le b1 b2) :
+    NNRat.le (NNRat.add a1 b1) (NNRat.add a2 b2) := by
+  unfold NNRat.le NNRat.add at *
+  dsimp only
+  have hL : (a1.num * b1.den + b1.num * a1.den) * (a2.den * b2.den)
+      = (a1.num * a2.den) * (b1.den * b2.den) + (b1.num * b2.den) * (a1.den * a2.den) := by
+    rw [Nat.add_mul]; congr 1 <;> ac_rfl
+  have hR : (a2.num * b2.den + b2.num * a2.den) * (a1.den * b1.den)
+      = (a2.num * a1.den) * (b1.den * b2.den) + (b2.num * b1.den) * (a1.den * a2.den) := by
+    rw [Nat.add_mul]; congr 1 <;> ac_rfl
+  rw [hL, hR]
+  exact Nat.add_le_add (Nat.mul_le_mul_right _ ha) (Nat.mul_le_mul_right _ hb)
+
+theorem NNRat.absDiff_self_le_zero (a : NNRat) : NNRat.le (NNRat.absDiff a a) NNRat.zero := by
+  unfold NNRat.le NNRat.absDiff NNRat.zero
+  simp
+
+/-- Exact rational triangle inequality for distinguishing advantage:
+    `|a - c| ≤ |a - b| + |b - c|`. -/
+theorem NNRat.absDiff_triangle (a b c : NNRat) :
+    NNRat.le (NNRat.absDiff a c) (NNRat.add (NNRat.absDiff a b) (NNRat.absDiff b c)) := by
+  unfold NNRat.le NNRat.absDiff NNRat.add
+  dsimp only
+  -- Multiply both sides by `b.den` (positive) via common scaling `A = a.num*b.den*c.den`, etc.!
+  let A : Nat := a.num * b.den * c.den
+  let B : Nat := b.num * a.den * c.den
+  let C : Nat := c.num * a.den * b.den
+  let absNat (x y : Nat) : Nat := if y ≤ x then x - y else y - x
+  have htri : absNat A C ≤ absNat A B + absNat B C := by
+    unfold absNat; split <;> split <;> split <;> omega
+  have hAC : absNat A C = (if c.num * a.den ≤ a.num * c.den then a.num * c.den - c.num * a.den
+                            else c.num * a.den - a.num * c.den) * b.den := by
+    unfold absNat
+    have hA : A = (a.num * c.den) * b.den := by dsimp [A]; ac_rfl
+    have hC : C = (c.num * a.den) * b.den := rfl
+    rw [hA, hC]
+    by_cases h : c.num * a.den ≤ a.num * c.den
+    · have hm : (c.num * a.den) * b.den ≤ (a.num * c.den) * b.den := Nat.mul_le_mul_right b.den h
+      simp [h, hm, Nat.sub_mul]
+    · have hgt : a.num * c.den < c.num * a.den := Nat.lt_of_not_ge h
+      have hm : ¬ ((c.num * a.den) * b.den ≤ (a.num * c.den) * b.den) := by
+        intro hle; have := Nat.le_of_mul_le_mul_right hle b.denPos; omega
+      simp [h, hm, Nat.sub_mul]
+  have hAB : absNat A B = (if b.num * a.den ≤ a.num * b.den then a.num * b.den - b.num * a.den
+                            else b.num * a.den - a.num * b.den) * c.den := by
+    unfold absNat
+    have hA : A = (a.num * b.den) * c.den := rfl
+    have hB : B = (b.num * a.den) * c.den := rfl
+    rw [hA, hB]
+    by_cases h : b.num * a.den ≤ a.num * b.den
+    · have hm : (b.num * a.den) * c.den ≤ (a.num * b.den) * c.den := Nat.mul_le_mul_right c.den h
+      simp [h, hm, Nat.sub_mul]
+    · have hgt : a.num * b.den < b.num * a.den := Nat.lt_of_not_ge h
+      have hm : ¬ ((b.num * a.den) * c.den ≤ (a.num * b.den) * c.den) := by
+        intro hle; have := Nat.le_of_mul_le_mul_right hle c.denPos; omega
+      simp [h, hm, Nat.sub_mul]
+  have hBC : absNat B C = (if c.num * b.den ≤ b.num * c.den then b.num * c.den - c.num * b.den
+                            else c.num * b.den - b.num * c.den) * a.den := by
+    unfold absNat
+    have hB : B = (b.num * c.den) * a.den := by dsimp [B]; ac_rfl
+    have hC : C = (c.num * b.den) * a.den := by dsimp [C]; ac_rfl
+    rw [hB, hC]
+    by_cases h : c.num * b.den ≤ b.num * c.den
+    · have hm : (c.num * b.den) * a.den ≤ (b.num * c.den) * a.den := Nat.mul_le_mul_right a.den h
+      simp [h, hm, Nat.sub_mul]
+    · have hgt : b.num * c.den < c.num * b.den := Nat.lt_of_not_ge h
+      have hm : ¬ ((c.num * b.den) * a.den ≤ (b.num * c.den) * a.den) := by
+        intro hle; have := Nat.le_of_mul_le_mul_right hle a.denPos; omega
+      simp [h, hm, Nat.sub_mul]
+  rw [hAC, hAB, hBC] at htri
+  have hscale := Nat.mul_le_mul_right (a.den * b.den * c.den) htri
+  rw [Nat.add_mul] at hscale
+  have hL :
+      (if c.num * a.den ≤ a.num * c.den then a.num * c.den - c.num * a.den else c.num * a.den - a.num * c.den) *
+        (a.den * b.den * (b.den * c.den)) =
+      (if c.num * a.den ≤ a.num * c.den then a.num * c.den - c.num * a.den else c.num * a.den - a.num * c.den) *
+        b.den * (a.den * b.den * c.den) := by ac_rfl
+  have hR :
+      ((if b.num * a.den ≤ a.num * b.den then a.num * b.den - b.num * a.den else b.num * a.den - a.num * b.den) *
+          (b.den * c.den) +
+        (if c.num * b.den ≤ b.num * c.den then b.num * c.den - c.num * b.den else c.num * b.den - b.num * c.den) *
+          (a.den * b.den)) *
+        (a.den * c.den) =
+      (if b.num * a.den ≤ a.num * b.den then a.num * b.den - b.num * a.den else b.num * a.den - a.num * b.den) *
+          c.den * (a.den * b.den * c.den) +
+        (if c.num * b.den ≤ b.num * c.den then b.num * c.den - c.num * b.den else c.num * b.den - b.num * c.den) *
+          a.den * (a.den * b.den * c.den) := by
+    rw [Nat.add_mul]; congr 1 <;> ac_rfl
+  rw [hL, hR]
+  exact hscale
+
+/-- Sum of exact rational weights in a finite UC probability distribution. -/
+def ucWeightSum {A : Type u} (entries : List (A × NNRat)) : NNRat :=
+  entries.foldl (fun acc p => NNRat.add acc p.2) NNRat.zero
+
+/-- Exact finite rational probability distribution for probabilistic UC protocols
+    (universe-polymorphic so it supports `UcSystem : Type 1`). -/
+structure UcFinDist (A : Type u) where
+  entries : List (A × NNRat)
+  sumOne  : NNRat.equiv (ucWeightSum entries) NNRat.one
+
+def UcFinDist.pure {A : Type u} (a : A) : UcFinDist A where
+  entries := [(a, NNRat.one)]
+  sumOne  := rfl
+
+def UcFinDist.map {A : Type u} {B : Type v} (f : A → B) (d : UcFinDist A) : UcFinDist B where
+  entries := d.entries.map (fun p => (f p.1, p.2))
+  sumOne  := by
+    unfold ucWeightSum at *
+    rw [List.foldl_map]
+    exact d.sumOne
+
+/-- Exact rational probability `Pr[X ∈ event]` under `d : UcFinDist A`. -/
+def ucProbOf {A : Type u} (d : UcFinDist A) (event : A → Bool) : NNRat :=
+  d.entries.foldl (fun acc p => NNRat.add acc (if event p.1 then p.2 else NNRat.zero)) NNRat.zero
+
+theorem ucProbOf_map {A : Type u} {B : Type v} (f : A → B) (d : UcFinDist A) (event : B → Bool) :
+    ucProbOf (UcFinDist.map f d) event = ucProbOf d (fun x => event (f x)) := by
+  unfold ucProbOf UcFinDist.map
+  rw [List.foldl_map]
+
+/-- Probabilistic UC system: finite exact rational probability distribution over
+    deterministic UC protocol instances (e.g., sampling secret keys or random coins). -/
+abbrev ProbUcSystem (IoPort AdvPort SchedPort : PortSig) :=
+  UcFinDist (UcSystem IoPort AdvPort SchedPort)
+
+/-- Plug a probabilistic subroutine `ProbSub` into outer hybrid protocol `P`. -/
+def UcHybrid.plugProb {OuterIo SubIo OuterAdv OuterSched SubAdv SubSched : PortSig}
+    (P : UcHybrid OuterIo SubIo OuterAdv OuterSched)
+    (ProbSub : ProbUcSystem SubIo SubAdv SubSched) :
+    ProbUcSystem OuterIo (PortSig.sum OuterAdv SubAdv) (PortSig.sum OuterSched SubSched) :=
+  UcFinDist.map (fun sub => P.plug sub) ProbSub
+
+/-- Real-world probabilistic UC acceptance probability `Pr[Z(ProbPi, A) = true]`. -/
+def probExecReal {IoPort AdvPort SchedPort ZAdvPort ZSchedPort : PortSig}
+    (Z : UcEnv IoPort ZAdvPort ZSchedPort Bool)
+    (ProbPi : ProbUcSystem IoPort AdvPort SchedPort)
+    (A : UcAdversary ZAdvPort AdvPort ZSchedPort SchedPort) : NNRat :=
+  ucProbOf ProbPi (fun Pi => execReal Z Pi A)
+
+/-- Ideal-world probabilistic UC acceptance probability `Pr[Z(ProbF, A ∘ Sim) = true]`. -/
+def probExecIdeal {IoPort RealAdv IdealAdv RealSched IdealSched ZAdvPort ZSchedPort : PortSig}
+    (Z : UcEnv IoPort ZAdvPort ZSchedPort Bool)
+    (ProbF : ProbUcSystem IoPort IdealAdv IdealSched)
+    (Sim : UcAdversary RealAdv IdealAdv RealSched IdealSched)
+    (A : UcAdversary ZAdvPort RealAdv ZSchedPort RealSched) : NNRat :=
+  ucProbOf ProbF (fun F => execIdeal Z F Sim A)
+
+/-- **Advantage-Bounded Probabilistic UC Realization (`UcRealizesEps eps ProbPi ProbF Sim`)**:
+    For EVERY environment `Z` outputting a distinguishing bit `Bool` and EVERY
+    adversary `A`, the exact rational distinguishing advantage satisfies:
+    `|Pr[Z(ProbPi, A) = true] - Pr[Z(ProbF, A ∘ Sim) = true]| ≤ eps`! -/
+def UcRealizesEps {IoPort RealAdv IdealAdv RealSched IdealSched : PortSig}
+    (eps : NNRat)
+    (ProbPi : ProbUcSystem IoPort RealAdv RealSched)
+    (ProbF : ProbUcSystem IoPort IdealAdv IdealSched)
+    (Sim : UcAdversary RealAdv IdealAdv RealSched IdealSched) : Prop :=
+  ∀ (ZAdvPort ZSchedPort : PortSig)
+    (Z : UcEnv IoPort ZAdvPort ZSchedPort Bool)
+    (A : UcAdversary ZAdvPort RealAdv ZSchedPort RealSched),
+    NNRat.le (NNRat.absDiff (probExecReal Z ProbPi A) (probExecIdeal Z ProbF Sim A)) eps
+
+/-- Security-parameterized (`λ : Nat`) advantage-bounded UC realization family
+    supporting asymptotic negligible-advantage composition across `λ`! -/
+def UcRealizesEpsFamily {IoPort RealAdv IdealAdv RealSched IdealSched : PortSig}
+    (eps : Nat → NNRat)
+    (ProbPi : Nat → ProbUcSystem IoPort RealAdv RealSched)
+    (ProbF : Nat → ProbUcSystem IoPort IdealAdv IdealSched)
+    (Sim : Nat → UcAdversary RealAdv IdealAdv RealSched IdealSched) : Prop :=
+  ∀ secParam : Nat, UcRealizesEps (eps secParam) (ProbPi secParam) (ProbF secParam) (Sim secParam)
+
+/-- Exact deterministic `UcRealizes` is the `eps = 0` specialization of `UcRealizesEps`! -/
+theorem ucRealizes_implies_ucRealizesEps_zero
+    {IoPort RealAdv IdealAdv RealSched IdealSched : PortSig}
+    {Pi : UcSystem IoPort RealAdv RealSched}
+    {F : UcSystem IoPort IdealAdv IdealSched}
+    {Sim : UcAdversary RealAdv IdealAdv RealSched IdealSched}
+    (h : UcRealizes Pi F Sim) :
+    UcRealizesEps NNRat.zero (UcFinDist.pure Pi) (UcFinDist.pure F) Sim := by
+  intro ZAdv ZSched Z A
+  have heq : execReal Z Pi A = execIdeal Z F Sim A := h ZAdv ZSched Bool Z A
+  unfold probExecReal probExecIdeal UcFinDist.pure ucProbOf
+  simp only [List.foldl_cons, List.foldl_nil]
+  rw [heq]
+  exact NNRat.absDiff_self_le_zero _
+
+/-- **Canetti's Probabilistic Universal Composition Theorem (`uc_composition_eps`)**:
+    If probabilistic subroutine `ProbPi` realizes `ProbF` with distinguishing
+    advantage `≤ eps1` via `SimPi`, and hybrid protocol `P[ProbF]` realizes `ProbG`
+    with advantage `≤ eps2` via `SimP`, then the composed protocol `P[ProbPi]`
+    realizes `ProbG` with additive advantage `≤ eps1 + eps2` via `SimPi.liftRight.comp SimP`! -/
+theorem uc_composition_eps
+    {OuterIo SubIo OuterAdv OuterSched SubReal SubIdeal SubRealSched SubIdealSched GAdv GSched : PortSig}
+    (eps1 eps2 : NNRat)
+    (ProbPi : ProbUcSystem SubIo SubReal SubRealSched)
+    (ProbF : ProbUcSystem SubIo SubIdeal SubIdealSched)
+    (ProbG : ProbUcSystem OuterIo GAdv GSched)
+    (P : UcHybrid OuterIo SubIo OuterAdv OuterSched)
+    (SimPi : UcAdversary SubReal SubIdeal SubRealSched SubIdealSched)
+    (SimP : UcAdversary (PortSig.sum OuterAdv SubIdeal) GAdv (PortSig.sum OuterSched SubIdealSched) GSched)
+    (hSub : UcRealizesEps eps1 ProbPi ProbF SimPi)
+    (hOuter : UcRealizesEps eps2 (P.plugProb ProbF) ProbG SimP) :
+    UcRealizesEps (NNRat.add eps1 eps2) (P.plugProb ProbPi) ProbG (SimPi.liftRight.comp SimP) := by
+  intro ZAdv ZSched Z A
+  -- Step 1: Rewrite `probExecReal Z (P.plugProb ProbPi) A` via `reduceEnv P A Z`
+  have hLeft : probExecReal Z (P.plugProb ProbPi) A =
+      probExecReal (reduceEnv P A Z) ProbPi (UcAdversary.dummy SubReal SubRealSched) := by
+    unfold probExecReal UcHybrid.plugProb
+    rw [ucProbOf_map]
+    congr 1; funext Pi
+    exact execReal_plug_eq_reduce P Pi A Z
+  -- Step 2: Rewrite intermediate hybrid `probExecReal Z (P.plugProb ProbF) (A.comp SimPi.liftRight)`
+  have hMid : probExecIdeal (reduceEnv P A Z) ProbF SimPi (UcAdversary.dummy SubReal SubRealSched) =
+      probExecReal Z (P.plugProb ProbF) (A.comp SimPi.liftRight) := by
+    unfold probExecIdeal probExecReal UcHybrid.plugProb
+    rw [ucProbOf_map]
+    congr 1; funext F
+    have h3 := execReal_wrapSim (reduceEnv P A Z) F SimPi (UcAdversary.dummy SubReal SubRealSched)
+    have h4 := execReal_plug_eq_reduce P (F.wrapSim SimPi) A Z
+    have h5 := execUcFrom_plug_wrapSim P F SimPi A Z.onSched Z.prog P.init F.init SimPi.init A.init Z.init
+    have h6 := execReal_wrapSim Z (P.plug F) SimPi.liftRight A
+    exact h3.symm.trans (h4.symm.trans (h5.trans h6))
+  -- Step 3: Rewrite `probExecIdeal Z ProbG (SimPi.liftRight.comp SimP) A` via `comp` associativity
+  have hRight : probExecIdeal Z ProbG SimP (A.comp SimPi.liftRight) =
+      probExecIdeal Z ProbG (SimPi.liftRight.comp SimP) A := by
+    unfold probExecIdeal
+    congr 1; funext G
+    exact execUcFrom_comp_assoc G A SimPi.liftRight SimP Z.onSched Z.prog
+      G.init A.init SimPi.liftRight.init SimP.init Z.init
+  have hBound1 := hSub SubReal SubRealSched (reduceEnv P A Z) (UcAdversary.dummy SubReal SubRealSched)
+  have hBound2 := hOuter ZAdv ZSched Z (A.comp SimPi.liftRight)
+  rw [hLeft, ← hRight]
+  rw [hMid] at hBound1
+  exact NNRat.le_trans
+    (NNRat.absDiff_triangle
+      (probExecReal (reduceEnv P A Z) ProbPi (UcAdversary.dummy SubReal SubRealSched))
+      (probExecReal Z (P.plugProb ProbF) (A.comp SimPi.liftRight))
+      (probExecIdeal Z ProbG SimP (A.comp SimPi.liftRight)))
+    (NNRat.add_le_add hBound1 hBound2)
+
+/-- Security-parameterized Canetti UC composition across `secParam : Nat`:
+    composing `eps1(λ)` and `eps2(λ)` yields `eps1(λ) + eps2(λ)` for every `λ`! -/
+theorem uc_composition_eps_family
+    {OuterIo SubIo OuterAdv OuterSched SubReal SubIdeal SubRealSched SubIdealSched GAdv GSched : PortSig}
+    (eps1 eps2 : Nat → NNRat)
+    (ProbPi : Nat → ProbUcSystem SubIo SubReal SubRealSched)
+    (ProbF : Nat → ProbUcSystem SubIo SubIdeal SubIdealSched)
+    (ProbG : Nat → ProbUcSystem OuterIo GAdv GSched)
+    (P : UcHybrid OuterIo SubIo OuterAdv OuterSched)
+    (SimPi : Nat → UcAdversary SubReal SubIdeal SubRealSched SubIdealSched)
+    (SimP : Nat → UcAdversary (PortSig.sum OuterAdv SubIdeal) GAdv (PortSig.sum OuterSched SubIdealSched) GSched)
+    (hSub : UcRealizesEpsFamily eps1 ProbPi ProbF SimPi)
+    (hOuter : UcRealizesEpsFamily eps2 (fun lam => P.plugProb (ProbF lam)) ProbG SimP) :
+    UcRealizesEpsFamily (fun lam => NNRat.add (eps1 lam) (eps2 lam))
+      (fun lam => P.plugProb (ProbPi lam)) ProbG (fun lam => (SimPi lam).liftRight.comp (SimP lam)) :=
+  fun lam => uc_composition_eps (eps1 lam) (eps2 lam) (ProbPi lam) (ProbF lam) (ProbG lam) P
+    (SimPi lam) (SimP lam) (hSub lam) (hOuter lam)
+
+/-- Concrete non-zero `eps = 1/4` probabilistic UC realization & Canetti composition witness:
+    demonstrates `UcRealizesEps` with strictly positive rational advantage `1/4` AND proves
+    tightness (exact deterministic `eps = 0` realization fails!). -/
+@[reducible]
+def oneShotBitIoPort : PortSig := PortSig.simple Unit Bool
+
+@[reducible]
+def oneShotBitSys (outVal : Bool) : UcSystem oneShotBitIoPort PortSig.empty PortSig.empty where
+  State   := Unit
+  init    := ()
+  stepIo  := fun _ _ => .ret () outVal
+  stepAdv := fun _ e => Empty.elim e
+
+def probRealQuarterSys : ProbUcSystem oneShotBitIoPort PortSig.empty PortSig.empty where
+  entries := [(oneShotBitSys true, ⟨3, 4, by decide⟩), (oneShotBitSys false, ⟨1, 4, by decide⟩)]
+  sumOne  := by decide
+
+def probIdealUnitSys : ProbUcSystem oneShotBitIoPort PortSig.empty PortSig.empty :=
+  UcFinDist.pure (oneShotBitSys true)
+
+theorem probRealQuarter_realizes_quarter :
+    UcRealizesEps ⟨1, 4, by decide⟩ probRealQuarterSys probIdealUnitSys
+      (UcAdversary.dummy PortSig.empty PortSig.empty) := by
+  intro ZAdv ZSched Z A
+  have hId : execIdeal Z (oneShotBitSys true) (UcAdversary.dummy PortSig.empty PortSig.empty) A =
+      execReal Z (oneShotBitSys true) A :=
+    (uc_realizes_refl (oneShotBitSys true) ZAdv ZSched Bool Z A).symm
+  unfold probExecReal probExecIdeal probRealQuarterSys probIdealUnitSys UcFinDist.pure ucProbOf
+  simp only [List.foldl_cons, List.foldl_nil, hId]
+  cases execReal Z (oneShotBitSys true) A <;> cases execReal Z (oneShotBitSys false) A <;> decide
+
+/-- Tightness witness: `probRealQuarterSys` does NOT realize `probIdealUnitSys` at `eps = 0`! -/
+theorem probRealQuarter_not_zero_eps :
+    ¬ UcRealizesEps NNRat.zero probRealQuarterSys probIdealUnitSys
+        (UcAdversary.dummy PortSig.empty PortSig.empty) := by
+  intro h0
+  let Z : UcEnv oneShotBitIoPort PortSig.empty PortSig.empty Bool :=
+    { State := Unit, init := (), onSched := fun _ e => Empty.elim e,
+      prog := .callIo () (fun _ b => .done (fun _ => b)) }
+  have hle := h0 PortSig.empty PortSig.empty Z (UcAdversary.dummy PortSig.empty PortSig.empty)
+  have hT : execReal Z (oneShotBitSys true) (UcAdversary.dummy PortSig.empty PortSig.empty) = true := by
+    simp [Z, execReal, execUcFrom, oneShotBitSys, runSysIo]
+  have hF : execReal Z (oneShotBitSys false) (UcAdversary.dummy PortSig.empty PortSig.empty) = false := by
+    simp [Z, execReal, execUcFrom, oneShotBitSys, runSysIo]
+  have hId : execIdeal Z (oneShotBitSys true) (UcAdversary.dummy PortSig.empty PortSig.empty)
+      (UcAdversary.dummy PortSig.empty PortSig.empty) = true := by
+    rw [(uc_realizes_refl (oneShotBitSys true) PortSig.empty PortSig.empty Bool Z _).symm, hT]
+  unfold probExecReal probExecIdeal probRealQuarterSys probIdealUnitSys UcFinDist.pure ucProbOf at hle
+  simp only [List.foldl_cons, List.foldl_nil, hT, hF, hId] at hle
+  exact absurd hle (by decide)
+
+/-! ## Section 7: Unified Bridge — `AsyncNetStep` + Key-Bound BFT Quorum Certs + Blame + `UcSystem` -/
+
+/-- Genuine key-bound BFT signature function over `(privKey p, p, round, view, value)`
+    using 4-round invertible Feistel keyed PRF (replaces keyless XOR `bftToySign` for
+    key-bound cluster accountability!). -/
+def bftKeyedSign (privKey : PrincipalId → U64) (p r v : Nat) (val : U64) : U64 :=
+  let domainKey := ucFeistelMix64 (privKey p) (BitVec.ofNat 64 (p * 1000003 + r * 10007 + v * 101 + 1))
+  ucFeistelMix64 domainKey val
+
+/-- Key-bound BFT signature scheme parameterized by per-principal secret keys `privKey`. -/
+def bftKeyedScheme (privKey : PrincipalId → U64) : SigScheme where
+  verify := fun p r v val sig => sig == bftKeyedSign privKey p r v val
+
+theorem bftKeyedScheme_correct (privKey : PrincipalId → U64) (p r v : Nat) (val : U64) :
+    (bftKeyedScheme privKey).verify p r v val (bftKeyedSign privKey p r v val) = true := by
+  simp [bftKeyedScheme]
+
+/-- Canonical 5-word serialization of a signed BFT vote `SignedMsg` into an `AsyncNetStep`
+    packet payload `[sender, round, view, value, sig]`. -/
+def encodeVotePayload (m : SignedMsg) : List U64 :=
+  [BitVec.ofNat 64 m.sender, BitVec.ofNat 64 m.round, BitVec.ofNat 64 m.view, m.value, m.sig]
+
+/-- Canonical deserialization of an `AsyncNetStep` packet payload into a `SignedMsg`. -/
+def decodeVotePayload : List U64 → Option SignedMsg
+  | [s, r, v, val, sig] =>
+    some { sender := s.toNat, round := r.toNat, view := v.toNat, value := val, sig := sig }
+  | _ => none
+
+theorem decodeVotePayload_encodeVotePayload (m : SignedMsg)
+    (hs : m.sender < 2 ^ 64) (hr : m.round < 2 ^ 64) (hv : m.view < 2 ^ 64) :
+    decodeVotePayload (encodeVotePayload m) = some m := by
+  unfold decodeVotePayload encodeVotePayload
+  simp [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hs, Nat.mod_eq_of_lt hr, Nat.mod_eq_of_lt hv]
+
+/-- Extract the full observed BFT signed-vote log from an `AsyncNetStep` `ClusterState`
+    history (`ActorEvent.send` events carrying valid 5-word vote payloads). -/
+def clusterSignedVoteLog (st : ClusterState) : List SignedMsg :=
+  st.history.filterMap (fun ev =>
+    match ev with
+    | .send _ _ _ pl => decodeVotePayload pl
+    | _ => none)
+
+/-- Explicit computable forensic equivocation-blame extractor over two conflicting
+    quorum certificates `qc1`, `qc2` in a `3f + 1` cluster. -/
+def extractEquivocationBlame (f : Nat) (qc1 qc2 : QuorumCert) : List EquivocationProof :=
+  let s1 := qc1.votes.map (·.sender)
+  let s2 := qc2.votes.map (·.sender)
+  let inter := (List.range (3 * f + 1)).filter (fun x => s1.contains x && s2.contains x)
+  inter.filterMap (buildEquivProof qc1 qc2)
+
+/-- Computable boolean duplicate-free check matching `NoDup` on `Nat` lists. -/
+def noDupNatBool : List Nat → Bool
+  | [] => true
+  | x :: xs => !(xs.contains x) && noDupNatBool xs
+
+theorem noDupNatBool_of_noDup {xs : List Nat} (h : NoDup xs) : noDupNatBool xs = true := by
+  induction xs with
+  | nil => rfl
+  | cons x rest ih =>
+    obtain ⟨hnot, hrest⟩ := h
+    simp [noDupNatBool, hnot, ih hrest]
+
+/-- Computable runtime validator for a key-bound `QuorumCert` under `scheme`. -/
+def QuorumCert.validBool (scheme : SigScheme) (n q : Nat) (qc : QuorumCert) : Bool :=
+  decide (q ≤ qc.votes.length) &&
+  noDupNatBool (qc.votes.map (·.sender)) &&
+  qc.votes.all (fun m =>
+    decide (m.sender < n) &&
+    (m.round == qc.round) &&
+    (m.view == qc.view) &&
+    (m.value == qc.value) &&
+    scheme.verify m.sender m.round m.view m.value m.sig)
+
+theorem QuorumCert.validBool_of_valid {scheme : SigScheme} {n q : Nat} {qc : QuorumCert}
+    (hv : qc.valid scheme n q) : qc.validBool scheme n q = true := by
+  obtain ⟨hlen, hnd, hall⟩ := hv
+  unfold QuorumCert.validBool
+  simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true]
+  refine ⟨⟨hlen, noDupNatBool_of_noDup hnd⟩, fun m hm => ?_⟩
+  obtain ⟨hsn, hr, hv', hval, hsig⟩ := hall m hm
+  rw [hsig]
+  simp [hsn, hr, hv', hval]
+
+/-- Outcome emitted by the BFT Cluster UC system when auditing two quorum certificates
+    for the same `(round, view)`:
+    - `agreed val`: valid key-bound QCs agreed on `val`,
+    - `forkWithBlame proofs`: conflicting valid key-bound QCs with explicit forensic `EquivocationProof`s,
+    - `invalidCert`: at least one submitted QC failed key-bound signature/quorum verification! -/
+inductive BftUcOutcome where
+  | agreed (val : U64)
+  | forkWithBlame (proofs : List EquivocationProof)
+  | invalidCert
+  deriving DecidableEq, BEq, Repr
+
+/-- I/O port for the BFT Cluster UC system: submits a pair `(qc1, qc2)` of quorum
+    certificates for inspection and returns `BftUcOutcome`. -/
+@[reducible]
+def bftUcIoPort : PortSig := PortSig.simple (QuorumCert × QuorumCert) BftUcOutcome
+
+/-- **BFT Cluster UC System (`bftClusterUcSystem scheme f`)**:
+    Runtime-verifies BOTH key-bound BFT quorum certificates under `scheme`, decides
+    linearizable agreement, or extracts explicit forensic equivocation blame as a
+    first-class `UcSystem`! -/
+@[reducible]
+def bftClusterUcSystem (scheme : SigScheme) (f : Nat) :
+    UcSystem bftUcIoPort PortSig.empty PortSig.empty where
+  State   := List BftUcOutcome
+  init    := []
+  stepIo  := fun log (qc1, qc2) =>
+    let out :=
+      if qc1.validBool scheme (3 * f + 1) (2 * f + 1) &&
+         qc2.validBool scheme (3 * f + 1) (2 * f + 1) then
+        if qc1.value == qc2.value then .agreed qc1.value
+        else .forkWithBlame (extractEquivocationBlame f qc1 qc2)
+      else .invalidCert
+    .ret (out :: log) out
+  stepAdv := fun _ e => Empty.elim e
+
+/-- Ideal atomic-agreement UC functionality `idealBftCommitFunc` (never forks under
+    honest `≤ f` threshold). -/
+@[reducible]
+def idealBftCommitFunc : UcSystem bftUcIoPort PortSig.empty PortSig.empty where
+  State   := List BftUcOutcome
+  init    := []
+  stepIo  := fun log (qc1, _) =>
+    let out := BftUcOutcome.agreed qc1.value
+    .ret (out :: log) out
+  stepAdv := fun _ e => Empty.elim e
+
+/-- **Unified `AsyncNetStep` + Key-Bound BFT Quorum Cert + Blame + `UcSystem` Theorem
+    (`bft_cluster_uc_safety_and_blame`)**:
+    Bridges ALL THREE previously disconnected islands of `Wrela.Constitution.UC`:
+    1. **Dynamic Cluster Execution (`AsyncNetSteps`)**: preserves `ClusterByzantineBounded f (3f + 1) isByz`
+       from `s0` to `s1`, extracting the observed signed-vote log `M := clusterSignedVoteLog s1`.
+    2. **Linearizable Safety + UC Ideal Equivalence**: whenever `M` obeys `TraceHonestSingleVote`,
+       for any two valid key-bound `2f + 1` quorum certificates `qc1, qc2` (under
+       `bftKeyedScheme privKey`) whose honest votes belong to `M`, BOTH `qc1.value = qc2.value`
+       AND `execReal Z (bftClusterUcSystem (bftKeyedScheme privKey) f) dummy =
+            execReal Z idealBftCommitFunc dummy = BftUcOutcome.agreed qc1.value`!
+    3. **Explicit Forensic Blame Extraction**: if ANY Byzantine coalition (`> f` equivocators)
+       produces conflicting valid key-bound `2f + 1` quorum certificates (`qc1.value ≠ qc2.value`)
+       in the same `(round, view)`, executing `bftClusterUcSystem` via `execReal` returns
+       `BftUcOutcome.forkWithBlame proofs` with `f < proofs.length`, `NoDup (proofs.map (·.accused))`,
+       and EVERY `ep ∈ proofs` satisfying `ep.valid (bftKeyedScheme privKey) ∧ ep.accused < 3f + 1 ∧
+       ep.round = qc1.round ∧ ep.view = qc1.view`! -/
+theorem bft_cluster_uc_safety_and_blame
+    (privKey : PrincipalId → U64) (f : Nat) (isByz : PrincipalId → Bool)
+    (s0 s1 : ClusterState)
+    (hsteps : AsyncNetSteps (3 * f + 1) isByz s0 s1)
+    (hbound0 : ClusterByzantineBounded f (3 * f + 1) isByz s0) :
+    let scheme := bftKeyedScheme privKey
+    let M := clusterSignedVoteLog s1
+    let dummyA := UcAdversary.dummy PortSig.empty PortSig.empty
+    let mkEnv (qc1 qc2 : QuorumCert) : UcEnv bftUcIoPort PortSig.empty PortSig.empty BftUcOutcome :=
+      { State := Unit, init := (), onSched := fun _ e => Empty.elim e,
+        prog := .callIo (qc1, qc2) (fun _ out => .done (fun _ => out)) }
+    ClusterByzantineBounded f (3 * f + 1) isByz s1 ∧
+    -- Part A: Safe threshold => agreement + exact UC match with idealBftCommitFunc
+    (TraceHonestSingleVote M isByz →
+      ∀ qc1 qc2 : QuorumCert,
+        qc1.valid scheme (3 * f + 1) (2 * f + 1) →
+        qc2.valid scheme (3 * f + 1) (2 * f + 1) →
+        HonestVotesInTrace scheme M isByz (qc1.votes ++ qc2.votes) →
+        qc1.round = qc2.round →
+        qc1.view = qc2.view →
+        qc1.value = qc2.value ∧
+        execReal (mkEnv qc1 qc2) (bftClusterUcSystem scheme f) dummyA =
+          execReal (mkEnv qc1 qc2) idealBftCommitFunc dummyA ∧
+        execReal (mkEnv qc1 qc2) (bftClusterUcSystem scheme f) dummyA = .agreed qc1.value) ∧
+    -- Part B: Fork (> f equivocators) => explicit non-repudiable cryptographic blame via UcSystem
+    (∀ qc1 qc2 : QuorumCert,
+      qc1.valid scheme (3 * f + 1) (2 * f + 1) →
+      qc2.valid scheme (3 * f + 1) (2 * f + 1) →
+      qc1.round = qc2.round →
+      qc1.view = qc2.view →
+      qc1.value ≠ qc2.value →
+      ∃ proofs : List EquivocationProof,
+        execReal (mkEnv qc1 qc2) (bftClusterUcSystem scheme f) dummyA = .forkWithBlame proofs ∧
+        f < proofs.length ∧
+        NoDup (proofs.map (·.accused)) ∧
+        ∀ ep ∈ proofs,
+          ep.valid scheme ∧
+          ep.accused < 3 * f + 1 ∧
+          ep.round = qc1.round ∧
+          ep.view = qc1.view) := by
+  have hbound1 := asyncNetSteps_preserves_clusterByzantineBounded hbound0 hsteps
+  refine ⟨hbound1, ?_, ?_⟩
+  · intro hhon qc1 qc2 hv1 hv2 hlog hr hv
+    have heq : qc1.value = qc2.value :=
+      bft_linearizable_safety_under_threshold (bftKeyedScheme privKey) f isByz
+        (clusterSignedVoteLog s1) hbound1.1 hhon qc1 qc2 hv1 hv2 hlog hr hv
+    have hvb1 := QuorumCert.validBool_of_valid hv1
+    have hvb2 := QuorumCert.validBool_of_valid hv2
+    have hreal : execReal
+        { State := Unit, init := (), onSched := fun _ e => Empty.elim e,
+          prog := .callIo (qc1, qc2) (fun _ out => .done (fun _ => out)) }
+        (bftClusterUcSystem (bftKeyedScheme privKey) f)
+        (UcAdversary.dummy PortSig.empty PortSig.empty) = .agreed qc1.value := by
+      simp [execReal, execUcFrom, bftClusterUcSystem, runSysIo, hvb1, hvb2, heq]
+    have hideal : execReal
+        { State := Unit, init := (), onSched := fun _ e => Empty.elim e,
+          prog := .callIo (qc1, qc2) (fun _ out => .done (fun _ => out)) }
+        idealBftCommitFunc
+        (UcAdversary.dummy PortSig.empty PortSig.empty) = .agreed qc1.value := by
+      simp [execReal, execUcFrom, idealBftCommitFunc, runSysIo]
+    exact ⟨heq, hreal.trans hideal.symm, hreal⟩
+  · intro qc1 qc2 hv1 hv2 hr hv hfork
+    have hneB : (qc1.value == qc2.value) = false := beq_false_of_ne hfork
+    have hvb1 := QuorumCert.validBool_of_valid hv1
+    have hvb2 := QuorumCert.validBool_of_valid hv2
+    let proofs := extractEquivocationBlame f qc1 qc2
+    have hreal : execReal
+        { State := Unit, init := (), onSched := fun _ e => Empty.elim e,
+          prog := .callIo (qc1, qc2) (fun _ out => .done (fun _ => out)) }
+        (bftClusterUcSystem (bftKeyedScheme privKey) f)
+        (UcAdversary.dummy PortSig.empty PortSig.empty) = .forkWithBlame proofs := by
+      simp [execReal, execUcFrom, bftClusterUcSystem, runSysIo, hvb1, hvb2, hneB, proofs]
+    -- Re-use `bft_quorum_intersection_or_blame`'s exact counting argument directly on `extractEquivocationBlame`!
+    let n := 3 * f + 1
+    let s1v := qc1.votes.map (·.sender)
+    let s2v := qc2.votes.map (·.sender)
+    let p1 : Nat → Bool := fun x => s1v.contains x
+    let p2 : Nat → Bool := fun x => s2v.contains x
+    have hsub1 : ∀ x, x ∈ s1v → x ∈ List.range n := fun x hx => by
+      obtain ⟨m, hm, rfl⟩ := List.mem_map.mp hx
+      exact List.mem_range.mpr (hv1.2.2 m hm).1
+    have hsub2 : ∀ x, x ∈ s2v → x ∈ List.range n := fun x hx => by
+      obtain ⟨m, hm, rfl⟩ := List.mem_map.mp hx
+      exact List.mem_range.mpr (hv2.2.2 m hm).1
+    have hc1 : (List.range n).countP p1 = s1v.length :=
+      countP_contains_eq_length (List.range n) s1v (noDup_range n) hv1.2.1 hsub1
+    have hc2 : (List.range n).countP p2 = s2v.length :=
+      countP_contains_eq_length (List.range n) s2v (noDup_range n) hv2.2.1 hsub2
+    have hlen1 : s1v.length ≥ 2 * f + 1 := by simp [s1v]; exact hv1.1
+    have hlen2 : s2v.length ≥ 2 * f + 1 := by simp [s2v]; exact hv2.1
+    have hsum := countP_and_add_or (List.range n) p1 p2
+    have horLe : (List.range n).countP (fun x => p1 x || p2 x) ≤ 3 * f + 1 := by
+      simpa [n, List.length_range] using countP_le_length (List.range n) (fun x => p1 x || p2 x)
+    let inter := (List.range n).filter (fun x => p1 x && p2 x)
+    have hinterLen : f < inter.length := by
+      change f < ((List.range n).filter (fun x => p1 x && p2 x)).length
+      rw [countP_filter_eq]; omega
+    have hinterNoDup : NoDup inter := noDup_filter (noDup_range n) _
+    have hinterMem : ∀ x, x ∈ inter → x < n ∧ x ∈ s1v ∧ x ∈ s2v := fun x hx => by
+      have ⟨hrg, hp⟩ := List.mem_filter.mp hx
+      simp only [Bool.and_eq_true, p1, p2, List.contains_iff_mem] at hp
+      exact ⟨List.mem_range.mp hrg, hp.1, hp.2⟩
+    have hspec : ∀ l : List Nat, (∀ x, x ∈ l → x ∈ inter) →
+        (l.filterMap (buildEquivProof qc1 qc2)).length = l.length ∧
+        (l.filterMap (buildEquivProof qc1 qc2)).map (·.accused) = l ∧
+        (∀ ep ∈ l.filterMap (buildEquivProof qc1 qc2),
+          ep.valid (bftKeyedScheme privKey) ∧ ep.accused < n ∧ ep.round = qc1.round ∧ ep.view = qc1.view) := by
+      intro l hl
+      induction l with
+      | nil => exact ⟨rfl, rfl, fun _ h => nomatch h⟩
+      | cons x xs ih =>
+        have hxIn := hl x (List.mem_cons_self ..)
+        have ⟨hxlt, hxs1, hxs2⟩ := hinterMem x hxIn
+        obtain ⟨ep, hepEq, hepAcc, hepRnd, hepVw, hepVal⟩ :=
+          buildEquivProof_some hv1 hv2 hr hv hfork hxs1 hxs2
+        have ⟨ihL, ihM, ihV⟩ := ih (fun y hy => hl y (List.mem_cons_of_mem _ hy))
+        simp only [List.filterMap_cons, hepEq, List.length_cons, List.map_cons, hepAcc]
+        refine ⟨by omega, by rw [ihM], fun e he => ?_⟩
+        rcases List.mem_cons.mp he with rfl | hrest
+        · exact ⟨hepVal, by rw [hepAcc]; exact hxlt, hepRnd, hepVw⟩
+        · exact ihV e hrest
+    have ⟨hpLen, hpMap, hpVal⟩ := hspec inter (fun _ hx => hx)
+    refine ⟨proofs, hreal, ?_, ?_, hpVal⟩
+    · change f < (inter.filterMap (buildEquivProof qc1 qc2)).length
+      rw [hpLen]; exact hinterLen
+    · change NoDup ((inter.filterMap (buildEquivProof qc1 qc2)).map (·.accused))
+      rw [hpMap]; exact hinterNoDup
 
 end Wrela.Constitution.UC
 

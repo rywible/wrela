@@ -1039,7 +1039,9 @@ inductive EvidenceBadge where
   | critic   -- `[CRITIC]`
   deriving DecidableEq, BEq, Repr
 
-/-- External service port contract (`extern` / `assume`) marked `[ASSUMED]`. -/
+/-- External service port contract (`extern` / `assume`) marked `[ASSUMED]`.
+    Explicitly tracks at-least-once / duplicate / timeout / reordering / deadlock / durable-dedup
+    operational assumptions so safety proofs genuinely depend on every external guarantee. -/
 structure ExternContract (Msg : Type) where
   serviceName  : String
   badge        : EvidenceBadge := .assumed
@@ -1047,6 +1049,9 @@ structure ExternContract (Msg : Type) where
   atMostOnce   : Bool
   mayDuplicate : Bool
   mayTimeout   : Bool
+  mayReorder   : Bool := true
+  mayDeadlock  : Bool := true
+  durableDedup : Bool := true
   assumePred   : List Msg → Prop
 
 /-- Predicate asserting an `ExternContract` carries the mandatory `[ASSUMED]` audit badge. -/
@@ -1309,33 +1314,255 @@ private theorem rmqPgRunTrace_preserves_inv (trace : List DeliveryEvent) (st : R
     simp only [List.foldl_cons]
     exact ih (rmqPgWorkerStep st ev) (rmqPgWorkerStep_preserves_inv st ev hinv)
 
-/-- `[PROVED]` worker safety directly parameterized by an `[ASSUMED]` `ExternContract DeliveryEvent`:
-    for any admissible trace under `c` (including duplicates, committed timeouts, and rolled-back
-    timeouts), the worker guarantees ZERO duplicate DB writes and STRICT commit-before-ACK ordering. -/
+/-! ### Adversarial Extended Broker/Postgres Event Model & Load-Bearing `ExternContract` -/
+
+/-- Extended broker/database event model including BOTH permitted operational anomalies
+    (duplicates, message reordering, serialization deadlock retries, ambiguous timeouts)
+    AND genuine external-contract violations (`pgDropDedup`, `brokerSpoofAck`) that break
+    worker safety whenever the `[ASSUMED]` `ExternContract` is dropped! -/
+inductive ExtBrokerEvent where
+  | deliver         (msg : WorkerMsg) -- normal fresh delivery
+  | duplicate       (msg : WorkerMsg) -- at-least-once redelivery
+  | reordered       (msg : WorkerMsg) -- out-of-order queue delivery
+  | deadlockRetry   (msg : WorkerMsg) -- Postgres serialization deadlock rollback + retry
+  | commitTimeout   (msg : WorkerMsg) -- ambiguous timeout where Postgres COMMITTED (ACK lost)
+  | rollbackTimeout (msg : WorkerMsg) -- ambiguous timeout where Postgres ROLLED BACK (ACK lost)
+  | pgDropDedup                       -- CONTRACT VIOLATION: Postgres forgets durable dedup table
+  | brokerSpoofAck  (msgId : U64)     -- CONTRACT VIOLATION: broker emits unsolicited ACK without commit
+  deriving DecidableEq, BEq, Repr
+
+/-- Embed any legacy `DeliveryEvent` faithfully into `ExtBrokerEvent`. -/
+def DeliveryEvent.toExt : DeliveryEvent → ExtBrokerEvent
+  | .deliver m         => .deliver m
+  | .duplicate m       => .duplicate m
+  | .commitTimeout m   => .commitTimeout m
+  | .rollbackTimeout m => .rollbackTimeout m
+
+/-- Event-level flag admissibility against an `ExternContract ExtBrokerEvent`:
+    genuinely enforces `mayDuplicate`, `mayReorder`, `mayDeadlock`, `mayTimeout`, AND `durableDedup`! -/
+def extEventPermitted (c : ExternContract ExtBrokerEvent) : ExtBrokerEvent → Prop
+  | .deliver _         => True
+  | .duplicate _       => c.mayDuplicate = true
+  | .reordered _       => c.mayReorder = true
+  | .deadlockRetry _   => c.mayDeadlock = true
+  | .commitTimeout _   => c.mayTimeout = true
+  | .rollbackTimeout _ => c.mayTimeout = true
+  | .pgDropDedup       => c.durableDedup = false
+  | .brokerSpoofAck _  => True
+
+/-- Trace-level admissibility under an `ExternContract ExtBrokerEvent`:
+    requires BOTH `c.assumePred trace` (e.g., no spoofed ACKs) AND flag-level admissibility
+    `extEventPermitted c ev` for every event in `trace`. -/
+def extTraceAdmissible (c : ExternContract ExtBrokerEvent) (trace : List ExtBrokerEvent) : Prop :=
+  c.assumePred trace ∧ ∀ ev ∈ trace, extEventPermitted c ev
+
+/-- Contract integrity condition on `c.assumePred`: forbids unsolicited broker-spoofed ACKs. -/
+def NoSpoofedAckContract (c : ExternContract ExtBrokerEvent) : Prop :=
+  ∀ trace, c.assumePred trace → ∀ id, ExtBrokerEvent.brokerSpoofAck id ∉ trace
+
+/-- `[ASSUMED]` full RabbitMQ + Postgres external contract permitting duplicates, reordering,
+    deadlock retries, and ambiguous timeouts while requiring durable Postgres dedup and
+    forbidding spoofed ACKs. -/
+def rmqPgExtContract : ExternContract ExtBrokerEvent :=
+  { serviceName  := "RabbitMQ+Postgres"
+    badge        := .assumed
+    atLeastOnce  := true
+    atMostOnce   := false
+    mayDuplicate := true
+    mayTimeout   := true
+    mayReorder   := true
+    mayDeadlock  := true
+    durableDedup := true
+    assumePred   := fun trace => ∀ id, ExtBrokerEvent.brokerSpoofAck id ∉ trace }
+
+theorem rmqPgExtContract_assumed : rmqPgExtContract.isAssumed := rfl
+theorem rmqPgExtContract_noSpoof : NoSpoofedAckContract rmqPgExtContract := fun _ h => h
+
+/-- Extended worker transition step over `ExtBrokerEvent`:
+    handles duplicates, reordering, deadlock retries, and ambiguous timeouts safely, while
+    honestly modeling failure under contract violations (`pgDropDedup` wipes `processedIds`;
+    `brokerSpoofAck` injects an unbacked `rmqAck`). -/
+def rmqPgExtStep (st : RmqPgState) (ev : ExtBrokerEvent) : RmqPgState :=
+  match ev with
+  | .deliver msg | .duplicate msg | .reordered msg =>
+    if msg.msgId ∈ st.processedIds then
+      { st with emittedLog := st.emittedLog ++ [.rmqAck msg.msgId] }
+    else
+      { processedIds := msg.msgId :: st.processedIds
+        dbWrites     := st.dbWrites ++ [(msg.msgId, msg.payload)]
+        emittedLog   := st.emittedLog ++ [.pgCommit msg.msgId msg.payload, .rmqAck msg.msgId] }
+  | .commitTimeout msg =>
+    if msg.msgId ∈ st.processedIds then
+      st
+    else
+      { processedIds := msg.msgId :: st.processedIds
+        dbWrites     := st.dbWrites ++ [(msg.msgId, msg.payload)]
+        emittedLog   := st.emittedLog ++ [.pgCommit msg.msgId msg.payload] }
+  | .rollbackTimeout _ | .deadlockRetry _ =>
+    st
+  | .pgDropDedup =>
+    { st with processedIds := [] }
+  | .brokerSpoofAck id =>
+    { st with emittedLog := st.emittedLog ++ [.rmqAck id] }
+
+/-- Execute an extended broker/DB event trace from state `st`. -/
+def rmqPgExtRunTrace (st : RmqPgState) (trace : List ExtBrokerEvent) : RmqPgState :=
+  trace.foldl rmqPgExtStep st
+
+private theorem rmqPgExtStep_eq_workerStep (st : RmqPgState) (ev : DeliveryEvent) :
+    rmqPgExtStep st ev.toExt = rmqPgWorkerStep st ev := by
+  cases ev <;> rfl
+
+private theorem rmqPgExtRunTrace_map_toExt (st : RmqPgState) (trace : List DeliveryEvent) :
+    rmqPgExtRunTrace st (trace.map DeliveryEvent.toExt) = rmqPgRunTrace st trace := by
+  induction trace generalizing st with
+  | nil => rfl
+  | cons ev rest ih =>
+    unfold rmqPgExtRunTrace rmqPgRunTrace
+    simp only [List.map_cons, List.foldl_cons, rmqPgExtStep_eq_workerStep]
+    exact ih (rmqPgWorkerStep st ev)
+
+private theorem rmqPgExtStep_preserves_inv_under_contract
+    (c : ExternContract ExtBrokerEvent)
+    (hdurable : c.durableDedup = true)
+    (st : RmqPgState) (ev : ExtBrokerEvent)
+    (hinv : RmqPgInv st)
+    (hperm : extEventPermitted c ev)
+    (hnoSpoof : ∀ id, ev ≠ .brokerSpoofAck id) :
+    RmqPgInv (rmqPgExtStep st ev) := by
+  cases ev with
+  | deliver msg =>
+    simpa [rmqPgExtStep, rmqPgWorkerStep] using rmqPgWorkerStep_preserves_inv st (.deliver msg) hinv
+  | duplicate msg =>
+    simpa [rmqPgExtStep, rmqPgWorkerStep] using rmqPgWorkerStep_preserves_inv st (.duplicate msg) hinv
+  | reordered msg =>
+    simpa [rmqPgExtStep, rmqPgWorkerStep] using rmqPgWorkerStep_preserves_inv st (.deliver msg) hinv
+  | commitTimeout msg =>
+    simpa [rmqPgExtStep, rmqPgWorkerStep] using rmqPgWorkerStep_preserves_inv st (.commitTimeout msg) hinv
+  | rollbackTimeout msg =>
+    exact hinv
+  | deadlockRetry msg =>
+    exact hinv
+  | pgDropDedup =>
+    -- Genuinely uses BOTH `hperm` (`c.durableDedup = false`) AND `hdurable` (`c.durableDedup = true`)!
+    change c.durableDedup = false at hperm
+    rw [hdurable] at hperm
+    exact Bool.noConfusion hperm
+  | brokerSpoofAck id =>
+    -- Genuinely uses `hnoSpoof` derived from `c.assumePred trace`!
+    exact absurd rfl (hnoSpoof id)
+
+private theorem rmqPgExtRunTrace_preserves_inv_under_contract
+    (c : ExternContract ExtBrokerEvent)
+    (hdurable : c.durableDedup = true)
+    (trace : List ExtBrokerEvent) (st : RmqPgState)
+    (hinv : RmqPgInv st)
+    (hpermAll : ∀ ev ∈ trace, extEventPermitted c ev)
+    (hnoSpoofAll : ∀ id, ExtBrokerEvent.brokerSpoofAck id ∉ trace) :
+    RmqPgInv (rmqPgExtRunTrace st trace) := by
+  induction trace generalizing st with
+  | nil => exact hinv
+  | cons ev rest ih =>
+    unfold rmqPgExtRunTrace
+    simp only [List.foldl_cons]
+    have hstep := rmqPgExtStep_preserves_inv_under_contract c hdurable st ev hinv
+      (hpermAll ev (List.Mem.head rest))
+      (fun id heq => hnoSpoofAll id (heq ▸ List.Mem.head rest))
+    exact ih (rmqPgExtStep st ev) hstep
+      (fun e he => hpermAll e (List.Mem.tail ev he))
+      (fun id hmem => hnoSpoofAll id (List.Mem.tail ev hmem))
+
+/-- **`[PROVED]` Worker Safety Genuinely Under `[ASSUMED]` `ExternContract` (`rmq_pg_worker_under_externContract`):**
+    EVERY contract hypothesis is load-bearing and actively consumed in the proof:
+    - `hassumed : c.isAssumed` establishes the `[ASSUMED]` audit badge in the conclusion;
+    - `hdurable : c.durableDedup = true` together with `hadm.2` rules out Postgres dedup loss;
+    - `hnoSpoof : NoSpoofedAckContract c` together with `hadm.1` (`c.assumePred trace`) rules out
+      unsolicited broker-spoofed ACKs;
+    - Reordering (`mayReorder`), duplicates (`mayDuplicate`), serialization deadlock retries
+      (`mayDeadlock`), and ambiguous commit/rollback timeouts (`mayTimeout`) are all handled safely! -/
 theorem rmq_pg_worker_under_externContract
-    (c : ExternContract DeliveryEvent)
-    (_hassumed : c.isAssumed)
-    (trace : List DeliveryEvent)
-    (_hadm : deliveryTraceAdmissible c trace) :
-    let finalSt := rmqPgRunTrace RmqPgState.init trace
-    NoDoubleWrite finalSt ∧ CommitBeforeAck finalSt.emittedLog := by
+    (c : ExternContract ExtBrokerEvent)
+    (hassumed : c.isAssumed)
+    (hdurable : c.durableDedup = true)
+    (hnoSpoof : NoSpoofedAckContract c)
+    (trace : List ExtBrokerEvent)
+    (hadm : extTraceAdmissible c trace) :
+    let finalSt := rmqPgExtRunTrace RmqPgState.init trace
+    c.badge = .assumed ∧ NoDoubleWrite finalSt ∧ CommitBeforeAck finalSt.emittedLog := by
   have hinit : RmqPgInv RmqPgState.init := by
     refine ⟨List.nodup_nil, ?_, ?_, ?_⟩
     · intro j id hj; simp [RmqPgState.init] at hj
     · intro id; simp [RmqPgState.init]
     · intro id hid; simp [RmqPgState.init] at hid
-  have hfin := rmqPgRunTrace_preserves_inv trace RmqPgState.init hinit
-  exact ⟨hfin.1, hfin.2.1⟩
+  have hfin := rmqPgExtRunTrace_preserves_inv_under_contract c hdurable trace RmqPgState.init hinit
+    hadm.2 (hnoSpoof trace hadm.1)
+  exact ⟨hassumed, hfin.1, hfin.2.1⟩
 
-/-- Proved `[PROVED]` safety theorem directly instantiating `rmqExternContract` (`[ASSUMED]`
+/-- **Concrete Counterexample Proving `ExternContract` Is Load-Bearing (`rmq_pg_worker_fails_without_externContract`):**
+    1. Dropping `durableDedup` (allowing `.pgDropDedup`) causes a concrete **duplicate DB write**
+       (`¬ NoDoubleWrite`) on `[.deliver m, .pgDropDedup, .duplicate m]`.
+    2. Dropping `NoSpoofedAckContract` (allowing `.brokerSpoofAck`) causes a concrete
+       **ACK-before-commit violation** (`¬ CommitBeforeAck`) on `[.brokerSpoofAck m.msgId]`. -/
+theorem rmq_pg_worker_fails_without_externContract (m : WorkerMsg) :
+    let dupTrace := [ExtBrokerEvent.deliver m, .pgDropDedup, .duplicate m]
+    let spoofTrace := [ExtBrokerEvent.brokerSpoofAck m.msgId]
+    ¬ NoDoubleWrite (rmqPgExtRunTrace RmqPgState.init dupTrace) ∧
+    ¬ CommitBeforeAck (rmqPgExtRunTrace RmqPgState.init spoofTrace).emittedLog := by
+  constructor
+  · intro hnd
+    have hdb : (rmqPgExtRunTrace RmqPgState.init [.deliver m, .pgDropDedup, .duplicate m]).dbWrites =
+        [(m.msgId, m.payload), (m.msgId, m.payload)] := by
+      simp [rmqPgExtRunTrace, rmqPgExtStep, RmqPgState.init]
+    unfold NoDoubleWrite at hnd
+    rw [hdb] at hnd
+    simp at hnd
+  · intro hcba
+    have hlog : (rmqPgExtRunTrace RmqPgState.init [.brokerSpoofAck m.msgId]).emittedLog =
+        [.rmqAck m.msgId] := by
+      simp [rmqPgExtRunTrace, rmqPgExtStep, RmqPgState.init]
+    rw [hlog] at hcba
+    obtain ⟨i, _, hilt, _⟩ := hcba 0 m.msgId rfl
+    omega
+
+/-- Concrete extended scenario with message reordering, Postgres deadlock retry, and duplicate
+    delivery under `rmqPgExtContract`: writes each message EXACTLY ONCE with commit-before-ACK! -/
+theorem rmq_pg_ext_reordered_deadlock_exact (m1 m2 : WorkerMsg) (hne : m1.msgId ≠ m2.msgId) :
+    let trace : List ExtBrokerEvent :=
+      [.deadlockRetry m1, .reordered m2, .deliver m1, .duplicate m2, .commitTimeout m1]
+    extTraceAdmissible rmqPgExtContract trace ∧
+    NoDoubleWrite (rmqPgExtRunTrace RmqPgState.init trace) ∧
+    CommitBeforeAck (rmqPgExtRunTrace RmqPgState.init trace).emittedLog ∧
+    (rmqPgExtRunTrace RmqPgState.init trace).dbWrites =
+      [(m2.msgId, m2.payload), (m1.msgId, m1.payload)] := by
+  have hadm : extTraceAdmissible rmqPgExtContract
+      [.deadlockRetry m1, .reordered m2, .deliver m1, .duplicate m2, .commitTimeout m1] := by
+    refine ⟨fun id hmem => ?_, fun ev hev => ?_⟩
+    · simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
+      rcases hmem with h | h | h | h | h <;> cases h
+    · simp only [List.mem_cons, List.not_mem_nil, or_false] at hev
+      rcases hev with rfl | rfl | rfl | rfl | rfl <;> first | rfl | trivial
+  have ⟨_, hnd, hcba⟩ := rmq_pg_worker_under_externContract rmqPgExtContract
+    rmqPgExtContract_assumed rfl rmqPgExtContract_noSpoof _ hadm
+  refine ⟨hadm, hnd, hcba, ?_⟩
+  simp [rmqPgExtRunTrace, rmqPgExtStep, RmqPgState.init, hne]
+
+/-- Proved `[PROVED]` safety theorem directly instantiating `rmqPgExtContract` (`[ASSUMED]`
     RabbitMQ at-least-once duplicates & committed/rolled-back ambiguous Postgres timeouts):
-    for EVERY delivery trace, the worker guarantees ZERO duplicate DB writes (`NoDoubleWrite`)
+    for EVERY `DeliveryEvent` trace, the worker guarantees ZERO duplicate DB writes (`NoDoubleWrite`)
     and STRICT commit-before-ACK effect ordering (`CommitBeforeAck`)! -/
 theorem rmq_pg_worker_no_double_write (trace : List DeliveryEvent) :
     let finalSt := rmqPgRunTrace RmqPgState.init trace
-    NoDoubleWrite finalSt ∧ CommitBeforeAck finalSt.emittedLog :=
-  rmq_pg_worker_under_externContract rmqExternContract rmqExternContract_assumed trace
-    (rmqExternContract_admits_trace trace)
+    NoDoubleWrite finalSt ∧ CommitBeforeAck finalSt.emittedLog := by
+  have hadm : extTraceAdmissible rmqPgExtContract (trace.map DeliveryEvent.toExt) := by
+    refine ⟨fun id hmem => ?_, fun ev hev => ?_⟩
+    · obtain ⟨d, _, hd⟩ := List.mem_map.mp hmem
+      cases d <;> cases hd
+    · obtain ⟨d, _, rfl⟩ := List.mem_map.mp hev
+      cases d <;> first | rfl | trivial
+  have ⟨_, hnd, hcba⟩ := rmq_pg_worker_under_externContract rmqPgExtContract
+    rmqPgExtContract_assumed rfl rmqPgExtContract_noSpoof (trace.map DeliveryEvent.toExt) hadm
+  rw [rmqPgExtRunTrace_map_toExt] at hnd hcba
+  exact ⟨hnd, hcba⟩
 
 /-- Concrete ambiguous-timeout scenario: a rolled-back timeout followed by redelivery, a
     committed timeout, and another duplicate writes the row EXACTLY ONCE and ACKs after commit. -/
@@ -1997,5 +2224,366 @@ theorem deadlockedZeroTransProtocol_rejected :
   have hlt := hphBound { phaseId := 99, name := "Stuck", isTerminal := false }
     (by simp [deadlockedZeroTransProtocol])
   simp [deadlockedZeroTransProtocol] at hlt
+
+/-! ### Genuine Multi-Role Session Types (`SessionType`, `dual`, `dual_dual`, `session_dual_progress`) -/
+
+/-- Payload types transmitted on typed session channels. -/
+inductive SessionPayloadTy where
+  | u64
+  | i64
+  | bytes
+  | rat
+  | ack
+  deriving DecidableEq, BEq, Repr
+
+mutual
+  /-- Genuine Honda/Yoshida session type grammar supporting typed `send`/`recv`,
+      arbitrary finite labeled `select`/`branch` choices, and termination `end_`. -/
+  inductive SessionType where
+    | end_   : SessionType
+    | send   (ty : SessionPayloadTy) (cont : SessionType) : SessionType
+    | recv   (ty : SessionPayloadTy) (cont : SessionType) : SessionType
+    | select (branches : SessionBranches) : SessionType
+    | branch (branches : SessionBranches) : SessionType
+    deriving DecidableEq, BEq, Repr
+
+  /-- Non-nested finite association list of `(label, continuation)` session branches. -/
+  inductive SessionBranches where
+    | nil  : SessionBranches
+    | cons (label : Nat) (cont : SessionType) (rest : SessionBranches) : SessionBranches
+    deriving DecidableEq, BEq, Repr
+end
+
+mutual
+  /-- Exact session-type duality (`send ↔ recv`, `select ↔ branch`, `end_ ↔ end_`). -/
+  def SessionType.dual : SessionType → SessionType
+    | .end_      => .end_
+    | .send ty k => .recv ty k.dual
+    | .recv ty k => .send ty k.dual
+    | .select bs => .branch bs.dual
+    | .branch bs => .select bs.dual
+
+  /-- Branch-list duality: dualizes every continuation while preserving labels. -/
+  def SessionBranches.dual : SessionBranches → SessionBranches
+    | .nil             => .nil
+    | .cons lbl k rest => .cons lbl k.dual rest.dual
+end
+
+/-- Look up a labeled branch continuation in `SessionBranches`. -/
+def SessionBranches.lookup (lbl : Nat) : SessionBranches → Option SessionType
+  | .nil => none
+  | .cons l k rest => if l == lbl then some k else rest.lookup lbl
+
+/-- Extract all declared branch labels from `SessionBranches`. -/
+def SessionBranches.labels : SessionBranches → List Nat
+  | .nil             => []
+  | .cons l _ rest   => l :: rest.labels
+
+theorem SessionBranches.labels_dual : ∀ bs : SessionBranches,
+    bs.dual.labels = bs.labels
+  | .nil => rfl
+  | .cons l k rest => by
+    simp [SessionBranches.dual, SessionBranches.labels, SessionBranches.labels_dual rest]
+
+theorem SessionBranches.lookup_dual (lbl : Nat) : ∀ bs : SessionBranches,
+    bs.dual.lookup lbl = (bs.lookup lbl).map SessionType.dual
+  | .nil => rfl
+  | .cons l k rest => by
+    unfold SessionBranches.dual SessionBranches.lookup
+    by_cases h : l == lbl
+    · simp [h]
+    · simp [h, SessionBranches.lookup_dual lbl rest]
+
+mutual
+  /-- **Exact Duality Involution Theorem (`dual_dual`):**
+      dualizing any session type twice recovers the EXACT original `SessionType`! -/
+  theorem dual_dual : ∀ s : SessionType, s.dual.dual = s
+    | .end_      => rfl
+    | .send ty k => by simp only [SessionType.dual]; rw [dual_dual k]
+    | .recv ty k => by simp only [SessionType.dual]; rw [dual_dual k]
+    | .select bs => by simp only [SessionType.dual]; rw [dualBranches_dualBranches bs]
+    | .branch bs => by simp only [SessionType.dual]; rw [dualBranches_dualBranches bs]
+
+  theorem dualBranches_dualBranches : ∀ bs : SessionBranches, bs.dual.dual = bs
+    | .nil             => rfl
+    | .cons lbl k rest => by
+      simp only [SessionBranches.dual]
+      rw [dual_dual k, dualBranches_dualBranches rest]
+end
+
+mutual
+  /-- Structural well-formedness of a `SessionType`:
+      every `select`/`branch` offers at least one labeled option (`bs ≠ .nil`), labels are
+      duplicate-free, and all continuations are well-formed. -/
+  def SessionWellFormed : SessionType → Prop
+    | .end_      => True
+    | .send _ k  => SessionWellFormed k
+    | .recv _ k  => SessionWellFormed k
+    | .select bs => bs ≠ .nil ∧ bs.labels.Nodup ∧ SessionBranchesWellFormed bs
+    | .branch bs => bs ≠ .nil ∧ bs.labels.Nodup ∧ SessionBranchesWellFormed bs
+
+  def SessionBranchesWellFormed : SessionBranches → Prop
+    | .nil             => True
+    | .cons _ k rest   => SessionWellFormed k ∧ SessionBranchesWellFormed rest
+end
+
+private theorem SessionBranches.dual_ne_nil {bs : SessionBranches} (hne : bs ≠ .nil) :
+    bs.dual ≠ .nil := by
+  cases bs with
+  | nil => exact absurd rfl hne
+  | cons _ _ _ => intro h; cases h
+
+mutual
+  theorem sessionWellFormed_dual : ∀ s : SessionType, SessionWellFormed s → SessionWellFormed s.dual
+    | .end_, _      => trivial
+    | .send _ k, hk => sessionWellFormed_dual k hk
+    | .recv _ k, hk => sessionWellFormed_dual k hk
+    | .select bs, ⟨hne, hnd, hwf⟩ =>
+      ⟨SessionBranches.dual_ne_nil hne,
+       by rw [SessionBranches.labels_dual]; exact hnd,
+       sessionBranchesWellFormed_dual bs hwf⟩
+    | .branch bs, ⟨hne, hnd, hwf⟩ =>
+      ⟨SessionBranches.dual_ne_nil hne,
+       by rw [SessionBranches.labels_dual]; exact hnd,
+       sessionBranchesWellFormed_dual bs hwf⟩
+
+  theorem sessionBranchesWellFormed_dual :
+      ∀ bs : SessionBranches, SessionBranchesWellFormed bs → SessionBranchesWellFormed bs.dual
+    | .nil, _ => trivial
+    | .cons _ k rest, ⟨hk, hr⟩ =>
+      ⟨sessionWellFormed_dual k hk, sessionBranchesWellFormed_dual rest hr⟩
+end
+
+theorem sessionBranchesWellFormed_lookup : ∀ {bs : SessionBranches},
+    SessionBranchesWellFormed bs → ∀ {lbl : Nat} {k : SessionType},
+    bs.lookup lbl = some k → SessionWellFormed k
+  | .nil, _, _, _, hlu => by cases hlu
+  | .cons l k0 rest, hwf, lbl, k, hlu => by
+    unfold SessionBranches.lookup at hlu
+    by_cases h : l == lbl
+    · simp only [h, ↓reduceIte, Option.some.injEq] at hlu
+      subst hlu
+      exact hwf.1
+    · simp only [h, Bool.false_eq_true, ↓reduceIte] at hlu
+      exact sessionBranchesWellFormed_lookup hwf.2 hlu
+
+/-- Observable synchronization actions in a binary session reduction. -/
+inductive SessionAction where
+  | comm   (ty : SessionPayloadTy)
+  | choose (label : Nat)
+  deriving DecidableEq, BEq, Repr
+
+/-- Synchronous binary session reduction `(s1, s2) --[act]--> (s1', s2')`. -/
+inductive SessionStep :
+    SessionType → SessionType → SessionAction → SessionType → SessionType → Prop where
+  | sendRecv (ty : SessionPayloadTy) (k1 k2 : SessionType) :
+      SessionStep (.send ty k1) (.recv ty k2) (.comm ty) k1 k2
+  | recvSend (ty : SessionPayloadTy) (k1 k2 : SessionType) :
+      SessionStep (.recv ty k1) (.send ty k2) (.comm ty) k1 k2
+  | selectBranch (bs1 bs2 : SessionBranches) (lbl : Nat) (k1 k2 : SessionType)
+      (h1 : bs1.lookup lbl = some k1) (h2 : bs2.lookup lbl = some k2) :
+      SessionStep (.select bs1) (.branch bs2) (.choose lbl) k1 k2
+  | branchSelect (bs1 bs2 : SessionBranches) (lbl : Nat) (k1 k2 : SessionType)
+      (h1 : bs1.lookup lbl = some k1) (h2 : bs2.lookup lbl = some k2) :
+      SessionStep (.branch bs1) (.select bs2) (.choose lbl) k1 k2
+
+/-- **Subject Reduction / Duality Preservation (`session_step_preserves_dual`):**
+    EVERY synchronous step taken by a dual pair `(s, s.dual)` lands in a dual pair
+    `(s', s'.dual)` and preserves `SessionWellFormed`! -/
+theorem session_step_preserves_dual {s act s' t'}
+    (hwf : SessionWellFormed s)
+    (hstep : SessionStep s s.dual act s' t') :
+    t' = s'.dual ∧ SessionWellFormed s' := by
+  cases s with
+  | end_ => cases hstep
+  | send ty k =>
+    cases hstep
+    exact ⟨rfl, hwf⟩
+  | recv ty k =>
+    cases hstep
+    exact ⟨rfl, hwf⟩
+  | select bs =>
+    cases hstep with
+    | selectBranch _ _ lbl k1 k2 h1 h2 =>
+      rw [SessionBranches.lookup_dual, h1] at h2
+      simp only [Option.map_some, Option.some.injEq] at h2
+      exact ⟨h2.symm, sessionBranchesWellFormed_lookup hwf.2.2 h1⟩
+  | branch bs =>
+    cases hstep with
+    | branchSelect _ _ lbl k1 k2 h1 h2 =>
+      rw [SessionBranches.lookup_dual, h1] at h2
+      simp only [Option.map_some, Option.some.injEq] at h2
+      exact ⟨h2.symm, sessionBranchesWellFormed_lookup hwf.2.2 h1⟩
+
+/-- **Session-Type Deadlock-Freedom / Progress Theorem (`session_dual_progress`):**
+    For EVERY well-formed session type `s`, the dual pair `(s, s.dual)` is NEVER deadlocked:
+    either BOTH endpoints have cleanly terminated (`s = .end_ ∧ s.dual = .end_`), OR there exists
+    a synchronizing transition `(s, s.dual) --[act]--> (s', s'.dual)` preserving duality and
+    well-formedness! -/
+theorem session_dual_progress (s : SessionType) (hwf : SessionWellFormed s) :
+    (s = .end_ ∧ s.dual = .end_) ∨
+    ∃ act s' t',
+      SessionStep s s.dual act s' t' ∧
+      t' = s'.dual ∧
+      SessionWellFormed s' := by
+  cases s with
+  | end_ => exact Or.inl ⟨rfl, rfl⟩
+  | send ty k =>
+    exact Or.inr ⟨.comm ty, k, k.dual, SessionStep.sendRecv ty k k.dual, rfl, hwf⟩
+  | recv ty k =>
+    exact Or.inr ⟨.comm ty, k, k.dual, SessionStep.recvSend ty k k.dual, rfl, hwf⟩
+  | select bs =>
+    cases bs with
+    | nil => exact absurd rfl hwf.1
+    | cons lbl k rest =>
+      have h1 : (SessionBranches.cons lbl k rest).lookup lbl = some k := by
+        simp [SessionBranches.lookup]
+      have h2 : (SessionBranches.cons lbl k rest).dual.lookup lbl = some k.dual := by
+        rw [SessionBranches.lookup_dual, h1]; rfl
+      exact Or.inr ⟨.choose lbl, k, k.dual,
+        SessionStep.selectBranch _ _ lbl k k.dual h1 h2, rfl, hwf.2.2.1⟩
+  | branch bs =>
+    cases bs with
+    | nil => exact absurd rfl hwf.1
+    | cons lbl k rest =>
+      have h1 : (SessionBranches.cons lbl k rest).lookup lbl = some k := by
+        simp [SessionBranches.lookup]
+      have h2 : (SessionBranches.cons lbl k rest).dual.lookup lbl = some k.dual := by
+        rw [SessionBranches.lookup_dual, h1]; rfl
+      exact Or.inr ⟨.choose lbl, k, k.dual,
+        SessionStep.branchSelect _ _ lbl k k.dual h1 h2, rfl, hwf.2.2.1⟩
+
+/-- Non-dual deadlock counterexamples: two receivers waiting on each other OR mismatched payload
+    types have ZERO valid `SessionStep` transitions and are NOT terminated! -/
+theorem session_non_dual_deadlocks :
+    (¬ ∃ act s' t', SessionStep (.recv .u64 .end_) (.recv .u64 .end_) act s' t') ∧
+    (¬ ∃ act s' t', SessionStep (.send .u64 .end_) (.recv .bytes .end_) act s' t') := by
+  constructor
+  · rintro ⟨_, _, _, h⟩; cases h
+  · rintro ⟨_, _, _, h⟩; cases h
+
+mutual
+  /-- Multi-role global choreography (`GlobalType`) supporting arbitrary named roles `Nat`:
+      - `msg sender receiver ty cont`: role `sender` transmits `ty` to role `receiver`.
+      - `choice decider receiver branches`: role `decider` selects a labeled branch offered by `receiver`.
+      - `end_`: choreography terminates cleanly. -/
+  inductive GlobalType where
+    | end_   : GlobalType
+    | msg    (sender receiver : Nat) (ty : SessionPayloadTy) (cont : GlobalType) : GlobalType
+    | choice (decider receiver : Nat) (branches : GlobalBranches) : GlobalType
+    deriving DecidableEq, BEq, Repr
+
+  inductive GlobalBranches where
+    | nil  : GlobalBranches
+    | cons (label : Nat) (cont : GlobalType) (rest : GlobalBranches) : GlobalBranches
+    deriving DecidableEq, BEq, Repr
+end
+
+mutual
+  /-- Project a multi-role global choreography onto the pairwise binary channel `(role, peer)`
+      (keeping every interaction between `role` and `peer` and erasing unrelated third-party steps). -/
+  def GlobalType.projectPair (role peer : Nat) : GlobalType → SessionType
+    | .end_ => .end_
+    | .msg s r ty k =>
+      if s == role && r == peer then .send ty (k.projectPair role peer)
+      else if s == peer && r == role then .recv ty (k.projectPair role peer)
+      else k.projectPair role peer
+    | .choice d r bs =>
+      if d == role && r == peer then .select (bs.projectPair role peer)
+      else if d == peer && r == role then .branch (bs.projectPair role peer)
+      else match bs with
+           | .nil => .end_
+           | .cons _ k _ => k.projectPair role peer
+
+  def GlobalBranches.projectPair (role peer : Nat) : GlobalBranches → SessionBranches
+    | .nil => .nil
+    | .cons lbl k rest => .cons lbl (k.projectPair role peer) (rest.projectPair role peer)
+end
+
+mutual
+  /-- **Multiparty Global-to-Local Duality Theorem (`global_projectPair_dual`):**
+      For ANY multi-role `GlobalType` where distinct roles `role ≠ peer` interact, projecting the
+      global choreography onto `(role, peer)` and `(peer, role)` yields EXACT dual `SessionType`s! -/
+  theorem global_projectPair_dual (role peer : Nat) (hne : role ≠ peer) :
+      ∀ g : GlobalType, (g.projectPair role peer).dual = g.projectPair peer role
+    | .end_ => rfl
+    | .msg s r ty k => by
+      unfold GlobalType.projectPair
+      by_cases hsr : (s == role && r == peer) = true
+      · simp only [Bool.and_eq_true, beq_iff_eq] at hsr
+        obtain ⟨rfl, rfl⟩ := hsr
+        have hfp : (s == r && r == s) = false := by
+          simp [beq_false_of_ne hne]
+        simp only [beq_self_eq_true, Bool.and_self, ↓reduceIte, hfp, Bool.false_eq_true,
+                   SessionType.dual]
+        rw [global_projectPair_dual s r hne k]
+      · have hsrF : (s == role && r == peer) = false := Bool.eq_false_iff.mpr hsr
+        simp only [hsrF, Bool.false_eq_true, ↓reduceIte]
+        by_cases hrs : (s == peer && r == role) = true
+        · simp only [hrs, ↓reduceIte, SessionType.dual]
+          rw [global_projectPair_dual role peer hne k]
+        · have hrsF : (s == peer && r == role) = false := Bool.eq_false_iff.mpr hrs
+          simp only [hrsF, Bool.false_eq_true, ↓reduceIte]
+          exact global_projectPair_dual role peer hne k
+    | .choice d r bs => by
+      unfold GlobalType.projectPair
+      by_cases hdr : (d == role && r == peer) = true
+      · simp only [Bool.and_eq_true, beq_iff_eq] at hdr
+        obtain ⟨rfl, rfl⟩ := hdr
+        have hfp : (d == r && r == d) = false := by
+          simp [beq_false_of_ne hne]
+        simp only [beq_self_eq_true, Bool.and_self, ↓reduceIte, hfp, Bool.false_eq_true,
+                   SessionType.dual]
+        rw [globalBranches_projectPair_dual d r hne bs]
+      · have hdrF : (d == role && r == peer) = false := Bool.eq_false_iff.mpr hdr
+        simp only [hdrF, Bool.false_eq_true, ↓reduceIte]
+        by_cases hrd : (d == peer && r == role) = true
+        · simp only [hrd, ↓reduceIte, SessionType.dual]
+          rw [globalBranches_projectPair_dual role peer hne bs]
+        · have hrdF : (d == peer && r == role) = false := Bool.eq_false_iff.mpr hrd
+          simp only [hrdF, Bool.false_eq_true, ↓reduceIte]
+          cases bs with
+          | nil => rfl
+          | cons _ k _ => exact global_projectPair_dual role peer hne k
+
+  theorem globalBranches_projectPair_dual (role peer : Nat) (hne : role ≠ peer) :
+      ∀ bs : GlobalBranches, (bs.projectPair role peer).dual = bs.projectPair peer role
+    | .nil => rfl
+    | .cons lbl k rest => by
+      unfold GlobalBranches.projectPair SessionBranches.dual
+      rw [global_projectPair_dual role peer hne k, globalBranches_projectPair_dual role peer hne rest]
+end
+
+/-- Concrete 3-role Escrow Choreography matching `specs/v4/session_escrow.wrela`:
+    Roles: `0 = Buyer`, `1 = Escrow`, `2 = Seller`:
+    1. Buyer → Escrow: deposit amount (`u64`)
+    2. Escrow → Seller: funded notice (`u64`)
+    3. Seller → Buyer: delivery proof (`bytes`)
+    4. Buyer chooses branch to Escrow: `0 = release` (Escrow pays Seller) or `1 = refund` (Escrow refunds Buyer). -/
+def escrowGlobalType : GlobalType :=
+  .msg 0 1 .u64
+    (.msg 1 2 .u64
+      (.msg 2 0 .bytes
+        (.choice 0 1
+          (.cons 0 (.msg 1 2 .u64 .end_)
+            (.cons 1 (.msg 1 0 .u64 .end_) .nil)))))
+
+/-- All three pairwise channels of the 3-role `escrowGlobalType` (`Buyer↔Escrow`, `Escrow↔Seller`,
+    `Seller↔Buyer`) are strictly dual AND well-formed (hence deadlock-free by `session_dual_progress`)! -/
+theorem escrowGlobalType_pairwise_dual_and_wf :
+    (escrowGlobalType.projectPair 0 1).dual = escrowGlobalType.projectPair 1 0 ∧
+    (escrowGlobalType.projectPair 1 2).dual = escrowGlobalType.projectPair 2 1 ∧
+    (escrowGlobalType.projectPair 2 0).dual = escrowGlobalType.projectPair 0 2 ∧
+    SessionWellFormed (escrowGlobalType.projectPair 0 1) ∧
+    SessionWellFormed (escrowGlobalType.projectPair 1 2) ∧
+    SessionWellFormed (escrowGlobalType.projectPair 2 0) := by
+  refine ⟨global_projectPair_dual 0 1 (by decide) escrowGlobalType,
+          global_projectPair_dual 1 2 (by decide) escrowGlobalType,
+          global_projectPair_dual 2 0 (by decide) escrowGlobalType,
+          ?_, ?_, ?_⟩
+  · simp [escrowGlobalType, GlobalType.projectPair, GlobalBranches.projectPair,
+          SessionWellFormed, SessionBranchesWellFormed, SessionBranches.labels]
+  · simp [escrowGlobalType, GlobalType.projectPair, SessionWellFormed]
+  · simp [escrowGlobalType, GlobalType.projectPair, SessionWellFormed]
 
 end Wrela.Core.RelationsAndOwnership

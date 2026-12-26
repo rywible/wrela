@@ -1026,12 +1026,13 @@ theorem kajiyaRadiance_white_furnace (normal : Vec3Q) (L0 : WRat)
 def MonteCarloRadianceBound (estimate exactRadiance eps : WRat) : Prop :=
   RealBound estimate exactRadiance eps
 
-/-- Deterministic convex-combination error preservation for uniform estimator averaging:
-    if every individual sample estimate in a non-empty batch already satisfies `|est_i - exact| ≤ eps`,
-    then their exact rational uniform average preserves the same deterministic error bound
-    `|avg - exact| ≤ eps` (convexity of the `± eps` ball — NOT a probabilistic `O(1/√N)` variance
-    reduction claim). -/
-theorem mc_average_error_bound (estimates : List WRat) (exact eps : WRat)
+/-- Deterministic convex-combination error enclosure for uniform quadrature averaging:
+    if every individual quadrature estimate in a non-empty batch already satisfies
+    `|est_i - exact| ≤ eps`, then their exact rational uniform average preserves the same
+    deterministic error bound `|avg - exact| ≤ eps` (convexity of the `± eps` ball).
+    For genuine probabilistic `O(1/N)` variance concentration over an `EntropyTape`
+    distribution, see `mc_chebyshev_concentration` below! -/
+theorem quadrature_convex_enclosure (estimates : List WRat) (exact eps : WRat)
     (hne : estimates.length > 0)
     (heps : WRat.le WRat.zero eps)
     (hall : ∀ e ∈ estimates, MonteCarloRadianceBound e exact eps) :
@@ -1093,6 +1094,857 @@ theorem mc_average_error_bound (estimates : List WRat) (exact eps : WRat)
   have hdiff := WRat.sub_eqv_sub (WRat.eqv_refl (invN * estimates.foldr (· + ·) WRat.zero)) hexactEq
   exact WRat.le_of_eqv_left (WRat.abs_eqv_of_eqv (WRat.eqv_symm hdiff))
     (WRat.le_of_eqv_right hscaled.2 hepsEq)
+
+/-- Deprecated compatibility alias for `quadrature_convex_enclosure` (deterministic convex
+    enclosure only — use `mc_chebyshev_concentration` for genuine finite-sample probabilistic
+    Monte Carlo convergence!). -/
+theorem mc_average_error_bound (estimates : List WRat) (exact eps : WRat)
+    (hne : estimates.length > 0)
+    (heps : WRat.le WRat.zero eps)
+    (hall : ∀ e ∈ estimates, MonteCarloRadianceBound e exact eps) :
+    let sumEst := estimates.foldr (· + ·) WRat.zero
+    let invN : WRat := ⟨1, estimates.length, hne⟩
+    MonteCarloRadianceBound (invN * sumEst) exact eps :=
+  quadrature_convex_enclosure estimates exact eps hne heps hall
+
+/-! ### Genuine Chebyshev Finite-Sample Monte Carlo Concentration over `EntropyTape` Distributions -/
+
+/-- Pure deterministic infinite tape of 64-bit entropy words (matching `HyperProbReflect.EntropyTape`). -/
+abbrev EntropyTape := Nat → U64
+
+/-- Exact float-free finite probability distribution over `A` with nonnegative `WRat` weights
+    summing to `1`. -/
+structure TapeDist (A : Type) where
+  entries       : List (A × WRat)
+  weightsNonneg : ∀ p ∈ entries, WRat.le WRat.zero p.2
+  sumOne        : WRat.eqv (entries.foldr (fun p acc => p.2 + acc) WRat.zero) WRat.one
+
+/-- Point-mass (Dirac) `TapeDist`. -/
+def TapeDist.pure {A : Type} (a : A) : TapeDist A where
+  entries       := [(a, WRat.one)]
+  weightsNonneg := by
+    intro p hp
+    simp only [List.mem_singleton] at hp
+    subst hp
+    unfold WRat.le WRat.zero WRat.one
+    simp
+  sumOne        := WRat.add_zero WRat.one
+
+/-- Pushforward of a `TapeDist` along a deterministic function `f`. -/
+def TapeDist.map {A B : Type} (f : A → B) (d : TapeDist A) : TapeDist B where
+  entries       := d.entries.map (fun p => (f p.1, p.2))
+  weightsNonneg := by
+    intro p hp
+    obtain ⟨q, hq, rfl⟩ := List.mem_map.mp hp
+    exact d.weightsNonneg q hq
+  sumOne        := by
+    have h : ∀ (es : List (A × WRat)),
+        (es.map (fun p => (f p.1, p.2))).foldr (fun p acc => p.2 + acc) WRat.zero =
+        es.foldr (fun p acc => p.2 + acc) WRat.zero := by
+      intro es; induction es with | nil => rfl | cons q r ih => simp [ih]
+    rw [h]; exact d.sumOne
+
+/-- Exact rational expectation `E_{x ~ d}[X x]`. -/
+def expectation {A : Type} (d : TapeDist A) (X : A → WRat) : WRat :=
+  d.entries.foldr (fun p acc => p.2 * X p.1 + acc) WRat.zero
+
+/-- Exact rational variance `Var_{x ~ d}[X x] = E[(X - E[X])^2]`. -/
+def variance {A : Type} (d : TapeDist A) (X : A → WRat) : WRat :=
+  let μ := expectation d X
+  expectation d (fun a => (X a - μ) * (X a - μ))
+
+/-- Exact rational event probability `Pr_{x ~ d}[ev x = true]`. -/
+def eventProb {A : Type} (d : TapeDist A) (ev : A → Bool) : WRat :=
+  d.entries.foldr (fun p acc => (if ev p.1 then p.2 else WRat.zero) + acc) WRat.zero
+
+theorem expectation_map {A B : Type} (f : A → B) (d : TapeDist A) (X : B → WRat) :
+    expectation (d.map f) X = expectation d (fun a => X (f a)) := by
+  unfold expectation TapeDist.map
+  dsimp only
+  induction d.entries with
+  | nil => rfl
+  | cons p r ih => simp [ih]
+
+theorem eventProb_map {A B : Type} (f : A → B) (d : TapeDist A) (ev : B → Bool) :
+    eventProb (d.map f) ev = eventProb d (fun a => ev (f a)) := by
+  unfold eventProb TapeDist.map
+  dsimp only
+  induction d.entries with
+  | nil => rfl
+  | cons p r ih => simp [ih]
+
+private theorem foldr_wrat_add {A : Type} (es : List (A × WRat)) (f g : A × WRat → WRat) :
+    WRat.eqv
+      (es.foldr (fun p acc => (f p + g p) + acc) WRat.zero)
+      (es.foldr (fun p acc => f p + acc) WRat.zero + es.foldr (fun p acc => g p + acc) WRat.zero) := by
+  induction es with
+  | nil => exact WRat.eqv_symm (WRat.add_zero WRat.zero)
+  | cons p r ih =>
+    simp only [List.foldr_cons]
+    exact WRat.eqv_trans (WRat.add_eqv_add (WRat.eqv_refl _) ih)
+      (wrat_add_four_swap (f p) (g p) _ _)
+
+private theorem foldr_wrat_mul_left {A : Type} (es : List (A × WRat)) (c : WRat) (f : A × WRat → WRat) :
+    WRat.eqv
+      (es.foldr (fun p acc => c * f p + acc) WRat.zero)
+      (c * es.foldr (fun p acc => f p + acc) WRat.zero) := by
+  induction es with
+  | nil => exact WRat.eqv_symm (WRat.mul_zero c)
+  | cons p r ih =>
+    simp only [List.foldr_cons]
+    exact WRat.eqv_trans (WRat.add_eqv_add (WRat.eqv_refl _) ih)
+      (WRat.eqv_symm (WRat.mul_add_distrib c (f p) _))
+
+private theorem foldr_wrat_congr {A : Type} (es : List (A × WRat)) (f g : A × WRat → WRat)
+    (h : ∀ p ∈ es, WRat.eqv (f p) (g p)) :
+    WRat.eqv (es.foldr (fun p acc => f p + acc) WRat.zero)
+             (es.foldr (fun p acc => g p + acc) WRat.zero) := by
+  induction es with
+  | nil => exact WRat.eqv_refl WRat.zero
+  | cons p r ih =>
+    simp only [List.foldr_cons]
+    exact WRat.add_eqv_add (h p (List.Mem.head r)) (ih (fun q hq => h q (List.Mem.tail p hq)))
+
+private theorem foldr_wrat_le {A : Type} (es : List (A × WRat)) (f g : A × WRat → WRat)
+    (h : ∀ p ∈ es, WRat.le (f p) (g p)) :
+    WRat.le (es.foldr (fun p acc => f p + acc) WRat.zero)
+            (es.foldr (fun p acc => g p + acc) WRat.zero) := by
+  induction es with
+  | nil => exact WRat.le_refl WRat.zero
+  | cons p r ih =>
+    simp only [List.foldr_cons]
+    exact WRat.add_le_add (h p (List.Mem.head r)) (ih (fun q hq => h q (List.Mem.tail p hq)))
+
+private theorem foldr_wrat_append {A : Type} (xs ys : List (A × WRat)) (f : A × WRat → WRat) :
+    WRat.eqv
+      ((xs ++ ys).foldr (fun p acc => f p + acc) WRat.zero)
+      (xs.foldr (fun p acc => f p + acc) WRat.zero + ys.foldr (fun p acc => f p + acc) WRat.zero) := by
+  induction xs with
+  | nil => exact WRat.eqv_symm (WRat.zero_add _)
+  | cons p r ih =>
+    simp only [List.cons_append, List.foldr_cons]
+    exact WRat.eqv_trans (WRat.add_eqv_add (WRat.eqv_refl _) ih)
+      (WRat.eqv_symm (WRat.add_assoc (f p) _ _))
+
+theorem expectation_congr {A : Type} (d : TapeDist A) {X Y : A → WRat}
+    (h : ∀ p ∈ d.entries, WRat.eqv (X p.1) (Y p.1)) :
+    WRat.eqv (expectation d X) (expectation d Y) :=
+  foldr_wrat_congr d.entries _ _ (fun p hp => WRat.mul_eqv_mul (WRat.eqv_refl p.2) (h p hp))
+
+theorem expectation_const {A : Type} (d : TapeDist A) (c : WRat) :
+    WRat.eqv (expectation d (fun _ => c)) c := by
+  unfold expectation
+  have h1 := foldr_wrat_congr d.entries (fun p => p.2 * c) (fun p => c * p.2)
+    (fun p _ => WRat.mul_comm p.2 c)
+  have h2 := foldr_wrat_mul_left d.entries c Prod.snd
+  have h3 := WRat.mul_eqv_mul (WRat.eqv_refl c) d.sumOne
+  exact WRat.eqv_trans h1 (WRat.eqv_trans h2 (WRat.eqv_trans h3 (WRat.mul_one c)))
+
+theorem expectation_add {A : Type} (d : TapeDist A) (X Y : A → WRat) :
+    WRat.eqv (expectation d (fun a => X a + Y a)) (expectation d X + expectation d Y) := by
+  unfold expectation
+  have h1 := foldr_wrat_congr d.entries
+    (fun p => p.2 * (X p.1 + Y p.1)) (fun p => p.2 * X p.1 + p.2 * Y p.1)
+    (fun p _ => WRat.mul_add_distrib p.2 (X p.1) (Y p.1))
+  exact WRat.eqv_trans h1 (foldr_wrat_add d.entries (fun p => p.2 * X p.1) (fun p => p.2 * Y p.1))
+
+theorem expectation_sub {A : Type} (d : TapeDist A) (X Y : A → WRat) :
+    WRat.eqv (expectation d (fun a => X a - Y a)) (expectation d X - expectation d Y) := by
+  unfold expectation
+  have h1 := foldr_wrat_congr d.entries
+    (fun p => p.2 * (X p.1 - Y p.1)) (fun p => p.2 * X p.1 + -(p.2 * Y p.1))
+    (fun p _ => wrat_mul_sub p.2 (X p.1) (Y p.1))
+  have hneg : ∀ (es : List (A × WRat)) (f : A × WRat → WRat),
+      WRat.eqv (es.foldr (fun p acc => -f p + acc) WRat.zero)
+               (-(es.foldr (fun p acc => f p + acc) WRat.zero)) := by
+    intro es f
+    induction es with
+    | nil =>
+      simp only [List.foldr_nil]
+      show WRat.eqv WRat.zero (WRat.neg WRat.zero)
+      unfold WRat.eqv WRat.zero WRat.neg; rfl
+    | cons p r ih =>
+      simp only [List.foldr_cons]
+      exact WRat.eqv_trans (WRat.add_eqv_add (WRat.eqv_refl _) ih)
+        (WRat.eqv_symm (wrat_neg_add (f p) _))
+  exact WRat.eqv_trans h1
+    (WRat.eqv_trans (foldr_wrat_add d.entries (fun p => p.2 * X p.1) (fun p => -(p.2 * Y p.1)))
+      (WRat.add_eqv_add (WRat.eqv_refl _) (hneg d.entries (fun p => p.2 * Y p.1))))
+
+theorem expectation_scale {A : Type} (d : TapeDist A) (c : WRat) (X : A → WRat) :
+    WRat.eqv (expectation d (fun a => c * X a)) (c * expectation d X) := by
+  unfold expectation
+  have h1 := foldr_wrat_congr d.entries
+    (fun p => p.2 * (c * X p.1)) (fun p => c * (p.2 * X p.1))
+    (fun p _ => WRat.eqv_trans (WRat.eqv_symm (WRat.mul_assoc p.2 c (X p.1)))
+      (WRat.eqv_trans (WRat.mul_eqv_mul (WRat.mul_comm p.2 c) (WRat.eqv_refl _))
+        (WRat.mul_assoc c p.2 (X p.1))))
+  exact WRat.eqv_trans h1 (foldr_wrat_mul_left d.entries c (fun p => p.2 * X p.1))
+
+theorem expectation_centered_zero {A : Type} (d : TapeDist A) (X : A → WRat) :
+    WRat.eqv (expectation d (fun a => X a - expectation d X)) WRat.zero :=
+  WRat.eqv_trans (expectation_sub d X (fun _ => expectation d X))
+    (WRat.eqv_trans (WRat.sub_eqv_sub (WRat.eqv_refl _) (expectation_const d (expectation d X)))
+      (WRat.sub_self_eqv_zero _))
+
+theorem variance_scale {A : Type} (d : TapeDist A) (c : WRat) (X : A → WRat) :
+    WRat.eqv (variance d (fun a => c * X a)) ((c * c) * variance d X) := by
+  unfold variance
+  have hμ := expectation_scale d c X
+  have hpt : ∀ p ∈ d.entries,
+      WRat.eqv ((c * X p.1 - expectation d (fun a => c * X a)) *
+                (c * X p.1 - expectation d (fun a => c * X a)))
+               ((c * c) * ((X p.1 - expectation d X) * (X p.1 - expectation d X))) := by
+    intro p _
+    have hd : WRat.eqv (c * X p.1 - expectation d (fun a => c * X a)) (c * (X p.1 - expectation d X)) :=
+      WRat.eqv_trans (WRat.sub_eqv_sub (WRat.eqv_refl _) hμ)
+        (WRat.eqv_symm (wrat_mul_sub c (X p.1) (expectation d X)))
+    have hsq := WRat.mul_eqv_mul hd hd
+    have h4 : ∀ u v : WRat, WRat.eqv ((u * v) * (u * v)) ((u * u) * (v * v)) := fun u v =>
+      WRat.eqv_trans (WRat.mul_assoc u v (u * v))
+        (WRat.eqv_trans (WRat.mul_eqv_mul (WRat.eqv_refl u) (WRat.eqv_symm (WRat.mul_assoc v u v)))
+          (WRat.eqv_trans (WRat.mul_eqv_mul (WRat.eqv_refl u)
+                            (WRat.mul_eqv_mul (WRat.mul_comm v u) (WRat.eqv_refl v)))
+            (WRat.eqv_trans (WRat.mul_eqv_mul (WRat.eqv_refl u) (WRat.mul_assoc u v v))
+              (WRat.eqv_symm (WRat.mul_assoc u u (v * v))))))
+    exact WRat.eqv_trans hsq (h4 c (X p.1 - expectation d X))
+  exact WRat.eqv_trans (expectation_congr d hpt)
+    (expectation_scale d (c * c) (fun a => (X a - expectation d X) * (X a - expectation d X)))
+
+theorem variance_nonneg {A : Type} (d : TapeDist A) (X : A → WRat) :
+    WRat.le WRat.zero (variance d X) := by
+  unfold variance expectation
+  have hzero : WRat.eqv (d.entries.foldr (fun _ acc => WRat.zero + acc) WRat.zero) WRat.zero := by
+    induction d.entries with
+    | nil => exact WRat.eqv_refl WRat.zero
+    | cons _ r ih => simp only [List.foldr_cons]; exact WRat.eqv_trans (WRat.zero_add _) ih
+  exact WRat.le_of_eqv_left (WRat.eqv_symm hzero)
+    (foldr_wrat_le d.entries _ _ (fun p hp => WRat.mul_nonneg (d.weightsNonneg p hp) (WRat.sq_nonneg _)))
+
+/-- **Exact Finite-Support Markov's Inequality (`wrat_markov_inequality`):**
+    For any nonnegative random variable `Y ≥ 0` and strictly positive threshold `t > 0`,
+    `Pr[Y ≥ t] ≤ E[Y] / t` in exact float-free `WRat`! -/
+theorem wrat_markov_inequality {A : Type} (d : TapeDist A) (Y : A → WRat) (t : WRat)
+    (hY : ∀ a, WRat.le WRat.zero (Y a)) (ht : WRat.lt WRat.zero t) :
+    WRat.le (eventProb d (fun a => WRat.ble t (Y a))) (expectation d Y * wratInvPos t ht) := by
+  have hmul : WRat.le (t * eventProb d (fun a => WRat.ble t (Y a))) (expectation d Y) := by
+    unfold eventProb expectation
+    have hpull := WRat.eqv_symm (foldr_wrat_mul_left d.entries t
+      (fun p => if WRat.ble t (Y p.1) then p.2 else WRat.zero))
+    apply WRat.le_of_eqv_left hpull
+    apply foldr_wrat_le
+    intro p hp
+    have hw := d.weightsNonneg p hp
+    by_cases h : WRat.ble t (Y p.1) = true
+    · simp only [h, ↓reduceIte]
+      have htle : WRat.le t (Y p.1) := (WRat.ble_iff t (Y p.1)).mp h
+      exact WRat.le_of_eqv_left (WRat.mul_comm t p.2) (WRat.mul_le_mul_of_nonneg_left hw htle)
+    · simp only [h, Bool.false_eq_true, ↓reduceIte]
+      exact WRat.le_of_eqv_left (WRat.mul_zero t) (WRat.mul_nonneg hw (hY p.1))
+  have hinvPos := wratInvPos_pos t ht
+  have hs := WRat.mul_le_mul_of_nonneg_right (wrat_le_of_lt hinvPos) hmul
+  have hl : WRat.eqv ((t * eventProb d (fun a => WRat.ble t (Y a))) * wratInvPos t ht)
+                     (eventProb d (fun a => WRat.ble t (Y a))) :=
+    WRat.eqv_trans (WRat.mul_eqv_mul (WRat.mul_comm t _) (WRat.eqv_refl _))
+      (WRat.eqv_trans (WRat.mul_assoc _ t _)
+        (WRat.eqv_trans (WRat.mul_eqv_mul (WRat.eqv_refl _) (wrat_mul_invPos t ht)) (WRat.mul_one _)))
+  exact WRat.le_of_eqv_left (WRat.eqv_symm hl) hs
+
+private theorem wrat_sq_abs_eqv (x : WRat) : WRat.eqv (WRat.abs x * WRat.abs x) (x * x) := by
+  show WRat.eqv (WRat.mul (WRat.abs x) (WRat.abs x)) (WRat.mul x x)
+  unfold WRat.eqv WRat.mul WRat.abs
+  simp only [Int.ofNat_eq_natCast, Int.natCast_mul]
+  have hsq : (x.num.natAbs : Int) * (x.num.natAbs : Int) = x.num * x.num := by
+    by_cases h : 0 ≤ x.num
+    · have ha : (x.num.natAbs : Int) = x.num := by omega
+      rw [ha]
+    · have ha : (x.num.natAbs : Int) = -x.num := by omega
+      rw [ha, Int.neg_mul, Int.mul_neg]; simp
+  rw [hsq]
+
+private theorem eventProb_mono {A : Type} (d : TapeDist A) (e1 e2 : A → Bool)
+    (himp : ∀ a, e1 a = true → e2 a = true) :
+    WRat.le (eventProb d e1) (eventProb d e2) := by
+  unfold eventProb
+  apply foldr_wrat_le
+  intro p hp
+  cases h1 : e1 p.1 with
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases e2 p.1 with
+    | false => exact WRat.le_refl WRat.zero
+    | true  => exact d.weightsNonneg p hp
+  | true =>
+    have h2 := himp p.1 h1
+    simp only [h2, ↓reduceIte]
+    exact WRat.le_refl p.2
+
+/-- **Exact Finite-Support Chebyshev's Inequality (`wrat_chebyshev_inequality`):**
+    For ANY random variable `X : A → WRat` over `d : TapeDist A` and ANY `eps > 0`,
+    `Pr[|X - E[X]| ≥ eps] ≤ Var[X] / eps²` in exact float-free `WRat`! -/
+theorem wrat_chebyshev_inequality {A : Type} (d : TapeDist A) (X : A → WRat) (eps : WRat)
+    (heps : WRat.lt WRat.zero eps) :
+    WRat.le
+      (eventProb d (fun a => WRat.ble eps (WRat.abs (X a - expectation d X))))
+      (variance d X * wratInvPos (eps * eps) (wrat_mul_pos heps heps)) := by
+  let μ := expectation d X
+  have hepsNN := wrat_le_of_lt heps
+  have himp : ∀ a, WRat.ble eps (WRat.abs (X a - μ)) = true →
+      WRat.ble (eps * eps) ((X a - μ) * (X a - μ)) = true := by
+    intro a h
+    have hle : WRat.le eps (WRat.abs (X a - μ)) := (WRat.ble_iff _ _).mp h
+    have hsq1 := WRat.mul_le_mul_of_nonneg_left hepsNN hle
+    have hsq2 := WRat.mul_le_mul_of_nonneg_right (WRat.abs_nonneg (X a - μ)) hle
+    have hsq := WRat.le_of_eqv_right (WRat.le_trans hsq1 hsq2) (wrat_sq_abs_eqv (X a - μ))
+    exact (WRat.ble_iff _ _).mpr hsq
+  exact WRat.le_trans (eventProb_mono d _ _ himp)
+    (wrat_markov_inequality d (fun a => (X a - μ) * (X a - μ)) (eps * eps)
+      (fun a => WRat.sq_nonneg _) (wrat_mul_pos heps heps))
+
+/-- Exact independent product distribution `d1 ⊗ d2` over `A × B`. -/
+def prodDist {A B : Type} (d1 : TapeDist A) (d2 : TapeDist B) : TapeDist (A × B) where
+  entries := d1.entries.flatMap (fun p1 => d2.entries.map (fun p2 => ((p1.1, p2.1), p1.2 * p2.2)))
+  weightsNonneg := by
+    intro p hp
+    obtain ⟨p1, hp1, hp2⟩ := List.mem_flatMap.mp hp
+    obtain ⟨q2, hq2, rfl⟩ := List.mem_map.mp hp2
+    exact WRat.mul_nonneg (d1.weightsNonneg p1 hp1) (d2.weightsNonneg q2 hq2)
+  sumOne := by
+    have hinner : ∀ (es1 : List (A × WRat)),
+        WRat.eqv
+          ((es1.flatMap (fun p1 => d2.entries.map (fun p2 => ((p1.1, p2.1), p1.2 * p2.2)))).foldr
+            (fun p acc => p.2 + acc) WRat.zero)
+          ((es1.foldr (fun p acc => p.2 + acc) WRat.zero) *
+           (d2.entries.foldr (fun p acc => p.2 + acc) WRat.zero)) := by
+      intro es1
+      induction es1 with
+      | nil => exact WRat.eqv_symm (WRat.zero_mul _)
+      | cons p1 r1 ih =>
+        simp only [List.flatMap_cons, List.foldr_cons]
+        have happ := foldr_wrat_append
+          (d2.entries.map (fun p2 => ((p1.1, p2.1), p1.2 * p2.2)))
+          (r1.flatMap (fun p1 => d2.entries.map (fun p2 => ((p1.1, p2.1), p1.2 * p2.2))))
+          Prod.snd
+        have hmap : ∀ (es2 : List (B × WRat)),
+            (es2.map (fun p2 => ((p1.1, p2.1), p1.2 * p2.2))).foldr (fun p acc => p.2 + acc) WRat.zero =
+            es2.foldr (fun p2 acc => p1.2 * p2.2 + acc) WRat.zero := by
+          intro es2; induction es2 with | nil => rfl | cons q r ih2 => simp [ih2]
+        rw [hmap] at happ
+        have hmul := foldr_wrat_mul_left d2.entries p1.2 Prod.snd
+        exact WRat.eqv_trans happ
+          (WRat.eqv_trans (WRat.add_eqv_add hmul ih)
+            (WRat.eqv_symm (WRat.add_mul_distrib p1.2 _ _)))
+    exact WRat.eqv_trans (hinner d1.entries)
+      (WRat.eqv_trans (WRat.mul_eqv_mul d1.sumOne d2.sumOne) (WRat.mul_one WRat.one))
+
+/-- Exact Fubini factorization theorem for independent product expectations:
+    `E_{(a,b) ~ d1 ⊗ d2}[f a * g b] ≈ E_{a ~ d1}[f a] * E_{b ~ d2}[g b]`! -/
+theorem expectation_prod_mul {A B : Type} (d1 : TapeDist A) (d2 : TapeDist B)
+    (f : A → WRat) (g : B → WRat) :
+    WRat.eqv (expectation (prodDist d1 d2) (fun p => f p.1 * g p.2))
+             (expectation d1 f * expectation d2 g) := by
+  unfold expectation prodDist
+  dsimp only
+  have haux : ∀ (es1 : List (A × WRat)),
+      WRat.eqv
+        ((es1.flatMap (fun p1 => d2.entries.map (fun p2 => ((p1.1, p2.1), p1.2 * p2.2)))).foldr
+          (fun p acc => p.2 * (f p.1.1 * g p.1.2) + acc) WRat.zero)
+        ((es1.foldr (fun p1 acc => p1.2 * f p1.1 + acc) WRat.zero) *
+         (d2.entries.foldr (fun p2 acc => p2.2 * g p2.1 + acc) WRat.zero)) := by
+    intro es1
+    induction es1 with
+    | nil => exact WRat.eqv_symm (WRat.zero_mul _)
+    | cons p1 r1 ih =>
+      simp only [List.flatMap_cons, List.foldr_cons]
+      have happ := foldr_wrat_append
+        (d2.entries.map (fun p2 => ((p1.1, p2.1), p1.2 * p2.2)))
+        (r1.flatMap (fun p1 => d2.entries.map (fun p2 => ((p1.1, p2.1), p1.2 * p2.2))))
+        (fun p => p.2 * (f p.1.1 * g p.1.2))
+      have hmap : ∀ (es2 : List (B × WRat)),
+          (es2.map (fun p2 => ((p1.1, p2.1), p1.2 * p2.2))).foldr
+            (fun p acc => p.2 * (f p.1.1 * g p.1.2) + acc) WRat.zero =
+          es2.foldr (fun p2 acc => (p1.2 * p2.2) * (f p1.1 * g p2.1) + acc) WRat.zero := by
+        intro es2; induction es2 with | nil => rfl | cons q r ih2 => simp [ih2]
+      rw [hmap] at happ
+      have hswap : ∀ a b c e : WRat, WRat.eqv ((a * b) * (c * e)) ((a * c) * (b * e)) := fun a b c e =>
+        WRat.eqv_trans (WRat.mul_assoc a b (c * e))
+          (WRat.eqv_trans (WRat.mul_eqv_mul (WRat.eqv_refl a) (WRat.eqv_symm (WRat.mul_assoc b c e)))
+            (WRat.eqv_trans (WRat.mul_eqv_mul (WRat.eqv_refl a)
+                              (WRat.mul_eqv_mul (WRat.mul_comm b c) (WRat.eqv_refl e)))
+              (WRat.eqv_trans (WRat.mul_eqv_mul (WRat.eqv_refl a) (WRat.mul_assoc c b e))
+                (WRat.eqv_symm (WRat.mul_assoc a c (b * e))))))
+      have hcongr := foldr_wrat_congr d2.entries
+        (fun p2 => (p1.2 * p2.2) * (f p1.1 * g p2.1))
+        (fun p2 => (p1.2 * f p1.1) * (p2.2 * g p2.1))
+        (fun p2 _ => hswap p1.2 p2.2 (f p1.1) (g p2.1))
+      have hpull := foldr_wrat_mul_left d2.entries (p1.2 * f p1.1) (fun p2 => p2.2 * g p2.1)
+      exact WRat.eqv_trans happ
+        (WRat.eqv_trans (WRat.add_eqv_add (WRat.eqv_trans hcongr hpull) ih)
+          (WRat.eqv_symm (WRat.add_mul_distrib (p1.2 * f p1.1) _ _)))
+  exact haux d1.entries
+
+theorem expectation_prod_fst {A B : Type} (d1 : TapeDist A) (d2 : TapeDist B) (f : A → WRat) :
+    WRat.eqv (expectation (prodDist d1 d2) (fun p => f p.1)) (expectation d1 f) := by
+  have h1 := expectation_congr (prodDist d1 d2) (X := fun p => f p.1) (Y := fun p => f p.1 * WRat.one)
+    (fun p _ => WRat.eqv_symm (WRat.mul_one (f p.1.1)))
+  have h2 := expectation_prod_mul d1 d2 f (fun _ => WRat.one)
+  have h3 : WRat.eqv (expectation d1 f * expectation d2 (fun _ => WRat.one)) (expectation d1 f) :=
+    WRat.eqv_trans (WRat.mul_eqv_mul (WRat.eqv_refl (expectation d1 f)) (expectation_const d2 WRat.one))
+      (WRat.mul_one (expectation d1 f))
+  exact WRat.eqv_trans h1 (WRat.eqv_trans h2 h3)
+
+theorem expectation_prod_snd {A B : Type} (d1 : TapeDist A) (d2 : TapeDist B) (g : B → WRat) :
+    WRat.eqv (expectation (prodDist d1 d2) (fun p => g p.2)) (expectation d2 g) := by
+  have h1 := expectation_congr (prodDist d1 d2) (X := fun p => g p.2) (Y := fun p => WRat.one * g p.2)
+    (fun p _ => WRat.eqv_symm (WRat.one_mul (g p.1.2)))
+  have h2 := expectation_prod_mul d1 d2 (fun _ => WRat.one) g
+  have h3 : WRat.eqv (expectation d1 (fun _ => WRat.one) * expectation d2 g) (expectation d2 g) :=
+    WRat.eqv_trans (WRat.mul_eqv_mul (expectation_const d1 WRat.one) (WRat.eqv_refl (expectation d2 g)))
+      (WRat.one_mul (expectation d2 g))
+  exact WRat.eqv_trans h1 (WRat.eqv_trans h2 h3)
+
+/-- **Exact Variance Additivity for Independent Draws (`variance_prod_add`):**
+    Under `d1 ⊗ d2`, the covariance cross-term vanishes identically, so
+    `Var[f(A) + g(B)] ≈ Var[f(A)] + Var[g(B)]`! -/
+theorem variance_prod_add {A B : Type} (d1 : TapeDist A) (d2 : TapeDist B)
+    (f : A → WRat) (g : B → WRat) :
+    WRat.eqv (variance (prodDist d1 d2) (fun p => f p.1 + g p.2))
+             (variance d1 f + variance d2 g) := by
+  unfold variance
+  let μ1 := expectation d1 f
+  let μ2 := expectation d2 g
+  have hμ : WRat.eqv (expectation (prodDist d1 d2) (fun p => f p.1 + g p.2)) (μ1 + μ2) :=
+    WRat.eqv_trans (expectation_add (prodDist d1 d2) (fun p => f p.1) (fun p => g p.2))
+      (WRat.add_eqv_add (expectation_prod_fst d1 d2 f) (expectation_prod_snd d1 d2 g))
+  have hpt : ∀ p ∈ (prodDist d1 d2).entries,
+      WRat.eqv
+        (((f p.1.1 + g p.1.2) - expectation (prodDist d1 d2) (fun q => f q.1 + g q.2)) *
+         ((f p.1.1 + g p.1.2) - expectation (prodDist d1 d2) (fun q => f q.1 + g q.2)))
+        (((f p.1.1 - μ1) * (f p.1.1 - μ1)) +
+         (WRat.ofInt 2 * ((f p.1.1 - μ1) * (g p.1.2 - μ2)) + (g p.1.2 - μ2) * (g p.1.2 - μ2))) := by
+    intro p _
+    have hsplit : WRat.eqv
+        ((f p.1.1 + g p.1.2) - expectation (prodDist d1 d2) (fun q => f q.1 + g q.2))
+        ((f p.1.1 - μ1) + (g p.1.2 - μ2)) := by
+      have s1 := WRat.sub_eqv_sub (WRat.eqv_refl (f p.1.1 + g p.1.2)) hμ
+      have s2 := WRat.add_eqv_add (WRat.eqv_refl (f p.1.1 + g p.1.2)) (wrat_neg_add μ1 μ2)
+      have s3 := wrat_add_four_swap (f p.1.1) (g p.1.2) (-μ1) (-μ2)
+      exact WRat.eqv_trans s1 (WRat.eqv_trans s2 s3)
+    exact WRat.eqv_trans (WRat.mul_eqv_mul hsplit hsplit) (wrat_sq_add (f p.1.1 - μ1) (g p.1.2 - μ2))
+  have h1 : WRat.eqv
+      (expectation (prodDist d1 d2) (fun p =>
+        ((f p.1 + g p.2) - expectation (prodDist d1 d2) (fun q => f q.1 + g q.2)) *
+        ((f p.1 + g p.2) - expectation (prodDist d1 d2) (fun q => f q.1 + g q.2))))
+      (expectation (prodDist d1 d2) (fun p =>
+        ((f p.1 - μ1) * (f p.1 - μ1)) +
+        (WRat.ofInt 2 * ((f p.1 - μ1) * (g p.2 - μ2)) + (g p.2 - μ2) * (g p.2 - μ2)))) :=
+    expectation_congr (prodDist d1 d2) hpt
+  have h2 := expectation_add (prodDist d1 d2)
+    (fun p => (f p.1 - μ1) * (f p.1 - μ1))
+    (fun p => WRat.ofInt 2 * ((f p.1 - μ1) * (g p.2 - μ2)) + (g p.2 - μ2) * (g p.2 - μ2))
+  have h3 := expectation_add (prodDist d1 d2)
+    (fun p => WRat.ofInt 2 * ((f p.1 - μ1) * (g p.2 - μ2)))
+    (fun p => (g p.2 - μ2) * (g p.2 - μ2))
+  have hcov : WRat.eqv (expectation (prodDist d1 d2) (fun p => WRat.ofInt 2 * ((f p.1 - μ1) * (g p.2 - μ2))))
+      WRat.zero := by
+    have s1 := expectation_scale (prodDist d1 d2) (WRat.ofInt 2) (fun p => (f p.1 - μ1) * (g p.2 - μ2))
+    have s2 := expectation_prod_mul d1 d2 (fun a => f a - μ1) (fun b => g b - μ2)
+    have s3 : WRat.eqv ((expectation d1 (fun a => f a - μ1)) * (expectation d2 (fun b => g b - μ2))) WRat.zero :=
+      WRat.eqv_trans
+        (WRat.mul_eqv_mul (expectation_centered_zero d1 f) (WRat.eqv_refl (expectation d2 (fun b => g b - μ2))))
+        (WRat.zero_mul (expectation d2 (fun b => g b - μ2)))
+    exact WRat.eqv_trans s1
+      (WRat.eqv_trans (WRat.mul_eqv_mul (WRat.eqv_refl _) (WRat.eqv_trans s2 s3)) (WRat.mul_zero _))
+  have hfst := expectation_prod_fst d1 d2 (fun a => (f a - μ1) * (f a - μ1))
+  have hsnd := expectation_prod_snd d1 d2 (fun b => (g b - μ2) * (g b - μ2))
+  exact WRat.eqv_trans h1
+    (WRat.eqv_trans h2
+      (WRat.add_eqv_add hfst
+        (WRat.eqv_trans h3
+          (WRat.eqv_trans (WRat.add_eqv_add hcov hsnd) (WRat.zero_add _)))))
+
+/-- Exact `N`-fold i.i.d. product distribution over lists of `N` independent `U64` draws. -/
+def iidListDist (base : TapeDist U64) : Nat → TapeDist (List U64)
+  | 0     => TapeDist.pure []
+  | k + 1 => TapeDist.map (fun p => p.1 :: p.2) (prodDist base (iidListDist base k))
+
+/-- Embed a finite list of `N` independent draws into an `EntropyTape`. -/
+def drawsToTape (draws : List U64) : EntropyTape :=
+  fun i => draws.getD i 0#64
+
+/-- Exact `N`-sample i.i.d. distribution over `EntropyTape` generated by `base`. -/
+def iidTapeDist (base : TapeDist U64) (N : Nat) : TapeDist EntropyTape :=
+  TapeDist.map drawsToTape (iidListDist base N)
+
+/-- `N`-sample Monte Carlo empirical sum `∑_{i=0}^{N-1} est(tape i)`. -/
+def mcSampleSum (est : U64 → WRat) (N : Nat) (tape : EntropyTape) : WRat :=
+  wratSum 0 N (fun i => est (tape i))
+
+/-- `N`-sample Monte Carlo empirical mean `(1 / N) * ∑_{i=0}^{N-1} est(tape i)`. -/
+def mcSampleMean (est : U64 → WRat) (N : Nat) (hN : 0 < N) (tape : EntropyTape) : WRat :=
+  (⟨1, N, hN⟩ : WRat) * mcSampleSum est N tape
+
+private theorem wratSum_drawsToTape_cons (est : U64 → WRat) (k : Nat) (x : U64) (xs : List U64) :
+    wratSum 0 (k + 1) (fun i => est (drawsToTape (x :: xs) i)) =
+      est x + wratSum 0 k (fun i => est (drawsToTape xs i)) := by
+  have hshift : ∀ s m (f : Nat → WRat), wratSum (s + 1) m f = wratSum s m (fun i => f (i + 1)) := by
+    intro s m f
+    induction m generalizing s with
+    | zero => rfl
+    | succ j ih => unfold wratSum; rw [ih (s + 1)]
+  conv => lhs; unfold wratSum
+  rw [hshift 0 k]
+  simp [drawsToTape]
+
+private theorem iidSum_expectation_and_variance (base : TapeDist U64) (est : U64 → WRat) (N : Nat) :
+    WRat.eqv (expectation (iidTapeDist base N) (mcSampleSum est N))
+             (WRat.ofNat N * expectation base est) ∧
+    WRat.eqv (variance (iidTapeDist base N) (mcSampleSum est N))
+             (WRat.ofNat N * variance base est) := by
+  induction N with
+  | zero =>
+    unfold iidTapeDist iidListDist mcSampleSum wratSum
+    rw [expectation_map]
+    let d0 : TapeDist (List U64) := TapeDist.pure []
+    have hE0 : WRat.eqv (expectation d0 (fun _ => WRat.zero)) WRat.zero :=
+      expectation_const d0 WRat.zero
+    have hV0 : WRat.eqv (variance (TapeDist.map drawsToTape d0) (fun _ => WRat.zero))
+        WRat.zero := by
+      unfold variance
+      have hμ := expectation_const (TapeDist.map drawsToTape d0) WRat.zero
+      have hpt : ∀ p ∈ (TapeDist.map drawsToTape d0).entries,
+          WRat.eqv ((WRat.zero - expectation (TapeDist.map drawsToTape d0) (fun _ => WRat.zero)) *
+                    (WRat.zero - expectation (TapeDist.map drawsToTape d0) (fun _ => WRat.zero)))
+                   WRat.zero := by
+        intro p _
+        have hz : WRat.eqv (WRat.zero - expectation (TapeDist.map drawsToTape d0) (fun _ => WRat.zero))
+            WRat.zero :=
+          WRat.eqv_trans (WRat.sub_eqv_sub (WRat.eqv_refl WRat.zero) hμ) (WRat.sub_self_eqv_zero WRat.zero)
+        exact WRat.eqv_trans (WRat.mul_eqv_mul hz hz) (WRat.zero_mul WRat.zero)
+      exact WRat.eqv_trans (expectation_congr (TapeDist.map drawsToTape d0) hpt)
+        (expectation_const (TapeDist.map drawsToTape d0) WRat.zero)
+    exact ⟨WRat.eqv_trans hE0 (WRat.eqv_symm (WRat.zero_mul _)),
+           WRat.eqv_trans hV0 (WRat.eqv_symm (WRat.zero_mul _))⟩
+  | succ k ih =>
+    have hE_eq : expectation (iidTapeDist base (k + 1)) (mcSampleSum est (k + 1)) =
+        expectation (prodDist base (iidListDist base k))
+          (fun p => est p.1 + mcSampleSum est k (drawsToTape p.2)) := by
+      change expectation (TapeDist.map drawsToTape (TapeDist.map (fun p => p.1 :: p.2)
+          (prodDist base (iidListDist base k)))) (mcSampleSum est (k + 1)) = _
+      rw [expectation_map, expectation_map]
+      have hfn : (fun p : U64 × List U64 => mcSampleSum est (k + 1) (drawsToTape (p.1 :: p.2))) =
+          (fun p : U64 × List U64 => est p.1 + mcSampleSum est k (drawsToTape p.2)) := by
+        funext p; unfold mcSampleSum; exact wratSum_drawsToTape_cons est k p.1 p.2
+      rw [hfn]
+    have hV_eq : variance (iidTapeDist base (k + 1)) (mcSampleSum est (k + 1)) =
+        variance (prodDist base (iidListDist base k))
+          (fun p => est p.1 + mcSampleSum est k (drawsToTape p.2)) := by
+      unfold variance
+      rw [hE_eq]
+      change expectation (TapeDist.map drawsToTape (TapeDist.map (fun p => p.1 :: p.2)
+          (prodDist base (iidListDist base k)))) _ = _
+      rw [expectation_map, expectation_map]
+      have hfn : (fun p : U64 × List U64 =>
+          (mcSampleSum est (k + 1) (drawsToTape (p.1 :: p.2)) -
+            expectation (prodDist base (iidListDist base k)) (fun q => est q.1 + mcSampleSum est k (drawsToTape q.2))) *
+          (mcSampleSum est (k + 1) (drawsToTape (p.1 :: p.2)) -
+            expectation (prodDist base (iidListDist base k)) (fun q => est q.1 + mcSampleSum est k (drawsToTape q.2)))) =
+          (fun p : U64 × List U64 =>
+          ((est p.1 + mcSampleSum est k (drawsToTape p.2)) -
+            expectation (prodDist base (iidListDist base k)) (fun q => est q.1 + mcSampleSum est k (drawsToTape q.2))) *
+          ((est p.1 + mcSampleSum est k (drawsToTape p.2)) -
+            expectation (prodDist base (iidListDist base k)) (fun q => est q.1 + mcSampleSum est k (drawsToTape q.2)))) := by
+        funext p; unfold mcSampleSum; rw [wratSum_drawsToTape_cons est k p.1 p.2]
+      rw [hfn]
+    have hsucc : ∀ v : WRat, WRat.eqv (v + WRat.ofNat k * v) (WRat.ofNat (k + 1) * v) := fun v => by
+      have p1 := WRat.add_eqv_add (WRat.eqv_symm (WRat.one_mul v)) (WRat.eqv_refl (WRat.ofNat k * v))
+      have p2 := WRat.eqv_symm (WRat.add_mul_distrib WRat.one (WRat.ofNat k) v)
+      have p1k : WRat.eqv (WRat.one + WRat.ofNat k) (WRat.ofNat (k + 1)) := by
+        show WRat.eqv (WRat.add WRat.one (WRat.ofNat k)) (WRat.ofNat (k + 1))
+        unfold WRat.eqv WRat.add WRat.one WRat.ofNat; simp; omega
+      exact WRat.eqv_trans p1 (WRat.eqv_trans p2 (WRat.mul_eqv_mul p1k (WRat.eqv_refl v)))
+    constructor
+    · rw [hE_eq]
+      have h1 := expectation_add (prodDist base (iidListDist base k))
+        (fun p => est p.1) (fun p => mcSampleSum est k (drawsToTape p.2))
+      have h2 := expectation_prod_fst base (iidListDist base k) est
+      have h3 : WRat.eqv (expectation (prodDist base (iidListDist base k))
+          (fun p => mcSampleSum est k (drawsToTape p.2)))
+          (expectation (iidTapeDist base k) (mcSampleSum est k)) := by
+        unfold iidTapeDist
+        rw [expectation_map]
+        exact expectation_prod_snd base (iidListDist base k) (fun xs => mcSampleSum est k (drawsToTape xs))
+      exact WRat.eqv_trans h1
+        (WRat.eqv_trans (WRat.add_eqv_add h2 (WRat.eqv_trans h3 ih.1)) (hsucc _))
+    · rw [hV_eq]
+      have h1 := variance_prod_add base (iidListDist base k) est (fun xs => mcSampleSum est k (drawsToTape xs))
+      have h2 : variance (iidListDist base k) (fun xs => mcSampleSum est k (drawsToTape xs)) =
+          variance (iidTapeDist base k) (mcSampleSum est k) := by
+        unfold variance iidTapeDist
+        simp only [expectation_map]
+      rw [h2] at h1
+      exact WRat.eqv_trans h1 (WRat.eqv_trans (WRat.add_eqv_add (WRat.eqv_refl _) ih.2) (hsucc _))
+
+/-- **Exact Unbiasedness & `1/N` Variance Reduction of `N`-Sample i.i.d. Monte Carlo Mean:**
+    For ANY finite single-sample distribution `base`, ANY estimator `est : U64 → WRat`, and ANY
+    sample count `N > 0`:
+    1. `E[mcSampleMean est N] ≈ E[est]` (unbiased),
+    2. `Var[mcSampleMean est N] ≈ (1 / N) * Var[est]` (exact `O(1/N)` variance reduction)! -/
+theorem mcSampleMean_unbiased_and_variance (base : TapeDist U64) (est : U64 → WRat)
+    (N : Nat) (hN : 0 < N) :
+    WRat.eqv (expectation (iidTapeDist base N) (mcSampleMean est N hN)) (expectation base est) ∧
+    WRat.eqv (variance (iidTapeDist base N) (mcSampleMean est N hN))
+             ((⟨1, N, hN⟩ : WRat) * variance base est) := by
+  let invN : WRat := ⟨1, N, hN⟩
+  have hinvN : WRat.eqv (invN * WRat.ofNat N) WRat.one := by
+    show WRat.eqv (WRat.mul ⟨1, N, hN⟩ (WRat.ofNat N)) WRat.one
+    unfold WRat.eqv WRat.mul WRat.ofNat WRat.one; simp
+  have ⟨hEsum, hVsum⟩ := iidSum_expectation_and_variance base est N
+  constructor
+  · have h1 := expectation_scale (iidTapeDist base N) invN (mcSampleSum est N)
+    have h2 := WRat.mul_eqv_mul (WRat.eqv_refl invN) hEsum
+    have h3 := WRat.eqv_symm (WRat.mul_assoc invN (WRat.ofNat N) (expectation base est))
+    have h4 : WRat.eqv ((invN * WRat.ofNat N) * expectation base est) (expectation base est) :=
+      WRat.eqv_trans (WRat.mul_eqv_mul hinvN (WRat.eqv_refl (expectation base est)))
+        (WRat.one_mul (expectation base est))
+    exact WRat.eqv_trans h1 (WRat.eqv_trans h2 (WRat.eqv_trans h3 h4))
+  · have h1 := variance_scale (iidTapeDist base N) invN (mcSampleSum est N)
+    have h2 := WRat.mul_eqv_mul (WRat.eqv_refl (invN * invN)) hVsum
+    have h3 := WRat.eqv_symm (WRat.mul_assoc (invN * invN) (WRat.ofNat N) (variance base est))
+    have hinvSqN : WRat.eqv ((invN * invN) * WRat.ofNat N) invN :=
+      WRat.eqv_trans (WRat.mul_assoc invN invN (WRat.ofNat N))
+        (WRat.eqv_trans (WRat.mul_eqv_mul (WRat.eqv_refl invN) hinvN) (WRat.mul_one invN))
+    exact WRat.eqv_trans h1 (WRat.eqv_trans h2 (WRat.eqv_trans h3 (WRat.mul_eqv_mul hinvSqN (WRat.eqv_refl _))))
+
+/-- **Genuine Chebyshev Finite-Sample Monte Carlo Concentration (`mc_chebyshev_concentration`):**
+    For ANY finite single-sample distribution `base`, ANY estimator `est : U64 → WRat`, ANY
+    sample count `N > 0`, and ANY error tolerance `eps > 0`, the probability that the `N`-sample
+    i.i.d. empirical average deviates from the true mean `μ = E[est]` by at least `eps` decays
+    strictly as `O(1 / (N * eps²))`:
+    `Pr_{tape ~ base^{⊗N}}[ |mcSampleMean est N tape - μ| ≥ eps ] ≤ Var[est] / (N * eps²)`! -/
+theorem mc_chebyshev_concentration (base : TapeDist U64) (est : U64 → WRat)
+    (N : Nat) (hN : 0 < N) (eps : WRat) (heps : WRat.lt WRat.zero eps) :
+    have hNPos : WRat.lt WRat.zero (WRat.ofNat N) := by
+      rw [WRat.zero_lt_iff]; exact Int.natCast_pos.mpr hN
+    WRat.le
+      (eventProb (iidTapeDist base N)
+        (fun tape => WRat.ble eps (WRat.abs (mcSampleMean est N hN tape - expectation base est))))
+      (variance base est *
+        wratInvPos (WRat.ofNat N * (eps * eps)) (wrat_mul_pos hNPos (wrat_mul_pos heps heps))) := by
+  intro hNPos
+  have ⟨hUnb, hVar⟩ := mcSampleMean_unbiased_and_variance base est N hN
+  have hcheb := wrat_chebyshev_inequality (iidTapeDist base N) (mcSampleMean est N hN) eps heps
+  -- Replace `expectation (iidTapeDist base N) (mcSampleMean est N hN)` with `expectation base est` via `hUnb`!
+  have hEvEq : ∀ tape,
+      WRat.ble eps (WRat.abs (mcSampleMean est N hN tape - expectation base est)) =
+      WRat.ble eps (WRat.abs (mcSampleMean est N hN tape - expectation (iidTapeDist base N) (mcSampleMean est N hN))) := by
+    intro tape
+    have hdiff := WRat.abs_eqv_of_eqv (WRat.sub_eqv_sub (WRat.eqv_refl (mcSampleMean est N hN tape)) hUnb)
+    apply Bool.eq_iff_iff.mpr
+    rw [WRat.ble_iff, WRat.ble_iff]
+    exact ⟨fun h => WRat.le_of_eqv_right h (WRat.eqv_symm hdiff),
+           fun h => WRat.le_of_eqv_right h hdiff⟩
+  have hEvEqProb :
+      eventProb (iidTapeDist base N) (fun tape => WRat.ble eps (WRat.abs (mcSampleMean est N hN tape - expectation base est))) =
+      eventProb (iidTapeDist base N) (fun tape => WRat.ble eps (WRat.abs (mcSampleMean est N hN tape - expectation (iidTapeDist base N) (mcSampleMean est N hN)))) := by
+    unfold eventProb; simp only [hEvEq]
+  rw [hEvEqProb]
+  -- Simplify RHS: `((1/N) * Var[est]) * (1 / eps²) ≈ Var[est] * (1 / (N * eps²))`
+  let invN : WRat := ⟨1, N, hN⟩
+  let invEps2 := wratInvPos (eps * eps) (wrat_mul_pos heps heps)
+  let invNEps2 := wratInvPos (WRat.ofNat N * (eps * eps)) (wrat_mul_pos hNPos (wrat_mul_pos heps heps))
+  have hInvEq : WRat.eqv (invN * invEps2) invNEps2 := by
+    have hprod1 : WRat.eqv ((WRat.ofNat N * (eps * eps)) * (invN * invEps2)) WRat.one := by
+      have hswap4 : ∀ a b c e : WRat, WRat.eqv ((a * b) * (c * e)) ((a * c) * (b * e)) := fun a b c e =>
+        WRat.eqv_trans (WRat.mul_assoc a b (c * e))
+          (WRat.eqv_trans (WRat.mul_eqv_mul (WRat.eqv_refl a) (WRat.eqv_symm (WRat.mul_assoc b c e)))
+            (WRat.eqv_trans (WRat.mul_eqv_mul (WRat.eqv_refl a)
+                              (WRat.mul_eqv_mul (WRat.mul_comm b c) (WRat.eqv_refl e)))
+              (WRat.eqv_trans (WRat.mul_eqv_mul (WRat.eqv_refl a) (WRat.mul_assoc c b e))
+                (WRat.eqv_symm (WRat.mul_assoc a c (b * e))))))
+      have hNinv : WRat.eqv (WRat.ofNat N * invN) WRat.one := by
+        show WRat.eqv (WRat.mul (WRat.ofNat N) ⟨1, N, hN⟩) WRat.one
+        unfold WRat.eqv WRat.mul WRat.ofNat WRat.one; simp
+      exact WRat.eqv_trans (hswap4 _ _ _ _)
+        (WRat.eqv_trans (WRat.mul_eqv_mul hNinv (wrat_mul_invPos (eps * eps) (wrat_mul_pos heps heps)))
+          (WRat.mul_one WRat.one))
+    have h1 := WRat.mul_eqv_mul (WRat.eqv_refl invNEps2) hprod1
+    have hL : WRat.eqv (invNEps2 * ((WRat.ofNat N * (eps * eps)) * (invN * invEps2))) (invN * invEps2) :=
+      WRat.eqv_trans (WRat.eqv_symm (WRat.mul_assoc invNEps2 (WRat.ofNat N * (eps * eps)) (invN * invEps2)))
+        (WRat.eqv_trans (WRat.mul_eqv_mul (wrat_invPos_mul (WRat.ofNat N * (eps * eps))
+          (wrat_mul_pos hNPos (wrat_mul_pos heps heps))) (WRat.eqv_refl (invN * invEps2)))
+          (WRat.one_mul (invN * invEps2)))
+    exact WRat.eqv_trans (WRat.eqv_symm hL) (WRat.eqv_trans h1 (WRat.mul_one invNEps2))
+  have hrhsEq : WRat.eqv
+      (variance (iidTapeDist base N) (mcSampleMean est N hN) * invEps2)
+      (variance base est * invNEps2) := by
+    have s1 := WRat.mul_eqv_mul hVar (WRat.eqv_refl invEps2)
+    have s2 := WRat.mul_eqv_mul (WRat.mul_comm invN (variance base est)) (WRat.eqv_refl invEps2)
+    have s3 := WRat.mul_assoc (variance base est) invN invEps2
+    exact WRat.eqv_trans s1 (WRat.eqv_trans s2 (WRat.eqv_trans s3 (WRat.mul_eqv_mul (WRat.eqv_refl _) hInvEq)))
+  exact WRat.le_of_eqv_right hcheb hrhsEq
+
+/-! ### RGB Multi-Channel Spectral Transport (`SpectrumRGB`, `MaterialRGB`, `kajiyaRadianceRGB`) -/
+
+/-- Exact float-free linear-light RGB spectral triple matching `specs/v4/vocab_physics.wrela`. -/
+structure SpectrumRGB where
+  r : WRat
+  g : WRat
+  b : WRat
+  deriving Repr
+
+namespace SpectrumRGB
+
+def zero : SpectrumRGB := ⟨WRat.zero, WRat.zero, WRat.zero⟩
+def one  : SpectrumRGB := ⟨WRat.one, WRat.one, WRat.one⟩
+
+def add (a b : SpectrumRGB) : SpectrumRGB := ⟨a.r + b.r, a.g + b.g, a.b + b.b⟩
+def scale (k : WRat) (a : SpectrumRGB) : SpectrumRGB := ⟨k * a.r, k * a.g, k * a.b⟩
+def hadamard (a b : SpectrumRGB) : SpectrumRGB := ⟨a.r * b.r, a.g * b.g, a.b * b.b⟩
+
+def le (a b : SpectrumRGB) : Prop := WRat.le a.r b.r ∧ WRat.le a.g b.g ∧ WRat.le a.b b.b
+def eqv (a b : SpectrumRGB) : Prop := WRat.eqv a.r b.r ∧ WRat.eqv a.g b.g ∧ WRat.eqv a.b b.b
+
+/-- Exact Rec.709 / sRGB linear luminance (`0.2126 R + 0.7152 G + 0.0722 B`). -/
+def luminance (s : SpectrumRGB) : WRat :=
+  (⟨2126, 10000, by decide⟩ : WRat) * s.r +
+  ((⟨7152, 10000, by decide⟩ : WRat) * s.g +
+   (⟨722, 10000, by decide⟩ : WRat) * s.b)
+
+/-- Rec.709 luminance of unit white `SpectrumRGB.one` equals `1` exactly. -/
+theorem luminance_one : WRat.eqv (luminance one) WRat.one := by
+  decide
+
+/-- Per-channel ordering preserves Rec.709 luminance (`a ≤ b → lum(a) ≤ lum(b)`). -/
+theorem luminance_mono {a b : SpectrumRGB} (h : le a b) :
+    WRat.le (luminance a) (luminance b) := by
+  unfold luminance
+  have hr : WRat.le WRat.zero ⟨2126, 10000, by decide⟩ := by unfold WRat.le WRat.zero; decide
+  have hg : WRat.le WRat.zero ⟨7152, 10000, by decide⟩ := by unfold WRat.le WRat.zero; decide
+  have hb : WRat.le WRat.zero ⟨722, 10000, by decide⟩ := by unfold WRat.le WRat.zero; decide
+  exact WRat.add_le_add (WRat.mul_le_mul_of_nonneg_left hr h.1)
+    (WRat.add_le_add (WRat.mul_le_mul_of_nonneg_left hg h.2.1)
+                     (WRat.mul_le_mul_of_nonneg_left hb h.2.2))
+
+end SpectrumRGB
+
+/-- Physically admissible RGB multi-channel Lambertian + Blinn-Phong PBR material:
+    every channel independently satisfies `0 ≤ ρ_d`, `0 ≤ ρ_s`, `ρ_d + ρ_s ≤ 1`. -/
+structure MaterialRGB where
+  diffuseAlbedo  : SpectrumRGB
+  specularAlbedo : SpectrumRGB
+  shininess      : Nat
+  diffuseNonneg  : SpectrumRGB.le SpectrumRGB.zero diffuseAlbedo
+  specularNonneg : SpectrumRGB.le SpectrumRGB.zero specularAlbedo
+  energyBound    : SpectrumRGB.le (SpectrumRGB.add diffuseAlbedo specularAlbedo) SpectrumRGB.one
+
+def MaterialRGB.chanR (m : MaterialRGB) : PBRMaterial :=
+  ⟨m.diffuseAlbedo.r, m.specularAlbedo.r, m.shininess, m.diffuseNonneg.1, m.specularNonneg.1, m.energyBound.1⟩
+def MaterialRGB.chanG (m : MaterialRGB) : PBRMaterial :=
+  ⟨m.diffuseAlbedo.g, m.specularAlbedo.g, m.shininess, m.diffuseNonneg.2.1, m.specularNonneg.2.1, m.energyBound.2.1⟩
+def MaterialRGB.chanB (m : MaterialRGB) : PBRMaterial :=
+  ⟨m.diffuseAlbedo.b, m.specularAlbedo.b, m.shininess, m.diffuseNonneg.2.2, m.specularNonneg.2.2, m.energyBound.2.2⟩
+
+/-- RGB Lambertian + specular BRDF factor per channel. -/
+def brdfValueRGB (m : MaterialRGB) (n wh : Vec3Q) : SpectrumRGB :=
+  ⟨brdfValue m.chanR n wh, brdfValue m.chanG n wh, brdfValue m.chanB n wh⟩
+
+/-- Direct RGB Lambertian outgoing radiance `ρ_d ⊙ max(0, n · wi) * L_in`. -/
+def lambertRadianceRGB (m : MaterialRGB) (n wi : Vec3Q) (L_in : SpectrumRGB) : SpectrumRGB :=
+  SpectrumRGB.scale (clampedDot n wi) (SpectrumRGB.hadamard m.diffuseAlbedo L_in)
+
+/-- Single RGB discrete cosine-weighted hemisphere quadrature sample. -/
+structure LightSampleRGB where
+  lightDir            : Vec3Q
+  halfDir             : Vec3Q
+  incomingRadiance    : SpectrumRGB
+  cosSolidAngleWeight : WRat
+  deriving Repr
+
+def LightSampleRGB.chanR (s : LightSampleRGB) : LightSample :=
+  ⟨s.lightDir, s.halfDir, s.incomingRadiance.r, s.cosSolidAngleWeight⟩
+def LightSampleRGB.chanG (s : LightSampleRGB) : LightSample :=
+  ⟨s.lightDir, s.halfDir, s.incomingRadiance.g, s.cosSolidAngleWeight⟩
+def LightSampleRGB.chanB (s : LightSampleRGB) : LightSample :=
+  ⟨s.lightDir, s.halfDir, s.incomingRadiance.b, s.cosSolidAngleWeight⟩
+
+/-- Multi-channel RGB Kajiya Rendering Equation quadrature:
+    `L_o = L_e + ∑ w_s * (ρ_RGB(n, wh) ⊙ L_i(s))`. -/
+def kajiyaRadianceRGB (emission : SpectrumRGB) (m : MaterialRGB) (normal : Vec3Q)
+    (samples : List LightSampleRGB) : SpectrumRGB :=
+  ⟨kajiyaRadiance emission.r m.chanR normal (samples.map LightSampleRGB.chanR),
+   kajiyaRadiance emission.g m.chanG normal (samples.map LightSampleRGB.chanG),
+   kajiyaRadiance emission.b m.chanB normal (samples.map LightSampleRGB.chanB)⟩
+
+def totalQuadWeightRGB (samples : List LightSampleRGB) : WRat :=
+  samples.foldr (fun s acc => s.cosSolidAngleWeight + acc) WRat.zero
+
+private theorem totalQuadWeight_map_chan (samples : List LightSampleRGB) (proj : LightSampleRGB → LightSample)
+    (hw : ∀ s, (proj s).cosSolidAngleWeight = s.cosSolidAngleWeight) :
+    totalQuadWeight (samples.map proj) = totalQuadWeightRGB samples := by
+  induction samples with
+  | nil => rfl
+  | cons s rest ih =>
+    simp only [List.map_cons, totalQuadWeight, totalQuadWeightRGB, List.foldr_cons, hw] at ih ⊢
+    rw [ih]
+
+/-- **Multi-Channel RGB Kajiya Energy Conservation Theorem (`kajiyaRadianceRGB_energy_bound`):**
+    Every RGB channel (and Rec.709 luminance) satisfies global energy conservation
+    `L_o ≤ L_e + maxIrr` under normalized cosine-weighted quadrature (`∑ w_s ≤ 1`)! -/
+theorem kajiyaRadianceRGB_energy_bound (emission maxIrr : SpectrumRGB) (m : MaterialRGB)
+    (normal : Vec3Q) (samples : List LightSampleRGB)
+    (hn : Vec3Q.isSubUnit normal)
+    (hmax : SpectrumRGB.le SpectrumRGB.zero maxIrr)
+    (hw : WRat.le (totalQuadWeightRGB samples) WRat.one)
+    (hvalid : ∀ s ∈ samples,
+      ValidLightSample normal maxIrr.r s.chanR ∧
+      ValidLightSample normal maxIrr.g s.chanG ∧
+      ValidLightSample normal maxIrr.b s.chanB) :
+    SpectrumRGB.le (kajiyaRadianceRGB emission m normal samples) (SpectrumRGB.add emission maxIrr) ∧
+    WRat.le (SpectrumRGB.luminance (kajiyaRadianceRGB emission m normal samples))
+            (SpectrumRGB.luminance (SpectrumRGB.add emission maxIrr)) := by
+  have hRGB : SpectrumRGB.le (kajiyaRadianceRGB emission m normal samples) (SpectrumRGB.add emission maxIrr) := by
+    refine ⟨?_, ?_, ?_⟩
+    · apply kajiyaRadiance_energy_bound emission.r maxIrr.r m.chanR normal _ hn hmax.1
+      · rw [totalQuadWeight_map_chan samples LightSampleRGB.chanR (fun _ => rfl)]; exact hw
+      · intro s hs; obtain ⟨s0, hs0, rfl⟩ := List.mem_map.mp hs; exact (hvalid s0 hs0).1
+    · apply kajiyaRadiance_energy_bound emission.g maxIrr.g m.chanG normal _ hn hmax.2.1
+      · rw [totalQuadWeight_map_chan samples LightSampleRGB.chanG (fun _ => rfl)]; exact hw
+      · intro s hs; obtain ⟨s0, hs0, rfl⟩ := List.mem_map.mp hs; exact (hvalid s0 hs0).2.1
+    · apply kajiyaRadiance_energy_bound emission.b maxIrr.b m.chanB normal _ hn hmax.2.2
+      · rw [totalQuadWeight_map_chan samples LightSampleRGB.chanB (fun _ => rfl)]; exact hw
+      · intro s hs; obtain ⟨s0, hs0, rfl⟩ := List.mem_map.mp hs; exact (hvalid s0 hs0).2.2
+  exact ⟨hRGB, SpectrumRGB.luminance_mono hRGB⟩
+
+/-- Unit-albedo RGB white Lambertian material (`ρ_d = (1,1,1), ρ_s = (0,0,0)`). -/
+def whiteLambertianRGB : MaterialRGB :=
+  { diffuseAlbedo  := SpectrumRGB.one
+    specularAlbedo := SpectrumRGB.zero
+    shininess      := 1
+    diffuseNonneg  := ⟨by decide, by decide, by decide⟩
+    specularNonneg := ⟨WRat.le_refl _, WRat.le_refl _, WRat.le_refl _⟩
+    energyBound    := ⟨WRat.le_of_eqv (WRat.add_zero WRat.one),
+                       WRat.le_of_eqv (WRat.add_zero WRat.one),
+                       WRat.le_of_eqv (WRat.add_zero WRat.one)⟩ }
+
+/-- **RGB White Furnace Conservation Test (`kajiyaRadianceRGB_white_furnace`):**
+    Under a uniform constant RGB environment `L0` and normalized quadrature `∑ w_s ≈ 1`,
+    a unit-albedo RGB Lambertian surface reflects EXACTLY `L0` across all 3 channels! -/
+theorem kajiyaRadianceRGB_white_furnace (normal : Vec3Q) (L0 : SpectrumRGB)
+    (samples : List LightSampleRGB)
+    (hw : WRat.eqv (totalQuadWeightRGB samples) WRat.one)
+    (hconst : ∀ s ∈ samples, SpectrumRGB.eqv s.incomingRadiance L0) :
+    SpectrumRGB.eqv (kajiyaRadianceRGB SpectrumRGB.zero whiteLambertianRGB normal samples) L0 := by
+  refine ⟨?_, ?_, ?_⟩
+  · apply kajiyaRadiance_white_furnace normal L0.r (samples.map LightSampleRGB.chanR)
+    · rw [totalQuadWeight_map_chan samples LightSampleRGB.chanR (fun _ => rfl)]; exact hw
+    · intro s hs; obtain ⟨s0, hs0, rfl⟩ := List.mem_map.mp hs; exact (hconst s0 hs0).1
+  · apply kajiyaRadiance_white_furnace normal L0.g (samples.map LightSampleRGB.chanG)
+    · rw [totalQuadWeight_map_chan samples LightSampleRGB.chanG (fun _ => rfl)]; exact hw
+    · intro s hs; obtain ⟨s0, hs0, rfl⟩ := List.mem_map.mp hs; exact (hconst s0 hs0).2.1
+  · apply kajiyaRadiance_white_furnace normal L0.b (samples.map LightSampleRGB.chanB)
+    · rw [totalQuadWeight_map_chan samples LightSampleRGB.chanB (fun _ => rfl)]; exact hw
+    · intro s hs; obtain ⟨s0, hs0, rfl⟩ := List.mem_map.mp hs; exact (hconst s0 hs0).2.2
 
 end OpticsPBR
 
@@ -2044,6 +2896,329 @@ theorem wave_c0_linear_blowup :
       exact WRat.eqv_trans h1 h2
     exact WRat.eqv_trans (WRat.add_eqv_add hstep hz) (WRat.add_zero _)
 
+/-! ### Damped 1D Wave Equation & Passive Rayleigh Energy Dissipation (`damped_wave_energy_dissipates`) -/
+
+private theorem one_add_pos_of_nonneg (gamma : WRat) (hg : WRat.le WRat.zero gamma) :
+    WRat.lt WRat.zero (WRat.one + gamma) := by
+  rw [WRat.zero_le_iff] at hg
+  rw [WRat.zero_lt_iff]
+  show 0 < (WRat.add WRat.one gamma).num
+  unfold WRat.add WRat.one
+  dsimp only
+  have hd := gamma.denPos
+  omega
+
+/-- Exact centered-damping 1D finite-difference wave equation step (`gamma ≥ 0`):
+    `(1 + gamma) * p[t+1][i] = 2 * p[t][i] - (1 - gamma) * p[t-1][i] + c^2 * Δp[t][i]`
+    for interior `1 ≤ i ≤ N`, and `0` on Dirichlet boundaries.
+    Specializes identically to `waveStep1D` when `gamma = 0` and guarantees unconditionally
+    passive Rayleigh energy dissipation for all `gamma ≥ 0`! -/
+def dampedWaveStep1D (N : Nat) (c gamma : WRat) (hg : WRat.le WRat.zero gamma)
+    (u v : Nat → WRat) : Nat → WRat :=
+  let inv1pg := wratInvPos (WRat.one + gamma) (one_add_pos_of_nonneg gamma hg)
+  fun i =>
+    if 1 ≤ i ∧ i ≤ N then
+      inv1pg * ((WRat.ofInt 2 * u i - (WRat.one - gamma) * v i) + (c * c) * laplacian1D u i)
+    else
+      WRat.zero
+
+theorem dampedWaveStep1D_zeroBoundary (N : Nat) (c gamma : WRat) (hg : WRat.le WRat.zero gamma)
+    (u v : Nat → WRat) :
+    ZeroBoundary N (dampedWaveStep1D N c gamma hg u v) := by
+  constructor
+  · unfold dampedWaveStep1D; simp; exact WRat.eqv_refl WRat.zero
+  · intro i hi
+    unfold dampedWaveStep1D
+    have hnot : ¬ (1 ≤ i ∧ i ≤ N) := by omega
+    simp [hnot]
+    exact WRat.eqv_refl WRat.zero
+
+/-- Iterate consecutive damped wave time-slice pairs `(p[t], p[t-1])` starting from `(p1, p0)`. -/
+def dampedWavePairAt (N : Nat) (c gamma : WRat) (hg : WRat.le WRat.zero gamma)
+    (p1 p0 : Nat → WRat) : Nat → (Nat → WRat) × (Nat → WRat)
+  | 0     => (p1, p0)
+  | t + 1 =>
+    let (u, v) := dampedWavePairAt N c gamma hg p1 p0 t
+    (dampedWaveStep1D N c gamma hg u v, u)
+
+private theorem dampedWavePairAt_zeroBoundary (N : Nat) (c gamma : WRat)
+    (hg : WRat.le WRat.zero gamma) (p1 p0 : Nat → WRat)
+    (hp1 : ZeroBoundary N p1) (hp0 : ZeroBoundary N p0) (t : Nat) :
+    ZeroBoundary N (dampedWavePairAt N c gamma hg p1 p0 t).1 ∧
+    ZeroBoundary N (dampedWavePairAt N c gamma hg p1 p0 t).2 := by
+  induction t with
+  | zero => exact ⟨hp1, hp0⟩
+  | succ k ih =>
+    unfold dampedWavePairAt
+    exact ⟨dampedWaveStep1D_zeroBoundary N c gamma hg _ _, ih.1⟩
+
+/-- Exact single-step Rayleigh dissipation functional `gamma * ∑_{i=1..N} (w_i - v_i)^2`. -/
+def rayleighDissipation (N : Nat) (gamma : WRat) (w v : Nat → WRat) : WRat :=
+  gamma * wratSum 1 N (fun i => (w i - v i) * (w i - v i))
+
+/-- **Exact Single-Step Discrete Rayleigh Dissipation Identity (`dampedWaveEnergy_step_exact`):**
+    `waveEnergy N c w u + gamma * ∑_{i=1..N} (w_i - v_i)^2 ≈ waveEnergy N c u v`! -/
+theorem dampedWaveEnergy_step_exact (N : Nat) (c gamma : WRat) (hg : WRat.le WRat.zero gamma)
+    (u v : Nat → WRat) (hvB : ZeroBoundary N v) :
+    let w := dampedWaveStep1D N c gamma hg u v
+    WRat.eqv (waveEnergy N c w u + rayleighDissipation N gamma w v) (waveEnergy N c u v) := by
+  dsimp only
+  let w := dampedWaveStep1D N c gamma hg u v
+  let g := fun i => w i - v i
+  have hwB : ZeroBoundary N w := dampedWaveStep1D_zeroBoundary N c gamma hg u v
+  have hg0 : WRat.eqv (g 0) WRat.zero :=
+    WRat.eqv_trans (WRat.sub_eqv_sub hwB.1 hvB.1) (WRat.sub_self_eqv_zero WRat.zero)
+  have hgN1 : WRat.eqv (g (N + 1)) WRat.zero :=
+    WRat.eqv_trans (WRat.sub_eqv_sub (hwB.2 (N + 1) (by omega)) (hvB.2 (N + 1) (by omega)))
+      (WRat.sub_self_eqv_zero WRat.zero)
+  -- Pointwise damped leapfrog identity:
+  -- `(w i - u i)^2 - (u i - v i)^2 ≈ (c^2 * Δu_i) * g_i - gamma * g_i^2`
+  have hpoint : ∀ i, 1 ≤ i → i < 1 + N →
+      WRat.eqv ((w i - u i) * (w i - u i) - (u i - v i) * (u i - v i))
+               ((c * c) * (laplacian1D u i * g i) - gamma * (g i * g i)) := by
+    intro i hi1 hiN
+    have hin : 1 ≤ i ∧ i ≤ N := ⟨hi1, by omega⟩
+    have h1pgPos := one_add_pos_of_nonneg gamma hg
+    -- Multiply `w i` by `(1 + gamma)`: `(1 + gamma) * w i ≈ 2 u_i - (1 - gamma) v_i + c^2 Δu_i`
+    have hmulW : WRat.eqv ((WRat.one + gamma) * w i)
+        ((WRat.ofInt 2 * u i - (WRat.one - gamma) * v i) + (c * c) * laplacian1D u i) := by
+      have hwDef : w i = wratInvPos (WRat.one + gamma) h1pgPos *
+          ((WRat.ofInt 2 * u i - (WRat.one - gamma) * v i) + (c * c) * laplacian1D u i) := by
+        unfold w dampedWaveStep1D; simp [hin]
+      rw [hwDef]
+      exact WRat.eqv_trans (WRat.eqv_symm (WRat.mul_assoc (WRat.one + gamma) _ _))
+        (WRat.eqv_trans (WRat.mul_eqv_mul (wrat_mul_invPos (WRat.one + gamma) h1pgPos) (WRat.eqv_refl _))
+          (WRat.one_mul _))
+    -- From `(1 + gamma)*w i ≈ 2 u i - (1 - gamma)*v i + c^2 Δu i`,
+    -- rearrange to `(w i - u i) - (u i - v i) ≈ c^2 Δu i - gamma * (w i - v i)`:
+    have hdiff : WRat.eqv ((w i - u i) - (u i - v i))
+        ((c * c) * laplacian1D u i - gamma * g i) := by
+      -- Prove via direct rational identity: `((w i - u i) - (u i - v i)) + gamma * (w i - v i) ≈ c^2 Δu i`!
+      have hsumLHS : WRat.eqv
+          (((w i - u i) - (u i - v i)) + gamma * g i)
+          (((WRat.one + gamma) * w i + (WRat.one - gamma) * v i) - WRat.ofInt 2 * u i) := by
+        -- Pure linear algebra in `WRat` (checked by expanding via `eqv` over `Int`!):
+        have hw1 : WRat.eqv ((WRat.one + gamma) * w i) (w i + gamma * w i) :=
+          WRat.eqv_trans (WRat.add_mul_distrib WRat.one gamma (w i))
+            (WRat.add_eqv_add (WRat.one_mul (w i)) (WRat.eqv_refl _))
+        have hv1 : WRat.eqv ((WRat.one - gamma) * v i) (v i - gamma * v i) :=
+          WRat.eqv_trans (wrat_sub_mul WRat.one gamma (v i))
+            (WRat.sub_eqv_sub (WRat.one_mul (v i)) (WRat.eqv_refl _))
+        have hg1 : WRat.eqv (gamma * g i) (gamma * w i - gamma * v i) :=
+          wrat_mul_sub gamma (w i) (v i)
+        have h2u : WRat.eqv (-(WRat.ofInt 2 * u i)) (-u i + -u i) :=
+          WRat.eqv_trans (WRat.neg_eqv_neg (WRat.eqv_symm (wrat_add_self_eqv_two_mul (u i))))
+            (wrat_neg_add (u i) (u i))
+        have hLHS1 : WRat.eqv ((w i - u i) - (u i - v i)) ((w i + v i) + (-u i + -u i)) := by
+          have a1 := WRat.add_eqv_add (WRat.eqv_refl (w i + -u i))
+            (WRat.eqv_trans (wrat_neg_add (u i) (-v i))
+              (WRat.add_eqv_add (WRat.eqv_refl (-u i)) (wrat_neg_neg (v i))))
+          have a2 := WRat.add_eqv_add (WRat.eqv_refl (w i + -u i)) (WRat.add_comm (-u i) (v i))
+          exact WRat.eqv_trans a1 (WRat.eqv_trans a2 (wrat_add_four_swap (w i) (-u i) (v i) (-u i)))
+        have hLHS2 := WRat.eqv_trans (WRat.add_eqv_add hLHS1 hg1)
+          (WRat.eqv_trans (WRat.add_assoc (w i + v i) (-u i + -u i) (gamma * w i - gamma * v i))
+            (WRat.eqv_trans (WRat.add_eqv_add (WRat.eqv_refl _) (WRat.add_comm (-u i + -u i) (gamma * w i - gamma * v i)))
+              (WRat.eqv_symm (WRat.add_assoc (w i + v i) (gamma * w i - gamma * v i) (-u i + -u i)))))
+        have hRHS1 : WRat.eqv
+            (((WRat.one + gamma) * w i + (WRat.one - gamma) * v i) - WRat.ofInt 2 * u i)
+            (((w i + v i) + (gamma * w i - gamma * v i)) + (-u i + -u i)) :=
+          WRat.add_eqv_add
+            (WRat.eqv_trans (WRat.add_eqv_add hw1 hv1)
+              (wrat_add_four_swap (w i) (gamma * w i) (v i) (-(gamma * v i))))
+            h2u
+        exact WRat.eqv_trans hLHS2 (WRat.eqv_symm hRHS1)
+      have hRHS_eq : WRat.eqv
+          (((WRat.one + gamma) * w i + (WRat.one - gamma) * v i) - WRat.ofInt 2 * u i)
+          ((c * c) * laplacian1D u i) := by
+        let A := WRat.ofInt 2 * u i
+        let B := (WRat.one - gamma) * v i
+        let C := (c * c) * laplacian1D u i
+        have s1 := WRat.add_eqv_add (WRat.add_eqv_add hmulW (WRat.eqv_refl B)) (WRat.eqv_refl (-A))
+        -- `((A - B) + C) + B + -A ≈ C`
+        have s2 : WRat.eqv (((A + -B) + C) + B) (A + C) := by
+          have q1 := WRat.add_assoc (A + -B) C B
+          have q2 := WRat.add_eqv_add (WRat.eqv_refl (A + -B)) (WRat.add_comm C B)
+          have q3 := WRat.eqv_symm (WRat.add_assoc (A + -B) B C)
+          have q4 := WRat.eqv_trans (WRat.add_assoc A (-B) B)
+            (WRat.eqv_trans (WRat.add_eqv_add (WRat.eqv_refl A)
+              (WRat.eqv_trans (WRat.add_comm (-B) B) (WRat.add_neg_eqv_zero B))) (WRat.add_zero A))
+          exact WRat.eqv_trans q1 (WRat.eqv_trans q2 (WRat.eqv_trans q3 (WRat.add_eqv_add q4 (WRat.eqv_refl C))))
+        have s3 : WRat.eqv ((A + C) + -A) C := by
+          have q1 := WRat.add_comm (A + C) (-A)
+          have q2 := WRat.eqv_symm (WRat.add_assoc (-A) A C)
+          have q3 := WRat.eqv_trans (WRat.add_comm (-A) A) (WRat.add_neg_eqv_zero A)
+          exact WRat.eqv_trans q1 (WRat.eqv_trans q2 (WRat.eqv_trans (WRat.add_eqv_add q3 (WRat.eqv_refl C)) (WRat.zero_add C)))
+        exact WRat.eqv_trans s1 (WRat.eqv_trans (WRat.add_eqv_add s2 (WRat.eqv_refl (-A))) s3)
+      -- Now `X + Y ≈ Z → X ≈ Z - Y`
+      have htot := WRat.eqv_trans hsumLHS hRHS_eq
+      have hsub := WRat.add_eqv_add htot (WRat.eqv_refl (-(gamma * g i)))
+      have hcancel := WRat.eqv_trans (WRat.add_assoc ((w i - u i) - (u i - v i)) (gamma * g i) (-(gamma * g i)))
+        (WRat.eqv_trans (WRat.add_eqv_add (WRat.eqv_refl _) (WRat.add_neg_eqv_zero _)) (WRat.add_zero _))
+      exact WRat.eqv_trans (WRat.eqv_symm hcancel) hsub
+    have hsum : WRat.eqv ((w i - u i) + (u i - v i)) (g i) := wrat_add_cancel_mid (w i) (u i) (v i)
+    have hsq := WRat.eqv_symm (wrat_diff_sq (w i - u i) (u i - v i))
+    have hmul := WRat.mul_eqv_mul hdiff hsum
+    have hdist := wrat_sub_mul ((c * c) * laplacian1D u i) (gamma * g i) (g i)
+    exact WRat.eqv_trans hsq (WRat.eqv_trans hmul (WRat.eqv_trans hdist
+      (WRat.sub_eqv_sub (WRat.mul_assoc (c * c) (laplacian1D u i) (g i))
+                        (WRat.mul_assoc gamma (g i) (g i)))))
+  -- Sum over `i = 1 .. N`
+  have hsumKin : WRat.eqv
+      (wratSum 1 N (fun i => (w i - u i) * (w i - u i)) -
+       wratSum 1 N (fun i => (u i - v i) * (u i - v i)))
+      ((c * c) * wratSum 1 N (fun i => laplacian1D u i * g i) - rayleighDissipation N gamma w v) :=
+    WRat.eqv_trans (WRat.eqv_symm (wratSum_sub 1 N _ _))
+      (WRat.eqv_trans (wratSum_congr hpoint)
+        (WRat.eqv_trans (wratSum_sub 1 N _ _)
+          (WRat.sub_eqv_sub (wratSum_mul_left 1 N (c * c) _) (wratSum_mul_left 1 N gamma _))))
+  have hsbp := summation_by_parts_zero N u g hg0 hgN1
+  have hgradSplit : WRat.eqv
+      (wratSum 0 (N + 1) (fun j => (u (j + 1) - u j) * (g (j + 1) - g j)))
+      (wratSum 0 (N + 1) (fun j => (w (j + 1) - w j) * (u (j + 1) - u j)) -
+       wratSum 0 (N + 1) (fun j => (u (j + 1) - u j) * (v (j + 1) - v j))) := by
+    have hpt : ∀ j, 0 ≤ j → j < 0 + (N + 1) →
+        WRat.eqv ((u (j + 1) - u j) * (g (j + 1) - g j))
+                 ((w (j + 1) - w j) * (u (j + 1) - u j) - (u (j + 1) - u j) * (v (j + 1) - v j)) := by
+      intro j _ _
+      have hgDiff : WRat.eqv (g (j + 1) - g j) ((w (j + 1) - w j) - (v (j + 1) - v j)) := by
+        unfold g
+        have p1 := WRat.add_eqv_add (WRat.eqv_refl (w (j + 1) + -v (j + 1))) (wrat_neg_add (w j) (-v j))
+        have p2 := WRat.add_eqv_add (WRat.eqv_refl (w (j + 1) + -v (j + 1)))
+                     (WRat.add_eqv_add (WRat.eqv_refl (-w j)) (wrat_neg_neg (v j)))
+        have p3 := wrat_add_four_swap (w (j + 1)) (-v (j + 1)) (-w j) (v j)
+        have p4 := WRat.add_eqv_add (WRat.eqv_refl (w (j + 1) - w j))
+                     (WRat.eqv_symm (WRat.eqv_trans (wrat_neg_add (v (j + 1)) (-v j))
+                       (WRat.add_eqv_add (WRat.eqv_refl (-v (j + 1))) (wrat_neg_neg (v j)))))
+        exact WRat.eqv_trans p1 (WRat.eqv_trans p2 (WRat.eqv_trans p3 p4))
+      exact WRat.eqv_trans (WRat.mul_eqv_mul (WRat.eqv_refl _) hgDiff)
+        (WRat.eqv_trans (wrat_mul_sub (u (j + 1) - u j) _ _)
+          (WRat.sub_eqv_sub (WRat.mul_comm _ _) (WRat.eqv_refl _)))
+    exact WRat.eqv_trans (wratSum_congr hpt) (wratSum_sub 0 (N + 1) _ _)
+  -- Combine `K1 - K0 ≈ -(Q1 - Q0) - D` → `(K1 + Q1) + D ≈ K0 + Q0`!
+  have hcombine : WRat.eqv
+      (wratSum 1 N (fun i => (w i - u i) * (w i - u i)) -
+       wratSum 1 N (fun i => (u i - v i) * (u i - v i)))
+      (-((c * c) * wratSum 0 (N + 1) (fun j => (w (j + 1) - w j) * (u (j + 1) - u j)) -
+         (c * c) * wratSum 0 (N + 1) (fun j => (u (j + 1) - u j) * (v (j + 1) - v j))) -
+       rayleighDissipation N gamma w v) := by
+    have s1 := WRat.mul_eqv_mul (WRat.eqv_refl (c * c)) hsbp
+    have s2 := wrat_mul_neg (c * c) (wratSum 0 (N + 1) (fun j => (u (j + 1) - u j) * (g (j + 1) - g j)))
+    have s3 := WRat.neg_eqv_neg (WRat.eqv_trans (WRat.mul_eqv_mul (WRat.eqv_refl (c * c)) hgradSplit)
+                                                (wrat_mul_sub (c * c) _ _))
+    exact WRat.eqv_trans hsumKin (WRat.sub_eqv_sub (WRat.eqv_trans s1 (WRat.eqv_trans s2 s3)) (WRat.eqv_refl _))
+  have hrearr : ∀ K1 K0 Q1 Q0 D : WRat,
+      WRat.eqv (K1 - K0) (-(Q1 - Q0) - D) → WRat.eqv ((K1 + Q1) + D) (K0 + Q0) := by
+    intro K1 K0 Q1 Q0 D h
+    -- Add `K0 + Q1 + D` to both sides
+    have hneg : WRat.eqv (-(Q1 - Q0)) (Q0 - Q1) :=
+      WRat.eqv_trans (wrat_neg_add Q1 (-Q0))
+        (WRat.eqv_trans (WRat.add_eqv_add (WRat.eqv_refl (-Q1)) (wrat_neg_neg Q0)) (WRat.add_comm (-Q1) Q0))
+    have h1 := WRat.add_eqv_add (WRat.eqv_trans h (WRat.add_eqv_add hneg (WRat.eqv_refl (-D))))
+                 (WRat.eqv_refl (D + (K0 + Q1)))
+    have hL : WRat.eqv ((K1 - K0) + (D + (K0 + Q1))) ((K1 + Q1) + D) := by
+      have p1 := WRat.add_eqv_add (WRat.eqv_refl (K1 - K0)) (WRat.add_comm D (K0 + Q1))
+      have p2 := WRat.eqv_symm (WRat.add_assoc (K1 - K0) (K0 + Q1) D)
+      have p3 : WRat.eqv ((K1 - K0) + (K0 + Q1)) (K1 + Q1) := by
+        have q1 := WRat.add_assoc K1 (-K0) (K0 + Q1)
+        have q2 := WRat.add_eqv_add (WRat.eqv_refl K1) (WRat.eqv_symm (WRat.add_assoc (-K0) K0 Q1))
+        have q3 := WRat.add_eqv_add (WRat.eqv_refl K1)
+                     (WRat.eqv_trans (WRat.add_eqv_add (WRat.eqv_trans (WRat.add_comm _ _) (WRat.add_neg_eqv_zero K0))
+                                                       (WRat.eqv_refl Q1)) (WRat.zero_add Q1))
+        exact WRat.eqv_trans q1 (WRat.eqv_trans q2 q3)
+      exact WRat.eqv_trans p1 (WRat.eqv_trans p2 (WRat.add_eqv_add p3 (WRat.eqv_refl D)))
+    have hR : WRat.eqv (((Q0 - Q1) + -D) + (D + (K0 + Q1))) (K0 + Q0) := by
+      have p1 := WRat.add_assoc (Q0 - Q1) (-D) (D + (K0 + Q1))
+      have p2 := WRat.add_eqv_add (WRat.eqv_refl (Q0 - Q1)) (WRat.eqv_symm (WRat.add_assoc (-D) D (K0 + Q1)))
+      have p3 := WRat.add_eqv_add (WRat.eqv_refl (Q0 - Q1))
+                   (WRat.eqv_trans (WRat.add_eqv_add (WRat.eqv_trans (WRat.add_comm _ _) (WRat.add_neg_eqv_zero D))
+                                                     (WRat.eqv_refl (K0 + Q1))) (WRat.zero_add _))
+      have p4 : WRat.eqv ((Q0 - Q1) + (K0 + Q1)) (K0 + Q0) := by
+        have q0 := WRat.add_eqv_add (WRat.eqv_refl (Q0 - Q1)) (WRat.add_comm K0 Q1)
+        have q1 := WRat.add_assoc Q0 (-Q1) (Q1 + K0)
+        have q2 := WRat.add_eqv_add (WRat.eqv_refl Q0) (WRat.eqv_symm (WRat.add_assoc (-Q1) Q1 K0))
+        have q3 := WRat.add_eqv_add (WRat.eqv_refl Q0)
+                     (WRat.eqv_trans (WRat.add_eqv_add (WRat.eqv_trans (WRat.add_comm _ _) (WRat.add_neg_eqv_zero Q1))
+                                                       (WRat.eqv_refl K0)) (WRat.zero_add K0))
+        exact WRat.eqv_trans q0 (WRat.eqv_trans q1 (WRat.eqv_trans q2 (WRat.eqv_trans q3 (WRat.add_comm Q0 K0))))
+      exact WRat.eqv_trans p1 (WRat.eqv_trans p2 (WRat.eqv_trans p3 p4))
+    exact WRat.eqv_trans (WRat.eqv_symm hL) (WRat.eqv_trans h1 hR)
+  exact hrearr _ _ _ _ _ hcombine
+
+/-- **Passive Damped 1D Wave Energy Dissipation Theorem (`damped_wave_energy_dissipates`):**
+    Under CFL `0 ≤ c ≤ 1`, nonnegative damping `gamma ≥ 0`, and zero Dirichlet boundaries,
+    for EVERY time step `t : Nat`:
+    1. **Single-step monotonicity**: `E(t + 1) ≤ E(t)` (exact Rayleigh drop `gamma * ∑ (w_i - v_i)^2 ≥ 0`),
+    2. **Global passivity**: `0 ≤ E(t) ≤ E(0)` (zero energy creation for all `t`),
+    3. **Strict CFL `L^2` stability**: whenever `0 < c < 1`, `waveL2NormSq N p[t+1] ≤ poincareL2Factor N c * E(0)`! -/
+theorem damped_wave_energy_dissipates (N : Nat) (c gamma : WRat)
+    (hg : WRat.le WRat.zero gamma) (p1 p0 : Nat → WRat)
+    (hp1 : ZeroBoundary N p1) (hp0 : ZeroBoundary N p0)
+    (hc0 : WRat.le WRat.zero c) (hc1 : WRat.le c WRat.one) (t : Nat) :
+    let cur := dampedWavePairAt N c gamma hg p1 p0 t
+    let nxt := dampedWavePairAt N c gamma hg p1 p0 (t + 1)
+    WRat.le (waveEnergy N c nxt.1 nxt.2) (waveEnergy N c cur.1 cur.2) ∧
+    WRat.le WRat.zero (waveEnergy N c cur.1 cur.2) ∧
+    WRat.le (waveEnergy N c cur.1 cur.2) (waveEnergy N c p1 p0) ∧
+    (∀ (hPos : WRat.lt WRat.zero c) (hLt1 : WRat.lt c WRat.one),
+      WRat.le (waveL2NormSq N cur.1) (poincareL2Factor N c hPos hLt1 * waveEnergy N c p1 p0)) := by
+  have hstepLe : ∀ k,
+      WRat.le (waveEnergy N c (dampedWavePairAt N c gamma hg p1 p0 (k + 1)).1
+                              (dampedWavePairAt N c gamma hg p1 p0 (k + 1)).2)
+              (waveEnergy N c (dampedWavePairAt N c gamma hg p1 p0 k).1
+                              (dampedWavePairAt N c gamma hg p1 p0 k).2) := by
+    intro k
+    have hB := dampedWavePairAt_zeroBoundary N c gamma hg p1 p0 hp1 hp0 k
+    have hexact := dampedWaveEnergy_step_exact N c gamma hg
+      (dampedWavePairAt N c gamma hg p1 p0 k).1 (dampedWavePairAt N c gamma hg p1 p0 k).2 hB.2
+    have hdissNN : WRat.le WRat.zero (rayleighDissipation N gamma
+      (dampedWaveStep1D N c gamma hg (dampedWavePairAt N c gamma hg p1 p0 k).1 (dampedWavePairAt N c gamma hg p1 p0 k).2)
+      (dampedWavePairAt N c gamma hg p1 p0 k).2) :=
+      WRat.mul_nonneg hg (wratSum_nonneg (fun _ _ _ => WRat.sq_nonneg _))
+    have hle := WRat.add_le_add
+      (WRat.le_refl (waveEnergy N c
+        (dampedWaveStep1D N c gamma hg (dampedWavePairAt N c gamma hg p1 p0 k).1 (dampedWavePairAt N c gamma hg p1 p0 k).2)
+        (dampedWavePairAt N c gamma hg p1 p0 k).1))
+      hdissNN
+    exact WRat.le_of_eqv_left (WRat.eqv_symm (WRat.add_zero _)) (WRat.le_of_eqv_right hle hexact)
+  have hleInit : ∀ k,
+      WRat.le (waveEnergy N c (dampedWavePairAt N c gamma hg p1 p0 k).1
+                              (dampedWavePairAt N c gamma hg p1 p0 k).2)
+              (waveEnergy N c p1 p0) := by
+    intro k
+    induction k with
+    | zero => exact WRat.le_refl _
+    | succ m ih => exact WRat.le_trans (hstepLe m) ih
+  have hB := dampedWavePairAt_zeroBoundary N c gamma hg p1 p0 hp1 hp0 t
+  have ⟨_, hnonneg⟩ := waveEnergy_cfl_coercive N c _ _ hB.1 hB.2 hc0 hc1
+  refine ⟨hstepLe t, hnonneg, hleInit t, fun hPos hLt1 => ?_⟩
+  have ⟨hl2, _⟩ := waveL2_bounded_by_energy N c _ _ hB.1 hB.2 hPos hLt1
+  have hfacNN : WRat.le WRat.zero (poincareL2Factor N c hPos hLt1) := by
+    unfold poincareL2Factor
+    have hhalf : WRat.le WRat.zero ⟨1, 2, by omega⟩ := by unfold WRat.le WRat.zero; decide
+    have h4N : WRat.le WRat.zero (WRat.ofNat (4 * (N * N))) := by
+      unfold WRat.le WRat.zero WRat.ofNat
+      simp only [Int.natCast_one, Int.mul_one]
+      exact Int.natCast_nonneg (4 * (N * N))
+    have hi1 := wrat_le_of_lt (wratInvPos_pos (c * c) (wrat_mul_pos hPos hPos))
+    have hi2 := wrat_le_of_lt (wratInvPos_pos (WRat.one - c * c)
+      (wrat_zero_lt_sub_iff.mpr (wrat_sq_lt_one hPos hLt1)))
+    exact WRat.mul_nonneg hhalf
+      (WRat.le_of_eqv_left (WRat.eqv_symm (WRat.add_zero WRat.zero))
+        (WRat.add_le_add (WRat.mul_nonneg h4N hi1) hi2))
+  exact WRat.le_trans hl2 (WRat.mul_le_mul_of_nonneg_left hfacNN (hleInit t))
+
+/-- Concrete strict-dissipation witness: with `N = 1`, `c = 1/2`, `gamma = 1/2`, and a non-zero
+    initial impulse `p1(1) = 1, p0(1) = 0`, wave energy strictly decreases (`E(1) < E(0)`)! -/
+theorem damped_wave_strict_dissipation_witness :
+    let c : WRat := ⟨1, 2, by decide⟩
+    let g : WRat := ⟨1, 2, by decide⟩
+    let hg : WRat.le WRat.zero g := by unfold WRat.le WRat.zero g; decide
+    let p0 : Nat → WRat := fun _ => WRat.zero
+    let p1 : Nat → WRat := fun i => if i == 1 then WRat.one else WRat.zero
+    let nxt := dampedWavePairAt 1 c g hg p1 p0 1
+    WRat.lt (waveEnergy 1 c nxt.1 nxt.2) (waveEnergy 1 c p1 p0) := by
+  decide
+
 end Acoustics
 
 /-! ## 4. `Vocab.CelStyle`: Quantization, Palette Projection, Silhouette Edges, Flicker, & Volume -/
@@ -2470,6 +3645,285 @@ theorem squashStretch_area_preserved (ss : SquashStretch) (hvol : volumeConserve
   exact WRat.eqv_trans p1 (WRat.eqv_trans p2 (WRat.eqv_trans p3
     (WRat.eqv_trans p4 (WRat.eqv_trans p5 (WRat.eqv_trans p6 p7)))))
 
+/-- Hysteresis band quantization matching `specs/v4/vocab_physics.wrela`:
+    only switches away from `prevBand` when `lum` crosses the band threshold by more than
+    half-deadband `hyst`, preventing single-LSB luminance flicker at band boundaries! -/
+def quantizeBandWithHysteresis (prevHigh : Bool) (threshold hyst lum : WRat) : Bool :=
+  if prevHigh then
+    !(WRat.blt lum (threshold - hyst))
+  else
+    WRat.blt (threshold + hyst) lum
+
+/-- **Cel-Shading Hysteresis Anti-Flicker Theorem (`cel_hysteresis_no_flicker`):**
+    For any luminance inside the hysteresis deadband `[threshold - hyst, threshold + hyst]`,
+    `quantizeBandWithHysteresis` strictly preserves `prevHigh` (zero boundary flicker)! -/
+theorem cel_hysteresis_no_flicker (prevHigh : Bool) (threshold hyst lum : WRat)
+    (hlo : WRat.le (threshold - hyst) lum)
+    (hhi : WRat.le lum (threshold + hyst)) :
+    quantizeBandWithHysteresis prevHigh threshold hyst lum = prevHigh := by
+  unfold quantizeBandWithHysteresis
+  cases prevHigh with
+  | true =>
+    have hnot : WRat.blt lum (threshold - hyst) = false := by
+      cases hb : WRat.blt lum (threshold - hyst) with
+      | false => rfl
+      | true =>
+        have hlt := (WRat.blt_iff _ _).mp hb
+        unfold WRat.le at hlo; unfold WRat.lt at hlt; omega
+    simp [hnot]
+  | false =>
+    have hnot : WRat.blt (threshold + hyst) lum = false := by
+      cases hb : WRat.blt (threshold + hyst) lum with
+      | false => rfl
+      | true =>
+        have hlt := (WRat.blt_iff _ _).mp hb
+        unfold WRat.le at hhi; unfold WRat.lt at hlt; omega
+    simp [hnot]
+
 end CelStyle
+
+/-! ## 5. `Vocab.Platformer2D`: Coyote Time, Jump Buffer, & Ground Hysteresis (`specs/v4/vocab_physics.wrela`) -/
+
+namespace Platformer2D
+
+/-- Fixed-timestep 2D platformer feel & contact parameters matching `specs/v4/vocab_physics.wrela`. -/
+structure PlatformerParams where
+  coyoteFrames     : Nat
+  jumpBufferFrames : Nat
+  coyotePos        : 0 < coyoteFrames
+  jumpBufferPos    : 0 < jumpBufferFrames
+  groundEnterDist  : WRat  -- enter grounded when sensor distance `≤ groundEnterDist`
+  groundExitDist   : WRat  -- leave grounded only when sensor distance `> groundExitDist`
+  hysteresisValid  : WRat.lt groundEnterDist groundExitDist
+  jumpImpulse      : WRat
+  gravity          : WRat
+  maxFallSpeed     : WRat
+
+/-- Platformer kinematic & input-feel state. -/
+structure PlatformerState where
+  posY            : WRat
+  velY            : WRat
+  grounded        : Bool
+  coyoteTimer     : Nat
+  jumpBufferTimer : Nat
+  jumpedThisStep  : Bool
+  deriving Repr
+
+/-- Per-tick platformer sensor & player input. -/
+structure PlatformerInput where
+  groundDist  : WRat
+  jumpPressed : Bool
+  deriving Repr
+
+/-- Ground-contact classifier with hysteresis deadband `(groundEnterDist, groundExitDist]`:
+    - When already grounded, remains grounded while `groundDist ≤ groundExitDist`.
+    - When airborne, becomes grounded only when `groundDist ≤ groundEnterDist`. -/
+def updateGroundedHysteresis (params : PlatformerParams) (wasGrounded : Bool)
+    (groundDist : WRat) : Bool :=
+  if wasGrounded then
+    WRat.ble groundDist params.groundExitDist
+  else
+    WRat.ble groundDist params.groundEnterDist
+
+/-- **Ground Hysteresis Chatter-Immunity Theorem (`ground_hysteresis_no_chatter`):**
+    For any sensor distance inside the hysteresis deadband `(groundEnterDist, groundExitDist]`,
+    `updateGroundedHysteresis` strictly preserves `wasGrounded` (zero contact chatter)! -/
+theorem ground_hysteresis_no_chatter (params : PlatformerParams) (wasGrounded : Bool)
+    (dist : WRat)
+    (hgt : WRat.lt params.groundEnterDist dist)
+    (hle : WRat.le dist params.groundExitDist) :
+    updateGroundedHysteresis params wasGrounded dist = wasGrounded := by
+  unfold updateGroundedHysteresis
+  cases wasGrounded with
+  | true =>
+    exact (WRat.ble_iff dist params.groundExitDist).mpr hle
+  | false =>
+    cases hb : WRat.ble dist params.groundEnterDist with
+    | false => rfl
+    | true =>
+      have hle' := (WRat.ble_iff dist params.groundEnterDist).mp hb
+      unfold WRat.lt at hgt; unfold WRat.le at hle'; omega
+
+/-- Single exact-rational 2D platformer physics & feel step implementing coyote time,
+    jump buffering, and ground-contact hysteresis:
+    1. Updates `grounded` via hysteresis (`updateGroundedHysteresis`).
+    2. Refreshes `coyoteTimer := params.coyoteFrames` when grounded, else decrements by 1.
+    3. Refreshes `jumpBufferTimer := params.jumpBufferFrames` when `jumpPressed`, else decrements by 1.
+    4. Fires a jump iff BOTH `0 < nextCoyote` AND `0 < nextBuffer`, consuming both timers to `0`
+       and applying `velY := params.jumpImpulse` (preventing double-jump exploits!).
+    5. Otherwise integrates velocity clamped to `maxFallSpeed` (or `0` when grounded). -/
+def platformerStep (params : PlatformerParams) (st : PlatformerState)
+    (inp : PlatformerInput) : PlatformerState :=
+  let nowGrounded := updateGroundedHysteresis params st.grounded inp.groundDist
+  let nextCoyote  := if nowGrounded then params.coyoteFrames else st.coyoteTimer - 1
+  let nextBuffer  := if inp.jumpPressed then params.jumpBufferFrames else st.jumpBufferTimer - 1
+  if 0 < nextCoyote && 0 < nextBuffer then
+    { posY            := st.posY + params.jumpImpulse
+      velY            := params.jumpImpulse
+      grounded        := false
+      coyoteTimer     := 0
+      jumpBufferTimer := 0
+      jumpedThisStep  := true }
+  else
+    let nextVel :=
+      if nowGrounded then WRat.zero
+      else WRat.max (st.velY - params.gravity) (-params.maxFallSpeed)
+    { posY            := st.posY + nextVel
+      velY            := nextVel
+      grounded        := nowGrounded
+      coyoteTimer     := nextCoyote
+      jumpBufferTimer := nextBuffer
+      jumpedThisStep  := false }
+
+/-- **Coyote-Time Jump Theorem (`coyote_jump_succeeds`):**
+    Starting from a grounded state with `coyoteFrames ≥ 2`, stepping off a ledge for 1 airborne
+    frame (`groundDist > groundExitDist`) and pressing jump on that frame STILL fires a valid jump! -/
+theorem coyote_jump_succeeds (params : PlatformerParams) (st : PlatformerState)
+    (airDist : WRat)
+    (hcoyote : 2 ≤ params.coyoteFrames)
+    (hcoySt : st.coyoteTimer = params.coyoteFrames)
+    (hair : WRat.lt params.groundExitDist airDist) :
+    let st' := platformerStep params st { groundDist := airDist, jumpPressed := true }
+    st'.jumpedThisStep = true ∧
+    st'.velY = params.jumpImpulse ∧
+    st'.coyoteTimer = 0 ∧
+    st'.jumpBufferTimer = 0 := by
+  have hgtExit : WRat.ble airDist params.groundExitDist = false := by
+    cases hb : WRat.ble airDist params.groundExitDist with
+    | false => rfl
+    | true =>
+      have hle := (WRat.ble_iff _ _).mp hb
+      unfold WRat.lt at hair; unfold WRat.le at hle; omega
+  have hgtEnter : WRat.ble airDist params.groundEnterDist = false := by
+    cases hb : WRat.ble airDist params.groundEnterDist with
+    | false => rfl
+    | true =>
+      have hle := (WRat.ble_iff _ _).mp hb
+      have htr := wrat_lt_of_le_of_lt (wrat_le_of_lt params.hysteresisValid) hair
+      unfold WRat.lt at htr; unfold WRat.le at hle; omega
+  have hng : updateGroundedHysteresis params st.grounded airDist = false := by
+    unfold updateGroundedHysteresis
+    cases st.grounded <;> simp [hgtExit, hgtEnter]
+  have hcond : (0 < st.coyoteTimer - 1 && 0 < params.jumpBufferFrames) = true := by
+    simp only [Bool.and_eq_true, decide_eq_true_eq]
+    have hjb := params.jumpBufferPos
+    omega
+  simp [platformerStep, hng, hcond]
+
+/-- **Expired Coyote-Time Rejection Theorem (`coyote_expired_no_midair_jump`):**
+    Once `coyoteTimer = 0` while airborne (`groundDist > groundExitDist`), pressing jump CANNOT
+    fire a midair jump! -/
+theorem coyote_expired_no_midair_jump (params : PlatformerParams) (st : PlatformerState)
+    (airDist : WRat)
+    (hzero : st.coyoteTimer = 0)
+    (hair : WRat.lt params.groundExitDist airDist) :
+    (platformerStep params st { groundDist := airDist, jumpPressed := true }).jumpedThisStep = false := by
+  have hgtExit : WRat.ble airDist params.groundExitDist = false := by
+    cases hb : WRat.ble airDist params.groundExitDist with
+    | false => rfl
+    | true =>
+      have hle := (WRat.ble_iff _ _).mp hb
+      unfold WRat.lt at hair; unfold WRat.le at hle; omega
+  have hgtEnter : WRat.ble airDist params.groundEnterDist = false := by
+    cases hb : WRat.ble airDist params.groundEnterDist with
+    | false => rfl
+    | true =>
+      have hle := (WRat.ble_iff _ _).mp hb
+      have htr := wrat_lt_of_le_of_lt (wrat_le_of_lt params.hysteresisValid) hair
+      unfold WRat.lt at htr; unfold WRat.le at hle; omega
+  have hng : updateGroundedHysteresis params st.grounded airDist = false := by
+    unfold updateGroundedHysteresis
+    cases st.grounded <;> simp [hgtExit, hgtEnter]
+  simp [platformerStep, hng, hzero]
+
+/-- **Jump-Buffer Landing Theorem (`jump_buffer_fires_on_landing`):**
+    If the player pressed jump while airborne (`coyoteTimer = 0`, `jumpBufferFrames ≥ 2`),
+    landing on the very next frame (`groundDist ≤ groundEnterDist`, `jumpPressed = false`)
+    IMMEDIATELY triggers the buffered jump! -/
+theorem jump_buffer_fires_on_landing (params : PlatformerParams) (st : PlatformerState)
+    (airDist landDist : WRat)
+    (hbuf : 2 ≤ params.jumpBufferFrames)
+    (hzeroCoy : st.coyoteTimer = 0)
+    (hair : WRat.lt params.groundExitDist airDist)
+    (hland : WRat.le landDist params.groundEnterDist) :
+    let st1 := platformerStep params st { groundDist := airDist, jumpPressed := true }
+    let st2 := platformerStep params st1 { groundDist := landDist, jumpPressed := false }
+    st1.jumpedThisStep = false ∧
+    st1.jumpBufferTimer = params.jumpBufferFrames ∧
+    st2.jumpedThisStep = true ∧
+    st2.velY = params.jumpImpulse ∧
+    st2.coyoteTimer = 0 ∧
+    st2.jumpBufferTimer = 0 := by
+  have hgtExit : WRat.ble airDist params.groundExitDist = false := by
+    cases hb : WRat.ble airDist params.groundExitDist with
+    | false => rfl
+    | true =>
+      have hle := (WRat.ble_iff _ _).mp hb
+      unfold WRat.lt at hair; unfold WRat.le at hle; omega
+  have hgtEnter : WRat.ble airDist params.groundEnterDist = false := by
+    cases hb : WRat.ble airDist params.groundEnterDist with
+    | false => rfl
+    | true =>
+      have hle := (WRat.ble_iff _ _).mp hb
+      have htr := wrat_lt_of_le_of_lt (wrat_le_of_lt params.hysteresisValid) hair
+      unfold WRat.lt at htr; unfold WRat.le at hle; omega
+  have hng1 : updateGroundedHysteresis params st.grounded airDist = false := by
+    unfold updateGroundedHysteresis
+    cases st.grounded <;> simp [hgtExit, hgtEnter]
+  have hlandBle : WRat.ble landDist params.groundEnterDist = true :=
+    (WRat.ble_iff landDist params.groundEnterDist).mpr hland
+  have hcond2 : (0 < params.coyoteFrames && 0 < params.jumpBufferFrames - 1) = true := by
+    simp only [Bool.and_eq_true, decide_eq_true_eq]
+    exact ⟨params.coyotePos, by omega⟩
+  have hst1 : platformerStep params st { groundDist := airDist, jumpPressed := true } =
+      { posY            := st.posY + WRat.max (st.velY - params.gravity) (-params.maxFallSpeed)
+        velY            := WRat.max (st.velY - params.gravity) (-params.maxFallSpeed)
+        grounded        := false
+        coyoteTimer     := 0
+        jumpBufferTimer := params.jumpBufferFrames
+        jumpedThisStep  := false } := by
+    unfold platformerStep
+    dsimp only
+    rw [hng1, hzeroCoy]
+    simp
+  dsimp only
+  rw [hst1]
+  have hst2 : platformerStep params
+      { posY            := st.posY + WRat.max (st.velY - params.gravity) (-params.maxFallSpeed)
+        velY            := WRat.max (st.velY - params.gravity) (-params.maxFallSpeed)
+        grounded        := false
+        coyoteTimer     := 0
+        jumpBufferTimer := params.jumpBufferFrames
+        jumpedThisStep  := false }
+      { groundDist := landDist, jumpPressed := false } =
+      { posY            := (st.posY + WRat.max (st.velY - params.gravity) (-params.maxFallSpeed)) + params.jumpImpulse
+        velY            := params.jumpImpulse
+        grounded        := false
+        coyoteTimer     := 0
+        jumpBufferTimer := 0
+        jumpedThisStep  := true } := by
+    unfold platformerStep
+    simp only [updateGroundedHysteresis, Bool.false_eq_true, ↓reduceIte, hlandBle, hcond2]
+  rw [hst2]
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- **Double-Jump Prevention Theorem (`jump_consumes_both_timers`):**
+    Whenever `platformerStep` fires a jump (`jumpedThisStep = true`), BOTH `coyoteTimer` and
+    `jumpBufferTimer` are atomically zeroed and `grounded = false`! -/
+theorem jump_consumes_both_timers (params : PlatformerParams) (st : PlatformerState)
+    (inp : PlatformerInput)
+    (hj : (platformerStep params st inp).jumpedThisStep = true) :
+    (platformerStep params st inp).coyoteTimer = 0 ∧
+    (platformerStep params st inp).jumpBufferTimer = 0 ∧
+    (platformerStep params st inp).grounded = false := by
+  unfold platformerStep at hj ⊢
+  dsimp only at hj ⊢
+  by_cases hcond :
+      (0 < (if updateGroundedHysteresis params st.grounded inp.groundDist then params.coyoteFrames else st.coyoteTimer - 1) &&
+       0 < (if inp.jumpPressed then params.jumpBufferFrames else st.jumpBufferTimer - 1)) = true
+  · simp [hcond]
+  · simp [hcond] at hj
+
+end Platformer2D
 
 end Wrela.Vocab

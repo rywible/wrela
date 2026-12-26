@@ -276,18 +276,22 @@ def sadd (a b : I64) : I64 := a + b
 def ssub (a b : I64) : I64 := a - b
 def smul (a b : I64) : I64 := a * b
 def sneg (a : I64) : I64 := -a
-/-- Two's-complement signed 64-bit division matching RISC-V `DIV` (`Wrela.Isa.Rv64.rvDiv64`):
-    division by zero yields `-1` (`0xffffffffffffffff#64`), and `MIN_INT / -1` wraps to
-    `MIN_INT` (`0x8000000000000000#64`). -/
+/-- Two's-complement signed 64-bit division matching Wrela specification (`x / 0 = 0`,
+    `docs/V3_V4_GRAMMAR_SPEC.md` §4.1):
+    - Division by zero returns `0#64` (never `-1`, never traps).
+    - `MIN_INT / -1` wraps to `MIN_INT` (`0x8000000000000000#64`).
+    - All other pairs return exact truncated-toward-zero quotient `Int.tdiv a.toInt b.toInt`
+      (matching RISC-V `DIV` for every nonzero divisor `b ≠ 0#64`). -/
 def sdiv (a b : I64) : I64 :=
   if b == 0#64 then
-    0xffffffffffffffff#64
+    0#64
   else if a == 0x8000000000000000#64 && b == 0xffffffffffffffff#64 then
     0x8000000000000000#64
   else
     BitVec.ofInt 64 (Int.tdiv a.toInt b.toInt)
 /-- Two's-complement signed 64-bit remainder matching RISC-V `REM` (`Wrela.Isa.Rv64.rvRem64`):
-    remainder by zero yields dividend `a`, and `MIN_INT % -1` yields `0#64`. -/
+    remainder by zero yields dividend `a` (preserving `b * sdiv a b + srem a b = a`),
+    and `MIN_INT % -1` yields `0#64`. -/
 def srem (a b : I64) : I64 :=
   if b == 0#64 then
     a
@@ -295,6 +299,49 @@ def srem (a b : I64) : I64 :=
     0#64
   else
     BitVec.ofInt 64 (Int.tmod a.toInt b.toInt)
+/-- Computable signed-range check `MIN_INT ≤ n ∧ n ≤ MAX_INT`. -/
+def inSignedRangeBool (n : Int) : Bool :=
+  decide (MIN_INT ≤ n ∧ n ≤ MAX_INT)
+
+theorem inSignedRangeBool_eq_true_iff (n : Int) :
+    inSignedRangeBool n = true ↔ inSignedRange n := by
+  unfold inSignedRangeBool inSignedRange
+  exact decide_eq_true_iff
+
+/-- Checked non-overflowing signed 64-bit addition: returns `some (sadd a b)` iff
+    `toSignedInt a + toSignedInt b ∈ [MIN_INT, MAX_INT]`, else `none` on overflow. -/
+def saddChecked (a b : I64) : Option I64 :=
+  if inSignedRangeBool (toSignedInt a + toSignedInt b) then
+    some (sadd a b)
+  else
+    none
+
+/-- Checked non-overflowing signed 64-bit subtraction: returns `some (ssub a b)` iff
+    `toSignedInt a - toSignedInt b ∈ [MIN_INT, MAX_INT]`, else `none` on overflow. -/
+def ssubChecked (a b : I64) : Option I64 :=
+  if inSignedRangeBool (toSignedInt a - toSignedInt b) then
+    some (ssub a b)
+  else
+    none
+
+/-- Checked non-overflowing signed 64-bit multiplication: returns `some (smul a b)` iff
+    `toSignedInt a * toSignedInt b ∈ [MIN_INT, MAX_INT]`, else `none` on overflow. -/
+def smulChecked (a b : I64) : Option I64 :=
+  if inSignedRangeBool (toSignedInt a * toSignedInt b) then
+    some (smul a b)
+  else
+    none
+
+/-- Checked non-overflowing signed 64-bit division: returns `some 0#64` on `b = 0#64`
+    (matching Wrela `x / 0 = 0`), `none` on the sole signed overflow `MIN_INT / -1`,
+    and `some (sdiv a b)` otherwise. -/
+def sdivChecked (a b : I64) : Option I64 :=
+  if b == 0#64 then
+    some 0#64
+  else if a == 0x8000000000000000#64 && b == 0xffffffffffffffff#64 then
+    none
+  else
+    some (sdiv a b)
 def sar  (a : I64) (sh : Nat) : I64 := BitVec.sshiftRight a (sh % 64)
 def slt  (a b : I64) : Bool := BitVec.slt a b
 def sle  (a b : I64) : Bool := BitVec.sle a b
@@ -370,8 +417,130 @@ theorem smul_exact (a b : I64) (hr : inSignedRange (toSignedInt a * toSignedInt 
   rw [BitVec.toInt_mul]
   exact bmod_64_exact (BitVec.toInt a * BitVec.toInt b) hr.1 hr.2
 
-/-- Exact bit-for-bit equality between `I64.sdiv` and RV64M `DIV` (`Wrela.Isa.Rv64.rvDiv64`). -/
-theorem sdiv_eq_rvDiv64 (a b : I64) : sdiv a b = Wrela.Isa.Rv64.rvDiv64 a b := rfl
+/-- Soundness & completeness of `I64.saddChecked`: returns `some r` iff no signed overflow
+    occurs, in which case `toSignedInt r = toSignedInt a + toSignedInt b` exactly! -/
+theorem saddChecked_eq_some_iff (a b r : I64) :
+    saddChecked a b = some r ↔
+      inSignedRange (toSignedInt a + toSignedInt b) ∧ r = sadd a b := by
+  unfold saddChecked
+  by_cases h : inSignedRangeBool (toSignedInt a + toSignedInt b) = true
+  · have hr := (inSignedRangeBool_eq_true_iff _).mp h
+    simp only [h, ↓reduceIte, Option.some.injEq]
+    exact ⟨fun heq => ⟨hr, heq.symm⟩, fun ⟨_, heq⟩ => heq.symm⟩
+  · have hfalse : inSignedRangeBool (toSignedInt a + toSignedInt b) = false :=
+      Bool.eq_false_iff.mpr h
+    have hnr : ¬ inSignedRange (toSignedInt a + toSignedInt b) :=
+      fun hr => h ((inSignedRangeBool_eq_true_iff _).mpr hr)
+    simp [hfalse, hnr]
+
+theorem saddChecked_sound {a b r : I64} (h : saddChecked a b = some r) :
+    inSignedRange (toSignedInt a + toSignedInt b) ∧
+    r = sadd a b ∧
+    toSignedInt r = toSignedInt a + toSignedInt b := by
+  obtain ⟨hr, rfl⟩ := (saddChecked_eq_some_iff a b r).mp h
+  exact ⟨hr, rfl, sadd_exact a b hr⟩
+
+theorem saddChecked_none_iff (a b : I64) :
+    saddChecked a b = none ↔ ¬ inSignedRange (toSignedInt a + toSignedInt b) := by
+  unfold saddChecked
+  by_cases h : inSignedRangeBool (toSignedInt a + toSignedInt b) = true
+  · have hr := (inSignedRangeBool_eq_true_iff _).mp h
+    simp [h, hr]
+  · have hfalse : inSignedRangeBool (toSignedInt a + toSignedInt b) = false :=
+      Bool.eq_false_iff.mpr h
+    have hnr : ¬ inSignedRange (toSignedInt a + toSignedInt b) :=
+      fun hr => h ((inSignedRangeBool_eq_true_iff _).mpr hr)
+    simp [hfalse, hnr]
+
+/-- Soundness & completeness of `I64.ssubChecked`. -/
+theorem ssubChecked_eq_some_iff (a b r : I64) :
+    ssubChecked a b = some r ↔
+      inSignedRange (toSignedInt a - toSignedInt b) ∧ r = ssub a b := by
+  unfold ssubChecked
+  by_cases h : inSignedRangeBool (toSignedInt a - toSignedInt b) = true
+  · have hr := (inSignedRangeBool_eq_true_iff _).mp h
+    simp only [h, ↓reduceIte, Option.some.injEq]
+    exact ⟨fun heq => ⟨hr, heq.symm⟩, fun ⟨_, heq⟩ => heq.symm⟩
+  · have hfalse : inSignedRangeBool (toSignedInt a - toSignedInt b) = false :=
+      Bool.eq_false_iff.mpr h
+    have hnr : ¬ inSignedRange (toSignedInt a - toSignedInt b) :=
+      fun hr => h ((inSignedRangeBool_eq_true_iff _).mpr hr)
+    simp [hfalse, hnr]
+
+theorem ssubChecked_sound {a b r : I64} (h : ssubChecked a b = some r) :
+    inSignedRange (toSignedInt a - toSignedInt b) ∧
+    r = ssub a b ∧
+    toSignedInt r = toSignedInt a - toSignedInt b := by
+  obtain ⟨hr, rfl⟩ := (ssubChecked_eq_some_iff a b r).mp h
+  exact ⟨hr, rfl, ssub_exact a b hr⟩
+
+theorem ssubChecked_none_iff (a b : I64) :
+    ssubChecked a b = none ↔ ¬ inSignedRange (toSignedInt a - toSignedInt b) := by
+  unfold ssubChecked
+  by_cases h : inSignedRangeBool (toSignedInt a - toSignedInt b) = true
+  · have hr := (inSignedRangeBool_eq_true_iff _).mp h
+    simp [h, hr]
+  · have hfalse : inSignedRangeBool (toSignedInt a - toSignedInt b) = false :=
+      Bool.eq_false_iff.mpr h
+    have hnr : ¬ inSignedRange (toSignedInt a - toSignedInt b) :=
+      fun hr => h ((inSignedRangeBool_eq_true_iff _).mpr hr)
+    simp [hfalse, hnr]
+
+/-- Soundness & completeness of `I64.smulChecked`. -/
+theorem smulChecked_eq_some_iff (a b r : I64) :
+    smulChecked a b = some r ↔
+      inSignedRange (toSignedInt a * toSignedInt b) ∧ r = smul a b := by
+  unfold smulChecked
+  by_cases h : inSignedRangeBool (toSignedInt a * toSignedInt b) = true
+  · have hr := (inSignedRangeBool_eq_true_iff _).mp h
+    simp only [h, ↓reduceIte, Option.some.injEq]
+    exact ⟨fun heq => ⟨hr, heq.symm⟩, fun ⟨_, heq⟩ => heq.symm⟩
+  · have hfalse : inSignedRangeBool (toSignedInt a * toSignedInt b) = false :=
+      Bool.eq_false_iff.mpr h
+    have hnr : ¬ inSignedRange (toSignedInt a * toSignedInt b) :=
+      fun hr => h ((inSignedRangeBool_eq_true_iff _).mpr hr)
+    simp [hfalse, hnr]
+
+theorem smulChecked_sound {a b r : I64} (h : smulChecked a b = some r) :
+    inSignedRange (toSignedInt a * toSignedInt b) ∧
+    r = smul a b ∧
+    toSignedInt r = toSignedInt a * toSignedInt b := by
+  obtain ⟨hr, rfl⟩ := (smulChecked_eq_some_iff a b r).mp h
+  exact ⟨hr, rfl, smul_exact a b hr⟩
+
+theorem smulChecked_none_iff (a b : I64) :
+    smulChecked a b = none ↔ ¬ inSignedRange (toSignedInt a * toSignedInt b) := by
+  unfold smulChecked
+  by_cases h : inSignedRangeBool (toSignedInt a * toSignedInt b) = true
+  · have hr := (inSignedRangeBool_eq_true_iff _).mp h
+    simp [h, hr]
+  · have hfalse : inSignedRangeBool (toSignedInt a * toSignedInt b) = false :=
+      Bool.eq_false_iff.mpr h
+    have hnr : ¬ inSignedRange (toSignedInt a * toSignedInt b) :=
+      fun hr => h ((inSignedRangeBool_eq_true_iff _).mpr hr)
+    simp [hfalse, hnr]
+
+/-- Concrete overflow rejection witnesses for `saddChecked`, `ssubChecked`, `smulChecked`,
+    and `sdivChecked`. -/
+theorem checked_overflow_witnesses :
+    saddChecked 0x7fffffffffffffff#64 1#64 = none ∧
+    ssubChecked 0x8000000000000000#64 1#64 = none ∧
+    smulChecked 0x0000000100000000#64 0x0000000100000000#64 = none ∧
+    sdivChecked 0x8000000000000000#64 0xffffffffffffffff#64 = none := by
+  decide
+
+/-- Wrela spec §4.1 total division-by-zero law: `a / 0 = 0` for all `a : I64`. -/
+theorem sdiv_zero_right (a : I64) :
+    sdiv a 0#64 = 0#64 ∧ toSignedInt (sdiv a 0#64) = 0 := by
+  refine ⟨by simp [sdiv], by simp [sdiv]; decide⟩
+
+/-- For every nonzero divisor `b ≠ 0#64`, `I64.sdiv` agrees bit-for-bit with RV64M `DIV`
+    (`Wrela.Isa.Rv64.rvDiv64`). -/
+theorem sdiv_eq_rvDiv64_of_ne_zero (a b : I64) (hb : b ≠ 0#64) :
+    sdiv a b = Wrela.Isa.Rv64.rvDiv64 a b := by
+  unfold sdiv Wrela.Isa.Rv64.rvDiv64
+  have hbeq : (b == 0#64) = false := beq_false_of_ne hb
+  simp [hbeq]
 
 /-- Exact bit-for-bit equality between `I64.srem` and RV64M `REM` (`Wrela.Isa.Rv64.rvRem64`). -/
 theorem srem_eq_rvRem64 (a b : I64) : srem a b = Wrela.Isa.Rv64.rvRem64 a b := rfl
@@ -414,21 +583,21 @@ private theorem int_tdiv_inSignedRange {a b : I64}
         exact Nat.le_trans h1 (Nat.le_trans h2 (by decide))
       omega
 
-/-- Complete RISC-V `DIV` exactness specification for `I64.sdiv`:
-    1. Matches `Wrela.Isa.Rv64.rvDiv64` bit-for-bit on all 64-bit operands.
-    2. Division by zero returns `-1` (`0xffffffffffffffff#64`).
+/-- Complete exactness specification for `I64.sdiv` (matching Wrela `x / 0 = 0` and RV64M `DIV`
+    on nonzero divisors):
+    1. Division by zero returns `0#64` (`toSignedInt = 0`, matching `V3_V4_GRAMMAR_SPEC.md` §4.1).
+    2. For every `b ≠ 0#64`, `sdiv a b = Wrela.Isa.Rv64.rvDiv64 a b`.
     3. `MIN_INT / -1` wraps to `MIN_INT` (`0x8000000000000000#64`).
     4. All other pairs return exact truncated-toward-zero quotient `Int.tdiv a.toInt b.toInt`. -/
 theorem sdiv_rv64_exact (a b : I64) :
-    sdiv a b = Wrela.Isa.Rv64.rvDiv64 a b ∧
-    (b = 0#64 → sdiv a b = 0xffffffffffffffff#64 ∧ toSignedInt (sdiv a b) = -1) ∧
+    (b = 0#64 → sdiv a b = 0#64 ∧ toSignedInt (sdiv a b) = 0) ∧
+    (b ≠ 0#64 → sdiv a b = Wrela.Isa.Rv64.rvDiv64 a b) ∧
     (a = 0x8000000000000000#64 → b = 0xffffffffffffffff#64 →
       sdiv a b = 0x8000000000000000#64 ∧ toSignedInt (sdiv a b) = MIN_INT) ∧
     (b ≠ 0#64 → ¬ (a = 0x8000000000000000#64 ∧ b = 0xffffffffffffffff#64) →
       toSignedInt (sdiv a b) = Int.tdiv (toSignedInt a) (toSignedInt b)) := by
-  refine ⟨rfl, ?_, ?_, ?_⟩
-  · intro hb; subst hb
-    refine ⟨by simp [sdiv], by simp [sdiv]; decide⟩
+  refine ⟨?_, sdiv_eq_rvDiv64_of_ne_zero a b, ?_, ?_⟩
+  · intro hb; subst hb; exact sdiv_zero_right a
   · intro ha hb; subst ha; subst hb
     refine ⟨by decide, by decide⟩
   · intro hb0 hnoOvf
@@ -444,6 +613,34 @@ theorem sdiv_rv64_exact (a b : I64) :
           exact absurd ⟨beq_iff_eq.mp ha, beq_iff_eq.mp hb⟩ hnoOvf
     simp only [hbeq0, hovf, Bool.false_eq_true, ↓reduceIte]
     exact toSignedInt_ofSignedInt (Int.tdiv a.toInt b.toInt) (int_tdiv_inSignedRange hb0 hnoOvf)
+
+/-- Soundness of `I64.sdivChecked`: returns `some r` iff not `MIN_INT / -1`, and satisfies
+    `b = 0 → r = 0#64` and `b ≠ 0 → toSignedInt r = Int.tdiv (toSignedInt a) (toSignedInt b)`. -/
+theorem sdivChecked_sound {a b r : I64} (h : sdivChecked a b = some r) :
+    r = sdiv a b ∧
+    (b = 0#64 → r = 0#64 ∧ toSignedInt r = 0) ∧
+    (b ≠ 0#64 →
+      ¬ (a = 0x8000000000000000#64 ∧ b = 0xffffffffffffffff#64) ∧
+      toSignedInt r = Int.tdiv (toSignedInt a) (toSignedInt b)) := by
+  unfold sdivChecked at h
+  by_cases hb0 : b = 0#64
+  · subst hb0
+    simp only [beq_self_eq_true, ↓reduceIte, Option.some.injEq] at h
+    subst h
+    exact ⟨by simp [sdiv], fun _ => ⟨rfl, by decide⟩, fun hne => absurd rfl hne⟩
+  · have hbeq0 : (b == 0#64) = false := beq_false_of_ne hb0
+    simp only [hbeq0, Bool.false_eq_true, ↓reduceIte] at h
+    by_cases hovf : (a == 0x8000000000000000#64 && b == 0xffffffffffffffff#64) = true
+    · simp [hovf] at h
+    · have hovfF : (a == 0x8000000000000000#64 && b == 0xffffffffffffffff#64) = false :=
+        Bool.eq_false_iff.mpr hovf
+      simp only [hovfF, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h
+      subst h
+      have hnoOvf : ¬ (a = 0x8000000000000000#64 ∧ b = 0xffffffffffffffff#64) := by
+        rintro ⟨rfl, rfl⟩
+        simp at hovfF
+      exact ⟨rfl, fun h0 => absurd h0 hb0,
+             fun _ => ⟨hnoOvf, (sdiv_rv64_exact a b).2.2.2 hb0 hnoOvf⟩⟩
 
 end I64
 
@@ -1605,6 +1802,307 @@ theorem dbspSumStream_productive (maxDelta : Nat) :
   refine ⟨(acc + listIntSum inp.val, none), acc + listIntSum inp.val, inp.val.length + 1,
           Nat.le_refl _,
           dbspSumStream_chunk_fuel_exact maxDelta acc inp (inp.val.length + 1) (Nat.le_refl _),
+          rfl⟩
+
+/-! ### Generalized Parametric DBSP over Arbitrary Abelian Groups (`DbspGroup α`) & Keyed Deltas -/
+
+/-- Abelian group structure underlying general DBSP Z-sets, keyed multi-aggregates,
+    and incremental view maintenance (`D` differentiation and `I` integration). -/
+structure DbspGroup (α : Type) where
+  zero      : α
+  add       : α → α → α
+  neg       : α → α
+  add_assoc : ∀ a b c : α, add (add a b) c = add a (add b c)
+  add_comm  : ∀ a b : α, add a b = add b a
+  zero_add  : ∀ a : α, add zero a = a
+  add_neg   : ∀ a : α, add a (neg a) = zero
+
+namespace DbspGroup
+
+def sub {α : Type} (G : DbspGroup α) (a b : α) : α :=
+  G.add a (G.neg b)
+
+theorem add_zero {α : Type} (G : DbspGroup α) (a : α) : G.add a G.zero = a := by
+  rw [G.add_comm, G.zero_add]
+
+theorem neg_add {α : Type} (G : DbspGroup α) (a : α) : G.add (G.neg a) a = G.zero := by
+  rw [G.add_comm, G.add_neg]
+
+theorem add_sub_cancel {α : Type} (G : DbspGroup α) (a b : α) :
+    G.add (G.sub a b) b = a := by
+  unfold sub
+  rw [G.add_assoc, G.neg_add, G.add_zero]
+
+theorem sub_add_cancel {α : Type} (G : DbspGroup α) (a b : α) :
+    G.sub (G.add a b) a = b := by
+  unfold sub
+  rw [G.add_comm a b, G.add_assoc, G.add_neg, G.add_zero]
+
+end DbspGroup
+
+/-- Keyed DBSP delta chunk: list of `(key, groupDelta)` updates. -/
+abbrev KeyedDelta (α : Type) := List (U64 × α)
+
+/-- Keyed DBSP materialized state (Z-set / keyed aggregate map `U64 → α`). -/
+abbrev KeyedState (α : Type) := U64 → α
+
+/-- Empty keyed DBSP state mapping every key to `G.zero`. -/
+def KeyedState.empty {α : Type} (G : DbspGroup α) : KeyedState α :=
+  fun _ => G.zero
+
+/-- Pointwise group addition of two keyed DBSP states. -/
+def KeyedState.add {α : Type} (G : DbspGroup α) (s1 s2 : KeyedState α) : KeyedState α :=
+  fun k => G.add (s1 k) (s2 k)
+
+/-- Pointwise group subtraction of two keyed DBSP states. -/
+def KeyedState.sub {α : Type} (G : DbspGroup α) (s1 s2 : KeyedState α) : KeyedState α :=
+  fun k => G.sub (s1 k) (s2 k)
+
+/-- Exact keyed batch aggregation over a single delta list at key `k`. -/
+def keyedDeltaSumAt {α : Type} (G : DbspGroup α) (d : KeyedDelta α) (k : U64) : α :=
+  d.foldr (fun kv acc => if kv.1 == k then G.add kv.2 acc else acc) G.zero
+
+theorem keyedDeltaSumAt_append {α : Type} (G : DbspGroup α) (d1 d2 : KeyedDelta α) (k : U64) :
+    keyedDeltaSumAt G (d1 ++ d2) k = G.add (keyedDeltaSumAt G d1 k) (keyedDeltaSumAt G d2 k) := by
+  induction d1 with
+  | nil =>
+    simp only [List.nil_append, keyedDeltaSumAt, List.foldr_nil, G.zero_add]
+  | cons kv rest ih =>
+    simp only [List.cons_append, keyedDeltaSumAt, List.foldr_cons] at ih ⊢
+    by_cases h : kv.1 == k
+    · simp only [h, ↓reduceIte]
+      rw [ih, G.add_assoc]
+    · simp only [h, Bool.false_eq_true, ↓reduceIte]
+      exact ih
+
+/-- Single-key update helper for incremental DBSP state mutation. -/
+def keyedStateUpdate {α : Type} (G : DbspGroup α) (st : KeyedState α) (kv : U64 × α) : KeyedState α :=
+  fun k => if kv.1 == k then G.add (st k) kv.2 else st k
+
+/-- Apply a keyed delta chunk incrementally in one `O(len(delta))` foldl pass. -/
+def dbspKeyedApplyDelta {α : Type} (G : DbspGroup α) (st : KeyedState α) (d : KeyedDelta α) :
+    KeyedState α :=
+  d.foldl (keyedStateUpdate G) st
+
+/-- Exact operation count of processing one keyed delta chunk: `len(delta) + 1`. -/
+def dbspKeyedDeltaSteps {α : Type} : KeyedDelta α → Nat
+  | []      => 1
+  | _ :: xs => 1 + dbspKeyedDeltaSteps xs
+
+theorem dbspKeyedDeltaSteps_eq {α : Type} (d : KeyedDelta α) :
+    dbspKeyedDeltaSteps d = d.length + 1 := by
+  induction d with
+  | nil => rfl
+  | cons _ rest ih => simp [dbspKeyedDeltaSteps, ih]; omega
+
+/-- Incremental keyed DBSP step returning `(updatedState, stepsUsed)`. -/
+def dbspKeyedStep {α : Type} (G : DbspGroup α) (st : KeyedState α) (d : KeyedDelta α) :
+    KeyedState α × Nat :=
+  (dbspKeyedApplyDelta G st d, dbspKeyedDeltaSteps d)
+
+/-- Run incremental keyed DBSP over a sequence of keyed delta chunks. -/
+def dbspKeyedRunIncremental {α : Type} (G : DbspGroup α) (st : KeyedState α) :
+    List (KeyedDelta α) → KeyedState α
+  | []      => st
+  | d :: ds => dbspKeyedRunIncremental G (dbspKeyedStep G st d).1 ds
+
+/-- Full batch recomputation over all historical keyed deltas flattened from scratch. -/
+def dbspKeyedBatchRecompute {α : Type} (G : DbspGroup α) (deltas : List (KeyedDelta α)) :
+    KeyedState α :=
+  fun k => keyedDeltaSumAt G deltas.flatten k
+
+private theorem dbspKeyedApplyDelta_at {α : Type} (G : DbspGroup α) (d : KeyedDelta α)
+    (st : KeyedState α) (k : U64) :
+    dbspKeyedApplyDelta G st d k = G.add (st k) (keyedDeltaSumAt G d k) := by
+  induction d generalizing st with
+  | nil =>
+    simp only [dbspKeyedApplyDelta, List.foldl_nil, keyedDeltaSumAt, List.foldr_nil, G.add_zero]
+  | cons kv rest ih =>
+    change dbspKeyedApplyDelta G (keyedStateUpdate G st kv) rest k =
+      G.add (st k) (if kv.1 == k then G.add kv.2 (keyedDeltaSumAt G rest k) else keyedDeltaSumAt G rest k)
+    rw [ih (keyedStateUpdate G st kv)]
+    unfold keyedStateUpdate
+    by_cases h : kv.1 == k
+    · simp only [h, ↓reduceIte]
+      rw [G.add_assoc]
+    · simp only [h, Bool.false_eq_true, ↓reduceIte]
+
+private theorem dbspKeyedRunIncremental_shift {α : Type} (G : DbspGroup α)
+    (deltas : List (KeyedDelta α)) (st : KeyedState α) (k : U64) :
+    dbspKeyedRunIncremental G st deltas k =
+      G.add (st k) (dbspKeyedBatchRecompute G deltas k) := by
+  induction deltas generalizing st with
+  | nil =>
+    simp only [dbspKeyedRunIncremental, dbspKeyedBatchRecompute, List.flatten_nil,
+               keyedDeltaSumAt, List.foldr_nil, G.add_zero]
+  | cons d ds ih =>
+    unfold dbspKeyedRunIncremental dbspKeyedStep
+    dsimp only
+    rw [ih (dbspKeyedApplyDelta G st d), dbspKeyedApplyDelta_at]
+    unfold dbspKeyedBatchRecompute
+    simp only [List.flatten_cons, keyedDeltaSumAt_append]
+    rw [G.add_assoc]
+
+/-- **General Parametric DBSP Incremental Equivalence & Change-Proportional Cost Theorem
+    (`dbsp_group_incremental_eq`):**
+    For ANY Abelian group `G : DbspGroup α` and ANY stream of keyed delta chunks `deltas`,
+    incremental keyed DBSP computes the EXACT same materialized state at every key `k : U64`
+    as full batch recomputation over `deltas.flatten`, while running in strictly
+    `len(delta) + 1` steps per chunk! -/
+theorem dbsp_group_incremental_eq {α : Type} (G : DbspGroup α) (deltas : List (KeyedDelta α)) :
+    (∀ k : U64,
+      dbspKeyedRunIncremental G (KeyedState.empty G) deltas k =
+        dbspKeyedBatchRecompute G deltas k) ∧
+    (∀ d : KeyedDelta α, (dbspKeyedStep G (KeyedState.empty G) d).2 ≤ d.length + 1) := by
+  constructor
+  · intro k
+    rw [dbspKeyedRunIncremental_shift, KeyedState.empty, G.zero_add]
+  · intro d
+    simp [dbspKeyedStep, dbspKeyedDeltaSteps_eq]
+
+/-- DBSP stream differentiation operator `D(s)[0] = s[0]`, `D(s)[t+1] = s[t+1] - s[t]`. -/
+def dbspDiff {α : Type} (G : DbspGroup α) (s : Nat → KeyedState α) : Nat → KeyedState α
+  | 0     => s 0
+  | t + 1 => KeyedState.sub G (s (t + 1)) (s t)
+
+/-- DBSP stream integration operator `I(d)[0] = d[0]`, `I(d)[t+1] = I(d)[t] + d[t+1]`. -/
+def dbspIntegrate {α : Type} (G : DbspGroup α) (d : Nat → KeyedState α) : Nat → KeyedState α
+  | 0     => d 0
+  | t + 1 => KeyedState.add G (dbspIntegrate G d t) (d (t + 1))
+
+/-- Fundamental DBSP inversion law #1 (`I ∘ D = id`): integrating differentiated streams
+    recovers the exact keyed state at every time `t` and key `k`! -/
+theorem dbsp_group_integrate_diff {α : Type} (G : DbspGroup α) (s : Nat → KeyedState α) :
+    ∀ (t : Nat) (k : U64), dbspIntegrate G (dbspDiff G s) t k = s t k := by
+  intro t k
+  induction t with
+  | zero => rfl
+  | succ m ih =>
+    change G.add (dbspIntegrate G (dbspDiff G s) m k) (G.sub (s (m + 1) k) (s m k)) = s (m + 1) k
+    rw [ih, G.add_comm, G.add_sub_cancel]
+
+/-- Fundamental DBSP inversion law #2 (`D ∘ I = id`): differentiating integrated deltas
+    recovers the exact keyed delta at every time `t` and key `k`! -/
+theorem dbsp_group_diff_integrate {α : Type} (G : DbspGroup α) (d : Nat → KeyedState α) :
+    ∀ (t : Nat) (k : U64), dbspDiff G (dbspIntegrate G d) t k = d t k := by
+  intro t k
+  cases t with
+  | zero => rfl
+  | succ m =>
+    exact G.sub_add_cancel (dbspIntegrate G d m k) (d (m + 1) k)
+
+/-- Standard integer Z-set / running-sum group `DbspGroup Int`. -/
+def dbspGroupInt : DbspGroup Int where
+  zero      := 0
+  add       := (· + ·)
+  neg       := (- ·)
+  add_assoc := Int.add_assoc
+  add_comm  := Int.add_comm
+  zero_add  := Int.zero_add
+  add_neg   := by intro a; omega
+
+/-- Product Abelian group `DbspGroup (α × β)` supporting multi-column keyed aggregates
+    (e.g., simultaneous `(count, sum)` Z-sets in a single incremental pass!). -/
+def dbspGroupProd {α β : Type} (G1 : DbspGroup α) (G2 : DbspGroup β) : DbspGroup (α × β) where
+  zero      := (G1.zero, G2.zero)
+  add       := fun x y => (G1.add x.1 y.1, G2.add x.2 y.2)
+  neg       := fun x => (G1.neg x.1, G2.neg x.2)
+  add_assoc := fun a b c => Prod.ext (G1.add_assoc a.1 b.1 c.1) (G2.add_assoc a.2 b.2 c.2)
+  add_comm  := fun a b => Prod.ext (G1.add_comm a.1 b.1) (G2.add_comm a.2 b.2)
+  zero_add  := fun a => Prod.ext (G1.zero_add a.1) (G2.zero_add a.2)
+  add_neg   := fun a => Prod.ext (G1.add_neg a.1) (G2.add_neg a.2)
+
+/-- Micro-tick transition for a productive keyed DBSP stream over any `DbspGroup α`. -/
+def dbspKeyedMicroTick {α : Type} (G : DbspGroup α) :
+    (KeyedState α × Option (KeyedDelta α)) → KeyedDelta α →
+      StreamTick (KeyedState α × Option (KeyedDelta α)) (KeyedState α)
+  | (st, none), d =>
+    match d with
+    | []       => .emit (st, none) st
+    | kv :: xs => .stutter (keyedStateUpdate G st kv, some xs)
+  | (st, some []), _ =>
+    .emit (st, none) st
+  | (st, some (kv :: xs)), _ =>
+    .stutter (keyedStateUpdate G st kv, some xs)
+
+/-- Productive `StreamSpec` for general parametric keyed DBSP over any `DbspGroup α`
+    with exact `len(delta) + 1` per-chunk step bound! -/
+def dbspKeyedStream {α : Type} (G : DbspGroup α) (maxDelta : Nat) :
+    StreamSpec (KeyedState α × Option (KeyedDelta α))
+      { d : KeyedDelta α // d.length ≤ maxDelta } (KeyedState α) :=
+  { initState  := (KeyedState.empty G, none)
+    stateInv   := fun st => st.2 = none
+    tick       := fun st inp => dbspKeyedMicroTick G st inp.val
+    chunkBound := fun inp => inp.val.length + 1 }
+
+private theorem dbspKeyedMicroTick_pending_run {α : Type} (G : DbspGroup α) (maxDelta : Nat)
+    (st : KeyedState α) (rem : KeyedDelta α)
+    (inp : { d : KeyedDelta α // d.length ≤ maxDelta }) (fuel : Nat)
+    (hfuel : rem.length + 1 ≤ fuel) :
+    runChunkFuel (dbspKeyedStream G maxDelta) (st, some rem) inp fuel =
+      some ((dbspKeyedApplyDelta G st rem, none), dbspKeyedApplyDelta G st rem, rem.length + 1) := by
+  induction rem generalizing st fuel with
+  | nil =>
+    cases fuel with
+    | zero => simp at hfuel
+    | succ k =>
+      unfold runChunkFuel
+      have ht : (dbspKeyedStream G maxDelta).tick (st, some []) inp = .emit (st, none) st := rfl
+      rw [ht]
+      rfl
+  | cons kv xs ih =>
+    cases fuel with
+    | zero => simp at hfuel
+    | succ k =>
+      simp only [List.length_cons] at hfuel
+      unfold runChunkFuel
+      have ht : (dbspKeyedStream G maxDelta).tick (st, some (kv :: xs)) inp =
+          .stutter (keyedStateUpdate G st kv, some xs) := rfl
+      rw [ht]
+      dsimp only
+      rw [ih (keyedStateUpdate G st kv) k (by omega)]
+      rfl
+
+theorem dbspKeyedStream_chunk_fuel_exact {α : Type} (G : DbspGroup α) (maxDelta : Nat)
+    (st : KeyedState α) (inp : { d : KeyedDelta α // d.length ≤ maxDelta })
+    (fuel : Nat) (hfuel : inp.val.length + 1 ≤ fuel) :
+    runChunkFuel (dbspKeyedStream G maxDelta) (st, none) inp fuel =
+      some ((dbspKeyedApplyDelta G st inp.val, none),
+            dbspKeyedApplyDelta G st inp.val, inp.val.length + 1) := by
+  rcases inp with ⟨d, hd⟩
+  cases d with
+  | nil =>
+    cases fuel with
+    | zero => simp at hfuel
+    | succ k =>
+      unfold runChunkFuel
+      have ht : (dbspKeyedStream G maxDelta).tick (st, none) ⟨[], hd⟩ = .emit (st, none) st := rfl
+      rw [ht]
+      rfl
+  | cons kv xs =>
+    cases fuel with
+    | zero => simp at hfuel
+    | succ k =>
+      simp only [List.length_cons] at hd hfuel
+      unfold runChunkFuel
+      have ht : (dbspKeyedStream G maxDelta).tick (st, none) ⟨kv :: xs, hd⟩ =
+          .stutter (keyedStateUpdate G st kv, some xs) := rfl
+      rw [ht]
+      dsimp only
+      rw [dbspKeyedMicroTick_pending_run G maxDelta (keyedStateUpdate G st kv) xs ⟨kv :: xs, hd⟩ k (by omega)]
+      rfl
+
+/-- Productivity theorem for generalized keyed DBSP streams over ANY `DbspGroup α`! -/
+theorem dbspKeyedStream_productive {α : Type} (G : DbspGroup α) (maxDelta : Nat) :
+    ProductiveStream (dbspKeyedStream G maxDelta) := by
+  refine ⟨rfl, fun inp => by simp [dbspKeyedStream], ?_⟩
+  intro st inp hinv
+  rcases st with ⟨cur, rem⟩
+  change rem = none at hinv
+  subst hinv
+  refine ⟨(dbspKeyedApplyDelta G cur inp.val, none), dbspKeyedApplyDelta G cur inp.val,
+          inp.val.length + 1, Nat.le_refl _,
+          dbspKeyedStream_chunk_fuel_exact G maxDelta cur inp (inp.val.length + 1) (Nat.le_refl _),
           rfl⟩
 
 end Wrela.Core.DataAndStreams
