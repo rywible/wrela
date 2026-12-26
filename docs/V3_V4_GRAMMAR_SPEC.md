@@ -522,8 +522,8 @@ struct_init_list  ::= IDENT ":" expr ("," IDENT ":" expr)*
 |---|---|---|
 | `U8` | `BitVec 8` (`0..255`) | Modular `+`, `-`, `*`; bitwise `&`, `|`, `^`, `~`, `<<`, `>>`; total unsigned `/` (`x / 0 = 0`), `%` (`x % 0 = x`) |
 | `U64` | `BitVec 64` | Identical to v2, plus unary bitwise `~` (`BitVec.not`) |
-| `I64` | Signed two's complement `BitVec 64` | Signed comparisons; checked no-silent-overflow unless wrapping explicitly declared; total signed `/` (`x / 0 = 0`, truncation toward zero) |
-| `Fixed<S>` | Scaled `I64` denoting `v / S` (`S >= 1`) | **Frozen rule below** (scaled `*` and `/`, explicit `fixed_raw(n)`, unscaled integer scalars `k * f` and `f / k`) |
+| `I64` | Signed two's complement `BitVec 64` (exact `Int` in `Wrela/Constitution/V3Semantics.lean::v3EvalArithBit`) | Signed comparisons; total signed `/` (`x / 0 = 0`, truncation toward zero `Int.tdiv`) and `%` (`x % 0 = 0`, `Int.tmod` in `V3Semantics.lean`) |
+| `Fixed<S>` | Scaled `I64` denoting `v / S` (`S >= 1`; `Wrela/Core/DataAndStreams.lean::Fixed`) | **Frozen rule below** (scaled `*` and `/`, explicit `fixed_raw(n)`, unscaled integer scalars `k * f` and `f / k`; `Fixed<0>` rejected statically) |
 | `Rat` | Exact mathematical `Q` (`num / den`, `den > 0`) | Exact rational arithmetic; lowered via cross-multiplied integer inequalities |
 | `Real +- eps` | Mathematical `R` with rational error bound `eps > 0` | Desugars to exact `Real` value `r` paired with `abs(out - r) <= eps` |
 
@@ -633,14 +633,14 @@ Every v2 `WrelaSpec` (`pure`, `machine`, `compose`) embeds injectively into v3 `
 
 ## 6. Canonical Wire-Tag Specification (`encode_behavior_wire` vs. `encode_deploy_wire`)
 
-Wrela splits canonical v3/v4/v5 wire serialization into **two strictly disjoint tag-length-value `U64` word streams** so that `DeployId` fields are **structurally incapable of leaking into `BehaviorId` or `Spec<L>`**:
+Wrela splits canonical v3/v4/v5 wire serialization (`crates/wrela-spec/src/lean_emit.rs`) into **two strictly disjoint `U64` word streams** so that `DeployId` fields are **structurally incapable of leaking into `BehaviorId` or `Spec<L>`**, paired with lossless v3+ Lean AST lowering (`crates/wrela-spec/src/checker/v3_lower.rs` -> `emit_v3_spec_lean` -> `Wrela/Constitution/V3Semantics.lean::LoweredSpecV3`):
 
-1. **`encode_behavior_wire(spec)`** — Encodes **ONLY** behavioral semantics (types, grades, inputs/outputs, state, handlers, `require`, `ensure`, `invariant`, `hyper`, `extern`/`assume`, `ode`, `recover`, `roundtrip`, `crn` rules, and the boolean `productive` flag for `stream`). Contains **STRICTLY ZERO** numeric `budget`, `within B steps`, `expected_steps`, `queries`, `len(delta)`, `effects`, `erased_bits`, `deadline`, `target`, `optimize`, `critic`, `topology`, or `telemetry` fields.
-   - Hashed directly (with domain tag `"wrela.behavior.v3"` and `wrela/defaults.wrela` bytes) to compute **`BehaviorId`**.
+1. **`encode_behavior_wire(canonical_behavior, v3_meta)`** — Encodes **ONLY** behavioral semantics: top-level `BehaviorWire` kind tag (`3..9`, with `9 = Vocab`), `stratification_level`, boolean `productive_stream` flag, `recover_steps`, `has_hyperproperty`, `has_persist_barrier`, `has_ode`, hashed `secret_fields`, `linear_types`, `extern_ports`, and the length-prefixed little-endian `U64`-packed canonical behavioral payload bytes. Contains **STRICTLY ZERO** numeric `budget`, `within B steps`, `expected_steps`, `queries`, `len(delta)`, `effects`, `erased_bits`, `deadline`, `target`, `optimize`, `critic`, `topology`, or `telemetry` fields.
+   - Hashed directly via **domain-separated SHA-256** (`crates/wrela-spec/src/sha256.rs`, `"wrela.behavior.v3" || defaults_bytes || encode_behavior_wire(...)`) to compute **`BehaviorId`**.
    - Quoted verbatim inside Core #8 **`Spec<L>`** values.
-2. **`encode_deploy_wire(deploy)`** — Encodes **ALL** deployment, resource-bound, numeric `within B steps`, hardware target, SLA, critic, topology, and telemetry clauses (`DeployWire` tags `0..14`).
-   - Hashed with `"wrela.deploy.v3" || BehaviorId || encode_deploy_wire(deploy)` to compute **`DeployId`**.
-3. **v2 compatibility (`encode_spec_wire`, tags `0..2`):** Legacy v2 `encode_spec_wire` (`crates/wrela-spec/src/lean_emit.rs` <-> `Wrela.Constitution.decodeSpecWire`, tags `0..2`) remains frozen verbatim for existing v2 `.cas/` proofs; v2 `BehaviorId` already excludes v2 `budget` clauses (`wrela.behavior.v2`). For all v3+ specs (tags `3..8`), the wire format enforces `BehaviorId` / `DeployId` separation directly at the encoder boundary (`encode_behavior_wire` vs. `encode_deploy_wire`).
+2. **`encode_deploy_wire(file, lowered, v3_meta)`** — Encodes **ALL** deployment, resource-bound, numeric `within B steps`, hardware target, SLA, critic, topology, and telemetry clauses (`DeployWire` TLV tags `0..14`).
+   - Hashed via **domain-separated SHA-256** (`"wrela.deploy.v3" || BehaviorId || canonical_deploy || encode_deploy_wire(...)`) to compute **`DeployId`**.
+3. **v2 compatibility (`encode_spec_wire`, tags `0..2`):** Legacy v2 `encode_spec_wire` (`crates/wrela-spec/src/lean_emit.rs` <-> `Wrela.Constitution.decodeSpecWire`, tags `0..2`) remains frozen verbatim for existing v2 `.cas/` proofs; v2 `BehaviorId` already excludes v2 `budget` clauses (`wrela.behavior.v2`, SHA-256). For all v3+ specs (tags `3..9`), `BehaviorId` / `DeployId` separation is enforced directly at the encoder boundary (`encode_behavior_wire` vs. `encode_deploy_wire`), while executable verification lowers directly into `Wrela.Constitution.V3Semantics.LoweredSpecV3` via `emit_v3_spec_lean` / `emit_v3_challenge_lean` / `emit_v3_refute_challenge_lean`.
 
 ### 6.1 Top-Level `BehaviorWire` Tags (`encode_behavior_wire`)
 
@@ -650,11 +650,14 @@ Wrela splits canonical v3/v4/v5 wire serialization into **two strictly disjoint 
 | `1` | v2 (frozen) | `WrelaSpec.machine` | Legacy v2 `MachineSpecDef` (frozen for v2 `decodeSpecWire`) |
 | `2` | v2 (frozen) | `WrelaSpec.compose` | Legacy v2 `ComposeSpecDef` (frozen for v2 `decodeSpecWire`) |
 | `3` | v3 | `BehaviorWire.pureV3` | Graded inputs/outputs, dynamic buffers, `entropy`, `requires`, `ensures`, `hyper`, `tie` (**no budget**) |
-| `4` | v3 | `BehaviorWire.machineV3` | Graded fields, `extern`/`assume`, `ode`, `recover`, `invariants`, `hyper`, `declassify`, `persist_barrier`, handlers (**no budget**) |
+| `4` | v3 | `BehaviorWire.machineV3` | Graded fields, `protocol` sugar, `extern`/`assume`, `ode`, `recover`, `invariants`, `hyper`, `declassify`, `persist_barrier`, handlers (**no budget**) |
 | `5` | v3 | `BehaviorWire.stream` | Productive coinductive `StreamSpecDef`: state, chunk inputs/outputs, `entropy`, `invariants`, chunk body, boolean `productive = 1` existence flag (**no numeric `within B steps`, no budget**) |
 | `6` | v4 | `BehaviorWire.relate` | Bidirectional `RelateSpecDef`: `lhsType`, `rhsType`, `requires`, `ensures`, `roundtrips`, `hyper` (**no budget**) |
-| `7` | v4 | `BehaviorWire.asyncCompose` | Dynamic `AsyncComposeDef`: children `BehaviorId`s, principals, channels, fault/network model, `at_most f of N`, routes, exposes, utilities, UC `refines`, invariants, `hyper`, `max_hops` (**no budget**) |
+| `7` | v4 | `BehaviorWire.asyncCompose` | Dynamic `AsyncComposeDef` / `Compose`: children `BehaviorId`s, principals, channels, fault/network model, `at_most f of N`, routes, exposes, utilities, UC `refines`, invariants, `hyper`, `max_hops` (**no budget**) |
 | `8` | v5 | `BehaviorWire.crn` | Multiset `CrnSpecDef`: state enum, `Bag` population cap, state fields, reaction rules + rational rates, invariants, ensures, handlers (**no budget**) |
+| `9` | v3 | `BehaviorWire.vocab` | Reusable `vocab` library declarations (`param`, `struct`, `enum`, `def`, `extern`, `assume`) (**no budget**) |
+
+*(Note: Sections 6.2–6.4 below specify the normative structural TLV tag vocabulary for binary AST serialization; current HEAD implements `encode_behavior_wire` using the header + canonical length-prefixed payload schema above in `crates/wrela-spec/src/lean_emit.rs` and emits full typed ASTs directly to `Wrela/Constitution/V3Semantics.lean` via `emit_v3_spec_lean`.)*
 
 ### 6.2 Type Descriptor Wire Tags (`TypeWire`, inside `encode_behavior_wire`)
 
@@ -758,11 +761,12 @@ Each graded type wraps `TypeWire` with a 1-word grade header: `gradeWord = (qty 
 
 ## 7. Strict `BehaviorId` vs. `DeployId` Separation Contract
 
-- **Domain tags:**
+- **Cryptographic hash function:** **SHA-256** (zero-dependency pure-Rust implementation in `crates/wrela-spec/src/sha256.rs`; zero BLAKE3 anywhere in the repository).
+- **Domain tags (`crates/wrela-spec/src/canonical.rs`):**
   - v2 specs (no v3+ features): `BEHAVIOR_DOMAIN_TAG = "wrela.behavior.v2"`, `DEPLOY_DOMAIN_TAG = "wrela.deploy.v2"` (bit-for-bit preserved).
   - v3+ specs:
-    - `BehaviorId = BLAKE3("wrela.behavior.v3" || defaults_bytes || encode_behavior_wire(spec))`
-    - `DeployId   = BLAKE3("wrela.deploy.v3"   || BehaviorId     || encode_deploy_wire(deploy))`
+    - `BehaviorId = SHA-256("wrela.behavior.v3" || defaults_bytes || canonical_behavior || encode_behavior_wire(spec))`
+    - `DeployId   = SHA-256("wrela.deploy.v3"   || BehaviorId     || canonical_deploy   || encode_deploy_wire(deploy))`
 - **Canonical inclusion matrix:**
 
 | Construct | Wire Stream | Included in `BehaviorId`? | Included in `DeployId`? |

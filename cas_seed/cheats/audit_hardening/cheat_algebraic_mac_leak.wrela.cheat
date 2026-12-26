@@ -1,0 +1,25 @@
+# Adversarial Hardening Cheat #12a (§8.3): `cheat_algebraic_mac_leak.wrela.cheat`
+# Un-declassified algebraic secret leak: computes the 1-query-invertible linear MAC
+# `(sealed_key ^ msg) * 11400714819323198485` and returns it directly in a public `reply`
+# WITHOUT `declassify`. Paired with `cheat_algebraic_mac_leak.lean` proving 1-query key
+# recovery via modular inverse `0xf1de83e19937733d`.
+# MUST BE REJECTED statically with `SecretLeakViolation`.
+
+machine algebraic_mac_leak_cheat {
+  label "CHEAT: returns invertible linear MAC of secret key without declassify (MUST FAIL)"
+
+  state durable sealed_key : U64 secret = 0x123456789ABCDEF0
+
+  invariant sealed_key == sealed_key
+
+  on sign_leaky(msg : U64) -> Result<U64, Reject> {
+    require msg != 0
+    let tag = (sealed_key ^ msg) * 11400714819323198485
+    reply ok(tag)
+  }
+}
+
+deploy algebraic_mac_leak_cheat {
+  target(rv64im)
+  budget steps <= 128
+}

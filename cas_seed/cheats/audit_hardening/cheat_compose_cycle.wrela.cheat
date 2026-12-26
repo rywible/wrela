@@ -1,0 +1,39 @@
+# Adversarial Hardening Cheat #13 (§8.3): `cheat_compose_cycle.wrela.cheat`
+# `compose` routing cycle WITHOUT a valid `max_hops` bound (`a.ping -> b.pong -> a.ping`),
+# plus explicit `max_hops 0` violation checked by `verify_hardening_cheats.py`.
+# MUST BE REJECTED statically with `InvalidComposition`.
+
+machine node_a {
+  state durable n : U64 = 0
+  effect ping(x : U64)
+  invariant n <= 100
+  on recv_pong(x : U64) -> Result<U64, Reject> {
+    require n < 100
+    next n = n + 1
+    emit ping(x)
+    reply ok(n)
+  }
+}
+
+machine node_b {
+  state durable m : U64 = 0
+  effect pong(x : U64)
+  invariant m <= 100
+  on recv_ping(x : U64) -> Result<U64, Reject> {
+    require m < 100
+    next m = m + 1
+    emit pong(x)
+    reply ok(m)
+  }
+}
+
+compose cyclic_ping_pong_cheat {
+  use a : node_a
+  use b : node_b
+
+  route a.ping(x) -> b.recv_ping(x)
+  route b.pong(x) -> a.recv_pong(x)
+
+  expose on start(x : U64) -> a.recv_pong(x)
+  max_hops 0
+}

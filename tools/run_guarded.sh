@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Host-safe execution wrapper for heavy Wrela cargo/lake/lean tasks on 12-thread / 13 GiB workstations.
+# Host-safe execution wrapper for heavy Wrela cargo/lake/lean tasks.
 # Enforces:
-#   - max 3 concurrent heavy builders (via flock slot pool in /tmp/wrela_builder_slots)
-#   - 3.5 GiB per-task memory cap via systemd-run --user --scope (when available)
+#   - max N concurrent heavy builders (via per-user flock slot pool, O_APPEND lock open)
+#   - per-task memory cap via systemd-run --user --scope (with warning + ulimit fallback)
 #   - nice -n 10 + ionice -c 2 -n 6
-#   - bounded CARGO_BUILD_JOBS=3 and LEAN_NUM_THREADS=2
+#   - bounded CARGO_BUILD_JOBS / LEAN_NUM_THREADS / RAYON_NUM_THREADS
+#   - optional auto-detection of local sccache and mold when installed on the host
 #
 # Usage:
 #   bash tools/run_guarded.sh [--mem 3500M] [--slots 3] -- <command> [args...]
@@ -13,15 +14,24 @@ set -euo pipefail
 
 MEM_CAP="${WRELA_GUARD_MEM:-3500M}"
 MAX_SLOTS="${WRELA_GUARD_SLOTS:-3}"
-SLOT_DIR="${WRELA_GUARD_SLOT_DIR:-/tmp/wrela_builder_slots}"
+USER_UID="$(id -u)"
+SLOT_DIR="${WRELA_GUARD_SLOT_DIR:-${XDG_RUNTIME_DIR:-/tmp}/wrela_builder_slots_${USER_UID}}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --mem)
+      if [[ $# -lt 2 ]]; then
+        echo "run_guarded.sh: --mem requires an argument" >&2
+        exit 2
+      fi
       MEM_CAP="$2"
       shift 2
       ;;
     --slots)
+      if [[ $# -lt 2 ]]; then
+        echo "run_guarded.sh: --slots requires an argument" >&2
+        exit 2
+      fi
       MAX_SLOTS="$2"
       shift 2
       ;;
@@ -40,17 +50,53 @@ if [[ $# -eq 0 ]]; then
   exit 2
 fi
 
-mkdir -p "$SLOT_DIR"
+if ! [[ "$MAX_SLOTS" =~ ^[0-9]+$ ]] || (( MAX_SLOTS < 1 )); then
+  echo "run_guarded.sh: --slots must be a positive integer (>= 1), got '${MAX_SLOTS}'" >&2
+  exit 2
+fi
+
+parse_mem_to_kib() {
+  local raw="$1"
+  local num unit
+  if [[ "$raw" =~ ^([0-9]+)([KkMmGgTt]?)[Bb]?$ ]]; then
+    num="${BASH_REMATCH[1]}"
+    unit="${BASH_REMATCH[2]}"
+  else
+    return 1
+  fi
+  if (( num < 1 )); then
+    return 1
+  fi
+  case "$unit" in
+    ""|K|k) echo "$num" ;;
+    M|m)    echo $(( num * 1024 )) ;;
+    G|g)    echo $(( num * 1024 * 1024 )) ;;
+    T|t)    echo $(( num * 1024 * 1024 * 1024 )) ;;
+    *)      return 1 ;;
+  esac
+}
+
+MEM_KIB="$(parse_mem_to_kib "$MEM_CAP" || true)"
+if [[ -z "$MEM_KIB" ]]; then
+  echo "run_guarded.sh: invalid --mem value '${MEM_CAP}' (expected e.g. 3500M, 12G)" >&2
+  exit 2
+fi
+
+mkdir -p -m 0700 "$SLOT_DIR"
 
 # Acquire one of MAX_SLOTS advisory flock slots so at most MAX_SLOTS heavy builders run at once.
+# Open with O_APPEND (`>>`) BEFORE flock so we NEVER truncate an active holder's lockfile.
 LOCK_FD=""
 acquire_slot() {
   while true; do
     for ((i = 0; i < MAX_SLOTS; i++)); do
       local lock_file="$SLOT_DIR/slot_${i}.lock"
-      exec {fd}>"$lock_file"
+      exec {fd}>>"$lock_file"
       if flock -n "$fd"; then
         LOCK_FD="$fd"
+        if command -v truncate >/dev/null 2>&1; then
+          truncate -s 0 "$lock_file" 2>/dev/null || true
+        fi
         printf '%s\n' "$$" >&"$fd"
         return 0
       fi
@@ -74,6 +120,32 @@ export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
 export LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-2}"
 export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-3}"
 
+# Optional host-local Rust build acceleration (only enabled when installed).
+if [[ "${WRELA_NO_SCCACHE:-0}" != "1" ]] && [[ -z "${RUSTC_WRAPPER:-}" ]]; then
+  if SCCACHE_BIN="$(command -v sccache 2>/dev/null)"; then
+    export RUSTC_WRAPPER="$SCCACHE_BIN"
+  fi
+fi
+
+if [[ "${WRELA_NO_MOLD:-0}" != "1" ]] && [[ -z "${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}" ]]; then
+  if [[ "$(uname -s 2>/dev/null || true)" == "Linux" ]] && [[ "$(uname -m 2>/dev/null || true)" == "x86_64" ]]; then
+    MOLD_LIBEXEC=""
+    for candidate in "${HOME}/.local/mold/libexec/mold" "/usr/libexec/mold" "/usr/local/libexec/mold"; do
+      if [[ -x "${candidate}/ld" ]]; then
+        MOLD_LIBEXEC="$candidate"
+        break
+      fi
+    done
+    if [[ -n "$MOLD_LIBEXEC" ]]; then
+      export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER:-cc}"
+      export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-B${MOLD_LIBEXEC}"
+    elif command -v mold >/dev/null 2>&1; then
+      export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER:-cc}"
+      export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
+    fi
+  fi
+fi
+
 CMD=("$@")
 if command -v ionice >/dev/null 2>&1; then
   CMD=(ionice -c 2 -n 6 "${CMD[@]}")
@@ -88,4 +160,6 @@ if [[ "${WRELA_GUARD_NO_SYSTEMD:-0}" != "1" ]] && command -v systemd-run >/dev/n
   fi
 fi
 
+echo "run_guarded.sh: warning: systemd-run --user unavailable; applying ulimit -v ${MEM_KIB} KiB memory guard (${MEM_CAP})" >&2
+ulimit -v "$MEM_KIB" 2>/dev/null || echo "run_guarded.sh: warning: ulimit -v ${MEM_KIB} could not be raised above hard limit" >&2
 exec "${CMD[@]}"

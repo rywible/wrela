@@ -136,6 +136,10 @@ vocab CelStyle {
     && pal.hysteresis >= fixed_raw(0)
     && pal.hysteresis <= fixed_raw(4096)
     && (forall i in 0..pal.band_count:
+          unit_channel(pal.palette[i].r)
+          && unit_channel(pal.palette[i].g)
+          && unit_channel(pal.palette[i].b))
+    && (forall i in 0..pal.band_count:
           (i + 1 < pal.band_count) -> (pal.thresholds[i] < pal.thresholds[i + 1]))
 
   # Deterministic luminance band quantization into 0..band_count.

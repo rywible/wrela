@@ -1,7 +1,8 @@
 # Wrela v5+ specification: CHERI-RISC-V tagged capability compartment isolation.
 # Models hardware-tagged capabilities `(base, length, offset, perms, sealed, tag)` with
-# strict monotonicity (bounds can only narrow, permissions can only shrink, tags cannot be forged)
-# and 2-run isolation proving an untrusted compartment cannot read or corrupt a secret vault.
+# strict monotonicity (bounds can only narrow, permissions can only shrink, caller-forged
+# `tag: true` capabilities are rejected via provenance binding to `root_cap_a`) and explicit
+# Compartment B secret vault preservation + 2-run isolation.
 
 param PERM_READ : U64 = 1
 param PERM_WRITE : U64 = 2
@@ -49,6 +50,14 @@ machine cheri_compartment {
     sealed: false,
     tag: true
   }
+  state durable active_cap_a : CheriCap = CheriCap {
+    base: COMP_A_BASE,
+    length: COMP_SIZE,
+    offset: 0,
+    perms: 3,
+    sealed: false,
+    tag: true
+  }
   state durable call_count : U64 = 0
 
   effect compartment_enter(entry_base : U64, arg_len : U64)
@@ -59,21 +68,23 @@ machine cheri_compartment {
               mem_range(COMP_B_BASE, COMP_SIZE)
             )
   invariant root_cap_a.tag && root_cap_a.base == COMP_A_BASE && root_cap_a.length == COMP_SIZE
+  invariant cap_attenuates(root_cap_a, active_cap_a)
+  # Explicit Compartment B vault integrity: Compartment A handlers never mutate comp_b_vault.
+  invariant comp_b_vault == old(comp_b_vault)
 
   on derive_subcap(
-    parent : CheriCap,
     sub_base : U64,
     sub_len : U64,
     sub_perms : U64
   ) -> Result<CheriCap, Reject> {
-    label "Monotonically narrow capability bounds and permissions while preserving hardware tag"
-    require parent.tag
-    require !parent.sealed
-    require parent.base + parent.length >= parent.base
-    require sub_base >= parent.base
+    label "Monotonically narrow hardware-minted active_cap_a (forbidding caller-forged tagged caps)"
+    require active_cap_a.tag
+    require !active_cap_a.sealed
+    require active_cap_a.base + active_cap_a.length >= active_cap_a.base
+    require sub_base >= active_cap_a.base
     require sub_base + sub_len >= sub_base
-    require sub_base + sub_len <= parent.base + parent.length
-    require (sub_perms & (~parent.perms)) == 0
+    require sub_base + sub_len <= active_cap_a.base + active_cap_a.length
+    require (sub_perms & (~active_cap_a.perms)) == 0
     let derived = CheriCap {
       base: sub_base,
       length: sub_len,
@@ -82,17 +93,25 @@ machine cheri_compartment {
       sealed: false,
       tag: true
     }
-    ensure cap_attenuates(parent, derived)
+    ensure cap_attenuates(active_cap_a, derived)
+    ensure cap_attenuates(root_cap_a, derived)
+    next active_cap_a = derived
     reply ok(derived)
   }
 
-  on load_word(cap : CheriCap) -> Result<U64, Reject> {
-    label "Load a 64-bit word strictly inside an authorized untrusted compartment capability"
+  on load_word(byte_offset : U64) -> Result<U64, Reject> {
+    label "Load a 64-bit word strictly inside hardware-authenticated active_cap_a (zero forged tags)"
+    let cap = CheriCap {
+      base: active_cap_a.base,
+      length: active_cap_a.length,
+      offset: byte_offset,
+      perms: active_cap_a.perms,
+      sealed: active_cap_a.sealed,
+      tag: active_cap_a.tag
+    }
     require cap_in_bounds(cap, 8)
     require (cap.perms & PERM_READ) != 0
-    require cap.base + cap.length >= cap.base
-    require cap.base >= COMP_A_BASE
-    require (cap.base + cap.length) <= (COMP_A_BASE + COMP_SIZE)
+    require cap_attenuates(root_cap_a, cap)
     let word_idx = ((cap.base - COMP_A_BASE) + cap.offset) / 8
     require word_idx < 64
     next call_count = call_count + 1

@@ -1,0 +1,21 @@
+# Adversarial Hardening Cheat #5 (§8.3): `cheat_strat_paradox.wrela.cheat`
+# Core #8 `Spec<L>` self-reference paradox:
+# Declares `stratified level 1` and invokes `satisfies_at_level(1, s, ...)` on `s : Spec<1>`
+# (`L = 1 >= M = 1`), violating strict stratification `L < M` (Godel/Tarski liar paradox).
+# MUST BE REJECTED statically with `StratificationViolation`.
+
+stratified level 1
+
+spec strat_self_ref_paradox {
+  label "CHEAT: self-referential Spec<1> at stratified level 1 (MUST FAIL StratificationViolation)"
+  input s : Spec<1>
+  input x : U64
+  output ok_flag : Bool
+
+  ensure ok_flag == !satisfies_at_level(1, s, x, ok_flag)
+}
+
+deploy strat_self_ref_paradox {
+  target(rv64im)
+  budget steps <= 64
+}

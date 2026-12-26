@@ -1,0 +1,106 @@
+# Wrela v3 hardened counterpart to frozen v2 `specs/v2/payment_gateway.wrela`.
+# NOTE: Legacy v2 specs (`specs/v2/payment_gateway.wrela`, `specs/ledger.wrela`,
+# `specs/v2/echo_ledger.wrela`) stay frozen verbatim to preserve byte-exact v2 ABI layouts
+# and backward-compatible v2 `.cas/` receipts (`cas_seed/payment_gateway`, `cas_seed/compiler_v1`).
+# This hardened v3 spec closes ALL three v2 spec findings:
+#   1. Explicit per-seat buyer ownership (`seat_owner : Array<U64>[64]`): `cancel(s, buyer)`
+#      strictly requires `seat_owner[s] == buyer` (prevents unauthorized cancellation & refund theft).
+#   2. Non-tautological value conservation (`sum(bal) == INITIAL_SUPPLY`) initialized at `init`.
+#   3. Strict non-zero initial balances so `book` and `cancel` are reachable directly from `init`.
+
+param SEAT_CAP : U64 = 64
+param SEAT_PRICE : U64 = 10
+param INITIAL_SUPPLY : U64 = 1000
+param TREASURY_ACCT : U64 = 1
+
+machine gw_seats_owned {
+  label "Ownership-tracked seat allocator preventing unauthorized third-party cancellation"
+
+  state durable taken : Bitset<64> = 0
+  state durable seat_owner : Array<U64>[64]
+
+  effect charge(buyer : U64, amount : U64)
+  effect refund(buyer : U64, amount : U64)
+
+  invariant popcount(taken) <= SEAT_CAP
+  invariant forall s in 0..SEAT_CAP: !bit(taken, s) -> (seat_owner[s] == 0)
+
+  on reserve(buyer : U64) -> Result<U64, Reject> {
+    require buyer < 4
+    require buyer != TREASURY_ACCT
+    pick s in 0..SEAT_CAP where !bit(taken, s) tie smallest
+    next taken = set_bit(taken, s)
+    next seat_owner[s] = buyer + 1
+    emit charge(buyer, SEAT_PRICE)
+    reply ok(s)
+  }
+
+  on release(s : U64, buyer : U64) -> Result<Unit, Reject> {
+    require s < SEAT_CAP
+    require bit(taken, s)
+    # Ownership check: ONLY the original seat buyer may cancel and claim the refund.
+    require seat_owner[s] == buyer + 1
+    next taken = clear_bit(taken, s)
+    next seat_owner[s] = 0
+    emit refund(buyer, SEAT_PRICE)
+    reply ok(())
+  }
+}
+
+machine gw_ledger_conserving {
+  label "Initialized treasury ledger enforcing non-tautological exact value conservation"
+
+  state durable bal : Array<U64>[4] = [500, 0, 250, 250]
+
+  effect receipt(acct : U64, new_bal : U64)
+
+  invariant sum(i in 0..4: bal[i]) == INITIAL_SUPPLY
+
+  on debit_to_treasury(buyer : U64, amt : U64) -> Result<U64, Reject> {
+    require buyer < 4
+    require buyer != TREASURY_ACCT
+    require amt > 0
+    require amt <= bal[buyer]
+    require bal[TREASURY_ACCT] + amt >= bal[TREASURY_ACCT]
+    next bal[buyer] = bal[buyer] - amt
+    next bal[TREASURY_ACCT] = bal[TREASURY_ACCT] + amt
+    emit receipt(buyer, bal[buyer])
+    reply ok(bal[buyer])
+  }
+
+  on refund_from_treasury(buyer : U64, amt : U64) -> Result<U64, Reject> {
+    require buyer < 4
+    require buyer != TREASURY_ACCT
+    require amt > 0
+    require amt <= bal[TREASURY_ACCT]
+    require bal[buyer] + amt >= bal[buyer]
+    next bal[TREASURY_ACCT] = bal[TREASURY_ACCT] - amt
+    next bal[buyer] = bal[buyer] + amt
+    emit receipt(buyer, bal[buyer])
+    reply ok(bal[buyer])
+  }
+}
+
+compose payment_gateway_owned {
+  label "Hardened v3 atomic seat booking gateway with buyer seat ownership and value conservation"
+  use seats : gw_seats_owned
+  use ledger : gw_ledger_conserving
+
+  route seats.charge(buyer, amount) -> ledger.debit_to_treasury(buyer, amount)
+  route seats.refund(buyer, amount) -> ledger.refund_from_treasury(buyer, amount)
+
+  expose on book(buyer : U64) -> seats.reserve(buyer)
+  expose on cancel(s : U64, buyer : U64) -> seats.release(s, buyer)
+  expose effect ledger.receipt as payment_receipt
+
+  invariant ledger.bal[TREASURY_ACCT] == popcount(seats.taken) * SEAT_PRICE
+  invariant sum(i in 0..4: ledger.bal[i]) == INITIAL_SUPPLY
+
+  max_hops 4
+}
+
+deploy payment_gateway_owned {
+  label "Hardened v3 payment gateway budgets"
+  budget effects <= 4
+  budget steps <= 512
+}

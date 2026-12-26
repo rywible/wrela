@@ -1,12 +1,13 @@
-# Wrela v4 Core #1 specification: float-free Real +/- eps fixed-point square root.
-# Uses exact Fixed<65536> scaled integers and exact rational error tolerance eps
-# with zero IEEE-754 floats, zero NaN, and proved monotonicity.
+# Wrela v4 Core #1 specification: float-free exact Fixed<65536> floor square root.
+# Uses exact Fixed<65536> scaled integers and the exact 1-ULP floor-sqrt bracket
+# `out^2 <= x < (out + 1/65536)^2` (so `|out^2 - x| <= (2*out + 1/65536)/65536 <= eps`)
+# with zero IEEE-754 floats, zero NaN, and proved exact monotonicity.
 
 param FIXED_SCALE : U64 = 65536
 param MAX_INPUT_FIXED : Fixed<65536> = fixed_raw(65536000000)
 
 spec fixed_sqrt {
-  label "Compute exact fixed-point square root within rational tolerance |out * out - x| <= eps"
+  label "Compute exact Fixed<65536> floor square root with proved 1-ULP and rational error bounds"
 
   input x : Fixed<65536>
   input eps : Rat
@@ -14,14 +15,21 @@ spec fixed_sqrt {
 
   require x >= fixed_raw(0)
   require x <= MAX_INPUT_FIXED
-  require eps >= 1 / 16384
+  # Over x in [0, 1_000_000], max floor-sqrt squared residual is < 2000/65536 < 1/32.
+  require eps >= 1 / 32
   require eps <= 1 / 1
 
   # Non-negative fixed-point output with zero silent overflow.
   ensure out >= fixed_raw(0)
   ensure out <= fixed_raw(65536000)
 
-  # Exact real-valued error bound: |out * out - x| <= eps (no IEEE-754 floats).
+  # Exact Fixed<65536> floor-sqrt ULP bracket: out^2 <= x < (out + 1/65536)^2.
+  ensure to_real(out) * to_real(out) <= to_real(x)
+  ensure to_real(x) < to_real(out + fixed_raw(1)) * to_real(out + fixed_raw(1))
+
+  # Exact rational ULP residual bound and global tolerance bound (zero IEEE-754 floats).
+  ensure abs(to_real(out) * to_real(out) - to_real(x))
+         <= (2 * to_real(out) + (1 / 65536)) / 65536
   ensure abs(to_real(out) * to_real(out) - to_real(x)) <= eps
 
   # Exact special-case boundary anchor at zero.
@@ -29,13 +37,13 @@ spec fixed_sqrt {
 }
 
 hyperproperty fixed_sqrt_monotone on fixed_sqrt {
-  label "Square root approximation is monotone across ordered inputs at matching precision"
+  label "Exact floor square root is monotone across ordered inputs at matching precision"
   forall run1, run2:
     (run1.eps == run2.eps && run1.x <= run2.x) ->
-      (run1.out <= run2.out + fixed_raw(1))
+      (run1.out <= run2.out)
 }
 
 deploy fixed_sqrt {
-  label "Fixed-iteration integer binary/Newton square root step budget"
-  budget steps <= 128
+  label "Feasible 26-iteration binary RV64IM fixed-point square root step budget (max 163 <= 256)"
+  budget steps <= 256
 }

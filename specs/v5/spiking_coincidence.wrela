@@ -1,7 +1,9 @@
 # Wrela v5+ specification: event-driven LIF spiking coincidence detector.
 # Pure exact Fixed<1024> neuromorphic dynamics (zero IEEE-754 floats):
 # - Single isolated input spike (weight 640/1024 < 1024/1024) never fires alone.
-# - Coincident spikes on channels 0 and 1 within 1 tick exceed threshold and emit a spike.
+# - Repeated spikes on the SAME channel never trigger a false coincidence firing.
+# - Coincident spikes on DISTINCT channels (`channel != last_channel`) within 1 tick
+#   exceed threshold and emit a spike.
 # - Enforces an absolute refractory period guaranteeing a strict firing-rate upper bound
 #   over every sliding 100-tick window.
 
@@ -13,6 +15,7 @@ param LEAK_DEN : U64 = 4
 param REFRACTORY_TICKS : U64 = 10
 param WINDOW_TICKS : U64 = 100
 param MAX_WINDOW_SPIKES : U64 = 10
+param NO_CHANNEL : U64 = 2
 
 def apply_exact_leak(v : Fixed<1024>, dt : U64) -> Fixed<1024> =
   if dt == 0 then v
@@ -23,10 +26,12 @@ def apply_exact_leak(v : Fixed<1024>, dt : U64) -> Fixed<1024> =
   else fixed_raw(0)
 
 machine spiking_coincidence {
-  label "Event-driven exact Fixed<1024> LIF coincidence neuron with bounded firing rate"
+  label "Event-driven exact Fixed<1024> LIF distinct-channel coincidence neuron with bounded firing rate"
 
   state durable membrane_v : Fixed<1024> = fixed_raw(0)
   state durable last_event_ts : U64 = 0
+  state durable last_channel : U64 = 2
+  state durable last_channel_valid : Bool = false
   state durable refract_until : U64 = 0
   state durable recent_spikes : Array<U64>[10]
   state durable total_fired : U64 = 0
@@ -35,6 +40,8 @@ machine spiking_coincidence {
 
   # Sub-threshold membrane invariant after every event step.
   invariant membrane_v >= fixed_raw(0) && membrane_v < V_THRESHOLD
+  invariant !last_channel_valid -> (membrane_v == fixed_raw(0) && last_channel == NO_CHANNEL)
+  invariant last_channel_valid -> (last_channel <= 1)
 
   # Bounded firing-rate invariant: refractory period separates any two recorded spikes
   # by at least REFRACTORY_TICKS, capping firing to <= 10 spikes per 100 ticks.
@@ -48,7 +55,7 @@ machine spiking_coincidence {
             <= MAX_WINDOW_SPIKES
 
   on spike_in(channel : U64, ts : U64) -> Result<Bool, Reject> {
-    label "Process an incoming synaptic spike event and fire iff coincidence crosses threshold"
+    label "Process synaptic spike and fire iff distinct channels (ch_a != ch_b) coincide past threshold"
     require channel <= 1
     require ts >= last_event_ts
     require total_fired < 18446744073709551615
@@ -56,25 +63,39 @@ machine spiking_coincidence {
     let dt = ts - last_event_ts
     let decayed_v = apply_exact_leak(membrane_v, dt)
     let weight = if channel == 0 then WEIGHT_CH0 else WEIGHT_CH1
+    let distinct_channel = last_channel_valid && (channel != last_channel)
 
     if ts < refract_until {
       # Inside absolute refractory period: ignore input, keep membrane clamped at rest.
       next membrane_v = fixed_raw(0)
+      next last_channel = NO_CHANNEL
+      next last_channel_valid = false
       next last_event_ts = ts
       reply ok(false)
-    } else if decayed_v + weight >= V_THRESHOLD {
-      # Coincidence threshold reached: fire output spike, reset membrane, enter refractory.
+    } else if distinct_channel && (decayed_v + weight >= V_THRESHOLD) {
+      # Distinct-channel coincidence threshold reached: fire spike, reset membrane, enter refractory.
       let slot = total_fired % MAX_WINDOW_SPIKES
       next membrane_v = fixed_raw(0)
+      next last_channel = NO_CHANNEL
+      next last_channel_valid = false
       next last_event_ts = ts
       next refract_until = ts + REFRACTORY_TICKS
       next recent_spikes[slot] = ts
       next total_fired = total_fired + 1
       emit emit_spike(ts, fixed_raw(0))
       reply ok(true)
+    } else if last_channel_valid && (channel == last_channel) {
+      # Same-channel repeat NEVER triggers coincidence; refresh single-channel excitation.
+      next membrane_v = weight
+      next last_channel = channel
+      next last_channel_valid = true
+      next last_event_ts = ts
+      reply ok(false)
     } else {
-      # Sub-threshold integration: retain decayed + weighted membrane potential.
+      # Sub-threshold integration from rest or distinct channel with decayed potential < threshold.
       next membrane_v = decayed_v + weight
+      next last_channel = channel
+      next last_channel_valid = true
       next last_event_ts = ts
       reply ok(false)
     }

@@ -1,7 +1,8 @@
 /-
   FixedSqrtProof.lean:
   v4 AC 3 — Float-free exact `Fixed<65536>` RV64IM binary square root (`fixed_sqrt.bin`)
-  and 6-kernel `RealBound` (`|out^2 - x| <= eps`) proof matching
+  and 6-kernel ULP bracket (`out^2 <= x < (out + 1/65536)^2`), `RealBound` (`|out^2 - x| <= eps`),
+  and exact RV64IM step-budget (`steps <= 163 <= 256`) proof matching
   `specs/v4/fixed_sqrt.wrela` and `Wrela.Core.DataAndStreams.RealBound`.
 
   Zero `sorry`, zero custom axioms, zero `native_decide` / `bv_decide`, zero floats.
@@ -24,6 +25,9 @@ def fixedSqrtWords : List InstWord :=
 
 /-- Maximum supported Q16.16 fixed-point input (`1_000_000.0` in `Fixed<65536>`). -/
 def MAX_FIXED_X : Nat := 65536000000
+
+/-- Spec deployment step budget (`deploy fixed_sqrt { budget steps <= 256 }`). -/
+def FIXED_SQRT_STEP_BUDGET : Nat := 256
 
 /-- Positive fixed-point scale `65536 = 2^16`. -/
 theorem scale65536_pos : (65536 : Nat) > 0 := by decide
@@ -68,9 +72,6 @@ private theorem bv_ofNat_mul (a b : Nat) :
   apply BitVec.eq_of_toNat_eq
   simp [BitVec.toNat_mul, BitVec.toNat_ofNat]
 
-private theorem pow2_le_26 (k : Nat) (hk : k ≤ 26) : 2 ^ k ≤ 2 ^ 26 :=
-  Nat.pow_le_pow_right (by decide) hk
-
 private theorem bv_ushiftRight1_pow2 (k : Nat) (hk : k < 26) :
     BitVec.ushiftRight (BitVec.ofNat 64 (2 ^ (k + 1))) 1 = BitVec.ofNat 64 (2 ^ k) := by
   have hlt1 : 2 ^ (k + 1) < 2 ^ 64 := Nat.pow_lt_pow_right (by decide) (by omega)
@@ -92,7 +93,8 @@ private theorem sll16_eq_mul (x : Nat) (hx : x ≤ MAX_FIXED_X) :
   omega
 
 /-- Inductive 26-bit binary integer-square-root loop proof for instructions 5..10.
-    For bit position `k` (`0 ≤ k ≤ 25`), maintains `r^2 ≤ n < (r + 2^(k+1))^2` and `r + 2^(k+1) ≤ 2^26`. -/
+    For bit position `k` (`0 ≤ k ≤ 25`), maintains `r^2 ≤ n < (r + 2^(k+1))^2`,
+    `r + 2^(k+1) ≤ 2^26`, and exact step-count envelope `5 * (k + 1) ≤ steps ≤ 6 * (k + 1)`. -/
 private theorem fixed_sqrt_loop (n : Nat) (hn : n < 2 ^ 52) :
     ∀ (k : Nat) (r : Nat) (s : MachineState),
       k ≤ 25 →
@@ -107,6 +109,7 @@ private theorem fixed_sqrt_loop (n : Nat) (hn : n < 2 ^ 52) :
       s.getReg .x7 = BitVec.ofNat 64 (2 ^ k) →
       ∃ steps s' rf,
         stepN steps s = some s' ∧
+        steps ≤ 6 * (k + 1) ∧
         s'.code = s.code ∧
         s'.pc = CODE_BASE + BitVec.ofNat 64 (4 * 11) ∧
         s'.getReg .x1 = HALT_ADDR ∧
@@ -121,14 +124,12 @@ private theorem fixed_sqrt_loop (n : Nat) (hn : n < 2 ^ 52) :
     have hcandLt : cand < 2 ^ 26 := by simp [cand]; omega
     have h52 : 2 ^ 26 * 2 ^ 26 = 2 ^ 52 := by decide
     have hsqLt : cand * cand < 2 ^ 52 := by rw [← h52]; exact Nat.mul_lt_mul'' hcandLt hcandLt
-    -- Step 5: ADD x28, x6, x7 -> r + 1
     obtain ⟨s1, hs1, hp1', hc1, _, _, hr1⟩ :=
       mk_step_reg (by decide) (step_ADD s .x28 .x6 .x7
         (fetch_at_code s 5 _ hcode hpc rfl (by decide)))
     have hp1 : s1.pc = CODE_BASE + BitVec.ofNat 64 (4 * 6) := by rw [hp1', hpc]; rfl
     have hx28_1 : s1.getReg .x28 = BitVec.ofNat 64 cand := by
       rw [hr1, if_pos rfl, hx6, hx7, bv_ofNat_add]
-    -- Step 6: MUL x29, x28, x28 -> cand * cand
     obtain ⟨s2, hs2, hp2', hc2, _, _, hr2⟩ :=
       mk_step_reg (by decide) (step_MUL s1 .x29 .x28 .x28
         (fetch_at_code s1 6 _ (hc1.trans hcode) hp1 rfl (by decide)))
@@ -137,7 +138,6 @@ private theorem fixed_sqrt_loop (n : Nat) (hn : n < 2 ^ 52) :
       rw [hr2, if_pos rfl, hx28_1, bv_ofNat_mul]
     have hx5_2 : s2.getReg .x5 = BitVec.ofNat 64 n := by
       rw [hr2, if_neg (by decide), hr1, if_neg (by decide), hx5]
-    -- Step 7: BLTU x5, x29, 8 -> idx 9 if n < cand^2
     obtain ⟨s3, hs3, hp3', hc3, _, _, hr3⟩ :=
       mk_step_pc (step_BLTU s2 .x5 .x29 8#13
         (fetch_at_code s2 7 _ (hc2.trans (hc1.trans hcode)) hp2 rfl (by decide))
@@ -148,10 +148,8 @@ private theorem fixed_sqrt_loop (n : Nat) (hn : n < 2 ^ 52) :
       rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat,
           Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
     by_cases hlt : n < cand * cand
-    · -- Branch taken to idx 9: r stays r
-      have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * 9) := by
+    · have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * 9) := by
         rw [hp3', hultEq]; simp [hlt, hp2]; rfl
-      -- Step 9: SRLI x7, x7, 1 -> 0
       obtain ⟨s4, hs4, hp4', hc4, _, _, hr4⟩ :=
         mk_step_reg (by decide) (step_SRLI s3 .x7 .x7 1#6
           (fetch_at_code s3 9 _ (hc3.trans (hc2.trans (hc1.trans hcode))) hp3 rfl (by decide)))
@@ -159,7 +157,6 @@ private theorem fixed_sqrt_loop (n : Nat) (hn : n < 2 ^ 52) :
       have hx7_4 : s4.getReg .x7 = 0#64 := by
         rw [hr4, if_pos rfl, hr3, hr2, if_neg (by decide), hr1, if_neg (by decide), hx7]
         exact bv_ushiftRight1_one
-      -- Step 10: BNE x7, x0, -20 (not taken) -> idx 11
       obtain ⟨s5, hs5, hp5', hc5, _, _, hr5⟩ :=
         mk_step_pc (step_BNE s4 .x7 .x0 0x1fec#13
           (fetch_at_code s4 10 _ (hc4.trans (hc3.trans (hc2.trans (hc1.trans hcode)))) hp4 rfl (by decide))
@@ -169,12 +166,12 @@ private theorem fixed_sqrt_loop (n : Nat) (hn : n < 2 ^ 52) :
       refine ⟨5, s5, r,
         by rw [stepN_cons 4 s s1 hs1, stepN_cons 3 s1 s2 hs2, stepN_cons 2 s2 s3 hs3,
                stepN_cons 1 s3 s4 hs4, stepN_cons 0 s4 s5 hs5, stepN_zero],
+        by omega,
         hc5.trans (hc4.trans (hc3.trans (hc2.trans hc1))), hp5,
         by rw [hr5, hr4, if_neg (by decide), hr3, hr2, if_neg (by decide), hr1, if_neg (by decide), hx1],
         by rw [hr5, hr4, if_neg (by decide), hr3, hr2, if_neg (by decide), hr1, if_neg (by decide), hx6],
         hlo, hlt⟩
-    · -- Branch not taken: step 8 ADDI x6, x28, 0 -> r' = r + 1
-      have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * 8) := by
+    · have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * 8) := by
         rw [hp3', hultEq]; simp [hlt, hp2]; rfl
       obtain ⟨s4, hs4, hp4', hc4, _, _, hr4⟩ :=
         mk_step_reg (by decide) (step_ADDI s3 .x6 .x28 0#12
@@ -196,6 +193,7 @@ private theorem fixed_sqrt_loop (n : Nat) (hn : n < 2 ^ 52) :
       refine ⟨6, s6, cand,
         by rw [stepN_cons 5 s s1 hs1, stepN_cons 4 s1 s2 hs2, stepN_cons 3 s2 s3 hs3,
                stepN_cons 2 s3 s4 hs4, stepN_cons 1 s4 s5 hs5, stepN_cons 0 s5 s6 hs6, stepN_zero],
+        by omega,
         hc6.trans (hc5.trans (hc4.trans (hc3.trans (hc2.trans hc1)))), hp6,
         by rw [hr6, hr5, if_neg (by decide), hr4, if_neg (by decide), hr3, hr2, if_neg (by decide), hr1, if_neg (by decide), hx1],
         by rw [hr6, hr5, if_neg (by decide), hr4, if_pos rfl, hr3, hr2, if_neg (by decide), hx28_1, add_imm_zero],
@@ -210,14 +208,12 @@ private theorem fixed_sqrt_loop (n : Nat) (hn : n < 2 ^ 52) :
       dsimp only [cand]; omega
     have h52 : 2 ^ 26 * 2 ^ 26 = 2 ^ 52 := by decide
     have hsqLt : cand * cand < 2 ^ 52 := by rw [← h52]; exact Nat.mul_lt_mul'' hcandLt hcandLt
-    -- Step 5: ADD x28, x6, x7
     obtain ⟨s1, hs1, hp1', hc1, _, _, hr1⟩ :=
       mk_step_reg (by decide) (step_ADD s .x28 .x6 .x7
         (fetch_at_code s 5 _ hcode hpc rfl (by decide)))
     have hp1 : s1.pc = CODE_BASE + BitVec.ofNat 64 (4 * 6) := by rw [hp1', hpc]; rfl
     have hx28_1 : s1.getReg .x28 = BitVec.ofNat 64 cand := by
       rw [hr1, if_pos rfl, hx6, hx7, bv_ofNat_add]
-    -- Step 6: MUL x29, x28, x28
     obtain ⟨s2, hs2, hp2', hc2, _, _, hr2⟩ :=
       mk_step_reg (by decide) (step_MUL s1 .x29 .x28 .x28
         (fetch_at_code s1 6 _ (hc1.trans hcode) hp1 rfl (by decide)))
@@ -226,7 +222,6 @@ private theorem fixed_sqrt_loop (n : Nat) (hn : n < 2 ^ 52) :
       rw [hr2, if_pos rfl, hx28_1, bv_ofNat_mul]
     have hx5_2 : s2.getReg .x5 = BitVec.ofNat 64 n := by
       rw [hr2, if_neg (by decide), hr1, if_neg (by decide), hx5]
-    -- Step 7: BLTU x5, x29, 8
     obtain ⟨s3, hs3, hp3', hc3, _, _, hr3⟩ :=
       mk_step_pc (step_BLTU s2 .x5 .x29 8#13
         (fetch_at_code s2 7 _ (hc2.trans (hc1.trans hcode)) hp2 rfl (by decide))
@@ -246,8 +241,7 @@ private theorem fixed_sqrt_loop (n : Nat) (hn : n < 2 ^ 52) :
       rw [h0] at hn
       omega
     by_cases hlt : n < cand * cand
-    · -- Branch taken to idx 9: r stays r, bit halves to 2^k', loop back to idx 5
-      have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * 9) := by
+    · have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * 9) := by
         rw [hp3', hultEq]; simp [hlt, hp2]; rfl
       obtain ⟨s4, hs4, hp4', hc4, _, _, hr4⟩ :=
         mk_step_reg (by decide) (step_SRLI s3 .x7 .x7 1#6
@@ -268,15 +262,14 @@ private theorem fixed_sqrt_loop (n : Nat) (hn : n < 2 ^ 52) :
         rw [stepN_cons 4 s s1 hs1, stepN_cons 3 s1 s2 hs2, stepN_cons 2 s2 s3 hs3,
             stepN_cons 1 s3 s4 hs4, stepN_cons 0 s4 s5 hs5, stepN_zero]
       have hcode5 : s5.code = s.code := hc5.trans (hc4.trans (hc3.trans (hc2.trans hc1)))
-      obtain ⟨stRec, sf, rf, hrRec, hcodef, hpcf, hx1f, hx6f, hloF, hhiF⟩ :=
+      obtain ⟨stRec, sf, rf, hrRec, hstRec, hcodef, hpcf, hx1f, hx6f, hloF, hhiF⟩ :=
         ih r s5 (by omega) hlo hlt (by omega) (hcode5.trans hcode) hp5
           (by rw [hr5, hr4, if_neg (by decide), hr3, hr2, if_neg (by decide), hr1, if_neg (by decide), hx1])
           (by rw [hr5, hr4, if_neg (by decide), hr3, hx5_2])
           (by rw [hr5, hr4, if_neg (by decide), hr3, hr2, if_neg (by decide), hr1, if_neg (by decide), hx6])
           (by rw [hr5, hx7_4])
-      exact ⟨5 + stRec, sf, rf, stepN_trans h5steps hrRec, hcodef.trans hcode5, hpcf, hx1f, hx6f, hloF, hhiF⟩
-    · -- Branch not taken: r' = cand, bit halves to 2^k', loop back to idx 5
-      have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * 8) := by
+      exact ⟨5 + stRec, sf, rf, stepN_trans h5steps hrRec, by omega, hcodef.trans hcode5, hpcf, hx1f, hx6f, hloF, hhiF⟩
+    · have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * 8) := by
         rw [hp3', hultEq]; simp [hlt, hp2]; rfl
       obtain ⟨s4, hs4, hp4', hc4, _, _, hr4⟩ :=
         mk_step_reg (by decide) (step_ADDI s3 .x6 .x28 0#12
@@ -303,21 +296,24 @@ private theorem fixed_sqrt_loop (n : Nat) (hn : n < 2 ^ 52) :
       have hcode6 : s6.code = s.code := hc6.trans (hc5.trans (hc4.trans (hc3.trans (hc2.trans hc1))))
       have hsumEq : cand + 2 ^ (k' + 1) = r + 2 ^ (k' + 1 + 1) := by
         simp only [cand]; omega
-      obtain ⟨stRec, sf, rf, hrRec, hcodef, hpcf, hx1f, hx6f, hloF, hhiF⟩ :=
+      obtain ⟨stRec, sf, rf, hrRec, hstRec, hcodef, hpcf, hx1f, hx6f, hloF, hhiF⟩ :=
         ih cand s6 (by omega) (by omega) (by rw [hsumEq]; exact hhi) (by omega)
           (hcode6.trans hcode) hp6
           (by rw [hr6, hr5, if_neg (by decide), hr4, if_neg (by decide), hr3, hr2, if_neg (by decide), hr1, if_neg (by decide), hx1])
           (by rw [hr6, hr5, if_neg (by decide), hr4, if_neg (by decide), hr3, hx5_2])
           (by rw [hr6, hr5, if_neg (by decide), hr4, if_pos rfl, hr3, hr2, if_neg (by decide), hx28_1, add_imm_zero])
           (by rw [hr6, hx7_5])
-      exact ⟨6 + stRec, sf, rf, stepN_trans h6steps hrRec, hcodef.trans hcode6, hpcf, hx1f, hx6f, hloF, hhiF⟩
+      exact ⟨6 + stRec, sf, rf, stepN_trans h6steps hrRec, by omega, hcodef.trans hcode6, hpcf, hx1f, hx6f, hloF, hhiF⟩
 
 /-- Exact RV64IM execution of `fixedSqrtWords`: for EVERY Q16.16 input `0 ≤ x ≤ 65536000000`,
-    halts at `HALT_ADDR` with `r = (s'.getReg .x10).toNat` satisfying `r^2 ≤ x * 65536 < (r + 1)^2`! -/
+    halts at `HALT_ADDR` in `steps ≤ 163 ≤ 256` (`FIXED_SQRT_STEP_BUDGET`) with
+    `r = (s'.getReg .x10).toNat` satisfying `r^2 ≤ x * 65536 < (r + 1)^2`! -/
 theorem fixed_sqrt_rv64_exact (x : Nat) (hx : x ≤ MAX_FIXED_X) :
     let inp : PureInput := { arrays := [[BitVec.ofNat 64 x]], scalars := [] }
     ∃ steps s' r,
       stepN steps (initPureState fixedSqrtWords inp) = some s' ∧
+      steps ≤ 163 ∧
+      steps ≤ FIXED_SQRT_STEP_BUDGET ∧
       s'.pc = HALT_ADDR ∧
       s'.getReg .x10 = BitVec.ofNat 64 r ∧
       (s'.getReg .x10).toNat = r ∧
@@ -331,7 +327,6 @@ theorem fixed_sqrt_rv64_exact (x : Nat) (hx : x ≤ MAX_FIXED_X) :
   have hld : readDword s0.mem (s0.getReg .x10 + BitVec.signExtend 64 0#12) = BitVec.ofNat 64 x := by
     have h0 := readDword_initPureMem [BitVec.ofNat 64 x] 0 (by simp) (by simp [MAX_ARRAY_LEN])
     simpa [s0, inp] using h0
-  -- Prologue: steps 0..4
   obtain ⟨s1, hs1, hp1', hc1, _, _, hr1⟩ :=
     mk_step_reg (by decide) (step_LD s0 .x5 .x10 0#12
       (fetch_at_code s0 0 _ hcode0 (by simp [s0]) rfl (by decide))
@@ -369,11 +364,9 @@ theorem fixed_sqrt_rv64_exact (x : Nat) (hx : x ≤ MAX_FIXED_X) :
   have hx1_5 : s5.getReg .x1 = HALT_ADDR := by
     rw [hr5, if_neg (by decide), hr4, if_neg (by decide), hr3, if_neg (by decide),
         hr2, if_neg (by decide), hr1, if_neg (by decide)]; rfl
-  -- Run 26-iteration loop
-  obtain ⟨stLoop, sL, r, hrLoop, hcodeL, hpcL, hx1L, hx6L, hlo, hhi⟩ :=
+  obtain ⟨stLoop, sL, r, hrLoop, hstLoop, hcodeL, hpcL, hx1L, hx6L, hlo, hhi⟩ :=
     fixed_sqrt_loop (x * 65536) (by omega) 25 0 s5 (by decide) (by omega) (by omega) (by decide)
       hcode5 hp5 hx1_5 hx5_5 hx6_5 hx7_5
-  -- Epilogue: step 11 ADDI x10, x6, 0; step 12 JALR x0, x1, 0
   obtain ⟨sE1, hsE1, hpE1', hcE1, _, _, hrE1⟩ :=
     mk_step_reg (by decide) (step_ADDI sL .x10 .x6 0#12
       (fetch_at_code sL 11 _ (hcodeL.trans hcode5) hpcL rfl (by decide)))
@@ -397,10 +390,31 @@ theorem fixed_sqrt_rv64_exact (x : Nat) (hx : x ≤ MAX_FIXED_X) :
       omega
   refine ⟨5 + stLoop + 2, sF, r,
     stepN_trans (stepN_trans hprol hrLoop) hepi,
+    by omega,
+    by unfold FIXED_SQRT_STEP_BUDGET; omega,
     by rw [hpF', hx1_E1]; rfl, hx10F,
     by rw [hx10F, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hrLt], hlo, hhi⟩
 
-/-! ## `Real ± eps` (`Wrela.Core.DataAndStreams.RealBound`) Theorems -/
+/-! ## Exact `Fixed<65536>` ULP Bracket & `Real ± eps` (`RealBound`) Theorems -/
+
+/-- Exact rational ULP bracket in `WRat`: `out^2 ≤ x < (out + 1/65536)^2`. -/
+theorem fixed_sqrt_ulp_bracket (x r : Nat)
+    (hlo : r * r ≤ x * 65536) (hhi : x * 65536 < (r + 1) * (r + 1)) :
+    WRat.le (fixedQ16ToWRat r * fixedQ16ToWRat r) (fixedQ16ToWRat x) ∧
+    WRat.lt (fixedQ16ToWRat x) (fixedQ16ToWRat (r + 1) * fixedQ16ToWRat (r + 1)) := by
+  constructor
+  · show WRat.le (WRat.mul ⟨(r : Int), 65536, scale65536_pos⟩ ⟨(r : Int), 65536, scale65536_pos⟩)
+                 ⟨(x : Int), 65536, scale65536_pos⟩
+    unfold WRat.le WRat.mul; dsimp only
+    have h1 : ((r : Int) * (r : Int)) = ((r * r : Nat) : Int) := by simp [Int.natCast_mul]
+    rw [h1]; omega
+  · show WRat.lt ⟨(x : Int), 65536, scale65536_pos⟩
+                 (WRat.mul ⟨((r + 1 : Nat) : Int), 65536, scale65536_pos⟩
+                           ⟨((r + 1 : Nat) : Int), 65536, scale65536_pos⟩)
+    unfold WRat.lt WRat.mul; dsimp only
+    have h1 : (((r + 1 : Nat) : Int) * ((r + 1 : Nat) : Int)) = (((r + 1) * (r + 1) : Nat) : Int) := by
+      simp [Int.natCast_mul]
+    rw [h1]; omega
 
 /-- Exact `RealBound` theorem directly from the integer square-root bracket:
     `|r^2 / 65536^2 - x / 65536| ≤ 2 * r / 65536^2`. -/
@@ -434,17 +448,28 @@ theorem fixed_sqrt_tight_realBound (x r : Nat)
   omega
 
 /-- Global float-free RV64IM `Real ± eps` soundness over the full Q16.16 domain `[0, 1_000_000]`
-    with uniform error bound `eps = 1 / 16` (`|out^2 - x| ≤ 1/16`), plus zero anchor `x = 0 → r = 0`. -/
+    matching `specs/v4/fixed_sqrt.wrela`:
+      - exact ULP bracket `out^2 <= x < (out + 1/65536)^2`
+      - exact ULP residual `|out^2 - x| <= (2*out + 1/65536) / 65536`
+      - uniform global bound `|out^2 - x| <= 1/32`
+      - exact step budget `steps <= 163 <= 256`
+      - exact zero anchor `x = 0 -> r = 0`. -/
 theorem fixed_sqrt_rv64_realBound (x : Nat) (hx : x ≤ MAX_FIXED_X) :
     let inp : PureInput := { arrays := [[BitVec.ofNat 64 x]], scalars := [] }
     ∃ steps s' r,
       stepN steps (initPureState fixedSqrtWords inp) = some s' ∧
+      steps ≤ FIXED_SQRT_STEP_BUDGET ∧
       s'.pc = HALT_ADDR ∧
       (s'.getReg .x10).toNat = r ∧
-      RealBound (fixedQ16ToWRat r * fixedQ16ToWRat r) (fixedQ16ToWRat x) ⟨1, 16, by decide⟩ ∧
+      WRat.le (fixedQ16ToWRat r * fixedQ16ToWRat r) (fixedQ16ToWRat x) ∧
+      WRat.lt (fixedQ16ToWRat x) (fixedQ16ToWRat (r + 1) * fixedQ16ToWRat (r + 1)) ∧
+      RealBound (fixedQ16ToWRat r * fixedQ16ToWRat r) (fixedQ16ToWRat x)
+        ⟨(2 * r + 1 : Int), 65536 * 65536, by decide⟩ ∧
+      RealBound (fixedQ16ToWRat r * fixedQ16ToWRat r) (fixedQ16ToWRat x) ⟨1, 32, by decide⟩ ∧
       (x = 0 → r = 0) := by
   intro inp
-  obtain ⟨steps, s', r, hrun, hpc, _, hnat, hlo, hhi⟩ := fixed_sqrt_rv64_exact x hx
+  obtain ⟨steps, s', r, hrun, _, hbud, hpc, _, hnat, hlo, hhi⟩ := fixed_sqrt_rv64_exact x hx
+  have ⟨hulpLo, hulpHi⟩ := fixed_sqrt_ulp_bracket x r hlo hhi
   have htight := fixed_sqrt_tight_realBound x r hlo hhi
   have hrBound : r ≤ 65536000 := by
     unfold MAX_FIXED_X at hx
@@ -454,24 +479,29 @@ theorem fixed_sqrt_rv64_realBound (x : Nat) (hx : x ≤ MAX_FIXED_X) :
       have h1 : 65536001 ≤ r := by omega
       have h2 : 65536001 * 65536001 ≤ r * r := Nat.mul_le_mul h1 h1
       omega
-  have hleEps : WRat.le ⟨(2 * r : Int), 65536 * 65536, by decide⟩ ⟨1, 16, by decide⟩ := by
+  have hleUlp : WRat.le ⟨(2 * r : Int), 65536 * 65536, by decide⟩
+                        ⟨(2 * r + 1 : Int), 65536 * 65536, by decide⟩ := by
     unfold WRat.le; dsimp only; omega
-  refine ⟨steps, s', r, hrun, hpc, hnat, RealBound.weaken htight hleEps, ?_⟩
+  have hle32 : WRat.le ⟨(2 * r : Int), 65536 * 65536, by decide⟩ ⟨1, 32, by decide⟩ := by
+    unfold WRat.le; dsimp only; omega
+  refine ⟨steps, s', r, hrun, hbud, hpc, hnat, hulpLo, hulpHi,
+          RealBound.weaken htight hleUlp, RealBound.weaken htight hle32, ?_⟩
   intro hx0
   subst hx0
   have h0 : r * r = 0 := by omega
   rcases Nat.mul_eq_zero.mp h0 with hr0 | hr0 <;> exact hr0
 
-/-- High-precision `Real ± 1/16384` bound matching `specs/v4/fixed_sqrt.wrela` on `x ∈ [0, 4.0]`. -/
+/-- High-precision `Real ± 1/16384` bound on `x ∈ [0, 4.0]` within `steps ≤ 256`. -/
 theorem fixed_sqrt_rv64_spec_precision (x : Nat) (hx : x ≤ 4 * 65536) :
     let inp : PureInput := { arrays := [[BitVec.ofNat 64 x]], scalars := [] }
     ∃ steps s' r,
       stepN steps (initPureState fixedSqrtWords inp) = some s' ∧
+      steps ≤ FIXED_SQRT_STEP_BUDGET ∧
       s'.pc = HALT_ADDR ∧
       (s'.getReg .x10).toNat = r ∧
       RealBound (fixedQ16ToWRat r * fixedQ16ToWRat r) (fixedQ16ToWRat x) ⟨1, 16384, by decide⟩ := by
   intro inp
-  obtain ⟨steps, s', r, hrun, hpc, _, hnat, hlo, hhi⟩ :=
+  obtain ⟨steps, s', r, hrun, _, hbud, hpc, _, hnat, hlo, hhi⟩ :=
     fixed_sqrt_rv64_exact x (by unfold MAX_FIXED_X; omega)
   have htight := fixed_sqrt_tight_realBound x r hlo hhi
   have hrBound : r ≤ 2 * 65536 := by
@@ -483,9 +513,9 @@ theorem fixed_sqrt_rv64_spec_precision (x : Nat) (hx : x ≤ 4 * 65536) :
       omega
   have hleEps : WRat.le ⟨(2 * r : Int), 65536 * 65536, by decide⟩ ⟨1, 16384, by decide⟩ := by
     unfold WRat.le; dsimp only; omega
-  exact ⟨steps, s', r, hrun, hpc, hnat, RealBound.weaken htight hleEps⟩
+  exact ⟨steps, s', r, hrun, hbud, hpc, hnat, RealBound.weaken htight hleEps⟩
 
-/-- Monotonicity of the binary's fixed-point square root (`x1 ≤ x2 → r1 ≤ r2`). -/
+/-- Exact monotonicity of the binary's fixed-point floor square root (`x1 ≤ x2 → r1 ≤ r2`). -/
 theorem fixed_sqrt_monotone {x1 x2 r1 r2 : Nat}
     (hle : x1 ≤ x2)
     (hlo1 : r1 * r1 ≤ x1 * 65536)

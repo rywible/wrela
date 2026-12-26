@@ -1,7 +1,8 @@
 # Wrela v5+ specification: bare-metal privileged RV64 Sv39 + UART16550 + VirtIO-Blk kernel.
 # Targets `qemu-system-riscv64 -machine virt` with formally verified W^X Sv39 page tables,
-# mandatory `sfence_vma` and `fence_rw_rw` barriers, UART16550 MMIO console output,
-# and Core #3 `linear` VirtIO-Blk DMA descriptor ownership disjoint from kernel page tables.
+# explicit PPN exclusion guards forbidding mapping kernel/MMIO/DMA physical frames,
+# live `tlb_clean` shootdown gating, mandatory `sfence_vma` and `fence_rw_rw` barriers,
+# and Core #3 `linear` VirtIO-Blk DMA descriptor + completion buffer ownership.
 
 param UART16550_BASE : U64 = 0x10000000
 param VIRTIO_BLK_BASE : U64 = 0x10001000
@@ -11,6 +12,7 @@ param PAGE_SIZE : U64 = 4096
 param SECTOR_SIZE : U64 = 512
 param MAX_PTES : U64 = 64
 param MAX_VIRTQ : U64 = 8
+param MAX_SV39_PPN : U64 = 17592186044415
 
 struct Sv39Pte {
   ppn : U64,
@@ -28,6 +30,19 @@ linear struct VirtioDmaDesc {
   byte_len : U64,
   is_write : Bool
 }
+
+linear struct DmaBuf {
+  slot : U64,
+  phys_addr : U64,
+  byte_len : U64
+}
+
+def pte_maps_protected_frame(ppn : U64) -> Bool =
+  let phys = ppn * PAGE_SIZE in
+  (phys >= KERNEL_PT_BASE && phys < KERNEL_PT_BASE + PAGE_SIZE * 4)
+  || (phys >= UART16550_BASE && phys < UART16550_BASE + PAGE_SIZE)
+  || (phys >= VIRTIO_BLK_BASE && phys < VIRTIO_BLK_BASE + PAGE_SIZE)
+  || (phys >= DMA_POOL_BASE && phys < DMA_POOL_BASE + PAGE_SIZE * MAX_VIRTQ)
 
 extern port rv64_virt_mmio {
   label "QEMU RISC-V virt board UART16550 and VirtIO-Blk MMIO contract [ASSUMED]"
@@ -50,10 +65,16 @@ machine baremetal_virtio_os {
   effect csr_sfence_vma(asid : U64)
   effect hw_fence_rw_rw()
   effect mmio_virtio_notify(base : U64, slot : U64, phys_addr : U64, sector : U64)
+  effect virtio_dma_reclaim(slot : U64, phys_addr : U64)
 
   # Strict Sv39 W^X security invariant: no valid page is simultaneously writable and executable.
   invariant forall i in 0..MAX_PTES:
               ptes[i].valid -> !(ptes[i].write && ptes[i].exec)
+
+  # Strict MMIO / kernel page-table / DMA pool PPN exclusion invariant:
+  # no installed PTE may ever alias KERNEL_PT_BASE, UART16550_BASE, VIRTIO_BLK_BASE, or DMA_POOL_BASE.
+  invariant forall i in 0..MAX_PTES:
+              ptes[i].valid -> !pte_maps_protected_frame(ptes[i].ppn)
 
   # Strict physical isolation: DMA pool never overlaps kernel Sv39 page tables.
   invariant disjoint(
@@ -64,8 +85,10 @@ machine baremetal_virtio_os {
   invariant popcount(virtq_busy) <= MAX_VIRTQ
 
   on map_sv39_page(idx : U64, ppn : U64, r : Bool, w : Bool, x : Bool, u : Bool) -> Result<Unit, Reject> {
-    label "Install an Sv39 leaf PTE enforcing W^X and executing sfence_vma"
+    label "Install an Sv39 leaf PTE enforcing W^X, protected-frame PPN exclusion, and TLB dirtying"
     require idx < MAX_PTES
+    require ppn <= MAX_SV39_PPN
+    require !pte_maps_protected_frame(ppn)
     require !(w && x)
     require r || x
     require !w || r
@@ -77,6 +100,14 @@ machine baremetal_virtio_os {
       exec: x,
       user: u
     }
+    # Mark TLB dirty until explicit `flush_tlb` executes `sfence_vma`!
+    next tlb_clean = false
+    reply ok(())
+  }
+
+  on flush_tlb() -> Result<Unit, Reject> {
+    label "Execute hardware sfence.vma for active ASID and mark TLB coherent"
+    require !tlb_clean
     emit csr_sfence_vma(satp_asid)
     next tlb_clean = true
     reply ok(())
@@ -92,7 +123,7 @@ machine baremetal_virtio_os {
   }
 
   on blk_alloc_desc(slot : U64, sector : U64, is_write : Bool) -> Result<linear VirtioDmaDesc, Reject> {
-    label "Claim an idle VirtIO-Blk queue slot and mint a single-use linear DMA descriptor"
+    label "Claim an idle VirtIO-Blk queue slot (only when TLB is clean) and mint linear descriptor"
     require slot < MAX_VIRTQ
     require !bit(virtq_busy, slot)
     require tlb_clean
@@ -106,25 +137,36 @@ machine baremetal_virtio_os {
     })
   }
 
-  on blk_submit_dma(desc : linear VirtioDmaDesc) -> Result<U64, Reject> {
-    label "Consume linear DMA descriptor, execute fence_rw_rw, and notify VirtIO-Blk MMIO"
-    require desc.slot < MAX_VIRTQ
-    require bit(virtq_busy, desc.slot)
+  on blk_submit_dma(slot : U64, sector : U64, desc : linear VirtioDmaDesc) -> Result<linear DmaBuf, Reject> {
+    label "Consume linear DMA descriptor, execute fence_rw_rw, notify VirtIO-Blk, and return linear in-flight DmaBuf"
+    require slot < MAX_VIRTQ
+    require desc.slot == slot
+    require desc.sector == sector
+    require bit(virtq_busy, slot)
     require desc.byte_len == SECTOR_SIZE
-    require desc.phys_addr == DMA_POOL_BASE + desc.slot * PAGE_SIZE
+    require desc.phys_addr == DMA_POOL_BASE + slot * PAGE_SIZE
+    require tlb_clean
     # Mandatory RISC-V memory fence ordering descriptor/buffer writes before MMIO notify.
     emit hw_fence_rw_rw()
-    emit mmio_virtio_notify(VIRTIO_BLK_BASE, desc.slot, desc.phys_addr, desc.sector)
-    reply ok(desc.slot)
+    emit mmio_virtio_notify(VIRTIO_BLK_BASE, slot, DMA_POOL_BASE + slot * PAGE_SIZE, sector)
+    reply ok(DmaBuf {
+      slot: desc.slot,
+      phys_addr: desc.phys_addr,
+      byte_len: desc.byte_len
+    })
   }
 
-  on blk_complete_irq(slot : U64) -> Result<U64, Reject> {
-    label "Handle VirtIO-Blk completion interrupt and release queue slot"
+  on blk_complete_irq(slot : U64, buf : linear DmaBuf) -> Result<U64, Reject> {
+    label "Consume linear in-flight DmaBuf on VirtIO-Blk completion IRQ and release queue slot"
     require slot < MAX_VIRTQ
+    require buf.slot == slot
     require bit(virtq_busy, slot)
+    require buf.phys_addr == DMA_POOL_BASE + slot * PAGE_SIZE
+    require buf.byte_len == SECTOR_SIZE
     require completed_io < 18446744073709551615
     next virtq_busy = clear_bit(virtq_busy, slot)
     next completed_io = completed_io + 1
+    emit virtio_dma_reclaim(buf.slot, buf.phys_addr)
     reply ok(completed_io)
   }
 }

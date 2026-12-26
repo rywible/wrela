@@ -2,6 +2,7 @@
 # Demonstrates verifiable offload: a verified level-1 gateway dispatches heavy search work
 # to an untrusted remote coprocessor and commits outputs ONLY after verifying a succinct
 # certificate against the quoted level-0 Spec and BehaviorId.
+# Enforces BOTH soundness AND completeness on `cert_soundness_checker` (ruling out trivial `false`).
 
 stratified level 1
 
@@ -16,7 +17,7 @@ struct OffloadJob {
 }
 
 spec cert_soundness_checker {
-  label "Level-1 stratified certificate verifier ensuring valid cert implies level-0 satisfaction"
+  label "Level-1 stratified certificate verifier ensuring sound AND complete level-0 satisfaction"
 
   input quoted_spec : Spec<0>
   input bid : Bytes[32]
@@ -29,9 +30,14 @@ spec cert_soundness_checker {
   require spec_level(quoted_spec) == 0
   require bid == spec_behavior_id(quoted_spec)
 
-  # Soundness: acceptance implies the level-0 spec relation genuinely holds on (raw_in, raw_out).
+  # Soundness: acceptance implies the level-0 certificate and spec relation genuinely hold.
   ensure accepted -> verify_cert(bid, raw_in, raw_out, cert)
   ensure accepted -> satisfies_at_level(0, quoted_spec, raw_in, raw_out)
+
+  # Completeness: valid certificates satisfying the level-0 spec MUST be accepted
+  # (eliminating trivial implementations that unconditionally return `false`).
+  ensure (verify_cert(bid, raw_in, raw_out, cert)
+          && satisfies_at_level(0, quoted_spec, raw_in, raw_out)) -> accepted
 }
 
 machine delegated_cert_gateway {

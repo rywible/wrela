@@ -1,10 +1,12 @@
 # Wrela v5+ Core #7 specification: anonymous multiset / CRN population-protocol majority.
 # Models an ID-free unordered chemical/swarm `Bag<AgentState>` executing stochastic
 # pairwise interaction rules `A + B -> C + D` (classic 4-state exact majority protocol).
-# Conserves population size and exact net vote bias (`count(VoteA) - count(VoteB)`),
-# guaranteeing exact convergence to the strict initial majority with probability 1.
+# Canonical initial population (`v3CrnInitState` = `bag_from_counts(POP_SIZE, 0, 0, 0)`)
+# starts with `bag_size(soup) == 64` and `vote_bias(soup) == 64 == initial_bias` so EVERY
+# invariant holds strictly at `init` as well as after `initialize` and every `interact` step.
 
 param POP_SIZE : U64 = 64
+param INIT_VOTE_A : U64 = 64
 
 enum AgentState {
   VoteA,
@@ -25,8 +27,9 @@ def unanimous_b(b : Bag<AgentState>) -> Bool =
 crn crn_majority {
   label "Anonymous 4-state CRN / population-protocol exact majority consensus over Bag<AgentState>"
 
+  # Canonical initial multiset seeded at `bag_from_counts(INIT_VOTE_A, 0, 0, 0)` (size 64, bias +64).
   population soup : Bag<AgentState>[POP_SIZE]
-  state durable initial_bias : I64 = 0
+  state durable initial_bias : I64 = 64
   state ephemeral ticks : U64 = 0
 
   # Anonymous pairwise chemical reaction rules at uniform interaction rate 1.
@@ -39,7 +42,7 @@ crn crn_majority {
   rule persuade_to_b:
     VoteB + UndecidedA -> VoteB + UndecidedB rate 1
 
-  # Exact structural invariants preserved by every reaction rule.
+  # Exact structural invariants preserved from canonical init and across every reaction rule.
   invariant bag_size(soup) == POP_SIZE
   invariant vote_bias(soup) == initial_bias
 
@@ -50,6 +53,9 @@ crn crn_majority {
   # Probabilistic liveness over uniform random-pair `Entropy` scheduling.
   invariant (initial_bias > 0) -> (prob(eventually(unanimous_a(soup))) == 1 / 1)
   invariant (initial_bias < 0) -> (prob(eventually(unanimous_b(soup))) == 1 / 1)
+
+  # Post-transition conservation check on every accepting handler.
+  ensure bag_size(soup) == POP_SIZE && vote_bias(soup) == initial_bias
 
   on initialize(num_a : U64, num_b : U64) -> Result<I64, Reject> {
     label "Seed anonymous multiset with initial A and B votes summing to POP_SIZE"

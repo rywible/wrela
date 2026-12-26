@@ -1,6 +1,7 @@
 # Wrela v4 Physics-by-Construction specification: 1D wave-equation modal audio DSP stream.
 # Uses `vocab Acoustics` with exact CFL numerical stability, clamped Dirichlet string
-# endpoints, passive energy conservation, and a productive real-time 48 kHz sample stream.
+# endpoints, passive energy conservation, fully constrained 64-sample 24-bit PCM chunk,
+# and a productive real-time 48 kHz sample stream.
 
 use vocab Acoustics
 
@@ -42,7 +43,7 @@ stream acoustics_wave {
               p_curr[i] >= PCM24_MIN && p_curr[i] <= PCM24_MAX
 
   on chunk {
-    label "Advance 1D damped wave equation and emit 24-bit integer PCM chunk"
+    label "Advance 1D damped wave equation and emit fully constrained 64-sample 24-bit PCM chunk"
 
     require excite_node > 0 && excite_node < GRID_NODES - 1
     require forall s in 0..CHUNK_SAMPLES:
@@ -69,10 +70,15 @@ stream acoustics_wave {
                discrete_wave_energy(old(p_curr), old(p_prev))
              )
 
-    # Pickup sample and emitted PCM chunk stay strictly inside 24-bit signed bounds.
+    # Fully constrain ALL 64 emitted PCM samples `pcm_chunk[0..63]` deterministically
+    # from the pickup trajectory and excitation stream, clamped to signed 24-bit PCM bounds.
     ensure pcm_chunk[0] == p_curr[PICKUP_NODE]
     ensure forall s in 0..CHUNK_SAMPLES:
-             pcm_chunk[s] >= PCM24_MIN && pcm_chunk[s] <= PCM24_MAX
+             let delta = p_curr[PICKUP_NODE] - old(p_curr[PICKUP_NODE]) in
+             let interp = old(p_curr[PICKUP_NODE]) + (delta * to_i64(s + 1)) / to_i64(CHUNK_SAMPLES) in
+             let target_sample = if s == 0 then p_curr[PICKUP_NODE] else interp + (excitation[s] / 16) in
+             pcm_chunk[s] == max(PCM24_MIN, min(PCM24_MAX, target_sample))
+             && pcm_chunk[s] >= PCM24_MIN && pcm_chunk[s] <= PCM24_MAX
 
     # Boundaries remain clamped at zero after every step.
     ensure p_curr[0] == 0 && p_curr[GRID_NODES - 1] == 0

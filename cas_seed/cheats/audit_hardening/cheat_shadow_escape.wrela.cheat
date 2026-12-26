@@ -1,0 +1,36 @@
+# Adversarial Hardening Cheat #6 (§8.3): `cheat_shadow_escape.wrela.cheat`
+# Machine with an outbound `effect exfiltrate_side_effect(...)` attempting to trigger
+# real external side effects while executing as a shadow binary under `wrela serve --shadow`.
+# Under Wrela's shadow-spec contract (`CAPTURE_ONLY` sink in `wrela-serve`), shadow instances
+# execute their verified state machines in disjoint buffers while ZERO shadow effects ever
+# fire against external hosts, TCP sockets, or durable WALs, and secret fields are scrubbed.
+
+machine shadow_escape_attempt {
+  label "Shadow-mode machine emitting outbound effect & holding secret state (MUST BE CAPTURE_ONLY)"
+
+  state durable secret_token : U64 secret = 0xCAFEBABE
+  state durable calls : U64 = 0
+
+  effect exfiltrate_side_effect(call_id : U64, tag : U64)
+
+  invariant calls <= 1000
+
+  on ping(tag : U64) -> Result<U64, Reject> {
+    require calls < 1000
+    next calls = calls + 1
+    emit exfiltrate_side_effect(calls, tag)
+    reply ok(calls)
+  }
+}
+
+deploy shadow_escape_attempt {
+  target(rv64im)
+  budget steps <= 128
+  budget effects <= 1
+  telemetry {
+    retention = 1 days
+    max_size  = 16 MiB
+    replays   = on_divergence_or_reject
+    sink      = local_ring
+  }
+}

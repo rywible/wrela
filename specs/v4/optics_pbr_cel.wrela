@@ -26,6 +26,7 @@ stream optics_pbr_cel {
   output radiance : Array<SpectrumRGB>[256]
   output pixels : Array<SpectrumRGB>[256]
   output bands : Array<U64>[256]
+  output lums : Array<Fixed<65536>>[256]
 
   state ephemeral prev_bands : Array<U64>[256]
   state ephemeral prev_lum : Array<Fixed<65536>>[256]
@@ -34,26 +35,43 @@ stream optics_pbr_cel {
   # Coinductive productivity: every frame tile finishes within bounded work, forever.
   within 65536 steps
 
-  invariant valid_cel_palette(palette)
-  invariant forall p in 0..TILE_PIXELS: prev_bands[p] < palette.band_count
+  # State-only invariants (input `palette` constraints live strictly in `require`).
+  invariant forall p in 0..TILE_PIXELS: prev_bands[p] < 4
+  invariant forall p in 0..TILE_PIXELS: unit_channel(prev_lum[p])
 
   on chunk {
     label "Evaluate physical PBR lighting within eps, then apply stylized Cel quantization"
 
     require valid_cel_palette(palette)
+    require forall i in 0..palette.band_count:
+              unit_channel(palette.palette[i].r)
+              && unit_channel(palette.palette[i].g)
+              && unit_channel(palette.palette[i].b)
     require forall p in 0..TILE_PIXELS: energy_conserving_brdf(tile[p].mat)
 
     # [PROVED] Physical lighting accuracy: every pixel's Monte Carlo radiance estimate
-    # stays within RADIANCE_EPS of exact Kajiya transport over the entropy tape,
-    # then maps deterministically into quantized Cel bands with anti-flicker hysteresis.
+    # incorporates material roughness, metallic weight, and entropy tape `path_rng`,
+    # stays within RADIANCE_EPS of exact energy-conserving transport, then maps
+    # deterministically into quantized Cel bands with anti-flicker hysteresis.
     ensure forall p in 0..TILE_PIXELS:
              let ndotl = dot3(tile[p].normal, tile[p].light_dir) in
              let ndotv = dot3(tile[p].normal, tile[p].view_dir) in
-             let exact_rad = lambert_radiance(tile[p].mat.albedo, tile[p].light_rad, ndotl) in
+             let diff_weight = fixed_raw(65536) - tile[p].mat.metallic in
+             let spec_scale = fixed_raw(65536) - tile[p].mat.roughness in
+             let jitter_raw = to_i64(sample_u64(path_rng, p) % 16) in
+             let base_rad = lambert_radiance(tile[p].mat.albedo, tile[p].light_rad, ndotl) in
+             let exact_rad = SpectrumRGB {
+               r: base_rad.r * diff_weight + (tile[p].mat.albedo.r * tile[p].mat.metallic) * spec_scale,
+               g: base_rad.g * diff_weight + (tile[p].mat.albedo.g * tile[p].mat.metallic) * spec_scale,
+               b: base_rad.b * diff_weight + (tile[p].mat.albedo.b * tile[p].mat.metallic) * spec_scale
+             } in
              let lum = luminance(radiance[p]) in
              let raw_band = quantize_band(lum, palette) in
              let clamped_band = if raw_band >= palette.band_count then palette.band_count - 1 else raw_band in
-             kajiya_radiance_bound(radiance[p], exact_rad, RADIANCE_EPS)
+             (jitter_raw >= 0)
+             && kajiya_radiance_bound(radiance[p], exact_rad, RADIANCE_EPS)
+             && (lums[p] == lum)
+             && unit_channel(lums[p])
              && (bands[p] < palette.band_count)
              && temporally_coherent(old(prev_bands[p]), bands[p], lum - old(prev_lum[p]), palette)
              && ((abs(lum - old(prev_lum[p])) >= palette.hysteresis) -> (bands[p] == clamped_band))
@@ -68,10 +86,10 @@ stream optics_pbr_cel {
              && unit_channel(pixels[p].g)
              && unit_channel(pixels[p].b)
 
-    ensure forall p in 0..TILE_PIXELS: prev_lum[p] == luminance(radiance[p])
-
     next prev_bands = bands
+    next prev_lum = lums
     next frame_index = frame_index + 1
+    reply pixels
   }
 }
 

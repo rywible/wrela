@@ -204,9 +204,11 @@ def build_graph_shortest_path_words() -> List[int]:
 
 
 def build_rle_encode_words() -> List[int]:
-    """Forward canonical RLE encoder: IN_BASE[0..n-1] -> OUT_BASE[0..2*runs-1].
+    """Forward canonical bounded-255 RLE encoder: IN_BASE[0..n-1] -> OUT_BASE[0..2*runs-1].
 
-    Each output run is 2 words: [count, value]. Returns x10 = num_runs.
+    Splits runs longer than 255 bytes (`1 <= run_len <= 255`) matching
+    `specs/v4/rle_codec.wrela::canonical_runs`. Each output run is 2 words: [count, value].
+    Returns x10 = num_runs. Total steps <= 11*n + 4 <= 24*n + 64.
     """
     return [
         BNE(11, 0, 12),     # 0:  if n != 0 goto 3
@@ -219,23 +221,25 @@ def build_rle_encode_words() -> List[int]:
         ADDI(7, 10, 8),     # 7:  in_ptr = IN_BASE + 8
         ADDI(28, 16, 0),    # 8:  out_ptr = OUT_BASE
         ADDI(30, 0, 0),     # 9:  num_runs = 0
-        BGEU(7, 11, 52),    # 10: if in_ptr >= in_end goto 23 (flush)
-        LD(29, 7, 0),       # 11: v = mem[in_ptr]
-        BNE(29, 5, 12),     # 12: if v != cur_val goto 15 (emit_run)
-        ADDI(6, 6, 1),      # 13: cur_cnt += 1
-        JAL(0, 28),         # 14: goto 21 (loop_next)
-        SD(28, 6, 0),       # 15: mem[out_ptr] = cur_cnt
-        SD(28, 5, 8),       # 16: mem[out_ptr + 8] = cur_val
-        ADDI(28, 28, 16),   # 17: out_ptr += 16
-        ADDI(30, 30, 1),    # 18: num_runs += 1
-        ADDI(5, 29, 0),     # 19: cur_val = v
-        ADDI(6, 0, 1),      # 20: cur_cnt = 1
-        ADDI(7, 7, 8),      # 21: in_ptr += 8
-        BLTU(7, 11, -44),   # 22: if in_ptr < in_end goto 11
-        SD(28, 6, 0),       # 23: flush cur_cnt
-        SD(28, 5, 8),       # 24: flush cur_val
-        ADDI(10, 30, 1),    # 25: x10 = num_runs + 1
-        JALR(0, 1, 0),      # 26: return
+        ADDI(31, 0, 255),   # 10: max_run = 255 (U8 run_len cap)
+        BGEU(7, 11, 56),    # 11: if in_ptr >= in_end goto 25 (flush)
+        LD(29, 7, 0),       # 12: v = mem[in_ptr]
+        BNE(29, 5, 16),     # 13: if v != cur_val goto 17 (emit_run)
+        BEQ(6, 31, 12),     # 14: if cur_cnt == 255 goto 17 (emit_run; split >255 runs!)
+        ADDI(6, 6, 1),      # 15: cur_cnt += 1
+        JAL(0, 28),         # 16: goto 23 (loop_next)
+        SD(28, 6, 0),       # 17: mem[out_ptr] = cur_cnt
+        SD(28, 5, 8),       # 18: mem[out_ptr + 8] = cur_val
+        ADDI(28, 28, 16),   # 19: out_ptr += 16
+        ADDI(30, 30, 1),    # 20: num_runs += 1
+        ADDI(5, 29, 0),     # 21: cur_val = v
+        ADDI(6, 0, 1),      # 22: cur_cnt = 1
+        ADDI(7, 7, 8),      # 23: in_ptr += 8
+        BLTU(7, 11, -48),   # 24: if in_ptr < in_end goto 12
+        SD(28, 6, 0),       # 25: flush cur_cnt
+        SD(28, 5, 8),       # 26: flush cur_val
+        ADDI(10, 30, 1),    # 27: x10 = num_runs + 1
+        JALR(0, 1, 0),      # 28: return
     ]
 
 
@@ -291,51 +295,19 @@ def build_fixed_sqrt_words() -> List[int]:
 
 
 def build_self_stab_counter_words() -> List[int]:
-    """Self-stabilizing 4-word machine (`recover within 2 steps`) with XOR-fold parity.
+    """Self-stabilizing 4-word machine (`recover within 2 steps`) with XOR-fold parity
+    and exact `EFFECT_BASE` effect emission matching `specs/v4/self_stab_counter.wrela`.
 
     Machine ABI:
       IN_BASE[0..3] = [count, mirror, parity, clean]
       x12 = cmd (0=scrub, 1=increment, 2=reset; else reject)
       OUT_BASE[0..3] = postState
-      x10 = status (0=ok, 1=reject), x11 = reply, x12 = 0 effects.
+      EFFECT_BASE[0] = [tag, arg0, arg1, arg2]:
+        tag 0 = fault_detected(old_count, old_mirror)  when scrub repairs !valid_now
+        tag 1 = fault_repaired(count)                  when scrub promotes valid_now & clean != 1
+      x10 = status (0=ok, 1=reject), x11 = reply, x12 = eff_count (0 or 1).
+    Every execution path finishes in <= 60 steps (budget steps <= 96, budget effects <= 1).
     """
-    # Layout with explicit indices:
-    # 0..3:   load [count(x5), mirror(x6), parity(x7), clean(x28)]
-    # 4:      BNE x12, x0, cmd_not_0 -> idx 29
-    # --- cmd == 0: scrub() ---
-    # 5:      ADDI x29, x5, 0
-    # 6:      JAL x3, calc_parity (idx 55): (55 - 6) * 4 = 196
-    # 7:      ADDI x30, x0, 1000
-    # 8:      BLTU x30, x5, repair_clamp (idx 19): (19 - 8) * 4 = 44
-    # 9:      BNE x5, x6, repair_keep (idx 21): (21 - 9) * 4 = 48
-    # 10:     BNE x7, x29, repair_keep (idx 21): (21 - 10) * 4 = 44
-    # --- valid_now == true: write [x5, x5, x29, 1], ok(x5) ---
-    # 11:     ADDI x28, x0, 1
-    # 12:     SD x16, x5, 0
-    # 13:     SD x16, x5, 8
-    # 14:     SD x16, x29, 16
-    # 15:     SD x16, x28, 24
-    # 16:     ADDI x10, x0, 0
-    # 17:     ADDI x11, x5, 0
-    # 18:     JALR x0, x1, 0
-    # --- repair_clamp (idx 19): x5 = 1000, x29 = bitParity64(1000) = 0 ---
-    # 19:     ADDI x5, x0, 1000
-    # 20:     ADDI x29, x0, 0
-    # --- repair_keep (idx 21): write [x5, x5, x29, 0], ok(x5) ---
-    # 21:     SD x16, x5, 0
-    # 22:     SD x16, x5, 8
-    # 23:     SD x16, x29, 16
-    # 24:     SD x16, x0, 24
-    # 25:     ADDI x10, x0, 0
-    # 26:     ADDI x11, x5, 0
-    # 27:     ADDI x12, x0, 0
-    # 28:     JALR x0, x1, 0
-    # --- cmd_not_0 (idx 29) ---
-    # 29:     ADDI x31, x0, 1
-    # 30:     BNE x12, x31, check_cmd2 (idx 46): (46 - 30) * 4 = 64
-    # --- cmd == 1: increment() ---
-    # 31:     BNE x28, x31, reject (idx 55? wait: put reject before calc_parity!)
-    # Let's place indices cleanly using a tiny helper list with exact label verification.
     words: List[int] = []
     labels: Dict[str, int] = {}
     fixups: List[Tuple[int, str, int, int, str]] = []
@@ -354,42 +326,69 @@ def build_self_stab_counter_words() -> List[int]:
         fixups.append((len(words), "JAL", rd, 0, target))
         words.append(0)
 
-    # Load 4-word state
-    emit(LD(5, 10, 0))          # count
-    emit(LD(6, 10, 8))          # mirror
-    emit(LD(7, 10, 16))         # parity
-    emit(LD(28, 10, 24))        # clean
-    br("BNE", 12, 0, "cmd_not_0")
+    # Load 4-word state: x5=count, x6=mirror, x7=parity, x28=clean
+    emit(LD(5, 10, 0))          # 0
+    emit(LD(6, 10, 8))          # 1
+    emit(LD(7, 10, 16))         # 2
+    emit(LD(28, 10, 24))        # 3
+    br("BNE", 12, 0, "cmd_not_0")  # 4
 
     # cmd == 0: scrub()
-    emit(ADDI(29, 5, 0))
-    jal(3, "calc_parity")       # x29 = bitParity64(count)
-    emit(ADDI(30, 0, 1000))     # MAX_COUNT = 1000
-    br("BLTU", 30, 5, "repair_clamp")
-    br("BNE", 5, 6, "repair_keep")
-    br("BNE", 7, 29, "repair_keep")
-    # valid_now == true -> emit [count, count, parity, 1]
-    emit(ADDI(28, 0, 1))
+    emit(ADDI(29, 5, 0))        # 5
+    jal(3, "calc_parity")       # 6: x29 = bitParity64(count)
+    emit(ADDI(30, 0, 1000))     # 7: MAX_COUNT = 1000
+    br("BLTU", 30, 5, "repair_clamp")  # 8: count > 1000
+    br("BNE", 5, 6, "repair_keep")     # 9: count != mirror
+    br("BNE", 7, 29, "repair_keep")    # 10: parity != bitParity64(count)
+    # valid_now == true: check clean == 1
+    emit(ADDI(31, 0, 1))        # 11
+    br("BNE", 28, 31, "emit_repaired")  # 12: if clean != 1 -> promote & emit fault_repaired
+    # valid_now && clean == 1 -> no-op ok(count), 0 effects
+    emit(SD(16, 5, 0))          # 13
+    emit(SD(16, 5, 8))          # 14
+    emit(SD(16, 29, 16))        # 15
+    emit(SD(16, 31, 24))        # 16
+    emit(ADDI(10, 0, 0))        # 17
+    emit(ADDI(11, 5, 0))        # 18
+    emit(ADDI(12, 0, 0))        # 19
+    emit(JALR(0, 1, 0))         # 20
+
+    lbl("emit_repaired")
+    # valid_now && clean != 1 -> set clean = 1, emit fault_repaired(count) (tag=1, arg0=count)
+    emit(SD(17, 31, 0))         # tag = 1 (fault_repaired)
+    emit(SD(17, 5, 8))          # arg0 = count
+    emit(SD(17, 0, 16))         # arg1 = 0
+    emit(SD(17, 0, 24))         # arg2 = 0
     emit(SD(16, 5, 0))
     emit(SD(16, 5, 8))
     emit(SD(16, 29, 16))
-    emit(SD(16, 28, 24))
+    emit(SD(16, 31, 24))        # clean = 1
     emit(ADDI(10, 0, 0))
     emit(ADDI(11, 5, 0))
-    emit(ADDI(12, 0, 0))
+    emit(ADDI(12, 0, 1))        # 1 effect
     emit(JALR(0, 1, 0))
 
     lbl("repair_clamp")
-    emit(ADDI(5, 0, 1000))
-    emit(ADDI(29, 0, 0))        # popcount(1000) = 6 -> parity = 0
+    emit(ADDI(31, 5, 0))        # save old_count in x31
+    emit(ADDI(5, 0, 1000))      # clamped = 1000
+    emit(ADDI(29, 0, 0))        # bitParity64(1000) = 0
+    jal(0, "emit_detected")
+
     lbl("repair_keep")
+    emit(ADDI(31, 5, 0))        # save old_count in x31
+    lbl("emit_detected")
+    # !valid_now -> emit fault_detected(old_count, old_mirror) (tag=0, arg0=x31, arg1=x6)
+    emit(SD(17, 0, 0))          # tag = 0 (fault_detected)
+    emit(SD(17, 31, 8))         # arg0 = old_count
+    emit(SD(17, 6, 16))         # arg1 = old_mirror
+    emit(SD(17, 0, 24))         # arg2 = 0
     emit(SD(16, 5, 0))
     emit(SD(16, 5, 8))
     emit(SD(16, 29, 16))
     emit(SD(16, 0, 24))         # clean = 0 (step 1 of 2-step recovery)
     emit(ADDI(10, 0, 0))
     emit(ADDI(11, 5, 0))
-    emit(ADDI(12, 0, 0))
+    emit(ADDI(12, 0, 1))        # 1 effect
     emit(JALR(0, 1, 0))
 
     # cmd != 0
@@ -462,6 +461,206 @@ def build_self_stab_counter_words() -> List[int]:
     for idx, kind, r1, r2, target in fixups:
         delta = (labels[target] - idx) * 4
         if kind == "BNE":
+            words[idx] = BNE(r1, r2, delta)
+        elif kind == "BLTU":
+            words[idx] = BLTU(r1, r2, delta)
+        elif kind == "BGEU":
+            words[idx] = BGEU(r1, r2, delta)
+        elif kind == "JAL":
+            words[idx] = JAL(r1, delta)
+        else:
+            raise AssertionError(kind)
+    return words
+
+
+def build_session_escrow_words() -> List[int]:
+    """Three-party multiparty session protocol machine matching `specs/v4/session_escrow.wrela`.
+
+    Machine ABI:
+      IN_BASE[0..5] = [phase, buyer_bal, seller_bal, escrow_bal, item_digest, deadline]
+        phase: 0=Init, 1=Funded, 2=Shipped, 3=Disputed, 4=Released, 5=Refunded
+      x12 = cmd:
+        0 = fund(amount=a0, ttl=a1)
+        1 = ship(digest=a0)
+        2 = confirm_delivery()
+        3 = timeout_refund(now=a0)
+        4 = open_dispute()
+        5 = arbitrate(award_seller=a0)
+      EFFECT_BASE[0] = [tag, arg0, arg1, arg2]:
+        tag 0 = escrow_locked(amount, ttl)
+        tag 1 = shipment_posted(item_digest)
+        tag 2 = escrow_settled(recipient_role, amount)  [0=Buyer, 1=Seller]
+      OUT_BASE[0..5] = postState
+      x10 = status (0=ok, 1=reject), x11 = reply, x12 = eff_count (0 or 1).
+    Every path completes in <= 38 steps (budget steps <= 256, budget effects <= 2).
+    """
+    words: List[int] = []
+    labels: Dict[str, int] = {}
+    fixups: List[Tuple[int, str, int, int, str]] = []
+
+    def lbl(name: str) -> None:
+        labels[name] = len(words)
+
+    def emit(w: int) -> None:
+        words.append(w)
+
+    def br(kind: str, r1: int, r2: int, target: str) -> None:
+        fixups.append((len(words), kind, r1, r2, target))
+        words.append(0)
+
+    def jal(rd: int, target: str) -> None:
+        fixups.append((len(words), "JAL", rd, 0, target))
+        words.append(0)
+
+    # Load 6-word state: x5=phase, x6=buyer_bal, x7=seller_bal, x28=escrow_bal, x29=item_digest, x30=deadline
+    emit(LD(5, 10, 0))
+    emit(LD(6, 10, 8))
+    emit(LD(7, 10, 16))
+    emit(LD(28, 10, 24))
+    emit(LD(29, 10, 32))
+    emit(LD(30, 10, 40))
+
+    # Dispatch cmd == 0: fund(amount=x13, ttl=x14)
+    br("BNE", 12, 0, "cmd_check_1")
+    br("BNE", 5, 0, "reject")          # when phase == Init (0)
+    br("BEQ", 13, 0, "reject")         # require amount > 0
+    br("BLTU", 6, 13, "reject")        # require amount <= buyer_bal
+    br("BEQ", 14, 0, "reject")         # require ttl > 0
+    emit(ADDI(31, 0, -1))              # 0xffffffffffffffff (u64::MAX)
+    br("BEQ", 14, 31, "reject")        # require ttl < u64::MAX
+    emit(SUB(6, 6, 13))                # next buyer_bal = buyer_bal - amount
+    emit(ADDI(28, 13, 0))              # next escrow_bal = amount
+    emit(ADDI(30, 14, 0))              # next deadline = ttl
+    emit(ADDI(5, 0, 1))                # next phase = Funded (1)
+    emit(SD(17, 0, 0))                 # effect tag = 0 (escrow_locked)
+    emit(SD(17, 13, 8))                # arg0 = amount
+    emit(SD(17, 14, 16))               # arg1 = ttl
+    emit(SD(17, 0, 24))                # arg2 = 0
+    emit(ADDI(8, 0, 0))                # reply = 0
+    emit(ADDI(9, 0, 1))                # eff_count = 1
+    jal(0, "ok_ret")
+
+    # cmd == 1: ship(digest=x13)
+    lbl("cmd_check_1")
+    emit(ADDI(31, 0, 1))
+    br("BNE", 12, 31, "cmd_check_2")
+    br("BNE", 5, 31, "reject")         # when phase == Funded (1)
+    br("BEQ", 13, 0, "reject")         # require digest != 0
+    emit(ADDI(29, 13, 0))              # next item_digest = digest
+    emit(ADDI(5, 0, 2))                # next phase = Shipped (2)
+    emit(SD(17, 31, 0))                # effect tag = 1 (shipment_posted)
+    emit(SD(17, 13, 8))                # arg0 = digest
+    emit(SD(17, 0, 16))                # arg1 = 0
+    emit(SD(17, 0, 24))                # arg2 = 0
+    emit(ADDI(8, 0, 0))                # reply = 0
+    emit(ADDI(9, 0, 1))                # eff_count = 1
+    jal(0, "ok_ret")
+
+    # cmd == 2: confirm_delivery()
+    lbl("cmd_check_2")
+    emit(ADDI(31, 0, 2))
+    br("BNE", 12, 31, "cmd_check_3")
+    br("BNE", 5, 31, "reject")         # when phase == Shipped (2)
+    emit(ADDI(8, 28, 0))               # payout = escrow_bal
+    emit(ADD(7, 7, 8))                 # next seller_bal = seller_bal + payout
+    emit(ADDI(28, 0, 0))               # next escrow_bal = 0
+    emit(ADDI(5, 0, 4))                # next phase = Released (4)
+    emit(ADDI(9, 0, 1))                # recipient_role = 1 (Seller) & eff_count = 1
+    emit(SD(17, 31, 0))                # effect tag = 2 (escrow_settled)
+    emit(SD(17, 9, 8))                 # arg0 = 1 (Seller)
+    emit(SD(17, 8, 16))                # arg1 = payout
+    emit(SD(17, 0, 24))                # arg2 = 0
+    jal(0, "ok_ret")
+
+    # cmd == 3: timeout_refund(now=x13)
+    lbl("cmd_check_3")
+    emit(ADDI(31, 0, 3))
+    br("BNE", 12, 31, "cmd_check_4")
+    emit(ADDI(31, 0, 1))
+    br("BNE", 5, 31, "reject")         # when phase == Funded (1)
+    br("BLTU", 13, 30, "reject")       # require now >= deadline
+    emit(ADDI(8, 28, 0))               # refund_amt = escrow_bal
+    emit(ADD(6, 6, 8))                 # next buyer_bal = buyer_bal + refund_amt
+    emit(ADDI(28, 0, 0))               # next escrow_bal = 0
+    emit(ADDI(5, 0, 5))                # next phase = Refunded (5)
+    emit(ADDI(31, 0, 2))               # tag = 2 (escrow_settled)
+    emit(SD(17, 31, 0))                # effect tag = 2
+    emit(SD(17, 0, 8))                 # arg0 = 0 (Buyer)
+    emit(SD(17, 8, 16))                # arg1 = refund_amt
+    emit(SD(17, 0, 24))                # arg2 = 0
+    emit(ADDI(9, 0, 1))                # eff_count = 1
+    jal(0, "ok_ret")
+
+    # cmd == 4: open_dispute()
+    lbl("cmd_check_4")
+    emit(ADDI(31, 0, 4))
+    br("BNE", 12, 31, "cmd_check_5")
+    emit(ADDI(31, 0, 2))
+    br("BNE", 5, 31, "reject")         # when phase == Shipped (2)
+    emit(ADDI(5, 0, 3))                # next phase = Disputed (3)
+    emit(ADDI(8, 0, 0))                # reply = 0
+    emit(ADDI(9, 0, 0))                # eff_count = 0
+    jal(0, "ok_ret")
+
+    # cmd == 5: arbitrate(award_seller=x13)
+    lbl("cmd_check_5")
+    emit(ADDI(31, 0, 5))
+    br("BNE", 12, 31, "reject")
+    emit(ADDI(31, 0, 3))
+    br("BNE", 5, 31, "reject")         # when phase == Disputed (3)
+    emit(ADDI(8, 28, 0))               # amt = escrow_bal
+    emit(ADDI(28, 0, 0))               # next escrow_bal = 0
+    emit(ADDI(31, 0, 2))               # tag = 2 (escrow_settled)
+    emit(ADDI(9, 0, 1))                # eff_count = 1
+    br("BEQ", 13, 0, "arb_buyer")
+    # award_seller != 0 -> Released to Seller
+    emit(ADD(7, 7, 8))                 # next seller_bal = seller_bal + amt
+    emit(ADDI(5, 0, 4))                # next phase = Released (4)
+    emit(SD(17, 31, 0))                # tag = 2
+    emit(SD(17, 9, 8))                 # arg0 = 1 (Seller)
+    emit(SD(17, 8, 16))                # arg1 = amt
+    emit(SD(17, 0, 24))                # arg2 = 0
+    jal(0, "ok_ret")
+
+    lbl("arb_buyer")
+    # award_seller == 0 -> Refunded to Buyer
+    emit(ADD(6, 6, 8))                 # next buyer_bal = buyer_bal + amt
+    emit(ADDI(5, 0, 5))                # next phase = Refunded (5)
+    emit(SD(17, 31, 0))                # tag = 2
+    emit(SD(17, 0, 8))                 # arg0 = 0 (Buyer)
+    emit(SD(17, 8, 16))                # arg1 = amt
+    emit(SD(17, 0, 24))                # arg2 = 0
+    # fall through to ok_ret
+
+    lbl("ok_ret")
+    emit(SD(16, 5, 0))
+    emit(SD(16, 6, 8))
+    emit(SD(16, 7, 16))
+    emit(SD(16, 28, 24))
+    emit(SD(16, 29, 32))
+    emit(SD(16, 30, 40))
+    emit(ADDI(10, 0, 0))               # status = 0 (ok)
+    emit(ADDI(11, 8, 0))               # reply = x8
+    emit(ADDI(12, 9, 0))               # eff_count = x9
+    emit(JALR(0, 1, 0))
+
+    lbl("reject")
+    emit(SD(16, 5, 0))
+    emit(SD(16, 6, 8))
+    emit(SD(16, 7, 16))
+    emit(SD(16, 28, 24))
+    emit(SD(16, 29, 32))
+    emit(SD(16, 30, 40))
+    emit(ADDI(10, 0, 1))               # status = 1 (reject)
+    emit(ADDI(11, 0, 0))               # reply = 0
+    emit(ADDI(12, 0, 0))               # eff_count = 0
+    emit(JALR(0, 1, 0))
+
+    for idx, kind, r1, r2, target in fixups:
+        delta = (labels[target] - idx) * 4
+        if kind == "BEQ":
+            words[idx] = BEQ(r1, r2, delta)
+        elif kind == "BNE":
             words[idx] = BNE(r1, r2, delta)
         elif kind == "BLTU":
             words[idx] = BLTU(r1, r2, delta)
@@ -559,6 +758,7 @@ ALL_BINARIES: Dict[str, List[int]] = {
     "rle_decode": build_rle_decode_words(),
     "fixed_sqrt": build_fixed_sqrt_words(),
     "self_stab_counter": build_self_stab_counter_words(),
+    "session_escrow": build_session_escrow_words(),
     "optics_pbr_cel": build_optics_pbr_cel_words(),
     "acoustics_wave": build_acoustics_wave_words(),
 }
@@ -828,6 +1028,19 @@ def run_machine_qemu(
     args: Tuple[int, int, int] = (0, 0, 0),
     max_effects: int = 0,
 ) -> Tuple[int, int, int, List[int]]:
+    status, reply, eff_count, post, _ = run_machine_qemu_with_effects(
+        words, state_words, cmd, args=args, max_effects=max_effects
+    )
+    return status, reply, eff_count, post
+
+
+def run_machine_qemu_with_effects(
+    words: Sequence[int],
+    state_words: Sequence[int],
+    cmd: int,
+    args: Tuple[int, int, int] = (0, 0, 0),
+    max_effects: int = 2,
+) -> Tuple[int, int, int, List[int], List[Tuple[int, int, int, int]]]:
     elf = build_static_elf64(
         words,
         state_words,
@@ -846,7 +1059,11 @@ def run_machine_qemu(
         struct.unpack_from("<Q", raw, 24 + i * 8)[0]
         for i in range(len(state_words))
     ]
-    return status, reply, eff_count, post
+    eff_off = 24 + len(state_words) * 8
+    effects: List[Tuple[int, int, int, int]] = []
+    for i in range(min(eff_count, max_effects)):
+        effects.append(struct.unpack_from("<QQQQ", raw, eff_off + i * 32))
+    return status, reply, eff_count, post, effects
 
 
 def u64_to_i64(v: int) -> int:

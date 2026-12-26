@@ -1,8 +1,9 @@
 # Wrela v4 Hardware Security Contracts specification:
 # Combines three hardware-level guarantees in one auditable enclave machine:
 # 1. Speculative non-interference (Core #6 2-run hyperproperty against Spectre-v1 leaks)
+#    with a non-invertible two-key ARX/Feistel PRF MAC (preventing 1-query key recovery)
 # 2. `persist_barrier` crash-atomic WAL durability before commit acknowledgement
-# 3. `attest(nonce)` TEE/TPM remote attestation binding silicon state to kernel_id
+# 3. `attest(nonce)` TEE/TPM remote attestation with durable strictly monotonic anti-replay
 
 param KEY_WORDS : U64 = 4
 param WAL_CAP : U64 = 64
@@ -14,14 +15,28 @@ struct AttestReport {
   quote_sig : U64
 }
 
+# Non-invertible 128-bit-key -> 64-bit keyed PRF/Feistel compression (4 rounds of nonlinear
+# shift-xor-add-mul mixing across two distinct secret key words plus Davies-Meyer feedforward).
+def prf_feistel_round(l : U64 secret, r : U64 secret, rk : U64 secret) -> U64 secret =
+  let x = (r + rk) ^ ((r + rk) >> 29) in
+  let y = (x * 11400714819323198485) ^ ((x * 11400714819323198485) >> 31) in
+  l ^ (y + (r >> 17))
+
+def keyed_prf_mac(k0 : U64 secret, k1 : U64 secret, msg : U64) -> U64 secret =
+  let r1 = prf_feistel_round(k0 ^ msg, k1 + msg, k0 + 2862933555777941757) in
+  let r2 = prf_feistel_round(k1 ^ r1, r1 + msg, k1 + 7046029254386353131) in
+  let r3 = prf_feistel_round(r1 ^ r2, r2 + k0, k0 ^ k1) in
+  let r4 = prf_feistel_round(r2 ^ r3, r3 + k1, r1 + 3202034522624059733) in
+  (r4 ^ (r4 >> 32)) + (r3 ^ (r3 >> 27))
+
 machine sec_hw_enclave {
-  label "Hardware-attested enclave with Spectre-safe table lookup and persist_barrier WAL"
+  label "Hardware-attested enclave with Spectre-safe keyed PRF MAC and durable persist_barrier WAL"
 
   state durable sealed_key : Array<U64>[4] secret
   state durable wal_entries : Array<U64>[64]
   state durable wal_durable_mask : Bitset<64> = 0
   state durable committed_seq : U64 = 0
-  state ephemeral last_nonce : U64 = 0
+  state durable last_nonce : U64 = 0
 
   effect wal_commit_ack(seq : U64, entry_hash : U64)
   effect tee_attestation_emit(nonce : U64, quote_sig : U64)
@@ -31,12 +46,14 @@ machine sec_hw_enclave {
   invariant forall i in 0..committed_seq: bit(wal_durable_mask, i)
 
   on masked_mac(idx : U64, msg : U64) -> Result<U64, Reject> {
-    label "Speculation-hardened keyed MAC using branchless index masking (zero Spectre leak)"
+    label "Speculation-hardened non-invertible keyed PRF MAC using branchless index masking"
     require idx < KEY_WORDS
-    # Explicit branchless index mask ensures speculative execution never indexes out of bounds.
-    let safe_idx = mask_index(idx, KEY_WORDS)
-    let key_word = sealed_key[safe_idx]
-    let tag = (key_word ^ msg) * 11400714819323198485
+    # Explicit branchless index masking ensures speculative execution never indexes out of bounds.
+    let safe_idx0 = mask_index(idx, KEY_WORDS)
+    let safe_idx1 = mask_index((idx + 1) & 3, KEY_WORDS)
+    let k0 = sealed_key[safe_idx0]
+    let k1 = sealed_key[safe_idx1]
+    let tag = keyed_prf_mac(k0, k1, msg)
     declassify tag
     reply ok(tag)
   }
@@ -56,11 +73,12 @@ machine sec_hw_enclave {
   }
 
   on get_attestation(nonce : U64) -> Result<AttestReport, Reject> {
-    label "Bind live enclave kernel_id and behavior_id to a fresh challenger nonce"
-    require nonce != 0
-    require nonce != last_nonce
+    label "Bind live enclave kernel_id and behavior_id to a strictly monotonic durable nonce"
+    require nonce > last_nonce
     let report = attest(nonce)
     next last_nonce = nonce
+    # Persist monotonic anti-replay counter before emitting attestation to survive reboots.
+    persist_barrier
     emit tee_attestation_emit(nonce, report.quote_sig)
     reply ok(report)
   }

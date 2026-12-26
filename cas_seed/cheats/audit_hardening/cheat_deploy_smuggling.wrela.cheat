@@ -1,0 +1,24 @@
+# Adversarial Hardening Cheat #4 (§8.3): `cheat_deploy_smuggling.wrela.cheat`
+# Attempts to smuggle an invalid deployment target (`target(bogus_gpu_cheat)`) and
+# zero step budget (`budget steps <= 0`) into a deploy block.
+# Also paired with a BehaviorId invariance check in `verify_hardening_cheats.py`
+# proving mutating `deploy` changes `DeployId` while leaving `BehaviorId` 100% invariant.
+
+machine deploy_smuggling_target {
+  label "Valid core machine paired with illegal deploy smuggling attempt (MUST FAIL)"
+
+  state durable counter : U64 = 0
+
+  invariant counter <= 100
+
+  on inc() -> Result<U64, Reject> {
+    require counter < 100
+    next counter = counter + 1
+    reply ok(counter)
+  }
+}
+
+deploy deploy_smuggling_target {
+  target(bogus_gpu_cheat)
+  budget steps <= 0
+}

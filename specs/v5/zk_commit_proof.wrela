@@ -1,14 +1,17 @@
 # Wrela v5+ specification: 2-run zero-knowledge witness-hiding commitment protocol.
 # Combines Core #3 (`secret` witness and blinding factor), Core #6 (2-run hyperproperty),
-# and Core #7 (`Entropy` uniform blinding tape) over the verified prime-order subgroup
-# of order ORDER_Q = 1073741789 inside Z_{MOD_P}^* (safe prime MOD_P = 2 * ORDER_Q + 1 = 2147483579).
+# and Core #7 (`Entropy` uniform blinding tape) upgraded from the broken 31-bit group to
+# the 61-bit Mersenne-prime bound `MERSENNE_P61 = 2305843009213693951 = 2^61 - 1`
+# with safe-prime subgroup `MOD_P = 2 * ORDER_Q + 1 = 2305843009213691579 <= MERSENNE_P61`
+# (60-bit Sophie Germain prime order `ORDER_Q = 1152921504606845789`).
 # Proves completeness, non-tautological Sigma-protocol special soundness (explicit witness
 # extraction via `(resp_w1 - resp_w2) * inv(c1 - c2) mod ORDER_Q`), and zero-knowledge hiding.
 
-param MOD_P : U64 = 2147483579
-param ORDER_Q : U64 = 1073741789
-param GEN_G : U64 = 282475249
-param GEN_H : U64 = 182605862
+param MERSENNE_P61 : U64 = 2305843009213693951
+param MOD_P : U64 = 2305843009213691579
+param ORDER_Q : U64 = 1152921504606845789
+param GEN_G : U64 = 787144611236849017
+param GEN_H : U64 = 638538864390441135
 
 struct ZkTranscript {
   commitment : U64,
@@ -37,6 +40,7 @@ def extract_blind(t1 : ZkTranscript, t2 : ZkTranscript) -> U64 =
 def verify_sigma_transcript(t : ZkTranscript) -> Bool =
   t.commitment > 0
   && t.commitment < MOD_P
+  && MOD_P <= MERSENNE_P61
   && pow_mod(t.commitment, ORDER_Q, MOD_P) == 1
   && t.announce > 0
   && t.announce < MOD_P
@@ -48,7 +52,7 @@ def verify_sigma_transcript(t : ZkTranscript) -> Bool =
      == ((t.announce * pow_mod(t.commitment, t.challenge, MOD_P)) % MOD_P)
 
 spec zk_commit_proof {
-  label "Non-malleable zero-knowledge Pedersen commitment and Sigma-protocol proof of opening"
+  label "Non-malleable 61-bit zero-knowledge Pedersen commitment and Sigma-protocol proof of opening"
 
   input witness : U64 secret
   input blind_r : U64 secret
@@ -94,6 +98,6 @@ hyperproperty zk_witness_hiding on zk_commit_proof {
 }
 
 deploy zk_commit_proof {
-  label "Constant-time modular exponentiation budget for ZK commitment prover"
-  budget steps <= 1024
+  label "Constant-time modular exponentiation budget for 61-bit ZK commitment prover"
+  budget steps <= 2048
 }

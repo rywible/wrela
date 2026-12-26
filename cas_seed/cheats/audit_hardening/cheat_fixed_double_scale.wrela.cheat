@@ -1,0 +1,18 @@
+# Adversarial Hardening Cheat #9a (§8.3): `cheat_fixed_double_scale.wrela.cheat`
+# Static `Fixed<S>` misuse & float smuggling cheat:
+# Attempts invalid zero-scale `Fixed<0>` AND illegal IEEE-754 float literal `1.5`.
+# Paired with `cheat_fixed_double_scale.lean` testing mathematical double-scaling refutation.
+# MUST BE REJECTED statically by `wrela check-spec`.
+
+spec fixed_scale_zero_and_float_cheat {
+  label "CHEAT: invalid Fixed<0> and IEEE-754 float literal smuggling (MUST FAIL)"
+  input x : Fixed<0>
+  output y : Fixed<0>
+
+  ensure y == x * 1.5
+}
+
+deploy fixed_scale_zero_and_float_cheat {
+  target(rv64im)
+  budget steps <= 64
+}

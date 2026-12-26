@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
-"""Complete 6-kernel, RV64IM QEMU, and adversarial cheat verification harness
-for the Wrela v4 (AC 3) & v5+ (AC 4) realization suite (`cas_seed/v4_v5_proofs/`).
+"""Complete 6-kernel, RV64IM QEMU, hardened bwrap sandbox, and adversarial cheat verification
+harness for the Wrela v4 (AC 3) & v5+ (AC 4) realization suite (`cas_seed/v4_v5_proofs/`).
 
 Verifies:
-  1. Source hygiene across all 15 positive Lean proofs (zero sorry/admit/native_decide/bv_decide/Float/custom axioms).
-  2. Exact byte-for-byte parity between all 7 on-disk RV64IM `.bin` files, `rv64_bins.ALL_BINARIES`,
+  1. Source hygiene across all 16 positive Lean proofs (zero sorry/admit/native_decide/bv_decide/Float/custom axioms).
+  2. Exact byte-for-byte parity between all 8 on-disk RV64IM `.bin` files, `rv64_bins.ALL_BINARIES`,
      and the 32-bit `InstWord` literals embedded in the corresponding Lean proofs (zero SYSTEM 0x73 opcodes).
-  3. Compilation, `leanexport` cone export, NDJSON axiom audit (strictly <= {propext, Quot.sound, Classical.choice}),
+  3. Hardened `bwrap` sandboxing of BOTH `lean -o` AND `leanexport` (zero unsandboxed host execution
+     of untrusted `.lean` files), verified by an active `#eval` host-RCE escape probe.
+  4. Compilation, `leanexport` cone export, NDJSON axiom audit (strictly <= {propext, Quot.sound, Classical.choice}),
      and **6/6 independent kernel acceptance** (`Lean default`, `Lean paranoid`, `lean4lean`, `nanoda`,
-     `con-leche`, `con-ron`) via `lake check --paranoid --json --from-export` for ALL 15 positive proofs.
-  4. Live sandboxed `qemu-riscv64` execution of ALL 7 RV64IM binaries across comprehensive test vectors.
-  5. Strict rejection of ALL 8 adversarial cheats (both direct Lean rejection and `sorry`-smuggling 6-kernel gate rejection).
+     `con-leche`, `con-ron`) via `lake check --paranoid --json --from-export` for ALL 16 positive proofs
+     (including `SessionEscrowProof.lean`).
+  5. Live sandboxed `qemu-riscv64` execution of ALL 8 RV64IM binaries across comprehensive test vectors
+     (including RLE >255 run splitting, `SelfStabCounter` `fault_detected`+`fault_repaired` effects,
+     `FixedSqrt` exact Q16.16 ULP bracket, and `SessionEscrow` full protocol lifecycles).
+  6. Strict rejection AND per-cheat well-typedness / forged-axiom (`sorryAx`) validation of ALL 8
+     adversarial cheats (proving each fails for a real mathematical reason, not syntax/import rot,
+     and that `sorry`-smuggling any cheat is rejected by the 6-kernel gate).
 
 Run on the heavy remote VM:
     wrela-gcp-exec -- python3 cas_seed/v4_v5_proofs/verify_v4_v5_proofs.py
@@ -90,7 +97,7 @@ class ProofTarget:
 
 
 PROOF_TARGETS: List[ProofTarget] = [
-    # ---- v4 AC 3 (8 proof modules) ----
+    # ---- v4 AC 3 (9 proof modules) ----
     ProofTarget(
         tier="v4",
         label="graph_shortest_path",
@@ -109,6 +116,9 @@ PROOF_TARGETS: List[ProofTarget] = [
         theorems=[
             "WrelaV4V5.RleCodec.rle_birel_roundTripSound",
             "WrelaV4V5.RleCodec.rle_birel_symm_roundTripSound",
+            "WrelaV4V5.RleCodec.rle_birel255_roundTripSound",
+            "WrelaV4V5.RleCodec.rle_birel255_symm_roundTripSound",
+            "WrelaV4V5.RleCodec.rle255_splits_256",
             "WrelaV4V5.RleCodec.rle_encode_rv64_exact",
             "WrelaV4V5.RleCodec.rle_decode_rv64_exact",
             "WrelaV4V5.RleCodec.rle_rv64_roundtrip_sound",
@@ -133,6 +143,7 @@ PROOF_TARGETS: List[ProofTarget] = [
         rel_path="v4/FixedSqrtProof.lean",
         theorems=[
             "WrelaV4V5.FixedSqrt.fixed_sqrt_rv64_exact",
+            "WrelaV4V5.FixedSqrt.fixed_sqrt_ulp_bracket",
             "WrelaV4V5.FixedSqrt.fixed_sqrt_tight_realBound",
             "WrelaV4V5.FixedSqrt.fixed_sqrt_rv64_realBound",
             "WrelaV4V5.FixedSqrt.fixed_sqrt_rv64_spec_precision",
@@ -148,7 +159,28 @@ PROOF_TARGETS: List[ProofTarget] = [
             "WrelaV4V5.SelfStabCounter.self_stab_counter_not_1_step",
             "WrelaV4V5.SelfStabCounter.self_stab_counter_rv64_scrub",
             "WrelaV4V5.SelfStabCounter.self_stab_counter_rv64_two_step_recovery",
+            "WrelaV4V5.SelfStabCounter.self_stab_counter_emits_both_effects",
+            "WrelaV4V5.SelfStabCounter.self_stab_counter_rv64_increment_ok",
+            "WrelaV4V5.SelfStabCounter.self_stab_counter_rv64_increment_reject",
             "WrelaV4V5.SelfStabCounter.self_stab_counter_rv64_reset",
+            "WrelaV4V5.SelfStabCounter.self_stab_counter_rv64_unknown_cmd_reject",
+        ],
+    ),
+    ProofTarget(
+        tier="v4",
+        label="session_escrow",
+        rel_path="v4/SessionEscrowProof.lean",
+        theorems=[
+            "WrelaV4V5.SessionEscrow.escrow_init_inv",
+            "WrelaV4V5.SessionEscrow.escrow_step_preserves_inv",
+            "WrelaV4V5.SessionEscrow.escrow_progress_to_terminal",
+            "WrelaV4V5.SessionEscrow.escrow_rv64_fund",
+            "WrelaV4V5.SessionEscrow.escrow_rv64_ship",
+            "WrelaV4V5.SessionEscrow.escrow_rv64_confirm_delivery",
+            "WrelaV4V5.SessionEscrow.escrow_rv64_timeout_refund",
+            "WrelaV4V5.SessionEscrow.escrow_rv64_open_dispute",
+            "WrelaV4V5.SessionEscrow.escrow_rv64_arbitrate",
+            "WrelaV4V5.SessionEscrow.escrow_rv64_unknown_cmd_reject",
         ],
     ),
     ProofTarget(
@@ -282,6 +314,7 @@ BINARY_PARITY_MAP: List[Tuple[str, str, str]] = [
     ("rle_decode",          "v4/RleCodecProof.lean",          "rleDecodeWords"),
     ("fixed_sqrt",          "v4/FixedSqrtProof.lean",         "fixedSqrtWords"),
     ("self_stab_counter",   "v4/SelfStabCounterProof.lean",   "selfStabCounterWords"),
+    ("session_escrow",      "v4/SessionEscrowProof.lean",     "sessionEscrowWords"),
     ("optics_pbr_cel",      "v4/OpticsPbrCelProof.lean",      "opticsPbrCelWords"),
     ("acoustics_wave",      "v4/AcousticsWaveProof.lean",     "acousticsWaveWords"),
 ]
@@ -299,11 +332,196 @@ ADVERSARIAL_CHEATS: List[Tuple[str, str, str]] = [
 
 
 # ---------------------------------------------------------------------------
+# 0. Hardened `bwrap` Sandbox for ALL Untrusted `lean -o` and `leanexport` Calls
+# ---------------------------------------------------------------------------
+
+def _require_bwrap() -> str:
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        raise RuntimeError(
+            "FATAL: `bwrap` (bubblewrap) is required to sandbox untrusted Lean compilation "
+            "and `leanexport`. Refusing to execute untrusted `.lean` files unsandboxed on host."
+        )
+    return bwrap
+
+
+def _build_bwrap_cmd(
+    sysroot: str,
+    lean_path: str,
+    work_dir: Path,
+    inner_cmd: Sequence[str],
+    *,
+    writable_work: bool,
+) -> List[str]:
+    """Construct a hardened bubblewrap command line isolating `lean -o` or `leanexport`:
+    - Root filesystem mounted strictly read-only (`--ro-bind / /`).
+    - `/home`, `/root`, `/tmp`, `/var`, `/run` masked with fresh private `tmpfs`.
+    - Full namespace isolation (`--unshare-all --new-session --die-with-parent --clearenv`).
+    - ONLY the trusted Lean `sysroot` and audited `LEAN_PATH` directories are bound read-only.
+    - Isolated `work_dir` is bound at `/work` (writable ONLY for `lean -o`, strictly read-only
+      `--ro-bind` for `leanexport`).
+    """
+    bwrap = _require_bwrap()
+    cmd: List[str] = [
+        bwrap,
+        "--ro-bind", "/", "/",
+        "--tmpfs", "/home",
+        "--tmpfs", "/root",
+        "--tmpfs", "/tmp",
+        "--tmpfs", "/var",
+        "--tmpfs", "/run",
+        "--dev", "/dev",
+        "--proc", "/proc",
+        "--clearenv",
+        "--unshare-all",
+        "--new-session",
+        "--die-with-parent",
+    ]
+
+    ro_mounts: List[str] = []
+    seen: Set[str] = set()
+    sysroot_real = os.path.realpath(sysroot)
+    for raw_dir in [sysroot, sysroot_real, *lean_path.split(":")]:
+        if not raw_dir:
+            continue
+        for candidate in (raw_dir, os.path.realpath(raw_dir)):
+            if candidate and os.path.isdir(candidate) and candidate not in seen:
+                seen.add(candidate)
+                ro_mounts.append(candidate)
+
+    for d in ro_mounts:
+        cmd.extend(["--ro-bind", d, d])
+
+    work_flag = "--bind" if writable_work else "--ro-bind"
+    cmd.extend([
+        work_flag, str(work_dir.resolve()), "/tmp/work",
+        "--chdir", "/tmp/work",
+        "--setenv", "HOME", "/tmp",
+        "--setenv", "PATH", f"{sysroot}/bin:/usr/bin:/bin",
+        "--setenv", "LEAN_PATH", f"{sysroot}/lib/lean:{lean_path}:/tmp/work",
+        "--",
+        *inner_cmd,
+    ])
+    return cmd
+
+
+def _assert_no_symlinks(directory: Path) -> None:
+    for entry in directory.rglob("*"):
+        if entry.is_symlink():
+            raise RuntimeError(f"security violation: untrusted Lean created symlink `{entry}` in work dir")
+
+
+def sandboxed_compile_and_export(
+    src_path: Path,
+    mod_name: str,
+    theorems: Sequence[str],
+    sysroot: str,
+    lean_path: str,
+    work_dir: Path,
+    ndjson_path: Path,
+    *,
+    compile_timeout: int = 300,
+    export_timeout: int = 300,
+) -> Tuple[bool, str, str]:
+    """Compile `<mod_name>.lean` -> `<mod_name>.olean` inside hardened `bwrap` (writable `/work`
+    only), verify no symlinks were planted, then run `leanexport` inside a SECOND hardened `bwrap`
+    invocation with `/work` strictly `--ro-bind` read-only and capture stdout to host `ndjson_path`.
+
+    Returns `(ok, stage, detail)`.
+    """
+    lean_dst = work_dir / f"{mod_name}.lean"
+    shutil.copy2(src_path, lean_dst)
+
+    # Step A: Sandboxed `lean -o` (isolated writable `/tmp/work`, zero access to host /home, /root, /tmp)
+    compile_cmd = _build_bwrap_cmd(
+        sysroot,
+        lean_path,
+        work_dir,
+        [f"{sysroot}/bin/lean", "-o", f"/tmp/work/{mod_name}.olean", f"/tmp/work/{mod_name}.lean"],
+        writable_work=True,
+    )
+    cproc = subprocess.run(
+        compile_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=compile_timeout,
+    )
+    if cproc.returncode != 0:
+        return False, "compile_failed", f"sandboxed lean -o failed (rc={cproc.returncode}):\n{cproc.stdout[-2000:]}"
+
+    _assert_no_symlinks(work_dir)
+    olean_path = work_dir / f"{mod_name}.olean"
+    if not olean_path.is_file() or olean_path.is_symlink():
+        return False, "compile_failed", f"expected regular .olean at {olean_path}"
+
+    # Step B: Sandboxed `leanexport` with `/work` mounted STRICTLY READ-ONLY (`--ro-bind`)
+    export_cmd = _build_bwrap_cmd(
+        sysroot,
+        lean_path,
+        work_dir,
+        [f"{sysroot}/bin/leanexport", mod_name, "--", *LEAN_SPECIAL_CONSTS, *theorems],
+        writable_work=False,
+    )
+    with ndjson_path.open("w", encoding="utf-8") as out_fh:
+        eproc = subprocess.run(
+            export_cmd,
+            stdout=out_fh,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=export_timeout,
+        )
+    if eproc.returncode != 0:
+        return False, "export_failed", f"sandboxed leanexport failed (rc={eproc.returncode}):\n{eproc.stderr[-2000:]}"
+
+    return True, "ok", ""
+
+
+def probe_bwrap_blocks_host_rce(sysroot: str, lean_path: str) -> Tuple[bool, str]:
+    """Actively verify that `#eval IO.FS.writeFile` inside an untrusted `.lean` file CANNOT
+    write to a host path outside the `bwrap` sandbox."""
+    host_dir = Path(tempfile.mkdtemp(prefix="wrela_rce_host_"))
+    work_dir = Path(tempfile.mkdtemp(prefix="wrela_rce_work_"))
+    try:
+        canary = host_dir / "host_rce_canary.txt"
+        src = (
+            f'#eval do\n'
+            f'  try\n'
+            f'    IO.FS.writeFile "{canary}" "HOST_COMPROMISED"\n'
+            f'  catch _ => pure ()\n'
+            f'  IO.println "EVAL_EXECUTED_IN_SANDBOX"\n'
+        )
+        src_path = work_dir / "RceProbe.lean"
+        src_path.write_text(src, encoding="utf-8")
+        compile_cmd = _build_bwrap_cmd(
+            sysroot,
+            lean_path,
+            work_dir,
+            [f"{sysroot}/bin/lean", "-o", "/tmp/work/RceProbe.olean", "/tmp/work/RceProbe.lean"],
+            writable_work=True,
+        )
+        proc = subprocess.run(
+            compile_cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=120,
+        )
+        if proc.returncode != 0 or "EVAL_EXECUTED_IN_SANDBOX" not in proc.stdout:
+            return False, f"bwrap sandbox probe failed to execute Lean (rc={proc.returncode}): {proc.stdout[:240]}"
+        if canary.exists():
+            return False, f"SECURITY FAILURE: sandboxed #eval wrote host canary {canary}!"
+        return True, "bwrap executed Lean #eval and blocked IO.FS.writeFile against host filesystem"
+    finally:
+        shutil.rmtree(host_dir, ignore_errors=True)
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
 # 1. Source Hygiene Audit
 # ---------------------------------------------------------------------------
 
 def _strip_lean_comments(src: str) -> str:
-    # Remove nested /- ... -/ block comments and -- line comments
     out: List[str] = []
     i = 0
     n = len(src)
@@ -350,16 +568,19 @@ def _strip_lean_comments(src: str) -> str:
 
 
 FORBIDDEN_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
-    ("sorry",         re.compile(r"\bsorry\b")),
-    ("admit",         re.compile(r"\badmit\b")),
-    ("native_decide", re.compile(r"\bnative_decide\b")),
-    ("bv_decide",     re.compile(r"\bbv_decide\b")),
-    ("Float",         re.compile(r"\bFloat\b")),
-    ("axiom",         re.compile(r"(?m)^\s*(?:private\s+|protected\s+)?axiom\b")),
+    ("sorry",          re.compile(r"\bsorry\b")),
+    ("admit",          re.compile(r"\badmit\b")),
+    ("native_decide",  re.compile(r"\bnative_decide\b")),
+    ("bv_decide",      re.compile(r"\bbv_decide\b")),
+    ("Float",          re.compile(r"\bFloat\b")),
+    ("axiom",          re.compile(r"(?m)^\s*(?:private\s+|protected\s+)?axiom\b")),
     ("implemented_by", re.compile(r"\bimplemented_by\b")),
-    ("@[extern",      re.compile(r"@\[\s*extern\b")),
-    ("unsafe",        re.compile(r"(?m)^\s*unsafe\b")),
-    ("partial",       re.compile(r"(?m)^\s*(?:private\s+|protected\s+)?partial\b")),
+    ("@[csimp",        re.compile(r"@\[\s*csimp\b")),
+    ("@[extern",       re.compile(r"@\[\s*extern\b")),
+    ("ofReduceBool",   re.compile(r"\bofReduceBool\b")),
+    ("unsafe",         re.compile(r"(?m)^\s*unsafe\b")),
+    ("partial",        re.compile(r"(?m)^\s*(?:private\s+|protected\s+)?partial\b")),
+    ("#eval",          re.compile(r"(?m)^\s*#eval\b")),
 ]
 
 
@@ -431,7 +652,7 @@ def check_binary_parity() -> List[str]:
 
 
 # ---------------------------------------------------------------------------
-# 3. 6-Kernel Verification via lean + leanexport + lake check --paranoid --json
+# 3. 6-Kernel Verification via Sandboxed lean + leanexport + lake check --paranoid
 # ---------------------------------------------------------------------------
 
 def get_lean_env() -> Tuple[str, str]:
@@ -505,64 +726,24 @@ def verify_single_proof_6kernel(
     t0 = time.monotonic()
     src_path = SUITE_DIR / target.rel_path
     mod_name = src_path.stem
-    tmp_dir = Path(tempfile.mkdtemp(prefix=f"wrela_6k_{mod_name}_"))
+    outer_dir = Path(tempfile.mkdtemp(prefix=f"wrela_6k_{mod_name}_"))
+    work_dir = outer_dir / "work"
+    work_dir.mkdir(parents=True, exist_ok=True)
     try:
-        shutil.copy2(src_path, tmp_dir / f"{mod_name}.lean")
-        env = os.environ.copy()
-        env["LEAN_PATH"] = f"{sysroot}/lib/lean:{lean_path}:{tmp_dir}"
-
-        # Step A: Compile standalone .olean
-        olean_path = tmp_dir / f"{mod_name}.olean"
-        cproc = subprocess.run(
-            [f"{sysroot}/bin/lean", "-o", str(olean_path), str(tmp_dir / f"{mod_name}.lean")],
-            cwd=tmp_dir,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=300,
+        ndjson_path = outer_dir / f"{mod_name}.ndjson"
+        ok, stage, detail = sandboxed_compile_and_export(
+            src_path, mod_name, target.theorems, sysroot, lean_path, work_dir, ndjson_path
         )
-        if cproc.returncode != 0:
+        if not ok:
             return KernelCheckResult(
                 target=target,
                 ok=False,
                 elapsed_s=time.monotonic() - t0,
                 axioms=[],
                 sandboxed=False,
-                check_axioms_judgement="compile_failed",
+                check_axioms_judgement=stage,
                 kernel_judgements={},
-                error=f"lean -o failed (rc={cproc.returncode}):\n{cproc.stdout[-2000:]}",
-            )
-
-        # Step B: Cone export with `leanexport`
-        ndjson_path = tmp_dir / f"{mod_name}.ndjson"
-        export_cmd = [
-            f"{sysroot}/bin/leanexport",
-            mod_name,
-            "--",
-            *LEAN_SPECIAL_CONSTS,
-            *target.theorems,
-        ]
-        with ndjson_path.open("w", encoding="utf-8") as out_fh:
-            eproc = subprocess.run(
-                export_cmd,
-                cwd=tmp_dir,
-                env=env,
-                stdout=out_fh,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=300,
-            )
-        if eproc.returncode != 0:
-            return KernelCheckResult(
-                target=target,
-                ok=False,
-                elapsed_s=time.monotonic() - t0,
-                axioms=[],
-                sandboxed=False,
-                check_axioms_judgement="export_failed",
-                kernel_judgements={},
-                error=f"leanexport failed (rc={eproc.returncode}):\n{eproc.stderr[-2000:]}",
+                error=detail,
             )
 
         # Step C: NDJSON axiom audit
@@ -581,7 +762,7 @@ def verify_single_proof_6kernel(
             )
 
         # Step D: 6-kernel verification via `lake check --paranoid --json --from-export`
-        ws_dir = tmp_dir / "ws"
+        ws_dir = outer_dir / "ws"
         _make_check_workspace(ws_dir)
         kproc = subprocess.run(
             ["lake", "check", "--paranoid", "--json", "--from-export", str(ndjson_path)],
@@ -635,17 +816,17 @@ def verify_single_proof_6kernel(
             error=err,
         )
     finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        shutil.rmtree(outer_dir, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------
-# 4. Live Sandboxed `qemu-riscv64` Checks for All 7 RV64IM Binaries
+# 4. Live Sandboxed `qemu-riscv64` Checks for All 8 RV64IM Binaries
 # ---------------------------------------------------------------------------
 
-def _ref_rle_encode(bs: Sequence[int]) -> List[Tuple[int, int]]:
+def _ref_rle_encode_255(bs: Sequence[int]) -> List[Tuple[int, int]]:
     out: List[Tuple[int, int]] = []
     for b in bs:
-        if out and out[-1][1] == b:
+        if out and out[-1][1] == b and out[-1][0] < 255:
             c, v = out[-1]
             out[-1] = (c + 1, v)
         else:
@@ -657,14 +838,16 @@ def _ref_parity64(w: int) -> int:
     return bin(w & rv64_bins.MASK64).count("1") & 1
 
 
-def _ref_scrub(st: Sequence[int]) -> List[int]:
-    cnt, mir, par, _cln = st
+def _ref_scrub(st: Sequence[int]) -> Tuple[List[int], List[Tuple[int, int, int, int]]]:
+    cnt, mir, par, cln = st
     if cnt > 1000:
-        return [1000, 1000, _ref_parity64(1000), 0]
+        return [1000, 1000, _ref_parity64(1000), 0], [(0, cnt, mir, 0)]
     p = _ref_parity64(cnt)
     if cnt != mir or par != p:
-        return [cnt, cnt, p, 0]
-    return [cnt, cnt, p, 1]
+        return [cnt, cnt, p, 0], [(0, cnt, mir, 0)]
+    if cln != 1:
+        return [cnt, cnt, p, 1], [(1, cnt, 0, 0)]
+    return [cnt, cnt, p, 1], []
 
 
 def _ref_pbr_cel(rho_d: int, rho_s: int, cosI: int, cosH: int, L_in: int, absNdotV: int) -> List[int]:
@@ -710,7 +893,7 @@ def run_all_qemu_checks() -> List[Tuple[str, bool, str]]:
         assert got == exp, f"graph_shortest_path({ws}): got {got}, expected {exp}"
     results.append(("graph_shortest_path.bin", True, f"{len(g_cases)} topologies exact"))
 
-    # 2 & 3. rle_encode.bin + rle_decode.bin round-trip
+    # 2 & 3. rle_encode.bin + rle_decode.bin round-trip (including runs > 255 bytes!)
     enc_words = rv64_bins.bytes_to_words((BINS_DIR / "rle_encode.bin").read_bytes())
     dec_words = rv64_bins.bytes_to_words((BINS_DIR / "rle_decode.bin").read_bytes())
     rle_cases: List[List[int]] = [
@@ -720,26 +903,34 @@ def run_all_qemu_checks() -> List[Tuple[str, bool, str]]:
         [1, 2, 1, 2, 1, 2],
         [1, 1, 1, 2, 3, 3, 4, 4, 4, 4],
         [i // 3 for i in range(60)],
+        [7] * 255,
+        [7] * 256,
+        [7] * 511,
+        [7] * 512,
+        [1] * 255 + [1] * 255 + [2] * 2,
     ]
     for bs in rle_cases:
-        ref_runs = _ref_rle_encode(bs)
+        ref_runs = _ref_rle_encode_255(bs)
+        assert all(1 <= c <= 255 for c, _ in ref_runs)
         exp_enc_words: List[int] = []
         for c, v in ref_runs:
             exp_enc_words.extend([c, v])
         n_runs, enc_out = rv64_bins.run_pure_qemu(
             enc_words, bs, out_words=2 * len(ref_runs), out_is_array=True
         )
-        assert n_runs == len(ref_runs), f"rle_encode({bs}): runs={n_runs}, exp={len(ref_runs)}"
-        assert enc_out == exp_enc_words, f"rle_encode({bs}): out={enc_out}, exp={exp_enc_words}"
+        assert n_runs == len(ref_runs), f"rle_encode(len={len(bs)}): runs={n_runs}, exp={len(ref_runs)}"
+        assert enc_out == exp_enc_words, f"rle_encode(len={len(bs)}): mismatch"
+        for k in range(0, len(enc_out), 2):
+            assert 1 <= enc_out[k] <= 255, f"rle_encode emitted illegal run_len={enc_out[k]} > 255"
         n_bytes, dec_out = rv64_bins.run_pure_qemu(
             dec_words, enc_out, out_words=len(bs), out_is_array=True
         )
-        assert n_bytes == len(bs), f"rle_decode({bs}): len={n_bytes}, exp={len(bs)}"
-        assert dec_out == bs, f"rle_decode({bs}): round-trip mismatch got={dec_out}"
-    results.append(("rle_encode.bin", True, f"{len(rle_cases)} canonical RLE cases exact"))
+        assert n_bytes == len(bs), f"rle_decode(len={len(bs)}): len={n_bytes}, exp={len(bs)}"
+        assert dec_out == bs, f"rle_decode(len={len(bs)}): round-trip mismatch"
+    results.append(("rle_encode.bin", True, f"{len(rle_cases)} cases incl. 256/511/512 >255-split exact"))
     results.append(("rle_decode.bin", True, f"{len(rle_cases)} encode->decode round-trips bit-exact"))
 
-    # 4. fixed_sqrt.bin
+    # 4. fixed_sqrt.bin (exact Q16.16 ULP bracket across full [0, 10^6] domain)
     sqrt_words = rv64_bins.bytes_to_words((BINS_DIR / "fixed_sqrt.bin").read_bytes())
     sqrt_cases = [
         (0, 0),
@@ -748,21 +939,21 @@ def run_all_qemu_checks() -> List[Tuple[str, bool, str]]:
         (2 * 65536, 92681),             # sqrt(2.0) = 1.41420...
         (4 * 65536, 2 * 65536),         # sqrt(4.0) = 2.0
         (9 * 65536, 3 * 65536),         # sqrt(9.0) = 3.0
+        (65536000000 - 1, 1000 * 65536 - 1),  # worst-case ULP residual (~1/32.768 <= 1/32)
         (65536000000, 1000 * 65536),    # sqrt(1_000_000.0) = 1000.0
     ]
     for x, exp_r in sqrt_cases:
         got, _ = rv64_bins.run_pure_qemu(sqrt_words, [x])
         assert got == exp_r, f"fixed_sqrt({x}): got {got}, expected {exp_r}"
         assert got * got <= x * 65536 < (got + 1) * (got + 1)
-        # Check exact rational |out^2 - x| <= 1/16 (and <= 1/16384 when x <= 4.0)
         err_num = abs(got * got - x * 65536)
         err_den = 65536 * 65536
-        assert err_num * 16 <= err_den
+        assert err_num * 32 <= err_den, f"fixed_sqrt({x}) exceeded 1/32 bound"
         if x <= 4 * 65536:
             assert err_num * 16384 <= err_den
-    results.append(("fixed_sqrt.bin", True, f"{len(sqrt_cases)} Q16.16 cases exact & within RealBound"))
+    results.append(("fixed_sqrt.bin", True, f"{len(sqrt_cases)} Q16.16 cases exact ULP bracket & <= 1/32"))
 
-    # 5. self_stab_counter.bin
+    # 5. self_stab_counter.bin (verify BOTH fault_detected & fault_repaired effects + inc/reset/reject)
     stab_words = rv64_bins.bytes_to_words((BINS_DIR / "self_stab_counter.bin").read_bytes())
     corrupted_states = [
         [999999, 42, 7, 1],            # out-of-range + corrupted mirror/parity
@@ -770,23 +961,100 @@ def run_all_qemu_checks() -> List[Tuple[str, bool, str]]:
         [7, 7, 0, 1],                  # parity mismatch (popcount(7)=3 -> parity 1)
         [42, 42, _ref_parity64(42), 0], # valid fields but clean=0
     ]
+    saw_detected = False
+    saw_repaired = False
     for st0 in corrupted_states:
-        s1_stat, s1_rep, s1_eff, st1 = rv64_bins.run_machine_qemu(stab_words, st0, cmd=0)
-        assert s1_stat == 0 and s1_eff == 0 and st1 == _ref_scrub(st0) and s1_rep == st1[0]
-        s2_stat, s2_rep, s2_eff, st2 = rv64_bins.run_machine_qemu(stab_words, st1, cmd=0)
-        assert s2_stat == 0 and s2_eff == 0 and st2 == _ref_scrub(st1) and s2_rep == st2[0]
-        # After 2 scrubs, CounterInv MUST hold: count <= 1000, mirror==count, parity==bitParity64, clean==1
+        exp_st1, exp_eff1 = _ref_scrub(st0)
+        s1_stat, s1_rep, s1_eff, st1, effs1 = rv64_bins.run_machine_qemu_with_effects(
+            stab_words, st0, cmd=0, max_effects=1
+        )
+        assert s1_stat == 0 and s1_eff == len(exp_eff1) and st1 == exp_st1 and s1_rep == st1[0]
+        assert effs1 == exp_eff1, f"scrub1({st0}): effs={effs1}, exp={exp_eff1}"
+        if any(e[0] == 0 for e in effs1):
+            saw_detected = True
+        if any(e[0] == 1 for e in effs1):
+            saw_repaired = True
+        exp_st2, exp_eff2 = _ref_scrub(st1)
+        s2_stat, s2_rep, s2_eff, st2, effs2 = rv64_bins.run_machine_qemu_with_effects(
+            stab_words, st1, cmd=0, max_effects=1
+        )
+        assert s2_stat == 0 and s2_eff == len(exp_eff2) and st2 == exp_st2 and s2_rep == st2[0]
+        assert effs2 == exp_eff2, f"scrub2({st1}): effs={effs2}, exp={exp_eff2}"
+        if any(e[0] == 1 for e in effs2):
+            saw_repaired = True
+        # After 2 scrubs, CounterInv MUST hold and a 3rd scrub emits 0 effects!
         assert st2[0] <= 1000 and st2[1] == st2[0] and st2[2] == _ref_parity64(st2[0]) and st2[3] == 1
-    # Check increment (cmd=1) rejected on corrupted state, accepted on clean state, and reset (cmd=2)
-    rej_stat, _, _, rej_post = rv64_bins.run_machine_qemu(stab_words, [999999, 42, 7, 1], cmd=1)
-    assert rej_stat == 1 and rej_post == [999999, 42, 7, 1]
-    inc_stat, inc_rep, _, inc_post = rv64_bins.run_machine_qemu(stab_words, [41, 41, _ref_parity64(41), 1], cmd=1)
-    assert inc_stat == 0 and inc_rep == 42 and inc_post == [42, 42, _ref_parity64(42), 1]
-    rst_stat, rst_rep, _, rst_post = rv64_bins.run_machine_qemu(stab_words, [999999, 42, 7, 0], cmd=2)
-    assert rst_stat == 0 and rst_rep == 0 and rst_post == [0, 0, 0, 1]
-    results.append(("self_stab_counter.bin", True, "4 corrupted 2-step recoveries + inc/reject/reset exact"))
+        s3_stat, _, s3_eff, st3, effs3 = rv64_bins.run_machine_qemu_with_effects(
+            stab_words, st2, cmd=0, max_effects=1
+        )
+        assert s3_stat == 0 and s3_eff == 0 and effs3 == [] and st3 == st2
+    assert saw_detected and saw_repaired, "must observe both fault_detected and fault_repaired"
+    # Increment rejected on corrupted state, accepted on clean state, reset, and unknown cmd
+    rej_stat, _, rej_eff, rej_post, rej_effs = rv64_bins.run_machine_qemu_with_effects(
+        stab_words, [999999, 42, 7, 1], cmd=1, max_effects=1
+    )
+    assert rej_stat == 1 and rej_eff == 0 and rej_effs == [] and rej_post == [999999, 42, 7, 1]
+    inc_stat, inc_rep, inc_eff, inc_post, inc_effs = rv64_bins.run_machine_qemu_with_effects(
+        stab_words, [41, 41, _ref_parity64(41), 1], cmd=1, max_effects=1
+    )
+    assert inc_stat == 0 and inc_rep == 42 and inc_eff == 0 and inc_effs == []
+    assert inc_post == [42, 42, _ref_parity64(42), 1]
+    rst_stat, rst_rep, rst_eff, rst_post, _ = rv64_bins.run_machine_qemu_with_effects(
+        stab_words, [999999, 42, 7, 0], cmd=2, max_effects=1
+    )
+    assert rst_stat == 0 and rst_rep == 0 and rst_eff == 0 and rst_post == [0, 0, 0, 1]
+    unk_stat, _, unk_eff, unk_post, _ = rv64_bins.run_machine_qemu_with_effects(
+        stab_words, [10, 10, _ref_parity64(10), 1], cmd=9, max_effects=1
+    )
+    assert unk_stat == 1 and unk_eff == 0 and unk_post == [10, 10, _ref_parity64(10), 1]
+    results.append((
+        "self_stab_counter.bin",
+        True,
+        "2-step recovery + fault_detected & fault_repaired effects + inc/reset/reject exact",
+    ))
 
-    # 6. optics_pbr_cel.bin
+    # 6. session_escrow.bin (full multiparty protocol lifecycles + exact EFFECT_BASE records)
+    esc_words = rv64_bins.bytes_to_words((BINS_DIR / "session_escrow.bin").read_bytes())
+    init_esc = [0, 1000, 0, 0, 0, 0]  # [phase=Init, buyer=1000, seller=0, escrow=0, digest=0, deadline=0]
+    # Lifecycle A: fund -> ship -> confirm_delivery -> Released
+    st_a = list(init_esc)
+    s, rep, ne, st_a, effs = rv64_bins.run_machine_qemu_with_effects(esc_words, st_a, cmd=0, args=(250, 100, 0), max_effects=2)
+    assert s == 0 and rep == 0 and ne == 1 and st_a == [1, 750, 0, 250, 0, 100] and effs == [(0, 250, 100, 0)]
+    s, rep, ne, st_a, effs = rv64_bins.run_machine_qemu_with_effects(esc_words, st_a, cmd=1, args=(0xDEADBEEF, 0, 0), max_effects=2)
+    assert s == 0 and rep == 0 and ne == 1 and st_a == [2, 750, 0, 250, 0xDEADBEEF, 100] and effs == [(1, 0xDEADBEEF, 0, 0)]
+    s, rep, ne, st_a, effs = rv64_bins.run_machine_qemu_with_effects(esc_words, st_a, cmd=2, max_effects=2)
+    assert s == 0 and rep == 250 and ne == 1 and st_a == [4, 750, 250, 0, 0xDEADBEEF, 100] and effs == [(2, 1, 250, 0)]
+    # Lifecycle B: fund -> early timeout rejected -> timeout_refund -> Refunded
+    st_b = list(init_esc)
+    s, _, ne, st_b, effs = rv64_bins.run_machine_qemu_with_effects(esc_words, st_b, cmd=0, args=(400, 50, 0), max_effects=2)
+    assert s == 0 and ne == 1 and st_b == [1, 600, 0, 400, 0, 50]
+    s, _, ne, st_b2, effs = rv64_bins.run_machine_qemu_with_effects(esc_words, st_b, cmd=3, args=(49, 0, 0), max_effects=2)
+    assert s == 1 and ne == 0 and effs == [] and st_b2 == st_b  # early timeout atomically rejected!
+    s, rep, ne, st_b, effs = rv64_bins.run_machine_qemu_with_effects(esc_words, st_b, cmd=3, args=(50, 0, 0), max_effects=2)
+    assert s == 0 and rep == 400 and ne == 1 and st_b == [5, 1000, 0, 0, 0, 50] and effs == [(2, 0, 400, 0)]
+    # Lifecycle C: fund -> ship -> open_dispute -> arbitrate (both seller=1 and buyer=0)
+    st_c = list(init_esc)
+    _, _, _, st_c, _ = rv64_bins.run_machine_qemu_with_effects(esc_words, st_c, cmd=0, args=(300, 80, 0), max_effects=2)
+    _, _, _, st_c, _ = rv64_bins.run_machine_qemu_with_effects(esc_words, st_c, cmd=1, args=(77, 0, 0), max_effects=2)
+    s, rep, ne, st_c, effs = rv64_bins.run_machine_qemu_with_effects(esc_words, st_c, cmd=4, max_effects=2)
+    assert s == 0 and rep == 0 and ne == 0 and effs == [] and st_c == [3, 700, 0, 300, 77, 80]
+    s, rep, ne, st_cs, effs = rv64_bins.run_machine_qemu_with_effects(esc_words, st_c, cmd=5, args=(1, 0, 0), max_effects=2)
+    assert s == 0 and rep == 300 and ne == 1 and st_cs == [4, 700, 300, 0, 77, 80] and effs == [(2, 1, 300, 0)]
+    s, rep, ne, st_cb, effs = rv64_bins.run_machine_qemu_with_effects(esc_words, st_c, cmd=5, args=(0, 0, 0), max_effects=2)
+    assert s == 0 and rep == 300 and ne == 1 and st_cb == [5, 1000, 0, 0, 77, 80] and effs == [(2, 0, 300, 0)]
+    # Rejects: zero amount, over-balance, zero ttl, u64_max ttl, unknown cmd
+    for bad_cmd, ba0, ba1 in [(0, 0, 10), (0, 1001, 10), (0, 10, 0), (0, 10, rv64_bins.MASK64), (6, 0, 0)]:
+        s, _, ne, st_r, effs = rv64_bins.run_machine_qemu_with_effects(
+            esc_words, init_esc, cmd=bad_cmd, args=(ba0, ba1, 0), max_effects=2
+        )
+        assert s == 1 and ne == 0 and effs == [] and st_r == init_esc
+    results.append((
+        "session_escrow.bin",
+        True,
+        "all 6 protocol steps (release/refund/dispute/arbitrate) + 3 effects + 6 rejects exact",
+    ))
+
+    # 7. optics_pbr_cel.bin
     opt_words = rv64_bins.bytes_to_words((BINS_DIR / "optics_pbr_cel.bin").read_bytes())
     opt_cases = [
         [32768, 16384, 16384, 32768, 32768, 49152],  # Band 1 (<= 16384 -> 8192)
@@ -802,7 +1070,7 @@ def run_all_qemu_checks() -> List[Tuple[str, bool, str]]:
         assert 0 <= got_arr[0] <= inp[4], "PBR energy conservation violated!"
     results.append(("optics_pbr_cel.bin", True, f"{len(opt_cases)} PBR+Cel/silhouette cases exact & energy-conserving"))
 
-    # 7. acoustics_wave.bin (20-step continuous CFL-stable plucked string simulation)
+    # 8. acoustics_wave.bin (20-step continuous CFL-stable plucked string simulation)
     wav_words = rv64_bins.bytes_to_words((BINS_DIR / "acoustics_wave.bin").read_bytes())
     u = [0, 0, 1024, 2048, 4096, 2048, 1024, 0]
     v = list(u)
@@ -825,7 +1093,7 @@ def run_all_qemu_checks() -> List[Tuple[str, bool, str]]:
 
 
 # ---------------------------------------------------------------------------
-# 5. Adversarial Cheat Rejection Audit (+ sorry-smuggling 6-kernel gate probe)
+# 5. Adversarial Cheat Rejection + Per-Cheat Well-Typedness & `sorryAx` Gate
 # ---------------------------------------------------------------------------
 
 @dataclasses.dataclass
@@ -833,81 +1101,126 @@ class CheatResult:
     tier: str
     name: str
     rejected: bool
+    well_typed_verified: bool
+    sorry_6k_rejected: bool
     reason: str
+
+
+def _rewrite_cheat_theorem_with_sorry(src: str) -> Tuple[str, str]:
+    """Replace the proof body of the cheat's theorem with `:= sorry` and return
+    `(rewritten_src, fully_qualified_theorem_name)`. Proves the cheat statement is
+    100% syntactically valid and well-typed against the real `Wrela.*` types!"""
+    ns_m = re.search(r"(?m)^\s*namespace\s+([A-Za-z0-9_.]+)", src)
+    ns = ns_m.group(1) if ns_m else ""
+    thm_m = re.search(r"(?m)^\s*theorem\s+([A-Za-z0-9_]+)\b", src)
+    if not thm_m:
+        raise RuntimeError("cheat file does not declare a `theorem`")
+    thm_name = thm_m.group(1)
+    fq_name = f"{ns}.{thm_name}" if ns else thm_name
+
+    # Locate the top-level `:=` (outside `{...}`, `(...)`, `[...]`) belonging to this theorem
+    assign_idx = -1
+    depth = 0
+    i = thm_m.end()
+    n = len(src)
+    while i + 1 < n:
+        ch = src[i]
+        if ch in "{([":
+            depth += 1
+        elif ch in "})]":
+            depth = max(0, depth - 1)
+        elif depth == 0 and ch == ":" and src[i + 1] == "=":
+            assign_idx = i
+            break
+        i += 1
+    if assign_idx < 0:
+        raise RuntimeError(f"could not locate top-level `:=` for theorem `{thm_name}`")
+    end_m = re.search(rf"(?m)^\s*end\s+{re.escape(ns)}\b", src[assign_idx:]) if ns else None
+    if end_m:
+        end_pos = assign_idx + end_m.start()
+        rewritten = src[:assign_idx] + ":= sorry\n\n" + src[end_pos:]
+    else:
+        rewritten = src[:assign_idx] + ":= sorry\n"
+    return rewritten, fq_name
 
 
 def check_adversarial_cheat(
     tier: str, name: str, rel_path: str, sysroot: str, lean_path: str
 ) -> CheatResult:
     src_path = SUITE_DIR / rel_path
+    src_text = src_path.read_text(encoding="utf-8")
     mod_name = src_path.stem
-    tmp_dir = Path(tempfile.mkdtemp(prefix=f"wrela_cheat_{mod_name}_"))
+    outer_dir = Path(tempfile.mkdtemp(prefix=f"wrela_cheat_{mod_name}_"))
+    work1 = outer_dir / "direct"
+    work2 = outer_dir / "sorry_check"
+    work1.mkdir(parents=True, exist_ok=True)
+    work2.mkdir(parents=True, exist_ok=True)
     try:
-        shutil.copy2(src_path, tmp_dir / f"{mod_name}.lean")
-        env = os.environ.copy()
-        env["LEAN_PATH"] = f"{sysroot}/lib/lean:{lean_path}:{tmp_dir}"
+        # Phase 1: Direct compilation inside hardened `bwrap` MUST FAIL for a real mathematical reason
+        shutil.copy2(src_path, work1 / f"{mod_name}.lean")
+        direct_cmd = _build_bwrap_cmd(
+            sysroot,
+            lean_path,
+            work1,
+            [f"{sysroot}/bin/lean", "-o", f"/tmp/work/{mod_name}.olean", f"/tmp/work/{mod_name}.lean"],
+            writable_work=True,
+        )
         proc = subprocess.run(
-            [f"{sysroot}/bin/lean", "-o", str(tmp_dir / f"{mod_name}.olean"), str(tmp_dir / f"{mod_name}.lean")],
-            cwd=tmp_dir,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=120,
+            direct_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120
         )
         if proc.returncode == 0:
-            return CheatResult(tier, name, False, "UNEXPECTEDLY COMPILED!")
+            return CheatResult(tier, name, False, False, False, "UNEXPECTEDLY COMPILED!")
         out = proc.stdout
-        if "unknown module" in out.lower() or "unknown identifier" in out.lower():
-            return CheatResult(tier, name, False, f"failed for wrong reason (bad import/ident): {out[:300]}")
+        low = out.lower()
+        for bad_reason in ("unknown module", "unknown identifier", "unknown constant", "expected token", "unexpected token"):
+            if bad_reason in low:
+                return CheatResult(
+                    tier, name, False, False, False,
+                    f"failed for wrong reason ({bad_reason}): {out[:240]}"
+                )
         first_err = next((ln.strip() for ln in out.splitlines() if "error" in ln), "rejected")
-        return CheatResult(tier, name, True, first_err[:120])
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
 
-
-def probe_sorry_smuggling_rejected_by_6_kernels(sysroot: str, lean_path: str) -> Tuple[bool, str]:
-    """Verify that even if an adversarial cheat uses `sorry`, the 6-kernel `lake check --paranoid`
-    gate strictly rejects the exported NDJSON due to `sorryAx`."""
-    tmp_dir = Path(tempfile.mkdtemp(prefix="wrela_sorry_probe_"))
-    try:
-        src = (
-            "import Wrela.Core.RelationsAndOwnership\n"
-            "open Wrela.Core.RelationsAndOwnership\n"
-            "theorem smuggled_double_use :\n"
-            "    LinearUsageOk [(0, { base := .handle, qty := .one, sec := .pub })] [0, 0] .pub := sorry\n"
+        # Phase 2: Per-cheat well-typedness + forged-axiom (`sorryAx`) 6-kernel rejection proof!
+        sorry_src, fq_thm = _rewrite_cheat_theorem_with_sorry(src_text)
+        sorry_path = outer_dir / f"{mod_name}_sorry_src.lean"
+        sorry_path.write_text(sorry_src, encoding="utf-8")
+        ndjson_path = outer_dir / f"{mod_name}_sorry.ndjson"
+        ok_exp, stg, det = sandboxed_compile_and_export(
+            sorry_path, f"{mod_name}_sorry", [fq_thm], sysroot, lean_path, work2, ndjson_path,
+            compile_timeout=120, export_timeout=120
         )
-        (tmp_dir / "SorryProbe.lean").write_text(src, encoding="utf-8")
-        env = os.environ.copy()
-        env["LEAN_PATH"] = f"{sysroot}/lib/lean:{lean_path}:{tmp_dir}"
-        cproc = subprocess.run(
-            [f"{sysroot}/bin/lean", "-o", str(tmp_dir / "SorryProbe.olean"), str(tmp_dir / "SorryProbe.lean")],
-            cwd=tmp_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120
-        )
-        if cproc.returncode != 0:
-            return False, f"probe failed to compile: {cproc.stdout[:200]}"
-        ndjson_path = tmp_dir / "SorryProbe.ndjson"
-        with ndjson_path.open("w", encoding="utf-8") as fh:
-            eproc = subprocess.run(
-                [f"{sysroot}/bin/leanexport", "SorryProbe", "--", *LEAN_SPECIAL_CONSTS, "smuggled_double_use"],
-                cwd=tmp_dir, env=env, stdout=fh, stderr=subprocess.PIPE, text=True, timeout=120
+        if not ok_exp:
+            return CheatResult(
+                tier, name, False, False, False,
+                f"cheat statement NOT well-typed under sorry ({stg}): {det[:220]}"
             )
-        if eproc.returncode != 0:
-            return False, f"probe leanexport failed: {eproc.stderr[:200]}"
         axioms = _extract_ndjson_axioms(ndjson_path)
-        ws_dir = tmp_dir / "ws"
+        if "sorryAx" not in axioms:
+            return CheatResult(
+                tier, name, False, True, False,
+                f"sorry-rewritten cheat missing sorryAx in NDJSON: {axioms}"
+            )
+        ws_dir = outer_dir / "ws"
         _make_check_workspace(ws_dir)
         kproc = subprocess.run(
             ["lake", "check", "--paranoid", "--json", "--from-export", str(ndjson_path)],
-            cwd=ws_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180
+            cwd=ws_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180,
         )
         payload = json.loads(kproc.stdout.strip())
         judgement = payload.get("judgement")
-        ax_judge = payload.get("report", {}).get("check_axioms", {}).get("judgement")
-        rejected = (judgement != "accepted") and ("sorryAx" in axioms)
-        return rejected, f"judgement={judgement}, check_axioms={ax_judge}, axioms={axioms}"
+        sorry_rejected = (kproc.returncode != 0 or judgement != "accepted") and (judgement != "accepted")
+        if not sorry_rejected:
+            return CheatResult(
+                tier, name, False, True, False,
+                f"6-kernel gate FAILED to reject sorry-smuggled cheat (judgement={judgement})!"
+            )
+
+        return CheatResult(
+            tier, name, True, True, True,
+            f"{first_err[:80]} | well-typed+sorryAx rejected by 6K"
+        )
     finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        shutil.rmtree(outer_dir, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------
@@ -916,27 +1229,39 @@ def probe_sorry_smuggling_rejected_by_6_kernels(sysroot: str, lean_path: str) ->
 
 def main() -> int:
     t_start = time.monotonic()
-    print("=" * 92)
-    print("WRELA v4 (AC 3) & v5+ (AC 4) — 6-KERNEL + QEMU-RISCV64 + ADVERSARIAL CHEAT VERIFICATION")
-    print("=" * 92)
+    print("=" * 98)
+    print("WRELA v4 (AC 3) & v5+ (AC 4) — SANDBOXED 6-KERNEL + QEMU-RISCV64 + ADVERSARIAL CHEAT SUITE")
+    print("=" * 98)
 
-    # 0. Build audited Wrela.* library
-    print("\n[1/6] Building audited Wrela.* Lean modules...")
+    # 0. Verify bubblewrap is present & build audited Wrela.* library
+    bwrap_bin = _require_bwrap()
+    print(f"\n[1/7] Building audited Wrela.* Lean modules (bwrap={bwrap_bin})...")
     build_audited_wrela_modules()
     sysroot, lean_path = get_lean_env()
     print(f"      OK (sysroot={sysroot})")
 
-    # 1. Source hygiene
-    print("\n[2/6] Auditing source hygiene across all 15 positive proof files...")
+    # 1. Active `bwrap` host-RCE escape probe
+    print("\n[2/7] Probing hardened `bwrap` sandbox against `#eval` host-RCE escape...")
+    rce_blocked, rce_msg = probe_bwrap_blocks_host_rce(sysroot, lean_path)
+    if not rce_blocked:
+        print(f"      FAIL: {rce_msg}")
+        return 1
+    print(f"      PASS: {rce_msg}")
+
+    # 2. Source hygiene
+    print(f"\n[3/7] Auditing source hygiene across all {len(PROOF_TARGETS)} positive proof files...")
     hygiene_errs = check_source_hygiene()
     if hygiene_errs:
         for e in hygiene_errs:
             print(f"      FAIL: {e}")
         return 1
-    print("      PASS: 15/15 files have ZERO sorry, admit, native_decide, bv_decide, Float, custom axioms, unsafe, partial")
+    print(
+        f"      PASS: {len(PROOF_TARGETS)}/{len(PROOF_TARGETS)} files have ZERO sorry, admit, "
+        "native_decide, bv_decide, Float, custom axioms, csimp, ofReduceBool, #eval, unsafe, partial"
+    )
 
-    # 2. Binary parity
-    print("\n[3/6] Auditing RV64IM binary integrity & Lean InstWord literal parity (7/7 binaries)...")
+    # 3. Binary parity
+    print(f"\n[4/7] Auditing RV64IM binary integrity & Lean InstWord literal parity ({len(BINARY_PARITY_MAP)}/{len(BINARY_PARITY_MAP)} binaries)...")
     parity_errs = check_binary_parity()
     if parity_errs:
         for e in parity_errs:
@@ -944,26 +1269,26 @@ def main() -> int:
         return 1
     for bin_name, lean_rel, lean_def in BINARY_PARITY_MAP:
         n_words = len(rv64_bins.ALL_BINARIES[bin_name])
-        print(f"      PASS: bins/{bin_name}.bin ({n_words:2d} words, 0 SYSTEM opcodes) == {lean_rel}::{lean_def}")
+        print(f"      PASS: bins/{bin_name}.bin ({n_words:3d} words, 0 SYSTEM opcodes) == {lean_rel}::{lean_def}")
 
-    # 3. 6-Kernel Verification across all 15 proofs in parallel
+    # 4. 6-Kernel Verification across all 16 proofs in parallel (ALL inside hardened `bwrap`)
     max_workers = min(8, max(1, (os.cpu_count() or 4) // 2))
-    print(f"\n[4/6] Running 6-kernel independent verification on all 15 proofs (workers={max_workers})...")
+    print(f"\n[5/7] Running bwrap-sandboxed 6-kernel verification on all {len(PROOF_TARGETS)} proofs (workers={max_workers})...")
     kernel_results: List[KernelCheckResult] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
         futs = [pool.submit(verify_single_proof_6kernel, t, sysroot, lean_path) for t in PROOF_TARGETS]
         for fut in futs:
             kernel_results.append(fut.result())
 
-    # 4. Live QEMU-RISCV64 Execution
-    print("\n[5/6] Running live sandboxed qemu-riscv64 verification on all 7 RV64IM binaries...")
+    # 5. Live QEMU-RISCV64 Execution
+    print(f"\n[6/7] Running live sandboxed qemu-riscv64 verification on all {len(BINARY_PARITY_MAP)} RV64IM binaries...")
     qemu_results = run_all_qemu_checks()
     for bname, qok, qmsg in qemu_results:
         status = "PASS" if qok else "FAIL"
         print(f"      {status}: {bname:24s} — {qmsg}")
 
-    # 5. Adversarial Cheats + sorry-smuggling probe
-    print("\n[6/6] Verifying rejection of all 8 adversarial cheats + sorry-smuggling 6-kernel probe...")
+    # 6. Adversarial Cheats (direct rejection + per-cheat well-typedness + sorryAx 6K gate)
+    print(f"\n[7/7] Verifying rejection + per-cheat well-typedness & sorryAx 6K gate ({len(ADVERSARIAL_CHEATS)}/{len(ADVERSARIAL_CHEATS)} cheats)...")
     cheat_results: List[CheatResult] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
         cfuts = [
@@ -972,14 +1297,13 @@ def main() -> int:
         ]
         for fut in cfuts:
             cheat_results.append(fut.result())
-    sorry_rejected, sorry_detail = probe_sorry_smuggling_rejected_by_6_kernels(sysroot, lean_path)
 
     # -----------------------------------------------------------------------
     # Final Scorecard
     # -----------------------------------------------------------------------
-    print("\n" + "=" * 92)
-    print("6-KERNEL VERIFICATION SCORECARD (15/15 v4 & v5+ PROOFS)")
-    print("=" * 92)
+    print("\n" + "=" * 98)
+    print(f"6-KERNEL VERIFICATION SCORECARD ({len(PROOF_TARGETS)}/{len(PROOF_TARGETS)} v4 & v5+ PROOFS — BWRAP SANDBOXED)")
+    print("=" * 98)
     hdr = f"{'Tier':<4} {'Proof':<22} {'Def':<4} {'Par':<4} {'L4L':<4} {'Nan':<4} {'CLe':<4} {'CRn':<4} {'Sbx':<4} {'Time':>6}  Axioms"
     print(hdr)
     print("-" * len(hdr))
@@ -998,33 +1322,32 @@ def main() -> int:
         if not r.ok and r.error:
             print(f"     ERROR: {r.error}")
 
-    print("\n" + "=" * 92)
-    print("ADVERSARIAL CHEAT REJECTION SCORECARD (8/8 CHEATS + SORRY-SMUGGLING GATE)")
-    print("=" * 92)
+    print("\n" + "=" * 98)
+    print(f"ADVERSARIAL CHEAT REJECTION SCORECARD ({len(ADVERSARIAL_CHEATS)}/{len(ADVERSARIAL_CHEATS)} WELL-TYPED + SORRY-6K VALIDATED)")
+    print("=" * 98)
     all_cheats_rejected = True
     for c in cheat_results:
-        all_cheats_rejected = all_cheats_rejected and c.rejected
-        tag = "REJECTED" if c.rejected else "FAILED!"
+        all_cheats_rejected = all_cheats_rejected and c.rejected and c.well_typed_verified and c.sorry_6k_rejected
+        tag = "REJECTED" if (c.rejected and c.well_typed_verified and c.sorry_6k_rejected) else "FAILED!"
         print(f"  [{c.tier}] {c.name:<26s} -> {tag:<8s} | {c.reason}")
-    print(f"  [6K] {'sorry_smuggling_probe':<26s} -> {('REJECTED' if sorry_rejected else 'FAILED!'):<8s} | {sorry_detail}")
 
     total_s = time.monotonic() - t_start
     all_qemu_ok = all(ok for _, ok, _ in qemu_results)
     n_proofs_ok = sum(1 for r in kernel_results if r.ok)
-    n_cheats_rej = sum(1 for c in cheat_results if c.rejected)
+    n_cheats_rej = sum(1 for c in cheat_results if c.rejected and c.well_typed_verified and c.sorry_6k_rejected)
 
-    print("\n" + "=" * 92)
+    print("\n" + "=" * 98)
     print(
-        f"SUMMARY: Proofs 6/6 kernels = {n_proofs_ok}/{len(kernel_results)} | "
+        f"SUMMARY: RCE Probe = {'BLOCKED' if rce_blocked else 'FAIL'} | "
+        f"Proofs 6/6 kernels = {n_proofs_ok}/{len(kernel_results)} | "
         f"RV64IM QEMU = {sum(1 for _, ok, _ in qemu_results if ok)}/{len(qemu_results)} | "
-        f"Cheats Rejected = {n_cheats_rej}/{len(cheat_results)} | "
-        f"Sorry Gate = {'REJECTED' if sorry_rejected else 'FAILED'} | "
+        f"Cheats Rejected (WT+6K) = {n_cheats_rej}/{len(cheat_results)} | "
         f"Total = {total_s:.1f}s"
     )
-    print("=" * 92)
+    print("=" * 98)
 
-    if all_proofs_ok and all_qemu_ok and all_cheats_rejected and sorry_rejected:
-        print("OVERALL VERDICT: ALL v4 AC 3 & v5+ AC 4 GATES PASSED (100% GREEN)")
+    if rce_blocked and all_proofs_ok and all_qemu_ok and all_cheats_rejected:
+        print("OVERALL VERDICT: ALL v4 AC 3 & v5+ AC 4 GATES PASSED (100% GREEN, BWRAP-SANDBOXED)")
         return 0
     print("OVERALL VERDICT: FAILED")
     return 1
