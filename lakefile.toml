@@ -1,10 +1,23 @@
 name = "wrela"
 version = "0.1.0"
-defaultTargets = ["Wrela"]
+defaultTargets = ["WrelaCore"]
 
 [[lean_lib]]
-name = "Wrela"
+name = "WrelaCore"
+srcDir = "lean/core"
+globs = ["WrelaCore.*"]
+
+[[lean_lib]]
+name = "WrelaTargets"
+srcDir = "lean/targets"
+globs = ["WrelaTargets.+"]
+
+[[lean_lib]]
+name = "WrelaCI"
+srcDir = "lean/ci"
+globs = ["WrelaCI.+"]
 
 [[lean_exe]]
 name = "rv64_diff_runner"
-root = "Wrela.Isa.DiffRunner"
+srcDir = "lean/ci"
+root = "WrelaCI.DiffRunner"
