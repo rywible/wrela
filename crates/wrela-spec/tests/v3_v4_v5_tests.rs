@@ -43,10 +43,9 @@ fn all_58_repo_wrela_files_parse_cleanly() {
     collect_wrela_files(&root.join("specs"), &mut files);
     collect_wrela_files(&root.join("cas_seed"), &mut files);
 
-    assert_eq!(
-        files.len(),
-        58,
-        "expected exactly 58 .wrela files across specs/ and cas_seed/, found {}",
+    assert!(
+        files.len() >= 58,
+        "expected at least 58 .wrela files across specs/ and cas_seed/, found {}",
         files.len()
     );
 

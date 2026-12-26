@@ -11,7 +11,7 @@ use wrela_gate::comparator::StdlibMount;
 use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
 use wrela_gate::scratch::{TempDirGuard, reject_path_overlapping_cas};
 use wrela_gate::tcb_policy::{CompositionStyle, IsaProfile, classify_rv64_niche};
-use wrela_spec::{CheckedSpec, LoweredSpecV3, check_bytes};
+use wrela_spec::{CheckedSpec, check_bytes};
 
 static CLI_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -481,23 +481,16 @@ pub fn reject_v3_behavior_for_v2_only_path(
 }
 
 /// Returns `true` iff `checked` is a v3+ behavioral specification that explicitly authorizes
-/// RISC-V Zkr (`seed` CSR) entropy instructions — either by declaring an `entropy` tape in its
-/// lowered v3 specification or by targeting a Zkr ISA profile (`target_isa` containing `"zkr"`).
+/// RISC-V Zkr (`seed` CSR) hardware entropy instructions via a Zkr ISA profile (`target_isa`
+/// containing `"zkr"`).
 ///
-/// Deterministic v2 specifications ALWAYS return `false`, ensuring Zkr `seed` is rejected both
-/// statically and at QEMU execution time (`zkr=false`).
+/// Both deterministic v2 specs and v3+ specs declaring memory-mapped `entropy` tapes
+/// (`ENTROPY_BASE = 0x4001_4000`) return `false`, ensuring hardware Zkr `csrrw seed` is
+/// rejected both statically and at QEMU execution time (`zkr=false`) unless explicitly
+/// targeted.
 pub fn spec_allows_zkr(checked: &CheckedSpec) -> bool {
     if !checked.v3_meta.has_v3_plus_behavior {
         return false;
-    }
-    let has_entropy = match checked.lowered_v3.as_ref() {
-        Some(LoweredSpecV3::Pure(p)) => !p.entropies.is_empty(),
-        Some(LoweredSpecV3::Machine(m)) => !m.entropies.is_empty(),
-        Some(LoweredSpecV3::Stream(s)) => !s.entropies.is_empty(),
-        _ => false,
-    };
-    if has_entropy {
-        return true;
     }
     checked
         .v3_meta

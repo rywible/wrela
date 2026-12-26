@@ -272,3 +272,35 @@ fn audit_i_m5_run_compiler_qemu_ignores_clobbered_caller_saved_x12() {
     assert_eq!(comp_out.out_len, 1);
     assert_eq!(comp_out.out_words[0], 42);
 }
+
+#[test]
+fn audit_j2_h1_v3_extended_ram_entropy_base_load_succeeds_and_v2_traps() {
+    // Binary: `ld x10, 0(x17); ret` reading the first entropy word from `V3_ENTROPY_BASE = 0x40014000`
+    let words = [stub_ld(10, 17, 0), RET];
+    let expected_word = 0x1234_5678_9abc_def0u64;
+
+    // 1. Under v3 extended RAM (`0x4000_0000..0x4003_0000`, `x17 = V3_ENTROPY_BASE`), succeeds cleanly!
+    let v3_out = run_pure_v3_entropy_qemu(
+        &words,
+        &[0],
+        [1, 0, 0, 0, 0],
+        &[expected_word, 0xfeed_face_cafe_babe],
+        1,
+        false,
+    )
+    .expect("v3 extended RAM load from V3_ENTROPY_BASE = 0x40014000 MUST succeed on qemu-riscv64");
+    assert_eq!(v3_out.scalar, expected_word);
+
+    // 2. Under v2 64 KiB RAM (`0x4000_0000..0x4001_0000`), loading `0x40014000` MUST STILL TRAP!
+    let oob_words = [
+        ((0x40014u32) << 12) | (5 << 7) | 0x37, // lui t0, 0x40014 (t0 = 0x4001_4000)
+        stub_ld(10, 5, 0),                      // ld x10, 0(t0) -> SIGSEGV under v2 RAM_END!
+        RET,
+    ];
+    let v2_err = run_pure_qemu_v2(&oob_words, &[0], [1, 0, 0, 0, 0], 1, false)
+        .expect_err("v2 64 KiB RAM MUST trap on load at 0x40014000");
+    assert!(
+        matches!(v2_err, ElfError::QemuFailed { .. }),
+        "expected QemuFailed trap on v2 OOB load, got: {v2_err:?}"
+    );
+}

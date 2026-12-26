@@ -11319,7 +11319,11 @@ private theorem chunk_len_shr1 (m : Nat) (hm : m ≤ {max_d}) :
     over `standardV3Frame` with exact change-proportional cost `13 * len(delta) + 7 ≤ {slope} * len(delta) + {overhead}`! -/
 theorem candidate_v3_dbsp_total_correct_stream :
     TotalCorrectStream standardV3Frame candidateDbspKeyedStream dbspKeyedAbi candidateWords candidateCostBound {slope} {overhead} := by
-  refine ⟨by decide, by decide, candidateDbspKeyedStream_productive, fun dLen => ?_, fun st inp _ => ?_⟩
+  refine totalCorrectStream_of_noSeed (by decide) (by decide) candidateDbspKeyedStream_productive
+    (fun dLen => ?_) candidateWords_noSeed
+    (fun s1 s2 h => by simp [dbspKeyedAbi, h.2.1])
+    (fun s1 s2 h => by simp [dbspKeyedAbi, MachineState.getReg, h.1, h.2.1])
+    (fun st inp _ => ?_)
   · simp only [CostBound.totalSteps, CostBound.eval, CostVec.total, AxisBound.eval,
       candidateCostBound, ceilDiv_one]
     omega

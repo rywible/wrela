@@ -2224,9 +2224,20 @@ theorem candidate_cost_exact :
 private theorem enc_addi_eq : encode (.ADDI .x10 .x11 0#12) = 0x00058513#32 := by decide
 private theorem enc_jalr_eq : encode (.JALR .x0 .x1 0#12) = 0x00008067#32 := by decide
 
+private theorem isSeedWord_encode (i : Instr) (hv : i.validEncoding) :
+    isSeedWord (encode i) = false := by
+  unfold isSeedWord; rw [decode_encode i hv]
+
+private theorem candidateWords_noSeed : ∀ w ∈ candidateWords, isSeedWord w = false := by
+  intro w hw
+  simp only [candidateWords, List.mem_cons, List.not_mem_nil, or_false] at hw
+  rcases hw with rfl | rfl
+  · rw [← enc_addi_eq]; exact isSeedWord_encode (.ADDI .x10 .x11 0#12) trivial
+  · rw [← enc_jalr_eq]; exact isSeedWord_encode (.JALR .x0 .x1 0#12) trivial
+
 theorem candidate_total_correct :
     Wrela.Constitution.V3Semantics.TotalCorrectV3Spec ({spec_term}) candidateWords candidateCostBound := by
-  refine ⟨by decide, by decide, ⟨trivial, (fun _ hm => by cases hm)⟩, ?_⟩
+  refine totalCorrectV3Spec_pure_of_noSeed (by decide) (by decide) candidateWords_noSeed ⟨trivial, (fun _ hm => by cases hm)⟩ ?_
   intro inp hdom
   rcases inp with _ | ⟨v, _ | _⟩
   · cases hdom.2.2.1.1

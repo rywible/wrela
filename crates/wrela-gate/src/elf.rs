@@ -22,6 +22,16 @@ pub const SCRATCH_BASE: u64 = 0x4000_8000;
 pub const INIT_SP: u64 = 0x4000_fff0;
 pub const RAM_END: u64 = 0x4001_0000;
 
+/// Extended v3+ flat-memory ABI constants matching `Wrela.Constitution.SpecBridge.extendedV3Frame`
+/// and `Wrela.Constitution.V3Semantics` (`V3_RAM_END = 0x4003_0000`, 192 KiB covering
+/// `V3_ENTROPY_BASE = 0x4001_4000` and `V3_BYTES_OUT_BASE = 0x4001_8000`).
+pub const V3_RAM_SIZE: u64 = 0x0003_0000;
+pub const V3_RAM_END: u64 = 0x4003_0000;
+pub const V3_ENTROPY_BASE: u64 = 0x4001_4000;
+pub const V3_BYTES_OUT_BASE: u64 = 0x4001_8000;
+pub const V3_INIT_SP: u64 = 0x4002_fff0;
+pub const MAX_V3_ENTROPY_WORDS: usize = 2048;
+
 pub const CODE_BASE: u64 = 0x8000_0000;
 /// Size of the candidate RX code page `[CODE_BASE, HALT_ADDR)` (`PF_R | PF_X`).
 pub const CODE_PAGE_SIZE: u64 = 0x0000_1000;
@@ -577,6 +587,16 @@ fn build_static_elf64_framed(
     mode: ElfMode,
     allow_zkr: bool,
 ) -> Result<FramedElfOutput, ElfError> {
+    build_static_elf64_framed_with_v3_ram(words, input_words, mode, allow_zkr, None)
+}
+
+fn build_static_elf64_framed_with_v3_ram(
+    words: &[u32],
+    input_words: &[u64],
+    mode: ElfMode,
+    allow_zkr: bool,
+    v3_entropy_words: Option<&[u64]>,
+) -> Result<FramedElfOutput, ElfError> {
     if words.is_empty() || words.len() > MAX_PROGRAM_WORDS {
         return Err(ElfError::InvalidBinary {
             message: format!(
@@ -633,9 +653,22 @@ fn build_static_elf64_framed(
         }
     }
 
+    if let Some(ent) = v3_entropy_words
+        && ent.len() > MAX_V3_ENTROPY_WORDS
+    {
+        return Err(ElfError::InvalidInput {
+            message: format!(
+                "v3 entropy word count {} exceeds MAX_V3_ENTROPY_WORDS ({MAX_V3_ENTROPY_WORDS})",
+                ent.len()
+            ),
+        });
+    }
     const {
         assert!(RAM_BASE - ELF_HDR_VADDR == ELF_HDR_SIZE);
         assert!(RAM_END - RAM_BASE == RAM_SIZE);
+        assert!(V3_RAM_END - RAM_BASE == V3_RAM_SIZE);
+        assert!(V3_ENTROPY_BASE >= RAM_BASE && V3_ENTROPY_BASE + (MAX_V3_ENTROPY_WORDS as u64) * 8 <= V3_BYTES_OUT_BASE);
+        assert!(V3_INIT_SP >= V3_BYTES_OUT_BASE && V3_INIT_SP < V3_RAM_END);
         assert!(OUT_BASE < EFFECT_BASE && EFFECT_BASE < SCRATCH_BASE);
         assert!(EFFECT_BASE + (MAX_EFFECTS as u64) * 32 <= SCRATCH_BASE);
         assert!(INIT_SP >= SCRATCH_BASE && INIT_SP < RAM_END);
@@ -643,7 +676,7 @@ fn build_static_elf64_framed(
         assert!(CODE_BASE + (MAX_PROGRAM_WORDS as u64) * 4 + 4 <= HALT_ADDR);
         assert!(HALT_ADDR + HALT_PAGE_SIZE == CODE_BASE + CODE_SEG_SIZE);
         assert!(LAUNCH_PAD_ADDR >= HALT_ADDR + 0x100 && LAUNCH_PAD_ADDR + 8 == HALT_ADDR + HALT_PAGE_SIZE);
-        assert!(STUB_VADDR_MIN >= RAM_END + 0x0f00_0000);
+        assert!(STUB_VADDR_MIN >= V3_RAM_END + 0x0f00_0000);
         assert!(STUB_VADDR_MAX_EXCL + 0x0100_0000 <= CODE_BASE);
         assert!(STUB_START_OFF < STUB_PAGE_SIZE);
     }
@@ -651,8 +684,12 @@ fn build_static_elf64_framed(
     let (stub_vaddr, prefix_nonce, suffix_nonce) = sample_per_run_elf_secrets()?;
     let start_vaddr = stub_vaddr + STUB_START_OFF;
 
+    let use_v3_ram = v3_entropy_words.is_some();
+    let active_ram_size = if use_v3_ram { V3_RAM_SIZE } else { RAM_SIZE };
+    let active_init_sp = if use_v3_ram { V3_INIT_SP } else { INIT_SP };
+
     let hdr_len = ELF_HDR_SIZE as usize;
-    let ram_len = RAM_SIZE as usize;
+    let ram_len = active_ram_size as usize;
     let code_file_off = hdr_len + ram_len;
     let halt_file_off = code_file_off + (CODE_PAGE_SIZE as usize);
     let stub_file_off = halt_file_off + (HALT_PAGE_SIZE as usize);
@@ -683,8 +720,8 @@ fn build_static_elf64_framed(
 
     // Program header 0: PT_LOAD R  [0x3ffff000, 0x40000000) at file offset 0x0000 (PF_R ONLY)
     write_phdr(&mut image, 64, 4, 0, ELF_HDR_VADDR, ELF_HDR_SIZE);
-    // Program header 1: PT_LOAD RW [0x40000000, 0x40010000) at file offset 0x1000 (PF_R | PF_W)
-    write_phdr(&mut image, 64 + 56, 6, ELF_HDR_SIZE, RAM_BASE, RAM_SIZE);
+    // Program header 1: PT_LOAD RW [RAM_BASE, RAM_BASE + active_ram_size) at file offset 0x1000 (PF_R | PF_W)
+    write_phdr(&mut image, 64 + 56, 6, ELF_HDR_SIZE, RAM_BASE, active_ram_size);
     // Program header 2: PT_LOAD RX [0x80000000, 0x80001000) at file offset 0x11000 (PF_R | PF_X, candidate only!)
     write_phdr(
         &mut image,
@@ -729,7 +766,7 @@ fn build_static_elf64_framed(
             meta_args[3],
             meta_args[4],
             OUT_BASE,
-            0u64,
+            if use_v3_ram { V3_ENTROPY_BASE } else { 0u64 },
             if out_is_array {
                 (out_words as u64) * 8
             } else {
@@ -755,18 +792,18 @@ fn build_static_elf64_framed(
         ),
     };
     let init_regs: [u64; 12] = [
-        HALT_ADDR, // x1 (ra)
-        INIT_SP,   // x2 (sp)
-        IN_BASE,   // x10 (a0)
-        a1,        // x11 (a1)
-        a2,        // x12 (a2)
-        a3,        // x13 (a3)
-        a4,        // x14 (a4)
-        a5,        // x15 (a5)
-        a6,        // x16 (a6 = OUT_BASE)
-        a7,        // x17 (a7 = 0 for Pure, EFFECT_BASE for Machine)
-        out_bytes, // OUT_BASE byte count for halt dump
-        eff_bytes, // EFFECT_BASE byte count for machine halt dump
+        HALT_ADDR,      // x1 (ra)
+        active_init_sp, // x2 (sp)
+        IN_BASE,        // x10 (a0)
+        a1,             // x11 (a1)
+        a2,             // x12 (a2)
+        a3,             // x13 (a3)
+        a4,             // x14 (a4)
+        a5,             // x15 (a5)
+        a6,             // x16 (a6 = OUT_BASE)
+        a7,             // x17 (a7 = 0 for v2 Pure, V3_ENTROPY_BASE for v3 Pure, EFFECT_BASE for Machine)
+        out_bytes,      // OUT_BASE byte count for halt dump
+        eff_bytes,      // EFFECT_BASE byte count for machine halt dump
     ];
     for (idx, &val) in init_regs.iter().enumerate() {
         put_u64(&mut image, INIT_TABLE_FILE_OFF + idx * 8, val);
@@ -778,6 +815,14 @@ fn build_static_elf64_framed(
     let in_file_off = hdr_len;
     for (idx, &val) in input_words.iter().enumerate() {
         put_u64(&mut image, in_file_off + idx * 8, val);
+    }
+
+    // Optional v3+ entropy tape words at V3_ENTROPY_BASE = 0x40014000
+    if let Some(ent) = v3_entropy_words {
+        let ent_file_off = hdr_len + ((V3_ENTROPY_BASE - RAM_BASE) as usize);
+        for (idx, &val) in ent.iter().enumerate() {
+            put_u64(&mut image, ent_file_off + idx * 8, val);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1393,6 +1438,43 @@ pub fn run_pure_qemu_v2_with_zkr(
         VerifiedRunOutput::Pure(out) => Ok(out),
         VerifiedRunOutput::Machine(_) => unreachable!("Pure mode always yields Pure output"),
     }
+}
+
+/// Executes raw RV64IM words in v3+ extended-RAM `Pure` mode (`V3_RAM_END = 0x4003_0000`,
+/// `x17 = V3_ENTROPY_BASE = 0x4001_4000`) on sandboxed `qemu-riscv64` with Zkr `seed` disabled.
+/// Matches `Wrela.Constitution.V3Semantics.initV3PureState` and `SpecBridge.extendedV3Frame`.
+pub fn run_pure_v3_entropy_qemu(
+    words: &[u32],
+    input_words: &[u64],
+    meta_args: [u64; 5],
+    entropy_words: &[u64],
+    out_words: usize,
+    out_is_array: bool,
+) -> Result<PureRunOutput, ElfError> {
+    let mode = ElfMode::Pure {
+        meta_args,
+        out_words,
+        out_is_array,
+    };
+    let (elf, prefix_nonce, suffix_nonce) =
+        build_static_elf64_framed_with_v3_ram(words, input_words, mode, false, Some(entropy_words))?;
+    let cpu_flags = select_qemu_cpu_flags(words, false);
+    let raw_stdout = exec_elf_qemu_with_cpu(&elf, cpu_flags, DEFAULT_QEMU_TIMEOUT)?;
+    let extra_bytes = if out_is_array { out_words * 8 } else { 0 };
+    let expected = 8 + extra_bytes;
+    let stdout = unwrap_framed_stdout(&raw_stdout, expected, &prefix_nonce, &suffix_nonce)?;
+    let scalar = u64::from_le_bytes(stdout[0..8].try_into().unwrap());
+    let mut arr = Vec::with_capacity(if out_is_array { out_words } else { 0 });
+    if out_is_array {
+        for idx in 0..out_words {
+            let base = 8 + idx * 8;
+            arr.push(u64::from_le_bytes(stdout[base..base + 8].try_into().unwrap()));
+        }
+    }
+    Ok(PureRunOutput {
+        scalar,
+        out_words: arr,
+    })
 }
 
 /// Executes raw RV64IM words in full v2 `Pure` mode on sandboxed `qemu-riscv64` (deterministic, no Zkr).
