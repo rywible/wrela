@@ -8,7 +8,7 @@ use wrela_gate::cas::{AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, Rece
 use wrela_gate::comparator::*;
 use wrela_gate::elf::encode_program_bytes;
 use wrela_gate::json::JsonValue;
-use wrela_gate::kernel_id::KernelId;
+use wrela_gate::kernel_id::{CoreKernelId, TargetConeId};
 use wrela_gate::policy::{CompositionStyle, classify_rv64_niche};
 use wrela_gate::scratch::{TempDirGuard, reject_path_overlapping_cas};
 use wrela_gate::zstd_codec::{
@@ -209,28 +209,30 @@ fn emits_stage2_checker_and_compiler_challenge_and_verifies_k1_slot() {
     ));
     let _ = fs::remove_dir_all(&cas_dir);
     let cas = CasStore::new(&cas_dir);
-    let kid = KernelId::new(sha256(b"k_v1"));
+    let kid = CoreKernelId::new(sha256(b"k_v1"));
     let bin_bytes = encode_program_bytes(&k1_words);
     let bin_digest = sha256(&bin_bytes);
 
     assert!(verify_checker_mode(&CheckerMode::Root, &cas, kid).is_ok());
     assert!(verify_checker_mode(&CheckerMode::VerifiedK1(bin_digest), &cas, kid).is_err());
 
-    let ch_exp = CasStore::encode_export_for_storage(b"{\"in\":1}\n").unwrap();
-    let pf_exp = CasStore::encode_export_for_storage(b"{\"in\":2}\n").unwrap();
+    let ch_exp = b"{\"in\":1}\n";
+    let pf_exp = b"{\"in\":2}\n";
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::CheckerAdmission,
             behavior_id: None,
             deploy_id: None,
-            kernel_id: kid,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: None,
             bin_digest,
-            challenge_export_digest: Some(sha256(&ch_exp)),
-            proof_export_digest: Some(sha256(&pf_exp)),
+            challenge_export_digest: Some(sha256(ch_exp)),
+            proof_export_digest: Some(sha256(pf_exp)),
             solution_source_digest: None,
             stdlib_digest: None,
             cost_bound: cost,
@@ -251,11 +253,11 @@ fn emits_stage2_checker_and_compiler_challenge_and_verifies_k1_slot() {
         },
         ReceiptTelemetry::now(1),
     );
-    cas.admit_verified_checker(&receipt, &[bin_bytes.as_slice(), &ch_exp, &pf_exp])
+    cas.admit_verified_checker(&receipt, &[bin_bytes.as_slice(), ch_exp, pf_exp])
         .unwrap();
 
     assert!(verify_checker_mode(&CheckerMode::VerifiedK1(bin_digest), &cas, kid).is_ok());
-    let other_kid = KernelId::new(sha256(b"k_v2"));
+    let other_kid = CoreKernelId::new(sha256(b"k_v2"));
     assert!(verify_checker_mode(&CheckerMode::VerifiedK1(bin_digest), &cas, other_kid).is_err());
 
     let _ = fs::remove_dir_all(&cas_dir);
@@ -780,6 +782,8 @@ fn h3_h4_h5_live_sandboxed_lean_compile_inspect_export_and_anti_shadowing() {
         lean_path: sysroot.join("lib").join("lean").display().to_string(),
         lean_sysroot: Some(sysroot),
         ld_library_path: None,
+        project_olean_dir: None,
+        allowed_project_olean_files: None,
     };
 
     let good_ws = TempWorkspace::create("live_good_lib").unwrap();
@@ -1288,7 +1292,7 @@ fn wave0_wrela_oleans_fresh_checks_mtimes_and_missing_oleans() {
     assert!(!wrela_oleans_fresh(&repo));
 
     // Record cryptographic manifest -> fresh!
-    record_trusted_olean_manifest(&repo, OleanTarget::Wrela).unwrap();
+    record_trusted_olean_manifest(&repo, &OleanTarget::Wrela).unwrap();
     assert!(wrela_oleans_fresh(&repo));
 
     // Touching unimported exotic module MUST NOT invalidate WrelaCore freshness!
@@ -1379,4 +1383,215 @@ fn wave0_zstd_codec_large_payload_and_scratch_guard_and_cas_overlap() {
     assert!(TempDirGuard::create_in_scratch(&cas_root.join("sc"), "bad", &cas_root).is_err());
 
     let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn b2_cone_only_bwrap_olean_mount_hides_unverified_and_out_of_cone_oleans() {
+    use wrela_gate::comparator::{
+        OleanTarget, build_bwrap_args_with_masks, resolve_trusted_lean_env,
+        sync_trusted_wrela_oleans, sync_trusted_wrela_target_oleans, verify_stdlib_module,
+    };
+
+    if find_exe_on_path("bwrap").is_none() || find_exe_on_path("lean").is_none() {
+        return;
+    }
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    if !repo_root.join("lean/core/WrelaCore.lean").is_file() {
+        return;
+    }
+
+    sync_trusted_wrela_oleans(repo_root).expect("sync WrelaCore oleans");
+    // Ensure at least one WrelaTargets .olean (`WrelaTargets.Isa.Quantum`) actually exists on disk!
+    sync_trusted_wrela_target_oleans(repo_root, &["WrelaTargets.Isa.Quantum".to_string()])
+        .expect("sync Quantum target olean onto host disk");
+
+    let base_env = resolve_trusted_lean_env(repo_root).expect("resolve trusted env");
+    let core_only_env = base_env
+        .with_verified_olean_cone(repo_root, &OleanTarget::Wrela, &[])
+        .expect("scope env to WrelaCore-only cone");
+
+    // 1. Structural check on bwrap args: `.lake/build/lib/lean` is masked with `--tmpfs`
+    //    and NEVER bound wholesale via `--ro-bind`, while `WrelaCore.olean` IS individually bound.
+    let olean_dir = core_only_env.project_olean_dir.as_ref().unwrap();
+    let allowed = core_only_env.allowed_project_olean_files.as_ref().unwrap();
+    assert!(
+        allowed.iter().any(|p| p.ends_with("WrelaCore.olean")),
+        "WrelaCore.olean must be in verified mount list"
+    );
+    assert!(
+        allowed
+            .iter()
+            .all(|p| !p.to_string_lossy().contains("WrelaTargets")),
+        "WrelaCore-only cone must NEVER bind any WrelaTargets file"
+    );
+    let bargs = build_bwrap_args_with_masks(
+        Path::new("/tmp"),
+        false,
+        &[],
+        std::slice::from_ref(olean_dir),
+        allowed,
+        &[OsStr::new("/bin/true")],
+        &[],
+    );
+    let bargs_str: Vec<String> = bargs
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    let olean_dir_s = olean_dir.to_string_lossy().into_owned();
+    assert!(
+        bargs_str
+            .windows(2)
+            .any(|w| w[0] == "--tmpfs" && w[1] == olean_dir_s),
+        "bwrap args MUST mask .lake/build/lib/lean with --tmpfs"
+    );
+    assert!(
+        !bargs_str
+            .windows(2)
+            .any(|w| w[0] == "--ro-bind" && w[1] == olean_dir_s),
+        "bwrap args MUST NOT --ro-bind .lake/build/lib/lean wholesale"
+    );
+
+    // 2. Live bwrap execution proof:
+    //    - `import WrelaCore.Constitution.Bridge` SUCCEEDS inside core-only bwrap!
+    //    - `import WrelaTargets.Isa.Quantum` FAILS inside core-only bwrap EVEN THOUGH
+    //      `WrelaTargets/Isa/Quantum.olean` EXISTS ON HOST DISK!
+    let ok_ws = TempWorkspace::create("b2_core_ok").unwrap();
+    let ok_lean = ok_ws.path().join("CoreOk.lean");
+    fs::write(
+        &ok_lean,
+        "import WrelaCore.Constitution.Bridge\ndef coreOkVal : Nat := 1\n",
+    )
+    .unwrap();
+    compile_lean_module_sandboxed(&core_only_env, ok_ws.path(), None, "CoreOk", &ok_lean)
+        .expect("WrelaCore.Constitution.Bridge must compile inside WrelaCore-only bwrap");
+
+    let blocked_ws = TempWorkspace::create("b2_quantum_blocked").unwrap();
+    let blocked_lean = blocked_ws.path().join("SneakQuantum.lean");
+    fs::write(
+        &blocked_lean,
+        "import WrelaTargets.Isa.Quantum\ndef sneakVal : Nat := 1\n",
+    )
+    .unwrap();
+    let err = compile_lean_module_sandboxed(
+        &core_only_env,
+        blocked_ws.path(),
+        None,
+        "SneakQuantum",
+        &blocked_lean,
+    )
+    .expect_err("out-of-cone WrelaTargets.Isa.Quantum MUST NOT be loadable inside bwrap");
+    assert!(
+        err.to_string().contains("unknown module")
+            || err.to_string().contains("Quantum")
+            || err.to_string().contains("failed"),
+        "expected missing-module compile failure inside bwrap, got: {err}"
+    );
+
+    // 3. M1 + B2: `verify_stdlib_module` rejects guillemet-obfuscated `WrelaCI` and `WrelaTargets`
+    //    fail-closed BEFORE compilation!
+    assert!(
+        verify_stdlib_module(
+            repo_root,
+            "EvilCiLib",
+            "import «WrelaCI».DiffRunner\ndef evilVal : Nat := 1\n",
+            &[],
+        )
+        .is_err(),
+        "verify_stdlib_module MUST reject `import «WrelaCI».DiffRunner`"
+    );
+    assert!(
+        verify_stdlib_module(
+            repo_root,
+            "EvilTargetLib",
+            "import «WrelaTargets».Isa.Quantum\ndef evilVal : Nat := 1\n",
+            &[],
+        )
+        .is_err(),
+        "verify_stdlib_module MUST reject guillemet-obfuscated `WrelaTargets` import"
+    );
+}
+
+#[test]
+fn full_core_olean_cone_allows_spec_bridge_with_extended_spec_in_try_proof() {
+    if find_exe_on_path("bwrap").is_none() || find_exe_on_path("lean").is_none() {
+        return;
+    }
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    if !repo_root.join("lean/core/WrelaCore.lean").is_file() {
+        return;
+    }
+
+    let challenge = concat!(
+        "import WrelaCore.Constitution.ExtendedSpec\n",
+        "def candidateWords : List (BitVec 32) := sorry\n",
+        "theorem candidate_words_exact : candidateWords = [0x00008067#32] := sorry\n",
+        "theorem goal_ok : candidateWords.length = 1 := sorry\n",
+    );
+
+    let solution = concat!(
+        "import WrelaCore.Constitution.Bridge\n",
+        "import WrelaCore.Constitution.SpecBridge\n",
+        "import WrelaCore.Constitution.ExtendedSpec\n",
+        "def candidateWords : List (BitVec 32) := [0x00008067#32]\n",
+        "theorem candidate_words_exact : candidateWords = [0x00008067#32] := rfl\n",
+        "theorem goal_ok : candidateWords.length = 1 := by\n",
+        "  have _ : WrelaCore.Constitution.SpecBridge.MAX_EXT_CODE_WORDS = 4096 := rfl\n",
+        "  rfl\n",
+    );
+
+    let report = run_try_proof(repo_root, challenge, solution, &[])
+        .expect("run_try_proof with SpecBridge + ExtendedSpec must not error");
+    assert!(
+        report.ok,
+        "Solution importing Bridge + SpecBridge + ExtendedSpec must pass run_try_proof; stderr={} stdout={}",
+        report.stderr, report.stdout
+    );
+}
+
+#[test]
+fn full_core_olean_cone_allows_lift_with_extended_spec_in_try_proof() {
+    if find_exe_on_path("bwrap").is_none() || find_exe_on_path("lean").is_none() {
+        return;
+    }
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    if !repo_root.join("lean/core/WrelaCore.lean").is_file() {
+        return;
+    }
+
+    let challenge = concat!(
+        "import WrelaCore.Constitution.ExtendedSpec\n",
+        "def candidateWords : List (BitVec 32) := sorry\n",
+        "theorem candidate_words_exact : candidateWords = [0x00008067#32] := sorry\n",
+        "theorem goal_ok : candidateWords.length = 1 := sorry\n",
+    );
+
+    let solution = concat!(
+        "import WrelaCore.Constitution.Lift\n",
+        "import WrelaCore.Constitution.ExtendedSpec\n",
+        "def candidateWords : List (BitVec 32) := [0x00008067#32]\n",
+        "theorem candidate_words_exact : candidateWords = [0x00008067#32] := rfl\n",
+        "theorem goal_ok : candidateWords.length = 1 := by\n",
+        "  have _ := @WrelaCore.Constitution.Lift.validTraceFromInit_implies_reachable\n",
+        "  rfl\n",
+    );
+
+    let report = run_try_proof(repo_root, challenge, solution, &[])
+        .expect("run_try_proof with Lift + ExtendedSpec must not error");
+    assert!(
+        report.ok,
+        "Solution importing Lift + ExtendedSpec must pass run_try_proof; stderr={} stdout={}",
+        report.stderr, report.stdout
+    );
 }

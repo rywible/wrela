@@ -15,7 +15,7 @@ use wrela_gate::elf::{
     run_verified_binary,
 };
 use wrela_gate::json::JsonValue;
-use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
+use wrela_gate::kernel_id::{CoreKernelId, core_kernel_identity_digest};
 use wrela_gate::policy::{DominanceVerdict, compare_runtime_cost};
 use wrela_serve::validate_state_domain;
 use wrela_spec::{
@@ -477,18 +477,29 @@ pub fn run_compare_specs(
     left: &CheckedSpec,
     right: &CheckedSpec,
     cas: &CasStore,
-    kernel_id: KernelId,
+    kernel_id: CoreKernelId,
     config: &CompareSpecsConfig,
+) -> Result<CompareSpecsReport, String> {
+    run_compare_specs_with_repo_root(left, right, cas, kernel_id, config, None)
+}
+
+fn run_compare_specs_with_repo_root(
+    left: &CheckedSpec,
+    right: &CheckedSpec,
+    cas: &CasStore,
+    kernel_id: CoreKernelId,
+    config: &CompareSpecsConfig,
+    repo_root: Option<&Path>,
 ) -> Result<CompareSpecsReport, String> {
     if config.steps == 0 {
         return Err("compare-specs --steps must be >= 1".to_string());
     }
 
     let left_ver = cas
-        .resolve_verified_app_binary(left.behavior_id, None, kernel_id)
+        .resolve_verified_app_binary(left.behavior_id, None, kernel_id, repo_root)
         .map_err(|e| format!("failed to load verified binary for left '{}': {e}", left.name()))?;
     let right_ver = cas
-        .resolve_verified_app_binary(right.behavior_id, None, kernel_id)
+        .resolve_verified_app_binary(right.behavior_id, None, kernel_id, repo_root)
         .map_err(|e| {
             format!(
                 "failed to load verified binary for right '{}': {e}",
@@ -835,10 +846,10 @@ pub fn cmd_compare_specs(args: &[String]) -> Result<(), String> {
             .ok_or_else(|| "missing second spec (--spec-b <b.wrela>)".to_string())?;
         let root = resolve_repo_root(f.flag_str("--root"));
         let cas = resolve_cas_store(f.flag_str("--cas"), &root);
-        let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+        let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
         let (_, checked_a) = load_and_check_spec(Path::new(spec_a_path), &root)?;
         let (_, checked_b) = load_and_check_spec(Path::new(spec_b_path), &root)?;
-        run_compare_specs(&checked_a, &checked_b, &cas, kernel_id, &cfg)?
+        run_compare_specs_with_repo_root(&checked_a, &checked_b, &cas, kernel_id, &cfg, Some(&root))?
     };
 
     if f.flag_bool("--json") {

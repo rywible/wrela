@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -27,7 +27,11 @@ use crate::cas::{
 };
 use crate::elf::{MAX_INPUT_WORDS, decode_program_bytes};
 use crate::json::{JsonValue, parse_json};
-use crate::kernel_id::{EXCLUDED_DIFF_RUNNER_PATH, KernelId, kernel_identity_digest};
+use crate::kernel_id::{
+    CoreKernelId, TargetConeId, compute_target_cone_identity, core_kernel_identity_digest,
+    parse_wrela_lean_imports, parse_wrela_lean_imports_strict, reject_shadowing_configs,
+    target_cone_identity_digest, validate_target_module_name,
+};
 use crate::tcb_policy::{
     CompositionStyle, ControlStyle, IsaProfile, NicheKey, ReuseBucket, SizeBucket,
 };
@@ -106,7 +110,7 @@ static TEMP_COMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static LAKE_BUILD_LOCK: Mutex<()> = Mutex::new(());
 static BASE_CONE_BUILD_LOCK: Mutex<()> = Mutex::new(());
 static TRUSTED_LEAN_ENV_CACHE: OnceLock<Mutex<BTreeMap<PathBuf, TrustedLeanEnv>>> = OnceLock::new();
-static BASE_CONE_CACHE: OnceLock<Mutex<BTreeMap<(PathBuf, KernelId), BaseConeCacheInfo>>> =
+static BASE_CONE_CACHE: OnceLock<Mutex<BTreeMap<(PathBuf, CoreKernelId), BaseConeCacheInfo>>> =
     OnceLock::new();
 
 /// Bundled independent kernels run in parallel alongside `lake comparator` / `lake check`
@@ -136,10 +140,10 @@ pub const BASE_CONE_ROOT_CONSTS: &[&str] = &[
     "WrelaCore.Constitution.CostBound",
 ];
 
-/// Verified metadata for a cached per-`kernel_id` `WrelaCore.Constitution.Bridge` base cone.
+/// Verified metadata for a cached per-`core_kernel_id` `WrelaCore.Constitution.Bridge` base cone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BaseConeCacheInfo {
-    pub kernel_id: KernelId,
+    pub core_kernel_id: CoreKernelId,
     pub zst_path: PathBuf,
     pub meta_path: PathBuf,
     pub raw_sha256: Digest,
@@ -167,6 +171,20 @@ impl StdlibMount {
             module_name: module_name.into(),
             olean_path: Some(olean_path),
             source_bytes: None,
+        }
+    }
+
+    /// Mounts a prebuilt verified `.olean` while also retaining its verified `.lean` source so
+    /// transitive `WrelaCore*` / `WrelaTargets.*` imports are included in the sandbox cone.
+    pub fn from_olean_with_source(
+        module_name: impl Into<String>,
+        olean_path: PathBuf,
+        source_bytes: Vec<u8>,
+    ) -> Self {
+        Self {
+            module_name: module_name.into(),
+            olean_path: Some(olean_path),
+            source_bytes: Some(source_bytes),
         }
     }
 
@@ -205,19 +223,19 @@ impl CheckerMode {
     }
 }
 
-/// Validates that the chosen `CheckerMode` is permitted under `expected_kernel_id`.
+/// Validates that the chosen `CheckerMode` is permitted under `expected_core_kernel_id`.
 ///
 /// Fails closed if `VerifiedK1(digest)` is unknown in `.cas/heads/checker/`,
-/// tampered, or bound to a different `kernel_id`.
+/// tampered, or bound to a different `core_kernel_id`.
 pub fn verify_checker_mode(
     mode: &CheckerMode,
     cas: &CasStore,
-    expected_kernel_id: KernelId,
+    expected_core_kernel_id: CoreKernelId,
 ) -> Result<(), ComparatorError> {
     match mode {
         CheckerMode::Root => Ok(()),
         CheckerMode::VerifiedK1(bin_digest) => {
-            cas.verify_checker_head(*bin_digest, expected_kernel_id)
+            cas.verify_checker_head(*bin_digest, expected_core_kernel_id)
                 .map(|_| ())
                 .map_err(ComparatorError::Cas)
         }
@@ -1174,9 +1192,111 @@ pub struct TrustedLeanEnv {
     pub lean_path: String,
     pub lean_sysroot: Option<PathBuf>,
     pub ld_library_path: Option<String>,
+    /// Project `.lake/build/lib/lean` directory to mask with `--tmpfs` inside `bwrap` so
+    /// untrusted Lean code can NEVER read unverified, stale, or out-of-cone `.olean`s on disk.
+    pub project_olean_dir: Option<PathBuf>,
+    /// Exact HMAC-verified `.olean` / `.olean.server` / `.olean.private` / `.ilean` files
+    /// individually `--ro-bind`ed inside `project_olean_dir` after the `--tmpfs` mask.
+    /// Defaults to `Some(Vec::new())` (fail-closed) when `project_olean_dir` is set until
+    /// explicitly scoped via `with_verified_olean_cone`.
+    pub allowed_project_olean_files: Option<Vec<PathBuf>>,
 }
 
 impl TrustedLeanEnv {
+    /// Returns a cloned `TrustedLeanEnv` whose `bwrap` sandbox masks `<repo>/.lake/build/lib/lean`
+    /// with `--tmpfs` and individually `--ro-bind`s ONLY the exact HMAC-verified `.olean`,
+    /// `.olean.server`, `.olean.private`, and `.ilean` files for `core_target` (`WrelaCore*`)
+    /// plus the exact sorted transitive `target_cone_modules` (`WrelaTargets.*`).
+    ///
+    /// Fails closed if either the core or target cone HMAC manifest is missing/unverified or
+    /// any mounted file is a symlink or non-regular file.
+    pub fn with_verified_olean_cone(
+        &self,
+        repo_root: &Path,
+        core_target: &OleanTarget,
+        target_cone_modules: &[String],
+    ) -> Result<Self, ComparatorError> {
+        if !verify_olean_manifest(repo_root, core_target) {
+            return Err(ComparatorError::InvalidInput(format!(
+                "refusing to mount unverified core .olean manifest '{}' into bwrap sandbox",
+                core_target.slug()
+            )));
+        }
+        let (_, mut expected_oleans) = collect_target_olean_closure(repo_root, core_target)?;
+
+        if !target_cone_modules.is_empty() {
+            let target_cone = OleanTarget::target_cone(target_cone_modules)?;
+            if !verify_olean_manifest(repo_root, &target_cone) {
+                return Err(ComparatorError::InvalidInput(format!(
+                    "refusing to mount unverified WrelaTargets .olean manifest '{}' into bwrap sandbox",
+                    target_cone.slug()
+                )));
+            }
+            let (_, target_oleans) = collect_target_olean_closure(repo_root, &target_cone)?;
+            expected_oleans.extend(target_oleans);
+        }
+
+        let canon_repo = canonical_repo_root_for_cache(repo_root);
+        let olean_root = canon_repo.join(".lake").join("build").join("lib").join("lean");
+        let mut allowed_files: Vec<PathBuf> = Vec::new();
+        for rel_olean in &expected_oleans {
+            let olean_path = olean_root.join(rel_olean);
+            ensure_regular_non_symlink(&olean_path)?;
+            allowed_files.push(olean_path);
+
+            let stem = rel_olean.strip_suffix(".olean").unwrap_or(rel_olean);
+            for suffix in [".olean.server", ".olean.private", ".ilean"] {
+                let sidecar_path = olean_root.join(format!("{stem}{suffix}"));
+                match fs::symlink_metadata(&sidecar_path) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                            return Err(ComparatorError::InvalidInput(format!(
+                                "refusing symlink or non-regular sidecar in bwrap mount: {}",
+                                sidecar_path.display()
+                            )));
+                        }
+                        allowed_files.push(sidecar_path);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(ComparatorError::Io {
+                            path: Some(sidecar_path),
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        let mut scoped = self.clone();
+        scoped.project_olean_dir = Some(olean_root);
+        scoped.allowed_project_olean_files = Some(allowed_files);
+        Ok(scoped)
+    }
+
+    /// Returns `<repo>/.lake/build/lib/lean` paths that must be masked with `--tmpfs` inside
+    /// `bwrap` BEFORE individually binding verified `.olean` files.
+    pub(crate) fn sandbox_masked_tmpfs_dirs(&self) -> Vec<PathBuf> {
+        let mut masks = Vec::new();
+        if let Some(ref olean_dir) = self.project_olean_dir {
+            if let Ok(canon) = fs::canonicalize(olean_dir)
+                && canon != *olean_dir
+            {
+                masks.push(canon);
+            }
+            masks.push(olean_dir.clone());
+        }
+        masks
+    }
+
+    /// Returns the exact verified `.olean` / sidecar files individually `--ro-bind`ed inside
+    /// `project_olean_dir` after the `--tmpfs` mask.
+    pub(crate) fn sandbox_verified_olean_files(&self) -> &[PathBuf] {
+        self.allowed_project_olean_files
+            .as_deref()
+            .unwrap_or(&[])
+    }
+
     /// Returns the trusted `LEAN_PATH` with optional read-only stdlib `.olean` dir and
     /// writable `<extra_dir>` APPENDED AFTER all trusted entries
     /// (`<sysroot/lib/lean>:<repo/.lake/build/lib/lean>[:<ro_stdlib_dir>]:<extra_dir>`),
@@ -1222,7 +1342,31 @@ impl TrustedLeanEnv {
 
     /// Returns ONLY the exact trusted host paths that must be `--ro-bind`ed back over the
     /// masked `/home`, `/root`, `/run`, `/var`, `/tmp` tmpfs mounts inside `bwrap`.
-    fn sandbox_readable_paths(&self, extra_readable: &[PathBuf]) -> Vec<PathBuf> {
+    ///
+    /// When `self.project_olean_dir` is set, NEVER binds `.lake/build/lib/lean` (or any parent
+    /// directory such as `.lake/build/lib`) wholesale; only individual HMAC-verified `.olean`
+    /// files in `self.allowed_project_olean_files` are bound after the `--tmpfs` mask.
+    pub(crate) fn sandbox_readable_paths(&self, extra_readable: &[PathBuf]) -> Vec<PathBuf> {
+        let masked_canon: Option<PathBuf> = self
+            .project_olean_dir
+            .as_ref()
+            .map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()));
+        let is_masked_or_ancestor = |p: &Path| -> bool {
+            let Some(ref olean_dir) = self.project_olean_dir else {
+                return false;
+            };
+            if p == olean_dir || olean_dir.starts_with(p) {
+                return true;
+            }
+            if let Some(ref mc) = masked_canon {
+                let pc = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                if pc == *mc || mc.starts_with(&pc) {
+                    return true;
+                }
+            }
+            false
+        };
+
         let mut out = Vec::new();
         let mut seen = BTreeSet::new();
         let mut add_if_exists = |p: PathBuf| {
@@ -1249,13 +1393,13 @@ impl TrustedLeanEnv {
             add_if_exists(parent.to_path_buf());
         }
         for entry in std::env::split_paths(&self.lean_path) {
-            if !entry.as_os_str().is_empty() {
+            if !entry.as_os_str().is_empty() && !is_masked_or_ancestor(&entry) {
                 add_if_exists(entry);
             }
         }
         if let Some(ref ld) = self.ld_library_path {
             for entry in std::env::split_paths(ld) {
-                if !entry.as_os_str().is_empty() {
+                if !entry.as_os_str().is_empty() && !is_masked_or_ancestor(&entry) {
                     add_if_exists(entry);
                 }
             }
@@ -1335,45 +1479,121 @@ pub fn read_regular_non_symlink(path: &Path) -> Result<Vec<u8>, ComparatorError>
 /// manifest cache directory (always validated to lie strictly OUTSIDE `<repo_root>/.lake/`).
 pub const TCB_OLEAN_CACHE_ENV: &str = "WRELA_TCB_OLEAN_CACHE_DIR";
 
+/// Sidecar suffixes authenticated alongside `.olean` files inside private `0700` HMAC manifests.
+const AUTHENTICATED_OLEAN_SIDECAR_SUFFIXES: &[&str] = &[
+    ".olean.server",
+    ".olean.private",
+    ".ilean",
+    ".hash",
+];
+
+/// File suffixes purged for every unverified module prior to invoking `lake build`.
+const PURGE_OLEAN_SIDECAR_SUFFIXES: &[&str] = &[
+    ".olean",
+    ".olean.server",
+    ".olean.private",
+    ".ilean",
+    ".trace",
+    ".hash",
+];
+
 /// Target `.olean` closure tracked by HMAC-SHA256 authenticated manifests in a private `0700`
-/// TCB-owned cache directory strictly OUTSIDE `.lake/build/`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// TCB-owned cache directory strictly OUTSIDE `.lake/build/`, keyed on
+/// `(core_kernel_id, target_cone_id)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OleanTarget {
     Wrela,
     Lift,
     V3Semantics,
+    FullCore,
+    TargetCone(Vec<String>),
 }
 
 impl OleanTarget {
-    pub fn slug(self) -> &'static str {
+    /// Builds a validated, canonically sorted and deduplicated `OleanTarget::TargetCone`.
+    pub fn target_cone(modules: &[String]) -> Result<Self, ComparatorError> {
+        let mut sorted: Vec<String> = modules.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        if sorted.is_empty() {
+            return Err(ComparatorError::InvalidInput(
+                "OleanTarget::target_cone requires at least one WrelaTargets module".to_string(),
+            ));
+        }
+        for m in &sorted {
+            validate_target_module_name(m).map_err(|e| {
+                ComparatorError::InvalidInput(format!("invalid WrelaTargets module '{m}': {e}"))
+            })?;
+        }
+        Ok(Self::TargetCone(sorted))
+    }
+
+    pub fn slug(&self) -> String {
         match self {
-            Self::Wrela => "wrela",
-            Self::Lift => "lift",
-            Self::V3Semantics => "v3_semantics",
+            Self::Wrela => "wrela".to_string(),
+            Self::Lift => "lift".to_string(),
+            Self::V3Semantics => "v3_semantics".to_string(),
+            Self::FullCore => "full_core".to_string(),
+            Self::TargetCone(mods) => {
+                let mut sorted: Vec<&str> = mods.iter().map(String::as_str).collect();
+                sorted.sort_unstable();
+                sorted.dedup();
+                let slug_hash = sha256(sorted.join("\n").as_bytes()).to_hex();
+                format!("target_cone_{}", &slug_hash[..24])
+            }
         }
     }
 
-    pub fn root_modules(self) -> &'static [&'static str] {
+    pub fn root_modules(&self) -> Vec<String> {
         match self {
-            Self::Wrela => &["WrelaCore"],
-            Self::Lift => &["WrelaCore", "WrelaCore.Constitution.Lift"],
-            Self::V3Semantics => &["WrelaCore", "WrelaCore.Constitution.ExtendedSpec"],
+            Self::Wrela => vec!["WrelaCore".to_string()],
+            Self::Lift => vec![
+                "WrelaCore".to_string(),
+                "WrelaCore.Constitution.Lift".to_string(),
+            ],
+            Self::V3Semantics => vec![
+                "WrelaCore".to_string(),
+                "WrelaCore.Constitution.ExtendedSpec".to_string(),
+            ],
+            Self::FullCore => vec![
+                "WrelaCore".to_string(),
+                "WrelaCore.Constitution.Lift".to_string(),
+                "WrelaCore.Constitution.SpecBridge".to_string(),
+                "WrelaCore.Constitution.ExtendedSpec".to_string(),
+            ],
+            Self::TargetCone(mods) => {
+                let mut sorted = mods.clone();
+                sorted.sort();
+                sorted.dedup();
+                sorted
+            }
         }
     }
 
-    /// Returns the private TCB cache manifest path for `(repo_root, kernel_id, target)` strictly
-    /// outside `.lake/build/`.
-    pub fn manifest_path(self, repo_root: &Path) -> PathBuf {
-        let kid_hex = collect_target_olean_closure(repo_root, self)
-            .and_then(|(lean_hashes, _)| compute_manifest_kernel_id_hex(repo_root, &lean_hashes))
-            .unwrap_or_else(|_| "unresolved".to_string());
+    fn allows_targets(&self) -> bool {
+        matches!(self, Self::TargetCone(_))
+    }
+
+    /// Returns the private TCB cache manifest path for `(repo_root, core_kernel_id, target_cone_id, target)`
+    /// strictly outside `.lake/build/`.
+    pub fn manifest_path(&self, repo_root: &Path) -> PathBuf {
+        let (core_kid_hex, target_cone_hex) = collect_target_olean_closure(repo_root, self)
+            .and_then(|(lean_hashes, _)| {
+                compute_manifest_identity_hexes(repo_root, self, &lean_hashes)
+            })
+            .unwrap_or_else(|_| ("unresolved".to_string(), "unresolved".to_string()));
         resolve_tcb_olean_cache_dir_unchecked(repo_root)
             .join("manifests")
-            .join(manifest_filename_for(repo_root, &kid_hex, self))
+            .join(manifest_filename_for(
+                repo_root,
+                &core_kid_hex,
+                &target_cone_hex,
+                &self.slug(),
+            ))
     }
 
     /// Legacy untrusted path inside `.lake/build/` that is NEVER read or trusted, only purged.
-    fn legacy_untrusted_lake_manifest_path(self, repo_root: &Path) -> PathBuf {
+    fn legacy_untrusted_lake_manifest_path(&self, repo_root: &Path) -> PathBuf {
         repo_root
             .join(".lake")
             .join("build")
@@ -1385,20 +1605,26 @@ fn canonical_repo_root_for_cache(repo_root: &Path) -> PathBuf {
     fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf())
 }
 
-fn manifest_filename_for_slug(repo_root: &Path, kid_hex: &str, slug: &str) -> String {
+fn manifest_filename_for(
+    repo_root: &Path,
+    core_kid_hex: &str,
+    target_cone_hex: &str,
+    slug: &str,
+) -> String {
     let canon = canonical_repo_root_for_cache(repo_root);
     let repo_hash = sha256(canon.as_os_str().as_encoded_bytes()).to_hex();
-    let kid_hash = sha256(kid_hex.as_bytes()).to_hex();
+    let mut key_h = Hasher::new();
+    key_h.update_domain("wrela.olean_manifest_key.v3");
+    key_h.update(core_kid_hex.as_bytes());
+    key_h.update(b":");
+    key_h.update(target_cone_hex.as_bytes());
+    let key_hash = key_h.finalize().to_hex();
     format!(
         "olean_manifest_{}_{}_{}.json",
         &repo_hash[..24],
-        &kid_hash[..24],
+        &key_hash[..24],
         slug
     )
-}
-
-fn manifest_filename_for(repo_root: &Path, kid_hex: &str, target: OleanTarget) -> String {
-    manifest_filename_for_slug(repo_root, kid_hex, target.slug())
 }
 
 fn path_is_inside_dot_lake(candidate: &Path, repo_root: &Path) -> bool {
@@ -1664,17 +1890,21 @@ fn push_len_prefixed_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
-fn build_olean_manifest_mac_input_for_slug(
+#[allow(clippy::too_many_arguments)]
+fn build_olean_manifest_mac_input(
     canon_repo_root: &str,
-    kid_hex: &str,
+    core_kid_hex: &str,
+    target_cone_hex: &str,
     slug: &str,
     lean_hashes: &BTreeMap<String, Digest>,
     olean_hashes: &BTreeMap<String, Digest>,
+    sidecar_hashes: &BTreeMap<String, Digest>,
 ) -> Vec<u8> {
     let mut msg = Vec::with_capacity(4096);
-    push_len_prefixed_bytes(&mut msg, b"wrela.tcb.olean_manifest.hmac.v2");
+    push_len_prefixed_bytes(&mut msg, b"wrela.tcb.olean_manifest.hmac.v3");
     push_len_prefixed_bytes(&mut msg, canon_repo_root.as_bytes());
-    push_len_prefixed_bytes(&mut msg, kid_hex.as_bytes());
+    push_len_prefixed_bytes(&mut msg, core_kid_hex.as_bytes());
+    push_len_prefixed_bytes(&mut msg, target_cone_hex.as_bytes());
     push_len_prefixed_bytes(&mut msg, slug.as_bytes());
     msg.extend_from_slice(&(lean_hashes.len() as u64).to_le_bytes());
     for (k, d) in lean_hashes {
@@ -1683,6 +1913,11 @@ fn build_olean_manifest_mac_input_for_slug(
     }
     msg.extend_from_slice(&(olean_hashes.len() as u64).to_le_bytes());
     for (k, d) in olean_hashes {
+        push_len_prefixed_bytes(&mut msg, k.as_bytes());
+        push_len_prefixed_bytes(&mut msg, d.as_bytes());
+    }
+    msg.extend_from_slice(&(sidecar_hashes.len() as u64).to_le_bytes());
+    for (k, d) in sidecar_hashes {
         push_len_prefixed_bytes(&mut msg, k.as_bytes());
         push_len_prefixed_bytes(&mut msg, d.as_bytes());
     }
@@ -1769,110 +2004,75 @@ fn lean_module_rel_source_path(mod_name: &str) -> Option<String> {
     }
 }
 
-/// Strips Lean `--` line comments and nested `/- ... -/` block comments and collects all
-/// imported `WrelaCore` / `WrelaCore.*` / `WrelaTargets.*` module names in source order.
-fn parse_wrela_lean_imports(src: &str) -> Vec<String> {
-    let bytes = src.as_bytes();
-    let len = bytes.len();
-    let mut cleaned = String::with_capacity(len);
-    let mut i = 0usize;
-    let mut block_depth = 0usize;
-    while i < len {
-        if block_depth > 0 {
-            if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'-' {
-                block_depth += 1;
-                i += 2;
-            } else if i + 1 < len && bytes[i] == b'-' && bytes[i + 1] == b'/' {
-                block_depth -= 1;
-                i += 2;
-                if block_depth == 0 {
-                    cleaned.push(' ');
-                }
-            } else {
-                let ch = src[i..].chars().next().unwrap();
-                i += ch.len_utf8();
+/// Validates that none of the provided Lean sources have malformed header syntax, use
+/// guillemet-obfuscated imports, or import internal CI modules (`WrelaCI*`) or bare
+/// `WrelaTargets`, and returns all sorted, deduplicated `WrelaTargets.*` imports referenced
+/// across them.
+fn collect_and_validate_target_imports(sources: &[&str]) -> Result<Vec<String>, ComparatorError> {
+    let mut targets: BTreeSet<String> = BTreeSet::new();
+    for src in sources {
+        let imports = parse_wrela_lean_imports_strict(src).map_err(|e| {
+            ComparatorError::InvalidInput(format!("invalid Lean import header: {e}"))
+        })?;
+        for imp in imports {
+            if imp == "WrelaTargets" || imp.starts_with("WrelaTargets.") {
+                validate_target_module_name(&imp).map_err(|e| {
+                    ComparatorError::InvalidInput(format!("invalid WrelaTargets import: {e}"))
+                })?;
+                targets.insert(imp);
             }
-            continue;
-        }
-        if i + 1 < len && bytes[i] == b'-' && bytes[i + 1] == b'-' {
-            i += 2;
-            while i < len && bytes[i] != b'\n' {
-                i += 1;
-            }
-            cleaned.push('\n');
-            continue;
-        }
-        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'-' {
-            block_depth = 1;
-            i += 2;
-            continue;
-        }
-        let ch = src[i..].chars().next().unwrap();
-        cleaned.push(ch);
-        i += ch.len_utf8();
-    }
-
-    let mut out = Vec::new();
-    for line in cleaned.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-        let Some(imp_pos) = tokens.iter().position(|&t| t == "import") else {
-            continue;
-        };
-        // Only treat leading import directives (allowing optional `private`/`meta`/`public` modifiers).
-        if !tokens[..imp_pos]
-            .iter()
-            .all(|&t| matches!(t, "private" | "public" | "meta"))
-        {
-            continue;
-        }
-        let mut idx = imp_pos + 1;
-        while idx < tokens.len() && matches!(tokens[idx], "public" | "all" | "meta" | "private") {
-            idx += 1;
-        }
-        if let Some(&mod_name) = tokens.get(idx)
-            && (mod_name == "WrelaCore"
-                || mod_name.starts_with("WrelaCore.")
-                || mod_name.starts_with("WrelaTargets."))
-        {
-            out.push(mod_name.to_string());
         }
     }
-    out
+    Ok(targets.into_iter().collect())
 }
 
-/// Collects sorted, deduplicated `WrelaTargets.*` imports referenced by `challenge_lean`
-/// and/or `solution_lean`.
-fn collect_target_imports(challenge_lean: &str, solution_lean: Option<&str>) -> Vec<String> {
-    let mut set: BTreeSet<String> = BTreeSet::new();
-    for imp in parse_wrela_lean_imports(challenge_lean) {
-        if imp.starts_with("WrelaTargets.") {
-            set.insert(imp);
-        }
-    }
-    if let Some(sol) = solution_lean {
-        for imp in parse_wrela_lean_imports(sol) {
-            if imp.starts_with("WrelaTargets.") {
-                set.insert(imp);
+/// Selects the minimal Tier 0A `WrelaCore` `.olean` target required by the tokenized Lean 4
+/// imports across `sources` (zero naive substring matching).
+fn select_core_olean_target(sources: &[&str]) -> OleanTarget {
+    let mut needs_spec_bridge = false;
+    let mut needs_v3_semantics = false;
+    let mut needs_lift = false;
+    let mut needs_lift_or_v3 = false;
+    for src in sources {
+        for imp in parse_wrela_lean_imports(src) {
+            if imp == "WrelaCore.Constitution.SpecBridge" {
+                needs_spec_bridge = true;
+            } else if imp == "WrelaCore.Constitution.ExtendedSpec" {
+                needs_v3_semantics = true;
+            } else if imp == "WrelaCore.Constitution.Lift" {
+                needs_lift = true;
+            } else if imp == "WrelaCore.Core.DataAndStreams"
+                || imp == "WrelaCore.Core.HyperProbReflect"
+            {
+                needs_lift_or_v3 = true;
             }
         }
     }
-    set.into_iter().collect()
+    if needs_spec_bridge || (needs_lift && needs_v3_semantics) {
+        OleanTarget::FullCore
+    } else if needs_v3_semantics {
+        OleanTarget::V3Semantics
+    } else if needs_lift || needs_lift_or_v3 {
+        OleanTarget::Lift
+    } else {
+        OleanTarget::Wrela
+    }
 }
 
 /// Collects the exact transitive `.lean` + build-config source SHA-256 map and expected
 /// `.olean` relative paths starting from `root_modules`.
 ///
-/// Unimported exotic research modules (e.g. `lean/targets/WrelaTargets/Isa/Quantum.lean`) are
-/// NOT part of `OleanTarget::Wrela`'s transitive closure and therefore NEVER falsely invalidate
-/// core freshness.
+/// Unimported Tier 0B target plugins (e.g. `lean/targets/WrelaTargets/Isa/Quantum.lean`) are
+/// NOT part of `OleanTarget::Wrela`'s transitive closure and therefore NEVER invalidate core
+/// freshness; core targets strictly forbid importing any `WrelaTargets.*` or `WrelaCI*` module.
 fn collect_modules_olean_closure(
     repo_root: &Path,
-    root_modules: &[&str],
+    root_modules: &[String],
+    allow_targets: bool,
 ) -> Result<(BTreeMap<String, Digest>, BTreeSet<String>), ComparatorError> {
+    reject_shadowing_configs(repo_root)
+        .map_err(|e| ComparatorError::InvalidInput(e.to_string()))?;
+
     let mut lean_hashes: BTreeMap<String, Digest> = BTreeMap::new();
     let mut expected_oleans: BTreeSet<String> = BTreeSet::new();
 
@@ -1889,32 +2089,39 @@ fn collect_modules_olean_closure(
 
     let mut visited: BTreeSet<String> = BTreeSet::new();
     let mut queue: VecDeque<String> = VecDeque::new();
-    for &root_mod in root_modules {
-        if visited.insert(root_mod.to_string()) {
-            queue.push_back(root_mod.to_string());
+    for root_mod in root_modules {
+        if visited.insert(root_mod.clone()) {
+            queue.push_back(root_mod.clone());
         }
     }
 
     while let Some(mod_name) = queue.pop_front() {
+        if !allow_targets && mod_name.starts_with("WrelaTargets.") {
+            return Err(ComparatorError::InvalidInput(format!(
+                "Tier 0A core .olean closure cannot import Tier 0B target module '{mod_name}'"
+            )));
+        }
         let Some(rel_lean) = lean_module_rel_source_path(&mod_name) else {
             return Err(ComparatorError::InvalidInput(format!(
                 "unsupported or non-TCB Lean module '{mod_name}' in .olean closure"
             )));
         };
-        if rel_lean == EXCLUDED_DIFF_RUNNER_PATH {
-            continue;
-        }
         let lean_path = repo_root.join(&rel_lean);
         let bytes = read_regular_non_symlink(&lean_path)?;
         lean_hashes.insert(rel_lean, sha256(&bytes));
         let rel_stem = mod_name.replace('.', "/");
         expected_oleans.insert(format!("{rel_stem}.olean"));
 
-        if let Ok(src) = std::str::from_utf8(&bytes) {
-            for imp in parse_wrela_lean_imports(src) {
-                if visited.insert(imp.clone()) {
-                    queue.push_back(imp);
-                }
+        let src = std::str::from_utf8(&bytes).map_err(|e| ComparatorError::Io {
+            path: Some(lean_path),
+            message: format!("non-UTF-8 Lean source in .olean closure: {e}"),
+        })?;
+        let imports = parse_wrela_lean_imports_strict(src).map_err(|e| {
+            ComparatorError::InvalidInput(format!("invalid Lean import in '{mod_name}': {e}"))
+        })?;
+        for imp in imports {
+            if visited.insert(imp.clone()) {
+                queue.push_back(imp);
             }
         }
     }
@@ -1924,67 +2131,140 @@ fn collect_modules_olean_closure(
 
 fn collect_target_olean_closure(
     repo_root: &Path,
-    target: OleanTarget,
+    target: &OleanTarget,
 ) -> Result<(BTreeMap<String, Digest>, BTreeSet<String>), ComparatorError> {
-    collect_modules_olean_closure(repo_root, target.root_modules())
+    let roots = target.root_modules();
+    collect_modules_olean_closure(repo_root, &roots, target.allows_targets())
 }
 
-/// Computes the cryptographic `kernel_id` bound into `.olean` manifests.
+/// Computes the cryptographic `(core_kernel_id_hex, target_cone_id_hex)` pair bound into
+/// private `0700` `.olean` manifests.
 ///
-/// On real Wrela repositories (any repo containing `Cargo.toml` or `crates/`), this MUST
-/// succeed via `kernel_identity_digest(repo_root)` (failing closed if any TCB file is missing).
-/// Only on minimal synthetic Lean-only test fixtures lacking `Cargo.toml`/`crates/` does it
-/// derive a deterministic synthetic digest over the exact tracked Lean/config source hashes.
-fn compute_manifest_kernel_id_hex(
+/// On real Wrela repositories (any repo containing `Cargo.toml` or `crates/`), `core_kernel_id`
+/// MUST succeed via `core_kernel_identity_digest(repo_root)` (failing closed if any Tier 0A TCB
+/// file is missing). Only on minimal synthetic Lean-only test fixtures lacking `Cargo.toml` and
+/// `crates/` does it derive a deterministic synthetic digest over the core (non-target) tracked
+/// `.lean`/config hashes. `target_cone_id` is ALWAYS computed via `TargetConeId::empty()` for
+/// core targets and `target_cone_identity_digest(repo_root, mods)` for `OleanTarget::TargetCone`.
+fn compute_manifest_identity_hexes(
     repo_root: &Path,
+    target: &OleanTarget,
     lean_hashes: &BTreeMap<String, Digest>,
-) -> Result<String, ComparatorError> {
-    if repo_root.join("Cargo.toml").exists() || repo_root.join("crates").exists() {
-        let kid = kernel_identity_digest(repo_root).map_err(|e| {
-            ComparatorError::InvalidInput(format!("failed to compute TCB kernel_id: {e}"))
-        })?;
-        return Ok(kid.to_hex());
-    }
-    let mut preimage = Vec::new();
-    preimage.extend_from_slice(b"wrela-synthetic-olean-manifest-v1\n");
-    for (rel, digest) in lean_hashes {
-        preimage.extend_from_slice(rel.as_bytes());
-        preimage.push(b':');
-        preimage.extend_from_slice(digest.to_hex().as_bytes());
-        preimage.push(b'\n');
-    }
-    Ok(format!("synthetic:{}", sha256(&preimage).to_hex()))
+) -> Result<(String, String), ComparatorError> {
+    let core_kid_hex = if repo_root.join("Cargo.toml").exists() || repo_root.join("crates").exists() {
+        core_kernel_identity_digest(repo_root)
+            .map_err(|e| {
+                ComparatorError::InvalidInput(format!("failed to compute TCB core_kernel_id: {e}"))
+            })?
+            .to_hex()
+    } else {
+        let mut preimage = Vec::new();
+        preimage.extend_from_slice(b"wrela-synthetic-olean-manifest-v3\n");
+        for (rel, digest) in lean_hashes {
+            if rel.starts_with("lean/targets/") {
+                continue;
+            }
+            preimage.extend_from_slice(rel.as_bytes());
+            preimage.push(b':');
+            preimage.extend_from_slice(digest.to_hex().as_bytes());
+            preimage.push(b'\n');
+        }
+        format!("synthetic:{}", sha256(&preimage).to_hex())
+    };
+
+    let target_cone_hex = match target {
+        OleanTarget::Wrela
+        | OleanTarget::Lift
+        | OleanTarget::V3Semantics
+        | OleanTarget::FullCore => TargetConeId::empty().to_hex(),
+        OleanTarget::TargetCone(mods) => {
+            if mods.is_empty() {
+                TargetConeId::empty().to_hex()
+            } else {
+                target_cone_identity_digest(repo_root, mods)
+                    .map_err(|e| {
+                        ComparatorError::InvalidInput(format!(
+                            "failed to compute target_cone_id for .olean manifest: {e}"
+                        ))
+                    })?
+                    .to_hex()
+            }
+        }
+    };
+
+    Ok((core_kid_hex, target_cone_hex))
 }
 
-fn record_trusted_olean_manifest_for_modules(
-    repo_root: &Path,
-    slug: &str,
-    root_modules: &[&str],
-) -> Result<(), ComparatorError> {
-    let cache_dir = ensure_private_tcb_cache_dir(repo_root, true)?
-        .ok_or_else(|| ComparatorError::InvalidInput("failed to initialize TCB .olean cache dir".to_string()))?;
-    let hmac_key = load_or_create_tcb_hmac_key(&cache_dir, true)?
-        .ok_or_else(|| ComparatorError::InvalidInput("failed to initialize TCB HMAC key".to_string()))?;
+fn is_valid_sidecar_for_closure(rel_sidecar: &str, expected_oleans: &BTreeSet<String>) -> bool {
+    for suffix in AUTHENTICATED_OLEAN_SIDECAR_SUFFIXES {
+        if let Some(stem) = rel_sidecar.strip_suffix(suffix)
+            && expected_oleans.contains(&format!("{stem}.olean"))
+        {
+            return true;
+        }
+    }
+    false
+}
 
-    let (lean_hashes, expected_oleans) = collect_modules_olean_closure(repo_root, root_modules)?;
-    let kid_hex = compute_manifest_kernel_id_hex(repo_root, &lean_hashes)?;
+/// Writes an HMAC-SHA256 authenticated `.olean` manifest for `target` into the private `0700`
+/// TCB-owned cache directory strictly OUTSIDE `.lake/build/`, binding
+/// `(repo_root, core_kernel_id, target_cone_id, target, lean_hashes, olean_hashes, sidecar_hashes)`
+/// under the per-host `0600` HMAC key and verifying every tracked `.lean`, `.olean`, and
+/// sibling sidecar (`.olean.server`, `.olean.private`, `.ilean`, `.hash`) is a regular non-symlink file.
+pub fn record_trusted_olean_manifest(
+    repo_root: &Path,
+    target: &OleanTarget,
+) -> Result<(), ComparatorError> {
+    let cache_dir = ensure_private_tcb_cache_dir(repo_root, true)?.ok_or_else(|| {
+        ComparatorError::InvalidInput("failed to initialize TCB .olean cache dir".to_string())
+    })?;
+    let hmac_key = load_or_create_tcb_hmac_key(&cache_dir, true)?.ok_or_else(|| {
+        ComparatorError::InvalidInput("failed to initialize TCB HMAC key".to_string())
+    })?;
+
+    let slug = target.slug();
+    let (lean_hashes, expected_oleans) = collect_target_olean_closure(repo_root, target)?;
+    let (core_kid_hex, target_cone_hex) =
+        compute_manifest_identity_hexes(repo_root, target, &lean_hashes)?;
     let canon_repo = canonical_repo_root_for_cache(repo_root);
     let canon_repo_str = canon_repo.to_string_lossy().into_owned();
     let olean_root = repo_root.join(".lake").join("build").join("lib").join("lean");
 
     let mut olean_hashes: BTreeMap<String, Digest> = BTreeMap::new();
+    let mut sidecar_hashes: BTreeMap<String, Digest> = BTreeMap::new();
     for rel_olean in &expected_oleans {
         let olean_path = olean_root.join(rel_olean);
         let bytes = read_regular_non_symlink(&olean_path)?;
         olean_hashes.insert(rel_olean.clone(), sha256(&bytes));
+
+        let stem = rel_olean.strip_suffix(".olean").unwrap_or(rel_olean);
+        for suffix in AUTHENTICATED_OLEAN_SIDECAR_SUFFIXES {
+            let rel_sidecar = format!("{stem}{suffix}");
+            let sidecar_path = olean_root.join(&rel_sidecar);
+            match fs::symlink_metadata(&sidecar_path) {
+                Ok(_) => {
+                    let sbytes = read_regular_non_symlink(&sidecar_path)?;
+                    sidecar_hashes.insert(rel_sidecar, sha256(&sbytes));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(ComparatorError::Io {
+                        path: Some(sidecar_path),
+                        message: e.to_string(),
+                    });
+                }
+            }
+        }
     }
 
-    let mac_input = build_olean_manifest_mac_input_for_slug(
+    let mac_input = build_olean_manifest_mac_input(
         &canon_repo_str,
-        &kid_hex,
-        slug,
+        &core_kid_hex,
+        &target_cone_hex,
+        &slug,
         &lean_hashes,
         &olean_hashes,
+        &sidecar_hashes,
     );
     let mac = hmac_sha256(&hmac_key, &mac_input);
 
@@ -2000,49 +2280,47 @@ fn record_trusted_olean_manifest_for_modules(
             .map(|(k, d)| (k, JsonValue::Str(d.to_hex())))
             .collect(),
     );
+    let sidecar_obj = JsonValue::Object(
+        sidecar_hashes
+            .into_iter()
+            .map(|(k, d)| (k, JsonValue::Str(d.to_hex())))
+            .collect(),
+    );
     let manifest_json = JsonValue::object(vec![
-        ("schema_version", JsonValue::Uint(2)),
+        ("schema_version", JsonValue::Uint(3)),
         ("repo_root", JsonValue::Str(canon_repo_str)),
-        ("target", JsonValue::from(slug)),
-        ("kernel_id", JsonValue::Str(kid_hex.clone())),
+        ("target", JsonValue::Str(slug.clone())),
+        ("core_kernel_id", JsonValue::Str(core_kid_hex.clone())),
+        ("target_cone_id", JsonValue::Str(target_cone_hex.clone())),
         ("lean_hashes", lean_obj),
         ("olean_hashes", olean_obj),
+        ("sidecar_hashes", sidecar_obj),
         ("hmac_sha256", JsonValue::Str(mac.to_hex())),
     ]);
-    let manifest_path = cache_dir
-        .join("manifests")
-        .join(manifest_filename_for_slug(repo_root, &kid_hex, slug));
+    let manifest_path = cache_dir.join("manifests").join(manifest_filename_for(
+        repo_root,
+        &core_kid_hex,
+        &target_cone_hex,
+        &slug,
+    ));
     atomic_write_private_0600(&manifest_path, manifest_json.to_pretty_string().as_bytes())
 }
 
-/// Writes an HMAC-SHA256 authenticated `.olean` manifest for `target` into the private `0700`
-/// TCB-owned cache directory strictly OUTSIDE `.lake/build/`, binding
-/// `(repo_root, kernel_id, target, lean_hashes, olean_hashes)` under the per-host `0600` HMAC key
-/// and verifying every tracked `.lean` and `.olean` file is a regular non-symlink file.
-pub fn record_trusted_olean_manifest(
-    repo_root: &Path,
-    target: OleanTarget,
-) -> Result<(), ComparatorError> {
-    record_trusted_olean_manifest_for_modules(repo_root, target.slug(), target.root_modules())
-}
-
-fn verify_olean_manifest_for_modules(
-    repo_root: &Path,
-    slug: &str,
-    root_modules: &[&str],
-) -> bool {
+fn verify_olean_manifest(repo_root: &Path, target: &OleanTarget) -> bool {
     let Ok(Some(cache_dir)) = ensure_private_tcb_cache_dir(repo_root, false) else {
         return false;
     };
     let Ok(Some(hmac_key)) = load_or_create_tcb_hmac_key(&cache_dir, false) else {
         return false;
     };
-    let Ok((live_lean_hashes, expected_oleans)) =
-        collect_modules_olean_closure(repo_root, root_modules)
+    let slug = target.slug();
+    let Ok((live_lean_hashes, expected_oleans)) = collect_target_olean_closure(repo_root, target)
     else {
         return false;
     };
-    let Ok(live_kid) = compute_manifest_kernel_id_hex(repo_root, &live_lean_hashes) else {
+    let Ok((live_core_kid, live_target_cone)) =
+        compute_manifest_identity_hexes(repo_root, target, &live_lean_hashes)
+    else {
         return false;
     };
     let canon_repo_str = canonical_repo_root_for_cache(repo_root)
@@ -2050,9 +2328,12 @@ fn verify_olean_manifest_for_modules(
         .into_owned();
 
     // STRICTLY read from private `0700` TCB cache outside `.lake/build/` (NEVER `.lake/build/`!).
-    let manifest_path = cache_dir
-        .join("manifests")
-        .join(manifest_filename_for_slug(repo_root, &live_kid, slug));
+    let manifest_path = cache_dir.join("manifests").join(manifest_filename_for(
+        repo_root,
+        &live_core_kid,
+        &live_target_cone,
+        &slug,
+    ));
     let Ok(manifest_bytes) = read_regular_non_symlink(&manifest_path) else {
         return false;
     };
@@ -2062,16 +2343,15 @@ fn verify_olean_manifest_for_modules(
     let Ok(root) = parse_json(manifest_str) else {
         return false;
     };
-    if root.req_u64("schema_version").ok() != Some(2)
-        || root.req_str("target").ok() != Some(slug)
+    if root.req_u64("schema_version").ok() != Some(3)
+        || root.req_str("target").ok() != Some(slug.as_str())
         || root.req_str("repo_root").ok() != Some(canon_repo_str.as_str())
     {
         return false;
     }
-    let Ok(recorded_kid) = root.req_str("kernel_id") else {
-        return false;
-    };
-    if recorded_kid != live_kid {
+    if root.req_str("core_kernel_id").ok() != Some(live_core_kid.as_str())
+        || root.req_str("target_cone_id").ok() != Some(live_target_cone.as_str())
+    {
         return false;
     }
     let Ok(recorded_hmac_hex) = root.req_str("hmac_sha256") else {
@@ -2120,20 +2400,41 @@ fn verify_olean_manifest_for_modules(
         recorded_olean_map.insert(rel_olean.clone(), rec_dig);
     }
 
+    let Some(recorded_sidecar_entries) = root.get("sidecar_hashes").and_then(JsonValue::as_object)
+    else {
+        return false;
+    };
+    let mut recorded_sidecar_map: BTreeMap<String, Digest> = BTreeMap::new();
+    for (rel_sidecar, v) in recorded_sidecar_entries {
+        if !is_valid_sidecar_for_closure(rel_sidecar, &expected_oleans) {
+            return false;
+        }
+        let Some(rec_hex) = v.as_str() else {
+            return false;
+        };
+        let Ok(rec_dig) = Digest::from_hex(rec_hex) else {
+            return false;
+        };
+        recorded_sidecar_map.insert(rel_sidecar.clone(), rec_dig);
+    }
+
     // Authenticate manifest via constant-time HMAC-SHA256 BEFORE trusting any recorded hashes!
-    let expected_mac_input = build_olean_manifest_mac_input_for_slug(
+    let expected_mac_input = build_olean_manifest_mac_input(
         &canon_repo_str,
-        &live_kid,
-        slug,
+        &live_core_kid,
+        &live_target_cone,
+        &slug,
         &live_lean_hashes,
         &recorded_olean_map,
+        &recorded_sidecar_map,
     );
     let expected_mac = hmac_sha256(&hmac_key, &expected_mac_input);
     if !ct_eq_digest(recorded_hmac, expected_mac) {
         return false;
     }
 
-    // Verify every `.olean` on disk is a regular non-symlink file matching the authenticated digest.
+    // Verify every `.olean` and sibling sidecar (`.olean.server`, `.olean.private`, `.ilean`, `.hash`)
+    // on disk is a regular non-symlink file matching its authenticated digest (or absent if unrecorded).
     let olean_root = repo_root.join(".lake").join("build").join("lib").join("lean");
     for (rel_olean, rec_dig) in &recorded_olean_map {
         let olean_path = olean_root.join(rel_olean);
@@ -2143,62 +2444,108 @@ fn verify_olean_manifest_for_modules(
         if sha256(&disk_bytes) != *rec_dig {
             return false;
         }
+
+        let stem = rel_olean.strip_suffix(".olean").unwrap_or(rel_olean);
+        for suffix in AUTHENTICATED_OLEAN_SIDECAR_SUFFIXES {
+            let rel_sidecar = format!("{stem}{suffix}");
+            let sidecar_path = olean_root.join(&rel_sidecar);
+            if let Some(expected_sdig) = recorded_sidecar_map.get(&rel_sidecar) {
+                let Ok(sbytes) = read_regular_non_symlink(&sidecar_path) else {
+                    return false;
+                };
+                if sha256(&sbytes) != *expected_sdig {
+                    return false;
+                }
+            } else {
+                match fs::symlink_metadata(&sidecar_path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => return false,
+                }
+            }
+        }
     }
 
     true
 }
 
-fn verify_olean_manifest(repo_root: &Path, target: OleanTarget) -> bool {
-    verify_olean_manifest_for_modules(repo_root, target.slug(), target.root_modules())
-}
-
-/// Deletes ALL unverified or HMAC/hash-mismatched `.olean`s (plus sibling Lake `.trace`/`.ilean`
-/// sidecars) across the target closure before invoking `lake build`, guaranteeing that a poisoned
-/// `.olean` (even paired with a forged `.lake/build/wrela_olean_manifest_*.json` and bumped `mtime`)
-/// can NEVER be silently reused by Lake.
-fn purge_unverified_oleans_before_build(repo_root: &Path, target: OleanTarget) {
+/// Deletes ALL unverified or HMAC/hash-mismatched `.olean`s (plus sibling Lake
+/// `.olean.server`/`.olean.private`/`.ilean`/`.trace`/`.hash` sidecars) across the target
+/// closure before invoking `lake build`, guaranteeing that a poisoned `.olean` (even paired
+/// with a forged `.lake/build/wrela_olean_manifest_*.json` and bumped `mtime`) can NEVER be
+/// silently reused by Lake.
+pub fn purge_unverified_oleans_before_build(repo_root: &Path, target: &OleanTarget) {
     let Ok((live_lean_hashes, expected_oleans)) = collect_target_olean_closure(repo_root, target)
     else {
         return;
     };
-    // Preserve `.olean`s already HMAC-authenticated under `OleanTarget::Wrela` when building
-    // a superset target (`Lift` / `V3Semantics`) whose base `Wrela` manifest is intact.
-    let mut trusted_base_oleans: BTreeSet<String> = BTreeSet::new();
-    if target != OleanTarget::Wrela
-        && verify_olean_manifest(repo_root, OleanTarget::Wrela)
-        && let Ok((_, wrela_oleans)) = collect_target_olean_closure(repo_root, OleanTarget::Wrela)
-    {
-        trusted_base_oleans = wrela_oleans;
+    // Preserve `.olean`s already HMAC-authenticated under core targets (`WrelaCore` / `Lift` /
+    // `V3Semantics`) when building a superset target (`Lift`, `V3Semantics`, or `TargetCone`),
+    // while ALWAYS purging EVERY `WrelaTargets.*` `.olean` + sidecar in an unverified target cone!
+    let mut trusted_core_oleans: BTreeSet<String> = BTreeSet::new();
+    match target {
+        OleanTarget::Wrela => {}
+        OleanTarget::Lift | OleanTarget::V3Semantics => {
+            if verify_olean_manifest(repo_root, &OleanTarget::Wrela)
+                && let Ok((_, wrela_oleans)) =
+                    collect_target_olean_closure(repo_root, &OleanTarget::Wrela)
+            {
+                trusted_core_oleans = wrela_oleans;
+            }
+        }
+        OleanTarget::FullCore => {
+            for core_target in [
+                OleanTarget::V3Semantics,
+                OleanTarget::Lift,
+                OleanTarget::Wrela,
+            ] {
+                if verify_olean_manifest(repo_root, &core_target)
+                    && let Ok((_, core_oleans)) =
+                        collect_target_olean_closure(repo_root, &core_target)
+                {
+                    trusted_core_oleans.extend(core_oleans);
+                }
+            }
+        }
+        OleanTarget::TargetCone(_) => {
+            for core_target in [
+                OleanTarget::FullCore,
+                OleanTarget::V3Semantics,
+                OleanTarget::Lift,
+                OleanTarget::Wrela,
+            ] {
+                if verify_olean_manifest(repo_root, &core_target)
+                    && let Ok((_, core_oleans)) =
+                        collect_target_olean_closure(repo_root, &core_target)
+                {
+                    trusted_core_oleans.extend(core_oleans);
+                }
+            }
+        }
     }
 
     let olean_root = repo_root.join(".lake").join("build").join("lib").join("lean");
     for rel_olean in &expected_oleans {
-        if trusted_base_oleans.contains(rel_olean) {
+        if !rel_olean.starts_with("WrelaTargets/") && trusted_core_oleans.contains(rel_olean) {
             continue;
         }
         let stem = rel_olean.strip_suffix(".olean").unwrap_or(rel_olean);
-        for suffix in [
-            ".olean",
-            ".olean.server",
-            ".olean.private",
-            ".ilean",
-            ".trace",
-            ".hash",
-        ] {
+        for suffix in PURGE_OLEAN_SIDECAR_SUFFIXES {
             let p = olean_root.join(format!("{stem}{suffix}"));
             let _ = fs::remove_file(&p);
         }
     }
     // Also remove any untrusted legacy `.lake/build/wrela_olean_manifest_*.json` file.
     let _ = fs::remove_file(target.legacy_untrusted_lake_manifest_path(repo_root));
-    if let Ok(kid_hex) = compute_manifest_kernel_id_hex(repo_root, &live_lean_hashes)
+    if let Ok((core_kid_hex, target_cone_hex)) =
+        compute_manifest_identity_hexes(repo_root, target, &live_lean_hashes)
         && let Ok(Some(cache_dir)) = ensure_private_tcb_cache_dir(repo_root, false)
     {
-        let _ = fs::remove_file(
-            cache_dir
-                .join("manifests")
-                .join(manifest_filename_for(repo_root, &kid_hex, target)),
-        );
+        let _ = fs::remove_file(cache_dir.join("manifests").join(manifest_filename_for(
+            repo_root,
+            &core_kid_hex,
+            &target_cone_hex,
+            &target.slug(),
+        )));
     }
 }
 
@@ -2247,26 +2594,76 @@ fn trusted_lake_command(lake_bin: &Path, trusted_env: Option<&TrustedLeanEnv>) -
     cmd
 }
 
-/// Returns `true` iff the cryptographic SHA-256 `.olean` manifest for `Wrela` exists, matches
-/// the current `kernel_id`, and EVERY transitive `.lean` source and compiled `.olean` on disk
-/// (non-symlink) matches its recorded SHA-256 digest.
+/// Returns `true` iff the cryptographic HMAC-SHA256 `.olean` manifest for `WrelaCore` exists,
+/// matches the current `(core_kernel_id, TargetConeId::empty())`, and EVERY transitive `.lean`
+/// source, compiled `.olean`, and sibling sidecar on disk (non-symlink) matches its digest.
 pub fn wrela_oleans_fresh(repo_root: &Path) -> bool {
-    verify_olean_manifest(repo_root, OleanTarget::Wrela)
+    verify_olean_manifest(repo_root, &OleanTarget::Wrela)
+}
+
+/// Cross-process + intra-process RAII lock serializing `.lake/build` purges, `lake build`
+/// invocations, and HMAC `.olean` manifest updates per canonical repository root.
+struct LakeBuildLockGuard {
+    file: Option<File>,
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for LakeBuildLockGuard {
+    fn drop(&mut self) {
+        if let Some(ref f) = self.file {
+            let _ = f.unlock();
+        }
+    }
+}
+
+fn acquire_lake_build_lock(repo_root: &Path) -> Result<LakeBuildLockGuard, ComparatorError> {
+    let guard = LAKE_BUILD_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cache_dir = ensure_private_tcb_cache_dir(repo_root, true)?.ok_or_else(|| {
+        ComparatorError::InvalidInput("failed to initialize TCB .olean cache dir".to_string())
+    })?;
+    let canon_repo = canonical_repo_root_for_cache(repo_root);
+    let lock_hash = sha256(canon_repo.to_string_lossy().as_bytes()).to_hex();
+    let lock_path = cache_dir.join(format!("lake_build_{}.lock", &lock_hash[..16]));
+    if let Ok(meta) = fs::symlink_metadata(&lock_path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(ComparatorError::Io {
+            path: Some(lock_path),
+            message: "refusing symlink at TCB lake build lock path".to_string(),
+        });
+    }
+    let mut opts = OpenOptions::new();
+    opts.create(true).read(true).write(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let file = opts.open(&lock_path).map_err(|e| ComparatorError::Io {
+        path: Some(lock_path.clone()),
+        message: format!("failed to open cross-process lake build lock: {e}"),
+    })?;
+    file.lock().map_err(|e| ComparatorError::Io {
+        path: Some(lock_path),
+        message: format!("failed to acquire cross-process lake build lock: {e}"),
+    })?;
+    Ok(LakeBuildLockGuard {
+        file: Some(file),
+        _guard: guard,
+    })
 }
 
 /// Synchronizes `.lake/build/lib/lean/WrelaCore/**/*.olean` with the exact `.lean` sources hashed
-/// into `kernel_id` BEFORE compiling or verifying any candidate or stdlib module.
-/// Verifies cryptographic SHA-256 `.olean` manifests, purges any unverified/tampered `.olean`s
+/// into `core_kernel_id` BEFORE compiling or verifying any candidate or stdlib module.
+/// Verifies cryptographic HMAC-SHA256 `.olean` manifests, purges any unverified/tampered `.olean`s
 /// before running `lake build WrelaCore` (with `.env_clear()`), and writes the signed manifest.
-/// Serialized via `LAKE_BUILD_LOCK` so parallel threads never race on `.lake/build`.
+/// Serialized intra- and cross-process via `acquire_lake_build_lock` so parallel invocations never
+/// race on `.lake/build`.
 pub fn sync_trusted_wrela_oleans(repo_root: &Path) -> Result<(), ComparatorError> {
-    let _guard = LAKE_BUILD_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = acquire_lake_build_lock(repo_root)?;
     if wrela_oleans_fresh(repo_root) {
         return Ok(());
     }
-    purge_unverified_oleans_before_build(repo_root, OleanTarget::Wrela);
+    purge_unverified_oleans_before_build(repo_root, &OleanTarget::Wrela);
     let output = trusted_lake_command(Path::new("lake"), None)
         .args(["build", "WrelaCore"])
         .current_dir(repo_root)
@@ -2282,7 +2679,7 @@ pub fn sync_trusted_wrela_oleans(repo_root: &Path) -> Result<(), ComparatorError
             stderr: combine_process_output(&output),
         });
     }
-    record_trusted_olean_manifest(repo_root, OleanTarget::Wrela)?;
+    record_trusted_olean_manifest(repo_root, &OleanTarget::Wrela)?;
     // Invalidate any cached TrustedLeanEnv entry for this repo_root so fresh `.lake/build` paths are picked up.
     if let Some(cache) = TRUSTED_LEAN_ENV_CACHE.get() {
         let key = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
@@ -2292,23 +2689,22 @@ pub fn sync_trusted_wrela_oleans(repo_root: &Path) -> Result<(), ComparatorError
     Ok(())
 }
 
-/// Returns `true` iff the cryptographic SHA-256 `.olean` manifest for `WrelaCore.Constitution.Lift`
-/// exists, matches `kernel_id`, and every transitive `.lean` and `.olean` on disk matches its hash.
+/// Returns `true` iff the cryptographic HMAC-SHA256 `.olean` manifest for
+/// `WrelaCore.Constitution.Lift` exists, matches `(core_kernel_id, TargetConeId::empty())`,
+/// and every transitive `.lean`, `.olean`, and sibling sidecar on disk matches its digest.
 pub fn wrela_lift_oleans_fresh(repo_root: &Path) -> bool {
-    verify_olean_manifest(repo_root, OleanTarget::Lift)
+    verify_olean_manifest(repo_root, &OleanTarget::Lift)
 }
 
 /// Synchronizes `WrelaCore` AND `WrelaCore.Constitution.Lift` `.olean`s (required by CAS refutation
 /// proofs `SpecImpossible` and prior-epoch receipt lifting `totalCorrect_lift`).
-/// Serialized via `LAKE_BUILD_LOCK`.
+/// Serialized intra- and cross-process via `acquire_lake_build_lock`.
 pub fn sync_trusted_wrela_lift_oleans(repo_root: &Path) -> Result<(), ComparatorError> {
-    let _guard = LAKE_BUILD_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = acquire_lake_build_lock(repo_root)?;
     if wrela_lift_oleans_fresh(repo_root) {
         return Ok(());
     }
-    purge_unverified_oleans_before_build(repo_root, OleanTarget::Lift);
+    purge_unverified_oleans_before_build(repo_root, &OleanTarget::Lift);
     let output = trusted_lake_command(Path::new("lake"), None)
         .args(["build", "WrelaCore", "WrelaCore.Constitution.Lift"])
         .current_dir(repo_root)
@@ -2323,8 +2719,8 @@ pub fn sync_trusted_wrela_lift_oleans(repo_root: &Path) -> Result<(), Comparator
             stderr: combine_process_output(&output),
         });
     }
-    record_trusted_olean_manifest(repo_root, OleanTarget::Wrela)?;
-    record_trusted_olean_manifest(repo_root, OleanTarget::Lift)?;
+    record_trusted_olean_manifest(repo_root, &OleanTarget::Wrela)?;
+    record_trusted_olean_manifest(repo_root, &OleanTarget::Lift)?;
     if let Some(cache) = TRUSTED_LEAN_ENV_CACHE.get() {
         let key = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
         let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -2333,24 +2729,23 @@ pub fn sync_trusted_wrela_lift_oleans(repo_root: &Path) -> Result<(), Comparator
     Ok(())
 }
 
-/// Returns `true` iff the cryptographic SHA-256 `.olean` manifest for
-/// `WrelaCore.Constitution.ExtendedSpec` exists, matches `kernel_id`, and every transitive `.lean`
-/// and `.olean` on disk matches its hash.
+/// Returns `true` iff the cryptographic HMAC-SHA256 `.olean` manifest for
+/// `WrelaCore.Constitution.ExtendedSpec` exists, matches `(core_kernel_id, TargetConeId::empty())`,
+/// and every transitive `.lean`, `.olean`, and sibling sidecar on disk matches its digest.
 pub fn wrela_v3_semantics_oleans_fresh(repo_root: &Path) -> bool {
-    verify_olean_manifest(repo_root, OleanTarget::V3Semantics)
+    verify_olean_manifest(repo_root, &OleanTarget::V3Semantics)
 }
 
 /// Synchronizes `WrelaCore` AND `WrelaCore.Constitution.ExtendedSpec` `.olean`s (required by native
 /// v3/v4/v5 `wrela admit`, `wrela try-proof`, and `wrela refute` verification).
-/// Serialized via `LAKE_BUILD_LOCK` and invalidates `TRUSTED_LEAN_ENV_CACHE` on rebuild.
+/// Serialized intra- and cross-process via `acquire_lake_build_lock` and invalidates
+/// `TRUSTED_LEAN_ENV_CACHE` on rebuild.
 pub fn sync_trusted_wrela_v3_semantics_oleans(repo_root: &Path) -> Result<(), ComparatorError> {
-    let _guard = LAKE_BUILD_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = acquire_lake_build_lock(repo_root)?;
     if wrela_v3_semantics_oleans_fresh(repo_root) {
         return Ok(());
     }
-    purge_unverified_oleans_before_build(repo_root, OleanTarget::V3Semantics);
+    purge_unverified_oleans_before_build(repo_root, &OleanTarget::V3Semantics);
     let output = trusted_lake_command(Path::new("lake"), None)
         .args(["build", "WrelaCore", "WrelaCore.Constitution.ExtendedSpec"])
         .current_dir(repo_root)
@@ -2367,9 +2762,9 @@ pub fn sync_trusted_wrela_v3_semantics_oleans(repo_root: &Path) -> Result<(), Co
             stderr: combine_process_output(&output),
         });
     }
-    record_trusted_olean_manifest(repo_root, OleanTarget::Wrela)?;
-    record_trusted_olean_manifest(repo_root, OleanTarget::Lift)?;
-    record_trusted_olean_manifest(repo_root, OleanTarget::V3Semantics)?;
+    record_trusted_olean_manifest(repo_root, &OleanTarget::Wrela)?;
+    record_trusted_olean_manifest(repo_root, &OleanTarget::Lift)?;
+    record_trusted_olean_manifest(repo_root, &OleanTarget::V3Semantics)?;
     if let Some(cache) = TRUSTED_LEAN_ENV_CACHE.get() {
         let key = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
         let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -2378,9 +2773,77 @@ pub fn sync_trusted_wrela_v3_semantics_oleans(repo_root: &Path) -> Result<(), Co
     Ok(())
 }
 
+/// Returns `true` iff the cryptographic HMAC-SHA256 `.olean` manifest for the full Tier 0A
+/// `WrelaCore` union (`WrelaCore`, `Lift`, `SpecBridge`, `ExtendedSpec`) exists, matches
+/// `(core_kernel_id, TargetConeId::empty())`, and every transitive `.lean`, `.olean`, and
+/// sibling sidecar on disk matches its digest.
+pub fn wrela_full_core_oleans_fresh(repo_root: &Path) -> bool {
+    verify_olean_manifest(repo_root, &OleanTarget::FullCore)
+}
+
+/// Synchronizes all 4 Tier 0A `WrelaCore` roots (`WrelaCore`, `WrelaCore.Constitution.Lift`,
+/// `WrelaCore.Constitution.SpecBridge`, `WrelaCore.Constitution.ExtendedSpec`) so proofs
+/// importing `SpecBridge` or combining `Lift` + `ExtendedSpec` have their complete verified
+/// Tier 0A `.olean` closure mounted inside `bwrap`.
+/// Serialized intra- and cross-process via `acquire_lake_build_lock`.
+pub fn sync_trusted_wrela_full_core_oleans(repo_root: &Path) -> Result<(), ComparatorError> {
+    let _guard = acquire_lake_build_lock(repo_root)?;
+    if wrela_full_core_oleans_fresh(repo_root) {
+        return Ok(());
+    }
+    purge_unverified_oleans_before_build(repo_root, &OleanTarget::FullCore);
+    let output = trusted_lake_command(Path::new("lake"), None)
+        .args([
+            "build",
+            "WrelaCore",
+            "WrelaCore.Constitution.Lift",
+            "WrelaCore.Constitution.SpecBridge",
+            "WrelaCore.Constitution.ExtendedSpec",
+        ])
+        .current_dir(repo_root)
+        .output()
+        .map_err(|e| ComparatorError::Io {
+            path: Some(repo_root.to_path_buf()),
+            message: format!(
+                "failed to invoke `lake build WrelaCore WrelaCore.Constitution.Lift WrelaCore.Constitution.SpecBridge WrelaCore.Constitution.ExtendedSpec`: {e}"
+            ),
+        })?;
+    if !output.status.success() {
+        return Err(ComparatorError::LeanBuildFailed {
+            stage: "lake build WrelaCore WrelaCore.Constitution.Lift WrelaCore.Constitution.SpecBridge WrelaCore.Constitution.ExtendedSpec".to_string(),
+            stderr: combine_process_output(&output),
+        });
+    }
+    record_trusted_olean_manifest(repo_root, &OleanTarget::Wrela)?;
+    record_trusted_olean_manifest(repo_root, &OleanTarget::Lift)?;
+    record_trusted_olean_manifest(repo_root, &OleanTarget::V3Semantics)?;
+    record_trusted_olean_manifest(repo_root, &OleanTarget::FullCore)?;
+    if let Some(cache) = TRUSTED_LEAN_ENV_CACHE.get() {
+        let key = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+        let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+        guard.remove(&key);
+    }
+    Ok(())
+}
+
+/// Returns `true` iff the cryptographic HMAC-SHA256 `.olean` manifest for the transitive
+/// `WrelaTargets.*` cone of `target_modules` exists, matches `(core_kernel_id, target_cone_id)`,
+/// and EVERY transitive `.lean`, `.olean`, and sibling sidecar (`.ilean`, `.hash`,
+/// `.olean.server`, `.olean.private`) on disk matches its authenticated digest.
+pub fn wrela_target_oleans_fresh(repo_root: &Path, target_modules: &[String]) -> bool {
+    if target_modules.is_empty() {
+        return true;
+    }
+    let Ok(target) = OleanTarget::target_cone(target_modules) else {
+        return false;
+    };
+    verify_olean_manifest(repo_root, &target)
+}
+
 /// Synchronizes any imported `WrelaTargets.*` plugin `.olean`s using HMAC-authenticated content
-/// manifests stored strictly outside `.lake/build/` (zero `mtime` trust), serialized under
-/// `LAKE_BUILD_LOCK`.
+/// manifests keyed on `(core_kernel_id, target_cone_id)` stored strictly outside `.lake/build/`
+/// (zero `mtime` trust), purging every unverified/tampered transitive target `.olean` and sidecar
+/// before invoking `lake build`. Serialized intra- and cross-process via `acquire_lake_build_lock`.
 pub fn sync_trusted_wrela_target_oleans(
     repo_root: &Path,
     target_modules: &[String],
@@ -2388,71 +2851,19 @@ pub fn sync_trusted_wrela_target_oleans(
     if target_modules.is_empty() {
         return Ok(());
     }
-    let mut sorted: Vec<&str> = target_modules.iter().map(String::as_str).collect();
-    sorted.sort_unstable();
-    sorted.dedup();
-    for &m in &sorted {
-        if !m.starts_with("WrelaTargets.") || lean_module_rel_source_path(m).is_none() {
-            return Err(ComparatorError::InvalidInput(format!(
-                "invalid WrelaTargets module import '{m}'"
-            )));
-        }
-    }
+    let target = OleanTarget::target_cone(target_modules)?;
+    let sorted = target.root_modules();
 
-    let slug_hash = sha256(sorted.join("\n").as_bytes()).to_hex();
-    let slug = format!("targets_{}", &slug_hash[..24]);
-
-    let _guard = LAKE_BUILD_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if verify_olean_manifest_for_modules(repo_root, &slug, &sorted) {
+    let _guard = acquire_lake_build_lock(repo_root)?;
+    if verify_olean_manifest(repo_root, &target) {
         return Ok(());
     }
 
-    // Purge any unverified `.olean`s in the target closure while preserving already-authenticated
-    // `WrelaCore` / `ExtendedSpec` `.olean`s.
-    if let Ok((live_lean_hashes, expected_oleans)) = collect_modules_olean_closure(repo_root, &sorted)
-    {
-        let mut trusted_core_oleans: BTreeSet<String> = BTreeSet::new();
-        for core_target in [OleanTarget::V3Semantics, OleanTarget::Lift, OleanTarget::Wrela] {
-            if verify_olean_manifest(repo_root, core_target)
-                && let Ok((_, core_oleans)) = collect_target_olean_closure(repo_root, core_target)
-            {
-                trusted_core_oleans.extend(core_oleans);
-            }
-        }
-        let olean_root = repo_root.join(".lake").join("build").join("lib").join("lean");
-        for rel_olean in &expected_oleans {
-            if trusted_core_oleans.contains(rel_olean) {
-                continue;
-            }
-            let stem = rel_olean.strip_suffix(".olean").unwrap_or(rel_olean);
-            for suffix in [
-                ".olean",
-                ".olean.server",
-                ".olean.private",
-                ".ilean",
-                ".trace",
-                ".hash",
-            ] {
-                let p = olean_root.join(format!("{stem}{suffix}"));
-                let _ = fs::remove_file(&p);
-            }
-        }
-        if let Ok(kid_hex) = compute_manifest_kernel_id_hex(repo_root, &live_lean_hashes)
-            && let Ok(Some(cache_dir)) = ensure_private_tcb_cache_dir(repo_root, false)
-        {
-            let _ = fs::remove_file(
-                cache_dir
-                    .join("manifests")
-                    .join(manifest_filename_for_slug(repo_root, &kid_hex, &slug)),
-            );
-        }
-    }
+    purge_unverified_oleans_before_build(repo_root, &target);
 
     let mut cmd = trusted_lake_command(Path::new("lake"), None);
     cmd.arg("build");
-    for &m in &sorted {
+    for m in &sorted {
         cmd.arg(m);
     }
     let output = cmd.current_dir(repo_root).output().map_err(|e| ComparatorError::Io {
@@ -2465,7 +2876,7 @@ pub fn sync_trusted_wrela_target_oleans(
             stderr: combine_process_output(&output),
         });
     }
-    record_trusted_olean_manifest_for_modules(repo_root, &slug, &sorted)?;
+    record_trusted_olean_manifest(repo_root, &target)?;
     if let Some(cache) = TRUSTED_LEAN_ENV_CACHE.get() {
         let key = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
         let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -2556,6 +2967,8 @@ pub fn parse_trusted_lean_env_markers(stdout: &str) -> Result<TrustedLeanEnv, Co
         lean_path,
         lean_sysroot,
         ld_library_path: ld_library_path.filter(|s| !s.is_empty()),
+        project_olean_dir: None,
+        allowed_project_olean_files: None,
     })
 }
 
@@ -2613,6 +3026,8 @@ fn try_resolve_trusted_lean_env_fast(repo_root: &Path) -> Option<TrustedLeanEnv>
         lean_path,
         lean_sysroot: Some(sysroot),
         ld_library_path,
+        project_olean_dir: Some(project_olean_dir),
+        allowed_project_olean_files: Some(Vec::new()),
     })
 }
 
@@ -2626,7 +3041,7 @@ pub fn resolve_trusted_lean_env(repo_root: &Path) -> Result<TrustedLeanEnv, Comp
         }
     }
 
-    let resolved = if let Some(fast) = try_resolve_trusted_lean_env_fast(&key) {
+    let mut resolved = if let Some(fast) = try_resolve_trusted_lean_env_fast(&key) {
         fast
     } else {
         let probe_script = concat!(
@@ -2661,25 +3076,27 @@ pub fn resolve_trusted_lean_env(repo_root: &Path) -> Result<TrustedLeanEnv, Comp
         let stdout = String::from_utf8_lossy(&output.stdout);
         parse_trusted_lean_env_markers(&stdout)?
     };
+    resolved.project_olean_dir = Some(key.join(".lake").join("build").join("lib").join("lean"));
+    resolved.allowed_project_olean_files = Some(Vec::new());
 
     let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
     guard.insert(key, resolved.clone());
     Ok(resolved)
 }
 
-/// Ensures the exported `Wrela.Constitution.Bridge` base cone for `kernel_id` is cached
-/// and SHA-256 verified at `<repo_root>/.wrela-runtime/cache/<kernel_id>/base_cone.ndjson.zst`
+/// Ensures the exported `WrelaCore.Constitution.Bridge` base cone for `core_kernel_id` is cached
+/// and SHA-256 verified at `<repo_root>/.wrela-runtime/cache/<core_kernel_id>/base_cone.ndjson.zst`
 /// (strictly outside `.cas/`).
 pub fn ensure_base_cone_cache(
     repo_root: &Path,
-    kernel_id: KernelId,
+    core_kernel_id: CoreKernelId,
     env: &TrustedLeanEnv,
 ) -> Result<BaseConeCacheInfo, ComparatorError> {
     let key_root = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
     let mem_cache = BASE_CONE_CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
     {
         let guard = mem_cache.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(info) = guard.get(&(key_root.clone(), kernel_id))
+        if let Some(info) = guard.get(&(key_root.clone(), core_kernel_id))
             && info.zst_path.is_file()
             && info.meta_path.is_file()
         {
@@ -2694,7 +3111,7 @@ pub fn ensure_base_cone_cache(
     let cache_dir = key_root
         .join(".wrela-runtime")
         .join("cache")
-        .join(kernel_id.to_hex());
+        .join(core_kernel_id.to_hex());
     let zst_path = cache_dir.join("base_cone.ndjson.zst");
     let meta_path = cache_dir.join("base_cone.meta.json");
 
@@ -2702,8 +3119,8 @@ pub fn ensure_base_cone_cache(
         && meta_path.is_file()
         && let Ok(meta_text) = fs::read_to_string(&meta_path)
         && let Ok(val) = parse_json(&meta_text)
-        && val.req_u64("schema_version").ok() == Some(1)
-        && val.req_str("kernel_id").ok() == Some(kernel_id.to_hex().as_str())
+        && val.req_u64("schema_version").ok() == Some(2)
+        && val.req_str("core_kernel_id").ok() == Some(core_kernel_id.to_hex().as_str())
         && val.req_str("module").ok() == Some("WrelaCore.Constitution.Bridge")
         && let (Ok(raw_hex), Ok(raw_bytes), Ok(zst_hex), Ok(zst_bytes_len)) = (
             val.req_str("raw_sha256"),
@@ -2719,7 +3136,7 @@ pub fn ensure_base_cone_cache(
         && sha256(&disk_zst) == zst_sha256
     {
         let info = BaseConeCacheInfo {
-            kernel_id,
+            core_kernel_id,
             zst_path,
             meta_path,
             raw_sha256,
@@ -2728,7 +3145,7 @@ pub fn ensure_base_cone_cache(
             zst_bytes: zst_bytes_len,
         };
         let mut guard = mem_cache.lock().unwrap_or_else(|p| p.into_inner());
-        guard.insert((key_root, kernel_id), info.clone());
+        guard.insert((key_root, core_kernel_id), info.clone());
         return Ok(info);
     }
 
@@ -2788,8 +3205,8 @@ pub fn ensure_base_cone_cache(
 
     atomic_write(&zst_path, &zst_bytes_vec).map_err(ComparatorError::Cas)?;
     let meta_json = JsonValue::object(vec![
-        ("schema_version", JsonValue::Uint(1)),
-        ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
+        ("schema_version", JsonValue::Uint(2)),
+        ("core_kernel_id", JsonValue::Str(core_kernel_id.to_hex())),
         ("module", JsonValue::from("WrelaCore.Constitution.Bridge")),
         ("raw_sha256", JsonValue::Str(raw_sha256.to_hex())),
         ("raw_bytes", JsonValue::Uint(raw_bytes)),
@@ -2800,7 +3217,7 @@ pub fn ensure_base_cone_cache(
         .map_err(ComparatorError::Cas)?;
 
     let info = BaseConeCacheInfo {
-        kernel_id,
+        core_kernel_id,
         zst_path,
         meta_path,
         raw_sha256,
@@ -2809,7 +3226,7 @@ pub fn ensure_base_cone_cache(
         zst_bytes,
     };
     let mut guard = mem_cache.lock().unwrap_or_else(|p| p.into_inner());
-    guard.insert((key_root, kernel_id), info.clone());
+    guard.insert((key_root, core_kernel_id), info.clone());
     Ok(info)
 }
 
@@ -2817,6 +3234,21 @@ pub fn build_bwrap_args(
     work_dir: &Path,
     writable: bool,
     readable_paths: &[PathBuf],
+    args: &[&OsStr],
+    envs: &[(&str, &str)],
+) -> Vec<OsString> {
+    build_bwrap_args_with_masks(work_dir, writable, readable_paths, &[], &[], args, envs)
+}
+
+/// Constructs hardened `bwrap` arguments with optional directory `--tmpfs` masks (e.g.
+/// `<repo>/.lake/build/lib/lean`) applied AFTER general readable directories and BEFORE
+/// individually `--ro-bind`ed HMAC-verified `.olean` / sidecar files.
+pub fn build_bwrap_args_with_masks(
+    work_dir: &Path,
+    writable: bool,
+    readable_paths: &[PathBuf],
+    masked_tmpfs_dirs: &[PathBuf],
+    ro_bind_files_after_masks: &[PathBuf],
     args: &[&OsStr],
     envs: &[(&str, &str)],
 ) -> Vec<OsString> {
@@ -2852,6 +3284,29 @@ pub fn build_bwrap_args(
             bwrap_args.push("--ro-bind".into());
             bwrap_args.push(p.as_os_str().to_os_string());
             bwrap_args.push(p.as_os_str().to_os_string());
+        }
+    }
+
+    // Explicitly mask project `.lake/build/lib/lean` with an empty size-capped tmpfs so NO
+    // unverified, stale, or out-of-cone `.olean` file on disk is ever visible inside `bwrap`
+    // (even when the repository lives outside `/home`).
+    let mut masked_set = BTreeSet::new();
+    for mask_dir in masked_tmpfs_dirs {
+        if mask_dir.exists() && masked_set.insert(mask_dir.clone()) {
+            bwrap_args.push("--size".into());
+            bwrap_args.push(BWRAP_TMPFS_SIZE_BYTES.into());
+            bwrap_args.push("--tmpfs".into());
+            bwrap_args.push(mask_dir.as_os_str().to_os_string());
+        }
+    }
+
+    // Individually `--ro-bind` ONLY the exact HMAC-verified `.olean`/sidecar files into the
+    // masked `.lake/build/lib/lean` tmpfs!
+    for f in ro_bind_files_after_masks {
+        if f.is_file() && bound.insert(f.clone()) {
+            bwrap_args.push("--ro-bind".into());
+            bwrap_args.push(f.as_os_str().to_os_string());
+            bwrap_args.push(f.as_os_str().to_os_string());
         }
     }
 
@@ -3082,12 +3537,45 @@ pub fn run_in_bwrap_sandbox_with_timeout_and_limit(
     timeout: Duration,
     max_capture_bytes: usize,
 ) -> Result<Output, ComparatorError> {
+    run_in_bwrap_sandbox_full(
+        work_dir,
+        writable,
+        readable_paths,
+        &[],
+        &[],
+        args,
+        envs,
+        timeout,
+        max_capture_bytes,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_in_bwrap_sandbox_full(
+    work_dir: &Path,
+    writable: bool,
+    readable_paths: &[PathBuf],
+    masked_tmpfs_dirs: &[PathBuf],
+    ro_bind_files_after_masks: &[PathBuf],
+    args: &[&OsStr],
+    envs: &[(&str, &str)],
+    timeout: Duration,
+    max_capture_bytes: usize,
+) -> Result<Output, ComparatorError> {
     let bwrap_bin = find_exe_on_path("bwrap").ok_or_else(|| ComparatorError::Io {
         path: Some(work_dir.to_path_buf()),
         message: "`bwrap` not found on PATH; refusing to run untrusted code unsandboxed"
             .to_string(),
     })?;
-    let bwrap_args = build_bwrap_args(work_dir, writable, readable_paths, args, envs);
+    let bwrap_args = build_bwrap_args_with_masks(
+        work_dir,
+        writable,
+        readable_paths,
+        masked_tmpfs_dirs,
+        ro_bind_files_after_masks,
+        args,
+        envs,
+    );
     let child = Command::new(&bwrap_bin)
         .env_clear()
         .args(&bwrap_args)
@@ -3100,6 +3588,33 @@ pub fn run_in_bwrap_sandbox_with_timeout_and_limit(
             message: format!("failed to invoke `bwrap` sandbox: {e}"),
         })?;
     wait_with_timeout_bounded(child, work_dir, timeout, max_capture_bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_in_bwrap_sandbox_for_env(
+    env: &TrustedLeanEnv,
+    work_dir: &Path,
+    writable: bool,
+    extra_ro: &[PathBuf],
+    args: &[&OsStr],
+    envs: &[(&str, &str)],
+    timeout: Duration,
+    max_capture_bytes: usize,
+) -> Result<Output, ComparatorError> {
+    let readable = env.sandbox_readable_paths(extra_ro);
+    let masks = env.sandbox_masked_tmpfs_dirs();
+    let olean_files = env.sandbox_verified_olean_files();
+    run_in_bwrap_sandbox_full(
+        work_dir,
+        writable,
+        &readable,
+        &masks,
+        olean_files,
+        args,
+        envs,
+        timeout,
+        max_capture_bytes,
+    )
 }
 
 /// Builds the exact `nanoda_bin` JSON configuration matching `Lake/CLI/Check.lean:565-573`.
@@ -3189,16 +3704,17 @@ fn run_bundled_kernel_sandboxed(
         env_owned.push(("LD_LIBRARY_PATH", ld.clone()));
     }
     let env_refs: Vec<(&str, &str)> = env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let readable = env.sandbox_readable_paths(&[]);
 
     // Strictly read-only (`writable = false`) hardened `bwrap` sandbox.
-    match run_in_bwrap_sandbox_with_timeout(
+    match run_in_bwrap_sandbox_for_env(
+        env,
         work_dir,
         false,
-        &readable,
+        &[],
         &args,
         &env_refs,
         DEFAULT_COMPARATOR_TIMEOUT,
+        MAX_CAPTURE_BYTES,
     ) {
         Ok(output) => {
             if output.status.success() {
@@ -3438,10 +3954,18 @@ pub fn compile_lean_module_sandboxed(
         lean_file.as_os_str(),
     ];
     let extra_ro: Vec<PathBuf> = ro_stdlib_dir.map(|p| vec![p.to_path_buf()]).unwrap_or_default();
-    let readable = env.sandbox_readable_paths(&extra_ro);
     let env_owned = env.sandbox_env_vars(ro_stdlib_dir, sol_ws);
     let env_refs: Vec<(&str, &str)> = env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let output = run_in_bwrap_sandbox(sol_ws, true, &readable, &args, &env_refs)?;
+    let output = run_in_bwrap_sandbox_for_env(
+        env,
+        sol_ws,
+        true,
+        &extra_ro,
+        &args,
+        &env_refs,
+        DEFAULT_SANDBOX_TIMEOUT,
+        MAX_CAPTURE_BYTES,
+    )?;
     if !output.status.success() {
         return Err(ComparatorError::LeanBuildFailed {
             stage: format!("compile {module_name} (sandboxed)"),
@@ -3485,15 +4009,15 @@ pub fn export_lean_module_sandboxed(
         }
     }
     let extra_ro: Vec<PathBuf> = ro_stdlib_dir.map(|p| vec![p.to_path_buf()]).unwrap_or_default();
-    let readable = env.sandbox_readable_paths(&extra_ro);
     let env_owned = env.sandbox_env_vars(ro_stdlib_dir, sol_ws);
     let env_refs: Vec<(&str, &str)> = env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
     // Export runs with work_dir mounted strictly READ-ONLY (`writable == false`) and a
     // 256 MiB stdout cap aligned with `MAX_ZSTD_OUTPUT_BYTES` so large `V3Semantics` cones fit.
-    let output = run_in_bwrap_sandbox_with_timeout_and_limit(
+    let output = run_in_bwrap_sandbox_for_env(
+        env,
         sol_ws,
         false,
-        &readable,
+        &extra_ro,
         &args,
         &env_refs,
         DEFAULT_SANDBOX_TIMEOUT,
@@ -3752,12 +4276,14 @@ pub struct StdlibVerificationArtifacts {
     pub const_names: Vec<String>,
     pub deps: Vec<String>,
     pub verdict: ComparatorVerdict,
+    pub target_cone_id: TargetConeId,
+    pub target_modules: Vec<String>,
 }
 
 /// Verifies a candidate distilled stdlib module `<lib_name>.lean` itself across ALL 6 paranoid
 /// kernels and strict axiom checks before allowing `wrela distill` to admit it:
 /// 1. Validates `lib_name` via `validate_stdlib_module_name` and checks `parent_mounts`.
-/// 2. Synchronizes `Wrela` `.olean`s via `lake build Wrela` and resolves trusted Lean env.
+/// 2. Synchronizes `WrelaCore` (and any imported `WrelaTargets.*`) `.olean`s and resolves trusted Lean env.
 /// 3. Mounts verified `parent_mounts` read-only (`--ro-bind`) and compiles `<lib_name>.lean`
 ///    inside the hardened `bwrap` sandbox.
 /// 4. Inspects `env.header.moduleData[idx]!.constNames` in a read-only `bwrap` sandbox,
@@ -3774,6 +4300,7 @@ pub fn verify_stdlib_module(
 ) -> Result<StdlibVerificationArtifacts, ComparatorError> {
     validate_stdlib_module_name(lib_name)?;
     check_stdlib_source_forbidden_constructs(lib_name, lib_src)?;
+    let mut scan_sources: Vec<&str> = vec![lib_src];
     for pm in parent_mounts {
         validate_stdlib_module_name(&pm.module_name)?;
         if pm.module_name == lib_name {
@@ -3781,10 +4308,32 @@ pub fn verify_stdlib_module(
                 "stdlib module '{lib_name}' collides with already-mounted parent module"
             )));
         }
+        if let Some(ref src_bytes) = pm.source_bytes
+            && let Ok(s) = std::str::from_utf8(src_bytes)
+        {
+            scan_sources.push(s);
+        }
     }
 
-    sync_trusted_wrela_oleans(repo_root)?;
-    let trusted_env = resolve_trusted_lean_env(repo_root)?;
+    let core_target = select_core_olean_target(&scan_sources);
+    let source_target_imports = collect_and_validate_target_imports(&scan_sources)?;
+    let target_cone_before = compute_target_cone_identity(repo_root, &source_target_imports)
+        .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute target_cone_id: {e}")))?;
+
+    match core_target {
+        OleanTarget::FullCore => sync_trusted_wrela_full_core_oleans(repo_root)?,
+        OleanTarget::V3Semantics => sync_trusted_wrela_v3_semantics_oleans(repo_root)?,
+        OleanTarget::Lift => sync_trusted_wrela_lift_oleans(repo_root)?,
+        OleanTarget::Wrela | OleanTarget::TargetCone(_) => sync_trusted_wrela_oleans(repo_root)?,
+    }
+    if !target_cone_before.modules.is_empty() {
+        sync_trusted_wrela_target_oleans(repo_root, &target_cone_before.modules)?;
+    }
+    let trusted_env = resolve_trusted_lean_env(repo_root)?.with_verified_olean_cone(
+        repo_root,
+        &core_target,
+        &target_cone_before.modules,
+    )?;
 
     let ro_ws = stage_stdlib_mounts(&trusted_env, Path::new(""), parent_mounts)?;
     let ro_path = ro_ws.as_ref().map(TempWorkspace::path);
@@ -3807,6 +4356,49 @@ pub fn verify_stdlib_module(
     let olean_bytes = read_regular_non_symlink(&olean_path)?;
     let inspected =
         inspect_stdlib_module_sandboxed(&trusted_env, lib_ws.path(), ro_path, lib_name)?;
+    let verified_target_set: BTreeSet<&str> = target_cone_before
+        .modules
+        .iter()
+        .map(String::as_str)
+        .collect();
+    for imp in &inspected.imports {
+        if imp == "WrelaCI" || imp.starts_with("WrelaCI.") {
+            return Err(ComparatorError::InvalidInput(format!(
+                "stdlib module '{lib_name}' imports forbidden non-TCB module '{imp}'"
+            )));
+        }
+        if imp == "WrelaTargets" {
+            return Err(ComparatorError::InvalidInput(format!(
+                "stdlib module '{lib_name}' imports invalid bare module 'WrelaTargets'"
+            )));
+        }
+        if imp.starts_with("WrelaTargets.") {
+            validate_target_module_name(imp).map_err(|e| {
+                ComparatorError::InvalidInput(format!(
+                    "stdlib module '{lib_name}' reported invalid WrelaTargets import '{imp}': {e}"
+                ))
+            })?;
+            if !verified_target_set.contains(imp.as_str()) {
+                return Err(ComparatorError::InvalidInput(format!(
+                    "stdlib module '{lib_name}' loaded unverified WrelaTargets import '{imp}' not present in pre-synced target cone {:?}",
+                    target_cone_before.modules
+                )));
+            }
+        }
+    }
+    let target_cone_after = compute_target_cone_identity(repo_root, &target_cone_before.modules)
+        .map_err(|e| {
+            ComparatorError::InvalidInput(format!("failed to recompute target_cone_id: {e}"))
+        })?;
+    if target_cone_after.target_cone_id != target_cone_before.target_cone_id
+        || target_cone_after.modules != target_cone_before.modules
+    {
+        return Err(ComparatorError::InvalidInput(format!(
+            "target_cone_id drifted during stdlib verification (before={}, after={})",
+            target_cone_before.target_cone_id, target_cone_after.target_cone_id
+        )));
+    }
+
     let deps = filter_stdlib_parent_deps(&inspected.imports, parent_mounts);
     let lib_const_names = inspected.const_names;
     let root_refs: Vec<&str> = lib_const_names.iter().map(String::as_str).collect();
@@ -3831,6 +4423,8 @@ pub fn verify_stdlib_module(
         const_names: lib_const_names,
         deps,
         verdict,
+        target_cone_id: target_cone_after.target_cone_id,
+        target_modules: target_cone_after.modules,
     })
 }
 
@@ -3846,12 +4440,15 @@ fn combine_process_output(output: &Output) -> String {
     msg
 }
 
-/// Output of full 6-kernel paranoid verification (exports + strict verdict).
+/// Output of full 6-kernel paranoid verification (exports, strict verdict, and cone-scoped
+/// `TargetConeId` over all transitive `WrelaTargets.*` imports).
 #[derive(Debug, Clone)]
 pub struct VerificationArtifacts {
     pub challenge_export: Vec<u8>,
     pub solution_export: Vec<u8>,
     pub verdict: ComparatorVerdict,
+    pub target_cone_id: TargetConeId,
+    pub target_modules: Vec<String>,
 }
 
 /// Compiles `Challenge.lean` in its own isolated directory with ZERO untrusted stdlib modules
@@ -3967,18 +4564,47 @@ fn verify_challenge_and_solution_impl(
         verify_export_axioms_permitted(exp)?;
     }
 
-    let needs_v3_semantics = challenge_lean.contains("import WrelaCore.Constitution.ExtendedSpec")
-        || solution_lean.is_some_and(|s| s.contains("WrelaCore.Constitution.ExtendedSpec"));
-    if needs_v3_semantics {
-        sync_trusted_wrela_v3_semantics_oleans(repo_root)?;
-    } else if do_wrela_sync {
-        sync_trusted_wrela_oleans(repo_root)?;
+    let mut target_scan_sources: Vec<&str> = vec![challenge_lean];
+    if let Some(sol) = solution_lean {
+        target_scan_sources.push(sol);
     }
-    let target_imports = collect_target_imports(challenge_lean, solution_lean);
-    if !target_imports.is_empty() {
-        sync_trusted_wrela_target_oleans(repo_root, &target_imports)?;
+    for mount in stdlib_mounts {
+        if let Some(ref src_bytes) = mount.source_bytes
+            && let Ok(s) = std::str::from_utf8(src_bytes)
+        {
+            target_scan_sources.push(s);
+        }
     }
-    let trusted_env = resolve_trusted_lean_env(repo_root)?;
+    let target_imports = collect_and_validate_target_imports(&target_scan_sources)?;
+    let core_target = select_core_olean_target(&target_scan_sources);
+    match core_target {
+        OleanTarget::FullCore => {
+            if !wrela_full_core_oleans_fresh(repo_root) {
+                sync_trusted_wrela_full_core_oleans(repo_root)?;
+            }
+        }
+        OleanTarget::V3Semantics => sync_trusted_wrela_v3_semantics_oleans(repo_root)?,
+        OleanTarget::Lift => {
+            if !wrela_lift_oleans_fresh(repo_root) {
+                sync_trusted_wrela_lift_oleans(repo_root)?;
+            }
+        }
+        OleanTarget::Wrela | OleanTarget::TargetCone(_) => {
+            if do_wrela_sync || !wrela_oleans_fresh(repo_root) {
+                sync_trusted_wrela_oleans(repo_root)?;
+            }
+        }
+    }
+    let target_cone_before = compute_target_cone_identity(repo_root, &target_imports)
+        .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute target_cone_id: {e}")))?;
+    if !target_cone_before.modules.is_empty() {
+        sync_trusted_wrela_target_oleans(repo_root, &target_cone_before.modules)?;
+    }
+    let trusted_env = resolve_trusted_lean_env(repo_root)?.with_verified_olean_cone(
+        repo_root,
+        &core_target,
+        &target_cone_before.modules,
+    )?;
 
     // 1 & 2. Parallelize Challenge.lean (trusted isolated dir, ZERO untrusted stdlib) AND
     // Solution.lean (hardened `bwrap` sandbox in a brand-new never-executed dir with
@@ -4100,10 +4726,26 @@ fn verify_challenge_and_solution_impl(
         return Err(ComparatorError::Rejected(verdict));
     }
 
+    // TOCTOU defense: verify target cone files did not change during verification.
+    if !target_cone_before.modules.is_empty() {
+        let target_cone_after = compute_target_cone_identity(repo_root, &target_cone_before.modules)
+            .map_err(|e| {
+                ComparatorError::InvalidInput(format!("failed to recompute target_cone_id: {e}"))
+            })?;
+        if target_cone_after.target_cone_id != target_cone_before.target_cone_id {
+            return Err(ComparatorError::InvalidInput(format!(
+                "WrelaTargets target_cone_id drifted during verification (before={}, after={}); aborting",
+                target_cone_before.target_cone_id, target_cone_after.target_cone_id
+            )));
+        }
+    }
+
     Ok(VerificationArtifacts {
         challenge_export,
         solution_export,
         verdict,
+        target_cone_id: target_cone_before.target_cone_id,
+        target_modules: target_cone_before.modules,
     })
 }
 
@@ -4471,26 +5113,48 @@ pub fn run_try_proof(
         });
     }
 
-    let needs_v3_semantics = challenge_lean.contains("import WrelaCore.Constitution.ExtendedSpec")
-        || solution_lean.contains("WrelaCore.Constitution.ExtendedSpec");
-    let needs_lift = challenge_lean.contains("import WrelaCore.Constitution.Lift")
-        || solution_lean.contains("WrelaCore.Constitution.Lift");
-    if needs_v3_semantics {
-        if !wrela_v3_semantics_oleans_fresh(repo_root) {
-            sync_trusted_wrela_v3_semantics_oleans(repo_root)?;
+    let mut target_scan_sources: Vec<&str> = vec![challenge_lean, solution_lean];
+    for mount in stdlib_mounts {
+        if let Some(ref src_bytes) = mount.source_bytes
+            && let Ok(s) = std::str::from_utf8(src_bytes)
+        {
+            target_scan_sources.push(s);
         }
-    } else if needs_lift {
-        if !wrela_lift_oleans_fresh(repo_root) {
-            sync_trusted_wrela_lift_oleans(repo_root)?;
+    }
+    let target_imports = collect_and_validate_target_imports(&target_scan_sources)?;
+    let core_target = select_core_olean_target(&target_scan_sources);
+    match core_target {
+        OleanTarget::FullCore => {
+            if !wrela_full_core_oleans_fresh(repo_root) {
+                sync_trusted_wrela_full_core_oleans(repo_root)?;
+            }
         }
-    } else if !wrela_oleans_fresh(repo_root) {
-        sync_trusted_wrela_oleans(repo_root)?;
+        OleanTarget::V3Semantics => {
+            if !wrela_v3_semantics_oleans_fresh(repo_root) {
+                sync_trusted_wrela_v3_semantics_oleans(repo_root)?;
+            }
+        }
+        OleanTarget::Lift => {
+            if !wrela_lift_oleans_fresh(repo_root) {
+                sync_trusted_wrela_lift_oleans(repo_root)?;
+            }
+        }
+        OleanTarget::Wrela | OleanTarget::TargetCone(_) => {
+            if !wrela_oleans_fresh(repo_root) {
+                sync_trusted_wrela_oleans(repo_root)?;
+            }
+        }
     }
-    let target_imports = collect_target_imports(challenge_lean, Some(solution_lean));
-    if !target_imports.is_empty() {
-        sync_trusted_wrela_target_oleans(repo_root, &target_imports)?;
+    let target_cone_before = compute_target_cone_identity(repo_root, &target_imports)
+        .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute target_cone_id: {e}")))?;
+    if !target_cone_before.modules.is_empty() {
+        sync_trusted_wrela_target_oleans(repo_root, &target_cone_before.modules)?;
     }
-    let trusted_env = resolve_trusted_lean_env(repo_root)?;
+    let trusted_env = resolve_trusted_lean_env(repo_root)?.with_verified_olean_cone(
+        repo_root,
+        &core_target,
+        &target_cone_before.modules,
+    )?;
 
     let ro_ws = stage_stdlib_mounts(&trusted_env, Path::new(""), stdlib_mounts)?;
     let ro_path = ro_ws.as_ref().map(TempWorkspace::path);
@@ -4514,10 +5178,18 @@ pub fn run_try_proof(
             sol_path.as_os_str(),
         ];
         let extra_ro: Vec<PathBuf> = ro_path.map(|p| vec![p.to_path_buf()]).unwrap_or_default();
-        let readable = trusted_env.sandbox_readable_paths(&extra_ro);
         let env_owned = trusted_env.sandbox_env_vars(ro_path, sol_ws.path());
         let env_refs: Vec<(&str, &str)> = env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let sol_out = run_in_bwrap_sandbox(sol_ws.path(), true, &readable, &sol_args, &env_refs)?;
+        let sol_out = run_in_bwrap_sandbox_for_env(
+            &trusted_env,
+            sol_ws.path(),
+            true,
+            &extra_ro,
+            &sol_args,
+            &env_refs,
+            DEFAULT_SANDBOX_TIMEOUT,
+            MAX_CAPTURE_BYTES,
+        )?;
 
         let compile_stdout = String::from_utf8_lossy(&sol_out.stdout).into_owned();
         let compile_stderr = String::from_utf8_lossy(&sol_out.stderr).into_owned();
@@ -4541,7 +5213,6 @@ pub fn run_try_proof(
         if let Some(ro) = ro_path {
             check_ro.push(ro.to_path_buf());
         }
-        let check_readable = trusted_env.sandbox_readable_paths(&check_ro);
         let check_env_owned = trusted_env.sandbox_env_vars(ro_path, sol_ws.path());
         let check_env_refs: Vec<(&str, &str)> = check_env_owned
             .iter()
@@ -4553,12 +5224,15 @@ pub fn run_try_proof(
             check_file.as_os_str(),
         ];
         // Strictly READ-ONLY `bwrap` over `check_ws`, `sol_ws`, and `ro_ws`!
-        let check_out = run_in_bwrap_sandbox(
+        let check_out = run_in_bwrap_sandbox_for_env(
+            &trusted_env,
             check_ws.path(),
             false,
-            &check_readable,
+            &check_ro,
             &check_args,
             &check_env_refs,
+            DEFAULT_SANDBOX_TIMEOUT,
+            MAX_CAPTURE_BYTES,
         )?;
 
         let mut stdout = compile_stdout;
@@ -4627,11 +5301,19 @@ pub fn run_try_proof(
             ];
             let extra_ro: Vec<PathBuf> =
                 ro_path.map(|p| vec![p.to_path_buf()]).unwrap_or_default();
-            let readable = trusted_env.sandbox_readable_paths(&extra_ro);
             let env_owned = trusted_env.sandbox_env_vars(ro_path, sol_ws.path());
             let env_refs: Vec<(&str, &str)> =
                 env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            run_in_bwrap_sandbox(sol_ws.path(), true, &readable, &args, &env_refs)
+            run_in_bwrap_sandbox_for_env(
+                &trusted_env,
+                sol_ws.path(),
+                true,
+                &extra_ro,
+                &args,
+                &env_refs,
+                DEFAULT_SANDBOX_TIMEOUT,
+                MAX_CAPTURE_BYTES,
+            )
         });
 
         let ch_r = ch_handle.join().unwrap_or_else(|_| {
@@ -4838,14 +5520,21 @@ pub fn run_try_proof(
     if let Some(ro) = ro_path {
         extra_ro.push(ro.to_path_buf());
     }
-    let readable = trusted_env.sandbox_readable_paths(&extra_ro);
     let check_args: Vec<&OsStr> = vec![
         trusted_env.lean_bin.as_os_str(),
         OsStr::new("--run"),
         script_path.as_os_str(),
     ];
-    let check_out =
-        run_in_bwrap_sandbox(check_ws.path(), false, &readable, &check_args, &env_refs)?;
+    let check_out = run_in_bwrap_sandbox_for_env(
+        &trusted_env,
+        check_ws.path(),
+        false,
+        &extra_ro,
+        &check_args,
+        &env_refs,
+        DEFAULT_SANDBOX_TIMEOUT,
+        MAX_CAPTURE_BYTES,
+    )?;
 
     let mut stdout = compile_stdout;
     let mut stderr = compile_stderr;
@@ -4981,15 +5670,16 @@ pub fn verify_and_admit_refutation(
     stdlib_mounts: &[StdlibMount],
     stdlib_digest: Option<Digest>,
     stdlib_out_of_band_blob: Option<&[u8]>,
-    expected_kernel_id: KernelId,
+    expected_core_kernel_id: CoreKernelId,
 ) -> Result<AdmittedRefutation, ComparatorError> {
     let start = Instant::now();
 
-    let before_kid = kernel_identity_digest(repo_root)
-        .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute kernel_id: {e}")))?;
-    if before_kid != expected_kernel_id {
+    let before_kid = core_kernel_identity_digest(repo_root).map_err(|e| {
+        ComparatorError::InvalidInput(format!("failed to compute core_kernel_id: {e}"))
+    })?;
+    if before_kid != expected_core_kernel_id {
         return Err(ComparatorError::InvalidInput(format!(
-            "TCB kernel_id mismatch before refutation verification (expected={expected_kernel_id}, actual={before_kid}); aborting"
+            "TCB core_kernel_id mismatch before refutation verification (expected={expected_core_kernel_id}, actual={before_kid}); aborting"
         )));
     }
 
@@ -5046,23 +5736,20 @@ pub fn verify_and_admit_refutation(
         )?
     };
 
-    // Check TOCTOU TCB kernel_id drift STRICTLY BEFORE any `.cas/` mutation!
-    let after_kid = kernel_identity_digest(repo_root)
-        .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute kernel_id: {e}")))?;
-    if after_kid != expected_kernel_id {
+    // Check TOCTOU TCB core_kernel_id drift STRICTLY BEFORE any `.cas/` mutation!
+    let after_kid = core_kernel_identity_digest(repo_root).map_err(|e| {
+        ComparatorError::InvalidInput(format!("failed to compute core_kernel_id: {e}"))
+    })?;
+    if after_kid != expected_core_kernel_id {
         return Err(ComparatorError::InvalidInput(format!(
-            "TCB kernel_id drifted during refutation verification (before={expected_kernel_id}, after={after_kid}); aborting before CAS mutation"
+            "TCB core_kernel_id drifted during refutation verification (before={expected_core_kernel_id}, after={after_kid}); aborting before CAS mutation"
         )));
     }
 
-    let ch_stored = CasStore::encode_export_for_storage(&artifacts.challenge_export)
-        .map_err(ComparatorError::Cas)?;
-    let sol_stored = CasStore::encode_export_for_storage(&artifacts.solution_export)
-        .map_err(ComparatorError::Cas)?;
-
+    // Hash UNCOMPRESSED export NDJSON bytes so ReceiptBody digests are independent of zstd framing.
     let spec_digest = sha256(spec_bytes);
-    let ch_digest = sha256(&ch_stored);
-    let sol_digest = sha256(&sol_stored);
+    let ch_digest = sha256(&artifacts.challenge_export);
+    let sol_digest = sha256(&artifacts.solution_export);
     let sol_src_digest = solution_lean.map(|s| sha256(s.as_bytes()));
 
     let kernel_names: Vec<String> = artifacts
@@ -5076,11 +5763,13 @@ pub fn verify_and_admit_refutation(
 
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::RefutationAdmission,
             behavior_id: Some(behavior_id),
             deploy_id: None,
-            kernel_id: expected_kernel_id,
+            core_kernel_id: expected_core_kernel_id,
+            target_cone_id: artifacts.target_cone_id,
+            target_modules: artifacts.target_modules.clone(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: Some(spec_digest),
@@ -5109,7 +5798,11 @@ pub fn verify_and_admit_refutation(
         ReceiptTelemetry::now(start.elapsed().as_millis() as u64),
     );
 
-    let mut blobs: Vec<&[u8]> = vec![spec_bytes, &ch_stored, &sol_stored];
+    let mut blobs: Vec<&[u8]> = vec![
+        spec_bytes,
+        &artifacts.challenge_export,
+        &artifacts.solution_export,
+    ];
     if let Some(src) = solution_lean {
         blobs.push(src.as_bytes());
     }
@@ -5253,26 +5946,27 @@ pub fn verify_and_lift_receipt(
     expected_behavior_id: BehaviorId,
     spec: &LoweredSpec,
 ) -> Result<AdmittedLift, ComparatorError> {
-    let target_kernel_id = kernel_identity_digest(repo_root)
-        .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute kernel_id: {e}")))?;
+    let target_core_kernel_id = core_kernel_identity_digest(repo_root).map_err(|e| {
+        ComparatorError::InvalidInput(format!("failed to compute core_kernel_id: {e}"))
+    })?;
     verify_and_lift_receipt_with_trusted_epochs(
         repo_root,
         cas,
         source_receipt_id,
         expected_behavior_id,
         spec,
-        &[target_kernel_id],
-        target_kernel_id,
+        &[target_core_kernel_id],
+        target_core_kernel_id,
     )
 }
 
 /// Cryptographically validates an anchored prior-epoch verified v2 `AppAdmission` receipt in
-/// `.cas/` whose `source_kernel_id` is explicitly attested in `trusted_source_kernel_ids`,
+/// `.cas/` whose `source_core_kernel_id` is explicitly attested in `trusted_source_core_kernel_ids`,
 /// verifies `source_receipt.body.behavior_id == Some(expected_behavior_id)`, parses & binds its
 /// verified `spec_digest` blob via `wrela_spec::check_source`, checks `cost_bound.within_budget(spec)`
 /// and transitive `checker_mode` trust (preserving `source_receipt.body.checker_mode` without
-/// laundering), verifies `Wrela.Constitution.Lift.totalCorrect_v2_to_v3` + `withinBudget_v2_to_v3`
-/// across ALL **6/6 independent parallel sandboxed kernels**, checks TOCTOU `expected_kernel_id`
+/// laundering), verifies `WrelaCore.Constitution.Lift.totalCorrect_lift` + `withinBudget_lift`
+/// across ALL **6/6 independent parallel sandboxed kernels**, checks TOCTOU `expected_core_kernel_id`
 /// drift strictly BEFORE mutating `.cas/`, and atomically chains & admits a verified
 /// `LiftReceipt` + `LiftAdmission` receipt into `.cas/heads/lift/<behavior_id>`.
 pub fn verify_and_lift_receipt_with_trusted_epochs(
@@ -5281,16 +5975,17 @@ pub fn verify_and_lift_receipt_with_trusted_epochs(
     source_receipt_id: Digest,
     expected_behavior_id: BehaviorId,
     spec: &LoweredSpec,
-    trusted_source_kernel_ids: &[KernelId],
-    expected_kernel_id: KernelId,
+    trusted_source_core_kernel_ids: &[CoreKernelId],
+    expected_core_kernel_id: CoreKernelId,
 ) -> Result<AdmittedLift, ComparatorError> {
     let start = Instant::now();
 
-    let before_kid = kernel_identity_digest(repo_root)
-        .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute kernel_id: {e}")))?;
-    if before_kid != expected_kernel_id {
+    let before_kid = core_kernel_identity_digest(repo_root).map_err(|e| {
+        ComparatorError::InvalidInput(format!("failed to compute core_kernel_id: {e}"))
+    })?;
+    if before_kid != expected_core_kernel_id {
         return Err(ComparatorError::InvalidInput(format!(
-            "TCB kernel_id mismatch before lift verification (expected={expected_kernel_id}, actual={before_kid}); aborting"
+            "TCB core_kernel_id mismatch before lift verification (expected={expected_core_kernel_id}, actual={before_kid}); aborting"
         )));
     }
 
@@ -5319,11 +6014,11 @@ pub fn verify_and_lift_receipt_with_trusted_epochs(
         .verify_source_app_receipt_for_lift(behavior_id, source_receipt_id)
         .map_err(ComparatorError::Cas)?;
 
-    // 2. Enforce attested `trusted_source_kernel_ids` epoch allowlist (rejects untrusted/revoked epochs).
-    if !trusted_source_kernel_ids.contains(&source_receipt.body.kernel_id) {
+    // 2. Enforce attested `trusted_source_core_kernel_ids` epoch allowlist (rejects untrusted/revoked epochs).
+    if !trusted_source_core_kernel_ids.contains(&source_receipt.body.core_kernel_id) {
         return Err(ComparatorError::InvalidInput(format!(
-            "source receipt {source_receipt_id} kernel_id {} is not in trusted_source_kernel_ids allowlist",
-            source_receipt.body.kernel_id
+            "source receipt {source_receipt_id} core_kernel_id {} is not in trusted_source_core_kernel_ids allowlist",
+            source_receipt.body.core_kernel_id
         )));
     }
 
@@ -5411,30 +6106,31 @@ pub fn verify_and_lift_receipt_with_trusted_epochs(
         Some(&["WrelaCore.Constitution.Lift.totalCorrect_lift"]),
     )?;
 
-    // 6. Check TOCTOU TCB kernel_id drift STRICTLY BEFORE any `.cas/` mutation!
-    let after_kid = kernel_identity_digest(repo_root)
-        .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute kernel_id: {e}")))?;
-    if after_kid != expected_kernel_id {
+    // 6. Check TOCTOU TCB core_kernel_id drift STRICTLY BEFORE any `.cas/` mutation!
+    let after_kid = core_kernel_identity_digest(repo_root).map_err(|e| {
+        ComparatorError::InvalidInput(format!("failed to compute core_kernel_id: {e}"))
+    })?;
+    if after_kid != expected_core_kernel_id {
         return Err(ComparatorError::InvalidInput(format!(
-            "TCB kernel_id drifted during lift verification (before={expected_kernel_id}, after={after_kid}); aborting before CAS mutation"
+            "TCB core_kernel_id drifted during lift verification (before={expected_core_kernel_id}, after={after_kid}); aborting before CAS mutation"
         )));
     }
-    let target_kernel_id = expected_kernel_id;
-    let ch_stored = CasStore::encode_export_for_storage(&artifacts.challenge_export)
-        .map_err(ComparatorError::Cas)?;
-    let sol_stored = CasStore::encode_export_for_storage(&artifacts.solution_export)
-        .map_err(ComparatorError::Cas)?;
+    let target_core_kernel_id = expected_core_kernel_id;
 
-    let lift_ch_digest = sha256(&ch_stored);
-    let lift_sol_digest = sha256(&sol_stored);
+    // Hash UNCOMPRESSED export NDJSON bytes so LiftReceipt and ReceiptBody digests are
+    // invariant to zstd compression level/version.
+    let lift_ch_digest = sha256(&artifacts.challenge_export);
+    let lift_sol_digest = sha256(&artifacts.solution_export);
     let lift_src_digest = sha256(solution_lean.as_bytes());
 
     let lift_manifest = LiftReceipt {
-        schema_version: 1,
+        schema_version: 2,
         behavior_id,
         source_receipt_id,
-        source_kernel_id: source_receipt.body.kernel_id,
-        target_kernel_id,
+        source_core_kernel_id: source_receipt.body.core_kernel_id,
+        source_target_cone_id: source_receipt.body.target_cone_id,
+        target_core_kernel_id,
+        target_cone_id: artifacts.target_cone_id,
         bin_digest: source_receipt.body.bin_digest,
         cost_bound: source_receipt.body.cost_bound,
         lift_challenge_export_digest: lift_ch_digest,
@@ -5454,11 +6150,13 @@ pub fn verify_and_lift_receipt_with_trusted_epochs(
 
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::LiftAdmission,
             behavior_id: Some(behavior_id),
             deploy_id: source_receipt.body.deploy_id,
-            kernel_id: target_kernel_id,
+            core_kernel_id: target_core_kernel_id,
+            target_cone_id: artifacts.target_cone_id,
+            target_modules: artifacts.target_modules.clone(),
             // Preserve verified source `checker_mode` verbatim (never launder `k1:<hex>` -> `"root"`).
             checker_mode: source_receipt.body.checker_mode.clone(),
             sandboxed: true,
@@ -5482,15 +6180,19 @@ pub fn verify_and_lift_receipt_with_trusted_epochs(
         ReceiptTelemetry::now(start.elapsed().as_millis() as u64),
     );
 
-    let blobs: Vec<&[u8]> = vec![&ch_stored, &sol_stored, solution_lean.as_bytes()];
+    let blobs: Vec<&[u8]> = vec![
+        &artifacts.challenge_export,
+        &artifacts.solution_export,
+        solution_lean.as_bytes(),
+    ];
     let outcome = cas
         .admit_verified_lift(
             &receipt,
             &lift_manifest,
             &blobs,
             format!(
-                "lifted v2 receipt {source_receipt_id} (epoch {}) to epoch {target_kernel_id} via totalCorrect_v2_to_v3",
-                source_receipt.body.kernel_id
+                "lifted v2 receipt {source_receipt_id} (epoch {}) to epoch {target_core_kernel_id} via totalCorrect_lift",
+                source_receipt.body.core_kernel_id
             ),
         )
         .map_err(ComparatorError::Cas)?;

@@ -26,7 +26,7 @@ use wrela_gate::elf::{
     EffectRecord, ElfMode, VerifiedRunOutput, encode_program_bytes, run_verified_binary,
 };
 use wrela_gate::json::JsonValue;
-use wrela_gate::kernel_id::KernelId;
+use wrela_gate::kernel_id::CoreKernelId;
 use wrela_serve::validate_state_domain;
 use wrela_spec::{
     CheckedSpec, Digest, Durability, Hasher, LoweredSpec, LoweredSpecV3, LoweredV3Stmt, TopItem,
@@ -97,7 +97,7 @@ pub fn extract_spec_cluster_topology(checked: &CheckedSpec) -> SpecClusterTopolo
 pub fn build_verified_cluster_backend(
     checked: CheckedSpec,
     cas: &CasStore,
-    kernel_id: KernelId,
+    kernel_id: CoreKernelId,
     allow_budget_mismatch: bool,
     explicit_init: Option<Vec<u64>>,
 ) -> Result<ClusterNodeBackend, String> {
@@ -108,7 +108,7 @@ pub fn build_verified_cluster_backend(
         ));
     }
     let verified = cas
-        .resolve_verified_app_binary(checked.behavior_id, None, kernel_id)
+        .resolve_verified_app_binary(checked.behavior_id, None, kernel_id, None)
         .map_err(|e| format!("failed to load verified binary for '{}': {e}", checked.name()))?;
     if !allow_budget_mismatch && verified.receipt.body.deploy_id != Some(checked.deploy_id) {
         return Err(format!(

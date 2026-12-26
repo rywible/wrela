@@ -17,7 +17,7 @@ use wrela_gate::elf::{
     EffectRecord, ElfMode, VerifiedRunOutput, is_zkr_seed_word, run_verified_binary,
 };
 use wrela_gate::json::JsonValue;
-use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
+use wrela_gate::kernel_id::{CoreKernelId, core_kernel_identity_digest};
 use wrela_gate::procgen::SplitMix64;
 use wrela_serve::{default_init_state, validate_state_domain};
 use wrela_spec::{BehaviorId, CheckedSpec, Digest, Hasher, LoweredSpec, TopItem, check_bytes};
@@ -218,7 +218,7 @@ pub struct ReplaySlice {
     pub spec_name: Option<String>,
     pub behavior_id: Option<BehaviorId>,
     pub receipt_id: Option<Digest>,
-    pub kernel_id: Option<KernelId>,
+    pub kernel_id: Option<CoreKernelId>,
     pub pre_state: Option<Vec<Option<u64>>>,
     pub redacted_word_indices: Vec<usize>,
     pub redacted_arg_indices: Vec<usize>,
@@ -251,9 +251,13 @@ impl ReplaySlice {
             ),
             None => None,
         };
-        let kernel_id = match val.get("kernel_id").and_then(JsonValue::as_str) {
+        let kernel_id = match val
+            .get("core_kernel_id")
+            .or_else(|| val.get("kernel_id"))
+            .and_then(JsonValue::as_str)
+        {
             Some(hex) => Some(
-                KernelId::from_hex(hex)
+                CoreKernelId::from_hex(hex)
                     .map_err(|e| format!("invalid replay slice kernel_id: {e}"))?,
             ),
             None => None,
@@ -640,8 +644,8 @@ pub struct ReplayOptions {
     pub primary_spec_path: Option<PathBuf>,
     /// Optional explicit receipt digest override in `.cas/`.
     pub receipt_override: Option<Digest>,
-    /// Optional `KernelId` override for programmatic tests using a synthetic `KernelId`.
-    pub kernel_id_override: Option<KernelId>,
+    /// Optional `CoreKernelId` override for programmatic tests using a synthetic `CoreKernelId`.
+    pub kernel_id_override: Option<CoreKernelId>,
     /// Allow `deploy_id` mismatch when replaying a historical receipt.
     pub allow_budget_mismatch: bool,
     /// Only verify SHA-256 integrity without executing a binary.
@@ -852,7 +856,7 @@ pub fn replay_slice(
 
     let trusted_kid = match opts.kernel_id_override {
         Some(k) => k,
-        None => kernel_identity_digest(repo_root).map_err(|e| e.to_string())?,
+        None => core_kernel_identity_digest(repo_root).map_err(|e| e.to_string())?,
     };
     if let Some(slice_kid) = slice.kernel_id
         && slice_kid != trusted_kid
@@ -1019,7 +1023,7 @@ pub fn execute_verified_replay(
     checked_override: Option<&CheckedSpec>,
     repo_root: &Path,
     cas: &CasStore,
-    kernel_id: KernelId,
+    kernel_id: CoreKernelId,
     label: &str,
     allow_budget_mismatch: bool,
 ) -> Result<ReplayRunResult, String> {
@@ -1054,14 +1058,14 @@ pub fn execute_verified_replay_with_overrides(
     checked_override: Option<&CheckedSpec>,
     repo_root: &Path,
     cas: &CasStore,
-    kernel_id: KernelId,
+    kernel_id: CoreKernelId,
     label: &str,
     allow_budget_mismatch: bool,
     secret_overrides: &BTreeMap<usize, u64>,
     arg_secret_overrides: &BTreeMap<(usize, usize), u64>,
 ) -> Result<ReplayRunResult, String> {
     let verified = cas
-        .resolve_verified_app_binary(behavior_id, receipt_id, kernel_id)
+        .resolve_verified_app_binary(behavior_id, receipt_id, kernel_id, Some(repo_root))
         .map_err(|e| format!("failed to load verified binary {behavior_id} for replay: {e}"))?;
 
     if let Some(spec) = checked_override {

@@ -23,7 +23,7 @@ use std::time::Instant;
 use wrela_gate::cas::CasStore;
 use wrela_gate::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_binary};
 use wrela_gate::json::JsonValue;
-use wrela_gate::kernel_id::KernelId;
+use wrela_gate::kernel_id::CoreKernelId;
 use wrela_spec::{
     BehaviorId, CheckedSpec, CostBound, CostVec, DeployId, Digest, LoweredSpec, StateFieldMeta,
 };
@@ -642,7 +642,17 @@ impl ShadowInstance {
         default_idx: usize,
         target: ShadowTarget,
         cas: &CasStore,
-        kernel_id: KernelId,
+        kernel_id: CoreKernelId,
+    ) -> Result<Self, String> {
+        Self::load_with_repo_root(default_idx, target, cas, kernel_id, None)
+    }
+
+    pub fn load_with_repo_root(
+        default_idx: usize,
+        target: ShadowTarget,
+        cas: &CasStore,
+        kernel_id: CoreKernelId,
+        repo_root: Option<&std::path::Path>,
     ) -> Result<Self, String> {
         if matches!(target.checked.lowered, LoweredSpec::Pure(_)) {
             return Err(format!(
@@ -651,7 +661,12 @@ impl ShadowInstance {
             ));
         }
         let verified = cas
-            .resolve_verified_app_binary(target.checked.behavior_id, target.receipt_id, kernel_id)
+            .resolve_verified_app_binary(
+                target.checked.behavior_id,
+                target.receipt_id,
+                kernel_id,
+                repo_root,
+            )
             .map_err(|e| {
                 format!(
                     "failed to load verified shadow binary for '{}': {e}",
@@ -947,7 +962,7 @@ impl ShadowRuntime {
         &mut self,
         target: ShadowTarget,
         cas: &CasStore,
-        kernel_id: KernelId,
+        kernel_id: CoreKernelId,
     ) -> Result<(), String> {
         let idx = self.instances.len();
         let inst = ShadowInstance::load(idx, target, cas, kernel_id)?;

@@ -24,7 +24,7 @@ use wrela_gate::cas::{
 };
 use wrela_gate::elf::{ElfMode, encode_program_bytes};
 use wrela_gate::json::parse_json;
-use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
+use wrela_gate::kernel_id::{CoreKernelId, TargetConeId, core_kernel_identity_digest};
 use wrela_gate::policy::{
     CompositionStyle, DistillPair, MdlReport, check_mdl_distill, classify_rv64_niche,
 };
@@ -247,7 +247,7 @@ spec demo_sum {
     let spec_path = repo.join("demo_sum.wrela");
     fs::write(&spec_path, spec_src).unwrap();
     let (spec_bytes, checked) = load_and_check_spec(&spec_path, &repo).unwrap();
-    let kid = kernel_identity_digest(&repo).unwrap();
+    let kid = core_kernel_identity_digest(&repo).unwrap();
 
     let sum_words = [
         0x0000_0293u32,
@@ -268,11 +268,13 @@ spec demo_sum {
     let spec_digest = sha256(&spec_bytes);
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(checked.behavior_id),
             deploy_id: Some(DeployId::new(checked.deploy_id.digest())),
-            kernel_id: kid,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: Some(spec_digest),
@@ -694,7 +696,7 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
         ],
     )
     .unwrap();
-    let kid = kernel_identity_digest(&repo).unwrap();
+    let kid = core_kernel_identity_digest(&repo).unwrap();
     cas.install_verified_stdlib(
         StdlibModulePayload {
             module_name: "CommonLemmas",
@@ -716,6 +718,9 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
             "con-ron".into(),
         ],
         kid,
+        TargetConeId::empty(),
+        Vec::new(),
+        Some(&repo),
         false,
         None,
     )
@@ -736,7 +741,7 @@ fn cli_m3_machine_domain_m6_recover_flag_l3_compiler_kid_and_refactored_parser()
     let repo = make_fake_tcb_workspace("sec_cli_regressions");
     let cas_dir = repo.join(".cas");
     let cas = CasStore::new(&cas_dir);
-    let kid = kernel_identity_digest(&repo).unwrap();
+    let kid = core_kernel_identity_digest(&repo).unwrap();
 
     let seats_spec = "\
 machine s8 {
@@ -764,11 +769,13 @@ deploy s8 { budget steps <= 128 }
     let dummy_bin = encode_program_bytes(&dummy_words);
     let seats_receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(seats_checked.behavior_id),
             deploy_id: Some(seats_checked.deploy_id),
-            kernel_id: kid,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: Some(sha256(&seats_bytes)),
@@ -860,11 +867,13 @@ deploy s8 { budget steps <= 128 }
     let (ledger_bytes, ledger_checked) = load_and_check_spec(&ledger_path, &repo).unwrap();
     let ledger_receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(ledger_checked.behavior_id),
             deploy_id: Some(ledger_checked.deploy_id),
-            kernel_id: kid,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: Some(sha256(&ledger_bytes)),
@@ -977,21 +986,25 @@ deploy s8 { budget steps <= 128 }
 
     let comp_words = [0x0000_0513u32, 0x0000_8067u32];
     let comp_bytes = encode_program_bytes(&comp_words);
-    let comp_ch = CasStore::encode_export_for_storage(b"{\"ch\":1}\n").unwrap();
-    let comp_pf = CasStore::encode_export_for_storage(b"{\"pf\":1}\n").unwrap();
+    let comp_ch_raw = b"{\"ch\":1}\n";
+    let comp_pf_raw = b"{\"pf\":1}\n";
+    let comp_ch = CasStore::encode_export_for_storage(comp_ch_raw).unwrap();
+    let comp_pf = CasStore::encode_export_for_storage(comp_pf_raw).unwrap();
     let comp_rcpt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::CompilerAdmission,
             behavior_id: None,
             deploy_id: None,
-            kernel_id: kid,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: None,
             bin_digest: sha256(&comp_bytes),
-            challenge_export_digest: Some(sha256(&comp_ch)),
-            proof_export_digest: Some(sha256(&comp_pf)),
+            challenge_export_digest: Some(sha256(comp_ch_raw)),
+            proof_export_digest: Some(sha256(comp_pf_raw)),
             solution_source_digest: None,
             stdlib_digest: None,
             cost_bound: CostBound::from_linear(0, 4, 0, 0, 0, 1, 0, 0),
@@ -1039,7 +1052,7 @@ deploy s8 { budget steps <= 128 }
 fn cli_h2_admit_rejects_both_solution_lean_and_export_and_c1_detects_kid_drift() {
     let repo = make_fake_tcb_workspace("admit_mutual_excl");
     let cas_dir = repo.join(".cas");
-    let kid_before = kernel_identity_digest(&repo).unwrap();
+    let kid_before = core_kernel_identity_digest(&repo).unwrap();
 
     let spec_path = repo.join("s_sum.wrela");
     fs::write(
@@ -1091,7 +1104,7 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     let repo = make_fake_tcb_workspace("stage3_hardening");
     let cas_dir = repo.join(".cas");
     let cas = CasStore::new(&cas_dir);
-    let kid = kernel_identity_digest(&repo).unwrap();
+    let kid = core_kernel_identity_digest(&repo).unwrap();
     let six_kernels = vec![
         "Lean default".into(),
         "Lean paranoid".into(),
@@ -1245,21 +1258,25 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     let admit_k1 = |words: &[u32]| -> Digest {
         let bytes = encode_program_bytes(words);
         let dig = sha256(&bytes);
-        let ch_exp = CasStore::encode_export_for_storage(b"{\"in\":1}\n").unwrap();
-        let pf_exp = CasStore::encode_export_for_storage(b"{\"in\":2}\n").unwrap();
+        let ch_raw = b"{\"in\":1}\n";
+        let pf_raw = b"{\"in\":2}\n";
+        let ch_exp = CasStore::encode_export_for_storage(ch_raw).unwrap();
+        let pf_exp = CasStore::encode_export_for_storage(pf_raw).unwrap();
         let rcpt = AdmissionReceipt::new(
             ReceiptBody {
-                schema_version: 2,
+                schema_version: 3,
                 kind: ReceiptKind::CheckerAdmission,
                 behavior_id: None,
                 deploy_id: None,
-                kernel_id: kid,
+                core_kernel_id: kid,
+                target_cone_id: TargetConeId::empty(),
+                target_modules: Vec::new(),
                 checker_mode: "root".to_string(),
                 sandboxed: true,
                 spec_digest: None,
                 bin_digest: dig,
-                challenge_export_digest: Some(sha256(&ch_exp)),
-                proof_export_digest: Some(sha256(&pf_exp)),
+                challenge_export_digest: Some(sha256(ch_raw)),
+                proof_export_digest: Some(sha256(pf_raw)),
                 solution_source_digest: None,
                 stdlib_digest: None,
                 cost_bound: CostBound::from_linear(0, 4, 0, 1, 0, 1, 0, 0),
@@ -1363,7 +1380,7 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     ])
     .expect("accepting K1 checker must admit cleanly without --solution-lean");
     let resolved = cas
-        .resolve_verified_app_binary(sum_checked.behavior_id, None, kid)
+        .resolve_verified_app_binary(sum_checked.behavior_id, None, kid, Some(&repo))
         .expect("transitive k1 trust chain must resolve cleanly");
     assert_eq!(resolved.receipt.body.checker_mode, format!("k1:{k1_accept_dig}"));
     assert_eq!(resolved.receipt.body.composition_style, CompositionStyle::Standalone);
@@ -1459,6 +1476,9 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
             &mdl,
             six_kernels,
             kid,
+            TargetConeId::empty(),
+            Vec::new(),
+            Some(&repo),
             false,
             None,
         )
@@ -1475,7 +1495,7 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
         "--json",
     ])
     .expect("recover-stdlib must restore missing heads/stdlib");
-    assert!(cas.verify_verified_stdlib(kid).unwrap().is_some());
+    assert!(cas.verify_verified_stdlib(kid, Some(&repo)).unwrap().is_some());
 
     let _ = fs::remove_dir_all(&repo);
 }
@@ -1616,8 +1636,8 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
     let repo = make_fake_tcb_workspace("stage3a_audit_fixes");
     let cas_dir = repo.join(".cas");
     let cas = CasStore::new(&cas_dir);
-    let kid1 = kernel_identity_digest(&repo).unwrap();
-    let kid2 = KernelId::new(sha256(b"new_tcb_epoch_kernel_id"));
+    let kid1 = core_kernel_identity_digest(&repo).unwrap();
+    let kid2 = CoreKernelId::new(sha256(b"new_tcb_epoch_kernel_id"));
     let bid = BehaviorId::new(sha256(b"behavior_s3a_stdlib"));
     let six_kernels = vec![
         "Lean default".into(),
@@ -1650,6 +1670,9 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
         &mdl,
         six_kernels,
         kid1,
+        TargetConeId::empty(),
+        Vec::new(),
+        Some(&repo),
         false,
         None,
     )
@@ -1867,7 +1890,7 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
     let repo = make_fake_tcb_workspace("audit_h2_h4_h5");
     let cas_dir = repo.join(".cas");
     let cas = CasStore::new(&cas_dir);
-    let kid = kernel_identity_digest(&repo).unwrap();
+    let kid = core_kernel_identity_digest(&repo).unwrap();
     let six_kernels = vec![
         "Lean default".into(),
         "Lean paranoid".into(),
@@ -1888,11 +1911,13 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
     let rl_bin = encode_program_bytes(&rl_words);
     let rl_rcpt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(rl_checked.behavior_id),
             deploy_id: Some(rl_checked.deploy_id),
-            kernel_id: kid,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: Some(sha256(&rl_bytes)),
@@ -1958,11 +1983,14 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
             &mdl_parent,
             six_kernels.clone(),
             kid,
+            TargetConeId::empty(),
+            Vec::new(),
+            Some(&repo),
             false,
             None,
         )
         .unwrap();
-    let existing_stdlib = cas.verify_verified_stdlib(kid).unwrap().unwrap();
+    let existing_stdlib = cas.verify_verified_stdlib(kid, Some(&repo)).unwrap().unwrap();
 
     assert!(
         validate_append_baseline_reuse(&existing_stdlib, "s1", bid1, None)
@@ -2115,21 +2143,25 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
     let k1_ok_words = [0x0000_0513u32, 0x0000_8067u32];
     let k1_ok_bytes = encode_program_bytes(&k1_ok_words);
     let k1_ok_dig = sha256(&k1_ok_bytes);
-    let k1_ch = CasStore::encode_export_for_storage(b"{\"in\":1}\n").unwrap();
-    let k1_pf = CasStore::encode_export_for_storage(b"{\"in\":2}\n").unwrap();
+    let k1_ch_raw = b"{\"in\":1}\n";
+    let k1_pf_raw = b"{\"in\":2}\n";
+    let k1_ch = CasStore::encode_export_for_storage(k1_ch_raw).unwrap();
+    let k1_pf = CasStore::encode_export_for_storage(k1_pf_raw).unwrap();
     let k1_rcpt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::CheckerAdmission,
             behavior_id: None,
             deploy_id: None,
-            kernel_id: kid,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: None,
             bin_digest: k1_ok_dig,
-            challenge_export_digest: Some(sha256(&k1_ch)),
-            proof_export_digest: Some(sha256(&k1_pf)),
+            challenge_export_digest: Some(sha256(k1_ch_raw)),
+            proof_export_digest: Some(sha256(k1_pf_raw)),
             solution_source_digest: None,
             stdlib_digest: None,
             cost_bound: CostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
@@ -2187,7 +2219,7 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
     ])
     .expect("compose spec with default style must admit as Fused");
     let resolved_comp = cas
-        .resolve_verified_app_binary(comp_checked.behavior_id, None, kid)
+        .resolve_verified_app_binary(comp_checked.behavior_id, None, kid, Some(&repo))
         .unwrap();
     assert_eq!(resolved_comp.receipt.body.composition_style, CompositionStyle::Fused);
 

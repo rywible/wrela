@@ -17,9 +17,10 @@ use wrela_gate::comparator::{
 };
 use wrela_gate::elf::read_program_file_with_zkr;
 use wrela_gate::json::JsonValue;
-use wrela_gate::kernel_id::kernel_identity_digest;
-use wrela_gate::tcb_policy::{DistillPair, MdlReport, check_mdl_distill};
+use wrela_gate::kernel_id::{compute_target_cone_identity, core_kernel_identity_digest};
+use wrela_gate::policy::{DistillPair, check_mdl_distill};
 use wrela_gate::scratch::TempDirGuard;
+use wrela_gate::tcb_policy::MdlReport;
 use wrela_spec::{BehaviorId, CHALLENGE_THEOREM_NAMES, CheckedSpec, CostBound, Digest, sha256};
 
 use crate::cli::{
@@ -351,11 +352,11 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
     let installed_rec = if dry_run {
         None
     } else {
-        let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+        let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
         cas.check_recovery_invariant().map_err(|e| e.to_string())?;
 
         let existing_stdlib = if append {
-            cas.verify_verified_stdlib(kernel_id)
+            cas.verify_verified_stdlib(kernel_id, Some(&root))
                 .map_err(|e| e.to_string())?
         } else {
             None
@@ -374,7 +375,7 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
         let mut verified_baselines = Vec::with_capacity(checked_ref_items.len());
         for (checked, _entry, baseline_proof, _refactored_proof) in &checked_ref_items {
             let verified_baseline = cas
-                .resolve_verified_app_binary(checked.behavior_id, None, kernel_id)
+                .resolve_verified_app_binary(checked.behavior_id, None, kernel_id, Some(&root))
                 .map_err(|e| {
                     format!(
                         "distill requires an admitted verified baseline receipt in .cas/heads/app/{} for '{}': {e}",
@@ -571,6 +572,17 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
 
         verify_kernel_id_unchanged(&root, kernel_id)?;
 
+        let mut merged_target_mods: BTreeSet<String> =
+            lib_art.target_modules.iter().cloned().collect();
+        if let Some(ref existing) = existing_stdlib {
+            for m in &existing.target_modules {
+                merged_target_mods.insert(m.clone());
+            }
+        }
+        let merged_target_vec: Vec<String> = merged_target_mods.into_iter().collect();
+        let stdlib_cone = compute_target_cone_identity(&root, &merged_target_vec)
+            .map_err(|e| format!("failed to compute stdlib target_cone_id: {e}"))?;
+
         let lib_kernel_names: Vec<String> = lib_art
             .verdict
             .kernel_details
@@ -592,6 +604,9 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
                 &mdl_report,
                 lib_kernel_names,
                 kernel_id,
+                stdlib_cone.target_cone_id,
+                stdlib_cone.modules,
+                Some(&root),
                 append,
                 expected_parent_record,
             )
@@ -661,13 +676,13 @@ pub fn cmd_stdlib(args: &[String]) -> Result<(), String> {
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let explicit_root = f.flag_str("--root");
     let current_kid = match explicit_root {
-        Some(r) => Some(kernel_identity_digest(Path::new(r)).map_err(|e| e.to_string())?),
-        None => kernel_identity_digest(&resolve_repo_root(None)).ok(),
+        Some(r) => Some(core_kernel_identity_digest(Path::new(r)).map_err(|e| e.to_string())?),
+        None => core_kernel_identity_digest(&resolve_repo_root(None)).ok(),
     };
 
-    if let (Some(_), Some(expected)) = (explicit_root, current_kid) {
+    if let (Some(r), Some(expected)) = (explicit_root, current_kid) {
         let _ = cas
-            .verify_verified_stdlib(expected)
+            .verify_verified_stdlib(expected, Some(Path::new(r)))
             .map_err(|e| e.to_string())?;
     }
     let active = cas
@@ -677,14 +692,32 @@ pub fn cmd_stdlib(args: &[String]) -> Result<(), String> {
     if f.flag_bool("--json") {
         let out = match active {
             Some(rec) => {
-                let kid_matches = current_kid.map(|c| c == rec.kernel_id);
+                let kid_matches = current_kid.map(|c| c == rec.core_kernel_id);
                 let total_source_bytes: usize =
                     rec.modules.iter().map(|m| m.source_bytes.len()).sum();
                 JsonValue::object(vec![
                     ("installed", JsonValue::Bool(true)),
                     ("record_digest", JsonValue::Str(rec.record_digest.to_hex())),
                     ("receipt_id", JsonValue::Str(rec.receipt_id.to_hex())),
-                    ("kernel_id", JsonValue::Str(rec.kernel_id.to_hex())),
+                    (
+                        "core_kernel_id",
+                        JsonValue::Str(rec.core_kernel_id.to_hex()),
+                    ),
+                    ("kernel_id", JsonValue::Str(rec.core_kernel_id.to_hex())),
+                    (
+                        "target_cone_id",
+                        JsonValue::Str(rec.target_cone_id.to_hex()),
+                    ),
+                    (
+                        "target_modules",
+                        JsonValue::Array(
+                            rec.target_modules
+                                .iter()
+                                .cloned()
+                                .map(JsonValue::Str)
+                                .collect(),
+                        ),
+                    ),
                     (
                         "kernel_id_matches",
                         match kid_matches {
@@ -704,9 +737,9 @@ pub fn cmd_stdlib(args: &[String]) -> Result<(), String> {
         match active {
             Some(rec) => {
                 let status = match current_kid {
-                    Some(c) if c == rec.kernel_id => "current kernel_id",
-                    Some(_) => "STALE kernel_id",
-                    None => "kernel_id unchecked",
+                    Some(c) if c == rec.core_kernel_id => "current core_kernel_id",
+                    Some(_) => "STALE core_kernel_id",
+                    None => "core_kernel_id unchecked",
                 };
                 let mod_summary = rec
                     .manifest
@@ -727,12 +760,12 @@ pub fn cmd_stdlib(args: &[String]) -> Result<(), String> {
                     .collect::<Vec<_>>()
                     .join(" -> ");
                 println!(
-                    "Verified stdlib DAG ({} module(s)): {mod_summary} (saved={} units across {} specs, record={}, kernel_id={} [{}])",
+                    "Verified stdlib DAG ({} module(s)): {mod_summary} (saved={} units across {} specs, record={}, core_kernel_id={} [{}])",
                     rec.manifest.modules.len(),
                     rec.manifest.mdl_saved_units,
                     rec.manifest.spec_behavior_ids.len(),
                     rec.record_digest,
-                    rec.kernel_id,
+                    rec.core_kernel_id,
                     status
                 );
             }

@@ -12,9 +12,9 @@ use wrela_spec::{CHALLENGE_THEOREM_NAMES, PERMITTED_AXIOMS};
 use crate::json::{JsonValue, parse_json};
 
 use super::{
-    CHECKER_THEOREM_NAMES, COMPILER_THEOREM_NAMES, ComparatorError, LIFT_THEOREM_NAMES,
-    REFUTE_THEOREM_NAMES, TempWorkspace, TrustedLeanEnv, combine_process_output,
-    run_in_bwrap_sandbox,
+    CHECKER_THEOREM_NAMES, COMPILER_THEOREM_NAMES, ComparatorError, DEFAULT_SANDBOX_TIMEOUT,
+    LIFT_THEOREM_NAMES, MAX_CAPTURE_BYTES, REFUTE_THEOREM_NAMES, TempWorkspace, TrustedLeanEnv,
+    combine_process_output, run_in_bwrap_sandbox_for_env,
 };
 
 /// Reserved Lean top-level module names that untrusted stdlib modules may NEVER shadow.
@@ -683,10 +683,18 @@ pub fn inspect_stdlib_module_sandboxed(
     if let Some(ro) = ro_stdlib_dir {
         extra_ro.push(ro.to_path_buf());
     }
-    let readable = env.sandbox_readable_paths(&extra_ro);
     let env_owned = env.sandbox_env_vars(ro_stdlib_dir, lib_ws);
     let env_refs: Vec<(&str, &str)> = env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let output = run_in_bwrap_sandbox(lib_ws, false, &readable, &args, &env_refs)?;
+    let output = run_in_bwrap_sandbox_for_env(
+        env,
+        lib_ws,
+        false,
+        &extra_ro,
+        &args,
+        &env_refs,
+        DEFAULT_SANDBOX_TIMEOUT,
+        MAX_CAPTURE_BYTES,
+    )?;
     if !output.status.success() {
         return Err(ComparatorError::LeanBuildFailed {
             stage: format!("inspect stdlib {lib_name} (sandboxed)"),

@@ -9,9 +9,10 @@ use wrela_spec::{BehaviorId, CostBound, CostVec, DeployId, Digest, Hasher, sha25
 
 use crate::comparator::validate_stdlib_module_name;
 use crate::json::{JsonValue, parse_json};
-use crate::kernel_id::KernelId;
+use crate::kernel_id::{CoreKernelId, TargetConeId, validate_target_module_name};
 use crate::tcb_policy::{
-    ArchiveInsertOutcome, CandidateMetrics, CompositionStyle, DominanceVerdict, NicheKey,
+    ArchiveInsertOutcome, ArchiveReceiptRef, CandidateMetrics, CompositionStyle, DominanceVerdict,
+    NicheKey,
 };
 
 const HEAD_CHECKSUM_DOMAIN: &str = "wrela.cas.head.v1";
@@ -43,9 +44,15 @@ pub enum CasError {
         digest: Digest,
         reason: String,
     },
-    KernelIdMismatch {
-        expected: KernelId,
-        actual: KernelId,
+    CoreKernelIdMismatch {
+        expected: CoreKernelId,
+        actual: CoreKernelId,
+        context: String,
+    },
+    TargetConeIdMismatch {
+        expected: TargetConeId,
+        actual: TargetConeId,
+        target_modules: Vec<String>,
         context: String,
     },
     RecoveryRequired {
@@ -86,13 +93,22 @@ impl fmt::Display for CasError {
             Self::CorruptRecord { digest, reason } => {
                 write!(f, "corrupt InstallRecord {digest}: {reason}")
             }
-            Self::KernelIdMismatch {
+            Self::CoreKernelIdMismatch {
                 expected,
                 actual,
                 context,
             } => write!(
                 f,
-                "kernel_id mismatch ({context}): current TCB is {expected}, artifact bound to {actual}"
+                "core_kernel_id mismatch ({context}): current core TCB is {expected}, artifact bound to {actual}"
+            ),
+            Self::TargetConeIdMismatch {
+                expected,
+                actual,
+                target_modules,
+                context,
+            } => write!(
+                f,
+                "target_cone_id mismatch ({context}, modules={target_modules:?}): current target cone is {expected}, artifact bound to {actual}"
             ),
             Self::RecoveryRequired {
                 reason,
@@ -255,7 +271,8 @@ pub struct InstallRecord {
     pub slot: String,
     pub target_digest: Digest,
     pub prev_record_digest: Option<Digest>,
-    pub kernel_id: KernelId,
+    pub core_kernel_id: CoreKernelId,
+    pub target_cone_id: TargetConeId,
     pub reason: String,
 }
 
@@ -272,7 +289,14 @@ impl InstallRecord {
             ("slot", JsonValue::from(self.slot.as_str())),
             ("target_digest", JsonValue::Str(self.target_digest.to_hex())),
             ("prev_record_digest", prev),
-            ("kernel_id", JsonValue::Str(self.kernel_id.to_hex())),
+            (
+                "core_kernel_id",
+                JsonValue::Str(self.core_kernel_id.to_hex()),
+            ),
+            (
+                "target_cone_id",
+                JsonValue::Str(self.target_cone_id.to_hex()),
+            ),
             ("reason", JsonValue::from(self.reason.as_str())),
         ])
     }
@@ -293,8 +317,10 @@ impl InstallRecord {
             ),
             Some(_) => return Err("prev_record_digest must be string or null".to_string()),
         };
-        let kernel_id = KernelId::from_hex(val.req_str("kernel_id")?)
-            .map_err(|e| format!("invalid kernel_id: {e}"))?;
+        let core_kernel_id = CoreKernelId::from_hex(val.req_str("core_kernel_id")?)
+            .map_err(|e| format!("invalid core_kernel_id: {e}"))?;
+        let target_cone_id = TargetConeId::from_hex(val.req_str("target_cone_id")?)
+            .map_err(|e| format!("invalid target_cone_id: {e}"))?;
         let reason = val.req_str("reason")?.to_string();
         Ok(Self {
             schema_version,
@@ -302,7 +328,8 @@ impl InstallRecord {
             slot,
             target_digest,
             prev_record_digest,
-            kernel_id,
+            core_kernel_id,
+            target_cone_id,
             reason,
         })
     }
@@ -418,13 +445,20 @@ impl ReceiptKind {
 
 /// Deterministic canonical body of a verified admission receipt.
 /// Its canonical JSON SHA-256 IS the immutable `receipt_id`.
+///
+/// Binds `(core_kernel_id, target_cone_id, target_modules)` so editing a `WrelaTargets`
+/// module invalidates ONLY receipts whose target cone imports that module, while leaving
+/// pure `WrelaCore` and disjoint-target receipts valid. Export digests hash the
+/// **uncompressed** NDJSON bytes so `receipt_id` is independent of zstd compression level.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiptBody {
     pub schema_version: u64,
     pub kind: ReceiptKind,
     pub behavior_id: Option<BehaviorId>,
     pub deploy_id: Option<DeployId>,
-    pub kernel_id: KernelId,
+    pub core_kernel_id: CoreKernelId,
+    pub target_cone_id: TargetConeId,
+    pub target_modules: Vec<String>,
     pub checker_mode: String,
     pub sandboxed: bool,
     pub spec_digest: Option<Digest>,
@@ -454,6 +488,28 @@ impl ReceiptBody {
         sha256(&self.canonical_json_bytes())
     }
 
+    /// Validates strict structural consistency between `target_modules` and `target_cone_id`:
+    /// - empty `target_modules` <=> `target_cone_id == TargetConeId::empty()`,
+    /// - every module in `target_modules` is a valid `WrelaTargets.*` identifier.
+    pub fn validate_target_cone_fields(&self) -> Result<(), String> {
+        for m in &self.target_modules {
+            validate_target_module_name(m).map_err(|e| e.to_string())?;
+        }
+        if self.target_modules.is_empty() && !self.target_cone_id.is_empty() {
+            return Err(format!(
+                "receipt with empty target_modules must bind TargetConeId::empty(), found {}",
+                self.target_cone_id
+            ));
+        }
+        if !self.target_modules.is_empty() && self.target_cone_id.is_empty() {
+            return Err(format!(
+                "receipt with non-empty target_modules {:?} cannot bind TargetConeId::empty()",
+                self.target_modules
+            ));
+        }
+        Ok(())
+    }
+
     pub fn to_json(&self) -> JsonValue {
         let opt_dig = |d: Option<Digest>| match d {
             Some(v) => JsonValue::Str(v.to_hex()),
@@ -461,6 +517,9 @@ impl ReceiptBody {
         };
         let mut names = self.kernel_names.clone();
         names.sort();
+        let mut target_mods = self.target_modules.clone();
+        target_mods.sort();
+        target_mods.dedup();
         JsonValue::object(vec![
             ("record_type", JsonValue::from("receipt_body")),
             ("schema_version", JsonValue::Uint(self.schema_version)),
@@ -470,7 +529,18 @@ impl ReceiptBody {
                 opt_dig(self.behavior_id.map(|b| b.digest())),
             ),
             ("deploy_id", opt_dig(self.deploy_id.map(|d| d.digest()))),
-            ("kernel_id", JsonValue::Str(self.kernel_id.to_hex())),
+            (
+                "core_kernel_id",
+                JsonValue::Str(self.core_kernel_id.to_hex()),
+            ),
+            (
+                "target_cone_id",
+                JsonValue::Str(self.target_cone_id.to_hex()),
+            ),
+            (
+                "target_modules",
+                JsonValue::Array(target_mods.into_iter().map(JsonValue::Str).collect()),
+            ),
             ("checker_mode", JsonValue::from(self.checker_mode.as_str())),
             ("sandboxed", JsonValue::Bool(self.sandboxed)),
             ("spec_digest", opt_dig(self.spec_digest)),
@@ -529,8 +599,19 @@ impl ReceiptBody {
         let kind = ReceiptKind::parse(val.req_str("kind")?)?;
         let behavior_id = opt_dig("behavior_id")?.map(BehaviorId::new);
         let deploy_id = opt_dig("deploy_id")?.map(DeployId::new);
-        let kernel_id = KernelId::from_hex(val.req_str("kernel_id")?)
-            .map_err(|e| format!("invalid kernel_id: {e}"))?;
+        let core_kernel_id = CoreKernelId::from_hex(val.req_str("core_kernel_id")?)
+            .map_err(|e| format!("invalid core_kernel_id: {e}"))?;
+        let target_cone_id = TargetConeId::from_hex(val.req_str("target_cone_id")?)
+            .map_err(|e| format!("invalid target_cone_id: {e}"))?;
+        let mut target_modules = Vec::new();
+        for item in val.req_array("target_modules")? {
+            let s = item
+                .as_str()
+                .ok_or_else(|| "target_modules entries must be strings".to_string())?;
+            target_modules.push(s.to_string());
+        }
+        target_modules.sort();
+        target_modules.dedup();
         let checker_mode = val.req_str("checker_mode")?.to_string();
         let sandboxed = val.req_bool("sandboxed")?;
         let spec_digest = opt_dig("spec_digest")?;
@@ -563,12 +644,14 @@ impl ReceiptBody {
                 .ok_or_else(|| "kernel_names entries must be strings".to_string())?;
             kernel_names.push(s.to_string());
         }
-        Ok(Self {
+        let body = Self {
             schema_version,
             kind,
             behavior_id,
             deploy_id,
-            kernel_id,
+            core_kernel_id,
+            target_cone_id,
+            target_modules,
             checker_mode,
             sandboxed,
             spec_digest,
@@ -587,18 +670,28 @@ impl ReceiptBody {
             kernels_ok,
             kernels_total,
             kernel_names,
-        })
+        };
+        body.validate_target_cone_fields()?;
+        Ok(body)
     }
 
-    pub fn referenced_object_digests(&self) -> Vec<Digest> {
-        let mut out = vec![self.bin_digest];
-        if let Some(d) = self.spec_digest {
-            out.push(d);
-        }
+    /// Returns uncompressed export NDJSON digests referenced by this receipt (stored zstd-compressed
+    /// on disk under `.cas/objects/<uncompressed_digest>` and verified via `get_verified_export_object`).
+    pub fn export_object_digests(&self) -> Vec<Digest> {
+        let mut out = Vec::new();
         if let Some(d) = self.challenge_export_digest {
             out.push(d);
         }
         if let Some(d) = self.proof_export_digest {
+            out.push(d);
+        }
+        out
+    }
+
+    /// Returns non-export raw object digests verified directly via `get_verified_object`.
+    pub fn non_export_object_digests(&self) -> Vec<Digest> {
+        let mut out = vec![self.bin_digest];
+        if let Some(d) = self.spec_digest {
             out.push(d);
         }
         if let Some(d) = self.solution_source_digest {
@@ -610,7 +703,13 @@ impl ReceiptBody {
         out
     }
 
-    pub fn to_candidate_metrics(&self, receipt_id: Digest) -> CandidateMetrics {
+    pub fn referenced_object_digests(&self) -> Vec<Digest> {
+        let mut out = self.non_export_object_digests();
+        out.extend(self.export_object_digests());
+        out
+    }
+
+    pub fn to_candidate_metrics(&self, receipt_id: Digest) -> ArchiveReceiptRef {
         CandidateMetrics {
             receipt_id,
             cost: self.representative_cost,
@@ -871,6 +970,22 @@ impl StdlibManifest {
         out.into_iter().collect()
     }
 
+    /// Returns all raw non-export blob digests (`source_digest`, `olean_digest`) across every
+    /// module in `self.modules`.
+    pub fn non_export_blob_digests(&self) -> Vec<Digest> {
+        let mut out = Vec::with_capacity(self.modules.len() * 2);
+        for m in &self.modules {
+            out.push(m.source_digest);
+            out.push(m.olean_digest);
+        }
+        out
+    }
+
+    /// Returns all uncompressed export NDJSON digests across every module in `self.modules`.
+    pub fn export_blob_digests(&self) -> Vec<Digest> {
+        self.modules.iter().map(|m| m.export_digest).collect()
+    }
+
     /// Returns all blob digests (`source_digest`, `olean_digest`, `export_digest`) across every
     /// module in `self.modules` for canonical GC tracing.
     pub fn all_blob_digests(&self) -> Vec<Digest> {
@@ -953,12 +1068,14 @@ pub struct VerifiedStdlibModule {
     pub export_bytes: Vec<u8>,
 }
 
-/// Resolved verified stdlib DAG record with its head `InstallRecord.kernel_id` and receipt.
+/// Resolved verified stdlib DAG record with its head `(core_kernel_id, target_cone_id)` and receipt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedStdlibRecord {
     pub record_digest: Digest,
     pub receipt_id: Digest,
-    pub kernel_id: KernelId,
+    pub core_kernel_id: CoreKernelId,
+    pub target_cone_id: TargetConeId,
+    pub target_modules: Vec<String>,
     pub manifest: StdlibManifest,
     pub modules: Vec<VerifiedStdlibModule>,
 }
@@ -1089,7 +1206,7 @@ pub struct VerifiedRefutationRecord {
     pub solution_source: Option<Vec<u8>>,
 }
 
-/// Canonical manifest chaining a verified prior-epoch v2 `AppAdmission` receipt into a v3+
+/// Canonical manifest chaining a verified prior-epoch `AppAdmission` receipt into a
 /// lifted receipt via `WrelaCore.Constitution.Lift.totalCorrect_lift`, stored content-addressed
 /// in `.cas/objects/<lift_manifest_digest>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1097,8 +1214,10 @@ pub struct LiftReceipt {
     pub schema_version: u64,
     pub behavior_id: BehaviorId,
     pub source_receipt_id: Digest,
-    pub source_kernel_id: KernelId,
-    pub target_kernel_id: KernelId,
+    pub source_core_kernel_id: CoreKernelId,
+    pub source_target_cone_id: TargetConeId,
+    pub target_core_kernel_id: CoreKernelId,
+    pub target_cone_id: TargetConeId,
     pub bin_digest: Digest,
     pub cost_bound: CostBound,
     pub lift_challenge_export_digest: Digest,
@@ -1113,6 +1232,21 @@ impl LiftReceipt {
 
     pub fn digest(&self) -> Digest {
         sha256(&self.canonical_json_bytes())
+    }
+
+    pub fn export_object_digests(&self) -> [Digest; 2] {
+        [
+            self.lift_challenge_export_digest,
+            self.lift_proof_export_digest,
+        ]
+    }
+
+    pub fn non_export_object_digests(&self) -> [Digest; 3] {
+        [
+            self.source_receipt_id,
+            self.bin_digest,
+            self.lift_solution_source_digest,
+        ]
     }
 
     pub fn referenced_object_digests(&self) -> Vec<Digest> {
@@ -1135,12 +1269,20 @@ impl LiftReceipt {
                 JsonValue::Str(self.source_receipt_id.to_hex()),
             ),
             (
-                "source_kernel_id",
-                JsonValue::Str(self.source_kernel_id.to_hex()),
+                "source_core_kernel_id",
+                JsonValue::Str(self.source_core_kernel_id.to_hex()),
             ),
             (
-                "target_kernel_id",
-                JsonValue::Str(self.target_kernel_id.to_hex()),
+                "source_target_cone_id",
+                JsonValue::Str(self.source_target_cone_id.to_hex()),
+            ),
+            (
+                "target_core_kernel_id",
+                JsonValue::Str(self.target_core_kernel_id.to_hex()),
+            ),
+            (
+                "target_cone_id",
+                JsonValue::Str(self.target_cone_id.to_hex()),
             ),
             ("bin_digest", JsonValue::Str(self.bin_digest.to_hex())),
             ("cost_bound_csv", JsonValue::Str(self.cost_bound.to_csv())),
@@ -1169,10 +1311,14 @@ impl LiftReceipt {
                 .map_err(|e| format!("invalid behavior_id: {e}"))?,
             source_receipt_id: Digest::from_hex(val.req_str("source_receipt_id")?)
                 .map_err(|e| format!("invalid source_receipt_id: {e}"))?,
-            source_kernel_id: KernelId::from_hex(val.req_str("source_kernel_id")?)
-                .map_err(|e| format!("invalid source_kernel_id: {e}"))?,
-            target_kernel_id: KernelId::from_hex(val.req_str("target_kernel_id")?)
-                .map_err(|e| format!("invalid target_kernel_id: {e}"))?,
+            source_core_kernel_id: CoreKernelId::from_hex(val.req_str("source_core_kernel_id")?)
+                .map_err(|e| format!("invalid source_core_kernel_id: {e}"))?,
+            source_target_cone_id: TargetConeId::from_hex(val.req_str("source_target_cone_id")?)
+                .map_err(|e| format!("invalid source_target_cone_id: {e}"))?,
+            target_core_kernel_id: CoreKernelId::from_hex(val.req_str("target_core_kernel_id")?)
+                .map_err(|e| format!("invalid target_core_kernel_id: {e}"))?,
+            target_cone_id: TargetConeId::from_hex(val.req_str("target_cone_id")?)
+                .map_err(|e| format!("invalid target_cone_id: {e}"))?,
             bin_digest: Digest::from_hex(val.req_str("bin_digest")?)
                 .map_err(|e| format!("invalid bin_digest: {e}"))?,
             cost_bound: CostBound::parse(val.req_str("cost_bound_csv")?)

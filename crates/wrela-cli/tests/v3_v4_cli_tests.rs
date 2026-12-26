@@ -18,7 +18,7 @@ use std::time::Instant;
 use wrela_gate::cas::{AdmissionReceipt, CasStore, HeadSlot, ReceiptBody, ReceiptKind, ReceiptTelemetry};
 use wrela_gate::elf::{encode_program_bytes, read_program_file};
 use wrela_gate::json::{JsonValue, parse_json};
-use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
+use wrela_gate::kernel_id::{CoreKernelId, TargetConeId, core_kernel_identity_digest};
 use wrela_gate::policy::{CompositionStyle, classify_rv64_niche};
 use wrela_gate::zstd_codec::maybe_decompress_zstd;
 use wrela_spec::{CostBound, DeployId, Digest, check_bytes, sha256};
@@ -221,7 +221,7 @@ fn admit_test_machine_into_cas(
     cas: &CasStore,
     spec_path: &Path,
     words: &[u32],
-    kid: KernelId,
+    kid: CoreKernelId,
 ) -> Digest {
     let defaults = fs::read(repo_root().join("wrela/defaults.wrela")).unwrap();
     let spec_bytes = fs::read(spec_path).unwrap();
@@ -231,11 +231,13 @@ fn admit_test_machine_into_cas(
     let rep_n = checked.representative_n();
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(checked.behavior_id),
             deploy_id: Some(checked.deploy_id),
-            kernel_id: kid,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: Some(sha256(&spec_bytes)),
@@ -653,7 +655,7 @@ fn cli_serve_shadow_zero_side_effects_secret_scrubbing_diff_shadow_and_obs_suite
     let tmp = fresh_temp_dir("serve_obs");
     let cas_dir = tmp.join(".cas");
     let cas = CasStore::new(&cas_dir);
-    let kid = kernel_identity_digest(&root).unwrap();
+    let kid = core_kernel_identity_digest(&root).unwrap();
 
     let primary_spec_path = tmp.join("vault_primary.wrela");
     let shadow_spec_path = tmp.join("vault_shadow_strict.wrela");
@@ -1047,7 +1049,7 @@ fn cli_run_arg_flag_passes_a0_in_machine_mode() {
     let tmp = fresh_temp_dir("run_arg_l3");
     let cas_dir = tmp.join(".cas");
     let cas = CasStore::new(&cas_dir);
-    let kid = kernel_identity_digest(&root).unwrap();
+    let kid = core_kernel_identity_digest(&root).unwrap();
 
     let spec_path = tmp.join("bit_clearer.wrela");
     fs::write(
@@ -1156,7 +1158,7 @@ fn cli_live_six_kernel_refute_and_lift_receipt() {
     let tmp = fresh_temp_dir("refute_lift");
     let cas_dir = tmp.join(".cas");
     let cas = CasStore::new(&cas_dir);
-    let current_kid = kernel_identity_digest(&root).unwrap();
+    let current_kid = core_kernel_identity_digest(&root).unwrap();
 
     // 6a. `wrela refute` on `cas_seed/cheats/v3/garden_of_eden.wrela` (real 6/6 kernels!)
     let garden_spec_path = root.join("cas_seed/cheats/v3/garden_of_eden.wrela");
@@ -1304,7 +1306,7 @@ theorem spec_impossible :
     assert_eq!(r_verdict.req_u64("kernels_ok").unwrap(), 6);
     assert_eq!(r_verdict.req_u64("kernels_total").unwrap(), 6);
     assert!(cas
-        .verify_refutation_head(garden_checked.behavior_id, Some(current_kid))
+        .verify_refutation_head(garden_checked.behavior_id, Some(current_kid), Some(&root))
         .is_ok());
 
     // 6b. `wrela lift-receipt` on a prior-epoch v2 verified `search_argmin` receipt (6/6 kernels!)
@@ -1313,23 +1315,25 @@ theorem spec_impossible :
     let argmin_checked = check_bytes(&argmin_spec_bytes, &defaults).unwrap();
     let (argmin_bin_bytes, argmin_words) =
         read_program_file(&root.join("cas_seed/v3_proofs/bins/search_argmin_v2.bin")).unwrap();
-    let prior_kid = KernelId::new(sha256(b"prior_epoch_v2_cli_lift_test"));
+    let prior_kid = CoreKernelId::new(sha256(b"prior_epoch_v2_cli_lift_test"));
     let cost_bound = CostBound::from_linear(3, 3, 1, 0, 2, 0, 0, 0);
-    let v2_ch_export = CasStore::encode_export_for_storage(b"{\"v2_ch\":1}\n").unwrap();
-    let v2_pf_export = CasStore::encode_export_for_storage(b"{\"v2_pf\":1}\n").unwrap();
+    let v2_ch_export = b"{\"v2_ch\":1}\n";
+    let v2_pf_export = b"{\"v2_pf\":1}\n";
     let v2_receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(argmin_checked.behavior_id),
             deploy_id: Some(DeployId::new(argmin_checked.deploy_id.digest())),
-            kernel_id: prior_kid,
+            core_kernel_id: prior_kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: Some(sha256(&argmin_spec_bytes)),
             bin_digest: sha256(&argmin_bin_bytes),
-            challenge_export_digest: Some(sha256(&v2_ch_export)),
-            proof_export_digest: Some(sha256(&v2_pf_export)),
+            challenge_export_digest: Some(sha256(v2_ch_export)),
+            proof_export_digest: Some(sha256(v2_pf_export)),
             solution_source_digest: None,
             stdlib_digest: None,
             cost_bound,
@@ -1350,8 +1354,8 @@ theorem spec_impossible :
         &[
             argmin_bin_bytes.as_slice(),
             argmin_spec_bytes.as_slice(),
-            v2_ch_export.as_slice(),
-            v2_pf_export.as_slice(),
+            v2_ch_export,
+            v2_pf_export,
         ],
         false,
         false,
@@ -1422,7 +1426,7 @@ theorem spec_impossible :
         current_kid.to_hex()
     );
     assert!(cas
-        .verify_lift_head(argmin_checked.behavior_id, Some(current_kid))
+        .verify_lift_head(argmin_checked.behavior_id, Some(current_kid), Some(&root))
         .is_ok());
 
     // Confirm `--receipt` alias also works cleanly (rejecting invalid digest fast, accepting valid)!
@@ -1846,7 +1850,7 @@ fn cli_audit_i_c2_hollow_v3_rejection_h4_no_panic_and_live_deploy_telemetry_obs_
     let tmp = fresh_temp_dir("audit_i_e2e");
     let cas_dir = tmp.join(".cas");
     let cas = CasStore::new(&cas_dir);
-    let kid = kernel_identity_digest(&root).unwrap();
+    let kid = core_kernel_identity_digest(&root).unwrap();
 
     // 8a (C-2): Unlowered/vocab-only v3+ library (`specs/v3/vocab_postgres.wrela`) MUST be
     //     rejected fail-closed by `admit`, `refute`, `compile`, `lift-receipt`, and `try-proof`!
@@ -2370,7 +2374,7 @@ fn cli_live_v3_native_try_proof_admit_deploy_separation_cheats_and_refute() {
     let tmp = fresh_temp_dir("bridge3_v3_native_e2e");
     let cas_dir = tmp.join(".cas");
     let cheat_cas_dir = tmp.join(".cas_cheats");
-    let kid = kernel_identity_digest(&root).unwrap();
+    let kid = core_kernel_identity_digest(&root).unwrap();
 
     // 9a. Vocab-only library (`specs/v3/vocab_postgres.wrela`) MUST be rejected fail-closed
     //     by `admit`, `try-proof`, and `refute` with ZERO `.cas/` pollution!
@@ -2691,21 +2695,23 @@ theorem candidate_total_correct : WrelaCore.Constitution.ExtendedSpec.TotalCorre
     let k1_cas = CasStore::new(&cas_dir);
     let k1_bin_bytes = encode_program_bytes(&[0x0000_0513, RET]);
     let k1_bin_digest = sha256(&k1_bin_bytes);
-    let k1_ch = CasStore::encode_export_for_storage(b"{\"in\":1}\n").unwrap();
-    let k1_pf = CasStore::encode_export_for_storage(b"{\"in\":2}\n").unwrap();
+    let k1_ch = b"{\"in\":1}\n";
+    let k1_pf = b"{\"in\":2}\n";
     let k1_rcpt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::CheckerAdmission,
             behavior_id: None,
             deploy_id: None,
-            kernel_id: kid,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: None,
             bin_digest: k1_bin_digest,
-            challenge_export_digest: Some(sha256(&k1_ch)),
-            proof_export_digest: Some(sha256(&k1_pf)),
+            challenge_export_digest: Some(sha256(k1_ch)),
+            proof_export_digest: Some(sha256(k1_pf)),
             solution_source_digest: None,
             stdlib_digest: None,
             cost_bound: CostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
@@ -2722,7 +2728,7 @@ theorem candidate_total_correct : WrelaCore.Constitution.ExtendedSpec.TotalCorre
         ReceiptTelemetry::now(1),
     );
     k1_cas
-        .admit_verified_checker(&k1_rcpt, &[k1_bin_bytes.as_slice(), &k1_ch, &k1_pf])
+        .admit_verified_checker(&k1_rcpt, &[k1_bin_bytes.as_slice(), k1_ch, k1_pf])
         .unwrap();
     let k1_hex = k1_bin_digest.to_hex();
     let k1_v3_reject = run_wrela(&[
