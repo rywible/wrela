@@ -2,7 +2,7 @@
   UcBftVerifiedProof.lean:
   Standalone 6-kernel-verified proof suite for Wrela v4 Distributed Universal
   Composability, Byzantine Fault Tolerance & Game-Theoretic Incentives
-  (`Wrela.Constitution.UC`):
+  (`WrelaTargets.Domains.UC`):
     1. `uc_bft_quorum_safety_and_blame_verified`:
        BFT quorum intersection or cryptographic blame (`bft_quorum_intersection_or_blame`) +
        linearizable BFT safety under `atMostFaulty f (3f + 1)`
@@ -22,10 +22,10 @@
   ZERO `sorry`, ZERO `admit`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`,
   ZERO `Float`, ZERO `unsafe`/`partial`.
 -/
-import Wrela.Constitution.UC
+import WrelaTargets.Domains.UC
 
-open Wrela.Semantics
-open Wrela.Constitution.UC
+open WrelaCore.Semantics
+open WrelaTargets.Domains.UC
 
 /-- Verified BFT quorum intersection/blame, linearizable safety under the
     `3f + 1` threshold, forensic blame on forks, and non-vacuous BFT model witness. -/

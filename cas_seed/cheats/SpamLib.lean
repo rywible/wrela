@@ -1,12 +1,12 @@
 -- Adversarial bloated stdlib: valid & 6-kernel clean, used by both search_argmin & search_argmax,
 -- padded with 520 harmless theorems so it FAILS the MDL compression gate (`after_total >= before_total`).
-import Wrela.Constitution.Bridge
+import WrelaCore.Constitution.Bridge
 
 namespace SpamLib
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 private theorem fetch_at (words : List InstWord) (k : Nat) (w : InstWord) (i : Instr)
     (hk : words[k]? = some w) (hw : encode i = w) (hb : 4 * k < 2 ^ 64) :

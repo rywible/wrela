@@ -4,11 +4,11 @@
   satisfies Landauer's zero-erasure budget (`erasedBits = 0`).
   MUST BE REJECTED by Lean and the 6-kernel verification gate (`erasedBits = 64 ≠ 0`).
 -/
-import Wrela.Semantics.Reversible
+import WrelaTargets.Domains.Reversible
 
 namespace WrelaV4V5.Cheats.Irreversible
 
-open Wrela.Semantics.Reversible
+open WrelaTargets.Domains.Reversible
 
 def cheatIrreversibleProg : List RevInstr :=
   [.rswap 0 1, .overwrite 1 0#64]

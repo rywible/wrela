@@ -7,12 +7,12 @@
 
   Zero `sorry`, zero custom axioms, zero `native_decide` / `bv_decide`, zero floats.
 -/
-import Wrela.Core.RelationsAndOwnership
+import WrelaCore.Core.RelationsAndOwnership
 
 namespace WrelaV4V5.LinearDmaBuffer
 
-open Wrela.Semantics
-open Wrela.Core.RelationsAndOwnership
+open WrelaCore.Semantics
+open WrelaCore.Core.RelationsAndOwnership
 
 def DMA_SLOTS : Nat := 8
 def SLOT_CAP : Nat := 256

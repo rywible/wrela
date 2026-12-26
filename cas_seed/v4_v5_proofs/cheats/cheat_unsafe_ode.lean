@@ -4,11 +4,11 @@
   hysteresis switching guard) stays permanently inside `[18°C, 22°C]` from `unsafeInitState`.
   MUST BE REJECTED by Lean and the 6-kernel verification gate (refuted by `unsafeThermostat_violates_envelope`).
 -/
-import Wrela.Isa.HybridOde
+import WrelaTargets.Isa.HybridOde
 
 namespace WrelaV4V5.Cheats.UnsafeOde
 
-open Wrela.Isa.HybridOde
+open WrelaTargets.Isa.HybridOde
 
 theorem cheat_unsafe_thermostat_stays_in_envelope :
     ∀ (n : Nat) (s : HybridState ThermostatMode 1),

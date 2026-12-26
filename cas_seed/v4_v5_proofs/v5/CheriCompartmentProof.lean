@@ -2,16 +2,16 @@
   CheriCompartmentProof.lean:
   v5+ AC 4 — CHERI-RISC-V hardware capability isolation, strict monotonicity,
   tag-clearing data stores, and OOB/forged-tag rejection matching
-  `specs/v5/cheri_compartment.wrela` and `Wrela.Isa.CheriRv64`.
+  `specs/v5/cheri_compartment.wrela` and `WrelaTargets.Isa.CheriRv64`.
 
   Zero `sorry`, zero custom axioms, zero `native_decide` / `bv_decide`, zero floats.
 -/
-import Wrela.Isa.CheriRv64
+import WrelaTargets.Isa.CheriRv64
 
 namespace WrelaV4V5.CheriCompartment
 
-open Wrela.Isa.Rv64
-open Wrela.Isa.CheriRv64
+open WrelaCore.Isa.Rv64
+open WrelaTargets.Isa.CheriRv64
 
 def COMP_A_BASE : Nat := 0x60000000
 def COMP_B_BASE : Nat := 0x70000000

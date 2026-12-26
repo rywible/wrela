@@ -9,8 +9,8 @@ Verifies:
   1. Static source hygiene across all 3 positive `.lean` proof modules:
      ZERO `sorry`, `admit`, `axiom`, `native_decide`, `bv_decide`, `Float`,
      `unsafe`, `partial`, `implemented_by`, or `@[extern`.
-  2. Builds the audited `Wrela.Constitution.SecHw`, `Wrela.Constitution.UC`, and
-     `Wrela.Devices.Nvme` libraries via `lake build`.
+  2. Builds the audited `WrelaTargets.Domains.SecHw`, `WrelaTargets.Domains.UC`, and
+     `WrelaTargets.Devices.Nvme` libraries via `lake build`.
   3. Compiles each of the 3 positive modules inside hardened `bwrap`, exports its
      exact theorem cone via `leanexport` inside `bwrap`, audits the NDJSON axiom
      set (strictly <= `{propext, Quot.sound, Classical.choice}`), and runs ALL 6
@@ -52,9 +52,9 @@ LEAN_DIR = SUITE_DIR / "lean"
 CHEATS_DIR = SUITE_DIR / "cheats"
 
 AUDITED_WRELA_MODULES: List[str] = [
-    "Wrela.Constitution.SecHw",
-    "Wrela.Constitution.UC",
-    "Wrela.Devices.Nvme",
+    "WrelaTargets.Domains.SecHw",
+    "WrelaTargets.Domains.UC",
+    "WrelaTargets.Devices.Nvme",
 ]
 
 STANDARD_AXIOMS: Set[str] = {"propext", "Quot.sound", "Classical.choice"}
@@ -824,8 +824,8 @@ def verify_sorry_smuggling_rejected(
     probe_mod = "SorrySmuggleProbe"
     probe_thm = "smuggled_replay_accepted"
     probe_src = (
-        "import Wrela.Constitution.SecHw\n"
-        "open Wrela.Constitution.SecHw\n"
+        "import WrelaTargets.Domains.SecHw\n"
+        "open WrelaTargets.Domains.SecHw\n"
         "def probeTee : TeeState := { measuredKernelId := 7, measuredBinHash := 100, hwSecretKey := 5 }\n"
         "def probePk : Nat := dlogAttestScheme.keyPub probeTee.hwSecretKey\n"
         "def probeQ : AttestQuote := attest dlogAttestScheme probeTee 42\n"

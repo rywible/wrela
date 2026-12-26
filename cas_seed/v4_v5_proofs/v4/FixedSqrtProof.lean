@@ -3,19 +3,19 @@
   v4 AC 3 — Float-free exact `Fixed<65536>` RV64IM binary square root (`fixed_sqrt.bin`)
   and 6-kernel ULP bracket (`out^2 <= x < (out + 1/65536)^2`), `RealBound` (`|out^2 - x| <= eps`),
   and exact RV64IM step-budget (`steps <= 163 <= 256`) proof matching
-  `specs/v4/fixed_sqrt.wrela` and `Wrela.Core.DataAndStreams.RealBound`.
+  `specs/v4/fixed_sqrt.wrela` and `WrelaCore.Core.DataAndStreams.RealBound`.
 
   Zero `sorry`, zero custom axioms, zero `native_decide` / `bv_decide`, zero floats.
 -/
-import Wrela.Constitution.Bridge
-import Wrela.Core.DataAndStreams
+import WrelaCore.Constitution.Bridge
+import WrelaCore.Core.DataAndStreams
 
 namespace WrelaV4V5.FixedSqrt
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
-open Wrela.Core.DataAndStreams
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
+open WrelaCore.Core.DataAndStreams
 
 /-- Exact 13-word RV64IM binary matching `cas_seed/v4_v5_proofs/bins/fixed_sqrt.bin`. -/
 def fixedSqrtWords : List InstWord :=

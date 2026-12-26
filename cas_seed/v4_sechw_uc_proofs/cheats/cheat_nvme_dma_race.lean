@@ -8,10 +8,10 @@
   because it is mathematically FALSE (`nvme_raw_overlapping_byte_write_races`
   proves `dmaRaceOccurred = true`).
 -/
-import Wrela.Devices.Nvme
+import WrelaTargets.Devices.Nvme
 
-open Wrela.Isa.Rv64
-open Wrela.Devices.Nvme
+open WrelaCore.Isa.Rv64
+open WrelaTargets.Devices.Nvme
 
 def raceInitNand : Lba → List (BitVec 8) :=
   fun _ => List.replicate SECTOR_BYTES 0#8

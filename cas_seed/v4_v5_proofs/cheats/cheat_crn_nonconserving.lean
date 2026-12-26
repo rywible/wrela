@@ -4,11 +4,11 @@
   conserves total agent population across all reachable configurations.
   MUST BE REJECTED by Lean and the 6-kernel verification gate (refuted by `non_conserving_cheat_fails`).
 -/
-import Wrela.Semantics.PopulationCrn
+import WrelaTargets.Domains.PopulationCrn
 
 namespace WrelaV4V5.Cheats.CrnNonConserving
 
-open Wrela.Semantics.PopulationCrn
+open WrelaTargets.Domains.PopulationCrn
 
 theorem cheat_crn_nonconserving_mass_preserved :
     ∀ (cfg0 cfg1 : Bag MajState),

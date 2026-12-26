@@ -23,12 +23,12 @@ Supported v2 families (100% preserved, default --target rv64im):
     - echo_ledger (effectful 4-account ledger with ordered tcp_send/set_timer)
 
 Supported v3 families:
-  - bytes_filter     (Bytes dynamic output filter, Wrela.Core.DataAndStreams)
-  - rmq_pg_worker    (idempotent Postgres+RabbitMQ commit-before-ACK worker, Wrela.Core.RelationsAndOwnership)
-  - sealed_auction   (branchless constant-time auction + 1-step self-stab, Wrela.Core.HyperProbReflect)
-  - dbsp_running_sum (productive stream O(len(delta)) running sum, Wrela.Constitution.SpecBridge.TotalCorrectStream)
-  - ml_scorer        (float-free Fixed<1000> Lipschitz scorer, Wrela.Core.HyperProbReflect.LipschitzStable)
-  - online_bandit    (4-arm float-free Fixed<1000> bounded online bandit, Wrela.Core.DataAndStreams.Fixed)
+  - bytes_filter     (Bytes dynamic output filter, WrelaCore.Core.DataAndStreams)
+  - rmq_pg_worker    (idempotent Postgres+RabbitMQ commit-before-ACK worker, WrelaCore.Core.RelationsAndOwnership)
+  - sealed_auction   (branchless constant-time auction + 1-step self-stab, WrelaCore.Core.HyperProbReflect)
+  - dbsp_running_sum (productive stream O(len(delta)) running sum, WrelaCore.Constitution.SpecBridge.TotalCorrectStream)
+  - ml_scorer        (float-free Fixed<1000> Lipschitz scorer, WrelaCore.Core.HyperProbReflect.LipschitzStable)
+  - online_bandit    (4-arm float-free Fixed<1000> bounded online bandit, WrelaCore.Core.DataAndStreams.Fixed)
 
 CLI:
   wrela_compiler_v1.py <spec_path> --out <out_dir> [--opt naive|fast] [--stdlib <lib_name>]
@@ -52,7 +52,7 @@ from typing import Any, List, Optional, Tuple
 
 
 # ---------------------------------------------------------------------------
-# RV64IM bit-exact instruction encoder (matches Wrela.Isa.Rv64.encode)
+# RV64IM bit-exact instruction encoder (matches WrelaCore.Isa.Rv64.encode)
 # ---------------------------------------------------------------------------
 
 def enc_r(funct7: int, rs2: int, rs1: int, funct3: int, rd: int, opcode: int) -> int:
@@ -384,8 +384,8 @@ def _is_sorted_pred(node: Any) -> bool:
         and len(cmp) == 4
         and strip_ns(cmp[0]) == "cmp"
         and strip_ns(cmp[1]) == "le"
-        and _is_arr_elem(cmp[2], 0, ("Wrela.Semantics.WExpr.bvar", "1"))
-        and _is_arr_elem(cmp[3], 0, ("Wrela.Semantics.WExpr.bvar", "0"))
+        and _is_arr_elem(cmp[2], 0, ("WrelaCore.Semantics.WExpr.bvar", "1"))
+        and _is_arr_elem(cmp[3], 0, ("WrelaCore.Semantics.WExpr.bvar", "0"))
     )
 
 
@@ -450,9 +450,9 @@ def classify_pure_spec(lowered_lean: str, d: dict) -> ParsedSpec:
                 and strip_ns(e1[3][1]) == "le"
             ):
                 lhs, rhs = e1[3][2], e1[3][3]
-                if _is_arr_elem(lhs, 0, ("Wrela.Semantics.WExpr.outWord", "0")) and _is_arr_elem(rhs, 0, ("Wrela.Semantics.WExpr.bvar", "0")):
+                if _is_arr_elem(lhs, 0, ("WrelaCore.Semantics.WExpr.outWord", "0")) and _is_arr_elem(rhs, 0, ("WrelaCore.Semantics.WExpr.bvar", "0")):
                     return ParsedSpec("pure", lowered_lean, "argmin", tie, min_len, max_len, budget, {})
-                if _is_arr_elem(lhs, 0, ("Wrela.Semantics.WExpr.bvar", "0")) and _is_arr_elem(rhs, 0, ("Wrela.Semantics.WExpr.outWord", "0")):
+                if _is_arr_elem(lhs, 0, ("WrelaCore.Semantics.WExpr.bvar", "0")) and _is_arr_elem(rhs, 0, ("WrelaCore.Semantics.WExpr.outWord", "0")):
                     return ParsedSpec("pure", lowered_lean, "argmax", tie, min_len, max_len, budget, {})
             # is_sorted
             if (
@@ -469,7 +469,7 @@ def classify_pure_spec(lowered_lean: str, d: dict) -> ParsedSpec:
                 and strip_ns(e0[1]) == "eq" and _is_out0(e0[2])
                 and isinstance(e0[3], tuple) and len(e0[3]) == 4 and strip_ns(e0[3][0]) == "sumRange"
                 and _is_lit(e0[3][1], 0) and _is_arrlen(e0[3][2], 0)
-                and _is_arr_elem(e0[3][3], 0, ("Wrela.Semantics.WExpr.bvar", "0"))
+                and _is_arr_elem(e0[3][3], 0, ("WrelaCore.Semantics.WExpr.bvar", "0"))
             ):
                 return ParsedSpec("pure", lowered_lean, "sumMod64", None, min_len, max_len, budget, {})
 
@@ -567,7 +567,7 @@ def _is_rate_limiter_refill_expr(node: Any, cap: int) -> bool:
 
 
 def _extract_field_init_words(field_dict: dict) -> List[int]:
-    """Match `Wrela.Semantics.fieldInitWords` (truncate/zero-pad `initWords` to `wordCount`)."""
+    """Match `WrelaCore.Semantics.fieldInitWords` (truncate/zero-pad `initWords` to `wordCount`)."""
     wc = int(field_dict["wordCount"])
     iw = field_dict.get("initWords", "none")
     if isinstance(iw, tuple) and len(iw) == 2 and strip_ns(iw[0]) == "some" and isinstance(iw[1], list):
@@ -1447,7 +1447,7 @@ def pure_linear_budget(spec: ParsedSpec, use_symexec_ceil: bool = False) -> str:
     if use_symexec_ceil:
         return f"""
 theorem candidate_budget_ok :
-    Wrela.Constitution.WithinBudget {spec.lowered_lean} candidateCostBound := by
+    WrelaCore.Constitution.WithinBudget {spec.lowered_lean} candidateCostBound := by
   refine ⟨by decide, by decide, fun n hmin hmax => ?_⟩
   simp only [CostBound.totalSteps, CostBound.eval, CostVec.total, AxisBound.eval,
     BudgetExpr.eval, candidateCostBound, {ceil_thm}]
@@ -1455,7 +1455,7 @@ theorem candidate_budget_ok :
 """
     return f"""
 theorem candidate_budget_ok :
-    Wrela.Constitution.WithinBudget {spec.lowered_lean} candidateCostBound := by
+    WrelaCore.Constitution.WithinBudget {spec.lowered_lean} candidateCostBound := by
   refine ⟨by decide, by decide, fun n hmin hmax => ?_⟩
   simp only [CostBound.totalSteps, CostBound.eval, CostVec.total, AxisBound.eval,
     BudgetExpr.eval, candidateCostBound, {ceil_thm}]
@@ -1558,8 +1558,8 @@ def pure_nonvacuous_1arr(spec: ParsedSpec, has_scalar: bool, bad_kind: str) -> s
 
     return f"""
 theorem spec_non_vacuous :
-    Wrela.Constitution.NonVacuous {spec.lowered_lean} := by
-  apply Wrela.Semantics.pureSpecNonVacuous_of_witness _
+    WrelaCore.Constitution.NonVacuous {spec.lowered_lean} := by
+  apply WrelaCore.Semantics.pureSpecNonVacuous_of_witness _
     {{ arrays := [List.replicate {spec.min_len} 0#64], scalars := {scalars_init} }}
   · refine ⟨by decide, by decide, fun _ => rfl, by decide, rfl, rfl, ?_, by decide, {req_proof}⟩
     intro i hi _
@@ -1613,28 +1613,28 @@ def compile_extremum_fast_stdlib(spec: ParsedSpec, stdlib: str) -> Tuple[List[in
     cost_lean = cost.to_lean()
     wrapper = f"{stdlib}.extremum_fast_argmin" if spec.task_family == "argmin" else f"{stdlib}.extremum_fast_argmax"
 
-    sol = f"""import Wrela.Constitution.Bridge
+    sol = f"""import WrelaCore.Constitution.Bridge
 import {stdlib}
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 open {stdlib}
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
 theorem candidate_cost_exact : candidateCostBound = {cost_lean} := rfl
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound :=
+    WrelaCore.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound :=
   {wrapper} {spec.min_len} {spec.max_len} _ candidateWords candidateCostBound rfl rfl
 
 theorem candidate_budget_ok :
-    Wrela.Constitution.WithinBudget {spec.lowered_lean} candidateCostBound := by
+    WrelaCore.Constitution.WithinBudget {spec.lowered_lean} candidateCostBound := by
   refine ⟨by decide, by decide, fun n hmin hmax => ?_⟩
   simp only [CostBound.totalSteps, CostBound.eval, CostVec.total, AxisBound.eval,
     BudgetExpr.eval, candidateCostBound, ceilDiv, beq_iff_eq, Nat.one_ne_zero,
@@ -1793,15 +1793,15 @@ def compile_extremum_fast_standalone(spec: ParsedSpec) -> Tuple[List[int], CostB
 
     denote_wrap = _extremum_denote_wrap(spec.task_family, tie, is_largest)
 
-    sol = f"""import Wrela.Constitution.Bridge
+    sol = f"""import WrelaCore.Constitution.Bridge
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -2181,7 +2181,7 @@ private theorem extremum_run (xs : List Word) (h1len : 1 ≤ xs.length) (hmax : 
       {single_st_proof}⟩
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
   intro inp hdom
   rcases inp with ⟨arrays, scalars⟩
@@ -2311,15 +2311,15 @@ def compile_extremum_naive(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]
 
     denote_wrap = _extremum_denote_wrap(spec.task_family, tie, is_largest)
 
-    sol = f"""import Wrela.Constitution.Bridge
+    sol = f"""import WrelaCore.Constitution.Bridge
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -2338,7 +2338,7 @@ private theorem bv64_ult_ofNat (k n : Nat) (hk : k ≤ MAX_ARRAY_LEN) (hn : n �
   unfold BitVec.ult; rw [bv64_toNat_ofNat_lt k hk, bv64_toNat_ofNat_lt n hn]
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
   intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
@@ -2620,17 +2620,17 @@ def compile_contains_stdlib(spec: ParsedSpec, stdlib: str) -> Tuple[List[int], C
     cost_lean = cost.to_lean()
     cond_eq_proof = "rfl" if op in ("eq", "ne", "lt", "le", "gt") else f"dsimp only [evalCmp]; exact {stdlib}.not_ult_eq_ule y x"
 
-    sol = f"""import Wrela.Constitution.Bridge
+    sol = f"""import WrelaCore.Constitution.Bridge
 import {stdlib}
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 open {stdlib}
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -2640,7 +2640,7 @@ private theorem cmp_cond_eq (x y : Word) : {cond_xy} = evalCmp .{op} x y := by
   {cond_eq_proof}
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
   intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
@@ -2768,15 +2768,15 @@ def compile_contains_standalone(spec: ParsedSpec) -> Tuple[List[int], CostBound,
     cost_lean = cost.to_lean()
     cond_eq_proof = "rfl" if op in ("eq", "ne", "lt", "le", "gt") else "dsimp only [evalCmp]; exact not_ult_eq_ule y x"
 
-    sol = f"""import Wrela.Constitution.Bridge
+    sol = f"""import WrelaCore.Constitution.Bridge
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -2786,7 +2786,7 @@ private theorem cmp_cond_eq (x y : Word) : {cond_xy} = evalCmp .{op} x y := by
   {cond_eq_proof}
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
   intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
@@ -2997,15 +2997,15 @@ def compile_first_index(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     cost_lean = cost.to_lean()
     cond_eq_proof = "rfl" if op in ("eq", "ne", "lt", "le", "gt") else "dsimp only [evalCmp]; exact not_ult_eq_ule y x"
 
-    sol = f"""import Wrela.Constitution.Bridge
+    sol = f"""import WrelaCore.Constitution.Bridge
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -3015,7 +3015,7 @@ private theorem cmp_cond_eq (x y : Word) : {cond_xy} = evalCmp .{op} x y := by
   {cond_eq_proof}
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
   intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
@@ -3213,15 +3213,15 @@ def compile_count_pred(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     elif op == "gt": neg_proof = "rfl"
     else: neg_proof = "dsimp only [evalCmp]; rw [← not_ult_eq_ule y x, Bool.not_not]"
 
-    sol = f"""import Wrela.Constitution.Bridge
+    sol = f"""import WrelaCore.Constitution.Bridge
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -3237,7 +3237,7 @@ private theorem bv64_add_one_nat (c : Nat) :
   rw [BitVec.toNat_add, BitVec.toNat_ofNat, BitVec.toNat_ofNat, h1, Nat.add_mod, Nat.mod_mod, ← Nat.add_mod]
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
   intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
@@ -3421,22 +3421,22 @@ def compile_sum_mod64(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     words_lean = fmt_words_lean(words)
     cost_lean = cost.to_lean()
 
-    sol = f"""import Wrela.Constitution.Bridge
+    sol = f"""import WrelaCore.Constitution.Bridge
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
 theorem candidate_cost_exact : candidateCostBound = {cost_lean} := rfl
 {STEP_OPAQUE_HELPERS}{COMMON_PURE_HELPERS}
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
   intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
@@ -3600,24 +3600,24 @@ def compile_is_sorted_stdlib(spec: ParsedSpec, stdlib: str) -> Tuple[List[int], 
     words_lean = fmt_words_lean(words)
     cost_lean = cost.to_lean()
 
-    sol = f"""import Wrela.Constitution.Bridge
+    sol = f"""import WrelaCore.Constitution.Bridge
 import {stdlib}
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 open {stdlib}
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
 theorem candidate_cost_exact : candidateCostBound = {cost_lean} := rfl
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
   intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
@@ -3798,15 +3798,15 @@ def compile_is_sorted_standalone(spec: ParsedSpec) -> Tuple[List[int], CostBound
     words_lean = fmt_words_lean(words)
     cost_lean = cost.to_lean()
 
-    sol = f"""import Wrela.Constitution.Bridge
+    sol = f"""import WrelaCore.Constitution.Bridge
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -3826,7 +3826,7 @@ private theorem adj_le_imp_sorted (xs : List Word)
     exact ule_trans (ih (by omega) (by omega)) hstep
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
   intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
@@ -4101,15 +4101,15 @@ def compile_binary_search(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     words_lean = fmt_words_lean(words)
     cost_lean = cost.to_lean()
 
-    sol = f"""import Wrela.Constitution.Bridge
+    sol = f"""import WrelaCore.Constitution.Bridge
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -4156,7 +4156,7 @@ private theorem bv64_ult_ofNat (a b : Nat) (ha : a ≤ MAX_ARRAY_LEN) (hb : b �
   unfold BitVec.ult; rw [bv64_toNat_ofNat_lt a ha, bv64_toNat_ofNat_lt b hb]
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
   intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, hreqs⟩
@@ -4538,7 +4538,7 @@ theorem candidate_total_correct :
                 simp [bne_iff_ne, hnone j hjlt]
 
 theorem candidate_budget_ok :
-    Wrela.Constitution.WithinBudget {spec.lowered_lean} candidateCostBound := by
+    WrelaCore.Constitution.WithinBudget {spec.lowered_lean} candidateCostBound := by
   refine ⟨by decide, by decide, fun n hmin hmax => ?_⟩
   simp only [CostBound.totalSteps, CostBound.eval, CostVec.total, AxisBound.eval,
     BudgetExpr.eval, candidateCostBound, ceilDiv_one]
@@ -4572,22 +4572,22 @@ def compile_dot_product(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     words_lean = fmt_words_lean(words)
     cost_lean = cost.to_lean()
 
-    sol = f"""import Wrela.Constitution.Bridge
+    sol = f"""import WrelaCore.Constitution.Bridge
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
 theorem candidate_cost_exact : candidateCostBound = {cost_lean} := rfl
 {STEP_OPAQUE_HELPERS}{COMMON_PURE_HELPERS}
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
   intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, hsumLen, hreqs⟩
@@ -4774,8 +4774,8 @@ theorem candidate_total_correct :
             simp
 {pure_linear_budget(spec)}
 theorem spec_non_vacuous :
-    Wrela.Constitution.NonVacuous {spec.lowered_lean} := by
-  apply Wrela.Semantics.pureSpecNonVacuous_of_witness _
+    WrelaCore.Constitution.NonVacuous {spec.lowered_lean} := by
+  apply WrelaCore.Semantics.pureSpecNonVacuous_of_witness _
     {{ arrays := [List.replicate {spec.min_len} 0#64, List.replicate {spec.min_len} 0#64], scalars := [] }}
   · refine ⟨by decide, by decide, fun _ => rfl, by decide, rfl, rfl, ?_, by decide, ?_⟩
     · intro i hi _
@@ -4809,14 +4809,14 @@ theorem spec_non_vacuous :
 
 def machine_inner_def(spec: ParsedSpec) -> str:
     s = spec.lowered_lean.strip()
-    assert s.startswith("(Wrela.Semantics.WrelaSpec.machine ") and s.endswith(")")
-    return s[len("(Wrela.Semantics.WrelaSpec.machine "):-1].strip()
+    assert s.startswith("(WrelaCore.Semantics.WrelaSpec.machine ") and s.endswith(")")
+    return s[len("(WrelaCore.Semantics.WrelaSpec.machine "):-1].strip()
 
 
 def machine_budget_thm(spec: ParsedSpec) -> str:
     return f"""
 theorem candidate_budget_ok :
-    Wrela.Constitution.WithinBudget {spec.lowered_lean} candidateCostBound := by
+    WrelaCore.Constitution.WithinBudget {spec.lowered_lean} candidateCostBound := by
   change WithinBudget (.machine specD) candidateCostBound
   refine ⟨by decide, by decide, ?_⟩
   simp only [specD, CostBound.totalSteps, CostBound.eval, CostVec.total, AxisBound.eval,
@@ -4830,7 +4830,7 @@ theorem candidate_budget_ok :
 # ---------------------------------------------------------------------------
 
 def _seats_nonvacuous_lean(lowered_lean: str, cap: int) -> str:
-    """Emit a fast zero-sorry proof of hardened `Wrela.Constitution.NonVacuous`
+    """Emit a fast zero-sorry proof of hardened `WrelaCore.Constitution.NonVacuous`
     (`machineSpecNonVacuousInit` with `ReachableFromInit`) for `seats` (`cap ∈ [1..64]`)."""
     return f"""
 private def seatsLowMask : Nat → Word
@@ -4907,7 +4907,7 @@ private theorem seats_reach_lowMask (k : Nat) (hk : k ≤ {cap}) :
   | succ k ih => exact ReachableFromInit.step (ih (by omega)) (seats_reserve_step k (by omega))
 
 theorem spec_non_vacuous :
-    Wrela.Constitution.NonVacuous {lowered_lean} := by
+    WrelaCore.Constitution.NonVacuous {lowered_lean} := by
   change NonVacuous (.machine specD)
   have hreach0 : ReachableFromInit specD [0#64] := seats_reach_lowMask 0 (by omega)
   have hreach1 : ReachableFromInit specD [1#64] := by
@@ -5019,15 +5019,15 @@ def compile_seats(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     words_lean = fmt_words_lean(words)
     cost_lean = cost.to_lean()
 
-    sol = f"""import Wrela.Constitution.Bridge
+    sol = f"""import WrelaCore.Constitution.Bridge
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -5143,7 +5143,7 @@ private theorem seats_domain_one (w : Word) :
   exact seats_inv_ok w
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   change TotalCorrect (.machine specD) candidateWords candidateCostBound
   apply totalCorrectAtFrame_machine_of_noSeed (by decide) (by decide) (by decide) candidateWords_noSeed
   intro st cmd a0 a1 a2 hdom
@@ -5856,15 +5856,15 @@ def compile_ledger(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     init_words = spec.extra.get("init_words", [0] * accounts)
     init_st_lean = "[" + ", ".join(f"{w}#64" for w in init_words) + "]"
 
-    sol = f"""import Wrela.Constitution.Bridge
+    sol = f"""import WrelaCore.Constitution.Bridge
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -5879,7 +5879,7 @@ private theorem ledger_domain_of_len (st : List Word) (hl : st.length = {account
   simp only [evalPred, evalCmp, beq_self_eq_true]
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   change TotalCorrect (.machine specD) candidateWords candidateCostBound
   apply totalCorrectAtFrame_machine_of_noSeed (by decide) (by decide) (by decide) candidateWords_noSeed
   intro bal cmd src dst amt hdom
@@ -6406,7 +6406,7 @@ theorem candidate_total_correct :
         List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, hfin_x10, hfin_x11, hfin_x12, hfin_out]; rfl
 {machine_budget_thm(spec)}
 theorem spec_non_vacuous :
-    Wrela.Constitution.NonVacuous {spec.lowered_lean} := by
+    WrelaCore.Constitution.NonVacuous {spec.lowered_lean} := by
   change NonVacuous (.machine specD)
   have hinit_dom : machineDomain specD (machineInitState specD) :=
     ledger_domain_of_len _ (machineInitState_length specD)
@@ -6476,15 +6476,15 @@ def compile_rate_limiter(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     words_lean = fmt_words_lean(words)
     cost_lean = cost.to_lean()
 
-    sol = f"""import Wrela.Constitution.Bridge
+    sol = f"""import WrelaCore.Constitution.Bridge
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -6542,7 +6542,7 @@ private theorem ult_false_iff_ule (a b : Word) :
   simp only [BitVec.ult, BitVec.ule, decide_eq_false_iff_not, decide_eq_true_eq]; omega
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   change TotalCorrect (.machine specD) candidateWords candidateCostBound
   apply totalCorrectAtFrame_machine_of_noSeed (by decide) (by decide) (by decide) candidateWords_noSeed
   intro st cmd now cost a2 hdom
@@ -6938,7 +6938,7 @@ theorem candidate_total_correct :
                     readStateField, fieldOffset, List.getElem?_cons_zero, List.getElem?_cons_succ, List.getD_cons_succ, List.getD_cons_zero, List.set_cons_zero, List.set_cons_succ]; rfl
 {machine_budget_thm(spec)}
 theorem spec_non_vacuous :
-    Wrela.Constitution.NonVacuous {spec.lowered_lean} := by
+    WrelaCore.Constitution.NonVacuous {spec.lowered_lean} := by
   change NonVacuous (.machine specD)
   have hinit_dom : machineDomain specD [{cap}#64, 0#64] := rl_domain_two _ _ (by decide)
   have hreach0 : ReachableFromInit specD [{cap}#64, 0#64] := ReachableFromInit.init hinit_dom
@@ -7071,11 +7071,11 @@ def compile_echo_ledger(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
                 break
     init_acc = "[" + ", ".join(["10#64"] + ["0#64"] * (accounts - 1)) + "]"
     init_rej = "[" + ", ".join(["0#64"] * accounts) + "]"
-    extra_lift_import = "" if nz_pair is not None else "import Wrela.Constitution.Lift\n"
+    extra_lift_import = "" if nz_pair is not None else "import WrelaCore.Constitution.Lift\n"
     if nz_pair is not None:
         si, di = nz_pair
         echo_nonvac_block = f"""theorem spec_non_vacuous :
-    Wrela.Constitution.NonVacuous {spec.lowered_lean} := by
+    WrelaCore.Constitution.NonVacuous {spec.lowered_lean} := by
   change NonVacuous (.machine specD)
   have hinit_dom : machineDomain specD (machineInitState specD) :=
     echo_domain_of_len _ (machineInitState_length specD)
@@ -7111,7 +7111,7 @@ def compile_echo_ledger(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     else:
         echo_nonvac_block = f"""/-- Legacy v2 (non-init-reachability) non-vacuity holds on non-zero states. -/
 theorem spec_non_vacuous_v2_legacy :
-    Wrela.Semantics.machineSpecNonVacuous specD := by
+    WrelaCore.Semantics.machineSpecNonVacuous specD := by
   refine ⟨by decide, by decide, by decide, by decide, fun h hh => ?_⟩
   simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hh
   rcases hh with rfl | rfl
@@ -7180,7 +7180,7 @@ private theorem echo_all_zero_reachable_inv (st : List U64) (h : ReachableFromIn
         have hs := congrArg MachineOutput.status hval; simp [machineReject] at hs
 
 theorem spec_impossible_all_zero_init :
-    Wrela.Constitution.Lift.SpecImpossible (.machine specD) := by
+    WrelaCore.Constitution.Lift.SpecImpossible (.machine specD) := by
   right
   intro hnv
   have hmem : specD.handlers[0] ∈ specD.handlers := List.getElem_mem (by decide)
@@ -7204,16 +7204,16 @@ theorem spec_impossible_all_zero_init :
             f"  simp only [evalPred, evalCmp, beq_self_eq_true]"
         )
 
-    sol = f"""import Wrela.Constitution.Bridge
+    sol = f"""import WrelaCore.Constitution.Bridge
 {extra_lift_import}
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -7317,7 +7317,7 @@ private def specD : MachineSpecDef := {machine_inner_def(spec)}
 {echo_domain_proof}
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   change TotalCorrect (.machine specD) candidateWords candidateCostBound
   apply totalCorrectAtFrame_machine_of_noSeed (by decide) (by decide) (by decide) candidateWords_noSeed
   intro bal cmd src dst amt hdom
@@ -8281,19 +8281,19 @@ def compile_v3_bytes_filter(spec: ParsedSpec) -> Tuple[List[int], CostBound, str
     words_lean = fmt_words_lean(words)
     cost_lean = cost.to_lean()
 
-    sol = f"""import Wrela.Constitution.Bridge
-import Wrela.Constitution.SpecBridge
-import Wrela.Core.DataAndStreams
+    sol = f"""import WrelaCore.Constitution.Bridge
+import WrelaCore.Constitution.SpecBridge
+import WrelaCore.Core.DataAndStreams
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
-open Wrela.Constitution.SpecBridge
-open Wrela.Core.DataAndStreams
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
+open WrelaCore.Constitution.SpecBridge
+open WrelaCore.Core.DataAndStreams
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -8301,7 +8301,7 @@ theorem candidate_cost_exact : candidateCostBound = {cost_lean} := rfl
 {STEP_OPAQUE_HELPERS}
 {COMMON_PURE_HELPERS}
 
-/-- Pure reference byte-buffer filter over `Wrela.Core.DataAndStreams.Bytes`. -/
+/-- Pure reference byte-buffer filter over `WrelaCore.Core.DataAndStreams.Bytes`. -/
 def bytesFilter (bs : Bytes) (threshold : UInt8) : Bytes :=
   bs.filter (fun b => decide (threshold.toNat ≤ b.toNat))
 
@@ -8411,7 +8411,7 @@ theorem candidate_v3_bytes_filter_correct
     (data : List Word) (threshold : Word)
     (hmin : {min_len} ≤ data.length) (hmax : data.length ≤ {max_len}) :
     candidateCostBound.valid ∧
-    candidateWords.length ≤ MAX_V3_CODE_WORDS ∧
+    candidateWords.length ≤ MAX_EXT_CODE_WORDS ∧
     ∃ steps s',
       stepN steps (initPureState candidateWords {{ arrays := [data], scalars := [threshold] }}) = some s' ∧
       s'.pc = HALT_ADDR ∧
@@ -8793,19 +8793,19 @@ def compile_v3_rmq_pg_worker(spec: ParsedSpec) -> Tuple[List[int], CostBound, st
     cost_lean = cost.to_lean()
     fetch_block = _V3SymAsm.emit_fetch_lemmas(leans)
 
-    sol = f"""import Wrela.Constitution.Bridge
-import Wrela.Constitution.SpecBridge
-import Wrela.Core.RelationsAndOwnership
+    sol = f"""import WrelaCore.Constitution.Bridge
+import WrelaCore.Constitution.SpecBridge
+import WrelaCore.Core.RelationsAndOwnership
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
-open Wrela.Constitution.SpecBridge
-open Wrela.Core.RelationsAndOwnership
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
+open WrelaCore.Constitution.SpecBridge
+open WrelaCore.Core.RelationsAndOwnership
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -9173,10 +9173,10 @@ theorem candidate_v3_rmq_pg_worker_protocol_safety :
    rmq_pg_worker_no_double_write,
    rmq_pg_worker_rollback_and_commit_timeout_exact⟩
 
-/-- CostBound validity, v3 code capacity (`MAX_V3_CODE_WORDS`), step budget, and effect budget. -/
+/-- CostBound validity, v3 code capacity (`MAX_EXT_CODE_WORDS`), step budget, and effect budget. -/
 theorem candidate_v3_rmq_pg_worker_binary_valid :
     candidateCostBound.valid ∧
-    candidateWords.length ≤ MAX_V3_CODE_WORDS ∧
+    candidateWords.length ≤ MAX_EXT_CODE_WORDS ∧
     candidateCostBound.totalSteps 3 ≤ {budget_const} ∧
     (3 : Nat) ≤ {max_effects} :=
   ⟨by decide, by decide, by decide, by decide⟩
@@ -9704,7 +9704,7 @@ theorem candidate_v3_rmq_pg_worker_exec_reject (mask infl tag cmd a0 a1 a2 : Wor
 
 def compile_v3_sealed_auction(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     budget_const = spec.budget["constVal"]
-    # Full `V3Semantics` 4-slot map state (`V3_MAP_SLOTS = 4`):
+    # Full `V3Semantics` 4-slot map state (`EXT_MAP_SLOTS = 4`):
     # 6 words at IN_BASE[0..5]: [b0, b1, b2, b3, closed, winner] -> registers (x5, x6, x7, x8, x9, x18)
     # 100% branchless, constant-memory-trace, constant-cost on ALL secret bids & secret `amount`!
     a = _V3SymAsm()
@@ -9736,7 +9736,7 @@ def compile_v3_sealed_auction(spec: ParsedSpec) -> Tuple[List[int], CostBound, s
     a.emit("ADDI", 10, 0, 0); a.emit("ADDI", 11, 0, 0); a.emit("ADDI", 12, 0, 0)
     a.emit("JALR", 0, 1, 0)
 
-    # === cmd 1: close() -> branchless 4-slot argmax matching `V3Semantics.v3ArgExtremum true` ===
+    # === cmd 1: close() -> branchless 4-slot argmax matching `V3Semantics.extArgExtremum true` ===
     i_close = a.label("chk_close")
     a.emit("ADDI", 28, 0, 1)
     a.emit("BNE", 12, 28, "chk_rec")
@@ -9790,23 +9790,23 @@ def compile_v3_sealed_auction(spec: ParsedSpec) -> Tuple[List[int], CostBound, s
     cost_lean = cost.to_lean()
     fetch_block = _V3SymAsm.emit_fetch_lemmas(leans)
 
-    sol = f"""import Wrela.Constitution.Bridge
-import Wrela.Constitution.SpecBridge
-import Wrela.Constitution.V3Semantics
-import Wrela.Core.RelationsAndOwnership
-import Wrela.Core.HyperProbReflect
+    sol = f"""import WrelaCore.Constitution.Bridge
+import WrelaCore.Constitution.SpecBridge
+import WrelaCore.Constitution.ExtendedSpec
+import WrelaCore.Core.RelationsAndOwnership
+import WrelaCore.Core.HyperProbReflect
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
-open Wrela.Constitution.SpecBridge
-open Wrela.Constitution.V3Semantics
-open Wrela.Core.RelationsAndOwnership
-open Wrela.Core.HyperProbReflect
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
+open WrelaCore.Constitution.SpecBridge
+open WrelaCore.Constitution.ExtendedSpec
+open WrelaCore.Core.RelationsAndOwnership
+open WrelaCore.Core.HyperProbReflect
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -9964,7 +9964,7 @@ private theorem stepNWithObs_trans {{n1 n2 : Nat}} {{s s1 s2 : MachineState}} {{
         rw [Nat.succ_add, stepNWithObs_rw (k + n2) s sm ev hs, ih hr]
         rfl
 
-/-- Full 4-slot secret bid map matching `V3Semantics.V3_MAP_SLOTS = 4`. -/
+/-- Full 4-slot secret bid map matching `V3Semantics.EXT_MAP_SLOTS = 4`. -/
 structure BidMap4 where
   b0 : Word
   b1 : Word
@@ -9979,15 +9979,15 @@ def closeDeclassify4 (b : BidMap4) : Word :=
   if BitVec.ult bv2 b.b3 then 3#64 else bk2
 
 private theorem v3ValLtBool_u64 (a b : Word) :
-    v3ValLtBool (.u64 a) (.u64 b) = some (BitVec.ult a b) := by
-  simp [v3ValLtBool, v3ValOrd, BitVec.ult, Int.ofNat_lt]
+    extValLtBool (.u64 a) (.u64 b) = some (BitVec.ult a b) := by
+  simp [extValLtBool, extValOrd, BitVec.ult, Int.ofNat_lt]
 
-/-- Proof that `closeDeclassify4` matches `Wrela.Constitution.V3Semantics.v3ArgExtremum true`
+/-- Proof that `closeDeclassify4` matches `WrelaCore.Constitution.ExtendedSpec.extArgExtremum true`
     bit-for-bit on the full 4-slot map `[(0, b0), (1, b1), (2, b2), (3, b3)]`! -/
 theorem closeDeclassify4_eq_v3ArgExtremum (b : BidMap4) :
-    v3ArgExtremum true [(0#64, .u64 b.b0), (1#64, .u64 b.b1), (2#64, .u64 b.b2), (3#64, .u64 b.b3)] =
+    extArgExtremum true [(0#64, .u64 b.b0), (1#64, .u64 b.b1), (2#64, .u64 b.b2), (3#64, .u64 b.b3)] =
       .u64 (closeDeclassify4 b) := by
-  unfold v3ArgExtremum closeDeclassify4
+  unfold extArgExtremum closeDeclassify4
   simp only [List.foldl_cons, List.foldl_nil, v3ValLtBool_u64]
   have h10 : ((1#64 : Word).toNat < (0#64 : Word).toNat) = False := by decide
   have h20 : ((2#64 : Word).toNat < (0#64 : Word).toNat) = False := by decide
@@ -10756,7 +10756,7 @@ theorem candidate_v3_sealed_auction_bid_ni (user : Fin 4) :
     rw [hp1, hp2]; dsimp only; rw [hx10_1, hx10_2, hx11_1, hx11_2]
 
 /-- **Core #6 + Core #3 `DeclassifyingNI` theorem for `SealedAuction.close()` (full 4-slot map):**
-    for ANY two 4-slot secret bid maps `b1, b2` agreeing on `V3Semantics.v3ArgExtremum true`,
+    for ANY two 4-slot secret bid maps `b1, b2` agreeing on `V3Semantics.extArgExtremum true`,
     both executions terminate in 53 steps, produce identical public outputs (`reply = winner`),
     identical `ObsEvent` traces (`closeConstTrace`), and identical `CostVec`! -/
 theorem candidate_v3_sealed_auction_declassifying_ni :
@@ -10855,12 +10855,12 @@ theorem candidate_v3_sealed_auction_recover_exec (b : BidMap4) (closed winner : 
     rw [hz]; simp
 
 /-- **Core #4 `recover within 1 steps` + Budget theorem:**
-    combines `auction_recover_within_1_step` (`SelfStabilizing 1`), `MAX_V3_CODE_WORDS`,
+    combines `auction_recover_within_1_step` (`SelfStabilizing 1`), `MAX_EXT_CODE_WORDS`,
     and `candidateCostBound.totalSteps 6 ≤ {budget_const}`. -/
 theorem candidate_v3_sealed_auction_recover_and_budget :
     SelfStabilizing 1 auctionRecoverInv auctionRecoverStep ∧
     candidateCostBound.valid ∧
-    candidateWords.length ≤ MAX_V3_CODE_WORDS ∧
+    candidateWords.length ≤ MAX_EXT_CODE_WORDS ∧
     candidateCostBound.totalSteps 6 ≤ {budget_const} :=
   ⟨auction_recover_within_1_step, by decide, by decide, by decide⟩
 """
@@ -10879,7 +10879,7 @@ def compile_v3_dbsp_running_sum(spec: ParsedSpec) -> Tuple[List[int], CostBound,
     if buckets != 64:
         raise RuntimeError(f"compile_v3_dbsp_running_sum expects buckets == 64, got {buckets}")
 
-    # Keyed 64-bucket DBSP stream binary over `initStreamChunkState standardV3Frame`:
+    # Keyed 64-bucket DBSP stream binary over `initStreamChunkState standardExtFrame`:
     #   IN_BASE[0..63]         = totals[0..63] (updated in-place per keyed delta entry!)
     #   IN_BASE[64..64+2*m-1]  = flattened delta pairs (key_i, diff_i), m = len(delta) <= 256
     #   OUT_BASE[0..2*m-1]     = emitted keyed running totals (key_i, running_total_i)
@@ -10915,19 +10915,19 @@ def compile_v3_dbsp_running_sum(spec: ParsedSpec) -> Tuple[List[int], CostBound,
     cost_lean = cost.to_lean()
     fetch_block = _V3SymAsm.emit_fetch_lemmas(leans, include_fetch_at=False)
 
-    sol = f"""import Wrela.Constitution.Bridge
-import Wrela.Constitution.SpecBridge
-import Wrela.Core.DataAndStreams
+    sol = f"""import WrelaCore.Constitution.Bridge
+import WrelaCore.Constitution.SpecBridge
+import WrelaCore.Core.DataAndStreams
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
-open Wrela.Constitution.SpecBridge
-open Wrela.Core.DataAndStreams
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
+open WrelaCore.Constitution.SpecBridge
+open WrelaCore.Core.DataAndStreams
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -11241,11 +11241,11 @@ private theorem chunk_len_shr1 (m : Nat) (hm : m ≤ {max_d}) :
   rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
   omega
 
-/-- **Full Constitutional `TotalCorrectStream` Proof (`Wrela.Constitution.SpecBridge`):**
+/-- **Full Constitutional `TotalCorrectStream` Proof (`WrelaCore.Constitution.SpecBridge`):**
     proves `candidateWords` implements the keyed 64-bucket DBSP stream `candidateDbspKeyedStream`
-    over `standardV3Frame` with exact change-proportional cost `13 * len(delta) + 7 ≤ {slope} * len(delta) + {overhead}`! -/
+    over `standardExtFrame` with exact change-proportional cost `13 * len(delta) + 7 ≤ {slope} * len(delta) + {overhead}`! -/
 theorem candidate_v3_dbsp_total_correct_stream :
-    TotalCorrectStream standardV3Frame candidateDbspKeyedStream dbspKeyedAbi candidateWords candidateCostBound {slope} {overhead} := by
+    TotalCorrectStream standardExtFrame candidateDbspKeyedStream dbspKeyedAbi candidateWords candidateCostBound {slope} {overhead} := by
   refine totalCorrectStream_of_noSeed (by decide) (by decide) candidateDbspKeyedStream_productive
     (fun dLen => ?_) candidateWords_noSeed
     (fun s1 s2 h => by simp [dbspKeyedAbi, h.2.1])
@@ -11559,10 +11559,10 @@ theorem candidate_v3_dbsp_total_correct_stream :
           obtain ⟨ha, hm, hb, hd⟩ := hcoe
           refine ⟨?_, ?_, ?_, ?_⟩ <;> simp at ha hm hb hd ⊢ <;> omega
     -- Prologue (w0..w4)
-    let s0 := initStreamChunkState standardV3Frame candidateWords (List.ofFn st) (flattenKeyedDelta ds)
+    let s0 := initStreamChunkState standardExtFrame candidateWords (List.ofFn st) (flattenKeyedDelta ds)
     obtain ⟨p1, hp0, hp1', hcd1', hm1', hco1, hr1⟩ :=
       mk_step_reg (by decide) (step_SRLI s0 .x8 .x12 1#6
-        (by simp only [s0, initStreamChunkState, standardV3Frame, standardFrame]; exact hc_0))
+        (by simp only [s0, initStreamChunkState, standardExtFrame, standardFrame]; exact hc_0))
     have hp1 : p1.pc = CODE_BASE + 4#64 := by rw [hp1']; rfl
     have hcd1 : p1.code = loadWords CODE_BASE candidateWords := by rw [hcd1']; rfl
     have hp1_x8 : p1.getReg .x8 = BitVec.ofNat 64 ds.length := by
@@ -11760,8 +11760,8 @@ theorem candidate_v3_dbsp_corollaries (deltas : List Delta)
       runStreamAt candidateDbspKeyedStream inputs k = some (stNext, out, specTicks) ∧
       specTicks ≤ candidateDbspKeyedStream.chunkBound (inputs k) ∧
       candidateDbspKeyedStream.stateInv stNext ∧
-      stepN rvSteps (initStreamChunkState standardV3Frame candidateWords (dbspKeyedAbi.encodeState stPrev) (dbspKeyedAbi.encodeChunk (inputs k))) = some s' ∧
-      s'.pc = standardV3Frame.base.haltAddr ∧
+      stepN rvSteps (initStreamChunkState standardExtFrame candidateWords (dbspKeyedAbi.encodeState stPrev) (dbspKeyedAbi.encodeChunk (inputs k))) = some s' ∧
+      s'.pc = standardExtFrame.base.haltAddr ∧
       rvSteps ≤ {slope} * dbspKeyedAbi.deltaLen (inputs k) + {overhead} ∧
       dbspKeyedAbi.decodeState s' = stNext ∧
       dbspKeyedAbi.decodeOut s' = out) := by
@@ -11808,21 +11808,21 @@ def compile_v3_ml_scorer(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     words_lean = fmt_words_lean(words)
     cost_lean = cost.to_lean()
 
-    sol = f"""import Wrela.Constitution.Bridge
-import Wrela.Constitution.SpecBridge
-import Wrela.Core.DataAndStreams
-import Wrela.Core.HyperProbReflect
+    sol = f"""import WrelaCore.Constitution.Bridge
+import WrelaCore.Constitution.SpecBridge
+import WrelaCore.Core.DataAndStreams
+import WrelaCore.Core.HyperProbReflect
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
-open Wrela.Constitution.SpecBridge
-open Wrela.Core.DataAndStreams
-open Wrela.Core.HyperProbReflect
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
+open WrelaCore.Constitution.SpecBridge
+open WrelaCore.Core.DataAndStreams
+open WrelaCore.Core.HyperProbReflect
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -11916,7 +11916,7 @@ private theorem featWordSum_drop_succ (fs : List Word) (k : Nat) (hk : k < fs.le
     `(decision == 1) ↔ (score ≥ 500)`, and writes `[score, decision]` to `OUT_BASE`. -/
 theorem candidate_v3_ml_scorer_correct (fs : List Word) (hv : ValidFeatures fs) :
     candidateCostBound.valid ∧
-    candidateWords.length ≤ MAX_V3_CODE_WORDS ∧
+    candidateWords.length ≤ MAX_EXT_CODE_WORDS ∧
     0 ≤ (mlScoreFixed fs).raw ∧ (mlScoreFixed fs).raw ≤ 1000 ∧
     ∃ steps s',
       stepN steps (initPureState candidateWords {{ arrays := [fs], scalars := [] }}) = some s' ∧
@@ -12169,7 +12169,7 @@ private theorem featIntSum_diff_le_l1 (f1 f2 : List Word) (hlen : f1.length = f2
       have hih := ih bs (by simpa using hlen)
       simp only [featIntSum, featL1Dist]; omega
 
-/-- **Core #6 2-Run Hyperproperty (`LipschitzStable` from `Wrela.Core.HyperProbReflect`):**
+/-- **Core #6 2-Run Hyperproperty (`LipschitzStable` from `WrelaCore.Core.HyperProbReflect`):**
     exact `L = 1` Lipschitz stability in L1 feature distance AND the exact `specs/v3/ml_scorer.wrela`
     perturbation bound: `|f1[i] - f2[i]| ≤ 10 → |score(f1) - score(f2)| ≤ 50`! -/
 theorem candidate_v3_ml_scorer_lipschitz :
@@ -12366,21 +12366,21 @@ def compile_v3_online_bandit(spec: ParsedSpec) -> Tuple[List[int], CostBound, st
     cost_lean = cost.to_lean()
     fetch_block = _V3SymAsm.emit_fetch_lemmas(leans, include_fetch_at=False)
 
-    sol = f"""import Wrela.Constitution.Bridge
-import Wrela.Constitution.SpecBridge
-import Wrela.Core.DataAndStreams
-import Wrela.Core.HyperProbReflect
+    sol = f"""import WrelaCore.Constitution.Bridge
+import WrelaCore.Constitution.SpecBridge
+import WrelaCore.Core.DataAndStreams
+import WrelaCore.Core.HyperProbReflect
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
-open Wrela.Constitution.SpecBridge
-open Wrela.Core.DataAndStreams
-open Wrela.Core.HyperProbReflect
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
+open WrelaCore.Constitution.SpecBridge
+open WrelaCore.Core.DataAndStreams
+open WrelaCore.Core.HyperProbReflect
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -13551,11 +13551,11 @@ theorem candidate_v3_online_bandit_reject_exec (st : BanditState) (cmd a0 a1 a2 
       rw [readOutWordsAt_getElem OUT_BASE r4.mem 9 j hj9, hmr4', hmr3', hmr2', hmr1', hm3', hm2', hm1']
       exact hout9 j hj9
 
-/-- CostBound validity, v3 code capacity (`MAX_V3_CODE_WORDS`), step budget (`≤ {budget_const}`),
+/-- CostBound validity, v3 code capacity (`MAX_EXT_CODE_WORDS`), step budget (`≤ {budget_const}`),
     and exact unit probability mass of `banditUniformArms`. -/
 theorem candidate_v3_online_bandit_binary_valid :
     candidateCostBound.valid ∧
-    candidateWords.length ≤ MAX_V3_CODE_WORDS ∧
+    candidateWords.length ≤ MAX_EXT_CODE_WORDS ∧
     candidateCostBound.totalSteps 9 ≤ {budget_const} ∧
     NNRat.equiv (probOf banditUniformArms (fun _ => true)) NNRat.one :=
   ⟨by decide, by decide, by decide, probOf_true banditUniformArms⟩
@@ -13595,19 +13595,19 @@ def compile_v3_causal_pricing(spec: ParsedSpec) -> Tuple[List[int], CostBound, s
     cost_lean = cost.to_lean()
     fetch_block = _V3SymAsm.emit_fetch_lemmas(leans, include_fetch_at=False)
 
-    sol = f"""import Wrela.Constitution.Bridge
-import Wrela.Constitution.SpecBridge
-import Wrela.Core.DataAndStreams
+    sol = f"""import WrelaCore.Constitution.Bridge
+import WrelaCore.Constitution.SpecBridge
+import WrelaCore.Core.DataAndStreams
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
-open Wrela.Constitution.SpecBridge
-open Wrela.Core.DataAndStreams
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
+open WrelaCore.Constitution.SpecBridge
+open WrelaCore.Core.DataAndStreams
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -13672,7 +13672,7 @@ theorem candidate_v3_causal_pricing_correct
     (hv : ValidCausalInput price group signal baseCost)
     (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst) :
     candidateCostBound.valid ∧
-    candidateWords.length ≤ MAX_V3_CODE_WORDS ∧
+    candidateWords.length ≤ MAX_EXT_CODE_WORDS ∧
     candidateCostBound.totalSteps 1 ≤ {budget_const} ∧
     ∃ steps s',
       stepN steps (initPureState candidateWords

@@ -2,23 +2,23 @@
   OpticsPbrCelProof.lean:
   v4 AC 3 — Float-free fixed-point Q16.16 PBR+Cel pixel shader RV64IM binary
   (`optics_pbr_cel.bin`) and 6-kernel proofs of:
-  - `Wrela.Vocab.OpticsPBR.brdf_energy_conserving`
-  - `Wrela.Vocab.CelStyle.celQuantize_monotone` & `celQuantize_in_palette`
-  - `Wrela.Vocab.CelStyle.squashStretch_volume_conserved`
+  - `WrelaTargets.Domains.Physics.OpticsPBR.brdf_energy_conserving`
+  - `WrelaTargets.Domains.Physics.CelStyle.celQuantize_monotone` & `celQuantize_in_palette`
+  - `WrelaTargets.Domains.Physics.CelStyle.squashStretch_volume_conserved`
   - Full symbolic RV64IM shader correctness & energy conservation (`0 ≤ L_out ≤ L_in`).
 
   Zero `sorry`, zero custom axioms, zero `native_decide` / `bv_decide`, zero floats.
 -/
-import Wrela.Constitution.Bridge
-import Wrela.Vocab.Physics
+import WrelaCore.Constitution.Bridge
+import WrelaTargets.Domains.Physics
 
 namespace WrelaV4V5.OpticsPbrCel
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
-open Wrela.Core.DataAndStreams
-open Wrela.Vocab
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
+open WrelaCore.Core.DataAndStreams
+open WrelaTargets.Domains.Physics
 
 /-- Exact 36-word RV64IM binary matching `cas_seed/v4_v5_proofs/bins/optics_pbr_cel.bin`. -/
 def opticsPbrCelWords : List InstWord :=
@@ -80,7 +80,7 @@ private theorem q16Rat_le_of_le {a b : Nat} (h : a ≤ b) : WRat.le (q16Rat a) (
   Int.mul_le_mul_of_nonneg_right (Int.ofNat_le.mpr h) (Int.natCast_nonneg 65536)
 
 /-- Proved monotonicity & palette-closure of the 4-band cel-shading ramp
-    via `Wrela.Vocab.CelStyle.celQuantize_monotone` & `celQuantize_in_palette`. -/
+    via `WrelaTargets.Domains.Physics.CelStyle.celQuantize_monotone` & `celQuantize_in_palette`. -/
 theorem cel_quantize_monotone_verified (l1 l2 : WRat) (hle : WRat.le l1 l2) :
     WRat.le (CelStyle.celQuantize celRamp4 celDefault4 l1)
             (CelStyle.celQuantize celRamp4 celDefault4 l2) ∧
@@ -93,7 +93,7 @@ theorem cel_quantize_monotone_verified (l1 l2 : WRat) (hle : WRat.le l1 l2) :
    CelStyle.celQuantize_in_palette celRamp4 celDefault4 l1⟩
 
 /-- Proved exact 2D squash-and-stretch volume conservation (`scaleX * scaleY = 1` in `WRat`)
-    and rectangle area preservation via `Wrela.Vocab.CelStyle.squashStretch_volume_conserved`. -/
+    and rectangle area preservation via `WrelaTargets.Domains.Physics.CelStyle.squashStretch_volume_conserved`. -/
 theorem squash_stretch_volume_conserved_verified (sx : WRat) (hpos : WRat.lt WRat.zero sx)
     (w h : WRat) :
     let ss := CelStyle.makeSquashStretch sx hpos

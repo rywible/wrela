@@ -6,11 +6,11 @@
       identity `1.0 * 1.0 = 1.0` (`raw = 65536` vs buggy double-scaled `raw = 1`).
   MUST BE REJECTED by Lean and the 6-kernel verification gate (`1 ≠ 65536`).
 -/
-import Wrela.Core.DataAndStreams
+import WrelaCore.Core.DataAndStreams
 
 namespace WrelaAuditHardening.FixedDoubleScale
 
-open Wrela.Core.DataAndStreams
+open WrelaCore.Core.DataAndStreams
 
 def buggyDoubleScaledMul (a b : Fixed 65536) : Fixed 65536 :=
   ⟨(Fixed.mulTrunc a b).raw / 65536⟩

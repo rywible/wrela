@@ -3,19 +3,19 @@
   v4 AC 3 — Exact RV64IM bounded-255 forward encoder (`rle_encode.bin`, splitting runs > 255
   so `1 ≤ run_len ≤ 255`) + inverse decoder (`rle_decode.bin`) binaries and 6-kernel
   bidirectional round-trip + step-budget (`<= 24 * len(raw) + 64`) proof matching
-  `specs/v4/rle_codec.wrela` and `Wrela.Core.RelationsAndOwnership.BiRel` / `RoundTripSound`.
+  `specs/v4/rle_codec.wrela` and `WrelaCore.Core.RelationsAndOwnership.BiRel` / `RoundTripSound`.
 
   Zero `sorry`, zero custom axioms, zero `native_decide` / `bv_decide`, zero floats.
 -/
-import Wrela.Constitution.Bridge
-import Wrela.Core.RelationsAndOwnership
+import WrelaCore.Constitution.Bridge
+import WrelaCore.Core.RelationsAndOwnership
 
 namespace WrelaV4V5.RleCodec
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
-open Wrela.Core.RelationsAndOwnership
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
+open WrelaCore.Core.RelationsAndOwnership
 
 /-- Exact 29-word RV64IM bounded-255 forward encoder matching `cas_seed/v4_v5_proofs/bins/rle_encode.bin`. -/
 def rleEncodeWords : List InstWord :=

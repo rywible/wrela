@@ -38,7 +38,7 @@ Verifies:
      hardened `bwrap`-sandboxed (`lean -o` writable work dir + `--ro-bind` `leanexport`)
      6/6-kernel `lake comparator --paranoid --json` verification & strict NDJSON axiom
      audit (`<= {propext, Quot.sound, Classical.choice}`) of BOTH `Counterexample.lean`
-     disproofs (`¬ TotalCorrectV3Spec`).
+     disproofs (`¬ TotalCorrectExtSpec`).
   6. Live `qemu-riscv64` execution of ALL 4 positive RV64IM `prog.bin` binaries
      across 22 test vectors + 2 live QEMU vectors on the leaky auction binary (24/24
      total) demonstrating single-run functional parity vs Lean `DeclassifyingNI`
@@ -446,7 +446,7 @@ def static_soundness_scan(lean_path: Path) -> None:
             raise RuntimeError(f"SOUNDNESS VIOLATION in {lean_path}: forbidden token `{label}` found!")
     for m in re.finditer(r"(?m)^\s*import\s+([^\s]+)", code):
         mod = m.group(1)
-        if not mod.startswith("Wrela.Constitution."):
+        if not mod.startswith("WrelaCore.Constitution."):
             raise RuntimeError(f"SOUNDNESS VIOLATION in {lean_path}: disallowed import `{mod}`")
 
 
@@ -749,10 +749,10 @@ fn main() {
     let spec_term = emit_v3_spec_lean(spec_v3);
     let words_lit: Vec<String> = words.iter().map(|w| format!("0x{w:08x}#32")).collect();
     let lean_out = format!(
-        "import Wrela.Constitution.V3Semantics\n\n\
+        "import WrelaCore.Constitution.ExtendedSpec\n\n\
          def {words_def} : List (BitVec 32) := sorry\n\n\
          theorem {words_def}_exact : {words_def} = [{}] := sorry\n\n\
-         theorem {thm_name} :\n    ∀ cb : Wrela.Constitution.CostBound,\n      ¬ Wrela.Constitution.V3Semantics.TotalCorrectV3Spec ({spec_term}) {words_def} cb := sorry\n",
+         theorem {thm_name} :\n    ∀ cb : WrelaCore.Constitution.CostBound,\n      ¬ WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec ({spec_term}) {words_def} cb := sorry\n",
         words_lit.join(", ")
     );
     fs::write(out_path, lean_out).expect("write Challenge.lean");

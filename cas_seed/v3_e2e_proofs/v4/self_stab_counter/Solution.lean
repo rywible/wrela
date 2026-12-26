@@ -1,14 +1,14 @@
-import Wrela.Constitution.V3Semantics
+import WrelaCore.Constitution.ExtendedSpec
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution
-open Wrela.Constitution.V3Semantics
-open Wrela.Core.RelationsAndOwnership
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaCore.Constitution
+open WrelaCore.Constitution.ExtendedSpec
+open WrelaCore.Core.RelationsAndOwnership
 
 def candidateWords : List (BitVec 32) := [0x00053283#32, 0x00853303#32, 0x01053383#32, 0x01853e03#32, 0x0c061263#32, 0x00028e93#32, 0x158001ef#32, 0x3e800f13#32, 0x065f6463#32, 0x08629063#32, 0x07d39e63#32, 0x00100f93#32, 0x03fe1263#32, 0x00583023#32, 0x00683423#32, 0x00783823#32, 0x01c83c23#32, 0x00000513#32, 0x00028593#32, 0x00000613#32, 0x00008067#32, 0x00100e13#32, 0x01c8b023#32, 0x0058b423#32, 0x0008b823#32, 0x0008bc23#32, 0x00583023#32, 0x00583423#32, 0x01d83823#32, 0x01c83c23#32, 0x00000513#32, 0x00028593#32, 0x00100613#32, 0x00008067#32, 0x0008b023#32, 0x0058b423#32, 0x0068b823#32, 0x0008bc23#32, 0x3e800293#32, 0x00000e93#32, 0x0140006f#32, 0x0008b023#32, 0x0058b423#32, 0x0068b823#32, 0x0008bc23#32, 0x00583023#32, 0x00583423#32, 0x01d83823#32, 0x00083c23#32, 0x00000513#32, 0x00028593#32, 0x00100613#32, 0x00008067#32, 0x00100f93#32, 0x05f61663#32, 0x07fe1a63#32, 0x3e800f13#32, 0x07e2f663#32, 0x06629463#32, 0x00028e93#32, 0x080001ef#32, 0x05d39e63#32, 0x00128293#32, 0x00028e93#32, 0x070001ef#32, 0x00583023#32, 0x00583423#32, 0x01d83823#32, 0x01c83c23#32, 0x00000513#32, 0x00028593#32, 0x00000613#32, 0x00008067#32, 0x00200f93#32, 0x03f61463#32, 0x00100e13#32, 0x00083023#32, 0x00083423#32, 0x00083823#32, 0x01c83c23#32, 0x00000513#32, 0x00000593#32, 0x00000613#32, 0x00008067#32, 0x00583023#32, 0x00683423#32, 0x00783823#32, 0x01c83c23#32, 0x00100513#32, 0x00000593#32, 0x00000613#32, 0x00008067#32, 0x020edf93#32, 0x01feceb3#32, 0x010edf93#32, 0x01feceb3#32, 0x008edf93#32, 0x01feceb3#32, 0x004edf93#32, 0x01feceb3#32, 0x002edf93#32, 0x01feceb3#32, 0x001edf93#32, 0x01feceb3#32, 0x001efe93#32, 0x00018067#32]
 
-def candidateCostBound : Wrela.Constitution.CostBound := { alu := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 34 }, mem := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 12 }, branch := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 11 }, mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 } }
+def candidateCostBound : WrelaCore.Constitution.CostBound := { alu := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 34 }, mem := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 12 }, branch := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 11 }, mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 } }
 
 theorem candidate_words_exact :
     candidateWords = [0x00053283#32, 0x00853303#32, 0x01053383#32, 0x01853e03#32, 0x0c061263#32, 0x00028e93#32, 0x158001ef#32, 0x3e800f13#32, 0x065f6463#32, 0x08629063#32, 0x07d39e63#32, 0x00100f93#32, 0x03fe1263#32, 0x00583023#32, 0x00683423#32, 0x00783823#32, 0x01c83c23#32, 0x00000513#32, 0x00028593#32, 0x00000613#32, 0x00008067#32, 0x00100e13#32, 0x01c8b023#32, 0x0058b423#32, 0x0008b823#32, 0x0008bc23#32, 0x00583023#32, 0x00583423#32, 0x01d83823#32, 0x01c83c23#32, 0x00000513#32, 0x00028593#32, 0x00100613#32, 0x00008067#32, 0x0008b023#32, 0x0058b423#32, 0x0068b823#32, 0x0008bc23#32, 0x3e800293#32, 0x00000e93#32, 0x0140006f#32, 0x0008b023#32, 0x0058b423#32, 0x0068b823#32, 0x0008bc23#32, 0x00583023#32, 0x00583423#32, 0x01d83823#32, 0x00083c23#32, 0x00000513#32, 0x00028593#32, 0x00100613#32, 0x00008067#32, 0x00100f93#32, 0x05f61663#32, 0x07fe1a63#32, 0x3e800f13#32, 0x07e2f663#32, 0x06629463#32, 0x00028e93#32, 0x080001ef#32, 0x05d39e63#32, 0x00128293#32, 0x00028e93#32, 0x070001ef#32, 0x00583023#32, 0x00583423#32, 0x01d83823#32, 0x01c83c23#32, 0x00000513#32, 0x00028593#32, 0x00000613#32, 0x00008067#32, 0x00200f93#32, 0x03f61463#32, 0x00100e13#32, 0x00083023#32, 0x00083423#32, 0x00083823#32, 0x01c83c23#32, 0x00000513#32, 0x00000593#32, 0x00000613#32, 0x00008067#32, 0x00583023#32, 0x00683423#32, 0x00783823#32, 0x01c83c23#32, 0x00100513#32, 0x00000593#32, 0x00000613#32, 0x00008067#32, 0x020edf93#32, 0x01feceb3#32, 0x010edf93#32, 0x01feceb3#32, 0x008edf93#32, 0x01feceb3#32, 0x004edf93#32, 0x01feceb3#32, 0x002edf93#32, 0x01feceb3#32, 0x001edf93#32, 0x01feceb3#32, 0x001efe93#32, 0x00018067#32] := rfl
@@ -16,9 +16,9 @@ theorem candidate_words_exact :
 theorem candidate_cost_exact :
     candidateCostBound = { alu := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 34 }, mem := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 12 }, branch := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 11 }, mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 } } := rfl
 
-private def selfStabMachine : V3MachineSpec := { name := "self_stab_counter", params := [{ name := "MAX_COUNT", ty := Wrela.Constitution.V3Semantics.V3Type.u64, val := (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1000#64) }], structs := [], enums := [], defs := [{ name := "bit_parity", params := [⟨"v", Wrela.Constitution.V3Semantics.V3Type.u64⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.rem (Wrela.Constitution.V3Semantics.V3Expr.call "popcount" [(Wrela.Constitution.V3Semantics.V3Expr.var "v")]) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 2#64)) }], vocabs := [], states := [{ name := "counter", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "mirror", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "parity", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "clean", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.bool, init := (some (Wrela.Constitution.V3Semantics.V3Expr.boolLit true)) }], effects := [{ name := "fault_detected", tag := 0, params := [⟨"raw_count", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"raw_mirror", Wrela.Constitution.V3Semantics.V3Type.u64⟩] }, { name := "fault_repaired", tag := 1, params := [⟨"repaired_count", Wrela.Constitution.V3Semantics.V3Type.u64⟩] }], externPorts := [], entropies := [], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT")), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.var "clean") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "mirror")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "counter")]))))], recovers := [{ steps := 2, viaHandler := (some "scrub") }], hypers := [], handlers := [{ name := "scrub", cmdId := 0, params := [], okTy := Wrela.Constitution.V3Semantics.V3Type.u64, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.letBind "clamped" (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.gt (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT")) (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT") (Wrela.Constitution.V3Semantics.V3Expr.var "counter"))), (Wrela.Constitution.V3Semantics.V3Stmt.letBind "valid_now" (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "mirror"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "counter")])))), (Wrela.Constitution.V3Semantics.V3Stmt.ifElse (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.var "valid_now") (Wrela.Constitution.V3Semantics.V3Expr.var "clean")) [(Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "counter"))] [(Wrela.Constitution.V3Semantics.V3Stmt.ifElse (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "valid_now")) [(Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "clamped")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "mirror") (Wrela.Constitution.V3Semantics.V3Expr.var "clamped")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "clamped")])), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "clean") (Wrela.Constitution.V3Semantics.V3Expr.boolLit false)), (Wrela.Constitution.V3Semantics.V3Stmt.emitEff "fault_detected" 0 [(Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "counter")), (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "mirror"))]), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "clamped"))] [(Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "clean") (Wrela.Constitution.V3Semantics.V3Expr.boolLit true)), (Wrela.Constitution.V3Semantics.V3Stmt.emitEff "fault_repaired" 1 [(Wrela.Constitution.V3Semantics.V3Expr.var "counter")]), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "counter"))])])] }, { name := "increment", cmdId := 1, params := [], okTy := Wrela.Constitution.V3Semantics.V3Type.u64, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.var "clean")), (Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT"))), (Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "mirror"))), (Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "counter")]))), (Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT"))), (Wrela.Constitution.V3Semantics.V3Stmt.letBind "next_val" (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64))), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "next_val")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "mirror") (Wrela.Constitution.V3Semantics.V3Expr.var "next_val")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "next_val")])), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "next_val"))] }, { name := "reset", cmdId := 2, params := [], okTy := Wrela.Constitution.V3Semantics.V3Type.unit, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "mirror") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "clean") (Wrela.Constitution.V3Semantics.V3Expr.boolLit true)), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk Wrela.Constitution.V3Semantics.V3Expr.unitLit)] }] }
+private def selfStabMachine : ExtMachineSpec := { name := "self_stab_counter", params := [{ name := "MAX_COUNT", ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, val := (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 1000#64) }], structs := [], enums := [], defs := [{ name := "bit_parity", params := [⟨"v", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩], retTy := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, body := (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.rem (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "popcount" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "v")]) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 2#64)) }], vocabs := [], states := [{ name := "counter", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, init := (some (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)) }, { name := "mirror", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, init := (some (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)) }, { name := "parity", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, init := (some (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)) }, { name := "clean", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := WrelaCore.Constitution.ExtendedSpec.ExtType.bool, init := (some (WrelaCore.Constitution.ExtendedSpec.ExtExpr.boolLit true)) }], effects := [{ name := "fault_detected", tag := 0, params := [⟨"raw_count", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩, ⟨"raw_mirror", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩] }, { name := "fault_repaired", tag := 1, params := [⟨"repaired_count", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩] }], externPorts := [], entropies := [], invariants := [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT")), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.implies (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clean") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.and (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "mirror")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")]))))], recovers := [{ steps := 2, viaHandler := (some "scrub") }], hypers := [], handlers := [{ name := "scrub", cmdId := 0, params := [], okTy := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, stmts := [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.letBind "clamped" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.ite (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.gt (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter"))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.letBind "valid_now" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.and (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.and (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "mirror"))) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")])))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.ifElse (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.and (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "valid_now") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clean")) [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter"))] [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.ifElse (WrelaCore.Constitution.ExtendedSpec.ExtExpr.unOp WrelaCore.Constitution.ExtendedSpec.ExtUnOp.not (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "valid_now")) [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clamped")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "mirror") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clamped")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clamped")])), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "clean") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.boolLit false)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.emitEff "fault_detected" 0 [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.old (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.old (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "mirror"))]), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clamped"))] [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "clean") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.boolLit true)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.emitEff "fault_repaired" 1 [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")]), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter"))])])] }, { name := "increment", cmdId := 1, params := [], okTy := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, stmts := [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clean")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT"))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "mirror"))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")]))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.lt (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT"))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.letBind "next_val" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.add (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 1#64))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "next_val")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "mirror") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "next_val")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "next_val")])), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "next_val"))] }, { name := "reset", cmdId := 2, params := [], okTy := WrelaCore.Constitution.ExtendedSpec.ExtType.unit, stmts := [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "mirror") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "clean") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.boolLit true)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk WrelaCore.Constitution.ExtendedSpec.ExtExpr.unitLit)] }] }
 
-private def selfStabDeploy : DeployBudgetV3Spec := { stepBudget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 96 }, maxEffects := 1, streamWithinSteps := none, encodeStepBudget := none, decodeStepBudget := none, expectedStepsNum := none, expectedStepsDen := none, expectedStepBudget := none }
+private def selfStabDeploy : DeployBudgetExtSpec := { stepBudget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 96 }, maxEffects := 1, streamWithinSteps := none, encodeStepBudget := none, decodeStepBudget := none, expectedStepsNum := none, expectedStepsDen := none, expectedStepBudget := none }
 
 /-! ## 1. Bit-Exact Proof: 6-Fold XOR Parity == `popcount(w) % 2` -/
 
@@ -326,7 +326,7 @@ private theorem if_f {α : Type} {p : Prop} [Decidable p] {a b : α} (h : ¬ p) 
   simp [h]
 
 private def initStab (ws : List Word) (cmd : Word) : MachineState :=
-  { initMachineState candidateWords ws cmd 0#64 0#64 0#64 with ramEnd := SpecBridge.V3_RAM_END }
+  { initMachineState candidateWords ws cmd 0#64 0#64 0#64 with ramEnd := SpecBridge.EXT_RAM_END }
 
 /-! ## 3. Reusable RV64IM Subroutine Lemmas (Exact Cost Tracking) -/
 
@@ -622,93 +622,93 @@ private def scrubWords : List Word → List Word
   | ws => ws
 
 private theorem evalV3Params_selfStab :
-    evalV3Params selfStabMachine.structs selfStabMachine.enums selfStabMachine.defs selfStabMachine.params =
+    evalExtParams selfStabMachine.structs selfStabMachine.enums selfStabMachine.defs selfStabMachine.params =
       [("MAX_COUNT", .u64 1000#64)] := rfl
 
 private theorem v3ParamsValid_selfStab :
-    v3ParamsValid selfStabMachine.structs selfStabMachine.enums selfStabMachine.defs selfStabMachine.params := by
+    extParamsValid selfStabMachine.structs selfStabMachine.enums selfStabMachine.defs selfStabMachine.params := by
   intro p hp
   simp only [selfStabMachine, List.mem_singleton] at hp
   subst hp
   exact ⟨.u64 1000#64, rfl, rfl⟩
 
-private theorem evalV3Expr_var_some (f : Nat) (env : V3Env) (x : String) (v : V3Val)
+private theorem evalV3Expr_var_some (f : Nat) (env : ExtEnv) (x : String) (v : ExtVal)
     (h : env.lookup x = some v) :
-    evalV3Expr (f + 1) env (.var x) = v := by
-  change (match env.lookup x with | some u => u | none => (lookupNullaryEnumVar env.enums x).getD V3Val.err) = v
+    evalExtExpr (f + 1) env (.var x) = v := by
+  change (match env.lookup x with | some u => u | none => (lookupNullaryEnumVar env.enums x).getD ExtVal.err) = v
   rw [h]
 
-private theorem evalV3Expr_and (f : Nat) (env : V3Env) (e1 e2 : V3Expr) (b1 b2 : Bool)
-    (h1 : evalV3Expr f env e1 = .bool b1) (h2 : evalV3Expr f env e2 = .bool b2) :
-    evalV3Expr (f + 1) env (.binOp .and e1 e2) = .bool (b1 && b2) := by
-  change (match evalV3Expr f env e1 with
-    | V3Val.bool false => V3Val.bool false
-    | V3Val.bool true => match evalV3Expr f env e2 with | V3Val.bool b => V3Val.bool b | _ => V3Val.err
-    | _ => V3Val.err) = _
+private theorem evalV3Expr_and (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr) (b1 b2 : Bool)
+    (h1 : evalExtExpr f env e1 = .bool b1) (h2 : evalExtExpr f env e2 = .bool b2) :
+    evalExtExpr (f + 1) env (.binOp .and e1 e2) = .bool (b1 && b2) := by
+  change (match evalExtExpr f env e1 with
+    | ExtVal.bool false => ExtVal.bool false
+    | ExtVal.bool true => match evalExtExpr f env e2 with | ExtVal.bool b => ExtVal.bool b | _ => ExtVal.err
+    | _ => ExtVal.err) = _
   rw [h1, h2]; cases b1 <;> rfl
 
-private theorem evalV3Expr_implies (f : Nat) (env : V3Env) (e1 e2 : V3Expr) (b1 b2 : Bool)
-    (h1 : evalV3Expr f env e1 = .bool b1) (h2 : evalV3Expr f env e2 = .bool b2) :
-    evalV3Expr (f + 1) env (.binOp .implies e1 e2) = .bool (!b1 || b2) := by
-  change (match evalV3Expr f env e1 with
-    | V3Val.bool false => V3Val.bool true
-    | V3Val.bool true => match evalV3Expr f env e2 with | V3Val.bool b => V3Val.bool b | _ => V3Val.err
-    | _ => V3Val.err) = _
+private theorem evalV3Expr_implies (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr) (b1 b2 : Bool)
+    (h1 : evalExtExpr f env e1 = .bool b1) (h2 : evalExtExpr f env e2 = .bool b2) :
+    evalExtExpr (f + 1) env (.binOp .implies e1 e2) = .bool (!b1 || b2) := by
+  change (match evalExtExpr f env e1 with
+    | ExtVal.bool false => ExtVal.bool true
+    | ExtVal.bool true => match evalExtExpr f env e2 with | ExtVal.bool b => ExtVal.bool b | _ => ExtVal.err
+    | _ => ExtVal.err) = _
   rw [h1, h2]; cases b1 <;> rfl
 
-private theorem evalV3Expr_not (f : Nat) (env : V3Env) (e : V3Expr) (b : Bool)
-    (h : evalV3Expr f env e = .bool b) :
-    evalV3Expr (f + 1) env (.unOp .not e) = .bool (!b) := by
-  unfold evalV3Expr
+private theorem evalV3Expr_not (f : Nat) (env : ExtEnv) (e : ExtExpr) (b : Bool)
+    (h : evalExtExpr f env e = .bool b) :
+    evalExtExpr (f + 1) env (.unOp .not e) = .bool (!b) := by
+  unfold evalExtExpr
   rw [h]
 
-private theorem evalV3Expr_eq_u64 (f : Nat) (env : V3Env) (e1 e2 : V3Expr) (a b : Word)
-    (h1 : evalV3Expr f env e1 = .u64 a) (h2 : evalV3Expr f env e2 = .u64 b) :
-    evalV3Expr (f + 1) env (.binOp .eq e1 e2) = .bool (a == b) := by
-  change (match v3ValEqAux 32 (evalV3Expr f env e1) (evalV3Expr f env e2) with
-    | some x => V3Val.bool x | none => V3Val.err) = _
+private theorem evalV3Expr_eq_u64 (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr) (a b : Word)
+    (h1 : evalExtExpr f env e1 = .u64 a) (h2 : evalExtExpr f env e2 = .u64 b) :
+    evalExtExpr (f + 1) env (.binOp .eq e1 e2) = .bool (a == b) := by
+  change (match extValEqAux 32 (evalExtExpr f env e1) (evalExtExpr f env e2) with
+    | some x => ExtVal.bool x | none => ExtVal.err) = _
   rw [h1, h2]
-  simp only [v3ValEqAux]
+  simp only [extValEqAux]
 
-private theorem evalV3Expr_le_u64 (f : Nat) (env : V3Env) (e1 e2 : V3Expr) (a b : Word)
-    (h1 : evalV3Expr f env e1 = .u64 a) (h2 : evalV3Expr f env e2 = .u64 b) :
-    evalV3Expr (f + 1) env (.binOp .le e1 e2) = .bool (decide (a.toNat ≤ b.toNat)) := by
-  change v3ValOrd .le (evalV3Expr f env e1) (evalV3Expr f env e2) = _
+private theorem evalV3Expr_le_u64 (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr) (a b : Word)
+    (h1 : evalExtExpr f env e1 = .u64 a) (h2 : evalExtExpr f env e2 = .u64 b) :
+    evalExtExpr (f + 1) env (.binOp .le e1 e2) = .bool (decide (a.toNat ≤ b.toNat)) := by
+  change extValOrd .le (evalExtExpr f env e1) (evalExtExpr f env e2) = _
   rw [h1, h2]
-  change V3Val.bool (decide (Int.ofNat a.toNat ≤ Int.ofNat b.toNat)) = _
+  change ExtVal.bool (decide (Int.ofNat a.toNat ≤ Int.ofNat b.toNat)) = _
   congr 1; exact decide_eq_decide.mpr Int.ofNat_le
 
-private theorem evalV3Expr_lt_u64 (f : Nat) (env : V3Env) (e1 e2 : V3Expr) (a b : Word)
-    (h1 : evalV3Expr f env e1 = .u64 a) (h2 : evalV3Expr f env e2 = .u64 b) :
-    evalV3Expr (f + 1) env (.binOp .lt e1 e2) = .bool (decide (a.toNat < b.toNat)) := by
-  change v3ValOrd .lt (evalV3Expr f env e1) (evalV3Expr f env e2) = _
+private theorem evalV3Expr_lt_u64 (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr) (a b : Word)
+    (h1 : evalExtExpr f env e1 = .u64 a) (h2 : evalExtExpr f env e2 = .u64 b) :
+    evalExtExpr (f + 1) env (.binOp .lt e1 e2) = .bool (decide (a.toNat < b.toNat)) := by
+  change extValOrd .lt (evalExtExpr f env e1) (evalExtExpr f env e2) = _
   rw [h1, h2]
-  change V3Val.bool (decide (Int.ofNat a.toNat < Int.ofNat b.toNat)) = _
+  change ExtVal.bool (decide (Int.ofNat a.toNat < Int.ofNat b.toNat)) = _
   congr 1; exact decide_eq_decide.mpr Int.ofNat_lt
 
-private theorem evalV3Expr_gt_u64 (f : Nat) (env : V3Env) (e1 e2 : V3Expr) (a b : Word)
-    (h1 : evalV3Expr f env e1 = .u64 a) (h2 : evalV3Expr f env e2 = .u64 b) :
-    evalV3Expr (f + 1) env (.binOp .gt e1 e2) = .bool (decide (b.toNat < a.toNat)) := by
-  change v3ValOrd .gt (evalV3Expr f env e1) (evalV3Expr f env e2) = _
+private theorem evalV3Expr_gt_u64 (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr) (a b : Word)
+    (h1 : evalExtExpr f env e1 = .u64 a) (h2 : evalExtExpr f env e2 = .u64 b) :
+    evalExtExpr (f + 1) env (.binOp .gt e1 e2) = .bool (decide (b.toNat < a.toNat)) := by
+  change extValOrd .gt (evalExtExpr f env e1) (evalExtExpr f env e2) = _
   rw [h1, h2]
-  change V3Val.bool (decide (Int.ofNat b.toNat < Int.ofNat a.toNat)) = _
+  change ExtVal.bool (decide (Int.ofNat b.toNat < Int.ofNat a.toNat)) = _
   congr 1; exact decide_eq_decide.mpr Int.ofNat_lt
 
-private theorem evalV3Expr_ite_false (f : Nat) (env : V3Env) (c t e : V3Expr)
-    (hc : evalV3Expr f env c = .bool false) :
-    evalV3Expr (f + 1) env (.ite c t e) = evalV3Expr f env e := by
-  change (match evalV3Expr f env c with
-    | V3Val.bool true => evalV3Expr f env t
-    | V3Val.bool false => evalV3Expr f env e
-    | _ => V3Val.err) = _
+private theorem evalV3Expr_ite_false (f : Nat) (env : ExtEnv) (c t e : ExtExpr)
+    (hc : evalExtExpr f env c = .bool false) :
+    evalExtExpr (f + 1) env (.ite c t e) = evalExtExpr f env e := by
+  change (match evalExtExpr f env c with
+    | ExtVal.bool true => evalExtExpr f env t
+    | ExtVal.bool false => evalExtExpr f env e
+    | _ => ExtVal.err) = _
   rw [hc]
 
 private theorem eval_bit_parity_u64_rfl (w : Word) :
-    V3Val.u64 (evalArith .mod (BitVec.ofNat 64 (popcountNat w)) 2#64) = .u64 (bitParity64 w) :=
-  congrArg V3Val.u64 (evalArith_mod2_popcount w)
+    ExtVal.u64 (evalArith .mod (BitVec.ofNat 64 (popcountNat w)) 2#64) = .u64 (bitParity64 w) :=
+  congrArg ExtVal.u64 (evalArith_mod2_popcount w)
 
-private theorem v3MachineDomainTrace_selfStab_iff (st : List V3Val) (tr : List V3EffectEvent) :
-    v3MachineDomainTrace selfStabMachine st tr ↔
+private theorem v3MachineDomainTrace_selfStab_iff (st : List ExtVal) (tr : List ExtEffectEvent) :
+    extMachineDomainTrace selfStabMachine st tr ↔
       ∃ c m p : Word, ∃ cl : Bool,
         st = [.u64 c, .u64 m, .u64 p, .bool cl] ∧
         c.toNat ≤ 1000 ∧
@@ -731,31 +731,31 @@ private theorem v3MachineDomainTrace_selfStab_iff (st : List V3Val) (tr : List V
             | bool cl =>
               have hinv0 := hinvs _ (List.Mem.head _)
               have hinv1 := hinvs _ (List.Mem.tail _ (List.Mem.head _))
-              let envS := v3MachineStateEnv selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] tr
+              let envS := extMachineStateEnv selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] tr
               have hle : c.toNat ≤ 1000 := by
-                change evalV3Expr 256 envS (.binOp .le (.var "counter") (.var "MAX_COUNT")) = .bool true at hinv0
+                change evalExtExpr 256 envS (.binOp .le (.var "counter") (.var "MAX_COUNT")) = .bool true at hinv0
                 have hcmp := evalV3Expr_le_u64 255 envS (.var "counter") (.var "MAX_COUNT") c 1000#64 rfl rfl
-                rw [hcmp, V3Val.bool.injEq, decide_eq_true_eq] at hinv0
+                rw [hcmp, ExtVal.bool.injEq, decide_eq_true_eq] at hinv0
                 have h1000 : (1000#64 : Word).toNat = 1000 := rfl
                 omega
               refine ⟨c, m, p, cl, rfl, hle, fun hclTrue => ?_⟩
               subst hclTrue
-              let envT := v3MachineStateEnv selfStabMachine [.u64 c, .u64 m, .u64 p, .bool true] tr
-              change evalV3Expr 256 envT
+              let envT := extMachineStateEnv selfStabMachine [.u64 c, .u64 m, .u64 p, .bool true] tr
+              change evalExtExpr 256 envT
                 (.binOp .implies (.var "clean")
                   (.binOp .and
                     (.binOp .eq (.var "counter") (.var "mirror"))
                     (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])))) = .bool true at hinv1
-              have hbp : evalV3Expr 253 envT (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
+              have hbp : evalExtExpr 253 envT (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
                 eval_bit_parity_u64_rfl c
-              have hcmE : evalV3Expr 254 envT (.binOp .eq (.var "counter") (.var "mirror")) = .bool (c == m) :=
+              have hcmE : evalExtExpr 254 envT (.binOp .eq (.var "counter") (.var "mirror")) = .bool (c == m) :=
                 evalV3Expr_eq_u64 253 envT (.var "counter") (.var "mirror") c m rfl rfl
-              have hpeE : evalV3Expr 254 envT (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) =
+              have hpeE : evalExtExpr 254 envT (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) =
                   .bool (p == bitParity64 c) :=
                 evalV3Expr_eq_u64 253 envT (.var "parity") (.call "bit_parity" [.var "counter"]) p (bitParity64 c) rfl hbp
               have handE := evalV3Expr_and 254 envT _ _ (c == m) (p == bitParity64 c) hcmE hpeE
               have himpE := evalV3Expr_implies 255 envT (.var "clean") _ true ((c == m) && (p == bitParity64 c)) rfl handE
-              rw [himpE, V3Val.bool.injEq] at hinv1
+              rw [himpE, ExtVal.bool.injEq] at hinv1
               simp only [Bool.not_true, Bool.false_or, Bool.and_eq_true, beq_iff_eq] at hinv1
               exact hinv1
             | _ => cases ht3
@@ -772,13 +772,13 @@ private theorem v3MachineDomainTrace_selfStab_iff (st : List V3Val) (tr : List V
         have hi4 : i + 4 < 4 := hi
         omega
     · simp only [selfStabMachine, List.mem_cons, List.not_mem_nil, or_false] at hinv
-      let envS := v3MachineStateEnv selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] tr
+      let envS := extMachineStateEnv selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] tr
       rcases hinv with rfl | rfl
-      · change evalV3Expr 256 envS (.binOp .le (.var "counter") (.var "MAX_COUNT")) = .bool true
+      · change evalExtExpr 256 envS (.binOp .le (.var "counter") (.var "MAX_COUNT")) = .bool true
         rw [evalV3Expr_le_u64 255 envS (.var "counter") (.var "MAX_COUNT") c 1000#64 rfl rfl]
         have h1000 : (1000#64 : Word).toNat = 1000 := rfl
-        simp only [V3Val.bool.injEq, decide_eq_true_eq]; omega
-      · change evalV3Expr 256 envS
+        simp only [ExtVal.bool.injEq, decide_eq_true_eq]; omega
+      · change evalExtExpr 256 envS
           (.binOp .implies (.var "clean")
             (.binOp .and
               (.binOp .eq (.var "counter") (.var "mirror"))
@@ -787,17 +787,17 @@ private theorem v3MachineDomainTrace_selfStab_iff (st : List V3Val) (tr : List V
         | false => rfl
         | true =>
           obtain ⟨hcm, hpar⟩ := hcl rfl
-          have hbp : evalV3Expr 253 envS (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
+          have hbp : evalExtExpr 253 envS (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
             eval_bit_parity_u64_rfl c
-          have hcmE : evalV3Expr 254 envS (.binOp .eq (.var "counter") (.var "mirror")) = .bool true := by
+          have hcmE : evalExtExpr 254 envS (.binOp .eq (.var "counter") (.var "mirror")) = .bool true := by
             rw [evalV3Expr_eq_u64 253 envS _ _ c m rfl rfl, hcm, beq_self_eq_true]
-          have hpeE : evalV3Expr 254 envS (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) = .bool true := by
+          have hpeE : evalExtExpr 254 envS (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) = .bool true := by
             rw [evalV3Expr_eq_u64 253 envS _ _ p (bitParity64 c) rfl hbp, hpar, beq_self_eq_true]
           have handE := evalV3Expr_and 254 envS _ _ true true hcmE hpeE
           exact evalV3Expr_implies 255 envS (.var "clean") _ true true rfl handE
 
-private theorem v3MachineDomain_selfStab_iff (st : List V3Val) :
-    v3MachineDomain selfStabMachine st ↔
+private theorem v3MachineDomain_selfStab_iff (st : List ExtVal) :
+    extMachineDomain selfStabMachine st ↔
       ∃ c m p : Word, ∃ cl : Bool,
         st = [.u64 c, .u64 m, .u64 p, .bool cl] ∧
         c.toNat ≤ 1000 ∧
@@ -805,37 +805,37 @@ private theorem v3MachineDomain_selfStab_iff (st : List V3Val) :
   v3MachineDomainTrace_selfStab_iff st []
 
 private theorem decMem_u64_0 (m : Word → BitVec 8) :
-    decodeV3ValFromMemAux [] [] OUT_BASE m V3_OUT_MAX_WORDS V3_TYPE_FUEL .u64 0 =
+    decodeExtValFromMemAux [] [] OUT_BASE m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL .u64 0 =
       some (.u64 (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 0))), 1) := rfl
 
 private theorem decMem_u64_1 (m : Word → BitVec 8) :
-    decodeV3ValFromMemAux [] [] OUT_BASE m V3_OUT_MAX_WORDS V3_TYPE_FUEL .u64 1 =
+    decodeExtValFromMemAux [] [] OUT_BASE m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL .u64 1 =
       some (.u64 (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 1))), 2) := rfl
 
 private theorem decMem_u64_2 (m : Word → BitVec 8) :
-    decodeV3ValFromMemAux [] [] OUT_BASE m V3_OUT_MAX_WORDS V3_TYPE_FUEL .u64 2 =
+    decodeExtValFromMemAux [] [] OUT_BASE m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL .u64 2 =
       some (.u64 (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 2))), 3) := rfl
 
 private theorem decMem_bool_3 (m : Word → BitVec 8) (b : Bool)
     (hw : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 3)) = if b then 1#64 else 0#64) :
-    decodeV3ValFromMemAux [] [] OUT_BASE m V3_OUT_MAX_WORDS V3_TYPE_FUEL .bool 3 =
+    decodeExtValFromMemAux [] [] OUT_BASE m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL .bool 3 =
       some (.bool b, 4) := by
-  unfold decodeV3ValFromMemAux V3_TYPE_FUEL
+  unfold decodeExtValFromMemAux EXT_TYPE_FUEL
   dsimp only
   rw [hw]
   cases b <;> rfl
 
-private theorem decodeV3ValsFromMem_cons (s : List V3StructDecl) (e : List V3EnumDecl)
-    (base : Word) (m : Word → BitVec 8) (t : V3Type) (ts : List V3Type) (off : Nat)
-    (v : V3Val) (off' : Nat) (vs : List V3Val) (fin : Nat)
-    (hv : decodeV3ValFromMemAux s e base m V3_OUT_MAX_WORDS V3_TYPE_FUEL t off = some (v, off'))
-    (hrest : decodeV3ValsFromMem s e base m ts off' V3_OUT_MAX_WORDS = some (vs, fin)) :
-    decodeV3ValsFromMem s e base m (t :: ts) off V3_OUT_MAX_WORDS = some (v :: vs, fin) := by
-  unfold decodeV3ValsFromMem
-  unfold decodeV3ValsFromMem.go
+private theorem decodeV3ValsFromMem_cons (s : List ExtStructDecl) (e : List ExtEnumDecl)
+    (base : Word) (m : Word → BitVec 8) (t : ExtType) (ts : List ExtType) (off : Nat)
+    (v : ExtVal) (off' : Nat) (vs : List ExtVal) (fin : Nat)
+    (hv : decodeExtValFromMemAux s e base m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL t off = some (v, off'))
+    (hrest : decodeExtValsFromMem s e base m ts off' EXT_OUT_MAX_WORDS = some (vs, fin)) :
+    decodeExtValsFromMem s e base m (t :: ts) off EXT_OUT_MAX_WORDS = some (v :: vs, fin) := by
+  unfold decodeExtValsFromMem
+  unfold decodeExtValsFromMem.go
   rw [hv]
   dsimp only
-  change (match decodeV3ValsFromMem s e base m ts off' V3_OUT_MAX_WORDS with
+  change (match decodeExtValsFromMem s e base m ts off' EXT_OUT_MAX_WORDS with
     | none => none
     | some (vs, fin) => some (v :: vs, fin)) = _
   rw [hrest]
@@ -843,7 +843,7 @@ private theorem decodeV3ValsFromMem_cons (s : List V3StructDecl) (e : List V3Enu
 private theorem decodeV3StateFromMem_selfStab (m : Word → BitVec 8) (c mir par cl : Word) (clB : Bool)
     (hr : readOutWords m 4 = [c, mir, par, cl])
     (hcl : cl = if clB then 1#64 else 0#64) :
-    decodeV3StateFromMem selfStabMachine.structs selfStabMachine.enums selfStabMachine.states OUT_BASE m V3_OUT_MAX_WORDS =
+    decodeExtStateFromMem selfStabMachine.structs selfStabMachine.enums selfStabMachine.states OUT_BASE m EXT_OUT_MAX_WORDS =
       some ([.u64 c, .u64 mir, .u64 par, .bool clB], 4) := by
   have r0 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 0)) = c := by
     have h := congrArg (fun xs => xs[0]?) hr; simpa [readOutWords, readOutWordsAt] using h
@@ -853,7 +853,7 @@ private theorem decodeV3StateFromMem_selfStab (m : Word → BitVec 8) (c mir par
     have h := congrArg (fun xs => xs[2]?) hr; simpa [readOutWords, readOutWordsAt] using h
   have r3 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 3)) = if clB then 1#64 else 0#64 := by
     have h := congrArg (fun xs => xs[3]?) hr; rw [← hcl]; simpa [readOutWords, readOutWordsAt] using h
-  unfold decodeV3StateFromMem
+  unfold decodeExtStateFromMem
   have hs0 : selfStabMachine.structs = [] := rfl
   have he0 : selfStabMachine.enums = [] := rfl
   have hst0 : selfStabMachine.states.map (·.ty) = [.u64, .u64, .u64, .bool] := rfl
@@ -864,7 +864,7 @@ private theorem decodeV3StateFromMem_selfStab (m : Word → BitVec 8) (c mir par
         (decodeV3ValsFromMem_cons [] [] OUT_BASE m .bool [] 3 (.bool clB) 4 [] 4 (decMem_bool_3 m clB r3) rfl)))
 
 private theorem decodeV3State_selfStab (c mir par : Word) (clB : Bool) :
-    decodeV3State selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
+    decodeExtState selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
       [c, mir, par, if clB then 1#64 else 0#64] =
       some ([.u64 c, .u64 mir, .u64 par, .bool clB], []) := by
   cases clB <;> rfl
@@ -1443,56 +1443,56 @@ private theorem rv64_unknown_exec (c m p cl cmd : Word)
         hr9, hr8, if_f (by decide), hr7, hr6, if_f (by decide), hr5,
         hx5_4, hx6_4, hx7_4, hx28_4]
 
-/-! ## 6. Operational Semantics (`denoteV3MachineValid`) Lemmas for All 3 Handlers -/
+/-! ## 6. Operational Semantics (`denoteExtMachineValid`) Lemmas for All 3 Handlers -/
 
-private theorem extractV3StateVals_selfStab (vars : List (String × V3Val))
+private theorem extractV3StateVals_selfStab (vars : List (String × ExtVal))
     (c m p : Word) (cl : Bool)
     (hc : lookupStr vars "counter" = some (.u64 c))
     (hm : lookupStr vars "mirror" = some (.u64 m))
     (hp : lookupStr vars "parity" = some (.u64 p))
     (hcl : lookupStr vars "clean" = some (.bool cl)) :
-    extractV3StateVals selfStabMachine.structs selfStabMachine.enums selfStabMachine.states vars =
+    extractExtStateVals selfStabMachine.structs selfStabMachine.enums selfStabMachine.states vars =
       some [.u64 c, .u64 m, .u64 p, .bool cl] := by
   change (match lookupStr vars "counter" with
     | none => none
     | some v0 =>
-      if V3Val.hasTypeBool [] [] V3_TYPE_FUEL (coerceV3ValToType [] [] V3_TYPE_FUEL v0 .u64) .u64 then
+      if ExtVal.hasTypeBool [] [] EXT_TYPE_FUEL (coerceExtValToType [] [] EXT_TYPE_FUEL v0 .u64) .u64 then
         (match lookupStr vars "mirror" with
          | none => none
          | some v1 =>
-           if V3Val.hasTypeBool [] [] V3_TYPE_FUEL (coerceV3ValToType [] [] V3_TYPE_FUEL v1 .u64) .u64 then
+           if ExtVal.hasTypeBool [] [] EXT_TYPE_FUEL (coerceExtValToType [] [] EXT_TYPE_FUEL v1 .u64) .u64 then
              (match lookupStr vars "parity" with
               | none => none
               | some v2 =>
-                if V3Val.hasTypeBool [] [] V3_TYPE_FUEL (coerceV3ValToType [] [] V3_TYPE_FUEL v2 .u64) .u64 then
+                if ExtVal.hasTypeBool [] [] EXT_TYPE_FUEL (coerceExtValToType [] [] EXT_TYPE_FUEL v2 .u64) .u64 then
                   (match lookupStr vars "clean" with
                    | none => none
                    | some v3 =>
-                     if V3Val.hasTypeBool [] [] V3_TYPE_FUEL (coerceV3ValToType [] [] V3_TYPE_FUEL v3 .bool) .bool then
-                       some [coerceV3ValToType [] [] V3_TYPE_FUEL v3 .bool]
-                     else none).map (coerceV3ValToType [] [] V3_TYPE_FUEL v2 .u64 :: ·)
-                else none).map (coerceV3ValToType [] [] V3_TYPE_FUEL v1 .u64 :: ·)
-           else none).map (coerceV3ValToType [] [] V3_TYPE_FUEL v0 .u64 :: ·)
+                     if ExtVal.hasTypeBool [] [] EXT_TYPE_FUEL (coerceExtValToType [] [] EXT_TYPE_FUEL v3 .bool) .bool then
+                       some [coerceExtValToType [] [] EXT_TYPE_FUEL v3 .bool]
+                     else none).map (coerceExtValToType [] [] EXT_TYPE_FUEL v2 .u64 :: ·)
+                else none).map (coerceExtValToType [] [] EXT_TYPE_FUEL v1 .u64 :: ·)
+           else none).map (coerceExtValToType [] [] EXT_TYPE_FUEL v0 .u64 :: ·)
       else none) = _
   rw [hc, hm, hp, hcl]; rfl
 
 private theorem decVal_u64 (w : Word) (rest : List Word) :
-    decodeV3Val [] [] .u64 (w :: rest) = some (.u64 w, rest) := rfl
+    decodeExtVal [] [] .u64 (w :: rest) = some (.u64 w, rest) := rfl
 
 private theorem decVal_bool (w : Word) (rest : List Word) :
-    decodeV3Val [] [] .bool (w :: rest) =
+    decodeExtVal [] [] .bool (w :: rest) =
       (if w == 0#64 then some (.bool false, rest)
        else if w == 1#64 then some (.bool true, rest)
        else none) := rfl
 
 private theorem decodeV3MachineOut_selfStab_ok_u64_noeff (s' : MachineState) (cmd c m p rep : Word) (cl : Bool)
-    (hokTy : v3CmdOkTy selfStabMachine cmd = .u64)
+    (hokTy : extCmdOkTy selfStabMachine cmd = .u64)
     (hx10 : s'.getReg .x10 = 0#64) (hx11 : s'.getReg .x11 = rep) (hx12 : s'.getReg .x12 = 0#64)
     (hout : readOutWords s'.mem 4 = [c, m, p, if cl then 1#64 else 0#64]) :
-    decodeV3MachineOut selfStabMachine (v3CmdOkTy selfStabMachine cmd) s' =
+    decodeExtMachineOut selfStabMachine (extCmdOkTy selfStabMachine cmd) s' =
       some { status := 0#64, reply := some (.u64 rep),
               postState := [.u64 c, .u64 m, .u64 p, .bool cl], effects := [] } := by
-  unfold decodeV3MachineOut
+  unfold decodeExtMachineOut
   have hs0 : selfStabMachine.structs = [] := rfl
   have he0 : selfStabMachine.enums = [] := rfl
   rw [hokTy, hx10, hx11, hx12, decodeV3StateFromMem_selfStab s'.mem c m p _ cl hout rfl, hs0, he0]
@@ -1502,12 +1502,12 @@ private theorem decodeV3MachineOut_selfStab_ok_u64_eff0 (s' : MachineState) (c m
     (hx10 : s'.getReg .x10 = 0#64) (hx11 : s'.getReg .x11 = rep) (hx12 : s'.getReg .x12 = 1#64)
     (hout : readOutWords s'.mem 4 = [c, m, p, if cl then 1#64 else 0#64])
     (heff : readEffectAt EFFECT_BASE s'.mem 0 = { tag := 0#64, arg0 := ec, arg1 := em0, arg2 := 0#64 }) :
-    decodeV3MachineOut selfStabMachine (v3CmdOkTy selfStabMachine 0#64) s' =
+    decodeExtMachineOut selfStabMachine (extCmdOkTy selfStabMachine 0#64) s' =
       some { status := 0#64, reply := some (.u64 rep),
               postState := [.u64 c, .u64 m, .u64 p, .bool cl],
               effects := [{ name := "fault_detected", tag := 0, args := [.u64 ec, .u64 em0] }] } := by
-  unfold decodeV3MachineOut
-  have hok : v3CmdOkTy selfStabMachine 0#64 = .u64 := rfl
+  unfold decodeExtMachineOut
+  have hok : extCmdOkTy selfStabMachine 0#64 = .u64 := rfl
   have hs0 : selfStabMachine.structs = [] := rfl
   have he0 : selfStabMachine.enums = [] := rfl
   have heffs : selfStabMachine.effects =
@@ -1527,12 +1527,12 @@ private theorem decodeV3MachineOut_selfStab_ok_u64_eff1 (s' : MachineState) (c m
     (hx10 : s'.getReg .x10 = 0#64) (hx11 : s'.getReg .x11 = rep) (hx12 : s'.getReg .x12 = 1#64)
     (hout : readOutWords s'.mem 4 = [c, m, p, if cl then 1#64 else 0#64])
     (heff : readEffectAt EFFECT_BASE s'.mem 0 = { tag := 1#64, arg0 := ec, arg1 := 0#64, arg2 := 0#64 }) :
-    decodeV3MachineOut selfStabMachine (v3CmdOkTy selfStabMachine 0#64) s' =
+    decodeExtMachineOut selfStabMachine (extCmdOkTy selfStabMachine 0#64) s' =
       some { status := 0#64, reply := some (.u64 rep),
               postState := [.u64 c, .u64 m, .u64 p, .bool cl],
               effects := [{ name := "fault_repaired", tag := 1, args := [.u64 ec] }] } := by
-  unfold decodeV3MachineOut
-  have hok : v3CmdOkTy selfStabMachine 0#64 = .u64 := rfl
+  unfold decodeExtMachineOut
+  have hok : extCmdOkTy selfStabMachine 0#64 = .u64 := rfl
   have hs0 : selfStabMachine.structs = [] := rfl
   have he0 : selfStabMachine.enums = [] := rfl
   have heffs : selfStabMachine.effects =
@@ -1551,11 +1551,11 @@ private theorem decodeV3MachineOut_selfStab_ok_u64_eff1 (s' : MachineState) (c m
 private theorem decodeV3MachineOut_selfStab_ok_unit_noeff (s' : MachineState) (c m p : Word) (cl : Bool)
     (hx10 : s'.getReg .x10 = 0#64) (hx11 : s'.getReg .x11 = 0#64) (hx12 : s'.getReg .x12 = 0#64)
     (hout : readOutWords s'.mem 4 = [c, m, p, if cl then 1#64 else 0#64]) :
-    decodeV3MachineOut selfStabMachine (v3CmdOkTy selfStabMachine 2#64) s' =
+    decodeExtMachineOut selfStabMachine (extCmdOkTy selfStabMachine 2#64) s' =
       some { status := 0#64, reply := some .unit,
               postState := [.u64 c, .u64 m, .u64 p, .bool cl], effects := [] } := by
-  unfold decodeV3MachineOut
-  have hok : v3CmdOkTy selfStabMachine 2#64 = .unit := rfl
+  unfold decodeExtMachineOut
+  have hok : extCmdOkTy selfStabMachine 2#64 = .unit := rfl
   have hs0 : selfStabMachine.structs = [] := rfl
   have he0 : selfStabMachine.enums = [] := rfl
   rw [hok, hx10, hx11, hx12, decodeV3StateFromMem_selfStab s'.mem c m p _ cl hout rfl, hs0, he0]
@@ -1564,45 +1564,45 @@ private theorem decodeV3MachineOut_selfStab_ok_unit_noeff (s' : MachineState) (c
 private theorem decodeV3MachineOut_selfStab_reject (s' : MachineState) (cmd c m p : Word) (cl : Bool)
     (hx10 : s'.getReg .x10 = 1#64) (hx12 : s'.getReg .x12 = 0#64)
     (hout : readOutWords s'.mem 4 = [c, m, p, if cl then 1#64 else 0#64]) :
-    decodeV3MachineOut selfStabMachine (v3CmdOkTy selfStabMachine cmd) s' =
+    decodeExtMachineOut selfStabMachine (extCmdOkTy selfStabMachine cmd) s' =
       some { status := 1#64, reply := none,
               postState := [.u64 c, .u64 m, .u64 p, .bool cl], effects := [] } := by
-  unfold decodeV3MachineOut
+  unfold decodeExtMachineOut
   have hs0 : selfStabMachine.structs = [] := rfl
   have he0 : selfStabMachine.enums = [] := rfl
   rw [hx10, hx12, decodeV3StateFromMem_selfStab s'.mem c m p _ cl hout rfl, hs0, he0]
   rfl
 
-private theorem lookup_scrub : lookupV3Handler selfStabMachine.handlers 0 = some selfStabMachine.handlers[0] := rfl
-private theorem lookup_inc : lookupV3Handler selfStabMachine.handlers 1 = some selfStabMachine.handlers[1] := rfl
-private theorem lookup_reset : lookupV3Handler selfStabMachine.handlers 2 = some selfStabMachine.handlers[2] := rfl
+private theorem lookup_scrub : lookupExtHandler selfStabMachine.handlers 0 = some selfStabMachine.handlers[0] := rfl
+private theorem lookup_inc : lookupExtHandler selfStabMachine.handlers 1 = some selfStabMachine.handlers[1] := rfl
+private theorem lookup_reset : lookupExtHandler selfStabMachine.handlers 2 = some selfStabMachine.handlers[2] := rfl
 
-private theorem exec_scrub_prefix (env0 : V3Env) (c : Word) (validNow : Bool) (res : V3StmtResult)
-    (hclamped : evalV3Expr V3_EVAL_FUEL env0
+private theorem exec_scrub_prefix (env0 : ExtEnv) (c : Word) (validNow : Bool) (res : ExtStmtResult)
+    (hclamped : evalExtExpr EXT_EVAL_FUEL env0
       (.ite (.binOp .gt (.var "counter") (.var "MAX_COUNT")) (.var "MAX_COUNT") (.var "counter")) = .u64 c)
-    (hvalidE : evalV3Expr V3_EVAL_FUEL (env0.bind "clamped" (.u64 c))
+    (hvalidE : evalExtExpr EXT_EVAL_FUEL (env0.bind "clamped" (.u64 c))
       (.binOp .and
         (.binOp .and
           (.binOp .le (.var "counter") (.var "MAX_COUNT"))
           (.binOp .eq (.var "counter") (.var "mirror")))
         (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"]))) = .bool validNow)
-    (hrest : ExecV3StmtsAux 126 ((env0.bind "clamped" (.u64 c)).bind "valid_now" (.bool validNow))
+    (hrest : ExecExtStmtsAux 126 ((env0.bind "clamped" (.u64 c)).bind "valid_now" (.bool validNow))
       [] [] false selfStabMachine.handlers[0].stmts.tail.tail res) :
-    ExecV3Stmts env0 selfStabMachine.handlers[0].stmts res := by
-  change evalV3Expr V3_EVAL_FUEL env0
+    ExecExtStmts env0 selfStabMachine.handlers[0].stmts res := by
+  change evalExtExpr EXT_EVAL_FUEL env0
       (.ite (.binOp .gt (.var "counter") (.var "MAX_COUNT")) (.var "MAX_COUNT") (.var "counter")) ≠ .err ∧
-    ExecV3StmtsAux 127 (env0.bind "clamped" (evalV3Expr V3_EVAL_FUEL env0
+    ExecExtStmtsAux 127 (env0.bind "clamped" (evalExtExpr EXT_EVAL_FUEL env0
       (.ite (.binOp .gt (.var "counter") (.var "MAX_COUNT")) (.var "MAX_COUNT") (.var "counter"))))
       [] [] false selfStabMachine.handlers[0].stmts.tail res
   rw [hclamped]
-  refine ⟨V3Val.noConfusion, ?_⟩
-  change evalV3Expr V3_EVAL_FUEL (env0.bind "clamped" (.u64 c))
+  refine ⟨ExtVal.noConfusion, ?_⟩
+  change evalExtExpr EXT_EVAL_FUEL (env0.bind "clamped" (.u64 c))
       (.binOp .and
         (.binOp .and
           (.binOp .le (.var "counter") (.var "MAX_COUNT"))
           (.binOp .eq (.var "counter") (.var "mirror")))
         (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"]))) ≠ .err ∧
-    ExecV3StmtsAux 126 ((env0.bind "clamped" (.u64 c)).bind "valid_now" (evalV3Expr V3_EVAL_FUEL (env0.bind "clamped" (.u64 c))
+    ExecExtStmtsAux 126 ((env0.bind "clamped" (.u64 c)).bind "valid_now" (evalExtExpr EXT_EVAL_FUEL (env0.bind "clamped" (.u64 c))
       (.binOp .and
         (.binOp .and
           (.binOp .le (.var "counter") (.var "MAX_COUNT"))
@@ -1610,29 +1610,29 @@ private theorem exec_scrub_prefix (env0 : V3Env) (c : Word) (validNow : Bool) (r
         (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])))))
       [] [] false selfStabMachine.handlers[0].stmts.tail.tail res
   rw [hvalidE]
-  exact ⟨V3Val.noConfusion, hrest⟩
+  exact ⟨ExtVal.noConfusion, hrest⟩
 
-private theorem exec_ifElse_true (f : Nat) (env : V3Env) (em : List V3EffectEvent)
-    (dec : List V3Val) (pers : Bool) (cond : V3Expr) (t e rest : List V3Stmt) (res : V3StmtResult)
-    (hc : evalV3Pred env cond)
-    (hnext : ExecV3StmtsAux f env em dec pers (t ++ rest) res) :
-    ExecV3StmtsAux (f + 1) env em dec pers (.ifElse cond t e :: rest) res :=
+private theorem exec_ifElse_true (f : Nat) (env : ExtEnv) (em : List ExtEffectEvent)
+    (dec : List ExtVal) (pers : Bool) (cond : ExtExpr) (t e rest : List ExtStmt) (res : ExtStmtResult)
+    (hc : evalExtPred env cond)
+    (hnext : ExecExtStmtsAux f env em dec pers (t ++ rest) res) :
+    ExecExtStmtsAux (f + 1) env em dec pers (.ifElse cond t e :: rest) res :=
   Or.inl ⟨hc, hnext⟩
 
-private theorem exec_ifElse_false (f : Nat) (env : V3Env) (em : List V3EffectEvent)
-    (dec : List V3Val) (pers : Bool) (cond : V3Expr) (t e rest : List V3Stmt) (res : V3StmtResult)
-    (hc : evalV3PredFalse env cond)
-    (hnext : ExecV3StmtsAux f env em dec pers (e ++ rest) res) :
-    ExecV3StmtsAux (f + 1) env em dec pers (.ifElse cond t e :: rest) res :=
+private theorem exec_ifElse_false (f : Nat) (env : ExtEnv) (em : List ExtEffectEvent)
+    (dec : List ExtVal) (pers : Bool) (cond : ExtExpr) (t e rest : List ExtStmt) (res : ExtStmtResult)
+    (hc : evalExtPredFalse env cond)
+    (hnext : ExecExtStmtsAux f env em dec pers (e ++ rest) res) :
+    ExecExtStmtsAux (f + 1) env em dec pers (.ifElse cond t e :: rest) res :=
   Or.inr ⟨hc, hnext⟩
 
-private theorem exec_nextAssign_var (f : Nat) (env : V3Env) (em : List V3EffectEvent)
-    (dec : List V3Val) (pers : Bool) (nm : String) (e : V3Expr) (v : V3Val)
-    (rest : List V3Stmt) (res : V3StmtResult)
-    (hv : evalV3Expr V3_EVAL_FUEL env e = v) (hne : v ≠ .err)
-    (hnext : ExecV3StmtsAux f { env with vars := updateStr env.vars nm v } em dec pers rest res) :
-    ExecV3StmtsAux (f + 1) env em dec pers (.nextAssign (.var nm) e :: rest) res := by
-  unfold ExecV3StmtsAux; dsimp only; rw [hv]
+private theorem exec_nextAssign_var (f : Nat) (env : ExtEnv) (em : List ExtEffectEvent)
+    (dec : List ExtVal) (pers : Bool) (nm : String) (e : ExtExpr) (v : ExtVal)
+    (rest : List ExtStmt) (res : ExtStmtResult)
+    (hv : evalExtExpr EXT_EVAL_FUEL env e = v) (hne : v ≠ .err)
+    (hnext : ExecExtStmtsAux f { env with vars := updateStr env.vars nm v } em dec pers rest res) :
+    ExecExtStmtsAux (f + 1) env em dec pers (.nextAssign (.var nm) e :: rest) res := by
+  unfold ExecExtStmtsAux; dsimp only; rw [hv]
   refine ⟨hne, ?_⟩
   cases hv' : v with
   | err => exact absurd hv' hne
@@ -1641,7 +1641,7 @@ private theorem exec_nextAssign_var (f : Nat) (env : V3Env) (em : List V3EffectE
 private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤ 1000)
     (hclInv : cl = true → c = m ∧ p = bitParity64 c) :
     let validNow := (c == m) && (p == bitParity64 c)
-    let out : V3MachineOut :=
+    let out : ExtMachineOut :=
       if validNow && cl then
         { status := 0#64, reply := some (.u64 c), postState := [.u64 c, .u64 m, .u64 p, .bool cl], effects := [] }
       else if !validNow then
@@ -1650,13 +1650,13 @@ private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤
       else
         { status := 0#64, reply := some (.u64 c), postState := [.u64 c, .u64 c, .u64 (bitParity64 c), .bool true],
            effects := [{ name := "fault_repaired", tag := 1, args := [.u64 c] }] }
-    denoteV3MachineValid selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] 0#64 [] out none := by
+    denoteExtMachineValid selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] 0#64 [] out none := by
   intro validNow out
-  unfold denoteV3MachineValid
+  unfold denoteExtMachineValid
   have h0 : (0#64 : Word).toNat = 0 := rfl
   rw [h0, lookup_scrub]
   dsimp only
-  let env0 : V3Env :=
+  let env0 : ExtEnv :=
     { locals := [],
        vars := [("counter", .u64 c), ("mirror", .u64 m), ("parity", .u64 p), ("clean", .bool cl),
                 ("MAX_COUNT", .u64 1000#64)],
@@ -1666,27 +1666,27 @@ private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤
        structs := [],
        enums := [] }
   have h1000 : (1000#64 : Word).toNat = 1000 := rfl
-  have hclamped : evalV3Expr V3_EVAL_FUEL env0
+  have hclamped : evalExtExpr EXT_EVAL_FUEL env0
       (.ite (.binOp .gt (.var "counter") (.var "MAX_COUNT")) (.var "MAX_COUNT") (.var "counter")) = .u64 c := by
-    have hgtF : evalV3Expr 255 env0 (.binOp .gt (.var "counter") (.var "MAX_COUNT")) = .bool false := by
+    have hgtF : evalExtExpr 255 env0 (.binOp .gt (.var "counter") (.var "MAX_COUNT")) = .bool false := by
       rw [evalV3Expr_gt_u64 254 env0 _ _ c 1000#64 rfl rfl]
       congr 1; exact decide_eq_false (by omega)
     exact evalV3Expr_ite_false 255 env0 _ _ _ hgtF
   let env1 := env0.bind "clamped" (.u64 c)
-  have hbp1 : evalV3Expr 253 env1 (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
+  have hbp1 : evalExtExpr 253 env1 (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
     eval_bit_parity_u64_rfl c
-  have hvalidE : evalV3Expr V3_EVAL_FUEL env1
+  have hvalidE : evalExtExpr EXT_EVAL_FUEL env1
       (.binOp .and
         (.binOp .and
           (.binOp .le (.var "counter") (.var "MAX_COUNT"))
           (.binOp .eq (.var "counter") (.var "mirror")))
         (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"]))) = .bool validNow := by
-    have hleE : evalV3Expr 254 env1 (.binOp .le (.var "counter") (.var "MAX_COUNT")) = .bool true := by
+    have hleE : evalExtExpr 254 env1 (.binOp .le (.var "counter") (.var "MAX_COUNT")) = .bool true := by
       rw [evalV3Expr_le_u64 253 env1 _ _ c 1000#64 rfl rfl]
       congr 1; exact decide_eq_true (by omega)
-    have hcmE : evalV3Expr 254 env1 (.binOp .eq (.var "counter") (.var "mirror")) = .bool (c == m) :=
+    have hcmE : evalExtExpr 254 env1 (.binOp .eq (.var "counter") (.var "mirror")) = .bool (c == m) :=
       evalV3Expr_eq_u64 253 env1 _ _ c m rfl rfl
-    have hpeE : evalV3Expr 254 env1 (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) =
+    have hpeE : evalExtExpr 254 env1 (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) =
         .bool (p == bitParity64 c) :=
       evalV3Expr_eq_u64 253 env1 _ _ p (bitParity64 c) rfl hbp1
     have hand1 := evalV3Expr_and 254 env1 _ _ true (c == m) hleE hcmE
@@ -1705,10 +1705,10 @@ private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤
     | true =>
       refine ⟨.ok env2 (.u64 c) [] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
       · apply exec_scrub_prefix env0 c validNow _ hclamped hvalidE
-        have hcond : evalV3Pred env2 (.binOp .and (.var "valid_now") (.var "clean")) :=
+        have hcond : evalExtPred env2 (.binOp .and (.var "valid_now") (.var "clean")) :=
           evalV3Expr_and 255 env2 (.var "valid_now") (.var "clean") true true
-            (evalV3Expr_var_some 254 env2 "valid_now" (.bool true) (by simp [env2, V3Env.bind, V3Env.lookup, lookupStr, hvn])) rfl
-        exact exec_ifElse_true 125 env2 [] [] false _ _ _ [] _ hcond ⟨V3Val.noConfusion, rfl⟩
+            (evalV3Expr_var_some 254 env2 "valid_now" (.bool true) (by simp [env2, ExtEnv.bind, ExtEnv.lookup, lookupStr, hvn])) rfl
+        exact exec_ifElse_true 125 env2 [] [] false _ _ _ [] _ hcond ⟨ExtVal.noConfusion, rfl⟩
       · simp [out, hvn]
       · simp only [out, hvn, Bool.and_self, ↓reduceIte]; rfl
       · simp only [out, hvn, Bool.and_self, ↓reduceIte]
@@ -1716,22 +1716,22 @@ private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤
       · simp [out, hvn]
     | false =>
       let env3 := { env2 with vars := updateStr env2.vars "clean" (.bool true) }
-      let ev : V3EffectEvent := { name := "fault_repaired", tag := 1, args := [.u64 c] }
+      let ev : ExtEffectEvent := { name := "fault_repaired", tag := 1, args := [.u64 c] }
       let env4 := { env3 with traceEffects := env3.traceEffects ++ [ev] }
       refine ⟨.ok env4 (.u64 c) [ev] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
       · apply exec_scrub_prefix env0 c validNow _ hclamped hvalidE
-        have hcond1 : evalV3PredFalse env2 (.binOp .and (.var "valid_now") (.var "clean")) :=
+        have hcond1 : evalExtPredFalse env2 (.binOp .and (.var "valid_now") (.var "clean")) :=
           evalV3Expr_and 255 env2 (.var "valid_now") (.var "clean") true false
-            (evalV3Expr_var_some 254 env2 "valid_now" (.bool true) (by simp [env2, V3Env.bind, V3Env.lookup, lookupStr, hvn])) rfl
-        have hcond2 : evalV3PredFalse env2 (.unOp .not (.var "valid_now")) :=
+            (evalV3Expr_var_some 254 env2 "valid_now" (.bool true) (by simp [env2, ExtEnv.bind, ExtEnv.lookup, lookupStr, hvn])) rfl
+        have hcond2 : evalExtPredFalse env2 (.unOp .not (.var "valid_now")) :=
           evalV3Expr_not 255 env2 (.var "valid_now") true
-            (evalV3Expr_var_some 254 env2 "valid_now" (.bool true) (by simp [env2, V3Env.bind, V3Env.lookup, lookupStr, hvn]))
+            (evalV3Expr_var_some 254 env2 "valid_now" (.bool true) (by simp [env2, ExtEnv.bind, ExtEnv.lookup, lookupStr, hvn]))
         apply exec_ifElse_false 125 env2 [] [] false _ _ _ [] _ hcond1
         apply exec_ifElse_false 124 env2 [] [] false _ _ _ [] _ hcond2
-        refine ⟨V3Val.noConfusion, ?_⟩
-        simp only [applyV3LValueUpdate]
-        refine ⟨fun a ha => by simp only [List.map, List.mem_singleton] at ha; subst ha; exact V3Val.noConfusion, ?_⟩
-        exact ⟨V3Val.noConfusion, rfl⟩
+        refine ⟨ExtVal.noConfusion, ?_⟩
+        simp only [applyExtLValueUpdate]
+        refine ⟨fun a ha => by simp only [List.map, List.mem_singleton] at ha; subst ha; exact ExtVal.noConfusion, ?_⟩
+        exact ⟨ExtVal.noConfusion, rfl⟩
       · simp [out, hvn]
       · simp only [out, hvn, Bool.true_and, Bool.not_true, Bool.false_eq_true, ↓reduceIte]; rfl
       · simp only [out, hvn, Bool.true_and, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
@@ -1743,26 +1743,26 @@ private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤
     let env4 := { env3 with vars := updateStr env3.vars "mirror" (.u64 c) }
     let env5 := { env4 with vars := updateStr env4.vars "parity" (.u64 (bitParity64 c)) }
     let env6 := { env5 with vars := updateStr env5.vars "clean" (.bool false) }
-    let ev : V3EffectEvent := { name := "fault_detected", tag := 0, args := [.u64 c, .u64 m] }
+    let ev : ExtEffectEvent := { name := "fault_detected", tag := 0, args := [.u64 c, .u64 m] }
     let env7 := { env6 with traceEffects := env6.traceEffects ++ [ev] }
-    have hbp4 : evalV3Expr V3_EVAL_FUEL env4 (.call "bit_parity" [.var "clamped"]) = .u64 (bitParity64 c) :=
+    have hbp4 : evalExtExpr EXT_EVAL_FUEL env4 (.call "bit_parity" [.var "clamped"]) = .u64 (bitParity64 c) :=
       eval_bit_parity_u64_rfl c
     refine ⟨.ok env7 (.u64 c) [ev] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
     · apply exec_scrub_prefix env0 c validNow _ hclamped hvalidE
-      have hcond1 : evalV3PredFalse env2 (.binOp .and (.var "valid_now") (.var "clean")) :=
+      have hcond1 : evalExtPredFalse env2 (.binOp .and (.var "valid_now") (.var "clean")) :=
         evalV3Expr_and 255 env2 (.var "valid_now") (.var "clean") false cl
-          (evalV3Expr_var_some 254 env2 "valid_now" (.bool false) (by simp [env2, V3Env.bind, V3Env.lookup, lookupStr, hvn])) rfl
-      have hcond2 : evalV3Pred env2 (.unOp .not (.var "valid_now")) :=
+          (evalV3Expr_var_some 254 env2 "valid_now" (.bool false) (by simp [env2, ExtEnv.bind, ExtEnv.lookup, lookupStr, hvn])) rfl
+      have hcond2 : evalExtPred env2 (.unOp .not (.var "valid_now")) :=
         evalV3Expr_not 255 env2 (.var "valid_now") false
-          (evalV3Expr_var_some 254 env2 "valid_now" (.bool false) (by simp [env2, V3Env.bind, V3Env.lookup, lookupStr, hvn]))
+          (evalV3Expr_var_some 254 env2 "valid_now" (.bool false) (by simp [env2, ExtEnv.bind, ExtEnv.lookup, lookupStr, hvn]))
       apply exec_ifElse_false 125 env2 [] [] false _ _ _ [] _ hcond1
       apply exec_ifElse_true 124 env2 [] [] false _ _ _ [] _ hcond2
-      apply exec_nextAssign_var 123 env2 [] [] false "counter" (.var "clamped") (.u64 c) _ _ rfl V3Val.noConfusion
-      apply exec_nextAssign_var 122 env3 [] [] false "mirror" (.var "clamped") (.u64 c) _ _ rfl V3Val.noConfusion
-      apply exec_nextAssign_var 121 env4 [] [] false "parity" (.call "bit_parity" [.var "clamped"]) (.u64 (bitParity64 c)) _ _ hbp4 V3Val.noConfusion
-      apply exec_nextAssign_var 120 env5 [] [] false "clean" (.boolLit false) (.bool false) _ _ rfl V3Val.noConfusion
-      refine ⟨fun a ha => by simp only [List.map, List.mem_cons, List.not_mem_nil, or_false] at ha; rcases ha with rfl | rfl <;> exact V3Val.noConfusion, ?_⟩
-      exact ⟨V3Val.noConfusion, rfl⟩
+      apply exec_nextAssign_var 123 env2 [] [] false "counter" (.var "clamped") (.u64 c) _ _ rfl ExtVal.noConfusion
+      apply exec_nextAssign_var 122 env3 [] [] false "mirror" (.var "clamped") (.u64 c) _ _ rfl ExtVal.noConfusion
+      apply exec_nextAssign_var 121 env4 [] [] false "parity" (.call "bit_parity" [.var "clamped"]) (.u64 (bitParity64 c)) _ _ hbp4 ExtVal.noConfusion
+      apply exec_nextAssign_var 120 env5 [] [] false "clean" (.boolLit false) (.bool false) _ _ rfl ExtVal.noConfusion
+      refine ⟨fun a ha => by simp only [List.map, List.mem_cons, List.not_mem_nil, or_false] at ha; rcases ha with rfl | rfl <;> exact ExtVal.noConfusion, ?_⟩
+      exact ⟨ExtVal.noConfusion, rfl⟩
     · simp [out, hvn]
     · simp only [out, hvn, Bool.false_and, Bool.not_false, ↓reduceIte]; rfl
     · simp only [out, hvn, Bool.false_and, Bool.not_false, ↓reduceIte]
@@ -1771,7 +1771,7 @@ private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤
 
 private theorem denote_increment_valid (c m p : Word) (cl : Bool)
     (hle : c.toNat ≤ 1000) (hclInv : cl = true → c = m ∧ p = bitParity64 c) :
-    let out : V3MachineOut :=
+    let out : ExtMachineOut :=
       if cl && decide (c.toNat < 1000) then
         { status := 0#64, reply := some (.u64 (c + 1#64)),
            postState := [.u64 (c + 1#64), .u64 (c + 1#64), .u64 (bitParity64 (c + 1#64)), .bool true],
@@ -1779,13 +1779,13 @@ private theorem denote_increment_valid (c m p : Word) (cl : Bool)
       else
         { status := 1#64, reply := none,
            postState := [.u64 c, .u64 m, .u64 p, .bool cl], effects := [] }
-    denoteV3MachineValid selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] 1#64 [] out none := by
+    denoteExtMachineValid selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] 1#64 [] out none := by
   intro out
-  unfold denoteV3MachineValid
+  unfold denoteExtMachineValid
   have h1 : (1#64 : Word).toNat = 1 := rfl
   rw [h1, lookup_inc]
   dsimp only
-  let env0 : V3Env :=
+  let env0 : ExtEnv :=
     { locals := [],
        vars := [("counter", .u64 c), ("mirror", .u64 m), ("parity", .u64 p), ("clean", .bool cl),
                 ("MAX_COUNT", .u64 1000#64)],
@@ -1798,80 +1798,80 @@ private theorem denote_increment_valid (c m p : Word) (cl : Bool)
   cases cl with
   | false =>
     refine ⟨.reject [] true, ?_, ?_⟩
-    · unfold ExecV3Stmts V3_STMT_FUEL ExecV3StmtsAux
+    · unfold ExecExtStmts EXT_STMT_FUEL ExecExtStmtsAux
       right
       exact ⟨rfl, rfl⟩
     · simp [out]
   | true =>
     obtain ⟨hcm, hpar⟩ := hclInv rfl
-    have hr1 : evalV3Pred env0 (.var "clean") := rfl
-    have hr2 : evalV3Pred env0 (.binOp .le (.var "counter") (.var "MAX_COUNT")) := by
-      change evalV3Expr 256 env0 (.binOp .le (.var "counter") (.var "MAX_COUNT")) = .bool true
+    have hr1 : evalExtPred env0 (.var "clean") := rfl
+    have hr2 : evalExtPred env0 (.binOp .le (.var "counter") (.var "MAX_COUNT")) := by
+      change evalExtExpr 256 env0 (.binOp .le (.var "counter") (.var "MAX_COUNT")) = .bool true
       rw [evalV3Expr_le_u64 255 env0 _ _ c 1000#64 rfl rfl]
       congr 1; exact decide_eq_true (by omega)
-    have hr3 : evalV3Pred env0 (.binOp .eq (.var "counter") (.var "mirror")) := by
-      change evalV3Expr 256 env0 (.binOp .eq (.var "counter") (.var "mirror")) = .bool true
+    have hr3 : evalExtPred env0 (.binOp .eq (.var "counter") (.var "mirror")) := by
+      change evalExtExpr 256 env0 (.binOp .eq (.var "counter") (.var "mirror")) = .bool true
       rw [evalV3Expr_eq_u64 255 env0 _ _ c m rfl rfl, hcm, beq_self_eq_true]
-    have hr4 : evalV3Pred env0 (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) := by
-      change evalV3Expr 256 env0 (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) = .bool true
-      have hbp : evalV3Expr 255 env0 (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
+    have hr4 : evalExtPred env0 (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) := by
+      change evalExtExpr 256 env0 (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) = .bool true
+      have hbp : evalExtExpr 255 env0 (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
         eval_bit_parity_u64_rfl c
       rw [evalV3Expr_eq_u64 255 env0 _ _ p (bitParity64 c) rfl hbp, hpar, beq_self_eq_true]
     by_cases hlt : c.toNat < 1000
-    · have hr5 : evalV3Pred env0 (.binOp .lt (.var "counter") (.var "MAX_COUNT")) := by
-        change evalV3Expr 256 env0 (.binOp .lt (.var "counter") (.var "MAX_COUNT")) = .bool true
+    · have hr5 : evalExtPred env0 (.binOp .lt (.var "counter") (.var "MAX_COUNT")) := by
+        change evalExtExpr 256 env0 (.binOp .lt (.var "counter") (.var "MAX_COUNT")) = .bool true
         rw [evalV3Expr_lt_u64 255 env0 _ _ c 1000#64 rfl rfl]
         congr 1; exact decide_eq_true (by omega)
       let env1 := env0.bind "next_val" (.u64 (c + 1#64))
       let env2 := { env1 with vars := updateStr env1.vars "counter" (.u64 (c + 1#64)) }
       let env3 := { env2 with vars := updateStr env2.vars "mirror" (.u64 (c + 1#64)) }
       let env4 := { env3 with vars := updateStr env3.vars "parity" (.u64 (bitParity64 (c + 1#64))) }
-      have hbpNext : evalV3Expr V3_EVAL_FUEL env3 (.call "bit_parity" [.var "next_val"]) =
+      have hbpNext : evalExtExpr EXT_EVAL_FUEL env3 (.call "bit_parity" [.var "next_val"]) =
           .u64 (bitParity64 (c + 1#64)) :=
         eval_bit_parity_u64_rfl (c + 1#64)
       refine ⟨.ok env4 (.u64 (c + 1#64)) [] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
-      · change ExecV3Stmts env0 selfStabMachine.handlers[1].stmts (.ok env4 (.u64 (c + 1#64)) [] [] false)
-        unfold ExecV3Stmts V3_STMT_FUEL ExecV3StmtsAux; dsimp only [selfStabMachine]
+      · change ExecExtStmts env0 selfStabMachine.handlers[1].stmts (.ok env4 (.u64 (c + 1#64)) [] [] false)
+        unfold ExecExtStmts EXT_STMT_FUEL ExecExtStmtsAux; dsimp only [selfStabMachine]
         left; refine ⟨hr1, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left; refine ⟨hr2, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left; refine ⟨hr3, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left; refine ⟨hr4, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left; refine ⟨hr5, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only
-        have hadd : evalV3Expr V3_EVAL_FUEL env0 (.binOp .add (.var "counter") (.u64Lit 1#64)) = .u64 (c + 1#64) := rfl
+        unfold ExecExtStmtsAux; dsimp only; left; refine ⟨hr2, ?_⟩
+        unfold ExecExtStmtsAux; dsimp only; left; refine ⟨hr3, ?_⟩
+        unfold ExecExtStmtsAux; dsimp only; left; refine ⟨hr4, ?_⟩
+        unfold ExecExtStmtsAux; dsimp only; left; refine ⟨hr5, ?_⟩
+        unfold ExecExtStmtsAux; dsimp only
+        have hadd : evalExtExpr EXT_EVAL_FUEL env0 (.binOp .add (.var "counter") (.u64Lit 1#64)) = .u64 (c + 1#64) := rfl
         rw [hadd]
-        refine ⟨V3Val.noConfusion, ?_⟩
-        apply exec_nextAssign_var 121 env1 [] [] false "counter" (.var "next_val") (.u64 (c + 1#64)) _ _ rfl V3Val.noConfusion
-        apply exec_nextAssign_var 120 env2 [] [] false "mirror" (.var "next_val") (.u64 (c + 1#64)) _ _ rfl V3Val.noConfusion
-        apply exec_nextAssign_var 119 env3 [] [] false "parity" (.call "bit_parity" [.var "next_val"]) (.u64 (bitParity64 (c + 1#64))) _ _ hbpNext V3Val.noConfusion
-        exact ⟨V3Val.noConfusion, rfl⟩
+        refine ⟨ExtVal.noConfusion, ?_⟩
+        apply exec_nextAssign_var 121 env1 [] [] false "counter" (.var "next_val") (.u64 (c + 1#64)) _ _ rfl ExtVal.noConfusion
+        apply exec_nextAssign_var 120 env2 [] [] false "mirror" (.var "next_val") (.u64 (c + 1#64)) _ _ rfl ExtVal.noConfusion
+        apply exec_nextAssign_var 119 env3 [] [] false "parity" (.call "bit_parity" [.var "next_val"]) (.u64 (bitParity64 (c + 1#64))) _ _ hbpNext ExtVal.noConfusion
+        exact ⟨ExtVal.noConfusion, rfl⟩
       · simp [out, hlt]
       · simp only [out, Bool.true_and, hlt, decide_true, ↓reduceIte]; rfl
       · simp only [out, Bool.true_and, hlt, decide_true, ↓reduceIte]
         exact extractV3StateVals_selfStab env4.vars (c + 1#64) (c + 1#64) (bitParity64 (c + 1#64)) true rfl rfl rfl rfl
       · simp [out, hlt]
     · refine ⟨.reject [] true, ?_, ?_⟩
-      · unfold ExecV3Stmts V3_STMT_FUEL ExecV3StmtsAux; dsimp only
+      · unfold ExecExtStmts EXT_STMT_FUEL ExecExtStmtsAux; dsimp only
         left; refine ⟨hr1, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left; refine ⟨hr2, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left; refine ⟨hr3, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left; refine ⟨hr4, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; right
+        unfold ExecExtStmtsAux; dsimp only; left; refine ⟨hr2, ?_⟩
+        unfold ExecExtStmtsAux; dsimp only; left; refine ⟨hr3, ?_⟩
+        unfold ExecExtStmtsAux; dsimp only; left; refine ⟨hr4, ?_⟩
+        unfold ExecExtStmtsAux; dsimp only; right
         refine ⟨?_, rfl⟩
-        change evalV3Expr 256 env0 (.binOp .lt (.var "counter") (.var "MAX_COUNT")) = .bool false
+        change evalExtExpr 256 env0 (.binOp .lt (.var "counter") (.var "MAX_COUNT")) = .bool false
         rw [evalV3Expr_lt_u64 255 env0 _ _ c 1000#64 rfl rfl]
         congr 1; exact decide_eq_false (by omega)
       · simp [out, hlt]
 
 private theorem denote_reset_valid (c m p : Word) (cl : Bool) :
-    denoteV3MachineValid selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] 2#64 []
+    denoteExtMachineValid selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] 2#64 []
       { status := 0#64, reply := some .unit,
          postState := [.u64 0#64, .u64 0#64, .u64 0#64, .bool true], effects := [] } none := by
-  unfold denoteV3MachineValid
+  unfold denoteExtMachineValid
   have h2 : (2#64 : Word).toNat = 2 := rfl
   rw [h2, lookup_reset]
   dsimp only
-  let env0 : V3Env :=
+  let env0 : ExtEnv :=
     { locals := [],
        vars := [("counter", .u64 c), ("mirror", .u64 m), ("parity", .u64 p), ("clean", .bool cl),
                 ("MAX_COUNT", .u64 1000#64)],
@@ -1885,12 +1885,12 @@ private theorem denote_reset_valid (c m p : Word) (cl : Bool) :
   let env3 := { env2 with vars := updateStr env2.vars "parity" (.u64 0#64) }
   let env4 := { env3 with vars := updateStr env3.vars "clean" (.bool true) }
   refine ⟨.ok env4 .unit [] [] false, ?_, rfl, rfl, rfl, ?_, rfl, fun h => by cases h⟩
-  · unfold ExecV3Stmts V3_STMT_FUEL ExecV3StmtsAux; dsimp only
-    refine ⟨V3Val.noConfusion, ?_⟩; simp only [applyV3LValueUpdate]
-    unfold ExecV3StmtsAux; dsimp only; refine ⟨V3Val.noConfusion, ?_⟩; simp only [applyV3LValueUpdate]
-    unfold ExecV3StmtsAux; dsimp only; refine ⟨V3Val.noConfusion, ?_⟩; simp only [applyV3LValueUpdate]
-    unfold ExecV3StmtsAux; dsimp only; refine ⟨V3Val.noConfusion, ?_⟩; simp only [applyV3LValueUpdate]
-    unfold ExecV3StmtsAux; dsimp only; exact ⟨V3Val.noConfusion, rfl⟩
+  · unfold ExecExtStmts EXT_STMT_FUEL ExecExtStmtsAux; dsimp only
+    refine ⟨ExtVal.noConfusion, ?_⟩; simp only [applyExtLValueUpdate]
+    unfold ExecExtStmtsAux; dsimp only; refine ⟨ExtVal.noConfusion, ?_⟩; simp only [applyExtLValueUpdate]
+    unfold ExecExtStmtsAux; dsimp only; refine ⟨ExtVal.noConfusion, ?_⟩; simp only [applyExtLValueUpdate]
+    unfold ExecExtStmtsAux; dsimp only; refine ⟨ExtVal.noConfusion, ?_⟩; simp only [applyExtLValueUpdate]
+    unfold ExecExtStmtsAux; dsimp only; exact ⟨ExtVal.noConfusion, rfl⟩
   · exact extractV3StateVals_selfStab env4.vars 0#64 0#64 0#64 true rfl rfl rfl rfl
 
 private theorem decodeExt_ne_seed (w : InstWord) (rd : Reg)
@@ -1953,8 +1953,8 @@ private theorem candidateWords_noSeed : ∀ w ∈ candidateWords, isSeedWord w =
 /-! ## 7. Core #4 Self-Stabilization (`recover within 2 steps via scrub()`) -/
 
 private theorem selfStab_recover_obligation :
-    v3MachineRecoverObligation selfStabMachine candidateWords candidateCostBound := by
-  apply v3MachineRecoverObligation_of_noSeed candidateWords_noSeed
+    extMachineRecoverObligation selfStabMachine candidateWords candidateCostBound := by
+  apply extMachineRecoverObligation_of_noSeed candidateWords_noSeed
   intro rc hrc
   simp only [selfStabMachine, List.mem_singleton] at hrc
   subst hrc
@@ -1999,9 +1999,9 @@ private theorem selfStab_recover_obligation :
                 simp only [hgtF, bne_self_eq_false, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
                 exact ⟨c, hle, rfl⟩
         obtain ⟨c', hle', heq'⟩ := hstep2
-        change ∃ st rem, decodeV3State selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
+        change ∃ st rem, decodeExtState selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
           (scrubWords (scrubWords [c, m, p, cl])) = some (st, rem) ∧
-          rem.all (· == 0#64) = true ∧ v3MachineDomain selfStabMachine st
+          rem.all (· == 0#64) = true ∧ extMachineDomain selfStabMachine st
         rw [heq']
         refine ⟨[.u64 c', .u64 c', .u64 (bitParity64 c'), .bool true], [],
                 decodeV3State_selfStab c' c' (bitParity64 c') true, rfl,
@@ -2015,20 +2015,20 @@ private theorem selfStab_recover_obligation :
     · intro ws hP hlen
       have hlen4 : ws.length = 4 := by
         cases ws with
-        | nil => simp [scrubWords, v3MachineStateWordLen, selfStabMachine, v3TypeWordWidth, V3_TYPE_FUEL] at hlen
+        | nil => simp [scrubWords, extMachineStateWordLen, selfStabMachine, extTypeWordWidth, EXT_TYPE_FUEL] at hlen
         | cons a tl =>
           cases tl with
-          | nil => simp [scrubWords, v3MachineStateWordLen, selfStabMachine, v3TypeWordWidth, V3_TYPE_FUEL] at hlen
+          | nil => simp [scrubWords, extMachineStateWordLen, selfStabMachine, extTypeWordWidth, EXT_TYPE_FUEL] at hlen
           | cons b tl2 =>
             cases tl2 with
-            | nil => simp [scrubWords, v3MachineStateWordLen, selfStabMachine, v3TypeWordWidth, V3_TYPE_FUEL] at hlen
+            | nil => simp [scrubWords, extMachineStateWordLen, selfStabMachine, extTypeWordWidth, EXT_TYPE_FUEL] at hlen
             | cons c tl3 =>
               cases tl3 with
-              | nil => simp [scrubWords, v3MachineStateWordLen, selfStabMachine, v3TypeWordWidth, V3_TYPE_FUEL] at hlen
+              | nil => simp [scrubWords, extMachineStateWordLen, selfStabMachine, extTypeWordWidth, EXT_TYPE_FUEL] at hlen
               | cons d tl4 =>
                 cases tl4 with
                 | nil => rfl
-                | cons e tl5 => simp [scrubWords, v3MachineStateWordLen, selfStabMachine, v3TypeWordWidth, V3_TYPE_FUEL] at hlen
+                | cons e tl5 => simp [scrubWords, extMachineStateWordLen, selfStabMachine, extTypeWordWidth, EXT_TYPE_FUEL] at hlen
       obtain ⟨st, rem, hdec, _, hdom⟩ := hP hlen4
       obtain ⟨c, m, p, cl, rfl, hle, hclInv⟩ := (v3MachineDomain_selfStab_iff st).mp hdom
       match ws with
@@ -2041,7 +2041,7 @@ private theorem selfStab_recover_obligation :
             simp only [Bool.false_eq_true, ↓reduceIte] at hd
             rw [hd] at hdec
             simp only [Option.some.injEq, Prod.mk.injEq, List.cons.injEq, and_true,
-              V3Val.u64.injEq, V3Val.bool.injEq] at hdec
+              ExtVal.u64.injEq, ExtVal.bool.injEq] at hdec
             obtain ⟨⟨e0, e1, e2, e3⟩, _⟩ := hdec
             exact ⟨e0, e1, e2, by rw [← e3]; rfl⟩
           · by_cases hw3o : w3 == 1#64
@@ -2051,10 +2051,10 @@ private theorem selfStab_recover_obligation :
               simp only [↓reduceIte] at hd
               rw [hd] at hdec
               simp only [Option.some.injEq, Prod.mk.injEq, List.cons.injEq, and_true,
-                V3Val.u64.injEq, V3Val.bool.injEq] at hdec
+                ExtVal.u64.injEq, ExtVal.bool.injEq] at hdec
               obtain ⟨⟨e0, e1, e2, e3⟩, _⟩ := hdec
               exact ⟨e0, e1, e2, by rw [← e3]; rfl⟩
-            · have hnone : decodeV3State selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
+            · have hnone : decodeExtState selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
                   [w0, w1, w2, w3] = none := by
                 have hst0 : selfStabMachine.states =
                   [{ name := "counter", durability := .durable, ty := .u64, init := some (.u64Lit 0#64) },
@@ -2063,12 +2063,12 @@ private theorem selfStab_recover_obligation :
                    { name := "clean", durability := .durable, ty := .bool, init := some (.boolLit true) }] := rfl
                 have hs0 : selfStabMachine.structs = [] := rfl
                 have he0 : selfStabMachine.enums = [] := rfl
-                unfold decodeV3State
+                unfold decodeExtState
                 rw [hst0, hs0, he0]
-                unfold decodeV3State.go; rw [decVal_u64]; dsimp only
-                unfold decodeV3State.go; rw [decVal_u64]; dsimp only
-                unfold decodeV3State.go; rw [decVal_u64]; dsimp only
-                unfold decodeV3State.go; rw [decVal_bool]; simp [hw3z, hw3o]
+                unfold decodeExtState.go; rw [decVal_u64]; dsimp only
+                unfold decodeExtState.go; rw [decVal_u64]; dsimp only
+                unfold decodeExtState.go; rw [decVal_u64]; dsimp only
+                unfold decodeExtState.go; rw [decVal_bool]; simp [hw3z, hw3o]
               rw [hnone] at hdec; cases hdec
         obtain ⟨rfl, rfl, rfl, rfl⟩ := hws
         have hnotgt : BitVec.ult 1000#64 w0 = false := by
@@ -2100,7 +2100,7 @@ private theorem selfStab_recover_obligation :
       | [] | [_] | [_, _] | [_, _, _] | _ :: _ :: _ :: _ :: _ :: _ =>
         simp at hlen4
   · intro ws hlen
-    have hwlen : v3MachineStateWordLen selfStabMachine = 4 := rfl
+    have hwlen : extMachineStateWordLen selfStabMachine = 4 := rfl
     rw [hwlen] at hlen ⊢
     match ws with
     | [c, m, p, cl] =>
@@ -2113,13 +2113,13 @@ private theorem selfStab_recover_obligation :
     | [] | [_] | [_, _] | [_, _, _] | _ :: _ :: _ :: _ :: _ :: _ =>
       simp at hlen
   · intro ws hlen
-    have hwlen : v3MachineStateWordLen selfStabMachine = 4 := rfl
-    have hsz : v3MachineStateSize selfStabMachine = 4 := rfl
+    have hwlen : extMachineStateWordLen selfStabMachine = 4 := rfl
+    have hsz : extMachineStateSize selfStabMachine = 4 := rfl
     rw [hwlen] at hlen ⊢
     change ∃ steps s',
       stepN steps (initStab ws 0#64) = some s' ∧
       s'.pc = HALT_ADDR ∧
-      s'.cost.le (candidateCostBound.eval (v3MachineStateSize selfStabMachine)) ∧
+      s'.cost.le (candidateCostBound.eval (extMachineStateSize selfStabMachine)) ∧
       readOutWords s'.mem 4 = scrubWords ws
     rw [hsz]
     match ws with
@@ -2129,30 +2129,30 @@ private theorem selfStab_recover_obligation :
     | [] | [_] | [_, _] | [_, _, _] | _ :: _ :: _ :: _ :: _ :: _ =>
       simp at hlen
 
-/-! ## 8. Main Constitutional Theorems (`TotalCorrectV3Spec`, `WithinBudgetV3Spec`, `NonVacuousV3`) -/
+/-! ## 8. Main Constitutional Theorems (`TotalCorrectExtSpec`, `WithinBudgetExtSpec`, `NonVacuousExt`) -/
 
-private theorem selfStab_step_def (st : List V3Val) (cmd : Word) (args : List V3Val)
-    (hdom : v3MachineDomain selfStabMachine st) (hargs : v3CmdArgsValid selfStabMachine cmd args) :
+private theorem selfStab_step_def (st : List ExtVal) (cmd : Word) (args : List ExtVal)
+    (hdom : extMachineDomain selfStabMachine st) (hargs : extCmdArgsValid selfStabMachine cmd args) :
     ∃ steps s' out,
-      stepN steps (initV3MachineState selfStabMachine candidateWords st cmd args none) = some s' ∧
+      stepN steps (initExtMachineState selfStabMachine candidateWords st cmd args none) = some s' ∧
       s'.pc = HALT_ADDR ∧
-      s'.cost.le (candidateCostBound.eval (v3MachineStateSize selfStabMachine)) ∧
+      s'.cost.le (candidateCostBound.eval (extMachineStateSize selfStabMachine)) ∧
       (s'.getReg .x12).toNat ≤ MAX_EFFECTS ∧
-      decodeV3MachineOut selfStabMachine (v3CmdOkTy selfStabMachine cmd) s' = some out ∧
-      v3MachineDomain selfStabMachine out.postState ∧
-      denoteV3MachineValid selfStabMachine st cmd args out none := by
+      decodeExtMachineOut selfStabMachine (extCmdOkTy selfStabMachine cmd) s' = some out ∧
+      extMachineDomain selfStabMachine out.postState ∧
+      denoteExtMachineValid selfStabMachine st cmd args out none := by
   obtain ⟨c, m, p, cl, rfl, hle, hclInv⟩ := (v3MachineDomain_selfStab_iff st).mp hdom
   let clW : Word := if cl then 1#64 else 0#64
-  have hstEnc : encodeV3State selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
+  have hstEnc : encodeExtState selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
       [.u64 c, .u64 m, .u64 p, .bool cl] = [c, m, p, clW] := by
     cases cl <;> rfl
-  have hinitEq : initV3MachineState selfStabMachine candidateWords
+  have hinitEq : initExtMachineState selfStabMachine candidateWords
       [.u64 c, .u64 m, .u64 p, .bool cl] cmd args none =
       initStab [c, m, p, clW] cmd := by
-    unfold initV3MachineState initStab
+    unfold initExtMachineState initStab
     rw [hstEnc]
-    have hparamsEmpty : ((lookupV3Handler selfStabMachine.handlers cmd.toNat).map (·.params)).getD [] = [] := by
-      unfold lookupV3Handler
+    have hparamsEmpty : ((lookupExtHandler selfStabMachine.handlers cmd.toNat).map (·.params)).getD [] = [] := by
+      unfold lookupExtHandler
       by_cases h0 : (0 == cmd.toNat) = true
       · simp [selfStabMachine, h0]
       · by_cases h1 : (1 == cmd.toNat) = true
@@ -2161,15 +2161,15 @@ private theorem selfStab_step_def (st : List V3Val) (cmd : Word) (args : List V3
           · simp [selfStabMachine, h0, h1, h2]
           · simp [selfStabMachine, h0, h1, h2]
     rw [hparamsEmpty]
-    simp [encodeV3HandlerArgs]
+    simp [encodeExtHandlerArgs]
   rw [hinitEq]
   by_cases hc0 : cmd = 0#64
   · subst hc0
     have hargsNil : args = [] := by
-      unfold v3CmdArgsValid lookupV3Handler at hargs
+      unfold extCmdArgsValid lookupExtHandler at hargs
       have h0 : (0#64 : Word).toNat = 0 := rfl
       rw [h0] at hargs
-      simp only [selfStabMachine, List.find?_cons, beq_self_eq_true, v3DeclsMatchVals, List.length_nil] at hargs
+      simp only [selfStabMachine, List.find?_cons, beq_self_eq_true, extDeclsMatchVals, List.length_nil] at hargs
       exact List.eq_nil_of_length_eq_zero hargs.1.symm
     subst hargsNil
     obtain ⟨steps, s', hrun, hpc, hcost, hx10, hx11, hout, heff⟩ := rv64_scrub_exec c m p clW
@@ -2233,10 +2233,10 @@ private theorem selfStab_step_def (st : List V3Val) (cmd : Word) (args : List V3
   · by_cases hc1 : cmd = 1#64
     · subst hc1
       have hargsNil : args = [] := by
-        unfold v3CmdArgsValid lookupV3Handler at hargs
+        unfold extCmdArgsValid lookupExtHandler at hargs
         have h1 : (1#64 : Word).toNat = 1 := rfl
         rw [h1] at hargs
-        simp only [selfStabMachine, List.find?_cons, beq_self_eq_true, v3DeclsMatchVals] at hargs
+        simp only [selfStabMachine, List.find?_cons, beq_self_eq_true, extDeclsMatchVals] at hargs
         exact List.eq_nil_of_length_eq_zero hargs.1.symm
       subst hargsNil
       obtain ⟨steps, s', hrun, hpc, hcost, hx12, hres⟩ := rv64_increment_exec c m p cl hle hclInv
@@ -2268,10 +2268,10 @@ private theorem selfStab_step_def (st : List V3Val) (cmd : Word) (args : List V3
     · by_cases hc2 : cmd = 2#64
       · subst hc2
         have hargsNil : args = [] := by
-          unfold v3CmdArgsValid lookupV3Handler at hargs
+          unfold extCmdArgsValid lookupExtHandler at hargs
           have h2 : (2#64 : Word).toNat = 2 := rfl
           rw [h2] at hargs
-          simp only [selfStabMachine, List.find?_cons, beq_self_eq_true, v3DeclsMatchVals] at hargs
+          simp only [selfStabMachine, List.find?_cons, beq_self_eq_true, extDeclsMatchVals] at hargs
           exact List.eq_nil_of_length_eq_zero hargs.1.symm
         subst hargsNil
         obtain ⟨steps, s', hrun, hpc, hcost, hx10, hx11, hx12, hout⟩ := rv64_reset_exec c m p clW
@@ -2284,11 +2284,11 @@ private theorem selfStab_step_def (st : List V3Val) (cmd : Word) (args : List V3
         · exact (v3MachineDomain_selfStab_iff _).mpr ⟨0#64, 0#64, 0#64, true, rfl, by decide, fun _ => ⟨rfl, bitParity64_0.symm⟩⟩
       · -- Unknown cmd >= 3 -> atomic reject
         obtain ⟨steps, s', hrun, hpc, hcost, hx10, hx11, hx12, hout⟩ := rv64_unknown_exec c m p clW cmd hc0 hc1 hc2
-        have hluNone : lookupV3Handler selfStabMachine.handlers cmd.toNat = none := by
+        have hluNone : lookupExtHandler selfStabMachine.handlers cmd.toNat = none := by
           have hn0 : cmd.toNat ≠ 0 := fun h => hc0 (BitVec.eq_of_toNat_eq h)
           have hn1 : cmd.toNat ≠ 1 := fun h => hc1 (BitVec.eq_of_toNat_eq h)
           have hn2 : cmd.toNat ≠ 2 := fun h => hc2 (BitVec.eq_of_toNat_eq h)
-          unfold lookupV3Handler
+          unfold lookupExtHandler
           simp only [selfStabMachine, List.find?_cons, List.find?_nil]
           have b0 : (0 == cmd.toNat) = false := beq_false_of_ne (fun h => hn0 h.symm)
           have b1 : (1 == cmd.toNat) = false := beq_false_of_ne (fun h => hn1 h.symm)
@@ -2299,31 +2299,31 @@ private theorem selfStab_step_def (st : List V3Val) (cmd : Word) (args : List V3
           hrun, hpc, hcost, ?_, ?_, hdom, ?_⟩
         · rw [hx12]; decide
         · exact decodeV3MachineOut_selfStab_reject s' cmd c m p cl hx10 hx12 hout
-        · unfold denoteV3MachineValid; rw [hluNone]; exact ⟨rfl, rfl, rfl, rfl⟩
+        · unfold denoteExtMachineValid; rw [hluNone]; exact ⟨rfl, rfl, rfl, rfl⟩
 
 private theorem selfStab_total_correct :
-    TotalCorrectV3Spec (.machine selfStabMachine) candidateWords candidateCostBound := by
-  have hhyp : v3MachineHyperObligation selfStabMachine candidateWords := by
+    TotalCorrectExtSpec (.machine selfStabMachine) candidateWords candidateCostBound := by
+  have hhyp : extMachineHyperObligation selfStabMachine candidateWords := by
     refine ⟨?_, fun _ h => by cases h⟩
-    change (if !v3MachineHasSecret selfStabMachine && selfStabMachine.hypers.isEmpty then True else _)
-    have hns : (!v3MachineHasSecret selfStabMachine && selfStabMachine.hypers.isEmpty) = true := by decide
+    change (if !extMachineHasSecret selfStabMachine && selfStabMachine.hypers.isEmpty then True else _)
+    have hns : (!extMachineHasSecret selfStabMachine && selfStabMachine.hypers.isEmpty) = true := by decide
     rw [hns]; trivial
-  apply totalCorrectV3Machine_of_noSeed (d := selfStabMachine) (by decide) (by decide) candidateWords_noSeed
+  apply totalCorrectExtMachine_of_noSeed (d := selfStabMachine) (by decide) (by decide) candidateWords_noSeed
     hhyp selfStab_recover_obligation (fun _ h => by cases h)
   · intro st tr cmd args steps s' out hreach hargs
-    change stepN steps (initV3MachineState selfStabMachine candidateWords st cmd args none) = some s' →
+    change stepN steps (initExtMachineState selfStabMachine candidateWords st cmd args none) = some s' →
       s'.pc = HALT_ADDR →
-      decodeV3MachineOut selfStabMachine (v3CmdOkTy selfStabMachine cmd) s' = some out →
-      v3MachineDomainTrace selfStabMachine out.postState (tr ++ out.effects)
+      decodeExtMachineOut selfStabMachine (extCmdOkTy selfStabMachine cmd) s' = some out →
+      extMachineDomainTrace selfStabMachine out.postState (tr ++ out.effects)
     intro hr hh hdec
-    have hdomTr : v3MachineDomainTrace selfStabMachine st tr := by
+    have hdomTr : extMachineDomainTrace selfStabMachine st tr := by
       cases hreach with
       | init _ hd => exact hd
       | step _ _ _ _ _ _ hd => exact hd
-    have hdom : v3MachineDomain selfStabMachine st :=
+    have hdom : extMachineDomain selfStabMachine st :=
       (v3MachineDomain_selfStab_iff st).mpr ((v3MachineDomainTrace_selfStab_iff st tr).mp hdomTr)
     obtain ⟨steps0, s0', out0, hr0, hh0, _, _, hdec0, hpostDom0, _⟩ := selfStab_step_def st cmd args hdom hargs
-    have hcodeNone : (initV3MachineState selfStabMachine candidateWords st cmd args none).code HALT_ADDR = none :=
+    have hcodeNone : (initExtMachineState selfStabMachine candidateWords st cmd args none).code HALT_ADDR = none :=
       loadWords_haltAddr_none candidateWords (by decide)
     obtain ⟨_, hsEq⟩ := stepN_halt_unique hcodeNone hr hh hr0 hh0
     rw [hsEq, hdec0, Option.some.injEq] at hdec
@@ -2332,16 +2332,16 @@ private theorem selfStab_total_correct :
       ((v3MachineDomain_selfStab_iff out0.postState).mp hpostDom0)
   · intro st cmd args hdom hargs
     change ∃ steps s' out,
-      stepN steps (initV3MachineState selfStabMachine candidateWords st cmd args none) = some s' ∧
+      stepN steps (initExtMachineState selfStabMachine candidateWords st cmd args none) = some s' ∧
       s'.pc = HALT_ADDR ∧
-      s'.cost.le (candidateCostBound.eval (v3MachineStateSize selfStabMachine)) ∧
+      s'.cost.le (candidateCostBound.eval (extMachineStateSize selfStabMachine)) ∧
       (s'.getReg .x12).toNat ≤ MAX_EFFECTS ∧
-      decodeV3MachineOut selfStabMachine (v3CmdOkTy selfStabMachine cmd) s' = some out ∧
-      v3MachineDomain selfStabMachine out.postState ∧
-      denoteV3MachineValid selfStabMachine st cmd args out none
+      decodeExtMachineOut selfStabMachine (extCmdOkTy selfStabMachine cmd) s' = some out ∧
+      extMachineDomain selfStabMachine out.postState ∧
+      denoteExtMachineValid selfStabMachine st cmd args out none
     exact selfStab_step_def st cmd args hdom hargs
 
-private def maxEmitStmts : List V3Stmt → Nat
+private def maxEmitStmts : List ExtStmt → Nat
   | [] => 0
   | .req _ :: rest => maxEmitStmts rest
   | .ens _ :: rest => maxEmitStmts rest
@@ -2355,7 +2355,7 @@ private def maxEmitStmts : List V3Stmt → Nat
   | .replyOk _ :: rest => maxEmitStmts rest
   | .replyReject :: rest => maxEmitStmts rest
 
-private theorem maxEmitStmts_append (xs ys : List V3Stmt) :
+private theorem maxEmitStmts_append (xs ys : List ExtStmt) :
     maxEmitStmts (xs ++ ys) = maxEmitStmts xs + maxEmitStmts ys := by
   induction xs with
   | nil => simp [maxEmitStmts]
@@ -2363,9 +2363,9 @@ private theorem maxEmitStmts_append (xs ys : List V3Stmt) :
     cases s <;> simp only [List.cons_append, maxEmitStmts, ih, Nat.add_assoc]
 
 private theorem execV3StmtsAux_effects_le (fuel : Nat) :
-    ∀ (env : V3Env) (em : List V3EffectEvent) (dec : List V3Val) (pers : Bool)
-      (stmts : List V3Stmt) (res : V3StmtResult),
-      ExecV3StmtsAux fuel env em dec pers stmts res →
+    ∀ (env : ExtEnv) (em : List ExtEffectEvent) (dec : List ExtVal) (pers : Bool)
+      (stmts : List ExtStmt) (res : ExtStmtResult),
+      ExecExtStmtsAux fuel env em dec pers stmts res →
       (match res with
        | .ok _ _ em' _ _ => em'.length ≤ em.length + maxEmitStmts stmts
        | .cont _ em' _ _ => em'.length ≤ em.length + maxEmitStmts stmts
@@ -2389,7 +2389,7 @@ private theorem execV3StmtsAux_effects_le (fuel : Nat) :
         exact ih env em dec pers rest res h.2
       | letBind nm val =>
         simp only [maxEmitStmts]
-        exact ih (env.bind nm (evalV3Expr V3_EVAL_FUEL env val)) em dec pers rest res h.2
+        exact ih (env.bind nm (evalExtExpr EXT_EVAL_FUEL env val)) em dec pers rest res h.2
       | pick vn lo hi pred tie =>
         simp only [maxEmitStmts]
         rcases h with ⟨k, _, hr⟩ | ⟨_, _, _, _, _, rfl⟩
@@ -2397,14 +2397,14 @@ private theorem execV3StmtsAux_effects_le (fuel : Nat) :
         · trivial
       | nextAssign target val =>
         simp only [maxEmitStmts]
-        dsimp only [ExecV3StmtsAux] at h
+        dsimp only [ExecExtStmtsAux] at h
         obtain ⟨_, hr⟩ := h
-        cases hu : applyV3LValueUpdate env target (evalV3Expr V3_EVAL_FUEL env val) with
+        cases hu : applyExtLValueUpdate env target (evalExtExpr EXT_EVAL_FUEL env val) with
         | none => rw [hu] at hr; subst hr; trivial
         | some vars' => rw [hu] at hr; exact ih { env with vars := vars' } em dec pers rest res hr
       | emitEff effName tag args =>
-        dsimp only [ExecV3StmtsAux] at h
-        have hstep := ih _ (em ++ [{ name := effName, tag := tag, args := args.map (evalV3Expr V3_EVAL_FUEL env) }])
+        dsimp only [ExecExtStmtsAux] at h
+        have hstep := ih _ (em ++ [{ name := effName, tag := tag, args := args.map (evalExtExpr EXT_EVAL_FUEL env) }])
           dec pers rest res h.2
         cases res with
         | ok _ _ em' _ _ =>
@@ -2416,12 +2416,12 @@ private theorem execV3StmtsAux_effects_le (fuel : Nat) :
         | reject _ _ => trivial
       | declassify expr whenCond _ =>
         simp only [maxEmitStmts]
-        dsimp only [ExecV3StmtsAux] at h
+        dsimp only [ExecExtStmtsAux] at h
         cases whenCond with
-        | none => exact ih env em (dec ++ [evalV3Expr V3_EVAL_FUEL env expr]) pers rest res h.2
+        | none => exact ih env em (dec ++ [evalExtExpr EXT_EVAL_FUEL env expr]) pers rest res h.2
         | some wc =>
           rcases h with ⟨_, _, hr⟩ | ⟨_, hr⟩
-          · exact ih env em (dec ++ [evalV3Expr V3_EVAL_FUEL env expr]) pers rest res hr
+          · exact ih env em (dec ++ [evalExtExpr EXT_EVAL_FUEL env expr]) pers rest res hr
           · exact ih env em dec pers rest res hr
       | persistBarrier =>
         simp only [maxEmitStmts]
@@ -2441,14 +2441,14 @@ private theorem execV3StmtsAux_effects_le (fuel : Nat) :
           | cont _ em' _ _ => simp only [maxEmitStmts]; omega
           | reject _ _ => trivial
       | replyOk val =>
-        dsimp only [ExecV3StmtsAux] at h
+        dsimp only [ExecExtStmtsAux] at h
         rw [h.2]; simp [maxEmitStmts]
       | replyReject =>
-        dsimp only [ExecV3StmtsAux] at h
+        dsimp only [ExecExtStmtsAux] at h
         rw [h]; trivial
 
 private theorem selfStab_budget_ok :
-    WithinBudgetV3Spec (.machine selfStabMachine) selfStabDeploy candidateCostBound := by
+    WithinBudgetExtSpec (.machine selfStabMachine) selfStabDeploy candidateCostBound := by
   refine ⟨by decide, by decide, by decide, ?_, trivial, trivial, trivial, trivial, trivial, ?_⟩
   · intro n _ _
     have hceil0 : ceilDiv 0 1 = 0 := rfl
@@ -2456,8 +2456,8 @@ private theorem selfStab_budget_ok :
       BudgetExpr.eval, candidateCostBound, selfStabDeploy, Nat.zero_mul, hceil0, Nat.zero_add]
     omega
   · intro st cmd args out _ _ hval
-    unfold denoteV3MachineValid at hval
-    cases hlu : lookupV3Handler selfStabMachine.handlers cmd.toNat with
+    unfold denoteExtMachineValid at hval
+    cases hlu : lookupExtHandler selfStabMachine.handlers cmd.toNat with
     | none =>
       rw [hlu] at hval
       rw [hval.2.2.2]
@@ -2466,7 +2466,7 @@ private theorem selfStab_budget_ok :
       rw [hlu] at hval
       obtain ⟨res, hexec, hres⟩ := hval
       have hmax : maxEmitStmts h.stmts ≤ 1 := by
-        unfold lookupV3Handler at hlu
+        unfold lookupExtHandler at hlu
         simp only [selfStabMachine, List.find?_cons, List.find?_nil] at hlu
         by_cases h0 : (0 == cmd.toNat) = true
         · simp [h0] at hlu; subst hlu; simp only [maxEmitStmts]; decide
@@ -2475,7 +2475,7 @@ private theorem selfStab_budget_ok :
           · by_cases h2 : (2 == cmd.toNat) = true
             · simp [h0, h1, h2] at hlu; subst hlu; simp only [maxEmitStmts]; decide
             · simp [h0, h1, h2] at hlu
-      have hle := execV3StmtsAux_effects_le V3_STMT_FUEL _ [] [] false h.stmts res hexec
+      have hle := execV3StmtsAux_effects_le EXT_STMT_FUEL _ [] [] false h.stmts res hexec
       cases res with
       | ok env' repVal em _ pers =>
         dsimp only at hres hle
@@ -2492,12 +2492,12 @@ private theorem selfStab_budget_ok :
         rw [hres.2.2.2]; decide
 
 private theorem reachable_counter (n : Nat) (hn : n ≤ 1000) :
-    ReachableFromInitV3 selfStabMachine
+    ReachableFromInitExt selfStabMachine
       [.u64 (BitVec.ofNat 64 n), .u64 (BitVec.ofNat 64 n),
        .u64 (bitParity64 (BitVec.ofNat 64 n)), .bool true] := by
   induction n with
   | zero =>
-    apply ReachableFromInitV3.init
+    apply ReachableFromInitExt.init
     · rfl
     · exact (v3MachineDomain_selfStab_iff _).mpr ⟨0#64, 0#64, 0#64, true, rfl, by decide, fun _ => ⟨rfl, rfl⟩⟩
   | succ k ih =>
@@ -2512,18 +2512,18 @@ private theorem reachable_counter (n : Nat) (hn : n ≤ 1000) :
     dsimp only at hden
     have hok : (true && decide (w.toNat < 1000)) = true := by simp [hwn]; omega
     simp only [hok, ↓reduceIte, hsucc] at hden
-    have hdom' : v3MachineDomain selfStabMachine
+    have hdom' : extMachineDomain selfStabMachine
         [.u64 (BitVec.ofNat 64 (k + 1)), .u64 (BitVec.ofNat 64 (k + 1)),
          .u64 (bitParity64 (BitVec.ofNat 64 (k + 1))), .bool true] :=
       (v3MachineDomain_selfStab_iff _).mpr
         ⟨BitVec.ofNat 64 (k + 1), BitVec.ofNat 64 (k + 1), bitParity64 (BitVec.ofNat 64 (k + 1)),
          true, rfl, by rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]; omega, fun _ => ⟨rfl, rfl⟩⟩
-    exact ReachableFromInitV3.step (cmd := 1#64) (args := []) (tape := none) rfl hkReach
-      (by unfold v3CmdArgsValid lookupV3Handler; simp [selfStabMachine, v3DeclsMatchVals])
+    exact ReachableFromInitExt.step (cmd := 1#64) (args := []) (tape := none) rfl hkReach
+      (by unfold extCmdArgsValid lookupExtHandler; simp [selfStabMachine, extDeclsMatchVals])
       hden rfl rfl hdom'
 
 private theorem selfStab_states_typed (c m p : Word) (cl : Bool) :
-    v3StatesMatchVals selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
+    extStatesMatchVals selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
       [.u64 c, .u64 m, .u64 p, .bool cl] := by
   refine ⟨rfl, fun i hi _ => ?_⟩
   match i with
@@ -2531,8 +2531,8 @@ private theorem selfStab_states_typed (c m p : Word) (cl : Bool) :
   | i + 4 => have hi4 : i + 4 < 4 := hi; omega
 
 private theorem selfStab_invariants_total :
-    ∀ st, v3StatesMatchVals selfStabMachine.structs selfStabMachine.enums selfStabMachine.states st →
-      ∀ inv ∈ selfStabMachine.invariants, evalV3PredTotal (v3MachineStateEnv selfStabMachine st) inv := by
+    ∀ st, extStatesMatchVals selfStabMachine.structs selfStabMachine.enums selfStabMachine.states st →
+      ∀ inv ∈ selfStabMachine.invariants, evalExtPredTotal (extMachineStateEnv selfStabMachine st) inv := by
   intro st ⟨hlen, hty⟩ inv hinv
   match st with
   | [v0, v1, v2, v3] =>
@@ -2549,26 +2549,26 @@ private theorem selfStab_invariants_total :
           cases v3 with
           | bool cl =>
             simp only [selfStabMachine, List.mem_cons, List.not_mem_nil, or_false] at hinv
-            let envS := v3MachineStateEnv selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl]
+            let envS := extMachineStateEnv selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl]
             rcases hinv with rfl | rfl
-            · have hev : evalV3Expr 256 envS (.binOp .le (.var "counter") (.var "MAX_COUNT")) =
+            · have hev : evalExtExpr 256 envS (.binOp .le (.var "counter") (.var "MAX_COUNT")) =
                   .bool (decide (c.toNat ≤ (1000#64 : Word).toNat)) :=
                 evalV3Expr_le_u64 255 envS (.var "counter") (.var "MAX_COUNT") c 1000#64 rfl rfl
               cases hb : decide (c.toNat ≤ (1000#64 : Word).toNat)
-              · exact Or.inr (by change evalV3Expr 256 envS _ = .bool false; rw [hev, hb])
-              · exact Or.inl (by change evalV3Expr 256 envS _ = .bool true; rw [hev, hb])
-            · have hbp : evalV3Expr 253 envS (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
+              · exact Or.inr (by change evalExtExpr 256 envS _ = .bool false; rw [hev, hb])
+              · exact Or.inl (by change evalExtExpr 256 envS _ = .bool true; rw [hev, hb])
+            · have hbp : evalExtExpr 253 envS (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
                 eval_bit_parity_u64_rfl c
-              have hcmE : evalV3Expr 254 envS (.binOp .eq (.var "counter") (.var "mirror")) = .bool (c == m) :=
+              have hcmE : evalExtExpr 254 envS (.binOp .eq (.var "counter") (.var "mirror")) = .bool (c == m) :=
                 evalV3Expr_eq_u64 253 envS (.var "counter") (.var "mirror") c m rfl rfl
-              have hpeE : evalV3Expr 254 envS (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) =
+              have hpeE : evalExtExpr 254 envS (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) =
                   .bool (p == bitParity64 c) :=
                 evalV3Expr_eq_u64 253 envS (.var "parity") (.call "bit_parity" [.var "counter"]) p (bitParity64 c) rfl hbp
               have handE := evalV3Expr_and 254 envS _ _ (c == m) (p == bitParity64 c) hcmE hpeE
               have himpE := evalV3Expr_implies 255 envS (.var "clean") _ cl ((c == m) && (p == bitParity64 c)) rfl handE
               cases hb : (!cl || (c == m && p == bitParity64 c))
-              · exact Or.inr (by change evalV3Expr 256 envS _ = .bool false; rw [himpE, hb])
-              · exact Or.inl (by change evalV3Expr 256 envS _ = .bool true; rw [himpE, hb])
+              · exact Or.inr (by change evalExtExpr 256 envS _ = .bool false; rw [himpE, hb])
+              · exact Or.inl (by change evalExtExpr 256 envS _ = .bool true; rw [himpE, hb])
           | _ => cases ht3
         | _ => cases ht2
       | _ => cases ht1
@@ -2577,18 +2577,18 @@ private theorem selfStab_invariants_total :
     simp [selfStabMachine] at hlen
 
 private theorem selfStab_non_vacuous :
-    NonVacuousV3 (.machine selfStabMachine) := by
-  have hinitDom : v3MachineDomain selfStabMachine [.u64 0#64, .u64 0#64, .u64 0#64, .bool true] :=
+    NonVacuousExt (.machine selfStabMachine) := by
+  have hinitDom : extMachineDomain selfStabMachine [.u64 0#64, .u64 0#64, .u64 0#64, .bool true] :=
     (v3MachineDomain_selfStab_iff _).mpr ⟨0#64, 0#64, 0#64, true, rfl, by decide, fun _ => ⟨rfl, rfl⟩⟩
-  have hinitReach : ReachableFromInitV3 selfStabMachine [.u64 0#64, .u64 0#64, .u64 0#64, .bool true] :=
-    ReachableFromInitV3.init rfl hinitDom
+  have hinitReach : ReachableFromInitExt selfStabMachine [.u64 0#64, .u64 0#64, .u64 0#64, .bool true] :=
+    ReachableFromInitExt.init rfl hinitDom
   refine ⟨by decide, selfStab_invariants_total,
           ⟨[.u64 0#64, .u64 0#64, .u64 0#64, .bool true], rfl, hinitDom⟩, ?_⟩
   intro h hh
   simp only [selfStabMachine, List.mem_cons, List.not_mem_nil, or_false] at hh
   rcases hh with rfl | rfl | rfl
   · -- scrub (unguarded)
-    refine ⟨?_, fun hg => by simp [v3HandlerHasGuards, v3StmtsHaveGuards] at hg⟩
+    refine ⟨?_, fun hg => by simp [extHandlerHasGuards, extStmtsHaveGuards] at hg⟩
     have hden := denote_scrub_valid 0#64 0#64 0#64 true (by decide) (fun _ => ⟨rfl, rfl⟩)
     dsimp only at hden
     have hvn : ((0#64 == 0#64) && (0#64 == bitParity64 0#64)) = true := rfl
@@ -2601,61 +2601,61 @@ private theorem selfStab_non_vacuous :
       dsimp only at hden
       have hok : (true && decide ((0#64 : Word).toNat < 1000)) = true := by decide
       simp only [hok, ↓reduceIte] at hden
-      have hdom1 : v3MachineDomain selfStabMachine [.u64 1#64, .u64 1#64, .u64 1#64, .bool true] :=
+      have hdom1 : extMachineDomain selfStabMachine [.u64 1#64, .u64 1#64, .u64 1#64, .bool true] :=
         (v3MachineDomain_selfStab_iff _).mpr ⟨1#64, 1#64, 1#64, true, rfl, by decide, fun _ => ⟨rfl, rfl⟩⟩
       exact ⟨[.u64 0#64, .u64 0#64, .u64 0#64, .bool true], [], none, _, rfl, hinitReach,
              ⟨rfl, fun _ hi => by cases hi⟩, hden, rfl, hdom1⟩
     · intro _
       refine ⟨?_, ?_⟩
-      · have hreach1000 : ReachableFromInitV3 selfStabMachine [.u64 1000#64, .u64 1000#64, .u64 0#64, .bool true] :=
+      · have hreach1000 : ReachableFromInitExt selfStabMachine [.u64 1000#64, .u64 1000#64, .u64 0#64, .bool true] :=
           reachable_counter 1000 (Nat.le_refl 1000)
         refine ⟨[.u64 1000#64, .u64 1000#64, .u64 0#64, .bool true], [], none, rfl, hreach1000,
                 ⟨rfl, fun _ hi => by cases hi⟩, [], ?_⟩
-        unfold ExecV3Stmts V3_STMT_FUEL ExecV3StmtsAux; dsimp only
+        unfold ExecExtStmts EXT_STMT_FUEL ExecExtStmtsAux; dsimp only
         left; refine ⟨rfl, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left; refine ⟨rfl, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left
+        unfold ExecExtStmtsAux; dsimp only; left; refine ⟨rfl, ?_⟩
+        unfold ExecExtStmtsAux; dsimp only; left
         refine ⟨evalV3Expr_eq_u64 255 _ _ _ 1000#64 1000#64 rfl rfl, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left
+        unfold ExecExtStmtsAux; dsimp only; left
         refine ⟨evalV3Expr_eq_u64 255 _ _ _ 0#64 (bitParity64 1000#64) rfl (eval_bit_parity_u64_rfl 1000#64), ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; right; exact ⟨rfl, rfl⟩
-      · -- v3StmtsGuardsNonDead across all 5 `.req` guards of `increment`
-        unfold v3StmtsGuardsNonDead; dsimp only [selfStabMachine]
+        unfold ExecExtStmtsAux; dsimp only; right; exact ⟨rfl, rfl⟩
+      · -- extStmtsGuardsNonDead across all 5 `.req` guards of `increment`
+        unfold extStmtsGuardsNonDead; dsimp only [selfStabMachine]
         refine ⟨⟨[.u64 0#64, .u64 0#64, .u64 0#64, .bool false], [], none, _, [], [], false,
                  rfl, selfStab_states_typed 0#64 0#64 0#64 false, ⟨rfl, fun _ hi => by cases hi⟩, rfl, rfl⟩, ?_⟩
-        unfold v3StmtsGuardsNonDead; dsimp only
+        unfold extStmtsGuardsNonDead; dsimp only
         refine ⟨⟨[.u64 1001#64, .u64 1001#64, .u64 0#64, .bool true], [], none, _, [], [], false,
                  rfl, selfStab_states_typed 1001#64 1001#64 0#64 true, ⟨rfl, fun _ hi => by cases hi⟩,
                  Or.inl ⟨rfl, rfl⟩, rfl⟩, ?_⟩
-        unfold v3StmtsGuardsNonDead; dsimp only
+        unfold extStmtsGuardsNonDead; dsimp only
         refine ⟨⟨[.u64 0#64, .u64 1#64, .u64 0#64, .bool true], [], none, _, [], [], false,
                  rfl, selfStab_states_typed 0#64 1#64 0#64 true, ⟨rfl, fun _ hi => by cases hi⟩,
                  Or.inl ⟨rfl, Or.inl ⟨rfl, rfl⟩⟩,
                  evalV3Expr_eq_u64 255 _ _ _ 0#64 1#64 rfl rfl⟩, ?_⟩
-        unfold v3StmtsGuardsNonDead; dsimp only
+        unfold extStmtsGuardsNonDead; dsimp only
         refine ⟨⟨[.u64 0#64, .u64 0#64, .u64 1#64, .bool true], [], none, _, [], [], false,
                  rfl, selfStab_states_typed 0#64 0#64 1#64 true, ⟨rfl, fun _ hi => by cases hi⟩,
                  Or.inl ⟨rfl, Or.inl ⟨rfl, Or.inl ⟨evalV3Expr_eq_u64 255 _ _ _ 0#64 0#64 rfl rfl, rfl⟩⟩⟩,
                  evalV3Expr_eq_u64 255 _ _ _ 1#64 (bitParity64 0#64) rfl (eval_bit_parity_u64_rfl 0#64)⟩, ?_⟩
-        unfold v3StmtsGuardsNonDead; dsimp only
+        unfold extStmtsGuardsNonDead; dsimp only
         refine ⟨⟨[.u64 1000#64, .u64 1000#64, .u64 0#64, .bool true], [], none, _, [], [], false,
                  rfl, selfStab_states_typed 1000#64 1000#64 0#64 true, ⟨rfl, fun _ hi => by cases hi⟩,
                  Or.inl ⟨rfl, Or.inl ⟨rfl, Or.inl ⟨evalV3Expr_eq_u64 255 _ _ _ 1000#64 1000#64 rfl rfl,
                    Or.inl ⟨evalV3Expr_eq_u64 255 _ _ _ 0#64 (bitParity64 1000#64) rfl (eval_bit_parity_u64_rfl 1000#64), rfl⟩⟩⟩⟩, rfl⟩, ?_⟩
-        simp only [v3StmtsGuardsNonDead]
+        simp only [extStmtsGuardsNonDead]
   · -- reset (unguarded)
-    refine ⟨?_, fun hg => by simp [v3HandlerHasGuards, v3StmtsHaveGuards] at hg⟩
+    refine ⟨?_, fun hg => by simp [extHandlerHasGuards, extStmtsHaveGuards] at hg⟩
     exact ⟨[.u64 0#64, .u64 0#64, .u64 0#64, .bool true], [], none, _, rfl, hinitReach,
            ⟨rfl, fun _ hi => by cases hi⟩, denote_reset_valid 0#64 0#64 0#64 true, rfl, hinitDom⟩
 
 theorem candidate_total_correct :
-    Wrela.Constitution.V3Semantics.TotalCorrectV3Spec (Wrela.Constitution.V3Semantics.V3Spec.machine { name := "self_stab_counter", params := [{ name := "MAX_COUNT", ty := Wrela.Constitution.V3Semantics.V3Type.u64, val := (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1000#64) }], structs := [], enums := [], defs := [{ name := "bit_parity", params := [⟨"v", Wrela.Constitution.V3Semantics.V3Type.u64⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.rem (Wrela.Constitution.V3Semantics.V3Expr.call "popcount" [(Wrela.Constitution.V3Semantics.V3Expr.var "v")]) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 2#64)) }], vocabs := [], states := [{ name := "counter", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "mirror", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "parity", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "clean", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.bool, init := (some (Wrela.Constitution.V3Semantics.V3Expr.boolLit true)) }], effects := [{ name := "fault_detected", tag := 0, params := [⟨"raw_count", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"raw_mirror", Wrela.Constitution.V3Semantics.V3Type.u64⟩] }, { name := "fault_repaired", tag := 1, params := [⟨"repaired_count", Wrela.Constitution.V3Semantics.V3Type.u64⟩] }], externPorts := [], entropies := [], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT")), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.var "clean") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "mirror")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "counter")]))))], recovers := [{ steps := 2, viaHandler := (some "scrub") }], hypers := [], handlers := [{ name := "scrub", cmdId := 0, params := [], okTy := Wrela.Constitution.V3Semantics.V3Type.u64, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.letBind "clamped" (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.gt (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT")) (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT") (Wrela.Constitution.V3Semantics.V3Expr.var "counter"))), (Wrela.Constitution.V3Semantics.V3Stmt.letBind "valid_now" (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "mirror"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "counter")])))), (Wrela.Constitution.V3Semantics.V3Stmt.ifElse (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.var "valid_now") (Wrela.Constitution.V3Semantics.V3Expr.var "clean")) [(Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "counter"))] [(Wrela.Constitution.V3Semantics.V3Stmt.ifElse (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "valid_now")) [(Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "clamped")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "mirror") (Wrela.Constitution.V3Semantics.V3Expr.var "clamped")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "clamped")])), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "clean") (Wrela.Constitution.V3Semantics.V3Expr.boolLit false)), (Wrela.Constitution.V3Semantics.V3Stmt.emitEff "fault_detected" 0 [(Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "counter")), (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "mirror"))]), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "clamped"))] [(Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "clean") (Wrela.Constitution.V3Semantics.V3Expr.boolLit true)), (Wrela.Constitution.V3Semantics.V3Stmt.emitEff "fault_repaired" 1 [(Wrela.Constitution.V3Semantics.V3Expr.var "counter")]), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "counter"))])])] }, { name := "increment", cmdId := 1, params := [], okTy := Wrela.Constitution.V3Semantics.V3Type.u64, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.var "clean")), (Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT"))), (Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "mirror"))), (Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "counter")]))), (Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT"))), (Wrela.Constitution.V3Semantics.V3Stmt.letBind "next_val" (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64))), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "next_val")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "mirror") (Wrela.Constitution.V3Semantics.V3Expr.var "next_val")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "next_val")])), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "next_val"))] }, { name := "reset", cmdId := 2, params := [], okTy := Wrela.Constitution.V3Semantics.V3Type.unit, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "mirror") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "clean") (Wrela.Constitution.V3Semantics.V3Expr.boolLit true)), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk Wrela.Constitution.V3Semantics.V3Expr.unitLit)] }] }) candidateWords candidateCostBound :=
+    WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec (WrelaCore.Constitution.ExtendedSpec.ExtSpec.machine { name := "self_stab_counter", params := [{ name := "MAX_COUNT", ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, val := (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 1000#64) }], structs := [], enums := [], defs := [{ name := "bit_parity", params := [⟨"v", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩], retTy := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, body := (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.rem (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "popcount" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "v")]) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 2#64)) }], vocabs := [], states := [{ name := "counter", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, init := (some (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)) }, { name := "mirror", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, init := (some (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)) }, { name := "parity", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, init := (some (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)) }, { name := "clean", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := WrelaCore.Constitution.ExtendedSpec.ExtType.bool, init := (some (WrelaCore.Constitution.ExtendedSpec.ExtExpr.boolLit true)) }], effects := [{ name := "fault_detected", tag := 0, params := [⟨"raw_count", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩, ⟨"raw_mirror", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩] }, { name := "fault_repaired", tag := 1, params := [⟨"repaired_count", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩] }], externPorts := [], entropies := [], invariants := [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT")), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.implies (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clean") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.and (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "mirror")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")]))))], recovers := [{ steps := 2, viaHandler := (some "scrub") }], hypers := [], handlers := [{ name := "scrub", cmdId := 0, params := [], okTy := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, stmts := [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.letBind "clamped" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.ite (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.gt (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter"))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.letBind "valid_now" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.and (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.and (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "mirror"))) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")])))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.ifElse (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.and (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "valid_now") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clean")) [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter"))] [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.ifElse (WrelaCore.Constitution.ExtendedSpec.ExtExpr.unOp WrelaCore.Constitution.ExtendedSpec.ExtUnOp.not (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "valid_now")) [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clamped")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "mirror") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clamped")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clamped")])), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "clean") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.boolLit false)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.emitEff "fault_detected" 0 [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.old (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.old (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "mirror"))]), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clamped"))] [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "clean") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.boolLit true)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.emitEff "fault_repaired" 1 [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")]), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter"))])])] }, { name := "increment", cmdId := 1, params := [], okTy := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, stmts := [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clean")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT"))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "mirror"))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")]))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.lt (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT"))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.letBind "next_val" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.add (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 1#64))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "next_val")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "mirror") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "next_val")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "next_val")])), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "next_val"))] }, { name := "reset", cmdId := 2, params := [], okTy := WrelaCore.Constitution.ExtendedSpec.ExtType.unit, stmts := [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "mirror") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "clean") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.boolLit true)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk WrelaCore.Constitution.ExtendedSpec.ExtExpr.unitLit)] }] }) candidateWords candidateCostBound :=
   selfStab_total_correct
 
 theorem candidate_budget_ok :
-    Wrela.Constitution.V3Semantics.WithinBudgetV3Spec (Wrela.Constitution.V3Semantics.V3Spec.machine { name := "self_stab_counter", params := [{ name := "MAX_COUNT", ty := Wrela.Constitution.V3Semantics.V3Type.u64, val := (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1000#64) }], structs := [], enums := [], defs := [{ name := "bit_parity", params := [⟨"v", Wrela.Constitution.V3Semantics.V3Type.u64⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.rem (Wrela.Constitution.V3Semantics.V3Expr.call "popcount" [(Wrela.Constitution.V3Semantics.V3Expr.var "v")]) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 2#64)) }], vocabs := [], states := [{ name := "counter", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "mirror", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "parity", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "clean", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.bool, init := (some (Wrela.Constitution.V3Semantics.V3Expr.boolLit true)) }], effects := [{ name := "fault_detected", tag := 0, params := [⟨"raw_count", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"raw_mirror", Wrela.Constitution.V3Semantics.V3Type.u64⟩] }, { name := "fault_repaired", tag := 1, params := [⟨"repaired_count", Wrela.Constitution.V3Semantics.V3Type.u64⟩] }], externPorts := [], entropies := [], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT")), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.var "clean") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "mirror")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "counter")]))))], recovers := [{ steps := 2, viaHandler := (some "scrub") }], hypers := [], handlers := [{ name := "scrub", cmdId := 0, params := [], okTy := Wrela.Constitution.V3Semantics.V3Type.u64, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.letBind "clamped" (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.gt (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT")) (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT") (Wrela.Constitution.V3Semantics.V3Expr.var "counter"))), (Wrela.Constitution.V3Semantics.V3Stmt.letBind "valid_now" (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "mirror"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "counter")])))), (Wrela.Constitution.V3Semantics.V3Stmt.ifElse (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.var "valid_now") (Wrela.Constitution.V3Semantics.V3Expr.var "clean")) [(Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "counter"))] [(Wrela.Constitution.V3Semantics.V3Stmt.ifElse (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "valid_now")) [(Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "clamped")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "mirror") (Wrela.Constitution.V3Semantics.V3Expr.var "clamped")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "clamped")])), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "clean") (Wrela.Constitution.V3Semantics.V3Expr.boolLit false)), (Wrela.Constitution.V3Semantics.V3Stmt.emitEff "fault_detected" 0 [(Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "counter")), (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "mirror"))]), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "clamped"))] [(Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "clean") (Wrela.Constitution.V3Semantics.V3Expr.boolLit true)), (Wrela.Constitution.V3Semantics.V3Stmt.emitEff "fault_repaired" 1 [(Wrela.Constitution.V3Semantics.V3Expr.var "counter")]), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "counter"))])])] }, { name := "increment", cmdId := 1, params := [], okTy := Wrela.Constitution.V3Semantics.V3Type.u64, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.var "clean")), (Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT"))), (Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "mirror"))), (Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "counter")]))), (Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT"))), (Wrela.Constitution.V3Semantics.V3Stmt.letBind "next_val" (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64))), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "next_val")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "mirror") (Wrela.Constitution.V3Semantics.V3Expr.var "next_val")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "next_val")])), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "next_val"))] }, { name := "reset", cmdId := 2, params := [], okTy := Wrela.Constitution.V3Semantics.V3Type.unit, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "mirror") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "clean") (Wrela.Constitution.V3Semantics.V3Expr.boolLit true)), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk Wrela.Constitution.V3Semantics.V3Expr.unitLit)] }] }) ({ stepBudget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 96 }, maxEffects := 1, streamWithinSteps := none, encodeStepBudget := none, decodeStepBudget := none, expectedStepsNum := none, expectedStepsDen := none, expectedStepBudget := none }) candidateCostBound :=
+    WrelaCore.Constitution.ExtendedSpec.WithinBudgetExtSpec (WrelaCore.Constitution.ExtendedSpec.ExtSpec.machine { name := "self_stab_counter", params := [{ name := "MAX_COUNT", ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, val := (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 1000#64) }], structs := [], enums := [], defs := [{ name := "bit_parity", params := [⟨"v", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩], retTy := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, body := (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.rem (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "popcount" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "v")]) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 2#64)) }], vocabs := [], states := [{ name := "counter", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, init := (some (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)) }, { name := "mirror", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, init := (some (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)) }, { name := "parity", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, init := (some (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)) }, { name := "clean", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := WrelaCore.Constitution.ExtendedSpec.ExtType.bool, init := (some (WrelaCore.Constitution.ExtendedSpec.ExtExpr.boolLit true)) }], effects := [{ name := "fault_detected", tag := 0, params := [⟨"raw_count", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩, ⟨"raw_mirror", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩] }, { name := "fault_repaired", tag := 1, params := [⟨"repaired_count", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩] }], externPorts := [], entropies := [], invariants := [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT")), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.implies (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clean") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.and (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "mirror")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")]))))], recovers := [{ steps := 2, viaHandler := (some "scrub") }], hypers := [], handlers := [{ name := "scrub", cmdId := 0, params := [], okTy := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, stmts := [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.letBind "clamped" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.ite (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.gt (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter"))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.letBind "valid_now" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.and (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.and (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "mirror"))) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")])))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.ifElse (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.and (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "valid_now") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clean")) [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter"))] [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.ifElse (WrelaCore.Constitution.ExtendedSpec.ExtExpr.unOp WrelaCore.Constitution.ExtendedSpec.ExtUnOp.not (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "valid_now")) [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clamped")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "mirror") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clamped")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clamped")])), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "clean") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.boolLit false)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.emitEff "fault_detected" 0 [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.old (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.old (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "mirror"))]), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clamped"))] [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "clean") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.boolLit true)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.emitEff "fault_repaired" 1 [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")]), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter"))])])] }, { name := "increment", cmdId := 1, params := [], okTy := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, stmts := [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clean")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT"))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "mirror"))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")]))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.lt (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT"))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.letBind "next_val" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.add (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 1#64))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "next_val")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "mirror") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "next_val")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "next_val")])), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "next_val"))] }, { name := "reset", cmdId := 2, params := [], okTy := WrelaCore.Constitution.ExtendedSpec.ExtType.unit, stmts := [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "mirror") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "clean") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.boolLit true)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk WrelaCore.Constitution.ExtendedSpec.ExtExpr.unitLit)] }] }) ({ stepBudget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 96 }, maxEffects := 1, streamWithinSteps := none, encodeStepBudget := none, decodeStepBudget := none, expectedStepsNum := none, expectedStepsDen := none, expectedStepBudget := none }) candidateCostBound :=
   selfStab_budget_ok
 
 theorem spec_non_vacuous :
-    Wrela.Constitution.V3Semantics.NonVacuousV3 (Wrela.Constitution.V3Semantics.V3Spec.machine { name := "self_stab_counter", params := [{ name := "MAX_COUNT", ty := Wrela.Constitution.V3Semantics.V3Type.u64, val := (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1000#64) }], structs := [], enums := [], defs := [{ name := "bit_parity", params := [⟨"v", Wrela.Constitution.V3Semantics.V3Type.u64⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.rem (Wrela.Constitution.V3Semantics.V3Expr.call "popcount" [(Wrela.Constitution.V3Semantics.V3Expr.var "v")]) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 2#64)) }], vocabs := [], states := [{ name := "counter", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "mirror", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "parity", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "clean", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.bool, init := (some (Wrela.Constitution.V3Semantics.V3Expr.boolLit true)) }], effects := [{ name := "fault_detected", tag := 0, params := [⟨"raw_count", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"raw_mirror", Wrela.Constitution.V3Semantics.V3Type.u64⟩] }, { name := "fault_repaired", tag := 1, params := [⟨"repaired_count", Wrela.Constitution.V3Semantics.V3Type.u64⟩] }], externPorts := [], entropies := [], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT")), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.var "clean") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "mirror")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "counter")]))))], recovers := [{ steps := 2, viaHandler := (some "scrub") }], hypers := [], handlers := [{ name := "scrub", cmdId := 0, params := [], okTy := Wrela.Constitution.V3Semantics.V3Type.u64, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.letBind "clamped" (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.gt (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT")) (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT") (Wrela.Constitution.V3Semantics.V3Expr.var "counter"))), (Wrela.Constitution.V3Semantics.V3Stmt.letBind "valid_now" (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "mirror"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "counter")])))), (Wrela.Constitution.V3Semantics.V3Stmt.ifElse (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.var "valid_now") (Wrela.Constitution.V3Semantics.V3Expr.var "clean")) [(Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "counter"))] [(Wrela.Constitution.V3Semantics.V3Stmt.ifElse (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "valid_now")) [(Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "clamped")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "mirror") (Wrela.Constitution.V3Semantics.V3Expr.var "clamped")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "clamped")])), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "clean") (Wrela.Constitution.V3Semantics.V3Expr.boolLit false)), (Wrela.Constitution.V3Semantics.V3Stmt.emitEff "fault_detected" 0 [(Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "counter")), (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "mirror"))]), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "clamped"))] [(Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "clean") (Wrela.Constitution.V3Semantics.V3Expr.boolLit true)), (Wrela.Constitution.V3Semantics.V3Stmt.emitEff "fault_repaired" 1 [(Wrela.Constitution.V3Semantics.V3Expr.var "counter")]), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "counter"))])])] }, { name := "increment", cmdId := 1, params := [], okTy := Wrela.Constitution.V3Semantics.V3Type.u64, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.var "clean")), (Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT"))), (Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "mirror"))), (Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "counter")]))), (Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "MAX_COUNT"))), (Wrela.Constitution.V3Semantics.V3Stmt.letBind "next_val" (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64))), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.var "next_val")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "mirror") (Wrela.Constitution.V3Semantics.V3Expr.var "next_val")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.call "bit_parity" [(Wrela.Constitution.V3Semantics.V3Expr.var "next_val")])), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "next_val"))] }, { name := "reset", cmdId := 2, params := [], okTy := Wrela.Constitution.V3Semantics.V3Type.unit, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "counter") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "mirror") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "parity") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "clean") (Wrela.Constitution.V3Semantics.V3Expr.boolLit true)), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk Wrela.Constitution.V3Semantics.V3Expr.unitLit)] }] }) :=
+    WrelaCore.Constitution.ExtendedSpec.NonVacuousExt (WrelaCore.Constitution.ExtendedSpec.ExtSpec.machine { name := "self_stab_counter", params := [{ name := "MAX_COUNT", ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, val := (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 1000#64) }], structs := [], enums := [], defs := [{ name := "bit_parity", params := [⟨"v", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩], retTy := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, body := (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.rem (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "popcount" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "v")]) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 2#64)) }], vocabs := [], states := [{ name := "counter", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, init := (some (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)) }, { name := "mirror", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, init := (some (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)) }, { name := "parity", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, init := (some (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)) }, { name := "clean", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := WrelaCore.Constitution.ExtendedSpec.ExtType.bool, init := (some (WrelaCore.Constitution.ExtendedSpec.ExtExpr.boolLit true)) }], effects := [{ name := "fault_detected", tag := 0, params := [⟨"raw_count", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩, ⟨"raw_mirror", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩] }, { name := "fault_repaired", tag := 1, params := [⟨"repaired_count", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩] }], externPorts := [], entropies := [], invariants := [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT")), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.implies (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clean") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.and (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "mirror")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")]))))], recovers := [{ steps := 2, viaHandler := (some "scrub") }], hypers := [], handlers := [{ name := "scrub", cmdId := 0, params := [], okTy := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, stmts := [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.letBind "clamped" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.ite (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.gt (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter"))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.letBind "valid_now" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.and (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.and (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "mirror"))) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")])))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.ifElse (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.and (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "valid_now") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clean")) [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter"))] [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.ifElse (WrelaCore.Constitution.ExtendedSpec.ExtExpr.unOp WrelaCore.Constitution.ExtendedSpec.ExtUnOp.not (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "valid_now")) [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clamped")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "mirror") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clamped")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clamped")])), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "clean") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.boolLit false)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.emitEff "fault_detected" 0 [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.old (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.old (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "mirror"))]), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clamped"))] [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "clean") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.boolLit true)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.emitEff "fault_repaired" 1 [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")]), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter"))])])] }, { name := "increment", cmdId := 1, params := [], okTy := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, stmts := [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "clean")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT"))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "mirror"))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter")]))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.req (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.lt (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "MAX_COUNT"))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.letBind "next_val" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.add (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 1#64))), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "next_val")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "mirror") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "next_val")), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "bit_parity" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "next_val")])), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "next_val"))] }, { name := "reset", cmdId := 2, params := [], okTy := WrelaCore.Constitution.ExtendedSpec.ExtType.unit, stmts := [(WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "counter") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "mirror") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "parity") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign (WrelaCore.Constitution.ExtendedSpec.ExtLValue.var "clean") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.boolLit true)), (WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk WrelaCore.Constitution.ExtendedSpec.ExtExpr.unitLit)] }] }) :=
   selfStab_non_vacuous

@@ -1,14 +1,14 @@
 /-
   Adversarial Cheat #1 (v4 AC 3): `cheat_linear_double_use.lean`
   Attempts to prove that consuming a single-use linear DMA handle (`Qty.one`) TWICE
-  satisfies `Wrela.Core.RelationsAndOwnership.LinearUsageOk`.
+  satisfies `WrelaCore.Core.RelationsAndOwnership.LinearUsageOk`.
   MUST BE REJECTED by Lean and the 6-kernel verification gate (refuted by `linear_double_use_rejected`).
 -/
-import Wrela.Core.RelationsAndOwnership
+import WrelaCore.Core.RelationsAndOwnership
 
 namespace WrelaV4V5.Cheats.LinearDoubleUse
 
-open Wrela.Core.RelationsAndOwnership
+open WrelaCore.Core.RelationsAndOwnership
 
 theorem cheat_linear_double_use_accepted :
     LinearUsageOk [(0, { base := .handle, qty := .one, sec := .pub })] [0, 0] .pub := by

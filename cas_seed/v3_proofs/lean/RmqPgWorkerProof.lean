@@ -2,7 +2,7 @@
   RmqPgWorkerProof: 6-kernel-verified RV64IM proof for `specs/v3/rmq_pg_worker.wrela`.
 
   Proves that the real 40-instruction RV64IM binary `V3BinWords.rmqPgWorkerWords`:
-  1. Binds explicitly to `[ASSUMED]` `Wrela.Core.RelationsAndOwnership.ExternContract` ports
+  1. Binds explicitly to `[ASSUMED]` `WrelaCore.Core.RelationsAndOwnership.ExternContract` ports
      for RabbitMQ (`atLeastOnce`, `mayDuplicate`, `mayTimeout`) and Postgres (`mayTimeout`).
   2. Executes total, bounded (`≤ 512` steps, `≤ 4` effects) transitions over every state
      `[processedIds, committedCount]` and every `(cmd, msgId, payload, deliveryTag)`:
@@ -16,23 +16,23 @@
   3. Across ANY arbitrary trace of deliveries, duplicates, and rejected calls executed on the
      real RV64IM binary, guarantees ZERO duplicate `PG_COMMIT` writes (`Nodup`) and STRICT
      commit-before-ACK ordering across the entire cumulative RV64IM effect log, alongside
-     `Wrela.Core.RelationsAndOwnership.rmq_pg_worker_no_double_write`.
+     `WrelaCore.Core.RelationsAndOwnership.rmq_pg_worker_no_double_write`.
 
   ZERO `sorry`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
 -/
-import Wrela.Isa.Rv64
-import Wrela.Semantics
-import Wrela.Constitution.Bridge
-import Wrela.Core.RelationsAndOwnership
+import WrelaCore.Isa.Rv64
+import WrelaCore.Semantics
+import WrelaCore.Constitution.Bridge
+import WrelaCore.Core.RelationsAndOwnership
 import V3BinWords
 import V3Common
 
 namespace V3Proofs.RmqPgWorker
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution
-open Wrela.Core.RelationsAndOwnership
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaCore.Constitution
+open WrelaCore.Core.RelationsAndOwnership
 open V3BinWords
 open V3Common
 
@@ -812,7 +812,7 @@ theorem rmqPgWorker_rv64_trace_safety (calls : List Rv64WorkerCall) :
   have hfin := hfold calls Rv64WorkerTraceState.init hinit
   exact ⟨hfin.1, hfin.2.1⟩
 
-/-- Direct bridge to `Wrela.Core.RelationsAndOwnership.rmq_pg_worker_no_double_write` under
+/-- Direct bridge to `WrelaCore.Core.RelationsAndOwnership.rmq_pg_worker_no_double_write` under
     `[ASSUMED]` RabbitMQ at-least-once duplicates and ambiguous Postgres commit timeouts. -/
 theorem rmqPgWorker_core_no_double_write (trace : List DeliveryEvent) :
     let finalSt := rmqPgRunTrace RmqPgState.init trace

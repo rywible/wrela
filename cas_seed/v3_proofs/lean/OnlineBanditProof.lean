@@ -16,19 +16,19 @@
 
   ZERO `sorry`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
 -/
-import Wrela.Isa.Rv64
-import Wrela.Semantics
-import Wrela.Constitution.Bridge
-import Wrela.Core.DataAndStreams
+import WrelaCore.Isa.Rv64
+import WrelaCore.Semantics
+import WrelaCore.Constitution.Bridge
+import WrelaCore.Core.DataAndStreams
 import V3BinWords
 import V3Common
 
 namespace V3Proofs.OnlineBandit
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution
-open Wrela.Core.DataAndStreams
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaCore.Constitution
+open WrelaCore.Core.DataAndStreams
 open V3BinWords
 open V3Common
 

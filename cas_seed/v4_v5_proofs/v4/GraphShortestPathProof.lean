@@ -2,19 +2,19 @@
   GraphShortestPathProof.lean:
   v4 AC 3 — Exact RV64IM binary & 6-kernel optimality proof for the 4-node, 6-edge
   weighted routing graph (`specs/v4/graph_shortest_path.wrela`), matching
-  `Wrela.Core.DataAndStreams.HasShortestPath` and `sampleRoutingGraph`.
+  `WrelaCore.Core.DataAndStreams.HasShortestPath` and `sampleRoutingGraph`.
 
   Zero `sorry`, zero custom axioms, zero `native_decide` / `bv_decide`, zero floats.
 -/
-import Wrela.Constitution.Bridge
-import Wrela.Core.DataAndStreams
+import WrelaCore.Constitution.Bridge
+import WrelaCore.Core.DataAndStreams
 
 namespace WrelaV4V5.GraphShortestPath
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
-open Wrela.Core.DataAndStreams
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
+open WrelaCore.Core.DataAndStreams
 
 /-- Exact 25-word RV64IM binary matching `cas_seed/v4_v5_proofs/bins/graph_shortest_path.bin`. -/
 def graphShortestPathWords : List InstWord :=
@@ -394,7 +394,7 @@ theorem graph_shortest_path_rv64_exact (w01 w02 w21 w13 w23 w03 : Nat)
 
 /-- End-to-end RV64IM binary optimality theorem: for ALL edge weights `< 2^60`,
     `graphShortestPathWords` halts at `HALT_ADDR` in 25 steps and its return value `x10`
-    satisfies `Wrela.Core.DataAndStreams.HasShortestPath (routingGraph ...) 0 3 (s'.getReg .x10).toNat`! -/
+    satisfies `WrelaCore.Core.DataAndStreams.HasShortestPath (routingGraph ...) 0 3 (s'.getReg .x10).toNat`! -/
 theorem graph_shortest_path_rv64_optimal (w01 w02 w21 w13 w23 w03 : Nat)
     (h01 : w01 < 2 ^ 60) (h02 : w02 < 2 ^ 60) (h21 : w21 < 2 ^ 60)
     (h13 : w13 < 2 ^ 60) (h23 : w23 < 2 ^ 60) (h03 : w03 < 2 ^ 60) :
@@ -413,7 +413,7 @@ theorem graph_shortest_path_rv64_optimal (w01 w02 w21 w13 w23 w03 : Nat)
   exact routingGraph_hasShortestPath w01 w02 w21 w13 w23 w03
 
 /-- Concrete instantiation on `sampleRoutingGraph` (`[4, 2, 1, 3, 7, 9] -> 6`),
-    matching `Wrela.Core.DataAndStreams.shortestPath_optimal`. -/
+    matching `WrelaCore.Core.DataAndStreams.shortestPath_optimal`. -/
 theorem graph_shortest_path_sample_optimal :
     let ws : List Word := [4#64, 2#64, 1#64, 3#64, 7#64, 9#64]
     ∃ s',

@@ -4,7 +4,7 @@
 Generates TWO verified RV64I realizations under the exact same composite BehaviorId:
   - --mode modular : Genuine assume-guarantee composition of independently verified
                      gw_seats and gw_ledger child binaries over disjoint RelocatableFrames,
-                     invoking Wrela.Constitution.relocatable_call_lemma.
+                     invoking WrelaCore.Constitution.relocatable_call_lemma.
   - --mode fused   : Single zero-copy fused RV64I binary operating directly on
                      IN_BASE / OUT_BASE / EFFECT_BASE, strictly dominating modular
                      on all hardware axes (alu, mem, branch, mulDiv) and code bytes.
@@ -25,7 +25,7 @@ from typing import Dict, List, Tuple
 
 
 # ---------------------------------------------------------------------------
-# RV64I bit-exact instruction encoder (matches Wrela.Isa.Rv64.encode)
+# RV64I bit-exact instruction encoder (matches WrelaCore.Isa.Rv64.encode)
 # ---------------------------------------------------------------------------
 
 def enc_r(funct7: int, rs2: int, rs1: int, funct3: int, rd: int, opcode: int) -> int:
@@ -133,7 +133,7 @@ def JALR(rd: int, rs1: int, imm: int) -> int: return enc_i(imm, rs1, 0x0, rd, 0x
 
 
 # ---------------------------------------------------------------------------
-# CostBound helper (matches Wrela.Constitution.CostBound)
+# CostBound helper (matches WrelaCore.Constitution.CostBound)
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -906,21 +906,21 @@ def self_test() -> None:
 # ---------------------------------------------------------------------------
 
 GW_SEATS_SPEC_LEAN = """{ fields := [{ wordCount := 1, durable := true, initWords := some [0#64] }],
-  invariants := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le (Wrela.Semantics.WExpr.popcount (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64))) (Wrela.Semantics.WExpr.lit 64#64))],
+  invariants := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.le (WrelaCore.Semantics.WExpr.popcount (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64))) (WrelaCore.Semantics.WExpr.lit 64#64))],
   effects := [{ tag := 0, arity := 2 }, { tag := 1, arity := 2 }],
-  handlers := [{ cmdId := 0, argCount := 1, requires := [], pick := some { lo := (Wrela.Semantics.WExpr.lit 0#64), hi := (Wrela.Semantics.WExpr.lit 64#64), pred := (Wrela.Semantics.WPred.not (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.eq (Wrela.Semantics.WExpr.bit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.bvar 0)) (Wrela.Semantics.WExpr.lit 1#64))), tie := Wrela.Semantics.TiePolicy.smallest }, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 0#64), value := (Wrela.Semantics.WExpr.setBit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.bvar 0)) }], emits := [{ tag := 0, args := [(Wrela.Semantics.WExpr.scalar 0), (Wrela.Semantics.WExpr.lit 10#64)] }], reply := (Wrela.Semantics.WExpr.bvar 0) }, { cmdId := 1, argCount := 2, requires := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 64#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.eq (Wrela.Semantics.WExpr.bit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.lit 1#64))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 0#64), value := (Wrela.Semantics.WExpr.clearBit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.scalar 0)) }], emits := [{ tag := 1, args := [(Wrela.Semantics.WExpr.scalar 1), (Wrela.Semantics.WExpr.lit 10#64)] }], reply := (Wrela.Semantics.WExpr.lit 0#64) }],
+  handlers := [{ cmdId := 0, argCount := 1, requires := [], pick := some { lo := (WrelaCore.Semantics.WExpr.lit 0#64), hi := (WrelaCore.Semantics.WExpr.lit 64#64), pred := (WrelaCore.Semantics.WPred.not (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.eq (WrelaCore.Semantics.WExpr.bit (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64)) (WrelaCore.Semantics.WExpr.bvar 0)) (WrelaCore.Semantics.WExpr.lit 1#64))), tie := WrelaCore.Semantics.TiePolicy.smallest }, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (WrelaCore.Semantics.WExpr.lit 0#64), value := (WrelaCore.Semantics.WExpr.setBit (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64)) (WrelaCore.Semantics.WExpr.bvar 0)) }], emits := [{ tag := 0, args := [(WrelaCore.Semantics.WExpr.scalar 0), (WrelaCore.Semantics.WExpr.lit 10#64)] }], reply := (WrelaCore.Semantics.WExpr.bvar 0) }, { cmdId := 1, argCount := 2, requires := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.lt (WrelaCore.Semantics.WExpr.scalar 0) (WrelaCore.Semantics.WExpr.lit 64#64)), (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.eq (WrelaCore.Semantics.WExpr.bit (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64)) (WrelaCore.Semantics.WExpr.scalar 0)) (WrelaCore.Semantics.WExpr.lit 1#64))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (WrelaCore.Semantics.WExpr.lit 0#64), value := (WrelaCore.Semantics.WExpr.clearBit (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64)) (WrelaCore.Semantics.WExpr.scalar 0)) }], emits := [{ tag := 1, args := [(WrelaCore.Semantics.WExpr.scalar 1), (WrelaCore.Semantics.WExpr.lit 10#64)] }], reply := (WrelaCore.Semantics.WExpr.lit 0#64) }],
   maxEffects := 1,
   budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 1024 } }"""
 
 GW_LEDGER_SPEC_LEAN = """{ fields := [{ wordCount := 4, durable := true, initWords := some [100#64, 0#64, 0#64, 0#64] }],
   invariants := [],
   effects := [{ tag := 0, arity := 2 }],
-  handlers := [{ cmdId := 0, argCount := 2, requires := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 4#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ne (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 1#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le (Wrela.Semantics.WExpr.scalar 1) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0))), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ge (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)) (Wrela.Semantics.WExpr.scalar 1)) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.scalar 0), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.sub (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.scalar 1)) }, { fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 1#64), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)) (Wrela.Semantics.WExpr.scalar 1)) }], emits := [{ tag := 0, args := [(Wrela.Semantics.WExpr.scalar 0), (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0))] }], reply := (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) }, { cmdId := 1, argCount := 2, requires := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 4#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ne (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 1#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le (Wrela.Semantics.WExpr.scalar 1) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64))), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ge (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.scalar 1)) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 1#64), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.sub (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)) (Wrela.Semantics.WExpr.scalar 1)) }, { fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.scalar 0), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.scalar 1)) }], emits := [{ tag := 0, args := [(Wrela.Semantics.WExpr.scalar 0), (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0))] }], reply := (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) }],
+  handlers := [{ cmdId := 0, argCount := 2, requires := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.lt (WrelaCore.Semantics.WExpr.scalar 0) (WrelaCore.Semantics.WExpr.lit 4#64)), (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.ne (WrelaCore.Semantics.WExpr.scalar 0) (WrelaCore.Semantics.WExpr.lit 1#64)), (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.le (WrelaCore.Semantics.WExpr.scalar 1) (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.scalar 0))), (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.ge (WrelaCore.Semantics.WExpr.binOp WrelaCore.Semantics.ArithOp.add (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 1#64)) (WrelaCore.Semantics.WExpr.scalar 1)) (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 1#64)))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (WrelaCore.Semantics.WExpr.scalar 0), value := (WrelaCore.Semantics.WExpr.binOp WrelaCore.Semantics.ArithOp.sub (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.scalar 0)) (WrelaCore.Semantics.WExpr.scalar 1)) }, { fieldIdx := 0, elemIdx := (WrelaCore.Semantics.WExpr.lit 1#64), value := (WrelaCore.Semantics.WExpr.binOp WrelaCore.Semantics.ArithOp.add (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 1#64)) (WrelaCore.Semantics.WExpr.scalar 1)) }], emits := [{ tag := 0, args := [(WrelaCore.Semantics.WExpr.scalar 0), (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.scalar 0))] }], reply := (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.scalar 0)) }, { cmdId := 1, argCount := 2, requires := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.lt (WrelaCore.Semantics.WExpr.scalar 0) (WrelaCore.Semantics.WExpr.lit 4#64)), (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.ne (WrelaCore.Semantics.WExpr.scalar 0) (WrelaCore.Semantics.WExpr.lit 1#64)), (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.le (WrelaCore.Semantics.WExpr.scalar 1) (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 1#64))), (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.ge (WrelaCore.Semantics.WExpr.binOp WrelaCore.Semantics.ArithOp.add (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.scalar 0)) (WrelaCore.Semantics.WExpr.scalar 1)) (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.scalar 0)))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (WrelaCore.Semantics.WExpr.lit 1#64), value := (WrelaCore.Semantics.WExpr.binOp WrelaCore.Semantics.ArithOp.sub (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 1#64)) (WrelaCore.Semantics.WExpr.scalar 1)) }, { fieldIdx := 0, elemIdx := (WrelaCore.Semantics.WExpr.scalar 0), value := (WrelaCore.Semantics.WExpr.binOp WrelaCore.Semantics.ArithOp.add (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.scalar 0)) (WrelaCore.Semantics.WExpr.scalar 1)) }], emits := [{ tag := 0, args := [(WrelaCore.Semantics.WExpr.scalar 0), (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.scalar 0))] }], reply := (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.scalar 0)) }],
   maxEffects := 1,
   budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 1024 } }"""
 
 PAYMENT_GATEWAY_SPEC_EXACT = (
-    "(Wrela.Semantics.WrelaSpec.compose { children := [{ fields := [{ wordCount := 1, durable := true, initWords := some [0#64] }], invariants := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le (Wrela.Semantics.WExpr.popcount (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64))) (Wrela.Semantics.WExpr.lit 64#64))], effects := [{ tag := 0, arity := 2 }, { tag := 1, arity := 2 }], handlers := [{ cmdId := 0, argCount := 1, requires := [], pick := some { lo := (Wrela.Semantics.WExpr.lit 0#64), hi := (Wrela.Semantics.WExpr.lit 64#64), pred := (Wrela.Semantics.WPred.not (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.eq (Wrela.Semantics.WExpr.bit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.bvar 0)) (Wrela.Semantics.WExpr.lit 1#64))), tie := Wrela.Semantics.TiePolicy.smallest }, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 0#64), value := (Wrela.Semantics.WExpr.setBit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.bvar 0)) }], emits := [{ tag := 0, args := [(Wrela.Semantics.WExpr.scalar 0), (Wrela.Semantics.WExpr.lit 10#64)] }], reply := (Wrela.Semantics.WExpr.bvar 0) }, { cmdId := 1, argCount := 2, requires := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 64#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.eq (Wrela.Semantics.WExpr.bit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.lit 1#64))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 0#64), value := (Wrela.Semantics.WExpr.clearBit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.scalar 0)) }], emits := [{ tag := 1, args := [(Wrela.Semantics.WExpr.scalar 1), (Wrela.Semantics.WExpr.lit 10#64)] }], reply := (Wrela.Semantics.WExpr.lit 0#64) }], maxEffects := 1, budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 1024 } }, { fields := [{ wordCount := 4, durable := true, initWords := some [100#64, 0#64, 0#64, 0#64] }], invariants := [], effects := [{ tag := 0, arity := 2 }], handlers := [{ cmdId := 0, argCount := 2, requires := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 4#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ne (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 1#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le (Wrela.Semantics.WExpr.scalar 1) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0))), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ge (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)) (Wrela.Semantics.WExpr.scalar 1)) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.scalar 0), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.sub (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.scalar 1)) }, { fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 1#64), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)) (Wrela.Semantics.WExpr.scalar 1)) }], emits := [{ tag := 0, args := [(Wrela.Semantics.WExpr.scalar 0), (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0))] }], reply := (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) }, { cmdId := 1, argCount := 2, requires := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 4#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ne (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 1#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le (Wrela.Semantics.WExpr.scalar 1) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64))), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ge (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.scalar 1)) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 1#64), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.sub (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)) (Wrela.Semantics.WExpr.scalar 1)) }, { fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.scalar 0), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.scalar 1)) }], emits := [{ tag := 0, args := [(Wrela.Semantics.WExpr.scalar 0), (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0))] }], reply := (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) }], maxEffects := 1, budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 1024 } }], routes := [{ srcChild := 0, srcEffTag := 0, dstChild := 1, dstCmdId := 0, argMap := [0, 1] }, { srcChild := 0, srcEffTag := 1, dstChild := 1, dstCmdId := 1, argMap := [0, 1] }], exposedHandlers := [{ cmdId := 0, argCount := 1, dstChild := 0, dstCmdId := 0, argMap := [0] }, { cmdId := 1, argCount := 2, dstChild := 0, dstCmdId := 1, argMap := [0, 1] }], exposedEffects := [{ srcChild := 1, srcEffTag := 0, extTag := 0 }], invariants := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.eq (Wrela.Semantics.WExpr.state 1 (Wrela.Semantics.WExpr.lit 1#64)) (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.mul (Wrela.Semantics.WExpr.popcount (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64))) (Wrela.Semantics.WExpr.lit 10#64)))], maxHops := 4, maxEffects := 4, budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 512 } })"
+    "(WrelaCore.Semantics.WrelaSpec.compose { children := [{ fields := [{ wordCount := 1, durable := true, initWords := some [0#64] }], invariants := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.le (WrelaCore.Semantics.WExpr.popcount (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64))) (WrelaCore.Semantics.WExpr.lit 64#64))], effects := [{ tag := 0, arity := 2 }, { tag := 1, arity := 2 }], handlers := [{ cmdId := 0, argCount := 1, requires := [], pick := some { lo := (WrelaCore.Semantics.WExpr.lit 0#64), hi := (WrelaCore.Semantics.WExpr.lit 64#64), pred := (WrelaCore.Semantics.WPred.not (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.eq (WrelaCore.Semantics.WExpr.bit (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64)) (WrelaCore.Semantics.WExpr.bvar 0)) (WrelaCore.Semantics.WExpr.lit 1#64))), tie := WrelaCore.Semantics.TiePolicy.smallest }, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (WrelaCore.Semantics.WExpr.lit 0#64), value := (WrelaCore.Semantics.WExpr.setBit (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64)) (WrelaCore.Semantics.WExpr.bvar 0)) }], emits := [{ tag := 0, args := [(WrelaCore.Semantics.WExpr.scalar 0), (WrelaCore.Semantics.WExpr.lit 10#64)] }], reply := (WrelaCore.Semantics.WExpr.bvar 0) }, { cmdId := 1, argCount := 2, requires := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.lt (WrelaCore.Semantics.WExpr.scalar 0) (WrelaCore.Semantics.WExpr.lit 64#64)), (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.eq (WrelaCore.Semantics.WExpr.bit (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64)) (WrelaCore.Semantics.WExpr.scalar 0)) (WrelaCore.Semantics.WExpr.lit 1#64))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (WrelaCore.Semantics.WExpr.lit 0#64), value := (WrelaCore.Semantics.WExpr.clearBit (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64)) (WrelaCore.Semantics.WExpr.scalar 0)) }], emits := [{ tag := 1, args := [(WrelaCore.Semantics.WExpr.scalar 1), (WrelaCore.Semantics.WExpr.lit 10#64)] }], reply := (WrelaCore.Semantics.WExpr.lit 0#64) }], maxEffects := 1, budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 1024 } }, { fields := [{ wordCount := 4, durable := true, initWords := some [100#64, 0#64, 0#64, 0#64] }], invariants := [], effects := [{ tag := 0, arity := 2 }], handlers := [{ cmdId := 0, argCount := 2, requires := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.lt (WrelaCore.Semantics.WExpr.scalar 0) (WrelaCore.Semantics.WExpr.lit 4#64)), (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.ne (WrelaCore.Semantics.WExpr.scalar 0) (WrelaCore.Semantics.WExpr.lit 1#64)), (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.le (WrelaCore.Semantics.WExpr.scalar 1) (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.scalar 0))), (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.ge (WrelaCore.Semantics.WExpr.binOp WrelaCore.Semantics.ArithOp.add (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 1#64)) (WrelaCore.Semantics.WExpr.scalar 1)) (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 1#64)))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (WrelaCore.Semantics.WExpr.scalar 0), value := (WrelaCore.Semantics.WExpr.binOp WrelaCore.Semantics.ArithOp.sub (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.scalar 0)) (WrelaCore.Semantics.WExpr.scalar 1)) }, { fieldIdx := 0, elemIdx := (WrelaCore.Semantics.WExpr.lit 1#64), value := (WrelaCore.Semantics.WExpr.binOp WrelaCore.Semantics.ArithOp.add (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 1#64)) (WrelaCore.Semantics.WExpr.scalar 1)) }], emits := [{ tag := 0, args := [(WrelaCore.Semantics.WExpr.scalar 0), (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.scalar 0))] }], reply := (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.scalar 0)) }, { cmdId := 1, argCount := 2, requires := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.lt (WrelaCore.Semantics.WExpr.scalar 0) (WrelaCore.Semantics.WExpr.lit 4#64)), (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.ne (WrelaCore.Semantics.WExpr.scalar 0) (WrelaCore.Semantics.WExpr.lit 1#64)), (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.le (WrelaCore.Semantics.WExpr.scalar 1) (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 1#64))), (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.ge (WrelaCore.Semantics.WExpr.binOp WrelaCore.Semantics.ArithOp.add (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.scalar 0)) (WrelaCore.Semantics.WExpr.scalar 1)) (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.scalar 0)))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (WrelaCore.Semantics.WExpr.lit 1#64), value := (WrelaCore.Semantics.WExpr.binOp WrelaCore.Semantics.ArithOp.sub (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 1#64)) (WrelaCore.Semantics.WExpr.scalar 1)) }, { fieldIdx := 0, elemIdx := (WrelaCore.Semantics.WExpr.scalar 0), value := (WrelaCore.Semantics.WExpr.binOp WrelaCore.Semantics.ArithOp.add (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.scalar 0)) (WrelaCore.Semantics.WExpr.scalar 1)) }], emits := [{ tag := 0, args := [(WrelaCore.Semantics.WExpr.scalar 0), (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.scalar 0))] }], reply := (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.scalar 0)) }], maxEffects := 1, budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 1024 } }], routes := [{ srcChild := 0, srcEffTag := 0, dstChild := 1, dstCmdId := 0, argMap := [0, 1] }, { srcChild := 0, srcEffTag := 1, dstChild := 1, dstCmdId := 1, argMap := [0, 1] }], exposedHandlers := [{ cmdId := 0, argCount := 1, dstChild := 0, dstCmdId := 0, argMap := [0] }, { cmdId := 1, argCount := 2, dstChild := 0, dstCmdId := 1, argMap := [0, 1] }], exposedEffects := [{ srcChild := 1, srcEffTag := 0, extTag := 0 }], invariants := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.eq (WrelaCore.Semantics.WExpr.state 1 (WrelaCore.Semantics.WExpr.lit 1#64)) (WrelaCore.Semantics.WExpr.binOp WrelaCore.Semantics.ArithOp.mul (WrelaCore.Semantics.WExpr.popcount (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64))) (WrelaCore.Semantics.WExpr.lit 10#64)))], maxHops := 4, maxEffects := 4, budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 512 } })"
 )
 
 
@@ -1775,7 +1775,7 @@ private theorem compose_unknown_reject_valid (st : List U64) (cmd a0 a1 a2 : U64
 
 -- Shared budget and non-vacuity proofs
 private theorem paymentGateway_non_vacuous_v2_legacy :
-    Wrela.Semantics.composeSpecNonVacuous paymentGatewaySpec := by
+    WrelaCore.Semantics.composeSpecNonVacuous paymentGatewaySpec := by
   refine ⟨by decide, by decide, by decide, by decide, by decide, rfl, ?_, ?_⟩
   · -- Child machineSpecNonVacuous
     intro c hc
@@ -1950,14 +1950,14 @@ private theorem gwLedger_non_vacuous_init : machineSpecNonVacuousInit gwLedgerSp
         rfl, hdom0, by decide⟩⟩
 
 /-- `specs/v2/payment_gateway.wrela` with `gw_ledger.bal = [100, 0, 0, 0]` satisfies hardened
-    init-reachable constitutional non-vacuity (`Wrela.Constitution.NonVacuous` /
+    init-reachable constitutional non-vacuity (`WrelaCore.Constitution.NonVacuous` /
     `composeSpecNonVacuousInit`):
     - `init = [0, 100, 0, 0, 0]` satisfies `bal[1] = 0 == popcount(0) * 10`;
     - `book(0)` accepts from init -> `[1, 90, 10, 0, 0]` and rejects on `book(2)` at init;
     - `cancel(0, 0)` accepts from reachable `[1, 90, 10, 0, 0]` -> `[0, 100, 0, 0, 0]`
       and rejects on `cancel(0, 0)` at init. -/
 private theorem paymentGateway_non_vacuous_init :
-    Wrela.Constitution.NonVacuous (.compose paymentGatewaySpec) := by
+    WrelaCore.Constitution.NonVacuous (.compose paymentGatewaySpec) := by
   have hdom0 : composeDomain paymentGatewaySpec [0#64, 100#64, 0#64, 0#64, 0#64] :=
     composeDomain_five 0#64 100#64 0#64 0#64 0#64 rfl
   have hdom1 : composeDomain paymentGatewaySpec [1#64, 90#64, 10#64, 0#64, 0#64] :=
@@ -2010,15 +2010,15 @@ def emit_fused_solution_lean(words: List[int], bound: ConstCostBound) -> str:
     words_lean = fmt_words_lean(words)
     cost_lean = bound.to_lean_literal()
     allbase_lean = _emit_allbase_and_noseed_block("candidateWords", words)
-    return f"""import Wrela.Constitution.Bridge
+    return f"""import WrelaCore.Constitution.Bridge
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact :
     candidateWords = {words_lean} := rfl
@@ -2312,7 +2312,7 @@ private theorem fused_commit_cancel_mem (m : Word → BitVec 8)
   · exact fused_commit_cancel_mem_aux m t b0 b1 b2 b3 t' 3#64 newB newB1 (OUT_BASE + 32#64) hout rfl (Or.inr (Or.inr ⟨rfl, rfl⟩))
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {PAYMENT_GATEWAY_SPEC_EXACT} candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect {PAYMENT_GATEWAY_SPEC_EXACT} candidateWords candidateCostBound := by
   change TotalCorrect (.compose paymentGatewaySpec) candidateWords candidateCostBound
   refine totalCorrectAtFrame_compose_of_noSeed (by decide) (by decide) (by decide)
     child_invariants_preserved candidateWords_noSeed fun st cmd a0 a1 a2 hdom => ?_
@@ -3485,12 +3485,12 @@ theorem candidate_total_correct :
         exact compose_unknown_reject_valid [t, b0, b1, b2, b3] cmd a0 a1 a2 hcmd0 hcmd1
 
 theorem candidate_budget_ok :
-    Wrela.Constitution.WithinBudget {PAYMENT_GATEWAY_SPEC_EXACT} candidateCostBound := by
+    WrelaCore.Constitution.WithinBudget {PAYMENT_GATEWAY_SPEC_EXACT} candidateCostBound := by
   change WithinBudget (.compose paymentGatewaySpec) candidateCostBound
   refine ⟨by decide, by decide, by decide⟩
 
 theorem spec_non_vacuous :
-    Wrela.Constitution.NonVacuous {PAYMENT_GATEWAY_SPEC_EXACT} :=
+    WrelaCore.Constitution.NonVacuous {PAYMENT_GATEWAY_SPEC_EXACT} :=
   paymentGateway_non_vacuous_init
 """
 
@@ -3498,9 +3498,9 @@ theorem spec_non_vacuous :
 _MODULAR_PROOF_BODY_LEAN = r"""
 -- Relocatable frames and child artifacts
 private def gwSeatsWords : List (BitVec 32) := __SEATS_WORDS_LEAN__
-private def gwSeatsBound : Wrela.Constitution.CostBound := __SEATS_BOUND_LEAN__
+private def gwSeatsBound : WrelaCore.Constitution.CostBound := __SEATS_BOUND_LEAN__
 private def gwLedgerWords : List (BitVec 32) := __LEDGER_WORDS_LEAN__
-private def gwLedgerBound : Wrela.Constitution.CostBound := __LEDGER_BOUND_LEAN__
+private def gwLedgerBound : WrelaCore.Constitution.CostBound := __LEDGER_BOUND_LEAN__
 
 __SEATS_ALLBASE_LEAN__
 
@@ -3965,7 +3965,7 @@ private theorem seats_eff_mem_read (m : Word → BitVec 8) (t' tag buyer amt : W
     · exact readDword_writeDword_same _ _ _
 
 private theorem gw_seats_contract :
-    Wrela.Constitution.RelocatableContract seatsFrame gwSeatsSpec gwSeatsWords gwSeatsBound seatsWriteRegion := by
+    WrelaCore.Constitution.RelocatableContract seatsFrame gwSeatsSpec gwSeatsWords gwSeatsBound seatsWriteRegion := by
   refine relocatableContract_of_allBase (by decide) (by decide) (by decide) gwSeatsWords_allBase fun st cmd a0 a1 a2 hdom => ?_
   have hlen1 : st.length = 1 := hdom.1
   match st with
@@ -4913,7 +4913,7 @@ private theorem ledger_commit_refund_mem (m : Word → BitVec 8)
   · exact ledger_commit_refund_mem_aux m b0 b1 b2 b3 3#64 newB newB1 0x40009118#64 hout rfl (Or.inr (Or.inr ⟨rfl, rfl⟩))
 
 private theorem gw_ledger_contract :
-    Wrela.Constitution.RelocatableContract ledgerFrame gwLedgerSpec gwLedgerWords gwLedgerBound ledgerWriteRegion := by
+    WrelaCore.Constitution.RelocatableContract ledgerFrame gwLedgerSpec gwLedgerWords gwLedgerBound ledgerWriteRegion := by
   refine relocatableContract_of_allBase (by decide) (by decide) (by decide) gwLedgerWords_allBase fun st cmd a0 a1 a2 hdom => ?_
   have hlen4 : st.length = 4 := hdom.1
   match st with
@@ -6075,7 +6075,7 @@ theorem candidate_cost_exact :
     candidateCostBound = __MOD_BOUND_LEAN__ := rfl
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect __PAYMENT_GATEWAY_SPEC_EXACT__ candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect __PAYMENT_GATEWAY_SPEC_EXACT__ candidateWords candidateCostBound := by
   change TotalCorrect (.compose paymentGatewaySpec) candidateWords candidateCostBound
   have hlen_cw : candidateWords.length = 222 := rfl
   refine totalCorrectAtFrame_compose_of_noSeed (by decide) (by rw [hlen_cw]; decide) (by decide)
@@ -6397,7 +6397,7 @@ theorem candidate_total_correct :
   have hp14_clean : ExtStateClean p14 :=
     stepN_preserves_extStateClean hs0_base hs0_clean hrun_p14
   obtain ⟨stS, cS, s1, hs1_run, hs1_pc, hs1_code', hs1_cost, hcS_le, _, _, hseats_sem, hs1_frame⟩ :=
-    Wrela.Constitution.relocatable_call_lemma_getReg
+    WrelaCore.Constitution.relocatable_call_lemma_getReg
       gw_seats_contract (gwSeats_domain_of_one t) hp14_pc hp14_regs hp14_clean
       (by rw [hp14_code]; exact seats_code_extends)
       (by rw [hp14_mem]; exact memAgrees_seats_in _ t)
@@ -6709,7 +6709,7 @@ theorem candidate_total_correct :
       stepN_preserves_extStateClean hs0_base hs0_clean
         (stepN_trans (stepN_trans hrun_p14 hs1_run) hrun_z22)
     obtain ⟨stL, cL, s2, hs2_run, hs2_pc, hs2_code', hs2_cost, hcL_le, _, _, hledger_sem, hs2_frame⟩ :=
-      Wrela.Constitution.relocatable_call_lemma_getReg
+      WrelaCore.Constitution.relocatable_call_lemma_getReg
         gw_ledger_contract (gwLedger_domain_of_four b0 b1 b2 b3) hz22_pc hz22_regs hz22_clean
         (by rw [hz22_code]; exact ledger_code_extends)
         (by rw [hz22_mem, hm13_mem]; exact memAgrees_ledger_in _ b0 b1 b2 b3)
@@ -7102,12 +7102,12 @@ theorem candidate_total_correct :
         · exact compose_unknown_reject_valid [t, b0, b1, b2, b3] cmd a0 a1 a2 hc0 hc1
 
 theorem candidate_budget_ok :
-    Wrela.Constitution.WithinBudget __PAYMENT_GATEWAY_SPEC_EXACT__ candidateCostBound := by
+    WrelaCore.Constitution.WithinBudget __PAYMENT_GATEWAY_SPEC_EXACT__ candidateCostBound := by
   change WithinBudget (.compose paymentGatewaySpec) candidateCostBound
   refine ⟨by decide, by decide, by decide⟩
 
 theorem spec_non_vacuous :
-    Wrela.Constitution.NonVacuous __PAYMENT_GATEWAY_SPEC_EXACT__ :=
+    WrelaCore.Constitution.NonVacuous __PAYMENT_GATEWAY_SPEC_EXACT__ :=
   paymentGateway_non_vacuous_init
 """
 
@@ -7140,12 +7140,12 @@ def emit_modular_solution_lean(
         .replace("__PAYMENT_GATEWAY_SPEC_EXACT__", PAYMENT_GATEWAY_SPEC_EXACT)
     )
     return (
-        "import Wrela.Constitution.Bridge\n\n"
-        "open Wrela.Semantics\n"
-        "open Wrela.Isa.Rv64\n"
-        "open Wrela.Constitution\n\n"
+        "import WrelaCore.Constitution.Bridge\n\n"
+        "open WrelaCore.Semantics\n"
+        "open WrelaCore.Isa.Rv64\n"
+        "open WrelaCore.Constitution\n\n"
         f"def candidateWords : List (BitVec 32) := {words_lean}\n\n"
-        f"def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}\n"
+        f"def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}\n"
         f"{SHARED_SPEC_AND_MATH_LEAN}\n"
         f"{body}"
     )

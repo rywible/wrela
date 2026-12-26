@@ -2,15 +2,15 @@
   CrnMajorityProof.lean:
   v5+ AC 4 — Anonymous ID-free `Bag` / CRN 4-state population-protocol majority
   consensus 6-kernel proof matching `specs/v5/crn_majority.wrela` and
-  `Wrela.Semantics.PopulationCrn`.
+  `WrelaTargets.Domains.PopulationCrn`.
 
   Zero `sorry`, zero custom axioms, zero `native_decide` / `bv_decide`, zero floats.
 -/
-import Wrela.Semantics.PopulationCrn
+import WrelaTargets.Domains.PopulationCrn
 
 namespace WrelaV4V5.CrnMajority
 
-open Wrela.Semantics.PopulationCrn
+open WrelaTargets.Domains.PopulationCrn
 
 def POP_SIZE : Nat := 64
 

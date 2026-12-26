@@ -6,14 +6,14 @@
 
   Zero `sorry`, zero custom axioms, zero `native_decide` / `bv_decide`, zero floats.
 -/
-import Wrela.Core.HyperProbReflect
-import Wrela.Core.DataAndStreams
+import WrelaCore.Core.HyperProbReflect
+import WrelaCore.Core.DataAndStreams
 
 namespace WrelaV4V5.DelegatedCert
 
-open Wrela.Semantics
-open Wrela.Core.HyperProbReflect
-open Wrela.Core.DataAndStreams
+open WrelaCore.Semantics
+open WrelaCore.Core.HyperProbReflect
+open WrelaCore.Core.DataAndStreams
 
 /-- Target 256-bit `BehaviorId` digest for delegated shortest-path routing offload. -/
 def TARGET_ROUTING_BID : BehaviorId := 0x726f7574696e6730#256

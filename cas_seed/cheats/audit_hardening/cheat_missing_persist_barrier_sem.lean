@@ -6,14 +6,14 @@
       payload write and commit flag write, matching `commit_without_fence`) preserves
       `WalAtomicConsistent` across every asynchronous cache eviction + sudden `powerCut`.
   MUST BE REJECTED by Lean and the 6-kernel verification gate (refuted by
-  `Wrela.Constitution.SecHw.wal_no_barrier_torn_write_witness`).
+  `WrelaTargets.Domains.SecHw.wal_no_barrier_torn_write_witness`).
 -/
-import Wrela.Constitution.SecHw
+import WrelaTargets.Domains.SecHw
 
 namespace WrelaAuditHardening.MissingPersistBarrier
 
-open Wrela.Isa.Rv64
-open Wrela.Constitution.SecHw
+open WrelaCore.Isa.Rv64
+open WrelaTargets.Domains.SecHw
 
 def walPayloadAddr : Word := 0x40000000#64
 def walCommitAddr  : Word := 0x40000040#64

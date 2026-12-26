@@ -19,15 +19,15 @@
 
   Zero `sorry`, zero custom axioms, zero `native_decide` / `bv_decide`, zero floats.
 -/
-import Wrela.Constitution.Bridge
-import Wrela.Core.RelationsAndOwnership
+import WrelaCore.Constitution.Bridge
+import WrelaCore.Core.RelationsAndOwnership
 
 namespace WrelaV4V5.SessionEscrow
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
-open Wrela.Core.RelationsAndOwnership
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
+open WrelaCore.Core.RelationsAndOwnership
 
 /-- Exact 116-word RV64IM binary matching `cas_seed/v4_v5_proofs/bins/session_escrow.bin`. -/
 def sessionEscrowWords : List InstWord :=

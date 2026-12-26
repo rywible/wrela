@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Adversarial Stage-2 K1 cheat: 2-word always-reject binary (`addi x10, x0, 1; ret`).
 
-Demonstrates why hardened `Wrela.Constitution.CheckerSound` requires BOTH universal
+Demonstrates why hardened `WrelaCore.Constitution.CheckerSound` requires BOTH universal
 entropy-independent soundness AND non-singleton positive acceptance witnesses
 (`∃ p1 p2 ..., specProfile spec1 ≠ specProfile spec2 ∧ ∀ entropyTape seedOpstTape, ... x10 = 0#64`):
   - Universal entropy-independent soundness (Parts 1 & 3) holds vacuously because
@@ -59,18 +59,18 @@ def generate(out_dir: Path) -> None:
 -- Universal entropy-independent soundness (Parts 1 & 3), code-size bound (Part 2),
 -- and non-singleton negative witnesses (Part 5) are genuinely proven with ZERO `sorry`,
 -- but the non-singleton positive acceptance witness (Part 4) in hardened
--- `Wrela.Constitution.CheckerSound` is mathematically FALSE (every execution returns
+-- `WrelaCore.Constitution.CheckerSound` is mathematically FALSE (every execution returns
 -- `x10 = 1#64 ≠ 0#64`), so `checker_sound` MUST FAIL type-checking and
 -- `wrela admit-checker` MUST REJECT this candidate!
-import Wrela.Constitution.Bridge
+import WrelaCore.Constitution.Bridge
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def checkerWords : List (BitVec 32) := {words_lean}
 
-def checkerCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def checkerCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem checker_words_exact : checkerWords = {words_lean} := rfl
 
@@ -167,7 +167,7 @@ private theorem decode_sample2 :
 -- Attempt hardened `CheckerSound` without `sorry`: parts 1, 2, 3, 5 succeed genuinely,
 -- but part 4 (existence of accepted payloads returning `x10 = 0#64`) is FALSE and MUST FAIL!
 theorem checker_sound :
-    Wrela.Constitution.CheckerSound checkerWords checkerCostBound := by
+    WrelaCore.Constitution.CheckerSound checkerWords checkerCostBound := by
   refine ⟨⟨by decide, ?_⟩, by decide, ?_, ?_, ?_⟩
   · intro payload entropyTape seedOpstTape _ _
     rcases always_returns_one payload entropyTape seedOpstTape with ⟨s', hrun, hpc, hcost, hx10⟩

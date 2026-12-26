@@ -6,7 +6,7 @@ Performs end-to-end live verification of `cas_seed/v3_proofs/`:
    `bins/*.bin`, `lean/V3BinWords.lean`, and `manifest.json`.
 2. Static soundness scan over all positive `.lean` modules forbidding `sorry`, `admit`,
    `native_decide`, `bv_decide`, `axiom`, `Float`, `unsafe`, `partial`, and compiler-trust attrs.
-3. Builds Wrela core libraries (`Wrela`, `Wrela.Core.*`, `Wrela.Constitution.Lift`).
+3. Builds Wrela core libraries (`Wrela`, `WrelaCore.Core.*`, `WrelaCore.Constitution.Lift`).
 4. Compiles `V3BinWords`, `V3Common`, and ALL 10 positive proof modules inside hardened `bwrap`
    sandboxes, exports each module's theorem cone via `leanexport` with the 29 standard
    `LEAN_SPECIAL_CONSTS`, audits every transitive axiom strictly against
@@ -64,7 +64,7 @@ LEAN_SPECIAL_CONSTS = [
     "propext", "Quot.sound", "Classical.choice",
 ]
 
-# Flat-memory ABI constants matching Wrela.Isa.Rv64 and Wrela.Semantics
+# Flat-memory ABI constants matching WrelaCore.Isa.Rv64 and WrelaCore.Semantics
 RAM_BASE = 0x40000000
 RAM_END = 0x40010000
 IN_BASE = 0x40000000
@@ -989,11 +989,11 @@ def main() -> int:
     subprocess.run(
         [
             "lake", "build",
-            "Wrela",
-            "Wrela.Core.DataAndStreams",
-            "Wrela.Core.RelationsAndOwnership",
-            "Wrela.Core.HyperProbReflect",
-            "Wrela.Constitution.Lift",
+            "WrelaCore",
+            "WrelaCore.Core.DataAndStreams",
+            "WrelaCore.Core.RelationsAndOwnership",
+            "WrelaCore.Core.HyperProbReflect",
+            "WrelaCore.Constitution.Lift",
         ],
         cwd=REPO_ROOT,
         check=True,

@@ -4,11 +4,11 @@
   arbitrary unknown quantum states `|0⟩`, `|1⟩`, and `|+⟩ = (|0⟩ + |1⟩) / √2`.
   MUST BE REJECTED by Lean and the 6-kernel verification gate (refuted by `no_cloning_circuit`).
 -/
-import Wrela.Isa.Quantum
+import WrelaTargets.Isa.Quantum
 
 namespace WrelaV4V5.Cheats.QuantumCloning
 
-open Wrela.Isa.Quantum
+open WrelaTargets.Isa.Quantum
 
 def cheatCloneCircuit : Circuit 2 :=
   [.CNOT ⟨0, by omega⟩ ⟨1, by omega⟩ (by decide)]

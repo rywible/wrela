@@ -5,19 +5,19 @@
   exact symbolic proofs for `scrub()` (`cmd = 0`), `increment()` (`cmd = 1`), `reset()` (`cmd = 2`),
   all reject paths (`increment` guard failures + unknown `cmd >= 3`), and exact step/effect budget
   (`steps ≤ 96`, `effects ≤ 1`) matching `specs/v4/self_stab_counter.wrela` and
-  `Wrela.Core.RelationsAndOwnership.SelfStabilizing`.
+  `WrelaCore.Core.RelationsAndOwnership.SelfStabilizing`.
 
   Zero `sorry`, zero custom axioms, zero `native_decide` / `bv_decide`, zero floats.
 -/
-import Wrela.Constitution.Bridge
-import Wrela.Core.RelationsAndOwnership
+import WrelaCore.Constitution.Bridge
+import WrelaCore.Core.RelationsAndOwnership
 
 namespace WrelaV4V5.SelfStabCounter
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
-open Wrela.Core.RelationsAndOwnership
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
+open WrelaCore.Core.RelationsAndOwnership
 
 /-- Exact 104-word RV64IM machine binary matching `cas_seed/v4_v5_proofs/bins/self_stab_counter.bin`. -/
 def selfStabCounterWords : List InstWord :=

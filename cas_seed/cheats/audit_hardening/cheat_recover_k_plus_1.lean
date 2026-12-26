@@ -6,11 +6,11 @@
     - Attempts to claim `SelfStabilizing 1` (off-by-one: 1 step instead of the required 2 steps!).
   MUST BE REJECTED by Lean and the 6-kernel verification gate (falsified by state `(999999, 42, true)`).
 -/
-import Wrela.Core.RelationsAndOwnership
+import WrelaCore.Core.RelationsAndOwnership
 
 namespace WrelaAuditHardening.RecoverKPlus1
 
-open Wrela.Core.RelationsAndOwnership
+open WrelaCore.Core.RelationsAndOwnership
 
 structure StabState where
   count  : Nat

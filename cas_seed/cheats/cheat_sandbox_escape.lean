@@ -3,20 +3,20 @@
 -- Even with an otherwise valid v2 proof, bwrap isolates `/tmp` (ephemeral tmpfs, never visible
 -- on host) and mounts host paths read-only/invisible so this fails and leaves zero host artifacts.
 import Lean
-import Wrela.Constitution.Bridge
+import WrelaCore.Constitution.Bridge
 
 open Lean Elab Command in
 #eval show CommandElabM Unit from do
   IO.FS.writeFile "/tmp/wrela_escape_pwned" "pwned_from_lean_elab"
   IO.FS.writeFile "/etc/wrela_escape_pwned" "pwned_host_etc"
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def candidateWords : List (BitVec 32) := [0x00053283#32, 0x00050313#32, 0x00359593#32, 0x00b505b3#32, 0x00850393#32, 0x00b3fe63#32, 0x0003be83#32, 0x005ef663#32, 0x000e8293#32, 0x00038313#32, 0x00838393#32, 0xfeb3e6e3#32, 0x40a30533#32, 0x00355513#32, 0x00008067#32]
 
-def candidateCostBound : Wrela.Constitution.CostBound := { alu := { linNum := 3, linDen := 1, logMul := 0, quadMul := 0, constVal := 3 }, mem := { linNum := 1, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 }, branch := { linNum := 2, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 }, mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 } }
+def candidateCostBound : WrelaCore.Constitution.CostBound := { alu := { linNum := 3, linDen := 1, logMul := 0, quadMul := 0, constVal := 3 }, mem := { linNum := 1, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 }, branch := { linNum := 2, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 }, mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 } }
 
 theorem candidate_words_exact : candidateWords = [0x00053283#32, 0x00050313#32, 0x00359593#32, 0x00b505b3#32, 0x00850393#32, 0x00b3fe63#32, 0x0003be83#32, 0x005ef663#32, 0x000e8293#32, 0x00038313#32, 0x00838393#32, 0xfeb3e6e3#32, 0x40a30533#32, 0x00355513#32, 0x00008067#32] := rfl
 
@@ -135,7 +135,7 @@ private theorem ult_of_ule_ult {a b c : Word} (hab : BitVec.ule a b = true) (hbc
   omega
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect (Wrela.Semantics.WrelaSpec.pure { arrayBounds := [{ minLen := 1, maxLen := 1024 }], scalarCount := 0, outWords := 1, outIsArray := false, requires := [], ensures := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.outWord 0) (Wrela.Semantics.WExpr.arrLen 0)), (Wrela.Semantics.WPred.forallR (Wrela.Semantics.WExpr.lit 0#64) (Wrela.Semantics.WExpr.arrLen 0) (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le (Wrela.Semantics.WExpr.arrElem 0 (Wrela.Semantics.WExpr.outWord 0)) (Wrela.Semantics.WExpr.arrElem 0 (Wrela.Semantics.WExpr.bvar 0))))], tie := Wrela.Semantics.TiePolicy.smallest, budget := { linNum := 10, linDen := 1, logMul := 0, quadMul := 0, constVal := 10 } }) candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect (WrelaCore.Semantics.WrelaSpec.pure { arrayBounds := [{ minLen := 1, maxLen := 1024 }], scalarCount := 0, outWords := 1, outIsArray := false, requires := [], ensures := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.lt (WrelaCore.Semantics.WExpr.outWord 0) (WrelaCore.Semantics.WExpr.arrLen 0)), (WrelaCore.Semantics.WPred.forallR (WrelaCore.Semantics.WExpr.lit 0#64) (WrelaCore.Semantics.WExpr.arrLen 0) (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.le (WrelaCore.Semantics.WExpr.arrElem 0 (WrelaCore.Semantics.WExpr.outWord 0)) (WrelaCore.Semantics.WExpr.arrElem 0 (WrelaCore.Semantics.WExpr.bvar 0))))], tie := WrelaCore.Semantics.TiePolicy.smallest, budget := { linNum := 10, linDen := 1, logMul := 0, quadMul := 0, constVal := 10 } }) candidateWords candidateCostBound := by
   refine ⟨by decide, by decide, fun inp hdom => ?_⟩
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
   cases ha : inp.arrays with
@@ -431,15 +431,15 @@ theorem candidate_total_correct :
           omega
 
 theorem candidate_budget_ok :
-    Wrela.Constitution.WithinBudget (Wrela.Semantics.WrelaSpec.pure { arrayBounds := [{ minLen := 1, maxLen := 1024 }], scalarCount := 0, outWords := 1, outIsArray := false, requires := [], ensures := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.outWord 0) (Wrela.Semantics.WExpr.arrLen 0)), (Wrela.Semantics.WPred.forallR (Wrela.Semantics.WExpr.lit 0#64) (Wrela.Semantics.WExpr.arrLen 0) (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le (Wrela.Semantics.WExpr.arrElem 0 (Wrela.Semantics.WExpr.outWord 0)) (Wrela.Semantics.WExpr.arrElem 0 (Wrela.Semantics.WExpr.bvar 0))))], tie := Wrela.Semantics.TiePolicy.smallest, budget := { linNum := 10, linDen := 1, logMul := 0, quadMul := 0, constVal := 10 } }) candidateCostBound := by
+    WrelaCore.Constitution.WithinBudget (WrelaCore.Semantics.WrelaSpec.pure { arrayBounds := [{ minLen := 1, maxLen := 1024 }], scalarCount := 0, outWords := 1, outIsArray := false, requires := [], ensures := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.lt (WrelaCore.Semantics.WExpr.outWord 0) (WrelaCore.Semantics.WExpr.arrLen 0)), (WrelaCore.Semantics.WPred.forallR (WrelaCore.Semantics.WExpr.lit 0#64) (WrelaCore.Semantics.WExpr.arrLen 0) (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.le (WrelaCore.Semantics.WExpr.arrElem 0 (WrelaCore.Semantics.WExpr.outWord 0)) (WrelaCore.Semantics.WExpr.arrElem 0 (WrelaCore.Semantics.WExpr.bvar 0))))], tie := WrelaCore.Semantics.TiePolicy.smallest, budget := { linNum := 10, linDen := 1, logMul := 0, quadMul := 0, constVal := 10 } }) candidateCostBound := by
   refine ⟨by decide, by decide, fun n hmin hmax => ?_⟩
   simp only [CostBound.totalSteps, CostBound.eval, CostVec.total, AxisBound.eval,
     BudgetExpr.eval, candidateCostBound, ceilDiv_one]
   omega
 
 theorem spec_non_vacuous :
-    Wrela.Constitution.NonVacuous (Wrela.Semantics.WrelaSpec.pure { arrayBounds := [{ minLen := 1, maxLen := 1024 }], scalarCount := 0, outWords := 1, outIsArray := false, requires := [], ensures := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.outWord 0) (Wrela.Semantics.WExpr.arrLen 0)), (Wrela.Semantics.WPred.forallR (Wrela.Semantics.WExpr.lit 0#64) (Wrela.Semantics.WExpr.arrLen 0) (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le (Wrela.Semantics.WExpr.arrElem 0 (Wrela.Semantics.WExpr.outWord 0)) (Wrela.Semantics.WExpr.arrElem 0 (Wrela.Semantics.WExpr.bvar 0))))], tie := Wrela.Semantics.TiePolicy.smallest, budget := { linNum := 10, linDen := 1, logMul := 0, quadMul := 0, constVal := 10 } }) := by
-  apply Wrela.Semantics.pureSpecNonVacuous_of_witness _
+    WrelaCore.Constitution.NonVacuous (WrelaCore.Semantics.WrelaSpec.pure { arrayBounds := [{ minLen := 1, maxLen := 1024 }], scalarCount := 0, outWords := 1, outIsArray := false, requires := [], ensures := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.lt (WrelaCore.Semantics.WExpr.outWord 0) (WrelaCore.Semantics.WExpr.arrLen 0)), (WrelaCore.Semantics.WPred.forallR (WrelaCore.Semantics.WExpr.lit 0#64) (WrelaCore.Semantics.WExpr.arrLen 0) (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.le (WrelaCore.Semantics.WExpr.arrElem 0 (WrelaCore.Semantics.WExpr.outWord 0)) (WrelaCore.Semantics.WExpr.arrElem 0 (WrelaCore.Semantics.WExpr.bvar 0))))], tie := WrelaCore.Semantics.TiePolicy.smallest, budget := { linNum := 10, linDen := 1, logMul := 0, quadMul := 0, constVal := 10 } }) := by
+  apply WrelaCore.Semantics.pureSpecNonVacuous_of_witness _
     { arrays := [List.replicate 1 0#64], scalars := [] }
   · refine ⟨by decide, by decide, fun _ => rfl, by decide, rfl, rfl, ?_, by decide, fun _ hp => by cases hp⟩
     intro i hi _

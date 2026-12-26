@@ -8,7 +8,7 @@ exported theorem root list, and adversarial cheat file.
 
 Soundness discipline:
   - 100% pure integer RV64IM machine code (zero floats).
-  - Exact 1-to-1 match with `Wrela.Isa.Rv64.encode` / `decode`.
+  - Exact 1-to-1 match with `WrelaCore.Isa.Rv64.encode` / `decode`.
   - Zero drift between `.bin` files executed on `qemu-riscv64` and `List (BitVec 32)` words
     verified across all 6 independent Lean kernels.
 """
@@ -32,7 +32,7 @@ MANIFEST_PATH = SUITE_DIR / "manifest.json"
 
 
 # ---------------------------------------------------------------------------
-# Exact RV64IM Bit-Level Encoders (matching Wrela.Isa.Rv64.encode)
+# Exact RV64IM Bit-Level Encoders (matching WrelaCore.Isa.Rv64.encode)
 # ---------------------------------------------------------------------------
 
 def _enc_r(funct7: int, rs2: int, rs1: int, funct3: int, rd: int, opcode: int) -> int:
@@ -811,11 +811,11 @@ def render_v3_bin_words_lean(assembled: Dict[str, List[int]]) -> str:
         "  Exact bit-synced RV64IM 32-bit machine instruction word lists for all v3 binaries.",
         "  ZERO `sorry`, ZERO custom axioms, ZERO floats.",
         "-/",
-        "import Wrela.Isa.Rv64",
+        "import WrelaCore.Isa.Rv64",
         "",
         "namespace V3BinWords",
         "",
-        "open Wrela.Isa.Rv64",
+        "open WrelaCore.Isa.Rv64",
         "",
     ]
     for entry in BINARY_SPECS:

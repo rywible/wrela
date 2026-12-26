@@ -1,9 +1,9 @@
 /-
-  RefuteImpossibleProof: 6-kernel-verified CAS refutation proofs (`Wrela.Constitution.Lift.SpecImpossible`)
+  RefuteImpossibleProof: 6-kernel-verified CAS refutation proofs (`WrelaCore.Constitution.Lift.SpecImpossible`)
   and positive adversarial rejection theorems for `cas_seed/cheats/v3/*.wrela`:
   1. `impossiblePigeonholeSpec` (`cas_seed/cheats/v3/impossible_spec.wrela`):
      4-element strictly increasing sequence bounded by `limit = 2` (3-clause pigeonhole unsat core).
-     Proves `SpecImpossible`, proving NO RV64IM binary can satisfy `TotalCorrect` or `TotalCorrectV3`!
+     Proves `SpecImpossible`, proving NO RV64IM binary can satisfy `TotalCorrect` or `TotalCorrectLifted`!
   2. `gardenOfEdenV3Machine` (`cas_seed/cheats/v3/garden_of_eden.wrela`):
      2-field `(phase, counter)` Garden-of-Eden machine. Proves it PASSES v2 `machineSpecNonVacuous`
      yet FAILS v3 `machineSpecNonVacuousInit` and yields `SpecImpossible`!
@@ -12,18 +12,18 @@
 
   ZERO `sorry`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
 -/
-import Wrela.Semantics
-import Wrela.Constitution.Bridge
-import Wrela.Constitution.Lift
-import Wrela.Core.DataAndStreams
+import WrelaCore.Semantics
+import WrelaCore.Constitution.Bridge
+import WrelaCore.Constitution.Lift
+import WrelaCore.Core.DataAndStreams
 
 namespace V3Proofs.RefuteImpossible
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution
-open Wrela.Constitution.Lift
-open Wrela.Core.DataAndStreams
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaCore.Constitution
+open WrelaCore.Constitution.Lift
+open WrelaCore.Core.DataAndStreams
 
 /-! ## 1. Pigeonhole Unsat Core Refutation (`cas_seed/cheats/v3/impossible_spec.wrela`) -/
 
@@ -93,14 +93,14 @@ theorem impossiblePigeonholeSpec_no_binary_exists (words : List (BitVec 32)) (cb
   specImpossible_blocks_totalCorrect impossiblePigeonholeSpec impossiblePigeonholeSpec_is_impossible words cb
 
 /-- **Universal Impossibility Corollary (v3):** NO RV64IM binary and NO `CostBound` can ever
-    satisfy `TotalCorrectV3` for ANY deterministic v3 specification extension wrapping `impossiblePigeonholeSpec`. -/
-theorem impossiblePigeonholeSpec_blocks_v3 (spec : WrelaSpecV3)
+    satisfy `TotalCorrectLifted` for ANY deterministic v3 specification extension wrapping `impossiblePigeonholeSpec`. -/
+theorem impossiblePigeonholeSpec_blocks_v3 (spec : LiftedSpec)
     (hbase : spec.base = .pure impossiblePigeonholeSpec)
     (hnoEnt : spec.entropyDomain = none)
     (hnoStr : spec.streamMeta = none)
     (words : List (BitVec 32)) (cb : CostBound) :
-    ¬ TotalCorrectV3 spec words cb :=
-  specImpossible_pure_blocks_totalCorrectV3 spec impossiblePigeonholeSpec hbase
+    ¬ TotalCorrectLifted spec words cb :=
+  specImpossible_pure_blocks_totalCorrectLifted spec impossiblePigeonholeSpec hbase
     hnoEnt hnoStr impossiblePigeonholeSpec_is_impossible words cb
 
 /-! ## 2. Garden-of-Eden Machine Refutation (`cas_seed/cheats/v3/garden_of_eden.wrela`) -/
@@ -255,7 +255,7 @@ theorem gardenOfEdenV3_fails_init_nonVacuous :
   rw [hdet, hrej] at hok
   exact absurd hok (by decide)
 
-/-- `gardenOfEdenV3Machine` is refuted under `Wrela.Constitution.Lift.SpecImpossible`. -/
+/-- `gardenOfEdenV3Machine` is refuted under `WrelaCore.Constitution.Lift.SpecImpossible`. -/
 theorem gardenOfEdenV3_is_specImpossible :
     SpecImpossible (.machine gardenOfEdenV3Machine) :=
   Or.inr gardenOfEdenV3_fails_init_nonVacuous

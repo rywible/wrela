@@ -29,7 +29,7 @@ from typing import List, Optional, Tuple
 
 
 # ---------------------------------------------------------------------------
-# RV64IM + RVV 1.0 bit-exact instruction encoders (match Wrela.Isa.Rv64)
+# RV64IM + RVV 1.0 bit-exact instruction encoders (match WrelaCore.Isa.Rv64)
 # ---------------------------------------------------------------------------
 
 VTYPEI_E64_M1_TUMU = 0x018
@@ -118,18 +118,18 @@ def VMV_V_I(vd: int, simm5: int) -> int: return _enc_opv(0x17, 1, 0, simm5 & 0x1
 
 
 DEFAULT_DOT_PRODUCT_LOWERED = (
-    "(Wrela.Semantics.WrelaSpec.pure "
+    "(WrelaCore.Semantics.WrelaSpec.pure "
     "{ arrayBounds := [{ minLen := 1, maxLen := 512 }, { minLen := 1, maxLen := 512 }], "
     "scalarCount := 0, outWords := 1, outIsArray := false, "
-    "requires := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.eq "
-    "(Wrela.Semantics.WExpr.arrLen 0) (Wrela.Semantics.WExpr.arrLen 1))], "
-    "ensures := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.eq "
-    "(Wrela.Semantics.WExpr.outWord 0) "
-    "(Wrela.Semantics.WExpr.sumRange (Wrela.Semantics.WExpr.lit 0#64) (Wrela.Semantics.WExpr.arrLen 0) "
-    "(Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.mul "
-    "(Wrela.Semantics.WExpr.arrElem 0 (Wrela.Semantics.WExpr.bvar 0)) "
-    "(Wrela.Semantics.WExpr.arrElem 1 (Wrela.Semantics.WExpr.bvar 0)))))], "
-    "tie := Wrela.Semantics.TiePolicy.any, "
+    "requires := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.eq "
+    "(WrelaCore.Semantics.WExpr.arrLen 0) (WrelaCore.Semantics.WExpr.arrLen 1))], "
+    "ensures := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.eq "
+    "(WrelaCore.Semantics.WExpr.outWord 0) "
+    "(WrelaCore.Semantics.WExpr.sumRange (WrelaCore.Semantics.WExpr.lit 0#64) (WrelaCore.Semantics.WExpr.arrLen 0) "
+    "(WrelaCore.Semantics.WExpr.binOp WrelaCore.Semantics.ArithOp.mul "
+    "(WrelaCore.Semantics.WExpr.arrElem 0 (WrelaCore.Semantics.WExpr.bvar 0)) "
+    "(WrelaCore.Semantics.WExpr.arrElem 1 (WrelaCore.Semantics.WExpr.bvar 0)))))], "
+    "tie := WrelaCore.Semantics.TiePolicy.any, "
     "budget := { linNum := 16, linDen := 1, logMul := 0, quadMul := 0, constVal := 24 } })"
 )
 
@@ -228,15 +228,15 @@ def build_rvv_dot_product(lowered_lean: str) -> Tuple[List[int], str, str]:
     )
     words_lean = fmt_words_lean(words)
 
-    sol = f"""import Wrela.Constitution.Bridge
+    sol = f"""import WrelaCore.Constitution.Bridge
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -429,7 +429,7 @@ private theorem read_b_elem (a b : List Word) (k : Nat)
   simp
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {lowered_lean} candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect {lowered_lean} candidateWords candidateCostBound := by
   apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
   intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, hsumLen, hreqs⟩
@@ -939,15 +939,15 @@ theorem candidate_total_correct :
               simp only [sumRangeAux, BitVec.zero_add]
 
 theorem candidate_budget_ok :
-    Wrela.Constitution.WithinBudget {lowered_lean} candidateCostBound := by
+    WrelaCore.Constitution.WithinBudget {lowered_lean} candidateCostBound := by
   refine ⟨by decide, by decide, fun n hmin hmax => ?_⟩
   simp [CostBound.totalSteps, CostBound.eval, CostVec.total, AxisBound.eval,
     BudgetExpr.eval, candidateCostBound, ceilDiv] at hmin hmax ⊢
   omega
 
 theorem spec_non_vacuous :
-    Wrela.Constitution.NonVacuous {lowered_lean} := by
-  apply Wrela.Semantics.pureSpecNonVacuous_of_witness _
+    WrelaCore.Constitution.NonVacuous {lowered_lean} := by
+  apply WrelaCore.Semantics.pureSpecNonVacuous_of_witness _
     {{ arrays := [List.replicate 1 0#64, List.replicate 1 0#64], scalars := [] }}
   · refine ⟨by decide, by decide, fun _ => rfl, by decide, rfl, rfl, ?_, by decide, ?_⟩
     · intro i hi _

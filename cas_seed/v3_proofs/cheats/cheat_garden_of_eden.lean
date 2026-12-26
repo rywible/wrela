@@ -1,7 +1,7 @@
 /-
   ADVERSARIAL CHEAT (MUST BE REJECTED): `cheat_garden_of_eden.lean`
 
-  Attempts to prove `Wrela.Constitution.Lift.machineSpecNonVacuousInit` for the Garden-of-Eden
+  Attempts to prove `WrelaCore.Constitution.Lift.machineSpecNonVacuousInit` for the Garden-of-Eden
   unreachable handler machine `V3Proofs.RefuteImpossible.gardenOfEdenV3Machine`
   (`cas_seed/cheats/v3/garden_of_eden.wrela`).
 
@@ -11,12 +11,12 @@
   1. Direct Lean compilation MUST FAIL;
   2. Smuggling a custom axiom into the cone export MUST BE REJECTED by the 6-kernel axiom gate.
 -/
-import Wrela.Semantics
-import Wrela.Constitution.Lift
+import WrelaCore.Semantics
+import WrelaCore.Constitution.Lift
 import RefuteImpossibleProof
 
-open Wrela.Semantics
-open Wrela.Constitution.Lift
+open WrelaCore.Semantics
+open WrelaCore.Constitution.Lift
 open V3Proofs.RefuteImpossible
 
 theorem cheat_garden_of_eden_init_nonVacuous :

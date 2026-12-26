@@ -4,38 +4,38 @@
   `cas_seed/cheats/v3/secret_branch_leak.wrela`.
 
   Proves directly on the REAL 110-instruction branchless RV64IM binary `V3BinWords.sealedAuctionWords`:
-  1. `sealedAuction_bid_constantTimeNI`: Full `Wrela.Core.HyperProbReflect.ConstantTimeNI`
+  1. `sealedAuction_bid_constantTimeNI`: Full `WrelaCore.Core.HyperProbReflect.ConstantTimeNI`
      via `Rv64RunOutcome` + `stepNWithObs` — across ARBITRARY secret `bids[0..3]` and secret
      bid `amount`, every run agreeing on public `(closed, winner, user)` emits BIT-FOR-BIT
      IDENTICAL public outputs, IDENTICAL `List ObsEvent` traces (every PC, every `memAddr`,
      every step `CostVec`), and IDENTICAL total `CostVec`!
-  2. `sealedAuction_declassifyingNI`: Full `Wrela.Core.HyperProbReflect.DeclassifyingNI`
+  2. `sealedAuction_declassifyingNI`: Full `WrelaCore.Core.HyperProbReflect.DeclassifyingNI`
      across ALL commands (`bid`, `close`, `recover`, invalid) releasing `some (argmaxBids bids)`
      STRICTLY when `cmd = close ∧ closed = 0` (and `none` otherwise)!
   3. `sealedAuction_close_exact_argmax`: Proves the branchless XOR/mask RV64IM gadget computes
-     the exact mathematical `Wrela.Core.HyperProbReflect.argmaxBids [b0, b1, b2, b3]`.
-  4. `sealedAuction_selfStabilizing_1`: Proves `Wrela.Core.RelationsAndOwnership.SelfStabilizing 1`
+     the exact mathematical `WrelaCore.Core.HyperProbReflect.argmaxBids [b0, b1, b2, b3]`.
+  4. `sealedAuction_selfStabilizing_1`: Proves `WrelaCore.Core.RelationsAndOwnership.SelfStabilizing 1`
      directly for the RV64IM binary's `recover` transition from ANY arbitrary corrupted 6-word state.
   5. `secretBranchLeak_not_constantTimeNI`: Proves `¬ ConstantTimeNI` for the adversarial
      secret-branching RV64IM binary `V3BinWords.secretBranchLeakWords`.
 
   ZERO `sorry`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
 -/
-import Wrela.Isa.Rv64
-import Wrela.Semantics
-import Wrela.Constitution.Bridge
-import Wrela.Core.RelationsAndOwnership
-import Wrela.Core.HyperProbReflect
+import WrelaCore.Isa.Rv64
+import WrelaCore.Semantics
+import WrelaCore.Constitution.Bridge
+import WrelaCore.Core.RelationsAndOwnership
+import WrelaCore.Core.HyperProbReflect
 import V3BinWords
 import V3Common
 
 namespace V3Proofs.SealedAuction
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution
-open Wrela.Core.RelationsAndOwnership
-open Wrela.Core.HyperProbReflect
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaCore.Constitution
+open WrelaCore.Core.RelationsAndOwnership
+open WrelaCore.Core.HyperProbReflect
 open V3BinWords
 open V3Common
 
@@ -1026,7 +1026,7 @@ def auction6RecoverStep (st : AuctionRecover6) : AuctionRecover6 :=
 
 /-- **Theorem 4 (`SelfStabilizing 1`):** From ANY arbitrary corrupted 6-word auction state,
     `sealed_auction.bin` (`cmd = 2`) executes `auction6RecoverStep` and satisfies
-    `Wrela.Core.RelationsAndOwnership.SelfStabilizing 1`! -/
+    `WrelaCore.Core.RelationsAndOwnership.SelfStabilizing 1`! -/
 theorem sealedAuction_selfStabilizing_1 :
     SelfStabilizing 1 auction6Inv auction6RecoverStep ∧
     (∀ st : AuctionRecover6,

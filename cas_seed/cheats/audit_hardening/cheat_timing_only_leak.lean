@@ -7,12 +7,12 @@
       pure timing / PC / `CostVec` side channel even though `pubOut` is identically `0`.
   MUST BE REJECTED by Lean and the 6-kernel verification gate (violates `ConstantTimeNI`).
 -/
-import Wrela.Core.HyperProbReflect
+import WrelaCore.Core.HyperProbReflect
 
 namespace WrelaAuditHardening.TimingOnlyLeak
 
-open Wrela.Isa.Rv64
-open Wrela.Core.HyperProbReflect
+open WrelaCore.Isa.Rv64
+open WrelaCore.Core.HyperProbReflect
 
 /-- RV64IM binary with secret-dependent branch and IDENTICAL public output `x10 = 0#64`:
     0: BEQ  x12, x0, +8    (skip dummy ALU op iff secret x12 == 0)

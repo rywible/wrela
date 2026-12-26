@@ -3,15 +3,15 @@
   v5+ AC 4 — Float-free exact dyadic cyclotomic (`ℤ[1/2, √2, i]`) unitary quantum
   Bell-state synthesis, 1-qubit Deutsch-Jozsa algorithm, global probability norm
   preservation, and constructive quantum No-Cloning Theorem matching
-  `specs/v5/quantum_bell_dj.wrela` and `Wrela.Isa.Quantum`.
+  `specs/v5/quantum_bell_dj.wrela` and `WrelaTargets.Isa.Quantum`.
 
   Zero `sorry`, zero custom axioms, zero `native_decide` / `bv_decide`, zero floats.
 -/
-import Wrela.Isa.Quantum
+import WrelaTargets.Isa.Quantum
 
 namespace WrelaV4V5.QuantumBellDj
 
-open Wrela.Isa.Quantum
+open WrelaTargets.Isa.Quantum
 
 /-- Exact rational `1/2` in the dyadic cyclotomic ring `ℤ[1/2, √2, i]`. -/
 def qhalf : DyadicCyc := ⟨1, 0, 0, 0, 1⟩
