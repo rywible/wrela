@@ -2809,6 +2809,8 @@ structure ExtLinCtx where
   derivedIds    : List Nat := []
   fieldProv     : List (String × List Nat) := []
   reqTaint      : List (String × List Nat) := []
+  reqEdges      : List (List String) := []
+  priorSinks    : List (List String × List Nat) := []
   varTypes      : List (String × ExtType) := []
   deriving Repr
 private def dedupList {α : Type} [BEq α] (xs : List α) : List α :=
@@ -2824,11 +2826,12 @@ private def pairsToGroups (n : Nat) (pairs : List (Nat × Nat)) : List (Nat × N
       if nxt.length == cur.length then cur else go k nxt
   (active.foldl (fun (g, res) i => if res.any (·.1 == i) then (g, res) else (g + 1, res ++ (go (active.length + 1) [i]).map (·, g))) (0, [])).2
 private def mkExtLinCtx (linLocs linStates tainted : List String) (vt : List (String × ExtType))
-    (derivedGroups : List (String × Nat) := []) : ExtLinCtx :=
+    (derivedGroups : List (String × Nat) := []) (freeSlotSts : List String := []) : ExtLinCtx :=
   let (n1, locs, lUses) := linLocs.foldl (fun (i, ls, us) nm => (i + 1, (nm, i) :: ls, (i, 0, 0) :: us)) (0, [], [])
   let (n2, sts, sUses)  := linStates.foldl (fun (i, ss, us) nm => (i + 1, (nm, i) :: ss, (i, false) :: us)) (n1, [], [])
-  let (n3, tnts, tIds)  := tainted.foldl (fun (i, ts, is) nm => (i + 1, (nm, i) :: ts, i :: is)) (n2, [], [])
-  let (n4, dUses, dIds, gMap) := (dedupList (derivedGroups.map (·.2))).foldl (fun (i, us, ids, gm) g => (i + 1, (i, 0, 0) :: us, i :: ids, (g, i) :: gm)) (n3, lUses, [], [])
+  let (n3, tnts, tIds, lUses2) := tainted.foldl (fun (i, ts, is, us) nm =>
+    if freeSlotSts.contains nm then (i + 1, (nm, i) :: ts, is, (i, 0, 0) :: us) else (i + 1, (nm, i) :: ts, i :: is, us)) (n2, [], [], lUses)
+  let (n4, dUses, dIds, gMap) := (dedupList (derivedGroups.map (·.2))).foldl (fun (i, us, ids, gm) g => (i + 1, (i, 0, 0) :: us, i :: ids, (g, i) :: gm)) (n3, lUses2, [], [])
   let dProv := derivedGroups.filterMap (fun (nm, g) => (gMap.find? (·.1 == g)).map (fun (_, id) => (nm, [id])))
   { nextId := n4, locals := locs.reverse, states := sts.reverse, tainted := tnts.reverse,
     localUses := dUses, stateConsumed := sUses, taintedIds := tIds, derivedIds := dIds, fieldProv := dProv, varTypes := vt }
@@ -2837,11 +2840,37 @@ private def shadowExtLinCtx (ctx : ExtLinCtx) (nm : String) (isLin : Bool) (prov
   let id := ctx.nextId; let drop {α : Type} (xs : List (String × α)) := xs.filter (·.1 != nm)
   { ctx with
     nextId := if isLin then id + 1 else id, locals := if isLin then (nm, id) :: drop ctx.locals else drop ctx.locals
-    states := drop ctx.states, tainted := drop ctx.tainted
-    localUses := if isLin then (id, 0, 0) :: ctx.localUses else ctx.localUses
+    states := drop ctx.states, tainted := drop ctx.tainted, localUses := if isLin then (id, 0, 0) :: ctx.localUses else ctx.localUses
     fieldProv := if !isLin && !prov.isEmpty then (nm, prov) :: drop ctx.fieldProv else drop ctx.fieldProv
     reqTaint  := if !isLin && !rt.isEmpty then (nm, rt) :: drop ctx.reqTaint else drop ctx.reqTaint
+    reqEdges  := ctx.reqEdges.filter (!·.contains nm)
+    priorSinks := ctx.priorSinks.filterMap (fun (vs, sk) => let vs' := vs.filter (· != nm); if vs'.isEmpty then none else some (vs', sk))
     varTypes  := match tyOpt with | some ty => (nm, ty) :: drop ctx.varTypes | none => drop ctx.varTypes }
+private def extIsPlainBridge (enums : List ExtEnumDecl) (ctx : ExtLinCtx) (nm : String) : Bool :=
+  !ctx.locals.any (·.1 == nm) && !ctx.states.any (·.1 == nm) && !ctx.tainted.any (·.1 == nm) && (lookupNullaryEnumVar enums nm).isNone
+private def extPropagateReqTaint (enums : List ExtEnumDecl) (ctx : ExtLinCtx) : ExtLinCtx :=
+  if ctx.reqEdges.isEmpty then ctx else
+  let rec go : Nat → List (String × List Nat) → List (String × List Nat)
+    | 0, rt => rt
+    | k + 1, rt =>
+      let (ch, rt') := ctx.reqEdges.foldl (fun (c0, acc) rawEdge =>
+        let edge := rawEdge.filter (extIsPlainBridge enums ctx)
+        let ids := dedupList (edge.map (fun nm => (lookupStr acc nm).getD [])).flatten
+        if ids.isEmpty || edge.length <= 1 then (c0, acc)
+        else edge.foldl (fun (c1, a1) nm =>
+          let old := (lookupStr a1 nm).getD []; let nxt := dedupList (old ++ ids)
+          if nxt.length == old.length then (c1, a1) else (true, updateStr a1 nm nxt)) (c0, acc)) (false, rt)
+      if !ch then rt' else go k rt'
+  { ctx with reqTaint := go (ctx.reqEdges.length + 1) ctx.reqTaint }
+private def extReachBridge (enums : List ExtEnumDecl) (ctx : ExtLinCtx) (seeds : List String) : List String :=
+  let s0 := (dedupList seeds).filter (extIsPlainBridge enums ctx)
+  if s0.isEmpty || ctx.reqEdges.isEmpty then s0 else
+  let rec go : Nat → List String → List String
+    | 0, cur => cur
+    | k + 1, cur =>
+      let nxt := ctx.reqEdges.foldl (fun acc rawE => let e := rawE.filter (extIsPlainBridge enums ctx); if e.any (acc.contains ·) then dedupList (acc ++ e) else acc) cur
+      if nxt.length == cur.length then cur else go k nxt
+  go (ctx.reqEdges.length + 1) s0
 /-- Exact, fail-closed, α-equivalent, 27-constructor-exhaustive Core #3 linear resource checker (Law 2: no free linear minting, no `.pick`/`happens_before`, `reqTaint`; Law 3: pointwise multi-output grades & `.cont` consumption tracking). -/
 private def extCheckLinearCore (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (defs : List ExtDefDecl) (effectsOpt : Option (List ExtEffectDecl) := none)
@@ -2850,7 +2879,7 @@ private def extCheckLinearCore (structs : List ExtStructDecl) (enums : List ExtE
     (ExtLinCtx → ExtExpr → Bool → Bool → Option ExtLinCtx) × (ExtLinCtx → List ExtStmt → Option (Bool × List String)) ×
     (ExtLinCtx → ExtExpr → Bool → List Nat) × (ExtLinCtx → ExtExpr → Bool) ×
     (ExtLinCtx → ExtExpr → Option ExtType) × (ExtLinCtx → ExtExpr → ExtLinCtx) :=
-  (fun ctx e pm c => checkExpr EXT_EVAL_FUEL pm c [] [] ctx e, fun ctx ss => checkBlocks EXT_STMT_FUEL ctx.nextId ctx [([], [], ss)],
+  (fun ctx e pm c => checkExpr EXT_EVAL_FUEL pm c [] [] ctx e, fun ctx ss => checkBlocks EXT_STMT_FUEL ctx.nextId ctx.locals ctx [([], [], ss)],
    fun ctx e incR => collectProv incR EXT_EVAL_FUEL ctx e, fun ctx e => exprProducesLinear EXT_EVAL_FUEL ctx e,
    fun ctx e => inferExprType EXT_EVAL_FUEL ctx e, fun ctx e => addReqTaint ctx e)
 where
@@ -2858,7 +2887,7 @@ where
   updateNat {α : Type} (xs : List (Nat × α)) (k : Nat) (v : α) : List (Nat × α) :=
     match xs with | [] => [(k, v)] | (k', v') :: r => if k' == k then (k, v) :: r else (k', v') :: updateNat r k v
   isLinVar (ctx : ExtLinCtx) (nm : String) : Bool := ctx.locals.any (·.1 == nm) || ctx.states.any (·.1 == nm)
-  hasLinearScope (ctx : ExtLinCtx) : Bool := !ctx.locals.isEmpty || !ctx.states.isEmpty || !ctx.derivedIds.isEmpty
+  hasLinearScope (ctx : ExtLinCtx) : Bool := !ctx.locals.isEmpty || !ctx.states.isEmpty || !ctx.derivedIds.isEmpty || !ctx.localUses.isEmpty
   strictLin (ctx : ExtLinCtx) : Bool := specHasLin || hasLinearScope ctx || !ctx.tainted.isEmpty
   sameUses (base a b : ExtLinCtx) : Bool :=
     base.localUses.all (fun p => base.derivedIds.contains p.1 || lookupNat a.localUses p.1 == lookupNat b.localUses p.1) &&
@@ -2949,7 +2978,7 @@ where
     | f + 1, ctx, .binOp _ l r | f + 1, ctx, .index l r => dedupList (collectProv incReq f ctx l ++ collectProv incReq f ctx r)
     | f + 1, ctx, .ite c t e => dedupList (collectProv incReq f ctx c ++ collectProv incReq f ctx t ++ collectProv incReq f ctx e)
     | f + 1, ctx, .letIn nm v b | f + 1, ctx, .causalDo nm v b =>
-      let pv := collectProv false f ctx v; let rt := if incReq then (collectProv true f ctx v).filter (fun id => !pv.contains id && !ctx.taintedIds.contains id) else []
+      let pv := collectProv false f ctx v; let rt := if incReq then (collectProv true f ctx v).filter (fun id => !pv.contains id) else []
       dedupList ((if incReq then dedupList (pv ++ rt) else pv) ++ collectProv incReq f (shadowExtLinCtx ctx nm false pv (inferExprType f ctx v) rt) b)
     | f + 1, ctx, .arrayLit es | f + 1, ctx, .enumLit _ _ es | f + 1, ctx, .call _ es => dedupList (es.map (collectProv incReq f ctx)).flatten
     | f + 1, ctx, .structLit _ fs => dedupList (fs.map (fun p => collectProv incReq f ctx p.2)).flatten
@@ -2957,19 +2986,39 @@ where
       dedupList (collectProv incReq f ctx lo ++ collectProv incReq f ctx hi ++ collectProv incReq f (shadowExtLinCtx ctx v false [] (some .u64)) b)
     | f + 1, ctx, .forallTyped v ty b | f + 1, ctx, .existsTyped v ty b => collectProv incReq f (shadowExtLinCtx ctx v false [] (some ty)) b
   addReqTaint (ctx : ExtLinCtx) (cond : ExtExpr) : ExtLinCtx :=
-    if !hasLinearScope ctx then ctx
-    else let linIds := (collectProv true EXT_EVAL_FUEL ctx cond).filter (fun id => !ctx.taintedIds.contains id)
-         if linIds.isEmpty then ctx
-         else match extFreeVars true [] EXT_EVAL_FUEL cond with
-           | none => ctx
-           | some fvs => ((dedupList fvs).filter (fun nm => !isLinVar ctx nm && !ctx.tainted.any (·.1 == nm))).foldl (fun c nm =>
-               { c with reqTaint := updateStr c.reqTaint nm (dedupList ((lookupStr c.reqTaint nm).getD [] ++ linIds)) }) ctx
+    if !hasLinearScope ctx && ctx.tainted.isEmpty then ctx
+    else let linIds := collectProv true EXT_EVAL_FUEL ctx cond
+      match extFreeVars true [] EXT_EVAL_FUEL cond with
+      | none => extPropagateReqTaint enums ctx
+      | some fvs =>
+        let plain := (dedupList fvs).filter (extIsPlainBridge enums ctx)
+        let c1 := if plain.length > 1 && !ctx.reqEdges.contains plain then { ctx with reqEdges := plain :: ctx.reqEdges } else ctx
+        let c2 := if linIds.isEmpty then c1 else plain.foldl (fun c nm =>
+          { c with reqTaint := updateStr c.reqTaint nm (dedupList ((lookupStr c.reqTaint nm).getD [] ++ linIds)) }) c1
+        extPropagateReqTaint enums c2
   transferRoots (ctx : ExtLinCtx) : List Nat → Option ExtLinCtx
     | [] => some ctx | r :: rs => (consumeId false ctx r).bind (transferRoots · rs)
+  recordPriorSinks (ctxBefore ctxAfter : ExtLinCtx) (exprs : List ExtExpr) : ExtLinCtx :=
+    let vars := extReachBridge enums ctxBefore (dedupList (exprs.map (fun e => (extFreeVars true [] EXT_EVAL_FUEL e).getD [])).flatten)
+    if vars.isEmpty then ctxAfter else
+      let skipIds := dedupList (ctxBefore.localUses.filterMap (fun (id, _, _) => if freshlyConsumed ctxBefore ctxAfter id then some id else none) ++
+        ctxBefore.stateConsumed.filterMap (fun (id, _) => if freshlyConsumed ctxBefore ctxAfter id then some id else none))
+      { ctxAfter with priorSinks := (vars, skipIds) :: ctxAfter.priorSinks }
+  expandPriorSinks (ctx : ExtLinCtx) : ExtLinCtx :=
+    if ctx.priorSinks.isEmpty || ctx.reqEdges.isEmpty then ctx
+    else { ctx with priorSinks := ctx.priorSinks.map (fun (vs, sk) => (extReachBridge enums ctx vs, sk)) }
+  applyReqTaint (ctx : ExtLinCtx) (cond : ExtExpr) : Option ExtLinCtx :=
+    let c1 := expandPriorSinks (addReqTaint ctx cond)
+    if c1.priorSinks.isEmpty then some c1 else
+    c1.priorSinks.foldlM (fun c (vars, skipIds) =>
+      let gained := dedupList (vars.map (fun nm => let old := (lookupStr ctx.reqTaint nm).getD []
+        ((lookupStr c1.reqTaint nm).getD []).filter (fun id => !old.contains id && !skipIds.contains id))).flatten
+      transferRoots c gained) c1
   finishLinSink (fuel : Nat) (cp cpReq : List Nat) (ctx ctx1 : ExtLinCtx) (nonLinExprs : List ExtExpr) : Option ExtLinCtx :=
     let fProvs := (nonLinExprs.map (collectProv false fuel ctx)).flatten
     let rProvs := (cp ++ cpReq ++ (nonLinExprs.map (fun e => let fp := collectProv false fuel ctx e; (collectProv true fuel ctx e).filter (!fp.contains ·))).flatten).filter (!freshlyConsumed ctx ctx1 ·)
-    (transferRoots ctx1 (dedupList (fProvs ++ rProvs))).bind (fun ctx2 => if hasLinearScope ctx && !consumedAnyLive ctx ctx2 then none else some ctx2)
+    (transferRoots ctx1 (dedupList (fProvs ++ rProvs))).bind (fun ctx2 =>
+      if hasLinearScope ctx && !consumedAnyLive ctx ctx2 then none else some (recordPriorSinks ctx ctx2 nonLinExprs))
   isArithBitOp : ExtBinOp → Bool
     | .add | .sub | .mul | .div | .rem | .bitAnd | .bitOr | .bitXor | .shl | .shr => true | _ => false
   checkLetLike (go : Bool → Bool → List Nat → List Nat → ExtLinCtx → ExtExpr → Option ExtLinCtx) (fuel : Nat)
@@ -2977,13 +3026,14 @@ where
     let vLin := exprProducesLinear fuel ctx val; let bindLin := !predMode && vLin
     (go predMode bindLin cp cpReq ctx val).bind (fun ctx1 =>
       let newId := ctx1.nextId; let prov := if bindLin then [] else dedupList ((if predMode then [] else cp) ++ collectProv false fuel ctx val)
-      let rt := if bindLin || predMode then [] else dedupList (cpReq ++ (collectProv true fuel ctx val).filter (fun id => !prov.contains id && !ctx.taintedIds.contains id))
+      let rt := if bindLin || predMode then [] else dedupList (cpReq ++ (collectProv true fuel ctx val).filter (fun id => !prov.contains id))
       (go predMode consume cp cpReq (shadowExtLinCtx ctx1 nm bindLin prov (inferExprType fuel ctx val) rt) body).bind (fun ctx3 =>
         let innerOk := if bindLin then match lookupNat ctx3.localUses newId with | some (w, f) => w + f == 1 | none => false else true
         if !innerOk then none else some { ctx3 with
           locals := restoreOpt ctx3.locals nm (lookupStr ctx1.locals nm), states := restoreOpt ctx3.states nm (lookupStr ctx1.states nm),
           tainted := restoreOpt ctx3.tainted nm (lookupStr ctx1.tainted nm), fieldProv := restoreOpt ctx3.fieldProv nm (lookupStr ctx1.fieldProv nm),
-          reqTaint := restoreOpt ctx3.reqTaint nm (lookupStr ctx1.reqTaint nm), varTypes := restoreOpt ctx3.varTypes nm (lookupStr ctx1.varTypes nm) }))
+          reqTaint := restoreOpt ctx3.reqTaint nm (lookupStr ctx1.reqTaint nm), reqEdges := ctx1.reqEdges,
+          varTypes := restoreOpt ctx3.varTypes nm (lookupStr ctx1.varTypes nm) }))
   checkRangeQ (go : Bool → Bool → List Nat → List Nat → ExtLinCtx → ExtExpr → Option ExtLinCtx) (fuel : Nat)
       (predMode consume isSum : Bool) (cp cpReq : List Nat) (ctx : ExtLinCtx) (v : String) (lo hi body : ExtExpr) : Option ExtLinCtx :=
     if !predMode && (consume || exprProducesLinear fuel ctx lo || exprProducesLinear fuel ctx hi) then none
@@ -3022,12 +3072,12 @@ where
     | f + 1, pm, c, cp, cpReq, ctx, .ite cond t e =>
       (checkExpr f true false [] [] ctx cond).bind (fun ctx0 =>
         let cp' := if pm then [] else dedupList (cp ++ collectProv false f ctx0 cond)
-        let cpReq' := if pm then [] else dedupList (cpReq ++ (collectProv true f ctx0 cond).filter (!ctx0.taintedIds.contains ·))
+        let cpReq' := if pm then [] else dedupList (cpReq ++ collectProv true f ctx0 cond)
         match checkExpr f pm c cp' cpReq' ctx0 t, checkExpr f pm c cp' cpReq' ctx0 e with
         | some ctxT, some ctxF => if sameUses ctx0 ctxT ctxF then
             let mergedUses := ctxT.localUses.map (fun (id, wT, fT) => if ctxT.derivedIds.contains id then
               match lookupNat ctxF.localUses id with | some (wF, fF) => (id, max wT wF, max fT fF) | none => (id, wT, fT) else (id, wT, fT))
-            some { ctxT with nextId := max ctxT.nextId ctxF.nextId, localUses := mergedUses } else none
+            some { ctxT with nextId := max ctxT.nextId ctxF.nextId, localUses := mergedUses, priorSinks := dedupList (ctxT.priorSinks ++ ctxF.priorSinks) } else none
         | _, _ => none)
     | f + 1, pm, c, cp, cpReq, ctx, .letIn nm val body => checkLetLike (checkExpr f) f pm c cp cpReq ctx nm val body
     | f + 1, pm, c, cp, cpReq, ctx, .structLit sn fields =>
@@ -3074,39 +3124,45 @@ where
   checkLValueIdx (cp cpReq : List Nat) (ctx : ExtLinCtx) : ExtLValue → Option ExtLinCtx
     | .var _ => some ctx | .field b _ => checkLValueIdx cp cpReq ctx b
     | .index b iE => (checkLValueIdx cp cpReq ctx b).bind (fun c1 => if exprProducesLinear EXT_EVAL_FUEL c1 iE then none else checkExpr EXT_EVAL_FUEL false false cp cpReq c1 iE)
-  checkBlocks : Nat → Nat → ExtLinCtx → List (List Nat × List Nat × List ExtStmt) → Option (Bool × List String)
-    | 0, _, _, _ => none
-    | _ + 1, initNextId, ctx, [] =>
+  checkBlocks : Nat → Nat → List (String × Nat) → ExtLinCtx → List (List Nat × List Nat × List ExtStmt) → Option (Bool × List String)
+    | 0, _, _, _, _ => none
+    | _ + 1, initNextId, initLocs, ctx, [] =>
       if allowCont then
         if ctx.stateConsumed.all (fun p => !p.2) && ctx.localUses.all (fun (id, w, f) => id < initNextId || ctx.derivedIds.contains id || w + f == 1) then
-          some (true, ctx.locals.filterMap (fun (nm, id) => match lookupNat ctx.localUses id with | some (w, f) => if w + f > 0 then some nm else none | none => none))
+          some (true, initLocs.filterMap (fun (nm, id) => match lookupNat ctx.localUses id with | some (w, f) => if w + f > 0 then some nm else none | none => none))
         else none
       else if allConsumed ctx then some (false, []) else none
-    | f + 1, initN, ctx, (_, _, []) :: frames => checkBlocks f initN ctx frames
-    | f + 1, initN, ctx, (cp, cpReq, stmt :: rest) :: frames => match stmt with
-      | .req cond | .ens cond => (checkExpr EXT_EVAL_FUEL true false [] [] ctx cond).bind (fun c1 => checkBlocks f initN (addReqTaint c1 cond) ((cp, cpReq, rest) :: frames))
+    | f + 1, initN, initLocs, ctx, (_, _, []) :: frames => checkBlocks f initN initLocs ctx frames
+    | f + 1, initN, initLocs, ctx, (cp, cpReq, stmt :: rest) :: frames => match stmt with
+      | .req cond | .ens cond => (checkExpr EXT_EVAL_FUEL true false [] [] ctx cond).bind (fun c1 =>
+          (applyReqTaint c1 cond).bind (fun c2 => checkBlocks f initN initLocs c2 ((cp, cpReq, rest) :: frames)))
       | .letBind nm val =>
         let vLin := exprProducesLinear EXT_EVAL_FUEL ctx val
+        let valPlain := if vLin then [] else ((extFreeVars true [] EXT_EVAL_FUEL val).getD []).filter (fun v => v != nm && extIsPlainBridge enums ctx v)
         ((checkExpr EXT_EVAL_FUEL false vLin cp cpReq ctx val).bind (fun c1 =>
           let pv := if vLin then [] else dedupList (cp ++ collectProv false EXT_EVAL_FUEL ctx val)
-          let rt := if vLin then [] else dedupList (cpReq ++ (collectProv true EXT_EVAL_FUEL ctx val).filter (fun id => !pv.contains id && !ctx.taintedIds.contains id))
-          bindLocal c1 nm vLin pv (inferExprType EXT_EVAL_FUEL ctx val) rt)).bind (fun c2 => checkBlocks f initN c2 ((cp, cpReq, rest) :: frames))
+          let rt := if vLin then [] else dedupList (cpReq ++ (collectProv true EXT_EVAL_FUEL ctx val).filter (fun id => !pv.contains id))
+          (bindLocal c1 nm vLin pv (inferExprType EXT_EVAL_FUEL ctx val) rt).map (fun c2 =>
+            if vLin || valPlain.isEmpty then c2
+            else let e := dedupList (nm :: valPlain)
+                 expandPriorSinks (extPropagateReqTaint enums { c2 with reqEdges := if c2.reqEdges.contains e then c2.reqEdges else e :: c2.reqEdges })))).bind
+          (fun c3 => checkBlocks f initN initLocs c3 ((cp, cpReq, rest) :: frames))
       | .pick nm lo hi pred _ => if strictLin ctx then none else
         ((checkExpr EXT_EVAL_FUEL true false [] [] ctx lo).bind (fun c1 => (checkExpr EXT_EVAL_FUEL true false [] [] c1 hi).bind (fun c2 =>
           (checkExpr EXT_EVAL_FUEL true false [] [] (shadowExtLinCtx c2 nm false [] (some .u64)) pred).bind (fun cP =>
-            bindLocal { c2 with nextId := max c2.nextId cP.nextId } nm false [] (some .u64))))).bind (fun c3 => checkBlocks f initN c3 ((cp, cpReq, rest) :: frames))
+            bindLocal { c2 with nextId := max c2.nextId cP.nextId } nm false [] (some .u64))))).bind (fun c3 => checkBlocks f initN initLocs c3 ((cp, cpReq, rest) :: frames))
       | .nextAssign target val => (checkLValueIdx cp cpReq ctx target).bind (fun c0 =>
           let root := extLValueRootName target; let vLin := exprProducesLinear EXT_EVAL_FUEL c0 val
           match lookupStr c0.states root with
           | some stId => match target with
             | .var _ => if !vLin then none else (checkExpr EXT_EVAL_FUEL false true cp cpReq c0 val).bind (fun c1 =>
                 match lookupNat c1.stateConsumed stId with
-                | some true => let newId := c1.nextId; checkBlocks f initN
+                | some true => let newId := c1.nextId; checkBlocks f initN initLocs
                     { c1 with nextId := newId + 1, states := updateStr c1.states root newId, localUses := (stId, 1, 0) :: c1.localUses, stateConsumed := (newId, false) :: c1.stateConsumed.filter (·.1 != stId) }
                     ((cp, cpReq, rest) :: frames)
                 | _ => none)
             | _ => none
-          | none => if vLin then none else (checkExpr EXT_EVAL_FUEL false false cp cpReq c0 val).bind (fun c1 => checkBlocks f initN c1 ((cp, cpReq, rest) :: frames)))
+          | none => if vLin then none else (checkExpr EXT_EVAL_FUEL false false cp cpReq c0 val).bind (fun c1 => checkBlocks f initN initLocs c1 ((cp, cpReq, rest) :: frames)))
       | .emitEff effName tag args =>
         let pLinsOpt : Option (List (Option Bool)) := match effectsOpt with
           | none => some (args.map (fun _ => none))
@@ -3117,26 +3173,39 @@ where
               if match pLinOpt with | some pLin => aLin != pLin | none => false then none else checkExpr EXT_EVAL_FUEL false aLin cp cpReq c a) ctx) (fun c1 =>
             let chkR := inCompose || pLins.any (· == some true)
             let nonLinArgs := args.filter (!exprProducesLinear EXT_EVAL_FUEL ctx ·)
+            let wholeMovedRT := !chkR && (nonLinArgs.map (collectProv true EXT_EVAL_FUEL ctx)).flatten.any (fun id =>
+              match lookupNat c1.localUses id with | some (w, _) => w > 0 | none => false)
+            if wholeMovedRT then none else
             let fProvs := (nonLinArgs.map (collectProv false EXT_EVAL_FUEL ctx)).flatten
             let rProvs := (cp ++ if chkR then cpReq ++ (nonLinArgs.map (fun a => let fp := collectProv false EXT_EVAL_FUEL ctx a; (collectProv true EXT_EVAL_FUEL ctx a).filter (!fp.contains ·))).flatten else []).filter (!freshlyConsumed ctx c1 ·)
-            transferRoots c1 (dedupList (α := Nat) (fProvs ++ rProvs))))).bind (fun c2 => checkBlocks f initN c2 ((cp, cpReq, rest) :: frames))
+            (transferRoots c1 (dedupList (α := Nat) (fProvs ++ rProvs))).map (fun c2 => if chkR then recordPriorSinks ctx c2 nonLinArgs else c2)))).bind
+          (fun c2 => checkBlocks f initN initLocs c2 ((cp, cpReq, rest) :: frames))
       | .declassify e whenCond _ => if exprProducesLinear EXT_EVAL_FUEL ctx e then none else
-        ((checkExpr EXT_EVAL_FUEL false false cp cpReq ctx e).bind (fun c1 => match whenCond with | none => some c1 | some wc => checkExpr EXT_EVAL_FUEL true false [] [] c1 wc)).bind (fun c2 => checkBlocks f initN c2 ((cp, cpReq, rest) :: frames))
-      | .persistBarrier => checkBlocks f initN ctx ((cp, cpReq, rest) :: frames)
+        ((checkExpr EXT_EVAL_FUEL false false cp cpReq ctx e).bind (fun c1 => match whenCond with | none => some c1 | some wc => checkExpr EXT_EVAL_FUEL true false [] [] c1 wc)).bind (fun c2 => checkBlocks f initN initLocs c2 ((cp, cpReq, rest) :: frames))
+      | .persistBarrier => checkBlocks f initN initLocs ctx ((cp, cpReq, rest) :: frames)
       | .ifElse cond t e => (checkExpr EXT_EVAL_FUEL true false [] [] ctx cond).bind (fun c1 =>
           let cp' := dedupList (cp ++ collectProv false EXT_EVAL_FUEL c1 cond)
-          let cpReq' := dedupList (cpReq ++ (collectProv true EXT_EVAL_FUEL c1 cond).filter (!c1.taintedIds.contains ·))
-          match checkBlocks f initN c1 ((cp', cpReq', t) :: (cp, cpReq, rest) :: frames), checkBlocks f initN c1 ((cp', cpReq', e) :: (cp, cpReq, rest) :: frames) with
+          let cpReq' := dedupList (cpReq ++ collectProv true EXT_EVAL_FUEL c1 cond)
+          match checkBlocks f initN initLocs c1 ((cp', cpReq', t) :: (cp, cpReq, rest) :: frames), checkBlocks f initN initLocs c1 ((cp', cpReq', e) :: (cp, cpReq, rest) :: frames) with
           | some (hT, cT), some (hE, cE) => some (hT || hE, dedupList (cT ++ cE)) | _, _ => none)
       | .replyOk val =>
         let okRes := match replySlotLins with
           | none => checkExpr EXT_EVAL_FUEL false (exprProducesLinear EXT_EVAL_FUEL ctx val) cp cpReq ctx val
-          | some [okLin] => let vLin := exprProducesLinear EXT_EVAL_FUEL ctx val; if vLin != okLin then none else checkExpr EXT_EVAL_FUEL false vLin cp cpReq ctx val
+          | some [okLin] =>
+            let vLin := exprProducesLinear EXT_EVAL_FUEL ctx val
+            if vLin != okLin || (allowCont && !okLin && (!(cp ++ cpReq).isEmpty || !(collectProv true EXT_EVAL_FUEL ctx val).isEmpty)) then none
+            else checkExpr EXT_EVAL_FUEL false vLin cp cpReq ctx val
           | some slotLins => if slotLins.any id then match val with
-              | .arrayLit es => if es.length != slotLins.length then none else (es.zip slotLins).foldlM (fun c (e, eLin) =>
-                  if exprProducesLinear EXT_EVAL_FUEL c e != eLin then none else checkExpr EXT_EVAL_FUEL false eLin cp cpReq c e) ctx
+              | .arrayLit es =>
+                if es.length != slotLins.length then none
+                else
+                  let nonLinProvs := (es.zip slotLins).filterMap (fun (e, (eLin : Bool)) => if eLin then none else some (collectProv true EXT_EVAL_FUEL ctx e))
+                  if (slotLins.any (!·) && !(cp ++ cpReq).isEmpty) || nonLinProvs.any (!·.isEmpty) then none
+                  else (es.zip slotLins).foldlM (fun c (e, eLin) =>
+                    if exprProducesLinear EXT_EVAL_FUEL c e != eLin then none else checkExpr EXT_EVAL_FUEL false eLin cp cpReq c e) ctx
               | _ => none
-            else if exprProducesLinear EXT_EVAL_FUEL ctx val then none else checkExpr EXT_EVAL_FUEL false false cp cpReq ctx val
+            else if exprProducesLinear EXT_EVAL_FUEL ctx val || (allowCont && (!(cp ++ cpReq).isEmpty || !(collectProv true EXT_EVAL_FUEL ctx val).isEmpty)) then none
+            else checkExpr EXT_EVAL_FUEL false false cp cpReq ctx val
         okRes.bind (fun c1 => if allConsumed c1 then some (false, []) else none)
       | .replyReject => some (false, [])
 /-- Check closedness and linear resource discipline for all helper `def` declarations. -/
@@ -3158,49 +3227,69 @@ def extDefsLinearOk (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
 /-- Shared bounded-fixpoint taint & origin-partitioned linear-derived effect scanner across statement blocks and invariants. -/
 private def extTaintScanCore (structs : List ExtStructDecl) (enums : List ExtEnumDecl) (defs : List ExtDefDecl)
     (states : List ExtStateDecl) (blocks : List (List ExtVarDecl × List ExtStmt × List (Nat × Nat)))
-    (invariants : List ExtExpr := []) : List String × List (String × Nat × Nat) :=
+    (invariants : List ExtExpr := []) (initTainted : List String := []) : List String × List (String × Nat × Nat) :=
   let linStates := states.filterMap (fun sd => if ExtType.isLinearIn structs enums sd.ty then some sd.name else none)
-  let hasAnyLin := !linStates.isEmpty || structs.any (fun sd => ExtType.isLinearIn structs enums (.named sd.name)) ||
+  let hasAnyLin := !initTainted.isEmpty || !linStates.isEmpty || structs.any (fun sd => ExtType.isLinearIn structs enums (.named sd.name)) ||
     enums.any (fun ed => ExtType.isLinearIn structs enums (.named ed.name)) || defs.any (fun dd => ExtType.isLinearIn structs enums dd.retTy) ||
     blocks.any (fun (ps, _, ex) => !ex.isEmpty || ps.any (fun p => ExtType.isLinearIn structs enums p.ty))
   if !hasAnyLin then ([], [])
   else
     let (_, _, getProv, prodLin, inferTy, addRT) := extCheckLinearCore structs enums defs
     let rec lvalProv (ctx : ExtLinCtx) : ExtLValue → List Nat | .var _ => [] | .field b _ => lvalProv ctx b | .index b i => dedupList (lvalProv ctx b ++ getProv ctx i true)
+    let expW (ctx : ExtLinCtx) (pw : List (String × List String)) := if pw.isEmpty || ctx.reqEdges.isEmpty then pw else pw.map (fun (r, vs) => (r, extReachBridge enums ctx vs))
+    let expE (ctx : ExtLinCtx) (pe : List (String × List (List Nat × List String))) := if pe.isEmpty || ctx.reqEdges.isEmpty then pe else pe.map (fun (en, as) => (en, as.map (fun (ps, vs) => (ps, extReachBridge enums ctx vs))))
+    let shW (nm : String) (pw : List (String × List String)) := pw.filterMap (fun (r, vs) => let vs' := vs.filter (· != nm); if vs'.isEmpty then none else some (r, vs'))
+    let shE (nm : String) (pe : List (String × List (List Nat × List String))) := pe.map (fun (en, as) => (en, as.map (fun (ps, vs) => (ps, vs.filter (· != nm)))))
+    let evalPE (ctx : ExtLinCtx) (pe : List (String × List (List Nat × List String))) : List (String × Nat × Nat) :=
+      if pe.isEmpty then [] else (pe.map (fun (effName, as) =>
+        let provs := as.map (fun (ps, vs) => dedupList (ps ++ (vs.map (fun nm => (lookupStr ctx.reqTaint nm).getD [])).flatten)); let idxs := List.range provs.length
+        (idxs.map (fun i => let pi := provs.getD i []; if pi.isEmpty then [] else idxs.filterMap (fun j => if (provs.getD j []).any (pi.contains ·) then some (effName, i, j) else none))).flatten)).flatten
     let mergeProv (p1 p2 : List (String × List Nat)) := p2.foldl (fun acc (k, vs) => match lookupStr acc k with | some vs1 => updateStr acc k (dedupList (vs1 ++ vs)) | none => (k, vs) :: acc) p1
     let mergeCtx (base c1 c2 : ExtLinCtx) : ExtLinCtx :=
       let addNew {α : Type} (xs ys : List (String × α)) := ys.foldl (fun a p => if a.any (·.1 == p.1) then a else p :: a) xs
-      { base with
+      extPropagateReqTaint enums { base with
         nextId := max c1.nextId c2.nextId, locals := addNew c1.locals c2.locals,
         localUses := c2.localUses.foldl (fun a p => if a.any (·.1 == p.1) then a else p :: a) c1.localUses,
         tainted := addNew c1.tainted c2.tainted, taintedIds := dedupList (c1.taintedIds ++ c2.taintedIds),
-        fieldProv := mergeProv c1.fieldProv c2.fieldProv, reqTaint := mergeProv c1.reqTaint c2.reqTaint, varTypes := addNew c1.varTypes c2.varTypes }
-    let rec scanStmts : Nat → List Nat → ExtLinCtx → List ExtStmt → List String × List (String × Nat × Nat) × ExtLinCtx
-      | 0, _, ctx, _ | _ + 1, _, ctx, [] => ([], [], ctx)
-      | fuel + 1, cp, ctx, s :: rest => match s with
-        | .req cond | .ens cond => scanStmts fuel cp (addRT ctx cond) rest
+        fieldProv := mergeProv c1.fieldProv c2.fieldProv, reqTaint := mergeProv c1.reqTaint c2.reqTaint,
+        reqEdges := dedupList (c1.reqEdges ++ c2.reqEdges), varTypes := addNew c1.varTypes c2.varTypes }
+    let rec scanStmts : Nat → List Nat → ExtLinCtx → List (String × List String) → List (String × List (List Nat × List String)) → List ExtStmt → List String × List (String × Nat × Nat) × ExtLinCtx
+      | 0, _, ctx, _, _, _ | _ + 1, _, ctx, _, _, [] => ([], [], ctx)
+      | fuel + 1, cp, ctx, pw, pe, s :: rest => match s with
+        | .req cond | .ens cond =>
+          let c1 := addRT ctx cond; let pw1 := expW c1 pw; let pe1 := expE c1 pe
+          let newT := pw1.filterMap (fun (r, vs) => if !linStates.contains r && vs.any (fun nm => !((lookupStr c1.reqTaint nm).getD []).isEmpty) then some r else none)
+          let c2 := newT.foldl (fun c r => if c.tainted.any (·.1 == r) then c else let id := c.nextId; { c with nextId := id + 1, tainted := (r, id) :: c.tainted, taintedIds := id :: c.taintedIds }) c1
+          let (ts, es, cFin) := scanStmts fuel cp c2 pw1 pe1 rest; (dedupList (newT ++ ts), dedupList (evalPE c2 pe1 ++ es), cFin)
         | .letBind nm val =>
           let vLin := prodLin ctx val; let pv := if vLin then [] else dedupList (cp ++ getProv ctx val false)
-          let rt := if vLin then [] else (getProv ctx val true).filter (fun id => !pv.contains id && !ctx.taintedIds.contains id)
-          scanStmts fuel cp (shadowExtLinCtx ctx nm vLin pv (inferTy ctx val) rt) rest
+          let rt := if vLin then [] else (getProv ctx val true).filter (fun id => !pv.contains id)
+          let valFvs := if vLin then [] else ((extFreeVars true [] EXT_EVAL_FUEL val).getD []).filter (· != nm)
+          let ctx' := shadowExtLinCtx ctx nm vLin pv (inferTy ctx val) rt
+          let ctx'' := if vLin || valFvs.isEmpty then ctx' else let e := dedupList (nm :: valFvs)
+            extPropagateReqTaint enums { ctx' with reqEdges := if ctx'.reqEdges.contains e then ctx'.reqEdges else e :: ctx'.reqEdges }
+          scanStmts fuel cp ctx'' (expW ctx'' (shW nm pw)) (expE ctx'' (shE nm pe)) rest
         | .pick nm lo hi pred _ =>
           let p := dedupList (cp ++ getProv ctx lo true ++ getProv ctx hi true ++ getProv (shadowExtLinCtx ctx nm false [] (some .u64)) pred true)
-          scanStmts fuel cp (shadowExtLinCtx ctx nm false p (some .u64)) rest
+          scanStmts fuel cp (shadowExtLinCtx ctx nm false p (some .u64)) (shW nm pw) (shE nm pe) rest
         | .nextAssign target val =>
           let root := extLValueRootName target
           let isTnt := !linStates.contains root && (!cp.isEmpty || !(lvalProv ctx target).isEmpty || prodLin ctx val || !(getProv ctx val true).isEmpty)
           let ctx' := if isTnt && !ctx.tainted.any (·.1 == root) then let id := ctx.nextId; { ctx with nextId := id + 1, tainted := (root, id) :: ctx.tainted, taintedIds := id :: ctx.taintedIds } else ctx
-          let (ts, es, cFin) := scanStmts fuel cp ctx' rest; (if isTnt then dedupList (root :: ts) else ts, es, cFin)
+          let wVars := if linStates.contains root || isTnt then [] else extReachBridge enums ctx (dedupList ((extLValFreeVars [] target).getD [] ++ (extFreeVars true [] EXT_EVAL_FUEL val).getD []))
+          let (ts, es, cFin) := scanStmts fuel cp ctx' (if wVars.isEmpty then pw else (root, wVars) :: pw) pe rest; (if isTnt then dedupList (root :: ts) else ts, es, cFin)
         | .emitEff effName _ args =>
           let curEs := if !cp.isEmpty && args.isEmpty then [(effName, 0, 0)] else
             let provs := args.map (fun a => dedupList (cp ++ getProv ctx a true)); let idxs := List.range args.length
             (idxs.map (fun i => let pi := provs.getD i []; if pi.isEmpty then [] else idxs.filterMap (fun j => if (provs.getD j []).any (pi.contains ·) then some (effName, i, j) else none))).flatten
-          let (ts, es, cFin) := scanStmts fuel cp ctx rest; (ts, dedupList (curEs ++ es), cFin)
+          let eEntry := args.map (fun a => (dedupList (cp ++ getProv ctx a true), extReachBridge enums ctx ((extFreeVars true [] EXT_EVAL_FUEL a).getD [])))
+          let (ts, es, cFin) := scanStmts fuel cp ctx pw (if eEntry.any (fun (_, vs) => !vs.isEmpty) then (effName, eEntry) :: pe else pe) rest; (ts, dedupList (curEs ++ es), cFin)
         | .ifElse cond t e =>
           let cp' := dedupList (cp ++ getProv ctx cond true)
-          let (tT, tE, cT) := scanStmts fuel cp' ctx t; let (eT, eE, cE) := scanStmts fuel cp' { ctx with nextId := cT.nextId } e
-          let (rT, rE, cR) := scanStmts fuel cp (mergeCtx ctx cT cE) rest; (dedupList (tT ++ eT ++ rT), dedupList (tE ++ eE ++ rE), cR)
-        | _ => scanStmts fuel cp ctx rest
+          let (tT, tE, cT) := scanStmts fuel cp' ctx pw pe t; let (eT, eE, cE) := scanStmts fuel cp' { ctx with nextId := cT.nextId } pw pe e
+          let mCtx := mergeCtx ctx cT cE
+          let (rT, rE, cR) := scanStmts fuel cp mCtx (expW mCtx pw) (expE mCtx pe) rest; (dedupList (tT ++ eT ++ rT), dedupList (tE ++ eE ++ rE), cR)
+        | _ => scanStmts fuel cp ctx pw pe rest
     let stTypes := states.map (fun sd => (sd.name, sd.ty))
     let invTnt : List String := if linStates.isEmpty || invariants.isEmpty then [] else
       let rec goI : Nat → ExtLinCtx → ExtLinCtx | 0, c => c | k + 1, c => goI k (invariants.foldl addRT c)
@@ -3209,14 +3298,16 @@ private def extTaintScanCore (structs : List ExtStructDecl) (enums : List ExtEnu
     let runOnce (cur : List String) := blocks.foldl (fun (accT, accE) (ps, stmts, exPairs) =>
       let linLocs := ps.filterMap (fun p => if ExtType.isLinearIn structs enums p.ty then some p.name else none)
       let dGrps := (pairsToGroups ps.length exPairs).filterMap (fun (i, g) => (ps[i]?).bind (fun p => if !ExtType.isLinearIn structs enums p.ty then some (p.name, g) else none))
-      let (ts, es, _) := scanStmts EXT_STMT_FUEL [] (mkExtLinCtx linLocs linStates cur (ps.map (fun p => (p.name, p.ty)) ++ stTypes) dGrps) stmts
+      let ctx0 := mkExtLinCtx linLocs linStates cur (ps.map (fun p => (p.name, p.ty)) ++ stTypes) dGrps
+      let (ts, es, _) := scanStmts EXT_STMT_FUEL [] ctx0 [] [] stmts
       (dedupList (accT ++ ts), dedupList (accE ++ es))) (cur, [])
     let rec fix : Nat → List String → List String × List (String × Nat × Nat)
       | 0, cur => runOnce cur | k + 1, cur => let (nxt, es) := runOnce cur; if nxt.length == cur.length then (cur, es) else fix k nxt
-    fix (states.length + 1) invTnt
+    fix (states.length + 1) (dedupList (initTainted ++ invTnt))
 private def extTaintedStatesFixpoint (structs : List ExtStructDecl) (enums : List ExtEnumDecl) (defs : List ExtDefDecl)
-    (states : List ExtStateDecl) (blocks : List (List ExtVarDecl × List ExtStmt)) (invariants : List ExtExpr := []) : List String :=
-  if states.isEmpty then [] else (extTaintScanCore structs enums defs states (blocks.map (fun (ps, ss) => (ps, ss, []))) invariants).1
+    (states : List ExtStateDecl) (blocks : List (List ExtVarDecl × List ExtStmt)) (invariants : List ExtExpr := [])
+    (initTainted : List String := []) : List String :=
+  if states.isEmpty then [] else (extTaintScanCore structs enums defs states (blocks.map (fun (ps, ss) => (ps, ss, []))) invariants initTainted).1
 /-- Collect non-linear state fields transitively tainted by linear value fields across handlers and invariants. -/
 def extMachineTaintedStates (d : ExtMachineSpec) : List String :=
   extTaintedStatesFixpoint d.structs d.enums d.defs d.states (d.handlers.map (fun h => (h.params, h.stmts))) d.invariants
@@ -3276,26 +3367,82 @@ private def extMachinePreOk (d : ExtMachineSpec) (tainted : List String) : Bool 
   let (chkExpr, _, _, _, _, _) := extCheckLinearCore d.structs d.enums d.defs none none hasL
   d.params.all (fun p => !isL p.ty) && (!hasL || d.invariants.all (fun e => (chkExpr {} e true false).isSome)) &&
   extDefsLinearOk d.structs d.enums d.defs d.params forb untaintedSt
+private def extFreeSlotStates (d : ExtMachineSpec) (fullTainted : List String) : List String :=
+  let isL := ExtType.isLinearIn d.structs d.enums
+  let isConstE : ExtExpr → Bool
+    | .u64Lit _ | .boolLit _ | .enumLit _ _ [] => true | .var nm => (lookupNullaryEnumVar d.enums nm).isSome | _ => false
+  let rec hasLinEff : Nat → List ExtStmt → Bool
+    | 0, _ => true | _ + 1, [] => false
+    | f + 1, s :: rs => match s with
+      | .emitEff en tag _ => (match d.effects.find? (fun e => e.name == en && e.tag == tag) with
+          | some ed => ed.params.any (fun p => isL p.ty) | none => true) || hasLinEff f rs
+      | .ifElse _ t e => hasLinEff f t || hasLinEff f e || hasLinEff f rs | _ => hasLinEff f rs
+  let rec singleSlotWrites (st : String) : Nat → List ExtStmt → Bool
+    | 0, _ => false | _ + 1, [] => true
+    | f + 1, s :: rs => (match s with
+      | .nextAssign lv val => if extLValueRootName lv != st then true else match lv, val with
+        | .var s1, .call "clear_bit" [.var s2, _] => s1 == st && s2 == st
+        | .index (.var s1) _, cE => s1 == st && isConstE cE | _, _ => false
+      | .ifElse _ t e => singleSlotWrites st f t && singleSlotWrites st f e | _ => true) && singleSlotWrites st f rs
+  if fullTainted.isEmpty || d.states.any (fun s => isL s.ty) then []
+  else
+    let isDest (h : ExtHandlerDef) := !isL h.okTy && !hasLinEff EXT_STMT_FUEL h.stmts
+    let nd0 := extTaintedStatesFixpoint d.structs d.enums d.defs d.states ((d.handlers.filter (!isDest ·)).map (fun h => (h.params, h.stmts))) d.invariants
+    let ndAll := if nd0.isEmpty then [] else extTaintedStatesFixpoint d.structs d.enums d.defs d.states
+      (d.handlers.map (fun h => (h.params.filter (fun p => !isL p.ty), h.stmts))) d.invariants nd0
+    let destInfo := (d.handlers.filter isDest).map (fun h =>
+      ((h.params.filter (fun p => isL p.ty)).length, h.stmts, extTaintedStatesFixpoint d.structs d.enums d.defs d.states [(h.params, h.stmts)]))
+    fullTainted.filter (fun st => !ndAll.contains st && destInfo.any (fun (lc, _, ts) => lc > 0 && ts.contains st) &&
+      destInfo.all (fun (lc, ss, ts) => !ts.contains st || (ts.length <= lc && singleSlotWrites st EXT_STMT_FUEL ss)))
+private def extHandlerConsumedFreeSlots (d : ExtMachineSpec) (freeSts : List String) (h : ExtHandlerDef) : List String :=
+  let isL := ExtType.isLinearIn d.structs d.enums
+  if freeSts.isEmpty || !isL h.okTy || h.params.any (fun p => isL p.ty) then []
+  else
+    let cTag : ExtExpr → Option String
+      | .u64Lit v => some s!"u:{v.toNat}" | .boolLit b => some s!"b:{b}" | .enumLit en ct [] => some s!"e:{en}.{ct}"
+      | .var nm => if (lookupNullaryEnumVar d.enums nm).isSome then some s!"e:{nm}" else none | _ => none
+    let indexed := (List.range h.stmts.length).zip h.stmts
+    freeSts.filter (fun st => indexed.any (fun (iSet, sSet) =>
+      let flip? : Option (String × (ExtStmt → Bool)) := match sSet with
+        | .nextAssign (.var s1) (.call "set_bit" [.var s2, .var k]) => if s1 == st && s2 == st && h.params.any (·.name == k) then
+            some (k, fun | .req (.unOp .not (.call "bit" [.var a, .var b])) => a == st && b == k | _ => false) else none
+        | .nextAssign (.index (.var s1) (.var k)) c2E => (cTag c2E).bind (fun c2 => if s1 == st && h.params.any (·.name == k) then
+            some (k, fun s => match s with
+              | .req (.binOp .eq (.index (.var a) (.var b)) c1E) | .req (.binOp .eq c1E (.index (.var a) (.var b))) =>
+                a == st && b == k && (cTag c1E).any (· != c2)
+              | _ => false) else none)
+        | _ => none
+      match flip? with
+      | none => false
+      | some (k, isReq) => indexed.any (fun (iReq, sReq) => iReq < iSet && isReq sReq && indexed.all (fun (j, sj) =>
+          (j == iReq || j == iSet || extNoFreeRefsS [st] [] EXT_STMT_FUEL [sj]) &&
+          (j >= iSet || match sj with | .replyOk _ | .replyReject | .ifElse _ _ _ => false | .letBind nm _ | .pick nm _ _ _ _ => nm != st && nm != k | _ => true)))))
 private def extHandlerLinearOkWith (d : ExtMachineSpec) (tainted : List String)
-    (derivedGroups : List (String × Nat) := []) (inCompose : Bool := false) (h : ExtHandlerDef) : Bool :=
+    (derivedGroups : List (String × Nat) := []) (inCompose : Bool := false)
+    (freeSts : List String := []) (h : ExtHandlerDef) : Bool :=
   let (_, chkStmts, _, _, _, _) := extCheckLinearCore d.structs d.enums d.defs (some d.effects)
     (some [ExtType.isLinearIn d.structs d.enums h.okTy]) (extMachineHasLin d) false inCompose
   let linLocs := h.params.filterMap (fun p => if ExtType.isLinearIn d.structs d.enums p.ty then some p.name else none)
   let linStates := d.states.filterMap (fun sd => if ExtType.isLinearIn d.structs d.enums sd.ty then some sd.name else none)
   let vt := h.params.map (fun p => (p.name, p.ty)) ++ d.states.map (fun s => (s.name, s.ty)) ++ d.params.map (fun p => (p.name, p.ty))
-  (chkStmts (mkExtLinCtx linLocs linStates tainted vt derivedGroups) h.stmts).isSome
+  let promo := if inCompose || freeSts.isEmpty then [] else extHandlerConsumedFreeSlots d freeSts h
+  (chkStmts (mkExtLinCtx linLocs linStates tainted vt derivedGroups promo) h.stmts).isSome
 /-- Core #3 linear resource well-formedness check for a single `ExtMachineSpec` handler `h`. -/
 def extHandlerLinearOk (d : ExtMachineSpec) (h : ExtHandlerDef) : Bool :=
-  let t := extMachineTaintedStates d; extMachinePreOk d t && extHandlerLinearOkWith d t [] false h
+  let t := extMachineTaintedStates d; let isL := ExtType.isLinearIn d.structs d.enums
+  let fs := if isL h.okTy && h.params.all (fun p => !isL p.ty) then extFreeSlotStates d t else []
+  extMachinePreOk d t && extHandlerLinearOkWith d t [] false fs h
 /-- Core #3 linear resource well-formedness check for a `ExtMachineSpec`. -/
 def extMachineLinearOk (d : ExtMachineSpec) : Bool :=
-  let t := extMachineTaintedStates d; extMachinePreOk d t && d.handlers.all (extHandlerLinearOkWith d t [] false)
+  let t := extMachineTaintedStates d; let isL := ExtType.isLinearIn d.structs d.enums
+  let fs := if d.handlers.any (fun h => isL h.okTy && h.params.all (fun p => !isL p.ty)) then extFreeSlotStates d t else []
+  extMachinePreOk d t && d.handlers.all (extHandlerLinearOkWith d t [] false fs)
 /-- Core #3 linear resource well-formedness check for a `ExtPureSpec`. -/
 def extPureLinearOk (d : ExtPureSpec) : Bool :=
   let isL := ExtType.isLinearIn d.structs d.enums; let slots := ExtType.linSlots d.structs d.enums
   let (chkExpr, _, _, _, _, _) := extCheckLinearCore d.structs d.enums d.defs
   let linIns := d.inputs.filterMap (fun p => if isL p.ty then some (p.name, slots p.ty, p.ty) else none)
-  let uIns := d.inputs.filterMap (fun p => if !isL p.ty then some p.name else none) ++ d.entropies.map (·.1)
+  let uIns := d.inputs.filterMap (fun p => if !isL p.ty then some p.name else none) ++ d.entropies.map (·.1) ++ d.params.map (·.name)
   let linOuts := d.outputs.filterMap (fun p => if isL p.ty then some (p.name, slots p.ty, p.ty) else none)
   let uOuts := d.outputs.filterMap (fun p => if !isL p.ty then some p.name else none)
   let vt := d.outputs.map (fun p => (p.name, p.ty)) ++ d.inputs.map (fun p => (p.name, p.ty)) ++ d.params.map (fun p => (p.name, p.ty))
@@ -3311,7 +3458,7 @@ def extStreamLinearOk (d : ExtStreamSpec) : Bool :=
   let linStates := d.states.filterMap (fun sd => if isL sd.ty then some sd.name else none)
   let linOuts := d.outputs.filterMap (fun p => if isL p.ty then some (p.name, slots p.ty, p.ty) else none)
   let uOuts := d.outputs.filterMap (fun p => if !isL p.ty then some p.name else none) ++ d.states.filterMap (fun sd => if !isL sd.ty then some sd.name else none)
-  let uIns := d.inputs.filterMap (fun p => if !isL p.ty then some p.name else none) ++ d.entropies.map (·.1)
+  let uIns := d.inputs.filterMap (fun p => if !isL p.ty then some p.name else none) ++ d.entropies.map (·.1) ++ d.params.map (·.name)
   let tainted := extTaintedStatesFixpoint d.structs d.enums d.defs d.states [(d.inputs, (d.requires.map ExtStmt.req) ++ d.chunkStmts)] d.invariants
   let hasLin := !linLocs.isEmpty || !linOuts.isEmpty || !linStates.isEmpty || !tainted.isEmpty ||
     d.structs.any (fun sd => isL (.named sd.name)) || d.enums.any (fun ed => isL (.named ed.name)) || d.defs.any (fun dd => isL dd.retTy)
@@ -3353,10 +3500,10 @@ def extRelateLinearOk (d : ExtRelateSpec) : Bool :=
   let linL := if lLin then [(d.lhs.name, slots d.lhs.ty, d.lhs.ty)] else []; let linR := if rLin then [(d.rhs.name, slots d.rhs.ty, d.rhs.ty)] else []
   let uL := if lLin then [] else [d.lhs.name]; let uR := if rLin then [] else [d.rhs.name]
   let ctx0 := mkExtLinCtx (linL.map (·.1) ++ linR.map (·.1)) [] [] ([(d.rhs.name, d.rhs.ty), (d.lhs.name, d.lhs.ty)] ++ d.params.map (fun p => (p.name, p.ty)))
-  let allPreds := d.requires ++ d.ensures
+  let allPreds := d.requires ++ d.ensures; let pNms := d.params.map (·.name)
   d.params.all (fun p => !isL p.ty) && extDefsLinearOk d.structs d.enums d.defs d.params [d.lhs.name, d.rhs.name] &&
   allPreds.all (fun e => (chkExpr ctx0 e true false).isSome) &&
-  extDeclarativeLinearOk linL uL linR uR allPreds && extDeclarativeLinearOk linR uR linL uL allPreds
+  extDeclarativeLinearOk linL (uL ++ pNms) linR uR allPreds && extDeclarativeLinearOk linR (uR ++ pNms) linL uL allPreds
 
 /-! ### Pure Specification Semantics (`extPureDomain`, `extPureEnsuresHolds`, `extPureSpecHolds`) -/
 /-- Check that a value list matches a list of declared `ExtVarDecl`s in length and strict types. -/
@@ -4829,7 +4976,7 @@ def extComposeLinearOk (d : ExtComposeSpec) : Bool :=
     (dedupList hNames).length == hNames.length && (dedupList hCmdIds).length == hCmdIds.length && gradesAgree && extMachinePreOk c compTainted &&
     c.handlers.all (fun h =>
       let grps := (pairsToGroups h.params.length (hCoPairsFor allCoDerived al h)).filterMap (fun (i, g) => (h.params[i]?).bind (fun p => if !ExtType.isLinearIn c.structs c.enums p.ty then some (p.name, g) else none))
-      extHandlerLinearOkWith c compTainted grps true h))
+      extHandlerLinearOkWith c compTainted grps true [] h))
   let childEffLinearOk := d.children.all (fun (al, rawC) => (extComposeChildSpec d rawC).effects.all (fun ed =>
     !allCoDerived.any (fun t => t.1 == al && t.2.1 == ed.name) ||
       (d.routes.filter (fun r => r.srcAlias == al && r.srcEff == ed.name)).length + (d.exposedEffects.filter (fun (sa, se, _) => sa == al && se == ed.name)).length == 1))
