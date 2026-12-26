@@ -7,12 +7,32 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-use wrela_gate::intent::{IntentOptions, run_imply, run_lint_spec, run_probe};
+use wrela_gate::intent::{
+    DEFAULT_CERTIFY_LEAN_TIMEOUT, IntentMeta, IntentOptions, run_imply, run_lint_spec, run_probe,
+};
 
 use crate::cli::{
     ParsedFlags, parse_u64_token, reject_path_overlapping_any_cas, resolve_cas_store,
     resolve_repo_root,
 };
+
+fn format_badge_summary(meta: &IntentMeta) -> String {
+    let b = meta.badges;
+    format!(
+        "[PROVED]={} [SMT-UNSAT-CORE]={} [SMT-BOUNDED]={} [COUNTEREXAMPLE]={} [ASSUMED]={} [CRITIC]={}",
+        b.proved, b.smt_unsat_core, b.smt_bounded, b.counterexample, b.assumed, b.critic
+    )
+}
+
+fn print_lean_certification_summary(meta: &IntentMeta) {
+    let lc = meta.lean_certification;
+    if lc.enabled {
+        println!(
+            "  lean-cert (bwrap={}): checked={} certified={} failed={} ({} ms)",
+            lc.sandboxed, lc.checked, lc.certified, lc.failed, lc.elapsed_ms
+        );
+    }
+}
 
 fn parse_intent_common(
     args: &[String],
@@ -29,7 +49,7 @@ fn parse_intent_common(
             "--z3",
             "--python",
         ],
-        &["--json", "--emit-lean"],
+        &["--json", "--emit-lean", "--certify-lean"],
     )?;
     f.ensure_max_positionals(1, subcommand)?;
 
@@ -43,7 +63,7 @@ fn parse_intent_common(
         (None, Some(s)) => s.as_str(),
         (None, None) => {
             return Err(format!(
-                "usage: wrela {subcommand} <spec.wrela> [--json] [--emit-lean] [--cas <dir>] [--root <dir>]"
+                "usage: wrela {subcommand} <spec.wrela> [--json] [--emit-lean] [--certify-lean] [--cas <dir>] [--root <dir>]"
             ));
         }
     };
@@ -87,6 +107,8 @@ fn parse_intent_common(
         None => IntentOptions::default().max_steps,
     };
 
+    let certify_lean = f.flag_bool("--certify-lean");
+    let defaults = IntentOptions::default();
     let opts = IntentOptions {
         python_bin: f.flag_str("--python").map(PathBuf::from),
         z3_bin: f.flag_str("--z3").map(PathBuf::from),
@@ -94,13 +116,18 @@ fn parse_intent_common(
         cas_root: Some(cas.root().to_path_buf()),
         max_steps,
         emit_lean: f.flag_bool("--emit-lean"),
-        ..IntentOptions::default()
+        certify_lean,
+        timeout: if certify_lean {
+            DEFAULT_CERTIFY_LEAN_TIMEOUT
+        } else {
+            defaults.timeout
+        },
     };
 
     Ok((root, spec_path, opts, f.flag_bool("--json")))
 }
 
-/// `wrela probe <file.wrela> [--json] [--emit-lean] [--cas <dir>] [--root <dir>]`
+/// `wrela probe <file.wrela> [--json] [--emit-lean] [--certify-lean] [--cas <dir>] [--root <dir>]`
 pub fn cmd_probe(args: &[String]) -> Result<(), String> {
     let (root, spec_path, opts, as_json) = parse_intent_common(args, "probe")?;
     let report = run_probe(&root, &spec_path, &opts).map_err(|e| e.to_string())?;
@@ -109,14 +136,13 @@ pub fn cmd_probe(args: &[String]) -> Result<(), String> {
         println!("{}", report.raw.to_pretty_string());
     } else {
         println!(
-            "probe '{}' ({}) — Z3 queries={}, badges: [PROVED]={} [ASSUMED]={} [CRITIC]={}",
+            "probe '{}' ({}) — Z3 queries={}, badges: {}",
             report.meta.spec_name,
             report.meta.spec_kind,
             report.meta.z3_queries,
-            report.meta.badges.proved,
-            report.meta.badges.assumed,
-            report.meta.badges.critic
+            format_badge_summary(&report.meta),
         );
+        print_lean_certification_summary(&report.meta);
         for finding in &report.findings {
             println!(
                 "  {} [{}] {} ({}): {}",
@@ -148,7 +174,7 @@ pub fn cmd_probe(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `wrela imply <file.wrela> [--json] [--cas <dir>] [--root <dir>]`
+/// `wrela imply <file.wrela> [--json] [--emit-lean] [--certify-lean] [--cas <dir>] [--root <dir>]`
 pub fn cmd_imply(args: &[String]) -> Result<(), String> {
     let (root, spec_path, opts, as_json) = parse_intent_common(args, "imply")?;
     let report = run_imply(&root, &spec_path, &opts).map_err(|e| e.to_string())?;
@@ -157,15 +183,14 @@ pub fn cmd_imply(args: &[String]) -> Result<(), String> {
         println!("{}", report.raw.to_pretty_string());
     } else {
         println!(
-            "imply '{}' ({}) — ok={}, Z3 queries={}, badges: [PROVED]={} [ASSUMED]={} [CRITIC]={}",
+            "imply '{}' ({}) — ok={}, Z3 queries={}, badges: {}",
             report.meta.spec_name,
             report.meta.spec_kind,
             report.ok,
             report.meta.z3_queries,
-            report.meta.badges.proved,
-            report.meta.badges.assumed,
-            report.meta.badges.critic
+            format_badge_summary(&report.meta),
         );
+        print_lean_certification_summary(&report.meta);
         for imp in &report.implications {
             println!(
                 "  {} [{}] {}: {}",
@@ -199,7 +224,7 @@ pub fn cmd_imply(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `wrela lint-spec <file.wrela> [--json] [--cas <dir>] [--root <dir>]`
+/// `wrela lint-spec <file.wrela> [--json] [--emit-lean] [--certify-lean] [--cas <dir>] [--root <dir>]`
 pub fn cmd_lint_spec(args: &[String]) -> Result<(), String> {
     let (root, spec_path, opts, as_json) = parse_intent_common(args, "lint-spec")?;
     let report = run_lint_spec(&root, &spec_path, &opts).map_err(|e| e.to_string())?;
@@ -208,14 +233,16 @@ pub fn cmd_lint_spec(args: &[String]) -> Result<(), String> {
         println!("{}", report.raw.to_pretty_string());
     } else {
         println!(
-            "lint-spec '{}' ({}) — ok={}, unsat_cores={}, garden_of_eden={}, vacuity_issues={}",
+            "lint-spec '{}' ({}) — ok={}, unsat_cores={}, garden_of_eden={}, vacuity_issues={}, badges: {}",
             report.meta.spec_name,
             report.meta.spec_kind,
             report.ok,
             report.unsat_cores.len(),
             report.garden_of_eden.len(),
-            report.vacuity_issues.len()
+            report.vacuity_issues.len(),
+            format_badge_summary(&report.meta),
         );
+        print_lean_certification_summary(&report.meta);
         for core in &report.unsat_cores {
             println!(
                 "  {} UNSAT CORE ({}/{}): {} ({} clause(s))",

@@ -20,6 +20,9 @@ use crate::scratch::{TempDirGuard, reject_path_overlapping_cas};
 /// Default wall-clock timeout for a single `wrela_intent_solver.py` invocation.
 pub const DEFAULT_INTENT_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Extended wall-clock timeout when `--certify-lean` invokes sandboxed `bwrap` + Lean 4.
+pub const DEFAULT_CERTIFY_LEAN_TIMEOUT: Duration = Duration::from_secs(180);
+
 /// Maximum stdout/stderr bytes captured from the solver subprocess (8 MiB).
 pub const MAX_INTENT_OUTPUT_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -41,6 +44,8 @@ pub struct IntentOptions {
     pub max_steps: u32,
     /// Include Lean 4 witness / `SpecImpossible` refutation scaffolds (`--emit-lean`).
     pub emit_lean: bool,
+    /// Compile and axiom-check emitted Lean 4 proofs inside hardened read-only `bwrap` (`--certify-lean`).
+    pub certify_lean: bool,
     /// Wall-clock timeout enforced on the solver subprocess.
     pub timeout: Duration,
 }
@@ -54,6 +59,7 @@ impl Default for IntentOptions {
             cas_root: None,
             max_steps: 8,
             emit_lean: false,
+            certify_lean: false,
             timeout: DEFAULT_INTENT_TIMEOUT,
         }
     }
@@ -100,8 +106,23 @@ impl std::error::Error for IntentError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BadgeCounts {
     pub proved: u64,
+    pub smt_unsat_core: u64,
+    pub smt_bounded: u64,
+    pub counterexample: u64,
+    pub unverified_clause: u64,
     pub assumed: u64,
     pub critic: u64,
+}
+
+/// Sandboxed `bwrap` + Lean 4 certification summary emitted by `wrela_intent_solver.py`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LeanCertificationSummary {
+    pub enabled: bool,
+    pub sandboxed: bool,
+    pub checked: u64,
+    pub certified: u64,
+    pub failed: u64,
+    pub elapsed_ms: u64,
 }
 
 /// Common structured metadata emitted by every `wrela_intent_solver.py --json` invocation.
@@ -118,6 +139,7 @@ pub struct IntentMeta {
     pub elapsed_ms_hundredths: u64,
     pub scratch_cleaned: bool,
     pub badges: BadgeCounts,
+    pub lean_certification: LeanCertificationSummary,
     pub parse_warnings: Vec<String>,
 }
 
@@ -148,6 +170,7 @@ pub struct ProbeFinding {
     pub severity: String,
     pub target: String,
     pub certified: bool,
+    pub lean_certified: bool,
     pub scenario: String,
     pub suggested_fix: Option<String>,
     pub lean_witness_stub: Option<String>,
@@ -189,6 +212,7 @@ pub struct TopologyCheckEntry {
     pub badge: String,
     pub status: String,
     pub message: String,
+    pub lean_certified: bool,
 }
 
 /// One physically impossible requirement conflict detected by `wrela imply` (Z3 UNSAT).
@@ -199,6 +223,7 @@ pub struct ImpossibilityEntry {
     pub check: String,
     pub message: String,
     pub suggested_fix: Option<String>,
+    pub lean_certified: bool,
 }
 
 /// One guarantee cost price-tag emitted by `wrela imply`.
@@ -243,6 +268,7 @@ pub struct UnsatCoreEntry {
     pub kind: String,
     pub reason: String,
     pub core_clauses: Vec<CoreClause>,
+    pub lean_certified: bool,
     pub lean_refutation_scaffold: Option<String>,
 }
 
@@ -256,6 +282,7 @@ pub struct ReachabilityEntry {
     pub status: String,
     pub steps_from_init: Option<u64>,
     pub certified: bool,
+    pub lean_certified: bool,
     pub inductively_proved_unreachable: bool,
     pub lean_witness_stub: Option<String>,
 }
@@ -271,6 +298,7 @@ pub struct GardenOfEdenEntry {
     pub bounded_depth_checked: u64,
     pub inductively_proved_unreachable: bool,
     pub inductive_invariant: Option<String>,
+    pub lean_certified: bool,
     pub reason: String,
     pub lean_refutation_scaffold: Option<String>,
 }
@@ -289,6 +317,7 @@ pub struct LeanStubEntry {
     pub target: String,
     pub kind: String,
     pub lean: String,
+    pub lean_certified: bool,
 }
 
 /// Structured output of `run_lint_spec` (`--mode lint --json`).
@@ -403,8 +432,11 @@ fn invoke_intent_solver(
         .arg(scratch_guard.path())
         .arg("--max-steps")
         .arg(opts.max_steps.to_string());
-    if opts.emit_lean {
+    if opts.emit_lean || opts.certify_lean {
         cmd.arg("--emit-lean");
+    }
+    if opts.certify_lean {
+        cmd.arg("--certify-lean");
     }
     if let Some(ref z3_bin) = opts.z3_bin {
         cmd.arg("--z3").arg(z3_bin);
@@ -837,10 +869,38 @@ fn parse_meta(root: &JsonValue) -> Result<IntentMeta, IntentError> {
     let badges = match root.get("badges") {
         Some(b) => BadgeCounts {
             proved: b.get("proved").and_then(JsonValue::as_u64).unwrap_or(0),
+            smt_unsat_core: b
+                .get("smt_unsat_core")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0),
+            smt_bounded: b.get("smt_bounded").and_then(JsonValue::as_u64).unwrap_or(0),
+            counterexample: b
+                .get("counterexample")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0),
+            unverified_clause: b
+                .get("unverified_clause")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0),
             assumed: b.get("assumed").and_then(JsonValue::as_u64).unwrap_or(0),
             critic: b.get("critic").and_then(JsonValue::as_u64).unwrap_or(0),
         },
         None => BadgeCounts::default(),
+    };
+
+    let lean_certification = match root.get("lean_certification") {
+        Some(lc) => LeanCertificationSummary {
+            enabled: lc.get("enabled").and_then(JsonValue::as_bool).unwrap_or(false),
+            sandboxed: lc
+                .get("sandboxed")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
+            checked: lc.get("checked").and_then(JsonValue::as_u64).unwrap_or(0),
+            certified: lc.get("certified").and_then(JsonValue::as_u64).unwrap_or(0),
+            failed: lc.get("failed").and_then(JsonValue::as_u64).unwrap_or(0),
+            elapsed_ms: lc.get("elapsed_ms").and_then(JsonValue::as_u64).unwrap_or(0),
+        },
+        None => LeanCertificationSummary::default(),
     };
 
     let parse_warnings = root
@@ -865,6 +925,7 @@ fn parse_meta(root: &JsonValue) -> Result<IntentMeta, IntentError> {
         elapsed_ms_hundredths,
         scratch_cleaned,
         badges,
+        lean_certification,
         parse_warnings,
     })
 }
@@ -926,6 +987,10 @@ pub fn parse_probe_report(raw: JsonValue) -> Result<ProbeReport, IntentError> {
             severity: str_or_empty(f, "severity"),
             target: str_or_empty(f, "target"),
             certified: f.get("certified").and_then(JsonValue::as_bool).unwrap_or(false),
+            lean_certified: f
+                .get("lean_certified")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
             scenario: str_or_empty(f, "scenario"),
             suggested_fix: opt_str(f, "suggested_fix"),
             lean_witness_stub: opt_str(f, "lean_witness_stub"),
@@ -994,6 +1059,10 @@ pub fn parse_imply_report(raw: JsonValue) -> Result<ImplyReport, IntentError> {
             badge: str_or_empty(tc, "badge"),
             status: str_or_empty(tc, "status"),
             message: str_or_empty(tc, "message"),
+            lean_certified: tc
+                .get("lean_certified")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
         })
         .collect();
 
@@ -1007,6 +1076,10 @@ pub fn parse_imply_report(raw: JsonValue) -> Result<ImplyReport, IntentError> {
             check: str_or_empty(imp, "check"),
             message: str_or_empty(imp, "message"),
             suggested_fix: opt_str(imp, "suggested_fix"),
+            lean_certified: imp
+                .get("lean_certified")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
         })
         .collect();
 
@@ -1080,6 +1153,10 @@ pub fn parse_lint_spec_report(raw: JsonValue) -> Result<LintSpecReport, IntentEr
                 kind: str_or_empty(uc, "kind"),
                 reason: str_or_empty(uc, "reason"),
                 core_clauses,
+                lean_certified: uc
+                    .get("lean_certified")
+                    .and_then(JsonValue::as_bool)
+                    .unwrap_or(false),
                 lean_refutation_scaffold: opt_str(uc, "lean_refutation_scaffold"),
             }
         })
@@ -1098,6 +1175,10 @@ pub fn parse_lint_spec_report(raw: JsonValue) -> Result<LintSpecReport, IntentEr
             steps_from_init: rr.get("steps_from_init").and_then(JsonValue::as_u64),
             certified: rr
                 .get("certified")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
+            lean_certified: rr
+                .get("lean_certified")
                 .and_then(JsonValue::as_bool)
                 .unwrap_or(false),
             inductively_proved_unreachable: rr
@@ -1127,6 +1208,10 @@ pub fn parse_lint_spec_report(raw: JsonValue) -> Result<LintSpecReport, IntentEr
                 .and_then(JsonValue::as_bool)
                 .unwrap_or(false),
             inductive_invariant: opt_str(ge, "inductive_invariant"),
+            lean_certified: ge
+                .get("lean_certified")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
             reason: str_or_empty(ge, "reason"),
             lean_refutation_scaffold: opt_str(ge, "lean_refutation_scaffold"),
         })
@@ -1151,6 +1236,10 @@ pub fn parse_lint_spec_report(raw: JsonValue) -> Result<LintSpecReport, IntentEr
             target: str_or_empty(st, "target"),
             kind: str_or_empty(st, "kind"),
             lean: str_or_empty(st, "lean"),
+            lean_certified: st
+                .get("lean_certified")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
         })
         .collect();
 
@@ -1191,5 +1280,156 @@ mod tests {
             "expected intent solver at {}",
             solver_path.display()
         );
+    }
+
+    #[test]
+    fn intent_options_default_has_certify_lean_disabled() {
+        let opts = IntentOptions::default();
+        assert!(!opts.emit_lean);
+        assert!(!opts.certify_lean);
+    }
+
+    #[test]
+    fn parse_reports_surface_extended_badges_and_lean_certification() {
+        let probe_raw = parse_intent_json(
+            r#"{
+                "tool": "wrela_intent_solver",
+                "mode": "probe",
+                "spec_path": "specs/search_argmin.wrela",
+                "spec_name": "search_argmin",
+                "spec_kind": "spec",
+                "z3_version": "Z3 4.13",
+                "z3_queries": 12,
+                "elapsed_ms": 420,
+                "scratch_cleaned": true,
+                "ok": true,
+                "badges": {
+                    "proved": 2,
+                    "smt_unsat_core": 1,
+                    "smt_bounded": 3,
+                    "counterexample": 4,
+                    "unverified_clause": 0,
+                    "assumed": 1,
+                    "critic": 2
+                },
+                "lean_certification": {
+                    "enabled": true,
+                    "sandboxed": true,
+                    "checked": 2,
+                    "certified": 2,
+                    "failed": 0,
+                    "elapsed_ms": 310
+                },
+                "findings": [
+                    {
+                        "badge": "[PROVED]",
+                        "category": "tie_policy_load_bearing",
+                        "severity": "info",
+                        "target": "search_argmin",
+                        "certified": true,
+                        "lean_certified": true,
+                        "scenario": "certified in bwrap + Lean 4"
+                    }
+                ],
+                "verified_guarantees": [],
+                "boundary_witnesses": []
+            }"#,
+        )
+        .expect("probe JSON must parse");
+        let probe = parse_probe_report(probe_raw).expect("probe report must parse");
+        assert_eq!(probe.meta.badges.proved, 2);
+        assert_eq!(probe.meta.badges.smt_unsat_core, 1);
+        assert_eq!(probe.meta.badges.smt_bounded, 3);
+        assert_eq!(probe.meta.badges.counterexample, 4);
+        assert_eq!(probe.meta.badges.assumed, 1);
+        assert_eq!(probe.meta.badges.critic, 2);
+        assert_eq!(
+            probe.meta.lean_certification,
+            LeanCertificationSummary {
+                enabled: true,
+                sandboxed: true,
+                checked: 2,
+                certified: 2,
+                failed: 0,
+                elapsed_ms: 310,
+            }
+        );
+        assert!(probe.findings[0].lean_certified);
+    }
+
+    #[test]
+    fn invoke_intent_solver_forwards_certify_lean_flag() {
+        let tmp = std::env::temp_dir().join(format!(
+            "wrela_intent_flag_fwd_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let solver_dir = tmp.join("tooling").join("wrela-intent");
+        std::fs::create_dir_all(&solver_dir).unwrap();
+        let spec_file = tmp.join("dummy.wrela");
+        std::fs::write(&spec_file, "spec dummy {}\n").unwrap();
+        let spy_script = solver_dir.join("wrela_intent_solver.py");
+        std::fs::write(
+            &spy_script,
+            r#"import json, sys
+argv = sys.argv[1:]
+has_cert = "--certify-lean" in argv
+has_emit = "--emit-lean" in argv
+print(json.dumps({
+    "tool": "wrela_intent_solver",
+    "mode": "probe",
+    "spec_path": "dummy.wrela",
+    "spec_name": "dummy",
+    "spec_kind": "spec",
+    "z3_version": "spy",
+    "z3_queries": 0,
+    "elapsed_ms": 1,
+    "scratch_cleaned": True,
+    "ok": True,
+    "badges": {
+        "proved": 1 if has_cert else 0,
+        "smt_unsat_core": 0,
+        "smt_bounded": 0,
+        "counterexample": 0,
+        "unverified_clause": 0,
+        "assumed": 0,
+        "critic": 0
+    },
+    "lean_certification": {
+        "enabled": has_cert,
+        "sandboxed": has_cert and has_emit,
+        "checked": 1 if has_cert else 0,
+        "certified": 1 if (has_cert and has_emit) else 0,
+        "failed": 0,
+        "elapsed_ms": 1
+    },
+    "findings": [],
+    "verified_guarantees": [],
+    "boundary_witnesses": []
+}))
+"#,
+        )
+        .unwrap();
+
+        let default_opts = IntentOptions {
+            scratch_root: Some(tmp.join(".scratch")),
+            cas_root: Some(tmp.join(".cas")),
+            ..IntentOptions::default()
+        };
+        let off = run_probe(&tmp, &spec_file, &default_opts).expect("spy probe without certify");
+        assert!(!off.meta.lean_certification.enabled);
+        assert_eq!(off.meta.badges.proved, 0);
+
+        let cert_opts = IntentOptions {
+            certify_lean: true,
+            ..default_opts
+        };
+        let on = run_probe(&tmp, &spec_file, &cert_opts).expect("spy probe with certify");
+        assert!(on.meta.lean_certification.enabled);
+        assert!(on.meta.lean_certification.sandboxed);
+        assert_eq!(on.meta.lean_certification.certified, 1);
+        assert_eq!(on.meta.badges.proved, 1);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
