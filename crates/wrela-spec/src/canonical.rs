@@ -12,11 +12,13 @@ use crate::ast::{
     UseVocabDecl, VocabBlock, VocabItem, WithinStepsBound,
 };
 use crate::checker::{
-    BudgetExpr, DeployTelemetryConfig, EffectMeta, ExtendedSpecKind, ExternPortMeta, HandlerMeta,
-    LoweredSpec, SpecV3Metadata, StateFieldMeta,
+    BudgetExpr, DeployBudgetV3Spec, DeployTelemetryConfig, EffectMeta, ExtendedSpecKind,
+    ExternPortMeta, HandlerMeta, LoweredSpec, LoweredSpecV3, SpecV3Metadata, StateFieldMeta,
 };
 use crate::lean_emit::{
-    CostBound, emit_challenge_lean, emit_wrela_spec_lean, encode_behavior_wire, encode_deploy_wire,
+    CostBound, emit_challenge_lean, emit_v3_challenge_lean, emit_v3_deploy_budget_lean,
+    emit_v3_refute_challenge_lean, emit_v3_spec_lean, emit_wrela_spec_lean, encode_behavior_wire,
+    encode_deploy_wire,
 };
 use crate::sha256::{BehaviorId, DeployId, Hasher};
 
@@ -50,6 +52,8 @@ pub struct CheckedSpec {
     pub english_audit: String,
     pub explicit_step_budget: Option<BudgetExprAst>,
     pub v3_meta: SpecV3Metadata,
+    pub lowered_v3: Option<LoweredSpecV3>,
+    pub deploy_budget_v3: Option<DeployBudgetV3Spec>,
 }
 
 impl CheckedSpec {
@@ -135,6 +139,70 @@ impl CheckedSpec {
         cost: &CostBound,
     ) -> Result<String, SpecError> {
         emit_challenge_lean(&self.lowered, words, cost)
+    }
+
+    /// Emits the canonical lossless `Wrela.Constitution.V3Semantics.V3Spec` Lean 4 term
+    /// for executable v3/v4/v5 specifications (rejects pure v2 and vocab-only files cleanly).
+    pub fn emit_v3_spec_lean(&self) -> Result<String, SpecError> {
+        let Some(ref v3) = self.lowered_v3 else {
+            return Err(SpecError::VacuousSpec {
+                span: crate::token::Span::new(1, 1, 0, 0),
+                message: format!(
+                    "specification '{}' has no executable v3+ behavioral lowering",
+                    self.name()
+                ),
+            });
+        };
+        Ok(emit_v3_spec_lean(v3))
+    }
+
+    /// Emits the canonical `Wrela.Constitution.V3Semantics.DeployBudgetV3Spec` Lean 4 term
+    /// for executable v3/v4/v5 specifications.
+    pub fn emit_v3_deploy_budget_lean(&self) -> Result<String, SpecError> {
+        let Some(ref deploy) = self.deploy_budget_v3 else {
+            return Err(SpecError::VacuousSpec {
+                span: crate::token::Span::new(1, 1, 0, 0),
+                message: format!(
+                    "specification '{}' has no executable v3+ deploy budget lowering",
+                    self.name()
+                ),
+            });
+        };
+        Ok(emit_v3_deploy_budget_lean(deploy))
+    }
+
+    /// Emits a lossless v3/v4/v5 `Challenge.lean` file targeting `Wrela.Constitution.V3Semantics`
+    /// (rejects pure v2 and vocab-only libraries cleanly).
+    pub fn emit_v3_challenge_lean(
+        &self,
+        words: &[u32],
+        cost: &CostBound,
+    ) -> Result<String, SpecError> {
+        let (Some(v3), Some(deploy)) = (&self.lowered_v3, &self.deploy_budget_v3) else {
+            return Err(SpecError::VacuousSpec {
+                span: crate::token::Span::new(1, 1, 0, 0),
+                message: format!(
+                    "specification '{}' cannot emit v3 Challenge.lean (no executable v3+ spec)",
+                    self.name()
+                ),
+            });
+        };
+        emit_v3_challenge_lean(v3, deploy, words, cost)
+    }
+
+    /// Emits a lossless v3/v4/v5 refutation `Challenge.lean` file targeting
+    /// `Wrela.Constitution.V3Semantics.SpecImpossibleV3`.
+    pub fn emit_v3_refute_challenge_lean(&self) -> Result<String, SpecError> {
+        let Some(ref v3) = self.lowered_v3 else {
+            return Err(SpecError::VacuousSpec {
+                span: crate::token::Span::new(1, 1, 0, 0),
+                message: format!(
+                    "specification '{}' cannot emit v3 refute Challenge.lean (no executable v3+ spec)",
+                    self.name()
+                ),
+            });
+        };
+        Ok(emit_v3_refute_challenge_lean(v3))
     }
 }
 
@@ -337,11 +405,7 @@ fn compute_child_machine_v3_meta(file: &SpecFile, m: &MachineSpec) -> SpecV3Meta
             assumptions: ep
                 .assumes
                 .iter()
-                .map(|a| {
-                    a.label
-                        .as_ref()
-                        .map_or_else(|| canonical_expr_string(&a.expr.node), |l| l.node.clone())
-                })
+                .map(|a| canonical_expr_string(&a.expr.node))
                 .collect(),
         });
     }
@@ -353,11 +417,7 @@ fn compute_child_machine_v3_meta(file: &SpecFile, m: &MachineSpec) -> SpecV3Meta
             assumptions: m
                 .assumes
                 .iter()
-                .map(|a| {
-                    a.label
-                        .as_ref()
-                        .map_or_else(|| canonical_expr_string(&a.expr.node), |l| l.node.clone())
-                })
+                .map(|a| canonical_expr_string(&a.expr.node))
                 .collect(),
         });
     }

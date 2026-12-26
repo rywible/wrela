@@ -31,20 +31,29 @@ pub use canonical::{
 };
 pub use checker::{
     ArithOp, BudgetExpr, CANONICAL_TARGETS, CheckOutput, CmpOp, DEFAULT_COMPOSE_BUDGET,
-    DEFAULT_MACHINE_BUDGET, DEFAULT_MAX_HOPS, DEFAULT_PURE_BUDGET, DeployOptimizeConfig,
-    DeployTelemetryConfig, DeployTopologyConfig, EffectMeta, ExtendedSpecKind, ExternPortMeta,
-    HandlerMeta, LoweredComposeSpec, LoweredEmitDef, LoweredExposedEffect, LoweredExposedHandler,
-    LoweredHandlerDef, LoweredMachineSpec, LoweredPickDef, LoweredPureSpec, LoweredRouteEdge,
-    LoweredSpec, LoweredStateUpdate, MAX_ARRAY_LEN, MAX_BITSET_WIDTH, MAX_CHECK_DEPTH,
-    MAX_EFFECT_ARGS, MAX_EFFECTS, MAX_HANDLER_ARGS, MAX_HOPS_LIMIT, MAX_PURE_ABI_ARGS,
-    PureArrayMeta, SpecV3Metadata, StateFieldMeta, TiePolicy, Type, WExpr, WPred, ceil_div_u128,
-    ceil_div_u128_exact, check_file, gcd_u128, nat_log2, target_wire_id,
+    DEFAULT_MACHINE_BUDGET, DEFAULT_MAX_HOPS, DEFAULT_PURE_BUDGET, DeployBudgetV3Spec,
+    DeployOptimizeConfig, DeployTelemetryConfig, DeployTopologyConfig, EffectMeta,
+    ExtendedSpecKind, ExternPortMeta, HandlerMeta, LoweredComposeSpec, LoweredEmitDef,
+    LoweredExposedEffect, LoweredExposedHandler, LoweredHandlerDef, LoweredMachineSpec,
+    LoweredPickDef, LoweredPureSpec, LoweredRouteEdge, LoweredSpec, LoweredSpecV3,
+    LoweredStateUpdate, LoweredV3BinOp, LoweredV3ComposeSpec, LoweredV3CrnRule, LoweredV3CrnSpec,
+    LoweredV3DefDecl, LoweredV3Durability, LoweredV3EffectDecl, LoweredV3EnumDecl,
+    LoweredV3ExposedHandler, LoweredV3Expr, LoweredV3ExternPort, LoweredV3HandlerDef,
+    LoweredV3HyperClause, LoweredV3LValue, LoweredV3MachineSpec, LoweredV3ParamDecl,
+    LoweredV3ProtocolSpec, LoweredV3PureSpec, LoweredV3RecoverClause, LoweredV3RelateSpec,
+    LoweredV3Roundtrip, LoweredV3RouteEdge, LoweredV3Secrecy, LoweredV3StateDecl, LoweredV3Stmt,
+    LoweredV3StreamSpec, LoweredV3StructDecl, LoweredV3Type, LoweredV3UnOp, LoweredV3VarDecl,
+    MAX_ARRAY_LEN, MAX_BITSET_WIDTH, MAX_CHECK_DEPTH, MAX_EFFECT_ARGS, MAX_EFFECTS,
+    MAX_HANDLER_ARGS, MAX_HOPS_LIMIT, MAX_PURE_ABI_ARGS, PureArrayMeta, SpecV3Metadata,
+    StateFieldMeta, TiePolicy, Type, WExpr, WPred, ceil_div_u128, ceil_div_u128_exact, check_file,
+    gcd_u128, lower_v3_file, nat_log2, target_wire_id,
 };
 pub use lean_emit::{
     AxisBound, CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CostBound, CostVec,
-    LEAN_SPECIAL_CONSTS, MAX_PROGRAM_WORDS, PERMITTED_AXIOMS, emit_challenge_lean,
-    emit_wrela_spec_lean, encode_behavior_wire, encode_cost_bound_wire, encode_deploy_wire,
-    encode_spec_wire,
+    LEAN_SPECIAL_CONSTS, MAX_PROGRAM_WORDS, MAX_V3_PROGRAM_WORDS, PERMITTED_AXIOMS,
+    emit_challenge_lean, emit_v3_challenge_lean, emit_v3_deploy_budget_lean,
+    emit_v3_refute_challenge_lean, emit_v3_spec_lean, emit_wrela_spec_lean, encode_behavior_wire,
+    encode_cost_bound_wire, encode_deploy_wire, encode_spec_wire,
 };
 pub use parser::{MAX_PARSE_DEPTH, parse_bytes, parse_source, parse_tokens};
 pub use sha256::{BehaviorId, DeployId, Digest, DigestParseError, Hasher, sha256};
@@ -120,5 +129,7 @@ fn finish_check(ast: SpecFile, defaults_bytes: &[u8]) -> Result<CheckedSpec, Spe
         english_audit,
         explicit_step_budget: checked.explicit_step_budget,
         v3_meta: checked.v3_meta,
+        lowered_v3: checked.lowered_v3,
+        deploy_budget_v3: checked.deploy_budget_v3,
     })
 }

@@ -796,7 +796,7 @@ pub(super) fn check_v3_file(file: &SpecFile) -> Result<CheckOutput, SpecError> {
     // and validate EVERY DeployBlock in `deploy_map` (including non-primary and child deploys!).
     let mut validated_deploys: HashSet<&str> = HashSet::new();
 
-    let result = if let Some(&comp) = composes.first() {
+    let mut result = if let Some(&comp) = composes.first() {
         build_v3_compose_output(
             comp,
             &machines,
@@ -864,6 +864,8 @@ pub(super) fn check_v3_file(file: &SpecFile) -> Result<CheckOutput, SpecError> {
             explicit_effect_budget: None,
             effective_max_hops: None,
             v3_meta: meta,
+            lowered_v3: None,
+            deploy_budget_v3: None,
         }
     } else {
         return Err(SpecError::VacuousSpec {
@@ -884,6 +886,19 @@ pub(super) fn check_v3_file(file: &SpecFile) -> Result<CheckOutput, SpecError> {
         &crns,
         &ctx,
     )?;
+
+    // Losslessly lower every executable v3/v4/v5 specification into `LoweredSpecV3` +
+    // `DeployBudgetV3Spec` (leaving vocab-only libraries with `None`).
+    if result.v3_meta.spec_kind != ExtendedSpecKind::Vocab {
+        let (lowered_v3, deploy_budget_v3) = super::v3_lower::lower_v3_file(
+            file,
+            &result.v3_meta,
+            &result.lowered,
+            result.explicit_effect_budget,
+        )?;
+        result.lowered_v3 = Some(lowered_v3);
+        result.deploy_budget_v3 = Some(deploy_budget_v3);
+    }
 
     Ok(result)
 }
@@ -4651,7 +4666,7 @@ fn validate_inline_budget_v3(
     }
 }
 
-fn eval_param_u64(p: &ParamDecl, params: &HashMap<String, u64>) -> Option<u64> {
+pub(super) fn eval_param_u64(p: &ParamDecl, params: &HashMap<String, u64>) -> Option<u64> {
     if !matches!(p.ty.node.strip_grade(), TypeExpr::U64) {
         return None;
     }
@@ -4770,7 +4785,7 @@ fn resolve_dim_opt(dim: &DimExpr, params: &HashMap<String, u64>) -> Option<u64> 
     }
 }
 
-fn type_len_bounds(ty: &TypeExpr, params: &HashMap<String, u64>) -> Option<(u64, u64)> {
+pub(super) fn type_len_bounds(ty: &TypeExpr, params: &HashMap<String, u64>) -> Option<(u64, u64)> {
     match ty.strip_grade() {
         TypeExpr::ArrayU64 { min_len, max_len } | TypeExpr::Array { min_len, max_len, .. } => {
             let mn = resolve_dim_opt(&min_len.node, params).unwrap_or(1);
@@ -4918,7 +4933,7 @@ fn approx_v2_type(ty: &TypeExpr, params: &HashMap<String, u64>) -> Type {
     }
 }
 
-fn lower_v3_budget_expr(
+pub(super) fn lower_v3_budget_expr(
     expr: &BudgetExprAst,
     params: &HashMap<String, u64>,
     array_lens: &HashMap<String, (u64, u64)>,
@@ -5260,6 +5275,8 @@ fn build_v3_pure_output(
         explicit_effect_budget: None,
         effective_max_hops: None,
         v3_meta: meta,
+        lowered_v3: None,
+        deploy_budget_v3: None,
     })
 }
 
@@ -5316,6 +5333,8 @@ fn build_v3_relate_output(
         explicit_effect_budget: None,
         effective_max_hops: None,
         v3_meta: meta,
+        lowered_v3: None,
+        deploy_budget_v3: None,
     })
 }
 
@@ -5399,6 +5418,8 @@ fn build_v3_machine_output(
         explicit_effect_budget,
         effective_max_hops: None,
         v3_meta: meta,
+        lowered_v3: None,
+        deploy_budget_v3: None,
     })
 }
 
@@ -5464,6 +5485,8 @@ fn build_v3_stream_output(
         explicit_effect_budget,
         effective_max_hops: None,
         v3_meta: meta,
+        lowered_v3: None,
+        deploy_budget_v3: None,
     })
 }
 
@@ -5533,6 +5556,8 @@ fn build_v3_protocol_output(
         explicit_effect_budget,
         effective_max_hops: None,
         v3_meta: meta,
+        lowered_v3: None,
+        deploy_budget_v3: None,
     })
 }
 
@@ -5591,6 +5616,8 @@ fn build_v3_crn_output(
         explicit_effect_budget,
         effective_max_hops: None,
         v3_meta: meta,
+        lowered_v3: None,
+        deploy_budget_v3: None,
     })
 }
 
@@ -5816,6 +5843,8 @@ fn build_v3_compose_output<'a>(
         explicit_effect_budget,
         effective_max_hops: Some(effective_max_hops),
         v3_meta: meta,
+        lowered_v3: None,
+        deploy_budget_v3: None,
     })
 }
 

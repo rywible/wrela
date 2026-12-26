@@ -1,5 +1,6 @@
 mod lower;
 mod v3;
+pub mod v3_lower;
 mod validate;
 
 use std::collections::{HashMap, HashSet};
@@ -14,6 +15,16 @@ use crate::token::Span;
 
 use self::lower::{check_compose_spec, check_machine_spec, check_pure_spec};
 pub use self::v3::{CANONICAL_TARGETS, target_wire_id};
+pub use self::v3_lower::{
+    DeployBudgetV3Spec, LoweredSpecV3, LoweredV3BinOp, LoweredV3ComposeSpec, LoweredV3CrnRule,
+    LoweredV3CrnSpec, LoweredV3DefDecl, LoweredV3Durability, LoweredV3EffectDecl,
+    LoweredV3EnumDecl, LoweredV3ExposedHandler, LoweredV3Expr, LoweredV3ExternPort,
+    LoweredV3HandlerDef, LoweredV3HyperClause, LoweredV3LValue, LoweredV3MachineSpec,
+    LoweredV3ParamDecl, LoweredV3ProtocolSpec, LoweredV3PureSpec, LoweredV3RecoverClause,
+    LoweredV3RelateSpec, LoweredV3Roundtrip, LoweredV3RouteEdge, LoweredV3Secrecy,
+    LoweredV3StateDecl, LoweredV3Stmt, LoweredV3StreamSpec, LoweredV3StructDecl, LoweredV3Type,
+    LoweredV3UnOp, LoweredV3VarDecl, lower_v3_file,
+};
 
 pub const MAX_ARRAY_LEN: u64 = 1024;
 pub const MAX_BITSET_WIDTH: u64 = 64;
@@ -782,6 +793,8 @@ pub struct CheckOutput {
     pub explicit_effect_budget: Option<u64>,
     pub effective_max_hops: Option<u64>,
     pub v3_meta: SpecV3Metadata,
+    pub lowered_v3: Option<LoweredSpecV3>,
+    pub deploy_budget_v3: Option<DeployBudgetV3Spec>,
 }
 
 /// Typechecks `file`, runs dead-guard, vacuity, budget, composition, linearity, secrecy,

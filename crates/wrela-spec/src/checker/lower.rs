@@ -284,6 +284,8 @@ pub(super) fn check_pure_spec(
             spec_kind: ExtendedSpecKind::Pure,
             ..SpecV3Metadata::default()
         },
+        lowered_v3: None,
+        deploy_budget_v3: None,
     })
 }
 
@@ -315,6 +317,8 @@ pub(super) fn check_machine_spec(
             spec_kind: ExtendedSpecKind::Machine,
             ..SpecV3Metadata::default()
         },
+        lowered_v3: None,
+        deploy_budget_v3: None,
     })
 }
 
@@ -1671,6 +1675,8 @@ pub(super) fn check_compose_spec(
             spec_kind: ExtendedSpecKind::Compose,
             ..SpecV3Metadata::default()
         },
+        lowered_v3: None,
+        deploy_budget_v3: None,
     })
 }
 

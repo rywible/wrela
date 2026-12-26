@@ -3,14 +3,24 @@ use std::fmt::Write;
 
 use crate::ast::SpecError;
 use crate::checker::{
-    ArithOp, BudgetExpr, CmpOp, LoweredComposeSpec, LoweredEmitDef, LoweredExposedEffect,
-    LoweredExposedHandler, LoweredHandlerDef, LoweredMachineSpec, LoweredPickDef, LoweredPureSpec,
-    LoweredRouteEdge, LoweredSpec, LoweredStateUpdate, StateFieldMeta, TiePolicy, WExpr, WPred,
-    ceil_div_u128_exact, gcd_u128, nat_log2,
+    ArithOp, BudgetExpr, CmpOp, DeployBudgetV3Spec, LoweredComposeSpec, LoweredEmitDef,
+    LoweredExposedEffect, LoweredExposedHandler, LoweredHandlerDef, LoweredMachineSpec,
+    LoweredPickDef, LoweredPureSpec, LoweredRouteEdge, LoweredSpec, LoweredSpecV3,
+    LoweredStateUpdate, LoweredV3BinOp, LoweredV3ComposeSpec, LoweredV3CrnRule, LoweredV3CrnSpec,
+    LoweredV3DefDecl, LoweredV3Durability, LoweredV3EffectDecl, LoweredV3EnumDecl,
+    LoweredV3ExposedHandler, LoweredV3Expr, LoweredV3ExternPort, LoweredV3HandlerDef,
+    LoweredV3HyperClause, LoweredV3LValue, LoweredV3MachineSpec, LoweredV3ParamDecl,
+    LoweredV3ProtocolSpec, LoweredV3PureSpec, LoweredV3RecoverClause, LoweredV3RelateSpec,
+    LoweredV3Roundtrip, LoweredV3RouteEdge, LoweredV3Secrecy, LoweredV3StateDecl, LoweredV3Stmt,
+    LoweredV3StreamSpec, LoweredV3StructDecl, LoweredV3Type, LoweredV3UnOp, LoweredV3VarDecl,
+    StateFieldMeta, TiePolicy, WExpr, WPred, ceil_div_u128_exact, gcd_u128, nat_log2,
 };
 
 /// Maximum RV64IM instruction count between `CODE_BASE` (`0x80000000`) and `START_ADDR` (`0x80000ff0`).
 pub const MAX_PROGRAM_WORDS: usize = 1020;
+
+/// Extended v3/v4/v5 maximum RV64IM instruction count matching `Wrela.Constitution.SpecBridge.MAX_V3_CODE_WORDS`.
+pub const MAX_V3_PROGRAM_WORDS: usize = 4096;
 
 /// Single-source-of-truth definition holes expected in `Challenge.lean` by `lake comparator`.
 pub const CHALLENGE_DEF_NAMES: &[&str] = &["candidateWords", "candidateCostBound"];
@@ -2050,4 +2060,1069 @@ fn encode_target_opt_val_wire(out: &mut Vec<u64>, val: &TargetOptValue) {
             out.push(*i as u64);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Lossless v3/v4/v5 Lean 4 Emitter (`Wrela.Constitution.V3Semantics`)
+// ---------------------------------------------------------------------------
+
+fn emit_lean_string(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\x7f' => {
+                let _ = write!(out, "\\x{:02x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn emit_v3_secrecy(out: &mut String, s: LoweredV3Secrecy) {
+    match s {
+        LoweredV3Secrecy::Pub => out.push_str("Wrela.Constitution.V3Semantics.V3Secrecy.pub"),
+        LoweredV3Secrecy::Sec => out.push_str("Wrela.Constitution.V3Semantics.V3Secrecy.sec"),
+    }
+}
+
+fn emit_v3_durability(out: &mut String, d: LoweredV3Durability) {
+    match d {
+        LoweredV3Durability::Durable => {
+            out.push_str("Wrela.Constitution.V3Semantics.V3Durability.durable")
+        }
+        LoweredV3Durability::Ephemeral => {
+            out.push_str("Wrela.Constitution.V3Semantics.V3Durability.ephemeral")
+        }
+    }
+}
+
+fn emit_v3_type(out: &mut String, ty: &LoweredV3Type) {
+    match ty {
+        LoweredV3Type::U64 => out.push_str("Wrela.Constitution.V3Semantics.V3Type.u64"),
+        LoweredV3Type::I64 => out.push_str("Wrela.Constitution.V3Semantics.V3Type.i64"),
+        LoweredV3Type::U8 => out.push_str("Wrela.Constitution.V3Semantics.V3Type.u8"),
+        LoweredV3Type::Bool => out.push_str("Wrela.Constitution.V3Semantics.V3Type.bool"),
+        LoweredV3Type::Unit => out.push_str("Wrela.Constitution.V3Semantics.V3Type.unit"),
+        LoweredV3Type::Rat => out.push_str("Wrela.Constitution.V3Semantics.V3Type.rat"),
+        LoweredV3Type::Fixed { scale } => {
+            let _ = write!(out, "(Wrela.Constitution.V3Semantics.V3Type.fixed {scale})");
+        }
+        LoweredV3Type::RealEps { eps_num, eps_den } => {
+            let _ = write!(
+                out,
+                "(Wrela.Constitution.V3Semantics.V3Type.realEps {eps_num} {eps_den})"
+            );
+        }
+        LoweredV3Type::Bytes { min_len, max_len } => {
+            let _ = write!(
+                out,
+                "(Wrela.Constitution.V3Semantics.V3Type.bytes {min_len} {max_len})"
+            );
+        }
+        LoweredV3Type::Array {
+            elem,
+            min_len,
+            max_len,
+        } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Type.array ");
+            emit_v3_type(out, elem);
+            let _ = write!(out, " {min_len} {max_len})");
+        }
+        LoweredV3Type::Bitset { width } => {
+            let _ = write!(out, "(Wrela.Constitution.V3Semantics.V3Type.bitset {width})");
+        }
+        LoweredV3Type::Map { key_ty, val_ty } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Type.map ");
+            emit_v3_type(out, key_ty);
+            out.push(' ');
+            emit_v3_type(out, val_ty);
+            out.push(')');
+        }
+        LoweredV3Type::Set { elem } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Type.set ");
+            emit_v3_type(out, elem);
+            out.push(')');
+        }
+        LoweredV3Type::Option { inner } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Type.option ");
+            emit_v3_type(out, inner);
+            out.push(')');
+        }
+        LoweredV3Type::Result { ok_ty, err_ty } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Type.result ");
+            emit_v3_type(out, ok_ty);
+            out.push(' ');
+            emit_v3_type(out, err_ty);
+            out.push(')');
+        }
+        LoweredV3Type::Named(name) => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Type.named ");
+            emit_lean_string(out, name);
+            out.push(')');
+        }
+        LoweredV3Type::Entropy { len } => {
+            let _ = write!(out, "(Wrela.Constitution.V3Semantics.V3Type.entropy {len})");
+        }
+        LoweredV3Type::Dist { inner } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Type.dist ");
+            emit_v3_type(out, inner);
+            out.push(')');
+        }
+        LoweredV3Type::SpecLevel { lvl } => {
+            let _ = write!(
+                out,
+                "(Wrela.Constitution.V3Semantics.V3Type.specLevel {lvl})"
+            );
+        }
+        LoweredV3Type::Bag { inner } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Type.bag ");
+            emit_v3_type(out, inner);
+            out.push(')');
+        }
+        LoweredV3Type::Chan { inner } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Type.chan ");
+            emit_v3_type(out, inner);
+            out.push(')');
+        }
+        LoweredV3Type::Graded {
+            is_linear,
+            secrecy,
+            inner,
+        } => {
+            let _ = write!(
+                out,
+                "(Wrela.Constitution.V3Semantics.V3Type.graded {} ",
+                if *is_linear { "true" } else { "false" }
+            );
+            emit_v3_secrecy(out, *secrecy);
+            out.push(' ');
+            emit_v3_type(out, inner);
+            out.push(')');
+        }
+    }
+}
+
+fn v3_unop_lean(op: LoweredV3UnOp) -> &'static str {
+    match op {
+        LoweredV3UnOp::Not => "Wrela.Constitution.V3Semantics.V3UnOp.not",
+        LoweredV3UnOp::Neg => "Wrela.Constitution.V3Semantics.V3UnOp.neg",
+        LoweredV3UnOp::BitNot => "Wrela.Constitution.V3Semantics.V3UnOp.bitNot",
+    }
+}
+
+fn v3_binop_lean(op: LoweredV3BinOp) -> &'static str {
+    match op {
+        LoweredV3BinOp::Add => "Wrela.Constitution.V3Semantics.V3BinOp.add",
+        LoweredV3BinOp::Sub => "Wrela.Constitution.V3Semantics.V3BinOp.sub",
+        LoweredV3BinOp::Mul => "Wrela.Constitution.V3Semantics.V3BinOp.mul",
+        LoweredV3BinOp::Div => "Wrela.Constitution.V3Semantics.V3BinOp.div",
+        LoweredV3BinOp::Rem => "Wrela.Constitution.V3Semantics.V3BinOp.rem",
+        LoweredV3BinOp::BitAnd => "Wrela.Constitution.V3Semantics.V3BinOp.bitAnd",
+        LoweredV3BinOp::BitOr => "Wrela.Constitution.V3Semantics.V3BinOp.bitOr",
+        LoweredV3BinOp::BitXor => "Wrela.Constitution.V3Semantics.V3BinOp.bitXor",
+        LoweredV3BinOp::Shl => "Wrela.Constitution.V3Semantics.V3BinOp.shl",
+        LoweredV3BinOp::Shr => "Wrela.Constitution.V3Semantics.V3BinOp.shr",
+        LoweredV3BinOp::Eq => "Wrela.Constitution.V3Semantics.V3BinOp.eq",
+        LoweredV3BinOp::Ne => "Wrela.Constitution.V3Semantics.V3BinOp.ne",
+        LoweredV3BinOp::Lt => "Wrela.Constitution.V3Semantics.V3BinOp.lt",
+        LoweredV3BinOp::Le => "Wrela.Constitution.V3Semantics.V3BinOp.le",
+        LoweredV3BinOp::Gt => "Wrela.Constitution.V3Semantics.V3BinOp.gt",
+        LoweredV3BinOp::Ge => "Wrela.Constitution.V3Semantics.V3BinOp.ge",
+        LoweredV3BinOp::And => "Wrela.Constitution.V3Semantics.V3BinOp.and",
+        LoweredV3BinOp::Or => "Wrela.Constitution.V3Semantics.V3BinOp.or",
+        LoweredV3BinOp::Implies => "Wrela.Constitution.V3Semantics.V3BinOp.implies",
+        LoweredV3BinOp::Iff => "Wrela.Constitution.V3Semantics.V3BinOp.iff",
+    }
+}
+
+fn emit_v3_expr(out: &mut String, expr: &LoweredV3Expr) {
+    match expr {
+        LoweredV3Expr::U64Lit(n) => {
+            let _ = write!(out, "(Wrela.Constitution.V3Semantics.V3Expr.u64Lit {n}#64)");
+        }
+        LoweredV3Expr::I64Lit(n) => {
+            let _ = write!(
+                out,
+                "(Wrela.Constitution.V3Semantics.V3Expr.i64Lit ({n} : Int))"
+            );
+        }
+        LoweredV3Expr::RatLit { num, den } => {
+            let _ = write!(
+                out,
+                "(Wrela.Constitution.V3Semantics.V3Expr.ratLit ({num} : Int) {den})"
+            );
+        }
+        LoweredV3Expr::BoolLit(b) => {
+            let _ = write!(
+                out,
+                "(Wrela.Constitution.V3Semantics.V3Expr.boolLit {})",
+                if *b { "true" } else { "false" }
+            );
+        }
+        LoweredV3Expr::UnitLit => {
+            out.push_str("Wrela.Constitution.V3Semantics.V3Expr.unitLit");
+        }
+        LoweredV3Expr::StrLit(s) => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.strLit ");
+            emit_lean_string(out, s);
+            out.push(')');
+        }
+        LoweredV3Expr::Var(name) => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.var ");
+            emit_lean_string(out, name);
+            out.push(')');
+        }
+        LoweredV3Expr::Old(inner) => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.old ");
+            emit_v3_expr(out, inner);
+            out.push(')');
+        }
+        LoweredV3Expr::UnOp { op, expr } => {
+            let _ = write!(
+                out,
+                "(Wrela.Constitution.V3Semantics.V3Expr.unOp {} ",
+                v3_unop_lean(*op)
+            );
+            emit_v3_expr(out, expr);
+            out.push(')');
+        }
+        LoweredV3Expr::BinOp { op, lhs, rhs } => {
+            let _ = write!(
+                out,
+                "(Wrela.Constitution.V3Semantics.V3Expr.binOp {} ",
+                v3_binop_lean(*op)
+            );
+            emit_v3_expr(out, lhs);
+            out.push(' ');
+            emit_v3_expr(out, rhs);
+            out.push(')');
+        }
+        LoweredV3Expr::Ite {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.ite ");
+            emit_v3_expr(out, cond);
+            out.push(' ');
+            emit_v3_expr(out, then_expr);
+            out.push(' ');
+            emit_v3_expr(out, else_expr);
+            out.push(')');
+        }
+        LoweredV3Expr::LetIn { name, val, body } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.letIn ");
+            emit_lean_string(out, name);
+            out.push(' ');
+            emit_v3_expr(out, val);
+            out.push(' ');
+            emit_v3_expr(out, body);
+            out.push(')');
+        }
+        LoweredV3Expr::Index { base, idx } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.index ");
+            emit_v3_expr(out, base);
+            out.push(' ');
+            emit_v3_expr(out, idx);
+            out.push(')');
+        }
+        LoweredV3Expr::Field { base, field_name } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.field ");
+            emit_v3_expr(out, base);
+            out.push(' ');
+            emit_lean_string(out, field_name);
+            out.push(')');
+        }
+        LoweredV3Expr::Len(inner) => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.len ");
+            emit_v3_expr(out, inner);
+            out.push(')');
+        }
+        LoweredV3Expr::StructLit { name, fields } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.structLit ");
+            emit_lean_string(out, name);
+            out.push(' ');
+            emit_list(out, fields, |o, (fname, fval)| {
+                o.push('(');
+                emit_lean_string(o, fname);
+                o.push_str(", ");
+                emit_v3_expr(o, fval);
+                o.push(')');
+            });
+            out.push(')');
+        }
+        LoweredV3Expr::ArrayLit(elems) => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.arrayLit ");
+            emit_list(out, elems, emit_v3_expr);
+            out.push(')');
+        }
+        LoweredV3Expr::EnumLit {
+            enum_name,
+            variant,
+            args,
+        } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.enumLit ");
+            emit_lean_string(out, enum_name);
+            out.push(' ');
+            emit_lean_string(out, variant);
+            out.push(' ');
+            emit_list(out, args, emit_v3_expr);
+            out.push(')');
+        }
+        LoweredV3Expr::Call { fn_name, args } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.call ");
+            emit_lean_string(out, fn_name);
+            out.push(' ');
+            emit_list(out, args, emit_v3_expr);
+            out.push(')');
+        }
+        LoweredV3Expr::ForallRange { var, lo, hi, body } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.forallRange ");
+            emit_lean_string(out, var);
+            out.push(' ');
+            emit_v3_expr(out, lo);
+            out.push(' ');
+            emit_v3_expr(out, hi);
+            out.push(' ');
+            emit_v3_expr(out, body);
+            out.push(')');
+        }
+        LoweredV3Expr::ExistsRange { var, lo, hi, body } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.existsRange ");
+            emit_lean_string(out, var);
+            out.push(' ');
+            emit_v3_expr(out, lo);
+            out.push(' ');
+            emit_v3_expr(out, hi);
+            out.push(' ');
+            emit_v3_expr(out, body);
+            out.push(')');
+        }
+        LoweredV3Expr::SumRange { var, lo, hi, body } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.sumRange ");
+            emit_lean_string(out, var);
+            out.push(' ');
+            emit_v3_expr(out, lo);
+            out.push(' ');
+            emit_v3_expr(out, hi);
+            out.push(' ');
+            emit_v3_expr(out, body);
+            out.push(')');
+        }
+        LoweredV3Expr::CountRange { var, lo, hi, body } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.countRange ");
+            emit_lean_string(out, var);
+            out.push(' ');
+            emit_v3_expr(out, lo);
+            out.push(' ');
+            emit_v3_expr(out, hi);
+            out.push(' ');
+            emit_v3_expr(out, body);
+            out.push(')');
+        }
+        LoweredV3Expr::ForallTyped { var, ty, body } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.forallTyped ");
+            emit_lean_string(out, var);
+            out.push(' ');
+            emit_v3_type(out, ty);
+            out.push(' ');
+            emit_v3_expr(out, body);
+            out.push(')');
+        }
+        LoweredV3Expr::ExistsTyped { var, ty, body } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.existsTyped ");
+            emit_lean_string(out, var);
+            out.push(' ');
+            emit_v3_type(out, ty);
+            out.push(' ');
+            emit_v3_expr(out, body);
+            out.push(')');
+        }
+        LoweredV3Expr::CausalDo { var, val, target } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.causalDo ");
+            emit_lean_string(out, var);
+            out.push(' ');
+            emit_v3_expr(out, val);
+            out.push(' ');
+            emit_v3_expr(out, target);
+            out.push(')');
+        }
+        LoweredV3Expr::HyperField {
+            run_var,
+            field_name,
+        } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Expr.hyperField ");
+            emit_lean_string(out, run_var);
+            out.push(' ');
+            emit_lean_string(out, field_name);
+            out.push(')');
+        }
+    }
+}
+
+fn emit_v3_lvalue(out: &mut String, lv: &LoweredV3LValue) {
+    match lv {
+        LoweredV3LValue::Var(name) => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3LValue.var ");
+            emit_lean_string(out, name);
+            out.push(')');
+        }
+        LoweredV3LValue::Index { base, idx } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3LValue.index ");
+            emit_v3_lvalue(out, base);
+            out.push(' ');
+            emit_v3_expr(out, idx);
+            out.push(')');
+        }
+        LoweredV3LValue::Field { base, field_name } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3LValue.field ");
+            emit_v3_lvalue(out, base);
+            out.push(' ');
+            emit_lean_string(out, field_name);
+            out.push(')');
+        }
+    }
+}
+
+fn emit_v3_stmt(out: &mut String, stmt: &LoweredV3Stmt) {
+    match stmt {
+        LoweredV3Stmt::Req(c) => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Stmt.req ");
+            emit_v3_expr(out, c);
+            out.push(')');
+        }
+        LoweredV3Stmt::Ens(c) => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Stmt.ens ");
+            emit_v3_expr(out, c);
+            out.push(')');
+        }
+        LoweredV3Stmt::LetBind { name, val } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Stmt.letBind ");
+            emit_lean_string(out, name);
+            out.push(' ');
+            emit_v3_expr(out, val);
+            out.push(')');
+        }
+        LoweredV3Stmt::Pick {
+            var,
+            lo,
+            hi,
+            pred,
+            tie,
+        } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Stmt.pick ");
+            emit_lean_string(out, var);
+            out.push(' ');
+            emit_v3_expr(out, lo);
+            out.push(' ');
+            emit_v3_expr(out, hi);
+            out.push(' ');
+            emit_v3_expr(out, pred);
+            let _ = write!(out, " {})", tie_policy_lean(*tie));
+        }
+        LoweredV3Stmt::NextAssign { lv, val } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Stmt.nextAssign ");
+            emit_v3_lvalue(out, lv);
+            out.push(' ');
+            emit_v3_expr(out, val);
+            out.push(')');
+        }
+        LoweredV3Stmt::EmitEff { name, tag, args } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Stmt.emitEff ");
+            emit_lean_string(out, name);
+            let _ = write!(out, " {tag} ");
+            emit_list(out, args, emit_v3_expr);
+            out.push(')');
+        }
+        LoweredV3Stmt::Declassify {
+            expr,
+            when_opt,
+            to_opt,
+        } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Stmt.declassify ");
+            emit_v3_expr(out, expr);
+            out.push(' ');
+            match when_opt {
+                Some(w) => {
+                    out.push_str("(some ");
+                    emit_v3_expr(out, w);
+                    out.push(')');
+                }
+                None => out.push_str("none"),
+            }
+            out.push(' ');
+            match to_opt {
+                Some(t) => {
+                    out.push_str("(some ");
+                    emit_lean_string(out, t);
+                    out.push(')');
+                }
+                None => out.push_str("none"),
+            }
+            out.push(')');
+        }
+        LoweredV3Stmt::PersistBarrier => {
+            out.push_str("Wrela.Constitution.V3Semantics.V3Stmt.persistBarrier");
+        }
+        LoweredV3Stmt::IfElse { cond, thens, elses } => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Stmt.ifElse ");
+            emit_v3_expr(out, cond);
+            out.push(' ');
+            emit_list(out, thens, emit_v3_stmt);
+            out.push(' ');
+            emit_list(out, elses, emit_v3_stmt);
+            out.push(')');
+        }
+        LoweredV3Stmt::ReplyOk(v) => {
+            out.push_str("(Wrela.Constitution.V3Semantics.V3Stmt.replyOk ");
+            emit_v3_expr(out, v);
+            out.push(')');
+        }
+        LoweredV3Stmt::ReplyReject => {
+            out.push_str("Wrela.Constitution.V3Semantics.V3Stmt.replyReject");
+        }
+    }
+}
+
+/// Emits a `(name, ty)` pair using Lean 4 anonymous constructor notation `⟨name, ty⟩`,
+/// which elaborates unambiguously against both `V3VarDecl` and `String × V3Type`.
+fn emit_v3_var_decl(out: &mut String, v: &LoweredV3VarDecl) {
+    out.push('⟨');
+    emit_lean_string(out, &v.name);
+    out.push_str(", ");
+    emit_v3_type(out, &v.ty);
+    out.push('⟩');
+}
+
+fn emit_v3_param_decl(out: &mut String, p: &LoweredV3ParamDecl) {
+    out.push_str("{ name := ");
+    emit_lean_string(out, &p.name);
+    out.push_str(", ty := ");
+    emit_v3_type(out, &p.ty);
+    out.push_str(", val := ");
+    emit_v3_expr(out, &p.val);
+    out.push_str(" }");
+}
+
+fn emit_v3_struct_decl(out: &mut String, st: &LoweredV3StructDecl) {
+    out.push_str("{ name := ");
+    emit_lean_string(out, &st.name);
+    let _ = write!(
+        out,
+        ", isLinear := {}, fields := ",
+        if st.is_linear { "true" } else { "false" }
+    );
+    emit_list(out, &st.fields, emit_v3_var_decl);
+    out.push_str(" }");
+}
+
+fn emit_v3_enum_decl(out: &mut String, en: &LoweredV3EnumDecl) {
+    out.push_str("{ name := ");
+    emit_lean_string(out, &en.name);
+    out.push_str(", variants := ");
+    emit_list(out, &en.variants, |o, (vname, ptys)| {
+        o.push('(');
+        emit_lean_string(o, vname);
+        o.push_str(", ");
+        emit_list(o, ptys, emit_v3_type);
+        o.push(')');
+    });
+    out.push_str(" }");
+}
+
+fn emit_v3_def_decl(out: &mut String, d: &LoweredV3DefDecl) {
+    out.push_str("{ name := ");
+    emit_lean_string(out, &d.name);
+    out.push_str(", params := ");
+    emit_list(out, &d.params, emit_v3_var_decl);
+    out.push_str(", retTy := ");
+    emit_v3_type(out, &d.ret_ty);
+    out.push_str(", body := ");
+    emit_v3_expr(out, &d.body);
+    out.push_str(" }");
+}
+
+fn emit_v3_state_decl(out: &mut String, st: &LoweredV3StateDecl) {
+    out.push_str("{ name := ");
+    emit_lean_string(out, &st.name);
+    out.push_str(", durability := ");
+    emit_v3_durability(out, st.durability);
+    out.push_str(", ty := ");
+    emit_v3_type(out, &st.ty);
+    out.push_str(", init := ");
+    match &st.init {
+        Some(e) => {
+            out.push_str("(some ");
+            emit_v3_expr(out, e);
+            out.push(')');
+        }
+        None => out.push_str("none"),
+    }
+    out.push_str(" }");
+}
+
+fn emit_v3_effect_decl(out: &mut String, eff: &LoweredV3EffectDecl) {
+    out.push_str("{ name := ");
+    emit_lean_string(out, &eff.name);
+    let _ = write!(out, ", tag := {}, params := ", eff.tag);
+    emit_list(out, &eff.params, emit_v3_var_decl);
+    out.push_str(" }");
+}
+
+fn emit_v3_extern_port(out: &mut String, ep: &LoweredV3ExternPort) {
+    out.push_str("{ name := ");
+    emit_lean_string(out, &ep.name);
+    out.push_str(", effects := ");
+    emit_list(out, &ep.effects, |o, s| emit_lean_string(o, s));
+    out.push_str(", events := ");
+    emit_list(out, &ep.events, |o, s| emit_lean_string(o, s));
+    out.push_str(", assumptions := ");
+    emit_list(out, &ep.assumptions, |o, s| emit_lean_string(o, s));
+    out.push_str(" }");
+}
+
+fn emit_v3_hyper_clause(out: &mut String, hc: &LoweredV3HyperClause) {
+    out.push_str("{ run1 := ");
+    emit_lean_string(out, &hc.run1);
+    out.push_str(", run2 := ");
+    emit_lean_string(out, &hc.run2);
+    out.push_str(", body := ");
+    emit_v3_expr(out, &hc.body);
+    out.push_str(" }");
+}
+
+fn emit_v3_recover_clause(out: &mut String, rc: &LoweredV3RecoverClause) {
+    let _ = write!(out, "{{ steps := {}, viaHandler := ", rc.steps);
+    match &rc.via_handler {
+        Some(h) => {
+            out.push_str("(some ");
+            emit_lean_string(out, h);
+            out.push(')');
+        }
+        None => out.push_str("none"),
+    }
+    out.push_str(" }");
+}
+
+fn emit_v3_handler_def(out: &mut String, h: &LoweredV3HandlerDef) {
+    out.push_str("{ name := ");
+    emit_lean_string(out, &h.name);
+    let _ = write!(out, ", cmdId := {}, params := ", h.cmd_id);
+    emit_list(out, &h.params, emit_v3_var_decl);
+    out.push_str(", okTy := ");
+    emit_v3_type(out, &h.ok_ty);
+    out.push_str(", stmts := ");
+    emit_list(out, &h.stmts, emit_v3_stmt);
+    out.push_str(" }");
+}
+
+fn emit_v3_roundtrip(out: &mut String, rt: &LoweredV3Roundtrip) {
+    out.push_str("{ name := ");
+    emit_lean_string(out, &rt.name);
+    out.push_str(", body := ");
+    emit_v3_expr(out, &rt.body);
+    out.push_str(" }");
+}
+
+fn emit_v3_route_edge(out: &mut String, r: &LoweredV3RouteEdge) {
+    out.push_str("{ srcAlias := ");
+    emit_lean_string(out, &r.src_alias);
+    out.push_str(", srcEff := ");
+    emit_lean_string(out, &r.src_eff);
+    out.push_str(", dstAlias := ");
+    emit_lean_string(out, &r.dst_alias);
+    out.push_str(", dstCmd := ");
+    emit_lean_string(out, &r.dst_cmd);
+    out.push_str(" }");
+}
+
+fn emit_v3_exposed_handler(out: &mut String, eh: &LoweredV3ExposedHandler) {
+    out.push_str("{ name := ");
+    emit_lean_string(out, &eh.name);
+    let _ = write!(out, ", cmdId := {}, params := ", eh.cmd_id);
+    emit_list(out, &eh.params, emit_v3_var_decl);
+    out.push_str(", targetAlias := ");
+    emit_lean_string(out, &eh.target_alias);
+    out.push_str(", targetCmd := ");
+    emit_lean_string(out, &eh.target_cmd);
+    out.push_str(", argExprs := ");
+    emit_list(out, &eh.arg_exprs, emit_v3_expr);
+    out.push_str(" }");
+}
+
+fn emit_v3_crn_rule(out: &mut String, r: &LoweredV3CrnRule) {
+    out.push_str("{ reactants := ");
+    emit_list(out, &r.reactants, |o, s| emit_lean_string(o, s));
+    out.push_str(", products := ");
+    emit_list(out, &r.products, |o, s| emit_lean_string(o, s));
+    let _ = write!(
+        out,
+        ", rateNum := {}, rateDen := {} }}",
+        r.rate_num, r.rate_den
+    );
+}
+
+fn emit_v3_common_header(
+    out: &mut String,
+    name: &str,
+    params: &[LoweredV3ParamDecl],
+    structs: &[LoweredV3StructDecl],
+    enums: &[LoweredV3EnumDecl],
+    defs: &[LoweredV3DefDecl],
+    vocabs: &[String],
+) {
+    out.push_str("name := ");
+    emit_lean_string(out, name);
+    out.push_str(", params := ");
+    emit_list(out, params, emit_v3_param_decl);
+    out.push_str(", structs := ");
+    emit_list(out, structs, emit_v3_struct_decl);
+    out.push_str(", enums := ");
+    emit_list(out, enums, emit_v3_enum_decl);
+    out.push_str(", defs := ");
+    emit_list(out, defs, emit_v3_def_decl);
+    out.push_str(", vocabs := ");
+    emit_list(out, vocabs, |o, s| emit_lean_string(o, s));
+}
+
+fn emit_v3_pure_spec(out: &mut String, p: &LoweredV3PureSpec) {
+    out.push_str("{ ");
+    emit_v3_common_header(
+        out, &p.name, &p.params, &p.structs, &p.enums, &p.defs, &p.vocabs,
+    );
+    out.push_str(", inputs := ");
+    emit_list(out, &p.inputs, emit_v3_var_decl);
+    out.push_str(", outputs := ");
+    emit_list(out, &p.outputs, emit_v3_var_decl);
+    out.push_str(", entropies := ");
+    emit_list(out, &p.entropies, emit_v3_var_decl);
+    out.push_str(", requires := ");
+    emit_list(out, &p.requires, emit_v3_expr);
+    out.push_str(", ensures := ");
+    emit_list(out, &p.ensures, emit_v3_expr);
+    let _ = write!(out, ", tie := {}, hypers := ", tie_policy_lean(p.tie));
+    emit_list(out, &p.hypers, emit_v3_hyper_clause);
+    out.push_str(" }");
+}
+
+fn emit_v3_machine_spec(out: &mut String, m: &LoweredV3MachineSpec) {
+    out.push_str("{ ");
+    emit_v3_common_header(
+        out, &m.name, &m.params, &m.structs, &m.enums, &m.defs, &m.vocabs,
+    );
+    out.push_str(", states := ");
+    emit_list(out, &m.states, emit_v3_state_decl);
+    out.push_str(", effects := ");
+    emit_list(out, &m.effects, emit_v3_effect_decl);
+    out.push_str(", externPorts := ");
+    emit_list(out, &m.extern_ports, emit_v3_extern_port);
+    out.push_str(", entropies := ");
+    emit_list(out, &m.entropies, emit_v3_var_decl);
+    out.push_str(", invariants := ");
+    emit_list(out, &m.invariants, emit_v3_expr);
+    out.push_str(", recovers := ");
+    emit_list(out, &m.recovers, emit_v3_recover_clause);
+    out.push_str(", hypers := ");
+    emit_list(out, &m.hypers, emit_v3_hyper_clause);
+    out.push_str(", handlers := ");
+    emit_list(out, &m.handlers, emit_v3_handler_def);
+    out.push_str(" }");
+}
+
+fn emit_v3_stream_spec(out: &mut String, s: &LoweredV3StreamSpec) {
+    out.push_str("{ ");
+    emit_v3_common_header(
+        out, &s.name, &s.params, &s.structs, &s.enums, &s.defs, &s.vocabs,
+    );
+    out.push_str(", states := ");
+    emit_list(out, &s.states, emit_v3_state_decl);
+    out.push_str(", inputs := ");
+    emit_list(out, &s.inputs, emit_v3_var_decl);
+    out.push_str(", outputs := ");
+    emit_list(out, &s.outputs, emit_v3_var_decl);
+    out.push_str(", entropies := ");
+    emit_list(out, &s.entropies, emit_v3_var_decl);
+    out.push_str(", invariants := ");
+    emit_list(out, &s.invariants, emit_v3_expr);
+    out.push_str(", chunkStmts := ");
+    emit_list(out, &s.chunk_stmts, emit_v3_stmt);
+    out.push_str(", requires := ");
+    emit_list(out, &s.requires, emit_v3_expr);
+    out.push_str(", ensures := ");
+    emit_list(out, &s.ensures, emit_v3_expr);
+    out.push_str(", hypers := ");
+    emit_list(out, &s.hypers, emit_v3_hyper_clause);
+    let _ = write!(
+        out,
+        ", productive := {} }}",
+        if s.productive { "true" } else { "false" }
+    );
+}
+
+fn emit_v3_relate_spec(out: &mut String, r: &LoweredV3RelateSpec) {
+    out.push_str("{ ");
+    emit_v3_common_header(
+        out, &r.name, &r.params, &r.structs, &r.enums, &r.defs, &r.vocabs,
+    );
+    out.push_str(", lhs := ");
+    emit_v3_var_decl(out, &r.lhs);
+    out.push_str(", rhs := ");
+    emit_v3_var_decl(out, &r.rhs);
+    out.push_str(", requires := ");
+    emit_list(out, &r.requires, emit_v3_expr);
+    out.push_str(", ensures := ");
+    emit_list(out, &r.ensures, emit_v3_expr);
+    out.push_str(", roundtrips := ");
+    emit_list(out, &r.roundtrips, emit_v3_roundtrip);
+    out.push_str(" }");
+}
+
+fn emit_v3_protocol_spec(out: &mut String, p: &LoweredV3ProtocolSpec) {
+    out.push_str("{ ");
+    emit_v3_common_header(
+        out, &p.name, &p.params, &p.structs, &p.enums, &p.defs, &p.vocabs,
+    );
+    out.push_str(", roles := ");
+    emit_list(out, &p.roles, |o, s| emit_lean_string(o, s));
+    out.push_str(", states := ");
+    emit_list(out, &p.states, emit_v3_state_decl);
+    out.push_str(", effects := ");
+    emit_list(out, &p.effects, emit_v3_effect_decl);
+    out.push_str(", invariants := ");
+    emit_list(out, &p.invariants, emit_v3_expr);
+    out.push_str(", steps := ");
+    emit_list(out, &p.steps, emit_v3_handler_def);
+    out.push_str(" }");
+}
+
+fn emit_v3_compose_spec(out: &mut String, c: &LoweredV3ComposeSpec) {
+    out.push_str("{ name := ");
+    emit_lean_string(out, &c.name);
+    let _ = write!(
+        out,
+        ", isAsync := {}, params := ",
+        if c.is_async { "true" } else { "false" }
+    );
+    emit_list(out, &c.params, emit_v3_param_decl);
+    out.push_str(", structs := ");
+    emit_list(out, &c.structs, emit_v3_struct_decl);
+    out.push_str(", enums := ");
+    emit_list(out, &c.enums, emit_v3_enum_decl);
+    out.push_str(", defs := ");
+    emit_list(out, &c.defs, emit_v3_def_decl);
+    out.push_str(", vocabs := ");
+    emit_list(out, &c.vocabs, |o, s| emit_lean_string(o, s));
+    out.push_str(", children := ");
+    emit_list(out, &c.children, |o, (alias, m)| {
+        o.push('(');
+        emit_lean_string(o, alias);
+        o.push_str(", ");
+        emit_v3_machine_spec(o, m);
+        o.push(')');
+    });
+    out.push_str(", spawns := ");
+    emit_list(out, &c.spawns, |o, (alias, m)| {
+        o.push('(');
+        emit_lean_string(o, alias);
+        o.push_str(", ");
+        emit_v3_machine_spec(o, m);
+        o.push(')');
+    });
+    out.push_str(", routes := ");
+    emit_list(out, &c.routes, emit_v3_route_edge);
+    out.push_str(", exposedHandlers := ");
+    emit_list(out, &c.exposed_handlers, emit_v3_exposed_handler);
+    out.push_str(", exposedEffects := ");
+    emit_list(out, &c.exposed_effects, |o, (src_a, src_e, ext_n)| {
+        o.push('(');
+        emit_lean_string(o, src_a);
+        o.push_str(", ");
+        emit_lean_string(o, src_e);
+        o.push_str(", ");
+        emit_lean_string(o, ext_n);
+        o.push(')');
+    });
+    out.push_str(", invariants := ");
+    emit_list(out, &c.invariants, emit_v3_expr);
+    out.push_str(", ensures := ");
+    emit_list(out, &c.ensures, emit_v3_expr);
+    let _ = write!(out, ", maxHops := {} }}", c.max_hops);
+}
+
+fn emit_v3_crn_spec(out: &mut String, crn: &LoweredV3CrnSpec) {
+    out.push_str("{ ");
+    emit_v3_common_header(
+        out,
+        &crn.name,
+        &crn.params,
+        &crn.structs,
+        &crn.enums,
+        &crn.defs,
+        &crn.vocabs,
+    );
+    out.push_str(", populations := ");
+    emit_list(out, &crn.populations, emit_v3_var_decl);
+    out.push_str(", rules := ");
+    emit_list(out, &crn.rules, emit_v3_crn_rule);
+    out.push_str(", states := ");
+    emit_list(out, &crn.states, emit_v3_state_decl);
+    out.push_str(", invariants := ");
+    emit_list(out, &crn.invariants, emit_v3_expr);
+    out.push_str(", ensures := ");
+    emit_list(out, &crn.ensures, emit_v3_expr);
+    out.push_str(", handlers := ");
+    emit_list(out, &crn.handlers, emit_v3_handler_def);
+    out.push_str(" }");
+}
+
+/// Emits the canonical lossless `Wrela.Constitution.V3Semantics.V3Spec` Lean 4 term
+/// containing strictly behavioral semantics (ZERO deploy-only fields).
+pub fn emit_v3_spec_lean(spec: &LoweredSpecV3) -> String {
+    let mut out = String::new();
+    match spec {
+        LoweredSpecV3::Pure(p) => {
+            out.push_str("Wrela.Constitution.V3Semantics.V3Spec.pure ");
+            emit_v3_pure_spec(&mut out, p);
+        }
+        LoweredSpecV3::Machine(m) => {
+            out.push_str("Wrela.Constitution.V3Semantics.V3Spec.machine ");
+            emit_v3_machine_spec(&mut out, m);
+        }
+        LoweredSpecV3::Stream(s) => {
+            out.push_str("Wrela.Constitution.V3Semantics.V3Spec.stream ");
+            emit_v3_stream_spec(&mut out, s);
+        }
+        LoweredSpecV3::Relate(r) => {
+            out.push_str("Wrela.Constitution.V3Semantics.V3Spec.relate ");
+            emit_v3_relate_spec(&mut out, r);
+        }
+        LoweredSpecV3::Protocol(p) => {
+            out.push_str("Wrela.Constitution.V3Semantics.V3Spec.protocol ");
+            emit_v3_protocol_spec(&mut out, p);
+        }
+        LoweredSpecV3::Compose(c) => {
+            out.push_str("Wrela.Constitution.V3Semantics.V3Spec.compose ");
+            emit_v3_compose_spec(&mut out, c);
+        }
+        LoweredSpecV3::Crn(crn) => {
+            out.push_str("Wrela.Constitution.V3Semantics.V3Spec.crn ");
+            emit_v3_crn_spec(&mut out, crn);
+        }
+    }
+    out
+}
+
+fn emit_option_budget(out: &mut String, opt: Option<BudgetExpr>) {
+    match opt {
+        Some(b) => {
+            out.push_str("(some ");
+            emit_budget_expr(out, b);
+            out.push(')');
+        }
+        None => out.push_str("none"),
+    }
+}
+
+/// Emits the canonical `Wrela.Constitution.V3Semantics.DeployBudgetV3Spec` Lean 4 structure
+/// literal containing strictly deploy-only budgets.
+pub fn emit_v3_deploy_budget_lean(deploy: &DeployBudgetV3Spec) -> String {
+    let mut out = String::new();
+    out.push_str("{ stepBudget := ");
+    emit_budget_expr(&mut out, deploy.step_budget);
+    let _ = write!(out, ", maxEffects := {}, streamWithinSteps := ", deploy.max_effects);
+    emit_option_budget(&mut out, deploy.stream_within_steps);
+    out.push_str(", encodeStepBudget := ");
+    emit_option_budget(&mut out, deploy.encode_step_budget);
+    out.push_str(", decodeStepBudget := ");
+    emit_option_budget(&mut out, deploy.decode_step_budget);
+    let _ = write!(
+        out,
+        ", expectedStepsNum := {}, expectedStepsDen := {} }}",
+        deploy.expected_steps_num, deploy.expected_steps_den
+    );
+    out
+}
+
+/// Emits a lossless v3/v4/v5 `Challenge.lean` targeting `Wrela.Constitution.V3Semantics`,
+/// binding `candidate_words` and `cost` against strictly separated `V3Spec` and `DeployBudgetV3Spec`.
+pub fn emit_v3_challenge_lean(
+    spec: &LoweredSpecV3,
+    deploy: &DeployBudgetV3Spec,
+    candidate_words: &[u32],
+    cost: &CostBound,
+) -> Result<String, SpecError> {
+    if !spec.has_non_empty_behavior() {
+        return Err(SpecError::VacuousSpec {
+            span: crate::token::Span::new(1, 1, 0, 0),
+            message: format!(
+                "cannot emit v3 Challenge.lean for hollow specification '{}'",
+                spec.name()
+            ),
+        });
+    }
+    if candidate_words.is_empty() {
+        return Err(SpecError::InvalidProgram {
+            message: "candidate program must contain at least one 32-bit RV64IM word".to_string(),
+        });
+    }
+    if candidate_words.len() > MAX_V3_PROGRAM_WORDS {
+        return Err(SpecError::InvalidProgram {
+            message: format!(
+                "candidate program length ({} words) exceeds v3 ABI limit ({MAX_V3_PROGRAM_WORDS} words)",
+                candidate_words.len()
+            ),
+        });
+    }
+    if !cost.is_valid() {
+        return Err(SpecError::InvalidCostBound {
+            message: "every axis of CostBound must have linear denominator >= 1".to_string(),
+        });
+    }
+    if !deploy.is_valid() {
+        return Err(SpecError::InvalidCostBound {
+            message: "DeployBudgetV3Spec contains an invalid zero denominator".to_string(),
+        });
+    }
+
+    let spec_term = emit_v3_spec_lean(spec);
+    let deploy_term = emit_v3_deploy_budget_lean(deploy);
+    let words_list = candidate_words
+        .iter()
+        .map(|w| format!("0x{w:08x}#32"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let cost_literal = cost.to_lean_literal();
+
+    Ok(format!(
+        "import Wrela.Constitution.V3Semantics\n\n\
+def candidateWords : List (BitVec 32) := sorry\n\n\
+def candidateCostBound : Wrela.Constitution.CostBound := sorry\n\n\
+theorem candidate_words_exact :\n\
+    candidateWords = [{words_list}] := sorry\n\n\
+theorem candidate_cost_exact :\n\
+    candidateCostBound = {cost_literal} := sorry\n\n\
+theorem candidate_total_correct :\n\
+    Wrela.Constitution.V3Semantics.TotalCorrectV3Spec ({spec_term}) candidateWords candidateCostBound := sorry\n\n\
+theorem candidate_budget_ok :\n\
+    Wrela.Constitution.V3Semantics.WithinBudgetV3Spec ({spec_term}) ({deploy_term}) candidateCostBound := sorry\n\n\
+theorem spec_non_vacuous :\n\
+    Wrela.Constitution.V3Semantics.NonVacuousV3 ({spec_term}) := sorry\n"
+    ))
+}
+
+/// Emits a lossless v3/v4/v5 refutation `Challenge.lean` targeting
+/// `Wrela.Constitution.V3Semantics.SpecImpossibleV3`.
+pub fn emit_v3_refute_challenge_lean(spec: &LoweredSpecV3) -> String {
+    let spec_term = emit_v3_spec_lean(spec);
+    format!(
+        "import Wrela.Constitution.V3Semantics\n\n\
+theorem spec_impossible :\n\
+    Wrela.Constitution.V3Semantics.SpecImpossibleV3 ({spec_term}) := sorry\n"
+    )
 }

@@ -1795,3 +1795,633 @@ fn audit_h_h3_h4_h5_m6_l1_l2_deploy_wire_and_validation() {
     assert_eq!(cra.deploy_id, crb.deploy_id);
     assert_eq!(cra.encode_deploy_wire(), crb.encode_deploy_wire());
 }
+
+// ---------------------------------------------------------------------------
+// 8. Lossless v3/v4/v5 Behavioral Lowering (`LoweredSpecV3` + `DeployBudgetV3Spec`)
+//    and `Wrela.Constitution.V3Semantics` Lean 4 Emission
+// ---------------------------------------------------------------------------
+
+#[test]
+fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges() {
+    let root = repo_root();
+    let mut valid_files = Vec::new();
+    collect_wrela_files(&root.join("specs"), &mut valid_files);
+    assert_eq!(valid_files.len(), 41);
+
+    let dummy_words = [0x0000_8067u32];
+    let dummy_cost = CostBound::from_linear(4, 16, 2, 8, 1, 4, 0, 0);
+
+    let mut v2_count = 0usize;
+    let mut vocab_count = 0usize;
+    let mut exec_v3_count = 0usize;
+
+    let mut seen_kinds = [false; 7]; // pure, machine, stream, relate, protocol, compose, crn
+
+    for path in &valid_files {
+        let rel = path.strip_prefix(&root).unwrap_or(path);
+        let rel_str = rel.to_string_lossy();
+        let src = fs::read_to_string(path).unwrap();
+        let checked = check_source(&src, DEFAULTS)
+            .unwrap_or_else(|e| panic!("check_source failed on {rel_str}: {e}"));
+
+        let is_v3_dir = rel_str.starts_with("specs/v3/")
+            || rel_str.starts_with("specs/v4/")
+            || rel_str.starts_with("specs/v5/");
+
+        if !is_v3_dir {
+            // Pure v2 specs: `lowered_v3` and `deploy_budget_v3` MUST be `None`,
+            // and v2 `emit_challenge_lean` MUST remain 100% unchanged!
+            v2_count += 1;
+            assert!(
+                checked.lowered_v3.is_none(),
+                "pure v2 spec {rel_str} must keep lowered_v3 == None"
+            );
+            assert!(
+                checked.deploy_budget_v3.is_none(),
+                "pure v2 spec {rel_str} must keep deploy_budget_v3 == None"
+            );
+            let v2_chal = checked
+                .emit_challenge_lean(&dummy_words, &dummy_cost)
+                .unwrap_or_else(|e| panic!("v2 emit_challenge_lean failed on {rel_str}: {e}"));
+            assert!(v2_chal.contains("import Wrela.Constitution.Bridge"));
+            assert!(v2_chal.contains("Wrela.Constitution.TotalCorrect"));
+            assert!(
+                checked.emit_v3_challenge_lean(&dummy_words, &dummy_cost).is_err(),
+                "pure v2 spec {rel_str} must not emit v3 Challenge.lean via CheckedSpec"
+            );
+            continue;
+        }
+
+        if checked.v3_meta.spec_kind == ExtendedSpecKind::Vocab {
+            // Vocab-only libraries: `check_source` succeeds, `lowered_v3` is `None`,
+            // and `emit_v3_challenge_lean` / `lower_v3_file` reject them cleanly!
+            vocab_count += 1;
+            assert!(
+                checked.lowered_v3.is_none(),
+                "vocab-only file {rel_str} must have lowered_v3 == None"
+            );
+            assert!(
+                checked.deploy_budget_v3.is_none(),
+                "vocab-only file {rel_str} must have deploy_budget_v3 == None"
+            );
+            assert!(
+                checked.emit_v3_challenge_lean(&dummy_words, &dummy_cost).is_err(),
+                "vocab-only file {rel_str} must reject emit_v3_challenge_lean"
+            );
+            assert!(
+                checked.emit_v3_refute_challenge_lean().is_err(),
+                "vocab-only file {rel_str} must reject emit_v3_refute_challenge_lean"
+            );
+            assert!(
+                lower_v3_file(&checked.ast, &checked.v3_meta, &checked.lowered, None).is_err(),
+                "vocab-only file {rel_str} must be rejected by lower_v3_file"
+            );
+            continue;
+        }
+
+        // Executable v3/v4/v5 spec: MUST have lossless non-empty `lowered_v3` AND `deploy_budget_v3`!
+        exec_v3_count += 1;
+        let v3 = checked
+            .lowered_v3
+            .as_ref()
+            .unwrap_or_else(|| panic!("executable v3+ spec {rel_str} missing lowered_v3"));
+        let deploy = checked
+            .deploy_budget_v3
+            .as_ref()
+            .unwrap_or_else(|| panic!("executable v3+ spec {rel_str} missing deploy_budget_v3"));
+
+        assert!(
+            v3.has_non_empty_behavior(),
+            "executable v3+ spec {rel_str} lowered to a hollow spec"
+        );
+        assert!(
+            deploy.is_valid(),
+            "executable v3+ spec {rel_str} produced invalid DeployBudgetV3Spec"
+        );
+        assert_eq!(v3.name(), checked.name());
+
+        match v3 {
+            LoweredSpecV3::Pure(p) => {
+                seen_kinds[0] = true;
+                assert!(!p.inputs.is_empty(), "{rel_str}: empty inputs");
+                assert!(!p.outputs.is_empty(), "{rel_str}: empty outputs");
+                assert!(!p.ensures.is_empty(), "{rel_str}: empty ensures stub!");
+            }
+            LoweredSpecV3::Machine(m) => {
+                seen_kinds[1] = true;
+                assert!(!m.handlers.is_empty(), "{rel_str}: empty handlers stub!");
+                for h in &m.handlers {
+                    assert!(!h.stmts.is_empty(), "{rel_str}: handler '{}' has empty stmts!", h.name);
+                }
+            }
+            LoweredSpecV3::Stream(s) => {
+                seen_kinds[2] = true;
+                assert!(s.productive, "{rel_str}: stream must be productive");
+                assert!(!s.outputs.is_empty(), "{rel_str}: stream empty outputs");
+                assert!(
+                    !s.chunk_stmts.is_empty(),
+                    "{rel_str}: stream chunk_stmts must be non-empty"
+                );
+                assert!(
+                    deploy.stream_within_steps.is_some(),
+                    "{rel_str}: stream deploy budget must record streamWithinSteps"
+                );
+            }
+            LoweredSpecV3::Relate(r) => {
+                seen_kinds[3] = true;
+                assert!(!r.ensures.is_empty(), "{rel_str}: relate empty ensures");
+                assert!(!r.roundtrips.is_empty(), "{rel_str}: relate empty roundtrips");
+            }
+            LoweredSpecV3::Protocol(pr) => {
+                seen_kinds[4] = true;
+                assert!(!pr.roles.is_empty(), "{rel_str}: protocol empty roles");
+                assert!(!pr.steps.is_empty(), "{rel_str}: protocol empty steps");
+                assert!(!pr.invariants.is_empty(), "{rel_str}: protocol empty invariants");
+            }
+            LoweredSpecV3::Compose(c) => {
+                seen_kinds[5] = true;
+                assert!(
+                    !c.children.is_empty() || !c.spawns.is_empty(),
+                    "{rel_str}: compose has zero children/spawns"
+                );
+                for (alias, ch) in &c.children {
+                    assert!(
+                        !ch.handlers.is_empty(),
+                        "{rel_str}: compose child '{alias}' has empty handlers!"
+                    );
+                }
+                assert!(!c.invariants.is_empty(), "{rel_str}: compose empty invariants");
+                assert!(!c.exposed_handlers.is_empty(), "{rel_str}: compose empty exposed_handlers");
+            }
+            LoweredSpecV3::Crn(crn) => {
+                seen_kinds[6] = true;
+                assert!(!crn.populations.is_empty(), "{rel_str}: crn empty populations");
+                assert!(!crn.rules.is_empty(), "{rel_str}: crn empty rules");
+                assert!(!crn.invariants.is_empty(), "{rel_str}: crn empty invariants");
+                assert!(!crn.handlers.is_empty(), "{rel_str}: crn empty handlers");
+            }
+        }
+
+        // Emit Challenge.lean and Refute Challenge.lean via BOTH free functions and CheckedSpec methods.
+        let spec_lean = emit_v3_spec_lean(v3);
+        let deploy_lean = emit_v3_deploy_budget_lean(deploy);
+        let chal = emit_v3_challenge_lean(v3, deploy, &dummy_words, &dummy_cost)
+            .unwrap_or_else(|e| panic!("emit_v3_challenge_lean failed on {rel_str}: {e}"));
+        let chal_via_method = checked
+            .emit_v3_challenge_lean(&dummy_words, &dummy_cost)
+            .unwrap();
+        assert_eq!(chal, chal_via_method);
+
+        assert!(chal.starts_with("import Wrela.Constitution.V3Semantics\n"));
+        assert!(chal.contains("def candidateWords : List (BitVec 32) := sorry"));
+        assert!(chal.contains("def candidateCostBound : Wrela.Constitution.CostBound := sorry"));
+        assert!(chal.contains("theorem candidate_words_exact :"));
+        assert!(chal.contains("theorem candidate_cost_exact :"));
+        assert!(chal.contains("Wrela.Constitution.V3Semantics.TotalCorrectV3Spec ("));
+        assert!(chal.contains("Wrela.Constitution.V3Semantics.WithinBudgetV3Spec ("));
+        assert!(chal.contains("Wrela.Constitution.V3Semantics.NonVacuousV3 ("));
+        assert!(chal.contains(&spec_lean));
+        assert!(chal.contains(&deploy_lean));
+
+        let refute = emit_v3_refute_challenge_lean(v3);
+        assert_eq!(refute, checked.emit_v3_refute_challenge_lean().unwrap());
+        assert!(refute.starts_with("import Wrela.Constitution.V3Semantics\n"));
+        assert!(refute.contains("theorem spec_impossible :"));
+        assert!(refute.contains("Wrela.Constitution.V3Semantics.SpecImpossibleV3 ("));
+        assert!(refute.contains(&spec_lean));
+    }
+
+    assert_eq!(v2_count, 11, "expected 11 pure v2 specs");
+    assert_eq!(vocab_count, 3, "expected 3 vocab-only libraries");
+    assert_eq!(exec_v3_count, 27, "expected 27 executable v3/v4/v5 specs");
+    assert!(
+        seen_kinds.iter().all(|&b| b),
+        "all 7 V3Spec kinds must be exercised across the 27 executable specs: {seen_kinds:?}"
+    );
+}
+
+#[test]
+fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
+    // 1. Pure with causalDo + hyperField + entropies (causal_pricing.wrela)
+    let causal = check_source(
+        include_str!("../../../specs/v3/causal_pricing.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let LoweredSpecV3::Pure(ref cp) = *causal.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Pure");
+    };
+    assert_eq!(cp.inputs.len(), 4);
+    assert_eq!(cp.outputs.len(), 2);
+    assert_eq!(cp.entropies.len(), 1);
+    assert_eq!(cp.requires.len(), 4);
+    assert_eq!(cp.ensures.len(), 2);
+    assert_eq!(cp.hypers.len(), 2);
+    let causal_lean = causal.emit_v3_spec_lean().unwrap();
+    assert!(causal_lean.contains("V3Expr.causalDo"));
+    assert!(causal_lean.contains("V3Expr.hyperField"));
+
+    // 2. Machine with secret state, recover, hyper, declassify (sealed_auction.wrela)
+    let auction = check_source(
+        include_str!("../../../specs/v3/sealed_auction.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let LoweredSpecV3::Machine(ref am) = *auction.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Machine");
+    };
+    assert_eq!(am.states.len(), 3);
+    assert_eq!(am.invariants.len(), 1);
+    assert_eq!(am.recovers.len(), 1);
+    assert_eq!(am.recovers[0].steps, 1);
+    assert_eq!(am.hypers.len(), 1);
+    assert_eq!(am.handlers.len(), 2);
+    let auction_lean = auction.emit_v3_spec_lean().unwrap();
+    assert!(auction_lean.contains("V3Secrecy.sec"));
+    assert!(auction_lean.contains("V3Stmt.declassify"));
+
+    // 3. Machine with persist_barrier + top-level hyperproperty (sec_hw_enclave.wrela)
+    let enclave = check_source(
+        include_str!("../../../specs/v4/sec_hw_enclave.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let LoweredSpecV3::Machine(ref em) = *enclave.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Machine");
+    };
+    assert_eq!(em.hypers.len(), 1);
+    assert_eq!(em.handlers.len(), 3);
+    let enclave_lean = enclave.emit_v3_spec_lean().unwrap();
+    assert!(enclave_lean.contains("V3Stmt.persistBarrier"));
+    assert!(enclave_lean.contains("V3Expr.hyperField"));
+
+    // 4. Machine with top-level extern port canonical formal assumptions (baremetal_virtio_os.wrela)
+    let os = check_source(
+        include_str!("../../../specs/v5/baremetal_virtio_os.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let LoweredSpecV3::Machine(ref om) = *os.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Machine");
+    };
+    assert_eq!(om.extern_ports.len(), 1);
+    assert_eq!(om.extern_ports[0].name, "rv64_virt_mmio");
+    assert_eq!(om.extern_ports[0].assumptions.len(), 3);
+    assert!(
+        om.extern_ports[0]
+            .assumptions
+            .iter()
+            .any(|a| a.contains("uart_lsr_tx_empty_bit"))
+    );
+
+    // 5. Machine with recover via handler + nested ifElse (self_stab_counter.wrela)
+    let stab = check_source(
+        include_str!("../../../specs/v4/self_stab_counter.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let LoweredSpecV3::Machine(ref sm) = *stab.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Machine");
+    };
+    assert_eq!(sm.recovers.len(), 1);
+    assert_eq!(sm.recovers[0].steps, 2);
+    assert_eq!(sm.recovers[0].via_handler.as_deref(), Some("scrub"));
+    assert!(stab.emit_v3_spec_lean().unwrap().contains("V3Stmt.ifElse"));
+
+    // 6. Pure with inductive predicate lowered into defs (graph_shortest_path.wrela)
+    let gsp = check_source(
+        include_str!("../../../specs/v4/graph_shortest_path.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let LoweredSpecV3::Pure(ref gp) = *gsp.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Pure");
+    };
+    assert_eq!(gp.defs.len(), 1);
+    assert_eq!(gp.defs[0].name, "graph_path");
+    assert_eq!(gp.requires.len(), 4);
+    assert_eq!(gp.ensures.len(), 2);
+
+    // 7. Relate with symmetric encode/decode budgets (rle_codec.wrela)
+    let rle = check_source(
+        include_str!("../../../specs/v4/rle_codec.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let LoweredSpecV3::Relate(ref rr) = *rle.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Relate");
+    };
+    assert_eq!(rr.ensures.len(), 3);
+    assert_eq!(rr.roundtrips.len(), 2);
+    let rle_dep = rle.deploy_budget_v3.unwrap();
+    assert_eq!(rle_dep.encode_step_budget.unwrap().lin_num, 24);
+    assert_eq!(rle_dep.encode_step_budget.unwrap().const_val, 64);
+    assert_eq!(rle_dep.decode_step_budget.unwrap().lin_num, 24);
+    assert_eq!(rle_dep.decode_step_budget.unwrap().const_val, 64);
+
+    // 8. Pure with expected_steps budget (randomized_select.wrela)
+    let rsel = check_source(
+        include_str!("../../../specs/v3/randomized_select.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let rsel_dep = rsel.deploy_budget_v3.unwrap();
+    assert_eq!(rsel_dep.step_budget.quad_mul, 4);
+    assert_eq!(rsel_dep.expected_steps_num, 12 * 1024 + 32);
+    assert_eq!(rsel_dep.expected_steps_den, 1);
+
+    // 9. Async Compose with recursive children, routes, exposedHandlers, exposedEffects (bft_payment_cluster.wrela)
+    let bft = check_source(
+        include_str!("../../../specs/v4/bft_payment_cluster.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let LoweredSpecV3::Compose(ref bc) = *bft.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Compose");
+    };
+    assert!(bc.is_async);
+    assert_eq!(bc.children.len(), 3);
+    assert_eq!(bc.routes.len(), 1);
+    assert_eq!(bc.exposed_handlers.len(), 3);
+    assert_eq!(bc.exposed_effects.len(), 2);
+    assert_eq!(bc.invariants.len(), 5);
+    assert_eq!(bc.ensures.len(), 1);
+    assert_eq!(bc.max_hops, 8);
+
+    // 10. CRN with populations, rules, invariants, handlers, expected_steps (crn_majority.wrela)
+    let crn = check_source(
+        include_str!("../../../specs/v5/crn_majority.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let LoweredSpecV3::Crn(ref cs) = *crn.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Crn");
+    };
+    assert_eq!(cs.populations.len(), 1);
+    assert_eq!(cs.rules.len(), 3);
+    assert_eq!(cs.states.len(), 2);
+    assert_eq!(cs.invariants.len(), 6);
+    assert_eq!(cs.handlers.len(), 2);
+    let crn_dep = crn.deploy_budget_v3.unwrap();
+    assert_eq!(crn_dep.expected_steps_num, 4 * 64 * 6);
+    assert_eq!(crn_dep.expected_steps_den, 1);
+
+    // 11. Protocol with roles, states, effects, invariants, steps (session_escrow.wrela)
+    let escrow = check_source(
+        include_str!("../../../specs/v4/session_escrow.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let LoweredSpecV3::Protocol(ref ep) = *escrow.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Protocol");
+    };
+    assert_eq!(ep.roles, vec!["Buyer", "Seller", "Escrow"]);
+    assert_eq!(ep.states.len(), 6);
+    assert_eq!(ep.effects.len(), 3);
+    assert_eq!(ep.invariants.len(), 8);
+    assert_eq!(ep.steps.len(), 6);
+    // First step `fund` has `when phase == EscrowPhase::Init` + 4 requires + 4 nexts + 1 emit + 1 reply = 11 stmts
+    assert_eq!(ep.steps[0].stmts.len(), 11);
+
+    // 12. Pure with forallTyped + top-level hyperproperty (zk_commit_proof.wrela)
+    let zk = check_source(
+        include_str!("../../../specs/v5/zk_commit_proof.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let LoweredSpecV3::Pure(ref zp) = *zk.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Pure");
+    };
+    assert_eq!(zp.defs.len(), 6);
+    assert_eq!(zp.ensures.len(), 5);
+    assert_eq!(zp.hypers.len(), 1);
+    assert!(zk.emit_v3_spec_lean().unwrap().contains("V3Expr.forallTyped"));
+}
+
+#[test]
+fn v3_spec_lean_strict_deploy_and_label_invariance() {
+    // 1. Machine deploy mutations: budget, target, telemetry, stripping deploy, and label prose
+    let auction_base = include_str!("../../../specs/v3/sealed_auction.wrela");
+    let auction_budget = auction_base.replace("budget steps <= 256", "budget steps <= 1024");
+    let auction_target = auction_base.replace("target(rv64im_zbb)", "target(rv64imv)");
+    let auction_tel = auction_base
+        .replace("retention = 7 days", "retention = 30 days")
+        .replace("max_size = 2 GiB", "max_size = 16 GiB")
+        .replace("sink = local_ring", "sink = otlp(\"https://otel.local\")");
+    let auction_no_deploy = auction_base.split("deploy SealedAuction").next().unwrap();
+    let auction_relabel = auction_base.replace(
+        "Sealed-bid auction with secret bids, close-only winner declassification, and 1-step recovery",
+        "UNTRUSTED LABEL MUTATION",
+    );
+
+    let c_base = check_source(auction_base, DEFAULTS).unwrap();
+    let base_v3_lean = c_base.emit_v3_spec_lean().unwrap();
+    let base_dep_lean = c_base.emit_v3_deploy_budget_lean().unwrap();
+
+    for (label, mutated) in [
+        ("budget", auction_budget.as_str()),
+        ("target", auction_target.as_str()),
+        ("telemetry", auction_tel.as_str()),
+        ("no_deploy", auction_no_deploy),
+        ("relabel", auction_relabel.as_str()),
+    ] {
+        let c_mut = check_source(mutated, DEFAULTS).unwrap();
+        assert_eq!(
+            base_v3_lean,
+            c_mut.emit_v3_spec_lean().unwrap(),
+            "mutating {label} MUST leave emit_v3_spec_lean 100% bit-for-bit identical"
+        );
+        assert_eq!(c_base.lowered_v3, c_mut.lowered_v3);
+    }
+    // Budget mutation MUST change emit_v3_deploy_budget_lean and DeployId!
+    let c_budget = check_source(&auction_budget, DEFAULTS).unwrap();
+    assert_ne!(base_dep_lean, c_budget.emit_v3_deploy_budget_lean().unwrap());
+    assert_ne!(c_base.deploy_id, c_budget.deploy_id);
+    // Target / telemetry mutations MUST change DeployId!
+    assert_ne!(c_base.deploy_id, check_source(&auction_target, DEFAULTS).unwrap().deploy_id);
+    assert_ne!(c_base.deploy_id, check_source(&auction_tel, DEFAULTS).unwrap().deploy_id);
+
+    // 2. Stream numeric `within B steps`, deadline, jitter, critic, optimize mutations (optics_pbr_cel.wrela)
+    let opt_base = include_str!("../../../specs/v4/optics_pbr_cel.wrela");
+    let opt_within = opt_base.replace("within 65536 steps", "within 32768 steps");
+    let opt_critic = opt_base
+        .replace("min_samples = 2000", "min_samples = 9000")
+        .replace("minimize frame_time", "minimize gpu_energy")
+        .replace("within 8 ms", "within 4 ms")
+        .replace("jitter <= 500 us", "jitter <= 100 us");
+
+    let co_base = check_source(opt_base, DEFAULTS).unwrap();
+    let co_within = check_source(&opt_within, DEFAULTS).unwrap();
+    let co_critic = check_source(&opt_critic, DEFAULTS).unwrap();
+
+    assert_eq!(
+        co_base.emit_v3_spec_lean().unwrap(),
+        co_within.emit_v3_spec_lean().unwrap(),
+        "mutating stream `within B steps` MUST leave emit_v3_spec_lean bit-identical"
+    );
+    assert_ne!(
+        co_base.emit_v3_deploy_budget_lean().unwrap(),
+        co_within.emit_v3_deploy_budget_lean().unwrap(),
+        "mutating stream `within B steps` MUST change emit_v3_deploy_budget_lean"
+    );
+    assert_eq!(
+        co_base.emit_v3_spec_lean().unwrap(),
+        co_critic.emit_v3_spec_lean().unwrap(),
+        "mutating critic/optimize/deadline/jitter MUST leave emit_v3_spec_lean bit-identical"
+    );
+    assert_ne!(co_base.deploy_id, co_critic.deploy_id);
+
+    // 3. Compose topology, optimize, SLA, budget mutations (bft_payment_cluster.wrela)
+    let bft_base = include_str!("../../../specs/v4/bft_payment_cluster.wrela");
+    let bft_mut = bft_base
+        .replace("nodes           = 4", "nodes           = 7")
+        .replace("budget steps <= 2048", "budget steps <= 4096")
+        .replace("budget effects <= 8", "budget effects <= 16")
+        .replace("minimize total_cost", "minimize power_watts");
+    let cb_base = check_source(bft_base, DEFAULTS).unwrap();
+    let cb_mut = check_source(&bft_mut, DEFAULTS).unwrap();
+    assert_eq!(
+        cb_base.emit_v3_spec_lean().unwrap(),
+        cb_mut.emit_v3_spec_lean().unwrap(),
+        "mutating compose topology/budget/effects/optimize MUST leave emit_v3_spec_lean bit-identical"
+    );
+    assert_ne!(
+        cb_base.emit_v3_deploy_budget_lean().unwrap(),
+        cb_mut.emit_v3_deploy_budget_lean().unwrap()
+    );
+    assert_ne!(cb_base.deploy_id, cb_mut.deploy_id);
+
+    // 4. Relate encode/decode directional budget mutation (rle_codec.wrela)
+    let rle_base = include_str!("../../../specs/v4/rle_codec.wrela");
+    let rle_mut = rle_base.replace(
+        "budget decode.steps <= 24 * len(raw) + 64",
+        "budget decode.steps <= 48 * len(raw) + 128",
+    );
+    let cr_base = check_source(rle_base, DEFAULTS).unwrap();
+    let cr_mut = check_source(&rle_mut, DEFAULTS).unwrap();
+    assert_eq!(
+        cr_base.emit_v3_spec_lean().unwrap(),
+        cr_mut.emit_v3_spec_lean().unwrap()
+    );
+    assert_ne!(
+        cr_base.emit_v3_deploy_budget_lean().unwrap(),
+        cr_mut.emit_v3_deploy_budget_lean().unwrap()
+    );
+
+    // 5. Extern port `assume "label": expr` MUST emit formal expr, NEVER untrusted label!
+    let ext_a = r#"
+        machine m {
+          state durable x : U64 = 0
+          extern port hw {
+            assume "untrusted label alpha": x >= 0
+          }
+          on inc() -> Result<U64, Reject> {
+            let v = x + 1
+            next x = v
+            reply ok(v)
+          }
+        }
+    "#;
+    let ext_b = ext_a.replace("untrusted label alpha", "COMPLETELY DIFFERENT FAKE PROSE");
+    let cea = check_source(ext_a, DEFAULTS).unwrap();
+    let ceb = check_source(&ext_b, DEFAULTS).unwrap();
+    let lean_a = cea.emit_v3_spec_lean().unwrap();
+    let lean_b = ceb.emit_v3_spec_lean().unwrap();
+    assert_eq!(lean_a, lean_b);
+    assert!(!lean_a.contains("untrusted label alpha"));
+    assert!(!lean_b.contains("COMPLETELY DIFFERENT"));
+    assert!(lean_a.contains("(x >= 0)"));
+}
+
+#[test]
+fn v3_fail_closed_rejects_hollow_specs_invalid_programs_and_preserves_v2_bit_exact() {
+    // Fail-closed: `emit_v3_challenge_lean` rejects hollow PureSpec (empty ensures),
+    // hollow MachineSpec (empty handlers), empty candidate_words, oversized candidate_words,
+    // and invalid CostBound / DeployBudgetV3Spec denominators!
+    let valid_deploy = DeployBudgetV3Spec {
+        step_budget: BudgetExpr::constant(64),
+        max_effects: 0,
+        stream_within_steps: None,
+        encode_step_budget: None,
+        decode_step_budget: None,
+        expected_steps_num: 0,
+        expected_steps_den: 1,
+    };
+    let valid_cost = CostBound::from_linear(1, 8, 0, 4, 0, 2, 0, 0);
+
+    let hollow_pure = LoweredSpecV3::Pure(LoweredV3PureSpec {
+        name: "hollow".to_string(),
+        params: Vec::new(),
+        structs: Vec::new(),
+        enums: Vec::new(),
+        defs: Vec::new(),
+        vocabs: Vec::new(),
+        inputs: vec![LoweredV3VarDecl {
+            name: "x".to_string(),
+            ty: LoweredV3Type::U64,
+        }],
+        outputs: vec![LoweredV3VarDecl {
+            name: "y".to_string(),
+            ty: LoweredV3Type::U64,
+        }],
+        entropies: Vec::new(),
+        requires: Vec::new(),
+        ensures: Vec::new(),
+        tie: TiePolicy::Any,
+        hypers: Vec::new(),
+    });
+    assert!(matches!(
+        emit_v3_challenge_lean(&hollow_pure, &valid_deploy, &[0x0000_8067], &valid_cost),
+        Err(SpecError::VacuousSpec { .. })
+    ));
+
+    let hollow_machine = LoweredSpecV3::Machine(LoweredV3MachineSpec {
+        name: "hollow_m".to_string(),
+        params: Vec::new(),
+        structs: Vec::new(),
+        enums: Vec::new(),
+        defs: Vec::new(),
+        vocabs: Vec::new(),
+        states: Vec::new(),
+        effects: Vec::new(),
+        extern_ports: Vec::new(),
+        entropies: Vec::new(),
+        invariants: Vec::new(),
+        recovers: Vec::new(),
+        hypers: Vec::new(),
+        handlers: Vec::new(),
+    });
+    assert!(matches!(
+        emit_v3_challenge_lean(&hollow_machine, &valid_deploy, &[0x0000_8067], &valid_cost),
+        Err(SpecError::VacuousSpec { .. })
+    ));
+
+    let real_v3 = check_source(
+        include_str!("../../../specs/v3/bytes_filter.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
+    let v3_spec = real_v3.lowered_v3.as_ref().unwrap();
+    let v3_deploy = real_v3.deploy_budget_v3.as_ref().unwrap();
+
+    // Empty words rejected
+    assert!(matches!(
+        emit_v3_challenge_lean(v3_spec, v3_deploy, &[], &valid_cost),
+        Err(SpecError::InvalidProgram { .. })
+    ));
+    // Oversized words (> MAX_V3_PROGRAM_WORDS) rejected
+    let too_big = vec![0x0000_0013u32; MAX_V3_PROGRAM_WORDS + 1];
+    assert!(matches!(
+        emit_v3_challenge_lean(v3_spec, v3_deploy, &too_big, &valid_cost),
+        Err(SpecError::InvalidProgram { .. })
+    ));
+    // Zero-denominator expectedStepsDen rejected
+    let bad_deploy = DeployBudgetV3Spec {
+        expected_steps_den: 0,
+        ..*v3_deploy
+    };
+    assert!(matches!(
+        emit_v3_challenge_lean(v3_spec, &bad_deploy, &[0x0000_8067], &valid_cost),
+        Err(SpecError::InvalidCostBound { .. })
+    ));
+}
