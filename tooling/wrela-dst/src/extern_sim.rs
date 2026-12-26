@@ -29,7 +29,7 @@ use wrela_admit::json::JsonValue;
 use wrela_admit::kernel_id::CoreKernelId;
 use wrela_policy::bridge::{to_admit_behavior_id, to_admit_deploy_id};
 use wrela_spec::{
-    CheckedSpec, Digest, Hasher, LoweredSpec, LoweredSpecV3, LoweredV3Stmt, sha256,
+    CheckedSpec, Digest, Hasher, LoweredSpec, LoweredExtendedSpec, LoweredV3Stmt, sha256,
 };
 
 use crate::SplitMix64;
@@ -136,7 +136,7 @@ impl ThreeHandlerEffectTags {
         for eff in checked.effect_decls() {
             map.insert(eff.name.clone(), eff.tag);
         }
-        if let Some(LoweredSpecV3::Machine(m)) = &checked.lowered_v3 {
+        if let Some(LoweredExtendedSpec::Machine(m)) = &checked.lowered_v3 {
             for eff in &m.effects {
                 map.entry(eff.name.clone()).or_insert(eff.tag);
             }

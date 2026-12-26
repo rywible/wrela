@@ -42,7 +42,7 @@ use super::{
     DEFAULT_PURE_BUDGET, DeployOptimizeConfig, DeployTelemetryConfig, DeployTopologyConfig,
     EffectMeta, ExtendedSpecKind, ExternPortMeta, HandlerMeta, LoweredComposeSpec,
     LoweredMachineSpec, LoweredPureSpec, LoweredSpec, MAX_ARRAY_LEN, MAX_BITSET_WIDTH, MAX_EFFECTS,
-    MAX_HOPS_LIMIT, PureArrayMeta, SpecV3Metadata, StateFieldMeta, TiePolicy, Type,
+    MAX_HOPS_LIMIT, PureArrayMeta, ExtendedSpecMeta, StateFieldMeta, TiePolicy, Type,
     ceil_div_u128_exact, gcd_u128, nat_log2,
 };
 
@@ -137,13 +137,13 @@ fn validate_target_opts(opts: &[TargetOpt]) -> Result<(), SpecError> {
 }
 
 /// Validates a v3+ `deploy` block (targets, budgets, telemetry, topology, optimize, deadlines)
-/// and extracts typed `SpecV3Metadata` deploy fields.
+/// and extracts typed `ExtendedSpecMeta` deploy fields.
 pub(super) fn validate_and_extract_deploy_meta(
     deploy: &DeployBlock,
     params: &HashMap<String, u64>,
     array_lens: &HashMap<String, (u64, u64)>,
     min_n: u64,
-    meta: &mut SpecV3Metadata,
+    meta: &mut ExtendedSpecMeta,
 ) -> Result<ExtractedDeployBudgets, SpecError> {
     for t in &deploy.targets {
         validate_target_clause(t)?;
@@ -453,7 +453,7 @@ fn validate_target_clause(target: &TargetClause) -> Result<(), SpecError> {
 /// Checks any v3/v4/v5 `SpecFile` with sibling/embedded `vocab` resolution, full expression
 /// typechecking and name resolution, `Fixed<S>` enforcement, `extern`/`assume` enforcement,
 /// hardened linearity, secrecy, productivity, and stratification validation, plus lossless
-/// `LoweredSpecV3` lowering.
+/// `LoweredExtendedSpec` lowering.
 pub(super) fn check_v3_file_with_dir(
     file: &SpecFile,
     vocab_dir: Option<&Path>,
@@ -529,11 +529,11 @@ fn check_v3_file_with_resolved_vocabs(
     file: &SpecFile,
     resolved_vocabs: &ResolvedVocabs,
 ) -> Result<CheckOutput, SpecError> {
-    let mut meta = SpecV3Metadata {
+    let mut meta = ExtendedSpecMeta {
         is_v3_plus: true,
         has_v3_plus_behavior: file.has_v3_plus_behavior(),
         has_v3_plus_deploy: file.has_v3_plus_deploy(),
-        ..SpecV3Metadata::default()
+        ..ExtendedSpecMeta::default()
     };
 
     // Pass 0: Collect stratification level, resolved external vocabs + file-local declarations.
@@ -1085,7 +1085,7 @@ fn check_v3_file_with_resolved_vocabs(
     Ok(result)
 }
 
-fn non_executable_vocab_output(name: &str, meta: SpecV3Metadata) -> CheckOutput {
+fn non_executable_vocab_output(name: &str, meta: ExtendedSpecMeta) -> CheckOutput {
     CheckOutput {
         spec_name: name.to_string(),
         lowered: LoweredSpec::Pure(LoweredPureSpec {
@@ -1156,7 +1156,7 @@ fn validate_remaining_deploys(
         if validated.contains(target) {
             continue;
         }
-        let mut scratch_meta = SpecV3Metadata::default();
+        let mut scratch_meta = ExtendedSpecMeta::default();
         if let Some(&p) = pures.iter().find(|p| p.name.node == target) {
             let local_params = extend_params(&ctx.top_params, &p.params);
             let (array_lens, min_n, _) = collect_input_array_lens(&p.inputs, &local_params);
@@ -1417,7 +1417,7 @@ fn validate_extern_port_v3(
 fn validate_pure_v3(
     spec: &PureSpec,
     ctx: &V3Context<'_>,
-    meta: &mut SpecV3Metadata,
+    meta: &mut ExtendedSpecMeta,
 ) -> Result<(), SpecError> {
     let mut local_params = ctx.top_params.clone();
     let mut var_types = ctx.top_var_types.clone();
@@ -1567,7 +1567,7 @@ fn validate_pure_v3(
 fn validate_machine_v3(
     spec: &MachineSpec,
     ctx: &V3Context<'_>,
-    meta: &mut SpecV3Metadata,
+    meta: &mut ExtendedSpecMeta,
 ) -> Result<(), SpecError> {
     let mut local_params = ctx.top_params.clone();
     let mut var_types = ctx.top_var_types.clone();
@@ -1743,7 +1743,7 @@ fn validate_handler_v3(
     reply_audiences: Option<&BTreeSet<String>>,
     var_types: &BTreeMap<String, TypeExpr>,
     ctx: &V3Context<'_>,
-    meta: &mut SpecV3Metadata,
+    meta: &mut ExtendedSpecMeta,
 ) -> Result<(), SpecError> {
     validate_type_expr_v3(&handler.ok_type, params, ctx, false)?;
     if is_linear_type(&handler.ok_type.node, ctx)
@@ -1808,7 +1808,7 @@ fn validate_handler_v3(
 fn validate_stream_v3(
     spec: &StreamSpec,
     ctx: &V3Context<'_>,
-    meta: &mut SpecV3Metadata,
+    meta: &mut ExtendedSpecMeta,
 ) -> Result<(), SpecError> {
     let mut local_params = ctx.top_params.clone();
     let mut var_types = ctx.top_var_types.clone();
@@ -2224,7 +2224,7 @@ fn validate_stream_v3(
 fn validate_relate_v3(
     spec: &RelateSpec,
     ctx: &V3Context<'_>,
-    meta: &mut SpecV3Metadata,
+    meta: &mut ExtendedSpecMeta,
 ) -> Result<(), SpecError> {
     let mut local_params = ctx.top_params.clone();
     let mut var_types = ctx.top_var_types.clone();
@@ -2283,7 +2283,7 @@ fn validate_relate_v3(
 fn validate_protocol_v3(
     proto: &ProtocolBlock,
     ctx: &V3Context<'_>,
-    meta: &mut SpecV3Metadata,
+    meta: &mut ExtendedSpecMeta,
 ) -> Result<(), SpecError> {
     let mut local_params = ctx.top_params.clone();
     let mut var_types = ctx.top_var_types.clone();
@@ -2397,7 +2397,7 @@ fn validate_compose_v3(
     comp: &ComposeSpec,
     machines: &BTreeMap<String, &MachineSpec>,
     ctx: &V3Context<'_>,
-    meta: &mut SpecV3Metadata,
+    meta: &mut ExtendedSpecMeta,
 ) -> Result<(), SpecError> {
     for uv in &comp.vocab_uses {
         push_unique(&mut meta.vocab_imports, &uv.name.node);
@@ -2495,7 +2495,7 @@ fn validate_compose_v3(
 fn validate_crn_v3(
     crn: &CrnSpec,
     ctx: &V3Context<'_>,
-    meta: &mut SpecV3Metadata,
+    meta: &mut ExtendedSpecMeta,
 ) -> Result<(), SpecError> {
     let mut local_params = ctx.top_params.clone();
     let mut var_types = ctx.top_var_types.clone();
@@ -3898,7 +3898,7 @@ fn apply_inline_v3_budgets(
     budgets: &[BudgetClause],
     params: &HashMap<String, u64>,
     array_lens: &HashMap<String, (u64, u64)>,
-    meta: &mut SpecV3Metadata,
+    meta: &mut ExtendedSpecMeta,
     step_budget: &mut BudgetExpr,
     explicit_step_budget: &mut Option<BudgetExprAst>,
     explicit_effect_budget: &mut Option<u64>,
@@ -4045,7 +4045,7 @@ fn build_state_fields(
     states: &[StateDecl],
     params: &HashMap<String, u64>,
     ctx: &V3Context<'_>,
-    meta: &mut SpecV3Metadata,
+    meta: &mut ExtendedSpecMeta,
     prefix: Option<&str>,
     base_word_offset: usize,
 ) -> Result<(Vec<StateFieldMeta>, usize), SpecError> {
@@ -4099,7 +4099,7 @@ fn build_v3_pure_output(
     spec: &PureSpec,
     deploy: Option<&DeployBlock>,
     ctx: &V3Context<'_>,
-    mut meta: SpecV3Metadata,
+    mut meta: ExtendedSpecMeta,
 ) -> Result<CheckOutput, SpecError> {
     meta.spec_kind = ExtendedSpecKind::Pure;
     let local_params = extend_params(&ctx.top_params, &spec.params);
@@ -4189,7 +4189,7 @@ fn build_v3_relate_output(
     spec: &RelateSpec,
     deploy: Option<&DeployBlock>,
     ctx: &V3Context<'_>,
-    mut meta: SpecV3Metadata,
+    mut meta: ExtendedSpecMeta,
 ) -> Result<CheckOutput, SpecError> {
     meta.spec_kind = ExtendedSpecKind::Relate;
     let local_params = extend_params(&ctx.top_params, &spec.params);
@@ -4253,7 +4253,7 @@ fn build_v3_machine_output(
     spec: &MachineSpec,
     deploy: Option<&DeployBlock>,
     ctx: &V3Context<'_>,
-    mut meta: SpecV3Metadata,
+    mut meta: ExtendedSpecMeta,
 ) -> Result<CheckOutput, SpecError> {
     meta.spec_kind = ExtendedSpecKind::Machine;
     let local_params = extend_params(&ctx.top_params, &spec.params);
@@ -4343,7 +4343,7 @@ fn build_v3_stream_output(
     spec: &StreamSpec,
     deploy: Option<&DeployBlock>,
     ctx: &V3Context<'_>,
-    mut meta: SpecV3Metadata,
+    mut meta: ExtendedSpecMeta,
 ) -> Result<CheckOutput, SpecError> {
     meta.spec_kind = ExtendedSpecKind::Stream;
     let local_params = extend_params(&ctx.top_params, &spec.params);
@@ -4416,7 +4416,7 @@ fn build_v3_protocol_output(
     proto: &ProtocolBlock,
     deploy: Option<&DeployBlock>,
     ctx: &V3Context<'_>,
-    mut meta: SpecV3Metadata,
+    mut meta: ExtendedSpecMeta,
 ) -> Result<CheckOutput, SpecError> {
     meta.spec_kind = ExtendedSpecKind::Protocol;
     let local_params = extend_params(&ctx.top_params, &proto.params);
@@ -4550,7 +4550,7 @@ fn build_v3_crn_output(
     crn: &CrnSpec,
     deploy: Option<&DeployBlock>,
     ctx: &V3Context<'_>,
-    mut meta: SpecV3Metadata,
+    mut meta: ExtendedSpecMeta,
 ) -> Result<CheckOutput, SpecError> {
     meta.spec_kind = ExtendedSpecKind::Crn;
     let local_params = extend_params(&ctx.top_params, &crn.params);
@@ -4619,7 +4619,7 @@ fn build_v3_compose_output<'a>(
     machines: &[&'a MachineSpec],
     deploy_map: &BTreeMap<&'a str, &'a DeployBlock>,
     ctx: &V3Context<'a>,
-    mut meta: SpecV3Metadata,
+    mut meta: ExtendedSpecMeta,
     validated_deploys: &mut BTreeSet<&'a str>,
 ) -> Result<CheckOutput, SpecError> {
     meta.spec_kind = if comp.is_async {
@@ -4711,7 +4711,7 @@ fn build_v3_compose_output<'a>(
         let mut child_budget = DEFAULT_MACHINE_BUDGET;
         let mut child_explicit_steps = None;
         let mut child_explicit_effects = None;
-        let mut child_meta = SpecV3Metadata::default();
+        let mut child_meta = ExtendedSpecMeta::default();
         apply_inline_v3_budgets(
             &m.budgets,
             &local_params,

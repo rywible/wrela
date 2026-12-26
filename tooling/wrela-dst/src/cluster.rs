@@ -30,7 +30,7 @@ use wrela_admit::kernel_id::CoreKernelId;
 use wrela_policy::bridge::{to_admit_behavior_id, to_admit_deploy_id};
 use wrela_serve::validate_state_domain;
 use wrela_spec::{
-    CheckedSpec, Digest, Durability, Hasher, LoweredSpec, LoweredSpecV3, LoweredV3Stmt, TopItem,
+    CheckedSpec, Digest, Durability, Hasher, LoweredSpec, LoweredExtendedSpec, LoweredV3Stmt, TopItem,
     sha256,
 };
 
@@ -3514,7 +3514,7 @@ fn collect_spec_valid_effect_tags(spec: &CheckedSpec) -> BTreeSet<u64> {
         && let Some(ref v3) = spec.lowered_v3
     {
         match v3 {
-            LoweredSpecV3::Machine(m) => {
+            LoweredExtendedSpec::Machine(m) => {
                 for eff in &m.effects {
                     tags.insert(eff.tag);
                 }
@@ -3522,7 +3522,7 @@ fn collect_spec_valid_effect_tags(spec: &CheckedSpec) -> BTreeSet<u64> {
                     collect_v3_stmt_effect_tags(&h.stmts, &mut tags);
                 }
             }
-            LoweredSpecV3::Compose(c) => {
+            LoweredExtendedSpec::Compose(c) => {
                 for (_, ch) in &c.children {
                     for eff in &ch.effects {
                         tags.insert(eff.tag);

@@ -55,7 +55,7 @@ use wrela_serve::{
 };
 use wrela_spec::{
     AuditZoom, BehaviorId, CheckedSpec, CostBound, DeployId, DeployTelemetryConfig, Digest,
-    LoweredSpec, LoweredSpecV3, MAX_PURE_ABI_ARGS, render_english_audit_zoomed, sha256,
+    LoweredSpec, LoweredExtendedSpec, MAX_PURE_ABI_ARGS, render_english_audit_zoomed, sha256,
 };
 
 use crate::admit_exec::{
@@ -600,7 +600,7 @@ pub fn resolve_composition_style_for_checked(
 ) -> Result<CompositionStyle, String> {
     if let Some(ref v3) = checked.lowered_v3 {
         match v3 {
-            LoweredSpecV3::Compose(_) => match requested {
+            LoweredExtendedSpec::Compose(_) => match requested {
                 None => Ok(CompositionStyle::Fused),
                 Some(CompositionStyle::Modular) => Ok(CompositionStyle::Modular),
                 Some(CompositionStyle::Fused) => Ok(CompositionStyle::Fused),
@@ -706,6 +706,7 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
         root.display().to_string(),
         "--json".to_string(),
     ];
+    admit_exec::push_spec_tlv_args(&mut admit_args, tmp.path(), &checked)?;
     if allow_zkr {
         admit_args.push("--allow-zkr".to_string());
     }

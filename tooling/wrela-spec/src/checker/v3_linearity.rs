@@ -7,7 +7,7 @@ use crate::ast::{
 use crate::canonical::canonical_type_string;
 use crate::token::Span;
 
-use super::v3::{V3Context, collect_expr_var_refs, visit_child_exprs};
+use super::extended::{V3Context, collect_expr_var_refs, visit_child_exprs};
 
 // ---------------------------------------------------------------------------
 // Core #3 Linearity Checker (Hardened: Memoized DAG + ALL 5 §3.2 Bypasses Closed)

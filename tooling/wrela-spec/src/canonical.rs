@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
+use std::path::PathBuf;
 
 use crate::ast::{
     AssumeClause, BinOp, BudgetClause, BudgetDim, BudgetExprAst, BudgetTerm, ChannelMode,
@@ -13,13 +14,13 @@ use crate::ast::{
 };
 use crate::checker::{
     BudgetExpr, DeployBudgetV3Spec, DeployTelemetryConfig, EffectMeta, ExtendedSpecKind,
-    ExternPortMeta, HandlerMeta, LoweredSpec, LoweredSpecV3, SpecV3Metadata, StateFieldMeta,
+    ExternPortMeta, HandlerMeta, LoweredSpec, LoweredExtendedSpec, ExtendedSpecMeta, StateFieldMeta,
     gcd_u128,
 };
 use crate::lean_emit::{
     CostBound, emit_challenge_lean, emit_v3_challenge_lean, emit_v3_deploy_budget_lean,
     emit_v3_refute_challenge_lean, emit_v3_spec_lean, emit_wrela_spec_lean,
-    encode_behavior_wire_tlv, encode_deploy_wire,
+    encode_behavior_wire_tlv_with_vocabs, encode_deploy_wire,
 };
 use crate::sha256::{BehaviorId, DeployId, Hasher};
 use crate::vocab::resolve_vocabs_for_file;
@@ -42,7 +43,7 @@ pub enum AuditZoom {
 
 /// Fully validated Wrela v2/v3/v4/v5 specification with canonical serializations,
 /// strictly separated `BehaviorId` and `DeployId` digests, direct open-world Lean lowering,
-/// typed v3+ metadata (`SpecV3Metadata`), and deterministic Zoomable Controlled-English audit.
+/// typed v3+ metadata (`ExtendedSpecMeta`), and deterministic Zoomable Controlled-English audit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckedSpec {
     pub ast: SpecFile,
@@ -53,9 +54,11 @@ pub struct CheckedSpec {
     pub canonical_deploy: String,
     pub english_audit: String,
     pub explicit_step_budget: Option<BudgetExprAst>,
-    pub v3_meta: SpecV3Metadata,
-    pub lowered_v3: Option<LoweredSpecV3>,
+    pub v3_meta: ExtendedSpecMeta,
+    pub lowered_v3: Option<LoweredExtendedSpec>,
     pub deploy_budget_v3: Option<DeployBudgetV3Spec>,
+    pub external_vocabs: Vec<VocabBlock>,
+    pub vocab_source_paths: Vec<PathBuf>,
 }
 
 impl CheckedSpec {
@@ -120,13 +123,31 @@ impl CheckedSpec {
     }
 
     /// Encodes behavioral semantics structurally as TLV strictly without `budget`, numeric
-    /// `within B steps`, or `deploy`.
+    /// `within B steps`, or `deploy`, including resolved external `vocab` blocks in topological order.
     pub fn encode_behavior_wire(&self) -> Vec<u64> {
         let (child_bids, max_hops): (&[(String, BehaviorId)], Option<u64>) = match &self.lowered {
             LoweredSpec::Compose(c) => (&c.child_behavior_ids, Some(c.max_hops)),
             _ => (&[], None),
         };
-        encode_behavior_wire_tlv(&self.ast, &self.v3_meta, child_bids, max_hops)
+        encode_behavior_wire_tlv_with_vocabs(
+            &self.ast,
+            &self.v3_meta,
+            child_bids,
+            max_hops,
+            &self.external_vocabs,
+        )
+    }
+
+    /// Encodes `(alias, behavior_wire_tlv)` for every `use`/`spawn` child machine in a `compose`
+    /// specification so Tier 0A `lex_roundtrip.rs` can verify child `BehaviorId` commitments.
+    pub fn encode_compose_child_behavior_wires(&self) -> Vec<(String, Vec<u64>)> {
+        let Some(compose) = self.ast.items.iter().find_map(|item| match item {
+            TopItem::Compose(c) => Some(c),
+            _ => None,
+        }) else {
+            return Vec::new();
+        };
+        encode_compose_child_wires(&self.ast, compose, &self.external_vocabs)
     }
 
     /// Encodes all deployment, budget, numeric `within B steps`, topology, telemetry, and critic clauses.
@@ -248,23 +269,98 @@ pub fn compute_deploy_id(behavior_id: BehaviorId, canonical_deploy: &str) -> Dep
     DeployId(hasher.finalize())
 }
 
-/// Computes v3/v4/v5 `DeployId` using `"wrela.deploy.v3"` over `BehaviorId`, canonical deploy
-/// text, and split deployment wire words (`encode_deploy_wire`).
+/// Computes `DeployId` strictly from `BehaviorId` and split deployment wire words
+/// (`encode_deploy_wire`), matching Tier 0A `lex_roundtrip.rs` bit-for-bit.
 pub fn compute_deploy_id_v3(
     behavior_id: BehaviorId,
-    canonical_deploy: &str,
+    _canonical_deploy: &str,
     deploy_wire: &[u64],
 ) -> DeployId {
+    compute_deploy_id_tlv(behavior_id, deploy_wire, deploy_wire.len(), false)
+}
+
+/// Computes `DeployId` purely from `(behavior_id, deploy_wire)` using `"wrela.deploy.v3"`.
+/// When `is_v2_only` is true (pure v2 `budget steps`/`budget effects` with no v3 deploy clauses),
+/// hashes the normalized budget prefix (`deploy_wire[..prefix_len]`) so inline and `deploy`-block
+/// v2 budgets with equal normalized forms yield identical `DeployId`s.
+pub fn compute_deploy_id_tlv(
+    behavior_id: BehaviorId,
+    deploy_wire: &[u64],
+    prefix_len: usize,
+    is_v2_only: bool,
+) -> DeployId {
+    let slice = if is_v2_only && prefix_len <= deploy_wire.len() {
+        &deploy_wire[..prefix_len]
+    } else {
+        deploy_wire
+    };
     let mut hasher = Hasher::new();
     hasher.update_domain(DEPLOY_V3_DOMAIN_TAG);
     hasher.update_len_prefixed(behavior_id.as_bytes());
-    hasher.update_len_prefixed(canonical_deploy.as_bytes());
-    let mut wire_bytes = Vec::with_capacity(deploy_wire.len() * 8);
-    for &w in deploy_wire {
+    let mut wire_bytes = Vec::with_capacity(slice.len() * 8);
+    for &w in slice {
         wire_bytes.extend_from_slice(&w.to_le_bytes());
     }
     hasher.update_len_prefixed(&wire_bytes);
     DeployId(hasher.finalize())
+}
+
+/// Returns `(budget_prefix_len, is_v2_only)` matching Tier 0A `lex_roundtrip.rs`.
+pub fn deploy_wire_v2_prefix_info(
+    file: &SpecFile,
+    lowered: &LoweredSpec,
+    v3_meta: &ExtendedSpecMeta,
+) -> (usize, bool) {
+    let prefix_len = match lowered {
+        LoweredSpec::Compose(c) => 8 + 1 + 8 * c.children.len(),
+        _ => 8,
+    };
+    let primary_name = lowered.name();
+    let has_finite_stream = file.items.iter().any(|item| {
+        matches!(
+            item,
+            TopItem::Stream(s)
+                if matches!(
+                    s.within_steps.as_ref().map(|ws| &ws.bound),
+                    Some(WithinStepsBound::Finite(_))
+                )
+        )
+    });
+    let has_inline_block = file.items.iter().any(|item| {
+        let (name, budgets) = match item {
+            TopItem::Pure(p) => (p.name.node.as_str(), p.budgets.as_slice()),
+            TopItem::Machine(m) => (m.name.node.as_str(), m.budgets.as_slice()),
+            TopItem::Compose(c) => (c.name.node.as_str(), c.budgets.as_slice()),
+            _ => return false,
+        };
+        budgets.iter().any(BudgetClause::is_v3_plus)
+            || (name != primary_name && !budgets.is_empty())
+    });
+    let deploys: Vec<&DeployBlock> = file
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            TopItem::Deploy(d) => Some(d),
+            _ => None,
+        })
+        .collect();
+    let deploys_v2_only = deploys.is_empty()
+        || (deploys.len() == 1
+            && deploys[0].name.node == primary_name
+            && deploys[0].targets.is_empty()
+            && deploys[0].optimizes.is_empty()
+            && deploys[0].critics.is_empty()
+            && deploys[0].requires.is_empty()
+            && deploys[0].telemetry.is_none()
+            && deploys[0].deadlines.is_empty()
+            && deploys[0].topology.is_none()
+            && deploys[0]
+                .budgets
+                .iter()
+                .all(|b| matches!(b, BudgetClause::Steps { .. } | BudgetClause::Effects { .. })));
+    let is_v2_only =
+        v3_meta.stream_within_steps.is_none() && !has_finite_stream && !has_inline_block && deploys_v2_only;
+    (prefix_len, is_v2_only)
 }
 
 fn type_is_secret_with_structs(
@@ -372,7 +468,7 @@ fn build_child_machine_slice(file: &SpecFile, m: &MachineSpec) -> SpecFile {
     SpecFile { items }
 }
 
-fn compute_child_machine_v3_meta(child_file: &SpecFile, m: &MachineSpec) -> SpecV3Metadata {
+fn compute_child_machine_v3_meta(child_file: &SpecFile, m: &MachineSpec) -> ExtendedSpecMeta {
     let mut strat_level = 0u64;
     let mut structs: HashMap<&str, &StructDecl> = HashMap::new();
     let mut linear_structs: HashSet<&str> = HashSet::new();
@@ -433,7 +529,7 @@ fn compute_child_machine_v3_meta(child_file: &SpecFile, m: &MachineSpec) -> Spec
         }
     }
 
-    let mut meta = SpecV3Metadata {
+    let mut meta = ExtendedSpecMeta {
         is_v3_plus: true,
         has_v3_plus_behavior: true,
         spec_kind: ExtendedSpecKind::Machine,
@@ -447,7 +543,7 @@ fn compute_child_machine_v3_meta(child_file: &SpecFile, m: &MachineSpec) -> Spec
         has_ode: !m.odes.is_empty(),
         linear_types,
         extern_ports,
-        ..SpecV3Metadata::default()
+        ..ExtendedSpecMeta::default()
     };
 
     let mut secret_memo: HashMap<String, bool> = HashMap::new();
@@ -505,31 +601,98 @@ fn compute_child_machine_v3_meta(child_file: &SpecFile, m: &MachineSpec) -> Spec
     meta
 }
 
+fn encode_child_machine_wire(
+    file: &SpecFile,
+    m: &MachineSpec,
+    external_vocabs: &[VocabBlock],
+) -> Vec<u64> {
+    let child_file = build_child_machine_slice(file, m);
+    let mut child_meta = compute_child_machine_v3_meta(&child_file, m);
+    for vb in external_vocabs {
+        for vi in &vb.items {
+            match vi {
+                VocabItem::Struct(st) if st.is_linear => {
+                    push_unique_str(&mut child_meta.linear_types, &st.name.node);
+                }
+                VocabItem::ExternPort(ep)
+                    if !child_meta.extern_ports.iter().any(|x| x.name == ep.name.node) =>
+                {
+                    child_meta.extern_ports.push(ExternPortMeta {
+                        name: ep.name.node.clone(),
+                        effects: ep.effects.iter().map(|e| e.name.node.clone()).collect(),
+                        events: ep.events.iter().map(|e| e.name.node.clone()).collect(),
+                        assumptions: ep
+                            .assumes
+                            .iter()
+                            .map(|a| canonical_expr_string(&a.expr.node))
+                            .collect(),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    encode_behavior_wire_tlv_with_vocabs(&child_file, &child_meta, &[], None, external_vocabs)
+}
+
+pub(crate) fn encode_compose_child_wires(
+    file: &SpecFile,
+    compose: &ComposeSpec,
+    external_vocabs: &[VocabBlock],
+) -> Vec<(String, Vec<u64>)> {
+    let machines: HashMap<&str, &MachineSpec> = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TopItem::Machine(m) => Some((m.name.node.as_str(), m)),
+            _ => None,
+        })
+        .collect();
+    let mut out = Vec::with_capacity(compose.uses.len() + compose.spawns.len());
+    for u in &compose.uses {
+        if let Some(&m) = machines.get(u.machine.node.as_str()) {
+            out.push((
+                u.alias.node.clone(),
+                encode_child_machine_wire(file, m, external_vocabs),
+            ));
+        }
+    }
+    for sp in &compose.spawns {
+        if let Some(&m) = machines.get(sp.machine.node.as_str()) {
+            out.push((
+                sp.alias.node.clone(),
+                encode_child_machine_wire(file, m, external_vocabs),
+            ));
+        }
+    }
+    out
+}
+
 fn compute_child_machine_behavior_id(
     file: &SpecFile,
     m: &MachineSpec,
     defaults_bytes: &[u8],
+    external_vocabs: &[VocabBlock],
 ) -> BehaviorId {
-    let child_file = build_child_machine_slice(file, m);
-    if child_file.has_v3_plus_behavior() {
-        let child_meta = compute_child_machine_v3_meta(&child_file, m);
-        let beh_wire = encode_behavior_wire_tlv(&child_file, &child_meta, &[], None);
-        compute_behavior_id_v3(defaults_bytes, &beh_wire)
-    } else {
-        let mut m_canon = String::new();
-        write_canonical_machine(&mut m_canon, m);
-        compute_behavior_id(defaults_bytes, &m_canon)
-    }
+    let beh_wire = encode_child_machine_wire(file, m, external_vocabs);
+    compute_behavior_id_v3(defaults_bytes, &beh_wire)
 }
 
 /// Computes `(alias, BehaviorId)` pairs for every `use alias : MachineName` and
-/// `spawn alias : MachineName(...)` in a `ComposeSpec`.
-/// Uses the v3 behavioral wire pipeline when a child machine uses v3+ behavior, matching
-/// standalone machine `BehaviorId`s identically.
+/// `spawn alias : MachineName(...)` in a `ComposeSpec` using the unified TLV behavioral wire.
 pub fn compute_compose_child_behavior_ids(
     file: &SpecFile,
     compose: &ComposeSpec,
     defaults_bytes: &[u8],
+) -> Vec<(String, BehaviorId)> {
+    compute_compose_child_behavior_ids_with_vocabs(file, compose, defaults_bytes, &[])
+}
+
+pub fn compute_compose_child_behavior_ids_with_vocabs(
+    file: &SpecFile,
+    compose: &ComposeSpec,
+    defaults_bytes: &[u8],
+    external_vocabs: &[VocabBlock],
 ) -> Vec<(String, BehaviorId)> {
     let machines: HashMap<&str, &MachineSpec> = file
         .items
@@ -543,13 +706,13 @@ pub fn compute_compose_child_behavior_ids(
     let mut out = Vec::with_capacity(compose.uses.len() + compose.spawns.len());
     for u in &compose.uses {
         if let Some(&m) = machines.get(u.machine.node.as_str()) {
-            let bid = compute_child_machine_behavior_id(file, m, defaults_bytes);
+            let bid = compute_child_machine_behavior_id(file, m, defaults_bytes, external_vocabs);
             out.push((u.alias.node.clone(), bid));
         }
     }
     for sp in &compose.spawns {
         if let Some(&m) = machines.get(sp.machine.node.as_str()) {
-            let bid = compute_child_machine_behavior_id(file, m, defaults_bytes);
+            let bid = compute_child_machine_behavior_id(file, m, defaults_bytes, external_vocabs);
             out.push((sp.alias.node.clone(), bid));
         }
     }

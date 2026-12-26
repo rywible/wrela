@@ -223,6 +223,10 @@ vocab CelStyle {
     && pal.hysteresis >= fixed_raw(0)
     && pal.hysteresis <= fixed_raw(4096)
     && (forall i in 0..pal.band_count:
+          unit_channel(pal.palette[i].r)
+          && unit_channel(pal.palette[i].g)
+          && unit_channel(pal.palette[i].b))
+    && (forall i in 0..pal.band_count:
           (i + 1 < pal.band_count) -> (pal.thresholds[i] < pal.thresholds[i + 1]))
 
   def quantize_band(lum : Fixed<65536>, pal : CelPalette) -> U64 =
@@ -250,11 +254,15 @@ pub struct ResolvedVocabs {
     pub external_vocabs: Vec<VocabBlock>,
     /// Map from vocab name to block (external only) for O(log n) lookup.
     pub by_name: BTreeMap<String, VocabBlock>,
+    /// Sorted unique disk `vocab_*.wrela` source files actually referenced by external vocabs.
+    pub disk_source_paths: Vec<PathBuf>,
 }
 
 /// Scans `dir` for `vocab_*.wrela` (and `<lowercase>.wrela`) files, parsing every `vocab` block
 /// into a deterministic `BTreeMap`.
-fn load_disk_vocabs_from_dir(dir: &Path) -> Result<BTreeMap<String, VocabBlock>, SpecError> {
+fn load_disk_vocabs_from_dir(
+    dir: &Path,
+) -> Result<BTreeMap<String, (VocabBlock, PathBuf)>, SpecError> {
     let mut found = BTreeMap::new();
     let Ok(entries) = fs::read_dir(dir) else {
         return Ok(found);
@@ -279,7 +287,7 @@ fn load_disk_vocabs_from_dir(dir: &Path) -> Result<BTreeMap<String, VocabBlock>,
         let parsed = parse_source(&src)?;
         for item in parsed.items {
             if let TopItem::Vocab(vb) = item {
-                found.insert(vb.name.node.clone(), vb);
+                found.insert(vb.name.node.clone(), (vb, path.clone()));
             }
         }
     }
@@ -403,7 +411,7 @@ pub fn resolve_vocabs_for_file(
         name: &str,
         span: Span,
         inline_vocabs: &BTreeMap<String, &VocabBlock>,
-        disk_vocabs: &BTreeMap<String, VocabBlock>,
+        disk_vocabs: &BTreeMap<String, (VocabBlock, PathBuf)>,
         builtin_vocabs: &BTreeMap<String, VocabBlock>,
         visiting: &mut BTreeSet<String>,
         visited: &mut BTreeSet<String>,
@@ -419,15 +427,16 @@ pub fn resolve_vocabs_for_file(
             });
         }
 
-        let block_opt: Option<(&VocabBlock, bool)> = if let Some(&ib) = inline_vocabs.get(name) {
-            Some((ib, true))
-        } else if let Some(db) = disk_vocabs.get(name) {
-            Some((db, false))
-        } else {
-            builtin_vocabs.get(name).map(|bb| (bb, false))
-        };
+        let block_opt: Option<(&VocabBlock, bool, Option<&Path>)> =
+            if let Some(&ib) = inline_vocabs.get(name) {
+                Some((ib, true, None))
+            } else if let Some((db, dp)) = disk_vocabs.get(name) {
+                Some((db, false, Some(dp.as_path())))
+            } else {
+                builtin_vocabs.get(name).map(|bb| (bb, false, None))
+            };
 
-        if let Some((block, is_inline)) = block_opt {
+        if let Some((block, is_inline, disk_path)) = block_opt {
             for vi in &block.items {
                 if let VocabItem::UseVocab(dep) = vi {
                     dfs(
@@ -445,6 +454,12 @@ pub fn resolve_vocabs_for_file(
             if !is_inline && !resolved.by_name.contains_key(name) {
                 resolved.by_name.insert(name.to_string(), block.clone());
                 resolved.external_vocabs.push(block.clone());
+                if let Some(dp) = disk_path {
+                    let pb = dp.to_path_buf();
+                    if !resolved.disk_source_paths.contains(&pb) {
+                        resolved.disk_source_paths.push(pb);
+                    }
+                }
             }
         }
 

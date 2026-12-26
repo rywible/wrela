@@ -10,7 +10,7 @@ use crate::ast::{
 use crate::token::Span;
 
 use super::MAX_CHECK_DEPTH;
-use super::v3::{V3Context, eval_const_bool_simple, eval_param_u64, visit_child_exprs};
+use super::extended::{V3Context, eval_const_bool_simple, eval_param_u64, visit_child_exprs};
 
 /// Resolved static type for Wrela v3/v4/v5 expression typechecking and name resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]

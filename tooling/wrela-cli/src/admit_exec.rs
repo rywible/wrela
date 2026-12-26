@@ -19,6 +19,7 @@ use wrela_admit::kernel_id::TargetConeId;
 use wrela_admit::sha256::{BehaviorId, DeployId, Digest};
 use wrela_policy::challenge::StdlibMount;
 use wrela_policy::scratch::TempDirGuard;
+use wrela_spec::CheckedSpec;
 
 /// Explicit minimal environment allowlist forwarded across the `wrela` -> `wrela-admit` boundary.
 const ALLOWED_ENV_VARS: &[&str] = &[
@@ -123,6 +124,41 @@ pub fn run_wrela_admit_json(args: &[String]) -> Result<JsonValue, String> {
     let stdout = run_wrela_admit(args)?;
     parse_json(stdout.trim())
         .map_err(|e| format!("malformed JSON from wrela-admit: {e}"))
+}
+
+/// Stages `behavior.tlv`, `deploy.tlv`, resolved disk `vocab_*.wrela` paths, and `compose`
+/// child TLVs into `stage_dir` and appends the Tier 0A `lex_roundtrip` flags to `args`.
+pub fn push_spec_tlv_args(
+    args: &mut Vec<String>,
+    stage_dir: &Path,
+    checked: &CheckedSpec,
+) -> Result<(), String> {
+    let write_words = |path: &Path, words: &[u64], label: &str| -> Result<(), String> {
+        let mut raw = Vec::with_capacity(words.len() * 8);
+        for &w in words {
+            raw.extend_from_slice(&w.to_le_bytes());
+        }
+        fs::write(path, &raw).map_err(|e| format!("failed to stage {label}: {e}"))
+    };
+    let beh_path = stage_dir.join("behavior.tlv");
+    let dep_path = stage_dir.join("deploy.tlv");
+    write_words(&beh_path, &checked.encode_behavior_wire(), "behavior TLV")?;
+    write_words(&dep_path, &checked.encode_deploy_wire(), "deploy TLV")?;
+    args.push("--behavior-tlv".to_string());
+    args.push(beh_path.display().to_string());
+    args.push("--deploy-tlv".to_string());
+    args.push(dep_path.display().to_string());
+    for vp in &checked.vocab_source_paths {
+        args.push("--vocab-source".to_string());
+        args.push(vp.display().to_string());
+    }
+    for (alias, words) in checked.encode_compose_child_behavior_wires() {
+        let cp = stage_dir.join(format!("child_{alias}.tlv"));
+        write_words(&cp, &words, &format!("child TLV '{alias}'"))?;
+        args.push("--child-tlv".to_string());
+        args.push(format!("{alias}={}", cp.display()));
+    }
+    Ok(())
 }
 
 /// Stages `StdlibMount`s into `stage_dir` and appends `--<prefix>-olean` / `--<prefix>-source`
@@ -392,6 +428,7 @@ pub fn admit_stage2_app_via_admit(
     root: &Path,
     cas_root: &Path,
     spec_bytes: &[u8],
+    checked: &CheckedSpec,
     spec_wire: &[u64],
     behavior_id: BehaviorId,
     deploy_id: DeployId,
@@ -432,6 +469,7 @@ pub fn admit_stage2_app_via_admit(
         root.display().to_string(),
         "--json".to_string(),
     ];
+    push_spec_tlv_args(&mut args, tmp.path(), checked)?;
     if promote {
         args.push("--promote".to_string());
     }

@@ -13,9 +13,9 @@ use crate::canonical::canonical_type_string;
 use crate::token::Span;
 use crate::vocab::{ResolvedVocabs, resolve_vocabs_for_file};
 
-use super::v3::{eval_param_u64, lower_v3_budget_expr, type_len_bounds};
+use super::extended::{eval_param_u64, lower_v3_budget_expr, type_len_bounds};
 use super::{
-    BudgetExpr, DEFAULT_MAX_HOPS, ExtendedSpecKind, LoweredSpec, MAX_ARRAY_LEN, SpecV3Metadata,
+    BudgetExpr, DEFAULT_MAX_HOPS, ExtendedSpecKind, LoweredSpec, MAX_ARRAY_LEN, ExtendedSpecMeta,
     TiePolicy, gcd_u128, nat_log2,
 };
 
@@ -602,7 +602,7 @@ pub struct LoweredV3CrnSpec {
 /// Strictly separated from `DeployId` — contains ZERO deploy-only budgets, targets, telemetry,
 /// topology, optimize, or critic clauses.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum LoweredSpecV3 {
+pub enum LoweredExtendedSpec {
     Pure(LoweredV3PureSpec),
     Machine(LoweredV3MachineSpec),
     Stream(LoweredV3StreamSpec),
@@ -612,7 +612,7 @@ pub enum LoweredSpecV3 {
     Crn(LoweredV3CrnSpec),
 }
 
-impl LoweredSpecV3 {
+impl LoweredExtendedSpec {
     pub fn name(&self) -> &str {
         match self {
             Self::Pure(s) => &s.name,
@@ -776,7 +776,7 @@ impl<'a> ExprLowerCtx<'a> {
 }
 
 /// Losslessly lowers any executable v3/v4/v5 `SpecFile` into strictly separated behavioral
-/// (`LoweredSpecV3`) and deploy-budget (`DeployBudgetV3Spec`) structures matching the frozen
+/// (`LoweredExtendedSpec`) and deploy-budget (`DeployBudgetV3Spec`) structures matching the frozen
 /// `WrelaCore.Constitution.ExtendedSpec` Lean schema.
 ///
 /// Resolves built-in external vocabularies automatically; callers that already resolved disk and
@@ -786,10 +786,10 @@ impl<'a> ExprLowerCtx<'a> {
 /// unbound type dimensions, or unsupported AST constructs — NEVER emits hollow stubs.
 pub fn lower_v3_file(
     ast: &SpecFile,
-    v3_meta: &SpecV3Metadata,
+    v3_meta: &ExtendedSpecMeta,
     lowered_v2: &LoweredSpec,
     explicit_effect_budget: Option<u64>,
-) -> Result<(LoweredSpecV3, DeployBudgetV3Spec), SpecError> {
+) -> Result<(LoweredExtendedSpec, DeployBudgetV3Spec), SpecError> {
     let resolved_vocabs = resolve_vocabs_for_file(ast, None)?;
     lower_v3_file_with_vocabs(
         ast,
@@ -803,10 +803,10 @@ pub fn lower_v3_file(
 pub(super) fn lower_v3_file_with_vocabs(
     ast: &SpecFile,
     resolved_vocabs: &ResolvedVocabs,
-    v3_meta: &SpecV3Metadata,
+    v3_meta: &ExtendedSpecMeta,
     lowered_v2: &LoweredSpec,
     explicit_effect_budget: Option<u64>,
-) -> Result<(LoweredSpecV3, DeployBudgetV3Spec), SpecError> {
+) -> Result<(LoweredExtendedSpec, DeployBudgetV3Spec), SpecError> {
     if v3_meta.spec_kind == ExtendedSpecKind::Vocab {
         return Err(SpecError::VacuousSpec {
             span: Span::new(1, 1, 0, 0),
@@ -817,7 +817,7 @@ pub(super) fn lower_v3_file_with_vocabs(
 
     let top = collect_file_top_context(ast, resolved_vocabs)?;
 
-    // Deterministic primary-item selection strictly mirroring `checker::v3::check_v3_file` Pass 3
+    // Deterministic primary-item selection strictly mirroring `checker::extended::check_v3_file` Pass 3
     // (behavioral items only, zero dependence on deploy blocks!).
     let mut composes: Vec<&ComposeSpec> = Vec::new();
     let mut machines: Vec<&MachineSpec> = Vec::new();
@@ -844,7 +844,7 @@ pub(super) fn lower_v3_file_with_vocabs(
         if let Some(&comp) = composes.first() {
             let lowered = lower_compose_spec(comp, &top)?;
             (
-                LoweredSpecV3::Compose(lowered),
+                LoweredExtendedSpec::Compose(lowered),
                 comp.name.node.as_str(),
                 top.param_vals.clone(),
                 HashMap::new(),
@@ -853,7 +853,7 @@ pub(super) fn lower_v3_file_with_vocabs(
         } else if let Some(&m) = machines.first() {
             let (lowered, lparams) = lower_machine_spec(m, &top)?;
             (
-                LoweredSpecV3::Machine(lowered),
+                LoweredExtendedSpec::Machine(lowered),
                 m.name.node.as_str(),
                 lparams,
                 HashMap::new(),
@@ -862,7 +862,7 @@ pub(super) fn lower_v3_file_with_vocabs(
         } else if let Some(&s) = streams.first() {
             let (lowered, lparams, alens) = lower_stream_spec(s, &top, v3_meta)?;
             (
-                LoweredSpecV3::Stream(lowered),
+                LoweredExtendedSpec::Stream(lowered),
                 s.name.node.as_str(),
                 lparams,
                 alens,
@@ -871,7 +871,7 @@ pub(super) fn lower_v3_file_with_vocabs(
         } else if let Some(&pr) = protocols.first() {
             let (lowered, lparams) = lower_protocol_spec(pr, &top)?;
             (
-                LoweredSpecV3::Protocol(lowered),
+                LoweredExtendedSpec::Protocol(lowered),
                 pr.name.node.as_str(),
                 lparams,
                 HashMap::new(),
@@ -880,7 +880,7 @@ pub(super) fn lower_v3_file_with_vocabs(
         } else if let Some(&crn) = crns.first() {
             let (lowered, lparams) = lower_crn_spec(crn, &top)?;
             (
-                LoweredSpecV3::Crn(lowered),
+                LoweredExtendedSpec::Crn(lowered),
                 crn.name.node.as_str(),
                 lparams,
                 HashMap::new(),
@@ -889,7 +889,7 @@ pub(super) fn lower_v3_file_with_vocabs(
         } else if let Some(&r) = relates.first() {
             let (lowered, lparams, alens) = lower_relate_spec(r, &top)?;
             (
-                LoweredSpecV3::Relate(lowered),
+                LoweredExtendedSpec::Relate(lowered),
                 r.name.node.as_str(),
                 lparams,
                 alens,
@@ -898,7 +898,7 @@ pub(super) fn lower_v3_file_with_vocabs(
         } else if let Some(&p) = pures.first() {
             let (lowered, lparams, alens) = lower_pure_spec(p, &top)?;
             (
-                LoweredSpecV3::Pure(lowered),
+                LoweredExtendedSpec::Pure(lowered),
                 p.name.node.as_str(),
                 lparams,
                 alens,
@@ -1174,7 +1174,7 @@ fn collect_file_top_context<'a>(
     }
 
     // Load resolved external vocabularies first (topologically ordered) so imported enums,
-    // structs, params, defs, extern ports, and port effects are present in `LoweredSpecV3`.
+    // structs, params, defs, extern ports, and port effects are present in `LoweredExtendedSpec`.
     for ext_vb in &resolved_vocabs.external_vocabs {
         collect_vocab_block(
             ext_vb,
@@ -1658,7 +1658,7 @@ type StreamLowerResult = (
 fn lower_stream_spec(
     spec: &StreamSpec,
     top: &FileTopContext<'_>,
-    v3_meta: &SpecV3Metadata,
+    v3_meta: &ExtendedSpecMeta,
 ) -> Result<StreamLowerResult, SpecError> {
     if !v3_meta.productive_stream {
         return Err(SpecError::NonProductiveStream {
@@ -2670,7 +2670,7 @@ fn lower_crn_spec(
 fn extract_deploy_budget_v3(
     inline_budgets: &[BudgetClause],
     deploy: Option<&DeployBlock>,
-    v3_meta: &SpecV3Metadata,
+    v3_meta: &ExtendedSpecMeta,
     lowered_v2: &LoweredSpec,
     explicit_effect_budget: Option<u64>,
     params: &HashMap<String, u64>,

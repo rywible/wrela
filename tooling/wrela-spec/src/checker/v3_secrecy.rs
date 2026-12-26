@@ -5,7 +5,7 @@ use crate::ast::{
     RelateSpec, ReplyKind, SpecError, Spanned, TypeExpr,
 };
 
-use super::v3::{
+use super::extended::{
     V3Context, collect_expr_var_refs, eval_const_bool_simple, expr_mentions_any_var,
     visit_child_exprs,
 };

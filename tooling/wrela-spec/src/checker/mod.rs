@@ -1,5 +1,5 @@
 mod lower;
-mod v3;
+mod extended;
 mod v3_linearity;
 pub mod v3_lower;
 mod v3_secrecy;
@@ -19,9 +19,9 @@ use crate::sha256::BehaviorId;
 use crate::token::Span;
 
 use self::lower::{check_compose_spec, check_machine_spec, check_pure_spec};
-pub use self::v3::{CANONICAL_TARGETS, target_wire_id};
+pub use self::extended::{CANONICAL_TARGETS, target_wire_id};
 pub use self::v3_lower::{
-    DeployBudgetV3Spec, LoweredSpecV3, LoweredV3BinOp, LoweredV3ComposeSpec, LoweredV3CrnRule,
+    DeployBudgetV3Spec, LoweredExtendedSpec, LoweredV3BinOp, LoweredV3ComposeSpec, LoweredV3CrnRule,
     LoweredV3CrnSpec, LoweredV3DefDecl, LoweredV3Durability, LoweredV3EffectDecl,
     LoweredV3EnumDecl, LoweredV3ExposedHandler, LoweredV3Expr, LoweredV3ExternPort,
     LoweredV3HandlerDef, LoweredV3HyperClause, LoweredV3LValue, LoweredV3MachineSpec,
@@ -760,7 +760,7 @@ pub struct DeployOptimizeConfig {
 
 /// Additive v3/v4/v5 metadata extracted alongside `LoweredSpec` without altering v2 variants.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
-pub struct SpecV3Metadata {
+pub struct ExtendedSpecMeta {
     pub is_v3_plus: bool,
     pub has_v3_plus_behavior: bool,
     pub has_v3_plus_deploy: bool,
@@ -798,13 +798,13 @@ pub struct CheckOutput {
     pub explicit_step_budget: Option<BudgetExprAst>,
     pub explicit_effect_budget: Option<u64>,
     pub effective_max_hops: Option<u64>,
-    pub v3_meta: SpecV3Metadata,
-    pub lowered_v3: Option<LoweredSpecV3>,
+    pub v3_meta: ExtendedSpecMeta,
+    pub lowered_v3: Option<LoweredExtendedSpec>,
     pub deploy_budget_v3: Option<DeployBudgetV3Spec>,
 }
 
 /// Typechecks `file`, runs dead-guard, vacuity, budget, composition, linearity, secrecy,
-/// productivity, and stratification checks, and directly lowers into `LoweredSpec` + `SpecV3Metadata`.
+/// productivity, and stratification checks, and directly lowers into `LoweredSpec` + `ExtendedSpecMeta`.
 pub fn check_file(file: &SpecFile) -> Result<CheckOutput, SpecError> {
     check_file_with_dir(file, None)
 }
@@ -816,7 +816,7 @@ pub fn check_file_with_dir(
     vocab_dir: Option<&Path>,
 ) -> Result<CheckOutput, SpecError> {
     if file.has_v3_plus_behavior() {
-        return v3::check_v3_file_with_dir(file, vocab_dir);
+        return extended::check_v3_file_with_dir(file, vocab_dir);
     }
 
     let mut pures: Vec<&PureSpec> = Vec::new();
@@ -855,7 +855,7 @@ pub fn check_file_with_dir(
                 composes.push(c);
             }
             TopItem::Deploy(d) => deploys.push(d),
-            _ => return v3::check_v3_file_with_dir(file, vocab_dir),
+            _ => return extended::check_v3_file_with_dir(file, vocab_dir),
         }
     }
 
@@ -974,7 +974,7 @@ pub fn check_file_with_dir(
         }
         let min_n = out.lowered.size_range().0;
         for d in &deploys {
-            let _ = v3::validate_and_extract_deploy_meta(
+            let _ = extended::validate_and_extract_deploy_meta(
                 d,
                 &params,
                 &arrs,

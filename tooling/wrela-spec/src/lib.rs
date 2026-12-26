@@ -31,7 +31,9 @@ pub use ast::{
 pub use canonical::{
     AuditZoom, CheckedSpec, canonicalize_behavior, canonicalize_deploy, canonicalize_deploy_v3,
     compute_behavior_id, compute_behavior_id_v3, compute_compose_child_behavior_ids,
-    compute_deploy_id, compute_deploy_id_v3, render_english_audit, render_english_audit_zoomed,
+    compute_compose_child_behavior_ids_with_vocabs, compute_deploy_id, compute_deploy_id_tlv,
+    compute_deploy_id_v3, deploy_wire_v2_prefix_info, render_english_audit,
+    render_english_audit_zoomed,
 };
 pub use checker::{
     ArithOp, BudgetExpr, CANONICAL_TARGETS, CheckOutput, CmpOp, DEFAULT_COMPOSE_BUDGET,
@@ -39,7 +41,7 @@ pub use checker::{
     DeployOptimizeConfig, DeployTelemetryConfig, DeployTopologyConfig, EffectMeta,
     ExtendedSpecKind, ExternPortMeta, HandlerMeta, LoweredComposeSpec, LoweredEmitDef,
     LoweredExposedEffect, LoweredExposedHandler, LoweredHandlerDef, LoweredMachineSpec,
-    LoweredPickDef, LoweredPureSpec, LoweredRouteEdge, LoweredSpec, LoweredSpecV3,
+    LoweredPickDef, LoweredPureSpec, LoweredRouteEdge, LoweredSpec, LoweredExtendedSpec,
     LoweredStateUpdate, LoweredV3BinOp, LoweredV3ComposeSpec, LoweredV3CrnRule, LoweredV3CrnSpec,
     LoweredV3DefDecl, LoweredV3Durability, LoweredV3EffectDecl, LoweredV3EnumDecl,
     LoweredV3ExposedHandler, LoweredV3Expr, LoweredV3ExternPort, LoweredV3HandlerDef,
@@ -48,7 +50,7 @@ pub use checker::{
     LoweredV3Roundtrip, LoweredV3RouteEdge, LoweredV3Secrecy, LoweredV3StateDecl, LoweredV3Stmt,
     LoweredV3StreamSpec, LoweredV3StructDecl, LoweredV3Type, LoweredV3UnOp, LoweredV3VarDecl,
     MAX_ARRAY_LEN, MAX_BITSET_WIDTH, MAX_CHECK_DEPTH, MAX_EFFECT_ARGS, MAX_EFFECTS,
-    MAX_HANDLER_ARGS, MAX_HOPS_LIMIT, MAX_PURE_ABI_ARGS, PureArrayMeta, SpecV3Metadata,
+    MAX_HANDLER_ARGS, MAX_HOPS_LIMIT, MAX_PURE_ABI_ARGS, PureArrayMeta, ExtendedSpecMeta,
     StateFieldMeta, TiePolicy, Type, WExpr, WPred, ceil_div_u128, ceil_div_u128_exact, check_file,
     check_file_with_dir, gcd_u128, lower_v3_file, nat_log2, target_wire_id,
 };
@@ -57,7 +59,8 @@ pub use lean_emit::{
     LEAN_SPECIAL_CONSTS, MAX_PROGRAM_WORDS, MAX_V3_PROGRAM_WORDS, PERMITTED_AXIOMS,
     emit_challenge_lean, emit_v3_challenge_lean, emit_v3_deploy_budget_lean,
     emit_v3_refute_challenge_lean, emit_v3_spec_lean, emit_wrela_spec_lean, encode_behavior_wire,
-    encode_behavior_wire_tlv, encode_cost_bound_wire, encode_deploy_wire, encode_spec_wire,
+    encode_behavior_wire_tlv, encode_behavior_wire_tlv_with_vocabs, encode_cost_bound_wire,
+    encode_deploy_wire, encode_spec_wire,
 };
 pub use parser::{MAX_PARSE_DEPTH, parse_bytes, parse_source, parse_tokens};
 pub use sha256::{BehaviorId, DeployId, Digest, DigestParseError, Hasher, sha256};
@@ -66,7 +69,7 @@ pub use vocab::{ResolvedVocabs, resolve_vocabs_for_file};
 
 /// Lexes, parses, typechecks, runs static dead-guard, vacuity, budget, composition,
 /// linearity, secrecy, productivity, and stratification validation, directly lowers into
-/// `LoweredSpec` + `SpecV3Metadata`, computes strictly separated `BehaviorId` and `DeployId`
+/// `LoweredSpec` + `ExtendedSpecMeta`, computes strictly separated `BehaviorId` and `DeployId`
 /// digests, and renders the deterministic Zoomable Controlled-English audit.
 pub fn check_source(source: &str, defaults_bytes: &[u8]) -> Result<CheckedSpec, SpecError> {
     check_source_with_dir(source, defaults_bytes, None)
@@ -114,6 +117,7 @@ fn finish_check_with_dir(
     vocab_dir: Option<&Path>,
 ) -> Result<CheckedSpec, SpecError> {
     let mut checked = check_file_with_dir(&ast, vocab_dir)?;
+    let resolved_vocabs = resolve_vocabs_for_file(&ast, vocab_dir)?;
 
     // Populate child BehaviorIds on compose specs before computing canonical behavior / audit.
     if let LoweredSpec::Compose(ref mut comp) = checked.lowered
@@ -122,43 +126,43 @@ fn finish_check_with_dir(
             _ => None,
         })
     {
-        comp.child_behavior_ids =
-            compute_compose_child_behavior_ids(&ast, compose_ast, defaults_bytes);
+        comp.child_behavior_ids = compute_compose_child_behavior_ids_with_vocabs(
+            &ast,
+            compose_ast,
+            defaults_bytes,
+            &resolved_vocabs.external_vocabs,
+        );
     }
 
     let canonical_behavior =
         canonicalize_behavior(&ast, defaults_bytes, checked.effective_max_hops);
 
-    let behavior_id = if checked.v3_meta.has_v3_plus_behavior {
-        let child_bids: &[(String, BehaviorId)] = match &checked.lowered {
-            LoweredSpec::Compose(c) => &c.child_behavior_ids,
-            _ => &[],
-        };
-        let beh_wire = encode_behavior_wire_tlv(
-            &ast,
-            &checked.v3_meta,
-            child_bids,
-            checked.effective_max_hops,
-        );
-        compute_behavior_id_v3(defaults_bytes, &beh_wire)
-    } else {
-        compute_behavior_id(defaults_bytes, &canonical_behavior)
+    let child_bids: &[(String, BehaviorId)] = match &checked.lowered {
+        LoweredSpec::Compose(c) => &c.child_behavior_ids,
+        _ => &[],
     };
+    let beh_wire = encode_behavior_wire_tlv_with_vocabs(
+        &ast,
+        &checked.v3_meta,
+        child_bids,
+        checked.effective_max_hops,
+        &resolved_vocabs.external_vocabs,
+    );
+    let behavior_id = compute_behavior_id_v3(defaults_bytes, &beh_wire);
 
-    let (canonical_deploy, deploy_id) = if checked.v3_meta.is_v3_plus {
-        let canon = canonicalize_deploy_v3(
+    let canonical_deploy = if checked.v3_meta.is_v3_plus {
+        canonicalize_deploy_v3(
             &ast,
             &checked.lowered,
             checked.explicit_step_budget.as_ref(),
-        );
-        let dep_wire = encode_deploy_wire(&ast, &checked.lowered, &checked.v3_meta);
-        let did = compute_deploy_id_v3(behavior_id, &canon, &dep_wire);
-        (canon, did)
+        )
     } else {
-        let canon = canonicalize_deploy(&checked.lowered, checked.explicit_step_budget.as_ref());
-        let did = compute_deploy_id(behavior_id, &canon);
-        (canon, did)
+        canonicalize_deploy(&checked.lowered, checked.explicit_step_budget.as_ref())
     };
+    let dep_wire = encode_deploy_wire(&ast, &checked.lowered, &checked.v3_meta);
+    let (prefix_len, is_v2_only) =
+        deploy_wire_v2_prefix_info(&ast, &checked.lowered, &checked.v3_meta);
+    let deploy_id = compute_deploy_id_tlv(behavior_id, &dep_wire, prefix_len, is_v2_only);
 
     let english_audit = render_english_audit(
         &ast,
@@ -178,5 +182,7 @@ fn finish_check_with_dir(
         v3_meta: checked.v3_meta,
         lowered_v3: checked.lowered_v3,
         deploy_budget_v3: checked.deploy_budget_v3,
+        external_vocabs: resolved_vocabs.external_vocabs,
+        vocab_source_paths: resolved_vocabs.disk_source_paths,
     })
 }
