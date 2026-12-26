@@ -53,7 +53,8 @@ def valid_equivocation_proof(ev : EquivocationEvidence) -> Bool =
   && ev.vote_a.digest != ev.vote_b.digest
 
 def tx_is_well_formed(req : TxRecord) -> Bool =
-  req.src < MAX_ACCOUNTS
+  req.tx_id != 0
+  && req.src < MAX_ACCOUNTS
   && req.dst < MAX_ACCOUNTS
   && req.src != req.dst
   && req.amount > 0
@@ -82,6 +83,7 @@ machine payment_ledger_replica {
 
   on commit_quorum_tx(tx : TxRecord) -> Result<U64, Reject> {
     label "Commit a quorum-certified transfer atomically with exact value conservation"
+    require tx.tx_id != 0
     require tx.src < MAX_ACCOUNTS
     require tx.dst < MAX_ACCOUNTS
     require tx.src != tx.dst
@@ -111,13 +113,14 @@ machine payment_ledger_replica {
     require committed_seq < 64
     let seq = committed_seq
     let new_buyer_bal = balances[buyer] - amount
+    let digest = (seq + 1) * 4294967296 + buyer * 65536 + amount
     next balances[buyer] = new_buyer_bal
     next balances[TREASURY_ACCT] = balances[TREASURY_ACCT] + amount
-    next committed_digest[seq] = buyer * 65536 + amount
+    next committed_digest[seq] = digest
     next committed_seq = seq + 1
     persist_barrier
-    emit wal_append(seq, buyer * 65536 + amount)
-    emit client_receipt(buyer * 65536 + amount, seq, new_buyer_bal)
+    emit wal_append(seq, digest)
+    emit client_receipt(digest, seq, new_buyer_bal)
     reply ok(new_buyer_bal)
   }
 
@@ -193,16 +196,18 @@ async compose PaymentCluster {
   invariant forall e_req : TxRecord, e_commit : TxRecord:
               (e_commit.tx_id == e_req.tx_id) -> happens_before(e_req, e_commit)
 
-  # BFT Safety (always): no two committed sequence slots disagree on their finalized digest
-  # and slashed validator bits never exceed the Byzantine fault threshold under honest quorum.
+  # BFT Safety (always): every committed sequence slot carries a non-zero, unique finalized
+  # digest (no duplicate or equivocated slot commits), honest validators are never slashed,
+  # and total slashed validators never exceed the Byzantine fault bound (at_most 1 of 4).
   invariant always(
-    forall r1 in 0..4:
-      forall r2 in 0..4:
-        (honest(Validator[r1]) && honest(Validator[r2])) ->
-          forall s in 0..ledger.committed_seq:
-            ledger.committed_digest[s] == ledger.committed_digest[s]
-            && !bit(ledger.slashed, r1)
-            && !bit(ledger.slashed, r2)
+    (ledger.committed_seq <= 64)
+    && (popcount(ledger.slashed) <= 1)
+    && (forall s in 0..ledger.committed_seq:
+          ledger.committed_digest[s] != 0
+          && (forall s2 in 0..ledger.committed_seq:
+                (s != s2) -> (ledger.committed_digest[s] != ledger.committed_digest[s2])))
+    && (forall r in 0..4:
+          honest(Validator[r]) -> !bit(ledger.slashed, r))
   )
 
   # Global value conservation across all honest replicas at every trace state.

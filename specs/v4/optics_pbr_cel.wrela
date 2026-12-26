@@ -51,24 +51,30 @@ stream optics_pbr_cel {
 
     # [PROVED] Physical lighting accuracy: every pixel's Monte Carlo radiance estimate
     # incorporates material roughness, metallic weight, and entropy tape `path_rng`,
-    # stays within RADIANCE_EPS of exact energy-conserving transport, then maps
-    # deterministically into quantized Cel bands with anti-flicker hysteresis.
+    # stays within RADIANCE_EPS of both the jitter-coupled Monte Carlo target and exact
+    # energy-conserving transport, then maps deterministically into quantized Cel bands
+    # with anti-flicker hysteresis.
     ensure forall p in 0..TILE_PIXELS:
              let ndotl = dot3(tile[p].normal, tile[p].light_dir) in
              let ndotv = dot3(tile[p].normal, tile[p].view_dir) in
              let diff_weight = fixed_raw(65536) - tile[p].mat.metallic in
              let spec_scale = fixed_raw(65536) - tile[p].mat.roughness in
-             let jitter_raw = to_i64(sample_u64(path_rng, p) % 16) in
+             let jitter_delta = fixed_raw(to_i64(sample_u64(path_rng, p) % 17) - 8) in
              let base_rad = lambert_radiance(tile[p].mat.albedo, tile[p].light_rad, ndotl) in
              let exact_rad = SpectrumRGB {
                r: base_rad.r * diff_weight + (tile[p].mat.albedo.r * tile[p].mat.metallic) * spec_scale,
                g: base_rad.g * diff_weight + (tile[p].mat.albedo.g * tile[p].mat.metallic) * spec_scale,
                b: base_rad.b * diff_weight + (tile[p].mat.albedo.b * tile[p].mat.metallic) * spec_scale
              } in
+             let sampled_rad = SpectrumRGB {
+               r: clamp_nonneg(exact_rad.r + jitter_delta),
+               g: clamp_nonneg(exact_rad.g + jitter_delta),
+               b: clamp_nonneg(exact_rad.b + jitter_delta)
+             } in
              let lum = luminance(radiance[p]) in
              let raw_band = quantize_band(lum, palette) in
              let clamped_band = if raw_band >= palette.band_count then palette.band_count - 1 else raw_band in
-             (jitter_raw >= 0)
+             kajiya_radiance_bound(radiance[p], sampled_rad, RADIANCE_EPS)
              && kajiya_radiance_bound(radiance[p], exact_rad, RADIANCE_EPS)
              && (lums[p] == lum)
              && unit_channel(lums[p])
@@ -88,7 +94,7 @@ stream optics_pbr_cel {
 
     next prev_bands = bands
     next prev_lum = lums
-    next frame_index = frame_index + 1
+    next frame_index = old(frame_index) + 1
     reply pixels
   }
 }
