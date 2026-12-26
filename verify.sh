@@ -2713,6 +2713,16 @@ run_v4_3_cluster_dst() {
   local tv4_3
   tv4_3=$(date +%s)
 
+  # Confirm edited v4 reference specs pass `wrela check-spec` cleanly.
+  "$WRELA" check-spec specs/v4/bft_payment_cluster.wrela --json >/dev/null
+  "$WRELA" check-spec specs/v4/optics_pbr_cel.wrela --json >/dev/null
+  echo "  OK  check-spec specs/v4/bft_payment_cluster.wrela & specs/v4/optics_pbr_cel.wrela"
+
+  # Fail-closed guard: `--require-verified-binary` without `--spec` MUST reject BftPaymentLedger fallback.
+  assert_fails_matching "cluster DST --require-verified-binary rejects mock fallback" \
+    "require-verified-binary|BftPaymentLedger|requires" \
+    "$WRELA" dst --cluster --require-verified-binary --nodes 4 --faulty 1 --ticks 100 --seed 2026 --json
+
   # Ensure we have a real .cas/-verified RV64 binary (`echo_ledger`) for cluster DST!
   local cl_cas="$CAS"
   if [[ ! -f "$STAGE/p11_echo_ledger/admit.json" ]]; then
@@ -2720,10 +2730,28 @@ run_v4_3_cluster_dst() {
     admit_spec_with_compiler "v4_3" "echo_ledger" "specs/v2/echo_ledger.wrela" "$cl_cas"
   fi
 
+  local cl_dir="$STAGE/v4_3_cluster_runs"
+  mkdir -p "$cl_dir"
+  local pid_lin1 pid_lin2 pid_causal
+  "$WRELA" dst --cluster --require-verified-binary --spec specs/v2/echo_ledger.wrela --cas "$cl_cas" --nodes 4 --faulty 1 --ticks 1000 --seed 2026 --consistency linearizable --json > "$cl_dir/lin1.json" &
+  pid_lin1=$!
+  "$WRELA" dst --cluster --require-verified-binary --spec specs/v2/echo_ledger.wrela --cas "$cl_cas" --nodes 4 --faulty 1 --ticks 1000 --seed 2026 --consistency linearizable --json > "$cl_dir/lin2.json" &
+  pid_lin2=$!
+  "$WRELA" dst --cluster --require-verified-binary --spec specs/v2/echo_ledger.wrela --cas "$cl_cas" --nodes 4 --faulty 1 --ticks 1000 --seed 2026 --consistency causal --json > "$cl_dir/causal.json" &
+  pid_causal=$!
+  local rc_lin1=0 rc_lin2=0 rc_causal=0
+  wait "$pid_lin1" || rc_lin1=$?
+  wait "$pid_lin2" || rc_lin2=$?
+  wait "$pid_causal" || rc_causal=$?
+  if (( rc_lin1 != 0 || rc_lin2 != 0 || rc_causal != 0 )); then
+    echo "FAIL [v4-3 cluster DST]: cluster run failed (rc_lin1=$rc_lin1 rc_lin2=$rc_lin2 rc_causal=$rc_causal)" >&2
+    exit 1
+  fi
+
   local cl_lin_1 cl_lin_2 cl_causal
-  cl_lin_1=$("$WRELA" dst --cluster --spec specs/v2/echo_ledger.wrela --cas "$cl_cas" --nodes 4 --faulty 1 --ticks 1000 --seed 2026 --consistency linearizable --json)
-  cl_lin_2=$("$WRELA" dst --cluster --spec specs/v2/echo_ledger.wrela --cas "$cl_cas" --nodes 4 --faulty 1 --ticks 1000 --seed 2026 --consistency linearizable --json)
-  cl_causal=$("$WRELA" dst --cluster --spec specs/v2/echo_ledger.wrela --cas "$cl_cas" --nodes 4 --faulty 1 --ticks 1000 --seed 2026 --consistency causal --json)
+  cl_lin_1=$(cat "$cl_dir/lin1.json")
+  cl_lin_2=$(cat "$cl_dir/lin2.json")
+  cl_causal=$(cat "$cl_dir/causal.json")
 
   assert_eq "cluster DST linearizable nodes" "$(printf '%s' "$cl_lin_1" | json_get nodes)" "4"
   assert_eq "cluster DST linearizable faulty" "$(printf '%s' "$cl_lin_1" | json_get faulty)" "1"
@@ -2732,17 +2760,32 @@ run_v4_3_cluster_dst() {
   assert_eq "cluster DST linearizable deterministic trace_digest" \
     "$(printf '%s' "$cl_lin_1" | json_get trace_digest)" \
     "$(printf '%s' "$cl_lin_2" | json_get trace_digest)"
-  local cl_bin_sha
+  local cl_bin_sha cl_lin_execs cl_causal_bin_sha cl_causal_execs
   cl_bin_sha=$(printf '%s' "$cl_lin_1" | json_get binary_sha256)
+  cl_lin_execs=$(printf '%s' "$cl_lin_1" | json_get binary_executions)
   if [[ "$cl_bin_sha" == "null" || -z "$cl_bin_sha" ]]; then
     echo "FAIL [v4-3 cluster DST]: expected real verified .cas/ RV64 binary_sha256, got null" >&2
     exit 1
   fi
-  echo "  OK  cluster DST linearizable (4n/1f, 1000 ticks, verified RV64 bin=${cl_bin_sha:0:12}...): 0 violations, commits=$(printf '%s' "$cl_lin_1" | json_get total_commits), blame_proofs=$(printf '%s' "$cl_lin_1" | json_get blame_proofs_collected), trace=$(printf '%s' "$cl_lin_1" | json_get trace_digest | cut -c1-12)..."
+  if ! [[ "$cl_lin_execs" =~ ^[1-9][0-9]*$ ]]; then
+    echo "FAIL [v4-3 cluster DST]: expected linearizable binary_executions > 0, got '$cl_lin_execs'" >&2
+    exit 1
+  fi
+  echo "  OK  cluster DST linearizable (4n/1f, 1000 ticks, verified RV64 bin=${cl_bin_sha:0:12}...): 0 violations, binary_executions=${cl_lin_execs}, commits=$(printf '%s' "$cl_lin_1" | json_get total_commits), blame_proofs=$(printf '%s' "$cl_lin_1" | json_get blame_proofs_collected), trace=$(printf '%s' "$cl_lin_1" | json_get trace_digest | cut -c1-12)..."
 
   assert_eq "cluster DST causal consistency" "$(printf '%s' "$cl_causal" | json_get consistency)" "causal"
   assert_eq "cluster DST causal safety_violations" "$(printf '%s' "$cl_causal" | json_get safety_violations)" "0"
-  echo "  OK  cluster DST causal (4n/1f, 1000 ticks, verified RV64 bin): 0 violations, causal_edges=$(printf '%s' "$cl_causal" | json_get causal_edges_verified), trace=$(printf '%s' "$cl_causal" | json_get trace_digest | cut -c1-12)..."
+  cl_causal_bin_sha=$(printf '%s' "$cl_causal" | json_get binary_sha256)
+  cl_causal_execs=$(printf '%s' "$cl_causal" | json_get binary_executions)
+  if [[ "$cl_causal_bin_sha" == "null" || -z "$cl_causal_bin_sha" ]]; then
+    echo "FAIL [v4-3 cluster DST]: expected causal verified .cas/ RV64 binary_sha256, got null" >&2
+    exit 1
+  fi
+  if ! [[ "$cl_causal_execs" =~ ^[1-9][0-9]*$ ]]; then
+    echo "FAIL [v4-3 cluster DST]: expected causal binary_executions > 0, got '$cl_causal_execs'" >&2
+    exit 1
+  fi
+  echo "  OK  cluster DST causal (4n/1f, 1000 ticks, verified RV64 bin=${cl_causal_bin_sha:0:12}...): 0 violations, binary_executions=${cl_causal_execs}, causal_edges=$(printf '%s' "$cl_causal" | json_get causal_edges_verified), trace=$(printf '%s' "$cl_causal" | json_get trace_digest | cut -c1-12)..."
 
   local secs=$(( $(date +%s) - tv4_3 ))
   record_pillar "v4-3" "v4" "1,000-tick verified-RV64 BFT cluster DST" "PASS" "$secs"
