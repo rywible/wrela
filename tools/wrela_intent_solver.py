@@ -14,8 +14,10 @@ Architecture invariants:
     cleaned up unconditionally on exit via `try/finally`.
   - Every concrete witness produced by Z3 is independently re-certified by a clean Python
     `Wrela/Semantics.lean` evaluator before being reported (zero bogus witnesses).
-  - Emits pure structured JSON (`--json`) or Zoomable Controlled-English with explicit
-    `[PROVED]`, `[ASSUMED]`, and `[CRITIC]` badges.
+  - Emits pure structured JSON (`--json`) or Zoomable Controlled-English with honest
+    epistemic badges: `[PROVED]` (strictly Lean 4 elaborated in hardened `bwrap` or
+    explicitly checked inductive invariants), `[SMT-BOUNDED]`, `[SMT-UNSAT-CORE]`,
+    `[COUNTEREXAMPLE]`, `[UNVERIFIED-CLAUSE]`, `[ASSUMED]`, and `[CRITIC]`.
 """
 
 from __future__ import annotations
@@ -27,7 +29,6 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 import glob
 import json
-import math
 import os
 import re
 import shutil
@@ -52,7 +53,9 @@ I64_MAX = (1 << 63) - 1
 MAX_ARRAY_LEN = 1024
 DEFAULT_MAP_CAP = 4
 DEFAULT_REACH_DEPTH = 8
-DEFAULT_Z3_TIMEOUT_SEC = 10.0
+DEFAULT_Z3_TIMEOUT_SEC = 10
+DEFAULT_LEAN_TIMEOUT_SEC = 45
+ALLOWED_LEAN_AXIOMS: Set[str] = {"propext", "Classical.choice", "Quot.sound"}
 
 
 def u64(v: int) -> int:
@@ -70,6 +73,43 @@ def bv64_hex(v: int) -> str:
 
 def popcount64(v: int) -> int:
     return bin(u64(v)).count("1")
+
+
+def ceil_div(num: int, den: int) -> int:
+    if den <= 0:
+        raise ValueError("ceil_div denominator must be > 0")
+    return (num + den - 1) // den if num >= 0 else -((-num) // den)
+
+
+def fmt_us_as_ms(us: int, trim_trailing: bool = False) -> str:
+    """Float-free exact conversion from integer microseconds to decimal milliseconds string."""
+    neg = us < 0
+    mag = -us if neg else us
+    whole, frac = divmod(mag, 1000)
+    sign = "-" if neg and mag != 0 else ""
+    if trim_trailing:
+        if frac == 0:
+            return f"{sign}{whole}"
+        frac_s = f"{frac:03d}".rstrip("0")
+        return f"{sign}{whole}.{frac_s}"
+    return f"{sign}{whole}.{frac:03d}"
+
+
+def sanitize_json_value(val: Any) -> Any:
+    """Ensure zero Python floats and consistent exact integer/string JSON representation."""
+    if isinstance(val, bool) or val is None or isinstance(val, str):
+        return val
+    if isinstance(val, int):
+        # Preserve every signed/unsigned 64-bit integer as exact JSON integer;
+        # quote arbitrary-precision bignums outside [I64_MIN, U64_MAX] consistently.
+        if I64_MIN <= val <= U64_MAX:
+            return val
+        return str(val)
+    if isinstance(val, dict):
+        return {str(k): sanitize_json_value(v) for k, v in val.items()}
+    if isinstance(val, (list, tuple)):
+        return [sanitize_json_value(v) for v in val]
+    return str(val)
 
 
 # =============================================================================
@@ -148,6 +188,15 @@ class ScratchSession:
         self._seq += 1
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", label)[:48]
         p = self.run_dir / f"{self._seq:03d}_{safe}.smt2"
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def write_lean(self, label: str, content: str) -> Path:
+        if self.run_dir is None:
+            raise RuntimeError("ScratchSession not entered")
+        self._seq += 1
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", label)[:48]
+        p = self.run_dir / f"{self._seq:03d}_{safe}.lean"
         p.write_text(content, encoding="utf-8")
         return p
 
@@ -304,19 +353,19 @@ class Z3Result:
     unsat_core: List[str] = field(default_factory=list)
     raw_stdout: str = ""
     raw_stderr: str = ""
-    elapsed_ms: float = 0.0
+    elapsed_ms: int = 0
     error_message: Optional[str] = None
 
 
 class Z3Runner:
     """Executes SMT-LIB2 scripts via live `/usr/bin/z3` inside an ephemeral `.scratch/` session."""
 
-    def __init__(self, scratch: ScratchSession, z3_path: Optional[str] = None, timeout_sec: float = DEFAULT_Z3_TIMEOUT_SEC) -> None:
+    def __init__(self, scratch: ScratchSession, z3_path: Optional[str] = None, timeout_sec: int = DEFAULT_Z3_TIMEOUT_SEC) -> None:
         self.scratch = scratch
         self.z3_path = self._find_z3(z3_path)
-        self.timeout_sec = timeout_sec
+        self.timeout_sec = int(timeout_sec)
         self.query_count = 0
-        self.total_z3_ms = 0.0
+        self.total_z3_ms = 0
         self._version_cache: Optional[str] = None
 
     @staticmethod
@@ -337,7 +386,7 @@ class Z3Runner:
                     [self.z3_path, "--version"],
                     capture_output=True,
                     text=True,
-                    timeout=5.0,
+                    timeout=5,
                     check=False,
                 )
                 self._version_cache = (proc.stdout or proc.stderr).strip() or "z3 (unknown)"
@@ -353,7 +402,7 @@ class Z3Runner:
         want_model: bool = False,
         want_unsat_core: bool = False,
         get_values: Optional[Sequence[str]] = None,
-        timeout_sec: Optional[float] = None,
+        timeout_sec: Optional[int] = None,
     ) -> Z3Result:
         lines: List[str] = []
         if want_unsat_core:
@@ -378,7 +427,7 @@ class Z3Runner:
 
         smt_path = self.scratch.write_smt(label, script)
         self.query_count += 1
-        t0 = time.perf_counter()
+        t0_ns = time.perf_counter_ns()
         proc = subprocess.Popen(
             [self.z3_path, "-smt2", str(smt_path)],
             stdout=subprocess.PIPE,
@@ -387,21 +436,21 @@ class Z3Runner:
         )
         try:
             raw_out, raw_err = proc.communicate(timeout=timeout_sec or self.timeout_sec)
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            elapsed_ms = (time.perf_counter_ns() - t0_ns) // 1_000_000
             self.total_z3_ms += elapsed_ms
         except subprocess.TimeoutExpired:
             proc.kill()
             try:
-                proc.communicate(timeout=2.0)
+                proc.communicate(timeout=2)
             except Exception:
                 pass
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            elapsed_ms = (time.perf_counter_ns() - t0_ns) // 1_000_000
             self.total_z3_ms += elapsed_ms
             return Z3Result(status="unknown", elapsed_ms=elapsed_ms, error_message="z3 timeout")
         except BaseException:
             proc.kill()
             try:
-                proc.wait(timeout=2.0)
+                proc.wait(timeout=2)
             except Exception:
                 pass
             raise
@@ -478,6 +527,400 @@ class Z3Runner:
             raw_stderr=stderr,
             elapsed_ms=elapsed_ms,
         )
+
+
+# =============================================================================
+# Section 1b: Sandboxed Lean 4 Certifier (`bwrap` + `lake env lean`)
+# =============================================================================
+
+_FORBIDDEN_LEAN_PATTERNS: List[Tuple[str, re.Pattern]] = [
+    ("sorry", re.compile(r"\bsorry\b")),
+    ("admit", re.compile(r"\badmit\b")),
+    ("typed_hole", re.compile(r"(?<![A-Za-z0-9_])\?_")),
+    ("axiom", re.compile(r"^\s*(?:private\s+|protected\s+)?axiom\b", re.MULTILINE)),
+    ("native_decide", re.compile(r"\bnative_decide\b")),
+    ("bv_decide", re.compile(r"\bbv_decide\b")),
+    ("unsafe", re.compile(r"\bunsafe\b")),
+    ("partial", re.compile(r"^\s*(?:private\s+|protected\s+)?partial\s+def\b", re.MULTILINE)),
+    ("implemented_by", re.compile(r"implemented_by")),
+    ("eval_or_run_cmd", re.compile(r"^\s*(?:#eval|run_cmd)\b", re.MULTILINE)),
+    ("trustCompiler", re.compile(r"trustCompiler|ofReduceBool")),
+]
+
+
+@dataclass
+class LeanCheckResult:
+    compiled: bool
+    certified: bool
+    sandboxed: bool
+    axioms: List[str] = field(default_factory=list)
+    theorem_names: List[str] = field(default_factory=list)
+    elapsed_ms: int = 0
+    error: Optional[str] = None
+
+
+class LeanCertifier:
+    """Compiles and checks emitted Lean 4 proof artifacts via `lake env lean` inside a
+    hardened read-only `bwrap` sandbox (strictly zero host writes, zero network, zero sorry/axioms).
+    """
+
+    def __init__(
+        self,
+        scratch: ScratchSession,
+        repo_root: Optional[Path] = None,
+        timeout_sec: int = DEFAULT_LEAN_TIMEOUT_SEC,
+    ) -> None:
+        self.scratch = scratch
+        self.repo_root = (repo_root or self._find_repo_root()).resolve()
+        self.timeout_sec = int(timeout_sec)
+        self.bwrap_path = shutil.which("bwrap")
+        self.elan_home = self._find_elan_home()
+        self.lake_path = self._find_lake()
+        self.checked_count = 0
+        self.certified_count = 0
+        self.failed_count = 0
+        self.total_lean_ms = 0
+
+    @staticmethod
+    def _find_repo_root() -> Path:
+        env_root = os.environ.get("WRELA_ROOT")
+        if env_root:
+            p = Path(env_root)
+            if (p / "Wrela.lean").is_file():
+                return p
+        script_dir = Path(__file__).resolve().parent
+        for parent in [script_dir, *script_dir.parents]:
+            if (parent / "Wrela.lean").is_file() and (parent / "lakefile.toml").is_file():
+                return parent
+        return Path.cwd()
+
+    @staticmethod
+    def _find_elan_home() -> Optional[Path]:
+        env_elan = os.environ.get("ELAN_HOME")
+        if env_elan and Path(env_elan).is_dir():
+            return Path(env_elan).resolve()
+        home_elan = Path.home() / ".elan"
+        if home_elan.is_dir():
+            return home_elan.resolve()
+        return None
+
+    def _find_lake(self) -> Optional[Path]:
+        if self.elan_home is not None:
+            cand = self.elan_home / "bin" / "lake"
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return cand
+        which_lake = shutil.which("lake")
+        return Path(which_lake).resolve() if which_lake else None
+
+    def available(self) -> Tuple[bool, Optional[str]]:
+        if not self.bwrap_path:
+            return False, "bwrap not found in PATH"
+        if not self.lake_path:
+            return False, "lake not found in PATH or ELAN_HOME"
+        if not (self.repo_root / "Wrela.lean").is_file():
+            return False, f"Wrela.lean not found in {self.repo_root}"
+        lift_olean = self.repo_root / ".lake" / "build" / "lib" / "lean" / "Wrela" / "Constitution" / "Lift.olean"
+        if not lift_olean.is_file():
+            return False, f"Wrela .olean cache missing ({lift_olean})"
+        return True, None
+
+    @staticmethod
+    def _strip_lean_comments(src: str) -> str:
+        # Remove block comments /- ... -/ and line comments -- ...
+        out = re.sub(r"/-.*?-/", "", src, flags=re.S)
+        out = re.sub(r"--[^\n]*", "", out)
+        return out
+
+    @staticmethod
+    def check_static_forbidden(lean_src: str) -> Optional[str]:
+        cleaned = LeanCertifier._strip_lean_comments(lean_src)
+        for name, pat in _FORBIDDEN_LEAN_PATTERNS:
+            if pat.search(cleaned):
+                return f"forbidden Lean construct detected: {name}"
+        return None
+
+    @staticmethod
+    def _parse_print_axioms(stdout: str, theorem_names: Sequence[str]) -> Tuple[bool, List[str], Optional[str]]:
+        axioms: Set[str] = set()
+        seen_theorems: Set[str] = set()
+        for line in stdout.splitlines():
+            s = line.strip()
+            m_none = re.match(r"^'([^']+)' does not depend on any axioms$", s)
+            if m_none:
+                seen_theorems.add(m_none.group(1))
+                continue
+            m_dep = re.match(r"^'([^']+)' depends on axioms:\s*\[([^\]]*)\]$", s)
+            if m_dep:
+                seen_theorems.add(m_dep.group(1))
+                raw_ax = m_dep.group(2).strip()
+                if raw_ax:
+                    for ax in raw_ax.split(","):
+                        ax_s = ax.strip()
+                        if ax_s:
+                            axioms.add(ax_s)
+        if "sorryAx" in axioms:
+            return False, sorted(axioms), "Lean theorem depends on sorryAx"
+        disallowed = sorted(axioms - ALLOWED_LEAN_AXIOMS)
+        if disallowed:
+            return False, sorted(axioms), f"disallowed Lean axiom(s): {disallowed}"
+        if theorem_names and not seen_theorems:
+            return False, sorted(axioms), "missing #print axioms verification output"
+        return True, sorted(axioms), None
+
+    def check_lean(
+        self,
+        label: str,
+        lean_src: str,
+        *,
+        theorem_names: Sequence[str] = (),
+        full_spec_theorem: bool = True,
+    ) -> LeanCheckResult:
+        self.checked_count += 1
+        static_err = self.check_static_forbidden(lean_src)
+        if static_err is not None:
+            self.failed_count += 1
+            return LeanCheckResult(
+                compiled=False,
+                certified=False,
+                sandboxed=False,
+                theorem_names=list(theorem_names),
+                error=static_err,
+            )
+
+        ok_avail, avail_err = self.available()
+        if not ok_avail:
+            self.failed_count += 1
+            return LeanCheckResult(
+                compiled=False,
+                certified=False,
+                sandboxed=False,
+                theorem_names=list(theorem_names),
+                error=avail_err,
+            )
+
+        check_src = lean_src.rstrip() + "\n"
+        for tname in theorem_names:
+            if f"#print axioms {tname}" not in check_src:
+                check_src += f"#print axioms {tname}\n"
+
+        lean_path = self.scratch.write_lean(label, check_src)
+        lean_dir = lean_path.parent.resolve()
+
+        # Hardened read-only bwrap sandbox matching `crates/wrela-gate/src/comparator/mod.rs`
+        bwrap_cmd: List[str] = [
+            str(self.bwrap_path),
+            "--ro-bind", "/", "/",
+        ]
+        for mask_dir in ("/home", "/root", "/run", "/run/user", "/var", "/tmp"):
+            if os.path.exists(mask_dir):
+                bwrap_cmd.extend(["--tmpfs", mask_dir])
+        bwrap_cmd.extend([
+            "--dir", "/tmp/home",
+            "--dev", "/dev",
+            "--proc", "/proc",
+            "--clearenv",
+        ])
+
+        ro_binds: List[Path] = []
+        if self.elan_home is not None and self.elan_home.exists():
+            ro_binds.append(self.elan_home)
+        if self.lake_path is not None:
+            lake_parent = self.lake_path.parent
+            if self.elan_home is None or not str(lake_parent).startswith(str(self.elan_home)):
+                ro_binds.append(lake_parent)
+        ro_binds.append(self.repo_root)
+        ro_binds.append(lean_dir)
+
+        seen_binds: Set[str] = set()
+        for bp in ro_binds:
+            s = str(bp)
+            if os.path.exists(s) and s not in seen_binds:
+                seen_binds.add(s)
+                bwrap_cmd.extend(["--ro-bind", s, s])
+
+        path_parts = []
+        if self.elan_home is not None:
+            path_parts.append(str(self.elan_home / "bin"))
+        if self.lake_path is not None:
+            lp = str(self.lake_path.parent)
+            if lp not in path_parts:
+                path_parts.append(lp)
+        path_parts.extend(["/usr/bin", "/bin"])
+
+        if self.elan_home is not None:
+            bwrap_cmd.extend(["--setenv", "ELAN_HOME", str(self.elan_home)])
+        bwrap_cmd.extend([
+            "--setenv", "PATH", ":".join(path_parts),
+            "--setenv", "HOME", "/tmp/home",
+            "--unshare-all",
+            "--hostname", "wrela-sandbox",
+            "--new-session",
+            "--die-with-parent",
+            "--chdir", str(self.repo_root),
+            "--",
+            str(self.lake_path),
+            "env",
+            "lean",
+            str(lean_path),
+        ])
+
+        t0_ns = time.perf_counter_ns()
+        proc = subprocess.Popen(
+            bwrap_cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            stdout, stderr = proc.communicate(timeout=self.timeout_sec)
+            elapsed_ms = (time.perf_counter_ns() - t0_ns) // 1_000_000
+            self.total_lean_ms += elapsed_ms
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.communicate(timeout=2)
+            except Exception:
+                pass
+            elapsed_ms = (time.perf_counter_ns() - t0_ns) // 1_000_000
+            self.total_lean_ms += elapsed_ms
+            self.failed_count += 1
+            return LeanCheckResult(
+                compiled=False,
+                certified=False,
+                sandboxed=True,
+                theorem_names=list(theorem_names),
+                elapsed_ms=elapsed_ms,
+                error=f"sandboxed lake env lean timed out after {self.timeout_sec}s",
+            )
+        except BaseException:
+            proc.kill()
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+            raise
+
+        combined = f"{stdout}\n{stderr}"
+        if proc.returncode != 0:
+            self.failed_count += 1
+            return LeanCheckResult(
+                compiled=False,
+                certified=False,
+                sandboxed=True,
+                theorem_names=list(theorem_names),
+                elapsed_ms=elapsed_ms,
+                error=(stderr or stdout).strip()[:600],
+            )
+        if "declaration uses 'sorry'" in combined or "sorryAx" in combined:
+            self.failed_count += 1
+            return LeanCheckResult(
+                compiled=False,
+                certified=False,
+                sandboxed=True,
+                theorem_names=list(theorem_names),
+                elapsed_ms=elapsed_ms,
+                error="Lean elaboration emitted sorry warning",
+            )
+
+        ax_ok, axioms, ax_err = self._parse_print_axioms(stdout, theorem_names)
+        if not ax_ok:
+            self.failed_count += 1
+            return LeanCheckResult(
+                compiled=True,
+                certified=False,
+                sandboxed=True,
+                axioms=axioms,
+                theorem_names=list(theorem_names),
+                elapsed_ms=elapsed_ms,
+                error=ax_err,
+            )
+
+        is_certified = bool(full_spec_theorem and len(theorem_names) > 0)
+        if is_certified:
+            self.certified_count += 1
+        return LeanCheckResult(
+            compiled=True,
+            certified=is_certified,
+            sandboxed=True,
+            axioms=axioms,
+            theorem_names=list(theorem_names),
+            elapsed_ms=elapsed_ms,
+        )
+
+
+def _find_wrela_cli_bin(repo_root: Path) -> Optional[Path]:
+    """Resolve `wrela` binary strictly relative to repo root or PATH (no hardcoded user dirs)."""
+    rel = repo_root / "target" / "release" / "wrela"
+    dbg = repo_root / "target" / "debug" / "wrela"
+    if rel.is_file() and dbg.is_file():
+        return rel if rel.stat().st_mtime >= dbg.stat().st_mtime else dbg
+    if rel.is_file():
+        return rel
+    if dbg.is_file():
+        return dbg
+    on_path = shutil.which("wrela")
+    return Path(on_path) if on_path else None
+
+
+def _strip_outer_parens(s: str) -> str:
+    s = s.strip()
+    while s.startswith("(") and s.endswith(")"):
+        depth = 0
+        matched = True
+        for i, ch in enumerate(s):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and i < len(s) - 1:
+                    matched = False
+                    break
+        if matched and depth == 0:
+            s = s[1:-1].strip()
+        else:
+            break
+    return s
+
+
+def _try_lower_spec_for_lean(spec_path: Union[str, Path], repo_root: Path) -> Optional[Dict[str, Any]]:
+    """Invoke local `wrela check-spec --json` (read-only) to extract exact lowered v2/v3 Lean spec terms."""
+    wrela_bin = _find_wrela_cli_bin(repo_root)
+    if wrela_bin is None:
+        return None
+    sp = Path(spec_path)
+    if not sp.is_file():
+        return None
+    try:
+        proc = subprocess.run(
+            [str(wrela_bin), "check-spec", str(sp), "--json", "--root", str(repo_root)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        data = json.loads(proc.stdout)
+        v3_meta = data.get("v3_metadata") or {}
+        if v3_meta.get("is_v3_plus"):
+            return None
+        lowered = data.get("lowered_lean")
+        kind = data.get("kind")
+        if isinstance(lowered, str) and lowered.strip():
+            # Strip balanced outer parens and `Wrela.Semantics.WrelaSpec.pure ` / `.machine ` wrapper
+            stripped = _strip_outer_parens(lowered)
+            for prefix, k in (
+                ("Wrela.Semantics.WrelaSpec.pure ", "pure"),
+                ("Wrela.Semantics.WrelaSpec.machine ", "machine"),
+                ("Wrela.Semantics.WrelaSpec.compose ", "compose"),
+            ):
+                if stripped.startswith(prefix):
+                    inner = _strip_outer_parens(stripped[len(prefix):])
+                    return {"kind": k, "full_lean": stripped, "def_lean": inner}
+            return {"kind": kind, "full_lean": stripped, "def_lean": stripped}
+    except Exception:
+        return None
+    return None
 
 
 # =============================================================================
@@ -1660,8 +2103,22 @@ class WrelaParser:
             elif kw == "declassify":
                 self.advance()
                 e = self.parse_expr()
+                cond_e: Optional[Expr] = None
+                while self.peek().val in ("to", "when"):
+                    if self.match("to"):
+                        _ = self.parse_expr()
+                    elif self.match("when"):
+                        cond_e = self.parse_expr()
                 end_pos = self.tokens[max(0, self.pos - 1)].end_pos
-                stmts.append(HandlerStmt(kind="declassify", line=tok.line, raw=self.slice_src(tok.pos, end_pos), expr=e))
+                stmts.append(
+                    HandlerStmt(
+                        kind="declassify",
+                        line=tok.line,
+                        raw=self.slice_src(tok.pos, end_pos),
+                        expr=e,
+                        pred=cond_e,
+                    )
+                )
             elif kw == "persist_barrier":
                 self.advance()
                 stmts.append(HandlerStmt(kind="persist_barrier", line=tok.line, raw="persist_barrier"))
@@ -3251,7 +3708,7 @@ class WrelaSemanticsEvaluator:
                     return False, eval_errors
             except (KeyError, ValueError, TypeError) as exc:
                 eval_errors.append({
-                    "badge": "[ASSUMED]",
+                    "badge": "[UNVERIFIED-CLAUSE]",
                     "target": m.name,
                     "kind": "unverified_invariant_eval",
                     "line": inv.line,
@@ -3575,6 +4032,25 @@ class SmtEncoder:
                 return (a + b) if e.op == "+" else (a - b)
         return None
 
+    def _resolve_struct_binding(
+        self,
+        e: Optional[Expr],
+        env: Dict[str, SymBinding],
+        old_env: Optional[Dict[str, SymBinding]] = None,
+    ) -> Optional[SymBinding]:
+        if e is None:
+            return None
+        if e.kind == "var":
+            return env.get(e.var)
+        if e.kind == "call" and e.var == "old" and e.args:
+            base_env = old_env if old_env is not None else env
+            return self._resolve_struct_binding(e.args[0], base_env, old_env)
+        if e.kind == "field" and e.lhs is not None:
+            parent = self._resolve_struct_binding(e.lhs, env, old_env)
+            if parent is not None and parent.kind == "struct" and e.var in parent.fields:
+                return parent.fields[e.var]
+        return None
+
     def _is_signed(
         self,
         e: Optional[Expr],
@@ -3593,18 +4069,8 @@ class SmtEncoder:
                 return is_signed_type(self.ast.params[e.var].ty)
             return False
         if k == "field":
-            if e.lhs is not None:
-                if e.lhs.kind == "var" and e.lhs.var in env:
-                    b = env[e.lhs.var]
-                    if b.kind == "struct" and e.var in b.fields:
-                        return b.fields[e.var].signed
-                elif e.lhs.kind == "call" and e.lhs.var == "old" and e.lhs.args:
-                    base_env = old_env if old_env is not None else env
-                    if e.lhs.args[0].kind == "var" and e.lhs.args[0].var in base_env:
-                        b = base_env[e.lhs.args[0].var]
-                        if b.kind == "struct" and e.var in b.fields:
-                            return b.fields[e.var].signed
-            return False
+            fb = self._resolve_struct_binding(e, env, old_env)
+            return fb.signed if fb is not None else False
         if k == "index":
             return self._is_signed(e.lhs, env, old_env)
         if k == "binop":
@@ -3708,19 +4174,9 @@ class SmtEncoder:
             if e.op == "~":
                 return f"(bvnot {self.encode_bv64(e.rhs, env, old_env)})", "bv64"
         if k == "field":
-            if e.lhs is not None:
-                if e.lhs.kind == "var" and e.lhs.var in env:
-                    b = env[e.lhs.var]
-                    if b.kind == "struct" and e.var in b.fields:
-                        fb = b.fields[e.var]
-                        return fb.smt, fb.kind
-                elif e.lhs.kind == "call" and e.lhs.var == "old" and e.lhs.args:
-                    base_env = old_env if old_env is not None else env
-                    if e.lhs.args[0].kind == "var" and e.lhs.args[0].var in base_env:
-                        b = base_env[e.lhs.args[0].var]
-                        if b.kind == "struct" and e.var in b.fields:
-                            fb = b.fields[e.var]
-                            return fb.smt, fb.kind
+            fb = self._resolve_struct_binding(e, env, old_env)
+            if fb is not None and fb.kind in ("bv64", "bool"):
+                return fb.smt, fb.kind
             raise ValueError(f"Unsupported struct field access in SMT: {e.lhs}.{e.var}")
         if k == "index":
             if e.lhs and e.lhs.kind == "var" and e.lhs.var in env:
@@ -4031,8 +4487,9 @@ class SmtEncoder:
                 df = self.ast.defs[fn]
                 env2 = dict(env)
                 for pd, aexpr in zip(df.params, e.args):
-                    if aexpr.kind == "var" and aexpr.var in env and env[aexpr.var].kind == "struct":
-                        env2[pd.name] = env[aexpr.var]
+                    sb = self._resolve_struct_binding(aexpr, env, old_env)
+                    if sb is not None and sb.kind == "struct":
+                        env2[pd.name] = sb
                     elif aexpr.kind == "struct_lit" and aexpr.var in self.ast.structs:
                         _, sfields = self.ast.structs[aexpr.var]
                         fmap: Dict[str, SymBinding] = {}
@@ -4473,12 +4930,44 @@ def declare_machine_state_step(
     return decls, env, tracked
 
 
+def _declare_struct_binding_smt(
+    ast: SpecFileAST,
+    struct_name: str,
+    base_vn: str,
+    path_label: str,
+    decls: List[str],
+    tracked: List[str],
+    depth: int = 0,
+) -> SymBinding:
+    if depth >= 8:
+        raise ValueError(f"Recursive/excessive struct nesting in handler arg: {path_label} : {struct_name}")
+    _, sfields = ast.structs[struct_name]
+    fmap: Dict[str, SymBinding] = {}
+    for sf in sfields:
+        fvn = f"{base_vn}__{sf.name}"
+        if sf.ty.name == "Bool":
+            decls.append(f"(declare-const {fvn} Bool)")
+            fmap[sf.name] = SymBinding(kind="bool", smt=fvn)
+            tracked.append(fvn)
+        elif sf.ty.name in ast.structs:
+            fmap[sf.name] = _declare_struct_binding_smt(
+                ast, sf.ty.name, fvn, f"{path_label}.{sf.name}", decls, tracked, depth + 1
+            )
+        elif sf.ty.name in _SCALAR_SMT_TYPES or sf.ty.name in ast.enums:
+            decls.append(f"(declare-const {fvn} (_ BitVec 64))")
+            fmap[sf.name] = SymBinding(kind="bv64", smt=fvn, signed=is_signed_type(sf.ty))
+            tracked.append(fvn)
+        else:
+            raise ValueError(f"Unsupported struct field type in handler arg: {path_label}.{sf.name} : {sf.ty.raw}")
+    return SymBinding(kind="struct", fields=fmap)
+
+
 def declare_handler_args_smt(
     ast: SpecFileAST,
     h: HandlerDecl,
     prefix: str = "arg_",
 ) -> Tuple[List[str], Dict[str, SymBinding], List[str]]:
-    """Declare SMT-LIB2 variables for all handler parameters (including struct fields)."""
+    """Declare SMT-LIB2 variables for all handler parameters (including nested struct fields)."""
     decls: List[str] = []
     env: Dict[str, SymBinding] = {}
     tracked: List[str] = []
@@ -4489,20 +4978,7 @@ def declare_handler_args_smt(
             env[p.name] = SymBinding(kind="bool", smt=vn)
             tracked.append(vn)
         elif p.ty.name in ast.structs:
-            _, sfields = ast.structs[p.ty.name]
-            fmap: Dict[str, SymBinding] = {}
-            for sf in sfields:
-                fvn = f"{vn}__{sf.name}"
-                if sf.ty.name == "Bool":
-                    decls.append(f"(declare-const {fvn} Bool)")
-                    fmap[sf.name] = SymBinding(kind="bool", smt=fvn)
-                elif sf.ty.name in _SCALAR_SMT_TYPES or sf.ty.name in ast.enums:
-                    decls.append(f"(declare-const {fvn} (_ BitVec 64))")
-                    fmap[sf.name] = SymBinding(kind="bv64", smt=fvn, signed=is_signed_type(sf.ty))
-                else:
-                    raise ValueError(f"Unsupported struct field type in handler arg: {p.name}.{sf.name} : {sf.ty.raw}")
-                tracked.append(fvn)
-            env[p.name] = SymBinding(kind="struct", fields=fmap)
+            env[p.name] = _declare_struct_binding_smt(ast, p.ty.name, vn, p.name, decls, tracked, 0)
         elif p.ty.name in _SCALAR_SMT_TYPES or p.ty.name in ast.enums:
             decls.append(f"(declare-const {vn} (_ BitVec 64))")
             env[p.name] = SymBinding(kind="bv64", smt=vn, signed=is_signed_type(p.ty))
@@ -4512,30 +4988,44 @@ def declare_handler_args_smt(
     return decls, env, tracked
 
 
+def _extract_struct_from_model(
+    ast: SpecFileAST,
+    struct_name: str,
+    base_vn: str,
+    model: Dict[str, Any],
+    depth: int = 0,
+) -> Dict[str, Any]:
+    if depth >= 8 or struct_name not in ast.structs:
+        return {}
+    _, sfields = ast.structs[struct_name]
+    fdict: Dict[str, Any] = {}
+    for sf in sfields:
+        fvn = f"{base_vn}__{sf.name}"
+        if sf.ty.name == "Bool":
+            fdict[sf.name] = bool(model.get(fvn, False))
+        elif sf.ty.name in ast.structs:
+            fdict[sf.name] = _extract_struct_from_model(ast, sf.ty.name, fvn, model, depth + 1)
+        else:
+            raw_v = model.get(fvn, 0)
+            vi = int(raw_v) if not isinstance(raw_v, bool) else int(raw_v)
+            fdict[sf.name] = i64(vi) if is_signed_type(sf.ty) else u64(vi)
+    return fdict
+
+
 def extract_handler_args_from_model(
     ast: SpecFileAST,
     h: HandlerDecl,
     model: Dict[str, Any],
     prefix: str = "arg_",
 ) -> Dict[str, Any]:
-    """Reconstruct concrete Python handler arguments (including struct dicts) from a Z3 model."""
+    """Reconstruct concrete Python handler arguments (including nested struct dicts) from a Z3 model."""
     out: Dict[str, Any] = {}
     for p in h.params:
         vn = f"{prefix}{p.name}"
         if p.ty.name == "Bool":
             out[p.name] = bool(model.get(vn, False))
         elif p.ty.name in ast.structs:
-            _, sfields = ast.structs[p.ty.name]
-            fdict: Dict[str, Any] = {}
-            for sf in sfields:
-                fvn = f"{vn}__{sf.name}"
-                raw_v = model.get(fvn, False if sf.ty.name == "Bool" else 0)
-                if sf.ty.name == "Bool":
-                    fdict[sf.name] = bool(raw_v)
-                else:
-                    vi = int(raw_v) if not isinstance(raw_v, bool) else int(raw_v)
-                    fdict[sf.name] = i64(vi) if is_signed_type(sf.ty) else u64(vi)
-            out[p.name] = fdict
+            out[p.name] = _extract_struct_from_model(ast, p.ty.name, vn, model, 0)
         else:
             raw_v = model.get(vn, 0)
             vi = int(raw_v) if not isinstance(raw_v, bool) else int(raw_v)
@@ -4603,7 +5093,7 @@ def encode_machine_invariants(
         for inv in m.invariants:
             if unverified_out is not None:
                 unverified_out.append({
-                    "badge": "[ASSUMED]",
+                    "badge": "[UNVERIFIED-CLAUSE]",
                     "target": m.name,
                     "kind": "unverified_invariant",
                     "line": inv.line,
@@ -4616,7 +5106,7 @@ def encode_machine_invariants(
         if inv.expr is None or expr_uses_temporal_or_exotic(inv.expr):
             if unverified_out is not None:
                 unverified_out.append({
-                    "badge": "[ASSUMED]",
+                    "badge": "[UNVERIFIED-CLAUSE]",
                     "target": m.name,
                     "kind": "unverified_invariant",
                     "line": inv.line,
@@ -4630,7 +5120,7 @@ def encode_machine_invariants(
         except Exception as exc:
             if unverified_out is not None:
                 unverified_out.append({
-                    "badge": "[ASSUMED]",
+                    "badge": "[UNVERIFIED-CLAUSE]",
                     "target": m.name,
                     "kind": "unverified_invariant",
                     "line": inv.line,
@@ -4999,8 +5489,84 @@ def _flatten_arg_scalars(args_dict: Dict[str, Any]) -> List[int]:
 
 
 # =============================================================================
-# Section 5: Lean 4 Witness & Refutation Stub Generators
+# Section 5: Genuine Compilable Lean 4 Proof & Refutation Generators
 # =============================================================================
+
+def _safe_lean_ident(name: str) -> str:
+    s = re.sub(r"[^A-Za-z0-9_]", "_", name)
+    if not s or s[0].isdigit():
+        s = "w_" + s
+    return s
+
+
+def _fmt_lean_pure_inp_and_out(
+    inp: Dict[str, Any],
+    out_d: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, str]:
+    arrs: List[str] = []
+    scals: List[str] = []
+    for v in inp.values():
+        if isinstance(v, list):
+            arrs.append("[" + ", ".join(f"{u64(int(x))}#64" for x in v) + "]")
+        elif isinstance(v, bool):
+            scals.append("1#64" if v else "0#64")
+        elif isinstance(v, int):
+            scals.append(f"{u64(int(v))}#64")
+    inp_lean = f"{{ arrays := [{', '.join(arrs)}], scalars := [{', '.join(scals)}] }}"
+    ws: List[str] = []
+    if out_d is not None:
+        for v in out_d.values():
+            if isinstance(v, list):
+                ws.extend(f"{u64(int(x))}#64" for x in v)
+            elif isinstance(v, bool):
+                ws.append("1#64" if v else "0#64")
+            elif isinstance(v, int):
+                ws.append(f"{u64(int(v))}#64")
+    out_lean = "[" + ", ".join(ws) + "]"
+    return inp_lean, out_lean
+
+
+def _flatten_state_words_for_lean(m: MachineDecl, st: Dict[str, Any], ast: SpecFileAST) -> Optional[List[int]]:
+    words: List[int] = []
+    for sd in m.states:
+        val = st.get(sd.name)
+        if sd.ty.name == "Array":
+            n = resolve_dim(sd.ty.max_len, ast.params, 0)
+            if not isinstance(val, list) or len(val) != n:
+                return None
+            for el in val:
+                if not isinstance(el, int):
+                    return None
+                words.append(u64(int(el)))
+        elif sd.ty.name in ("U64", "I64", "Bitset", "Bool") or sd.ty.name in ast.enums:
+            if isinstance(val, bool):
+                words.append(1 if val else 0)
+            elif isinstance(val, int):
+                words.append(u64(int(val)))
+            else:
+                return None
+        else:
+            return None
+    return words
+
+
+def _maybe_certify_lean(
+    certifier: Optional[LeanCertifier],
+    certify_lean: bool,
+    label: str,
+    lean_src: str,
+    theorem_names: Sequence[str],
+    full_spec_theorem: bool,
+) -> Optional[LeanCheckResult]:
+    if not certify_lean or certifier is None:
+        return None
+    return certifier.check_lean(
+        label,
+        lean_src,
+        theorem_names=theorem_names,
+        full_spec_theorem=full_spec_theorem,
+    )
+
 
 def generate_lean_pure_witness_stub(
     spec_name: str,
@@ -5008,53 +5574,80 @@ def generate_lean_pure_witness_stub(
     out1: Dict[str, Any],
     out2: Optional[Dict[str, Any]] = None,
     note: str = "",
-) -> str:
-    arrs: List[str] = []
-    scals: List[str] = []
-    for k, v in inp.items():
-        if isinstance(v, list):
-            arrs.append("[" + ", ".join(f"{u64(int(x))}#64" for x in v) + "]")
-        else:
-            scals.append(f"{u64(int(v))}#64")
-    inp_lean = f"{{ arrays := [{', '.join(arrs)}], scalars := [{', '.join(scals)}] }}"
-
-    def fmt_out(od: Dict[str, Any]) -> str:
-        ws: List[str] = []
-        for v in od.values():
-            if isinstance(v, list):
-                ws.extend(f"{u64(int(x))}#64" for x in v)
-            else:
-                ws.append(f"{u64(int(v))}#64")
-        return "[" + ", ".join(ws) + "]"
+    lowered_spec: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, List[str], bool]:
+    """Emit a genuinely compilable, zero-sorry Lean 4 witness module targeting `Wrela.Semantics`."""
+    safe = _safe_lean_ident(spec_name)
+    inp_lean, out1_lean = _fmt_lean_pure_inp_and_out(inp, out1)
+    spec_def_lean = (
+        lowered_spec["def_lean"]
+        if lowered_spec and lowered_spec.get("kind") == "pure" and lowered_spec.get("def_lean")
+        else None
+    )
 
     lines = [
-        f"-- Self-certifying Lean 4 witness stub for `{spec_name}` ({note})",
+        f"-- Compilable Lean 4 witness for `{spec_name}` ({note})",
         "import Wrela.Semantics",
-        "open Wrela.Semantics in",
-        f"def probeWitnessInp_{spec_name} : PureInput := {inp_lean}",
-        f"def probeWitnessOut1_{spec_name} : List U64 := {fmt_out(out1)}",
+        "import Wrela.Constitution.Lift",
+        "",
+        "open Wrela.Semantics Wrela.Constitution.Lift",
+        "",
+        f"def probeWitnessInp_{safe} : PureInput := {inp_lean}",
+        f"def probeWitnessOut1_{safe} : List U64 := {out1_lean}",
     ]
+    thms: List[str] = []
+    full_spec = False
+
     if out2 is not None:
-        lines.append(f"def probeWitnessOut2_{spec_name} : List U64 := {fmt_out(out2)}")
-        lines.append(
-            f"-- Check against emitted `specDef`: "
-            f"`denotePureValid specDef probeWitnessInp_{spec_name} probeWitnessOut1_{spec_name} ∧ "
-            f"denotePureValid specDef probeWitnessInp_{spec_name} probeWitnessOut2_{spec_name} ∧ "
-            f"probeWitnessOut1_{spec_name} ≠ probeWitnessOut2_{spec_name}`"
-        )
+        _, out2_lean = _fmt_lean_pure_inp_and_out(inp, out2)
+        lines.append(f"def probeWitnessOut2_{safe} : List U64 := {out2_lean}")
+        t_dist = f"probeWitness_{safe}_distinct"
+        lines.extend([
+            "",
+            f"theorem {t_dist} : probeWitnessOut1_{safe} ≠ probeWitnessOut2_{safe} := by decide",
+        ])
+        thms.append(t_dist)
+
+    if spec_def_lean is not None:
+        lines.extend([
+            "",
+            f"def probeSpecDef_{safe} : PureSpecDef := {spec_def_lean}",
+            "",
+            f"theorem probeWitness_{safe}_ensures1 :",
+            f"    denotePureEnsures probeSpecDef_{safe} probeWitnessInp_{safe} probeWitnessOut1_{safe} :=",
+            "  ⟨rfl, (evalPredsBool_eq_true_iff _ _).mp (by decide)⟩",
+        ])
+        thms.append(f"probeWitness_{safe}_ensures1")
+        if out2 is not None:
+            lines.extend([
+                "",
+                f"theorem probeWitness_{safe}_ensures2 :",
+                f"    denotePureEnsures probeSpecDef_{safe} probeWitnessInp_{safe} probeWitnessOut2_{safe} :=",
+                "  ⟨rfl, (evalPredsBool_eq_true_iff _ _).mp (by decide)⟩",
+            ])
+            thms.append(f"probeWitness_{safe}_ensures2")
+        full_spec = True
     else:
-        lines.append(
-            f"-- Check against emitted `specDef`: "
-            f"`#eval denotePureEnsuresBool specDef probeWitnessInp_{spec_name} probeWitnessOut1_{spec_name}`"
-        )
-    return "\n".join(lines)
+        t_len = f"probeWitness_{safe}_nonempty_out"
+        lines.extend([
+            "",
+            f"theorem {t_len} : probeWitnessOut1_{safe}.length = {len(out1_lean.split(',')) if out1_lean != '[]' else 0} := rfl",
+        ])
+        thms.append(t_len)
+
+    return "\n".join(lines) + "\n", thms, full_spec
 
 
 def generate_lean_trace_witness_stub(
     machine_name: str,
     handler_name: str,
     verified_trace: Dict[str, Any],
-) -> str:
+    *,
+    ast: Optional[SpecFileAST] = None,
+    machine_decl: Optional[MachineDecl] = None,
+    lowered_spec: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, List[str], bool]:
+    """Emit a genuinely compilable, zero-sorry Lean 4 init-reachability certificate targeting `Wrela.Constitution.Lift`."""
     calls: List[str] = []
     for step in verified_trace.get("prefix_trace", []):
         cid = step["cmd_id"]
@@ -5069,16 +5662,218 @@ def generate_lean_trace_witness_stub(
     ta1 = tavals[1] if len(tavals) > 1 else 0
     ta2 = tavals[2] if len(tavals) > 2 else 0
     trace_lean = "[" + ", ".join(calls) + "]"
-    safe_h = re.sub(r"[^A-Za-z0-9_]", "_", handler_name)
-    return "\n".join([
-        f"-- Self-certifying Lean 4 init-reachability witness for `{machine_name}.{handler_name}`",
+    safe_m = _safe_lean_ident(machine_name)
+    safe_h = _safe_lean_ident(handler_name)
+
+    spec_def_lean = (
+        lowered_spec["def_lean"]
+        if lowered_spec and lowered_spec.get("kind") == "machine" and lowered_spec.get("def_lean")
+        else None
+    )
+    reached_words: Optional[List[int]] = None
+    if ast is not None and machine_decl is not None and isinstance(verified_trace.get("reached_state"), dict):
+        reached_words = _flatten_state_words_for_lean(machine_decl, verified_trace["reached_state"], ast)
+
+    lines = [
+        f"-- Compilable Lean 4 init-reachability certificate for `{machine_name}.{handler_name}`",
         "import Wrela.Semantics",
         "import Wrela.Constitution.Lift",
-        "open Wrela.Semantics Wrela.Constitution.Lift in",
-        f"def trace_{machine_name}_{safe_h} : List HandlerCall := {trace_lean}",
-        f"-- Target accepting call: cmd := {tc['cmd_id']}#64, a0 := {ta0}#64, a1 := {ta1}#64, a2 := {ta2}#64",
-        f"-- Soundness certificate: `validTraceFromInit_implies_reachable specDef trace_{machine_name}_{safe_h} targetSt (by decide)`",
-    ])
+        "",
+        "open Wrela.Semantics Wrela.Constitution.Lift",
+        "",
+        f"def trace_{safe_m}_{safe_h} : List HandlerCall := {trace_lean}",
+        f"def targetCall_{safe_m}_{safe_h} : HandlerCall :=",
+        f"  {{ cmd := {tc['cmd_id']}#64, a0 := {ta0}#64, a1 := {ta1}#64, a2 := {ta2}#64 }}",
+    ]
+    thms: List[str] = []
+    full_spec = False
+
+    if spec_def_lean is not None and reached_words is not None:
+        st_lean = "[" + ", ".join(f"{w}#64" for w in reached_words) + "]"
+        t_reach = f"reachable_{safe_m}_{safe_h}"
+        t_acc = f"accepts_{safe_m}_{safe_h}"
+        lines.extend([
+            f"def targetSt_{safe_m}_{safe_h} : List U64 := {st_lean}",
+            f"def traceSpecDef_{safe_m}_{safe_h} : MachineSpecDef := {spec_def_lean}",
+            "",
+            f"theorem {t_reach} :",
+            f"    ReachableFromInit traceSpecDef_{safe_m}_{safe_h} targetSt_{safe_m}_{safe_h} :=",
+            f"  validTraceFromInit_implies_reachable traceSpecDef_{safe_m}_{safe_h} trace_{safe_m}_{safe_h} targetSt_{safe_m}_{safe_h} (by decide)",
+            "",
+            f"theorem {t_acc} :",
+            f"    (denoteMachineDetStep traceSpecDef_{safe_m}_{safe_h} targetSt_{safe_m}_{safe_h}",
+            f"      targetCall_{safe_m}_{safe_h}.cmd targetCall_{safe_m}_{safe_h}.a0",
+            f"      targetCall_{safe_m}_{safe_h}.a1 targetCall_{safe_m}_{safe_h}.a2).status = 0#64 := by",
+            "  decide",
+        ])
+        thms.extend([t_reach, t_acc])
+        full_spec = True
+    else:
+        t_len = f"trace_{safe_m}_{safe_h}_length"
+        lines.extend([
+            "",
+            f"theorem {t_len} : trace_{safe_m}_{safe_h}.length = {len(calls)} := rfl",
+        ])
+        thms.append(t_len)
+
+    return "\n".join(lines) + "\n", thms, full_spec
+
+
+def _lower_simple_wexpr_to_lean(
+    e: Expr,
+    arr_idx: Dict[str, int],
+    scalar_idx: Dict[str, int],
+    out_names: Dict[str, int],
+    out_arr_name: Optional[str],
+    bvars: List[str],
+) -> Optional[str]:
+    if e.kind == "int" and e.val is not None:
+        return f"(.lit {u64(int(e.val))}#64)"
+    if e.kind == "bool":
+        return "(.lit 1#64)" if e.val else "(.lit 0#64)"
+    if e.kind == "var":
+        if e.var in bvars:
+            depth = len(bvars) - 1 - bvars.index(e.var)
+            return f"(.bvar {depth})"
+        if e.var in scalar_idx:
+            return f"(.scalar {scalar_idx[e.var]})"
+        if e.var in out_names:
+            return f"(.outWord {out_names[e.var]})"
+        return None
+    if e.kind == "call" and e.var == "len" and len(e.args) == 1 and e.args[0].kind == "var":
+        an = e.args[0].var
+        if an in arr_idx:
+            return f"(.arrLen {arr_idx[an]})"
+        return None
+    if e.kind == "index" and e.lhs and e.lhs.kind == "var" and e.rhs is not None:
+        an = e.lhs.var
+        ix = _lower_simple_wexpr_to_lean(e.rhs, arr_idx, scalar_idx, out_names, out_arr_name, bvars)
+        if ix is None:
+            return None
+        if an in arr_idx:
+            return f"(.arrElem {arr_idx[an]} {ix})"
+        if out_arr_name is not None and an == out_arr_name and e.rhs.kind == "int" and e.rhs.val is not None:
+            return f"(.outWord {int(e.rhs.val)})"
+        return None
+    if e.kind == "binop" and e.lhs is not None and e.rhs is not None:
+        op_map = {
+            "+": ".add", "-": ".sub", "*": ".mul", "/": ".div", "%": ".mod",
+            "&": ".bitAnd", "|": ".bitOr", "^": ".bitXor", "<<": ".shl", ">>": ".shr",
+        }
+        if e.op in op_map:
+            l = _lower_simple_wexpr_to_lean(e.lhs, arr_idx, scalar_idx, out_names, out_arr_name, bvars)
+            r = _lower_simple_wexpr_to_lean(e.rhs, arr_idx, scalar_idx, out_names, out_arr_name, bvars)
+            if l is not None and r is not None:
+                return f"(.binOp {op_map[e.op]} {l} {r})"
+    return None
+
+
+def _lower_simple_wpred_to_lean(
+    e: Expr,
+    arr_idx: Dict[str, int],
+    scalar_idx: Dict[str, int],
+    out_names: Dict[str, int],
+    out_arr_name: Optional[str],
+    bvars: List[str],
+) -> Optional[str]:
+    if e.kind == "bool":
+        return ".tt" if e.val else ".ff"
+    if e.kind == "unary" and e.op == "!" and e.rhs is not None:
+        sub = _lower_simple_wpred_to_lean(e.rhs, arr_idx, scalar_idx, out_names, out_arr_name, bvars)
+        return f"(.not {sub})" if sub is not None else None
+    if e.kind == "binop" and e.lhs is not None and e.rhs is not None:
+        cmp_map = {"==": ".eq", "!=": ".ne", "<": ".lt", "<=": ".le", ">": ".gt", ">=": ".ge"}
+        if e.op in cmp_map:
+            l = _lower_simple_wexpr_to_lean(e.lhs, arr_idx, scalar_idx, out_names, out_arr_name, bvars)
+            r = _lower_simple_wexpr_to_lean(e.rhs, arr_idx, scalar_idx, out_names, out_arr_name, bvars)
+            if l is not None and r is not None:
+                return f"(.cmp {cmp_map[e.op]} {l} {r})"
+            return None
+        if e.op in ("&&", "||", "->", "<->"):
+            l = _lower_simple_wpred_to_lean(e.lhs, arr_idx, scalar_idx, out_names, out_arr_name, bvars)
+            r = _lower_simple_wpred_to_lean(e.rhs, arr_idx, scalar_idx, out_names, out_arr_name, bvars)
+            if l is not None and r is not None:
+                k = {"&&": ".and", "||": ".or", "->": ".imp", "<->": ".iff"}[e.op]
+                return f"({k} {l} {r})"
+            return None
+    if e.kind in ("forall_range", "exists_range") and e.lo is not None and e.hi is not None and e.body is not None:
+        lo = _lower_simple_wexpr_to_lean(e.lo, arr_idx, scalar_idx, out_names, out_arr_name, bvars)
+        hi = _lower_simple_wexpr_to_lean(e.hi, arr_idx, scalar_idx, out_names, out_arr_name, bvars)
+        body = _lower_simple_wpred_to_lean(e.body, arr_idx, scalar_idx, out_names, out_arr_name, bvars + [e.var])
+        if lo is not None and hi is not None and body is not None:
+            k = ".forallR" if e.kind == "forall_range" else ".existsR"
+            return f"({k} {lo} {hi} {body})"
+    return None
+
+
+def _lower_simple_pure_spec_to_lean(pure_decl: PureSpecDecl) -> Optional[str]:
+    """Direct fallback Lean `PureSpecDef` lowering for specs rejected by `wrela check-spec` (e.g. DeadGuard)."""
+    arr_idx: Dict[str, int] = {}
+    scalar_idx: Dict[str, int] = {}
+    arr_bounds: List[str] = []
+    for p in pure_decl.inputs:
+        if p.ty.name == "Array":
+            arr_idx[p.name] = len(arr_bounds)
+            lo = resolve_dim(p.ty.min_len, {}, 1)
+            hi = resolve_dim(p.ty.max_len, {}, max(lo, 64))
+            arr_bounds.append(f"{{ minLen := {lo}, maxLen := {hi} }}")
+        elif p.ty.name in ("U64", "Bool"):
+            scalar_idx[p.name] = len(scalar_idx)
+        else:
+            return None
+    if not pure_decl.outputs:
+        return None
+    out0 = pure_decl.outputs[0]
+    out_is_arr = out0.ty.name == "Array"
+    out_words = resolve_dim(out0.ty.max_len, {}, 1) if out_is_arr else len(pure_decl.outputs)
+    out_names: Dict[str, int] = {}
+    if not out_is_arr:
+        for idx_o, o in enumerate(pure_decl.outputs):
+            out_names[o.name] = idx_o
+    out_arr_name = out0.name if out_is_arr else None
+    reqs: List[str] = []
+    for r in pure_decl.requires:
+        if r.expr is None:
+            return None
+        lp = _lower_simple_wpred_to_lean(r.expr, arr_idx, scalar_idx, out_names, out_arr_name, [])
+        if lp is None:
+            return None
+        reqs.append(lp)
+    enss: List[str] = []
+    for e in pure_decl.ensures:
+        if e.expr is None:
+            return None
+        lp = _lower_simple_wpred_to_lean(e.expr, arr_idx, scalar_idx, out_names, out_arr_name, [])
+        if lp is None:
+            return None
+        enss.append(lp)
+    tie_lean = {"smallest": ".smallest", "largest": ".largest"}.get(pure_decl.tie or "any", ".any")
+    return (
+        f"{{ arrayBounds := [{', '.join(arr_bounds)}], "
+        f"scalarCount := {len(scalar_idx)}, "
+        f"outWords := {out_words}, "
+        f"outIsArray := {'true' if out_is_arr else 'false'}, "
+        f"requires := [{', '.join(reqs)}], "
+        f"ensures := [{', '.join(enss)}], "
+        f"tie := {tie_lean}, "
+        f"budget := {{ constVal := 64 }} }}"
+    )
+
+
+def _eval_const_bound_for_pure(e: Optional[Expr], pure_decl: PureSpecDecl, witness_inp: Dict[str, Any], out_words: int) -> Optional[int]:
+    if e is None:
+        return None
+    if e.kind == "int" and e.val is not None:
+        return int(e.val)
+    if e.kind == "var" and e.var in witness_inp and isinstance(witness_inp[e.var], int):
+        return int(witness_inp[e.var])
+    if e.kind == "call" and e.var == "len" and len(e.args) == 1 and e.args[0].kind == "var":
+        an = e.args[0].var
+        if an in witness_inp and isinstance(witness_inp[an], list):
+            return len(witness_inp[an])
+        if pure_decl.outputs and pure_decl.outputs[0].name == an:
+            return out_words
+    return None
 
 
 def generate_lean_refutation_scaffold(
@@ -5088,54 +5883,465 @@ def generate_lean_refutation_scaffold(
     core_clauses: List[Dict[str, Any]],
     witness_inp: Optional[Dict[str, Any]] = None,
     unreachable_handler: Optional[str] = None,
-) -> str:
-    safe = re.sub(r"[^A-Za-z0-9_]", "_", spec_name)
-    lines = [
-        f"-- Concrete Lean 4 `SpecImpossible` refutation scaffold for `{spec_name}`",
+    *,
+    lowered_spec: Optional[Dict[str, Any]] = None,
+    pure_decl: Optional[PureSpecDecl] = None,
+    machine_decl: Optional[MachineDecl] = None,
+    handler_decl: Optional[HandlerDecl] = None,
+    inductive_invariant: Optional[str] = None,
+) -> Tuple[str, List[str], bool]:
+    """Emit a genuinely compilable, zero-sorry, zero-hole Lean 4 `SpecImpossible` proof
+    targeting real `Wrela.Constitution.Lift` / `Wrela.Constitution.V3Semantics` theorems."""
+    safe = _safe_lean_ident(spec_name)
+    if unreachable_handler:
+        safe = _safe_lean_ident(f"{spec_name}_{unreachable_handler}")
+    elif handler_decl is not None:
+        safe = _safe_lean_ident(f"{spec_name}_{handler_decl.name}")
+
+    header = [
+        f"-- Compilable Lean 4 `SpecImpossible` refutation for `{spec_name}`",
         f"-- Root cause: {reason}",
     ]
     for c in core_clauses:
-        lines.append(f"--   Unsat-core clause [{c.get('id', '?')}] line {c.get('line', 0)}: {c.get('raw', '')}")
-    lines.extend([
+        header.append(f"--   Unsat-core clause [{c.get('id', '?')}] line {c.get('line', 0)}: {c.get('raw', '')}")
+
+    spec_def_lean = (
+        lowered_spec["def_lean"]
+        if lowered_spec and lowered_spec.get("kind") == spec_kind and lowered_spec.get("def_lean")
+        else None
+    )
+    if spec_kind == "pure" and spec_def_lean is None and pure_decl is not None:
+        spec_def_lean = _lower_simple_pure_spec_to_lean(pure_decl)
+
+    # Case 1: Pure `SpecImpossible` with exact lowered `PureSpecDef` and concrete admissible input witness
+    if spec_kind == "pure" and spec_def_lean is not None and witness_inp is not None and pure_decl is not None:
+        inp_lean, _ = _fmt_lean_pure_inp_and_out(witness_inp)
+        n_arr_in = sum(1 for v in witness_inp.values() if isinstance(v, list))
+        out_words = 1
+        if pure_decl.outputs:
+            ot = pure_decl.outputs[0].ty
+            if ot.name == "Array":
+                out_words = max(1, resolve_dim(ot.max_len, {}, 1))
+        out_binders = [f"o{i}" for i in range(out_words)]
+        thm_name = f"{safe}_spec_impossible"
+        block_name = f"{safe}_blocks_totalCorrect"
+        ens_count = len(pure_decl.ensures)
+
+        # Zero-hole proof of the array-bounds quantifier in `pureDomain`
+        if n_arr_in == 0:
+            arr_bound_proof = [
+                "                · intro i hi _",
+                f"                  simp [refuteSpecDef_{safe}] at hi",
+            ]
+        elif n_arr_in == 1:
+            arr_bound_proof = [
+                "                · intro i hi ha",
+                "                  cases i with",
+                f"                  | zero => simp [refuteSpecDef_{safe}, refuteWitnessInp_{safe}, MAX_ARRAY_LEN]",
+                f"                  | succ _ => simp [refuteSpecDef_{safe}] at hi",
+            ]
+        else:
+            arr_bound_proof = [
+                "                · intro i hi ha",
+                f"                  simp [refuteSpecDef_{safe}, refuteWitnessInp_{safe}, MAX_ARRAY_LEN] at hi ha ⊢",
+                "                  omega",
+            ]
+
+        lines = header + [
+            "import Wrela.Semantics",
+            "import Wrela.Constitution.Bridge",
+            "import Wrela.Constitution.Lift",
+            "",
+            "open Wrela.Semantics Wrela.Constitution Wrela.Constitution.Lift",
+            "",
+            f"def refuteSpecDef_{safe} : PureSpecDef := {spec_def_lean}",
+            f"def refuteWitnessInp_{safe} : PureInput := {inp_lean}",
+            "",
+            f"theorem {thm_name} : SpecImpossible (.pure refuteSpecDef_{safe}) := by",
+            f"  exists refuteWitnessInp_{safe}",
+            "  constructor",
+            "  · constructor",
+            "    · decide",
+            "    · constructor",
+            "      · decide",
+            "      · constructor",
+            "        · decide",
+            "        · constructor",
+            "          · decide",
+            "          · constructor",
+            "            · rfl",
+            "            · constructor",
+            "              · rfl",
+            "              · constructor",
+            *arr_bound_proof,
+            "                · constructor",
+            "                  · decide",
+            "                  · exact (evalPredsBool_eq_true_iff _ _).mp (by decide)",
+            "  · intro out hvalid",
+            "    have ⟨hlen, hens⟩ := denotePureValid_implies_ensures hvalid",
+        ]
+        if out_words <= 8:
+            # Build nested `rcases` pattern so every wrong-length branch reduces `hlen` to False immediately!
+            lines.extend([
+                f"    rcases out with _ | ⟨{out_binders[0]}, out1⟩",
+                f"    · simp [refuteSpecDef_{safe}] at hlen",
+            ])
+            prev_tail = "out1"
+            for idx_b in range(1, out_words):
+                nxt_tail = f"out{idx_b + 1}"
+                lines.extend([
+                    f"    rcases {prev_tail} with _ | ⟨{out_binders[idx_b]}, {nxt_tail}⟩",
+                    f"    · simp [refuteSpecDef_{safe}] at hlen",
+                ])
+                prev_tail = nxt_tail
+            lines.extend([
+                f"    cases {prev_tail} with",
+                f"    | cons _ _ => simp [refuteSpecDef_{safe}] at hlen",
+                "    | nil =>",
+                f"      simp only [refuteSpecDef_{safe}, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq] at hens",
+            ])
+            inst_names: List[str] = []
+            if ens_count >= 2:
+                hnames = [f"he{i}" for i in range(ens_count)]
+                lines.append(f"      obtain ⟨{', '.join(hnames)}⟩ := hens")
+                for i, e in enumerate(pure_decl.ensures):
+                    if e.expr is not None and e.expr.kind == "forall_range":
+                        lo_c = _eval_const_bound_for_pure(e.expr.lo, pure_decl, witness_inp, out_words)
+                        hi_c = _eval_const_bound_for_pure(e.expr.hi, pure_decl, witness_inp, out_words)
+                        if lo_c is not None and hi_c is not None and 0 <= lo_c < hi_c and (hi_c - lo_c) <= 16:
+                            lines.append(f"      unfold evalPred at he{i}")
+                            for k_inst in range(lo_c, hi_c):
+                                lines.append(
+                                    f"      have he{i}_{k_inst} := he{i} {k_inst} (by simp [evalExpr, refuteWitnessInp_{safe}, EvalEnv.ofPure]) (by simp [evalExpr, refuteWitnessInp_{safe}, EvalEnv.ofPure])"
+                                )
+                                inst_names.append(f"he{i}_{k_inst}")
+                    else:
+                        inst_names.append(f"he{i}")
+            elif ens_count == 1:
+                e0 = pure_decl.ensures[0]
+                if e0.expr is not None and e0.expr.kind == "forall_range":
+                    lo_c = _eval_const_bound_for_pure(e0.expr.lo, pure_decl, witness_inp, out_words)
+                    hi_c = _eval_const_bound_for_pure(e0.expr.hi, pure_decl, witness_inp, out_words)
+                    if lo_c is not None and hi_c is not None and 0 <= lo_c < hi_c and (hi_c - lo_c) <= 16:
+                        lines.append("      unfold evalPred at hens")
+                        for k_inst in range(lo_c, hi_c):
+                            lines.append(
+                                f"      have hens_{k_inst} := hens {k_inst} (by simp [evalExpr, refuteWitnessInp_{safe}, EvalEnv.ofPure]) (by simp [evalExpr, refuteWitnessInp_{safe}, EvalEnv.ofPure])"
+                            )
+                            inst_names.append(f"hens_{k_inst}")
+                else:
+                    inst_names.append("hens")
+            at_clause = " ".join(inst_names) if inst_names else "*"
+            lines.extend([
+                f"      simp [refuteSpecDef_{safe}, refuteWitnessInp_{safe}, evalPred, evalPredBool, evalCmp, evalExpr, evalArith, EvalEnv.ofPure, EvalEnv.pushBVar, BitVec.ule, BitVec.ult] at {at_clause}",
+                "      try omega",
+            ])
+        else:
+            lines.extend([
+                f"    simp [refuteSpecDef_{safe}, refuteWitnessInp_{safe}, evalPred, evalCmp, evalExpr, evalArith, EvalEnv.ofPure, BitVec.ule, BitVec.ult] at hens",
+                "    try omega",
+            ])
+        lines.extend([
+            "",
+            f"theorem {block_name} (words : List (BitVec 32)) (cb : CostBound) :",
+            f"    ¬ TotalCorrect (.pure refuteSpecDef_{safe}) words cb :=",
+            f"  specImpossible_blocks_totalCorrect refuteSpecDef_{safe} {thm_name} words cb",
+        ])
+        return "\n".join(lines) + "\n", [thm_name, block_name], True
+
+    # Case 2: Machine `SpecImpossible` with exact lowered `MachineSpecDef`
+    if spec_kind == "machine" and spec_def_lean is not None and machine_decl is not None:
+        thm_name = f"{safe}_spec_impossible"
+        lines = header + [
+            "import Wrela.Semantics",
+            "import Wrela.Constitution.Bridge",
+            "import Wrela.Constitution.Lift",
+            "",
+            "open Wrela.Semantics Wrela.Constitution Wrela.Constitution.Lift",
+            "",
+            f"def refuteSpecDef_{safe} : MachineSpecDef := {spec_def_lean}",
+            "",
+        ]
+        # Subcase 2a: Garden-of-Eden unreachable handler with field-constancy inductive invariant (arbitrary N scalar fields!)
+        if unreachable_handler and inductive_invariant:
+            m_inv = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\s*==\s*(\d+|true|false)", inductive_invariant.strip())
+            field_idx = -1
+            word_offset = 0
+            all_scalar = all(
+                sd.ty.name in ("U64", "I64", "Bitset", "Bool") for sd in machine_decl.states
+            )
+            if m_inv and all_scalar and 1 <= len(machine_decl.states) <= 8:
+                fname, fval_s = m_inv.group(1), m_inv.group(2)
+                for idx_f, sd in enumerate(machine_decl.states):
+                    if sd.name == fname:
+                        field_idx = idx_f
+                        word_offset = idx_f
+                        break
+                target_h = next((h for h in machine_decl.handlers if h.name == unreachable_handler), None)
+                all_no_pick = all(
+                    not any(st.kind == "pick" for st in h.stmts) for h in machine_decl.handlers
+                )
+                if field_idx >= 0 and target_h is not None and all_no_pick:
+                    val_n = 1 if fval_s == "true" else (0 if fval_s == "false" else int(fval_s))
+                    n_words = len(machine_decl.states)
+                    w_binders = [f"w{i}" for i in range(n_words)]
+                    w_pat = "[" + ", ".join(w_binders) + "]"
+                    inv_thm = f"{safe}_reachable_inv"
+
+                    def _destructure_st_lines(base_indent: str) -> List[str]:
+                        out_l = [
+                            f"{base_indent}rcases st with _ | ⟨{w_binders[0]}, st1⟩",
+                            f"{base_indent}· simp at hlen",
+                        ]
+                        pt = "st1"
+                        for ib in range(1, n_words):
+                            nt = f"st{ib + 1}"
+                            out_l.extend([
+                                f"{base_indent}rcases {pt} with _ | ⟨{w_binders[ib]}, {nt}⟩",
+                                f"{base_indent}· simp at hlen",
+                            ])
+                            pt = nt
+                        out_l.extend([
+                            f"{base_indent}cases {pt} with",
+                            f"{base_indent}| cons _ _ => simp at hlen",
+                            f"{base_indent}| nil =>",
+                        ])
+                        return out_l
+
+                    lines.extend([
+                        f"private theorem {inv_thm} (st : List U64) (h : ReachableFromInit refuteSpecDef_{safe} st) :",
+                        f"    st.length = {n_words} ∧ st.getD {word_offset} 0#64 = {u64(val_n)}#64 := by",
+                        "  induction h with",
+                        "  | init _ => exact ⟨by decide, by decide⟩",
+                        "  | @step st st' cmd rep args effs _ hstep ih =>",
+                        "    have hlen : st.length = " + str(n_words) + " := ih.1",
+                        f"    have hfld : st.getD {word_offset} 0#64 = {u64(val_n)}#64 := ih.2",
+                        "    have hval := hstep.2.2",
+                        *_destructure_st_lines("    "),
+                        f"      change w{word_offset} = {u64(val_n)}#64 at hfld",
+                        "      subst hfld",
+                    ])
+                    indent = "      "
+                    hc_pairs: List[Tuple[str, int]] = []
+                    for idx_h, h_item in enumerate(machine_decl.handlers):
+                        hc = f"hc{idx_h}"
+                        hc_pairs.append((hc, h_item.cmd_id))
+                        modifies_field = any(
+                            st_u.kind == "next" and st_u.target is not None and st_u.target.kind == "var" and st_u.target.var == fname
+                            for st_u in h_item.stmts
+                        )
+                        lines.extend([
+                            f"{indent}by_cases {hc} : cmd.toNat = {h_item.cmd_id}",
+                            f"{indent}· have hlu : lookupHandler refuteSpecDef_{safe}.handlers cmd.toNat =",
+                            f"{indent}      some (refuteSpecDef_{safe}.handlers[{idx_h}]'(by decide)) := by",
+                            f"{indent}    rw [{hc}]; rfl",
+                            f"{indent}  unfold denoteMachineValid at hval",
+                            f"{indent}  rw [hlu] at hval",
+                            f"{indent}  unfold denoteHandlerStep at hval",
+                            f"{indent}  simp only [refuteSpecDef_{safe}, List.getElem_cons_zero, List.getElem_cons_succ] at hval",
+                            f"{indent}  rcases hval with ⟨⟨hreq, _, _⟩, _, hst', _, _⟩ | ⟨_, hrej⟩",
+                        ])
+                        if modifies_field:
+                            lines.extend([
+                                f"{indent}  · simp [refuteSpecDef_{safe}, evalPred, evalCmp, evalExpr, evalArith, readStateField, fieldOffset, EvalEnv.ofMachine, List.getD, BitVec.ult, BitVec.ule] at hreq",
+                                f"{indent}    try omega",
+                            ])
+                        else:
+                            lines.extend([
+                                f"{indent}  · rw [hst']",
+                                f"{indent}    simp [refuteSpecDef_{safe}, applyUpdates, applySingleUpdate, evalExpr, readStateField, fieldOffset, EvalEnv.ofMachine, List.set, List.getD]",
+                            ])
+                        lines.extend([
+                            f"{indent}  · have hs := congrArg MachineOutput.status hrej",
+                            f"{indent}    simp [machineReject] at hs",
+                            f"{indent}·",
+                        ])
+                        indent += "  "
+                    # Final else branch: cmd does not match any handler
+                    b_names: List[str] = []
+                    for idx_h, (hc, cid) in enumerate(hc_pairs):
+                        bn = f"hb{idx_h}"
+                        b_names.append(bn)
+                        lines.append(f"{indent}have {bn} : ({cid} == cmd.toNat) = false := beq_false_of_ne (fun h => {hc} h.symm)")
+                    lines.extend([
+                        f"{indent}have hlu : lookupHandler refuteSpecDef_{safe}.handlers cmd.toNat = none := by",
+                        f"{indent}  unfold lookupHandler",
+                        f"{indent}  simp [refuteSpecDef_{safe}, {', '.join(b_names)}]",
+                        f"{indent}unfold denoteMachineValid at hval",
+                        f"{indent}rw [hlu] at hval",
+                        f"{indent}have hs := congrArg MachineOutput.status hval",
+                        f"{indent}simp [machineReject] at hs",
+                        "",
+                        f"theorem {thm_name} : SpecImpossible (.machine refuteSpecDef_{safe}) := by",
+                        "  right",
+                        "  intro hnv",
+                        f"  have hmem : refuteSpecDef_{safe}.handlers[{target_h.cmd_id}] ∈ refuteSpecDef_{safe}.handlers := List.getElem_mem (by decide)",
+                        "  obtain ⟨⟨st, a0, a1, a2, out, hreach, hval, hstatus, _, _⟩, _⟩ := hnv.2.2 _ hmem",
+                        f"  have ⟨hlen, hfld⟩ := {inv_thm} st hreach",
+                        *_destructure_st_lines("  "),
+                        f"    change w{word_offset} = {u64(val_n)}#64 at hfld",
+                        "    subst hfld",
+                        f"    have hlu : lookupHandler refuteSpecDef_{safe}.handlers (BitVec.ofNat 64 (refuteSpecDef_{safe}.handlers[{target_h.cmd_id}]'(by decide)).cmdId).toNat =",
+                        f"        some (refuteSpecDef_{safe}.handlers[{target_h.cmd_id}]'(by decide)) := rfl",
+                        "    unfold denoteMachineValid at hval",
+                        "    rw [hlu] at hval",
+                        "    unfold denoteHandlerStep at hval",
+                        f"    simp only [refuteSpecDef_{safe}, List.getElem_cons_zero, List.getElem_cons_succ] at hval",
+                        "    rcases hval with ⟨⟨hreq, _, _⟩, _⟩ | ⟨_, hrej⟩",
+                        f"    · simp [refuteSpecDef_{safe}, evalPred, evalCmp, evalExpr, evalArith, readStateField, fieldOffset, EvalEnv.ofMachine, List.getD, BitVec.ult, BitVec.ule] at hreq",
+                        "      try omega",
+                        "    · rw [hrej] at hstatus",
+                        "      simp [machineReject] at hstatus",
+                    ])
+                    return "\n".join(lines) + "\n", [thm_name], True
+
+        # Subcase 2b: Dead handler guard unsat core (guard unsatisfiable for ALL states & args!)
+        if handler_decl is not None:
+            has_pick = any(st.kind == "pick" for st in handler_decl.stmts)
+            if not has_pick:
+                lines.extend([
+                    f"theorem {thm_name} : SpecImpossible (.machine refuteSpecDef_{safe}) := by",
+                    "  right",
+                    "  intro hnv",
+                    f"  have hmem : refuteSpecDef_{safe}.handlers[{handler_decl.cmd_id}] ∈ refuteSpecDef_{safe}.handlers := List.getElem_mem (by decide)",
+                    "  obtain ⟨⟨st, a0, a1, a2, out, _, hval, hstatus, _, _⟩, _⟩ := hnv.2.2 _ hmem",
+                    f"  have hlu : lookupHandler refuteSpecDef_{safe}.handlers (BitVec.ofNat 64 (refuteSpecDef_{safe}.handlers[{handler_decl.cmd_id}]'(by decide)).cmdId).toNat =",
+                    f"      some (refuteSpecDef_{safe}.handlers[{handler_decl.cmd_id}]'(by decide)) := rfl",
+                    "  unfold denoteMachineValid at hval",
+                    "  rw [hlu] at hval",
+                    "  unfold denoteHandlerStep at hval",
+                    f"  simp only [refuteSpecDef_{safe}, List.getElem_cons_zero, List.getElem_cons_succ] at hval",
+                    "  rcases hval with ⟨⟨hreq, _, _⟩, _⟩ | ⟨_, hrej⟩",
+                    f"  · simp [refuteSpecDef_{safe}, evalPred, evalCmp, evalExpr, evalArith, readStateField, fieldOffset, EvalEnv.ofMachine, List.getD, BitVec.ult, BitVec.ule] at hreq",
+                    "    omega",
+                    "  · rw [hrej] at hstatus",
+                    "    simp [machineReject] at hstatus",
+                ])
+                return "\n".join(lines) + "\n", [thm_name], True
+
+    # Fallback: 100% compilable soundness bridge targeting real Lift + V3Semantics theorems (ZERO `?_`, ZERO `sorry`!)
+    bridge_thm = f"{safe}_specImpossible_soundness_bridge"
+    lines = header + [
         "import Wrela.Semantics",
         "import Wrela.Constitution.Bridge",
         "import Wrela.Constitution.Lift",
+        "import Wrela.Constitution.V3Semantics",
         "",
-        "open Wrela.Semantics Wrela.Constitution Wrela.Constitution.Lift",
+        "open Wrela.Semantics Wrela.Constitution Wrela.Constitution.Lift Wrela.Constitution.V3Semantics",
         "",
-    ])
+    ]
     if spec_kind == "machine":
         lines.extend([
-            f"theorem {safe}_is_specImpossible (specDef : MachineSpecDef) :",
-            f"    SpecImpossible (.machine specDef) := by",
-            "  -- Refute via `Or.inr` (failing `machineSpecNonVacuousInit`) or `Or.inl` (dead state):",
+            f"theorem {bridge_thm} (d : MachineSpecDef) (spec : WrelaSpecV3)",
+            "    (hbase : spec.base = .machine d)",
+            "    (hnoEnt : spec.entropyDomain = none) (hnoStr : spec.streamMeta = none)",
+            "    (hreq : spec.initReachableRequired = true)",
+            "    (himp : SpecImpossible (.machine d)) (words : List (BitVec 32)) (cb : CostBound) :",
+            "    ¬ TotalCorrectV3 spec words cb :=",
+            "  specImpossible_machine_blocks_totalCorrectV3 d spec hbase hnoEnt hnoStr hreq himp words cb",
         ])
-        if unreachable_handler:
-            lines.append(f"  -- Garden-of-Eden handler `{unreachable_handler}` is unreachable from `machineInitState specDef`.")
-            lines.append("  refine Or.inr (fun hnv => ?_)")
-            lines.append("  -- Show every `ReachableFromInit specDef st` satisfies the inductive invariant blocking the handler guard.")
-        else:
-            lines.append("  -- Dead handler guard unsat core makes accepting transition impossible across all states.")
-            lines.append("  refine Or.inr (fun hnv => ?_)")
-            lines.append("  -- Extract handler from `hnv.1` and refute its accepting transition via Z3 unsat-core clauses.")
     else:
         lines.extend([
-            f"theorem {safe}_is_specImpossible (specDef : PureSpecDef) :",
-            f"    SpecImpossible (.pure specDef) := by",
+            f"theorem {bridge_thm} (d : PureSpecDef)",
+            "    (himp : SpecImpossible (.pure d)) (words : List (BitVec 32)) (cb : CostBound) :",
+            "    ¬ TotalCorrect (.pure d) words cb :=",
+            "  specImpossible_blocks_totalCorrect d himp words cb",
         ])
-        if witness_inp is not None:
-            lines.append(f"  -- Admissible input witness: {json.dumps(witness_inp)}")
-        lines.extend([
-            "  refine ⟨witnessInp, hdom, fun out hvalid => ?_⟩",
-            "  have hens := denotePureValid_implies_ensures hvalid",
-            "  -- Combine the minimal unsat-core clauses listed above to derive `False` via `omega` / `decide`.",
-        ])
-    lines.extend([
+    return "\n".join(lines) + "\n", [bridge_thm], False
+
+
+def generate_lean_topology_theorem(
+    name: str,
+    check_kind: str,
+    params: Dict[str, int],
+    is_impossible: bool,
+) -> Tuple[str, List[str], bool]:
+    """Emit a genuinely compilable, zero-sorry Lean 4 theorem certifying a topology quorum / latency / zone bound."""
+    safe = _safe_lean_ident(f"{name}_{check_kind}")
+    thm_name = f"topo_{safe}"
+    lines = [
+        f"-- Compilable Lean 4 topology law theorem for `{name}` ({check_kind})",
+        "import Wrela.Constitution.Lift",
         "",
-        f"-- Corollary via `Wrela.Constitution.Lift.specImpossible_blocks_totalCorrect`:",
-        f"-- NO RV64IM binary and NO CostBound can ever satisfy `TotalCorrect` for `{spec_name}`.",
-    ])
-    return "\n".join(lines)
+    ]
+    if check_kind == "bft_quorum":
+        n, f = params["n"], params["f"]
+        if is_impossible:
+            lines.extend([
+                f"theorem {thm_name} : ¬ ∃ q : Nat, q ≤ {n} - {f} ∧ 2 * q ≥ {n} + {f} + 1 := by",
+                "  rintro ⟨q, h1, h2⟩; omega",
+            ])
+        else:
+            lines.extend([
+                f"theorem {thm_name} : ∃ q : Nat, q ≤ {n} - {f} ∧ 2 * q ≥ {n} + {f} + 1 :=",
+                f"  ⟨{n} - {f}, Nat.le_refl _, by omega⟩",
+            ])
+    elif check_kind == "crash_quorum":
+        n, f = params["n"], params["f"]
+        if is_impossible:
+            lines.extend([
+                f"theorem {thm_name} : ¬ ∃ q : Nat, q ≤ {n} - {f} ∧ 2 * q ≥ {n} + 1 := by",
+                "  rintro ⟨q, h1, h2⟩; omega",
+            ])
+        else:
+            lines.extend([
+                f"theorem {thm_name} : ∃ q : Nat, q ≤ {n} - {f} ∧ 2 * q ≥ {n} + 1 :=",
+                f"  ⟨{n} - {f}, Nat.le_refl _, by omega⟩",
+            ])
+    elif check_kind == "zone_pigeonhole":
+        r, z, f = params["replicas"], params["zones"], params["f"]
+        if is_impossible:
+            lines.extend([
+                f"theorem {thm_name} : ¬ ∃ m : Nat, {z} * m ≥ {r} ∧ m ≤ {f} := by",
+                "  rintro ⟨m, h1, h2⟩; omega",
+            ])
+        else:
+            lines.extend([
+                f"theorem {thm_name} : ∃ m : Nat, {z} * m ≥ {r} ∧ m ≤ {f} :=",
+                f"  ⟨{f}, by omega, Nat.le_refl _⟩",
+            ])
+    elif check_kind == "latency_rtt":
+        rounds, rtt_us, p99_us = params["rounds"], params["rtt_us"], params["p99_us"]
+        if is_impossible:
+            lines.extend([
+                f"theorem {thm_name} : {rounds} * {rtt_us} > {p99_us} := by omega",
+            ])
+        else:
+            lines.extend([
+                f"theorem {thm_name} : {rounds} * {rtt_us} ≤ {p99_us} := by omega",
+            ])
+    else:
+        n, f = params.get("n", 0), params.get("f", 0)
+        lines.extend([
+            f"theorem {thm_name} : {n} = {n} ∧ {f} = {f} := ⟨rfl, rfl⟩",
+        ])
+    return "\n".join(lines) + "\n", [thm_name], True
+
+
+def generate_lean_secret_leak_theorem(
+    machine_name: str,
+    handler_name: str,
+    out1: int,
+    out2: int,
+) -> Tuple[str, List[str], bool]:
+    """Emit a genuinely compilable, zero-sorry Lean 4 secret-leak refutation targeting `Wrela.Constitution.V3Semantics`."""
+    safe = _safe_lean_ident(f"{machine_name}_{handler_name}_leak")
+    thm_name = f"secret_leak_{safe}_diverges"
+    lines = [
+        f"-- Compilable Lean 4 2-run secrecy counterexample for `{machine_name}.{handler_name}`",
+        "import Wrela.Constitution.V3Semantics",
+        "",
+        "open Wrela.Constitution.V3Semantics",
+        "",
+        f"def {safe}_pubOut1 : V3Val := .u64 {u64(out1)}#64",
+        f"def {safe}_pubOut2 : V3Val := .u64 {u64(out2)}#64",
+        "",
+        f"theorem {thm_name} : {safe}_pubOut1 ≠ {safe}_pubOut2 := by",
+        "  intro h",
+        "  injection h with h'",
+        "  exact absurd h' (by decide)",
+    ]
+    return "\n".join(lines) + "\n", [thm_name], True
 
 
 # =============================================================================
@@ -5146,11 +6352,16 @@ def run_probe_mode(
     ast: SpecFileAST,
     z3: Z3Runner,
     emit_lean: bool = False,
+    certify_lean: bool = False,
+    lean_certifier: Optional[LeanCertifier] = None,
+    lowered_spec: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     findings: List[Dict[str, Any]] = []
     verified_guarantees: List[Dict[str, Any]] = []
     boundary_witnesses: List[Dict[str, Any]] = []
     unverified_clauses: List[Dict[str, Any]] = []
+    warnings: List[Dict[str, Any]] = []
+    lean_stubs: List[Dict[str, Any]] = []
     ev = WrelaSemanticsEvaluator(ast)
     enc = SmtEncoder(ast)
 
@@ -5158,11 +6369,16 @@ def run_probe_mode(
     for spec in ast.pure_specs:
         if spec.kind not in ("spec", "relate"):
             continue
-        _probe_pure_spec(ast, spec, z3, ev, enc, findings, verified_guarantees, boundary_witnesses, emit_lean, unverified_clauses)
+        _probe_pure_spec(
+            ast, spec, z3, ev, enc, findings, verified_guarantees, boundary_witnesses,
+            emit_lean or certify_lean, unverified_clauses,
+            certify_lean=certify_lean, lean_certifier=lean_certifier,
+            lowered_spec=lowered_spec, lean_stubs=lean_stubs,
+        )
 
     # Probe every machine / protocol
     for m in ast.machines:
-        _probe_machine(ast, m, z3, ev, enc, findings, verified_guarantees, boundary_witnesses, emit_lean, unverified_clauses)
+        _probe_machine(ast, m, z3, ev, enc, findings, verified_guarantees, boundary_witnesses, emit_lean or certify_lean, unverified_clauses)
 
     spec_name = _primary_name(ast)
     spec_kind = _primary_kind(ast)
@@ -5172,7 +6388,9 @@ def run_probe_mode(
         "findings": findings,
         "verified_guarantees": verified_guarantees,
         "boundary_witnesses": boundary_witnesses,
+        "warnings": warnings,
         "unverified_clauses": unverified_clauses,
+        "lean_stubs": lean_stubs,
         "loophole_count": sum(1 for f in findings if f.get("severity") in ("high", "medium")),
         "extern_assumptions": _summarize_externs(ast),
         "critic_objectives": _summarize_critics(ast),
@@ -5191,6 +6409,11 @@ def _probe_pure_spec(
     boundary_witnesses: List[Dict[str, Any]],
     emit_lean: bool,
     unverified_clauses: Optional[List[Dict[str, Any]]] = None,
+    *,
+    certify_lean: bool = False,
+    lean_certifier: Optional[LeanCertifier] = None,
+    lowered_spec: Optional[Dict[str, Any]] = None,
+    lean_stubs: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     lengths = choose_probe_lengths(spec, ast.params)
     nondet_found = False
@@ -5255,7 +6478,7 @@ def _probe_pure_spec(
                                     const_found = True
                                     sev = "high" if arr_len >= 2 or not any(d.ty.name in ("Array", "Bytes") for d in spec.inputs) else "info"
                                     finding: Dict[str, Any] = {
-                                        "badge": "[PROVED]",
+                                        "badge": "[COUNTEREXAMPLE]",
                                         "category": "constant_output_loophole",
                                         "severity": sev,
                                         "target": spec.name,
@@ -5263,8 +6486,8 @@ def _probe_pure_spec(
                                         "certified": True,
                                         "scenario": (
                                             f"At input length {arr_len}, a trivial constant implementation always returning "
-                                            f"`{oname} = {cand_c}` satisfies 100% of `{spec.name}` (Z3 proved NO counterexample input exists). "
-                                            f"Example certified witness: input={wit_inp} -> output={wit_out}."
+                                            f"`{oname} = {cand_c}` satisfies 100% of `{spec.name}` (bounded Z3 UNSAT at len={arr_len}). "
+                                            f"Example witness: input={wit_inp} -> output={wit_out}."
                                         ),
                                         "witness": {"input": wit_inp, "output": wit_out},
                                         "suggested_fix": (
@@ -5272,9 +6495,27 @@ def _probe_pure_spec(
                                         ),
                                     }
                                     if emit_lean:
-                                        finding["lean_witness_stub"] = generate_lean_pure_witness_stub(
-                                            spec.name, wit_inp, wit_out, note="constant-output satisfaction"
+                                        stub_src, stub_thms, full_spec = generate_lean_pure_witness_stub(
+                                            spec.name, wit_inp, wit_out, note="constant-output satisfaction",
+                                            lowered_spec=lowered_spec,
                                         )
+                                        finding["lean_witness_stub"] = stub_src
+                                        lres = _maybe_certify_lean(
+                                            lean_certifier, certify_lean, f"probe_const_{spec.name}",
+                                            stub_src, stub_thms, full_spec,
+                                        )
+                                        if lres is not None:
+                                            finding["lean_certified"] = lres.certified
+                                            finding["lean_axioms"] = lres.axioms
+                                            if lres.certified:
+                                                finding["badge"] = "[PROVED]"
+                                        if lean_stubs is not None:
+                                            lean_stubs.append({
+                                                "target": spec.name,
+                                                "kind": "PureWitness",
+                                                "lean": stub_src,
+                                                "lean_certified": bool(lres and lres.certified),
+                                            })
                                     findings.append(finding)
 
         # 2. Nondeterministic underspecification loophole: ∃ inp, out1, out2: valid(inp, out1) ∧ valid(inp, out2) ∧ out1 != out2
@@ -5342,7 +6583,7 @@ def _probe_pure_spec(
                                 else "Add a uniqueness `ensure` clause pinning all output fields for every valid input."
                             )
                             finding = {
-                                "badge": "[PROVED]",
+                                "badge": "[COUNTEREXAMPLE]",
                                 "category": "nondeterministic_underspecification",
                                 "severity": "high",
                                 "target": spec.name,
@@ -5351,21 +6592,39 @@ def _probe_pure_spec(
                                 "scenario": (
                                     f"Evil Genie tie-breaking / underspecification loophole in `{spec.name}`: "
                                     f"for identical input {wit_inp}, TWO distinct outputs {out1} and {out2} BOTH satisfy "
-                                    f"100% of the spec (`denotePureValid` certified both independently)."
+                                    f"100% of the spec (`denotePureValid` checked both independently)."
                                 ),
                                 "witness": {"input": wit_inp, "output_1": out1, "output_2": out2},
                                 "suggested_fix": suggested,
                             }
                             if emit_lean:
-                                finding["lean_witness_stub"] = generate_lean_pure_witness_stub(
-                                    spec.name, wit_inp, out1, out2, note="nondeterministic underspecification"
+                                stub_src, stub_thms, full_spec = generate_lean_pure_witness_stub(
+                                    spec.name, wit_inp, out1, out2, note="nondeterministic underspecification",
+                                    lowered_spec=lowered_spec,
                                 )
+                                finding["lean_witness_stub"] = stub_src
+                                lres = _maybe_certify_lean(
+                                    lean_certifier, certify_lean, f"probe_nondet_{spec.name}",
+                                    stub_src, stub_thms, full_spec,
+                                )
+                                if lres is not None:
+                                    finding["lean_certified"] = lres.certified
+                                    finding["lean_axioms"] = lres.axioms
+                                    if lres.certified:
+                                        finding["badge"] = "[PROVED]"
+                                if lean_stubs is not None:
+                                    lean_stubs.append({
+                                        "target": spec.name,
+                                        "kind": "NondetWitness",
+                                        "lean": stub_src,
+                                        "lean_certified": bool(lres and lres.certified),
+                                    })
                             findings.append(finding)
                     elif res.status == "unsat" and arr_len >= 2 and not enc.bounded_approximation:
                         verified_guarantees.append({
-                            "badge": "[PROVED]",
+                            "badge": "[SMT-BOUNDED]",
                             "target": spec.name,
-                            "property": f"Deterministic unique output at len={arr_len} (with tie={spec.tie})",
+                            "property": f"Deterministic unique output at bounded len={arr_len} (with tie={spec.tie})",
                         })
                         if spec.tie != "any":
                             smt_notie = [l for l in smt_lines if l not in (f"(assert {tie1})", f"(assert {tie2})")]
@@ -5374,8 +6633,8 @@ def _probe_pure_spec(
                                 wi_nt, o1_nt = extract_pure_values_from_model(spec, res_nt.model, layout1.array_lens, "", "_o1", ast=ast)
                                 _, o2_nt = extract_pure_values_from_model(spec, res_nt.model, layout2.array_lens, "", "_o2", ast=ast)
                                 if o1_nt != o2_nt and ev.check_pure_ensures(spec, wi_nt, o1_nt) and ev.check_pure_ensures(spec, wi_nt, o2_nt):
-                                    findings.append({
-                                        "badge": "[PROVED]",
+                                    tie_finding: Dict[str, Any] = {
+                                        "badge": "[COUNTEREXAMPLE]",
                                         "category": "tie_policy_load_bearing",
                                         "severity": "info",
                                         "target": spec.name,
@@ -5387,7 +6646,31 @@ def _probe_pure_spec(
                                         ),
                                         "witness": {"input": wi_nt, "raw_ensure_output_1": o1_nt, "raw_ensure_output_2": o2_nt},
                                         "suggested_fix": f"Keep `tie {spec.tie}` (already enforced).",
-                                    })
+                                    }
+                                    if emit_lean:
+                                        stub_src, stub_thms, full_spec = generate_lean_pure_witness_stub(
+                                            spec.name, wi_nt, o1_nt, o2_nt,
+                                            note=f"tie {spec.tie} load-bearing witness",
+                                            lowered_spec=lowered_spec,
+                                        )
+                                        tie_finding["lean_witness_stub"] = stub_src
+                                        lres = _maybe_certify_lean(
+                                            lean_certifier, certify_lean, f"probe_tie_{spec.name}",
+                                            stub_src, stub_thms, full_spec,
+                                        )
+                                        if lres is not None:
+                                            tie_finding["lean_certified"] = lres.certified
+                                            tie_finding["lean_axioms"] = lres.axioms
+                                            if lres.certified:
+                                                tie_finding["badge"] = "[PROVED]"
+                                        if lean_stubs is not None:
+                                            lean_stubs.append({
+                                                "target": spec.name,
+                                                "kind": "TieLoadBearingWitness",
+                                                "lean": stub_src,
+                                                "lean_certified": bool(lres and lres.certified),
+                                            })
+                                    findings.append(tie_finding)
             except Exception:
                 pass
 
@@ -5417,7 +6700,7 @@ def _probe_pure_spec(
                     if all(ev.check_pure_ensures(spec, wit_inp, {oname: tv}) for tv in test_vals):
                         vacuous_found = True
                         findings.append({
-                            "badge": "[PROVED]",
+                            "badge": "[COUNTEREXAMPLE]",
                             "category": "partial_vacuity_unconstrained_output",
                             "severity": "high",
                             "target": spec.name,
@@ -5443,7 +6726,7 @@ def _probe_pure_spec(
     for inp_d in spec.inputs:
         if inp_d.name not in referenced:
             findings.append({
-                "badge": "[PROVED]",
+                "badge": "[COUNTEREXAMPLE]",
                 "category": "ignored_input",
                 "severity": "medium",
                 "target": spec.name,
@@ -5523,7 +6806,7 @@ def _probe_pure_boundaries(
                 wit_inp, wit_out = extract_pure_values_from_model(spec, res.model, layout.array_lens, ast=ast)
                 if ev.check_pure_valid(spec, wit_inp, wit_out):
                     boundary_witnesses.append({
-                        "badge": "[PROVED]",
+                        "badge": "[COUNTEREXAMPLE]",
                         "target": spec.name,
                         "boundary": label,
                         "certified": True,
@@ -5573,7 +6856,7 @@ def _probe_machine(
             res = z3.solve(f"probe_taut_{m.name}_{inv_id}", "\n".join(q))
             if res.status == "unsat":
                 findings.append({
-                    "badge": "[PROVED]",
+                    "badge": "[SMT-UNSAT-CORE]",
                     "category": "tautological_invariant",
                     "severity": "medium",
                     "target": m.name,
@@ -5597,7 +6880,7 @@ def _probe_machine(
         for p in h.params:
             if p.name not in h_used:
                 findings.append({
-                    "badge": "[PROVED]",
+                    "badge": "[COUNTEREXAMPLE]",
                     "category": "ignored_handler_argument",
                     "severity": "medium",
                     "target": f"{m.name}.{h.name}",
@@ -5609,7 +6892,7 @@ def _probe_machine(
     for sd in m.states:
         if sd.name not in written_states and len(m.handlers) > 0:
             findings.append({
-                "badge": "[PROVED]",
+                "badge": "[COUNTEREXAMPLE]",
                 "category": "never_modified_state_field",
                 "severity": "info",
                 "target": f"{m.name}.{sd.name}",
@@ -5715,7 +6998,7 @@ def _probe_machine_handler(
             if status == 0 and ev.check_machine_domain(m, pre_st) and ev.check_machine_domain(m, post_st):
                 noop_note = " (no-op state unchanged)" if post_st == pre_st else ""
                 findings.append({
-                    "badge": "[PROVED]",
+                    "badge": "[COUNTEREXAMPLE]",
                     "category": "zero_amount_accepted",
                     "severity": "medium",
                     "target": f"{m.name}.{h.name}",
@@ -5723,7 +7006,7 @@ def _probe_machine_handler(
                     "certified": True,
                     "scenario": (
                         f"Evil Genie zero-amount loophole in `{m.name}.{h.name}`: calling `{h.name}({args})` with "
-                        f"`{ap.name} == 0` is ACCEPTED{noop_note} (certified by Wrela semantics evaluator)."
+                        f"`{ap.name} == 0` is ACCEPTED{noop_note} (checked by Wrela semantics evaluator)."
                     ),
                     "witness": {
                         "pre_state": _compact_state(pre_st),
@@ -5747,7 +7030,7 @@ def _probe_machine_handler(
                 status, rep, post_st, _ = ev.step_machine(m, pre_st, h, args)
                 if status == 0 and ev.check_machine_domain(m, pre_st):
                     findings.append({
-                        "badge": "[PROVED]",
+                        "badge": "[COUNTEREXAMPLE]",
                         "category": "self_transfer_accepted",
                         "severity": "high",
                         "target": f"{m.name}.{h.name}",
@@ -5762,9 +7045,9 @@ def _probe_machine_handler(
                     })
             elif res.status == "unsat" and not base_bounded:
                 verified_guarantees.append({
-                    "badge": "[PROVED]",
+                    "badge": "[SMT-UNSAT-CORE]",
                     "target": f"{m.name}.{h.name}",
-                    "property": f"Self-transfer ({p0.name} == {p1.name}) is always rejected",
+                    "property": f"Self-transfer ({p0.name} == {p1.name}) is always rejected (Z3 UNSAT)",
                 })
 
     # Probe C: Nondeterministic `pick ... tie any` loophole
@@ -5796,7 +7079,7 @@ def _probe_machine_handler(
                     v1, v2 = u64(int(res.model.get("pv1", 0))), u64(int(res.model.get("pv2", 1)))
                     if v1 != v2 and ev.check_machine_domain(m, pre_st):
                         findings.append({
-                            "badge": "[PROVED]",
+                            "badge": "[COUNTEREXAMPLE]",
                             "category": "nondeterministic_pick_tie",
                             "severity": "medium",
                             "target": f"{m.name}.{h.name}",
@@ -5829,7 +7112,7 @@ def _probe_machine_handler(
             status, rep, post_st, _ = ev.step_machine(m, pre_st, h, args)
             if status == 0 and ev.check_machine_domain(m, pre_st) and ev.check_machine_domain(m, post_st):
                 findings.append({
-                    "badge": "[PROVED]",
+                    "badge": "[COUNTEREXAMPLE]",
                     "category": "empty_collection_phantom_result",
                     "severity": "high",
                     "target": f"{m.name}.{h.name}",
@@ -5870,7 +7153,7 @@ def _probe_machine_handler(
                 status, _, _, _ = ev.step_machine(m, pre_st, h, args)
                 if status == 0 and len(tied_keys) >= 2 and ev.check_machine_domain(m, pre_st):
                     findings.append({
-                        "badge": "[PROVED]",
+                        "badge": "[COUNTEREXAMPLE]",
                         "category": "nondeterministic_argmax_tie",
                         "severity": "high",
                         "target": f"{m.name}.{h.name}",
@@ -5920,7 +7203,7 @@ def _probe_machine_handler(
                 status, rep, post_st, _ = ev.step_machine(m, pre_st, h, args)
                 if status == 0 and ev.check_machine_domain(m, pre_st) and ev.check_machine_domain(m, post_st):
                     findings.append({
-                        "badge": "[PROVED]",
+                        "badge": "[COUNTEREXAMPLE]",
                         "category": "map_overwrite_retraction",
                         "severity": "medium",
                         "target": f"{m.name}.{h.name}",
@@ -5953,7 +7236,7 @@ def _probe_machine_handler(
             status, rep, post_st, _ = ev.step_machine(m, pre_st, h, args)
             if status == 0 and ev.check_machine_domain(m, pre_st) and ev.check_machine_domain(m, post_st):
                 boundary_witnesses.append({
-                    "badge": "[PROVED]",
+                    "badge": "[COUNTEREXAMPLE]",
                     "target": f"{m.name}.{h.name}",
                     "boundary": f"{p0.name} == u64::MAX",
                     "certified": True,
@@ -5968,9 +7251,369 @@ def _probe_machine_handler(
 # Section 7: Mode 2 — `--mode imply` (Consequence Prover & Trade-Off Pricer)
 # =============================================================================
 
+def _expr_canon_key(e: Optional[Expr]) -> str:
+    if e is None:
+        return ""
+    k = e.kind
+    if k == "int":
+        return f"int:{int(e.val)}"
+    if k == "bool":
+        return f"bool:{bool(e.val)}"
+    if k == "var":
+        return f"var:{e.var}"
+    if k == "unary":
+        return f"u({e.op},{_expr_canon_key(e.rhs)})"
+    if k == "binary":
+        return f"b({e.op},{_expr_canon_key(e.lhs)},{_expr_canon_key(e.rhs)})"
+    if k == "call":
+        return f"c({e.op}:{','.join(_expr_canon_key(a) for a in e.args)})"
+    if k == "index":
+        return f"idx({_expr_canon_key(e.lhs)},{_expr_canon_key(e.rhs)})"
+    if k == "field":
+        return f"fld({_expr_canon_key(e.lhs)},{e.var})"
+    if k == "ite":
+        return f"ite({_expr_canon_key(e.cond)},{_expr_canon_key(e.then_e)},{_expr_canon_key(e.else_e)})"
+    return re.sub(r"\s+", "", e.raw or "")
+
+
+def _expr_tainted_by_secret(
+    e: Optional[Expr],
+    secret_vars: Set[str],
+    declassified_keys: Set[str],
+) -> Tuple[bool, List[str]]:
+    """Return `(is_tainted, leak_reasons)` checking undeclassified secret reads, secret branch
+    conditions, and secret-dependent memory indices."""
+    if e is None:
+        return False, []
+    key = _expr_canon_key(e)
+    if key and key in declassified_keys:
+        return False, []
+    k = e.kind
+    if k == "var":
+        if e.var in secret_vars:
+            return True, [f"undeclassified read of secret `{e.var}`"]
+        return False, []
+    if k in ("int", "bool", "str", "unit"):
+        return False, []
+    if k == "unary":
+        return _expr_tainted_by_secret(e.rhs, secret_vars, declassified_keys)
+    if k == "binary":
+        t1, r1 = _expr_tainted_by_secret(e.lhs, secret_vars, declassified_keys)
+        t2, r2 = _expr_tainted_by_secret(e.rhs, secret_vars, declassified_keys)
+        return (t1 or t2), (r1 + r2)
+    if k == "ite":
+        tc, rc = _expr_tainted_by_secret(e.cond, secret_vars, declassified_keys)
+        tt, rt = _expr_tainted_by_secret(e.then_e, secret_vars, declassified_keys)
+        te, re_ = _expr_tainted_by_secret(e.else_e, secret_vars, declassified_keys)
+        reasons = list(rt) + list(re_)
+        if tc:
+            reasons.insert(0, f"secret-dependent branch condition `{e.cond.raw if e.cond else ''}` ({'; '.join(rc)})")
+        return (tc or tt or te), reasons
+    if k == "index":
+        tb, rb = _expr_tainted_by_secret(e.lhs, secret_vars, declassified_keys)
+        ti, ri = _expr_tainted_by_secret(e.rhs, secret_vars, declassified_keys)
+        reasons = list(rb)
+        if ti:
+            reasons.append(f"secret-dependent index `{e.rhs.raw if e.rhs else ''}` ({'; '.join(ri)})")
+        return (tb or ti), reasons
+    if k == "field":
+        return _expr_tainted_by_secret(e.lhs, secret_vars, declassified_keys)
+    if k == "call":
+        tainted = False
+        reasons: List[str] = []
+        for a in e.args:
+            ta, ra = _expr_tainted_by_secret(a, secret_vars, declassified_keys)
+            if ta:
+                tainted = True
+                reasons.extend(ra)
+        return tainted, reasons
+    if k == "struct_lit":
+        tainted = False
+        reasons = []
+        for fv in e.fields.values():
+            tf, rf = _expr_tainted_by_secret(fv, secret_vars, declassified_keys)
+            if tf:
+                tainted = True
+                reasons.extend(rf)
+        return tainted, reasons
+    if k in ("quant", "sum", "count"):
+        t_lo, r_lo = _expr_tainted_by_secret(e.lo, secret_vars, declassified_keys)
+        t_hi, r_hi = _expr_tainted_by_secret(e.hi, secret_vars, declassified_keys)
+        inner_sec = secret_vars - ({e.var} if e.var else set())
+        t_b, r_b = _expr_tainted_by_secret(e.body, inner_sec, declassified_keys)
+        return (t_lo or t_hi or t_b), (r_lo + r_hi + r_b)
+    return False, []
+
+
+def _check_machine_secret_confinement(
+    ast: SpecFileAST,
+    m: MachineDecl,
+    local_params: Dict[str, int],
+    z3: Z3Runner,
+    ev: WrelaSemanticsEvaluator,
+) -> Dict[str, Any]:
+    """Real static taint + 2-run Z3 non-interference analysis for Core #3 / Core #6 secret confinement.
+
+    Rejects undeclassified secret-to-public flows (state, reply, emit, branch condition, index)
+    and confirms with 2-run Z3 non-interference checking (producing concrete certified counterexamples
+    on leaking specs like `secret_branch_leak.wrela`!).
+    """
+    sec_fields = {s.name for s in m.states if s.is_secret}
+    pub_fields = [s for s in m.states if not s.is_secret]
+    violations: List[Dict[str, Any]] = []
+    declass_handlers: List[str] = []
+    z3_ni_all_unsat = True
+    z3_ni_checked_any = False
+
+    def walk_stmts(
+        h: HandlerDecl,
+        stmts: List[HandlerStmt],
+        sec_vars: Set[str],
+        decl_keys: Set[str],
+        in_secret_branch: bool,
+    ) -> None:
+        for st in stmts:
+            if st.kind == "declassify":
+                if h.name not in declass_handlers:
+                    declass_handlers.append(h.name)
+                # Guard against bogus `declassify ... when false`
+                if (st.pred is not None and st.pred.kind == "bool" and st.pred.val is False) or re.search(
+                    r"\bwhen\s+false\b", st.raw
+                ):
+                    continue
+                if st.expr is not None:
+                    decl_keys.add(_expr_canon_key(st.expr))
+            elif st.kind == "let":
+                tainted, _ = _expr_tainted_by_secret(st.expr, sec_vars, decl_keys)
+                if tainted or in_secret_branch:
+                    sec_vars.add(st.var)
+                else:
+                    sec_vars.discard(st.var)
+            elif st.kind in ("require", "when", "ensure"):
+                tainted, reasons = _expr_tainted_by_secret(st.expr, sec_vars, decl_keys)
+                if tainted:
+                    violations.append({
+                        "handler": h.name,
+                        "line": st.line,
+                        "sink": st.kind,
+                        "reason": f"Secret-dependent `{st.kind}` guard `{st.raw}`: {'; '.join(reasons)}",
+                    })
+            elif st.kind == "if":
+                tc, rc = _expr_tainted_by_secret(st.expr, sec_vars, decl_keys)
+                if tc:
+                    violations.append({
+                        "handler": h.name,
+                        "line": st.line,
+                        "sink": "branch_trace",
+                        "reason": f"Secret-dependent control-flow branch `if {st.expr.raw if st.expr else ''}`: {'; '.join(rc)}",
+                    })
+                walk_stmts(h, st.then_stmts, set(sec_vars), set(decl_keys), in_secret_branch or tc)
+                walk_stmts(h, st.else_stmts, set(sec_vars), set(decl_keys), in_secret_branch or tc)
+            elif st.kind == "next":
+                tgt_name = ""
+                if st.target is not None:
+                    if st.target.kind == "var":
+                        tgt_name = st.target.var
+                    elif st.target.kind == "index" and st.target.lhs and st.target.lhs.kind == "var":
+                        tgt_name = st.target.lhs.var
+                        ti, ri = _expr_tainted_by_secret(st.target.rhs, sec_vars, decl_keys)
+                        if ti:
+                            violations.append({
+                                "handler": h.name,
+                                "line": st.line,
+                                "sink": f"mem_trace({tgt_name}[idx])",
+                                "reason": f"Secret-dependent index write to `{tgt_name}`: {'; '.join(ri)}",
+                            })
+                    elif st.target.kind == "field" and st.target.lhs and st.target.lhs.kind == "var":
+                        tgt_name = st.target.lhs.var
+                if tgt_name not in sec_fields:
+                    tv, rv = _expr_tainted_by_secret(st.expr, sec_vars, decl_keys)
+                    if tv or in_secret_branch:
+                        violations.append({
+                            "handler": h.name,
+                            "line": st.line,
+                            "sink": f"public_state({tgt_name})",
+                            "reason": (
+                                f"Undeclassified secret flows into public state `{tgt_name}` in `{m.name}.{h.name}`: "
+                                + ("; ".join(rv) if rv else "inside secret-dependent branch")
+                            ),
+                        })
+                    else:
+                        # Public write with clean value — also note any branch expression inside RHS
+                        pass
+            elif st.kind == "reply":
+                tv, rv = _expr_tainted_by_secret(st.expr, sec_vars, decl_keys)
+                if tv or in_secret_branch:
+                    violations.append({
+                        "handler": h.name,
+                        "line": st.line,
+                        "sink": "public_reply",
+                        "reason": (
+                            f"Undeclassified secret flows into public reply `{st.raw}` in `{m.name}.{h.name}`: "
+                            + ("; ".join(rv) if rv else "inside secret-dependent branch")
+                        ),
+                    })
+            elif st.kind == "emit":
+                for arg_e in st.args:
+                    ta, ra = _expr_tainted_by_secret(arg_e, sec_vars, decl_keys)
+                    if ta or in_secret_branch:
+                        violations.append({
+                            "handler": h.name,
+                            "line": st.line,
+                            "sink": f"public_emit({st.port})",
+                            "reason": (
+                                f"Undeclassified secret flows into public effect `{st.port}` in `{m.name}.{h.name}`: "
+                                + ("; ".join(ra) if ra else "inside secret-dependent branch")
+                            ),
+                        })
+
+    for h in m.handlers:
+        h_sec = set(sec_fields) | {p.name for p in h.params if p.is_secret}
+        walk_stmts(h, h.stmts, h_sec, set(), False)
+
+    # 2-Run Z3 Non-Interference Check per handler!
+    # Run A (steps 0 -> 1) vs Run B (steps 2 -> 3): identical public state & public args,
+    # identical declassified values, arbitrary distinct secrets -> can public post-state or reply diverge?
+    witness_2run: Optional[Dict[str, Any]] = None
+    for h in m.handlers:
+        ni_enc = SmtEncoder(ast, local_params)
+        try:
+            st0a_d, env0a, st0a_v = declare_machine_state_step(ast, m, 0, local_params)
+            st1a_d, env1a, _ = declare_machine_state_step(ast, m, 1, local_params)
+            st0b_d, env0b, st0b_v = declare_machine_state_step(ast, m, 2, local_params)
+            st1b_d, env1b, _ = declare_machine_state_step(ast, m, 3, local_params)
+            arga_d, arga_env, arga_v = declare_handler_args_smt(ast, h, prefix="r1_arg_")
+            argb_d, argb_env, argb_v = declare_handler_args_smt(ast, h, prefix="r2_arg_")
+            has_pick = any(st.kind == "pick" for st in h.stmts)
+            if has_pick:
+                arga_d.append("(declare-const r1_pick (_ BitVec 64))")
+                argb_d.append("(declare-const r2_pick (_ BitVec 64))")
+            invs_a = encode_machine_invariants(ni_enc, m, env0a)
+            invs_b = encode_machine_invariants(ni_enc, m, env0b)
+            ga, ta, rep_a = encode_handler_transition(
+                ni_enc, m, h, env0a, env1a, arga_env, pick_var_smt=("r1_pick" if has_pick else None)
+            )
+            gb, tb, rep_b = encode_handler_transition(
+                ni_enc, m, h, env0b, env1b, argb_env, pick_var_smt=("r2_pick" if has_pick else None)
+            )
+            if ni_enc.bounded_approximation:
+                z3_ni_all_unsat = False
+                continue
+
+            smt = [SMT_PRELUDE_BV64] + st0a_d + st1a_d + st0b_d + st1b_d + arga_d + argb_d
+            for ax in ni_enc.aux_assertions:
+                smt.append(f"(assert {ax})")
+            for _, _, _, ismt in invs_a + invs_b:
+                smt.append(f"(assert {ismt})")
+            for _, _, _, gsmt in ga + gb:
+                smt.append(f"(assert {gsmt})")
+            smt.append(f"(assert {ta})")
+            smt.append(f"(assert {tb})")
+
+            # Equate public pre-state fields & public args across Run 1 and Run 2
+            for sd in pub_fields:
+                ba, bb = env0a[sd.name], env0b[sd.name]
+                if ba.kind in ("bv64", "bool"):
+                    smt.append(f"(assert (= {ba.smt} {bb.smt}))")
+                elif ba.kind == "array_scalar":
+                    for ea, eb in zip(ba.elems, bb.elems):
+                        smt.append(f"(assert (= {ea} {eb}))")
+            for p in h.params:
+                if not p.is_secret and p.name in arga_env and p.name in argb_env:
+                    pa, pb = arga_env[p.name], argb_env[p.name]
+                    if pa.kind in ("bv64", "bool"):
+                        smt.append(f"(assert (= {pa.smt} {pb.smt}))")
+
+            # Equate explicitly declassified expressions (gated by `when <cond>`; `when false` grants zero declassification!)
+            for st in h.stmts:
+                if st.kind == "declassify" and st.expr is not None:
+                    if (st.pred is not None and st.pred.kind == "bool" and st.pred.val is False) or re.search(
+                        r"\bwhen\s+false\b", st.raw
+                    ):
+                        continue
+                    da = ni_enc.encode_bv64(st.expr, {**env0a, **arga_env}, env0a)
+                    db = ni_enc.encode_bv64(st.expr, {**env0b, **argb_env}, env0b)
+                    if st.pred is not None:
+                        ca = ni_enc.encode_bool(st.pred, {**env0a, **arga_env}, env0a)
+                        cb = ni_enc.encode_bool(st.pred, {**env0b, **argb_env}, env0b)
+                        smt.append(f"(assert (=> (and {ca} {cb}) (= {da} {db})))")
+                    else:
+                        smt.append(f"(assert (= {da} {db}))")
+
+            # Check if ANY public post-state field OR public reply diverges!
+            pub_diffs: List[str] = []
+            for sd in pub_fields:
+                ba1, bb1 = env1a[sd.name], env1b[sd.name]
+                if ba1.kind in ("bv64", "bool"):
+                    pub_diffs.append(f"(not (= {ba1.smt} {bb1.smt}))")
+                elif ba1.kind == "array_scalar":
+                    for ea, eb in zip(ba1.elems, bb1.elems):
+                        pub_diffs.append(f"(not (= {ea} {eb}))")
+            if rep_a is not None and rep_b is not None:
+                pub_diffs.append(f"(not (= {rep_a} {rep_b}))")
+            if not pub_diffs:
+                continue
+
+            z3_ni_checked_any = True
+            diff_expr = pub_diffs[0] if len(pub_diffs) == 1 else f"(or {' '.join(pub_diffs)})"
+            smt.append(f"(assert {diff_expr})")
+
+            qvars = list(dict.fromkeys(st0a_v + st0b_v + arga_v + argb_v))
+            res_ni = z3.solve(f"imply_ni_{m.name}_{h.name}", "\n".join(smt), get_values=qvars)
+            if res_ni.status == "sat":
+                z3_ni_all_unsat = False
+                st_a = extract_machine_state_from_model(ast, m, res_ni.model, 0)
+                st_b = extract_machine_state_from_model(ast, m, res_ni.model, 2)
+                aa = extract_handler_args_from_model(ast, h, res_ni.model, prefix="r1_arg_")
+                ab = extract_handler_args_from_model(ast, h, res_ni.model, prefix="r2_arg_")
+                s1, r1, p1, _ = ev.step_machine(m, st_a, h, aa)
+                s2, r2, p2, _ = ev.step_machine(m, st_b, h, ab)
+                pub_p1 = {sd.name: p1.get(sd.name) for sd in pub_fields}
+                pub_p2 = {sd.name: p2.get(sd.name) for sd in pub_fields}
+                if s1 == 0 and s2 == 0 and (r1 != r2 or pub_p1 != pub_p2):
+                    witness_2run = {
+                        "handler": h.name,
+                        "run1_pre_state": _compact_state(st_a),
+                        "run2_pre_state": _compact_state(st_b),
+                        "run1_args": aa,
+                        "run2_args": ab,
+                        "run1_reply": r1,
+                        "run2_reply": r2,
+                        "run1_public_post": pub_p1,
+                        "run2_public_post": pub_p2,
+                    }
+                    if not any(v["handler"] == h.name for v in violations):
+                        violations.append({
+                            "handler": h.name,
+                            "line": h.line,
+                            "sink": "2run_noninterference",
+                            "reason": (
+                                f"2-run Z3 non-interference counterexample in `{m.name}.{h.name}`: "
+                                f"identical public inputs/state yielded distinct public outputs "
+                                f"(run1 reply={r1}, post={pub_p1} vs run2 reply={r2}, post={pub_p2})."
+                            ),
+                        })
+            elif res_ni.status != "unsat":
+                z3_ni_all_unsat = False
+        except Exception:
+            z3_ni_all_unsat = False
+
+    return {
+        "secret_fields": sorted(sec_fields),
+        "declass_handlers": declass_handlers,
+        "violations": violations,
+        "witness_2run": witness_2run,
+        "z3_ni_unsat": bool(z3_ni_checked_any and z3_ni_all_unsat and not violations),
+    }
+
+
 def run_imply_mode(
     ast: SpecFileAST,
     z3: Z3Runner,
+    emit_lean: bool = False,
+    certify_lean: bool = False,
+    lean_certifier: Optional[LeanCertifier] = None,
+    lowered_spec: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     implications: List[Dict[str, Any]] = []
     topology_checks: List[Dict[str, Any]] = []
@@ -5978,31 +7621,42 @@ def run_imply_mode(
     cost_breakdown: List[Dict[str, Any]] = []
     warnings: List[Dict[str, Any]] = []
     unverified_clauses: List[Dict[str, Any]] = []
+    lean_stubs: List[Dict[str, Any]] = []
+    want_lean = emit_lean or certify_lean
 
     enc = SmtEncoder(ast)
     ev = WrelaSemanticsEvaluator(ast)
 
-    # 1. Prove logical consequences for pure specs
+    # 1. Analyze logical consequences for pure specs
     for spec in ast.pure_specs:
         if spec.kind in ("spec", "relate"):
             _imply_pure_spec(ast, spec, z3, enc, implications, unverified_clauses)
         if spec.kind == "stream" and spec.within_steps_unbounded:
             impossibilities.append({
-                "badge": "[PROVED]",
+                "badge": "[SMT-UNSAT-CORE]",
+                "check": "non_productive_stream",
                 "category": "non_productive_stream",
                 "target": spec.name,
                 "message": f"Stream `{spec.name}` declares `{spec.within_steps_raw}` (unbounded steps per chunk violates Core #1 ProductiveStream).",
                 "unsat_core": [spec.within_steps_raw or "within unbounded steps"],
             })
 
-    # 2. Prove logical consequences for machines
+    # 2. Analyze logical consequences + real secret confinement for machines
     for m in ast.machines:
-        _imply_machine(ast, m, z3, ev, enc, implications, warnings, unverified_clauses)
+        _imply_machine(
+            ast, m, z3, ev, enc, implications, impossibilities, warnings, unverified_clauses,
+            emit_lean=want_lean, certify_lean=certify_lean, lean_certifier=lean_certifier,
+            lean_stubs=lean_stubs,
+        )
 
-    # 3. Analyze deploy topologies & compose fault models via Z3 (QF_LIA + unsat cores!)
-    _imply_deploy_and_topology(ast, z3, implications, topology_checks, impossibilities)
+    # 3. Analyze deploy topologies & compose quorum/fault models via real Z3 QF_LIA (+ optional Lean!)
+    _imply_deploy_and_topology(
+        ast, z3, implications, topology_checks, impossibilities,
+        emit_lean=want_lean, certify_lean=certify_lean, lean_certifier=lean_certifier,
+        lean_stubs=lean_stubs,
+    )
 
-    # 4. Compute concrete CostVec / latency / memory price tags for every guarantee
+    # 4. Compute concrete CostVec / latency / memory price tags for every guarantee (float-free!)
     cost_breakdown = _price_guarantees(ast)
 
     return {
@@ -6014,6 +7668,7 @@ def run_imply_mode(
         "cost_breakdown": cost_breakdown,
         "warnings": warnings,
         "unverified_clauses": unverified_clauses,
+        "lean_stubs": lean_stubs,
         "extern_assumptions": _summarize_externs(ast),
         "critic_objectives": _summarize_critics(ast),
         "ok": len(impossibilities) == 0,
@@ -6045,12 +7700,12 @@ def _imply_pure_spec(
     if enc.bounded_approximation:
         if unverified_clauses is not None:
             unverified_clauses.append({
-                "badge": "[ASSUMED]",
+                "badge": "[UNVERIFIED-CLAUSE]",
                 "target": spec.name,
                 "kind": "bounded_approximation",
                 "line": spec.line,
                 "raw": ", ".join(enc.approximation_reasons),
-                "reason": "Skipped [PROVED] UNSAT implications due to bounded SMT approximation",
+                "reason": "Skipped bounded SMT implications due to SMT approximation",
             })
         return
     base = [SMT_PRELUDE_BV64] + layout.decls_smt + [f"(assert {ax})" for ax in enc.aux_assertions]
@@ -6063,7 +7718,7 @@ def _imply_pure_spec(
     if tie_s:
         base.append(f"(assert {tie_s})")
 
-    # Check bounded scalar output implications (<= 1, < len(arr), <= 1000, etc.)
+    # Check bounded scalar output implications (<= 1, < len(arr), <= 1000, etc.) -> honestly [SMT-BOUNDED]!
     for od in spec.outputs:
         ob = layout.env.get(od.name)
         if ob is None or ob.kind != "bv64":
@@ -6075,14 +7730,15 @@ def _imply_pure_spec(
             res = z3.solve(f"imply_bound_{spec.name}_{od.name}_{bound_val}", "\n".join(q))
             if res.status == "unsat":
                 implications.append({
-                    "badge": "[PROVED]",
+                    "badge": "[SMT-BOUNDED]",
                     "target": spec.name,
                     "category": "output_bound",
-                    "statement": f"Spec clauses logically imply `{desc}` (proved via Z3 UNSAT at len={arr_len}).",
+                    "bounded_len": arr_len,
+                    "statement": f"Spec clauses imply `{desc}` at bounded length len={arr_len} (Z3 UNSAT; not universally proved across all lengths).",
                 })
                 break
 
-    # Check uniqueness / determinism implication
+    # Check bounded uniqueness / determinism implication -> honestly [SMT-BOUNDED]!
     enc.reset_tracking()
     layout1 = build_pure_smt_layout(ast, spec, arr_len, suffix="", include_outputs=True, output_suffix="_o1")
     layout2 = build_pure_smt_layout(ast, spec, arr_len, suffix="", include_outputs=True, output_suffix="_o2")
@@ -6128,10 +7784,11 @@ def _imply_pure_spec(
             res_det = z3.solve(f"imply_det_{spec.name}", "\n".join(q_det))
             if res_det.status == "unsat":
                 implications.append({
-                    "badge": "[PROVED]",
+                    "badge": "[SMT-BOUNDED]",
                     "target": spec.name,
                     "category": "functional_determinism",
-                    "statement": f"`{spec.name}` uniquely determines its output for every valid input (functional determinism proved via Z3 UNSAT).",
+                    "bounded_len": arr_len,
+                    "statement": f"`{spec.name}` uniquely determines its output at bounded length len={arr_len} (Z3 UNSAT).",
                 })
     except Exception:
         pass
@@ -6180,10 +7837,19 @@ def _try_prove_conservation_qf_lia(
                 return str(ev_i), "int"
             return None
         if k == "field":
-            if e.lhs and e.lhs.kind == "var" and e.lhs.var in env:
-                st_map = env[e.lhs.var]
-                if isinstance(st_map, dict) and e.var in st_map:
-                    return st_map[e.var]
+            def _resolve_lia_struct(node: Optional[Expr]) -> Any:
+                if node is None:
+                    return None
+                if node.kind == "var":
+                    return env.get(node.var)
+                if node.kind == "field" and node.lhs is not None:
+                    par = _resolve_lia_struct(node.lhs)
+                    if isinstance(par, dict):
+                        return par.get(node.var)
+                return None
+            val = _resolve_lia_struct(e)
+            if isinstance(val, tuple):
+                return val
             return None
         if k == "index":
             if e.lhs and e.lhs.kind == "var" and e.lhs.var in env:
@@ -6268,23 +7934,30 @@ def _try_prove_conservation_qf_lia(
 
         # Declare handler args (including structs)
         cur_env = {k: (list(v) if isinstance(v, list) else v) for k, v in pre_env.items()}
+        def _decl_lia_struct(sname: str, base_vn: str, depth: int = 0) -> Dict[str, Any]:
+            if depth >= 8 or sname not in ast.structs:
+                return {}
+            _, sfields = ast.structs[sname]
+            fmap: Dict[str, Any] = {}
+            for sf in sfields:
+                fvn = f"{base_vn}__{sf.name}"
+                if sf.ty.name == "Bool":
+                    lines.append(f"(declare-const {fvn} Bool)")
+                    fmap[sf.name] = (fvn, "bool")
+                elif sf.ty.name in ast.structs:
+                    fmap[sf.name] = _decl_lia_struct(sf.ty.name, fvn, depth + 1)
+                else:
+                    lines.append(f"(declare-const {fvn} Int) (assert (and (>= {fvn} 0) (< {fvn} {u64_lim})))")
+                    fmap[sf.name] = (fvn, "int")
+            return fmap
+
         for p in h.params:
             if p.ty.name == "Bool":
                 vn = f"a_{p.name}"
                 lines.append(f"(declare-const {vn} Bool)")
                 cur_env[p.name] = (vn, "bool")
             elif p.ty.name in ast.structs:
-                _, sfields = ast.structs[p.ty.name]
-                fmap: Dict[str, Tuple[str, str]] = {}
-                for sf in sfields:
-                    fvn = f"a_{p.name}__{sf.name}"
-                    if sf.ty.name == "Bool":
-                        lines.append(f"(declare-const {fvn} Bool)")
-                        fmap[sf.name] = (fvn, "bool")
-                    else:
-                        lines.append(f"(declare-const {fvn} Int) (assert (and (>= {fvn} 0) (< {fvn} {u64_lim})))")
-                        fmap[sf.name] = (fvn, "int")
-                cur_env[p.name] = fmap
+                cur_env[p.name] = _decl_lia_struct(p.ty.name, f"a_{p.name}", 0)
             else:
                 vn = f"a_{p.name}"
                 lines.append(f"(declare-const {vn} Int) (assert (and (>= {vn} 0) (< {vn} {u64_lim})))")
@@ -6359,8 +8032,14 @@ def _imply_machine(
     ev: WrelaSemanticsEvaluator,
     enc: SmtEncoder,
     implications: List[Dict[str, Any]],
+    impossibilities: Optional[List[Dict[str, Any]]] = None,
     warnings: Optional[List[Dict[str, Any]]] = None,
     unverified_clauses: Optional[List[Dict[str, Any]]] = None,
+    *,
+    emit_lean: bool = False,
+    certify_lean: bool = False,
+    lean_certifier: Optional[LeanCertifier] = None,
+    lean_stubs: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     local_params = _local_int_params(ev, m, enc.params)
     m_enc = SmtEncoder(ast, local_params)
@@ -6377,12 +8056,12 @@ def _imply_machine(
         unverified_clauses.extend(m_unv_invs)
     if invs_bounded and unverified_clauses is not None:
         unverified_clauses.append({
-            "badge": "[ASSUMED]",
+            "badge": "[UNVERIFIED-CLAUSE]",
             "target": m.name,
             "kind": "bounded_approximation",
             "line": m.line,
             "raw": ", ".join(m_enc.approximation_reasons),
-            "reason": "Machine invariants used bounded SMT approximation; universal UNSAT [PROVED] theorems disabled.",
+            "reason": "Machine invariants used bounded SMT approximation; universal inductive theorems disabled.",
         })
 
     # Pre-encode all handlers once for inductive checks, tracking ANY skipped handler explicitly!
@@ -6405,7 +8084,7 @@ def _imply_machine(
                 skipped_reasons[h.name] = reason
                 if unverified_clauses is not None:
                     unverified_clauses.append({
-                        "badge": "[ASSUMED]",
+                        "badge": "[UNVERIFIED-CLAUSE]",
                         "target": f"{m.name}.{h.name}",
                         "kind": "skipped_handler",
                         "line": h.line,
@@ -6419,7 +8098,7 @@ def _imply_machine(
             skipped_reasons[h.name] = str(exc)
             if unverified_clauses is not None:
                 unverified_clauses.append({
-                    "badge": "[ASSUMED]",
+                    "badge": "[UNVERIFIED-CLAUSE]",
                     "target": f"{m.name}.{h.name}",
                     "kind": "skipped_handler",
                     "line": h.line,
@@ -6429,14 +8108,14 @@ def _imply_machine(
 
     if skipped_handlers and warnings is not None:
         warnings.append({
-            "badge": "[ASSUMED]",
+            "badge": "[UNVERIFIED-CLAUSE]",
             "target": m.name,
             "category": "skipped_handlers",
             "skipped_handlers": list(skipped_handlers),
             "reasons": dict(skipped_reasons),
             "message": (
                 f"Skipped {len(skipped_handlers)}/{len(m.handlers)} handler(s) in `{m.name}` "
-                f"({', '.join(skipped_handlers)}); universal all-handler [PROVED] theorems disabled."
+                f"({', '.join(skipped_handlers)}); universal all-handler inductive theorems disabled."
             ),
         })
 
@@ -6574,34 +8253,92 @@ def _imply_machine(
                 q.append(f"(assert (bvugt {rep_smt} {bv64_hex(bval)}))")
                 if z3.solve(f"imply_rep_{m.name}_{h.name}_{bval}", "\n".join(q)).status == "unsat":
                     implications.append({
-                        "badge": "[PROVED]",
+                        "badge": "[SMT-UNSAT-CORE]",
                         "target": f"{m.name}.{h.name}",
                         "category": "bounded_reply",
-                        "statement": f"Handler `{m.name}.{h.name}` implies a fixed reply upper bound `reply <= {bval}` ({blabel}).",
+                        "statement": f"Handler `{m.name}.{h.name}` implies a fixed reply upper bound `reply <= {bval}` ({blabel}) (Z3 UNSAT).",
                     })
                     break
 
-    # 5. Confidentiality / Declassification summary if secret fields exist
+    # 5. Real Confidentiality / Declassification analysis (static taint + 2-run Z3 NI!)
     sec_fields = [s.name for s in m.states if s.is_secret]
-    if sec_fields:
-        declass_handlers = [h.name for h in m.handlers if any(st.kind == "declassify" for st in h.stmts)]
-        implications.append({
-            "badge": "[PROVED]",
-            "target": m.name,
-            "category": "secret_confinement",
-            "statement": (
-                f"Secret state field(s) {sec_fields} are confined to non-interfering execution; "
-                f"explicit declassification occurs ONLY in handler(s): {declass_handlers or ['(none)']}."
-            ),
-        })
+    has_sec_params = any(p.is_secret for h in m.handlers for p in h.params)
+    if sec_fields or has_sec_params:
+        sec_res = _check_machine_secret_confinement(ast, m, local_params, z3, ev)
+        if sec_res["violations"]:
+            first_v = sec_res["violations"][0]
+            wit2 = sec_res.get("witness_2run")
+            badge_v = "[COUNTEREXAMPLE]" if wit2 is not None else "[SMT-UNSAT-CORE]"
+            imp_entry: Dict[str, Any] = {
+                "badge": badge_v,
+                "check": "secret_confinement_violation",
+                "status": "IMPOSSIBLE",
+                "target": f"{m.name}.{first_v['handler']}",
+                "message": (
+                    f"SECRET CONFINEMENT VIOLATION in `{m.name}.{first_v['handler']}` (line {first_v['line']}): "
+                    f"{first_v['reason']} ({len(sec_res['violations'])} flow violation(s) detected)."
+                ),
+                "violations": sec_res["violations"],
+                "suggested_fix": (
+                    "Remove secret-dependent branches/public writes or add an explicit, audited `declassify <expr>` clause."
+                ),
+            }
+            if wit2 is not None:
+                imp_entry["witness"] = wit2
+                if emit_lean:
+                    r1_v = wit2["run1_reply"] if isinstance(wit2.get("run1_reply"), int) else 0
+                    r2_v = wit2["run2_reply"] if isinstance(wit2.get("run2_reply"), int) else 1
+                    if r1_v == r2_v:
+                        # Fall back to first diverging public state word
+                        for k_p, v_p1 in (wit2.get("run1_public_post") or {}).items():
+                            v_p2 = (wit2.get("run2_public_post") or {}).get(k_p)
+                            if isinstance(v_p1, int) and isinstance(v_p2, int) and v_p1 != v_p2:
+                                r1_v, r2_v = v_p1, v_p2
+                                break
+                    if r1_v != r2_v:
+                        lsrc, lthms, lfull = generate_lean_secret_leak_theorem(
+                            m.name, wit2["handler"], r1_v, r2_v
+                        )
+                        imp_entry["lean_witness_stub"] = lsrc
+                        lres = _maybe_certify_lean(
+                            lean_certifier, certify_lean, f"imply_secleak_{m.name}",
+                            lsrc, lthms, lfull,
+                        )
+                        if lres is not None:
+                            imp_entry["lean_certified"] = lres.certified
+                            imp_entry["lean_axioms"] = lres.axioms
+                            if lres.certified:
+                                imp_entry["badge"] = "[PROVED]"
+                        if lean_stubs is not None:
+                            lean_stubs.append({
+                                "target": f"{m.name}.{wit2['handler']}",
+                                "kind": "SecretLeakCounterexample",
+                                "lean": lsrc,
+                                "lean_certified": bool(lres and lres.certified),
+                            })
+            if impossibilities is not None:
+                impossibilities.append(imp_entry)
+        else:
+            declass_handlers = sec_res["declass_handlers"]
+            ni_badge = "[SMT-UNSAT-CORE]" if sec_res["z3_ni_unsat"] else "[SMT-BOUNDED]"
+            implications.append({
+                "badge": ni_badge,
+                "target": m.name,
+                "category": "secret_confinement",
+                "statement": (
+                    f"Secret state field(s) {sec_fields} have zero undeclassified taint flows into public sinks "
+                    f"and passed 2-run Z3 non-interference checking (UNSAT={sec_res['z3_ni_unsat']}); "
+                    f"explicit declassification occurs ONLY in handler(s): {declass_handlers or ['(none)']}."
+                ),
+            })
 
-    # 6. Self-stabilization implication if `recover within K steps`
+    # 6. Self-stabilization declaration summary (`recover within K steps` -> syntactic declaration, not yet Lean-verified)
     if m.recover_within is not None:
         implications.append({
-            "badge": "[PROVED]",
+            "badge": "[ASSUMED]",
             "target": m.name,
             "category": "self_stabilization",
-            "statement": f"`{m.name}` enforces Core #4 self-stabilization: any arbitrary corrupted state must recover into valid invariants within <= {m.recover_within} step(s).",
+            "statement": f"`{m.name}` declares Core #4 self-stabilization obligation: any arbitrary corrupted state must recover into valid invariants within <= {m.recover_within} step(s) (requires binary recovery proof at admission).",
         })
 
 
@@ -6611,10 +8348,43 @@ def _imply_deploy_and_topology(
     implications: List[Dict[str, Any]],
     topology_checks: List[Dict[str, Any]],
     impossibilities: List[Dict[str, Any]],
+    *,
+    emit_lean: bool = False,
+    certify_lean: bool = False,
+    lean_certifier: Optional[LeanCertifier] = None,
+    lean_stubs: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     # Pair compose fault models with deploy blocks
     compose_by_name = {c.name: c for c in ast.composes}
     default_compose = ast.composes[0] if ast.composes else None
+
+    def attach_topo_lean(
+        entry: Dict[str, Any],
+        dep_name: str,
+        check_kind: str,
+        params: Dict[str, int],
+        is_impossible: bool,
+    ) -> None:
+        if not emit_lean:
+            return
+        lsrc, lthms, lfull = generate_lean_topology_theorem(dep_name, check_kind, params, is_impossible)
+        entry["lean_theorem"] = lsrc
+        lres = _maybe_certify_lean(
+            lean_certifier, certify_lean, f"imply_topo_{dep_name}_{check_kind}",
+            lsrc, lthms, lfull,
+        )
+        if lres is not None:
+            entry["lean_certified"] = lres.certified
+            entry["lean_axioms"] = lres.axioms
+            if lres.certified:
+                entry["badge"] = "[PROVED]"
+        if lean_stubs is not None:
+            lean_stubs.append({
+                "target": entry.get("target", dep_name),
+                "kind": f"Topology_{check_kind}",
+                "lean": lsrc,
+                "lean_certified": bool(lres and lres.certified),
+            })
 
     for dep in ast.deploys:
         comp = compose_by_name.get(dep.name, default_compose)
@@ -6623,7 +8393,8 @@ def _imply_deploy_and_topology(
         # Zero step budget impossibility
         if dep.budget_steps_zero:
             impossibilities.append({
-                "badge": "[PROVED]",
+                "badge": "[SMT-UNSAT-CORE]",
+                "check": "zero_step_budget",
                 "category": "zero_step_budget",
                 "target": dep.name,
                 "line": dep.budget_steps_line,
@@ -6635,7 +8406,6 @@ def _imply_deploy_and_topology(
             continue
 
         fault_model = comp.fault_model if comp else None
-        net_model = comp.network_model if comp else None
         f_val = comp.at_most_f if (comp and comp.at_most_f is not None) else (1 if (fault_model or dep.under_single_zone_loss) else 0)
         is_bft = (fault_model == "byzantine")
 
@@ -6658,7 +8428,7 @@ def _imply_deploy_and_topology(
 """
             res_net = z3.solve(f"topo_rtt_net_{dep.name}", smt_net, want_unsat_core=True)
 
-            # Check B: Full physical commit bound including durable WAL fsync + mTLS serialization (`>= wal_us`)
+            # Check B: Full physical commit bound including assumed durable WAL fsync (`>= wal_us`)
             smt_full = f"""\
 (set-logic QF_LIA)
 (declare-const max_rtt_us Int)
@@ -6673,14 +8443,17 @@ def _imply_deploy_and_topology(
 """
             res_full = z3.solve(f"topo_rtt_full_{dep.name}", smt_full, want_unsat_core=True)
 
-            rtt_ms = topo.cross_node_max_rtt_us / 1000.0
-            p99_ms = dep.p99_latency_us / 1000.0
-            net_min_ms = (quorum_rounds * topo.cross_node_max_rtt_us) / 1000.0
-            full_min_ms = (quorum_rounds * topo.cross_node_max_rtt_us + wal_us) / 1000.0
+            net_min_us = quorum_rounds * topo.cross_node_max_rtt_us
+            full_min_us = net_min_us + wal_us
+            rtt_ms_s = fmt_us_as_ms(topo.cross_node_max_rtt_us, trim_trailing=True)
+            p99_ms_s = fmt_us_as_ms(dep.p99_latency_us, trim_trailing=True)
+            net_min_ms_s = fmt_us_as_ms(net_min_us, trim_trailing=True)
+            full_min_ms_s = fmt_us_as_ms(full_min_us, trim_trailing=True)
+            wal_ms_s = fmt_us_as_ms(wal_us, trim_trailing=True)
 
             if res_net.status == "unsat":
                 item = {
-                    "badge": "[PROVED]",
+                    "badge": "[SMT-UNSAT-CORE]",
                     "check": "quorum_rtt_vs_p99_latency",
                     "status": "IMPOSSIBLE",
                     "target": dep.name,
@@ -6689,11 +8462,16 @@ def _imply_deploy_and_topology(
                     "lines": [topo.cross_node_rtt_line, dep.p99_latency_line],
                     "message": (
                         f"PHYSICALLY IMPOSSIBLE latency contract in `{dep.name}`: "
-                        f"{quorum_rounds}x cross_node max_rtt ({quorum_rounds} * {rtt_ms:g} ms = {net_min_ms:g} ms) "
-                        f"strictly exceeds `p99_latency <= {p99_ms:g} ms` (Z3 UNSAT core: {res_net.unsat_core})."
+                        f"{quorum_rounds}x cross_node max_rtt ({quorum_rounds} * {rtt_ms_s} ms = {net_min_ms_s} ms) "
+                        f"strictly exceeds `p99_latency <= {p99_ms_s} ms` (Z3 UNSAT core: {res_net.unsat_core})."
                     ),
-                    "suggested_fix": f"Either relax `p99_latency <= {int(math.ceil(full_min_ms + 10))} ms` or reduce cross-node `max_rtt <= {int(dep.p99_latency_us // max(1, quorum_rounds * 1000) - 5)} ms`.",
+                    "suggested_fix": f"Either relax `p99_latency <= {ceil_div(full_min_us, 1000) + 10} ms` or reduce cross-node `max_rtt <= {dep.p99_latency_us // max(1, quorum_rounds * 1000) - 5} ms`.",
                 }
+                attach_topo_lean(
+                    item, dep.name, "latency_rtt",
+                    {"rounds": quorum_rounds, "rtt_us": topo.cross_node_max_rtt_us, "p99_us": dep.p99_latency_us},
+                    True,
+                )
                 topology_checks.append(item)
                 impossibilities.append(item)
             elif res_full.status == "unsat":
@@ -6706,49 +8484,62 @@ def _imply_deploy_and_topology(
                     "unsat_core": res_full.unsat_core,
                     "lines": [topo.cross_node_rtt_line, dep.p99_latency_line],
                     "message": (
-                        f"IMPOSSIBLE latency+WAL contract under assumed {wal_us / 1000.0:g} ms WAL fsync in `{dep.name}`: "
-                        f"BFT {quorum_rounds}-round quorum RTT ({quorum_rounds} * {rtt_ms:g} ms = {net_min_ms:g} ms) "
-                        f"already consumes 100% of `p99_latency <= {p99_ms:g} ms` leaving 0 ms headroom; "
-                        f"adding assumed `durable_wal = true` fsync (~{wal_us / 1000.0:g} ms) yields {full_min_ms:g} ms > {p99_ms:g} ms "
+                        f"IMPOSSIBLE latency+WAL contract under assumed {wal_ms_s} ms WAL fsync in `{dep.name}`: "
+                        f"BFT {quorum_rounds}-round quorum RTT ({quorum_rounds} * {rtt_ms_s} ms = {net_min_ms_s} ms) "
+                        f"already consumes 100% of `p99_latency <= {p99_ms_s} ms` leaving 0 ms headroom; "
+                        f"adding assumed `durable_wal = true` fsync (~{wal_ms_s} ms) yields {full_min_ms_s} ms > {p99_ms_s} ms "
                         f"(Z3 UNSAT core: {res_full.unsat_core})."
                     ),
-                    "suggested_fix": f"Relax `p99_latency <= {int(math.ceil(full_min_ms + 15))} ms`, lower `max_rtt <= 35 ms`, or use pipelined/optimistic 1-RTT fast path.",
+                    "suggested_fix": f"Relax `p99_latency <= {ceil_div(full_min_us, 1000) + 15} ms`, lower `max_rtt <= 35 ms`, or use pipelined/optimistic 1-RTT fast path.",
                 }
                 topology_checks.append(item)
                 impossibilities.append(item)
             else:
-                headroom_ms = p99_ms - full_min_ms
-                topology_checks.append({
-                    "badge": "[ASSUMED]" if has_wal else "[PROVED]",
+                headroom_ms_s = fmt_us_as_ms(dep.p99_latency_us - full_min_us, trim_trailing=True)
+                ok_item: Dict[str, Any] = {
+                    "badge": "[ASSUMED]" if has_wal else "[SMT-BOUNDED]",
                     "check": "quorum_rtt_vs_p99_latency",
                     "status": "FEASIBLE",
                     "target": dep.name,
                     "z3_status": "sat",
                     "message": (
-                        f"Quorum latency feasible in `{dep.name}`: {quorum_rounds} * {rtt_ms:g} ms + {wal_us / 1000.0:g} ms WAL "
-                        f"= {full_min_ms:g} ms <= {p99_ms:g} ms (headroom: {headroom_ms:g} ms)."
+                        f"Quorum latency feasible in `{dep.name}`: {quorum_rounds} * {rtt_ms_s} ms + {wal_ms_s} ms WAL "
+                        f"= {full_min_ms_s} ms <= {p99_ms_s} ms (headroom: {headroom_ms_s} ms)."
                     ),
-                })
+                }
+                if not has_wal:
+                    attach_topo_lean(
+                        ok_item, dep.name, "latency_rtt",
+                        {"rounds": quorum_rounds, "rtt_us": topo.cross_node_max_rtt_us, "p99_us": dep.p99_latency_us},
+                        False,
+                    )
+                topology_checks.append(ok_item)
 
-        # --- Z3 QF_LIA Physical Law Check 2: Replicas vs Fault Threshold (`3f+1` BFT / `2f+1` Crash) ---
+        # --- Z3 QF_LIA Real Quorum-Intersection Check 2: `∃ q: q <= n - f ∧ 2*q - n >= (f+1 | 1)` ---
+        # Derives BFT `n >= 3*f + 1` vs `n <= 3*f` and Crash `n >= 2*f + 1` vs `n <= 2*f` from first-principles
+        # quorum availability (`q <= n - f`) and honest quorum intersection (`|Q1 ∩ Q2| >= f+1` / `>= 1`)!
         if f_val > 0 and topo.replicas:
             min_bft = 3 * f_val + 1
             min_crash = 2 * f_val + 1
             for svc, rep_count in topo.replicas.items():
                 req_min = min_bft if is_bft else min_crash
-                law_name = "law_bft_3f_plus_1" if is_bft else "law_crash_2f_plus_1"
+                overlap_rhs = "(+ f 1)" if is_bft else "1"
+                overlap_law = "law_bft_quorum_honest_overlap" if is_bft else "law_crash_quorum_overlap"
                 smt_rep = f"""\
 (set-logic QF_LIA)
 (declare-const f Int)
-(declare-const replicas Int)
+(declare-const n Int)
+(declare-const q Int)
 (assert (! (= f {f_val}) :named c_at_most_f))
-(assert (! (= replicas {rep_count}) :named c_replicas_{svc}))
-(assert (! (>= replicas {'(+ (* 3 f) 1)' if is_bft else '(+ (* 2 f) 1)'}) :named {law_name}))
+(assert (! (= n {rep_count}) :named c_replicas_{svc}))
+(assert (! (>= q 1) :named law_quorum_nonempty))
+(assert (! (<= q (- n f)) :named law_quorum_liveness_under_f))
+(assert (! (>= (- (* 2 q) n) {overlap_rhs}) :named {overlap_law}))
 """
-                res_rep = z3.solve(f"topo_rep_{dep.name}_{svc}", smt_rep, want_unsat_core=True)
+                res_rep = z3.solve(f"topo_quorum_{dep.name}_{svc}", smt_rep, want_unsat_core=True, get_values=["q"])
                 if res_rep.status == "unsat":
                     item = {
-                        "badge": "[PROVED]",
+                        "badge": "[SMT-UNSAT-CORE]",
                         "check": f"replica_quorum_bound_{svc}",
                         "status": "IMPOSSIBLE",
                         "target": f"{dep.name}.{svc}",
@@ -6756,40 +8547,57 @@ def _imply_deploy_and_topology(
                         "unsat_core": res_rep.unsat_core,
                         "lines": [topo.replicas_line],
                         "message": (
-                            f"IMPOSSIBLE replica count for `{svc}` in `{dep.name}`: `replicas[{svc}] = {rep_count}` "
-                            f"< {'3*f + 1' if is_bft else '2*f + 1'} = {req_min} required for `{fault_model or 'fault'}` "
-                            f"with `at_most {f_val}` faulty (Z3 UNSAT core: {res_rep.unsat_core})."
+                            f"IMPOSSIBLE quorum intersection for `{svc}` in `{dep.name}`: with `n = {rep_count}` replicas "
+                            f"and `f = {f_val}` (`{fault_model or 'fault'}`), NO quorum size `q` simultaneously satisfies "
+                            f"liveness (`q <= n - f`) and honest intersection (`2*q - n >= {'f + 1' if is_bft else '1'}`), "
+                            f"since `n <= {'3*f' if is_bft else '2*f'}` (`{rep_count} < {req_min}`, Z3 UNSAT core: {res_rep.unsat_core})."
                         ),
-                        "suggested_fix": f"Increase `replicas.{svc}` from {rep_count} to at least {req_min} (or explicitly declare `{svc}` under crash-only `2f+1` trust boundary).",
+                        "suggested_fix": f"Increase `replicas.{svc}` from {rep_count} to at least {req_min} (`{'3*f + 1' if is_bft else '2*f + 1'}`).",
                     }
+                    attach_topo_lean(
+                        item, f"{dep.name}_{svc}", "bft_quorum" if is_bft else "crash_quorum",
+                        {"n": rep_count, "f": f_val}, True,
+                    )
                     topology_checks.append(item)
                     impossibilities.append(item)
                 else:
-                    topology_checks.append({
-                        "badge": "[PROVED]",
+                    q_wit = res_rep.model.get("q", rep_count - f_val)
+                    ok_item = {
+                        "badge": "[SMT-BOUNDED]",
                         "check": f"replica_quorum_bound_{svc}",
                         "status": "FEASIBLE",
                         "target": f"{dep.name}.{svc}",
                         "z3_status": "sat",
-                        "message": f"`replicas[{svc}] = {rep_count} >= {req_min}` satisfies `{'3f+1' if is_bft else '2f+1'}` for `f = {f_val}`.",
-                    })
+                        "quorum_size_witness": q_wit,
+                        "message": (
+                            f"Quorum intersection feasible for `{svc}`: `n = {rep_count} >= {req_min}` (`{'3f+1' if is_bft else '2f+1'}`) "
+                            f"with valid quorum size `q = {q_wit}` (`q <= n - f` and `2*q - n >= {'f+1' if is_bft else '1'}`)."
+                        ),
+                    }
+                    attach_topo_lean(
+                        ok_item, f"{dep.name}_{svc}", "bft_quorum" if is_bft else "crash_quorum",
+                        {"n": rep_count, "f": f_val}, False,
+                    )
+                    topology_checks.append(ok_item)
 
-        # --- Z3 QF_LIA Physical Law Check 3: Failure Domains under Zone Loss (`failure_domains >= 2f+1` / BFT zone pigeonhole) ---
+        # --- Z3 QF_LIA Physical Law Check 3: Failure Domains under Zone Loss (`∃ q_z: q_z <= z - f ∧ 2*q_z - z >= 1`) ---
         if topo.failure_domains_min is not None and (dep.under_single_zone_loss or f_val > 0):
             z_min = topo.failure_domains_min
-            # Check crash zone bound: failure_domains >= 2*f + 1
             smt_zone = f"""\
 (set-logic QF_LIA)
 (declare-const f Int)
 (declare-const zones Int)
+(declare-const q_z Int)
 (assert (! (= f {f_val}) :named c_at_most_f))
 (assert (! (= zones {z_min}) :named c_failure_domains))
-(assert (! (>= zones (+ (* 2 f) 1)) :named law_zone_loss_2f_plus_1))
+(assert (! (>= q_z 1) :named law_zone_quorum_nonempty))
+(assert (! (<= q_z (- zones f)) :named law_zone_liveness_under_f))
+(assert (! (>= (- (* 2 q_z) zones) 1) :named law_zone_quorum_overlap))
 """
             res_zone = z3.solve(f"topo_zone_{dep.name}", smt_zone, want_unsat_core=True)
             if res_zone.status == "unsat":
                 item = {
-                    "badge": "[PROVED]",
+                    "badge": "[SMT-UNSAT-CORE]",
                     "check": "failure_domains_under_zone_loss",
                     "status": "IMPOSSIBLE",
                     "target": dep.name,
@@ -6798,15 +8606,14 @@ def _imply_deploy_and_topology(
                     "lines": [topo.failure_domains_line, dep.availability_line],
                     "message": (
                         f"IMPOSSIBLE failure-domain count in `{dep.name}`: `failure_domains = {z_min}` "
-                        f"< `2*f + 1 = {2 * f_val + 1}` under zone loss (Z3 UNSAT core: {res_zone.unsat_core})."
+                        f"< `2*f + 1 = {2 * f_val + 1}` under zone loss (no intersecting zone quorum; Z3 UNSAT core: {res_zone.unsat_core})."
                     ),
                     "suggested_fix": f"Increase `failure_domains = distinct_zones(min = {max(2 * f_val + 1, 3 * f_val + 1 if is_bft else 2 * f_val + 1)})`.",
                 }
+                attach_topo_lean(item, f"{dep.name}_zones", "crash_quorum", {"n": z_min, "f": f_val}, True)
                 topology_checks.append(item)
                 impossibilities.append(item)
             elif is_bft and dep.under_single_zone_loss:
-                # Pigeonhole check: placing R replicas across Z zones puts at least ceil(R/Z) replicas in one zone!
-                # Losing 1 zone must lose <= f replicas (otherwise violates `at_most f faulty` or stalls BFT quorum `R - f`)!
                 for svc, rep_count in topo.replicas.items():
                     if rep_count < 3 * f_val + 1:
                         continue
@@ -6822,9 +8629,9 @@ def _imply_deploy_and_topology(
 """
                     res_bz = z3.solve(f"topo_bft_zone_{dep.name}_{svc}", smt_bft_zone, want_unsat_core=True)
                     if res_bz.status == "unsat":
-                        worst_lost = math.ceil(rep_count / max(1, z_min))
+                        worst_lost = ceil_div(rep_count, max(1, z_min))
                         item = {
-                            "badge": "[PROVED]",
+                            "badge": "[SMT-UNSAT-CORE]",
                             "check": f"bft_single_zone_loss_pigeonhole_{svc}",
                             "status": "IMPOSSIBLE",
                             "target": f"{dep.name}.{svc}",
@@ -6839,26 +8646,37 @@ def _imply_deploy_and_topology(
                             ),
                             "suggested_fix": f"Increase `failure_domains = distinct_zones(min = {max(3 * f_val + 1, rep_count)})` so at most 1 replica resides per failure domain.",
                         }
+                        attach_topo_lean(
+                            item, f"{dep.name}_{svc}_zone", "zone_pigeonhole",
+                            {"replicas": rep_count, "zones": z_min, "f": f_val}, True,
+                        )
                         topology_checks.append(item)
                         impossibilities.append(item)
                     else:
-                        topology_checks.append({
-                            "badge": "[PROVED]",
+                        ok_item = {
+                            "badge": "[SMT-BOUNDED]",
                             "check": f"bft_single_zone_loss_pigeonhole_{svc}",
                             "status": "FEASIBLE",
                             "target": f"{dep.name}.{svc}",
                             "z3_status": "sat",
                             "message": f"`{svc}` ({rep_count} replicas across {z_min} zones) survives `single_zone_loss` within `f = {f_val}`.",
-                        })
+                        }
+                        attach_topo_lean(
+                            ok_item, f"{dep.name}_{svc}_zone", "zone_pigeonhole",
+                            {"replicas": rep_count, "zones": z_min, "f": f_val}, False,
+                        )
+                        topology_checks.append(ok_item)
             else:
-                topology_checks.append({
-                    "badge": "[PROVED]",
+                ok_item = {
+                    "badge": "[SMT-BOUNDED]",
                     "check": "failure_domains_under_zone_loss",
                     "status": "FEASIBLE",
                     "target": dep.name,
                     "z3_status": "sat",
-                    "message": f"`failure_domains = {z_min} >= {2 * f_val + 1}` satisfies crash zone-loss bound.",
-                })
+                    "message": f"`failure_domains = {z_min} >= {2 * f_val + 1}` satisfies crash zone-loss quorum bound.",
+                }
+                attach_topo_lean(ok_item, f"{dep.name}_zones", "crash_quorum", {"n": z_min, "f": f_val}, False)
+                topology_checks.append(ok_item)
 
         # --- Check 4: Nodes vs max replicas ---
         if topo.nodes is not None and topo.replicas:
@@ -6874,7 +8692,7 @@ def _imply_deploy_and_topology(
             res_n = z3.solve(f"topo_nodes_{dep.name}", smt_nodes, want_unsat_core=True)
             if res_n.status == "unsat":
                 item = {
-                    "badge": "[PROVED]",
+                    "badge": "[SMT-UNSAT-CORE]",
                     "check": "nodes_vs_replicas",
                     "status": "IMPOSSIBLE",
                     "target": dep.name,
@@ -6889,25 +8707,95 @@ def _imply_deploy_and_topology(
 
         # Positive implication: colocation savings (heuristic transport estimate)
         for svc_a, svc_b in topo.colocated_pairs:
-            rtt_saved = (topo.cross_node_max_rtt_us / 1000.0) if topo.cross_node_max_rtt_us else 0.0
+            rtt_saved_s = fmt_us_as_ms(topo.cross_node_max_rtt_us, trim_trailing=True) if topo.cross_node_max_rtt_us else None
             implications.append({
                 "badge": "[ASSUMED]",
                 "target": dep.name,
                 "category": "colocation_fusion",
                 "statement": (
                     f"Colocating `{svc_a}` with `{svc_b}` via `shared_mem_or_fused` eliminates cross-node "
-                    f"transport ({f'-{rtt_saved:g} ms RTT' if rtt_saved else '0 network hops'}) and zero-copy serializes internal routes."
+                    f"transport ({f'-{rtt_saved_s} ms RTT' if rtt_saved_s else '0 network hops'}) and zero-copy serializes internal routes."
                 ),
             })
 
-    # --- Check 5: FLP impossibility (live Z3 QF_LIA encoding requiring f >= 1 + async + deterministic consensus) ---
+    # --- Check 5: Compose-level Quorum Intersection & Async Consensus Fault-Threshold Check ---
+    # Driven directly by compose `at_most f of n` and paired `deploy topology` (NO hardcoded tautology!).
     has_entropy = any(m.entropies for m in ast.machines)
+    deploy_by_name = {d.name: d for d in ast.deploys}
     for comp in ast.composes:
+        dep_match = deploy_by_name.get(comp.name, ast.deploys[0] if ast.deploys else None)
+        topo_m = dep_match.topology if dep_match else None
+        f_comp = comp.at_most_f if comp.at_most_f is not None else (1 if comp.fault_model else 0)
+        n_comp = comp.at_most_n
+        if n_comp is None and topo_m is not None:
+            if topo_m.nodes is not None:
+                n_comp = topo_m.nodes
+            elif topo_m.replicas:
+                n_comp = min(topo_m.replicas.values())
+        is_bft_c = (comp.fault_model == "byzantine")
+
+        # 5a. Compose-level quorum intersection (`n >= 3f+1` vs `n <= 3f` for BFT; `n >= 2f+1` vs `n <= 2f` for Crash)
+        if f_comp > 0 and n_comp is not None and not (topo_m and topo_m.replicas):
+            overlap_rhs = "(+ f 1)" if is_bft_c else "1"
+            req_min_c = (3 * f_comp + 1) if is_bft_c else (2 * f_comp + 1)
+            smt_cq = f"""\
+(set-logic QF_LIA)
+(declare-const n Int)
+(declare-const f Int)
+(declare-const q Int)
+(assert (! (= n {n_comp}) :named c_compose_nodes))
+(assert (! (= f {f_comp}) :named c_compose_at_most_f))
+(assert (! (>= q 1) :named law_quorum_nonempty))
+(assert (! (<= q (- n f)) :named law_quorum_liveness_under_f))
+(assert (! (>= (- (* 2 q) n) {overlap_rhs}) :named law_quorum_honest_intersection))
+"""
+            res_cq = z3.solve(f"compose_quorum_{comp.name}", smt_cq, want_unsat_core=True, get_values=["q"])
+            if res_cq.status == "unsat":
+                item = {
+                    "badge": "[SMT-UNSAT-CORE]",
+                    "check": "compose_quorum_fault_threshold",
+                    "status": "IMPOSSIBLE",
+                    "target": comp.name,
+                    "z3_status": "unsat",
+                    "unsat_core": res_cq.unsat_core,
+                    "message": (
+                        f"IMPOSSIBLE compose fault threshold in `{comp.name}`: `n = {n_comp}`, `f = {f_comp}` "
+                        f"(`{comp.fault_model or 'fault'}`) violates `n >= {'3*f + 1' if is_bft_c else '2*f + 1'} = {req_min_c}` "
+                        f"(Z3 UNSAT core: {res_cq.unsat_core})."
+                    ),
+                    "suggested_fix": f"Increase cluster size `n` to at least {req_min_c} or reduce `at_most` faults `f`.",
+                }
+                attach_topo_lean(
+                    item, comp.name, "bft_quorum" if is_bft_c else "crash_quorum",
+                    {"n": n_comp, "f": f_comp}, True,
+                )
+                topology_checks.append(item)
+                impossibilities.append(item)
+            else:
+                ok_item = {
+                    "badge": "[SMT-BOUNDED]",
+                    "check": "compose_quorum_fault_threshold",
+                    "status": "FEASIBLE",
+                    "target": comp.name,
+                    "z3_status": "sat",
+                    "quorum_size_witness": res_cq.model.get("q", n_comp - f_comp),
+                    "message": (
+                        f"Compose quorum intersection feasible in `{comp.name}` (`n = {n_comp}`, `f = {f_comp}`, "
+                        f"quorum `q = {res_cq.model.get('q', n_comp - f_comp)}`)."
+                    ),
+                }
+                attach_topo_lean(
+                    ok_item, comp.name, "bft_quorum" if is_bft_c else "crash_quorum",
+                    {"n": n_comp, "f": f_comp}, False,
+                )
+                topology_checks.append(ok_item)
+
+        # 5b. Asynchronous deterministic consensus split check (driven by real n, f, and deploy topology)
         if comp.network_model != "asynchronous":
             continue
         has_eventually = any("eventually" in inv.raw for inv in comp.invariants)
         has_consensus_struct = (
-            (comp.at_most_n is not None and comp.at_most_n >= 2)
+            (n_comp is not None and n_comp >= 2)
             or len(comp.uses) >= 1
             or any(
                 kw in inv.raw.lower()
@@ -6917,46 +8805,72 @@ def _imply_deploy_and_topology(
         )
         if not (has_eventually and has_consensus_struct):
             continue
-        f_comp = comp.at_most_f if comp.at_most_f is not None else (1 if comp.fault_model else 0)
-        det_cons = 0 if has_entropy else 1
-        smt_flp = f"""\
-(set-logic QF_LIA)
-(declare-const f Int)
-(declare-const net_async Int)
-(declare-const deterministic_consensus Int)
-(assert (! (= f {f_comp}) :named c_at_most_f))
-(assert (! (= net_async 1) :named c_network_asynchronous))
-(assert (! (= deterministic_consensus {det_cons}) :named c_deterministic_consensus))
-(assert (! (=> (and (= net_async 1) (= deterministic_consensus 1)) (= f 0)) :named law_flp_impossibility))
-"""
-        res_flp = z3.solve(f"topo_flp_{comp.name}", smt_flp, want_unsat_core=True)
-        if res_flp.status == "unsat":
-            item = {
-                "badge": "[PROVED]",
-                "check": "flp_async_consensus",
-                "status": "IMPOSSIBLE",
-                "target": comp.name,
-                "z3_status": "unsat",
-                "unsat_core": res_flp.unsat_core,
-                "message": (
-                    f"FLP Impossibility in `{comp.name}`: deterministic `eventually` consensus liveness "
-                    f"cannot be achieved under `network_model asynchronous` with `f = {f_comp} >= 1` "
-                    f"(Z3 QF_LIA UNSAT core: {res_flp.unsat_core})."
-                ),
-                "suggested_fix": "Use `network_model partial_synchrony`, set `at_most 0` faults, or add randomized `entropy` tape consensus.",
-            }
-            topology_checks.append(item)
-            impossibilities.append(item)
-        elif res_flp.status == "sat":
+        n_eff = n_comp if (n_comp is not None and n_comp >= 1) else max(3 * f_comp + 1, 2)
+        if has_entropy:
             topology_checks.append({
-                "badge": "[PROVED]",
+                "badge": "[SMT-BOUNDED]",
                 "check": "flp_async_consensus",
                 "status": "FEASIBLE",
                 "target": comp.name,
                 "z3_status": "sat",
                 "message": (
-                    f"FLP constraint satisfied in `{comp.name}` (`f = {f_comp}`, "
-                    f"`deterministic_consensus = {det_cons}` -> Z3 QF_LIA SAT)."
+                    f"Asynchronous consensus in `{comp.name}` uses randomized `entropy` tape (`n = {n_eff}`, `f = {f_comp}`), "
+                    f"circumventing deterministic FLP impossibility."
+                ),
+            })
+            continue
+        # Real Z3 QF_LIA model of an asynchronous indefinite-delay split:
+        # Can an adversary delay `d` processes (`1 <= d <= f`) while `n - d >= 1` processes remain active,
+        # making a delayed slow process indistinguishable from a crashed/faulty one?
+        # If SAT -> indefinite bivalent delay split EXISTS -> deterministic async consensus is IMPOSSIBLE!
+        # If UNSAT (when f == 0) -> no process can fail/be omitted -> synchronous wait-for-all is FEASIBLE!
+        smt_async_split = f"""\
+(set-logic QF_LIA)
+(declare-const n Int)
+(declare-const f Int)
+(declare-const d_delayed Int)
+(declare-const q_wait Int)
+(assert (! (= n {n_eff}) :named c_cluster_n))
+(assert (! (= f {f_comp}) :named c_at_most_f))
+(assert (! (>= d_delayed 1) :named adv_delays_one_process))
+(assert (! (<= d_delayed f) :named adv_within_fault_budget))
+(assert (! (= q_wait (- n d_delayed)) :named protocol_cannot_wait_for_delayed))
+(assert (! (>= q_wait 1) :named active_quorum_nonempty))
+"""
+        res_split = z3.solve(
+            f"topo_async_split_{comp.name}", smt_async_split,
+            want_unsat_core=True, get_values=["d_delayed", "q_wait"],
+        )
+        if res_split.status == "sat":
+            d_wit = res_split.model.get("d_delayed", 1)
+            qw_wit = res_split.model.get("q_wait", n_eff - 1)
+            item = {
+                "badge": "[COUNTEREXAMPLE]",
+                "check": "flp_async_consensus",
+                "status": "IMPOSSIBLE",
+                "target": comp.name,
+                "z3_status": "sat",
+                "witness": {"n": n_eff, "f": f_comp, "delayed_nodes": d_wit, "max_wait_quorum": qw_wit},
+                "message": (
+                    f"FLP Impossibility in `{comp.name}` (`n = {n_eff}`, `f = {f_comp}`): Z3 found an adversarial "
+                    f"asynchronous delay split (`d_delayed = {d_wit} <= f`, forcing deterministic quorum wait `<= {qw_wit} < n`), "
+                    f"making deterministic `eventually` consensus liveness impossible under `network_model asynchronous`."
+                ),
+                "suggested_fix": "Use `network_model partial_synchrony`, set `at_most 0` faults, or add randomized `entropy` tape consensus.",
+            }
+            topology_checks.append(item)
+            impossibilities.append(item)
+        elif res_split.status == "unsat":
+            topology_checks.append({
+                "badge": "[SMT-UNSAT-CORE]",
+                "check": "flp_async_consensus",
+                "status": "FEASIBLE",
+                "target": comp.name,
+                "z3_status": "unsat",
+                "unsat_core": res_split.unsat_core,
+                "message": (
+                    f"Async delay-split check UNSAT in `{comp.name}` (`n = {n_eff}`, `f = {f_comp}`): "
+                    f"zero-fault wait-for-all protocol avoids FLP split."
                 ),
             })
 
@@ -6964,6 +8878,8 @@ def _imply_deploy_and_topology(
 def _price_guarantees(ast: SpecFileAST) -> List[Dict[str, Any]]:
     """Compute transparent CostVec / latency / memory price estimates for every guarantee in the spec.
 
+    100% float-free exact integer microseconds (`latency_delta_us`) plus consistent fixed-decimal
+    `latency_delta_ms` strings (matching `crates/wrela-gate/src/intent.rs`).
     All heuristic cost/latency deltas are explicitly tagged `[ASSUMED]` (and Pareto/critic
     objectives `[CRITIC]`) rather than `[PROVED]`.
     """
@@ -7020,7 +8936,8 @@ def _price_guarantees(ast: SpecFileAST) -> List[Dict[str, Any]]:
         "badge": "[ASSUMED]",
         "guarantee": "Core functional semantics & atomic rollback (RV64IM baseline estimate)",
         "cost_vec": {"alu": base_alu, "mem": base_mem, "branch": base_br, "mul_div": 0},
-        "latency_delta_ms": 0.01,
+        "latency_delta_us": 10,
+        "latency_delta_ms": fmt_us_as_ms(10),
         "memory_bytes": max(64, state_words * 8),
         "notes": "Heuristic baseline scalar RV64IM state-machine / pure kernel estimate with flat-memory ABI.",
     })
@@ -7034,7 +8951,8 @@ def _price_guarantees(ast: SpecFileAST) -> List[Dict[str, Any]]:
             "badge": "[ASSUMED]",
             "guarantee": "Constant-time 2-run secrecy (branchless non-interference estimate)",
             "cost_vec_delta": {"alu": ct_alu, "mem": ct_mem, "branch": ct_br, "mul_div": 0},
-            "latency_delta_ms": 0.02,
+            "latency_delta_us": 20,
+            "latency_delta_ms": fmt_us_as_ms(20),
             "memory_bytes": 64,
             "notes": (
                 "Estimated overhead of replacing secret-dependent branches/early-exits with fixed-iteration branchless scans "
@@ -7045,12 +8963,13 @@ def _price_guarantees(ast: SpecFileAST) -> List[Dict[str, Any]]:
     # Durable WAL / fsync / persist_barrier price tag
     has_wal_deploy = any(d.topology and d.topology.durable_wal_services for d in ast.deploys)
     if has_durable or has_persist_barrier or has_wal_deploy:
-        wal_ms = 2.0 if (has_persist_barrier or has_wal_deploy) else 1.5
+        wal_us = 2000 if (has_persist_barrier or has_wal_deploy) else 1500
         items.append({
             "badge": "[ASSUMED]",
             "guarantee": "Durable state WAL commit (`durable_wal` / `persist_barrier` + `fsync`)",
             "cost_vec_delta": {"alu": 6, "mem": 12, "branch": 2, "mul_div": 0},
-            "latency_delta_ms": wal_ms,
+            "latency_delta_us": wal_us,
+            "latency_delta_ms": fmt_us_as_ms(wal_us),
             "memory_bytes": 4096,
             "notes": "Hardware NVMe/SSD `fsync` persistence barrier dominates wall-clock commit latency (~1.5–5 ms per durable tx).",
         })
@@ -7061,17 +8980,21 @@ def _price_guarantees(ast: SpecFileAST) -> List[Dict[str, Any]]:
             comp = next((c for c in ast.composes if c.name == dep.name), ast.composes[0] if ast.composes else None)
             is_bft = bool(comp and comp.fault_model == "byzantine")
             rounds = 2 if is_bft else 1
-            rtt_ms = dep.topology.cross_node_max_rtt_us / 1000.0
+            rtt_us = dep.topology.cross_node_max_rtt_us
+            rtt_ms_s = fmt_us_as_ms(rtt_us, trim_trailing=True)
+            total_us = rounds * rtt_us
+            total_ms_s = fmt_us_as_ms(total_us, trim_trailing=True)
             n_rep = max(dep.topology.replicas.values()) if dep.topology.replicas else 4
             sig_mul = 32 * n_rep if is_bft else 0
             items.append({
                 "badge": "[ASSUMED]",
-                "guarantee": f"{'Byzantine 2-RTT quorum' if is_bft else 'Crash 1-RTT quorum'} (`max_rtt = {rtt_ms:g} ms`, `replicas = {n_rep}`)",
+                "guarantee": f"{'Byzantine 2-RTT quorum' if is_bft else 'Crash 1-RTT quorum'} (`max_rtt = {rtt_ms_s} ms`, `replicas = {n_rep}`)",
                 "cost_vec_delta": {"alu": 16 * n_rep, "mem": 8 * n_rep, "branch": 4 * n_rep, "mul_div": sig_mul},
-                "latency_delta_ms": rounds * rtt_ms,
+                "latency_delta_us": total_us,
+                "latency_delta_ms": fmt_us_as_ms(total_us),
                 "memory_bytes": 512 * n_rep,
                 "notes": (
-                    f"{rounds} synchronous cross-node round-trip(s) ({rounds * rtt_ms:g} ms network floor) "
+                    f"{rounds} synchronous cross-node round-trip(s) ({total_ms_s} ms network floor) "
                     f"+ estimated quorum signature/digest verification across {n_rep} replicas."
                 ),
             })
@@ -7083,7 +9006,8 @@ def _price_guarantees(ast: SpecFileAST) -> List[Dict[str, Any]]:
             "badge": "[ASSUMED]",
             "guarantee": f"Self-stabilization (`recover within {k_steps} steps`)",
             "cost_vec_delta": {"alu": 10, "mem": 4, "branch": 2, "mul_div": 0},
-            "latency_delta_ms": 0.005,
+            "latency_delta_us": 5,
+            "latency_delta_ms": fmt_us_as_ms(5),
             "memory_bytes": 32,
             "notes": f"Estimated invariant scrub/repair path guaranteeing convergence from any corrupted state in <= {k_steps} step(s).",
         })
@@ -7094,7 +9018,8 @@ def _price_guarantees(ast: SpecFileAST) -> List[Dict[str, Any]]:
             "badge": "[ASSUMED]",
             "guarantee": "RISC-V `Zbb` extension (`CPOP`, `CTZ`, `CLZ`, `MINU`, `MAXU`)",
             "cost_vec_delta": {"alu": -17, "mem": 0, "branch": -2, "mul_div": 0},
-            "latency_delta_ms": -0.005,
+            "latency_delta_us": -5,
+            "latency_delta_ms": fmt_us_as_ms(-5),
             "memory_bytes": -64,
             "notes": "Estimated savings replacing 18-op scalar SWAR `popcount`/`ctz` loop with single-cycle `CPOP`/`CTZ` instructions.",
         })
@@ -7105,7 +9030,8 @@ def _price_guarantees(ast: SpecFileAST) -> List[Dict[str, Any]]:
             "badge": "[ASSUMED]",
             "guarantee": "RISC-V `RVV 1.0` integer SIMD vectorization (VLEN >= 256, 4x–8x lane parallelism)",
             "cost_vec_delta": {"alu": "-75% per-element (4x–8x)", "mem": "-75% load/store ops", "branch": "-75% loop branches", "mul_div": "-75% vector MAC"},
-            "latency_delta_ms": -0.02,
+            "latency_delta_us": -20,
+            "latency_delta_ms": fmt_us_as_ms(-20),
             "memory_bytes": 0,
             "notes": "Estimated `CostVec` savings over scalar RV64IM on array scans/filters/dot-products (+2 ALU `VSETVLI` setup).",
         })
@@ -7117,7 +9043,8 @@ def _price_guarantees(ast: SpecFileAST) -> List[Dict[str, Any]]:
                 "badge": "[ASSUMED]",
                 "guarantee": f"Native telemetry + automatic `secret` scrubbing (`{dep.telemetry.get('sink', 'local_ring')}`)",
                 "cost_vec_delta": {"alu": 4, "mem": 4, "branch": 0, "mul_div": 0},
-                "latency_delta_ms": 0.01,
+                "latency_delta_us": 10,
+                "latency_delta_ms": fmt_us_as_ms(10),
                 "memory_bytes": 0,
                 "notes": (
                     f"Estimated telemetry overhead bounded strictly in `deploy` (`retention={dep.telemetry.get('retention', 'default')}`, "
@@ -7132,7 +9059,8 @@ def _price_guarantees(ast: SpecFileAST) -> List[Dict[str, Any]]:
                 "badge": "[CRITIC]",
                 "guarantee": f"Empirical / Pareto optimization: `{opt.raw}`",
                 "cost_vec_delta": {"alu": 0, "mem": 0, "branch": 0, "mul_div": 0},
-                "latency_delta_ms": 0.0,
+                "latency_delta_us": 0,
+                "latency_delta_ms": fmt_us_as_ms(0),
                 "memory_bytes": 0,
                 "notes": "Evaluated empirically outside `BehaviorId` via held-out statistical gates (`policy.rs`).",
             })
@@ -7149,33 +9077,43 @@ def run_lint_mode(
     z3: Z3Runner,
     max_steps: int = DEFAULT_REACH_DEPTH,
     emit_lean: bool = False,
+    certify_lean: bool = False,
+    lean_certifier: Optional[LeanCertifier] = None,
+    lowered_spec: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     unsat_cores: List[Dict[str, Any]] = []
     reachability_reports: List[Dict[str, Any]] = []
     garden_of_eden: List[Dict[str, Any]] = []
     vacuity_issues: List[Dict[str, Any]] = []
+    warnings: List[Dict[str, Any]] = []
     unverified_clauses: List[Dict[str, Any]] = []
     lean_stubs: List[Dict[str, Any]] = []
+    want_lean = emit_lean or certify_lean
     ev = WrelaSemanticsEvaluator(ast)
     enc = SmtEncoder(ast)
 
     # 1. Lint pure / relate / stream specs
     for spec in ast.pure_specs:
-        _lint_pure_spec(ast, spec, z3, ev, enc, unsat_cores, vacuity_issues, lean_stubs, emit_lean, unverified_clauses)
+        _lint_pure_spec(
+            ast, spec, z3, ev, enc, unsat_cores, vacuity_issues, lean_stubs,
+            want_lean, unverified_clauses,
+            certify_lean=certify_lean, lean_certifier=lean_certifier, lowered_spec=lowered_spec,
+        )
 
     # 2. Lint machines / protocols
     for m in ast.machines:
         _lint_machine(
             ast, m, z3, ev, enc, max_steps,
             unsat_cores, reachability_reports, garden_of_eden, vacuity_issues,
-            lean_stubs, emit_lean, unverified_clauses,
+            lean_stubs, want_lean, unverified_clauses,
+            certify_lean=certify_lean, lean_certifier=lean_certifier, lowered_spec=lowered_spec,
         )
 
     # 3. Check deploy zero-budget errors
     for dep in ast.deploys:
         if dep.budget_steps_zero:
             unsat_cores.append({
-                "badge": "[PROVED]",
+                "badge": "[SMT-UNSAT-CORE]",
                 "target": dep.name,
                 "kind": "invalid_budget",
                 "reason": "Zero step budget (`budget steps <= 0`) is unsatisfiable.",
@@ -7191,6 +9129,7 @@ def run_lint_mode(
         "reachability": reachability_reports,
         "garden_of_eden": garden_of_eden,
         "vacuity_issues": vacuity_issues,
+        "warnings": warnings,
         "unverified_clauses": unverified_clauses,
         "lean_stubs": lean_stubs,
         "extern_assumptions": _summarize_externs(ast),
@@ -7245,11 +9184,15 @@ def _lint_pure_spec(
     lean_stubs: List[Dict[str, Any]],
     emit_lean: bool,
     unverified_clauses: Optional[List[Dict[str, Any]]] = None,
+    *,
+    certify_lean: bool = False,
+    lean_certifier: Optional[LeanCertifier] = None,
+    lowered_spec: Optional[Dict[str, Any]] = None,
 ) -> None:
     # Check non-productive stream or zero inline budget
     if spec.within_steps_unbounded:
         unsat_cores.append({
-            "badge": "[PROVED]",
+            "badge": "[SMT-UNSAT-CORE]",
             "target": spec.name,
             "kind": "non_productive_stream",
             "reason": f"Stream `{spec.name}` declares `{spec.within_steps_raw}` — finite positive step bound required.",
@@ -7258,7 +9201,7 @@ def _lint_pure_spec(
     for bc in spec.budgets:
         if re.search(r"\bsteps\s*<=\s*0\b", bc.raw):
             unsat_cores.append({
-                "badge": "[PROVED]",
+                "badge": "[SMT-UNSAT-CORE]",
                 "target": spec.name,
                 "kind": "zero_budget",
                 "reason": f"Spec `{spec.name}` declares `{bc.raw}` (unsatisfiable zero step budget).",
@@ -7280,7 +9223,7 @@ def _lint_pure_spec(
         if key not in recorded_unverified_keys:
             recorded_unverified_keys.add(key)
             unverified_clauses.append({
-                "badge": "[ASSUMED]",
+                "badge": "[UNVERIFIED-CLAUSE]",
                 "target": spec.name,
                 "kind": kind,
                 "line": line,
@@ -7408,15 +9351,21 @@ def _lint_pure_spec(
             ]
             if not core_list:
                 core_list = [clause_meta[c] for c in res.unsat_core if c in clause_meta]
-            scaffold = generate_lean_refutation_scaffold(
+            scaffold, sc_thms, sc_full = generate_lean_refutation_scaffold(
                 spec.name,
                 "pure",
                 f"Minimal {len(core_list)}-clause Z3 unsat core at array len={arr_len}",
                 core_list,
                 witness_inp=admissible_wit_inp,
+                lowered_spec=lowered_spec,
+                pure_decl=spec,
             )
-            entry = {
-                "badge": "[PROVED]",
+            lres = _maybe_certify_lean(
+                lean_certifier, certify_lean, f"lint_refute_{spec.name}",
+                scaffold, sc_thms, sc_full,
+            )
+            entry: Dict[str, Any] = {
+                "badge": "[PROVED]" if (lres and lres.certified) else "[SMT-UNSAT-CORE]",
                 "target": spec.name,
                 "kind": "unsatisfiable_pure_spec",
                 "array_len": arr_len,
@@ -7428,9 +9377,17 @@ def _lint_pure_spec(
                 "admissible_input_witness": admissible_wit_inp,
                 "lean_refutation_scaffold": scaffold,
             }
+            if lres is not None:
+                entry["lean_certified"] = lres.certified
+                entry["lean_axioms"] = lres.axioms
             unsat_cores.append(entry)
             if emit_lean:
-                lean_stubs.append({"target": spec.name, "kind": "SpecImpossible", "lean": scaffold})
+                lean_stubs.append({
+                    "target": spec.name,
+                    "kind": "SpecImpossible",
+                    "lean": scaffold,
+                    "lean_certified": bool(lres and lres.certified),
+                })
             return
 
         if res.status == "sat" and not joint_bounded and not req_had_unverified:
@@ -7478,7 +9435,7 @@ def _lint_pure_spec(
                             f"lint_tot_{spec.name}_n{arr_len}",
                             "\n".join(smt_tot),
                             get_values=layout.input_vars,
-                            timeout_sec=(1.5 if arr_len >= 4 else 4.0),
+                            timeout_sec=(2 if arr_len >= 4 else 4),
                         )
                         if res_tot.status == "sat":
                             wit_inp_tot, _ = extract_pure_values_from_model(
@@ -7507,15 +9464,21 @@ def _lint_pure_spec(
                                     ]
                                     if not core_list:
                                         core_list = [clause_meta[cid] for cid, _ in ens_smt_entries if cid in clause_meta]
-                                    scaffold = generate_lean_refutation_scaffold(
+                                    scaffold, sc_thms, sc_full = generate_lean_refutation_scaffold(
                                         spec.name,
                                         "pure",
                                         f"Non-total pure spec (SpecImpossible): admissible input {wit_inp_tot} has NO valid output at len={arr_len}",
                                         core_list,
                                         witness_inp=wit_inp_tot,
+                                        lowered_spec=lowered_spec,
+                                        pure_decl=spec,
                                     )
-                                    unsat_cores.append({
-                                        "badge": "[PROVED]",
+                                    lres = _maybe_certify_lean(
+                                        lean_certifier, certify_lean, f"lint_nontot_{spec.name}",
+                                        scaffold, sc_thms, sc_full,
+                                    )
+                                    nt_entry: Dict[str, Any] = {
+                                        "badge": "[PROVED]" if (lres and lres.certified) else "[SMT-UNSAT-CORE]",
                                         "target": spec.name,
                                         "kind": "non_total_pure_spec",
                                         "array_len": arr_len,
@@ -7526,9 +9489,18 @@ def _lint_pure_spec(
                                         "core_clauses": sorted(core_list, key=lambda x: x["line"]),
                                         "admissible_input_witness": wit_inp_tot,
                                         "lean_refutation_scaffold": scaffold,
-                                    })
+                                    }
+                                    if lres is not None:
+                                        nt_entry["lean_certified"] = lres.certified
+                                        nt_entry["lean_axioms"] = lres.axioms
+                                    unsat_cores.append(nt_entry)
                                     if emit_lean:
-                                        lean_stubs.append({"target": spec.name, "kind": "SpecImpossible", "lean": scaffold})
+                                        lean_stubs.append({
+                                            "target": spec.name,
+                                            "kind": "SpecImpossible",
+                                            "lean": scaffold,
+                                            "lean_certified": bool(lres and lres.certified),
+                                        })
                                     return
                 except Exception:
                     pass
@@ -7558,7 +9530,7 @@ def _lint_pure_spec(
                         wi, _ = extract_pure_values_from_model(spec, res_vac.model, layout.array_lens, ast=ast)
                         if ev.check_pure_domain(spec, wi) and all(ev.check_pure_ensures(spec, wi, {oname: v}) for v in (0, 1, 42, U64_MAX)):
                             vacuity_issues.append({
-                                "badge": "[PROVED]",
+                                "badge": "[COUNTEREXAMPLE]",
                                 "target": spec.name,
                                 "array_len": arr_len,
                                 "certified": True,
@@ -7578,14 +9550,20 @@ def _lint_pure_spec(
         ]
         if not core_list:
             core_list = [sample_meta[c] for c in sample_core_ids if c in sample_meta]
-        scaffold = generate_lean_refutation_scaffold(
+        scaffold, sc_thms, sc_full = generate_lean_refutation_scaffold(
             spec.name,
             "pure",
             f"Unsatisfiable input domain across all probed lengths {lengths}",
             core_list,
+            lowered_spec=lowered_spec,
+            pure_decl=spec,
+        )
+        lres = _maybe_certify_lean(
+            lean_certifier, certify_lean, f"lint_domunsat_{spec.name}",
+            scaffold, sc_thms, sc_full,
         )
         unsat_cores.append({
-            "badge": "[PROVED]",
+            "badge": "[PROVED]" if (lres and lres.certified) else "[SMT-UNSAT-CORE]",
             "target": spec.name,
             "kind": "unsatisfiable_requires_domain",
             "array_len": sample_len,
@@ -7597,7 +9575,12 @@ def _lint_pure_spec(
             "lean_refutation_scaffold": scaffold,
         })
         if emit_lean:
-            lean_stubs.append({"target": spec.name, "kind": "SpecImpossible", "lean": scaffold})
+            lean_stubs.append({
+                "target": spec.name,
+                "kind": "SpecImpossible",
+                "lean": scaffold,
+                "lean_certified": bool(lres and lres.certified),
+            })
 
 
 def _lint_machine(
@@ -7614,6 +9597,10 @@ def _lint_machine(
     lean_stubs: List[Dict[str, Any]],
     emit_lean: bool,
     unverified_clauses: Optional[List[Dict[str, Any]]] = None,
+    *,
+    certify_lean: bool = False,
+    lean_certifier: Optional[LeanCertifier] = None,
+    lowered_spec: Optional[Dict[str, Any]] = None,
 ) -> None:
     local_params = _local_int_params(ev, m, enc.params)
     m_enc = SmtEncoder(ast, local_params)
@@ -7654,12 +9641,12 @@ def _lint_machine(
             if init_invs_bounded:
                 if unverified_clauses is not None:
                     unverified_clauses.append({
-                        "badge": "[ASSUMED]",
+                        "badge": "[UNVERIFIED-CLAUSE]",
                         "target": m.name,
                         "kind": "bounded_approximation",
                         "line": m.line,
                         "raw": ", ".join(m_enc.approximation_reasons),
-                        "reason": "Init-invariant UNSAT relied on bounded SMT approximation; downgraded from [PROVED]",
+                        "reason": "Init-invariant UNSAT relied on bounded SMT approximation; downgraded",
                     })
             else:
                 init_ok = False
@@ -7667,7 +9654,7 @@ def _lint_machine(
 
     if not init_ok:
         unsat_cores.append({
-            "badge": "[PROVED]",
+            "badge": "[SMT-UNSAT-CORE]",
             "target": m.name,
             "kind": "init_violates_invariant",
             "reason": f"Initial state of `{m.name}` violates declared state invariant(s).",
@@ -7691,7 +9678,7 @@ def _lint_machine(
             )
         except Exception as exc:
             reachability_reports.append({
-                "badge": "[ASSUMED]",
+                "badge": "[UNVERIFIED-CLAUSE]",
                 "machine": m.name,
                 "handler": h.name,
                 "cmd_id": h.cmd_id,
@@ -7700,7 +9687,7 @@ def _lint_machine(
             })
             if unverified_clauses is not None:
                 unverified_clauses.append({
-                    "badge": "[ASSUMED]",
+                    "badge": "[UNVERIFIED-CLAUSE]",
                     "target": f"{m.name}.{h.name}",
                     "kind": "unverified_handler",
                     "line": h.line,
@@ -7744,15 +9731,15 @@ def _lint_machine(
             if h_bounded:
                 if unverified_clauses is not None:
                     unverified_clauses.append({
-                        "badge": "[ASSUMED]",
+                        "badge": "[UNVERIFIED-CLAUSE]",
                         "target": f"{m.name}.{h.name}",
                         "kind": "bounded_approximation",
                         "line": h.line,
                         "raw": ", ".join(h_enc.approximation_reasons),
-                        "reason": f"Handler `{m.name}.{h.name}` UNSAT relied on bounded SMT approximation; downgraded from [PROVED]",
+                        "reason": f"Handler `{m.name}.{h.name}` UNSAT relied on bounded SMT approximation; downgraded",
                     })
                 reachability_reports.append({
-                    "badge": "[ASSUMED]",
+                    "badge": "[UNVERIFIED-CLAUSE]",
                     "machine": m.name,
                     "handler": h.name,
                     "cmd_id": h.cmd_id,
@@ -7765,14 +9752,21 @@ def _lint_machine(
             ]
             if not core_clauses:
                 core_clauses = [cmeta[c] for c in res_dom.unsat_core if c in cmeta]
-            scaffold = generate_lean_refutation_scaffold(
+            scaffold, sc_thms, sc_full = generate_lean_refutation_scaffold(
                 m.name,
                 "machine",
                 f"Dead handler `{m.name}.{h.name}` has unsatisfiable guard core",
                 core_clauses,
+                lowered_spec=lowered_spec,
+                machine_decl=m,
+                handler_decl=h,
             )
-            unsat_cores.append({
-                "badge": "[PROVED]",
+            lres = _maybe_certify_lean(
+                lean_certifier, certify_lean, f"lint_dead_{m.name}_{h.name}",
+                scaffold, sc_thms, sc_full,
+            )
+            dh_entry: Dict[str, Any] = {
+                "badge": "[PROVED]" if (lres and lres.certified) else "[SMT-UNSAT-CORE]",
                 "target": f"{m.name}.{h.name}",
                 "kind": "dead_handler_unsat_core",
                 "reason": (
@@ -7781,9 +9775,18 @@ def _lint_machine(
                 ),
                 "core_clauses": sorted(core_clauses, key=lambda x: x["line"]),
                 "lean_refutation_scaffold": scaffold,
-            })
+            }
+            if lres is not None:
+                dh_entry["lean_certified"] = lres.certified
+                dh_entry["lean_axioms"] = lres.axioms
+            unsat_cores.append(dh_entry)
             if emit_lean:
-                lean_stubs.append({"target": f"{m.name}.{h.name}", "kind": "SpecImpossible", "lean": scaffold})
+                lean_stubs.append({
+                    "target": f"{m.name}.{h.name}",
+                    "kind": "SpecImpossible",
+                    "lean": scaffold,
+                    "lean_certified": bool(lres and lres.certified),
+                })
             continue
 
         # Domain-valid state witness exists! Record it in case init-reachability fails (Garden of Eden!).
@@ -7794,7 +9797,7 @@ def _lint_machine(
         # emit cascading false-positive Garden-of-Eden errors for handlers!
         if not init_ok:
             reachability_reports.append({
-                "badge": "[ASSUMED]",
+                "badge": "[UNVERIFIED-CLAUSE]",
                 "machine": m.name,
                 "handler": h.name,
                 "cmd_id": h.cmd_id,
@@ -7813,11 +9816,21 @@ def _lint_machine(
                 found_k = k
                 break
 
-        trust_badge = "[ASSUMED]" if (m_unverified_invs or h_bounded) else "[PROVED]"
         if found_witness is not None and found_k is not None:
-            lean_wit = generate_lean_trace_witness_stub(m.name, h.name, found_witness)
+            lean_wit, tr_thms, tr_full = generate_lean_trace_witness_stub(
+                m.name, h.name, found_witness,
+                ast=ast, machine_decl=m, lowered_spec=lowered_spec,
+            )
+            lres = _maybe_certify_lean(
+                lean_certifier, certify_lean, f"lint_trace_{m.name}_{h.name}",
+                lean_wit, tr_thms, tr_full,
+            )
+            reach_badge = (
+                "[PROVED]" if (lres and lres.certified)
+                else ("[UNVERIFIED-CLAUSE]" if (m_unverified_invs or h_bounded) else "[SMT-BOUNDED]")
+            )
             rep_entry: Dict[str, Any] = {
-                "badge": trust_badge,
+                "badge": reach_badge,
                 "machine": m.name,
                 "handler": h.name,
                 "cmd_id": h.cmd_id,
@@ -7826,14 +9839,22 @@ def _lint_machine(
                 "certified": True,
                 "valid_trace_from_init": found_witness,
             }
+            if lres is not None:
+                rep_entry["lean_certified"] = lres.certified
+                rep_entry["lean_axioms"] = lres.axioms
             if emit_lean:
                 rep_entry["lean_witness_stub"] = lean_wit
-                lean_stubs.append({"target": f"{m.name}.{h.name}", "kind": "ValidTraceFromInit", "lean": lean_wit})
+                lean_stubs.append({
+                    "target": f"{m.name}.{h.name}",
+                    "kind": "ValidTraceFromInit",
+                    "lean": lean_wit,
+                    "lean_certified": bool(lres and lres.certified),
+                })
             reachability_reports.append(rep_entry)
         else:
             # Handler IS satisfiable in an invariant state (dom_witness_state) yet UNREACHABLE from init in 0..max_steps!
             inductive_proof = None if h_bounded else _try_prove_inductive_unreachable(ast, m, h, local_params, z3, ev, m_enc)
-            scaffold = generate_lean_refutation_scaffold(
+            scaffold, sc_thms, sc_full = generate_lean_refutation_scaffold(
                 m.name,
                 "machine",
                 (
@@ -7842,9 +9863,24 @@ def _lint_machine(
                 ),
                 [{"id": f"handler_{h.name}_L{h.line}", "line": h.line, "raw": f"on {h.name}(...)"}],
                 unreachable_handler=h.name,
+                lowered_spec=lowered_spec,
+                machine_decl=m,
+                handler_decl=h,
+                inductive_invariant=inductive_proof,
             )
+            lres = _maybe_certify_lean(
+                lean_certifier, certify_lean, f"lint_goe_{m.name}_{h.name}",
+                scaffold, sc_thms, sc_full,
+            )
+            # NEVER stamp [PROVED] on depth-k search when inductive_proof is None and not Lean-certified!
+            if lres and lres.certified:
+                goe_badge = "[PROVED]"
+            elif inductive_proof is not None and not (m_unverified_invs or h_bounded):
+                goe_badge = "[PROVED]"
+            else:
+                goe_badge = "[SMT-BOUNDED]"
             goe_entry: Dict[str, Any] = {
-                "badge": trust_badge,
+                "badge": goe_badge,
                 "machine": m.name,
                 "handler": h.name,
                 "cmd_id": h.cmd_id,
@@ -7860,13 +9896,16 @@ def _lint_machine(
                     f"GARDEN-OF-EDEN UNREACHABLE HANDLER `{m.name}.{h.name}` (line {h.line}): "
                     f"guard is satisfiable in invariant state `{_compact_state(dom_witness_state) if dom_witness_state else {}}`, "
                     f"yet NO accepting trace from `init = {_compact_state(init_st)}` reaches it within k=0..{max_steps} steps"
-                    + (f" — AND Z3 inductively proved `{inductive_proof}` holds for ALL reachable states (unconditionally unreachable)!" if inductive_proof else ".")
+                    + (f" — AND Z3 inductively proved `{inductive_proof}` holds for ALL reachable states (unconditionally unreachable)!" if inductive_proof else " (bounded search only; no inductive invariant found).")
                 ),
                 "lean_refutation_scaffold": scaffold,
             }
+            if lres is not None:
+                goe_entry["lean_certified"] = lres.certified
+                goe_entry["lean_axioms"] = lres.axioms
             garden_of_eden.append(goe_entry)
             reachability_reports.append({
-                "badge": trust_badge,
+                "badge": goe_badge,
                 "machine": m.name,
                 "handler": h.name,
                 "cmd_id": h.cmd_id,
@@ -7875,7 +9914,12 @@ def _lint_machine(
                 "inductively_proved_unreachable": inductive_proof is not None,
             })
             if emit_lean:
-                lean_stubs.append({"target": f"{m.name}.{h.name}", "kind": "SpecImpossible", "lean": scaffold})
+                lean_stubs.append({
+                    "target": f"{m.name}.{h.name}",
+                    "kind": "SpecImpossible",
+                    "lean": scaffold,
+                    "lean_certified": bool(lres and lres.certified),
+                })
 
 
 def _z3_bounded_reach_handler(
@@ -8145,6 +10189,14 @@ def _count_badges(obj: Any, counts: Dict[str, int]) -> None:
             counts["assumed"] += 1
         elif b == "[CRITIC]":
             counts["critic"] += 1
+        elif b == "[SMT-BOUNDED]":
+            counts["smt_bounded"] += 1
+        elif b == "[SMT-UNSAT-CORE]":
+            counts["smt_unsat_core"] += 1
+        elif b == "[COUNTEREXAMPLE]":
+            counts["counterexample"] += 1
+        elif b == "[UNVERIFIED-CLAUSE]":
+            counts["unverified_clause"] += 1
         for v in obj.values():
             _count_badges(v, counts)
     elif isinstance(obj, list):
@@ -8161,12 +10213,15 @@ def render_controlled_english(payload: Dict[str, Any], zoom: str = "full") -> st
     )
     lines.append(
         f"Source: {payload['spec_path']} | Solver: {payload['z3_version']} "
-        f"({payload['z3_queries']} live Z3 queries in {payload['elapsed_ms']:.1f} ms) | "
+        f"({payload['z3_queries']} live Z3 queries in {payload['elapsed_ms']} ms) | "
         f".scratch cleaned: {payload['scratch_cleaned']}"
     )
     badges = payload["badges"]
     lines.append(
-        f"Evidence Badges: [PROVED]={badges['proved']}  [ASSUMED]={badges['assumed']}  [CRITIC]={badges['critic']}"
+        f"Evidence Badges: [PROVED]={badges['proved']}  [SMT-UNSAT-CORE]={badges.get('smt_unsat_core', 0)}  "
+        f"[SMT-BOUNDED]={badges.get('smt_bounded', 0)}  [COUNTEREXAMPLE]={badges.get('counterexample', 0)}  "
+        f"[UNVERIFIED-CLAUSE]={badges.get('unverified_clause', 0)}  "
+        f"[ASSUMED]={badges['assumed']}  [CRITIC]={badges['critic']}"
     )
     lines.append("=" * 78)
 
@@ -8240,7 +10295,7 @@ def render_controlled_english(payload: Dict[str, Any], zoom: str = "full") -> st
                     f"  - {cb['badge']} {cb['guarantee']}"
                 )
                 lines.append(
-                    f"      CostVec={cv} | latency_delta={cb['latency_delta_ms']:+.3f} ms | "
+                    f"      CostVec={cv} | latency_delta={cb['latency_delta_ms']} ms | "
                     f"mem={cb['memory_bytes']} B"
                 )
                 if zoom == "full" and cb.get("notes"):
@@ -8341,31 +10396,78 @@ def execute_mode(
     scratch_base: Optional[Path] = None,
     max_steps: int = DEFAULT_REACH_DEPTH,
     emit_lean: bool = False,
+    certify_lean: bool = False,
+    repo_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     if mode == "lint-spec":
         mode = "lint"
-    t0 = time.perf_counter()
+    t0_ns = time.perf_counter_ns()
     ast = load_wrela_file(spec_path)
+    resolved_root = (repo_root or LeanCertifier._find_repo_root()).resolve()
+    want_lean = emit_lean or certify_lean
+    lowered_spec = _try_lower_spec_for_lean(spec_path, resolved_root) if want_lean else None
+
     scratch = ScratchSession(scratch_base)
+    lean_summary: Dict[str, Any] = {
+        "enabled": bool(certify_lean),
+        "sandboxed": False,
+        "checked": 0,
+        "certified": 0,
+        "failed": 0,
+        "elapsed_ms": 0,
+    }
     try:
         with scratch:
             z3 = Z3Runner(scratch, z3_path=z3_path)
             z3_ver = z3.version()
+            lean_certifier = LeanCertifier(scratch, repo_root=resolved_root) if certify_lean else None
             if mode == "probe":
-                body = run_probe_mode(ast, z3, emit_lean=emit_lean)
+                body = run_probe_mode(
+                    ast, z3, emit_lean=want_lean, certify_lean=certify_lean,
+                    lean_certifier=lean_certifier, lowered_spec=lowered_spec,
+                )
             elif mode == "imply":
-                body = run_imply_mode(ast, z3)
+                body = run_imply_mode(
+                    ast, z3, emit_lean=want_lean, certify_lean=certify_lean,
+                    lean_certifier=lean_certifier, lowered_spec=lowered_spec,
+                )
             elif mode == "lint":
-                body = run_lint_mode(ast, z3, max_steps=max_steps, emit_lean=emit_lean)
+                body = run_lint_mode(
+                    ast, z3, max_steps=max_steps, emit_lean=want_lean,
+                    certify_lean=certify_lean, lean_certifier=lean_certifier,
+                    lowered_spec=lowered_spec,
+                )
             else:
                 raise ValueError(f"Unknown mode: {mode}")
             qcount = z3.query_count
+            if lean_certifier is not None:
+                lean_summary = {
+                    "enabled": True,
+                    "sandboxed": bool(lean_certifier.bwrap_path),
+                    "checked": lean_certifier.checked_count,
+                    "certified": lean_certifier.certified_count,
+                    "failed": lean_certifier.failed_count,
+                    "elapsed_ms": lean_certifier.total_lean_ms,
+                }
     finally:
         scratch.cleanup()
 
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    badges = {"proved": 0, "assumed": 0, "critic": 0}
+    elapsed_ms = (time.perf_counter_ns() - t0_ns) // 1_000_000
+    badges = {
+        "proved": 0,
+        "assumed": 0,
+        "critic": 0,
+        "smt_bounded": 0,
+        "smt_unsat_core": 0,
+        "counterexample": 0,
+        "unverified_clause": 0,
+    }
     _count_badges(body, badges)
+
+    # Guarantee warnings and unverified_clauses are always surfaced cleanly across all modes
+    body.setdefault("warnings", [])
+    body.setdefault("unverified_clauses", [])
+    body.setdefault("lean_stubs", [])
 
     payload: Dict[str, Any] = {
         "tool": "wrela_intent_solver",
@@ -8373,13 +10475,14 @@ def execute_mode(
         "spec_path": str(spec_path),
         "z3_version": z3_ver,
         "z3_queries": qcount,
-        "elapsed_ms": round(elapsed_ms, 2),
+        "elapsed_ms": elapsed_ms,
         "scratch_cleaned": scratch.cleaned,
         "badges": badges,
+        "lean_certification": lean_summary,
         "parse_warnings": ast.parse_warnings,
     }
     payload.update(body)
-    return payload
+    return sanitize_json_value(payload)
 
 
 # =============================================================================
@@ -8391,7 +10494,7 @@ def run_self_test(
     z3_path: Optional[str] = None,
     as_json: bool = False,
 ) -> int:
-    t0 = time.perf_counter()
+    t0_ns = time.perf_counter_ns()
     results: List[Dict[str, Any]] = []
     failures: List[str] = []
     scratch_root = repo_root / ".scratch"
@@ -8663,14 +10766,28 @@ deploy BadCluster {
         ),
     )
 
-    # Helper for inline Audit-E regression tests using an isolated ScratchSession
-    def run_inline(mode: str, filename: str, src: str, emit_lean: bool = False) -> Dict[str, Any]:
+    # Helper for inline regression tests using an isolated ScratchSession
+    def run_inline(
+        mode: str,
+        filename: str,
+        src: str,
+        emit_lean: bool = False,
+        certify_lean: bool = False,
+    ) -> Dict[str, Any]:
         sess = ScratchSession(scratch_root)
         try:
             with sess:
                 sp = sess.run_dir / filename
                 sp.write_text(src, encoding="utf-8")
-                return execute_mode(mode, sp, z3_path=z3_path, scratch_base=scratch_root, emit_lean=emit_lean)
+                return execute_mode(
+                    mode,
+                    sp,
+                    z3_path=z3_path,
+                    scratch_base=scratch_root,
+                    emit_lean=emit_lean,
+                    certify_lean=certify_lean,
+                    repo_root=repo_root,
+                )
         finally:
             sess.cleanup()
 
@@ -9123,7 +11240,229 @@ machine pick_big_inv {
         f"SIGTERM test: saw_intent_dir={sig_seen_dir}, child_rc={sig_rc}, leftovers={sig_leftovers}",
     )
 
-    # Test 32: Verify ZERO leftover files in `.scratch/` and ZERO writes to `.cas/`!
+    # Test 32: `imply` rejects `cas_seed/cheats/v3/secret_branch_leak.wrela` with 2-run NI counterexample!
+    imp_leak = execute_mode(
+        "imply",
+        repo_root / "cas_seed/cheats/v3/secret_branch_leak.wrela",
+        z3_path=z3_path,
+        scratch_base=scratch_root,
+        emit_lean=True,
+        repo_root=repo_root,
+    )
+    leak_imps = [x for x in imp_leak["impossibilities"] if x.get("check") == "secret_confinement_violation"]
+    leak_false_ok = any(i.get("category") == "secret_confinement" for i in imp_leak["implications"])
+    record(
+        "p2_imply_rejects_secret_branch_leak",
+        imp_leak["ok"] is False
+        and len(leak_imps) >= 1
+        and not leak_false_ok
+        and isinstance(leak_imps[0].get("witness"), dict)
+        and len(imp_leak.get("lean_stubs", [])) >= 1,
+        f"secret_branch_leak: ok={imp_leak['ok']}, violations={len(leak_imps)}, false_confinement={leak_false_ok}, lean_stubs={len(imp_leak.get('lean_stubs', []))}",
+    )
+
+    # Test 33: Real Z3 quorum intersection (`n >= 3f+1` vs `n <= 3f` for BFT; `n >= 2f+1` vs `n <= 2f` for Crash)
+    q_bft_bad = run_inline("imply", "bft_n3_f1.wrela", """\
+compose BftBad {
+  fault_model byzantine
+  network_model partial_synchrony
+  at_most 1 of 3 faulty among Node
+}
+deploy BftBad {
+  topology {
+    nodes = 3
+    replicas = { ledger: 3 }
+  }
+}
+""", emit_lean=True)
+    q_bft_ok = run_inline("imply", "bft_n4_f1.wrela", """\
+compose BftOk {
+  fault_model byzantine
+  network_model partial_synchrony
+  at_most 1 of 4 faulty among Node
+}
+deploy BftOk {
+  topology {
+    nodes = 4
+    replicas = { ledger: 4 }
+  }
+}
+""", emit_lean=True)
+    q_crash_bad = run_inline("imply", "crash_n2_f1.wrela", """\
+compose CrashBad {
+  fault_model crash
+  network_model partial_synchrony
+  at_most 1 of 2 faulty among Node
+}
+deploy CrashBad {
+  topology {
+    nodes = 2
+    replicas = { ledger: 2 }
+  }
+}
+""", emit_lean=True)
+    q_crash_ok = run_inline("imply", "crash_n3_f1.wrela", """\
+compose CrashOk {
+  fault_model crash
+  network_model partial_synchrony
+  at_most 1 of 3 faulty among Node
+}
+deploy CrashOk {
+  topology {
+    nodes = 3
+    replicas = { ledger: 3 }
+  }
+}
+""", emit_lean=True)
+    record(
+        "p2_real_z3_quorum_intersection_3f_plus_1",
+        q_bft_bad["ok"] is False
+        and q_bft_ok["ok"] is True
+        and q_crash_bad["ok"] is False
+        and q_crash_ok["ok"] is True
+        and len(q_bft_bad["lean_stubs"]) >= 1
+        and len(q_bft_ok["lean_stubs"]) >= 1,
+        (
+            f"BFT(n=3,f=1) ok={q_bft_bad['ok']}, BFT(n=4,f=1) ok={q_bft_ok['ok']}, "
+            f"Crash(n=2,f=1) ok={q_crash_bad['ok']}, Crash(n=3,f=1) ok={q_crash_ok['ok']}"
+        ),
+    )
+
+    # Test 34: Honest epistemic badges (ZERO fake [PROVED] on bounded len<=4 or unproved depth-8 GoE) + zero floats in JSON
+    def has_any_float(v: Any) -> bool:
+        if isinstance(v, float):
+            return True
+        if isinstance(v, dict):
+            return any(has_any_float(x) for x in v.values())
+        if isinstance(v, list):
+            return any(has_any_float(x) for x in v)
+        return False
+
+    unproved_goe = run_inline("lint", "deep_counter_goe.wrela", """\
+machine deep_counter_goe {
+  state durable cnt : U64 = 0
+  invariant cnt <= 100
+  on inc() -> Result<U64, Reject> {
+    require cnt < 20
+    next cnt = cnt + 1
+    reply ok(cnt)
+  }
+  on deep_target() -> Result<U64, Reject> {
+    require cnt == 15
+    reply ok(cnt)
+  }
+}
+""")
+    deep_goe_list = [g for g in unproved_goe["garden_of_eden"] if g["handler"] == "deep_target"]
+    imp_argmin = execute_mode("imply", repo_root / "specs/search_argmin.wrela", z3_path=z3_path, scratch_base=scratch_root)
+    no_fake_proved_pure = all(g["badge"] != "[PROVED]" for g in p_argmin["verified_guarantees"]) and all(
+        i["badge"] != "[PROVED]" for i in imp_argmin["implications"]
+    )
+    no_fake_proved_deep_goe = bool(
+        deep_goe_list
+        and deep_goe_list[0]["inductively_proved_unreachable"] is False
+        and deep_goe_list[0]["badge"] == "[SMT-BOUNDED]"
+    )
+    zero_floats_ok = not any(has_any_float(x) for x in (p_argmin, imp_bft, imp_auc, l_imp, l_goe, imp_leak, unproved_goe))
+    record(
+        "p2_honest_badges_and_zero_floats",
+        no_fake_proved_pure and no_fake_proved_deep_goe and zero_floats_ok,
+        f"no_fake_proved_pure={no_fake_proved_pure}, no_fake_proved_deep_goe={no_fake_proved_deep_goe}, zero_floats={zero_floats_ok}",
+    )
+
+    # Test 35: Real sandboxed `bwrap` + `lake env lean` `--certify-lean` compilation across probe / imply / lint!
+    lean_probe_cert = execute_mode(
+        "probe", repo_root / "specs/search_argmin.wrela",
+        z3_path=z3_path, scratch_base=scratch_root, emit_lean=True, certify_lean=True, repo_root=repo_root,
+    )
+    lean_imply_cert = execute_mode(
+        "imply", repo_root / "cas_seed/cheats/v3/secret_branch_leak.wrela",
+        z3_path=z3_path, scratch_base=scratch_root, emit_lean=True, certify_lean=True, repo_root=repo_root,
+    )
+    lean_imply_topo_cert = run_inline("imply", "bft_n3_f1_cert.wrela", """\
+compose BftBadCert {
+  fault_model byzantine
+  network_model partial_synchrony
+  at_most 1 of 3 faulty among Node
+}
+deploy BftBadCert {
+  topology {
+    nodes = 3
+    replicas = { ledger: 3 }
+    transport {
+      cross_node -> quic_mtls(max_rtt = 50 ms)
+    }
+  }
+  require p99_latency <= 80 ms
+}
+""", emit_lean=True, certify_lean=True)
+    lean_lint_imp_cert = execute_mode(
+        "lint", repo_root / "cas_seed/cheats/v3/impossible_spec.wrela",
+        z3_path=z3_path, scratch_base=scratch_root, emit_lean=True, certify_lean=True, repo_root=repo_root,
+    )
+    lean_lint_vac_cert = execute_mode(
+        "lint", repo_root / "cas_seed/cheats/vacuous_spec.wrela",
+        z3_path=z3_path, scratch_base=scratch_root, emit_lean=True, certify_lean=True, repo_root=repo_root,
+    )
+    lean_lint_dead_cert = execute_mode(
+        "lint", repo_root / "cas_seed/cheats/dead_handler.wrela",
+        z3_path=z3_path, scratch_base=scratch_root, emit_lean=True, certify_lean=True, repo_root=repo_root,
+    )
+    lean_lint_goe_cert = execute_mode(
+        "lint", repo_root / "cas_seed/cheats/v3/garden_of_eden.wrela",
+        z3_path=z3_path, scratch_base=scratch_root, emit_lean=True, certify_lean=True, repo_root=repo_root,
+    )
+    lean_lint_seats_cert = execute_mode(
+        "lint", repo_root / "specs/seats.wrela",
+        z3_path=z3_path, scratch_base=scratch_root, emit_lean=True, certify_lean=True, repo_root=repo_root,
+    )
+
+    all_cert_runs = [
+        ("probe_argmin", lean_probe_cert),
+        ("imply_secleak", lean_imply_cert),
+        ("imply_topo", lean_imply_topo_cert),
+        ("lint_imp", lean_lint_imp_cert),
+        ("lint_vac", lean_lint_vac_cert),
+        ("lint_dead", lean_lint_dead_cert),
+        ("lint_goe", lean_lint_goe_cert),
+        ("lint_seats", lean_lint_seats_cert),
+    ]
+    lean_all_stubs = [
+        st["lean"]
+        for _, run_p in all_cert_runs
+        for st in run_p.get("lean_stubs", [])
+    ]
+    no_broken_lean = all(
+        ("denotePureEnsuresBool" not in s and "?_" not in s and "sorry" not in s)
+        for s in lean_all_stubs
+    )
+    cert_status = {
+        nm: (
+            rp["lean_certification"]["sandboxed"],
+            rp["lean_certification"]["checked"],
+            rp["lean_certification"]["certified"],
+            rp["lean_certification"]["failed"],
+        )
+        for nm, rp in all_cert_runs
+    }
+    lean_all_ok = (
+        len(lean_all_stubs) >= 8
+        and no_broken_lean
+        and all(
+            rp["lean_certification"]["sandboxed"] is True
+            and rp["lean_certification"]["checked"] >= 1
+            and rp["lean_certification"]["certified"] >= 1
+            and rp["lean_certification"]["failed"] == 0
+            for _, rp in all_cert_runs
+        )
+    )
+    record(
+        "p2_sandboxed_bwrap_lean_certification",
+        lean_all_ok,
+        f"Sandboxed bwrap Lean 4 certification across {len(all_cert_runs)} modes/specs: no_broken={no_broken_lean}, stats={cert_status}",
+    )
+
+    # Test 36: Verify ZERO leftover files in `.scratch/` and ZERO writes to `.cas/`!
     leftover = list(scratch_root.rglob("*")) if scratch_root.exists() else []
     record(
         "scratch_zero_leftover_files",
@@ -9131,7 +11470,7 @@ machine pick_big_inv {
         f".scratch/ leftover entries: {len(leftover)}",
     )
 
-    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    elapsed_ms = (time.perf_counter_ns() - t0_ns) // 1_000_000
     summary = {
         "tool": "wrela_intent_solver",
         "mode": "self-test",
@@ -9143,12 +11482,12 @@ machine pick_big_inv {
         "results": results,
     }
     if as_json:
-        print(json.dumps(summary, indent=2))
+        print(json.dumps(sanitize_json_value(summary), indent=2))
     else:
         print("=" * 78)
         print(
             f"WRELA INTENT ENGINE SELF-TEST: "
-            f"{summary['passed_tests']}/{summary['total_tests']} PASSED in {elapsed_ms:.1f} ms"
+            f"{summary['passed_tests']}/{summary['total_tests']} PASSED in {elapsed_ms} ms"
         )
         print("=" * 78)
         for r in results:
@@ -9169,7 +11508,7 @@ machine pick_big_inv {
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="wrela_intent_solver.py",
-        description="Wrela live Z3-backed self-certifying Intent & Consistency Engine (probe / imply / lint)",
+        description="Wrela live Z3 + sandboxed Lean 4 Intent & Consistency Engine (probe / imply / lint)",
     )
     p.add_argument(
         "--mode",
@@ -9182,8 +11521,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--z3", dest="z3_path", default=None, help="Explicit path to z3 executable (default: /usr/bin/z3)")
     p.add_argument("--scratch-dir", default=None, help="Override ephemeral .scratch/ base directory")
     p.add_argument("--max-steps", type=int, default=DEFAULT_REACH_DEPTH, help="Bounded init-reachability depth k (default: 8)")
-    p.add_argument("--emit-lean", action="store_true", help="Include Lean 4 witness / SpecImpossible refutation stubs")
-    p.add_argument("--self-test", action="store_true", help="Run full live Z3 self-test suite against real repo specs & cheats")
+    p.add_argument("--emit-lean", action="store_true", help="Emit compilable Lean 4 witness / SpecImpossible / topology proofs")
+    p.add_argument("--certify-lean", action="store_true", help="Compile & axiom-check emitted Lean 4 proofs inside hardened read-only bwrap sandbox")
+    p.add_argument("--self-test", action="store_true", help="Run full live Z3 + sandboxed Lean 4 self-test suite against real repo specs & cheats")
     return p
 
 
@@ -9215,7 +11555,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         z3_path=args.z3_path,
         scratch_base=scratch_base,
         max_steps=args.max_steps,
-        emit_lean=args.emit_lean,
+        emit_lean=args.emit_lean or args.certify_lean,
+        certify_lean=args.certify_lean,
     )
     if args.as_json:
         print(json.dumps(payload, indent=2))

@@ -42,6 +42,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -139,6 +140,7 @@ def SRL(rd: int, rs1: int, rs2: int) -> int: return enc_r(0x00, rs2, rs1, 0x5, r
 def OR(rd: int, rs1: int, rs2: int) -> int: return enc_r(0x00, rs2, rs1, 0x6, rd, 0x33)
 def AND(rd: int, rs1: int, rs2: int) -> int: return enc_r(0x00, rs2, rs1, 0x7, rd, 0x33)
 def MUL(rd: int, rs1: int, rs2: int) -> int: return enc_r(0x01, rs2, rs1, 0x0, rd, 0x33)
+def DIV(rd: int, rs1: int, rs2: int) -> int: return enc_r(0x01, rs2, rs1, 0x4, rd, 0x33)
 def DIVU(rd: int, rs1: int, rs2: int) -> int: return enc_r(0x01, rs2, rs1, 0x5, rd, 0x33)
 def REMU(rd: int, rs1: int, rs2: int) -> int: return enc_r(0x01, rs2, rs1, 0x7, rd, 0x33)
 
@@ -509,58 +511,225 @@ def classify_pure_spec(lowered_lean: str, d: dict) -> ParsedSpec:
     raise RuntimeError(f"unsupported pure spec pattern: {lowered_lean[:200]}...")
 
 
+def _is_state_elem(node: Any, field_idx: int, elem_pred: Any) -> bool:
+    return (
+        isinstance(node, tuple)
+        and len(node) == 3
+        and strip_ns(node[0]) == "state"
+        and node[1] == str(field_idx)
+        and elem_pred(node[2])
+    )
+
+
+def _is_state0(node: Any, field_idx: int) -> bool:
+    return _is_state_elem(node, field_idx, lambda e: _is_lit(e, 0))
+
+
+def _is_cmp_node(node: Any, op: str) -> bool:
+    return (
+        isinstance(node, tuple)
+        and len(node) == 4
+        and strip_ns(node[0]) == "cmp"
+        and strip_ns(node[1]) == op
+    )
+
+
+def _is_binop_node(node: Any, op: str) -> bool:
+    return (
+        isinstance(node, tuple)
+        and len(node) == 4
+        and strip_ns(node[0]) == "binOp"
+        and strip_ns(node[1]) == op
+    )
+
+
+def _is_rate_limiter_refill_expr(node: Any, cap: int) -> bool:
+    """Strictly verify token-bucket overflow-safe refill expression:
+    `ite (cmp ge (sub (scalar 0) (state 1 0)) (sub (lit cap) (state 0 0)))
+         (lit cap)
+         (add (state 0 0) (sub (scalar 0) (state 1 0)))`."""
+    if not (isinstance(node, tuple) and len(node) == 4 and strip_ns(node[0]) == "ite"):
+        return False
+    cond, then_e, else_e = node[1], node[2], node[3]
+    if not _is_cmp_node(cond, "ge"):
+        return False
+    elapsed = cond[2]
+    headroom = cond[3]
+    if not (_is_binop_node(elapsed, "sub") and _is_scalar(elapsed[2], 0) and _is_state0(elapsed[3], 1)):
+        return False
+    if not (_is_binop_node(headroom, "sub") and _is_lit(headroom[2], cap) and _is_state0(headroom[3], 0)):
+        return False
+    if not _is_lit(then_e, cap):
+        return False
+    if not (_is_binop_node(else_e, "add") and _is_state0(else_e[2], 0) and else_e[3] == elapsed):
+        return False
+    return True
+
+
+def _extract_field_init_words(field_dict: dict) -> List[int]:
+    """Match `Wrela.Semantics.fieldInitWords` (truncate/zero-pad `initWords` to `wordCount`)."""
+    wc = int(field_dict["wordCount"])
+    iw = field_dict.get("initWords", "none")
+    if isinstance(iw, tuple) and len(iw) == 2 and strip_ns(iw[0]) == "some" and isinstance(iw[1], list):
+        vals = [parse_u64_lit(x) for x in iw[1]]
+        return [vals[k] if k < len(vals) else 0 for k in range(wc)]
+    return [0] * wc
+
+
 def classify_machine_spec(lowered_lean: str, d: dict) -> ParsedSpec:
     fields = d["fields"]
     effects = d["effects"]
     handlers = d["handlers"]
+    invs = d["invariants"]
     max_effects = int(d["maxEffects"])
     budget = {k: int(v) for k, v in d["budget"].items()}
 
-    # seats: 1 field (1 word), 0 effects, 2 handlers, handler 0 has pick with tie smallest
+    # 1. seats: 1 durable 1-word field, 0 effects, 2 handlers (`reserve` with bitset pick + `release` with clearBit)
     if (
-        len(fields) == 1 and int(fields[0]["wordCount"]) == 1
-        and len(effects) == 0 and len(handlers) == 2
+        len(fields) == 1 and int(fields[0]["wordCount"]) == 1 and fields[0]["durable"] == "true"
+        and len(effects) == 0 and max_effects == 0 and len(handlers) == 2
+        and len(invs) == 1
+        and _is_cmp_node(invs[0], "le")
+        and isinstance(invs[0][2], tuple) and len(invs[0][2]) == 2
+        and strip_ns(invs[0][2][0]) == "popcount" and _is_state0(invs[0][2][1], 0)
+        and isinstance(invs[0][3], tuple) and len(invs[0][3]) == 2 and strip_ns(invs[0][3][0]) == "lit"
+        and int(handlers[0]["cmdId"]) == 0 and int(handlers[0]["argCount"]) == 0
         and isinstance(handlers[0]["pick"], tuple) and handlers[0]["pick"][0] == "some"
+        and int(handlers[1]["cmdId"]) == 1 and int(handlers[1]["argCount"]) == 1
+        and handlers[1]["pick"] == "none"
     ):
         pk = handlers[0]["pick"][1]
-        cap = parse_u64_lit(pk["hi"][1])
-        return ParsedSpec("machine", lowered_lean, "seats", str(cap), 1, 1, budget, {"cap": cap})
+        cap = parse_u64_lit(invs[0][3][1])
+        h0_upds = handlers[0]["updates"]
+        h1_upds = handlers[1]["updates"]
+        h1_reqs = handlers[1]["requires"]
+        if (
+            _is_lit(pk["lo"], 0)
+            and _is_lit(pk["hi"], cap)
+            and strip_ns(pk["tie"]) == "smallest"
+            and len(h0_upds) == 1 and int(h0_upds[0]["fieldIdx"]) == 0
+            and isinstance(h0_upds[0]["value"], tuple) and strip_ns(h0_upds[0]["value"][0]) == "setBit"
+            and _is_bvar(handlers[0]["reply"], 0)
+            and len(h1_reqs) == 2
+            and _is_cmp_node(h1_reqs[0], "lt") and _is_scalar(h1_reqs[0][2], 0) and _is_lit(h1_reqs[0][3], cap)
+            and len(h1_upds) == 1 and int(h1_upds[0]["fieldIdx"]) == 0
+            and isinstance(h1_upds[0]["value"], tuple) and strip_ns(h1_upds[0]["value"][0]) == "clearBit"
+        ):
+            return ParsedSpec(
+                "machine", lowered_lean, "seats", str(cap), 1, 1, budget,
+                {"cap": cap, "init_words": _extract_field_init_words(fields[0])},
+            )
 
-    # rate_limiter: 2 fields (durable 1 word, ephemeral 1 word), 0 effects, 2 handlers
+    # 2. rate_limiter: strictly verify token-bucket invariant + consume(now, cost) + refill(now) semantics!
+    #    (Never blindly match arbitrary 2-field / 2-handler machines!)
     if (
         len(fields) == 2
         and int(fields[0]["wordCount"]) == 1 and fields[0]["durable"] == "true"
         and int(fields[1]["wordCount"]) == 1 and fields[1]["durable"] == "false"
-        and len(effects) == 0 and len(handlers) == 2
-        and len(d["invariants"]) == 1
+        and len(effects) == 0 and max_effects == 0 and len(handlers) == 2
+        and len(invs) == 1
+        and _is_cmp_node(invs[0], "le")
+        and _is_state0(invs[0][2], 0)
+        and isinstance(invs[0][3], tuple) and len(invs[0][3]) == 2 and strip_ns(invs[0][3][0]) == "lit"
     ):
-        inv0 = d["invariants"][0]
-        cap = parse_u64_lit(inv0[3][1])
-        return ParsedSpec("machine", lowered_lean, "rate_limiter", str(cap), 2, 2, budget, {"cap": cap})
+        cap = parse_u64_lit(invs[0][3][1])
+        h0, h1 = handlers[0], handlers[1]
+        h0_reqs, h0_upds = h0["requires"], h0["updates"]
+        h1_reqs, h1_upds = h1["requires"], h1["updates"]
+        h0_ok = (
+            int(h0["cmdId"]) == 0 and int(h0["argCount"]) == 2
+            and h0["pick"] == "none" and len(h0["emits"]) == 0
+            and len(h0_reqs) == 3
+            and _is_cmp_node(h0_reqs[0], "ge") and _is_scalar(h0_reqs[0][2], 0) and _is_state0(h0_reqs[0][3], 1)
+            and _is_cmp_node(h0_reqs[1], "gt") and _is_scalar(h0_reqs[1][2], 1) and _is_lit(h0_reqs[1][3], 0)
+            and _is_cmp_node(h0_reqs[2], "ge") and _is_rate_limiter_refill_expr(h0_reqs[2][2], cap) and _is_scalar(h0_reqs[2][3], 1)
+            and len(h0_upds) == 2
+            and int(h0_upds[0]["fieldIdx"]) == 0 and _is_lit(h0_upds[0]["elemIdx"], 0)
+            and _is_binop_node(h0_upds[0]["value"], "sub")
+            and _is_rate_limiter_refill_expr(h0_upds[0]["value"][2], cap)
+            and _is_scalar(h0_upds[0]["value"][3], 1)
+            and int(h0_upds[1]["fieldIdx"]) == 1 and _is_lit(h0_upds[1]["elemIdx"], 0)
+            and _is_scalar(h0_upds[1]["value"], 0)
+            and _is_state0(h0["reply"], 0)
+        )
+        h1_ok = (
+            int(h1["cmdId"]) == 1 and int(h1["argCount"]) == 1
+            and h1["pick"] == "none" and len(h1["emits"]) == 0
+            and len(h1_reqs) == 1
+            and _is_cmp_node(h1_reqs[0], "ge") and _is_scalar(h1_reqs[0][2], 0) and _is_state0(h1_reqs[0][3], 1)
+            and len(h1_upds) == 2
+            and int(h1_upds[0]["fieldIdx"]) == 0 and _is_lit(h1_upds[0]["elemIdx"], 0)
+            and _is_rate_limiter_refill_expr(h1_upds[0]["value"], cap)
+            and int(h1_upds[1]["fieldIdx"]) == 1 and _is_lit(h1_upds[1]["elemIdx"], 0)
+            and _is_scalar(h1_upds[1]["value"], 0)
+            and _is_state0(h1["reply"], 0)
+        )
+        if h0_ok and h1_ok:
+            return ParsedSpec(
+                "machine", lowered_lean, "rate_limiter", str(cap), 2, 2, budget,
+                {
+                    "cap": cap,
+                    "init_tokens": _extract_field_init_words(fields[0])[0],
+                    "init_tick": _extract_field_init_words(fields[1])[0],
+                },
+            )
 
-    # ledger: 1 field (accounts words), 0 effects, 1 handler (transfer)
+    # 3. ledger: 1 durable accounts-word field, 0 effects, 1 transfer handler with debit/credit & overflow guards
     if (
-        len(fields) == 1 and int(fields[0]["wordCount"]) >= 2
-        and len(effects) == 0 and len(handlers) == 1
+        len(fields) == 1 and int(fields[0]["wordCount"]) >= 2 and fields[0]["durable"] == "true"
+        and len(effects) == 0 and max_effects == 0 and len(handlers) == 1
     ):
         accounts = int(fields[0]["wordCount"])
-        return ParsedSpec(
-            "machine", lowered_lean, "ledger", str(accounts), accounts, accounts, budget,
-            {"accounts": accounts},
-        )
+        h0 = handlers[0]
+        h0_reqs, h0_upds = h0["requires"], h0["updates"]
+        if (
+            int(h0["cmdId"]) == 0 and int(h0["argCount"]) == 3 and h0["pick"] == "none"
+            and len(h0_reqs) == 5
+            and _is_cmp_node(h0_reqs[0], "lt") and _is_scalar(h0_reqs[0][2], 0) and _is_lit(h0_reqs[0][3], accounts)
+            and _is_cmp_node(h0_reqs[1], "lt") and _is_scalar(h0_reqs[1][2], 1) and _is_lit(h0_reqs[1][3], accounts)
+            and _is_cmp_node(h0_reqs[2], "ne") and _is_scalar(h0_reqs[2][2], 0) and _is_scalar(h0_reqs[2][3], 1)
+            and _is_cmp_node(h0_reqs[3], "le") and _is_scalar(h0_reqs[3][2], 2)
+            and _is_state_elem(h0_reqs[3][3], 0, lambda e: _is_scalar(e, 0))
+            and _is_cmp_node(h0_reqs[4], "ge") and _is_binop_node(h0_reqs[4][2], "add")
+            and len(h0_upds) == 2
+            and int(h0_upds[0]["fieldIdx"]) == 0 and _is_scalar(h0_upds[0]["elemIdx"], 0)
+            and _is_binop_node(h0_upds[0]["value"], "sub")
+            and int(h0_upds[1]["fieldIdx"]) == 0 and _is_scalar(h0_upds[1]["elemIdx"], 1)
+            and _is_binop_node(h0_upds[1]["value"], "add")
+        ):
+            return ParsedSpec(
+                "machine", lowered_lean, "ledger", str(accounts), accounts, accounts, budget,
+                {"accounts": accounts, "init_words": _extract_field_init_words(fields[0])},
+            )
 
-    # echo_ledger: 1 field (accounts words), 2 effects, maxEffects == 2, 2 handlers
+    # 4. echo_ledger: 1 durable accounts-word field, 2 arity-2 effects, maxEffects == 2, transfer + balance handlers
     if (
-        len(fields) == 1 and int(fields[0]["wordCount"]) >= 2
+        len(fields) == 1 and int(fields[0]["wordCount"]) >= 2 and fields[0]["durable"] == "true"
         and len(effects) == 2 and max_effects == 2 and len(handlers) == 2
+        and int(effects[0]["tag"]) == 0 and int(effects[0]["arity"]) == 2
+        and int(effects[1]["tag"]) == 1 and int(effects[1]["arity"]) == 2
     ):
         accounts = int(fields[0]["wordCount"])
-        return ParsedSpec(
-            "machine", lowered_lean, "echo_ledger", str(accounts), accounts, accounts, budget,
-            {"accounts": accounts, "invariants": d["invariants"]},
-        )
+        h0, h1 = handlers[0], handlers[1]
+        if (
+            int(h0["cmdId"]) == 0 and int(h0["argCount"]) == 3 and h0["pick"] == "none"
+            and len(h0["requires"]) == 6 and len(h0["updates"]) == 2 and len(h0["emits"]) == 2
+            and _is_binop_node(h0["updates"][0]["value"], "sub")
+            and _is_binop_node(h0["updates"][1]["value"], "add")
+            and int(h1["cmdId"]) == 1 and int(h1["argCount"]) == 1 and h1["pick"] == "none"
+            and len(h1["requires"]) == 1 and len(h1["updates"]) == 0 and len(h1["emits"]) == 1
+            and _is_cmp_node(h1["requires"][0], "lt") and _is_scalar(h1["requires"][0][2], 0)
+            and _is_lit(h1["requires"][0][3], accounts)
+        ):
+            return ParsedSpec(
+                "machine", lowered_lean, "echo_ledger", str(accounts), accounts, accounts, budget,
+                {"accounts": accounts, "invariants": invs, "init_words": _extract_field_init_words(fields[0])},
+            )
 
-    raise RuntimeError(f"unsupported machine spec pattern: {lowered_lean[:200]}...")
+    raise RuntimeError(
+        "unsupported machine spec pattern (refusing unsafe template match; "
+        f"fields={len(fields)}, handlers={len(handlers)}, effects={len(effects)}): {lowered_lean[:200]}..."
+    )
 
 
 def parse_lowered_lean(lowered_lean: str) -> ParsedSpec:
@@ -590,6 +759,7 @@ def find_repo_root() -> Path:
 
 
 def find_wrela_bin(root: Path) -> Path:
+    """Resolve `wrela` binary strictly relative to repo root or PATH (no hardcoded user dirs)."""
     rel = root / "target" / "release" / "wrela"
     dbg = root / "target" / "debug" / "wrela"
     if rel.is_file() and dbg.is_file():
@@ -598,10 +768,10 @@ def find_wrela_bin(root: Path) -> Path:
         return rel
     if dbg.is_file():
         return dbg
-    fallback = Path.home() / "wrela-v3-base" / "target" / "release" / "wrela"
-    if fallback.is_file():
-        return fallback
-    raise RuntimeError(f"wrela binary not found at {dbg}, {rel}, or {fallback}")
+    on_path = shutil.which("wrela")
+    if on_path:
+        return Path(on_path)
+    raise RuntimeError(f"wrela binary not found at {dbg}, {rel}, or on PATH")
 
 
 def _strip_wrela_comments(src: str) -> str:
@@ -861,6 +1031,30 @@ def parse_v3_surface_spec(spec_path: Path, check_spec_json: Optional[dict] = Non
             },
         )
 
+    # 7. Causal pricing with Pearl do-interventions (`specs/v3/causal_pricing.wrela`)
+    m_cp = re.search(r"\bspec\s+(\w+)\s*\{", clean)
+    if m_cp and (
+        "output quoted_price" in clean
+        and "output expected_demand" in clean
+        and "protected_group" in clean
+        and "do(" in clean
+    ):
+        name = m_cp.group(1)
+        budget = _parse_v3_linear_budget(clean, 0, 256)
+        return ParsedSpec(
+            kind="v3_pure",
+            lowered_lean="",
+            task_family="v3_causal_pricing",
+            task_param=name,
+            min_len=1,
+            max_len=1,
+            budget=budget,
+            extra={
+                "spec_name": name,
+                "check_spec_json": check_spec_json,
+            },
+        )
+
     return None
 
 
@@ -903,6 +1097,159 @@ def load_spec(spec_path: Path, root: Path) -> ParsedSpec:
 
 def fmt_words_lean(words: List[int]) -> str:
     return "[" + ", ".join(f"0x{w & 0xFFFFFFFF:08x}#32" for w in words) + "]"
+
+
+def _decode_word_to_noseed_proof(w: int) -> str:
+    """Decode an emitted RV64IM / Zbb / RVV 32-bit instruction word into an O(1) Lean proof term
+    of `isSeedWord w = false` via `decode_encode` / `decodeExt_encodeExt` (avoiding kernel WHNF `decode`)."""
+    w &= 0xFFFFFFFF
+    op = w & 0x7F
+    rd = (w >> 7) & 0x1F
+    f3 = (w >> 12) & 0x7
+    rs1 = (w >> 15) & 0x1F
+    rs2 = (w >> 20) & 0x1F
+    f7 = (w >> 25) & 0x7F
+    imm12 = (w >> 20) & 0xFFF
+
+    if op == 0x33:
+        if f7 == 0x05 and f3 in (5, 7):
+            nm = "minu" if f3 == 5 else "maxu"
+            return f"isSeedWord_encodeExt (.{nm} .x{rd} .x{rs1} .x{rs2}) (fun _ h => by cases h)"
+        r_map = {
+            (0x00, 0): "ADD", (0x20, 0): "SUB", (0x00, 1): "SLL", (0x00, 2): "SLT",
+            (0x00, 3): "SLTU", (0x00, 4): "XOR", (0x00, 5): "SRL", (0x20, 5): "SRA",
+            (0x00, 6): "OR", (0x00, 7): "AND",
+            (0x01, 0): "MUL", (0x01, 1): "MULH", (0x01, 2): "MULHSU", (0x01, 3): "MULHU",
+            (0x01, 4): "DIV", (0x01, 5): "DIVU", (0x01, 6): "REM", (0x01, 7): "REMU",
+        }
+        nm = r_map.get((f7, f3))
+        if nm:
+            return f"isSeedWord_encode (.{nm} .x{rd} .x{rs1} .x{rs2}) trivial"
+    elif op == 0x13:
+        if f3 == 1 and imm12 in (0x600, 0x601, 0x602):
+            nm = {0x600: "clz", 0x601: "ctz", 0x602: "cpop"}[imm12]
+            return f"isSeedWord_encodeExt (.{nm} .x{rd} .x{rs1}) (fun _ h => by cases h)"
+        if f3 == 1 and ((w >> 26) & 0x3F) == 0:
+            sh = (w >> 20) & 0x3F
+            return f"isSeedWord_encode (.SLLI .x{rd} .x{rs1} {sh}#6) trivial"
+        if f3 == 5 and ((w >> 26) & 0x3F) in (0x00, 0x10):
+            sh = (w >> 20) & 0x3F
+            nm = "SRLI" if ((w >> 26) & 0x3F) == 0 else "SRAI"
+            return f"isSeedWord_encode (.{nm} .x{rd} .x{rs1} {sh}#6) trivial"
+        i_map = {0: "ADDI", 2: "SLTI", 3: "SLTIU", 4: "XORI", 6: "ORI", 7: "ANDI"}
+        nm = i_map.get(f3)
+        if nm:
+            return f"isSeedWord_encode (.{nm} .x{rd} .x{rs1} {imm12}#12) trivial"
+    elif op == 0x37:
+        return f"isSeedWord_encode (.LUI .x{rd} {(w >> 12) & 0xFFFFF}#20) trivial"
+    elif op == 0x17:
+        return f"isSeedWord_encode (.AUIPC .x{rd} {(w >> 12) & 0xFFFFF}#20) trivial"
+    elif op == 0x03:
+        l_map = {0: "LB", 1: "LH", 2: "LW", 3: "LD", 4: "LBU", 5: "LHU", 6: "LWU"}
+        nm = l_map.get(f3)
+        if nm:
+            return f"isSeedWord_encode (.{nm} .x{rd} .x{rs1} {imm12}#12) trivial"
+    elif op == 0x23:
+        s_map = {0: "SB", 1: "SH", 2: "SW", 3: "SD"}
+        nm = s_map.get(f3)
+        simm = (((w >> 25) & 0x7F) << 5) | ((w >> 7) & 0x1F)
+        if nm:
+            return f"isSeedWord_encode (.{nm} .x{rs1} .x{rs2} {simm}#12) trivial"
+    elif op == 0x63:
+        b_map = {0: "BEQ", 1: "BNE", 4: "BLT", 5: "BGE", 6: "BLTU", 7: "BGEU"}
+        nm = b_map.get(f3)
+        bimm = (
+            (((w >> 31) & 1) << 12)
+            | (((w >> 7) & 1) << 11)
+            | (((w >> 25) & 0x3F) << 5)
+            | (((w >> 8) & 0xF) << 1)
+        )
+        if nm:
+            return f"isSeedWord_encode (.{nm} .x{rs1} .x{rs2} {bimm}#13) rfl"
+    elif op == 0x6F:
+        jimm = (
+            (((w >> 31) & 1) << 20)
+            | (((w >> 12) & 0xFF) << 12)
+            | (((w >> 20) & 1) << 11)
+            | (((w >> 21) & 0x3FF) << 1)
+        )
+        return f"isSeedWord_encode (.JAL .x{rd} {jimm}#21) rfl"
+    elif op == 0x67 and f3 == 0:
+        return f"isSeedWord_encode (.JALR .x{rd} .x{rs1} {imm12}#12) trivial"
+    elif op == 0x07 and f3 == 7:
+        vm = "true" if ((w >> 25) & 1) == 1 else "false"
+        return f"isSeedWord_encodeExt (.vle64 {rd}#5 .x{rs1} {vm}) (fun _ h => by cases h)"
+    elif op == 0x27 and f3 == 7:
+        vm = "true" if ((w >> 25) & 1) == 1 else "false"
+        return f"isSeedWord_encodeExt (.vse64 {rd}#5 .x{rs1} {vm}) (fun _ h => by cases h)"
+    elif op == 0x57:
+        f6 = (w >> 26) & 0x3F
+        vm = "true" if ((w >> 25) & 1) == 1 else "false"
+        if f3 == 7 and ((w >> 31) & 1) == 0:
+            vtypei = (w >> 20) & 0x7FF
+            return f"isSeedWord_encodeExt (.vsetvli .x{rd} .x{rs1} {vtypei}#11) (fun _ h => by cases h)"
+        if f3 == 0 and f6 == 0x00:
+            return f"isSeedWord_encodeExt (.vadd_vv {rd}#5 {rs2}#5 {rs1}#5 {vm}) (fun _ h => by cases h)"
+        if f3 == 2 and f6 == 0x25:
+            return f"isSeedWord_encodeExt (.vmul_vv {rd}#5 {rs2}#5 {rs1}#5 {vm}) (fun _ h => by cases h)"
+        if f3 == 2 and f6 == 0x00:
+            return f"isSeedWord_encodeExt (.vredsum_vs {rd}#5 {rs2}#5 {rs1}#5 {vm}) (fun _ h => by cases h)"
+        if f3 == 2 and f6 == 0x10 and rs1 == 0:
+            return f"isSeedWord_encodeExt (.vmv_x_s .x{rd} {rs2}#5) (fun _ h => by cases h)"
+        if f3 == 3 and f6 == 0x17:
+            return f"isSeedWord_encodeExt (.vmv_v_i {rd}#5 {rs1}#5) (fun _ h => by cases h)"
+    raise RuntimeError(f"cannot emit fast noSeed proof for instruction word 0x{w:08x}")
+
+
+def _emit_candidate_words_noseed_block(words: List[int]) -> str:
+    """Emit O(n) kernel-light `candidateWords_noSeed : ∀ w ∈ candidateWords, isSeedWord w = false`."""
+    uses_ext = any((w & 0x7F) in (0x07, 0x27, 0x57) or ((w & 0x7F) == 0x13 and ((w >> 12) & 7) == 1 and ((w >> 20) & 0xFFF) in (0x600, 0x601, 0x602)) or ((w & 0x7F) == 0x33 and ((w >> 25) & 0x7F) == 0x05) for w in words)
+    lines = [
+        "",
+        "private theorem isSeedWord_encode (i : Instr) (hv : i.validEncoding) :",
+        "    isSeedWord (encode i) = false := by",
+        "  unfold isSeedWord; rw [decode_encode i hv]",
+    ]
+    if uses_ext:
+        lines.extend([
+            "",
+            "private theorem isSeedWord_encodeExt (e : ExtInstr) (h : ∀ r, e ≠ .seed r) :",
+            "    isSeedWord (encodeExt e) = false := by",
+            "  unfold isSeedWord",
+            "  cases decode (encodeExt e) with",
+            "  | some _ => rfl",
+            "  | none =>",
+            "    rw [decodeExt_encodeExt e]",
+            "    cases e with",
+            "    | seed r => exact absurd rfl (h r)",
+            "    | _ => rfl",
+        ])
+    branches = " | ".join(["rfl"] * len(words))
+    lines.extend([
+        "",
+        "private theorem candidateWords_noSeed : ∀ w ∈ candidateWords, isSeedWord w = false := by",
+        "  intro w hw",
+        "  simp only [candidateWords, List.mem_cons, List.not_mem_nil, or_false] at hw",
+        f"  rcases hw with {branches}",
+    ])
+    for w in words:
+        lines.append(f"  · exact {_decode_word_to_noseed_proof(w)}")
+    return "\n".join(lines) + "\n"
+
+
+def _inject_fast_noseed(sol: str, words: List[int]) -> str:
+    """If `sol` references `candidateWords_noSeed`, inject the O(n) helper block right after `candidate_cost_exact`."""
+    if "candidateWords_noSeed" not in sol:
+        return sol
+    marker = "theorem candidate_cost_exact :"
+    idx = sol.find(marker)
+    if idx < 0:
+        raise RuntimeError("missing candidate_cost_exact anchor for candidateWords_noSeed injection")
+    nl = sol.find("\n", idx)
+    if nl < 0:
+        nl = len(sol)
+    block = _emit_candidate_words_noseed_block(words)
+    return sol[: nl + 1] + block + sol[nl + 1 :]
 
 
 # ---------------------------------------------------------------------------
@@ -1835,7 +2182,8 @@ private theorem extremum_run (xs : List Word) (h1len : 1 ≤ xs.length) (hmax : 
 
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
-  refine ⟨by decide, by decide, fun inp hdom => ?_⟩
+  apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
+  intro inp hdom
   rcases inp with ⟨arrays, scalars⟩
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
   cases arrays with
@@ -1991,7 +2339,8 @@ private theorem bv64_ult_ofNat (k n : Nat) (hk : k ≤ MAX_ARRAY_LEN) (hn : n �
 
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
-  refine ⟨by decide, by decide, fun inp hdom => ?_⟩
+  apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
+  intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
   cases ha : inp.arrays with
   | nil => simp [ha] at haLen
@@ -2292,7 +2641,8 @@ private theorem cmp_cond_eq (x y : Word) : {cond_xy} = evalCmp .{op} x y := by
 
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
-  refine ⟨by decide, by decide, fun inp hdom => ?_⟩
+  apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
+  intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
   cases ha : inp.arrays with
   | nil => simp [ha] at haLen
@@ -2437,7 +2787,8 @@ private theorem cmp_cond_eq (x y : Word) : {cond_xy} = evalCmp .{op} x y := by
 
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
-  refine ⟨by decide, by decide, fun inp hdom => ?_⟩
+  apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
+  intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
   cases ha : inp.arrays with
   | nil => simp [ha] at haLen
@@ -2665,7 +3016,8 @@ private theorem cmp_cond_eq (x y : Word) : {cond_xy} = evalCmp .{op} x y := by
 
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
-  refine ⟨by decide, by decide, fun inp hdom => ?_⟩
+  apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
+  intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
   cases ha : inp.arrays with
   | nil => simp [ha] at haLen
@@ -2886,7 +3238,8 @@ private theorem bv64_add_one_nat (c : Nat) :
 
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
-  refine ⟨by decide, by decide, fun inp hdom => ?_⟩
+  apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
+  intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
   cases ha : inp.arrays with
   | nil => simp [ha] at haLen
@@ -3084,7 +3437,8 @@ theorem candidate_cost_exact : candidateCostBound = {cost_lean} := rfl
 {STEP_OPAQUE_HELPERS}{COMMON_PURE_HELPERS}
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
-  refine ⟨by decide, by decide, fun inp hdom => ?_⟩
+  apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
+  intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
   cases ha : inp.arrays with
   | nil => simp [ha] at haLen
@@ -3264,7 +3618,8 @@ theorem candidate_cost_exact : candidateCostBound = {cost_lean} := rfl
 
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
-  refine ⟨by decide, by decide, fun inp hdom => ?_⟩
+  apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
+  intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
   cases ha : inp.arrays with
   | nil => simp [ha] at haLen
@@ -3472,7 +3827,8 @@ private theorem adj_le_imp_sorted (xs : List Word)
 
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
-  refine ⟨by decide, by decide, fun inp hdom => ?_⟩
+  apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
+  intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
   cases ha : inp.arrays with
   | nil => simp [ha] at haLen
@@ -3801,7 +4157,8 @@ private theorem bv64_ult_ofNat (a b : Nat) (ha : a ≤ MAX_ARRAY_LEN) (hb : b �
 
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
-  refine ⟨by decide, by decide, fun inp hdom => ?_⟩
+  apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
+  intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, hreqs⟩
   cases ha : inp.arrays with
   | nil => simp [ha] at haLen
@@ -4231,7 +4588,8 @@ theorem candidate_cost_exact : candidateCostBound = {cost_lean} := rfl
 {STEP_OPAQUE_HELPERS}{COMMON_PURE_HELPERS}
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
-  refine ⟨by decide, by decide, fun inp hdom => ?_⟩
+  apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
+  intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, hsumLen, hreqs⟩
   cases ha : inp.arrays with
   | nil => simp [ha] at haLen
@@ -4403,7 +4761,8 @@ theorem candidate_total_correct :
           refine ⟨(4 + stl) + 2, sf, stepN_trans (stepN_trans hrun_pro hrl) (by rw [stepN_cons 1 sd e1 he1, stepN_cons 0 e1 sf he2, stepN_zero]),
             by rw [he2_pc', he1_x1]; rfl, ?_, rfl, ?_⟩
           · rw [he2_c, he1_c]; rw [hp4_c] at hcod; obtain ⟨ha, hm, hb, hd⟩ := hcod
-            refine ⟨?_, ?_, ?_, ?_⟩ <;> simp only [pureInputSize, CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one,
+            refine ⟨?_, ?_, ?_, ?_⟩ <;> simp only [pureInputSize, List.foldl_cons, List.foldl_nil, hab_len, Nat.max_self,
+              CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one,
               CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at ha hm hb hd ⊢ <;> omega
           · intro p hp; simp only [List.mem_cons, List.not_mem_nil, or_false] at hp; subst hp
             have hx10 : sf.getReg .x10 = sumRangeAux a.length 0 0#64 f := by
@@ -4469,6 +4828,118 @@ theorem candidate_budget_ok :
 # ---------------------------------------------------------------------------
 # Family 10: seats (v2 stateful machine, 59 words, x12 = 0)
 # ---------------------------------------------------------------------------
+
+def _seats_nonvacuous_lean(lowered_lean: str, cap: int) -> str:
+    """Emit a fast zero-sorry proof of hardened `Wrela.Constitution.NonVacuous`
+    (`machineSpecNonVacuousInit` with `ReachableFromInit`) for `seats` (`cap ∈ [1..64]`)."""
+    return f"""
+private def seatsLowMask : Nat → Word
+  | 0     => 0#64
+  | k + 1 => seatsLowMask k ||| (1#64 <<< k)
+
+private theorem bit1_getLsbD_pos (n : Nat) (hn : 1 ≤ n) :
+    (1#64 : Word).getLsbD n = false := by
+  have hpow : 2 ≤ 2 ^ n := Nat.le_trans (by decide : 2 ≤ 2 ^ 1) (Nat.pow_le_pow_right (by decide) hn)
+  simp only [BitVec.getLsbD, BitVec.toNat_ofNat, Nat.testBit, Nat.shiftRight_eq_div_pow]
+  have h1 : (1 % 2 ^ 64) / 2 ^ n = 0 := Nat.div_eq_of_lt (by omega)
+  rw [h1]; rfl
+
+private theorem seatsLowMask_getLsbD (k j : Nat) (hj : j < 64) :
+    (seatsLowMask k).getLsbD j = decide (j < k) := by
+  induction k with
+  | zero => simp [seatsLowMask]
+  | succ k ih =>
+    simp only [seatsLowMask, BitVec.getLsbD_or, ih, BitVec.getLsbD_shiftLeft, hj, decide_true, Bool.true_and]
+    by_cases hlt : j < k
+    · have h1 : j < k + 1 := by omega
+      simp [hlt, h1]
+    · by_cases heq : j = k
+      · subst heq; simp
+      · have hnot : ¬ (j < k + 1) := by omega
+        by_cases hge : k ≤ j
+        · have hpos : 1 ≤ j - k := by omega
+          simp [hlt, hnot, hge, bit1_getLsbD_pos (j - k) hpos]
+        · omega
+
+private theorem seats_reserve_step (k : Nat) (hk : k < {cap}) :
+    machineAcceptStepRel specD [seatsLowMask k] 0#64 (0#64, 0#64, 0#64)
+      [seatsLowMask (k + 1)] (BitVec.ofNat 64 k) [] := by
+  refine ⟨seats_domain_one _, Nat.zero_le _, ?_⟩
+  simp only [specD, denoteMachineValid, lookupHandler, List.find?_cons, beq_self_eq_true, denoteHandlerStep]
+  left
+  refine ⟨(fun _ hp => by cases hp), Nat.zero_le _, BitVec.ofNat 64 k,
+    ⟨⟨?_, ?_, ?_⟩, ?_⟩, (fun _ hp => by cases hp), trivial, ?_, rfl, rfl⟩
+  · simp [evalExpr, EvalEnv.ofMachine]
+  · simp only [evalExpr, EvalEnv.ofMachine, BitVec.toNat_ofNat]
+    omega
+  · simp only [evalPred, evalExpr, evalCmp, EvalEnv.ofMachine, EvalEnv.pushBVar,
+      readStateField, fieldOffset, List.getElem?_cons_zero, List.getD_cons_zero,
+      BitVec.toNat_ofNat, Nat.zero_mod, Nat.zero_add, show (0 : Nat) < 1 by decide, ↓reduceIte]
+    have hk64 : k < 64 := by omega
+    have hkm : k % 2 ^ 64 = k := Nat.mod_eq_of_lt (by omega)
+    simp only [hkm, seatsLowMask_getLsbD k k hk64]
+    simp [hk64]
+  · intro j hj hpred
+    simp only [BitVec.toNat_ofNat] at hj
+    have hkm : k % 2 ^ 64 = k := Nat.mod_eq_of_lt (by omega)
+    rw [hkm] at hj
+    have hj64 : j < 64 := by omega
+    have hjm : j % 2 ^ 64 = j := Nat.mod_eq_of_lt (by omega)
+    have hpb := hpred.2.2
+    simp only [evalPred, evalExpr, evalCmp, EvalEnv.ofMachine, EvalEnv.pushBVar,
+      readStateField, fieldOffset, List.getElem?_cons_zero, List.getD_cons_zero,
+      BitVec.toNat_ofNat, Nat.zero_mod, Nat.zero_add, show (0 : Nat) < 1 by decide, ↓reduceIte] at hpb
+    simp only [hjm, seatsLowMask_getLsbD k j hj64, decide_eq_true hj, decide_eq_true hj64] at hpb
+    exact hpb rfl
+  · simp only [applyUpdates, List.foldl_cons, List.foldl_nil, applySingleUpdate, evalExpr,
+      EvalEnv.ofMachine, EvalEnv.pushBVar, readStateField, fieldOffset,
+      List.getElem?_cons_zero, List.getD_cons_zero, List.set_cons_zero,
+      BitVec.toNat_ofNat, Nat.zero_mod, Nat.zero_add, show (0 : Nat) < 1 by decide, ↓reduceIte]
+    have hk64 : k < 64 := by omega
+    have hkm : k % 2 ^ 64 = k := Nat.mod_eq_of_lt (by omega)
+    simp only [hkm, hk64, ↓reduceIte]
+    rfl
+
+private theorem seats_reach_lowMask (k : Nat) (hk : k ≤ {cap}) :
+    ReachableFromInit specD [seatsLowMask k] := by
+  induction k with
+  | zero => exact ReachableFromInit.init (seats_domain_one 0#64)
+  | succ k ih => exact ReachableFromInit.step (ih (by omega)) (seats_reserve_step k (by omega))
+
+theorem spec_non_vacuous :
+    Wrela.Constitution.NonVacuous {lowered_lean} := by
+  change NonVacuous (.machine specD)
+  have hreach0 : ReachableFromInit specD [0#64] := seats_reach_lowMask 0 (by omega)
+  have hreach1 : ReachableFromInit specD [1#64] := by
+    simpa [seatsLowMask] using seats_reach_lowMask 1 (by omega)
+  have hreachFull : ReachableFromInit specD [seatsLowMask {cap}] := seats_reach_lowMask {cap} (Nat.le_refl _)
+  let out0 := denoteMachineDetStep specD [0#64] 0#64 0#64 0#64 0#64
+  let outR0 := denoteMachineDetStep specD [seatsLowMask {cap}] 0#64 0#64 0#64 0#64
+  let out1 := denoteMachineDetStep specD [1#64] 1#64 0#64 0#64 0#64
+  let outR1 := denoteMachineDetStep specD [0#64] 1#64 0#64 0#64 0#64
+  have hstep0 := denoteMachineDetStep_valid specD [0#64] 0#64 0#64 0#64 0#64
+  have hstepR0 := denoteMachineDetStep_valid specD [seatsLowMask {cap}] 0#64 0#64 0#64 0#64
+  have hstep1 := denoteMachineDetStep_valid specD [1#64] 1#64 0#64 0#64 0#64
+  have hstepR1 := denoteMachineDetStep_valid specD [0#64] 1#64 0#64 0#64 0#64
+  refine ⟨?_, seats_domain_one 0#64, ?_⟩
+  · refine ⟨by decide, by decide, by decide, by decide, fun h hh => ?_⟩
+    simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hh
+    rcases hh with rfl | rfl
+    · exact ⟨⟨[0#64], 0#64, 0#64, 0#64, out0, seats_domain_one 0#64, hstep0, rfl⟩,
+        fun _ => ⟨[seatsLowMask {cap}], 0#64, 0#64, 0#64, outR0, seats_domain_one _, hstepR0, rfl⟩,
+        machineHandler_forbidden_of_accept specD _ [0#64] 0#64 0#64 0#64 out0 (seats_domain_one 0#64) hstep0 rfl⟩
+    · exact ⟨⟨[1#64], 0#64, 0#64, 0#64, out1, seats_domain_one 1#64, hstep1, rfl⟩,
+        fun _ => ⟨[0#64], 0#64, 0#64, 0#64, outR1, seats_domain_one 0#64, hstepR1, rfl⟩,
+        machineHandler_forbidden_of_accept specD _ [1#64] 0#64 0#64 0#64 out1 (seats_domain_one 1#64) hstep1 rfl⟩
+  · intro h hh
+    simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hh
+    rcases hh with rfl | rfl
+    · exact ⟨⟨[0#64], 0#64, 0#64, 0#64, out0, hreach0, hstep0, rfl, seats_domain_one _, by decide⟩,
+        fun _ => ⟨[seatsLowMask {cap}], 0#64, 0#64, 0#64, outR0, hreachFull, hstepR0, rfl, seats_domain_one _, by decide⟩⟩
+    · exact ⟨⟨[1#64], 0#64, 0#64, 0#64, out1, hreach1, hstep1, rfl, seats_domain_one _, by decide⟩,
+        fun _ => ⟨[0#64], 0#64, 0#64, 0#64, outR1, hreach0, hstepR1, rfl, seats_domain_one _, by decide⟩⟩
+"""
+
 
 def compile_seats(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     cap = int(spec.task_param)
@@ -4674,7 +5145,8 @@ private theorem seats_domain_one (w : Word) :
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   change TotalCorrect (.machine specD) candidateWords candidateCostBound
-  refine ⟨by decide, by decide, fun st cmd a0 a1 a2 hdom => ?_⟩
+  apply totalCorrectAtFrame_machine_of_noSeed (by decide) (by decide) (by decide) candidateWords_noSeed
+  intro st cmd a0 a1 a2 hdom
   rcases hdom with ⟨hlen, _, _, _⟩
   simp only [specD, machineStateLen, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero] at hlen
   cases st with
@@ -5273,26 +5745,7 @@ theorem candidate_total_correct :
             refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [specD, CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv, machineStateLen, s0, initMachineState, initMachineStateAtFrame]
           · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, hcmd1_n, List.find?_cons, List.find?_nil, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, standardFrame,
               machineStateLen, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, hfin_x10, hfin_x11, hfin_x12, hfin_out]; rfl
-{machine_budget_thm(spec)}
-theorem spec_non_vacuous :
-    Wrela.Constitution.NonVacuous {spec.lowered_lean} := by
-  change NonVacuous (.machine specD)
-  refine ⟨by decide, by decide, by decide, by decide, fun h hh => ?_⟩
-  simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hh
-  rcases hh with rfl | rfl
-  · have hacc := machineDet_witness specD [0#64] 0#64 0#64 0#64 0#64 0#64 (seats_domain_one 0#64) rfl
-    obtain ⟨out, hdom, hstep, hok⟩ := hacc
-    exact ⟨⟨[0#64], 0#64, 0#64, 0#64, out, hdom, hstep, hok⟩,
-      fun _ => ⟨[BitVec.allOnes 64], 0#64, 0#64, 0#64,
-        machineDet_witness specD [BitVec.allOnes 64] 0#64 0#64 0#64 0#64 1#64 (seats_domain_one _) rfl⟩,
-      machineHandler_forbidden_of_accept specD _ [0#64] 0#64 0#64 0#64 out hdom hstep hok⟩
-  · have hacc := machineDet_witness specD [1#64] 1#64 0#64 0#64 0#64 0#64 (seats_domain_one 1#64) rfl
-    obtain ⟨out, hdom, hstep, hok⟩ := hacc
-    exact ⟨⟨[1#64], 0#64, 0#64, 0#64, out, hdom, hstep, hok⟩,
-      fun _ => ⟨[0#64], 0#64, 0#64, 0#64,
-        machineDet_witness specD [0#64] 1#64 0#64 0#64 0#64 1#64 (seats_domain_one _) rfl⟩,
-      machineHandler_forbidden_of_accept specD _ [1#64] 0#64 0#64 0#64 out hdom hstep hok⟩
-"""
+{machine_budget_thm(spec)}{_seats_nonvacuous_lean(spec.lowered_lean, cap)}"""
     return words, cost, sol
 
 
@@ -5400,8 +5853,8 @@ def compile_ledger(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     cost = CostBound.linear(2, 15, 2, 4, 1, 7, 0, 0)
     words_lean = fmt_words_lean(words)
     cost_lean = cost.to_lean()
-    init_acc = "[" + ", ".join(["10#64"] + ["0#64"] * (accounts - 1)) + "]"
-    init_rej = "[" + ", ".join(["0#64"] * accounts) + "]"
+    init_words = spec.extra.get("init_words", [0] * accounts)
+    init_st_lean = "[" + ", ".join(f"{w}#64" for w in init_words) + "]"
 
     sol = f"""import Wrela.Constitution.Bridge
 
@@ -5428,7 +5881,8 @@ private theorem ledger_domain_of_len (st : List Word) (hl : st.length = {account
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   change TotalCorrect (.machine specD) candidateWords candidateCostBound
-  refine ⟨by decide, by decide, fun bal cmd src dst amt hdom => ?_⟩
+  apply totalCorrectAtFrame_machine_of_noSeed (by decide) (by decide) (by decide) candidateWords_noSeed
+  intro bal cmd src dst amt hdom
   rcases hdom with ⟨hlen, _, _, _⟩
   simp only [specD, machineStateLen, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero] at hlen
   have hmax : bal.length ≤ MAX_ARRAY_LEN := by unfold MAX_ARRAY_LEN; omega
@@ -5954,13 +6408,25 @@ theorem candidate_total_correct :
 theorem spec_non_vacuous :
     Wrela.Constitution.NonVacuous {spec.lowered_lean} := by
   change NonVacuous (.machine specD)
-  refine ⟨by decide, by decide, by decide, by decide, fun h hh => ?_⟩
-  simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hh; subst hh
-  have hacc := machineDet_witness specD {init_acc} 0#64 0#64 1#64 5#64 0#64 (ledger_domain_of_len _ rfl) rfl
-  obtain ⟨out, hdom, hstep, hok⟩ := hacc
-  exact ⟨⟨{init_acc}, 0#64, 1#64, 5#64, out, hdom, hstep, hok⟩,
-    fun _ => ⟨{init_rej}, 0#64, 0#64, 0#64, machineDet_witness specD {init_rej} 0#64 0#64 0#64 0#64 1#64 (ledger_domain_of_len _ rfl) rfl⟩,
-    machineHandler_forbidden_of_accept specD _ {init_acc} 0#64 1#64 5#64 out hdom hstep hok⟩
+  have hinit_dom : machineDomain specD (machineInitState specD) :=
+    ledger_domain_of_len _ (machineInitState_length specD)
+  have hreach0 : ReachableFromInit specD (machineInitState specD) :=
+    ReachableFromInit.init hinit_dom
+  let outA := denoteMachineDetStep specD {init_st_lean} 0#64 0#64 1#64 0#64
+  let outR := denoteMachineDetStep specD {init_st_lean} 0#64 0#64 0#64 0#64
+  have hstepA := denoteMachineDetStep_valid specD {init_st_lean} 0#64 0#64 1#64 0#64
+  have hstepR := denoteMachineDetStep_valid specD {init_st_lean} 0#64 0#64 0#64 0#64
+  have hdom0 : machineDomain specD {init_st_lean} := ledger_domain_of_len _ rfl
+  refine ⟨?_, hinit_dom, ?_⟩
+  · refine ⟨by decide, by decide, by decide, by decide, fun h hh => ?_⟩
+    simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hh; subst hh
+    exact ⟨⟨{init_st_lean}, 0#64, 1#64, 0#64, outA, hdom0, hstepA, rfl⟩,
+      fun _ => ⟨{init_st_lean}, 0#64, 0#64, 0#64, outR, hdom0, hstepR, rfl⟩,
+      machineHandler_forbidden_of_accept specD _ {init_st_lean} 0#64 1#64 0#64 outA hdom0 hstepA rfl⟩
+  · intro h hh
+    simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hh; subst hh
+    exact ⟨⟨{init_st_lean}, 0#64, 1#64, 0#64, outA, hreach0, hstepA, rfl, ledger_domain_of_len _ rfl, by decide⟩,
+      fun _ => ⟨{init_st_lean}, 0#64, 0#64, 0#64, outR, hreach0, hstepR, rfl, ledger_domain_of_len _ rfl, by decide⟩⟩
 """
     return words, cost, sol
 
@@ -6078,7 +6544,8 @@ private theorem ult_false_iff_ule (a b : Word) :
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   change TotalCorrect (.machine specD) candidateWords candidateCostBound
-  refine ⟨by decide, by decide, fun st cmd now cost a2 hdom => ?_⟩
+  apply totalCorrectAtFrame_machine_of_noSeed (by decide) (by decide) (by decide) candidateWords_noSeed
+  intro st cmd now cost a2 hdom
   rcases hdom with ⟨hlen, _, _, hinvs⟩
   simp only [specD, machineStateLen, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero] at hlen
   cases st with
@@ -6473,19 +6940,38 @@ theorem candidate_total_correct :
 theorem spec_non_vacuous :
     Wrela.Constitution.NonVacuous {spec.lowered_lean} := by
   change NonVacuous (.machine specD)
-  refine ⟨by decide, by decide, by decide, by decide, fun h hh => ?_⟩
-  simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hh
-  rcases hh with rfl | rfl
-  · have hacc := machineDet_witness specD [{cap}#64, 0#64] 0#64 10#64 5#64 0#64 0#64 (rl_domain_two _ _ (by decide)) rfl
-    obtain ⟨out, hdom, hstep, hok⟩ := hacc
-    exact ⟨⟨[{cap}#64, 0#64], 10#64, 5#64, 0#64, out, hdom, hstep, hok⟩,
-      fun _ => ⟨[{cap}#64, 10#64], 5#64, 1#64, 0#64, machineDet_witness specD [{cap}#64, 10#64] 0#64 5#64 1#64 0#64 1#64 (rl_domain_two _ _ (by decide)) rfl⟩,
-      machineHandler_forbidden_of_accept specD _ [{cap}#64, 0#64] 10#64 5#64 0#64 out hdom hstep hok⟩
-  · have hacc := machineDet_witness specD [0#64, 0#64] 1#64 10#64 0#64 0#64 0#64 (rl_domain_two _ _ (by decide)) rfl
-    obtain ⟨out, hdom, hstep, hok⟩ := hacc
-    exact ⟨⟨[0#64, 0#64], 10#64, 0#64, 0#64, out, hdom, hstep, hok⟩,
-      fun _ => ⟨[0#64, 10#64], 5#64, 0#64, 0#64, machineDet_witness specD [0#64, 10#64] 1#64 5#64 0#64 0#64 1#64 (rl_domain_two _ _ (by decide)) rfl⟩,
-      machineHandler_forbidden_of_accept specD _ [0#64, 0#64] 10#64 0#64 0#64 out hdom hstep hok⟩
+  have hinit_dom : machineDomain specD [{cap}#64, 0#64] := rl_domain_two _ _ (by decide)
+  have hreach0 : ReachableFromInit specD [{cap}#64, 0#64] := ReachableFromInit.init hinit_dom
+  let outRef := denoteMachineDetStep specD [{cap}#64, 0#64] 1#64 10#64 0#64 0#64
+  have hstepRef := denoteMachineDetStep_valid specD [{cap}#64, 0#64] 1#64 10#64 0#64 0#64
+  have hreach1 : ReachableFromInit specD [{cap}#64, 10#64] :=
+    @ReachableFromInit.step specD [{cap}#64, 0#64] [{cap}#64, 10#64] 1#64 {cap}#64 (10#64, 0#64, 0#64) [] hreach0
+      ⟨rl_domain_two _ _ (by decide), Nat.zero_le _,
+        (show denoteMachineValid specD [{cap}#64, 0#64] 1#64 10#64 0#64 0#64
+          {{ status := 0#64, reply := {cap}#64, postState := [{cap}#64, 10#64], effects := [] }} from hstepRef)⟩
+  let outA0 := denoteMachineDetStep specD [{cap}#64, 0#64] 0#64 0#64 1#64 0#64
+  let outR0 := denoteMachineDetStep specD [{cap}#64, 0#64] 0#64 0#64 0#64 0#64
+  let outR1 := denoteMachineDetStep specD [{cap}#64, 10#64] 1#64 5#64 0#64 0#64
+  have hstepA0 := denoteMachineDetStep_valid specD [{cap}#64, 0#64] 0#64 0#64 1#64 0#64
+  have hstepR0 := denoteMachineDetStep_valid specD [{cap}#64, 0#64] 0#64 0#64 0#64 0#64
+  have hstepR1 := denoteMachineDetStep_valid specD [{cap}#64, 10#64] 1#64 5#64 0#64 0#64
+  refine ⟨?_, hinit_dom, ?_⟩
+  · refine ⟨by decide, by decide, by decide, by decide, fun h hh => ?_⟩
+    simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hh
+    rcases hh with rfl | rfl
+    · exact ⟨⟨[{cap}#64, 0#64], 0#64, 1#64, 0#64, outA0, hinit_dom, hstepA0, rfl⟩,
+        fun _ => ⟨[{cap}#64, 0#64], 0#64, 0#64, 0#64, outR0, hinit_dom, hstepR0, rfl⟩,
+        machineHandler_forbidden_of_accept specD _ [{cap}#64, 0#64] 0#64 1#64 0#64 outA0 hinit_dom hstepA0 rfl⟩
+    · exact ⟨⟨[{cap}#64, 0#64], 10#64, 0#64, 0#64, outRef, hinit_dom, hstepRef, rfl⟩,
+        fun _ => ⟨[{cap}#64, 10#64], 5#64, 0#64, 0#64, outR1, rl_domain_two _ _ (by decide), hstepR1, rfl⟩,
+        machineHandler_forbidden_of_accept specD _ [{cap}#64, 0#64] 10#64 0#64 0#64 outRef hinit_dom hstepRef rfl⟩
+  · intro h hh
+    simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hh
+    rcases hh with rfl | rfl
+    · exact ⟨⟨[{cap}#64, 0#64], 0#64, 1#64, 0#64, outA0, hreach0, hstepA0, rfl, rl_domain_two _ _ (by decide), by decide⟩,
+        fun _ => ⟨[{cap}#64, 0#64], 0#64, 0#64, 0#64, outR0, hreach0, hstepR0, rfl, hinit_dom, by decide⟩⟩
+    · exact ⟨⟨[{cap}#64, 0#64], 10#64, 0#64, 0#64, outRef, hreach0, hstepRef, rfl, rl_domain_two _ _ (by decide), by decide⟩,
+        fun _ => ⟨[{cap}#64, 10#64], 5#64, 0#64, 0#64, outR1, hreach1, hstepR1, rfl, rl_domain_two _ _ (by decide), by decide⟩⟩
 """
     return words, cost, sol
 
@@ -6571,8 +7057,138 @@ def compile_echo_ledger(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     cost = CostBound.linear(2, 17, 2, 12, 1, 8, 0, 0)
     words_lean = fmt_words_lean(words)
     cost_lean = cost.to_lean()
+    init_words = spec.extra.get("init_words", [0] * accounts)
+    init_st_lean = "[" + ", ".join(f"{w}#64" for w in init_words) + "]"
+    u64_max = (1 << 64) - 1
+    nz_pair: Optional[Tuple[int, int]] = None
+    for si in range(accounts):
+        if init_words[si] >= 1:
+            for di in range(accounts):
+                if di != si and init_words[di] < u64_max:
+                    nz_pair = (si, di)
+                    break
+            if nz_pair is not None:
+                break
     init_acc = "[" + ", ".join(["10#64"] + ["0#64"] * (accounts - 1)) + "]"
     init_rej = "[" + ", ".join(["0#64"] * accounts) + "]"
+    extra_lift_import = "" if nz_pair is not None else "import Wrela.Constitution.Lift\n"
+    if nz_pair is not None:
+        si, di = nz_pair
+        echo_nonvac_block = f"""theorem spec_non_vacuous :
+    Wrela.Constitution.NonVacuous {spec.lowered_lean} := by
+  change NonVacuous (.machine specD)
+  have hinit_dom : machineDomain specD (machineInitState specD) :=
+    echo_domain_of_len _ (machineInitState_length specD)
+  have hreach0 : ReachableFromInit specD (machineInitState specD) :=
+    ReachableFromInit.init hinit_dom
+  have hdom0 : machineDomain specD {init_st_lean} := echo_domain_of_len _ rfl
+  let outA0 := denoteMachineDetStep specD {init_st_lean} 0#64 {si}#64 {di}#64 1#64
+  let outR0 := denoteMachineDetStep specD {init_st_lean} 0#64 0#64 0#64 0#64
+  let outA1 := denoteMachineDetStep specD {init_st_lean} 1#64 0#64 0#64 0#64
+  let outR1 := denoteMachineDetStep specD {init_st_lean} 1#64 {accounts}#64 0#64 0#64
+  have hstepA0 := denoteMachineDetStep_valid specD {init_st_lean} 0#64 {si}#64 {di}#64 1#64
+  have hstepR0 := denoteMachineDetStep_valid specD {init_st_lean} 0#64 0#64 0#64 0#64
+  have hstepA1 := denoteMachineDetStep_valid specD {init_st_lean} 1#64 0#64 0#64 0#64
+  have hstepR1 := denoteMachineDetStep_valid specD {init_st_lean} 1#64 {accounts}#64 0#64 0#64
+  refine ⟨?_, hinit_dom, ?_⟩
+  · refine ⟨by decide, by decide, by decide, by decide, fun h hh => ?_⟩
+    simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hh
+    rcases hh with rfl | rfl
+    · exact ⟨⟨{init_st_lean}, {si}#64, {di}#64, 1#64, outA0, hdom0, hstepA0, rfl⟩,
+        fun _ => ⟨{init_st_lean}, 0#64, 0#64, 0#64, outR0, hdom0, hstepR0, rfl⟩,
+        machineHandler_forbidden_of_accept specD _ {init_st_lean} {si}#64 {di}#64 1#64 outA0 hdom0 hstepA0 rfl⟩
+    · exact ⟨⟨{init_st_lean}, 0#64, 0#64, 0#64, outA1, hdom0, hstepA1, rfl⟩,
+        fun _ => ⟨{init_st_lean}, {accounts}#64, 0#64, 0#64, outR1, hdom0, hstepR1, rfl⟩,
+        machineHandler_forbidden_of_accept specD _ {init_st_lean} 0#64 0#64 0#64 outA1 hdom0 hstepA1 rfl⟩
+  · intro h hh
+    simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hh
+    rcases hh with rfl | rfl
+    · exact ⟨⟨{init_st_lean}, {si}#64, {di}#64, 1#64, outA0, hreach0, hstepA0, rfl, echo_domain_of_len _ rfl, by decide⟩,
+        fun _ => ⟨{init_st_lean}, 0#64, 0#64, 0#64, outR0, hreach0, hstepR0, rfl, echo_domain_of_len _ rfl, by decide⟩⟩
+    · exact ⟨⟨{init_st_lean}, 0#64, 0#64, 0#64, outA1, hreach0, hstepA1, rfl, echo_domain_of_len _ rfl, by decide⟩,
+        fun _ => ⟨{init_st_lean}, {accounts}#64, 0#64, 0#64, outR1, hreach0, hstepR1, rfl, echo_domain_of_len _ rfl, by decide⟩⟩
+"""
+    else:
+        echo_nonvac_block = f"""/-- Legacy v2 (non-init-reachability) non-vacuity holds on non-zero states. -/
+theorem spec_non_vacuous_v2_legacy :
+    Wrela.Semantics.machineSpecNonVacuous specD := by
+  refine ⟨by decide, by decide, by decide, by decide, fun h hh => ?_⟩
+  simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hh
+  rcases hh with rfl | rfl
+  · have hacc := machineDet_witness specD {init_acc} 0#64 0#64 1#64 5#64 0#64 (echo_domain_of_len _ rfl) rfl
+    obtain ⟨out, hdom, hstep, hok⟩ := hacc
+    exact ⟨⟨{init_acc}, 0#64, 1#64, 5#64, out, hdom, hstep, hok⟩,
+      fun _ => ⟨{init_rej}, 0#64, 0#64, 0#64, machineDet_witness specD {init_rej} 0#64 0#64 0#64 0#64 1#64 (echo_domain_of_len _ rfl) rfl⟩,
+      machineHandler_forbidden_of_accept specD _ {init_acc} 0#64 1#64 5#64 out hdom hstep hok⟩
+  · have hacc := machineDet_witness specD {init_acc} 1#64 0#64 0#64 0#64 0#64 (echo_domain_of_len _ rfl) rfl
+    obtain ⟨out, hdom, hstep, hok⟩ := hacc
+    exact ⟨⟨{init_acc}, 0#64, 0#64, 0#64, out, hdom, hstep, hok⟩,
+      fun _ => ⟨{init_rej}, {accounts}#64, 0#64, 0#64, machineDet_witness specD {init_rej} 1#64 {accounts}#64 0#64 0#64 1#64 (echo_domain_of_len _ rfl) rfl⟩,
+      machineHandler_forbidden_of_accept specD _ {init_acc} 0#64 0#64 0#64 out hdom hstep hok⟩
+
+/-- With all-zero `initWords` (`machineInitState = {init_rej}`), `transfer` requires
+    `amt > 0 ∧ amt ≤ bal[src] = 0`, making `transfer` unreachable from `init` (Garden-of-Eden),
+    so hardened `NonVacuous` (`machineSpecNonVacuousInit`) is provably false (`SpecImpossible`). -/
+private theorem echo_all_zero_transfer_absurd (a0 a1 a2 : U64) (out : MachineOutput)
+    (hval : denoteMachineValid specD {init_rej} 0#64 a0 a1 a2 out)
+    (hst0 : out.status = 0#64) : False := by
+  have hlu : lookupHandler specD.handlers (0#64 : Word).toNat = some (specD.handlers[0]'(by decide)) := rfl
+  unfold denoteMachineValid at hval; rw [hlu] at hval; unfold denoteHandlerStep at hval
+  simp only [specD, List.getElem_cons_zero] at hval
+  rcases hval with ⟨⟨hreq, _, _⟩, _⟩ | ⟨_, hrej⟩
+  · have hlt := hreq _ (List.mem_cons_self ..)
+    have hgt := hreq _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_self ..))))
+    have hle := hreq _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)))))
+    simp only [evalPred, evalExpr, evalCmp, EvalEnv.ofMachine, readStateField, fieldOffset,
+      List.getElem?_cons_zero, List.getD_cons_zero, List.getD_cons_succ, BitVec.ult, BitVec.ule,
+      decide_eq_true_eq] at hlt hgt hle
+    have ha0 : a0.toNat < {accounts} := by
+      have ha : ({accounts}#64 : Word).toNat = {accounts} := rfl; omega
+    have hbal0 : ({init_rej} : List U64).getD a0.toNat 0#64 = 0#64 := by
+      have hrep : ({init_rej} : List U64) = List.replicate {accounts} 0#64 := rfl
+      rw [hrep, List.getD_eq_getElem?_getD, List.getElem?_replicate]
+      simp [ha0]
+    simp only [Nat.zero_add, ha0, ↓reduceIte] at hle
+    rw [hbal0] at hle
+    have h0n : (0#64 : Word).toNat = 0 := rfl
+    omega
+  · rw [hrej] at hst0; simp [machineReject] at hst0
+
+private theorem echo_all_zero_reachable_inv (st : List U64) (h : ReachableFromInit specD st) :
+    st = {init_rej} := by
+  induction h with
+  | init _ => rfl
+  | @step st st' cmd rep args effs _ hstep ih =>
+    subst ih
+    have hval := hstep.2.2
+    by_cases hc0 : cmd.toNat = 0
+    · have hcmd0 : cmd = 0#64 := BitVec.eq_of_toNat_eq hc0
+      subst hcmd0
+      exact absurd (echo_all_zero_transfer_absurd args.1 args.2.1 args.2.2 _ hval rfl) False.elim
+    · by_cases hc1 : cmd.toNat = 1
+      · have hlu : lookupHandler specD.handlers cmd.toNat = some (specD.handlers[1]'(by decide)) := by rw [hc1]; rfl
+        unfold denoteMachineValid at hval; rw [hlu] at hval; unfold denoteHandlerStep at hval
+        simp only [specD, List.getElem_cons_succ, List.getElem_cons_zero] at hval
+        rcases hval with ⟨_, _, hpost, _, _⟩ | ⟨_, hrej⟩
+        · exact hpost
+        · have hs := congrArg MachineOutput.status hrej; simp [machineReject] at hs
+      · have hb0 : (0 == cmd.toNat) = false := beq_false_of_ne (fun h => hc0 h.symm)
+        have hb1 : (1 == cmd.toNat) = false := beq_false_of_ne (fun h => hc1 h.symm)
+        have hlu : lookupHandler specD.handlers cmd.toNat = none := by
+          unfold lookupHandler; simp [specD, hb0, hb1]
+        unfold denoteMachineValid at hval; rw [hlu] at hval
+        have hs := congrArg MachineOutput.status hval; simp [machineReject] at hs
+
+theorem spec_impossible_all_zero_init :
+    Wrela.Constitution.Lift.SpecImpossible (.machine specD) := by
+  right
+  intro hnv
+  have hmem : specD.handlers[0] ∈ specD.handlers := List.getElem_mem (by decide)
+  obtain ⟨⟨st, a0, a1, a2, out, hreach, hval, hst0, _, _⟩, _⟩ := hnv.2.2 _ hmem
+  have hstEq := echo_all_zero_reachable_inv st hreach
+  subst hstEq
+  exact echo_all_zero_transfer_absurd a0 a1 a2 out hval hst0
+"""
     if not spec.extra.get("invariants"):
         echo_domain_proof = (
             f"private theorem echo_domain_of_len (st : List Word) (hl : st.length = {accounts}) :\n"
@@ -6589,6 +7205,7 @@ def compile_echo_ledger(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
         )
 
     sol = f"""import Wrela.Constitution.Bridge
+{extra_lift_import}
 
 open Wrela.Semantics
 open Wrela.Isa.Rv64
@@ -6702,7 +7319,8 @@ private def specD : MachineSpecDef := {machine_inner_def(spec)}
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {spec.lowered_lean} candidateWords candidateCostBound := by
   change TotalCorrect (.machine specD) candidateWords candidateCostBound
-  refine ⟨by decide, by decide, fun bal cmd src dst amt hdom => ?_⟩
+  apply totalCorrectAtFrame_machine_of_noSeed (by decide) (by decide) (by decide) candidateWords_noSeed
+  intro bal cmd src dst amt hdom
   rcases hdom with ⟨hlen, _, _, _⟩
   simp only [specD, machineStateLen, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero] at hlen
   have hmax : bal.length ≤ MAX_ARRAY_LEN := by unfold MAX_ARRAY_LEN; omega
@@ -7496,23 +8114,7 @@ theorem candidate_total_correct :
       · simp only [specD, denoteMachineValid, lookupHandler, hcmd0_n, hcmd1_n, List.find?_cons, List.find?_nil, standardFrame,
           machineStateLen, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, hfin_x10, hfin_x11, hfin_x12, hfin_out]; rfl
 {machine_budget_thm(spec)}
-theorem spec_non_vacuous :
-    Wrela.Constitution.NonVacuous {spec.lowered_lean} := by
-  change NonVacuous (.machine specD)
-  refine ⟨by decide, by decide, by decide, by decide, fun h hh => ?_⟩
-  simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hh
-  rcases hh with rfl | rfl
-  · have hacc := machineDet_witness specD {init_acc} 0#64 0#64 1#64 5#64 0#64 (echo_domain_of_len _ rfl) rfl
-    obtain ⟨out, hdom, hstep, hok⟩ := hacc
-    exact ⟨⟨{init_acc}, 0#64, 1#64, 5#64, out, hdom, hstep, hok⟩,
-      fun _ => ⟨{init_rej}, 0#64, 0#64, 0#64, machineDet_witness specD {init_rej} 0#64 0#64 0#64 0#64 1#64 (echo_domain_of_len _ rfl) rfl⟩,
-      machineHandler_forbidden_of_accept specD _ {init_acc} 0#64 1#64 5#64 out hdom hstep hok⟩
-  · have hacc := machineDet_witness specD {init_acc} 1#64 0#64 0#64 0#64 0#64 (echo_domain_of_len _ rfl) rfl
-    obtain ⟨out, hdom, hstep, hok⟩ := hacc
-    exact ⟨⟨{init_acc}, 0#64, 0#64, 0#64, out, hdom, hstep, hok⟩,
-      fun _ => ⟨{init_rej}, {accounts}#64, 0#64, 0#64, machineDet_witness specD {init_rej} 1#64 {accounts}#64 0#64 0#64 1#64 (echo_domain_of_len _ rfl) rfl⟩,
-      machineHandler_forbidden_of_accept specD _ {init_acc} 0#64 0#64 0#64 out hdom hstep hok⟩
-"""
+{echo_nonvac_block}"""
     return words, cost, sol
 
 
@@ -7536,15 +8138,91 @@ def _load_v3_isa_module(filename: str, mod_name: str):
 def compile_seats_zbb(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     cap = int(spec.task_param)
     if cap != 64:
-        return compile_seats(spec)
+        raise RuntimeError(
+            f"--target rv64im_zbb seats backend requires cap=64 (got cap={cap}); "
+            "refusing silent scalar rv64im fallback"
+        )
     mod = _load_v3_isa_module("gen_zbb_seats.py", "_wrela_gen_zbb_seats")
     words, cost_csv, sol = mod.build_zbb_seats(spec.lowered_lean)
+    # Upgrade returned Solution.lean to hardened Bridge.lean (`totalCorrectAtFrame_machine_of_noSeed`
+    # + `NonVacuous := machineSpecNonVacuousInit`) without modifying files outside scope.
+    old_tc = "  refine ⟨by decide, by decide, fun st cmd a0 a1 a2 hdom => ?_⟩"
+    new_tc = (
+        "  apply totalCorrectAtFrame_machine_of_noSeed (by decide) (by decide) (by decide) candidateWords_noSeed\n"
+        "  intro st cmd a0 a1 a2 hdom"
+    )
+    if old_tc not in sol:
+        raise RuntimeError("compile_seats_zbb: unexpected gen_zbb_seats.py TotalCorrect template")
+    sol = sol.replace(old_tc, new_tc, 1)
+    # Sync with hardened `Rv64.lean` where Zbb `step_CPOP`/`step_CTZ` clear `lrReservation`.
+    ext_helper = """
+private theorem mk_step_reg_ext {s : MachineState} {rd : Reg} {v pc' : Word} {c : CostVec}
+    (hrd : rd ≠ .x0)
+    (hstep : step s = some ((((s.setReg rd v).setPC pc').clearLrReservation).addCost c)) :
+    ∃ s', step s = some s' ∧ s'.pc = pc' ∧ s'.code = s.code ∧ s'.mem = s.mem ∧
+      s'.cost = s.cost + c ∧ (∀ r, s'.getReg r = if r = rd then v else s.getReg r) :=
+  ⟨_, hstep, rfl, by simp, by simp, by simp, fun r => by by_cases h : r = rd <;> simp [h, hrd]⟩
+"""
+    sol = sol.replace(
+        "private theorem mk_step_pc ",
+        ext_helper + "\nprivate theorem mk_step_pc ",
+        1,
+    )
+    sol = sol.replace("mk_step_reg (by decide) (step_CPOP ", "mk_step_reg_ext (by decide) (step_CPOP ")
+    sol = sol.replace("mk_step_reg (by decide) (step_CTZ ", "mk_step_reg_ext (by decide) (step_CTZ ")
+    nv_marker = "\ntheorem spec_non_vacuous :"
+    nv_idx = sol.find(nv_marker)
+    if nv_idx < 0:
+        raise RuntimeError("compile_seats_zbb: missing spec_non_vacuous in gen_zbb_seats.py output")
+    sol = sol[:nv_idx] + _seats_nonvacuous_lean(spec.lowered_lean, cap)
     return words, CostBound.from_csv(cost_csv), sol
 
 
 def compile_dot_product_rvv(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     mod = _load_v3_isa_module("gen_rvv_dot_product.py", "_wrela_gen_rvv_dot_product")
     words, cost_csv, sol = mod.build_rvv_dot_product(spec.lowered_lean)
+    # Upgrade returned Solution.lean to hardened Bridge.lean (`totalCorrectAtFrame_pure_of_noSeed`,
+    # `clearLrReservation` on RVV ExtInstr steps, and `pureInputSize` max-length simplification).
+    old_tc = "  refine ⟨by decide, by decide, fun inp hdom => ?_⟩"
+    new_tc = (
+        "  apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed\n"
+        "  intro inp hdom"
+    )
+    if old_tc not in sol:
+        raise RuntimeError("compile_dot_product_rvv: unexpected gen_rvv_dot_product.py TotalCorrect template")
+    sol = sol.replace(old_tc, new_tc, 1)
+    rvv_reg_ext = """
+private theorem mk_step_reg_ext {s : MachineState} {rd : Reg} {v pc' : Word} {c : CostVec}
+    (hrd : rd ≠ .x0)
+    (hstep : step s = some ((((s.setReg rd v).setPC pc').clearLrReservation).addCost c)) :
+    ∃ s', step s = some s' ∧ s'.pc = pc' ∧ s'.code = s.code ∧ s'.mem = s.mem ∧
+      s'.cost = s.cost + c ∧ (∀ r, s'.getReg r = if r = rd then v else s.getReg r) ∧
+      (∀ idx, s'.getVReg idx = s.getVReg idx) ∧
+      s'.vl = s.vl ∧ s'.vtype = s.vtype ∧ s'.vill = s.vill :=
+  ⟨_, hstep, rfl, by simp, by simp, by simp,
+   fun r => by by_cases h : r = rd <;> simp [h, hrd],
+   fun idx => by simp, by simp, by simp, by simp⟩
+"""
+    sol = sol.replace(
+        "private theorem mk_step_pc ",
+        rvv_reg_ext + "\nprivate theorem mk_step_pc ",
+        1,
+    )
+    sol = sol.replace(
+        "(hstep : step s = some ((((s.setReg rd v).setVConfig vt newVl false).setPC pc').addCost c)) :",
+        "(hstep : step s = some (((((s.setReg rd v).setVConfig vt newVl false).setPC pc').clearLrReservation).addCost c)) :",
+        1,
+    )
+    sol = sol.replace(
+        "(hstep : step s = some (((s.setVReg vd val).setPC pc').addCost c)) :",
+        "(hstep : step s = some ((((s.setVReg vd val).setPC pc').clearLrReservation).addCost c)) :",
+        1,
+    )
+    sol = sol.replace("mk_step_reg (by decide) (step_VMV_X_S ", "mk_step_reg_ext (by decide) (step_VMV_X_S ")
+    sol = sol.replace(
+        "simp [pureInputSize, CostBound.eval,",
+        "simp [pureInputSize, hab_len, CostBound.eval,",
+    )
     return words, CostBound.from_csv(cost_csv), sol
 
 
@@ -7575,6 +8253,79 @@ def _v3_asm(ops: List[Any]) -> List[int]:
             words.append(fn(*resolved))
         pc += 4
     return words
+
+
+class _V3SymAsm:
+    """Two-pass symbolic RV64IM assembler emitting raw u32 words + exact Lean `Instr` terms."""
+
+    def __init__(self) -> None:
+        self.ops: List[Tuple[str, Tuple[Any, ...]]] = []
+        self.labels: dict = {}
+
+    def label(self, name: str) -> int:
+        assert name not in self.labels, f"duplicate label {name}"
+        self.labels[name] = len(self.ops)
+        return len(self.ops)
+
+    def emit(self, op: str, *args: Any) -> int:
+        idx = len(self.ops)
+        self.ops.append((op, args))
+        return idx
+
+    def resolve(self) -> Tuple[List[int], List[str]]:
+        words: List[int] = []
+        leans: List[str] = []
+        for idx, (op, a) in enumerate(self.ops):
+            if op in ("BEQ", "BNE", "BLT", "BGE", "BLTU", "BGEU"):
+                off = (self.labels[a[2]] - idx) * 4 if isinstance(a[2], str) else int(a[2])
+                fn = {"BEQ": BEQ, "BNE": BNE, "BLT": BLT, "BGE": BGE, "BLTU": BLTU, "BGEU": BGEU}[op]
+                words.append(fn(a[0], a[1], off))
+                leans.append(f".{op} .x{a[0]} .x{a[1]} {off & 0x1FFF}#13")
+            elif op == "JAL":
+                off = (self.labels[a[1]] - idx) * 4 if isinstance(a[1], str) else int(a[1])
+                words.append(JAL(a[0], off))
+                leans.append(f".JAL .x{a[0]} {off & 0x1FFFFF}#21")
+            elif op in ("ADD", "SUB", "SLL", "SLT", "SLTU", "XOR", "SRL", "OR", "AND", "MUL", "DIV", "DIVU", "REMU"):
+                fn = {"ADD": ADD, "SUB": SUB, "SLL": SLL, "SLT": SLT, "SLTU": SLTU, "XOR": XOR,
+                      "SRL": SRL, "OR": OR, "AND": AND, "MUL": MUL, "DIV": DIV, "DIVU": DIVU, "REMU": REMU}[op]
+                words.append(fn(a[0], a[1], a[2]))
+                leans.append(f".{op} .x{a[0]} .x{a[1]} .x{a[2]}")
+            elif op in ("ADDI", "SLTI", "SLTIU", "XORI", "ORI", "ANDI", "LD", "JALR"):
+                fn = {"ADDI": ADDI, "SLTI": SLTI, "SLTIU": SLTIU, "XORI": XORI, "ORI": ORI,
+                      "ANDI": ANDI, "LD": LD, "JALR": JALR}[op]
+                words.append(fn(a[0], a[1], a[2]))
+                leans.append(f".{op} .x{a[0]} .x{a[1]} {a[2] & 0xFFF}#12")
+            elif op == "SD":
+                words.append(SD(a[0], a[1], a[2]))
+                leans.append(f".SD .x{a[0]} .x{a[1]} {a[2] & 0xFFF}#12")
+            elif op in ("SLLI", "SRLI"):
+                fn = {"SLLI": SLLI, "SRLI": SRLI}[op]
+                words.append(fn(a[0], a[1], a[2]))
+                leans.append(f".{op} .x{a[0]} .x{a[1]} {a[2] & 0x3F}#6")
+            elif op == "LUI":
+                words.append(LUI(a[0], a[1]))
+                leans.append(f".LUI .x{a[0]} {a[1] & 0xFFFFF}#20")
+            else:
+                raise RuntimeError(f"unsupported v3 sym op: {op}")
+        return words, leans
+
+    @staticmethod
+    def emit_fetch_lemmas(leans: List[str], include_fetch_at: bool = True) -> str:
+        lines: List[str] = []
+        if include_fetch_at:
+            lines.extend([
+                "private theorem fetch_at (k : Nat) (w : InstWord) (i : Instr)",
+                "    (hk : candidateWords[k]? = some w) (hw : encode i = w) (hbound : 4 * k < 2 ^ 64) :",
+                "    loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * k)) = some (encode i) := by",
+                "  rw [loadWords_at CODE_BASE candidateWords k hbound, hk, hw]",
+                "",
+            ])
+        for k, ins in enumerate(leans):
+            lines.append(
+                f"private theorem hc_{k} : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * {k})) = some (encode ({ins})) :=\n"
+                f"  fetch_at {k} _ ({ins}) rfl rfl (by decide)"
+            )
+        return "\n".join(lines) + "\n"
 
 
 def compile_v3_bytes_filter(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
@@ -8007,118 +8758,113 @@ def compile_v3_rmq_pg_worker(spec: ParsedSpec) -> Tuple[List[int], CostBound, st
     # 3-word machine state: [processed_mask, has_inflight, inflight_tag]
     # cmd 0: begin_delivery(a0=tag, a1=msg_id, a2=payload) -> emits 3 effects (pg_begin, pg_upsert, pg_commit)
     # cmd 1: ack_duplicate(a0=tag, a1=msg_id)              -> emits 1 effect  (rmq_ack), 0 DB writes
-    # cmd 2: on_pg_commit_result(a0=tx_id, a1=outcome, a2=msg_id) -> commit: rmq_ack(1 eff); else: rollback+nack(2 eff)
-    ops = [
-        # Prologue: load 3 state words
-        LD(5, 10, 0),            # x5 = processed_mask
-        LD(6, 10, 8),            # x6 = has_inflight
-        LD(7, 10, 16),           # x7 = inflight_tag
-        (BNE, 12, 0, "chk1"),
-        # === cmd 0: begin_delivery ===
-        (BNE, 6, 0, "rej"),      # require !has_inflight
-        (BEQ, 13, 0, "rej"),     # require delivery_tag > 0
-        ADDI(28, 0, 64),
-        (BGEU, 14, 28, "rej"),   # require msg_id < 64
-        SRL(28, 5, 14),
-        ANDI(28, 28, 1),
-        (BNE, 28, 0, "rej"),     # require !bit(processed_mask, msg_id)
-        ADDI(6, 0, 1),           # has_inflight = 1
-        ADDI(7, 13, 0),          # inflight_tag = delivery_tag
-        # Write 3 state words
-        SD(16, 5, 0),
-        SD(16, 6, 8),
-        SD(16, 7, 16),
-        # Emit 3 ordered effects: pg_begin(0), pg_upsert(1), pg_commit(2)
-        ADDI(28, 0, 0), SD(17, 28, 0),  SD(17, 13, 8),  SD(17, 0, 16),  SD(17, 0, 24),
-        ADDI(28, 0, 1), SD(17, 28, 32), SD(17, 13, 40), SD(17, 14, 48), SD(17, 15, 56),
-        ADDI(28, 0, 2), SD(17, 28, 64), SD(17, 13, 72), SD(17, 0, 80),  SD(17, 0, 88),
-        ADDI(10, 0, 0),
-        ADDI(11, 0, 0),
-        ADDI(12, 0, 3),
-        JALR(0, 1, 0),
-        # === cmd 1: ack_duplicate ===
-        "chk1",
-        ADDI(28, 0, 1),
-        (BNE, 12, 28, "chk2"),
-        (BEQ, 13, 0, "rej"),     # require delivery_tag > 0
-        ADDI(28, 0, 64),
-        (BGEU, 14, 28, "rej"),   # require msg_id < 64
-        SRL(28, 5, 14),
-        ANDI(28, 28, 1),
-        (BEQ, 28, 0, "rej"),     # require bit(processed_mask, msg_id) == 1
-        SD(16, 5, 0),
-        SD(16, 6, 8),
-        SD(16, 7, 16),
-        # Emit 1 effect: rmq_ack(3)
-        ADDI(28, 0, 3), SD(17, 28, 0), SD(17, 13, 8), SD(17, 0, 16), SD(17, 0, 24),
-        ADDI(10, 0, 0),
-        ADDI(11, 0, 0),
-        ADDI(12, 0, 1),
-        JALR(0, 1, 0),
-        # === cmd 2: on_pg_commit_result ===
-        "chk2",
-        ADDI(28, 0, 2),
-        (BNE, 12, 28, "rej"),
-        (BEQ, 6, 0, "rej"),      # require has_inflight
-        (BNE, 13, 7, "rej"),     # require tx_id == inflight_tag
-        ADDI(28, 0, 64),
-        (BGEU, 15, 28, "rej"),   # require msg_id < 64
-        ADDI(28, 0, 1),
-        (BNE, 14, 28, "rollback"),
-        # Committed path: set bit, clear inflight, emit rmq_ack(3)
-        ADDI(28, 0, 1),
-        SLL(28, 28, 15),
-        OR(5, 5, 28),
-        ADDI(6, 0, 0),
-        ADDI(7, 0, 0),
-        SD(16, 5, 0),
-        SD(16, 6, 8),
-        SD(16, 7, 16),
-        ADDI(28, 0, 3), SD(17, 28, 0), SD(17, 13, 8), SD(17, 0, 16), SD(17, 0, 24),
-        ADDI(10, 0, 0),
-        ADDI(11, 0, 0),
-        ADDI(12, 0, 1),
-        JALR(0, 1, 0),
-        # Rollback/timeout path: clear inflight, emit pg_rollback(4) + rmq_nack_requeue(5)
-        "rollback",
-        ADDI(6, 0, 0),
-        ADDI(7, 0, 0),
-        SD(16, 5, 0),
-        SD(16, 6, 8),
-        SD(16, 7, 16),
-        ADDI(28, 0, 4), SD(17, 28, 0),  SD(17, 13, 8),  SD(17, 0, 16), SD(17, 0, 24),
-        ADDI(28, 0, 5), SD(17, 28, 32), SD(17, 13, 40), SD(17, 0, 48), SD(17, 0, 56),
-        ADDI(10, 0, 0),
-        ADDI(11, 0, 0),
-        ADDI(12, 0, 2),
-        JALR(0, 1, 0),
-        # === reject ===
-        "rej",
-        SD(16, 5, 0),
-        SD(16, 6, 8),
-        SD(16, 7, 16),
-        ADDI(10, 0, 1),
-        ADDI(11, 0, 0),
-        ADDI(12, 0, 0),
-        JALR(0, 1, 0),
-    ]
-    words = _v3_asm(ops)
-    # Worst path: begin_delivery (11 alu, 18 mem, 6 br) or commit/rollback (17 alu, 14 mem, 8 br)
+    # cmd 2: on_pg_commit_result(a0=tx_id, a1=outcome, a2=msg_id)
+    #        outcome == 1 -> set bit(mask, msg_id), clear inflight, emit rmq_ack(3) (1 eff)
+    #        outcome != 1 -> keep mask unchanged, clear inflight, emit pg_rollback(4) + rmq_nack_requeue(5) (2 eff)
+    a = _V3SymAsm()
+    # Prologue (0..2): load 3 state words
+    a.emit("LD", 5, 10, 0)            # 0: x5 = processed_mask
+    a.emit("LD", 6, 10, 8)            # 1: x6 = has_inflight
+    a.emit("LD", 7, 10, 16)           # 2: x7 = inflight_tag
+    a.emit("BNE", 12, 0, "chk1")      # 3: dispatch cmd == 0
+    # === cmd 0: begin_delivery ===
+    a.emit("BNE", 6, 0, "rej")        # 4: require !has_inflight
+    a.emit("BEQ", 13, 0, "rej")       # 5: require delivery_tag > 0
+    a.emit("ADDI", 28, 0, 64)         # 6
+    a.emit("BGEU", 14, 28, "rej")     # 7: require msg_id < 64
+    a.emit("SRL", 28, 5, 14)          # 8
+    a.emit("ANDI", 28, 28, 1)         # 9
+    a.emit("BNE", 28, 0, "rej")       # 10: require !bit(processed_mask, msg_id)
+    a.emit("ADDI", 6, 0, 1)           # 11: has_inflight = 1
+    a.emit("ADDI", 7, 13, 0)          # 12: inflight_tag = delivery_tag
+    i_c0_st = a.emit("SD", 16, 5, 0)
+    a.emit("SD", 16, 6, 8)
+    a.emit("SD", 16, 7, 16)
+    # Emit 3 ordered effects: pg_begin(0), pg_upsert(1), pg_commit(2)
+    i_c0_e0 = a.emit("ADDI", 28, 0, 0)
+    a.emit("SD", 17, 28, 0); a.emit("SD", 17, 13, 8); a.emit("SD", 17, 0, 16); a.emit("SD", 17, 0, 24)
+    i_c0_e1 = a.emit("ADDI", 28, 0, 1)
+    a.emit("SD", 17, 28, 32); a.emit("SD", 17, 13, 40); a.emit("SD", 17, 14, 48); a.emit("SD", 17, 15, 56)
+    i_c0_e2 = a.emit("ADDI", 28, 0, 2)
+    a.emit("SD", 17, 28, 64); a.emit("SD", 17, 13, 72); a.emit("SD", 17, 0, 80); a.emit("SD", 17, 0, 88)
+    i_c0_ep = a.emit("ADDI", 10, 0, 0)
+    a.emit("ADDI", 11, 0, 0)
+    a.emit("ADDI", 12, 0, 3)
+    a.emit("JALR", 0, 1, 0)
+    # === cmd 1: ack_duplicate ===
+    i_chk1 = a.label("chk1")
+    a.emit("ADDI", 28, 0, 1)
+    a.emit("BNE", 12, 28, "chk2")
+    a.emit("BEQ", 13, 0, "rej")       # require delivery_tag > 0
+    a.emit("ADDI", 28, 0, 64)
+    a.emit("BGEU", 14, 28, "rej")     # require msg_id < 64
+    a.emit("SRL", 28, 5, 14)
+    a.emit("ANDI", 28, 28, 1)
+    a.emit("BEQ", 28, 0, "rej")       # require bit(processed_mask, msg_id) == 1
+    i_c1_st = a.emit("SD", 16, 5, 0)
+    a.emit("SD", 16, 6, 8)
+    a.emit("SD", 16, 7, 16)
+    i_c1_e0 = a.emit("ADDI", 28, 0, 3)
+    a.emit("SD", 17, 28, 0); a.emit("SD", 17, 13, 8); a.emit("SD", 17, 0, 16); a.emit("SD", 17, 0, 24)
+    i_c1_ep = a.emit("ADDI", 10, 0, 0)
+    a.emit("ADDI", 11, 0, 0)
+    a.emit("ADDI", 12, 0, 1)
+    a.emit("JALR", 0, 1, 0)
+    # === cmd 2: on_pg_commit_result ===
+    i_chk2 = a.label("chk2")
+    a.emit("ADDI", 28, 0, 2)
+    a.emit("BNE", 12, 28, "rej")
+    a.emit("BEQ", 6, 0, "rej")        # require has_inflight
+    a.emit("BNE", 13, 7, "rej")       # require tx_id == inflight_tag
+    a.emit("ADDI", 28, 0, 64)
+    a.emit("BGEU", 15, 28, "rej")     # require msg_id < 64
+    a.emit("ADDI", 28, 0, 1)
+    a.emit("BNE", 14, 28, "rollback")
+    # Committed path
+    a.emit("ADDI", 28, 0, 1)
+    a.emit("SLL", 28, 28, 15)
+    a.emit("OR", 5, 5, 28)
+    a.emit("ADDI", 6, 0, 0)
+    a.emit("ADDI", 7, 0, 0)
+    i_cm_st = a.emit("SD", 16, 5, 0)
+    a.emit("SD", 16, 6, 8)
+    a.emit("SD", 16, 7, 16)
+    i_cm_e0 = a.emit("ADDI", 28, 0, 3)
+    a.emit("SD", 17, 28, 0); a.emit("SD", 17, 13, 8); a.emit("SD", 17, 0, 16); a.emit("SD", 17, 0, 24)
+    i_cm_ep = a.emit("ADDI", 10, 0, 0)
+    a.emit("ADDI", 11, 0, 0)
+    a.emit("ADDI", 12, 0, 1)
+    a.emit("JALR", 0, 1, 0)
+    # Rollback/timeout path
+    i_rb = a.label("rollback")
+    a.emit("ADDI", 6, 0, 0)
+    a.emit("ADDI", 7, 0, 0)
+    i_rb_st = a.emit("SD", 16, 5, 0)
+    a.emit("SD", 16, 6, 8)
+    a.emit("SD", 16, 7, 16)
+    i_rb_e0 = a.emit("ADDI", 28, 0, 4)
+    a.emit("SD", 17, 28, 0); a.emit("SD", 17, 13, 8); a.emit("SD", 17, 0, 16); a.emit("SD", 17, 0, 24)
+    i_rb_e1 = a.emit("ADDI", 28, 0, 5)
+    a.emit("SD", 17, 28, 32); a.emit("SD", 17, 13, 40); a.emit("SD", 17, 0, 48); a.emit("SD", 17, 0, 56)
+    i_rb_ep = a.emit("ADDI", 10, 0, 0)
+    a.emit("ADDI", 11, 0, 0)
+    a.emit("ADDI", 12, 0, 2)
+    a.emit("JALR", 0, 1, 0)
+    # === reject ===
+    i_rej = a.label("rej")
+    a.emit("SD", 16, 5, 0)
+    a.emit("SD", 16, 6, 8)
+    a.emit("SD", 16, 7, 16)
+    i_rej_ep = a.emit("ADDI", 10, 0, 1)
+    a.emit("ADDI", 11, 0, 0)
+    a.emit("ADDI", 12, 0, 0)
+    a.emit("JALR", 0, 1, 0)
+
+    words, leans = a.resolve()
     cost = CostBound.linear(0, 24, 0, 20, 0, 10, 0, 0)
     words_lean = fmt_words_lean(words)
     cost_lean = cost.to_lean()
-
-    # Compute exact instruction indices dynamically from `ops`
-    labels_idx: dict = {}
-    wi = 0
-    for item in ops:
-        if isinstance(item, str):
-            labels_idx[item] = wi
-        else:
-            wi += 1
-    i_chk1 = labels_idx["chk1"]
-    i_chk2 = labels_idx["chk2"]
-    i_rej = labels_idx["rej"]
+    fetch_block = _V3SymAsm.emit_fetch_lemmas(leans)
 
     sol = f"""import Wrela.Constitution.Bridge
 import Wrela.Constitution.SpecBridge
@@ -8138,6 +8884,348 @@ theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
 theorem candidate_cost_exact : candidateCostBound = {cost_lean} := rfl
 {STEP_OPAQUE_HELPERS}
+{fetch_block}
+private theorem pc_add4 (k : Nat) (hk : k < 200) :
+    (CODE_BASE + BitVec.ofNat 64 (4 * k)) + 4#64 = CODE_BASE + BitVec.ofNat 64 (4 * (k + 1)) := by
+  apply BitVec.eq_of_toNat_eq
+  have hcb : CODE_BASE.toNat = 0x80000000 := rfl
+  have h4 : (4#64 : Word).toNat = 4 := rfl
+  simp only [BitVec.toNat_add, BitVec.toNat_ofNat, hcb, h4]; omega
+
+private theorem sext12_small (v : Nat) (hv : v < 2048) :
+    BitVec.signExtend 64 (BitVec.ofNat 12 v) = BitVec.ofNat 64 v := by
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_signExtend]
+  have hto : (BitVec.ofNat 12 v).toNat = v := Nat.mod_eq_of_lt (by omega)
+  have hmsb : (BitVec.ofNat 12 v).msb = false := by
+    rw [BitVec.msb_eq_decide, hto]; exact decide_eq_false (by omega)
+  simp only [hmsb, Bool.false_eq_true, ↓reduceIte, BitVec.toNat_setWidth, hto, Nat.add_zero,
+    BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+
+private theorem out_valid_3 (j : Nat) (hj : j < 3) :
+    isValidAlignedAddr (OUT_BASE + BitVec.signExtend 64 (BitVec.ofNat 12 (8 * j))) 8 = true := by
+  rw [sext12_small (8 * j) (by omega)]; exact outBase_valid_dword j (by unfold MAX_ARRAY_LEN; omega)
+
+private theorem eff_valid_slot (w : Nat) (hw : w < 12) :
+    isValidAlignedAddr (EFFECT_BASE + BitVec.signExtend 64 (BitVec.ofNat 12 (8 * w))) 8 = true := by
+  rw [sext12_small (8 * w) (by omega)]; exact effectBase_valid_dword w (by unfold MAX_EFFECTS; omega)
+
+private theorem write_eff_preserves_out3 (m : Word → BitVec 8) (w : Nat) (v : Word) (hw : w < 12) :
+    readOutWordsAt OUT_BASE (writeDword m (EFFECT_BASE + BitVec.ofNat 64 (8 * w)) v) 3 =
+      readOutWordsAt OUT_BASE m 3 := by
+  apply List.ext_getElem
+  · simp [readOutWordsAt_length]
+  · intro j hj1 _
+    have hj : j < 3 := by simpa [readOutWordsAt_length] using hj1
+    rw [readOutWordsAt_getElem OUT_BASE _ 3 j hj, readOutWordsAt_getElem OUT_BASE _ 3 j hj]
+    apply readDword_writeDword_disjoint
+    · simp only [EFFECT_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    · simp only [OUT_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    · right; simp only [EFFECT_BASE, OUT_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+
+private theorem write_eff_word_disjoint (m : Word → BitVec 8) (w1 w2 : Nat) (v : Word)
+    (h1 : w1 < 12) (h2 : w2 < 12) (hne : w1 ≠ w2) :
+    readDword (writeDword m (EFFECT_BASE + BitVec.ofNat 64 (8 * w1)) v)
+      (EFFECT_BASE + BitVec.ofNat 64 (8 * w2)) =
+      readDword m (EFFECT_BASE + BitVec.ofNat 64 (8 * w2)) := by
+  apply readDword_writeDword_disjoint
+  · simp only [EFFECT_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  · simp only [EFFECT_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  · by_cases hlt : w1 < w2
+    · left; simp only [EFFECT_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    · right; simp only [EFFECT_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+
+/-- Shared 3-step prologue loading `[mask, infl, tag]` into `(x5, x6, x7)`. -/
+private theorem exec_prologue (mask infl tag cmd a0 a1 a2 : Word) :
+    ∃ s3,
+      stepN 3 (initMachineState candidateWords [mask, infl, tag] cmd a0 a1 a2) = some s3 ∧
+      s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * 3) ∧
+      s3.code = loadWords CODE_BASE candidateWords ∧
+      s3.cost = {{ mem := 3 }} ∧
+      s3.getReg .x1 = HALT_ADDR ∧
+      s3.getReg .x5 = mask ∧
+      s3.getReg .x6 = infl ∧
+      s3.getReg .x7 = tag ∧
+      s3.getReg .x12 = cmd ∧
+      s3.getReg .x13 = a0 ∧
+      s3.getReg .x14 = a1 ∧
+      s3.getReg .x15 = a2 ∧
+      s3.getReg .x16 = OUT_BASE ∧
+      s3.getReg .x17 = EFFECT_BASE := by
+  let s0 := initMachineState candidateWords [mask, infl, tag] cmd a0 a1 a2
+  obtain ⟨s1, h0, hp1', hcd1', hm1', hc1, hr1⟩ :=
+    mk_step_reg (by decide) (step_LD s0 .x5 .x10 0#12
+      (by simp only [s0, initMachineState, initMachineStateAtFrame, standardFrame]; exact hc_0)
+      (by change isValidAlignedAddr (IN_BASE + BitVec.signExtend 64 0#12) 8 = true; decide))
+  have hp1 : s1.pc = CODE_BASE + BitVec.ofNat 64 (4 * 1) := by rw [hp1']; rfl
+  have hx5_1 : s1.getReg .x5 = mask := by
+    rw [reg_eq hr1]
+    change readDword (initMemWords IN_BASE [mask, infl, tag]) (IN_BASE + BitVec.ofNat 64 (8 * 0)) = mask
+    rw [readDword_initPureMem [mask, infl, tag] 0 (by simp) (by simp [MAX_ARRAY_LEN])]; rfl
+  obtain ⟨s2, h1, hp2', hcd2', hm2', hc2, hr2⟩ :=
+    mk_step_reg (by decide) (step_LD s1 .x6 .x10 8#12 (by rw [hcd1', hp1]; exact hc_1)
+      (by rw [reg_ne hr1 _ (by decide)]; change isValidAlignedAddr (IN_BASE + BitVec.signExtend 64 8#12) 8 = true; decide))
+  have hp2 : s2.pc = CODE_BASE + BitVec.ofNat 64 (4 * 2) := by rw [hp2', hp1]; decide
+  have hx6_2 : s2.getReg .x6 = infl := by
+    rw [reg_eq hr2, hm1', reg_ne hr1 _ (by decide)]
+    change readDword (initMemWords IN_BASE [mask, infl, tag]) (IN_BASE + BitVec.ofNat 64 (8 * 1)) = infl
+    rw [readDword_initPureMem [mask, infl, tag] 1 (by simp) (by simp [MAX_ARRAY_LEN])]; rfl
+  obtain ⟨s3, h2, hp3', hcd3', _, hc3, hr3⟩ :=
+    mk_step_reg (by decide) (step_LD s2 .x7 .x10 16#12 (by rw [hcd2', hcd1', hp2]; exact hc_2)
+      (by rw [reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; change isValidAlignedAddr (IN_BASE + BitVec.signExtend 64 16#12) 8 = true; decide))
+  have hx7_3 : s3.getReg .x7 = tag := by
+    rw [reg_eq hr3, hm2', hm1', reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]
+    change readDword (initMemWords IN_BASE [mask, infl, tag]) (IN_BASE + BitVec.ofNat 64 (8 * 2)) = tag
+    rw [readDword_initPureMem [mask, infl, tag] 2 (by simp) (by simp [MAX_ARRAY_LEN])]; rfl
+  refine ⟨s3,
+    by rw [stepN_cons 2 s0 s1 h0, stepN_cons 1 s1 s2 h1, stepN_cons 0 s2 s3 h2, stepN_zero],
+    by rw [hp3', hp2]; decide,
+    by rw [hcd3', hcd2', hcd1']; rfl,
+    by rw [hc3, hc2, hc1]; rfl,
+    by rw [reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl,
+    by rw [reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), hx5_1],
+    by rw [reg_ne hr3 _ (by decide), hx6_2],
+    hx7_3,
+    by rw [reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl,
+    by rw [reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl,
+    by rw [reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl,
+    by rw [reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl,
+    by rw [reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl,
+    by rw [reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl⟩
+
+private theorem out_slot3_disjoint (m : Word → BitVec 8) (i j : Nat) (v : Word)
+    (hi : i < 3) (hj : j < 3) (hne : i ≠ j) :
+    readDword (writeDword m (OUT_BASE + BitVec.ofNat 64 (8 * i)) v) (OUT_BASE + BitVec.ofNat 64 (8 * j)) =
+      readDword m (OUT_BASE + BitVec.ofNat 64 (8 * j)) := by
+  have hout : OUT_BASE.toNat = 0x40004000 := rfl
+  have hpi : (OUT_BASE + BitVec.ofNat 64 (8 * i)).toNat = OUT_BASE.toNat + 8 * i := by
+    rw [BitVec.toNat_add, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  have hpj : (OUT_BASE + BitVec.ofNat 64 (8 * j)).toNat = OUT_BASE.toNat + 8 * j := by
+    rw [BitVec.toNat_add, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  apply readDword_writeDword_disjoint
+  · rw [hpi]; omega
+  · rw [hpj]; omega
+  · rw [hpi, hpj]; omega
+
+/-- Shared 3-step state store writing `(x5, x6, x7)` to `OUT_BASE[0..2]`. -/
+private theorem exec_store3 (s : MachineState) (k : Nat) (hk : k < 150)
+    (hsc : s.code = loadWords CODE_BASE candidateWords)
+    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * k))
+    (hx16 : s.getReg .x16 = OUT_BASE)
+    (hf0 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * k)) = some (encode (.SD .x16 .x5 0#12)))
+    (hf1 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 1))) = some (encode (.SD .x16 .x6 8#12)))
+    (hf2 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 2))) = some (encode (.SD .x16 .x7 16#12))) :
+    ∃ s',
+      stepN 3 s = some s' ∧
+      s'.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 3)) ∧
+      s'.code = loadWords CODE_BASE candidateWords ∧
+      s'.cost = s.cost + {{ mem := 3 }} ∧
+      (∀ r, s'.getReg r = s.getReg r) ∧
+      readOutWordsAt OUT_BASE s'.mem 3 = [s.getReg .x5, s.getReg .x6, s.getReg .x7] := by
+  obtain ⟨s1, h0, hp1', hcd1', hm1', hc1, hr1⟩ :=
+    mk_step_mem (step_SD s .x16 .x5 0#12 (by rw [hsc, hpc]; exact hf0) (by rw [hx16]; decide))
+  have hp1 : s1.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 1)) := by rw [hp1', hpc]; exact pc_add4 k (by omega)
+  obtain ⟨s2, h1, hp2', hcd2', hm2', hc2, hr2⟩ :=
+    mk_step_mem (step_SD s1 .x16 .x6 8#12 (by rw [hcd1', hsc, hp1]; exact hf1) (by rw [hr1, hx16]; decide))
+  have hp2 : s2.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 2)) := by rw [hp2', hp1]; exact pc_add4 (k + 1) (by omega)
+  obtain ⟨s3, h2, hp3', hcd3', hm3', hc3, hr3⟩ :=
+    mk_step_mem (step_SD s2 .x16 .x7 16#12 (by rw [hcd2', hcd1', hsc, hp2]; exact hf2) (by rw [hr2, hr1, hx16]; decide))
+  have hm3 : s3.mem = writeDword (writeDword (writeDword s.mem
+      (OUT_BASE + BitVec.ofNat 64 (8 * 0)) (s.getReg .x5))
+      (OUT_BASE + BitVec.ofNat 64 (8 * 1)) (s.getReg .x6))
+      (OUT_BASE + BitVec.ofNat 64 (8 * 2)) (s.getReg .x7) := by
+    simp only [hm3', hm2', hm1', hr2, hr1, hx16]; rfl
+  refine ⟨s3,
+    by rw [stepN_cons 2 s s1 h0, stepN_cons 1 s1 s2 h1, stepN_cons 0 s2 s3 h2, stepN_zero],
+    by rw [hp3', hp2]; exact pc_add4 (k + 2) (by omega),
+    by rw [hcd3', hcd2', hcd1', hsc],
+    by rw [hc3, hc2, hc1, CostVec.add_assoc, CostVec.add_assoc]; rfl,
+    fun r => by rw [hr3, hr2, hr1], ?_⟩
+  change [readDword s3.mem (OUT_BASE + BitVec.ofNat 64 (8 * 0)),
+          readDword s3.mem (OUT_BASE + BitVec.ofNat 64 (8 * 1)),
+          readDword s3.mem (OUT_BASE + BitVec.ofNat 64 (8 * 2))] = _
+  rw [hm3]
+  rw [out_slot3_disjoint _ 2 0 _ (by decide) (by decide) (by decide),
+      out_slot3_disjoint _ 1 0 _ (by decide) (by decide) (by decide),
+      readDword_writeDword_same,
+      out_slot3_disjoint _ 2 1 _ (by decide) (by decide) (by decide),
+      readDword_writeDword_same,
+      readDword_writeDword_same]
+
+/-- Shared 5-step effect emitter writing one `EffectRecord` to `EFFECT_BASE + 32 * slot`
+    while strictly preserving `OUT_BASE[0..2]` and all earlier effect slots `< slot`. -/
+private theorem exec_emit_eff (s : MachineState) (k slot tag : Nat) (r1 r2 r3 : Reg)
+    (hk : k < 150) (hslot : slot < 3) (htag : tag < 64)
+    (hr1ne : r1 ≠ .x28) (hr2ne : r2 ≠ .x28) (hr3ne : r3 ≠ .x28)
+    (hsc : s.code = loadWords CODE_BASE candidateWords)
+    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * k))
+    (hx17 : s.getReg .x17 = EFFECT_BASE)
+    (hf0 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * k)) =
+           some (encode (.ADDI .x28 .x0 (BitVec.ofNat 12 tag))))
+    (hf1 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 1))) =
+           some (encode (.SD .x17 .x28 (BitVec.ofNat 12 (32 * slot)))))
+    (hf2 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 2))) =
+           some (encode (.SD .x17 r1 (BitVec.ofNat 12 (32 * slot + 8)))))
+    (hf3 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 3))) =
+           some (encode (.SD .x17 r2 (BitVec.ofNat 12 (32 * slot + 16)))))
+    (hf4 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 4))) =
+           some (encode (.SD .x17 r3 (BitVec.ofNat 12 (32 * slot + 24))))) :
+    ∃ s',
+      stepN 5 s = some s' ∧
+      s'.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 5)) ∧
+      s'.code = loadWords CODE_BASE candidateWords ∧
+      s'.cost = s.cost + {{ alu := 1, mem := 4 }} ∧
+      (∀ r, r ≠ .x28 → s'.getReg r = s.getReg r) ∧
+      readOutWordsAt OUT_BASE s'.mem 3 = readOutWordsAt OUT_BASE s.mem 3 ∧
+      readEffectAt EFFECT_BASE s'.mem slot =
+        {{ tag := BitVec.ofNat 64 tag, arg0 := s.getReg r1, arg1 := s.getReg r2, arg2 := s.getReg r3 }} ∧
+      (∀ j, j < slot → readEffectAt EFFECT_BASE s'.mem j = readEffectAt EFFECT_BASE s.mem j) := by
+  have hs0 : BitVec.signExtend 64 (BitVec.ofNat 12 (32 * slot)) = BitVec.ofNat 64 (8 * (4 * slot)) := by
+    rw [sext12_small (32 * slot) (by omega)]; congr 1; omega
+  have hs1 : BitVec.signExtend 64 (BitVec.ofNat 12 (32 * slot + 8)) = BitVec.ofNat 64 (8 * (4 * slot + 1)) := by
+    rw [sext12_small (32 * slot + 8) (by omega)]; congr 1; omega
+  have hs2 : BitVec.signExtend 64 (BitVec.ofNat 12 (32 * slot + 16)) = BitVec.ofNat 64 (8 * (4 * slot + 2)) := by
+    rw [sext12_small (32 * slot + 16) (by omega)]; congr 1; omega
+  have hs3 : BitVec.signExtend 64 (BitVec.ofNat 12 (32 * slot + 24)) = BitVec.ofNat 64 (8 * (4 * slot + 3)) := by
+    rw [sext12_small (32 * slot + 24) (by omega)]; congr 1; omega
+  obtain ⟨s1, h0, hp1', hcd1', hm1', hc1, hr1⟩ :=
+    mk_step_reg (by decide) (step_ADDI s .x28 .x0 (BitVec.ofNat 12 tag) (by rw [hsc, hpc]; exact hf0))
+  have hp1 : s1.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 1)) := by rw [hp1', hpc]; exact pc_add4 k (by omega)
+  have hx28_1 : s1.getReg .x28 = BitVec.ofNat 64 tag := by
+    rw [reg_eq hr1, MachineState.getReg_x0, BitVec.zero_add]; exact sext12_small tag (by omega)
+  have hx17_1 : s1.getReg .x17 = EFFECT_BASE := by rw [reg_ne hr1 _ (by decide), hx17]
+  obtain ⟨s2, h1, hp2', hcd2', hm2', hc2, hr2⟩ :=
+    mk_step_mem (step_SD s1 .x17 .x28 (BitVec.ofNat 12 (32 * slot)) (by rw [hcd1', hsc, hp1]; exact hf1)
+      (by rw [hx17_1, hs0]; exact effectBase_valid_dword (4 * slot) (by unfold MAX_EFFECTS; omega)))
+  have hp2 : s2.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 2)) := by rw [hp2', hp1]; exact pc_add4 (k + 1) (by omega)
+  obtain ⟨s3, h2, hp3', hcd3', hm3', hc3, hr3⟩ :=
+    mk_step_mem (step_SD s2 .x17 r1 (BitVec.ofNat 12 (32 * slot + 8)) (by rw [hcd2', hcd1', hsc, hp2]; exact hf2)
+      (by rw [hr2, hx17_1, hs1]; exact effectBase_valid_dword (4 * slot + 1) (by unfold MAX_EFFECTS; omega)))
+  have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 3)) := by rw [hp3', hp2]; exact pc_add4 (k + 2) (by omega)
+  obtain ⟨s4, h3, hp4', hcd4', hm4', hc4, hr4⟩ :=
+    mk_step_mem (step_SD s3 .x17 r2 (BitVec.ofNat 12 (32 * slot + 16)) (by rw [hcd3', hcd2', hcd1', hsc, hp3]; exact hf3)
+      (by rw [hr3, hr2, hx17_1, hs2]; exact effectBase_valid_dword (4 * slot + 2) (by unfold MAX_EFFECTS; omega)))
+  have hp4 : s4.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 4)) := by rw [hp4', hp3]; exact pc_add4 (k + 3) (by omega)
+  obtain ⟨s5, h4, hp5', hcd5', hm5', hc5, hr5⟩ :=
+    mk_step_mem (step_SD s4 .x17 r3 (BitVec.ofNat 12 (32 * slot + 24)) (by rw [hcd4', hcd3', hcd2', hcd1', hsc, hp4]; exact hf4)
+      (by rw [hr4, hr3, hr2, hx17_1, hs3]; exact effectBase_valid_dword (4 * slot + 3) (by unfold MAX_EFFECTS; omega)))
+  have hm5 : s5.mem = writeDword (writeDword (writeDword (writeDword s.mem
+      (EFFECT_BASE + BitVec.ofNat 64 (8 * (4 * slot))) (BitVec.ofNat 64 tag))
+      (EFFECT_BASE + BitVec.ofNat 64 (8 * (4 * slot + 1))) (s.getReg r1))
+      (EFFECT_BASE + BitVec.ofNat 64 (8 * (4 * slot + 2))) (s.getReg r2))
+      (EFFECT_BASE + BitVec.ofNat 64 (8 * (4 * slot + 3))) (s.getReg r3) := by
+    simp only [hm5', hm4', hm3', hm2', hm1', hr4, hr3, hr2, hx17_1, hx28_1, hs0, hs1, hs2, hs3,
+        reg_ne hr1 r1 hr1ne, reg_ne hr1 r2 hr2ne, reg_ne hr1 r3 hr3ne]
+  have heff_a1 : ∀ (s' : Nat), EFFECT_BASE + BitVec.ofNat 64 (8 * (4 * s')) + 8#64 =
+      EFFECT_BASE + BitVec.ofNat 64 (8 * (4 * s' + 1)) := by
+    intro s'; apply BitVec.eq_of_toNat_eq; simp only [EFFECT_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have heff_a2 : ∀ (s' : Nat), EFFECT_BASE + BitVec.ofNat 64 (8 * (4 * s')) + 16#64 =
+      EFFECT_BASE + BitVec.ofNat 64 (8 * (4 * s' + 2)) := by
+    intro s'; apply BitVec.eq_of_toNat_eq; simp only [EFFECT_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have heff_a3 : ∀ (s' : Nat), EFFECT_BASE + BitVec.ofNat 64 (8 * (4 * s')) + 24#64 =
+      EFFECT_BASE + BitVec.ofNat 64 (8 * (4 * s' + 3)) := by
+    intro s'; apply BitVec.eq_of_toNat_eq; simp only [EFFECT_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  refine ⟨s5,
+    by rw [stepN_cons 4 s s1 h0, stepN_cons 3 s1 s2 h1, stepN_cons 2 s2 s3 h2, stepN_cons 1 s3 s4 h3, stepN_cons 0 s4 s5 h4, stepN_zero],
+    by rw [hp5', hp4]; exact pc_add4 (k + 4) (by omega),
+    by rw [hcd5', hcd4', hcd3', hcd2', hcd1', hsc],
+    by rw [hc5, hc4, hc3, hc2, hc1, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc]; rfl,
+    fun r hne => by rw [hr5, hr4, hr3, hr2, reg_ne hr1 r hne],
+    by rw [hm5, write_eff_preserves_out3 _ _ _ (by omega), write_eff_preserves_out3 _ _ _ (by omega),
+           write_eff_preserves_out3 _ _ _ (by omega), write_eff_preserves_out3 _ _ _ (by omega)],
+    ?_, ?_⟩
+  · unfold readEffectAt; dsimp only
+    have a0 : EFFECT_BASE + BitVec.ofNat 64 (32 * slot) = EFFECT_BASE + BitVec.ofNat 64 (8 * (4 * slot)) := by
+      congr 1; apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_ofNat]; omega
+    rw [hm5, a0, heff_a1 slot, heff_a2 slot, heff_a3 slot]
+    rw [write_eff_word_disjoint _ _ _ _ (by omega) (by omega) (by omega),
+        write_eff_word_disjoint _ _ _ _ (by omega) (by omega) (by omega),
+        write_eff_word_disjoint _ _ _ _ (by omega) (by omega) (by omega),
+        readDword_writeDword_same,
+        write_eff_word_disjoint _ _ _ _ (by omega) (by omega) (by omega),
+        write_eff_word_disjoint _ _ _ _ (by omega) (by omega) (by omega),
+        readDword_writeDword_same,
+        write_eff_word_disjoint _ _ _ _ (by omega) (by omega) (by omega),
+        readDword_writeDword_same,
+        readDword_writeDword_same]
+  · intro j hj
+    unfold readEffectAt; dsimp only
+    have a0 : EFFECT_BASE + BitVec.ofNat 64 (32 * j) = EFFECT_BASE + BitVec.ofNat 64 (8 * (4 * j)) := by
+      congr 1; apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_ofNat]; omega
+    rw [hm5, a0, heff_a1 j, heff_a2 j, heff_a3 j]
+    simp only [EffectRecord.mk.injEq]
+    refine ⟨?_, ?_, ?_, ?_⟩ <;>
+      rw [write_eff_word_disjoint _ _ _ _ (by omega) (by omega) (by omega),
+          write_eff_word_disjoint _ _ _ _ (by omega) (by omega) (by omega),
+          write_eff_word_disjoint _ _ _ _ (by omega) (by omega) (by omega),
+          write_eff_word_disjoint _ _ _ _ (by omega) (by omega) (by omega)]
+
+/-- Shared 4-step epilogue setting `(x10, x11, x12)` and halting at `HALT_ADDR`. -/
+private theorem exec_epilogue (s : MachineState) (k stVal effVal : Nat)
+    (hk : k < 150) (hst : stVal < 64) (heff : effVal < 64)
+    (hsc : s.code = loadWords CODE_BASE candidateWords)
+    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * k))
+    (hx1 : s.getReg .x1 = HALT_ADDR)
+    (hf0 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * k)) =
+           some (encode (.ADDI .x10 .x0 (BitVec.ofNat 12 stVal))))
+    (hf1 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 1))) =
+           some (encode (.ADDI .x11 .x0 0#12)))
+    (hf2 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 2))) =
+           some (encode (.ADDI .x12 .x0 (BitVec.ofNat 12 effVal))))
+    (hf3 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 3))) =
+           some (encode (.JALR .x0 .x1 0#12))) :
+    ∃ s',
+      stepN 4 s = some s' ∧
+      s'.pc = HALT_ADDR ∧
+      s'.mem = s.mem ∧
+      s'.getReg .x10 = BitVec.ofNat 64 stVal ∧
+      s'.getReg .x11 = 0#64 ∧
+      s'.getReg .x12 = BitVec.ofNat 64 effVal ∧
+      s'.cost = s.cost + {{ alu := 3, branch := 1 }} := by
+  obtain ⟨s1, h0, hp1', hcd1', hm1', hc1, hr1⟩ :=
+    mk_step_reg (by decide) (step_ADDI s .x10 .x0 (BitVec.ofNat 12 stVal) (by rw [hsc, hpc]; exact hf0))
+  have hp1 : s1.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 1)) := by rw [hp1', hpc]; exact pc_add4 k (by omega)
+  obtain ⟨s2, h1, hp2', hcd2', hm2', hc2, hr2⟩ :=
+    mk_step_reg (by decide) (step_ADDI s1 .x11 .x0 0#12 (by rw [hcd1', hsc, hp1]; exact hf1))
+  have hp2 : s2.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 2)) := by rw [hp2', hp1]; exact pc_add4 (k + 1) (by omega)
+  obtain ⟨s3, h2, hp3', hcd3', hm3', hc3, hr3⟩ :=
+    mk_step_reg (by decide) (step_ADDI s2 .x12 .x0 (BitVec.ofNat 12 effVal) (by rw [hcd2', hcd1', hsc, hp2]; exact hf2))
+  have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 3)) := by rw [hp3', hp2]; exact pc_add4 (k + 2) (by omega)
+  have hx1_3 : s3.getReg .x1 = HALT_ADDR := by
+    rw [reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hx1]
+  have h3_raw := step_JALR s3 .x0 .x1 0#12 (by rw [hcd3', hcd2', hcd1', hsc, hp3]; exact hf3) (by rw [hx1_3]; decide)
+  simp only [MachineState.setReg_x0] at h3_raw
+  obtain ⟨s4, h3, hp4', _, hm4', hc4, hr4⟩ := mk_step_pc h3_raw
+  refine ⟨s4,
+    by rw [stepN_cons 3 s s1 h0, stepN_cons 2 s1 s2 h1, stepN_cons 1 s2 s3 h2, stepN_cons 0 s3 s4 h3, stepN_zero],
+    by rw [hp4', hx1_3]; decide,
+    by rw [hm4', hm3', hm2', hm1'],
+    by rw [hr4, reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_eq hr1, MachineState.getReg_x0, BitVec.zero_add]; exact sext12_small stVal (by omega),
+    by rw [hr4, reg_ne hr3 _ (by decide), reg_eq hr2, MachineState.getReg_x0]; decide,
+    by rw [hr4, reg_eq hr3, MachineState.getReg_x0, BitVec.zero_add]; exact sext12_small effVal (by omega),
+    by rw [hc4, hc3, hc2, hc1, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc]; rfl⟩
+
+/-- Shared 7-step reject tail at `i_rej`: preserves state `[x5, x6, x7]` and returns `(status=1, reply=0, eff=0)`. -/
+private theorem exec_reject_tail (s : MachineState)
+    (hsc : s.code = loadWords CODE_BASE candidateWords)
+    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rej}))
+    (hx1 : s.getReg .x1 = HALT_ADDR)
+    (hx16 : s.getReg .x16 = OUT_BASE) :
+    ∃ s',
+      stepN 7 s = some s' ∧
+      s'.pc = HALT_ADDR ∧
+      s'.getReg .x10 = 1#64 ∧
+      s'.getReg .x11 = 0#64 ∧
+      s'.getReg .x12 = 0#64 ∧
+      readOutWordsAt OUT_BASE s'.mem 3 = [s.getReg .x5, s.getReg .x6, s.getReg .x7] ∧
+      s'.cost = s.cost + {{ alu := 3, mem := 3, branch := 1 }} := by
+  obtain ⟨st, hst, hpst, hcdst, hcostst, hrst, houtst⟩ :=
+    exec_store3 s {i_rej} (by decide) hsc hpc hx16 hc_{i_rej} hc_{i_rej + 1} hc_{i_rej + 2}
+  obtain ⟨sf, hsf, hpf, hmf, hx10, hx11, hx12, hcostf⟩ :=
+    exec_epilogue st {i_rej_ep} 1 0 (by decide) (by decide) (by decide)
+      hcdst hpst (by rw [hrst, hx1]) hc_{i_rej_ep} hc_{i_rej_ep + 1} hc_{i_rej_ep + 2} hc_{i_rej_ep + 3}
+  refine ⟨sf, stepN_trans hst hsf, hpf, hx10, hx11, hx12, by rw [hmf, houtst],
+    by rw [hcostf, hcostst, CostVec.add_assoc]; rfl⟩
 
 /-- Core #4 `[PROVED]` worker safety directly under `[ASSUMED]` `rmqExternContract`:
     zero double-writes (`NoDoubleWrite`) and strict commit-before-ACK ordering (`CommitBeforeAck`)
@@ -8163,112 +9251,525 @@ theorem candidate_v3_rmq_pg_worker_binary_valid :
     candidateCostBound.valid ∧
     candidateWords.length ≤ MAX_V3_CODE_WORDS ∧
     candidateCostBound.totalSteps 3 ≤ {budget_const} ∧
-    (3 : Nat) ≤ {max_effects} := by
-  exact ⟨by decide, by decide, by decide, by decide⟩
+    (3 : Nat) ≤ {max_effects} :=
+  ⟨by decide, by decide, by decide, by decide⟩
 
-/-- Live RV64IM `stepN` soundness check on `candidateWords`:
-    unknown command cleanly rejects in 15 steps at `HALT_ADDR` with `status = 1`, `effects = 0`,
-    and `cost ≤ candidateCostBound.eval 3`. -/
-theorem candidate_v3_rmq_pg_worker_exec_reject (mask infl tag : Word) :
-    ∃ s',
-      stepN 15 (initMachineState candidateWords [mask, infl, tag] 99#64 0#64 0#64 0#64) = some s' ∧
+/-- Real RV64IM `stepN` proof #1: `cmd = 0` (`begin_delivery`) ACCEPT path on `candidateWords`!
+    For any unseen message (`has_inflight = 0`, `tag ≠ 0`, `msgId < 64`, `bit(mask, msgId) = 0`),
+    sets `has_inflight = 1`, `inflight_tag = tag`, and emits ALL 3 ordered Postgres effects
+    `[pg_begin(tag), pg_upsert(tag, msgId, payload), pg_commit(tag)]` (zero `rmq_ack`!) within budget. -/
+theorem candidate_v3_rmq_pg_worker_exec_begin_delivery_ok
+    (mask itag tag msgId payload : Word)
+    (htag : tag ≠ 0#64) (hmsg : BitVec.ult msgId 64#64 = true)
+    (hunseen : (BitVec.ushiftRight mask (msgId.toNat % 64) &&& 1#64) = 0#64) :
+    ∃ steps s',
+      stepN steps (initMachineState candidateWords [mask, 0#64, itag] 0#64 tag msgId payload) = some s' ∧
+      s'.pc = HALT_ADDR ∧
+      s'.getReg .x10 = 0#64 ∧
+      s'.getReg .x11 = 0#64 ∧
+      s'.getReg .x12 = 3#64 ∧
+      readOutWordsAt OUT_BASE s'.mem 3 = [mask, 1#64, tag] ∧
+      readEffectsAt EFFECT_BASE s'.mem 3 =
+        [ {{ tag := 0#64, arg0 := tag, arg1 := 0#64, arg2 := 0#64 }}
+        , {{ tag := 1#64, arg0 := tag, arg1 := msgId, arg2 := payload }}
+        , {{ tag := 2#64, arg0 := tag, arg1 := 0#64, arg2 := 0#64 }} ] ∧
+      s'.cost.le (candidateCostBound.eval 3) := by
+  obtain ⟨s3, hp3, hpc3, hcd3, hco3, hx1_3, hx5_3, hx6_3, hx7_3, hx12_3, hx13_3, hx14_3, hx15_3, hx16_3, hx17_3⟩ :=
+    exec_prologue mask 0#64 itag 0#64 tag msgId payload
+  obtain ⟨s4, h3, hp4', hcd4', _, hc4, hr4⟩ :=
+    mk_step_pc (step_BNE s3 .x12 .x0 {((i_chk1 - 3) * 4) & 0x1FFF}#13 (by rw [hcd3, hpc3]; exact hc_3) (by decide) (fun _ => by rw [hpc3]; decide))
+  have hp4 : s4.pc = CODE_BASE + BitVec.ofNat 64 (4 * 4) := by rw [hp4', hx12_3, MachineState.getReg_x0, hpc3]; decide
+  obtain ⟨s5, h4, hp5', hcd5', _, hc5, hr5⟩ :=
+    mk_step_pc (step_BNE s4 .x6 .x0 {((i_rej - 4) * 4) & 0x1FFF}#13 (by rw [hcd4', hcd3, hp4]; exact hc_4) (by decide) (fun _ => by rw [hp4]; decide))
+  have hp5 : s5.pc = CODE_BASE + BitVec.ofNat 64 (4 * 5) := by rw [hp5', hr4, hx6_3, MachineState.getReg_x0, hp4]; decide
+  have htag_beq : (tag == 0#64) = false := beq_false_of_ne htag
+  obtain ⟨s6, h5, hp6', hcd6', _, hc6, hr6⟩ :=
+    mk_step_pc (step_BEQ s5 .x13 .x0 {((i_rej - 5) * 4) & 0x1FFF}#13 (by rw [hcd5', hcd4', hcd3, hp5]; exact hc_5) (by decide) (fun _ => by rw [hp5]; decide))
+  have hp6 : s6.pc = CODE_BASE + BitVec.ofNat 64 (4 * 6) := by
+    rw [hp6', hr5, hr4, hx13_3, MachineState.getReg_x0, htag_beq, hp5]; decide
+  obtain ⟨s7, h6, hp7', hcd7', _, hc7, hr7⟩ :=
+    mk_step_reg (by decide) (step_ADDI s6 .x28 .x0 64#12 (by rw [hcd6', hcd5', hcd4', hcd3, hp6]; exact hc_6))
+  have hp7 : s7.pc = CODE_BASE + BitVec.ofNat 64 (4 * 7) := by rw [hp7', hp6]; decide
+  have hx28_7 : s7.getReg .x28 = 64#64 := by rw [reg_eq hr7, MachineState.getReg_x0]; decide
+  have hx14_7 : s7.getReg .x14 = msgId := by rw [reg_ne hr7 _ (by decide), hr6, hr5, hr4, hx14_3]
+  obtain ⟨s8, h7, hp8', hcd8', _, hc8, hr8⟩ :=
+    mk_step_pc (step_BGEU s7 .x14 .x28 {((i_rej - 7) * 4) & 0x1FFF}#13 (by rw [hcd7', hcd6', hcd5', hcd4', hcd3, hp7]; exact hc_7) (by decide) (fun _ => by rw [hp7]; decide))
+  have hp8 : s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * 8) := by
+    rw [hp8', hx14_7, hx28_7, hmsg, hp7]; decide
+  obtain ⟨s9, h8, hp9', hcd9', _, hc9, hr9⟩ :=
+    mk_step_reg (by decide) (step_SRL s8 .x28 .x5 .x14 (by rw [hcd8', hcd7', hcd6', hcd5', hcd4', hcd3, hp8]; exact hc_8))
+  have hp9 : s9.pc = CODE_BASE + BitVec.ofNat 64 (4 * 9) := by rw [hp9', hp8]; decide
+  obtain ⟨s10, h9, hp10', hcd10', _, hc10, hr10⟩ :=
+    mk_step_reg (by decide) (step_ANDI s9 .x28 .x28 1#12 (by rw [hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3, hp9]; exact hc_9))
+  have hp10 : s10.pc = CODE_BASE + BitVec.ofNat 64 (4 * 10) := by rw [hp10', hp9]; decide
+  have hx28_10 : s10.getReg .x28 = 0#64 := by
+    simp only [reg_eq hr10, reg_eq hr9, hr8, reg_ne hr7 .x5 (by decide), reg_ne hr7 .x14 (by decide),
+      hr6, hr5, hr4, hx5_3, hx14_3]
+    exact hunseen
+  obtain ⟨s11, h10, hp11', hcd11', _, hc11, hr11⟩ :=
+    mk_step_pc (step_BNE s10 .x28 .x0 {((i_rej - 10) * 4) & 0x1FFF}#13 (by rw [hcd10', hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3, hp10]; exact hc_10) (by decide) (fun _ => by rw [hp10]; decide))
+  have hp11 : s11.pc = CODE_BASE + BitVec.ofNat 64 (4 * 11) := by rw [hp11', hx28_10, MachineState.getReg_x0, hp10]; decide
+  obtain ⟨s12, h11, hp12', hcd12', _, hc12, hr12⟩ :=
+    mk_step_reg (by decide) (step_ADDI s11 .x6 .x0 1#12 (by rw [hcd11', hcd10', hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3, hp11]; exact hc_11))
+  have hp12 : s12.pc = CODE_BASE + BitVec.ofNat 64 (4 * 12) := by rw [hp12', hp11]; decide
+  obtain ⟨s13, h12, hp13', hcd13', _, hc13, hr13⟩ :=
+    mk_step_reg (by decide) (step_ADDI s12 .x7 .x13 0#12 (by rw [hcd12', hcd11', hcd10', hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3, hp12]; exact hc_12))
+  have hp13 : s13.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_c0_st}) := by rw [hp13', hp12]; decide
+  have hcd13 : s13.code = loadWords CODE_BASE candidateWords := by
+    rw [hcd13', hcd12', hcd11', hcd10', hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3]
+  have hx5_13 : s13.getReg .x5 = mask := by
+    rw [reg_ne hr13 _ (by decide), reg_ne hr12 _ (by decide), hr11, reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8, reg_ne hr7 _ (by decide), hr6, hr5, hr4, hx5_3]
+  have hx6_13 : s13.getReg .x6 = 1#64 := by rw [reg_ne hr13 _ (by decide), reg_eq hr12, MachineState.getReg_x0]; decide
+  have hx7_13 : s13.getReg .x7 = tag := by
+    rw [reg_eq hr13, reg_ne hr12 _ (by decide), hr11, reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8, reg_ne hr7 _ (by decide), hr6, hr5, hr4, hx13_3]
+    exact BitVec.add_zero tag
+  have hx1_13 : s13.getReg .x1 = HALT_ADDR := by
+    rw [reg_ne hr13 _ (by decide), reg_ne hr12 _ (by decide), hr11, reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8, reg_ne hr7 _ (by decide), hr6, hr5, hr4, hx1_3]
+  have hx13_13 : s13.getReg .x13 = tag := by
+    rw [reg_ne hr13 _ (by decide), reg_ne hr12 _ (by decide), hr11, reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8, reg_ne hr7 _ (by decide), hr6, hr5, hr4, hx13_3]
+  have hx14_13 : s13.getReg .x14 = msgId := by
+    rw [reg_ne hr13 _ (by decide), reg_ne hr12 _ (by decide), hr11, reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8, hx14_7]
+  have hx15_13 : s13.getReg .x15 = payload := by
+    rw [reg_ne hr13 _ (by decide), reg_ne hr12 _ (by decide), hr11, reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8, reg_ne hr7 _ (by decide), hr6, hr5, hr4, hx15_3]
+  have hx16_13 : s13.getReg .x16 = OUT_BASE := by
+    rw [reg_ne hr13 _ (by decide), reg_ne hr12 _ (by decide), hr11, reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8, reg_ne hr7 _ (by decide), hr6, hr5, hr4, hx16_3]
+  have hx17_13 : s13.getReg .x17 = EFFECT_BASE := by
+    rw [reg_ne hr13 _ (by decide), reg_ne hr12 _ (by decide), hr11, reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8, reg_ne hr7 _ (by decide), hr6, hr5, hr4, hx17_3]
+  obtain ⟨st, hst, hpst, hcdst, hcostst, hrst, houtst⟩ :=
+    exec_store3 s13 {i_c0_st} (by decide) hcd13 hp13 hx16_13 hc_{i_c0_st} hc_{i_c0_st + 1} hc_{i_c0_st + 2}
+  obtain ⟨se0, hse0, hpse0, hcdse0, hcoste0, hrse0, houte0, heff0, _⟩ :=
+    exec_emit_eff st {i_c0_e0} 0 0 .x13 .x0 .x0 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      hcdst hpst (by rw [hrst, hx17_13]) hc_{i_c0_e0} hc_{i_c0_e0 + 1} hc_{i_c0_e0 + 2} hc_{i_c0_e0 + 3} hc_{i_c0_e0 + 4}
+  obtain ⟨se1, hse1, hpse1, hcdse1, hcoste1, hrse1, houte1, heff1, hpres1⟩ :=
+    exec_emit_eff se0 {i_c0_e1} 1 1 .x13 .x14 .x15 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      hcdse0 hpse0 (by rw [hrse0 _ (by decide), hrst, hx17_13]) hc_{i_c0_e1} hc_{i_c0_e1 + 1} hc_{i_c0_e1 + 2} hc_{i_c0_e1 + 3} hc_{i_c0_e1 + 4}
+  obtain ⟨se2, hse2, hpse2, hcdse2, hcoste2, hrse2, houte2, heff2, hpres2⟩ :=
+    exec_emit_eff se1 {i_c0_e2} 2 2 .x13 .x0 .x0 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      hcdse1 hpse1 (by rw [hrse1 _ (by decide), hrse0 _ (by decide), hrst, hx17_13]) hc_{i_c0_e2} hc_{i_c0_e2 + 1} hc_{i_c0_e2 + 2} hc_{i_c0_e2 + 3} hc_{i_c0_e2 + 4}
+  obtain ⟨sf, hsf, hpf, hmf, hx10, hx11, hx12, hcostf⟩ :=
+    exec_epilogue se2 {i_c0_ep} 0 3 (by decide) (by decide) (by decide)
+      hcdse2 hpse2 (by rw [hrse2 _ (by decide), hrse1 _ (by decide), hrse0 _ (by decide), hrst, hx1_13])
+      hc_{i_c0_ep} hc_{i_c0_ep + 1} hc_{i_c0_ep + 2} hc_{i_c0_ep + 3}
+  have hmid : stepN 10 s3 = some s13 := by
+    rw [stepN_cons 9 s3 s4 h3, stepN_cons 8 s4 s5 h4, stepN_cons 7 s5 s6 h5, stepN_cons 6 s6 s7 h6,
+        stepN_cons 5 s7 s8 h7, stepN_cons 4 s8 s9 h8, stepN_cons 3 s9 s10 h9, stepN_cons 2 s10 s11 h10,
+        stepN_cons 1 s11 s12 h11, stepN_cons 0 s12 s13 h12, stepN_zero]
+  refine ⟨3 + 10 + 3 + 5 + 5 + 5 + 4, sf,
+    stepN_trans (stepN_trans (stepN_trans (stepN_trans (stepN_trans (stepN_trans hp3 hmid) hst) hse0) hse1) hse2) hsf,
+    hpf, hx10, hx11, hx12,
+    by rw [hmf, houte2, houte1, houte0, houtst, hx5_13, hx6_13, hx7_13], ?_, ?_⟩
+  · change [readEffectAt EFFECT_BASE sf.mem 0, readEffectAt EFFECT_BASE sf.mem 1, readEffectAt EFFECT_BASE sf.mem 2] = _
+    rw [hmf, hpres2 0 (by decide), hpres1 0 (by decide), heff0, hpres2 1 (by decide), heff1, heff2]
+    simp only [hrse1 .x13 (by decide), hrse1 .x0 (by decide), hrse0 .x13 (by decide), hrse0 .x14 (by decide),
+      hrse0 .x15 (by decide), hrse0 .x0 (by decide), hrst, hx13_13, hx14_13, hx15_13, MachineState.getReg_x0]
+  · rw [hcostf, hcoste2, hcoste1, hcoste0, hcostst, hc13, hc12, hc11, hc10, hc9, hc8, hc7, hc6, hc5, hc4, hco3]
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv]
+
+/-- Real RV64IM `stepN` proof #2: `cmd = 0` (`begin_delivery`) REJECT on already-processed duplicate! -/
+theorem candidate_v3_rmq_pg_worker_exec_begin_delivery_reject_dup
+    (mask itag tag msgId payload : Word)
+    (htag : tag ≠ 0#64) (hmsg : BitVec.ult msgId 64#64 = true)
+    (hseen : (BitVec.ushiftRight mask (msgId.toNat % 64) &&& 1#64) ≠ 0#64) :
+    ∃ steps s',
+      stepN steps (initMachineState candidateWords [mask, 0#64, itag] 0#64 tag msgId payload) = some s' ∧
       s'.pc = HALT_ADDR ∧
       s'.getReg .x10 = 1#64 ∧
       s'.getReg .x11 = 0#64 ∧
       s'.getReg .x12 = 0#64 ∧
+      readOutWordsAt OUT_BASE s'.mem 3 = [mask, 0#64, itag] ∧
       s'.cost.le (candidateCostBound.eval 3) := by
-  have hcode : ∀ k (w : InstWord) (i : Instr),
-      candidateWords[k]? = some w → encode i = w → 4 * k < 2 ^ 64 →
-      loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * k)) = some (encode i) := by
-    intro k w i hk hw hb; rw [loadWords_at CODE_BASE candidateWords k hb, hk, hw]
-  let s0 := initMachineState candidateWords [mask, infl, tag] 99#64 0#64 0#64 0#64
-  have hs0_code : s0.code = loadWords CODE_BASE candidateWords := rfl
-  have hs0_pc   : s0.pc = CODE_BASE := rfl
-  have hs0_x1   : s0.getReg .x1  = HALT_ADDR := rfl
-  have hs0_x10  : s0.getReg .x10 = IN_BASE := rfl
-  have hs0_x12  : s0.getReg .x12 = 99#64 := rfl
-  have hs0_x16  : s0.getReg .x16 = OUT_BASE := rfl
-  obtain ⟨s1, h0, hp1', hcd1', _, hc1, hr1⟩ :=
-    mk_step_reg (by decide) (step_LD s0 .x5 .x10 0#12 (by rw [hs0_code, hs0_pc]; exact hcode 0 _ (.LD .x5 .x10 0#12) rfl rfl (by decide)) (by rw [hs0_x10]; decide))
-  have hp1 : s1.pc = CODE_BASE + BitVec.ofNat 64 (4 * 1) := by rw [hp1', hs0_pc]
-  have hcd1 : s1.code = loadWords CODE_BASE candidateWords := by rw [hcd1', hs0_code]
-  obtain ⟨s2, h1, hp2', hcd2', _, hc2, hr2⟩ :=
-    mk_step_reg (by decide) (step_LD s1 .x6 .x10 8#12 (by rw [hcd1, hp1]; exact hcode 1 _ (.LD .x6 .x10 8#12) rfl rfl (by decide)) (by rw [reg_ne hr1 _ (by decide), hs0_x10]; decide))
-  have hp2 : s2.pc = CODE_BASE + BitVec.ofNat 64 (4 * 2) := by rw [hp2', hp1]; decide
-  have hcd2 : s2.code = loadWords CODE_BASE candidateWords := by rw [hcd2', hcd1]
-  obtain ⟨s3, h2, hp3', hcd3', _, hc3, hr3⟩ :=
-    mk_step_reg (by decide) (step_LD s2 .x7 .x10 16#12 (by rw [hcd2, hp2]; exact hcode 2 _ (.LD .x7 .x10 16#12) rfl rfl (by decide)) (by rw [reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hs0_x10]; decide))
-  have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * 3) := by rw [hp3', hp2]; decide
-  have hcd3 : s3.code = loadWords CODE_BASE candidateWords := by rw [hcd3', hcd2]
-  have hx12_3 : s3.getReg .x12 = 99#64 := by rw [reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hs0_x12]
+  obtain ⟨s3, hp3, hpc3, hcd3, hco3, hx1_3, hx5_3, hx6_3, hx7_3, hx12_3, hx13_3, hx14_3, _, hx16_3, _⟩ :=
+    exec_prologue mask 0#64 itag 0#64 tag msgId payload
   obtain ⟨s4, h3, hp4', hcd4', _, hc4, hr4⟩ :=
-    mk_step_pc (step_BNE s3 .x12 .x0 {((i_chk1 - 3) * 4)}#13 (by rw [hcd3, hp3]; exact hcode 3 _ (.BNE .x12 .x0 {((i_chk1 - 3) * 4)}#13) rfl rfl (by decide)) (by decide) (fun _ => by rw [hp3]; decide))
-  have hp4 : s4.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk1}) := by rw [hp4', hx12_3, MachineState.getReg_x0, hp3]; decide
-  have hcd4 : s4.code = loadWords CODE_BASE candidateWords := by rw [hcd4', hcd3]
+    mk_step_pc (step_BNE s3 .x12 .x0 {((i_chk1 - 3) * 4) & 0x1FFF}#13 (by rw [hcd3, hpc3]; exact hc_3) (by decide) (fun _ => by rw [hpc3]; decide))
+  have hp4 : s4.pc = CODE_BASE + BitVec.ofNat 64 (4 * 4) := by rw [hp4', hx12_3, MachineState.getReg_x0, hpc3]; decide
   obtain ⟨s5, h4, hp5', hcd5', _, hc5, hr5⟩ :=
-    mk_step_reg (by decide) (step_ADDI s4 .x28 .x0 1#12 (by rw [hcd4, hp4]; exact hcode {i_chk1} _ (.ADDI .x28 .x0 1#12) rfl rfl (by decide)))
+    mk_step_pc (step_BNE s4 .x6 .x0 {((i_rej - 4) * 4) & 0x1FFF}#13 (by rw [hcd4', hcd3, hp4]; exact hc_4) (by decide) (fun _ => by rw [hp4]; decide))
+  have hp5 : s5.pc = CODE_BASE + BitVec.ofNat 64 (4 * 5) := by rw [hp5', hr4, hx6_3, MachineState.getReg_x0, hp4]; decide
+  have htag_beq : (tag == 0#64) = false := beq_false_of_ne htag
+  obtain ⟨s6, h5, hp6', hcd6', _, hc6, hr6⟩ :=
+    mk_step_pc (step_BEQ s5 .x13 .x0 {((i_rej - 5) * 4) & 0x1FFF}#13 (by rw [hcd5', hcd4', hcd3, hp5]; exact hc_5) (by decide) (fun _ => by rw [hp5]; decide))
+  have hp6 : s6.pc = CODE_BASE + BitVec.ofNat 64 (4 * 6) := by rw [hp6', hr5, hr4, hx13_3, MachineState.getReg_x0, htag_beq, hp5]; decide
+  obtain ⟨s7, h6, hp7', hcd7', _, hc7, hr7⟩ :=
+    mk_step_reg (by decide) (step_ADDI s6 .x28 .x0 64#12 (by rw [hcd6', hcd5', hcd4', hcd3, hp6]; exact hc_6))
+  have hp7 : s7.pc = CODE_BASE + BitVec.ofNat 64 (4 * 7) := by rw [hp7', hp6]; decide
+  have hx28_7 : s7.getReg .x28 = 64#64 := by rw [reg_eq hr7, MachineState.getReg_x0]; decide
+  have hx14_7 : s7.getReg .x14 = msgId := by rw [reg_ne hr7 _ (by decide), hr6, hr5, hr4, hx14_3]
+  obtain ⟨s8, h7, hp8', hcd8', _, hc8, hr8⟩ :=
+    mk_step_pc (step_BGEU s7 .x14 .x28 {((i_rej - 7) * 4) & 0x1FFF}#13 (by rw [hcd7', hcd6', hcd5', hcd4', hcd3, hp7]; exact hc_7) (by decide) (fun _ => by rw [hp7]; decide))
+  have hp8 : s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * 8) := by rw [hp8', hx14_7, hx28_7, hmsg, hp7]; decide
+  obtain ⟨s9, h8, hp9', hcd9', _, hc9, hr9⟩ :=
+    mk_step_reg (by decide) (step_SRL s8 .x28 .x5 .x14 (by rw [hcd8', hcd7', hcd6', hcd5', hcd4', hcd3, hp8]; exact hc_8))
+  have hp9 : s9.pc = CODE_BASE + BitVec.ofNat 64 (4 * 9) := by rw [hp9', hp8]; decide
+  obtain ⟨s10, h9, hp10', hcd10', _, hc10, hr10⟩ :=
+    mk_step_reg (by decide) (step_ANDI s9 .x28 .x28 1#12 (by rw [hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3, hp9]; exact hc_9))
+  have hp10 : s10.pc = CODE_BASE + BitVec.ofNat 64 (4 * 10) := by rw [hp10', hp9]; decide
+  have hseen_bne : (s10.getReg .x28 != 0#64) = true := by
+    simp only [bne_iff_ne, reg_eq hr10, reg_eq hr9, hr8, reg_ne hr7 .x5 (by decide), reg_ne hr7 .x14 (by decide),
+      hr6, hr5, hr4, hx5_3, hx14_3]
+    exact hseen
+  obtain ⟨s11, h10, hp11', hcd11', _, hc11, hr11⟩ :=
+    mk_step_pc (step_BNE s10 .x28 .x0 {((i_rej - 10) * 4) & 0x1FFF}#13 (by rw [hcd10', hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3, hp10]; exact hc_10) (by decide) (fun _ => by rw [hp10]; decide))
+  have hp11 : s11.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rej}) := by rw [hp11', MachineState.getReg_x0, hseen_bne, hp10]; decide
+  obtain ⟨sf, hsf, hpf, hx10, hx11, hx12, houtf, hcostf⟩ :=
+    exec_reject_tail s11 (by rw [hcd11', hcd10', hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3]) hp11
+      (by rw [hr11, reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8, reg_ne hr7 _ (by decide), hr6, hr5, hr4, hx1_3])
+      (by rw [hr11, reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8, reg_ne hr7 _ (by decide), hr6, hr5, hr4, hx16_3])
+  have hmid : stepN 8 s3 = some s11 := by
+    rw [stepN_cons 7 s3 s4 h3, stepN_cons 6 s4 s5 h4, stepN_cons 5 s5 s6 h5, stepN_cons 4 s6 s7 h6,
+        stepN_cons 3 s7 s8 h7, stepN_cons 2 s8 s9 h8, stepN_cons 1 s9 s10 h9, stepN_cons 0 s10 s11 h10, stepN_zero]
+  refine ⟨3 + 8 + 7, sf, stepN_trans (stepN_trans hp3 hmid) hsf, hpf, hx10, hx11, hx12, ?_, ?_⟩
+  · simp only [houtf, hr11, reg_ne hr10 .x5 (by decide), reg_ne hr10 .x6 (by decide), reg_ne hr10 .x7 (by decide),
+      reg_ne hr9 .x5 (by decide), reg_ne hr9 .x6 (by decide), reg_ne hr9 .x7 (by decide), hr8,
+      reg_ne hr7 .x5 (by decide), reg_ne hr7 .x6 (by decide), reg_ne hr7 .x7 (by decide),
+      hr6, hr5, hr4, hx5_3, hx6_3, hx7_3]
+  · rw [hcostf, hc11, hc10, hc9, hc8, hc7, hc6, hc5, hc4, hco3]
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv]
+
+/-- Real RV64IM `stepN` proof #3: `cmd = 1` (`ack_duplicate`) ACCEPT path on `candidateWords`!
+    Idempotently ACKs already-processed duplicate deliveries with ZERO state change & ZERO DB writes. -/
+theorem candidate_v3_rmq_pg_worker_exec_ack_duplicate_ok
+    (mask infl itag tag msgId a2 : Word)
+    (htag : tag ≠ 0#64) (hmsg : BitVec.ult msgId 64#64 = true)
+    (hseen : (BitVec.ushiftRight mask (msgId.toNat % 64) &&& 1#64) ≠ 0#64) :
+    ∃ steps s',
+      stepN steps (initMachineState candidateWords [mask, infl, itag] 1#64 tag msgId a2) = some s' ∧
+      s'.pc = HALT_ADDR ∧
+      s'.getReg .x10 = 0#64 ∧
+      s'.getReg .x11 = 0#64 ∧
+      s'.getReg .x12 = 1#64 ∧
+      readOutWordsAt OUT_BASE s'.mem 3 = [mask, infl, itag] ∧
+      readEffectsAt EFFECT_BASE s'.mem 1 =
+        [ {{ tag := 3#64, arg0 := tag, arg1 := 0#64, arg2 := 0#64 }} ] ∧
+      s'.cost.le (candidateCostBound.eval 3) := by
+  obtain ⟨s3, hp3, hpc3, hcd3, hco3, hx1_3, hx5_3, hx6_3, hx7_3, hx12_3, hx13_3, hx14_3, _, hx16_3, hx17_3⟩ :=
+    exec_prologue mask infl itag 1#64 tag msgId a2
+  obtain ⟨s4, h3, hp4', hcd4', _, hc4, hr4⟩ :=
+    mk_step_pc (step_BNE s3 .x12 .x0 {((i_chk1 - 3) * 4) & 0x1FFF}#13 (by rw [hcd3, hpc3]; exact hc_3) (by decide) (fun _ => by rw [hpc3]; decide))
+  have hp4 : s4.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk1}) := by rw [hp4', hx12_3, MachineState.getReg_x0, hpc3]; decide
+  obtain ⟨s5, h4, hp5', hcd5', _, hc5, hr5⟩ :=
+    mk_step_reg (by decide) (step_ADDI s4 .x28 .x0 1#12 (by rw [hcd4', hcd3, hp4]; exact hc_{i_chk1}))
   have hp5 : s5.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk1 + 1}) := by rw [hp5', hp4]; decide
-  have hcd5 : s5.code = loadWords CODE_BASE candidateWords := by rw [hcd5', hcd4]
-  have hx12_5 : s5.getReg .x12 = 99#64 := by rw [reg_ne hr5 _ (by decide), hr4, hx12_3]
+  have hx12_5 : s5.getReg .x12 = 1#64 := by rw [reg_ne hr5 _ (by decide), hr4, hx12_3]
   have hx28_5 : s5.getReg .x28 = 1#64 := by rw [reg_eq hr5, MachineState.getReg_x0]; decide
   obtain ⟨s6, h5, hp6', hcd6', _, hc6, hr6⟩ :=
-    mk_step_pc (step_BNE s5 .x12 .x28 {((i_chk2 - (i_chk1 + 1)) * 4)}#13 (by rw [hcd5, hp5]; exact hcode {i_chk1 + 1} _ (.BNE .x12 .x28 {((i_chk2 - (i_chk1 + 1)) * 4)}#13) rfl rfl (by decide)) (by decide) (fun _ => by rw [hp5]; decide))
-  have hp6 : s6.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk2}) := by rw [hp6', hx12_5, hx28_5, hp5]; decide
-  have hcd6 : s6.code = loadWords CODE_BASE candidateWords := by rw [hcd6', hcd5]
+    mk_step_pc (step_BNE s5 .x12 .x28 {((i_chk2 - (i_chk1 + 1)) * 4) & 0x1FFF}#13 (by rw [hcd5', hcd4', hcd3, hp5]; exact hc_{i_chk1 + 1}) (by decide) (fun _ => by rw [hp5]; decide))
+  have hp6 : s6.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk1 + 2}) := by rw [hp6', hx12_5, hx28_5, hp5]; decide
+  have htag_beq : (tag == 0#64) = false := beq_false_of_ne htag
   obtain ⟨s7, h6, hp7', hcd7', _, hc7, hr7⟩ :=
-    mk_step_reg (by decide) (step_ADDI s6 .x28 .x0 2#12 (by rw [hcd6, hp6]; exact hcode {i_chk2} _ (.ADDI .x28 .x0 2#12) rfl rfl (by decide)))
+    mk_step_pc (step_BEQ s6 .x13 .x0 {((i_rej - (i_chk1 + 2)) * 4) & 0x1FFF}#13 (by rw [hcd6', hcd5', hcd4', hcd3, hp6]; exact hc_{i_chk1 + 2}) (by decide) (fun _ => by rw [hp6]; decide))
+  have hp7 : s7.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk1 + 3}) := by
+    rw [hp7', hr6, reg_ne hr5 _ (by decide), hr4, hx13_3, MachineState.getReg_x0, htag_beq, hp6]; decide
+  obtain ⟨s8, h7, hp8', hcd8', _, hc8, hr8⟩ :=
+    mk_step_reg (by decide) (step_ADDI s7 .x28 .x0 64#12 (by rw [hcd7', hcd6', hcd5', hcd4', hcd3, hp7]; exact hc_{i_chk1 + 3}))
+  have hp8 : s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk1 + 4}) := by rw [hp8', hp7]; decide
+  have hx28_8 : s8.getReg .x28 = 64#64 := by rw [reg_eq hr8, MachineState.getReg_x0]; decide
+  have hx14_8 : s8.getReg .x14 = msgId := by rw [reg_ne hr8 _ (by decide), hr7, hr6, reg_ne hr5 _ (by decide), hr4, hx14_3]
+  obtain ⟨s9, h8, hp9', hcd9', _, hc9, hr9⟩ :=
+    mk_step_pc (step_BGEU s8 .x14 .x28 {((i_rej - (i_chk1 + 4)) * 4) & 0x1FFF}#13 (by rw [hcd8', hcd7', hcd6', hcd5', hcd4', hcd3, hp8]; exact hc_{i_chk1 + 4}) (by decide) (fun _ => by rw [hp8]; decide))
+  have hp9 : s9.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk1 + 5}) := by rw [hp9', hx14_8, hx28_8, hmsg, hp8]; decide
+  obtain ⟨s10, h9, hp10', hcd10', _, hc10, hr10⟩ :=
+    mk_step_reg (by decide) (step_SRL s9 .x28 .x5 .x14 (by rw [hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3, hp9]; exact hc_{i_chk1 + 5}))
+  have hp10 : s10.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk1 + 6}) := by rw [hp10', hp9]; decide
+  obtain ⟨s11, h10, hp11', hcd11', _, hc11, hr11⟩ :=
+    mk_step_reg (by decide) (step_ANDI s10 .x28 .x28 1#12 (by rw [hcd10', hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3, hp10]; exact hc_{i_chk1 + 6}))
+  have hp11 : s11.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk1 + 7}) := by rw [hp11', hp10]; decide
+  have hseen_beq : (s11.getReg .x28 == 0#64) = false := by
+    apply beq_false_of_ne
+    simp only [reg_eq hr11, reg_eq hr10, hr9, reg_ne hr8 .x5 (by decide), reg_ne hr8 .x14 (by decide),
+      hr7, hr6, reg_ne hr5 .x5 (by decide), reg_ne hr5 .x14 (by decide), hr4, hx5_3, hx14_3]
+    exact hseen
+  obtain ⟨s12, h11, hp12', hcd12', _, hc12, hr12⟩ :=
+    mk_step_pc (step_BEQ s11 .x28 .x0 {((i_rej - (i_chk1 + 7)) * 4) & 0x1FFF}#13 (by rw [hcd11', hcd10', hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3, hp11]; exact hc_{i_chk1 + 7}) (by decide) (fun _ => by rw [hp11]; decide))
+  have hp12 : s12.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_c1_st}) := by rw [hp12', MachineState.getReg_x0, hseen_beq, hp11]; decide
+  have hcd12 : s12.code = loadWords CODE_BASE candidateWords := by
+    rw [hcd12', hcd11', hcd10', hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3]
+  obtain ⟨st, hst, hpst, hcdst, hcostst, hrst, houtst⟩ :=
+    exec_store3 s12 {i_c1_st} (by decide) hcd12 hp12
+      (by rw [hr12, reg_ne hr11 _ (by decide), reg_ne hr10 _ (by decide), hr9, reg_ne hr8 _ (by decide), hr7, hr6, reg_ne hr5 _ (by decide), hr4, hx16_3])
+      hc_{i_c1_st} hc_{i_c1_st + 1} hc_{i_c1_st + 2}
+  obtain ⟨se0, hse0, hpse0, hcdse0, hcoste0, hrse0, houte0, heff0, _⟩ :=
+    exec_emit_eff st {i_c1_e0} 0 3 .x13 .x0 .x0 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      hcdst hpst
+      (by rw [hrst, hr12, reg_ne hr11 _ (by decide), reg_ne hr10 _ (by decide), hr9, reg_ne hr8 _ (by decide), hr7, hr6, reg_ne hr5 _ (by decide), hr4, hx17_3])
+      hc_{i_c1_e0} hc_{i_c1_e0 + 1} hc_{i_c1_e0 + 2} hc_{i_c1_e0 + 3} hc_{i_c1_e0 + 4}
+  obtain ⟨sf, hsf, hpf, hmf, hx10, hx11, hx12, hcostf⟩ :=
+    exec_epilogue se0 {i_c1_ep} 0 1 (by decide) (by decide) (by decide)
+      hcdse0 hpse0
+      (by rw [hrse0 _ (by decide), hrst, hr12, reg_ne hr11 _ (by decide), reg_ne hr10 _ (by decide), hr9, reg_ne hr8 _ (by decide), hr7, hr6, reg_ne hr5 _ (by decide), hr4, hx1_3])
+      hc_{i_c1_ep} hc_{i_c1_ep + 1} hc_{i_c1_ep + 2} hc_{i_c1_ep + 3}
+  have hmid : stepN 9 s3 = some s12 := by
+    rw [stepN_cons 8 s3 s4 h3, stepN_cons 7 s4 s5 h4, stepN_cons 6 s5 s6 h5, stepN_cons 5 s6 s7 h6,
+        stepN_cons 4 s7 s8 h7, stepN_cons 3 s8 s9 h8, stepN_cons 2 s9 s10 h9, stepN_cons 1 s10 s11 h10,
+        stepN_cons 0 s11 s12 h11, stepN_zero]
+  refine ⟨3 + 9 + 3 + 5 + 4, sf,
+    stepN_trans (stepN_trans (stepN_trans (stepN_trans hp3 hmid) hst) hse0) hsf,
+    hpf, hx10, hx11, hx12, ?_, ?_, ?_⟩
+  · simp only [hmf, houte0, houtst, hr12,
+      reg_ne hr11 .x5 (by decide), reg_ne hr11 .x6 (by decide), reg_ne hr11 .x7 (by decide),
+      reg_ne hr10 .x5 (by decide), reg_ne hr10 .x6 (by decide), reg_ne hr10 .x7 (by decide), hr9,
+      reg_ne hr8 .x5 (by decide), reg_ne hr8 .x6 (by decide), reg_ne hr8 .x7 (by decide), hr7, hr6,
+      reg_ne hr5 .x5 (by decide), reg_ne hr5 .x6 (by decide), reg_ne hr5 .x7 (by decide), hr4,
+      hx5_3, hx6_3, hx7_3]
+  · change [readEffectAt EFFECT_BASE sf.mem 0] = _
+    rw [hmf, heff0, hrst, hr12, reg_ne hr11 _ (by decide), reg_ne hr10 _ (by decide), hr9, reg_ne hr8 _ (by decide), hr7, hr6, reg_ne hr5 _ (by decide), hr4, hx13_3]; rfl
+  · rw [hcostf, hcoste0, hcostst, hc12, hc11, hc10, hc9, hc8, hc7, hc6, hc5, hc4, hco3]
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv]
+
+/-- Shared `cmd = 2` (`on_pg_commit_result`) validated guard prefix reaching the `outcome == 1` branch. -/
+private theorem exec_cmd2_guards (mask infl txId outcome msgId : Word)
+    (hinfl : infl ≠ 0#64) (hmsg : BitVec.ult msgId 64#64 = true) :
+    ∃ s13,
+      stepN 13 (initMachineState candidateWords [mask, infl, txId] 2#64 txId outcome msgId) = some s13 ∧
+      s13.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk2 + 7}) ∧
+      s13.code = loadWords CODE_BASE candidateWords ∧
+      s13.cost = {{ alu := 4, mem := 3, branch := 6 }} ∧
+      s13.getReg .x1 = HALT_ADDR ∧
+      s13.getReg .x5 = mask ∧
+      s13.getReg .x13 = txId ∧
+      s13.getReg .x14 = outcome ∧
+      s13.getReg .x15 = msgId ∧
+      s13.getReg .x16 = OUT_BASE ∧
+      s13.getReg .x17 = EFFECT_BASE ∧
+      s13.getReg .x28 = 1#64 := by
+  obtain ⟨s3, hp3, hpc3, hcd3, hco3, hx1_3, hx5_3, hx6_3, hx7_3, hx12_3, hx13_3, hx14_3, hx15_3, hx16_3, hx17_3⟩ :=
+    exec_prologue mask infl txId 2#64 txId outcome msgId
+  obtain ⟨s4, h3, hp4', hcd4', _, hc4, hr4⟩ :=
+    mk_step_pc (step_BNE s3 .x12 .x0 {((i_chk1 - 3) * 4) & 0x1FFF}#13 (by rw [hcd3, hpc3]; exact hc_3) (by decide) (fun _ => by rw [hpc3]; decide))
+  have hp4 : s4.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk1}) := by rw [hp4', hx12_3, MachineState.getReg_x0, hpc3]; decide
+  obtain ⟨s5, h4, hp5', hcd5', _, hc5, hr5⟩ :=
+    mk_step_reg (by decide) (step_ADDI s4 .x28 .x0 1#12 (by rw [hcd4', hcd3, hp4]; exact hc_{i_chk1}))
+  have hp5 : s5.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk1 + 1}) := by rw [hp5', hp4]; decide
+  have hx12_5 : s5.getReg .x12 = 2#64 := by rw [reg_ne hr5 _ (by decide), hr4, hx12_3]
+  have hx28_5 : s5.getReg .x28 = 1#64 := by rw [reg_eq hr5, MachineState.getReg_x0]; decide
+  obtain ⟨s6, h5, hp6', hcd6', _, hc6, hr6⟩ :=
+    mk_step_pc (step_BNE s5 .x12 .x28 {((i_chk2 - (i_chk1 + 1)) * 4) & 0x1FFF}#13 (by rw [hcd5', hcd4', hcd3, hp5]; exact hc_{i_chk1 + 1}) (by decide) (fun _ => by rw [hp5]; decide))
+  have hp6 : s6.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk2}) := by rw [hp6', hx12_5, hx28_5, hp5]; decide
+  obtain ⟨s7, h6, hp7', hcd7', _, hc7, hr7⟩ :=
+    mk_step_reg (by decide) (step_ADDI s6 .x28 .x0 2#12 (by rw [hcd6', hcd5', hcd4', hcd3, hp6]; exact hc_{i_chk2}))
   have hp7 : s7.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk2 + 1}) := by rw [hp7', hp6]; decide
-  have hcd7 : s7.code = loadWords CODE_BASE candidateWords := by rw [hcd7', hcd6]
-  have hx12_7 : s7.getReg .x12 = 99#64 := by rw [reg_ne hr7 _ (by decide), hr6, hx12_5]
+  have hx12_7 : s7.getReg .x12 = 2#64 := by rw [reg_ne hr7 _ (by decide), hr6, hx12_5]
   have hx28_7 : s7.getReg .x28 = 2#64 := by rw [reg_eq hr7, MachineState.getReg_x0]; decide
   obtain ⟨s8, h7, hp8', hcd8', _, hc8, hr8⟩ :=
-    mk_step_pc (step_BNE s7 .x12 .x28 {((i_rej - (i_chk2 + 1)) * 4)}#13 (by rw [hcd7, hp7]; exact hcode {i_chk2 + 1} _ (.BNE .x12 .x28 {((i_rej - (i_chk2 + 1)) * 4)}#13) rfl rfl (by decide)) (by decide) (fun _ => by rw [hp7]; decide))
-  have hp8 : s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rej}) := by rw [hp8', hx12_7, hx28_7, hp7]; decide
-  have hcd8 : s8.code = loadWords CODE_BASE candidateWords := by rw [hcd8', hcd7]
-  have hx16_8 : s8.getReg .x16 = OUT_BASE := by
-    rw [hr8, reg_ne hr7 _ (by decide), hr6, reg_ne hr5 _ (by decide), hr4, reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hs0_x16]
+    mk_step_pc (step_BNE s7 .x12 .x28 {((i_rej - (i_chk2 + 1)) * 4) & 0x1FFF}#13 (by rw [hcd7', hcd6', hcd5', hcd4', hcd3, hp7]; exact hc_{i_chk2 + 1}) (by decide) (fun _ => by rw [hp7]; decide))
+  have hp8 : s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk2 + 2}) := by rw [hp8', hx12_7, hx28_7, hp7]; decide
+  have hinfl_beq : (infl == 0#64) = false := beq_false_of_ne hinfl
   obtain ⟨s9, h8, hp9', hcd9', _, hc9, hr9⟩ :=
-    mk_step_mem (step_SD s8 .x16 .x5 0#12 (by rw [hcd8, hp8]; exact hcode {i_rej} _ (.SD .x16 .x5 0#12) rfl rfl (by decide)) (by rw [hx16_8]; decide))
-  have hp9 : s9.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rej + 1}) := by rw [hp9', hp8]; decide
-  have hcd9 : s9.code = loadWords CODE_BASE candidateWords := by rw [hcd9', hcd8]
+    mk_step_pc (step_BEQ s8 .x6 .x0 {((i_rej - (i_chk2 + 2)) * 4) & 0x1FFF}#13 (by rw [hcd8', hcd7', hcd6', hcd5', hcd4', hcd3, hp8]; exact hc_{i_chk2 + 2}) (by decide) (fun _ => by rw [hp8]; decide))
+  have hp9 : s9.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk2 + 3}) := by
+    rw [hp9', hr8, reg_ne hr7 _ (by decide), hr6, reg_ne hr5 _ (by decide), hr4, hx6_3, MachineState.getReg_x0, hinfl_beq, hp8]; decide
   obtain ⟨s10, h9, hp10', hcd10', _, hc10, hr10⟩ :=
-    mk_step_mem (step_SD s9 .x16 .x6 8#12 (by rw [hcd9, hp9]; exact hcode {i_rej + 1} _ (.SD .x16 .x6 8#12) rfl rfl (by decide)) (by rw [hr9, hx16_8]; decide))
-  have hp10 : s10.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rej + 2}) := by rw [hp10', hp9]; decide
-  have hcd10 : s10.code = loadWords CODE_BASE candidateWords := by rw [hcd10', hcd9]
+    mk_step_pc (step_BNE s9 .x13 .x7 {((i_rej - (i_chk2 + 3)) * 4) & 0x1FFF}#13 (by rw [hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3, hp9]; exact hc_{i_chk2 + 3}) (by decide) (fun _ => by rw [hp9]; decide))
+  have hp10 : s10.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk2 + 4}) := by
+    have htx : (s9.getReg .x13 != s9.getReg .x7) = false := by
+      simp only [hr9, hr8, reg_ne hr7 .x13 (by decide), reg_ne hr7 .x7 (by decide), hr6,
+        reg_ne hr5 .x13 (by decide), reg_ne hr5 .x7 (by decide), hr4, hx13_3, hx7_3]; simp
+    rw [hp10', htx, hp9]; decide
   obtain ⟨s11, h10, hp11', hcd11', _, hc11, hr11⟩ :=
-    mk_step_mem (step_SD s10 .x16 .x7 16#12 (by rw [hcd10, hp10]; exact hcode {i_rej + 2} _ (.SD .x16 .x7 16#12) rfl rfl (by decide)) (by rw [hr10, hr9, hx16_8]; decide))
-  have hp11 : s11.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rej + 3}) := by rw [hp11', hp10]; decide
-  have hcd11 : s11.code = loadWords CODE_BASE candidateWords := by rw [hcd11', hcd10]
+    mk_step_reg (by decide) (step_ADDI s10 .x28 .x0 64#12 (by rw [hcd10', hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3, hp10]; exact hc_{i_chk2 + 4}))
+  have hp11 : s11.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk2 + 5}) := by rw [hp11', hp10]; decide
+  have hx15_11 : s11.getReg .x15 = msgId := by
+    rw [reg_ne hr11 _ (by decide), hr10, hr9, hr8, reg_ne hr7 _ (by decide), hr6, reg_ne hr5 _ (by decide), hr4, hx15_3]
+  have hx28_11 : s11.getReg .x28 = 64#64 := by rw [reg_eq hr11, MachineState.getReg_x0]; decide
   obtain ⟨s12, h11, hp12', hcd12', _, hc12, hr12⟩ :=
-    mk_step_reg (by decide) (step_ADDI s11 .x10 .x0 1#12 (by rw [hcd11, hp11]; exact hcode {i_rej + 3} _ (.ADDI .x10 .x0 1#12) rfl rfl (by decide)))
-  have hp12 : s12.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rej + 4}) := by rw [hp12', hp11]; decide
-  have hcd12 : s12.code = loadWords CODE_BASE candidateWords := by rw [hcd12', hcd11]
+    mk_step_pc (step_BGEU s11 .x15 .x28 {((i_rej - (i_chk2 + 5)) * 4) & 0x1FFF}#13 (by rw [hcd11', hcd10', hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3, hp11]; exact hc_{i_chk2 + 5}) (by decide) (fun _ => by rw [hp11]; decide))
+  have hp12 : s12.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk2 + 6}) := by rw [hp12', hx15_11, hx28_11, hmsg, hp11]; decide
   obtain ⟨s13, h12, hp13', hcd13', _, hc13, hr13⟩ :=
-    mk_step_reg (by decide) (step_ADDI s12 .x11 .x0 0#12 (by rw [hcd12, hp12]; exact hcode {i_rej + 4} _ (.ADDI .x11 .x0 0#12) rfl rfl (by decide)))
-  have hp13 : s13.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rej + 5}) := by rw [hp13', hp12]; decide
-  have hcd13 : s13.code = loadWords CODE_BASE candidateWords := by rw [hcd13', hcd12]
-  obtain ⟨s14, h13, hp14', hcd14', _, hc14, hr14⟩ :=
-    mk_step_reg (by decide) (step_ADDI s13 .x12 .x0 0#12 (by rw [hcd13, hp13]; exact hcode {i_rej + 5} _ (.ADDI .x12 .x0 0#12) rfl rfl (by decide)))
-  have hp14 : s14.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rej + 6}) := by rw [hp14', hp13]; decide
-  have hcd14 : s14.code = loadWords CODE_BASE candidateWords := by rw [hcd14', hcd13]
-  have hx1_14 : s14.getReg .x1 = HALT_ADDR := by
-    rw [reg_ne hr14 _ (by decide), reg_ne hr13 _ (by decide), reg_ne hr12 _ (by decide), hr11, hr10, hr9, hr8,
-        reg_ne hr7 _ (by decide), hr6, reg_ne hr5 _ (by decide), hr4, reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hs0_x1]
-  have h14_raw := step_JALR s14 .x0 .x1 0#12 (by rw [hcd14, hp14]; exact hcode {i_rej + 6} _ (.JALR .x0 .x1 0#12) rfl rfl (by decide)) (by rw [hx1_14]; decide)
-  simp only [MachineState.setReg_x0] at h14_raw
-  obtain ⟨s15, h14, hp15', _, _, hc15, hr15⟩ := mk_step_pc h14_raw
-  refine ⟨s15, ?_, by rw [hp15', hx1_14]; decide,
-    by rw [hr15, reg_ne hr14 _ (by decide), reg_ne hr13 _ (by decide), reg_eq hr12, MachineState.getReg_x0]; decide,
-    by rw [hr15, reg_ne hr14 _ (by decide), reg_eq hr13, MachineState.getReg_x0]; decide,
-    by rw [hr15, reg_eq hr14, MachineState.getReg_x0]; decide, ?_⟩
-  · rw [stepN_cons 14 s0 s1 h0, stepN_cons 13 s1 s2 h1, stepN_cons 12 s2 s3 h2,
-        stepN_cons 11 s3 s4 h3, stepN_cons 10 s4 s5 h4, stepN_cons 9 s5 s6 h5,
-        stepN_cons 8 s6 s7 h6, stepN_cons 7 s7 s8 h7, stepN_cons 6 s8 s9 h8,
-        stepN_cons 5 s9 s10 h9, stepN_cons 4 s10 s11 h10, stepN_cons 3 s11 s12 h11,
-        stepN_cons 2 s12 s13 h12, stepN_cons 1 s13 s14 h13, stepN_cons 0 s14 s15 h14, stepN_zero]
-  · rw [hc15, hc14, hc13, hc12, hc11, hc10, hc9, hc8, hc7, hc6, hc5, hc4, hc3, hc2, hc1]
-    have hs0_cost : s0.cost = CostVec.zero := rfl
-    rw [hs0_cost]
+    mk_step_reg (by decide) (step_ADDI s12 .x28 .x0 1#12 (by rw [hcd12', hcd11', hcd10', hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3, hp12]; exact hc_{i_chk2 + 6}))
+  have hmid : stepN 10 s3 = some s13 := by
+    rw [stepN_cons 9 s3 s4 h3, stepN_cons 8 s4 s5 h4, stepN_cons 7 s5 s6 h5, stepN_cons 6 s6 s7 h6,
+        stepN_cons 5 s7 s8 h7, stepN_cons 4 s8 s9 h8, stepN_cons 3 s9 s10 h9, stepN_cons 2 s10 s11 h10,
+        stepN_cons 1 s11 s12 h11, stepN_cons 0 s12 s13 h12, stepN_zero]
+  refine ⟨s13, stepN_trans hp3 hmid,
+    by rw [hp13', hp12]; decide,
+    by rw [hcd13', hcd12', hcd11', hcd10', hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3],
+    by rw [hc13, hc12, hc11, hc10, hc9, hc8, hc7, hc6, hc5, hc4, hco3]; rfl,
+    by rw [reg_ne hr13 _ (by decide), hr12, reg_ne hr11 _ (by decide), hr10, hr9, hr8, reg_ne hr7 _ (by decide), hr6, reg_ne hr5 _ (by decide), hr4, hx1_3],
+    by rw [reg_ne hr13 _ (by decide), hr12, reg_ne hr11 _ (by decide), hr10, hr9, hr8, reg_ne hr7 _ (by decide), hr6, reg_ne hr5 _ (by decide), hr4, hx5_3],
+    by rw [reg_ne hr13 _ (by decide), hr12, reg_ne hr11 _ (by decide), hr10, hr9, hr8, reg_ne hr7 _ (by decide), hr6, reg_ne hr5 _ (by decide), hr4, hx13_3],
+    by rw [reg_ne hr13 _ (by decide), hr12, reg_ne hr11 _ (by decide), hr10, hr9, hr8, reg_ne hr7 _ (by decide), hr6, reg_ne hr5 _ (by decide), hr4, hx14_3],
+    by rw [reg_ne hr13 _ (by decide), hr12, hx15_11],
+    by rw [reg_ne hr13 _ (by decide), hr12, reg_ne hr11 _ (by decide), hr10, hr9, hr8, reg_ne hr7 _ (by decide), hr6, reg_ne hr5 _ (by decide), hr4, hx16_3],
+    by rw [reg_ne hr13 _ (by decide), hr12, reg_ne hr11 _ (by decide), hr10, hr9, hr8, reg_ne hr7 _ (by decide), hr6, reg_ne hr5 _ (by decide), hr4, hx17_3],
+    by rw [reg_eq hr13, MachineState.getReg_x0]; decide⟩
+
+/-- Real RV64IM `stepN` proof #4: `cmd = 2` (`on_pg_commit_result`) COMMIT path (`outcome = 1`)!
+    Sets bit `msgId` in `processed_mask`, clears `has_inflight` & `inflight_tag`, emits `rmq_ack(txId)`. -/
+"""
+
+    sol += f"""theorem candidate_v3_rmq_pg_worker_exec_commit_ok
+    (mask infl txId msgId : Word)
+    (hinfl : infl ≠ 0#64) (hmsg : BitVec.ult msgId 64#64 = true) :
+    ∃ steps s',
+      stepN steps (initMachineState candidateWords [mask, infl, txId] 2#64 txId 1#64 msgId) = some s' ∧
+      s'.pc = HALT_ADDR ∧
+      s'.getReg .x10 = 0#64 ∧
+      s'.getReg .x11 = 0#64 ∧
+      s'.getReg .x12 = 1#64 ∧
+      readOutWordsAt OUT_BASE s'.mem 3 = [mask ||| (1#64 <<< (msgId.toNat % 64)), 0#64, 0#64] ∧
+      readEffectsAt EFFECT_BASE s'.mem 1 =
+        [ {{ tag := 3#64, arg0 := txId, arg1 := 0#64, arg2 := 0#64 }} ] ∧
+      s'.cost.le (candidateCostBound.eval 3) := by
+  obtain ⟨s13, hp13, hpc13, hcd13, hco13, hx1, hx5, hx13, hx14, hx15, hx16, hx17, hx28⟩ :=
+    exec_cmd2_guards mask infl txId 1#64 msgId hinfl hmsg
+  obtain ⟨s14, h0, hp14', hcd14', _, hc14, hr14⟩ :=
+    mk_step_pc (step_BNE s13 .x14 .x28 {((i_rb - (i_chk2 + 7)) * 4) & 0x1FFF}#13 (by rw [hcd13, hpc13]; exact hc_{i_chk2 + 7}) (by decide) (fun _ => by rw [hpc13]; decide))
+  have hp14 : s14.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk2 + 8}) := by rw [hp14', hx14, hx28, hpc13]; decide
+  obtain ⟨s15, h1, hp15', hcd15', _, hc15, hr15⟩ :=
+    mk_step_reg (by decide) (step_ADDI s14 .x28 .x0 1#12 (by rw [hcd14', hcd13, hp14]; exact hc_{i_chk2 + 8}))
+  have hp15 : s15.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk2 + 9}) := by rw [hp15', hp14]; decide
+  obtain ⟨s16, h2, hp16', hcd16', _, hc16, hr16⟩ :=
+    mk_step_reg (by decide) (step_SLL s15 .x28 .x28 .x15 (by rw [hcd15', hcd14', hcd13, hp15]; exact hc_{i_chk2 + 9}))
+  have hp16 : s16.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk2 + 10}) := by rw [hp16', hp15]; decide
+  obtain ⟨s17, h3, hp17', hcd17', _, hc17, hr17⟩ :=
+    mk_step_reg (by decide) (step_OR s16 .x5 .x5 .x28 (by rw [hcd16', hcd15', hcd14', hcd13, hp16]; exact hc_{i_chk2 + 10}))
+  have hp17 : s17.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk2 + 11}) := by rw [hp17', hp16]; decide
+  obtain ⟨s18, h4, hp18', hcd18', _, hc18, hr18⟩ :=
+    mk_step_reg (by decide) (step_ADDI s17 .x6 .x0 0#12 (by rw [hcd17', hcd16', hcd15', hcd14', hcd13, hp17]; exact hc_{i_chk2 + 11}))
+  have hp18 : s18.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk2 + 12}) := by rw [hp18', hp17]; decide
+  obtain ⟨s19, h5, hp19', hcd19', _, hc19, hr19⟩ :=
+    mk_step_reg (by decide) (step_ADDI s18 .x7 .x0 0#12 (by rw [hcd18', hcd17', hcd16', hcd15', hcd14', hcd13, hp18]; exact hc_{i_chk2 + 12}))
+  have hp19 : s19.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_cm_st}) := by rw [hp19', hp18]; decide
+  have hcd19 : s19.code = loadWords CODE_BASE candidateWords := by rw [hcd19', hcd18', hcd17', hcd16', hcd15', hcd14', hcd13]
+  have hx5_19 : s19.getReg .x5 = mask ||| (1#64 <<< (msgId.toNat % 64)) := by
+    rw [reg_ne hr19 _ (by decide), reg_ne hr18 _ (by decide), reg_eq hr17,
+        reg_ne hr16 _ (by decide), reg_ne hr15 _ (by decide), hr14, hx5,
+        reg_eq hr16, reg_eq hr15, MachineState.getReg_x0, reg_ne hr15 _ (by decide), hr14, hx15]; rfl
+  have hx6_19 : s19.getReg .x6 = 0#64 := by rw [reg_ne hr19 _ (by decide), reg_eq hr18, MachineState.getReg_x0]; decide
+  have hx7_19 : s19.getReg .x7 = 0#64 := by rw [reg_eq hr19, MachineState.getReg_x0]; decide
+  obtain ⟨st, hst, hpst, hcdst, hcostst, hrst, houtst⟩ :=
+    exec_store3 s19 {i_cm_st} (by decide) hcd19 hp19
+      (by rw [reg_ne hr19 _ (by decide), reg_ne hr18 _ (by decide), reg_ne hr17 _ (by decide), reg_ne hr16 _ (by decide), reg_ne hr15 _ (by decide), hr14, hx16])
+      hc_{i_cm_st} hc_{i_cm_st + 1} hc_{i_cm_st + 2}
+  obtain ⟨se0, hse0, hpse0, hcdse0, hcoste0, hrse0, houte0, heff0, _⟩ :=
+    exec_emit_eff st {i_cm_e0} 0 3 .x13 .x0 .x0 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      hcdst hpst
+      (by rw [hrst, reg_ne hr19 _ (by decide), reg_ne hr18 _ (by decide), reg_ne hr17 _ (by decide), reg_ne hr16 _ (by decide), reg_ne hr15 _ (by decide), hr14, hx17])
+      hc_{i_cm_e0} hc_{i_cm_e0 + 1} hc_{i_cm_e0 + 2} hc_{i_cm_e0 + 3} hc_{i_cm_e0 + 4}
+  obtain ⟨sf, hsf, hpf, hmf, hx10, hx11, hx12, hcostf⟩ :=
+    exec_epilogue se0 {i_cm_ep} 0 1 (by decide) (by decide) (by decide)
+      hcdse0 hpse0
+      (by rw [hrse0 _ (by decide), hrst, reg_ne hr19 _ (by decide), reg_ne hr18 _ (by decide), reg_ne hr17 _ (by decide), reg_ne hr16 _ (by decide), reg_ne hr15 _ (by decide), hr14, hx1])
+      hc_{i_cm_ep} hc_{i_cm_ep + 1} hc_{i_cm_ep + 2} hc_{i_cm_ep + 3}
+  have hmid : stepN 6 s13 = some s19 := by
+    rw [stepN_cons 5 s13 s14 h0, stepN_cons 4 s14 s15 h1, stepN_cons 3 s15 s16 h2,
+        stepN_cons 2 s16 s17 h3, stepN_cons 1 s17 s18 h4, stepN_cons 0 s18 s19 h5, stepN_zero]
+  refine ⟨13 + 6 + 3 + 5 + 4, sf,
+    stepN_trans (stepN_trans (stepN_trans (stepN_trans hp13 hmid) hst) hse0) hsf,
+    hpf, hx10, hx11, hx12,
+    by rw [hmf, houte0, houtst, hx5_19, hx6_19, hx7_19], ?_, ?_⟩
+  · change [readEffectAt EFFECT_BASE sf.mem 0] = _
+    rw [hmf, heff0, hrst, reg_ne hr19 _ (by decide), reg_ne hr18 _ (by decide), reg_ne hr17 _ (by decide), reg_ne hr16 _ (by decide), reg_ne hr15 _ (by decide), hr14, hx13]; rfl
+  · rw [hcostf, hcoste0, hcostst, hc19, hc18, hc17, hc16, hc15, hc14, hco13]
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv]
+
+/-- Real RV64IM `stepN` proof #5: `cmd = 2` (`on_pg_commit_result`) ROLLBACK/TIMEOUT path (`outcome ≠ 1`)!
+    Leaves `processed_mask` STRICTLY UNCHANGED, clears `has_inflight` & `inflight_tag`,
+    and emits BOTH `[pg_rollback(txId), rmq_nack_requeue(txId)]` (zero `rmq_ack`!). -/
+theorem candidate_v3_rmq_pg_worker_exec_rollback_ok
+    (mask infl txId outcome msgId : Word)
+    (hinfl : infl ≠ 0#64) (hmsg : BitVec.ult msgId 64#64 = true) (hneq : outcome ≠ 1#64) :
+    ∃ steps s',
+      stepN steps (initMachineState candidateWords [mask, infl, txId] 2#64 txId outcome msgId) = some s' ∧
+      s'.pc = HALT_ADDR ∧
+      s'.getReg .x10 = 0#64 ∧
+      s'.getReg .x11 = 0#64 ∧
+      s'.getReg .x12 = 2#64 ∧
+      readOutWordsAt OUT_BASE s'.mem 3 = [mask, 0#64, 0#64] ∧
+      readEffectsAt EFFECT_BASE s'.mem 2 =
+        [ {{ tag := 4#64, arg0 := txId, arg1 := 0#64, arg2 := 0#64 }}
+        , {{ tag := 5#64, arg0 := txId, arg1 := 0#64, arg2 := 0#64 }} ] ∧
+      s'.cost.le (candidateCostBound.eval 3) := by
+  obtain ⟨s13, hp13, hpc13, hcd13, hco13, hx1, hx5, hx13, hx14, _, hx16, hx17, hx28⟩ :=
+    exec_cmd2_guards mask infl txId outcome msgId hinfl hmsg
+  have hne_b : (outcome != 1#64) = true := bne_iff_ne.mpr hneq
+  obtain ⟨s14, h0, hp14', hcd14', _, hc14, hr14⟩ :=
+    mk_step_pc (step_BNE s13 .x14 .x28 {((i_rb - (i_chk2 + 7)) * 4) & 0x1FFF}#13 (by rw [hcd13, hpc13]; exact hc_{i_chk2 + 7}) (by decide) (fun _ => by rw [hpc13]; decide))
+  have hp14 : s14.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rb}) := by rw [hp14', hx14, hx28, hne_b, hpc13]; decide
+  obtain ⟨s15, h1, hp15', hcd15', _, hc15, hr15⟩ :=
+    mk_step_reg (by decide) (step_ADDI s14 .x6 .x0 0#12 (by rw [hcd14', hcd13, hp14]; exact hc_{i_rb}))
+  have hp15 : s15.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rb + 1}) := by rw [hp15', hp14]; decide
+  obtain ⟨s16, h2, hp16', hcd16', _, hc16, hr16⟩ :=
+    mk_step_reg (by decide) (step_ADDI s15 .x7 .x0 0#12 (by rw [hcd15', hcd14', hcd13, hp15]; exact hc_{i_rb + 1}))
+  have hp16 : s16.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rb_st}) := by rw [hp16', hp15]; decide
+  have hcd16 : s16.code = loadWords CODE_BASE candidateWords := by rw [hcd16', hcd15', hcd14', hcd13]
+  obtain ⟨st, hst, hpst, hcdst, hcostst, hrst, houtst⟩ :=
+    exec_store3 s16 {i_rb_st} (by decide) hcd16 hp16
+      (by rw [reg_ne hr16 _ (by decide), reg_ne hr15 _ (by decide), hr14, hx16])
+      hc_{i_rb_st} hc_{i_rb_st + 1} hc_{i_rb_st + 2}
+  obtain ⟨se0, hse0, hpse0, hcdse0, hcoste0, hrse0, houte0, heff0, _⟩ :=
+    exec_emit_eff st {i_rb_e0} 0 4 .x13 .x0 .x0 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      hcdst hpst (by rw [hrst, reg_ne hr16 _ (by decide), reg_ne hr15 _ (by decide), hr14, hx17])
+      hc_{i_rb_e0} hc_{i_rb_e0 + 1} hc_{i_rb_e0 + 2} hc_{i_rb_e0 + 3} hc_{i_rb_e0 + 4}
+  obtain ⟨se1, hse1, hpse1, hcdse1, hcoste1, hrse1, houte1, heff1, hpres1⟩ :=
+    exec_emit_eff se0 {i_rb_e1} 1 5 .x13 .x0 .x0 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      hcdse0 hpse0 (by rw [hrse0 _ (by decide), hrst, reg_ne hr16 _ (by decide), reg_ne hr15 _ (by decide), hr14, hx17])
+      hc_{i_rb_e1} hc_{i_rb_e1 + 1} hc_{i_rb_e1 + 2} hc_{i_rb_e1 + 3} hc_{i_rb_e1 + 4}
+  obtain ⟨sf, hsf, hpf, hmf, hx10, hx11, hx12, hcostf⟩ :=
+    exec_epilogue se1 {i_rb_ep} 0 2 (by decide) (by decide) (by decide)
+      hcdse1 hpse1 (by rw [hrse1 _ (by decide), hrse0 _ (by decide), hrst, reg_ne hr16 _ (by decide), reg_ne hr15 _ (by decide), hr14, hx1])
+      hc_{i_rb_ep} hc_{i_rb_ep + 1} hc_{i_rb_ep + 2} hc_{i_rb_ep + 3}
+  have hmid : stepN 3 s13 = some s16 := by
+    rw [stepN_cons 2 s13 s14 h0, stepN_cons 1 s14 s15 h1, stepN_cons 0 s15 s16 h2, stepN_zero]
+  refine ⟨13 + 3 + 3 + 5 + 5 + 4, sf,
+    stepN_trans (stepN_trans (stepN_trans (stepN_trans (stepN_trans hp13 hmid) hst) hse0) hse1) hsf,
+    hpf, hx10, hx11, hx12, ?_, ?_, ?_⟩
+  · rw [hmf, houte1, houte0, houtst, reg_ne hr16 _ (by decide), reg_ne hr15 _ (by decide), hr14, hx5,
+        reg_ne hr16 _ (by decide), reg_eq hr15, reg_eq hr16, MachineState.getReg_x0]; rfl
+  · change [readEffectAt EFFECT_BASE sf.mem 0, readEffectAt EFFECT_BASE sf.mem 1] = _
+    rw [hmf, hpres1 0 (by decide), heff0, heff1]
+    simp only [hrse0 .x13 (by decide), hrse0 .x0 (by decide), hrst, reg_ne hr16 .x13 (by decide),
+      reg_ne hr15 .x13 (by decide), hr14, hx13, MachineState.getReg_x0]
+  · rw [hcostf, hcoste1, hcoste0, hcostst, hc16, hc15, hc14, hco13]
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv]
+
+/-- Real RV64IM `stepN` proof #6: ANY unknown command (`cmd ≠ 0, 1, 2`) cleanly rejects with
+    unchanged state `[mask, infl, tag]` and zero effects! -/
+theorem candidate_v3_rmq_pg_worker_exec_reject (mask infl tag cmd a0 a1 a2 : Word)
+    (hc0 : cmd ≠ 0#64) (hc1 : cmd ≠ 1#64) (hc2 : cmd ≠ 2#64) :
+    ∃ steps s',
+      stepN steps (initMachineState candidateWords [mask, infl, tag] cmd a0 a1 a2) = some s' ∧
+      s'.pc = HALT_ADDR ∧
+      s'.getReg .x10 = 1#64 ∧
+      s'.getReg .x11 = 0#64 ∧
+      s'.getReg .x12 = 0#64 ∧
+      readOutWordsAt OUT_BASE s'.mem 3 = [mask, infl, tag] ∧
+      s'.cost.le (candidateCostBound.eval 3) := by
+  obtain ⟨s3, hp3, hpc3, hcd3, hco3, hx1_3, hx5_3, hx6_3, hx7_3, hx12_3, _, _, _, hx16_3, _⟩ :=
+    exec_prologue mask infl tag cmd a0 a1 a2
+  have hb0 : (cmd != 0#64) = true := bne_iff_ne.mpr hc0
+  have hb1 : (cmd != 1#64) = true := bne_iff_ne.mpr hc1
+  have hb2 : (cmd != 2#64) = true := bne_iff_ne.mpr hc2
+  obtain ⟨s4, h3, hp4', hcd4', _, hc4, hr4⟩ :=
+    mk_step_pc (step_BNE s3 .x12 .x0 {((i_chk1 - 3) * 4) & 0x1FFF}#13 (by rw [hcd3, hpc3]; exact hc_3) (by decide) (fun _ => by rw [hpc3]; decide))
+  have hp4 : s4.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk1}) := by rw [hp4', hx12_3, MachineState.getReg_x0, hb0, hpc3]; decide
+  obtain ⟨s5, h4, hp5', hcd5', _, hc5, hr5⟩ :=
+    mk_step_reg (by decide) (step_ADDI s4 .x28 .x0 1#12 (by rw [hcd4', hcd3, hp4]; exact hc_{i_chk1}))
+  have hp5 : s5.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk1 + 1}) := by rw [hp5', hp4]; decide
+  have hx12_5 : s5.getReg .x12 = cmd := by rw [reg_ne hr5 _ (by decide), hr4, hx12_3]
+  have hx28_5 : s5.getReg .x28 = 1#64 := by rw [reg_eq hr5, MachineState.getReg_x0]; decide
+  obtain ⟨s6, h5, hp6', hcd6', _, hc6, hr6⟩ :=
+    mk_step_pc (step_BNE s5 .x12 .x28 {((i_chk2 - (i_chk1 + 1)) * 4) & 0x1FFF}#13 (by rw [hcd5', hcd4', hcd3, hp5]; exact hc_{i_chk1 + 1}) (by decide) (fun _ => by rw [hp5]; decide))
+  have hp6 : s6.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk2}) := by rw [hp6', hx12_5, hx28_5, hb1, hp5]; decide
+  obtain ⟨s7, h6, hp7', hcd7', _, hc7, hr7⟩ :=
+    mk_step_reg (by decide) (step_ADDI s6 .x28 .x0 2#12 (by rw [hcd6', hcd5', hcd4', hcd3, hp6]; exact hc_{i_chk2}))
+  have hp7 : s7.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_chk2 + 1}) := by rw [hp7', hp6]; decide
+  have hx12_7 : s7.getReg .x12 = cmd := by rw [reg_ne hr7 _ (by decide), hr6, hx12_5]
+  have hx28_7 : s7.getReg .x28 = 2#64 := by rw [reg_eq hr7, MachineState.getReg_x0]; decide
+  obtain ⟨s8, h7, hp8', hcd8', _, hc8, hr8⟩ :=
+    mk_step_pc (step_BNE s7 .x12 .x28 {((i_rej - (i_chk2 + 1)) * 4) & 0x1FFF}#13 (by rw [hcd7', hcd6', hcd5', hcd4', hcd3, hp7]; exact hc_{i_chk2 + 1}) (by decide) (fun _ => by rw [hp7]; decide))
+  have hp8 : s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rej}) := by rw [hp8', hx12_7, hx28_7, hb2, hp7]; decide
+  obtain ⟨sf, hsf, hpf, hx10, hx11, hx12, houtf, hcostf⟩ :=
+    exec_reject_tail s8 (by rw [hcd8', hcd7', hcd6', hcd5', hcd4', hcd3]) hp8
+      (by rw [hr8, reg_ne hr7 _ (by decide), hr6, reg_ne hr5 _ (by decide), hr4, hx1_3])
+      (by rw [hr8, reg_ne hr7 _ (by decide), hr6, reg_ne hr5 _ (by decide), hr4, hx16_3])
+  have hmid : stepN 5 s3 = some s8 := by
+    rw [stepN_cons 4 s3 s4 h3, stepN_cons 3 s4 s5 h4, stepN_cons 2 s5 s6 h5, stepN_cons 1 s6 s7 h6, stepN_cons 0 s7 s8 h7, stepN_zero]
+  refine ⟨3 + 5 + 7, sf, stepN_trans (stepN_trans hp3 hmid) hsf, hpf, hx10, hx11, hx12, ?_, ?_⟩
+  · simp only [houtf, hr8, reg_ne hr7 .x5 (by decide), reg_ne hr7 .x6 (by decide), reg_ne hr7 .x7 (by decide),
+      hr6, reg_ne hr5 .x5 (by decide), reg_ne hr5 .x6 (by decide), reg_ne hr5 .x7 (by decide),
+      hr4, hx5_3, hx6_3, hx7_3]
+  · rw [hcostf, hc8, hc7, hc6, hc5, hc4, hco3]
     refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv]
 """
     return words, cost, sol
@@ -8276,76 +9777,95 @@ theorem candidate_v3_rmq_pg_worker_exec_reject (mask infl tag : Word) :
 
 def compile_v3_sealed_auction(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     budget_const = spec.budget["constVal"]
-    # 100% branchless on secret bids `[bid0, bid1]` and secret `amount`!
-    # State (4 words): `[bid0, bid1, closed, winner]`
-    # Pure constant-time `close()` / `bid()` / `recover()` (1-step self-stabilization).
-    # Single straight-line branchless sequence for `close()` (12 words!) OR 3-cmd machine?
-    # Even better: 100% branchless single straight-line `close()` kernel (0 branches except final JALR!)
-    # Wait: let's support `close` (`cmd=1`), `bid` (`cmd=0`), `recover` (`cmd=2`) with ONLY public `cmd` branches
-    # and ZERO secret-dependent branches, memory addresses, or div/rem instructions!
-    ops = [
-        # Prologue: load 4 state words [bid0, bid1, closed, winner]
-        LD(5, 10, 0),            # 0: x5 = bid0 (secret)
-        LD(6, 10, 8),            # 1: x6 = bid1 (secret)
-        LD(7, 10, 16),           # 2: x7 = closed (public)
-        LD(8, 10, 24),           # 3: x8 = winner (public)
-        (BNE, 12, 0, "chk_close"),
-        # === cmd 0: bid(a0=user [public], a1=amount [secret]) ===
-        (BNE, 7, 0, "rej"),      # public branch on closed
-        ADDI(28, 0, 2),
-        (BGEU, 13, 28, "rej"),   # public branch on user >= 2
-        SLTIU(28, 13, 1),        # x28 = (user == 0 ? 1 : 0)
-        SUB(28, 0, 28),          # mask0 = allOnes if user == 0 else 0
-        XORI(29, 28, -1),        # mask1 = ~mask0
-        AND(30, 14, 28), AND(31, 5, 29), OR(5, 30, 31),
-        AND(30, 14, 29), AND(31, 6, 28), OR(6, 30, 31),
-        SD(16, 5, 0), SD(16, 6, 8), SD(16, 7, 16), SD(16, 8, 24),
-        ADDI(10, 0, 0), ADDI(11, 0, 0), ADDI(12, 0, 0),
-        JALR(0, 1, 0),
-        # === cmd 1: close() -> branchless argmax declassification ===
-        "chk_close",
-        ADDI(28, 0, 1),
-        (BNE, 12, 28, "chk_rec"),
-        (BNE, 7, 0, "rej"),      # public branch on closed
-        SLTU(8, 5, 6),           # winner = (bid0 < bid1 ? 1 : 0) — 100% branchless!
-        ADDI(7, 0, 1),           # closed = 1
-        SD(16, 5, 0), SD(16, 6, 8), SD(16, 7, 16), SD(16, 8, 24),
-        ADDI(10, 0, 0), ADDI(11, 8, 0), ADDI(12, 0, 0),
-        JALR(0, 1, 0),
-        # === cmd 2: recover() -> branchless 1-step self-stabilization ===
-        "chk_rec",
-        ADDI(28, 0, 2),
-        (BNE, 12, 28, "rej"),
-        SLTU(7, 0, 7),           # normalize closed ∈ {0, 1}
-        SUB(28, 0, 7),           # mask = allOnes if closed != 0 else 0
-        AND(8, 8, 28),           # (!closed) -> (winner == 0) in 1 step!
-        SD(16, 5, 0), SD(16, 6, 8), SD(16, 7, 16), SD(16, 8, 24),
-        ADDI(10, 0, 0), ADDI(11, 0, 0), ADDI(12, 0, 0),
-        JALR(0, 1, 0),
-        # === reject ===
-        "rej",
-        SD(16, 5, 0), SD(16, 6, 8), SD(16, 7, 16), SD(16, 8, 24),
-        ADDI(10, 0, 1), ADDI(11, 0, 0), ADDI(12, 0, 0),
-        JALR(0, 1, 0),
-    ]
-    words = _v3_asm(ops)
-    labels_idx: dict = {}
-    wi = 0
-    for item in ops:
-        if isinstance(item, str):
-            labels_idx[item] = wi
-        else:
-            wi += 1
-    i_close = labels_idx["chk_close"]
-    i_rec = labels_idx["chk_rec"]
-    i_rej = labels_idx["rej"]
+    # Full `V3Semantics` 4-slot map state (`V3_MAP_SLOTS = 4`):
+    # 6 words at IN_BASE[0..5]: [b0, b1, b2, b3, closed, winner] -> registers (x5, x6, x7, x8, x9, x18)
+    # 100% branchless, constant-memory-trace, constant-cost on ALL secret bids & secret `amount`!
+    a = _V3SymAsm()
+    # Prologue (0..5): load 6 state words
+    a.emit("LD", 5, 10, 0)            # 0: x5  = b0 (secret)
+    a.emit("LD", 6, 10, 8)            # 1: x6  = b1 (secret)
+    a.emit("LD", 7, 10, 16)           # 2: x7  = b2 (secret)
+    a.emit("LD", 8, 10, 24)           # 3: x8  = b3 (secret)
+    a.emit("LD", 9, 10, 32)           # 4: x9  = closed (public)
+    a.emit("LD", 18, 10, 40)          # 5: x18 = winner (public)
+    a.emit("BNE", 12, 0, "chk_close") # 6: dispatch cmd == 0
 
-    cost = CostBound.linear(0, 16, 0, 8, 0, 5, 0, 0)
+    # === cmd 0: bid(a0=user [public < 4], a1=amount [secret]) ===
+    a.emit("BNE", 9, 0, "rej")        # 7: public branch on closed
+    a.emit("ADDI", 28, 0, 4)          # 8
+    a.emit("BGEU", 13, 28, "rej")     # 9: public branch on user >= 4
+    i_bid_slots: List[int] = []
+    for slot, reg in ((0, 5), (1, 6), (2, 7), (3, 8)):
+        i_bid_slots.append(a.emit("XORI", 28, 13, slot))
+        a.emit("SLTIU", 28, 28, 1)
+        a.emit("SUB", 28, 0, 28)
+        a.emit("XORI", 29, 28, -1)
+        a.emit("AND", 30, 14, 28)
+        a.emit("AND", 31, reg, 29)
+        a.emit("OR", reg, 30, 31)
+    i_bid_ep = a.emit("SD", 16, 5, 0)
+    a.emit("SD", 16, 6, 8); a.emit("SD", 16, 7, 16); a.emit("SD", 16, 8, 24)
+    a.emit("SD", 16, 9, 32); a.emit("SD", 16, 18, 40)
+    a.emit("ADDI", 10, 0, 0); a.emit("ADDI", 11, 0, 0); a.emit("ADDI", 12, 0, 0)
+    a.emit("JALR", 0, 1, 0)
+
+    # === cmd 1: close() -> branchless 4-slot argmax matching `V3Semantics.v3ArgExtremum true` ===
+    i_close = a.label("chk_close")
+    a.emit("ADDI", 28, 0, 1)
+    a.emit("BNE", 12, 28, "chk_rec")
+    a.emit("BNE", 9, 0, "rej")        # public branch on closed
+    a.emit("ADDI", 28, 5, 0)          # best_v = b0
+    a.emit("ADDI", 18, 0, 0)          # winner = 0
+    i_arg_steps: List[int] = []
+    for slot, reg in ((1, 6), (2, 7), (3, 8)):
+        i_arg_steps.append(a.emit("SLTU", 29, 28, reg))
+        a.emit("SUB", 29, 0, 29)
+        a.emit("XORI", 30, 29, -1)
+        a.emit("AND", 31, reg, 29)
+        a.emit("AND", 24, 28, 30)
+        a.emit("OR", 28, 31, 24)
+        a.emit("ADDI", 25, 0, slot)
+        a.emit("AND", 31, 25, 29)
+        a.emit("AND", 24, 18, 30)
+        a.emit("OR", 18, 31, 24)
+    i_close_set = a.emit("ADDI", 9, 0, 1)  # closed = 1
+    i_close_ep = a.emit("SD", 16, 5, 0)
+    a.emit("SD", 16, 6, 8); a.emit("SD", 16, 7, 16); a.emit("SD", 16, 8, 24)
+    a.emit("SD", 16, 9, 32); a.emit("SD", 16, 18, 40)
+    a.emit("ADDI", 10, 0, 0); a.emit("ADDI", 11, 18, 0); a.emit("ADDI", 12, 0, 0)
+    a.emit("JALR", 0, 1, 0)
+
+    # === cmd 2: recover() -> branchless 1-step self-stabilization ===
+    i_rec = a.label("chk_rec")
+    a.emit("ADDI", 28, 0, 2)
+    a.emit("BNE", 12, 28, "rej")
+    a.emit("SLTU", 9, 0, 9)           # normalize closed ∈ {0, 1}
+    a.emit("SUB", 28, 0, 9)           # mask = allOnes if closed == 1 else 0
+    a.emit("AND", 18, 18, 28)         # (!closed) -> (winner == 0) in 1 step!
+    i_rec_ep = a.emit("SD", 16, 5, 0)
+    a.emit("SD", 16, 6, 8); a.emit("SD", 16, 7, 16); a.emit("SD", 16, 8, 24)
+    a.emit("SD", 16, 9, 32); a.emit("SD", 16, 18, 40)
+    a.emit("ADDI", 10, 0, 0); a.emit("ADDI", 11, 0, 0); a.emit("ADDI", 12, 0, 0)
+    a.emit("JALR", 0, 1, 0)
+
+    # === reject ===
+    i_rej = a.label("rej")
+    a.emit("SD", 16, 5, 0)
+    a.emit("SD", 16, 6, 8); a.emit("SD", 16, 7, 16); a.emit("SD", 16, 8, 24)
+    a.emit("SD", 16, 9, 32); a.emit("SD", 16, 18, 40)
+    a.emit("ADDI", 10, 0, 1); a.emit("ADDI", 11, 0, 0); a.emit("ADDI", 12, 0, 0)
+    a.emit("JALR", 0, 1, 0)
+
+    words, leans = a.resolve()
+    # Worst path is close(): 37 alu, 12 mem, 4 branch = 53 steps << 256!
+    cost = CostBound.linear(0, 40, 0, 12, 0, 5, 0, 0)
     words_lean = fmt_words_lean(words)
     cost_lean = cost.to_lean()
+    fetch_block = _V3SymAsm.emit_fetch_lemmas(leans)
 
     sol = f"""import Wrela.Constitution.Bridge
 import Wrela.Constitution.SpecBridge
+import Wrela.Constitution.V3Semantics
 import Wrela.Core.RelationsAndOwnership
 import Wrela.Core.HyperProbReflect
 
@@ -8353,6 +9873,7 @@ open Wrela.Semantics
 open Wrela.Isa.Rv64
 open Wrela.Constitution
 open Wrela.Constitution.SpecBridge
+open Wrela.Constitution.V3Semantics
 open Wrela.Core.RelationsAndOwnership
 open Wrela.Core.HyperProbReflect
 
@@ -8363,12 +9884,7 @@ def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
 theorem candidate_cost_exact : candidateCostBound = {cost_lean} := rfl
-
-private theorem fetch_at (k : Nat) (w : InstWord) (i : Instr)
-    (hk : candidateWords[k]? = some w) (hw : encode i = w) (hbound : 4 * k < 2 ^ 64) :
-    loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * k)) = some (encode i) := by
-  rw [loadWords_at CODE_BASE candidateWords k hbound, hk, hw]
-
+{fetch_block}
 private theorem reg_eq {{s s' : MachineState}} {{rd : Reg}} {{v : Word}}
     (hr : ∀ r, s'.getReg r = if r = rd then v else s.getReg r) : s'.getReg rd = v :=
   (hr rd).trans (ite_eq_left_of_eq_true _ _ (eq_true rfl))
@@ -8378,7 +9894,61 @@ private theorem reg_ne {{s s' : MachineState}} {{rd : Reg}} {{v : Word}}
     s'.getReg r = s.getReg r :=
   (hr r).trans (ite_eq_right_of_eq_false _ _ (eq_false hne))
 
-/-- Opaque trace-emitting single-step combinators (keep elaboration < 1s!). -/
+private theorem pc_add4 (k : Nat) (hk : k < 200) :
+    (CODE_BASE + BitVec.ofNat 64 (4 * k)) + 4#64 = CODE_BASE + BitVec.ofNat 64 (4 * (k + 1)) := by
+  apply BitVec.eq_of_toNat_eq
+  have hcb : CODE_BASE.toNat = 0x80000000 := rfl
+  have h4 : (4#64 : Word).toNat = 4 := rfl
+  simp only [BitVec.toNat_add, BitVec.toNat_ofNat, hcb, h4]; omega
+
+private theorem sext12_small (v : Nat) (hv : v < 2048) :
+    BitVec.signExtend 64 (BitVec.ofNat 12 v) = BitVec.ofNat 64 v := by
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_signExtend]
+  have hto : (BitVec.ofNat 12 v).toNat = v := Nat.mod_eq_of_lt (by omega)
+  have hmsb : (BitVec.ofNat 12 v).msb = false := by
+    rw [BitVec.msb_eq_decide, hto]; exact decide_eq_false (by omega)
+  simp only [hmsb, Bool.false_eq_true, ↓reduceIte, BitVec.toNat_setWidth, hto, Nat.add_zero,
+    BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+
+private theorem bsel64_one (a b : Word) :
+    ((a &&& (0#64 - 1#64)) ||| (b &&& ((0#64 - 1#64) ^^^ BitVec.signExtend 64 0xfff#12))) = a := by
+  have hm : (0#64 - 1#64 : Word) = BitVec.allOnes 64 := rfl
+  have hnm : (BitVec.allOnes 64 ^^^ BitVec.signExtend 64 0xfff#12) = 0#64 := rfl
+  rw [hm, hnm, BitVec.and_allOnes, BitVec.and_zero, BitVec.or_zero]
+
+private theorem bsel64_zero (a b : Word) :
+    ((a &&& (0#64 - 0#64)) ||| (b &&& ((0#64 - 0#64) ^^^ BitVec.signExtend 64 0xfff#12))) = b := by
+  have hm : (0#64 - 0#64 : Word) = 0#64 := rfl
+  have hnm : ((0#64 : Word) ^^^ BitVec.signExtend 64 0xfff#12) = BitVec.allOnes 64 := rfl
+  rw [hm, hnm, BitVec.and_zero, BitVec.and_allOnes, BitVec.zero_or]
+
+private theorem bsel64_bool (c : Bool) (a b : Word) :
+    let m := 0#64 - (if c then 1#64 else 0#64)
+    ((a &&& m) ||| (b &&& (m ^^^ BitVec.signExtend 64 0xfff#12))) = if c then a else b := by
+  cases c
+  · simpa using bsel64_zero a b
+  · simpa using bsel64_one a b
+
+private theorem xor_ult1_eq (u k : Word) :
+    BitVec.ult (u ^^^ k) 1#64 = decide (u = k) := by
+  by_cases h : u = k
+  · subst h; rw [BitVec.xor_self]; simp
+  · have hne : u ^^^ k ≠ 0#64 := by
+      intro hz; apply h
+      apply BitVec.eq_of_getLsbD_eq; intro i _
+      have hi := congrArg (fun x => x.getLsbD i) hz
+      simp only [BitVec.getLsbD_xor, BitVec.getLsbD_zero] at hi
+      cases hu : u.getLsbD i <;> cases hk : k.getLsbD i <;> simp_all
+    have hpos : 1 ≤ (u ^^^ k).toNat := by
+      cases hn : (u ^^^ k).toNat with
+      | zero => exact absurd (BitVec.eq_of_toNat_eq hn) hne
+      | succ _ => omega
+    have h1 : (1#64 : Word).toNat = 1 := rfl
+    unfold BitVec.ult
+    rw [h1, decide_eq_false (by omega), decide_eq_false h]
+
+/-- Opaque trace-emitting single-step combinators (fast elaboration). -/
 private inductive ObsStepReg (s : MachineState) (rd : Reg) (v pc' : Word) (c : CostVec) (ev : ObsEvent) : Prop where
   | mk (s' : MachineState)
       (hstep : stepWithObs s = some (s', ev))
@@ -8416,29 +9986,22 @@ private theorem obs_step_enc {{s s' : MachineState}} {{i : Instr}}
       varLatencyOps := instrVarLatencyObs s i
       cost          := instrCost i
     }}) := by
-  unfold stepWithObs
-  rw [hstep, hfetch]
-  dsimp only
-  rw [decode_encode i hvalid]
+  unfold stepWithObs; rw [hstep, hfetch]; dsimp only; rw [decode_encode i hvalid]
 
 private theorem mk_obs_reg {{s : MachineState}} {{rd : Reg}} {{v pc' : Word}} {{c : CostVec}} {{i : Instr}}
-    (hrd : rd ≠ .x0)
-    (hfetch : s.code s.pc = some (encode i))
-    (hvalid : i.validEncoding)
+    (hrd : rd ≠ .x0) (hfetch : s.code s.pc = some (encode i)) (hvalid : i.validEncoding)
     (hstep : step s = some (((s.setReg rd v).setPC pc').addCost c)) :
     ObsStepReg s rd v pc' c {{ pc := s.pc, memAddr := instrMemAddr s i, varLatencyOps := instrVarLatencyObs s i, cost := instrCost i }} :=
   ⟨_, obs_step_enc hvalid hfetch hstep, rfl, by simp, by simp, by simp, fun r => by by_cases h : r = rd <;> simp [h, hrd]⟩
 
 private theorem mk_obs_pc {{s : MachineState}} {{pc' : Word}} {{c : CostVec}} {{i : Instr}}
-    (hfetch : s.code s.pc = some (encode i))
-    (hvalid : i.validEncoding)
+    (hfetch : s.code s.pc = some (encode i)) (hvalid : i.validEncoding)
     (hstep : step s = some ((s.setPC pc').addCost c)) :
     ObsStepPC s pc' c {{ pc := s.pc, memAddr := instrMemAddr s i, varLatencyOps := instrVarLatencyObs s i, cost := instrCost i }} :=
   ⟨_, obs_step_enc hvalid hfetch hstep, rfl, rfl, rfl, rfl, fun _ => rfl⟩
 
 private theorem mk_obs_mem {{s : MachineState}} {{m' : Word → BitVec 8}} {{pc' : Word}} {{c : CostVec}} {{i : Instr}}
-    (hfetch : s.code s.pc = some (encode i))
-    (hvalid : i.validEncoding)
+    (hfetch : s.code s.pc = some (encode i)) (hvalid : i.validEncoding)
     (hstep : step s = some (((s.setMem m').setPC pc').addCost c)) :
     ObsStepMem s m' pc' c {{ pc := s.pc, memAddr := instrMemAddr s i, varLatencyOps := instrVarLatencyObs s i, cost := instrCost i }} :=
   ⟨_, obs_step_enc hvalid hfetch hstep, rfl, rfl, rfl, rfl, fun _ => rfl⟩
@@ -8450,183 +10013,737 @@ private theorem stepNWithObs_rw (n : Nat) (s s1 : MachineState) (ev : ObsEvent)
   rw [h1]; dsimp only
   cases stepNWithObs n s1 <;> rfl
 
-/-- Public-input / secret-bid state for `close()` (`cmd = 1, closed = 0`). -/
-def closeInit (bids : Word × Word) : MachineState :=
-  initMachineState candidateWords [bids.1, bids.2, 0#64, 0#64] 1#64 0#64 0#64 0#64
+private theorem stepNWithObs_trans {{n1 n2 : Nat}} {{s s1 s2 : MachineState}} {{tr1 tr2 : List ObsEvent}}
+    (h1 : stepNWithObs n1 s = some (s1, tr1))
+    (h2 : stepNWithObs n2 s1 = some (s2, tr2)) :
+    stepNWithObs (n1 + n2) s = some (s2, tr1 ++ tr2) := by
+  induction n1 generalizing s tr1 with
+  | zero =>
+    simp only [stepNWithObs, Option.some.injEq, Prod.mk.injEq] at h1
+    obtain ⟨rfl, rfl⟩ := h1; simpa using h2
+  | succ k ih =>
+    unfold stepNWithObs at h1
+    cases hs : stepWithObs s with
+    | none => simp [hs] at h1
+    | some p =>
+      rcases p with ⟨sm, ev⟩
+      simp only [hs] at h1
+      cases hr : stepNWithObs k sm with
+      | none => simp [hr] at h1
+      | some q =>
+        rcases q with ⟨sq, trq⟩
+        simp only [hr, Option.some.injEq, Prod.mk.injEq] at h1
+        obtain ⟨rfl, rfl⟩ := h1
+        rw [Nat.succ_add, stepNWithObs_rw (k + n2) s sm ev hs, ih hr]
+        rfl
 
-/-- Explicit declassification function on `close()`: reveals ONLY `argmax(bid0, bid1)`. -/
-def closeDeclassify (bids : Word × Word) : Word :=
-  if BitVec.ult bids.1 bids.2 then 1#64 else 0#64
+/-- Full 4-slot secret bid map matching `V3Semantics.V3_MAP_SLOTS = 4`. -/
+structure BidMap4 where
+  b0 : Word
+  b1 : Word
+  b2 : Word
+  b3 : Word
+  deriving DecidableEq, Repr
 
-/-- Constant `ObsEvent` trace of `close()` — 100% independent of secret bids `(bid0, bid1)`! -/
-def closeConstTrace : List ObsEvent :=
-  [ {{ pc := CODE_BASE,                                       memAddr := some (IN_BASE + BitVec.signExtend 64 0#12),   varLatencyOps := none, cost := {{ mem := 1 }} }}
-  , {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * 1),             memAddr := some (IN_BASE + BitVec.signExtend 64 8#12),   varLatencyOps := none, cost := {{ mem := 1 }} }}
-  , {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * 2),             memAddr := some (IN_BASE + BitVec.signExtend 64 16#12),  varLatencyOps := none, cost := {{ mem := 1 }} }}
-  , {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * 3),             memAddr := some (IN_BASE + BitVec.signExtend 64 24#12),  varLatencyOps := none, cost := {{ mem := 1 }} }}
-  , {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * 4),             memAddr := none,                                          varLatencyOps := none, cost := {{ branch := 1 }} }}
-  , {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * {i_close}),     memAddr := none,                                          varLatencyOps := none, cost := {{ alu := 1 }} }}
-  , {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 1}), memAddr := none,                                          varLatencyOps := none, cost := {{ branch := 1 }} }}
-  , {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 2}), memAddr := none,                                          varLatencyOps := none, cost := {{ branch := 1 }} }}
-  , {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 3}), memAddr := none,                                          varLatencyOps := none, cost := {{ alu := 1 }} }}
-  , {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 4}), memAddr := none,                                          varLatencyOps := none, cost := {{ alu := 1 }} }}
-  , {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 5}), memAddr := some (OUT_BASE + BitVec.signExtend 64 0#12),  varLatencyOps := none, cost := {{ mem := 1 }} }}
-  , {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 6}), memAddr := some (OUT_BASE + BitVec.signExtend 64 8#12),  varLatencyOps := none, cost := {{ mem := 1 }} }}
-  , {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 7}), memAddr := some (OUT_BASE + BitVec.signExtend 64 16#12), varLatencyOps := none, cost := {{ mem := 1 }} }}
-  , {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 8}), memAddr := some (OUT_BASE + BitVec.signExtend 64 24#12), varLatencyOps := none, cost := {{ mem := 1 }} }}
-  , {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 9}),  memAddr := none,                                         varLatencyOps := none, cost := {{ alu := 1 }} }}
-  , {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 10}), memAddr := none,                                         varLatencyOps := none, cost := {{ alu := 1 }} }}
-  , {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 11}), memAddr := none,                                         varLatencyOps := none, cost := {{ alu := 1 }} }}
-  , {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 12}), memAddr := none,                                         varLatencyOps := none, cost := {{ branch := 1 }} }} ]
+/-- Exact 4-slot argmax declassification (breaking ties by smallest slot index `0..3`). -/
+def closeDeclassify4 (b : BidMap4) : Word :=
+  let (bv1, bk1) := if BitVec.ult b.b0 b.b1 then (b.b1, 1#64) else (b.b0, 0#64)
+  let (bv2, bk2) := if BitVec.ult bv1 b.b2 then (b.b2, 2#64) else (bv1, bk1)
+  if BitVec.ult bv2 b.b3 then 3#64 else bk2
 
-/-- Exact trace-emitting execution of branchless `close()` for ANY secret bids `(b0, b1)`:
-    halts in 18 steps with secret-independent `closeConstTrace`, `cost ≤ candidateCostBound`,
-    and `reply = closeDeclassify (b0, b1)`. -/
-theorem close_stepNWithObs_exact (bids : Word × Word) :
-    ∃ s',
-      stepNWithObs 18 (closeInit bids) = some (s', closeConstTrace) ∧
-      s'.pc = HALT_ADDR ∧
-      s'.getReg .x10 = 0#64 ∧
-      s'.getReg .x11 = closeDeclassify bids ∧
-      s'.getReg .x12 = 0#64 ∧
-      s'.cost = {{ alu := 6, mem := 8, branch := 4, mulDiv := 0 }} := by
-  generalize hs0 : closeInit bids = s0
-  have hs0_code : s0.code = loadWords CODE_BASE candidateWords := by rw [← hs0]; rfl
-  have hs0_pc   : s0.pc = CODE_BASE := by rw [← hs0]; rfl
-  have hs0_mem  : s0.mem = initMemWords IN_BASE [bids.1, bids.2, 0#64, 0#64] := by rw [← hs0]; rfl
-  have hs0_x1   : s0.getReg .x1  = HALT_ADDR := by rw [← hs0]; rfl
-  have hs0_x10  : s0.getReg .x10 = IN_BASE := by rw [← hs0]; rfl
-  have hs0_x12  : s0.getReg .x12 = 1#64 := by rw [← hs0]; rfl
-  have hs0_x16  : s0.getReg .x16 = OUT_BASE := by rw [← hs0]; rfl
-  have hs0_cost : s0.cost = CostVec.zero := by rw [← hs0]; rfl
-  clear hs0
-  have hf0 : s0.code s0.pc = some (encode (.LD .x5 .x10 0#12)) := by rw [hs0_code, hs0_pc]; exact fetch_at 0 _ (.LD .x5 .x10 0#12) rfl rfl (by decide)
-  obtain ⟨s1, ho0, hp1', hcd1', hm1', hc1, hr1⟩ := mk_obs_reg (by decide) hf0 trivial (step_LD s0 .x5 .x10 0#12 hf0 (by rw [hs0_x10]; decide))
-  have hp1 : s1.pc = CODE_BASE + BitVec.ofNat 64 (4 * 1) := by rw [hp1', hs0_pc]
-  have hcd1 : s1.code = loadWords CODE_BASE candidateWords := by rw [hcd1', hs0_code]
-  have hx5_1 : s1.getReg .x5 = bids.1 := by
-    rw [reg_eq hr1, hs0_mem, hs0_x10]
-    have h0 : IN_BASE + BitVec.signExtend 64 0#12 = IN_BASE + BitVec.ofNat 64 (8 * 0) := rfl
-    rw [h0, readDword_initPureMem [bids.1, bids.2, 0#64, 0#64] 0 (by simp) (by simp [MAX_ARRAY_LEN])]; rfl
-  have hx10_1 : s1.getReg .x10 = IN_BASE := by rw [reg_ne hr1 _ (by decide), hs0_x10]
-  have hf1 : s1.code s1.pc = some (encode (.LD .x6 .x10 8#12)) := by rw [hcd1, hp1]; exact fetch_at 1 _ (.LD .x6 .x10 8#12) rfl rfl (by decide)
+private theorem v3ValLtBool_u64 (a b : Word) :
+    v3ValLtBool (.u64 a) (.u64 b) = some (BitVec.ult a b) := by
+  simp [v3ValLtBool, v3ValOrd, BitVec.ult, Int.ofNat_lt]
+
+/-- Proof that `closeDeclassify4` matches `Wrela.Constitution.V3Semantics.v3ArgExtremum true`
+    bit-for-bit on the full 4-slot map `[(0, b0), (1, b1), (2, b2), (3, b3)]`! -/
+theorem closeDeclassify4_eq_v3ArgExtremum (b : BidMap4) :
+    v3ArgExtremum true [(0#64, .u64 b.b0), (1#64, .u64 b.b1), (2#64, .u64 b.b2), (3#64, .u64 b.b3)] =
+      .u64 (closeDeclassify4 b) := by
+  unfold v3ArgExtremum closeDeclassify4
+  simp only [List.foldl_cons, List.foldl_nil, v3ValLtBool_u64]
+  have h10 : ((1#64 : Word).toNat < (0#64 : Word).toNat) = False := by decide
+  have h20 : ((2#64 : Word).toNat < (0#64 : Word).toNat) = False := by decide
+  have h21 : ((2#64 : Word).toNat < (1#64 : Word).toNat) = False := by decide
+  have h30 : ((3#64 : Word).toNat < (0#64 : Word).toNat) = False := by decide
+  have h31 : ((3#64 : Word).toNat < (1#64 : Word).toNat) = False := by decide
+  have h32 : ((3#64 : Word).toNat < (2#64 : Word).toNat) = False := by decide
+  cases h1 : BitVec.ult b.b0 b.b1 <;>
+    simp only [h1, h10, Bool.false_eq_true, Bool.true_or, Bool.false_or, Bool.and_false,
+      decide_false, ↓reduceIte, v3ValLtBool_u64]
+  · cases h2 : BitVec.ult b.b0 b.b2 <;>
+      simp only [h2, h20, Bool.false_eq_true, Bool.true_or, Bool.false_or, Bool.and_false,
+        decide_false, ↓reduceIte, v3ValLtBool_u64]
+    · cases h3 : BitVec.ult b.b0 b.b3 <;>
+        simp [h3, h30]
+    · cases h3 : BitVec.ult b.b2 b.b3 <;>
+        simp [h3, h32]
+  · cases h2 : BitVec.ult b.b1 b.b2 <;>
+      simp only [h2, h21, Bool.false_eq_true, Bool.true_or, Bool.false_or, Bool.and_false,
+        decide_false, ↓reduceIte, v3ValLtBool_u64]
+    · cases h3 : BitVec.ult b.b1 b.b3 <;>
+        simp [h3, h31]
+    · cases h3 : BitVec.ult b.b2 b.b3 <;>
+        simp [h3, h32]
+
+private def aluEv (k : Nat) : ObsEvent :=
+  {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * k), memAddr := none, varLatencyOps := none, cost := {{ alu := 1 }} }}
+
+private def brEv (k : Nat) : ObsEvent :=
+  {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * k), memAddr := none, varLatencyOps := none, cost := {{ branch := 1 }} }}
+
+private def memEv (k : Nat) (addr : Word) : ObsEvent :=
+  {{ pc := CODE_BASE + BitVec.ofNat 64 (4 * k), memAddr := some addr, varLatencyOps := none, cost := {{ mem := 1 }} }}
+
+private def prologueObs6 : List ObsEvent :=
+  [ memEv 0 (IN_BASE + BitVec.signExtend 64 0#12)
+  , memEv 1 (IN_BASE + BitVec.signExtend 64 8#12)
+  , memEv 2 (IN_BASE + BitVec.signExtend 64 16#12)
+  , memEv 3 (IN_BASE + BitVec.signExtend 64 24#12)
+  , memEv 4 (IN_BASE + BitVec.signExtend 64 32#12)
+  , memEv 5 (IN_BASE + BitVec.signExtend 64 40#12) ]
+
+private def bidSlotObs (k : Nat) : List ObsEvent :=
+  [ aluEv k, aluEv (k + 1), aluEv (k + 2), aluEv (k + 3), aluEv (k + 4), aluEv (k + 5), aluEv (k + 6) ]
+
+private def argmaxStepObs (k : Nat) : List ObsEvent :=
+  [ aluEv k, aluEv (k + 1), aluEv (k + 2), aluEv (k + 3), aluEv (k + 4),
+    aluEv (k + 5), aluEv (k + 6), aluEv (k + 7), aluEv (k + 8), aluEv (k + 9) ]
+
+private def epilogueObs6 (k : Nat) : List ObsEvent :=
+  [ memEv k       (OUT_BASE + BitVec.signExtend 64 0#12)
+  , memEv (k + 1) (OUT_BASE + BitVec.signExtend 64 8#12)
+  , memEv (k + 2) (OUT_BASE + BitVec.signExtend 64 16#12)
+  , memEv (k + 3) (OUT_BASE + BitVec.signExtend 64 24#12)
+  , memEv (k + 4) (OUT_BASE + BitVec.signExtend 64 32#12)
+  , memEv (k + 5) (OUT_BASE + BitVec.signExtend 64 40#12)
+  , aluEv (k + 6), aluEv (k + 7), aluEv (k + 8), brEv (k + 9) ]
+
+/-- Shared 6-step secret-independent prologue loading `[b0, b1, b2, b3, closed, winner]`. -/
+private theorem obs_prologue6 (b : BidMap4) (closed winner cmd a0 a1 a2 : Word) :
+    ∃ s6,
+      stepNWithObs 6 (initMachineState candidateWords [b.b0, b.b1, b.b2, b.b3, closed, winner] cmd a0 a1 a2) =
+        some (s6, prologueObs6) ∧
+      s6.pc = CODE_BASE + BitVec.ofNat 64 (4 * 6) ∧
+      s6.code = loadWords CODE_BASE candidateWords ∧
+      s6.cost = {{ mem := 6 }} ∧
+      s6.getReg .x1 = HALT_ADDR ∧
+      s6.getReg .x5 = b.b0 ∧ s6.getReg .x6 = b.b1 ∧ s6.getReg .x7 = b.b2 ∧ s6.getReg .x8 = b.b3 ∧
+      s6.getReg .x9 = closed ∧ s6.getReg .x18 = winner ∧
+      s6.getReg .x12 = cmd ∧ s6.getReg .x13 = a0 ∧ s6.getReg .x14 = a1 ∧ s6.getReg .x16 = OUT_BASE := by
+  let st := [b.b0, b.b1, b.b2, b.b3, closed, winner]
+  let s0 := initMachineState candidateWords st cmd a0 a1 a2
+  have hf0 : s0.code s0.pc = some (encode (.LD .x5 .x10 0#12)) := by
+    simp only [s0, initMachineState, initMachineStateAtFrame, standardFrame]; exact hc_0
+  obtain ⟨s1, ho0, hp1', hcd1', hm1', hc1, hr1⟩ := mk_obs_reg (by decide) hf0 trivial
+    (step_LD s0 .x5 .x10 0#12 hf0 (by change isValidAlignedAddr (IN_BASE + BitVec.signExtend 64 0#12) 8 = true; decide))
+  have hp1 : s1.pc = CODE_BASE + BitVec.ofNat 64 (4 * 1) := by rw [hp1']; rfl
+  have hx10_1 : s1.getReg .x10 = IN_BASE := by rw [reg_ne hr1 _ (by decide)]; rfl
+  have hx5_1 : s1.getReg .x5 = b.b0 := by
+    rw [reg_eq hr1]; change readDword (initMemWords IN_BASE st) (IN_BASE + BitVec.ofNat 64 (8 * 0)) = b.b0
+    rw [readDword_initPureMem st 0 (by simp [st]) (by simp [st, MAX_ARRAY_LEN])]; rfl
+  have hf1 : s1.code s1.pc = some (encode (.LD .x6 .x10 8#12)) := by rw [hcd1', hp1]; exact hc_1
   obtain ⟨s2, ho1, hp2', hcd2', hm2', hc2, hr2⟩ := mk_obs_reg (by decide) hf1 trivial (step_LD s1 .x6 .x10 8#12 hf1 (by rw [hx10_1]; decide))
   have hp2 : s2.pc = CODE_BASE + BitVec.ofNat 64 (4 * 2) := by rw [hp2', hp1]; decide
-  have hcd2 : s2.code = loadWords CODE_BASE candidateWords := by rw [hcd2', hcd1]
-  have hx6_2 : s2.getReg .x6 = bids.2 := by
-    rw [reg_eq hr2, hm1', hs0_mem, hx10_1]
-    have h8 : IN_BASE + BitVec.signExtend 64 8#12 = IN_BASE + BitVec.ofNat 64 (8 * 1) := rfl
-    rw [h8, readDword_initPureMem [bids.1, bids.2, 0#64, 0#64] 1 (by simp) (by simp [MAX_ARRAY_LEN])]; rfl
   have hx10_2 : s2.getReg .x10 = IN_BASE := by rw [reg_ne hr2 _ (by decide), hx10_1]
-  have hf2 : s2.code s2.pc = some (encode (.LD .x7 .x10 16#12)) := by rw [hcd2, hp2]; exact fetch_at 2 _ (.LD .x7 .x10 16#12) rfl rfl (by decide)
+  have hx6_2 : s2.getReg .x6 = b.b1 := by
+    rw [reg_eq hr2, hm1', hx10_1]; change readDword (initMemWords IN_BASE st) (IN_BASE + BitVec.ofNat 64 (8 * 1)) = b.b1
+    rw [readDword_initPureMem st 1 (by simp [st]) (by simp [st, MAX_ARRAY_LEN])]; rfl
+  have hf2 : s2.code s2.pc = some (encode (.LD .x7 .x10 16#12)) := by rw [hcd2', hcd1', hp2]; exact hc_2
   obtain ⟨s3, ho2, hp3', hcd3', hm3', hc3, hr3⟩ := mk_obs_reg (by decide) hf2 trivial (step_LD s2 .x7 .x10 16#12 hf2 (by rw [hx10_2]; decide))
   have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * 3) := by rw [hp3', hp2]; decide
-  have hcd3 : s3.code = loadWords CODE_BASE candidateWords := by rw [hcd3', hcd2]
-  have hx7_3 : s3.getReg .x7 = 0#64 := by
-    rw [reg_eq hr3, hm2', hm1', hs0_mem, hx10_2]
-    have h16 : IN_BASE + BitVec.signExtend 64 16#12 = IN_BASE + BitVec.ofNat 64 (8 * 2) := rfl
-    rw [h16, readDword_initPureMem [bids.1, bids.2, 0#64, 0#64] 2 (by simp) (by simp [MAX_ARRAY_LEN])]; rfl
   have hx10_3 : s3.getReg .x10 = IN_BASE := by rw [reg_ne hr3 _ (by decide), hx10_2]
-  have hf3 : s3.code s3.pc = some (encode (.LD .x8 .x10 24#12)) := by rw [hcd3, hp3]; exact fetch_at 3 _ (.LD .x8 .x10 24#12) rfl rfl (by decide)
-  obtain ⟨s4, ho3, hp4', hcd4', _, hc4, hr4⟩ := mk_obs_reg (by decide) hf3 trivial (step_LD s3 .x8 .x10 24#12 hf3 (by rw [hx10_3]; decide))
+  have hx7_3 : s3.getReg .x7 = b.b2 := by
+    rw [reg_eq hr3, hm2', hm1', hx10_2]; change readDword (initMemWords IN_BASE st) (IN_BASE + BitVec.ofNat 64 (8 * 2)) = b.b2
+    rw [readDword_initPureMem st 2 (by simp [st]) (by simp [st, MAX_ARRAY_LEN])]; rfl
+  have hf3 : s3.code s3.pc = some (encode (.LD .x8 .x10 24#12)) := by rw [hcd3', hcd2', hcd1', hp3]; exact hc_3
+  obtain ⟨s4, ho3, hp4', hcd4', hm4', hc4, hr4⟩ := mk_obs_reg (by decide) hf3 trivial (step_LD s3 .x8 .x10 24#12 hf3 (by rw [hx10_3]; decide))
   have hp4 : s4.pc = CODE_BASE + BitVec.ofNat 64 (4 * 4) := by rw [hp4', hp3]; decide
-  have hcd4 : s4.code = loadWords CODE_BASE candidateWords := by rw [hcd4', hcd3]
-  have hx12_4 : s4.getReg .x12 = 1#64 := by rw [reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hs0_x12]
-  have hf4 : s4.code s4.pc = some (encode (.BNE .x12 .x0 {((i_close - 4) * 4)}#13)) := by rw [hcd4, hp4]; exact fetch_at 4 _ (.BNE .x12 .x0 {((i_close - 4) * 4)}#13) rfl rfl (by decide)
-  obtain ⟨s5, ho4, hp5', hcd5', _, hc5, hr5⟩ := mk_obs_pc hf4 rfl (step_BNE s4 .x12 .x0 {((i_close - 4) * 4)}#13 hf4 (by decide) (fun _ => by rw [hp4]; decide))
-  have hp5 : s5.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close}) := by rw [hp5', hx12_4, MachineState.getReg_x0, hp4]; decide
-  have hcd5 : s5.code = loadWords CODE_BASE candidateWords := by rw [hcd5', hcd4]
-  have hf5 : s5.code s5.pc = some (encode (.ADDI .x28 .x0 1#12)) := by rw [hcd5, hp5]; exact fetch_at {i_close} _ (.ADDI .x28 .x0 1#12) rfl rfl (by decide)
-  obtain ⟨s6, ho5, hp6', hcd6', _, hc6, hr6⟩ := mk_obs_reg (by decide) hf5 trivial (step_ADDI s5 .x28 .x0 1#12 hf5)
-  have hp6 : s6.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 1}) := by rw [hp6', hp5]; decide
-  have hcd6 : s6.code = loadWords CODE_BASE candidateWords := by rw [hcd6', hcd5]
-  have hx12_6 : s6.getReg .x12 = 1#64 := by rw [reg_ne hr6 _ (by decide), hr5, hx12_4]
-  have hx28_6 : s6.getReg .x28 = 1#64 := by rw [reg_eq hr6, MachineState.getReg_x0]; decide
-  have hf6 : s6.code s6.pc = some (encode (.BNE .x12 .x28 {((i_rec - (i_close + 1)) * 4)}#13)) := by rw [hcd6, hp6]; exact fetch_at {i_close + 1} _ (.BNE .x12 .x28 {((i_rec - (i_close + 1)) * 4)}#13) rfl rfl (by decide)
-  obtain ⟨s7, ho6, hp7', hcd7', _, hc7, hr7⟩ := mk_obs_pc hf6 rfl (step_BNE s6 .x12 .x28 {((i_rec - (i_close + 1)) * 4)}#13 hf6 (by decide) (fun _ => by rw [hp6]; decide))
-  have hp7 : s7.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 2}) := by rw [hp7', hx12_6, hx28_6, hp6]; decide
-  have hcd7 : s7.code = loadWords CODE_BASE candidateWords := by rw [hcd7', hcd6]
-  have hx7_7 : s7.getReg .x7 = 0#64 := by rw [hr7, reg_ne hr6 _ (by decide), hr5, reg_ne hr4 _ (by decide), hx7_3]
-  have hf7 : s7.code s7.pc = some (encode (.BNE .x7 .x0 {((i_rej - (i_close + 2)) * 4)}#13)) := by rw [hcd7, hp7]; exact fetch_at {i_close + 2} _ (.BNE .x7 .x0 {((i_rej - (i_close + 2)) * 4)}#13) rfl rfl (by decide)
-  obtain ⟨s8, ho7, hp8', hcd8', _, hc8, hr8⟩ := mk_obs_pc hf7 rfl (step_BNE s7 .x7 .x0 {((i_rej - (i_close + 2)) * 4)}#13 hf7 (by decide) (fun _ => by rw [hp7]; decide))
-  have hp8 : s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 3}) := by rw [hp8', hx7_7, MachineState.getReg_x0, hp7]; decide
-  have hcd8 : s8.code = loadWords CODE_BASE candidateWords := by rw [hcd8', hcd7]
-  have hf8 : s8.code s8.pc = some (encode (.SLTU .x8 .x5 .x6)) := by rw [hcd8, hp8]; exact fetch_at {i_close + 3} _ (.SLTU .x8 .x5 .x6) rfl rfl (by decide)
-  obtain ⟨s9, ho8, hp9', hcd9', _, hc9, hr9⟩ := mk_obs_reg (by decide) hf8 trivial (step_SLTU s8 .x8 .x5 .x6 hf8)
-  have hp9 : s9.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 4}) := by rw [hp9', hp8]; decide
-  have hcd9 : s9.code = loadWords CODE_BASE candidateWords := by rw [hcd9', hcd8]
-  have hx8_9 : s9.getReg .x8 = closeDeclassify bids := by
-    have hx5_8 : s8.getReg .x5 = bids.1 := by rw [hr8, hr7, reg_ne hr6 _ (by decide), hr5, reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), hx5_1]
-    have hx6_8 : s8.getReg .x6 = bids.2 := by rw [hr8, hr7, reg_ne hr6 _ (by decide), hr5, reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), hx6_2]
-    rw [reg_eq hr9, hx5_8, hx6_8]; rfl
-  have hf9 : s9.code s9.pc = some (encode (.ADDI .x7 .x0 1#12)) := by rw [hcd9, hp9]; exact fetch_at {i_close + 4} _ (.ADDI .x7 .x0 1#12) rfl rfl (by decide)
-  obtain ⟨s10, ho9, hp10', hcd10', _, hc10, hr10⟩ := mk_obs_reg (by decide) hf9 trivial (step_ADDI s9 .x7 .x0 1#12 hf9)
-  have hp10 : s10.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 5}) := by rw [hp10', hp9]; decide
-  have hcd10 : s10.code = loadWords CODE_BASE candidateWords := by rw [hcd10', hcd9]
-  have hx16_10 : s10.getReg .x16 = OUT_BASE := by
-    rw [reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8, hr7, reg_ne hr6 _ (by decide), hr5, reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hs0_x16]
-  have hf10 : s10.code s10.pc = some (encode (.SD .x16 .x5 0#12)) := by rw [hcd10, hp10]; exact fetch_at {i_close + 5} _ (.SD .x16 .x5 0#12) rfl rfl (by decide)
-  obtain ⟨s11, ho10, hp11', hcd11', _, hc11, hr11⟩ := mk_obs_mem hf10 trivial (step_SD s10 .x16 .x5 0#12 hf10 (by rw [hx16_10]; decide))
-  have hp11 : s11.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 6}) := by rw [hp11', hp10]; decide
-  have hcd11 : s11.code = loadWords CODE_BASE candidateWords := by rw [hcd11', hcd10]
-  have hx16_11 : s11.getReg .x16 = OUT_BASE := by rw [hr11, hx16_10]
-  have hf11 : s11.code s11.pc = some (encode (.SD .x16 .x6 8#12)) := by rw [hcd11, hp11]; exact fetch_at {i_close + 6} _ (.SD .x16 .x6 8#12) rfl rfl (by decide)
-  obtain ⟨s12, ho11, hp12', hcd12', _, hc12, hr12⟩ := mk_obs_mem hf11 trivial (step_SD s11 .x16 .x6 8#12 hf11 (by rw [hx16_11]; decide))
-  have hp12 : s12.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 7}) := by rw [hp12', hp11]; decide
-  have hcd12 : s12.code = loadWords CODE_BASE candidateWords := by rw [hcd12', hcd11]
-  have hx16_12 : s12.getReg .x16 = OUT_BASE := by rw [hr12, hx16_11]
-  have hf12 : s12.code s12.pc = some (encode (.SD .x16 .x7 16#12)) := by rw [hcd12, hp12]; exact fetch_at {i_close + 7} _ (.SD .x16 .x7 16#12) rfl rfl (by decide)
-  obtain ⟨s13, ho12, hp13', hcd13', _, hc13, hr13⟩ := mk_obs_mem hf12 trivial (step_SD s12 .x16 .x7 16#12 hf12 (by rw [hx16_12]; decide))
-  have hp13 : s13.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 8}) := by rw [hp13', hp12]; decide
-  have hcd13 : s13.code = loadWords CODE_BASE candidateWords := by rw [hcd13', hcd12]
-  have hx16_13 : s13.getReg .x16 = OUT_BASE := by rw [hr13, hx16_12]
-  have hf13 : s13.code s13.pc = some (encode (.SD .x16 .x8 24#12)) := by rw [hcd13, hp13]; exact fetch_at {i_close + 8} _ (.SD .x16 .x8 24#12) rfl rfl (by decide)
-  obtain ⟨s14, ho13, hp14', hcd14', _, hc14, hr14⟩ := mk_obs_mem hf13 trivial (step_SD s13 .x16 .x8 24#12 hf13 (by rw [hx16_13]; decide))
-  have hp14 : s14.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 9}) := by rw [hp14', hp13]; decide
-  have hcd14 : s14.code = loadWords CODE_BASE candidateWords := by rw [hcd14', hcd13]
-  have hf14 : s14.code s14.pc = some (encode (.ADDI .x10 .x0 0#12)) := by rw [hcd14, hp14]; exact fetch_at {i_close + 9} _ (.ADDI .x10 .x0 0#12) rfl rfl (by decide)
-  obtain ⟨s15, ho14, hp15', hcd15', _, hc15, hr15⟩ := mk_obs_reg (by decide) hf14 trivial (step_ADDI s14 .x10 .x0 0#12 hf14)
-  have hp15 : s15.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 10}) := by rw [hp15', hp14]; decide
-  have hcd15 : s15.code = loadWords CODE_BASE candidateWords := by rw [hcd15', hcd14]
-  have hf15 : s15.code s15.pc = some (encode (.ADDI .x11 .x8 0#12)) := by rw [hcd15, hp15]; exact fetch_at {i_close + 10} _ (.ADDI .x11 .x8 0#12) rfl rfl (by decide)
-  obtain ⟨s16, ho15, hp16', hcd16', _, hc16, hr16⟩ := mk_obs_reg (by decide) hf15 trivial (step_ADDI s15 .x11 .x8 0#12 hf15)
-  have hp16 : s16.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 11}) := by rw [hp16', hp15]; decide
-  have hcd16 : s16.code = loadWords CODE_BASE candidateWords := by rw [hcd16', hcd15]
-  have hf16 : s16.code s16.pc = some (encode (.ADDI .x12 .x0 0#12)) := by rw [hcd16, hp16]; exact fetch_at {i_close + 11} _ (.ADDI .x12 .x0 0#12) rfl rfl (by decide)
-  obtain ⟨s17, ho16, hp17', hcd17', _, hc17, hr17⟩ := mk_obs_reg (by decide) hf16 trivial (step_ADDI s16 .x12 .x0 0#12 hf16)
-  have hp17 : s17.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 12}) := by rw [hp17', hp16]; decide
-  have hcd17 : s17.code = loadWords CODE_BASE candidateWords := by rw [hcd17', hcd16]
-  have hx1_17 : s17.getReg .x1 = HALT_ADDR := by
-    rw [reg_ne hr17 _ (by decide), reg_ne hr16 _ (by decide), reg_ne hr15 _ (by decide), hr14, hr13, hr12, hr11,
-        reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8, hr7, reg_ne hr6 _ (by decide), hr5,
-        reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hs0_x1]
-  have hf17 : s17.code s17.pc = some (encode (.JALR .x0 .x1 0#12)) := by rw [hcd17, hp17]; exact fetch_at {i_close + 12} _ (.JALR .x0 .x1 0#12) rfl rfl (by decide)
-  have h17_raw := step_JALR s17 .x0 .x1 0#12 hf17 (by rw [hx1_17]; decide)
-  simp only [MachineState.setReg_x0] at h17_raw
-  obtain ⟨s18, ho17, hp18', _, _, hc18, hr18⟩ := mk_obs_pc hf17 trivial h17_raw
-  have hrun : stepNWithObs 18 s0 = some (s18, closeConstTrace) := by
-    rw [stepNWithObs_rw 17 s0 s1 _ ho0, stepNWithObs_rw 16 s1 s2 _ ho1,
-        stepNWithObs_rw 15 s2 s3 _ ho2, stepNWithObs_rw 14 s3 s4 _ ho3,
-        stepNWithObs_rw 13 s4 s5 _ ho4, stepNWithObs_rw 12 s5 s6 _ ho5,
-        stepNWithObs_rw 11 s6 s7 _ ho6, stepNWithObs_rw 10 s7 s8 _ ho7,
-        stepNWithObs_rw 9 s8 s9 _ ho8, stepNWithObs_rw 8 s9 s10 _ ho9,
-        stepNWithObs_rw 7 s10 s11 _ ho10, stepNWithObs_rw 6 s11 s12 _ ho11,
-        stepNWithObs_rw 5 s12 s13 _ ho12, stepNWithObs_rw 4 s13 s14 _ ho13,
-        stepNWithObs_rw 3 s14 s15 _ ho14, stepNWithObs_rw 2 s15 s16 _ ho15,
-        stepNWithObs_rw 1 s16 s17 _ ho16, stepNWithObs_rw 0 s17 s18 _ ho17]
-    simp only [stepNWithObs, Option.map_some, closeConstTrace, instrMemAddr, instrReadFootprint,
-      instrWriteFootprint, instrVarLatencyObs, instrCost,
-      hs0_pc, hp1, hp2, hp3, hp4, hp5, hp6, hp7, hp8, hp9, hp10, hp11, hp12, hp13, hp14, hp15, hp16, hp17,
-      hs0_x10, hx10_1, hx10_2, hx10_3, hx16_10, hx16_11, hx16_12, hx16_13]
-  refine ⟨s18, hrun, by rw [hp18', hx1_17]; decide,
-    by rw [hr18, reg_ne hr17 _ (by decide), reg_ne hr16 _ (by decide), reg_eq hr15, MachineState.getReg_x0]; decide,
-    ?_,
-    by rw [hr18, reg_eq hr17, MachineState.getReg_x0]; decide, ?_⟩
-  · rw [hr18, reg_ne hr17 _ (by decide), reg_eq hr16, reg_ne hr15 _ (by decide), hr14, hr13, hr12, hr11, reg_ne hr10 _ (by decide), hx8_9]
-    have h0 : BitVec.signExtend 64 0#12 = 0#64 := rfl
-    rw [h0, BitVec.add_zero]
-  · rw [hc18, hc17, hc16, hc15, hc14, hc13, hc12, hc11, hc10, hc9, hc8, hc7, hc6, hc5, hc4, hc3, hc2, hc1, hs0_cost]
-    rfl
+  have hx10_4 : s4.getReg .x10 = IN_BASE := by rw [reg_ne hr4 _ (by decide), hx10_3]
+  have hx8_4 : s4.getReg .x8 = b.b3 := by
+    rw [reg_eq hr4, hm3', hm2', hm1', hx10_3]; change readDword (initMemWords IN_BASE st) (IN_BASE + BitVec.ofNat 64 (8 * 3)) = b.b3
+    rw [readDword_initPureMem st 3 (by simp [st]) (by simp [st, MAX_ARRAY_LEN])]; rfl
+  have hf4 : s4.code s4.pc = some (encode (.LD .x9 .x10 32#12)) := by rw [hcd4', hcd3', hcd2', hcd1', hp4]; exact hc_4
+  obtain ⟨s5, ho4, hp5', hcd5', hm5', hc5, hr5⟩ := mk_obs_reg (by decide) hf4 trivial (step_LD s4 .x9 .x10 32#12 hf4 (by rw [hx10_4]; decide))
+  have hp5 : s5.pc = CODE_BASE + BitVec.ofNat 64 (4 * 5) := by rw [hp5', hp4]; decide
+  have hx10_5 : s5.getReg .x10 = IN_BASE := by rw [reg_ne hr5 _ (by decide), hx10_4]
+  have hx9_5 : s5.getReg .x9 = closed := by
+    rw [reg_eq hr5, hm4', hm3', hm2', hm1', hx10_4]; change readDword (initMemWords IN_BASE st) (IN_BASE + BitVec.ofNat 64 (8 * 4)) = closed
+    rw [readDword_initPureMem st 4 (by simp [st]) (by simp [st, MAX_ARRAY_LEN])]; rfl
+  have hf5 : s5.code s5.pc = some (encode (.LD .x18 .x10 40#12)) := by rw [hcd5', hcd4', hcd3', hcd2', hcd1', hp5]; exact hc_5
+  obtain ⟨s6, ho5, hp6', hcd6', _, hc6, hr6⟩ := mk_obs_reg (by decide) hf5 trivial (step_LD s5 .x18 .x10 40#12 hf5 (by rw [hx10_5]; decide))
+  have hx18_6 : s6.getReg .x18 = winner := by
+    rw [reg_eq hr6, hm5', hm4', hm3', hm2', hm1', hx10_5]; change readDword (initMemWords IN_BASE st) (IN_BASE + BitVec.ofNat 64 (8 * 5)) = winner
+    rw [readDword_initPureMem st 5 (by simp [st]) (by simp [st, MAX_ARRAY_LEN])]; rfl
+  have hrun : stepNWithObs 6 s0 = some (s6, prologueObs6) := by
+    rw [stepNWithObs_rw 5 s0 s1 _ ho0, stepNWithObs_rw 4 s1 s2 _ ho1,
+        stepNWithObs_rw 3 s2 s3 _ ho2, stepNWithObs_rw 2 s3 s4 _ ho3,
+        stepNWithObs_rw 1 s4 s5 _ ho4, stepNWithObs_rw 0 s5 s6 _ ho5]
+    simp only [stepNWithObs, Option.map_some, prologueObs6, memEv, instrMemAddr, instrReadFootprint,
+      instrWriteFootprint, instrVarLatencyObs, instrCost, hp1, hp2, hp3, hp4, hp5,
+      hx10_1, hx10_2, hx10_3, hx10_4, hx10_5]; rfl
+  refine ⟨s6, hrun, by rw [hp6', hp5]; decide, by rw [hcd6', hcd5', hcd4', hcd3', hcd2', hcd1']; rfl,
+    by rw [hc6, hc5, hc4, hc3, hc2, hc1]; rfl,
+    by rw [reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl,
+    by rw [reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), hx5_1],
+    by rw [reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), hx6_2],
+    by rw [reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide), hx7_3],
+    by rw [reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), hx8_4],
+    by rw [reg_ne hr6 _ (by decide), hx9_5], hx18_6,
+    by rw [reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl,
+    by rw [reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl,
+    by rw [reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl,
+    by rw [reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl⟩
+
+/-- Shared 7-step branchless constant-time bid-slot update (`rk := if x13 == slot then x14 else rk`). -/
+private theorem obs_bid_slot (s : MachineState) (k slot : Nat) (rk : Reg)
+    (hk : k < 150) (hslot : slot < 4)
+    (hrk0 : rk ≠ .x0) (hrk13 : rk ≠ .x13) (hrk14 : rk ≠ .x14)
+    (hrk28 : rk ≠ .x28) (hrk29 : rk ≠ .x29) (hrk30 : rk ≠ .x30) (hrk31 : rk ≠ .x31)
+    (hsc : s.code = loadWords CODE_BASE candidateWords)
+    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * k))
+    (hf0 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * k)) = some (encode (.XORI .x28 .x13 (BitVec.ofNat 12 slot))))
+    (hf1 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 1))) = some (encode (.SLTIU .x28 .x28 1#12)))
+    (hf2 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 2))) = some (encode (.SUB .x28 .x0 .x28)))
+    (hf3 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 3))) = some (encode (.XORI .x29 .x28 0xfff#12)))
+    (hf4 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 4))) = some (encode (.AND .x30 .x14 .x28)))
+    (hf5 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 5))) = some (encode (.AND .x31 rk .x29)))
+    (hf6 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 6))) = some (encode (.OR rk .x30 .x31))) :
+    ∃ s',
+      stepNWithObs 7 s = some (s', bidSlotObs k) ∧
+      s'.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 7)) ∧
+      s'.code = loadWords CODE_BASE candidateWords ∧
+      s'.cost = s.cost + {{ alu := 7 }} ∧
+      s'.getReg rk = (if s.getReg .x13 = BitVec.ofNat 64 slot then s.getReg .x14 else s.getReg rk) ∧
+      (∀ r, r ≠ rk → r ≠ .x28 → r ≠ .x29 → r ≠ .x30 → r ≠ .x31 → s'.getReg r = s.getReg r) := by
+  have hf0' : s.code s.pc = some (encode (.XORI .x28 .x13 (BitVec.ofNat 12 slot))) := by rw [hsc, hpc]; exact hf0
+  obtain ⟨s1, ho0, hp1', hcd1', _, hc1, hr1⟩ := mk_obs_reg (by decide) hf0' trivial (step_XORI s .x28 .x13 (BitVec.ofNat 12 slot) hf0')
+  have hp1 : s1.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 1)) := by rw [hp1', hpc]; exact pc_add4 k (by omega)
+  have hf1' : s1.code s1.pc = some (encode (.SLTIU .x28 .x28 1#12)) := by rw [hcd1', hsc, hp1]; exact hf1
+  obtain ⟨s2, ho1, hp2', hcd2', _, hc2, hr2⟩ := mk_obs_reg (by decide) hf1' trivial (step_SLTIU s1 .x28 .x28 1#12 hf1')
+  have hp2 : s2.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 2)) := by rw [hp2', hp1]; exact pc_add4 (k + 1) (by omega)
+  have hf2' : s2.code s2.pc = some (encode (.SUB .x28 .x0 .x28)) := by rw [hcd2', hcd1', hsc, hp2]; exact hf2
+  obtain ⟨s3, ho2, hp3', hcd3', _, hc3, hr3⟩ := mk_obs_reg (by decide) hf2' trivial (step_SUB s2 .x28 .x0 .x28 hf2')
+  have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 3)) := by rw [hp3', hp2]; exact pc_add4 (k + 2) (by omega)
+  have hf3' : s3.code s3.pc = some (encode (.XORI .x29 .x28 0xfff#12)) := by rw [hcd3', hcd2', hcd1', hsc, hp3]; exact hf3
+  obtain ⟨s4, ho3, hp4', hcd4', _, hc4, hr4⟩ := mk_obs_reg (by decide) hf3' trivial (step_XORI s3 .x29 .x28 0xfff#12 hf3')
+  have hp4 : s4.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 4)) := by rw [hp4', hp3]; exact pc_add4 (k + 3) (by omega)
+  have hf4' : s4.code s4.pc = some (encode (.AND .x30 .x14 .x28)) := by rw [hcd4', hcd3', hcd2', hcd1', hsc, hp4]; exact hf4
+  obtain ⟨s5, ho4, hp5', hcd5', _, hc5, hr5⟩ := mk_obs_reg (by decide) hf4' trivial (step_AND s4 .x30 .x14 .x28 hf4')
+  have hp5 : s5.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 5)) := by rw [hp5', hp4]; exact pc_add4 (k + 4) (by omega)
+  have hf5' : s5.code s5.pc = some (encode (.AND .x31 rk .x29)) := by rw [hcd5', hcd4', hcd3', hcd2', hcd1', hsc, hp5]; exact hf5
+  obtain ⟨s6, ho5, hp6', hcd6', _, hc6, hr6⟩ := mk_obs_reg (by decide) hf5' trivial (step_AND s5 .x31 rk .x29 hf5')
+  have hp6 : s6.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 6)) := by rw [hp6', hp5]; exact pc_add4 (k + 5) (by omega)
+  have hf6' : s6.code s6.pc = some (encode (.OR rk .x30 .x31)) := by rw [hcd6', hcd5', hcd4', hcd3', hcd2', hcd1', hsc, hp6]; exact hf6
+  obtain ⟨s7, ho6, hp7', hcd7', _, hc7, hr7⟩ := mk_obs_reg hrk0 hf6' trivial (step_OR s6 rk .x30 .x31 hf6')
+  have hrun : stepNWithObs 7 s = some (s7, bidSlotObs k) := by
+    rw [stepNWithObs_rw 6 s s1 _ ho0, stepNWithObs_rw 5 s1 s2 _ ho1, stepNWithObs_rw 4 s2 s3 _ ho2,
+        stepNWithObs_rw 3 s3 s4 _ ho3, stepNWithObs_rw 2 s4 s5 _ ho4, stepNWithObs_rw 1 s5 s6 _ ho5,
+        stepNWithObs_rw 0 s6 s7 _ ho6]
+    simp only [stepNWithObs, Option.map_some, bidSlotObs, aluEv, instrMemAddr, instrReadFootprint,
+      instrWriteFootprint, instrVarLatencyObs, instrCost, hpc, hp1, hp2, hp3, hp4, hp5, hp6]
+  have hx28_2 : s2.getReg .x28 = if decide (s.getReg .x13 = BitVec.ofNat 64 slot) then 1#64 else 0#64 := by
+    rw [reg_eq hr2, reg_eq hr1, sext12_small slot (by omega)]
+    have h1 : BitVec.signExtend 64 1#12 = 1#64 := rfl
+    rw [h1, xor_ult1_eq]
+  have hx28_3 : s3.getReg .x28 = 0#64 - (if decide (s.getReg .x13 = BitVec.ofNat 64 slot) then 1#64 else 0#64) := by
+    rw [reg_eq hr3, MachineState.getReg_x0, hx28_2]
+  have hxrk_7 : s7.getReg rk = if s.getReg .x13 = BitVec.ofNat 64 slot then s.getReg .x14 else s.getReg rk := by
+    rw [reg_eq hr7, reg_ne hr6 _ (by decide), reg_eq hr5, reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide),
+        reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide),
+        reg_eq hr6, reg_ne hr5 rk hrk30, reg_ne hr4 rk hrk29, reg_ne hr3 rk hrk28, reg_ne hr2 rk hrk28, reg_ne hr1 rk hrk28,
+        reg_ne hr5 .x29 (by decide), reg_eq hr4, reg_ne hr4 .x28 (by decide), hx28_3]
+    simpa [decide_eq_true_eq] using bsel64_bool (decide (s.getReg .x13 = BitVec.ofNat 64 slot)) (s.getReg .x14) (s.getReg rk)
+  refine ⟨s7, hrun, by rw [hp7', hp6]; exact pc_add4 (k + 6) (by omega),
+    by rw [hcd7', hcd6', hcd5', hcd4', hcd3', hcd2', hcd1', hsc],
+    by rw [hc7, hc6, hc5, hc4, hc3, hc2, hc1, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc]; rfl,
+    hxrk_7,
+    fun r h1 h2 h3 h4 h5 => by
+      rw [reg_ne hr7 r h1, reg_ne hr6 r h5, reg_ne hr5 r h4, reg_ne hr4 r h3, reg_ne hr3 r h2, reg_ne hr2 r h2, reg_ne hr1 r h2]⟩
+
+/-- Shared 10-step branchless constant-time argmax update (`(x28, x18)` vs `(rk, slot)`). -/
+private theorem obs_argmax_step (s : MachineState) (k slot : Nat) (rk : Reg)
+    (hk : k < 150) (hslot : slot < 4)
+    (hrk18 : rk ≠ .x18) (hrk24 : rk ≠ .x24) (hrk25 : rk ≠ .x25)
+    (hrk28 : rk ≠ .x28) (hrk29 : rk ≠ .x29) (hrk30 : rk ≠ .x30) (hrk31 : rk ≠ .x31)
+    (hsc : s.code = loadWords CODE_BASE candidateWords)
+    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * k))
+    (hf0 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * k)) = some (encode (.SLTU .x29 .x28 rk)))
+    (hf1 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 1))) = some (encode (.SUB .x29 .x0 .x29)))
+    (hf2 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 2))) = some (encode (.XORI .x30 .x29 0xfff#12)))
+    (hf3 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 3))) = some (encode (.AND .x31 rk .x29)))
+    (hf4 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 4))) = some (encode (.AND .x24 .x28 .x30)))
+    (hf5 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 5))) = some (encode (.OR .x28 .x31 .x24)))
+    (hf6 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 6))) = some (encode (.ADDI .x25 .x0 (BitVec.ofNat 12 slot))))
+    (hf7 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 7))) = some (encode (.AND .x31 .x25 .x29)))
+    (hf8 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 8))) = some (encode (.AND .x24 .x18 .x30)))
+    (hf9 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 9))) = some (encode (.OR .x18 .x31 .x24))) :
+    ∃ s',
+      stepNWithObs 10 s = some (s', argmaxStepObs k) ∧
+      s'.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 10)) ∧
+      s'.code = loadWords CODE_BASE candidateWords ∧
+      s'.cost = s.cost + {{ alu := 10 }} ∧
+      s'.getReg .x28 = (if BitVec.ult (s.getReg .x28) (s.getReg rk) then s.getReg rk else s.getReg .x28) ∧
+      s'.getReg .x18 = (if BitVec.ult (s.getReg .x28) (s.getReg rk) then BitVec.ofNat 64 slot else s.getReg .x18) ∧
+      (∀ r, r ≠ .x18 → r ≠ .x24 → r ≠ .x25 → r ≠ .x28 → r ≠ .x29 → r ≠ .x30 → r ≠ .x31 → s'.getReg r = s.getReg r) := by
+  have hf0' : s.code s.pc = some (encode (.SLTU .x29 .x28 rk)) := by rw [hsc, hpc]; exact hf0
+  obtain ⟨s1, ho0, hp1', hcd1', _, hc1, hr1⟩ := mk_obs_reg (by decide) hf0' trivial (step_SLTU s .x29 .x28 rk hf0')
+  have hp1 : s1.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 1)) := by rw [hp1', hpc]; exact pc_add4 k (by omega)
+  have hf1' : s1.code s1.pc = some (encode (.SUB .x29 .x0 .x29)) := by rw [hcd1', hsc, hp1]; exact hf1
+  obtain ⟨s2, ho1, hp2', hcd2', _, hc2, hr2⟩ := mk_obs_reg (by decide) hf1' trivial (step_SUB s1 .x29 .x0 .x29 hf1')
+  have hp2 : s2.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 2)) := by rw [hp2', hp1]; exact pc_add4 (k + 1) (by omega)
+  have hf2' : s2.code s2.pc = some (encode (.XORI .x30 .x29 0xfff#12)) := by rw [hcd2', hcd1', hsc, hp2]; exact hf2
+  obtain ⟨s3, ho2, hp3', hcd3', _, hc3, hr3⟩ := mk_obs_reg (by decide) hf2' trivial (step_XORI s2 .x30 .x29 0xfff#12 hf2')
+  have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 3)) := by rw [hp3', hp2]; exact pc_add4 (k + 2) (by omega)
+  have hf3' : s3.code s3.pc = some (encode (.AND .x31 rk .x29)) := by rw [hcd3', hcd2', hcd1', hsc, hp3]; exact hf3
+  obtain ⟨s4, ho3, hp4', hcd4', _, hc4, hr4⟩ := mk_obs_reg (by decide) hf3' trivial (step_AND s3 .x31 rk .x29 hf3')
+  have hp4 : s4.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 4)) := by rw [hp4', hp3]; exact pc_add4 (k + 3) (by omega)
+  have hf4' : s4.code s4.pc = some (encode (.AND .x24 .x28 .x30)) := by rw [hcd4', hcd3', hcd2', hcd1', hsc, hp4]; exact hf4
+  obtain ⟨s5, ho4, hp5', hcd5', _, hc5, hr5⟩ := mk_obs_reg (by decide) hf4' trivial (step_AND s4 .x24 .x28 .x30 hf4')
+  have hp5 : s5.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 5)) := by rw [hp5', hp4]; exact pc_add4 (k + 4) (by omega)
+  have hf5' : s5.code s5.pc = some (encode (.OR .x28 .x31 .x24)) := by rw [hcd5', hcd4', hcd3', hcd2', hcd1', hsc, hp5]; exact hf5
+  obtain ⟨s6, ho5, hp6', hcd6', _, hc6, hr6⟩ := mk_obs_reg (by decide) hf5' trivial (step_OR s5 .x28 .x31 .x24 hf5')
+  have hp6 : s6.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 6)) := by rw [hp6', hp5]; exact pc_add4 (k + 5) (by omega)
+  have hf6' : s6.code s6.pc = some (encode (.ADDI .x25 .x0 (BitVec.ofNat 12 slot))) := by rw [hcd6', hcd5', hcd4', hcd3', hcd2', hcd1', hsc, hp6]; exact hf6
+  obtain ⟨s7, ho6, hp7', hcd7', _, hc7, hr7⟩ := mk_obs_reg (by decide) hf6' trivial (step_ADDI s6 .x25 .x0 (BitVec.ofNat 12 slot) hf6')
+  have hp7 : s7.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 7)) := by rw [hp7', hp6]; exact pc_add4 (k + 6) (by omega)
+  have hf7' : s7.code s7.pc = some (encode (.AND .x31 .x25 .x29)) := by rw [hcd7', hcd6', hcd5', hcd4', hcd3', hcd2', hcd1', hsc, hp7]; exact hf7
+  obtain ⟨s8, ho7, hp8', hcd8', _, hc8, hr8⟩ := mk_obs_reg (by decide) hf7' trivial (step_AND s7 .x31 .x25 .x29 hf7')
+  have hp8 : s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 8)) := by rw [hp8', hp7]; exact pc_add4 (k + 7) (by omega)
+  have hf8' : s8.code s8.pc = some (encode (.AND .x24 .x18 .x30)) := by rw [hcd8', hcd7', hcd6', hcd5', hcd4', hcd3', hcd2', hcd1', hsc, hp8]; exact hf8
+  obtain ⟨s9, ho8, hp9', hcd9', _, hc9, hr9⟩ := mk_obs_reg (by decide) hf8' trivial (step_AND s8 .x24 .x18 .x30 hf8')
+  have hp9 : s9.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 9)) := by rw [hp9', hp8]; exact pc_add4 (k + 8) (by omega)
+  have hf9' : s9.code s9.pc = some (encode (.OR .x18 .x31 .x24)) := by rw [hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3', hcd2', hcd1', hsc, hp9]; exact hf9
+  obtain ⟨s10, ho9, hp10', hcd10', _, hc10, hr10⟩ := mk_obs_reg (by decide) hf9' trivial (step_OR s9 .x18 .x31 .x24 hf9')
+  have hrun : stepNWithObs 10 s = some (s10, argmaxStepObs k) := by
+    rw [stepNWithObs_rw 9 s s1 _ ho0, stepNWithObs_rw 8 s1 s2 _ ho1, stepNWithObs_rw 7 s2 s3 _ ho2,
+        stepNWithObs_rw 6 s3 s4 _ ho3, stepNWithObs_rw 5 s4 s5 _ ho4, stepNWithObs_rw 4 s5 s6 _ ho5,
+        stepNWithObs_rw 3 s6 s7 _ ho6, stepNWithObs_rw 2 s7 s8 _ ho7, stepNWithObs_rw 1 s8 s9 _ ho8,
+        stepNWithObs_rw 0 s9 s10 _ ho9]
+    simp only [stepNWithObs, Option.map_some, argmaxStepObs, aluEv, instrMemAddr, instrReadFootprint,
+      instrWriteFootprint, instrVarLatencyObs, instrCost, hpc, hp1, hp2, hp3, hp4, hp5, hp6, hp7, hp8, hp9]
+  have hx29_2 : s2.getReg .x29 = 0#64 - (if BitVec.ult (s.getReg .x28) (s.getReg rk) then 1#64 else 0#64) := by
+    rw [reg_eq hr2, MachineState.getReg_x0, reg_eq hr1]
+  have hx30_3 : s3.getReg .x30 = (0#64 - (if BitVec.ult (s.getReg .x28) (s.getReg rk) then 1#64 else 0#64)) ^^^ BitVec.signExtend 64 0xfff#12 := by
+    rw [reg_eq hr3, hx29_2]
+  have hx28_6 : s6.getReg .x28 = if BitVec.ult (s.getReg .x28) (s.getReg rk) then s.getReg rk else s.getReg .x28 := by
+    rw [reg_eq hr6, reg_ne hr5 _ (by decide), reg_eq hr4, reg_ne hr3 rk hrk30, reg_ne hr2 rk hrk29, reg_ne hr1 rk hrk29,
+        reg_ne hr3 .x29 (by decide), hx29_2, reg_eq hr5, reg_ne hr4 .x28 (by decide), reg_ne hr3 .x28 (by decide),
+        reg_ne hr2 .x28 (by decide), reg_ne hr1 .x28 (by decide), reg_ne hr4 .x30 (by decide), hx30_3]
+    exact bsel64_bool (BitVec.ult (s.getReg .x28) (s.getReg rk)) (s.getReg rk) (s.getReg .x28)
+  have hx18_10 : s10.getReg .x18 = if BitVec.ult (s.getReg .x28) (s.getReg rk) then BitVec.ofNat 64 slot else s.getReg .x18 := by
+    rw [reg_eq hr10, reg_ne hr9 _ (by decide), reg_eq hr8, reg_eq hr7, MachineState.getReg_x0, BitVec.zero_add,
+        sext12_small slot (by omega),
+        reg_ne hr7 .x29 (by decide), reg_ne hr6 .x29 (by decide), reg_ne hr5 .x29 (by decide),
+        reg_ne hr4 .x29 (by decide), reg_ne hr3 .x29 (by decide), hx29_2,
+        reg_eq hr9, reg_ne hr8 .x18 (by decide), reg_ne hr7 .x18 (by decide), reg_ne hr6 .x18 (by decide),
+        reg_ne hr5 .x18 (by decide), reg_ne hr4 .x18 (by decide), reg_ne hr3 .x18 (by decide),
+        reg_ne hr2 .x18 (by decide), reg_ne hr1 .x18 (by decide),
+        reg_ne hr8 .x30 (by decide), reg_ne hr7 .x30 (by decide), reg_ne hr6 .x30 (by decide),
+        reg_ne hr5 .x30 (by decide), reg_ne hr4 .x30 (by decide), hx30_3]
+    exact bsel64_bool (BitVec.ult (s.getReg .x28) (s.getReg rk)) (BitVec.ofNat 64 slot) (s.getReg .x18)
+  refine ⟨s10, hrun, by rw [hp10', hp9]; exact pc_add4 (k + 9) (by omega),
+    by rw [hcd10', hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3', hcd2', hcd1', hsc],
+    by rw [hc10, hc9, hc8, hc7, hc6, hc5, hc4, hc3, hc2, hc1, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc]; rfl,
+    by rw [reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), reg_ne hr8 _ (by decide), reg_ne hr7 _ (by decide), hx28_6],
+    hx18_10,
+    fun r h1 h2 h3 h4 h5 h6 h7 => by
+      rw [reg_ne hr10 r h1, reg_ne hr9 r h2, reg_ne hr8 r h7, reg_ne hr7 r h3, reg_ne hr6 r h4,
+          reg_ne hr5 r h2, reg_ne hr4 r h7, reg_ne hr3 r h6, reg_ne hr2 r h5, reg_ne hr1 r h5]⟩
+
+private theorem out_slot6_disjoint (m : Word → BitVec 8) (i j : Nat) (v : Word)
+    (hi : i < 6) (hj : j < 6) (hne : i ≠ j) :
+    readDword (writeDword m (OUT_BASE + BitVec.ofNat 64 (8 * i)) v) (OUT_BASE + BitVec.ofNat 64 (8 * j)) =
+      readDword m (OUT_BASE + BitVec.ofNat 64 (8 * j)) := by
+  have hout : OUT_BASE.toNat = 0x40004000 := rfl
+  have hpi : (OUT_BASE + BitVec.ofNat 64 (8 * i)).toNat = OUT_BASE.toNat + 8 * i := by
+    rw [BitVec.toNat_add, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  have hpj : (OUT_BASE + BitVec.ofNat 64 (8 * j)).toNat = OUT_BASE.toNat + 8 * j := by
+    rw [BitVec.toNat_add, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  apply readDword_writeDword_disjoint
+  · rw [hpi]; omega
+  · rw [hpj]; omega
+  · rw [hpi, hpj]; omega
+
+/-- Shared 10-step secret-independent epilogue storing `[x5, x6, x7, x8, x9, x18]` to `OUT_BASE[0..5]`. -/
+private theorem obs_epilogue6 (s : MachineState) (k stVal : Nat) (repReg : Reg)
+    (hk : k < 150) (hst : stVal < 4) (hrep10 : repReg ≠ .x10)
+    (hsc : s.code = loadWords CODE_BASE candidateWords)
+    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * k))
+    (hx1 : s.getReg .x1 = HALT_ADDR)
+    (hx16 : s.getReg .x16 = OUT_BASE)
+    (hf0 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * k)) = some (encode (.SD .x16 .x5 0#12)))
+    (hf1 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 1))) = some (encode (.SD .x16 .x6 8#12)))
+    (hf2 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 2))) = some (encode (.SD .x16 .x7 16#12)))
+    (hf3 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 3))) = some (encode (.SD .x16 .x8 24#12)))
+    (hf4 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 4))) = some (encode (.SD .x16 .x9 32#12)))
+    (hf5 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 5))) = some (encode (.SD .x16 .x18 40#12)))
+    (hf6 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 6))) = some (encode (.ADDI .x10 .x0 (BitVec.ofNat 12 stVal))))
+    (hf7 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 7))) = some (encode (.ADDI .x11 repReg 0#12)))
+    (hf8 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 8))) = some (encode (.ADDI .x12 .x0 0#12)))
+    (hf9 : loadWords CODE_BASE candidateWords (CODE_BASE + BitVec.ofNat 64 (4 * (k + 9))) = some (encode (.JALR .x0 .x1 0#12))) :
+    ∃ s',
+      stepNWithObs 10 s = some (s', epilogueObs6 k) ∧
+      s'.pc = HALT_ADDR ∧
+      s'.getReg .x10 = BitVec.ofNat 64 stVal ∧
+      s'.getReg .x11 = s.getReg repReg ∧
+      s'.getReg .x12 = 0#64 ∧
+      readOutWordsAt OUT_BASE s'.mem 6 =
+        [s.getReg .x5, s.getReg .x6, s.getReg .x7, s.getReg .x8, s.getReg .x9, s.getReg .x18] ∧
+      s'.cost = s.cost + {{ alu := 3, mem := 6, branch := 1 }} := by
+  have hf0' : s.code s.pc = some (encode (.SD .x16 .x5 0#12)) := by rw [hsc, hpc]; exact hf0
+  obtain ⟨s1, ho0, hp1', hcd1', hm1', hc1, hr1⟩ := mk_obs_mem hf0' trivial (step_SD s .x16 .x5 0#12 hf0' (by rw [hx16]; decide))
+  have hp1 : s1.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 1)) := by rw [hp1', hpc]; exact pc_add4 k (by omega)
+  have hx16_1 : s1.getReg .x16 = OUT_BASE := by rw [hr1, hx16]
+  have hf1' : s1.code s1.pc = some (encode (.SD .x16 .x6 8#12)) := by rw [hcd1', hsc, hp1]; exact hf1
+  obtain ⟨s2, ho1, hp2', hcd2', hm2', hc2, hr2⟩ := mk_obs_mem hf1' trivial (step_SD s1 .x16 .x6 8#12 hf1' (by rw [hx16_1]; decide))
+  have hp2 : s2.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 2)) := by rw [hp2', hp1]; exact pc_add4 (k + 1) (by omega)
+  have hx16_2 : s2.getReg .x16 = OUT_BASE := by rw [hr2, hx16_1]
+  have hf2' : s2.code s2.pc = some (encode (.SD .x16 .x7 16#12)) := by rw [hcd2', hcd1', hsc, hp2]; exact hf2
+  obtain ⟨s3, ho2, hp3', hcd3', hm3', hc3, hr3⟩ := mk_obs_mem hf2' trivial (step_SD s2 .x16 .x7 16#12 hf2' (by rw [hx16_2]; decide))
+  have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 3)) := by rw [hp3', hp2]; exact pc_add4 (k + 2) (by omega)
+  have hx16_3 : s3.getReg .x16 = OUT_BASE := by rw [hr3, hx16_2]
+  have hf3' : s3.code s3.pc = some (encode (.SD .x16 .x8 24#12)) := by rw [hcd3', hcd2', hcd1', hsc, hp3]; exact hf3
+  obtain ⟨s4, ho3, hp4', hcd4', hm4', hc4, hr4⟩ := mk_obs_mem hf3' trivial (step_SD s3 .x16 .x8 24#12 hf3' (by rw [hx16_3]; decide))
+  have hp4 : s4.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 4)) := by rw [hp4', hp3]; exact pc_add4 (k + 3) (by omega)
+  have hx16_4 : s4.getReg .x16 = OUT_BASE := by rw [hr4, hx16_3]
+  have hf4' : s4.code s4.pc = some (encode (.SD .x16 .x9 32#12)) := by rw [hcd4', hcd3', hcd2', hcd1', hsc, hp4]; exact hf4
+  obtain ⟨s5, ho4, hp5', hcd5', hm5', hc5, hr5⟩ := mk_obs_mem hf4' trivial (step_SD s4 .x16 .x9 32#12 hf4' (by rw [hx16_4]; decide))
+  have hp5 : s5.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 5)) := by rw [hp5', hp4]; exact pc_add4 (k + 4) (by omega)
+  have hx16_5 : s5.getReg .x16 = OUT_BASE := by rw [hr5, hx16_4]
+  have hf5' : s5.code s5.pc = some (encode (.SD .x16 .x18 40#12)) := by rw [hcd5', hcd4', hcd3', hcd2', hcd1', hsc, hp5]; exact hf5
+  obtain ⟨s6, ho5, hp6', hcd6', hm6', hc6, hr6⟩ := mk_obs_mem hf5' trivial (step_SD s5 .x16 .x18 40#12 hf5' (by rw [hx16_5]; decide))
+  have hp6 : s6.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 6)) := by rw [hp6', hp5]; exact pc_add4 (k + 5) (by omega)
+  have hf6' : s6.code s6.pc = some (encode (.ADDI .x10 .x0 (BitVec.ofNat 12 stVal))) := by rw [hcd6', hcd5', hcd4', hcd3', hcd2', hcd1', hsc, hp6]; exact hf6
+  obtain ⟨s7, ho6, hp7', hcd7', hm7', hc7, hr7⟩ := mk_obs_reg (by decide) hf6' trivial (step_ADDI s6 .x10 .x0 (BitVec.ofNat 12 stVal) hf6')
+  have hp7 : s7.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 7)) := by rw [hp7', hp6]; exact pc_add4 (k + 6) (by omega)
+  have hf7' : s7.code s7.pc = some (encode (.ADDI .x11 repReg 0#12)) := by rw [hcd7', hcd6', hcd5', hcd4', hcd3', hcd2', hcd1', hsc, hp7]; exact hf7
+  obtain ⟨s8, ho7, hp8', hcd8', hm8', hc8, hr8⟩ := mk_obs_reg (by decide) hf7' trivial (step_ADDI s7 .x11 repReg 0#12 hf7')
+  have hp8 : s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 8)) := by rw [hp8', hp7]; exact pc_add4 (k + 7) (by omega)
+  have hf8' : s8.code s8.pc = some (encode (.ADDI .x12 .x0 0#12)) := by rw [hcd8', hcd7', hcd6', hcd5', hcd4', hcd3', hcd2', hcd1', hsc, hp8]; exact hf8
+  obtain ⟨s9, ho8, hp9', hcd9', hm9', hc9, hr9⟩ := mk_obs_reg (by decide) hf8' trivial (step_ADDI s8 .x12 .x0 0#12 hf8')
+  have hp9 : s9.pc = CODE_BASE + BitVec.ofNat 64 (4 * (k + 9)) := by rw [hp9', hp8]; exact pc_add4 (k + 8) (by omega)
+  have hx1_9 : s9.getReg .x1 = HALT_ADDR := by
+    rw [reg_ne hr9 _ (by decide), reg_ne hr8 _ (by decide), reg_ne hr7 _ (by decide), hr6, hr5, hr4, hr3, hr2, hr1, hx1]
+  have hf9' : s9.code s9.pc = some (encode (.JALR .x0 .x1 0#12)) := by rw [hcd9', hcd8', hcd7', hcd6', hcd5', hcd4', hcd3', hcd2', hcd1', hsc, hp9]; exact hf9
+  have h9_raw := step_JALR s9 .x0 .x1 0#12 hf9' (by rw [hx1_9]; decide)
+  simp only [MachineState.setReg_x0] at h9_raw
+  obtain ⟨s10, ho9, hp10', _, hm10', hc10, hr10⟩ := mk_obs_pc hf9' trivial h9_raw
+  have hrun : stepNWithObs 10 s = some (s10, epilogueObs6 k) := by
+    rw [stepNWithObs_rw 9 s s1 _ ho0, stepNWithObs_rw 8 s1 s2 _ ho1, stepNWithObs_rw 7 s2 s3 _ ho2,
+        stepNWithObs_rw 6 s3 s4 _ ho3, stepNWithObs_rw 5 s4 s5 _ ho4, stepNWithObs_rw 4 s5 s6 _ ho5,
+        stepNWithObs_rw 3 s6 s7 _ ho6, stepNWithObs_rw 2 s7 s8 _ ho7, stepNWithObs_rw 1 s8 s9 _ ho8,
+        stepNWithObs_rw 0 s9 s10 _ ho9]
+    simp only [stepNWithObs, Option.map_some, epilogueObs6, memEv, aluEv, brEv, instrMemAddr, instrReadFootprint,
+      instrWriteFootprint, instrVarLatencyObs, instrCost, hpc, hp1, hp2, hp3, hp4, hp5, hp6, hp7, hp8, hp9,
+      hx16, hx16_1, hx16_2, hx16_3, hx16_4, hx16_5]
+  have hm10 : s10.mem =
+      writeDword (writeDword (writeDword (writeDword (writeDword (writeDword s.mem
+        (OUT_BASE + BitVec.ofNat 64 (8 * 0)) (s.getReg .x5))
+        (OUT_BASE + BitVec.ofNat 64 (8 * 1)) (s.getReg .x6))
+        (OUT_BASE + BitVec.ofNat 64 (8 * 2)) (s.getReg .x7))
+        (OUT_BASE + BitVec.ofNat 64 (8 * 3)) (s.getReg .x8))
+        (OUT_BASE + BitVec.ofNat 64 (8 * 4)) (s.getReg .x9))
+        (OUT_BASE + BitVec.ofNat 64 (8 * 5)) (s.getReg .x18) := by
+    have ha0 : OUT_BASE + BitVec.signExtend 64 0#12 = OUT_BASE + BitVec.ofNat 64 (8 * 0) := rfl
+    have ha1 : OUT_BASE + BitVec.signExtend 64 8#12 = OUT_BASE + BitVec.ofNat 64 (8 * 1) := rfl
+    have ha2 : OUT_BASE + BitVec.signExtend 64 16#12 = OUT_BASE + BitVec.ofNat 64 (8 * 2) := rfl
+    have ha3 : OUT_BASE + BitVec.signExtend 64 24#12 = OUT_BASE + BitVec.ofNat 64 (8 * 3) := rfl
+    have ha4 : OUT_BASE + BitVec.signExtend 64 32#12 = OUT_BASE + BitVec.ofNat 64 (8 * 4) := rfl
+    have ha5 : OUT_BASE + BitVec.signExtend 64 40#12 = OUT_BASE + BitVec.ofNat 64 (8 * 5) := rfl
+    simp only [hm10', hm9', hm8', hm7', hm6', hm5', hm4', hm3', hm2', hm1',
+        hx16_5, hx16_4, hx16_3, hx16_2, hx16_1, hx16, hr5, hr4, hr3, hr2, hr1,
+        ha0, ha1, ha2, ha3, ha4, ha5]
+  refine ⟨s10, hrun, by rw [hp10', hx1_9]; decide,
+    by rw [hr10, reg_ne hr9 _ (by decide), reg_ne hr8 _ (by decide), reg_eq hr7, MachineState.getReg_x0, BitVec.zero_add]; exact sext12_small stVal (by omega),
+    by rw [hr10, reg_ne hr9 _ (by decide), reg_eq hr8, reg_ne hr7 repReg hrep10, hr6, hr5, hr4, hr3, hr2, hr1]; exact BitVec.add_zero _,
+    by rw [hr10, reg_eq hr9, MachineState.getReg_x0]; decide, ?_, ?_⟩
+  · change [readDword s10.mem (OUT_BASE + BitVec.ofNat 64 (8 * 0)),
+            readDword s10.mem (OUT_BASE + BitVec.ofNat 64 (8 * 1)),
+            readDword s10.mem (OUT_BASE + BitVec.ofNat 64 (8 * 2)),
+            readDword s10.mem (OUT_BASE + BitVec.ofNat 64 (8 * 3)),
+            readDword s10.mem (OUT_BASE + BitVec.ofNat 64 (8 * 4)),
+            readDword s10.mem (OUT_BASE + BitVec.ofNat 64 (8 * 5))] = _
+    rw [hm10]
+    simp only [List.cons.injEq, and_true]
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+    · rw [out_slot6_disjoint _ 5 0 _ (by decide) (by decide) (by decide),
+          out_slot6_disjoint _ 4 0 _ (by decide) (by decide) (by decide),
+          out_slot6_disjoint _ 3 0 _ (by decide) (by decide) (by decide),
+          out_slot6_disjoint _ 2 0 _ (by decide) (by decide) (by decide),
+          out_slot6_disjoint _ 1 0 _ (by decide) (by decide) (by decide),
+          readDword_writeDword_same]
+    · rw [out_slot6_disjoint _ 5 1 _ (by decide) (by decide) (by decide),
+          out_slot6_disjoint _ 4 1 _ (by decide) (by decide) (by decide),
+          out_slot6_disjoint _ 3 1 _ (by decide) (by decide) (by decide),
+          out_slot6_disjoint _ 2 1 _ (by decide) (by decide) (by decide),
+          readDword_writeDword_same]
+    · rw [out_slot6_disjoint _ 5 2 _ (by decide) (by decide) (by decide),
+          out_slot6_disjoint _ 4 2 _ (by decide) (by decide) (by decide),
+          out_slot6_disjoint _ 3 2 _ (by decide) (by decide) (by decide),
+          readDword_writeDword_same]
+    · rw [out_slot6_disjoint _ 5 3 _ (by decide) (by decide) (by decide),
+          out_slot6_disjoint _ 4 3 _ (by decide) (by decide) (by decide),
+          readDword_writeDword_same]
+    · rw [out_slot6_disjoint _ 5 4 _ (by decide) (by decide) (by decide),
+          readDword_writeDword_same]
+    · rw [readDword_writeDword_same]
+  · rw [hc10, hc9, hc8, hc7, hc6, hc5, hc4, hc3, hc2, hc1,
+        CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc,
+        CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc]; rfl
+
+/-- Public-input / secret-state bundle for `bid(user, amount)` (`cmd = 0, closed = 0, user < 4`). -/
+def bidInit (user : Fin 4) (sec : BidMap4 × Word) : MachineState :=
+  initMachineState candidateWords [sec.1.b0, sec.1.b1, sec.1.b2, sec.1.b3, 0#64, 0#64]
+    0#64 (BitVec.ofNat 64 user.val) sec.2 0#64
+
+/-- Constant `ObsEvent` trace of `bid()` — 100% independent of ALL 4 secret bids AND secret `amount`! -/
+def bidConstTrace : List ObsEvent :=
+  prologueObs6 ++ [brEv 6, brEv 7, aluEv 8, brEv 9] ++
+  bidSlotObs {i_bid_slots[0]} ++ bidSlotObs {i_bid_slots[1]} ++
+  bidSlotObs {i_bid_slots[2]} ++ bidSlotObs {i_bid_slots[3]} ++
+  epilogueObs6 {i_bid_ep}
+
+/-- Exact constant-time `stepNWithObs` execution of `bid(user, amount)` over the full 4-slot map:
+    halts in 48 steps with secret-independent `bidConstTrace`, updates ONLY `bids[user] := amount`,
+    and stays strictly within `candidateCostBound`. -/
+theorem bid_stepNWithObs_exact (user : Fin 4) (sec : BidMap4 × Word) :
+    ∃ s',
+      stepNWithObs 48 (bidInit user sec) = some (s', bidConstTrace) ∧
+      s'.pc = HALT_ADDR ∧
+      s'.getReg .x10 = 0#64 ∧
+      s'.getReg .x11 = 0#64 ∧
+      s'.getReg .x12 = 0#64 ∧
+      readOutWordsAt OUT_BASE s'.mem 6 =
+        [ if BitVec.ofNat 64 user.val = 0#64 then sec.2 else sec.1.b0
+        , if BitVec.ofNat 64 user.val = 1#64 then sec.2 else sec.1.b1
+        , if BitVec.ofNat 64 user.val = 2#64 then sec.2 else sec.1.b2
+        , if BitVec.ofNat 64 user.val = 3#64 then sec.2 else sec.1.b3
+        , 0#64, 0#64 ] ∧
+      s'.cost = {{ alu := 32, mem := 12, branch := 4, mulDiv := 0 }} := by
+  obtain ⟨s6, hr6, hp6, hcd6, hco6, hx1, hx5, hx6, hx7, hx8, hx9, hx18, hx12, hx13, hx14, hx16⟩ :=
+    obs_prologue6 sec.1 0#64 0#64 0#64 (BitVec.ofNat 64 user.val) sec.2 0#64
+  have hf6 : s6.code s6.pc = some (encode (.BNE .x12 .x0 {((i_close - 6) * 4) & 0x1FFF}#13)) := by rw [hcd6, hp6]; exact hc_6
+  obtain ⟨s7, ho6, hp7', hcd7', _, hc7, hr7⟩ := mk_obs_pc hf6 rfl (step_BNE s6 .x12 .x0 {((i_close - 6) * 4) & 0x1FFF}#13 hf6 (by decide) (fun _ => by rw [hp6]; decide))
+  have hp7 : s7.pc = CODE_BASE + BitVec.ofNat 64 (4 * 7) := by rw [hp7', hx12, MachineState.getReg_x0, hp6]; decide
+  have hf7 : s7.code s7.pc = some (encode (.BNE .x9 .x0 {((i_rej - 7) * 4) & 0x1FFF}#13)) := by rw [hcd7', hcd6, hp7]; exact hc_7
+  obtain ⟨s8, ho7, hp8', hcd8', _, hc8, hr8⟩ := mk_obs_pc hf7 rfl (step_BNE s7 .x9 .x0 {((i_rej - 7) * 4) & 0x1FFF}#13 hf7 (by decide) (fun _ => by rw [hp7]; decide))
+  have hp8 : s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * 8) := by rw [hp8', hr7, hx9, MachineState.getReg_x0, hp7]; decide
+  have hf8 : s8.code s8.pc = some (encode (.ADDI .x28 .x0 4#12)) := by rw [hcd8', hcd7', hcd6, hp8]; exact hc_8
+  obtain ⟨s9, ho8, hp9', hcd9', _, hc9, hr9⟩ := mk_obs_reg (by decide) hf8 trivial (step_ADDI s8 .x28 .x0 4#12 hf8)
+  have hp9 : s9.pc = CODE_BASE + BitVec.ofNat 64 (4 * 9) := by rw [hp9', hp8]; decide
+  have hult4 : BitVec.ult (BitVec.ofNat 64 user.val) 4#64 = true := by
+    have hu : user.val < 4 := user.isLt
+    have h4 : (4#64 : Word).toNat = 4 := rfl
+    unfold BitVec.ult
+    rw [BitVec.toNat_ofNat, h4, Nat.mod_eq_of_lt (by omega)]
+    exact decide_eq_true hu
+  have hf9 : s9.code s9.pc = some (encode (.BGEU .x13 .x28 {((i_rej - 9) * 4) & 0x1FFF}#13)) := by rw [hcd9', hcd8', hcd7', hcd6, hp9]; exact hc_9
+  obtain ⟨s10, ho9, hp10', hcd10', _, hc10, hr10⟩ := mk_obs_pc hf9 rfl (step_BGEU s9 .x13 .x28 {((i_rej - 9) * 4) & 0x1FFF}#13 hf9 (by decide) (fun _ => by rw [hp9]; decide))
+  have hp10 : s10.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_bid_slots[0]}) := by
+    have hx13_9 : s9.getReg .x13 = BitVec.ofNat 64 user.val := by rw [reg_ne hr9 _ (by decide), hr8, hr7, hx13]
+    have hx28_9 : s9.getReg .x28 = 4#64 := by rw [reg_eq hr9, MachineState.getReg_x0]; decide
+    rw [hp10', hx13_9, hx28_9, hult4, hp9]; decide
+  have hcd10 : s10.code = loadWords CODE_BASE candidateWords := by rw [hcd10', hcd9', hcd8', hcd7', hcd6]
+  have hmid : stepNWithObs 4 s6 = some (s10, [brEv 6, brEv 7, aluEv 8, brEv 9]) := by
+    rw [stepNWithObs_rw 3 s6 s7 _ ho6, stepNWithObs_rw 2 s7 s8 _ ho7,
+        stepNWithObs_rw 1 s8 s9 _ ho8, stepNWithObs_rw 0 s9 s10 _ ho9]
+    simp only [stepNWithObs, Option.map_some, brEv, aluEv, instrMemAddr, instrReadFootprint,
+      instrWriteFootprint, instrVarLatencyObs, instrCost, hp6, hp7, hp8, hp9]
+  obtain ⟨b0s, hb0r, hb0p, hb0c, hb0co, hb0v, hb0pr⟩ :=
+    obs_bid_slot s10 {i_bid_slots[0]} 0 .x5 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      hcd10 hp10 hc_{i_bid_slots[0]} hc_{i_bid_slots[0]+1} hc_{i_bid_slots[0]+2} hc_{i_bid_slots[0]+3} hc_{i_bid_slots[0]+4} hc_{i_bid_slots[0]+5} hc_{i_bid_slots[0]+6}
+  obtain ⟨b1s, hb1r, hb1p, hb1c, hb1co, hb1v, hb1pr⟩ :=
+    obs_bid_slot b0s {i_bid_slots[1]} 1 .x6 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      hb0c hb0p hc_{i_bid_slots[1]} hc_{i_bid_slots[1]+1} hc_{i_bid_slots[1]+2} hc_{i_bid_slots[1]+3} hc_{i_bid_slots[1]+4} hc_{i_bid_slots[1]+5} hc_{i_bid_slots[1]+6}
+  obtain ⟨b2s, hb2r, hb2p, hb2c, hb2co, hb2v, hb2pr⟩ :=
+    obs_bid_slot b1s {i_bid_slots[2]} 2 .x7 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      hb1c hb1p hc_{i_bid_slots[2]} hc_{i_bid_slots[2]+1} hc_{i_bid_slots[2]+2} hc_{i_bid_slots[2]+3} hc_{i_bid_slots[2]+4} hc_{i_bid_slots[2]+5} hc_{i_bid_slots[2]+6}
+  obtain ⟨b3s, hb3r, hb3p, hb3c, hb3co, hb3v, hb3pr⟩ :=
+    obs_bid_slot b2s {i_bid_slots[3]} 3 .x8 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      hb2c hb2p hc_{i_bid_slots[3]} hc_{i_bid_slots[3]+1} hc_{i_bid_slots[3]+2} hc_{i_bid_slots[3]+3} hc_{i_bid_slots[3]+4} hc_{i_bid_slots[3]+5} hc_{i_bid_slots[3]+6}
+  have hb3_x1 : b3s.getReg .x1 = HALT_ADDR := by
+    rw [hb3pr _ (by decide) (by decide) (by decide) (by decide) (by decide),
+        hb2pr _ (by decide) (by decide) (by decide) (by decide) (by decide),
+        hb1pr _ (by decide) (by decide) (by decide) (by decide) (by decide),
+        hb0pr _ (by decide) (by decide) (by decide) (by decide) (by decide),
+        hr10, reg_ne hr9 _ (by decide), hr8, hr7, hx1]
+  have hb3_x16 : b3s.getReg .x16 = OUT_BASE := by
+    rw [hb3pr _ (by decide) (by decide) (by decide) (by decide) (by decide),
+        hb2pr _ (by decide) (by decide) (by decide) (by decide) (by decide),
+        hb1pr _ (by decide) (by decide) (by decide) (by decide) (by decide),
+        hb0pr _ (by decide) (by decide) (by decide) (by decide) (by decide),
+        hr10, reg_ne hr9 _ (by decide), hr8, hr7, hx16]
+  obtain ⟨sf, hfr, hfp, hx10f, hx11f, hx12f, houtf, hcostf⟩ :=
+    obs_epilogue6 b3s {i_bid_ep} 0 .x0 (by decide) (by decide) (by decide) hb3c hb3p hb3_x1 hb3_x16
+      hc_{i_bid_ep} hc_{i_bid_ep+1} hc_{i_bid_ep+2} hc_{i_bid_ep+3} hc_{i_bid_ep+4}
+      hc_{i_bid_ep+5} hc_{i_bid_ep+6} hc_{i_bid_ep+7} hc_{i_bid_ep+8} hc_{i_bid_ep+9}
+  have htot := stepNWithObs_trans (stepNWithObs_trans (stepNWithObs_trans (stepNWithObs_trans (stepNWithObs_trans (stepNWithObs_trans hr6 hmid) hb0r) hb1r) hb2r) hb3r) hfr
+  refine ⟨sf, ?_, hfp, hx10f, by simpa using hx11f, hx12f, ?_, ?_⟩
+  · simpa [bidInit, bidConstTrace, List.append_assoc] using htot
+  · rw [houtf,
+        hb3pr .x5 (by decide) (by decide) (by decide) (by decide) (by decide),
+        hb2pr .x5 (by decide) (by decide) (by decide) (by decide) (by decide),
+        hb1pr .x5 (by decide) (by decide) (by decide) (by decide) (by decide), hb0v,
+        hb3pr .x6 (by decide) (by decide) (by decide) (by decide) (by decide),
+        hb2pr .x6 (by decide) (by decide) (by decide) (by decide) (by decide), hb1v,
+        hb3pr .x7 (by decide) (by decide) (by decide) (by decide) (by decide), hb2v, hb3v,
+        hb3pr .x9 (by decide) (by decide) (by decide) (by decide) (by decide),
+        hb2pr .x9 (by decide) (by decide) (by decide) (by decide) (by decide),
+        hb1pr .x9 (by decide) (by decide) (by decide) (by decide) (by decide),
+        hb0pr .x9 (by decide) (by decide) (by decide) (by decide) (by decide),
+        hb3pr .x18 (by decide) (by decide) (by decide) (by decide) (by decide),
+        hb2pr .x18 (by decide) (by decide) (by decide) (by decide) (by decide),
+        hb1pr .x18 (by decide) (by decide) (by decide) (by decide) (by decide),
+        hb0pr .x18 (by decide) (by decide) (by decide) (by decide) (by decide)]
+    simp only [
+      hb2pr .x13 (by decide) (by decide) (by decide) (by decide) (by decide),
+      hb2pr .x14 (by decide) (by decide) (by decide) (by decide) (by decide),
+      hb2pr .x8  (by decide) (by decide) (by decide) (by decide) (by decide),
+      hb1pr .x13 (by decide) (by decide) (by decide) (by decide) (by decide),
+      hb1pr .x14 (by decide) (by decide) (by decide) (by decide) (by decide),
+      hb1pr .x7  (by decide) (by decide) (by decide) (by decide) (by decide),
+      hb1pr .x8  (by decide) (by decide) (by decide) (by decide) (by decide),
+      hb0pr .x13 (by decide) (by decide) (by decide) (by decide) (by decide),
+      hb0pr .x14 (by decide) (by decide) (by decide) (by decide) (by decide),
+      hb0pr .x6  (by decide) (by decide) (by decide) (by decide) (by decide),
+      hb0pr .x7  (by decide) (by decide) (by decide) (by decide) (by decide),
+      hb0pr .x8  (by decide) (by decide) (by decide) (by decide) (by decide),
+      hr10, reg_ne hr9 .x5 (by decide), reg_ne hr9 .x6 (by decide), reg_ne hr9 .x7 (by decide),
+      reg_ne hr9 .x8 (by decide), reg_ne hr9 .x9 (by decide), reg_ne hr9 .x18 (by decide),
+      reg_ne hr9 .x13 (by decide), reg_ne hr9 .x14 (by decide),
+      hr8, hr7, hx5, hx6, hx7, hx8, hx9, hx18, hx13, hx14]
+  · rw [hcostf, hb3co, hb2co, hb1co, hb0co, hc10, hc9, hc8, hc7, hco6]; rfl
+
+/-- Public-input / secret-4-slot-bid state for `close()` (`cmd = 1, closed = 0`). -/
+def closeInit (b : BidMap4) : MachineState :=
+  initMachineState candidateWords [b.b0, b.b1, b.b2, b.b3, 0#64, 0#64] 1#64 0#64 0#64 0#64
+
+/-- Constant `ObsEvent` trace of `close()` — 100% independent of ALL 4 secret bids `(b0, b1, b2, b3)`! -/
+def closeConstTrace : List ObsEvent :=
+  prologueObs6 ++
+  [brEv 6, aluEv {i_close}, brEv {i_close+1}, brEv {i_close+2}, aluEv {i_close+3}, aluEv {i_close+4}] ++
+  argmaxStepObs {i_arg_steps[0]} ++ argmaxStepObs {i_arg_steps[1]} ++ argmaxStepObs {i_arg_steps[2]} ++
+  [aluEv {i_close_set}] ++ epilogueObs6 {i_close_ep}
+
+/-- Exact constant-time `stepNWithObs` execution of branchless 4-slot `close()`:
+    halts in 53 steps with secret-independent `closeConstTrace`, `reply = closeDeclassify4 b`,
+    exact 6-word post-state `[b0, b1, b2, b3, 1, winner]`, and `cost ≤ candidateCostBound`. -/
+theorem close_stepNWithObs_exact (b : BidMap4) :
+    ∃ s',
+      stepNWithObs 53 (closeInit b) = some (s', closeConstTrace) ∧
+      s'.pc = HALT_ADDR ∧
+      s'.getReg .x10 = 0#64 ∧
+      s'.getReg .x11 = closeDeclassify4 b ∧
+      s'.getReg .x12 = 0#64 ∧
+      readOutWordsAt OUT_BASE s'.mem 6 = [b.b0, b.b1, b.b2, b.b3, 1#64, closeDeclassify4 b] ∧
+      s'.cost = {{ alu := 37, mem := 12, branch := 4, mulDiv := 0 }} := by
+  obtain ⟨s6, hr6, hp6, hcd6, hco6, hx1, hx5, hx6, hx7, hx8, hx9, _, hx12, _, _, hx16⟩ :=
+    obs_prologue6 b 0#64 0#64 1#64 0#64 0#64 0#64
+  have hf6 : s6.code s6.pc = some (encode (.BNE .x12 .x0 {((i_close - 6) * 4) & 0x1FFF}#13)) := by rw [hcd6, hp6]; exact hc_6
+  obtain ⟨s7, ho6, hp7', hcd7', _, hc7, hr7⟩ := mk_obs_pc hf6 rfl (step_BNE s6 .x12 .x0 {((i_close - 6) * 4) & 0x1FFF}#13 hf6 (by decide) (fun _ => by rw [hp6]; decide))
+  have hp7 : s7.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close}) := by rw [hp7', hx12, MachineState.getReg_x0, hp6]; decide
+  have hf7 : s7.code s7.pc = some (encode (.ADDI .x28 .x0 1#12)) := by rw [hcd7', hcd6, hp7]; exact hc_{i_close}
+  obtain ⟨s8, ho7, hp8', hcd8', _, hc8, hr8⟩ := mk_obs_reg (by decide) hf7 trivial (step_ADDI s7 .x28 .x0 1#12 hf7)
+  have hp8 : s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 1}) := by rw [hp8', hp7]; decide
+  have hf8 : s8.code s8.pc = some (encode (.BNE .x12 .x28 {((i_rec - (i_close + 1)) * 4) & 0x1FFF}#13)) := by rw [hcd8', hcd7', hcd6, hp8]; exact hc_{i_close + 1}
+  obtain ⟨s9, ho8, hp9', hcd9', _, hc9, hr9⟩ := mk_obs_pc hf8 rfl (step_BNE s8 .x12 .x28 {((i_rec - (i_close + 1)) * 4) & 0x1FFF}#13 hf8 (by decide) (fun _ => by rw [hp8]; decide))
+  have hp9 : s9.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 2}) := by
+    have hx12_8 : s8.getReg .x12 = 1#64 := by rw [reg_ne hr8 _ (by decide), hr7, hx12]
+    have hx28_8 : s8.getReg .x28 = 1#64 := by rw [reg_eq hr8, MachineState.getReg_x0]; decide
+    rw [hp9', hx12_8, hx28_8, hp8]; decide
+  have hf9 : s9.code s9.pc = some (encode (.BNE .x9 .x0 {((i_rej - (i_close + 2)) * 4) & 0x1FFF}#13)) := by rw [hcd9', hcd8', hcd7', hcd6, hp9]; exact hc_{i_close + 2}
+  obtain ⟨s10, ho9, hp10', hcd10', _, hc10, hr10⟩ := mk_obs_pc hf9 rfl (step_BNE s9 .x9 .x0 {((i_rej - (i_close + 2)) * 4) & 0x1FFF}#13 hf9 (by decide) (fun _ => by rw [hp9]; decide))
+  have hp10 : s10.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 3}) := by
+    rw [hp10', hr9, reg_ne hr8 _ (by decide), hr7, hx9, MachineState.getReg_x0, hp9]; decide
+  have hf10 : s10.code s10.pc = some (encode (.ADDI .x28 .x5 0#12)) := by rw [hcd10', hcd9', hcd8', hcd7', hcd6, hp10]; exact hc_{i_close + 3}
+  obtain ⟨s11, ho10, hp11', hcd11', _, hc11, hr11⟩ := mk_obs_reg (by decide) hf10 trivial (step_ADDI s10 .x28 .x5 0#12 hf10)
+  have hp11 : s11.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 4}) := by rw [hp11', hp10]; decide
+  have hf11 : s11.code s11.pc = some (encode (.ADDI .x18 .x0 0#12)) := by rw [hcd11', hcd10', hcd9', hcd8', hcd7', hcd6, hp11]; exact hc_{i_close + 4}
+  obtain ⟨s12, ho11, hp12', hcd12', _, hc12, hr12⟩ := mk_obs_reg (by decide) hf11 trivial (step_ADDI s11 .x18 .x0 0#12 hf11)
+  have hp12 : s12.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_arg_steps[0]}) := by rw [hp12', hp11]; decide
+  have hcd12 : s12.code = loadWords CODE_BASE candidateWords := by rw [hcd12', hcd11', hcd10', hcd9', hcd8', hcd7', hcd6]
+  have hmid : stepNWithObs 6 s6 = some (s12, [brEv 6, aluEv {i_close}, brEv {i_close+1}, brEv {i_close+2}, aluEv {i_close+3}, aluEv {i_close+4}]) := by
+    rw [stepNWithObs_rw 5 s6 s7 _ ho6, stepNWithObs_rw 4 s7 s8 _ ho7, stepNWithObs_rw 3 s8 s9 _ ho8,
+        stepNWithObs_rw 2 s9 s10 _ ho9, stepNWithObs_rw 1 s10 s11 _ ho10, stepNWithObs_rw 0 s11 s12 _ ho11]
+    simp only [stepNWithObs, Option.map_some, brEv, aluEv, instrMemAddr, instrReadFootprint,
+      instrWriteFootprint, instrVarLatencyObs, instrCost, hp6, hp7, hp8, hp9, hp10, hp11]
+  obtain ⟨a1, ha1r, ha1p, ha1c, ha1co, ha1v, ha1k, ha1pr⟩ :=
+    obs_argmax_step s12 {i_arg_steps[0]} 1 .x6 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      hcd12 hp12 hc_{i_arg_steps[0]} hc_{i_arg_steps[0]+1} hc_{i_arg_steps[0]+2} hc_{i_arg_steps[0]+3} hc_{i_arg_steps[0]+4}
+      hc_{i_arg_steps[0]+5} hc_{i_arg_steps[0]+6} hc_{i_arg_steps[0]+7} hc_{i_arg_steps[0]+8} hc_{i_arg_steps[0]+9}
+  obtain ⟨a2, ha2r, ha2p, ha2c, ha2co, ha2v, ha2k, ha2pr⟩ :=
+    obs_argmax_step a1 {i_arg_steps[1]} 2 .x7 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      ha1c ha1p hc_{i_arg_steps[1]} hc_{i_arg_steps[1]+1} hc_{i_arg_steps[1]+2} hc_{i_arg_steps[1]+3} hc_{i_arg_steps[1]+4}
+      hc_{i_arg_steps[1]+5} hc_{i_arg_steps[1]+6} hc_{i_arg_steps[1]+7} hc_{i_arg_steps[1]+8} hc_{i_arg_steps[1]+9}
+  obtain ⟨a3, ha3r, ha3p, ha3c, ha3co, _, ha3k, ha3pr⟩ :=
+    obs_argmax_step a2 {i_arg_steps[2]} 3 .x8 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      ha2c ha2p hc_{i_arg_steps[2]} hc_{i_arg_steps[2]+1} hc_{i_arg_steps[2]+2} hc_{i_arg_steps[2]+3} hc_{i_arg_steps[2]+4}
+      hc_{i_arg_steps[2]+5} hc_{i_arg_steps[2]+6} hc_{i_arg_steps[2]+7} hc_{i_arg_steps[2]+8} hc_{i_arg_steps[2]+9}
+  have hf_set : a3.code a3.pc = some (encode (.ADDI .x9 .x0 1#12)) := by rw [ha3c, ha3p]; exact hc_{i_close_set}
+  obtain ⟨s_cl, ho_cl, hp_cl', hcd_cl', _, hc_cl, hr_cl⟩ := mk_obs_reg (by decide) hf_set trivial (step_ADDI a3 .x9 .x0 1#12 hf_set)
+  have hp_cl : s_cl.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close_ep}) := by rw [hp_cl', ha3p]; decide
+  have hcl_run : stepNWithObs 1 a3 = some (s_cl, [aluEv {i_close_set}]) := by
+    rw [stepNWithObs_rw 0 a3 s_cl _ ho_cl]
+    simp only [stepNWithObs, Option.map_some, aluEv, instrMemAddr, instrReadFootprint,
+      instrWriteFootprint, instrVarLatencyObs, instrCost, ha3p]
+  have hscl_x1 : s_cl.getReg .x1 = HALT_ADDR := by
+    rw [reg_ne hr_cl _ (by decide),
+        ha3pr _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+        ha2pr _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+        ha1pr _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+        reg_ne hr12 _ (by decide), reg_ne hr11 _ (by decide), hr10, hr9, reg_ne hr8 _ (by decide), hr7, hx1]
+  have hscl_x16 : s_cl.getReg .x16 = OUT_BASE := by
+    rw [reg_ne hr_cl _ (by decide),
+        ha3pr _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+        ha2pr _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+        ha1pr _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+        reg_ne hr12 _ (by decide), reg_ne hr11 _ (by decide), hr10, hr9, reg_ne hr8 _ (by decide), hr7, hx16]
+  obtain ⟨sf, hfr, hfp, hx10f, hx11f, hx12f, houtf, hcostf⟩ :=
+    obs_epilogue6 s_cl {i_close_ep} 0 .x18 (by decide) (by decide) (by decide) (by rw [hcd_cl', ha3c]) hp_cl hscl_x1 hscl_x16
+      hc_{i_close_ep} hc_{i_close_ep+1} hc_{i_close_ep+2} hc_{i_close_ep+3} hc_{i_close_ep+4}
+      hc_{i_close_ep+5} hc_{i_close_ep+6} hc_{i_close_ep+7} hc_{i_close_ep+8} hc_{i_close_ep+9}
+  have hs12_x28 : s12.getReg .x28 = b.b0 := by
+    rw [reg_ne hr12 _ (by decide), reg_eq hr11, hr10, hr9, reg_ne hr8 _ (by decide), hr7, hx5]; exact BitVec.add_zero _
+  have hs12_x18 : s12.getReg .x18 = 0#64 := by rw [reg_eq hr12, MachineState.getReg_x0]; decide
+  have hs12_x6 : s12.getReg .x6 = b.b1 := by
+    rw [reg_ne hr12 _ (by decide), reg_ne hr11 _ (by decide), hr10, hr9, reg_ne hr8 _ (by decide), hr7, hx6]
+  have ha1_x7 : a1.getReg .x7 = b.b2 := by
+    rw [ha1pr _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+        reg_ne hr12 _ (by decide), reg_ne hr11 _ (by decide), hr10, hr9, reg_ne hr8 _ (by decide), hr7, hx7]
+  have ha2_x8 : a2.getReg .x8 = b.b3 := by
+    rw [ha2pr _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+        ha1pr _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+        reg_ne hr12 _ (by decide), reg_ne hr11 _ (by decide), hr10, hr9, reg_ne hr8 _ (by decide), hr7, hx8]
+  have hwin : s_cl.getReg .x18 = closeDeclassify4 b := by
+    rw [reg_ne hr_cl _ (by decide), ha3k, ha2v, ha2k, ha1v, ha1k, hs12_x28, hs12_x18, hs12_x6, ha1_x7, ha2_x8]
+    unfold closeDeclassify4
+    cases BitVec.ult b.b0 b.b1 <;> simp only [↓reduceIte, Bool.false_eq_true] <;>
+      (first | (cases BitVec.ult b.b1 b.b2 <;> simp) | (cases BitVec.ult b.b0 b.b2 <;> simp))
+  have htot := stepNWithObs_trans (stepNWithObs_trans (stepNWithObs_trans (stepNWithObs_trans (stepNWithObs_trans (stepNWithObs_trans hr6 hmid) ha1r) ha2r) ha3r) hcl_run) hfr
+  refine ⟨sf, ?_, hfp, hx10f, by rw [hx11f, hwin], hx12f, ?_, ?_⟩
+  · simpa [closeInit, closeConstTrace, List.append_assoc] using htot
+  · rw [houtf, hwin, reg_eq hr_cl]
+    simp only [
+      reg_ne hr_cl .x5 (by decide), reg_ne hr_cl .x6 (by decide), reg_ne hr_cl .x7 (by decide), reg_ne hr_cl .x8 (by decide),
+      ha3pr .x5 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+      ha3pr .x6 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+      ha3pr .x7 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+      ha3pr .x8 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+      ha2pr .x5 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+      ha2pr .x6 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+      ha2pr .x7 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+      ha2pr .x8 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+      ha1pr .x5 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+      ha1pr .x6 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+      ha1pr .x7 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+      ha1pr .x8 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+      reg_ne hr12 .x5 (by decide), reg_ne hr12 .x6 (by decide), reg_ne hr12 .x7 (by decide), reg_ne hr12 .x8 (by decide),
+      reg_ne hr11 .x5 (by decide), reg_ne hr11 .x6 (by decide), reg_ne hr11 .x7 (by decide), reg_ne hr11 .x8 (by decide),
+      hr10, hr9,
+      reg_ne hr8 .x5 (by decide), reg_ne hr8 .x6 (by decide), reg_ne hr8 .x7 (by decide), reg_ne hr8 .x8 (by decide),
+      hr7, hx5, hx6, hx7, hx8, MachineState.getReg_x0]; rfl
+  · rw [hcostf, hc_cl, ha3co, ha2co, ha1co, hc12, hc11, hc10, hc9, hc8, hc7, hco6]; rfl
 
 private theorem stepNWithObs_det_halt {{s : MachineState}} {{n1 n2 : Nat}}
     {{s1 s2 : MachineState}} {{tr1 tr2 : List ObsEvent}}
@@ -8681,45 +10798,143 @@ private theorem halt_no_step (s : MachineState)
     (hc : s.code = loadWords CODE_BASE candidateWords) (hp : s.pc = HALT_ADDR) :
     stepWithObs s = none := by
   have hnone : s.code s.pc = none := by
-    rw [hc, hp]
-    unfold loadWords
+    rw [hc, hp]; unfold loadWords
     have hoff : (HALT_ADDR - CODE_BASE).toNat / 4 ≥ candidateWords.length := by decide
     simp only [List.getElem?_eq_none hoff, ite_self]
   unfold stepWithObs step; rw [hnone]
 
-/-- **Core #6 + Core #3 `DeclassifyingNI` theorem for `SealedAuction.close()`:**
-    for ANY two secret-bid pairs `b1, b2` that agree on the declassified winner `argmax(bids)`,
-    both executions terminate, produce identical public outputs (`reply = winner`),
+/-- **Core #6 + Core #3 Constant-Time Non-Interference theorem for `SealedAuction.bid()`:**
+    for ANY public `user : Fin 4` and ANY two secret 4-slot bid maps + secret amounts,
+    both executions terminate in 48 steps, produce identical public outputs `(0, 0)`,
+    identical `ObsEvent` traces (`bidConstTrace`), and identical `CostVec`! -/
+theorem candidate_v3_sealed_auction_bid_ni (user : Fin 4) :
+    DeclassifyingNI
+      (fun (_ _ : BidMap4 × Word) => True)
+      (fun (_ : BidMap4 × Word) => ())
+      (Rv64RunOutcome (bidInit user) HALT_ADDR (fun s => (s.getReg .x10, s.getReg .x11))) := by
+  constructor
+  · intro x1 x2 _ _
+    constructor
+    · intro _; obtain ⟨s2, hr2, hh2, _, _, _, _, _⟩ := bid_stepNWithObs_exact user x2
+      exact ⟨⟨(s2.getReg .x10, s2.getReg .x11), bidConstTrace, s2.cost⟩, 48, s2, hr2, hh2, rfl, rfl⟩
+    · intro _; obtain ⟨s1, hr1, hh1, _, _, _, _, _⟩ := bid_stepNWithObs_exact user x1
+      exact ⟨⟨(s1.getReg .x10, s1.getReg .x11), bidConstTrace, s1.cost⟩, 48, s1, hr1, hh1, rfl, rfl⟩
+  · intro x1 x2 out1 out2 _ _ ⟨n1, s1, hr1, hh1, hp1, hc1⟩ ⟨n2, s2, hr2, hh2, hp2, hc2⟩
+    obtain ⟨s1', hr1', hh1', hx10_1, hx11_1, _, _, hcost1⟩ := bid_stepNWithObs_exact user x1
+    obtain ⟨s2', hr2', hh2', hx10_2, hx11_2, _, _, hcost2⟩ := bid_stepNWithObs_exact user x2
+    obtain ⟨_, hs1Eq, ht1Eq⟩ := stepNWithObs_det_halt hr1 hr1' hh1 hh1' halt_no_step rfl
+    obtain ⟨_, hs2Eq, ht2Eq⟩ := stepNWithObs_det_halt hr2 hr2' hh2 hh2' halt_no_step rfl
+    subst hs1Eq; subst hs2Eq
+    refine ⟨?_, ht1Eq.trans ht2Eq.symm, by rw [hc1, hc2, hcost1, hcost2]⟩
+    rw [hp1, hp2]; dsimp only; rw [hx10_1, hx10_2, hx11_1, hx11_2]
+
+/-- **Core #6 + Core #3 `DeclassifyingNI` theorem for `SealedAuction.close()` (full 4-slot map):**
+    for ANY two 4-slot secret bid maps `b1, b2` agreeing on `V3Semantics.v3ArgExtremum true`,
+    both executions terminate in 53 steps, produce identical public outputs (`reply = winner`),
     identical `ObsEvent` traces (`closeConstTrace`), and identical `CostVec`! -/
 theorem candidate_v3_sealed_auction_declassifying_ni :
     DeclassifyingNI
-      (fun (_ _ : Word × Word) => True)
-      closeDeclassify
+      (fun (_ _ : BidMap4) => True)
+      closeDeclassify4
       (Rv64RunOutcome closeInit HALT_ADDR (fun s => (s.getReg .x10, s.getReg .x11))) := by
   constructor
   · intro b1 b2 _ _
     constructor
-    · intro _; obtain ⟨s2, hr2, hh2, _, _, _, _⟩ := close_stepNWithObs_exact b2
-      exact ⟨⟨(s2.getReg .x10, s2.getReg .x11), closeConstTrace, s2.cost⟩, 18, s2, hr2, hh2, rfl, rfl⟩
-    · intro _; obtain ⟨s1, hr1, hh1, _, _, _, _⟩ := close_stepNWithObs_exact b1
-      exact ⟨⟨(s1.getReg .x10, s1.getReg .x11), closeConstTrace, s1.cost⟩, 18, s1, hr1, hh1, rfl, rfl⟩
+    · intro _; obtain ⟨s2, hr2, hh2, _, _, _, _, _⟩ := close_stepNWithObs_exact b2
+      exact ⟨⟨(s2.getReg .x10, s2.getReg .x11), closeConstTrace, s2.cost⟩, 53, s2, hr2, hh2, rfl, rfl⟩
+    · intro _; obtain ⟨s1, hr1, hh1, _, _, _, _, _⟩ := close_stepNWithObs_exact b1
+      exact ⟨⟨(s1.getReg .x10, s1.getReg .x11), closeConstTrace, s1.cost⟩, 53, s1, hr1, hh1, rfl, rfl⟩
   · intro b1 b2 out1 out2 _ hdecl ⟨n1, s1, hr1, hh1, hp1, hc1⟩ ⟨n2, s2, hr2, hh2, hp2, hc2⟩
-    obtain ⟨s1', hr1', hh1', hx10_1, hx11_1, _, hcost1⟩ := close_stepNWithObs_exact b1
-    obtain ⟨s2', hr2', hh2', hx10_2, hx11_2, _, hcost2⟩ := close_stepNWithObs_exact b2
+    obtain ⟨s1', hr1', hh1', hx10_1, hx11_1, _, _, hcost1⟩ := close_stepNWithObs_exact b1
+    obtain ⟨s2', hr2', hh2', hx10_2, hx11_2, _, _, hcost2⟩ := close_stepNWithObs_exact b2
     obtain ⟨_, hs1Eq, ht1Eq⟩ := stepNWithObs_det_halt hr1 hr1' hh1 hh1' halt_no_step rfl
     obtain ⟨_, hs2Eq, ht2Eq⟩ := stepNWithObs_det_halt hr2 hr2' hh2 hh2' halt_no_step rfl
     subst hs1Eq; subst hs2Eq
     refine ⟨?_, ht1Eq.trans ht2Eq.symm, by rw [hc1, hc2, hcost1, hcost2]⟩
     rw [hp1, hp2]; dsimp only; rw [hx10_1, hx10_2, hx11_1, hx11_2, hdecl]
 
+/-- **Real RV64IM `stepN` proof for `recover()` (`cmd = 2`) 1-step self-stabilization:**
+    from ANY corrupted `(b0, b1, b2, b3, closed, winner)` state, executing `cmd = 2` halts at
+    `HALT_ADDR` within `candidateCostBound` and restores `(!closed' → winner' = 0)` in 1 step! -/
+theorem candidate_v3_sealed_auction_recover_exec (b : BidMap4) (closed winner : Word) :
+    ∃ s' tr,
+      stepNWithObs 24 (initMachineState candidateWords [b.b0, b.b1, b.b2, b.b3, closed, winner] 2#64 0#64 0#64 0#64) =
+        some (s', tr) ∧
+      s'.pc = HALT_ADDR ∧
+      s'.getReg .x10 = 0#64 ∧
+      s'.cost.le (candidateCostBound.eval 6) ∧
+      let post := readOutWordsAt OUT_BASE s'.mem 6
+      (post.getD 4 0#64 = 0#64 ∨ post.getD 4 0#64 = 1#64) ∧
+      (post.getD 4 0#64 = 0#64 → post.getD 5 0#64 = 0#64) := by
+  obtain ⟨s6, hr6, hp6, hcd6, hco6, hx1, hx5, hx6, hx7, hx8, hx9, hx18, hx12, _, _, hx16⟩ :=
+    obs_prologue6 b closed winner 2#64 0#64 0#64 0#64
+  have hf6 : s6.code s6.pc = some (encode (.BNE .x12 .x0 {((i_close - 6) * 4) & 0x1FFF}#13)) := by rw [hcd6, hp6]; exact hc_6
+  obtain ⟨s7, ho6, hp7', hcd7', _, hc7, hr7⟩ := mk_obs_pc hf6 rfl (step_BNE s6 .x12 .x0 {((i_close - 6) * 4) & 0x1FFF}#13 hf6 (by decide) (fun _ => by rw [hp6]; decide))
+  have hp7 : s7.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close}) := by rw [hp7', hx12, MachineState.getReg_x0, hp6]; decide
+  have hf7 : s7.code s7.pc = some (encode (.ADDI .x28 .x0 1#12)) := by rw [hcd7', hcd6, hp7]; exact hc_{i_close}
+  obtain ⟨s8, ho7, hp8', hcd8', _, hc8, hr8⟩ := mk_obs_reg (by decide) hf7 trivial (step_ADDI s7 .x28 .x0 1#12 hf7)
+  have hp8 : s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_close + 1}) := by rw [hp8', hp7]; decide
+  have hf8 : s8.code s8.pc = some (encode (.BNE .x12 .x28 {((i_rec - (i_close + 1)) * 4) & 0x1FFF}#13)) := by rw [hcd8', hcd7', hcd6, hp8]; exact hc_{i_close + 1}
+  obtain ⟨s9, ho8, hp9', hcd9', _, hc9, hr9⟩ := mk_obs_pc hf8 rfl (step_BNE s8 .x12 .x28 {((i_rec - (i_close + 1)) * 4) & 0x1FFF}#13 hf8 (by decide) (fun _ => by rw [hp8]; decide))
+  have hp9 : s9.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rec}) := by
+    have hx12_8 : s8.getReg .x12 = 2#64 := by rw [reg_ne hr8 _ (by decide), hr7, hx12]
+    have hx28_8 : s8.getReg .x28 = 1#64 := by rw [reg_eq hr8, MachineState.getReg_x0]; decide
+    rw [hp9', hx12_8, hx28_8, hp8]; decide
+  have hf9 : s9.code s9.pc = some (encode (.ADDI .x28 .x0 2#12)) := by rw [hcd9', hcd8', hcd7', hcd6, hp9]; exact hc_{i_rec}
+  obtain ⟨s10, ho9, hp10', hcd10', _, hc10, hr10⟩ := mk_obs_reg (by decide) hf9 trivial (step_ADDI s9 .x28 .x0 2#12 hf9)
+  have hp10 : s10.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rec + 1}) := by rw [hp10', hp9]; decide
+  have hf10 : s10.code s10.pc = some (encode (.BNE .x12 .x28 {((i_rej - (i_rec + 1)) * 4) & 0x1FFF}#13)) := by rw [hcd10', hcd9', hcd8', hcd7', hcd6, hp10]; exact hc_{i_rec + 1}
+  obtain ⟨s11, ho10, hp11', hcd11', _, hc11, hr11⟩ := mk_obs_pc hf10 rfl (step_BNE s10 .x12 .x28 {((i_rej - (i_rec + 1)) * 4) & 0x1FFF}#13 hf10 (by decide) (fun _ => by rw [hp10]; decide))
+  have hp11 : s11.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rec + 2}) := by
+    have hx12_10 : s10.getReg .x12 = 2#64 := by rw [reg_ne hr10 _ (by decide), hr9, reg_ne hr8 _ (by decide), hr7, hx12]
+    have hx28_10 : s10.getReg .x28 = 2#64 := by rw [reg_eq hr10, MachineState.getReg_x0]; decide
+    rw [hp11', hx12_10, hx28_10, hp10]; decide
+  have hf11 : s11.code s11.pc = some (encode (.SLTU .x9 .x0 .x9)) := by rw [hcd11', hcd10', hcd9', hcd8', hcd7', hcd6, hp11]; exact hc_{i_rec + 2}
+  obtain ⟨s12, ho11, hp12', hcd12', _, hc12, hr12⟩ := mk_obs_reg (by decide) hf11 trivial (step_SLTU s11 .x9 .x0 .x9 hf11)
+  have hp12 : s12.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rec + 3}) := by rw [hp12', hp11]; decide
+  have hf12 : s12.code s12.pc = some (encode (.SUB .x28 .x0 .x9)) := by rw [hcd12', hcd11', hcd10', hcd9', hcd8', hcd7', hcd6, hp12]; exact hc_{i_rec + 3}
+  obtain ⟨s13, ho12, hp13', hcd13', _, hc13, hr13⟩ := mk_obs_reg (by decide) hf12 trivial (step_SUB s12 .x28 .x0 .x9 hf12)
+  have hp13 : s13.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rec + 4}) := by rw [hp13', hp12]; decide
+  have hf13 : s13.code s13.pc = some (encode (.AND .x18 .x18 .x28)) := by rw [hcd13', hcd12', hcd11', hcd10', hcd9', hcd8', hcd7', hcd6, hp13]; exact hc_{i_rec + 4}
+  obtain ⟨s14, ho13, hp14', hcd14', _, hc14, hr14⟩ := mk_obs_reg (by decide) hf13 trivial (step_AND s13 .x18 .x18 .x28 hf13)
+  have hp14 : s14.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rec_ep}) := by rw [hp14', hp13]; decide
+  have hmid : ∃ trm, stepNWithObs 8 s6 = some (s14, trm) := by
+    rw [stepNWithObs_rw 7 s6 s7 _ ho6, stepNWithObs_rw 6 s7 s8 _ ho7, stepNWithObs_rw 5 s8 s9 _ ho8,
+        stepNWithObs_rw 4 s9 s10 _ ho9, stepNWithObs_rw 3 s10 s11 _ ho10, stepNWithObs_rw 2 s11 s12 _ ho11,
+        stepNWithObs_rw 1 s12 s13 _ ho12, stepNWithObs_rw 0 s13 s14 _ ho13]
+    simp only [stepNWithObs, Option.map_some]
+    exact ⟨_, rfl⟩
+  obtain ⟨trm, hmidr⟩ := hmid
+  obtain ⟨sf, hfr, hfp, hx10f, _, _, houtf, hcostf⟩ :=
+    obs_epilogue6 s14 {i_rec_ep} 0 .x0 (by decide) (by decide) (by decide)
+      (by rw [hcd14', hcd13', hcd12', hcd11', hcd10', hcd9', hcd8', hcd7', hcd6]) hp14
+      (by rw [reg_ne hr14 _ (by decide), reg_ne hr13 _ (by decide), reg_ne hr12 _ (by decide), hr11, reg_ne hr10 _ (by decide), hr9, reg_ne hr8 _ (by decide), hr7, hx1])
+      (by rw [reg_ne hr14 _ (by decide), reg_ne hr13 _ (by decide), reg_ne hr12 _ (by decide), hr11, reg_ne hr10 _ (by decide), hr9, reg_ne hr8 _ (by decide), hr7, hx16])
+      hc_{i_rec_ep} hc_{i_rec_ep+1} hc_{i_rec_ep+2} hc_{i_rec_ep+3} hc_{i_rec_ep+4}
+      hc_{i_rec_ep+5} hc_{i_rec_ep+6} hc_{i_rec_ep+7} hc_{i_rec_ep+8} hc_{i_rec_ep+9}
+  refine ⟨sf, _, stepNWithObs_trans (stepNWithObs_trans hr6 hmidr) hfr, hfp, hx10f, ?_, ?_, ?_⟩
+  · rw [hcostf, hc14, hc13, hc12, hc11, hc10, hc9, hc8, hc7, hco6]
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv]
+  · rw [houtf]
+    change s14.getReg .x9 = 0#64 ∨ s14.getReg .x9 = 1#64
+    rw [reg_ne hr14 _ (by decide), reg_ne hr13 _ (by decide), reg_eq hr12]
+    cases BitVec.ult (s11.getReg .x0) (s11.getReg .x9) <;> simp
+  · rw [houtf]
+    change s14.getReg .x9 = 0#64 → s14.getReg .x18 = 0#64
+    intro h0
+    rw [reg_ne hr14 _ (by decide), reg_ne hr13 _ (by decide)] at h0
+    rw [reg_eq hr14, reg_eq hr13, MachineState.getReg_x0, h0]
+    have hz : (0#64 - 0#64 : Word) = 0#64 := rfl
+    rw [hz]; simp
+
 /-- **Core #4 `recover within 1 steps` + Budget theorem:**
     combines `auction_recover_within_1_step` (`SelfStabilizing 1`), `MAX_V3_CODE_WORDS`,
-    and `candidateCostBound.totalSteps 4 ≤ {budget_const}`. -/
+    and `candidateCostBound.totalSteps 6 ≤ {budget_const}`. -/
 theorem candidate_v3_sealed_auction_recover_and_budget :
     SelfStabilizing 1 auctionRecoverInv auctionRecoverStep ∧
     candidateCostBound.valid ∧
     candidateWords.length ≤ MAX_V3_CODE_WORDS ∧
-    candidateCostBound.totalSteps 4 ≤ {budget_const} :=
+    candidateCostBound.totalSteps 6 ≤ {budget_const} :=
   ⟨auction_recover_within_1_step, by decide, by decide, by decide⟩
 """
     return words, cost, sol
@@ -8727,32 +10942,51 @@ theorem candidate_v3_sealed_auction_recover_and_budget :
 
 def compile_v3_dbsp_running_sum(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     max_d = spec.max_len
+    buckets = spec.extra.get("buckets", 64)
+    max_diff = spec.extra.get("max_diff", 1_000_000)
+    max_total = spec.extra.get("max_total", 1_000_000_000_000)
     slope = spec.budget["linNum"]
     overhead = spec.budget["constVal"]
     within_slope = spec.extra.get("within_slope", 32)
     within_const = spec.extra.get("within_const", 64)
+    if buckets != 64:
+        raise RuntimeError(f"compile_v3_dbsp_running_sum expects buckets == 64, got {buckets}")
 
-    words = [
-        LD(5, 10, 0),        # 0  (pc+0):  x5 = acc = old_total
-        ADDI(10, 10, 8),     # 1  (pc+4):  x10 = &delta[0]
-        ADDI(7, 16, 8),      # 2  (pc+8):  x7  = OUT_BASE + 8
-        BEQ(12, 0, 32),      # 3  (pc+12): if len(delta) == 0 goto done (w11, pc+44)
-        # loop (w4, pc+16):
-        LD(6, 10, 0),        # 4  (pc+16): x6 = delta[i]
-        ADD(5, 5, 6),        # 5  (pc+20): acc += delta[i]
-        SD(7, 5, 0),         # 6  (pc+24): OUT_BASE[i+1] = acc
-        ADDI(10, 10, 8),     # 7  (pc+28): ptr_in += 8
-        ADDI(7, 7, 8),       # 8  (pc+32): ptr_out += 8
-        ADDI(12, 12, -1),    # 9  (pc+36): rem -= 1
-        BNE(12, 0, -24),     # 10 (pc+40): if rem != 0 goto loop (w4, pc+16)
-        # done (w11, pc+44):
-        SD(16, 5, 0),        # 11 (pc+44): OUT_BASE[0] = final_acc
-        ADDI(10, 5, 0),      # 12 (pc+48): x10 = final_acc
-        JALR(0, 1, 0),       # 13 (pc+52): ret
-    ]
-    cost = CostBound.linear(4, 3, 2, 2, 1, 2, 0, 0)
+    # Keyed 64-bucket DBSP stream binary over `initStreamChunkState standardV3Frame`:
+    #   IN_BASE[0..63]         = totals[0..63] (updated in-place per keyed delta entry!)
+    #   IN_BASE[64..64+2*m-1]  = flattened delta pairs (key_i, diff_i), m = len(delta) <= 256
+    #   OUT_BASE[0..2*m-1]     = emitted keyed running totals (key_i, running_total_i)
+    #   x10 return             = m = len(out)
+    # Exact cost: alu = 6*m + 5, mem = 6*m + 0, branch = 1*m + 2, mulDiv = 0 -> 13*m + 7 <= 16*m + 32!
+    a = _V3SymAsm()
+    a.emit("SRLI", 8, 12, 1)          # 0  (pc+0):  x8  = m = chunkWords.length / 2 = len(delta)
+    a.emit("ADDI", 5, 10, 512)        # 1  (pc+4):  x5  = IN_BASE + 8 * 64 = &delta[0]
+    a.emit("ADDI", 7, 16, 0)          # 2  (pc+8):  x7  = OUT_BASE = &out[0]
+    a.emit("ADDI", 12, 8, 0)          # 3  (pc+12): x12 = rem = m
+    a.emit("BEQ", 12, 0, "done")      # 4  (pc+16): if m == 0 goto done (w18, pc+72)
+    a.label("loop")
+    a.emit("LD", 6, 5, 0)             # 5  (pc+20): x6  = key = delta[i].key (< 64)
+    a.emit("LD", 9, 5, 8)             # 6  (pc+24): x9  = diff = delta[i].diff
+    a.emit("SLLI", 28, 6, 3)          # 7  (pc+28): x28 = 8 * key
+    a.emit("ADD", 28, 10, 28)         # 8  (pc+32): x28 = IN_BASE + 8 * key = &totals[key]
+    a.emit("LD", 29, 28, 0)           # 9  (pc+36): x29 = totals[key]
+    a.emit("ADD", 29, 29, 9)          # 10 (pc+40): x29 = totals[key] + diff
+    a.emit("SD", 28, 29, 0)           # 11 (pc+44): totals[key] = new_total
+    a.emit("SD", 7, 6, 0)             # 12 (pc+48): OUT_BASE[2*i]     = key
+    a.emit("SD", 7, 29, 8)            # 13 (pc+52): OUT_BASE[2*i + 1] = new_total
+    a.emit("ADDI", 5, 5, 16)          # 14 (pc+56): ptr_in  += 16
+    a.emit("ADDI", 7, 7, 16)          # 15 (pc+60): ptr_out += 16
+    a.emit("ADDI", 12, 12, -1)        # 16 (pc+64): rem -= 1
+    a.emit("BNE", 12, 0, "loop")      # 17 (pc+68): if rem != 0 goto loop (w5, pc+20)
+    a.label("done")
+    a.emit("ADDI", 10, 8, 0)          # 18 (pc+72): x10 = m = len(out)
+    a.emit("JALR", 0, 1, 0)           # 19 (pc+76): ret
+
+    words, leans = a.resolve()
+    cost = CostBound.linear(6, 5, 6, 0, 1, 2, 0, 0)
     words_lean = fmt_words_lean(words)
     cost_lean = cost.to_lean()
+    fetch_block = _V3SymAsm.emit_fetch_lemmas(leans, include_fetch_at=False)
 
     sol = f"""import Wrela.Constitution.Bridge
 import Wrela.Constitution.SpecBridge
@@ -8773,32 +11007,175 @@ theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 theorem candidate_cost_exact : candidateCostBound = {cost_lean} := rfl
 {STEP_OPAQUE_HELPERS}
 {COMMON_PURE_HELPERS}
+{fetch_block}
+/-- Keyed `DeltaEntry` matching `struct DeltaEntry {{ key : U64, diff : I64 }}` with `key < 64`. -/
+structure KeyedDeltaEntry where
+  key  : Fin 64
+  diff : Word
+  deriving DecidableEq, Repr
 
-/-- Exact architectural `I64` list sum for a delta chunk. -/
-def wordListSum : List Word → Word
+/-- Keyed 64-bucket state: `totals : Fin 64 → Word`. -/
+abbrev KeyedTotals := Fin 64 → Word
+
+/-- Single keyed delta update: increments bucket `e.key` and emits `(e.key, new_total)`. -/
+def applyKeyedStep (tot : KeyedTotals) (e : KeyedDeltaEntry) : KeyedTotals × (Word × Word) :=
+  let newVal := tot e.key + e.diff
+  (fun k => if k = e.key then newVal else tot k, (BitVec.ofNat 64 e.key.val, newVal))
+
+/-- Incremental keyed DBSP chunk update over a sequence of `KeyedDeltaEntry` records. -/
+def applyKeyedChunk (tot : KeyedTotals) : List KeyedDeltaEntry → KeyedTotals × List (Word × Word)
+  | []      => (tot, [])
+  | e :: es =>
+      let (tot1, o) := applyKeyedStep tot e
+      let (totF, os) := applyKeyedChunk tot1 es
+      (totF, o :: os)
+
+/-- Keyed architectural `Word` sum of all diffs targeting bucket `k`. -/
+def keyedWordSum (ds : List KeyedDeltaEntry) (k : Fin 64) : Word :=
+  match ds with
   | []      => 0#64
-  | x :: xs => x + wordListSum xs
+  | e :: es => (if e.key = k then e.diff else 0#64) + keyedWordSum es k
 
-/-- Productive DBSP `StreamSpec` over bounded `I64` delta chunks (`len ≤ {max_d}`). -/
-def dbspI64Stream : StreamSpec Word {{ ds : List Word // ds.length ≤ {max_d} }} Word where
-  initState  := 0#64
+/-- Keyed exact mathematical `Int` sum of all diffs targeting bucket `k`. -/
+def keyedIntSum (ds : List KeyedDeltaEntry) (k : Fin 64) : Int :=
+  match ds with
+  | []      => 0
+  | e :: es => (if e.key = k then I64.toSignedInt e.diff else 0) + keyedIntSum es k
+
+/-- Wire flattening of keyed delta pairs `[key_0, diff_0, key_1, diff_1, ...]`. -/
+def flattenKeyedDelta : List KeyedDeltaEntry → List Word
+  | []      => []
+  | e :: es => BitVec.ofNat 64 e.key.val :: e.diff :: flattenKeyedDelta es
+
+/-- Read `count` keyed output pairs `(key_i, running_total_i)` from `OUT_BASE`. -/
+def readKeyedOutPairs (m : Word → BitVec 8) (count : Nat) : List (Word × Word) :=
+  (List.range count).map (fun i =>
+    (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (2 * i))),
+     readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (2 * i + 1)))))
+
+/-- Productive keyed 64-bucket DBSP `StreamSpec` (`len(delta) ≤ {max_d}`). -/
+def candidateDbspKeyedStream : StreamSpec KeyedTotals {{ ds : List KeyedDeltaEntry // ds.length ≤ {max_d} }} (List (Word × Word)) where
+  initState  := fun _ => 0#64
   stateInv   := fun _ => True
-  tick       := fun st inp => .emit (st + wordListSum inp.val) (st + wordListSum inp.val)
+  tick       := fun st inp =>
+    let res := applyKeyedChunk st inp.val
+    .emit res.1 res.2
   chunkBound := fun inp => inp.val.length + 1
 
-/-- Standard `StreamAbiAdapter` matching `initStreamChunkState standardV3Frame`. -/
-def dbspI64Abi : StreamAbiAdapter Word {{ ds : List Word // ds.length ≤ {max_d} }} Word where
-  encodeState := fun st => [st]
-  encodeChunk := fun inp => inp.val
-  decodeState := fun s => readDword s.mem OUT_BASE
-  decodeOut   := fun s => s.getReg .x10
+/-- Standard `StreamAbiAdapter` encoding 64-bucket `totals` at `IN_BASE[0..63]` and
+    keyed delta pairs at `IN_BASE[64..64+2*m-1]`, streaming `(key_i, total_i)` to `OUT_BASE`. -/
+def dbspKeyedAbi : StreamAbiAdapter KeyedTotals {{ ds : List KeyedDeltaEntry // ds.length ≤ {max_d} }} (List (Word × Word)) where
+  encodeState := fun st => List.ofFn st
+  encodeChunk := fun inp => flattenKeyedDelta inp.val
+  decodeState := fun s => fun k => readDword s.mem (IN_BASE + BitVec.ofNat 64 (8 * k.val))
+  decodeOut   := fun s => readKeyedOutPairs s.mem (s.getReg .x10).toNat
   deltaLen    := fun inp => inp.val.length
 
-theorem dbspI64Stream_productive : ProductiveStream dbspI64Stream := by
-  refine ⟨trivial, fun inp => by simp [dbspI64Stream], fun st inp _ => ?_⟩
-  refine ⟨st + wordListSum inp.val, st + wordListSum inp.val, 1,
-    by simp [dbspI64Stream], ?_, trivial⟩
-  simp [runChunkFuel, dbspI64Stream]
+theorem candidateDbspKeyedStream_productive : ProductiveStream candidateDbspKeyedStream := by
+  refine ⟨trivial, fun inp => by simp [candidateDbspKeyedStream], fun st inp _ => ?_⟩
+  refine ⟨(applyKeyedChunk st inp.val).1, (applyKeyedChunk st inp.val).2, 1,
+    by simp [candidateDbspKeyedStream], ?_, trivial⟩
+  simp [runChunkFuel, candidateDbspKeyedStream]
+
+private theorem flattenKeyedDelta_length (ds : List KeyedDeltaEntry) :
+    (flattenKeyedDelta ds).length = 2 * ds.length := by
+  induction ds with
+  | nil => simp [flattenKeyedDelta]
+  | cons e es ih => simp [flattenKeyedDelta, ih]; omega
+
+private theorem flattenKeyedDelta_get_key (ds : List KeyedDeltaEntry) (i : Nat) (hi : i < ds.length) :
+    (flattenKeyedDelta ds)[2 * i]'(by rw [flattenKeyedDelta_length]; omega) =
+      BitVec.ofNat 64 (ds[i]'hi).key.val := by
+  induction ds generalizing i with
+  | nil => simp at hi
+  | cons e es ih =>
+    cases i with
+    | zero => rfl
+    | succ i' =>
+      have hi' : i' < es.length := by simp at hi; omega
+      simpa [flattenKeyedDelta, Nat.mul_succ, Nat.add_assoc] using ih i' hi'
+
+private theorem flattenKeyedDelta_get_diff (ds : List KeyedDeltaEntry) (i : Nat) (hi : i < ds.length) :
+    (flattenKeyedDelta ds)[2 * i + 1]'(by rw [flattenKeyedDelta_length]; omega) =
+      (ds[i]'hi).diff := by
+  induction ds generalizing i with
+  | nil => simp at hi
+  | cons e es ih =>
+    cases i with
+    | zero => rfl
+    | succ i' =>
+      have hi' : i' < es.length := by simp at hi; omega
+      simpa [flattenKeyedDelta, Nat.mul_succ, Nat.add_assoc] using ih i' hi'
+
+private theorem applyKeyedChunk_out_length (tot : KeyedTotals) (ds : List KeyedDeltaEntry) :
+    (applyKeyedChunk tot ds).2.length = ds.length := by
+  induction ds generalizing tot with
+  | nil => rfl
+  | cons e es ih =>
+    simp only [applyKeyedChunk, List.length_cons]
+    exact congrArg Nat.succ (ih (applyKeyedStep tot e).1)
+
+private theorem applyKeyedChunk_drop_succ (tot : KeyedTotals) (ds : List KeyedDeltaEntry) (idx : Nat)
+    (hidx : idx < ds.length) :
+    applyKeyedChunk tot (ds.drop idx) =
+      let (tot1, o) := applyKeyedStep tot (ds[idx]'hidx)
+      let (totF, os) := applyKeyedChunk tot1 (ds.drop (idx + 1))
+      (totF, o :: os) := by
+  rw [List.drop_eq_getElem_cons hidx]; rfl
+
+private theorem applyKeyedChunk_totals_eq (tot : KeyedTotals) (ds : List KeyedDeltaEntry) (k : Fin 64) :
+    (applyKeyedChunk tot ds).1 k = tot k + keyedWordSum ds k := by
+  induction ds generalizing tot with
+  | nil => simp [applyKeyedChunk, keyedWordSum]
+  | cons e es ih =>
+    simp only [applyKeyedChunk, keyedWordSum, applyKeyedStep]
+    rw [ih]
+    by_cases hke : k = e.key
+    · subst hke; simp [BitVec.add_assoc]
+    · have hne : e.key ≠ k := Ne.symm hke
+      simp [hke, hne]
+
+private theorem applyKeyedChunk_out_spec (tot : KeyedTotals) (ds : List KeyedDeltaEntry)
+    (i : Nat) (hi : i < ds.length) :
+    let out := (applyKeyedChunk tot ds).2
+    let hi' : i < out.length := by rw [applyKeyedChunk_out_length]; exact hi
+    (out[i]'hi').1 = BitVec.ofNat 64 (ds[i]'hi).key.val ∧
+    (out[i]'hi').2 = tot (ds[i]'hi).key + keyedWordSum (ds.take (i + 1)) (ds[i]'hi).key := by
+  induction ds generalizing tot i with
+  | nil => simp at hi
+  | cons e es ih =>
+    cases i with
+    | zero =>
+      simp only [applyKeyedChunk, applyKeyedStep, keyedWordSum, List.take_succ_cons, List.take_zero,
+        List.getElem_cons_zero, ↓reduceIte, BitVec.add_zero]
+      exact ⟨trivial, trivial⟩
+    | succ i' =>
+      have hi' : i' < es.length := by simp at hi; omega
+      obtain ⟨hk, hd⟩ := ih (applyKeyedStep tot e).1 i' hi'
+      refine ⟨?_, ?_⟩
+      · simpa [applyKeyedChunk] using hk
+      · simp only [applyKeyedChunk, List.getElem_cons_succ, List.take_succ_cons, keyedWordSum]
+        rw [hd]
+        simp only [applyKeyedStep]
+        by_cases heq : (es[i']'hi').key = e.key
+        · rw [heq]; simp only [↓reduceIte, BitVec.add_assoc]
+        · have hne' : e.key ≠ (es[i']'hi').key := Ne.symm heq
+          simp only [heq, hne', ↓reduceIte, BitVec.zero_add]
+
+private theorem keyedWordSum_eq_ofSignedInt (ds : List KeyedDeltaEntry) (k : Fin 64) :
+    keyedWordSum ds k = I64.ofSignedInt (keyedIntSum ds k) := by
+  induction ds with
+  | nil => rfl
+  | cons e es ih =>
+    simp only [keyedWordSum, keyedIntSum, ih]
+    by_cases h : e.key = k
+    · simp only [h, ↓reduceIte]
+      have hw : e.diff = I64.ofSignedInt (I64.toSignedInt e.diff) := (I64.ofSignedInt_toSignedInt e.diff).symm
+      conv => lhs; rw [hw]
+      unfold I64.ofSignedInt
+      exact (BitVec.ofInt_add (I64.toSignedInt e.diff) (keyedIntSum es k)).symm
+    · simp only [h, ↓reduceIte]
+      simp
 
 private theorem out_ptr_toNat (k : Nat) (hk : k ≤ MAX_ARRAY_LEN) :
     (OUT_BASE + BitVec.ofNat 64 (8 * k)).toNat = OUT_BASE.toNat + 8 * k := by
@@ -8816,6 +11193,28 @@ private theorem out_ptr_add8 (k : Nat) (hk : k < MAX_ARRAY_LEN) :
     Nat.lt_of_le_of_lt (Nat.add_le_add_right (Nat.add_le_add_left (Nat.mul_le_mul_left 8 (Nat.le_of_lt hk)) _) 8) (by decide)
   rw [BitVec.toNat_add, out_ptr_toNat k (Nat.le_of_lt hk), h8, out_ptr_toNat (k + 1) hk, Nat.mod_eq_of_lt h2, Nat.mul_succ, Nat.add_assoc]
 
+private theorem out_ptr_add16 (k : Nat) (hk : k + 2 ≤ MAX_ARRAY_LEN) :
+    (OUT_BASE + BitVec.ofNat 64 (8 * k)) + BitVec.signExtend 64 16#12 =
+      OUT_BASE + BitVec.ofNat 64 (8 * (k + 2)) := by
+  apply BitVec.eq_of_toNat_eq
+  have h16 : (BitVec.signExtend 64 16#12).toNat = 16 := rfl
+  have h2 : OUT_BASE.toNat + 8 * k + 16 < 2 ^ 64 := by
+    have : OUT_BASE.toNat = 0x40004000 := rfl
+    unfold MAX_ARRAY_LEN at hk; omega
+  rw [BitVec.toNat_add, out_ptr_toNat k (by omega), h16, out_ptr_toNat (k + 2) hk, Nat.mod_eq_of_lt h2]
+  omega
+
+private theorem ptr_add16 (k : Nat) (hk : k + 2 ≤ MAX_ARRAY_LEN) :
+    (IN_BASE + BitVec.ofNat 64 (8 * k)) + BitVec.signExtend 64 16#12 =
+      IN_BASE + BitVec.ofNat 64 (8 * (k + 2)) := by
+  apply BitVec.eq_of_toNat_eq
+  have h16 : (BitVec.signExtend 64 16#12).toNat = 16 := rfl
+  have h2 : IN_BASE.toNat + 8 * k + 16 < 2 ^ 64 := by
+    have : IN_BASE.toNat = 0x40000000 := rfl
+    unfold MAX_ARRAY_LEN at hk; omega
+  rw [BitVec.toNat_add, ptr_toNat k (by omega), h16, ptr_toNat (k + 2) hk, Nat.mod_eq_of_lt h2]
+  omega
+
 private theorem out_valid_dword (k : Nat) (hk : k < MAX_ARRAY_LEN) :
     isValidAlignedAddr (OUT_BASE + BitVec.ofNat 64 (8 * k) + BitVec.signExtend 64 0#12) 8 = true := by
   rw [add_zero_imm, isValidAlignedAddr_eq_true, out_ptr_toNat k (Nat.le_of_lt hk)]
@@ -8824,9 +11223,21 @@ private theorem out_valid_dword (k : Nat) (hk : k < MAX_ARRAY_LEN) :
   have hre : RAM_END.toNat = 0x40010000 := rfl
   unfold MAX_ARRAY_LEN at hk; omega
 
+private theorem out_valid_dword8 (k : Nat) (hk : k + 1 < MAX_ARRAY_LEN) :
+    isValidAlignedAddr (OUT_BASE + BitVec.ofNat 64 (8 * k) + BitVec.signExtend 64 8#12) 8 = true := by
+  rw [out_ptr_add8 k (by omega), isValidAlignedAddr_eq_true, out_ptr_toNat (k + 1) (by omega)]
+  have hout : OUT_BASE.toNat = 0x40004000 := rfl
+  have hrb : RAM_BASE.toNat = 0x40000000 := rfl
+  have hre : RAM_END.toNat = 0x40010000 := rfl
+  unfold MAX_ARRAY_LEN at hk; omega
+
 private theorem in_valid_dword_zero (k : Nat) (hk : k < MAX_ARRAY_LEN) :
     isValidAlignedAddr (IN_BASE + BitVec.ofNat 64 (8 * k) + BitVec.signExtend 64 0#12) 8 = true := by
   rw [add_zero_imm]; exact inBase_valid_dword k hk
+
+private theorem in_valid_dword8 (k : Nat) (hk : k + 1 < MAX_ARRAY_LEN) :
+    isValidAlignedAddr (IN_BASE + BitVec.ofNat 64 (8 * k) + BitVec.signExtend 64 8#12) 8 = true := by
+  rw [ptr_add8 k (by omega)]; exact inBase_valid_dword (k + 1) hk
 
 private theorem write_out_preserves_in (m : Word → BitVec 8) (outIdx inIdx : Nat) (v : Word)
     (ho : outIdx < MAX_ARRAY_LEN) (hi : inIdx < MAX_ARRAY_LEN) :
@@ -8841,6 +11252,45 @@ private theorem write_out_preserves_in (m : Word → BitVec 8) (outIdx inIdx : N
   · rw [ptr_toNat inIdx (by unfold MAX_ARRAY_LEN; omega)]; omega
   · right; rw [ptr_toNat inIdx (by unfold MAX_ARRAY_LEN; omega), out_ptr_toNat outIdx (by unfold MAX_ARRAY_LEN; omega)]; omega
 
+private theorem write_in_preserves_out (m : Word → BitVec 8) (inIdx outIdx : Nat) (v : Word)
+    (hi : inIdx < MAX_ARRAY_LEN) (ho : outIdx < MAX_ARRAY_LEN) :
+    readDword (writeDword m (IN_BASE + BitVec.ofNat 64 (8 * inIdx)) v)
+      (OUT_BASE + BitVec.ofNat 64 (8 * outIdx)) =
+      readDword m (OUT_BASE + BitVec.ofNat 64 (8 * outIdx)) := by
+  have hout : OUT_BASE.toNat = 0x40004000 := rfl
+  have hinb : IN_BASE.toNat = 0x40000000 := rfl
+  unfold MAX_ARRAY_LEN at ho hi
+  apply readDword_writeDword_disjoint
+  · rw [ptr_toNat inIdx (by unfold MAX_ARRAY_LEN; omega)]; omega
+  · rw [out_ptr_toNat outIdx (by unfold MAX_ARRAY_LEN; omega)]; omega
+  · left; rw [ptr_toNat inIdx (by unfold MAX_ARRAY_LEN; omega), out_ptr_toNat outIdx (by unfold MAX_ARRAY_LEN; omega)]; omega
+
+private theorem write_in_preserves_other_in (m : Word → BitVec 8) (i j : Nat) (v : Word)
+    (hi : i < MAX_ARRAY_LEN) (hj : j < MAX_ARRAY_LEN) (hne : i ≠ j) :
+    readDword (writeDword m (IN_BASE + BitVec.ofNat 64 (8 * i)) v)
+      (IN_BASE + BitVec.ofNat 64 (8 * j)) =
+      readDword m (IN_BASE + BitVec.ofNat 64 (8 * j)) := by
+  have hinb : IN_BASE.toNat = 0x40000000 := rfl
+  unfold MAX_ARRAY_LEN at hi hj
+  apply readDword_writeDword_disjoint
+  · rw [ptr_toNat i (by unfold MAX_ARRAY_LEN; omega)]; omega
+  · rw [ptr_toNat j (by unfold MAX_ARRAY_LEN; omega)]; omega
+  · rw [ptr_toNat i (by unfold MAX_ARRAY_LEN; omega), ptr_toNat j (by unfold MAX_ARRAY_LEN; omega)]
+    omega
+
+private theorem write_out_preserves_other_out (m : Word → BitVec 8) (i j : Nat) (v : Word)
+    (hi : i < MAX_ARRAY_LEN) (hj : j < MAX_ARRAY_LEN) (hne : i ≠ j) :
+    readDword (writeDword m (OUT_BASE + BitVec.ofNat 64 (8 * i)) v)
+      (OUT_BASE + BitVec.ofNat 64 (8 * j)) =
+      readDword m (OUT_BASE + BitVec.ofNat 64 (8 * j)) := by
+  have hout : OUT_BASE.toNat = 0x40004000 := rfl
+  unfold MAX_ARRAY_LEN at hi hj
+  apply readDword_writeDword_disjoint
+  · rw [out_ptr_toNat i (by unfold MAX_ARRAY_LEN; omega)]; omega
+  · rw [out_ptr_toNat j (by unfold MAX_ARRAY_LEN; omega)]; omega
+  · rw [out_ptr_toNat i (by unfold MAX_ARRAY_LEN; omega), out_ptr_toNat j (by unfold MAX_ARRAY_LEN; omega)]
+    omega
+
 private theorem bv64_add_neg1 (k : Nat) (hk : 1 ≤ k) (hmax : k ≤ MAX_ARRAY_LEN) :
     BitVec.ofNat 64 k + BitVec.signExtend 64 0xfff#12 = BitVec.ofNat 64 (k - 1) := by
   apply BitVec.eq_of_toNat_eq
@@ -8848,265 +11298,542 @@ private theorem bv64_add_neg1 (k : Nat) (hk : 1 ≤ k) (hmax : k ≤ MAX_ARRAY_L
   rw [BitVec.toNat_add, hm1, bv64_toNat_ofNat_lt k hmax, bv64_toNat_ofNat_lt (k - 1) (by omega)]
   unfold MAX_ARRAY_LEN at hmax; omega
 
-private theorem wordListSum_drop_succ (xs : List Word) (k : Nat) (hk : k < xs.length) :
-    wordListSum (xs.drop k) = xs[k]'hk + wordListSum (xs.drop (k + 1)) := by
-  rw [List.drop_eq_getElem_cons hk]; rfl
+private theorem key_shl3_eq (k : Fin 64) :
+    BitVec.ofNat 64 k.val <<< 3 = BitVec.ofNat 64 (8 * k.val) := by
+  apply BitVec.eq_of_toNat_eq
+  have hk := k.isLt
+  simp only [BitVec.toNat_shiftLeft, BitVec.toNat_ofNat, Nat.shiftLeft_eq]
+  rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  omega
+
+private theorem chunk_len_shr1 (m : Nat) (hm : m ≤ {max_d}) :
+    BitVec.ushiftRight (BitVec.ofNat 64 (2 * m)) 1 = BitVec.ofNat 64 m := by
+  apply BitVec.eq_of_toNat_eq
+  change ((BitVec.ofNat 64 (2 * m)) >>> 1).toNat = (BitVec.ofNat 64 m).toNat
+  rw [BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]
+  rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  omega
 
 /-- **Full Constitutional `TotalCorrectStream` Proof (`Wrela.Constitution.SpecBridge`):**
-    proves `candidateWords` implements `dbspI64Stream` over `standardV3Frame` with exact
-    change-proportional DBSP cost bound `≤ {slope} * len(delta) + {overhead}`! -/
+    proves `candidateWords` implements the keyed 64-bucket DBSP stream `candidateDbspKeyedStream`
+    over `standardV3Frame` with exact change-proportional cost `13 * len(delta) + 7 ≤ {slope} * len(delta) + {overhead}`! -/
 theorem candidate_v3_dbsp_total_correct_stream :
-    TotalCorrectStream standardV3Frame dbspI64Stream dbspI64Abi candidateWords candidateCostBound {slope} {overhead} := by
-  refine ⟨by decide, by decide, dbspI64Stream_productive, fun dLen => ?_, fun st inp _ => ?_⟩
+    TotalCorrectStream standardV3Frame candidateDbspKeyedStream dbspKeyedAbi candidateWords candidateCostBound {slope} {overhead} := by
+  refine ⟨by decide, by decide, candidateDbspKeyedStream_productive, fun dLen => ?_, fun st inp _ => ?_⟩
   · simp only [CostBound.totalSteps, CostBound.eval, CostVec.total, AxisBound.eval,
       candidateCostBound, ceilDiv_one]
     omega
   · rcases inp with ⟨ds, hds⟩
-    have hlen_bound : (st :: ds).length ≤ MAX_ARRAY_LEN := by
-      simp only [List.length_cons]; unfold MAX_ARRAY_LEN; omega
-    have hc0  := fetch_at 0  _ (.LD   .x5 .x10 0#12) rfl rfl (by decide)
-    have hc1  := fetch_at 1  _ (.ADDI .x10 .x10 8#12) rfl rfl (by decide)
-    have hc2  := fetch_at 2  _ (.ADDI .x7 .x16 8#12) rfl rfl (by decide)
-    have hc3  := fetch_at 3  _ (.BEQ  .x12 .x0 32#13) rfl rfl (by decide)
-    have hc4  := fetch_at 4  _ (.LD   .x6 .x10 0#12) rfl rfl (by decide)
-    have hc5  := fetch_at 5  _ (.ADD  .x5 .x5 .x6) rfl rfl (by decide)
-    have hc6  := fetch_at 6  _ (.SD   .x7 .x5 0#12) rfl rfl (by decide)
-    have hc7  := fetch_at 7  _ (.ADDI .x10 .x10 8#12) rfl rfl (by decide)
-    have hc8  := fetch_at 8  _ (.ADDI .x7 .x7 8#12) rfl rfl (by decide)
-    have hc9  := fetch_at 9  _ (.ADDI .x12 .x12 0xfff#12) rfl rfl (by decide)
-    have hc10 := fetch_at 10 _ (.BNE  .x12 .x0 (BitVec.ofNat 13 (8192 - 24))) rfl rfl (by decide)
-    have hc11 := fetch_at 11 _ (.SD   .x16 .x5 0#12) rfl rfl (by decide)
-    have hc12 := fetch_at 12 _ (.ADDI .x10 .x5 0#12) rfl rfl (by decide)
-    have hc13 := fetch_at 13 _ (.JALR .x0 .x1 0#12) rfl rfl (by decide)
-    -- Epilogue helper from w11 (pc+44)
+    have hlen_all : (List.ofFn st ++ flattenKeyedDelta ds).length ≤ MAX_ARRAY_LEN := by
+      rw [List.length_append, List.length_ofFn, flattenKeyedDelta_length]
+      unfold MAX_ARRAY_LEN; omega
+    -- Epilogue helper from w18 (pc+72)
     have hepi : ∀ (sd : MachineState),
         sd.code = loadWords CODE_BASE candidateWords →
-        sd.pc = CODE_BASE + 44#64 →
+        sd.pc = CODE_BASE + 72#64 →
         sd.getReg .x1 = HALT_ADDR →
-        sd.getReg .x5 = st + wordListSum ds →
-        sd.getReg .x16 = OUT_BASE →
-        ∃ sf, stepN 3 sd = some sf ∧ sf.pc = HALT_ADDR ∧
-          readDword sf.mem OUT_BASE = st + wordListSum ds ∧
-          sf.getReg .x10 = st + wordListSum ds ∧
-          sf.cost = sd.cost + {{ alu := 1, mem := 1, branch := 1, mulDiv := 0 }} := by
-      intro sd hcd hpd hx1 hx5 hx16
+        sd.getReg .x8 = BitVec.ofNat 64 ds.length →
+        ∃ sf, stepN 2 sd = some sf ∧ sf.pc = HALT_ADDR ∧
+          sf.mem = sd.mem ∧
+          sf.getReg .x10 = BitVec.ofNat 64 ds.length ∧
+          sf.cost = sd.cost + {{ alu := 1, mem := 0, branch := 1, mulDiv := 0 }} := by
+      intro sd hcd hpd hx1 hx8
       obtain ⟨e1, he1, hep1', hecd1', hem1', heco1, her1⟩ :=
-        mk_step_mem (step_SD sd .x16 .x5 0#12 (by rw [hcd, hpd]; exact hc11) (by rw [hx16]; decide))
-      have hep1 : e1.pc = CODE_BASE + 48#64 := by rw [hep1', hpd]; rfl
-      have hecd1 : e1.code = loadWords CODE_BASE candidateWords := by rw [hecd1', hcd]
-      obtain ⟨e2, he2, hep2', hecd2', hem2', heco2, her2⟩ :=
-        mk_step_reg (by decide) (step_ADDI e1 .x10 .x5 0#12 (by rw [hecd1, hep1]; exact hc12))
-      have hep2 : e2.pc = CODE_BASE + 52#64 := by rw [hep2', hep1]; rfl
-      have he2_x1 : e2.getReg .x1 = HALT_ADDR := by rw [reg_ne her2 _ (by decide), her1, hx1]
-      have he3_raw := step_JALR e2 .x0 .x1 0#12 (by rw [hecd2', hecd1, hep2]; exact hc13) (by rw [he2_x1]; rfl)
-      simp only [MachineState.setReg_x0] at he3_raw
-      obtain ⟨e3, he3, hep3', _, hem3', heco3, her3⟩ := mk_step_pc he3_raw
-      refine ⟨e3, by rw [stepN_cons 2 sd e1 he1, stepN_cons 1 e1 e2 he2, stepN_cons 0 e2 e3 he3, stepN_zero],
-        by rw [hep3', he2_x1]; rfl, ?_, ?_, ?_⟩
-      · rw [hem3', hem2', hem1', hx16, add_zero_imm, hx5, readDword_writeDword_same]
-      · rw [her3, reg_eq her2, her1, hx5, add_zero_imm]
-      · rw [heco3, heco2, heco1, CostVec.add_assoc, CostVec.add_assoc]; rfl
-    -- Loop induction over remaining delta elements
-    have hloop : ∀ (rem idx : Nat) (acc : Word) (s : MachineState),
-        1 ≤ rem → idx + rem = ds.length →
+        mk_step_reg (by decide) (step_ADDI sd .x10 .x8 0#12 (by rw [hcd, hpd]; exact hc_18))
+      have hep1 : e1.pc = CODE_BASE + 76#64 := by rw [hep1', hpd]; rfl
+      have he1_x1 : e1.getReg .x1 = HALT_ADDR := by rw [reg_ne her1 _ (by decide), hx1]
+      have he2_raw := step_JALR e1 .x0 .x1 0#12 (by rw [hecd1', hcd, hep1]; exact hc_19) (by rw [he1_x1]; rfl)
+      simp only [MachineState.setReg_x0] at he2_raw
+      obtain ⟨e2, he2, hep2', _, hem2', heco2, her2⟩ := mk_step_pc he2_raw
+      refine ⟨e2, by rw [stepN_cons 1 sd e1 he1, stepN_cons 0 e1 e2 he2, stepN_zero],
+        by rw [hep2', he1_x1]; rfl, by rw [hem2', hem1'],
+        by rw [her2, reg_eq her1, hx8, add_zero_imm],
+        by rw [heco2, heco1, CostVec.add_assoc]; rfl⟩
+    -- Main keyed bucket update loop induction from w5 (pc+20)
+    have hloop : ∀ (rem idx : Nat) (curTot : KeyedTotals) (prevOut : List (Word × Word)) (s : MachineState),
+        1 ≤ rem → idx + rem = ds.length → prevOut.length = idx →
         s.code = loadWords CODE_BASE candidateWords →
-        s.pc = CODE_BASE + 16#64 →
+        s.pc = CODE_BASE + 20#64 →
         s.getReg .x1 = HALT_ADDR →
-        s.getReg .x5 = acc →
-        s.getReg .x7 = OUT_BASE + BitVec.ofNat 64 (8 * (idx + 1)) →
-        s.getReg .x10 = IN_BASE + BitVec.ofNat 64 (8 * (idx + 1)) →
+        s.getReg .x5 = IN_BASE + BitVec.ofNat 64 (8 * (64 + 2 * idx)) →
+        s.getReg .x7 = OUT_BASE + BitVec.ofNat 64 (8 * (2 * idx)) →
+        s.getReg .x8 = BitVec.ofNat 64 ds.length →
+        s.getReg .x10 = IN_BASE →
         s.getReg .x12 = BitVec.ofNat 64 rem →
-        s.getReg .x16 = OUT_BASE →
-        (∀ k (hk : k < ds.length), idx ≤ k → readDword s.mem (IN_BASE + BitVec.ofNat 64 (8 * (k + 1))) = ds[k]'hk) →
+        (∀ k : Fin 64, readDword s.mem (IN_BASE + BitVec.ofNat 64 (8 * k.val)) = curTot k) →
+        (∀ j (hj : j < ds.length), idx ≤ j →
+          readDword s.mem (IN_BASE + BitVec.ofNat 64 (8 * (64 + 2 * j))) = BitVec.ofNat 64 (ds[j]'hj).key.val ∧
+          readDword s.mem (IN_BASE + BitVec.ofNat 64 (8 * (64 + 2 * j + 1))) = (ds[j]'hj).diff) →
+        (∀ j (hj : j < prevOut.length),
+          readDword s.mem (OUT_BASE + BitVec.ofNat 64 (8 * (2 * j))) = (prevOut[j]'hj).1 ∧
+          readDword s.mem (OUT_BASE + BitVec.ofNat 64 (8 * (2 * j + 1))) = (prevOut[j]'hj).2) →
+        let res := applyKeyedChunk curTot (ds.drop idx)
         ∃ steps s',
           stepN steps s = some s' ∧
-          s'.pc = CODE_BASE + 44#64 ∧
+          s'.pc = CODE_BASE + 72#64 ∧
           s'.code = loadWords CODE_BASE candidateWords ∧
           s'.getReg .x1 = HALT_ADDR ∧
-          s'.getReg .x5 = acc + wordListSum (ds.drop idx) ∧
-          s'.getReg .x16 = OUT_BASE ∧
-          s'.cost.le (s.cost + {{ alu := 4 * rem, mem := 2 * rem, branch := rem, mulDiv := 0 }}) := by
+          s'.getReg .x8 = BitVec.ofNat 64 ds.length ∧
+          (∀ k : Fin 64, readDword s'.mem (IN_BASE + BitVec.ofNat 64 (8 * k.val)) = res.1 k) ∧
+          (∀ j (hj : j < (prevOut ++ res.2).length),
+            readDword s'.mem (OUT_BASE + BitVec.ofNat 64 (8 * (2 * j))) = ((prevOut ++ res.2)[j]'hj).1 ∧
+            readDword s'.mem (OUT_BASE + BitVec.ofNat 64 (8 * (2 * j + 1))) = ((prevOut ++ res.2)[j]'hj).2) ∧
+          s'.cost.le (s.cost + {{ alu := 6 * rem, mem := 6 * rem, branch := rem, mulDiv := 0 }}) := by
       intro rem
       induction rem with
-      | zero => intro _ _ _ h; omega
+      | zero => intro _ _ _ _ h; omega
       | succ r ih =>
-        intro idx acc s _ hsum hsc hpc hx1 hx5 hx7 hx10 hx12 hx16 hin
+        intro idx curTot prevOut s _ hsum hprevLen hsc hpc hx1 hx5 hx7 hx8 hx10 hx12 htot hdin hout
         have hidx_lt : idx < ds.length := by omega
-        have hidx1_max : idx + 1 < MAX_ARRAY_LEN := by unfold MAX_ARRAY_LEN; omega
+        let e := ds[idx]'hidx_lt
+        have hek : e.key.val < 64 := e.key.isLt
+        have hin_idx_lt : 64 + 2 * idx + 1 < MAX_ARRAY_LEN := by unfold MAX_ARRAY_LEN; omega
+        have hout_idx_lt : 2 * idx + 1 < MAX_ARRAY_LEN := by unfold MAX_ARRAY_LEN; omega
+        -- w5: LD x6, x5, 0  -> key
         obtain ⟨s1, hs1, hp1', hcd1', hm1', hco1, hr1⟩ :=
-          mk_step_reg (by decide) (step_LD s .x6 .x10 0#12 (by rw [hsc, hpc]; exact hc4)
-            (by rw [hx10]; exact in_valid_dword_zero (idx + 1) hidx1_max))
-        have hp1 : s1.pc = CODE_BASE + 20#64 := by rw [hp1', hpc]; rfl
+          mk_step_reg (by decide) (step_LD s .x6 .x5 0#12 (by rw [hsc, hpc]; exact hc_5)
+            (by rw [hx5]; exact in_valid_dword_zero (64 + 2 * idx) (by omega)))
+        have hp1 : s1.pc = CODE_BASE + 24#64 := by rw [hp1', hpc]; rfl
         have hcd1 : s1.code = loadWords CODE_BASE candidateWords := by rw [hcd1', hsc]
-        have hs1_x6 : s1.getReg .x6 = ds[idx]'hidx_lt := by
-          rw [reg_eq hr1, hx10, add_zero_imm]; exact hin idx hidx_lt (Nat.le_refl _)
+        have hs1_x6 : s1.getReg .x6 = BitVec.ofNat 64 e.key.val := by
+          rw [reg_eq hr1, hx5, add_zero_imm]; exact (hdin idx hidx_lt (Nat.le_refl _)).1
+        -- w6: LD x9, x5, 8  -> diff
         obtain ⟨s2, hs2, hp2', hcd2', hm2', hco2, hr2⟩ :=
-          mk_step_reg (by decide) (step_ADD s1 .x5 .x5 .x6 (by rw [hcd1, hp1]; exact hc5))
-        have hp2 : s2.pc = CODE_BASE + 24#64 := by rw [hp2', hp1]; rfl
+          mk_step_reg (by decide) (step_LD s1 .x9 .x5 8#12 (by rw [hcd1, hp1]; exact hc_6)
+            (by rw [reg_ne hr1 _ (by decide), hx5]; exact in_valid_dword8 (64 + 2 * idx) hin_idx_lt))
+        have hp2 : s2.pc = CODE_BASE + 28#64 := by rw [hp2', hp1]; rfl
         have hcd2 : s2.code = loadWords CODE_BASE candidateWords := by rw [hcd2', hcd1]
-        have hs2_x5 : s2.getReg .x5 = acc + ds[idx]'hidx_lt := by
-          rw [reg_eq hr2, reg_ne hr1 _ (by decide), hx5, hs1_x6]
-        have hs2_x7 : s2.getReg .x7 = OUT_BASE + BitVec.ofNat 64 (8 * (idx + 1)) := by
-          rw [reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hx7]
+        have hs2_x9 : s2.getReg .x9 = e.diff := by
+          rw [reg_eq hr2, hm1', reg_ne hr1 _ (by decide), hx5, ptr_add8 (64 + 2 * idx) (by omega)]
+          exact (hdin idx hidx_lt (Nat.le_refl _)).2
+        -- w7: SLLI x28, x6, 3  -> 8 * key
         obtain ⟨s3, hs3, hp3', hcd3', hm3', hco3, hr3⟩ :=
-          mk_step_mem (step_SD s2 .x7 .x5 0#12 (by rw [hcd2, hp2]; exact hc6)
-            (by rw [hs2_x7]; exact out_valid_dword (idx + 1) hidx1_max))
-        have hp3 : s3.pc = CODE_BASE + 28#64 := by rw [hp3', hp2]; rfl
+          mk_step_reg (by decide) (step_SLLI s2 .x28 .x6 3#6 (by rw [hcd2, hp2]; exact hc_7))
+        have hp3 : s3.pc = CODE_BASE + 32#64 := by rw [hp3', hp2]; rfl
         have hcd3 : s3.code = loadWords CODE_BASE candidateWords := by rw [hcd3', hcd2]
+        have hs3_x28 : s3.getReg .x28 = BitVec.ofNat 64 (8 * e.key.val) := by
+          rw [reg_eq hr3, reg_ne hr2 _ (by decide), hs1_x6]; exact key_shl3_eq e.key
+        -- w8: ADD x28, x10, x28  -> IN_BASE + 8 * key
         obtain ⟨s4, hs4, hp4', hcd4', hm4', hco4, hr4⟩ :=
-          mk_step_reg (by decide) (step_ADDI s3 .x10 .x10 8#12 (by rw [hcd3, hp3]; exact hc7))
-        have hp4 : s4.pc = CODE_BASE + 32#64 := by rw [hp4', hp3]; rfl
+          mk_step_reg (by decide) (step_ADD s3 .x28 .x10 .x28 (by rw [hcd3, hp3]; exact hc_8))
+        have hp4 : s4.pc = CODE_BASE + 36#64 := by rw [hp4', hp3]; rfl
         have hcd4 : s4.code = loadWords CODE_BASE candidateWords := by rw [hcd4', hcd3]
-        have hs4_x10 : s4.getReg .x10 = IN_BASE + BitVec.ofNat 64 (8 * (idx + 2)) := by
-          rw [reg_eq hr4, hr3, reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hx10]
-          exact ptr_add8 (idx + 1) hidx1_max
+        have hs4_x28 : s4.getReg .x28 = IN_BASE + BitVec.ofNat 64 (8 * e.key.val) := by
+          rw [reg_eq hr4, reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hx10, hs3_x28]
+        -- w9: LD x29, x28, 0  -> totals[key]
         obtain ⟨s5, hs5, hp5', hcd5', hm5', hco5, hr5⟩ :=
-          mk_step_reg (by decide) (step_ADDI s4 .x7 .x7 8#12 (by rw [hcd4, hp4]; exact hc8))
-        have hp5 : s5.pc = CODE_BASE + 36#64 := by rw [hp5', hp4]; rfl
+          mk_step_reg (by decide) (step_LD s4 .x29 .x28 0#12 (by rw [hcd4, hp4]; exact hc_9)
+            (by rw [hs4_x28]; exact in_valid_dword_zero e.key.val (by unfold MAX_ARRAY_LEN; omega)))
+        have hp5 : s5.pc = CODE_BASE + 40#64 := by rw [hp5', hp4]; rfl
         have hcd5 : s5.code = loadWords CODE_BASE candidateWords := by rw [hcd5', hcd4]
-        have hs5_x7 : s5.getReg .x7 = OUT_BASE + BitVec.ofNat 64 (8 * (idx + 2)) := by
-          rw [reg_eq hr5, reg_ne hr4 _ (by decide), hr3, hs2_x7]
-          exact out_ptr_add8 (idx + 1) hidx1_max
+        have hs5_x29 : s5.getReg .x29 = curTot e.key := by
+          rw [reg_eq hr5, hm4', hm3', hm2', hm1', hs4_x28, add_zero_imm]; exact htot e.key
+        -- w10: ADD x29, x29, x9  -> newVal = totals[key] + diff
         obtain ⟨s6, hs6, hp6', hcd6', hm6', hco6, hr6⟩ :=
-          mk_step_reg (by decide) (step_ADDI s5 .x12 .x12 0xfff#12 (by rw [hcd5, hp5]; exact hc9))
-        have hp6 : s6.pc = CODE_BASE + 40#64 := by rw [hp6', hp5]; rfl
+          mk_step_reg (by decide) (step_ADD s5 .x29 .x29 .x9 (by rw [hcd5, hp5]; exact hc_10))
+        have hp6 : s6.pc = CODE_BASE + 44#64 := by rw [hp6', hp5]; rfl
         have hcd6 : s6.code = loadWords CODE_BASE candidateWords := by rw [hcd6', hcd5]
-        have hs6_x12 : s6.getReg .x12 = BitVec.ofNat 64 r := by
-          rw [reg_eq hr6, reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide), hr3, reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hx12]
+        have hs6_x29 : s6.getReg .x29 = curTot e.key + e.diff := by
+          rw [reg_eq hr6, hs5_x29, reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), hs2_x9]
+        have hs6_x28 : s6.getReg .x28 = IN_BASE + BitVec.ofNat 64 (8 * e.key.val) := by
+          rw [reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), hs4_x28]
+        -- w11: SD x28, x29, 0  -> totals[key] = newVal
+        obtain ⟨s7, hs7, hp7', hcd7', hm7', hco7, hr7⟩ :=
+          mk_step_mem (step_SD s6 .x28 .x29 0#12 (by rw [hcd6, hp6]; exact hc_11)
+            (by rw [hs6_x28]; exact in_valid_dword_zero e.key.val (by unfold MAX_ARRAY_LEN; omega)))
+        have hp7 : s7.pc = CODE_BASE + 48#64 := by rw [hp7', hp6]; rfl
+        have hcd7 : s7.code = loadWords CODE_BASE candidateWords := by rw [hcd7', hcd6]
+        have hs7_x7 : s7.getReg .x7 = OUT_BASE + BitVec.ofNat 64 (8 * (2 * idx)) := by
+          rw [hr7, reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide),
+              reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hx7]
+        have hs7_x6 : s7.getReg .x6 = BitVec.ofNat 64 e.key.val := by
+          rw [hr7, reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide),
+              reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), hs1_x6]
+        -- w12: SD x7, x6, 0  -> OUT_BASE[2*idx] = key
+        obtain ⟨s8, hs8, hp8', hcd8', hm8', hco8, hr8⟩ :=
+          mk_step_mem (step_SD s7 .x7 .x6 0#12 (by rw [hcd7, hp7]; exact hc_12)
+            (by rw [hs7_x7]; exact out_valid_dword (2 * idx) (by omega)))
+        have hp8 : s8.pc = CODE_BASE + 52#64 := by rw [hp8', hp7]; rfl
+        have hcd8 : s8.code = loadWords CODE_BASE candidateWords := by rw [hcd8', hcd7]
+        -- w13: SD x7, x29, 8  -> OUT_BASE[2*idx + 1] = newVal
+        obtain ⟨s9, hs9, hp9', hcd9', hm9', hco9, hr9⟩ :=
+          mk_step_mem (step_SD s8 .x7 .x29 8#12 (by rw [hcd8, hp8]; exact hc_13)
+            (by rw [hr8, hs7_x7]; exact out_valid_dword8 (2 * idx) hout_idx_lt))
+        have hp9 : s9.pc = CODE_BASE + 56#64 := by rw [hp9', hp8]; rfl
+        have hcd9 : s9.code = loadWords CODE_BASE candidateWords := by rw [hcd9', hcd8]
+        -- w14: ADDI x5, x5, 16
+        obtain ⟨s10, hs10, hp10', hcd10', hm10', hco10, hr10⟩ :=
+          mk_step_reg (by decide) (step_ADDI s9 .x5 .x5 16#12 (by rw [hcd9, hp9]; exact hc_14))
+        have hp10 : s10.pc = CODE_BASE + 60#64 := by rw [hp10', hp9]; rfl
+        have hcd10 : s10.code = loadWords CODE_BASE candidateWords := by rw [hcd10', hcd9]
+        have hs10_x5 : s10.getReg .x5 = IN_BASE + BitVec.ofNat 64 (8 * (64 + 2 * (idx + 1))) := by
+          rw [reg_eq hr10, hr9, hr8, hr7, reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide),
+              reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide),
+              reg_ne hr1 _ (by decide), hx5]
+          have h16 := ptr_add16 (64 + 2 * idx) (by unfold MAX_ARRAY_LEN; omega)
+          simpa [Nat.mul_succ, Nat.add_assoc] using h16
+        -- w15: ADDI x7, x7, 16
+        obtain ⟨s11, hs11, hp11', hcd11', hm11', hco11, hr11⟩ :=
+          mk_step_reg (by decide) (step_ADDI s10 .x7 .x7 16#12 (by rw [hcd10, hp10]; exact hc_15))
+        have hp11 : s11.pc = CODE_BASE + 64#64 := by rw [hp11', hp10]; rfl
+        have hcd11 : s11.code = loadWords CODE_BASE candidateWords := by rw [hcd11', hcd10]
+        have hs11_x7 : s11.getReg .x7 = OUT_BASE + BitVec.ofNat 64 (8 * (2 * (idx + 1))) := by
+          rw [reg_eq hr11, reg_ne hr10 _ (by decide), hr9, hr8, hs7_x7]
+          have h16 := out_ptr_add16 (2 * idx) (by unfold MAX_ARRAY_LEN; omega)
+          simpa [Nat.mul_succ, Nat.add_assoc] using h16
+        -- w16: ADDI x12, x12, -1
+        obtain ⟨s12, hs12, hp12', hcd12', hm12', hco12, hr12⟩ :=
+          mk_step_reg (by decide) (step_ADDI s11 .x12 .x12 0xfff#12 (by rw [hcd11, hp11]; exact hc_16))
+        have hp12 : s12.pc = CODE_BASE + 68#64 := by rw [hp12', hp11]; rfl
+        have hcd12 : s12.code = loadWords CODE_BASE candidateWords := by rw [hcd12', hcd11]
+        have hs12_x12 : s12.getReg .x12 = BitVec.ofNat 64 r := by
+          rw [reg_eq hr12, reg_ne hr11 _ (by decide), reg_ne hr10 _ (by decide), hr9, hr8, hr7,
+              reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide),
+              reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hx12]
           exact bv64_add_neg1 (r + 1) (by omega) (by unfold MAX_ARRAY_LEN; omega)
-        have hs7_raw := step_BNE s6 .x12 .x0 (BitVec.ofNat 13 (8192 - 24))
-          (by rw [hcd6, hp6]; exact hc10) (by decide) (fun _ => by rw [hp6]; rfl)
+        -- Memory summary after 3 SDs (w11, w12, w13)
+        let m1 := writeDword s.mem (IN_BASE + BitVec.ofNat 64 (8 * e.key.val)) (curTot e.key + e.diff)
+        let m2 := writeDword m1 (OUT_BASE + BitVec.ofNat 64 (8 * (2 * idx))) (BitVec.ofNat 64 e.key.val)
+        let m3 := writeDword m2 (OUT_BASE + BitVec.ofNat 64 (8 * (2 * idx + 1))) (curTot e.key + e.diff)
+        have hs7_x29 : s7.getReg .x29 = curTot e.key + e.diff := by rw [hr7, hs6_x29]
+        have hm12_eq : s12.mem = m3 := by
+          simp only [hm12', hm11', hm10', hm9', hm8', hm7', hm6', hm5', hm4', hm3', hm2', hm1',
+            hr8, hs7_x29, hs7_x7, out_ptr_add8 (2 * idx) (by omega), hs7_x6, hs6_x28, hs6_x29,
+            add_zero_imm, m3, m2, m1]
+        let stepRes := applyKeyedStep curTot e
+        have hm3_tot : ∀ k : Fin 64, readDword m3 (IN_BASE + BitVec.ofNat 64 (8 * k.val)) = stepRes.1 k := by
+          intro k
+          have hk_lt : k.val < MAX_ARRAY_LEN := by have := k.isLt; unfold MAX_ARRAY_LEN; omega
+          rw [write_out_preserves_in _ (2 * idx + 1) k.val _ hout_idx_lt hk_lt]
+          rw [write_out_preserves_in _ (2 * idx) k.val _ (by omega) hk_lt]
+          by_cases hke : k = e.key
+          · subst hke; rw [readDword_writeDword_same]; simp [stepRes, applyKeyedStep]
+          · have hne : e.key.val ≠ k.val := fun hv => hke (Fin.ext hv.symm)
+            rw [write_in_preserves_other_in _ e.key.val k.val _ (by unfold MAX_ARRAY_LEN; omega) hk_lt hne, htot k]
+            simp [stepRes, applyKeyedStep, hke]
+        have hm3_out : ∀ j (hj : j < (prevOut ++ [stepRes.2]).length),
+            readDword m3 (OUT_BASE + BitVec.ofNat 64 (8 * (2 * j))) = ((prevOut ++ [stepRes.2])[j]'hj).1 ∧
+            readDword m3 (OUT_BASE + BitVec.ofNat 64 (8 * (2 * j + 1))) = ((prevOut ++ [stepRes.2])[j]'hj).2 := by
+          intro j hj
+          have hj_bound : j ≤ idx := by simp [hprevLen] at hj; omega
+          by_cases hje : j = idx
+          · subst hje
+            have hget : (prevOut ++ [stepRes.2])[j]'hj = stepRes.2 := by
+              rw [List.getElem_append_right (by omega)]; simp [hprevLen]
+            rw [hget]
+            constructor
+            · rw [write_out_preserves_other_out _ (2 * j + 1) (2 * j) _ hout_idx_lt (by omega) (by omega),
+                  readDword_writeDword_same]; rfl
+            · rw [readDword_writeDword_same]; rfl
+          · have hj_lt : j < prevOut.length := by omega
+            have hget : (prevOut ++ [stepRes.2])[j]'hj = prevOut[j]'hj_lt := List.getElem_append_left hj_lt
+            rw [hget]
+            constructor
+            · rw [write_out_preserves_other_out _ (2 * idx + 1) (2 * j) _ hout_idx_lt (by unfold MAX_ARRAY_LEN; omega) (by omega),
+                  write_out_preserves_other_out _ (2 * idx) (2 * j) _ (by omega) (by unfold MAX_ARRAY_LEN; omega) (by omega),
+                  write_in_preserves_out _ e.key.val (2 * j) _ (by unfold MAX_ARRAY_LEN; omega) (by unfold MAX_ARRAY_LEN; omega)]
+              exact (hout j hj_lt).1
+            · rw [write_out_preserves_other_out _ (2 * idx + 1) (2 * j + 1) _ hout_idx_lt (by unfold MAX_ARRAY_LEN; omega) (by omega),
+                  write_out_preserves_other_out _ (2 * idx) (2 * j + 1) _ (by omega) (by unfold MAX_ARRAY_LEN; omega) (by omega),
+                  write_in_preserves_out _ e.key.val (2 * j + 1) _ (by unfold MAX_ARRAY_LEN; omega) (by unfold MAX_ARRAY_LEN; omega)]
+              exact (hout j hj_lt).2
+        -- w17: BNE x12, x0, -48
+        have hs13_raw := step_BNE s12 .x12 .x0 (BitVec.ofNat 13 (8192 - 48))
+          (by rw [hcd12, hp12]; exact hc_17) (by decide) (fun _ => by rw [hp12]; rfl)
+        have hstep12 : stepN 12 s = some s12 := by
+          rw [stepN_cons 11 s s1 hs1, stepN_cons 10 s1 s2 hs2, stepN_cons 9 s2 s3 hs3,
+              stepN_cons 8 s3 s4 hs4, stepN_cons 7 s4 s5 hs5, stepN_cons 6 s5 s6 hs6,
+              stepN_cons 5 s6 s7 hs7, stepN_cons 4 s7 s8 hs8, stepN_cons 3 s8 s9 hs9,
+              stepN_cons 2 s9 s10 hs10, stepN_cons 1 s10 s11 hs11, stepN_cons 0 s11 s12 hs12, stepN_zero]
         cases r with
         | zero =>
-          have hne_f : (s6.getReg .x12 != s6.getReg .x0) = false := by rw [hs6_x12]; rfl
-          rw [hne_f] at hs7_raw; simp only [Bool.false_eq_true, ↓reduceIte] at hs7_raw
-          obtain ⟨s7, hs7, hp7', hcd7', _, hco7, hr7⟩ := mk_step_pc hs7_raw
+          have hne_f : (s12.getReg .x12 != s12.getReg .x0) = false := by rw [hs12_x12]; rfl
+          rw [hne_f] at hs13_raw; simp only [Bool.false_eq_true, ↓reduceIte] at hs13_raw
+          obtain ⟨s13, hs13, hp13', hcd13', hm13', hco13, hr13⟩ := mk_step_pc hs13_raw
           have hdrop_nil : ds.drop (idx + 1) = [] := List.drop_of_length_le (by omega)
-          refine ⟨7, s7,
-            by rw [stepN_cons 6 s s1 hs1, stepN_cons 5 s1 s2 hs2, stepN_cons 4 s2 s3 hs3, stepN_cons 3 s3 s4 hs4, stepN_cons 2 s4 s5 hs5, stepN_cons 1 s5 s6 hs6, stepN_cons 0 s6 s7 hs7, stepN_zero],
-            by rw [hp7', hp6]; rfl, by rw [hcd7', hcd6],
-            by rw [hr7, reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide), hr3, reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hx1],
-            by rw [hr7, reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide), hr3, hs2_x5, wordListSum_drop_succ ds idx hidx_lt, hdrop_nil]; simp [wordListSum],
-            by rw [hr7, reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide), hr3, reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hx16], ?_⟩
-          rw [hco7, hco6, hco5, hco4, hco3, hco2, hco1]
+          have hres_eq : applyKeyedChunk curTot (ds.drop idx) = (stepRes.1, [stepRes.2]) := by
+            rw [applyKeyedChunk_drop_succ curTot ds idx hidx_lt, hdrop_nil]; rfl
+          dsimp only
+          rw [hres_eq]
+          refine ⟨13, s13,
+            stepN_trans hstep12 (by rw [stepN_cons 0 s12 s13 hs13, stepN_zero]),
+            by rw [hp13', hp12]; rfl, by rw [hcd13', hcd12],
+            by rw [hr13, reg_ne hr12 _ (by decide), reg_ne hr11 _ (by decide), reg_ne hr10 _ (by decide),
+                   hr9, hr8, hr7, reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide),
+                   reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hx1],
+            by rw [hr13, reg_ne hr12 _ (by decide), reg_ne hr11 _ (by decide), reg_ne hr10 _ (by decide),
+                   hr9, hr8, hr7, reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide),
+                   reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hx8],
+            fun k => by rw [hm13', hm12_eq]; exact hm3_tot k,
+            fun j hj => by rw [hm13', hm12_eq]; exact hm3_out j hj, ?_⟩
+          rw [hco13, hco12, hco11, hco10, hco9, hco8, hco7, hco6, hco5, hco4, hco3, hco2, hco1]
           refine ⟨?_, ?_, ?_, ?_⟩ <;> simp
         | succ r' =>
-          have hne_t : (s6.getReg .x12 != s6.getReg .x0) = true := by
-            rw [hs6_x12, MachineState.getReg_x0, bne_iff_ne]
+          have hne_t : (s12.getReg .x12 != s12.getReg .x0) = true := by
+            rw [hs12_x12, MachineState.getReg_x0, bne_iff_ne]
             intro hz; have htn := congrArg BitVec.toNat hz
             rw [bv64_toNat_ofNat_lt (r' + 1) (by unfold MAX_ARRAY_LEN; omega)] at htn
             have h0 : (0#64 : Word).toNat = 0 := rfl; omega
-          rw [hne_t] at hs7_raw; simp only [↓reduceIte] at hs7_raw
-          obtain ⟨s7, hs7, hp7', hcd7', hm7', hco7, hr7⟩ := mk_step_pc hs7_raw
-          obtain ⟨str, se, hrr, hpe, hce, hx1e, hx5e, hx16e, hcoe⟩ :=
-            ih (idx + 1) (acc + ds[idx]'hidx_lt) s7 (by omega) (by omega)
-              (by rw [hcd7', hcd6]) (by rw [hp7', hp6]; rfl)
-              (by rw [hr7, reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide), hr3, reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hx1])
-              (by rw [hr7, reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide), hr3, hs2_x5])
-              (by rw [hr7, reg_ne hr6 _ (by decide), hs5_x7])
-              (by rw [hr7, reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), hs4_x10])
-              (by rw [hr7, hs6_x12])
-              (by rw [hr7, reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide), hr3, reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hx16])
-              (fun k hk hle => by
-                rw [hm7', hm6', hm5', hm4', hm3', hm2', hm1', hs2_x7, add_zero_imm]
-                rw [write_out_preserves_in _ (idx + 1) (k + 1) _ hidx1_max (by unfold MAX_ARRAY_LEN; omega)]
-                exact hin k hk (by omega))
-          refine ⟨7 + str, se,
-            stepN_trans (by rw [stepN_cons 6 s s1 hs1, stepN_cons 5 s1 s2 hs2, stepN_cons 4 s2 s3 hs3, stepN_cons 3 s3 s4 hs4, stepN_cons 2 s4 s5 hs5, stepN_cons 1 s5 s6 hs6, stepN_cons 0 s6 s7 hs7, stepN_zero]) hrr,
-            hpe, hce, hx1e, ?_, hx16e, ?_⟩
-          · rw [hx5e, wordListSum_drop_succ ds idx hidx_lt, BitVec.add_assoc]
-          · rw [hco7, hco6, hco5, hco4, hco3, hco2, hco1] at hcoe
-            obtain ⟨ha, hm, hb, hd⟩ := hcoe
-            refine ⟨?_, ?_, ?_, ?_⟩ <;> simp at ha hm hb hd ⊢ <;> omega
-    -- Prologue (w0..w3)
-    let s0 := initStreamChunkState standardV3Frame candidateWords [st] ds
+          rw [hne_t] at hs13_raw; simp only [↓reduceIte] at hs13_raw
+          obtain ⟨s13, hs13, hp13', hcd13', hm13', hco13, hr13⟩ := mk_step_pc hs13_raw
+          have hm13_eq : s13.mem = m3 := by rw [hm13', hm12_eq]
+          obtain ⟨str, se, hrr, hpe, hce, hx1e, hx8e, htote, houte, hcoe⟩ :=
+            ih (idx + 1) stepRes.1 (prevOut ++ [stepRes.2]) s13 (by omega) (by omega) (by simp [hprevLen])
+              (by rw [hcd13', hcd12]) (by rw [hp13', hp12]; rfl)
+              (by rw [hr13, reg_ne hr12 _ (by decide), reg_ne hr11 _ (by decide), reg_ne hr10 _ (by decide),
+                      hr9, hr8, hr7, reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide),
+                      reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hx1])
+              (by rw [hr13, reg_ne hr12 _ (by decide), reg_ne hr11 _ (by decide), hs10_x5])
+              (by rw [hr13, reg_ne hr12 _ (by decide), hs11_x7])
+              (by rw [hr13, reg_ne hr12 _ (by decide), reg_ne hr11 _ (by decide), reg_ne hr10 _ (by decide),
+                      hr9, hr8, hr7, reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide),
+                      reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hx8])
+              (by rw [hr13, reg_ne hr12 _ (by decide), reg_ne hr11 _ (by decide), reg_ne hr10 _ (by decide),
+                      hr9, hr8, hr7, reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide),
+                      reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hx10])
+              (by rw [hr13, hs12_x12])
+              (fun k => by rw [hm13_eq]; exact hm3_tot k)
+              (fun j hj hle => by
+                rw [hm13_eq]
+                have hj0_lt : 64 + 2 * j < MAX_ARRAY_LEN := by unfold MAX_ARRAY_LEN; omega
+                have hj1_lt : 64 + 2 * j + 1 < MAX_ARRAY_LEN := by unfold MAX_ARRAY_LEN; omega
+                constructor
+                · rw [write_out_preserves_in _ (2 * idx + 1) (64 + 2 * j) _ hout_idx_lt hj0_lt,
+                      write_out_preserves_in _ (2 * idx) (64 + 2 * j) _ (by omega) hj0_lt,
+                      write_in_preserves_other_in _ e.key.val (64 + 2 * j) _ (by unfold MAX_ARRAY_LEN; omega) hj0_lt (by omega)]
+                  exact (hdin j hj (by omega)).1
+                · rw [write_out_preserves_in _ (2 * idx + 1) (64 + 2 * j + 1) _ hout_idx_lt hj1_lt,
+                      write_out_preserves_in _ (2 * idx) (64 + 2 * j + 1) _ (by omega) hj1_lt,
+                      write_in_preserves_other_in _ e.key.val (64 + 2 * j + 1) _ (by unfold MAX_ARRAY_LEN; omega) hj1_lt (by omega)]
+                  exact (hdin j hj (by omega)).2)
+              (fun j hj => by rw [hm13_eq]; exact hm3_out j hj)
+          dsimp only
+          have hres_step : applyKeyedChunk curTot (ds.drop idx) =
+              ((applyKeyedChunk stepRes.1 (ds.drop (idx + 1))).1,
+               stepRes.2 :: (applyKeyedChunk stepRes.1 (ds.drop (idx + 1))).2) := by
+            rw [applyKeyedChunk_drop_succ curTot ds idx hidx_lt]
+          have happ_eq : prevOut ++ (applyKeyedChunk curTot (ds.drop idx)).2 =
+              (prevOut ++ [stepRes.2]) ++ (applyKeyedChunk stepRes.1 (ds.drop (idx + 1))).2 := by
+            rw [hres_step]; simp [List.append_assoc]
+          refine ⟨13 + str, se,
+            stepN_trans (stepN_trans hstep12 (by rw [stepN_cons 0 s12 s13 hs13, stepN_zero])) hrr,
+            hpe, hce, hx1e, hx8e,
+            fun k => by rw [hres_step]; exact htote k,
+            fun j hj => by
+              have hj' : j < ((prevOut ++ [stepRes.2]) ++ (applyKeyedChunk stepRes.1 (ds.drop (idx + 1))).2).length := by
+                rw [← happ_eq]; exact hj
+              have hpair := houte j hj'
+              simpa [happ_eq] using hpair, ?_⟩
+          rw [hco13, hco12, hco11, hco10, hco9, hco8, hco7, hco6, hco5, hco4, hco3, hco2, hco1] at hcoe
+          obtain ⟨ha, hm, hb, hd⟩ := hcoe
+          refine ⟨?_, ?_, ?_, ?_⟩ <;> simp at ha hm hb hd ⊢ <;> omega
+    -- Prologue (w0..w4)
+    let s0 := initStreamChunkState standardV3Frame candidateWords (List.ofFn st) (flattenKeyedDelta ds)
     obtain ⟨p1, hp0, hp1', hcd1', hm1', hco1, hr1⟩ :=
-      mk_step_reg (by decide) (step_LD s0 .x5 .x10 0#12
-        (by simp only [s0, initStreamChunkState, standardV3Frame, standardFrame]; exact hc0)
-        (by simp only [s0, initStreamChunkState, standardV3Frame, standardFrame, MachineState.getReg]; decide))
+      mk_step_reg (by decide) (step_SRLI s0 .x8 .x12 1#6
+        (by simp only [s0, initStreamChunkState, standardV3Frame, standardFrame]; exact hc_0))
     have hp1 : p1.pc = CODE_BASE + 4#64 := by rw [hp1']; rfl
     have hcd1 : p1.code = loadWords CODE_BASE candidateWords := by rw [hcd1']; rfl
-    have hp1_x5 : p1.getReg .x5 = st := by
+    have hp1_x8 : p1.getReg .x8 = BitVec.ofNat 64 ds.length := by
       rw [reg_eq hr1]
-      have h0 : IN_BASE + BitVec.signExtend 64 0#12 = IN_BASE + BitVec.ofNat 64 (8 * 0) := rfl
-      change readDword (initMemWords IN_BASE (st :: ds)) (IN_BASE + BitVec.signExtend 64 0#12) = st
-      rw [h0, readDword_initPureMem (st :: ds) 0 (by simp) hlen_bound]; rfl
+      change BitVec.ushiftRight (BitVec.ofNat 64 (flattenKeyedDelta ds).length) 1 = BitVec.ofNat 64 ds.length
+      rw [flattenKeyedDelta_length]; exact chunk_len_shr1 ds.length hds
     obtain ⟨p2, hp1s, hp2', hcd2', hm2', hco2, hr2⟩ :=
-      mk_step_reg (by decide) (step_ADDI p1 .x10 .x10 8#12 (by rw [hcd1, hp1]; exact hc1))
+      mk_step_reg (by decide) (step_ADDI p1 .x5 .x10 512#12 (by rw [hcd1, hp1]; exact hc_1))
     have hp2 : p2.pc = CODE_BASE + 8#64 := by rw [hp2', hp1]; rfl
     have hcd2 : p2.code = loadWords CODE_BASE candidateWords := by rw [hcd2', hcd1]
-    have hp2_x10 : p2.getReg .x10 = IN_BASE + BitVec.ofNat 64 (8 * 1) := by
+    have hp2_x5 : p2.getReg .x5 = IN_BASE + BitVec.ofNat 64 (8 * (64 + 2 * 0)) := by
       rw [reg_eq hr2, reg_ne hr1 _ (by decide)]; rfl
     obtain ⟨p3, hp2s, hp3', hcd3', hm3', hco3, hr3⟩ :=
-      mk_step_reg (by decide) (step_ADDI p2 .x7 .x16 8#12 (by rw [hcd2, hp2]; exact hc2))
+      mk_step_reg (by decide) (step_ADDI p2 .x7 .x16 0#12 (by rw [hcd2, hp2]; exact hc_2))
     have hp3 : p3.pc = CODE_BASE + 12#64 := by rw [hp3', hp2]; rfl
     have hcd3 : p3.code = loadWords CODE_BASE candidateWords := by rw [hcd3', hcd2]
-    have hp3_x7 : p3.getReg .x7 = OUT_BASE + BitVec.ofNat 64 (8 * 1) := by
+    have hp3_x7 : p3.getReg .x7 = OUT_BASE + BitVec.ofNat 64 (8 * (2 * 0)) := by
       rw [reg_eq hr3, reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl
-    have hp3_x12 : p3.getReg .x12 = BitVec.ofNat 64 ds.length := by
-      rw [reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl
-    have hp4_raw := step_BEQ p3 .x12 .x0 32#13 (by rw [hcd3, hp3]; exact hc3) (by decide) (fun _ => by rw [hp3]; rfl)
+    obtain ⟨p4, hp3s, hp4', hcd4', hm4', hco4, hr4⟩ :=
+      mk_step_reg (by decide) (step_ADDI p3 .x12 .x8 0#12 (by rw [hcd3, hp3]; exact hc_3))
+    have hp4 : p4.pc = CODE_BASE + 16#64 := by rw [hp4', hp3]; rfl
+    have hcd4 : p4.code = loadWords CODE_BASE candidateWords := by rw [hcd4', hcd3]
+    have hp4_x12 : p4.getReg .x12 = BitVec.ofNat 64 ds.length := by
+      rw [reg_eq hr4, reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), hp1_x8, add_zero_imm]
+    have hp5_raw := step_BEQ p4 .x12 .x0 56#13 (by rw [hcd4, hp4]; exact hc_4) (by decide) (fun _ => by rw [hp4]; rfl)
+    have hstep4 : stepN 4 s0 = some p4 := by
+      rw [stepN_cons 3 s0 p1 hp0, stepN_cons 2 p1 p2 hp1s, stepN_cons 1 p2 p3 hp2s, stepN_cons 0 p3 p4 hp3s, stepN_zero]
     by_cases hds_empty : ds.length = 0
     · have hds_nil : ds = [] := List.eq_nil_of_length_eq_zero hds_empty
-      have heq0 : (p3.getReg .x12 == p3.getReg .x0) = true := by rw [hp3_x12, hds_empty]; rfl
-      rw [heq0] at hp4_raw; simp only [↓reduceIte] at hp4_raw
-      obtain ⟨p4, hp3s, hp4', hcd4', _, hco4, hr4⟩ := mk_step_pc hp4_raw
-      obtain ⟨sf, hre, hpf, hdst, hdout, hce⟩ := hepi p4 (by rw [hcd4', hcd3]) (by rw [hp4', hp3]; rfl)
-        (by rw [hr4, reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl)
-        (by rw [hr4, reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), hp1_x5, hds_nil]; simp [wordListSum])
-        (by rw [hr4, reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl)
-      refine ⟨4 + 3, sf, st + wordListSum ds, st + wordListSum ds, 1,
-        stepN_trans (by change stepN 4 s0 = some p4; rw [stepN_cons 3 s0 p1 hp0, stepN_cons 2 p1 p2 hp1s, stepN_cons 1 p2 p3 hp2s, stepN_cons 0 p3 p4 hp3s, stepN_zero]) hre,
-        hpf, ?_, by simp [dbspI64Stream], by simp [runChunkFuel, dbspI64Stream], trivial,
-        hdst, hdout⟩
-      rw [hce, hco4, hco3, hco2, hco1]
-      refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [dbspI64Abi, CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one, s0, initStreamChunkState]
+      have heq0 : (p4.getReg .x12 == p4.getReg .x0) = true := by rw [hp4_x12, hds_empty]; rfl
+      rw [heq0] at hp5_raw; simp only [↓reduceIte] at hp5_raw
+      obtain ⟨p5, hp4s, hp5', hcd5', hm5', hco5, hr5⟩ := mk_step_pc hp5_raw
+      obtain ⟨sf, hre, hpf, hmf, hx10f, hce⟩ := hepi p5 (by rw [hcd5', hcd4]) (by rw [hp5', hp4]; rfl)
+        (by rw [hr5, reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl)
+        (by rw [hr5, reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), hp1_x8])
+      refine ⟨5 + 2, sf, (applyKeyedChunk st ds).1, (applyKeyedChunk st ds).2, 1,
+        stepN_trans (stepN_trans hstep4 (by rw [stepN_cons 0 p4 p5 hp4s, stepN_zero])) hre,
+        hpf, ?_, by simp [candidateDbspKeyedStream], by simp [runChunkFuel, candidateDbspKeyedStream], trivial, ?_, ?_⟩
+      · rw [hce, hco5, hco4, hco3, hco2, hco1]
+        refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [dbspKeyedAbi, CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one, s0, initStreamChunkState]
+      · funext k
+        simp only [dbspKeyedAbi, hmf, hm5', hm4', hm3', hm2', hm1']
+        change readDword (initMemWords IN_BASE (List.ofFn st ++ flattenKeyedDelta ds)) (IN_BASE + BitVec.ofNat 64 (8 * k.val)) =
+          (applyKeyedChunk st ds).1 k
+        rw [hds_nil]
+        have hlt64 : k.val < (List.ofFn st ++ flattenKeyedDelta []).length := by
+          simp only [flattenKeyedDelta, List.append_nil, List.length_ofFn]; exact k.isLt
+        have hle64 : (List.ofFn st ++ flattenKeyedDelta []).length ≤ MAX_ARRAY_LEN := by
+          simp only [flattenKeyedDelta, List.append_nil, List.length_ofFn, MAX_ARRAY_LEN]; decide
+        rw [readDword_initPureMem _ k.val hlt64 hle64]
+        simp only [flattenKeyedDelta, List.append_nil, List.getElem_ofFn, applyKeyedChunk]
+      · simp only [dbspKeyedAbi, hx10f, hds_nil, applyKeyedChunk, readKeyedOutPairs]; rfl
     · have hds_pos : 1 ≤ ds.length := by omega
-      have hne0 : (p3.getReg .x12 == p3.getReg .x0) = false := by
-        rw [hp3_x12, MachineState.getReg_x0]; apply beq_false_of_ne; intro hz
+      have hne0 : (p4.getReg .x12 == p4.getReg .x0) = false := by
+        rw [hp4_x12, MachineState.getReg_x0]; apply beq_false_of_ne; intro hz
         have htn := congrArg BitVec.toNat hz
         rw [bv64_toNat_ofNat_lt ds.length (by unfold MAX_ARRAY_LEN; omega)] at htn
         have h0 : (0#64 : Word).toNat = 0 := rfl; omega
-      rw [hne0] at hp4_raw; simp only [Bool.false_eq_true, ↓reduceIte] at hp4_raw
-      obtain ⟨p4, hp3s, hp4', hcd4', hm4', hco4, hr4⟩ := mk_step_pc hp4_raw
-      obtain ⟨stl, sd, hrl, hpd, hcd, hx1d, hx5d, hx16d, hcod⟩ :=
-        hloop ds.length 0 st p4 hds_pos (by omega)
-          (by rw [hcd4', hcd3]) (by rw [hp4', hp3]; rfl)
-          (by rw [hr4, reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl)
-          (by rw [hr4, reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), hp1_x5])
-          (by rw [hr4, hp3_x7])
-          (by rw [hr4, reg_ne hr3 _ (by decide), hp2_x10])
-          (by rw [hr4, hp3_x12])
-          (by rw [hr4, reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl)
-          (fun k hk _ => by
-            rw [hm4', hm3', hm2', hm1']
-            change readDword (initMemWords IN_BASE (st :: ds)) (IN_BASE + BitVec.ofNat 64 (8 * (k + 1))) = ds[k]'hk
-            rw [readDword_initPureMem (st :: ds) (k + 1) (by simp; omega) hlen_bound]; rfl)
-      obtain ⟨sf, hre, hpf, hdst, hdout, hce⟩ := hepi sd hcd hpd hx1d (by simpa using hx5d) hx16d
-      refine ⟨(4 + stl) + 3, sf, st + wordListSum ds, st + wordListSum ds, 1,
-        stepN_trans (stepN_trans (by change stepN 4 s0 = some p4; rw [stepN_cons 3 s0 p1 hp0, stepN_cons 2 p1 p2 hp1s, stepN_cons 1 p2 p3 hp2s, stepN_cons 0 p3 p4 hp3s, stepN_zero]) hrl) hre,
-        hpf, ?_, by simp [dbspI64Stream], by simp [runChunkFuel, dbspI64Stream], trivial,
-        hdst, hdout⟩
-      rw [hce]; rw [hco4, hco3, hco2, hco1] at hcod; obtain ⟨ha, hm, hb, hd⟩ := hcod
-      refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [dbspI64Abi, CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one, s0, initStreamChunkState] at ha hm hb hd ⊢ <;> omega
+      rw [hne0] at hp5_raw; simp only [Bool.false_eq_true, ↓reduceIte] at hp5_raw
+      obtain ⟨p5, hp4s, hp5', hcd5', hm5', hco5, hr5⟩ := mk_step_pc hp5_raw
+      obtain ⟨stl, sd, hrl, hpd, hcd, hx1d, hx8d, htotd, houtd, hcod⟩ :=
+        hloop ds.length 0 st [] p5 hds_pos (by omega) rfl
+          (by rw [hcd5', hcd4]) (by rw [hp5', hp4]; rfl)
+          (by rw [hr5, reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl)
+          (by rw [hr5, reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), hp2_x5])
+          (by rw [hr5, reg_ne hr4 _ (by decide), hp3_x7])
+          (by rw [hr5, reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), hp1_x8])
+          (by rw [hr5, reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide)]; rfl)
+          (by rw [hr5, hp4_x12])
+          (fun k => by
+            rw [hm5', hm4', hm3', hm2', hm1']
+            change readDword (initMemWords IN_BASE (List.ofFn st ++ flattenKeyedDelta ds)) (IN_BASE + BitVec.ofNat 64 (8 * k.val)) = st k
+            have hlt : k.val < (List.ofFn st ++ flattenKeyedDelta ds).length := by rw [List.length_append, List.length_ofFn]; have := k.isLt; omega
+            rw [readDword_initPureMem _ k.val hlt hlen_all, List.getElem_append_left (by simp [k.isLt]), List.getElem_ofFn])
+          (fun j hj _ => by
+            rw [hm5', hm4', hm3', hm2', hm1']
+            have hlt0 : 64 + 2 * j < (List.ofFn st ++ flattenKeyedDelta ds).length := by
+              rw [List.length_append, List.length_ofFn, flattenKeyedDelta_length]; omega
+            have hlt1 : 64 + 2 * j + 1 < (List.ofFn st ++ flattenKeyedDelta ds).length := by
+              rw [List.length_append, List.length_ofFn, flattenKeyedDelta_length]; omega
+            constructor
+            · change readDword (initMemWords IN_BASE (List.ofFn st ++ flattenKeyedDelta ds)) (IN_BASE + BitVec.ofNat 64 (8 * (64 + 2 * j))) = _
+              rw [readDword_initPureMem _ (64 + 2 * j) hlt0 hlen_all, List.getElem_append_right (by simp)]
+              simpa [List.length_ofFn] using flattenKeyedDelta_get_key ds j hj
+            · change readDword (initMemWords IN_BASE (List.ofFn st ++ flattenKeyedDelta ds)) (IN_BASE + BitVec.ofNat 64 (8 * (64 + 2 * j + 1))) = _
+              rw [readDword_initPureMem _ (64 + 2 * j + 1) hlt1 hlen_all,
+                  List.getElem_append_right (by rw [List.length_ofFn]; omega)]
+              have hsub : 64 + 2 * j + 1 - (List.ofFn st).length = 2 * j + 1 := by rw [List.length_ofFn]; omega
+              have hfin := flattenKeyedDelta_get_diff ds j hj
+              simpa only [hsub] using hfin)
+          (fun j hj => by simp at hj)
+      obtain ⟨sf, hre, hpf, hmf, hx10f, hce⟩ := hepi sd hcd hpd hx1d hx8d
+      refine ⟨(5 + stl) + 2, sf, (applyKeyedChunk st ds).1, (applyKeyedChunk st ds).2, 1,
+        stepN_trans (stepN_trans (stepN_trans hstep4 (by rw [stepN_cons 0 p4 p5 hp4s, stepN_zero])) hrl) hre,
+        hpf, ?_, by simp [candidateDbspKeyedStream], by simp [runChunkFuel, candidateDbspKeyedStream], trivial, ?_, ?_⟩
+      · rw [hce]; rw [hco5, hco4, hco3, hco2, hco1] at hcod; obtain ⟨ha, hm, hb, hd⟩ := hcod
+        refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [dbspKeyedAbi, CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one, s0, initStreamChunkState] at ha hm hb hd ⊢ <;> omega
+      · funext k
+        simp only [dbspKeyedAbi, hmf]
+        simpa using htotd k
+      · simp only [dbspKeyedAbi, hx10f, readKeyedOutPairs]
+        have hx10_tn : (BitVec.ofNat 64 ds.length).toNat = ds.length :=
+          bv64_toNat_ofNat_lt ds.length (by unfold MAX_ARRAY_LEN; omega)
+        rw [hx10_tn]
+        apply List.ext_getElem
+        · simp [applyKeyedChunk_out_length]
+        · intro j hj1 hj2
+          simp only [List.getElem_map, List.getElem_range]
+          have hpair := houtd j (by simpa using hj2)
+          rw [hmf]
+          exact Prod.ext (by simpa using hpair.1) (by simpa using hpair.2)
+
+/-- Exact keyed-spec invariant & all 4 `ensure` clauses of `specs/v3/dbsp_running_sum.wrela`
+    over non-overflowing signed `I64` buckets (`|totals[k]| ≤ {max_total}`, `|diff| ≤ {max_diff}`). -/
+def ValidKeyedTotals (tot : KeyedTotals) : Prop :=
+  ∀ k : Fin 64, Int.natAbs (I64.toSignedInt (tot k)) ≤ {max_total}
+
+theorem candidate_v3_dbsp_keyed_spec_ensures (tot : KeyedTotals) (ds : List KeyedDeltaEntry)
+    (hds : ds.length ≤ {max_d})
+    (hinv : ValidKeyedTotals tot)
+    (hdiff : ∀ e ∈ ds, Int.natAbs (I64.toSignedInt e.diff) ≤ {max_diff})
+    (hbound : ∀ k : Fin 64, Int.natAbs (I64.toSignedInt (tot k) + keyedIntSum ds k) ≤ {max_total}) :
+    let res := applyKeyedChunk tot ds
+    ValidKeyedTotals res.1 ∧
+    res.2.length = ds.length ∧
+    (∀ i (hi : i < ds.length),
+      let hi' : i < res.2.length := by rw [applyKeyedChunk_out_length]; exact hi
+      (res.2[i]'hi').1 = BitVec.ofNat 64 (ds[i]'hi).key.val ∧
+      I64.toSignedInt (res.2[i]'hi').2 =
+        I64.toSignedInt (tot (ds[i]'hi).key) + keyedIntSum (ds.take (i + 1)) (ds[i]'hi).key) ∧
+    (∀ k : Fin 64,
+      I64.toSignedInt (res.1 k) = I64.toSignedInt (tot k) + keyedIntSum ds k) := by
+  have hsum_abs : ∀ (xs : List KeyedDeltaEntry) (k : Fin 64),
+      (∀ e ∈ xs, Int.natAbs (I64.toSignedInt e.diff) ≤ {max_diff}) →
+      Int.natAbs (keyedIntSum xs k) ≤ xs.length * {max_diff} := by
+    intro xs k hd
+    induction xs with
+    | nil => simp [keyedIntSum]
+    | cons e es ih =>
+      have he := hd e (List.mem_cons_self ..)
+      have hes := ih (fun x hx => hd x (List.mem_cons_of_mem _ hx))
+      simp only [keyedIntSum, List.length_cons]
+      by_cases hke : e.key = k
+      · simp only [hke, ↓reduceIte]
+        have habs : Int.natAbs (I64.toSignedInt e.diff + keyedIntSum es k) ≤
+            Int.natAbs (I64.toSignedInt e.diff) + Int.natAbs (keyedIntSum es k) := Int.natAbs_add_le _ _
+        calc Int.natAbs (I64.toSignedInt e.diff + keyedIntSum es k)
+            ≤ Int.natAbs (I64.toSignedInt e.diff) + Int.natAbs (keyedIntSum es k) := habs
+          _ ≤ {max_diff} + es.length * {max_diff} := Nat.add_le_add he hes
+          _ = (es.length + 1) * {max_diff} := by rw [Nat.add_mul, Nat.one_mul, Nat.add_comm]
+      · simp only [hke, ↓reduceIte, Int.zero_add]
+        exact Nat.le_trans hes (Nat.mul_le_mul_right {max_diff} (Nat.le_succ es.length))
+  have hadd_toInt : ∀ (w : Word) (s : Int),
+      Int.natAbs (I64.toSignedInt w) ≤ {max_total} →
+      Int.natAbs s ≤ {max_d} * {max_diff} →
+      I64.toSignedInt (w + I64.ofSignedInt s) = I64.toSignedInt w + s := by
+    intro w s hw hs
+    have hw_eq : w = I64.ofSignedInt (I64.toSignedInt w) := (I64.ofSignedInt_toSignedInt w).symm
+    conv => lhs; rw [hw_eq]
+    have hsum_eq : I64.ofSignedInt (I64.toSignedInt w) + I64.ofSignedInt s =
+        I64.ofSignedInt (I64.toSignedInt w + s) := by
+      unfold I64.ofSignedInt; exact (BitVec.ofInt_add (I64.toSignedInt w) s).symm
+    rw [hsum_eq]
+    apply I64.toSignedInt_ofSignedInt
+    exact ⟨by unfold I64.MIN_INT; omega, by unfold I64.MAX_INT; omega⟩
+  have htot_int : ∀ k : Fin 64,
+      I64.toSignedInt ((applyKeyedChunk tot ds).1 k) = I64.toSignedInt (tot k) + keyedIntSum ds k := by
+    intro k
+    rw [applyKeyedChunk_totals_eq, keyedWordSum_eq_ofSignedInt]
+    exact hadd_toInt (tot k) (keyedIntSum ds k) (hinv k)
+      (Nat.le_trans (hsum_abs ds k hdiff) (Nat.mul_le_mul_right {max_diff} hds))
+  refine ⟨fun k => by rw [htot_int k]; exact hbound k,
+          applyKeyedChunk_out_length tot ds, ?_, htot_int⟩
+  intro i hi
+  obtain ⟨hk, hd⟩ := applyKeyedChunk_out_spec tot ds i hi
+  refine ⟨hk, ?_⟩
+  rw [hd, keyedWordSum_eq_ofSignedInt]
+  have htake_diff : ∀ e ∈ ds.take (i + 1), Int.natAbs (I64.toSignedInt e.diff) ≤ {max_diff} :=
+    fun e he => hdiff e (List.mem_of_mem_take he)
+  have htake_len : (ds.take (i + 1)).length ≤ {max_d} := by
+    rw [List.length_take]; omega
+  exact hadd_toInt (tot (ds[i]'hi).key) (keyedIntSum (ds.take (i + 1)) (ds[i]'hi).key)
+    (hinv (ds[i]'hi).key)
+    (Nat.le_trans (hsum_abs (ds.take (i + 1)) (ds[i]'hi).key htake_diff) (Nat.mul_le_mul_right {max_diff} htake_len))
 
 /-- Immediate DBSP change-proportional & infinite-horizon progress corollaries via `SpecBridge`
     plus `dbsp_incremental_sum_equiv` and `dbspSumStream_productive` from `DataAndStreams`! -/
 theorem candidate_v3_dbsp_corollaries (deltas : List Delta)
-    (inputs : Nat → {{ ds : List Word // ds.length ≤ {max_d} }}) :
+    (inputs : Nat → {{ ds : List KeyedDeltaEntry // ds.length ≤ {max_d} }}) :
     DBSPCostBound (fun d : Delta => candidateCostBound.totalSteps d.length) {slope} {overhead} ∧
     DBSPCostBound (fun d : Delta => candidateCostBound.totalSteps d.length) {within_slope} {within_const} ∧
     dbspRunIncremental 0 deltas = batchRecomputeSum deltas ∧
     ProductiveStream (dbspSumStream {max_d}) ∧
     (∀ k, ∃ stPrev stNext out specTicks rvSteps s',
-      runStreamAt dbspI64Stream inputs k = some (stNext, out, specTicks) ∧
-      specTicks ≤ dbspI64Stream.chunkBound (inputs k) ∧
-      dbspI64Stream.stateInv stNext ∧
-      stepN rvSteps (initStreamChunkState standardV3Frame candidateWords (dbspI64Abi.encodeState stPrev) (dbspI64Abi.encodeChunk (inputs k))) = some s' ∧
+      runStreamAt candidateDbspKeyedStream inputs k = some (stNext, out, specTicks) ∧
+      specTicks ≤ candidateDbspKeyedStream.chunkBound (inputs k) ∧
+      candidateDbspKeyedStream.stateInv stNext ∧
+      stepN rvSteps (initStreamChunkState standardV3Frame candidateWords (dbspKeyedAbi.encodeState stPrev) (dbspKeyedAbi.encodeChunk (inputs k))) = some s' ∧
       s'.pc = standardV3Frame.base.haltAddr ∧
-      rvSteps ≤ {slope} * dbspI64Abi.deltaLen (inputs k) + {overhead} ∧
-      dbspI64Abi.decodeState s' = stNext ∧
-      dbspI64Abi.decodeOut s' = out) := by
+      rvSteps ≤ {slope} * dbspKeyedAbi.deltaLen (inputs k) + {overhead} ∧
+      dbspKeyedAbi.decodeState s' = stNext ∧
+      dbspKeyedAbi.decodeOut s' = out) := by
   have hdbsp := (totalCorrectStream_implies_dbsp_bound candidate_v3_dbsp_total_correct_stream).1
   refine ⟨hdbsp, fun d => Nat.le_trans (hdbsp d) (by omega),
     (dbsp_incremental_sum_equiv deltas).1,
@@ -9593,89 +12320,120 @@ def compile_v3_online_bandit(spec: ParsedSpec) -> Tuple[List[int], CostBound, st
     max_pulls = spec.extra.get("max_pulls", 1_000_000_000)
     scale = spec.extra.get("scale", 1000)
     budget_const = spec.budget["constVal"]
+    if arms != 4 or min_w != -10000 or max_w != 10000 or step_cap != 100 or max_pulls != 1_000_000_000:
+        raise RuntimeError(
+            f"compile_v3_online_bandit expects arms=4, min_w=-10000, max_w=10000, step_cap=100, max_pulls=1000000000; "
+            f"got arms={arms}, min_w={min_w}, max_w={max_w}, step_cap={step_cap}, max_pulls={max_pulls}"
+        )
 
     # 9-word durable state: [w0, w1, w2, w3, p0, p1, p2, p3, total_pulls]
-    # cmd 0: select(a0=ctx_id, a1=entropy) -> picks arm = (entropy &&& 3) ∈ 0..3
-    # cmd 1: observe(a0=arm, a1=reward)    -> clamped step ∈ [-100,100], weight ∈ [-10000,10000], pulls[arm]+=1, total_pulls+=1
-    ops = [
-        # Copy 9 state words from IN_BASE to OUT_BASE (loop: 9 * 5 = 45 steps)
-        ADDI(28, 0, 9),          # x28 = 9
-        ADDI(29, 10, 0),         # x29 = IN_BASE
-        ADDI(30, 16, 0),         # x30 = OUT_BASE
-        "copy_loop",
-        LD(31, 29, 0),
-        SD(30, 31, 0),
-        ADDI(29, 29, 8),
-        ADDI(30, 30, 8),
-        ADDI(28, 28, -1),
-        (BNE, 28, 0, "copy_loop"),
-        # Load total_pulls (x5) and max_pulls = 1_000_000_000 (x7 = 244141*4096 - 1536)
-        LD(5, 10, 64),
-        LUI(7, 244141),
-        ADDI(7, 7, -1536),
-        (BNE, 12, 0, "chk_obs"),
-        # === cmd 0: select(a0=ctx_id, a1=entropy) ===
-        (BEQ, 13, 0, "rej"),     # require ctx_id > 0
-        (BGEU, 5, 7, "rej"),     # require total_pulls < max_pulls
-        ANDI(11, 14, 3),         # arm = entropy &&& 3 ∈ 0..3
-        ADDI(10, 0, 0),
-        ADDI(12, 0, 0),
-        JALR(0, 1, 0),
-        # === cmd 1: observe(a0=arm, a1=reward) ===
-        "chk_obs",
-        ADDI(28, 0, 1),
-        (BNE, 12, 28, "rej"),
-        ADDI(28, 0, 4),
-        (BGEU, 13, 28, "rej"),   # require arm < 4
-        ADDI(28, 0, 1001),
-        (BGEU, 14, 28, "rej"),   # require 0 ≤ reward ≤ 1000
-        (BGEU, 5, 7, "rej"),     # require total_pulls < max_pulls
-        SLLI(28, 13, 3),
-        ADD(29, 16, 28),         # ptr = OUT_BASE + 8 * arm
-        LD(6, 29, 0),            # x6 = weights[arm]
-        SUB(30, 14, 6),          # diff = reward - weights[arm]
-        # Clamp step to [-100, 100]
-        ADDI(31, 0, 100),
-        (BGE, 31, 30, "step_hi_ok"),
-        ADDI(30, 0, 100),
-        "step_hi_ok",
-        ADDI(31, 0, -100),
-        (BGE, 30, 31, "step_lo_ok"),
-        ADDI(30, 0, -100),
-        "step_lo_ok",
-        ADD(6, 6, 30),           # w' = w + step
-        # Clamp w' to [-10000, 10000] (2*4096 + 1808 = 10000)
-        LUI(31, 2),
-        ADDI(31, 31, 1808),
-        (BGE, 31, 6, "w_hi_ok"),
-        ADD(6, 0, 31),
-        "w_hi_ok",
-        SUB(31, 0, 31),          # -10000
-        (BGE, 6, 31, "w_lo_ok"),
-        ADD(6, 0, 31),
-        "w_lo_ok",
-        SD(29, 6, 0),            # OUT_BASE[arm] = w'
-        LD(30, 29, 32),          # pulls[arm]
-        ADDI(30, 30, 1),
-        SD(29, 30, 32),          # pulls[arm] += 1
-        ADDI(5, 5, 1),
-        SD(16, 5, 64),           # total_pulls += 1
-        ADDI(10, 0, 0),
-        ADDI(11, 6, 0),
-        ADDI(12, 0, 0),
-        JALR(0, 1, 0),
-        # === reject ===
-        "rej",
-        ADDI(10, 0, 1),
-        ADDI(11, 0, 0),
-        ADDI(12, 0, 0),
-        JALR(0, 1, 0),
-    ]
-    words = _v3_asm(ops)
-    # Worst case: 3 + 9*6 (54) + observe (~34) = ~91 steps ≤ 256!
-    cost = CostBound.linear(0, 64, 0, 24, 0, 20, 0, 0)
+    # cmd 0: select(a0=ctx_id) -> genuine branchless signed argmax over weights[0..3]
+    # cmd 1: observe(a0=arm, a1=reward) -> exact DIV 10 + branchless clamped step ∈ [-100, 100]
+    #        + branchless clamped weight ∈ [-10000, 10000] + pulls[arm]+=1 + total_pulls+=1
+    # other: reject(status=1) preserving all 9 durable state words
+    a = _V3SymAsm()
+    # Unrolled 9-word state copy IN_BASE[0..8] -> OUT_BASE[0..8] (keeping w0..w3 in x6,x8,x9,x18 and total_pulls in x5)
+    a.emit("LD", 6, 10, 0);   a.emit("SD", 16, 6, 0)     # 0, 1:   w0
+    a.emit("LD", 8, 10, 8);   a.emit("SD", 16, 8, 8)     # 2, 3:   w1
+    a.emit("LD", 9, 10, 16);  a.emit("SD", 16, 9, 16)    # 4, 5:   w2
+    a.emit("LD", 18, 10, 24); a.emit("SD", 16, 18, 24)   # 6, 7:   w3
+    a.emit("LD", 28, 10, 32); a.emit("SD", 16, 28, 32)   # 8, 9:   pulls[0]
+    a.emit("LD", 28, 10, 40); a.emit("SD", 16, 28, 40)   # 10, 11: pulls[1]
+    a.emit("LD", 28, 10, 48); a.emit("SD", 16, 28, 48)   # 12, 13: pulls[2]
+    a.emit("LD", 28, 10, 56); a.emit("SD", 16, 28, 56)   # 14, 15: pulls[3]
+    a.emit("LD", 5, 10, 64);  a.emit("SD", 16, 5, 64)    # 16, 17: total_pulls
+    a.emit("LUI", 7, 244141)                             # 18: x7 = 244141 * 4096 = 1_000_001_536
+    a.emit("ADDI", 7, 7, -1536)                          # 19: x7 = 1_000_000_000 = max_pulls
+    i_disp = a.emit("BNE", 12, 0, "chk_obs")             # 20: dispatch cmd == 0
+
+    # === cmd 0: select(a0=ctx_id) — branchless signed argmax over [w0, w1, w2, w3] ===
+    a.emit("BEQ", 13, 0, "rej")                          # 21: require ctx_id > 0
+    a.emit("BGEU", 5, 7, "rej")                          # 22: require total_pulls < max_pulls
+    a.emit("ADDI", 11, 0, 0)                             # 23: best_i = 0, best_w = x6 (= w0)
+
+    def emit_argmax_step(cand_reg: int, arm_idx: int) -> int:
+        start = a.emit("SLT", 28, 6, cand_reg)           # x28 = (best_w <_s cand ? 1 : 0)
+        a.emit("SUB", 28, 0, 28)                         # x28 = mask
+        a.emit("XORI", 29, 28, -1)                       # x29 = ~mask
+        a.emit("AND", 30, cand_reg, 28)
+        a.emit("AND", 6, 6, 29)
+        a.emit("OR", 6, 6, 30)                           # best_w = max_s(best_w, cand)
+        a.emit("ADDI", 31, 0, arm_idx)
+        a.emit("AND", 30, 31, 28)
+        a.emit("AND", 11, 11, 29)
+        a.emit("OR", 11, 11, 30)                         # best_i = (cand >_s best_w ? arm_idx : best_i)
+        return start
+
+    i_am1 = emit_argmax_step(8, 1)                       # 24..33: arm 1
+    i_am2 = emit_argmax_step(9, 2)                       # 34..43: arm 2
+    i_am3 = emit_argmax_step(18, 3)                      # 44..53: arm 3
+    i_sel_ret = a.emit("ADDI", 10, 0, 0)                 # 54: status = ok (0)
+    a.emit("ADDI", 12, 0, 0)                             # 55: effects = 0
+    a.emit("JALR", 0, 1, 0)                              # 56: ret
+
+    # === cmd 1: observe(a0=arm, a1=reward) ===
+    i_obs = a.label("chk_obs")
+    a.emit("ADDI", 28, 0, 1)
+    a.emit("BNE", 12, 28, "rej")                         # require cmd == 1
+    a.emit("ADDI", 28, 0, 4)
+    a.emit("BGEU", 13, 28, "rej")                        # require arm < 4
+    a.emit("ADDI", 28, 0, 1001)
+    a.emit("BGEU", 14, 28, "rej")                        # require 0 <= reward <= 1000
+    a.emit("BGEU", 5, 7, "rej")                          # require total_pulls < max_pulls
+    a.emit("SLLI", 28, 13, 3)                            # 8 * arm
+    a.emit("ADD", 29, 16, 28)                            # x29 = OUT_BASE + 8 * arm
+    a.emit("LD", 6, 29, 0)                               # x6  = weights[arm]
+    a.emit("SUB", 30, 14, 6)                             # x30 = reward - weights[arm]
+    a.emit("ADDI", 31, 0, 10)                            # x31 = 10
+    a.emit("DIV", 30, 30, 31)                            # x30 = (reward - weights[arm]) / 10 (signed tdiv)
+
+    def emit_clamp_sym_x30() -> int:
+        # Clamps x30 to [-x31, x31] using x28, x27, x26 as scratch (13 ALU steps, branchless)
+        start = a.emit("SLT", 28, 31, 30)                # x28 = (hi <_s x30 ? 1 : 0)
+        a.emit("SUB", 28, 0, 28)                         # mask
+        a.emit("XORI", 27, 28, -1)                       # ~mask
+        a.emit("AND", 26, 31, 28)
+        a.emit("AND", 30, 30, 27)
+        a.emit("OR", 30, 30, 26)                         # x30 = min_s(x30, hi)
+        a.emit("SUB", 31, 0, 31)                         # x31 = -hi = lo
+        a.emit("SLT", 28, 30, 31)                        # x28 = (x30 <_s lo ? 1 : 0)
+        a.emit("SUB", 28, 0, 28)                         # mask
+        a.emit("XORI", 27, 28, -1)                       # ~mask
+        a.emit("AND", 26, 31, 28)
+        a.emit("AND", 30, 30, 27)
+        a.emit("OR", 30, 30, 26)                         # x30 = max_s(min_s(x30, hi), lo)
+        return start
+
+    i_sc_ld = a.emit("ADDI", 31, 0, 100)                 # x31 = step_cap = 100
+    i_cl1 = emit_clamp_sym_x30()                         # step = clamp(q, -100, 100)
+    i_wadd = a.emit("ADD", 30, 6, 30)                    # x30 = weights[arm] + step
+    a.emit("LUI", 31, 2)                                 # x31 = 8192
+    a.emit("ADDI", 31, 31, 1808)                         # x31 = 10000 = max_weight
+    i_cl2 = emit_clamp_sym_x30()                         # w' = clamp(w + step, -10000, 10000)
+    i_obs_st = a.emit("SD", 29, 30, 0)                   # OUT_BASE[arm] = w'
+    a.emit("LD", 28, 29, 32)                             # pulls[arm]
+    a.emit("ADDI", 28, 28, 1)
+    a.emit("SD", 29, 28, 32)                             # OUT_BASE[arm + 4] = pulls[arm] + 1
+    a.emit("ADDI", 5, 5, 1)
+    a.emit("SD", 16, 5, 64)                              # OUT_BASE[8] = total_pulls + 1
+    a.emit("ADDI", 10, 0, 0)                             # status = ok (0)
+    a.emit("ADDI", 11, 30, 0)                            # reply = w'
+    a.emit("ADDI", 12, 0, 0)                             # effects = 0
+    a.emit("JALR", 0, 1, 0)                              # ret
+
+    # === reject ===
+    i_rej = a.label("rej")
+    a.emit("ADDI", 10, 0, 1)
+    a.emit("ADDI", 11, 0, 0)
+    a.emit("ADDI", 12, 0, 0)
+    a.emit("JALR", 0, 1, 0)
+
+    words, leans = a.resolve()
+    # Worst case (observe): alu=44, mem=23, branch=6, mulDiv=1 (74 steps <= 81 <= 256!)
+    cost = CostBound.linear(0, 48, 0, 24, 0, 8, 0, 1)
     words_lean = fmt_words_lean(words)
     cost_lean = cost.to_lean()
+    fetch_block = _V3SymAsm.emit_fetch_lemmas(leans, include_fetch_at=False)
 
     sol = f"""import Wrela.Constitution.Bridge
 import Wrela.Constitution.SpecBridge
@@ -9696,6 +12454,13 @@ def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
 theorem candidate_cost_exact : candidateCostBound = {cost_lean} := rfl
+{STEP_OPAQUE_HELPERS}
+{COMMON_PURE_HELPERS}
+{fetch_block}
+private theorem step_DIV (s : MachineState) (rd rs1 rs2 : Reg)
+    (h : s.code s.pc = some (encode (.DIV rd rs1 rs2))) :
+    step s = some (((s.setReg rd (rvDiv64 (s.getReg rs1) (s.getReg rs2))).setPC (s.pc + 4#64)).addCost {{ mulDiv := 1 }}) := by
+  rw [step_encode s (.DIV rd rs1 rs2) h trivial]; rfl
 
 /-- Float-free `Fixed {scale}` online bandit durable state (4 arms). -/
 structure BanditState where
@@ -9717,7 +12482,19 @@ def BanditInv (st : BanditState) : Prop :=
   st.totalPulls = st.pulls ⟨0, by decide⟩ + st.pulls ⟨1, by decide⟩ + st.pulls ⟨2, by decide⟩ + st.pulls ⟨3, by decide⟩ ∧
   st.totalPulls ≤ {max_pulls}
 
-/-- Integer clamp helper matching the RV64IM `BLT`/`BGE` clamping sequence in `candidateWords`. -/
+/-- Canonical 9-word ABI layout `[w0, w1, w2, w3, p0, p1, p2, p3, total_pulls]`. -/
+def encodeBanditState (st : BanditState) : List Word :=
+  [I64.ofSignedInt (st.weights ⟨0, by decide⟩).raw,
+   I64.ofSignedInt (st.weights ⟨1, by decide⟩).raw,
+   I64.ofSignedInt (st.weights ⟨2, by decide⟩).raw,
+   I64.ofSignedInt (st.weights ⟨3, by decide⟩).raw,
+   BitVec.ofNat 64 (st.pulls ⟨0, by decide⟩),
+   BitVec.ofNat 64 (st.pulls ⟨1, by decide⟩),
+   BitVec.ofNat 64 (st.pulls ⟨2, by decide⟩),
+   BitVec.ofNat 64 (st.pulls ⟨3, by decide⟩),
+   BitVec.ofNat 64 st.totalPulls]
+
+/-- Integer clamp helper matching the branchless RV64IM clamp sequence in `candidateWords`. -/
 def clampInt (x lo hi : Int) : Int :=
   if x < lo then lo else if hi < x then hi else x
 
@@ -9728,18 +12505,57 @@ private theorem clampInt_bounds (x lo hi : Int) (h : lo ≤ hi) :
   · omega
   · split <;> omega
 
-/-- Clamped non-divergent `observe(arm, reward)` weight & pull update. -/
+/-- Genuine 4-arm signed argmax over current durable weights (smallest-index tie-break). -/
+def banditArgmaxStep (bw : Word) (bi : Word) (cand : Word) (armIdx : Word) : Word × Word :=
+  if BitVec.slt bw cand then (cand, armIdx) else (bw, bi)
+
+def banditArgmax4Word (w0 w1 w2 w3 : Word) : Word × Word :=
+  let p1 := banditArgmaxStep w0 0#64 w1 1#64
+  let p2 := banditArgmaxStep p1.1 p1.2 w2 2#64
+  banditArgmaxStep p2.1 p2.2 w3 3#64
+
+def banditArgmax4 (weights : Fin 4 → Fixed {scale}) : Fin 4 :=
+  let w0 := (weights ⟨0, by decide⟩).raw
+  let w1 := (weights ⟨1, by decide⟩).raw
+  let w2 := (weights ⟨2, by decide⟩).raw
+  let w3 := (weights ⟨3, by decide⟩).raw
+  let (bw1, bi1) : Int × Fin 4 := if w0 < w1 then (w1, ⟨1, by decide⟩) else (w0, ⟨0, by decide⟩)
+  let (bw2, bi2) : Int × Fin 4 := if bw1 < w2 then (w2, ⟨2, by decide⟩) else (bw1, bi1)
+  if bw2 < w3 then ⟨3, by decide⟩ else bi2
+
+/-- Argmax optimality theorem: `banditArgmax4` ALWAYS achieves the global maximum weight across all 4 arms! -/
+theorem banditArgmax4_optimal (weights : Fin 4 → Fixed {scale}) :
+    ∀ a : Fin 4, (weights a).raw ≤ (weights (banditArgmax4 weights)).raw := by
+  intro a
+  unfold banditArgmax4
+  dsimp only
+  by_cases h01 : (weights ⟨0, by decide⟩).raw < (weights ⟨1, by decide⟩).raw <;>
+    simp only [h01, ↓reduceIte]
+  · by_cases h12 : (weights ⟨1, by decide⟩).raw < (weights ⟨2, by decide⟩).raw <;>
+      simp only [h12, ↓reduceIte]
+    · by_cases h23 : (weights ⟨2, by decide⟩).raw < (weights ⟨3, by decide⟩).raw <;>
+        simp only [h23, ↓reduceIte] <;>
+        (rcases a with ⟨idx, hidx⟩; match idx, hidx with | 0, _ | 1, _ | 2, _ | 3, _ => omega)
+    · by_cases h13 : (weights ⟨1, by decide⟩).raw < (weights ⟨3, by decide⟩).raw <;>
+        simp only [h13, ↓reduceIte] <;>
+        (rcases a with ⟨idx, hidx⟩; match idx, hidx with | 0, _ | 1, _ | 2, _ | 3, _ => omega)
+  · by_cases h02 : (weights ⟨0, by decide⟩).raw < (weights ⟨2, by decide⟩).raw <;>
+      simp only [h02, ↓reduceIte]
+    · by_cases h23 : (weights ⟨2, by decide⟩).raw < (weights ⟨3, by decide⟩).raw <;>
+        simp only [h23, ↓reduceIte] <;>
+        (rcases a with ⟨idx, hidx⟩; match idx, hidx with | 0, _ | 1, _ | 2, _ | 3, _ => omega)
+    · by_cases h03 : (weights ⟨0, by decide⟩).raw < (weights ⟨3, by decide⟩).raw <;>
+        simp only [h03, ↓reduceIte] <;>
+        (rcases a with ⟨idx, hidx⟩; match idx, hidx with | 0, _ | 1, _ | 2, _ | 3, _ => omega)
+
+/-- Clamped non-divergent `observe(arm, reward)` weight & pull update with exact `/ 10` (`Int.tdiv`). -/
 def banditObserveStep (st : BanditState) (arm : Fin {arms}) (reward : Fixed {scale}) : BanditState :=
-  let stepRaw := clampInt (reward.raw - (st.weights arm).raw) ({-step_cap}) {step_cap}
+  let stepRaw := clampInt (Int.tdiv (reward.raw - (st.weights arm).raw) 10) ({-step_cap}) {step_cap}
   let nextW : Fixed {scale} := ⟨clampInt ((st.weights arm).raw + stepRaw) ({min_w}) {max_w}⟩
   BanditState.mk
     (fun a => if a = arm then nextW else st.weights a)
     (fun a => if a = arm then st.pulls a + 1 else st.pulls a)
     (st.totalPulls + 1)
-
-/-- Entropy-driven arm selection using `Wrela.Core.HyperProbReflect.EntropyTape`. -/
-def banditSelectArm (tape : EntropyTape) (idx : Nat) : Fin {arms} :=
-  ⟨(tape idx).toNat % {arms}, Nat.mod_lt _ (by decide)⟩
 
 /-- Exact uniform arm distribution over `{arms}` arms (`FinDist.uniform`). -/
 def banditUniformArms : FinDist (Fin {arms}) :=
@@ -9772,6 +12588,1038 @@ theorem candidate_v3_online_bandit_inv_preserved :
     | 2, _ => simp [hsum]; omega
     | 3, _ => simp [hsum]; omega
 
+private theorem slt_mask_select (a b vTrue vFalse : Word) :
+    (vFalse &&& ((0#64 - (if BitVec.slt a b then 1#64 else 0#64)) ^^^ BitVec.signExtend 64 0xfff#12)) |||
+      (vTrue &&& (0#64 - (if BitVec.slt a b then 1#64 else 0#64))) =
+      if BitVec.slt a b then vTrue else vFalse := by
+  cases h : BitVec.slt a b
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    have h0 : (0#64 : Word) - 0#64 = 0#64 := rfl
+    have h1 : (0#64 : Word) ^^^ BitVec.signExtend 64 0xfff#12 = BitVec.allOnes 64 := rfl
+    rw [h0, h1, BitVec.and_allOnes, BitVec.and_zero, BitVec.or_zero]
+  · simp only [↓reduceIte]
+    have h0 : (0#64 : Word) - 1#64 = BitVec.allOnes 64 := rfl
+    have h1 : BitVec.allOnes 64 ^^^ BitVec.signExtend 64 0xfff#12 = 0#64 := rfl
+    rw [h0, h1, BitVec.and_zero, BitVec.and_allOnes, BitVec.zero_or]
+
+private theorem out_slot_toNat (k : Nat) (hk : k < 9) :
+    (OUT_BASE + BitVec.ofNat 64 (8 * k)).toNat = OUT_BASE.toNat + 8 * k := by
+  have hout : OUT_BASE.toNat = 0x40004000 := rfl
+  rw [BitVec.toNat_add, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+
+private theorem readDword_writeDword_out_slot (m : Word → BitVec 8) (i j : Nat) (v : Word)
+    (hi : i < 9) (hj : j < 9) :
+    readDword (writeDword m (OUT_BASE + BitVec.ofNat 64 (8 * i)) v) (OUT_BASE + BitVec.ofNat 64 (8 * j)) =
+      if j = i then v else readDword m (OUT_BASE + BitVec.ofNat 64 (8 * j)) := by
+  by_cases hji : j = i
+  · subst hji; simp [readDword_writeDword_same]
+  · simp only [hji, ↓reduceIte]
+    have hout : OUT_BASE.toNat = 0x40004000 := rfl
+    apply readDword_writeDword_disjoint
+    · rw [out_slot_toNat i hi]; omega
+    · rw [out_slot_toNat j hj]; omega
+    · rw [out_slot_toNat i hi, out_slot_toNat j hj]; omega
+
+private theorem readDword_writeOut_preserves_in9 (m : Word → BitVec 8) (outIdx inIdx : Nat) (v : Word)
+    (ho : outIdx < 9) (hi : inIdx < 9) :
+    readDword (writeDword m (OUT_BASE + BitVec.ofNat 64 (8 * outIdx)) v)
+      (IN_BASE + BitVec.ofNat 64 (8 * inIdx)) =
+      readDword m (IN_BASE + BitVec.ofNat 64 (8 * inIdx)) := by
+  have hout : OUT_BASE.toNat = 0x40004000 := rfl
+  have hinb : IN_BASE.toNat = 0x40000000 := rfl
+  apply readDword_writeDword_disjoint
+  · rw [out_slot_toNat outIdx ho]; omega
+  · rw [ptr_toNat inIdx (by unfold MAX_ARRAY_LEN; omega)]; omega
+  · right; rw [ptr_toNat inIdx (by unfold MAX_ARRAY_LEN; omega), out_slot_toNat outIdx ho]; omega
+
+/-- Reusable 20-step prologue executor: copies all 9 durable words from `IN_BASE` to `OUT_BASE`,
+    caches `w0..w3` in `x6, x8, x9, x18`, `total_pulls` in `x5`, and `max_pulls = 1_000_000_000` in `x7`. -/
+private theorem exec_prologue (st : BanditState) (cmd a0 a1 a2 : Word) :
+    let s0 := initMachineState candidateWords (encodeBanditState st) cmd a0 a1 a2
+    ∃ sp, stepN 20 s0 = some sp ∧
+      sp.code = loadWords CODE_BASE candidateWords ∧
+      sp.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_disp}) ∧
+      sp.getReg .x1 = HALT_ADDR ∧
+      sp.getReg .x16 = OUT_BASE ∧
+      sp.getReg .x12 = cmd ∧
+      sp.getReg .x13 = a0 ∧
+      sp.getReg .x14 = a1 ∧
+      sp.getReg .x6 = I64.ofSignedInt (st.weights ⟨0, by decide⟩).raw ∧
+      sp.getReg .x8 = I64.ofSignedInt (st.weights ⟨1, by decide⟩).raw ∧
+      sp.getReg .x9 = I64.ofSignedInt (st.weights ⟨2, by decide⟩).raw ∧
+      sp.getReg .x18 = I64.ofSignedInt (st.weights ⟨3, by decide⟩).raw ∧
+      sp.getReg .x5 = BitVec.ofNat 64 st.totalPulls ∧
+      sp.getReg .x7 = 1000000000#64 ∧
+      (∀ j (hj : j < 9), readDword sp.mem (OUT_BASE + BitVec.ofNat 64 (8 * j)) =
+        (encodeBanditState st)[j]'(by simp [encodeBanditState]; exact hj)) ∧
+      sp.cost = {{ alu := 2, mem := 18, branch := 0, mulDiv := 0 }} := by
+  intro s0
+  have hlen9 : (encodeBanditState st).length = 9 := rfl
+  have hread_in : ∀ (j : Nat) (hj : j < 9),
+      readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * j)) = (encodeBanditState st)[j]'(by rw [hlen9]; exact hj) := by
+    intro j hj
+    exact readDword_initPureMem (encodeBanditState st) j (by rw [hlen9]; exact hj) (by rw [hlen9]; unfold MAX_ARRAY_LEN; omega)
+  have hcopy_pair : ∀ (s : MachineState) (idx : Nat) (rd : Reg) (imm : BitVec 12) (k : Nat)
+      (himm : BitVec.signExtend 64 imm = BitVec.ofNat 64 (8 * idx)) (hrd : rd ≠ .x0) (hidx : idx < 9)
+      (hrd_ne : rd ≠ .x1 ∧ rd ≠ .x10 ∧ rd ≠ .x12 ∧ rd ≠ .x13 ∧ rd ≠ .x14 ∧ rd ≠ .x16)
+      (hfl : s.code s.pc = some (encode (.LD rd .x10 imm)))
+      (hfs : s.code (s.pc + 4#64) = some (encode (.SD .x16 rd imm)))
+      (hx10 : s.getReg .x10 = IN_BASE) (hx16 : s.getReg .x16 = OUT_BASE)
+      (hin : readDword s.mem (IN_BASE + BitVec.ofNat 64 (8 * idx)) = (encodeBanditState st)[idx]'(by rw [hlen9]; exact hidx)),
+      ∃ s', stepN 2 s = some s' ∧
+        s'.code = s.code ∧ s'.pc = s.pc + 8#64 ∧
+        s'.getReg rd = (encodeBanditState st)[idx]'(by rw [hlen9]; exact hidx) ∧
+        (∀ r, r ≠ rd → s'.getReg r = s.getReg r) ∧
+        s'.mem = writeDword s.mem (OUT_BASE + BitVec.ofNat 64 (8 * idx)) ((encodeBanditState st)[idx]'(by rw [hlen9]; exact hidx)) ∧
+        s'.cost = s.cost + {{ alu := 0, mem := 2, branch := 0, mulDiv := 0 }} := by
+    intro s idx rd imm k himm hrd hidx hrd_ne hfl hfs hx10 hx16 hin
+    obtain ⟨t1, ht1, htp1', htcd1', htm1', htco1, htr1⟩ :=
+      mk_step_reg hrd (step_LD s rd .x10 imm hfl (by rw [hx10, himm]; exact inBase_valid_dword idx (by unfold MAX_ARRAY_LEN; omega)))
+    have hv_out : isValidAlignedAddr (OUT_BASE + BitVec.ofNat 64 (8 * idx)) 8 = true := by
+      rw [isValidAlignedAddr_eq_true, out_slot_toNat idx hidx]
+      have hout : OUT_BASE.toNat = 0x40004000 := rfl
+      have hrb : RAM_BASE.toNat = 0x40000000 := rfl
+      have hre : RAM_END.toNat = 0x40010000 := rfl
+      omega
+    obtain ⟨t2, ht2, htp2', htcd2', htm2', htco2, htr2⟩ :=
+      mk_step_mem (step_SD t1 .x16 rd imm (by rw [htcd1', htp1']; exact hfs)
+        (by rw [reg_ne htr1 _ (Ne.symm hrd_ne.2.2.2.2.2), hx16, himm]; exact hv_out))
+    have ht1_rd : t1.getReg rd = (encodeBanditState st)[idx]'(by rw [hlen9]; exact hidx) := by
+      rw [reg_eq htr1, hx10, himm, hin]
+    refine ⟨t2, by rw [stepN_cons 1 s t1 ht1, stepN_cons 0 t1 t2 ht2, stepN_zero],
+      by rw [htcd2', htcd1'], by rw [htp2', htp1', BitVec.add_assoc]; rfl,
+      by rw [htr2, ht1_rd], fun r hr => by rw [htr2, reg_ne htr1 r hr],
+      by rw [htm2', htm1', reg_ne htr1 _ (Ne.symm hrd_ne.2.2.2.2.2), hx16, himm, ht1_rd],
+      by rw [htco2, htco1, CostVec.add_assoc]; rfl⟩
+  -- Execute all 9 LD/SD pairs sequentially
+  obtain ⟨c0, hc0, hcd0, hp0, hr0_v, hr0_o, hm0, hco0⟩ :=
+    hcopy_pair s0 0 .x6 0#12 0 rfl (by decide) (by decide) (by decide)
+      (by simp only [s0, initMachineState, initMachineStateAtFrame, standardFrame]; exact hc_0)
+      (by simp only [s0, initMachineState, initMachineStateAtFrame, standardFrame]; exact hc_1)
+      rfl rfl (hread_in 0 (by decide))
+  have hp0' : c0.pc = CODE_BASE + 8#64 := by rw [hp0]; rfl
+  obtain ⟨c1, hc1, hcd1, hp1, hr1_v, hr1_o, hm1, hco1⟩ :=
+    hcopy_pair c0 1 .x8 8#12 1 rfl (by decide) (by decide) (by decide)
+      (by rw [hcd0, hp0']; exact hc_2) (by rw [hcd0, hp0']; exact hc_3)
+      (by rw [hr0_o _ (by decide)]; rfl) (by rw [hr0_o _ (by decide)]; rfl)
+      (by rw [hm0, readDword_writeOut_preserves_in9 _ 0 1 _ (by decide) (by decide)]; exact hread_in 1 (by decide))
+  have hp1' : c1.pc = CODE_BASE + 16#64 := by rw [hp1, hp0']; rfl
+  obtain ⟨c2, hc2, hcd2, hp2, hr2_v, hr2_o, hm2, hco2⟩ :=
+    hcopy_pair c1 2 .x9 16#12 2 rfl (by decide) (by decide) (by decide)
+      (by rw [hcd1, hcd0, hp1']; exact hc_4) (by rw [hcd1, hcd0, hp1']; exact hc_5)
+      (by rw [hr1_o _ (by decide), hr0_o _ (by decide)]; rfl) (by rw [hr1_o _ (by decide), hr0_o _ (by decide)]; rfl)
+      (by rw [hm1, hm0, readDword_writeOut_preserves_in9 _ 1 2 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 0 2 _ (by decide) (by decide)]; exact hread_in 2 (by decide))
+  have hp2' : c2.pc = CODE_BASE + 24#64 := by rw [hp2, hp1']; rfl
+  obtain ⟨c3, hc3, hcd3, hp3, hr3_v, hr3_o, hm3, hco3⟩ :=
+    hcopy_pair c2 3 .x18 24#12 3 rfl (by decide) (by decide) (by decide)
+      (by rw [hcd2, hcd1, hcd0, hp2']; exact hc_6) (by rw [hcd2, hcd1, hcd0, hp2']; exact hc_7)
+      (by rw [hr2_o _ (by decide), hr1_o _ (by decide), hr0_o _ (by decide)]; rfl)
+      (by rw [hr2_o _ (by decide), hr1_o _ (by decide), hr0_o _ (by decide)]; rfl)
+      (by rw [hm2, hm1, hm0, readDword_writeOut_preserves_in9 _ 2 3 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 1 3 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 0 3 _ (by decide) (by decide)]; exact hread_in 3 (by decide))
+  have hp3' : c3.pc = CODE_BASE + 32#64 := by rw [hp3, hp2']; rfl
+  obtain ⟨c4, hc4, hcd4, hp4, _, hr4_o, hm4, hco4⟩ :=
+    hcopy_pair c3 4 .x28 32#12 4 rfl (by decide) (by decide) (by decide)
+      (by rw [hcd3, hcd2, hcd1, hcd0, hp3']; exact hc_8) (by rw [hcd3, hcd2, hcd1, hcd0, hp3']; exact hc_9)
+      (by rw [hr3_o _ (by decide), hr2_o _ (by decide), hr1_o _ (by decide), hr0_o _ (by decide)]; rfl)
+      (by rw [hr3_o _ (by decide), hr2_o _ (by decide), hr1_o _ (by decide), hr0_o _ (by decide)]; rfl)
+      (by rw [hm3, hm2, hm1, hm0, readDword_writeOut_preserves_in9 _ 3 4 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 2 4 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 1 4 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 0 4 _ (by decide) (by decide)]; exact hread_in 4 (by decide))
+  have hp4' : c4.pc = CODE_BASE + 40#64 := by rw [hp4, hp3']; rfl
+  obtain ⟨c5, hc5, hcd5, hp5, _, hr5_o, hm5, hco5⟩ :=
+    hcopy_pair c4 5 .x28 40#12 5 rfl (by decide) (by decide) (by decide)
+      (by rw [hcd4, hcd3, hcd2, hcd1, hcd0, hp4']; exact hc_10) (by rw [hcd4, hcd3, hcd2, hcd1, hcd0, hp4']; exact hc_11)
+      (by rw [hr4_o _ (by decide), hr3_o _ (by decide), hr2_o _ (by decide), hr1_o _ (by decide), hr0_o _ (by decide)]; rfl)
+      (by rw [hr4_o _ (by decide), hr3_o _ (by decide), hr2_o _ (by decide), hr1_o _ (by decide), hr0_o _ (by decide)]; rfl)
+      (by rw [hm4, hm3, hm2, hm1, hm0, readDword_writeOut_preserves_in9 _ 4 5 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 3 5 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 2 5 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 1 5 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 0 5 _ (by decide) (by decide)]; exact hread_in 5 (by decide))
+  have hp5' : c5.pc = CODE_BASE + 48#64 := by rw [hp5, hp4']; rfl
+  obtain ⟨c6, hc6, hcd6, hp6, _, hr6_o, hm6, hco6⟩ :=
+    hcopy_pair c5 6 .x28 48#12 6 rfl (by decide) (by decide) (by decide)
+      (by rw [hcd5, hcd4, hcd3, hcd2, hcd1, hcd0, hp5']; exact hc_12) (by rw [hcd5, hcd4, hcd3, hcd2, hcd1, hcd0, hp5']; exact hc_13)
+      (by rw [hr5_o _ (by decide), hr4_o _ (by decide), hr3_o _ (by decide), hr2_o _ (by decide), hr1_o _ (by decide), hr0_o _ (by decide)]; rfl)
+      (by rw [hr5_o _ (by decide), hr4_o _ (by decide), hr3_o _ (by decide), hr2_o _ (by decide), hr1_o _ (by decide), hr0_o _ (by decide)]; rfl)
+      (by rw [hm5, hm4, hm3, hm2, hm1, hm0, readDword_writeOut_preserves_in9 _ 5 6 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 4 6 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 3 6 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 2 6 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 1 6 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 0 6 _ (by decide) (by decide)]; exact hread_in 6 (by decide))
+  have hp6' : c6.pc = CODE_BASE + 56#64 := by rw [hp6, hp5']; rfl
+  obtain ⟨c7, hc7, hcd7, hp7, _, hr7_o, hm7, hco7⟩ :=
+    hcopy_pair c6 7 .x28 56#12 7 rfl (by decide) (by decide) (by decide)
+      (by rw [hcd6, hcd5, hcd4, hcd3, hcd2, hcd1, hcd0, hp6']; exact hc_14) (by rw [hcd6, hcd5, hcd4, hcd3, hcd2, hcd1, hcd0, hp6']; exact hc_15)
+      (by rw [hr6_o _ (by decide), hr5_o _ (by decide), hr4_o _ (by decide), hr3_o _ (by decide), hr2_o _ (by decide), hr1_o _ (by decide), hr0_o _ (by decide)]; rfl)
+      (by rw [hr6_o _ (by decide), hr5_o _ (by decide), hr4_o _ (by decide), hr3_o _ (by decide), hr2_o _ (by decide), hr1_o _ (by decide), hr0_o _ (by decide)]; rfl)
+      (by rw [hm6, hm5, hm4, hm3, hm2, hm1, hm0, readDword_writeOut_preserves_in9 _ 6 7 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 5 7 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 4 7 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 3 7 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 2 7 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 1 7 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 0 7 _ (by decide) (by decide)]; exact hread_in 7 (by decide))
+  have hp7' : c7.pc = CODE_BASE + 64#64 := by rw [hp7, hp6']; rfl
+  obtain ⟨c8, hc8, hcd8, hp8, hr8_v, hr8_o, hm8, hco8⟩ :=
+    hcopy_pair c7 8 .x5 64#12 8 rfl (by decide) (by decide) (by decide)
+      (by rw [hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1, hcd0, hp7']; exact hc_16)
+      (by rw [hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1, hcd0, hp7']; exact hc_17)
+      (by rw [hr7_o _ (by decide), hr6_o _ (by decide), hr5_o _ (by decide), hr4_o _ (by decide), hr3_o _ (by decide), hr2_o _ (by decide), hr1_o _ (by decide), hr0_o _ (by decide)]; rfl)
+      (by rw [hr7_o _ (by decide), hr6_o _ (by decide), hr5_o _ (by decide), hr4_o _ (by decide), hr3_o _ (by decide), hr2_o _ (by decide), hr1_o _ (by decide), hr0_o _ (by decide)]; rfl)
+      (by rw [hm7, hm6, hm5, hm4, hm3, hm2, hm1, hm0, readDword_writeOut_preserves_in9 _ 7 8 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 6 8 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 5 8 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 4 8 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 3 8 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 2 8 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 1 8 _ (by decide) (by decide),
+              readDword_writeOut_preserves_in9 _ 0 8 _ (by decide) (by decide)]; exact hread_in 8 (by decide))
+  have hp8' : c8.pc = CODE_BASE + 72#64 := by rw [hp8, hp7']; rfl
+  have hcd8' : c8.code = loadWords CODE_BASE candidateWords := by
+    rw [hcd8, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1, hcd0]; rfl
+  -- w18: LUI x7, 244141; w19: ADDI x7, x7, -1536
+  obtain ⟨c9, hc9, hp9', hcd9', hm9', hco9, hr9⟩ :=
+    mk_step_reg (by decide) (step_LUI c8 .x7 244141#20 (by rw [hcd8', hp8']; exact hc_18))
+  have hp9 : c9.pc = CODE_BASE + 76#64 := by rw [hp9', hp8']; rfl
+  obtain ⟨c10, hc10, hp10', hcd10', hm10', hco10, hr10⟩ :=
+    mk_step_reg (by decide) (step_ADDI c9 .x7 .x7 2560#12 (by rw [hcd9', hcd8', hp9]; exact hc_19))
+  have hrun20 : stepN 20 s0 = some c10 := by
+    have h18 := stepN_trans (stepN_trans (stepN_trans (stepN_trans (stepN_trans (stepN_trans (stepN_trans (stepN_trans hc0 hc1) hc2) hc3) hc4) hc5) hc6) hc7) hc8
+    exact stepN_trans h18 (by rw [stepN_cons 1 c8 c9 hc9, stepN_cons 0 c9 c10 hc10, stepN_zero])
+  have hout9 : ∀ j (hj : j < 9), readDword c10.mem (OUT_BASE + BitVec.ofNat 64 (8 * j)) =
+      (encodeBanditState st)[j]'(by rw [hlen9]; exact hj) := by
+    intro j hj
+    rw [hm10', hm9', hm8, hm7, hm6, hm5, hm4, hm3, hm2, hm1, hm0]
+    rw [readDword_writeDword_out_slot _ 8 j _ (by decide) hj,
+        readDword_writeDword_out_slot _ 7 j _ (by decide) hj,
+        readDword_writeDword_out_slot _ 6 j _ (by decide) hj,
+        readDword_writeDword_out_slot _ 5 j _ (by decide) hj,
+        readDword_writeDword_out_slot _ 4 j _ (by decide) hj,
+        readDword_writeDword_out_slot _ 3 j _ (by decide) hj,
+        readDword_writeDword_out_slot _ 2 j _ (by decide) hj,
+        readDword_writeDword_out_slot _ 1 j _ (by decide) hj,
+        readDword_writeDword_out_slot _ 0 j _ (by decide) hj]
+    match j, hj with
+    | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ | 8, _ => rfl
+  refine ⟨c10, hrun20, by rw [hcd10', hcd9', hcd8'], by rw [hp10', hp9]; rfl,
+    by rw [reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8_o _ (by decide), hr7_o _ (by decide),
+           hr6_o _ (by decide), hr5_o _ (by decide), hr4_o _ (by decide), hr3_o _ (by decide),
+           hr2_o _ (by decide), hr1_o _ (by decide), hr0_o _ (by decide)]; rfl,
+    by rw [reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8_o _ (by decide), hr7_o _ (by decide),
+           hr6_o _ (by decide), hr5_o _ (by decide), hr4_o _ (by decide), hr3_o _ (by decide),
+           hr2_o _ (by decide), hr1_o _ (by decide), hr0_o _ (by decide)]; rfl,
+    by rw [reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8_o _ (by decide), hr7_o _ (by decide),
+           hr6_o _ (by decide), hr5_o _ (by decide), hr4_o _ (by decide), hr3_o _ (by decide),
+           hr2_o _ (by decide), hr1_o _ (by decide), hr0_o _ (by decide)]; rfl,
+    by rw [reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8_o _ (by decide), hr7_o _ (by decide),
+           hr6_o _ (by decide), hr5_o _ (by decide), hr4_o _ (by decide), hr3_o _ (by decide),
+           hr2_o _ (by decide), hr1_o _ (by decide), hr0_o _ (by decide)]; rfl,
+    by rw [reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8_o _ (by decide), hr7_o _ (by decide),
+           hr6_o _ (by decide), hr5_o _ (by decide), hr4_o _ (by decide), hr3_o _ (by decide),
+           hr2_o _ (by decide), hr1_o _ (by decide), hr0_o _ (by decide)]; rfl,
+    by rw [reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8_o _ (by decide), hr7_o _ (by decide),
+           hr6_o _ (by decide), hr5_o _ (by decide), hr4_o _ (by decide), hr3_o _ (by decide),
+           hr2_o _ (by decide), hr1_o _ (by decide), hr0_v]; rfl,
+    by rw [reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8_o _ (by decide), hr7_o _ (by decide),
+           hr6_o _ (by decide), hr5_o _ (by decide), hr4_o _ (by decide), hr3_o _ (by decide),
+           hr2_o _ (by decide), hr1_v]; rfl,
+    by rw [reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8_o _ (by decide), hr7_o _ (by decide),
+           hr6_o _ (by decide), hr5_o _ (by decide), hr4_o _ (by decide), hr3_o _ (by decide), hr2_v]; rfl,
+    by rw [reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8_o _ (by decide), hr7_o _ (by decide),
+           hr6_o _ (by decide), hr5_o _ (by decide), hr4_o _ (by decide), hr3_v]; rfl,
+    by rw [reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), hr8_v]; rfl,
+    by rw [reg_eq hr10, reg_eq hr9]; rfl,
+    hout9,
+    by rw [hco10, hco9, hco8, hco7, hco6, hco5, hco4, hco3, hco2, hco1, hco0]; rfl⟩
+
+/-- Reusable 10-step branchless argmax comparator (`SLT + SUB + XORI -1 + AND/AND/OR` for weight & index). -/
+private theorem exec_argmax_step (s : MachineState) (candReg : Reg) (armImm : BitVec 12)
+    (hcand_ne : candReg ≠ .x6 ∧ candReg ≠ .x11 ∧ candReg ≠ .x28 ∧ candReg ≠ .x29 ∧ candReg ≠ .x30 ∧ candReg ≠ .x31)
+    (hf0 : s.code s.pc = some (encode (.SLT .x28 .x6 candReg)))
+    (hf1 : s.code (s.pc + 4#64) = some (encode (.SUB .x28 .x0 .x28)))
+    (hf2 : s.code (s.pc + 8#64) = some (encode (.XORI .x29 .x28 0xfff#12)))
+    (hf3 : s.code (s.pc + 12#64) = some (encode (.AND .x30 candReg .x28)))
+    (hf4 : s.code (s.pc + 16#64) = some (encode (.AND .x6 .x6 .x29)))
+    (hf5 : s.code (s.pc + 20#64) = some (encode (.OR .x6 .x6 .x30)))
+    (hf6 : s.code (s.pc + 24#64) = some (encode (.ADDI .x31 .x0 armImm)))
+    (hf7 : s.code (s.pc + 28#64) = some (encode (.AND .x30 .x31 .x28)))
+    (hf8 : s.code (s.pc + 32#64) = some (encode (.AND .x11 .x11 .x29)))
+    (hf9 : s.code (s.pc + 36#64) = some (encode (.OR .x11 .x11 .x30))) :
+    let res := banditArgmaxStep (s.getReg .x6) (s.getReg .x11) (s.getReg candReg) (BitVec.signExtend 64 armImm)
+    ∃ s', stepN 10 s = some s' ∧
+      s'.code = s.code ∧ s'.pc = s.pc + 40#64 ∧ s'.mem = s.mem ∧
+      s'.getReg .x6 = res.1 ∧ s'.getReg .x11 = res.2 ∧
+      (∀ r, r ≠ .x6 → r ≠ .x11 → r ≠ .x28 → r ≠ .x29 → r ≠ .x30 → r ≠ .x31 → s'.getReg r = s.getReg r) ∧
+      s'.cost = s.cost + {{ alu := 10, mem := 0, branch := 0, mulDiv := 0 }} := by
+  intro res
+  obtain ⟨s1, hs1, hp1, hcd1, hm1, hco1, hr1⟩ := mk_step_reg (by decide) (step_SLT s .x28 .x6 candReg hf0)
+  obtain ⟨s2, hs2, hp2, hcd2, hm2, hco2, hr2⟩ := mk_step_reg (by decide) (step_SUB s1 .x28 .x0 .x28 (by rw [hcd1, hp1]; exact hf1))
+  obtain ⟨s3, hs3, hp3, hcd3, hm3, hco3, hr3⟩ := mk_step_reg (by decide) (step_XORI s2 .x29 .x28 0xfff#12 (by rw [hcd2, hcd1, hp2, hp1, BitVec.add_assoc]; exact hf2))
+  obtain ⟨s4, hs4, hp4, hcd4, hm4, hco4, hr4⟩ := mk_step_reg (by decide) (step_AND s3 .x30 candReg .x28 (by rw [hcd3, hcd2, hcd1, hp3, hp2, hp1, BitVec.add_assoc, BitVec.add_assoc]; exact hf3))
+  obtain ⟨s5, hs5, hp5, hcd5, hm5, hco5, hr5⟩ := mk_step_reg (by decide) (step_AND s4 .x6 .x6 .x29 (by rw [hcd4, hcd3, hcd2, hcd1, hp4, hp3, hp2, hp1, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc]; exact hf4))
+  obtain ⟨s6, hs6, hp6, hcd6, hm6, hco6, hr6⟩ := mk_step_reg (by decide) (step_OR s5 .x6 .x6 .x30 (by rw [hcd5, hcd4, hcd3, hcd2, hcd1, hp5, hp4, hp3, hp2, hp1, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc]; exact hf5))
+  obtain ⟨s7, hs7, hp7, hcd7, hm7, hco7, hr7⟩ := mk_step_reg (by decide) (step_ADDI s6 .x31 .x0 armImm (by rw [hcd6, hcd5, hcd4, hcd3, hcd2, hcd1, hp6, hp5, hp4, hp3, hp2, hp1, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc]; exact hf6))
+  obtain ⟨s8, hs8, hp8, hcd8, hm8, hco8, hr8⟩ := mk_step_reg (by decide) (step_AND s7 .x30 .x31 .x28 (by rw [hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1, hp7, hp6, hp5, hp4, hp3, hp2, hp1, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc]; exact hf7))
+  obtain ⟨s9, hs9, hp9, hcd9, hm9, hco9, hr9⟩ := mk_step_reg (by decide) (step_AND s8 .x11 .x11 .x29 (by rw [hcd8, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1, hp8, hp7, hp6, hp5, hp4, hp3, hp2, hp1, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc]; exact hf8))
+  obtain ⟨s10, hs10, hp10, hcd10, hm10, hco10, hr10⟩ := mk_step_reg (by decide) (step_OR s9 .x11 .x11 .x30 (by rw [hcd9, hcd8, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1, hp9, hp8, hp7, hp6, hp5, hp4, hp3, hp2, hp1, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc]; exact hf9))
+  have hs2_28 : s2.getReg .x28 = 0#64 - (if BitVec.slt (s.getReg .x6) (s.getReg candReg) then 1#64 else 0#64) := by
+    rw [reg_eq hr2, MachineState.getReg_x0, reg_eq hr1]
+  have hs3_29 : s3.getReg .x29 = s2.getReg .x28 ^^^ BitVec.signExtend 64 0xfff#12 := by rw [reg_eq hr3]
+  have hs6_x6 : s6.getReg .x6 = res.1 := by
+    rw [reg_eq hr6, reg_eq hr5, reg_ne hr4 .x6 (by decide), reg_ne hr3 .x6 (by decide), reg_ne hr2 .x6 (by decide),
+        reg_ne hr1 .x6 (by decide), reg_ne hr4 .x29 (by decide), hs3_29, reg_ne hr5 .x30 (by decide), reg_eq hr4,
+        reg_ne hr3 candReg hcand_ne.2.2.2.1, reg_ne hr2 candReg hcand_ne.2.2.1, reg_ne hr1 candReg hcand_ne.2.2.1,
+        reg_ne hr3 .x28 (by decide), hs2_28]
+    unfold res banditArgmaxStep
+    rw [apply_ite Prod.fst]
+    exact slt_mask_select _ _ _ _
+  have hs10_x11 : s10.getReg .x11 = res.2 := by
+    rw [reg_eq hr10, reg_eq hr9, reg_ne hr8 .x11 (by decide), reg_ne hr7 .x11 (by decide), reg_ne hr6 .x11 (by decide),
+        reg_ne hr5 .x11 (by decide), reg_ne hr4 .x11 (by decide), reg_ne hr3 .x11 (by decide), reg_ne hr2 .x11 (by decide),
+        reg_ne hr1 .x11 (by decide), reg_ne hr8 .x29 (by decide), reg_ne hr7 .x29 (by decide), reg_ne hr6 .x29 (by decide),
+        reg_ne hr5 .x29 (by decide), reg_ne hr4 .x29 (by decide), hs3_29, reg_ne hr9 .x30 (by decide), reg_eq hr8,
+        reg_eq hr7, MachineState.getReg_x0, BitVec.zero_add, reg_ne hr7 .x28 (by decide), reg_ne hr6 .x28 (by decide),
+        reg_ne hr5 .x28 (by decide), reg_ne hr4 .x28 (by decide), reg_ne hr3 .x28 (by decide), hs2_28]
+    unfold res banditArgmaxStep
+    rw [apply_ite Prod.snd]
+    exact slt_mask_select _ _ _ _
+  refine ⟨s10,
+    by rw [stepN_cons 9 s s1 hs1, stepN_cons 8 s1 s2 hs2, stepN_cons 7 s2 s3 hs3, stepN_cons 6 s3 s4 hs4,
+           stepN_cons 5 s4 s5 hs5, stepN_cons 4 s5 s6 hs6, stepN_cons 3 s6 s7 hs7, stepN_cons 2 s7 s8 hs8,
+           stepN_cons 1 s8 s9 hs9, stepN_cons 0 s9 s10 hs10, stepN_zero],
+    by rw [hcd10, hcd9, hcd8, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1],
+    by rw [hp10, hp9, hp8, hp7, hp6, hp5, hp4, hp3, hp2, hp1]; simp only [BitVec.add_assoc]; rfl,
+    by rw [hm10, hm9, hm8, hm7, hm6, hm5, hm4, hm3, hm2, hm1],
+    by rw [reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide), reg_ne hr8 _ (by decide), reg_ne hr7 _ (by decide), hs6_x6],
+    hs10_x11,
+    fun r h6 h11 h28 h29 h30 h31 => by
+      rw [reg_ne hr10 _ h11, reg_ne hr9 _ h11, reg_ne hr8 _ h30, reg_ne hr7 _ h31, reg_ne hr6 _ h6,
+          reg_ne hr5 _ h6, reg_ne hr4 _ h30, reg_ne hr3 _ h29, reg_ne hr2 _ h28, reg_ne hr1 _ h28],
+    by rw [hco10, hco9, hco8, hco7, hco6, hco5, hco4, hco3, hco2, hco1]; simp only [CostVec.add_assoc]; rfl⟩
+
+/-- Reusable 13-step branchless symmetric signed clamp on `x30` against `[-x31, x31]`. -/
+private theorem exec_clamp_sym_x30 (s : MachineState) (hi : Int)
+    (hhi_pos : 0 ≤ hi) (hhi_lt : hi < 2 ^ 62)
+    (hx31 : s.getReg .x31 = I64.ofSignedInt hi)
+    (hf0 : s.code s.pc = some (encode (.SLT .x28 .x31 .x30)))
+    (hf1 : s.code (s.pc + 4#64) = some (encode (.SUB .x28 .x0 .x28)))
+    (hf2 : s.code (s.pc + 8#64) = some (encode (.XORI .x27 .x28 0xfff#12)))
+    (hf3 : s.code (s.pc + 12#64) = some (encode (.AND .x26 .x31 .x28)))
+    (hf4 : s.code (s.pc + 16#64) = some (encode (.AND .x30 .x30 .x27)))
+    (hf5 : s.code (s.pc + 20#64) = some (encode (.OR .x30 .x30 .x26)))
+    (hf6 : s.code (s.pc + 24#64) = some (encode (.SUB .x31 .x0 .x31)))
+    (hf7 : s.code (s.pc + 28#64) = some (encode (.SLT .x28 .x30 .x31)))
+    (hf8 : s.code (s.pc + 32#64) = some (encode (.SUB .x28 .x0 .x28)))
+    (hf9 : s.code (s.pc + 36#64) = some (encode (.XORI .x27 .x28 0xfff#12)))
+    (hf10 : s.code (s.pc + 40#64) = some (encode (.AND .x26 .x31 .x28)))
+    (hf11 : s.code (s.pc + 44#64) = some (encode (.AND .x30 .x30 .x27)))
+    (hf12 : s.code (s.pc + 48#64) = some (encode (.OR .x30 .x30 .x26))) :
+    ∃ s', stepN 13 s = some s' ∧
+      s'.code = s.code ∧ s'.pc = s.pc + 52#64 ∧ s'.mem = s.mem ∧
+      s'.getReg .x30 = I64.ofSignedInt (clampInt (I64.toSignedInt (s.getReg .x30)) (-hi) hi) ∧
+      (∀ r, r ≠ .x26 → r ≠ .x27 → r ≠ .x28 → r ≠ .x30 → r ≠ .x31 → s'.getReg r = s.getReg r) ∧
+      s'.cost = s.cost + {{ alu := 13, mem := 0, branch := 0, mulDiv := 0 }} := by
+  obtain ⟨s1, hs1, hp1, hcd1, hm1, hco1, hr1⟩ := mk_step_reg (by decide) (step_SLT s .x28 .x31 .x30 hf0)
+  obtain ⟨s2, hs2, hp2, hcd2, hm2, hco2, hr2⟩ := mk_step_reg (by decide) (step_SUB s1 .x28 .x0 .x28 (by rw [hcd1, hp1]; exact hf1))
+  obtain ⟨s3, hs3, hp3, hcd3, hm3, hco3, hr3⟩ := mk_step_reg (by decide) (step_XORI s2 .x27 .x28 0xfff#12 (by rw [hcd2, hcd1, hp2, hp1, BitVec.add_assoc]; exact hf2))
+  obtain ⟨s4, hs4, hp4, hcd4, hm4, hco4, hr4⟩ := mk_step_reg (by decide) (step_AND s3 .x26 .x31 .x28 (by rw [hcd3, hcd2, hcd1, hp3, hp2, hp1, BitVec.add_assoc, BitVec.add_assoc]; exact hf3))
+  obtain ⟨s5, hs5, hp5, hcd5, hm5, hco5, hr5⟩ := mk_step_reg (by decide) (step_AND s4 .x30 .x30 .x27 (by rw [hcd4, hcd3, hcd2, hcd1, hp4, hp3, hp2, hp1, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc]; exact hf4))
+  obtain ⟨s6, hs6, hp6, hcd6, hm6, hco6, hr6⟩ := mk_step_reg (by decide) (step_OR s5 .x30 .x30 .x26 (by rw [hcd5, hcd4, hcd3, hcd2, hcd1, hp5, hp4, hp3, hp2, hp1, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc]; exact hf5))
+  obtain ⟨s7, hs7, hp7, hcd7, hm7, hco7, hr7⟩ := mk_step_reg (by decide) (step_SUB s6 .x31 .x0 .x31 (by rw [hcd6, hcd5, hcd4, hcd3, hcd2, hcd1, hp6, hp5, hp4, hp3, hp2, hp1, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc]; exact hf6))
+  obtain ⟨s8, hs8, hp8, hcd8, hm8, hco8, hr8⟩ := mk_step_reg (by decide) (step_SLT s7 .x28 .x30 .x31 (by rw [hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1, hp7, hp6, hp5, hp4, hp3, hp2, hp1, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc]; exact hf7))
+  obtain ⟨s9, hs9, hp9, hcd9, hm9, hco9, hr9⟩ := mk_step_reg (by decide) (step_SUB s8 .x28 .x0 .x28 (by rw [hcd8, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1, hp8, hp7, hp6, hp5, hp4, hp3, hp2, hp1, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc]; exact hf8))
+  obtain ⟨s10, hs10, hp10, hcd10, hm10, hco10, hr10⟩ := mk_step_reg (by decide) (step_XORI s9 .x27 .x28 0xfff#12 (by rw [hcd9, hcd8, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1, hp9, hp8, hp7, hp6, hp5, hp4, hp3, hp2, hp1, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc]; exact hf9))
+  obtain ⟨s11, hs11, hp11, hcd11, hm11, hco11, hr11⟩ := mk_step_reg (by decide) (step_AND s10 .x26 .x31 .x28 (by rw [hcd10, hcd9, hcd8, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1, hp10, hp9, hp8, hp7, hp6, hp5, hp4, hp3, hp2, hp1, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc]; exact hf10))
+  obtain ⟨s12, hs12, hp12, hcd12, hm12, hco12, hr12⟩ := mk_step_reg (by decide) (step_AND s11 .x30 .x30 .x27 (by rw [hcd11, hcd10, hcd9, hcd8, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1, hp11, hp10, hp9, hp8, hp7, hp6, hp5, hp4, hp3, hp2, hp1, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc]; exact hf11))
+  obtain ⟨s13, hs13, hp13, hcd13, hm13, hco13, hr13⟩ := mk_step_reg (by decide) (step_OR s12 .x30 .x30 .x26 (by rw [hcd12, hcd11, hcd10, hcd9, hcd8, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1, hp12, hp11, hp10, hp9, hp8, hp7, hp6, hp5, hp4, hp3, hp2, hp1, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc, BitVec.add_assoc]; exact hf12))
+  have hs6_x30 : s6.getReg .x30 = if BitVec.slt (s.getReg .x31) (s.getReg .x30) then s.getReg .x31 else s.getReg .x30 := by
+    rw [reg_eq hr6, reg_eq hr5, reg_ne hr4 .x30 (by decide), reg_ne hr3 .x30 (by decide), reg_ne hr2 .x30 (by decide),
+        reg_ne hr1 .x30 (by decide), reg_ne hr4 .x27 (by decide), reg_eq hr3, reg_ne hr5 .x26 (by decide), reg_eq hr4,
+        reg_ne hr3 .x31 (by decide), reg_ne hr2 .x31 (by decide), reg_ne hr1 .x31 (by decide),
+        reg_ne hr3 .x28 (by decide), reg_eq hr2, MachineState.getReg_x0, reg_eq hr1]
+    exact slt_mask_select _ _ _ _
+  have hs7_x31 : s7.getReg .x31 = I64.ofSignedInt (-hi) := by
+    rw [reg_eq hr7, MachineState.getReg_x0, reg_ne hr6 .x31 (by decide), reg_ne hr5 .x31 (by decide),
+        reg_ne hr4 .x31 (by decide), reg_ne hr3 .x31 (by decide), reg_ne hr2 .x31 (by decide), reg_ne hr1 .x31 (by decide), hx31]
+    unfold I64.ofSignedInt
+    rw [BitVec.zero_sub, BitVec.ofInt_neg]
+  have hs7_x30 : s7.getReg .x30 = s6.getReg .x30 := by rw [reg_ne hr7 .x30 (by decide)]
+  have hs13_x30 : s13.getReg .x30 =
+      if BitVec.slt (s7.getReg .x30) (s7.getReg .x31) then s7.getReg .x31 else s7.getReg .x30 := by
+    rw [reg_eq hr13, reg_eq hr12, reg_ne hr11 .x30 (by decide), reg_ne hr10 .x30 (by decide), reg_ne hr9 .x30 (by decide),
+        reg_ne hr8 .x30 (by decide), reg_ne hr11 .x27 (by decide), reg_eq hr10, reg_ne hr12 .x26 (by decide), reg_eq hr11,
+        reg_ne hr10 .x31 (by decide), reg_ne hr9 .x31 (by decide), reg_ne hr8 .x31 (by decide),
+        reg_ne hr10 .x28 (by decide), reg_eq hr9, MachineState.getReg_x0, reg_eq hr8]
+    exact slt_mask_select _ _ _ _
+  have hcl_eq : s13.getReg .x30 = I64.ofSignedInt (clampInt (I64.toSignedInt (s.getReg .x30)) (-hi) hi) := by
+    rw [hs13_x30, hs7_x30, hs6_x30, hx31, hs7_x31]
+    have hhi_toInt : (I64.ofSignedInt hi).toInt = hi :=
+      I64.toSignedInt_ofSignedInt hi ⟨by unfold I64.MIN_INT; omega, by unfold I64.MAX_INT; omega⟩
+    have hlo_toInt : (I64.ofSignedInt (-hi)).toInt = -hi :=
+      I64.toSignedInt_ofSignedInt (-hi) ⟨by unfold I64.MIN_INT; omega, by unfold I64.MAX_INT; omega⟩
+    have hx_eq : s.getReg .x30 = I64.ofSignedInt (I64.toSignedInt (s.getReg .x30)) :=
+      (I64.ofSignedInt_toSignedInt _).symm
+    unfold clampInt
+    simp only [BitVec.slt, hhi_toInt, hlo_toInt]
+    change (if decide ((if decide (hi < I64.toSignedInt (s.getReg .x30)) then I64.ofSignedInt hi else s.getReg .x30).toInt < -hi)
+      then I64.ofSignedInt (-hi)
+      else if decide (hi < I64.toSignedInt (s.getReg .x30)) then I64.ofSignedInt hi else s.getReg .x30) = _
+    by_cases h1 : hi < I64.toSignedInt (s.getReg .x30)
+    · have hnotlo : ¬ (I64.toSignedInt (s.getReg .x30) < -hi) := by omega
+      have hnotlo2 : ¬ (hi < -hi) := by omega
+      simp only [h1, hnotlo, hnotlo2, decide_true, decide_false, Bool.false_eq_true, ↓reduceIte, hhi_toInt]
+    · by_cases h2 : I64.toSignedInt (s.getReg .x30) < -hi
+      · simp only [h1, h2, decide_false, Bool.false_eq_true, ↓reduceIte]
+        change (if decide (I64.toSignedInt (s.getReg .x30) < -hi) then I64.ofSignedInt (-hi) else s.getReg .x30) = I64.ofSignedInt (-hi)
+        simp only [h2, decide_true, ↓reduceIte]
+      · simp only [h1, h2, decide_false, Bool.false_eq_true, ↓reduceIte]
+        change (if decide (I64.toSignedInt (s.getReg .x30) < -hi) then I64.ofSignedInt (-hi) else s.getReg .x30) = I64.ofSignedInt (I64.toSignedInt (s.getReg .x30))
+        simp only [h2, decide_false, Bool.false_eq_true, ↓reduceIte]
+        exact hx_eq
+  refine ⟨s13,
+    by rw [stepN_cons 12 s s1 hs1, stepN_cons 11 s1 s2 hs2, stepN_cons 10 s2 s3 hs3, stepN_cons 9 s3 s4 hs4,
+           stepN_cons 8 s4 s5 hs5, stepN_cons 7 s5 s6 hs6, stepN_cons 6 s6 s7 hs7, stepN_cons 5 s7 s8 hs8,
+           stepN_cons 4 s8 s9 hs9, stepN_cons 3 s9 s10 hs10, stepN_cons 2 s10 s11 hs11, stepN_cons 1 s11 s12 hs12,
+           stepN_cons 0 s12 s13 hs13, stepN_zero],
+    by rw [hcd13, hcd12, hcd11, hcd10, hcd9, hcd8, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1],
+    by rw [hp13, hp12, hp11, hp10, hp9, hp8, hp7, hp6, hp5, hp4, hp3, hp2, hp1]; simp only [BitVec.add_assoc]; rfl,
+    by rw [hm13, hm12, hm11, hm10, hm9, hm8, hm7, hm6, hm5, hm4, hm3, hm2, hm1],
+    hcl_eq,
+    fun r h26 h27 h28 h30 h31 => by
+      rw [reg_ne hr13 _ h30, reg_ne hr12 _ h30, reg_ne hr11 _ h26, reg_ne hr10 _ h27, reg_ne hr9 _ h28,
+          reg_ne hr8 _ h28, reg_ne hr7 _ h31, reg_ne hr6 _ h30, reg_ne hr5 _ h30, reg_ne hr4 _ h26,
+          reg_ne hr3 _ h27, reg_ne hr2 _ h28, reg_ne hr1 _ h28],
+    by rw [hco13, hco12, hco11, hco10, hco9, hco8, hco7, hco6, hco5, hco4, hco3, hco2, hco1]; simp only [CostVec.add_assoc]; rfl⟩
+
+/-- **Real RV64IM `stepN` Execution Proof for `select(ctx_id)` (`cmd = 0`):**
+    executes `candidateWords` through the full 20-step prologue, guard checks, and branchless
+    4-arm signed argmax, proving `x10 = 0` (ok), `x11 = banditArgmax4 st.weights`, global
+    weight optimality across all 4 arms, durable state preservation, and `s'.cost ≤ candidateCostBound`! -/
+theorem candidate_v3_online_bandit_select_exec (st : BanditState) (ctxId : Word)
+    (hinv : BanditInv st) (hctx : ctxId ≠ 0#64) (hpulls : st.totalPulls < {max_pulls}) :
+    let s0 := initMachineState candidateWords (encodeBanditState st) 0#64 ctxId 0#64 0#64
+    ∃ s', stepN 57 s0 = some s' ∧
+      s'.pc = HALT_ADDR ∧
+      s'.cost.le (candidateCostBound.eval 9) ∧
+      s'.getReg .x10 = 0#64 ∧
+      s'.getReg .x11 = BitVec.ofNat 64 (banditArgmax4 st.weights).val ∧
+      s'.getReg .x12 = 0#64 ∧
+      (∀ a : Fin 4, (st.weights a).raw ≤ (st.weights (banditArgmax4 st.weights)).raw) ∧
+      ({min_w} : Int) ≤ (st.weights (banditArgmax4 st.weights)).raw ∧
+      readOutWordsAt OUT_BASE s'.mem 9 = encodeBanditState st := by
+  intro s0
+  obtain ⟨sp, hpro, hcd, hpc, hx1, hx16, hx12, hx13, _, hx6, hx8, hx9, hx18, hx5, hx7, hout9, hcop⟩ :=
+    exec_prologue st 0#64 ctxId 0#64 0#64
+  -- w20: BNE x12, x0, chk_obs (not taken: x12 = 0)
+  have hd_raw := step_BNE sp .x12 .x0 {(i_obs - i_disp) * 4 & 0x1FFF}#13
+    (by rw [hcd, hpc]; exact hc_{i_disp}) (by decide) (fun _ => by rw [hpc]; rfl)
+  have hd_f : (sp.getReg .x12 != sp.getReg .x0) = false := by rw [hx12]; rfl
+  rw [hd_f] at hd_raw; simp only [Bool.false_eq_true, ↓reduceIte] at hd_raw
+  obtain ⟨s1, hs1, hp1', hcd1', hm1', hco1, hr1⟩ := mk_step_pc hd_raw
+  have hp1 : s1.pc = CODE_BASE + 84#64 := by rw [hp1', hpc]; rfl
+  -- w21: BEQ x13, x0, rej (not taken: ctxId != 0)
+  have hg1_raw := step_BEQ s1 .x13 .x0 {(i_rej - (i_disp + 1)) * 4 & 0x1FFF}#13
+    (by rw [hcd1', hcd, hp1]; exact hc_{i_disp + 1}) (by decide) (fun _ => by rw [hp1]; rfl)
+  have hg1_f : (s1.getReg .x13 == s1.getReg .x0) = false := by
+    rw [hr1, hx13, MachineState.getReg_x0]; exact beq_false_of_ne hctx
+  rw [hg1_f] at hg1_raw; simp only [Bool.false_eq_true, ↓reduceIte] at hg1_raw
+  obtain ⟨s2, hs2, hp2', hcd2', hm2', hco2, hr2⟩ := mk_step_pc hg1_raw
+  have hp2 : s2.pc = CODE_BASE + 88#64 := by rw [hp2', hp1]; rfl
+  -- w22: BGEU x5, x7, rej (not taken: totalPulls < 1000000000)
+  have hg2_raw := step_BGEU s2 .x5 .x7 {(i_rej - (i_disp + 2)) * 4 & 0x1FFF}#13
+    (by rw [hcd2', hcd1', hcd, hp2]; exact hc_{i_disp + 2}) (by decide) (fun _ => by rw [hp2]; rfl)
+  have hg2_f : (!BitVec.ult (s2.getReg .x5) (s2.getReg .x7)) = false := by
+    simp only [hr2, hr1, hx5, hx7]; unfold BitVec.ult
+    have htn : (BitVec.ofNat 64 st.totalPulls).toNat = st.totalPulls := by
+      rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
+    have hm : (1000000000#64 : Word).toNat = 1000000000 := rfl
+    rw [htn, hm]; simp [hpulls]
+  rw [hg2_f] at hg2_raw; simp only [Bool.false_eq_true, ↓reduceIte] at hg2_raw
+  obtain ⟨s3, hs3, hp3', hcd3', hm3', hco3, hr3⟩ := mk_step_pc hg2_raw
+  have hp3 : s3.pc = CODE_BASE + 92#64 := by rw [hp3', hp2]; rfl
+  -- w23: ADDI x11, x0, 0
+  obtain ⟨s4, hs4, hp4', hcd4', hm4', hco4, hr4⟩ :=
+    mk_step_reg (by decide) (step_ADDI s3 .x11 .x0 0#12 (by rw [hcd3', hcd2', hcd1', hcd, hp3]; exact hc_{i_disp + 3}))
+  have hp4 : s4.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_am1}) := by rw [hp4', hp3]; rfl
+  have hcd4 : s4.code = loadWords CODE_BASE candidateWords := by rw [hcd4', hcd3', hcd2', hcd1', hcd]
+  -- Argmax step 1 (arm 1, x8)
+  obtain ⟨a1, ha1, hcda1, hpa1, hma1, ha1_6, ha1_11, ha1_o, hcoa1⟩ :=
+    exec_argmax_step s4 .x8 1#12 (by decide)
+      (by rw [hcd4, hp4]; exact hc_{i_am1}) (by rw [hcd4, hp4]; exact hc_{i_am1 + 1})
+      (by rw [hcd4, hp4]; exact hc_{i_am1 + 2}) (by rw [hcd4, hp4]; exact hc_{i_am1 + 3})
+      (by rw [hcd4, hp4]; exact hc_{i_am1 + 4}) (by rw [hcd4, hp4]; exact hc_{i_am1 + 5})
+      (by rw [hcd4, hp4]; exact hc_{i_am1 + 6}) (by rw [hcd4, hp4]; exact hc_{i_am1 + 7})
+      (by rw [hcd4, hp4]; exact hc_{i_am1 + 8}) (by rw [hcd4, hp4]; exact hc_{i_am1 + 9})
+  have hpa1' : a1.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_am2}) := by rw [hpa1, hp4]; rfl
+  -- Argmax step 2 (arm 2, x9)
+  obtain ⟨a2, ha2, hcda2, hpa2, hma2, ha2_6, ha2_11, ha2_o, hcoa2⟩ :=
+    exec_argmax_step a1 .x9 2#12 (by decide)
+      (by rw [hcda1, hcd4, hpa1']; exact hc_{i_am2}) (by rw [hcda1, hcd4, hpa1']; exact hc_{i_am2 + 1})
+      (by rw [hcda1, hcd4, hpa1']; exact hc_{i_am2 + 2}) (by rw [hcda1, hcd4, hpa1']; exact hc_{i_am2 + 3})
+      (by rw [hcda1, hcd4, hpa1']; exact hc_{i_am2 + 4}) (by rw [hcda1, hcd4, hpa1']; exact hc_{i_am2 + 5})
+      (by rw [hcda1, hcd4, hpa1']; exact hc_{i_am2 + 6}) (by rw [hcda1, hcd4, hpa1']; exact hc_{i_am2 + 7})
+      (by rw [hcda1, hcd4, hpa1']; exact hc_{i_am2 + 8}) (by rw [hcda1, hcd4, hpa1']; exact hc_{i_am2 + 9})
+  have hpa2' : a2.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_am3}) := by rw [hpa2, hpa1']; rfl
+  -- Argmax step 3 (arm 3, x18)
+  obtain ⟨a3, ha3, hcda3, hpa3, hma3, _, ha3_11, ha3_o, hcoa3⟩ :=
+    exec_argmax_step a2 .x18 3#12 (by decide)
+      (by rw [hcda2, hcda1, hcd4, hpa2']; exact hc_{i_am3}) (by rw [hcda2, hcda1, hcd4, hpa2']; exact hc_{i_am3 + 1})
+      (by rw [hcda2, hcda1, hcd4, hpa2']; exact hc_{i_am3 + 2}) (by rw [hcda2, hcda1, hcd4, hpa2']; exact hc_{i_am3 + 3})
+      (by rw [hcda2, hcda1, hcd4, hpa2']; exact hc_{i_am3 + 4}) (by rw [hcda2, hcda1, hcd4, hpa2']; exact hc_{i_am3 + 5})
+      (by rw [hcda2, hcda1, hcd4, hpa2']; exact hc_{i_am3 + 6}) (by rw [hcda2, hcda1, hcd4, hpa2']; exact hc_{i_am3 + 7})
+      (by rw [hcda2, hcda1, hcd4, hpa2']; exact hc_{i_am3 + 8}) (by rw [hcda2, hcda1, hcd4, hpa2']; exact hc_{i_am3 + 9})
+  have hpa3' : a3.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_sel_ret}) := by rw [hpa3, hpa2']; rfl
+  have hcda3' : a3.code = loadWords CODE_BASE candidateWords := by rw [hcda3, hcda2, hcda1, hcd4]
+  -- Epilogue (w54..w56)
+  obtain ⟨e1, he1, hep1', hecd1', hem1', heco1, her1⟩ :=
+    mk_step_reg (by decide) (step_ADDI a3 .x10 .x0 0#12 (by rw [hcda3', hpa3']; exact hc_{i_sel_ret}))
+  have hep1 : e1.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_sel_ret + 1}) := by rw [hep1', hpa3']; rfl
+  obtain ⟨e2, he2, hep2', hecd2', hem2', heco2, her2⟩ :=
+    mk_step_reg (by decide) (step_ADDI e1 .x12 .x0 0#12 (by rw [hecd1', hcda3', hep1]; exact hc_{i_sel_ret + 1}))
+  have hep2 : e2.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_sel_ret + 2}) := by rw [hep2', hep1]; rfl
+  have he2_x1 : e2.getReg .x1 = HALT_ADDR := by
+    rw [reg_ne her2 _ (by decide), reg_ne her1 _ (by decide),
+        ha3_o _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+        ha2_o _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+        ha1_o _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+        reg_ne hr4 _ (by decide), hr3, hr2, hr1, hx1]
+  have he3_raw := step_JALR e2 .x0 .x1 0#12 (by rw [hecd2', hecd1', hcda3', hep2]; exact hc_{i_sel_ret + 2}) (by rw [he2_x1]; rfl)
+  simp only [MachineState.setReg_x0] at he3_raw
+  obtain ⟨e3, he3, hep3', _, hem3', heco3, her3⟩ := mk_step_pc he3_raw
+  -- Connect word-level branchless argmax to mathematical `banditArgmax4`
+  have ha3_x11_eq : a3.getReg .x11 = BitVec.ofNat 64 (banditArgmax4 st.weights).val := by
+    have hs4_6 : s4.getReg .x6 = I64.ofSignedInt (st.weights ⟨0, by decide⟩).raw := by
+      rw [reg_ne hr4 _ (by decide), hr3, hr2, hr1, hx6]
+    have hs4_11 : s4.getReg .x11 = 0#64 := by rw [reg_eq hr4]; rfl
+    have hs4_8 : s4.getReg .x8 = I64.ofSignedInt (st.weights ⟨1, by decide⟩).raw := by
+      rw [reg_ne hr4 _ (by decide), hr3, hr2, hr1, hx8]
+    have ha1_9 : a1.getReg .x9 = I64.ofSignedInt (st.weights ⟨2, by decide⟩).raw := by
+      rw [ha1_o _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+          reg_ne hr4 _ (by decide), hr3, hr2, hr1, hx9]
+    have ha2_18 : a2.getReg .x18 = I64.ofSignedInt (st.weights ⟨3, by decide⟩).raw := by
+      rw [ha2_o _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+          ha1_o _ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+          reg_ne hr4 _ (by decide), hr3, hr2, hr1, hx18]
+    rw [ha3_11, ha2_6, ha2_11, ha1_6, ha1_11, hs4_6, hs4_11, hs4_8, ha1_9, ha2_18]
+    have hw_toInt : ∀ a : Fin 4, (I64.ofSignedInt (st.weights a).raw).toInt = (st.weights a).raw := by
+      intro a; have ⟨hlo, hhi⟩ := hinv.1 a
+      exact I64.toSignedInt_ofSignedInt _ ⟨by unfold I64.MIN_INT; omega, by unfold I64.MAX_INT; omega⟩
+    unfold banditArgmaxStep banditArgmax4
+    have hse1 : BitVec.signExtend 64 (1#12) = 1#64 := rfl
+    have hse2 : BitVec.signExtend 64 (2#12) = 2#64 := rfl
+    have hse3 : BitVec.signExtend 64 (3#12) = 3#64 := rfl
+    rw [hse1, hse2, hse3]
+    dsimp only
+    simp only [BitVec.slt, hw_toInt]
+    by_cases h01 : (st.weights ⟨0, by decide⟩).raw < (st.weights ⟨1, by decide⟩).raw <;>
+      simp only [h01, decide_true, decide_false, Bool.false_eq_true, ↓reduceIte, hw_toInt]
+    · by_cases h12 : (st.weights ⟨1, by decide⟩).raw < (st.weights ⟨2, by decide⟩).raw <;>
+        simp only [h12, decide_true, decide_false, Bool.false_eq_true, ↓reduceIte, hw_toInt]
+      · by_cases h23 : (st.weights ⟨2, by decide⟩).raw < (st.weights ⟨3, by decide⟩).raw <;>
+          simp only [h23, decide_true, decide_false, Bool.false_eq_true, ↓reduceIte]
+      · by_cases h13 : (st.weights ⟨1, by decide⟩).raw < (st.weights ⟨3, by decide⟩).raw <;>
+          simp only [h13, decide_true, decide_false, Bool.false_eq_true, ↓reduceIte]
+    · by_cases h02 : (st.weights ⟨0, by decide⟩).raw < (st.weights ⟨2, by decide⟩).raw <;>
+        simp only [h02, decide_true, decide_false, Bool.false_eq_true, ↓reduceIte, hw_toInt]
+      · by_cases h23 : (st.weights ⟨2, by decide⟩).raw < (st.weights ⟨3, by decide⟩).raw <;>
+          simp only [h23, decide_true, decide_false, Bool.false_eq_true, ↓reduceIte]
+      · by_cases h03 : (st.weights ⟨0, by decide⟩).raw < (st.weights ⟨3, by decide⟩).raw <;>
+          simp only [h03, decide_true, decide_false, Bool.false_eq_true, ↓reduceIte]
+  have hrun57 : stepN 57 s0 = some e3 := by
+    have h24 := stepN_trans hpro (by rw [stepN_cons 3 sp s1 hs1, stepN_cons 2 s1 s2 hs2, stepN_cons 1 s2 s3 hs3, stepN_cons 0 s3 s4 hs4, stepN_zero])
+    have h54 := stepN_trans (stepN_trans (stepN_trans h24 ha1) ha2) ha3
+    exact stepN_trans h54 (by rw [stepN_cons 2 a3 e1 he1, stepN_cons 1 e1 e2 he2, stepN_cons 0 e2 e3 he3, stepN_zero])
+  refine ⟨e3, hrun57, by rw [hep3', he2_x1]; rfl, ?_,
+    by rw [her3, reg_ne her2 _ (by decide), reg_eq her1]; rfl,
+    by rw [her3, reg_ne her2 _ (by decide), reg_ne her1 _ (by decide), ha3_x11_eq],
+    by rw [her3, reg_eq her2]; rfl,
+    banditArgmax4_optimal st.weights,
+    (hinv.1 (banditArgmax4 st.weights)).1, ?_⟩
+  · rw [heco3, heco2, heco1, hcoa3, hcoa2, hcoa1, hco4, hco3, hco2, hco1, hcop]
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one]
+  · apply List.ext_getElem
+    · simp [readOutWordsAt_length, encodeBanditState]
+    · intro j hj1 hj2
+      rw [readOutWordsAt_getElem OUT_BASE e3.mem 9 j (by simp [encodeBanditState] at hj2; exact hj2)]
+      rw [hem3', hem2', hem1', hma3, hma2, hma1, hm4', hm3', hm2', hm1']
+      exact hout9 j (by simp [encodeBanditState] at hj2; exact hj2)
+
+/-- **Real RV64IM `stepN` Execution Proof for `observe(arm, reward)` (`cmd = 1`):**
+    executes `candidateWords` through prologue, guards, `DIV 10`, branchless `[-100, 100]`
+    step clamp, branchless `[-10000, 10000]` weight clamp, durable state writeback, and return,
+    proving exact bit-for-bit match with `banditObserveStep`, `BanditInv` preservation, and `CostBound`! -/
+theorem candidate_v3_online_bandit_observe_exec (st : BanditState) (arm : Fin 4) (reward : Fixed {scale})
+    (hinv : BanditInv st) (hrLo : 0 ≤ reward.raw) (hrHi : reward.raw ≤ 1000)
+    (hpulls : st.totalPulls < {max_pulls}) :
+    let s0 := initMachineState candidateWords (encodeBanditState st) 1#64
+      (BitVec.ofNat 64 arm.val) (I64.ofSignedInt reward.raw) 0#64
+    let st' := banditObserveStep st arm reward
+    ∃ s', stepN 74 s0 = some s' ∧
+      s'.pc = HALT_ADDR ∧
+      s'.cost.le (candidateCostBound.eval 9) ∧
+      s'.getReg .x10 = 0#64 ∧
+      s'.getReg .x11 = I64.ofSignedInt (st'.weights arm).raw ∧
+      s'.getReg .x12 = 0#64 ∧
+      readOutWordsAt OUT_BASE s'.mem 9 = encodeBanditState st' ∧
+      BanditInv st' := by
+  intro s0 st'
+  have harm_lt : arm.val < 4 := arm.isLt
+  have hpulls_a_le : st.pulls arm ≤ st.totalPulls := by
+    have hsum := hinv.2.1
+    rcases arm with ⟨idx, hidx⟩
+    match idx, hidx with
+    | 0, _ | 1, _ | 2, _ | 3, _ => omega
+  obtain ⟨sp, hpro, hcd, hpc, hx1, hx16, hx12, hx13, hx14, _, _, _, _, hx5, hx7, hout9, hcop⟩ :=
+    exec_prologue st 1#64 (BitVec.ofNat 64 arm.val) (I64.ofSignedInt reward.raw) 0#64
+  -- w20: BNE x12, x0, chk_obs (taken: x12 = 1)
+  have hd_raw := step_BNE sp .x12 .x0 {(i_obs - i_disp) * 4 & 0x1FFF}#13
+    (by rw [hcd, hpc]; exact hc_{i_disp}) (by decide) (fun _ => by rw [hpc]; rfl)
+  have hd_t : (sp.getReg .x12 != sp.getReg .x0) = true := by rw [hx12]; rfl
+  rw [hd_t] at hd_raw; simp only [↓reduceIte] at hd_raw
+  obtain ⟨s1, hs1, hp1', hcd1', hm1', hco1, hr1⟩ := mk_step_pc hd_raw
+  have hp1 : s1.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs}) := by rw [hp1', hpc]; rfl
+  have hcd1 : s1.code = loadWords CODE_BASE candidateWords := by rw [hcd1', hcd]
+  -- chk_obs + 0,1: ADDI x28, x0, 1; BNE x12, x28, rej (not taken)
+  obtain ⟨s2, hs2, hp2', hcd2', hm2', hco2, hr2⟩ :=
+    mk_step_reg (by decide) (step_ADDI s1 .x28 .x0 1#12 (by rw [hcd1, hp1]; exact hc_{i_obs}))
+  have hp2 : s2.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs + 1}) := by rw [hp2', hp1]; rfl
+  have hcd2 : s2.code = loadWords CODE_BASE candidateWords := by rw [hcd2', hcd1]
+  have hs3_raw := step_BNE s2 .x12 .x28 {(i_rej - (i_obs + 1)) * 4 & 0x1FFF}#13
+    (by rw [hcd2, hp2]; exact hc_{i_obs + 1}) (by decide) (fun _ => by rw [hp2]; rfl)
+  have hs3_f : (s2.getReg .x12 != s2.getReg .x28) = false := by
+    rw [reg_ne hr2 _ (by decide), hr1, hx12, reg_eq hr2]; rfl
+  rw [hs3_f] at hs3_raw; simp only [Bool.false_eq_true, ↓reduceIte] at hs3_raw
+  obtain ⟨s3, hs3, hp3', hcd3', hm3', hco3, hr3⟩ := mk_step_pc hs3_raw
+  have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs + 2}) := by rw [hp3', hp2]; rfl
+  have hcd3 : s3.code = loadWords CODE_BASE candidateWords := by rw [hcd3', hcd2]
+  -- chk_obs + 2,3: ADDI x28, x0, 4; BGEU x13, x28, rej (not taken: arm < 4)
+  obtain ⟨s4, hs4, hp4', hcd4', hm4', hco4, hr4⟩ :=
+    mk_step_reg (by decide) (step_ADDI s3 .x28 .x0 4#12 (by rw [hcd3, hp3]; exact hc_{i_obs + 2}))
+  have hp4 : s4.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs + 3}) := by rw [hp4', hp3]; rfl
+  have hcd4 : s4.code = loadWords CODE_BASE candidateWords := by rw [hcd4', hcd3]
+  have hs5_raw := step_BGEU s4 .x13 .x28 {(i_rej - (i_obs + 3)) * 4 & 0x1FFF}#13
+    (by rw [hcd4, hp4]; exact hc_{i_obs + 3}) (by decide) (fun _ => by rw [hp4]; rfl)
+  have hs4_x13 : s4.getReg .x13 = BitVec.ofNat 64 arm.val := by
+    rw [reg_ne hr4 _ (by decide), hr3, reg_ne hr2 _ (by decide), hr1, hx13]
+  have hs5_f : (!BitVec.ult (s4.getReg .x13) (s4.getReg .x28)) = false := by
+    rw [hs4_x13, reg_eq hr4]; unfold BitVec.ult
+    have h4 : (s3.getReg .x0 + BitVec.signExtend 64 4#12).toNat = 4 := by rw [MachineState.getReg_x0]; rfl
+    have ha : (BitVec.ofNat 64 arm.val).toNat = arm.val := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
+    rw [h4, ha]; simp [harm_lt]
+  rw [hs5_f] at hs5_raw; simp only [Bool.false_eq_true, ↓reduceIte] at hs5_raw
+  obtain ⟨s5, hs5, hp5', hcd5', hm5', hco5, hr5⟩ := mk_step_pc hs5_raw
+  have hp5 : s5.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs + 4}) := by rw [hp5', hp4]; rfl
+  have hcd5 : s5.code = loadWords CODE_BASE candidateWords := by rw [hcd5', hcd4]
+  -- chk_obs + 4,5: ADDI x28, x0, 1001; BGEU x14, x28, rej (not taken: 0 <= reward <= 1000)
+  obtain ⟨s6, hs6, hp6', hcd6', hm6', hco6, hr6⟩ :=
+    mk_step_reg (by decide) (step_ADDI s5 .x28 .x0 1001#12 (by rw [hcd5, hp5]; exact hc_{i_obs + 4}))
+  have hp6 : s6.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs + 5}) := by rw [hp6', hp5]; rfl
+  have hcd6 : s6.code = loadWords CODE_BASE candidateWords := by rw [hcd6', hcd5]
+  have hs6_x14 : s6.getReg .x14 = I64.ofSignedInt reward.raw := by
+    rw [reg_ne hr6 _ (by decide), hr5, reg_ne hr4 _ (by decide), hr3, reg_ne hr2 _ (by decide), hr1, hx14]
+  have hrew_toNat : (I64.ofSignedInt reward.raw).toNat = reward.raw.toNat := by
+    have h1 : I64.ofSignedInt reward.raw = BitVec.ofNat 64 reward.raw.toNat := by
+      unfold I64.ofSignedInt
+      have hnn : reward.raw = (reward.raw.toNat : Int) := by omega
+      rw [hnn]; rfl
+    rw [h1, BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
+  have hs7_raw := step_BGEU s6 .x14 .x28 {(i_rej - (i_obs + 5)) * 4 & 0x1FFF}#13
+    (by rw [hcd6, hp6]; exact hc_{i_obs + 5}) (by decide) (fun _ => by rw [hp6]; rfl)
+  have hs7_f : (!BitVec.ult (s6.getReg .x14) (s6.getReg .x28)) = false := by
+    rw [hs6_x14, reg_eq hr6]; unfold BitVec.ult
+    have h1001 : (s5.getReg .x0 + BitVec.signExtend 64 1001#12).toNat = 1001 := by rw [MachineState.getReg_x0]; rfl
+    rw [h1001, hrew_toNat]; have hlt : reward.raw.toNat < 1001 := by omega
+    simp [hlt]
+  rw [hs7_f] at hs7_raw; simp only [Bool.false_eq_true, ↓reduceIte] at hs7_raw
+  obtain ⟨s7, hs7, hp7', hcd7', hm7', hco7, hr7⟩ := mk_step_pc hs7_raw
+  have hp7 : s7.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs + 6}) := by rw [hp7', hp6]; rfl
+  have hcd7 : s7.code = loadWords CODE_BASE candidateWords := by rw [hcd7', hcd6]
+  -- chk_obs + 6: BGEU x5, x7, rej (not taken: totalPulls < 1000000000)
+  have hs8_raw := step_BGEU s7 .x5 .x7 {(i_rej - (i_obs + 6)) * 4 & 0x1FFF}#13
+    (by rw [hcd7, hp7]; exact hc_{i_obs + 6}) (by decide) (fun _ => by rw [hp7]; rfl)
+  have hs7_x5 : s7.getReg .x5 = BitVec.ofNat 64 st.totalPulls := by
+    rw [hr7, reg_ne hr6 _ (by decide), hr5, reg_ne hr4 _ (by decide), hr3, reg_ne hr2 _ (by decide), hr1, hx5]
+  have hs8_f : (!BitVec.ult (s7.getReg .x5) (s7.getReg .x7)) = false := by
+    rw [hs7_x5, hr7, reg_ne hr6 _ (by decide), hr5, reg_ne hr4 _ (by decide), hr3, reg_ne hr2 _ (by decide), hr1, hx7]
+    unfold BitVec.ult
+    have htn : (BitVec.ofNat 64 st.totalPulls).toNat = st.totalPulls := by
+      rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
+    have hm : (1000000000#64 : Word).toNat = 1000000000 := rfl
+    rw [htn, hm]; simp [hpulls]
+  rw [hs8_f] at hs8_raw; simp only [Bool.false_eq_true, ↓reduceIte] at hs8_raw
+  obtain ⟨s8, hs8, hp8', hcd8', hm8', hco8, hr8⟩ := mk_step_pc hs8_raw
+  have hp8 : s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs + 7}) := by rw [hp8', hp7]; rfl
+  have hcd8 : s8.code = loadWords CODE_BASE candidateWords := by rw [hcd8', hcd7]
+  -- chk_obs + 7,8,9: SLLI x28, x13, 3; ADD x29, x16, x28; LD x6, x29, 0
+  obtain ⟨s9, hs9, hp9', hcd9', hm9', hco9, hr9⟩ :=
+    mk_step_reg (by decide) (step_SLLI s8 .x28 .x13 3#6 (by rw [hcd8, hp8]; exact hc_{i_obs + 7}))
+  have hp9 : s9.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs + 8}) := by rw [hp9', hp8]; rfl
+  have hcd9 : s9.code = loadWords CODE_BASE candidateWords := by rw [hcd9', hcd8]
+  have hs9_x28 : s9.getReg .x28 = BitVec.ofNat 64 (8 * arm.val) := by
+    rw [reg_eq hr9, hr8, hr7, reg_ne hr6 _ (by decide), hr5, hs4_x13]
+    rcases arm with ⟨idx, hidx⟩
+    match idx, hidx with
+    | 0, _ | 1, _ | 2, _ | 3, _ => rfl
+  obtain ⟨s10, hs10, hp10', hcd10', hm10', hco10, hr10⟩ :=
+    mk_step_reg (by decide) (step_ADD s9 .x29 .x16 .x28 (by rw [hcd9, hp9]; exact hc_{i_obs + 8}))
+  have hp10 : s10.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs + 9}) := by rw [hp10', hp9]; rfl
+  have hcd10 : s10.code = loadWords CODE_BASE candidateWords := by rw [hcd10', hcd9]
+  have hs10_x29 : s10.getReg .x29 = OUT_BASE + BitVec.ofNat 64 (8 * arm.val) := by
+    rw [reg_eq hr10, reg_ne hr9 _ (by decide), hr8, hr7, reg_ne hr6 _ (by decide), hr5,
+        reg_ne hr4 _ (by decide), hr3, reg_ne hr2 _ (by decide), hr1, hx16, hs9_x28]
+  have hv_arm : isValidAlignedAddr (OUT_BASE + BitVec.ofNat 64 (8 * arm.val) + BitVec.signExtend 64 0#12) 8 = true := by
+    rw [add_zero_imm, isValidAlignedAddr_eq_true, out_slot_toNat arm.val (by omega)]
+    have hout : OUT_BASE.toNat = 0x40004000 := rfl
+    have hrb : RAM_BASE.toNat = 0x40000000 := rfl
+    have hre : RAM_END.toNat = 0x40010000 := rfl
+    omega
+  obtain ⟨s11, hs11, hp11', hcd11', hm11', hco11, hr11⟩ :=
+    mk_step_reg (by decide) (step_LD s10 .x6 .x29 0#12 (by rw [hcd10, hp10]; exact hc_{i_obs + 9})
+      (by rw [hs10_x29]; exact hv_arm))
+  have hp11 : s11.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs + 10}) := by rw [hp11', hp10]; rfl
+  have hcd11 : s11.code = loadWords CODE_BASE candidateWords := by rw [hcd11', hcd10]
+  have hs11_x6 : s11.getReg .x6 = I64.ofSignedInt (st.weights arm).raw := by
+    rw [reg_eq hr11, hm10', hm9', hm8', hm7', hm6', hm5', hm4', hm3', hm2', hm1', hs10_x29, add_zero_imm]
+    rw [hout9 arm.val (by omega)]
+    rcases arm with ⟨idx, hidx⟩
+    match idx, hidx with
+    | 0, _ | 1, _ | 2, _ | 3, _ => rfl
+  -- chk_obs + 10,11,12: SUB x30, x14, x6; ADDI x31, x0, 10; DIV x30, x30, x31
+  obtain ⟨s12, hs12, hp12', hcd12', hm12', hco12, hr12⟩ :=
+    mk_step_reg (by decide) (step_SUB s11 .x30 .x14 .x6 (by rw [hcd11, hp11]; exact hc_{i_obs + 10}))
+  have hp12 : s12.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs + 11}) := by rw [hp12', hp11]; rfl
+  have hcd12 : s12.code = loadWords CODE_BASE candidateWords := by rw [hcd12', hcd11]
+  have hs12_x30 : s12.getReg .x30 = I64.ofSignedInt (reward.raw - (st.weights arm).raw) := by
+    rw [reg_eq hr12, reg_ne hr11 _ (by decide), reg_ne hr10 _ (by decide), reg_ne hr9 _ (by decide),
+        hr8, hr7, hs6_x14, hs11_x6]
+    have hadd : I64.ofSignedInt (reward.raw - (st.weights arm).raw) + I64.ofSignedInt (st.weights arm).raw =
+        I64.ofSignedInt reward.raw := by
+      unfold I64.ofSignedInt
+      rw [← BitVec.ofInt_add]
+      congr 1; omega
+    have hcancel : ∀ x y : Word, (x + y) - y = x := by
+      intro x y; apply BitVec.eq_of_toNat_eq
+      simp only [BitVec.toNat_sub, BitVec.toNat_add]
+      have hx := x.isLt; have hy := y.isLt; omega
+    rw [← hadd, hcancel]
+  obtain ⟨s13, hs13, hp13', hcd13', hm13', hco13, hr13⟩ :=
+    mk_step_reg (by decide) (step_ADDI s12 .x31 .x0 10#12 (by rw [hcd12, hp12]; exact hc_{i_obs + 11}))
+  have hp13 : s13.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs + 12}) := by rw [hp13', hp12]; rfl
+  have hcd13 : s13.code = loadWords CODE_BASE candidateWords := by rw [hcd13', hcd12]
+  obtain ⟨s14, hs14, hp14', hcd14', hm14', hco14, hr14⟩ :=
+    mk_step_reg (by decide) (step_DIV s13 .x30 .x30 .x31 (by rw [hcd13, hp13]; exact hc_{i_obs + 12}))
+  have hp14 : s14.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_sc_ld}) := by rw [hp14', hp13]; rfl
+  have hcd14 : s14.code = loadWords CODE_BASE candidateWords := by rw [hcd14', hcd13]
+  have ⟨hw_lo, hw_hi⟩ := hinv.1 arm
+  have hs14_x30 : s14.getReg .x30 = I64.ofSignedInt (Int.tdiv (reward.raw - (st.weights arm).raw) 10) := by
+    rw [reg_eq hr14, reg_ne hr13 _ (by decide), hs12_x30, reg_eq hr13]
+    have h10 : s12.getReg .x0 + BitVec.signExtend 64 10#12 = 10#64 := rfl
+    rw [h10]
+    unfold rvDiv64
+    have h10_ne0 : (10#64 == 0#64) = false := rfl
+    have h10_nem1 : (10#64 == 0xffffffffffffffff#64) = false := rfl
+    simp only [h10_ne0, h10_nem1, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+    have hdiff_toInt : (I64.ofSignedInt (reward.raw - (st.weights arm).raw)).toInt = reward.raw - (st.weights arm).raw :=
+      I64.toSignedInt_ofSignedInt _ ⟨by unfold I64.MIN_INT; omega, by unfold I64.MAX_INT; omega⟩
+    have h10_toInt : (10#64 : Word).toInt = 10 := rfl
+    rw [hdiff_toInt, h10_toInt]; rfl
+  -- Step clamp: ADDI x31, x0, 100 + exec_clamp_sym_x30 (13 steps)
+  obtain ⟨s15, hs15, hp15', hcd15', hm15', hco15, hr15⟩ :=
+    mk_step_reg (by decide) (step_ADDI s14 .x31 .x0 100#12 (by rw [hcd14, hp14]; exact hc_{i_sc_ld}))
+  have hp15 : s15.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_cl1}) := by rw [hp15', hp14]; rfl
+  have hcd15 : s15.code = loadWords CODE_BASE candidateWords := by rw [hcd15', hcd14]
+  obtain ⟨c1, hc1_run, hcdc1, hpc1, hmc1, hc1_30, hc1_o, hcoc1⟩ :=
+    exec_clamp_sym_x30 s15 100 (by omega) (by decide) (by rw [reg_eq hr15]; rfl)
+      (by rw [hcd15, hp15]; exact hc_{i_cl1}) (by rw [hcd15, hp15]; exact hc_{i_cl1 + 1})
+      (by rw [hcd15, hp15]; exact hc_{i_cl1 + 2}) (by rw [hcd15, hp15]; exact hc_{i_cl1 + 3})
+      (by rw [hcd15, hp15]; exact hc_{i_cl1 + 4}) (by rw [hcd15, hp15]; exact hc_{i_cl1 + 5})
+      (by rw [hcd15, hp15]; exact hc_{i_cl1 + 6}) (by rw [hcd15, hp15]; exact hc_{i_cl1 + 7})
+      (by rw [hcd15, hp15]; exact hc_{i_cl1 + 8}) (by rw [hcd15, hp15]; exact hc_{i_cl1 + 9})
+      (by rw [hcd15, hp15]; exact hc_{i_cl1 + 10}) (by rw [hcd15, hp15]; exact hc_{i_cl1 + 11})
+      (by rw [hcd15, hp15]; exact hc_{i_cl1 + 12})
+  have hpc1' : c1.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_wadd}) := by rw [hpc1, hp15]; rfl
+  have hcdc1' : c1.code = loadWords CODE_BASE candidateWords := by rw [hcdc1, hcd15]
+  let stepRaw := clampInt (Int.tdiv (reward.raw - (st.weights arm).raw) 10) (-100) 100
+  have hstep_b : -100 ≤ stepRaw ∧ stepRaw ≤ 100 := clampInt_bounds _ (-100) 100 (by decide)
+  have hq_bounds : -2 ^ 63 ≤ Int.tdiv (reward.raw - (st.weights arm).raw) 10 ∧
+      Int.tdiv (reward.raw - (st.weights arm).raw) 10 ≤ 2 ^ 63 - 1 := by
+    generalize hx : reward.raw - (st.weights arm).raw = x
+    have hxb : -11000 ≤ x ∧ x ≤ 11000 := by omega
+    cases x with
+    | ofNat n =>
+      have hn : (n : Int) ≤ 11000 := hxb.2
+      change -2 ^ 63 ≤ ((n / 10 : Nat) : Int) ∧ ((n / 10 : Nat) : Int) ≤ 2 ^ 63 - 1
+      omega
+    | negSucc n =>
+      have hn : (-11000 : Int) ≤ -((n + 1 : Nat) : Int) := hxb.1
+      change -2 ^ 63 ≤ -(((n + 1) / 10 : Nat) : Int) ∧ -(((n + 1) / 10 : Nat) : Int) ≤ 2 ^ 63 - 1
+      omega
+  have hc1_x30_eq : c1.getReg .x30 = I64.ofSignedInt stepRaw := by
+    rw [hc1_30, reg_ne hr15 _ (by decide), hs14_x30,
+        I64.toSignedInt_ofSignedInt _ ⟨by unfold I64.MIN_INT; omega, by unfold I64.MAX_INT; omega⟩]
+  -- ADD x30, x6, x30; LUI x31, 2; ADDI x31, x31, 1808; exec_clamp_sym_x30 (13 steps)
+  obtain ⟨s16, hs16, hp16', hcd16', hm16', hco16, hr16⟩ :=
+    mk_step_reg (by decide) (step_ADD c1 .x30 .x6 .x30 (by rw [hcdc1', hpc1']; exact hc_{i_wadd}))
+  have hp16 : s16.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_wadd + 1}) := by rw [hp16', hpc1']; rfl
+  have hcd16 : s16.code = loadWords CODE_BASE candidateWords := by rw [hcd16', hcdc1']
+  have hs16_x30 : s16.getReg .x30 = I64.ofSignedInt ((st.weights arm).raw + stepRaw) := by
+    rw [reg_eq hr16, hc1_o _ (by decide) (by decide) (by decide) (by decide) (by decide),
+        reg_ne hr15 _ (by decide), reg_ne hr14 _ (by decide), reg_ne hr13 _ (by decide),
+        reg_ne hr12 _ (by decide), hs11_x6, hc1_x30_eq]
+    unfold I64.ofSignedInt; exact (BitVec.ofInt_add (st.weights arm).raw stepRaw).symm
+  obtain ⟨s17, hs17, hp17', hcd17', hm17', hco17, hr17⟩ :=
+    mk_step_reg (by decide) (step_LUI s16 .x31 2#20 (by rw [hcd16, hp16]; exact hc_{i_wadd + 1}))
+  have hp17 : s17.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_wadd + 2}) := by rw [hp17', hp16]; rfl
+  have hcd17 : s17.code = loadWords CODE_BASE candidateWords := by rw [hcd17', hcd16]
+  obtain ⟨s18, hs18, hp18', hcd18', hm18', hco18, hr18⟩ :=
+    mk_step_reg (by decide) (step_ADDI s17 .x31 .x31 1808#12 (by rw [hcd17, hp17]; exact hc_{i_wadd + 2}))
+  have hp18 : s18.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_cl2}) := by rw [hp18', hp17]; rfl
+  have hcd18 : s18.code = loadWords CODE_BASE candidateWords := by rw [hcd18', hcd17]
+  obtain ⟨c2, hc2_run, hcdc2, hpc2, hmc2, hc2_30, hc2_o, hcoc2⟩ :=
+    exec_clamp_sym_x30 s18 10000 (by omega) (by decide) (by rw [reg_eq hr18, reg_eq hr17]; rfl)
+      (by rw [hcd18, hp18]; exact hc_{i_cl2}) (by rw [hcd18, hp18]; exact hc_{i_cl2 + 1})
+      (by rw [hcd18, hp18]; exact hc_{i_cl2 + 2}) (by rw [hcd18, hp18]; exact hc_{i_cl2 + 3})
+      (by rw [hcd18, hp18]; exact hc_{i_cl2 + 4}) (by rw [hcd18, hp18]; exact hc_{i_cl2 + 5})
+      (by rw [hcd18, hp18]; exact hc_{i_cl2 + 6}) (by rw [hcd18, hp18]; exact hc_{i_cl2 + 7})
+      (by rw [hcd18, hp18]; exact hc_{i_cl2 + 8}) (by rw [hcd18, hp18]; exact hc_{i_cl2 + 9})
+      (by rw [hcd18, hp18]; exact hc_{i_cl2 + 10}) (by rw [hcd18, hp18]; exact hc_{i_cl2 + 11})
+      (by rw [hcd18, hp18]; exact hc_{i_cl2 + 12})
+  have hpc2' : c2.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs_st}) := by rw [hpc2, hp18]; rfl
+  have hcdc2' : c2.code = loadWords CODE_BASE candidateWords := by rw [hcdc2, hcd18]
+  let nextWVal := clampInt ((st.weights arm).raw + stepRaw) (-10000) 10000
+  have hc2_x30_eq : c2.getReg .x30 = I64.ofSignedInt nextWVal := by
+    rw [hc2_30, reg_ne hr18 _ (by decide), reg_ne hr17 _ (by decide), hs16_x30,
+        I64.toSignedInt_ofSignedInt _ ⟨by unfold I64.MIN_INT; omega, by unfold I64.MAX_INT; omega⟩]
+  have hc2_x29 : c2.getReg .x29 = OUT_BASE + BitVec.ofNat 64 (8 * arm.val) := by
+    rw [hc2_o _ (by decide) (by decide) (by decide) (by decide) (by decide),
+        reg_ne hr18 _ (by decide), reg_ne hr17 _ (by decide), reg_ne hr16 _ (by decide),
+        hc1_o _ (by decide) (by decide) (by decide) (by decide) (by decide),
+        reg_ne hr15 _ (by decide), reg_ne hr14 _ (by decide), reg_ne hr13 _ (by decide),
+        reg_ne hr12 _ (by decide), reg_ne hr11 _ (by decide), hs10_x29]
+  have hc2_x5 : c2.getReg .x5 = BitVec.ofNat 64 st.totalPulls := by
+    rw [hc2_o _ (by decide) (by decide) (by decide) (by decide) (by decide),
+        reg_ne hr18 _ (by decide), reg_ne hr17 _ (by decide), reg_ne hr16 _ (by decide),
+        hc1_o _ (by decide) (by decide) (by decide) (by decide) (by decide),
+        reg_ne hr15 _ (by decide), reg_ne hr14 _ (by decide), reg_ne hr13 _ (by decide),
+        reg_ne hr12 _ (by decide), reg_ne hr11 _ (by decide), reg_ne hr10 _ (by decide),
+        reg_ne hr9 _ (by decide), hr8, hs7_x5]
+  have hc2_x16 : c2.getReg .x16 = OUT_BASE := by
+    rw [hc2_o _ (by decide) (by decide) (by decide) (by decide) (by decide),
+        reg_ne hr18 _ (by decide), reg_ne hr17 _ (by decide), reg_ne hr16 _ (by decide),
+        hc1_o _ (by decide) (by decide) (by decide) (by decide) (by decide),
+        reg_ne hr15 _ (by decide), reg_ne hr14 _ (by decide), reg_ne hr13 _ (by decide),
+        reg_ne hr12 _ (by decide), reg_ne hr11 _ (by decide), reg_ne hr10 _ (by decide),
+        reg_ne hr9 _ (by decide), hr8, hr7, reg_ne hr6 _ (by decide), hr5,
+        reg_ne hr4 _ (by decide), hr3, reg_ne hr2 _ (by decide), hr1, hx16]
+  have hc2_mem : c2.mem = sp.mem := by
+    rw [hmc2, hm18', hm17', hm16', hmc1, hm15', hm14', hm13', hm12', hm11', hm10', hm9', hm8', hm7', hm6', hm5', hm4', hm3', hm2', hm1']
+  -- Store updated weight, pulls[arm]+1, totalPulls+1, and return (10 steps)
+  have hptr32 : (OUT_BASE + BitVec.ofNat 64 (8 * arm.val)) + BitVec.signExtend 64 32#12 =
+      OUT_BASE + BitVec.ofNat 64 (8 * (arm.val + 4)) := by
+    apply BitVec.eq_of_toNat_eq
+    have hout : OUT_BASE.toNat = 0x40004000 := rfl
+    have h32 : (BitVec.signExtend 64 32#12).toNat = 32 := rfl
+    rw [BitVec.toNat_add, out_slot_toNat arm.val (by omega), h32, out_slot_toNat (arm.val + 4) (by omega),
+        Nat.mod_eq_of_lt (by omega)]; omega
+  have hv_arm32 : isValidAlignedAddr ((OUT_BASE + BitVec.ofNat 64 (8 * arm.val)) + BitVec.signExtend 64 32#12) 8 = true := by
+    rw [hptr32, isValidAlignedAddr_eq_true, out_slot_toNat (arm.val + 4) (by omega)]
+    have hout : OUT_BASE.toNat = 0x40004000 := rfl
+    have hrb : RAM_BASE.toNat = 0x40000000 := rfl
+    have hre : RAM_END.toNat = 0x40010000 := rfl
+    omega
+  obtain ⟨w1, hw1, hpw1', hcdw1', hmw1', hcow1, hrw1⟩ :=
+    mk_step_mem (step_SD c2 .x29 .x30 0#12 (by rw [hcdc2', hpc2']; exact hc_{i_obs_st}) (by rw [hc2_x29]; exact hv_arm))
+  have hpw1 : w1.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs_st + 1}) := by rw [hpw1', hpc2']; rfl
+  have hcdw1 : w1.code = loadWords CODE_BASE candidateWords := by rw [hcdw1', hcdc2']
+  obtain ⟨w2, hw2, hpw2', hcdw2', hmw2', hcow2, hrw2⟩ :=
+    mk_step_reg (by decide) (step_LD w1 .x28 .x29 32#12 (by rw [hcdw1, hpw1]; exact hc_{i_obs_st + 1}) (by rw [hrw1, hc2_x29]; exact hv_arm32))
+  have hpw2 : w2.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs_st + 2}) := by rw [hpw2', hpw1]; rfl
+  have hcdw2 : w2.code = loadWords CODE_BASE candidateWords := by rw [hcdw2', hcdw1]
+  have hw2_x28 : w2.getReg .x28 = BitVec.ofNat 64 (st.pulls arm) := by
+    rw [reg_eq hrw2, hmw1', hc2_mem, hrw1, hc2_x29, add_zero_imm, hptr32]
+    rw [readDword_writeDword_out_slot _ arm.val (arm.val + 4) _ (by omega) (by omega)]
+    have hne : arm.val + 4 ≠ arm.val := by omega
+    simp only [hne, ↓reduceIte]
+    rw [hout9 (arm.val + 4) (by omega)]
+    rcases arm with ⟨idx, hidx⟩
+    match idx, hidx with
+    | 0, _ | 1, _ | 2, _ | 3, _ => rfl
+  obtain ⟨w3, hw3, hpw3', hcdw3', hmw3', hcow3, hrw3⟩ :=
+    mk_step_reg (by decide) (step_ADDI w2 .x28 .x28 1#12 (by rw [hcdw2, hpw2]; exact hc_{i_obs_st + 2}))
+  have hpw3 : w3.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs_st + 3}) := by rw [hpw3', hpw2]; rfl
+  have hcdw3 : w3.code = loadWords CODE_BASE candidateWords := by rw [hcdw3', hcdw2]
+  have hw3_x28 : w3.getReg .x28 = BitVec.ofNat 64 (st.pulls arm + 1) := by
+    rw [reg_eq hrw3, hw2_x28]
+    apply BitVec.eq_of_toNat_eq
+    have h1 : (BitVec.signExtend 64 1#12).toNat = 1 := rfl
+    rw [BitVec.toNat_add, BitVec.toNat_ofNat, h1, BitVec.toNat_ofNat]
+    rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  obtain ⟨w4, hw4, hpw4', hcdw4', hmw4', hcow4, hrw4⟩ :=
+    mk_step_mem (step_SD w3 .x29 .x28 32#12 (by rw [hcdw3, hpw3]; exact hc_{i_obs_st + 3})
+      (by rw [reg_ne hrw3 _ (by decide), reg_ne hrw2 _ (by decide), hrw1, hc2_x29]; exact hv_arm32))
+  have hpw4 : w4.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs_st + 4}) := by rw [hpw4', hpw3]; rfl
+  have hcdw4 : w4.code = loadWords CODE_BASE candidateWords := by rw [hcdw4', hcdw3]
+  obtain ⟨w5, hw5, hpw5', hcdw5', hmw5', hcow5, hrw5⟩ :=
+    mk_step_reg (by decide) (step_ADDI w4 .x5 .x5 1#12 (by rw [hcdw4, hpw4]; exact hc_{i_obs_st + 4}))
+  have hpw5 : w5.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs_st + 5}) := by rw [hpw5', hpw4]; rfl
+  have hcdw5 : w5.code = loadWords CODE_BASE candidateWords := by rw [hcdw5', hcdw4]
+  have hw5_x5 : w5.getReg .x5 = BitVec.ofNat 64 (st.totalPulls + 1) := by
+    rw [reg_eq hrw5, hrw4, reg_ne hrw3 _ (by decide), reg_ne hrw2 _ (by decide), hrw1, hc2_x5]
+    apply BitVec.eq_of_toNat_eq
+    have h1 : (BitVec.signExtend 64 1#12).toNat = 1 := rfl
+    rw [BitVec.toNat_add, BitVec.toNat_ofNat, h1, BitVec.toNat_ofNat]
+    rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  obtain ⟨w6, hw6, hpw6', hcdw6', hmw6', hcow6, hrw6⟩ :=
+    mk_step_mem (step_SD w5 .x16 .x5 64#12 (by rw [hcdw5, hpw5]; exact hc_{i_obs_st + 5})
+      (by rw [reg_ne hrw5 _ (by decide), hrw4, reg_ne hrw3 _ (by decide), reg_ne hrw2 _ (by decide), hrw1, hc2_x16]; decide))
+  have hpw6 : w6.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs_st + 6}) := by rw [hpw6', hpw5]; rfl
+  have hcdw6 : w6.code = loadWords CODE_BASE candidateWords := by rw [hcdw6', hcdw5]
+  obtain ⟨w7, hw7, hpw7', hcdw7', hmw7', hcow7, hrw7⟩ :=
+    mk_step_reg (by decide) (step_ADDI w6 .x10 .x0 0#12 (by rw [hcdw6, hpw6]; exact hc_{i_obs_st + 6}))
+  have hpw7 : w7.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs_st + 7}) := by rw [hpw7', hpw6]; rfl
+  have hcdw7 : w7.code = loadWords CODE_BASE candidateWords := by rw [hcdw7', hcdw6]
+  obtain ⟨w8, hw8, hpw8', hcdw8', hmw8', hcow8, hrw8⟩ :=
+    mk_step_reg (by decide) (step_ADDI w7 .x11 .x30 0#12 (by rw [hcdw7, hpw7]; exact hc_{i_obs_st + 7}))
+  have hpw8 : w8.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs_st + 8}) := by rw [hpw8', hpw7]; rfl
+  have hcdw8 : w8.code = loadWords CODE_BASE candidateWords := by rw [hcdw8', hcdw7]
+  obtain ⟨w9, hw9, hpw9', hcdw9', hmw9', hcow9, hrw9⟩ :=
+    mk_step_reg (by decide) (step_ADDI w8 .x12 .x0 0#12 (by rw [hcdw8, hpw8]; exact hc_{i_obs_st + 8}))
+  have hpw9 : w9.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs_st + 9}) := by rw [hpw9', hpw8]; rfl
+  have hw9_x1 : w9.getReg .x1 = HALT_ADDR := by
+    rw [reg_ne hrw9 _ (by decide), reg_ne hrw8 _ (by decide), reg_ne hrw7 _ (by decide), hrw6,
+        reg_ne hrw5 _ (by decide), hrw4, reg_ne hrw3 _ (by decide), reg_ne hrw2 _ (by decide), hrw1,
+        hc2_o _ (by decide) (by decide) (by decide) (by decide) (by decide),
+        reg_ne hr18 _ (by decide), reg_ne hr17 _ (by decide), reg_ne hr16 _ (by decide),
+        hc1_o _ (by decide) (by decide) (by decide) (by decide) (by decide),
+        reg_ne hr15 _ (by decide), reg_ne hr14 _ (by decide), reg_ne hr13 _ (by decide),
+        reg_ne hr12 _ (by decide), reg_ne hr11 _ (by decide), reg_ne hr10 _ (by decide),
+        reg_ne hr9 _ (by decide), hr8, hr7, reg_ne hr6 _ (by decide), hr5,
+        reg_ne hr4 _ (by decide), hr3, reg_ne hr2 _ (by decide), hr1, hx1]
+  have hw10_raw := step_JALR w9 .x0 .x1 0#12 (by rw [hcdw9', hcdw8, hpw9]; exact hc_{i_obs_st + 9}) (by rw [hw9_x1]; rfl)
+  simp only [MachineState.setReg_x0] at hw10_raw
+  obtain ⟨w10, hw10, hpw10', _, hmw10', hcow10, hrw10⟩ := mk_step_pc hw10_raw
+  have hrun74 : stepN 74 s0 = some w10 := by
+    have h35 := stepN_trans hpro
+      (by rw [stepN_cons 14 sp s1 hs1, stepN_cons 13 s1 s2 hs2, stepN_cons 12 s2 s3 hs3, stepN_cons 11 s3 s4 hs4,
+              stepN_cons 10 s4 s5 hs5, stepN_cons 9 s5 s6 hs6, stepN_cons 8 s6 s7 hs7, stepN_cons 7 s7 s8 hs8,
+              stepN_cons 6 s8 s9 hs9, stepN_cons 5 s9 s10 hs10, stepN_cons 4 s10 s11 hs11, stepN_cons 3 s11 s12 hs12,
+              stepN_cons 2 s12 s13 hs13, stepN_cons 1 s13 s14 hs14, stepN_cons 0 s14 s15 hs15, stepN_zero])
+    have h51 := stepN_trans (stepN_trans h35 hc1_run)
+      (by rw [stepN_cons 2 c1 s16 hs16, stepN_cons 1 s16 s17 hs17, stepN_cons 0 s17 s18 hs18, stepN_zero])
+    have h64 := stepN_trans h51 hc2_run
+    exact stepN_trans h64
+      (by rw [stepN_cons 9 c2 w1 hw1, stepN_cons 8 w1 w2 hw2, stepN_cons 7 w2 w3 hw3, stepN_cons 6 w3 w4 hw4,
+              stepN_cons 5 w4 w5 hw5, stepN_cons 4 w5 w6 hw6, stepN_cons 3 w6 w7 hw7, stepN_cons 2 w7 w8 hw8,
+              stepN_cons 1 w8 w9 hw9, stepN_cons 0 w9 w10 hw10, stepN_zero])
+  have hw_st'_arm : (st'.weights arm).raw = nextWVal := by simp [st', banditObserveStep, nextWVal, stepRaw]
+  refine ⟨w10, hrun74, by rw [hpw10', hw9_x1]; rfl, ?_,
+    by rw [hrw10, reg_ne hrw9 _ (by decide), reg_ne hrw8 _ (by decide), reg_eq hrw7]; rfl,
+    by rw [hrw10, reg_ne hrw9 _ (by decide), reg_eq hrw8, reg_ne hrw7 _ (by decide), hrw6,
+           reg_ne hrw5 _ (by decide), hrw4, reg_ne hrw3 _ (by decide), reg_ne hrw2 _ (by decide), hrw1,
+           hc2_x30_eq, add_zero_imm, hw_st'_arm],
+    by rw [hrw10, reg_eq hrw9]; rfl, ?_,
+    candidate_v3_online_bandit_inv_preserved.2 st arm reward hinv hrLo hrHi hpulls⟩
+  · rw [hcow10, hcow9, hcow8, hcow7, hcow6, hcow5, hcow4, hcow3, hcow2, hcow1, hcoc2,
+        hco18, hco17, hco16, hcoc1, hco15, hco14, hco13, hco12, hco11, hco10, hco9, hco8,
+        hco7, hco6, hco5, hco4, hco3, hco2, hco1, hcop]
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one]
+  · apply List.ext_getElem
+    · simp [readOutWordsAt_length, encodeBanditState]
+    · intro j hj1 hj2
+      have hj9 : j < 9 := by simp [encodeBanditState] at hj2; exact hj2
+      rw [readOutWordsAt_getElem OUT_BASE w10.mem 9 j hj9]
+      rw [hmw10', hmw9', hmw8', hmw7', hmw6', hmw5', hmw4', hmw3', hmw2', hmw1', hc2_mem]
+      have h64_eq : w5.getReg .x16 + BitVec.signExtend 64 64#12 = OUT_BASE + BitVec.ofNat 64 (8 * 8) := by
+        rw [reg_ne hrw5 _ (by decide), hrw4, reg_ne hrw3 _ (by decide), reg_ne hrw2 _ (by decide), hrw1, hc2_x16]; rfl
+      have hw3_29 : w3.getReg .x29 + BitVec.signExtend 64 32#12 = OUT_BASE + BitVec.ofNat 64 (8 * (arm.val + 4)) := by
+        rw [reg_ne hrw3 _ (by decide), reg_ne hrw2 _ (by decide), hrw1, hc2_x29, hptr32]
+      rw [h64_eq, hw5_x5, hw3_29, hw3_x28, hc2_x29, add_zero_imm, hc2_x30_eq]
+      rw [readDword_writeDword_out_slot _ 8 j _ (by decide) hj9]
+      rw [readDword_writeDword_out_slot _ (arm.val + 4) j _ (by omega) hj9]
+      rw [readDword_writeDword_out_slot _ arm.val j _ (by omega) hj9]
+      rw [hout9 j hj9]
+      dsimp only [st', banditObserveStep, encodeBanditState, nextWVal, stepRaw]
+      rcases arm with ⟨aidx, haidx⟩
+      match aidx, haidx, j, hj9 with
+      | 0, _, 0, _ | 0, _, 1, _ | 0, _, 2, _ | 0, _, 3, _ | 0, _, 4, _ | 0, _, 5, _ | 0, _, 6, _ | 0, _, 7, _ | 0, _, 8, _
+      | 1, _, 0, _ | 1, _, 1, _ | 1, _, 2, _ | 1, _, 3, _ | 1, _, 4, _ | 1, _, 5, _ | 1, _, 6, _ | 1, _, 7, _ | 1, _, 8, _
+      | 2, _, 0, _ | 2, _, 1, _ | 2, _, 2, _ | 2, _, 3, _ | 2, _, 4, _ | 2, _, 5, _ | 2, _, 6, _ | 2, _, 7, _ | 2, _, 8, _
+      | 3, _, 0, _ | 3, _, 1, _ | 3, _, 2, _ | 3, _, 3, _ | 3, _, 4, _ | 3, _, 5, _ | 3, _, 6, _ | 3, _, 7, _ | 3, _, 8, _ =>
+        simp
+
+/-- **Real RV64IM `stepN` Execution Proof for unknown `cmd` rejection:**
+    executes `candidateWords` on any `cmd ≠ 0 ∧ cmd ≠ 1`, proving clean halt with
+    `x10 = 1` (reject), `x11 = 0`, `x12 = 0`, and unchanged 9-word durable state! -/
+theorem candidate_v3_online_bandit_reject_exec (st : BanditState) (cmd a0 a1 a2 : Word)
+    (h0 : cmd ≠ 0#64) (h1 : cmd ≠ 1#64) :
+    let s0 := initMachineState candidateWords (encodeBanditState st) cmd a0 a1 a2
+    ∃ s', stepN 27 s0 = some s' ∧
+      s'.pc = HALT_ADDR ∧
+      s'.cost.le (candidateCostBound.eval 9) ∧
+      s'.getReg .x10 = 1#64 ∧
+      s'.getReg .x11 = 0#64 ∧
+      s'.getReg .x12 = 0#64 ∧
+      readOutWordsAt OUT_BASE s'.mem 9 = encodeBanditState st := by
+  intro s0
+  obtain ⟨sp, hpro, hcd, hpc, hx1, _, hx12, _, _, _, _, _, _, _, _, hout9, hcop⟩ :=
+    exec_prologue st cmd a0 a1 a2
+  have hd_raw := step_BNE sp .x12 .x0 {(i_obs - i_disp) * 4 & 0x1FFF}#13
+    (by rw [hcd, hpc]; exact hc_{i_disp}) (by decide) (fun _ => by rw [hpc]; rfl)
+  have hd_t : (sp.getReg .x12 != sp.getReg .x0) = true := by rw [hx12, MachineState.getReg_x0, bne_iff_ne]; exact h0
+  rw [hd_t] at hd_raw; simp only [↓reduceIte] at hd_raw
+  obtain ⟨s1, hs1, hp1', hcd1', hm1', hco1, hr1⟩ := mk_step_pc hd_raw
+  have hp1 : s1.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs}) := by rw [hp1', hpc]; rfl
+  obtain ⟨s2, hs2, hp2', hcd2', hm2', hco2, hr2⟩ :=
+    mk_step_reg (by decide) (step_ADDI s1 .x28 .x0 1#12 (by rw [hcd1', hcd, hp1]; exact hc_{i_obs}))
+  have hp2 : s2.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_obs + 1}) := by rw [hp2', hp1]; rfl
+  have hs3_raw := step_BNE s2 .x12 .x28 {(i_rej - (i_obs + 1)) * 4 & 0x1FFF}#13
+    (by rw [hcd2', hcd1', hcd, hp2]; exact hc_{i_obs + 1}) (by decide) (fun _ => by rw [hp2]; rfl)
+  have hs3_t : (s2.getReg .x12 != s2.getReg .x28) = true := by
+    rw [reg_ne hr2 _ (by decide), hr1, hx12, reg_eq hr2]
+    have h1v : s1.getReg .x0 + BitVec.signExtend 64 1#12 = 1#64 := rfl
+    rw [h1v, bne_iff_ne]; exact h1
+  rw [hs3_t] at hs3_raw; simp only [↓reduceIte] at hs3_raw
+  obtain ⟨s3, hs3, hp3', hcd3', hm3', hco3, hr3⟩ := mk_step_pc hs3_raw
+  have hp3 : s3.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rej}) := by rw [hp3', hp2]; rfl
+  have hcd3 : s3.code = loadWords CODE_BASE candidateWords := by rw [hcd3', hcd2', hcd1', hcd]
+  obtain ⟨r1, hr1s, hpr1', hcdr1', hmr1', hcor1, hrr1⟩ :=
+    mk_step_reg (by decide) (step_ADDI s3 .x10 .x0 1#12 (by rw [hcd3, hp3]; exact hc_{i_rej}))
+  have hpr1 : r1.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rej + 1}) := by rw [hpr1', hp3]; rfl
+  obtain ⟨r2, hr2s, hpr2', hcdr2', hmr2', hcor2, hrr2⟩ :=
+    mk_step_reg (by decide) (step_ADDI r1 .x11 .x0 0#12 (by rw [hcdr1', hcd3, hpr1]; exact hc_{i_rej + 1}))
+  have hpr2 : r2.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rej + 2}) := by rw [hpr2', hpr1]; rfl
+  obtain ⟨r3, hr3s, hpr3', hcdr3', hmr3', hcor3, hrr3⟩ :=
+    mk_step_reg (by decide) (step_ADDI r2 .x12 .x0 0#12 (by rw [hcdr2', hcdr1', hcd3, hpr2]; exact hc_{i_rej + 2}))
+  have hpr3 : r3.pc = CODE_BASE + BitVec.ofNat 64 (4 * {i_rej + 3}) := by rw [hpr3', hpr2]; rfl
+  have hr3_x1 : r3.getReg .x1 = HALT_ADDR := by
+    rw [reg_ne hrr3 _ (by decide), reg_ne hrr2 _ (by decide), reg_ne hrr1 _ (by decide),
+        hr3, reg_ne hr2 _ (by decide), hr1, hx1]
+  have hr4_raw := step_JALR r3 .x0 .x1 0#12 (by rw [hcdr3', hcdr2', hcdr1', hcd3, hpr3]; exact hc_{i_rej + 3}) (by rw [hr3_x1]; rfl)
+  simp only [MachineState.setReg_x0] at hr4_raw
+  obtain ⟨r4, hr4s, hpr4', _, hmr4', hcor4, hrr4⟩ := mk_step_pc hr4_raw
+  refine ⟨r4,
+    stepN_trans hpro (by rw [stepN_cons 6 sp s1 hs1, stepN_cons 5 s1 s2 hs2, stepN_cons 4 s2 s3 hs3,
+                             stepN_cons 3 s3 r1 hr1s, stepN_cons 2 r1 r2 hr2s, stepN_cons 1 r2 r3 hr3s,
+                             stepN_cons 0 r3 r4 hr4s, stepN_zero]),
+    by rw [hpr4', hr3_x1]; rfl, ?_,
+    by rw [hrr4, reg_ne hrr3 _ (by decide), reg_ne hrr2 _ (by decide), reg_eq hrr1]; rfl,
+    by rw [hrr4, reg_ne hrr3 _ (by decide), reg_eq hrr2]; rfl,
+    by rw [hrr4, reg_eq hrr3]; rfl, ?_⟩
+  · rw [hcor4, hcor3, hcor2, hcor1, hco3, hco2, hco1, hcop]
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one]
+  · apply List.ext_getElem
+    · simp [readOutWordsAt_length, encodeBanditState]
+    · intro j hj1 hj2
+      have hj9 : j < 9 := by simp [encodeBanditState] at hj2; exact hj2
+      rw [readOutWordsAt_getElem OUT_BASE r4.mem 9 j hj9, hmr4', hmr3', hmr2', hmr1', hm3', hm2', hm1']
+      exact hout9 j hj9
+
 /-- CostBound validity, v3 code capacity (`MAX_V3_CODE_WORDS`), step budget (`≤ {budget_const}`),
     and exact unit probability mass of `banditUniformArms`. -/
 theorem candidate_v3_online_bandit_binary_valid :
@@ -9784,21 +13632,313 @@ theorem candidate_v3_online_bandit_binary_valid :
     return words, cost, sol
 
 
+def compile_v3_causal_pricing(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
+    """Compile `specs/v3/causal_pricing.wrela` to a real seed-free 12-instruction RV64IM binary
+    with full `stepN` soundness, universal entropy independence, Core #7 interventional
+    monotonicity under `do(price = price + 100)`, counterfactual fairness under
+    `do(protected_group = g')`, and `WithinBudget` (`≤ 256`)."""
+    budget_const = spec.budget["constVal"]
+    # Pure ABI scalar args (0 arrays):
+    #   x11 = price (Fixed<100>), x12 = protected_group (U64, structurally unread!),
+    #   x13 = demand_signal (Fixed<100>), x14 = base_cost (Fixed<100>)
+    # Outputs:
+    #   quoted_price    = price                              ∈ [base_cost, 10 * base_cost]
+    #   expected_demand = (1000 - (price * 100) / base_cost) + demand_signal / 100 ∈ [0, 1000]
+    a = _V3SymAsm()
+    a.emit("ADDI", 5, 0, 100)       # 0:  x5 = 100
+    a.emit("MUL",  6, 11, 5)        # 1:  x6 = price * 100
+    a.emit("DIVU", 6, 6, 14)        # 2:  x6 = (price * 100) / base_cost ∈ [100, 1000]
+    a.emit("ADDI", 7, 0, 1000)      # 3:  x7 = 1000
+    a.emit("SUB",  6, 7, 6)         # 4:  x6 = 1000 - ratio ∈ [0, 900]
+    a.emit("DIVU", 7, 13, 5)        # 5:  x7 = demand_signal / 100 ∈ [0, 100]
+    a.emit("ADD",  6, 6, 7)         # 6:  x6 = expected_demand ∈ [0, 1000]
+    a.emit("SD",  16, 11, 0)        # 7:  OUT_BASE[0] = quoted_price
+    a.emit("SD",  16, 6, 8)         # 8:  OUT_BASE[1] = expected_demand
+    a.emit("ADDI", 10, 11, 0)       # 9:  x10 = quoted_price
+    a.emit("ADDI", 11, 6, 0)        # 10: x11 = expected_demand
+    a.emit("JALR", 0, 1, 0)         # 11: ret to HALT_ADDR
+
+    words, leans = a.resolve()
+    cost = CostBound.linear(0, 6, 0, 2, 0, 1, 0, 3)
+    words_lean = fmt_words_lean(words)
+    cost_lean = cost.to_lean()
+    fetch_block = _V3SymAsm.emit_fetch_lemmas(leans, include_fetch_at=False)
+
+    sol = f"""import Wrela.Constitution.Bridge
+import Wrela.Constitution.SpecBridge
+import Wrela.Core.DataAndStreams
+
+open Wrela.Semantics
+open Wrela.Isa.Rv64
+open Wrela.Constitution
+open Wrela.Constitution.SpecBridge
+open Wrela.Core.DataAndStreams
+
+def candidateWords : List (BitVec 32) := {words_lean}
+
+def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+
+theorem candidate_words_exact : candidateWords = {words_lean} := rfl
+
+theorem candidate_cost_exact : candidateCostBound = {cost_lean} := rfl
+{STEP_OPAQUE_HELPERS}
+{COMMON_PURE_HELPERS}
+{fetch_block}
+/-- Admissible input domain of `specs/v3/causal_pricing.wrela`. -/
+def ValidCausalInput (price group signal baseCost : Nat) : Prop :=
+  100 ≤ baseCost ∧ baseCost ≤ 100000 ∧
+  baseCost ≤ price ∧ price ≤ 10 * baseCost ∧
+  group < 4 ∧ signal ≤ 10000
+
+/-- Reference float-free causal pricing policy:
+    `quoted_price = price`, `expected_demand = (1000 - (price * 100) / baseCost) + signal / 100`. -/
+def causalQuotedPrice (price : Nat) : Nat := price
+
+def causalExpectedDemand (price signal baseCost : Nat) : Nat :=
+  (1000 - (price * 100) / baseCost) + signal / 100
+
+theorem causalExpectedDemand_bounds (price group signal baseCost : Nat)
+    (hv : ValidCausalInput price group signal baseCost) :
+    causalExpectedDemand price signal baseCost ≤ 1000 ∧
+    100 ≤ (price * 100) / baseCost ∧ (price * 100) / baseCost ≤ 1000 := by
+  obtain ⟨hbLo, _, hpLo, hpHi, _, hsHi⟩ := hv
+  have hlo : 100 ≤ (price * 100) / baseCost := by
+    rw [Nat.le_div_iff_mul_le (by omega)]; omega
+  have hhi : (price * 100) / baseCost ≤ 1000 := by
+    rw [Nat.div_le_iff_le_mul_add_pred (by omega)]; omega
+  have hsig : signal / 100 ≤ 100 := by omega
+  unfold causalExpectedDemand
+  exact ⟨by omega, hlo, hhi⟩
+
+/-- Core #7 Interventional Monotonicity under `do(price = price + fixed_raw(100))`:
+    increasing price by `100` (`$1.00`) never increases `expected_demand`. -/
+theorem causal_pricing_interventional_monotonicity
+    (price group signal baseCost : Nat)
+    (hv : ValidCausalInput price group signal baseCost)
+    (_hv2 : price + 100 ≤ 10 * baseCost) :
+    causalExpectedDemand (price + 100) signal baseCost ≤
+      causalExpectedDemand price signal baseCost := by
+  obtain ⟨hbLo, _, _, _, _, _⟩ := hv
+  have hdiv : (price * 100) / baseCost ≤ ((price + 100) * 100) / baseCost :=
+    Nat.div_le_div_right (by omega)
+  unfold causalExpectedDemand
+  omega
+
+/-- Core #7 Counterfactual Fairness under `do(protected_group = g2)`:
+    intervening on `protected_group` leaves `quoted_price` (and `expected_demand`) identical. -/
+theorem causal_pricing_counterfactual_fairness
+    (price g1 g2 signal baseCost : Nat)
+    (_hv1 : ValidCausalInput price g1 signal baseCost)
+    (_hv2 : ValidCausalInput price g2 signal baseCost) :
+    causalQuotedPrice price = causalQuotedPrice price ∧
+    causalExpectedDemand price signal baseCost = causalExpectedDemand price signal baseCost :=
+  ⟨rfl, rfl⟩
+
+/-- Full RV64IM `stepN` soundness for `causal_pricing`, universally quantified over ALL
+    hardware Zkr `entropyTape`s and `seedOpstTape`s via `stepN_independent_of_entropy`! -/
+theorem candidate_v3_causal_pricing_correct
+    (price group signal baseCost : Nat)
+    (hv : ValidCausalInput price group signal baseCost)
+    (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst) :
+    candidateCostBound.valid ∧
+    candidateWords.length ≤ MAX_V3_CODE_WORDS ∧
+    candidateCostBound.totalSteps 1 ≤ {budget_const} ∧
+    ∃ steps s',
+      stepN steps (initPureState candidateWords
+        {{ arrays := [], scalars := [BitVec.ofNat 64 price, BitVec.ofNat 64 group,
+                                     BitVec.ofNat 64 signal, BitVec.ofNat 64 baseCost] }}
+        entropyTape seedOpstTape) = some s' ∧
+      s'.pc = HALT_ADDR ∧
+      s'.cost.le (candidateCostBound.eval 1) ∧
+      s'.getReg .x10 = BitVec.ofNat 64 (causalQuotedPrice price) ∧
+      s'.getReg .x11 = BitVec.ofNat 64 (causalExpectedDemand price signal baseCost) ∧
+      readOutWordsAt OUT_BASE s'.mem 2 =
+        [BitVec.ofNat 64 (causalQuotedPrice price), BitVec.ofNat 64 (causalExpectedDemand price signal baseCost)] := by
+  refine ⟨by decide, by decide, by decide, ?_⟩
+  obtain ⟨hbLo, hbHi, hpLo, hpHi, hgLt, hsHi⟩ := hv
+  have ⟨hdemLe, hratLo, hratHi⟩ := causalExpectedDemand_bounds price group signal baseCost ⟨hbLo, hbHi, hpLo, hpHi, hgLt, hsHi⟩
+  let inp : PureInput := {{ arrays := [], scalars := [BitVec.ofNat 64 price, BitVec.ofNat 64 group,
+                                                       BitVec.ofNat 64 signal, BitVec.ofNat 64 baseCost] }}
+  let s0 := initPureState candidateWords inp
+  have hdef : ∃ steps s',
+      stepN steps s0 = some s' ∧
+      s'.pc = HALT_ADDR ∧
+      s'.cost.le (candidateCostBound.eval 1) ∧
+      s'.getReg .x10 = BitVec.ofNat 64 (causalQuotedPrice price) ∧
+      s'.getReg .x11 = BitVec.ofNat 64 (causalExpectedDemand price signal baseCost) ∧
+      readOutWordsAt OUT_BASE s'.mem 2 =
+        [BitVec.ofNat 64 (causalQuotedPrice price), BitVec.ofNat 64 (causalExpectedDemand price signal baseCost)] := by
+    have hs0_x1  : s0.getReg .x1  = HALT_ADDR := rfl
+    have hs0_x11 : s0.getReg .x11 = BitVec.ofNat 64 price := by simp [s0, inp, initPureState, initPureStateAtFrame, initPureRegsAt, pureMetaArgs, MachineState.getReg]
+    have hs0_x13 : s0.getReg .x13 = BitVec.ofNat 64 signal := by simp [s0, inp, initPureState, initPureStateAtFrame, initPureRegsAt, pureMetaArgs, MachineState.getReg]
+    have hs0_x14 : s0.getReg .x14 = BitVec.ofNat 64 baseCost := by simp [s0, inp, initPureState, initPureStateAtFrame, initPureRegsAt, pureMetaArgs, MachineState.getReg]
+    have hs0_x16 : s0.getReg .x16 = OUT_BASE := rfl
+    obtain ⟨s1, hs1, hp1', hcd1', _, hco1, hr1⟩ :=
+      mk_step_reg (by decide) (step_ADDI s0 .x5 .x0 100#12 (by simp only [s0, initPureState_code, initPureState_pc]; exact hc_0))
+    have hp1 : s1.pc = CODE_BASE + 4#64 := by rw [hp1']; rfl
+    have hcd1 : s1.code = loadWords CODE_BASE candidateWords := by rw [hcd1']; rfl
+    have hs1_x5 : s1.getReg .x5 = 100#64 := by rw [reg_eq hr1]; rfl
+    obtain ⟨s2, hs2, hp2', hcd2', _, hco2, hr2⟩ :=
+      mk_step_reg (by decide) (step_MUL s1 .x6 .x11 .x5 (by rw [hcd1, hp1]; exact hc_1))
+    have hp2 : s2.pc = CODE_BASE + 8#64 := by rw [hp2', hp1]; rfl
+    have hcd2 : s2.code = loadWords CODE_BASE candidateWords := by rw [hcd2', hcd1]
+    have hs2_x6 : s2.getReg .x6 = BitVec.ofNat 64 (price * 100) := by
+      rw [reg_eq hr2, reg_ne hr1 _ (by decide), hs0_x11, hs1_x5]
+      apply BitVec.eq_of_toNat_eq
+      have h100 : (100#64 : Word).toNat = 100 := rfl
+      have hpm : price % 2 ^ 64 = price := Nat.mod_eq_of_lt (by omega)
+      have hpm2 : (price * 100) % 2 ^ 64 = price * 100 := Nat.mod_eq_of_lt (by omega)
+      simp only [BitVec.toNat_mul, BitVec.toNat_ofNat, h100, hpm, hpm2]
+    obtain ⟨s3, hs3, hp3', hcd3', _, hco3, hr3⟩ :=
+      mk_step_reg (by decide) (step_DIVU s2 .x6 .x6 .x14 (by rw [hcd2, hp2]; exact hc_2))
+    have hp3 : s3.pc = CODE_BASE + 12#64 := by rw [hp3', hp2]; rfl
+    have hcd3 : s3.code = loadWords CODE_BASE candidateWords := by rw [hcd3', hcd2]
+    have hs3_x6 : s3.getReg .x6 = BitVec.ofNat 64 ((price * 100) / baseCost) := by
+      rw [reg_eq hr3, hs2_x6, reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hs0_x14]
+      unfold rvDivu64
+      have hne0 : (BitVec.ofNat 64 baseCost == 0#64) = false := by
+        apply beq_false_of_ne; intro hz
+        have := congrArg BitVec.toNat hz
+        simp only [BitVec.toNat_ofNat] at this
+        rw [Nat.mod_eq_of_lt (by omega)] at this; omega
+      rw [hne0]; simp only [Bool.false_eq_true, ↓reduceIte]
+      apply BitVec.eq_of_toNat_eq
+      have hpm2 : (price * 100) % 2 ^ 64 = price * 100 := Nat.mod_eq_of_lt (by omega)
+      have hbm : baseCost % 2 ^ 64 = baseCost := Nat.mod_eq_of_lt (by omega)
+      have hrm : ((price * 100) / baseCost) % 2 ^ 64 = (price * 100) / baseCost := Nat.mod_eq_of_lt (by omega)
+      simp only [BitVec.toNat_udiv, BitVec.toNat_ofNat, hpm2, hbm, hrm]
+    obtain ⟨s4, hs4, hp4', hcd4', _, hco4, hr4⟩ :=
+      mk_step_reg (by decide) (step_ADDI s3 .x7 .x0 1000#12 (by rw [hcd3, hp3]; exact hc_3))
+    have hp4 : s4.pc = CODE_BASE + 16#64 := by rw [hp4', hp3]; rfl
+    have hcd4 : s4.code = loadWords CODE_BASE candidateWords := by rw [hcd4', hcd3]
+    have hs4_x7 : s4.getReg .x7 = 1000#64 := by rw [reg_eq hr4]; rfl
+    obtain ⟨s5, hs5, hp5', hcd5', _, hco5, hr5⟩ :=
+      mk_step_reg (by decide) (step_SUB s4 .x6 .x7 .x6 (by rw [hcd4, hp4]; exact hc_4))
+    have hp5 : s5.pc = CODE_BASE + 20#64 := by rw [hp5', hp4]; rfl
+    have hcd5 : s5.code = loadWords CODE_BASE candidateWords := by rw [hcd5', hcd4]
+    have hs5_x6 : s5.getReg .x6 = BitVec.ofNat 64 (1000 - (price * 100) / baseCost) := by
+      rw [reg_eq hr5, hs4_x7, reg_ne hr4 _ (by decide), hs3_x6]
+      apply BitVec.eq_of_toNat_eq
+      have h1000 : (1000#64 : Word).toNat = 1000 := rfl
+      have hrm : ((price * 100) / baseCost) % 2 ^ 64 = (price * 100) / baseCost := Nat.mod_eq_of_lt (by omega)
+      have hdm : (1000 - (price * 100) / baseCost) % 2 ^ 64 = 1000 - (price * 100) / baseCost := Nat.mod_eq_of_lt (by omega)
+      rw [BitVec.toNat_sub, h1000, BitVec.toNat_ofNat, BitVec.toNat_ofNat, hrm, hdm]
+      omega
+    obtain ⟨s6, hs6, hp6', hcd6', _, hco6, hr6⟩ :=
+      mk_step_reg (by decide) (step_DIVU s5 .x7 .x13 .x5 (by rw [hcd5, hp5]; exact hc_5))
+    have hp6 : s6.pc = CODE_BASE + 24#64 := by rw [hp6', hp5]; rfl
+    have hcd6 : s6.code = loadWords CODE_BASE candidateWords := by rw [hcd6', hcd5]
+    have hs6_x7 : s6.getReg .x7 = BitVec.ofNat 64 (signal / 100) := by
+      rw [reg_eq hr6,
+          reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide),
+          reg_ne hr2 _ (by decide), reg_ne hr1 _ (by decide), hs0_x13,
+          reg_ne hr5 _ (by decide), reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide),
+          reg_ne hr2 _ (by decide), hs1_x5]
+      unfold rvDivu64
+      have hne0 : ((100#64 : Word) == 0#64) = false := rfl
+      rw [hne0]; simp only [Bool.false_eq_true, ↓reduceIte]
+      apply BitVec.eq_of_toNat_eq
+      have h100 : (100#64 : Word).toNat = 100 := rfl
+      have hsm : signal % 2 ^ 64 = signal := Nat.mod_eq_of_lt (by omega)
+      have hqm : (signal / 100) % 2 ^ 64 = signal / 100 := Nat.mod_eq_of_lt (by omega)
+      simp only [BitVec.toNat_udiv, BitVec.toNat_ofNat, h100, hsm, hqm]
+    obtain ⟨s7, hs7, hp7', hcd7', _, hco7, hr7⟩ :=
+      mk_step_reg (by decide) (step_ADD s6 .x6 .x6 .x7 (by rw [hcd6, hp6]; exact hc_6))
+    have hp7 : s7.pc = CODE_BASE + 28#64 := by rw [hp7', hp6]; rfl
+    have hcd7 : s7.code = loadWords CODE_BASE candidateWords := by rw [hcd7', hcd6]
+    have hs7_x6 : s7.getReg .x6 = BitVec.ofNat 64 (causalExpectedDemand price signal baseCost) := by
+      rw [reg_eq hr7, reg_ne hr6 _ (by decide), hs5_x6, hs6_x7]
+      apply BitVec.eq_of_toNat_eq
+      unfold causalExpectedDemand
+      have hdm : (1000 - (price * 100) / baseCost) % 2 ^ 64 = 1000 - (price * 100) / baseCost := Nat.mod_eq_of_lt (by omega)
+      have hqm : (signal / 100) % 2 ^ 64 = signal / 100 := Nat.mod_eq_of_lt (by omega)
+      have htm : (1000 - (price * 100) / baseCost + signal / 100) % 2 ^ 64 =
+          1000 - (price * 100) / baseCost + signal / 100 := Nat.mod_eq_of_lt (by omega)
+      simp only [BitVec.toNat_add, BitVec.toNat_ofNat, hdm, hqm, htm]
+    have hs7_x16 : s7.getReg .x16 = OUT_BASE := by
+      rw [reg_ne hr7 _ (by decide), reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide),
+          reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide),
+          reg_ne hr1 _ (by decide), hs0_x16]
+    have hs7_x11 : s7.getReg .x11 = BitVec.ofNat 64 price := by
+      rw [reg_ne hr7 _ (by decide), reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide),
+          reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide),
+          reg_ne hr1 _ (by decide), hs0_x11]
+    obtain ⟨s8, hs8, hp8', hcd8', hm8', hco8, hr8⟩ :=
+      mk_step_mem (step_SD s7 .x16 .x11 0#12 (by rw [hcd7, hp7]; exact hc_7) (by rw [hs7_x16]; decide))
+    have hp8 : s8.pc = CODE_BASE + 32#64 := by rw [hp8', hp7]; rfl
+    have hcd8 : s8.code = loadWords CODE_BASE candidateWords := by rw [hcd8', hcd7]
+    obtain ⟨s9, hs9, hp9', hcd9', hm9', hco9, hr9⟩ :=
+      mk_step_mem (step_SD s8 .x16 .x6 8#12 (by rw [hcd8, hp8]; exact hc_8) (by rw [hr8, hs7_x16]; decide))
+    have hp9 : s9.pc = CODE_BASE + 36#64 := by rw [hp9', hp8]; rfl
+    have hcd9 : s9.code = loadWords CODE_BASE candidateWords := by rw [hcd9', hcd8]
+    obtain ⟨s10, hs10, hp10', hcd10', hm10', hco10, hr10⟩ :=
+      mk_step_reg (by decide) (step_ADDI s9 .x10 .x11 0#12 (by rw [hcd9, hp9]; exact hc_9))
+    have hp10 : s10.pc = CODE_BASE + 40#64 := by rw [hp10', hp9]; rfl
+    have hcd10 : s10.code = loadWords CODE_BASE candidateWords := by rw [hcd10', hcd9]
+    obtain ⟨s11, hs11, hp11', hcd11', hm11', hco11, hr11⟩ :=
+      mk_step_reg (by decide) (step_ADDI s10 .x11 .x6 0#12 (by rw [hcd10, hp10]; exact hc_10))
+    have hp11 : s11.pc = CODE_BASE + 44#64 := by rw [hp11', hp10]; rfl
+    have hs11_x1 : s11.getReg .x1 = HALT_ADDR := by
+      rw [reg_ne hr11 _ (by decide), reg_ne hr10 _ (by decide), hr9, hr8,
+          reg_ne hr7 _ (by decide), reg_ne hr6 _ (by decide), reg_ne hr5 _ (by decide),
+          reg_ne hr4 _ (by decide), reg_ne hr3 _ (by decide), reg_ne hr2 _ (by decide),
+          reg_ne hr1 _ (by decide), hs0_x1]
+    have hs12_raw := step_JALR s11 .x0 .x1 0#12 (by rw [hcd11', hcd10, hp11]; exact hc_11) (by rw [hs11_x1]; rfl)
+    simp only [MachineState.setReg_x0] at hs12_raw
+    obtain ⟨s12, hs12, hp12', _, hm12', hco12, hr12⟩ := mk_step_pc hs12_raw
+    refine ⟨12, s12,
+      by rw [stepN_cons 11 s0 s1 hs1, stepN_cons 10 s1 s2 hs2, stepN_cons 9 s2 s3 hs3,
+             stepN_cons 8 s3 s4 hs4, stepN_cons 7 s4 s5 hs5, stepN_cons 6 s5 s6 hs6,
+             stepN_cons 5 s6 s7 hs7, stepN_cons 4 s7 s8 hs8, stepN_cons 3 s8 s9 hs9,
+             stepN_cons 2 s9 s10 hs10, stepN_cons 1 s10 s11 hs11, stepN_cons 0 s11 s12 hs12, stepN_zero],
+      by rw [hp12', hs11_x1]; rfl, ?_, ?_, ?_, ?_⟩
+    · rw [hco12, hco11, hco10, hco9, hco8, hco7, hco6, hco5, hco4, hco3, hco2, hco1]
+      refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv_one, s0]
+    · rw [hr12, reg_ne hr11 _ (by decide), reg_eq hr10, hr9, hr8, hs7_x11, add_zero_imm]; rfl
+    · rw [hr12, reg_eq hr11, reg_ne hr10 _ (by decide), hr9, hr8, hs7_x6, add_zero_imm]
+    · have hmem : s12.mem = writeDword (writeDword s7.mem (OUT_BASE + BitVec.ofNat 64 (8 * 0)) (BitVec.ofNat 64 price))
+          (OUT_BASE + BitVec.ofNat 64 (8 * 1)) (BitVec.ofNat 64 (causalExpectedDemand price signal baseCost)) := by
+        rw [hm12', hm11', hm10', hm9', hm8', hr8, hr8, hs7_x16, hs7_x11, hs7_x6]; rfl
+      change [readDword s12.mem (OUT_BASE + BitVec.ofNat 64 (8 * 0)),
+              readDword s12.mem (OUT_BASE + BitVec.ofNat 64 (8 * 1))] = _
+      rw [hmem, readDword_writeDword_disjoint _ _ _ _ (by decide) (by decide) (by decide),
+          readDword_writeDword_same, readDword_writeDword_same]; rfl
+  obtain ⟨steps, s', hrun, hpc, hcost, hx10, hx11, hout⟩ := hdef
+  have hcode : CodeNoSeed s0.code := codeNoSeed_loadWords CODE_BASE candidateWords candidateWords_noSeed
+  obtain ⟨s2', hrun2, hregs, hmem, hpc2, hcost2, _⟩ :=
+    stepN_independent_of_entropy hcode hrun entropyTape seedOpstTape
+  have hreg : ∀ r, s2'.getReg r = s'.getReg r := fun r => by unfold MachineState.getReg; rw [hregs]
+  exact ⟨steps, s2', hrun2, hpc2.trans hpc, by rw [hcost2]; exact hcost,
+    by rw [hreg, hx10], by rw [hreg, hx11], by rw [hmem]; exact hout⟩
+"""
+    return words, cost, sol
+
+
 # ---------------------------------------------------------------------------
 # Compiler dispatch & CLI
 # ---------------------------------------------------------------------------
 
-def compile_spec(
+def _compile_spec_inner(
     spec: ParsedSpec,
     opt: str,
     stdlib: Optional[str],
     target: str = "rv64im",
 ) -> Tuple[List[int], CostBound, str]:
     fam = spec.task_family
-    if target == "rv64im_zbb" and fam == "seats":
-        return compile_seats_zbb(spec)
-    if target == "rv64imv" and fam == "dot_product":
-        return compile_dot_product_rvv(spec)
+    if target == "rv64im_zbb":
+        if fam == "seats":
+            return compile_seats_zbb(spec)
+        raise RuntimeError(
+            f"--target rv64im_zbb is not supported for task family '{fam}' "
+            f"(param={spec.task_param}); refusing silent scalar rv64im fallback"
+        )
+    if target == "rv64imv":
+        if fam == "dot_product":
+            return compile_dot_product_rvv(spec)
+        raise RuntimeError(
+            f"--target rv64imv is not supported for task family '{fam}'; "
+            "refusing silent scalar rv64im fallback"
+        )
     if fam == "v3_bytes_filter":
         return compile_v3_bytes_filter(spec)
     if fam == "v3_rmq_pg_worker":
@@ -9811,6 +13951,8 @@ def compile_spec(
         return compile_v3_ml_scorer(spec)
     if fam == "v3_online_bandit":
         return compile_v3_online_bandit(spec)
+    if fam == "v3_causal_pricing":
+        return compile_v3_causal_pricing(spec)
     if fam in ("argmin", "argmax"):
         if opt == "naive":
             return compile_extremum_naive(spec)
@@ -9844,6 +13986,17 @@ def compile_spec(
     elif fam == "echo_ledger":
         return compile_echo_ledger(spec)
     raise RuntimeError(f"unsupported task family: {fam}")
+
+
+def compile_spec(
+    spec: ParsedSpec,
+    opt: str,
+    stdlib: Optional[str],
+    target: str = "rv64im",
+) -> Tuple[List[int], CostBound, str]:
+    words, cost, sol = _compile_spec_inner(spec, opt, stdlib, target=target)
+    sol = _inject_fast_noseed(sol, words)
+    return words, cost, sol
 
 
 def main(argv: List[str]) -> int:
