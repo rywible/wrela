@@ -201,6 +201,7 @@ structure V3RouteEdge where
   srcEff   : String
   dstAlias : String
   dstCmd   : String
+  argMap   : List Nat := []
   deriving Repr
 
 structure V3ExposedHandler where
@@ -343,13 +344,14 @@ inductive V3Spec where
   deriving Repr
 
 structure DeployBudgetV3Spec where
-  stepBudget        : Wrela.Semantics.BudgetExpr
-  maxEffects        : Nat := 0
-  streamWithinSteps : Option Wrela.Semantics.BudgetExpr := none
-  encodeStepBudget  : Option Wrela.Semantics.BudgetExpr := none
-  decodeStepBudget  : Option Wrela.Semantics.BudgetExpr := none
-  expectedStepsNum  : Option Nat := none
-  expectedStepsDen  : Option Nat := none
+  stepBudget         : Wrela.Semantics.BudgetExpr
+  maxEffects         : Nat := 0
+  streamWithinSteps  : Option Wrela.Semantics.BudgetExpr := none
+  encodeStepBudget   : Option Wrela.Semantics.BudgetExpr := none
+  decodeStepBudget   : Option Wrela.Semantics.BudgetExpr := none
+  expectedStepsNum   : Option Nat := none
+  expectedStepsDen   : Option Nat := none
+  expectedStepBudget : Option Wrela.Semantics.BudgetExpr := none
   deriving Repr
 
 /-! ============================================================================
@@ -359,31 +361,114 @@ structure DeployBudgetV3Spec where
 /-- Canonical fixed slot count for `Map<U64, V>` ABI tables (`keys 0..3`). -/
 def V3_MAP_SLOTS : Nat := 4
 
+/-- Canonical non-zero entropy word count for unsized `entropy rng : Entropy` (`len = 0`). -/
+def DEFAULT_V3_ENTROPY_WORDS : Nat := 16
+
+/-- Effective word count of an entropy declaration (`len` when positive, else `DEFAULT_V3_ENTROPY_WORDS`). -/
+def effectiveEntropyWordLen (len : Nat) : Nat :=
+  if 0 < len then len else DEFAULT_V3_ENTROPY_WORDS
+
+/-- Maximum 64-bit input words fitting inside `[IN_BASE, OUT_BASE)` (`0x4000 / 8 = 2048`). -/
+def V3_IN_MAX_WORDS : Nat := 2048
+
+/-- Maximum 64-bit output words fitting inside `[OUT_BASE, EFFECT_BASE)` (`0x2000 / 8 = 1024`). -/
+def V3_OUT_MAX_WORDS : Nat := 1024
+
+/-- Maximum 64-bit stream output words fitting inside `[OUT_BASE, ENTROPY_BASE)` (`0x6000 / 8 = 3072`). -/
+def V3_STREAM_OUT_MAX_WORDS : Nat := 3072
+
+/-- Maximum dynamic collection length for `.set` and `.dist` values (prevents unbounded RAM reads). -/
+def V3_MAX_COLLECTION_LEN : Nat := 256
+
 /-- Default recursion fuel for type checking and ABI encoding/decoding. -/
 def V3_TYPE_FUEL : Nat := 32
 
 /-- Default recursion fuel for fail-closed expression and predicate evaluation. -/
-def V3_EVAL_FUEL : Nat := 128
+def V3_EVAL_FUEL : Nat := 256
 
 /-- Default recursion fuel for handler statement execution. -/
 def V3_STMT_FUEL : Nat := 128
+
+/-- Default `def`-expansion scan depth for detecting typed quantifiers inside helper definitions. -/
+def V3_QUANT_SCAN_FUEL : Nat := 16
 
 /-- Strip outer `graded` wrappers to inspect the underlying base `V3Type`. -/
 def V3Type.unwrapGraded : V3Type → V3Type
   | .graded _ _ inner => inner.unwrapGraded
   | ty                => ty
 
-/-- Returns `true` iff a `V3Type` carries a `.sec` confidentiality grade. -/
-def V3Type.isSecret : V3Type → Bool
+/-- Returns `true` iff the outermost grade wrapper(s) of a `V3Type` mark the whole value `.sec`. -/
+def V3Type.isOutermostSecret : V3Type → Bool
   | .graded _ .sec _     => true
-  | .graded _ .pub inner => inner.isSecret
+  | .graded _ .pub inner => inner.isOutermostSecret
   | _                    => false
 
+/-- Fuel-bounded recursive confidentiality check across containers, structs, and enum variants.
+    Fails closed (`true`) on fuel exhaustion so deeply nested secret types can never bypass NI. -/
+def V3Type.isSecretAux (structs : List V3StructDecl) (enums : List V3EnumDecl) :
+    Nat → V3Type → Bool
+  | 0, _ => true
+  | _ + 1, .graded _ .sec _ => true
+  | fuel + 1, .graded _ .pub inner => V3Type.isSecretAux structs enums fuel inner
+  | fuel + 1, .array elem _ _ => V3Type.isSecretAux structs enums fuel elem
+  | fuel + 1, .map kTy vTy =>
+    V3Type.isSecretAux structs enums fuel kTy || V3Type.isSecretAux structs enums fuel vTy
+  | fuel + 1, .set elem => V3Type.isSecretAux structs enums fuel elem
+  | fuel + 1, .option inner => V3Type.isSecretAux structs enums fuel inner
+  | fuel + 1, .result okTy errTy =>
+    V3Type.isSecretAux structs enums fuel okTy || V3Type.isSecretAux structs enums fuel errTy
+  | fuel + 1, .dist inner => V3Type.isSecretAux structs enums fuel inner
+  | fuel + 1, .bag inner => V3Type.isSecretAux structs enums fuel inner
+  | fuel + 1, .chan inner => V3Type.isSecretAux structs enums fuel inner
+  | fuel + 1, .named name =>
+    match structs.find? (fun s => s.name == name) with
+    | some sd => sd.fields.any (fun p => V3Type.isSecretAux structs enums fuel p.2)
+    | none =>
+      match enums.find? (fun e => e.name == name) with
+      | some ed => ed.variants.any (fun v => v.2.any (V3Type.isSecretAux structs enums fuel))
+      | none    => false
+  | _ + 1, _ => false
+
+/-- Returns `true` iff a `V3Type` contains ANY `.sec` confidentiality grade (top-level or nested). -/
+def V3Type.isSecretIn (structs : List V3StructDecl) (enums : List V3EnumDecl) (ty : V3Type) : Bool :=
+  V3Type.isSecretAux structs enums V3_TYPE_FUEL ty
+
+/-- Returns `true` iff a `V3Type` carries a `.sec` grade (recursive over built-in containers). -/
+def V3Type.isSecret (ty : V3Type) : Bool :=
+  V3Type.isSecretAux [] [] V3_TYPE_FUEL ty
+
+/-- Fuel-bounded recursive linearity check across `graded`, `linear struct`, and containers. -/
+def V3Type.isLinearAux (structs : List V3StructDecl) (enums : List V3EnumDecl) :
+    Nat → V3Type → Bool
+  | 0, _ => false
+  | _ + 1, .graded true _ _ => true
+  | fuel + 1, .graded false _ inner => V3Type.isLinearAux structs enums fuel inner
+  | fuel + 1, .array elem _ _ => V3Type.isLinearAux structs enums fuel elem
+  | fuel + 1, .map kTy vTy =>
+    V3Type.isLinearAux structs enums fuel kTy || V3Type.isLinearAux structs enums fuel vTy
+  | fuel + 1, .set elem => V3Type.isLinearAux structs enums fuel elem
+  | fuel + 1, .option inner => V3Type.isLinearAux structs enums fuel inner
+  | fuel + 1, .result okTy errTy =>
+    V3Type.isLinearAux structs enums fuel okTy || V3Type.isLinearAux structs enums fuel errTy
+  | fuel + 1, .dist inner => V3Type.isLinearAux structs enums fuel inner
+  | fuel + 1, .bag inner => V3Type.isLinearAux structs enums fuel inner
+  | fuel + 1, .chan inner => V3Type.isLinearAux structs enums fuel inner
+  | fuel + 1, .named name =>
+    match structs.find? (fun s => s.name == name) with
+    | some sd => sd.isLinear || sd.fields.any (fun p => V3Type.isLinearAux structs enums fuel p.2)
+    | none =>
+      match enums.find? (fun e => e.name == name) with
+      | some ed => ed.variants.any (fun v => v.2.any (V3Type.isLinearAux structs enums fuel))
+      | none    => false
+  | _ + 1, _ => false
+
+/-- Returns `true` iff a `V3Type` carries linear ownership (top-level or nested). -/
+def V3Type.isLinearIn (structs : List V3StructDecl) (enums : List V3EnumDecl) (ty : V3Type) : Bool :=
+  V3Type.isLinearAux structs enums V3_TYPE_FUEL ty
+
 /-- Returns `true` iff a `V3Type` carries a linear usage grade. -/
-def V3Type.isLinear : V3Type → Bool
-  | .graded true _ _      => true
-  | .graded false _ inner => inner.isLinear
-  | _                     => false
+def V3Type.isLinear (ty : V3Type) : Bool :=
+  V3Type.isLinearAux [] [] V3_TYPE_FUEL ty
 
 /-- Float-free mathematical value domain for all v3/v4/v5+ Wrela specifications. -/
 inductive V3Val where
@@ -439,11 +524,26 @@ def allZip2 {α β : Type} (f : α → β → Bool) : List α → List β → Bo
   | a :: as, b :: bs => f a b && allZip2 f as bs
   | _, _ => false
 
-/-- Strict, fail-closed, fuel-bounded type checker for `V3Val` against `V3Type`.
+/-- Check canonical fixed-slot map representation: exact length `k` with ordered keys
+    `[idx, idx + 1, ..., idx + k - 1]` and pointwise key/value type predicates. -/
+private def checkCanonicalMapSlots (chkKey : U64 → Bool) (chkVal : V3Val → Bool) :
+    Nat → Nat → List (U64 × V3Val) → Bool
+  | 0, _, [] => true
+  | k + 1, idx, (key, val) :: rest =>
+    (key == BitVec.ofNat 64 idx) && chkKey key && chkVal val &&
+    checkCanonicalMapSlots chkKey chkVal k (idx + 1) rest
+  | _, _, _ => false
+
+/-- Strict, fail-closed, fuel-bounded, ABI-canonical type checker for `V3Val` against `V3Type`.
     - `.err` NEVER satisfies any type.
-    - Enforces `u8 < 256`, `-2^63 ≤ i64 < 2^63`, `0 < rat.den`, `0 < fixed.scale`,
-      `minLen ≤ bytes.length ≤ maxLen`, `minLen ≤ arr.length ≤ maxLen`,
-      `bitset` width bounds, struct field match, and enum variant match. -/
+    - Enforces canonical bijective representations matching `encodeV3Val` / `decodeV3Val` 1-to-1:
+      * `u8 < 256`, `-2^63 ≤ i64 < 2^63`, `0 < fixed.scale`
+      * `.rat` / `.realEps`: canonical `.rat` ONLY with `inI64RangeBool num ∧ 0 < den < 2^64`
+      * `.map`: canonical fixed 4-slot ordered keys `[0#64, 1#64, 2#64, 3#64]`
+      * `.entropy len`: canonical `.arr` of `effectiveEntropyWordLen len` `U64` words ONLY
+      * `.set` / `.dist`: bounded length `≤ V3_MAX_COLLECTION_LEN`
+      * `minLen ≤ bytes.length ≤ maxLen`, `minLen ≤ arr.length ≤ maxLen`,
+        `bitset` width bounds, struct field match, and enum variant match. -/
 def V3Val.hasTypeBool (structs : List V3StructDecl) (enums : List V3EnumDecl) :
     Nat → V3Val → V3Type → Bool
   | 0, _, _ => false
@@ -455,13 +555,12 @@ def V3Val.hasTypeBool (structs : List V3StructDecl) (enums : List V3EnumDecl) :
   | _ + 1, .u8 b, .u8 => decide (b < 256)
   | _ + 1, .bool _, .bool => true
   | _ + 1, .unit, .unit => true
-  | _ + 1, .rat _ d, .rat => decide (0 < d)
+  | _ + 1, .rat num den, .rat =>
+    inI64RangeBool num && decide (0 < den ∧ den < 2 ^ 64)
   | _ + 1, .fixed s r, .fixed scale =>
     decide (0 < scale ∧ s = scale) && inI64RangeBool r
-  | _ + 1, .rat _ d, .realEps _ epsDen =>
-    decide (0 < d ∧ 0 < epsDen)
-  | _ + 1, .fixed s r, .realEps _ epsDen =>
-    decide (0 < s ∧ 0 < epsDen) && inI64RangeBool r
+  | _ + 1, .rat num den, .realEps _ epsDen =>
+    inI64RangeBool num && decide (0 < den ∧ den < 2 ^ 64 ∧ 0 < epsDen)
   | _ + 1, .bytes bs, .bytes minLen maxLen =>
     decide (minLen ≤ bs.length ∧ bs.length ≤ maxLen)
   | fuel + 1, .arr xs, .array elem minLen maxLen =>
@@ -470,10 +569,12 @@ def V3Val.hasTypeBool (structs : List V3StructDecl) (enums : List V3EnumDecl) :
   | _ + 1, .u64 w, .bitset width =>
     decide (width ≤ 64 ∧ (width < 64 → w.toNat < 2 ^ width))
   | fuel + 1, .map entries, .map keyTy valTy =>
-    entries.all (fun p =>
-      V3Val.hasTypeBool structs enums fuel (.u64 p.1) keyTy &&
-      V3Val.hasTypeBool structs enums fuel p.2 valTy)
+    checkCanonicalMapSlots
+      (fun k => V3Val.hasTypeBool structs enums fuel (.u64 k) keyTy)
+      (fun v => V3Val.hasTypeBool structs enums fuel v valTy)
+      V3_MAP_SLOTS 0 entries
   | fuel + 1, .arr xs, .set elem =>
+    decide (xs.length ≤ V3_MAX_COLLECTION_LEN) &&
     xs.all (fun x => V3Val.hasTypeBool structs enums fuel x elem)
   | _ + 1, .enumVal "Option" "None" [], .option _ => true
   | fuel + 1, .enumVal "Option" "Some" [x], .option inner =>
@@ -499,10 +600,10 @@ def V3Val.hasTypeBool (structs : List V3StructDecl) (enums : List V3EnumDecl) :
       | some (_, argTys) =>
         allZip2 (fun a t => V3Val.hasTypeBool structs enums fuel a t) args argTys
   | _ + 1, .arr xs, .entropy len =>
-    decide (xs.length = len) && xs.all (fun x => match x with | .u64 _ => true | _ => false)
-  | _ + 1, .bytes bs, .entropy len =>
-    decide (bs.length = len)
+    decide (xs.length = effectiveEntropyWordLen len) &&
+    xs.all (fun x => match x with | .u64 _ => true | _ => false)
   | fuel + 1, .arr xs, .dist inner =>
+    decide (xs.length ≤ V3_MAX_COLLECTION_LEN) &&
     xs.all (fun x => V3Val.hasTypeBool structs enums fuel x inner)
   | _ + 1, .u64 _, .specLevel _ => true
   | _ + 1, .arr xs, .bag inner =>
@@ -558,11 +659,15 @@ def defaultV3Val (structs : List V3StructDecl) (enums : List V3EnumDecl) :
       | _ => .arr (List.replicate minLen d)
     else .err
   | _ + 1, .bitset width => if width ≤ 64 then .u64 0#64 else .err
-  | fuel + 1, .map _ valTy =>
+  | fuel + 1, .map keyTy valTy =>
     let d := defaultV3Val structs enums fuel valTy
-    match d with
-    | .err => .err
-    | _ => .map ((List.range V3_MAP_SLOTS).map (fun k => (BitVec.ofNat 64 k, d)))
+    let keysOk := (List.range V3_MAP_SLOTS).all (fun k =>
+      V3Val.hasTypeBool structs enums fuel (.u64 (BitVec.ofNat 64 k)) keyTy)
+    if !keysOk then .err
+    else
+      match d with
+      | .err => .err
+      | _ => .map ((List.range V3_MAP_SLOTS).map (fun k => (BitVec.ofNat 64 k, d)))
   | _ + 1, .set _ => .arr []
   | _ + 1, .option _ => .enumVal "Option" "None" []
   | fuel + 1, .result okTy _ =>
@@ -586,7 +691,7 @@ def defaultV3Val (structs : List V3StructDecl) (enums : List V3EnumDecl) :
           if args.any (fun a => match a with | .err => true | _ => false) then .err
           else .enumVal name vname args
       | none => .err
-  | _ + 1, .entropy len => .arr (List.replicate len (.u64 0#64))
+  | _ + 1, .entropy len => .arr (List.replicate (effectiveEntropyWordLen len) (.u64 0#64))
   | _ + 1, .dist _ => .arr []
   | _ + 1, .specLevel _ => .u64 0#64
   | _ + 1, .bag inner =>
@@ -605,6 +710,10 @@ def coerceV3ValToType (structs : List V3StructDecl) (enums : List V3EnumDecl) :
   | 0, v, _ => v
   | fuel + 1, v, .graded _ _ inner => coerceV3ValToType structs enums fuel v inner
   | _ + 1, .fixed 0 r, .fixed scale => if 0 < scale then .fixed scale r else .err
+  | _ + 1, .fixed s r, .rat =>
+    if 0 < s && s < 2 ^ 64 && inI64RangeBool r then .rat r s else .err
+  | _ + 1, .fixed s r, .realEps _ epsDen =>
+    if 0 < s && s < 2 ^ 64 && 0 < epsDen && inI64RangeBool r then .rat r s else .err
   | _ + 1, .u64 w, .i64 => .i64 (I64.toSignedInt w)
   | _ + 1, .u64 w, .u8 => if w.toNat < 256 then .u8 w.toNat else .err
   | _ + 1, .u8 b, .u64 => if b < 256 then .u64 (BitVec.ofNat 64 b) else .err
@@ -621,6 +730,8 @@ def coerceV3ValToType (structs : List V3StructDecl) (enums : List V3EnumDecl) :
       .structVal sname coerced
   | fuel + 1, .arr xs, .array elem _ _ =>
     .arr (xs.map (fun x => coerceV3ValToType structs enums fuel x elem))
+  | fuel + 1, .map es, .map _ valTy =>
+    .map (es.map (fun p => (p.1, coerceV3ValToType structs enums fuel p.2 valTy)))
   | _, v, _ => v
 
 /-! ============================================================================
@@ -634,23 +745,38 @@ structure V3EffectEvent where
   args : List V3Val
   deriving Repr
 
-/-- Evaluation environment for v3/v4/v5+ expressions and predicates. -/
+/-- Evaluation environment for v3/v4/v5+ expressions and predicates.
+    Separates lexical `locals` (`forall`/`let`/handler params/`def` params) from mutable
+    `vars` / `oldVars` so `V3Expr.old` swaps ONLY `vars → oldVars` and NEVER shadows locals. -/
 structure V3Env where
+  locals       : List (String × V3Val) := []
   vars         : List (String × V3Val) := []
   oldVars      : List (String × V3Val) := []
   defs         : List V3DefDecl := []
   structs      : List V3StructDecl := []
   enums        : List V3EnumDecl := []
   traceEffects : List V3EffectEvent := []
-  deriving Repr
+  crnRules     : List V3CrnRule := []
+  relateFwd    : Option (V3Val → Option V3Val) := none
+  relateInv    : Option (V3Val → Option V3Val) := none
 
-/-- Bind a variable in `V3Env`, shadowing prior bindings. -/
+/-- Look up a variable in `V3Env`: lexical `locals` take strict precedence over mutable `vars`. -/
+def V3Env.lookup (env : V3Env) (name : String) : Option V3Val :=
+  match lookupStr env.locals name with
+  | some v => some v
+  | none   => lookupStr env.vars name
+
+/-- Bind a lexical variable in `V3Env.locals`, shadowing prior local and state bindings. -/
 def V3Env.bind (env : V3Env) (name : String) (v : V3Val) : V3Env :=
-  { env with vars := (name, v) :: env.vars }
+  { env with locals := (name, v) :: env.locals }
 
-/-- Bind multiple `(name, value)` pairs in `V3Env`. -/
+/-- Bind multiple lexical `(name, value)` pairs in `V3Env.locals`. -/
 def V3Env.bindMany (env : V3Env) (bs : List (String × V3Val)) : V3Env :=
-  { env with vars := bs ++ env.vars }
+  { env with locals := bs ++ env.locals }
+
+/-- Evaluate inside `old(...)`: swaps mutable `vars → oldVars` while preserving all lexical `locals`. -/
+def V3Env.toOld (env : V3Env) : V3Env :=
+  { env with vars := env.oldVars }
 
 /-- Exact binary modular exponentiation `base^exp mod m` (`exp` capped at 64 bits). -/
 def powModNatAux : Nat → Nat → Nat → Nat → Nat → Nat
@@ -717,6 +843,10 @@ def v3ValEqAux : Nat → V3Val → V3Val → Option Bool
     if 0 < d2 then some (a * (d2 : Int) == n2) else none
   | _ + 1, .fixed s1 r1, .fixed s2 r2 =>
     if s1 == s2 || s1 == 0 || s2 == 0 then some (r1 == r2) else none
+  | _ + 1, .fixed _ r, .u64 b => if b == 0#64 then some (r == 0) else none
+  | _ + 1, .u64 a, .fixed _ r => if a == 0#64 then some (r == 0) else none
+  | _ + 1, .fixed _ r, .i64 b => if b == 0 then some (r == 0) else none
+  | _ + 1, .i64 a, .fixed _ r => if a == 0 then some (r == 0) else none
   | _ + 1, .bytes b1, .bytes b2 => some (b1 == b2)
   | fuel + 1, .arr xs, .arr ys => v3ValListEqAux fuel xs ys
   | fuel + 1, .map e1, .map e2 => v3MapEqAux fuel e1 e2
@@ -776,6 +906,10 @@ def v3ValOrd (op : V3BinOp) (lv rv : V3Val) : V3Val :=
   | .u8 a, .i64 b => if a < 256 then cmpInt (Int.ofNat a) b else .err
   | .fixed s1 r1, .fixed s2 r2 =>
     if s1 == s2 || s1 == 0 || s2 == 0 then cmpInt r1 r2 else .err
+  | .fixed _ r, .u64 b => if b == 0#64 then cmpInt r 0 else .err
+  | .u64 a, .fixed _ r => if a == 0#64 then cmpInt 0 r else .err
+  | .fixed _ r, .i64 b => if b == 0 then cmpInt r 0 else .err
+  | .i64 a, .fixed _ r => if a == 0 then cmpInt 0 r else .err
   | .rat n1 d1, .rat n2 d2 =>
     if 0 < d1 && 0 < d2 then cmpInt (n1 * (d2 : Int)) (n2 * (d1 : Int)) else .err
   | .rat n1 d1, .u64 b =>
@@ -857,21 +991,29 @@ def v3EvalArithBit (op : V3BinOp) (lv rv : V3Val) : V3Val :=
   | .fixed s r, .u64 k =>
     let ki := Int.ofNat k.toNat
     match op with
+    | .add => if k == 0#64 then .fixed s r else .err
+    | .sub => if k == 0#64 then .fixed s r else .err
     | .mul => .fixed s (r * ki)
     | .div => .fixed s (if ki == 0 then 0 else r.tdiv ki)
     | _    => .err
   | .u64 k, .fixed s r =>
     let ki := Int.ofNat k.toNat
     match op with
+    | .add => if k == 0#64 then .fixed s r else .err
+    | .sub => if k == 0#64 then .fixed s (-r) else .err
     | .mul => .fixed s (ki * r)
     | _    => .err
   | .fixed s r, .i64 ki =>
     match op with
+    | .add => if ki == 0 then .fixed s r else .err
+    | .sub => if ki == 0 then .fixed s r else .err
     | .mul => .fixed s (r * ki)
     | .div => .fixed s (if ki == 0 then 0 else r.tdiv ki)
     | _    => .err
   | .i64 ki, .fixed s r =>
     match op with
+    | .add => if ki == 0 then .fixed s r else .err
+    | .sub => if ki == 0 then .fixed s (-r) else .err
     | .mul => .fixed s (ki * r)
     | _    => .err
   | .rat n1 d1, .rat n2 d2 => evalRat n1 d1 n2 d2
@@ -1077,6 +1219,31 @@ def checkHappensBeforeEvents (trace : List V3EffectEvent)
         go rest seen1'
   go trace false
 
+/-- Convert a `V3CrnRule` (with positive integer rate) into a `PopulationCrn.CrnRule String`. -/
+def V3CrnRule.toPopRule (r : V3CrnRule) : Wrela.Semantics.PopulationCrn.CrnRule String :=
+  { reactants := r.reactants
+    products  := r.products
+    rateNum   := if 0 < r.rateNum then r.rateNum.toNat else 0
+    rateDen   := r.rateDen }
+
+/-- Decode a `V3Val.arr` of `U64` species counts into a `PopulationCrn.Bag String`. -/
+def v3BagValToPopBag (species : List String) (v : V3Val) :
+    Option (Wrela.Semantics.PopulationCrn.Bag String) :=
+  match v with
+  | .arr counts =>
+    if counts.length != species.length then none
+    else if counts.all (fun c => match c with | .u64 _ => true | _ => false) then
+      some ⟨fun s =>
+        match species.findIdx? (· == s) with
+        | some idx => match counts[idx]? with | some (.u64 w) => w.toNat | _ => 0
+        | none     => 0⟩
+    else none
+  | _ => none
+
+/-- Encode a `PopulationCrn.Bag String` back into a `V3Val.arr` of `U64` counts in `species` order. -/
+def v3PopBagToBagVal (species : List String) (b : Wrela.Semantics.PopulationCrn.Bag String) : V3Val :=
+  .arr (species.map (fun s => .u64 (BitVec.ofNat 64 (b.count s))))
+
 /-- Evaluate a builtin function call (after evaluating arguments).
     Returns `none` if `fnName` is not a known builtin so caller can check `env.defs`
     or fail-closed to `.err`. -/
@@ -1089,6 +1256,69 @@ def evalV3Builtin (env : V3Env) (fnName : String) (args : List V3Val) : Option V
     | "popcount", [.u8 b] =>
       if b < 256 then some (.u64 (BitVec.ofNat 64 (popcountNat (BitVec.ofNat 64 b))))
       else some .err
+    | "log2", [.u64 w] => some (.u64 (BitVec.ofNat 64 (natLog2 w.toNat)))
+    | "log2", [.u8 b] =>
+      if b < 256 then some (.u64 (BitVec.ofNat 64 (natLog2 b))) else some .err
+    | "log2", [.i64 n] =>
+      if 0 ≤ n then some (.u64 (BitVec.ofNat 64 (natLog2 n.toNat))) else some .err
+    | "mask_index", [idxVal, boundVal] =>
+      match v3ValToNat? idxVal, v3ValToNat? boundVal with
+      | some i, some b =>
+        if b == 0 then some .err
+        else some (.u64 (if i < b then BitVec.ofNat 64 i else 0#64))
+      | _, _ => some .err
+    | "constant_time", [.structVal "__HyperRun" f1, .structVal "__HyperRun" f2] =>
+      let eqField (k : String) : Option Bool :=
+        match lookupStr f1 k, lookupStr f2 k with
+        | some v1, some v2 => v3ValEqAux 32 v1 v2
+        | _, _             => none
+      match eqField "public_inputs", eqField "declassified",
+            eqField "public_outputs", eqField "branch_trace",
+            eqField "mem_trace", eqField "cost" with
+      | some piEq, some decEq, some poEq, some btEq, some mtEq, some cEq =>
+        if piEq && decEq then
+          some (.bool (poEq && btEq && mtEq && cEq))
+        else
+          some (.bool true)
+      | _, _, _, _, _, _ => some .err
+    | "crn_step", [bagVal, rngVal] =>
+      let species := match env.enums.head? with
+        | some ed => ed.variants.map Prod.fst
+        | none    => []
+      match v3BagValToPopBag species bagVal with
+      | none => some .err
+      | some bag =>
+        if env.crnRules.isEmpty then some .err
+        else
+          let enabled := env.crnRules.filterMap (fun r =>
+            Wrela.Semantics.PopulationCrn.applyRule r.toPopRule bag)
+          match enabled with
+          | [] => some bagVal
+          | b0 :: _ =>
+            let selNat : Option Nat := match rngVal with
+              | .arr (.u64 w :: _) => some w.toNat
+              | .u64 w             => some w.toNat
+              | .arr []            => some 0
+              | _                  => none
+            match selNat with
+            | none => some .err
+            | some rIdx =>
+              let chosen := enabled.getD (rIdx % enabled.length) b0
+              some (v3PopBagToBagVal species chosen)
+    | "mem_range", [baseVal, lenVal] =>
+      match v3ValToNat? baseVal, v3ValToNat? lenVal with
+      | some b, some l =>
+        some (.structVal "__MemRange"
+          [("base", .u64 (BitVec.ofNat 64 b)), ("len", .u64 (BitVec.ofNat 64 l))])
+      | _, _ => some .err
+    | "disjoint", [.structVal "__MemRange" f1, .structVal "__MemRange" f2] =>
+      match lookupStr f1 "base" >>= v3ValToNat?, lookupStr f1 "len" >>= v3ValToNat?,
+            lookupStr f2 "base" >>= v3ValToNat?, lookupStr f2 "len" >>= v3ValToNat? with
+      | some b1, some l1, some b2, some l2 =>
+        some (.bool (decide (l1 = 0 ∨ l2 = 0 ∨ b1 + l1 ≤ b2 ∨ b2 + l2 ≤ b1)))
+      | _, _, _, _ => some .err
+    | "emp", [] => some (.bool true)
+    | "new_chan", [] => some (.u64 0#64)
     | "bit", [.u64 w, idxVal] =>
       match v3ValToNat? idxVal with
       | some b => some (.bool (b < 64 && w.getLsbD b))
@@ -1272,11 +1502,11 @@ def evalV3Expr : Nat → V3Env → V3Expr → V3Val
   | _ + 1, _, .unitLit => .unit
   | _ + 1, _, .strLit s => .bytes (s.toList.map (fun c => UInt8.ofNat c.toNat))
   | _ + 1, env, .var name =>
-    match lookupStr env.vars name with
+    match env.lookup name with
     | some v => v
     | none   => (lookupNullaryEnumVar env.enums name).getD .err
   | fuel + 1, env, .old inner =>
-    evalV3Expr fuel { env with vars := env.oldVars ++ env.vars } inner
+    evalV3Expr fuel env.toOld inner
   | fuel + 1, env, .unOp op e =>
     match op, evalV3Expr fuel env e with
     | .not, .bool b => .bool (!b)
@@ -1378,7 +1608,7 @@ def evalV3Expr : Nat → V3Env → V3Expr → V3Val
       | some sd =>
         let ordered := sd.fields.map (fun ft =>
           match lookupStr vs ft.1 with
-          | some fv => (ft.1, coerceV3ValToType env.structs env.enums 8 fv ft.2)
+          | some fv => (ft.1, coerceV3ValToType env.structs env.enums V3_TYPE_FUEL fv ft.2)
           | none    => (ft.1, .err))
         if ordered.any (fun p => match p.2 with | .err => true | _ => false) then .err
         else .structVal name ordered
@@ -1418,6 +1648,44 @@ def evalV3Expr : Nat → V3Env → V3Expr → V3Val
     match evalV3Expr fuel env p with
     | .bool b => .bool b
     | _       => .err
+  | fuel + 1, env, .call "encode" [arg] =>
+    match env.relateFwd with
+    | some fwd =>
+      match evalV3Expr fuel env arg with
+      | .err => .err
+      | v    => (fwd v).getD .err
+    | none =>
+      match evalV3Expr fuel env arg with
+      | .err => .err
+      | v =>
+        match env.defs.find? (fun d => d.name == "encode") with
+        | some defDecl =>
+          if defDecl.params.length == 1 then
+            let bindings := defDecl.params.zipWith (fun p a =>
+              (p.1, coerceV3ValToType env.structs env.enums V3_TYPE_FUEL a p.2)) [v]
+            let res := evalV3Expr fuel { env with locals := bindings } defDecl.body
+            coerceV3ValToType env.structs env.enums V3_TYPE_FUEL res defDecl.retTy
+          else .err
+        | none => .err
+  | fuel + 1, env, .call "decode" [arg] =>
+    match env.relateInv with
+    | some inv =>
+      match evalV3Expr fuel env arg with
+      | .err => .err
+      | v    => (inv v).getD .err
+    | none =>
+      match evalV3Expr fuel env arg with
+      | .err => .err
+      | v =>
+        match env.defs.find? (fun d => d.name == "decode") with
+        | some defDecl =>
+          if defDecl.params.length == 1 then
+            let bindings := defDecl.params.zipWith (fun p a =>
+              (p.1, coerceV3ValToType env.structs env.enums V3_TYPE_FUEL a p.2)) [v]
+            let res := evalV3Expr fuel { env with locals := bindings } defDecl.body
+            coerceV3ValToType env.structs env.enums V3_TYPE_FUEL res defDecl.retTy
+          else .err
+        | none => .err
   | fuel + 1, env, .call fnName args =>
     let evalOne : V3Expr → Option V3Val := fun e =>
       match evalV3Expr fuel env e with
@@ -1431,9 +1699,9 @@ def evalV3Expr : Nat → V3Env → V3Expr → V3Val
       | some defDecl =>
         if argVals.length == defDecl.params.length then
           let bindings := defDecl.params.zipWith (fun p v =>
-            (p.1, coerceV3ValToType env.structs env.enums 8 v p.2)) argVals
-          let res := evalV3Expr fuel (env.bindMany bindings) defDecl.body
-          coerceV3ValToType env.structs env.enums 8 res defDecl.retTy
+            (p.1, coerceV3ValToType env.structs env.enums V3_TYPE_FUEL v p.2)) argVals
+          let res := evalV3Expr fuel { env with locals := bindings } defDecl.body
+          coerceV3ValToType env.structs env.enums V3_TYPE_FUEL res defDecl.retTy
         else .err
       | none =>
         (evalV3Builtin env fnName argVals).getD .err
@@ -1462,90 +1730,181 @@ def evalV3Expr : Nat → V3Env → V3Expr → V3Val
     | .err => .err
     | v    => evalV3Expr fuel (env.bind varName v) target
   | _ + 1, env, .hyperField runVar fieldName =>
-    (lookupStr env.vars (runVar ++ "." ++ fieldName)).getD .err
+    (env.lookup (runVar ++ "." ++ fieldName)).getD .err
   | _ + 1, _, .forallTyped _ _ _ => .err
   | _ + 1, _, .existsTyped _ _ _ => .err
 
-/-- Detects whether an expression contains a non-finite typed quantifier (`forallTyped` / `existsTyped`)
-    requiring propositional lifting in `evalV3Pred`. -/
-def v3ExprHasTypedQuant : V3Expr → Bool
+private def v3ExprHasTypedQuantScan (onCall : String → Bool) : V3Expr → Bool
   | .forallTyped _ _ _ => true
   | .existsTyped _ _ _ => true
-  | .old e => v3ExprHasTypedQuant e
-  | .unOp _ e => v3ExprHasTypedQuant e
-  | .binOp _ l r => v3ExprHasTypedQuant l || v3ExprHasTypedQuant r
-  | .ite c t e => v3ExprHasTypedQuant c || v3ExprHasTypedQuant t || v3ExprHasTypedQuant e
-  | .letIn _ v b => v3ExprHasTypedQuant v || v3ExprHasTypedQuant b
-  | .forallRange _ lo hi b => v3ExprHasTypedQuant lo || v3ExprHasTypedQuant hi || v3ExprHasTypedQuant b
-  | .existsRange _ lo hi b => v3ExprHasTypedQuant lo || v3ExprHasTypedQuant hi || v3ExprHasTypedQuant b
-  | .causalDo _ v t => v3ExprHasTypedQuant v || v3ExprHasTypedQuant t
+  | .old inner => v3ExprHasTypedQuantScan onCall inner
+  | .unOp _ inner => v3ExprHasTypedQuantScan onCall inner
+  | .binOp _ l r => v3ExprHasTypedQuantScan onCall l || v3ExprHasTypedQuantScan onCall r
+  | .ite c t f =>
+    v3ExprHasTypedQuantScan onCall c ||
+    v3ExprHasTypedQuantScan onCall t ||
+    v3ExprHasTypedQuantScan onCall f
+  | .letIn _ v b => v3ExprHasTypedQuantScan onCall v || v3ExprHasTypedQuantScan onCall b
+  | .forallRange _ lo hi b =>
+    v3ExprHasTypedQuantScan onCall lo ||
+    v3ExprHasTypedQuantScan onCall hi ||
+    v3ExprHasTypedQuantScan onCall b
+  | .existsRange _ lo hi b =>
+    v3ExprHasTypedQuantScan onCall lo ||
+    v3ExprHasTypedQuantScan onCall hi ||
+    v3ExprHasTypedQuantScan onCall b
+  | .causalDo _ v t => v3ExprHasTypedQuantScan onCall v || v3ExprHasTypedQuantScan onCall t
+  | .call fnName args => v3ExprListHasTypedQuantScan onCall args || onCall fnName
   | _ => false
+where
+  v3ExprListHasTypedQuantScan (onCall : String → Bool) : List V3Expr → Bool
+    | [] => false
+    | x :: xs => v3ExprHasTypedQuantScan onCall x || v3ExprListHasTypedQuantScan onCall xs
 
-/-- Strictly fail-closed propositional predicate denotation for `V3Expr`:
-    - For ALL expressions without `forallTyped`/`existsTyped`, holds IFF
-      `evalV3Expr fuel env e = .bool true` (so `.err` or any malformed expression is ALWAYS `False`!).
-    - For expressions containing `forallTyped`/`existsTyped`, lifts quantifiers over `V3Val.hasType`
-      while preserving strict fail-closedness on every guard and subexpression. -/
-def evalV3PredAux : Nat → V3Env → V3Expr → Prop
-  | 0, _, _ => False
-  | fuel + 1, env, e =>
-    if !v3ExprHasTypedQuant e then
-      evalV3Expr (fuel + 1) env e = .bool true
+/-- Detects whether an expression contains a non-finite typed quantifier (`forallTyped` / `existsTyped`)
+    either directly or transitively through `def` calls in `defs`. -/
+def v3ExprHasTypedQuantIn (defs : List V3DefDecl) : Nat → V3Expr → Bool
+  | 0, _ => true
+  | defFuel + 1, e =>
+    v3ExprHasTypedQuantScan (fun fnName =>
+      match defs.find? (fun d => d.name == fnName) with
+      | some dd => v3ExprHasTypedQuantIn defs defFuel dd.body
+      | none    => false) e
+
+/-- Syntactic typed-quantifier detector (without `def` expansion). -/
+def v3ExprHasTypedQuant (e : V3Expr) : Bool :=
+  v3ExprHasTypedQuantIn [] V3_QUANT_SCAN_FUEL e
+
+/-- Complete, strictly fail-closed 3-valued propositional predicate denotation for `V3Expr`:
+    - `target = true`: holds IFF `e` cleanly evaluates to `.bool true` (never `.err`!).
+    - `target = false`: holds IFF `e` cleanly evaluates to `.bool false` (never `.err`!).
+    - Supports ALL boolean connectives (`.not`, `.and`, `.or`, `.implies`, `.iff`), `.ite`,
+      `.letIn`, `.causalDo`, `.old` (preserving lexical `locals`), `.forallRange`, `.existsRange`,
+      `.forallTyped`, `.existsTyped`, `.call "always"`, and `.call` expansion into `env.defs`! -/
+def evalV3PredValAux : Nat → V3Env → V3Expr → Bool → Prop
+  | 0, _, _, _ => False
+  | fuel + 1, env, e, target =>
+    if !v3ExprHasTypedQuantIn env.defs V3_QUANT_SCAN_FUEL e then
+      evalV3Expr (fuel + 1) env e = .bool target
     else
       match e with
       | .forallTyped varName ty body =>
-        ∀ v : V3Val, V3Val.hasType env.structs env.enums v ty →
-          evalV3PredAux fuel (env.bind varName v) body
+        if target then
+          ∀ v : V3Val, V3Val.hasType env.structs env.enums v ty →
+            evalV3PredValAux fuel (env.bind varName v) body true
+        else
+          ∃ v : V3Val, V3Val.hasType env.structs env.enums v ty ∧
+            evalV3PredValAux fuel (env.bind varName v) body false
       | .existsTyped varName ty body =>
-        ∃ v : V3Val, V3Val.hasType env.structs env.enums v ty ∧
-          evalV3PredAux fuel (env.bind varName v) body
+        if target then
+          ∃ v : V3Val, V3Val.hasType env.structs env.enums v ty ∧
+            evalV3PredValAux fuel (env.bind varName v) body true
+        else
+          ∀ v : V3Val, V3Val.hasType env.structs env.enums v ty →
+            evalV3PredValAux fuel (env.bind varName v) body false
       | .forallRange varName lo hi body =>
         ∃ l h : Nat,
           v3ValToNat? (evalV3Expr fuel env lo) = some l ∧
           v3ValToNat? (evalV3Expr fuel env hi) = some h ∧
-          ∀ j : Nat, l ≤ j → j < h →
-            evalV3PredAux fuel (env.bind varName (.u64 (BitVec.ofNat 64 j))) body
+          if target then
+            ∀ j : Nat, l ≤ j → j < h →
+              evalV3PredValAux fuel (env.bind varName (.u64 (BitVec.ofNat 64 j))) body true
+          else
+            ∃ j : Nat, l ≤ j ∧ j < h ∧
+              evalV3PredValAux fuel (env.bind varName (.u64 (BitVec.ofNat 64 j))) body false
       | .existsRange varName lo hi body =>
         ∃ l h : Nat,
           v3ValToNat? (evalV3Expr fuel env lo) = some l ∧
           v3ValToNat? (evalV3Expr fuel env hi) = some h ∧
-          ∃ j : Nat, l ≤ j ∧ j < h ∧
-            evalV3PredAux fuel (env.bind varName (.u64 (BitVec.ofNat 64 j))) body
+          if target then
+            ∃ j : Nat, l ≤ j ∧ j < h ∧
+              evalV3PredValAux fuel (env.bind varName (.u64 (BitVec.ofNat 64 j))) body true
+          else
+            ∀ j : Nat, l ≤ j → j < h →
+              evalV3PredValAux fuel (env.bind varName (.u64 (BitVec.ofNat 64 j))) body false
+      | .unOp .not inner =>
+        evalV3PredValAux fuel env inner (!target)
+      | .binOp .and lhs rhs =>
+        if target then
+          evalV3PredValAux fuel env lhs true ∧ evalV3PredValAux fuel env rhs true
+        else
+          evalV3PredValAux fuel env lhs false ∨
+          (evalV3PredValAux fuel env lhs true ∧ evalV3PredValAux fuel env rhs false)
+      | .binOp .or lhs rhs =>
+        if target then
+          evalV3PredValAux fuel env lhs true ∨
+          (evalV3PredValAux fuel env lhs false ∧ evalV3PredValAux fuel env rhs true)
+        else
+          evalV3PredValAux fuel env lhs false ∧ evalV3PredValAux fuel env rhs false
+      | .binOp .implies lhs rhs =>
+        if target then
+          evalV3PredValAux fuel env lhs false ∨
+          (evalV3PredValAux fuel env lhs true ∧ evalV3PredValAux fuel env rhs true)
+        else
+          evalV3PredValAux fuel env lhs true ∧ evalV3PredValAux fuel env rhs false
+      | .binOp .iff lhs rhs =>
+        if target then
+          (evalV3PredValAux fuel env lhs true ∧ evalV3PredValAux fuel env rhs true) ∨
+          (evalV3PredValAux fuel env lhs false ∧ evalV3PredValAux fuel env rhs false)
+        else
+          (evalV3PredValAux fuel env lhs true ∧ evalV3PredValAux fuel env rhs false) ∨
+          (evalV3PredValAux fuel env lhs false ∧ evalV3PredValAux fuel env rhs true)
+      | .ite cond thenE elseE =>
+        (evalV3PredValAux fuel env cond true ∧ evalV3PredValAux fuel env thenE target) ∨
+        (evalV3PredValAux fuel env cond false ∧ evalV3PredValAux fuel env elseE target)
       | .letIn name val body =>
         let v := evalV3Expr fuel env val
-        v ≠ .err ∧ evalV3PredAux fuel (env.bind name v) body
-      | .causalDo varName val target =>
+        v ≠ .err ∧ evalV3PredValAux fuel (env.bind name v) body target
+      | .causalDo varName val targetE =>
         let v := evalV3Expr fuel env val
-        v ≠ .err ∧ evalV3PredAux fuel (env.bind varName v) target
-      | .binOp .and lhs rhs =>
-        evalV3PredAux fuel env lhs ∧ evalV3PredAux fuel env rhs
-      | .binOp .implies lhs rhs =>
-        match evalV3Expr fuel env lhs with
-        | .bool false => True
-        | .bool true  => evalV3PredAux fuel env rhs
-        | _           => False
-      | .ite cond thenE elseE =>
-        match evalV3Expr fuel env cond with
-        | .bool true  => evalV3PredAux fuel env thenE
-        | .bool false => evalV3PredAux fuel env elseE
-        | _           => False
+        v ≠ .err ∧ evalV3PredValAux fuel (env.bind varName v) targetE target
       | .old inner =>
-        evalV3PredAux fuel { env with vars := env.oldVars ++ env.vars } inner
+        evalV3PredValAux fuel env.toOld inner target
+      | .call "always" [p] =>
+        evalV3PredValAux fuel env p target
+      | .call fnName args =>
+        match env.defs.find? (fun d => d.name == fnName) with
+        | some defDecl =>
+          let evalOne : V3Expr → Option V3Val := fun a =>
+            match evalV3Expr fuel env a with
+            | .err => none
+            | v    => some v
+          match mapOptionM evalOne args with
+          | none => False
+          | some argVals =>
+            argVals.length = defDecl.params.length ∧
+            let bindings := defDecl.params.zipWith (fun p v =>
+              (p.1, coerceV3ValToType env.structs env.enums V3_TYPE_FUEL v p.2)) argVals
+            evalV3PredValAux fuel { env with locals := bindings } defDecl.body target
+        | none =>
+          evalV3Expr (fuel + 1) env e = .bool target
       | _ =>
-        evalV3Expr (fuel + 1) env e = .bool true
+        evalV3Expr (fuel + 1) env e = .bool target
 
-/-- Top-level fail-closed predicate denotation at default fuel `V3_EVAL_FUEL`. -/
+/-- Legacy alias for positive predicate denotation at arbitrary fuel. -/
+def evalV3PredAux (fuel : Nat) (env : V3Env) (e : V3Expr) : Prop :=
+  evalV3PredValAux fuel env e true
+
+/-- Top-level fail-closed positive predicate denotation (`e` cleanly evaluates to `true`). -/
 def evalV3Pred (env : V3Env) (e : V3Expr) : Prop :=
-  evalV3PredAux V3_EVAL_FUEL env e
+  evalV3PredValAux V3_EVAL_FUEL env e true
+
+/-- Top-level fail-closed negative predicate denotation (`e` cleanly evaluates to `false`, NEVER `.err`). -/
+def evalV3PredFalse (env : V3Env) (e : V3Expr) : Prop :=
+  evalV3PredValAux V3_EVAL_FUEL env e false
+
+/-- Clean boolean totality predicate: `e` cleanly evaluates to either `true` or `false` (never `.err`). -/
+def evalV3PredTotal (env : V3Env) (e : V3Expr) : Prop :=
+  evalV3Pred env e ∨ evalV3PredFalse env e
 
 /-- Fail-closed soundness lemma: any quantifier-free expression evaluating to `.err`
-    ALWAYS evaluates to `False` under `evalV3Pred`. -/
+    ALWAYS evaluates to `False` under BOTH `evalV3Pred` and `evalV3PredFalse`. -/
 theorem evalV3Pred_of_err_false (env : V3Env) (e : V3Expr)
-    (hnoq : v3ExprHasTypedQuant e = false)
+    (hnoq : v3ExprHasTypedQuantIn env.defs V3_QUANT_SCAN_FUEL e = false)
     (herr : evalV3Expr V3_EVAL_FUEL env e = .err) :
     ¬ evalV3Pred env e := by
   intro hp
-  unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at hp
+  unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux at hp
   simp only [hnoq, Bool.not_false, ↓reduceIte] at hp
   change evalV3Expr V3_EVAL_FUEL env e = .bool true at hp
   rw [herr] at hp
@@ -1557,7 +1916,7 @@ def evalV3Params (structs : List V3StructDecl) (enums : List V3EnumDecl)
   params.foldl (fun acc p =>
     let env : V3Env := { vars := acc, defs := defs, structs := structs, enums := enums }
     let raw := evalV3Expr V3_EVAL_FUEL env p.val
-    let v := coerceV3ValToType structs enums 8 raw p.ty
+    let v := coerceV3ValToType structs enums V3_TYPE_FUEL raw p.ty
     (p.name, v) :: acc) []
 
 /-- Check that every parameter in `params` evaluates cleanly and satisfies its declared type. -/
@@ -1611,7 +1970,6 @@ def encodeV3ValAux (structs : List V3StructDecl) (enums : List V3EnumDecl) :
   | _ + 1, .unit, .unit => [0#64]
   | _ + 1, .rat, .rat num den => [I64.ofSignedInt num, BitVec.ofNat 64 den]
   | _ + 1, .realEps _ _, .rat num den => [I64.ofSignedInt num, BitVec.ofNat 64 den]
-  | _ + 1, .realEps _ _, .fixed s r => [I64.ofSignedInt r, BitVec.ofNat 64 s]
   | _ + 1, .bytes _ _, .bytes bs => packBytesToU64 bs
   | fuel + 1, .array elem minLen maxLen, .arr xs =>
     let body := (xs.map (encodeV3ValAux structs enums fuel elem)).flatten
@@ -1649,7 +2007,6 @@ def encodeV3ValAux (structs : List V3StructDecl) (enums : List V3EnumDecl) :
       | _, _ => []
   | _ + 1, .entropy _, .arr xs =>
     xs.map (fun x => match x with | .u64 w => w | _ => 0#64)
-  | _ + 1, .entropy _, .bytes bs => packBytesToU64 bs
   | fuel + 1, .dist inner, .arr xs =>
     BitVec.ofNat 64 xs.length :: (xs.map (encodeV3ValAux structs enums fuel inner)).flatten
   | _ + 1, .specLevel _, .u64 w => [w]
@@ -1706,7 +2063,9 @@ private def decSeqTypes {σ : Type} (step : V3Type → σ → Option (V3Val × �
       | none => none
       | some (vs, fin) => some (v :: vs, fin)
 
-/-- Deterministic, spec-derived prefix-free RV64IM word decoder for `V3Val`. -/
+/-- Deterministic, spec-derived, canonical prefix-free RV64IM word decoder for `V3Val`.
+    Enforces `.unit` zero word (`w == 0#64`), canonical zero-padded `Bytes` tail bits,
+    key typing for `.map`, bounded `.set`/`.dist` lengths, and `effectiveEntropyWordLen`. -/
 def decodeV3ValAux (structs : List V3StructDecl) (enums : List V3EnumDecl) :
     Nat → V3Type → List Word → Option (V3Val × List Word)
   | 0, _, _ => none
@@ -1723,7 +2082,8 @@ def decodeV3ValAux (structs : List V3StructDecl) (enums : List V3EnumDecl) :
     if w == 0#64 then some (.bool false, rest)
     else if w == 1#64 then some (.bool true, rest)
     else none
-  | _ + 1, .unit, _ :: rest => some (.unit, rest)
+  | _ + 1, .unit, w :: rest =>
+    if w == 0#64 then some (.unit, rest) else none
   | _ + 1, .rat, wNum :: wDen :: rest =>
     if 0 < wDen.toNat then some (.rat (I64.toSignedInt wNum) wDen.toNat, rest) else none
   | _ + 1, .realEps _ epsDen, wNum :: wDen :: rest =>
@@ -1732,7 +2092,11 @@ def decodeV3ValAux (structs : List V3StructDecl) (enums : List V3EnumDecl) :
     let n := lenW.toNat
     let chunks := (n + 7) / 8
     if minLen ≤ n && n ≤ maxLen && chunks ≤ rest.length then
-      some (.bytes (unpackU64ToBytes (lenW :: rest.take chunks)), rest.drop chunks)
+      let chunkWs := rest.take chunks
+      let bs := unpackU64ToBytes (lenW :: chunkWs)
+      if packChunksLE bs == chunkWs then
+        some (.bytes bs, rest.drop chunks)
+      else none
     else none
   | fuel + 1, .array elem minLen maxLen, ws =>
     if minLen == maxLen then
@@ -1745,12 +2109,18 @@ def decodeV3ValAux (structs : List V3StructDecl) (enums : List V3EnumDecl) :
         if minLen ≤ n && n ≤ maxLen then
           (decSeqN (decodeV3ValAux structs enums fuel elem) n rest).map (fun p => (.arr p.1, p.2))
         else none
-  | fuel + 1, .map _ valTy, ws =>
-    (decSeqMapSlots (decodeV3ValAux structs enums fuel valTy) V3_MAP_SLOTS 0 ws).map
-      (fun p => (.map p.1, p.2))
+  | fuel + 1, .map keyTy valTy, ws =>
+    let keysOk := (List.range V3_MAP_SLOTS).all (fun k =>
+      V3Val.hasTypeBool structs enums fuel (.u64 (BitVec.ofNat 64 k)) keyTy)
+    if !keysOk then none
+    else
+      (decSeqMapSlots (decodeV3ValAux structs enums fuel valTy) V3_MAP_SLOTS 0 ws).map
+        (fun p => (.map p.1, p.2))
   | fuel + 1, .set elem, lenW :: rest =>
-    (decSeqN (decodeV3ValAux structs enums fuel elem) lenW.toNat rest).map
-      (fun p => (.arr p.1, p.2))
+    if lenW.toNat ≤ V3_MAX_COLLECTION_LEN then
+      (decSeqN (decodeV3ValAux structs enums fuel elem) lenW.toNat rest).map
+        (fun p => (.arr p.1, p.2))
+    else none
   | _ + 1, .option _, 0#64 :: rest => some (.enumVal "Option" "None" [], rest)
   | fuel + 1, .option inner, 1#64 :: rest =>
     (decodeV3ValAux structs enums fuel inner rest).map (fun p => (.enumVal "Option" "Some" [p.1], p.2))
@@ -1773,12 +2143,15 @@ def decodeV3ValAux (structs : List V3StructDecl) (enums : List V3EnumDecl) :
             (fun p => (.enumVal name vname p.1, p.2))
       | _, _ => none
   | _ + 1, .entropy len, ws =>
-    if len ≤ ws.length then
-      some (.arr ((ws.take len).map V3Val.u64), ws.drop len)
+    let wLen := effectiveEntropyWordLen len
+    if wLen ≤ ws.length then
+      some (.arr ((ws.take wLen).map V3Val.u64), ws.drop wLen)
     else none
   | fuel + 1, .dist inner, lenW :: rest =>
-    (decSeqN (decodeV3ValAux structs enums fuel inner) lenW.toNat rest).map
-      (fun p => (.arr p.1, p.2))
+    if lenW.toNat ≤ V3_MAX_COLLECTION_LEN then
+      (decSeqN (decodeV3ValAux structs enums fuel inner) lenW.toNat rest).map
+        (fun p => (.arr p.1, p.2))
+    else none
   | _ + 1, .specLevel _, w :: rest => some (.u64 w, rest)
   | _ + 1, .bag inner, ws =>
     let cnt := match inner.unwrapGraded with
@@ -1798,109 +2171,164 @@ def decodeV3Val (structs : List V3StructDecl) (enums : List V3EnumDecl)
     (ty : V3Type) (ws : List Word) : Option (V3Val × List Word) :=
   decodeV3ValAux structs enums V3_TYPE_FUEL ty ws
 
-/-- Deterministic, cursor-driven RV64IM memory decoder directly from flat byte RAM `m` at
-    word cursor `base + 8 * off`, returning `(decodedVal, nextWordOffset)`. -/
+/-- Check that `[base, base + 8 * maxWords)` lies strictly inside `[RAM_BASE, RAM_END)` with zero wraparound. -/
+private def v3MemRegionValid (base : Word) (maxWords : Nat) : Bool :=
+  decide (RAM_BASE.toNat ≤ base.toNat ∧ base.toNat + 8 * maxWords ≤ RAM_END.toNat)
+
+/-- Deterministic, region-bounded, cursor-driven RV64IM memory decoder directly from flat byte
+    RAM `m` at word cursor `base + 8 * off`, enforcing `off < maxWords` and `[base, base + 8*maxWords) ⊆ [RAM_BASE, RAM_END)`
+    so no `.set`/`.dist`/`.bytes`/`.array` read can ever wrap around 64-bit addresses or alias into another region. -/
 def decodeV3ValFromMemAux (structs : List V3StructDecl) (enums : List V3EnumDecl)
-    (base : Word) (m : Word → BitVec 8) :
+    (base : Word) (m : Word → BitVec 8) (maxWords : Nat := V3_OUT_MAX_WORDS) :
     Nat → V3Type → Nat → Option (V3Val × Nat)
   | 0, _, _ => none
   | fuel + 1, .graded _ _ inner, off =>
-    decodeV3ValFromMemAux structs enums base m fuel inner off
+    decodeV3ValFromMemAux structs enums base m maxWords fuel inner off
   | _ + 1, .u64, off =>
-    some (.u64 (readDword m (base + BitVec.ofNat 64 (8 * off))), off + 1)
+    if v3MemRegionValid base maxWords && off < maxWords then
+      some (.u64 (readDword m (base + BitVec.ofNat 64 (8 * off))), off + 1)
+    else none
   | _ + 1, .bitset width, off =>
-    let w := readDword m (base + BitVec.ofNat 64 (8 * off))
-    if width ≤ 64 && (width == 64 || w.toNat < 2 ^ width) then some (.u64 w, off + 1) else none
+    if v3MemRegionValid base maxWords && off < maxWords then
+      let w := readDword m (base + BitVec.ofNat 64 (8 * off))
+      if width ≤ 64 && (width == 64 || w.toNat < 2 ^ width) then some (.u64 w, off + 1) else none
+    else none
   | _ + 1, .u8, off =>
-    let w := readDword m (base + BitVec.ofNat 64 (8 * off))
-    if w.toNat < 256 then some (.u8 w.toNat, off + 1) else none
+    if v3MemRegionValid base maxWords && off < maxWords then
+      let w := readDword m (base + BitVec.ofNat 64 (8 * off))
+      if w.toNat < 256 then some (.u8 w.toNat, off + 1) else none
+    else none
   | _ + 1, .i64, off =>
-    some (.i64 (I64.toSignedInt (readDword m (base + BitVec.ofNat 64 (8 * off)))), off + 1)
+    if v3MemRegionValid base maxWords && off < maxWords then
+      some (.i64 (I64.toSignedInt (readDword m (base + BitVec.ofNat 64 (8 * off)))), off + 1)
+    else none
   | _ + 1, .fixed scale, off =>
-    if 0 < scale then
+    if v3MemRegionValid base maxWords && off < maxWords && 0 < scale then
       some (.fixed scale (I64.toSignedInt (readDword m (base + BitVec.ofNat 64 (8 * off)))), off + 1)
     else none
   | _ + 1, .bool, off =>
-    let w := readDword m (base + BitVec.ofNat 64 (8 * off))
-    if w == 0#64 then some (.bool false, off + 1)
-    else if w == 1#64 then some (.bool true, off + 1)
+    if v3MemRegionValid base maxWords && off < maxWords then
+      let w := readDword m (base + BitVec.ofNat 64 (8 * off))
+      if w == 0#64 then some (.bool false, off + 1)
+      else if w == 1#64 then some (.bool true, off + 1)
+      else none
     else none
-  | _ + 1, .unit, off => some (.unit, off + 1)
+  | _ + 1, .unit, off =>
+    if v3MemRegionValid base maxWords && off < maxWords then
+      let w := readDword m (base + BitVec.ofNat 64 (8 * off))
+      if w == 0#64 then some (.unit, off + 1) else none
+    else none
   | _ + 1, .rat, off =>
-    let wNum := readDword m (base + BitVec.ofNat 64 (8 * off))
-    let wDen := readDword m (base + BitVec.ofNat 64 (8 * (off + 1)))
-    if 0 < wDen.toNat then some (.rat (I64.toSignedInt wNum) wDen.toNat, off + 2) else none
+    if v3MemRegionValid base maxWords && off + 2 ≤ maxWords then
+      let wNum := readDword m (base + BitVec.ofNat 64 (8 * off))
+      let wDen := readDword m (base + BitVec.ofNat 64 (8 * (off + 1)))
+      if 0 < wDen.toNat then some (.rat (I64.toSignedInt wNum) wDen.toNat, off + 2) else none
+    else none
   | _ + 1, .realEps _ epsDen, off =>
-    let wNum := readDword m (base + BitVec.ofNat 64 (8 * off))
-    let wDen := readDword m (base + BitVec.ofNat 64 (8 * (off + 1)))
-    if 0 < epsDen && 0 < wDen.toNat then some (.rat (I64.toSignedInt wNum) wDen.toNat, off + 2) else none
+    if v3MemRegionValid base maxWords && off + 2 ≤ maxWords then
+      let wNum := readDword m (base + BitVec.ofNat 64 (8 * off))
+      let wDen := readDword m (base + BitVec.ofNat 64 (8 * (off + 1)))
+      if 0 < epsDen && 0 < wDen.toNat then some (.rat (I64.toSignedInt wNum) wDen.toNat, off + 2) else none
+    else none
   | _ + 1, .bytes minLen maxLen, off =>
-    let lenW := readDword m (base + BitVec.ofNat 64 (8 * off))
-    let n := lenW.toNat
-    let chunks := (n + 7) / 8
-    if minLen ≤ n && n ≤ maxLen then
-      let chunkWs := (List.range chunks).map (fun k =>
-        readDword m (base + BitVec.ofNat 64 (8 * (off + 1 + k))))
-      some (.bytes (unpackU64ToBytes (lenW :: chunkWs)), off + 1 + chunks)
+    if v3MemRegionValid base maxWords && off < maxWords then
+      let lenW := readDword m (base + BitVec.ofNat 64 (8 * off))
+      let n := lenW.toNat
+      let chunks := (n + 7) / 8
+      if minLen ≤ n && n ≤ maxLen && off + 1 + chunks ≤ maxWords then
+        let chunkWs := (List.range chunks).map (fun k =>
+          readDword m (base + BitVec.ofNat 64 (8 * (off + 1 + k))))
+        let bs := unpackU64ToBytes (lenW :: chunkWs)
+        if packChunksLE bs == chunkWs then
+          some (.bytes bs, off + 1 + chunks)
+        else none
+      else none
     else none
   | fuel + 1, .array elem minLen maxLen, off =>
-    if minLen == maxLen then
-      (decSeqN (decodeV3ValFromMemAux structs enums base m fuel elem) minLen off).map
+    if !v3MemRegionValid base maxWords then none
+    else if minLen == maxLen then
+      (decSeqN (decodeV3ValFromMemAux structs enums base m maxWords fuel elem) minLen off).map
         (fun p => (.arr p.1, p.2))
-    else
+    else if off < maxWords then
       let n := (readDword m (base + BitVec.ofNat 64 (8 * off))).toNat
       if minLen ≤ n && n ≤ maxLen then
-        (decSeqN (decodeV3ValFromMemAux structs enums base m fuel elem) n (off + 1)).map
+        (decSeqN (decodeV3ValFromMemAux structs enums base m maxWords fuel elem) n (off + 1)).map
           (fun p => (.arr p.1, p.2))
       else none
-  | fuel + 1, .map _ valTy, off =>
-    (decSeqMapSlots (decodeV3ValFromMemAux structs enums base m fuel valTy) V3_MAP_SLOTS 0 off).map
-      (fun p => (.map p.1, p.2))
+    else none
+  | fuel + 1, .map keyTy valTy, off =>
+    let keysOk := (List.range V3_MAP_SLOTS).all (fun k =>
+      V3Val.hasTypeBool structs enums fuel (.u64 (BitVec.ofNat 64 k)) keyTy)
+    if !v3MemRegionValid base maxWords || !keysOk then none
+    else
+      (decSeqMapSlots (decodeV3ValFromMemAux structs enums base m maxWords fuel valTy)
+        V3_MAP_SLOTS 0 off).map (fun p => (.map p.1, p.2))
   | fuel + 1, .set elem, off =>
-    let n := (readDword m (base + BitVec.ofNat 64 (8 * off))).toNat
-    (decSeqN (decodeV3ValFromMemAux structs enums base m fuel elem) n (off + 1)).map
-      (fun p => (.arr p.1, p.2))
+    if v3MemRegionValid base maxWords && off < maxWords then
+      let n := (readDword m (base + BitVec.ofNat 64 (8 * off))).toNat
+      if n ≤ V3_MAX_COLLECTION_LEN && off + 1 + n ≤ maxWords then
+        (decSeqN (decodeV3ValFromMemAux structs enums base m maxWords fuel elem) n (off + 1)).map
+          (fun p => (.arr p.1, p.2))
+      else none
+    else none
   | fuel + 1, .option inner, off =>
-    let tagW := readDword m (base + BitVec.ofNat 64 (8 * off))
-    if tagW == 0#64 then some (.enumVal "Option" "None" [], off + 1)
-    else if tagW == 1#64 then
-      (decodeV3ValFromMemAux structs enums base m fuel inner (off + 1)).map
-        (fun p => (.enumVal "Option" "Some" [p.1], p.2))
+    if v3MemRegionValid base maxWords && off < maxWords then
+      let tagW := readDword m (base + BitVec.ofNat 64 (8 * off))
+      if tagW == 0#64 then some (.enumVal "Option" "None" [], off + 1)
+      else if tagW == 1#64 then
+        (decodeV3ValFromMemAux structs enums base m maxWords fuel inner (off + 1)).map
+          (fun p => (.enumVal "Option" "Some" [p.1], p.2))
+      else none
     else none
   | fuel + 1, .result okTy errTy, off =>
-    let tagW := readDword m (base + BitVec.ofNat 64 (8 * off))
-    if tagW == 0#64 then
-      (decodeV3ValFromMemAux structs enums base m fuel okTy (off + 1)).map
-        (fun p => (.enumVal "Result" "Ok" [p.1], p.2))
-    else if tagW == 1#64 then
-      (decodeV3ValFromMemAux structs enums base m fuel errTy (off + 1)).map
-        (fun p => (.enumVal "Result" "Err" [p.1], p.2))
+    if v3MemRegionValid base maxWords && off < maxWords then
+      let tagW := readDword m (base + BitVec.ofNat 64 (8 * off))
+      if tagW == 0#64 then
+        (decodeV3ValFromMemAux structs enums base m maxWords fuel okTy (off + 1)).map
+          (fun p => (.enumVal "Result" "Ok" [p.1], p.2))
+      else if tagW == 1#64 then
+        (decodeV3ValFromMemAux structs enums base m maxWords fuel errTy (off + 1)).map
+          (fun p => (.enumVal "Result" "Err" [p.1], p.2))
+      else none
     else none
   | fuel + 1, .named name, off =>
-    match structs.find? (fun s => s.name == name) with
-    | some sd =>
-      (decSeqFields (decodeV3ValFromMemAux structs enums base m fuel) sd.fields off).map
-        (fun p => (.structVal name p.1, p.2))
-    | none =>
-      match enums.find? (fun e => e.name == name) with
-      | none => none
-      | some ed =>
-        let tagW := readDword m (base + BitVec.ofNat 64 (8 * off))
-        match ed.variants[tagW.toNat]? with
+    if !v3MemRegionValid base maxWords then none
+    else
+      match structs.find? (fun s => s.name == name) with
+      | some sd =>
+        (decSeqFields (decodeV3ValFromMemAux structs enums base m maxWords fuel) sd.fields off).map
+          (fun p => (.structVal name p.1, p.2))
+      | none =>
+        match enums.find? (fun e => e.name == name) with
         | none => none
-        | some (vname, argTys) =>
-          (decSeqTypes (decodeV3ValFromMemAux structs enums base m fuel) argTys (off + 1)).map
-            (fun p => (.enumVal name vname p.1, p.2))
+        | some ed =>
+          if off < maxWords then
+            let tagW := readDword m (base + BitVec.ofNat 64 (8 * off))
+            match ed.variants[tagW.toNat]? with
+            | none => none
+            | some (vname, argTys) =>
+              (decSeqTypes (decodeV3ValFromMemAux structs enums base m maxWords fuel) argTys (off + 1)).map
+                (fun p => (.enumVal name vname p.1, p.2))
+          else none
   | _ + 1, .entropy len, off =>
-    let ws := (List.range len).map (fun k =>
-      V3Val.u64 (readDword m (base + BitVec.ofNat 64 (8 * (off + k)))))
-    some (.arr ws, off + len)
+    let wLen := effectiveEntropyWordLen len
+    if v3MemRegionValid base maxWords && off + wLen ≤ maxWords then
+      let ws := (List.range wLen).map (fun k =>
+        V3Val.u64 (readDword m (base + BitVec.ofNat 64 (8 * (off + k)))))
+      some (.arr ws, off + wLen)
+    else none
   | fuel + 1, .dist inner, off =>
-    let n := (readDword m (base + BitVec.ofNat 64 (8 * off))).toNat
-    (decSeqN (decodeV3ValFromMemAux structs enums base m fuel inner) n (off + 1)).map
-      (fun p => (.arr p.1, p.2))
+    if v3MemRegionValid base maxWords && off < maxWords then
+      let n := (readDword m (base + BitVec.ofNat 64 (8 * off))).toNat
+      if n ≤ V3_MAX_COLLECTION_LEN && off + 1 + n ≤ maxWords then
+        (decSeqN (decodeV3ValFromMemAux structs enums base m maxWords fuel inner) n (off + 1)).map
+          (fun p => (.arr p.1, p.2))
+      else none
+    else none
   | _ + 1, .specLevel _, off =>
-    some (.u64 (readDword m (base + BitVec.ofNat 64 (8 * off))), off + 1)
+    if v3MemRegionValid base maxWords && off < maxWords then
+      some (.u64 (readDword m (base + BitVec.ofNat 64 (8 * off))), off + 1)
+    else none
   | _ + 1, .bag inner, off =>
     let cnt := match inner.unwrapGraded with
       | .named enumName =>
@@ -1908,24 +2336,30 @@ def decodeV3ValFromMemAux (structs : List V3StructDecl) (enums : List V3EnumDecl
         | some ed => ed.variants.length
         | none    => 0
       | _ => 0
-    let ws := (List.range cnt).map (fun k =>
-      V3Val.u64 (readDword m (base + BitVec.ofNat 64 (8 * (off + k)))))
-    some (.arr ws, off + cnt)
+    if v3MemRegionValid base maxWords && off + cnt ≤ maxWords then
+      let ws := (List.range cnt).map (fun k =>
+        V3Val.u64 (readDword m (base + BitVec.ofNat 64 (8 * (off + k)))))
+      some (.arr ws, off + cnt)
+    else none
   | _ + 1, .chan _, off =>
-    some (.u64 (readDword m (base + BitVec.ofNat 64 (8 * off))), off + 1)
+    if v3MemRegionValid base maxWords && off < maxWords then
+      some (.u64 (readDword m (base + BitVec.ofNat 64 (8 * off))), off + 1)
+    else none
 
-/-- Decode a list of typed values sequentially starting at `base + 8 * off`. -/
+/-- Decode a list of typed values sequentially starting at `base + 8 * off` within `maxWords`. -/
 def decodeV3ValsFromMem (structs : List V3StructDecl) (enums : List V3EnumDecl)
-    (base : Word) (m : Word → BitVec 8) :
-    List V3Type → Nat → Option (List V3Val × Nat)
-  | [], off => some ([], off)
-  | ty :: rest, off =>
-    match decodeV3ValFromMemAux structs enums base m V3_TYPE_FUEL ty off with
-    | none => none
-    | some (v, off') =>
-      match decodeV3ValsFromMem structs enums base m rest off' with
+    (base : Word) (m : Word → BitVec 8) (tys : List V3Type) (off : Nat)
+    (maxWords : Nat := V3_OUT_MAX_WORDS) : Option (List V3Val × Nat) :=
+  let rec go : List V3Type → Nat → Option (List V3Val × Nat)
+    | [], cur => some ([], cur)
+    | ty :: rest, cur =>
+      match decodeV3ValFromMemAux structs enums base m maxWords V3_TYPE_FUEL ty cur with
       | none => none
-      | some (vs, fin) => some (v :: vs, fin)
+      | some (v, cur') =>
+        match go rest cur' with
+        | none => none
+        | some (vs, fin) => some (v :: vs, fin)
+  go tys off
 
 /-- Exact fixed word count of a state vector when encoded with `encodeV3Val` (deterministic
     upper bound / exact width for fixed-size states). -/
@@ -1954,7 +2388,7 @@ def v3TypeWordWidth (structs : List V3StructDecl) (enums : List V3EnumDecl) :
         1 + ed.variants.foldl (fun acc p =>
           max acc (p.2.map (v3TypeWordWidth structs enums fuel)).sum) 0
       | none => 1
-  | _ + 1, .entropy len => len
+  | _ + 1, .entropy len => effectiveEntropyWordLen len
   | fuel + 1, .dist inner => 1 + v3TypeWordWidth structs enums fuel inner
   | _ + 1, .bag inner =>
     match inner.unwrapGraded with
@@ -1983,14 +2417,49 @@ def decodeV3State (structs : List V3StructDecl) (enums : List V3EnumDecl)
         | some (vs, fin) => some (v :: vs, fin)
   go states ws
 
-/-- Decode an entire state vector directly from RV64 RAM starting at `base`. -/
+/-- Decode an entire state vector directly from RV64 RAM starting at `base` within `maxWords`. -/
 def decodeV3StateFromMem (structs : List V3StructDecl) (enums : List V3EnumDecl)
-    (states : List V3StateDecl) (base : Word) (m : Word → BitVec 8) : Option (List V3Val × Nat) :=
-  decodeV3ValsFromMem structs enums base m (states.map (·.ty)) 0
+    (states : List V3StateDecl) (base : Word) (m : Word → BitVec 8)
+    (maxWords : Nat := V3_OUT_MAX_WORDS) : Option (List V3Val × Nat) :=
+  decodeV3ValsFromMem structs enums base m (states.map (·.ty)) 0 maxWords
 
-/-- Total word count of an entropy declaration list. -/
+/-- Total word count of an entropy declaration list: every declared entropy (including unsized
+    `len = 0`) receives a canonical non-zero word slice (`effectiveEntropyWordLen`), so
+    `entropies ≠ [] → 0 < totalEntropyWords entropies`. -/
 def totalEntropyWords (entropies : List (String × Nat)) : Nat :=
-  (entropies.map Prod.snd).sum
+  (entropies.map (fun p => effectiveEntropyWordLen p.2)).sum
+
+theorem totalEntropyWords_pos_of_nonempty {es : List (String × Nat)} (hne : es ≠ []) :
+    0 < totalEntropyWords es := by
+  cases es with
+  | nil => exact absurd rfl hne
+  | cons p rest =>
+    unfold totalEntropyWords effectiveEntropyWordLen DEFAULT_V3_ENTROPY_WORDS
+    simp only [List.map_cons, List.sum_cons]
+    split <;> omega
+
+/-- Bind every declared entropy variable name in `entropies` to its contiguous slice of `tape`. -/
+def v3EntropyBindingsAux (t : EntropyTape) : Nat → List (String × Nat) → List (String × V3Val)
+  | _, [] => []
+  | off, (nm, len) :: rest =>
+    let wLen := effectiveEntropyWordLen len
+    let ws := (List.range wLen).map (fun k => V3Val.u64 (t (off + k)))
+    (nm, .arr ws) :: v3EntropyBindingsAux t (off + wLen) rest
+
+/-- Build variable bindings for all declared `entropies` from an `Option EntropyTape`. -/
+def v3EntropyBindings (entropies : List (String × Nat)) (tape : Option EntropyTape) :
+    List (String × V3Val) :=
+  match tape with
+  | none   => []
+  | some t => v3EntropyBindingsAux t 0 entropies
+
+/-- Canonical `exogenous` entropy-tape vector value for 2-run hyperproperty evaluation. -/
+def v3EntropyExogenousVal (entropies : List (String × Nat)) (tape : Option EntropyTape) : V3Val :=
+  match tape with
+  | none   => .arr []
+  | some t =>
+    let n := totalEntropyWords entropies
+    .arr ((List.range n).map (fun k => V3Val.u64 (t k)))
 
 /-! ### Pure Specification Fixed RV64IM ABI (`initV3PureState` / `decodeV3PureOut`) -/
 
@@ -2057,10 +2526,10 @@ def decodeV3PureOut (d : V3PureSpec) (s' : MachineState) : Option (List V3Val) :
     if isV3SingleScalarType d.structs d.enums V3_TYPE_FUEL decl.ty then
       (decodeV3Val d.structs d.enums decl.ty [s'.getReg .x10]).map (fun p => [p.1])
     else
-      (decodeV3ValFromMemAux d.structs d.enums OUT_BASE s'.mem V3_TYPE_FUEL decl.ty 0).map
+      (decodeV3ValFromMemAux d.structs d.enums OUT_BASE s'.mem V3_OUT_MAX_WORDS V3_TYPE_FUEL decl.ty 0).map
         (fun p => [p.1])
   | outs =>
-    (decodeV3ValsFromMem d.structs d.enums OUT_BASE s'.mem (outs.map (·.ty)) 0).map Prod.fst
+    (decodeV3ValsFromMem d.structs d.enums OUT_BASE s'.mem (outs.map (·.ty)) 0 V3_OUT_MAX_WORDS).map Prod.fst
 
 /-! ### Machine Specification Fixed RV64IM ABI (`initV3MachineState` / `decodeV3MachineOut`) -/
 
@@ -2110,49 +2579,121 @@ def initV3MachineState (d : V3MachineSpec) (words : List InstWord) (st : List V3
     else baseSt
   | none => baseSt
 
-/-- Decode a canonical 4-word `EffectRecord` into a `V3EffectEvent` using `effects` declarations. -/
-def decodeV3EffectRecord (structs : List V3StructDecl) (enums : List V3EnumDecl)
-    (effects : List V3EffectDecl) (rec : EffectRecord) : V3EffectEvent :=
-  match effects.find? (fun ed => ed.tag == rec.tag.toNat) with
-  | none =>
-    { name := "", tag := rec.tag.toNat, args := [.u64 rec.arg0, .u64 rec.arg1, .u64 rec.arg2] }
-  | some ed =>
-    let rawWs := [rec.arg0, rec.arg1, rec.arg2]
-    let decodedArgs := ed.params.zipWith (fun p w =>
-      match decodeV3Val structs enums p.ty [w] with
-      | some (v, _) => v
-      | none        => .u64 w) rawWs
-    { name := ed.name, tag := ed.tag, args := decodedArgs }
+private theorem mapOptionM_length {α β : Type} (f : α → Option β) :
+    ∀ {xs : List α} {ys : List β}, mapOptionM f xs = some ys → ys.length = xs.length
+  | [], ys, h => by
+    simp only [mapOptionM, Option.some.injEq] at h
+    subst h; rfl
+  | x :: xs, ys, h => by
+    unfold mapOptionM at h
+    cases hx : f x with
+    | none => rw [hx] at h; cases h
+    | some y =>
+      rw [hx] at h
+      cases hrest : mapOptionM f xs with
+      | none => rw [hrest] at h; cases h
+      | some ys' =>
+        rw [hrest] at h
+        simp only [Option.map_some, Option.some.injEq] at h
+        subst h
+        simp [mapOptionM_length f hrest]
 
-/-- Deterministic RV64IM output decoder for a `V3MachineSpec`:
+/-- Strictly fail-closed decoder for a canonical 4-word `EffectRecord` into a `V3EffectEvent`:
+    - Unknown effect tags return `none`.
+    - Arity `> 3` returns `none`.
+    - Any argument failing 1-word canonical `decodeV3Val` returns `none`.
+    - Non-zero unused argument slots return `none` (prevents unused-bit smuggling). -/
+def decodeV3EffectRecord? (structs : List V3StructDecl) (enums : List V3EnumDecl)
+    (effects : List V3EffectDecl) (rec : EffectRecord) : Option V3EffectEvent :=
+  match effects.find? (fun ed => ed.tag == rec.tag.toNat) with
+  | none => none
+  | some ed =>
+    if ed.params.length > 3 then none
+    else
+      let rawWs := [rec.arg0, rec.arg1, rec.arg2]
+      let rec decArgs : List V3VarDecl → List Word → Option (List V3Val)
+        | [], rem => if rem.all (· == 0#64) then some [] else none
+        | p :: restP, w :: restW =>
+          match decodeV3Val structs enums p.ty [w] with
+          | some (v, []) => (decArgs restP restW).map (v :: ·)
+          | _            => none
+        | _ :: _, [] => none
+      (decArgs ed.params rawWs).map (fun args =>
+        { name := ed.name, tag := ed.tag, args := args })
+
+/-- Deterministic, strictly fail-closed RV64IM output decoder for a `V3MachineSpec`:
     - `status := x10` (`0#64` = accept, `1#64` = reject)
-    - `postState` decoded from `OUT_BASE`
+    - `postState` decoded from `OUT_BASE` (bounded by `V3_OUT_MAX_WORDS`)
     - `reply` decoded from `x11` (when scalar) or `OUT_BASE` immediately after `postState`
-    - `effects` decoded from `EFFECT_BASE` (`x12` count `≤ MAX_EFFECTS`). -/
+    - `effects` strictly decoded from `EFFECT_BASE` via `decodeV3EffectRecord?` (`x12` count `≤ MAX_EFFECTS`). -/
 def decodeV3MachineOut (d : V3MachineSpec) (okTy : V3Type) (s' : MachineState) :
     Option V3MachineOut :=
   let status := s'.getReg .x10
   let effCount := (s'.getReg .x12).toNat
   if effCount > MAX_EFFECTS then none
   else
-    match decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s'.mem with
+    match decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s'.mem V3_OUT_MAX_WORDS with
     | none => none
     | some (postSt, nextOff) =>
-      let effs := (readEffects s'.mem effCount).map (decodeV3EffectRecord d.structs d.enums d.effects)
-      if status == 0#64 then
-        let repOpt :=
-          if isV3SingleScalarType d.structs d.enums V3_TYPE_FUEL okTy then
-            (decodeV3Val d.structs d.enums okTy [s'.getReg .x11]).map Prod.fst
-          else
-            (decodeV3ValFromMemAux d.structs d.enums OUT_BASE s'.mem V3_TYPE_FUEL okTy nextOff).map Prod.fst
-        match repOpt with
-        | none => none
-        | some repV =>
-          some { status := status, reply := some repV, postState := postSt, effects := effs }
-      else if status == 1#64 then
-        some { status := status, reply := none, postState := postSt, effects := effs }
-      else
-        none
+      match mapOptionM (decodeV3EffectRecord? d.structs d.enums d.effects)
+              (readEffects s'.mem effCount) with
+      | none => none
+      | some effs =>
+        if status == 0#64 then
+          let repOpt :=
+            if isV3SingleScalarType d.structs d.enums V3_TYPE_FUEL okTy then
+              (decodeV3Val d.structs d.enums okTy [s'.getReg .x11]).map Prod.fst
+            else
+              (decodeV3ValFromMemAux d.structs d.enums OUT_BASE s'.mem V3_OUT_MAX_WORDS
+                V3_TYPE_FUEL okTy nextOff).map Prod.fst
+          match repOpt with
+          | none => none
+          | some repV =>
+            some { status := status, reply := some repV, postState := postSt, effects := effs }
+        else if status == 1#64 then
+          some { status := status, reply := none, postState := postSt, effects := effs }
+        else
+          none
+
+theorem decodeV3MachineOut_effects_length {d : V3MachineSpec} {okTy : V3Type}
+    {s' : MachineState} {out : V3MachineOut}
+    (h : decodeV3MachineOut d okTy s' = some out) :
+    out.effects.length = (s'.getReg .x12).toNat := by
+  unfold decodeV3MachineOut at h
+  dsimp only at h
+  split at h
+  · cases h
+  · cases hst : decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s'.mem V3_OUT_MAX_WORDS with
+    | none => rw [hst] at h; cases h
+    | some p =>
+      rw [hst] at h
+      dsimp only at h
+      cases heff : mapOptionM (decodeV3EffectRecord? d.structs d.enums d.effects)
+          (readEffects s'.mem (s'.getReg .x12).toNat) with
+      | none => rw [heff] at h; cases h
+      | some effs =>
+        rw [heff] at h
+        dsimp only at h
+        have hlen : effs.length = (s'.getReg .x12).toNat := by
+          have hm := mapOptionM_length (decodeV3EffectRecord? d.structs d.enums d.effects) heff
+          simpa [readEffects, readEffectsAt] using hm
+        split at h
+        · cases hrep : (if isV3SingleScalarType d.structs d.enums V3_TYPE_FUEL okTy then
+              (decodeV3Val d.structs d.enums okTy [s'.getReg .x11]).map Prod.fst
+            else
+              (decodeV3ValFromMemAux d.structs d.enums OUT_BASE s'.mem V3_OUT_MAX_WORDS
+                V3_TYPE_FUEL okTy p.2).map Prod.fst) with
+          | none => rw [hrep] at h; cases h
+          | some repV =>
+            rw [hrep] at h
+            simp only [Option.some.injEq] at h
+            subst h
+            exact hlen
+        · split at h
+          · simp only [Option.some.injEq] at h
+            subst h
+            exact hlen
+          · cases h
 
 /-! ### Stream Specification Fixed RV64IM ABI (`initV3StreamState` / `decodeV3StreamOut`) -/
 
@@ -2183,13 +2724,15 @@ def initV3StreamState (d : V3StreamSpec) (words : List InstWord) (st : List V3Va
   | none => baseSt
 
 /-- Deterministic RV64IM output decoder for a `V3StreamSpec` chunk step:
-    decodes updated `d.states` followed immediately by `d.outputs` from `OUT_BASE`. -/
+    decodes updated `d.states` followed immediately by `d.outputs` from `OUT_BASE`
+    strictly bounded within `[OUT_BASE, ENTROPY_BASE)` (`V3_STREAM_OUT_MAX_WORDS`). -/
 def decodeV3StreamOut (d : V3StreamSpec) (s' : MachineState) :
     Option (List V3Val × List V3Val) :=
-  match decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s'.mem with
+  match decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s'.mem V3_STREAM_OUT_MAX_WORDS with
   | none => none
   | some (postSt, nextOff) =>
-    match decodeV3ValsFromMem d.structs d.enums OUT_BASE s'.mem (d.outputs.map (·.ty)) nextOff with
+    match decodeV3ValsFromMem d.structs d.enums OUT_BASE s'.mem (d.outputs.map (·.ty)) nextOff
+            V3_STREAM_OUT_MAX_WORDS with
     | none => none
     | some (outs, _) => some (postSt, outs)
 
@@ -2212,7 +2755,7 @@ def decodeV3RelateOut (d : V3RelateSpec) (isInverse : Bool) (s' : MachineState) 
   let status := s'.getReg .x10
   let outTy := if isInverse then d.lhs.ty else d.rhs.ty
   if status == 0#64 then
-    (decodeV3ValFromMemAux d.structs d.enums OUT_BASE s'.mem V3_TYPE_FUEL outTy 0).map
+    (decodeV3ValFromMemAux d.structs d.enums OUT_BASE s'.mem V3_OUT_MAX_WORDS V3_TYPE_FUEL outTy 0).map
       (fun p => (0#64, some p.1))
   else if status == 1#64 then
     some (1#64, none)
@@ -2256,6 +2799,116 @@ theorem decodeV3Val_encodeV3Val_bytes (structs : List V3StructDecl) (enums : Lis
   have hrt := unpackU64ToBytes_packBytesToU64 bs hlt
   unfold packBytesToU64 at hrt
   rw [hrt]
+  simp
+
+/-- Proved `Rat` ABI round-trip bijection theorem: every well-typed `.rat num den` encodes
+    and decodes losslessly with zero truncation or ambiguity. -/
+theorem decodeV3Val_encodeV3Val_rat (structs : List V3StructDecl) (enums : List V3EnumDecl)
+    (num : Int) (den : Nat)
+    (hty : V3Val.hasType structs enums (.rat num den) .rat) :
+    decodeV3Val structs enums .rat (encodeV3Val structs enums .rat (.rat num den)) =
+      some (.rat num den, []) := by
+  unfold V3Val.hasType V3_TYPE_FUEL V3Val.hasTypeBool at hty
+  simp only [Bool.and_eq_true, inI64RangeBool_eq_true_iff, decide_eq_true_eq] at hty
+  obtain ⟨⟨hlo, hhi⟩, hpos, hlt⟩ := hty
+  unfold decodeV3Val encodeV3Val V3_TYPE_FUEL encodeV3ValAux decodeV3ValAux
+  have hden : (BitVec.ofNat 64 den).toNat = den := by
+    rw [BitVec.toNat_ofNat]
+    exact Nat.mod_eq_of_lt hlt
+  have hnum : I64.toSignedInt (I64.ofSignedInt num) = num :=
+    I64.toSignedInt_ofSignedInt num ⟨hlo, by unfold I64.MAX_INT; omega⟩
+  rw [hden, hnum]
+  simp [hpos]
+
+/-- Proved `Real` (`realEps`) ABI round-trip bijection theorem. -/
+theorem decodeV3Val_encodeV3Val_realEps (structs : List V3StructDecl) (enums : List V3EnumDecl)
+    (epsNum : Int) (epsDen : Nat) (num : Int) (den : Nat)
+    (hty : V3Val.hasType structs enums (.rat num den) (.realEps epsNum epsDen)) :
+    decodeV3Val structs enums (.realEps epsNum epsDen)
+      (encodeV3Val structs enums (.realEps epsNum epsDen) (.rat num den)) =
+      some (.rat num den, []) := by
+  unfold V3Val.hasType V3_TYPE_FUEL V3Val.hasTypeBool at hty
+  simp only [Bool.and_eq_true, inI64RangeBool_eq_true_iff, decide_eq_true_eq] at hty
+  obtain ⟨⟨hlo, hhi⟩, hpos, hlt, heps⟩ := hty
+  unfold decodeV3Val encodeV3Val V3_TYPE_FUEL encodeV3ValAux decodeV3ValAux
+  have hden : (BitVec.ofNat 64 den).toNat = den := by
+    rw [BitVec.toNat_ofNat]
+    exact Nat.mod_eq_of_lt hlt
+  have hnum : I64.toSignedInt (I64.ofSignedInt num) = num :=
+    I64.toSignedInt_ofSignedInt num ⟨hlo, by unfold I64.MAX_INT; omega⟩
+  rw [hden, hnum]
+  simp [heps, hpos]
+
+/-- Proved canonical 4-slot `Map` ABI round-trip bijection theorem: for ANY `keyTy`, `valTy`
+    whose value codec round-trips prefix-freely, every well-typed `.map entries` encodes
+    and decodes bit-for-bit identically (`decodeV3Val (encodeV3Val (.map entries)) = some (.map entries, [])`). -/
+theorem decodeV3Val_encodeV3Val_map (structs : List V3StructDecl) (enums : List V3EnumDecl)
+    (keyTy valTy : V3Type) (entries : List (U64 × V3Val))
+    (hty : V3Val.hasType structs enums (.map entries) (.map keyTy valTy))
+    (hvalRT : ∀ v rest,
+      V3Val.hasTypeBool structs enums (V3_TYPE_FUEL - 1) v valTy = true →
+      decodeV3ValAux structs enums (V3_TYPE_FUEL - 1) valTy
+        (encodeV3ValAux structs enums (V3_TYPE_FUEL - 1) valTy v ++ rest) = some (v, rest)) :
+    decodeV3Val structs enums (.map keyTy valTy)
+      (encodeV3Val structs enums (.map keyTy valTy) (.map entries)) =
+      some (.map entries, []) := by
+  unfold V3Val.hasType V3_TYPE_FUEL V3Val.hasTypeBool V3_MAP_SLOTS at hty
+  match entries with
+  | [(k0, v0), (k1, v1), (k2, v2), (k3, v3)] =>
+    simp only [checkCanonicalMapSlots, Bool.and_true, Bool.and_eq_true, beq_iff_eq] at hty
+    obtain ⟨⟨⟨hk0, hk0t⟩, hv0⟩, ⟨⟨hk1, hk1t⟩, hv1⟩, ⟨⟨hk2, hk2t⟩, hv2⟩, ⟨⟨hk3, hk3t⟩, hv3⟩⟩ := hty
+    change k0 = 0#64 at hk0; change k1 = 1#64 at hk1
+    change k2 = 2#64 at hk2; change k3 = 3#64 at hk3
+    subst hk0; subst hk1; subst hk2; subst hk3
+    simp only [V3_TYPE_FUEL] at hvalRT
+    unfold decodeV3Val encodeV3Val V3_TYPE_FUEL encodeV3ValAux decodeV3ValAux
+    dsimp only [V3_MAP_SLOTS]
+    have hkeysOk :
+        ((List.range 4).all (fun k =>
+          V3Val.hasTypeBool structs enums 31 (.u64 (BitVec.ofNat 64 k)) keyTy)) = true := by
+      simp only [List.range_succ, List.range_zero, List.nil_append, List.cons_append,
+        List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true]
+      exact ⟨hk0t, hk1t, hk2t, hk3t⟩
+    rw [hkeysOk]
+    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    have hlu0 : lookupMapU64 [(0#64, v0), (1#64, v1), (2#64, v2), (3#64, v3)] 0#64 = some v0 := rfl
+    have hlu1 : lookupMapU64 [(0#64, v0), (1#64, v1), (2#64, v2), (3#64, v3)] 1#64 = some v1 := rfl
+    have hlu2 : lookupMapU64 [(0#64, v0), (1#64, v1), (2#64, v2), (3#64, v3)] 2#64 = some v2 := rfl
+    have hlu3 : lookupMapU64 [(0#64, v0), (1#64, v1), (2#64, v2), (3#64, v3)] 3#64 = some v3 := rfl
+    have hflat :
+        ((List.range 4).map (fun k =>
+          let v := (lookupMapU64 [(0#64, v0), (1#64, v1), (2#64, v2), (3#64, v3)] (BitVec.ofNat 64 k)).getD
+            (defaultV3Val structs enums 31 valTy)
+          encodeV3ValAux structs enums 31 valTy v)).flatten =
+        encodeV3ValAux structs enums 31 valTy v0 ++
+        (encodeV3ValAux structs enums 31 valTy v1 ++
+        (encodeV3ValAux structs enums 31 valTy v2 ++
+        (encodeV3ValAux structs enums 31 valTy v3 ++ []))) := by
+      simp [List.range_succ, hlu0, hlu1, hlu2, hlu3]
+    rw [hflat]
+    simp only [decSeqMapSlots]
+    rw [hvalRT v0 _ hv0]
+    dsimp only
+    rw [hvalRT v1 _ hv1]
+    dsimp only
+    rw [hvalRT v2 _ hv2]
+    dsimp only
+    rw [hvalRT v3 _ hv3]
+    rfl
+  | [] | [_] | [_, _] | [_, _, _] | _ :: _ :: _ :: _ :: _ :: _ =>
+    simp [checkCanonicalMapSlots] at hty
+
+/-- Concrete `Map<U64, U64>` ABI round-trip bijection corollary (directly covering `SealedAuction`). -/
+theorem decodeV3Val_encodeV3Val_map_u64 (structs : List V3StructDecl) (enums : List V3EnumDecl)
+    (entries : List (U64 × V3Val))
+    (hty : V3Val.hasType structs enums (.map entries) (.map .u64 .u64)) :
+    decodeV3Val structs enums (.map .u64 .u64)
+      (encodeV3Val structs enums (.map .u64 .u64) (.map entries)) =
+      some (.map entries, []) := by
+  apply decodeV3Val_encodeV3Val_map structs enums .u64 .u64 entries hty
+  intro v rest hv
+  cases v <;> simp [V3_TYPE_FUEL, V3Val.hasTypeBool] at hv
+  rfl
 
 /-! ============================================================================
     Section 5: Operational Statement Semantics (`V3Stmt`) & Domain Relations
@@ -2315,12 +2968,13 @@ def applyV3LValueUpdate (env : V3Env) : V3LValue → V3Val → Option (List (Str
         applyV3LValueUpdate env base (.structVal sname (updateStr fs fieldName val))
       | _ => none
 
-/-- Outcome of executing a `V3Stmt` block during a handler or stream chunk transition. -/
+/-- Outcome of executing a `V3Stmt` block during a handler or stream chunk transition.
+    `viaGuard = true` indicates rejection at an explicit guard (`.req`, `.pick`, `.replyReject`),
+    distinguishing genuine guard rejection from out-of-bounds `.nextAssign` failure (`viaGuard = false`). -/
 inductive V3StmtResult where
   | cont (env : V3Env) (emitted : List V3EffectEvent) (declassified : List V3Val) (persisted : Bool)
   | ok   (env : V3Env) (replyVal : V3Val) (emitted : List V3EffectEvent) (declassified : List V3Val) (persisted : Bool)
-  | reject (declassified : List V3Val)
-  deriving Repr
+  | reject (declassified : List V3Val) (viaGuard : Bool := true)
 
 /-- Pick predicate holds at candidate `k : Nat` within `[lo, hi)`. -/
 def v3PickCandHolds (env : V3Env) (varName : String) (lo hi pred : V3Expr) (k : Nat) : Prop :=
@@ -2339,9 +2993,11 @@ def v3ValidPick (env : V3Env) (varName : String) (lo hi pred : V3Expr)
   | .smallest => ∀ j : Nat, j < k → ¬ v3PickCandHolds env varName lo hi pred j
   | .largest  => ∀ j : Nat, k < j → ¬ v3PickCandHolds env varName lo hi pred j
 
-/-- Relational, fuel-bounded, fail-closed operational semantics of a `V3Stmt` list.
-    Supports deterministic handlers, nondeterministic `pick ... tie any`, `ifElse`,
-    `nextAssign`, `emitEff`, `declassify`, `persistBarrier`, `req`, `ens`, `replyOk`, `replyReject`. -/
+/-- Relational, fuel-bounded, strictly fail-closed operational semantics of a `V3Stmt` list.
+    - `.req` rejects ONLY when `evalV3PredFalse env cond` holds (`.err` yields `False`, NEVER a silent reject!).
+    - `.ifElse` and `.declassify ... (some wc)` use `evalV3Pred` / `evalV3PredFalse` (fail-closed on `.err`).
+    - `.pick` rejects ONLY when `lo`/`hi` evaluate cleanly and EVERY candidate in `[l, h)` evaluates cleanly to `false`.
+    - `.nextAssign` out-of-bounds sets `viaGuard := false`. -/
 def ExecV3StmtsAux : Nat → V3Env → List V3EffectEvent → List V3Val → Bool →
     List V3Stmt → V3StmtResult → Prop
   | 0, _, _, _, _, _, _ => False
@@ -2351,7 +3007,7 @@ def ExecV3StmtsAux : Nat → V3Env → List V3EffectEvent → List V3Val → Boo
     match stmt with
     | .req cond =>
       (evalV3Pred env cond ∧ ExecV3StmtsAux fuel env em dec pers rest res) ∨
-      (¬ evalV3Pred env cond ∧ res = .reject dec)
+      (evalV3PredFalse env cond ∧ res = .reject dec true)
     | .ens cond =>
       evalV3Pred env cond ∧ ExecV3StmtsAux fuel env em dec pers rest res
     | .letBind name val =>
@@ -2360,13 +3016,18 @@ def ExecV3StmtsAux : Nat → V3Env → List V3EffectEvent → List V3Val → Boo
     | .pick varName lo hi pred tie =>
       (∃ k : Nat, v3ValidPick env varName lo hi pred tie k ∧
         ExecV3StmtsAux fuel (env.bind varName (.u64 (BitVec.ofNat 64 k))) em dec pers rest res) ∨
-      ((∀ k : Nat, ¬ v3PickCandHolds env varName lo hi pred k) ∧ res = .reject dec)
+      (∃ l h : Nat,
+        v3ValToNat? (evalV3Expr V3_EVAL_FUEL env lo) = some l ∧
+        v3ValToNat? (evalV3Expr V3_EVAL_FUEL env hi) = some h ∧
+        (∀ k : Nat, l ≤ k → k < h →
+          evalV3PredFalse (env.bind varName (.u64 (BitVec.ofNat 64 k))) pred) ∧
+        res = .reject dec true)
     | .nextAssign target val =>
       let v := evalV3Expr V3_EVAL_FUEL env val
       v ≠ .err ∧
       match applyV3LValueUpdate env target v with
       | some vars' => ExecV3StmtsAux fuel { env with vars := vars' } em dec pers rest res
-      | none       => res = .reject dec
+      | none       => res = .reject dec false
     | .emitEff effName tag args =>
       let evaled := args.map (evalV3Expr V3_EVAL_FUEL env)
       (∀ a ∈ evaled, a ≠ .err) ∧
@@ -2382,22 +3043,20 @@ def ExecV3StmtsAux : Nat → V3Env → List V3EffectEvent → List V3Val → Boo
         (evalV3Pred env wc ∧
           let v := evalV3Expr V3_EVAL_FUEL env expr
           v ≠ .err ∧ ExecV3StmtsAux fuel env em (dec ++ [v]) pers rest res) ∨
-        (evalV3Expr V3_EVAL_FUEL env wc = .bool false ∧
+        (evalV3PredFalse env wc ∧
           ExecV3StmtsAux fuel env em dec pers rest res)
     | .persistBarrier =>
       ExecV3StmtsAux fuel env em dec true rest res
     | .ifElse cond thenStmts elseStmts =>
-      match evalV3Expr V3_EVAL_FUEL env cond with
-      | .bool true =>
-        ExecV3StmtsAux fuel env em dec pers (thenStmts ++ rest) res
-      | .bool false =>
-        ExecV3StmtsAux fuel env em dec pers (elseStmts ++ rest) res
-      | _ => False
+      (evalV3Pred env cond ∧
+        ExecV3StmtsAux fuel env em dec pers (thenStmts ++ rest) res) ∨
+      (evalV3PredFalse env cond ∧
+        ExecV3StmtsAux fuel env em dec pers (elseStmts ++ rest) res)
     | .replyOk val =>
       let v := evalV3Expr V3_EVAL_FUEL env val
       v ≠ .err ∧ res = .ok env v em dec pers
     | .replyReject =>
-      res = .reject dec
+      res = .reject dec true
 
 /-- Top-level statement block execution relation at default fuel `V3_STMT_FUEL`. -/
 def ExecV3Stmts (env : V3Env) (stmts : List V3Stmt) (res : V3StmtResult) : Prop :=
@@ -2412,7 +3071,7 @@ def extractV3StateVals (structs : List V3StructDecl) (enums : List V3EnumDecl)
       match lookupStr vars sd.name with
       | none => none
       | some v =>
-        let vc := coerceV3ValToType structs enums 8 v sd.ty
+        let vc := coerceV3ValToType structs enums V3_TYPE_FUEL v sd.ty
         if V3Val.hasTypeBool structs enums V3_TYPE_FUEL vc sd.ty then
           (go rest).map (vc :: ·)
         else none
@@ -2431,6 +3090,19 @@ def v3StmtsHaveGuards : List V3Stmt → Bool
 def v3HandlerHasGuards (h : V3HandlerDef) : Bool :=
   v3StmtsHaveGuards h.stmts
 
+/-- Collect the root variable name mutated by a `V3LValue`. -/
+def v3LValueRootName : V3LValue → String
+  | .var nm    => nm
+  | .index b _ => v3LValueRootName b
+  | .field b _ => v3LValueRootName b
+
+/-- Collect all state variable names assigned via `.nextAssign` in a statement list. -/
+def v3StmtsAssignedVars : List V3Stmt → List String
+  | [] => []
+  | .nextAssign lv _ :: rest => v3LValueRootName lv :: v3StmtsAssignedVars rest
+  | .ifElse _ t e :: rest => v3StmtsAssignedVars t ++ v3StmtsAssignedVars e ++ v3StmtsAssignedVars rest
+  | _ :: rest => v3StmtsAssignedVars rest
+
 /-! ### Pure Specification Semantics (`v3PureDomain`, `v3PureEnsuresHolds`, `v3PureSpecHolds`) -/
 
 /-- Check that a value list matches a list of declared `V3VarDecl`s in length and strict types. -/
@@ -2440,13 +3112,16 @@ def v3DeclsMatchVals (structs : List V3StructDecl) (enums : List V3EnumDecl)
   ∀ (i : Nat) (hd : i < decls.length) (hv : i < vals.length),
     V3Val.hasType structs enums (vals[i]'hv) (decls[i]'hd).ty
 
-/-- Build evaluation environment for a `V3PureSpec` given inputs and candidate outputs. -/
-def v3PureEnv (d : V3PureSpec) (inputs outputs : List V3Val) : V3Env :=
+/-- Build evaluation environment for a `V3PureSpec` given inputs, candidate outputs, and optional `EntropyTape`. -/
+def v3PureEnv (d : V3PureSpec) (inputs outputs : List V3Val)
+    (tape : Option EntropyTape := none) : V3Env :=
   let paramBs := evalV3Params d.structs d.enums d.defs d.params
+  let entBs := v3EntropyBindings d.entropies tape
   let inBs := d.inputs.zipWith (fun decl v => (decl.name, v)) inputs
   let outBs := d.outputs.zipWith (fun decl v => (decl.name, v)) outputs
-  { vars    := outBs ++ inBs ++ paramBs
-    oldVars := inBs ++ paramBs
+  { locals  := []
+    vars    := outBs ++ inBs ++ entBs ++ paramBs
+    oldVars := inBs ++ entBs ++ paramBs
     defs    := d.defs
     structs := d.structs
     enums   := d.enums }
@@ -2459,27 +3134,30 @@ def v3PureDomain (d : V3PureSpec) (inp : List V3Val) : Prop :=
   ∀ req ∈ d.requires, evalV3Pred (v3PureEnv d inp []) req
 
 /-- Postcondition ensures relation for a `V3PureSpec` (strict output typing + every `ensure`). -/
-def v3PureEnsuresHolds (d : V3PureSpec) (inp out : List V3Val) : Prop :=
+def v3PureEnsuresHolds (d : V3PureSpec) (inp out : List V3Val)
+    (tape : Option EntropyTape := none) : Prop :=
   v3DeclsMatchVals d.structs d.enums d.outputs out ∧
-  ∀ ens ∈ d.ensures, evalV3Pred (v3PureEnv d inp out) ens
+  ∀ ens ∈ d.ensures, evalV3Pred (v3PureEnv d inp out tape) ens
 
 /-- Full input-output validity relation for a `V3PureSpec` including `TiePolicy`. -/
-def v3PureSpecHolds (d : V3PureSpec) (inp out : List V3Val) : Prop :=
+def v3PureSpecHolds (d : V3PureSpec) (inp out : List V3Val)
+    (tape : Option EntropyTape := none) : Prop :=
   match d.tie with
-  | .any => v3PureEnsuresHolds d inp out
+  | .any => v3PureEnsuresHolds d inp out tape
   | .smallest =>
-    v3PureEnsuresHolds d inp out ∧
+    v3PureEnsuresHolds d inp out tape ∧
     match out with
-    | [v] => ∀ v' : V3Val, v3ValOrd .lt v' v = .bool true → ¬ v3PureEnsuresHolds d inp [v']
+    | [v] => ∀ v' : V3Val, v3ValOrd .lt v' v = .bool true → ¬ v3PureEnsuresHolds d inp [v'] tape
     | _   => False
   | .largest =>
-    v3PureEnsuresHolds d inp out ∧
+    v3PureEnsuresHolds d inp out tape ∧
     match out with
-    | [v] => ∀ v' : V3Val, v3ValOrd .lt v v' = .bool true → ¬ v3PureEnsuresHolds d inp [v']
+    | [v] => ∀ v' : V3Val, v3ValOrd .lt v v' = .bool true → ¬ v3PureEnsuresHolds d inp [v'] tape
     | _   => False
 
 theorem v3PureSpecHolds_implies_ensures {d : V3PureSpec} {inp out : List V3Val}
-    (h : v3PureSpecHolds d inp out) : v3PureEnsuresHolds d inp out := by
+    {tape : Option EntropyTape}
+    (h : v3PureSpecHolds d inp out tape) : v3PureEnsuresHolds d inp out tape := by
   unfold v3PureSpecHolds at h
   cases htie : d.tie with
   | any => rw [htie] at h; exact h
@@ -2500,17 +3178,22 @@ def v3PureInputSize (d : V3PureSpec) (inp : List V3Val) : Nat :=
 
 /-! ### Machine Specification Semantics (`v3MachineInitState`, `v3MachineDomain`, `ReachableFromInitV3`) -/
 
-/-- Build state-only evaluation environment for checking machine invariants. -/
+/-- Build state-only evaluation environment for checking machine invariants (with optional trace & entropy). -/
 def v3MachineStateEnv (d : V3MachineSpec) (st : List V3Val)
-    (traceEffs : List V3EffectEvent := []) : V3Env :=
+    (traceEffs : List V3EffectEvent := [])
+    (tape : Option EntropyTape := none)
+    (crnRules : List V3CrnRule := []) : V3Env :=
   let paramBs := evalV3Params d.structs d.enums d.defs d.params
+  let entBs := v3EntropyBindings d.entropies tape
   let stBs := d.states.zipWith (fun sd v => (sd.name, v)) st
-  { vars         := stBs ++ paramBs
-    oldVars      := stBs ++ paramBs
+  { locals       := []
+    vars         := stBs ++ entBs ++ paramBs
+    oldVars      := stBs ++ entBs ++ paramBs
     defs         := d.defs
     structs      := d.structs
     enums        := d.enums
-    traceEffects := traceEffs }
+    traceEffects := traceEffs
+    crnRules     := crnRules }
 
 /-- Check that `st` matches `d.states` in length and strict types. -/
 def v3StatesMatchVals (structs : List V3StructDecl) (enums : List V3EnumDecl)
@@ -2529,19 +3212,46 @@ def v3MachineInitState (d : V3MachineSpec) : Option (List V3Val) :=
     | [] => some []
     | sd :: rest =>
       let raw := match sd.init with
-        | some e => coerceV3ValToType d.structs d.enums 8 (evalV3Expr V3_EVAL_FUEL env0 e) sd.ty
+        | some e => coerceV3ValToType d.structs d.enums V3_TYPE_FUEL (evalV3Expr V3_EVAL_FUEL env0 e) sd.ty
         | none   => defaultV3Val d.structs d.enums V3_TYPE_FUEL sd.ty
       if V3Val.hasTypeBool d.structs d.enums V3_TYPE_FUEL raw sd.ty then
         (go rest).map (raw :: ·)
       else none
   go d.states
 
-/-- Admissible state domain for a `V3MachineSpec`: valid params, well-typed state fields,
-    and every declared invariant holds. -/
-def v3MachineDomain (d : V3MachineSpec) (st : List V3Val) : Prop :=
+/-- Compute the post-crash reboot state of a `V3MachineSpec` after a power loss:
+    every `.durable` state field retains its persisted value from `st`, while every `.ephemeral`
+    state field resets to its declared initializer / canonical default. -/
+def v3CrashResetState (d : V3MachineSpec) (st : List V3Val) : Option (List V3Val) :=
+  let paramBs := evalV3Params d.structs d.enums d.defs d.params
+  let env0 : V3Env := { vars := paramBs, oldVars := paramBs, defs := d.defs,
+                        structs := d.structs, enums := d.enums }
+  let rec go : List V3StateDecl → List V3Val → Option (List V3Val)
+    | [], [] => some []
+    | sd :: restD, v :: restV =>
+      match sd.durability with
+      | .durable => (go restD restV).map (v :: ·)
+      | .ephemeral =>
+        let resetVal := match sd.init with
+          | some e => coerceV3ValToType d.structs d.enums V3_TYPE_FUEL (evalV3Expr V3_EVAL_FUEL env0 e) sd.ty
+          | none   => defaultV3Val d.structs d.enums V3_TYPE_FUEL sd.ty
+        if V3Val.hasTypeBool d.structs d.enums V3_TYPE_FUEL resetVal sd.ty then
+          (go restD restV).map (resetVal :: ·)
+        else none
+    | _, _ => none
+  go d.states st
+
+/-- Trace-aware admissible state domain for a `V3MachineSpec`: valid params, well-typed state fields,
+    and every declared invariant holds with the actual cumulative `trace` (enforcing `happens_before`!). -/
+def v3MachineDomainTrace (d : V3MachineSpec) (st : List V3Val)
+    (trace : List V3EffectEvent) : Prop :=
   v3ParamsValid d.structs d.enums d.defs d.params ∧
   v3StatesMatchVals d.structs d.enums d.states st ∧
-  ∀ inv ∈ d.invariants, evalV3Pred (v3MachineStateEnv d st) inv
+  ∀ inv ∈ d.invariants, evalV3Pred (v3MachineStateEnv d st trace) inv
+
+/-- Admissible state domain for a `V3MachineSpec` (at empty prefix trace). -/
+def v3MachineDomain (d : V3MachineSpec) (st : List V3Val) : Prop :=
+  v3MachineDomainTrace d st []
 
 /-- Admissible arguments for command `cmd` on `V3MachineSpec`:
     if `cmd` matches a handler `h`, `args` must strictly match `h.params`;
@@ -2557,63 +3267,107 @@ def v3CmdOkTy (d : V3MachineSpec) (cmd : Word) : V3Type :=
   | some h => h.okTy
   | none   => .unit
 
-/-- Single-step transition validity relation for a `V3MachineSpec`. -/
+/-- Initial handler execution environment placing handler parameters in lexical `locals`
+    and mutable state + entropy + params in `vars`/`oldVars` (so `old(...)` never shadows args!). -/
+def v3HandlerEnv0 (d : V3MachineSpec) (h : V3HandlerDef) (st args : List V3Val)
+    (tape : Option EntropyTape := none) (crnRules : List V3CrnRule := []) : V3Env :=
+  let paramBs := evalV3Params d.structs d.enums d.defs d.params
+  let entBs := v3EntropyBindings d.entropies tape
+  let stBs := d.states.zipWith (fun sd v => (sd.name, v)) st
+  let argBs := h.params.zipWith (fun p v => (p.name, v)) args
+  { locals   := argBs
+    vars     := stBs ++ entBs ++ paramBs
+    oldVars  := stBs ++ entBs ++ paramBs
+    defs     := d.defs
+    structs  := d.structs
+    enums    := d.enums
+    crnRules := crnRules }
+
+/-- Single-step transition validity relation for a `V3MachineSpec`.
+    Enforces `persistBarrier` crash-safety over `.durable` vs `.ephemeral` state fields. -/
 def denoteV3MachineValid (d : V3MachineSpec) (st : List V3Val) (cmd : Word)
-    (args : List V3Val) (out : V3MachineOut) : Prop :=
+    (args : List V3Val) (out : V3MachineOut)
+    (tape : Option EntropyTape := none)
+    (crnRules : List V3CrnRule := []) : Prop :=
   match lookupV3Handler d.handlers cmd.toNat with
   | none =>
     out.status = 1#64 ∧ out.reply = none ∧ out.postState = st ∧ out.effects = []
   | some h =>
-    let paramBs := evalV3Params d.structs d.enums d.defs d.params
-    let stBs := d.states.zipWith (fun sd v => (sd.name, v)) st
-    let argBs := h.params.zipWith (fun p v => (p.name, v)) args
-    let env0 : V3Env :=
-      { vars    := argBs ++ stBs ++ paramBs
-        oldVars := stBs ++ paramBs
-        defs    := d.defs
-        structs := d.structs
-        enums   := d.enums }
+    let env0 := v3HandlerEnv0 d h st args tape crnRules
     ∃ res : V3StmtResult,
       ExecV3Stmts env0 h.stmts res ∧
       match res with
-      | .ok env' repVal em _ _ =>
-        let repCoerced := coerceV3ValToType d.structs d.enums 8 repVal h.okTy
+      | .ok env' repVal em _ pers =>
+        let repCoerced := coerceV3ValToType d.structs d.enums V3_TYPE_FUEL repVal h.okTy
         out.status = 0#64 ∧
         out.reply = some repCoerced ∧
         V3Val.hasType d.structs d.enums repCoerced h.okTy ∧
         extractV3StateVals d.structs d.enums d.states env'.vars = some out.postState ∧
-        out.effects = em
-      | .cont env' em _ _ =>
+        out.effects = em ∧
+        (pers = true → ∃ crashSt, v3CrashResetState d out.postState = some crashSt ∧
+          v3MachineDomain d crashSt)
+      | .cont env' em _ pers =>
         out.status = 0#64 ∧
         out.reply = some .unit ∧
         V3Val.hasType d.structs d.enums .unit h.okTy ∧
         extractV3StateVals d.structs d.enums d.states env'.vars = some out.postState ∧
-        out.effects = em
-      | .reject _ =>
+        out.effects = em ∧
+        (pers = true → ∃ crashSt, v3CrashResetState d out.postState = some crashSt ∧
+          v3MachineDomain d crashSt)
+      | .reject _ _ =>
         out.status = 1#64 ∧ out.reply = none ∧ out.postState = st ∧ out.effects = []
 
+/-- Witness that handler `h` rejects at an explicit guard (`.req`, `.pick`, or `.replyReject`),
+    NOT merely via out-of-bounds `.nextAssign` failure. -/
+def denoteV3MachineRejectViaGuard (d : V3MachineSpec) (st : List V3Val) (h : V3HandlerDef)
+    (args : List V3Val) (tape : Option EntropyTape := none) : Prop :=
+  ∃ dec, ExecV3Stmts (v3HandlerEnv0 d h st args tape) h.stmts (.reject dec true)
+
 /-- Inductive reachability from `v3MachineInitState d` via valid accepting transitions
-    whose intermediate states all satisfy `v3MachineDomain d`. -/
+    whose intermediate states all satisfy `v3MachineDomain d` (aligned with `d.entropies`). -/
 inductive ReachableFromInitV3 (d : V3MachineSpec) : List V3Val → Prop where
   | init {st0 : List V3Val}
       (hinit : v3MachineInitState d = some st0)
       (hdom : v3MachineDomain d st0) :
       ReachableFromInitV3 d st0
   | step {st st' : List V3Val} {cmd : Word} {args : List V3Val} {out : V3MachineOut}
+      {tape : Option EntropyTape}
+      (htape : d.entropies.isEmpty = tape.isNone)
       (hreach : ReachableFromInitV3 d st)
       (hargs : v3CmdArgsValid d cmd args)
-      (hval : denoteV3MachineValid d st cmd args out)
+      (hval : denoteV3MachineValid d st cmd args out tape)
       (hok : out.status = 0#64)
       (hpost : out.postState = st')
       (hdom' : v3MachineDomain d st') :
       ReachableFromInitV3 d st'
+
+/-- Trace-carrying inductive reachability from `v3MachineInitState d`, accumulating emitted
+    `V3EffectEvent`s across multi-step executions so `happens_before(...)` invariants are
+    genuinely enforced across both single-step and multi-step traces! -/
+inductive ReachableTraceFromInitV3 (d : V3MachineSpec) :
+    List V3Val → List V3EffectEvent → Prop where
+  | init {st0 : List V3Val}
+      (hinit : v3MachineInitState d = some st0)
+      (hdom : v3MachineDomainTrace d st0 []) :
+      ReachableTraceFromInitV3 d st0 []
+  | step {st st' : List V3Val} {tr : List V3EffectEvent}
+      {cmd : Word} {args : List V3Val} {out : V3MachineOut}
+      {tape : Option EntropyTape}
+      (htape : d.entropies.isEmpty = tape.isNone)
+      (hreach : ReachableTraceFromInitV3 d st tr)
+      (hargs : v3CmdArgsValid d cmd args)
+      (hval : denoteV3MachineValid d st cmd args out tape)
+      (hok : out.status = 0#64)
+      (hpost : out.postState = st')
+      (hdom' : v3MachineDomainTrace d st' (tr ++ out.effects)) :
+      ReachableTraceFromInitV3 d st' (tr ++ out.effects)
 
 /-- Every state reachable via `ReachableFromInitV3` satisfies `v3MachineDomain d`. -/
 theorem reachableFromInitV3_domain {d : V3MachineSpec} {st : List V3Val}
     (h : ReachableFromInitV3 d st) : v3MachineDomain d st := by
   cases h with
   | init _ hdom => exact hdom
-  | step _ _ _ _ _ hdom' => exact hdom'
+  | step _ _ _ _ _ _ hdom' => exact hdom'
 
 /-- Canonical encoded state size parameter for `V3MachineSpec`. -/
 def v3MachineStateSize (d : V3MachineSpec) : Nat :=
@@ -2625,20 +3379,24 @@ def v3MachineStateWordLen (d : V3MachineSpec) : Nat :=
 
 /-! ### Secrecy, Declassification, Hyperproperties, Self-Stabilization, & Extern Ports -/
 
-/-- Returns `true` iff a `V3MachineSpec` declares any secret state field or secret handler parameter. -/
+/-- Returns `true` iff a `V3MachineSpec` declares ANY top-level or nested secret state field,
+    handler parameter, OR handler reply type (`h.okTy`). -/
 def v3MachineHasSecret (d : V3MachineSpec) : Bool :=
-  d.states.any (fun s => s.ty.isSecret) ||
-  d.handlers.any (fun h => h.params.any (fun p => p.ty.isSecret))
+  d.states.any (fun s => V3Type.isSecretIn d.structs d.enums s.ty) ||
+  d.handlers.any (fun h =>
+    h.params.any (fun p => V3Type.isSecretIn d.structs d.enums p.ty) ||
+    V3Type.isSecretIn d.structs d.enums h.okTy)
 
-/-- Returns `true` iff a `V3PureSpec` declares any secret input or output. -/
+/-- Returns `true` iff a `V3PureSpec` declares ANY top-level or nested secret input or output. -/
 def v3PureHasSecret (d : V3PureSpec) : Bool :=
-  d.inputs.any (fun p => p.ty.isSecret) || d.outputs.any (fun p => p.ty.isSecret)
+  d.inputs.any (fun p => V3Type.isSecretIn d.structs d.enums p.ty) ||
+  d.outputs.any (fun p => V3Type.isSecretIn d.structs d.enums p.ty)
 
-/-- Returns `true` iff a `V3StreamSpec` declares any secret state, input, or output. -/
+/-- Returns `true` iff a `V3StreamSpec` declares ANY top-level or nested secret state, input, or output. -/
 def v3StreamHasSecret (d : V3StreamSpec) : Bool :=
-  d.states.any (fun s => s.ty.isSecret) ||
-  d.inputs.any (fun p => p.ty.isSecret) ||
-  d.outputs.any (fun p => p.ty.isSecret)
+  d.states.any (fun s => V3Type.isSecretIn d.structs d.enums s.ty) ||
+  d.inputs.any (fun p => V3Type.isSecretIn d.structs d.enums p.ty) ||
+  d.outputs.any (fun p => V3Type.isSecretIn d.structs d.enums p.ty)
 
 /-- Call input bundle for a `V3MachineSpec`. -/
 structure V3MachineCall where
@@ -2647,28 +3405,87 @@ structure V3MachineCall where
   args : List V3Val
   deriving Repr
 
-/-- Project a state vector to its public (non-secret) values only. -/
-def projectPublicState (states : List V3StateDecl) (st : List V3Val) : List V3Val :=
-  (states.zip st).filterMap (fun p => if p.1.ty.isSecret then none else some p.2)
+/-- Deep value-level public projection: recursively scrubs ALL top-level and nested `.sec`
+    fields, array elements, map entries, option/result payloads, and enum variant arguments
+    to canonical sentinel `.unit` while preserving every public subfield/element intact! -/
+def projectPublicValAux (structs : List V3StructDecl) (enums : List V3EnumDecl) :
+    Nat → V3Type → V3Val → V3Val
+  | 0, _, _ => .unit
+  | _ + 1, .graded _ .sec _, _ => .unit
+  | fuel + 1, .graded _ .pub inner, v => projectPublicValAux structs enums fuel inner v
+  | fuel + 1, .array elem _ _, .arr xs =>
+    .arr (xs.map (projectPublicValAux structs enums fuel elem))
+  | fuel + 1, .map keyTy valTy, .map es =>
+    .map (es.map (fun p =>
+      let k' := if V3Type.isSecretAux structs enums fuel keyTy then 0#64 else p.1
+      (k', projectPublicValAux structs enums fuel valTy p.2)))
+  | fuel + 1, .set elem, .arr xs =>
+    .arr (xs.map (projectPublicValAux structs enums fuel elem))
+  | fuel + 1, .option inner, .enumVal "Option" "Some" [x] =>
+    .enumVal "Option" "Some" [projectPublicValAux structs enums fuel inner x]
+  | fuel + 1, .result okTy _, .enumVal "Result" "Ok" [x] =>
+    .enumVal "Result" "Ok" [projectPublicValAux structs enums fuel okTy x]
+  | fuel + 1, .result _ errTy, .enumVal "Result" "Err" [e] =>
+    .enumVal "Result" "Err" [projectPublicValAux structs enums fuel errTy e]
+  | fuel + 1, .dist inner, .arr xs =>
+    .arr (xs.map (projectPublicValAux structs enums fuel inner))
+  | fuel + 1, .named name, .structVal sname fvals =>
+    match structs.find? (fun s => s.name == name) with
+    | some sd =>
+      .structVal sname (sd.fields.map (fun ft =>
+        match lookupStr fvals ft.1 with
+        | some fv => (ft.1, projectPublicValAux structs enums fuel ft.2 fv)
+        | none    => (ft.1, .unit)))
+    | none => .structVal sname fvals
+  | fuel + 1, .named name, .enumVal ename vname args =>
+    match enums.find? (fun e => e.name == name) with
+    | some ed =>
+      match ed.variants.find? (fun p => p.1 == vname) with
+      | some (_, argTys) =>
+        .enumVal ename vname (argTys.zipWith (projectPublicValAux structs enums fuel) args)
+      | none => .enumVal ename vname args
+    | none => .enumVal ename vname args
+  | _ + 1, _, v => v
 
-/-- Project a list of typed values to its public (non-secret) values only. -/
-def projectPublicDecls (decls : List V3VarDecl) (vals : List V3Val) : List V3Val :=
-  (decls.zip vals).filterMap (fun p => if p.1.ty.isSecret then none else some p.2)
+/-- Top-level deep public value projection at `V3_TYPE_FUEL`. -/
+def projectPublicVal (structs : List V3StructDecl) (enums : List V3EnumDecl)
+    (ty : V3Type) (v : V3Val) : V3Val :=
+  projectPublicValAux structs enums V3_TYPE_FUEL ty v
 
-/-- Public input equivalence for a `V3MachineSpec` (derived directly from `V3Type.isSecret`). -/
+/-- Project a state vector to its public observation: drops outermost-secret fields and
+    recursively scrubs nested secret fields/elements via `projectPublicVal`. -/
+def projectPublicState (structs : List V3StructDecl) (enums : List V3EnumDecl)
+    (states : List V3StateDecl) (st : List V3Val) : List V3Val :=
+  (states.zip st).filterMap (fun p =>
+    if p.1.ty.isOutermostSecret then none
+    else some (projectPublicVal structs enums p.1.ty p.2))
+
+/-- Project a list of typed values to its public observation: drops outermost-secret decls
+    and recursively scrubs nested secret fields/elements via `projectPublicVal`. -/
+def projectPublicDecls (structs : List V3StructDecl) (enums : List V3EnumDecl)
+    (decls : List V3VarDecl) (vals : List V3Val) : List V3Val :=
+  (decls.zip vals).filterMap (fun p =>
+    if p.1.ty.isOutermostSecret then none
+    else some (projectPublicVal structs enums p.1.ty p.2))
+
+/-- Public input equivalence for a `V3MachineSpec` (using deep recursive `projectPublicVal`). -/
 def v3MachinePublicEq (d : V3MachineSpec) (c1 c2 : V3MachineCall) : Prop :=
   v3MachineDomain d c1.st ∧
   v3MachineDomain d c2.st ∧
   v3CmdArgsValid d c1.cmd c1.args ∧
   v3CmdArgsValid d c2.cmd c2.args ∧
   c1.cmd = c2.cmd ∧
-  projectPublicState d.states c1.st = projectPublicState d.states c2.st ∧
+  projectPublicState d.structs d.enums d.states c1.st =
+    projectPublicState d.structs d.enums d.states c2.st ∧
   match lookupV3Handler d.handlers c1.cmd.toNat with
-  | some h => projectPublicDecls h.params c1.args = projectPublicDecls h.params c2.args
+  | some h =>
+    projectPublicDecls d.structs d.enums h.params c1.args =
+      projectPublicDecls d.structs d.enums h.params c2.args
   | none   => True
 
-/-- Collect the deterministic values released by `.declassify` statements for a call. -/
-def evalV3DeclassifiedAux : Nat → V3Env → List V3Stmt → List V3Val
+/-- Collect the deterministic `(toPrincipal, value)` items released by `.declassify` statements,
+    handling `.pick` binding and lexical `locals` properly. -/
+def evalV3DeclassifiedAux : Nat → V3Env → List V3Stmt → List (Option String × V3Val)
   | 0, _, _ => []
   | _, _, [] => []
   | fuel + 1, env, stmt :: rest =>
@@ -2681,22 +3498,38 @@ def evalV3DeclassifiedAux : Nat → V3Env → List V3Stmt → List V3Val
       match evalV3Expr V3_EVAL_FUEL env val with
       | .err => []
       | v    => evalV3DeclassifiedAux fuel (env.bind name v) rest
+    | .pick varName lo hi pred tie =>
+      match v3ValToNat? (evalV3Expr V3_EVAL_FUEL env lo),
+            v3ValToNat? (evalV3Expr V3_EVAL_FUEL env hi) with
+      | some l, some h =>
+        let cands := (List.range (h - l)).filterMap (fun off =>
+          let k := l + off
+          match evalV3Expr V3_EVAL_FUEL (env.bind varName (.u64 (BitVec.ofNat 64 k))) pred with
+          | .bool true => some k
+          | _          => none)
+        let chosen? := match tie with
+          | .largest => cands.getLast?
+          | _        => cands.head?
+        match chosen? with
+        | some k => evalV3DeclassifiedAux fuel (env.bind varName (.u64 (BitVec.ofNat 64 k))) rest
+        | none   => []
+      | _, _ => []
     | .nextAssign target val =>
       match applyV3LValueUpdate env target (evalV3Expr V3_EVAL_FUEL env val) with
       | some vars' => evalV3DeclassifiedAux fuel { env with vars := vars' } rest
       | none       => []
-    | .declassify expr whenCond _ =>
+    | .declassify expr whenCond toP =>
       let released := match whenCond with
         | none =>
           match evalV3Expr V3_EVAL_FUEL env expr with
           | .err => []
-          | v    => [v]
+          | v    => [(toP, v)]
         | some wc =>
           match evalV3Expr V3_EVAL_FUEL env wc with
           | .bool true =>
             match evalV3Expr V3_EVAL_FUEL env expr with
             | .err => []
-            | v    => [v]
+            | v    => [(toP, v)]
           | _ => []
       released ++ evalV3DeclassifiedAux fuel env rest
     | .ifElse cond t e =>
@@ -2707,27 +3540,39 @@ def evalV3DeclassifiedAux : Nat → V3Env → List V3Stmt → List V3Val
     | .replyOk _ | .replyReject => []
     | _ => evalV3DeclassifiedAux fuel env rest
 
-/-- Declassification projection for a `V3MachineCall`. -/
-def v3MachineDeclassify (d : V3MachineSpec) (c : V3MachineCall) : List V3Val :=
+/-- Declassification projection for a `V3MachineCall` (preserving target `toPrincipal` and entropy). -/
+def v3MachineDeclassify (d : V3MachineSpec) (c : V3MachineCall)
+    (tape : Option EntropyTape := none) : List (Option String × V3Val) :=
   match lookupV3Handler d.handlers c.cmd.toNat with
   | none => []
-  | some h =>
-    let paramBs := evalV3Params d.structs d.enums d.defs d.params
-    let stBs := d.states.zipWith (fun sd v => (sd.name, v)) c.st
-    let argBs := h.params.zipWith (fun p v => (p.name, v)) c.args
-    let env0 : V3Env :=
-      { vars := argBs ++ stBs ++ paramBs, oldVars := stBs ++ paramBs,
-        defs := d.defs, structs := d.structs, enums := d.enums }
-    evalV3DeclassifiedAux V3_STMT_FUEL env0 h.stmts
+  | some h => evalV3DeclassifiedAux V3_STMT_FUEL (v3HandlerEnv0 d h c.st c.args tape) h.stmts
 
-/-- Public output extractor for a halted RV64IM machine state (status, public reply, effect count,
-    public post-state values, and emitted effect records). -/
-def v3MachineExtractPub (d : V3MachineSpec) (s' : MachineState) :
-    U64 × U64 × U64 × Option (List V3Val) × List EffectRecord :=
+/-- Public output extractor for a halted RV64IM machine state at handler reply type `okTy`:
+    - Decodes scalar replies from `x11` OR non-scalar replies from `OUT_BASE + 8 * nextOff`
+    - Scrubs secret/nested-secret reply components via `projectPublicVal d.structs d.enums okTy`
+    - Scrubs secret/nested-secret post-state fields via `projectPublicState`
+    - Extracts status (`x10`), effect count (`x12`), and bounded emitted `EffectRecord`s. -/
+def v3MachineExtractPub (d : V3MachineSpec) (okTy : V3Type) (s' : MachineState) :
+    U64 × Option V3Val × U64 × Option (List V3Val) × List EffectRecord :=
+  let status := s'.getReg .x10
   let effCnt := (s'.getReg .x12).toNat
-  let pubPost := (decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s'.mem).map
-    (fun p => projectPublicState d.states p.1)
-  (s'.getReg .x10, s'.getReg .x11, s'.getReg .x12, pubPost, readEffects s'.mem effCnt)
+  let stDecoded := decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s'.mem V3_OUT_MAX_WORDS
+  let pubPost := stDecoded.map (fun p => projectPublicState d.structs d.enums d.states p.1)
+  let pubRep :=
+    if status == 0#64 then
+      match stDecoded with
+      | none => none
+      | some (_, nextOff) =>
+        let rawRep :=
+          if isV3SingleScalarType d.structs d.enums V3_TYPE_FUEL okTy then
+            (decodeV3Val d.structs d.enums okTy [s'.getReg .x11]).map Prod.fst
+          else
+            (decodeV3ValFromMemAux d.structs d.enums OUT_BASE s'.mem V3_OUT_MAX_WORDS
+              V3_TYPE_FUEL okTy nextOff).map Prod.fst
+        rawRep.map (projectPublicVal d.structs d.enums okTy)
+    else none
+  let effs := if effCnt ≤ MAX_EFFECTS then readEffects s'.mem effCnt else []
+  (status, pubRep, s'.getReg .x12, pubPost, effs)
 
 /-- Encode an RV64IM `ObsEvent` trace's PC sequence as a `V3Val.arr` for `hyperField _ "branch_trace"`. -/
 def obsBranchTraceVal (tr : List ObsEvent) : V3Val :=
@@ -2739,159 +3584,313 @@ def obsMemTraceVal (tr : List ObsEvent) : V3Val :=
     | some a => .u64 a
     | none   => .u64 0#64))
 
+/-- Encode an RV64IM `ObsEvent` trace's 64-byte cache-line sequence for `hyperField _ "cache_line_trace"`. -/
+def obsCacheLineTraceVal (tr : List ObsEvent) : V3Val :=
+  .arr (tr.map (fun ev => match ev.memAddr with
+    | some a => .u64 (a >>> 6)
+    | none   => .u64 0#64))
+
 /-- Encode an RV64IM `CostVec` as a `V3Val.arr` for `hyperField _ "cost"` / `"cost_vec"`. -/
 def costVecVal (c : CostVec) : V3Val :=
   .arr [.u64 (BitVec.ofNat 64 c.alu), .u64 (BitVec.ofNat 64 c.mem),
         .u64 (BitVec.ofNat 64 c.branch), .u64 (BitVec.ofNat 64 c.mulDiv)]
 
-/-- Build `runVar.*` bindings for evaluating a 2-run `V3HyperClause` over a halted `RunOutcome`. -/
+/-- Build `runVar.*` bindings AND the structured `runVar` binding (`__HyperRun`) for evaluating
+    2-run `V3HyperClause`s (including `constant_time(run1, run2)`, `exogenous`, `public_state`,
+    `speculative_pc_trace`, and `cache_line_trace`). -/
 def v3HyperRunBindings (runVar : String) (pubIn declassified pubOut : List V3Val)
-    (namedFields : List (String × V3Val)) (tr : List ObsEvent) (cost : CostVec) :
+    (namedFields : List (String × V3Val)) (tr : List ObsEvent) (cost : CostVec)
+    (pubState : List V3Val := []) (exogenous : V3Val := .arr []) :
     List (String × V3Val) :=
   let pref := runVar ++ "."
-  [ (pref ++ "public_inputs", .arr pubIn)
-  , (pref ++ "declassified", .arr declassified)
-  , (pref ++ "public_outputs", .arr pubOut)
-  , (pref ++ "branch_trace", obsBranchTraceVal tr)
-  , (pref ++ "mem_trace", obsMemTraceVal tr)
-  , (pref ++ "cost", costVecVal cost)
-  , (pref ++ "cost_vec", costVecVal cost) ] ++
-  namedFields.map (fun p => (pref ++ p.1, p.2))
+  let coreFields : List (String × V3Val) :=
+    [ ("public_inputs", .arr pubIn)
+    , ("declassified", .arr declassified)
+    , ("public_outputs", .arr pubOut)
+    , ("public_state", .arr pubState)
+    , ("exogenous", exogenous)
+    , ("branch_trace", obsBranchTraceVal tr)
+    , ("speculative_pc_trace", obsBranchTraceVal tr)
+    , ("mem_trace", obsMemTraceVal tr)
+    , ("cache_line_trace", obsCacheLineTraceVal tr)
+    , ("cost", costVecVal cost)
+    , ("cost_vec", costVecVal cost) ] ++ namedFields
+  (runVar, .structVal "__HyperRun" coreFields) ::
+  coreFields.map (fun p => (pref ++ p.1, p.2))
+
+/-- Helper: evaluate a single 2-run machine hyperclause over two halted runs at exact tapes `t1, t2`. -/
+private def v3MachineHyperClauseHolds (d : V3MachineSpec) (words : List InstWord)
+    (hc : V3HyperClause) (t1 t2 : Option EntropyTape) : Prop :=
+  ∀ (c1 c2 : V3MachineCall) (steps1 steps2 : Nat)
+    (s1' s2' : MachineState) (tr1 tr2 : List ObsEvent),
+    v3MachineDomain d c1.st →
+    v3MachineDomain d c2.st →
+    v3CmdArgsValid d c1.cmd c1.args →
+    v3CmdArgsValid d c2.cmd c2.args →
+    stepNWithObs steps1 (initV3MachineState d words c1.st c1.cmd c1.args t1) = some (s1', tr1) →
+    stepNWithObs steps2 (initV3MachineState d words c2.st c2.cmd c2.args t2) = some (s2', tr2) →
+    s1'.pc = HALT_ADDR →
+    s2'.pc = HALT_ADDR →
+    let pubSt1 := projectPublicState d.structs d.enums d.states c1.st
+    let pubSt2 := projectPublicState d.structs d.enums d.states c2.st
+    let pubIn1 := .u64 c1.cmd :: pubSt1 ++
+      ((lookupV3Handler d.handlers c1.cmd.toNat).map
+        (fun h => projectPublicDecls d.structs d.enums h.params c1.args)).getD []
+    let pubIn2 := .u64 c2.cmd :: pubSt2 ++
+      ((lookupV3Handler d.handlers c2.cmd.toNat).map
+        (fun h => projectPublicDecls d.structs d.enums h.params c2.args)).getD []
+    let ext1 := v3MachineExtractPub d (v3CmdOkTy d c1.cmd) s1'
+    let ext2 := v3MachineExtractPub d (v3CmdOkTy d c2.cmd) s2'
+    let pubOut1 := [.u64 ext1.1, ext1.2.1.getD .unit, .u64 ext1.2.2.1] ++ ext1.2.2.2.1.getD []
+    let pubOut2 := [.u64 ext2.1, ext2.2.1.getD .unit, .u64 ext2.2.2.1] ++ ext2.2.2.2.1.getD []
+    let named1 := d.states.zipWith (fun sd v => (sd.name, v)) c1.st ++
+                  v3EntropyBindings d.entropies t1
+    let named2 := d.states.zipWith (fun sd v => (sd.name, v)) c2.st ++
+                  v3EntropyBindings d.entropies t2
+    let paramBs := evalV3Params d.structs d.enums d.defs d.params
+    let envH : V3Env :=
+      { vars    := v3HyperRunBindings hc.run1 pubIn1 ((v3MachineDeclassify d c1 t1).map Prod.snd)
+                     pubOut1 named1 tr1 s1'.cost pubSt1 (v3EntropyExogenousVal d.entropies t1) ++
+                   v3HyperRunBindings hc.run2 pubIn2 ((v3MachineDeclassify d c2 t2).map Prod.snd)
+                     pubOut2 named2 tr2 s2'.cost pubSt2 (v3EntropyExogenousVal d.entropies t2) ++
+                   paramBs
+        defs    := d.defs
+        structs := d.structs
+        enums   := d.enums }
+    evalV3Pred envH hc.body
 
 /-- Additive 2-run secrecy/declassification/hyperproperty obligation for `V3MachineSpec`:
-    enforces REAL trace-level `DeclassifyingNI` over `stepNWithObs` whenever the machine
-    declares any `secret` type OR any `hyper` clause, AND evaluates every `hc ∈ d.hypers`
-    across all pairs of halted `stepNWithObs` runs! -/
+    - Quantifies over `tape : EntropyTape` matching the EXACT `if d.entropies.isEmpty then none else some tape`
+      path used in functional correctness (eliminating the `x18 = 0` vs `x18 = ENTROPY_BASE` 1-instruction bypass!).
+    - Enforces trace-level `DeclassifyingNI` over `stepNWithObs` (with deep public projection & reply decoding)
+      whenever the machine declares ANY top-level/nested `secret` type OR any `hyper` clause.
+    - Evaluates EVERY `hc ∈ d.hypers` across all pairs of halted `stepNWithObs` runs! -/
 def v3MachineHyperObligation (d : V3MachineSpec) (words : List InstWord) : Prop :=
   (if d.hypers.isEmpty && !v3MachineHasSecret d then True
+   else if d.entropies.isEmpty then
+     ∀ cmd : Word,
+       DeclassifyingNI
+         (fun c1 c2 => c1.cmd = cmd ∧ v3MachinePublicEq d c1 c2)
+         (fun c => v3MachineDeclassify d c none)
+         (Rv64RunOutcome
+           (fun c => initV3MachineState d words c.st c.cmd c.args none)
+           HALT_ADDR
+           (v3MachineExtractPub d (v3CmdOkTy d cmd)))
    else
-     DeclassifyingNI
-       (v3MachinePublicEq d)
-       (v3MachineDeclassify d)
-       (Rv64RunOutcome
-         (fun c => initV3MachineState d words c.st c.cmd c.args none)
-         HALT_ADDR
-         (v3MachineExtractPub d))) ∧
+     ∀ (tape : EntropyTape) (cmd : Word),
+       DeclassifyingNI
+         (fun c1 c2 => c1.cmd = cmd ∧ v3MachinePublicEq d c1 c2)
+         (fun c => v3MachineDeclassify d c (some tape))
+         (Rv64RunOutcome
+           (fun c => initV3MachineState d words c.st c.cmd c.args (some tape))
+           HALT_ADDR
+           (v3MachineExtractPub d (v3CmdOkTy d cmd)))) ∧
   ∀ hc ∈ d.hypers,
-    ∀ (c1 c2 : V3MachineCall) (steps1 steps2 : Nat)
-      (s1' s2' : MachineState) (tr1 tr2 : List ObsEvent),
-      v3MachineDomain d c1.st →
-      v3MachineDomain d c2.st →
-      v3CmdArgsValid d c1.cmd c1.args →
-      v3CmdArgsValid d c2.cmd c2.args →
-      stepNWithObs steps1 (initV3MachineState d words c1.st c1.cmd c1.args none) = some (s1', tr1) →
-      stepNWithObs steps2 (initV3MachineState d words c2.st c2.cmd c2.args none) = some (s2', tr2) →
-      s1'.pc = HALT_ADDR →
-      s2'.pc = HALT_ADDR →
-      let pubIn1 := .u64 c1.cmd :: projectPublicState d.states c1.st ++
-        ((lookupV3Handler d.handlers c1.cmd.toNat).map (fun h => projectPublicDecls h.params c1.args)).getD []
-      let pubIn2 := .u64 c2.cmd :: projectPublicState d.states c2.st ++
-        ((lookupV3Handler d.handlers c2.cmd.toNat).map (fun h => projectPublicDecls h.params c2.args)).getD []
-      let pubOut1 := [.u64 (s1'.getReg .x10), .u64 (s1'.getReg .x11), .u64 (s1'.getReg .x12)] ++
-        ((decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s1'.mem).map
-          (fun p => projectPublicState d.states p.1)).getD []
-      let pubOut2 := [.u64 (s2'.getReg .x10), .u64 (s2'.getReg .x11), .u64 (s2'.getReg .x12)] ++
-        ((decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s2'.mem).map
-          (fun p => projectPublicState d.states p.1)).getD []
-      let named1 := d.states.zipWith (fun sd v => (sd.name, v)) c1.st
-      let named2 := d.states.zipWith (fun sd v => (sd.name, v)) c2.st
-      let paramBs := evalV3Params d.structs d.enums d.defs d.params
-      let envH : V3Env :=
-        { vars    := v3HyperRunBindings hc.run1 pubIn1 (v3MachineDeclassify d c1) pubOut1 named1 tr1 s1'.cost ++
-                     v3HyperRunBindings hc.run2 pubIn2 (v3MachineDeclassify d c2) pubOut2 named2 tr2 s2'.cost ++
-                     paramBs
-          defs    := d.defs
-          structs := d.structs
-          enums   := d.enums }
-      evalV3Pred envH hc.body
+    if d.entropies.isEmpty then
+      v3MachineHyperClauseHolds d words hc none none
+    else
+      ∀ tape1 tape2 : EntropyTape,
+        v3MachineHyperClauseHolds d words hc (some tape1) (some tape2)
 
-/-- Additive 2-run secrecy/hyperproperty obligation for `V3PureSpec`. -/
+/-- Helper: evaluate a single 2-run pure hyperclause over two halted runs at exact tapes `t1, t2`. -/
+private def v3PureHyperClauseHolds (d : V3PureSpec) (words : List InstWord)
+    (hc : V3HyperClause) (t1 t2 : Option EntropyTape) : Prop :=
+  ∀ (in1 in2 : List V3Val) (steps1 steps2 : Nat)
+    (s1' s2' : MachineState) (tr1 tr2 : List ObsEvent) (out1 out2 : List V3Val),
+    v3PureDomain d in1 →
+    v3PureDomain d in2 →
+    stepNWithObs steps1 (initV3PureState d words in1 t1) = some (s1', tr1) →
+    stepNWithObs steps2 (initV3PureState d words in2 t2) = some (s2', tr2) →
+    s1'.pc = HALT_ADDR →
+    s2'.pc = HALT_ADDR →
+    decodeV3PureOut d s1' = some out1 →
+    decodeV3PureOut d s2' = some out2 →
+    let named1 := d.inputs.zipWith (fun p v => (p.name, v)) in1 ++
+                  d.outputs.zipWith (fun p v => (p.name, v)) out1 ++
+                  v3EntropyBindings d.entropies t1
+    let named2 := d.inputs.zipWith (fun p v => (p.name, v)) in2 ++
+                  d.outputs.zipWith (fun p v => (p.name, v)) out2 ++
+                  v3EntropyBindings d.entropies t2
+    let paramBs := evalV3Params d.structs d.enums d.defs d.params
+    let envH : V3Env :=
+      { vars    := v3HyperRunBindings hc.run1 (projectPublicDecls d.structs d.enums d.inputs in1) []
+                     (projectPublicDecls d.structs d.enums d.outputs out1) named1 tr1 s1'.cost
+                     [] (v3EntropyExogenousVal d.entropies t1) ++
+                   v3HyperRunBindings hc.run2 (projectPublicDecls d.structs d.enums d.inputs in2) []
+                     (projectPublicDecls d.structs d.enums d.outputs out2) named2 tr2 s2'.cost
+                     [] (v3EntropyExogenousVal d.entropies t2) ++
+                   paramBs
+        defs    := d.defs
+        structs := d.structs
+        enums   := d.enums }
+    evalV3Pred envH hc.body
+
+/-- Additive 2-run secrecy/hyperproperty obligation for `V3PureSpec`, strictly aligned on
+    `tape := if d.entropies.isEmpty then none else some tape` with functional correctness. -/
 def v3PureHyperObligation (d : V3PureSpec) (words : List InstWord) : Prop :=
   (if !v3PureHasSecret d then True
-   else
+   else if d.entropies.isEmpty then
      ConstantTimeNI
        (fun in1 in2 =>
          v3PureDomain d in1 ∧ v3PureDomain d in2 ∧
-         projectPublicDecls d.inputs in1 = projectPublicDecls d.inputs in2)
+         projectPublicDecls d.structs d.enums d.inputs in1 =
+           projectPublicDecls d.structs d.enums d.inputs in2)
        (Rv64RunOutcome
          (fun inp => initV3PureState d words inp none)
          HALT_ADDR
-         (fun s' => (decodeV3PureOut d s').map (projectPublicDecls d.outputs)))) ∧
+         (fun s' => (decodeV3PureOut d s').map (projectPublicDecls d.structs d.enums d.outputs)))
+   else
+     ∀ tape : EntropyTape,
+       ConstantTimeNI
+         (fun in1 in2 =>
+           v3PureDomain d in1 ∧ v3PureDomain d in2 ∧
+           projectPublicDecls d.structs d.enums d.inputs in1 =
+             projectPublicDecls d.structs d.enums d.inputs in2)
+         (Rv64RunOutcome
+           (fun inp => initV3PureState d words inp (some tape))
+           HALT_ADDR
+           (fun s' => (decodeV3PureOut d s').map (projectPublicDecls d.structs d.enums d.outputs)))) ∧
   ∀ hc ∈ d.hypers,
-    ∀ (in1 in2 : List V3Val) (steps1 steps2 : Nat)
-      (s1' s2' : MachineState) (tr1 tr2 : List ObsEvent) (out1 out2 : List V3Val),
-      v3PureDomain d in1 →
-      v3PureDomain d in2 →
-      stepNWithObs steps1 (initV3PureState d words in1 none) = some (s1', tr1) →
-      stepNWithObs steps2 (initV3PureState d words in2 none) = some (s2', tr2) →
-      s1'.pc = HALT_ADDR →
-      s2'.pc = HALT_ADDR →
-      decodeV3PureOut d s1' = some out1 →
-      decodeV3PureOut d s2' = some out2 →
-      let named1 := d.inputs.zipWith (fun p v => (p.name, v)) in1 ++
-                    d.outputs.zipWith (fun p v => (p.name, v)) out1
-      let named2 := d.inputs.zipWith (fun p v => (p.name, v)) in2 ++
-                    d.outputs.zipWith (fun p v => (p.name, v)) out2
-      let paramBs := evalV3Params d.structs d.enums d.defs d.params
-      let envH : V3Env :=
-        { vars    := v3HyperRunBindings hc.run1 (projectPublicDecls d.inputs in1) []
-                       (projectPublicDecls d.outputs out1) named1 tr1 s1'.cost ++
-                     v3HyperRunBindings hc.run2 (projectPublicDecls d.inputs in2) []
-                       (projectPublicDecls d.outputs out2) named2 tr2 s2'.cost ++
-                     paramBs
-          defs    := d.defs
-          structs := d.structs
-          enums   := d.enums }
-      evalV3Pred envH hc.body
+    if d.entropies.isEmpty then
+      v3PureHyperClauseHolds d words hc none none
+    else
+      ∀ tape1 tape2 : EntropyTape,
+        v3PureHyperClauseHolds d words hc (some tape1) (some tape2)
 
-/-- Additive self-stabilization (`recover within K steps`) obligation for `V3MachineSpec`
-    grounded directly in `Wrela.Core.RelationsAndOwnership.SelfStabilizing` and RV64IM `stepN`! -/
+/-- Initial raw RV64IM state for self-stabilization recovery steps (overlaying `ENTROPY_BASE`
+    consistently when `d.entropies ≠ []`). -/
+def initV3RecoverState (d : V3MachineSpec) (words : List InstWord) (ws : List Word)
+    (recoverCmd : Word) (tape : Option EntropyTape := none) : MachineState :=
+  let baseSt := initMachineState words ws recoverCmd 0#64 0#64 0#64
+  let entWords := totalEntropyWords d.entropies
+  match tape with
+  | some t =>
+    if 0 < entWords then
+      { baseSt with
+        regs := fun r => match r with
+          | .x18 => ENTROPY_BASE
+          | .x19 => BitVec.ofNat 64 entWords
+          | _    => baseSt.regs r
+        mem  := writeEntropyWords ENTROPY_BASE t entWords baseSt.mem }
+    else baseSt
+  | none => baseSt
+
+/-- Additive self-stabilization (`recover within K steps`) obligation for `V3MachineSpec`:
+    - ALWAYS requires `∃ h ∈ d.handlers, recoverCmd = BitVec.ofNat 64 h.cmdId` (even when `viaHandler = none`),
+      eliminating arbitrary backdoor `recoverCmd` commands!
+    - Supports variable-length states via prefix decoding with canonical zero-padded remainder.
+    - Grounded directly in `Wrela.Core.RelationsAndOwnership.SelfStabilizing` and RV64IM `stepN`! -/
 def v3MachineRecoverObligation (d : V3MachineSpec) (words : List InstWord) (cb : CostBound) : Prop :=
   ∀ rc ∈ d.recovers,
     ∃ (recoverCmd : Word) (stepFn : List Word → List Word),
       (match rc.viaHandler with
        | some hName => ∃ h ∈ d.handlers, h.name = hName ∧ recoverCmd = BitVec.ofNat 64 h.cmdId
-       | none       => True) ∧
+       | none       => ∃ h ∈ d.handlers, recoverCmd = BitVec.ofNat 64 h.cmdId) ∧
       Wrela.Core.RelationsAndOwnership.SelfStabilizing rc.steps
         (fun ws => ws.length = v3MachineStateWordLen d →
-          ∃ st, decodeV3State d.structs d.enums d.states ws = some (st, []) ∧ v3MachineDomain d st)
+          ∃ st rem,
+            decodeV3State d.structs d.enums d.states ws = some (st, rem) ∧
+            rem.all (· == 0#64) = true ∧
+            v3MachineDomain d st)
         stepFn ∧
       (∀ ws : List Word, ws.length = v3MachineStateWordLen d →
         (stepFn ws).length = v3MachineStateWordLen d) ∧
       ∀ ws : List Word,
         ws.length = v3MachineStateWordLen d →
-        ∃ steps s',
-          stepN steps (initMachineState words ws recoverCmd 0#64 0#64 0#64) = some s' ∧
-          s'.pc = HALT_ADDR ∧
-          s'.cost.le (cb.eval (v3MachineStateSize d)) ∧
-          readOutWords s'.mem (v3MachineStateWordLen d) = stepFn ws
+        if d.entropies.isEmpty then
+          ∃ steps s',
+            stepN steps (initV3RecoverState d words ws recoverCmd none) = some s' ∧
+            s'.pc = HALT_ADDR ∧
+            s'.cost.le (cb.eval (v3MachineStateSize d)) ∧
+            readOutWords s'.mem (v3MachineStateWordLen d) = stepFn ws
+        else
+          ∀ tape : EntropyTape,
+            ∃ steps s',
+              stepN steps (initV3RecoverState d words ws recoverCmd (some tape)) = some s' ∧
+              s'.pc = HALT_ADDR ∧
+              s'.cost.le (cb.eval (v3MachineStateSize d)) ∧
+              readOutWords s'.mem (v3MachineStateWordLen d) = stepFn ws
+
+/-- Predicate determining when an external port `ep` is triggered by a machine transition:
+    handles outbound `ep.effects`, inbound `ep.events` (both exact name and `on_<event>`),
+    and machine-level `assume` ports (`effects = [] ∧ events = [] ∧ assumptions ≠ []`). -/
+def v3ExternPortTriggered (d : V3MachineSpec) (ep : V3ExternPort) (cmd : Word)
+    (out : V3MachineOut) : Prop :=
+  if ep.effects.isEmpty && ep.events.isEmpty then
+    out.status = 0#64
+  else
+    (∃ eff ∈ out.effects, eff.name ∈ ep.effects) ∨
+    (∃ h, lookupV3Handler d.handlers cmd.toNat = some h ∧
+      (h.name ∈ ep.events ∨ ep.events.any (fun ev => h.name == "on_" ++ ev)))
 
 /-- Additive external service port obligation (`externPorts`) enforcing assumption satisfaction,
-    post-state domain preservation, and redelivery safety/idempotence on every emitted port effect. -/
+    post-state domain preservation, and redelivery safety/idempotence on every port effect, event,
+    or machine-level assumption clause (aligned with `d.entropies`). -/
 def v3MachineExternObligation (d : V3MachineSpec) : Prop :=
   ∀ ep ∈ d.externPorts,
-    (ep.effects ≠ [] ∨ ep.events ≠ []) ∧
-    ∀ (st : List V3Val) (cmd : Word) (args : List V3Val) (out : V3MachineOut),
-      v3MachineDomain d st →
-      v3CmdArgsValid d cmd args →
-      denoteV3MachineValid d st cmd args out →
-      (∃ eff ∈ out.effects, eff.name ∈ ep.effects) →
-      v3MachineDomain d out.postState ∧
-      (∀ p ∈ ep.assumptions, evalV3Pred (v3MachineStateEnv d out.postState out.effects) p) ∧
-      ∀ out2 : V3MachineOut,
-        denoteV3MachineValid d out.postState cmd args out2 →
-        v3MachineDomain d out2.postState ∧
-        (∀ p ∈ ep.assumptions,
-          evalV3Pred (v3MachineStateEnv d out2.postState (out.effects ++ out2.effects)) p)
+    (ep.effects ≠ [] ∨ ep.events ≠ [] ∨ ep.assumptions ≠ []) ∧
+    if d.entropies.isEmpty then
+      ∀ (st : List V3Val) (cmd : Word) (args : List V3Val) (out : V3MachineOut),
+        v3MachineDomain d st →
+        v3CmdArgsValid d cmd args →
+        denoteV3MachineValid d st cmd args out none →
+        v3ExternPortTriggered d ep cmd out →
+        v3MachineDomain d out.postState ∧
+        (∀ p ∈ ep.assumptions, evalV3Pred (v3MachineStateEnv d out.postState out.effects none) p) ∧
+        ∀ out2 : V3MachineOut,
+          denoteV3MachineValid d out.postState cmd args out2 none →
+          v3MachineDomain d out2.postState ∧
+          (∀ p ∈ ep.assumptions,
+            evalV3Pred (v3MachineStateEnv d out2.postState (out.effects ++ out2.effects) none) p)
+    else
+      ∀ (tape : EntropyTape) (st : List V3Val) (cmd : Word) (args : List V3Val) (out : V3MachineOut),
+        v3MachineDomain d st →
+        v3CmdArgsValid d cmd args →
+        denoteV3MachineValid d st cmd args out (some tape) →
+        v3ExternPortTriggered d ep cmd out →
+        v3MachineDomain d out.postState ∧
+        (∀ p ∈ ep.assumptions, evalV3Pred (v3MachineStateEnv d out.postState out.effects (some tape)) p) ∧
+        ∀ (tape2 : EntropyTape) (out2 : V3MachineOut),
+          denoteV3MachineValid d out.postState cmd args out2 (some tape2) →
+          v3MachineDomain d out2.postState ∧
+          (∀ p ∈ ep.assumptions,
+            evalV3Pred (v3MachineStateEnv d out2.postState (out.effects ++ out2.effects) (some tape2)) p)
 
 /-! ### Stream, Relate, Protocol, Compose, and CRN Domain & Step Relations -/
 
+/-- Split leading `.req` clauses from a stream `chunkStmts` block so they lift cleanly into
+    input admissibility (`v3StreamInputsAdmissible`). -/
+def v3StreamSplitLeadingReqs : List V3Stmt → List V3Expr × List V3Stmt
+  | .req cond :: rest =>
+    let (reqs, rem) := v3StreamSplitLeadingReqs rest
+    (cond :: reqs, rem)
+  | stmts => ([], stmts)
+
+/-- Extract top-level declarative `.ens` clauses from a stream chunk body. -/
+def v3StreamTopEns : List V3Stmt → List V3Expr
+  | [] => []
+  | .ens c :: rest => c :: v3StreamTopEns rest
+  | _ :: rest      => v3StreamTopEns rest
+
+/-- Filter out top-level declarative `.ens` clauses to obtain the imperative chunk statements
+    executed starting from pre-state `st`. -/
+def v3StreamImperativeStmts : List V3Stmt → List V3Stmt
+  | [] => []
+  | .ens _ :: rest => v3StreamImperativeStmts rest
+  | s :: rest      => s :: v3StreamImperativeStmts rest
+
 /-- Build state-only evaluation environment for a `V3StreamSpec`. -/
-def v3StreamStateEnv (d : V3StreamSpec) (st : List V3Val) : V3Env :=
+def v3StreamStateEnv (d : V3StreamSpec) (st : List V3Val)
+    (tape : Option EntropyTape := none) : V3Env :=
   let paramBs := evalV3Params d.structs d.enums d.defs d.params
+  let entBs := v3EntropyBindings d.entropies tape
   let stBs := d.states.zipWith (fun sd v => (sd.name, v)) st
-  { vars := stBs ++ paramBs, oldVars := stBs ++ paramBs,
-    defs := d.defs, structs := d.structs, enums := d.enums }
+  { locals  := []
+    vars    := stBs ++ entBs ++ paramBs
+    oldVars := stBs ++ entBs ++ paramBs
+    defs    := d.defs
+    structs := d.structs
+    enums   := d.enums }
 
 /-- Canonical initial state of a `V3StreamSpec`. -/
 def v3StreamInitState (d : V3StreamSpec) : Option (List V3Val) :=
@@ -2902,7 +3901,7 @@ def v3StreamInitState (d : V3StreamSpec) : Option (List V3Val) :=
     | [] => some []
     | sd :: rest =>
       let raw := match sd.init with
-        | some e => coerceV3ValToType d.structs d.enums 8 (evalV3Expr V3_EVAL_FUEL env0 e) sd.ty
+        | some e => coerceV3ValToType d.structs d.enums V3_TYPE_FUEL (evalV3Expr V3_EVAL_FUEL env0 e) sd.ty
         | none   => defaultV3Val d.structs d.enums V3_TYPE_FUEL sd.ty
       if V3Val.hasTypeBool d.structs d.enums V3_TYPE_FUEL raw sd.ty then
         (go rest).map (raw :: ·)
@@ -2915,37 +3914,221 @@ def v3StreamDomain (d : V3StreamSpec) (st : List V3Val) : Prop :=
   v3StatesMatchVals d.structs d.enums d.states st ∧
   ∀ inv ∈ d.invariants, evalV3Pred (v3StreamStateEnv d st) inv
 
-/-- Admissible input chunk for a `V3StreamSpec` at state `st`. -/
-def v3StreamInputsAdmissible (d : V3StreamSpec) (st inp : List V3Val) : Prop :=
+/-- Admissible input chunk for a `V3StreamSpec` at pre-state `st`:
+    enforces both top-level `d.requires` AND leading `.req` clauses of `d.chunkStmts`
+    (making `dbsp_running_sum.wrela` and all guarded stream chunks genuinely satisfiable!). -/
+def v3StreamInputsAdmissible (d : V3StreamSpec) (st inp : List V3Val)
+    (tape : Option EntropyTape := none) : Prop :=
   v3DeclsMatchVals d.structs d.enums d.inputs inp ∧
   let paramBs := evalV3Params d.structs d.enums d.defs d.params
+  let entBs := v3EntropyBindings d.entropies tape
   let stBs := d.states.zipWith (fun sd v => (sd.name, v)) st
   let inBs := d.inputs.zipWith (fun p v => (p.name, v)) inp
-  let envReq : V3Env := { vars := inBs ++ stBs ++ paramBs, oldVars := stBs ++ paramBs,
-                          defs := d.defs, structs := d.structs, enums := d.enums }
-  ∀ req ∈ d.requires, evalV3Pred envReq req
+  let envReq : V3Env := { locals  := inBs
+                          vars    := stBs ++ entBs ++ paramBs
+                          oldVars := stBs ++ entBs ++ paramBs
+                          defs    := d.defs, structs := d.structs, enums := d.enums }
+  (∀ req ∈ d.requires, evalV3Pred envReq req) ∧
+  (∀ req ∈ (v3StreamSplitLeadingReqs d.chunkStmts).1, evalV3Pred envReq req)
 
-/-- Chunk transition validity relation for `V3StreamSpec` (enforcing `d.outputs` typing,
-    `d.ensures`, and `d.chunkStmts`). -/
-def v3StreamStepValid (d : V3StreamSpec) (st inp st' out : List V3Val) : Prop :=
+/-- Check that imperative final state `envFinal.vars` matches `st'` on every imperatively assigned
+    state variable (and on ALL state variables when no declarative `.ens` clauses appear). -/
+private def v3StreamPostStateMatches (d : V3StreamSpec) (assigned : List String)
+    (hasDeclEns : Bool) (finalVars : List (String × V3Val)) (st' : List V3Val) : Prop :=
+  let rec go : List V3StateDecl → List V3Val → Prop
+    | [], [] => True
+    | sd :: restD, v' :: restV =>
+      ((!hasDeclEns || sd.name ∈ assigned) →
+        match lookupStr finalVars sd.name with
+        | some v => coerceV3ValToType d.structs d.enums V3_TYPE_FUEL v sd.ty = v'
+        | none   => False) ∧
+      go restD restV
+    | _, _ => False
+  go d.states st'
+
+/-- Check that a stream `.replyOk repVal` matches the stream's output vector `out`. -/
+private def v3StreamReplyMatches (d : V3StreamSpec) (repVal : V3Val) (out : List V3Val) : Prop :=
+  match d.outputs, out with
+  | [oDecl], [oVal] =>
+    coerceV3ValToType d.structs d.enums V3_TYPE_FUEL repVal oDecl.ty = oVal
+  | [], [] => repVal = .unit
+  | _, _ => repVal = .arr out
+
+/-- Check emitted stream chunk effects against raw RV64IM `EffectRecord`s when `em ≠ []`. -/
+private def v3StreamEmittedMatches
+    (em : List V3EffectEvent) (recs : List EffectRecord) : Prop :=
+  if em.isEmpty then True
+  else
+    em.length = recs.length ∧
+    ∀ (i : Nat) (he : i < em.length) (hr : i < recs.length),
+      let ev := em[i]'he
+      let effRec := recs[i]'hr
+      effRec.tag = BitVec.ofNat 64 ev.tag ∧
+      ev.args.length ≤ 3 ∧
+      (let wArgs := ev.args.map (fun a => match a with
+        | .u64 w => w
+        | .i64 n => I64.ofSignedInt n
+        | .u8 b  => BitVec.ofNat 64 b
+        | .bool b => if b then 1#64 else 0#64
+        | .fixed _ r => I64.ofSignedInt r
+        | _ => 0#64)
+       effRec.arg0 = wArgs.getD 0 0#64 ∧
+       effRec.arg1 = wArgs.getD 1 0#64 ∧
+       effRec.arg2 = wArgs.getD 2 0#64)
+
+/-- Chunk transition validity relation for `V3StreamSpec`:
+    - Executes imperative `chunkStmts` starting from **pre-state `st`** (NOT post-state `st'`!).
+    - Checks declarative `.ens` clauses (and `d.ensures`) against post-state `st'` and `old(...) = st`.
+    - Equates `.replyOk` value directly to `out` (blocking arbitrary bogus outputs!).
+    - Verifies emitted effects when `chunkStmts` executes `.emitEff`. -/
+def v3StreamStepValid (d : V3StreamSpec) (st inp st' out : List V3Val)
+    (tape : Option EntropyTape := none)
+    (emittedRecs : List EffectRecord := []) : Prop :=
   v3StatesMatchVals d.structs d.enums d.states st' ∧
   v3DeclsMatchVals d.structs d.enums d.outputs out ∧
   let paramBs := evalV3Params d.structs d.enums d.defs d.params
+  let entBs := v3EntropyBindings d.entropies tape
   let oldStBs := d.states.zipWith (fun sd v => (sd.name, v)) st
   let newStBs := d.states.zipWith (fun sd v => (sd.name, v)) st'
   let inBs := d.inputs.zipWith (fun p v => (p.name, v)) inp
   let outBs := d.outputs.zipWith (fun p v => (p.name, v)) out
-  let envEns : V3Env := { vars := outBs ++ newStBs ++ inBs ++ paramBs,
-                          oldVars := oldStBs ++ inBs ++ paramBs,
-                          defs := d.defs, structs := d.structs, enums := d.enums }
-  (∀ ens ∈ d.ensures, evalV3Pred envEns ens) ∧
-  (d.chunkStmts = [] ∨
+  let envPostBase : V3Env :=
+    { locals  := outBs ++ inBs
+      vars    := newStBs ++ entBs ++ paramBs
+      oldVars := oldStBs ++ entBs ++ paramBs
+      defs    := d.defs, structs := d.structs, enums := d.enums }
+  let bodyStmts := (v3StreamSplitLeadingReqs d.chunkStmts).2
+  let declEns := v3StreamTopEns bodyStmts
+  let impStmts := v3StreamImperativeStmts bodyStmts
+  let assigned := v3StmtsAssignedVars impStmts
+  (∀ ens ∈ d.ensures, evalV3Pred envPostBase ens) ∧
+  (bodyStmts = [] ∨
+    let envPre : V3Env :=
+      { locals  := outBs ++ inBs
+        vars    := oldStBs ++ entBs ++ paramBs
+        oldVars := oldStBs ++ entBs ++ paramBs
+        defs    := d.defs, structs := d.structs, enums := d.enums }
     ∃ res : V3StmtResult,
-      ExecV3Stmts envEns d.chunkStmts res ∧
+      ExecV3Stmts envPre impStmts res ∧
       match res with
-      | .ok envFinal _ _ _ _ | .cont envFinal _ _ _ =>
-        extractV3StateVals d.structs d.enums d.states envFinal.vars = some st'
-      | .reject _ => False)
+      | .ok envFinal repVal em _ _ =>
+        let envPost := { envFinal with
+          vars    := newStBs ++ entBs ++ paramBs
+          oldVars := oldStBs ++ entBs ++ paramBs }
+        (∀ ens ∈ declEns, evalV3Pred envPost ens) ∧
+        v3StreamPostStateMatches d assigned (!declEns.isEmpty) envFinal.vars st' ∧
+        v3StreamReplyMatches d repVal out ∧
+        v3StreamEmittedMatches em emittedRecs
+      | .cont envFinal em _ _ =>
+        let envPost := { envFinal with
+          vars    := newStBs ++ entBs ++ paramBs
+          oldVars := oldStBs ++ entBs ++ paramBs }
+        (∀ ens ∈ declEns, evalV3Pred envPost ens) ∧
+        v3StreamPostStateMatches d assigned (!declEns.isEmpty) envFinal.vars st' ∧
+        v3StreamEmittedMatches em emittedRecs
+      | .reject _ _ => False)
+
+/-- Inductive reachability from `v3StreamInitState d` via valid admissible chunk transitions
+    (aligned with `d.entropies`). -/
+inductive ReachableStreamFromInitV3 (d : V3StreamSpec) : List V3Val → Prop where
+  | init {st0 : List V3Val}
+      (hinit : v3StreamInitState d = some st0)
+      (hdom : v3StreamDomain d st0) :
+      ReachableStreamFromInitV3 d st0
+  | step {st st' inp out : List V3Val} {tape : Option EntropyTape}
+      (htape : d.entropies.isEmpty = tape.isNone)
+      (hreach : ReachableStreamFromInitV3 d st)
+      (hadm : v3StreamInputsAdmissible d st inp tape)
+      (hstep : v3StreamStepValid d st inp st' out tape)
+      (hdom' : v3StreamDomain d st') :
+      ReachableStreamFromInitV3 d st'
+
+/-- Helper: evaluate a single 2-run stream hyperclause over two halted chunk runs at exact tapes `t1, t2`. -/
+private def v3StreamHyperClauseHolds (d : V3StreamSpec) (words : List InstWord)
+    (hc : V3HyperClause) (t1 t2 : Option EntropyTape) : Prop :=
+  ∀ (st1 inp1 st2 inp2 st1' out1 st2' out2 : List V3Val)
+    (steps1 steps2 : Nat) (s1' s2' : MachineState) (tr1 tr2 : List ObsEvent),
+    v3StreamDomain d st1 →
+    v3StreamDomain d st2 →
+    v3StreamInputsAdmissible d st1 inp1 t1 →
+    v3StreamInputsAdmissible d st2 inp2 t2 →
+    stepNWithObs steps1 (initV3StreamState d words st1 inp1 t1) = some (s1', tr1) →
+    stepNWithObs steps2 (initV3StreamState d words st2 inp2 t2) = some (s2', tr2) →
+    s1'.pc = HALT_ADDR →
+    s2'.pc = HALT_ADDR →
+    decodeV3StreamOut d s1' = some (st1', out1) →
+    decodeV3StreamOut d s2' = some (st2', out2) →
+    let pubSt1 := projectPublicState d.structs d.enums d.states st1
+    let pubSt2 := projectPublicState d.structs d.enums d.states st2
+    let pubIn1 := pubSt1 ++ projectPublicDecls d.structs d.enums d.inputs inp1
+    let pubIn2 := pubSt2 ++ projectPublicDecls d.structs d.enums d.inputs inp2
+    let pubOut1 := projectPublicState d.structs d.enums d.states st1' ++
+                   projectPublicDecls d.structs d.enums d.outputs out1
+    let pubOut2 := projectPublicState d.structs d.enums d.states st2' ++
+                   projectPublicDecls d.structs d.enums d.outputs out2
+    let named1 := d.states.zipWith (fun sd v => (sd.name, v)) st1 ++
+                  d.inputs.zipWith (fun p v => (p.name, v)) inp1 ++
+                  d.outputs.zipWith (fun p v => (p.name, v)) out1 ++
+                  v3EntropyBindings d.entropies t1
+    let named2 := d.states.zipWith (fun sd v => (sd.name, v)) st2 ++
+                  d.inputs.zipWith (fun p v => (p.name, v)) inp2 ++
+                  d.outputs.zipWith (fun p v => (p.name, v)) out2 ++
+                  v3EntropyBindings d.entropies t2
+    let paramBs := evalV3Params d.structs d.enums d.defs d.params
+    let envH : V3Env :=
+      { vars    := v3HyperRunBindings hc.run1 pubIn1 [] pubOut1 named1 tr1 s1'.cost
+                     pubSt1 (v3EntropyExogenousVal d.entropies t1) ++
+                   v3HyperRunBindings hc.run2 pubIn2 [] pubOut2 named2 tr2 s2'.cost
+                     pubSt2 (v3EntropyExogenousVal d.entropies t2) ++
+                   paramBs
+        defs    := d.defs
+        structs := d.structs
+        enums   := d.enums }
+    evalV3Pred envH hc.body
+
+/-- Additive 2-run secrecy & hyperproperty obligation for `V3StreamSpec`:
+    quantifies over `tape` matching functional correctness (closing C1) AND evaluates
+    EVERY `hc ∈ d.hypers` across all halted chunk runs (closing H3)! -/
+def v3StreamHyperObligation (d : V3StreamSpec) (words : List InstWord) : Prop :=
+  (if !v3StreamHasSecret d && d.hypers.isEmpty then True
+   else if d.entropies.isEmpty then
+     ConstantTimeNI
+       (fun (p1 p2 : List V3Val × List V3Val) =>
+         v3StreamDomain d p1.1 ∧ v3StreamDomain d p2.1 ∧
+         v3StreamInputsAdmissible d p1.1 p1.2 none ∧ v3StreamInputsAdmissible d p2.1 p2.2 none ∧
+         projectPublicState d.structs d.enums d.states p1.1 =
+           projectPublicState d.structs d.enums d.states p2.1 ∧
+         projectPublicDecls d.structs d.enums d.inputs p1.2 =
+           projectPublicDecls d.structs d.enums d.inputs p2.2)
+       (Rv64RunOutcome
+         (fun p => initV3StreamState d words p.1 p.2 none)
+         HALT_ADDR
+         (fun s' => (decodeV3StreamOut d s').map (fun q =>
+           (projectPublicState d.structs d.enums d.states q.1,
+            projectPublicDecls d.structs d.enums d.outputs q.2))))
+   else
+     ∀ tape : EntropyTape,
+       ConstantTimeNI
+         (fun (p1 p2 : List V3Val × List V3Val) =>
+           v3StreamDomain d p1.1 ∧ v3StreamDomain d p2.1 ∧
+           v3StreamInputsAdmissible d p1.1 p1.2 (some tape) ∧
+           v3StreamInputsAdmissible d p2.1 p2.2 (some tape) ∧
+           projectPublicState d.structs d.enums d.states p1.1 =
+             projectPublicState d.structs d.enums d.states p2.1 ∧
+           projectPublicDecls d.structs d.enums d.inputs p1.2 =
+             projectPublicDecls d.structs d.enums d.inputs p2.2)
+         (Rv64RunOutcome
+           (fun p => initV3StreamState d words p.1 p.2 (some tape))
+           HALT_ADDR
+           (fun s' => (decodeV3StreamOut d s').map (fun q =>
+             (projectPublicState d.structs d.enums d.states q.1,
+              projectPublicDecls d.structs d.enums d.outputs q.2))))) ∧
+  ∀ hc ∈ d.hypers,
+    if d.entropies.isEmpty then
+      v3StreamHyperClauseHolds d words hc none none
+    else
+      ∀ tape1 tape2 : EntropyTape,
+        v3StreamHyperClauseHolds d words hc (some tape1) (some tape2)
 
 /-- Canonical input chunk size `n` for cost/budget evaluation of a `V3StreamSpec`. -/
 def v3StreamInputSize (d : V3StreamSpec) (inp : List V3Val) : Nat :=
@@ -2980,6 +4163,40 @@ def v3RelateValSize : V3Val → Nat
   | .arr xs   => xs.length
   | _         => 1
 
+/-- Extract the admissible size range `(lo, hi)` of a `V3Type` for deploy budget checking. -/
+def v3TypeSizeRange : V3Type → Nat × Nat
+  | .graded _ _ inner => v3TypeSizeRange inner
+  | .bytes minLen maxLen => (minLen, maxLen)
+  | .array _ minLen maxLen => (minLen, maxLen)
+  | _ => (1, 1)
+
+/-- Deterministic bounded RV64IM execution until `HALT_ADDR` (computable, zero `Classical.choice`). -/
+def runUntilHaltAux : Nat → MachineState → Option MachineState
+  | 0, s => if s.pc == HALT_ADDR then some s else none
+  | k + 1, s =>
+    if s.pc == HALT_ADDR then some s
+    else
+      match step s with
+      | none => none
+      | some s' => runUntilHaltAux k s'
+
+/-- Direct binary-backed forward/inverse function for `V3RelateSpec` derived deterministically
+    from executing `words` up to `cb.totalSteps` and decoding via `decodeV3RelateOut`. -/
+def v3RelateRunBin (d : V3RelateSpec) (words : List InstWord) (cb : CostBound)
+    (isInverse : Bool) (v : V3Val) : Option V3Val :=
+  let inTy := if isInverse then d.rhs.ty else d.lhs.ty
+  if !V3Val.hasTypeBool d.structs d.enums V3_TYPE_FUEL v inTy then none
+  else
+    let (_, hiL) := v3TypeSizeRange d.lhs.ty
+    let (_, hiR) := v3TypeSizeRange d.rhs.ty
+    let maxSteps := cb.totalSteps (max (v3RelateValSize v) (max hiL hiR))
+    match runUntilHaltAux maxSteps (initV3RelateState d words isInverse v) with
+    | none => none
+    | some s' =>
+      match decodeV3RelateOut d isInverse s' with
+      | some (0#64, some outVal) => some outVal
+      | _ => none
+
 /-- Lossless desugaring of a `V3ProtocolSpec` into its underlying `V3MachineSpec`
     (matching Core #4 multiparty session desugaring). -/
 def V3ProtocolSpec.toMachineSpec (d : V3ProtocolSpec) : V3MachineSpec :=
@@ -2998,37 +4215,73 @@ def V3ProtocolSpec.toMachineSpec (d : V3ProtocolSpec) : V3MachineSpec :=
     hypers      := []
     handlers    := d.steps }
 
+/-- Lift a child machine inside `V3ComposeSpec` so it inherits top-level parent `params`,
+    `structs`, `enums`, and `defs` whenever its local decls omit them (while preserving child overrides). -/
+def v3ComposeChildSpec (d : V3ComposeSpec) (child : V3MachineSpec) : V3MachineSpec :=
+  let parentParams := d.params.filter (fun p => !child.params.any (fun cp => cp.name == p.name))
+  let parentStructs := d.structs.filter (fun s => !child.structs.any (fun cs => cs.name == s.name))
+  let parentEnums := d.enums.filter (fun e => !child.enums.any (fun ce => ce.name == e.name))
+  let parentDefs := d.defs.filter (fun f => !child.defs.any (fun cf => cf.name == f.name))
+  { child with
+    params  := parentParams ++ child.params
+    structs := child.structs ++ parentStructs
+    enums   := child.enums ++ parentEnums
+    defs    := child.defs ++ parentDefs }
+
+/-- Synthesize canonical compose-level exposed effect declarations (unique external tag `k`
+    matching 0-indexed position in `d.exposedEffects`). -/
+def v3ComposeExposedEffectDecls (d : V3ComposeSpec) : List V3EffectDecl :=
+  let rec go : Nat → List (String × String × String) → List V3EffectDecl
+    | _, [] => []
+    | k, (srcAlias, srcEff, extName) :: rest =>
+      let cur := match d.children.find? (fun c => c.1 == srcAlias) with
+        | none => []
+        | some (_, rawChild) =>
+          let child := v3ComposeChildSpec d rawChild
+          match child.effects.find? (fun ed => ed.name == srcEff) with
+          | none => []
+          | some ed => [{ ed with name := extName, tag := k }]
+      cur ++ go (k + 1) rest
+  go 0 d.exposedEffects
+
 /-- Flattened state list across all children of a `V3ComposeSpec`. -/
 def v3ComposeAllStates (d : V3ComposeSpec) : List V3StateDecl :=
   (d.children.map (fun c => c.2.states)).flatten
 
-/-- Canonical initial composite state across all children of a `V3ComposeSpec`. -/
+/-- Canonical initial composite state across all children of a `V3ComposeSpec`
+    (with parent declaration inheritance via `v3ComposeChildSpec`). -/
 def v3ComposeInitState (d : V3ComposeSpec) : Option (List (List V3Val)) :=
   let rec go : List (String × V3MachineSpec) → Option (List (List V3Val))
     | [] => some []
     | (_, child) :: rest =>
-      match v3MachineInitState child, go rest with
+      match v3MachineInitState (v3ComposeChildSpec d child), go rest with
       | some cSt, some rSt => some (cSt :: rSt)
       | _, _               => none
   go d.children
 
 /-- Build evaluation environment for `V3ComposeSpec` invariants and ensures. -/
-def v3ComposeEnv (d : V3ComposeSpec) (st : List (List V3Val)) : V3Env :=
+def v3ComposeEnv (d : V3ComposeSpec) (st : List (List V3Val))
+    (traceEffs : List V3EffectEvent := []) : V3Env :=
   let paramBs := evalV3Params d.structs d.enums d.defs d.params
   let childBs := (d.children.zipWith (fun c cSt =>
     let fields := c.2.states.zipWith (fun sd v => (sd.name, v)) cSt
     (c.1, V3Val.structVal c.2.name fields) :: fields) st).flatten
-  { vars := childBs ++ paramBs, oldVars := childBs ++ paramBs,
-    defs := d.defs, structs := d.structs, enums := d.enums }
+  { locals       := []
+    vars         := childBs ++ paramBs
+    oldVars      := childBs ++ paramBs
+    defs         := d.defs
+    structs      := d.structs
+    enums        := d.enums
+    traceEffects := traceEffs }
 
-/-- Admissible composite state domain for a `V3ComposeSpec`. -/
+/-- Admissible composite state domain for a `V3ComposeSpec` (using `v3ComposeChildSpec`). -/
 def v3ComposeDomain (d : V3ComposeSpec) (st : List (List V3Val)) : Prop :=
   d.children ≠ [] ∧
   d.maxHops ≤ MAX_HOPS_LIMIT ∧
   v3ParamsValid d.structs d.enums d.defs d.params ∧
   st.length = d.children.length ∧
   (∀ (i : Nat) (hc : i < d.children.length) (hs : i < st.length),
-    v3MachineDomain (d.children[i]'hc).2 (st[i]'hs)) ∧
+    v3MachineDomain (v3ComposeChildSpec d (d.children[i]'hc).2) (st[i]'hs)) ∧
   ∀ inv ∈ d.invariants, evalV3Pred (v3ComposeEnv d st) inv
 
 /-- Look up an exposed handler on `V3ComposeSpec` by `cmdId`. -/
@@ -3041,17 +4294,33 @@ def v3ComposeCmdArgsValid (d : V3ComposeSpec) (cmd : Word) (args : List V3Val) :
   | some eh => v3DeclsMatchVals d.structs d.enums eh.params args
   | none    => True
 
+/-- Expected reply `okTy` for a `V3ComposeSpec` command (from target child handler). -/
+def v3ComposeCmdOkTy (d : V3ComposeSpec) (cmd : Word) : V3Type :=
+  match lookupV3ExposedHandler d.exposedHandlers cmd.toNat with
+  | none => .unit
+  | some eh =>
+    match d.children.find? (fun c => c.1 == eh.targetAlias) with
+    | none => .unit
+    | some (_, child) =>
+      match child.handlers.find? (fun h => h.name == eh.targetCmd) with
+      | some h => h.okTy
+      | none   => .unit
+
 /-- Encode a composite state into flat RV64IM words (concatenation of child states). -/
 def encodeV3ComposeState (d : V3ComposeSpec) (st : List (List V3Val)) : List Word :=
-  (d.children.zipWith (fun c cSt => encodeV3State c.2.structs c.2.enums c.2.states cSt) st).flatten
+  (d.children.zipWith (fun c cSt =>
+    let ch := v3ComposeChildSpec d c.2
+    encodeV3State ch.structs ch.enums ch.states cSt) st).flatten
 
-/-- Decode a composite state from RV64IM memory starting at `OUT_BASE`. -/
+/-- Decode a composite state from RV64IM memory starting at `OUT_BASE` (bounded by `V3_OUT_MAX_WORDS`). -/
 def decodeV3ComposeStateFromMem (d : V3ComposeSpec) (m : Word → BitVec 8) :
     Option (List (List V3Val) × Nat) :=
   let rec go : List (String × V3MachineSpec) → Nat → Option (List (List V3Val) × Nat)
     | [], off => some ([], off)
-    | (_, child) :: rest, off =>
-      match decodeV3ValsFromMem child.structs child.enums OUT_BASE m (child.states.map (·.ty)) off with
+    | (_, rawChild) :: rest, off =>
+      let child := v3ComposeChildSpec d rawChild
+      match decodeV3ValsFromMem child.structs child.enums OUT_BASE m (child.states.map (·.ty))
+              off V3_OUT_MAX_WORDS with
       | none => none
       | some (cSt, off') =>
         match go rest off' with
@@ -3059,97 +4328,242 @@ def decodeV3ComposeStateFromMem (d : V3ComposeSpec) (m : Word → BitVec 8) :
         | some (rSt, fin) => some (cSt :: rSt, fin)
   go d.children 0
 
-/-- Decoded observable result of one `V3ComposeSpec` transition. -/
+/-- Decoded observable result of one `V3ComposeSpec` transition (exact typed `reply` and decoded `effects`). -/
 structure V3ComposeOut where
   status    : U64
-  reply     : U64
+  reply     : Option V3Val
   postState : List (List V3Val)
-  effects   : List EffectRecord
+  effects   : List V3EffectEvent
   deriving Repr
 
-/-- Bounded routed effect propagation (`≤ hops` hops) across `V3ComposeSpec.children`. -/
+/-- Strictly fail-closed RV64IM output decoder for `V3ComposeSpec`:
+    - Decodes composite `postState` from `OUT_BASE`
+    - Decodes `reply` from `x11` (when scalar) or `OUT_BASE + 8 * nextOff` (when non-scalar)
+    - Decodes EVERY emitted `EffectRecord` via fail-closed `decodeV3EffectRecord?` against `v3ComposeExposedEffectDecls d`. -/
+def decodeV3ComposeOut (d : V3ComposeSpec) (cmd : Word) (s' : MachineState) :
+    Option V3ComposeOut :=
+  let status := s'.getReg .x10
+  let effCount := (s'.getReg .x12).toNat
+  if effCount > MAX_EFFECTS then none
+  else
+    match decodeV3ComposeStateFromMem d s'.mem with
+    | none => none
+    | some (postSt, nextOff) =>
+      match mapOptionM (decodeV3EffectRecord? d.structs d.enums (v3ComposeExposedEffectDecls d))
+              (readEffects s'.mem effCount) with
+      | none => none
+      | some effs =>
+        if status == 0#64 then
+          let okTy := v3ComposeCmdOkTy d cmd
+          let repOpt :=
+            if isV3SingleScalarType d.structs d.enums V3_TYPE_FUEL okTy then
+              (decodeV3Val d.structs d.enums okTy [s'.getReg .x11]).map Prod.fst
+            else
+              (decodeV3ValFromMemAux d.structs d.enums OUT_BASE s'.mem V3_OUT_MAX_WORDS
+                V3_TYPE_FUEL okTy nextOff).map Prod.fst
+          match repOpt with
+          | none => none
+          | some repV =>
+            some { status := status, reply := some repV, postState := postSt, effects := effs }
+        else if status == 1#64 then
+          some { status := status, reply := none, postState := postSt, effects := effs }
+        else
+          none
+
+theorem decodeV3ComposeOut_effects_length {d : V3ComposeSpec} {cmd : Word}
+    {s' : MachineState} {out : V3ComposeOut}
+    (h : decodeV3ComposeOut d cmd s' = some out) :
+    out.effects.length = (s'.getReg .x12).toNat := by
+  unfold decodeV3ComposeOut at h
+  dsimp only at h
+  split at h
+  · cases h
+  · cases hst : decodeV3ComposeStateFromMem d s'.mem with
+    | none => rw [hst] at h; cases h
+    | some p =>
+      rw [hst] at h
+      dsimp only at h
+      cases heff : mapOptionM (decodeV3EffectRecord? d.structs d.enums (v3ComposeExposedEffectDecls d))
+          (readEffects s'.mem (s'.getReg .x12).toNat) with
+      | none => rw [heff] at h; cases h
+      | some effs =>
+        rw [heff] at h
+        dsimp only at h
+        have hlen : effs.length = (s'.getReg .x12).toNat := by
+          have hm := mapOptionM_length
+            (decodeV3EffectRecord? d.structs d.enums (v3ComposeExposedEffectDecls d)) heff
+          simpa [readEffects, readEffectsAt] using hm
+        split at h
+        · cases hrep : (if isV3SingleScalarType d.structs d.enums V3_TYPE_FUEL (v3ComposeCmdOkTy d cmd) then
+              (decodeV3Val d.structs d.enums (v3ComposeCmdOkTy d cmd) [s'.getReg .x11]).map Prod.fst
+            else
+              (decodeV3ValFromMemAux d.structs d.enums OUT_BASE s'.mem V3_OUT_MAX_WORDS
+                V3_TYPE_FUEL (v3ComposeCmdOkTy d cmd) p.2).map Prod.fst) with
+          | none => rw [hrep] at h; cases h
+          | some repV =>
+            rw [hrep] at h
+            simp only [Option.some.injEq] at h
+            subst h
+            exact hlen
+        · split at h
+          · simp only [Option.some.injEq] at h
+            subst h
+            exact hlen
+          · cases h
+
+/-- Project routed effect arguments onto a destination handler's parameters using `edge.argMap`
+    (or prefix projection when `edge.argMap` is empty, strictly validated by `v3DeclsMatchVals`). -/
+private def v3RouteCallArgs (edge : V3RouteEdge) (evArgs : List V3Val) (dstArity : Nat) :
+    List V3Val :=
+  if edge.argMap.isEmpty then evArgs.take dstArity
+  else edge.argMap.map (fun i => evArgs.getD i .err)
+
+/-- Fan-out execution of ALL matching `V3RouteEdge`s for a single emitted event `(srcAlias, ev)`.
+    Sets `rejected = true` if ANY routed child rejects (`dstOut.status = 1#64`) for atomic rollback! -/
+def RouteV3EdgeFanout (d : V3ComposeSpec) (ev : V3EffectEvent) :
+    List V3RouteEdge → List (List V3Val) → List (String × V3EffectEvent) →
+    List (List V3Val) → List (String × V3EffectEvent) → Bool → Prop
+  | [], st, accPending, stOut, outPending, rejected =>
+    stOut = st ∧ outPending = accPending ∧ rejected = false
+  | edge :: restEdges, st, accPending, stOut, outPending, rejected =>
+    match d.children.findIdx? (fun c => c.1 == edge.dstAlias) with
+    | none => False
+    | some dstIdx =>
+      match d.children[dstIdx]?, st[dstIdx]? with
+      | some (_, rawDstMach), some dstSt =>
+        let dstMach := v3ComposeChildSpec d rawDstMach
+        match dstMach.handlers.find? (fun h => h.name == edge.dstCmd) with
+        | none => False
+        | some dstH =>
+          let callArgs := v3RouteCallArgs edge ev.args dstH.params.length
+          v3DeclsMatchVals dstMach.structs dstMach.enums dstH.params callArgs ∧
+          ∃ dstOut,
+            denoteV3MachineValid dstMach dstSt (BitVec.ofNat 64 dstH.cmdId) callArgs dstOut ∧
+            v3MachineDomain dstMach dstOut.postState ∧
+            if dstOut.status == 1#64 then
+              stOut = st ∧ outPending = [] ∧ rejected = true
+            else
+              let st' := st.set dstIdx dstOut.postState
+              let acc' := accPending ++ dstOut.effects.map (fun e => (edge.dstAlias, e))
+              RouteV3EdgeFanout d ev restEdges st' acc' stOut outPending rejected
+      | _, _ => False
+
+/-- Look up all exposed external effects matching `(srcAlias, ev.name)` with canonical external tag `k`. -/
+private def v3ComposeMatchExposed (d : V3ComposeSpec) (srcAlias : String) (ev : V3EffectEvent) :
+    List V3EffectEvent :=
+  let rec go : Nat → List (String × String × String) → List V3EffectEvent
+    | _, [] => []
+    | k, (sa, se, extName) :: rest =>
+      let cur := if sa == srcAlias && se == ev.name then
+        [{ name := extName, tag := k, args := ev.args }]
+      else []
+      cur ++ go (k + 1) rest
+  go 0 d.exposedEffects
+
+/-- Bounded routed effect propagation (`≤ hops` hops) across `V3ComposeSpec.children`:
+    - Fans out across ALL matching edges (`d.routes.filter`, NOT just `find?`!).
+    - Tracks `rejected : Bool` and aborts atomically if ANY routed child returns `status = 1#64`!
+    - Preserves exact external `(name, tag, args)` for every exposed effect! -/
 def RouteV3Effects (d : V3ComposeSpec) :
     Nat → List (List V3Val) → List (String × V3EffectEvent) →
-    List (List V3Val) → List V3EffectEvent → Prop
-  | _, st, [], stFin, expEffs =>
-    stFin = st ∧ expEffs = []
-  | 0, _, _ :: _, _, _ => False
-  | hops + 1, st, (srcAlias, ev) :: pending, stFin, expEffs =>
-    let exposed := d.exposedEffects.filterMap (fun ee =>
-      if ee.1 == srcAlias && ee.2.1 == ev.name then
-        some { ev with name := ee.2.2 }
-      else none)
-    match d.routes.find? (fun r => r.srcAlias == srcAlias && r.srcEff == ev.name) with
-    | none =>
-      ∃ restExp,
-        RouteV3Effects d hops st pending stFin restExp ∧
-        expEffs = exposed ++ restExp
-    | some edge =>
-      match d.children.findIdx? (fun c => c.1 == edge.dstAlias) with
-      | none => False
-      | some dstIdx =>
-        match d.children[dstIdx]?, st[dstIdx]? with
-        | some (_, dstMach), some dstSt =>
-          match dstMach.handlers.find? (fun h => h.name == edge.dstCmd) with
-          | none => False
-          | some dstH =>
-            ∃ dstOut restExp,
-              denoteV3MachineValid dstMach dstSt (BitVec.ofNat 64 dstH.cmdId) ev.args dstOut ∧
-              v3MachineDomain dstMach dstOut.postState ∧
-              let st' := st.set dstIdx dstOut.postState
-              let newPending := pending ++ dstOut.effects.map (fun e => (edge.dstAlias, e))
-              RouteV3Effects d hops st' newPending stFin restExp ∧
-              expEffs = exposed ++ restExp
-        | _, _ => False
+    List (List V3Val) → List V3EffectEvent → Bool → Prop
+  | _, st, [], stFin, expEffs, rejected =>
+    stFin = st ∧ expEffs = [] ∧ rejected = false
+  | 0, _, _ :: _, _, _, _ => False
+  | hops + 1, st, (srcAlias, ev) :: pending, stFin, expEffs, rejected =>
+    let exposed := v3ComposeMatchExposed d srcAlias ev
+    let matching := d.routes.filter (fun r => r.srcAlias == srcAlias && r.srcEff == ev.name)
+    ∃ stMid fanPending fanRej,
+      RouteV3EdgeFanout d ev matching st [] stMid fanPending fanRej ∧
+      if fanRej then
+        stFin = st ∧ expEffs = [] ∧ rejected = true
+      else
+        ∃ restExp,
+          RouteV3Effects d hops stMid (pending ++ fanPending) stFin restExp rejected ∧
+          expEffs = if rejected then [] else exposed ++ restExp
 
-/-- Single-step composite transition validity relation for a `V3ComposeSpec`. -/
+/-- Single-step composite transition validity relation for a `V3ComposeSpec`:
+    - Strictly constrains `out.reply = targetOut.reply` (never unconstrained!).
+    - Enforces EXACT per-record equality `out.effects = expEffs` (name, tag, AND decoded args!).
+    - Rejects atomically (`status = 1#64, reply = none, postState = st, effects = []`) whenever
+      the target child OR ANY routed fan-out child rejects! -/
 def denoteV3ComposeValid (d : V3ComposeSpec) (st : List (List V3Val)) (cmd : Word)
     (args : List V3Val) (out : V3ComposeOut) : Prop :=
   match lookupV3ExposedHandler d.exposedHandlers cmd.toNat with
   | none =>
-    out.status = 1#64 ∧ out.reply = 0#64 ∧ out.postState = st ∧ out.effects = []
+    out.status = 1#64 ∧ out.reply = none ∧ out.postState = st ∧ out.effects = []
   | some eh =>
     match d.children.findIdx? (fun c => c.1 == eh.targetAlias) with
     | none => False
     | some idx =>
       match d.children[idx]?, st[idx]? with
-      | some (_, targetMach), some targetSt =>
+      | some (_, rawTargetMach), some targetSt =>
+        let targetMach := v3ComposeChildSpec d rawTargetMach
         match targetMach.handlers.find? (fun h => h.name == eh.targetCmd) with
         | none => False
         | some targetH =>
           let paramBs := evalV3Params d.structs d.enums d.defs d.params
           let argBs := eh.params.zipWith (fun p v => (p.name, v)) args
-          let envArg : V3Env := { vars := argBs ++ paramBs, defs := d.defs,
+          let envArg : V3Env := { locals := argBs, vars := paramBs, defs := d.defs,
                                   structs := d.structs, enums := d.enums }
           let callArgs :=
             if eh.argExprs.isEmpty then args
             else eh.argExprs.map (evalV3Expr V3_EVAL_FUEL envArg)
           (∀ a ∈ callArgs, a ≠ .err) ∧
-          ∃ targetOut expEffs,
+          v3DeclsMatchVals targetMach.structs targetMach.enums targetH.params callArgs ∧
+          ∃ targetOut,
             denoteV3MachineValid targetMach targetSt (BitVec.ofNat 64 targetH.cmdId) callArgs targetOut ∧
             v3MachineDomain targetMach targetOut.postState ∧
             if targetOut.status == 1#64 then
-              out.status = 1#64 ∧ out.reply = 0#64 ∧ out.postState = st ∧ out.effects = []
+              out.status = 1#64 ∧ out.reply = none ∧ out.postState = st ∧ out.effects = []
             else
               let st1 := st.set idx targetOut.postState
-              RouteV3Effects d d.maxHops st1
-                (targetOut.effects.map (fun e => (eh.targetAlias, e)))
-                out.postState expEffs ∧
-              out.status = 0#64 ∧
-              out.effects.length = expEffs.length ∧
-              (∀ ens ∈ d.ensures, evalV3Pred (v3ComposeEnv d out.postState) ens)
+              ∃ stFin expEffs routeRej,
+                RouteV3Effects d d.maxHops st1
+                  (targetOut.effects.map (fun e => (eh.targetAlias, e)))
+                  stFin expEffs routeRej ∧
+                if routeRej then
+                  out.status = 1#64 ∧ out.reply = none ∧ out.postState = st ∧ out.effects = []
+                else
+                  out.status = 0#64 ∧
+                  out.reply = targetOut.reply ∧
+                  out.postState = stFin ∧
+                  out.effects = expEffs ∧
+                  (∀ ens ∈ d.ensures, evalV3Pred (v3ComposeEnv d out.postState out.effects) ens)
       | _, _ => False
 
-/-- Canonical state size for `V3ComposeSpec`. -/
-def v3ComposeStateSize (d : V3ComposeSpec) : Nat :=
-  max 1 (d.children.map (fun c => v3MachineStateWordLen c.2)).sum
+/-- Inductive reachability from `v3ComposeInitState d` via valid accepting composite transitions. -/
+inductive ReachableComposeFromInitV3 (d : V3ComposeSpec) : List (List V3Val) → Prop where
+  | init {st0 : List (List V3Val)}
+      (hinit : v3ComposeInitState d = some st0)
+      (hdom : v3ComposeDomain d st0) :
+      ReachableComposeFromInitV3 d st0
+  | step {st st' : List (List V3Val)} {cmd : Word} {args : List V3Val} {out : V3ComposeOut}
+      (hreach : ReachableComposeFromInitV3 d st)
+      (hargs : v3ComposeCmdArgsValid d cmd args)
+      (hval : denoteV3ComposeValid d st cmd args out)
+      (hok : out.status = 0#64)
+      (hpost : out.postState = st')
+      (hdom' : v3ComposeDomain d st') :
+      ReachableComposeFromInitV3 d st'
 
-/-- Convert a `V3CrnRule` (with positive integer rate) into a `PopulationCrn.CrnRule String`. -/
-def V3CrnRule.toPopRule (r : V3CrnRule) : Wrela.Semantics.PopulationCrn.CrnRule String :=
-  { reactants := r.reactants
-    products  := r.products
-    rateNum   := if 0 < r.rateNum then r.rateNum.toNat else 0
-    rateDen   := r.rateDen }
+/-- Canonical state size for `V3ComposeSpec` (using `v3ComposeChildSpec`). -/
+def v3ComposeStateSize (d : V3ComposeSpec) : Nat :=
+  max 1 (d.children.map (fun c => v3MachineStateWordLen (v3ComposeChildSpec d c.2))).sum
+
+/-- Species names of a `V3CrnSpec` (from its primary species enum). -/
+def v3CrnSpeciesNames (d : V3CrnSpec) : List String :=
+  match d.enums.head? with
+  | some ed => ed.variants.map Prod.fst
+  | none    => []
+
+/-- Check that every rule in `d.rules` has positive rational rate AND valid declared species names. -/
+def v3CrnRulesWellFormed (d : V3CrnSpec) : Prop :=
+  let species := v3CrnSpeciesNames d
+  ∀ r ∈ d.rules,
+    0 < r.rateNum ∧ 0 < r.rateDen ∧
+    (species ≠ [] →
+      (∀ s ∈ r.reactants, s ∈ species) ∧ (∀ s ∈ r.products, s ∈ species))
 
 /-- Synthesize `V3StateDecl`s combining CRN populations (as `Bag`) and declared `states`. -/
 def v3CrnAllStates (d : V3CrnSpec) : List V3StateDecl :=
@@ -3176,7 +4590,7 @@ def v3CrnInitState (d : V3CrnSpec) : Option (List V3Val) :=
     | [] => some []
     | sd :: rest =>
       let raw := match sd.init with
-        | some e => coerceV3ValToType d.structs d.enums 8 (evalV3Expr V3_EVAL_FUEL env0 e) sd.ty
+        | some e => coerceV3ValToType d.structs d.enums V3_TYPE_FUEL (evalV3Expr V3_EVAL_FUEL env0 e) sd.ty
         | none   => defaultV3Val d.structs d.enums V3_TYPE_FUEL sd.ty
       if V3Val.hasTypeBool d.structs d.enums V3_TYPE_FUEL raw sd.ty then
         (go rest).map (raw :: ·)
@@ -3200,18 +4614,78 @@ def V3CrnSpec.toMachineView (d : V3CrnSpec) : V3MachineSpec :=
     hypers      := []
     handlers    := d.handlers }
 
-/-- Admissible state domain for a `V3CrnSpec`: positive CRN rates + valid populations + invariants. -/
+/-- Admissible state domain for a `V3CrnSpec`: positive CRN rates, valid species, populations, & invariants. -/
 def v3CrnDomain (d : V3CrnSpec) (st : List V3Val) : Prop :=
   d.populations ≠ [] ∧
   d.rules ≠ [] ∧
-  (∀ r ∈ d.rules, 0 < r.rateNum ∧ 0 < r.rateDen) ∧
+  v3CrnRulesWellFormed d ∧
   v3MachineDomain d.toMachineView st
 
-/-- Single-step transition validity for a `V3CrnSpec` (enforcing handler stmts + `d.ensures`). -/
+/-- Detect whether a `V3Expr` calls `bag_from_counts` (identifying explicit population seeding handlers). -/
+private def v3ExprUsesBagSeed : V3Expr → Bool
+  | .call "bag_from_counts" _ => true
+  | .call _ args => v3ExprListUsesBagSeed args
+  | .old e => v3ExprUsesBagSeed e
+  | .unOp _ e => v3ExprUsesBagSeed e
+  | .binOp _ l r => v3ExprUsesBagSeed l || v3ExprUsesBagSeed r
+  | .ite c t f => v3ExprUsesBagSeed c || v3ExprUsesBagSeed t || v3ExprUsesBagSeed f
+  | .letIn _ v b => v3ExprUsesBagSeed v || v3ExprUsesBagSeed b
+  | _ => false
+where
+  v3ExprListUsesBagSeed : List V3Expr → Bool
+    | [] => false
+    | x :: xs => v3ExprUsesBagSeed x || v3ExprListUsesBagSeed xs
+
+private def v3StmtsUsesBagSeed : List V3Stmt → Bool
+  | [] => false
+  | .nextAssign _ val :: rest => v3ExprUsesBagSeed val || v3StmtsUsesBagSeed rest
+  | .letBind _ val :: rest => v3ExprUsesBagSeed val || v3StmtsUsesBagSeed rest
+  | .ifElse _ t e :: rest => v3StmtsUsesBagSeed t || v3StmtsUsesBagSeed e || v3StmtsUsesBagSeed rest
+  | _ :: rest => v3StmtsUsesBagSeed rest
+
+/-- Validate that every population bag transition `(st[pi] → postSt[pi])` of a non-seeding CRN
+    handler is either unchanged OR the exact result of firing a declared CRN rule `r ∈ d.rules`
+    via `Wrela.Semantics.PopulationCrn.applyRule r.toPopRule`! -/
+def v3CrnPopTransitionValid (d : V3CrnSpec) (st postSt : List V3Val) : Prop :=
+  let species := v3CrnSpeciesNames d
+  species ≠ [] →
+  ∀ (pi : Nat), pi < d.populations.length →
+    match st[pi]?, postSt[pi]? with
+    | some v1, some v2 =>
+      v2 = v1 ∨
+      ∃ (r : V3CrnRule) (b1 b2 : Wrela.Semantics.PopulationCrn.Bag String),
+        r ∈ d.rules ∧
+        v3BagValToPopBag species v1 = some b1 ∧
+        v3BagValToPopBag species v2 = some b2 ∧
+        Wrela.Semantics.PopulationCrn.applyRule r.toPopRule b1 = some b2
+    | _, _ => False
+
+/-- Single-step transition validity for a `V3CrnSpec`:
+    binds `crnRules := d.rules` (enabling `crn_step`), enforces `d.ensures`, AND validates
+    population bag transitions directly against `d.rules` via `PopulationCrn.applyRule`! -/
 def denoteV3CrnValid (d : V3CrnSpec) (st : List V3Val) (cmd : Word)
     (args : List V3Val) (out : V3MachineOut) : Prop :=
-  denoteV3MachineValid d.toMachineView st cmd args out ∧
-  (out.status = 0#64 → ∀ ens ∈ d.ensures, evalV3Pred (v3MachineStateEnv d.toMachineView out.postState) ens)
+  denoteV3MachineValid d.toMachineView st cmd args out none d.rules ∧
+  (out.status = 0#64 →
+    (∀ ens ∈ d.ensures, evalV3Pred (v3MachineStateEnv d.toMachineView out.postState [] none d.rules) ens) ∧
+    (match lookupV3Handler d.handlers cmd.toNat with
+     | some h => if v3StmtsUsesBagSeed h.stmts then True else v3CrnPopTransitionValid d st out.postState
+     | none   => True))
+
+/-- Inductive reachability from `v3CrnInitState d` via valid accepting CRN transitions. -/
+inductive ReachableCrnFromInitV3 (d : V3CrnSpec) : List V3Val → Prop where
+  | init {st0 : List V3Val}
+      (hinit : v3CrnInitState d = some st0)
+      (hdom : v3CrnDomain d st0) :
+      ReachableCrnFromInitV3 d st0
+  | step {st st' : List V3Val} {cmd : Word} {args : List V3Val} {out : V3MachineOut}
+      (hreach : ReachableCrnFromInitV3 d st)
+      (hargs : v3CmdArgsValid d.toMachineView cmd args)
+      (hval : denoteV3CrnValid d st cmd args out)
+      (hok : out.status = 0#64)
+      (hpost : out.postState = st')
+      (hdom' : v3CrnDomain d st') :
+      ReachableCrnFromInitV3 d st'
 
 /-- Canonical state size for `V3CrnSpec`. -/
 def v3CrnStateSize (d : V3CrnSpec) : Nat :=
@@ -3222,13 +4696,30 @@ def v3CrnStateSize (d : V3CrnSpec) : Nat :=
     (`TotalCorrectV3Spec`, `WithinBudgetV3Spec`, `NonVacuousV3`, `SpecImpossibleV3`)
     ============================================================================ -/
 
-/-- Behavioral total correctness obligation for a `V3MachineSpec`. -/
+/-- Behavioral total correctness obligation for a `V3MachineSpec`:
+    enforces hyperproperties & DeclassifyingNI (aligned on `tape`), backdoor-free self-stabilization,
+    external port contracts, multi-step trace invariance (`happens_before`), and per-step RV64IM execution. -/
 def TotalCorrectV3Machine (d : V3MachineSpec) (words : List InstWord) (cb : CostBound) : Prop :=
   cb.valid ∧
   words.length ≤ MAX_CODE_WORDS ∧
   v3MachineHyperObligation d words ∧
   v3MachineRecoverObligation d words cb ∧
   v3MachineExternObligation d ∧
+  (∀ (st : List V3Val) (tr : List V3EffectEvent) (cmd : Word) (args : List V3Val)
+     (steps : Nat) (s' : MachineState) (out : V3MachineOut),
+    ReachableTraceFromInitV3 d st tr →
+    v3CmdArgsValid d cmd args →
+    if d.entropies.isEmpty then
+      stepN steps (initV3MachineState d words st cmd args none) = some s' →
+      s'.pc = HALT_ADDR →
+      decodeV3MachineOut d (v3CmdOkTy d cmd) s' = some out →
+      v3MachineDomainTrace d out.postState (tr ++ out.effects)
+    else
+      ∀ tape : EntropyTape,
+        stepN steps (initV3MachineState d words st cmd args (some tape)) = some s' →
+        s'.pc = HALT_ADDR →
+        decodeV3MachineOut d (v3CmdOkTy d cmd) s' = some out →
+        v3MachineDomainTrace d out.postState (tr ++ out.effects)) ∧
   (∀ (st : List V3Val) (cmd : Word) (args : List V3Val),
     v3MachineDomain d st →
     v3CmdArgsValid d cmd args →
@@ -3240,7 +4731,7 @@ def TotalCorrectV3Machine (d : V3MachineSpec) (words : List InstWord) (cb : Cost
         (s'.getReg .x12).toNat ≤ MAX_EFFECTS ∧
         decodeV3MachineOut d (v3CmdOkTy d cmd) s' = some out ∧
         v3MachineDomain d out.postState ∧
-        denoteV3MachineValid d st cmd args out
+        denoteV3MachineValid d st cmd args out none
     else
       ∀ tape : EntropyTape,
         ∃ steps s' out,
@@ -3250,7 +4741,7 @@ def TotalCorrectV3Machine (d : V3MachineSpec) (words : List InstWord) (cb : Cost
           (s'.getReg .x12).toNat ≤ MAX_EFFECTS ∧
           decodeV3MachineOut d (v3CmdOkTy d cmd) s' = some out ∧
           v3MachineDomain d out.postState ∧
-          denoteV3MachineValid d st cmd args out)
+          denoteV3MachineValid d st cmd args out (some tape))
 
 /-- Unified behavioral total correctness obligation (`BehaviorId` layer) across ALL
     v3, v4, and v5+ specification kinds (`pure`, `machine`, `stream`, `relate`, `protocol`,
@@ -3264,13 +4755,15 @@ def TotalCorrectV3Spec (spec : V3Spec) (words : List InstWord) (cb : CostBound) 
     v3PureHyperObligation d words ∧
     (∀ (inp : List V3Val),
       v3PureDomain d inp →
+      (v3PureEncodeInputs d inp).1.length ≤ V3_IN_MAX_WORDS ∧
+      (v3PureEncodeInputs d inp).2.length ≤ 5 ∧
       if d.entropies.isEmpty then
         ∃ steps s' out,
           stepN steps (initV3PureState d words inp none) = some s' ∧
           s'.pc = HALT_ADDR ∧
           s'.cost.le (cb.eval (v3PureInputSize d inp)) ∧
           decodeV3PureOut d s' = some out ∧
-          v3PureSpecHolds d inp out
+          v3PureSpecHolds d inp out none
       else
         ∀ tape : EntropyTape,
           ∃ steps s' out,
@@ -3278,49 +4771,41 @@ def TotalCorrectV3Spec (spec : V3Spec) (words : List InstWord) (cb : CostBound) 
             s'.pc = HALT_ADDR ∧
             s'.cost.le (cb.eval (v3PureInputSize d inp)) ∧
             decodeV3PureOut d s' = some out ∧
-            v3PureSpecHolds d inp out)
+            v3PureSpecHolds d inp out (some tape))
   | .machine d => TotalCorrectV3Machine d words cb
   | .stream d =>
     cb.valid ∧
     words.length ≤ MAX_CODE_WORDS ∧
     d.productive = true ∧
     (∃ initSt, v3StreamInitState d = some initSt ∧ v3StreamDomain d initSt) ∧
-    (if !v3StreamHasSecret d && d.hypers.isEmpty then True
-     else
-       ConstantTimeNI
-         (fun (p1 p2 : List V3Val × List V3Val) =>
-           v3StreamDomain d p1.1 ∧ v3StreamDomain d p2.1 ∧
-           v3StreamInputsAdmissible d p1.1 p1.2 ∧ v3StreamInputsAdmissible d p2.1 p2.2 ∧
-           projectPublicState d.states p1.1 = projectPublicState d.states p2.1 ∧
-           projectPublicDecls d.inputs p1.2 = projectPublicDecls d.inputs p2.2)
-         (Rv64RunOutcome
-           (fun p => initV3StreamState d words p.1 p.2 none)
-           HALT_ADDR
-           (fun s' => (decodeV3StreamOut d s').map (fun q =>
-             (projectPublicState d.states q.1, projectPublicDecls d.outputs q.2))))) ∧
+    v3StreamHyperObligation d words ∧
     (∀ (st inp : List V3Val),
       v3StreamDomain d st →
-      v3StreamInputsAdmissible d st inp →
       if d.entropies.isEmpty then
+        v3StreamInputsAdmissible d st inp none →
         ∃ steps s' st' out,
           stepN steps (initV3StreamState d words st inp none) = some s' ∧
           s'.pc = HALT_ADDR ∧
           s'.cost.le (cb.eval (v3StreamInputSize d inp)) ∧
           decodeV3StreamOut d s' = some (st', out) ∧
           v3StreamDomain d st' ∧
-          v3StreamStepValid d st inp st' out
+          v3StreamStepValid d st inp st' out none
+            (if (s'.getReg .x12).toNat ≤ MAX_EFFECTS then readEffects s'.mem (s'.getReg .x12).toNat else [])
       else
         ∀ tape : EntropyTape,
+          v3StreamInputsAdmissible d st inp (some tape) →
           ∃ steps s' st' out,
             stepN steps (initV3StreamState d words st inp (some tape)) = some s' ∧
             s'.pc = HALT_ADDR ∧
             s'.cost.le (cb.eval (v3StreamInputSize d inp)) ∧
             decodeV3StreamOut d s' = some (st', out) ∧
             v3StreamDomain d st' ∧
-            v3StreamStepValid d st inp st' out)
+            v3StreamStepValid d st inp st' out (some tape)
+              (if (s'.getReg .x12).toNat ≤ MAX_EFFECTS then readEffects s'.mem (s'.getReg .x12).toNat else []))
   | .relate d =>
     cb.valid ∧
     words.length ≤ MAX_CODE_WORDS ∧
+    -- 1. Forward & inverse execution on all related pairs
     (∀ a b : V3Val,
       v3RelateHolds d a b →
       let sz := max (v3RelateValSize a) (v3RelateValSize b)
@@ -3334,9 +4819,40 @@ def TotalCorrectV3Spec (spec : V3Spec) (words : List InstWord) (cb : CostBound) 
         sI.pc = HALT_ADDR ∧
         sI.cost.le (cb.eval sz) ∧
         decodeV3RelateOut d true sI = some (0#64, some a))) ∧
-    (∃ fwd inv,
-      Wrela.Core.RelationsAndOwnership.RoundTripSound
-        { rel := v3RelateHolds d, fwd := fwd, inv := inv })
+    -- 2. Mandatory clean rejection (`status = 1#64`) within `cb` on ALL invalid / non-canonical inputs
+    (∀ a : V3Val,
+      V3Val.hasType d.structs d.enums a d.lhs.ty →
+      (¬ ∃ b : V3Val, v3RelateHolds d a b) →
+      ∃ stepsF sF,
+        stepN stepsF (initV3RelateState d words false a) = some sF ∧
+        sF.pc = HALT_ADDR ∧
+        sF.cost.le (cb.eval (v3RelateValSize a)) ∧
+        decodeV3RelateOut d false sF = some (1#64, none)) ∧
+    (∀ b : V3Val,
+      V3Val.hasType d.structs d.enums b d.rhs.ty →
+      (¬ ∃ a : V3Val, v3RelateHolds d a b) →
+      ∃ stepsI sI,
+        stepN stepsI (initV3RelateState d words true b) = some sI ∧
+        sI.pc = HALT_ADDR ∧
+        sI.cost.le (cb.eval (v3RelateValSize b)) ∧
+        decodeV3RelateOut d true sI = some (1#64, none)) ∧
+    -- 3. `RoundTripSound` bound DIRECTLY to binary-backed `v3RelateRunBin` (zero existential disconnect!)
+    Wrela.Core.RelationsAndOwnership.RoundTripSound
+      { rel := v3RelateHolds d
+        fwd := v3RelateRunBin d words cb false
+        inv := v3RelateRunBin d words cb true } ∧
+    -- 4. Evaluate EVERY declared `roundtrip` clause against `words` (`encode := fwdBin`, `decode := invBin`)
+    (∀ rt ∈ d.roundtrips,
+      let paramBs := evalV3Params d.structs d.enums d.defs d.params
+      let envRt : V3Env :=
+        { vars      := paramBs
+          oldVars   := paramBs
+          defs      := d.defs
+          structs   := d.structs
+          enums     := d.enums
+          relateFwd := some (v3RelateRunBin d words cb false)
+          relateInv := some (v3RelateRunBin d words cb true) }
+      evalV3Pred envRt rt.body)
   | .protocol d =>
     d.roles ≠ [] ∧
     TotalCorrectV3Machine d.toMachineSpec words cb
@@ -3350,24 +4866,20 @@ def TotalCorrectV3Spec (spec : V3Spec) (words : List InstWord) (cb : CostBound) 
       v3ComposeCmdArgsValid d cmd args →
       let ehParams := (lookupV3ExposedHandler d.exposedHandlers cmd.toNat).map (·.params) |>.getD []
       let (a0, a1, a2, extraWords) := encodeV3HandlerArgs d.structs d.enums ehParams args
-      ∃ steps s' postSt,
+      ∃ steps s' out,
         stepN steps (initMachineState words (encodeV3ComposeState d st ++ extraWords) cmd a0 a1 a2) = some s' ∧
         s'.pc = HALT_ADDR ∧
         s'.cost.le (cb.eval (v3ComposeStateSize d)) ∧
         (s'.getReg .x12).toNat ≤ MAX_EFFECTS ∧
-        decodeV3ComposeStateFromMem d s'.mem = some (postSt, (encodeV3ComposeState d postSt).length) ∧
-        v3ComposeDomain d postSt ∧
-        denoteV3ComposeValid d st cmd args
-          { status    := s'.getReg .x10
-            reply     := s'.getReg .x11
-            postState := postSt
-            effects   := readEffects s'.mem (s'.getReg .x12).toNat })
+        decodeV3ComposeOut d cmd s' = some out ∧
+        v3ComposeDomain d out.postState ∧
+        denoteV3ComposeValid d st cmd args out)
   | .crn d =>
     cb.valid ∧
     words.length ≤ MAX_CODE_WORDS ∧
     d.populations ≠ [] ∧
     d.rules ≠ [] ∧
-    (∀ r ∈ d.rules, 0 < r.rateNum ∧ 0 < r.rateDen) ∧
+    v3CrnRulesWellFormed d ∧
     (∀ (st : List V3Val) (cmd : Word) (args : List V3Val),
       v3CrnDomain d st →
       v3CmdArgsValid d.toMachineView cmd args →
@@ -3380,14 +4892,8 @@ def TotalCorrectV3Spec (spec : V3Spec) (words : List InstWord) (cb : CostBound) 
         v3CrnDomain d out.postState ∧
         denoteV3CrnValid d st cmd args out)
 
-/-- Extract the admissible size range `(lo, hi)` of a `V3Type` for deploy budget checking. -/
-def v3TypeSizeRange : V3Type → Nat × Nat
-  | .graded _ _ inner => v3TypeSizeRange inner
-  | .bytes minLen maxLen => (minLen, maxLen)
-  | .array _ minLen maxLen => (minLen, maxLen)
-  | _ => (1, 1)
-
-/-- Canonical `[lo, hi]` input/state size range for deploy-layer budget evaluation. -/
+/-- Canonical `[lo, hi]` input/state size range for deploy-layer budget evaluation.
+    For `.relate d`, spans `(min loL loR, max hiL hiR)` matching `max(|a|, |b|)`. -/
 def v3SpecSizeRange : V3Spec → Nat × Nat
   | .pure d =>
     match d.inputs.find? (fun p =>
@@ -3406,7 +4912,10 @@ def v3SpecSizeRange : V3Spec → Nat × Nat
       | _                         => false) with
     | some p => v3TypeSizeRange p.ty
     | none   => (1, 1)
-  | .relate d => v3TypeSizeRange d.lhs.ty
+  | .relate d =>
+    let (loL, hiL) := v3TypeSizeRange d.lhs.ty
+    let (loR, hiR) := v3TypeSizeRange d.rhs.ty
+    (min loL loR, max hiL hiR)
   | .protocol d =>
     let sz := v3MachineStateSize d.toMachineSpec
     (sz, sz)
@@ -3418,9 +4927,13 @@ def v3SpecSizeRange : V3Spec → Nat × Nat
     (sz, sz)
 
 /-- Strictly deploy-layer budget admissibility obligation (`DeployId` layer).
-    Checks `cb` against `deploy.stepBudget` and all optional deploy bounds
-    (`streamWithinSteps`, `encodeStepBudget`, `decodeStepBudget`, `expectedStepsNum`/`Den`)
-    across the admissible input size range of `spec`. -/
+    Preserves the exact 3-argument signature `(spec, deploy, cb)` for all emitted `Challenge.lean`
+    files while genuinely enforcing:
+    - `deploy.stepBudget`, `streamWithinSteps`, `encodeStepBudget`, `decodeStepBudget` over `[lo, hi]`
+    - `expectedStepsNum / expectedStepsDen` (`cb.totalSteps n * den ≤ num` over `[lo, hi]`) and optional `expectedStepBudget`
+    - Semantic effect count bound (`out.effects.length ≤ deploy.maxEffects`) across every valid
+      machine/protocol/compose/crn transition (which together with `TotalCorrectV3Spec` proves
+      `(s'.getReg .x12).toNat ≤ deploy.maxEffects` on `words`!). -/
 def WithinBudgetV3Spec (spec : V3Spec) (deploy : DeployBudgetV3Spec) (cb : CostBound) : Prop :=
   let (lo, hi) := v3SpecSizeRange spec
   cb.valid ∧
@@ -3437,64 +4950,242 @@ def WithinBudgetV3Spec (spec : V3Spec) (deploy : DeployBudgetV3Spec) (cb : CostB
    | some db => db.valid ∧ ∀ n, lo ≤ n → n ≤ hi → cb.totalSteps n ≤ db.eval n
    | none    => True) ∧
   (match deploy.expectedStepsNum, deploy.expectedStepsDen with
-   | some num, some den => 0 < num ∧ 0 < den
+   | some num, some den =>
+     0 < num ∧ 0 < den ∧ ∀ n, lo ≤ n → n ≤ hi → cb.totalSteps n * den ≤ num
    | none, none         => True
-   | _, _               => False)
+   | _, _               => False) ∧
+  (match deploy.expectedStepBudget with
+   | some eb => eb.valid ∧ ∀ n, lo ≤ n → n ≤ hi → cb.totalSteps n ≤ eb.eval n
+   | none    => True) ∧
+  (match spec with
+   | .machine d =>
+     if d.entropies.isEmpty then
+       ∀ st cmd args out,
+         v3MachineDomain d st → v3CmdArgsValid d cmd args →
+         denoteV3MachineValid d st cmd args out none →
+         out.effects.length ≤ deploy.maxEffects
+     else
+       ∀ tape st cmd args out,
+         v3MachineDomain d st → v3CmdArgsValid d cmd args →
+         denoteV3MachineValid d st cmd args out (some tape) →
+         out.effects.length ≤ deploy.maxEffects
+   | .protocol d =>
+     ∀ st cmd args out,
+       v3MachineDomain d.toMachineSpec st → v3CmdArgsValid d.toMachineSpec cmd args →
+       denoteV3MachineValid d.toMachineSpec st cmd args out none →
+       out.effects.length ≤ deploy.maxEffects
+   | .compose d =>
+     ∀ st cmd args out,
+       v3ComposeDomain d st → v3ComposeCmdArgsValid d cmd args →
+       denoteV3ComposeValid d st cmd args out →
+       out.effects.length ≤ deploy.maxEffects
+   | .crn d =>
+     ∀ st cmd args out,
+       v3CrnDomain d st → v3CmdArgsValid d.toMachineView cmd args →
+       denoteV3CrnValid d st cmd args out →
+       out.effects.length ≤ deploy.maxEffects
+   | _ => True)
 
-/-- Anti-vacuity obligation for a `V3MachineSpec` (including `ReachableFromInitV3`
-    accepting witnesses for every handler and rejecting witnesses for every guarded handler). -/
+/-- Direct binary-level effect-count deploy budget obligation: asserts that every halted RV64IM
+    transition of `words` emits at most `deploy.maxEffects` effects (`(s'.getReg .x12).toNat ≤ deploy.maxEffects`). -/
+def WithinEffectBudgetV3Spec (spec : V3Spec) (deploy : DeployBudgetV3Spec)
+    (words : List InstWord) : Prop :=
+  match spec with
+  | .machine d =>
+    ∀ st cmd args,
+      v3MachineDomain d st → v3CmdArgsValid d cmd args →
+      if d.entropies.isEmpty then
+        ∃ steps s',
+          stepN steps (initV3MachineState d words st cmd args none) = some s' ∧
+          s'.pc = HALT_ADDR ∧
+          (s'.getReg .x12).toNat ≤ deploy.maxEffects
+      else
+        ∀ tape : EntropyTape,
+          ∃ steps s',
+            stepN steps (initV3MachineState d words st cmd args (some tape)) = some s' ∧
+            s'.pc = HALT_ADDR ∧
+            (s'.getReg .x12).toNat ≤ deploy.maxEffects
+  | .protocol d =>
+    ∀ st cmd args,
+      v3MachineDomain d.toMachineSpec st → v3CmdArgsValid d.toMachineSpec cmd args →
+      ∃ steps s',
+        stepN steps (initV3MachineState d.toMachineSpec words st cmd args none) = some s' ∧
+        s'.pc = HALT_ADDR ∧
+        (s'.getReg .x12).toNat ≤ deploy.maxEffects
+  | .compose d =>
+    ∀ st cmd args,
+      v3ComposeDomain d st → v3ComposeCmdArgsValid d cmd args →
+      let ehParams := (lookupV3ExposedHandler d.exposedHandlers cmd.toNat).map (·.params) |>.getD []
+      let (a0, a1, a2, extraWords) := encodeV3HandlerArgs d.structs d.enums ehParams args
+      ∃ steps s',
+        stepN steps (initMachineState words (encodeV3ComposeState d st ++ extraWords) cmd a0 a1 a2) = some s' ∧
+        s'.pc = HALT_ADDR ∧
+        (s'.getReg .x12).toNat ≤ deploy.maxEffects
+  | .crn d =>
+    ∀ st cmd args,
+      v3CrnDomain d st → v3CmdArgsValid d.toMachineView cmd args →
+      ∃ steps s',
+        stepN steps (initV3MachineState d.toMachineView words st cmd args none) = some s' ∧
+        s'.pc = HALT_ADDR ∧
+        (s'.getReg .x12).toNat ≤ deploy.maxEffects
+  | _ => True
+
+/-- Direct randomized expected-step deploy budget obligation over any `FinDist EntropyTape`
+    grounded in `Wrela.Core.HyperProbReflect.expectedSteps` and `NNRat.le`. -/
+def WithinExpectedStepsV3Spec (spec : V3Spec) (deploy : DeployBudgetV3Spec)
+    (words : List InstWord) (tapeD : FinDist EntropyTape) : Prop :=
+  match spec, deploy.expectedStepsNum, deploy.expectedStepsDen with
+  | .pure d, some num, some den =>
+    ∃ (hden : 0 < den) (stepsOf : List V3Val → EntropyTape → Nat),
+      (∀ inp tape, v3PureDomain d inp →
+        ∃ s', stepN (stepsOf inp tape)
+          (initV3PureState d words inp (if d.entropies.isEmpty then none else some tape)) = some s' ∧
+          s'.pc = HALT_ADDR) ∧
+      ExpectedStepsBound (v3PureDomain d) tapeD stepsOf (fun _ => ⟨num, den, hden⟩)
+  | _, _, _ => True
+
+/-- Per-guard non-tautology & per-branch non-deadness witness for a `V3MachineSpec` handler:
+    - Every individual `.req cond` must fail cleanly (`evalV3PredFalse`) on some well-typed `(st, args)`
+      reaching it (blocking dead `require true` guards!).
+    - Every `.ifElse cond t e` must reach BOTH `true` and `false` branches on well-typed `(st, args)`
+      (blocking dead branches while preserving `recover` branches unreachable from clean `init`!). -/
+def v3StmtsGuardsNonDead (d : V3MachineSpec) (h : V3HandlerDef)
+    (pfx : List V3Stmt) : List V3Stmt → Prop
+  | [] => True
+  | .req cond :: rest =>
+    (∃ st args tape envMid em dec pers,
+      d.entropies.isEmpty = tape.isNone ∧
+      v3StatesMatchVals d.structs d.enums d.states st ∧
+      v3DeclsMatchVals d.structs d.enums h.params args ∧
+      ExecV3Stmts (v3HandlerEnv0 d h st args tape) pfx (.cont envMid em dec pers) ∧
+      evalV3PredFalse envMid cond) ∧
+    v3StmtsGuardsNonDead d h (pfx ++ [.req cond]) rest
+  | .ifElse cond t e :: rest =>
+    (∃ st args tape envMid em dec pers,
+      d.entropies.isEmpty = tape.isNone ∧
+      v3StatesMatchVals d.structs d.enums d.states st ∧
+      v3DeclsMatchVals d.structs d.enums h.params args ∧
+      ExecV3Stmts (v3HandlerEnv0 d h st args tape) pfx (.cont envMid em dec pers) ∧
+      evalV3Pred envMid cond) ∧
+    (∃ st args tape envMid em dec pers,
+      d.entropies.isEmpty = tape.isNone ∧
+      v3StatesMatchVals d.structs d.enums d.states st ∧
+      v3DeclsMatchVals d.structs d.enums h.params args ∧
+      ExecV3Stmts (v3HandlerEnv0 d h st args tape) pfx (.cont envMid em dec pers) ∧
+      evalV3PredFalse envMid cond) ∧
+    v3StmtsGuardsNonDead d h (pfx ++ [.req cond]) t ∧
+    v3StmtsGuardsNonDead d h (pfx ++ [.req (.unOp .not cond)]) e ∧
+    v3StmtsGuardsNonDead d h (pfx ++ [.ifElse cond t e]) rest
+  | s :: rest =>
+    v3StmtsGuardsNonDead d h (pfx ++ [s]) rest
+
+/-- Anti-vacuity obligation for a `V3MachineSpec`:
+    - Domain-totality on `d.invariants` (no `.err`/fuel exhaustion silently dropping states!)
+    - Reachable accepting witness for every handler (aligned with `d.entropies`)
+    - Reachable explicit guard-rejection witness (`denoteV3MachineRejectViaGuard`) AND
+      per-guard/branch non-deadness (`v3StmtsGuardsNonDead`) for every guarded handler! -/
 def NonVacuousV3Machine (d : V3MachineSpec) : Prop :=
   d.handlers ≠ [] ∧
+  (∀ st, v3StatesMatchVals d.structs d.enums d.states st →
+    ∀ inv ∈ d.invariants, evalV3PredTotal (v3MachineStateEnv d st) inv) ∧
   (∃ initSt, v3MachineInitState d = some initSt ∧ v3MachineDomain d initSt) ∧
   ∀ h ∈ d.handlers,
-    (∃ st args out,
+    (∃ st args tape out,
+      d.entropies.isEmpty = tape.isNone ∧
       ReachableFromInitV3 d st ∧
       v3DeclsMatchVals d.structs d.enums h.params args ∧
-      denoteV3MachineValid d st (BitVec.ofNat 64 h.cmdId) args out ∧
+      denoteV3MachineValid d st (BitVec.ofNat 64 h.cmdId) args out tape ∧
       out.status = 0#64 ∧
       v3MachineDomain d out.postState) ∧
     (v3HandlerHasGuards h = true →
-      ∃ st args out,
+      (∃ st args tape,
+        d.entropies.isEmpty = tape.isNone ∧
         ReachableFromInitV3 d st ∧
         v3DeclsMatchVals d.structs d.enums h.params args ∧
-        denoteV3MachineValid d st (BitVec.ofNat 64 h.cmdId) args out ∧
-        out.status = 1#64 ∧
-        v3MachineDomain d out.postState)
+        denoteV3MachineRejectViaGuard d st h args tape) ∧
+      v3StmtsGuardsNonDead d h [] h.stmts)
+
+/-- Helper: check if an exposed handler on `V3ComposeSpec` delegates to a guarded child handler. -/
+private def v3ComposeExposedHasGuards (d : V3ComposeSpec) (eh : V3ExposedHandler) : Bool :=
+  match d.children.find? (fun c => c.1 == eh.targetAlias) with
+  | none => false
+  | some (_, child) =>
+    match child.handlers.find? (fun h => h.name == eh.targetCmd) with
+    | some h => v3HandlerHasGuards h
+    | none   => false
 
 /-- Constitutional anti-vacuity obligation (`NonVacuousV3`) across all 7 v3+ spec kinds:
-    blocks empty/tautological pure ensures, Garden-of-Eden unreachable machine handlers,
-    dead reject guards, non-productive streams, trivial relations, empty protocols/compositions/CRNs. -/
+    - Enforces domain-totality (`evalV3PredTotal`, blocking `.err` domain shrinking) on all 7 kinds.
+    - Enforces reachability (`Reachable*FromInitV3`) across `machine`, `stream`, `protocol`, `compose`, `crn`.
+    - Blocks dead `require true` guards, dead `if` branches, tautological `relate` specs,
+      unexercised CRN rules, non-productive streams, and empty/tautological `ensures`. -/
 def NonVacuousV3 : V3Spec → Prop
   | .pure d =>
     d.ensures ≠ [] ∧
     d.outputs ≠ [] ∧
-    (∃ inp outGood, v3PureDomain d inp ∧ v3PureSpecHolds d inp outGood) ∧
-    (∃ inp outBad,
+    (∀ inp, v3DeclsMatchVals d.structs d.enums d.inputs inp →
+      ∀ req ∈ d.requires, evalV3PredTotal (v3PureEnv d inp []) req) ∧
+    (∃ inp tape outGood,
+      d.entropies.isEmpty = tape.isNone ∧
+      v3PureDomain d inp ∧ v3PureSpecHolds d inp outGood tape) ∧
+    (∃ inp tape outBad,
+      d.entropies.isEmpty = tape.isNone ∧
       v3PureDomain d inp ∧
       v3DeclsMatchVals d.structs d.enums d.outputs outBad ∧
-      ¬ v3PureEnsuresHolds d inp outBad)
+      ¬ v3PureEnsuresHolds d inp outBad tape)
   | .machine d => NonVacuousV3Machine d
   | .stream d =>
     d.productive = true ∧
     d.outputs ≠ [] ∧
+    (∀ st, v3StatesMatchVals d.structs d.enums d.states st →
+      ∀ inv ∈ d.invariants, evalV3PredTotal (v3StreamStateEnv d st) inv) ∧
+    (∀ st inp tape,
+      d.entropies.isEmpty = tape.isNone →
+      ReachableStreamFromInitV3 d st → v3DeclsMatchVals d.structs d.enums d.inputs inp →
+      let paramBs := evalV3Params d.structs d.enums d.defs d.params
+      let entBs := v3EntropyBindings d.entropies tape
+      let stBs := d.states.zipWith (fun sd v => (sd.name, v)) st
+      let inBs := d.inputs.zipWith (fun p v => (p.name, v)) inp
+      let envReq : V3Env := { locals := inBs, vars := stBs ++ entBs ++ paramBs,
+                              oldVars := stBs ++ entBs ++ paramBs,
+                              defs := d.defs, structs := d.structs, enums := d.enums }
+      (∀ req ∈ d.requires, evalV3PredTotal envReq req) ∧
+      (∀ req ∈ (v3StreamSplitLeadingReqs d.chunkStmts).1, evalV3PredTotal envReq req)) ∧
     (∃ initSt, v3StreamInitState d = some initSt ∧ v3StreamDomain d initSt) ∧
-    (∃ st inp st' outGood,
-      v3StreamDomain d st ∧
-      v3StreamInputsAdmissible d st inp ∧
-      v3StreamStepValid d st inp st' outGood ∧
+    (∃ st inp tape st' outGood,
+      d.entropies.isEmpty = tape.isNone ∧
+      ReachableStreamFromInitV3 d st ∧
+      v3StreamInputsAdmissible d st inp tape ∧
+      v3StreamStepValid d st inp st' outGood tape ∧
       v3StreamDomain d st') ∧
-    (∃ st inp st' outBad,
-      v3StreamDomain d st ∧
-      v3StreamInputsAdmissible d st inp ∧
+    (∃ st inp tape st' outBad,
+      d.entropies.isEmpty = tape.isNone ∧
+      ReachableStreamFromInitV3 d st ∧
+      v3StreamInputsAdmissible d st inp tape ∧
       v3StreamDomain d st' ∧
       v3DeclsMatchVals d.structs d.enums d.outputs outBad ∧
-      ¬ v3StreamStepValid d st inp st' outBad)
+      ¬ v3StreamStepValid d st inp st' outBad tape)
   | .relate d =>
     d.ensures ≠ [] ∧
+    (∀ a b, V3Val.hasType d.structs d.enums a d.lhs.ty →
+      V3Val.hasType d.structs d.enums b d.rhs.ty →
+      let paramBs := evalV3Params d.structs d.enums d.defs d.params
+      let env : V3Env :=
+        { vars := [(d.lhs.name, a), (d.rhs.name, b)] ++ paramBs
+          oldVars := [(d.lhs.name, a), (d.rhs.name, b)] ++ paramBs
+          defs := d.defs, structs := d.structs, enums := d.enums }
+      ∀ req ∈ d.requires, evalV3PredTotal env req) ∧
     (∃ a b, v3RelateHolds d a b) ∧
     (∃ a bBad,
+      v3ParamsValid d.structs d.enums d.defs d.params ∧
       V3Val.hasType d.structs d.enums a d.lhs.ty ∧
       V3Val.hasType d.structs d.enums bBad d.rhs.ty ∧
+      (let paramBs := evalV3Params d.structs d.enums d.defs d.params
+       let env : V3Env :=
+         { vars := [(d.lhs.name, a), (d.rhs.name, bBad)] ++ paramBs
+           oldVars := [(d.lhs.name, a), (d.rhs.name, bBad)] ++ paramBs
+           defs := d.defs, structs := d.structs, enums := d.enums }
+       ∀ req ∈ d.requires, evalV3Pred env req) ∧
       ¬ v3RelateHolds d a bBad)
   | .protocol d =>
     d.roles ≠ [] ∧
@@ -3502,48 +5193,156 @@ def NonVacuousV3 : V3Spec → Prop
   | .compose d =>
     d.children ≠ [] ∧
     d.exposedHandlers ≠ [] ∧
-    (∀ c ∈ d.children, NonVacuousV3Machine c.2) ∧
+    (∀ st, st.length = d.children.length →
+      (∀ (i : Nat) (hc : i < d.children.length) (hs : i < st.length),
+        v3StatesMatchVals (v3ComposeChildSpec d (d.children[i]'hc).2).structs
+          (v3ComposeChildSpec d (d.children[i]'hc).2).enums
+          (d.children[i]'hc).2.states (st[i]'hs)) →
+      ∀ inv ∈ d.invariants, evalV3PredTotal (v3ComposeEnv d st) inv) ∧
+    (∀ c ∈ d.children, NonVacuousV3Machine (v3ComposeChildSpec d c.2)) ∧
     (∃ initSt, v3ComposeInitState d = some initSt ∧ v3ComposeDomain d initSt) ∧
-    ∀ eh ∈ d.exposedHandlers,
-      ∃ st args out,
-        v3ComposeDomain d st ∧
+    (∀ eh ∈ d.exposedHandlers,
+      (∃ st args out,
+        ReachableComposeFromInitV3 d st ∧
         v3DeclsMatchVals d.structs d.enums eh.params args ∧
         denoteV3ComposeValid d st (BitVec.ofNat 64 eh.cmdId) args out ∧
         out.status = 0#64 ∧
-        v3ComposeDomain d out.postState
+        v3ComposeDomain d out.postState) ∧
+      (v3ComposeExposedHasGuards d eh = true →
+        ∃ st args out,
+          ReachableComposeFromInitV3 d st ∧
+          v3DeclsMatchVals d.structs d.enums eh.params args ∧
+          denoteV3ComposeValid d st (BitVec.ofNat 64 eh.cmdId) args out ∧
+          out.status = 1#64 ∧
+          v3ComposeDomain d out.postState)) ∧
+    (d.ensures ≠ [] →
+      ∃ stBad,
+        stBad.length = d.children.length ∧
+        (∀ (i : Nat) (hc : i < d.children.length) (hs : i < stBad.length),
+          v3StatesMatchVals (v3ComposeChildSpec d (d.children[i]'hc).2).structs
+            (v3ComposeChildSpec d (d.children[i]'hc).2).enums
+            (d.children[i]'hc).2.states (stBad[i]'hs)) ∧
+        ¬ (∀ ens ∈ d.ensures, evalV3Pred (v3ComposeEnv d stBad) ens))
   | .crn d =>
     d.populations ≠ [] ∧
     d.rules ≠ [] ∧
     d.handlers ≠ [] ∧
-    (∀ r ∈ d.rules, 0 < r.rateNum ∧ 0 < r.rateDen) ∧
+    v3CrnRulesWellFormed d ∧
+    (∀ st, v3StatesMatchVals d.structs d.enums (v3CrnAllStates d) st →
+      ∀ inv ∈ d.invariants, evalV3PredTotal (v3MachineStateEnv d.toMachineView st [] none d.rules) inv) ∧
     (∃ initSt, v3CrnInitState d = some initSt ∧ v3CrnDomain d initSt) ∧
-    ∀ h ∈ d.handlers,
-      ∃ st args out,
-        v3CrnDomain d st ∧
+    (∀ h ∈ d.handlers,
+      (∃ st args out,
+        ReachableCrnFromInitV3 d st ∧
         v3DeclsMatchVals d.structs d.enums h.params args ∧
         denoteV3CrnValid d st (BitVec.ofNat 64 h.cmdId) args out ∧
         out.status = 0#64 ∧
-        v3CrnDomain d out.postState
+        v3CrnDomain d out.postState) ∧
+      (v3HandlerHasGuards h = true →
+        ∃ st args out,
+          ReachableCrnFromInitV3 d st ∧
+          v3DeclsMatchVals d.structs d.enums h.params args ∧
+          denoteV3CrnValid d st (BitVec.ofNat 64 h.cmdId) args out ∧
+          out.status = 1#64 ∧
+          v3CrnDomain d out.postState)) ∧
+    (d.ensures ≠ [] →
+      ∃ stBad,
+        v3StatesMatchVals d.structs d.enums (v3CrnAllStates d) stBad ∧
+        ¬ (∀ ens ∈ d.ensures, evalV3Pred (v3MachineStateEnv d.toMachineView stBad [] none d.rules) ens)) ∧
+    (let species := v3CrnSpeciesNames d
+     species ≠ [] →
+       ∃ st cmd args out pi r b1 b2,
+         ReachableCrnFromInitV3 d st ∧
+         v3CmdArgsValid d.toMachineView cmd args ∧
+         denoteV3CrnValid d st cmd args out ∧
+         out.status = 0#64 ∧
+         pi < d.populations.length ∧
+         r ∈ d.rules ∧
+         (st[pi]?.bind (v3BagValToPopBag species)) = some b1 ∧
+         (out.postState[pi]?.bind (v3BagValToPopBag species)) = some b2 ∧
+         Wrela.Semantics.PopulationCrn.applyRule r.toPopRule b1 = some b2)
 
-/-- CAS refutation predicate for a `V3MachineSpec`. -/
+/-- CAS refutation predicate for a `V3MachineSpec` (covering unsatisfiable transitions,
+    unsatisfiable extern port obligations, secrecy/declassification conflicts, and vacuity). -/
 def SpecImpossibleV3Machine (d : V3MachineSpec) : Prop :=
   (∃ (st : List V3Val) (cmd : Word) (args : List V3Val),
     v3MachineDomain d st ∧
     v3CmdArgsValid d cmd args ∧
-    ∀ out : V3MachineOut, ¬ (denoteV3MachineValid d st cmd args out ∧ v3MachineDomain d out.postState)) ∨
+    if d.entropies.isEmpty then
+      ∀ out : V3MachineOut, ¬ (denoteV3MachineValid d st cmd args out none ∧ v3MachineDomain d out.postState)
+    else
+      ∃ tape : EntropyTape,
+        ∀ out : V3MachineOut, ¬ (denoteV3MachineValid d st cmd args out (some tape) ∧ v3MachineDomain d out.postState)) ∨
+  ¬ v3MachineExternObligation d ∨
+  (v3MachineHasSecret d = true ∧
+    ∃ (c1 c2 : V3MachineCall),
+      v3MachinePublicEq d c1 c2 ∧
+      if d.entropies.isEmpty then
+        v3MachineDeclassify d c1 none = v3MachineDeclassify d c2 none ∧
+        ∀ out1 out2 : V3MachineOut,
+          denoteV3MachineValid d c1.st c1.cmd c1.args out1 none →
+          denoteV3MachineValid d c2.st c2.cmd c2.args out2 none →
+          out1.status ≠ out2.status ∨
+          projectPublicState d.structs d.enums d.states out1.postState ≠
+            projectPublicState d.structs d.enums d.states out2.postState ∨
+          out1.reply.map (projectPublicVal d.structs d.enums (v3CmdOkTy d c1.cmd)) ≠
+            out2.reply.map (projectPublicVal d.structs d.enums (v3CmdOkTy d c1.cmd))
+      else
+        ∃ tape : EntropyTape,
+          v3MachineDeclassify d c1 (some tape) = v3MachineDeclassify d c2 (some tape) ∧
+          ∀ out1 out2 : V3MachineOut,
+            denoteV3MachineValid d c1.st c1.cmd c1.args out1 (some tape) →
+            denoteV3MachineValid d c2.st c2.cmd c2.args out2 (some tape) →
+            out1.status ≠ out2.status ∨
+            projectPublicState d.structs d.enums d.states out1.postState ≠
+              projectPublicState d.structs d.enums d.states out2.postState ∨
+            out1.reply.map (projectPublicVal d.structs d.enums (v3CmdOkTy d c1.cmd)) ≠
+              out2.reply.map (projectPublicVal d.structs d.enums (v3CmdOkTy d c1.cmd))) ∨
   ¬ NonVacuousV3Machine d
 
-/-- Constitutional CAS refutation predicate (`SpecImpossibleV3`) across all 7 v3+ spec kinds. -/
+/-- Constitutional CAS refutation predicate (`SpecImpossibleV3`) across all 7 v3+ spec kinds
+    (including `¬ NonVacuousV3 (.pure d)` and secrecy conflicts!). -/
 def SpecImpossibleV3 : V3Spec → Prop
   | .pure d =>
-    ∃ inp : List V3Val, v3PureDomain d inp ∧ ∀ out : List V3Val, ¬ v3PureSpecHolds d inp out
+    (∃ inp : List V3Val,
+      v3PureDomain d inp ∧
+      if d.entropies.isEmpty then
+        ∀ out : List V3Val, ¬ v3PureSpecHolds d inp out none
+      else
+        ∃ tape : EntropyTape, ∀ out : List V3Val, ¬ v3PureSpecHolds d inp out (some tape)) ∨
+    (v3PureHasSecret d = true ∧
+      ∃ in1 in2 : List V3Val,
+        v3PureDomain d in1 ∧ v3PureDomain d in2 ∧
+        projectPublicDecls d.structs d.enums d.inputs in1 =
+          projectPublicDecls d.structs d.enums d.inputs in2 ∧
+        if d.entropies.isEmpty then
+          ∀ out1 out2 : List V3Val,
+            v3PureSpecHolds d in1 out1 none →
+            v3PureSpecHolds d in2 out2 none →
+            projectPublicDecls d.structs d.enums d.outputs out1 ≠
+              projectPublicDecls d.structs d.enums d.outputs out2
+        else
+          ∃ tape : EntropyTape,
+            ∀ out1 out2 : List V3Val,
+              v3PureSpecHolds d in1 out1 (some tape) →
+              v3PureSpecHolds d in2 out2 (some tape) →
+              projectPublicDecls d.structs d.enums d.outputs out1 ≠
+                projectPublicDecls d.structs d.enums d.outputs out2) ∨
+    ¬ NonVacuousV3 (.pure d)
   | .machine d => SpecImpossibleV3Machine d
   | .stream d =>
     d.productive = false ∨
     (∃ (st inp : List V3Val),
       v3StreamDomain d st ∧
-      v3StreamInputsAdmissible d st inp ∧
-      ∀ (st' out : List V3Val), ¬ (v3StreamStepValid d st inp st' out ∧ v3StreamDomain d st')) ∨
+      if d.entropies.isEmpty then
+        v3StreamInputsAdmissible d st inp none ∧
+        ∀ (st' out : List V3Val) (recs : List EffectRecord),
+          ¬ (v3StreamStepValid d st inp st' out none recs ∧ v3StreamDomain d st')
+      else
+        ∃ tape : EntropyTape,
+          v3StreamInputsAdmissible d st inp (some tape) ∧
+          ∀ (st' out : List V3Val) (recs : List EffectRecord),
+            ¬ (v3StreamStepValid d st inp st' out (some tape) recs ∧ v3StreamDomain d st')) ∨
     ¬ NonVacuousV3 (.stream d)
   | .relate d =>
     (∃ a b1 b2 : V3Val, v3RelateHolds d a b1 ∧ v3RelateHolds d a b2 ∧ b1 ≠ b2) ∨
@@ -3625,23 +5424,150 @@ theorem stepN_halt_unique {s s1 s2 : MachineState} {k1 k2 : Nat}
         obtain ⟨hnm, hsEq⟩ := ih hcode' h1 h2
         exact ⟨congrArg Nat.succ hnm, hsEq⟩
 
+/-- Every `stepN` trace lifts to a matching `stepNWithObs` trace. -/
+private theorem exists_stepNWithObs_of_stepN {k : Nat} {s s' : MachineState}
+    (h : stepN k s = some s') :
+    ∃ tr : List ObsEvent, stepNWithObs k s = some (s', tr) := by
+  have hfst := stepNWithObs_fst_eq_stepN k s
+  rw [h] at hfst
+  cases hobs : stepNWithObs k s with
+  | none => rw [hobs] at hfst; cases hfst
+  | some p =>
+    rw [hobs] at hfst
+    simp only [Option.map_some, Option.some.injEq] at hfst
+    exact ⟨p.2, by rw [← hfst]⟩
+
+/-- Bridge lemma: `decodeV3MachineOut` matches `v3MachineExtractPub` on status, public post-state,
+    and public projected reply! -/
+private theorem decodeV3MachineOut_matches_extractPub {d : V3MachineSpec} {okTy : V3Type}
+    {s' : MachineState} {out : V3MachineOut}
+    (hdec : decodeV3MachineOut d okTy s' = some out) :
+    (v3MachineExtractPub d okTy s').1 = out.status ∧
+    (v3MachineExtractPub d okTy s').2.1 =
+      out.reply.map (projectPublicVal d.structs d.enums okTy) ∧
+    (v3MachineExtractPub d okTy s').2.2.2.1 =
+      some (projectPublicState d.structs d.enums d.states out.postState) := by
+  unfold decodeV3MachineOut at hdec
+  unfold v3MachineExtractPub
+  dsimp only at hdec ⊢
+  split at hdec
+  · cases hdec
+  · cases hst : decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s'.mem V3_OUT_MAX_WORDS with
+    | none => rw [hst] at hdec; cases hdec
+    | some p =>
+      rw [hst] at hdec
+      dsimp only at hdec ⊢
+      cases heff : mapOptionM (decodeV3EffectRecord? d.structs d.enums d.effects)
+          (readEffects s'.mem (s'.getReg .x12).toNat) with
+      | none => rw [heff] at hdec; cases hdec
+      | some effs =>
+        rw [heff] at hdec
+        dsimp only at hdec
+        by_cases hst0 : (s'.getReg .x10 == 0#64) = true
+        · simp only [hst0, ↓reduceIte] at hdec ⊢
+          cases hrep : (if isV3SingleScalarType d.structs d.enums V3_TYPE_FUEL okTy then
+              (decodeV3Val d.structs d.enums okTy [s'.getReg .x11]).map Prod.fst
+            else
+              (decodeV3ValFromMemAux d.structs d.enums OUT_BASE s'.mem V3_OUT_MAX_WORDS
+                V3_TYPE_FUEL okTy p.2).map Prod.fst) with
+          | none => rw [hrep] at hdec; cases hdec
+          | some repV =>
+            rw [hrep] at hdec
+            simp only [Option.some.injEq] at hdec
+            subst hdec
+            simp
+        · simp only [hst0, Bool.false_eq_true, ↓reduceIte] at hdec ⊢
+          by_cases hst1 : (s'.getReg .x10 == 1#64) = true
+          · simp only [hst1, ↓reduceIte, Option.some.injEq] at hdec
+            subst hdec
+            simp
+          · simp [hst1] at hdec
+
 private theorem specImpossibleV3Machine_blocks
     (d : V3MachineSpec) (himp : SpecImpossibleV3Machine d)
     (words : List InstWord) (cb : CostBound) :
     ¬ (TotalCorrectV3Machine d words cb ∧ NonVacuousV3Machine d) := by
   rintro ⟨htc, hnv⟩
-  rcases himp with ⟨st, cmd, args, hdom, hargs, hno⟩ | hnotNv
-  · obtain ⟨_, _, _, _, _, hrun⟩ := htc
+  rcases himp with ⟨st, cmd, args, hdom, hargs, hno⟩ | hnotExt | ⟨hsec, c1, c2, hpub, hconf⟩ | hnotNv
+  · obtain ⟨_, _, _, _, _, _, hrun⟩ := htc
     have hstep := hrun st cmd args hdom hargs
     cases hent : d.entropies.isEmpty with
     | true =>
-      simp only [hent, ↓reduceIte] at hstep
+      simp only [hent, ↓reduceIte] at hstep hno
       obtain ⟨_, _, out, _, _, _, _, _, hpostDom, hval⟩ := hstep
       exact hno out ⟨hval, hpostDom⟩
     | false =>
-      simp only [hent, Bool.false_eq_true, ↓reduceIte] at hstep
-      obtain ⟨_, _, out, _, _, _, _, _, hpostDom, hval⟩ := hstep (fun _ => 0#64)
-      exact hno out ⟨hval, hpostDom⟩
+      simp only [hent, Bool.false_eq_true, ↓reduceIte] at hstep hno
+      obtain ⟨tape, hnoT⟩ := hno
+      obtain ⟨_, _, out, _, _, _, _, _, hpostDom, hval⟩ := hstep tape
+      exact hnoT out ⟨hval, hpostDom⟩
+  · exact hnotExt htc.2.2.2.2.1
+  · obtain ⟨_, _, hhyp, _, _, _, hrun⟩ := htc
+    have hniAll := hhyp.1
+    simp only [hsec, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte] at hniAll
+    cases hent : d.entropies.isEmpty with
+    | true =>
+      simp only [hent, ↓reduceIte] at hniAll hconf
+      obtain ⟨hdeclEq, hdiff⟩ := hconf
+      have hstep1 := hrun c1.st c1.cmd c1.args hpub.1 hpub.2.2.1
+      have hstep2 := hrun c2.st c2.cmd c2.args hpub.2.1 hpub.2.2.2.1
+      simp only [hent, ↓reduceIte] at hstep1 hstep2
+      obtain ⟨k1, s1, out1, hr1, hh1, _, _, hd1, _, hv1⟩ := hstep1
+      obtain ⟨k2, s2, out2, hr2, hh2, _, _, hd2, _, hv2⟩ := hstep2
+      obtain ⟨tr1, hobs1⟩ := exists_stepNWithObs_of_stepN hr1
+      obtain ⟨tr2, hobs2⟩ := exists_stepNWithObs_of_stepN hr2
+      have hni := (hniAll c1.cmd).2 c1 c2
+        { pubOut := v3MachineExtractPub d (v3CmdOkTy d c1.cmd) s1, trace := tr1, cost := s1.cost }
+        { pubOut := v3MachineExtractPub d (v3CmdOkTy d c1.cmd) s2, trace := tr2, cost := s2.cost }
+        ⟨rfl, hpub⟩ hdeclEq
+        ⟨k1, s1, hobs1, hh1, rfl, rfl⟩
+        ⟨k2, s2, hobs2, hh2, rfl, rfl⟩
+      have hpubEq := hni.1
+      have hcmdEq : c1.cmd = c2.cmd := hpub.2.2.2.2.1
+      have hm1 := decodeV3MachineOut_matches_extractPub hd1
+      have hm2 := decodeV3MachineOut_matches_extractPub (by rwa [← hcmdEq] at hd2)
+      rcases hdiff out1 out2 hv1 hv2 with hneS | hneP | hneR
+      · apply hneS
+        have h1 := congrArg Prod.fst hpubEq
+        rw [hm1.1, hm2.1] at h1; exact h1
+      · apply hneP
+        have h1 := congrArg (fun p => p.2.2.2.1) hpubEq
+        rw [hm1.2.2, hm2.2.2] at h1
+        exact Option.some.inj h1
+      · apply hneR
+        have h1 := congrArg (fun p => p.2.1) hpubEq
+        rw [hm1.2.1, hm2.2.1] at h1; exact h1
+    | false =>
+      simp only [hent, Bool.false_eq_true, ↓reduceIte] at hniAll hconf
+      obtain ⟨tape, hdeclEq, hdiff⟩ := hconf
+      have hstep1 := hrun c1.st c1.cmd c1.args hpub.1 hpub.2.2.1
+      have hstep2 := hrun c2.st c2.cmd c2.args hpub.2.1 hpub.2.2.2.1
+      simp only [hent, Bool.false_eq_true, ↓reduceIte] at hstep1 hstep2
+      obtain ⟨k1, s1, out1, hr1, hh1, _, _, hd1, _, hv1⟩ := hstep1 tape
+      obtain ⟨k2, s2, out2, hr2, hh2, _, _, hd2, _, hv2⟩ := hstep2 tape
+      obtain ⟨tr1, hobs1⟩ := exists_stepNWithObs_of_stepN hr1
+      obtain ⟨tr2, hobs2⟩ := exists_stepNWithObs_of_stepN hr2
+      have hni := (hniAll tape c1.cmd).2 c1 c2
+        { pubOut := v3MachineExtractPub d (v3CmdOkTy d c1.cmd) s1, trace := tr1, cost := s1.cost }
+        { pubOut := v3MachineExtractPub d (v3CmdOkTy d c1.cmd) s2, trace := tr2, cost := s2.cost }
+        ⟨rfl, hpub⟩ hdeclEq
+        ⟨k1, s1, hobs1, hh1, rfl, rfl⟩
+        ⟨k2, s2, hobs2, hh2, rfl, rfl⟩
+      have hpubEq := hni.1
+      have hcmdEq : c1.cmd = c2.cmd := hpub.2.2.2.2.1
+      have hm1 := decodeV3MachineOut_matches_extractPub hd1
+      have hm2 := decodeV3MachineOut_matches_extractPub (by rwa [← hcmdEq] at hd2)
+      rcases hdiff out1 out2 hv1 hv2 with hneS | hneP | hneR
+      · apply hneS
+        have h1 := congrArg Prod.fst hpubEq
+        rw [hm1.1, hm2.1] at h1; exact h1
+      · apply hneP
+        have h1 := congrArg (fun p => p.2.2.2.1) hpubEq
+        rw [hm1.2.2, hm2.2.2] at h1
+        exact Option.some.inj h1
+      · apply hneR
+        have h1 := congrArg (fun p => p.2.1) hpubEq
+        rw [hm1.2.1, hm2.2.1] at h1; exact h1
   · exact hnotNv hnv
 
 /-- **Meta-Theorem 1 (`specImpossibleV3_blocks_totalCorrectV3Spec`):**
@@ -3655,36 +5581,81 @@ theorem specImpossibleV3_blocks_totalCorrectV3Spec
   rintro ⟨htc, hnv⟩
   cases spec with
   | pure d =>
-    obtain ⟨inp, hdom, hno⟩ := himp
-    obtain ⟨_, _, _, hrun⟩ := htc
-    have hstep := hrun inp hdom
-    cases hent : d.entropies.isEmpty with
-    | true =>
-      simp only [hent, ↓reduceIte] at hstep
-      obtain ⟨_, _, out, _, _, _, _, hvalid⟩ := hstep
-      exact hno out hvalid
-    | false =>
-      simp only [hent, Bool.false_eq_true, ↓reduceIte] at hstep
-      obtain ⟨_, _, out, _, _, _, _, hvalid⟩ := hstep (fun _ => 0#64)
-      exact hno out hvalid
+    rcases himp with ⟨inp, hdom, hno⟩ | ⟨hsec, in1, in2, hd1, hd2, hpubEq, hdiff⟩ | hnotNv
+    · obtain ⟨_, _, _, hrun⟩ := htc
+      obtain ⟨_, _, hstep⟩ := hrun inp hdom
+      cases hent : d.entropies.isEmpty with
+      | true =>
+        simp only [hent, ↓reduceIte] at hstep hno
+        obtain ⟨_, _, out, _, _, _, _, hvalid⟩ := hstep
+        exact hno out hvalid
+      | false =>
+        simp only [hent, Bool.false_eq_true, ↓reduceIte] at hstep hno
+        obtain ⟨tape, hnoT⟩ := hno
+        obtain ⟨_, _, out, _, _, _, _, hvalid⟩ := hstep tape
+        exact hnoT out hvalid
+    · obtain ⟨_, _, hhyp, hrun⟩ := htc
+      have hni := hhyp.1
+      simp only [hsec, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hni
+      obtain ⟨_, _, hstep1⟩ := hrun in1 hd1
+      obtain ⟨_, _, hstep2⟩ := hrun in2 hd2
+      cases hent : d.entropies.isEmpty with
+      | true =>
+        simp only [hent, ↓reduceIte] at hni hstep1 hstep2 hdiff
+        obtain ⟨k1, s1, out1, hr1, hh1, _, hdec1, hv1⟩ := hstep1
+        obtain ⟨k2, s2, out2, hr2, hh2, _, hdec2, hv2⟩ := hstep2
+        obtain ⟨tr1, hobs1⟩ := exists_stepNWithObs_of_stepN hr1
+        obtain ⟨tr2, hobs2⟩ := exists_stepNWithObs_of_stepN hr2
+        have hres := hni.2 in1 in2
+          { pubOut := (decodeV3PureOut d s1).map (projectPublicDecls d.structs d.enums d.outputs)
+            trace := tr1, cost := s1.cost }
+          { pubOut := (decodeV3PureOut d s2).map (projectPublicDecls d.structs d.enums d.outputs)
+            trace := tr2, cost := s2.cost }
+          ⟨hd1, hd2, hpubEq⟩
+          ⟨k1, s1, hobs1, hh1, rfl, rfl⟩
+          ⟨k2, s2, hobs2, hh2, rfl, rfl⟩
+        have hp := hres.1
+        rw [hdec1, hdec2] at hp
+        exact hdiff out1 out2 hv1 hv2 (Option.some.inj hp)
+      | false =>
+        simp only [hent, Bool.false_eq_true, ↓reduceIte] at hni hstep1 hstep2 hdiff
+        obtain ⟨tape, hdiffT⟩ := hdiff
+        obtain ⟨k1, s1, out1, hr1, hh1, _, hdec1, hv1⟩ := hstep1 tape
+        obtain ⟨k2, s2, out2, hr2, hh2, _, hdec2, hv2⟩ := hstep2 tape
+        obtain ⟨tr1, hobs1⟩ := exists_stepNWithObs_of_stepN hr1
+        obtain ⟨tr2, hobs2⟩ := exists_stepNWithObs_of_stepN hr2
+        have hres := (hni tape).2 in1 in2
+          { pubOut := (decodeV3PureOut d s1).map (projectPublicDecls d.structs d.enums d.outputs)
+            trace := tr1, cost := s1.cost }
+          { pubOut := (decodeV3PureOut d s2).map (projectPublicDecls d.structs d.enums d.outputs)
+            trace := tr2, cost := s2.cost }
+          ⟨hd1, hd2, hpubEq⟩
+          ⟨k1, s1, hobs1, hh1, rfl, rfl⟩
+          ⟨k2, s2, hobs2, hh2, rfl, rfl⟩
+        have hp := hres.1
+        rw [hdec1, hdec2] at hp
+        exact hdiffT out1 out2 hv1 hv2 (Option.some.inj hp)
+    · exact hnotNv hnv
   | machine d =>
     exact specImpossibleV3Machine_blocks d himp words cb ⟨htc, hnv⟩
   | stream d =>
-    rcases himp with hnonProd | ⟨st, inp, hdom, hadm, hno⟩ | hnotNv
+    rcases himp with hnonProd | ⟨st, inp, hdom, hno⟩ | hnotNv
     · have hprod : d.productive = true := htc.2.2.1
       rw [hnonProd] at hprod
       exact Bool.noConfusion hprod
     · obtain ⟨_, _, _, _, _, hrun⟩ := htc
-      have hstep := hrun st inp hdom hadm
+      have hstep := hrun st inp hdom
       cases hent : d.entropies.isEmpty with
       | true =>
-        simp only [hent, ↓reduceIte] at hstep
-        obtain ⟨_, _, st', out, _, _, _, _, hdom', hvalid⟩ := hstep
-        exact hno st' out ⟨hvalid, hdom'⟩
+        simp only [hent, ↓reduceIte] at hstep hno
+        obtain ⟨hadm, hnoE⟩ := hno
+        obtain ⟨_, s', st', out, _, _, _, _, hdom', hvalid⟩ := hstep hadm
+        exact hnoE st' out _ ⟨hvalid, hdom'⟩
       | false =>
-        simp only [hent, Bool.false_eq_true, ↓reduceIte] at hstep
-        obtain ⟨_, _, st', out, _, _, _, _, hdom', hvalid⟩ := hstep (fun _ => 0#64)
-        exact hno st' out ⟨hvalid, hdom'⟩
+        simp only [hent, Bool.false_eq_true, ↓reduceIte] at hstep hno
+        obtain ⟨tape, hadm, hnoE⟩ := hno
+        obtain ⟨_, s', st', out, _, _, _, _, hdom', hvalid⟩ := hstep tape hadm
+        exact hnoE st' out _ ⟨hvalid, hdom'⟩
     · exact hnotNv hnv
   | relate d =>
     obtain ⟨_, hlen, hbi, _⟩ := htc
@@ -3717,8 +5688,8 @@ theorem specImpossibleV3_blocks_totalCorrectV3Spec
   | compose d =>
     rcases himp with ⟨st, cmd, args, hdom, hargs, hno⟩ | hnotNv
     · obtain ⟨_, _, _, _, hrun⟩ := htc
-      obtain ⟨_, s', postSt, _, _, _, _, _, hpostDom, hval⟩ := hrun st cmd args hdom hargs
-      exact hno _ ⟨hval, hpostDom⟩
+      obtain ⟨_, _, out, _, _, _, _, _, hpostDom, hval⟩ := hrun st cmd args hdom hargs
+      exact hno out ⟨hval, hpostDom⟩
     · exact hnotNv hnv
   | crn d =>
     rcases himp with ⟨st, cmd, args, hdom, hargs, hno⟩ | hnotNv
@@ -3726,6 +5697,59 @@ theorem specImpossibleV3_blocks_totalCorrectV3Spec
       obtain ⟨_, _, out, _, _, _, _, _, hpostDom, hval⟩ := hrun st cmd args hdom hargs
       exact hno out ⟨hval, hpostDom⟩
     · exact hnotNv hnv
+
+/-- **Proved Deploy Effect-Budget Soundness Theorem (`totalCorrect_and_withinBudget_implies_withinEffectBudget`):**
+    For EVERY v3/v4/v5+ specification `spec`, combining `TotalCorrectV3Spec spec words cb` with
+    `WithinBudgetV3Spec spec deploy cb` mathematically guarantees `WithinEffectBudgetV3Spec spec deploy words`:
+    every halted RV64IM transition of `words` emits at most `deploy.maxEffects` effects! -/
+theorem totalCorrect_and_withinBudget_implies_withinEffectBudget
+    (spec : V3Spec) (deploy : DeployBudgetV3Spec)
+    (words : List InstWord) (cb : CostBound)
+    (htc : TotalCorrectV3Spec spec words cb)
+    (hwb : WithinBudgetV3Spec spec deploy cb) :
+    WithinEffectBudgetV3Spec spec deploy words := by
+  have heffBound := hwb.2.2.2.2.2.2.2.2.2
+  cases spec with
+  | pure _ => trivial
+  | stream _ => trivial
+  | relate _ => trivial
+  | machine d =>
+    intro st cmd args hdom hargs
+    have hstep := htc.2.2.2.2.2.2 st cmd args hdom hargs
+    cases hent : d.entropies.isEmpty with
+    | true =>
+      simp only [hent, ↓reduceIte] at hstep heffBound ⊢
+      obtain ⟨steps, s', out, hr, hh, _, _, hdec, _, hval⟩ := hstep
+      have hlen := decodeV3MachineOut_effects_length hdec
+      have hle := heffBound st cmd args out hdom hargs hval
+      exact ⟨steps, s', hr, hh, hlen ▸ hle⟩
+    | false =>
+      simp only [hent, Bool.false_eq_true, ↓reduceIte] at hstep heffBound ⊢
+      intro tape
+      obtain ⟨steps, s', out, hr, hh, _, _, hdec, _, hval⟩ := hstep tape
+      have hlen := decodeV3MachineOut_effects_length hdec
+      have hle := heffBound tape st cmd args out hdom hargs hval
+      exact ⟨steps, s', hr, hh, hlen ▸ hle⟩
+  | protocol d =>
+    intro st cmd args hdom hargs
+    have hstep := htc.2.2.2.2.2.2.2 st cmd args hdom hargs
+    simp only [V3ProtocolSpec.toMachineSpec, List.isEmpty_nil, ↓reduceIte] at hstep
+    obtain ⟨steps, s', out, hr, hh, _, _, hdec, _, hval⟩ := hstep
+    have hlen := decodeV3MachineOut_effects_length hdec
+    have hle := heffBound st cmd args out hdom hargs hval
+    exact ⟨steps, s', hr, hh, hlen ▸ hle⟩
+  | compose d =>
+    intro st cmd args hdom hargs
+    obtain ⟨steps, s', out, hr, hh, _, _, hdec, _, hval⟩ := htc.2.2.2.2 st cmd args hdom hargs
+    have hlen := decodeV3ComposeOut_effects_length hdec
+    have hle := heffBound st cmd args out hdom hargs hval
+    exact ⟨steps, s', hr, hh, hlen ▸ hle⟩
+  | crn d =>
+    intro st cmd args hdom hargs
+    obtain ⟨steps, s', out, hr, hh, _, _, hdec, _, hval⟩ := htc.2.2.2.2.2 st cmd args hdom hargs
+    have hlen := decodeV3MachineOut_effects_length hdec
+    have hle := heffBound st cmd args out hdom hargs hval
+    exact ⟨steps, s', hr, hh, hlen ▸ hle⟩
 
 /-! ### Meta-Theorem 2: Secret-Branching Binary Unprovable on Hyper CT Machine -/
 
@@ -3780,15 +5804,15 @@ theorem v3_secret_branch_leak_unprovable (cb : CostBound) :
     ¬ TotalCorrectV3Spec (.machine v3SecretBranchMachine) v3LeakyMachineProg cb := by
   intro htc
   have hni : DeclassifyingNI
-      (v3MachinePublicEq v3SecretBranchMachine)
-      (v3MachineDeclassify v3SecretBranchMachine)
+      (fun c1 c2 => c1.cmd = 0#64 ∧ v3MachinePublicEq v3SecretBranchMachine c1 c2)
+      (fun c => v3MachineDeclassify v3SecretBranchMachine c none)
       (Rv64RunOutcome
         (fun c => initV3MachineState v3SecretBranchMachine v3LeakyMachineProg c.st c.cmd c.args none)
         HALT_ADDR
-        (v3MachineExtractPub v3SecretBranchMachine)) := by
+        (v3MachineExtractPub v3SecretBranchMachine (v3CmdOkTy v3SecretBranchMachine 0#64))) := by
     have hh := htc.2.2.1.1
-    simp [v3SecretBranchMachine, v3MachineHasSecret] at hh
-    exact hh
+    simp [v3SecretBranchMachine, v3MachineHasSecret, V3Type.isSecretIn, V3_TYPE_FUEL, V3Type.isSecretAux] at hh
+    exact hh 0#64
   let c0 : V3MachineCall := { st := [.u64 0#64], cmd := 0#64, args := [.u64 0#64] }
   let c1 : V3MachineCall := { st := [.u64 0#64], cmd := 0#64, args := [.u64 1#64] }
   have hdom0 : v3MachineDomain v3SecretBranchMachine [.u64 0#64] := by
@@ -3812,12 +5836,12 @@ theorem v3_secret_branch_leak_unprovable (cb : CostBound) :
     have hi0 : i = 0 := by simp at hi; omega
     subst hi0
     rfl
-  have hpubEq : v3MachinePublicEq v3SecretBranchMachine c0 c1 := by
-    refine ⟨hdom0, hdom0, hargs0, hargs1, rfl, rfl, ?_⟩
+  have hpubEq : c0.cmd = 0#64 ∧ v3MachinePublicEq v3SecretBranchMachine c0 c1 := by
+    refine ⟨rfl, hdom0, hdom0, hargs0, hargs1, rfl, rfl, ?_⟩
     unfold lookupV3Handler
-    simp [c0, c1, v3SecretBranchMachine, projectPublicDecls, V3Type.isSecret]
-  have hdeclEq : v3MachineDeclassify v3SecretBranchMachine c0 =
-      v3MachineDeclassify v3SecretBranchMachine c1 := rfl
+    simp [c0, c1, v3SecretBranchMachine, projectPublicDecls, V3Type.isOutermostSecret]
+  have hdeclEq : v3MachineDeclassify v3SecretBranchMachine c0 none =
+      v3MachineDeclassify v3SecretBranchMachine c1 none := rfl
   have hbeqValid : (Instr.BEQ .x13 .x0 8#13).validEncoding := by
     change (8#13 : BitVec 13).toNat % 2 = 0
     decide
@@ -3918,11 +5942,11 @@ theorem v3_secret_branch_leak_unprovable (cb : CostBound) :
   obtain ⟨s0, hr0, hh0, hc0⟩ := hrun0
   obtain ⟨s1f, hr1, hh1, hc1⟩ := hrun1
   have hres := hni.2 c0 c1
-    { pubOut := v3MachineExtractPub v3SecretBranchMachine s0
+    { pubOut := v3MachineExtractPub v3SecretBranchMachine (v3CmdOkTy v3SecretBranchMachine 0#64) s0
       trace  := [{ pc := CODE_BASE, memAddr := none, cost := { branch := 1 } },
                  { pc := CODE_BASE + 8#64, memAddr := none, cost := { branch := 1 } }]
       cost   := s0.cost }
-    { pubOut := v3MachineExtractPub v3SecretBranchMachine s1f
+    { pubOut := v3MachineExtractPub v3SecretBranchMachine (v3CmdOkTy v3SecretBranchMachine 0#64) s1f
       trace  := [{ pc := CODE_BASE, memAddr := none, cost := { branch := 1 } },
                  { pc := CODE_BASE + 4#64, memAddr := none, cost := { alu := 1 } },
                  { pc := CODE_BASE + 8#64, memAddr := none, cost := { branch := 1 } }]
@@ -3981,12 +6005,13 @@ private theorem v3GardenOfEden_init_eq :
 
 private theorem v3GardenOfEden_eval_phase_eq_1_false :
     ¬ evalV3Pred
-      { vars := [("phase", .u64 0#64)], oldVars := [("phase", .u64 0#64)],
-        defs := [], structs := [], enums := [] }
+      { locals := [], vars := [("phase", .u64 0#64)], oldVars := [("phase", .u64 0#64)],
+        defs := [], structs := [], enums := [], crnRules := [] }
       (.binOp .eq (.var "phase") (.u64Lit 1#64)) := by
   intro h
-  unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at h
-  simp [v3ExprHasTypedQuant, evalV3Expr, lookupStr, v3ValEqAux] at h
+  unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux at h
+  simp [V3_QUANT_SCAN_FUEL, v3ExprHasTypedQuantIn, v3ExprHasTypedQuantScan,
+        evalV3Expr, V3Env.lookup, lookupStr, v3ValEqAux] at h
 
 private theorem v3GardenOfEden_reachable_eq_zero (st : List V3Val)
     (h : ReachableFromInitV3 v3GardenOfEdenMachine st) :
@@ -3995,42 +6020,47 @@ private theorem v3GardenOfEden_reachable_eq_zero (st : List V3Val)
   | init hinit _ =>
     rw [v3GardenOfEden_init_eq, Option.some.injEq] at hinit
     exact hinit.symm
-  | @step s s' cmd args out _ _ hval hok hpost _ ih =>
-    subst ih
-    subst hpost
-    by_cases hc0 : cmd.toNat = 0
-    · unfold denoteV3MachineValid lookupV3Handler at hval
-      simp only [v3GardenOfEdenMachine, hc0, List.find?_cons, beq_self_eq_true,
-                 List.zipWith_nil_left, List.nil_append, List.zipWith_cons_cons,
-                 List.zipWith_nil_right, evalV3Params, List.foldl_nil, List.append_nil] at hval
-      obtain ⟨res, hexec, hmatch⟩ := hval
-      unfold ExecV3Stmts V3_STMT_FUEL ExecV3StmtsAux at hexec
-      rcases hexec with ⟨_, _, _, rfl⟩ | ⟨_, rfl⟩
-      · have hstEq : some [.u64 0#64] = some out.postState := hmatch.2.2.2.1
-        exact (Option.some.inj hstEq).symm
-      · rw [hmatch.1] at hok
-        exact absurd hok (by decide)
-    · by_cases hc1 : cmd.toNat = 1
-      · unfold denoteV3MachineValid lookupV3Handler at hval
-        simp only [v3GardenOfEdenMachine, hc1, List.find?_cons,
-                   List.zipWith_cons_cons,
-                   List.zipWith_nil_right, evalV3Params, List.foldl_nil, List.append_nil] at hval
+  | @step s s' cmd args out tape htape _ _ hval hok hpost _ ih =>
+    cases tape with
+    | some _ => simp [v3GardenOfEdenMachine] at htape
+    | none =>
+      subst ih
+      subst hpost
+      by_cases hc0 : cmd.toNat = 0
+      · unfold denoteV3MachineValid lookupV3Handler v3HandlerEnv0 at hval
+        simp only [v3GardenOfEdenMachine, hc0, List.find?_cons, beq_self_eq_true,
+                   List.zipWith_nil_left, List.zipWith_cons_cons,
+                   List.zipWith_nil_right, evalV3Params, List.foldl_nil, List.append_nil,
+                   v3EntropyBindings] at hval
         obtain ⟨res, hexec, hmatch⟩ := hval
         unfold ExecV3Stmts V3_STMT_FUEL ExecV3StmtsAux at hexec
-        rcases hexec with ⟨hpred, _⟩ | ⟨_, rfl⟩
-        · exact absurd hpred v3GardenOfEden_eval_phase_eq_1_false
+        rcases hexec with ⟨_, _, _, rfl⟩ | ⟨_, rfl⟩
+        · have hstEq : some [.u64 0#64] = some out.postState := hmatch.2.2.2.1
+          exact (Option.some.inj hstEq).symm
         · rw [hmatch.1] at hok
           exact absurd hok (by decide)
-      · have hlu : lookupV3Handler v3GardenOfEdenMachine.handlers cmd.toNat = none := by
-          unfold lookupV3Handler
-          simp only [v3GardenOfEdenMachine, List.find?_cons, List.find?_nil]
-          have b0 : (0 == cmd.toNat) = false := beq_false_of_ne (fun heq => hc0 heq.symm)
-          have b1 : (1 == cmd.toNat) = false := beq_false_of_ne (fun heq => hc1 heq.symm)
-          simp [b0, b1]
-        unfold denoteV3MachineValid at hval
-        rw [hlu] at hval
-        rw [hval.1] at hok
-        exact absurd hok (by decide)
+      · by_cases hc1 : cmd.toNat = 1
+        · unfold denoteV3MachineValid lookupV3Handler v3HandlerEnv0 at hval
+          simp only [v3GardenOfEdenMachine, hc1, List.find?_cons,
+                     List.zipWith_cons_cons,
+                     List.zipWith_nil_right, evalV3Params, List.foldl_nil, List.append_nil,
+                     v3EntropyBindings] at hval
+          obtain ⟨res, hexec, hmatch⟩ := hval
+          unfold ExecV3Stmts V3_STMT_FUEL ExecV3StmtsAux at hexec
+          rcases hexec with ⟨hpred, _⟩ | ⟨_, rfl⟩
+          · exact absurd hpred v3GardenOfEden_eval_phase_eq_1_false
+          · rw [hmatch.1] at hok
+            exact absurd hok (by decide)
+        · have hlu : lookupV3Handler v3GardenOfEdenMachine.handlers cmd.toNat = none := by
+            unfold lookupV3Handler
+            simp only [v3GardenOfEdenMachine, List.find?_cons, List.find?_nil]
+            have b0 : (0 == cmd.toNat) = false := beq_false_of_ne (fun heq => hc0 heq.symm)
+            have b1 : (1 == cmd.toNat) = false := beq_false_of_ne (fun heq => hc1 heq.symm)
+            simp [b0, b1]
+          unfold denoteV3MachineValid at hval
+          rw [hlu] at hval
+          rw [hval.1] at hok
+          exact absurd hok (by decide)
 
 /-- **Meta-Theorem 3 (`v3_garden_of_eden_fails_nonVacuous`):**
     The concrete Garden-of-Eden `V3MachineSpec` FAILS `NonVacuousV3` (because handler `eden`
@@ -4039,7 +6069,7 @@ theorem v3_garden_of_eden_fails_nonVacuous :
     ¬ NonVacuousV3 (.machine v3GardenOfEdenMachine) ∧
     SpecImpossibleV3 (.machine v3GardenOfEdenMachine) := by
   have hnotNv : ¬ NonVacuousV3Machine v3GardenOfEdenMachine := by
-    intro ⟨_, _, hall⟩
+    intro ⟨_, _, _, hall⟩
     have hedenMem :
         ({ name   := "eden"
            cmdId  := 1
@@ -4050,20 +6080,24 @@ theorem v3_garden_of_eden_fails_nonVacuous :
              , .nextAssign (.var "phase") (.u64Lit 1#64)
              , .replyOk (.u64Lit 42#64) ] } : V3HandlerDef) ∈ v3GardenOfEdenMachine.handlers := by
       simp [v3GardenOfEdenMachine]
-    obtain ⟨⟨st, args, out, hreach, _, hval, hok, _⟩, _⟩ := hall _ hedenMem
-    have hst0 := v3GardenOfEden_reachable_eq_zero st hreach
-    subst hst0
-    unfold denoteV3MachineValid lookupV3Handler at hval
-    simp only [v3GardenOfEdenMachine, BitVec.toNat_ofNat, List.find?_cons,
-               List.zipWith_cons_cons,
-               List.zipWith_nil_right, evalV3Params, List.foldl_nil, List.append_nil] at hval
-    obtain ⟨res, hexec, hmatch⟩ := hval
-    unfold ExecV3Stmts V3_STMT_FUEL ExecV3StmtsAux at hexec
-    rcases hexec with ⟨hpred, _⟩ | ⟨_, rfl⟩
-    · exact absurd hpred v3GardenOfEden_eval_phase_eq_1_false
-    · rw [hmatch.1] at hok
-      exact absurd hok (by decide)
-  exact ⟨hnotNv, Or.inr hnotNv⟩
+    obtain ⟨⟨st, args, tape, out, htape, hreach, _, hval, hok, _⟩, _⟩ := hall _ hedenMem
+    cases tape with
+    | some _ => simp [v3GardenOfEdenMachine] at htape
+    | none =>
+      have hst0 := v3GardenOfEden_reachable_eq_zero st hreach
+      subst hst0
+      unfold denoteV3MachineValid lookupV3Handler v3HandlerEnv0 at hval
+      simp only [v3GardenOfEdenMachine, BitVec.toNat_ofNat, List.find?_cons,
+                 List.zipWith_cons_cons,
+                 List.zipWith_nil_right, evalV3Params, List.foldl_nil, List.append_nil,
+                 v3EntropyBindings] at hval
+      obtain ⟨res, hexec, hmatch⟩ := hval
+      unfold ExecV3Stmts V3_STMT_FUEL ExecV3StmtsAux at hexec
+      rcases hexec with ⟨hpred, _⟩ | ⟨_, rfl⟩
+      · exact absurd hpred v3GardenOfEden_eval_phase_eq_1_false
+      · rw [hmatch.1] at hok
+        exact absurd hok (by decide)
+  exact ⟨hnotNv, Or.inr (Or.inr (Or.inr hnotNv))⟩
 
 /-! ### Meta-Theorem 4: Non-Productive Stream Fails `TotalCorrectV3Spec` AND `NonVacuousV3` -/
 
@@ -4102,7 +6136,7 @@ theorem v3_non_productive_stream_fails_totalCorrect
     have hprod : v3NonProductiveStream.productive = true := hnv.1
     exact Bool.noConfusion hprod
 
-/-! ### Meta-Theorem 5: Empty / Tautological Pure Specs Fail `NonVacuousV3` -/
+/-! ### Meta-Theorem 5: Empty / Tautological Pure Specs Fail `NonVacuousV3` AND Satisfy `SpecImpossibleV3` -/
 
 /-- Concrete empty-ensures `V3PureSpec` (`ensures := []`). -/
 def v3EmptyEnsuresPure : V3PureSpec where
@@ -4143,15 +6177,42 @@ theorem v3_tautology_pure_fails_nonVacuous :
     ¬ NonVacuousV3 (.pure v3EmptyEnsuresPure) ∧
     ¬ NonVacuousV3 (.pure v3TautologyPure) := by
   constructor
-  · intro ⟨hne, _, _, _⟩
+  · intro ⟨hne, _, _, _, _⟩
     exact hne rfl
-  · intro ⟨_, _, _, inp, outBad, _, hmatch, hnotEns⟩
+  · intro ⟨_, _, _, _, inp, tape, outBad, _, _, hmatch, hnotEns⟩
     apply hnotEns
     refine ⟨hmatch, ?_⟩
     intro ens hens
     simp only [v3TautologyPure, List.mem_singleton] at hens
     subst hens
-    unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux v3ExprHasTypedQuant evalV3Expr
+    unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux V3_QUANT_SCAN_FUEL
+      v3ExprHasTypedQuantIn v3ExprHasTypedQuantScan evalV3Expr
     rfl
+
+/-! ### Additional Audit-J1 Regression Soundness Proofs (C1, C7, M1, M4) -/
+
+/-- M1 regression proof: BOTH `v3EmptyEnsuresPure` and `v3TautologyPure` are refutable via `SpecImpossibleV3`. -/
+theorem v3_vacuous_pure_specImpossible :
+    SpecImpossibleV3 (.pure v3EmptyEnsuresPure) ∧
+    SpecImpossibleV3 (.pure v3TautologyPure) :=
+  ⟨Or.inr (Or.inr v3_tautology_pure_fails_nonVacuous.1),
+   Or.inr (Or.inr v3_tautology_pure_fails_nonVacuous.2)⟩
+
+/-- M4 regression proof: `V3Expr.old` NEVER shadows inner lexical `let`/`forall` binders. -/
+theorem v3_old_preserves_lexical_locals :
+    evalV3Expr V3_EVAL_FUEL
+      { locals := [], vars := [("i", .u64 1#64)], oldVars := [("i", .u64 99#64)] }
+      (.letIn "i" (.u64Lit 7#64) (.old (.var "i"))) = .u64 7#64 := rfl
+
+/-- C7 regression proof: `V3Type.isSecretIn` detects nested secrets inside arrays, options, maps, and structs. -/
+theorem v3_nested_secret_detected :
+    let kpStruct : V3StructDecl :=
+      { name := "KeyPair", isLinear := false,
+        fields := [("pk", .u64), ("sk", .graded false .sec .u64)] }
+    V3Type.isSecretIn [kpStruct] [] (.array (.graded false .sec .u64) 4 4) = true ∧
+    V3Type.isSecretIn [kpStruct] [] (.option (.graded false .sec .u64)) = true ∧
+    V3Type.isSecretIn [kpStruct] [] (.map .u64 (.graded false .sec .u64)) = true ∧
+    V3Type.isSecretIn [kpStruct] [] (.named "KeyPair") = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 end Wrela.Constitution.V3Semantics
