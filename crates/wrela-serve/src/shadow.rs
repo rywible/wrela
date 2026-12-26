@@ -21,7 +21,9 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use wrela_admit::cas::CasStore;
-use wrela_admit::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_binary};
+use wrela_admit::elf::{
+    EffectRecord, ElfMode, VerifiedRunOutput, run_ext_machine_qemu, run_verified_binary,
+};
 use wrela_admit::json::JsonValue;
 use wrela_admit::kernel_id::CoreKernelId;
 use wrela_spec::{
@@ -29,7 +31,9 @@ use wrela_spec::{
 };
 
 use crate::outbox::PersistedShadowState;
-use crate::scrub::{REDACTED_SECRET_MARKER, SecretScrubber};
+use crate::scrub::{
+    OpaqueSecretBlob, PublicOutSlice, REDACTED_SECRET_MARKER, SecretScrubber, ServeRunRegions,
+};
 use crate::telemetry::{CostHeadroom, HandlerOutcomeKind, unix_now_secs};
 use crate::{
     default_init_state, extract_durable_words, reconstruct_state_from_durable,
@@ -459,7 +463,7 @@ impl ShadowDiffRecord {
         } else {
             JsonValue::Uint(self.shadow_reply)
         };
-        let raw = JsonValue::object(vec![
+        JsonValue::object(vec![
             ("schema_version", JsonValue::Uint(self.schema_version)),
             ("run_id", JsonValue::from(self.run_id.as_str())),
             ("event_seq", JsonValue::Uint(self.event_seq)),
@@ -559,8 +563,7 @@ impl ShadowDiffRecord {
                     None => JsonValue::Null,
                 },
             ),
-        ]);
-        scrubber.scrub_json(&raw)
+        ])
     }
 }
 
@@ -694,16 +697,7 @@ impl ShadowInstance {
         }
 
         let mut scrubber = target.secret_scrubber;
-        let cas_source = verified
-            .receipt
-            .body
-            .spec_digest
-            .and_then(|dig| cas.get_verified_object(dig).ok())
-            .and_then(|bytes| String::from_utf8(bytes).ok());
-        scrubber.add_from_checked_spec(&target.checked, cas_source.as_deref());
-        if let Some(ref src) = target.source_text {
-            scrubber.add_from_checked_spec(&target.checked, Some(src.as_str()));
-        }
+        scrubber.add_from_checked_spec(&target.checked, None);
 
         let fields = target.checked.state_fields();
         let state_word_count = target.checked.lowered.state_word_count();
@@ -770,7 +764,13 @@ impl ShadowInstance {
     }
 
     pub fn durable_words(&self) -> Vec<u64> {
-        extract_durable_words(&self.state, self.checked.state_fields())
+        let masked: Vec<u64> = self
+            .state
+            .iter()
+            .enumerate()
+            .map(|(i, &w)| if self.scrubber.is_secret_word(i) { 0 } else { w })
+            .collect();
+        extract_durable_words(&masked, self.checked.state_fields())
     }
 
     pub fn restore_durable_state(
@@ -1011,64 +1011,91 @@ impl ShadowRuntime {
             let out_words = shadow.checked.lowered.state_word_count();
             let max_effects = shadow.checked.max_effects() as usize;
 
+            let abi_sec = shadow.checked.secret_word_indices();
             let started = Instant::now();
-            let exec_res = run_verified_binary(
-                &shadow.words,
-                &pre_state,
-                ElfMode::Machine {
-                    cmd: shadow_cmd,
-                    args: primary.args,
-                    out_words,
-                    max_effects,
-                },
-            );
+            let exec_res: Result<(u64, u64, Vec<u64>, Vec<EffectRecord>), String> =
+                if !abi_sec.is_empty() {
+                    let pub_words = out_words.saturating_sub(abi_sec.len());
+                    run_ext_machine_qemu(
+                        &shadow.words,
+                        &pre_state,
+                        shadow_cmd,
+                        primary.args,
+                        pub_words,
+                        abi_sec.len(),
+                        max_effects,
+                        None,
+                        false,
+                    )
+                    .map_err(|e| e.to_string())
+                    .and_then(|o| {
+                        let regs = ServeRunRegions::new(
+                            PublicOutSlice::new(o.public_out),
+                            OpaqueSecretBlob::from_raw_bytes(o.secret_state_bytes),
+                        );
+                        let full = regs.assemble_in_base(out_words, abi_sec)?;
+                        Ok((o.status, o.reply, full, o.effects))
+                    })
+                } else {
+                    run_verified_binary(
+                        &shadow.words,
+                        &pre_state,
+                        ElfMode::Machine {
+                            cmd: shadow_cmd,
+                            args: primary.args,
+                            out_words,
+                            max_effects,
+                        },
+                    )
+                    .map_err(|e| e.to_string())
+                    .and_then(|v| match v {
+                        VerifiedRunOutput::Machine(o) => Ok((o.status, o.reply, o.post_state, o.effects)),
+                        VerifiedRunOutput::Pure(_) => {
+                            Err("shadow binary returned Pure output in Machine mode".to_string())
+                        }
+                    })
+                };
             let shadow_latency_us = started.elapsed().as_micros() as u64;
             shadow.total_events += 1;
 
             let (shadow_decision, shadow_status, shadow_reply, shadow_post_state, shadow_effects, err_opt) =
                 match exec_res {
-                    Ok(VerifiedRunOutput::Machine(out)) => {
-                        if out.status != 0 {
-                            // Rejected shadow transition: validate constitutional reject invariants
-                            // (no state mutation and no emitted effects) instead of swallowing violations!
-                            let violation = if out.post_state != pre_state {
+                    Ok((status, reply, post_state, effects)) => {
+                        if status != 0 {
+                            let violation = if post_state != pre_state {
                                 Some(format!(
-                                    "CONSTITUTIONAL VIOLATION: rejected shadow '{}' transition (status={}) mutated state",
-                                    shadow.id, out.status
+                                    "CONSTITUTIONAL VIOLATION: rejected shadow '{}' transition (status={status}) mutated state",
+                                    shadow.id
                                 ))
-                            } else if !out.effects.is_empty() {
+                            } else if !effects.is_empty() {
                                 Some(format!(
-                                    "CONSTITUTIONAL VIOLATION: rejected shadow '{}' transition (status={}) emitted {} effect(s)",
+                                    "CONSTITUTIONAL VIOLATION: rejected shadow '{}' transition (status={status}) emitted {} effect(s)",
                                     shadow.id,
-                                    out.status,
-                                    out.effects.len()
+                                    effects.len()
                                 ))
                             } else {
                                 None
                             };
                             (
                                 "reject".to_string(),
-                                Some(out.status),
+                                Some(status),
                                 0u64,
                                 pre_state,
                                 Vec::new(),
                                 violation,
                             )
                         } else {
-                            let undeclared_tag = out.effects.iter().find_map(|rec| {
+                            let undeclared_tag = effects.iter().find_map(|rec| {
                                 if shadow.checked.effect_decls().iter().any(|d| d.tag == rec.tag) {
                                     None
                                 } else {
                                     Some(rec.tag)
                                 }
                             });
-                            let resolved = resolve_captured_effects(&shadow.checked, &out.effects);
+                            let resolved = resolve_captured_effects(&shadow.checked, &effects);
                             shadow.captured_effects_total = shadow
                                 .captured_effects_total
                                 .saturating_add(resolved.len() as u64);
-                            // Commit ONLY to shadow's own disjoint in-memory state buffer, AND keep
-                            // shadow state rolled back when primary hit host-side `capability_denied`
-                            // so shadows never permanently desync from primary after a capability denial!
                             let violation = undeclared_tag.map(|tag| {
                                 format!(
                                     "CONSTITUTIONAL VIOLATION: shadow '{}' emitted undeclared effect tag {tag}",
@@ -1078,26 +1105,18 @@ impl ShadowRuntime {
                             if violation.is_none()
                                 && primary.primary_decision != "capability_denied"
                             {
-                                shadow.state = out.post_state.clone();
+                                shadow.state = post_state.clone();
                             }
                             (
                                 "ok".to_string(),
-                                Some(out.status),
-                                out.reply,
-                                out.post_state,
+                                Some(status),
+                                reply,
+                                post_state,
                                 resolved,
                                 violation,
                             )
                         }
                     }
-                    Ok(VerifiedRunOutput::Pure(_)) => (
-                        "error".to_string(),
-                        None,
-                        0u64,
-                        pre_state,
-                        Vec::new(),
-                        Some("shadow binary returned Pure output in Machine mode".to_string()),
-                    ),
                     Err(e) => (
                         "error".to_string(),
                         None,
@@ -1184,7 +1203,7 @@ impl ShadowRuntime {
             let latency_delta_us = (shadow_latency_us as i128 - primary.primary_latency_us as i128)
                 .clamp(i64::MIN as i128, i64::MAX as i128) as i64;
 
-            let scrubbed_outcome = union_scrubber.scrub_json(&JsonValue::object(vec![
+            let scrubbed_outcome = JsonValue::object(vec![
                 ("shadow_id", JsonValue::from(shadow.id.as_str())),
                 (
                     "behavior_id",
@@ -1220,7 +1239,7 @@ impl ShadowRuntime {
                     union_scrubber.scrub_state_slice(&shadow_post_state),
                 ),
                 ("diverged", JsonValue::Bool(diverged)),
-            ]));
+            ]);
             scrubbed_outcomes.push(scrubbed_outcome);
 
             diffs.push(ShadowDiffRecord {
@@ -1507,13 +1526,7 @@ fn compute_scrubbed_state_diff(
     for idx in 0..max_len {
         let primary_field_name = primary_field_name_at_word(primary_checked, idx);
         let shadow_field_name = shadow.field_name_at_word(idx);
-        let redacted = scrubber.is_secret_word(idx)
-            || primary_field_name
-                .as_deref()
-                .is_some_and(|n| scrubber.is_secret_field_name(n))
-            || shadow_field_name
-                .as_deref()
-                .is_some_and(|n| scrubber.is_secret_field_name(n));
+        let redacted = scrubber.is_secret_word(idx);
         let field_name = primary_field_name.or(shadow_field_name);
         if redacted {
             // NEVER branch on `p == s` for secret words (eliminates 1-bit secret equality oracle)!

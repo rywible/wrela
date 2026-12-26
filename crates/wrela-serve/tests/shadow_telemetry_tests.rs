@@ -91,6 +91,10 @@ const fn enc_branch(funct3: u32, rs1: u32, rs2: u32, imm13: i32) -> u32 {
         | 0x63
 }
 
+const fn enc_lui(rd: u32, imm20: u32) -> u32 {
+    ((imm20 & 0x000f_ffff) << 12) | ((rd & 0x1f) << 7) | 0x37
+}
+
 const RET: u32 = 0x0000_8067;
 
 fn admit_machine_with_cost(
@@ -499,6 +503,7 @@ fn live_primary_plus_two_capture_only_shadows_zero_shadow_side_effects_and_seman
             reply: 12,
             durable_seq: 1,
             ref effects,
+            ..
         } if effects.len() == 1 && effects[0].port == "audit" && effects[0].args == vec![12]
     ));
 
@@ -546,6 +551,7 @@ fn live_primary_plus_two_capture_only_shadows_zero_shadow_side_effects_and_seman
             reply: 18,
             durable_seq: 2,
             ref effects,
+            ..
         } if effects.len() == 1 && effects[0].port == "audit" && effects[0].args == vec![18]
     ));
 
@@ -690,23 +696,26 @@ fn core3_secret_scrubbing_explicit_and_source_detected_zero_plaintext_leaks() {
         },
     );
 
-    // 1. Test automatic Core #3 `.wrela` source detection (`state ... secret` AND `on ... secret`)
+    // 1. Test automatic typed Core #3 `CheckedSpec` detection (`state ... secret` AND `on ... secret`)
     //    while ensuring comments mentioning `secret` are NOT falsely flagged!
     let v3_annotated_source = r#"
         machine vault_primary {
           state durable count : U64 = 10 // public counter, not secret
           state durable vault_key : U64 secret = 0
           effect audit(v : U64)
+          invariant count >= 0
           on bump(delta : U64, pin : U64 secret) -> Result<U64, Reject> {
             require delta > 0
             next count = count + delta
             emit audit(count)
             reply ok(count)
           }
+          budget steps <= 256
+          budget effects <= 4
         }
     "#;
-    let auto_scrubber =
-        SecretScrubber::from_wrela_source(v3_annotated_source, checked.state_fields(), checked.handlers());
+    let sec_checked = check_bytes(v3_annotated_source.as_bytes(), DEFAULTS).unwrap();
+    let auto_scrubber = SecretScrubber::from_checked_spec(&sec_checked, None);
     assert!(!auto_scrubber.is_secret_word(0), "commented count must NOT be flagged secret");
     assert!(auto_scrubber.is_secret_word(1), "state durable vault_key ... secret MUST be detected");
     assert!(
@@ -1108,6 +1117,7 @@ fn extern_postgres_and_rabbitmq_adapters_exact_commit_before_ack_and_capability_
             reply: 1,
             durable_seq: 1,
             ref effects,
+            ..
         } if effects.len() == 3
     ));
 
@@ -1499,22 +1509,22 @@ fn loopback_tcp_adapter_and_multiword_compose_secret_source_detection() {
         machine c_auth {
           state durable keys : Array<U64>[2] secret
           state durable public_cnt : U64 = 0
+          invariant public_cnt >= 0
           on touch(x : U64 secret) -> Result<U64, Reject> {
-            next public_cnt = public_cnt + x
+            next keys[0] = x
+            next public_cnt = public_cnt + 1
             reply ok(public_cnt)
           }
         }
         compose c_sys {
           use auth : c_auth
-          expose on ping(x : U64) -> auth.touch(x)
+          expose on ping(x : U64 secret) -> auth.touch(x)
+          budget steps <= 256
         }
     "#;
-    let comp_checked = check_bytes(compose_v2.as_bytes(), DEFAULTS).unwrap();
-    let scrubber = SecretScrubber::from_wrela_source(
-        compose_v3_src,
-        comp_checked.state_fields(),
-        comp_checked.handlers(),
-    );
+    let _ = compose_v2;
+    let comp_checked = check_bytes(compose_v3_src.as_bytes(), DEFAULTS).unwrap();
+    let scrubber = SecretScrubber::from_checked_spec(&comp_checked, None);
     assert!(scrubber.is_secret_word(0), "auth.keys[0] must be redacted");
     assert!(scrubber.is_secret_word(1), "auth.keys[1] must be redacted");
     assert!(!scrubber.is_secret_word(2), "auth.public_cnt must remain public");
@@ -1574,6 +1584,8 @@ fn c1_c2_c3_producer_wire_alignment_and_ttl_boundary() {
     )
     .unwrap();
 
+    let mut wire_scrubber = SecretScrubber::from_indices([1]);
+    wire_scrubber.add_handler_arg(0, 1);
     let options = ServeOptions::from_config(ServeConfig {
         state_file: None,
         init_state: Some(vec![10, 0xCAFE_BABE]),
@@ -1583,6 +1595,7 @@ fn c1_c2_c3_producer_wire_alignment_and_ttl_boundary() {
     })
     .with_primary_receipt_id(receipt_id)
     .with_primary_source(v3_src)
+    .with_secret_scrubber(wire_scrubber)
     .with_telemetry_policy(TelemetryPolicy {
         retention_secs: 600,
         max_size_bytes: 16 * 1024 * 1024,
@@ -1904,10 +1917,8 @@ fn c5_hostile_unterminated_utf8_in_scrub_never_panics() {
         "/* café */ state durable vault_key : U64 secret = 0 /* unterminated é",
     ];
     for input in hostile_inputs {
-        let s = SecretScrubber::from_wrela_source(input, checked.state_fields(), checked.handlers());
-        if input.contains("vault_key") {
-            assert!(s.is_secret_word(1), "secret before unterminated comment must still be detected");
-        }
+        let s = SecretScrubber::from_checked_spec(&checked, Some(input));
+        assert!(s.is_empty(), "wrela-serve must never parse raw .wrela source text at runtime");
     }
 }
 
@@ -1917,92 +1928,72 @@ fn h1_m4_core3_secret_scrubbing_bypasses_all_closed() {
     let cas = CasStore::new(dir.join(".cas"));
     let kid = CoreKernelId::new(admit_sha256(b"h1_m4_kid"));
 
-    // 1. `async compose` + `expose on` + multi-line `state` + multi-line `on` + reordered `arg_map`!
-    let compose_base = r#"
+    // 1. Typed `compose` + `expose on` + multi-line `state` + multi-line `on` + reordered `arg_map`!
+    let compose_typed_v3 = r#"
         machine c_auth {
-          state durable keys : Array<U64>[2]
+          state durable
+            keys : Array<U64>[2] secret
           state durable public_cnt : U64 = 0
           invariant public_cnt >= 0
-          on touch(sec_arg : U64, pub_arg : U64) -> Result<U64, Reject> {
+          on touch(
+            sec_arg : U64 secret,
+            pub_arg : U64
+          ) -> Result<U64, Reject> {
+            next keys[0] = sec_arg
             next public_cnt = public_cnt + pub_arg
+            reply ok(public_cnt)
+          }
+          on touch_both(
+            sec_a : U64 secret,
+            sec_b : U64 secret
+          ) -> Result<U64, Reject> {
+            next keys[0] = sec_a
+            next keys[1] = sec_b
             reply ok(public_cnt)
           }
         }
         compose c_sys {
           use auth : c_auth
-          expose on ping(pub_x : U64, sec_y : U64) -> auth.touch(sec_y, pub_x)
-          expose on direct_sec(tok : U64, other : U64) -> auth.touch(other, tok)
+          expose on ping(
+            pub_x : U64,
+            sec_y : U64 secret
+          ) -> auth.touch(sec_y, pub_x)
+          expose on direct_sec(
+            tok : U64 secret,
+            other : U64
+          ) -> auth.touch_both(other, tok)
           budget steps <= 256
         }
     "#;
-    let compose_multiline_v3 = r#"
-        machine c_auth {
-          state durable
-            keys : Array<U64>[2]
-            secret
-          state durable public_cnt : U64 = 0
-          on touch(
-            sec_arg : U64
-              secret,
-            pub_arg : U64
-          ) -> Result<U64, Reject> {
-            next public_cnt = public_cnt + pub_arg
-            reply ok(public_cnt)
-          }
-        }
-        async compose c_sys {
-          use auth : c_auth
-          expose on ping(
-            pub_x : U64,
-            sec_y : U64
-          ) -> auth.touch(sec_y, pub_x)
-          expose on direct_sec(
-            tok : U64
-              secret,
-            other : U64
-          ) -> auth.touch(other, tok)
-        }
-    "#;
-    let comp_checked = check_bytes(compose_base.as_bytes(), DEFAULTS).unwrap();
-    let comp_src_scrubber = SecretScrubber::from_wrela_source(
-        compose_multiline_v3,
-        comp_checked.state_fields(),
-        comp_checked.handlers(),
-    );
-    assert!(comp_src_scrubber.is_secret_word(0));
-    assert!(comp_src_scrubber.is_secret_word(1));
-    assert!(!comp_src_scrubber.is_secret_word(2));
+    let comp_checked = check_bytes(compose_typed_v3.as_bytes(), DEFAULTS).unwrap();
+    let comp_checked_scrubber = SecretScrubber::from_checked_spec(&comp_checked, None);
+    assert!(comp_checked_scrubber.is_secret_word(0));
+    assert!(comp_checked_scrubber.is_secret_word(1));
+    assert!(!comp_checked_scrubber.is_secret_word(2));
     // Reordered `ping(pub_x, sec_y) -> auth.touch(sec_y, pub_x)` MUST scrub arg 1 (`sec_y`), NOT arg 0!
-    assert!(!comp_src_scrubber.is_secret_handler_arg(0, 0));
-    assert!(comp_src_scrubber.is_secret_handler_arg(0, 1));
-    assert!(comp_src_scrubber.is_secret_handler_arg_for(99, "ping", 1));
-    // Direct `expose on direct_sec(tok : U64 secret, other : U64)` MUST scrub BOTH arg 0 (direct) AND arg 1 (`other` forwarded to `touch`'s secret arg 0)!
-    assert!(comp_src_scrubber.is_secret_handler_arg(1, 0));
-    assert!(comp_src_scrubber.is_secret_handler_arg(1, 1));
-
-    // Also test propagation via `from_checked_spec` + `LoweredComposeSpec::exposed_handlers` `arg_map`!
-    let comp_checked_scrubber =
-        SecretScrubber::from_checked_spec(&comp_checked, Some(compose_multiline_v3));
+    assert!(!comp_checked_scrubber.is_secret_handler_arg(0, 0));
     assert!(comp_checked_scrubber.is_secret_handler_arg(0, 1));
+    assert!(comp_checked_scrubber.is_secret_handler_arg_for(99, "ping", 1));
+    // Direct `expose on direct_sec(tok : U64 secret, other : U64)` MUST scrub BOTH arg 0 (direct) AND arg 1 (`other` forwarded to `touch`'s secret arg 0)!
     assert!(comp_checked_scrubber.is_secret_handler_arg(1, 0));
     assert!(comp_checked_scrubber.is_secret_handler_arg(1, 1));
 
-    // 2. Array-indexed & dotted field names in `SecretScrubber::is_secret_field_name`!
-    assert!(comp_src_scrubber.is_secret_field_name("keys[0]"));
-    assert!(comp_src_scrubber.is_secret_field_name("auth.keys[1]"));
-    assert!(comp_src_scrubber.is_secret_field_name("auth.secret_key[1]"));
-    assert!(SecretScrubber::new().is_secret_field_name("auth.secret_key[1]"));
-    assert!(!comp_src_scrubber.is_secret_field_name("public_cnt[0]"));
+    // 2. Disjoint `ServeRunRegions` / `OpaqueSecretBlob` opacity & masking!
+    let regs = ServeRunRegions::split_state(&[0xDEAD_1111, 0xBEEF_2222, 42], &[0, 1]);
+    assert_eq!(regs.public_out.words(), &[42]);
+    assert_eq!(regs.public_state_masked(3, &[0, 1]), vec![0, 0, 42]);
+    let dbg_blob = format!("{:?}", regs.secret_state);
+    assert!(!dbg_blob.contains("DEAD") && !dbg_blob.contains("BEEF"));
 
-    // 3. `ServeRuntime::load` (primary_source: None!) auto-populates scrubber from CAS `spec_digest`
-    //    AND built-in secret state field names!
+    // 3. `ServeRuntime::load` (primary_source: None!) auto-populates ABI secrecy strictly from
+    //    typed `CheckedSpec` (`PUBLIC_OUT_BASE` / `SECRET_STATE_BASE`) without source parsing!
     const CAS_AUTO_SPEC: &str = r#"
         machine cas_auto_vault {
           state durable count : U64 = 10
-          state durable secret_token : U64 = 0
+          state durable secret_token : U64 secret = 0
           effect audit(v : U64)
           invariant count >= 0
-          on bump(delta : U64, pin : U64) -> Result<U64, Reject> {
+          on bump(delta : U64, pin : U64 secret) -> Result<U64, Reject> {
             require delta > 0
             next count = count + delta
             emit audit(count)
@@ -2013,13 +2004,25 @@ fn h1_m4_core3_secret_scrubbing_bypasses_all_closed() {
         }
     "#;
     let cas_auto_checked = check_bytes(CAS_AUTO_SPEC.as_bytes(), DEFAULTS).unwrap();
-    let cas_auto_words = build_vault_words(1, 0, false, 0, 0);
-    // Admit with v3-style secret annotation in the CAS spec object bytes to also test CAS source recovery!
-    let cas_spec_with_secret_arg = CAS_AUTO_SPEC.replace("pin : U64)", "pin : U64 secret)");
+    let cas_auto_words = vec![
+        enc_lui(25, (PUBLIC_OUT_BASE >> 12) as u32),
+        enc_lui(26, (SECRET_STATE_BASE >> 12) as u32),
+        enc_ld(5, 10, 0),   // count
+        enc_ld(6, 10, 8),   // secret_token
+        enc_add(5, 5, 13),  // count += delta
+        enc_sd(25, 5, 0),   // PUBLIC_OUT_BASE[0] = count
+        enc_sd(26, 6, 0),   // SECRET_STATE_BASE[0] = secret_token
+        enc_sd(17, 0, 0),   // eff0.tag = 0
+        enc_sd(17, 5, 8),   // eff0.arg0 = count
+        enc_addi(10, 0, 0), // status = 0
+        enc_addi(11, 5, 0), // reply = count
+        enc_addi(12, 0, 1), // effect_count = 1
+        RET,
+    ];
     admit_machine_with_cost(
         &cas,
         &cas_auto_checked,
-        cas_spec_with_secret_arg.as_bytes(),
+        CAS_AUTO_SPEC.as_bytes(),
         &cas_auto_words,
         kid,
         CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
@@ -2056,11 +2059,11 @@ fn h1_m4_core3_secret_scrubbing_bypasses_all_closed() {
     .unwrap();
     assert!(
         rt_auto.secret_scrubber().is_secret_word(1),
-        "builtin secret state field `secret_token` must be auto-marked secret on ServeRuntime::load"
+        "typed secret state field `secret_token` must be auto-marked secret on ServeRuntime::load"
     );
     assert!(
         rt_auto.secret_scrubber().is_secret_handler_arg(0, 1),
-        "secret handler param in CAS spec_digest must be auto-detected when primary_source is None"
+        "typed secret handler param `pin` must be auto-detected when primary_source is None"
     );
     let _ = rt_auto
         .process_event(&parse_json(r#"{"handler":"bump","args":[2,777888999]}"#).unwrap())
@@ -2085,7 +2088,7 @@ fn h1_m4_core3_secret_scrubbing_bypasses_all_closed() {
     );
 
     // 4. Shadow with DIFFERENT `cmd_id` for handler `"bump"` (cmd_id=1 vs primary cmd_id=0)
-    //    AND shadow has built-in secret field `auth_pin` at word 1 while primary has public `slot_b`!
+    //    AND shadow has typed secret field `auth_pin` at word 1 while primary has public `slot_b`!
     const PRIM_PUBLIC_SPEC: &str = r#"
         machine prim_public {
           state durable count : U64 = 10
@@ -2105,14 +2108,14 @@ fn h1_m4_core3_secret_scrubbing_bypasses_all_closed() {
     const SHADOW_SHIFTED_CMD_SPEC: &str = r#"
         machine shadow_shifted {
           state durable count : U64 = 10
-          state durable auth_pin : U64 = 0
+          state durable auth_pin : U64 secret = 0
           effect audit(v : U64)
           invariant count >= 0
           on noop(x : U64) -> Result<U64, Reject> {
             require x > 0
             reply ok(count)
           }
-          on bump(delta : U64, pin : U64) -> Result<U64, Reject> {
+          on bump(delta : U64, pin : U64 secret) -> Result<U64, Reject> {
             require delta > 0
             next count = count + delta
             emit audit(count)
@@ -2128,21 +2131,23 @@ fn h1_m4_core3_secret_scrubbing_bypasses_all_closed() {
     assert_eq!(shad_shift_checked.handlers()[1].name, "bump");
     assert_eq!(shad_shift_checked.handlers()[1].cmd_id, 1);
 
-    // Primary binary handles cmd=0; Shadow binary handles cmd=1 (mutating word 1 by +5 so diff triggers!).
+    // Primary binary handles cmd=0; Shadow binary handles cmd=1 (writes count -> PUBLIC_OUT_BASE, auth_pin -> SECRET_STATE_BASE).
     let prim_words = build_vault_words(1, 0, false, 0, 0);
     let mut shad_words = vec![
+        enc_lui(25, (PUBLIC_OUT_BASE >> 12) as u32),
+        enc_lui(26, (SECRET_STATE_BASE >> 12) as u32),
         enc_ld(5, 10, 0),
         enc_ld(6, 10, 8),
-        enc_sd(16, 5, 0),
-        enc_sd(16, 6, 8),
+        enc_sd(25, 5, 0),
+        enc_sd(26, 6, 0),
         enc_addi(7, 0, 1), // expect cmd == 1
     ];
     let br_cmd = shad_words.len();
     shad_words.push(0); // bne a2, t2, reject
     shad_words.push(enc_add(5, 5, 13));
     shad_words.push(enc_addi(6, 6, 5)); // mutate word 1 (`auth_pin`) so state_diff triggers!
-    shad_words.push(enc_sd(16, 5, 0));
-    shad_words.push(enc_sd(16, 6, 8));
+    shad_words.push(enc_sd(25, 5, 0));
+    shad_words.push(enc_sd(26, 6, 0));
     shad_words.push(enc_sd(17, 0, 0));
     shad_words.push(enc_sd(17, 5, 8));
     shad_words.push(enc_addi(10, 0, 0));
@@ -2170,11 +2175,10 @@ fn h1_m4_core3_secret_scrubbing_bypasses_all_closed() {
             mul_div: 0,
         },
     );
-    let shad_secret_src = SHADOW_SHIFTED_CMD_SPEC.replace("pin : U64)", "pin : U64 secret)");
     admit_machine_with_cost(
         &cas,
         &shad_shift_checked,
-        shad_secret_src.as_bytes(),
+        SHADOW_SHIFTED_CMD_SPEC.as_bytes(),
         &shad_words,
         kid,
         CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
@@ -2253,8 +2257,8 @@ fn h1_m4_core3_secret_scrubbing_bypasses_all_closed() {
     // 5. `validate_field_type_bounds` redacts raw secret values in error messages!
     const BOOL_BITSET_SECRET_SPEC: &str = r#"
         machine typed_secret_bounds {
-          state durable secret_flag : Bool = false
-          state durable token_bits : Bitset<4> = 0
+          state durable secret_flag : Bool secret = false
+          state durable token_bits : Bitset<4> secret = 0
           state durable public_flag : Bool = false
           invariant public_flag == false || public_flag == true
           on noop() -> Result<U64, Reject> {
@@ -2265,8 +2269,7 @@ fn h1_m4_core3_secret_scrubbing_bypasses_all_closed() {
         }
     "#;
     let typed_checked = check_bytes(BOOL_BITSET_SECRET_SPEC.as_bytes(), DEFAULTS).unwrap();
-    let mut typed_scrubber = SecretScrubber::new();
-    typed_scrubber.add_word_index(1);
+    let typed_scrubber = SecretScrubber::from_checked_spec(&typed_checked, None);
     // Secret Bool (`secret_flag`) with invalid value 0x1337_9999 -> MUST NOT print raw value!
     let err_bool = validate_state_domain_with_scrubber(
         &typed_checked.lowered,
@@ -3121,15 +3124,18 @@ machine tainted_vault {
 }
 "#;
     let tainted_checked = check_bytes(TAINTED_REPLY_EFFECT_SPEC.as_bytes(), DEFAULTS).unwrap();
-    // Binary emits audit(secret_key) and replies ok(secret_key)!
+    // Binary writes public count to PUBLIC_OUT_BASE, secret_key to SECRET_STATE_BASE,
+    // emits audit(secret_key), and replies ok(secret_key)!
     let build_tainted_words = |mutate_eff_arg: bool| -> Vec<u32> {
         let mut w = vec![
-            enc_ld(5, 10, 0),    // 0: t0 = count
-            enc_ld(6, 10, 8),    // 1: t1 = secret_key
-            enc_add(5, 5, 13),   // 2: count += delta
-            enc_sd(16, 5, 0),    // 3: OUT[0] = count
-            enc_sd(16, 6, 8),    // 4: OUT[1] = secret_key
-            enc_sd(17, 0, 0),    // 5: eff0.tag = 0 (audit)
+            enc_lui(25, (PUBLIC_OUT_BASE >> 12) as u32),
+            enc_lui(26, (SECRET_STATE_BASE >> 12) as u32),
+            enc_ld(5, 10, 0),    // t0 = count
+            enc_ld(6, 10, 8),    // t1 = secret_key
+            enc_add(5, 5, 13),   // count += delta
+            enc_sd(25, 5, 0),    // PUBLIC_OUT_BASE[0] = count
+            enc_sd(26, 6, 0),    // SECRET_STATE_BASE[0] = secret_key
+            enc_sd(17, 0, 0),    // eff0.tag = 0 (audit)
         ];
         if mutate_eff_arg {
             // Mutate eff0.arg0 slightly so EffectSequenceDiff triggers a `reason` string!
@@ -3206,13 +3212,19 @@ machine tainted_vault {
         ))
         .unwrap();
 
-    let _ = rt_taint
+    let taint_outcome = rt_taint
         .process_event(&parse_json(r#"{"handler":"leak_test","args":[1]}"#).unwrap())
         .unwrap();
+    let taint_outcome_json = taint_outcome.to_json().to_canonical_string();
     let _ = rt_taint.flush_telemetry().unwrap();
 
     let secret_a_str = SECRET_A.to_string();
     let secret_a_plus1_str = SECRET_A.wrapping_add(1).to_string();
+    assert!(
+        !taint_outcome_json.contains(&secret_a_str)
+            && !taint_outcome_json.contains(&secret_a_plus1_str),
+        "EventOutcome::to_json() leaked SECRET_A: {taint_outcome_json}"
+    );
     let mut check_paths = vec![out_log, pg_journal];
     collect_all_files_recursively(&tel_taint, &mut check_paths);
     for p in &check_paths {
@@ -3227,7 +3239,7 @@ machine tainted_vault {
     }
 
     // 3. Non-secret topology service names (`"token"`, `"auth_service"`) MUST NOT be corrupted
-    //    in `runs/*.json`, while real secret fields (`"access_token"`, `"api_key"`) ARE scrubbed!
+    //    when serialized in `runs/*.json` (zero heuristic regex JSON key scrubbing!).
     let topo = TopologyBinding::from_json(
         &parse_json(
             r#"{
@@ -3244,27 +3256,10 @@ machine tainted_vault {
         .unwrap(),
     )
     .unwrap();
-    let scrubber = SecretScrubber::new();
-    let scrubbed_doc = scrubber.scrub_json(&wrela_admit::json::JsonValue::object(vec![
-        ("topology", topo.to_json()),
-        ("access_token", wrela_admit::json::JsonValue::from("super_secret_tok")),
-        ("api_key", wrela_admit::json::JsonValue::from("super_secret_key")),
-    ]));
-    let topo_replicas = scrubbed_doc
-        .req_object("topology")
-        .unwrap()
-        .req_object("replicas")
-        .unwrap();
+    let topo_doc = topo.to_json();
+    let topo_replicas = topo_doc.req_object("replicas").unwrap();
     assert_eq!(topo_replicas.req_u64("token").unwrap(), 2);
     assert_eq!(topo_replicas.req_u64("auth_service").unwrap(), 3);
-    assert_eq!(
-        scrubbed_doc.req_str("access_token").unwrap(),
-        REDACTED_SECRET_MARKER
-    );
-    assert_eq!(
-        scrubbed_doc.req_str("api_key").unwrap(),
-        REDACTED_SECRET_MARKER
-    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -3380,6 +3375,7 @@ fn telemetry_cardinality_cap_batched_zstd_otlp_schema_and_hardened_adapters_topo
         tag: 0,
         port: "pg_commit".to_string(),
         args: vec![42, 777, 0],
+        secret_arg_mask: 0,
     };
     {
         let mut pg = PostgresAdapter::new(&pg_journal)
@@ -3423,6 +3419,7 @@ fn telemetry_cardinality_cap_batched_zstd_otlp_schema_and_hardened_adapters_topo
         tag: 1,
         port: "rmq_ack".to_string(),
         args: vec![101, 0, 0],
+        secret_arg_mask: 0,
     };
     rmq.preflight(&eff_rmq, &manifest).unwrap();
     rmq.dispatch(&eff_rmq, 1).unwrap();
@@ -3444,6 +3441,7 @@ fn telemetry_cardinality_cap_batched_zstd_otlp_schema_and_hardened_adapters_topo
                     tag: 1,
                     port: "rmq_ack".to_string(),
                     args: vec![100 + seq, 0, 0],
+                    secret_arg_mask: 0,
                 },
                 seq,
             )
@@ -3596,6 +3594,8 @@ fn audit_j2_h2_secret_args_do_not_leak_into_entropy_seed() {
         &parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap(),
     )
     .unwrap();
+    let mut wire_scrubber = SecretScrubber::from_indices([1]);
+    wire_scrubber.add_handler_arg(0, 1);
     let options = ServeOptions::from_config(ServeConfig {
         state_file: None,
         init_state: Some(vec![10, 0xCAFE_BABE]),
@@ -3605,6 +3605,7 @@ fn audit_j2_h2_secret_args_do_not_leak_into_entropy_seed() {
     })
     .with_primary_receipt_id(receipt_id)
     .with_primary_source(v3_src)
+    .with_secret_scrubber(wire_scrubber)
     .with_telemetry_policy(TelemetryPolicy {
         retention_secs: 600,
         max_size_bytes: 16 * 1024 * 1024,

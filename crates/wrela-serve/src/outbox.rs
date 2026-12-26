@@ -48,10 +48,7 @@ pub fn advisory_lock_path(path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// Atomically writes `bytes` to `path` with strict `0600` owner-only permissions on Unix,
-/// rejecting symlinks on `path` and its parent directory, fsyncing the temp file, atomically
-/// renaming into place, and fsyncing the parent directory.
-pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn prepare_private_parent(path: &Path) -> Result<&Path, String> {
     let _ = reject_symlink_or_non_regular(path, "private durable file")?;
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
@@ -83,7 +80,10 @@ pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
             }
         }
     }
+    Ok(parent)
+}
 
+fn create_and_write_private_tmp(path: &Path, parent: &Path, bytes: &[u8]) -> Result<(PathBuf, File), String> {
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -133,35 +133,100 @@ pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
         ));
     }
 
-    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+    if let Err(e) = file.write_all(bytes) {
         drop(file);
         let _ = fs::remove_file(&tmp_path);
-        return Err(format!(
-            "failed to write and fsync {}: {e}",
-            tmp_path.display()
-        ));
+        return Err(format!("failed to write {}: {e}", tmp_path.display()));
     }
-    drop(file);
+    Ok((tmp_path, file))
+}
 
-    // Re-check destination is still not a symlink right before rename.
+fn finish_private_rename(tmp_path: &Path, path: &Path) -> Result<(), String> {
     if let Err(e) = reject_symlink_or_non_regular(path, "private durable file") {
-        let _ = fs::remove_file(&tmp_path);
+        let _ = fs::remove_file(tmp_path);
         return Err(e);
     }
-
-    if let Err(e) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
+    if let Err(e) = fs::rename(tmp_path, path) {
+        let _ = fs::remove_file(tmp_path);
         return Err(format!(
             "failed to atomically rename {} -> {}: {e}",
             tmp_path.display(),
             path.display()
         ));
     }
+    Ok(())
+}
 
+/// Atomically writes `bytes` to `path` with strict `0600` owner-only permissions on Unix,
+/// rejecting symlinks on `path` and its parent directory, fsyncing the temp file, atomically
+/// renaming into place, and fsyncing the parent directory.
+pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = prepare_private_parent(path)?;
+    let (tmp_path, file) = create_and_write_private_tmp(path, parent, bytes)?;
+    if let Err(e) = file.sync_all() {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to fsync {}: {e}", tmp_path.display()));
+    }
+    drop(file);
+    finish_private_rename(&tmp_path, path)?;
     if let Ok(dir) = File::open(parent) {
         let _ = dir.sync_all();
     }
+    Ok(())
+}
 
+/// Atomically writes an ephemeral `0600` private file (`open(0600) + write + rename`) without
+/// `fsync`, used only when `--state-file` durability is disabled and no outbound effects are staged.
+pub fn atomic_write_private_unsynced(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = prepare_private_parent(path)?;
+    let (tmp_path, file) = create_and_write_private_tmp(path, parent, bytes)?;
+    drop(file);
+    finish_private_rename(&tmp_path, path)
+}
+
+/// Atomically and durably commits two `0600` private files (`first_path` then `second_path`) in
+/// one batched journal commit: writes both temp files before syncing, renames `first_path` before
+/// `second_path`, and performs a single parent-directory `fsync` when they share a parent.
+pub fn atomic_write_private_pair(
+    first_path: &Path,
+    first_bytes: &[u8],
+    second_path: &Path,
+    second_bytes: &[u8],
+) -> Result<(), String> {
+    let parent1 = prepare_private_parent(first_path)?;
+    let parent2 = prepare_private_parent(second_path)?;
+    let (tmp1, file1) = create_and_write_private_tmp(first_path, parent1, first_bytes)?;
+    let (tmp2, file2) = match create_and_write_private_tmp(second_path, parent2, second_bytes) {
+        Ok(pair) => pair,
+        Err(e) => {
+            drop(file1);
+            let _ = fs::remove_file(&tmp1);
+            return Err(e);
+        }
+    };
+    if let Err(e) = file1.sync_data().and_then(|()| file2.sync_data()) {
+        drop(file1);
+        drop(file2);
+        let _ = fs::remove_file(&tmp1);
+        let _ = fs::remove_file(&tmp2);
+        return Err(format!("failed to fsync paired private files: {e}"));
+    }
+    drop(file1);
+    drop(file2);
+    if let Err(e) = finish_private_rename(&tmp1, first_path) {
+        let _ = fs::remove_file(&tmp2);
+        return Err(e);
+    }
+    finish_private_rename(&tmp2, second_path)?;
+    if let Ok(dir) = File::open(parent1) {
+        let _ = dir.sync_all();
+    }
+    if parent2 != parent1
+        && let Ok(dir) = File::open(parent2)
+    {
+        let _ = dir.sync_all();
+    }
     Ok(())
 }
 
@@ -352,7 +417,7 @@ impl OutboxEntry {
             ("seq", JsonValue::Uint(self.seq)),
             (
                 "effects",
-                JsonValue::Array(self.effects.iter().map(DispatchedEffect::to_json).collect()),
+                JsonValue::Array(self.effects.iter().map(DispatchedEffect::to_wal_json).collect()),
             ),
             ("out_log_acked", JsonValue::Bool(self.out_log_acked)),
             (
@@ -384,12 +449,18 @@ impl OutboxEntry {
                         .ok_or_else(|| "outbox effect arg must be u64".to_string())?,
                 );
             }
+            let secret_arg_mask = item
+                .get("secret_arg_mask")
+                .and_then(JsonValue::as_u64)
+                .map(|v| (v & 0xff) as u8)
+                .unwrap_or(0);
             effects.push(DispatchedEffect {
                 seq: eff_seq,
                 index,
                 tag,
                 port,
                 args,
+                secret_arg_mask,
             });
         }
         let out_log_acked = val.get("out_log_acked").and_then(JsonValue::as_bool).unwrap_or(false);
