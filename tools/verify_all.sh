@@ -2032,7 +2032,7 @@ if should_run_pillar "v3-2"; then
     assert_eq "Zbb seats kernels" "$(printf '%s' "$zbb_adm" | json_get verdict.kernels_ok)/$(printf '%s' "$zbb_adm" | json_get verdict.kernels_total)" "6/6"
     assert_eq "Zbb seats sandboxed" "$(printf '%s' "$zbb_adm" | json_get verdict.sandboxed)" "true"
     assert_eq "Zbb seats archive_outcome" "$(printf '%s' "$zbb_adm" | json_get archive_outcome)" "InsertedNewNiche"
-    assert_eq "Zbb seats isa_profile" "$(printf '%s' "$zbb_adm" | json_get niche.isa_profile)" "Rv64ImZbb"
+    assert_eq "Zbb seats isa_profile" "$(printf '%s' "$zbb_adm" | json_get niche.isa_profile)" "rv64i_zbb"
     local promo_rec
     promo_rec=$(printf '%s' "$zbb_adm" | json_get promoted_head_record)
     if [[ "$promo_rec" == "null" || -z "$promo_rec" ]]; then
