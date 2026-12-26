@@ -15,9 +15,9 @@ Architecture invariants:
   - Every concrete witness produced by Z3 is independently re-certified by a clean Python
     `Wrela/Semantics.lean` evaluator before being reported (zero bogus witnesses).
   - Emits pure structured JSON (`--json`) or Zoomable Controlled-English with honest
-    epistemic badges: `[PROVED]` (strictly Lean 4 elaborated in hardened `bwrap` or
-    explicitly checked inductive invariants), `[SMT-BOUNDED]`, `[SMT-UNSAT-CORE]`,
-    `[COUNTEREXAMPLE]`, `[UNVERIFIED-CLAUSE]`, `[ASSUMED]`, and `[CRITIC]`.
+    epistemic badges: `[PROVED]` (strictly Lean 4 elaborated in hardened `bwrap` with
+    zero warnings, zero sorry, and standard axioms only), `[SMT-BOUNDED]`,
+    `[SMT-UNSAT-CORE]`, `[COUNTEREXAMPLE]`, `[UNVERIFIED-CLAUSE]`, `[ASSUMED]`, and `[CRITIC]`.
 """
 
 from __future__ import annotations
@@ -649,28 +649,24 @@ class LeanCertifier:
     def _parse_print_axioms(stdout: str, theorem_names: Sequence[str]) -> Tuple[bool, List[str], Optional[str]]:
         axioms: Set[str] = set()
         seen_theorems: Set[str] = set()
-        for line in stdout.splitlines():
-            s = line.strip()
-            m_none = re.match(r"^'([^']+)' does not depend on any axioms$", s)
-            if m_none:
-                seen_theorems.add(m_none.group(1))
-                continue
-            m_dep = re.match(r"^'([^']+)' depends on axioms:\s*\[([^\]]*)\]$", s)
-            if m_dep:
-                seen_theorems.add(m_dep.group(1))
-                raw_ax = m_dep.group(2).strip()
-                if raw_ax:
-                    for ax in raw_ax.split(","):
-                        ax_s = ax.strip()
-                        if ax_s:
-                            axioms.add(ax_s)
+        for m_none in re.finditer(r"'([^']+)'\s+does not depend on any axioms", stdout):
+            seen_theorems.add(m_none.group(1))
+        for m_dep in re.finditer(r"'([^']+)'\s+depends on axioms:\s*\[([^\]]*)\]", stdout, flags=re.S):
+            seen_theorems.add(m_dep.group(1))
+            raw_ax = m_dep.group(2).strip()
+            if raw_ax:
+                for ax in raw_ax.split(","):
+                    ax_s = ax.strip()
+                    if ax_s:
+                        axioms.add(ax_s)
         if "sorryAx" in axioms:
             return False, sorted(axioms), "Lean theorem depends on sorryAx"
         disallowed = sorted(axioms - ALLOWED_LEAN_AXIOMS)
         if disallowed:
             return False, sorted(axioms), f"disallowed Lean axiom(s): {disallowed}"
-        if theorem_names and not seen_theorems:
-            return False, sorted(axioms), "missing #print axioms verification output"
+        missing = [t for t in theorem_names if t not in seen_theorems]
+        if missing:
+            return False, sorted(axioms), f"missing #print axioms verification output for: {missing}"
         return True, sorted(axioms), None
 
     def check_lean(
@@ -826,6 +822,16 @@ class LeanCertifier:
                 theorem_names=list(theorem_names),
                 elapsed_ms=elapsed_ms,
                 error="Lean elaboration emitted sorry warning",
+            )
+        if re.search(r"(?m)(?:^|:\s+)warning:", combined):
+            self.failed_count += 1
+            return LeanCheckResult(
+                compiled=True,
+                certified=False,
+                sandboxed=True,
+                theorem_names=list(theorem_names),
+                elapsed_ms=elapsed_ms,
+                error=f"Lean elaboration emitted warning(s): {combined.strip()[:400]}",
             )
 
         ax_ok, axioms, ax_err = self._parse_print_axioms(stdout, theorem_names)
@@ -5581,8 +5587,9 @@ def generate_lean_pure_witness_stub(
     out2: Optional[Dict[str, Any]] = None,
     note: str = "",
     lowered_spec: Optional[Dict[str, Any]] = None,
+    pure_decl: Optional[PureSpecDecl] = None,
 ) -> Tuple[str, List[str], bool]:
-    """Emit a genuinely compilable, zero-sorry Lean 4 witness module targeting `Wrela.Semantics`."""
+    """Emit a genuinely compilable, zero-sorry Lean 4 witness module targeting `WrelaCore.Semantics`."""
     safe = _safe_lean_ident(spec_name)
     inp_lean, out1_lean = _fmt_lean_pure_inp_and_out(inp, out1)
     spec_def_lean = (
@@ -5590,6 +5597,8 @@ def generate_lean_pure_witness_stub(
         if lowered_spec and lowered_spec.get("kind") == "pure" and lowered_spec.get("def_lean")
         else None
     )
+    if spec_def_lean is None and pure_decl is not None:
+        spec_def_lean = _lower_simple_pure_spec_to_lean(pure_decl)
 
     lines = [
         f"-- Compilable Lean 4 witness for `{spec_name}` ({note})",
@@ -5853,7 +5862,12 @@ def _lower_simple_pure_spec_to_lean(pure_decl: PureSpecDecl) -> Optional[str]:
         if lp is None:
             return None
         enss.append(lp)
-    tie_lean = {"smallest": ".smallest", "largest": ".largest"}.get(pure_decl.tie or "any", ".any")
+    tie_lean = {
+        "smallest": ".smallest",
+        "smallest_index": ".smallest",
+        "largest": ".largest",
+        "largest_index": ".largest",
+    }.get(pure_decl.tie or "any", ".any")
     return (
         f"{{ arrayBounds := [{', '.join(arr_bounds)}], "
         f"scalarCount := {len(scalar_idx)}, "
@@ -5959,6 +5973,7 @@ def generate_lean_refutation_scaffold(
             "import WrelaCore.Constitution.Lift",
             "",
             "open WrelaCore.Semantics WrelaCore.Constitution WrelaCore.Constitution.Lift",
+            "set_option linter.unusedSimpArgs false",
             "",
             f"def refuteSpecDef_{safe} : PureSpecDef := {spec_def_lean}",
             f"def refuteWitnessInp_{safe} : PureInput := {inp_lean}",
@@ -6064,6 +6079,7 @@ def generate_lean_refutation_scaffold(
             "import WrelaCore.Constitution.Lift",
             "",
             "open WrelaCore.Semantics WrelaCore.Constitution WrelaCore.Constitution.Lift",
+            "set_option linter.unusedSimpArgs false",
             "",
             f"def refuteSpecDef_{safe} : MachineSpecDef := {spec_def_lean}",
             "",
@@ -6503,7 +6519,7 @@ def _probe_pure_spec(
                                     if emit_lean:
                                         stub_src, stub_thms, full_spec = generate_lean_pure_witness_stub(
                                             spec.name, wit_inp, wit_out, note="constant-output satisfaction",
-                                            lowered_spec=lowered_spec,
+                                            lowered_spec=lowered_spec, pure_decl=spec,
                                         )
                                         finding["lean_witness_stub"] = stub_src
                                         lres = _maybe_certify_lean(
@@ -6606,7 +6622,7 @@ def _probe_pure_spec(
                             if emit_lean:
                                 stub_src, stub_thms, full_spec = generate_lean_pure_witness_stub(
                                     spec.name, wit_inp, out1, out2, note="nondeterministic underspecification",
-                                    lowered_spec=lowered_spec,
+                                    lowered_spec=lowered_spec, pure_decl=spec,
                                 )
                                 finding["lean_witness_stub"] = stub_src
                                 lres = _maybe_certify_lean(
@@ -6657,7 +6673,7 @@ def _probe_pure_spec(
                                         stub_src, stub_thms, full_spec = generate_lean_pure_witness_stub(
                                             spec.name, wi_nt, o1_nt, o2_nt,
                                             note=f"tie {spec.tie} load-bearing witness",
-                                            lowered_spec=lowered_spec,
+                                            lowered_spec=lowered_spec, pure_decl=spec,
                                         )
                                         tie_finding["lean_witness_stub"] = stub_src
                                         lres = _maybe_certify_lean(
@@ -8155,10 +8171,10 @@ def _imply_machine(
         inv1_conj = real_invs1[0] if len(real_invs1) == 1 else f"(and {' '.join(real_invs1)})"
         if check_all_handlers_preserve(lambda _h, _r: inv1_conj, "inductive_inv"):
             implications.append({
-                "badge": "[PROVED]",
+                "badge": "[SMT-UNSAT-CORE]",
                 "target": m.name,
                 "category": "inductive_invariant",
-                "statement": f"All {len(real_invs1)} state invariant(s) of `{m.name}` are inductively preserved by every accepting handler transition (proved via Z3 UNSAT).",
+                "statement": f"All {len(real_invs1)} state invariant(s) of `{m.name}` are inductively preserved by every accepting handler transition (Z3 UNSAT).",
             })
 
     # 2. Hidden conservation law for bounded numeric array states (`sum(arr') == sum(arr)`)
@@ -8176,12 +8192,12 @@ def _imply_machine(
                     proved_cons = check_all_handlers_preserve(lambda _h, _r, x0=s0, x1=s1: f"(= {x1} {x0})", f"conserve_{sd.name}")
                 if proved_cons:
                     implications.append({
-                        "badge": "[PROVED]",
+                        "badge": "[SMT-UNSAT-CORE]",
                         "target": m.name,
                         "category": "value_conservation",
                         "statement": (
                             f"Hidden conservation law: every accepting transition in `{m.name}` strictly preserves "
-                            f"`sum({sd.name})'` == `sum({sd.name})` with zero overflow (proved via Z3 UNSAT across all {len(m.handlers)} handler(s))."
+                            f"`sum({sd.name})'` == `sum({sd.name})` with zero overflow (Z3 UNSAT across all {len(m.handlers)} handler(s))."
                         ),
                     })
 
@@ -8206,10 +8222,10 @@ def _imply_machine(
                         break
                 extra = " Once true, EVERY handler permanently rejects (terminal frozen state)." if terminal else ""
                 implications.append({
-                    "badge": "[PROVED]",
+                    "badge": "[SMT-UNSAT-CORE]",
                     "target": m.name,
                     "category": "irreversible_latch",
-                    "statement": f"`{m.name}.{sd.name}` is a monotonic one-way latch (`{sd.name} -> next {sd.name}`).{extra}",
+                    "statement": f"`{m.name}.{sd.name}` is a monotonic one-way latch (`{sd.name} -> next {sd.name}`) (Z3 UNSAT).{extra}",
                 })
         elif b0.kind == "bv64" and sd.ty.name == "U64":
             if check_all_handlers_preserve(lambda _h, _r, x0=b0.smt, x1=b1.smt: f"(bvuge {x1} {x0})", f"mono_{sd.name}"):
@@ -8230,10 +8246,10 @@ def _imply_machine(
                         break
                 if changed:
                     implications.append({
-                        "badge": "[PROVED]",
+                        "badge": "[SMT-UNSAT-CORE]",
                         "target": m.name,
                         "category": "monotonic_state",
-                        "statement": f"`{m.name}.{sd.name}` is monotonically non-decreasing (`next {sd.name} >= {sd.name}`) across all handlers.",
+                        "statement": f"`{m.name}.{sd.name}` is monotonically non-decreasing (`next {sd.name} >= {sd.name}`) across all handlers (Z3 UNSAT).",
                     })
 
     # 4. Per-handler reply upper bounds (e.g., `seats.reserve` -> `reply < 64`, `fraud_risk_scorer.score_tx` -> `reply <= 800`)
@@ -9348,7 +9364,7 @@ def _lint_pure_spec(
                     "bounded_approximation",
                     spec.line,
                     ", ".join(enc.approximation_reasons),
-                    f"UNSAT at len={arr_len} relied on bounded SMT approximation; downgraded from [PROVED]",
+                    f"UNSAT at len={arr_len} relied on bounded SMT approximation; downgraded from [SMT-UNSAT-CORE]",
                 )
                 continue
             core_list = [
@@ -9568,7 +9584,7 @@ def _lint_pure_spec(
             lean_certifier, certify_lean, f"lint_domunsat_{spec.name}",
             scaffold, sc_thms, sc_full,
         )
-        unsat_cores.append({
+        dom_entry: Dict[str, Any] = {
             "badge": "[PROVED]" if (lres and lres.certified) else "[SMT-UNSAT-CORE]",
             "target": spec.name,
             "kind": "unsatisfiable_requires_domain",
@@ -9579,7 +9595,11 @@ def _lint_pure_spec(
             ),
             "core_clauses": sorted(core_list, key=lambda x: x["line"]),
             "lean_refutation_scaffold": scaffold,
-        })
+        }
+        if lres is not None:
+            dom_entry["lean_certified"] = lres.certified
+            dom_entry["lean_axioms"] = lres.axioms
+        unsat_cores.append(dom_entry)
         if emit_lean:
             lean_stubs.append({
                 "target": spec.name,
@@ -9878,11 +9898,11 @@ def _lint_machine(
                 lean_certifier, certify_lean, f"lint_goe_{m.name}_{h.name}",
                 scaffold, sc_thms, sc_full,
             )
-            # NEVER stamp [PROVED] on depth-k search when inductive_proof is None and not Lean-certified!
+            # NEVER stamp [PROVED] without real sandboxed Lean 4 certification!
             if lres and lres.certified:
                 goe_badge = "[PROVED]"
             elif inductive_proof is not None and not (m_unverified_invs or h_bounded):
-                goe_badge = "[PROVED]"
+                goe_badge = "[SMT-UNSAT-CORE]"
             else:
                 goe_badge = "[SMT-BOUNDED]"
             goe_entry: Dict[str, Any] = {
@@ -10229,6 +10249,13 @@ def render_controlled_english(payload: Dict[str, Any], zoom: str = "full") -> st
         f"[UNVERIFIED-CLAUSE]={badges.get('unverified_clause', 0)}  "
         f"[ASSUMED]={badges['assumed']}  [CRITIC]={badges['critic']}"
     )
+    lean_cert = payload.get("lean_certification") or {}
+    if lean_cert.get("enabled"):
+        lines.append(
+            f"Lean 4 Certification (bwrap={lean_cert.get('sandboxed', False)}): "
+            f"checked={lean_cert.get('checked', 0)}  certified={lean_cert.get('certified', 0)}  "
+            f"failed={lean_cert.get('failed', 0)}  elapsed={lean_cert.get('elapsed_ms', 0)} ms"
+        )
     lines.append("=" * 78)
 
     if mode == "probe":
@@ -11334,7 +11361,7 @@ deploy CrashOk {
         ),
     )
 
-    # Test 34: Honest epistemic badges (ZERO fake [PROVED] on bounded len<=4 or unproved depth-8 GoE) + zero floats in JSON
+    # Test 34: Honest epistemic badges (ZERO [PROVED] across probe/imply/lint when certify_lean=False) + zero floats in JSON
     def has_any_float(v: Any) -> bool:
         if isinstance(v, float):
             return True
@@ -11343,6 +11370,19 @@ deploy CrashOk {
         if isinstance(v, list):
             return any(has_any_float(x) for x in v)
         return False
+
+    def collect_all_badges(v: Any) -> List[str]:
+        found: List[str] = []
+        if isinstance(v, dict):
+            b = v.get("badge")
+            if isinstance(b, str):
+                found.append(b)
+            for x in v.values():
+                found.extend(collect_all_badges(x))
+        elif isinstance(v, list):
+            for x in v:
+                found.extend(collect_all_badges(x))
+        return found
 
     unproved_goe = run_inline("lint", "deep_counter_goe.wrela", """\
 machine deep_counter_goe {
@@ -11361,19 +11401,63 @@ machine deep_counter_goe {
 """)
     deep_goe_list = [g for g in unproved_goe["garden_of_eden"] if g["handler"] == "deep_target"]
     imp_argmin = execute_mode("imply", repo_root / "specs/search_argmin.wrela", z3_path=z3_path, scratch_base=scratch_root)
-    no_fake_proved_pure = all(g["badge"] != "[PROVED]" for g in p_argmin["verified_guarantees"]) and all(
-        i["badge"] != "[PROVED]" for i in imp_argmin["implications"]
+    uncertified_runs = [
+        ("p_draft", p_draft),
+        ("p_argmin", p_argmin),
+        ("p_bsearch", p_bsearch),
+        ("p_auc", p_auc),
+        ("p_pvac", p_pvac),
+        ("p_led", p_led),
+        ("imp_bft", imp_bft),
+        ("imp_auc", imp_auc),
+        ("imp_bad", imp_bad),
+        ("imp_argmin", imp_argmin),
+        ("imp_leak", imp_leak),
+        ("l_imp", l_imp),
+        ("l_vac", l_vac),
+        ("l_dead", l_dead),
+        ("l_goe", l_goe),
+        ("l_seats", l_seats),
+        ("l_ledger", l_ledger),
+        ("l_auc", l_auc),
+        ("l_rmq", l_rmq),
+        ("unproved_goe", unproved_goe),
+    ]
+    leaked_proved = [
+        nm
+        for nm, rp in uncertified_runs
+        if rp["badges"]["proved"] != 0 or "[PROVED]" in collect_all_badges(rp)
+    ]
+    auc_ind_badges = {
+        i["category"]: i["badge"]
+        for i in imp_auc["implications"]
+        if i["category"] in ("inductive_invariant", "irreversible_latch", "monotonic_state")
+    }
+    bft_cons_badges = [
+        i["badge"] for i in imp_bft["implications"] if i["category"] == "value_conservation"
+    ]
+    goe_ind_badge = l_goe["garden_of_eden"][0]["badge"] if l_goe["garden_of_eden"] else None
+    downgraded_inductive_ok = (
+        all(b == "[SMT-UNSAT-CORE]" for b in auc_ind_badges.values())
+        and len(auc_ind_badges) == 3
+        and bool(bft_cons_badges)
+        and all(b == "[SMT-UNSAT-CORE]" for b in bft_cons_badges)
+        and goe_ind_badge == "[SMT-UNSAT-CORE]"
     )
     no_fake_proved_deep_goe = bool(
         deep_goe_list
         and deep_goe_list[0]["inductively_proved_unreachable"] is False
         and deep_goe_list[0]["badge"] == "[SMT-BOUNDED]"
     )
-    zero_floats_ok = not any(has_any_float(x) for x in (p_argmin, imp_bft, imp_auc, l_imp, l_goe, imp_leak, unproved_goe))
+    zero_floats_ok = not any(has_any_float(x) for _, x in uncertified_runs)
     record(
         "p2_honest_badges_and_zero_floats",
-        no_fake_proved_pure and no_fake_proved_deep_goe and zero_floats_ok,
-        f"no_fake_proved_pure={no_fake_proved_pure}, no_fake_proved_deep_goe={no_fake_proved_deep_goe}, zero_floats={zero_floats_ok}",
+        len(leaked_proved) == 0 and downgraded_inductive_ok and no_fake_proved_deep_goe and zero_floats_ok,
+        (
+            f"leaked_proved={leaked_proved}, downgraded_inductive={downgraded_inductive_ok} "
+            f"(auc={auc_ind_badges}, bft_cons={bft_cons_badges}, goe={goe_ind_badge}), "
+            f"deep_goe_bounded={no_fake_proved_deep_goe}, zero_floats={zero_floats_ok}"
+        ),
     )
 
     # Test 35: Real sandboxed `bwrap` + `lake env lean` `--certify-lean` compilation across probe / imply / lint!
@@ -11448,24 +11532,54 @@ deploy BftBadCert {
             rp["lean_certification"]["checked"],
             rp["lean_certification"]["certified"],
             rp["lean_certification"]["failed"],
+            rp["badges"]["proved"],
         )
         for nm, rp in all_cert_runs
     }
+    # Negative check: LeanCertifier rejects warnings, sorry, and custom axioms
+    neg_scratch = ScratchSession(scratch_root)
+    try:
+        with neg_scratch:
+            neg_lc = LeanCertifier(neg_scratch, repo_root=repo_root)
+            neg_warn = neg_lc.check_lean(
+                "neg_warn",
+                "theorem neg_warn_thm (unused_x : Nat) : 1 = 1 := rfl\n",
+                theorem_names=["neg_warn_thm"],
+                full_spec_theorem=True,
+            )
+            neg_sorry = neg_lc.check_lean(
+                "neg_sorry",
+                "theorem neg_sorry_thm : 1 = 2 := by sorry\n",
+                theorem_names=["neg_sorry_thm"],
+                full_spec_theorem=True,
+            )
+            neg_axiom = neg_lc.check_lean(
+                "neg_axiom",
+                "axiom fake_ax : False\ntheorem neg_ax_thm : False := fake_ax\n",
+                theorem_names=["neg_ax_thm"],
+                full_spec_theorem=True,
+            )
+    finally:
+        neg_scratch.cleanup()
+    neg_gates_ok = (not neg_warn.certified) and (not neg_sorry.certified) and (not neg_axiom.certified)
     lean_all_ok = (
         len(lean_all_stubs) >= 8
         and no_broken_lean
+        and neg_gates_ok
         and all(
-            rp["lean_certification"]["sandboxed"] is True
+            rp["lean_certification"]["enabled"] is True
+            and rp["lean_certification"]["sandboxed"] is True
             and rp["lean_certification"]["checked"] >= 1
             and rp["lean_certification"]["certified"] >= 1
             and rp["lean_certification"]["failed"] == 0
+            and rp["badges"]["proved"] >= 1
             for _, rp in all_cert_runs
         )
     )
     record(
         "p2_sandboxed_bwrap_lean_certification",
         lean_all_ok,
-        f"Sandboxed bwrap Lean 4 certification across {len(all_cert_runs)} modes/specs: no_broken={no_broken_lean}, stats={cert_status}",
+        f"Sandboxed bwrap Lean 4 certification across {len(all_cert_runs)} modes/specs: no_broken={no_broken_lean}, neg_gates={neg_gates_ok}, stats={cert_status}",
     )
 
     # Test 36: Verify ZERO leftover files in `.scratch/` and ZERO writes to `.cas/`!
