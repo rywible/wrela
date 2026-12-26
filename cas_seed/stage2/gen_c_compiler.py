@@ -4,7 +4,7 @@
 Generates a compact (944-instruction <= MAX_CODE_WORDS=1020), O(1)-time, parametric RV64IM
 compiler `C.bin` under the unified v2 Machine ABI (`x10 = IN_BASE`, `x11 = payload_len`,
 `x16 = OUT_BASE`) together with its sorry-free, axiom-free Lean 4 proof of hardened
-`Wrela.Constitution.CompilerSound` (universal over ALL Zkr hardware entropy tapes via
+`WrelaCore.Constitution.CompilerSound` (universal over ALL Zkr hardware entropy tapes via
 `CodeNoSeed` + `stepN_independent_of_entropy`, plus >= 2 distinct spec profiles!).
 
 Supported parametric pure `procgen.rs` specification families (ALL 8 pure families):
@@ -3936,16 +3936,16 @@ def emit_solution_lean(asm: sc.Assembler, instrs: List[sc.AsmInstr], meta: Build
     sum_rfl = mk_conj_rfl(len(meta.checks["sum"]))
     dot_chk_rfls = [mk_conj_rfl(len(ch)) for ch in [meta.checks["dot"][i:i+12] for i in range(0, len(meta.checks["dot"]), 12)]]
 
-    return f"""import Wrela.Constitution.Bridge
+    return f"""import WrelaCore.Constitution.Bridge
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 set_option maxRecDepth 4096 in
 def compilerWords : List (BitVec 32) := {words_lean}
 
-def compilerCostBound : Wrela.Constitution.CostBound := {c_lean}
+def compilerCostBound : WrelaCore.Constitution.CostBound := {c_lean}
 
 set_option maxRecDepth 4096 in
 theorem compiler_words_exact :
@@ -4162,7 +4162,7 @@ private theorem compiler_sound_of_noSeed
       exact ⟨st2, s2, hr, hp.trans hp2, by rw [hc]; exact hc2, by unfold MachineState.getReg; rw [hregs]; exact hx2⟩
 
 theorem compiler_sound :
-    Wrela.Constitution.CompilerSound compilerWords compilerCostBound :=
+    WrelaCore.Constitution.CompilerSound compilerWords compilerCostBound :=
   compiler_sound_of_noSeed (by decide) (Nat.le_trans (Nat.le_of_eq compilerWords_len) (by decide))
     compilerWords_noSeed compiler_exec_sound compiler_nontrivial_default
 """

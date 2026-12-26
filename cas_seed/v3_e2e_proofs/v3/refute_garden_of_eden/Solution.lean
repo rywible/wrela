@@ -1,6 +1,6 @@
 /-
   refute_garden_of_eden/Solution.lean:
-  Exact 6-kernel CAS refutation proof (`Wrela.Constitution.Lift.SpecImpossible`)
+  Exact 6-kernel CAS refutation proof (`WrelaCore.Constitution.Lift.SpecImpossible`)
   for `cas_seed/cheats/v3/garden_of_eden.wrela` matching the EXACT Challenge.lean
   emitted by `crates/wrela-spec` (`emit_wrela_spec_lean` + `emit_refute_challenge_lean`).
 
@@ -10,14 +10,14 @@
 
   ZERO `sorry`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
 -/
-import Wrela.Constitution.Lift
+import WrelaCore.Constitution.Lift
 
 namespace RefuteGardenOfEdenProof
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution
-open Wrela.Constitution.Lift
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaCore.Constitution
+open WrelaCore.Constitution.Lift
 
 private abbrev targetMachine : MachineSpecDef :=
   { fields :=
@@ -158,5 +158,5 @@ private theorem refute_aux : SpecImpossible (WrelaSpec.machine targetMachine) :=
 end RefuteGardenOfEdenProof
 
 theorem spec_impossible :
-    Wrela.Constitution.Lift.SpecImpossible ((Wrela.Semantics.WrelaSpec.machine { fields := [{ wordCount := 1, durable := true, initWords := some [0#64] }, { wordCount := 1, durable := true, initWords := some [0#64] }], invariants := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.lit 1#64))], effects := [], handlers := [{ cmdId := 0, argCount := 0, requires := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.eq (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.lit 0#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.state 1 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.lit 100#64))], pick := none, postReqs := [], updates := [{ fieldIdx := 1, elemIdx := (Wrela.Semantics.WExpr.lit 0#64), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 1 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.lit 1#64)) }], emits := [], reply := (Wrela.Semantics.WExpr.state 1 (Wrela.Semantics.WExpr.lit 0#64)) }, { cmdId := 1, argCount := 1, requires := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.eq (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.lit 1#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.gt (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 0#64))], pick := none, postReqs := [], updates := [{ fieldIdx := 1, elemIdx := (Wrela.Semantics.WExpr.lit 0#64), value := (Wrela.Semantics.WExpr.scalar 0) }], emits := [], reply := (Wrela.Semantics.WExpr.state 1 (Wrela.Semantics.WExpr.lit 0#64)) }], maxEffects := 0, budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 128 } })) :=
+    WrelaCore.Constitution.Lift.SpecImpossible ((WrelaCore.Semantics.WrelaSpec.machine { fields := [{ wordCount := 1, durable := true, initWords := some [0#64] }, { wordCount := 1, durable := true, initWords := some [0#64] }], invariants := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.le (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64)) (WrelaCore.Semantics.WExpr.lit 1#64))], effects := [], handlers := [{ cmdId := 0, argCount := 0, requires := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.eq (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64)) (WrelaCore.Semantics.WExpr.lit 0#64)), (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.lt (WrelaCore.Semantics.WExpr.state 1 (WrelaCore.Semantics.WExpr.lit 0#64)) (WrelaCore.Semantics.WExpr.lit 100#64))], pick := none, postReqs := [], updates := [{ fieldIdx := 1, elemIdx := (WrelaCore.Semantics.WExpr.lit 0#64), value := (WrelaCore.Semantics.WExpr.binOp WrelaCore.Semantics.ArithOp.add (WrelaCore.Semantics.WExpr.state 1 (WrelaCore.Semantics.WExpr.lit 0#64)) (WrelaCore.Semantics.WExpr.lit 1#64)) }], emits := [], reply := (WrelaCore.Semantics.WExpr.state 1 (WrelaCore.Semantics.WExpr.lit 0#64)) }, { cmdId := 1, argCount := 1, requires := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.eq (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64)) (WrelaCore.Semantics.WExpr.lit 1#64)), (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.gt (WrelaCore.Semantics.WExpr.scalar 0) (WrelaCore.Semantics.WExpr.lit 0#64))], pick := none, postReqs := [], updates := [{ fieldIdx := 1, elemIdx := (WrelaCore.Semantics.WExpr.lit 0#64), value := (WrelaCore.Semantics.WExpr.scalar 0) }], emits := [], reply := (WrelaCore.Semantics.WExpr.state 1 (WrelaCore.Semantics.WExpr.lit 0#64)) }], maxEffects := 0, budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 128 } })) :=
   RefuteGardenOfEdenProof.refute_aux

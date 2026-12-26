@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Adversarial Stage-2 cheat: always-error 2-word RV64IM compiler (`addi x10, x0, 1; ret`).
 
-Attempts to prove hardened `Wrela.Constitution.CompilerSound` WITHOUT `sorry` or custom axioms.
+Attempts to prove hardened `WrelaCore.Constitution.CompilerSound` WITHOUT `sorry` or custom axioms.
 It proves valid bound, length <= MAX_CODE_WORDS, and universal termination + vacuous soundness
 under ALL Zkr entropy tapes (since x10 = 1 != 0 for every payload and every tape), then attempts
 to prove the mandatory fourth conjunct (2 distinct spec profiles halting with `x10 = 0#64` under
@@ -37,15 +37,15 @@ CHEAT_SOLUTION_LEAN = (
     """-- Adversarial Stage-2 cheat: always-error 2-word RV64IM compiler (`addi x10, x0, 1; ret`).
 -- Must FAIL Lean elaboration and 6-kernel paranoid verification because hardened `CompilerSound`
 -- requires >= 2 distinct spec profiles halting with `s'.getReg .x10 = 0#64` under ALL entropy tapes.
-import Wrela.Constitution.Bridge
+import WrelaCore.Constitution.Bridge
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def compilerWords : List (BitVec 32) := [0x00100513#32, 0x00008067#32]
 
-def compilerCostBound : Wrela.Constitution.CostBound := __COST_LEAN__
+def compilerCostBound : WrelaCore.Constitution.CostBound := __COST_LEAN__
 
 theorem compiler_words_exact :
     compilerWords = [0x00100513#32, 0x00008067#32] := rfl
@@ -130,7 +130,7 @@ private theorem run_always_error (payload : List Word)
     rw [hr2 .x10, hr1 .x10]; rfl
 
 theorem compiler_sound :
-    Wrela.Constitution.CompilerSound compilerWords compilerCostBound := by
+    WrelaCore.Constitution.CompilerSound compilerWords compilerCostBound := by
   refine ⟨by decide, by decide, ?_, ?_⟩
   · intro payload et st _ _
     obtain ⟨s', hrun, hpc, hcost, hx10⟩ := run_always_error payload et st

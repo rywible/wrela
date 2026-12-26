@@ -1,11 +1,11 @@
-import Wrela.Constitution.Bridge
+import WrelaCore.Constitution.Bridge
 import WrelaSymExec
 
 namespace WrelaRv64Lib
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 open WrelaSymExec
 
 theorem extremum_fast_smallest

@@ -3,11 +3,11 @@
   Exact bit-synced RV64IM 32-bit machine instruction word lists for all v3 binaries.
   ZERO `sorry`, ZERO custom axioms, ZERO floats.
 -/
-import Wrela.Isa.Rv64
+import WrelaCore.Isa.Rv64
 
 namespace V3BinWords
 
-open Wrela.Isa.Rv64
+open WrelaCore.Isa.Rv64
 
 /-- Exact RV64IM machine words for `bytes_filter.bin` (15 instructions). -/
 def bytesFilterWords : List InstWord :=

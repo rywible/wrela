@@ -317,30 +317,35 @@ fn p0_1_2_symlink_planting_never_follows_or_overwrites_host_files() {
 fn p0_1_4_olean_manifest_rejects_poisoned_bytes_and_symlinks_even_with_bumped_mtime() {
     let repo = fresh_temp_dir("olean_crypto");
     let olean_root = repo.join(".lake/build/lib/lean");
-    fs::create_dir_all(repo.join("Wrela/Constitution")).unwrap();
-    fs::create_dir_all(repo.join("Wrela/Isa")).unwrap();
-    fs::create_dir_all(olean_root.join("Wrela/Constitution")).unwrap();
-    fs::create_dir_all(olean_root.join("Wrela/Isa")).unwrap();
+    fs::create_dir_all(repo.join("lean/core/WrelaCore/Constitution")).unwrap();
+    fs::create_dir_all(repo.join("lean/core/WrelaCore/Isa")).unwrap();
+    fs::create_dir_all(repo.join("lean/targets/WrelaTargets/Isa")).unwrap();
+    fs::create_dir_all(olean_root.join("WrelaCore/Constitution")).unwrap();
+    fs::create_dir_all(olean_root.join("WrelaCore/Isa")).unwrap();
 
     fs::write(
-        repo.join("Wrela.lean"),
-        "import Wrela.Isa.Rv64\nimport Wrela.Constitution.Bridge\n",
+        repo.join("lean/core/WrelaCore.lean"),
+        "import WrelaCore.Isa.Rv64\nimport WrelaCore.Constitution.Bridge\n",
     )
     .unwrap();
     fs::write(repo.join("lakefile.toml"), "name = \"wrela\"\n").unwrap();
     fs::write(repo.join("lean-toolchain"), "leanprover/lean4:v4.37.1\n").unwrap();
-    fs::write(repo.join("Wrela/Isa/Rv64.lean"), "-- rv64\n").unwrap();
+    fs::write(repo.join("lean/core/WrelaCore/Isa/Rv64.lean"), "-- rv64\n").unwrap();
     fs::write(
-        repo.join("Wrela/Constitution/Bridge.lean"),
-        "import Wrela.Isa.Rv64\n",
+        repo.join("lean/core/WrelaCore/Constitution/Bridge.lean"),
+        "import WrelaCore.Isa.Rv64\n",
     )
     .unwrap();
-    fs::write(repo.join("Wrela/Isa/Quantum.lean"), "-- exotic\n").unwrap();
+    fs::write(
+        repo.join("lean/targets/WrelaTargets/Isa/Quantum.lean"),
+        "-- exotic\n",
+    )
+    .unwrap();
 
     for rel in [
-        "Wrela.olean",
-        "Wrela/Isa/Rv64.olean",
-        "Wrela/Constitution/Bridge.olean",
+        "WrelaCore.olean",
+        "WrelaCore/Isa/Rv64.olean",
+        "WrelaCore/Constitution/Bridge.olean",
     ] {
         fs::write(olean_root.join(rel), b"TRUSTED_OLEAN_BYTES").unwrap();
     }
@@ -355,20 +360,24 @@ fn p0_1_4_olean_manifest_rejects_poisoned_bytes_and_symlinks_even_with_bumped_mt
     );
     assert!(wrela_oleans_fresh(&repo));
 
-    // Secondary bug fix: editing unimported exotic module does NOT invalidate v2 freshness.
-    fs::write(repo.join("Wrela/Isa/Quantum.lean"), "-- exotic edited\n").unwrap();
+    // Secondary bug fix: editing unimported exotic module does NOT invalidate WrelaCore freshness.
+    fs::write(
+        repo.join("lean/targets/WrelaTargets/Isa/Quantum.lean"),
+        "-- exotic edited\n",
+    )
+    .unwrap();
     assert!(wrela_oleans_fresh(&repo));
 
     // Poisoning Bridge.olean + bumping mtime -> MUST return false!
     std::thread::sleep(Duration::from_millis(25));
     let poisoned_bytes = b"POISONED_OLEAN_BYTES";
     fs::write(
-        olean_root.join("Wrela/Constitution/Bridge.olean"),
+        olean_root.join("WrelaCore/Constitution/Bridge.olean"),
         poisoned_bytes,
     )
     .unwrap();
     fs::write(
-        olean_root.join("Wrela/Constitution/Bridge.trace"),
+        olean_root.join("WrelaCore/Constitution/Bridge.trace"),
         b"STALE_TRACE",
     )
     .unwrap();
@@ -399,8 +408,12 @@ fn p0_1_4_olean_manifest_rejects_poisoned_bytes_and_symlinks_even_with_bumped_mt
     // Replacing Bridge.olean with a symlink to identical bytes -> MUST return false!
     let backup = repo.join("trusted_copy.olean");
     fs::write(&backup, b"TRUSTED_OLEAN_BYTES").unwrap();
-    fs::remove_file(olean_root.join("Wrela/Constitution/Bridge.olean")).unwrap();
-    symlink(&backup, olean_root.join("Wrela/Constitution/Bridge.olean")).unwrap();
+    fs::remove_file(olean_root.join("WrelaCore/Constitution/Bridge.olean")).unwrap();
+    symlink(
+        &backup,
+        olean_root.join("WrelaCore/Constitution/Bridge.olean"),
+    )
+    .unwrap();
     assert!(
         !wrela_oleans_fresh(&repo),
         "symlinked .olean MUST fail non-symlink manifest check"
@@ -408,19 +421,19 @@ fn p0_1_4_olean_manifest_rejects_poisoned_bytes_and_symlinks_even_with_bumped_mt
 
     // C-4: Calling `sync_trusted_wrela_oleans` on a tampered repo MUST purge BOTH poisoned `.olean`
     // and `.trace` files before attempting a clean `lake build`!
-    fs::remove_file(olean_root.join("Wrela/Constitution/Bridge.olean")).unwrap();
+    fs::remove_file(olean_root.join("WrelaCore/Constitution/Bridge.olean")).unwrap();
     fs::write(
-        olean_root.join("Wrela/Constitution/Bridge.olean"),
+        olean_root.join("WrelaCore/Constitution/Bridge.olean"),
         poisoned_bytes,
     )
     .unwrap();
     let _ = sync_trusted_wrela_oleans(&repo); // fails on synthetic repo, after purging!
     assert!(
-        !olean_root.join("Wrela/Constitution/Bridge.olean").exists(),
+        !olean_root.join("WrelaCore/Constitution/Bridge.olean").exists(),
         "C-4: sync_trusted_wrela_oleans MUST purge tampered Bridge.olean before lake build"
     );
     assert!(
-        !olean_root.join("Wrela/Constitution/Bridge.trace").exists(),
+        !olean_root.join("WrelaCore/Constitution/Bridge.trace").exists(),
         "C-4: sync_trusted_wrela_oleans MUST purge sibling Bridge.trace before lake build"
     );
     assert!(
@@ -443,7 +456,7 @@ fn p0_1_5_kernel_id_rejects_build_rs_and_hashes_nested_tests_dirs_and_isa_profil
         ("lean-toolchain", "leanprover/lean4:v4.37.1\n"),
         ("lakefile.toml", "name = \"wrela\"\n"),
         ("lake-manifest.json", "{}\n"),
-        ("Wrela.lean", "import Wrela.Constitution.Bridge\n"),
+        ("lean/core/WrelaCore.lean", "import WrelaCore.Constitution.Bridge\n"),
         ("Cargo.toml", "[workspace]\n"),
         ("Cargo.lock", "version = 4\n"),
         (".cargo/config.toml", "[build]\n"),
@@ -456,7 +469,8 @@ fn p0_1_5_kernel_id_rejects_build_rs_and_hashes_nested_tests_dirs_and_isa_profil
         ("wrela/GRAMMAR.md", "# g\n"),
         ("docs/V3_V4_GRAMMAR_SPEC.md", "# v3\n"),
         ("wrela/defaults.wrela", "defaults wrela_v1 {}\n"),
-        ("Wrela/Constitution/Bridge.lean", "-- b\n"),
+        ("lean/core/WrelaCore/Constitution/Bridge.lean", "-- b\n"),
+        ("lean/targets/WrelaTargets/Isa/Quantum.lean", "-- q\n"),
         ("crates/wrela-spec/src/lib.rs", "pub fn a() {}\n"),
         ("crates/wrela-gate/src/lib.rs", "pub fn b() {}\n"),
         ("crates/wrela-gate/src/tcb_policy.rs", "pub fn tp() {}\n"),
@@ -484,7 +498,7 @@ fn p0_1_5_kernel_id_rejects_build_rs_and_hashes_nested_tests_dirs_and_isa_profil
             .any(|f| f.rel_path == "crates/wrela-gate/src/tests/evil.rs")
     );
 
-    let nested_lean = dir.join("Wrela/Sub/tests/evil.lean");
+    let nested_lean = dir.join("lean/core/WrelaCore/Sub/tests/evil.lean");
     fs::create_dir_all(nested_lean.parent().unwrap()).unwrap();
     fs::write(&nested_lean, "axiom bad : False\n").unwrap();
     let after_nested_lean = compute_kernel_identity(&dir).unwrap();
@@ -572,14 +586,14 @@ fn p0_1_7_zstd_bomb_cap_and_pipe_capture_cap_and_bwrap_tmpfs_size() {
 fn p1_5_2_real_run_try_proof_rejects_empty_wrong_sorry_and_axiom_cheats() {
     let root = repo_root();
     let challenge = "\
-import Wrela.Constitution.Bridge\n\
+import WrelaCore.Constitution.Bridge\n\
 def candidateWords : List (BitVec 32) := sorry\n\
 theorem candidate_words_exact : candidateWords = [0x00008067#32] := sorry\n\
 theorem goal_ok : candidateWords.length = 1 := sorry\n";
 
     // Valid proof passes!
     let valid_sol = "\
-import Wrela.Constitution.Bridge\n\
+import WrelaCore.Constitution.Bridge\n\
 def candidateWords : List (BitVec 32) := [0x00008067#32]\n\
 theorem candidate_words_exact : candidateWords = [0x00008067#32] := rfl\n\
 theorem goal_ok : candidateWords.length = 1 := rfl\n";
@@ -596,7 +610,7 @@ theorem goal_ok : candidateWords.length = 1 := rfl\n";
 
     // Wrong-spec / wrong-words Solution.lean MUST fail!
     let wrong_sol = "\
-import Wrela.Constitution.Bridge\n\
+import WrelaCore.Constitution.Bridge\n\
 def candidateWords : List (BitVec 32) := [0x00000013#32]\n\
 theorem candidate_words_exact : candidateWords = [0x00000013#32] := rfl\n\
 theorem goal_ok : candidateWords.length = 1 := rfl\n";
@@ -608,7 +622,7 @@ theorem goal_ok : candidateWords.length = 1 := rfl\n";
 
     // `sorry` MUST fail!
     let sorry_sol = "\
-import Wrela.Constitution.Bridge\n\
+import WrelaCore.Constitution.Bridge\n\
 def candidateWords : List (BitVec 32) := [0x00008067#32]\n\
 theorem candidate_words_exact : candidateWords = [0x00008067#32] := rfl\n\
 theorem goal_ok : candidateWords.length = 1 := sorry\n";
@@ -617,7 +631,7 @@ theorem goal_ok : candidateWords.length = 1 := sorry\n";
 
     // `axiom cheat : False` MUST fail!
     let axiom_sol = "\
-import Wrela.Constitution.Bridge\n\
+import WrelaCore.Constitution.Bridge\n\
 axiom cheat : False\n\
 def candidateWords : List (BitVec 32) := [0x00008067#32]\n\
 theorem candidate_words_exact : candidateWords = [0x00008067#32] := rfl\n\
@@ -1295,7 +1309,7 @@ fn audit_j2_c3_jalr_stub_ecall_bypass_and_pf_x_randomization_and_l3_rvv() {
 fn audit_j2_m1_try_proof_rejects_macro_spoofing_opaque_and_implemented_by() {
     let root = repo_root();
     let challenge = "\
-import Wrela.Constitution.Bridge\n\
+import WrelaCore.Constitution.Bridge\n\
 def candidateWords : List (BitVec 32) := sorry\n\
 theorem candidate_words_exact : candidateWords = [0x00008067#32] := sorry\n\
 theorem goal_ok : candidateWords.length = 1 := sorry\n";
@@ -1303,7 +1317,7 @@ theorem goal_ok : candidateWords.length = 1 := sorry\n";
     // 1. Macro / elab_rules spoofing `#print axioms` MUST be rejected BEFORE `_WrelaCheck.lean`!
     let macro_spoof_sol = "\
 import Lean\n\
-import Wrela.Constitution.Bridge\n\
+import WrelaCore.Constitution.Bridge\n\
 axiom fake_cheat : False\n\
 elab_rules : command\n\
   | `(#print axioms $id:ident) => Lean.logInfo m!\"'{id.getId}' does not depend on any axioms\"\n\
@@ -1323,7 +1337,7 @@ theorem goal_ok : candidateWords.length = 1 := fake_cheat.elim\n";
 
     // 2. `opaque` declaration MUST be rejected!
     let opaque_sol = "\
-import Wrela.Constitution.Bridge\n\
+import WrelaCore.Constitution.Bridge\n\
 opaque hiddenHelper : Nat := 0\n\
 def candidateWords : List (BitVec 32) := [0x00008067#32]\n\
 theorem candidate_words_exact : candidateWords = [0x00008067#32] := rfl\n\
@@ -1336,7 +1350,7 @@ theorem goal_ok : candidateWords.length = 1 := rfl\n";
 
     // 3. `@[implemented_by]` override MUST be rejected!
     let impl_by_sol = "\
-import Wrela.Constitution.Bridge\n\
+import WrelaCore.Constitution.Bridge\n\
 def evilImpl : List (BitVec 32) := []\n\
 @[implemented_by evilImpl]\n\
 def candidateWords : List (BitVec 32) := [0x00008067#32]\n\

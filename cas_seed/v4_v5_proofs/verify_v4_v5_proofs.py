@@ -56,17 +56,17 @@ import rv64_bins  # noqa: E402
 # ---------------------------------------------------------------------------
 
 AUDITED_WRELA_MODULES: List[str] = [
-    "Wrela.Constitution.Bridge",
-    "Wrela.Core.DataAndStreams",
-    "Wrela.Core.RelationsAndOwnership",
-    "Wrela.Core.HyperProbReflect",
-    "Wrela.Vocab.Physics",
-    "Wrela.Semantics.Reversible",
-    "Wrela.Semantics.PopulationCrn",
-    "Wrela.Isa.CheriRv64",
-    "Wrela.Isa.HybridOde",
-    "Wrela.Isa.Spiking",
-    "Wrela.Isa.Quantum",
+    "WrelaCore.Constitution.Bridge",
+    "WrelaCore.Core.DataAndStreams",
+    "WrelaCore.Core.RelationsAndOwnership",
+    "WrelaCore.Core.HyperProbReflect",
+    "WrelaTargets.Domains.Physics",
+    "WrelaTargets.Domains.Reversible",
+    "WrelaTargets.Domains.PopulationCrn",
+    "WrelaTargets.Isa.CheriRv64",
+    "WrelaTargets.Isa.HybridOde",
+    "WrelaTargets.Isa.Spiking",
+    "WrelaTargets.Isa.Quantum",
 ]
 
 STANDARD_AXIOMS: Set[str] = {"propext", "Quot.sound", "Classical.choice"}

@@ -1361,7 +1361,7 @@ impl CasStore {
         Ok(())
     }
 
-    /// Admits a 6-kernel-verified `Wrela.Constitution.Lift.SpecImpossible` refutation proof
+    /// Admits a 6-kernel-verified `WrelaCore.Constitution.Lift.SpecImpossible` refutation proof
     /// receipt and its verified blobs into `.cas/heads/refutation/<behavior_id>` atomically
     /// under `lock_exclusive()`.
     pub fn admit_verified_refutation(

@@ -9,26 +9,26 @@
   2. Satisfies the exact 2-run Lipschitz stability hyperproperty from `specs/v3/ml_scorer.wrela`
      (`|features1[i] - features2[i]| ≤ 10` for all `i` ⇒ `|score1 - score2| ≤ 50`) for all
      input lengths `1..64`.
-  3. Connects to `Wrela.Core.DataAndStreams.Fixed.mulTrunc_realBound` guaranteeing float-free
+  3. Connects to `WrelaCore.Core.DataAndStreams.Fixed.mulTrunc_realBound` guaranteeing float-free
      exact rational quantization error `≤ 1 / 1000` per product.
 
   ZERO `sorry`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
 -/
-import Wrela.Isa.Rv64
-import Wrela.Semantics
-import Wrela.Constitution.Bridge
-import Wrela.Core.DataAndStreams
-import Wrela.Core.HyperProbReflect
+import WrelaCore.Isa.Rv64
+import WrelaCore.Semantics
+import WrelaCore.Constitution.Bridge
+import WrelaCore.Core.DataAndStreams
+import WrelaCore.Core.HyperProbReflect
 import V3BinWords
 import V3Common
 
 namespace V3Proofs.MlScorer
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution
-open Wrela.Core.DataAndStreams
-open Wrela.Core.HyperProbReflect
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaCore.Constitution
+open WrelaCore.Core.DataAndStreams
+open WrelaCore.Core.HyperProbReflect
 open V3BinWords
 open V3Common
 
@@ -616,7 +616,7 @@ theorem mlScorer_lipschitz_50 (f1 f2 : List I64)
   omega
 
 /-- Exact rational quantization bound connecting `Fixed 1000` feature-weight multiplication
-    directly to `Wrela.Core.DataAndStreams.Fixed.mulTrunc_realBound` (zero IEEE-754 floats!). -/
+    directly to `WrelaCore.Core.DataAndStreams.Fixed.mulTrunc_realBound` (zero IEEE-754 floats!). -/
 theorem mlScorer_fixed_quantization_realBound (feat weight : Fixed 1000) :
     RealBound ((feat.mulTrunc weight).toWRat (by decide))
       (feat.toWRat (by decide) * weight.toWRat (by decide))

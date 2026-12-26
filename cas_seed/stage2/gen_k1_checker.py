@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generate the verified multi-family Stage-2 RV64IM proof checker `K1.bin`
-and its foundational Lean 4 proof of hardened `Wrela.Constitution.CheckerSound`.
+and its foundational Lean 4 proof of hardened `WrelaCore.Constitution.CheckerSound`.
 
 Supports ALL 8 pure `procgen.rs` specification families (plus the tight 2-instruction
 `n=1` extremum fast path = 9 verified RV64IM templates):
@@ -5117,7 +5117,7 @@ private theorem decode_negPayload2 :
   rw [hd]; exact congrArg (fun x => match x with | some (candWords, _) => some (posSpec2, candWords, extremumSingleBound) | none => none) (unpack_ext_single (negPayload2.drop 58))
 
 theorem checker_sound :
-    Wrela.Constitution.CheckerSound checkerWords checkerCostBound := by
+    WrelaCore.Constitution.CheckerSound checkerWords checkerCostBound := by
   refine ⟨⟨by decide, ?_⟩, by rw [checkerWords_len]; decide, ?_, ?_, ?_⟩
   · -- Part 1: Universal soundness over ALL (entropyTape, seedOpstTape)
     intro payload entropyTape seedOpstTape _ hmax
@@ -5162,17 +5162,17 @@ def emit_full_solution_lean(b: K1Builder, cmp_infos: Dict[str, Dict[str, int]]) 
             f"witness {wname} cost {cost} exceeds K1 bound"
         )
 
-    header = f"""import Wrela.Constitution.Bridge
+    header = f"""import WrelaCore.Constitution.Bridge
 
 set_option maxRecDepth 4096
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def checkerWords : List (BitVec 32) := {words_lean}
 
-def checkerCostBound : Wrela.Constitution.CostBound := {c_lean}
+def checkerCostBound : WrelaCore.Constitution.CostBound := {c_lean}
 
 theorem checker_words_exact : checkerWords = {words_lean} := rfl
 

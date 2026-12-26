@@ -770,17 +770,17 @@ pub fn classify_rv64_niche(
         if (opcode == 0x33 || opcode == 0x3b) && funct7 == 0x01 {
             has_m_ext = true;
         }
-        // Zbb bitmanip (`Wrela.Isa.Rv64Zbb`): clz (0x600), ctz (0x601), cpop (0x602), minu, maxu.
+        // Zbb bitmanip (`WrelaCore.Isa.Rv64`): clz (0x600), ctz (0x601), cpop (0x602), minu, maxu.
         if (opcode == 0x13 && funct3 == 0x1 && matches!(imm12, 0x600..=0x602))
             || (opcode == 0x33 && funct7 == 0x05 && matches!(funct3, 0x5 | 0x7))
         {
             has_zbb_ext = true;
         }
-        // RVV 1.0 vector (`Wrela.Isa.Rv64V`): exact 10 modeled integer RVV instructions.
+        // RVV 1.0 vector (`WrelaCore.Isa.Rv64`): exact 10 modeled integer RVV instructions.
         if is_rvv_word(w) {
             has_v_ext = true;
         }
-        // RV64A atomics & FENCE / FENCE.TSO (`Wrela.Isa.Rv64A`).
+        // RV64A atomics & FENCE / FENCE.TSO (`WrelaCore.Isa.Rv64`).
         if opcode == 0x2f || (opcode == 0x0f && funct3 == 0x0 && rd == 0 && rs1 == 0) {
             has_a_ext = true;
         }

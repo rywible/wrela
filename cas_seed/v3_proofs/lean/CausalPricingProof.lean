@@ -2,7 +2,7 @@
   CausalPricingProof: 6-kernel-verified Pearl `do(x)` causal & counterfactual proof for
   `specs/v3/causal_pricing.wrela`.
 
-  Constructs a float-free Pearl Structural Causal Model (`Wrela.Core.HyperProbReflect.SCM`)
+  Constructs a float-free Pearl Structural Causal Model (`WrelaCore.Core.HyperProbReflect.SCM`)
   with variables:
     0 = base_cost (`Fixed<100>`)
     1 = protected_group (`0..3`)
@@ -25,11 +25,11 @@
 
   ZERO `sorry`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
 -/
-import Wrela.Core.HyperProbReflect
+import WrelaCore.Core.HyperProbReflect
 
 namespace V3Proofs.CausalPricing
 
-open Wrela.Core.HyperProbReflect
+open WrelaCore.Core.HyperProbReflect
 
 /-- Endogenous variable indices for `causal_pricing`. -/
 def VAR_BASE_COST       : Nat := 0

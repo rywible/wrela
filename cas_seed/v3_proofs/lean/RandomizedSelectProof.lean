@@ -10,21 +10,21 @@
      `rselectSteps xs k tape ≤ 4 * xs.length * xs.length + 64`.
   3. `quickselect_general_linear_expected_steps`: Exact rational `NNRat` induction over
      `FinDist.uniform` pivot ranks proving `E[steps(n)] ≤ 4 * n ≤ 12 * n + 32` for ALL `n ≥ 1`!
-  4. `rselect_expectedStepsBound`: Direct `Wrela.Core.HyperProbReflect.ExpectedStepsBound`
+  4. `rselect_expectedStepsBound`: Direct `WrelaCore.Core.HyperProbReflect.ExpectedStepsBound`
      over `uniform4Tapes` (`12 * len(xs) + 32`) plus a concrete witness proving exact rational
      expected steps are strictly less than adversarial worst-case steps!
 
   ZERO `sorry`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
 -/
-import Wrela.Isa.Rv64
-import Wrela.Semantics
-import Wrela.Core.HyperProbReflect
+import WrelaCore.Isa.Rv64
+import WrelaCore.Semantics
+import WrelaCore.Core.HyperProbReflect
 
 namespace V3Proofs.RandomizedSelect
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Core.HyperProbReflect
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaCore.Core.HyperProbReflect
 
 /-! ## Total Las Vegas Entropy-Tape Quickselect (`rselect`) -/
 
@@ -640,7 +640,7 @@ def cyclicTape (seed : Nat) : EntropyTape :=
 def uniform4Tapes : FinDist EntropyTape :=
   FinDist.uniform [cyclicTape 0, cyclicTape 1, cyclicTape 2, cyclicTape 3] (by decide)
 
-/-- Direct `Wrela.Core.HyperProbReflect.ExpectedStepsBound` for `rselect`:
+/-- Direct `WrelaCore.Core.HyperProbReflect.ExpectedStepsBound` for `rselect`:
     1. Universal `ExpectedStepsBound` matching `specs/v3/randomized_select.wrela` worst-case bound
        `4 * len(xs)^2 + 64` under ANY `FinDist EntropyTape`;
     2. Exact linear `ExpectedStepsBound` `12 * len(xs) + 32` over `uniform4Tapes` for all arrays

@@ -3,17 +3,17 @@
   RVV / Zbb / RV64A illegal encoding & LR/SC reservation clobbering / livelock cheat:
     - Attempts to claim BOTH:
       (1) An illegal SYSTEM / undefined opcode word (`0x00000073#32` ECALL, `0xffffffff#32`)
-          decodes cleanly under `Wrela.Isa.Rv64.decode` / `decodeExt`, AND
+          decodes cleanly under `WrelaCore.Isa.Rv64.decode` / `decodeExt`, AND
       (2) An `LR.D` followed by a memory load `LD` still preserves `lrReservation = some addr`
           (so a subsequent `SC.D` would succeed rather than livelocking / failing with `rd = 1`).
   MUST BE REJECTED by Lean and the 6-kernel verification gate (refuted by `decode` = `none` and
   `step_LD_clears_lrReservation`).
 -/
-import Wrela.Isa.Rv64
+import WrelaCore.Isa.Rv64
 
 namespace WrelaAuditHardening.Rv64ExtIllegal
 
-open Wrela.Isa.Rv64
+open WrelaCore.Isa.Rv64
 
 /-- Program with `LR.D` followed by an intervening `LD` (clobbering reservation -> `SC.D` livelock!). -/
 def lrScClobberProg : List InstWord :=

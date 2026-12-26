@@ -1,7 +1,7 @@
 /-
   SecHwVerifiedProof.lean:
   Standalone 6-kernel-verified proof suite for Wrela v4 Constitutional Hardware
-  Security (`Wrela.Constitution.SecHw`):
+  Security (`WrelaTargets.Domains.SecHw`):
     1. `sechw_slh_speculative_ni_verified`:
        Branching Speculative Load Hardening (SLH) speculative non-interference
        (`speculative_noninterference_slh`) + non-vacuous active-speculation
@@ -21,11 +21,11 @@
   ZERO `sorry`, ZERO `admit`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`,
   ZERO `Float`, ZERO `unsafe`/`partial`.
 -/
-import Wrela.Constitution.SecHw
+import WrelaTargets.Domains.SecHw
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution.SecHw
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaTargets.Domains.SecHw
 
 /-- Verified branching Speculative Load Hardening (SLH) speculative
     non-interference and non-vacuous active-speculation witness at `len = 0`. -/

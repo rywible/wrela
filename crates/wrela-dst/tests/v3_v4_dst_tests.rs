@@ -1348,7 +1348,7 @@ fn audit_f_h6_l4_rv64_cost_all_88_instructions_and_real_zbb_rvv_dynamic_measurem
         enc_r_op(f5 << 2, rs2, rs1, 0x3, rd, 0x2f)
     };
 
-    // --- 1. Exhaustively verify ALL 88 instructions match Wrela.Isa.Rv64.instrCost + instrCostExt ---
+    // --- 1. Exhaustively verify ALL 88 instructions match WrelaCore.Isa.Rv64.instrCost + instrCostExt ---
     // Zbb (5): clz, ctz, cpop, minu, maxu -> alu = 1
     assert_eq!(classify_rv64_word_cost(enc_i_op(0x600, 5, 0x1, 6, 0x13)), alu);
     assert_eq!(classify_rv64_word_cost(enc_i_op(0x601, 5, 0x1, 6, 0x13)), alu);

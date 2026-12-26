@@ -7,11 +7,11 @@
     - Attempts to prove `RoundTripSound nonCanonicalRleBiRel`.
   MUST BE REJECTED by Lean and the 6-kernel verification gate (violates round-trip uniqueness).
 -/
-import Wrela.Core.RelationsAndOwnership
+import WrelaCore.Core.RelationsAndOwnership
 
 namespace WrelaAuditHardening.RelateAsymmetric
 
-open Wrela.Core.RelationsAndOwnership
+open WrelaCore.Core.RelationsAndOwnership
 
 /-- Non-canonical RLE `BiRel`: accepts unmerged runs `[(1, 7), (1, 7)]` in `rel` and `inv`,
     breaking bidirectional round-trip equivalence with `rleEncode`. -/

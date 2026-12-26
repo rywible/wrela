@@ -1,10 +1,10 @@
-import Wrela.Constitution.Bridge
+import WrelaCore.Constitution.Bridge
 
 namespace WrelaSymExec
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 theorem fetch_at (words : List InstWord) (k : Nat) (w : InstWord) (i : Instr)
     (hk : words[k]? = some w) (hw : encode i = w) (hb : 4 * k < 2 ^ 64) :

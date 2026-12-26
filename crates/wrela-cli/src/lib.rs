@@ -549,9 +549,9 @@ pub struct AdmitResult {
 }
 
 const MODULAR_COMPOSITION_SYMBOLS: &[&str] = &[
-    "Wrela.Constitution.RelocatableContract",
-    "Wrela.Constitution.relocatable_call_lemma",
-    "Wrela.Constitution.relocatable_call_lemma_getReg",
+    "WrelaCore.Constitution.RelocatableContract",
+    "WrelaCore.Constitution.relocatable_call_lemma",
+    "WrelaCore.Constitution.relocatable_call_lemma_getReg",
 ];
 
 pub fn resolve_composition_style(
@@ -615,7 +615,7 @@ pub fn verify_modular_composition_export(solution_export: &[u8]) -> Result<(), S
         .collect();
     if !export_references_any_const_from_roots(solution_export, CHALLENGE_THEOREM_NAMES, &syms) {
         return Err(
-            "--composition-style 'modular' requires the verified proof export to semantically reference a relocatable composition theorem (Wrela.Constitution.RelocatableContract, Wrela.Constitution.relocatable_call_lemma, or Wrela.Constitution.relocatable_call_lemma_getReg)"
+            "--composition-style 'modular' requires the verified proof export to semantically reference a relocatable composition theorem (WrelaCore.Constitution.RelocatableContract, WrelaCore.Constitution.relocatable_call_lemma, or WrelaCore.Constitution.relocatable_call_lemma_getReg)"
                 .to_string(),
         );
     }
@@ -885,9 +885,9 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
                     def_names,
                     thm_names,
                     &[
-                        "Wrela.Constitution.RelocatableContract",
-                        "Wrela.Constitution.relocatable_call_lemma",
-                        "Wrela.Constitution.relocatable_call_lemma_getReg",
+                        "WrelaCore.Constitution.RelocatableContract",
+                        "WrelaCore.Constitution.relocatable_call_lemma",
+                        "WrelaCore.Constitution.relocatable_call_lemma_getReg",
                     ],
                 )
                 .map_err(|e| e.to_string())?
@@ -2154,7 +2154,7 @@ pub fn run_rv64_diff_runner_sandboxed(
         let pc = parsed.get("pc").and_then(JsonValue::as_str).unwrap_or("?");
         let steps = parsed.get("steps").and_then(JsonValue::as_u64).unwrap_or(0);
         return Err(format!(
-            "rv64_diff_runner rejected binary: Lean Wrela.Isa.Rv64 terminated with status='{status}' at pc={pc} after {steps} steps (expected 'halted')"
+            "rv64_diff_runner rejected binary: Lean WrelaCore.Isa.Rv64 terminated with status='{status}' at pc={pc} after {steps} steps (expected 'halted')"
         ));
     }
     let regs = parsed.req_array("regs")?;
@@ -2236,14 +2236,14 @@ fn cmd_eval_bin(args: &[String]) -> Result<(), String> {
         }
         if !f.flag_bool("--json") {
             eprintln!(
-                "WARNING: rv64_diff_runner not found at {}; running QEMU-only evaluation without Lean Wrela.Isa.Rv64 cross-check (pass --require-isa-oracle to fail closed)",
+                "WARNING: rv64_diff_runner not found at {}; running QEMU-only evaluation without Lean WrelaCore.Isa.Rv64 cross-check (pass --require-isa-oracle to fail closed)",
                 diff_runner.display()
             );
         }
     }
     let isa_oracle_warning: Option<String> = if !has_diff_runner {
         Some(format!(
-            "rv64_diff_runner not found at {}; QEMU-only evaluation without Lean Wrela.Isa.Rv64 cross-check",
+            "rv64_diff_runner not found at {}; QEMU-only evaluation without Lean WrelaCore.Isa.Rv64 cross-check",
             diff_runner.display()
         ))
     } else {
@@ -2318,13 +2318,13 @@ fn cmd_eval_bin(args: &[String]) -> Result<(), String> {
                 if out_is_array {
                     if isa.out != out.out_words {
                         return Err(format!(
-                            "Lean Wrela.Isa.Rv64 (out={:?}) and qemu-riscv64 (out={:?}) disagreed",
+                            "Lean WrelaCore.Isa.Rv64 (out={:?}) and qemu-riscv64 (out={:?}) disagreed",
                             isa.out, out.out_words
                         ));
                     }
                 } else if isa.x10 != out.scalar {
                     return Err(format!(
-                        "Lean Wrela.Isa.Rv64 (x10={}) and qemu-riscv64 (x10={}) disagreed",
+                        "Lean WrelaCore.Isa.Rv64 (x10={}) and qemu-riscv64 (x10={}) disagreed",
                         isa.x10, out.scalar
                     ));
                 }
@@ -2449,7 +2449,7 @@ fn cmd_eval_bin(args: &[String]) -> Result<(), String> {
                     || isa.out != out.post_state)
             {
                 return Err(format!(
-                    "Lean Wrela.Isa.Rv64 (status={}, reply={}, effs={}, post={:?}) and qemu-riscv64 (status={}, reply={}, effs={}, post={:?}) disagreed",
+                    "Lean WrelaCore.Isa.Rv64 (status={}, reply={}, effs={}, post={:?}) and qemu-riscv64 (status={}, reply={}, effs={}, post={:?}) disagreed",
                     isa.x10,
                     isa.x11,
                     isa.x12,

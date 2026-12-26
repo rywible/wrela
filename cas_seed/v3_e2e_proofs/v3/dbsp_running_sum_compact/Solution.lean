@@ -17,13 +17,13 @@
 
   ZERO `sorry`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
 -/
-import Wrela.Constitution.V3Semantics
+import WrelaCore.Constitution.ExtendedSpec
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution
-open Wrela.Constitution.V3Semantics
-open Wrela.Core.DataAndStreams
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaCore.Constitution
+open WrelaCore.Constitution.ExtendedSpec
+open WrelaCore.Core.DataAndStreams
 
 def candidateWords : List (BitVec 32) :=
   [ 0x00053283#32, 0x00583023#32, 0x00853283#32, 0x00583423#32
@@ -34,7 +34,7 @@ def candidateWords : List (BitVec 32) :=
   , 0x005e3423#32, 0x01038393#32, 0x010e0e13#32, 0xfff30313#32
   , 0xfc0318e3#32, 0x00008067#32 ]
 
-def candidateCostBound : Wrela.Constitution.CostBound :=
+def candidateCostBound : WrelaCore.Constitution.CostBound :=
   { alu := { linNum := 6, linDen := 1, logMul := 0, quadMul := 0, constVal := 2 }
     mem := { linNum := 6, linDen := 1, logMul := 0, quadMul := 0, constVal := 10 }
     branch := { linNum := 1, linDen := 1, logMul := 0, quadMul := 0, constVal := 1 }
@@ -50,92 +50,92 @@ namespace DbspCompactProof
 
 /-! ## 1. Exact Spec Abbreviations -/
 
-private abbrev deltaStruct : V3StructDecl :=
-  { name := "DeltaEntry", isLinear := false, fields := [⟨"key", V3Type.u64⟩, ⟨"diff", V3Type.i64⟩] }
+private abbrev deltaStruct : ExtStructDecl :=
+  { name := "DeltaEntry", isLinear := false, fields := [⟨"key", ExtType.u64⟩, ⟨"diff", ExtType.i64⟩] }
 
-private abbrev targetStream : V3StreamSpec :=
+private abbrev targetStream : ExtStreamSpec :=
   { name := "dbsp_running_sum_compact"
     params :=
-      [ { name := "buckets", ty := V3Type.u64, val := V3Expr.u64Lit 4#64 }
-      , { name := "max_diff", ty := V3Type.i64, val := V3Expr.i64Lit (1000000 : Int) }
-      , { name := "max_total", ty := V3Type.i64, val := V3Expr.i64Lit (1000000000000 : Int) } ]
+      [ { name := "buckets", ty := ExtType.u64, val := ExtExpr.u64Lit 4#64 }
+      , { name := "max_diff", ty := ExtType.i64, val := ExtExpr.i64Lit (1000000 : Int) }
+      , { name := "max_total", ty := ExtType.i64, val := ExtExpr.i64Lit (1000000000000 : Int) } ]
     structs := [deltaStruct]
     enums := []
     defs := []
     vocabs := []
     states :=
-      [ { name := "totals", durability := V3Durability.durable,
-          ty := V3Type.array V3Type.i64 4 4, init := none } ]
-    inputs := [⟨"delta", V3Type.array (V3Type.named "DeltaEntry") 1 256⟩]
-    outputs := [⟨"out", V3Type.array (V3Type.named "DeltaEntry") 1 256⟩]
+      [ { name := "totals", durability := ExtDurability.durable,
+          ty := ExtType.array ExtType.i64 4 4, init := none } ]
+    inputs := [⟨"delta", ExtType.array (ExtType.named "DeltaEntry") 1 256⟩]
+    outputs := [⟨"out", ExtType.array (ExtType.named "DeltaEntry") 1 256⟩]
     entropies := []
     invariants :=
-      [ V3Expr.forallRange "k" (V3Expr.u64Lit 0#64) (V3Expr.var "buckets")
-          (V3Expr.binOp V3BinOp.le
-            (V3Expr.call "abs" [V3Expr.index (V3Expr.var "totals") (V3Expr.var "k")])
-            (V3Expr.var "max_total")) ]
+      [ ExtExpr.forallRange "k" (ExtExpr.u64Lit 0#64) (ExtExpr.var "buckets")
+          (ExtExpr.binOp ExtBinOp.le
+            (ExtExpr.call "abs" [ExtExpr.index (ExtExpr.var "totals") (ExtExpr.var "k")])
+            (ExtExpr.var "max_total")) ]
     chunkStmts := []
     requires :=
-      [ V3Expr.forallRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.var "delta"))
-          (V3Expr.binOp V3BinOp.lt
-            (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key")
-            (V3Expr.var "buckets"))
-      , V3Expr.forallRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.var "delta"))
-          (V3Expr.binOp V3BinOp.le
-            (V3Expr.call "abs" [V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "diff"])
-            (V3Expr.var "max_diff"))
-      , V3Expr.forallRange "k" (V3Expr.u64Lit 0#64) (V3Expr.var "buckets")
-          (V3Expr.binOp V3BinOp.le
-            (V3Expr.call "abs"
-              [ V3Expr.binOp V3BinOp.add
-                  (V3Expr.old (V3Expr.index (V3Expr.var "totals") (V3Expr.var "k")))
-                  (V3Expr.sumRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.var "delta"))
-                    (V3Expr.ite
-                      (V3Expr.binOp V3BinOp.eq
-                        (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key")
-                        (V3Expr.var "k"))
-                      (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "diff")
-                      (V3Expr.u64Lit 0#64))) ])
-            (V3Expr.var "max_total")) ]
+      [ ExtExpr.forallRange "i" (ExtExpr.u64Lit 0#64) (ExtExpr.len (ExtExpr.var "delta"))
+          (ExtExpr.binOp ExtBinOp.lt
+            (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key")
+            (ExtExpr.var "buckets"))
+      , ExtExpr.forallRange "i" (ExtExpr.u64Lit 0#64) (ExtExpr.len (ExtExpr.var "delta"))
+          (ExtExpr.binOp ExtBinOp.le
+            (ExtExpr.call "abs" [ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "diff"])
+            (ExtExpr.var "max_diff"))
+      , ExtExpr.forallRange "k" (ExtExpr.u64Lit 0#64) (ExtExpr.var "buckets")
+          (ExtExpr.binOp ExtBinOp.le
+            (ExtExpr.call "abs"
+              [ ExtExpr.binOp ExtBinOp.add
+                  (ExtExpr.old (ExtExpr.index (ExtExpr.var "totals") (ExtExpr.var "k")))
+                  (ExtExpr.sumRange "i" (ExtExpr.u64Lit 0#64) (ExtExpr.len (ExtExpr.var "delta"))
+                    (ExtExpr.ite
+                      (ExtExpr.binOp ExtBinOp.eq
+                        (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key")
+                        (ExtExpr.var "k"))
+                      (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "diff")
+                      (ExtExpr.u64Lit 0#64))) ])
+            (ExtExpr.var "max_total")) ]
     ensures :=
-      [ V3Expr.binOp V3BinOp.eq (V3Expr.len (V3Expr.var "out")) (V3Expr.len (V3Expr.var "delta"))
-      , V3Expr.forallRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.var "delta"))
-          (V3Expr.binOp V3BinOp.eq
-            (V3Expr.field (V3Expr.index (V3Expr.var "out") (V3Expr.var "i")) "key")
-            (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key"))
-      , V3Expr.forallRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.var "delta"))
-          (V3Expr.binOp V3BinOp.eq
-            (V3Expr.field (V3Expr.index (V3Expr.var "out") (V3Expr.var "i")) "diff")
-            (V3Expr.binOp V3BinOp.add
-              (V3Expr.old
-                (V3Expr.index (V3Expr.var "totals")
-                  (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key")))
-              (V3Expr.sumRange "j" (V3Expr.u64Lit 0#64)
-                (V3Expr.binOp V3BinOp.add (V3Expr.var "i") (V3Expr.u64Lit 1#64))
-                (V3Expr.ite
-                  (V3Expr.binOp V3BinOp.eq
-                    (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "j")) "key")
-                    (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key"))
-                  (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "j")) "diff")
-                  (V3Expr.u64Lit 0#64)))))
-      , V3Expr.forallRange "k" (V3Expr.u64Lit 0#64) (V3Expr.var "buckets")
-          (V3Expr.binOp V3BinOp.eq
-            (V3Expr.index (V3Expr.var "totals") (V3Expr.var "k"))
-            (V3Expr.binOp V3BinOp.add
-              (V3Expr.old (V3Expr.index (V3Expr.var "totals") (V3Expr.var "k")))
-              (V3Expr.sumRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.var "delta"))
-                (V3Expr.ite
-                  (V3Expr.binOp V3BinOp.eq
-                    (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key")
-                    (V3Expr.var "k"))
-                  (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "diff")
-                  (V3Expr.u64Lit 0#64))))) ]
+      [ ExtExpr.binOp ExtBinOp.eq (ExtExpr.len (ExtExpr.var "out")) (ExtExpr.len (ExtExpr.var "delta"))
+      , ExtExpr.forallRange "i" (ExtExpr.u64Lit 0#64) (ExtExpr.len (ExtExpr.var "delta"))
+          (ExtExpr.binOp ExtBinOp.eq
+            (ExtExpr.field (ExtExpr.index (ExtExpr.var "out") (ExtExpr.var "i")) "key")
+            (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key"))
+      , ExtExpr.forallRange "i" (ExtExpr.u64Lit 0#64) (ExtExpr.len (ExtExpr.var "delta"))
+          (ExtExpr.binOp ExtBinOp.eq
+            (ExtExpr.field (ExtExpr.index (ExtExpr.var "out") (ExtExpr.var "i")) "diff")
+            (ExtExpr.binOp ExtBinOp.add
+              (ExtExpr.old
+                (ExtExpr.index (ExtExpr.var "totals")
+                  (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key")))
+              (ExtExpr.sumRange "j" (ExtExpr.u64Lit 0#64)
+                (ExtExpr.binOp ExtBinOp.add (ExtExpr.var "i") (ExtExpr.u64Lit 1#64))
+                (ExtExpr.ite
+                  (ExtExpr.binOp ExtBinOp.eq
+                    (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "j")) "key")
+                    (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key"))
+                  (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "j")) "diff")
+                  (ExtExpr.u64Lit 0#64)))))
+      , ExtExpr.forallRange "k" (ExtExpr.u64Lit 0#64) (ExtExpr.var "buckets")
+          (ExtExpr.binOp ExtBinOp.eq
+            (ExtExpr.index (ExtExpr.var "totals") (ExtExpr.var "k"))
+            (ExtExpr.binOp ExtBinOp.add
+              (ExtExpr.old (ExtExpr.index (ExtExpr.var "totals") (ExtExpr.var "k")))
+              (ExtExpr.sumRange "i" (ExtExpr.u64Lit 0#64) (ExtExpr.len (ExtExpr.var "delta"))
+                (ExtExpr.ite
+                  (ExtExpr.binOp ExtBinOp.eq
+                    (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key")
+                    (ExtExpr.var "k"))
+                  (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "diff")
+                  (ExtExpr.u64Lit 0#64))))) ]
     hypers := []
     productive := true }
 
-private abbrev targetSpec : V3Spec := V3Spec.stream targetStream
+private abbrev targetSpec : ExtSpec := ExtSpec.stream targetStream
 
-private abbrev targetDeploy : DeployBudgetV3Spec :=
+private abbrev targetDeploy : DeployBudgetExtSpec :=
   { stepBudget := { linNum := 16, linDen := 1, logMul := 0, quadMul := 0, constVal := 64 }
     maxEffects := 0
     streamWithinSteps := some { linNum := 32, linDen := 1, logMul := 0, quadMul := 0, constVal := 96 }
@@ -147,11 +147,11 @@ private abbrev targetDeploy : DeployBudgetV3Spec :=
 
 /-! ## 2. Pure Mathematical Model & Signed 64-bit Arithmetic -/
 
-private def mkDeltaVal (p : U64 × Int) : V3Val :=
-  V3Val.structVal "DeltaEntry" [("key", V3Val.u64 p.1), ("diff", V3Val.i64 p.2)]
+private def mkDeltaVal (p : U64 × Int) : ExtVal :=
+  ExtVal.structVal "DeltaEntry" [("key", ExtVal.u64 p.1), ("diff", ExtVal.i64 p.2)]
 
-private def mkTotalsVal (t0 t1 t2 t3 : Int) : V3Val :=
-  V3Val.arr [V3Val.i64 t0, V3Val.i64 t1, V3Val.i64 t2, V3Val.i64 t3]
+private def mkTotalsVal (t0 t1 t2 t3 : Int) : ExtVal :=
+  ExtVal.arr [ExtVal.i64 t0, ExtVal.i64 t1, ExtVal.i64 t2, ExtVal.i64 t3]
 
 private def getBucket (t0 t1 t2 t3 : Int) (k : Nat) : Int :=
   match k with
@@ -1030,16 +1030,16 @@ private theorem exec_full (t0 t1 t2 t3 : Int) (ds : List (U64 × Int))
 
 /-! ## 5. Evaluator Helpers (`abs`, `forallRange`, `sumRange`) & ABI Encoding/Decoding -/
 
-private theorem eval_call_abs_i64 (fuel : Nat) (env : V3Env) (hdefs : env.defs = [])
-    (e : V3Expr) (n : Int) (hv : evalV3Expr (fuel + 1) env e = V3Val.i64 n) :
-    evalV3Expr (fuel + 2) env (V3Expr.call "abs" [e]) = V3Val.i64 (Int.ofNat n.natAbs) := by
-  simp [evalV3Expr, hdefs]
-  have h1 : ∀ (M : (V3Expr → Option V3Val) → List V3Expr → Option (List V3Val)),
-      M (fun x => match evalV3Expr (fuel + 1) env x with | .err => none | w => some w) [e] = some [V3Val.i64 n] →
-      (match M (fun x => match evalV3Expr (fuel + 1) env x with | .err => none | w => some w) [e] with
-       | none => V3Val.err
-       | some argVals => (evalV3Builtin env "abs" argVals).getD V3Val.err) =
-        V3Val.i64 (Int.ofNat n.natAbs) := by
+private theorem eval_call_abs_i64 (fuel : Nat) (env : ExtEnv) (hdefs : env.defs = [])
+    (e : ExtExpr) (n : Int) (hv : evalExtExpr (fuel + 1) env e = ExtVal.i64 n) :
+    evalExtExpr (fuel + 2) env (ExtExpr.call "abs" [e]) = ExtVal.i64 (Int.ofNat n.natAbs) := by
+  simp [evalExtExpr, hdefs]
+  have h1 : ∀ (M : (ExtExpr → Option ExtVal) → List ExtExpr → Option (List ExtVal)),
+      M (fun x => match evalExtExpr (fuel + 1) env x with | .err => none | w => some w) [e] = some [ExtVal.i64 n] →
+      (match M (fun x => match evalExtExpr (fuel + 1) env x with | .err => none | w => some w) [e] with
+       | none => ExtVal.err
+       | some argVals => (evalExtBuiltin env "abs" argVals).getD ExtVal.err) =
+        ExtVal.i64 (Int.ofNat n.natAbs) := by
     intro M hM; rw [hM]; rfl
   apply h1
   conv => lhs; whnf
@@ -1047,26 +1047,26 @@ private theorem eval_call_abs_i64 (fuel : Nat) (env : V3Env) (hdefs : env.defs =
   rw [hv]
   rfl
 
-private theorem forallRange_intro (F : (Nat → V3Val) → Nat → Nat → V3Val)
-    (h0 : ∀ f cur, F f 0 cur = V3Val.bool true)
+private theorem forallRange_intro (F : (Nat → ExtVal) → Nat → Nat → ExtVal)
+    (h0 : ∀ f cur, F f 0 cur = ExtVal.bool true)
     (hs : ∀ f k cur, F f (k + 1) cur = match f cur with
-      | V3Val.bool true => F f k (cur + 1) | V3Val.bool false => V3Val.bool false | _ => V3Val.err)
-    (f : Nat → V3Val) (cnt cur : Nat)
-    (hall : ∀ j, j < cnt → f (cur + j) = V3Val.bool true) :
-    F f cnt cur = V3Val.bool true := by
+      | ExtVal.bool true => F f k (cur + 1) | ExtVal.bool false => ExtVal.bool false | _ => ExtVal.err)
+    (f : Nat → ExtVal) (cnt cur : Nat)
+    (hall : ∀ j, j < cnt → f (cur + j) = ExtVal.bool true) :
+    F f cnt cur = ExtVal.bool true := by
   induction cnt generalizing cur with
   | zero => exact h0 f cur
   | succ k ih =>
     rw [hs]
-    have hcur : f cur = V3Val.bool true := by simpa using hall 0 (by omega)
+    have hcur : f cur = ExtVal.bool true := by simpa using hall 0 (by omega)
     rw [hcur]
     exact ih (cur + 1) (fun j hj => by rw [show cur + 1 + j = cur + (j + 1) by omega]; exact hall (j + 1) (by omega))
 
-private theorem forallRange_elim (F : (Nat → V3Val) → Nat → Nat → V3Val)
+private theorem forallRange_elim (F : (Nat → ExtVal) → Nat → Nat → ExtVal)
     (hs : ∀ f k cur, F f (k + 1) cur = match f cur with
-      | V3Val.bool true => F f k (cur + 1) | V3Val.bool false => V3Val.bool false | _ => V3Val.err)
-    (f : Nat → V3Val) (cnt cur : Nat) (htrue : F f cnt cur = V3Val.bool true) :
-    ∀ j, j < cnt → f (cur + j) = V3Val.bool true := by
+      | ExtVal.bool true => F f k (cur + 1) | ExtVal.bool false => ExtVal.bool false | _ => ExtVal.err)
+    (f : Nat → ExtVal) (cnt cur : Nat) (htrue : F f cnt cur = ExtVal.bool true) :
+    ∀ j, j < cnt → f (cur + j) = ExtVal.bool true := by
   induction cnt generalizing cur with
   | zero => intro j hj; omega
   | succ k ih =>
@@ -1085,15 +1085,15 @@ private theorem forallRange_elim (F : (Nat → V3Val) → Nat → Nat → V3Val)
     | _ => rw [hfc] at htrue; cases htrue
 
 private theorem forallRange_ho_isBool
-    (F : (Nat → V3Val) → Nat → Nat → V3Val)
-    (h0 : ∀ f cur, F f 0 cur = V3Val.bool true)
+    (F : (Nat → ExtVal) → Nat → Nat → ExtVal)
+    (h0 : ∀ f cur, F f 0 cur = ExtVal.bool true)
     (hs : ∀ f k cur, F f (k + 1) cur = match f cur with
-      | V3Val.bool true => F f k (cur + 1)
-      | V3Val.bool false => V3Val.bool false
-      | _ => V3Val.err)
-    (f : Nat → V3Val) (cnt cur : Nat)
-    (hf : ∀ d, d < cnt → ∃ b : Bool, f (cur + d) = V3Val.bool b) :
-    ∃ b : Bool, F f cnt cur = V3Val.bool b := by
+      | ExtVal.bool true => F f k (cur + 1)
+      | ExtVal.bool false => ExtVal.bool false
+      | _ => ExtVal.err)
+    (f : Nat → ExtVal) (cnt cur : Nat)
+    (hf : ∀ d, d < cnt → ∃ b : Bool, f (cur + d) = ExtVal.bool b) :
+    ∃ b : Bool, F f cnt cur = ExtVal.bool b := by
   induction cnt generalizing cur with
   | zero => exact ⟨true, h0 f cur⟩
   | succ k ih =>
@@ -1107,43 +1107,43 @@ private theorem forallRange_ho_isBool
       exact ih (cur + 1) (fun d hd => by
         rw [show cur + 1 + d = cur + (d + 1) by omega]; exact hf (d + 1) (by omega))
 
-private def isSumVal (v : V3Val) (s : Int) : Prop :=
-  v = V3Val.i64 s ∨ (s = 0 ∧ v = V3Val.u64 0#64)
+private def isSumVal (v : ExtVal) (s : Int) : Prop :=
+  v = ExtVal.i64 s ∨ (s = 0 ∧ v = ExtVal.u64 0#64)
 
-private theorem isSumVal_add_term (acc v : V3Val) (s : Int) (cond : Bool) (d : Int)
+private theorem isSumVal_add_term (acc v : ExtVal) (s : Int) (cond : Bool) (d : Int)
     (hacc : isSumVal acc s)
-    (hv : v = if cond then V3Val.i64 d else V3Val.u64 0#64) :
-    isSumVal (v3EvalArithBit V3BinOp.add acc v) (s + if cond then d else 0) := by
+    (hv : v = if cond then ExtVal.i64 d else ExtVal.u64 0#64) :
+    isSumVal (extEvalArithBit ExtBinOp.add acc v) (s + if cond then d else 0) := by
   rcases hacc with rfl | ⟨rfl, rfl⟩
   · cases cond
-    · rw [hv]; simp [v3EvalArithBit, isSumVal]
-    · rw [hv]; simp [v3EvalArithBit, isSumVal]
+    · rw [hv]; simp [extEvalArithBit, isSumVal]
+    · rw [hv]; simp [extEvalArithBit, isSumVal]
   · cases cond
     · rw [hv]; apply Or.inr; exact ⟨rfl, rfl⟩
-    · rw [hv]; apply Or.inl; simp [v3EvalArithBit]
+    · rw [hv]; apply Or.inl; simp [extEvalArithBit]
 
-private theorem isSumVal_add_old (oldT : Int) (v : V3Val) (s : Int) (h : isSumVal v s) :
-    v3EvalArithBit V3BinOp.add (V3Val.i64 oldT) v = V3Val.i64 (oldT + s) := by
+private theorem isSumVal_add_old (oldT : Int) (v : ExtVal) (s : Int) (h : isSumVal v s) :
+    extEvalArithBit ExtBinOp.add (ExtVal.i64 oldT) v = ExtVal.i64 (oldT + s) := by
   rcases h with rfl | ⟨rfl, rfl⟩
   · rfl
-  · simp [v3EvalArithBit]
+  · simp [extEvalArithBit]
 
 private theorem sumRange_prefix_lemma
-    (S : (Nat → V3Val) → Nat → Nat → Option V3Val → V3Val)
-    (h0n : ∀ f cur, S f 0 cur none = V3Val.u64 0#64)
+    (S : (Nat → ExtVal) → Nat → Nat → Option ExtVal → ExtVal)
+    (h0n : ∀ f cur, S f 0 cur none = ExtVal.u64 0#64)
     (h0s : ∀ f cur a, S f 0 cur (some a) = a)
     (hs : ∀ f k cur accO, S f (k + 1) cur accO = match f cur with
-      | V3Val.err => V3Val.err
+      | ExtVal.err => ExtVal.err
       | v =>
-        let vNorm := match v with | V3Val.u8 b => if b < 256 then V3Val.u64 (BitVec.ofNat 64 b) else V3Val.err | _ => v
+        let vNorm := match v with | ExtVal.u8 b => if b < 256 then ExtVal.u64 (BitVec.ofNat 64 b) else ExtVal.err | _ => v
         match accO with
         | none => S f k (cur + 1) (some vNorm)
-        | some acc => match v3EvalArithBit V3BinOp.add acc vNorm with | V3Val.err => V3Val.err | nxt => S f k (cur + 1) (some nxt))
-    (ds : List (U64 × Int)) (targetKey : U64) (f : Nat → V3Val)
+        | some acc => match extEvalArithBit ExtBinOp.add acc vNorm with | ExtVal.err => ExtVal.err | nxt => S f k (cur + 1) (some nxt))
+    (ds : List (U64 × Int)) (targetKey : U64) (f : Nat → ExtVal)
     (hf : ∀ j (hj : j < ds.length),
-      f j = if decide ((ds[j]'hj).1 = targetKey) then V3Val.i64 (ds[j]'hj).2 else V3Val.u64 0#64) :
+      f j = if decide ((ds[j]'hj).1 = targetKey) then ExtVal.i64 (ds[j]'hj).2 else ExtVal.u64 0#64) :
     ∀ (cnt cur : Nat), cur + cnt ≤ ds.length →
-      ∀ (accO : Option V3Val) (accS : Int),
+      ∀ (accO : Option ExtVal) (accS : Int),
         (match accO with | none => accS = 0 | some a => isSumVal a accS) →
         isSumVal (S f cnt cur accO)
           (accS + (prefixDeltaSum ds targetKey (cur + cnt) - prefixDeltaSum ds targetKey cur)) := by
@@ -1168,21 +1168,21 @@ private theorem sumRange_prefix_lemma
       simp only [Bool.false_eq_true, ↓reduceIte]
       cases accO with
       | none =>
-        have hrec := ih (cur + 1) (by omega) (some (V3Val.u64 0#64)) 0 (Or.inr ⟨rfl, rfl⟩)
+        have hrec := ih (cur + 1) (by omega) (some (ExtVal.u64 0#64)) 0 (Or.inr ⟨rfl, rfl⟩)
         have harith : accS + (prefixDeltaSum ds targetKey (cur + (k + 1)) - prefixDeltaSum ds targetKey cur) =
             0 + (prefixDeltaSum ds targetKey (cur + 1 + k) - prefixDeltaSum ds targetKey (cur + 1)) := by
           rw [show cur + (k + 1) = cur + 1 + k by omega, hstep']; omega
         rw [harith]; exact hrec
       | some a =>
-        have hnxt := isSumVal_add_term a (V3Val.u64 0#64) accS false 0 hacc rfl
-        have hnotErr : v3EvalArithBit V3BinOp.add a (V3Val.u64 0#64) ≠ V3Val.err := by
+        have hnxt := isSumVal_add_term a (ExtVal.u64 0#64) accS false 0 hacc rfl
+        have hnotErr : extEvalArithBit ExtBinOp.add a (ExtVal.u64 0#64) ≠ ExtVal.err := by
           rcases hnxt with h | ⟨_, h⟩ <;> (rw [h]; intro he; cases he)
-        have hrec := ih (cur + 1) (by omega) (some (v3EvalArithBit V3BinOp.add a (V3Val.u64 0#64))) accS (by simpa using hnxt)
-        have hmatch : (match v3EvalArithBit V3BinOp.add a (V3Val.u64 0#64) with
-            | V3Val.err => V3Val.err
+        have hrec := ih (cur + 1) (by omega) (some (extEvalArithBit ExtBinOp.add a (ExtVal.u64 0#64))) accS (by simpa using hnxt)
+        have hmatch : (match extEvalArithBit ExtBinOp.add a (ExtVal.u64 0#64) with
+            | ExtVal.err => ExtVal.err
             | nxt => S f k (cur + 1) (some nxt)) =
-            S f k (cur + 1) (some (v3EvalArithBit V3BinOp.add a (V3Val.u64 0#64))) := by
-          cases hval : v3EvalArithBit V3BinOp.add a (V3Val.u64 0#64) with
+            S f k (cur + 1) (some (extEvalArithBit ExtBinOp.add a (ExtVal.u64 0#64))) := by
+          cases hval : extEvalArithBit ExtBinOp.add a (ExtVal.u64 0#64) with
           | err => exact absurd hval hnotErr
           | _ => rfl
         dsimp only; rw [hmatch]
@@ -1197,22 +1197,22 @@ private theorem sumRange_prefix_lemma
       simp only [↓reduceIte]
       cases accO with
       | none =>
-        have hrec := ih (cur + 1) (by omega) (some (V3Val.i64 (ds[cur]'hcurLt).2)) (ds[cur]'hcurLt).2 (Or.inl rfl)
+        have hrec := ih (cur + 1) (by omega) (some (ExtVal.i64 (ds[cur]'hcurLt).2)) (ds[cur]'hcurLt).2 (Or.inl rfl)
         have harith : accS + (prefixDeltaSum ds targetKey (cur + (k + 1)) - prefixDeltaSum ds targetKey cur) =
             (ds[cur]'hcurLt).2 + (prefixDeltaSum ds targetKey (cur + 1 + k) - prefixDeltaSum ds targetKey (cur + 1)) := by
           rw [show cur + (k + 1) = cur + 1 + k by omega, hstep']; omega
         rw [harith]; exact hrec
       | some a =>
-        have hnxt := isSumVal_add_term a (V3Val.i64 (ds[cur]'hcurLt).2) accS true (ds[cur]'hcurLt).2 hacc rfl
-        have hnotErr : v3EvalArithBit V3BinOp.add a (V3Val.i64 (ds[cur]'hcurLt).2) ≠ V3Val.err := by
+        have hnxt := isSumVal_add_term a (ExtVal.i64 (ds[cur]'hcurLt).2) accS true (ds[cur]'hcurLt).2 hacc rfl
+        have hnotErr : extEvalArithBit ExtBinOp.add a (ExtVal.i64 (ds[cur]'hcurLt).2) ≠ ExtVal.err := by
           rcases hnxt with h | ⟨_, h⟩ <;> (rw [h]; intro he; cases he)
-        have hrec := ih (cur + 1) (by omega) (some (v3EvalArithBit V3BinOp.add a (V3Val.i64 (ds[cur]'hcurLt).2)))
+        have hrec := ih (cur + 1) (by omega) (some (extEvalArithBit ExtBinOp.add a (ExtVal.i64 (ds[cur]'hcurLt).2)))
           (accS + (ds[cur]'hcurLt).2) (by simpa using hnxt)
-        have hmatch : (match v3EvalArithBit V3BinOp.add a (V3Val.i64 (ds[cur]'hcurLt).2) with
-            | V3Val.err => V3Val.err
+        have hmatch : (match extEvalArithBit ExtBinOp.add a (ExtVal.i64 (ds[cur]'hcurLt).2) with
+            | ExtVal.err => ExtVal.err
             | nxt => S f k (cur + 1) (some nxt)) =
-            S f k (cur + 1) (some (v3EvalArithBit V3BinOp.add a (V3Val.i64 (ds[cur]'hcurLt).2))) := by
-          cases hval : v3EvalArithBit V3BinOp.add a (V3Val.i64 (ds[cur]'hcurLt).2) with
+            S f k (cur + 1) (some (extEvalArithBit ExtBinOp.add a (ExtVal.i64 (ds[cur]'hcurLt).2))) := by
+          cases hval : extEvalArithBit ExtBinOp.add a (ExtVal.i64 (ds[cur]'hcurLt).2) with
           | err => exact absurd hval hnotErr
           | _ => rfl
         dsimp only; rw [hmatch]
@@ -1221,87 +1221,87 @@ private theorem sumRange_prefix_lemma
           rw [show cur + (k + 1) = cur + 1 + k by omega, hstep']; omega
         rw [harith]; exact hrec
 
-private theorem eval_sumRange_delta (fuel : Nat) (env : V3Env)
-    (ds : List (U64 × Int)) (hdsLen : ds.length ≤ 256) (varName : String) (hiExpr keyExpr : V3Expr)
+private theorem eval_sumRange_delta (fuel : Nat) (env : ExtEnv)
+    (ds : List (U64 × Int)) (hdsLen : ds.length ≤ 256) (varName : String) (hiExpr keyExpr : ExtExpr)
     (m : Nat) (hm : m ≤ ds.length) (targetKey : U64)
     (hneVar : varName ≠ "delta")
-    (hdelta : env.lookup "delta" = some (V3Val.arr (ds.map mkDeltaVal)))
-    (hhi : evalV3Expr (fuel + 5) env hiExpr = V3Val.u64 (BitVec.ofNat 64 m))
-    (hkey : ∀ j : Nat, evalV3Expr (fuel + 3) (env.bind varName (V3Val.u64 (BitVec.ofNat 64 j))) keyExpr = V3Val.u64 targetKey) :
+    (hdelta : env.lookup "delta" = some (ExtVal.arr (ds.map mkDeltaVal)))
+    (hhi : evalExtExpr (fuel + 5) env hiExpr = ExtVal.u64 (BitVec.ofNat 64 m))
+    (hkey : ∀ j : Nat, evalExtExpr (fuel + 3) (env.bind varName (ExtVal.u64 (BitVec.ofNat 64 j))) keyExpr = ExtVal.u64 targetKey) :
     isSumVal
-      (evalV3Expr (fuel + 6) env
-        (V3Expr.sumRange varName (V3Expr.u64Lit 0#64) hiExpr
-          (V3Expr.ite
-            (V3Expr.binOp V3BinOp.eq
-              (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var varName)) "key")
+      (evalExtExpr (fuel + 6) env
+        (ExtExpr.sumRange varName (ExtExpr.u64Lit 0#64) hiExpr
+          (ExtExpr.ite
+            (ExtExpr.binOp ExtBinOp.eq
+              (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var varName)) "key")
               keyExpr)
-            (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var varName)) "diff")
-            (V3Expr.u64Lit 0#64))))
+            (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var varName)) "diff")
+            (ExtExpr.u64Lit 0#64))))
       (prefixDeltaSum ds targetKey m) := by
   have hm64 : m < 2 ^ 64 := by omega
-  have hlo : evalV3Expr (fuel + 5) env (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
+  have hlo : evalExtExpr (fuel + 5) env (ExtExpr.u64Lit 0#64) = ExtVal.u64 0#64 := rfl
   have hhiNat : (BitVec.ofNat 64 m).toNat = m := Nat.mod_eq_of_lt hm64
   have hstep : ∀ j (hj : j < ds.length),
-      evalV3Expr (fuel + 5) (env.bind varName (V3Val.u64 (BitVec.ofNat 64 j)))
-        (V3Expr.ite
-          (V3Expr.binOp V3BinOp.eq
-            (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var varName)) "key")
+      evalExtExpr (fuel + 5) (env.bind varName (ExtVal.u64 (BitVec.ofNat 64 j)))
+        (ExtExpr.ite
+          (ExtExpr.binOp ExtBinOp.eq
+            (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var varName)) "key")
             keyExpr)
-          (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var varName)) "diff")
-          (V3Expr.u64Lit 0#64)) =
-      if decide ((ds[j]'hj).1 = targetKey) then V3Val.i64 (ds[j]'hj).2 else V3Val.u64 0#64 := by
+          (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var varName)) "diff")
+          (ExtExpr.u64Lit 0#64)) =
+      if decide ((ds[j]'hj).1 = targetKey) then ExtVal.i64 (ds[j]'hj).2 else ExtVal.u64 0#64 := by
     intro j hj
-    let envJ : V3Env := env.bind varName (V3Val.u64 (BitVec.ofNat 64 j))
-    have hluV : envJ.lookup varName = some (V3Val.u64 (BitVec.ofNat 64 j)) := by
-      simp [envJ, V3Env.bind, V3Env.lookup, lookupStr]
-    have hluD : envJ.lookup "delta" = some (V3Val.arr (ds.map mkDeltaVal)) := by
+    let envJ : ExtEnv := env.bind varName (ExtVal.u64 (BitVec.ofNat 64 j))
+    have hluV : envJ.lookup varName = some (ExtVal.u64 (BitVec.ofNat 64 j)) := by
+      simp [envJ, ExtEnv.bind, ExtEnv.lookup, lookupStr]
+    have hluD : envJ.lookup "delta" = some (ExtVal.arr (ds.map mkDeltaVal)) := by
       have hneB : (varName == "delta") = false := beq_false_of_ne hneVar
-      unfold envJ V3Env.bind V3Env.lookup
+      unfold envJ ExtEnv.bind ExtEnv.lookup
       simp only [lookupStr, List.find?_cons, hneB]
       exact hdelta
     have hj64 : (BitVec.ofNat 64 j).toNat = j := Nat.mod_eq_of_lt (by omega)
     have hget : (ds.map mkDeltaVal)[j]? = some (mkDeltaVal (ds[j]'hj)) := by
       rw [List.getElem?_map, List.getElem?_eq_getElem hj]; rfl
-    have hidx : ∀ k, evalV3Expr (k + 2) envJ (V3Expr.index (V3Expr.var "delta") (V3Expr.var varName)) =
+    have hidx : ∀ k, evalExtExpr (k + 2) envJ (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var varName)) =
         mkDeltaVal (ds[j]'hj) := by
       intro k
-      have hdE : evalV3Expr (k + 1) envJ (V3Expr.var "delta") = V3Val.arr (ds.map mkDeltaVal) := by
-        simp [evalV3Expr, hluD]
-      have hvE : evalV3Expr (k + 1) envJ (V3Expr.var varName) = V3Val.u64 (BitVec.ofNat 64 j) := by
-        simp [evalV3Expr, hluV]
-      unfold evalV3Expr
+      have hdE : evalExtExpr (k + 1) envJ (ExtExpr.var "delta") = ExtVal.arr (ds.map mkDeltaVal) := by
+        simp [evalExtExpr, hluD]
+      have hvE : evalExtExpr (k + 1) envJ (ExtExpr.var varName) = ExtVal.u64 (BitVec.ofNat 64 j) := by
+        simp [evalExtExpr, hluV]
+      unfold evalExtExpr
       rw [hdE, hvE]
-      simp only [v3ValToNat?, hj64, hget]
-    have hfldK : evalV3Expr (fuel + 3) envJ
-        (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var varName)) "key") =
-        V3Val.u64 (ds[j]'hj).1 := by
-      change (match evalV3Expr (fuel + 2) envJ _ with | V3Val.structVal _ fs => (lookupStr fs "key").getD V3Val.err | _ => V3Val.err) = _
+      simp only [extValToNat?, hj64, hget]
+    have hfldK : evalExtExpr (fuel + 3) envJ
+        (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var varName)) "key") =
+        ExtVal.u64 (ds[j]'hj).1 := by
+      change (match evalExtExpr (fuel + 2) envJ _ with | ExtVal.structVal _ fs => (lookupStr fs "key").getD ExtVal.err | _ => ExtVal.err) = _
       rw [hidx fuel]; rfl
-    have hfldD : evalV3Expr (fuel + 4) envJ
-        (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var varName)) "diff") =
-        V3Val.i64 (ds[j]'hj).2 := by
-      change (match evalV3Expr (fuel + 3) envJ _ with | V3Val.structVal _ fs => (lookupStr fs "diff").getD V3Val.err | _ => V3Val.err) = _
+    have hfldD : evalExtExpr (fuel + 4) envJ
+        (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var varName)) "diff") =
+        ExtVal.i64 (ds[j]'hj).2 := by
+      change (match evalExtExpr (fuel + 3) envJ _ with | ExtVal.structVal _ fs => (lookupStr fs "diff").getD ExtVal.err | _ => ExtVal.err) = _
       rw [hidx (fuel + 1)]; rfl
-    have hcond : evalV3Expr (fuel + 4) envJ
-        (V3Expr.binOp V3BinOp.eq
-          (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var varName)) "key")
+    have hcond : evalExtExpr (fuel + 4) envJ
+        (ExtExpr.binOp ExtBinOp.eq
+          (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var varName)) "key")
           keyExpr) =
-        V3Val.bool (decide ((ds[j]'hj).1 = targetKey)) := by
-      change (match v3ValEqAux 32 (evalV3Expr (fuel + 3) envJ _) (evalV3Expr (fuel + 3) envJ _) with
-        | some b => V3Val.bool b | none => V3Val.err) = _
+        ExtVal.bool (decide ((ds[j]'hj).1 = targetKey)) := by
+      change (match extValEqAux 32 (evalExtExpr (fuel + 3) envJ _) (evalExtExpr (fuel + 3) envJ _) with
+        | some b => ExtVal.bool b | none => ExtVal.err) = _
       rw [hfldK, hkey j]
-      simp only [v3ValEqAux]
+      simp only [extValEqAux]
       by_cases h : (ds[j]'hj).1 = targetKey <;> simp [h]
-    change (match evalV3Expr (fuel + 4) envJ _ with
-      | V3Val.bool true => evalV3Expr (fuel + 4) envJ _
-      | V3Val.bool false => evalV3Expr (fuel + 4) envJ _
-      | _ => V3Val.err) = _
+    change (match evalExtExpr (fuel + 4) envJ _ with
+      | ExtVal.bool true => evalExtExpr (fuel + 4) envJ _
+      | ExtVal.bool false => evalExtExpr (fuel + 4) envJ _
+      | _ => ExtVal.err) = _
     rw [hcond]
     cases decide ((ds[j]'hj).1 = targetKey)
     · rfl
     · exact hfldD
-  unfold evalV3Expr
-  simp only [hlo, hhi, v3ValToNat?, show (0#64 : U64).toNat = 0 from rfl, hhiNat, Nat.sub_zero]
+  unfold evalExtExpr
+  simp only [hlo, hhi, extValToNat?, show (0#64 : U64).toNat = 0 from rfl, hhiNat, Nat.sub_zero]
   have hgoal : 0 + (prefixDeltaSum ds targetKey (0 + m) - prefixDeltaSum ds targetKey 0) =
       prefixDeltaSum ds targetKey m := by
     rw [Nat.zero_add, prefixDeltaSum_zero]; omega
@@ -1315,29 +1315,29 @@ private theorem inI64RangeBool_of_bounds (n : Int) (hlo : -(2 ^ 63 : Int) ≤ n)
     inI64RangeBool n = true :=
   (inI64RangeBool_eq_true_iff n).mpr ⟨hlo, hhi⟩
 
-private theorem hasTypeBool_i64_31_extract (v : V3Val)
-    (h : V3Val.hasTypeBool [deltaStruct] [] 31 v V3Type.i64 = true) :
-    ∃ n : Int, v = V3Val.i64 n := by
+private theorem hasTypeBool_i64_31_extract (v : ExtVal)
+    (h : ExtVal.hasTypeBool [deltaStruct] [] 31 v ExtType.i64 = true) :
+    ∃ n : Int, v = ExtVal.i64 n := by
   cases v with
   | i64 n => exact ⟨n, rfl⟩
   | _ => cases h
 
-private theorem hasTypeBool_u64_30_extract (v : V3Val)
-    (h : V3Val.hasTypeBool [deltaStruct] [] 30 v V3Type.u64 = true) :
-    ∃ k : U64, v = V3Val.u64 k := by
+private theorem hasTypeBool_u64_30_extract (v : ExtVal)
+    (h : ExtVal.hasTypeBool [deltaStruct] [] 30 v ExtType.u64 = true) :
+    ∃ k : U64, v = ExtVal.u64 k := by
   cases v with
   | u64 k => exact ⟨k, rfl⟩
   | _ => cases h
 
-private theorem hasTypeBool_i64_30_extract (v : V3Val)
-    (h : V3Val.hasTypeBool [deltaStruct] [] 30 v V3Type.i64 = true) :
-    ∃ n : Int, v = V3Val.i64 n := by
+private theorem hasTypeBool_i64_30_extract (v : ExtVal)
+    (h : ExtVal.hasTypeBool [deltaStruct] [] 30 v ExtType.i64 = true) :
+    ∃ n : Int, v = ExtVal.i64 n := by
   cases v with
   | i64 n => exact ⟨n, rfl⟩
   | _ => cases h
 
-private theorem hasType_arr4_i64_extract (v : V3Val)
-    (h : V3Val.hasType [deltaStruct] [] v (V3Type.array V3Type.i64 4 4)) :
+private theorem hasType_arr4_i64_extract (v : ExtVal)
+    (h : ExtVal.hasType [deltaStruct] [] v (ExtType.array ExtType.i64 4 4)) :
     ∃ t0 t1 t2 t3 : Int, v = mkTotalsVal t0 t1 t2 t3 := by
   cases v with
   | arr xs =>
@@ -1347,7 +1347,7 @@ private theorem hasType_arr4_i64_extract (v : V3Val)
                 x1.hasTypeBool [deltaStruct] [] 31 .i64 = true ∧
                 x2.hasTypeBool [deltaStruct] [] 31 .i64 = true ∧
                 x3.hasTypeBool [deltaStruct] [] 31 .i64 = true := by
-        simpa [V3Val.hasType, V3_TYPE_FUEL, V3Val.hasTypeBool] using h
+        simpa [ExtVal.hasType, EXT_TYPE_FUEL, ExtVal.hasTypeBool] using h
       obtain ⟨h0, h1, h2, h3⟩ := h'
       obtain ⟨t0, rfl⟩ := hasTypeBool_i64_31_extract x0 h0
       obtain ⟨t1, rfl⟩ := hasTypeBool_i64_31_extract x1 h1
@@ -1359,15 +1359,15 @@ private theorem hasType_arr4_i64_extract (v : V3Val)
 
 private theorem mkTotals_hasType (t0 t1 t2 t3 : Int)
     (hb : ∀ k < 4, -(2 ^ 63 : Int) ≤ getBucket t0 t1 t2 t3 k ∧ getBucket t0 t1 t2 t3 k < (2 ^ 63 : Int)) :
-    V3Val.hasType [deltaStruct] [] (mkTotalsVal t0 t1 t2 t3) (V3Type.array V3Type.i64 4 4) := by
-  unfold V3Val.hasType V3_TYPE_FUEL V3Val.hasTypeBool
+    ExtVal.hasType [deltaStruct] [] (mkTotalsVal t0 t1 t2 t3) (ExtType.array ExtType.i64 4 4) := by
+  unfold ExtVal.hasType EXT_TYPE_FUEL ExtVal.hasTypeBool
   have h0 := inI64RangeBool_of_bounds t0 (hb 0 (by decide)).1 (hb 0 (by decide)).2
   have h1 := inI64RangeBool_of_bounds t1 (hb 1 (by decide)).1 (hb 1 (by decide)).2
   have h2 := inI64RangeBool_of_bounds t2 (hb 2 (by decide)).1 (hb 2 (by decide)).2
   have h3 := inI64RangeBool_of_bounds t3 (hb 3 (by decide)).1 (hb 3 (by decide)).2
-  simpa [mkTotalsVal, V3Val.hasTypeBool] using And.intro h0 (And.intro h1 (And.intro h2 h3))
+  simpa [mkTotalsVal, ExtVal.hasTypeBool] using And.intro h0 (And.intro h1 (And.intro h2 h3))
 
-private theorem domain_extract (st : List V3Val) (hdom : v3StreamDomain targetStream st) :
+private theorem domain_extract (st : List ExtVal) (hdom : extStreamDomain targetStream st) :
     ∃ t0 t1 t2 t3 : Int,
       st = [mkTotalsVal t0 t1 t2 t3] ∧
       ∀ k < 4, -1000000000000 ≤ getBucket t0 t1 t2 t3 k ∧ getBucket t0 t1 t2 t3 k ≤ 1000000000000 := by
@@ -1377,13 +1377,13 @@ private theorem domain_extract (st : List V3Val) (hdom : v3StreamDomain targetSt
     have hv0 := hty 0 (by decide) (by simp)
     obtain ⟨t0, t1, t2, t3, rfl⟩ := hasType_arr4_i64_extract v0 hv0
     have hinv := hinvs _ (List.Mem.head _)
-    let envI := v3StreamStateEnv targetStream [mkTotalsVal t0 t1 t2 t3]
-    have hlo : evalV3Expr 255 envI (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
-    have hhi : evalV3Expr 255 envI (V3Expr.var "buckets") = V3Val.u64 4#64 := rfl
-    change evalV3Expr (255 + 1) envI _ = V3Val.bool true at hinv
-    unfold evalV3Expr at hinv
+    let envI := extStreamStateEnv targetStream [mkTotalsVal t0 t1 t2 t3]
+    have hlo : evalExtExpr 255 envI (ExtExpr.u64Lit 0#64) = ExtVal.u64 0#64 := rfl
+    have hhi : evalExtExpr 255 envI (ExtExpr.var "buckets") = ExtVal.u64 4#64 := rfl
+    change evalExtExpr (255 + 1) envI _ = ExtVal.bool true at hinv
+    unfold evalExtExpr at hinv
     rw [hlo, hhi] at hinv
-    simp only [v3ValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero] at hinv
+    simp only [extValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero] at hinv
     generalize hm : (4#64 : U64).toNat = m at hinv
     have hall := forallRange_elim _ (fun _ _ _ => rfl) _ m 0 hinv
     have hm4 : m = 4 := hm.symm
@@ -1391,55 +1391,55 @@ private theorem domain_extract (st : List V3Val) (hdom : v3StreamDomain targetSt
     refine ⟨t0, t1, t2, t3, rfl, fun k hk => ?_⟩
     have hkT := hall k hk
     simp only [Nat.zero_add] at hkT
-    let envK : V3Env := envI.bind "k" (V3Val.u64 (BitVec.ofNat 64 k))
-    have hidx : evalV3Expr 253 envK (V3Expr.index (V3Expr.var "totals") (V3Expr.var "k")) =
-        V3Val.i64 (getBucket t0 t1 t2 t3 k) := by
+    let envK : ExtEnv := envI.bind "k" (ExtVal.u64 (BitVec.ofNat 64 k))
+    have hidx : evalExtExpr 253 envK (ExtExpr.index (ExtExpr.var "totals") (ExtExpr.var "k")) =
+        ExtVal.i64 (getBucket t0 t1 t2 t3 k) := by
       have h4k : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
       rcases h4k with rfl | rfl | rfl | rfl <;> rfl
     have habs := eval_call_abs_i64 252 envK rfl _ (getBucket t0 t1 t2 t3 k) hidx
-    have hmax : evalV3Expr 254 envK (V3Expr.var "max_total") = V3Val.i64 1000000000000 := rfl
-    change v3ValOrd V3BinOp.le (evalV3Expr 254 envK _) (evalV3Expr 254 envK _) = V3Val.bool true at hkT
+    have hmax : evalExtExpr 254 envK (ExtExpr.var "max_total") = ExtVal.i64 1000000000000 := rfl
+    change extValOrd ExtBinOp.le (evalExtExpr 254 envK _) (evalExtExpr 254 envK _) = ExtVal.bool true at hkT
     rw [habs, hmax] at hkT
-    simp only [v3ValOrd, V3Val.bool.injEq, decide_eq_true_eq] at hkT
+    simp only [extValOrd, ExtVal.bool.injEq, decide_eq_true_eq] at hkT
     exact (int_natAbs_le_iff _ _ (by omega)).mp hkT
   | [] | _ :: _ :: _ => simp at hlen
 
 private theorem mkTotals_domain (t0 t1 t2 t3 : Int)
     (hb : ∀ k < 4, -1000000000000 ≤ getBucket t0 t1 t2 t3 k ∧ getBucket t0 t1 t2 t3 k ≤ 1000000000000) :
-    v3StreamDomain targetStream [mkTotalsVal t0 t1 t2 t3] := by
+    extStreamDomain targetStream [mkTotalsVal t0 t1 t2 t3] := by
   have hb64 : ∀ k < 4, -(2 ^ 63 : Int) ≤ getBucket t0 t1 t2 t3 k ∧ getBucket t0 t1 t2 t3 k < (2 ^ 63 : Int) := by
     intro k hk; have h := hb k hk; omega
   refine ⟨by intro p hp; simp only [List.mem_cons, List.not_mem_nil, or_false] at hp; rcases hp with rfl | rfl | rfl <;> decide,
     ⟨rfl, fun i hi _ => by have hi0 : i = 0 := Nat.lt_one_iff.mp hi; subst hi0; exact mkTotals_hasType t0 t1 t2 t3 hb64⟩,
     fun inv hinv => ?_⟩
   simp only [List.mem_singleton] at hinv; subst hinv
-  let envI := v3StreamStateEnv targetStream [mkTotalsVal t0 t1 t2 t3]
-  have hlo : evalV3Expr 255 envI (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
-  have hhi : evalV3Expr 255 envI (V3Expr.var "buckets") = V3Val.u64 4#64 := rfl
-  change evalV3Expr (255 + 1) envI _ = V3Val.bool true
-  unfold evalV3Expr
+  let envI := extStreamStateEnv targetStream [mkTotalsVal t0 t1 t2 t3]
+  have hlo : evalExtExpr 255 envI (ExtExpr.u64Lit 0#64) = ExtVal.u64 0#64 := rfl
+  have hhi : evalExtExpr 255 envI (ExtExpr.var "buckets") = ExtVal.u64 4#64 := rfl
+  change evalExtExpr (255 + 1) envI _ = ExtVal.bool true
+  unfold evalExtExpr
   rw [hlo, hhi]
-  simp only [v3ValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero]
+  simp only [extValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero]
   generalize hm : (4#64 : U64).toNat = m
   apply forallRange_intro _ (fun _ _ => rfl) (fun _ _ _ => rfl)
   have hm4 : m = 4 := hm.symm
   subst hm4
   intro k hk
   simp only [Nat.zero_add]
-  let envK : V3Env := envI.bind "k" (V3Val.u64 (BitVec.ofNat 64 k))
-  have hidx : evalV3Expr 253 envK (V3Expr.index (V3Expr.var "totals") (V3Expr.var "k")) =
-      V3Val.i64 (getBucket t0 t1 t2 t3 k) := by
+  let envK : ExtEnv := envI.bind "k" (ExtVal.u64 (BitVec.ofNat 64 k))
+  have hidx : evalExtExpr 253 envK (ExtExpr.index (ExtExpr.var "totals") (ExtExpr.var "k")) =
+      ExtVal.i64 (getBucket t0 t1 t2 t3 k) := by
     have h4k : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
     rcases h4k with rfl | rfl | rfl | rfl <;> rfl
   have habs := eval_call_abs_i64 252 envK rfl _ (getBucket t0 t1 t2 t3 k) hidx
-  have hmax : evalV3Expr 254 envK (V3Expr.var "max_total") = V3Val.i64 1000000000000 := rfl
-  change v3ValOrd V3BinOp.le (evalV3Expr 254 envK _) (evalV3Expr 254 envK _) = V3Val.bool true
+  have hmax : evalExtExpr 254 envK (ExtExpr.var "max_total") = ExtVal.i64 1000000000000 := rfl
+  change extValOrd ExtBinOp.le (evalExtExpr 254 envK _) (evalExtExpr 254 envK _) = ExtVal.bool true
   rw [habs, hmax]
-  simp only [v3ValOrd, V3Val.bool.injEq, decide_eq_true_eq]
+  simp only [extValOrd, ExtVal.bool.injEq, decide_eq_true_eq]
   exact (int_natAbs_le_iff _ _ (by omega)).mpr (hb k hk)
 
-private theorem deltaList_extract (xs : List V3Val)
-    (hall : xs.all (fun v => V3Val.hasTypeBool [deltaStruct] [] 31 v (V3Type.named "DeltaEntry")) = true) :
+private theorem deltaList_extract (xs : List ExtVal)
+    (hall : xs.all (fun v => ExtVal.hasTypeBool [deltaStruct] [] 31 v (ExtType.named "DeltaEntry")) = true) :
     ∃ ds : List (U64 × Int), xs = ds.map mkDeltaVal := by
   induction xs with
   | nil => exact ⟨[], rfl⟩
@@ -1449,7 +1449,7 @@ private theorem deltaList_extract (xs : List V3Val)
     obtain ⟨ds, rfl⟩ := ih hrest
     cases x with
     | structVal sn fvs =>
-      unfold V3Val.hasTypeBool at hx
+      unfold ExtVal.hasTypeBool at hx
       simp only [List.find?_cons, beq_self_eq_true, Bool.and_eq_true, beq_iff_eq] at hx
       obtain ⟨rfl, hzip⟩ := hx
       match fvs with
@@ -1466,14 +1466,14 @@ private theorem deltaList_extract (xs : List V3Val)
       | [] | [_] | _ :: _ :: _ :: _ => simp [allZip2] at hzip
     | _ => cases hx
 
-private theorem hasType_arr_delta_extract (v : V3Val)
-    (h : V3Val.hasType [deltaStruct] [] v (V3Type.array (V3Type.named "DeltaEntry") 1 256)) :
-    ∃ ds : List (U64 × Int), v = V3Val.arr (ds.map mkDeltaVal) ∧ 1 ≤ ds.length ∧ ds.length ≤ 256 := by
+private theorem hasType_arr_delta_extract (v : ExtVal)
+    (h : ExtVal.hasType [deltaStruct] [] v (ExtType.array (ExtType.named "DeltaEntry") 1 256)) :
+    ∃ ds : List (U64 × Int), v = ExtVal.arr (ds.map mkDeltaVal) ∧ 1 ≤ ds.length ∧ ds.length ≤ 256 := by
   cases v with
   | arr xs =>
     have h' : (decide (1 ≤ xs.length ∧ xs.length ≤ 256) &&
-               xs.all (fun x => V3Val.hasTypeBool [deltaStruct] [] 31 x (V3Type.named "DeltaEntry"))) = true := by
-      simpa [V3Val.hasType, V3_TYPE_FUEL, V3Val.hasTypeBool] using h
+               xs.all (fun x => ExtVal.hasTypeBool [deltaStruct] [] 31 x (ExtType.named "DeltaEntry"))) = true := by
+      simpa [ExtVal.hasType, EXT_TYPE_FUEL, ExtVal.hasTypeBool] using h
     simp only [Bool.and_eq_true, decide_eq_true_eq] at h'
     obtain ⟨⟨hmin, hmax⟩, hallTy⟩ := h'
     obtain ⟨ds, rfl⟩ := deltaList_extract xs hallTy
@@ -1481,10 +1481,10 @@ private theorem hasType_arr_delta_extract (v : V3Val)
     exact ⟨ds, rfl, hmin, hmax⟩
   | _ => cases h
 
-private theorem inputs_extract (t0 t1 t2 t3 : Int) (inp : List V3Val)
-    (hadm : v3StreamInputsAdmissible targetStream [mkTotalsVal t0 t1 t2 t3] inp none) :
+private theorem inputs_extract (t0 t1 t2 t3 : Int) (inp : List ExtVal)
+    (hadm : extStreamInputsAdmissible targetStream [mkTotalsVal t0 t1 t2 t3] inp none) :
     ∃ ds : List (U64 × Int),
-      inp = [V3Val.arr (ds.map mkDeltaVal)] ∧
+      inp = [ExtVal.arr (ds.map mkDeltaVal)] ∧
       1 ≤ ds.length ∧ ds.length ≤ 256 ∧
       (∀ (i : Nat) (hi : i < ds.length), (ds[i]'hi).1.toNat < 4) ∧
       (∀ (i : Nat) (hi : i < ds.length), -1000000 ≤ (ds[i]'hi).2 ∧ (ds[i]'hi).2 ≤ 1000000) ∧
@@ -1495,9 +1495,9 @@ private theorem inputs_extract (t0 t1 t2 t3 : Int) (inp : List V3Val)
   | [v0] =>
     have hv0 := hty 0 (by decide) (by simp)
     obtain ⟨ds, rfl, hmin, hmax⟩ := hasType_arr_delta_extract v0 hv0
-    let paramBs := evalV3Params targetStream.structs targetStream.enums targetStream.defs targetStream.params
-    let envReq : V3Env :=
-      { locals := [("delta", V3Val.arr (ds.map mkDeltaVal))]
+    let paramBs := evalExtParams targetStream.structs targetStream.enums targetStream.defs targetStream.params
+    let envReq : ExtEnv :=
+      { locals := [("delta", ExtVal.arr (ds.map mkDeltaVal))]
         vars := [("totals", mkTotalsVal t0 t1 t2 t3)] ++ paramBs
         oldVars := [("totals", mkTotalsVal t0 t1 t2 t3)] ++ paramBs
         defs := [], structs := [deltaStruct], enums := [] }
@@ -1507,62 +1507,62 @@ private theorem inputs_extract (t0 t1 t2 t3 : Int) (inp : List V3Val)
     dsimp only [targetStream, List.getElem_cons_zero, List.getElem_cons_succ] at hreq0 hreq1 hreq2
     -- Extract req 0: key < 4
     have hkeys : ∀ (i : Nat) (hi : i < ds.length), (ds[i]'hi).1.toNat < 4 := by
-      have hlo : evalV3Expr 255 envReq (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
-      have hhi : evalV3Expr 255 envReq (V3Expr.len (V3Expr.var "delta")) = V3Val.u64 (BitVec.ofNat 64 ds.length) := by
-        simp [evalV3Expr, envReq, V3Env.lookup, lookupStr]
-      change evalV3Expr (255 + 1) envReq _ = V3Val.bool true at hreq0
-      unfold evalV3Expr at hreq0
+      have hlo : evalExtExpr 255 envReq (ExtExpr.u64Lit 0#64) = ExtVal.u64 0#64 := rfl
+      have hhi : evalExtExpr 255 envReq (ExtExpr.len (ExtExpr.var "delta")) = ExtVal.u64 (BitVec.ofNat 64 ds.length) := by
+        simp [evalExtExpr, envReq, ExtEnv.lookup, lookupStr]
+      change evalExtExpr (255 + 1) envReq _ = ExtVal.bool true at hreq0
+      unfold evalExtExpr at hreq0
       rw [hlo, hhi] at hreq0
       have hlen64 : (BitVec.ofNat 64 ds.length).toNat = ds.length := Nat.mod_eq_of_lt (by omega)
-      simp only [v3ValToNat?, show (0#64 : U64).toNat = 0 from rfl, hlen64, Nat.sub_zero] at hreq0
+      simp only [extValToNat?, show (0#64 : U64).toNat = 0 from rfl, hlen64, Nat.sub_zero] at hreq0
       have hall := forallRange_elim _ (fun _ _ _ => rfl) _ ds.length 0 hreq0
       intro i hi
       have hiT := hall i hi
       simp only [Nat.zero_add] at hiT
-      let envI : V3Env := envReq.bind "i" (V3Val.u64 (BitVec.ofNat 64 i))
+      let envI : ExtEnv := envReq.bind "i" (ExtVal.u64 (BitVec.ofNat 64 i))
       have hi64 : (BitVec.ofNat 64 i).toNat = i := Nat.mod_eq_of_lt (by omega)
-      have hfldK : evalV3Expr 254 envI (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key") =
-          V3Val.u64 (ds[i]'hi).1 := by
-        simp [evalV3Expr, envI, envReq, V3Env.bind, V3Env.lookup, lookupStr, v3ValToNat?, hi64, hi, mkDeltaVal]
-      have hbuck : evalV3Expr 254 envI (V3Expr.var "buckets") = V3Val.u64 4#64 := rfl
-      change v3ValOrd V3BinOp.lt (evalV3Expr 254 envI _) (evalV3Expr 254 envI _) = V3Val.bool true at hiT
+      have hfldK : evalExtExpr 254 envI (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key") =
+          ExtVal.u64 (ds[i]'hi).1 := by
+        simp [evalExtExpr, envI, envReq, ExtEnv.bind, ExtEnv.lookup, lookupStr, extValToNat?, hi64, hi, mkDeltaVal]
+      have hbuck : evalExtExpr 254 envI (ExtExpr.var "buckets") = ExtVal.u64 4#64 := rfl
+      change extValOrd ExtBinOp.lt (evalExtExpr 254 envI _) (evalExtExpr 254 envI _) = ExtVal.bool true at hiT
       rw [hfldK, hbuck] at hiT
-      simp only [v3ValOrd, V3Val.bool.injEq, decide_eq_true_eq, show (4#64 : U64).toNat = 4 from rfl] at hiT
+      simp only [extValOrd, ExtVal.bool.injEq, decide_eq_true_eq, show (4#64 : U64).toNat = 4 from rfl] at hiT
       exact Int.ofNat_lt.mp hiT
     -- Extract req 1: |diff| <= 10^6
     have hdiffs : ∀ (i : Nat) (hi : i < ds.length), -1000000 ≤ (ds[i]'hi).2 ∧ (ds[i]'hi).2 ≤ 1000000 := by
-      have hlo : evalV3Expr 255 envReq (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
-      have hhi : evalV3Expr 255 envReq (V3Expr.len (V3Expr.var "delta")) = V3Val.u64 (BitVec.ofNat 64 ds.length) := by
-        simp [evalV3Expr, envReq, V3Env.lookup, lookupStr]
-      change evalV3Expr (255 + 1) envReq _ = V3Val.bool true at hreq1
-      unfold evalV3Expr at hreq1
+      have hlo : evalExtExpr 255 envReq (ExtExpr.u64Lit 0#64) = ExtVal.u64 0#64 := rfl
+      have hhi : evalExtExpr 255 envReq (ExtExpr.len (ExtExpr.var "delta")) = ExtVal.u64 (BitVec.ofNat 64 ds.length) := by
+        simp [evalExtExpr, envReq, ExtEnv.lookup, lookupStr]
+      change evalExtExpr (255 + 1) envReq _ = ExtVal.bool true at hreq1
+      unfold evalExtExpr at hreq1
       rw [hlo, hhi] at hreq1
       have hlen64 : (BitVec.ofNat 64 ds.length).toNat = ds.length := Nat.mod_eq_of_lt (by omega)
-      simp only [v3ValToNat?, show (0#64 : U64).toNat = 0 from rfl, hlen64, Nat.sub_zero] at hreq1
+      simp only [extValToNat?, show (0#64 : U64).toNat = 0 from rfl, hlen64, Nat.sub_zero] at hreq1
       have hall := forallRange_elim _ (fun _ _ _ => rfl) _ ds.length 0 hreq1
       intro i hi
       have hiT := hall i hi
       simp only [Nat.zero_add] at hiT
-      let envI : V3Env := envReq.bind "i" (V3Val.u64 (BitVec.ofNat 64 i))
+      let envI : ExtEnv := envReq.bind "i" (ExtVal.u64 (BitVec.ofNat 64 i))
       have hi64 : (BitVec.ofNat 64 i).toNat = i := Nat.mod_eq_of_lt (by omega)
-      have hfldD : evalV3Expr 253 envI (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "diff") =
-          V3Val.i64 (ds[i]'hi).2 := by
-        simp [evalV3Expr, envI, envReq, V3Env.bind, V3Env.lookup, lookupStr, v3ValToNat?, hi64, hi, mkDeltaVal]
+      have hfldD : evalExtExpr 253 envI (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "diff") =
+          ExtVal.i64 (ds[i]'hi).2 := by
+        simp [evalExtExpr, envI, envReq, ExtEnv.bind, ExtEnv.lookup, lookupStr, extValToNat?, hi64, hi, mkDeltaVal]
       have habs := eval_call_abs_i64 252 envI rfl _ (ds[i]'hi).2 hfldD
-      have hmaxD : evalV3Expr 254 envI (V3Expr.var "max_diff") = V3Val.i64 1000000 := rfl
-      change v3ValOrd V3BinOp.le (evalV3Expr 254 envI _) (evalV3Expr 254 envI _) = V3Val.bool true at hiT
+      have hmaxD : evalExtExpr 254 envI (ExtExpr.var "max_diff") = ExtVal.i64 1000000 := rfl
+      change extValOrd ExtBinOp.le (evalExtExpr 254 envI _) (evalExtExpr 254 envI _) = ExtVal.bool true at hiT
       rw [habs, hmaxD] at hiT
-      simp only [v3ValOrd, V3Val.bool.injEq, decide_eq_true_eq] at hiT
+      simp only [extValOrd, ExtVal.bool.injEq, decide_eq_true_eq] at hiT
       exact (int_natAbs_le_iff _ _ (by omega)).mp hiT
     -- Extract req 2: |old(totals[k]) + sum| <= 10^12
     have hfinal : ∀ k < 4, -1000000000000 ≤ totalsAt t0 t1 t2 t3 ds ds.length k ∧
         totalsAt t0 t1 t2 t3 ds ds.length k ≤ 1000000000000 := by
-      have hlo : evalV3Expr 255 envReq (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
-      have hhi : evalV3Expr 255 envReq (V3Expr.var "buckets") = V3Val.u64 4#64 := rfl
-      change evalV3Expr (255 + 1) envReq _ = V3Val.bool true at hreq2
-      unfold evalV3Expr at hreq2
+      have hlo : evalExtExpr 255 envReq (ExtExpr.u64Lit 0#64) = ExtVal.u64 0#64 := rfl
+      have hhi : evalExtExpr 255 envReq (ExtExpr.var "buckets") = ExtVal.u64 4#64 := rfl
+      change evalExtExpr (255 + 1) envReq _ = ExtVal.bool true at hreq2
+      unfold evalExtExpr at hreq2
       rw [hlo, hhi] at hreq2
-      simp only [v3ValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero] at hreq2
+      simp only [extValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero] at hreq2
       generalize hm : (4#64 : U64).toNat = m at hreq2
       have hall := forallRange_elim _ (fun _ _ _ => rfl) _ m 0 hreq2
       have hm4 : m = 4 := hm.symm
@@ -1570,41 +1570,41 @@ private theorem inputs_extract (t0 t1 t2 t3 : Int) (inp : List V3Val)
       intro k hk
       have hkT := hall k hk
       simp only [Nat.zero_add] at hkT
-      let envK : V3Env := envReq.bind "k" (V3Val.u64 (BitVec.ofNat 64 k))
-      have holdK : evalV3Expr 252 envK (V3Expr.old (V3Expr.index (V3Expr.var "totals") (V3Expr.var "k"))) =
-          V3Val.i64 (getBucket t0 t1 t2 t3 k) := by
+      let envK : ExtEnv := envReq.bind "k" (ExtVal.u64 (BitVec.ofNat 64 k))
+      have holdK : evalExtExpr 252 envK (ExtExpr.old (ExtExpr.index (ExtExpr.var "totals") (ExtExpr.var "k"))) =
+          ExtVal.i64 (getBucket t0 t1 t2 t3 k) := by
         have h4k : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
         rcases h4k with rfl | rfl | rfl | rfl <;> rfl
-      have hsumK := eval_sumRange_delta 246 envK ds hmax "i" (V3Expr.len (V3Expr.var "delta")) (V3Expr.var "k")
+      have hsumK := eval_sumRange_delta 246 envK ds hmax "i" (ExtExpr.len (ExtExpr.var "delta")) (ExtExpr.var "k")
         ds.length (Nat.le_refl _) (BitVec.ofNat 64 k) (by decide)
-        (by simp [envK, envReq, V3Env.bind, V3Env.lookup, lookupStr])
-        (by simp [evalV3Expr, envK, envReq, V3Env.bind, V3Env.lookup, lookupStr])
+        (by simp [envK, envReq, ExtEnv.bind, ExtEnv.lookup, lookupStr])
+        (by simp [evalExtExpr, envK, envReq, ExtEnv.bind, ExtEnv.lookup, lookupStr])
         (fun _ => rfl)
-      have haddK : evalV3Expr 253 envK
-          (V3Expr.binOp V3BinOp.add
-            (V3Expr.old (V3Expr.index (V3Expr.var "totals") (V3Expr.var "k")))
-            (V3Expr.sumRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.var "delta"))
-              (V3Expr.ite
-                (V3Expr.binOp V3BinOp.eq
-                  (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key")
-                  (V3Expr.var "k"))
-                (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "diff")
-                (V3Expr.u64Lit 0#64)))) =
-          V3Val.i64 (totalsAt t0 t1 t2 t3 ds ds.length k) := by
-        change v3EvalArithBit V3BinOp.add (evalV3Expr 252 envK _) (evalV3Expr 252 envK _) = _
+      have haddK : evalExtExpr 253 envK
+          (ExtExpr.binOp ExtBinOp.add
+            (ExtExpr.old (ExtExpr.index (ExtExpr.var "totals") (ExtExpr.var "k")))
+            (ExtExpr.sumRange "i" (ExtExpr.u64Lit 0#64) (ExtExpr.len (ExtExpr.var "delta"))
+              (ExtExpr.ite
+                (ExtExpr.binOp ExtBinOp.eq
+                  (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key")
+                  (ExtExpr.var "k"))
+                (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "diff")
+                (ExtExpr.u64Lit 0#64)))) =
+          ExtVal.i64 (totalsAt t0 t1 t2 t3 ds ds.length k) := by
+        change extEvalArithBit ExtBinOp.add (evalExtExpr 252 envK _) (evalExtExpr 252 envK _) = _
         rw [holdK]
         exact isSumVal_add_old _ _ _ hsumK
       have habs := eval_call_abs_i64 252 envK rfl _ (totalsAt t0 t1 t2 t3 ds ds.length k) haddK
-      have hmaxT : evalV3Expr 254 envK (V3Expr.var "max_total") = V3Val.i64 1000000000000 := rfl
-      change v3ValOrd V3BinOp.le (evalV3Expr 254 envK _) (evalV3Expr 254 envK _) = V3Val.bool true at hkT
+      have hmaxT : evalExtExpr 254 envK (ExtExpr.var "max_total") = ExtVal.i64 1000000000000 := rfl
+      change extValOrd ExtBinOp.le (evalExtExpr 254 envK _) (evalExtExpr 254 envK _) = ExtVal.bool true at hkT
       rw [habs, hmaxT] at hkT
-      simp only [v3ValOrd, V3Val.bool.injEq, decide_eq_true_eq] at hkT
+      simp only [extValOrd, ExtVal.bool.injEq, decide_eq_true_eq] at hkT
       exact (int_natAbs_le_iff _ _ (by omega)).mp hkT
     exact ⟨ds, rfl, hmin, hmax, hkeys, hdiffs, hfinal⟩
   | [] | _ :: _ :: _ => simp at hlen
 
 private theorem encodeDelta_eq (ds : List (U64 × Int)) :
-    ((ds.map mkDeltaVal).map (encodeV3ValAux [deltaStruct] [] 31 (V3Type.named "DeltaEntry"))).flatten =
+    ((ds.map mkDeltaVal).map (encodeExtValAux [deltaStruct] [] 31 (ExtType.named "DeltaEntry"))).flatten =
       encodeDeltaWords ds := by
   induction ds with
   | nil => rfl
@@ -1615,17 +1615,17 @@ private theorem encodeDelta_eq (ds : List (U64 × Int)) :
       rfl
 
 private theorem initV3StreamState_eq (t0 t1 t2 t3 : Int) (ds : List (U64 × Int)) :
-    initV3StreamState targetStream candidateWords [mkTotalsVal t0 t1 t2 t3] [V3Val.arr (ds.map mkDeltaVal)] none =
+    initExtStreamState targetStream candidateWords [mkTotalsVal t0 t1 t2 t3] [ExtVal.arr (ds.map mkDeltaVal)] none =
       { initMachineState candidateWords
         ([I64.ofSignedInt t0, I64.ofSignedInt t1, I64.ofSignedInt t2, I64.ofSignedInt t3,
           BitVec.ofNat 64 ds.length] ++ encodeDeltaWords ds)
         0#64 4#64 (BitVec.ofNat 64 (1 + 2 * ds.length)) 0#64 with ramEnd := 0x40030000#64 } := by
-  unfold initV3StreamState encodeV3State encodeV3Chunk encodeV3Val V3_TYPE_FUEL
-  have hst : encodeV3ValAux [deltaStruct] [] 32 (V3Type.array V3Type.i64 4 4) (mkTotalsVal t0 t1 t2 t3) =
+  unfold initExtStreamState encodeExtState encodeExtChunk encodeExtVal EXT_TYPE_FUEL
+  have hst : encodeExtValAux [deltaStruct] [] 32 (ExtType.array ExtType.i64 4 4) (mkTotalsVal t0 t1 t2 t3) =
       [I64.ofSignedInt t0, I64.ofSignedInt t1, I64.ofSignedInt t2, I64.ofSignedInt t3] := rfl
-  have hch : encodeV3ValAux [deltaStruct] [] 32 (V3Type.array (V3Type.named "DeltaEntry") 1 256)
-      (V3Val.arr (ds.map mkDeltaVal)) = BitVec.ofNat 64 ds.length :: encodeDeltaWords ds := by
-    unfold encodeV3ValAux
+  have hch : encodeExtValAux [deltaStruct] [] 32 (ExtType.array (ExtType.named "DeltaEntry") 1 256)
+      (ExtVal.arr (ds.map mkDeltaVal)) = BitVec.ofNat 64 ds.length :: encodeDeltaWords ds := by
+    unfold encodeExtValAux
     simp only [show (1 == 256) = false by decide, Bool.false_eq_true, ↓reduceIte, List.length_map, encodeDelta_eq]
   have hlenEq : 2 * ds.length + 1 = 1 + 2 * ds.length := by omega
   simp only [List.zipWith_cons_cons, List.zipWith_nil_left, List.flatten_cons, List.flatten_nil,
@@ -1633,7 +1633,7 @@ private theorem initV3StreamState_eq (t0 t1 t2 t3 : Int) (ds : List (U64 × Int)
   rfl
 
 private theorem decode_arr4_i64_mem (m : Word → BitVec 8) (fuel : Nat) :
-    decodeV3ValFromMemAux [deltaStruct] [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS (fuel + 2) (V3Type.array V3Type.i64 4 4) 0 =
+    decodeExtValFromMemAux [deltaStruct] [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS (fuel + 2) (ExtType.array ExtType.i64 4 4) 0 =
       some (mkTotalsVal
         (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 0))))
         (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 1))))
@@ -1641,38 +1641,38 @@ private theorem decode_arr4_i64_mem (m : Word → BitVec 8) (fuel : Nat) :
         (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 3)))), 4) := rfl
 
 private theorem decode_deltaEntry_mem (m : Word → BitVec 8) (fuel off : Nat)
-    (h1 : off < V3_STREAM_OUT_MAX_WORDS) (h2 : off + 1 < V3_STREAM_OUT_MAX_WORDS) :
-    decodeV3ValFromMemAux [deltaStruct] [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS (fuel + 2) (V3Type.named "DeltaEntry") off =
+    (h1 : off < EXT_STREAM_OUT_MAX_WORDS) (h2 : off + 1 < EXT_STREAM_OUT_MAX_WORDS) :
+    decodeExtValFromMemAux [deltaStruct] [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS (fuel + 2) (ExtType.named "DeltaEntry") off =
       some (mkDeltaVal (
         readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off)),
         I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1))))), off + 2) := by
-  have hu : decodeV3ValFromMemAux [deltaStruct] [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS (fuel + 1) V3Type.u64 off =
-      some (V3Val.u64 (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))), off + 1) := by
-    unfold decodeV3ValFromMemAux
-    change (if (true && decide (off < V3_STREAM_OUT_MAX_WORDS)) = true then _ else none) = _
+  have hu : decodeExtValFromMemAux [deltaStruct] [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS (fuel + 1) ExtType.u64 off =
+      some (ExtVal.u64 (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))), off + 1) := by
+    unfold decodeExtValFromMemAux
+    change (if (true && decide (off < EXT_STREAM_OUT_MAX_WORDS)) = true then _ else none) = _
     simp [h1]
-  have hi : decodeV3ValFromMemAux [deltaStruct] [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS (fuel + 1) V3Type.i64 (off + 1) =
-      some (V3Val.i64 (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1))))), off + 2) := by
-    unfold decodeV3ValFromMemAux
-    change (if (true && decide (off + 1 < V3_STREAM_OUT_MAX_WORDS)) = true then _ else none) = _
+  have hi : decodeExtValFromMemAux [deltaStruct] [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS (fuel + 1) ExtType.i64 (off + 1) =
+      some (ExtVal.i64 (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1))))), off + 2) := by
+    unfold decodeExtValFromMemAux
+    change (if (true && decide (off + 1 < EXT_STREAM_OUT_MAX_WORDS)) = true then _ else none) = _
     simp [h2]
-  have h2f : ∀ (DF : (V3Type → Nat → Option (V3Val × Nat)) → List (String × V3Type) → Nat → Option (List (String × V3Val) × Nat)),
+  have h2f : ∀ (DF : (ExtType → Nat → Option (ExtVal × Nat)) → List (String × ExtType) → Nat → Option (List (String × ExtVal) × Nat)),
       (∀ f cur, DF f [] cur = some ([], cur)) →
       (∀ f nm ty rest cur v cur' fs fin, f ty cur = some (v, cur') → DF f rest cur' = some (fs, fin) →
         DF f ((nm, ty) :: rest) cur = some ((nm, v) :: fs, fin)) →
-      Option.map (fun p : List (String × V3Val) × Nat => (V3Val.structVal "DeltaEntry" p.1, p.2))
-        (DF (decodeV3ValFromMemAux [deltaStruct] [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS (fuel + 1))
-          [("key", V3Type.u64), ("diff", V3Type.i64)] off) =
+      Option.map (fun p : List (String × ExtVal) × Nat => (ExtVal.structVal "DeltaEntry" p.1, p.2))
+        (DF (decodeExtValFromMemAux [deltaStruct] [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS (fuel + 1))
+          [("key", ExtType.u64), ("diff", ExtType.i64)] off) =
         some (mkDeltaVal (
           readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off)),
           I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1))))), off + 2) := by
     intro DF hz hs
-    have hrest := hs _ "diff" V3Type.i64 [] (off + 1) _ (off + 2) [] (off + 2) hi (hz _ (off + 2))
-    have hfull := hs _ "key" V3Type.u64 [("diff", V3Type.i64)] off _ (off + 1) _ (off + 2) hu hrest
+    have hrest := hs _ "diff" ExtType.i64 [] (off + 1) _ (off + 2) [] (off + 2) hi (hz _ (off + 2))
+    have hfull := hs _ "key" ExtType.u64 [("diff", ExtType.i64)] off _ (off + 1) _ (off + 2) hu hrest
     rw [hfull]; rfl
-  unfold decodeV3ValFromMemAux
+  unfold decodeExtValFromMemAux
   change (if false = true then none
-    else Option.map (fun p : List (String × V3Val) × Nat => (V3Val.structVal "DeltaEntry" p.1, p.2)) _) = _
+    else Option.map (fun p : List (String × ExtVal) × Nat => (ExtVal.structVal "DeltaEntry" p.1, p.2)) _) = _
   simp only [Bool.false_eq_true, ↓reduceIte]
   apply h2f
   · intro _ _; rfl
@@ -1680,20 +1680,20 @@ private theorem decode_deltaEntry_mem (m : Word → BitVec 8) (fuel off : Nat)
     conv => lhs; whnf
     rw [h1']; dsimp only; rw [h2']
 
-private theorem decode_vals_cons_mem (m : Word → BitVec 8) (ty : V3Type) (rest : List V3Type) (off : Nat) :
-    decodeV3ValsFromMem [deltaStruct] [] OUT_BASE m (ty :: rest) off V3_STREAM_OUT_MAX_WORDS =
-      match decodeV3ValFromMemAux [deltaStruct] [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS V3_TYPE_FUEL ty off with
+private theorem decode_vals_cons_mem (m : Word → BitVec 8) (ty : ExtType) (rest : List ExtType) (off : Nat) :
+    decodeExtValsFromMem [deltaStruct] [] OUT_BASE m (ty :: rest) off EXT_STREAM_OUT_MAX_WORDS =
+      match decodeExtValFromMemAux [deltaStruct] [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS EXT_TYPE_FUEL ty off with
       | none => none
       | some (v, off') =>
-        match decodeV3ValsFromMem [deltaStruct] [] OUT_BASE m rest off' V3_STREAM_OUT_MAX_WORDS with
+        match decodeExtValsFromMem [deltaStruct] [] OUT_BASE m rest off' EXT_STREAM_OUT_MAX_WORDS with
         | none => none
         | some (vs, fin) => some (v :: vs, fin) := rfl
 
-private theorem decode_vals_step_mem (m : Word → BitVec 8) (ty : V3Type) (rest : List V3Type)
-    (off off' fin : Nat) (v : V3Val) (vs : List V3Val)
-    (h1 : decodeV3ValFromMemAux [deltaStruct] [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS V3_TYPE_FUEL ty off = some (v, off'))
-    (h2 : decodeV3ValsFromMem [deltaStruct] [] OUT_BASE m rest off' V3_STREAM_OUT_MAX_WORDS = some (vs, fin)) :
-    decodeV3ValsFromMem [deltaStruct] [] OUT_BASE m (ty :: rest) off V3_STREAM_OUT_MAX_WORDS = some (v :: vs, fin) := by
+private theorem decode_vals_step_mem (m : Word → BitVec 8) (ty : ExtType) (rest : List ExtType)
+    (off off' fin : Nat) (v : ExtVal) (vs : List ExtVal)
+    (h1 : decodeExtValFromMemAux [deltaStruct] [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS EXT_TYPE_FUEL ty off = some (v, off'))
+    (h2 : decodeExtValsFromMem [deltaStruct] [] OUT_BASE m rest off' EXT_STREAM_OUT_MAX_WORDS = some (vs, fin)) :
+    decodeExtValsFromMem [deltaStruct] [] OUT_BASE m (ty :: rest) off EXT_STREAM_OUT_MAX_WORDS = some (v :: vs, fin) := by
   rw [decode_vals_cons_mem, h1]; dsimp only; rw [h2]
 
 private theorem decodeV3StreamOut_ok (m : Word → BitVec 8) (t0 t1 t2 t3 : Int) (ds : List (U64 × Int))
@@ -1713,16 +1713,16 @@ private theorem decodeV3StreamOut_ok (m : Word → BitVec 8) (t0 t1 t2 t3 : Int)
     let postSt :=
       [mkTotalsVal (totalsAt t0 t1 t2 t3 ds ds.length 0) (totalsAt t0 t1 t2 t3 ds ds.length 1)
                    (totalsAt t0 t1 t2 t3 ds ds.length 2) (totalsAt t0 t1 t2 t3 ds ds.length 3)]
-    let outVals := [V3Val.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal)]
-    decodeV3StateFromMem targetStream.structs targetStream.enums targetStream.states OUT_BASE m V3_STREAM_OUT_MAX_WORDS = some (postSt, 4) ∧
-    decodeV3ValsFromMem targetStream.structs targetStream.enums OUT_BASE m (targetStream.outputs.map (·.ty)) 4 V3_STREAM_OUT_MAX_WORDS =
+    let outVals := [ExtVal.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal)]
+    decodeExtStateFromMem targetStream.structs targetStream.enums targetStream.states OUT_BASE m EXT_STREAM_OUT_MAX_WORDS = some (postSt, 4) ∧
+    decodeExtValsFromMem targetStream.structs targetStream.enums OUT_BASE m (targetStream.outputs.map (·.ty)) 4 EXT_STREAM_OUT_MAX_WORDS =
       some (outVals, 5 + 2 * ds.length) := by
   intro postSt outVals
   -- Part 1: decode 4 totals words at offset 0..3 via 1-line rfl lemma!
-  have hdTot : decodeV3ValFromMemAux [deltaStruct] [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS V3_TYPE_FUEL (V3Type.array V3Type.i64 4 4) 0 =
+  have hdTot : decodeExtValFromMemAux [deltaStruct] [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS EXT_TYPE_FUEL (ExtType.array ExtType.i64 4 4) 0 =
       some (mkTotalsVal (totalsAt t0 t1 t2 t3 ds ds.length 0) (totalsAt t0 t1 t2 t3 ds ds.length 1)
                         (totalsAt t0 t1 t2 t3 ds ds.length 2) (totalsAt t0 t1 t2 t3 ds ds.length 3), 4) := by
-    rw [show V3_TYPE_FUEL = 30 + 2 from rfl, decode_arr4_i64_mem,
+    rw [show EXT_TYPE_FUEL = 30 + 2 from rfl, decode_arr4_i64_mem,
         hmTot 0 (by decide), hmTot 1 (by decide), hmTot 2 (by decide), hmTot 3 (by decide),
         i64_roundtrip _ (htotB 0 (by decide)).1 (htotB 0 (by decide)).2,
         i64_roundtrip _ (htotB 1 (by decide)).1 (htotB 1 (by decide)).2,
@@ -1730,11 +1730,11 @@ private theorem decodeV3StreamOut_ok (m : Word → BitVec 8) (t0 t1 t2 t3 : Int)
         i64_roundtrip _ (htotB 3 (by decide)).1 (htotB 3 (by decide)).2]
   -- Part 2: decode each DeltaEntry at offset 5 + 2*j
   have hdEntry : ∀ (j : Nat) (hj : j < ds.length),
-      decodeV3ValFromMemAux [deltaStruct] [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS 31 (V3Type.named "DeltaEntry") (5 + 2 * j) =
+      decodeExtValFromMemAux [deltaStruct] [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS 31 (ExtType.named "DeltaEntry") (5 + 2 * j) =
         some (mkDeltaVal (outEntryAt t0 t1 t2 t3 ds j hj), 5 + 2 * (j + 1)) := by
     intro j hj
-    have hb1 : 5 + 2 * j < V3_STREAM_OUT_MAX_WORDS := by unfold V3_STREAM_OUT_MAX_WORDS; omega
-    have hb2 : 5 + 2 * j + 1 < V3_STREAM_OUT_MAX_WORDS := by unfold V3_STREAM_OUT_MAX_WORDS; omega
+    have hb1 : 5 + 2 * j < EXT_STREAM_OUT_MAX_WORDS := by unfold EXT_STREAM_OUT_MAX_WORDS; omega
+    have hb2 : 5 + 2 * j + 1 < EXT_STREAM_OUT_MAX_WORDS := by unfold EXT_STREAM_OUT_MAX_WORDS; omega
     rw [show (31 : Nat) = 29 + 2 from rfl, decode_deltaEntry_mem m 29 (5 + 2 * j) hb1 hb2,
         (hmOut j hj).1, show 5 + 2 * j + 1 = 6 + 2 * j by omega, (hmOut j hj).2,
         i64_roundtrip _ (houtB j hj).1 (houtB j hj).2, show 5 + 2 * j + 2 = 5 + 2 * (j + 1) by omega]
@@ -1742,19 +1742,19 @@ private theorem decodeV3StreamOut_ok (m : Word → BitVec 8) (t0 t1 t2 t3 : Int)
   -- Part 3: decode array of n DeltaEntry elements starting at offset 4 (symbolic fuel lemma!)
   have hdArrAux : ∀ (fuel : Nat),
       (∀ (j : Nat) (hj : j < ds.length),
-        decodeV3ValFromMemAux [deltaStruct] [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS fuel (V3Type.named "DeltaEntry") (5 + 2 * j) =
+        decodeExtValFromMemAux [deltaStruct] [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS fuel (ExtType.named "DeltaEntry") (5 + 2 * j) =
           some (mkDeltaVal (outEntryAt t0 t1 t2 t3 ds j hj), 5 + 2 * (j + 1))) →
-      decodeV3ValFromMemAux [deltaStruct] [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS (fuel + 1)
-        (V3Type.array (V3Type.named "DeltaEntry") 1 256) 4 =
-        some (V3Val.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal), 5 + 2 * ds.length) := by
+      decodeExtValFromMemAux [deltaStruct] [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS (fuel + 1)
+        (ExtType.array (ExtType.named "DeltaEntry") 1 256) 4 =
+        some (ExtVal.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal), 5 + 2 * ds.length) := by
     intro fuel hEntryF
     have hlen64 : (BitVec.ofNat 64 ds.length).toNat = ds.length := Nat.mod_eq_of_lt (by omega)
-    have hseqN : ∀ (D : (Nat → Option (V3Val × Nat)) → Nat → Nat → Option (List V3Val × Nat)),
+    have hseqN : ∀ (D : (Nat → Option (ExtVal × Nat)) → Nat → Nat → Option (List ExtVal × Nat)),
         (∀ f cur, D f 0 cur = some ([], cur)) →
         (∀ f k cur v cur' vs fin, f cur = some (v, cur') → D f k cur' = some (vs, fin) →
           D f (k + 1) cur = some (v :: vs, fin)) →
         ∀ (cnt j : Nat), j + cnt = ds.length →
-          D (decodeV3ValFromMemAux [deltaStruct] [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS fuel (V3Type.named "DeltaEntry")) cnt (5 + 2 * j) =
+          D (decodeExtValFromMemAux [deltaStruct] [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS fuel (ExtType.named "DeltaEntry")) cnt (5 + 2 * j) =
             some (((outListOf t0 t1 t2 t3 ds).map mkDeltaVal).drop j, 5 + 2 * ds.length) := by
       intro D hz hs cnt
       induction cnt with
@@ -1777,16 +1777,16 @@ private theorem decodeV3StreamOut_ok (m : Word → BitVec 8) (t0 t1 t2 t3 : Int)
         conv => rhs; rw [List.drop_eq_getElem_cons (by rw [hlenOut]; exact hjLt)]
         congr 1
         simp [outListOf]
-    have hwrap : ∀ (D : (Nat → Option (V3Val × Nat)) → Nat → Nat → Option (List V3Val × Nat)),
+    have hwrap : ∀ (D : (Nat → Option (ExtVal × Nat)) → Nat → Nat → Option (List ExtVal × Nat)),
         (∀ f cur, D f 0 cur = some ([], cur)) →
         (∀ f k cur v cur' vs fin, f cur = some (v, cur') → D f k cur' = some (vs, fin) →
           D f (k + 1) cur = some (v :: vs, fin)) →
         (let n := (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 4))).toNat
          if decide (1 ≤ n) && decide (n ≤ 256) then
-           (D (decodeV3ValFromMemAux [deltaStruct] [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS fuel (V3Type.named "DeltaEntry")) n (4 + 1)).map
-             (fun p => (V3Val.arr p.1, p.2))
+           (D (decodeExtValFromMemAux [deltaStruct] [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS fuel (ExtType.named "DeltaEntry")) n (4 + 1)).map
+             (fun p => (ExtVal.arr p.1, p.2))
          else none) =
-        some (V3Val.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal), 5 + 2 * ds.length) := by
+        some (ExtVal.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal), 5 + 2 * ds.length) := by
       intro D hz hs
       dsimp only
       rw [hmLen, hlen64]
@@ -1794,13 +1794,13 @@ private theorem decodeV3StreamOut_ok (m : Word → BitVec 8) (t0 t1 t2 t3 : Int)
       have hmain := hseqN D hz hs ds.length 0 (by omega)
       simp only [Nat.mul_zero, Nat.add_zero, List.drop_zero] at hmain
       rw [show (4 + 1 : Nat) = 5 by decide, hmain]; rfl
-    unfold decodeV3ValFromMemAux
+    unfold decodeExtValFromMemAux
     change (if false = true then none
       else if false = true then _
       else if true = true then
         let n := (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 4))).toNat
         if (decide (1 ≤ n) && decide (n ≤ 256)) = true then
-          Option.map (fun p : List V3Val × Nat => (V3Val.arr p.1, p.2)) _
+          Option.map (fun p : List ExtVal × Nat => (ExtVal.arr p.1, p.2)) _
         else none
       else none) = _
     simp only [Bool.false_eq_true, ↓reduceIte]
@@ -1809,12 +1809,12 @@ private theorem decodeV3StreamOut_ok (m : Word → BitVec 8) (t0 t1 t2 t3 : Int)
     · intro f k cur v cur' vs fin h1 h2
       conv => lhs; whnf
       rw [h1]; dsimp only; rw [h2]
-  have hdArr : decodeV3ValFromMemAux [deltaStruct] [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS V3_TYPE_FUEL
-      (V3Type.array (V3Type.named "DeltaEntry") 1 256) 4 =
-      some (V3Val.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal), 5 + 2 * ds.length) :=
+  have hdArr : decodeExtValFromMemAux [deltaStruct] [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS EXT_TYPE_FUEL
+      (ExtType.array (ExtType.named "DeltaEntry") 1 256) 4 =
+      some (ExtVal.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal), 5 + 2 * ds.length) :=
     hdArrAux 31 hdEntry
-  have hnil4 : decodeV3ValsFromMem [deltaStruct] [] OUT_BASE m [] 4 V3_STREAM_OUT_MAX_WORDS = some ([], 4) := rfl
-  have hnilN : decodeV3ValsFromMem [deltaStruct] [] OUT_BASE m [] (5 + 2 * ds.length) V3_STREAM_OUT_MAX_WORDS = some ([], 5 + 2 * ds.length) := rfl
+  have hnil4 : decodeExtValsFromMem [deltaStruct] [] OUT_BASE m [] 4 EXT_STREAM_OUT_MAX_WORDS = some ([], 4) := rfl
+  have hnilN : decodeExtValsFromMem [deltaStruct] [] OUT_BASE m [] (5 + 2 * ds.length) EXT_STREAM_OUT_MAX_WORDS = some ([], 5 + 2 * ds.length) := rfl
   refine ⟨?_, ?_⟩
   · exact decode_vals_step_mem m _ [] 0 4 4 _ [] hdTot hnil4
   · exact decode_vals_step_mem m _ [] 4 (5 + 2 * ds.length) (5 + 2 * ds.length) _ [] hdArr hnilN
@@ -1824,13 +1824,13 @@ private theorem out_hasType (t0 t1 t2 t3 : Int) (ds : List (U64 × Int))
     (houtB : ∀ (j : Nat) (hj : j < ds.length),
       -(2 ^ 63 : Int) ≤ totalsAt t0 t1 t2 t3 ds (j + 1) (ds[j]'hj).1.toNat ∧
       totalsAt t0 t1 t2 t3 ds (j + 1) (ds[j]'hj).1.toNat < (2 ^ 63 : Int)) :
-    v3DeclsMatchVals targetStream.structs targetStream.enums targetStream.outputs
-      [V3Val.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal)] := by
+    extDeclsMatchVals targetStream.structs targetStream.enums targetStream.outputs
+      [ExtVal.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal)] := by
   refine ⟨rfl, fun i hi _ => ?_⟩
   have hi0 : i = 0 := Nat.lt_one_iff.mp hi
   subst hi0
   dsimp only [List.getElem_cons_zero]
-  unfold V3Val.hasType V3_TYPE_FUEL V3Val.hasTypeBool
+  unfold ExtVal.hasType EXT_TYPE_FUEL ExtVal.hasTypeBool
   simp only [List.length_map, show (outListOf t0 t1 t2 t3 ds).length = ds.length by simp [outListOf],
              hmin, hmax, and_self, decide_true, Bool.true_and, List.all_map]
   rw [List.all_eq_true]
@@ -1838,7 +1838,7 @@ private theorem out_hasType (t0 t1 t2 t3 : Int) (ds : List (U64 × Int))
   simp only [outListOf, List.mem_map] at hp
   obtain ⟨⟨j, hj⟩, _, rfl⟩ := hp
   have hb := inI64RangeBool_of_bounds _ (houtB j hj).1 (houtB j hj).2
-  simpa [Function.comp, outEntryAt, mkDeltaVal, V3Val.hasTypeBool, allZip2] using hb
+  simpa [Function.comp, outEntryAt, mkDeltaVal, ExtVal.hasTypeBool, allZip2] using hb
 
 private theorem streamStepValid_ok (t0 t1 t2 t3 : Int) (ds : List (U64 × Int))
     (hmin : 1 ≤ ds.length) (hmax : ds.length ≤ 256)
@@ -1852,10 +1852,10 @@ private theorem streamStepValid_ok (t0 t1 t2 t3 : Int) (ds : List (U64 × Int))
     let postSt :=
       [mkTotalsVal (totalsAt t0 t1 t2 t3 ds ds.length 0) (totalsAt t0 t1 t2 t3 ds ds.length 1)
                    (totalsAt t0 t1 t2 t3 ds ds.length 2) (totalsAt t0 t1 t2 t3 ds ds.length 3)]
-    let outVals := [V3Val.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal)]
-    v3StreamStepValid targetStream [mkTotalsVal t0 t1 t2 t3] [V3Val.arr (ds.map mkDeltaVal)] postSt outVals none emittedRecs := by
+    let outVals := [ExtVal.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal)]
+    extStreamStepValid targetStream [mkTotalsVal t0 t1 t2 t3] [ExtVal.arr (ds.map mkDeltaVal)] postSt outVals none emittedRecs := by
   intro postSt outVals
-  have hpostTy : v3StatesMatchVals targetStream.structs targetStream.enums targetStream.states postSt := by
+  have hpostTy : extStatesMatchVals targetStream.structs targetStream.enums targetStream.states postSt := by
     refine ⟨rfl, fun i hi _ => ?_⟩
     have hi0 : i = 0 := Nat.lt_one_iff.mp hi
     subst hi0
@@ -1868,10 +1868,10 @@ private theorem streamStepValid_ok (t0 t1 t2 t3 : Int) (ds : List (U64 × Int))
     · exact htotB 2 (by decide)
     · exact htotB 3 (by decide)
   refine ⟨hpostTy, out_hasType t0 t1 t2 t3 ds hmin hmax houtB, ?_, Or.inl rfl⟩
-  let paramBs := evalV3Params targetStream.structs targetStream.enums targetStream.defs targetStream.params
-  let envEns : V3Env :=
-    { locals := [("out", V3Val.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal)),
-                 ("delta", V3Val.arr (ds.map mkDeltaVal))]
+  let paramBs := evalExtParams targetStream.structs targetStream.enums targetStream.defs targetStream.params
+  let envEns : ExtEnv :=
+    { locals := [("out", ExtVal.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal)),
+                 ("delta", ExtVal.arr (ds.map mkDeltaVal))]
       vars := [("totals", mkTotalsVal (totalsAt t0 t1 t2 t3 ds ds.length 0) (totalsAt t0 t1 t2 t3 ds ds.length 1)
                                       (totalsAt t0 t1 t2 t3 ds ds.length 2) (totalsAt t0 t1 t2 t3 ds ds.length 3))] ++ paramBs
       oldVars := [("totals", mkTotalsVal t0 t1 t2 t3)] ++ paramBs
@@ -1882,165 +1882,165 @@ private theorem streamStepValid_ok (t0 t1 t2 t3 : Int) (ds : List (U64 × Int))
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hens
   rcases hens with rfl | rfl | rfl | rfl
   · -- Ensure 1: len(out) == len(delta)
-    have h1 : evalV3Expr 255 envEns (V3Expr.len (V3Expr.var "out")) = V3Val.u64 (BitVec.ofNat 64 ds.length) := by
-      simp [evalV3Expr, envEns, V3Env.lookup, lookupStr, hlenOut]
-    have h2 : evalV3Expr 255 envEns (V3Expr.len (V3Expr.var "delta")) = V3Val.u64 (BitVec.ofNat 64 ds.length) := by
-      simp [evalV3Expr, envEns, V3Env.lookup, lookupStr]
-    change (match v3ValEqAux 32 (evalV3Expr 255 envEns _) (evalV3Expr 255 envEns _) with
-      | some b => V3Val.bool b | none => V3Val.err) = V3Val.bool true
-    rw [h1, h2]; simp [v3ValEqAux]
+    have h1 : evalExtExpr 255 envEns (ExtExpr.len (ExtExpr.var "out")) = ExtVal.u64 (BitVec.ofNat 64 ds.length) := by
+      simp [evalExtExpr, envEns, ExtEnv.lookup, lookupStr, hlenOut]
+    have h2 : evalExtExpr 255 envEns (ExtExpr.len (ExtExpr.var "delta")) = ExtVal.u64 (BitVec.ofNat 64 ds.length) := by
+      simp [evalExtExpr, envEns, ExtEnv.lookup, lookupStr]
+    change (match extValEqAux 32 (evalExtExpr 255 envEns _) (evalExtExpr 255 envEns _) with
+      | some b => ExtVal.bool b | none => ExtVal.err) = ExtVal.bool true
+    rw [h1, h2]; simp [extValEqAux]
   · -- Ensure 2: forall i in 0..len(delta): out[i].key == delta[i].key
-    have hlo : evalV3Expr 255 envEns (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
-    have hhi : evalV3Expr 255 envEns (V3Expr.len (V3Expr.var "delta")) = V3Val.u64 (BitVec.ofNat 64 ds.length) := by
-      simp [evalV3Expr, envEns, V3Env.lookup, lookupStr]
-    change evalV3Expr (255 + 1) envEns _ = V3Val.bool true
-    unfold evalV3Expr
+    have hlo : evalExtExpr 255 envEns (ExtExpr.u64Lit 0#64) = ExtVal.u64 0#64 := rfl
+    have hhi : evalExtExpr 255 envEns (ExtExpr.len (ExtExpr.var "delta")) = ExtVal.u64 (BitVec.ofNat 64 ds.length) := by
+      simp [evalExtExpr, envEns, ExtEnv.lookup, lookupStr]
+    change evalExtExpr (255 + 1) envEns _ = ExtVal.bool true
+    unfold evalExtExpr
     rw [hlo, hhi]
-    simp only [v3ValToNat?, show (0#64 : U64).toNat = 0 from rfl, hlen64, Nat.sub_zero]
+    simp only [extValToNat?, show (0#64 : U64).toNat = 0 from rfl, hlen64, Nat.sub_zero]
     apply forallRange_intro _ (fun _ _ => rfl) (fun _ _ _ => rfl)
     intro i hi
     simp only [Nat.zero_add]
-    let envI : V3Env := envEns.bind "i" (V3Val.u64 (BitVec.ofNat 64 i))
+    let envI : ExtEnv := envEns.bind "i" (ExtVal.u64 (BitVec.ofNat 64 i))
     have hi64 : (BitVec.ofNat 64 i).toNat = i := Nat.mod_eq_of_lt (by omega)
-    have hok : evalV3Expr 254 envI (V3Expr.field (V3Expr.index (V3Expr.var "out") (V3Expr.var "i")) "key") =
-        V3Val.u64 (ds[i]'hi).1 := by
-      simp [evalV3Expr, envI, envEns, V3Env.bind, V3Env.lookup, lookupStr, v3ValToNat?, hi64, hi, outListOf, outEntryAt, mkDeltaVal]
-    have hdk : evalV3Expr 254 envI (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key") =
-        V3Val.u64 (ds[i]'hi).1 := by
-      simp [evalV3Expr, envI, envEns, V3Env.bind, V3Env.lookup, lookupStr, v3ValToNat?, hi64, hi, mkDeltaVal]
-    change (match v3ValEqAux 32 (evalV3Expr 254 envI _) (evalV3Expr 254 envI _) with
-      | some b => V3Val.bool b | none => V3Val.err) = V3Val.bool true
-    rw [hok, hdk]; simp [v3ValEqAux]
+    have hok : evalExtExpr 254 envI (ExtExpr.field (ExtExpr.index (ExtExpr.var "out") (ExtExpr.var "i")) "key") =
+        ExtVal.u64 (ds[i]'hi).1 := by
+      simp [evalExtExpr, envI, envEns, ExtEnv.bind, ExtEnv.lookup, lookupStr, extValToNat?, hi64, hi, outListOf, outEntryAt, mkDeltaVal]
+    have hdk : evalExtExpr 254 envI (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key") =
+        ExtVal.u64 (ds[i]'hi).1 := by
+      simp [evalExtExpr, envI, envEns, ExtEnv.bind, ExtEnv.lookup, lookupStr, extValToNat?, hi64, hi, mkDeltaVal]
+    change (match extValEqAux 32 (evalExtExpr 254 envI _) (evalExtExpr 254 envI _) with
+      | some b => ExtVal.bool b | none => ExtVal.err) = ExtVal.bool true
+    rw [hok, hdk]; simp [extValEqAux]
   · -- Ensure 3: forall i in 0..len(delta): out[i].diff == old(totals[delta[i].key]) + sum j in 0..(i+1): ...
-    have hlo : evalV3Expr 255 envEns (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
-    have hhi : evalV3Expr 255 envEns (V3Expr.len (V3Expr.var "delta")) = V3Val.u64 (BitVec.ofNat 64 ds.length) := by
-      simp [evalV3Expr, envEns, V3Env.lookup, lookupStr]
-    change evalV3Expr (255 + 1) envEns _ = V3Val.bool true
-    unfold evalV3Expr
+    have hlo : evalExtExpr 255 envEns (ExtExpr.u64Lit 0#64) = ExtVal.u64 0#64 := rfl
+    have hhi : evalExtExpr 255 envEns (ExtExpr.len (ExtExpr.var "delta")) = ExtVal.u64 (BitVec.ofNat 64 ds.length) := by
+      simp [evalExtExpr, envEns, ExtEnv.lookup, lookupStr]
+    change evalExtExpr (255 + 1) envEns _ = ExtVal.bool true
+    unfold evalExtExpr
     rw [hlo, hhi]
-    simp only [v3ValToNat?, show (0#64 : U64).toNat = 0 from rfl, hlen64, Nat.sub_zero]
+    simp only [extValToNat?, show (0#64 : U64).toNat = 0 from rfl, hlen64, Nat.sub_zero]
     apply forallRange_intro _ (fun _ _ => rfl) (fun _ _ _ => rfl)
     intro i hi
     simp only [Nat.zero_add]
-    let envI : V3Env := envEns.bind "i" (V3Val.u64 (BitVec.ofNat 64 i))
+    let envI : ExtEnv := envEns.bind "i" (ExtVal.u64 (BitVec.ofNat 64 i))
     have hi64 : (BitVec.ofNat 64 i).toNat = i := Nat.mod_eq_of_lt (by omega)
     have hkiLt : (ds[i]'hi).1.toNat < 4 := hkeys i hi
-    have hod : evalV3Expr 254 envI (V3Expr.field (V3Expr.index (V3Expr.var "out") (V3Expr.var "i")) "diff") =
-        V3Val.i64 (totalsAt t0 t1 t2 t3 ds (i + 1) (ds[i]'hi).1.toNat) := by
-      simp [evalV3Expr, envI, envEns, V3Env.bind, V3Env.lookup, lookupStr, v3ValToNat?, hi64, hi, outListOf, outEntryAt, mkDeltaVal]
-    have hold : evalV3Expr 253 envI
-        (V3Expr.old (V3Expr.index (V3Expr.var "totals")
-          (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key"))) =
-        V3Val.i64 (getBucket t0 t1 t2 t3 (ds[i]'hi).1.toNat) := by
-      let envOld : V3Env := envI.toOld
+    have hod : evalExtExpr 254 envI (ExtExpr.field (ExtExpr.index (ExtExpr.var "out") (ExtExpr.var "i")) "diff") =
+        ExtVal.i64 (totalsAt t0 t1 t2 t3 ds (i + 1) (ds[i]'hi).1.toNat) := by
+      simp [evalExtExpr, envI, envEns, ExtEnv.bind, ExtEnv.lookup, lookupStr, extValToNat?, hi64, hi, outListOf, outEntryAt, mkDeltaVal]
+    have hold : evalExtExpr 253 envI
+        (ExtExpr.old (ExtExpr.index (ExtExpr.var "totals")
+          (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key"))) =
+        ExtVal.i64 (getBucket t0 t1 t2 t3 (ds[i]'hi).1.toNat) := by
+      let envOld : ExtEnv := envI.toOld
       have hluT : envOld.lookup "totals" = some (mkTotalsVal t0 t1 t2 t3) := rfl
-      have hluD : envOld.lookup "delta" = some (V3Val.arr (ds.map mkDeltaVal)) := rfl
-      have hluI : envOld.lookup "i" = some (V3Val.u64 (BitVec.ofNat 64 i)) := rfl
-      have hdk : evalV3Expr 251 envOld
-          (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key") =
-          V3Val.u64 (ds[i]'hi).1 := by
-        have hdE : evalV3Expr 249 envOld (V3Expr.var "delta") = V3Val.arr (ds.map mkDeltaVal) := by
-          simp only [evalV3Expr, hluD]
-        have hiE : evalV3Expr 249 envOld (V3Expr.var "i") = V3Val.u64 (BitVec.ofNat 64 i) := by
-          simp only [evalV3Expr, hluI]
-        have hidx : evalV3Expr 250 envOld (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) =
+      have hluD : envOld.lookup "delta" = some (ExtVal.arr (ds.map mkDeltaVal)) := rfl
+      have hluI : envOld.lookup "i" = some (ExtVal.u64 (BitVec.ofNat 64 i)) := rfl
+      have hdk : evalExtExpr 251 envOld
+          (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key") =
+          ExtVal.u64 (ds[i]'hi).1 := by
+        have hdE : evalExtExpr 249 envOld (ExtExpr.var "delta") = ExtVal.arr (ds.map mkDeltaVal) := by
+          simp only [evalExtExpr, hluD]
+        have hiE : evalExtExpr 249 envOld (ExtExpr.var "i") = ExtVal.u64 (BitVec.ofNat 64 i) := by
+          simp only [evalExtExpr, hluI]
+        have hidx : evalExtExpr 250 envOld (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) =
             mkDeltaVal (ds[i]'hi) := by
-          unfold evalV3Expr; rw [hdE, hiE]
+          unfold evalExtExpr; rw [hdE, hiE]
           have hget : (ds.map mkDeltaVal)[i]? = some (mkDeltaVal (ds[i]'hi)) := by
             rw [List.getElem?_map, List.getElem?_eq_getElem hi]; rfl
-          simp only [v3ValToNat?, hi64, hget]
-        change (match evalV3Expr 250 envOld _ with
-          | V3Val.structVal _ fs => (lookupStr fs "key").getD V3Val.err | _ => V3Val.err) = _
+          simp only [extValToNat?, hi64, hget]
+        change (match evalExtExpr 250 envOld _ with
+          | ExtVal.structVal _ fs => (lookupStr fs "key").getD ExtVal.err | _ => ExtVal.err) = _
         rw [hidx]; rfl
-      change evalV3Expr 252 envOld (V3Expr.index (V3Expr.var "totals") _) = _
-      have htot : evalV3Expr 251 envOld (V3Expr.var "totals") = mkTotalsVal t0 t1 t2 t3 := by
-        simp [evalV3Expr, hluT]
-      unfold evalV3Expr
+      change evalExtExpr 252 envOld (ExtExpr.index (ExtExpr.var "totals") _) = _
+      have htot : evalExtExpr 251 envOld (ExtExpr.var "totals") = mkTotalsVal t0 t1 t2 t3 := by
+        simp [evalExtExpr, hluT]
+      unfold evalExtExpr
       rw [htot, hdk]
-      simp only [v3ValToNat?]
+      simp only [extValToNat?]
       have h4 : (ds[i]'hi).1.toNat = 0 ∨ (ds[i]'hi).1.toNat = 1 ∨ (ds[i]'hi).1.toNat = 2 ∨ (ds[i]'hi).1.toNat = 3 := by omega
       rcases h4 with h | h | h | h <;> simp [h, mkTotalsVal, getBucket]
-    have hhiJ : evalV3Expr 252 envI (V3Expr.binOp V3BinOp.add (V3Expr.var "i") (V3Expr.u64Lit 1#64)) =
-        V3Val.u64 (BitVec.ofNat 64 (i + 1)) := by
-      have h1 : evalV3Expr 251 envI (V3Expr.var "i") = V3Val.u64 (BitVec.ofNat 64 i) := rfl
-      have h2 : evalV3Expr 251 envI (V3Expr.u64Lit 1#64) = V3Val.u64 1#64 := rfl
-      change v3EvalArithBit V3BinOp.add (evalV3Expr 251 envI _) (evalV3Expr 251 envI _) = _
+    have hhiJ : evalExtExpr 252 envI (ExtExpr.binOp ExtBinOp.add (ExtExpr.var "i") (ExtExpr.u64Lit 1#64)) =
+        ExtVal.u64 (BitVec.ofNat 64 (i + 1)) := by
+      have h1 : evalExtExpr 251 envI (ExtExpr.var "i") = ExtVal.u64 (BitVec.ofNat 64 i) := rfl
+      have h2 : evalExtExpr 251 envI (ExtExpr.u64Lit 1#64) = ExtVal.u64 1#64 := rfl
+      change extEvalArithBit ExtBinOp.add (evalExtExpr 251 envI _) (evalExtExpr 251 envI _) = _
       rw [h1, h2]
-      change V3Val.u64 (BitVec.ofNat 64 i + 1#64) = _
+      change ExtVal.u64 (BitVec.ofNat 64 i + 1#64) = _
       congr 1; apply BitVec.eq_of_toNat_eq
       simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
     have hsumJ := eval_sumRange_delta 247 envI ds hmax "j"
-      (V3Expr.binOp V3BinOp.add (V3Expr.var "i") (V3Expr.u64Lit 1#64))
-      (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key")
+      (ExtExpr.binOp ExtBinOp.add (ExtExpr.var "i") (ExtExpr.u64Lit 1#64))
+      (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key")
       (i + 1) (by omega) (ds[i]'hi).1 (by decide)
-      (by simp [envI, envEns, V3Env.bind, V3Env.lookup, lookupStr]) hhiJ
-      (fun j => by simp [evalV3Expr, envI, envEns, V3Env.bind, V3Env.lookup, lookupStr, v3ValToNat?, hi64, hi, mkDeltaVal])
-    have hrhs : evalV3Expr 254 envI
-        (V3Expr.binOp V3BinOp.add
-          (V3Expr.old (V3Expr.index (V3Expr.var "totals")
-            (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key")))
-          (V3Expr.sumRange "j" (V3Expr.u64Lit 0#64)
-            (V3Expr.binOp V3BinOp.add (V3Expr.var "i") (V3Expr.u64Lit 1#64))
-            (V3Expr.ite
-              (V3Expr.binOp V3BinOp.eq
-                (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "j")) "key")
-                (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key"))
-              (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "j")) "diff")
-              (V3Expr.u64Lit 0#64)))) =
-        V3Val.i64 (totalsAt t0 t1 t2 t3 ds (i + 1) (ds[i]'hi).1.toNat) := by
-      change v3EvalArithBit V3BinOp.add (evalV3Expr 253 envI _) (evalV3Expr 253 envI _) = _
+      (by simp [envI, envEns, ExtEnv.bind, ExtEnv.lookup, lookupStr]) hhiJ
+      (fun j => by simp [evalExtExpr, envI, envEns, ExtEnv.bind, ExtEnv.lookup, lookupStr, extValToNat?, hi64, hi, mkDeltaVal])
+    have hrhs : evalExtExpr 254 envI
+        (ExtExpr.binOp ExtBinOp.add
+          (ExtExpr.old (ExtExpr.index (ExtExpr.var "totals")
+            (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key")))
+          (ExtExpr.sumRange "j" (ExtExpr.u64Lit 0#64)
+            (ExtExpr.binOp ExtBinOp.add (ExtExpr.var "i") (ExtExpr.u64Lit 1#64))
+            (ExtExpr.ite
+              (ExtExpr.binOp ExtBinOp.eq
+                (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "j")) "key")
+                (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key"))
+              (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "j")) "diff")
+              (ExtExpr.u64Lit 0#64)))) =
+        ExtVal.i64 (totalsAt t0 t1 t2 t3 ds (i + 1) (ds[i]'hi).1.toNat) := by
+      change extEvalArithBit ExtBinOp.add (evalExtExpr 253 envI _) (evalExtExpr 253 envI _) = _
       rw [hold]
       have hbv : BitVec.ofNat 64 (ds[i]'hi).1.toNat = (ds[i]'hi).1 := BitVec.eq_of_toNat_eq (by simp)
       simpa [totalsAt, hbv] using isSumVal_add_old _ _ _ hsumJ
-    change (match v3ValEqAux 32 (evalV3Expr 254 envI _) (evalV3Expr 254 envI _) with
-      | some b => V3Val.bool b | none => V3Val.err) = V3Val.bool true
-    rw [hod, hrhs]; simp [v3ValEqAux]
+    change (match extValEqAux 32 (evalExtExpr 254 envI _) (evalExtExpr 254 envI _) with
+      | some b => ExtVal.bool b | none => ExtVal.err) = ExtVal.bool true
+    rw [hod, hrhs]; simp [extValEqAux]
   · -- Ensure 4: forall k in 0..buckets: totals[k] == old(totals[k]) + sum i in 0..len(delta): ...
-    have hlo : evalV3Expr 255 envEns (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
-    have hhi : evalV3Expr 255 envEns (V3Expr.var "buckets") = V3Val.u64 4#64 := rfl
-    change evalV3Expr (255 + 1) envEns _ = V3Val.bool true
-    unfold evalV3Expr
+    have hlo : evalExtExpr 255 envEns (ExtExpr.u64Lit 0#64) = ExtVal.u64 0#64 := rfl
+    have hhi : evalExtExpr 255 envEns (ExtExpr.var "buckets") = ExtVal.u64 4#64 := rfl
+    change evalExtExpr (255 + 1) envEns _ = ExtVal.bool true
+    unfold evalExtExpr
     rw [hlo, hhi]
-    simp only [v3ValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero]
+    simp only [extValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero]
     generalize hm : (4#64 : U64).toNat = m
     apply forallRange_intro _ (fun _ _ => rfl) (fun _ _ _ => rfl)
     have hm4 : m = 4 := hm.symm
     subst hm4
     intro k hk
     simp only [Nat.zero_add]
-    let envK : V3Env := envEns.bind "k" (V3Val.u64 (BitVec.ofNat 64 k))
-    have hnewK : evalV3Expr 254 envK (V3Expr.index (V3Expr.var "totals") (V3Expr.var "k")) =
-        V3Val.i64 (totalsAt t0 t1 t2 t3 ds ds.length k) := by
+    let envK : ExtEnv := envEns.bind "k" (ExtVal.u64 (BitVec.ofNat 64 k))
+    have hnewK : evalExtExpr 254 envK (ExtExpr.index (ExtExpr.var "totals") (ExtExpr.var "k")) =
+        ExtVal.i64 (totalsAt t0 t1 t2 t3 ds ds.length k) := by
       have h4k : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
       rcases h4k with rfl | rfl | rfl | rfl <;> rfl
-    have holdK : evalV3Expr 253 envK (V3Expr.old (V3Expr.index (V3Expr.var "totals") (V3Expr.var "k"))) =
-        V3Val.i64 (getBucket t0 t1 t2 t3 k) := by
+    have holdK : evalExtExpr 253 envK (ExtExpr.old (ExtExpr.index (ExtExpr.var "totals") (ExtExpr.var "k"))) =
+        ExtVal.i64 (getBucket t0 t1 t2 t3 k) := by
       have h4k : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
       rcases h4k with rfl | rfl | rfl | rfl <;> rfl
-    have hsumK := eval_sumRange_delta 247 envK ds hmax "i" (V3Expr.len (V3Expr.var "delta")) (V3Expr.var "k")
+    have hsumK := eval_sumRange_delta 247 envK ds hmax "i" (ExtExpr.len (ExtExpr.var "delta")) (ExtExpr.var "k")
       ds.length (Nat.le_refl _) (BitVec.ofNat 64 k) (by decide)
-      (by simp [envK, envEns, V3Env.bind, V3Env.lookup, lookupStr])
-      (by simp [evalV3Expr, envK, envEns, V3Env.bind, V3Env.lookup, lookupStr])
+      (by simp [envK, envEns, ExtEnv.bind, ExtEnv.lookup, lookupStr])
+      (by simp [evalExtExpr, envK, envEns, ExtEnv.bind, ExtEnv.lookup, lookupStr])
       (fun _ => rfl)
-    have hrhs : evalV3Expr 254 envK
-        (V3Expr.binOp V3BinOp.add
-          (V3Expr.old (V3Expr.index (V3Expr.var "totals") (V3Expr.var "k")))
-          (V3Expr.sumRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.var "delta"))
-            (V3Expr.ite
-              (V3Expr.binOp V3BinOp.eq
-                (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key")
-                (V3Expr.var "k"))
-              (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "diff")
-              (V3Expr.u64Lit 0#64)))) =
-        V3Val.i64 (totalsAt t0 t1 t2 t3 ds ds.length k) := by
-      change v3EvalArithBit V3BinOp.add (evalV3Expr 253 envK _) (evalV3Expr 253 envK _) = _
+    have hrhs : evalExtExpr 254 envK
+        (ExtExpr.binOp ExtBinOp.add
+          (ExtExpr.old (ExtExpr.index (ExtExpr.var "totals") (ExtExpr.var "k")))
+          (ExtExpr.sumRange "i" (ExtExpr.u64Lit 0#64) (ExtExpr.len (ExtExpr.var "delta"))
+            (ExtExpr.ite
+              (ExtExpr.binOp ExtBinOp.eq
+                (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key")
+                (ExtExpr.var "k"))
+              (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "diff")
+              (ExtExpr.u64Lit 0#64)))) =
+        ExtVal.i64 (totalsAt t0 t1 t2 t3 ds ds.length k) := by
+      change extEvalArithBit ExtBinOp.add (evalExtExpr 253 envK _) (evalExtExpr 253 envK _) = _
       rw [holdK]
       exact isSumVal_add_old _ _ _ hsumK
-    change (match v3ValEqAux 32 (evalV3Expr 254 envK _) (evalV3Expr 254 envK _) with
-      | some b => V3Val.bool b | none => V3Val.err) = V3Val.bool true
-    rw [hnewK, hrhs]; simp [v3ValEqAux]
+    change (match extValEqAux 32 (evalExtExpr 254 envK _) (evalExtExpr 254 envK _) with
+      | some b => ExtVal.bool b | none => ExtVal.err) = ExtVal.bool true
+    rw [hnewK, hrhs]; simp [extValEqAux]
 
-/-! ## 7. Main Theorems: `TotalCorrectV3Spec`, `WithinBudgetV3Spec`, `NonVacuousV3` -/
+/-! ## 7. Main Theorems: `TotalCorrectExtSpec`, `WithinBudgetExtSpec`, `NonVacuousExt` -/
 
 private theorem isSeedWord_encode (i : Instr) (hv : i.validEncoding) :
     isSeedWord (encode i) = false := by
@@ -2078,40 +2078,40 @@ private theorem candidateWords_noSeed : ∀ w ∈ candidateWords, isSeedWord w =
   · rw [show (0x00008067#32 : BitVec 32) = encode (.JALR .x0 .x1 0#12) by decide]; exact isSeedWord_encode _ trivial
 
 private theorem streamInitState_eq :
-    v3StreamInitState targetStream = some [mkTotalsVal 0 0 0 0] := by
-  have hty : V3Val.hasTypeBool [deltaStruct] [] V3_TYPE_FUEL (mkTotalsVal 0 0 0 0) (V3Type.array V3Type.i64 4 4) = true :=
+    extStreamInitState targetStream = some [mkTotalsVal 0 0 0 0] := by
+  have hty : ExtVal.hasTypeBool [deltaStruct] [] EXT_TYPE_FUEL (mkTotalsVal 0 0 0 0) (ExtType.array ExtType.i64 4 4) = true :=
     mkTotals_hasType 0 0 0 0 (fun k hk => by
       have h4 : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
       rcases h4 with rfl | rfl | rfl | rfl <;> simp [getBucket])
-  unfold v3StreamInitState
-  change (if V3Val.hasTypeBool [deltaStruct] [] V3_TYPE_FUEL (mkTotalsVal 0 0 0 0) (V3Type.array V3Type.i64 4 4) = true
+  unfold extStreamInitState
+  change (if ExtVal.hasTypeBool [deltaStruct] [] EXT_TYPE_FUEL (mkTotalsVal 0 0 0 0) (ExtType.array ExtType.i64 4 4) = true
           then some [mkTotalsVal 0 0 0 0] else none) = some [mkTotalsVal 0 0 0 0]
   rw [hty]; rfl
 
-private theorem decodeV3StreamOut_of_parts (d : V3StreamSpec) (s' : MachineState)
-    (postSt outVals : List V3Val) (off1 off2 : Nat)
-    (h1 : decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s'.mem V3_STREAM_OUT_MAX_WORDS = some (postSt, off1))
-    (h2 : decodeV3ValsFromMem d.structs d.enums OUT_BASE s'.mem (d.outputs.map (·.ty)) off1 V3_STREAM_OUT_MAX_WORDS = some (outVals, off2)) :
-    decodeV3StreamOut d s' = some (postSt, outVals) := by
-  unfold decodeV3StreamOut
+private theorem decodeV3StreamOut_of_parts (d : ExtStreamSpec) (s' : MachineState)
+    (postSt outVals : List ExtVal) (off1 off2 : Nat)
+    (h1 : decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s'.mem EXT_STREAM_OUT_MAX_WORDS = some (postSt, off1))
+    (h2 : decodeExtValsFromMem d.structs d.enums OUT_BASE s'.mem (d.outputs.map (·.ty)) off1 EXT_STREAM_OUT_MAX_WORDS = some (outVals, off2)) :
+    decodeExtStreamOut d s' = some (postSt, outVals) := by
+  unfold decodeExtStreamOut
   rw [h1]; dsimp only; rw [h2]
 
 private theorem dbsp_total_correct_aux :
-    Wrela.Constitution.V3Semantics.TotalCorrectV3Spec targetSpec candidateWords candidateCostBound := by
-  have hinitSt : v3StreamInitState targetStream = some [mkTotalsVal 0 0 0 0] := streamInitState_eq
-  have hdomInit : v3StreamDomain targetStream [mkTotalsVal 0 0 0 0] :=
+    WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec targetSpec candidateWords candidateCostBound := by
+  have hinitSt : extStreamInitState targetStream = some [mkTotalsVal 0 0 0 0] := streamInitState_eq
+  have hdomInit : extStreamDomain targetStream [mkTotalsVal 0 0 0 0] :=
     mkTotals_domain 0 0 0 0 (fun k hk => by
       have h4 : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
       rcases h4 with rfl | rfl | rfl | rfl <;> simp [getBucket])
-  refine totalCorrectV3Spec_stream_of_noSeed (by decide) (by decide) rfl
+  refine totalCorrectExtSpec_stream_of_noSeed (by decide) (by decide) rfl
     ⟨[mkTotalsVal 0 0 0 0], hinitSt, hdomInit⟩ candidateWords_noSeed
-    (v3StreamHyperObligation_of_noSeed candidateWords_noSeed trivial (fun _ h => nomatch h)) ?_
+    (extStreamHyperObligation_of_noSeed candidateWords_noSeed trivial (fun _ h => nomatch h)) ?_
   intro st inp hdom hadm
   obtain ⟨t0, t1, t2, t3, rfl, htB⟩ := domain_extract st hdom
   obtain ⟨ds, rfl, hmin, hmax, hkeys, hdiffs, hfinal⟩ := inputs_extract t0 t1 t2 t3 inp hadm
   obtain ⟨sF, hstep, hpF, hcoF, hmTot, hmLen, hmOut⟩ := exec_full t0 t1 t2 t3 ds hmin hmax hkeys
   have hstep' : stepN (13 * ds.length + 13)
-      (initV3StreamState targetStream candidateWords [mkTotalsVal t0 t1 t2 t3] [V3Val.arr (ds.map mkDeltaVal)] none) =
+      (initExtStreamState targetStream candidateWords [mkTotalsVal t0 t1 t2 t3] [ExtVal.arr (ds.map mkDeltaVal)] none) =
       some sF := by
     rw [initV3StreamState_eq]; exact hstep
   have htotB64 : ∀ k < 4, -(2 ^ 63 : Int) ≤ totalsAt t0 t1 t2 t3 ds ds.length k ∧
@@ -2127,17 +2127,17 @@ private theorem dbsp_total_correct_aux :
     unfold totalsAt
     omega
   have hdec := decodeV3StreamOut_ok sF.mem t0 t1 t2 t3 ds hmin hmax htotB64 houtB64 hmTot hmLen hmOut
-  have hsz : v3StreamInputSize targetStream [V3Val.arr (ds.map mkDeltaVal)] = ds.length := by
+  have hsz : extStreamInputSize targetStream [ExtVal.arr (ds.map mkDeltaVal)] = ds.length := by
     change (ds.map mkDeltaVal).length = ds.length
     exact List.length_map mkDeltaVal
-  have hcostLe : sF.cost.le (candidateCostBound.eval (v3StreamInputSize targetStream [V3Val.arr (ds.map mkDeltaVal)])) := by
+  have hcostLe : sF.cost.le (candidateCostBound.eval (extStreamInputSize targetStream [ExtVal.arr (ds.map mkDeltaVal)])) := by
     rw [hcoF, hsz]
     have h10 : (1 == 0) = false := rfl
     unfold CostVec.le
     refine ⟨?_, ?_, ?_, ?_⟩ <;>
       (simp only [candidateCostBound, CostBound.eval, AxisBound.eval, ceilDiv, h10, Bool.false_eq_true, ↓reduceIte,
                   Nat.zero_mul, Nat.add_zero]; omega)
-  have hpostDom : v3StreamDomain targetStream
+  have hpostDom : extStreamDomain targetStream
       [mkTotalsVal (totalsAt t0 t1 t2 t3 ds ds.length 0) (totalsAt t0 t1 t2 t3 ds ds.length 1)
                    (totalsAt t0 t1 t2 t3 ds ds.length 2) (totalsAt t0 t1 t2 t3 ds ds.length 3)] := by
     apply mkTotals_domain
@@ -2151,13 +2151,13 @@ private theorem dbsp_total_correct_aux :
   refine ⟨13 * ds.length + 13, sF,
     [mkTotalsVal (totalsAt t0 t1 t2 t3 ds ds.length 0) (totalsAt t0 t1 t2 t3 ds ds.length 1)
                  (totalsAt t0 t1 t2 t3 ds ds.length 2) (totalsAt t0 t1 t2 t3 ds ds.length 3)],
-    [V3Val.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal)],
+    [ExtVal.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal)],
     hstep', hpF, hcostLe,
     decodeV3StreamOut_of_parts targetStream sF _ _ 4 (5 + 2 * ds.length) hdec.1 hdec.2,
     hpostDom, streamStepValid_ok t0 t1 t2 t3 ds hmin hmax hkeys htotB64 houtB64 _⟩
 
 private theorem dbsp_budget_ok_aux :
-    Wrela.Constitution.V3Semantics.WithinBudgetV3Spec targetSpec targetDeploy candidateCostBound := by
+    WrelaCore.Constitution.ExtendedSpec.WithinBudgetExtSpec targetSpec targetDeploy candidateCostBound := by
   have h10 : (1 == 0) = false := rfl
   refine ⟨by decide, by decide, by decide, ?_, ⟨by decide, ?_⟩, trivial, trivial, trivial, trivial, trivial⟩
   · intro n hlo hhi
@@ -2170,261 +2170,261 @@ private theorem dbsp_budget_ok_aux :
     omega
 
 private theorem inv_total_bool (t0 t1 t2 t3 : Int) :
-    evalV3PredTotal (v3StreamStateEnv targetStream [mkTotalsVal t0 t1 t2 t3])
+    evalExtPredTotal (extStreamStateEnv targetStream [mkTotalsVal t0 t1 t2 t3])
       (targetStream.invariants[0]'(by decide)) := by
-  let envI := v3StreamStateEnv targetStream [mkTotalsVal t0 t1 t2 t3]
-  have hlo : evalV3Expr 255 envI (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
-  have hhi : evalV3Expr 255 envI (V3Expr.var "buckets") = V3Val.u64 4#64 := rfl
-  have hev : ∃ b : Bool, evalV3Expr 256 envI (targetStream.invariants[0]'(by decide)) = V3Val.bool b := by
-    change ∃ b : Bool, evalV3Expr (255 + 1) envI
-      (V3Expr.forallRange "k" (V3Expr.u64Lit 0#64) (V3Expr.var "buckets")
-        (V3Expr.binOp V3BinOp.le
-          (V3Expr.call "abs" [V3Expr.index (V3Expr.var "totals") (V3Expr.var "k")])
-          (V3Expr.var "max_total"))) = V3Val.bool b
-    unfold evalV3Expr
+  let envI := extStreamStateEnv targetStream [mkTotalsVal t0 t1 t2 t3]
+  have hlo : evalExtExpr 255 envI (ExtExpr.u64Lit 0#64) = ExtVal.u64 0#64 := rfl
+  have hhi : evalExtExpr 255 envI (ExtExpr.var "buckets") = ExtVal.u64 4#64 := rfl
+  have hev : ∃ b : Bool, evalExtExpr 256 envI (targetStream.invariants[0]'(by decide)) = ExtVal.bool b := by
+    change ∃ b : Bool, evalExtExpr (255 + 1) envI
+      (ExtExpr.forallRange "k" (ExtExpr.u64Lit 0#64) (ExtExpr.var "buckets")
+        (ExtExpr.binOp ExtBinOp.le
+          (ExtExpr.call "abs" [ExtExpr.index (ExtExpr.var "totals") (ExtExpr.var "k")])
+          (ExtExpr.var "max_total"))) = ExtVal.bool b
+    unfold evalExtExpr
     rw [hlo, hhi]
-    simp only [v3ValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero]
+    simp only [extValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero]
     generalize hm : (4#64 : U64).toNat = m
     have hm4 : m = 4 := hm.symm; subst hm4
     exact forallRange_ho_isBool _ (fun _ _ => rfl) (fun _ _ _ => rfl) _ 4 0
       (fun k hk => by
         simp only [Nat.zero_add]
-        let envK : V3Env := envI.bind "k" (V3Val.u64 (BitVec.ofNat 64 k))
-        have hidx : evalV3Expr 253 envK (V3Expr.index (V3Expr.var "totals") (V3Expr.var "k")) =
-            V3Val.i64 (getBucket t0 t1 t2 t3 k) := by
+        let envK : ExtEnv := envI.bind "k" (ExtVal.u64 (BitVec.ofNat 64 k))
+        have hidx : evalExtExpr 253 envK (ExtExpr.index (ExtExpr.var "totals") (ExtExpr.var "k")) =
+            ExtVal.i64 (getBucket t0 t1 t2 t3 k) := by
           have h4k : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
           rcases h4k with rfl | rfl | rfl | rfl <;> rfl
         have habs := eval_call_abs_i64 252 envK rfl _ (getBucket t0 t1 t2 t3 k) hidx
-        have hmax : evalV3Expr 254 envK (V3Expr.var "max_total") = V3Val.i64 1000000000000 := rfl
+        have hmax : evalExtExpr 254 envK (ExtExpr.var "max_total") = ExtVal.i64 1000000000000 := rfl
         refine ⟨decide (Int.ofNat (getBucket t0 t1 t2 t3 k).natAbs ≤ 1000000000000), ?_⟩
-        change v3ValOrd V3BinOp.le (evalV3Expr 254 envK _) (evalV3Expr 254 envK _) = _
+        change extValOrd ExtBinOp.le (evalExtExpr 254 envK _) (evalExtExpr 254 envK _) = _
         rw [habs, hmax]; rfl)
   obtain ⟨b, hb⟩ := hev
-  unfold evalV3PredTotal
+  unfold evalExtPredTotal
   cases b with
   | true => exact Or.inl hb
   | false => exact Or.inr hb
 
 private theorem req_total_bool (t0 t1 t2 t3 : Int) (ds : List (U64 × Int)) (hmax : ds.length ≤ 256) :
-    let paramBs := evalV3Params targetStream.structs targetStream.enums targetStream.defs targetStream.params
-    let envReq : V3Env :=
-      { locals := [("delta", V3Val.arr (ds.map mkDeltaVal))]
+    let paramBs := evalExtParams targetStream.structs targetStream.enums targetStream.defs targetStream.params
+    let envReq : ExtEnv :=
+      { locals := [("delta", ExtVal.arr (ds.map mkDeltaVal))]
         vars := [("totals", mkTotalsVal t0 t1 t2 t3)] ++ paramBs
         oldVars := [("totals", mkTotalsVal t0 t1 t2 t3)] ++ paramBs
         defs := [], structs := [deltaStruct], enums := [] }
-    ∀ req ∈ targetStream.requires, evalV3PredTotal envReq req := by
+    ∀ req ∈ targetStream.requires, evalExtPredTotal envReq req := by
   intro paramBs envReq req hreq
   have hlen64 : (BitVec.ofNat 64 ds.length).toNat = ds.length := Nat.mod_eq_of_lt (by omega)
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hreq
   rcases hreq with rfl | rfl | rfl
   · -- Req 0: key < buckets
-    have hev : ∃ b : Bool, evalV3Expr 256 envReq
-        (V3Expr.forallRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.var "delta"))
-          (V3Expr.binOp V3BinOp.lt
-            (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key")
-            (V3Expr.var "buckets"))) = V3Val.bool b := by
-      have hlo : evalV3Expr 255 envReq (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
-      have hhi : evalV3Expr 255 envReq (V3Expr.len (V3Expr.var "delta")) = V3Val.u64 (BitVec.ofNat 64 ds.length) := by
-        simp [evalV3Expr, envReq, V3Env.lookup, lookupStr]
-      change ∃ b : Bool, evalV3Expr (255 + 1) envReq _ = V3Val.bool b
-      unfold evalV3Expr; rw [hlo, hhi]
-      simp only [v3ValToNat?, show (0#64 : U64).toNat = 0 from rfl, hlen64, Nat.sub_zero]
+    have hev : ∃ b : Bool, evalExtExpr 256 envReq
+        (ExtExpr.forallRange "i" (ExtExpr.u64Lit 0#64) (ExtExpr.len (ExtExpr.var "delta"))
+          (ExtExpr.binOp ExtBinOp.lt
+            (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key")
+            (ExtExpr.var "buckets"))) = ExtVal.bool b := by
+      have hlo : evalExtExpr 255 envReq (ExtExpr.u64Lit 0#64) = ExtVal.u64 0#64 := rfl
+      have hhi : evalExtExpr 255 envReq (ExtExpr.len (ExtExpr.var "delta")) = ExtVal.u64 (BitVec.ofNat 64 ds.length) := by
+        simp [evalExtExpr, envReq, ExtEnv.lookup, lookupStr]
+      change ∃ b : Bool, evalExtExpr (255 + 1) envReq _ = ExtVal.bool b
+      unfold evalExtExpr; rw [hlo, hhi]
+      simp only [extValToNat?, show (0#64 : U64).toNat = 0 from rfl, hlen64, Nat.sub_zero]
       exact forallRange_ho_isBool _ (fun _ _ => rfl) (fun _ _ _ => rfl) _ ds.length 0
         (fun i hi => by
           simp only [Nat.zero_add]
-          let envI := envReq.bind "i" (V3Val.u64 (BitVec.ofNat 64 i))
+          let envI := envReq.bind "i" (ExtVal.u64 (BitVec.ofNat 64 i))
           have hi64 : (BitVec.ofNat 64 i).toNat = i := Nat.mod_eq_of_lt (by omega)
-          have hfldK : evalV3Expr 254 envI (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key") =
-              V3Val.u64 (ds[i]'hi).1 := by
-            simp [evalV3Expr, envI, envReq, V3Env.bind, V3Env.lookup, lookupStr, v3ValToNat?, hi64, hi, mkDeltaVal]
-          have hbuck : evalV3Expr 254 envI (V3Expr.var "buckets") = V3Val.u64 4#64 := rfl
+          have hfldK : evalExtExpr 254 envI (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key") =
+              ExtVal.u64 (ds[i]'hi).1 := by
+            simp [evalExtExpr, envI, envReq, ExtEnv.bind, ExtEnv.lookup, lookupStr, extValToNat?, hi64, hi, mkDeltaVal]
+          have hbuck : evalExtExpr 254 envI (ExtExpr.var "buckets") = ExtVal.u64 4#64 := rfl
           refine ⟨decide (Int.ofNat (ds[i]'hi).1.toNat < Int.ofNat (4#64 : U64).toNat), ?_⟩
-          change v3ValOrd V3BinOp.lt (evalV3Expr 254 envI _) (evalV3Expr 254 envI _) = _
+          change extValOrd ExtBinOp.lt (evalExtExpr 254 envI _) (evalExtExpr 254 envI _) = _
           rw [hfldK, hbuck]; rfl)
     obtain ⟨b, hb⟩ := hev
-    unfold evalV3PredTotal
+    unfold evalExtPredTotal
     cases b with
     | true => exact Or.inl hb
     | false => exact Or.inr hb
   · -- Req 1: abs(diff) <= max_diff
-    have hev : ∃ b : Bool, evalV3Expr 256 envReq
-        (V3Expr.forallRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.var "delta"))
-          (V3Expr.binOp V3BinOp.le
-            (V3Expr.call "abs" [V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "diff"])
-            (V3Expr.var "max_diff"))) = V3Val.bool b := by
-      have hlo : evalV3Expr 255 envReq (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
-      have hhi : evalV3Expr 255 envReq (V3Expr.len (V3Expr.var "delta")) = V3Val.u64 (BitVec.ofNat 64 ds.length) := by
-        simp [evalV3Expr, envReq, V3Env.lookup, lookupStr]
-      change ∃ b : Bool, evalV3Expr (255 + 1) envReq _ = V3Val.bool b
-      unfold evalV3Expr; rw [hlo, hhi]
-      simp only [v3ValToNat?, show (0#64 : U64).toNat = 0 from rfl, hlen64, Nat.sub_zero]
+    have hev : ∃ b : Bool, evalExtExpr 256 envReq
+        (ExtExpr.forallRange "i" (ExtExpr.u64Lit 0#64) (ExtExpr.len (ExtExpr.var "delta"))
+          (ExtExpr.binOp ExtBinOp.le
+            (ExtExpr.call "abs" [ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "diff"])
+            (ExtExpr.var "max_diff"))) = ExtVal.bool b := by
+      have hlo : evalExtExpr 255 envReq (ExtExpr.u64Lit 0#64) = ExtVal.u64 0#64 := rfl
+      have hhi : evalExtExpr 255 envReq (ExtExpr.len (ExtExpr.var "delta")) = ExtVal.u64 (BitVec.ofNat 64 ds.length) := by
+        simp [evalExtExpr, envReq, ExtEnv.lookup, lookupStr]
+      change ∃ b : Bool, evalExtExpr (255 + 1) envReq _ = ExtVal.bool b
+      unfold evalExtExpr; rw [hlo, hhi]
+      simp only [extValToNat?, show (0#64 : U64).toNat = 0 from rfl, hlen64, Nat.sub_zero]
       exact forallRange_ho_isBool _ (fun _ _ => rfl) (fun _ _ _ => rfl) _ ds.length 0
         (fun i hi => by
           simp only [Nat.zero_add]
-          let envI := envReq.bind "i" (V3Val.u64 (BitVec.ofNat 64 i))
+          let envI := envReq.bind "i" (ExtVal.u64 (BitVec.ofNat 64 i))
           have hi64 : (BitVec.ofNat 64 i).toNat = i := Nat.mod_eq_of_lt (by omega)
-          have hfldD : evalV3Expr 253 envI (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "diff") =
-              V3Val.i64 (ds[i]'hi).2 := by
-            simp [evalV3Expr, envI, envReq, V3Env.bind, V3Env.lookup, lookupStr, v3ValToNat?, hi64, hi, mkDeltaVal]
+          have hfldD : evalExtExpr 253 envI (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "diff") =
+              ExtVal.i64 (ds[i]'hi).2 := by
+            simp [evalExtExpr, envI, envReq, ExtEnv.bind, ExtEnv.lookup, lookupStr, extValToNat?, hi64, hi, mkDeltaVal]
           have habs := eval_call_abs_i64 252 envI rfl _ (ds[i]'hi).2 hfldD
-          have hmaxD : evalV3Expr 254 envI (V3Expr.var "max_diff") = V3Val.i64 1000000 := rfl
+          have hmaxD : evalExtExpr 254 envI (ExtExpr.var "max_diff") = ExtVal.i64 1000000 := rfl
           refine ⟨decide (Int.ofNat (ds[i]'hi).2.natAbs ≤ 1000000), ?_⟩
-          change v3ValOrd V3BinOp.le (evalV3Expr 254 envI _) (evalV3Expr 254 envI _) = _
+          change extValOrd ExtBinOp.le (evalExtExpr 254 envI _) (evalExtExpr 254 envI _) = _
           rw [habs, hmaxD]; rfl)
     obtain ⟨b, hb⟩ := hev
-    unfold evalV3PredTotal
+    unfold evalExtPredTotal
     cases b with
     | true => exact Or.inl hb
     | false => exact Or.inr hb
   · -- Req 2: abs(old(totals[k]) + sum) <= max_total
-    have hev : ∃ b : Bool, evalV3Expr 256 envReq
-        (V3Expr.forallRange "k" (V3Expr.u64Lit 0#64) (V3Expr.var "buckets")
-          (V3Expr.binOp V3BinOp.le
-            (V3Expr.call "abs"
-              [ V3Expr.binOp V3BinOp.add
-                  (V3Expr.old (V3Expr.index (V3Expr.var "totals") (V3Expr.var "k")))
-                  (V3Expr.sumRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.var "delta"))
-                    (V3Expr.ite
-                      (V3Expr.binOp V3BinOp.eq
-                        (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key")
-                        (V3Expr.var "k"))
-                      (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "diff")
-                      (V3Expr.u64Lit 0#64))) ])
-            (V3Expr.var "max_total"))) = V3Val.bool b := by
-      have hlo : evalV3Expr 255 envReq (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
-      have hhi : evalV3Expr 255 envReq (V3Expr.var "buckets") = V3Val.u64 4#64 := rfl
-      change ∃ b : Bool, evalV3Expr (255 + 1) envReq _ = V3Val.bool b
-      unfold evalV3Expr; rw [hlo, hhi]
-      simp only [v3ValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero]
+    have hev : ∃ b : Bool, evalExtExpr 256 envReq
+        (ExtExpr.forallRange "k" (ExtExpr.u64Lit 0#64) (ExtExpr.var "buckets")
+          (ExtExpr.binOp ExtBinOp.le
+            (ExtExpr.call "abs"
+              [ ExtExpr.binOp ExtBinOp.add
+                  (ExtExpr.old (ExtExpr.index (ExtExpr.var "totals") (ExtExpr.var "k")))
+                  (ExtExpr.sumRange "i" (ExtExpr.u64Lit 0#64) (ExtExpr.len (ExtExpr.var "delta"))
+                    (ExtExpr.ite
+                      (ExtExpr.binOp ExtBinOp.eq
+                        (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key")
+                        (ExtExpr.var "k"))
+                      (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "diff")
+                      (ExtExpr.u64Lit 0#64))) ])
+            (ExtExpr.var "max_total"))) = ExtVal.bool b := by
+      have hlo : evalExtExpr 255 envReq (ExtExpr.u64Lit 0#64) = ExtVal.u64 0#64 := rfl
+      have hhi : evalExtExpr 255 envReq (ExtExpr.var "buckets") = ExtVal.u64 4#64 := rfl
+      change ∃ b : Bool, evalExtExpr (255 + 1) envReq _ = ExtVal.bool b
+      unfold evalExtExpr; rw [hlo, hhi]
+      simp only [extValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero]
       generalize hm : (4#64 : U64).toNat = m
       have hm4 : m = 4 := hm.symm; subst hm4
       exact forallRange_ho_isBool _ (fun _ _ => rfl) (fun _ _ _ => rfl) _ 4 0
         (fun k hk => by
           simp only [Nat.zero_add]
-          let envK := envReq.bind "k" (V3Val.u64 (BitVec.ofNat 64 k))
-          have holdK : evalV3Expr 252 envK (V3Expr.old (V3Expr.index (V3Expr.var "totals") (V3Expr.var "k"))) =
-              V3Val.i64 (getBucket t0 t1 t2 t3 k) := by
+          let envK := envReq.bind "k" (ExtVal.u64 (BitVec.ofNat 64 k))
+          have holdK : evalExtExpr 252 envK (ExtExpr.old (ExtExpr.index (ExtExpr.var "totals") (ExtExpr.var "k"))) =
+              ExtVal.i64 (getBucket t0 t1 t2 t3 k) := by
             have h4k : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
             rcases h4k with rfl | rfl | rfl | rfl <;> rfl
-          have hsumK := eval_sumRange_delta 246 envK ds hmax "i" (V3Expr.len (V3Expr.var "delta")) (V3Expr.var "k")
+          have hsumK := eval_sumRange_delta 246 envK ds hmax "i" (ExtExpr.len (ExtExpr.var "delta")) (ExtExpr.var "k")
             ds.length (Nat.le_refl _) (BitVec.ofNat 64 k) (by decide)
-            (by simp [envK, envReq, V3Env.bind, V3Env.lookup, lookupStr])
-            (by simp [evalV3Expr, envK, envReq, V3Env.bind, V3Env.lookup, lookupStr])
+            (by simp [envK, envReq, ExtEnv.bind, ExtEnv.lookup, lookupStr])
+            (by simp [evalExtExpr, envK, envReq, ExtEnv.bind, ExtEnv.lookup, lookupStr])
             (fun _ => rfl)
-          have haddK : evalV3Expr 253 envK
-              (V3Expr.binOp V3BinOp.add
-                (V3Expr.old (V3Expr.index (V3Expr.var "totals") (V3Expr.var "k")))
-                (V3Expr.sumRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.var "delta"))
-                  (V3Expr.ite
-                    (V3Expr.binOp V3BinOp.eq
-                      (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key")
-                      (V3Expr.var "k"))
-                    (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "diff")
-                    (V3Expr.u64Lit 0#64)))) =
-              V3Val.i64 (totalsAt t0 t1 t2 t3 ds ds.length k) := by
-            change v3EvalArithBit V3BinOp.add (evalV3Expr 252 envK _) (evalV3Expr 252 envK _) = _
+          have haddK : evalExtExpr 253 envK
+              (ExtExpr.binOp ExtBinOp.add
+                (ExtExpr.old (ExtExpr.index (ExtExpr.var "totals") (ExtExpr.var "k")))
+                (ExtExpr.sumRange "i" (ExtExpr.u64Lit 0#64) (ExtExpr.len (ExtExpr.var "delta"))
+                  (ExtExpr.ite
+                    (ExtExpr.binOp ExtBinOp.eq
+                      (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key")
+                      (ExtExpr.var "k"))
+                    (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "diff")
+                    (ExtExpr.u64Lit 0#64)))) =
+              ExtVal.i64 (totalsAt t0 t1 t2 t3 ds ds.length k) := by
+            change extEvalArithBit ExtBinOp.add (evalExtExpr 252 envK _) (evalExtExpr 252 envK _) = _
             rw [holdK]
             exact isSumVal_add_old _ _ _ hsumK
           have habs := eval_call_abs_i64 252 envK rfl _ (totalsAt t0 t1 t2 t3 ds ds.length k) haddK
-          have hmaxT : evalV3Expr 254 envK (V3Expr.var "max_total") = V3Val.i64 1000000000000 := rfl
+          have hmaxT : evalExtExpr 254 envK (ExtExpr.var "max_total") = ExtVal.i64 1000000000000 := rfl
           refine ⟨decide (Int.ofNat (totalsAt t0 t1 t2 t3 ds ds.length k).natAbs ≤ 1000000000000), ?_⟩
-          change v3ValOrd V3BinOp.le (evalV3Expr 254 envK _) (evalV3Expr 254 envK _) = _
+          change extValOrd ExtBinOp.le (evalExtExpr 254 envK _) (evalExtExpr 254 envK _) = _
           rw [habs, hmaxT]; rfl)
     obtain ⟨b, hb⟩ := hev
-    unfold evalV3PredTotal
+    unfold evalExtPredTotal
     cases b with
     | true => exact Or.inl hb
     | false => exact Or.inr hb
 
 private theorem dbsp_non_vacuous_aux :
-    Wrela.Constitution.V3Semantics.NonVacuousV3 targetSpec := by
-  have hinitSt : v3StreamInitState targetStream = some [mkTotalsVal 0 0 0 0] := streamInitState_eq
-  have hdomInit : v3StreamDomain targetStream [mkTotalsVal 0 0 0 0] :=
+    WrelaCore.Constitution.ExtendedSpec.NonVacuousExt targetSpec := by
+  have hinitSt : extStreamInitState targetStream = some [mkTotalsVal 0 0 0 0] := streamInitState_eq
+  have hdomInit : extStreamDomain targetStream [mkTotalsVal 0 0 0 0] :=
     mkTotals_domain 0 0 0 0 (fun k hk => by
       have h4 : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
       rcases h4 with rfl | rfl | rfl | rfl <;> simp [getBucket])
-  have hreachInit : ReachableStreamFromInitV3 targetStream [mkTotalsVal 0 0 0 0] :=
-    ReachableStreamFromInitV3.init hinitSt hdomInit
-  have hdomPost : v3StreamDomain targetStream [mkTotalsVal 1 0 0 0] :=
+  have hreachInit : ReachableStreamFromInitExt targetStream [mkTotalsVal 0 0 0 0] :=
+    ReachableStreamFromInitExt.init hinitSt hdomInit
+  have hdomPost : extStreamDomain targetStream [mkTotalsVal 1 0 0 0] :=
     mkTotals_domain 1 0 0 0 (fun k hk => by
       have h4 : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
       rcases h4 with rfl | rfl | rfl | rfl <;> simp [getBucket])
   let ds : List (U64 × Int) := [(0#64, 1)]
-  have hadm : v3StreamInputsAdmissible targetStream [mkTotalsVal 0 0 0 0] [V3Val.arr (ds.map mkDeltaVal)] none := by
-    have htyIn : v3DeclsMatchVals targetStream.structs targetStream.enums targetStream.inputs
-        [V3Val.arr (ds.map mkDeltaVal)] := by
+  have hadm : extStreamInputsAdmissible targetStream [mkTotalsVal 0 0 0 0] [ExtVal.arr (ds.map mkDeltaVal)] none := by
+    have htyIn : extDeclsMatchVals targetStream.structs targetStream.enums targetStream.inputs
+        [ExtVal.arr (ds.map mkDeltaVal)] := by
       refine ⟨rfl, fun i hi _ => ?_⟩
       have hi0 : i = 0 := Nat.lt_one_iff.mp hi; subst hi0
       dsimp only [List.getElem_cons_zero]
       have hb1 : inI64RangeBool 1 = true := inI64RangeBool_of_bounds 1 (by omega) (by omega)
-      unfold V3Val.hasType V3_TYPE_FUEL V3Val.hasTypeBool
-      simpa [ds, mkDeltaVal, V3Val.hasTypeBool, allZip2] using hb1
+      unfold ExtVal.hasType EXT_TYPE_FUEL ExtVal.hasTypeBool
+      simpa [ds, mkDeltaVal, ExtVal.hasTypeBool, allZip2] using hb1
     refine ⟨htyIn, fun req hreq => ?_, fun _ h => nomatch h⟩
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hreq
-    let paramBs := evalV3Params targetStream.structs targetStream.enums targetStream.defs targetStream.params
-    let envReq : V3Env :=
-      { locals := [("delta", V3Val.arr (ds.map mkDeltaVal))]
+    let paramBs := evalExtParams targetStream.structs targetStream.enums targetStream.defs targetStream.params
+    let envReq : ExtEnv :=
+      { locals := [("delta", ExtVal.arr (ds.map mkDeltaVal))]
         vars := [("totals", mkTotalsVal 0 0 0 0)] ++ paramBs
         oldVars := [("totals", mkTotalsVal 0 0 0 0)] ++ paramBs
         defs := [], structs := [deltaStruct], enums := [] }
     rcases hreq with rfl | rfl | rfl
-    · have hlo : evalV3Expr 255 envReq (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
-      have hhi : evalV3Expr 255 envReq (V3Expr.len (V3Expr.var "delta")) = V3Val.u64 1#64 := rfl
-      change evalV3Expr (255 + 1) envReq _ = V3Val.bool true
-      unfold evalV3Expr; rw [hlo, hhi]
-      simp only [v3ValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero]
+    · have hlo : evalExtExpr 255 envReq (ExtExpr.u64Lit 0#64) = ExtVal.u64 0#64 := rfl
+      have hhi : evalExtExpr 255 envReq (ExtExpr.len (ExtExpr.var "delta")) = ExtVal.u64 1#64 := rfl
+      change evalExtExpr (255 + 1) envReq _ = ExtVal.bool true
+      unfold evalExtExpr; rw [hlo, hhi]
+      simp only [extValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero]
       generalize hm : (1#64 : U64).toNat = m
       apply forallRange_intro _ (fun _ _ => rfl) (fun _ _ _ => rfl)
       have hm1 : m = 1 := hm.symm; subst hm1
       intro i hi; have hi0 : i = 0 := Nat.lt_one_iff.mp hi; subst hi0; rfl
-    · have hlo : evalV3Expr 255 envReq (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
-      have hhi : evalV3Expr 255 envReq (V3Expr.len (V3Expr.var "delta")) = V3Val.u64 1#64 := rfl
-      change evalV3Expr (255 + 1) envReq _ = V3Val.bool true
-      unfold evalV3Expr; rw [hlo, hhi]
-      simp only [v3ValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero]
+    · have hlo : evalExtExpr 255 envReq (ExtExpr.u64Lit 0#64) = ExtVal.u64 0#64 := rfl
+      have hhi : evalExtExpr 255 envReq (ExtExpr.len (ExtExpr.var "delta")) = ExtVal.u64 1#64 := rfl
+      change evalExtExpr (255 + 1) envReq _ = ExtVal.bool true
+      unfold evalExtExpr; rw [hlo, hhi]
+      simp only [extValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero]
       generalize hm : (1#64 : U64).toNat = m
       apply forallRange_intro _ (fun _ _ => rfl) (fun _ _ _ => rfl)
       have hm1 : m = 1 := hm.symm; subst hm1
       intro i hi; have hi0 : i = 0 := Nat.lt_one_iff.mp hi; subst hi0; rfl
-    · have hlo : evalV3Expr 255 envReq (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
-      have hhi : evalV3Expr 255 envReq (V3Expr.var "buckets") = V3Val.u64 4#64 := rfl
-      change evalV3Expr (255 + 1) envReq _ = V3Val.bool true
-      unfold evalV3Expr; rw [hlo, hhi]
-      simp only [v3ValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero]
+    · have hlo : evalExtExpr 255 envReq (ExtExpr.u64Lit 0#64) = ExtVal.u64 0#64 := rfl
+      have hhi : evalExtExpr 255 envReq (ExtExpr.var "buckets") = ExtVal.u64 4#64 := rfl
+      change evalExtExpr (255 + 1) envReq _ = ExtVal.bool true
+      unfold evalExtExpr; rw [hlo, hhi]
+      simp only [extValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero]
       generalize hm : (4#64 : U64).toNat = m
       apply forallRange_intro _ (fun _ _ => rfl) (fun _ _ _ => rfl)
       have hm4 : m = 4 := hm.symm; subst hm4
       intro k hk
       simp only [Nat.zero_add]
-      let envK : V3Env := envReq.bind "k" (V3Val.u64 (BitVec.ofNat 64 k))
-      have holdK : evalV3Expr 252 envK (V3Expr.old (V3Expr.index (V3Expr.var "totals") (V3Expr.var "k"))) =
-          V3Val.i64 0 := by
+      let envK : ExtEnv := envReq.bind "k" (ExtVal.u64 (BitVec.ofNat 64 k))
+      have holdK : evalExtExpr 252 envK (ExtExpr.old (ExtExpr.index (ExtExpr.var "totals") (ExtExpr.var "k"))) =
+          ExtVal.i64 0 := by
         have h4k : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
         rcases h4k with rfl | rfl | rfl | rfl <;> rfl
-      have hsumK := eval_sumRange_delta 246 envK ds (by decide) "i" (V3Expr.len (V3Expr.var "delta")) (V3Expr.var "k")
+      have hsumK := eval_sumRange_delta 246 envK ds (by decide) "i" (ExtExpr.len (ExtExpr.var "delta")) (ExtExpr.var "k")
         1 (by decide) (BitVec.ofNat 64 k) (by decide)
-        (by simp [envK, envReq, V3Env.bind, V3Env.lookup, lookupStr])
-        (by simp [evalV3Expr, envK, envReq, V3Env.bind, V3Env.lookup, lookupStr, ds])
+        (by simp [envK, envReq, ExtEnv.bind, ExtEnv.lookup, lookupStr])
+        (by simp [evalExtExpr, envK, envReq, ExtEnv.bind, ExtEnv.lookup, lookupStr, ds])
         (fun _ => rfl)
-      have haddK : evalV3Expr 253 envK
-          (V3Expr.binOp V3BinOp.add
-            (V3Expr.old (V3Expr.index (V3Expr.var "totals") (V3Expr.var "k")))
-            (V3Expr.sumRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.var "delta"))
-              (V3Expr.ite
-                (V3Expr.binOp V3BinOp.eq
-                  (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "key")
-                  (V3Expr.var "k"))
-                (V3Expr.field (V3Expr.index (V3Expr.var "delta") (V3Expr.var "i")) "diff")
-                (V3Expr.u64Lit 0#64)))) =
-          V3Val.i64 (0 + prefixDeltaSum ds (BitVec.ofNat 64 k) 1) := by
-        change v3EvalArithBit V3BinOp.add (evalV3Expr 252 envK _) (evalV3Expr 252 envK _) = _
+      have haddK : evalExtExpr 253 envK
+          (ExtExpr.binOp ExtBinOp.add
+            (ExtExpr.old (ExtExpr.index (ExtExpr.var "totals") (ExtExpr.var "k")))
+            (ExtExpr.sumRange "i" (ExtExpr.u64Lit 0#64) (ExtExpr.len (ExtExpr.var "delta"))
+              (ExtExpr.ite
+                (ExtExpr.binOp ExtBinOp.eq
+                  (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "key")
+                  (ExtExpr.var "k"))
+                (ExtExpr.field (ExtExpr.index (ExtExpr.var "delta") (ExtExpr.var "i")) "diff")
+                (ExtExpr.u64Lit 0#64)))) =
+          ExtVal.i64 (0 + prefixDeltaSum ds (BitVec.ofNat 64 k) 1) := by
+        change extEvalArithBit ExtBinOp.add (evalExtExpr 252 envK _) (evalExtExpr 252 envK _) = _
         rw [holdK]
         exact isSumVal_add_old _ _ _ hsumK
       have habs := eval_call_abs_i64 252 envK rfl _ _ haddK
-      have hmaxT : evalV3Expr 254 envK (V3Expr.var "max_total") = V3Val.i64 1000000000000 := rfl
-      change v3ValOrd V3BinOp.le (evalV3Expr 254 envK _) (evalV3Expr 254 envK _) = V3Val.bool true
+      have hmaxT : evalExtExpr 254 envK (ExtExpr.var "max_total") = ExtVal.i64 1000000000000 := rfl
+      change extValOrd ExtBinOp.le (evalExtExpr 254 envK _) (evalExtExpr 254 envK _) = ExtVal.bool true
       rw [habs, hmaxT]
-      simp only [v3ValOrd, V3Val.bool.injEq, decide_eq_true_eq]
+      simp only [extValOrd, ExtVal.bool.injEq, decide_eq_true_eq]
       have h4k : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
       rcases h4k with rfl | rfl | rfl | rfl <;> simp [ds, prefixDeltaSum, deltaSum]
   have hgood0 := streamStepValid_ok 0 0 0 0 ds (by decide) (by decide)
@@ -2437,48 +2437,48 @@ private theorem dbsp_non_vacuous_aux :
   have htotEq : mkTotalsVal (totalsAt 0 0 0 0 ds ds.length 0) (totalsAt 0 0 0 0 ds ds.length 1)
       (totalsAt 0 0 0 0 ds ds.length 2) (totalsAt 0 0 0 0 ds ds.length 3) = mkTotalsVal 1 0 0 0 := rfl
   have houtEq : (outListOf 0 0 0 0 ds).map mkDeltaVal = [mkDeltaVal (0#64, 1)] := rfl
-  have hgood : v3StreamStepValid targetStream [mkTotalsVal 0 0 0 0] [V3Val.arr (ds.map mkDeltaVal)]
-      [mkTotalsVal 1 0 0 0] [V3Val.arr [mkDeltaVal (0#64, 1)]] none [] := by
+  have hgood : extStreamStepValid targetStream [mkTotalsVal 0 0 0 0] [ExtVal.arr (ds.map mkDeltaVal)]
+      [mkTotalsVal 1 0 0 0] [ExtVal.arr [mkDeltaVal (0#64, 1)]] none [] := by
     simpa only [htotEq, houtEq] using hgood0
-  have hbadTy : v3DeclsMatchVals targetStream.structs targetStream.enums targetStream.outputs
-      [V3Val.arr [mkDeltaVal (1#64, 1)]] := by
+  have hbadTy : extDeclsMatchVals targetStream.structs targetStream.enums targetStream.outputs
+      [ExtVal.arr [mkDeltaVal (1#64, 1)]] := by
     refine ⟨rfl, fun i hi _ => ?_⟩
     have hi0 : i = 0 := Nat.lt_one_iff.mp hi; subst hi0
     dsimp only [List.getElem_cons_zero]
     have hb1 : inI64RangeBool 1 = true := inI64RangeBool_of_bounds 1 (by omega) (by omega)
-    unfold V3Val.hasType V3_TYPE_FUEL V3Val.hasTypeBool
-    simpa [mkDeltaVal, V3Val.hasTypeBool, allZip2] using hb1
-  have hbadNot : ¬ v3StreamStepValid targetStream [mkTotalsVal 0 0 0 0] [V3Val.arr (ds.map mkDeltaVal)]
-      [mkTotalsVal 1 0 0 0] [V3Val.arr [mkDeltaVal (1#64, 1)]] none [] := by
+    unfold ExtVal.hasType EXT_TYPE_FUEL ExtVal.hasTypeBool
+    simpa [mkDeltaVal, ExtVal.hasTypeBool, allZip2] using hb1
+  have hbadNot : ¬ extStreamStepValid targetStream [mkTotalsVal 0 0 0 0] [ExtVal.arr (ds.map mkDeltaVal)]
+      [mkTotalsVal 1 0 0 0] [ExtVal.arr [mkDeltaVal (1#64, 1)]] none [] := by
     intro hv
     have hens2 := hv.2.2.1 (targetStream.ensures[1]'(by decide)) (by simp)
     dsimp only [targetStream, List.getElem_cons_succ, List.getElem_cons_zero] at hens2
-    let paramBs := evalV3Params targetStream.structs targetStream.enums targetStream.defs targetStream.params
-    let envBad : V3Env :=
-      { locals := [("out", V3Val.arr [mkDeltaVal (1#64, 1)]), ("delta", V3Val.arr (ds.map mkDeltaVal))]
+    let paramBs := evalExtParams targetStream.structs targetStream.enums targetStream.defs targetStream.params
+    let envBad : ExtEnv :=
+      { locals := [("out", ExtVal.arr [mkDeltaVal (1#64, 1)]), ("delta", ExtVal.arr (ds.map mkDeltaVal))]
         vars := [("totals", mkTotalsVal 1 0 0 0)] ++ paramBs
         oldVars := [("totals", mkTotalsVal 0 0 0 0)] ++ paramBs
         defs := [], structs := [deltaStruct], enums := [] }
-    have hlo : evalV3Expr 255 envBad (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
-    have hhi : evalV3Expr 255 envBad (V3Expr.len (V3Expr.var "delta")) = V3Val.u64 1#64 := rfl
-    change evalV3Expr (255 + 1) envBad _ = V3Val.bool true at hens2
-    unfold evalV3Expr at hens2
+    have hlo : evalExtExpr 255 envBad (ExtExpr.u64Lit 0#64) = ExtVal.u64 0#64 := rfl
+    have hhi : evalExtExpr 255 envBad (ExtExpr.len (ExtExpr.var "delta")) = ExtVal.u64 1#64 := rfl
+    change evalExtExpr (255 + 1) envBad _ = ExtVal.bool true at hens2
+    unfold evalExtExpr at hens2
     rw [hlo, hhi] at hens2
-    simp only [v3ValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero] at hens2
+    simp only [extValToNat?, show (0#64 : U64).toNat = 0 from rfl, Nat.sub_zero] at hens2
     generalize hm : (1#64 : U64).toNat = m at hens2
     have hall := forallRange_elim _ (fun _ _ _ => rfl) _ m 0 hens2
     have hm1 : m = 1 := hm.symm; subst hm1
     have h0 := hall 0 (by decide)
-    have h1 : evalV3Expr 254 (envBad.bind "i" (V3Val.u64 (BitVec.ofNat 64 (0 + 0))))
-        (((V3Expr.var "out").index (V3Expr.var "i")).field "key") = V3Val.u64 1#64 := rfl
-    have h2 : evalV3Expr 254 (envBad.bind "i" (V3Val.u64 (BitVec.ofNat 64 (0 + 0))))
-        (((V3Expr.var "delta").index (V3Expr.var "i")).field "key") = V3Val.u64 0#64 := rfl
-    change (match v3ValEqAux 32 (evalV3Expr 254 _ _) (evalV3Expr 254 _ _) with
-      | some b => V3Val.bool b | none => V3Val.err) = V3Val.bool true at h0
+    have h1 : evalExtExpr 254 (envBad.bind "i" (ExtVal.u64 (BitVec.ofNat 64 (0 + 0))))
+        (((ExtExpr.var "out").index (ExtExpr.var "i")).field "key") = ExtVal.u64 1#64 := rfl
+    have h2 : evalExtExpr 254 (envBad.bind "i" (ExtVal.u64 (BitVec.ofNat 64 (0 + 0))))
+        (((ExtExpr.var "delta").index (ExtExpr.var "i")).field "key") = ExtVal.u64 0#64 := rfl
+    change (match extValEqAux 32 (evalExtExpr 254 _ _) (evalExtExpr 254 _ _) with
+      | some b => ExtVal.bool b | none => ExtVal.err) = ExtVal.bool true at h0
     rw [h1, h2] at h0
-    simp [v3ValEqAux] at h0
-  have hinvTot : ∀ st, v3StatesMatchVals targetStream.structs targetStream.enums targetStream.states st →
-      ∀ inv ∈ targetStream.invariants, evalV3PredTotal (v3StreamStateEnv targetStream st) inv := by
+    simp [extValEqAux] at h0
+  have hinvTot : ∀ st, extStatesMatchVals targetStream.structs targetStream.enums targetStream.states st →
+      ∀ inv ∈ targetStream.invariants, evalExtPredTotal (extStreamStateEnv targetStream st) inv := by
     intro st ⟨hlen, hty⟩ inv hinv
     simp only [List.mem_singleton] at hinv; subst hinv
     match st with
@@ -2489,19 +2489,19 @@ private theorem dbsp_non_vacuous_aux :
     | [] | _ :: _ :: _ => simp at hlen
   have hreqTot : ∀ st inp tape,
       targetStream.entropies.isEmpty = tape.isNone →
-      ReachableStreamFromInitV3 targetStream st →
-      v3DeclsMatchVals targetStream.structs targetStream.enums targetStream.inputs inp →
-      let paramBs := evalV3Params targetStream.structs targetStream.enums targetStream.defs targetStream.params
-      let entBs := v3EntropyBindings targetStream.entropies tape
+      ReachableStreamFromInitExt targetStream st →
+      extDeclsMatchVals targetStream.structs targetStream.enums targetStream.inputs inp →
+      let paramBs := evalExtParams targetStream.structs targetStream.enums targetStream.defs targetStream.params
+      let entBs := extEntropyBindings targetStream.entropies tape
       let stBs := targetStream.states.zipWith (fun sd v => (sd.name, v)) st
       let inBs := targetStream.inputs.zipWith (fun p v => (p.name, v)) inp
-      let envReq : V3Env := { locals := inBs, vars := stBs ++ entBs ++ paramBs,
+      let envReq : ExtEnv := { locals := inBs, vars := stBs ++ entBs ++ paramBs,
                               oldVars := stBs ++ entBs ++ paramBs,
                               defs := targetStream.defs, structs := targetStream.structs, enums := targetStream.enums }
-      (∀ req ∈ targetStream.requires, evalV3PredTotal envReq req) ∧
-      (∀ req ∈ (v3StreamSplitLeadingReqs targetStream.chunkStmts).1, evalV3PredTotal envReq req) := by
+      (∀ req ∈ targetStream.requires, evalExtPredTotal envReq req) ∧
+      (∀ req ∈ (extStreamSplitLeadingReqs targetStream.chunkStmts).1, evalExtPredTotal envReq req) := by
     intro st inp tape htape hreach ⟨hlenIn, htyIn⟩
-    have hdomSt : v3StreamDomain targetStream st := by
+    have hdomSt : extStreamDomain targetStream st := by
       cases hreach with
       | init _ hd => exact hd
       | step _ _ _ _ hd => exact hd
@@ -2516,21 +2516,21 @@ private theorem dbsp_non_vacuous_aux :
         exact ⟨req_total_bool t0 t1 t2 t3 ds' hmax', fun _ h => nomatch h⟩
       | [] | _ :: _ :: _ => simp at hlenIn
   exact ⟨rfl, by decide, hinvTot, hreqTot, ⟨[mkTotalsVal 0 0 0 0], hinitSt, hdomInit⟩,
-    ⟨[mkTotalsVal 0 0 0 0], [V3Val.arr (ds.map mkDeltaVal)], none, [mkTotalsVal 1 0 0 0], [V3Val.arr [mkDeltaVal (0#64, 1)]],
+    ⟨[mkTotalsVal 0 0 0 0], [ExtVal.arr (ds.map mkDeltaVal)], none, [mkTotalsVal 1 0 0 0], [ExtVal.arr [mkDeltaVal (0#64, 1)]],
      rfl, hreachInit, hadm, hgood, hdomPost⟩,
-    ⟨[mkTotalsVal 0 0 0 0], [V3Val.arr (ds.map mkDeltaVal)], none, [mkTotalsVal 1 0 0 0], [V3Val.arr [mkDeltaVal (1#64, 1)]],
+    ⟨[mkTotalsVal 0 0 0 0], [ExtVal.arr (ds.map mkDeltaVal)], none, [mkTotalsVal 1 0 0 0], [ExtVal.arr [mkDeltaVal (1#64, 1)]],
      rfl, hreachInit, hadm, hdomPost, hbadTy, hbadNot⟩⟩
 
 end DbspCompactProof
 
 theorem candidate_total_correct :
-Wrela.Constitution.V3Semantics.TotalCorrectV3Spec (Wrela.Constitution.V3Semantics.V3Spec.stream { name := "dbsp_running_sum_compact", params := [{ name := "buckets", ty := Wrela.Constitution.V3Semantics.V3Type.u64, val := (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64) }, { name := "max_diff", ty := Wrela.Constitution.V3Semantics.V3Type.i64, val := (Wrela.Constitution.V3Semantics.V3Expr.i64Lit (1000000 : Int)) }, { name := "max_total", ty := Wrela.Constitution.V3Semantics.V3Type.i64, val := (Wrela.Constitution.V3Semantics.V3Expr.i64Lit (1000000000000 : Int)) }], structs := [{ name := "DeltaEntry", isLinear := false, fields := [⟨"key", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"diff", Wrela.Constitution.V3Semantics.V3Type.i64⟩] }], enums := [], defs := [], vocabs := [], states := [{ name := "totals", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := (Wrela.Constitution.V3Semantics.V3Type.array Wrela.Constitution.V3Semantics.V3Type.i64 4 4), init := none }], inputs := [⟨"delta", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "DeltaEntry") 1 256)⟩], outputs := [⟨"out", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "DeltaEntry") 1 256)⟩], entropies := [], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "buckets") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "totals") (Wrela.Constitution.V3Semantics.V3Expr.var "k"))]) (Wrela.Constitution.V3Semantics.V3Expr.var "max_total")))], chunkStmts := [], requires := [(Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key") (Wrela.Constitution.V3Semantics.V3Expr.var "buckets"))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "diff")]) (Wrela.Constitution.V3Semantics.V3Expr.var "max_diff"))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "buckets") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "totals") (Wrela.Constitution.V3Semantics.V3Expr.var "k"))) (Wrela.Constitution.V3Semantics.V3Expr.sumRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta")) (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key") (Wrela.Constitution.V3Semantics.V3Expr.var "k")) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "diff") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64))))]) (Wrela.Constitution.V3Semantics.V3Expr.var "max_total")))], ensures := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "out")) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta"))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "out") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key"))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "out") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "diff") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "totals") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key"))) (Wrela.Constitution.V3Semantics.V3Expr.sumRange "j" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "j")) "key") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key")) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "j")) "diff") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)))))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "buckets") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "totals") (Wrela.Constitution.V3Semantics.V3Expr.var "k")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "totals") (Wrela.Constitution.V3Semantics.V3Expr.var "k"))) (Wrela.Constitution.V3Semantics.V3Expr.sumRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta")) (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key") (Wrela.Constitution.V3Semantics.V3Expr.var "k")) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "diff") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64))))))], hypers := [], productive := true }) candidateWords candidateCostBound :=
+WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec (WrelaCore.Constitution.ExtendedSpec.ExtSpec.stream { name := "dbsp_running_sum_compact", params := [{ name := "buckets", ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, val := (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 4#64) }, { name := "max_diff", ty := WrelaCore.Constitution.ExtendedSpec.ExtType.i64, val := (WrelaCore.Constitution.ExtendedSpec.ExtExpr.i64Lit (1000000 : Int)) }, { name := "max_total", ty := WrelaCore.Constitution.ExtendedSpec.ExtType.i64, val := (WrelaCore.Constitution.ExtendedSpec.ExtExpr.i64Lit (1000000000000 : Int)) }], structs := [{ name := "DeltaEntry", isLinear := false, fields := [⟨"key", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩, ⟨"diff", WrelaCore.Constitution.ExtendedSpec.ExtType.i64⟩] }], enums := [], defs := [], vocabs := [], states := [{ name := "totals", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := (WrelaCore.Constitution.ExtendedSpec.ExtType.array WrelaCore.Constitution.ExtendedSpec.ExtType.i64 4 4), init := none }], inputs := [⟨"delta", (WrelaCore.Constitution.ExtendedSpec.ExtType.array (WrelaCore.Constitution.ExtendedSpec.ExtType.named "DeltaEntry") 1 256)⟩], outputs := [⟨"out", (WrelaCore.Constitution.ExtendedSpec.ExtType.array (WrelaCore.Constitution.ExtendedSpec.ExtType.named "DeltaEntry") 1 256)⟩], entropies := [], invariants := [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "k" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "buckets") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "abs" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "totals") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "k"))]) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "max_total")))], chunkStmts := [], requires := [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "i" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.lt (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "buckets"))), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "i" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "abs" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "diff")]) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "max_diff"))), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "k" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "buckets") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "abs" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.add (WrelaCore.Constitution.ExtendedSpec.ExtExpr.old (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "totals") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "k"))) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.sumRange "i" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.ite (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "k")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "diff") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64))))]) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "max_total")))], ensures := [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "out")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta"))), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "i" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "out") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key"))), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "i" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "out") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "diff") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.add (WrelaCore.Constitution.ExtendedSpec.ExtExpr.old (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "totals") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key"))) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.sumRange "j" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.add (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 1#64)) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.ite (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "j")) "key") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "j")) "diff") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)))))), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "k" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "buckets") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "totals") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "k")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.add (WrelaCore.Constitution.ExtendedSpec.ExtExpr.old (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "totals") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "k"))) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.sumRange "i" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.ite (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "k")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "diff") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64))))))], hypers := [], productive := true }) candidateWords candidateCostBound :=
   DbspCompactProof.dbsp_total_correct_aux
 
 theorem candidate_budget_ok :
-Wrela.Constitution.V3Semantics.WithinBudgetV3Spec (Wrela.Constitution.V3Semantics.V3Spec.stream { name := "dbsp_running_sum_compact", params := [{ name := "buckets", ty := Wrela.Constitution.V3Semantics.V3Type.u64, val := (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64) }, { name := "max_diff", ty := Wrela.Constitution.V3Semantics.V3Type.i64, val := (Wrela.Constitution.V3Semantics.V3Expr.i64Lit (1000000 : Int)) }, { name := "max_total", ty := Wrela.Constitution.V3Semantics.V3Type.i64, val := (Wrela.Constitution.V3Semantics.V3Expr.i64Lit (1000000000000 : Int)) }], structs := [{ name := "DeltaEntry", isLinear := false, fields := [⟨"key", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"diff", Wrela.Constitution.V3Semantics.V3Type.i64⟩] }], enums := [], defs := [], vocabs := [], states := [{ name := "totals", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := (Wrela.Constitution.V3Semantics.V3Type.array Wrela.Constitution.V3Semantics.V3Type.i64 4 4), init := none }], inputs := [⟨"delta", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "DeltaEntry") 1 256)⟩], outputs := [⟨"out", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "DeltaEntry") 1 256)⟩], entropies := [], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "buckets") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "totals") (Wrela.Constitution.V3Semantics.V3Expr.var "k"))]) (Wrela.Constitution.V3Semantics.V3Expr.var "max_total")))], chunkStmts := [], requires := [(Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key") (Wrela.Constitution.V3Semantics.V3Expr.var "buckets"))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "diff")]) (Wrela.Constitution.V3Semantics.V3Expr.var "max_diff"))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "buckets") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "totals") (Wrela.Constitution.V3Semantics.V3Expr.var "k"))) (Wrela.Constitution.V3Semantics.V3Expr.sumRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta")) (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key") (Wrela.Constitution.V3Semantics.V3Expr.var "k")) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "diff") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64))))]) (Wrela.Constitution.V3Semantics.V3Expr.var "max_total")))], ensures := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "out")) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta"))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "out") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key"))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "out") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "diff") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "totals") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key"))) (Wrela.Constitution.V3Semantics.V3Expr.sumRange "j" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "j")) "key") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key")) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "j")) "diff") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)))))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "buckets") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "totals") (Wrela.Constitution.V3Semantics.V3Expr.var "k")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "totals") (Wrela.Constitution.V3Semantics.V3Expr.var "k"))) (Wrela.Constitution.V3Semantics.V3Expr.sumRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta")) (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key") (Wrela.Constitution.V3Semantics.V3Expr.var "k")) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "diff") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64))))))], hypers := [], productive := true }) ({ stepBudget := { linNum := 16, linDen := 1, logMul := 0, quadMul := 0, constVal := 64 }, maxEffects := 0, streamWithinSteps := (some { linNum := 32, linDen := 1, logMul := 0, quadMul := 0, constVal := 96 }), encodeStepBudget := none, decodeStepBudget := none, expectedStepsNum := none, expectedStepsDen := none, expectedStepBudget := none }) candidateCostBound :=
+WrelaCore.Constitution.ExtendedSpec.WithinBudgetExtSpec (WrelaCore.Constitution.ExtendedSpec.ExtSpec.stream { name := "dbsp_running_sum_compact", params := [{ name := "buckets", ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, val := (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 4#64) }, { name := "max_diff", ty := WrelaCore.Constitution.ExtendedSpec.ExtType.i64, val := (WrelaCore.Constitution.ExtendedSpec.ExtExpr.i64Lit (1000000 : Int)) }, { name := "max_total", ty := WrelaCore.Constitution.ExtendedSpec.ExtType.i64, val := (WrelaCore.Constitution.ExtendedSpec.ExtExpr.i64Lit (1000000000000 : Int)) }], structs := [{ name := "DeltaEntry", isLinear := false, fields := [⟨"key", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩, ⟨"diff", WrelaCore.Constitution.ExtendedSpec.ExtType.i64⟩] }], enums := [], defs := [], vocabs := [], states := [{ name := "totals", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := (WrelaCore.Constitution.ExtendedSpec.ExtType.array WrelaCore.Constitution.ExtendedSpec.ExtType.i64 4 4), init := none }], inputs := [⟨"delta", (WrelaCore.Constitution.ExtendedSpec.ExtType.array (WrelaCore.Constitution.ExtendedSpec.ExtType.named "DeltaEntry") 1 256)⟩], outputs := [⟨"out", (WrelaCore.Constitution.ExtendedSpec.ExtType.array (WrelaCore.Constitution.ExtendedSpec.ExtType.named "DeltaEntry") 1 256)⟩], entropies := [], invariants := [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "k" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "buckets") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "abs" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "totals") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "k"))]) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "max_total")))], chunkStmts := [], requires := [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "i" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.lt (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "buckets"))), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "i" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "abs" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "diff")]) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "max_diff"))), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "k" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "buckets") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "abs" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.add (WrelaCore.Constitution.ExtendedSpec.ExtExpr.old (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "totals") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "k"))) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.sumRange "i" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.ite (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "k")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "diff") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64))))]) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "max_total")))], ensures := [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "out")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta"))), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "i" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "out") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key"))), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "i" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "out") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "diff") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.add (WrelaCore.Constitution.ExtendedSpec.ExtExpr.old (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "totals") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key"))) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.sumRange "j" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.add (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 1#64)) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.ite (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "j")) "key") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "j")) "diff") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)))))), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "k" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "buckets") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "totals") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "k")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.add (WrelaCore.Constitution.ExtendedSpec.ExtExpr.old (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "totals") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "k"))) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.sumRange "i" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.ite (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "k")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "diff") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64))))))], hypers := [], productive := true }) ({ stepBudget := { linNum := 16, linDen := 1, logMul := 0, quadMul := 0, constVal := 64 }, maxEffects := 0, streamWithinSteps := (some { linNum := 32, linDen := 1, logMul := 0, quadMul := 0, constVal := 96 }), encodeStepBudget := none, decodeStepBudget := none, expectedStepsNum := none, expectedStepsDen := none, expectedStepBudget := none }) candidateCostBound :=
   DbspCompactProof.dbsp_budget_ok_aux
 
 theorem spec_non_vacuous :
-Wrela.Constitution.V3Semantics.NonVacuousV3 (Wrela.Constitution.V3Semantics.V3Spec.stream { name := "dbsp_running_sum_compact", params := [{ name := "buckets", ty := Wrela.Constitution.V3Semantics.V3Type.u64, val := (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64) }, { name := "max_diff", ty := Wrela.Constitution.V3Semantics.V3Type.i64, val := (Wrela.Constitution.V3Semantics.V3Expr.i64Lit (1000000 : Int)) }, { name := "max_total", ty := Wrela.Constitution.V3Semantics.V3Type.i64, val := (Wrela.Constitution.V3Semantics.V3Expr.i64Lit (1000000000000 : Int)) }], structs := [{ name := "DeltaEntry", isLinear := false, fields := [⟨"key", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"diff", Wrela.Constitution.V3Semantics.V3Type.i64⟩] }], enums := [], defs := [], vocabs := [], states := [{ name := "totals", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := (Wrela.Constitution.V3Semantics.V3Type.array Wrela.Constitution.V3Semantics.V3Type.i64 4 4), init := none }], inputs := [⟨"delta", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "DeltaEntry") 1 256)⟩], outputs := [⟨"out", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "DeltaEntry") 1 256)⟩], entropies := [], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "buckets") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "totals") (Wrela.Constitution.V3Semantics.V3Expr.var "k"))]) (Wrela.Constitution.V3Semantics.V3Expr.var "max_total")))], chunkStmts := [], requires := [(Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key") (Wrela.Constitution.V3Semantics.V3Expr.var "buckets"))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "diff")]) (Wrela.Constitution.V3Semantics.V3Expr.var "max_diff"))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "buckets") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "totals") (Wrela.Constitution.V3Semantics.V3Expr.var "k"))) (Wrela.Constitution.V3Semantics.V3Expr.sumRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta")) (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key") (Wrela.Constitution.V3Semantics.V3Expr.var "k")) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "diff") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64))))]) (Wrela.Constitution.V3Semantics.V3Expr.var "max_total")))], ensures := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "out")) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta"))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "out") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key"))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "out") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "diff") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "totals") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key"))) (Wrela.Constitution.V3Semantics.V3Expr.sumRange "j" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "j")) "key") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key")) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "j")) "diff") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)))))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "buckets") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "totals") (Wrela.Constitution.V3Semantics.V3Expr.var "k")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "totals") (Wrela.Constitution.V3Semantics.V3Expr.var "k"))) (Wrela.Constitution.V3Semantics.V3Expr.sumRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "delta")) (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "key") (Wrela.Constitution.V3Semantics.V3Expr.var "k")) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "delta") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "diff") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64))))))], hypers := [], productive := true }) :=
+WrelaCore.Constitution.ExtendedSpec.NonVacuousExt (WrelaCore.Constitution.ExtendedSpec.ExtSpec.stream { name := "dbsp_running_sum_compact", params := [{ name := "buckets", ty := WrelaCore.Constitution.ExtendedSpec.ExtType.u64, val := (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 4#64) }, { name := "max_diff", ty := WrelaCore.Constitution.ExtendedSpec.ExtType.i64, val := (WrelaCore.Constitution.ExtendedSpec.ExtExpr.i64Lit (1000000 : Int)) }, { name := "max_total", ty := WrelaCore.Constitution.ExtendedSpec.ExtType.i64, val := (WrelaCore.Constitution.ExtendedSpec.ExtExpr.i64Lit (1000000000000 : Int)) }], structs := [{ name := "DeltaEntry", isLinear := false, fields := [⟨"key", WrelaCore.Constitution.ExtendedSpec.ExtType.u64⟩, ⟨"diff", WrelaCore.Constitution.ExtendedSpec.ExtType.i64⟩] }], enums := [], defs := [], vocabs := [], states := [{ name := "totals", durability := WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable, ty := (WrelaCore.Constitution.ExtendedSpec.ExtType.array WrelaCore.Constitution.ExtendedSpec.ExtType.i64 4 4), init := none }], inputs := [⟨"delta", (WrelaCore.Constitution.ExtendedSpec.ExtType.array (WrelaCore.Constitution.ExtendedSpec.ExtType.named "DeltaEntry") 1 256)⟩], outputs := [⟨"out", (WrelaCore.Constitution.ExtendedSpec.ExtType.array (WrelaCore.Constitution.ExtendedSpec.ExtType.named "DeltaEntry") 1 256)⟩], entropies := [], invariants := [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "k" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "buckets") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "abs" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "totals") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "k"))]) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "max_total")))], chunkStmts := [], requires := [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "i" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.lt (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "buckets"))), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "i" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "abs" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "diff")]) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "max_diff"))), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "k" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "buckets") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le (WrelaCore.Constitution.ExtendedSpec.ExtExpr.call "abs" [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.add (WrelaCore.Constitution.ExtendedSpec.ExtExpr.old (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "totals") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "k"))) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.sumRange "i" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.ite (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "k")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "diff") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64))))]) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "max_total")))], ensures := [(WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "out")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta"))), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "i" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "out") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key"))), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "i" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "out") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "diff") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.add (WrelaCore.Constitution.ExtendedSpec.ExtExpr.old (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "totals") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key"))) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.sumRange "j" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.add (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 1#64)) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.ite (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "j")) "key") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "j")) "diff") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64)))))), (WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange "k" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "buckets") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "totals") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "k")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.add (WrelaCore.Constitution.ExtendedSpec.ExtExpr.old (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "totals") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "k"))) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.sumRange "i" (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.len (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.ite (WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "key") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "k")) (WrelaCore.Constitution.ExtendedSpec.ExtExpr.field (WrelaCore.Constitution.ExtendedSpec.ExtExpr.index (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "delta") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.var "i")) "diff") (WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit 0#64))))))], hypers := [], productive := true }) :=
   DbspCompactProof.dbsp_non_vacuous_aux

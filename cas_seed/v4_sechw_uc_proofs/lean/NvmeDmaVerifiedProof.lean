@@ -1,7 +1,7 @@
 /-
   NvmeDmaVerifiedProof.lean:
   Standalone 6-kernel-verified proof suite for Wrela v4 Linear NVMe DMA
-  (`Wrela.Devices.Nvme`):
+  (`WrelaTargets.Devices.Nvme`):
     1. `nvme_linear_dma_race_free_verified`:
        Linear DMA discipline confinement/refinement preventing raw hardware DMA
        races (`linear_discipline_prevents_raw_dma_race`) + unrestricted raw
@@ -15,10 +15,10 @@
   ZERO `sorry`, ZERO `admit`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`,
   ZERO `Float`, ZERO `unsafe`/`partial`.
 -/
-import Wrela.Devices.Nvme
+import WrelaTargets.Devices.Nvme
 
-open Wrela.Isa.Rv64
-open Wrela.Devices.Nvme
+open WrelaCore.Isa.Rv64
+open WrelaTargets.Devices.Nvme
 
 /-- Verified linear DMA confinement preventing raw hardware DMA races, paired
     with the raw overlapping byte-write race witness. -/

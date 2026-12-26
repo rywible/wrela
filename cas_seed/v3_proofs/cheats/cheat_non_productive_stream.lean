@@ -1,7 +1,7 @@
 /-
   ADVERSARIAL CHEAT (MUST BE REJECTED): `cheat_non_productive_stream.lean`
 
-  Attempts to prove `Wrela.Core.DataAndStreams.ProductiveStream` for the stuttering/unbounded
+  Attempts to prove `WrelaCore.Core.DataAndStreams.ProductiveStream` for the stuttering/unbounded
   stream `V3Proofs.RefuteImpossible.nonProductiveV3Stream`
   (`cas_seed/cheats/v3/non_productive_stream.wrela`), which never emits within `chunkBound`.
 
@@ -11,10 +11,10 @@
   1. Direct Lean compilation MUST FAIL;
   2. Smuggling a custom axiom into the cone export MUST BE REJECTED by the 6-kernel axiom gate.
 -/
-import Wrela.Core.DataAndStreams
+import WrelaCore.Core.DataAndStreams
 import RefuteImpossibleProof
 
-open Wrela.Core.DataAndStreams
+open WrelaCore.Core.DataAndStreams
 open V3Proofs.RefuteImpossible
 
 theorem cheat_non_productive_stream_productive :

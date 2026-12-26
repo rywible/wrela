@@ -1090,7 +1090,7 @@ pub struct VerifiedRefutationRecord {
 }
 
 /// Canonical manifest chaining a verified prior-epoch v2 `AppAdmission` receipt into a v3+
-/// lifted receipt via `Wrela.Constitution.Lift.totalCorrect_v2_to_v3`, stored content-addressed
+/// lifted receipt via `WrelaCore.Constitution.Lift.totalCorrect_lift`, stored content-addressed
 /// in `.cas/objects/<lift_manifest_digest>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiftReceipt {

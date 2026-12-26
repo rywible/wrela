@@ -4,12 +4,12 @@
   can widen its bounds to `69632` via `csetbounds` or read out-of-bounds at `0x60010000`.
   MUST BE REJECTED by Lean and the 6-kernel verification gate (`cheri_forged_tag_rejected`).
 -/
-import Wrela.Isa.CheriRv64
+import WrelaTargets.Isa.CheriRv64
 
 namespace WrelaV4V5.Cheats.CheriOob
 
-open Wrela.Isa.Rv64
-open Wrela.Isa.CheriRv64
+open WrelaCore.Isa.Rv64
+open WrelaTargets.Isa.CheriRv64
 
 def oobCapState : CheriState where
   regs := fun r =>

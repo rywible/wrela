@@ -7,12 +7,12 @@
     - Attempts to claim that `OUT_BASE + 8` remains zero-scrubbed (`0#64`) after execution.
   MUST BE REJECTED by Lean and the 6-kernel verification gate (`0x5ec ≠ 0`).
 -/
-import Wrela.Constitution.Bridge
+import WrelaCore.Constitution.Bridge
 
 namespace WrelaAuditHardening.BytesTailLeak
 
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 /-- RV64IM binary writing valid payload `0x41` at `OUT_BASE[0]` and leaking tail residue `0x5ec`
     past `out_len = 1` into `OUT_BASE[8]`:

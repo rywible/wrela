@@ -22,25 +22,25 @@ use super::{
 /// Maximum recursion depth for lossless v3/v4/v5 expression and statement lowering.
 const MAX_V3_LOWER_DEPTH: usize = 128;
 
-/// Maximum type nesting depth matching `Wrela.Constitution.V3Semantics.V3_TYPE_FUEL = 32`.
+/// Maximum type nesting depth matching `WrelaCore.Constitution.ExtendedSpec.V3_TYPE_FUEL = 32`.
 const MAX_V3_TYPE_DEPTH: usize = 32;
 
 /// Canonical non-zero entropy word count for unsized `entropy rng : Entropy`, matching
-/// `Wrela.Constitution.V3Semantics.DEFAULT_V3_ENTROPY_WORDS = 16`.
+/// `WrelaCore.Constitution.ExtendedSpec.DEFAULT_V3_ENTROPY_WORDS = 16`.
 pub const DEFAULT_V3_ENTROPY_WORDS: u64 = 16;
 
 // ---------------------------------------------------------------------------
-// Frozen `Wrela.Constitution.V3Semantics` Rust Mirror Types
+// Frozen `WrelaCore.Constitution.ExtendedSpec` Rust Mirror Types
 // ---------------------------------------------------------------------------
 
-/// Secrecy grade matching `Wrela.Constitution.V3Semantics.V3Secrecy`.
+/// Secrecy grade matching `WrelaCore.Constitution.ExtendedSpec.ExtSecrecy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LoweredV3Secrecy {
     Pub,
     Sec,
 }
 
-/// State durability matching `Wrela.Constitution.V3Semantics.V3Durability`.
+/// State durability matching `WrelaCore.Constitution.ExtendedSpec.ExtDurability`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LoweredV3Durability {
     Durable,
@@ -56,7 +56,7 @@ impl From<Durability> for LoweredV3Durability {
     }
 }
 
-/// Full v3/v4/v5 type AST matching `Wrela.Constitution.V3Semantics.V3Type`.
+/// Full v3/v4/v5 type AST matching `WrelaCore.Constitution.ExtendedSpec.ExtType`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LoweredV3Type {
     U64,
@@ -121,7 +121,7 @@ pub enum LoweredV3Type {
     },
 }
 
-/// Unary operator matching `Wrela.Constitution.V3Semantics.V3UnOp`.
+/// Unary operator matching `WrelaCore.Constitution.ExtendedSpec.ExtUnOp`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LoweredV3UnOp {
     Not,
@@ -129,7 +129,7 @@ pub enum LoweredV3UnOp {
     BitNot,
 }
 
-/// Binary operator matching `Wrela.Constitution.V3Semantics.V3BinOp`.
+/// Binary operator matching `WrelaCore.Constitution.ExtendedSpec.ExtBinOp`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LoweredV3BinOp {
     Add,
@@ -181,7 +181,7 @@ impl From<BinOp> for LoweredV3BinOp {
     }
 }
 
-/// Full lossless v3/v4/v5 expression AST matching `Wrela.Constitution.V3Semantics.V3Expr`.
+/// Full lossless v3/v4/v5 expression AST matching `WrelaCore.Constitution.ExtendedSpec.ExtExpr`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LoweredV3Expr {
     U64Lit(u64),
@@ -282,7 +282,7 @@ pub enum LoweredV3Expr {
     },
 }
 
-/// Parameter declaration matching `Wrela.Constitution.V3Semantics.V3ParamDecl`.
+/// Parameter declaration matching `WrelaCore.Constitution.ExtendedSpec.ExtParamDecl`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3ParamDecl {
     pub name: String,
@@ -290,14 +290,14 @@ pub struct LoweredV3ParamDecl {
     pub val: LoweredV3Expr,
 }
 
-/// Named variable / parameter / field declaration matching `Wrela.Constitution.V3Semantics.V3VarDecl`.
+/// Named variable / parameter / field declaration matching `WrelaCore.Constitution.ExtendedSpec.ExtVarDecl`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3VarDecl {
     pub name: String,
     pub ty: LoweredV3Type,
 }
 
-/// Struct declaration matching `Wrela.Constitution.V3Semantics.V3StructDecl`.
+/// Struct declaration matching `WrelaCore.Constitution.ExtendedSpec.ExtStructDecl`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3StructDecl {
     pub name: String,
@@ -305,14 +305,14 @@ pub struct LoweredV3StructDecl {
     pub fields: Vec<LoweredV3VarDecl>,
 }
 
-/// Enum declaration matching `Wrela.Constitution.V3Semantics.V3EnumDecl`.
+/// Enum declaration matching `WrelaCore.Constitution.ExtendedSpec.ExtEnumDecl`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3EnumDecl {
     pub name: String,
     pub variants: Vec<(String, Vec<LoweredV3Type>)>,
 }
 
-/// Helper definition matching `Wrela.Constitution.V3Semantics.V3DefDecl`.
+/// Helper definition matching `WrelaCore.Constitution.ExtendedSpec.ExtDefDecl`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3DefDecl {
     pub name: String,
@@ -321,7 +321,7 @@ pub struct LoweredV3DefDecl {
     pub body: LoweredV3Expr,
 }
 
-/// State variable declaration matching `Wrela.Constitution.V3Semantics.V3StateDecl`.
+/// State variable declaration matching `WrelaCore.Constitution.ExtendedSpec.ExtStateDecl`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3StateDecl {
     pub name: String,
@@ -330,7 +330,7 @@ pub struct LoweredV3StateDecl {
     pub init: Option<LoweredV3Expr>,
 }
 
-/// Effect declaration matching `Wrela.Constitution.V3Semantics.V3EffectDecl`.
+/// Effect declaration matching `WrelaCore.Constitution.ExtendedSpec.ExtEffectDecl`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3EffectDecl {
     pub name: String,
@@ -338,7 +338,7 @@ pub struct LoweredV3EffectDecl {
     pub params: Vec<LoweredV3VarDecl>,
 }
 
-/// External port trust boundary matching `Wrela.Constitution.V3Semantics.V3ExternPort`.
+/// External port trust boundary matching `WrelaCore.Constitution.ExtendedSpec.ExtExternPort`.
 /// Assumptions ALWAYS carry lossless formal `LoweredV3Expr` predicates — NEVER untrusted `label` prose.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3ExternPort {
@@ -348,7 +348,7 @@ pub struct LoweredV3ExternPort {
     pub assumptions: Vec<LoweredV3Expr>,
 }
 
-/// Two-run hyperproperty clause matching `Wrela.Constitution.V3Semantics.V3HyperClause`.
+/// Two-run hyperproperty clause matching `WrelaCore.Constitution.ExtendedSpec.ExtHyperClause`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3HyperClause {
     pub run1: String,
@@ -356,14 +356,14 @@ pub struct LoweredV3HyperClause {
     pub body: LoweredV3Expr,
 }
 
-/// Self-stabilizing recovery clause matching `Wrela.Constitution.V3Semantics.V3RecoverClause`.
+/// Self-stabilizing recovery clause matching `WrelaCore.Constitution.ExtendedSpec.ExtRecoverClause`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3RecoverClause {
     pub steps: u64,
     pub via_handler: Option<String>,
 }
 
-/// Assignment lvalue matching `Wrela.Constitution.V3Semantics.V3LValue`.
+/// Assignment lvalue matching `WrelaCore.Constitution.ExtendedSpec.ExtLValue`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LoweredV3LValue {
     Var(String),
@@ -377,7 +377,7 @@ pub enum LoweredV3LValue {
     },
 }
 
-/// Handler / stream-chunk statement matching `Wrela.Constitution.V3Semantics.V3Stmt`.
+/// Handler / stream-chunk statement matching `WrelaCore.Constitution.ExtendedSpec.ExtStmt`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LoweredV3Stmt {
     Req(LoweredV3Expr),
@@ -417,7 +417,7 @@ pub enum LoweredV3Stmt {
     ReplyReject,
 }
 
-/// Command handler or protocol step matching `Wrela.Constitution.V3Semantics.V3HandlerDef`.
+/// Command handler or protocol step matching `WrelaCore.Constitution.ExtendedSpec.ExtHandlerDef`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3HandlerDef {
     pub name: String,
@@ -427,14 +427,14 @@ pub struct LoweredV3HandlerDef {
     pub stmts: Vec<LoweredV3Stmt>,
 }
 
-/// Bidirectional roundtrip obligation matching `Wrela.Constitution.V3Semantics.V3Roundtrip`.
+/// Bidirectional roundtrip obligation matching `WrelaCore.Constitution.ExtendedSpec.ExtRoundtrip`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3Roundtrip {
     pub name: String,
     pub body: LoweredV3Expr,
 }
 
-/// Composition route edge matching `Wrela.Constitution.V3Semantics.V3RouteEdge`.
+/// Composition route edge matching `WrelaCore.Constitution.ExtendedSpec.ExtRouteEdge`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3RouteEdge {
     pub src_alias: String,
@@ -444,7 +444,7 @@ pub struct LoweredV3RouteEdge {
     pub arg_map: Vec<u64>,
 }
 
-/// Composition exposed handler matching `Wrela.Constitution.V3Semantics.V3ExposedHandler`.
+/// Composition exposed handler matching `WrelaCore.Constitution.ExtendedSpec.ExtExposedHandler`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3ExposedHandler {
     pub name: String,
@@ -455,7 +455,7 @@ pub struct LoweredV3ExposedHandler {
     pub arg_exprs: Vec<LoweredV3Expr>,
 }
 
-/// Anonymous CRN reaction rule matching `Wrela.Constitution.V3Semantics.V3CrnRule`.
+/// Anonymous CRN reaction rule matching `WrelaCore.Constitution.ExtendedSpec.ExtCrnRule`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3CrnRule {
     pub reactants: Vec<String>,
@@ -464,7 +464,7 @@ pub struct LoweredV3CrnRule {
     pub rate_den: u64,
 }
 
-/// Pure behavioral v3/v4/v5 spec matching `Wrela.Constitution.V3Semantics.V3PureSpec`
+/// Pure behavioral v3/v4/v5 spec matching `WrelaCore.Constitution.ExtendedSpec.ExtPureSpec`
 /// (ZERO deploy-only fields).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3PureSpec {
@@ -483,7 +483,7 @@ pub struct LoweredV3PureSpec {
     pub hypers: Vec<LoweredV3HyperClause>,
 }
 
-/// Stateful machine behavioral v3/v4/v5 spec matching `Wrela.Constitution.V3Semantics.V3MachineSpec`
+/// Stateful machine behavioral v3/v4/v5 spec matching `WrelaCore.Constitution.ExtendedSpec.ExtMachineSpec`
 /// (ZERO deploy-only fields).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3MachineSpec {
@@ -503,7 +503,7 @@ pub struct LoweredV3MachineSpec {
     pub handlers: Vec<LoweredV3HandlerDef>,
 }
 
-/// Productive coinductive stream behavioral spec matching `Wrela.Constitution.V3Semantics.V3StreamSpec`
+/// Productive coinductive stream behavioral spec matching `WrelaCore.Constitution.ExtendedSpec.ExtStreamSpec`
 /// (ZERO deploy-only fields; numeric `within B steps` lives strictly in `DeployBudgetV3Spec`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3StreamSpec {
@@ -525,7 +525,7 @@ pub struct LoweredV3StreamSpec {
     pub productive: bool,
 }
 
-/// Bidirectional relation behavioral spec matching `Wrela.Constitution.V3Semantics.V3RelateSpec`
+/// Bidirectional relation behavioral spec matching `WrelaCore.Constitution.ExtendedSpec.ExtRelateSpec`
 /// (ZERO deploy-only fields).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3RelateSpec {
@@ -542,7 +542,7 @@ pub struct LoweredV3RelateSpec {
     pub roundtrips: Vec<LoweredV3Roundtrip>,
 }
 
-/// Multiparty session protocol behavioral spec matching `Wrela.Constitution.V3Semantics.V3ProtocolSpec`
+/// Multiparty session protocol behavioral spec matching `WrelaCore.Constitution.ExtendedSpec.ExtProtocolSpec`
 /// (ZERO deploy-only fields).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3ProtocolSpec {
@@ -560,7 +560,7 @@ pub struct LoweredV3ProtocolSpec {
 }
 
 /// Sync/async multi-machine composition behavioral spec matching
-/// `Wrela.Constitution.V3Semantics.V3ComposeSpec` (ZERO deploy-only fields).
+/// `WrelaCore.Constitution.ExtendedSpec.ExtComposeSpec` (ZERO deploy-only fields).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3ComposeSpec {
     pub name: String,
@@ -580,7 +580,7 @@ pub struct LoweredV3ComposeSpec {
     pub max_hops: u64,
 }
 
-/// Anonymous multiset / CRN behavioral spec matching `Wrela.Constitution.V3Semantics.V3CrnSpec`
+/// Anonymous multiset / CRN behavioral spec matching `WrelaCore.Constitution.ExtendedSpec.ExtCrnSpec`
 /// (ZERO deploy-only fields).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredV3CrnSpec {
@@ -598,7 +598,7 @@ pub struct LoweredV3CrnSpec {
     pub handlers: Vec<LoweredV3HandlerDef>,
 }
 
-/// Unified lossless behavioral v3/v4/v5 specification matching `Wrela.Constitution.V3Semantics.V3Spec`.
+/// Unified lossless behavioral v3/v4/v5 specification matching `WrelaCore.Constitution.ExtendedSpec.ExtSpec`.
 /// Strictly separated from `DeployId` — contains ZERO deploy-only budgets, targets, telemetry,
 /// topology, optimize, or critic clauses.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -658,7 +658,7 @@ impl LoweredSpecV3 {
 }
 
 /// Strictly deploy-only resource budget specification matching
-/// `Wrela.Constitution.V3Semantics.DeployBudgetV3Spec` (`DeployId` layer).
+/// `WrelaCore.Constitution.ExtendedSpec.DeployBudgetExtSpec` (`DeployId` layer).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DeployBudgetV3Spec {
     pub step_budget: BudgetExpr,
@@ -777,7 +777,7 @@ impl<'a> ExprLowerCtx<'a> {
 
 /// Losslessly lowers any executable v3/v4/v5 `SpecFile` into strictly separated behavioral
 /// (`LoweredSpecV3`) and deploy-budget (`DeployBudgetV3Spec`) structures matching the frozen
-/// `Wrela.Constitution.V3Semantics` Lean schema.
+/// `WrelaCore.Constitution.ExtendedSpec` Lean schema.
 ///
 /// Resolves built-in external vocabularies automatically; callers that already resolved disk and
 /// built-in vocabularies via `resolve_vocabs_for_file` should call `lower_v3_file_with_vocabs`.
@@ -1554,7 +1554,7 @@ fn lower_machine_spec(
         for a in &spec.assumes {
             assumptions.push(lower_expr(&a.expr, &mut ectx)?);
         }
-        // Aligns directly with `V3Semantics.v3ExternPortTriggered` (`effects = [] ∧ events = [] ∧
+        // Aligns directly with `ExtendedSpec.extExternPortTriggered` (`effects = [] ∧ events = [] ∧
         // assumptions ≠ []` triggers on every accepting transition).
         upsert_extern_port(
             &mut extern_ports,
@@ -2360,7 +2360,7 @@ fn lower_compose_spec(
     }
 
     // Preserve explicit `RouteDecl` argument-index projection (`arg_map`) matching
-    // `Wrela.Constitution.V3Semantics.V3RouteEdge.argMap`.
+    // `WrelaCore.Constitution.ExtendedSpec.ExtRouteEdge.argMap`.
     let mut routes = Vec::with_capacity(comp.routes.len());
     for r in &comp.routes {
         let mut arg_map = Vec::with_capacity(r.dst_args.len());
@@ -2541,7 +2541,7 @@ fn lower_crn_spec(
     }
 
     // Place the primary declared `PopulationDecl.species` enum at index `0` so
-    // `V3Semantics.v3CrnSpeciesNames` / `v3CrnAllStates` (`d.enums.head?`) ALWAYS selects
+    // `ExtendedSpec.extCrnSpeciesNames` / `extCrnAllStates` (`d.enums.head?`) ALWAYS selects
     // the exact population species enum rather than an unrelated top-level enum!
     if let Some(first_pop) = crn.populations.first()
         && let Some(pos) = enums.iter().position(|e| e.name == first_pop.species.node)
@@ -3088,7 +3088,7 @@ fn lower_hyper_body(
         }
         HyperBody::ConstantTime => {
             // Desugar directly into the canonical 2-run constant-time noninterference formula
-            // matching `Wrela.Constitution.V3Semantics` (`v3HyperRunBindings` & `constant_time`).
+            // matching `WrelaCore.Constitution.ExtendedSpec` (`extHyperRunBindings` & `constant_time`).
             let eq_field = |field: &str| LoweredV3Expr::BinOp {
                 op: LoweredV3BinOp::Eq,
                 lhs: Box::new(LoweredV3Expr::HyperField {

@@ -9,9 +9,9 @@
   FAIL strictly because it is mathematically FALSE
   (`attest_replay_rejected_after_verify` proves `verifyAttestation = false`).
 -/
-import Wrela.Constitution.SecHw
+import WrelaTargets.Domains.SecHw
 
-open Wrela.Constitution.SecHw
+open WrelaTargets.Domains.SecHw
 
 def replayTee : TeeState :=
   { measuredKernelId := 7, measuredBinHash := 100, hwSecretKey := 5 }

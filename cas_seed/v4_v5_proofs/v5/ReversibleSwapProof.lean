@@ -2,16 +2,16 @@
   ReversibleSwapProof.lean:
   v5+ AC 4 — Landauer zero-erasure (`erased_bits = 0`) bijective 3-register swap + XOR +
   Toffoli program proof matching `specs/v5/reversible_swap.wrela` and
-  `Wrela.Semantics.Reversible`.
+  `WrelaTargets.Domains.Reversible`.
 
   Zero `sorry`, zero custom axioms, zero `native_decide` / `bv_decide`, zero floats.
 -/
-import Wrela.Semantics.Reversible
+import WrelaTargets.Domains.Reversible
 
 namespace WrelaV4V5.ReversibleSwap
 
-open Wrela.Semantics
-open Wrela.Semantics.Reversible
+open WrelaCore.Semantics
+open WrelaTargets.Domains.Reversible
 
 /-- Exact 3-instruction reversible swap + XOR + Toffoli program (`specs/v5/reversible_swap.wrela`):
     1. `rswap 0 1`      -> `(b, a, c)`

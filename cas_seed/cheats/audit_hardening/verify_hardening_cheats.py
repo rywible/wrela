@@ -68,9 +68,9 @@ import cheat_lean_escape_hatches as esc_hatches  # noqa: E402
 
 EXTRA_LEAN_MODULES: List[str] = [
     *v45.AUDITED_WRELA_MODULES,
-    "Wrela.Constitution.UC",
-    "Wrela.Constitution.SecHw",
-    "Wrela.Isa.Rv64",
+    "WrelaTargets.Domains.UC",
+    "WrelaTargets.Domains.SecHw",
+    "WrelaCore.Isa.Rv64",
 ]
 
 

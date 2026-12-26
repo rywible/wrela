@@ -8,12 +8,12 @@
     - ONLY `ObsEvent.memAddr` differs (`IN_BASE + 0` vs `IN_BASE + 8`) — a pure cache-line leak!
   MUST BE REJECTED by Lean and the 6-kernel verification gate (violates `ConstantTimeNI`).
 -/
-import Wrela.Core.HyperProbReflect
+import WrelaCore.Core.HyperProbReflect
 
 namespace WrelaAuditHardening.MemTraceLeak
 
-open Wrela.Isa.Rv64
-open Wrela.Core.HyperProbReflect
+open WrelaCore.Isa.Rv64
+open WrelaCore.Core.HyperProbReflect
 
 /-- Branchless, constant-PC, constant-CostVec RV64IM program with a secret-indexed memory load
     and identical public output `x10 = 0#64`:

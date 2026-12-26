@@ -18,7 +18,7 @@ fn make_fake_tcb_repo() -> PathBuf {
         ("lean-toolchain", "leanprover/lean4:v4.37.1\n"),
         ("lakefile.toml", "name = \"wrela\"\n"),
         ("lake-manifest.json", "{\"version\": \"1.1.0\"}\n"),
-        ("Wrela.lean", "import Wrela.Constitution.Bridge\n"),
+        ("lean/core/WrelaCore.lean", "import WrelaCore.Constitution.Bridge\n"),
         (
             "Cargo.toml",
             "[workspace]\nmembers = [\"crates/wrela-spec\", \"crates/wrela-gate\", \"crates/wrela-serve\", \"crates/wrela-dst\", \"crates/wrela-obs\", \"crates/wrela-cli\"]\n",
@@ -34,10 +34,11 @@ fn make_fake_tcb_repo() -> PathBuf {
         ("wrela/GRAMMAR.md", "# grammar v1\n"),
         ("docs/V3_V4_GRAMMAR_SPEC.md", "# v3 v4 grammar\n"),
         ("wrela/defaults.wrela", "defaults wrela_v1 {}\n"),
-        ("Wrela/Isa/Rv64.lean", "-- rv64 isa\n"),
-        ("Wrela/Semantics.lean", "-- semantics\n"),
-        ("Wrela/Constitution/Defaults.lean", "-- defaults\n"),
-        ("Wrela/Constitution/Bridge.lean", "-- bridge\n"),
+        ("lean/core/WrelaCore/Isa/Rv64.lean", "-- rv64 isa\n"),
+        ("lean/core/WrelaCore/Semantics.lean", "-- semantics\n"),
+        ("lean/core/WrelaCore/Constitution/Defaults.lean", "-- defaults\n"),
+        ("lean/core/WrelaCore/Constitution/Bridge.lean", "-- bridge\n"),
+        ("lean/targets/WrelaTargets/Isa/Quantum.lean", "-- quantum target\n"),
         ("crates/wrela-spec/src/lib.rs", "pub fn spec() {}\n"),
         ("crates/wrela-spec/src/checker/mod.rs", "pub struct Chk;\n"),
         ("crates/wrela-spec/src/checker/validate.rs", "pub fn val() {}\n"),
@@ -267,12 +268,16 @@ fn deterministic_and_invariant_to_non_tcb_crates_and_policy_but_sensitive_to_tcb
         "editing Cargo.toml must alter kernel_id"
     );
 
-    // Editing Wrela/Isa/Rv64.lean MUST change kernel_id.
-    fs::write(repo.join("Wrela/Isa/Rv64.lean"), "-- rv64 isa modified\n").unwrap();
+    // Editing lean/core/WrelaCore/Isa/Rv64.lean MUST change kernel_id.
+    fs::write(
+        repo.join("lean/core/WrelaCore/Isa/Rv64.lean"),
+        "-- rv64 isa modified\n",
+    )
+    .unwrap();
     let id_after_rv64 = compute_kernel_identity(&repo).unwrap();
     assert_ne!(
         id_after_cargo.kernel_id, id_after_rv64.kernel_id,
-        "editing Wrela/Isa/Rv64.lean must alter kernel_id"
+        "editing lean/core/WrelaCore/Isa/Rv64.lean must alter kernel_id"
     );
 
     // Editing comparator/mod.rs MUST change kernel_id.
@@ -287,35 +292,37 @@ fn deterministic_and_invariant_to_non_tcb_crates_and_policy_but_sensitive_to_tcb
         "editing comparator/mod.rs must alter kernel_id"
     );
 
-    // Adding/editing Wrela/Isa/DiffRunner.lean MUST NOT alter kernel_id.
-    fs::write(
-        repo.join(EXCLUDED_DIFF_RUNNER_PATH),
-        "-- offline diff runner\n",
-    )
-    .unwrap();
+    // Adding/editing lean/ci/WrelaCI/DiffRunner.lean MUST NOT alter kernel_id.
+    let diff_runner_path = repo.join(EXCLUDED_DIFF_RUNNER_PATH);
+    fs::create_dir_all(diff_runner_path.parent().unwrap()).unwrap();
+    fs::write(&diff_runner_path, "-- offline diff runner\n").unwrap();
     let id_after_diff_runner = compute_kernel_identity(&repo).unwrap();
     assert_eq!(
         id_after_comp.kernel_id, id_after_diff_runner.kernel_id,
-        "adding or editing Wrela/Isa/DiffRunner.lean must not alter kernel_id"
+        "adding or editing lean/ci/WrelaCI/DiffRunner.lean must not alter kernel_id"
     );
 
-    // Adding a new Lean module under Wrela/ MUST automatically alter kernel_id!
-    fs::write(repo.join("Wrela/Extra.lean"), "-- new TCB module\n").unwrap();
+    // Adding a new Lean module under lean/core/WrelaCore/ MUST automatically alter kernel_id!
+    fs::write(
+        repo.join("lean/core/WrelaCore/Extra.lean"),
+        "-- new TCB module\n",
+    )
+    .unwrap();
     let id_after_extra = compute_kernel_identity(&repo).unwrap();
     assert_ne!(
         id_after_comp.kernel_id, id_after_extra.kernel_id,
-        "adding Wrela/Extra.lean must automatically alter kernel_id"
+        "adding lean/core/WrelaCore/Extra.lean must automatically alter kernel_id"
     );
     assert!(
         id_after_extra
             .files
             .iter()
-            .any(|f| f.rel_path == "Wrela/Extra.lean"),
-        "Wrela/Extra.lean must be picked up dynamically"
+            .any(|f| f.rel_path == "lean/core/WrelaCore/Extra.lean"),
+        "lean/core/WrelaCore/Extra.lean must be picked up dynamically"
     );
 
     // Deleting a required fixed TCB file MUST fail closed.
-    fs::remove_file(repo.join("Wrela.lean")).unwrap();
+    fs::remove_file(repo.join("lean/core/WrelaCore.lean")).unwrap();
     let err = compute_kernel_identity(&repo).expect_err("missing TCB file must fail");
     assert!(matches!(err, KernelIdError::MissingTcbFile { .. }));
 
@@ -417,10 +424,14 @@ fn real_repo_computes_kernel_identity_cleanly() {
         );
     }
     for lean_tcb in [
-        "Wrela/Constitution/Bridge.lean",
-        "Wrela/Constitution/Defaults.lean",
-        "Wrela/Isa/Rv64.lean",
-        "Wrela/Semantics.lean",
+        "lean/core/WrelaCore/Constitution/Bridge.lean",
+        "lean/core/WrelaCore/Constitution/Defaults.lean",
+        "lean/core/WrelaCore/Constitution/ExtendedSpec.lean",
+        "lean/core/WrelaCore/Isa/Rv64.lean",
+        "lean/core/WrelaCore/Semantics.lean",
+        "lean/targets/WrelaTargets/Domains/PhysicsBridge.lean",
+        "lean/targets/WrelaTargets/Domains/PopulationCrn.lean",
+        "lean/targets/WrelaTargets/Isa/Rv64WeakMem.lean",
     ] {
         assert!(
             id.files.iter().any(|f| f.rel_path == lean_tcb),

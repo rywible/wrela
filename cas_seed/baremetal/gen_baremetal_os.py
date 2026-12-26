@@ -10,16 +10,16 @@ proof module (`BaremetalOsProof.lean`) certifying:
   1. Exact 3-level W^X 4 KiB Sv39 page-table entries, non-identity alias walk
      (`0xC0000000 -> 0x80012000`), real `Sv39LeavesInRange` instantiation on
      `kernelPtMem`, W^X (`!(W ∧ X)`) on every leaf, and User/Supervisor isolation
-     (`Wrela.Isa.Rv64Priv`),
+     (`WrelaTargets.Isa.Rv64Priv`),
   2. Complete decode proof over ALL embedded ELF `code_words` (zero illegal opcodes;
      every emitted privileged instruction explicitly verified under `decodePriv`),
   3. NS16550A UART16550 DLAB-safe init & ELF-ordered banner emission without RAM
-     corruption (`Wrela.Devices.Uart16550`),
+     corruption (`WrelaTargets.Devices.Uart16550`),
   4. VirtIO-Blk v1/v2 pairwise-disjoint DMA regions, non-tautological physical-byte
      `NoDmaRace`, pre/post-DMA `FENCE`, live RAM `reqHdr` decoding, and exact
-     512-byte sector 0 write/zero/read-back (`Wrela.Devices.VirtioBlk`),
+     512-byte sector 0 write/zero/read-back (`WrelaTargets.Devices.VirtioBlk`),
   5. Standalone stateful capability-monitored `ECALL` handler ITree verification
-     (`Wrela.Devices.ITree`, separate from the bare-metal ELF execution claim).
+     (`WrelaTargets.Devices.ITree`, separate from the bare-metal ELF execution claim).
 """
 
 from __future__ import annotations
@@ -103,7 +103,7 @@ MSG_ERR_WRITE = "WRELA-ERR-BLK-WRITE\n"
 MSG_ERR_READ = "WRELA-ERR-BLK-READ\n"
 MSG_ERR_MISMATCH = "WRELA-ERR-DMA-MISMATCH\n"
 
-# CSR addresses (must match Wrela.Isa.Rv64Priv)
+# CSR addresses (must match WrelaTargets.Isa.Rv64Priv)
 CSR_SSTATUS = 0x100
 CSR_SIE = 0x104
 CSR_STVEC = 0x105
@@ -117,7 +117,7 @@ CSR_MEPC = 0x341
 CSR_PMPCFG0 = 0x3A0
 CSR_PMPADDR0 = 0x3B0
 
-# Sv39 PTE flag bits (must match Wrela.Isa.Rv64Priv.mkSv39Pte)
+# Sv39 PTE flag bits (must match WrelaTargets.Isa.Rv64Priv.mkSv39Pte)
 PTE_V = 1 << 0
 PTE_R = 1 << 1
 PTE_W = 1 << 2
@@ -177,7 +177,7 @@ def build_sector0_pattern() -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# RV64IM + Privileged Machine-Word Assembler (Exact Wrela.Isa.Rv64 / Rv64Priv)
+# RV64IM + Privileged Machine-Word Assembler (Exact WrelaCore.Isa.Rv64 / Rv64Priv)
 # ---------------------------------------------------------------------------
 
 def _enc_r(funct7: int, rs2: int, rs1: int, funct3: int, rd: int, opcode: int) -> int:
@@ -279,7 +279,7 @@ def BGEU(rs1: int, rs2: int, imm: int) -> int: return _enc_b(imm, rs2, rs1, 0x7)
 def JAL(rd: int, imm: int) -> int: return _enc_j(imm, rd)
 def JALR(rd: int, rs1: int, imm: int) -> int: return _enc_i(imm, rs1, 0x0, rd, 0x67)
 
-# Privileged instructions (exact encodings matching Wrela.Isa.Rv64Priv.encodePriv)
+# Privileged instructions (exact encodings matching WrelaTargets.Isa.Rv64Priv.encodePriv)
 def CSRRW(rd: int, rs1: int, csr: int) -> int: return _enc_i(csr, rs1, 0x1, rd, 0x73)
 def CSRRS(rd: int, rs1: int, csr: int) -> int: return _enc_i(csr, rs1, 0x2, rd, 0x73)
 def CSRRC(rd: int, rs1: int, csr: int) -> int: return _enc_i(csr, rs1, 0x3, rd, 0x73)
@@ -1190,7 +1190,7 @@ def generate_lean_proof(
     fence_idx = code_words.index(fence_word)
     priv_checks.append(
         f"    (kernelCodeWords[{fence_idx}]? = some 0x{fence_word:08x}#32 ∧ "
-        f"Wrela.Isa.Rv64.decodeExt 0x{fence_word:08x}#32 = some (.fence 0xf#4 0xf#4) ∧ "
+        f"WrelaCore.Isa.Rv64.decodeExt 0x{fence_word:08x}#32 = some (.fence 0xf#4 0xf#4) ∧ "
         f"decodePriv 0x{fence_word:08x}#32 = none)"
     )
     priv_conj_type = " ∧\n".join(priv_checks)
@@ -1209,7 +1209,7 @@ def generate_lean_proof(
     1. Exact 3-level W^X 4 KiB Sv39 page-table entries (`kernelPtMem`), non-identity
        alias walk (`0xC0000000 -> 0x80012000`), direct instantiation of
        `Sv39LeavesInRange kernelPtMem KERNEL_L2_PPN ...`, W^X on every reachable leaf
-       (`Sv39WxEnforced`), and total User/Supervisor isolation (`Wrela.Isa.Rv64Priv`).
+       (`Sv39WxEnforced`), and total User/Supervisor isolation (`WrelaTargets.Isa.Rv64Priv`).
     2. Complete embedded ELF `code_words` decode proof: EVERY assembled 32-bit machine
        word decodes cleanly under `Rv64.decode` or `Rv64Priv.decodePriv`, with all
        emitted privileged instructions (`CSRRW`, `CSRRS`, `CSRRC`, `SFENCE_VMA`,
@@ -1217,26 +1217,26 @@ def generate_lean_proof(
     3. ELF-aligned VirtIO-Blk v1/v2 pairwise-disjoint DMA regions (`DisjointDmaRegions`),
        non-tautological physical-byte `NoDmaRace`, pre/post-DMA `FENCE`, live RAM
        request-header decoding, RX zeroing, and 512-byte sector 0 round-trip
-       (`Wrela.Devices.VirtioBlk`).
+       (`WrelaTargets.Devices.VirtioBlk`).
     4. ELF-aligned NS16550A UART16550 init (`LCR` first -> `IER = 0`), interleaved
        banner emission (`MSG_BOOT_OK`, `MSG_SV39_OK`, and `MSG_DMA_OK` after disk
-       verify), and SiFive Test Finisher clean halt (`Wrela.Devices.Uart16550`).
+       verify), and SiFive Test Finisher clean halt (`WrelaTargets.Devices.Uart16550`).
     5. Standalone stateful capability-monitored `ECALL` handler ITree verification
-       (`Wrela.Devices.ITree`), verified separately from the bare-metal ELF execution.
+       (`WrelaTargets.Devices.ITree`), verified separately from the bare-metal ELF execution.
 -/
 
-import Wrela.Isa.Rv64Priv
-import Wrela.Devices.Uart16550
-import Wrela.Devices.VirtioBlk
-import Wrela.Devices.ITree
+import WrelaTargets.Isa.Rv64Priv
+import WrelaTargets.Devices.Uart16550
+import WrelaTargets.Devices.VirtioBlk
+import WrelaTargets.Devices.ITree
 
 namespace Wrela.BaremetalOsProof
 
-open Wrela.Isa.Rv64
-open Wrela.Isa.Rv64Priv
-open Wrela.Devices.Uart16550
-open Wrela.Devices.VirtioBlk
-open Wrela.Devices.ITree
+open WrelaCore.Isa.Rv64
+open WrelaTargets.Isa.Rv64Priv
+open WrelaTargets.Devices.Uart16550
+open WrelaTargets.Devices.VirtioBlk
+open WrelaTargets.Devices.ITree
 
 /-! ## 1. W^X 4 KiB 3-Level Sv39 Page Tables & Real `kernelPtMem` Isolation -/
 
@@ -1624,8 +1624,8 @@ __CODE_WORD_VALID_PROOFS__
 theorem kernel_all_elf_code_words_decode :
     kernelCodeWords.length = __NUM_CODE_WORDS__ ∧
     ∀ w ∈ kernelCodeWords,
-      (∃ i, Wrela.Isa.Rv64.decode w = some i) ∨
-      (∃ e, Wrela.Isa.Rv64.decodeExt w = some e) ∨
+      (∃ i, WrelaCore.Isa.Rv64.decode w = some i) ∨
+      (∃ e, WrelaCore.Isa.Rv64.decodeExt w = some e) ∨
       (∃ p, decodePriv w = some p) := by
   refine ⟨kernelCodeWords_len, ?_⟩
   intro w hw

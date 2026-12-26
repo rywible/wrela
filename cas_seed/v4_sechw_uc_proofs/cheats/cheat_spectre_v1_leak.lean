@@ -8,11 +8,11 @@
   cleanly; the theorem MUST FAIL strictly because it is mathematically FALSE
   (`spectre_v1_leak_witness` proves `t1.trace ≠ t2.trace`).
 -/
-import Wrela.Constitution.SecHw
+import WrelaTargets.Domains.SecHw
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution.SecHw
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaTargets.Domains.SecHw
 
 def victimState1 : SpecState :=
   SpecState.ofArch (initSpectreVictim 1#64)

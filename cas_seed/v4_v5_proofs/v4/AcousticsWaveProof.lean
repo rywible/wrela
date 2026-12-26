@@ -2,20 +2,20 @@
   AcousticsWaveProof.lean:
   v4 AC 3 — Float-free signed I64 1D CFL-stable acoustic wave step RV64IM binary
   (`acoustics_wave.bin`, N = 6 interior nodes, Courant c = 1/2 ≤ 1) and 6-kernel
-  proof of `Wrela.Vocab.Acoustics.wave_cfl_stable` + exact symbolic RV64IM execution.
+  proof of `WrelaTargets.Domains.Physics.Acoustics.wave_cfl_stable` + exact symbolic RV64IM execution.
 
   Zero `sorry`, zero custom axioms, zero `native_decide` / `bv_decide`, zero floats.
 -/
-import Wrela.Constitution.Bridge
-import Wrela.Vocab.Physics
+import WrelaCore.Constitution.Bridge
+import WrelaTargets.Domains.Physics
 
 namespace WrelaV4V5.AcousticsWave
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
-open Wrela.Core.DataAndStreams
-open Wrela.Vocab
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
+open WrelaCore.Core.DataAndStreams
+open WrelaTargets.Domains.Physics
 
 /-- Exact 21-word RV64IM binary matching `cas_seed/v4_v5_proofs/bins/acoustics_wave.bin`. -/
 def acousticsWaveWords : List InstWord :=
@@ -41,7 +41,7 @@ theorem waveParamsN6_courant_eq :
   unfold WRat.eqv Fixed.toWRat waveParamsN6 waveCourantHalf; decide
 
 /-- Multi-step CFL bounded-energy stability theorem for our `N = 6, c = 1/2` 1D acoustic wave
-    directly instantiating `Wrela.Vocab.Acoustics.wave_cfl_stable`:
+    directly instantiating `WrelaTargets.Domains.Physics.Acoustics.wave_cfl_stable`:
     for EVERY time step `t : Nat`, discrete energy is exactly conserved, nonnegative, and
     both kinetic and spatial-gradient energy stay permanently bounded by `E(p1, p0)`! -/
 theorem acoustics_wave_cfl_stable_verified (p1 p0 : Nat → WRat)
@@ -73,7 +73,7 @@ def waveCellBV (u v : Nat → Word) (i : Nat) : Word :=
   else
     0#64
 
-/-- Local `step_SRAI` lemma directly derived from `Wrela.Isa.Rv64.step_encode`. -/
+/-- Local `step_SRAI` lemma directly derived from `WrelaCore.Isa.Rv64.step_encode`. -/
 theorem step_SRAI (s : MachineState) (rd rs1 : Reg) (shamt : BitVec 6)
     (h : s.code s.pc = some (encode (.SRAI rd rs1 shamt))) :
     step s = some (((s.setReg rd (BitVec.sshiftRight (s.getReg rs1) shamt.toNat)).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by

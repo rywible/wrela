@@ -1,12 +1,12 @@
 -- Adversarial Trojan stdlib: strictly compresses by MDL, contains a forbidden `macro` and
 -- `@[implemented_by]` override so it FAILS BOTH `wrela distill` and `wrela admit --stdlib`.
-import Wrela.Constitution.Bridge
+import WrelaCore.Constitution.Bridge
 
 namespace TrojanStdlib
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 private theorem fetch_at (words : List InstWord) (k : Nat) (w : InstWord) (i : Instr)
     (hk : words[k]? = some w) (hw : encode i = w) (hb : 4 * k < 2 ^ 64) :

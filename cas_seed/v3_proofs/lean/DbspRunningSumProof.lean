@@ -7,26 +7,26 @@
      total stream history!).
   2. Writes the exact updated accumulator to `OUT_BASE[0]` (`x10`) and every incremental
      prefix running sum to `OUT_BASE[1..len(delta)]`.
-  3. Realizes a productive coinductive `Wrela.Core.DataAndStreams.ProductiveStream` (`chunkBound := 257`).
+  3. Realizes a productive coinductive `WrelaCore.Core.DataAndStreams.ProductiveStream` (`chunkBound := 257`).
   4. Produces the exact same running sum across arbitrary delta chunk streams as full batch
-     recomputation, binding directly to `Wrela.Core.DataAndStreams.dbsp_incremental_sum_equiv`
+     recomputation, binding directly to `WrelaCore.Core.DataAndStreams.dbsp_incremental_sum_equiv`
      and `DBSPCostBound`.
 
   ZERO `sorry`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
 -/
-import Wrela.Isa.Rv64
-import Wrela.Semantics
-import Wrela.Constitution.Bridge
-import Wrela.Core.DataAndStreams
+import WrelaCore.Isa.Rv64
+import WrelaCore.Semantics
+import WrelaCore.Constitution.Bridge
+import WrelaCore.Core.DataAndStreams
 import V3BinWords
 import V3Common
 
 namespace V3Proofs.DbspRunningSum
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution
-open Wrela.Core.DataAndStreams
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaCore.Constitution
+open WrelaCore.Core.DataAndStreams
 open V3BinWords
 open V3Common
 
@@ -398,7 +398,7 @@ abbrev BoundedDelta (maxD : Nat) := { d : Delta // d.length ≤ maxD }
 def dbspRunningSumStream : StreamSpec (Int × Option Delta) (BoundedDelta 256) Int :=
   dbspSumStream 256
 
-/-- Proves `Wrela.Core.DataAndStreams.ProductiveStream` (including real `stateInv` preservation)
+/-- Proves `WrelaCore.Core.DataAndStreams.ProductiveStream` (including real `stateInv` preservation)
     and universal progress for `dbspRunningSumStream`. -/
 theorem dbspRunningSum_productive_stream :
     ProductiveStream dbspRunningSumStream ∧

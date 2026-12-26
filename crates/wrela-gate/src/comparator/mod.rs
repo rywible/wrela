@@ -125,18 +125,18 @@ pub const BUNDLED_PARALLEL_KERNELS: &[(&str, &str, &[&str], bool)] = &[
     ("con-ron", "con-ron", &["--jobs=2"], false),
 ];
 
-/// Root constants exported from `Wrela.Constitution.Bridge` for the per-`kernel_id`
+/// Root constants exported from `WrelaCore.Constitution.Bridge` for the per-`kernel_id`
 /// cached base cone stored under `.wrela-runtime/cache/<kernel_id>/base_cone.ndjson.zst`.
 pub const BASE_CONE_ROOT_CONSTS: &[&str] = &[
-    "Wrela.Constitution.TotalCorrect",
-    "Wrela.Constitution.WithinBudget",
-    "Wrela.Constitution.NonVacuous",
-    "Wrela.Constitution.CheckerSound",
-    "Wrela.Constitution.CompilerSound",
-    "Wrela.Constitution.CostBound",
+    "WrelaCore.Constitution.TotalCorrect",
+    "WrelaCore.Constitution.WithinBudget",
+    "WrelaCore.Constitution.NonVacuous",
+    "WrelaCore.Constitution.CheckerSound",
+    "WrelaCore.Constitution.CompilerSound",
+    "WrelaCore.Constitution.CostBound",
 ];
 
-/// Verified metadata for a cached per-`kernel_id` `Wrela.Constitution.Bridge` base cone.
+/// Verified metadata for a cached per-`kernel_id` `WrelaCore.Constitution.Bridge` base cone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BaseConeCacheInfo {
     pub kernel_id: KernelId,
@@ -304,20 +304,20 @@ pub fn emit_checker_challenge_lean(
         .join(", ");
     let cost_literal = cost.to_lean_literal();
     Ok(format!(
-        "import Wrela.Constitution.Bridge\n\n\
+        "import WrelaCore.Constitution.Bridge\n\n\
 def checkerWords : List (BitVec 32) := sorry\n\n\
-def checkerCostBound : Wrela.Constitution.CostBound := sorry\n\n\
+def checkerCostBound : WrelaCore.Constitution.CostBound := sorry\n\n\
 theorem checker_words_exact :\n\
     checkerWords = [{words_list}] := sorry\n\n\
 theorem checker_cost_exact :\n\
     checkerCostBound = {cost_literal} := sorry\n\n\
 theorem checker_sound :\n\
-    Wrela.Constitution.CheckerSound checkerWords checkerCostBound := sorry\n"
+    WrelaCore.Constitution.CheckerSound checkerWords checkerCostBound := sorry\n"
     ))
 }
 
 /// Emits a `Challenge.lean` file for Stage-2 verified compiler admission referencing
-/// `Wrela.Constitution.CostBound` and `Wrela.Constitution.CompilerSound`.
+/// `WrelaCore.Constitution.CostBound` and `WrelaCore.Constitution.CompilerSound`.
 #[allow(dead_code)]
 pub fn emit_compiler_challenge_lean(
     compiler_words: &[u32],
@@ -346,15 +346,15 @@ pub fn emit_compiler_challenge_lean(
         .join(", ");
     let cost_literal = cost.to_lean_literal();
     Ok(format!(
-        "import Wrela.Constitution.Bridge\n\n\
+        "import WrelaCore.Constitution.Bridge\n\n\
 def compilerWords : List (BitVec 32) := sorry\n\n\
-def compilerCostBound : Wrela.Constitution.CostBound := sorry\n\n\
+def compilerCostBound : WrelaCore.Constitution.CostBound := sorry\n\n\
 theorem compiler_words_exact :\n\
     compilerWords = [{words_list}] := sorry\n\n\
 theorem compiler_cost_exact :\n\
     compilerCostBound = {cost_literal} := sorry\n\n\
 theorem compiler_sound :\n\
-    Wrela.Constitution.CompilerSound compilerWords compilerCostBound := sorry\n"
+    WrelaCore.Constitution.CompilerSound compilerWords compilerCostBound := sorry\n"
     ))
 }
 
@@ -1355,9 +1355,9 @@ impl OleanTarget {
 
     pub fn root_modules(self) -> &'static [&'static str] {
         match self {
-            Self::Wrela => &["Wrela"],
-            Self::Lift => &["Wrela", "Wrela.Constitution.Lift"],
-            Self::V3Semantics => &["Wrela", "Wrela.Constitution.V3Semantics"],
+            Self::Wrela => &["WrelaCore"],
+            Self::Lift => &["WrelaCore", "WrelaCore.Constitution.Lift"],
+            Self::V3Semantics => &["WrelaCore", "WrelaCore.Constitution.ExtendedSpec"],
         }
     }
 
@@ -1385,7 +1385,7 @@ fn canonical_repo_root_for_cache(repo_root: &Path) -> PathBuf {
     fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf())
 }
 
-fn manifest_filename_for(repo_root: &Path, kid_hex: &str, target: OleanTarget) -> String {
+fn manifest_filename_for_slug(repo_root: &Path, kid_hex: &str, slug: &str) -> String {
     let canon = canonical_repo_root_for_cache(repo_root);
     let repo_hash = sha256(canon.as_os_str().as_encoded_bytes()).to_hex();
     let kid_hash = sha256(kid_hex.as_bytes()).to_hex();
@@ -1393,8 +1393,12 @@ fn manifest_filename_for(repo_root: &Path, kid_hex: &str, target: OleanTarget) -
         "olean_manifest_{}_{}_{}.json",
         &repo_hash[..24],
         &kid_hash[..24],
-        target.slug()
+        slug
     )
+}
+
+fn manifest_filename_for(repo_root: &Path, kid_hex: &str, target: OleanTarget) -> String {
+    manifest_filename_for_slug(repo_root, kid_hex, target.slug())
 }
 
 fn path_is_inside_dot_lake(candidate: &Path, repo_root: &Path) -> bool {
@@ -1660,10 +1664,10 @@ fn push_len_prefixed_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
-fn build_olean_manifest_mac_input(
+fn build_olean_manifest_mac_input_for_slug(
     canon_repo_root: &str,
     kid_hex: &str,
-    target: OleanTarget,
+    slug: &str,
     lean_hashes: &BTreeMap<String, Digest>,
     olean_hashes: &BTreeMap<String, Digest>,
 ) -> Vec<u8> {
@@ -1671,7 +1675,7 @@ fn build_olean_manifest_mac_input(
     push_len_prefixed_bytes(&mut msg, b"wrela.tcb.olean_manifest.hmac.v2");
     push_len_prefixed_bytes(&mut msg, canon_repo_root.as_bytes());
     push_len_prefixed_bytes(&mut msg, kid_hex.as_bytes());
-    push_len_prefixed_bytes(&mut msg, target.slug().as_bytes());
+    push_len_prefixed_bytes(&mut msg, slug.as_bytes());
     msg.extend_from_slice(&(lean_hashes.len() as u64).to_le_bytes());
     for (k, d) in lean_hashes {
         push_len_prefixed_bytes(&mut msg, k.as_bytes());
@@ -1740,8 +1744,33 @@ fn atomic_write_private_0600(path: &Path, bytes: &[u8]) -> Result<(), Comparator
     Ok(())
 }
 
+/// Maps a `WrelaCore` / `WrelaTargets` Lean module name to its repository-relative `.lean`
+/// source path under `lean/core/` or `lean/targets/`. Returns `None` for non-TCB / `WrelaCI`
+/// or malformed module names.
+fn lean_module_rel_source_path(mod_name: &str) -> Option<String> {
+    if mod_name.is_empty() {
+        return None;
+    }
+    for seg in mod_name.split('.') {
+        if seg.is_empty()
+            || !seg.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+            || !seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return None;
+        }
+    }
+    let rel_stem = mod_name.replace('.', "/");
+    if mod_name == "WrelaCore" || mod_name.starts_with("WrelaCore.") {
+        Some(format!("lean/core/{rel_stem}.lean"))
+    } else if mod_name.starts_with("WrelaTargets.") {
+        Some(format!("lean/targets/{rel_stem}.lean"))
+    } else {
+        None
+    }
+}
+
 /// Strips Lean `--` line comments and nested `/- ... -/` block comments and collects all
-/// imported `Wrela` / `Wrela.*` module names in source order.
+/// imported `WrelaCore` / `WrelaCore.*` / `WrelaTargets.*` module names in source order.
 fn parse_wrela_lean_imports(src: &str) -> Vec<String> {
     let bytes = src.as_bytes();
     let len = bytes.len();
@@ -1805,7 +1834,9 @@ fn parse_wrela_lean_imports(src: &str) -> Vec<String> {
             idx += 1;
         }
         if let Some(&mod_name) = tokens.get(idx)
-            && (mod_name == "Wrela" || mod_name.starts_with("Wrela."))
+            && (mod_name == "WrelaCore"
+                || mod_name.starts_with("WrelaCore.")
+                || mod_name.starts_with("WrelaTargets."))
         {
             out.push(mod_name.to_string());
         }
@@ -1813,14 +1844,34 @@ fn parse_wrela_lean_imports(src: &str) -> Vec<String> {
     out
 }
 
+/// Collects sorted, deduplicated `WrelaTargets.*` imports referenced by `challenge_lean`
+/// and/or `solution_lean`.
+fn collect_target_imports(challenge_lean: &str, solution_lean: Option<&str>) -> Vec<String> {
+    let mut set: BTreeSet<String> = BTreeSet::new();
+    for imp in parse_wrela_lean_imports(challenge_lean) {
+        if imp.starts_with("WrelaTargets.") {
+            set.insert(imp);
+        }
+    }
+    if let Some(sol) = solution_lean {
+        for imp in parse_wrela_lean_imports(sol) {
+            if imp.starts_with("WrelaTargets.") {
+                set.insert(imp);
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
 /// Collects the exact transitive `.lean` + build-config source SHA-256 map and expected
-/// `.olean` relative paths for `target` starting from `target.root_modules()`.
+/// `.olean` relative paths starting from `root_modules`.
 ///
-/// Unimported exotic research modules (e.g. `Wrela/Isa/Quantum.lean`) are NOT part of
-/// `OleanTarget::Wrela`'s transitive closure and therefore NEVER falsely invalidate v2 freshness.
-fn collect_target_olean_closure(
+/// Unimported exotic research modules (e.g. `lean/targets/WrelaTargets/Isa/Quantum.lean`) are
+/// NOT part of `OleanTarget::Wrela`'s transitive closure and therefore NEVER falsely invalidate
+/// core freshness.
+fn collect_modules_olean_closure(
     repo_root: &Path,
-    target: OleanTarget,
+    root_modules: &[&str],
 ) -> Result<(BTreeMap<String, Digest>, BTreeSet<String>), ComparatorError> {
     let mut lean_hashes: BTreeMap<String, Digest> = BTreeMap::new();
     let mut expected_oleans: BTreeSet<String> = BTreeSet::new();
@@ -1838,21 +1889,25 @@ fn collect_target_olean_closure(
 
     let mut visited: BTreeSet<String> = BTreeSet::new();
     let mut queue: VecDeque<String> = VecDeque::new();
-    for &root_mod in target.root_modules() {
+    for &root_mod in root_modules {
         if visited.insert(root_mod.to_string()) {
             queue.push_back(root_mod.to_string());
         }
     }
 
     while let Some(mod_name) = queue.pop_front() {
-        let rel_stem = mod_name.replace('.', "/");
-        let rel_lean = format!("{rel_stem}.lean");
+        let Some(rel_lean) = lean_module_rel_source_path(&mod_name) else {
+            return Err(ComparatorError::InvalidInput(format!(
+                "unsupported or non-TCB Lean module '{mod_name}' in .olean closure"
+            )));
+        };
         if rel_lean == EXCLUDED_DIFF_RUNNER_PATH {
             continue;
         }
         let lean_path = repo_root.join(&rel_lean);
         let bytes = read_regular_non_symlink(&lean_path)?;
         lean_hashes.insert(rel_lean, sha256(&bytes));
+        let rel_stem = mod_name.replace('.', "/");
         expected_oleans.insert(format!("{rel_stem}.olean"));
 
         if let Ok(src) = std::str::from_utf8(&bytes) {
@@ -1865,6 +1920,13 @@ fn collect_target_olean_closure(
     }
 
     Ok((lean_hashes, expected_oleans))
+}
+
+fn collect_target_olean_closure(
+    repo_root: &Path,
+    target: OleanTarget,
+) -> Result<(BTreeMap<String, Digest>, BTreeSet<String>), ComparatorError> {
+    collect_modules_olean_closure(repo_root, target.root_modules())
 }
 
 /// Computes the cryptographic `kernel_id` bound into `.olean` manifests.
@@ -1894,20 +1956,17 @@ fn compute_manifest_kernel_id_hex(
     Ok(format!("synthetic:{}", sha256(&preimage).to_hex()))
 }
 
-/// Writes an HMAC-SHA256 authenticated `.olean` manifest for `target` into the private `0700`
-/// TCB-owned cache directory strictly OUTSIDE `.lake/build/`, binding
-/// `(repo_root, kernel_id, target, lean_hashes, olean_hashes)` under the per-host `0600` HMAC key
-/// and verifying every tracked `.lean` and `.olean` file is a regular non-symlink file.
-pub fn record_trusted_olean_manifest(
+fn record_trusted_olean_manifest_for_modules(
     repo_root: &Path,
-    target: OleanTarget,
+    slug: &str,
+    root_modules: &[&str],
 ) -> Result<(), ComparatorError> {
     let cache_dir = ensure_private_tcb_cache_dir(repo_root, true)?
         .ok_or_else(|| ComparatorError::InvalidInput("failed to initialize TCB .olean cache dir".to_string()))?;
     let hmac_key = load_or_create_tcb_hmac_key(&cache_dir, true)?
         .ok_or_else(|| ComparatorError::InvalidInput("failed to initialize TCB HMAC key".to_string()))?;
 
-    let (lean_hashes, expected_oleans) = collect_target_olean_closure(repo_root, target)?;
+    let (lean_hashes, expected_oleans) = collect_modules_olean_closure(repo_root, root_modules)?;
     let kid_hex = compute_manifest_kernel_id_hex(repo_root, &lean_hashes)?;
     let canon_repo = canonical_repo_root_for_cache(repo_root);
     let canon_repo_str = canon_repo.to_string_lossy().into_owned();
@@ -1920,10 +1979,10 @@ pub fn record_trusted_olean_manifest(
         olean_hashes.insert(rel_olean.clone(), sha256(&bytes));
     }
 
-    let mac_input = build_olean_manifest_mac_input(
+    let mac_input = build_olean_manifest_mac_input_for_slug(
         &canon_repo_str,
         &kid_hex,
-        target,
+        slug,
         &lean_hashes,
         &olean_hashes,
     );
@@ -1944,7 +2003,7 @@ pub fn record_trusted_olean_manifest(
     let manifest_json = JsonValue::object(vec![
         ("schema_version", JsonValue::Uint(2)),
         ("repo_root", JsonValue::Str(canon_repo_str)),
-        ("target", JsonValue::from(target.slug())),
+        ("target", JsonValue::from(slug)),
         ("kernel_id", JsonValue::Str(kid_hex.clone())),
         ("lean_hashes", lean_obj),
         ("olean_hashes", olean_obj),
@@ -1952,18 +2011,34 @@ pub fn record_trusted_olean_manifest(
     ]);
     let manifest_path = cache_dir
         .join("manifests")
-        .join(manifest_filename_for(repo_root, &kid_hex, target));
+        .join(manifest_filename_for_slug(repo_root, &kid_hex, slug));
     atomic_write_private_0600(&manifest_path, manifest_json.to_pretty_string().as_bytes())
 }
 
-fn verify_olean_manifest(repo_root: &Path, target: OleanTarget) -> bool {
+/// Writes an HMAC-SHA256 authenticated `.olean` manifest for `target` into the private `0700`
+/// TCB-owned cache directory strictly OUTSIDE `.lake/build/`, binding
+/// `(repo_root, kernel_id, target, lean_hashes, olean_hashes)` under the per-host `0600` HMAC key
+/// and verifying every tracked `.lean` and `.olean` file is a regular non-symlink file.
+pub fn record_trusted_olean_manifest(
+    repo_root: &Path,
+    target: OleanTarget,
+) -> Result<(), ComparatorError> {
+    record_trusted_olean_manifest_for_modules(repo_root, target.slug(), target.root_modules())
+}
+
+fn verify_olean_manifest_for_modules(
+    repo_root: &Path,
+    slug: &str,
+    root_modules: &[&str],
+) -> bool {
     let Ok(Some(cache_dir)) = ensure_private_tcb_cache_dir(repo_root, false) else {
         return false;
     };
     let Ok(Some(hmac_key)) = load_or_create_tcb_hmac_key(&cache_dir, false) else {
         return false;
     };
-    let Ok((live_lean_hashes, expected_oleans)) = collect_target_olean_closure(repo_root, target)
+    let Ok((live_lean_hashes, expected_oleans)) =
+        collect_modules_olean_closure(repo_root, root_modules)
     else {
         return false;
     };
@@ -1977,7 +2052,7 @@ fn verify_olean_manifest(repo_root: &Path, target: OleanTarget) -> bool {
     // STRICTLY read from private `0700` TCB cache outside `.lake/build/` (NEVER `.lake/build/`!).
     let manifest_path = cache_dir
         .join("manifests")
-        .join(manifest_filename_for(repo_root, &live_kid, target));
+        .join(manifest_filename_for_slug(repo_root, &live_kid, slug));
     let Ok(manifest_bytes) = read_regular_non_symlink(&manifest_path) else {
         return false;
     };
@@ -1988,7 +2063,7 @@ fn verify_olean_manifest(repo_root: &Path, target: OleanTarget) -> bool {
         return false;
     };
     if root.req_u64("schema_version").ok() != Some(2)
-        || root.req_str("target").ok() != Some(target.slug())
+        || root.req_str("target").ok() != Some(slug)
         || root.req_str("repo_root").ok() != Some(canon_repo_str.as_str())
     {
         return false;
@@ -2046,10 +2121,10 @@ fn verify_olean_manifest(repo_root: &Path, target: OleanTarget) -> bool {
     }
 
     // Authenticate manifest via constant-time HMAC-SHA256 BEFORE trusting any recorded hashes!
-    let expected_mac_input = build_olean_manifest_mac_input(
+    let expected_mac_input = build_olean_manifest_mac_input_for_slug(
         &canon_repo_str,
         &live_kid,
-        target,
+        slug,
         &live_lean_hashes,
         &recorded_olean_map,
     );
@@ -2071,6 +2146,10 @@ fn verify_olean_manifest(repo_root: &Path, target: OleanTarget) -> bool {
     }
 
     true
+}
+
+fn verify_olean_manifest(repo_root: &Path, target: OleanTarget) -> bool {
+    verify_olean_manifest_for_modules(repo_root, target.slug(), target.root_modules())
 }
 
 /// Deletes ALL unverified or HMAC/hash-mismatched `.olean`s (plus sibling Lake `.trace`/`.ilean`
@@ -2175,10 +2254,10 @@ pub fn wrela_oleans_fresh(repo_root: &Path) -> bool {
     verify_olean_manifest(repo_root, OleanTarget::Wrela)
 }
 
-/// Synchronizes `.lake/build/lib/lean/Wrela/**/*.olean` with the exact `.lean` sources hashed
+/// Synchronizes `.lake/build/lib/lean/WrelaCore/**/*.olean` with the exact `.lean` sources hashed
 /// into `kernel_id` BEFORE compiling or verifying any candidate or stdlib module.
 /// Verifies cryptographic SHA-256 `.olean` manifests, purges any unverified/tampered `.olean`s
-/// before running `lake build Wrela` (with `.env_clear()`), and writes the signed manifest.
+/// before running `lake build WrelaCore` (with `.env_clear()`), and writes the signed manifest.
 /// Serialized via `LAKE_BUILD_LOCK` so parallel threads never race on `.lake/build`.
 pub fn sync_trusted_wrela_oleans(repo_root: &Path) -> Result<(), ComparatorError> {
     let _guard = LAKE_BUILD_LOCK
@@ -2189,17 +2268,17 @@ pub fn sync_trusted_wrela_oleans(repo_root: &Path) -> Result<(), ComparatorError
     }
     purge_unverified_oleans_before_build(repo_root, OleanTarget::Wrela);
     let output = trusted_lake_command(Path::new("lake"), None)
-        .args(["build", "Wrela"])
+        .args(["build", "WrelaCore"])
         .current_dir(repo_root)
         .output()
         .map_err(|e| ComparatorError::Io {
             path: Some(repo_root.to_path_buf()),
-            message: format!("failed to invoke `lake build Wrela`: {e}"),
+            message: format!("failed to invoke `lake build WrelaCore`: {e}"),
         })?;
 
     if !output.status.success() {
         return Err(ComparatorError::LeanBuildFailed {
-            stage: "lake build Wrela".to_string(),
+            stage: "lake build WrelaCore".to_string(),
             stderr: combine_process_output(&output),
         });
     }
@@ -2213,14 +2292,14 @@ pub fn sync_trusted_wrela_oleans(repo_root: &Path) -> Result<(), ComparatorError
     Ok(())
 }
 
-/// Returns `true` iff the cryptographic SHA-256 `.olean` manifest for `Wrela.Constitution.Lift`
+/// Returns `true` iff the cryptographic SHA-256 `.olean` manifest for `WrelaCore.Constitution.Lift`
 /// exists, matches `kernel_id`, and every transitive `.lean` and `.olean` on disk matches its hash.
 pub fn wrela_lift_oleans_fresh(repo_root: &Path) -> bool {
     verify_olean_manifest(repo_root, OleanTarget::Lift)
 }
 
-/// Synchronizes `Wrela` AND `Wrela.Constitution.Lift` `.olean`s (required by CAS refutation
-/// proofs `SpecImpossible` and prior-epoch receipt lifting `totalCorrect_v2_to_v3`).
+/// Synchronizes `WrelaCore` AND `WrelaCore.Constitution.Lift` `.olean`s (required by CAS refutation
+/// proofs `SpecImpossible` and prior-epoch receipt lifting `totalCorrect_lift`).
 /// Serialized via `LAKE_BUILD_LOCK`.
 pub fn sync_trusted_wrela_lift_oleans(repo_root: &Path) -> Result<(), ComparatorError> {
     let _guard = LAKE_BUILD_LOCK
@@ -2231,16 +2310,16 @@ pub fn sync_trusted_wrela_lift_oleans(repo_root: &Path) -> Result<(), Comparator
     }
     purge_unverified_oleans_before_build(repo_root, OleanTarget::Lift);
     let output = trusted_lake_command(Path::new("lake"), None)
-        .args(["build", "Wrela", "Wrela.Constitution.Lift"])
+        .args(["build", "WrelaCore", "WrelaCore.Constitution.Lift"])
         .current_dir(repo_root)
         .output()
         .map_err(|e| ComparatorError::Io {
             path: Some(repo_root.to_path_buf()),
-            message: format!("failed to invoke `lake build Wrela Wrela.Constitution.Lift`: {e}"),
+            message: format!("failed to invoke `lake build WrelaCore WrelaCore.Constitution.Lift`: {e}"),
         })?;
     if !output.status.success() {
         return Err(ComparatorError::LeanBuildFailed {
-            stage: "lake build Wrela Wrela.Constitution.Lift".to_string(),
+            stage: "lake build WrelaCore WrelaCore.Constitution.Lift".to_string(),
             stderr: combine_process_output(&output),
         });
     }
@@ -2254,13 +2333,14 @@ pub fn sync_trusted_wrela_lift_oleans(repo_root: &Path) -> Result<(), Comparator
     Ok(())
 }
 
-/// Returns `true` iff the cryptographic SHA-256 `.olean` manifest for `Wrela.Constitution.V3Semantics`
-/// exists, matches `kernel_id`, and every transitive `.lean` and `.olean` on disk matches its hash.
+/// Returns `true` iff the cryptographic SHA-256 `.olean` manifest for
+/// `WrelaCore.Constitution.ExtendedSpec` exists, matches `kernel_id`, and every transitive `.lean`
+/// and `.olean` on disk matches its hash.
 pub fn wrela_v3_semantics_oleans_fresh(repo_root: &Path) -> bool {
     verify_olean_manifest(repo_root, OleanTarget::V3Semantics)
 }
 
-/// Synchronizes `Wrela` AND `Wrela.Constitution.V3Semantics` `.olean`s (required by native
+/// Synchronizes `WrelaCore` AND `WrelaCore.Constitution.ExtendedSpec` `.olean`s (required by native
 /// v3/v4/v5 `wrela admit`, `wrela try-proof`, and `wrela refute` verification).
 /// Serialized via `LAKE_BUILD_LOCK` and invalidates `TRUSTED_LEAN_ENV_CACHE` on rebuild.
 pub fn sync_trusted_wrela_v3_semantics_oleans(repo_root: &Path) -> Result<(), ComparatorError> {
@@ -2272,24 +2352,120 @@ pub fn sync_trusted_wrela_v3_semantics_oleans(repo_root: &Path) -> Result<(), Co
     }
     purge_unverified_oleans_before_build(repo_root, OleanTarget::V3Semantics);
     let output = trusted_lake_command(Path::new("lake"), None)
-        .args(["build", "Wrela", "Wrela.Constitution.V3Semantics"])
+        .args(["build", "WrelaCore", "WrelaCore.Constitution.ExtendedSpec"])
         .current_dir(repo_root)
         .output()
         .map_err(|e| ComparatorError::Io {
             path: Some(repo_root.to_path_buf()),
             message: format!(
-                "failed to invoke `lake build Wrela Wrela.Constitution.V3Semantics`: {e}"
+                "failed to invoke `lake build WrelaCore WrelaCore.Constitution.ExtendedSpec`: {e}"
             ),
         })?;
     if !output.status.success() {
         return Err(ComparatorError::LeanBuildFailed {
-            stage: "lake build Wrela Wrela.Constitution.V3Semantics".to_string(),
+            stage: "lake build WrelaCore WrelaCore.Constitution.ExtendedSpec".to_string(),
             stderr: combine_process_output(&output),
         });
     }
     record_trusted_olean_manifest(repo_root, OleanTarget::Wrela)?;
     record_trusted_olean_manifest(repo_root, OleanTarget::Lift)?;
     record_trusted_olean_manifest(repo_root, OleanTarget::V3Semantics)?;
+    if let Some(cache) = TRUSTED_LEAN_ENV_CACHE.get() {
+        let key = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+        let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+        guard.remove(&key);
+    }
+    Ok(())
+}
+
+/// Synchronizes any imported `WrelaTargets.*` plugin `.olean`s using HMAC-authenticated content
+/// manifests stored strictly outside `.lake/build/` (zero `mtime` trust), serialized under
+/// `LAKE_BUILD_LOCK`.
+pub fn sync_trusted_wrela_target_oleans(
+    repo_root: &Path,
+    target_modules: &[String],
+) -> Result<(), ComparatorError> {
+    if target_modules.is_empty() {
+        return Ok(());
+    }
+    let mut sorted: Vec<&str> = target_modules.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    for &m in &sorted {
+        if !m.starts_with("WrelaTargets.") || lean_module_rel_source_path(m).is_none() {
+            return Err(ComparatorError::InvalidInput(format!(
+                "invalid WrelaTargets module import '{m}'"
+            )));
+        }
+    }
+
+    let slug_hash = sha256(sorted.join("\n").as_bytes()).to_hex();
+    let slug = format!("targets_{}", &slug_hash[..24]);
+
+    let _guard = LAKE_BUILD_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if verify_olean_manifest_for_modules(repo_root, &slug, &sorted) {
+        return Ok(());
+    }
+
+    // Purge any unverified `.olean`s in the target closure while preserving already-authenticated
+    // `WrelaCore` / `ExtendedSpec` `.olean`s.
+    if let Ok((live_lean_hashes, expected_oleans)) = collect_modules_olean_closure(repo_root, &sorted)
+    {
+        let mut trusted_core_oleans: BTreeSet<String> = BTreeSet::new();
+        for core_target in [OleanTarget::V3Semantics, OleanTarget::Lift, OleanTarget::Wrela] {
+            if verify_olean_manifest(repo_root, core_target)
+                && let Ok((_, core_oleans)) = collect_target_olean_closure(repo_root, core_target)
+            {
+                trusted_core_oleans.extend(core_oleans);
+            }
+        }
+        let olean_root = repo_root.join(".lake").join("build").join("lib").join("lean");
+        for rel_olean in &expected_oleans {
+            if trusted_core_oleans.contains(rel_olean) {
+                continue;
+            }
+            let stem = rel_olean.strip_suffix(".olean").unwrap_or(rel_olean);
+            for suffix in [
+                ".olean",
+                ".olean.server",
+                ".olean.private",
+                ".ilean",
+                ".trace",
+                ".hash",
+            ] {
+                let p = olean_root.join(format!("{stem}{suffix}"));
+                let _ = fs::remove_file(&p);
+            }
+        }
+        if let Ok(kid_hex) = compute_manifest_kernel_id_hex(repo_root, &live_lean_hashes)
+            && let Ok(Some(cache_dir)) = ensure_private_tcb_cache_dir(repo_root, false)
+        {
+            let _ = fs::remove_file(
+                cache_dir
+                    .join("manifests")
+                    .join(manifest_filename_for_slug(repo_root, &kid_hex, &slug)),
+            );
+        }
+    }
+
+    let mut cmd = trusted_lake_command(Path::new("lake"), None);
+    cmd.arg("build");
+    for &m in &sorted {
+        cmd.arg(m);
+    }
+    let output = cmd.current_dir(repo_root).output().map_err(|e| ComparatorError::Io {
+        path: Some(repo_root.to_path_buf()),
+        message: format!("failed to invoke `lake build {}`: {e}", sorted.join(" ")),
+    })?;
+    if !output.status.success() {
+        return Err(ComparatorError::LeanBuildFailed {
+            stage: format!("lake build {}", sorted.join(" ")),
+            stderr: combine_process_output(&output),
+        });
+    }
+    record_trusted_olean_manifest_for_modules(repo_root, &slug, &sorted)?;
     if let Some(cache) = TRUSTED_LEAN_ENV_CACHE.get() {
         let key = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
         let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -2528,7 +2704,7 @@ pub fn ensure_base_cone_cache(
         && let Ok(val) = parse_json(&meta_text)
         && val.req_u64("schema_version").ok() == Some(1)
         && val.req_str("kernel_id").ok() == Some(kernel_id.to_hex().as_str())
-        && val.req_str("module").ok() == Some("Wrela.Constitution.Bridge")
+        && val.req_str("module").ok() == Some("WrelaCore.Constitution.Bridge")
         && let (Ok(raw_hex), Ok(raw_bytes), Ok(zst_hex), Ok(zst_bytes_len)) = (
             val.req_str("raw_sha256"),
             val.req_u64("raw_bytes"),
@@ -2556,16 +2732,16 @@ pub fn ensure_base_cone_cache(
         return Ok(info);
     }
 
-    // Export Wrela.Constitution.Bridge base cone and persist zstd + SHA-256 verification metadata.
+    // Export WrelaCore.Constitution.Bridge base cone and persist zstd + SHA-256 verification metadata.
     let leanexport_bin = env.leanexport_bin.as_ref().ok_or_else(|| {
         ComparatorError::ExportFailed {
-            module: "Wrela.Constitution.Bridge".to_string(),
+            module: "WrelaCore.Constitution.Bridge".to_string(),
             stderr: "`leanexport` binary not found in trusted Lean env".to_string(),
         }
     })?;
     let mut cmd = Command::new(leanexport_bin);
     cmd.env_clear();
-    cmd.arg("Wrela.Constitution.Bridge").arg("--");
+    cmd.arg("WrelaCore.Constitution.Bridge").arg("--");
     let mut seen = BTreeSet::new();
     for &c in LEAN_SPECIAL_CONSTS {
         if seen.insert(c) {
@@ -2591,11 +2767,11 @@ pub fn ensure_base_cone_cache(
     }
     let output = cmd.output().map_err(|e| ComparatorError::Io {
         path: Some(key_root.clone()),
-        message: format!("failed to export Wrela.Constitution.Bridge base cone: {e}"),
+        message: format!("failed to export WrelaCore.Constitution.Bridge base cone: {e}"),
     })?;
     if !output.status.success() || output.stdout.is_empty() {
         return Err(ComparatorError::ExportFailed {
-            module: "Wrela.Constitution.Bridge".to_string(),
+            module: "WrelaCore.Constitution.Bridge".to_string(),
             stderr: combine_process_output(&output),
         });
     }
@@ -2614,7 +2790,7 @@ pub fn ensure_base_cone_cache(
     let meta_json = JsonValue::object(vec![
         ("schema_version", JsonValue::Uint(1)),
         ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
-        ("module", JsonValue::from("Wrela.Constitution.Bridge")),
+        ("module", JsonValue::from("WrelaCore.Constitution.Bridge")),
         ("raw_sha256", JsonValue::Str(raw_sha256.to_hex())),
         ("raw_bytes", JsonValue::Uint(raw_bytes)),
         ("zst_sha256", JsonValue::Str(zst_sha256.to_hex())),
@@ -3791,12 +3967,16 @@ fn verify_challenge_and_solution_impl(
         verify_export_axioms_permitted(exp)?;
     }
 
-    let needs_v3_semantics = challenge_lean.contains("import Wrela.Constitution.V3Semantics")
-        || solution_lean.is_some_and(|s| s.contains("Wrela.Constitution.V3Semantics"));
+    let needs_v3_semantics = challenge_lean.contains("import WrelaCore.Constitution.ExtendedSpec")
+        || solution_lean.is_some_and(|s| s.contains("WrelaCore.Constitution.ExtendedSpec"));
     if needs_v3_semantics {
         sync_trusted_wrela_v3_semantics_oleans(repo_root)?;
     } else if do_wrela_sync {
         sync_trusted_wrela_oleans(repo_root)?;
+    }
+    let target_imports = collect_target_imports(challenge_lean, solution_lean);
+    if !target_imports.is_empty() {
+        sync_trusted_wrela_target_oleans(repo_root, &target_imports)?;
     }
     let trusted_env = resolve_trusted_lean_env(repo_root)?;
 
@@ -4291,10 +4471,10 @@ pub fn run_try_proof(
         });
     }
 
-    let needs_v3_semantics = challenge_lean.contains("import Wrela.Constitution.V3Semantics")
-        || solution_lean.contains("Wrela.Constitution.V3Semantics");
-    let needs_lift = challenge_lean.contains("import Wrela.Constitution.Lift")
-        || solution_lean.contains("Wrela.Constitution.Lift");
+    let needs_v3_semantics = challenge_lean.contains("import WrelaCore.Constitution.ExtendedSpec")
+        || solution_lean.contains("WrelaCore.Constitution.ExtendedSpec");
+    let needs_lift = challenge_lean.contains("import WrelaCore.Constitution.Lift")
+        || solution_lean.contains("WrelaCore.Constitution.Lift");
     if needs_v3_semantics {
         if !wrela_v3_semantics_oleans_fresh(repo_root) {
             sync_trusted_wrela_v3_semantics_oleans(repo_root)?;
@@ -4305,6 +4485,10 @@ pub fn run_try_proof(
         }
     } else if !wrela_oleans_fresh(repo_root) {
         sync_trusted_wrela_oleans(repo_root)?;
+    }
+    let target_imports = collect_target_imports(challenge_lean, Some(solution_lean));
+    if !target_imports.is_empty() {
+        sync_trusted_wrela_target_oleans(repo_root, &target_imports)?;
     }
     let trusted_env = resolve_trusted_lean_env(repo_root)?;
 
@@ -4709,16 +4893,16 @@ fn emit_refute_challenge_lean_from_term(spec_term: &str) -> Result<String, Compa
         ));
     }
     Ok(format!(
-        "import Wrela.Constitution.Lift\n\n\
+        "import WrelaCore.Constitution.Lift\n\n\
 theorem spec_impossible :\n\
-    Wrela.Constitution.Lift.SpecImpossible ({trimmed}) := sorry\n"
+    WrelaCore.Constitution.Lift.SpecImpossible ({trimmed}) := sorry\n"
     ))
 }
 
-/// Verifies a `Wrela.Constitution.Lift.SpecImpossible` refutation proof for `spec` across
+/// Verifies a `WrelaCore.Constitution.Lift.SpecImpossible` refutation proof for `spec` across
 /// ALL **6/6 independent parallel sandboxed kernels** (`Lean default`, `Lean paranoid`,
 /// `lean4lean`, `nanoda`, `con-leche`, `con-ron`), enforcing strict axiom hygiene and
-/// semantic presence of `Wrela.Constitution.Lift.SpecImpossible` in the exported proof cone.
+/// semantic presence of `WrelaCore.Constitution.Lift.SpecImpossible` in the exported proof cone.
 pub fn verify_refutation_proof(
     repo_root: &Path,
     spec: &LoweredSpec,
@@ -4737,14 +4921,14 @@ pub fn verify_refutation_proof(
         REFUTE_DEF_NAMES,
         REFUTE_THEOREM_NAMES,
         false,
-        Some(&["Wrela.Constitution.Lift.SpecImpossible"]),
+        Some(&["WrelaCore.Constitution.Lift.SpecImpossible"]),
     )
 }
 
-/// Verifies a native v3/v4/v5 `Wrela.Constitution.V3Semantics.SpecImpossibleV3` refutation
+/// Verifies a native v3/v4/v5 `WrelaCore.Constitution.ExtendedSpec.SpecImpossibleExt` refutation
 /// proof for `spec` across ALL **6/6 independent parallel sandboxed kernels** (`Lean default`,
 /// `Lean paranoid`, `lean4lean`, `nanoda`, `con-leche`, `con-ron`), enforcing strict axiom
-/// hygiene and semantic presence of `Wrela.Constitution.V3Semantics.SpecImpossibleV3` in the
+/// hygiene and semantic presence of `WrelaCore.Constitution.ExtendedSpec.SpecImpossibleExt` in the
 /// exported proof cone.
 pub fn verify_refutation_proof_v3(
     repo_root: &Path,
@@ -4764,7 +4948,7 @@ pub fn verify_refutation_proof_v3(
         REFUTE_DEF_NAMES,
         REFUTE_THEOREM_NAMES,
         false,
-        Some(&["Wrela.Constitution.V3Semantics.SpecImpossibleV3"]),
+        Some(&["WrelaCore.Constitution.ExtendedSpec.SpecImpossibleExt"]),
     )
 }
 
@@ -4933,7 +5117,7 @@ pub fn verify_and_admit_refutation(
         blobs.push(oob);
     }
     let refutation_kind = if checked.v3_meta.has_v3_plus_behavior {
-        "SpecImpossibleV3"
+        "SpecImpossibleExt"
     } else {
         "SpecImpossible"
     };
@@ -4986,24 +5170,24 @@ pub fn emit_lift_challenge_lean(
     let cost_literal = cost.to_lean_literal();
 
     Ok(format!(
-        "import Wrela.Constitution.Lift\n\n\
+        "import WrelaCore.Constitution.Lift\n\n\
 def liftedWords : List (BitVec 32) := sorry\n\n\
-def liftedCostBound : Wrela.Constitution.CostBound := sorry\n\n\
+def liftedCostBound : WrelaCore.Constitution.CostBound := sorry\n\n\
 theorem lifted_words_exact :\n\
     liftedWords = [{words_list}] := sorry\n\n\
 theorem lifted_cost_exact :\n\
     liftedCostBound = {cost_literal} := sorry\n\n\
 theorem lifted_total_correct_v2_to_v3 :\n\
-    Wrela.Constitution.TotalCorrect {spec_term} liftedWords liftedCostBound → \
-    Wrela.Constitution.Lift.TotalCorrectV3 (Wrela.Constitution.Lift.liftSpecV2ToV3 {spec_term}) liftedWords liftedCostBound := sorry\n\n\
+    WrelaCore.Constitution.TotalCorrect {spec_term} liftedWords liftedCostBound → \
+    WrelaCore.Constitution.Lift.TotalCorrectLifted (WrelaCore.Constitution.Lift.liftBaseSpec {spec_term}) liftedWords liftedCostBound := sorry\n\n\
 theorem lifted_within_budget_v2_to_v3 :\n\
-    Wrela.Constitution.WithinBudget {spec_term} liftedCostBound → \
-    Wrela.Constitution.Lift.WithinBudgetV3 (Wrela.Constitution.Lift.liftSpecV2ToV3 {spec_term}) ({{ maxStepsPerChunk := none, expectedBound := none }} : Wrela.Constitution.Lift.DeployBudgetV3) liftedWords liftedCostBound := sorry\n"
+    WrelaCore.Constitution.WithinBudget {spec_term} liftedCostBound → \
+    WrelaCore.Constitution.Lift.WithinBudgetLifted (WrelaCore.Constitution.Lift.liftBaseSpec {spec_term}) ({{ maxStepsPerChunk := none, expectedBound := none }} : WrelaCore.Constitution.Lift.DeployBudget) liftedWords liftedCostBound := sorry\n"
     ))
 }
 
-/// Emits the canonical constructive zero-sorry Lean `Solution.lean` lifting a verified v2
-/// receipt into v3 via `Wrela.Constitution.Lift.totalCorrect_v2_to_v3` and `withinBudget_v2_to_v3`.
+/// Emits the canonical constructive zero-sorry Lean `Solution.lean` lifting a verified receipt
+/// via `WrelaCore.Constitution.Lift.totalCorrect_lift` and `withinBudget_lift`.
 pub fn emit_lift_solution_lean(
     spec: &LoweredSpec,
     words: &[u32],
@@ -5029,21 +5213,21 @@ pub fn emit_lift_solution_lean(
     let cost_literal = cost.to_lean_literal();
 
     Ok(format!(
-        "import Wrela.Constitution.Lift\n\n\
+        "import WrelaCore.Constitution.Lift\n\n\
 def liftedWords : List (BitVec 32) := [{words_list}]\n\n\
-def liftedCostBound : Wrela.Constitution.CostBound := {cost_literal}\n\n\
+def liftedCostBound : WrelaCore.Constitution.CostBound := {cost_literal}\n\n\
 theorem lifted_words_exact :\n\
     liftedWords = [{words_list}] := rfl\n\n\
 theorem lifted_cost_exact :\n\
     liftedCostBound = {cost_literal} := rfl\n\n\
 theorem lifted_total_correct_v2_to_v3 :\n\
-    Wrela.Constitution.TotalCorrect {spec_term} liftedWords liftedCostBound → \
-    Wrela.Constitution.Lift.TotalCorrectV3 (Wrela.Constitution.Lift.liftSpecV2ToV3 {spec_term}) liftedWords liftedCostBound :=\n  \
-Wrela.Constitution.Lift.totalCorrect_v2_to_v3 {spec_term} liftedWords liftedCostBound\n\n\
+    WrelaCore.Constitution.TotalCorrect {spec_term} liftedWords liftedCostBound → \
+    WrelaCore.Constitution.Lift.TotalCorrectLifted (WrelaCore.Constitution.Lift.liftBaseSpec {spec_term}) liftedWords liftedCostBound :=\n  \
+WrelaCore.Constitution.Lift.totalCorrect_lift {spec_term} liftedWords liftedCostBound\n\n\
 theorem lifted_within_budget_v2_to_v3 :\n\
-    Wrela.Constitution.WithinBudget {spec_term} liftedCostBound → \
-    Wrela.Constitution.Lift.WithinBudgetV3 (Wrela.Constitution.Lift.liftSpecV2ToV3 {spec_term}) ({{ maxStepsPerChunk := none, expectedBound := none }} : Wrela.Constitution.Lift.DeployBudgetV3) liftedWords liftedCostBound :=\n  \
-Wrela.Constitution.Lift.withinBudget_v2_to_v3 {spec_term} liftedWords liftedCostBound\n"
+    WrelaCore.Constitution.WithinBudget {spec_term} liftedCostBound → \
+    WrelaCore.Constitution.Lift.WithinBudgetLifted (WrelaCore.Constitution.Lift.liftBaseSpec {spec_term}) ({{ maxStepsPerChunk := none, expectedBound := none }} : WrelaCore.Constitution.Lift.DeployBudget) liftedWords liftedCostBound :=\n  \
+WrelaCore.Constitution.Lift.withinBudget_lift {spec_term} liftedWords liftedCostBound\n"
     ))
 }
 
@@ -5207,7 +5391,7 @@ pub fn verify_and_lift_receipt_with_trusted_epochs(
     let words = decode_program_bytes(&bin_bytes)
         .map_err(|e| ComparatorError::InvalidInput(format!("invalid source binary: {e}")))?;
 
-    // 4. Emit lift Challenge.lean + Solution.lean invoking `Wrela.Constitution.Lift.totalCorrect_v2_to_v3`.
+    // 4. Emit lift Challenge.lean + Solution.lean invoking `WrelaCore.Constitution.Lift.totalCorrect_lift`.
     let challenge_lean =
         emit_lift_challenge_lean(&checked.lowered, &words, &source_receipt.body.cost_bound)?;
     let solution_lean =
@@ -5224,7 +5408,7 @@ pub fn verify_and_lift_receipt_with_trusted_epochs(
         LIFT_DEF_NAMES,
         LIFT_THEOREM_NAMES,
         false,
-        Some(&["Wrela.Constitution.Lift.totalCorrect_v2_to_v3"]),
+        Some(&["WrelaCore.Constitution.Lift.totalCorrect_lift"]),
     )?;
 
     // 6. Check TOCTOU TCB kernel_id drift STRICTLY BEFORE any `.cas/` mutation!

@@ -26,7 +26,7 @@ from typing import List, Optional, Tuple
 
 
 # ---------------------------------------------------------------------------
-# RV64IM + Zbb bit-exact instruction encoders (match Wrela.Isa.Rv64)
+# RV64IM + Zbb bit-exact instruction encoders (match WrelaCore.Isa.Rv64)
 # ---------------------------------------------------------------------------
 
 def enc_r(funct7: int, rs2: int, rs1: int, funct3: int, rd: int, opcode: int) -> int:
@@ -106,35 +106,35 @@ def CPOP(rd: int, rs1: int) -> int: return enc_i(0x602, rs1, 0x1, rd, 0x13)
 
 
 DEFAULT_SEATS_LOWERED = (
-    "(Wrela.Semantics.WrelaSpec.machine "
+    "(WrelaCore.Semantics.WrelaSpec.machine "
     "{ fields := [{ wordCount := 1, durable := true, initWords := some [0#64] }], "
-    "invariants := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le "
-    "(Wrela.Semantics.WExpr.popcount (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64))) "
-    "(Wrela.Semantics.WExpr.lit 64#64))], "
+    "invariants := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.le "
+    "(WrelaCore.Semantics.WExpr.popcount (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64))) "
+    "(WrelaCore.Semantics.WExpr.lit 64#64))], "
     "effects := [], "
     "handlers := ["
     "{ cmdId := 0, argCount := 0, requires := [], "
-    "pick := some { lo := (Wrela.Semantics.WExpr.lit 0#64), hi := (Wrela.Semantics.WExpr.lit 64#64), "
-    "pred := (Wrela.Semantics.WPred.not (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.eq "
-    "(Wrela.Semantics.WExpr.bit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) "
-    "(Wrela.Semantics.WExpr.bvar 0)) (Wrela.Semantics.WExpr.lit 1#64))), "
-    "tie := Wrela.Semantics.TiePolicy.smallest }, "
+    "pick := some { lo := (WrelaCore.Semantics.WExpr.lit 0#64), hi := (WrelaCore.Semantics.WExpr.lit 64#64), "
+    "pred := (WrelaCore.Semantics.WPred.not (WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.eq "
+    "(WrelaCore.Semantics.WExpr.bit (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64)) "
+    "(WrelaCore.Semantics.WExpr.bvar 0)) (WrelaCore.Semantics.WExpr.lit 1#64))), "
+    "tie := WrelaCore.Semantics.TiePolicy.smallest }, "
     "postReqs := [], "
-    "updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 0#64), "
-    "value := (Wrela.Semantics.WExpr.setBit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) "
-    "(Wrela.Semantics.WExpr.bvar 0)) }], "
-    "emits := [], reply := (Wrela.Semantics.WExpr.bvar 0) }, "
+    "updates := [{ fieldIdx := 0, elemIdx := (WrelaCore.Semantics.WExpr.lit 0#64), "
+    "value := (WrelaCore.Semantics.WExpr.setBit (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64)) "
+    "(WrelaCore.Semantics.WExpr.bvar 0)) }], "
+    "emits := [], reply := (WrelaCore.Semantics.WExpr.bvar 0) }, "
     "{ cmdId := 1, argCount := 1, "
-    "requires := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.scalar 0) "
-    "(Wrela.Semantics.WExpr.lit 64#64)), "
-    "(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.eq "
-    "(Wrela.Semantics.WExpr.bit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) "
-    "(Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.lit 1#64))], "
+    "requires := [(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.lt (WrelaCore.Semantics.WExpr.scalar 0) "
+    "(WrelaCore.Semantics.WExpr.lit 64#64)), "
+    "(WrelaCore.Semantics.WPred.cmp WrelaCore.Semantics.CmpOp.eq "
+    "(WrelaCore.Semantics.WExpr.bit (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64)) "
+    "(WrelaCore.Semantics.WExpr.scalar 0)) (WrelaCore.Semantics.WExpr.lit 1#64))], "
     "pick := none, postReqs := [], "
-    "updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 0#64), "
-    "value := (Wrela.Semantics.WExpr.clearBit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) "
-    "(Wrela.Semantics.WExpr.scalar 0)) }], "
-    "emits := [], reply := (Wrela.Semantics.WExpr.lit 0#64) }], "
+    "updates := [{ fieldIdx := 0, elemIdx := (WrelaCore.Semantics.WExpr.lit 0#64), "
+    "value := (WrelaCore.Semantics.WExpr.clearBit (WrelaCore.Semantics.WExpr.state 0 (WrelaCore.Semantics.WExpr.lit 0#64)) "
+    "(WrelaCore.Semantics.WExpr.scalar 0)) }], "
+    "emits := [], reply := (WrelaCore.Semantics.WExpr.lit 0#64) }], "
     "maxEffects := 0, budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 128 } })"
 )
 
@@ -189,8 +189,8 @@ def fmt_words_lean(words: List[int]) -> str:
 
 
 def build_zbb_seats(lowered_lean: str) -> Tuple[List[int], str, str]:
-    assert lowered_lean.startswith("(Wrela.Semantics.WrelaSpec.machine ") and lowered_lean.endswith(")")
-    inner = lowered_lean[len("(Wrela.Semantics.WrelaSpec.machine "):-1].strip()
+    assert lowered_lean.startswith("(WrelaCore.Semantics.WrelaSpec.machine ") and lowered_lean.endswith(")")
+    inner = lowered_lean[len("(WrelaCore.Semantics.WrelaSpec.machine "):-1].strip()
 
     # 35 words (140 bytes): uses Zbb `cpop` + `ctz` for 1-cycle full check & smallest-free-seat pick!
     words = [
@@ -244,15 +244,15 @@ def build_zbb_seats(lowered_lean: str) -> Tuple[List[int], str, str]:
     )
     words_lean = fmt_words_lean(words)
 
-    sol = f"""import Wrela.Constitution.Bridge
+    sol = f"""import WrelaCore.Constitution.Bridge
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 def candidateWords : List (BitVec 32) := {words_lean}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lean}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lean}
 
 theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
@@ -533,7 +533,7 @@ private theorem seats_domain_one (w : Word) :
   exact seats_inv_ok w
 
 theorem candidate_total_correct :
-    Wrela.Constitution.TotalCorrect {lowered_lean} candidateWords candidateCostBound := by
+    WrelaCore.Constitution.TotalCorrect {lowered_lean} candidateWords candidateCostBound := by
   change TotalCorrect (.machine specD) candidateWords candidateCostBound
   apply totalCorrectAtFrame_machine_of_noSeed (by decide) (by decide) (by decide) candidateWords_noSeed
   intro st cmd a0 a1 a2 hdom
@@ -973,7 +973,7 @@ theorem candidate_total_correct :
               machineStateLen, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, hfin_x10, hfin_x11, hfin_x12, hfin_out]; rfl
 
 theorem candidate_budget_ok :
-    Wrela.Constitution.WithinBudget {lowered_lean} candidateCostBound := by
+    WrelaCore.Constitution.WithinBudget {lowered_lean} candidateCostBound := by
   change WithinBudget (.machine specD) candidateCostBound
   refine ⟨by decide, by decide, ?_⟩
   simp only [specD, CostBound.totalSteps, CostBound.eval, CostVec.total, AxisBound.eval,
@@ -1054,7 +1054,7 @@ private theorem seats_reach_lowMask (k : Nat) (hk : k ≤ 64) :
   | succ k ih => exact ReachableFromInit.step (ih (by omega)) (seats_reserve_step k (by omega))
 
 theorem spec_non_vacuous :
-    Wrela.Constitution.NonVacuous {lowered_lean} := by
+    WrelaCore.Constitution.NonVacuous {lowered_lean} := by
   change NonVacuous (.machine specD)
   have hreach0 : ReachableFromInit specD [0#64] := seats_reach_lowMask 0 (by omega)
   have hreach1 : ReachableFromInit specD [1#64] := by

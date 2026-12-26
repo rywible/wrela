@@ -524,7 +524,7 @@ fn cas_refutation_head_persistence_tamper_detection_recovery_and_gc_reachability
     let sol_raw = b"{\"solution\":\"SpecImpossible_proof\"}\n".to_vec();
     let ch_zst = CasStore::encode_export_for_storage(&ch_raw).unwrap();
     let sol_zst = CasStore::encode_export_for_storage(&sol_raw).unwrap();
-    let sol_src = b"import Wrela.Constitution.Lift\ntheorem spec_impossible : True := trivial\n".to_vec();
+    let sol_src = b"import WrelaCore.Constitution.Lift\ntheorem spec_impossible : True := trivial\n".to_vec();
 
     let spec_digest = sha256(&spec_bytes);
     let ch_digest = sha256(&ch_zst);
@@ -858,19 +858,19 @@ fn live_six_kernel_refutation_proof_verification_and_cas_admission() {
     let bid = checked.behavior_id;
 
     let challenge = emit_refute_challenge_lean(&spec).expect("emit refute challenge");
-    assert!(challenge.contains("import Wrela.Constitution.Lift"));
-    assert!(challenge.contains("Wrela.Constitution.Lift.SpecImpossible ("));
+    assert!(challenge.contains("import WrelaCore.Constitution.Lift"));
+    assert!(challenge.contains("WrelaCore.Constitution.Lift.SpecImpossible ("));
 
     // Extract the exact spec term from Challenge.lean so Solution proves the exact same statement.
     let spec_term = wrela_spec::emit_wrela_spec_lean(&spec);
     let valid_solution = format!(
-        r#"import Wrela.Constitution.Lift
+        r#"import WrelaCore.Constitution.Lift
 
-open Wrela.Semantics
-open Wrela.Constitution.Lift
+open WrelaCore.Semantics
+open WrelaCore.Constitution.Lift
 
 theorem spec_impossible :
-    Wrela.Constitution.Lift.SpecImpossible ({spec_term}) := by
+    WrelaCore.Constitution.Lift.SpecImpossible ({spec_term}) := by
   refine ⟨{{ arrays := [], scalars := [2#64] }}, ?_, ?_⟩
   · refine ⟨by decide, by decide, fun h => absurd h (by decide), by decide, rfl, rfl, ?_, by decide, ?_⟩
     · intro i hi; cases hi
@@ -894,9 +894,9 @@ theorem spec_impossible :
 
     // 5a. Negative check: a `sorry`-backed refutation cheat MUST be rejected!
     let sorry_solution = format!(
-        "import Wrela.Constitution.Lift\n\
+        "import WrelaCore.Constitution.Lift\n\
 theorem spec_impossible :\n\
-    Wrela.Constitution.Lift.SpecImpossible ({spec_term}) := sorry\n"
+    WrelaCore.Constitution.Lift.SpecImpossible ({spec_term}) := sorry\n"
     );
     assert!(
         verify_refutation_proof(&root, &spec, Some(&sorry_solution), None, &[]).is_err(),
@@ -1002,8 +1002,8 @@ fn live_six_kernel_prior_epoch_receipt_lifting_into_cas_and_qemu_exec() {
     // Quick sanity check on emitted lift challenge + solution Lean sources
     let lift_ch = emit_lift_challenge_lean(&checked.lowered, &words, &cost_bound).unwrap();
     let lift_sol = emit_lift_solution_lean(&checked.lowered, &words, &cost_bound).unwrap();
-    assert!(lift_ch.contains("Wrela.Constitution.Lift.TotalCorrectV3"));
-    assert!(lift_sol.contains("Wrela.Constitution.Lift.totalCorrect_v2_to_v3"));
+    assert!(lift_ch.contains("WrelaCore.Constitution.Lift.TotalCorrectLifted"));
+    assert!(lift_sol.contains("WrelaCore.Constitution.Lift.totalCorrect_lift"));
 
     // Seed a simulated prior-epoch v2 verified AppAdmission receipt in `.cas/`
     let cas_dir = fresh_temp_dir("live_lift_cas");
@@ -1331,7 +1331,7 @@ fn audit_g_c2_refutation_rejects_mismatched_spec_bytes_behavior_id_and_lowered_s
         argmin_checked.behavior_id,
         &imp_checked.lowered,
         &argmin_bytes,
-        Some("import Wrela.Constitution.Lift\n"),
+        Some("import WrelaCore.Constitution.Lift\n"),
         None,
         &[],
         None,
@@ -1348,7 +1348,7 @@ fn audit_g_c2_refutation_rejects_mismatched_spec_bytes_behavior_id_and_lowered_s
         argmin_checked.behavior_id,
         &imp_checked.lowered,
         &imp_bytes,
-        Some("import Wrela.Constitution.Lift\n"),
+        Some("import WrelaCore.Constitution.Lift\n"),
         None,
         &[],
         None,
@@ -1366,7 +1366,7 @@ fn audit_g_c2_refutation_rejects_mismatched_spec_bytes_behavior_id_and_lowered_s
         imp_checked.behavior_id,
         &hand_spec,
         &imp_bytes,
-        Some("import Wrela.Constitution.Lift\n"),
+        Some("import WrelaCore.Constitution.Lift\n"),
         None,
         &[],
         None,
@@ -1383,7 +1383,7 @@ fn audit_g_c2_refutation_rejects_mismatched_spec_bytes_behavior_id_and_lowered_s
         imp_checked.behavior_id,
         &imp_checked.lowered,
         &[0xff, 0xfe, 0x00],
-        Some("import Wrela.Constitution.Lift\n"),
+        Some("import WrelaCore.Constitution.Lift\n"),
         None,
         &[],
         None,
@@ -1399,7 +1399,7 @@ fn audit_g_c2_refutation_rejects_mismatched_spec_bytes_behavior_id_and_lowered_s
         imp_checked.behavior_id,
         &imp_checked.lowered,
         b"spec broken {{{",
-        Some("import Wrela.Constitution.Lift\n"),
+        Some("import WrelaCore.Constitution.Lift\n"),
         None,
         &[],
         None,
@@ -1411,7 +1411,7 @@ fn audit_g_c2_refutation_rejects_mismatched_spec_bytes_behavior_id_and_lowered_s
 
     // H5: Public `emit_refute_challenge_lean` defensively wraps the spec term in parentheses.
     let ch = emit_refute_challenge_lean(&imp_checked.lowered).unwrap();
-    assert!(ch.contains("Wrela.Constitution.Lift.SpecImpossible (("));
+    assert!(ch.contains("WrelaCore.Constitution.Lift.SpecImpossible (("));
 
     let _ = fs::remove_dir_all(&cas_dir);
 }
@@ -1447,7 +1447,7 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
     let lift_pf_raw = b"{\"lift_pf\":1}";
     let lift_ch_zst = CasStore::encode_export_for_storage(lift_ch_raw).unwrap();
     let lift_pf_zst = CasStore::encode_export_for_storage(lift_pf_raw).unwrap();
-    let lift_sol_src = b"import Wrela.Constitution.Lift\n";
+    let lift_sol_src = b"import WrelaCore.Constitution.Lift\n";
 
     let mk_app_receipt = |kid: KernelId,
                           checker_mode: &str,
@@ -2003,39 +2003,40 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
 }
 
 // ---------------------------------------------------------------------------
-// 10. Audit-G M4 Regression: `wrela_lift_oleans_fresh` Walks All Wrela/**/*.lean
+// 10. Audit-G M4 Regression: `wrela_lift_oleans_fresh` Walks All WrelaCore/**/*.lean
 // ---------------------------------------------------------------------------
 
 #[test]
 fn audit_g_m4_wrela_lift_oleans_fresh_walks_all_sources_excluding_diff_runner() {
     let dir = fresh_temp_dir("m4_lift_fresh");
     let olean_root = dir.join(".lake/build/lib/lean");
-    fs::create_dir_all(dir.join("Wrela/Constitution")).unwrap();
-    fs::create_dir_all(dir.join("Wrela/Core")).unwrap();
-    fs::create_dir_all(dir.join("Wrela/Isa")).unwrap();
-    fs::create_dir_all(olean_root.join("Wrela/Constitution")).unwrap();
-    fs::create_dir_all(olean_root.join("Wrela/Core")).unwrap();
-    fs::create_dir_all(olean_root.join("Wrela/Isa")).unwrap();
+    fs::create_dir_all(dir.join("lean/core/WrelaCore/Constitution")).unwrap();
+    fs::create_dir_all(dir.join("lean/core/WrelaCore/Core")).unwrap();
+    fs::create_dir_all(dir.join("lean/targets/WrelaTargets/Isa")).unwrap();
+    fs::create_dir_all(dir.join("lean/ci/WrelaCI")).unwrap();
+    fs::create_dir_all(olean_root.join("WrelaCore/Constitution")).unwrap();
+    fs::create_dir_all(olean_root.join("WrelaCore/Core")).unwrap();
+    fs::create_dir_all(olean_root.join("WrelaTargets/Isa")).unwrap();
 
-    fs::write(dir.join("Wrela.lean"), b"import Wrela.Constitution.Bridge\n").unwrap();
+    fs::write(dir.join("lean/core/WrelaCore.lean"), b"import WrelaCore.Constitution.Bridge\n").unwrap();
     fs::write(dir.join("lakefile.toml"), b"name = \"wrela\"\n").unwrap();
     fs::write(dir.join("lake-manifest.json"), b"{}\n").unwrap();
     fs::write(dir.join("lean-toolchain"), b"leanprover/lean4:v4.37.1\n").unwrap();
-    fs::write(dir.join("Wrela/Constitution/Bridge.lean"), b"-- bridge\n").unwrap();
+    fs::write(dir.join("lean/core/WrelaCore/Constitution/Bridge.lean"), b"-- bridge\n").unwrap();
     fs::write(
-        dir.join("Wrela/Constitution/Lift.lean"),
-        b"import Wrela.Constitution.Bridge\nimport Wrela.Core.DataAndStreams\n",
+        dir.join("lean/core/WrelaCore/Constitution/Lift.lean"),
+        b"import WrelaCore.Constitution.Bridge\nimport WrelaCore.Core.DataAndStreams\n",
     )
     .unwrap();
-    fs::write(dir.join("Wrela/Core/DataAndStreams.lean"), b"-- core\n").unwrap();
-    fs::write(dir.join("Wrela/Isa/DiffRunner.lean"), b"-- diff runner\n").unwrap();
-    fs::write(dir.join("Wrela/Isa/Quantum.lean"), b"-- unrelated exotic\n").unwrap();
+    fs::write(dir.join("lean/core/WrelaCore/Core/DataAndStreams.lean"), b"-- core\n").unwrap();
+    fs::write(dir.join("lean/ci/WrelaCI/DiffRunner.lean"), b"-- diff runner\n").unwrap();
+    fs::write(dir.join("lean/targets/WrelaTargets/Isa/Quantum.lean"), b"-- unrelated exotic\n").unwrap();
 
     for o in [
-        "Wrela.olean",
-        "Wrela/Constitution/Bridge.olean",
-        "Wrela/Constitution/Lift.olean",
-        "Wrela/Core/DataAndStreams.olean",
+        "WrelaCore.olean",
+        "WrelaCore/Constitution/Bridge.olean",
+        "WrelaCore/Constitution/Lift.olean",
+        "WrelaCore/Core/DataAndStreams.olean",
     ] {
         fs::write(olean_root.join(o), b"olean").unwrap();
     }
@@ -2044,27 +2045,27 @@ fn audit_g_m4_wrela_lift_oleans_fresh_walks_all_sources_excluding_diff_runner() 
     record_trusted_olean_manifest(&dir, OleanTarget::Lift).unwrap();
     assert!(wrela_lift_oleans_fresh(&dir));
 
-    // Touching excluded `Wrela/Isa/DiffRunner.lean` or unimported exotic `Quantum.lean` MUST NOT invalidate freshness!
-    fs::write(dir.join("Wrela/Isa/DiffRunner.lean"), b"-- modified diff runner\n").unwrap();
-    fs::write(dir.join("Wrela/Isa/Quantum.lean"), b"-- modified quantum\n").unwrap();
+    // Touching excluded `lean/ci/WrelaCI/DiffRunner.lean` or unimported target `Quantum.lean` MUST NOT invalidate freshness!
+    fs::write(dir.join("lean/ci/WrelaCI/DiffRunner.lean"), b"-- modified diff runner\n").unwrap();
+    fs::write(dir.join("lean/targets/WrelaTargets/Isa/Quantum.lean"), b"-- modified quantum\n").unwrap();
     assert!(wrela_lift_oleans_fresh(&dir));
 
-    // Modifying a transitive dependency (`Wrela/Core/DataAndStreams.lean`) MUST invalidate freshness!
-    fs::write(dir.join("Wrela/Core/DataAndStreams.lean"), b"-- modified core\n").unwrap();
+    // Modifying a transitive dependency (`lean/core/WrelaCore/Core/DataAndStreams.lean`) MUST invalidate freshness!
+    fs::write(dir.join("lean/core/WrelaCore/Core/DataAndStreams.lean"), b"-- modified core\n").unwrap();
     assert!(
         !wrela_lift_oleans_fresh(&dir),
         "modifying transitive dependency MUST invalidate Lift cryptographic manifest"
     );
 
     // Re-recording trusted manifest after rebuild restores freshness.
-    fs::write(olean_root.join("Wrela/Core/DataAndStreams.olean"), b"olean2").unwrap();
-    fs::write(olean_root.join("Wrela/Constitution/Lift.olean"), b"olean2").unwrap();
+    fs::write(olean_root.join("WrelaCore/Core/DataAndStreams.olean"), b"olean2").unwrap();
+    fs::write(olean_root.join("WrelaCore/Constitution/Lift.olean"), b"olean2").unwrap();
     record_trusted_olean_manifest(&dir, OleanTarget::Lift).unwrap();
     assert!(wrela_lift_oleans_fresh(&dir));
 
     // P0 §1.4: Poisoning `Lift.olean` (even with newer mtime!) MUST invalidate freshness!
     std::thread::sleep(std::time::Duration::from_millis(20));
-    fs::write(olean_root.join("Wrela/Constitution/Lift.olean"), b"POISONED").unwrap();
+    fs::write(olean_root.join("WrelaCore/Constitution/Lift.olean"), b"POISONED").unwrap();
     assert!(
         !wrela_lift_oleans_fresh(&dir),
         "P0 §1.4: poisoned Lift.olean with bumped mtime MUST fail SHA-256 manifest verification"
@@ -2464,41 +2465,41 @@ fn audit_g_m2_m3_l3_intent_parser_and_runner_hardening() {
 
 // ---------------------------------------------------------------------------
 // 13. Bridge-3: `wrela_v3_semantics_oleans_fresh` + Live 6/6-Kernel Native v3
-//     `SpecImpossibleV3` Refutation & Vocab-Only Fail-Closed Verification
+//     `SpecImpossibleExt` Refutation & Vocab-Only Fail-Closed Verification
 // ---------------------------------------------------------------------------
 
 #[test]
 fn bridge3_wrela_v3_semantics_oleans_fresh_walks_all_sources_excluding_diff_runner() {
     let dir = fresh_temp_dir("bridge3_v3_fresh");
     let olean_root = dir.join(".lake/build/lib/lean");
-    fs::create_dir_all(dir.join("Wrela/Constitution")).unwrap();
-    fs::create_dir_all(dir.join("Wrela/Core")).unwrap();
-    fs::create_dir_all(dir.join("Wrela/Isa")).unwrap();
-    fs::create_dir_all(olean_root.join("Wrela/Constitution")).unwrap();
-    fs::create_dir_all(olean_root.join("Wrela/Core")).unwrap();
+    fs::create_dir_all(dir.join("lean/core/WrelaCore/Constitution")).unwrap();
+    fs::create_dir_all(dir.join("lean/core/WrelaCore/Core")).unwrap();
+    fs::create_dir_all(dir.join("lean/ci/WrelaCI")).unwrap();
+    fs::create_dir_all(olean_root.join("WrelaCore/Constitution")).unwrap();
+    fs::create_dir_all(olean_root.join("WrelaCore/Core")).unwrap();
 
-    fs::write(dir.join("Wrela.lean"), b"import Wrela.Constitution.Bridge\n").unwrap();
+    fs::write(dir.join("lean/core/WrelaCore.lean"), b"import WrelaCore.Constitution.Bridge\n").unwrap();
     fs::write(dir.join("lakefile.toml"), b"name = \"wrela\"\n").unwrap();
     fs::write(dir.join("lean-toolchain"), b"leanprover/lean4:v4.37.1\n").unwrap();
-    fs::write(dir.join("Wrela/Constitution/Bridge.lean"), b"-- bridge\n").unwrap();
+    fs::write(dir.join("lean/core/WrelaCore/Constitution/Bridge.lean"), b"-- bridge\n").unwrap();
     fs::write(
-        dir.join("Wrela/Constitution/V3Semantics.lean"),
-        b"import Wrela.Constitution.Bridge\nimport Wrela.Core.DataAndStreams\n",
+        dir.join("lean/core/WrelaCore/Constitution/ExtendedSpec.lean"),
+        b"import WrelaCore.Constitution.Bridge\nimport WrelaCore.Core.DataAndStreams\n",
     )
     .unwrap();
-    fs::write(dir.join("Wrela/Core/DataAndStreams.lean"), b"-- core\n").unwrap();
-    fs::write(dir.join("Wrela/Isa/DiffRunner.lean"), b"-- diff runner\n").unwrap();
+    fs::write(dir.join("lean/core/WrelaCore/Core/DataAndStreams.lean"), b"-- core\n").unwrap();
+    fs::write(dir.join("lean/ci/WrelaCI/DiffRunner.lean"), b"-- diff runner\n").unwrap();
 
     assert!(
         !wrela_v3_semantics_oleans_fresh(&dir),
-        "missing V3Semantics.olean must not report fresh"
+        "missing ExtendedSpec.olean must not report fresh"
     );
 
     for o in [
-        "Wrela.olean",
-        "Wrela/Constitution/Bridge.olean",
-        "Wrela/Constitution/V3Semantics.olean",
-        "Wrela/Core/DataAndStreams.olean",
+        "WrelaCore.olean",
+        "WrelaCore/Constitution/Bridge.olean",
+        "WrelaCore/Constitution/ExtendedSpec.olean",
+        "WrelaCore/Core/DataAndStreams.olean",
     ] {
         fs::write(olean_root.join(o), b"olean").unwrap();
     }
@@ -2509,21 +2510,21 @@ fn bridge3_wrela_v3_semantics_oleans_fresh_walks_all_sources_excluding_diff_runn
     record_trusted_olean_manifest(&dir, OleanTarget::V3Semantics).unwrap();
     assert!(wrela_v3_semantics_oleans_fresh(&dir));
 
-    // Touching excluded `Wrela/Isa/DiffRunner.lean` MUST NOT invalidate freshness!
-    fs::write(dir.join("Wrela/Isa/DiffRunner.lean"), b"-- modified diff runner\n").unwrap();
+    // Touching excluded `lean/ci/WrelaCI/DiffRunner.lean` MUST NOT invalidate freshness!
+    fs::write(dir.join("lean/ci/WrelaCI/DiffRunner.lean"), b"-- modified diff runner\n").unwrap();
     assert!(wrela_v3_semantics_oleans_fresh(&dir));
 
-    // Modifying any transitive `Wrela/**/*.lean` source MUST invalidate freshness!
-    fs::write(dir.join("Wrela/Core/DataAndStreams.lean"), b"-- modified core\n").unwrap();
+    // Modifying any transitive `lean/core/WrelaCore/**/*.lean` source MUST invalidate freshness!
+    fs::write(dir.join("lean/core/WrelaCore/Core/DataAndStreams.lean"), b"-- modified core\n").unwrap();
     assert!(
         !wrela_v3_semantics_oleans_fresh(&dir),
-        "modifying Wrela/Core/DataAndStreams.lean MUST fail freshness check"
+        "modifying lean/core/WrelaCore/Core/DataAndStreams.lean MUST fail freshness check"
     );
 
     // Re-recording manifest restores freshness.
-    fs::write(olean_root.join("Wrela/Core/DataAndStreams.olean"), b"olean2").unwrap();
+    fs::write(olean_root.join("WrelaCore/Core/DataAndStreams.olean"), b"olean2").unwrap();
     fs::write(
-        olean_root.join("Wrela/Constitution/V3Semantics.olean"),
+        olean_root.join("WrelaCore/Constitution/ExtendedSpec.olean"),
         b"olean2",
     )
     .unwrap();
@@ -2557,7 +2558,7 @@ fn bridge3_live_six_kernel_native_v3_refutation_and_vocab_fail_closed() {
         vocab_checked.behavior_id,
         &vocab_checked.lowered,
         &vocab_bytes,
-        Some("import Wrela.Constitution.V3Semantics\n"),
+        Some("import WrelaCore.Constitution.ExtendedSpec\n"),
         None,
         &[],
         None,
@@ -2594,9 +2595,9 @@ deploy impossible_bytes_v3 {
 
     // Negative check: `sorry` cheat MUST fail 6-kernel verification!
     let sorry_sol = format!(
-        "import Wrela.Constitution.V3Semantics\n\
+        "import WrelaCore.Constitution.ExtendedSpec\n\
 theorem spec_impossible :\n\
-    Wrela.Constitution.V3Semantics.SpecImpossibleV3 ({spec_term}) := sorry\n"
+    WrelaCore.Constitution.ExtendedSpec.SpecImpossibleExt ({spec_term}) := sorry\n"
     );
     assert!(
         verify_refutation_proof_v3(&root, v3_spec, Some(&sorry_sol), None, &[]).is_err(),
@@ -2605,29 +2606,29 @@ theorem spec_impossible :\n\
 
     // Positive live 6/6-kernel verification + atomic CAS admission into `.cas/heads/refutation/<bid>`!
     let valid_sol = format!(
-        r#"import Wrela.Constitution.V3Semantics
+        r#"import WrelaCore.Constitution.ExtendedSpec
 
-open Wrela.Constitution.V3Semantics
+open WrelaCore.Constitution.ExtendedSpec
 
 theorem spec_impossible :
-    Wrela.Constitution.V3Semantics.SpecImpossibleV3 ({spec_term}) := by
+    WrelaCore.Constitution.ExtendedSpec.SpecImpossibleExt ({spec_term}) := by
   refine Or.inl ⟨[.bytes [0, 0]], ?_, ?_⟩
   · refine ⟨by decide, (fun _ hp => by cases hp), ⟨rfl, fun i hi _ => ?_⟩, (fun _ hr => by cases hr)⟩
     have hi0 : i = 0 := by simp at hi; omega
     subst hi0
     rfl
   · intro out hvalid
-    have hens := v3PureSpecHolds_implies_ensures hvalid
+    have hens := extPureSpecHolds_implies_ensures hvalid
     rcases out with _ | ⟨ov, _ | _⟩
     · cases hens.1.1
     · have h0 := hens.2 _ (List.mem_singleton.mpr rfl)
-      simp only [evalV3Pred, V3_EVAL_FUEL, evalV3PredValAux, v3PureEnv] at h0
-      have hq : v3ExprHasTypedQuantIn [] V3_QUANT_SCAN_FUEL
-          (V3Expr.binOp .and
-            (V3Expr.binOp .lt ((V3Expr.var "b").index (.u64Lit 0#64)) ((V3Expr.var "b").index (.u64Lit 1#64)))
-            (V3Expr.binOp .lt ((V3Expr.var "b").index (.u64Lit 1#64)) ((V3Expr.var "b").index (.u64Lit 0#64)))) = false := by decide
-      simp [hq, evalV3Expr, v3EntropyBindings, V3Env.lookup, evalV3Params,
-            lookupStr, v3ValOrd, v3ValToNat?] at h0
+      simp only [evalExtPred, EXT_EVAL_FUEL, evalExtPredValAux, extPureEnv] at h0
+      have hq : extExprHasTypedQuantIn [] EXT_QUANT_SCAN_FUEL
+          (ExtExpr.binOp .and
+            (ExtExpr.binOp .lt ((ExtExpr.var "b").index (.u64Lit 0#64)) ((ExtExpr.var "b").index (.u64Lit 1#64)))
+            (ExtExpr.binOp .lt ((ExtExpr.var "b").index (.u64Lit 1#64)) ((ExtExpr.var "b").index (.u64Lit 0#64)))) = false := by decide
+      simp [hq, evalExtExpr, extEntropyBindings, ExtEnv.lookup, evalExtParams,
+            lookupStr, extValOrd, extValToNat?] at h0
     · cases hens.1.1
 "#
     );
@@ -2645,7 +2646,7 @@ theorem spec_impossible :
         None,
         kid,
     )
-    .expect("native v3 SpecImpossibleV3 proof MUST pass ALL 6/6 independent sandboxed kernels");
+    .expect("native v3 SpecImpossibleExt proof MUST pass ALL 6/6 independent sandboxed kernels");
 
     assert!(admitted.verdict.accepted);
     assert!(admitted.verdict.sandboxed);

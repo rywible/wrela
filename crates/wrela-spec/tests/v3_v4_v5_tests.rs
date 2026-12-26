@@ -1846,8 +1846,8 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
             let v2_chal = checked
                 .emit_challenge_lean(&dummy_words, &dummy_cost)
                 .unwrap_or_else(|e| panic!("v2 emit_challenge_lean failed on {rel_str}: {e}"));
-            assert!(v2_chal.contains("import Wrela.Constitution.Bridge"));
-            assert!(v2_chal.contains("Wrela.Constitution.TotalCorrect"));
+            assert!(v2_chal.contains("import WrelaCore.Constitution.Bridge"));
+            assert!(v2_chal.contains("WrelaCore.Constitution.TotalCorrect"));
             assert!(
                 checked.emit_v3_challenge_lean(&dummy_words, &dummy_cost).is_err(),
                 "pure v2 spec {rel_str} must not emit v3 Challenge.lean via CheckedSpec"
@@ -1975,27 +1975,27 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
             .unwrap();
         assert_eq!(chal, chal_via_method);
 
-        assert!(chal.starts_with("import Wrela.Constitution.V3Semantics\n"));
+        assert!(chal.starts_with("import WrelaCore.Constitution.ExtendedSpec\n"));
         assert!(chal.contains("def candidateWords : List (BitVec 32) := sorry"));
-        assert!(chal.contains("def candidateCostBound : Wrela.Constitution.CostBound := sorry"));
+        assert!(chal.contains("def candidateCostBound : WrelaCore.Constitution.CostBound := sorry"));
         assert!(chal.contains("theorem candidate_words_exact :"));
         assert!(chal.contains("theorem candidate_cost_exact :"));
-        assert!(chal.contains("Wrela.Constitution.V3Semantics.TotalCorrectV3Spec ("));
-        assert!(chal.contains("Wrela.Constitution.V3Semantics.WithinBudgetV3Spec ("));
-        assert!(chal.contains("Wrela.Constitution.V3Semantics.NonVacuousV3 ("));
+        assert!(chal.contains("WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec ("));
+        assert!(chal.contains("WrelaCore.Constitution.ExtendedSpec.WithinBudgetExtSpec ("));
+        assert!(chal.contains("WrelaCore.Constitution.ExtendedSpec.NonVacuousExt ("));
         assert!(chal.contains(&spec_lean));
         assert!(chal.contains(&deploy_lean));
         // Audit-J1 global invariants across all 27 executable v3/v4/v5 specs:
         assert!(
-            !spec_lean.contains("V3Type.entropy 0"),
+            !spec_lean.contains("ExtType.entropy 0"),
             "{rel_str}: unsized Entropy must lower to canonical 16 words, never 0"
         );
         assert!(
-            !spec_lean.contains("V3Type.named \"Principal\"")
-                && !spec_lean.contains("V3Type.named \"FaultModel\"")
-                && !spec_lean.contains("V3Type.named \"NetworkModel\"")
-                && !spec_lean.contains("V3Type.named \"Refines\""),
-            "{rel_str}: ill-typed synthetic V3ParamDecl must never be emitted"
+            !spec_lean.contains("ExtType.named \"Principal\"")
+                && !spec_lean.contains("ExtType.named \"FaultModel\"")
+                && !spec_lean.contains("ExtType.named \"NetworkModel\"")
+                && !spec_lean.contains("ExtType.named \"Refines\""),
+            "{rel_str}: ill-typed synthetic ExtParamDecl must never be emitted"
         );
         assert!(
             deploy_lean.contains("expectedStepBudget := "),
@@ -2004,9 +2004,9 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
 
         let refute = emit_v3_refute_challenge_lean(v3);
         assert_eq!(refute, checked.emit_v3_refute_challenge_lean().unwrap());
-        assert!(refute.starts_with("import Wrela.Constitution.V3Semantics\n"));
+        assert!(refute.starts_with("import WrelaCore.Constitution.ExtendedSpec\n"));
         assert!(refute.contains("theorem spec_impossible :"));
-        assert!(refute.contains("Wrela.Constitution.V3Semantics.SpecImpossibleV3 ("));
+        assert!(refute.contains("WrelaCore.Constitution.ExtendedSpec.SpecImpossibleExt ("));
         assert!(refute.contains(&spec_lean));
 
         if let Ok(dump_dir) = std::env::var("WRELA_DUMP_V3_CHALLENGES") {
@@ -2028,6 +2028,60 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
 }
 
 #[test]
+fn v3_challenge_lean_wires_live_domain_hooks_for_physics_and_crn_only() {
+    let dummy_words = [0x0000_8067u32];
+    let dummy_cost = CostBound::from_linear(0, 1, 0, 0, 0, 1, 0, 0);
+
+    // 1. Physics spec (`optics_pbr_cel.wrela`) MUST import `WrelaTargets.Domains.PhysicsBridge`
+    //    and wire `physicsDomainHooks` live into all 3 challenge theorems + refutation theorem.
+    let optics = check_source(
+        include_str!("../../../specs/v4/optics_pbr_cel.wrela"),
+        DEFAULTS,
+    )
+    .expect("check optics_pbr_cel.wrela");
+    let optics_chal = optics
+        .emit_v3_challenge_lean(&dummy_words, &dummy_cost)
+        .expect("emit optics challenge");
+    assert!(optics_chal.contains("import WrelaCore.Constitution.ExtendedSpec\nimport WrelaTargets.Domains.PhysicsBridge\n"));
+    assert!(optics_chal.contains("WrelaTargets.Domains.PhysicsBridge.physicsDomainHooks := sorry"));
+    assert!(!optics_chal.contains("WrelaTargets.Domains.PopulationCrn"));
+    let optics_refute = optics.emit_v3_refute_challenge_lean().unwrap();
+    assert!(optics_refute.contains("import WrelaTargets.Domains.PhysicsBridge\n"));
+    assert!(optics_refute.contains("WrelaTargets.Domains.PhysicsBridge.physicsDomainHooks := sorry"));
+
+    // 2. CRN spec (`crn_majority.wrela`) MUST import `WrelaTargets.Domains.PopulationCrn`
+    //    and wire `crnDomainHooks` live into all 3 challenge theorems + refutation theorem.
+    let crn = check_source(
+        include_str!("../../../specs/v5/crn_majority.wrela"),
+        DEFAULTS,
+    )
+    .expect("check crn_majority.wrela");
+    let crn_chal = crn
+        .emit_v3_challenge_lean(&dummy_words, &dummy_cost)
+        .expect("emit crn challenge");
+    assert!(crn_chal.contains("import WrelaCore.Constitution.ExtendedSpec\nimport WrelaTargets.Domains.PopulationCrn\n"));
+    assert!(crn_chal.contains("WrelaTargets.Domains.PopulationCrn.crnDomainHooks := sorry"));
+    assert!(!crn_chal.contains("WrelaTargets.Domains.PhysicsBridge"));
+    let crn_refute = crn.emit_v3_refute_challenge_lean().unwrap();
+    assert!(crn_refute.contains("import WrelaTargets.Domains.PopulationCrn\n"));
+    assert!(crn_refute.contains("WrelaTargets.Domains.PopulationCrn.crnDomainHooks := sorry"));
+
+    // 3. Core spec (`bytes_filter.wrela`) MUST import ONLY `WrelaCore.Constitution.ExtendedSpec`
+    //    with ZERO `WrelaTargets` imports.
+    let core = check_source(
+        include_str!("../../../specs/v3/bytes_filter.wrela"),
+        DEFAULTS,
+    )
+    .expect("check bytes_filter.wrela");
+    let core_chal = core
+        .emit_v3_challenge_lean(&dummy_words, &dummy_cost)
+        .expect("emit core challenge");
+    assert!(core_chal.starts_with("import WrelaCore.Constitution.ExtendedSpec\n\n"));
+    assert!(!core_chal.contains("WrelaTargets"));
+    assert!(!core_chal.contains("DomainHooks"));
+}
+
+#[test]
 fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
     // 1. Pure with causalDo + hyperField + entropies (causal_pricing.wrela)
     let causal = check_source(
@@ -2045,8 +2099,8 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
     assert_eq!(cp.ensures.len(), 2);
     assert_eq!(cp.hypers.len(), 2);
     let causal_lean = causal.emit_v3_spec_lean().unwrap();
-    assert!(causal_lean.contains("V3Expr.causalDo"));
-    assert!(causal_lean.contains("V3Expr.hyperField"));
+    assert!(causal_lean.contains("ExtExpr.causalDo"));
+    assert!(causal_lean.contains("ExtExpr.hyperField"));
 
     // 2. Machine with secret state, recover, hyper, declassify (sealed_auction.wrela)
     let auction = check_source(
@@ -2064,8 +2118,8 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
     assert_eq!(am.hypers.len(), 1);
     assert_eq!(am.handlers.len(), 2);
     let auction_lean = auction.emit_v3_spec_lean().unwrap();
-    assert!(auction_lean.contains("V3Secrecy.sec"));
-    assert!(auction_lean.contains("V3Stmt.declassify"));
+    assert!(auction_lean.contains("ExtSecrecy.sec"));
+    assert!(auction_lean.contains("ExtStmt.declassify"));
 
     // 3. Machine with persist_barrier + top-level hyperproperty (sec_hw_enclave.wrela)
     let enclave = check_source(
@@ -2079,8 +2133,8 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
     assert_eq!(em.hypers.len(), 1);
     assert_eq!(em.handlers.len(), 3);
     let enclave_lean = enclave.emit_v3_spec_lean().unwrap();
-    assert!(enclave_lean.contains("V3Stmt.persistBarrier"));
-    assert!(enclave_lean.contains("V3Expr.hyperField"));
+    assert!(enclave_lean.contains("ExtStmt.persistBarrier"));
+    assert!(enclave_lean.contains("ExtExpr.hyperField"));
 
     // 4. Machine with top-level extern port canonical formal assumptions (baremetal_virtio_os.wrela)
     let os = check_source(
@@ -2112,7 +2166,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
     assert_eq!(sm.recovers.len(), 1);
     assert_eq!(sm.recovers[0].steps, 2);
     assert_eq!(sm.recovers[0].via_handler.as_deref(), Some("scrub"));
-    assert!(stab.emit_v3_spec_lean().unwrap().contains("V3Stmt.ifElse"));
+    assert!(stab.emit_v3_spec_lean().unwrap().contains("ExtStmt.ifElse"));
 
     // 6. Pure with inductive predicate lowered into defs (graph_shortest_path.wrela)
     let gsp = check_source(
@@ -2221,7 +2275,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
     assert_eq!(zp.defs.len(), 6);
     assert_eq!(zp.ensures.len(), 5);
     assert_eq!(zp.hypers.len(), 1);
-    assert!(zk.emit_v3_spec_lean().unwrap().contains("V3Expr.forallTyped"));
+    assert!(zk.emit_v3_spec_lean().unwrap().contains("ExtExpr.forallTyped"));
 }
 
 #[test]
@@ -2357,8 +2411,8 @@ fn v3_spec_lean_strict_deploy_and_label_invariance() {
     assert_eq!(lean_a, lean_b);
     assert!(!lean_a.contains("untrusted label alpha"));
     assert!(!lean_b.contains("COMPLETELY DIFFERENT"));
-    assert!(lean_a.contains("V3BinOp.ge"));
-    assert!(lean_a.contains("(Wrela.Constitution.V3Semantics.V3Expr.var \"hw_ready\")"));
+    assert!(lean_a.contains("ExtBinOp.ge"));
+    assert!(lean_a.contains("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var \"hw_ready\")"));
 }
 
 #[test]
@@ -2562,8 +2616,8 @@ fn audit_j1_c1_unsized_entropy_lowers_to_canonical_16_words() {
         "Entropy type param must lower to canonical len=16"
     );
     let lean = crn.emit_v3_spec_lean().unwrap();
-    assert!(lean.contains("V3Type.entropy 16"));
-    assert!(!lean.contains("V3Type.entropy 0"));
+    assert!(lean.contains("ExtType.entropy 16"));
+    assert!(!lean.contains("ExtType.entropy 0"));
 }
 
 #[test]
@@ -2901,7 +2955,7 @@ deploy inline_rat_require {
     )
     .unwrap();
     let cheri_lean = cheri.emit_v3_spec_lean().unwrap();
-    assert!(cheri_lean.contains("V3BinOp.div"));
+    assert!(cheri_lean.contains("ExtBinOp.div"));
 }
 
 #[test]

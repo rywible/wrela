@@ -134,7 +134,7 @@ impl CheckedSpec {
         encode_deploy_wire(&self.ast, &self.lowered, &self.v3_meta)
     }
 
-    /// Emits the canonical `Wrela.Semantics.WrelaSpec` Lean 4.37.1 term.
+    /// Emits the canonical `WrelaCore.Semantics.WrelaSpec` Lean 4.37.1 term.
     pub fn emit_wrela_spec_lean(&self) -> String {
         emit_wrela_spec_lean(&self.lowered)
     }
@@ -148,7 +148,7 @@ impl CheckedSpec {
         emit_challenge_lean(&self.lowered, words, cost)
     }
 
-    /// Emits the canonical lossless `Wrela.Constitution.V3Semantics.V3Spec` Lean 4 term
+    /// Emits the canonical lossless `WrelaCore.Constitution.ExtendedSpec.ExtSpec` Lean 4 term
     /// for executable v3/v4/v5 specifications (rejects pure v2 and vocab-only files cleanly).
     pub fn emit_v3_spec_lean(&self) -> Result<String, SpecError> {
         let Some(ref v3) = self.lowered_v3 else {
@@ -163,7 +163,7 @@ impl CheckedSpec {
         Ok(emit_v3_spec_lean(v3))
     }
 
-    /// Emits the canonical `Wrela.Constitution.V3Semantics.DeployBudgetV3Spec` Lean 4 term
+    /// Emits the canonical `WrelaCore.Constitution.ExtendedSpec.DeployBudgetExtSpec` Lean 4 term
     /// for executable v3/v4/v5 specifications.
     pub fn emit_v3_deploy_budget_lean(&self) -> Result<String, SpecError> {
         let Some(ref deploy) = self.deploy_budget_v3 else {
@@ -178,7 +178,7 @@ impl CheckedSpec {
         Ok(emit_v3_deploy_budget_lean(deploy))
     }
 
-    /// Emits a lossless v3/v4/v5 `Challenge.lean` file targeting `Wrela.Constitution.V3Semantics`
+    /// Emits a lossless v3/v4/v5 `Challenge.lean` file targeting `WrelaCore.Constitution.ExtendedSpec`
     /// (rejects pure v2 and vocab-only libraries cleanly).
     pub fn emit_v3_challenge_lean(
         &self,
@@ -198,7 +198,7 @@ impl CheckedSpec {
     }
 
     /// Emits a lossless v3/v4/v5 refutation `Challenge.lean` file targeting
-    /// `Wrela.Constitution.V3Semantics.SpecImpossibleV3`.
+    /// `WrelaCore.Constitution.ExtendedSpec.SpecImpossibleExt`.
     pub fn emit_v3_refute_challenge_lean(&self) -> Result<String, SpecError> {
         let Some(ref v3) = self.lowered_v3 else {
             return Err(SpecError::VacuousSpec {
@@ -3401,7 +3401,7 @@ fn render_pure_english(
     if is_v3_behavior {
         let _ = writeln!(
             out,
-            "[PROVED] Static frontend checks (wrela): name resolution, typing, Fixed<S>, linearity, secrecy, and stratification verified; semantic postconditions and pointwise non-vacuity are lowered to V3Semantics and discharged by SMT/Lean."
+            "[PROVED] Static frontend checks (wrela): name resolution, typing, Fixed<S>, linearity, secrecy, and stratification verified; semantic postconditions and pointwise non-vacuity are lowered to ExtendedSpec and discharged by SMT/Lean."
         );
     } else {
         let _ = writeln!(
@@ -3659,7 +3659,7 @@ fn render_machine_english(
     if is_v3_behavior {
         let _ = writeln!(
             out,
-            "[PROVED] Static frontend checks (wrela): name resolution, typing, Fixed<S>, linearity, secrecy, and stratification verified; semantic invariants, per-handler non-vacuity, and rollback are lowered to V3Semantics and discharged by SMT/Lean."
+            "[PROVED] Static frontend checks (wrela): name resolution, typing, Fixed<S>, linearity, secrecy, and stratification verified; semantic invariants, per-handler non-vacuity, and rollback are lowered to ExtendedSpec and discharged by SMT/Lean."
         );
     } else {
         let mut guarantees = vec![
@@ -4160,7 +4160,7 @@ fn render_compose_english(
     if is_v3_behavior {
         let _ = writeln!(
             out,
-            "[PROVED] Static frontend checks (wrela): composition routes, exposes, acyclicity, secrecy, and boundaries verified; semantic invariants, per-handler non-vacuity, and product-state rollback are lowered to V3Semantics and discharged by SMT/Lean."
+            "[PROVED] Static frontend checks (wrela): composition routes, exposes, acyclicity, secrecy, and boundaries verified; semantic invariants, per-handler non-vacuity, and product-state rollback are lowered to ExtendedSpec and discharged by SMT/Lean."
         );
     } else {
         let _ = writeln!(

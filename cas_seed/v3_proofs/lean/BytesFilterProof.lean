@@ -6,25 +6,25 @@
      in exact original order into a dynamic length-prefixed buffer at `OUT_BASE`.
   2. Executes within `≤ 16 * len(data) + 32` RV64IM steps (`deploy bytes_filter`).
   3. Produces exact `packBytesToU64 (filterBytes data thresh)` in `OUT_BASE`, so
-     `Wrela.Core.DataAndStreams.unpackU64ToBytes` recovers the filtered `Bytes` bit-for-bit
+     `WrelaCore.Core.DataAndStreams.unpackU64ToBytes` recovers the filtered `Bytes` bit-for-bit
      via `unpackU64ToBytes_packBytesToU64`.
   4. Satisfies all three ensures of `specs/v3/bytes_filter.wrela`.
 
   ZERO `sorry`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
 -/
-import Wrela.Isa.Rv64
-import Wrela.Semantics
-import Wrela.Constitution.Bridge
-import Wrela.Core.DataAndStreams
+import WrelaCore.Isa.Rv64
+import WrelaCore.Semantics
+import WrelaCore.Constitution.Bridge
+import WrelaCore.Core.DataAndStreams
 import V3BinWords
 import V3Common
 
 namespace V3Proofs.BytesFilter
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution
-open Wrela.Core.DataAndStreams
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaCore.Constitution
+open WrelaCore.Core.DataAndStreams
 open V3BinWords
 open V3Common
 
@@ -607,7 +607,7 @@ theorem bytesFilter_rv64_correct (data : Bytes) (hlen : data.length ≤ 1024) (t
     simp only [CostVec.total, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at ha hm hb hd ⊢
     omega
 
-/-- Round-trip theorem binding the RV64IM output directly to `Wrela.Core.DataAndStreams.unpackU64ToBytes_packBytesToU64`:
+/-- Round-trip theorem binding the RV64IM output directly to `WrelaCore.Core.DataAndStreams.unpackU64ToBytes_packBytesToU64`:
     unpacking the RV64IM dynamic output buffer recovers `filterBytes data thresh` bit-for-bit! -/
 theorem bytesFilter_unpack_roundtrip (data : Bytes) (hlen : data.length ≤ 1024) (thresh : UInt8) :
     let inp : PureInput :=

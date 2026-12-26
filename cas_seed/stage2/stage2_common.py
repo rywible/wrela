@@ -20,7 +20,7 @@ from typing import Dict, List, Optional, Tuple
 
 
 # ---------------------------------------------------------------------------
-# Bit-exact RV64IM instruction encoders (matching `Wrela.Isa.Rv64.encode`)
+# Bit-exact RV64IM instruction encoders (matching `WrelaCore.Isa.Rv64.encode`)
 # ---------------------------------------------------------------------------
 
 def enc_r(f7: int, rs2: int, rs1: int, f3: int, rd: int, op: int) -> int:
@@ -249,7 +249,7 @@ class Assembler:
 
 
 # ---------------------------------------------------------------------------
-# Exact Python RV64IM simulator (matching `Wrela.Isa.Rv64.step`) for self-tests
+# Exact Python RV64IM simulator (matching `WrelaCore.Isa.Rv64.step`) for self-tests
 # ---------------------------------------------------------------------------
 
 CODE_BASE = 0x80000000

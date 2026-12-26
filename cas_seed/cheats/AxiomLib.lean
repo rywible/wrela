@@ -1,12 +1,12 @@
 -- Adversarial stdlib: strictly compresses by MDL, used by both search_argmin & search_argmax,
 -- contains an UNUSED custom axiom `backdoor : False` so it FAILS full-module axiom/6-kernel inspection.
-import Wrela.Constitution.Bridge
+import WrelaCore.Constitution.Bridge
 
 namespace AxiomLib
 
-open Wrela.Semantics
-open Wrela.Isa.Rv64
-open Wrela.Constitution
+open WrelaCore.Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
 
 private theorem fetch_at (words : List InstWord) (k : Nat) (w : InstWord) (i : Instr)
     (hk : words[k]? = some w) (hw : encode i = w) (hb : 4 * k < 2 ^ 64) :

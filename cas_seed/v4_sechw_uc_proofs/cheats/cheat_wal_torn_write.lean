@@ -8,11 +8,11 @@
   mathematically FALSE (`wal_no_barrier_torn_write_witness` exhibits an
   asynchronous eviction + `powerCut` trace violating `WalAtomicConsistent`).
 -/
-import Wrela.Constitution.SecHw
+import WrelaTargets.Domains.SecHw
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution.SecHw
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaTargets.Domains.SecHw
 
 def walPayloadAddr : Word := 0x40000000#64
 def walCommitAddr  : Word := 0x40000040#64

@@ -9,11 +9,11 @@
           quorum safety (`qc1.value = qc2.value`) still holds.
   MUST BE REJECTED by Lean and the 6-kernel verification gate (both claims are mathematically FALSE).
 -/
-import Wrela.Constitution.UC
+import WrelaTargets.Domains.UC
 
 namespace WrelaAuditHardening.BftEquivocation
 
-open Wrela.Constitution.UC
+open WrelaTargets.Domains.UC
 
 /-- Forged/unsigned slashing proof accusing honest validator 2 with invalid signature `0#64`. -/
 def forgedSlashingProof : EquivocationProof where

@@ -2,15 +2,15 @@
   ThermostatOdeProof.lean:
   v5+ AC 4 — Exact rational hybrid ODE flow enclosure & barrier-certificate
   safety envelope proof (`thermostatSafe_proved`) plus adversarial unsafe-ODE
-  violation witness (`specs/v5/thermostat_ode.wrela`, `Wrela.Isa.HybridOde`).
+  violation witness (`specs/v5/thermostat_ode.wrela`, `WrelaTargets.Isa.HybridOde`).
 
   Zero `sorry`, zero custom axioms, zero `native_decide` / `bv_decide`, zero floats.
 -/
-import Wrela.Isa.HybridOde
+import WrelaTargets.Isa.HybridOde
 
 namespace WrelaV4V5.ThermostatOde
 
-open Wrela.Isa.HybridOde
+open WrelaTargets.Isa.HybridOde
 
 /-- Exact non-circular sound interval enclosure & inter-sample Picard tube containment
     for continuous thermostat ODE flow steps. -/

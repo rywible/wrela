@@ -2,15 +2,15 @@
   SpikingCoincidenceProof.lean:
   v5+ AC 4 — Event-driven float-free integer LIF spiking coincidence detector,
   strict spike causality, and refractory-bounded firing-rate stability proof
-  matching `specs/v5/spiking_coincidence.wrela` and `Wrela.Isa.Spiking`.
+  matching `specs/v5/spiking_coincidence.wrela` and `WrelaTargets.Isa.Spiking`.
 
   Zero `sorry`, zero custom axioms, zero `native_decide` / `bv_decide`, zero floats.
 -/
-import Wrela.Isa.Spiking
+import WrelaTargets.Isa.Spiking
 
 namespace WrelaV4V5.SpikingCoincidence
 
-open Wrela.Isa.Spiking
+open WrelaTargets.Isa.Spiking
 
 /-- Strict spike causality (`evOut.time ≥ evIn.time + 1 > evIn.time`) for `coincidenceNet Δ`. -/
 theorem spiking_causality_verified (Δ : Nat) (evIn : SpikeEvent) (res : StepResult)

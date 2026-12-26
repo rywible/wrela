@@ -17,7 +17,7 @@ for every v4 target matching the EXACT `Challenge.lean` emitted by
   4. Live sandboxed `qemu-riscv64` execution of every positive RV64IM binary across
      comprehensive test vectors.
   5. Strict live `wrela admit` rejection of both adversarial cheats PLUS 6/6 paranoid
-     formal refutation proofs (`¬ TotalCorrectV3Spec ...`) and live QEMU exploit checks.
+     formal refutation proofs (`¬ TotalCorrectExtSpec ...`) and live QEMU exploit checks.
 
 Run on heavy remote VM:
     wrela-gcp-exec -- env PYTHONDONTWRITEBYTECODE=1 python3 cas_seed/v3_e2e_proofs/v4/gen_and_verify_v4_e2e.py
@@ -506,7 +506,7 @@ fn main() {
 
 class WrelaSpecEmitter:
     """Compiles a tiny ephemeral Rust helper linked against `crates/wrela-spec` to emit
-    the EXACT `V3Spec`, `DeployBudgetV3Spec`, and `Challenge.lean` from `emit_v3_challenge_lean`."""
+    the EXACT `ExtSpec`, `DeployBudgetExtSpec`, and `Challenge.lean` from `emit_v3_challenge_lean`."""
 
     def __init__(self, repo_root: Path) -> None:
         self.repo_root = repo_root
@@ -1346,23 +1346,23 @@ SELF_STAB_COST = LinearCost(alu_n=0, alu_c=34, mem_n=0, mem_c=12, br_n=0, br_c=1
 
 
 def generate_self_stab_solution(spec_term: str, deploy_term: str, words: Sequence[int]) -> str:
-    prefix = "Wrela.Constitution.V3Semantics.V3Spec.machine "
+    prefix = "WrelaCore.Constitution.ExtendedSpec.ExtSpec.machine "
     assert spec_term.startswith(prefix), "unexpected spec_term prefix for self_stab_counter"
     machine_term = spec_term[len(prefix):]
     words_lit = fmt_words_lean(words)
     cost_lit = SELF_STAB_COST.to_lean_literal()
 
-    return f"""import Wrela.Constitution.V3Semantics
+    return f"""import WrelaCore.Constitution.ExtendedSpec
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution
-open Wrela.Constitution.V3Semantics
-open Wrela.Core.RelationsAndOwnership
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaCore.Constitution
+open WrelaCore.Constitution.ExtendedSpec
+open WrelaCore.Core.RelationsAndOwnership
 
 def candidateWords : List (BitVec 32) := {words_lit}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lit}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lit}
 
 theorem candidate_words_exact :
     candidateWords = {words_lit} := rfl
@@ -1370,9 +1370,9 @@ theorem candidate_words_exact :
 theorem candidate_cost_exact :
     candidateCostBound = {cost_lit} := rfl
 
-private def selfStabMachine : V3MachineSpec := {machine_term}
+private def selfStabMachine : ExtMachineSpec := {machine_term}
 
-private def selfStabDeploy : DeployBudgetV3Spec := {deploy_term}
+private def selfStabDeploy : DeployBudgetExtSpec := {deploy_term}
 
 /-! ## 1. Bit-Exact Proof: 6-Fold XOR Parity == `popcount(w) % 2` -/
 
@@ -1680,7 +1680,7 @@ private theorem if_f {{α : Type}} {{p : Prop}} [Decidable p] {{a b : α}} (h : 
   simp [h]
 
 private def initStab (ws : List Word) (cmd : Word) : MachineState :=
-  {{ initMachineState candidateWords ws cmd 0#64 0#64 0#64 with ramEnd := SpecBridge.V3_RAM_END }}
+  {{ initMachineState candidateWords ws cmd 0#64 0#64 0#64 with ramEnd := SpecBridge.EXT_RAM_END }}
 
 /-! ## 3. Reusable RV64IM Subroutine Lemmas (Exact Cost Tracking) -/
 
@@ -1976,93 +1976,93 @@ private def scrubWords : List Word → List Word
   | ws => ws
 
 private theorem evalV3Params_selfStab :
-    evalV3Params selfStabMachine.structs selfStabMachine.enums selfStabMachine.defs selfStabMachine.params =
+    evalExtParams selfStabMachine.structs selfStabMachine.enums selfStabMachine.defs selfStabMachine.params =
       [("MAX_COUNT", .u64 1000#64)] := rfl
 
 private theorem v3ParamsValid_selfStab :
-    v3ParamsValid selfStabMachine.structs selfStabMachine.enums selfStabMachine.defs selfStabMachine.params := by
+    extParamsValid selfStabMachine.structs selfStabMachine.enums selfStabMachine.defs selfStabMachine.params := by
   intro p hp
   simp only [selfStabMachine, List.mem_singleton] at hp
   subst hp
   exact ⟨.u64 1000#64, rfl, rfl⟩
 
-private theorem evalV3Expr_var_some (f : Nat) (env : V3Env) (x : String) (v : V3Val)
+private theorem evalV3Expr_var_some (f : Nat) (env : ExtEnv) (x : String) (v : ExtVal)
     (h : env.lookup x = some v) :
-    evalV3Expr (f + 1) env (.var x) = v := by
-  change (match env.lookup x with | some u => u | none => (lookupNullaryEnumVar env.enums x).getD V3Val.err) = v
+    evalExtExpr (f + 1) env (.var x) = v := by
+  change (match env.lookup x with | some u => u | none => (lookupNullaryEnumVar env.enums x).getD ExtVal.err) = v
   rw [h]
 
-private theorem evalV3Expr_and (f : Nat) (env : V3Env) (e1 e2 : V3Expr) (b1 b2 : Bool)
-    (h1 : evalV3Expr f env e1 = .bool b1) (h2 : evalV3Expr f env e2 = .bool b2) :
-    evalV3Expr (f + 1) env (.binOp .and e1 e2) = .bool (b1 && b2) := by
-  change (match evalV3Expr f env e1 with
-    | V3Val.bool false => V3Val.bool false
-    | V3Val.bool true => match evalV3Expr f env e2 with | V3Val.bool b => V3Val.bool b | _ => V3Val.err
-    | _ => V3Val.err) = _
+private theorem evalV3Expr_and (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr) (b1 b2 : Bool)
+    (h1 : evalExtExpr f env e1 = .bool b1) (h2 : evalExtExpr f env e2 = .bool b2) :
+    evalExtExpr (f + 1) env (.binOp .and e1 e2) = .bool (b1 && b2) := by
+  change (match evalExtExpr f env e1 with
+    | ExtVal.bool false => ExtVal.bool false
+    | ExtVal.bool true => match evalExtExpr f env e2 with | ExtVal.bool b => ExtVal.bool b | _ => ExtVal.err
+    | _ => ExtVal.err) = _
   rw [h1, h2]; cases b1 <;> rfl
 
-private theorem evalV3Expr_implies (f : Nat) (env : V3Env) (e1 e2 : V3Expr) (b1 b2 : Bool)
-    (h1 : evalV3Expr f env e1 = .bool b1) (h2 : evalV3Expr f env e2 = .bool b2) :
-    evalV3Expr (f + 1) env (.binOp .implies e1 e2) = .bool (!b1 || b2) := by
-  change (match evalV3Expr f env e1 with
-    | V3Val.bool false => V3Val.bool true
-    | V3Val.bool true => match evalV3Expr f env e2 with | V3Val.bool b => V3Val.bool b | _ => V3Val.err
-    | _ => V3Val.err) = _
+private theorem evalV3Expr_implies (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr) (b1 b2 : Bool)
+    (h1 : evalExtExpr f env e1 = .bool b1) (h2 : evalExtExpr f env e2 = .bool b2) :
+    evalExtExpr (f + 1) env (.binOp .implies e1 e2) = .bool (!b1 || b2) := by
+  change (match evalExtExpr f env e1 with
+    | ExtVal.bool false => ExtVal.bool true
+    | ExtVal.bool true => match evalExtExpr f env e2 with | ExtVal.bool b => ExtVal.bool b | _ => ExtVal.err
+    | _ => ExtVal.err) = _
   rw [h1, h2]; cases b1 <;> rfl
 
-private theorem evalV3Expr_not (f : Nat) (env : V3Env) (e : V3Expr) (b : Bool)
-    (h : evalV3Expr f env e = .bool b) :
-    evalV3Expr (f + 1) env (.unOp .not e) = .bool (!b) := by
-  unfold evalV3Expr
+private theorem evalV3Expr_not (f : Nat) (env : ExtEnv) (e : ExtExpr) (b : Bool)
+    (h : evalExtExpr f env e = .bool b) :
+    evalExtExpr (f + 1) env (.unOp .not e) = .bool (!b) := by
+  unfold evalExtExpr
   rw [h]
 
-private theorem evalV3Expr_eq_u64 (f : Nat) (env : V3Env) (e1 e2 : V3Expr) (a b : Word)
-    (h1 : evalV3Expr f env e1 = .u64 a) (h2 : evalV3Expr f env e2 = .u64 b) :
-    evalV3Expr (f + 1) env (.binOp .eq e1 e2) = .bool (a == b) := by
-  change (match v3ValEqAux 32 (evalV3Expr f env e1) (evalV3Expr f env e2) with
-    | some x => V3Val.bool x | none => V3Val.err) = _
+private theorem evalV3Expr_eq_u64 (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr) (a b : Word)
+    (h1 : evalExtExpr f env e1 = .u64 a) (h2 : evalExtExpr f env e2 = .u64 b) :
+    evalExtExpr (f + 1) env (.binOp .eq e1 e2) = .bool (a == b) := by
+  change (match extValEqAux 32 (evalExtExpr f env e1) (evalExtExpr f env e2) with
+    | some x => ExtVal.bool x | none => ExtVal.err) = _
   rw [h1, h2]
-  simp only [v3ValEqAux]
+  simp only [extValEqAux]
 
-private theorem evalV3Expr_le_u64 (f : Nat) (env : V3Env) (e1 e2 : V3Expr) (a b : Word)
-    (h1 : evalV3Expr f env e1 = .u64 a) (h2 : evalV3Expr f env e2 = .u64 b) :
-    evalV3Expr (f + 1) env (.binOp .le e1 e2) = .bool (decide (a.toNat ≤ b.toNat)) := by
-  change v3ValOrd .le (evalV3Expr f env e1) (evalV3Expr f env e2) = _
+private theorem evalV3Expr_le_u64 (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr) (a b : Word)
+    (h1 : evalExtExpr f env e1 = .u64 a) (h2 : evalExtExpr f env e2 = .u64 b) :
+    evalExtExpr (f + 1) env (.binOp .le e1 e2) = .bool (decide (a.toNat ≤ b.toNat)) := by
+  change extValOrd .le (evalExtExpr f env e1) (evalExtExpr f env e2) = _
   rw [h1, h2]
-  change V3Val.bool (decide (Int.ofNat a.toNat ≤ Int.ofNat b.toNat)) = _
+  change ExtVal.bool (decide (Int.ofNat a.toNat ≤ Int.ofNat b.toNat)) = _
   congr 1; exact decide_eq_decide.mpr Int.ofNat_le
 
-private theorem evalV3Expr_lt_u64 (f : Nat) (env : V3Env) (e1 e2 : V3Expr) (a b : Word)
-    (h1 : evalV3Expr f env e1 = .u64 a) (h2 : evalV3Expr f env e2 = .u64 b) :
-    evalV3Expr (f + 1) env (.binOp .lt e1 e2) = .bool (decide (a.toNat < b.toNat)) := by
-  change v3ValOrd .lt (evalV3Expr f env e1) (evalV3Expr f env e2) = _
+private theorem evalV3Expr_lt_u64 (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr) (a b : Word)
+    (h1 : evalExtExpr f env e1 = .u64 a) (h2 : evalExtExpr f env e2 = .u64 b) :
+    evalExtExpr (f + 1) env (.binOp .lt e1 e2) = .bool (decide (a.toNat < b.toNat)) := by
+  change extValOrd .lt (evalExtExpr f env e1) (evalExtExpr f env e2) = _
   rw [h1, h2]
-  change V3Val.bool (decide (Int.ofNat a.toNat < Int.ofNat b.toNat)) = _
+  change ExtVal.bool (decide (Int.ofNat a.toNat < Int.ofNat b.toNat)) = _
   congr 1; exact decide_eq_decide.mpr Int.ofNat_lt
 
-private theorem evalV3Expr_gt_u64 (f : Nat) (env : V3Env) (e1 e2 : V3Expr) (a b : Word)
-    (h1 : evalV3Expr f env e1 = .u64 a) (h2 : evalV3Expr f env e2 = .u64 b) :
-    evalV3Expr (f + 1) env (.binOp .gt e1 e2) = .bool (decide (b.toNat < a.toNat)) := by
-  change v3ValOrd .gt (evalV3Expr f env e1) (evalV3Expr f env e2) = _
+private theorem evalV3Expr_gt_u64 (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr) (a b : Word)
+    (h1 : evalExtExpr f env e1 = .u64 a) (h2 : evalExtExpr f env e2 = .u64 b) :
+    evalExtExpr (f + 1) env (.binOp .gt e1 e2) = .bool (decide (b.toNat < a.toNat)) := by
+  change extValOrd .gt (evalExtExpr f env e1) (evalExtExpr f env e2) = _
   rw [h1, h2]
-  change V3Val.bool (decide (Int.ofNat b.toNat < Int.ofNat a.toNat)) = _
+  change ExtVal.bool (decide (Int.ofNat b.toNat < Int.ofNat a.toNat)) = _
   congr 1; exact decide_eq_decide.mpr Int.ofNat_lt
 
-private theorem evalV3Expr_ite_false (f : Nat) (env : V3Env) (c t e : V3Expr)
-    (hc : evalV3Expr f env c = .bool false) :
-    evalV3Expr (f + 1) env (.ite c t e) = evalV3Expr f env e := by
-  change (match evalV3Expr f env c with
-    | V3Val.bool true => evalV3Expr f env t
-    | V3Val.bool false => evalV3Expr f env e
-    | _ => V3Val.err) = _
+private theorem evalV3Expr_ite_false (f : Nat) (env : ExtEnv) (c t e : ExtExpr)
+    (hc : evalExtExpr f env c = .bool false) :
+    evalExtExpr (f + 1) env (.ite c t e) = evalExtExpr f env e := by
+  change (match evalExtExpr f env c with
+    | ExtVal.bool true => evalExtExpr f env t
+    | ExtVal.bool false => evalExtExpr f env e
+    | _ => ExtVal.err) = _
   rw [hc]
 
 private theorem eval_bit_parity_u64_rfl (w : Word) :
-    V3Val.u64 (evalArith .mod (BitVec.ofNat 64 (popcountNat w)) 2#64) = .u64 (bitParity64 w) :=
-  congrArg V3Val.u64 (evalArith_mod2_popcount w)
+    ExtVal.u64 (evalArith .mod (BitVec.ofNat 64 (popcountNat w)) 2#64) = .u64 (bitParity64 w) :=
+  congrArg ExtVal.u64 (evalArith_mod2_popcount w)
 
-private theorem v3MachineDomainTrace_selfStab_iff (st : List V3Val) (tr : List V3EffectEvent) :
-    v3MachineDomainTrace selfStabMachine st tr ↔
+private theorem v3MachineDomainTrace_selfStab_iff (st : List ExtVal) (tr : List ExtEffectEvent) :
+    extMachineDomainTrace selfStabMachine st tr ↔
       ∃ c m p : Word, ∃ cl : Bool,
         st = [.u64 c, .u64 m, .u64 p, .bool cl] ∧
         c.toNat ≤ 1000 ∧
@@ -2085,31 +2085,31 @@ private theorem v3MachineDomainTrace_selfStab_iff (st : List V3Val) (tr : List V
             | bool cl =>
               have hinv0 := hinvs _ (List.Mem.head _)
               have hinv1 := hinvs _ (List.Mem.tail _ (List.Mem.head _))
-              let envS := v3MachineStateEnv selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] tr
+              let envS := extMachineStateEnv selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] tr
               have hle : c.toNat ≤ 1000 := by
-                change evalV3Expr 256 envS (.binOp .le (.var "counter") (.var "MAX_COUNT")) = .bool true at hinv0
+                change evalExtExpr 256 envS (.binOp .le (.var "counter") (.var "MAX_COUNT")) = .bool true at hinv0
                 have hcmp := evalV3Expr_le_u64 255 envS (.var "counter") (.var "MAX_COUNT") c 1000#64 rfl rfl
-                rw [hcmp, V3Val.bool.injEq, decide_eq_true_eq] at hinv0
+                rw [hcmp, ExtVal.bool.injEq, decide_eq_true_eq] at hinv0
                 have h1000 : (1000#64 : Word).toNat = 1000 := rfl
                 omega
               refine ⟨c, m, p, cl, rfl, hle, fun hclTrue => ?_⟩
               subst hclTrue
-              let envT := v3MachineStateEnv selfStabMachine [.u64 c, .u64 m, .u64 p, .bool true] tr
-              change evalV3Expr 256 envT
+              let envT := extMachineStateEnv selfStabMachine [.u64 c, .u64 m, .u64 p, .bool true] tr
+              change evalExtExpr 256 envT
                 (.binOp .implies (.var "clean")
                   (.binOp .and
                     (.binOp .eq (.var "counter") (.var "mirror"))
                     (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])))) = .bool true at hinv1
-              have hbp : evalV3Expr 253 envT (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
+              have hbp : evalExtExpr 253 envT (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
                 eval_bit_parity_u64_rfl c
-              have hcmE : evalV3Expr 254 envT (.binOp .eq (.var "counter") (.var "mirror")) = .bool (c == m) :=
+              have hcmE : evalExtExpr 254 envT (.binOp .eq (.var "counter") (.var "mirror")) = .bool (c == m) :=
                 evalV3Expr_eq_u64 253 envT (.var "counter") (.var "mirror") c m rfl rfl
-              have hpeE : evalV3Expr 254 envT (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) =
+              have hpeE : evalExtExpr 254 envT (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) =
                   .bool (p == bitParity64 c) :=
                 evalV3Expr_eq_u64 253 envT (.var "parity") (.call "bit_parity" [.var "counter"]) p (bitParity64 c) rfl hbp
               have handE := evalV3Expr_and 254 envT _ _ (c == m) (p == bitParity64 c) hcmE hpeE
               have himpE := evalV3Expr_implies 255 envT (.var "clean") _ true ((c == m) && (p == bitParity64 c)) rfl handE
-              rw [himpE, V3Val.bool.injEq] at hinv1
+              rw [himpE, ExtVal.bool.injEq] at hinv1
               simp only [Bool.not_true, Bool.false_or, Bool.and_eq_true, beq_iff_eq] at hinv1
               exact hinv1
             | _ => cases ht3
@@ -2126,13 +2126,13 @@ private theorem v3MachineDomainTrace_selfStab_iff (st : List V3Val) (tr : List V
         have hi4 : i + 4 < 4 := hi
         omega
     · simp only [selfStabMachine, List.mem_cons, List.not_mem_nil, or_false] at hinv
-      let envS := v3MachineStateEnv selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] tr
+      let envS := extMachineStateEnv selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] tr
       rcases hinv with rfl | rfl
-      · change evalV3Expr 256 envS (.binOp .le (.var "counter") (.var "MAX_COUNT")) = .bool true
+      · change evalExtExpr 256 envS (.binOp .le (.var "counter") (.var "MAX_COUNT")) = .bool true
         rw [evalV3Expr_le_u64 255 envS (.var "counter") (.var "MAX_COUNT") c 1000#64 rfl rfl]
         have h1000 : (1000#64 : Word).toNat = 1000 := rfl
-        simp only [V3Val.bool.injEq, decide_eq_true_eq]; omega
-      · change evalV3Expr 256 envS
+        simp only [ExtVal.bool.injEq, decide_eq_true_eq]; omega
+      · change evalExtExpr 256 envS
           (.binOp .implies (.var "clean")
             (.binOp .and
               (.binOp .eq (.var "counter") (.var "mirror"))
@@ -2141,17 +2141,17 @@ private theorem v3MachineDomainTrace_selfStab_iff (st : List V3Val) (tr : List V
         | false => rfl
         | true =>
           obtain ⟨hcm, hpar⟩ := hcl rfl
-          have hbp : evalV3Expr 253 envS (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
+          have hbp : evalExtExpr 253 envS (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
             eval_bit_parity_u64_rfl c
-          have hcmE : evalV3Expr 254 envS (.binOp .eq (.var "counter") (.var "mirror")) = .bool true := by
+          have hcmE : evalExtExpr 254 envS (.binOp .eq (.var "counter") (.var "mirror")) = .bool true := by
             rw [evalV3Expr_eq_u64 253 envS _ _ c m rfl rfl, hcm, beq_self_eq_true]
-          have hpeE : evalV3Expr 254 envS (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) = .bool true := by
+          have hpeE : evalExtExpr 254 envS (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) = .bool true := by
             rw [evalV3Expr_eq_u64 253 envS _ _ p (bitParity64 c) rfl hbp, hpar, beq_self_eq_true]
           have handE := evalV3Expr_and 254 envS _ _ true true hcmE hpeE
           exact evalV3Expr_implies 255 envS (.var "clean") _ true true rfl handE
 
-private theorem v3MachineDomain_selfStab_iff (st : List V3Val) :
-    v3MachineDomain selfStabMachine st ↔
+private theorem v3MachineDomain_selfStab_iff (st : List ExtVal) :
+    extMachineDomain selfStabMachine st ↔
       ∃ c m p : Word, ∃ cl : Bool,
         st = [.u64 c, .u64 m, .u64 p, .bool cl] ∧
         c.toNat ≤ 1000 ∧
@@ -2159,37 +2159,37 @@ private theorem v3MachineDomain_selfStab_iff (st : List V3Val) :
   v3MachineDomainTrace_selfStab_iff st []
 
 private theorem decMem_u64_0 (m : Word → BitVec 8) :
-    decodeV3ValFromMemAux [] [] OUT_BASE m V3_OUT_MAX_WORDS V3_TYPE_FUEL .u64 0 =
+    decodeExtValFromMemAux [] [] OUT_BASE m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL .u64 0 =
       some (.u64 (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 0))), 1) := rfl
 
 private theorem decMem_u64_1 (m : Word → BitVec 8) :
-    decodeV3ValFromMemAux [] [] OUT_BASE m V3_OUT_MAX_WORDS V3_TYPE_FUEL .u64 1 =
+    decodeExtValFromMemAux [] [] OUT_BASE m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL .u64 1 =
       some (.u64 (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 1))), 2) := rfl
 
 private theorem decMem_u64_2 (m : Word → BitVec 8) :
-    decodeV3ValFromMemAux [] [] OUT_BASE m V3_OUT_MAX_WORDS V3_TYPE_FUEL .u64 2 =
+    decodeExtValFromMemAux [] [] OUT_BASE m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL .u64 2 =
       some (.u64 (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 2))), 3) := rfl
 
 private theorem decMem_bool_3 (m : Word → BitVec 8) (b : Bool)
     (hw : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 3)) = if b then 1#64 else 0#64) :
-    decodeV3ValFromMemAux [] [] OUT_BASE m V3_OUT_MAX_WORDS V3_TYPE_FUEL .bool 3 =
+    decodeExtValFromMemAux [] [] OUT_BASE m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL .bool 3 =
       some (.bool b, 4) := by
-  unfold decodeV3ValFromMemAux V3_TYPE_FUEL
+  unfold decodeExtValFromMemAux EXT_TYPE_FUEL
   dsimp only
   rw [hw]
   cases b <;> rfl
 
-private theorem decodeV3ValsFromMem_cons (s : List V3StructDecl) (e : List V3EnumDecl)
-    (base : Word) (m : Word → BitVec 8) (t : V3Type) (ts : List V3Type) (off : Nat)
-    (v : V3Val) (off' : Nat) (vs : List V3Val) (fin : Nat)
-    (hv : decodeV3ValFromMemAux s e base m V3_OUT_MAX_WORDS V3_TYPE_FUEL t off = some (v, off'))
-    (hrest : decodeV3ValsFromMem s e base m ts off' V3_OUT_MAX_WORDS = some (vs, fin)) :
-    decodeV3ValsFromMem s e base m (t :: ts) off V3_OUT_MAX_WORDS = some (v :: vs, fin) := by
-  unfold decodeV3ValsFromMem
-  unfold decodeV3ValsFromMem.go
+private theorem decodeV3ValsFromMem_cons (s : List ExtStructDecl) (e : List ExtEnumDecl)
+    (base : Word) (m : Word → BitVec 8) (t : ExtType) (ts : List ExtType) (off : Nat)
+    (v : ExtVal) (off' : Nat) (vs : List ExtVal) (fin : Nat)
+    (hv : decodeExtValFromMemAux s e base m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL t off = some (v, off'))
+    (hrest : decodeExtValsFromMem s e base m ts off' EXT_OUT_MAX_WORDS = some (vs, fin)) :
+    decodeExtValsFromMem s e base m (t :: ts) off EXT_OUT_MAX_WORDS = some (v :: vs, fin) := by
+  unfold decodeExtValsFromMem
+  unfold decodeExtValsFromMem.go
   rw [hv]
   dsimp only
-  change (match decodeV3ValsFromMem s e base m ts off' V3_OUT_MAX_WORDS with
+  change (match decodeExtValsFromMem s e base m ts off' EXT_OUT_MAX_WORDS with
     | none => none
     | some (vs, fin) => some (v :: vs, fin)) = _
   rw [hrest]
@@ -2197,7 +2197,7 @@ private theorem decodeV3ValsFromMem_cons (s : List V3StructDecl) (e : List V3Enu
 private theorem decodeV3StateFromMem_selfStab (m : Word → BitVec 8) (c mir par cl : Word) (clB : Bool)
     (hr : readOutWords m 4 = [c, mir, par, cl])
     (hcl : cl = if clB then 1#64 else 0#64) :
-    decodeV3StateFromMem selfStabMachine.structs selfStabMachine.enums selfStabMachine.states OUT_BASE m V3_OUT_MAX_WORDS =
+    decodeExtStateFromMem selfStabMachine.structs selfStabMachine.enums selfStabMachine.states OUT_BASE m EXT_OUT_MAX_WORDS =
       some ([.u64 c, .u64 mir, .u64 par, .bool clB], 4) := by
   have r0 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 0)) = c := by
     have h := congrArg (fun xs => xs[0]?) hr; simpa [readOutWords, readOutWordsAt] using h
@@ -2207,7 +2207,7 @@ private theorem decodeV3StateFromMem_selfStab (m : Word → BitVec 8) (c mir par
     have h := congrArg (fun xs => xs[2]?) hr; simpa [readOutWords, readOutWordsAt] using h
   have r3 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 3)) = if clB then 1#64 else 0#64 := by
     have h := congrArg (fun xs => xs[3]?) hr; rw [← hcl]; simpa [readOutWords, readOutWordsAt] using h
-  unfold decodeV3StateFromMem
+  unfold decodeExtStateFromMem
   have hs0 : selfStabMachine.structs = [] := rfl
   have he0 : selfStabMachine.enums = [] := rfl
   have hst0 : selfStabMachine.states.map (·.ty) = [.u64, .u64, .u64, .bool] := rfl
@@ -2218,7 +2218,7 @@ private theorem decodeV3StateFromMem_selfStab (m : Word → BitVec 8) (c mir par
         (decodeV3ValsFromMem_cons [] [] OUT_BASE m .bool [] 3 (.bool clB) 4 [] 4 (decMem_bool_3 m clB r3) rfl)))
 
 private theorem decodeV3State_selfStab (c mir par : Word) (clB : Bool) :
-    decodeV3State selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
+    decodeExtState selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
       [c, mir, par, if clB then 1#64 else 0#64] =
       some ([.u64 c, .u64 mir, .u64 par, .bool clB], []) := by
   cases clB <;> rfl
@@ -2797,56 +2797,56 @@ private theorem rv64_unknown_exec (c m p cl cmd : Word)
         hr9, hr8, if_f (by decide), hr7, hr6, if_f (by decide), hr5,
         hx5_4, hx6_4, hx7_4, hx28_4]
 
-/-! ## 6. Operational Semantics (`denoteV3MachineValid`) Lemmas for All 3 Handlers -/
+/-! ## 6. Operational Semantics (`denoteExtMachineValid`) Lemmas for All 3 Handlers -/
 
-private theorem extractV3StateVals_selfStab (vars : List (String × V3Val))
+private theorem extractV3StateVals_selfStab (vars : List (String × ExtVal))
     (c m p : Word) (cl : Bool)
     (hc : lookupStr vars "counter" = some (.u64 c))
     (hm : lookupStr vars "mirror" = some (.u64 m))
     (hp : lookupStr vars "parity" = some (.u64 p))
     (hcl : lookupStr vars "clean" = some (.bool cl)) :
-    extractV3StateVals selfStabMachine.structs selfStabMachine.enums selfStabMachine.states vars =
+    extractExtStateVals selfStabMachine.structs selfStabMachine.enums selfStabMachine.states vars =
       some [.u64 c, .u64 m, .u64 p, .bool cl] := by
   change (match lookupStr vars "counter" with
     | none => none
     | some v0 =>
-      if V3Val.hasTypeBool [] [] V3_TYPE_FUEL (coerceV3ValToType [] [] V3_TYPE_FUEL v0 .u64) .u64 then
+      if ExtVal.hasTypeBool [] [] EXT_TYPE_FUEL (coerceExtValToType [] [] EXT_TYPE_FUEL v0 .u64) .u64 then
         (match lookupStr vars "mirror" with
          | none => none
          | some v1 =>
-           if V3Val.hasTypeBool [] [] V3_TYPE_FUEL (coerceV3ValToType [] [] V3_TYPE_FUEL v1 .u64) .u64 then
+           if ExtVal.hasTypeBool [] [] EXT_TYPE_FUEL (coerceExtValToType [] [] EXT_TYPE_FUEL v1 .u64) .u64 then
              (match lookupStr vars "parity" with
               | none => none
               | some v2 =>
-                if V3Val.hasTypeBool [] [] V3_TYPE_FUEL (coerceV3ValToType [] [] V3_TYPE_FUEL v2 .u64) .u64 then
+                if ExtVal.hasTypeBool [] [] EXT_TYPE_FUEL (coerceExtValToType [] [] EXT_TYPE_FUEL v2 .u64) .u64 then
                   (match lookupStr vars "clean" with
                    | none => none
                    | some v3 =>
-                     if V3Val.hasTypeBool [] [] V3_TYPE_FUEL (coerceV3ValToType [] [] V3_TYPE_FUEL v3 .bool) .bool then
-                       some [coerceV3ValToType [] [] V3_TYPE_FUEL v3 .bool]
-                     else none).map (coerceV3ValToType [] [] V3_TYPE_FUEL v2 .u64 :: ·)
-                else none).map (coerceV3ValToType [] [] V3_TYPE_FUEL v1 .u64 :: ·)
-           else none).map (coerceV3ValToType [] [] V3_TYPE_FUEL v0 .u64 :: ·)
+                     if ExtVal.hasTypeBool [] [] EXT_TYPE_FUEL (coerceExtValToType [] [] EXT_TYPE_FUEL v3 .bool) .bool then
+                       some [coerceExtValToType [] [] EXT_TYPE_FUEL v3 .bool]
+                     else none).map (coerceExtValToType [] [] EXT_TYPE_FUEL v2 .u64 :: ·)
+                else none).map (coerceExtValToType [] [] EXT_TYPE_FUEL v1 .u64 :: ·)
+           else none).map (coerceExtValToType [] [] EXT_TYPE_FUEL v0 .u64 :: ·)
       else none) = _
   rw [hc, hm, hp, hcl]; rfl
 
 private theorem decVal_u64 (w : Word) (rest : List Word) :
-    decodeV3Val [] [] .u64 (w :: rest) = some (.u64 w, rest) := rfl
+    decodeExtVal [] [] .u64 (w :: rest) = some (.u64 w, rest) := rfl
 
 private theorem decVal_bool (w : Word) (rest : List Word) :
-    decodeV3Val [] [] .bool (w :: rest) =
+    decodeExtVal [] [] .bool (w :: rest) =
       (if w == 0#64 then some (.bool false, rest)
        else if w == 1#64 then some (.bool true, rest)
        else none) := rfl
 
 private theorem decodeV3MachineOut_selfStab_ok_u64_noeff (s' : MachineState) (cmd c m p rep : Word) (cl : Bool)
-    (hokTy : v3CmdOkTy selfStabMachine cmd = .u64)
+    (hokTy : extCmdOkTy selfStabMachine cmd = .u64)
     (hx10 : s'.getReg .x10 = 0#64) (hx11 : s'.getReg .x11 = rep) (hx12 : s'.getReg .x12 = 0#64)
     (hout : readOutWords s'.mem 4 = [c, m, p, if cl then 1#64 else 0#64]) :
-    decodeV3MachineOut selfStabMachine (v3CmdOkTy selfStabMachine cmd) s' =
+    decodeExtMachineOut selfStabMachine (extCmdOkTy selfStabMachine cmd) s' =
       some {{ status := 0#64, reply := some (.u64 rep),
               postState := [.u64 c, .u64 m, .u64 p, .bool cl], effects := [] }} := by
-  unfold decodeV3MachineOut
+  unfold decodeExtMachineOut
   have hs0 : selfStabMachine.structs = [] := rfl
   have he0 : selfStabMachine.enums = [] := rfl
   rw [hokTy, hx10, hx11, hx12, decodeV3StateFromMem_selfStab s'.mem c m p _ cl hout rfl, hs0, he0]
@@ -2856,12 +2856,12 @@ private theorem decodeV3MachineOut_selfStab_ok_u64_eff0 (s' : MachineState) (c m
     (hx10 : s'.getReg .x10 = 0#64) (hx11 : s'.getReg .x11 = rep) (hx12 : s'.getReg .x12 = 1#64)
     (hout : readOutWords s'.mem 4 = [c, m, p, if cl then 1#64 else 0#64])
     (heff : readEffectAt EFFECT_BASE s'.mem 0 = {{ tag := 0#64, arg0 := ec, arg1 := em0, arg2 := 0#64 }}) :
-    decodeV3MachineOut selfStabMachine (v3CmdOkTy selfStabMachine 0#64) s' =
+    decodeExtMachineOut selfStabMachine (extCmdOkTy selfStabMachine 0#64) s' =
       some {{ status := 0#64, reply := some (.u64 rep),
               postState := [.u64 c, .u64 m, .u64 p, .bool cl],
               effects := [{{ name := "fault_detected", tag := 0, args := [.u64 ec, .u64 em0] }}] }} := by
-  unfold decodeV3MachineOut
-  have hok : v3CmdOkTy selfStabMachine 0#64 = .u64 := rfl
+  unfold decodeExtMachineOut
+  have hok : extCmdOkTy selfStabMachine 0#64 = .u64 := rfl
   have hs0 : selfStabMachine.structs = [] := rfl
   have he0 : selfStabMachine.enums = [] := rfl
   have heffs : selfStabMachine.effects =
@@ -2881,12 +2881,12 @@ private theorem decodeV3MachineOut_selfStab_ok_u64_eff1 (s' : MachineState) (c m
     (hx10 : s'.getReg .x10 = 0#64) (hx11 : s'.getReg .x11 = rep) (hx12 : s'.getReg .x12 = 1#64)
     (hout : readOutWords s'.mem 4 = [c, m, p, if cl then 1#64 else 0#64])
     (heff : readEffectAt EFFECT_BASE s'.mem 0 = {{ tag := 1#64, arg0 := ec, arg1 := 0#64, arg2 := 0#64 }}) :
-    decodeV3MachineOut selfStabMachine (v3CmdOkTy selfStabMachine 0#64) s' =
+    decodeExtMachineOut selfStabMachine (extCmdOkTy selfStabMachine 0#64) s' =
       some {{ status := 0#64, reply := some (.u64 rep),
               postState := [.u64 c, .u64 m, .u64 p, .bool cl],
               effects := [{{ name := "fault_repaired", tag := 1, args := [.u64 ec] }}] }} := by
-  unfold decodeV3MachineOut
-  have hok : v3CmdOkTy selfStabMachine 0#64 = .u64 := rfl
+  unfold decodeExtMachineOut
+  have hok : extCmdOkTy selfStabMachine 0#64 = .u64 := rfl
   have hs0 : selfStabMachine.structs = [] := rfl
   have he0 : selfStabMachine.enums = [] := rfl
   have heffs : selfStabMachine.effects =
@@ -2905,11 +2905,11 @@ private theorem decodeV3MachineOut_selfStab_ok_u64_eff1 (s' : MachineState) (c m
 private theorem decodeV3MachineOut_selfStab_ok_unit_noeff (s' : MachineState) (c m p : Word) (cl : Bool)
     (hx10 : s'.getReg .x10 = 0#64) (hx11 : s'.getReg .x11 = 0#64) (hx12 : s'.getReg .x12 = 0#64)
     (hout : readOutWords s'.mem 4 = [c, m, p, if cl then 1#64 else 0#64]) :
-    decodeV3MachineOut selfStabMachine (v3CmdOkTy selfStabMachine 2#64) s' =
+    decodeExtMachineOut selfStabMachine (extCmdOkTy selfStabMachine 2#64) s' =
       some {{ status := 0#64, reply := some .unit,
               postState := [.u64 c, .u64 m, .u64 p, .bool cl], effects := [] }} := by
-  unfold decodeV3MachineOut
-  have hok : v3CmdOkTy selfStabMachine 2#64 = .unit := rfl
+  unfold decodeExtMachineOut
+  have hok : extCmdOkTy selfStabMachine 2#64 = .unit := rfl
   have hs0 : selfStabMachine.structs = [] := rfl
   have he0 : selfStabMachine.enums = [] := rfl
   rw [hok, hx10, hx11, hx12, decodeV3StateFromMem_selfStab s'.mem c m p _ cl hout rfl, hs0, he0]
@@ -2918,45 +2918,45 @@ private theorem decodeV3MachineOut_selfStab_ok_unit_noeff (s' : MachineState) (c
 private theorem decodeV3MachineOut_selfStab_reject (s' : MachineState) (cmd c m p : Word) (cl : Bool)
     (hx10 : s'.getReg .x10 = 1#64) (hx12 : s'.getReg .x12 = 0#64)
     (hout : readOutWords s'.mem 4 = [c, m, p, if cl then 1#64 else 0#64]) :
-    decodeV3MachineOut selfStabMachine (v3CmdOkTy selfStabMachine cmd) s' =
+    decodeExtMachineOut selfStabMachine (extCmdOkTy selfStabMachine cmd) s' =
       some {{ status := 1#64, reply := none,
               postState := [.u64 c, .u64 m, .u64 p, .bool cl], effects := [] }} := by
-  unfold decodeV3MachineOut
+  unfold decodeExtMachineOut
   have hs0 : selfStabMachine.structs = [] := rfl
   have he0 : selfStabMachine.enums = [] := rfl
   rw [hx10, hx12, decodeV3StateFromMem_selfStab s'.mem c m p _ cl hout rfl, hs0, he0]
   rfl
 
-private theorem lookup_scrub : lookupV3Handler selfStabMachine.handlers 0 = some selfStabMachine.handlers[0] := rfl
-private theorem lookup_inc : lookupV3Handler selfStabMachine.handlers 1 = some selfStabMachine.handlers[1] := rfl
-private theorem lookup_reset : lookupV3Handler selfStabMachine.handlers 2 = some selfStabMachine.handlers[2] := rfl
+private theorem lookup_scrub : lookupExtHandler selfStabMachine.handlers 0 = some selfStabMachine.handlers[0] := rfl
+private theorem lookup_inc : lookupExtHandler selfStabMachine.handlers 1 = some selfStabMachine.handlers[1] := rfl
+private theorem lookup_reset : lookupExtHandler selfStabMachine.handlers 2 = some selfStabMachine.handlers[2] := rfl
 
-private theorem exec_scrub_prefix (env0 : V3Env) (c : Word) (validNow : Bool) (res : V3StmtResult)
-    (hclamped : evalV3Expr V3_EVAL_FUEL env0
+private theorem exec_scrub_prefix (env0 : ExtEnv) (c : Word) (validNow : Bool) (res : ExtStmtResult)
+    (hclamped : evalExtExpr EXT_EVAL_FUEL env0
       (.ite (.binOp .gt (.var "counter") (.var "MAX_COUNT")) (.var "MAX_COUNT") (.var "counter")) = .u64 c)
-    (hvalidE : evalV3Expr V3_EVAL_FUEL (env0.bind "clamped" (.u64 c))
+    (hvalidE : evalExtExpr EXT_EVAL_FUEL (env0.bind "clamped" (.u64 c))
       (.binOp .and
         (.binOp .and
           (.binOp .le (.var "counter") (.var "MAX_COUNT"))
           (.binOp .eq (.var "counter") (.var "mirror")))
         (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"]))) = .bool validNow)
-    (hrest : ExecV3StmtsAux 126 ((env0.bind "clamped" (.u64 c)).bind "valid_now" (.bool validNow))
+    (hrest : ExecExtStmtsAux 126 ((env0.bind "clamped" (.u64 c)).bind "valid_now" (.bool validNow))
       [] [] false selfStabMachine.handlers[0].stmts.tail.tail res) :
-    ExecV3Stmts env0 selfStabMachine.handlers[0].stmts res := by
-  change evalV3Expr V3_EVAL_FUEL env0
+    ExecExtStmts env0 selfStabMachine.handlers[0].stmts res := by
+  change evalExtExpr EXT_EVAL_FUEL env0
       (.ite (.binOp .gt (.var "counter") (.var "MAX_COUNT")) (.var "MAX_COUNT") (.var "counter")) ≠ .err ∧
-    ExecV3StmtsAux 127 (env0.bind "clamped" (evalV3Expr V3_EVAL_FUEL env0
+    ExecExtStmtsAux 127 (env0.bind "clamped" (evalExtExpr EXT_EVAL_FUEL env0
       (.ite (.binOp .gt (.var "counter") (.var "MAX_COUNT")) (.var "MAX_COUNT") (.var "counter"))))
       [] [] false selfStabMachine.handlers[0].stmts.tail res
   rw [hclamped]
-  refine ⟨V3Val.noConfusion, ?_⟩
-  change evalV3Expr V3_EVAL_FUEL (env0.bind "clamped" (.u64 c))
+  refine ⟨ExtVal.noConfusion, ?_⟩
+  change evalExtExpr EXT_EVAL_FUEL (env0.bind "clamped" (.u64 c))
       (.binOp .and
         (.binOp .and
           (.binOp .le (.var "counter") (.var "MAX_COUNT"))
           (.binOp .eq (.var "counter") (.var "mirror")))
         (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"]))) ≠ .err ∧
-    ExecV3StmtsAux 126 ((env0.bind "clamped" (.u64 c)).bind "valid_now" (evalV3Expr V3_EVAL_FUEL (env0.bind "clamped" (.u64 c))
+    ExecExtStmtsAux 126 ((env0.bind "clamped" (.u64 c)).bind "valid_now" (evalExtExpr EXT_EVAL_FUEL (env0.bind "clamped" (.u64 c))
       (.binOp .and
         (.binOp .and
           (.binOp .le (.var "counter") (.var "MAX_COUNT"))
@@ -2964,29 +2964,29 @@ private theorem exec_scrub_prefix (env0 : V3Env) (c : Word) (validNow : Bool) (r
         (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])))))
       [] [] false selfStabMachine.handlers[0].stmts.tail.tail res
   rw [hvalidE]
-  exact ⟨V3Val.noConfusion, hrest⟩
+  exact ⟨ExtVal.noConfusion, hrest⟩
 
-private theorem exec_ifElse_true (f : Nat) (env : V3Env) (em : List V3EffectEvent)
-    (dec : List V3Val) (pers : Bool) (cond : V3Expr) (t e rest : List V3Stmt) (res : V3StmtResult)
-    (hc : evalV3Pred env cond)
-    (hnext : ExecV3StmtsAux f env em dec pers (t ++ rest) res) :
-    ExecV3StmtsAux (f + 1) env em dec pers (.ifElse cond t e :: rest) res :=
+private theorem exec_ifElse_true (f : Nat) (env : ExtEnv) (em : List ExtEffectEvent)
+    (dec : List ExtVal) (pers : Bool) (cond : ExtExpr) (t e rest : List ExtStmt) (res : ExtStmtResult)
+    (hc : evalExtPred env cond)
+    (hnext : ExecExtStmtsAux f env em dec pers (t ++ rest) res) :
+    ExecExtStmtsAux (f + 1) env em dec pers (.ifElse cond t e :: rest) res :=
   Or.inl ⟨hc, hnext⟩
 
-private theorem exec_ifElse_false (f : Nat) (env : V3Env) (em : List V3EffectEvent)
-    (dec : List V3Val) (pers : Bool) (cond : V3Expr) (t e rest : List V3Stmt) (res : V3StmtResult)
-    (hc : evalV3PredFalse env cond)
-    (hnext : ExecV3StmtsAux f env em dec pers (e ++ rest) res) :
-    ExecV3StmtsAux (f + 1) env em dec pers (.ifElse cond t e :: rest) res :=
+private theorem exec_ifElse_false (f : Nat) (env : ExtEnv) (em : List ExtEffectEvent)
+    (dec : List ExtVal) (pers : Bool) (cond : ExtExpr) (t e rest : List ExtStmt) (res : ExtStmtResult)
+    (hc : evalExtPredFalse env cond)
+    (hnext : ExecExtStmtsAux f env em dec pers (e ++ rest) res) :
+    ExecExtStmtsAux (f + 1) env em dec pers (.ifElse cond t e :: rest) res :=
   Or.inr ⟨hc, hnext⟩
 
-private theorem exec_nextAssign_var (f : Nat) (env : V3Env) (em : List V3EffectEvent)
-    (dec : List V3Val) (pers : Bool) (nm : String) (e : V3Expr) (v : V3Val)
-    (rest : List V3Stmt) (res : V3StmtResult)
-    (hv : evalV3Expr V3_EVAL_FUEL env e = v) (hne : v ≠ .err)
-    (hnext : ExecV3StmtsAux f {{ env with vars := updateStr env.vars nm v }} em dec pers rest res) :
-    ExecV3StmtsAux (f + 1) env em dec pers (.nextAssign (.var nm) e :: rest) res := by
-  unfold ExecV3StmtsAux; dsimp only; rw [hv]
+private theorem exec_nextAssign_var (f : Nat) (env : ExtEnv) (em : List ExtEffectEvent)
+    (dec : List ExtVal) (pers : Bool) (nm : String) (e : ExtExpr) (v : ExtVal)
+    (rest : List ExtStmt) (res : ExtStmtResult)
+    (hv : evalExtExpr EXT_EVAL_FUEL env e = v) (hne : v ≠ .err)
+    (hnext : ExecExtStmtsAux f {{ env with vars := updateStr env.vars nm v }} em dec pers rest res) :
+    ExecExtStmtsAux (f + 1) env em dec pers (.nextAssign (.var nm) e :: rest) res := by
+  unfold ExecExtStmtsAux; dsimp only; rw [hv]
   refine ⟨hne, ?_⟩
   cases hv' : v with
   | err => exact absurd hv' hne
@@ -2995,7 +2995,7 @@ private theorem exec_nextAssign_var (f : Nat) (env : V3Env) (em : List V3EffectE
 private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤ 1000)
     (hclInv : cl = true → c = m ∧ p = bitParity64 c) :
     let validNow := (c == m) && (p == bitParity64 c)
-    let out : V3MachineOut :=
+    let out : ExtMachineOut :=
       if validNow && cl then
         {{ status := 0#64, reply := some (.u64 c), postState := [.u64 c, .u64 m, .u64 p, .bool cl], effects := [] }}
       else if !validNow then
@@ -3004,13 +3004,13 @@ private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤
       else
         {{ status := 0#64, reply := some (.u64 c), postState := [.u64 c, .u64 c, .u64 (bitParity64 c), .bool true],
            effects := [{{ name := "fault_repaired", tag := 1, args := [.u64 c] }}] }}
-    denoteV3MachineValid selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] 0#64 [] out none := by
+    denoteExtMachineValid selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] 0#64 [] out none := by
   intro validNow out
-  unfold denoteV3MachineValid
+  unfold denoteExtMachineValid
   have h0 : (0#64 : Word).toNat = 0 := rfl
   rw [h0, lookup_scrub]
   dsimp only
-  let env0 : V3Env :=
+  let env0 : ExtEnv :=
     {{ locals := [],
        vars := [("counter", .u64 c), ("mirror", .u64 m), ("parity", .u64 p), ("clean", .bool cl),
                 ("MAX_COUNT", .u64 1000#64)],
@@ -3020,27 +3020,27 @@ private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤
        structs := [],
        enums := [] }}
   have h1000 : (1000#64 : Word).toNat = 1000 := rfl
-  have hclamped : evalV3Expr V3_EVAL_FUEL env0
+  have hclamped : evalExtExpr EXT_EVAL_FUEL env0
       (.ite (.binOp .gt (.var "counter") (.var "MAX_COUNT")) (.var "MAX_COUNT") (.var "counter")) = .u64 c := by
-    have hgtF : evalV3Expr 255 env0 (.binOp .gt (.var "counter") (.var "MAX_COUNT")) = .bool false := by
+    have hgtF : evalExtExpr 255 env0 (.binOp .gt (.var "counter") (.var "MAX_COUNT")) = .bool false := by
       rw [evalV3Expr_gt_u64 254 env0 _ _ c 1000#64 rfl rfl]
       congr 1; exact decide_eq_false (by omega)
     exact evalV3Expr_ite_false 255 env0 _ _ _ hgtF
   let env1 := env0.bind "clamped" (.u64 c)
-  have hbp1 : evalV3Expr 253 env1 (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
+  have hbp1 : evalExtExpr 253 env1 (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
     eval_bit_parity_u64_rfl c
-  have hvalidE : evalV3Expr V3_EVAL_FUEL env1
+  have hvalidE : evalExtExpr EXT_EVAL_FUEL env1
       (.binOp .and
         (.binOp .and
           (.binOp .le (.var "counter") (.var "MAX_COUNT"))
           (.binOp .eq (.var "counter") (.var "mirror")))
         (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"]))) = .bool validNow := by
-    have hleE : evalV3Expr 254 env1 (.binOp .le (.var "counter") (.var "MAX_COUNT")) = .bool true := by
+    have hleE : evalExtExpr 254 env1 (.binOp .le (.var "counter") (.var "MAX_COUNT")) = .bool true := by
       rw [evalV3Expr_le_u64 253 env1 _ _ c 1000#64 rfl rfl]
       congr 1; exact decide_eq_true (by omega)
-    have hcmE : evalV3Expr 254 env1 (.binOp .eq (.var "counter") (.var "mirror")) = .bool (c == m) :=
+    have hcmE : evalExtExpr 254 env1 (.binOp .eq (.var "counter") (.var "mirror")) = .bool (c == m) :=
       evalV3Expr_eq_u64 253 env1 _ _ c m rfl rfl
-    have hpeE : evalV3Expr 254 env1 (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) =
+    have hpeE : evalExtExpr 254 env1 (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) =
         .bool (p == bitParity64 c) :=
       evalV3Expr_eq_u64 253 env1 _ _ p (bitParity64 c) rfl hbp1
     have hand1 := evalV3Expr_and 254 env1 _ _ true (c == m) hleE hcmE
@@ -3059,10 +3059,10 @@ private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤
     | true =>
       refine ⟨.ok env2 (.u64 c) [] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
       · apply exec_scrub_prefix env0 c validNow _ hclamped hvalidE
-        have hcond : evalV3Pred env2 (.binOp .and (.var "valid_now") (.var "clean")) :=
+        have hcond : evalExtPred env2 (.binOp .and (.var "valid_now") (.var "clean")) :=
           evalV3Expr_and 255 env2 (.var "valid_now") (.var "clean") true true
-            (evalV3Expr_var_some 254 env2 "valid_now" (.bool true) (by simp [env2, V3Env.bind, V3Env.lookup, lookupStr, hvn])) rfl
-        exact exec_ifElse_true 125 env2 [] [] false _ _ _ [] _ hcond ⟨V3Val.noConfusion, rfl⟩
+            (evalV3Expr_var_some 254 env2 "valid_now" (.bool true) (by simp [env2, ExtEnv.bind, ExtEnv.lookup, lookupStr, hvn])) rfl
+        exact exec_ifElse_true 125 env2 [] [] false _ _ _ [] _ hcond ⟨ExtVal.noConfusion, rfl⟩
       · simp [out, hvn]
       · simp only [out, hvn, Bool.and_self, ↓reduceIte]; rfl
       · simp only [out, hvn, Bool.and_self, ↓reduceIte]
@@ -3070,22 +3070,22 @@ private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤
       · simp [out, hvn]
     | false =>
       let env3 := {{ env2 with vars := updateStr env2.vars "clean" (.bool true) }}
-      let ev : V3EffectEvent := {{ name := "fault_repaired", tag := 1, args := [.u64 c] }}
+      let ev : ExtEffectEvent := {{ name := "fault_repaired", tag := 1, args := [.u64 c] }}
       let env4 := {{ env3 with traceEffects := env3.traceEffects ++ [ev] }}
       refine ⟨.ok env4 (.u64 c) [ev] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
       · apply exec_scrub_prefix env0 c validNow _ hclamped hvalidE
-        have hcond1 : evalV3PredFalse env2 (.binOp .and (.var "valid_now") (.var "clean")) :=
+        have hcond1 : evalExtPredFalse env2 (.binOp .and (.var "valid_now") (.var "clean")) :=
           evalV3Expr_and 255 env2 (.var "valid_now") (.var "clean") true false
-            (evalV3Expr_var_some 254 env2 "valid_now" (.bool true) (by simp [env2, V3Env.bind, V3Env.lookup, lookupStr, hvn])) rfl
-        have hcond2 : evalV3PredFalse env2 (.unOp .not (.var "valid_now")) :=
+            (evalV3Expr_var_some 254 env2 "valid_now" (.bool true) (by simp [env2, ExtEnv.bind, ExtEnv.lookup, lookupStr, hvn])) rfl
+        have hcond2 : evalExtPredFalse env2 (.unOp .not (.var "valid_now")) :=
           evalV3Expr_not 255 env2 (.var "valid_now") true
-            (evalV3Expr_var_some 254 env2 "valid_now" (.bool true) (by simp [env2, V3Env.bind, V3Env.lookup, lookupStr, hvn]))
+            (evalV3Expr_var_some 254 env2 "valid_now" (.bool true) (by simp [env2, ExtEnv.bind, ExtEnv.lookup, lookupStr, hvn]))
         apply exec_ifElse_false 125 env2 [] [] false _ _ _ [] _ hcond1
         apply exec_ifElse_false 124 env2 [] [] false _ _ _ [] _ hcond2
-        refine ⟨V3Val.noConfusion, ?_⟩
-        simp only [applyV3LValueUpdate]
-        refine ⟨fun a ha => by simp only [List.map, List.mem_singleton] at ha; subst ha; exact V3Val.noConfusion, ?_⟩
-        exact ⟨V3Val.noConfusion, rfl⟩
+        refine ⟨ExtVal.noConfusion, ?_⟩
+        simp only [applyExtLValueUpdate]
+        refine ⟨fun a ha => by simp only [List.map, List.mem_singleton] at ha; subst ha; exact ExtVal.noConfusion, ?_⟩
+        exact ⟨ExtVal.noConfusion, rfl⟩
       · simp [out, hvn]
       · simp only [out, hvn, Bool.true_and, Bool.not_true, Bool.false_eq_true, ↓reduceIte]; rfl
       · simp only [out, hvn, Bool.true_and, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
@@ -3097,26 +3097,26 @@ private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤
     let env4 := {{ env3 with vars := updateStr env3.vars "mirror" (.u64 c) }}
     let env5 := {{ env4 with vars := updateStr env4.vars "parity" (.u64 (bitParity64 c)) }}
     let env6 := {{ env5 with vars := updateStr env5.vars "clean" (.bool false) }}
-    let ev : V3EffectEvent := {{ name := "fault_detected", tag := 0, args := [.u64 c, .u64 m] }}
+    let ev : ExtEffectEvent := {{ name := "fault_detected", tag := 0, args := [.u64 c, .u64 m] }}
     let env7 := {{ env6 with traceEffects := env6.traceEffects ++ [ev] }}
-    have hbp4 : evalV3Expr V3_EVAL_FUEL env4 (.call "bit_parity" [.var "clamped"]) = .u64 (bitParity64 c) :=
+    have hbp4 : evalExtExpr EXT_EVAL_FUEL env4 (.call "bit_parity" [.var "clamped"]) = .u64 (bitParity64 c) :=
       eval_bit_parity_u64_rfl c
     refine ⟨.ok env7 (.u64 c) [ev] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
     · apply exec_scrub_prefix env0 c validNow _ hclamped hvalidE
-      have hcond1 : evalV3PredFalse env2 (.binOp .and (.var "valid_now") (.var "clean")) :=
+      have hcond1 : evalExtPredFalse env2 (.binOp .and (.var "valid_now") (.var "clean")) :=
         evalV3Expr_and 255 env2 (.var "valid_now") (.var "clean") false cl
-          (evalV3Expr_var_some 254 env2 "valid_now" (.bool false) (by simp [env2, V3Env.bind, V3Env.lookup, lookupStr, hvn])) rfl
-      have hcond2 : evalV3Pred env2 (.unOp .not (.var "valid_now")) :=
+          (evalV3Expr_var_some 254 env2 "valid_now" (.bool false) (by simp [env2, ExtEnv.bind, ExtEnv.lookup, lookupStr, hvn])) rfl
+      have hcond2 : evalExtPred env2 (.unOp .not (.var "valid_now")) :=
         evalV3Expr_not 255 env2 (.var "valid_now") false
-          (evalV3Expr_var_some 254 env2 "valid_now" (.bool false) (by simp [env2, V3Env.bind, V3Env.lookup, lookupStr, hvn]))
+          (evalV3Expr_var_some 254 env2 "valid_now" (.bool false) (by simp [env2, ExtEnv.bind, ExtEnv.lookup, lookupStr, hvn]))
       apply exec_ifElse_false 125 env2 [] [] false _ _ _ [] _ hcond1
       apply exec_ifElse_true 124 env2 [] [] false _ _ _ [] _ hcond2
-      apply exec_nextAssign_var 123 env2 [] [] false "counter" (.var "clamped") (.u64 c) _ _ rfl V3Val.noConfusion
-      apply exec_nextAssign_var 122 env3 [] [] false "mirror" (.var "clamped") (.u64 c) _ _ rfl V3Val.noConfusion
-      apply exec_nextAssign_var 121 env4 [] [] false "parity" (.call "bit_parity" [.var "clamped"]) (.u64 (bitParity64 c)) _ _ hbp4 V3Val.noConfusion
-      apply exec_nextAssign_var 120 env5 [] [] false "clean" (.boolLit false) (.bool false) _ _ rfl V3Val.noConfusion
-      refine ⟨fun a ha => by simp only [List.map, List.mem_cons, List.not_mem_nil, or_false] at ha; rcases ha with rfl | rfl <;> exact V3Val.noConfusion, ?_⟩
-      exact ⟨V3Val.noConfusion, rfl⟩
+      apply exec_nextAssign_var 123 env2 [] [] false "counter" (.var "clamped") (.u64 c) _ _ rfl ExtVal.noConfusion
+      apply exec_nextAssign_var 122 env3 [] [] false "mirror" (.var "clamped") (.u64 c) _ _ rfl ExtVal.noConfusion
+      apply exec_nextAssign_var 121 env4 [] [] false "parity" (.call "bit_parity" [.var "clamped"]) (.u64 (bitParity64 c)) _ _ hbp4 ExtVal.noConfusion
+      apply exec_nextAssign_var 120 env5 [] [] false "clean" (.boolLit false) (.bool false) _ _ rfl ExtVal.noConfusion
+      refine ⟨fun a ha => by simp only [List.map, List.mem_cons, List.not_mem_nil, or_false] at ha; rcases ha with rfl | rfl <;> exact ExtVal.noConfusion, ?_⟩
+      exact ⟨ExtVal.noConfusion, rfl⟩
     · simp [out, hvn]
     · simp only [out, hvn, Bool.false_and, Bool.not_false, ↓reduceIte]; rfl
     · simp only [out, hvn, Bool.false_and, Bool.not_false, ↓reduceIte]
@@ -3125,7 +3125,7 @@ private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤
 
 private theorem denote_increment_valid (c m p : Word) (cl : Bool)
     (hle : c.toNat ≤ 1000) (hclInv : cl = true → c = m ∧ p = bitParity64 c) :
-    let out : V3MachineOut :=
+    let out : ExtMachineOut :=
       if cl && decide (c.toNat < 1000) then
         {{ status := 0#64, reply := some (.u64 (c + 1#64)),
            postState := [.u64 (c + 1#64), .u64 (c + 1#64), .u64 (bitParity64 (c + 1#64)), .bool true],
@@ -3133,13 +3133,13 @@ private theorem denote_increment_valid (c m p : Word) (cl : Bool)
       else
         {{ status := 1#64, reply := none,
            postState := [.u64 c, .u64 m, .u64 p, .bool cl], effects := [] }}
-    denoteV3MachineValid selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] 1#64 [] out none := by
+    denoteExtMachineValid selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] 1#64 [] out none := by
   intro out
-  unfold denoteV3MachineValid
+  unfold denoteExtMachineValid
   have h1 : (1#64 : Word).toNat = 1 := rfl
   rw [h1, lookup_inc]
   dsimp only
-  let env0 : V3Env :=
+  let env0 : ExtEnv :=
     {{ locals := [],
        vars := [("counter", .u64 c), ("mirror", .u64 m), ("parity", .u64 p), ("clean", .bool cl),
                 ("MAX_COUNT", .u64 1000#64)],
@@ -3152,80 +3152,80 @@ private theorem denote_increment_valid (c m p : Word) (cl : Bool)
   cases cl with
   | false =>
     refine ⟨.reject [] true, ?_, ?_⟩
-    · unfold ExecV3Stmts V3_STMT_FUEL ExecV3StmtsAux
+    · unfold ExecExtStmts EXT_STMT_FUEL ExecExtStmtsAux
       right
       exact ⟨rfl, rfl⟩
     · simp [out]
   | true =>
     obtain ⟨hcm, hpar⟩ := hclInv rfl
-    have hr1 : evalV3Pred env0 (.var "clean") := rfl
-    have hr2 : evalV3Pred env0 (.binOp .le (.var "counter") (.var "MAX_COUNT")) := by
-      change evalV3Expr 256 env0 (.binOp .le (.var "counter") (.var "MAX_COUNT")) = .bool true
+    have hr1 : evalExtPred env0 (.var "clean") := rfl
+    have hr2 : evalExtPred env0 (.binOp .le (.var "counter") (.var "MAX_COUNT")) := by
+      change evalExtExpr 256 env0 (.binOp .le (.var "counter") (.var "MAX_COUNT")) = .bool true
       rw [evalV3Expr_le_u64 255 env0 _ _ c 1000#64 rfl rfl]
       congr 1; exact decide_eq_true (by omega)
-    have hr3 : evalV3Pred env0 (.binOp .eq (.var "counter") (.var "mirror")) := by
-      change evalV3Expr 256 env0 (.binOp .eq (.var "counter") (.var "mirror")) = .bool true
+    have hr3 : evalExtPred env0 (.binOp .eq (.var "counter") (.var "mirror")) := by
+      change evalExtExpr 256 env0 (.binOp .eq (.var "counter") (.var "mirror")) = .bool true
       rw [evalV3Expr_eq_u64 255 env0 _ _ c m rfl rfl, hcm, beq_self_eq_true]
-    have hr4 : evalV3Pred env0 (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) := by
-      change evalV3Expr 256 env0 (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) = .bool true
-      have hbp : evalV3Expr 255 env0 (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
+    have hr4 : evalExtPred env0 (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) := by
+      change evalExtExpr 256 env0 (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) = .bool true
+      have hbp : evalExtExpr 255 env0 (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
         eval_bit_parity_u64_rfl c
       rw [evalV3Expr_eq_u64 255 env0 _ _ p (bitParity64 c) rfl hbp, hpar, beq_self_eq_true]
     by_cases hlt : c.toNat < 1000
-    · have hr5 : evalV3Pred env0 (.binOp .lt (.var "counter") (.var "MAX_COUNT")) := by
-        change evalV3Expr 256 env0 (.binOp .lt (.var "counter") (.var "MAX_COUNT")) = .bool true
+    · have hr5 : evalExtPred env0 (.binOp .lt (.var "counter") (.var "MAX_COUNT")) := by
+        change evalExtExpr 256 env0 (.binOp .lt (.var "counter") (.var "MAX_COUNT")) = .bool true
         rw [evalV3Expr_lt_u64 255 env0 _ _ c 1000#64 rfl rfl]
         congr 1; exact decide_eq_true (by omega)
       let env1 := env0.bind "next_val" (.u64 (c + 1#64))
       let env2 := {{ env1 with vars := updateStr env1.vars "counter" (.u64 (c + 1#64)) }}
       let env3 := {{ env2 with vars := updateStr env2.vars "mirror" (.u64 (c + 1#64)) }}
       let env4 := {{ env3 with vars := updateStr env3.vars "parity" (.u64 (bitParity64 (c + 1#64))) }}
-      have hbpNext : evalV3Expr V3_EVAL_FUEL env3 (.call "bit_parity" [.var "next_val"]) =
+      have hbpNext : evalExtExpr EXT_EVAL_FUEL env3 (.call "bit_parity" [.var "next_val"]) =
           .u64 (bitParity64 (c + 1#64)) :=
         eval_bit_parity_u64_rfl (c + 1#64)
       refine ⟨.ok env4 (.u64 (c + 1#64)) [] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
-      · change ExecV3Stmts env0 selfStabMachine.handlers[1].stmts (.ok env4 (.u64 (c + 1#64)) [] [] false)
-        unfold ExecV3Stmts V3_STMT_FUEL ExecV3StmtsAux; dsimp only [selfStabMachine]
+      · change ExecExtStmts env0 selfStabMachine.handlers[1].stmts (.ok env4 (.u64 (c + 1#64)) [] [] false)
+        unfold ExecExtStmts EXT_STMT_FUEL ExecExtStmtsAux; dsimp only [selfStabMachine]
         left; refine ⟨hr1, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left; refine ⟨hr2, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left; refine ⟨hr3, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left; refine ⟨hr4, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left; refine ⟨hr5, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only
-        have hadd : evalV3Expr V3_EVAL_FUEL env0 (.binOp .add (.var "counter") (.u64Lit 1#64)) = .u64 (c + 1#64) := rfl
+        unfold ExecExtStmtsAux; dsimp only; left; refine ⟨hr2, ?_⟩
+        unfold ExecExtStmtsAux; dsimp only; left; refine ⟨hr3, ?_⟩
+        unfold ExecExtStmtsAux; dsimp only; left; refine ⟨hr4, ?_⟩
+        unfold ExecExtStmtsAux; dsimp only; left; refine ⟨hr5, ?_⟩
+        unfold ExecExtStmtsAux; dsimp only
+        have hadd : evalExtExpr EXT_EVAL_FUEL env0 (.binOp .add (.var "counter") (.u64Lit 1#64)) = .u64 (c + 1#64) := rfl
         rw [hadd]
-        refine ⟨V3Val.noConfusion, ?_⟩
-        apply exec_nextAssign_var 121 env1 [] [] false "counter" (.var "next_val") (.u64 (c + 1#64)) _ _ rfl V3Val.noConfusion
-        apply exec_nextAssign_var 120 env2 [] [] false "mirror" (.var "next_val") (.u64 (c + 1#64)) _ _ rfl V3Val.noConfusion
-        apply exec_nextAssign_var 119 env3 [] [] false "parity" (.call "bit_parity" [.var "next_val"]) (.u64 (bitParity64 (c + 1#64))) _ _ hbpNext V3Val.noConfusion
-        exact ⟨V3Val.noConfusion, rfl⟩
+        refine ⟨ExtVal.noConfusion, ?_⟩
+        apply exec_nextAssign_var 121 env1 [] [] false "counter" (.var "next_val") (.u64 (c + 1#64)) _ _ rfl ExtVal.noConfusion
+        apply exec_nextAssign_var 120 env2 [] [] false "mirror" (.var "next_val") (.u64 (c + 1#64)) _ _ rfl ExtVal.noConfusion
+        apply exec_nextAssign_var 119 env3 [] [] false "parity" (.call "bit_parity" [.var "next_val"]) (.u64 (bitParity64 (c + 1#64))) _ _ hbpNext ExtVal.noConfusion
+        exact ⟨ExtVal.noConfusion, rfl⟩
       · simp [out, hlt]
       · simp only [out, Bool.true_and, hlt, decide_true, ↓reduceIte]; rfl
       · simp only [out, Bool.true_and, hlt, decide_true, ↓reduceIte]
         exact extractV3StateVals_selfStab env4.vars (c + 1#64) (c + 1#64) (bitParity64 (c + 1#64)) true rfl rfl rfl rfl
       · simp [out, hlt]
     · refine ⟨.reject [] true, ?_, ?_⟩
-      · unfold ExecV3Stmts V3_STMT_FUEL ExecV3StmtsAux; dsimp only
+      · unfold ExecExtStmts EXT_STMT_FUEL ExecExtStmtsAux; dsimp only
         left; refine ⟨hr1, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left; refine ⟨hr2, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left; refine ⟨hr3, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left; refine ⟨hr4, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; right
+        unfold ExecExtStmtsAux; dsimp only; left; refine ⟨hr2, ?_⟩
+        unfold ExecExtStmtsAux; dsimp only; left; refine ⟨hr3, ?_⟩
+        unfold ExecExtStmtsAux; dsimp only; left; refine ⟨hr4, ?_⟩
+        unfold ExecExtStmtsAux; dsimp only; right
         refine ⟨?_, rfl⟩
-        change evalV3Expr 256 env0 (.binOp .lt (.var "counter") (.var "MAX_COUNT")) = .bool false
+        change evalExtExpr 256 env0 (.binOp .lt (.var "counter") (.var "MAX_COUNT")) = .bool false
         rw [evalV3Expr_lt_u64 255 env0 _ _ c 1000#64 rfl rfl]
         congr 1; exact decide_eq_false (by omega)
       · simp [out, hlt]
 
 private theorem denote_reset_valid (c m p : Word) (cl : Bool) :
-    denoteV3MachineValid selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] 2#64 []
+    denoteExtMachineValid selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl] 2#64 []
       {{ status := 0#64, reply := some .unit,
          postState := [.u64 0#64, .u64 0#64, .u64 0#64, .bool true], effects := [] }} none := by
-  unfold denoteV3MachineValid
+  unfold denoteExtMachineValid
   have h2 : (2#64 : Word).toNat = 2 := rfl
   rw [h2, lookup_reset]
   dsimp only
-  let env0 : V3Env :=
+  let env0 : ExtEnv :=
     {{ locals := [],
        vars := [("counter", .u64 c), ("mirror", .u64 m), ("parity", .u64 p), ("clean", .bool cl),
                 ("MAX_COUNT", .u64 1000#64)],
@@ -3239,12 +3239,12 @@ private theorem denote_reset_valid (c m p : Word) (cl : Bool) :
   let env3 := {{ env2 with vars := updateStr env2.vars "parity" (.u64 0#64) }}
   let env4 := {{ env3 with vars := updateStr env3.vars "clean" (.bool true) }}
   refine ⟨.ok env4 .unit [] [] false, ?_, rfl, rfl, rfl, ?_, rfl, fun h => by cases h⟩
-  · unfold ExecV3Stmts V3_STMT_FUEL ExecV3StmtsAux; dsimp only
-    refine ⟨V3Val.noConfusion, ?_⟩; simp only [applyV3LValueUpdate]
-    unfold ExecV3StmtsAux; dsimp only; refine ⟨V3Val.noConfusion, ?_⟩; simp only [applyV3LValueUpdate]
-    unfold ExecV3StmtsAux; dsimp only; refine ⟨V3Val.noConfusion, ?_⟩; simp only [applyV3LValueUpdate]
-    unfold ExecV3StmtsAux; dsimp only; refine ⟨V3Val.noConfusion, ?_⟩; simp only [applyV3LValueUpdate]
-    unfold ExecV3StmtsAux; dsimp only; exact ⟨V3Val.noConfusion, rfl⟩
+  · unfold ExecExtStmts EXT_STMT_FUEL ExecExtStmtsAux; dsimp only
+    refine ⟨ExtVal.noConfusion, ?_⟩; simp only [applyExtLValueUpdate]
+    unfold ExecExtStmtsAux; dsimp only; refine ⟨ExtVal.noConfusion, ?_⟩; simp only [applyExtLValueUpdate]
+    unfold ExecExtStmtsAux; dsimp only; refine ⟨ExtVal.noConfusion, ?_⟩; simp only [applyExtLValueUpdate]
+    unfold ExecExtStmtsAux; dsimp only; refine ⟨ExtVal.noConfusion, ?_⟩; simp only [applyExtLValueUpdate]
+    unfold ExecExtStmtsAux; dsimp only; exact ⟨ExtVal.noConfusion, rfl⟩
   · exact extractV3StateVals_selfStab env4.vars 0#64 0#64 0#64 true rfl rfl rfl rfl
 
 private theorem decodeExt_ne_seed (w : InstWord) (rd : Reg)
@@ -3307,8 +3307,8 @@ private theorem candidateWords_noSeed : ∀ w ∈ candidateWords, isSeedWord w =
 /-! ## 7. Core #4 Self-Stabilization (`recover within 2 steps via scrub()`) -/
 
 private theorem selfStab_recover_obligation :
-    v3MachineRecoverObligation selfStabMachine candidateWords candidateCostBound := by
-  apply v3MachineRecoverObligation_of_noSeed candidateWords_noSeed
+    extMachineRecoverObligation selfStabMachine candidateWords candidateCostBound := by
+  apply extMachineRecoverObligation_of_noSeed candidateWords_noSeed
   intro rc hrc
   simp only [selfStabMachine, List.mem_singleton] at hrc
   subst hrc
@@ -3353,9 +3353,9 @@ private theorem selfStab_recover_obligation :
                 simp only [hgtF, bne_self_eq_false, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
                 exact ⟨c, hle, rfl⟩
         obtain ⟨c', hle', heq'⟩ := hstep2
-        change ∃ st rem, decodeV3State selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
+        change ∃ st rem, decodeExtState selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
           (scrubWords (scrubWords [c, m, p, cl])) = some (st, rem) ∧
-          rem.all (· == 0#64) = true ∧ v3MachineDomain selfStabMachine st
+          rem.all (· == 0#64) = true ∧ extMachineDomain selfStabMachine st
         rw [heq']
         refine ⟨[.u64 c', .u64 c', .u64 (bitParity64 c'), .bool true], [],
                 decodeV3State_selfStab c' c' (bitParity64 c') true, rfl,
@@ -3369,20 +3369,20 @@ private theorem selfStab_recover_obligation :
     · intro ws hP hlen
       have hlen4 : ws.length = 4 := by
         cases ws with
-        | nil => simp [scrubWords, v3MachineStateWordLen, selfStabMachine, v3TypeWordWidth, V3_TYPE_FUEL] at hlen
+        | nil => simp [scrubWords, extMachineStateWordLen, selfStabMachine, extTypeWordWidth, EXT_TYPE_FUEL] at hlen
         | cons a tl =>
           cases tl with
-          | nil => simp [scrubWords, v3MachineStateWordLen, selfStabMachine, v3TypeWordWidth, V3_TYPE_FUEL] at hlen
+          | nil => simp [scrubWords, extMachineStateWordLen, selfStabMachine, extTypeWordWidth, EXT_TYPE_FUEL] at hlen
           | cons b tl2 =>
             cases tl2 with
-            | nil => simp [scrubWords, v3MachineStateWordLen, selfStabMachine, v3TypeWordWidth, V3_TYPE_FUEL] at hlen
+            | nil => simp [scrubWords, extMachineStateWordLen, selfStabMachine, extTypeWordWidth, EXT_TYPE_FUEL] at hlen
             | cons c tl3 =>
               cases tl3 with
-              | nil => simp [scrubWords, v3MachineStateWordLen, selfStabMachine, v3TypeWordWidth, V3_TYPE_FUEL] at hlen
+              | nil => simp [scrubWords, extMachineStateWordLen, selfStabMachine, extTypeWordWidth, EXT_TYPE_FUEL] at hlen
               | cons d tl4 =>
                 cases tl4 with
                 | nil => rfl
-                | cons e tl5 => simp [scrubWords, v3MachineStateWordLen, selfStabMachine, v3TypeWordWidth, V3_TYPE_FUEL] at hlen
+                | cons e tl5 => simp [scrubWords, extMachineStateWordLen, selfStabMachine, extTypeWordWidth, EXT_TYPE_FUEL] at hlen
       obtain ⟨st, rem, hdec, _, hdom⟩ := hP hlen4
       obtain ⟨c, m, p, cl, rfl, hle, hclInv⟩ := (v3MachineDomain_selfStab_iff st).mp hdom
       match ws with
@@ -3395,7 +3395,7 @@ private theorem selfStab_recover_obligation :
             simp only [Bool.false_eq_true, ↓reduceIte] at hd
             rw [hd] at hdec
             simp only [Option.some.injEq, Prod.mk.injEq, List.cons.injEq, and_true,
-              V3Val.u64.injEq, V3Val.bool.injEq] at hdec
+              ExtVal.u64.injEq, ExtVal.bool.injEq] at hdec
             obtain ⟨⟨e0, e1, e2, e3⟩, _⟩ := hdec
             exact ⟨e0, e1, e2, by rw [← e3]; rfl⟩
           · by_cases hw3o : w3 == 1#64
@@ -3405,10 +3405,10 @@ private theorem selfStab_recover_obligation :
               simp only [↓reduceIte] at hd
               rw [hd] at hdec
               simp only [Option.some.injEq, Prod.mk.injEq, List.cons.injEq, and_true,
-                V3Val.u64.injEq, V3Val.bool.injEq] at hdec
+                ExtVal.u64.injEq, ExtVal.bool.injEq] at hdec
               obtain ⟨⟨e0, e1, e2, e3⟩, _⟩ := hdec
               exact ⟨e0, e1, e2, by rw [← e3]; rfl⟩
-            · have hnone : decodeV3State selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
+            · have hnone : decodeExtState selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
                   [w0, w1, w2, w3] = none := by
                 have hst0 : selfStabMachine.states =
                   [{{ name := "counter", durability := .durable, ty := .u64, init := some (.u64Lit 0#64) }},
@@ -3417,12 +3417,12 @@ private theorem selfStab_recover_obligation :
                    {{ name := "clean", durability := .durable, ty := .bool, init := some (.boolLit true) }}] := rfl
                 have hs0 : selfStabMachine.structs = [] := rfl
                 have he0 : selfStabMachine.enums = [] := rfl
-                unfold decodeV3State
+                unfold decodeExtState
                 rw [hst0, hs0, he0]
-                unfold decodeV3State.go; rw [decVal_u64]; dsimp only
-                unfold decodeV3State.go; rw [decVal_u64]; dsimp only
-                unfold decodeV3State.go; rw [decVal_u64]; dsimp only
-                unfold decodeV3State.go; rw [decVal_bool]; simp [hw3z, hw3o]
+                unfold decodeExtState.go; rw [decVal_u64]; dsimp only
+                unfold decodeExtState.go; rw [decVal_u64]; dsimp only
+                unfold decodeExtState.go; rw [decVal_u64]; dsimp only
+                unfold decodeExtState.go; rw [decVal_bool]; simp [hw3z, hw3o]
               rw [hnone] at hdec; cases hdec
         obtain ⟨rfl, rfl, rfl, rfl⟩ := hws
         have hnotgt : BitVec.ult 1000#64 w0 = false := by
@@ -3454,7 +3454,7 @@ private theorem selfStab_recover_obligation :
       | [] | [_] | [_, _] | [_, _, _] | _ :: _ :: _ :: _ :: _ :: _ =>
         simp at hlen4
   · intro ws hlen
-    have hwlen : v3MachineStateWordLen selfStabMachine = 4 := rfl
+    have hwlen : extMachineStateWordLen selfStabMachine = 4 := rfl
     rw [hwlen] at hlen ⊢
     match ws with
     | [c, m, p, cl] =>
@@ -3467,13 +3467,13 @@ private theorem selfStab_recover_obligation :
     | [] | [_] | [_, _] | [_, _, _] | _ :: _ :: _ :: _ :: _ :: _ =>
       simp at hlen
   · intro ws hlen
-    have hwlen : v3MachineStateWordLen selfStabMachine = 4 := rfl
-    have hsz : v3MachineStateSize selfStabMachine = 4 := rfl
+    have hwlen : extMachineStateWordLen selfStabMachine = 4 := rfl
+    have hsz : extMachineStateSize selfStabMachine = 4 := rfl
     rw [hwlen] at hlen ⊢
     change ∃ steps s',
       stepN steps (initStab ws 0#64) = some s' ∧
       s'.pc = HALT_ADDR ∧
-      s'.cost.le (candidateCostBound.eval (v3MachineStateSize selfStabMachine)) ∧
+      s'.cost.le (candidateCostBound.eval (extMachineStateSize selfStabMachine)) ∧
       readOutWords s'.mem 4 = scrubWords ws
     rw [hsz]
     match ws with
@@ -3483,30 +3483,30 @@ private theorem selfStab_recover_obligation :
     | [] | [_] | [_, _] | [_, _, _] | _ :: _ :: _ :: _ :: _ :: _ =>
       simp at hlen
 
-/-! ## 8. Main Constitutional Theorems (`TotalCorrectV3Spec`, `WithinBudgetV3Spec`, `NonVacuousV3`) -/
+/-! ## 8. Main Constitutional Theorems (`TotalCorrectExtSpec`, `WithinBudgetExtSpec`, `NonVacuousExt`) -/
 
-private theorem selfStab_step_def (st : List V3Val) (cmd : Word) (args : List V3Val)
-    (hdom : v3MachineDomain selfStabMachine st) (hargs : v3CmdArgsValid selfStabMachine cmd args) :
+private theorem selfStab_step_def (st : List ExtVal) (cmd : Word) (args : List ExtVal)
+    (hdom : extMachineDomain selfStabMachine st) (hargs : extCmdArgsValid selfStabMachine cmd args) :
     ∃ steps s' out,
-      stepN steps (initV3MachineState selfStabMachine candidateWords st cmd args none) = some s' ∧
+      stepN steps (initExtMachineState selfStabMachine candidateWords st cmd args none) = some s' ∧
       s'.pc = HALT_ADDR ∧
-      s'.cost.le (candidateCostBound.eval (v3MachineStateSize selfStabMachine)) ∧
+      s'.cost.le (candidateCostBound.eval (extMachineStateSize selfStabMachine)) ∧
       (s'.getReg .x12).toNat ≤ MAX_EFFECTS ∧
-      decodeV3MachineOut selfStabMachine (v3CmdOkTy selfStabMachine cmd) s' = some out ∧
-      v3MachineDomain selfStabMachine out.postState ∧
-      denoteV3MachineValid selfStabMachine st cmd args out none := by
+      decodeExtMachineOut selfStabMachine (extCmdOkTy selfStabMachine cmd) s' = some out ∧
+      extMachineDomain selfStabMachine out.postState ∧
+      denoteExtMachineValid selfStabMachine st cmd args out none := by
   obtain ⟨c, m, p, cl, rfl, hle, hclInv⟩ := (v3MachineDomain_selfStab_iff st).mp hdom
   let clW : Word := if cl then 1#64 else 0#64
-  have hstEnc : encodeV3State selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
+  have hstEnc : encodeExtState selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
       [.u64 c, .u64 m, .u64 p, .bool cl] = [c, m, p, clW] := by
     cases cl <;> rfl
-  have hinitEq : initV3MachineState selfStabMachine candidateWords
+  have hinitEq : initExtMachineState selfStabMachine candidateWords
       [.u64 c, .u64 m, .u64 p, .bool cl] cmd args none =
       initStab [c, m, p, clW] cmd := by
-    unfold initV3MachineState initStab
+    unfold initExtMachineState initStab
     rw [hstEnc]
-    have hparamsEmpty : ((lookupV3Handler selfStabMachine.handlers cmd.toNat).map (·.params)).getD [] = [] := by
-      unfold lookupV3Handler
+    have hparamsEmpty : ((lookupExtHandler selfStabMachine.handlers cmd.toNat).map (·.params)).getD [] = [] := by
+      unfold lookupExtHandler
       by_cases h0 : (0 == cmd.toNat) = true
       · simp [selfStabMachine, h0]
       · by_cases h1 : (1 == cmd.toNat) = true
@@ -3515,15 +3515,15 @@ private theorem selfStab_step_def (st : List V3Val) (cmd : Word) (args : List V3
           · simp [selfStabMachine, h0, h1, h2]
           · simp [selfStabMachine, h0, h1, h2]
     rw [hparamsEmpty]
-    simp [encodeV3HandlerArgs]
+    simp [encodeExtHandlerArgs]
   rw [hinitEq]
   by_cases hc0 : cmd = 0#64
   · subst hc0
     have hargsNil : args = [] := by
-      unfold v3CmdArgsValid lookupV3Handler at hargs
+      unfold extCmdArgsValid lookupExtHandler at hargs
       have h0 : (0#64 : Word).toNat = 0 := rfl
       rw [h0] at hargs
-      simp only [selfStabMachine, List.find?_cons, beq_self_eq_true, v3DeclsMatchVals, List.length_nil] at hargs
+      simp only [selfStabMachine, List.find?_cons, beq_self_eq_true, extDeclsMatchVals, List.length_nil] at hargs
       exact List.eq_nil_of_length_eq_zero hargs.1.symm
     subst hargsNil
     obtain ⟨steps, s', hrun, hpc, hcost, hx10, hx11, hout, heff⟩ := rv64_scrub_exec c m p clW
@@ -3587,10 +3587,10 @@ private theorem selfStab_step_def (st : List V3Val) (cmd : Word) (args : List V3
   · by_cases hc1 : cmd = 1#64
     · subst hc1
       have hargsNil : args = [] := by
-        unfold v3CmdArgsValid lookupV3Handler at hargs
+        unfold extCmdArgsValid lookupExtHandler at hargs
         have h1 : (1#64 : Word).toNat = 1 := rfl
         rw [h1] at hargs
-        simp only [selfStabMachine, List.find?_cons, beq_self_eq_true, v3DeclsMatchVals] at hargs
+        simp only [selfStabMachine, List.find?_cons, beq_self_eq_true, extDeclsMatchVals] at hargs
         exact List.eq_nil_of_length_eq_zero hargs.1.symm
       subst hargsNil
       obtain ⟨steps, s', hrun, hpc, hcost, hx12, hres⟩ := rv64_increment_exec c m p cl hle hclInv
@@ -3622,10 +3622,10 @@ private theorem selfStab_step_def (st : List V3Val) (cmd : Word) (args : List V3
     · by_cases hc2 : cmd = 2#64
       · subst hc2
         have hargsNil : args = [] := by
-          unfold v3CmdArgsValid lookupV3Handler at hargs
+          unfold extCmdArgsValid lookupExtHandler at hargs
           have h2 : (2#64 : Word).toNat = 2 := rfl
           rw [h2] at hargs
-          simp only [selfStabMachine, List.find?_cons, beq_self_eq_true, v3DeclsMatchVals] at hargs
+          simp only [selfStabMachine, List.find?_cons, beq_self_eq_true, extDeclsMatchVals] at hargs
           exact List.eq_nil_of_length_eq_zero hargs.1.symm
         subst hargsNil
         obtain ⟨steps, s', hrun, hpc, hcost, hx10, hx11, hx12, hout⟩ := rv64_reset_exec c m p clW
@@ -3638,11 +3638,11 @@ private theorem selfStab_step_def (st : List V3Val) (cmd : Word) (args : List V3
         · exact (v3MachineDomain_selfStab_iff _).mpr ⟨0#64, 0#64, 0#64, true, rfl, by decide, fun _ => ⟨rfl, bitParity64_0.symm⟩⟩
       · -- Unknown cmd >= 3 -> atomic reject
         obtain ⟨steps, s', hrun, hpc, hcost, hx10, hx11, hx12, hout⟩ := rv64_unknown_exec c m p clW cmd hc0 hc1 hc2
-        have hluNone : lookupV3Handler selfStabMachine.handlers cmd.toNat = none := by
+        have hluNone : lookupExtHandler selfStabMachine.handlers cmd.toNat = none := by
           have hn0 : cmd.toNat ≠ 0 := fun h => hc0 (BitVec.eq_of_toNat_eq h)
           have hn1 : cmd.toNat ≠ 1 := fun h => hc1 (BitVec.eq_of_toNat_eq h)
           have hn2 : cmd.toNat ≠ 2 := fun h => hc2 (BitVec.eq_of_toNat_eq h)
-          unfold lookupV3Handler
+          unfold lookupExtHandler
           simp only [selfStabMachine, List.find?_cons, List.find?_nil]
           have b0 : (0 == cmd.toNat) = false := beq_false_of_ne (fun h => hn0 h.symm)
           have b1 : (1 == cmd.toNat) = false := beq_false_of_ne (fun h => hn1 h.symm)
@@ -3653,31 +3653,31 @@ private theorem selfStab_step_def (st : List V3Val) (cmd : Word) (args : List V3
           hrun, hpc, hcost, ?_, ?_, hdom, ?_⟩
         · rw [hx12]; decide
         · exact decodeV3MachineOut_selfStab_reject s' cmd c m p cl hx10 hx12 hout
-        · unfold denoteV3MachineValid; rw [hluNone]; exact ⟨rfl, rfl, rfl, rfl⟩
+        · unfold denoteExtMachineValid; rw [hluNone]; exact ⟨rfl, rfl, rfl, rfl⟩
 
 private theorem selfStab_total_correct :
-    TotalCorrectV3Spec (.machine selfStabMachine) candidateWords candidateCostBound := by
-  have hhyp : v3MachineHyperObligation selfStabMachine candidateWords := by
+    TotalCorrectExtSpec (.machine selfStabMachine) candidateWords candidateCostBound := by
+  have hhyp : extMachineHyperObligation selfStabMachine candidateWords := by
     refine ⟨?_, fun _ h => by cases h⟩
-    change (if !v3MachineHasSecret selfStabMachine && selfStabMachine.hypers.isEmpty then True else _)
-    have hns : (!v3MachineHasSecret selfStabMachine && selfStabMachine.hypers.isEmpty) = true := by decide
+    change (if !extMachineHasSecret selfStabMachine && selfStabMachine.hypers.isEmpty then True else _)
+    have hns : (!extMachineHasSecret selfStabMachine && selfStabMachine.hypers.isEmpty) = true := by decide
     rw [hns]; trivial
-  apply totalCorrectV3Machine_of_noSeed (d := selfStabMachine) (by decide) (by decide) candidateWords_noSeed
+  apply totalCorrectExtMachine_of_noSeed (d := selfStabMachine) (by decide) (by decide) candidateWords_noSeed
     hhyp selfStab_recover_obligation (fun _ h => by cases h)
   · intro st tr cmd args steps s' out hreach hargs
-    change stepN steps (initV3MachineState selfStabMachine candidateWords st cmd args none) = some s' →
+    change stepN steps (initExtMachineState selfStabMachine candidateWords st cmd args none) = some s' →
       s'.pc = HALT_ADDR →
-      decodeV3MachineOut selfStabMachine (v3CmdOkTy selfStabMachine cmd) s' = some out →
-      v3MachineDomainTrace selfStabMachine out.postState (tr ++ out.effects)
+      decodeExtMachineOut selfStabMachine (extCmdOkTy selfStabMachine cmd) s' = some out →
+      extMachineDomainTrace selfStabMachine out.postState (tr ++ out.effects)
     intro hr hh hdec
-    have hdomTr : v3MachineDomainTrace selfStabMachine st tr := by
+    have hdomTr : extMachineDomainTrace selfStabMachine st tr := by
       cases hreach with
       | init _ hd => exact hd
       | step _ _ _ _ _ _ hd => exact hd
-    have hdom : v3MachineDomain selfStabMachine st :=
+    have hdom : extMachineDomain selfStabMachine st :=
       (v3MachineDomain_selfStab_iff st).mpr ((v3MachineDomainTrace_selfStab_iff st tr).mp hdomTr)
     obtain ⟨steps0, s0', out0, hr0, hh0, _, _, hdec0, hpostDom0, _⟩ := selfStab_step_def st cmd args hdom hargs
-    have hcodeNone : (initV3MachineState selfStabMachine candidateWords st cmd args none).code HALT_ADDR = none :=
+    have hcodeNone : (initExtMachineState selfStabMachine candidateWords st cmd args none).code HALT_ADDR = none :=
       loadWords_haltAddr_none candidateWords (by decide)
     obtain ⟨_, hsEq⟩ := stepN_halt_unique hcodeNone hr hh hr0 hh0
     rw [hsEq, hdec0, Option.some.injEq] at hdec
@@ -3686,16 +3686,16 @@ private theorem selfStab_total_correct :
       ((v3MachineDomain_selfStab_iff out0.postState).mp hpostDom0)
   · intro st cmd args hdom hargs
     change ∃ steps s' out,
-      stepN steps (initV3MachineState selfStabMachine candidateWords st cmd args none) = some s' ∧
+      stepN steps (initExtMachineState selfStabMachine candidateWords st cmd args none) = some s' ∧
       s'.pc = HALT_ADDR ∧
-      s'.cost.le (candidateCostBound.eval (v3MachineStateSize selfStabMachine)) ∧
+      s'.cost.le (candidateCostBound.eval (extMachineStateSize selfStabMachine)) ∧
       (s'.getReg .x12).toNat ≤ MAX_EFFECTS ∧
-      decodeV3MachineOut selfStabMachine (v3CmdOkTy selfStabMachine cmd) s' = some out ∧
-      v3MachineDomain selfStabMachine out.postState ∧
-      denoteV3MachineValid selfStabMachine st cmd args out none
+      decodeExtMachineOut selfStabMachine (extCmdOkTy selfStabMachine cmd) s' = some out ∧
+      extMachineDomain selfStabMachine out.postState ∧
+      denoteExtMachineValid selfStabMachine st cmd args out none
     exact selfStab_step_def st cmd args hdom hargs
 
-private def maxEmitStmts : List V3Stmt → Nat
+private def maxEmitStmts : List ExtStmt → Nat
   | [] => 0
   | .req _ :: rest => maxEmitStmts rest
   | .ens _ :: rest => maxEmitStmts rest
@@ -3709,7 +3709,7 @@ private def maxEmitStmts : List V3Stmt → Nat
   | .replyOk _ :: rest => maxEmitStmts rest
   | .replyReject :: rest => maxEmitStmts rest
 
-private theorem maxEmitStmts_append (xs ys : List V3Stmt) :
+private theorem maxEmitStmts_append (xs ys : List ExtStmt) :
     maxEmitStmts (xs ++ ys) = maxEmitStmts xs + maxEmitStmts ys := by
   induction xs with
   | nil => simp [maxEmitStmts]
@@ -3717,9 +3717,9 @@ private theorem maxEmitStmts_append (xs ys : List V3Stmt) :
     cases s <;> simp only [List.cons_append, maxEmitStmts, ih, Nat.add_assoc]
 
 private theorem execV3StmtsAux_effects_le (fuel : Nat) :
-    ∀ (env : V3Env) (em : List V3EffectEvent) (dec : List V3Val) (pers : Bool)
-      (stmts : List V3Stmt) (res : V3StmtResult),
-      ExecV3StmtsAux fuel env em dec pers stmts res →
+    ∀ (env : ExtEnv) (em : List ExtEffectEvent) (dec : List ExtVal) (pers : Bool)
+      (stmts : List ExtStmt) (res : ExtStmtResult),
+      ExecExtStmtsAux fuel env em dec pers stmts res →
       (match res with
        | .ok _ _ em' _ _ => em'.length ≤ em.length + maxEmitStmts stmts
        | .cont _ em' _ _ => em'.length ≤ em.length + maxEmitStmts stmts
@@ -3743,7 +3743,7 @@ private theorem execV3StmtsAux_effects_le (fuel : Nat) :
         exact ih env em dec pers rest res h.2
       | letBind nm val =>
         simp only [maxEmitStmts]
-        exact ih (env.bind nm (evalV3Expr V3_EVAL_FUEL env val)) em dec pers rest res h.2
+        exact ih (env.bind nm (evalExtExpr EXT_EVAL_FUEL env val)) em dec pers rest res h.2
       | pick vn lo hi pred tie =>
         simp only [maxEmitStmts]
         rcases h with ⟨k, _, hr⟩ | ⟨_, _, _, _, _, rfl⟩
@@ -3751,14 +3751,14 @@ private theorem execV3StmtsAux_effects_le (fuel : Nat) :
         · trivial
       | nextAssign target val =>
         simp only [maxEmitStmts]
-        dsimp only [ExecV3StmtsAux] at h
+        dsimp only [ExecExtStmtsAux] at h
         obtain ⟨_, hr⟩ := h
-        cases hu : applyV3LValueUpdate env target (evalV3Expr V3_EVAL_FUEL env val) with
+        cases hu : applyExtLValueUpdate env target (evalExtExpr EXT_EVAL_FUEL env val) with
         | none => rw [hu] at hr; subst hr; trivial
         | some vars' => rw [hu] at hr; exact ih {{ env with vars := vars' }} em dec pers rest res hr
       | emitEff effName tag args =>
-        dsimp only [ExecV3StmtsAux] at h
-        have hstep := ih _ (em ++ [{{ name := effName, tag := tag, args := args.map (evalV3Expr V3_EVAL_FUEL env) }}])
+        dsimp only [ExecExtStmtsAux] at h
+        have hstep := ih _ (em ++ [{{ name := effName, tag := tag, args := args.map (evalExtExpr EXT_EVAL_FUEL env) }}])
           dec pers rest res h.2
         cases res with
         | ok _ _ em' _ _ =>
@@ -3770,12 +3770,12 @@ private theorem execV3StmtsAux_effects_le (fuel : Nat) :
         | reject _ _ => trivial
       | declassify expr whenCond _ =>
         simp only [maxEmitStmts]
-        dsimp only [ExecV3StmtsAux] at h
+        dsimp only [ExecExtStmtsAux] at h
         cases whenCond with
-        | none => exact ih env em (dec ++ [evalV3Expr V3_EVAL_FUEL env expr]) pers rest res h.2
+        | none => exact ih env em (dec ++ [evalExtExpr EXT_EVAL_FUEL env expr]) pers rest res h.2
         | some wc =>
           rcases h with ⟨_, _, hr⟩ | ⟨_, hr⟩
-          · exact ih env em (dec ++ [evalV3Expr V3_EVAL_FUEL env expr]) pers rest res hr
+          · exact ih env em (dec ++ [evalExtExpr EXT_EVAL_FUEL env expr]) pers rest res hr
           · exact ih env em dec pers rest res hr
       | persistBarrier =>
         simp only [maxEmitStmts]
@@ -3795,14 +3795,14 @@ private theorem execV3StmtsAux_effects_le (fuel : Nat) :
           | cont _ em' _ _ => simp only [maxEmitStmts]; omega
           | reject _ _ => trivial
       | replyOk val =>
-        dsimp only [ExecV3StmtsAux] at h
+        dsimp only [ExecExtStmtsAux] at h
         rw [h.2]; simp [maxEmitStmts]
       | replyReject =>
-        dsimp only [ExecV3StmtsAux] at h
+        dsimp only [ExecExtStmtsAux] at h
         rw [h]; trivial
 
 private theorem selfStab_budget_ok :
-    WithinBudgetV3Spec (.machine selfStabMachine) selfStabDeploy candidateCostBound := by
+    WithinBudgetExtSpec (.machine selfStabMachine) selfStabDeploy candidateCostBound := by
   refine ⟨by decide, by decide, by decide, ?_, trivial, trivial, trivial, trivial, trivial, ?_⟩
   · intro n _ _
     have hceil0 : ceilDiv 0 1 = 0 := rfl
@@ -3810,8 +3810,8 @@ private theorem selfStab_budget_ok :
       BudgetExpr.eval, candidateCostBound, selfStabDeploy, Nat.zero_mul, hceil0, Nat.zero_add]
     omega
   · intro st cmd args out _ _ hval
-    unfold denoteV3MachineValid at hval
-    cases hlu : lookupV3Handler selfStabMachine.handlers cmd.toNat with
+    unfold denoteExtMachineValid at hval
+    cases hlu : lookupExtHandler selfStabMachine.handlers cmd.toNat with
     | none =>
       rw [hlu] at hval
       rw [hval.2.2.2]
@@ -3820,7 +3820,7 @@ private theorem selfStab_budget_ok :
       rw [hlu] at hval
       obtain ⟨res, hexec, hres⟩ := hval
       have hmax : maxEmitStmts h.stmts ≤ 1 := by
-        unfold lookupV3Handler at hlu
+        unfold lookupExtHandler at hlu
         simp only [selfStabMachine, List.find?_cons, List.find?_nil] at hlu
         by_cases h0 : (0 == cmd.toNat) = true
         · simp [h0] at hlu; subst hlu; simp only [maxEmitStmts]; decide
@@ -3829,7 +3829,7 @@ private theorem selfStab_budget_ok :
           · by_cases h2 : (2 == cmd.toNat) = true
             · simp [h0, h1, h2] at hlu; subst hlu; simp only [maxEmitStmts]; decide
             · simp [h0, h1, h2] at hlu
-      have hle := execV3StmtsAux_effects_le V3_STMT_FUEL _ [] [] false h.stmts res hexec
+      have hle := execV3StmtsAux_effects_le EXT_STMT_FUEL _ [] [] false h.stmts res hexec
       cases res with
       | ok env' repVal em _ pers =>
         dsimp only at hres hle
@@ -3846,12 +3846,12 @@ private theorem selfStab_budget_ok :
         rw [hres.2.2.2]; decide
 
 private theorem reachable_counter (n : Nat) (hn : n ≤ 1000) :
-    ReachableFromInitV3 selfStabMachine
+    ReachableFromInitExt selfStabMachine
       [.u64 (BitVec.ofNat 64 n), .u64 (BitVec.ofNat 64 n),
        .u64 (bitParity64 (BitVec.ofNat 64 n)), .bool true] := by
   induction n with
   | zero =>
-    apply ReachableFromInitV3.init
+    apply ReachableFromInitExt.init
     · rfl
     · exact (v3MachineDomain_selfStab_iff _).mpr ⟨0#64, 0#64, 0#64, true, rfl, by decide, fun _ => ⟨rfl, rfl⟩⟩
   | succ k ih =>
@@ -3866,18 +3866,18 @@ private theorem reachable_counter (n : Nat) (hn : n ≤ 1000) :
     dsimp only at hden
     have hok : (true && decide (w.toNat < 1000)) = true := by simp [hwn]; omega
     simp only [hok, ↓reduceIte, hsucc] at hden
-    have hdom' : v3MachineDomain selfStabMachine
+    have hdom' : extMachineDomain selfStabMachine
         [.u64 (BitVec.ofNat 64 (k + 1)), .u64 (BitVec.ofNat 64 (k + 1)),
          .u64 (bitParity64 (BitVec.ofNat 64 (k + 1))), .bool true] :=
       (v3MachineDomain_selfStab_iff _).mpr
         ⟨BitVec.ofNat 64 (k + 1), BitVec.ofNat 64 (k + 1), bitParity64 (BitVec.ofNat 64 (k + 1)),
          true, rfl, by rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]; omega, fun _ => ⟨rfl, rfl⟩⟩
-    exact ReachableFromInitV3.step (cmd := 1#64) (args := []) (tape := none) rfl hkReach
-      (by unfold v3CmdArgsValid lookupV3Handler; simp [selfStabMachine, v3DeclsMatchVals])
+    exact ReachableFromInitExt.step (cmd := 1#64) (args := []) (tape := none) rfl hkReach
+      (by unfold extCmdArgsValid lookupExtHandler; simp [selfStabMachine, extDeclsMatchVals])
       hden rfl rfl hdom'
 
 private theorem selfStab_states_typed (c m p : Word) (cl : Bool) :
-    v3StatesMatchVals selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
+    extStatesMatchVals selfStabMachine.structs selfStabMachine.enums selfStabMachine.states
       [.u64 c, .u64 m, .u64 p, .bool cl] := by
   refine ⟨rfl, fun i hi _ => ?_⟩
   match i with
@@ -3885,8 +3885,8 @@ private theorem selfStab_states_typed (c m p : Word) (cl : Bool) :
   | i + 4 => have hi4 : i + 4 < 4 := hi; omega
 
 private theorem selfStab_invariants_total :
-    ∀ st, v3StatesMatchVals selfStabMachine.structs selfStabMachine.enums selfStabMachine.states st →
-      ∀ inv ∈ selfStabMachine.invariants, evalV3PredTotal (v3MachineStateEnv selfStabMachine st) inv := by
+    ∀ st, extStatesMatchVals selfStabMachine.structs selfStabMachine.enums selfStabMachine.states st →
+      ∀ inv ∈ selfStabMachine.invariants, evalExtPredTotal (extMachineStateEnv selfStabMachine st) inv := by
   intro st ⟨hlen, hty⟩ inv hinv
   match st with
   | [v0, v1, v2, v3] =>
@@ -3903,26 +3903,26 @@ private theorem selfStab_invariants_total :
           cases v3 with
           | bool cl =>
             simp only [selfStabMachine, List.mem_cons, List.not_mem_nil, or_false] at hinv
-            let envS := v3MachineStateEnv selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl]
+            let envS := extMachineStateEnv selfStabMachine [.u64 c, .u64 m, .u64 p, .bool cl]
             rcases hinv with rfl | rfl
-            · have hev : evalV3Expr 256 envS (.binOp .le (.var "counter") (.var "MAX_COUNT")) =
+            · have hev : evalExtExpr 256 envS (.binOp .le (.var "counter") (.var "MAX_COUNT")) =
                   .bool (decide (c.toNat ≤ (1000#64 : Word).toNat)) :=
                 evalV3Expr_le_u64 255 envS (.var "counter") (.var "MAX_COUNT") c 1000#64 rfl rfl
               cases hb : decide (c.toNat ≤ (1000#64 : Word).toNat)
-              · exact Or.inr (by change evalV3Expr 256 envS _ = .bool false; rw [hev, hb])
-              · exact Or.inl (by change evalV3Expr 256 envS _ = .bool true; rw [hev, hb])
-            · have hbp : evalV3Expr 253 envS (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
+              · exact Or.inr (by change evalExtExpr 256 envS _ = .bool false; rw [hev, hb])
+              · exact Or.inl (by change evalExtExpr 256 envS _ = .bool true; rw [hev, hb])
+            · have hbp : evalExtExpr 253 envS (.call "bit_parity" [.var "counter"]) = .u64 (bitParity64 c) :=
                 eval_bit_parity_u64_rfl c
-              have hcmE : evalV3Expr 254 envS (.binOp .eq (.var "counter") (.var "mirror")) = .bool (c == m) :=
+              have hcmE : evalExtExpr 254 envS (.binOp .eq (.var "counter") (.var "mirror")) = .bool (c == m) :=
                 evalV3Expr_eq_u64 253 envS (.var "counter") (.var "mirror") c m rfl rfl
-              have hpeE : evalV3Expr 254 envS (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) =
+              have hpeE : evalExtExpr 254 envS (.binOp .eq (.var "parity") (.call "bit_parity" [.var "counter"])) =
                   .bool (p == bitParity64 c) :=
                 evalV3Expr_eq_u64 253 envS (.var "parity") (.call "bit_parity" [.var "counter"]) p (bitParity64 c) rfl hbp
               have handE := evalV3Expr_and 254 envS _ _ (c == m) (p == bitParity64 c) hcmE hpeE
               have himpE := evalV3Expr_implies 255 envS (.var "clean") _ cl ((c == m) && (p == bitParity64 c)) rfl handE
               cases hb : (!cl || (c == m && p == bitParity64 c))
-              · exact Or.inr (by change evalV3Expr 256 envS _ = .bool false; rw [himpE, hb])
-              · exact Or.inl (by change evalV3Expr 256 envS _ = .bool true; rw [himpE, hb])
+              · exact Or.inr (by change evalExtExpr 256 envS _ = .bool false; rw [himpE, hb])
+              · exact Or.inl (by change evalExtExpr 256 envS _ = .bool true; rw [himpE, hb])
           | _ => cases ht3
         | _ => cases ht2
       | _ => cases ht1
@@ -3931,18 +3931,18 @@ private theorem selfStab_invariants_total :
     simp [selfStabMachine] at hlen
 
 private theorem selfStab_non_vacuous :
-    NonVacuousV3 (.machine selfStabMachine) := by
-  have hinitDom : v3MachineDomain selfStabMachine [.u64 0#64, .u64 0#64, .u64 0#64, .bool true] :=
+    NonVacuousExt (.machine selfStabMachine) := by
+  have hinitDom : extMachineDomain selfStabMachine [.u64 0#64, .u64 0#64, .u64 0#64, .bool true] :=
     (v3MachineDomain_selfStab_iff _).mpr ⟨0#64, 0#64, 0#64, true, rfl, by decide, fun _ => ⟨rfl, rfl⟩⟩
-  have hinitReach : ReachableFromInitV3 selfStabMachine [.u64 0#64, .u64 0#64, .u64 0#64, .bool true] :=
-    ReachableFromInitV3.init rfl hinitDom
+  have hinitReach : ReachableFromInitExt selfStabMachine [.u64 0#64, .u64 0#64, .u64 0#64, .bool true] :=
+    ReachableFromInitExt.init rfl hinitDom
   refine ⟨by decide, selfStab_invariants_total,
           ⟨[.u64 0#64, .u64 0#64, .u64 0#64, .bool true], rfl, hinitDom⟩, ?_⟩
   intro h hh
   simp only [selfStabMachine, List.mem_cons, List.not_mem_nil, or_false] at hh
   rcases hh with rfl | rfl | rfl
   · -- scrub (unguarded)
-    refine ⟨?_, fun hg => by simp [v3HandlerHasGuards, v3StmtsHaveGuards] at hg⟩
+    refine ⟨?_, fun hg => by simp [extHandlerHasGuards, extStmtsHaveGuards] at hg⟩
     have hden := denote_scrub_valid 0#64 0#64 0#64 true (by decide) (fun _ => ⟨rfl, rfl⟩)
     dsimp only at hden
     have hvn : ((0#64 == 0#64) && (0#64 == bitParity64 0#64)) = true := rfl
@@ -3955,63 +3955,63 @@ private theorem selfStab_non_vacuous :
       dsimp only at hden
       have hok : (true && decide ((0#64 : Word).toNat < 1000)) = true := by decide
       simp only [hok, ↓reduceIte] at hden
-      have hdom1 : v3MachineDomain selfStabMachine [.u64 1#64, .u64 1#64, .u64 1#64, .bool true] :=
+      have hdom1 : extMachineDomain selfStabMachine [.u64 1#64, .u64 1#64, .u64 1#64, .bool true] :=
         (v3MachineDomain_selfStab_iff _).mpr ⟨1#64, 1#64, 1#64, true, rfl, by decide, fun _ => ⟨rfl, rfl⟩⟩
       exact ⟨[.u64 0#64, .u64 0#64, .u64 0#64, .bool true], [], none, _, rfl, hinitReach,
              ⟨rfl, fun _ hi => by cases hi⟩, hden, rfl, hdom1⟩
     · intro _
       refine ⟨?_, ?_⟩
-      · have hreach1000 : ReachableFromInitV3 selfStabMachine [.u64 1000#64, .u64 1000#64, .u64 0#64, .bool true] :=
+      · have hreach1000 : ReachableFromInitExt selfStabMachine [.u64 1000#64, .u64 1000#64, .u64 0#64, .bool true] :=
           reachable_counter 1000 (Nat.le_refl 1000)
         refine ⟨[.u64 1000#64, .u64 1000#64, .u64 0#64, .bool true], [], none, rfl, hreach1000,
                 ⟨rfl, fun _ hi => by cases hi⟩, [], ?_⟩
-        unfold ExecV3Stmts V3_STMT_FUEL ExecV3StmtsAux; dsimp only
+        unfold ExecExtStmts EXT_STMT_FUEL ExecExtStmtsAux; dsimp only
         left; refine ⟨rfl, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left; refine ⟨rfl, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left
+        unfold ExecExtStmtsAux; dsimp only; left; refine ⟨rfl, ?_⟩
+        unfold ExecExtStmtsAux; dsimp only; left
         refine ⟨evalV3Expr_eq_u64 255 _ _ _ 1000#64 1000#64 rfl rfl, ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; left
+        unfold ExecExtStmtsAux; dsimp only; left
         refine ⟨evalV3Expr_eq_u64 255 _ _ _ 0#64 (bitParity64 1000#64) rfl (eval_bit_parity_u64_rfl 1000#64), ?_⟩
-        unfold ExecV3StmtsAux; dsimp only; right; exact ⟨rfl, rfl⟩
-      · -- v3StmtsGuardsNonDead across all 5 `.req` guards of `increment`
-        unfold v3StmtsGuardsNonDead; dsimp only [selfStabMachine]
+        unfold ExecExtStmtsAux; dsimp only; right; exact ⟨rfl, rfl⟩
+      · -- extStmtsGuardsNonDead across all 5 `.req` guards of `increment`
+        unfold extStmtsGuardsNonDead; dsimp only [selfStabMachine]
         refine ⟨⟨[.u64 0#64, .u64 0#64, .u64 0#64, .bool false], [], none, _, [], [], false,
                  rfl, selfStab_states_typed 0#64 0#64 0#64 false, ⟨rfl, fun _ hi => by cases hi⟩, rfl, rfl⟩, ?_⟩
-        unfold v3StmtsGuardsNonDead; dsimp only
+        unfold extStmtsGuardsNonDead; dsimp only
         refine ⟨⟨[.u64 1001#64, .u64 1001#64, .u64 0#64, .bool true], [], none, _, [], [], false,
                  rfl, selfStab_states_typed 1001#64 1001#64 0#64 true, ⟨rfl, fun _ hi => by cases hi⟩,
                  Or.inl ⟨rfl, rfl⟩, rfl⟩, ?_⟩
-        unfold v3StmtsGuardsNonDead; dsimp only
+        unfold extStmtsGuardsNonDead; dsimp only
         refine ⟨⟨[.u64 0#64, .u64 1#64, .u64 0#64, .bool true], [], none, _, [], [], false,
                  rfl, selfStab_states_typed 0#64 1#64 0#64 true, ⟨rfl, fun _ hi => by cases hi⟩,
                  Or.inl ⟨rfl, Or.inl ⟨rfl, rfl⟩⟩,
                  evalV3Expr_eq_u64 255 _ _ _ 0#64 1#64 rfl rfl⟩, ?_⟩
-        unfold v3StmtsGuardsNonDead; dsimp only
+        unfold extStmtsGuardsNonDead; dsimp only
         refine ⟨⟨[.u64 0#64, .u64 0#64, .u64 1#64, .bool true], [], none, _, [], [], false,
                  rfl, selfStab_states_typed 0#64 0#64 1#64 true, ⟨rfl, fun _ hi => by cases hi⟩,
                  Or.inl ⟨rfl, Or.inl ⟨rfl, Or.inl ⟨evalV3Expr_eq_u64 255 _ _ _ 0#64 0#64 rfl rfl, rfl⟩⟩⟩,
                  evalV3Expr_eq_u64 255 _ _ _ 1#64 (bitParity64 0#64) rfl (eval_bit_parity_u64_rfl 0#64)⟩, ?_⟩
-        unfold v3StmtsGuardsNonDead; dsimp only
+        unfold extStmtsGuardsNonDead; dsimp only
         refine ⟨⟨[.u64 1000#64, .u64 1000#64, .u64 0#64, .bool true], [], none, _, [], [], false,
                  rfl, selfStab_states_typed 1000#64 1000#64 0#64 true, ⟨rfl, fun _ hi => by cases hi⟩,
                  Or.inl ⟨rfl, Or.inl ⟨rfl, Or.inl ⟨evalV3Expr_eq_u64 255 _ _ _ 1000#64 1000#64 rfl rfl,
                    Or.inl ⟨evalV3Expr_eq_u64 255 _ _ _ 0#64 (bitParity64 1000#64) rfl (eval_bit_parity_u64_rfl 1000#64), rfl⟩⟩⟩⟩, rfl⟩, ?_⟩
-        simp only [v3StmtsGuardsNonDead]
+        simp only [extStmtsGuardsNonDead]
   · -- reset (unguarded)
-    refine ⟨?_, fun hg => by simp [v3HandlerHasGuards, v3StmtsHaveGuards] at hg⟩
+    refine ⟨?_, fun hg => by simp [extHandlerHasGuards, extStmtsHaveGuards] at hg⟩
     exact ⟨[.u64 0#64, .u64 0#64, .u64 0#64, .bool true], [], none, _, rfl, hinitReach,
            ⟨rfl, fun _ hi => by cases hi⟩, denote_reset_valid 0#64 0#64 0#64 true, rfl, hinitDom⟩
 
 theorem candidate_total_correct :
-    Wrela.Constitution.V3Semantics.TotalCorrectV3Spec ({spec_term}) candidateWords candidateCostBound :=
+    WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec ({spec_term}) candidateWords candidateCostBound :=
   selfStab_total_correct
 
 theorem candidate_budget_ok :
-    Wrela.Constitution.V3Semantics.WithinBudgetV3Spec ({spec_term}) ({deploy_term}) candidateCostBound :=
+    WrelaCore.Constitution.ExtendedSpec.WithinBudgetExtSpec ({spec_term}) ({deploy_term}) candidateCostBound :=
   selfStab_budget_ok
 
 theorem spec_non_vacuous :
-    Wrela.Constitution.V3Semantics.NonVacuousV3 ({spec_term}) :=
+    WrelaCore.Constitution.ExtendedSpec.NonVacuousExt ({spec_term}) :=
   selfStab_non_vacuous
 """
 
@@ -4065,7 +4065,7 @@ def verify_self_stab_qemu(words: Sequence[int]) -> str:
 def build_rle_codec_words() -> List[int]:
     """70-word unified bidirectional RV64IM binary for `cas_seed/v3_e2e_proofs/v4/rle_codec_exact.wrela`.
 
-    ABI (`initV3RelateState` / `decodeV3RelateOut`):
+    ABI (`initExtRelateState` / `decodeExtRelateOut`):
       - cmd = 0 (x12 == 0): encode `raw : Bytes[0..511]` -> `encoded : Array<RleRun>[0..511]`
                             with maximal run merging up to 255-byte run cap (indices 0..33).
       - cmd = 1 (x12 != 0): decode `encoded : Array<RleRun>[0..511]` -> `raw : Bytes[0..511]`
@@ -4206,24 +4206,24 @@ RLE_CODEC_COST = LinearCost(alu_n=7, alu_c=11, mem_n=5, mem_c=2, br_n=7, br_c=4,
 
 
 def generate_rle_codec_solution(spec_term: str, deploy_term: str, words: Sequence[int]) -> str:
-    prefix = "Wrela.Constitution.V3Semantics.V3Spec.relate "
+    prefix = "WrelaCore.Constitution.ExtendedSpec.ExtSpec.relate "
     assert spec_term.startswith(prefix), "unexpected spec_term prefix for rle_codec"
     relate_term = spec_term[len(prefix):]
     words_lit = fmt_words_lean(words)
     cost_lit = RLE_CODEC_COST.to_lean_literal()
 
-    return f"""import Wrela.Constitution.V3Semantics
+    return f"""import WrelaCore.Constitution.ExtendedSpec
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution
-open Wrela.Constitution.V3Semantics
-open Wrela.Core.DataAndStreams
-open Wrela.Core.RelationsAndOwnership
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaCore.Constitution
+open WrelaCore.Constitution.ExtendedSpec
+open WrelaCore.Core.DataAndStreams
+open WrelaCore.Core.RelationsAndOwnership
 
 def candidateWords : List (BitVec 32) := {words_lit}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lit}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lit}
 
 theorem candidate_words_exact :
     candidateWords = {words_lit} := rfl
@@ -4231,9 +4231,9 @@ theorem candidate_words_exact :
 theorem candidate_cost_exact :
     candidateCostBound = {cost_lit} := rfl
 
-private def rleRelateSpec : V3RelateSpec := {relate_term}
+private def rleRelateSpec : ExtRelateSpec := {relate_term}
 
-private def rleDeploy : DeployBudgetV3Spec := {deploy_term}
+private def rleDeploy : DeployBudgetExtSpec := {deploy_term}
 
 private theorem if_t {{α : Type}} {{p : Prop}} [Decidable p] {{a b : α}} (h : p) :
     (if p then a else b) = a := by
@@ -4302,10 +4302,10 @@ private theorem candidateWords_noSeed : ∀ w ∈ candidateWords, isSeedWord w =
 
 /-! ## 1. Pure Capped-255 RLE Algebra & Uniqueness -/
 
-private def rleRunVal (r : Nat × UInt8) : V3Val :=
+private def rleRunVal (r : Nat × UInt8) : ExtVal :=
   .structVal "RleRun" [("run_len", .u8 r.1), ("value", .u8 r.2.toNat)]
 
-private def runsToV3Val (runs : List (Nat × UInt8)) : V3Val :=
+private def runsToV3Val (runs : List (Nat × UInt8)) : ExtVal :=
   .arr (runs.map rleRunVal)
 
 private def expandedLen : List (Nat × UInt8) → Nat
@@ -4772,9 +4772,9 @@ private theorem validTail_init_iff (runs : List (Nat × UInt8)) (hrb : ∀ r ∈
   · rintro ⟨hcan, hsum⟩
     refine ⟨hcan, by omega, fun _ b0 _ _ => Or.inl (by have := b0.toNat_lt; omega)⟩
 
-/-! ## 2. Exact Characterization of `v3RelateHolds rleRelateSpec` & `RoundTripSound` -/
+/-! ## 2. Exact Characterization of `extRelateHolds rleRelateSpec` & `RoundTripSound` -/
 
-private def v3ValToRunsAux : List V3Val → Option (List (Nat × UInt8))
+private def v3ValToRunsAux : List ExtVal → Option (List (Nat × UInt8))
   | [] => some []
   | .structVal "RleRun" [("run_len", .u8 n), ("value", .u8 v)] :: rest =>
     if n < 256 && v < 256 then
@@ -4782,7 +4782,7 @@ private def v3ValToRunsAux : List V3Val → Option (List (Nat × UInt8))
     else none
   | _ => none
 
-private def v3ValToRuns? : V3Val → Option (List (Nat × UInt8))
+private def v3ValToRuns? : ExtVal → Option (List (Nat × UInt8))
   | .arr xs => v3ValToRunsAux xs
   | _ => none
 
@@ -4801,7 +4801,7 @@ private theorem v3ValToRunsAux_runs (runs : List (Nat × UInt8))
     congr 1; congr 1; congr 1
     apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq; simp
 
-private theorem v3ValToRunsAux_sound (xs : List V3Val) (runs : List (Nat × UInt8))
+private theorem v3ValToRunsAux_sound (xs : List ExtVal) (runs : List (Nat × UInt8))
     (h : v3ValToRunsAux xs = some runs) :
     xs = runs.map rleRunVal ∧ ∀ r ∈ runs, r.1 < 256 := by
   induction xs generalizing runs with
@@ -4839,14 +4839,14 @@ private theorem v3ValToRunsAux_sound (xs : List V3Val) (runs : List (Nat × UInt
         cases h
     · cases h
 
-private theorem hasType_rleRun_iff (v : V3Val) :
-    V3Val.hasTypeBool rleRelateSpec.structs [] 31 v (.named "RleRun") = true ↔
+private theorem hasType_rleRun_iff (v : ExtVal) :
+    ExtVal.hasTypeBool rleRelateSpec.structs [] 31 v (.named "RleRun") = true ↔
       ∃ n b, n < 256 ∧ v = rleRunVal (n, b) := by
   constructor
   · intro ht
     cases v with
     | structVal nm fs =>
-      unfold V3Val.hasTypeBool at ht
+      unfold ExtVal.hasTypeBool at ht
       have hfind : rleRelateSpec.structs.find? (fun s => s.name == "RleRun") =
           some {{ name := "RleRun", isLinear := false, fields := [("run_len", .u8), ("value", .u8)] }} := rfl
       rw [hfind] at ht
@@ -4857,37 +4857,37 @@ private theorem hasType_rleRun_iff (v : V3Val) :
         simp only [allZip2, Bool.and_eq_true, beq_iff_eq, and_true] at haz
         obtain ⟨⟨hk1, hv1⟩, ⟨hk2, hv2⟩⟩ := haz
         subst hk1; subst hk2
-        cases v1 <;> try (simp [V3Val.hasTypeBool] at hv1)
-        cases v2 <;> try (simp [V3Val.hasTypeBool] at hv2)
+        cases v1 <;> try (simp [ExtVal.hasTypeBool] at hv1)
+        cases v2 <;> try (simp [ExtVal.hasTypeBool] at hv2)
         rename_i n w
         refine ⟨n, UInt8.ofNat w, hv1, ?_⟩
         unfold rleRunVal
         have hw : (UInt8.ofNat w).toNat = w := by simp [UInt8.toNat_ofNat', Nat.mod_eq_of_lt hv2]
         rw [hw]
       | [] | [_] | _ :: _ :: _ :: _ => simp [allZip2] at haz
-    | _ => simp [V3Val.hasTypeBool] at ht
+    | _ => simp [ExtVal.hasTypeBool] at ht
   · rintro ⟨n, b, hn, rfl⟩
     have hb : b.toNat < 256 := b.toNat_lt
-    unfold rleRunVal V3Val.hasTypeBool
+    unfold rleRunVal ExtVal.hasTypeBool
     have hfind : rleRelateSpec.structs.find? (fun s => s.name == "RleRun") =
         some {{ name := "RleRun", isLinear := false, fields := [("run_len", .u8), ("value", .u8)] }} := rfl
     rw [hfind]
-    simp [allZip2, V3Val.hasTypeBool, hn, hb]
+    simp [allZip2, ExtVal.hasTypeBool, hn, hb]
 
-private theorem hasType_rleRuns_iff (b : V3Val) :
-    V3Val.hasType rleRelateSpec.structs [] b (.array (.named "RleRun") 0 511) ↔
+private theorem hasType_rleRuns_iff (b : ExtVal) :
+    ExtVal.hasType rleRelateSpec.structs [] b (.array (.named "RleRun") 0 511) ↔
       ∃ runs : List (Nat × UInt8),
         b = runsToV3Val runs ∧ runs.length ≤ 511 ∧ ∀ r ∈ runs, r.1 < 256 := by
   constructor
   · intro ht
-    unfold V3Val.hasType V3_TYPE_FUEL at ht
+    unfold ExtVal.hasType EXT_TYPE_FUEL at ht
     cases b with
     | arr xs =>
-      unfold V3Val.hasTypeBool at ht
+      unfold ExtVal.hasTypeBool at ht
       simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at ht
       obtain ⟨⟨_, hle⟩, hall⟩ := ht
-      have hconv : ∀ ys : List V3Val,
-          (∀ y ∈ ys, V3Val.hasTypeBool rleRelateSpec.structs [] 31 y (.named "RleRun") = true) →
+      have hconv : ∀ ys : List ExtVal,
+          (∀ y ∈ ys, ExtVal.hasTypeBool rleRelateSpec.structs [] 31 y (.named "RleRun") = true) →
           ∃ runs : List (Nat × UInt8), ys = runs.map rleRunVal ∧ ∀ r ∈ runs, r.1 < 256 := by
         intro ys hys
         induction ys with
@@ -4903,35 +4903,35 @@ private theorem hasType_rleRuns_iff (b : V3Val) :
       obtain ⟨runs, hxs, hrb⟩ := hconv xs hall
       refine ⟨runs, by simp [runsToV3Val, hxs], ?_, hrb⟩
       rw [hxs, List.length_map] at hle; exact hle
-    | _ => simp [V3Val.hasTypeBool] at ht
+    | _ => simp [ExtVal.hasTypeBool] at ht
   · rintro ⟨runs, rfl, hle, hrb⟩
-    unfold V3Val.hasType V3_TYPE_FUEL runsToV3Val V3Val.hasTypeBool
+    unfold ExtVal.hasType EXT_TYPE_FUEL runsToV3Val ExtVal.hasTypeBool
     simp only [Bool.and_eq_true, decide_eq_true_eq, List.length_map, List.all_eq_true,
                List.mem_map, Nat.zero_le, true_and]
     refine ⟨hle, ?_⟩
     rintro _ ⟨r, hr, rfl⟩
     exact (hasType_rleRun_iff _).mpr ⟨r.1, r.2, hrb r hr, rfl⟩
 
-private theorem hasType_rleBytes_iff (a : V3Val) :
-    V3Val.hasType rleRelateSpec.structs [] a (.bytes 0 511) ↔
+private theorem hasType_rleBytes_iff (a : ExtVal) :
+    ExtVal.hasType rleRelateSpec.structs [] a (.bytes 0 511) ↔
       ∃ bs : List UInt8, a = .bytes bs ∧ bs.length ≤ 511 := by
   constructor
   · intro ht
-    unfold V3Val.hasType V3_TYPE_FUEL at ht
+    unfold ExtVal.hasType EXT_TYPE_FUEL at ht
     cases a with
     | bytes bs =>
-      unfold V3Val.hasTypeBool at ht
+      unfold ExtVal.hasTypeBool at ht
       simp only [decide_eq_true_eq] at ht
       exact ⟨bs, rfl, ht.2⟩
-    | _ => simp [V3Val.hasTypeBool] at ht
+    | _ => simp [ExtVal.hasTypeBool] at ht
   · rintro ⟨bs, rfl, hle⟩
-    unfold V3Val.hasType V3_TYPE_FUEL V3Val.hasTypeBool
+    unfold ExtVal.hasType EXT_TYPE_FUEL ExtVal.hasTypeBool
     simp [hle]
 
 private theorem coerce_runsToV3Val (runs : List (Nat × UInt8)) :
-    coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL (runsToV3Val runs) (.array (.named "RleRun") 0 511) =
+    coerceExtValToType rleRelateSpec.structs [] EXT_TYPE_FUEL (runsToV3Val runs) (.array (.named "RleRun") 0 511) =
       runsToV3Val runs := by
-  unfold runsToV3Val V3_TYPE_FUEL coerceV3ValToType
+  unfold runsToV3Val EXT_TYPE_FUEL coerceExtValToType
   congr 1
   rw [List.map_map]
   apply List.map_congr_left
@@ -4958,15 +4958,15 @@ private theorem allRange_eq_true_iff (cur m : Nat) (P : Nat → Bool) :
     · intro hall
       exact ⟨hall cur (Nat.le_refl cur) (by omega), fun j h1 h2 => hall j (by omega) (by omega)⟩
 
-private theorem eval_forallRange_bool (fuel : Nat) (env : V3Env)
-    (varName : String) (lo hi body : V3Expr) (cur m : Nat) (P : Nat → Bool)
-    (hlo : v3ValToNat? (evalV3Expr fuel env lo) = some cur)
-    (hhi : v3ValToNat? (evalV3Expr fuel env hi) = some (cur + m))
+private theorem eval_forallRange_bool (fuel : Nat) (env : ExtEnv)
+    (varName : String) (lo hi body : ExtExpr) (cur m : Nat) (P : Nat → Bool)
+    (hlo : extValToNat? (evalExtExpr fuel env lo) = some cur)
+    (hhi : extValToNat? (evalExtExpr fuel env hi) = some (cur + m))
     (hbody : ∀ j, cur ≤ j → j < cur + m →
-      evalV3Expr fuel (env.bind varName (.u64 (BitVec.ofNat 64 j))) body = .bool (P j)) :
-    evalV3Expr (fuel + 1) env (.forallRange varName lo hi body) =
+      evalExtExpr fuel (env.bind varName (.u64 (BitVec.ofNat 64 j))) body = .bool (P j)) :
+    evalExtExpr (fuel + 1) env (.forallRange varName lo hi body) =
       .bool (allRange cur m P) := by
-  unfold evalV3Expr
+  unfold evalExtExpr
   rw [hlo, hhi]; dsimp only
   have hsub : cur + m - cur = m := by omega
   rw [hsub]
@@ -5005,17 +5005,17 @@ private theorem natSum_take_runs (runs : List (Nat × UInt8)) :
       simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hlt]
     rw [hgetD, ih (cur + 1) (by omega)]
 
-private theorem eval_sumRange_u8 (fuel : Nat) (env : V3Env)
-    (varName : String) (lo hi body : V3Expr) (k : Nat) (f : Nat → Nat)
-    (hlo : v3ValToNat? (evalV3Expr fuel env lo) = some 0)
-    (hhi : v3ValToNat? (evalV3Expr fuel env hi) = some k)
+private theorem eval_sumRange_u8 (fuel : Nat) (env : ExtEnv)
+    (varName : String) (lo hi body : ExtExpr) (k : Nat) (f : Nat → Nat)
+    (hlo : extValToNat? (evalExtExpr fuel env lo) = some 0)
+    (hhi : extValToNat? (evalExtExpr fuel env hi) = some k)
     (hf256 : ∀ j, j < k → f j < 256)
     (hsumLt : natSum f 0 k < 2 ^ 64)
     (hbody : ∀ j, j < k →
-      evalV3Expr fuel (env.bind varName (.u64 (BitVec.ofNat 64 j))) body = .u8 (f j)) :
-    evalV3Expr (fuel + 1) env (.sumRange varName lo hi body) =
+      evalExtExpr fuel (env.bind varName (.u64 (BitVec.ofNat 64 j))) body = .u8 (f j)) :
+    evalExtExpr (fuel + 1) env (.sumRange varName lo hi body) =
       .u64 (BitVec.ofNat 64 (natSum f 0 k)) := by
-  unfold evalV3Expr
+  unfold evalExtExpr
   rw [hlo, hhi]; dsimp only
   rw [Nat.sub_zero]
   clear hlo hhi lo hi
@@ -5029,7 +5029,7 @@ private theorem eval_sumRange_u8 (fuel : Nat) (env : V3Env)
     simp only [hf0, ↓reduceIte]
     unfold natSum at hsumLt ⊢
     have hbd : ∀ j, 1 ≤ j → j < 1 + m →
-        evalV3Expr fuel (env.bind varName (.u64 (BitVec.ofNat 64 j))) body = .u8 (f j) :=
+        evalExtExpr fuel (env.bind varName (.u64 (BitVec.ofNat 64 j))) body = .u8 (f j) :=
       fun j _ hj => hbody j (by omega)
     have hf' : ∀ j, 1 ≤ j → j < 1 + m → f j < 256 :=
       fun j _ hj => hf256 j (by omega)
@@ -5052,9 +5052,9 @@ private theorem eval_sumRange_u8 (fuel : Nat) (env : V3Env)
       rw [hbd cur (Nat.le_refl cur) (by omega)]
       have hfc : f cur < 256 := hf' cur (Nat.le_refl cur) (by omega)
       simp only [hfc, ↓reduceIte]
-      have hadd : v3EvalArithBit .add (.u64 (BitVec.ofNat 64 acc)) (.u64 (BitVec.ofNat 64 (f cur))) =
+      have hadd : extEvalArithBit .add (.u64 (BitVec.ofNat 64 acc)) (.u64 (BitVec.ofNat 64 (f cur))) =
           .u64 (BitVec.ofNat 64 (acc + f cur)) := by
-        simp only [v3EvalArithBit, evalArith]
+        simp only [extEvalArithBit, evalArith]
         congr 1
         apply BitVec.eq_of_toNat_eq
         simp only [BitVec.toNat_add, BitVec.toNat_ofNat]
@@ -5069,79 +5069,79 @@ private theorem eval_sumRange_u8 (fuel : Nat) (env : V3Env)
         (fun j h1 h2 => hf' j (by omega) (by omega))
         (by omega)
 
-private theorem eval_rle_field_run_len (fuel : Nat) (env : V3Env)
+private theorem eval_rle_field_run_len (fuel : Nat) (env : ExtEnv)
     (varName : String) (hne : varName ≠ "runs") (runs : List (Nat × UInt8))
     (hbind : env.lookup "runs" = some (runsToV3Val runs))
     (j : Nat) (hj : j < runs.length) (h2 : runs.length < 2 ^ 64) :
-    evalV3Expr (fuel + 3) (env.bind varName (.u64 (BitVec.ofNat 64 j)))
+    evalExtExpr (fuel + 3) (env.bind varName (.u64 (BitVec.ofNat 64 j)))
       (.field (.index (.var "runs") (.var varName)) "run_len") =
       .u8 (runs[j]'hj).1 := by
   have hvar : (env.bind varName (.u64 (BitVec.ofNat 64 j))).lookup varName =
-      some (.u64 (BitVec.ofNat 64 j)) := by simp [V3Env.bind, V3Env.lookup, lookupStr]
+      some (.u64 (BitVec.ofNat 64 j)) := by simp [ExtEnv.bind, ExtEnv.lookup, lookupStr]
   have hruns : (env.bind varName (.u64 (BitVec.ofNat 64 j))).lookup "runs" =
       some (runsToV3Val runs) := by
     have hb : (varName == "runs") = false := beq_false_of_ne hne
-    simpa [V3Env.bind, V3Env.lookup, lookupStr, List.find?_cons, hb] using hbind
+    simpa [ExtEnv.bind, ExtEnv.lookup, lookupStr, List.find?_cons, hb] using hbind
   have hjN : (BitVec.ofNat 64 j).toNat = j := by
     rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
   have hget : (runs.map rleRunVal)[j]? = some (rleRunVal (runs[j]'hj)) := by
     rw [List.getElem?_eq_getElem (by simp [hj])]; simp
-  change evalV3Expr ((fuel + 2) + 1) _ _ = _
-  unfold evalV3Expr
-  change (match evalV3Expr ((fuel + 1) + 1) _ _ with | .structVal _ fs => (lookupStr fs "run_len").getD .err | _ => .err) = _
-  unfold evalV3Expr
-  have heRuns : evalV3Expr (fuel + 1) (env.bind varName (.u64 (BitVec.ofNat 64 j))) (.var "runs") =
-      runsToV3Val runs := by unfold evalV3Expr; rw [hruns]
-  have heVar : evalV3Expr (fuel + 1) (env.bind varName (.u64 (BitVec.ofNat 64 j))) (.var varName) =
-      .u64 (BitVec.ofNat 64 j) := by unfold evalV3Expr; rw [hvar]
+  change evalExtExpr ((fuel + 2) + 1) _ _ = _
+  unfold evalExtExpr
+  change (match evalExtExpr ((fuel + 1) + 1) _ _ with | .structVal _ fs => (lookupStr fs "run_len").getD .err | _ => .err) = _
+  unfold evalExtExpr
+  have heRuns : evalExtExpr (fuel + 1) (env.bind varName (.u64 (BitVec.ofNat 64 j))) (.var "runs") =
+      runsToV3Val runs := by unfold evalExtExpr; rw [hruns]
+  have heVar : evalExtExpr (fuel + 1) (env.bind varName (.u64 (BitVec.ofNat 64 j))) (.var varName) =
+      .u64 (BitVec.ofNat 64 j) := by unfold evalExtExpr; rw [hvar]
   rw [heRuns, heVar]
-  simp only [runsToV3Val, v3ValToNat?, hjN, hget, rleRunVal, lookupStr, List.find?_cons,
+  simp only [runsToV3Val, extValToNat?, hjN, hget, rleRunVal, lookupStr, List.find?_cons,
              beq_self_eq_true, Option.map_some, Option.getD_some]
 
-private theorem eval_rle_field_value (fuel : Nat) (env : V3Env)
+private theorem eval_rle_field_value (fuel : Nat) (env : ExtEnv)
     (varName : String) (hne : varName ≠ "runs") (runs : List (Nat × UInt8))
     (hbind : env.lookup "runs" = some (runsToV3Val runs))
     (j : Nat) (hj : j < runs.length) (h2 : runs.length < 2 ^ 64) :
-    evalV3Expr (fuel + 3) (env.bind varName (.u64 (BitVec.ofNat 64 j)))
+    evalExtExpr (fuel + 3) (env.bind varName (.u64 (BitVec.ofNat 64 j)))
       (.field (.index (.var "runs") (.var varName)) "value") =
       .u8 (runs[j]'hj).2.toNat := by
   have hvar : (env.bind varName (.u64 (BitVec.ofNat 64 j))).lookup varName =
-      some (.u64 (BitVec.ofNat 64 j)) := by simp [V3Env.bind, V3Env.lookup, lookupStr]
+      some (.u64 (BitVec.ofNat 64 j)) := by simp [ExtEnv.bind, ExtEnv.lookup, lookupStr]
   have hruns : (env.bind varName (.u64 (BitVec.ofNat 64 j))).lookup "runs" =
       some (runsToV3Val runs) := by
     have hb : (varName == "runs") = false := beq_false_of_ne hne
-    simpa [V3Env.bind, V3Env.lookup, lookupStr, List.find?_cons, hb] using hbind
+    simpa [ExtEnv.bind, ExtEnv.lookup, lookupStr, List.find?_cons, hb] using hbind
   have hjN : (BitVec.ofNat 64 j).toNat = j := by
     rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
   have hget : (runs.map rleRunVal)[j]? = some (rleRunVal (runs[j]'hj)) := by
     rw [List.getElem?_eq_getElem (by simp [hj])]; simp
-  change evalV3Expr ((fuel + 2) + 1) _ _ = _
-  unfold evalV3Expr
-  change (match evalV3Expr ((fuel + 1) + 1) _ _ with | .structVal _ fs => (lookupStr fs "value").getD .err | _ => .err) = _
-  unfold evalV3Expr
-  have heRuns : evalV3Expr (fuel + 1) (env.bind varName (.u64 (BitVec.ofNat 64 j))) (.var "runs") =
-      runsToV3Val runs := by unfold evalV3Expr; rw [hruns]
-  have heVar : evalV3Expr (fuel + 1) (env.bind varName (.u64 (BitVec.ofNat 64 j))) (.var varName) =
-      .u64 (BitVec.ofNat 64 j) := by unfold evalV3Expr; rw [hvar]
+  change evalExtExpr ((fuel + 2) + 1) _ _ = _
+  unfold evalExtExpr
+  change (match evalExtExpr ((fuel + 1) + 1) _ _ with | .structVal _ fs => (lookupStr fs "value").getD .err | _ => .err) = _
+  unfold evalExtExpr
+  have heRuns : evalExtExpr (fuel + 1) (env.bind varName (.u64 (BitVec.ofNat 64 j))) (.var "runs") =
+      runsToV3Val runs := by unfold evalExtExpr; rw [hruns]
+  have heVar : evalExtExpr (fuel + 1) (env.bind varName (.u64 (BitVec.ofNat 64 j))) (.var varName) =
+      .u64 (BitVec.ofNat 64 j) := by unfold evalExtExpr; rw [hvar]
   rw [heRuns, heVar]
-  simp only [runsToV3Val, v3ValToNat?, hjN, hget, rleRunVal, lookupStr, List.find?_cons]
+  simp only [runsToV3Val, extValToNat?, hjN, hget, rleRunVal, lookupStr, List.find?_cons]
   rfl
 
-private theorem eval_expanded_len_call (fuel : Nat) (env : V3Env)
-    (runs : List (Nat × UInt8)) (argE : V3Expr)
+private theorem eval_expanded_len_call (fuel : Nat) (env : ExtEnv)
+    (runs : List (Nat × UInt8)) (argE : ExtExpr)
     (hdefs : env.defs = rleRelateSpec.defs)
     (hstructs : env.structs = rleRelateSpec.structs)
     (henums : env.enums = [])
-    (harg : evalV3Expr (fuel + 5) env argE = runsToV3Val runs)
+    (harg : evalExtExpr (fuel + 5) env argE = runsToV3Val runs)
     (hrlen : runs.length ≤ 511) (hrb : ∀ r ∈ runs, r.1 < 256) :
-    evalV3Expr (fuel + 6) env (.call "expanded_len" [argE]) =
+    evalExtExpr (fuel + 6) env (.call "expanded_len" [argE]) =
       .u64 (BitVec.ofNat 64 (expandedLen runs)) := by
-  rcases env with ⟨elocs, evs, eovs, eds, ess, ees, ete, ecr, erf, eri⟩
+  rcases env with ⟨elocs, evs, eovs, eds, ess, ees, ete, ecr, erf, eri, ehk⟩
   dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
-  let env : V3Env := {{ locals := elocs, vars := evs, oldVars := eovs, defs := rleRelateSpec.defs,
+  let env : ExtEnv := {{ locals := elocs, vars := evs, oldVars := eovs, defs := rleRelateSpec.defs,
                         structs := rleRelateSpec.structs, enums := [], traceEffects := ete,
-                        crnRules := ecr, relateFwd := erf, relateInv := eri }}
-  change evalV3Expr ((fuel + 5) + 1) env (.call "expanded_len" [argE]) = _
+                        crnRules := ecr, relateFwd := erf, relateInv := eri, hooks := ehk }}
+  change evalExtExpr ((fuel + 5) + 1) env (.call "expanded_len" [argE]) = _
   have hfind : rleRelateSpec.defs.find? (fun d => d.name == "expanded_len") =
       some {{ name := "expanded_len",
               params := [("runs", .array (.named "RleRun") 0 511)],
@@ -5149,21 +5149,21 @@ private theorem eval_expanded_len_call (fuel : Nat) (env : V3Env)
               body := .sumRange "i" (.u64Lit 0#64) (.len (.var "runs"))
                         (.field (.index (.var "runs") (.var "i")) "run_len") }} := rfl
   have hres :
-      evalV3Expr (fuel + 5) {{ env with locals := [("runs", coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL (runsToV3Val runs) (.array (.named "RleRun") 0 511))] }}
+      evalExtExpr (fuel + 5) {{ env with locals := [("runs", coerceExtValToType rleRelateSpec.structs [] EXT_TYPE_FUEL (runsToV3Val runs) (.array (.named "RleRun") 0 511))] }}
         (.sumRange "i" (.u64Lit 0#64) (.len (.var "runs")) (.field (.index (.var "runs") (.var "i")) "run_len")) =
       .u64 (BitVec.ofNat 64 (expandedLen runs)) := by
     rw [coerce_runsToV3Val]
     let env' := {{ env with locals := [("runs", runsToV3Val runs)] }}
     have hbind : env'.lookup "runs" = some (runsToV3Val runs) := by
-      simp [env', V3Env.lookup, lookupStr]
-    have hlo : v3ValToNat? (evalV3Expr (fuel + 4) env' (.u64Lit 0#64)) = some 0 := rfl
-    have hhi : v3ValToNat? (evalV3Expr (fuel + 4) env' (.len (.var "runs"))) = some runs.length := by
-      change v3ValToNat? (evalV3Expr ((fuel + 3) + 1) env' (.len (.var "runs"))) = _
-      unfold evalV3Expr
-      have hv : evalV3Expr (fuel + 3) env' (.var "runs") = runsToV3Val runs := by
-        unfold evalV3Expr; rw [hbind]
+      simp [env', ExtEnv.lookup, lookupStr]
+    have hlo : extValToNat? (evalExtExpr (fuel + 4) env' (.u64Lit 0#64)) = some 0 := rfl
+    have hhi : extValToNat? (evalExtExpr (fuel + 4) env' (.len (.var "runs"))) = some runs.length := by
+      change extValToNat? (evalExtExpr ((fuel + 3) + 1) env' (.len (.var "runs"))) = _
+      unfold evalExtExpr
+      have hv : evalExtExpr (fuel + 3) env' (.var "runs") = runsToV3Val runs := by
+        unfold evalExtExpr; rw [hbind]
       rw [hv]
-      simp only [runsToV3Val, List.length_map, v3ValToNat?, BitVec.toNat_ofNat]
+      simp only [runsToV3Val, List.length_map, extValToNat?, BitVec.toNat_ofNat]
       congr 1; exact Nat.mod_eq_of_lt (by omega)
     have hsumEq : natSum (fun j => (runs.getD j (0, 0)).1) 0 runs.length = expandedLen runs := by
       rw [natSum_take_runs runs 0 runs.length (by omega)]
@@ -5177,7 +5177,7 @@ private theorem eval_expanded_len_call (fuel : Nat) (env : V3Env)
       rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj]
       exact hrb (runs[j]'hj) (List.getElem_mem hj)
     have hbody : ∀ j, j < runs.length →
-        evalV3Expr (fuel + 4) (env'.bind "i" (.u64 (BitVec.ofNat 64 j)))
+        evalExtExpr (fuel + 4) (env'.bind "i" (.u64 (BitVec.ofNat 64 j)))
           (.field (.index (.var "runs") (.var "i")) "run_len") = .u8 (runs.getD j (0, 0)).1 := by
       intro j hj
       have h1 := eval_rle_field_run_len (fuel + 1) env' "i" (by decide) runs hbind j hj (by omega)
@@ -5199,27 +5199,27 @@ private theorem eval_expanded_len_call (fuel : Nat) (env : V3Env)
   rw [hfind]
   simp only [List.length_singleton, beq_self_eq_true, ↓reduceIte,
              List.zipWith_cons_cons, List.zipWith_nil_left]
-  change coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL
-    (evalV3Expr (fuel + 5) {{ env with locals := [("runs", coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL (runsToV3Val runs) (.array (.named "RleRun") 0 511))] }} _) .u64 = _
+  change coerceExtValToType rleRelateSpec.structs [] EXT_TYPE_FUEL
+    (evalExtExpr (fuel + 5) {{ env with locals := [("runs", coerceExtValToType rleRelateSpec.structs [] EXT_TYPE_FUEL (runsToV3Val runs) (.array (.named "RleRun") 0 511))] }} _) .u64 = _
   rw [hres]
   rfl
 
-private theorem eval_run_offset_call (fuel : Nat) (env : V3Env)
-    (runs : List (Nat × UInt8)) (runsE idxE : V3Expr) (idx : Nat)
+private theorem eval_run_offset_call (fuel : Nat) (env : ExtEnv)
+    (runs : List (Nat × UInt8)) (runsE idxE : ExtExpr) (idx : Nat)
     (hdefs : env.defs = rleRelateSpec.defs)
     (hstructs : env.structs = rleRelateSpec.structs)
     (henums : env.enums = [])
-    (hrunsE : evalV3Expr (fuel + 5) env runsE = runsToV3Val runs)
-    (hidxE : evalV3Expr (fuel + 5) env idxE = .u64 (BitVec.ofNat 64 idx))
+    (hrunsE : evalExtExpr (fuel + 5) env runsE = runsToV3Val runs)
+    (hidxE : evalExtExpr (fuel + 5) env idxE = .u64 (BitVec.ofNat 64 idx))
     (hrlen : runs.length ≤ 511) (hidx : idx ≤ runs.length) (hrb : ∀ r ∈ runs, r.1 < 256) :
-    evalV3Expr (fuel + 6) env (.call "run_offset" [runsE, idxE]) =
+    evalExtExpr (fuel + 6) env (.call "run_offset" [runsE, idxE]) =
       .u64 (BitVec.ofNat 64 (expandedLen (runs.take idx))) := by
-  rcases env with ⟨elocs, evs, eovs, eds, ess, ees, ete, ecr, erf, eri⟩
+  rcases env with ⟨elocs, evs, eovs, eds, ess, ees, ete, ecr, erf, eri, ehk⟩
   dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
-  let env : V3Env := {{ locals := elocs, vars := evs, oldVars := eovs, defs := rleRelateSpec.defs,
+  let env : ExtEnv := {{ locals := elocs, vars := evs, oldVars := eovs, defs := rleRelateSpec.defs,
                         structs := rleRelateSpec.structs, enums := [], traceEffects := ete,
-                        crnRules := ecr, relateFwd := erf, relateInv := eri }}
-  change evalV3Expr ((fuel + 5) + 1) env (.call "run_offset" [runsE, idxE]) = _
+                        crnRules := ecr, relateFwd := erf, relateInv := eri, hooks := ehk }}
+  change evalExtExpr ((fuel + 5) + 1) env (.call "run_offset" [runsE, idxE]) = _
   have hfind : rleRelateSpec.defs.find? (fun d => d.name == "run_offset") =
       some {{ name := "run_offset",
               params := [("runs", .array (.named "RleRun") 0 511), ("idx", .u64)],
@@ -5227,22 +5227,22 @@ private theorem eval_run_offset_call (fuel : Nat) (env : V3Env)
               body := .sumRange "j" (.u64Lit 0#64) (.var "idx")
                         (.field (.index (.var "runs") (.var "j")) "run_len") }} := rfl
   have hres :
-      evalV3Expr (fuel + 5)
-        {{ env with locals := [("runs", coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL (runsToV3Val runs) (.array (.named "RleRun") 0 511)),
+      evalExtExpr (fuel + 5)
+        {{ env with locals := [("runs", coerceExtValToType rleRelateSpec.structs [] EXT_TYPE_FUEL (runsToV3Val runs) (.array (.named "RleRun") 0 511)),
                                ("idx", .u64 (BitVec.ofNat 64 idx))] }}
         (.sumRange "j" (.u64Lit 0#64) (.var "idx") (.field (.index (.var "runs") (.var "j")) "run_len")) =
       .u64 (BitVec.ofNat 64 (expandedLen (runs.take idx))) := by
     rw [coerce_runsToV3Val]
     let env' := {{ env with locals := [("runs", runsToV3Val runs), ("idx", .u64 (BitVec.ofNat 64 idx))] }}
     have hbind : env'.lookup "runs" = some (runsToV3Val runs) := by
-      simp [env', V3Env.lookup, lookupStr]
+      simp [env', ExtEnv.lookup, lookupStr]
     have hidxB : env'.lookup "idx" = some (.u64 (BitVec.ofNat 64 idx)) := by
-      simp [env', V3Env.lookup, lookupStr]
-    have hlo : v3ValToNat? (evalV3Expr (fuel + 4) env' (.u64Lit 0#64)) = some 0 := rfl
-    have hhi : v3ValToNat? (evalV3Expr (fuel + 4) env' (.var "idx")) = some idx := by
-      change v3ValToNat? (evalV3Expr ((fuel + 3) + 1) env' (.var "idx")) = _
-      unfold evalV3Expr; rw [hidxB]
-      simp only [v3ValToNat?, BitVec.toNat_ofNat]
+      simp [env', ExtEnv.lookup, lookupStr]
+    have hlo : extValToNat? (evalExtExpr (fuel + 4) env' (.u64Lit 0#64)) = some 0 := rfl
+    have hhi : extValToNat? (evalExtExpr (fuel + 4) env' (.var "idx")) = some idx := by
+      change extValToNat? (evalExtExpr ((fuel + 3) + 1) env' (.var "idx")) = _
+      unfold evalExtExpr; rw [hidxB]
+      simp only [extValToNat?, BitVec.toNat_ofNat]
       congr 1; exact Nat.mod_eq_of_lt (by omega)
     have hsumEq : natSum (fun j => (runs.getD j (0, 0)).1) 0 idx = expandedLen (runs.take idx) := by
       rw [natSum_take_runs runs 0 idx (by omega)]; simp
@@ -5258,7 +5258,7 @@ private theorem eval_run_offset_call (fuel : Nat) (env : V3Env)
       rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hjr]
       exact hrb (runs[j]'hjr) (List.getElem_mem hjr)
     have hbody : ∀ j, j < idx →
-        evalV3Expr (fuel + 4) (env'.bind "j" (.u64 (BitVec.ofNat 64 j)))
+        evalExtExpr (fuel + 4) (env'.bind "j" (.u64 (BitVec.ofNat 64 j)))
           (.field (.index (.var "runs") (.var "j")) "run_len") = .u8 (runs.getD j (0, 0)).1 := by
       intro j hj
       have hjr : j < runs.length := by omega
@@ -5285,27 +5285,27 @@ private theorem eval_run_offset_call (fuel : Nat) (env : V3Env)
   rw [hfind]
   simp only [List.length_cons, List.length_nil, beq_self_eq_true, ↓reduceIte,
              List.zipWith_cons_cons, List.zipWith_nil_left]
-  change coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL
-    (evalV3Expr (fuel + 5) {{ env with locals := [("runs", coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL (runsToV3Val runs) (.array (.named "RleRun") 0 511)),
+  change coerceExtValToType rleRelateSpec.structs [] EXT_TYPE_FUEL
+    (evalExtExpr (fuel + 5) {{ env with locals := [("runs", coerceExtValToType rleRelateSpec.structs [] EXT_TYPE_FUEL (runsToV3Val runs) (.array (.named "RleRun") 0 511)),
                                                    ("idx", .u64 (BitVec.ofNat 64 idx))] }} _) .u64 = _
   rw [hres]
   rfl
 
-private theorem eval_canonical_runs_call (fuel : Nat) (env : V3Env)
-    (runs : List (Nat × UInt8)) (argE : V3Expr)
+private theorem eval_canonical_runs_call (fuel : Nat) (env : ExtEnv)
+    (runs : List (Nat × UInt8)) (argE : ExtExpr)
     (hdefs : env.defs = rleRelateSpec.defs)
     (hstructs : env.structs = rleRelateSpec.structs)
     (henums : env.enums = [])
-    (harg : evalV3Expr (fuel + 10) env argE = runsToV3Val runs)
+    (harg : evalExtExpr (fuel + 10) env argE = runsToV3Val runs)
     (hrlen : runs.length ≤ 511) (hrb : ∀ r ∈ runs, r.1 < 256) :
-    evalV3Expr (fuel + 11) env (.call "canonical_runs" [argE]) =
+    evalExtExpr (fuel + 11) env (.call "canonical_runs" [argE]) =
       .bool (canonicalRuns255Bool runs) := by
-  rcases env with ⟨elocs, evs, eovs, eds, ess, ees, ete, ecr, erf, eri⟩
+  rcases env with ⟨elocs, evs, eovs, eds, ess, ees, ete, ecr, erf, eri, ehk⟩
   dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
-  let env : V3Env := {{ locals := elocs, vars := evs, oldVars := eovs, defs := rleRelateSpec.defs,
+  let env : ExtEnv := {{ locals := elocs, vars := evs, oldVars := eovs, defs := rleRelateSpec.defs,
                         structs := rleRelateSpec.structs, enums := [], traceEffects := ete,
-                        crnRules := ecr, relateFwd := erf, relateInv := eri }}
-  change evalV3Expr ((fuel + 10) + 1) env (.call "canonical_runs" [argE]) = _
+                        crnRules := ecr, relateFwd := erf, relateInv := eri, hooks := ehk }}
+  change evalExtExpr ((fuel + 10) + 1) env (.call "canonical_runs" [argE]) = _
   have hfind : rleRelateSpec.defs.find? (fun d => d.name == "canonical_runs") =
       some {{ name := "canonical_runs",
               params := [("runs", .array (.named "RleRun") 0 511)],
@@ -5325,19 +5325,19 @@ private theorem eval_canonical_runs_call (fuel : Nat) (env : V3Env)
                       (.binOp .eq (.field (.index (.var "runs") (.var "i")) "run_len") (.u64Lit 255#64))))) }} := rfl
   let env' := {{ env with locals := [("runs", runsToV3Val runs)] }}
   have hbind : env'.lookup "runs" = some (runsToV3Val runs) := by
-    simp [env', V3Env.lookup, lookupStr]
-  have hhi : ∀ f', v3ValToNat? (evalV3Expr (f' + 2) env' (.len (.var "runs"))) = some runs.length := by
+    simp [env', ExtEnv.lookup, lookupStr]
+  have hhi : ∀ f', extValToNat? (evalExtExpr (f' + 2) env' (.len (.var "runs"))) = some runs.length := by
     intro f'
-    change v3ValToNat? (evalV3Expr ((f' + 1) + 1) env' (.len (.var "runs"))) = _
-    unfold evalV3Expr
-    have hv : evalV3Expr (f' + 1) env' (.var "runs") = runsToV3Val runs := by
-      unfold evalV3Expr; rw [hbind]
-    rw [hv]; simp only [runsToV3Val, List.length_map, v3ValToNat?, BitVec.toNat_ofNat]
+    change extValToNat? (evalExtExpr ((f' + 1) + 1) env' (.len (.var "runs"))) = _
+    unfold evalExtExpr
+    have hv : evalExtExpr (f' + 1) env' (.var "runs") = runsToV3Val runs := by
+      unfold evalExtExpr; rw [hbind]
+    rw [hv]; simp only [runsToV3Val, List.length_map, extValToNat?, BitVec.toNat_ofNat]
     congr 1; exact Nat.mod_eq_of_lt (by omega)
   -- First forallRange: 1 <= run_len <= 255
   let P1 : Nat → Bool := fun j => decide (1 ≤ (runs.getD j (0, 0)).1 ∧ (runs.getD j (0, 0)).1 ≤ 255)
   have hloop1 :
-      evalV3Expr (fuel + 9) env'
+      evalExtExpr (fuel + 9) env'
         (.forallRange "i" (.u64Lit 0#64) (.len (.var "runs"))
           (.binOp .and
             (.binOp .ge (.field (.index (.var "runs") (.var "i")) "run_len") (.u64Lit 1#64))
@@ -5351,24 +5351,24 @@ private theorem eval_canonical_runs_call (fuel : Nat) (env : V3Env)
     have hlt256 : (runs[j]'hjr).1 < 256 := hrb (runs[j]'hjr) (List.getElem_mem hjr)
     have hgetD : (runs.getD j (0, 0)).1 = (runs[j]'hjr).1 := by
       simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hjr]
-    change evalV3Expr ((fuel + 7) + 1) _ (.binOp .and _ _) = _
-    unfold evalV3Expr
-    have hge : evalV3Expr (fuel + 7) (env'.bind "i" (.u64 (BitVec.ofNat 64 j)))
+    change evalExtExpr ((fuel + 7) + 1) _ (.binOp .and _ _) = _
+    unfold evalExtExpr
+    have hge : evalExtExpr (fuel + 7) (env'.bind "i" (.u64 (BitVec.ofNat 64 j)))
         (.binOp .ge (.field (.index (.var "runs") (.var "i")) "run_len") (.u64Lit 1#64)) =
         .bool (decide (1 ≤ (runs[j]'hjr).1)) := by
-      change evalV3Expr ((fuel + 6) + 1) _ _ = _
-      unfold evalV3Expr; rw [hfld]
-      have h1 : evalV3Expr (fuel + 6) (env'.bind "i" (.u64 (BitVec.ofNat 64 j))) (.u64Lit 1#64) = .u64 1#64 := rfl
-      rw [h1]; unfold v3ValOrd; dsimp only; simp only [hlt256, ↓reduceIte, BitVec.toNat_ofNat, Int.ofNat_eq_natCast]
-      apply congrArg V3Val.bool; apply decide_eq_decide.mpr; omega
-    have hle2 : evalV3Expr (fuel + 7) (env'.bind "i" (.u64 (BitVec.ofNat 64 j)))
+      change evalExtExpr ((fuel + 6) + 1) _ _ = _
+      unfold evalExtExpr; rw [hfld]
+      have h1 : evalExtExpr (fuel + 6) (env'.bind "i" (.u64 (BitVec.ofNat 64 j))) (.u64Lit 1#64) = .u64 1#64 := rfl
+      rw [h1]; unfold extValOrd; dsimp only; simp only [hlt256, ↓reduceIte, BitVec.toNat_ofNat, Int.ofNat_eq_natCast]
+      apply congrArg ExtVal.bool; apply decide_eq_decide.mpr; omega
+    have hle2 : evalExtExpr (fuel + 7) (env'.bind "i" (.u64 (BitVec.ofNat 64 j)))
         (.binOp .le (.field (.index (.var "runs") (.var "i")) "run_len") (.u64Lit 255#64)) =
         .bool (decide ((runs[j]'hjr).1 ≤ 255)) := by
-      change evalV3Expr ((fuel + 6) + 1) _ _ = _
-      unfold evalV3Expr; rw [hfld]
-      have h255 : evalV3Expr (fuel + 6) (env'.bind "i" (.u64 (BitVec.ofNat 64 j))) (.u64Lit 255#64) = .u64 255#64 := rfl
-      rw [h255]; unfold v3ValOrd; dsimp only; simp only [hlt256, ↓reduceIte, BitVec.toNat_ofNat, Int.ofNat_eq_natCast]
-      apply congrArg V3Val.bool; apply decide_eq_decide.mpr; omega
+      change evalExtExpr ((fuel + 6) + 1) _ _ = _
+      unfold evalExtExpr; rw [hfld]
+      have h255 : evalExtExpr (fuel + 6) (env'.bind "i" (.u64 (BitVec.ofNat 64 j))) (.u64Lit 255#64) = .u64 255#64 := rfl
+      rw [h255]; unfold extValOrd; dsimp only; simp only [hlt256, ↓reduceIte, BitVec.toNat_ofNat, Int.ofNat_eq_natCast]
+      apply congrArg ExtVal.bool; apply decide_eq_decide.mpr; omega
     rw [hge, hle2]; simp only [P1, hgetD]
     by_cases h1 : 1 ≤ (runs[j]'hjr).1 <;> by_cases h2 : (runs[j]'hjr).1 ≤ 255 <;> simp [h1, h2]
   -- Second forallRange: adjacency
@@ -5376,7 +5376,7 @@ private theorem eval_canonical_runs_call (fuel : Nat) (env : V3Env)
     decide (j + 1 < runs.length →
       (runs.getD j (0, 0)).2 ≠ (runs.getD (j + 1) (0, 0)).2 ∨ (runs.getD j (0, 0)).1 = 255)
   have hloop2 :
-      evalV3Expr (fuel + 9) env'
+      evalExtExpr (fuel + 9) env'
         (.forallRange "i" (.u64Lit 0#64) (.len (.var "runs"))
           (.binOp .implies
             (.binOp .lt (.binOp .add (.var "i") (.u64Lit 1#64)) (.len (.var "runs")))
@@ -5391,85 +5391,85 @@ private theorem eval_canonical_runs_call (fuel : Nat) (env : V3Env)
     intro j _ hj
     have hjr : j < runs.length := by omega
     let envJ := env'.bind "i" (.u64 (BitVec.ofNat 64 j))
-    have hvarJ : envJ.lookup "i" = some (.u64 (BitVec.ofNat 64 j)) := by simp [envJ, V3Env.bind, V3Env.lookup, lookupStr]
+    have hvarJ : envJ.lookup "i" = some (.u64 (BitVec.ofNat 64 j)) := by simp [envJ, ExtEnv.bind, ExtEnv.lookup, lookupStr]
     have hrunsJ : envJ.lookup "runs" = some (runsToV3Val runs) := by
-      simpa [envJ, V3Env.bind, V3Env.lookup, lookupStr, List.find?_cons] using hbind
-    have hj1Add : ∀ f', evalV3Expr (f' + 2) envJ (.binOp .add (.var "i") (.u64Lit 1#64)) =
+      simpa [envJ, ExtEnv.bind, ExtEnv.lookup, lookupStr, List.find?_cons] using hbind
+    have hj1Add : ∀ f', evalExtExpr (f' + 2) envJ (.binOp .add (.var "i") (.u64Lit 1#64)) =
         .u64 (BitVec.ofNat 64 (j + 1)) := by
       intro f'
-      change evalV3Expr ((f' + 1) + 1) envJ _ = _
-      unfold evalV3Expr
-      have hv : evalV3Expr (f' + 1) envJ (.var "i") = .u64 (BitVec.ofNat 64 j) := by unfold evalV3Expr; rw [hvarJ]
-      have h1 : evalV3Expr (f' + 1) envJ (.u64Lit 1#64) = .u64 1#64 := rfl
-      rw [hv, h1]; simp only [v3EvalArithBit, evalArith]; congr 1
+      change evalExtExpr ((f' + 1) + 1) envJ _ = _
+      unfold evalExtExpr
+      have hv : evalExtExpr (f' + 1) envJ (.var "i") = .u64 (BitVec.ofNat 64 j) := by unfold evalExtExpr; rw [hvarJ]
+      have h1 : evalExtExpr (f' + 1) envJ (.u64Lit 1#64) = .u64 1#64 := rfl
+      rw [hv, h1]; simp only [extEvalArithBit, evalArith]; congr 1
       apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-    have hlenJ : ∀ f', evalV3Expr (f' + 2) envJ (.len (.var "runs")) = .u64 (BitVec.ofNat 64 runs.length) := by
+    have hlenJ : ∀ f', evalExtExpr (f' + 2) envJ (.len (.var "runs")) = .u64 (BitVec.ofNat 64 runs.length) := by
       intro f'
-      change evalV3Expr ((f' + 1) + 1) envJ _ = _
-      unfold evalV3Expr
-      have hv : evalV3Expr (f' + 1) envJ (.var "runs") = runsToV3Val runs := by unfold evalV3Expr; rw [hrunsJ]
+      change evalExtExpr ((f' + 1) + 1) envJ _ = _
+      unfold evalExtExpr
+      have hv : evalExtExpr (f' + 1) envJ (.var "runs") = runsToV3Val runs := by unfold evalExtExpr; rw [hrunsJ]
       rw [hv]; simp [runsToV3Val]
-    have hltGuard : evalV3Expr (fuel + 7) envJ (.binOp .lt (.binOp .add (.var "i") (.u64Lit 1#64)) (.len (.var "runs"))) =
+    have hltGuard : evalExtExpr (fuel + 7) envJ (.binOp .lt (.binOp .add (.var "i") (.u64Lit 1#64)) (.len (.var "runs"))) =
         .bool (decide (j + 1 < runs.length)) := by
-      change evalV3Expr ((fuel + 6) + 1) envJ _ = _
-      unfold evalV3Expr
+      change evalExtExpr ((fuel + 6) + 1) envJ _ = _
+      unfold evalExtExpr
       rw [hj1Add (fuel + 4), hlenJ (fuel + 4)]
-      unfold v3ValOrd; dsimp only; simp only [BitVec.toNat_ofNat, Int.ofNat_eq_natCast]
+      unfold extValOrd; dsimp only; simp only [BitVec.toNat_ofNat, Int.ofNat_eq_natCast]
       rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
-      apply congrArg V3Val.bool; apply decide_eq_decide.mpr; omega
-    change evalV3Expr ((fuel + 7) + 1) envJ (.binOp .implies _ _) = _
-    unfold evalV3Expr
+      apply congrArg ExtVal.bool; apply decide_eq_decide.mpr; omega
+    change evalExtExpr ((fuel + 7) + 1) envJ (.binOp .implies _ _) = _
+    unfold evalExtExpr
     rw [hltGuard]
     by_cases hnext : j + 1 < runs.length
     · simp only [hnext, decide_true]
       have hvalJ := eval_rle_field_value (fuel + 2) env' "i" (by decide) runs hbind j hjr (by omega)
       have hlenJ_f := eval_rle_field_run_len (fuel + 2) env' "i" (by decide) runs hbind j hjr (by omega)
-      have hvalJ1 : evalV3Expr (fuel + 5) envJ
+      have hvalJ1 : evalExtExpr (fuel + 5) envJ
           (.field (.index (.var "runs") (.binOp .add (.var "i") (.u64Lit 1#64))) "value") =
           .u8 (runs[j + 1]'hnext).2.toNat := by
-        change evalV3Expr ((fuel + 4) + 1) envJ _ = _
-        unfold evalV3Expr
-        change (match evalV3Expr ((fuel + 3) + 1) envJ _ with | .structVal _ fs => (lookupStr fs "value").getD .err | _ => .err) = _
-        unfold evalV3Expr
-        have hv : evalV3Expr (fuel + 3) envJ (.var "runs") = runsToV3Val runs := by unfold evalV3Expr; rw [hrunsJ]
+        change evalExtExpr ((fuel + 4) + 1) envJ _ = _
+        unfold evalExtExpr
+        change (match evalExtExpr ((fuel + 3) + 1) envJ _ with | .structVal _ fs => (lookupStr fs "value").getD .err | _ => .err) = _
+        unfold evalExtExpr
+        have hv : evalExtExpr (fuel + 3) envJ (.var "runs") = runsToV3Val runs := by unfold evalExtExpr; rw [hrunsJ]
         rw [hv, hj1Add (fuel + 1)]
         have hj1N : (BitVec.ofNat 64 (j + 1)).toNat = j + 1 := by
           rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
         have hget : (runs.map rleRunVal)[j + 1]? = some (rleRunVal (runs[j + 1]'hnext)) := by
           rw [List.getElem?_eq_getElem (by simp [hnext])]; simp
-        simp only [runsToV3Val, v3ValToNat?, hj1N, hget, rleRunVal, lookupStr, List.find?_cons]; rfl
-      have hneEval : evalV3Expr (fuel + 6) envJ
+        simp only [runsToV3Val, extValToNat?, hj1N, hget, rleRunVal, lookupStr, List.find?_cons]; rfl
+      have hneEval : evalExtExpr (fuel + 6) envJ
           (.binOp .ne (.field (.index (.var "runs") (.var "i")) "value")
                       (.field (.index (.var "runs") (.binOp .add (.var "i") (.u64Lit 1#64))) "value")) =
           .bool (decide ((runs[j]'hjr).2 ≠ (runs[j + 1]'hnext).2)) := by
-        change evalV3Expr ((fuel + 5) + 1) envJ _ = _
-        unfold evalV3Expr; rw [hvalJ, hvalJ1]
+        change evalExtExpr ((fuel + 5) + 1) envJ _ = _
+        unfold evalExtExpr; rw [hvalJ, hvalJ1]
         have hb0 : (runs[j]'hjr).2.toNat < 256 := (runs[j]'hjr).2.toNat_lt
         have hb1 : (runs[j + 1]'hnext).2.toNat < 256 := (runs[j + 1]'hnext).2.toNat_lt
-        unfold v3ValEqAux; simp only [hb0, hb1, decide_true, Bool.and_self, ↓reduceIte]
-        apply congrArg V3Val.bool
+        unfold extValEqAux; simp only [hb0, hb1, decide_true, Bool.and_self, ↓reduceIte]
+        apply congrArg ExtVal.bool
         by_cases heq : (runs[j]'hjr).2 = (runs[j + 1]'hnext).2
         · simp [heq]
         · have hneN : (runs[j]'hjr).2.toNat ≠ (runs[j + 1]'hnext).2.toNat := by
             intro h; apply heq; apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq; exact h
           simp [heq, beq_false_of_ne hneN]
-      have heq255 : evalV3Expr (fuel + 6) envJ
+      have heq255 : evalExtExpr (fuel + 6) envJ
           (.binOp .eq (.field (.index (.var "runs") (.var "i")) "run_len") (.u64Lit 255#64)) =
           .bool (decide ((runs[j]'hjr).1 = 255)) := by
-        change evalV3Expr ((fuel + 5) + 1) envJ _ = _
-        unfold evalV3Expr; rw [hlenJ_f]
-        have h255 : evalV3Expr (fuel + 5) envJ (.u64Lit 255#64) = .u64 255#64 := rfl
+        change evalExtExpr ((fuel + 5) + 1) envJ _ = _
+        unfold evalExtExpr; rw [hlenJ_f]
+        have h255 : evalExtExpr (fuel + 5) envJ (.u64Lit 255#64) = .u64 255#64 := rfl
         have hlt256 : (runs[j]'hjr).1 < 256 := hrb (runs[j]'hjr) (List.getElem_mem hjr)
-        rw [h255]; unfold v3ValEqAux; simp only [hlt256, ↓reduceIte, BitVec.toNat_ofNat]
-        apply congrArg V3Val.bool; by_cases h : (runs[j]'hjr).1 = 255 <;> simp [h]
-      have horEval : evalV3Expr (fuel + 7) envJ
+        rw [h255]; unfold extValEqAux; simp only [hlt256, ↓reduceIte, BitVec.toNat_ofNat]
+        apply congrArg ExtVal.bool; by_cases h : (runs[j]'hjr).1 = 255 <;> simp [h]
+      have horEval : evalExtExpr (fuel + 7) envJ
           (.binOp .or
             (.binOp .ne (.field (.index (.var "runs") (.var "i")) "value")
                         (.field (.index (.var "runs") (.binOp .add (.var "i") (.u64Lit 1#64))) "value"))
             (.binOp .eq (.field (.index (.var "runs") (.var "i")) "run_len") (.u64Lit 255#64))) =
           .bool (P2 j) := by
-        change evalV3Expr ((fuel + 6) + 1) envJ (.binOp .or _ _) = _
-        unfold evalV3Expr; rw [hneEval, heq255]
+        change evalExtExpr ((fuel + 6) + 1) envJ (.binOp .or _ _) = _
+        unfold evalExtExpr; rw [hneEval, heq255]
         have hg0 : (runs.getD j (0, 0)) = runs[j]'hjr := by
           simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hjr]
         have hg1 : (runs.getD (j + 1) (0, 0)) = runs[j + 1]'hnext := by
@@ -5481,7 +5481,7 @@ private theorem eval_canonical_runs_call (fuel : Nat) (env : V3Env)
     · simp only [hnext, decide_false]
       simp [P2, hnext]
   have hbodyEval :
-      evalV3Expr (fuel + 10) env'
+      evalExtExpr (fuel + 10) env'
         (.binOp .and
           (.forallRange "i" (.u64Lit 0#64) (.len (.var "runs"))
             (.binOp .and
@@ -5496,8 +5496,8 @@ private theorem eval_canonical_runs_call (fuel : Nat) (env : V3Env)
                   (.field (.index (.var "runs") (.binOp .add (.var "i") (.u64Lit 1#64))) "value"))
                 (.binOp .eq (.field (.index (.var "runs") (.var "i")) "run_len") (.u64Lit 255#64)))))) =
       .bool (canonicalRuns255Bool runs) := by
-    change evalV3Expr ((fuel + 9) + 1) env' (.binOp .and _ _) = _
-    unfold evalV3Expr
+    change evalExtExpr ((fuel + 9) + 1) env' (.binOp .and _ _) = _
+    unfold evalExtExpr
     rw [hloop1, hloop2]
     have hiff : (allRange 0 runs.length P1 = true ∧
                  allRange 0 runs.length P2 = true) ↔ canonicalRuns255 runs := by
@@ -5550,15 +5550,15 @@ private theorem eval_canonical_runs_call (fuel : Nat) (env : V3Env)
   rw [hfind]
   simp only [List.length_singleton, beq_self_eq_true, ↓reduceIte,
              List.zipWith_cons_cons, List.zipWith_nil_left]
-  change coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL
-    (evalV3Expr (fuel + 10) {{ env with locals := [("runs", coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL (runsToV3Val runs) (.array (.named "RleRun") 0 511))] }} _) .bool = _
+  change coerceExtValToType rleRelateSpec.structs [] EXT_TYPE_FUEL
+    (evalExtExpr (fuel + 10) {{ env with locals := [("runs", coerceExtValToType rleRelateSpec.structs [] EXT_TYPE_FUEL (runsToV3Val runs) (.array (.named "RleRun") 0 511))] }} _) .bool = _
   rw [coerce_runsToV3Val]
-  change coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL (evalV3Expr (fuel + 10) env' _) .bool = _
+  change coerceExtValToType rleRelateSpec.structs [] EXT_TYPE_FUEL (evalExtExpr (fuel + 10) env' _) .bool = _
   rw [hbodyEval]
   rfl
 
-private theorem v3RelateHolds_rle_iff (a b : V3Val) :
-    v3RelateHolds rleRelateSpec a b ↔
+private theorem v3RelateHolds_rle_iff (a b : ExtVal) :
+    extRelateHolds rleRelateSpec a b ↔
       ∃ (bs : List UInt8) (runs : List (Nat × UInt8)),
         a = .bytes bs ∧ b = runsToV3Val runs ∧
         bs.length ≤ 511 ∧ runs.length ≤ 511 ∧
@@ -5568,48 +5568,48 @@ private theorem v3RelateHolds_rle_iff (a b : V3Val) :
     obtain ⟨_, haT, hbT, _, hens⟩ := h
     obtain ⟨bs, rfl, hbsLen⟩ := (hasType_rleBytes_iff a).mp haT
     obtain ⟨runs, rfl, hrunsLen, hrb⟩ := (hasType_rleRuns_iff b).mp hbT
-    let env : V3Env :=
+    let env : ExtEnv :=
       {{ vars := [("raw", .bytes bs), ("encoded", runsToV3Val runs)],
          oldVars := [("raw", .bytes bs), ("encoded", runsToV3Val runs)],
          defs := rleRelateSpec.defs, structs := rleRelateSpec.structs, enums := [] }}
     -- Ensure 0: canonical_runs(encoded)
-    have he0 : evalV3Pred env (rleRelateSpec.ensures[0]) := hens _ (by simp [rleRelateSpec])
-    unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux at he0
+    have he0 : evalExtPred env (rleRelateSpec.ensures[0]) := hens _ (by simp [rleRelateSpec])
+    unfold evalExtPred EXT_EVAL_FUEL evalExtPredValAux at he0
     simp only [↓reduceIte] at he0
     have hcCall := eval_canonical_runs_call 245 env runs (.var "encoded") rfl rfl rfl rfl hrunsLen hrb
-    change evalV3Expr 256 env (.call "canonical_runs" [.var "encoded"]) = .bool true at he0
+    change evalExtExpr 256 env (.call "canonical_runs" [.var "encoded"]) = .bool true at he0
     rw [hcCall] at he0
-    have hcanon : canonicalRuns255 runs := (canonicalRuns255Bool_iff runs).mp (V3Val.bool.inj he0)
+    have hcanon : canonicalRuns255 runs := (canonicalRuns255Bool_iff runs).mp (ExtVal.bool.inj he0)
     -- Ensure 1: len(raw) == expanded_len(encoded)
-    have he1 : evalV3Pred env (rleRelateSpec.ensures[1]) := hens _ (by simp [rleRelateSpec])
-    unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux at he1
+    have he1 : evalExtPred env (rleRelateSpec.ensures[1]) := hens _ (by simp [rleRelateSpec])
+    unfold evalExtPred EXT_EVAL_FUEL evalExtPredValAux at he1
     simp only [↓reduceIte] at he1
-    change evalV3Expr 256 env (.binOp .eq (.len (.var "raw")) (.call "expanded_len" [.var "encoded"])) = .bool true at he1
-    unfold evalV3Expr at he1
-    have hlenRaw : evalV3Expr 255 env (.len (.var "raw")) = .u64 (BitVec.ofNat 64 bs.length) := rfl
+    change evalExtExpr 256 env (.binOp .eq (.len (.var "raw")) (.call "expanded_len" [.var "encoded"])) = .bool true at he1
+    unfold evalExtExpr at he1
+    have hlenRaw : evalExtExpr 255 env (.len (.var "raw")) = .u64 (BitVec.ofNat 64 bs.length) := rfl
     have hexpCall := eval_expanded_len_call 249 env runs (.var "encoded") rfl rfl rfl rfl hrunsLen hrb
     rw [hlenRaw, hexpCall] at he1
     have hlenEq : bs.length = expandedLen runs := by
-      unfold v3ValEqAux at he1
-      simp only [V3Val.bool.injEq, beq_iff_eq] at he1
+      unfold extValEqAux at he1
+      simp only [ExtVal.bool.injEq, beq_iff_eq] at he1
       have hnat := congrArg BitVec.toNat he1
       have hexpLe := expandedLen_le_of_lt256 runs hrb
       simp only [BitVec.toNat_ofNat] at hnat
       rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)] at hnat
       exact hnat
     -- Ensure 2: byte spans match
-    have he2 : evalV3Pred env (rleRelateSpec.ensures[2]) := hens _ (by simp [rleRelateSpec])
-    unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux at he2
+    have he2 : evalExtPred env (rleRelateSpec.ensures[2]) := hens _ (by simp [rleRelateSpec])
+    unfold evalExtPred EXT_EVAL_FUEL evalExtPredValAux at he2
     simp only [↓reduceIte] at he2
     let Q : Nat → Bool := fun i =>
       allRange 0 (runs.getD i (0, 0)).1 (fun k =>
         decide (bs[expandedLen (runs.take i) + k]? = some (runs.getD i (0, 0)).2))
-    have hlo2 : v3ValToNat? (evalV3Expr 255 env (.u64Lit 0#64)) = some 0 := rfl
-    have hhi2 : v3ValToNat? (evalV3Expr 255 env (.len (.var "encoded"))) = some runs.length := by
-      change v3ValToNat? (.u64 (BitVec.ofNat 64 (runs.map rleRunVal).length)) = _
-      simp only [List.length_map, v3ValToNat?, BitVec.toNat_ofNat]
+    have hlo2 : extValToNat? (evalExtExpr 255 env (.u64Lit 0#64)) = some 0 := rfl
+    have hhi2 : extValToNat? (evalExtExpr 255 env (.len (.var "encoded"))) = some runs.length := by
+      change extValToNat? (.u64 (BitVec.ofNat 64 (runs.map rleRunVal).length)) = _
+      simp only [List.length_map, extValToNat?, BitVec.toNat_ofNat]
       congr 1; exact Nat.mod_eq_of_lt (by omega)
-    have houter : evalV3Expr 256 env (rleRelateSpec.ensures[2]) =
+    have houter : evalExtExpr 256 env (rleRelateSpec.ensures[2]) =
         .bool (allRange 0 runs.length Q) := by
       apply eval_forallRange_bool 255 env "i" _ _ _ 0 runs.length Q hlo2 (by simpa [Nat.zero_add] using hhi2)
       intro i _ hi
@@ -5617,25 +5617,25 @@ private theorem v3RelateHolds_rle_iff (a b : V3Val) :
       let envI := env.bind "i" (.u64 (BitVec.ofNat 64 i))
       have hro := eval_run_offset_call 248 envI runs (.var "encoded") (.var "i") i rfl rfl rfl rfl rfl
         hrunsLen (by omega) hrb
-      change evalV3Expr 255 envI (.letIn "base" (.call "run_offset" [.var "encoded", .var "i"]) _) = _
-      unfold evalV3Expr
+      change evalExtExpr 255 envI (.letIn "base" (.call "run_offset" [.var "encoded", .var "i"]) _) = _
+      unfold evalExtExpr
       rw [hro]
       dsimp only
       let envB := envI.bind "base" (.u64 (BitVec.ofNat 64 (expandedLen (runs.take i))))
-      have hhiK : v3ValToNat? (evalV3Expr 253 envB (.field (.index (.var "encoded") (.var "i")) "run_len")) =
+      have hhiK : extValToNat? (evalExtExpr 253 envB (.field (.index (.var "encoded") (.var "i")) "run_len")) =
           some (runs[i]'hir).1 := by
-        have henc : evalV3Expr 251 envB (.var "encoded") = runsToV3Val runs := rfl
-        have hiV : evalV3Expr 251 envB (.var "i") = .u64 (BitVec.ofNat 64 i) := rfl
+        have henc : evalExtExpr 251 envB (.var "encoded") = runsToV3Val runs := rfl
+        have hiV : evalExtExpr 251 envB (.var "i") = .u64 (BitVec.ofNat 64 i) := rfl
         have hiN : (BitVec.ofNat 64 i).toNat = i := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
         have hget : (runs.map rleRunVal)[i]? = some (rleRunVal (runs[i]'hir)) := by
           rw [List.getElem?_eq_getElem (by simp [hir])]; simp
         have hlt256 : (runs[i]'hir).1 < 256 := hrb (runs[i]'hir) (List.getElem_mem hir)
-        change v3ValToNat? (evalV3Expr 253 envB (.field (.index (.var "encoded") (.var "i")) "run_len")) = _
-        unfold evalV3Expr; dsimp only
-        change v3ValToNat? (match evalV3Expr 252 envB (.index (.var "encoded") (.var "i")) with
+        change extValToNat? (evalExtExpr 253 envB (.field (.index (.var "encoded") (.var "i")) "run_len")) = _
+        unfold evalExtExpr; dsimp only
+        change extValToNat? (match evalExtExpr 252 envB (.index (.var "encoded") (.var "i")) with
           | .structVal _ fs => (lookupStr fs "run_len").getD .err | _ => .err) = _
-        unfold evalV3Expr; rw [henc, hiV]
-        simp only [runsToV3Val, v3ValToNat?, hiN, hget, rleRunVal, lookupStr, List.find?_cons,
+        unfold evalExtExpr; rw [henc, hiV]
+        simp only [runsToV3Val, extValToNat?, hiN, hget, rleRunVal, lookupStr, List.find?_cons,
                    beq_self_eq_true, Option.map_some, Option.getD_some, hlt256, ↓reduceIte]
       have hgetDi : runs.getD i (0, 0) = runs[i]'hir := by
         simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hir]
@@ -5643,7 +5643,7 @@ private theorem v3RelateHolds_rle_iff (a b : V3Val) :
         have hsp : expandedLen runs = expandedLen (runs.take i ++ (runs[i]'hir) :: runs.drop (i + 1)) :=
           congrArg expandedLen (by rw [← List.drop_eq_getElem_cons hir, List.take_append_drop])
         rw [hsp, expandedLen_append]; unfold expandedLen; omega
-      have hinner : evalV3Expr 254 envB
+      have hinner : evalExtExpr 254 envB
           (.forallRange "k" (.u64Lit 0#64) (.field (.index (.var "encoded") (.var "i")) "run_len")
             (.binOp .eq
               (.index (.var "raw") (.binOp .add (.var "base") (.var "k")))
@@ -5656,39 +5656,39 @@ private theorem v3RelateHolds_rle_iff (a b : V3Val) :
         intro k _ hk
         let envK := envB.bind "k" (.u64 (BitVec.ofNat 64 k))
         have hidxK : expandedLen (runs.take i) + k < bs.length := by omega
-        have haddK : evalV3Expr 251 envK (.binOp .add (.var "base") (.var "k")) =
+        have haddK : evalExtExpr 251 envK (.binOp .add (.var "base") (.var "k")) =
             .u64 (BitVec.ofNat 64 (expandedLen (runs.take i) + k)) := by
-          change evalV3Expr 251 envK _ = _
-          unfold evalV3Expr
-          have h1 : evalV3Expr 250 envK (.var "base") = .u64 (BitVec.ofNat 64 (expandedLen (runs.take i))) := rfl
-          have h2 : evalV3Expr 250 envK (.var "k") = .u64 (BitVec.ofNat 64 k) := rfl
-          rw [h1, h2]; simp only [v3EvalArithBit, evalArith]; congr 1
+          change evalExtExpr 251 envK _ = _
+          unfold evalExtExpr
+          have h1 : evalExtExpr 250 envK (.var "base") = .u64 (BitVec.ofNat 64 (expandedLen (runs.take i))) := rfl
+          have h2 : evalExtExpr 250 envK (.var "k") = .u64 (BitVec.ofNat 64 k) := rfl
+          rw [h1, h2]; simp only [extEvalArithBit, evalArith]; congr 1
           apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-        have hlhsK : evalV3Expr 252 envK (.index (.var "raw") (.binOp .add (.var "base") (.var "k"))) =
+        have hlhsK : evalExtExpr 252 envK (.index (.var "raw") (.binOp .add (.var "base") (.var "k"))) =
             .u8 (bs[expandedLen (runs.take i) + k]'hidxK).toNat := by
-          unfold evalV3Expr; rw [haddK]
-          have hraw : evalV3Expr 251 envK (.var "raw") = .bytes bs := rfl
+          unfold evalExtExpr; rw [haddK]
+          have hraw : evalExtExpr 251 envK (.var "raw") = .bytes bs := rfl
           rw [hraw]
           have htoN : (BitVec.ofNat 64 (expandedLen (runs.take i) + k)).toNat = expandedLen (runs.take i) + k := by
             rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
-          simp only [v3ValToNat?, htoN, List.getElem?_eq_getElem hidxK]
-        have hrhsK : evalV3Expr 252 envK (.field (.index (.var "encoded") (.var "i")) "value") =
+          simp only [extValToNat?, htoN, List.getElem?_eq_getElem hidxK]
+        have hrhsK : evalExtExpr 252 envK (.field (.index (.var "encoded") (.var "i")) "value") =
             .u8 (runs[i]'hir).2.toNat := by
-          unfold evalV3Expr; dsimp only
-          change (match evalV3Expr 251 envK (.index (.var "encoded") (.var "i")) with
+          unfold evalExtExpr; dsimp only
+          change (match evalExtExpr 251 envK (.index (.var "encoded") (.var "i")) with
             | .structVal _ fs => (lookupStr fs "value").getD .err | _ => .err) = _
-          unfold evalV3Expr
-          have henc : evalV3Expr 250 envK (.var "encoded") = runsToV3Val runs := rfl
-          have hiV : evalV3Expr 250 envK (.var "i") = .u64 (BitVec.ofNat 64 i) := rfl
+          unfold evalExtExpr
+          have henc : evalExtExpr 250 envK (.var "encoded") = runsToV3Val runs := rfl
+          have hiV : evalExtExpr 250 envK (.var "i") = .u64 (BitVec.ofNat 64 i) := rfl
           have hiN : (BitVec.ofNat 64 i).toNat = i := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
           have hget : (runs.map rleRunVal)[i]? = some (rleRunVal (runs[i]'hir)) := by
             rw [List.getElem?_eq_getElem (by simp [hir])]; simp
           rw [henc, hiV]
-          simp only [runsToV3Val, v3ValToNat?, hiN, hget, rleRunVal, lookupStr, List.find?_cons]; rfl
-        unfold evalV3Expr; rw [hlhsK, hrhsK]
+          simp only [runsToV3Val, extValToNat?, hiN, hget, rleRunVal, lookupStr, List.find?_cons]; rfl
+        unfold evalExtExpr; rw [hlhsK, hrhsK]
         have hb0 : (bs[expandedLen (runs.take i) + k]'hidxK).toNat < 256 := (bs[expandedLen (runs.take i) + k]'hidxK).toNat_lt
         have hb1 : (runs[i]'hir).2.toNat < 256 := (runs[i]'hir).2.toNat_lt
-        unfold v3ValEqAux; simp only [hb0, hb1, decide_true, Bool.and_self, ↓reduceIte]
+        unfold extValEqAux; simp only [hb0, hb1, decide_true, Bool.and_self, ↓reduceIte]
         congr 1
         rw [List.getElem?_eq_getElem hidxK]
         by_cases heq : bs[expandedLen (runs.take i) + k]'hidxK = (runs[i]'hir).2
@@ -5698,9 +5698,9 @@ private theorem v3RelateHolds_rle_iff (a b : V3Val) :
           simp [heq, beq_false_of_ne hneN]
       rw [hinner]
       simp only [Q, hgetDi]
-    change evalV3Expr 256 env (rleRelateSpec.ensures[2]) = .bool true at he2
+    change evalExtExpr 256 env (rleRelateSpec.ensures[2]) = .bool true at he2
     rw [houter] at he2
-    have hspans := (allRange_eq_true_iff 0 runs.length Q).mp (V3Val.bool.inj he2)
+    have hspans := (allRange_eq_true_iff 0 runs.length Q).mp (ExtVal.bool.inj he2)
     have hexpEq : expandRuns runs = bs := by
       apply expandRuns_eq_of_spans runs bs hlenEq
       intro i hi k hk
@@ -5722,37 +5722,37 @@ private theorem v3RelateHolds_rle_iff (a b : V3Val) :
             (hasType_rleRuns_iff _).mpr ⟨runs, rfl, hrunsLen, hrb⟩,
             fun _ hr => by simp [rleRelateSpec] at hr, ?_⟩
     intro ens hens
-    let env : V3Env :=
+    let env : ExtEnv :=
       {{ vars := [("raw", .bytes bs), ("encoded", runsToV3Val runs)],
          oldVars := [("raw", .bytes bs), ("encoded", runsToV3Val runs)],
          defs := rleRelateSpec.defs, structs := rleRelateSpec.structs, enums := [] }}
-    change evalV3Pred env ens
+    change evalExtPred env ens
     simp only [rleRelateSpec, List.mem_cons, List.not_mem_nil, or_false] at hens
     rcases hens with rfl | rfl | rfl
-    · unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux
+    · unfold evalExtPred EXT_EVAL_FUEL evalExtPredValAux
       simp only [↓reduceIte]
-      change evalV3Expr 256 env (.call "canonical_runs" [.var "encoded"]) = .bool true
+      change evalExtExpr 256 env (.call "canonical_runs" [.var "encoded"]) = .bool true
       rw [eval_canonical_runs_call 245 env runs (.var "encoded") rfl rfl rfl rfl hrunsLen hrb]
       rw [(canonicalRuns255Bool_iff runs).mpr hcanon]
-    · unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux
-      change evalV3Expr 256 env (.binOp .eq (.len (.var "raw")) (.call "expanded_len" [.var "encoded"])) = .bool true
-      unfold evalV3Expr
-      have hlenRaw : evalV3Expr 255 env (.len (.var "raw")) = .u64 (BitVec.ofNat 64 bs.length) := rfl
+    · unfold evalExtPred EXT_EVAL_FUEL evalExtPredValAux
+      change evalExtExpr 256 env (.binOp .eq (.len (.var "raw")) (.call "expanded_len" [.var "encoded"])) = .bool true
+      unfold evalExtExpr
+      have hlenRaw : evalExtExpr 255 env (.len (.var "raw")) = .u64 (BitVec.ofNat 64 bs.length) := rfl
       rw [hlenRaw, eval_expanded_len_call 249 env runs (.var "encoded") rfl rfl rfl rfl hrunsLen hrb, hlenEq]
-      unfold v3ValEqAux; simp
-    · unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux
-      have hnq : v3ExprHasTypedQuantIn rleRelateSpec.defs V3_QUANT_SCAN_FUEL (rleRelateSpec.ensures[2]) = false := rfl
-      change (if !v3ExprHasTypedQuantIn rleRelateSpec.defs V3_QUANT_SCAN_FUEL (rleRelateSpec.ensures[2]) then evalV3Expr 256 env (rleRelateSpec.ensures[2]) = .bool true else _)
+      unfold extValEqAux; simp
+    · unfold evalExtPred EXT_EVAL_FUEL evalExtPredValAux
+      have hnq : extExprHasTypedQuantIn rleRelateSpec.defs EXT_QUANT_SCAN_FUEL (rleRelateSpec.ensures[2]) = false := rfl
+      change (if !extExprHasTypedQuantIn rleRelateSpec.defs EXT_QUANT_SCAN_FUEL (rleRelateSpec.ensures[2]) then evalExtExpr 256 env (rleRelateSpec.ensures[2]) = .bool true else _)
       simp only [hnq, Bool.not_false, ↓reduceIte]
       let Q : Nat → Bool := fun i =>
         allRange 0 (runs.getD i (0, 0)).1 (fun k =>
           decide (bs[expandedLen (runs.take i) + k]? = some (runs.getD i (0, 0)).2))
-      have hlo2 : v3ValToNat? (evalV3Expr 255 env (.u64Lit 0#64)) = some 0 := rfl
-      have hhi2 : v3ValToNat? (evalV3Expr 255 env (.len (.var "encoded"))) = some runs.length := by
-        change v3ValToNat? (.u64 (BitVec.ofNat 64 (runs.map rleRunVal).length)) = _
-        simp only [List.length_map, v3ValToNat?, BitVec.toNat_ofNat]
+      have hlo2 : extValToNat? (evalExtExpr 255 env (.u64Lit 0#64)) = some 0 := rfl
+      have hhi2 : extValToNat? (evalExtExpr 255 env (.len (.var "encoded"))) = some runs.length := by
+        change extValToNat? (.u64 (BitVec.ofNat 64 (runs.map rleRunVal).length)) = _
+        simp only [List.length_map, extValToNat?, BitVec.toNat_ofNat]
         congr 1; exact Nat.mod_eq_of_lt (by omega)
-      have houter : evalV3Expr 256 env (rleRelateSpec.ensures[2]) =
+      have houter : evalExtExpr 256 env (rleRelateSpec.ensures[2]) =
           .bool (allRange 0 runs.length Q) := by
         apply eval_forallRange_bool 255 env "i" _ _ _ 0 runs.length Q hlo2 (by simpa [Nat.zero_add] using hhi2)
         intro i _ hi
@@ -5760,22 +5760,22 @@ private theorem v3RelateHolds_rle_iff (a b : V3Val) :
         let envI := env.bind "i" (.u64 (BitVec.ofNat 64 i))
         have hro := eval_run_offset_call 248 envI runs (.var "encoded") (.var "i") i rfl rfl rfl rfl rfl
           hrunsLen (by omega) hrb
-        change evalV3Expr 255 envI (.letIn "base" (.call "run_offset" [.var "encoded", .var "i"]) _) = _
-        unfold evalV3Expr; rw [hro]; dsimp only
+        change evalExtExpr 255 envI (.letIn "base" (.call "run_offset" [.var "encoded", .var "i"]) _) = _
+        unfold evalExtExpr; rw [hro]; dsimp only
         let envB := envI.bind "base" (.u64 (BitVec.ofNat 64 (expandedLen (runs.take i))))
-        have hhiK : v3ValToNat? (evalV3Expr 253 envB (.field (.index (.var "encoded") (.var "i")) "run_len")) =
+        have hhiK : extValToNat? (evalExtExpr 253 envB (.field (.index (.var "encoded") (.var "i")) "run_len")) =
             some (runs[i]'hir).1 := by
-          have henc : evalV3Expr 251 envB (.var "encoded") = runsToV3Val runs := rfl
-          have hiV : evalV3Expr 251 envB (.var "i") = .u64 (BitVec.ofNat 64 i) := rfl
+          have henc : evalExtExpr 251 envB (.var "encoded") = runsToV3Val runs := rfl
+          have hiV : evalExtExpr 251 envB (.var "i") = .u64 (BitVec.ofNat 64 i) := rfl
           have hiN : (BitVec.ofNat 64 i).toNat = i := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
           have hget : (runs.map rleRunVal)[i]? = some (rleRunVal (runs[i]'hir)) := by
             rw [List.getElem?_eq_getElem (by simp [hir])]; simp
           have hlt256 : (runs[i]'hir).1 < 256 := hrb (runs[i]'hir) (List.getElem_mem hir)
-          unfold evalV3Expr; dsimp only
-          change v3ValToNat? (match evalV3Expr 252 envB (.index (.var "encoded") (.var "i")) with
+          unfold evalExtExpr; dsimp only
+          change extValToNat? (match evalExtExpr 252 envB (.index (.var "encoded") (.var "i")) with
             | .structVal _ fs => (lookupStr fs "run_len").getD .err | _ => .err) = _
-          unfold evalV3Expr; rw [henc, hiV]
-          simp only [runsToV3Val, v3ValToNat?, hiN, hget, rleRunVal, lookupStr, List.find?_cons,
+          unfold evalExtExpr; rw [henc, hiV]
+          simp only [runsToV3Val, extValToNat?, hiN, hget, rleRunVal, lookupStr, List.find?_cons,
                      beq_self_eq_true, Option.map_some, Option.getD_some, hlt256, ↓reduceIte]
         have hgetDi : runs.getD i (0, 0) = runs[i]'hir := by
           simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hir]
@@ -5783,7 +5783,7 @@ private theorem v3RelateHolds_rle_iff (a b : V3Val) :
           have hsp : expandedLen runs = expandedLen (runs.take i ++ (runs[i]'hir) :: runs.drop (i + 1)) :=
             congrArg expandedLen (by rw [← List.drop_eq_getElem_cons hir, List.take_append_drop])
           rw [hsp, expandedLen_append]; unfold expandedLen; omega
-        have hinner : evalV3Expr 254 envB
+        have hinner : evalExtExpr 254 envB
             (.forallRange "k" (.u64Lit 0#64) (.field (.index (.var "encoded") (.var "i")) "run_len")
               (.binOp .eq
                 (.index (.var "raw") (.binOp .add (.var "base") (.var "k")))
@@ -5796,38 +5796,38 @@ private theorem v3RelateHolds_rle_iff (a b : V3Val) :
           intro k _ hk
           let envK := envB.bind "k" (.u64 (BitVec.ofNat 64 k))
           have hidxK : expandedLen (runs.take i) + k < bs.length := by omega
-          have haddK : evalV3Expr 251 envK (.binOp .add (.var "base") (.var "k")) =
+          have haddK : evalExtExpr 251 envK (.binOp .add (.var "base") (.var "k")) =
               .u64 (BitVec.ofNat 64 (expandedLen (runs.take i) + k)) := by
-            unfold evalV3Expr
-            have h1 : evalV3Expr 250 envK (.var "base") = .u64 (BitVec.ofNat 64 (expandedLen (runs.take i))) := rfl
-            have h2 : evalV3Expr 250 envK (.var "k") = .u64 (BitVec.ofNat 64 k) := rfl
-            rw [h1, h2]; simp only [v3EvalArithBit, evalArith]; congr 1
+            unfold evalExtExpr
+            have h1 : evalExtExpr 250 envK (.var "base") = .u64 (BitVec.ofNat 64 (expandedLen (runs.take i))) := rfl
+            have h2 : evalExtExpr 250 envK (.var "k") = .u64 (BitVec.ofNat 64 k) := rfl
+            rw [h1, h2]; simp only [extEvalArithBit, evalArith]; congr 1
             apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-          have hlhsK : evalV3Expr 252 envK (.index (.var "raw") (.binOp .add (.var "base") (.var "k"))) =
+          have hlhsK : evalExtExpr 252 envK (.index (.var "raw") (.binOp .add (.var "base") (.var "k"))) =
               .u8 (bs[expandedLen (runs.take i) + k]'hidxK).toNat := by
-            unfold evalV3Expr; rw [haddK]
-            have hraw : evalV3Expr 251 envK (.var "raw") = .bytes bs := rfl
+            unfold evalExtExpr; rw [haddK]
+            have hraw : evalExtExpr 251 envK (.var "raw") = .bytes bs := rfl
             rw [hraw]
             have htoN : (BitVec.ofNat 64 (expandedLen (runs.take i) + k)).toNat = expandedLen (runs.take i) + k := by
               rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
-            simp only [v3ValToNat?, htoN, List.getElem?_eq_getElem hidxK]
-          have hrhsK : evalV3Expr 252 envK (.field (.index (.var "encoded") (.var "i")) "value") =
+            simp only [extValToNat?, htoN, List.getElem?_eq_getElem hidxK]
+          have hrhsK : evalExtExpr 252 envK (.field (.index (.var "encoded") (.var "i")) "value") =
               .u8 (runs[i]'hir).2.toNat := by
-            unfold evalV3Expr; dsimp only
-            change (match evalV3Expr 251 envK (.index (.var "encoded") (.var "i")) with
+            unfold evalExtExpr; dsimp only
+            change (match evalExtExpr 251 envK (.index (.var "encoded") (.var "i")) with
               | .structVal _ fs => (lookupStr fs "value").getD .err | _ => .err) = _
-            unfold evalV3Expr
-            have henc : evalV3Expr 250 envK (.var "encoded") = runsToV3Val runs := rfl
-            have hiV : evalV3Expr 250 envK (.var "i") = .u64 (BitVec.ofNat 64 i) := rfl
+            unfold evalExtExpr
+            have henc : evalExtExpr 250 envK (.var "encoded") = runsToV3Val runs := rfl
+            have hiV : evalExtExpr 250 envK (.var "i") = .u64 (BitVec.ofNat 64 i) := rfl
             have hiN : (BitVec.ofNat 64 i).toNat = i := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
             have hget : (runs.map rleRunVal)[i]? = some (rleRunVal (runs[i]'hir)) := by
               rw [List.getElem?_eq_getElem (by simp [hir])]; simp
             rw [henc, hiV]
-            simp only [runsToV3Val, v3ValToNat?, hiN, hget, rleRunVal, lookupStr, List.find?_cons]; rfl
-          unfold evalV3Expr; rw [hlhsK, hrhsK]
+            simp only [runsToV3Val, extValToNat?, hiN, hget, rleRunVal, lookupStr, List.find?_cons]; rfl
+          unfold evalExtExpr; rw [hlhsK, hrhsK]
           have hb0 : (bs[expandedLen (runs.take i) + k]'hidxK).toNat < 256 := (bs[expandedLen (runs.take i) + k]'hidxK).toNat_lt
           have hb1 : (runs[i]'hir).2.toNat < 256 := (runs[i]'hir).2.toNat_lt
-          unfold v3ValEqAux; simp only [hb0, hb1, decide_true, Bool.and_self, ↓reduceIte]
+          unfold extValEqAux; simp only [hb0, hb1, decide_true, Bool.and_self, ↓reduceIte]
           congr 1; rw [List.getElem?_eq_getElem hidxK]
           by_cases heq : bs[expandedLen (runs.take i) + k]'hidxK = (runs[i]'hir).2
           · simp [heq]
@@ -5847,14 +5847,14 @@ private theorem v3RelateHolds_rle_iff (a b : V3Val) :
       rw [← hexpEq]
       exact expandRuns_getElem? runs i hir k (by omega)
 
-private def rleFwd : V3Val → Option V3Val
+private def rleFwd : ExtVal → Option ExtVal
   | .bytes bs =>
     if bs.length ≤ 511 then
       some (runsToV3Val (rleEncode255 bs))
     else none
   | _ => none
 
-private def rleInv (b : V3Val) : Option V3Val :=
+private def rleInv (b : ExtVal) : Option ExtVal :=
   match v3ValToRuns? b with
   | none => none
   | some runs =>
@@ -5863,7 +5863,7 @@ private def rleInv (b : V3Val) : Option V3Val :=
     else none
 
 private theorem rle_roundTripSound :
-    RoundTripSound ({{ rel := v3RelateHolds rleRelateSpec, fwd := rleFwd, inv := rleInv }} : BiRel V3Val V3Val) := by
+    RoundTripSound ({{ rel := extRelateHolds rleRelateSpec, fwd := rleFwd, inv := rleInv }} : BiRel ExtVal ExtVal) := by
   refine ⟨⟨.bytes [], runsToV3Val [], (v3RelateHolds_rle_iff _ _).mpr ⟨[], [], rfl, rfl, by decide, by decide, trivial, rfl⟩⟩, ?_⟩
   intro a b
   dsimp only
@@ -6258,22 +6258,22 @@ private theorem decodeV3ValFromMemAux_bytes (m : Word → BitVec 8)
     (h0 : readDword m OUT_BASE = BitVec.ofNat 64 bs.length)
     (hbytes : ∀ k (hk : k < bs.length), readByte m (OUT_BASE + BitVec.ofNat 64 (8 + k)) = (bs[k]'hk).toBitVec)
     (hpad : ∀ k, bs.length ≤ k → k < 8 * ((bs.length + 7) / 8) → readByte m (OUT_BASE + BitVec.ofNat 64 (8 + k)) = 0#8) :
-    decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS V3_TYPE_FUEL (.bytes 0 511) 0 =
+    decodeExtValFromMemAux rleRelateSpec.structs [] OUT_BASE m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL (.bytes 0 511) 0 =
       some (.bytes bs, 1 + (bs.length + 7) / 8) := by
-  unfold V3_TYPE_FUEL decodeV3ValFromMemAux
+  unfold EXT_TYPE_FUEL decodeExtValFromMemAux
   dsimp only
-  have hreg : (decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * V3_OUT_MAX_WORDS ≤ SpecBridge.V3_RAM_END.toNat) &&
-      decide (0 < V3_OUT_MAX_WORDS)) = true := by decide
-  change (if (decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * V3_OUT_MAX_WORDS ≤ SpecBridge.V3_RAM_END.toNat) &&
-              decide (0 < V3_OUT_MAX_WORDS)) = true then _ else none) = _
+  have hreg : (decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * EXT_OUT_MAX_WORDS ≤ SpecBridge.EXT_RAM_END.toNat) &&
+      decide (0 < EXT_OUT_MAX_WORDS)) = true := by decide
+  change (if (decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * EXT_OUT_MAX_WORDS ≤ SpecBridge.EXT_RAM_END.toNat) &&
+              decide (0 < EXT_OUT_MAX_WORDS)) = true then _ else none) = _
   rw [hreg]; simp only [↓reduceIte]
   have hb0 : OUT_BASE + BitVec.ofNat 64 (8 * 0) = OUT_BASE := by simp
   rw [hb0, h0]
   have htoN : (BitVec.ofNat 64 bs.length).toNat = bs.length := by
     rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
   rw [htoN]
-  have hchunksLt : 0 + 1 + (bs.length + 7) / 8 ≤ V3_OUT_MAX_WORDS := by
-    have h1024 : V3_OUT_MAX_WORDS = 1024 := rfl; omega
+  have hchunksLt : 0 + 1 + (bs.length + 7) / 8 ≤ EXT_OUT_MAX_WORDS := by
+    have h1024 : EXT_OUT_MAX_WORDS = 1024 := rfl; omega
   simp only [Nat.zero_le, hlen, hchunksLt, decide_true, Bool.and_self, ↓reduceIte, Nat.zero_add]
   let chunks := (bs.length + 7) / 8
   let chunkWs := (List.range chunks).map (fun q => readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + q))))
@@ -6351,40 +6351,40 @@ private theorem decodeV3ValFromMemAux_bytes (m : Word → BitVec 8)
         omega
       exact hrd.symm
   change (if (packChunksLE (unpackU64ToBytes (BitVec.ofNat 64 bs.length :: chunkWs)) == chunkWs) = true
-          then some (V3Val.bytes (unpackU64ToBytes (BitVec.ofNat 64 bs.length :: chunkWs)), 1 + chunks)
+          then some (ExtVal.bytes (unpackU64ToBytes (BitVec.ofNat 64 bs.length :: chunkWs)), 1 + chunks)
           else none) = _
   rw [hunpack, hpackEq, beq_self_eq_true, if_t rfl]
 
 private theorem decMem_rleRun_gen (fuel : Nat) (m : Word → BitVec 8) (off : Nat) (r : Nat × UInt8)
-    (hoff : off + 1 < V3_OUT_MAX_WORDS)
+    (hoff : off + 1 < EXT_OUT_MAX_WORDS)
     (hr : r.1 < 256)
     (h1 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off)) = BitVec.ofNat 64 r.1)
     (h2 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1))) = BitVec.ofNat 64 r.2.toNat) :
-    decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS (fuel + 2) (.named "RleRun") off =
+    decodeExtValFromMemAux rleRelateSpec.structs [] OUT_BASE m EXT_OUT_MAX_WORDS (fuel + 2) (.named "RleRun") off =
       some (rleRunVal r, off + 2) := by
-  change decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS ((fuel + 1) + 1) (.named "RleRun") off = _
-  unfold decodeV3ValFromMemAux
-  have hreg : decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * V3_OUT_MAX_WORDS ≤ SpecBridge.V3_RAM_END.toNat) = true := by decide
+  change decodeExtValFromMemAux rleRelateSpec.structs [] OUT_BASE m EXT_OUT_MAX_WORDS ((fuel + 1) + 1) (.named "RleRun") off = _
+  unfold decodeExtValFromMemAux
+  have hreg : decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * EXT_OUT_MAX_WORDS ≤ SpecBridge.EXT_RAM_END.toNat) = true := by decide
   have hfind : rleRelateSpec.structs.find? (fun s => s.name == "RleRun") =
       some {{ name := "RleRun", isLinear := false, fields := [("run_len", .u8), ("value", .u8)] }} := rfl
-  change (if !decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * V3_OUT_MAX_WORDS ≤ SpecBridge.V3_RAM_END.toNat) then none else _) = _
+  change (if !decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * EXT_OUT_MAX_WORDS ≤ SpecBridge.EXT_RAM_END.toNat) then none else _) = _
   rw [hreg]; simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   rw [hfind]; dsimp only [rleRunVal]
   have h1n : (BitVec.ofNat 64 r.1).toNat = r.1 := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
   have h2b : r.2.toNat < 256 := r.2.toNat_lt
   have h2n : (BitVec.ofNat 64 r.2.toNat).toNat = r.2.toNat := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
-  have d1 : decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS (fuel + 1) .u8 off = some (.u8 r.1, off + 1) := by
-    unfold decodeV3ValFromMemAux; dsimp only
-    change (if (decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * V3_OUT_MAX_WORDS ≤ SpecBridge.V3_RAM_END.toNat) && decide (off < V3_OUT_MAX_WORDS)) = true then _ else none) = _
-    rw [hreg, h1, h1n]; simp [show off < V3_OUT_MAX_WORDS by omega, hr]
-  have d2 : decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS (fuel + 1) .u8 (off + 1) = some (.u8 r.2.toNat, off + 2) := by
-    unfold decodeV3ValFromMemAux; dsimp only
-    change (if (decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * V3_OUT_MAX_WORDS ≤ SpecBridge.V3_RAM_END.toNat) && decide (off + 1 < V3_OUT_MAX_WORDS)) = true then _ else none) = _
+  have d1 : decodeExtValFromMemAux rleRelateSpec.structs [] OUT_BASE m EXT_OUT_MAX_WORDS (fuel + 1) .u8 off = some (.u8 r.1, off + 1) := by
+    unfold decodeExtValFromMemAux; dsimp only
+    change (if (decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * EXT_OUT_MAX_WORDS ≤ SpecBridge.EXT_RAM_END.toNat) && decide (off < EXT_OUT_MAX_WORDS)) = true then _ else none) = _
+    rw [hreg, h1, h1n]; simp [show off < EXT_OUT_MAX_WORDS by omega, hr]
+  have d2 : decodeExtValFromMemAux rleRelateSpec.structs [] OUT_BASE m EXT_OUT_MAX_WORDS (fuel + 1) .u8 (off + 1) = some (.u8 r.2.toNat, off + 2) := by
+    unfold decodeExtValFromMemAux; dsimp only
+    change (if (decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * EXT_OUT_MAX_WORDS ≤ SpecBridge.EXT_RAM_END.toNat) && decide (off + 1 < EXT_OUT_MAX_WORDS)) = true then _ else none) = _
     rw [hreg, h2, h2n]; simp [hoff, h2b]
   apply Option.map_eq_some_iff.mpr
   refine ⟨([("run_len", .u8 r.1), ("value", .u8 r.2.toNat)], off + 2), ?_, rfl⟩
   clear hfind h1n h2b h2n h1 h2 hr hoff hreg
-  generalize decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS (fuel + 1) = f at d1 d2 ⊢
+  generalize decodeExtValFromMemAux rleRelateSpec.structs [] OUT_BASE m EXT_OUT_MAX_WORDS (fuel + 1) = f at d1 d2 ⊢
   revert f d1 d2
   refine (fun h => h) (by
     intro f d1 d2
@@ -6407,25 +6407,25 @@ private theorem decodeV3ValFromMemAux_runs_gen (fuel : Nat) (m : Word → BitVec
     (hruns : ∀ j (hj : j < runs.length),
       readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).1 ∧
       readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (2 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).2.toNat) :
-    decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS (fuel + 3) (.array (.named "RleRun") 0 511) 0 =
+    decodeExtValFromMemAux rleRelateSpec.structs [] OUT_BASE m EXT_OUT_MAX_WORDS (fuel + 3) (.array (.named "RleRun") 0 511) 0 =
       some (runsToV3Val runs, 1 + 2 * runs.length) := by
-  change decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS ((fuel + 2) + 1) (.array (.named "RleRun") 0 511) 0 = _
-  unfold decodeV3ValFromMemAux
+  change decodeExtValFromMemAux rleRelateSpec.structs [] OUT_BASE m EXT_OUT_MAX_WORDS ((fuel + 2) + 1) (.array (.named "RleRun") 0 511) 0 = _
+  unfold decodeExtValFromMemAux
   dsimp only
-  have hreg : decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * V3_OUT_MAX_WORDS ≤ SpecBridge.V3_RAM_END.toNat) = true := by decide
-  change (if !decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * V3_OUT_MAX_WORDS ≤ SpecBridge.V3_RAM_END.toNat) then none else _) = _
+  have hreg : decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * EXT_OUT_MAX_WORDS ≤ SpecBridge.EXT_RAM_END.toNat) = true := by decide
+  change (if !decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * EXT_OUT_MAX_WORDS ≤ SpecBridge.EXT_RAM_END.toNat) then none else _) = _
   rw [hreg]; simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   have hb0 : OUT_BASE + BitVec.ofNat 64 (8 * 0) = OUT_BASE := by simp
   rw [hb0, h0]
   have htoN : (BitVec.ofNat 64 runs.length).toNat = runs.length := by
     rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
   rw [htoN]
-  have h0lt : 0 < V3_OUT_MAX_WORDS := by decide
+  have h0lt : 0 < EXT_OUT_MAX_WORDS := by decide
   simp only [h0lt, Nat.zero_le, hlen, decide_true, Bool.and_self, ↓reduceIte, Nat.zero_add]
   apply Option.map_eq_some_iff.mpr
   refine ⟨(runs.map rleRunVal, 1 + 2 * runs.length), ?_, rfl⟩
-  have hoff0 : 1 + 2 * runs.length ≤ V3_OUT_MAX_WORDS := by
-    have h1024 : V3_OUT_MAX_WORDS = 1024 := rfl; omega
+  have hoff0 : 1 + 2 * runs.length ≤ EXT_OUT_MAX_WORDS := by
+    have h1024 : EXT_OUT_MAX_WORDS = 1024 := rfl; omega
   clear h0 hlen htoN hb0 hreg h0lt
   have hinit : ∀ j (hj : j < runs.length),
       readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).1 ∧
@@ -6434,12 +6434,12 @@ private theorem decodeV3ValFromMemAux_runs_gen (fuel : Nat) (m : Word → BitVec
     have heq : Nat.succ (1 + 2 * j) = 2 + 2 * j := by omega
     rw [heq]; exact hruns j hj
   clear hruns
-  have hstepAll : ∀ (r : Nat × UInt8) (o : Nat), o + 1 < V3_OUT_MAX_WORDS → r.1 < 256 →
+  have hstepAll : ∀ (r : Nat × UInt8) (o : Nat), o + 1 < EXT_OUT_MAX_WORDS → r.1 < 256 →
       readDword m (OUT_BASE + BitVec.ofNat 64 (8 * o)) = BitVec.ofNat 64 r.1 →
       readDword m (OUT_BASE + BitVec.ofNat 64 (8 * Nat.succ o)) = BitVec.ofNat 64 r.2.toNat →
-      decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS (fuel + 2) (.named "RleRun") o = some (rleRunVal r, o + 2) :=
+      decodeExtValFromMemAux rleRelateSpec.structs [] OUT_BASE m EXT_OUT_MAX_WORDS (fuel + 2) (.named "RleRun") o = some (rleRunVal r, o + 2) :=
     fun r o ho hr h1 h2 => decMem_rleRun_gen fuel m o r ho hr h1 h2
-  generalize decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS (fuel + 2) (.named "RleRun") = f at hstepAll ⊢
+  generalize decodeExtValFromMemAux rleRelateSpec.structs [] OUT_BASE m EXT_OUT_MAX_WORDS (fuel + 2) (.named "RleRun") = f at hstepAll ⊢
   revert f hstepAll
   refine (fun h => h) (by
     intro f hstepAll
@@ -6451,7 +6451,7 @@ private theorem decodeV3ValFromMemAux_runs_gen (fuel : Nat) (m : Word → BitVec
       conv => lhs; whnf
       have hr0 := hinit 0 (by simp)
       simp only [Nat.mul_zero, Nat.add_zero, List.getElem_cons_zero] at hr0
-      have hoffLt : off + 1 < V3_OUT_MAX_WORDS := by simp only [List.length_cons] at hoff0; omega
+      have hoffLt : off + 1 < EXT_OUT_MAX_WORDS := by simp only [List.length_cons] at hoff0; omega
       rw [hstepAll r off hoffLt (hrb r (by simp)) hr0.1 hr0.2]
       dsimp only
       have hrest : ∀ j (hj : j < rest.length),
@@ -6472,16 +6472,16 @@ private theorem decodeV3ValFromMemAux_runs (m : Word → BitVec 8)
     (hruns : ∀ j (hj : j < runs.length),
       readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).1 ∧
       readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (2 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).2.toNat) :
-    decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS V3_TYPE_FUEL (.array (.named "RleRun") 0 511) 0 =
+    decodeExtValFromMemAux rleRelateSpec.structs [] OUT_BASE m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL (.array (.named "RleRun") 0 511) 0 =
       some (runsToV3Val runs, 1 + 2 * runs.length) :=
   decodeV3ValFromMemAux_runs_gen 29 m runs hlen hrb h0 hruns
 
 private theorem decodeV3RelateOut_rle_enc (s' : MachineState) (runs : List (Nat × UInt8))
     (hx10 : s'.getReg .x10 = 0#64)
-    (hd : decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE s'.mem V3_OUT_MAX_WORDS V3_TYPE_FUEL (.array (.named "RleRun") 0 511) 0 =
+    (hd : decodeExtValFromMemAux rleRelateSpec.structs [] OUT_BASE s'.mem EXT_OUT_MAX_WORDS EXT_TYPE_FUEL (.array (.named "RleRun") 0 511) 0 =
           some (runsToV3Val runs, 1 + 2 * runs.length)) :
-    decodeV3RelateOut rleRelateSpec false s' = some (0#64, some (runsToV3Val runs)) := by
-  unfold decodeV3RelateOut
+    decodeExtRelateOut rleRelateSpec false s' = some (0#64, some (runsToV3Val runs)) := by
+  unfold decodeExtRelateOut
   have he : rleRelateSpec.enums = [] := rfl
   have ht : rleRelateSpec.rhs.ty = .array (.named "RleRun") 0 511 := rfl
   simp only [hx10, beq_self_eq_true, ↓reduceIte, Bool.false_eq_true, he, ht]
@@ -6489,10 +6489,10 @@ private theorem decodeV3RelateOut_rle_enc (s' : MachineState) (runs : List (Nat 
 
 private theorem decodeV3RelateOut_rle_dec (s' : MachineState) (bs : List UInt8)
     (hx10 : s'.getReg .x10 = 0#64)
-    (hd : decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE s'.mem V3_OUT_MAX_WORDS V3_TYPE_FUEL (.bytes 0 511) 0 =
+    (hd : decodeExtValFromMemAux rleRelateSpec.structs [] OUT_BASE s'.mem EXT_OUT_MAX_WORDS EXT_TYPE_FUEL (.bytes 0 511) 0 =
           some (.bytes bs, 1 + (bs.length + 7) / 8)) :
-    decodeV3RelateOut rleRelateSpec true s' = some (0#64, some (.bytes bs)) := by
-  unfold decodeV3RelateOut
+    decodeExtRelateOut rleRelateSpec true s' = some (0#64, some (.bytes bs)) := by
+  unfold decodeExtRelateOut
   have he : rleRelateSpec.enums = [] := rfl
   have ht : rleRelateSpec.lhs.ty = .bytes 0 511 := rfl
   simp only [hx10, beq_self_eq_true, ↓reduceIte, he, ht]
@@ -6500,8 +6500,8 @@ private theorem decodeV3RelateOut_rle_dec (s' : MachineState) (bs : List UInt8)
 
 private theorem decodeV3RelateOut_rle_rej (s' : MachineState) (isInv : Bool)
     (hx10 : s'.getReg .x10 = 1#64) :
-    decodeV3RelateOut rleRelateSpec isInv s' = some (1#64, none) := by
-  unfold decodeV3RelateOut
+    decodeExtRelateOut rleRelateSpec isInv s' = some (1#64, none) := by
+  unfold decodeExtRelateOut
   rw [hx10]; rfl
 
 private def flattenRunsWords : List (Nat × UInt8) → List Word
@@ -6530,9 +6530,9 @@ private theorem flattenRunsWords_getElem (runs : List (Nat × UInt8)) (j : Nat) 
       exact ih j' hj'
 
 private theorem encode_runs_eq (runs : List (Nat × UInt8)) :
-    encodeV3Val rleRelateSpec.structs [] (.array (.named "RleRun") 0 511) (runsToV3Val runs) =
+    encodeExtVal rleRelateSpec.structs [] (.array (.named "RleRun") 0 511) (runsToV3Val runs) =
       BitVec.ofNat 64 runs.length :: flattenRunsWords runs := by
-  unfold encodeV3Val V3_TYPE_FUEL runsToV3Val encodeV3ValAux
+  unfold encodeExtVal EXT_TYPE_FUEL runsToV3Val encodeExtValAux
   have hne : ((0 : Nat) == 511) = false := rfl
   simp only [List.length_map, hne, Bool.false_eq_true, ↓reduceIte]
   congr 1
@@ -7235,11 +7235,11 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
     (hlen : bs.length ≤ 511) (hrunsLen : runs.length ≤ 511)
     (hrb : ∀ r ∈ runs, r.1 < 256) (henc : rleEncode255 bs = runs) :
     ∃ steps s',
-      stepN steps (initV3RelateState rleRelateSpec candidateWords false (.bytes bs)) = some s' ∧
+      stepN steps (initExtRelateState rleRelateSpec candidateWords false (.bytes bs)) = some s' ∧
       s'.pc = HALT_ADDR ∧
       s'.cost.le (candidateCostBound.eval (max bs.length runs.length)) ∧
-      decodeV3RelateOut rleRelateSpec false s' = some (0#64, some (runsToV3Val runs)) := by
-  let s0 := initV3RelateState rleRelateSpec candidateWords false (.bytes bs)
+      decodeExtRelateOut rleRelateSpec false s' = some (0#64, some (runsToV3Val runs)) := by
+  let s0 := initExtRelateState rleRelateSpec candidateWords false (.bytes bs)
   have hcode0 : s0.code = loadWords CODE_BASE candidateWords := rfl
   have hpc0 : s0.pc = CODE_BASE + BitVec.ofNat 64 (4 * 0) := by change CODE_BASE = CODE_BASE + 0#64; simp
   have hx1_0 : s0.getReg .x1 = HALT_ADDR := rfl
@@ -8371,17 +8371,17 @@ private theorem rv64_decode_all (runs : List (Nat × UInt8))
     (hrunsLen : runs.length ≤ 511) (hrb : ∀ r ∈ runs, r.1 < 256) :
     if validTail 256 0 0 runs = true then
       ∃ steps s',
-        stepN steps (initV3RelateState rleRelateSpec candidateWords true (runsToV3Val runs)) = some s' ∧
+        stepN steps (initExtRelateState rleRelateSpec candidateWords true (runsToV3Val runs)) = some s' ∧
         s'.pc = HALT_ADDR ∧
         s'.cost.le (candidateCostBound.eval (max (expandRuns runs).length runs.length)) ∧
-        decodeV3RelateOut rleRelateSpec true s' = some (0#64, some (.bytes (expandRuns runs)))
+        decodeExtRelateOut rleRelateSpec true s' = some (0#64, some (.bytes (expandRuns runs)))
     else
       ∃ steps s',
-        stepN steps (initV3RelateState rleRelateSpec candidateWords true (runsToV3Val runs)) = some s' ∧
+        stepN steps (initExtRelateState rleRelateSpec candidateWords true (runsToV3Val runs)) = some s' ∧
         s'.pc = HALT_ADDR ∧
         s'.cost.le (candidateCostBound.eval runs.length) ∧
-        decodeV3RelateOut rleRelateSpec true s' = some (1#64, none) := by
-  let s0 := initV3RelateState rleRelateSpec candidateWords true (runsToV3Val runs)
+        decodeExtRelateOut rleRelateSpec true s' = some (1#64, none) := by
+  let s0 := initExtRelateState rleRelateSpec candidateWords true (runsToV3Val runs)
   have hcode0 : s0.code = loadWords CODE_BASE candidateWords := rfl
   have hpc0 : s0.pc = CODE_BASE + BitVec.ofNat 64 (4 * 0) := by change CODE_BASE = CODE_BASE + 0#64; simp
   have hx1_0 : s0.getReg .x1 = HALT_ADDR := rfl
@@ -8390,7 +8390,7 @@ private theorem rv64_decode_all (runs : List (Nat × UInt8))
   have hx16_0 : s0.getReg .x16 = OUT_BASE := rfl
   have hcost0 : s0.cost = CostVec.zero := rfl
   have hmem0 : s0.mem = initMemWords IN_BASE (BitVec.ofNat 64 runs.length :: flattenRunsWords runs) := by
-    change initMemWords IN_BASE (encodeV3Val rleRelateSpec.structs [] (.array (.named "RleRun") 0 511) (runsToV3Val runs)) = _
+    change initMemWords IN_BASE (encodeExtVal rleRelateSpec.structs [] (.array (.named "RleRun") 0 511) (runsToV3Val runs)) = _
     rw [encode_runs_eq]
   have hinLen : (BitVec.ofNat 64 runs.length :: flattenRunsWords runs).length = 1 + 2 * runs.length := by
     simp [flattenRunsWords_length]; omega
@@ -8649,7 +8649,7 @@ private theorem rv64_decode_all (runs : List (Nat × UInt8))
       simp only [CostVec.le, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at hcostVal ⊢
       exact ⟨by omega, by omega, by omega, by omega⟩
 
-/-! ## 5. Binary-Backed `v3RelateRunBin` Equivalence & Exact Top-Level Challenge Theorems -/
+/-! ## 5. Binary-Backed `extRelateRunBin` Equivalence & Exact Top-Level Challenge Theorems -/
 
 private theorem runUntilHaltAux_of_stepN (k budget : Nat) :
     ∀ (s s' : MachineState),
@@ -8711,13 +8711,13 @@ private theorem stepN_le_maxSteps {{s s' : MachineState}} {{k sz maxSz : Nat}}
   omega
 
 private theorem v3RelateRunBin_fwd_eq :
-    (fun v => v3RelateRunBin rleRelateSpec candidateWords candidateCostBound false v) = rleFwd := by
+    (fun v => extRelateRunBin rleRelateSpec candidateWords candidateCostBound false v) = rleFwd := by
   funext v
-  unfold v3RelateRunBin
+  unfold extRelateRunBin
   dsimp only
-  by_cases hty : V3Val.hasTypeBool rleRelateSpec.structs rleRelateSpec.enums V3_TYPE_FUEL v rleRelateSpec.lhs.ty = true
+  by_cases hty : ExtVal.hasTypeBool rleRelateSpec.structs rleRelateSpec.enums EXT_TYPE_FUEL v rleRelateSpec.lhs.ty = true
   · simp only [hty, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    have htyP : V3Val.hasType rleRelateSpec.structs [] v (.bytes 0 511) := hty
+    have htyP : ExtVal.hasType rleRelateSpec.structs [] v (.bytes 0 511) := hty
     obtain ⟨bs, rfl, hbsLen⟩ := (hasType_rleBytes_iff v).mp htyP
     obtain ⟨hcan, hexp, hrunsLen'⟩ := rleEncode255_canonical_and_expand bs
     let runs := rleEncode255 bs
@@ -8726,20 +8726,20 @@ private theorem v3RelateRunBin_fwd_eq :
       intro r hr; obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hr
       have := canonicalRuns255_all_bounds runs hcan i hi; omega
     obtain ⟨k, s', hstep, hpc, hcost, hdec⟩ := rv64_encode_exec bs runs hbsLen hrunsLen hrb rfl
-    have hcodeNone : (initV3RelateState rleRelateSpec candidateWords false (.bytes bs)).code HALT_ADDR = none :=
+    have hcodeNone : (initExtRelateState rleRelateSpec candidateWords false (.bytes bs)).code HALT_ADDR = none :=
       loadWords_haltAddr_none candidateWords (by decide)
-    have hszLe : max bs.length runs.length ≤ max (v3RelateValSize (.bytes bs)) (max 511 511) := by
-      simp only [v3RelateValSize]; omega
-    have hkLe : k ≤ candidateCostBound.totalSteps (max (v3RelateValSize (.bytes bs)) (max 511 511)) :=
+    have hszLe : max bs.length runs.length ≤ max (extRelateValSize (.bytes bs)) (max 511 511) := by
+      simp only [extRelateValSize]; omega
+    have hkLe : k ≤ candidateCostBound.totalSteps (max (extRelateValSize (.bytes bs)) (max 511 511)) :=
       stepN_le_maxSteps rfl hstep hcost hszLe
     have hrun := runUntilHaltAux_of_stepN k _ _ _ hkLe hcodeNone hstep hpc
-    have hrngL : v3TypeSizeRange rleRelateSpec.lhs.ty = (0, 511) := rfl
-    have hrngR : v3TypeSizeRange rleRelateSpec.rhs.ty = (0, 511) := rfl
+    have hrngL : extTypeSizeRange rleRelateSpec.lhs.ty = (0, 511) := rfl
+    have hrngR : extTypeSizeRange rleRelateSpec.rhs.ty = (0, 511) := rfl
     rw [hrngL, hrngR]; dsimp only
     rw [hrun]; dsimp only; rw [hdec]
     change some (runsToV3Val runs) = rleFwd (.bytes bs)
     unfold rleFwd; dsimp only; rw [if_t hbsLen]
-  · have htyF : V3Val.hasTypeBool rleRelateSpec.structs rleRelateSpec.enums V3_TYPE_FUEL v rleRelateSpec.lhs.ty = false :=
+  · have htyF : ExtVal.hasTypeBool rleRelateSpec.structs rleRelateSpec.enums EXT_TYPE_FUEL v rleRelateSpec.lhs.ty = false :=
       Bool.eq_false_iff.mpr hty
     simp only [Bool.false_eq_true, ↓reduceIte, htyF, Bool.not_false]
     cases v with
@@ -8750,27 +8750,27 @@ private theorem v3RelateRunBin_fwd_eq :
     | _ => rfl
 
 private theorem v3RelateRunBin_inv_eq :
-    (fun v => v3RelateRunBin rleRelateSpec candidateWords candidateCostBound true v) = rleInv := by
+    (fun v => extRelateRunBin rleRelateSpec candidateWords candidateCostBound true v) = rleInv := by
   funext v
-  unfold v3RelateRunBin
+  unfold extRelateRunBin
   dsimp only
-  by_cases hty : V3Val.hasTypeBool rleRelateSpec.structs rleRelateSpec.enums V3_TYPE_FUEL v rleRelateSpec.rhs.ty = true
+  by_cases hty : ExtVal.hasTypeBool rleRelateSpec.structs rleRelateSpec.enums EXT_TYPE_FUEL v rleRelateSpec.rhs.ty = true
   · simp only [hty, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    have htyP : V3Val.hasType rleRelateSpec.structs [] v (.array (.named "RleRun") 0 511) := hty
+    have htyP : ExtVal.hasType rleRelateSpec.structs [] v (.array (.named "RleRun") 0 511) := hty
     obtain ⟨runs, rfl, hrunsLen, hrb⟩ := (hasType_rleRuns_iff v).mp htyP
     have hall := rv64_decode_all runs hrunsLen hrb
-    have hcodeNone : (initV3RelateState rleRelateSpec candidateWords true (runsToV3Val runs)).code HALT_ADDR = none :=
+    have hcodeNone : (initExtRelateState rleRelateSpec candidateWords true (runsToV3Val runs)).code HALT_ADDR = none :=
       loadWords_haltAddr_none candidateWords (by decide)
-    have hrngL : v3TypeSizeRange rleRelateSpec.lhs.ty = (0, 511) := rfl
-    have hrngR : v3TypeSizeRange rleRelateSpec.rhs.ty = (0, 511) := rfl
+    have hrngL : extTypeSizeRange rleRelateSpec.lhs.ty = (0, 511) := rfl
+    have hrngR : extTypeSizeRange rleRelateSpec.rhs.ty = (0, 511) := rfl
     rw [hrngL, hrngR]; dsimp only
     by_cases hvt : validTail 256 0 0 runs = true
     · simp only [hvt, ↓reduceIte] at hall
       obtain ⟨hcan, hexpLe⟩ := (validTail_init_iff runs hrb).mp hvt
       obtain ⟨k, s', hstep, hpc, hcost, hdec⟩ := hall
       have hszLe : max (expandRuns runs).length runs.length ≤
-          max (v3RelateValSize (runsToV3Val runs)) (max 511 511) := by
-        rw [expandRuns_length]; simp only [v3RelateValSize, runsToV3Val, List.length_map]; omega
+          max (extRelateValSize (runsToV3Val runs)) (max 511 511) := by
+        rw [expandRuns_length]; simp only [extRelateValSize, runsToV3Val, List.length_map]; omega
       have hkLe := stepN_le_maxSteps rfl hstep hcost hszLe
       have hrun := runUntilHaltAux_of_stepN k _ _ _ hkLe hcodeNone hstep hpc
       rw [hrun]; dsimp only; rw [hdec]
@@ -8781,8 +8781,8 @@ private theorem v3RelateRunBin_inv_eq :
     · have hvtF : validTail 256 0 0 runs = false := Bool.eq_false_iff.mpr hvt
       simp only [hvtF, Bool.false_eq_true, ↓reduceIte] at hall
       obtain ⟨k, s', hstep, hpc, hcost, hdec⟩ := hall
-      have hszLe : runs.length ≤ max (v3RelateValSize (runsToV3Val runs)) (max 511 511) := by
-        simp only [v3RelateValSize, runsToV3Val, List.length_map]; omega
+      have hszLe : runs.length ≤ max (extRelateValSize (runsToV3Val runs)) (max 511 511) := by
+        simp only [extRelateValSize, runsToV3Val, List.length_map]; omega
       have hkLe := stepN_le_maxSteps rfl hstep hcost hszLe
       have hrun := runUntilHaltAux_of_stepN k _ _ _ hkLe hcodeNone hstep hpc
       rw [hrun]; dsimp only; rw [hdec]
@@ -8793,7 +8793,7 @@ private theorem v3RelateRunBin_inv_eq :
         simp only [Bool.and_eq_true, decide_eq_true_eq] at ht
         exact hvt ((validTail_init_iff runs hrb).mpr ⟨(canonicalRuns255Bool_iff runs).mp ht.1.2, ht.2⟩)
       simp only [rleInv, v3ValToRuns?, runsToV3Val, v3ValToRunsAux_runs runs hrb, hcondF, Bool.false_eq_true, ↓reduceIte]
-  · have htyF : V3Val.hasTypeBool rleRelateSpec.structs rleRelateSpec.enums V3_TYPE_FUEL v rleRelateSpec.rhs.ty = false :=
+  · have htyF : ExtVal.hasTypeBool rleRelateSpec.structs rleRelateSpec.enums EXT_TYPE_FUEL v rleRelateSpec.rhs.ty = false :=
       Bool.eq_false_iff.mpr hty
     simp only [htyF, Bool.not_false, ↓reduceIte]
     unfold rleInv
@@ -8813,35 +8813,35 @@ private theorem v3RelateRunBin_inv_eq :
 
 private theorem v3ValEqAux_runs_refl (runs : List (Nat × UInt8))
     (hrb : ∀ r ∈ runs, r.1 < 256) :
-    v3ValEqAux 32 (runsToV3Val runs) (runsToV3Val runs) = some true := by
-  unfold runsToV3Val v3ValEqAux
+    extValEqAux 32 (runsToV3Val runs) (runsToV3Val runs) = some true := by
+  unfold runsToV3Val extValEqAux
   induction runs with
-  | nil => simp [v3ValEqAux.v3ValListEqAux]
+  | nil => simp [extValEqAux.extValListEqAux]
   | cons hd tl ih =>
     rcases hd with ⟨n, b⟩
     have hn : n < 256 := hrb (n, b) (by simp)
     have hb : b.toNat < 256 := b.toNat_lt
-    have hhd : v3ValEqAux 31 (rleRunVal (n, b)) (rleRunVal (n, b)) = some true := by
-      unfold rleRunVal v3ValEqAux
+    have hhd : extValEqAux 31 (rleRunVal (n, b)) (rleRunVal (n, b)) = some true := by
+      unfold rleRunVal extValEqAux
       simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
-      unfold v3ValEqAux.v3FieldListEqAux
+      unfold extValEqAux.extFieldListEqAux
       simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
-      have h1 : v3ValEqAux 30 (.u8 n) (.u8 n) = some true := by
-        unfold v3ValEqAux; simp [hn]
-      have h2 : v3ValEqAux 30 (.u8 b.toNat) (.u8 b.toNat) = some true := by
-        unfold v3ValEqAux; simp [hb]
+      have h1 : extValEqAux 30 (.u8 n) (.u8 n) = some true := by
+        unfold extValEqAux; simp [hn]
+      have h2 : extValEqAux 30 (.u8 b.toNat) (.u8 b.toNat) = some true := by
+        unfold extValEqAux; simp [hb]
       rw [h1]
-      unfold v3ValEqAux.v3FieldListEqAux
+      unfold extValEqAux.extFieldListEqAux
       simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, h2]
-      simp [v3ValEqAux.v3FieldListEqAux]
+      simp [extValEqAux.extFieldListEqAux]
     simp only [List.map_cons]
-    unfold v3ValEqAux.v3ValListEqAux
+    unfold extValEqAux.extValListEqAux
     rw [hhd]
     exact ih (fun r hr => hrb r (by simp [hr]))
 
 private theorem rle_total_correct :
-    TotalCorrectV3Spec (.relate rleRelateSpec) candidateWords candidateCostBound := by
-  apply totalCorrectV3Spec_relate_of_noSeed (d := rleRelateSpec) (by decide) (by decide) candidateWords_noSeed
+    TotalCorrectExtSpec (.relate rleRelateSpec) candidateWords candidateCostBound := by
+  apply totalCorrectExtSpec_relate_of_noSeed (d := rleRelateSpec) (by decide) (by decide) candidateWords_noSeed
   · -- 1. Forward & inverse execution on all related pairs
     intro a b hrel
     obtain ⟨bs, runs, rfl, rfl, hbsLen, hrunsLen, hcanon, hexp⟩ := (v3RelateHolds_rle_iff a b).mp hrel
@@ -8849,9 +8849,9 @@ private theorem rle_total_correct :
       intro r hr; obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hr
       have := canonicalRuns255_all_bounds runs hcanon i hi; omega
     have henc : rleEncode255 bs = runs := by rw [← hexp]; exact rleEncode255_expandRuns runs hcanon
-    have hsz : max (v3RelateValSize (.bytes bs)) (v3RelateValSize (runsToV3Val runs)) =
+    have hsz : max (extRelateValSize (.bytes bs)) (extRelateValSize (runsToV3Val runs)) =
         max bs.length runs.length := by
-      simp [v3RelateValSize, runsToV3Val]
+      simp [extRelateValSize, runsToV3Val]
     rw [hsz]
     have hdec := rv64_decode_all runs hrunsLen hrb
     have hvt : validTail 256 0 0 runs = true :=
@@ -8874,7 +8874,7 @@ private theorem rle_total_correct :
         (v3RelateHolds_rle_iff _ _).mpr ⟨expandRuns runs, runs, rfl, rfl, by rw [expandRuns_length]; exact hexpLe, hrunsLen, hcan, rfl⟩⟩
     have hdec := rv64_decode_all runs hrunsLen hrb
     simp only [hvtF, Bool.false_eq_true, ↓reduceIte] at hdec
-    simpa [v3RelateValSize, runsToV3Val] using hdec
+    simpa [extRelateValSize, runsToV3Val] using hdec
   · -- 3. Binary-backed RoundTripSound
     rw [v3RelateRunBin_fwd_eq, v3RelateRunBin_inv_eq]
     exact rle_roundTripSound
@@ -8882,19 +8882,19 @@ private theorem rle_total_correct :
     intro rt hrt
     dsimp only
     rw [v3RelateRunBin_fwd_eq, v3RelateRunBin_inv_eq]
-    let envRt : V3Env :=
+    let envRt : ExtEnv :=
       {{ vars := [], oldVars := [], defs := rleRelateSpec.defs, structs := rleRelateSpec.structs,
          enums := [], relateFwd := some rleFwd, relateInv := some rleInv }}
-    change evalV3Pred envRt rt.body
+    change evalExtPred envRt rt.body
     simp only [rleRelateSpec, List.mem_cons, List.not_mem_nil, or_false] at hrt
     rcases hrt with rfl | rfl
     · -- encode_then_decode: forall b : Bytes[0..511]: decode(encode(b)) == b
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux
+      unfold evalExtPred EXT_EVAL_FUEL evalExtPredValAux
       simp only [↓reduceIte]
       intro v hv
       obtain ⟨bs, rfl, hbsLen⟩ := (hasType_rleBytes_iff v).mp hv
-      unfold evalV3PredValAux
-      change evalV3Expr 255 (envRt.bind "b" (.bytes bs)) (.binOp .eq (.call "decode" [.call "encode" [.var "b"]]) (.var "b")) = .bool true
+      unfold evalExtPredValAux
+      change evalExtExpr 255 (envRt.bind "b" (.bytes bs)) (.binOp .eq (.call "decode" [.call "encode" [.var "b"]]) (.var "b")) = .bool true
       obtain ⟨hcan, hexp, hlenR⟩ := rleEncode255_canonical_and_expand bs
       have hrb : ∀ r ∈ rleEncode255 bs, r.1 < 256 := by
         intro r hr; obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hr
@@ -8906,47 +8906,47 @@ private theorem rle_total_correct :
                    show (rleEncode255 bs).length ≤ 511 by omega, (canonicalRuns255Bool_iff _).mpr hcan,
                    hlenE, decide_true, Bool.and_self, ↓reduceIte, hexp]
       let envB := envRt.bind "b" (.bytes bs)
-      have hvarB : ∀ f, evalV3Expr (f + 1) envB (.var "b") = .bytes bs := fun _ => rfl
-      have hencE : evalV3Expr 253 envB (.call "encode" [.var "b"]) = runsToV3Val (rleEncode255 bs) := by
-        change (match evalV3Expr 252 envB (.var "b") with | V3Val.err => V3Val.err | v => (rleFwd v).getD V3Val.err) = _
+      have hvarB : ∀ f, evalExtExpr (f + 1) envB (.var "b") = .bytes bs := fun _ => rfl
+      have hencE : evalExtExpr 253 envB (.call "encode" [.var "b"]) = runsToV3Val (rleEncode255 bs) := by
+        change (match evalExtExpr 252 envB (.var "b") with | ExtVal.err => ExtVal.err | v => (rleFwd v).getD ExtVal.err) = _
         rw [hvarB 251]; dsimp only; rw [hfwd]; rfl
-      have hdecE : evalV3Expr 254 envB (.call "decode" [.call "encode" [.var "b"]]) = .bytes bs := by
-        change (match evalV3Expr 253 envB (.call "encode" [.var "b"]) with | V3Val.err => V3Val.err | v => (rleInv v).getD V3Val.err) = _
-        rw [hencE]; dsimp only [runsToV3Val]; rw [show V3Val.arr ((rleEncode255 bs).map rleRunVal) = runsToV3Val (rleEncode255 bs) from rfl, hinv]; rfl
-      change evalV3Expr 255 envB (.binOp .eq (.call "decode" [.call "encode" [.var "b"]]) (.var "b")) = .bool true
-      unfold evalV3Expr
+      have hdecE : evalExtExpr 254 envB (.call "decode" [.call "encode" [.var "b"]]) = .bytes bs := by
+        change (match evalExtExpr 253 envB (.call "encode" [.var "b"]) with | ExtVal.err => ExtVal.err | v => (rleInv v).getD ExtVal.err) = _
+        rw [hencE]; dsimp only [runsToV3Val]; rw [show ExtVal.arr ((rleEncode255 bs).map rleRunVal) = runsToV3Val (rleEncode255 bs) from rfl, hinv]; rfl
+      change evalExtExpr 255 envB (.binOp .eq (.call "decode" [.call "encode" [.var "b"]]) (.var "b")) = .bool true
+      unfold evalExtExpr
       rw [hdecE, hvarB 253]
-      simp [v3ValEqAux]
+      simp [extValEqAux]
     · -- decode_then_encode: forall r : Array<RleRun>[0..511]: (canonical_runs(r) && expanded_len(r) <= 511) -> encode(decode(r)) == r
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux
+      unfold evalExtPred EXT_EVAL_FUEL evalExtPredValAux
       simp only [↓reduceIte]
       intro v hv
       obtain ⟨runs, rfl, hrunsLen, hrb⟩ := (hasType_rleRuns_iff v).mp hv
-      unfold evalV3PredValAux
+      unfold evalExtPredValAux
       simp only [↓reduceIte]
       let envR := envRt.bind "r" (runsToV3Val runs)
-      have hvarR : ∀ f, evalV3Expr (f + 1) envR (.var "r") = runsToV3Val runs := fun _ => rfl
-      have hcanE : evalV3Expr 253 envR (.call "canonical_runs" [.var "r"]) = .bool (canonicalRuns255Bool runs) :=
+      have hvarR : ∀ f, evalExtExpr (f + 1) envR (.var "r") = runsToV3Val runs := fun _ => rfl
+      have hcanE : evalExtExpr 253 envR (.call "canonical_runs" [.var "r"]) = .bool (canonicalRuns255Bool runs) :=
         eval_canonical_runs_call 242 envR runs (.var "r") rfl rfl rfl rfl hrunsLen hrb
-      have hexpE : evalV3Expr 252 envR (.call "expanded_len" [.var "r"]) = .u64 (BitVec.ofNat 64 (expandedLen runs)) :=
+      have hexpE : evalExtExpr 252 envR (.call "expanded_len" [.var "r"]) = .u64 (BitVec.ofNat 64 (expandedLen runs)) :=
         eval_expanded_len_call 246 envR runs (.var "r") rfl rfl rfl rfl hrunsLen hrb
-      have hleE : evalV3Expr 253 envR (.binOp .le (.call "expanded_len" [.var "r"]) (.u64Lit 511#64)) =
+      have hleE : evalExtExpr 253 envR (.binOp .le (.call "expanded_len" [.var "r"]) (.u64Lit 511#64)) =
           .bool (decide (expandedLen runs ≤ 511)) := by
-        change evalV3Expr 253 envR _ = _
-        unfold evalV3Expr; rw [hexpE]
-        have h511 : evalV3Expr 252 envR (.u64Lit 511#64) = .u64 511#64 := rfl
-        rw [h511]; unfold v3ValOrd; dsimp only
+        change evalExtExpr 253 envR _ = _
+        unfold evalExtExpr; rw [hexpE]
+        have h511 : evalExtExpr 252 envR (.u64Lit 511#64) = .u64 511#64 := rfl
+        rw [h511]; unfold extValOrd; dsimp only
         have hexpBound := expandedLen_le_of_lt256 runs hrb
         simp only [BitVec.toNat_ofNat, Int.ofNat_eq_natCast, Nat.mod_eq_of_lt (by omega : expandedLen runs < 2 ^ 64)]
-        apply congrArg V3Val.bool; apply decide_eq_decide.mpr; omega
-      have hguardE : evalV3Expr 254 envR
+        apply congrArg ExtVal.bool; apply decide_eq_decide.mpr; omega
+      have hguardE : evalExtExpr 254 envR
           (.binOp .and (.call "canonical_runs" [.var "r"]) (.binOp .le (.call "expanded_len" [.var "r"]) (.u64Lit 511#64))) =
           .bool (canonicalRuns255Bool runs && decide (expandedLen runs ≤ 511)) := by
-        change evalV3Expr 254 envR _ = _
-        unfold evalV3Expr; rw [hcanE, hleE]
+        change evalExtExpr 254 envR _ = _
+        unfold evalExtExpr; rw [hcanE, hleE]
         cases canonicalRuns255Bool runs <;> rfl
-      change evalV3Expr 255 envR _ = .bool true
-      unfold evalV3Expr
+      change evalExtExpr 255 envR _ = .bool true
+      unfold evalExtExpr
       rw [hguardE]
       cases hgb : (canonicalRuns255Bool runs && decide (expandedLen runs ≤ 511))
       · rfl
@@ -8958,19 +8958,19 @@ private theorem rle_total_correct :
                      hrunsLen, hgb.1, hexpLe, decide_true, Bool.and_self, ↓reduceIte]
         have hfwd : rleFwd (.bytes (expandRuns runs)) = some (runsToV3Val runs) := by
           simp only [rleFwd, expandRuns_length, hexpLe, ↓reduceIte, rleEncode255_expandRuns runs hcan]
-        have hdecE : evalV3Expr 252 envR (.call "decode" [.var "r"]) = .bytes (expandRuns runs) := by
-          change (match evalV3Expr 251 envR (.var "r") with | V3Val.err => V3Val.err | v => (rleInv v).getD V3Val.err) = _
-          rw [hvarR 250]; dsimp only [runsToV3Val]; rw [show V3Val.arr (runs.map rleRunVal) = runsToV3Val runs from rfl, hinv]; rfl
-        have hencE : evalV3Expr 253 envR (.call "encode" [.call "decode" [.var "r"]]) = runsToV3Val runs := by
-          change (match evalV3Expr 252 envR (.call "decode" [.var "r"]) with | V3Val.err => V3Val.err | v => (rleFwd v).getD V3Val.err) = _
+        have hdecE : evalExtExpr 252 envR (.call "decode" [.var "r"]) = .bytes (expandRuns runs) := by
+          change (match evalExtExpr 251 envR (.var "r") with | ExtVal.err => ExtVal.err | v => (rleInv v).getD ExtVal.err) = _
+          rw [hvarR 250]; dsimp only [runsToV3Val]; rw [show ExtVal.arr (runs.map rleRunVal) = runsToV3Val runs from rfl, hinv]; rfl
+        have hencE : evalExtExpr 253 envR (.call "encode" [.call "decode" [.var "r"]]) = runsToV3Val runs := by
+          change (match evalExtExpr 252 envR (.call "decode" [.var "r"]) with | ExtVal.err => ExtVal.err | v => (rleFwd v).getD ExtVal.err) = _
           rw [hdecE]; dsimp only; rw [hfwd]; rfl
-        have hrhsE : evalV3Expr 254 envR (.binOp .eq (.call "encode" [.call "decode" [.var "r"]]) (.var "r")) = .bool true := by
-          change evalV3Expr 254 envR _ = _
-          unfold evalV3Expr; rw [hencE, hvarR 252, v3ValEqAux_runs_refl runs hrb]
+        have hrhsE : evalExtExpr 254 envR (.binOp .eq (.call "encode" [.call "decode" [.var "r"]]) (.var "r")) = .bool true := by
+          change evalExtExpr 254 envR _ = _
+          unfold evalExtExpr; rw [hencE, hvarR 252, v3ValEqAux_runs_refl runs hrb]
         rw [hrhsE]
 
 private theorem rle_budget_ok :
-    WithinBudgetV3Spec (.relate rleRelateSpec) rleDeploy candidateCostBound := by
+    WithinBudgetExtSpec (.relate rleRelateSpec) rleDeploy candidateCostBound := by
   refine ⟨by decide, by decide, by decide, ?_, trivial, ⟨by decide, ?_⟩, ⟨by decide, ?_⟩, trivial, trivial, trivial⟩
   all_goals
     intro n _ _
@@ -8984,7 +8984,7 @@ private theorem rle_budget_ok :
     omega
 
 private theorem rle_non_vacuous :
-    NonVacuousV3 (.relate rleRelateSpec) := by
+    NonVacuousExt (.relate rleRelateSpec) := by
   refine ⟨by decide,
           (fun _ _ _ _ _ hr => by cases hr),
           ⟨.bytes [], runsToV3Val [],
@@ -8998,21 +8998,21 @@ private theorem rle_non_vacuous :
               obtain ⟨bs, runs, h1, h2, _, _, _, hexp⟩ := (v3RelateHolds_rle_iff _ _).mp hrel
               cases h1
               have hrunsNil : runs = [] := by
-                have := V3Val.arr.inj h2
+                have := ExtVal.arr.inj h2
                 exact List.eq_nil_of_length_eq_zero (by simpa [runsToV3Val] using (congrArg List.length this).symm)
               subst hrunsNil
               cases hexp⟩⟩
 
 theorem candidate_total_correct :
-    Wrela.Constitution.V3Semantics.TotalCorrectV3Spec ({spec_term}) candidateWords candidateCostBound :=
+    WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec ({spec_term}) candidateWords candidateCostBound :=
   rle_total_correct
 
 theorem candidate_budget_ok :
-    Wrela.Constitution.V3Semantics.WithinBudgetV3Spec ({spec_term}) ({deploy_term}) candidateCostBound :=
+    WrelaCore.Constitution.ExtendedSpec.WithinBudgetExtSpec ({spec_term}) ({deploy_term}) candidateCostBound :=
   rle_budget_ok
 
 theorem spec_non_vacuous :
-    Wrela.Constitution.V3Semantics.NonVacuousV3 ({spec_term}) :=
+    WrelaCore.Constitution.ExtendedSpec.NonVacuousExt ({spec_term}) :=
   rle_non_vacuous
 """
 
@@ -9268,23 +9268,25 @@ def build_optics_pixel_words() -> List[int]:
 
 
 def generate_optics_pixel_solution(spec_term: str, deploy_term: str, words: Sequence[int]) -> str:
-    prefix = "Wrela.Constitution.V3Semantics.V3Spec.stream "
+    prefix = "WrelaCore.Constitution.ExtendedSpec.ExtSpec.stream "
     assert spec_term.startswith(prefix), f"unexpected stream spec_term: {spec_term[:80]}"
     stream_body = spec_term[len(prefix):]
     words_lit = fmt_words_lean(words)
     cost_lit = OPTICS_PIXEL_COST.to_lean_literal()
-    return f"""import Wrela.Constitution.V3Semantics
+    return f"""import WrelaCore.Constitution.ExtendedSpec
+import WrelaTargets.Domains.PhysicsBridge
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution
-open Wrela.Constitution.V3Semantics
-open Wrela.Core.HyperProbReflect
-open Wrela.Core.DataAndStreams
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaCore.Constitution
+open WrelaCore.Constitution.ExtendedSpec
+open WrelaTargets.Domains.PhysicsBridge
+open WrelaCore.Core.HyperProbReflect
+open WrelaCore.Core.DataAndStreams
 
 def candidateWords : List (BitVec 32) := {words_lit}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lit}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lit}
 
 theorem candidate_words_exact :
     candidateWords = {words_lit} := rfl
@@ -9292,19 +9294,19 @@ theorem candidate_words_exact :
 theorem candidate_cost_exact :
     candidateCostBound = {cost_lit} := rfl
 
-private def opticsStreamSpec : V3StreamSpec := {stream_body}
+private def opticsStreamSpec : ExtStreamSpec := {stream_body}
 
-private def opticsDeploy : DeployBudgetV3Spec := {deploy_term}
+private def opticsDeploy : DeployBudgetExtSpec := {deploy_term}
 
 /-! ## 1. Domain Model, Exact Fixed-Point Math, & ABI Layout -/
 
-private def vec3Val (x y z : Int) : V3Val :=
+private def vec3Val (x y z : Int) : ExtVal :=
   .structVal "Vec3" [("x", .fixed 65536 x), ("y", .fixed 65536 y), ("z", .fixed 65536 z)]
 
-private def rgbVal (r g b : Int) : V3Val :=
+private def rgbVal (r g b : Int) : ExtVal :=
   .structVal "SpectrumRGB" [("r", .fixed 65536 r), ("g", .fixed 65536 g), ("b", .fixed 65536 b)]
 
-private def matVal (ar ag ab rough met : Int) : V3Val :=
+private def matVal (ar ag ab rough met : Int) : ExtVal :=
   .structVal "MaterialPBR" [("albedo", rgbVal ar ag ab), ("roughness", .fixed 65536 rough), ("metallic", .fixed 65536 met)]
 
 private structure OpticsIn where
@@ -9350,7 +9352,7 @@ private structure OpticsIn where
 
 namespace OpticsIn
 
-def sampleVal (x : OpticsIn) : V3Val :=
+def sampleVal (x : OpticsIn) : ExtVal :=
   .structVal "SurfaceSample"
     [("normal", vec3Val x.nx x.ny x.nz),
      ("view_dir", vec3Val x.vx x.vy x.vz),
@@ -9358,7 +9360,7 @@ def sampleVal (x : OpticsIn) : V3Val :=
      ("light_rad", rgbVal x.lr x.lg x.lb),
      ("mat", matVal x.ar x.ag x.ab x.rough x.met)]
 
-def paletteVal (x : OpticsIn) : V3Val :=
+def paletteVal (x : OpticsIn) : ExtVal :=
   .structVal "CelPalette"
     [("band_count", .u64 x.bc),
      ("thresholds", .arr [.fixed 65536 x.t0, .fixed 65536 x.t1, .fixed 65536 x.t2, .fixed 65536 x.t3]),
@@ -9367,10 +9369,10 @@ def paletteVal (x : OpticsIn) : V3Val :=
      ("rim_edge_cutoff", .fixed 65536 x.rim),
      ("hysteresis", .fixed 65536 x.hyst)]
 
-def stVals (x : OpticsIn) : List V3Val :=
+def stVals (x : OpticsIn) : List ExtVal :=
   [.u64 x.pb, .fixed 65536 x.pl, .u64 x.fi]
 
-def inVals (x : OpticsIn) : List V3Val :=
+def inVals (x : OpticsIn) : List ExtVal :=
   [x.sampleVal, x.paletteVal]
 
 def encodeWords (x : OpticsIn) : List Word :=
@@ -9433,10 +9435,10 @@ def pixR (x : OpticsIn) : Int := if x.isSil then 0 else x.palR x.band
 def pixG (x : OpticsIn) : Int := if x.isSil then 0 else x.palG x.band
 def pixB (x : OpticsIn) : Int := if x.isSil then 0 else x.palB x.band
 
-def postStVals (x : OpticsIn) : List V3Val :=
+def postStVals (x : OpticsIn) : List ExtVal :=
   [.u64 (BitVec.ofNat 64 x.band), .fixed 65536 x.lum, .u64 (x.fi + 1#64)]
 
-def outVals (x : OpticsIn) : List V3Val :=
+def outVals (x : OpticsIn) : List ExtVal :=
   [rgbVal x.radR x.radG x.radB, rgbVal x.pixR x.pixG x.pixB,
    .u64 (BitVec.ofNat 64 x.band), .rat x.lum 65536]
 
@@ -9486,8 +9488,8 @@ theorem encodeWords_length (x : OpticsIn) : x.encodeWords.length = 39 := rfl
 end OpticsIn
 
 private theorem encode_optics_eq (x : OpticsIn) :
-    encodeV3State opticsStreamSpec.structs [] opticsStreamSpec.states x.stVals ++
-    encodeV3Chunk opticsStreamSpec x.inVals = x.encodeWords := rfl
+    encodeExtState opticsStreamSpec.structs [] opticsStreamSpec.states x.stVals ++
+    encodeExtChunk opticsStreamSpec x.inVals = x.encodeWords := rfl
 
 private theorem tdiv_abs_le (a b : Int) (hb : 0 < b) (k : Int) (hk : 0 ≤ k)
     (hlo : -(k * b) ≤ a) (hhi : a ≤ k * b) : -k ≤ a.tdiv b ∧ a.tdiv b ≤ k := by
@@ -11304,65 +11306,65 @@ private theorem phase7_pixel_ret (x : OpticsIn) (hv : x.Valid) (s0 : MachineStat
   · rw [hmem18_eq, readDword_writeDword_disj _ _ _ _ (out_out_disj 2 8 (by decide) (by decide) (by decide)),
         hmem13, readDword_writeDword_same]
 
-/-! ## 4. Output Decoding (`decodeV3StreamOut`) & Full RV64IM Execution -/
+/-! ## 4. Output Decoding (`decodeExtStreamOut`) & Full RV64IM Execution -/
 
 private theorem decMem_u64_gen (fuel : Nat) (m : Word → BitVec 8) (off : Nat)
-    (hoff : off < V3_STREAM_OUT_MAX_WORDS) :
-    decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS (fuel + 1) .u64 off =
+    (hoff : off < EXT_STREAM_OUT_MAX_WORDS) :
+    decodeExtValFromMemAux opticsStreamSpec.structs [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS (fuel + 1) .u64 off =
       some (.u64 (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))), off + 1) := by
-  unfold decodeV3ValFromMemAux
-  have h1 : decide (off < V3_STREAM_OUT_MAX_WORDS) = true := decide_eq_true hoff
-  change (if true && decide (off < V3_STREAM_OUT_MAX_WORDS) then
-    some (V3Val.u64 (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))), off + 1) else none) = _
+  unfold decodeExtValFromMemAux
+  have h1 : decide (off < EXT_STREAM_OUT_MAX_WORDS) = true := decide_eq_true hoff
+  change (if true && decide (off < EXT_STREAM_OUT_MAX_WORDS) then
+    some (ExtVal.u64 (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))), off + 1) else none) = _
   rw [h1]; rfl
 
 private theorem decMem_fixed65536_gen (fuel : Nat) (m : Word → BitVec 8) (off : Nat)
-    (hoff : off < V3_STREAM_OUT_MAX_WORDS) :
-    decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS (fuel + 1) (.fixed 65536) off =
+    (hoff : off < EXT_STREAM_OUT_MAX_WORDS) :
+    decodeExtValFromMemAux opticsStreamSpec.structs [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS (fuel + 1) (.fixed 65536) off =
       some (.fixed 65536 (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off)))), off + 1) := by
-  unfold decodeV3ValFromMemAux
-  have h1 : decide (off < V3_STREAM_OUT_MAX_WORDS) = true := decide_eq_true hoff
-  change (if true && decide (off < V3_STREAM_OUT_MAX_WORDS) && true then
-    some (V3Val.fixed 65536 (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off)))), off + 1) else none) = _
+  unfold decodeExtValFromMemAux
+  have h1 : decide (off < EXT_STREAM_OUT_MAX_WORDS) = true := decide_eq_true hoff
+  change (if true && decide (off < EXT_STREAM_OUT_MAX_WORDS) && true then
+    some (ExtVal.fixed 65536 (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off)))), off + 1) else none) = _
   rw [h1]; rfl
 
 private theorem decMem_realEps_gen (fuel : Nat) (m : Word → BitVec 8) (off : Nat)
-    (hoff : off + 2 ≤ V3_STREAM_OUT_MAX_WORDS)
+    (hoff : off + 2 ≤ EXT_STREAM_OUT_MAX_WORDS)
     (hden : 0 < (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1)))).toNat) :
-    decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS (fuel + 1) (.realEps 1 256) off =
+    decodeExtValFromMemAux opticsStreamSpec.structs [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS (fuel + 1) (.realEps 1 256) off =
       some (.rat (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))))
                  (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1)))).toNat, off + 2) := by
-  unfold decodeV3ValFromMemAux
-  have h1 : decide (off + 2 ≤ V3_STREAM_OUT_MAX_WORDS) = true := decide_eq_true hoff
+  unfold decodeExtValFromMemAux
+  have h1 : decide (off + 2 ≤ EXT_STREAM_OUT_MAX_WORDS) = true := decide_eq_true hoff
   have h2 : decide (0 < (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1)))).toNat) = true :=
     decide_eq_true hden
-  change (if true && decide (off + 2 ≤ V3_STREAM_OUT_MAX_WORDS) then
+  change (if true && decide (off + 2 ≤ EXT_STREAM_OUT_MAX_WORDS) then
     if true && decide (0 < (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1)))).toNat) then
-      some (V3Val.rat (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))))
+      some (ExtVal.rat (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))))
                       (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1)))).toNat, off + 2)
     else none else none) = _
   rw [h1, h2]; rfl
 
 private theorem decMem_rgb_gen (fuel : Nat) (m : Word → BitVec 8) (off : Nat)
-    (hoff : off + 2 < V3_STREAM_OUT_MAX_WORDS) :
-    decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS (fuel + 2) (.named "SpectrumRGB") off =
+    (hoff : off + 2 < EXT_STREAM_OUT_MAX_WORDS) :
+    decodeExtValFromMemAux opticsStreamSpec.structs [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS (fuel + 2) (.named "SpectrumRGB") off =
       some (rgbVal (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))))
                    (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1)))))
                    (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 2))))),
             off + 3) := by
-  change decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS ((fuel + 1) + 1) (.named "SpectrumRGB") off = _
-  unfold decodeV3ValFromMemAux
+  change decodeExtValFromMemAux opticsStreamSpec.structs [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS ((fuel + 1) + 1) (.named "SpectrumRGB") off = _
+  unfold decodeExtValFromMemAux
   dsimp only [rgbVal]
   have d1 := decMem_fixed65536_gen fuel m off (by omega)
   have d2 := decMem_fixed65536_gen fuel m (off + 1) (by omega)
   have d3 := decMem_fixed65536_gen fuel m (off + 2) (by omega)
-  change Option.map (fun (p : List (String × V3Val) × Nat) => (V3Val.structVal "SpectrumRGB" p.1, p.2)) _ = _
+  change Option.map (fun (p : List (String × ExtVal) × Nat) => (ExtVal.structVal "SpectrumRGB" p.1, p.2)) _ = _
   apply Option.map_eq_some_iff.mpr
   refine ⟨([("r", .fixed 65536 (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))))),
             ("g", .fixed 65536 (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1)))))),
             ("b", .fixed 65536 (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 2))))))],
            off + 3), ?_, rfl⟩
-  generalize decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS (fuel + 1) = f at d1 d2 d3 ⊢
+  generalize decodeExtValFromMemAux opticsStreamSpec.structs [] OUT_BASE m EXT_STREAM_OUT_MAX_WORDS (fuel + 1) = f at d1 d2 d3 ⊢
   revert f d1 d2 d3
   refine (fun h => h) (by
     intro f d1 d2 d3
@@ -11392,26 +11394,26 @@ private theorem decMem_rgb_gen (fuel : Nat) (m : Word → BitVec 8) (off : Nat)
         cases heq2; cases heq
         rfl)
 
-private theorem decodeV3ValsFromMem_cons (structs : List V3StructDecl) (enums : List V3EnumDecl)
-    (base : Word) (m : Word → BitVec 8) (maxW : Nat) (ty : V3Type) (rest : List V3Type) (off off1 off2 : Nat)
-    (v : V3Val) (vs : List V3Val)
-    (h1 : decodeV3ValFromMemAux structs enums base m maxW V3_TYPE_FUEL ty off = some (v, off1))
-    (h2 : decodeV3ValsFromMem structs enums base m rest off1 maxW = some (vs, off2)) :
-    decodeV3ValsFromMem structs enums base m (ty :: rest) off maxW = some (v :: vs, off2) := by
-  unfold decodeV3ValsFromMem at h2 ⊢
-  unfold decodeV3ValsFromMem.go
+private theorem decodeV3ValsFromMem_cons (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
+    (base : Word) (m : Word → BitVec 8) (maxW : Nat) (ty : ExtType) (rest : List ExtType) (off off1 off2 : Nat)
+    (v : ExtVal) (vs : List ExtVal)
+    (h1 : decodeExtValFromMemAux structs enums base m maxW EXT_TYPE_FUEL ty off = some (v, off1))
+    (h2 : decodeExtValsFromMem structs enums base m rest off1 maxW = some (vs, off2)) :
+    decodeExtValsFromMem structs enums base m (ty :: rest) off maxW = some (v :: vs, off2) := by
+  unfold decodeExtValsFromMem at h2 ⊢
+  unfold decodeExtValsFromMem.go
   rw [h1]; dsimp only; rw [h2]
 
-private theorem decodeV3ValsFromMem_nil (structs : List V3StructDecl) (enums : List V3EnumDecl)
+private theorem decodeV3ValsFromMem_nil (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (base : Word) (m : Word → BitVec 8) (maxW : Nat) (off : Nat) :
-    decodeV3ValsFromMem structs enums base m [] off maxW = some ([], off) := rfl
+    decodeExtValsFromMem structs enums base m [] off maxW = some ([], off) := rfl
 
-private theorem decodeV3StreamOut_eq (d : V3StreamSpec) (s' : MachineState)
-    (postSt outs : List V3Val) (n1 n2 : Nat)
-    (h1 : decodeV3ValsFromMem d.structs d.enums OUT_BASE s'.mem (d.states.map (·.ty)) 0 V3_STREAM_OUT_MAX_WORDS = some (postSt, n1))
-    (h2 : decodeV3ValsFromMem d.structs d.enums OUT_BASE s'.mem (d.outputs.map (·.ty)) n1 V3_STREAM_OUT_MAX_WORDS = some (outs, n2)) :
-    decodeV3StreamOut d s' = some (postSt, outs) := by
-  unfold decodeV3StreamOut decodeV3StateFromMem; rw [h1]; dsimp only; rw [h2]
+private theorem decodeV3StreamOut_eq (d : ExtStreamSpec) (s' : MachineState)
+    (postSt outs : List ExtVal) (n1 n2 : Nat)
+    (h1 : decodeExtValsFromMem d.structs d.enums OUT_BASE s'.mem (d.states.map (·.ty)) 0 EXT_STREAM_OUT_MAX_WORDS = some (postSt, n1))
+    (h2 : decodeExtValsFromMem d.structs d.enums OUT_BASE s'.mem (d.outputs.map (·.ty)) n1 EXT_STREAM_OUT_MAX_WORDS = some (outs, n2)) :
+    decodeExtStreamOut d s' = some (postSt, outs) := by
+  unfold decodeExtStreamOut decodeExtStateFromMem; rw [h1]; dsimp only; rw [h2]
 
 private theorem decodeV3StreamOut_optics (x : OpticsIn) (hv : x.Valid) (s' : MachineState)
     (h0 : readDword s'.mem (OUT_BASE + BitVec.ofNat 64 (8 * 0)) = BitVec.ofNat 64 x.band)
@@ -11426,7 +11428,7 @@ private theorem decodeV3StreamOut_optics (x : OpticsIn) (hv : x.Valid) (s' : Mac
     (h9 : readDword s'.mem (OUT_BASE + BitVec.ofNat 64 (8 * 9)) = BitVec.ofNat 64 x.band)
     (h10 : readDword s'.mem (OUT_BASE + BitVec.ofNat 64 (8 * 10)) = I64.ofSignedInt x.lum)
     (h11 : readDword s'.mem (OUT_BASE + BitVec.ofNat 64 (8 * 11)) = I64.ofSignedInt 65536) :
-    decodeV3StreamOut opticsStreamSpec s' = some (x.postStVals, x.outVals) := by
+    decodeExtStreamOut opticsStreamSpec s' = some (x.postStVals, x.outVals) := by
   obtain ⟨hr, hg, hb⟩ := optics_rad_bounds x hv
   have hl := optics_lum_bounds x hv
   obtain ⟨hpr, hpg, hpb⟩ := optics_pix_bounds x hv
@@ -11441,44 +11443,44 @@ private theorem decodeV3StreamOut_optics (x : OpticsIn) (hv : x.Valid) (s' : Mac
   have hstTys : opticsStreamSpec.states.map (·.ty) = [.u64, .fixed 65536, .u64] := rfl
   have houtTys : opticsStreamSpec.outputs.map (·.ty) = [.named "SpectrumRGB", .named "SpectrumRGB", .u64, .realEps 1 256] := rfl
   have he : opticsStreamSpec.enums = [] := rfl
-  have hfuel1 : V3_TYPE_FUEL = 31 + 1 := rfl
-  have hfuel2 : V3_TYPE_FUEL = 30 + 2 := rfl
-  have hd0 : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_STREAM_OUT_MAX_WORDS V3_TYPE_FUEL .u64 0 =
+  have hfuel1 : EXT_TYPE_FUEL = 31 + 1 := rfl
+  have hfuel2 : EXT_TYPE_FUEL = 30 + 2 := rfl
+  have hd0 : decodeExtValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem EXT_STREAM_OUT_MAX_WORDS EXT_TYPE_FUEL .u64 0 =
       some (.u64 (BitVec.ofNat 64 x.band), 1) := by
     rw [hfuel1, decMem_u64_gen 31 s'.mem 0 (by decide), h0]
-  have hd1 : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_STREAM_OUT_MAX_WORDS V3_TYPE_FUEL (.fixed 65536) 1 =
+  have hd1 : decodeExtValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem EXT_STREAM_OUT_MAX_WORDS EXT_TYPE_FUEL (.fixed 65536) 1 =
       some (.fixed 65536 x.lum, 2) := by
     rw [hfuel1, decMem_fixed65536_gen 31 s'.mem 1 (by decide), h1, tLum]
-  have hd2 : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_STREAM_OUT_MAX_WORDS V3_TYPE_FUEL .u64 2 =
+  have hd2 : decodeExtValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem EXT_STREAM_OUT_MAX_WORDS EXT_TYPE_FUEL .u64 2 =
       some (.u64 (x.fi + 1#64), 3) := by
     rw [hfuel1, decMem_u64_gen 31 s'.mem 2 (by decide), h2]
-  have hdSt : decodeV3ValsFromMem opticsStreamSpec.structs [] OUT_BASE s'.mem [.u64, .fixed 65536, .u64] 0 V3_STREAM_OUT_MAX_WORDS =
+  have hdSt : decodeExtValsFromMem opticsStreamSpec.structs [] OUT_BASE s'.mem [.u64, .fixed 65536, .u64] 0 EXT_STREAM_OUT_MAX_WORDS =
       some (x.postStVals, 3) :=
     decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ _ hd0
       (decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ _ hd1
         (decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ _ hd2 (decodeV3ValsFromMem_nil _ _ _ _ _ 3)))
-  have hdRad : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_STREAM_OUT_MAX_WORDS V3_TYPE_FUEL (.named "SpectrumRGB") 3 =
+  have hdRad : decodeExtValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem EXT_STREAM_OUT_MAX_WORDS EXT_TYPE_FUEL (.named "SpectrumRGB") 3 =
       some (rgbVal x.radR x.radG x.radB, 6) := by
     rw [hfuel2, decMem_rgb_gen 30 s'.mem 3 (by decide)]
     have e1 : 3 + 1 = 4 := rfl
     have e2 : 3 + 2 = 5 := rfl
     rw [e1, e2, h3, h4, h5, tRadR, tRadG, tRadB]
-  have hdPix : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_STREAM_OUT_MAX_WORDS V3_TYPE_FUEL (.named "SpectrumRGB") 6 =
+  have hdPix : decodeExtValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem EXT_STREAM_OUT_MAX_WORDS EXT_TYPE_FUEL (.named "SpectrumRGB") 6 =
       some (rgbVal x.pixR x.pixG x.pixB, 9) := by
     rw [hfuel2, decMem_rgb_gen 30 s'.mem 6 (by decide)]
     have e1 : 6 + 1 = 7 := rfl
     have e2 : 6 + 2 = 8 := rfl
     rw [e1, e2, h6, h7, h8, tPixR, tPixG, tPixB]
-  have hdBand : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_STREAM_OUT_MAX_WORDS V3_TYPE_FUEL .u64 9 =
+  have hdBand : decodeExtValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem EXT_STREAM_OUT_MAX_WORDS EXT_TYPE_FUEL .u64 9 =
       some (.u64 (BitVec.ofNat 64 x.band), 10) := by
     rw [hfuel1, decMem_u64_gen 31 s'.mem 9 (by decide), h9]
-  have hdReal : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_STREAM_OUT_MAX_WORDS V3_TYPE_FUEL (.realEps 1 256) 10 =
+  have hdReal : decodeExtValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem EXT_STREAM_OUT_MAX_WORDS EXT_TYPE_FUEL (.realEps 1 256) 10 =
       some (.rat x.lum 65536, 12) := by
     rw [hfuel1]
     have e1 : 10 + 1 = 11 := rfl
     rw [decMem_realEps_gen 31 s'.mem 10 (by decide) (by rw [e1, h11, hden]; decide), e1, h10, h11, tLum, hden]
-  have hdOut : decodeV3ValsFromMem opticsStreamSpec.structs [] OUT_BASE s'.mem
-      [.named "SpectrumRGB", .named "SpectrumRGB", .u64, .realEps 1 256] 3 V3_STREAM_OUT_MAX_WORDS = some (x.outVals, 12) :=
+  have hdOut : decodeExtValsFromMem opticsStreamSpec.structs [] OUT_BASE s'.mem
+      [.named "SpectrumRGB", .named "SpectrumRGB", .u64, .realEps 1 256] 3 EXT_STREAM_OUT_MAX_WORDS = some (x.outVals, 12) :=
     decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ _ hdRad
       (decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ _ hdPix
         (decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ _ hdBand
@@ -11513,11 +11515,11 @@ private theorem readDword_writeEntropyWords_in (tape : EntropyTape) (m : Word �
 
 private theorem optics_rv64_exec (x : OpticsIn) (hv : x.Valid) (tape : EntropyTape) :
     ∃ s',
-      stepN 129 (initV3StreamState opticsStreamSpec candidateWords x.stVals x.inVals (some tape)) = some s' ∧
+      stepN 129 (initExtStreamState opticsStreamSpec candidateWords x.stVals x.inVals (some tape)) = some s' ∧
       s'.pc = HALT_ADDR ∧
-      s'.cost.le (candidateCostBound.eval (v3StreamInputSize opticsStreamSpec x.inVals)) ∧
-      decodeV3StreamOut opticsStreamSpec s' = some (x.postStVals, x.outVals) := by
-  let s0 := initV3StreamState opticsStreamSpec candidateWords x.stVals x.inVals (some tape)
+      s'.cost.le (candidateCostBound.eval (extStreamInputSize opticsStreamSpec x.inVals)) ∧
+      decodeExtStreamOut opticsStreamSpec s' = some (x.postStVals, x.outVals) := by
+  let s0 := initExtStreamState opticsStreamSpec candidateWords x.stVals x.inVals (some tape)
   have hcode0 : s0.code = loadWords CODE_BASE candidateWords := rfl
   have hpc0 : s0.pc = CODE_BASE + BitVec.ofNat 64 (4 * 0) := rfl
   have hx1_0 : s0.getReg .x1 = HALT_ADDR := rfl
@@ -11568,7 +11570,7 @@ private theorem optics_rv64_exec (x : OpticsIn) (hv : x.Valid) (tape : EntropyTa
   refine ⟨s7, ?_, hpc7, ?_, ?_⟩
   · exact stepN_add (stepN_add (stepN_add (stepN_add (stepN_add (stepN_add hr1 hr2) hr3) hr4) hr5) hr6) hr7
   · rw [hcost7, hcost6, hcost5, hcost4, hcost3, hcost2, hcost1, hcost0]
-    have hsz : v3StreamInputSize opticsStreamSpec x.inVals = 1 := rfl
+    have hsz : extStreamInputSize opticsStreamSpec x.inVals = 1 := rfl
     rw [hsz]
     unfold CostVec.le
     exact ⟨by decide, by decide, by decide, by decide⟩
@@ -11588,71 +11590,71 @@ private theorem optics_rv64_exec (x : OpticsIn) (hv : x.Valid) (tape : EntropyTa
 
 /-! ## 5. Domain Unpacking, Stream Step Validity, & Top-Level Theorems -/
 
-private theorem evalV3Expr_letIn (f : Nat) (env : V3Env) (name : String) (e1 e2 : V3Expr) (v1 v2 : V3Val)
-    (hne : v1 ≠ .err) (h1 : evalV3Expr f env e1 = v1) (h2 : evalV3Expr f (env.bind name v1) e2 = v2) :
-    evalV3Expr (f + 1) env (.letIn name e1 e2) = v2 := by
-  unfold evalV3Expr; rw [h1]
+private theorem evalV3Expr_letIn (f : Nat) (env : ExtEnv) (name : String) (e1 e2 : ExtExpr) (v1 v2 : ExtVal)
+    (hne : v1 ≠ .err) (h1 : evalExtExpr f env e1 = v1) (h2 : evalExtExpr f (env.bind name v1) e2 = v2) :
+    evalExtExpr (f + 1) env (.letIn name e1 e2) = v2 := by
+  unfold evalExtExpr; rw [h1]
   cases v1 with
   | err => exact False.elim (hne rfl)
   | _ => exact h2
 
-private theorem evalV3Expr_and (f : Nat) (env : V3Env) (e1 e2 : V3Expr) (b1 b2 : Bool)
-    (h1 : evalV3Expr f env e1 = .bool b1) (h2 : evalV3Expr f env e2 = .bool b2) :
-    evalV3Expr (f + 1) env (.binOp .and e1 e2) = .bool (b1 && b2) := by
-  unfold evalV3Expr; rw [h1]
+private theorem evalV3Expr_and (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr) (b1 b2 : Bool)
+    (h1 : evalExtExpr f env e1 = .bool b1) (h2 : evalExtExpr f env e2 = .bool b2) :
+    evalExtExpr (f + 1) env (.binOp .and e1 e2) = .bool (b1 && b2) := by
+  unfold evalExtExpr; rw [h1]
   cases b1 with
   | false => rfl
   | true => rw [h2]; rfl
 
-private theorem evalV3Expr_and_false_l (f : Nat) (env : V3Env) (e1 e2 : V3Expr)
-    (h1 : evalV3Expr f env e1 = .bool false) :
-    evalV3Expr (f + 1) env (.binOp .and e1 e2) = .bool false := by
-  unfold evalV3Expr; rw [h1]
+private theorem evalV3Expr_and_false_l (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr)
+    (h1 : evalExtExpr f env e1 = .bool false) :
+    evalExtExpr (f + 1) env (.binOp .and e1 e2) = .bool false := by
+  unfold evalExtExpr; rw [h1]
 
-private theorem evalV3Expr_ite (f : Nat) (env : V3Env) (c t e : V3Expr) (b : Bool)
-    (hc : evalV3Expr f env c = .bool b) :
-    evalV3Expr (f + 1) env (.ite c t e) = if b then evalV3Expr f env t else evalV3Expr f env e := by
+private theorem evalV3Expr_ite (f : Nat) (env : ExtEnv) (c t e : ExtExpr) (b : Bool)
+    (hc : evalExtExpr f env c = .bool b) :
+    evalExtExpr (f + 1) env (.ite c t e) = if b then evalExtExpr f env t else evalExtExpr f env e := by
   cases b <;>
-    (change (match evalV3Expr f env c with
-      | V3Val.bool true => evalV3Expr f env t
-      | V3Val.bool false => evalV3Expr f env e
-      | _ => V3Val.err) = _; rw [hc]; rfl)
+    (change (match evalExtExpr f env c with
+      | ExtVal.bool true => evalExtExpr f env t
+      | ExtVal.bool false => evalExtExpr f env e
+      | _ => ExtVal.err) = _; rw [hc]; rfl)
 
-private theorem evalV3Expr_eq_u64 (f : Nat) (env : V3Env) (e1 e2 : V3Expr) (a b : Word)
-    (h1 : evalV3Expr f env e1 = .u64 a) (h2 : evalV3Expr f env e2 = .u64 b) :
-    evalV3Expr (f + 1) env (.binOp .eq e1 e2) = .bool (a == b) := by
-  change (match v3ValEqAux 32 (evalV3Expr f env e1) (evalV3Expr f env e2) with
-    | some x => V3Val.bool x | none => V3Val.err) = _
-  rw [h1, h2]; simp only [v3ValEqAux]
+private theorem evalV3Expr_eq_u64 (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr) (a b : Word)
+    (h1 : evalExtExpr f env e1 = .u64 a) (h2 : evalExtExpr f env e2 = .u64 b) :
+    evalExtExpr (f + 1) env (.binOp .eq e1 e2) = .bool (a == b) := by
+  change (match extValEqAux 32 (evalExtExpr f env e1) (evalExtExpr f env e2) with
+    | some x => ExtVal.bool x | none => ExtVal.err) = _
+  rw [h1, h2]; simp only [extValEqAux]
 
-private theorem evalV3Expr_eq_fixed65536 (f : Nat) (env : V3Env) (e1 e2 : V3Expr) (a b : Int) (s2 : Nat)
+private theorem evalV3Expr_eq_fixed65536 (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr) (a b : Int) (s2 : Nat)
     (hs : s2 = 65536 ∨ s2 = 0)
-    (h1 : evalV3Expr f env e1 = .fixed 65536 a) (h2 : evalV3Expr f env e2 = .fixed s2 b) :
-    evalV3Expr (f + 1) env (.binOp .eq e1 e2) = .bool (a == b) := by
-  change (match v3ValEqAux 32 (evalV3Expr f env e1) (evalV3Expr f env e2) with
-    | some x => V3Val.bool x | none => V3Val.err) = _
-  rw [h1, h2]; rcases hs with rfl | rfl <;> (simp only [v3ValEqAux]; rfl)
+    (h1 : evalExtExpr f env e1 = .fixed 65536 a) (h2 : evalExtExpr f env e2 = .fixed s2 b) :
+    evalExtExpr (f + 1) env (.binOp .eq e1 e2) = .bool (a == b) := by
+  change (match extValEqAux 32 (evalExtExpr f env e1) (evalExtExpr f env e2) with
+    | some x => ExtVal.bool x | none => ExtVal.err) = _
+  rw [h1, h2]; rcases hs with rfl | rfl <;> (simp only [extValEqAux]; rfl)
 
-private theorem evalV3Expr_implies_true (f : Nat) (env : V3Env) (e1 e2 : V3Expr) (b1 : Bool)
-    (h1 : evalV3Expr f env e1 = .bool b1) (h2 : b1 = true → evalV3Expr f env e2 = .bool true) :
-    evalV3Expr (f + 1) env (.binOp .implies e1 e2) = .bool true := by
-  unfold evalV3Expr; rw [h1]
+private theorem evalV3Expr_implies_true (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr) (b1 : Bool)
+    (h1 : evalExtExpr f env e1 = .bool b1) (h2 : b1 = true → evalExtExpr f env e2 = .bool true) :
+    evalExtExpr (f + 1) env (.binOp .implies e1 e2) = .bool true := by
+  unfold evalExtExpr; rw [h1]
   cases b1 with
   | false => rfl
   | true => rw [h2 rfl]
 
-private theorem evalV3Expr_and_eq_true (f : Nat) (env : V3Env) (e1 e2 : V3Expr)
-    (h : evalV3Expr (f + 1) env (.binOp .and e1 e2) = .bool true) :
-    evalV3Expr f env e1 = .bool true ∧ evalV3Expr f env e2 = .bool true := by
-  unfold evalV3Expr at h
-  cases h1 : evalV3Expr f env e1 with
+private theorem evalV3Expr_and_eq_true (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr)
+    (h : evalExtExpr (f + 1) env (.binOp .and e1 e2) = .bool true) :
+    evalExtExpr f env e1 = .bool true ∧ evalExtExpr f env e2 = .bool true := by
+  unfold evalExtExpr at h
+  cases h1 : evalExtExpr f env e1 with
   | bool b1 =>
     rw [h1] at h
     cases b1 with
     | false => cases h
     | true =>
       dsimp only at h
-      cases h2 : evalV3Expr f env e2 with
+      cases h2 : evalExtExpr f env e2 with
       | bool b2 => rw [h2] at h; cases h; exact ⟨rfl, rfl⟩
       | _ => rw [h2] at h; cases h
   | _ => rw [h1] at h; cases h
@@ -11660,27 +11662,27 @@ private theorem evalV3Expr_and_eq_true (f : Nat) (env : V3Env) (e1 e2 : V3Expr)
 private theorem ofNat_lt_ofNat (a b : Nat) : Int.ofNat a < Int.ofNat b ↔ a < b := Int.ofNat_lt
 private theorem ofNat_le_ofNat (a b : Nat) : Int.ofNat a ≤ Int.ofNat b ↔ a ≤ b := Int.ofNat_le
 
-private theorem evalV3Expr_forall4_bool (f : Nat) (env : V3Env) (v : String) (body : V3Expr)
+private theorem evalV3Expr_forall4_bool (f : Nat) (env : ExtEnv) (v : String) (body : ExtExpr)
     (b0 b1 b2 b3 : Bool)
-    (h0 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
-    (h1 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1)
-    (h2 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 2))) body = .bool b2)
-    (h3 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 3))) body = .bool b3) :
-    evalV3Expr (f + 2) env (.forallRange v (.u64Lit 0#64) (.u64Lit 4#64) body) =
+    (h0 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
+    (h1 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1)
+    (h2 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 2))) body = .bool b2)
+    (h3 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 3))) body = .bool b3) :
+    evalExtExpr (f + 2) env (.forallRange v (.u64Lit 0#64) (.u64Lit 4#64) body) =
       .bool (b0 && b1 && b2 && b3) := by
-  change evalV3Expr ((f + 1) + 1) env (.forallRange v (.u64Lit 0#64) (.u64Lit 4#64) body) = _
-  unfold evalV3Expr
-  have hlo : evalV3Expr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
-  have hhi : evalV3Expr (f + 1) env (.u64Lit 4#64) = .u64 4#64 := rfl
+  change evalExtExpr ((f + 1) + 1) env (.forallRange v (.u64Lit 0#64) (.u64Lit 4#64) body) = _
+  unfold evalExtExpr
+  have hlo : evalExtExpr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
+  have hhi : evalExtExpr (f + 1) env (.u64Lit 4#64) = .u64 4#64 := rfl
   rw [hlo, hhi]
-  have hn0 : v3ValToNat? (.u64 0#64) = some 0 := rfl
-  have hn4 : v3ValToNat? (.u64 4#64) = some 4 := rfl
+  have hn0 : extValToNat? (.u64 0#64) = some 0 := rfl
+  have hn4 : extValToNat? (.u64 4#64) = some 4 := rfl
   rw [hn0, hn4]; dsimp only
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 2 = .bool b2 at h2
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 3 = .bool b3 at h3
-  generalize (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 h2 h3 ⊢
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 2 = .bool b2 at h2
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 3 = .bool b3 at h3
+  generalize (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 h2 h3 ⊢
   clear hlo hhi hn0 hn4
   revert h0 h1 h2 h3
   revert g
@@ -11701,25 +11703,25 @@ private theorem evalV3Expr_forall4_bool (f : Nat) (env : V3Env) (v : String) (bo
           · dsimp only; conv => lhs; whnf
             rfl)
 
-private theorem evalV3Expr_implies_bool (f : Nat) (env : V3Env) (e1 e2 : V3Expr) (b1 b2 : Bool)
-    (h1 : evalV3Expr f env e1 = .bool b1) (h2 : b1 = true → evalV3Expr f env e2 = .bool b2) :
-    evalV3Expr (f + 1) env (.binOp .implies e1 e2) = .bool (!b1 || b2) := by
-  unfold evalV3Expr; rw [h1]
+private theorem evalV3Expr_implies_bool (f : Nat) (env : ExtEnv) (e1 e2 : ExtExpr) (b1 b2 : Bool)
+    (h1 : evalExtExpr f env e1 = .bool b1) (h2 : b1 = true → evalExtExpr f env e2 = .bool b2) :
+    evalExtExpr (f + 1) env (.binOp .implies e1 e2) = .bool (!b1 || b2) := by
+  unfold evalExtExpr; rw [h1]
   cases b1 with
   | false => rfl
   | true => rw [h2 rfl]; rfl
 
-private theorem eval_dot3 (f : Nat) (env : V3Env) (ea eb : V3Expr) (ax ay az bx by_ bz : Int)
+private theorem eval_dot3 (f : Nat) (env : ExtEnv) (ea eb : ExtExpr) (ax ay az bx by_ bz : Int)
     (hdefs : env.defs = opticsStreamSpec.defs)
     (hstructs : env.structs = opticsStreamSpec.structs)
     (henums : env.enums = [])
-    (ha : evalV3Expr (f + 5) env ea = vec3Val ax ay az)
-    (hb : evalV3Expr (f + 5) env eb = vec3Val bx by_ bz) :
-    evalV3Expr (f + 6) env (.call "dot3" [ea, eb]) =
+    (ha : evalExtExpr (f + 5) env ea = vec3Val ax ay az)
+    (hb : evalExtExpr (f + 5) env eb = vec3Val bx by_ bz) :
+    evalExtExpr (f + 6) env (.call "dot3" [ea, eb]) =
       .fixed 65536 ((ax * bx).tdiv 65536 + (ay * by_).tdiv 65536 + (az * bz).tdiv 65536) := by
-  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri, hk⟩
   dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
-  change evalV3Expr ((f + 5) + 1) _ (.call "dot3" [ea, eb]) = _
+  change evalExtExpr ((f + 5) + 1) _ (.call "dot3" [ea, eb]) = _
   conv => lhs; whnf
   conv => lhs; arg 2; whnf; dsimp only
   rw [ha]; dsimp only
@@ -11729,103 +11731,103 @@ private theorem eval_dot3 (f : Nat) (env : V3Env) (ea eb : V3Expr) (ax ay az bx 
   conv => lhs; arg 2; whnf; dsimp only
   rfl
 
-private theorem eval_clamp_nonneg (f : Nat) (env : V3Env) (ev : V3Expr) (r : Int)
+private theorem eval_clamp_nonneg (f : Nat) (env : ExtEnv) (ev : ExtExpr) (r : Int)
     (hdefs : env.defs = opticsStreamSpec.defs)
     (hstructs : env.structs = opticsStreamSpec.structs)
     (henums : env.enums = [])
-    (hv : evalV3Expr (f + 4) env ev = .fixed 65536 r) :
-    evalV3Expr (f + 5) env (.call "clamp_nonneg" [ev]) =
+    (hv : evalExtExpr (f + 4) env ev = .fixed 65536 r) :
+    evalExtExpr (f + 5) env (.call "clamp_nonneg" [ev]) =
       .fixed 65536 (if r < 0 then 0 else r) := by
-  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri, hk⟩
   dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
-  change evalV3Expr ((f + 4) + 1) _ (.call "clamp_nonneg" [ev]) = _
+  change evalExtExpr ((f + 4) + 1) _ (.call "clamp_nonneg" [ev]) = _
   conv => lhs; whnf
   conv => lhs; arg 2; whnf; dsimp only
   rw [hv]; dsimp only
   conv => lhs; arg 2; whnf; dsimp only
   by_cases hlt : r < 0
-  · change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
-      (match V3Val.bool (decide (r < 0)) with | .bool true => .fixed 0 0 | .bool false => .fixed 65536 r | _ => .err)
+  · change coerceExtValToType opticsStreamSpec.structs [] EXT_TYPE_FUEL
+      (match ExtVal.bool (decide (r < 0)) with | .bool true => .fixed 0 0 | .bool false => .fixed 65536 r | _ => .err)
       (.fixed 65536) = _
     simp only [hlt, decide_true, ↓reduceIte]; rfl
-  · change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
-      (match V3Val.bool (decide (r < 0)) with | .bool true => .fixed 0 0 | .bool false => .fixed 65536 r | _ => .err)
+  · change coerceExtValToType opticsStreamSpec.structs [] EXT_TYPE_FUEL
+      (match ExtVal.bool (decide (r < 0)) with | .bool true => .fixed 0 0 | .bool false => .fixed 65536 r | _ => .err)
       (.fixed 65536) = _
     simp only [hlt, decide_false, ↓reduceIte]; rfl
 
-private theorem eval_unit_channel (f : Nat) (env : V3Env) (ec : V3Expr) (r : Int)
+private theorem eval_unit_channel (f : Nat) (env : ExtEnv) (ec : ExtExpr) (r : Int)
     (hdefs : env.defs = opticsStreamSpec.defs)
     (hstructs : env.structs = opticsStreamSpec.structs)
     (henums : env.enums = [])
     (hunit : lookupStr env.vars "UNIT_ONE" = some (.fixed 65536 65536))
-    (hc : evalV3Expr (f + 4) env ec = .fixed 65536 r) :
-    evalV3Expr (f + 5) env (.call "unit_channel" [ec]) =
+    (hc : evalExtExpr (f + 4) env ec = .fixed 65536 r) :
+    evalExtExpr (f + 5) env (.call "unit_channel" [ec]) =
       .bool (decide (0 ≤ r ∧ r ≤ 65536)) := by
-  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri, hk⟩
   dsimp only at hdefs hstructs henums hunit; subst hdefs; subst hstructs; subst henums
-  change evalV3Expr ((f + 4) + 1) _ (.call "unit_channel" [ec]) = _
+  change evalExtExpr ((f + 4) + 1) _ (.call "unit_channel" [ec]) = _
   conv => lhs; whnf
   conv => lhs; arg 2; whnf; dsimp only
   rw [hc]; dsimp only
   conv => lhs; arg 2; whnf; dsimp only
-  let envB : V3Env := {{ locals := [("c", .fixed 65536 r)], vars := vars, oldVars := oldVars,
+  let envB : ExtEnv := {{ locals := [("c", .fixed 65536 r)], vars := vars, oldVars := oldVars,
                          defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
-                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }}
-  have h1 : evalV3Expr (f + 3) envB (.binOp .ge (.var "c") (.call "fixed_raw" [.u64Lit 0#64])) =
+                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri, hooks := hk }}
+  have h1 : evalExtExpr (f + 3) envB (.binOp .ge (.var "c") (.call "fixed_raw" [.u64Lit 0#64])) =
       .bool (decide (0 ≤ r)) := rfl
-  have h2 : evalV3Expr (f + 3) envB (.binOp .le (.var "c") (.var "UNIT_ONE")) =
+  have h2 : evalExtExpr (f + 3) envB (.binOp .le (.var "c") (.var "UNIT_ONE")) =
       .bool (decide (r ≤ 65536)) := by
-    change v3ValOrd .le (.fixed 65536 r)
-      (match V3Env.lookup envB "UNIT_ONE" with | some v => v | none => .err) = _
-    have hlk : V3Env.lookup envB "UNIT_ONE" = some (.fixed 65536 65536) := by
-      unfold V3Env.lookup; dsimp only [envB, lookupStr]; exact hunit
+    change extValOrd .le (.fixed 65536 r)
+      (match ExtEnv.lookup envB "UNIT_ONE" with | some v => v | none => .err) = _
+    have hlk : ExtEnv.lookup envB "UNIT_ONE" = some (.fixed 65536 65536) := by
+      unfold ExtEnv.lookup; dsimp only [envB, lookupStr]; exact hunit
     rw [hlk]; rfl
   have hand := evalV3Expr_and (f + 3) envB _ _ _ _ h1 h2
-  change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
-    (evalV3Expr (f + 4) envB (.binOp .and (.binOp .ge (.var "c") (.call "fixed_raw" [.u64Lit 0#64]))
+  change coerceExtValToType opticsStreamSpec.structs [] EXT_TYPE_FUEL
+    (evalExtExpr (f + 4) envB (.binOp .and (.binOp .ge (.var "c") (.call "fixed_raw" [.u64Lit 0#64]))
       (.binOp .le (.var "c") (.var "UNIT_ONE")))) .bool = _
   rw [hand]; rfl
 
-private theorem eval_energy_conserving_brdf (f : Nat) (env : V3Env) (em : V3Expr)
+private theorem eval_energy_conserving_brdf (f : Nat) (env : ExtEnv) (em : ExtExpr)
     (ar ag ab rough met : Int)
     (hdefs : env.defs = opticsStreamSpec.defs)
     (hstructs : env.structs = opticsStreamSpec.structs)
     (henums : env.enums = [])
     (hunit : lookupStr env.vars "UNIT_ONE" = some (.fixed 65536 65536))
-    (hm : evalV3Expr (f + 11) env em = matVal ar ag ab rough met) :
-    evalV3Expr (f + 12) env (.call "energy_conserving_brdf" [em]) =
+    (hm : evalExtExpr (f + 11) env em = matVal ar ag ab rough met) :
+    evalExtExpr (f + 12) env (.call "energy_conserving_brdf" [em]) =
       .bool (decide (0 ≤ ar ∧ ar ≤ 65536) && decide (0 ≤ ag ∧ ag ≤ 65536) &&
              decide (0 ≤ ab ∧ ab ≤ 65536) && decide (1024 ≤ rough) &&
              decide (rough ≤ 65536) && decide (0 ≤ met ∧ met ≤ 65536)) := by
-  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri, hk⟩
   dsimp only at hdefs hstructs henums hunit; subst hdefs; subst hstructs; subst henums
-  change evalV3Expr ((f + 11) + 1) _ (.call "energy_conserving_brdf" [em]) = _
+  change evalExtExpr ((f + 11) + 1) _ (.call "energy_conserving_brdf" [em]) = _
   conv => lhs; whnf
   conv => lhs; arg 2; whnf; dsimp only
   rw [hm]; dsimp only
   conv => lhs; arg 2; whnf; dsimp only
-  let envB : V3Env := {{ locals := [("mat", matVal ar ag ab rough met)], vars := vars, oldVars := oldVars,
+  let envB : ExtEnv := {{ locals := [("mat", matVal ar ag ab rough met)], vars := vars, oldVars := oldVars,
                          defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
-                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }}
-  have hc1 : evalV3Expr (f + 6) envB (.call "unit_channel" [.field (.field (.var "mat") "albedo") "r"]) =
+                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri, hooks := hk }}
+  have hc1 : evalExtExpr (f + 6) envB (.call "unit_channel" [.field (.field (.var "mat") "albedo") "r"]) =
       .bool (decide (0 ≤ ar ∧ ar ≤ 65536)) :=
     eval_unit_channel (f + 1) envB _ ar rfl rfl rfl hunit rfl
-  have hc2 : evalV3Expr (f + 6) envB (.call "unit_channel" [.field (.field (.var "mat") "albedo") "g"]) =
+  have hc2 : evalExtExpr (f + 6) envB (.call "unit_channel" [.field (.field (.var "mat") "albedo") "g"]) =
       .bool (decide (0 ≤ ag ∧ ag ≤ 65536)) :=
     eval_unit_channel (f + 1) envB _ ag rfl rfl rfl hunit rfl
-  have hc3 : evalV3Expr (f + 7) envB (.call "unit_channel" [.field (.field (.var "mat") "albedo") "b"]) =
+  have hc3 : evalExtExpr (f + 7) envB (.call "unit_channel" [.field (.field (.var "mat") "albedo") "b"]) =
       .bool (decide (0 ≤ ab ∧ ab ≤ 65536)) :=
     eval_unit_channel (f + 2) envB _ ab rfl rfl rfl hunit rfl
-  have hc4 : evalV3Expr (f + 8) envB (.binOp .ge (.field (.var "mat") "roughness") (.call "fixed_raw" [.u64Lit 1024#64])) =
+  have hc4 : evalExtExpr (f + 8) envB (.binOp .ge (.field (.var "mat") "roughness") (.call "fixed_raw" [.u64Lit 1024#64])) =
       .bool (decide (1024 ≤ rough)) := rfl
-  have hc5 : evalV3Expr (f + 9) envB (.binOp .le (.field (.var "mat") "roughness") (.var "UNIT_ONE")) =
+  have hc5 : evalExtExpr (f + 9) envB (.binOp .le (.field (.var "mat") "roughness") (.var "UNIT_ONE")) =
       .bool (decide (rough ≤ 65536)) := by
-    change v3ValOrd .le (.fixed 65536 rough)
-      (match V3Env.lookup envB "UNIT_ONE" with | some v => v | none => .err) = _
-    have hlk : V3Env.lookup envB "UNIT_ONE" = some (.fixed 65536 65536) := by
-      unfold V3Env.lookup; dsimp only [envB, lookupStr]; exact hunit
+    change extValOrd .le (.fixed 65536 rough)
+      (match ExtEnv.lookup envB "UNIT_ONE" with | some v => v | none => .err) = _
+    have hlk : ExtEnv.lookup envB "UNIT_ONE" = some (.fixed 65536 65536) := by
+      unfold ExtEnv.lookup; dsimp only [envB, lookupStr]; exact hunit
     rw [hlk]; rfl
-  have hc6 : evalV3Expr (f + 10) envB (.call "unit_channel" [.field (.var "mat") "metallic"]) =
+  have hc6 : evalExtExpr (f + 10) envB (.call "unit_channel" [.field (.var "mat") "metallic"]) =
       .bool (decide (0 ≤ met ∧ met ≤ 65536)) :=
     eval_unit_channel (f + 5) envB _ met rfl rfl rfl hunit rfl
   have hall := evalV3Expr_and (f + 10) envB _ _ _ _
@@ -11833,26 +11835,26 @@ private theorem eval_energy_conserving_brdf (f : Nat) (env : V3Env) (em : V3Expr
       (evalV3Expr_and (f + 8) envB _ _ _ _
         (evalV3Expr_and (f + 7) envB _ _ _ _
           (evalV3Expr_and (f + 6) envB _ _ _ _ hc1 hc2) hc3) hc4) hc5) hc6
-  change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL (evalV3Expr (f + 11) envB _) .bool = _
+  change coerceExtValToType opticsStreamSpec.structs [] EXT_TYPE_FUEL (evalExtExpr (f + 11) envB _) .bool = _
   rw [hall]; rfl
 
-private theorem eval_lambert_radiance (f : Nat) (env : V3Env) (ea ei en : V3Expr)
+private theorem eval_lambert_radiance (f : Nat) (env : ExtEnv) (ea ei en : ExtExpr)
     (ar ag ab ir ig ib ndotl : Int)
     (hdefs : env.defs = opticsStreamSpec.defs)
     (hstructs : env.structs = opticsStreamSpec.structs)
     (henums : env.enums = [])
-    (ha : evalV3Expr (f + 6) env ea = rgbVal ar ag ab)
-    (hi : evalV3Expr (f + 6) env ei = rgbVal ir ig ib)
-    (hn : evalV3Expr (f + 6) env en = .fixed 65536 ndotl) :
+    (ha : evalExtExpr (f + 6) env ea = rgbVal ar ag ab)
+    (hi : evalExtExpr (f + 6) env ei = rgbVal ir ig ib)
+    (hn : evalExtExpr (f + 6) env en = .fixed 65536 ndotl) :
     let cp := if ndotl < 0 then 0 else ndotl
-    evalV3Expr (f + 7) env (.call "lambert_radiance" [ea, ei, en]) =
+    evalExtExpr (f + 7) env (.call "lambert_radiance" [ea, ei, en]) =
       rgbVal (((ar * ir).tdiv 65536 * cp).tdiv 65536)
              (((ag * ig).tdiv 65536 * cp).tdiv 65536)
              (((ab * ib).tdiv 65536 * cp).tdiv 65536) := by
   dsimp only
-  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri, hk⟩
   dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
-  change evalV3Expr ((f + 6) + 1) _ (.call "lambert_radiance" [ea, ei, en]) = _
+  change evalExtExpr ((f + 6) + 1) _ (.call "lambert_radiance" [ea, ei, en]) = _
   conv => lhs; whnf
   conv => lhs; arg 2; whnf; dsimp only
   rw [ha]; dsimp only
@@ -11863,29 +11865,29 @@ private theorem eval_lambert_radiance (f : Nat) (env : V3Env) (ea ei en : V3Expr
   conv => lhs; arg 2; arg 2; arg 2; whnf; dsimp only
   conv => lhs; arg 2; arg 2; whnf; dsimp only
   conv => lhs; arg 2; whnf; dsimp only
-  let envB : V3Env := {{ locals := [("albedo", rgbVal ar ag ab), ("incident", rgbVal ir ig ib), ("ndotl", .fixed 65536 ndotl)],
+  let envB : ExtEnv := {{ locals := [("albedo", rgbVal ar ag ab), ("incident", rgbVal ir ig ib), ("ndotl", .fixed 65536 ndotl)],
                          vars := vars, oldVars := oldVars,
                          defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
-                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }}
-  have hcp : evalV3Expr (f + 5) envB (.call "clamp_nonneg" [.var "ndotl"]) =
+                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri, hooks := hk }}
+  have hcp : evalExtExpr (f + 5) envB (.call "clamp_nonneg" [.var "ndotl"]) =
       .fixed 65536 (if ndotl < 0 then 0 else ndotl) :=
     eval_clamp_nonneg f envB (.var "ndotl") ndotl rfl rfl rfl rfl
-  change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
-    (evalV3Expr (f + 6) envB (.letIn "cos_pos" (.call "clamp_nonneg" [.var "ndotl"]) _)) (.named "SpectrumRGB") = _
+  change coerceExtValToType opticsStreamSpec.structs [] EXT_TYPE_FUEL
+    (evalExtExpr (f + 6) envB (.letIn "cos_pos" (.call "clamp_nonneg" [.var "ndotl"]) _)) (.named "SpectrumRGB") = _
   rw [evalV3Expr_letIn (f + 5) envB "cos_pos" _ _ _ _ (by intro h; cases h) hcp rfl]; rfl
 
-private theorem eval_kajiya_radiance_bound_refl (f : Nat) (env : V3Env) (eo ex eeps : V3Expr)
+private theorem eval_kajiya_radiance_bound_refl (f : Nat) (env : ExtEnv) (eo ex eeps : ExtExpr)
     (r g b : Int)
     (hdefs : env.defs = opticsStreamSpec.defs)
     (hstructs : env.structs = opticsStreamSpec.structs)
     (henums : env.enums = [])
-    (ho : evalV3Expr (f + 8) env eo = rgbVal r g b)
-    (hx : evalV3Expr (f + 8) env ex = rgbVal r g b)
-    (he : evalV3Expr (f + 8) env eeps = .rat 1 256) :
-    evalV3Expr (f + 9) env (.call "kajiya_radiance_bound" [eo, ex, eeps]) = .bool true := by
-  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+    (ho : evalExtExpr (f + 8) env eo = rgbVal r g b)
+    (hx : evalExtExpr (f + 8) env ex = rgbVal r g b)
+    (he : evalExtExpr (f + 8) env eeps = .rat 1 256) :
+    evalExtExpr (f + 9) env (.call "kajiya_radiance_bound" [eo, ex, eeps]) = .bool true := by
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri, hk⟩
   dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
-  change evalV3Expr ((f + 8) + 1) _ (.call "kajiya_radiance_bound" [eo, ex, eeps]) = _
+  change evalExtExpr ((f + 8) + 1) _ (.call "kajiya_radiance_bound" [eo, ex, eeps]) = _
   conv => lhs; whnf
   conv => lhs; arg 2; whnf; dsimp only
   rw [ho]; dsimp only
@@ -11896,56 +11898,56 @@ private theorem eval_kajiya_radiance_bound_refl (f : Nat) (env : V3Env) (eo ex e
   conv => lhs; arg 2; arg 2; arg 2; whnf; dsimp only
   conv => lhs; arg 2; arg 2; whnf; dsimp only
   conv => lhs; arg 2; whnf; dsimp only
-  let envB : V3Env := {{ locals := [("out_rad", rgbVal r g b), ("exact_rad", rgbVal r g b), ("eps", .rat 1 256)],
+  let envB : ExtEnv := {{ locals := [("out_rad", rgbVal r g b), ("exact_rad", rgbVal r g b), ("eps", .rat 1 256)],
                          vars := vars, oldVars := oldVars,
                          defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
-                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }}
+                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri, hooks := hk }}
   have h0 : ∀ z : Int, z * (65536 : Int) + -z * (65536 : Int) = 0 := fun z => by omega
-  have hr : evalV3Expr (f + 6) envB (.binOp .le (.call "abs" [.binOp .sub (.call "to_real" [.field (.var "out_rad") "r"]) (.call "to_real" [.field (.var "exact_rad") "r"])]) (.var "eps")) = .bool true := by
-    change V3Val.bool (decide (Int.ofNat (r * 65536 + -r * 65536).natAbs * 256 ≤ 1 * (65536 * 65536))) = .bool true
+  have hr : evalExtExpr (f + 6) envB (.binOp .le (.call "abs" [.binOp .sub (.call "to_real" [.field (.var "out_rad") "r"]) (.call "to_real" [.field (.var "exact_rad") "r"])]) (.var "eps")) = .bool true := by
+    change ExtVal.bool (decide (Int.ofNat (r * 65536 + -r * 65536).natAbs * 256 ≤ 1 * (65536 * 65536))) = .bool true
     rw [h0 r]; rfl
-  have hg : evalV3Expr (f + 6) envB (.binOp .le (.call "abs" [.binOp .sub (.call "to_real" [.field (.var "out_rad") "g"]) (.call "to_real" [.field (.var "exact_rad") "g"])]) (.var "eps")) = .bool true := by
-    change V3Val.bool (decide (Int.ofNat (g * 65536 + -g * 65536).natAbs * 256 ≤ 1 * (65536 * 65536))) = .bool true
+  have hg : evalExtExpr (f + 6) envB (.binOp .le (.call "abs" [.binOp .sub (.call "to_real" [.field (.var "out_rad") "g"]) (.call "to_real" [.field (.var "exact_rad") "g"])]) (.var "eps")) = .bool true := by
+    change ExtVal.bool (decide (Int.ofNat (g * 65536 + -g * 65536).natAbs * 256 ≤ 1 * (65536 * 65536))) = .bool true
     rw [h0 g]; rfl
-  have hb : evalV3Expr (f + 7) envB (.binOp .le (.call "abs" [.binOp .sub (.call "to_real" [.field (.var "out_rad") "b"]) (.call "to_real" [.field (.var "exact_rad") "b"])]) (.var "eps")) = .bool true := by
-    change V3Val.bool (decide (Int.ofNat (b * 65536 + -b * 65536).natAbs * 256 ≤ 1 * (65536 * 65536))) = .bool true
+  have hb : evalExtExpr (f + 7) envB (.binOp .le (.call "abs" [.binOp .sub (.call "to_real" [.field (.var "out_rad") "b"]) (.call "to_real" [.field (.var "exact_rad") "b"])]) (.var "eps")) = .bool true := by
+    change ExtVal.bool (decide (Int.ofNat (b * 65536 + -b * 65536).natAbs * 256 ≤ 1 * (65536 * 65536))) = .bool true
     rw [h0 b]; rfl
   have hall := evalV3Expr_and (f + 7) envB _ _ true true (evalV3Expr_and (f + 6) envB _ _ true true hr hg) hb
-  change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL (evalV3Expr (f + 8) envB _) .bool = _
+  change coerceExtValToType opticsStreamSpec.structs [] EXT_TYPE_FUEL (evalExtExpr (f + 8) envB _) .bool = _
   rw [hall]; rfl
 
-private theorem eval_luminance (f : Nat) (env : V3Env) (ec : V3Expr) (r g b : Int)
+private theorem eval_luminance (f : Nat) (env : ExtEnv) (ec : ExtExpr) (r g b : Int)
     (hdefs : env.defs = opticsStreamSpec.defs)
     (hstructs : env.structs = opticsStreamSpec.structs)
     (henums : env.enums = [])
-    (hc : evalV3Expr (f + 6) env ec = rgbVal r g b) :
-    evalV3Expr (f + 7) env (.call "luminance" [ec]) =
+    (hc : evalExtExpr (f + 6) env ec = rgbVal r g b) :
+    evalExtExpr (f + 7) env (.call "luminance" [ec]) =
       .fixed 65536 ((r * 2126 + g * 7152 + b * 722).tdiv 10000) := by
-  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri, hk⟩
   dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
-  change evalV3Expr ((f + 6) + 1) _ (.call "luminance" [ec]) = _
+  change evalExtExpr ((f + 6) + 1) _ (.call "luminance" [ec]) = _
   conv => lhs; whnf
   conv => lhs; arg 2; whnf; dsimp only
   rw [hc]; dsimp only
   conv => lhs; arg 2; whnf; dsimp only
   rfl
 
-private theorem evalV3Expr_forall2_bool (f : Nat) (env : V3Env) (v : String) (hiE body : V3Expr)
+private theorem evalV3Expr_forall2_bool (f : Nat) (env : ExtEnv) (v : String) (hiE body : ExtExpr)
     (b0 b1 : Bool)
-    (hhi : evalV3Expr (f + 1) env hiE = .u64 2#64)
-    (h0 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
-    (h1 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1) :
-    evalV3Expr (f + 2) env (.forallRange v (.u64Lit 0#64) hiE body) = .bool (b0 && b1) := by
-  change evalV3Expr ((f + 1) + 1) env (.forallRange v (.u64Lit 0#64) hiE body) = _
-  unfold evalV3Expr
-  have hlo : evalV3Expr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
+    (hhi : evalExtExpr (f + 1) env hiE = .u64 2#64)
+    (h0 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
+    (h1 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1) :
+    evalExtExpr (f + 2) env (.forallRange v (.u64Lit 0#64) hiE body) = .bool (b0 && b1) := by
+  change evalExtExpr ((f + 1) + 1) env (.forallRange v (.u64Lit 0#64) hiE body) = _
+  unfold evalExtExpr
+  have hlo : evalExtExpr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
   rw [hlo, hhi]
-  have hn0 : v3ValToNat? (.u64 0#64) = some 0 := rfl
-  have hn2 : v3ValToNat? (.u64 2#64) = some 2 := rfl
+  have hn0 : extValToNat? (.u64 0#64) = some 0 := rfl
+  have hn2 : extValToNat? (.u64 2#64) = some 2 := rfl
   rw [hn0, hn2]; dsimp only
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
-  generalize (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 ⊢
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
+  generalize (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 ⊢
   clear hlo hhi hn0 hn2
   revert h0 h1; revert g
   refine (fun h => h) (by
@@ -11959,24 +11961,24 @@ private theorem evalV3Expr_forall2_bool (f : Nat) (env : V3Env) (v : String) (hi
       · dsimp only; conv => lhs; whnf
         rfl)
 
-private theorem evalV3Expr_forall3_bool (f : Nat) (env : V3Env) (v : String) (hiE body : V3Expr)
+private theorem evalV3Expr_forall3_bool (f : Nat) (env : ExtEnv) (v : String) (hiE body : ExtExpr)
     (b0 b1 b2 : Bool)
-    (hhi : evalV3Expr (f + 1) env hiE = .u64 3#64)
-    (h0 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
-    (h1 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1)
-    (h2 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 2))) body = .bool b2) :
-    evalV3Expr (f + 2) env (.forallRange v (.u64Lit 0#64) hiE body) = .bool (b0 && b1 && b2) := by
-  change evalV3Expr ((f + 1) + 1) env (.forallRange v (.u64Lit 0#64) hiE body) = _
-  unfold evalV3Expr
-  have hlo : evalV3Expr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
+    (hhi : evalExtExpr (f + 1) env hiE = .u64 3#64)
+    (h0 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
+    (h1 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1)
+    (h2 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 2))) body = .bool b2) :
+    evalExtExpr (f + 2) env (.forallRange v (.u64Lit 0#64) hiE body) = .bool (b0 && b1 && b2) := by
+  change evalExtExpr ((f + 1) + 1) env (.forallRange v (.u64Lit 0#64) hiE body) = _
+  unfold evalExtExpr
+  have hlo : evalExtExpr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
   rw [hlo, hhi]
-  have hn0 : v3ValToNat? (.u64 0#64) = some 0 := rfl
-  have hn3 : v3ValToNat? (.u64 3#64) = some 3 := rfl
+  have hn0 : extValToNat? (.u64 0#64) = some 0 := rfl
+  have hn3 : extValToNat? (.u64 3#64) = some 3 := rfl
   rw [hn0, hn3]; dsimp only
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 2 = .bool b2 at h2
-  generalize (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 h2 ⊢
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 2 = .bool b2 at h2
+  generalize (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 h2 ⊢
   clear hlo hhi hn0 hn3
   revert h0 h1 h2; revert g
   refine (fun h => h) (by
@@ -11993,26 +11995,26 @@ private theorem evalV3Expr_forall3_bool (f : Nat) (env : V3Env) (v : String) (hi
         · dsimp only; conv => lhs; whnf
           rfl)
 
-private theorem evalV3Expr_forall4_hi_bool (f : Nat) (env : V3Env) (v : String) (hiE body : V3Expr)
+private theorem evalV3Expr_forall4_hi_bool (f : Nat) (env : ExtEnv) (v : String) (hiE body : ExtExpr)
     (b0 b1 b2 b3 : Bool)
-    (hhi : evalV3Expr (f + 1) env hiE = .u64 4#64)
-    (h0 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
-    (h1 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1)
-    (h2 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 2))) body = .bool b2)
-    (h3 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 3))) body = .bool b3) :
-    evalV3Expr (f + 2) env (.forallRange v (.u64Lit 0#64) hiE body) = .bool (b0 && b1 && b2 && b3) := by
-  change evalV3Expr ((f + 1) + 1) env (.forallRange v (.u64Lit 0#64) hiE body) = _
-  unfold evalV3Expr
-  have hlo : evalV3Expr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
+    (hhi : evalExtExpr (f + 1) env hiE = .u64 4#64)
+    (h0 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
+    (h1 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1)
+    (h2 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 2))) body = .bool b2)
+    (h3 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 3))) body = .bool b3) :
+    evalExtExpr (f + 2) env (.forallRange v (.u64Lit 0#64) hiE body) = .bool (b0 && b1 && b2 && b3) := by
+  change evalExtExpr ((f + 1) + 1) env (.forallRange v (.u64Lit 0#64) hiE body) = _
+  unfold evalExtExpr
+  have hlo : evalExtExpr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
   rw [hlo, hhi]
-  have hn0 : v3ValToNat? (.u64 0#64) = some 0 := rfl
-  have hn4 : v3ValToNat? (.u64 4#64) = some 4 := rfl
+  have hn0 : extValToNat? (.u64 0#64) = some 0 := rfl
+  have hn4 : extValToNat? (.u64 4#64) = some 4 := rfl
   rw [hn0, hn4]; dsimp only
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 2 = .bool b2 at h2
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 3 = .bool b3 at h3
-  generalize (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 h2 h3 ⊢
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 2 = .bool b2 at h2
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 3 = .bool b3 at h3
+  generalize (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 h2 h3 ⊢
   clear hlo hhi hn0 hn4
   revert h0 h1 h2 h3; revert g
   refine (fun h => h) (by
@@ -12032,23 +12034,23 @@ private theorem evalV3Expr_forall4_hi_bool (f : Nat) (env : V3Env) (v : String) 
           · dsimp only; conv => lhs; whnf
             rfl)
 
-private theorem evalV3Expr_count2 (f : Nat) (env : V3Env) (v : String) (hiE body : V3Expr)
+private theorem evalV3Expr_count2 (f : Nat) (env : ExtEnv) (v : String) (hiE body : ExtExpr)
     (b0 b1 : Bool)
-    (hhi : evalV3Expr (f + 1) env hiE = .u64 2#64)
-    (h0 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
-    (h1 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1) :
-    evalV3Expr (f + 2) env (.countRange v (.u64Lit 0#64) hiE body) =
+    (hhi : evalExtExpr (f + 1) env hiE = .u64 2#64)
+    (h0 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
+    (h1 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1) :
+    evalExtExpr (f + 2) env (.countRange v (.u64Lit 0#64) hiE body) =
       .u64 (BitVec.ofNat 64 ((if b0 then 1 else 0) + (if b1 then 1 else 0))) := by
-  change evalV3Expr ((f + 1) + 1) env (.countRange v (.u64Lit 0#64) hiE body) = _
-  unfold evalV3Expr
-  have hlo : evalV3Expr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
+  change evalExtExpr ((f + 1) + 1) env (.countRange v (.u64Lit 0#64) hiE body) = _
+  unfold evalExtExpr
+  have hlo : evalExtExpr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
   rw [hlo, hhi]
-  have hn0 : v3ValToNat? (.u64 0#64) = some 0 := rfl
-  have hn2 : v3ValToNat? (.u64 2#64) = some 2 := rfl
+  have hn0 : extValToNat? (.u64 0#64) = some 0 := rfl
+  have hn2 : extValToNat? (.u64 2#64) = some 2 := rfl
   rw [hn0, hn2]; dsimp only
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
-  generalize (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 ⊢
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
+  generalize (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 ⊢
   clear hlo hhi hn0 hn2
   revert h0 h1; revert g
   refine (fun h => h) (by
@@ -12056,25 +12058,25 @@ private theorem evalV3Expr_count2 (f : Nat) (env : V3Env) (v : String) (hiE body
     conv => lhs; whnf
     rw [h0]; cases b0 <;> (dsimp only; (conv => lhs; whnf); rw [h1]; cases b1 <;> (dsimp only; (conv => lhs; whnf); rfl)))
 
-private theorem evalV3Expr_count3 (f : Nat) (env : V3Env) (v : String) (hiE body : V3Expr)
+private theorem evalV3Expr_count3 (f : Nat) (env : ExtEnv) (v : String) (hiE body : ExtExpr)
     (b0 b1 b2 : Bool)
-    (hhi : evalV3Expr (f + 1) env hiE = .u64 3#64)
-    (h0 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
-    (h1 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1)
-    (h2 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 2))) body = .bool b2) :
-    evalV3Expr (f + 2) env (.countRange v (.u64Lit 0#64) hiE body) =
+    (hhi : evalExtExpr (f + 1) env hiE = .u64 3#64)
+    (h0 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
+    (h1 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1)
+    (h2 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 2))) body = .bool b2) :
+    evalExtExpr (f + 2) env (.countRange v (.u64Lit 0#64) hiE body) =
       .u64 (BitVec.ofNat 64 ((if b0 then 1 else 0) + (if b1 then 1 else 0) + (if b2 then 1 else 0))) := by
-  change evalV3Expr ((f + 1) + 1) env (.countRange v (.u64Lit 0#64) hiE body) = _
-  unfold evalV3Expr
-  have hlo : evalV3Expr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
+  change evalExtExpr ((f + 1) + 1) env (.countRange v (.u64Lit 0#64) hiE body) = _
+  unfold evalExtExpr
+  have hlo : evalExtExpr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
   rw [hlo, hhi]
-  have hn0 : v3ValToNat? (.u64 0#64) = some 0 := rfl
-  have hn3 : v3ValToNat? (.u64 3#64) = some 3 := rfl
+  have hn0 : extValToNat? (.u64 0#64) = some 0 := rfl
+  have hn3 : extValToNat? (.u64 3#64) = some 3 := rfl
   rw [hn0, hn3]; dsimp only
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 2 = .bool b2 at h2
-  generalize (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 h2 ⊢
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 2 = .bool b2 at h2
+  generalize (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 h2 ⊢
   clear hlo hhi hn0 hn3
   revert h0 h1 h2; revert g
   refine (fun h => h) (by
@@ -12084,27 +12086,27 @@ private theorem evalV3Expr_count3 (f : Nat) (env : V3Env) (v : String) (hiE body
       (dsimp only; (conv => lhs; whnf); rw [h1]; cases b1 <;>
         (dsimp only; (conv => lhs; whnf); rw [h2]; cases b2 <;> (dsimp only; (conv => lhs; whnf); rfl))))
 
-private theorem evalV3Expr_count4 (f : Nat) (env : V3Env) (v : String) (hiE body : V3Expr)
+private theorem evalV3Expr_count4 (f : Nat) (env : ExtEnv) (v : String) (hiE body : ExtExpr)
     (b0 b1 b2 b3 : Bool)
-    (hhi : evalV3Expr (f + 1) env hiE = .u64 4#64)
-    (h0 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
-    (h1 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1)
-    (h2 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 2))) body = .bool b2)
-    (h3 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 3))) body = .bool b3) :
-    evalV3Expr (f + 2) env (.countRange v (.u64Lit 0#64) hiE body) =
+    (hhi : evalExtExpr (f + 1) env hiE = .u64 4#64)
+    (h0 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
+    (h1 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1)
+    (h2 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 2))) body = .bool b2)
+    (h3 : evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 3))) body = .bool b3) :
+    evalExtExpr (f + 2) env (.countRange v (.u64Lit 0#64) hiE body) =
       .u64 (BitVec.ofNat 64 ((if b0 then 1 else 0) + (if b1 then 1 else 0) + (if b2 then 1 else 0) + (if b3 then 1 else 0))) := by
-  change evalV3Expr ((f + 1) + 1) env (.countRange v (.u64Lit 0#64) hiE body) = _
-  unfold evalV3Expr
-  have hlo : evalV3Expr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
+  change evalExtExpr ((f + 1) + 1) env (.countRange v (.u64Lit 0#64) hiE body) = _
+  unfold evalExtExpr
+  have hlo : evalExtExpr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
   rw [hlo, hhi]
-  have hn0 : v3ValToNat? (.u64 0#64) = some 0 := rfl
-  have hn4 : v3ValToNat? (.u64 4#64) = some 4 := rfl
+  have hn0 : extValToNat? (.u64 0#64) = some 0 := rfl
+  have hn4 : extValToNat? (.u64 4#64) = some 4 := rfl
   rw [hn0, hn4]; dsimp only
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 2 = .bool b2 at h2
-  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 3 = .bool b3 at h3
-  generalize (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 h2 h3 ⊢
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 2 = .bool b2 at h2
+  change (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 3 = .bool b3 at h3
+  generalize (fun cur => evalExtExpr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 h2 h3 ⊢
   clear hlo hhi hn0 hn4
   revert h0 h1 h2 h3; revert g
   refine (fun h => h) (by
@@ -12115,27 +12117,27 @@ private theorem evalV3Expr_count4 (f : Nat) (env : V3Env) (v : String) (hiE body
         (dsimp only; (conv => lhs; whnf); rw [h2]; cases b2 <;>
           (dsimp only; (conv => lhs; whnf); rw [h3]; cases b3 <;> (dsimp only; (conv => lhs; whnf); rfl)))))
 
-private theorem eval_valid_cel_palette_bool (f : Nat) (env : V3Env) (epal : V3Expr) (x : OpticsIn)
+private theorem eval_valid_cel_palette_bool (f : Nat) (env : ExtEnv) (epal : ExtExpr) (x : OpticsIn)
     (hdefs : env.defs = opticsStreamSpec.defs)
     (hstructs : env.structs = opticsStreamSpec.structs)
     (henums : env.enums = [])
-    (hpal : evalV3Expr (f + 11) env epal = x.paletteVal) :
+    (hpal : evalExtExpr (f + 11) env epal = x.paletteVal) :
     ∃ b : Bool,
-      evalV3Expr (f + 12) env (.call "valid_cel_palette" [epal]) = .bool b ∧
+      evalExtExpr (f + 12) env (.call "valid_cel_palette" [epal]) = .bool b ∧
       (b = true → (2 ≤ x.bc.toNat ∧ x.bc.toNat ≤ 4) ∧ (0 < x.rim ∧ x.rim < 32768) ∧ (0 ≤ x.hyst ∧ x.hyst ≤ 4096)) := by
-  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri, hk⟩
   dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
-  change ∃ b, evalV3Expr ((f + 11) + 1) _ (.call "valid_cel_palette" [epal]) = .bool b ∧ _
-  let envB : V3Env := {{ locals := [("pal", x.paletteVal)], vars := vars, oldVars := oldVars,
+  change ∃ b, evalExtExpr ((f + 11) + 1) _ (.call "valid_cel_palette" [epal]) = .bool b ∧ _
+  let envB : ExtEnv := {{ locals := [("pal", x.paletteVal)], vars := vars, oldVars := oldVars,
                          defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
-                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }}
-  let loopBody : V3Expr :=
+                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri, hooks := hk }}
+  let loopBody : ExtExpr :=
     .binOp .implies
       (.binOp .lt (.binOp .add (.var "i") (.u64Lit 1#64)) (.field (.var "pal") "band_count"))
       (.binOp .lt
         (.index (.field (.var "pal") "thresholds") (.var "i"))
         (.index (.field (.var "pal") "thresholds") (.binOp .add (.var "i") (.u64Lit 1#64))))
-  let body7 : V3Expr :=
+  let body7 : ExtExpr :=
     .binOp .and
       (.binOp .and
         (.binOp .and
@@ -12150,39 +12152,39 @@ private theorem eval_valid_cel_palette_bool (f : Nat) (env : V3Env) (epal : V3Ex
         (.binOp .le (.field (.var "pal") "hysteresis") (.call "fixed_raw" [.u64Lit 4096#64])))
       (.forallRange "i" (.u64Lit 0#64) (.field (.var "pal") "band_count") loopBody)
   have hdef7 : (opticsStreamSpec.defs[7]'(by decide)).body = body7 := rfl
-  have hcall : evalV3Expr ((f + 11) + 1)
+  have hcall : evalExtExpr ((f + 11) + 1)
       {{ locals := locs, vars := vars, oldVars := oldVars,
         defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
-        enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }}
+        enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri, hooks := hk }}
       (.call "valid_cel_palette" [epal]) =
-      coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
-        (evalV3Expr (f + 11) envB body7) .bool := by
+      coerceExtValToType opticsStreamSpec.structs [] EXT_TYPE_FUEL
+        (evalExtExpr (f + 11) envB body7) .bool := by
     rw [← hdef7]
     conv => lhs; whnf
     conv => lhs; arg 2; whnf; dsimp only
     rw [hpal]; dsimp only
     conv => lhs; arg 2; whnf; dsimp only
     rfl
-  have hc0 : evalV3Expr (f + 5) envB (.binOp .ge (.field (.var "pal") "band_count") (.u64Lit 2#64)) =
+  have hc0 : evalExtExpr (f + 5) envB (.binOp .ge (.field (.var "pal") "band_count") (.u64Lit 2#64)) =
       .bool (decide (2 ≤ x.bc.toNat)) := by
-    change V3Val.bool (decide (Int.ofNat (2#64 : Word).toNat ≤ Int.ofNat x.bc.toNat)) = _
+    change ExtVal.bool (decide (Int.ofNat (2#64 : Word).toNat ≤ Int.ofNat x.bc.toNat)) = _
     congr 1; exact decide_eq_decide.mpr (ofNat_le_ofNat _ _)
-  have hc1 : evalV3Expr (f + 5) envB (.binOp .le (.field (.var "pal") "band_count") (.u64Lit 4#64)) =
+  have hc1 : evalExtExpr (f + 5) envB (.binOp .le (.field (.var "pal") "band_count") (.u64Lit 4#64)) =
       .bool (decide (x.bc.toNat ≤ 4)) := by
-    change V3Val.bool (decide (Int.ofNat x.bc.toNat ≤ Int.ofNat (4#64 : Word).toNat)) = _
+    change ExtVal.bool (decide (Int.ofNat x.bc.toNat ≤ Int.ofNat (4#64 : Word).toNat)) = _
     congr 1; exact decide_eq_decide.mpr (ofNat_le_ofNat _ _)
   have hc01 := evalV3Expr_and (f + 5) envB _ _ _ _ hc0 hc1
   by_cases hbc : 2 ≤ x.bc.toNat ∧ x.bc.toNat ≤ 4
-  · have hc2 : evalV3Expr (f + 6) envB (.binOp .gt (.field (.var "pal") "rim_edge_cutoff") (.call "fixed_raw" [.u64Lit 0#64])) =
+  · have hc2 : evalExtExpr (f + 6) envB (.binOp .gt (.field (.var "pal") "rim_edge_cutoff") (.call "fixed_raw" [.u64Lit 0#64])) =
         .bool (decide (0 < x.rim)) := rfl
-    have hc3 : evalV3Expr (f + 7) envB (.binOp .lt (.field (.var "pal") "rim_edge_cutoff") (.call "fixed_raw" [.u64Lit 32768#64])) =
+    have hc3 : evalExtExpr (f + 7) envB (.binOp .lt (.field (.var "pal") "rim_edge_cutoff") (.call "fixed_raw" [.u64Lit 32768#64])) =
         .bool (decide (x.rim < 32768)) := rfl
-    have hc4 : evalV3Expr (f + 8) envB (.binOp .ge (.field (.var "pal") "hysteresis") (.call "fixed_raw" [.u64Lit 0#64])) =
+    have hc4 : evalExtExpr (f + 8) envB (.binOp .ge (.field (.var "pal") "hysteresis") (.call "fixed_raw" [.u64Lit 0#64])) =
         .bool (decide (0 ≤ x.hyst)) := rfl
-    have hc5 : evalV3Expr (f + 9) envB (.binOp .le (.field (.var "pal") "hysteresis") (.call "fixed_raw" [.u64Lit 4096#64])) =
+    have hc5 : evalExtExpr (f + 9) envB (.binOp .le (.field (.var "pal") "hysteresis") (.call "fixed_raw" [.u64Lit 4096#64])) =
         .bool (decide (x.hyst ≤ 4096)) := rfl
     have hloop : ∃ bm : Bool,
-        evalV3Expr (f + 10) envB (.forallRange "i" (.u64Lit 0#64) (.field (.var "pal") "band_count") loopBody) = .bool bm := by
+        evalExtExpr (f + 10) envB (.forallRange "i" (.u64Lit 0#64) (.field (.var "pal") "band_count") loopBody) = .bool bm := by
       have hbc3 : x.bc = 2#64 ∨ x.bc = 3#64 ∨ x.bc = 4#64 := by
         have : x.bc.toNat = 2 ∨ x.bc.toNat = 3 ∨ x.bc.toNat = 4 := by omega
         rcases this with h | h | h
@@ -12190,15 +12192,15 @@ private theorem eval_valid_cel_palette_bool (f : Nat) (env : V3Env) (epal : V3Ex
         · exact Or.inr (Or.inl (BitVec.eq_of_toNat_eq h))
         · exact Or.inr (Or.inr (BitVec.eq_of_toNat_eq h))
       have hStep : ∀ (k : Nat) (hk : k < x.bc.toNat),
-          ∃ bk : Bool, evalV3Expr (f + 9) (envB.bind "i" (.u64 (BitVec.ofNat 64 k))) loopBody = .bool bk := by
+          ∃ bk : Bool, evalExtExpr (f + 9) (envB.bind "i" (.u64 (BitVec.ofNat 64 k))) loopBody = .bool bk := by
         intro k hk
         by_cases hk1 : k + 1 < x.bc.toNat
-        · have hguard : evalV3Expr (f + 8) (envB.bind "i" (.u64 (BitVec.ofNat 64 k)))
+        · have hguard : evalExtExpr (f + 8) (envB.bind "i" (.u64 (BitVec.ofNat 64 k)))
               (.binOp .lt (.binOp .add (.var "i") (.u64Lit 1#64)) (.field (.var "pal") "band_count")) = .bool true := by
-            change V3Val.bool (decide (Int.ofNat (BitVec.ofNat 64 k + 1#64).toNat < Int.ofNat x.bc.toNat)) = .bool true
+            change ExtVal.bool (decide (Int.ofNat (BitVec.ofNat 64 k + 1#64).toNat < Int.ofNat x.bc.toNat)) = .bool true
             have ha : (BitVec.ofNat 64 k + 1#64).toNat = k + 1 := by simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-            rw [ha]; exact congrArg V3Val.bool (decide_eq_true ((ofNat_lt_ofNat _ _).mpr hk1))
-          have hidx : ∃ bt : Bool, evalV3Expr (f + 8) (envB.bind "i" (.u64 (BitVec.ofNat 64 k)))
+            rw [ha]; exact congrArg ExtVal.bool (decide_eq_true ((ofNat_lt_ofNat _ _).mpr hk1))
+          have hidx : ∃ bt : Bool, evalExtExpr (f + 8) (envB.bind "i" (.u64 (BitVec.ofNat 64 k)))
               (.binOp .lt
                 (.index (.field (.var "pal") "thresholds") (.var "i"))
                 (.index (.field (.var "pal") "thresholds") (.binOp .add (.var "i") (.u64Lit 1#64)))) = .bool bt := by
@@ -12209,31 +12211,31 @@ private theorem eval_valid_cel_palette_bool (f : Nat) (env : V3Env) (epal : V3Ex
             · exact ⟨decide (x.t2 < x.t3), rfl⟩
           obtain ⟨bt, hbt⟩ := hidx
           exact ⟨!true || bt, evalV3Expr_implies_bool (f + 8) _ _ _ true bt hguard (fun _ => hbt)⟩
-        · have hguard : evalV3Expr (f + 8) (envB.bind "i" (.u64 (BitVec.ofNat 64 k)))
+        · have hguard : evalExtExpr (f + 8) (envB.bind "i" (.u64 (BitVec.ofNat 64 k)))
               (.binOp .lt (.binOp .add (.var "i") (.u64Lit 1#64)) (.field (.var "pal") "band_count")) = .bool false := by
-            change V3Val.bool (decide (Int.ofNat (BitVec.ofNat 64 k + 1#64).toNat < Int.ofNat x.bc.toNat)) = .bool false
+            change ExtVal.bool (decide (Int.ofNat (BitVec.ofNat 64 k + 1#64).toNat < Int.ofNat x.bc.toNat)) = .bool false
             have ha : (BitVec.ofNat 64 k + 1#64).toNat = k + 1 := by simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-            rw [ha]; exact congrArg V3Val.bool (decide_eq_false (fun hlt => hk1 ((ofNat_lt_ofNat _ _).mp hlt)))
+            rw [ha]; exact congrArg ExtVal.bool (decide_eq_false (fun hlt => hk1 ((ofNat_lt_ofNat _ _).mp hlt)))
           exact ⟨true, evalV3Expr_implies_bool (f + 8) _ _ _ false true hguard (fun h => by cases h)⟩
       rcases hbc3 with hbcE | hbcE | hbcE
       · have hbcN : x.bc.toNat = 2 := by rw [hbcE]; rfl
         obtain ⟨b0, hb0⟩ := hStep 0 (by omega)
         obtain ⟨b1, hb1⟩ := hStep 1 (by omega)
         exact ⟨b0 && b1, evalV3Expr_forall2_bool (f + 8) envB "i" (.field (.var "pal") "band_count") loopBody b0 b1
-          (by change V3Val.u64 x.bc = .u64 2#64; rw [hbcE]) hb0 hb1⟩
+          (by change ExtVal.u64 x.bc = .u64 2#64; rw [hbcE]) hb0 hb1⟩
       · have hbcN : x.bc.toNat = 3 := by rw [hbcE]; rfl
         obtain ⟨b0, hb0⟩ := hStep 0 (by omega)
         obtain ⟨b1, hb1⟩ := hStep 1 (by omega)
         obtain ⟨b2, hb2⟩ := hStep 2 (by omega)
         exact ⟨b0 && b1 && b2, evalV3Expr_forall3_bool (f + 8) envB "i" (.field (.var "pal") "band_count") loopBody b0 b1 b2
-          (by change V3Val.u64 x.bc = .u64 3#64; rw [hbcE]) hb0 hb1 hb2⟩
+          (by change ExtVal.u64 x.bc = .u64 3#64; rw [hbcE]) hb0 hb1 hb2⟩
       · have hbcN : x.bc.toNat = 4 := by rw [hbcE]; rfl
         obtain ⟨b0, hb0⟩ := hStep 0 (by omega)
         obtain ⟨b1, hb1⟩ := hStep 1 (by omega)
         obtain ⟨b2, hb2⟩ := hStep 2 (by omega)
         obtain ⟨b3, hb3⟩ := hStep 3 (by omega)
         exact ⟨b0 && b1 && b2 && b3, evalV3Expr_forall4_hi_bool (f + 8) envB "i" (.field (.var "pal") "band_count") loopBody b0 b1 b2 b3
-          (by change V3Val.u64 x.bc = .u64 4#64; rw [hbcE]) hb0 hb1 hb2 hb3⟩
+          (by change ExtVal.u64 x.bc = .u64 4#64; rw [hbcE]) hb0 hb1 hb2 hb3⟩
     obtain ⟨bm, hbm⟩ := hloop
     have hbody := evalV3Expr_and (f + 10) envB _ _ _ _
       (evalV3Expr_and (f + 9) envB _ _ _ _
@@ -12243,7 +12245,7 @@ private theorem eval_valid_cel_palette_bool (f : Nat) (env : V3Env) (epal : V3Ex
     refine ⟨decide (2 ≤ x.bc.toNat) && decide (x.bc.toNat ≤ 4) && decide (0 < x.rim) &&
             decide (x.rim < 32768) && decide (0 ≤ x.hyst) && decide (x.hyst ≤ 4096) && bm, ?_, ?_⟩
     · rw [hcall]
-      change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL (evalV3Expr (f + 10 + 1) envB body7) .bool = _
+      change coerceExtValToType opticsStreamSpec.structs [] EXT_TYPE_FUEL (evalExtExpr (f + 10 + 1) envB body7) .bool = _
       rw [hbody]; rfl
     · intro ht
       simp only [Bool.and_eq_true, decide_eq_true_eq] at ht
@@ -12252,7 +12254,7 @@ private theorem eval_valid_cel_palette_bool (f : Nat) (env : V3Env) (epal : V3Ex
       apply Bool.eq_false_iff.mpr; intro ht
       simp only [Bool.and_eq_true, decide_eq_true_eq] at ht; exact hbc ht
     rw [hc01F] at hc01
-    have hbody : evalV3Expr (f + 11) envB body7 = .bool false :=
+    have hbody : evalExtExpr (f + 11) envB body7 = .bool false :=
       evalV3Expr_and_false_l (f + 10) envB _ _
         (evalV3Expr_and_false_l (f + 9) envB _ _
           (evalV3Expr_and_false_l (f + 8) envB _ _
@@ -12261,28 +12263,28 @@ private theorem eval_valid_cel_palette_bool (f : Nat) (env : V3Env) (epal : V3Ex
     refine ⟨false, ?_, fun h => by cases h⟩
     rw [hcall, hbody]; rfl
 
-private theorem eval_quantize_band (f : Nat) (env : V3Env) (elum epal : V3Expr) (x : OpticsIn)
+private theorem eval_quantize_band (f : Nat) (env : ExtEnv) (elum epal : ExtExpr) (x : OpticsIn)
     (hv : x.Valid)
     (hdefs : env.defs = opticsStreamSpec.defs)
     (hstructs : env.structs = opticsStreamSpec.structs)
     (henums : env.enums = [])
-    (hlum : evalV3Expr (f + 5) env elum = .fixed 65536 x.lum)
-    (hpal : evalV3Expr (f + 5) env epal = x.paletteVal) :
-    evalV3Expr (f + 6) env (.call "quantize_band" [elum, epal]) = .u64 (BitVec.ofNat 64 x.rawBand) := by
-  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+    (hlum : evalExtExpr (f + 5) env elum = .fixed 65536 x.lum)
+    (hpal : evalExtExpr (f + 5) env epal = x.paletteVal) :
+    evalExtExpr (f + 6) env (.call "quantize_band" [elum, epal]) = .u64 (BitVec.ofNat 64 x.rawBand) := by
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri, hk⟩
   dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
-  change evalV3Expr ((f + 5) + 1) _ (.call "quantize_band" [elum, epal]) = _
-  let envB : V3Env := {{ locals := [("lum", .fixed 65536 x.lum), ("pal", x.paletteVal)],
+  change evalExtExpr ((f + 5) + 1) _ (.call "quantize_band" [elum, epal]) = _
+  let envB : ExtEnv := {{ locals := [("lum", .fixed 65536 x.lum), ("pal", x.paletteVal)],
                          vars := vars, oldVars := oldVars,
                          defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
-                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }}
-  have hcall : evalV3Expr ((f + 5) + 1)
+                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri, hooks := hk }}
+  have hcall : evalExtExpr ((f + 5) + 1)
       {{ locals := locs, vars := vars, oldVars := oldVars,
         defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
-        enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }}
+        enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri, hooks := hk }}
       (.call "quantize_band" [elum, epal]) =
-      coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
-        (evalV3Expr (f + 5) envB (opticsStreamSpec.defs[8]'(by decide)).body) .u64 := by
+      coerceExtValToType opticsStreamSpec.structs [] EXT_TYPE_FUEL
+        (evalExtExpr (f + 5) envB (opticsStreamSpec.defs[8]'(by decide)).body) .u64 := by
     conv => lhs; whnf
     conv => lhs; arg 2; whnf; dsimp only
     rw [hlum]; dsimp only
@@ -12293,48 +12295,48 @@ private theorem eval_quantize_band (f : Nat) (env : V3Env) (elum epal : V3Expr) 
     rfl
   rw [hcall]
   have hbc : x.bc.toNat = 2 ∨ x.bc.toNat = 3 ∨ x.bc.toNat = 4 := by have := hv.hbc; omega
-  let body : V3Expr := .binOp .ge (.var "lum") (.index (.field (.var "pal") "thresholds") (.var "i"))
-  have hstep0 : evalV3Expr (f + 4) (envB.bind "i" (.u64 (BitVec.ofNat 64 0))) body = .bool (decide (x.t0 ≤ x.lum)) := rfl
-  have hstep1 : evalV3Expr (f + 4) (envB.bind "i" (.u64 (BitVec.ofNat 64 1))) body = .bool (decide (x.t1 ≤ x.lum)) := rfl
-  have hstep2 : evalV3Expr (f + 4) (envB.bind "i" (.u64 (BitVec.ofNat 64 2))) body = .bool (decide (x.t2 ≤ x.lum)) := rfl
-  have hstep3 : evalV3Expr (f + 4) (envB.bind "i" (.u64 (BitVec.ofNat 64 3))) body = .bool (decide (x.t3 ≤ x.lum)) := rfl
+  let body : ExtExpr := .binOp .ge (.var "lum") (.index (.field (.var "pal") "thresholds") (.var "i"))
+  have hstep0 : evalExtExpr (f + 4) (envB.bind "i" (.u64 (BitVec.ofNat 64 0))) body = .bool (decide (x.t0 ≤ x.lum)) := rfl
+  have hstep1 : evalExtExpr (f + 4) (envB.bind "i" (.u64 (BitVec.ofNat 64 1))) body = .bool (decide (x.t1 ≤ x.lum)) := rfl
+  have hstep2 : evalExtExpr (f + 4) (envB.bind "i" (.u64 (BitVec.ofNat 64 2))) body = .bool (decide (x.t2 ≤ x.lum)) := rfl
+  have hstep3 : evalExtExpr (f + 4) (envB.bind "i" (.u64 (BitVec.ofNat 64 3))) body = .bool (decide (x.t3 ≤ x.lum)) := rfl
   unfold OpticsIn.rawBand
   rcases hbc with h | h | h
   · have hbcEq : x.bc = 2#64 := BitVec.eq_of_toNat_eq h
     have hcnt := evalV3Expr_count2 (f + 3) envB "i" (.field (.var "pal") "band_count") body
       (decide (x.t0 ≤ x.lum)) (decide (x.t1 ≤ x.lum))
-      (by change V3Val.u64 x.bc = .u64 2#64; rw [hbcEq]) hstep0 hstep1
-    change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
-      (evalV3Expr (f + 5) envB (.countRange "i" (.u64Lit 0#64) (.field (.var "pal") "band_count") body)) .u64 = _
-    rw [hcnt]; change V3Val.u64 _ = V3Val.u64 _; congr 2; simp only [h]
+      (by change ExtVal.u64 x.bc = .u64 2#64; rw [hbcEq]) hstep0 hstep1
+    change coerceExtValToType opticsStreamSpec.structs [] EXT_TYPE_FUEL
+      (evalExtExpr (f + 5) envB (.countRange "i" (.u64Lit 0#64) (.field (.var "pal") "band_count") body)) .u64 = _
+    rw [hcnt]; change ExtVal.u64 _ = ExtVal.u64 _; congr 2; simp only [h]
     by_cases h0 : x.t0 ≤ x.lum <;> by_cases h1 : x.t1 ≤ x.lum <;> simp [h0, h1]
   · have hbcEq : x.bc = 3#64 := BitVec.eq_of_toNat_eq h
     have hcnt := evalV3Expr_count3 (f + 3) envB "i" (.field (.var "pal") "band_count") body
       (decide (x.t0 ≤ x.lum)) (decide (x.t1 ≤ x.lum)) (decide (x.t2 ≤ x.lum))
-      (by change V3Val.u64 x.bc = .u64 3#64; rw [hbcEq]) hstep0 hstep1 hstep2
-    change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
-      (evalV3Expr (f + 5) envB (.countRange "i" (.u64Lit 0#64) (.field (.var "pal") "band_count") body)) .u64 = _
-    rw [hcnt]; change V3Val.u64 _ = V3Val.u64 _; congr 2; simp only [h]
+      (by change ExtVal.u64 x.bc = .u64 3#64; rw [hbcEq]) hstep0 hstep1 hstep2
+    change coerceExtValToType opticsStreamSpec.structs [] EXT_TYPE_FUEL
+      (evalExtExpr (f + 5) envB (.countRange "i" (.u64Lit 0#64) (.field (.var "pal") "band_count") body)) .u64 = _
+    rw [hcnt]; change ExtVal.u64 _ = ExtVal.u64 _; congr 2; simp only [h]
     by_cases h0 : x.t0 ≤ x.lum <;> by_cases h1 : x.t1 ≤ x.lum <;> by_cases h2 : x.t2 ≤ x.lum <;> simp [h0, h1, h2]
   · have hbcEq : x.bc = 4#64 := BitVec.eq_of_toNat_eq h
     have hcnt := evalV3Expr_count4 (f + 3) envB "i" (.field (.var "pal") "band_count") body
       (decide (x.t0 ≤ x.lum)) (decide (x.t1 ≤ x.lum)) (decide (x.t2 ≤ x.lum)) (decide (x.t3 ≤ x.lum))
-      (by change V3Val.u64 x.bc = .u64 4#64; rw [hbcEq]) hstep0 hstep1 hstep2 hstep3
-    change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
-      (evalV3Expr (f + 5) envB (.countRange "i" (.u64Lit 0#64) (.field (.var "pal") "band_count") body)) .u64 = _
-    rw [hcnt]; change V3Val.u64 _ = V3Val.u64 _; congr 2; simp only [h]
+      (by change ExtVal.u64 x.bc = .u64 4#64; rw [hbcEq]) hstep0 hstep1 hstep2 hstep3
+    change coerceExtValToType opticsStreamSpec.structs [] EXT_TYPE_FUEL
+      (evalExtExpr (f + 5) envB (.countRange "i" (.u64Lit 0#64) (.field (.var "pal") "band_count") body)) .u64 = _
+    rw [hcnt]; change ExtVal.u64 _ = ExtVal.u64 _; congr 2; simp only [h]
     by_cases h0 : x.t0 ≤ x.lum <;> by_cases h1 : x.t1 ≤ x.lum <;> by_cases h2 : x.t2 ≤ x.lum <;> by_cases h3 : x.t3 ≤ x.lum <;> simp [h0, h1, h2, h3]
 
-private theorem eval_is_silhouette_edge (f : Nat) (env : V3Env) (endotv epal : V3Expr) (x : OpticsIn)
+private theorem eval_is_silhouette_edge (f : Nat) (env : ExtEnv) (endotv epal : ExtExpr) (x : OpticsIn)
     (hdefs : env.defs = opticsStreamSpec.defs)
     (hstructs : env.structs = opticsStreamSpec.structs)
     (henums : env.enums = [])
-    (hnd : evalV3Expr (f + 4) env endotv = .fixed 65536 x.ndotv)
-    (hpal : evalV3Expr (f + 4) env epal = x.paletteVal) :
-    evalV3Expr (f + 5) env (.call "is_silhouette_edge" [endotv, epal]) = .bool x.isSil := by
-  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+    (hnd : evalExtExpr (f + 4) env endotv = .fixed 65536 x.ndotv)
+    (hpal : evalExtExpr (f + 4) env epal = x.paletteVal) :
+    evalExtExpr (f + 5) env (.call "is_silhouette_edge" [endotv, epal]) = .bool x.isSil := by
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri, hk⟩
   dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
-  change evalV3Expr ((f + 4) + 1) _ (.call "is_silhouette_edge" [endotv, epal]) = _
+  change evalExtExpr ((f + 4) + 1) _ (.call "is_silhouette_edge" [endotv, epal]) = _
   conv => lhs; whnf
   conv => lhs; arg 2; whnf; dsimp only
   rw [hnd]; dsimp only
@@ -12342,33 +12344,33 @@ private theorem eval_is_silhouette_edge (f : Nat) (env : V3Env) (endotv epal : V
   rw [hpal]; dsimp only
   conv => lhs; arg 2; arg 2; whnf; dsimp only
   conv => lhs; arg 2; whnf; dsimp only
-  let envB : V3Env := {{ locals := [("ndotv", .fixed 65536 x.ndotv), ("pal", x.paletteVal)],
+  let envB : ExtEnv := {{ locals := [("ndotv", .fixed 65536 x.ndotv), ("pal", x.paletteVal)],
                          vars := vars, oldVars := oldVars,
                          defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
-                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }}
-  have h1 : evalV3Expr (f + 3) envB (.binOp .ge (.var "ndotv") (.call "fixed_raw" [.u64Lit 0#64])) =
+                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri, hooks := hk }}
+  have h1 : evalExtExpr (f + 3) envB (.binOp .ge (.var "ndotv") (.call "fixed_raw" [.u64Lit 0#64])) =
       .bool (decide (0 ≤ x.ndotv)) := rfl
-  have h2 : evalV3Expr (f + 3) envB (.binOp .le (.var "ndotv") (.field (.var "pal") "rim_edge_cutoff")) =
+  have h2 : evalExtExpr (f + 3) envB (.binOp .le (.var "ndotv") (.field (.var "pal") "rim_edge_cutoff")) =
       .bool (decide (x.ndotv ≤ x.rim)) := rfl
   have hand := evalV3Expr_and (f + 3) envB _ _ _ _ h1 h2
-  change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
-    (evalV3Expr (f + 4) envB (.binOp .and (.binOp .ge (.var "ndotv") (.call "fixed_raw" [.u64Lit 0#64]))
+  change coerceExtValToType opticsStreamSpec.structs [] EXT_TYPE_FUEL
+    (evalExtExpr (f + 4) envB (.binOp .and (.binOp .ge (.var "ndotv") (.call "fixed_raw" [.u64Lit 0#64]))
       (.binOp .le (.var "ndotv") (.field (.var "pal") "rim_edge_cutoff")))) .bool = _
   rw [hand]; rfl
 
-private theorem eval_temporally_coherent_true (f : Nat) (env : V3Env)
-    (epb enb edel epal : V3Expr) (x : OpticsIn)
+private theorem eval_temporally_coherent_true (f : Nat) (env : ExtEnv)
+    (epb enb edel epal : ExtExpr) (x : OpticsIn)
     (hdefs : env.defs = opticsStreamSpec.defs)
     (hstructs : env.structs = opticsStreamSpec.structs)
     (henums : env.enums = [])
-    (hpb : evalV3Expr (f + 4) env epb = .u64 x.pb)
-    (hnb : evalV3Expr (f + 4) env enb = .u64 (BitVec.ofNat 64 x.band))
-    (hdel : evalV3Expr (f + 4) env edel = .fixed 65536 (x.lum - x.pl))
-    (hpal : evalV3Expr (f + 4) env epal = x.paletteVal) :
-    evalV3Expr (f + 5) env (.call "temporally_coherent" [epb, enb, edel, epal]) = .bool true := by
-  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+    (hpb : evalExtExpr (f + 4) env epb = .u64 x.pb)
+    (hnb : evalExtExpr (f + 4) env enb = .u64 (BitVec.ofNat 64 x.band))
+    (hdel : evalExtExpr (f + 4) env edel = .fixed 65536 (x.lum - x.pl))
+    (hpal : evalExtExpr (f + 4) env epal = x.paletteVal) :
+    evalExtExpr (f + 5) env (.call "temporally_coherent" [epb, enb, edel, epal]) = .bool true := by
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri, hk⟩
   dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
-  change evalV3Expr ((f + 4) + 1) _ (.call "temporally_coherent" [epb, enb, edel, epal]) = _
+  change evalExtExpr ((f + 4) + 1) _ (.call "temporally_coherent" [epb, enb, edel, epal]) = _
   conv => lhs; whnf
   conv => lhs; arg 2; whnf; dsimp only
   rw [hpb]; dsimp only
@@ -12382,12 +12384,12 @@ private theorem eval_temporally_coherent_true (f : Nat) (env : V3Env)
   conv => lhs; arg 2; arg 2; arg 2; whnf; dsimp only
   conv => lhs; arg 2; arg 2; whnf; dsimp only
   conv => lhs; arg 2; whnf; dsimp only
-  let envB : V3Env := {{ locals := [("prev_band", .u64 x.pb), ("next_band", .u64 (BitVec.ofNat 64 x.band)),
+  let envB : ExtEnv := {{ locals := [("prev_band", .u64 x.pb), ("next_band", .u64 (BitVec.ofNat 64 x.band)),
                                    ("lum_delta", .fixed 65536 (x.lum - x.pl)), ("pal", x.paletteVal)],
                          vars := vars, oldVars := oldVars,
                          defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
-                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }}
-  have himp : evalV3Expr (f + 4) envB
+                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri, hooks := hk }}
+  have himp : evalExtExpr (f + 4) envB
       (.binOp .implies
         (.binOp .lt (.call "abs" [.var "lum_delta"]) (.field (.var "pal") "hysteresis"))
         (.binOp .eq (.var "next_band") (.var "prev_band"))) = .bool true := by
@@ -12396,15 +12398,15 @@ private theorem eval_temporally_coherent_true (f : Nat) (env : V3Env)
     have hband : x.band = x.pb.toNat := by unfold OpticsIn.band; rw [if_t hk']
     rw [evalV3Expr_eq_u64 (f + 2) envB (.var "next_band") (.var "prev_band") (BitVec.ofNat 64 x.band) x.pb rfl rfl]
     rw [hband, show BitVec.ofNat 64 x.pb.toNat = x.pb by simp, beq_self_eq_true]
-  change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL (evalV3Expr (f + 4) envB _) .bool = _
+  change coerceExtValToType opticsStreamSpec.structs [] EXT_TYPE_FUEL (evalExtExpr (f + 4) envB _) .bool = _
   rw [himp]; rfl
 
-private theorem hasType_fixed65536_iff (fuel : Nat) (v : V3Val) :
-    V3Val.hasTypeBool opticsStreamSpec.structs [] (fuel + 1) v (.fixed 65536) = true ↔
+private theorem hasType_fixed65536_iff (fuel : Nat) (v : ExtVal) :
+    ExtVal.hasTypeBool opticsStreamSpec.structs [] (fuel + 1) v (.fixed 65536) = true ↔
       ∃ r : Int, v = .fixed 65536 r ∧ I64.inSignedRange r := by
   cases v with
   | fixed s r =>
-    unfold V3Val.hasTypeBool
+    unfold ExtVal.hasTypeBool
     simp only [Bool.and_eq_true, decide_eq_true_eq, inI64RangeBool_eq_true_iff]
     constructor
     · rintro ⟨⟨_, rfl⟩, hlo, hhi⟩
@@ -12414,16 +12416,16 @@ private theorem hasType_fixed65536_iff (fuel : Nat) (v : V3Val) :
       exact ⟨⟨by decide, rfl⟩, by omega, by omega⟩
   | _ =>
     constructor
-    · intro h; unfold V3Val.hasTypeBool at h; cases h
+    · intro h; unfold ExtVal.hasTypeBool at h; cases h
     · rintro ⟨_, h, _⟩; cases h
 
-private theorem hasType_vec3_iff (fuel : Nat) (v : V3Val) :
-    V3Val.hasTypeBool opticsStreamSpec.structs [] (fuel + 2) v (.named "Vec3") = true ↔
+private theorem hasType_vec3_iff (fuel : Nat) (v : ExtVal) :
+    ExtVal.hasTypeBool opticsStreamSpec.structs [] (fuel + 2) v (.named "Vec3") = true ↔
       ∃ x y z : Int, v = vec3Val x y z ∧ I64.inSignedRange x ∧ I64.inSignedRange y ∧ I64.inSignedRange z := by
   cases v with
   | structVal sn fs =>
-    change V3Val.hasTypeBool opticsStreamSpec.structs [] ((fuel + 1) + 1) (.structVal sn fs) (.named "Vec3") = true ↔ _
-    unfold V3Val.hasTypeBool
+    change ExtVal.hasTypeBool opticsStreamSpec.structs [] ((fuel + 1) + 1) (.structVal sn fs) (.named "Vec3") = true ↔ _
+    unfold ExtVal.hasTypeBool
     have hf : opticsStreamSpec.structs.find? (fun s => s.name == "Vec3") =
         some {{ name := "Vec3", isLinear := false, fields := [("x", .fixed 65536), ("y", .fixed 65536), ("z", .fixed 65536)] }} := rfl
     rw [hf]; dsimp only
@@ -12444,17 +12446,17 @@ private theorem hasType_vec3_iff (fuel : Nat) (v : V3Val) :
              (hasType_fixed65536_iff fuel _).mpr ⟨z, rfl, hz⟩⟩
   | _ =>
     constructor
-    · intro h; change V3Val.hasTypeBool opticsStreamSpec.structs [] ((fuel + 1) + 1) _ (.named "Vec3") = true at h
-      unfold V3Val.hasTypeBool at h; cases h
+    · intro h; change ExtVal.hasTypeBool opticsStreamSpec.structs [] ((fuel + 1) + 1) _ (.named "Vec3") = true at h
+      unfold ExtVal.hasTypeBool at h; cases h
     · rintro ⟨_, _, _, h, _⟩; cases h
 
-private theorem hasType_rgb_iff (fuel : Nat) (v : V3Val) :
-    V3Val.hasTypeBool opticsStreamSpec.structs [] (fuel + 2) v (.named "SpectrumRGB") = true ↔
+private theorem hasType_rgb_iff (fuel : Nat) (v : ExtVal) :
+    ExtVal.hasTypeBool opticsStreamSpec.structs [] (fuel + 2) v (.named "SpectrumRGB") = true ↔
       ∃ r g b : Int, v = rgbVal r g b ∧ I64.inSignedRange r ∧ I64.inSignedRange g ∧ I64.inSignedRange b := by
   cases v with
   | structVal sn fs =>
-    change V3Val.hasTypeBool opticsStreamSpec.structs [] ((fuel + 1) + 1) (.structVal sn fs) (.named "SpectrumRGB") = true ↔ _
-    unfold V3Val.hasTypeBool
+    change ExtVal.hasTypeBool opticsStreamSpec.structs [] ((fuel + 1) + 1) (.structVal sn fs) (.named "SpectrumRGB") = true ↔ _
+    unfold ExtVal.hasTypeBool
     have hf : opticsStreamSpec.structs.find? (fun s => s.name == "SpectrumRGB") =
         some {{ name := "SpectrumRGB", isLinear := false, fields := [("r", .fixed 65536), ("g", .fixed 65536), ("b", .fixed 65536)] }} := rfl
     rw [hf]; dsimp only
@@ -12475,19 +12477,19 @@ private theorem hasType_rgb_iff (fuel : Nat) (v : V3Val) :
              (hasType_fixed65536_iff fuel _).mpr ⟨b, rfl, hb⟩⟩
   | _ =>
     constructor
-    · intro h; change V3Val.hasTypeBool opticsStreamSpec.structs [] ((fuel + 1) + 1) _ (.named "SpectrumRGB") = true at h
-      unfold V3Val.hasTypeBool at h; cases h
+    · intro h; change ExtVal.hasTypeBool opticsStreamSpec.structs [] ((fuel + 1) + 1) _ (.named "SpectrumRGB") = true at h
+      unfold ExtVal.hasTypeBool at h; cases h
     · rintro ⟨_, _, _, h, _⟩; cases h
 
-private theorem hasType_mat_iff (fuel : Nat) (v : V3Val) :
-    V3Val.hasTypeBool opticsStreamSpec.structs [] (fuel + 3) v (.named "MaterialPBR") = true ↔
+private theorem hasType_mat_iff (fuel : Nat) (v : ExtVal) :
+    ExtVal.hasTypeBool opticsStreamSpec.structs [] (fuel + 3) v (.named "MaterialPBR") = true ↔
       ∃ ar ag ab rough met : Int, v = matVal ar ag ab rough met ∧
         I64.inSignedRange ar ∧ I64.inSignedRange ag ∧ I64.inSignedRange ab ∧
         I64.inSignedRange rough ∧ I64.inSignedRange met := by
   cases v with
   | structVal sn fs =>
-    change V3Val.hasTypeBool opticsStreamSpec.structs [] ((fuel + 2) + 1) (.structVal sn fs) (.named "MaterialPBR") = true ↔ _
-    unfold V3Val.hasTypeBool
+    change ExtVal.hasTypeBool opticsStreamSpec.structs [] ((fuel + 2) + 1) (.structVal sn fs) (.named "MaterialPBR") = true ↔ _
+    unfold ExtVal.hasTypeBool
     have hf : opticsStreamSpec.structs.find? (fun s => s.name == "MaterialPBR") =
         some {{ name := "MaterialPBR", isLinear := false,
                fields := [("albedo", .named "SpectrumRGB"), ("roughness", .fixed 65536), ("metallic", .fixed 65536)] }} := rfl
@@ -12509,13 +12511,13 @@ private theorem hasType_mat_iff (fuel : Nat) (v : V3Val) :
              (hasType_fixed65536_iff (fuel + 1) _).mpr ⟨met, rfl, hme⟩⟩
   | _ =>
     constructor
-    · intro h; change V3Val.hasTypeBool opticsStreamSpec.structs [] ((fuel + 2) + 1) _ (.named "MaterialPBR") = true at h
-      unfold V3Val.hasTypeBool at h; cases h
+    · intro h; change ExtVal.hasTypeBool opticsStreamSpec.structs [] ((fuel + 2) + 1) _ (.named "MaterialPBR") = true at h
+      unfold ExtVal.hasTypeBool at h; cases h
     · rintro ⟨_, _, _, _, _, h, _⟩; cases h
 
-private theorem unpack_optics_types (st inp : List V3Val)
-    (hst : v3StatesMatchVals opticsStreamSpec.structs [] opticsStreamSpec.states st)
-    (hin : v3DeclsMatchVals opticsStreamSpec.structs [] opticsStreamSpec.inputs inp) :
+private theorem unpack_optics_types (st inp : List ExtVal)
+    (hst : extStatesMatchVals opticsStreamSpec.structs [] opticsStreamSpec.states st)
+    (hin : extDeclsMatchVals opticsStreamSpec.structs [] opticsStreamSpec.inputs inp) :
     ∃ x : OpticsIn, st = x.stVals ∧ inp = x.inVals ∧
       I64.inSignedRange x.pl ∧
       I64.inSignedRange x.t0 ∧ I64.inSignedRange x.t1 ∧ I64.inSignedRange x.t2 ∧ I64.inSignedRange x.t3 := by
@@ -12534,8 +12536,8 @@ private theorem unpack_optics_types (st inp : List V3Val)
   have hsampTy := hinTy 0 (by decide) (by simp)
   cases vsamp with
   | structVal snS fsS =>
-    change V3Val.hasTypeBool opticsStreamSpec.structs [] 32 (.structVal snS fsS) (.named "SurfaceSample") = true at hsampTy
-    unfold V3Val.hasTypeBool at hsampTy
+    change ExtVal.hasTypeBool opticsStreamSpec.structs [] 32 (.structVal snS fsS) (.named "SurfaceSample") = true at hsampTy
+    unfold ExtVal.hasTypeBool at hsampTy
     have hfS : opticsStreamSpec.structs.find? (fun s => s.name == "SurfaceSample") =
         some {{ name := "SurfaceSample", isLinear := false,
                fields := [("normal", .named "Vec3"), ("view_dir", .named "Vec3"), ("light_dir", .named "Vec3"),
@@ -12553,8 +12555,8 @@ private theorem unpack_optics_types (st inp : List V3Val)
     have hpalTy := hinTy 1 (by decide) (by simp)
     cases vpal with
     | structVal snP fsP =>
-      change V3Val.hasTypeBool opticsStreamSpec.structs [] 32 (.structVal snP fsP) (.named "CelPalette") = true at hpalTy
-      unfold V3Val.hasTypeBool at hpalTy
+      change ExtVal.hasTypeBool opticsStreamSpec.structs [] 32 (.structVal snP fsP) (.named "CelPalette") = true at hpalTy
+      unfold ExtVal.hasTypeBool at hpalTy
       have hfP : opticsStreamSpec.structs.find? (fun s => s.name == "CelPalette") =
           some {{ name := "CelPalette", isLinear := false,
                  fields := [("band_count", .u64), ("thresholds", .array (.fixed 65536) 4 4),
@@ -12569,7 +12571,7 @@ private theorem unpack_optics_types (st inp : List V3Val)
       obtain ⟨rim, rfl, _⟩ := (hasType_fixed65536_iff 30 vrim).mp htrim
       obtain ⟨hyst, rfl, _⟩ := (hasType_fixed65536_iff 30 vhyst).mp hthyst
       cases vth with | arr ths => _ | _ => cases htth
-      unfold V3Val.hasTypeBool at htth
+      unfold ExtVal.hasTypeBool at htth
       rcases ths with _ | ⟨vt0, _ | ⟨vt1, _ | ⟨vt2, _ | ⟨vt3, _ | _⟩⟩⟩⟩
       all_goals simp only [List.length_nil, List.length_cons, List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true, decide_eq_true_eq] at htth
       all_goals try (omega)
@@ -12579,7 +12581,7 @@ private theorem unpack_optics_types (st inp : List V3Val)
       obtain ⟨t2, rfl, ht2⟩ := (hasType_fixed65536_iff 29 vt2).mp ht2b
       obtain ⟨t3, rfl, ht3⟩ := (hasType_fixed65536_iff 29 vt3).mp ht3b
       cases vpalArr with | arr pals => _ | _ => cases htpal
-      unfold V3Val.hasTypeBool at htpal
+      unfold ExtVal.hasTypeBool at htpal
       rcases pals with _ | ⟨vp0, _ | ⟨vp1, _ | ⟨vp2, _ | ⟨vp3, _ | _⟩⟩⟩⟩
       all_goals simp only [List.length_nil, List.length_cons, List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true, decide_eq_true_eq] at htpal
       all_goals try (omega)
@@ -12599,16 +12601,16 @@ private theorem unpack_optics_types (st inp : List V3Val)
   | _ => cases hsampTy
 
 private theorem optics_params_valid :
-    v3ParamsValid opticsStreamSpec.structs [] opticsStreamSpec.defs opticsStreamSpec.params := by
+    extParamsValid opticsStreamSpec.structs [] opticsStreamSpec.defs opticsStreamSpec.params physicsDomainHooks := by
   intro p hp
   simp only [opticsStreamSpec, List.mem_cons, List.not_mem_nil, or_false] at hp
   rcases hp with rfl | rfl
   · exact ⟨.fixed 65536 65536, rfl, rfl⟩
   · exact ⟨.rat 1 256, rfl, rfl⟩
 
-private theorem unpack_optics_domain (st inp : List V3Val) (tape : EntropyTape)
-    (hdom : v3StreamDomain opticsStreamSpec st)
-    (hadm : v3StreamInputsAdmissible opticsStreamSpec st inp (some tape)) :
+private theorem unpack_optics_domain (st inp : List ExtVal) (tape : EntropyTape)
+    (hdom : extStreamDomain opticsStreamSpec st physicsDomainHooks)
+    (hadm : extStreamInputsAdmissible opticsStreamSpec st inp (some tape) physicsDomainHooks) :
     ∃ x : OpticsIn, st = x.stVals ∧ inp = x.inVals ∧ x.Valid := by
   obtain ⟨_, hstM, hinv⟩ := hdom
   obtain ⟨hinM, hreq, _⟩ := hadm
@@ -12624,41 +12626,41 @@ private theorem unpack_optics_domain (st inp : List V3Val) (tape : EntropyTape)
   have hreq6 := hreq (opticsStreamSpec.requires[6]'(by decide)) (List.getElem_mem _)
   have hreq7 := hreq (opticsStreamSpec.requires[7]'(by decide)) (List.getElem_mem _)
   have hpb4 : x.pb.toNat < 4 := by
-    change V3Val.bool (decide (Int.ofNat x.pb.toNat < Int.ofNat (4#64 : Word).toNat)) = V3Val.bool true at hinv0
-    rw [V3Val.bool.injEq, decide_eq_true_eq, ofNat_lt_ofNat] at hinv0
+    change ExtVal.bool (decide (Int.ofNat x.pb.toNat < Int.ofNat (4#64 : Word).toNat)) = ExtVal.bool true at hinv0
+    rw [ExtVal.bool.injEq, decide_eq_true_eq, ofNat_lt_ofNat] at hinv0
     have h4 : (4#64 : Word).toNat = 4 := rfl; omega
   have hplB : 0 ≤ x.pl ∧ x.pl ≤ 1048576 := by
-    change evalV3Expr 256 (v3StreamStateEnv opticsStreamSpec x.stVals)
+    change evalExtExpr 256 (extStreamStateEnv opticsStreamSpec x.stVals none physicsDomainHooks)
       (.binOp .and
         (.binOp .ge (.var "prev_lum") (.call "fixed_raw" [.u64Lit 0#64]))
-        (.binOp .le (.var "prev_lum") (.call "fixed_raw" [.u64Lit 1048576#64]))) = V3Val.bool true at hinv1
+        (.binOp .le (.var "prev_lum") (.call "fixed_raw" [.u64Lit 1048576#64]))) = ExtVal.bool true at hinv1
     obtain ⟨h1, h2⟩ := evalV3Expr_and_eq_true 255 _ _ _ hinv1
-    change V3Val.bool (decide (0 ≤ x.pl)) = V3Val.bool true at h1
-    change V3Val.bool (decide (x.pl ≤ 1048576)) = V3Val.bool true at h2
-    rw [V3Val.bool.injEq, decide_eq_true_eq] at h1 h2
+    change ExtVal.bool (decide (0 ≤ x.pl)) = ExtVal.bool true at h1
+    change ExtVal.bool (decide (x.pl ≤ 1048576)) = ExtVal.bool true at h2
+    rw [ExtVal.bool.injEq, decide_eq_true_eq] at h1 h2
     exact ⟨h1, h2⟩
-  let entBs := v3EntropyBindings opticsStreamSpec.entropies (some tape)
-  let paramBs := evalV3Params opticsStreamSpec.structs [] opticsStreamSpec.defs opticsStreamSpec.params
+  let entBs := extEntropyBindings opticsStreamSpec.entropies (some tape)
+  let paramBs := evalExtParams opticsStreamSpec.structs [] opticsStreamSpec.defs opticsStreamSpec.params physicsDomainHooks
   let stBs := opticsStreamSpec.states.zipWith (fun sd v => (sd.name, v)) x.stVals
   let inBs := opticsStreamSpec.inputs.zipWith (fun p v => (p.name, v)) x.inVals
-  let envReq : V3Env :=
+  let envReq : ExtEnv :=
     {{ locals := inBs, vars := stBs ++ entBs ++ paramBs, oldVars := stBs ++ entBs ++ paramBs,
-       defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs, enums := [] }}
+       defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs, enums := [], hooks := physicsDomainHooks }}
   have hunitReq : lookupStr envReq.vars "UNIT_ONE" = some (.fixed 65536 65536) := rfl
   have hpalReq : (2 ≤ x.bc.toNat ∧ x.bc.toNat ≤ 4) ∧ (0 < x.rim ∧ x.rim < 32768) ∧ (0 ≤ x.hyst ∧ x.hyst ≤ 4096) := by
-    change evalV3Expr 256 envReq (.call "valid_cel_palette" [.var "palette"]) = .bool true at hreq0
+    change evalExtExpr 256 envReq (.call "valid_cel_palette" [.var "palette"]) = .bool true at hreq0
     obtain ⟨b, hb, hbt⟩ := eval_valid_cel_palette_bool 244 envReq (.var "palette") x rfl rfl rfl rfl
-    rw [hb, V3Val.bool.injEq] at hreq0
+    rw [hb, ExtVal.bool.injEq] at hreq0
     exact hbt hreq0
   have hmatReq : (0 ≤ x.ar ∧ x.ar ≤ 65536) ∧ (0 ≤ x.ag ∧ x.ag ≤ 65536) ∧ (0 ≤ x.ab ∧ x.ab ≤ 65536) ∧
       (1024 ≤ x.rough ∧ x.rough ≤ 65536) ∧ (0 ≤ x.met ∧ x.met ≤ 65536) := by
-    change evalV3Expr 256 envReq (.call "energy_conserving_brdf" [.field (.var "sample") "mat"]) = .bool true at hreq1
+    change evalExtExpr 256 envReq (.call "energy_conserving_brdf" [.field (.var "sample") "mat"]) = .bool true at hreq1
     rw [eval_energy_conserving_brdf 244 envReq _ x.ar x.ag x.ab x.rough x.met rfl rfl rfl hunitReq rfl] at hreq1
-    simp only [V3Val.bool.injEq, Bool.and_eq_true, decide_eq_true_eq] at hreq1
+    simp only [ExtVal.bool.injEq, Bool.and_eq_true, decide_eq_true_eq] at hreq1
     exact ⟨hreq1.1.1.1.1.1, hreq1.1.1.1.1.2, hreq1.1.1.1.2, ⟨hreq1.1.1.2, hreq1.1.2⟩, hreq1.2⟩
   have hpbBc : x.pb.toNat < x.bc.toNat := by
-    change V3Val.bool (decide (Int.ofNat x.pb.toNat < Int.ofNat x.bc.toNat)) = V3Val.bool true at hreq2
-    rw [V3Val.bool.injEq, decide_eq_true_eq, ofNat_lt_ofNat] at hreq2; exact hreq2
+    change ExtVal.bool (decide (Int.ofNat x.pb.toNat < Int.ofNat x.bc.toNat)) = ExtVal.bool true at hreq2
+    rw [ExtVal.bool.injEq, decide_eq_true_eq, ofNat_lt_ofNat] at hreq2; exact hreq2
   have habs65 : ∀ z : Int, Int.ofNat z.natAbs ≤ 65536 → -65536 ≤ z ∧ z ≤ 65536 := by
     intro z hz
     cases z with
@@ -12669,90 +12671,90 @@ private theorem unpack_optics_domain (st inp : List V3Val) (tape : EntropyTape)
       change ((n + 1 : Nat) : Int) ≤ 65536 at hz
       change -65536 ≤ -((n + 1 : Nat) : Int) ∧ -((n + 1 : Nat) : Int) ≤ 65536; omega
   have hnormReq : (-65536 ≤ x.nx ∧ x.nx ≤ 65536) ∧ (-65536 ≤ x.ny ∧ x.ny ≤ 65536) ∧ (-65536 ≤ x.nz ∧ x.nz ≤ 65536) := by
-    change evalV3Expr 256 envReq
+    change evalExtExpr 256 envReq
       (.binOp .and (.binOp .and
         (.binOp .le (.call "abs" [.field (.field (.var "sample") "normal") "x"]) (.call "fixed_raw" [.u64Lit 65536#64]))
         (.binOp .le (.call "abs" [.field (.field (.var "sample") "normal") "y"]) (.call "fixed_raw" [.u64Lit 65536#64])))
-        (.binOp .le (.call "abs" [.field (.field (.var "sample") "normal") "z"]) (.call "fixed_raw" [.u64Lit 65536#64]))) = V3Val.bool true at hreq3
+        (.binOp .le (.call "abs" [.field (.field (.var "sample") "normal") "z"]) (.call "fixed_raw" [.u64Lit 65536#64]))) = ExtVal.bool true at hreq3
     obtain ⟨h12, hz⟩ := evalV3Expr_and_eq_true 255 _ _ _ hreq3
     obtain ⟨hx, hy⟩ := evalV3Expr_and_eq_true 254 _ _ _ h12
-    change V3Val.bool (decide (Int.ofNat x.nx.natAbs ≤ 65536)) = V3Val.bool true at hx
-    change V3Val.bool (decide (Int.ofNat x.ny.natAbs ≤ 65536)) = V3Val.bool true at hy
-    change V3Val.bool (decide (Int.ofNat x.nz.natAbs ≤ 65536)) = V3Val.bool true at hz
-    rw [V3Val.bool.injEq, decide_eq_true_eq] at hx hy hz
+    change ExtVal.bool (decide (Int.ofNat x.nx.natAbs ≤ 65536)) = ExtVal.bool true at hx
+    change ExtVal.bool (decide (Int.ofNat x.ny.natAbs ≤ 65536)) = ExtVal.bool true at hy
+    change ExtVal.bool (decide (Int.ofNat x.nz.natAbs ≤ 65536)) = ExtVal.bool true at hz
+    rw [ExtVal.bool.injEq, decide_eq_true_eq] at hx hy hz
     exact ⟨habs65 x.nx hx, habs65 x.ny hy, habs65 x.nz hz⟩
   have hviewReq : (-65536 ≤ x.vx ∧ x.vx ≤ 65536) ∧ (-65536 ≤ x.vy ∧ x.vy ≤ 65536) ∧ (-65536 ≤ x.vz ∧ x.vz ≤ 65536) := by
-    change evalV3Expr 256 envReq
+    change evalExtExpr 256 envReq
       (.binOp .and (.binOp .and
         (.binOp .le (.call "abs" [.field (.field (.var "sample") "view_dir") "x"]) (.call "fixed_raw" [.u64Lit 65536#64]))
         (.binOp .le (.call "abs" [.field (.field (.var "sample") "view_dir") "y"]) (.call "fixed_raw" [.u64Lit 65536#64])))
-        (.binOp .le (.call "abs" [.field (.field (.var "sample") "view_dir") "z"]) (.call "fixed_raw" [.u64Lit 65536#64]))) = V3Val.bool true at hreq4
+        (.binOp .le (.call "abs" [.field (.field (.var "sample") "view_dir") "z"]) (.call "fixed_raw" [.u64Lit 65536#64]))) = ExtVal.bool true at hreq4
     obtain ⟨h12, hz⟩ := evalV3Expr_and_eq_true 255 _ _ _ hreq4
     obtain ⟨hx, hy⟩ := evalV3Expr_and_eq_true 254 _ _ _ h12
-    change V3Val.bool (decide (Int.ofNat x.vx.natAbs ≤ 65536)) = V3Val.bool true at hx
-    change V3Val.bool (decide (Int.ofNat x.vy.natAbs ≤ 65536)) = V3Val.bool true at hy
-    change V3Val.bool (decide (Int.ofNat x.vz.natAbs ≤ 65536)) = V3Val.bool true at hz
-    rw [V3Val.bool.injEq, decide_eq_true_eq] at hx hy hz
+    change ExtVal.bool (decide (Int.ofNat x.vx.natAbs ≤ 65536)) = ExtVal.bool true at hx
+    change ExtVal.bool (decide (Int.ofNat x.vy.natAbs ≤ 65536)) = ExtVal.bool true at hy
+    change ExtVal.bool (decide (Int.ofNat x.vz.natAbs ≤ 65536)) = ExtVal.bool true at hz
+    rw [ExtVal.bool.injEq, decide_eq_true_eq] at hx hy hz
     exact ⟨habs65 x.vx hx, habs65 x.vy hy, habs65 x.vz hz⟩
   have hlightReq : (-65536 ≤ x.lx ∧ x.lx ≤ 65536) ∧ (-65536 ≤ x.ly ∧ x.ly ≤ 65536) ∧ (-65536 ≤ x.lz ∧ x.lz ≤ 65536) := by
-    change evalV3Expr 256 envReq
+    change evalExtExpr 256 envReq
       (.binOp .and (.binOp .and
         (.binOp .le (.call "abs" [.field (.field (.var "sample") "light_dir") "x"]) (.call "fixed_raw" [.u64Lit 65536#64]))
         (.binOp .le (.call "abs" [.field (.field (.var "sample") "light_dir") "y"]) (.call "fixed_raw" [.u64Lit 65536#64])))
-        (.binOp .le (.call "abs" [.field (.field (.var "sample") "light_dir") "z"]) (.call "fixed_raw" [.u64Lit 65536#64]))) = V3Val.bool true at hreq5
+        (.binOp .le (.call "abs" [.field (.field (.var "sample") "light_dir") "z"]) (.call "fixed_raw" [.u64Lit 65536#64]))) = ExtVal.bool true at hreq5
     obtain ⟨h12, hz⟩ := evalV3Expr_and_eq_true 255 _ _ _ hreq5
     obtain ⟨hx, hy⟩ := evalV3Expr_and_eq_true 254 _ _ _ h12
-    change V3Val.bool (decide (Int.ofNat x.lx.natAbs ≤ 65536)) = V3Val.bool true at hx
-    change V3Val.bool (decide (Int.ofNat x.ly.natAbs ≤ 65536)) = V3Val.bool true at hy
-    change V3Val.bool (decide (Int.ofNat x.lz.natAbs ≤ 65536)) = V3Val.bool true at hz
-    rw [V3Val.bool.injEq, decide_eq_true_eq] at hx hy hz
+    change ExtVal.bool (decide (Int.ofNat x.lx.natAbs ≤ 65536)) = ExtVal.bool true at hx
+    change ExtVal.bool (decide (Int.ofNat x.ly.natAbs ≤ 65536)) = ExtVal.bool true at hy
+    change ExtVal.bool (decide (Int.ofNat x.lz.natAbs ≤ 65536)) = ExtVal.bool true at hz
+    rw [ExtVal.bool.injEq, decide_eq_true_eq] at hx hy hz
     exact ⟨habs65 x.lx hx, habs65 x.ly hy, habs65 x.lz hz⟩
   have hlrReq : (0 ≤ x.lr ∧ x.lr ≤ 65536) ∧ (0 ≤ x.lg ∧ x.lg ≤ 65536) ∧ (0 ≤ x.lb ∧ x.lb ≤ 65536) := by
-    change evalV3Expr 256 envReq
+    change evalExtExpr 256 envReq
       (.binOp .and (.binOp .and
         (.call "unit_channel" [.field (.field (.var "sample") "light_rad") "r"])
         (.call "unit_channel" [.field (.field (.var "sample") "light_rad") "g"]))
-        (.call "unit_channel" [.field (.field (.var "sample") "light_rad") "b"])) = V3Val.bool true at hreq6
+        (.call "unit_channel" [.field (.field (.var "sample") "light_rad") "b"])) = ExtVal.bool true at hreq6
     obtain ⟨h12, hb⟩ := evalV3Expr_and_eq_true 255 _ _ _ hreq6
     obtain ⟨hr, hg⟩ := evalV3Expr_and_eq_true 254 _ _ _ h12
     rw [eval_unit_channel 249 envReq _ x.lr rfl rfl rfl hunitReq rfl] at hr
     rw [eval_unit_channel 249 envReq _ x.lg rfl rfl rfl hunitReq rfl] at hg
     rw [eval_unit_channel 250 envReq _ x.lb rfl rfl rfl hunitReq rfl] at hb
-    rw [V3Val.bool.injEq, decide_eq_true_eq] at hr hg hb
+    rw [ExtVal.bool.injEq, decide_eq_true_eq] at hr hg hb
     exact ⟨hr, hg, hb⟩
   have hpalCols :
       (0 ≤ x.p0r ∧ x.p0r ≤ 65536) ∧ (0 ≤ x.p0g ∧ x.p0g ≤ 65536) ∧ (0 ≤ x.p0b ∧ x.p0b ≤ 65536) ∧
       (0 ≤ x.p1r ∧ x.p1r ≤ 65536) ∧ (0 ≤ x.p1g ∧ x.p1g ≤ 65536) ∧ (0 ≤ x.p1b ∧ x.p1b ≤ 65536) ∧
       (0 ≤ x.p2r ∧ x.p2r ≤ 65536) ∧ (0 ≤ x.p2g ∧ x.p2g ≤ 65536) ∧ (0 ≤ x.p2b ∧ x.p2b ≤ 65536) ∧
       (0 ≤ x.p3r ∧ x.p3r ≤ 65536) ∧ (0 ≤ x.p3g ∧ x.p3g ≤ 65536) ∧ (0 ≤ x.p3b ∧ x.p3b ≤ 65536) := by
-    let bodyR : V3Expr :=
+    let bodyR : ExtExpr :=
       .binOp .and (.binOp .and
         (.call "unit_channel" [.field (.index (.field (.var "palette") "palette") (.var "b")) "r"])
         (.call "unit_channel" [.field (.index (.field (.var "palette") "palette") (.var "b")) "g"]))
         (.call "unit_channel" [.field (.index (.field (.var "palette") "palette") (.var "b")) "b"])
-    have hreq7' : evalV3Expr (254 + 2) envReq (.forallRange "b" (.u64Lit 0#64) (.u64Lit 4#64) bodyR) = V3Val.bool true := hreq7
-    have h0 : evalV3Expr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 0))) bodyR =
+    have hreq7' : evalExtExpr (254 + 2) envReq (.forallRange "b" (.u64Lit 0#64) (.u64Lit 4#64) bodyR) = ExtVal.bool true := hreq7
+    have h0 : evalExtExpr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 0))) bodyR =
         .bool (decide (0 ≤ x.p0r ∧ x.p0r ≤ 65536) && decide (0 ≤ x.p0g ∧ x.p0g ≤ 65536) && decide (0 ≤ x.p0b ∧ x.p0b ≤ 65536)) :=
       evalV3Expr_and 254 _ _ _ _ _
         (evalV3Expr_and 253 _ _ _ _ _
           (eval_unit_channel 248 _ _ x.p0r rfl rfl rfl hunitReq rfl)
           (eval_unit_channel 248 _ _ x.p0g rfl rfl rfl hunitReq rfl))
         (eval_unit_channel 249 _ _ x.p0b rfl rfl rfl hunitReq rfl)
-    have h1 : evalV3Expr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 1))) bodyR =
+    have h1 : evalExtExpr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 1))) bodyR =
         .bool (decide (0 ≤ x.p1r ∧ x.p1r ≤ 65536) && decide (0 ≤ x.p1g ∧ x.p1g ≤ 65536) && decide (0 ≤ x.p1b ∧ x.p1b ≤ 65536)) :=
       evalV3Expr_and 254 _ _ _ _ _
         (evalV3Expr_and 253 _ _ _ _ _
           (eval_unit_channel 248 _ _ x.p1r rfl rfl rfl hunitReq rfl)
           (eval_unit_channel 248 _ _ x.p1g rfl rfl rfl hunitReq rfl))
         (eval_unit_channel 249 _ _ x.p1b rfl rfl rfl hunitReq rfl)
-    have h2 : evalV3Expr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 2))) bodyR =
+    have h2 : evalExtExpr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 2))) bodyR =
         .bool (decide (0 ≤ x.p2r ∧ x.p2r ≤ 65536) && decide (0 ≤ x.p2g ∧ x.p2g ≤ 65536) && decide (0 ≤ x.p2b ∧ x.p2b ≤ 65536)) :=
       evalV3Expr_and 254 _ _ _ _ _
         (evalV3Expr_and 253 _ _ _ _ _
           (eval_unit_channel 248 _ _ x.p2r rfl rfl rfl hunitReq rfl)
           (eval_unit_channel 248 _ _ x.p2g rfl rfl rfl hunitReq rfl))
         (eval_unit_channel 249 _ _ x.p2b rfl rfl rfl hunitReq rfl)
-    have h3 : evalV3Expr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 3))) bodyR =
+    have h3 : evalExtExpr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 3))) bodyR =
         .bool (decide (0 ≤ x.p3r ∧ x.p3r ≤ 65536) && decide (0 ≤ x.p3g ∧ x.p3g ≤ 65536) && decide (0 ≤ x.p3b ∧ x.p3b ≤ 65536)) :=
       evalV3Expr_and 254 _ _ _ _ _
         (evalV3Expr_and 253 _ _ _ _ _
@@ -12760,7 +12762,7 @@ private theorem unpack_optics_domain (st inp : List V3Val) (tape : EntropyTape)
           (eval_unit_channel 248 _ _ x.p3g rfl rfl rfl hunitReq rfl))
         (eval_unit_channel 249 _ _ x.p3b rfl rfl rfl hunitReq rfl)
     rw [evalV3Expr_forall4_bool 254 envReq "b" bodyR _ _ _ _ h0 h1 h2 h3] at hreq7'
-    simp only [V3Val.bool.injEq, Bool.and_eq_true, decide_eq_true_eq] at hreq7'
+    simp only [ExtVal.bool.injEq, Bool.and_eq_true, decide_eq_true_eq] at hreq7'
     exact ⟨hreq7'.1.1.1.1.1, hreq7'.1.1.1.1.2, hreq7'.1.1.1.2,
            hreq7'.1.1.2.1.1, hreq7'.1.1.2.1.2, hreq7'.1.1.2.2,
            hreq7'.1.2.1.1, hreq7'.1.2.1.2, hreq7'.1.2.2,
@@ -12781,7 +12783,7 @@ private theorem unpack_optics_domain (st inp : List V3Val) (tape : EntropyTape)
       hrim := hpalReq.2.1, hhyst := hpalReq.2.2 }}⟩
 
 private theorem postSt_domain (x : OpticsIn) (hv : x.Valid) :
-    v3StreamDomain opticsStreamSpec x.postStVals := by
+    extStreamDomain opticsStreamSpec x.postStVals physicsDomainHooks := by
   have hb := (optics_band_lt x hv).2
   have hl := optics_lum_bounds x hv
   have hbt : (BitVec.ofNat 64 x.band).toNat = x.band := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
@@ -12793,36 +12795,36 @@ private theorem postSt_domain (x : OpticsIn) (hv : x.Valid) :
     · rfl
   · simp only [opticsStreamSpec, List.mem_cons, List.not_mem_nil, or_false] at hinv
     rcases hinv with rfl | rfl
-    · change evalV3Expr 256 (v3StreamStateEnv opticsStreamSpec x.postStVals) (.binOp .lt (.var "prev_band") (.u64Lit 4#64)) = .bool true
-      have hev : evalV3Expr 256 (v3StreamStateEnv opticsStreamSpec x.postStVals) (.binOp .lt (.var "prev_band") (.u64Lit 4#64)) =
+    · change evalExtExpr 256 (extStreamStateEnv opticsStreamSpec x.postStVals none physicsDomainHooks) (.binOp .lt (.var "prev_band") (.u64Lit 4#64)) = .bool true
+      have hev : evalExtExpr 256 (extStreamStateEnv opticsStreamSpec x.postStVals none physicsDomainHooks) (.binOp .lt (.var "prev_band") (.u64Lit 4#64)) =
           .bool (decide (Int.ofNat (BitVec.ofNat 64 x.band).toNat < Int.ofNat (4#64 : Word).toNat)) := rfl
-      rw [hev, V3Val.bool.injEq, decide_eq_true_eq, ofNat_lt_ofNat, hbt]
+      rw [hev, ExtVal.bool.injEq, decide_eq_true_eq, ofNat_lt_ofNat, hbt]
       have h4 : (4#64 : Word).toNat = 4 := rfl
       omega
-    · change evalV3Expr 256 (v3StreamStateEnv opticsStreamSpec x.postStVals)
+    · change evalExtExpr 256 (extStreamStateEnv opticsStreamSpec x.postStVals none physicsDomainHooks)
         (.binOp .and
           (.binOp .ge (.var "prev_lum") (.call "fixed_raw" [.u64Lit 0#64]))
           (.binOp .le (.var "prev_lum") (.call "fixed_raw" [.u64Lit 1048576#64]))) = .bool true
-      have hge : evalV3Expr 255 (v3StreamStateEnv opticsStreamSpec x.postStVals)
+      have hge : evalExtExpr 255 (extStreamStateEnv opticsStreamSpec x.postStVals none physicsDomainHooks)
           (.binOp .ge (.var "prev_lum") (.call "fixed_raw" [.u64Lit 0#64])) = .bool (decide (0 ≤ x.lum)) := rfl
-      have hle : evalV3Expr 255 (v3StreamStateEnv opticsStreamSpec x.postStVals)
+      have hle : evalExtExpr 255 (extStreamStateEnv opticsStreamSpec x.postStVals none physicsDomainHooks)
           (.binOp .le (.var "prev_lum") (.call "fixed_raw" [.u64Lit 1048576#64])) = .bool (decide (x.lum ≤ 1048576)) := rfl
-      rw [evalV3Expr_and 255 _ _ _ _ _ hge hle, V3Val.bool.injEq, Bool.and_eq_true, decide_eq_true_eq, decide_eq_true_eq]
+      rw [evalV3Expr_and 255 _ _ _ _ _ hge hle, ExtVal.bool.injEq, Bool.and_eq_true, decide_eq_true_eq, decide_eq_true_eq]
       omega
 
 private theorem v3ValEqAux_rgb_refl (r g b : Int) :
-    v3ValEqAux 32 (rgbVal r g b) (rgbVal r g b) = some true := by
-  have h1 : ∀ z : Int, v3ValEqAux 31 (.fixed 65536 z) (.fixed 65536 z) = some true := fun z => by
-    unfold v3ValEqAux; simp
-  unfold rgbVal; unfold v3ValEqAux; simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
-  unfold v3ValEqAux.v3FieldListEqAux; simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, h1]
-  unfold v3ValEqAux.v3FieldListEqAux; simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, h1]
-  unfold v3ValEqAux.v3FieldListEqAux; simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, h1]
-  unfold v3ValEqAux.v3FieldListEqAux; rfl
+    extValEqAux 32 (rgbVal r g b) (rgbVal r g b) = some true := by
+  have h1 : ∀ z : Int, extValEqAux 31 (.fixed 65536 z) (.fixed 65536 z) = some true := fun z => by
+    unfold extValEqAux; simp
+  unfold rgbVal; unfold extValEqAux; simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+  unfold extValEqAux.extFieldListEqAux; simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, h1]
+  unfold extValEqAux.extFieldListEqAux; simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, h1]
+  unfold extValEqAux.extFieldListEqAux; simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, h1]
+  unfold extValEqAux.extFieldListEqAux; rfl
 
 private theorem optics_step_valid (x : OpticsIn) (hv : x.Valid) (tape : EntropyTape)
     (emittedRecs : List EffectRecord) :
-    v3StreamStepValid opticsStreamSpec x.stVals x.inVals x.postStVals x.outVals (some tape) emittedRecs := by
+    extStreamStepValid opticsStreamSpec x.stVals x.inVals x.postStVals x.outVals (some tape) emittedRecs physicsDomainHooks := by
   obtain ⟨hrr, hrg, hrb⟩ := optics_rad_bounds x hv
   have hl := optics_lum_bounds x hv
   obtain ⟨hpr, hpg, hpb⟩ := optics_pix_bounds x hv
@@ -12844,99 +12846,99 @@ private theorem optics_step_valid (x : OpticsIn) (hv : x.Valid) (tape : EntropyT
     · rfl
     · change (inI64RangeBool x.lum && decide (0 < 65536 ∧ 65536 < 2 ^ 64 ∧ 0 < 256)) = true
       rw [(inI64RangeBool_eq_true_iff x.lum).mpr ⟨by omega, by omega⟩]; rfl
-  · let paramBs := evalV3Params opticsStreamSpec.structs [] opticsStreamSpec.defs opticsStreamSpec.params
-    let entBs := v3EntropyBindings opticsStreamSpec.entropies (some tape)
+  · let paramBs := evalExtParams opticsStreamSpec.structs [] opticsStreamSpec.defs opticsStreamSpec.params physicsDomainHooks
+    let entBs := extEntropyBindings opticsStreamSpec.entropies (some tape)
     let oldStBs := opticsStreamSpec.states.zipWith (fun sd v => (sd.name, v)) x.stVals
     let newStBs := opticsStreamSpec.states.zipWith (fun sd v => (sd.name, v)) x.postStVals
     let inBs := opticsStreamSpec.inputs.zipWith (fun p v => (p.name, v)) x.inVals
     let outBs := opticsStreamSpec.outputs.zipWith (fun p v => (p.name, v)) x.outVals
-    let envPre : V3Env :=
+    let envPre : ExtEnv :=
       {{ locals := outBs ++ inBs, vars := oldStBs ++ entBs ++ paramBs, oldVars := oldStBs ++ entBs ++ paramBs,
-         defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs, enums := [] }}
-    let env1 : V3Env := {{ envPre with vars := updateStr envPre.vars "prev_band" (.u64 (BitVec.ofNat 64 x.band)) }}
-    let env2 : V3Env := {{ env1 with vars := updateStr env1.vars "prev_lum" (.fixed 65536 x.lum) }}
-    let envFinal : V3Env := {{ env2 with vars := updateStr env2.vars "frame_index" (.u64 (x.fi + 1#64)) }}
-    let envPost : V3Env :=
+         defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs, enums := [], hooks := physicsDomainHooks }}
+    let env1 : ExtEnv := {{ envPre with vars := updateStr envPre.vars "prev_band" (.u64 (BitVec.ofNat 64 x.band)) }}
+    let env2 : ExtEnv := {{ env1 with vars := updateStr env1.vars "prev_lum" (.fixed 65536 x.lum) }}
+    let envFinal : ExtEnv := {{ env2 with vars := updateStr env2.vars "frame_index" (.u64 (x.fi + 1#64)) }}
+    let envPost : ExtEnv :=
       {{ envFinal with vars := newStBs ++ entBs ++ paramBs, oldVars := oldStBs ++ entBs ++ paramBs }}
     have hunitPost : lookupStr envPost.vars "UNIT_ONE" = some (.fixed 65536 65536) := rfl
     refine ⟨.cont envFinal [] [] false, ?_, ?_, ?_, trivial⟩
     · -- Execute the 3 imperative nextAssign statements from envPre
-      have hband0 : evalV3Expr V3_EVAL_FUEL envPre (.var "band") = .u64 (BitVec.ofNat 64 x.band) := rfl
-      have hlum1 : evalV3Expr V3_EVAL_FUEL env1 (.call "luminance" [.var "radiance"]) = .fixed 65536 x.lum :=
+      have hband0 : evalExtExpr EXT_EVAL_FUEL envPre (.var "band") = .u64 (BitVec.ofNat 64 x.band) := rfl
+      have hlum1 : evalExtExpr EXT_EVAL_FUEL env1 (.call "luminance" [.var "radiance"]) = .fixed 65536 x.lum :=
         eval_luminance 249 env1 (.var "radiance") x.radR x.radG x.radB rfl rfl rfl rfl
-      have hfi2 : evalV3Expr V3_EVAL_FUEL env2 (.binOp .add (.old (.var "frame_index")) (.u64Lit 1#64)) = .u64 (x.fi + 1#64) := rfl
-      change ExecV3StmtsAux 256 envPre [] [] false
+      have hfi2 : evalExtExpr EXT_EVAL_FUEL env2 (.binOp .add (.old (.var "frame_index")) (.u64Lit 1#64)) = .u64 (x.fi + 1#64) := rfl
+      change ExecExtStmtsAux 256 envPre [] [] false
         [.nextAssign (.var "prev_band") (.var "band"),
          .nextAssign (.var "prev_lum") (.call "luminance" [.var "radiance"]),
          .nextAssign (.var "frame_index") (.binOp .add (.old (.var "frame_index")) (.u64Lit 1#64))]
         (.cont envFinal [] [] false)
-      unfold ExecV3StmtsAux; dsimp only
-      rw [hband0]; refine ⟨V3Val.noConfusion, ?_⟩
-      dsimp only [applyV3LValueUpdate]
-      change ExecV3StmtsAux 255 env1 [] [] false
+      unfold ExecExtStmtsAux; dsimp only
+      rw [hband0]; refine ⟨ExtVal.noConfusion, ?_⟩
+      dsimp only [applyExtLValueUpdate]
+      change ExecExtStmtsAux 255 env1 [] [] false
         [.nextAssign (.var "prev_lum") (.call "luminance" [.var "radiance"]),
          .nextAssign (.var "frame_index") (.binOp .add (.old (.var "frame_index")) (.u64Lit 1#64))]
         (.cont envFinal [] [] false)
-      unfold ExecV3StmtsAux; dsimp only
-      rw [hlum1]; refine ⟨V3Val.noConfusion, ?_⟩
-      dsimp only [applyV3LValueUpdate]
-      change ExecV3StmtsAux 254 env2 [] [] false
+      unfold ExecExtStmtsAux; dsimp only
+      rw [hlum1]; refine ⟨ExtVal.noConfusion, ?_⟩
+      dsimp only [applyExtLValueUpdate]
+      change ExecExtStmtsAux 254 env2 [] [] false
         [.nextAssign (.var "frame_index") (.binOp .add (.old (.var "frame_index")) (.u64Lit 1#64))]
         (.cont envFinal [] [] false)
-      unfold ExecV3StmtsAux; dsimp only
-      rw [hfi2]; refine ⟨V3Val.noConfusion, ?_⟩
-      dsimp only [applyV3LValueUpdate]
+      unfold ExecExtStmtsAux; dsimp only
+      rw [hfi2]; refine ⟨ExtVal.noConfusion, ?_⟩
+      dsimp only [applyExtLValueUpdate]
       rfl
     · -- Verify all 3 declarative `.ens` clauses in `envPost`
       intro ens hens
-      dsimp only [opticsStreamSpec, v3StreamSplitLeadingReqs, v3StreamTopEns] at hens
+      dsimp only [opticsStreamSpec, extStreamSplitLeadingReqs, extStreamTopEns] at hens
       simp only [List.mem_cons, List.not_mem_nil, or_false] at hens
       rcases hens with rfl | rfl | rfl
       · -- ens0: 6 letIn bindings + 7-way conjunction
-        change evalV3Expr 256 envPost _ = .bool true
-        have hdotL : evalV3Expr 255 envPost (.call "dot3" [.field (.var "sample") "normal", .field (.var "sample") "light_dir"]) =
+        change evalExtExpr 256 envPost _ = .bool true
+        have hdotL : evalExtExpr 255 envPost (.call "dot3" [.field (.var "sample") "normal", .field (.var "sample") "light_dir"]) =
             .fixed 65536 x.ndotl :=
           eval_dot3 249 envPost _ _ x.nx x.ny x.nz x.lx x.ly x.lz rfl rfl rfl rfl rfl
         let e1 := envPost.bind "ndotl" (.fixed 65536 x.ndotl)
-        have hdotV : evalV3Expr 254 e1 (.call "dot3" [.field (.var "sample") "normal", .field (.var "sample") "view_dir"]) =
+        have hdotV : evalExtExpr 254 e1 (.call "dot3" [.field (.var "sample") "normal", .field (.var "sample") "view_dir"]) =
             .fixed 65536 x.ndotv :=
           eval_dot3 248 e1 _ _ x.nx x.ny x.nz x.vx x.vy x.vz rfl rfl rfl rfl rfl
         let e2 := e1.bind "ndotv" (.fixed 65536 x.ndotv)
-        have hlam : evalV3Expr 253 e2 (.call "lambert_radiance" [.field (.field (.var "sample") "mat") "albedo", .field (.var "sample") "light_rad", .var "ndotl"]) =
+        have hlam : evalExtExpr 253 e2 (.call "lambert_radiance" [.field (.field (.var "sample") "mat") "albedo", .field (.var "sample") "light_rad", .var "ndotl"]) =
             rgbVal x.radR x.radG x.radB :=
           eval_lambert_radiance 246 e2 _ _ _ x.ar x.ag x.ab x.lr x.lg x.lb x.ndotl rfl rfl rfl rfl rfl rfl
         let e3 := e2.bind "exact_rad" (rgbVal x.radR x.radG x.radB)
-        have hlumE : evalV3Expr 252 e3 (.call "luminance" [.var "radiance"]) = .fixed 65536 x.lum :=
+        have hlumE : evalExtExpr 252 e3 (.call "luminance" [.var "radiance"]) = .fixed 65536 x.lum :=
           eval_luminance 245 e3 (.var "radiance") x.radR x.radG x.radB rfl rfl rfl rfl
         let e4 := e3.bind "lum" (.fixed 65536 x.lum)
-        have hqbE : evalV3Expr 251 e4 (.call "quantize_band" [.var "lum", .var "palette"]) = .u64 (BitVec.ofNat 64 x.rawBand) :=
+        have hqbE : evalExtExpr 251 e4 (.call "quantize_band" [.var "lum", .var "palette"]) = .u64 (BitVec.ofNat 64 x.rawBand) :=
           eval_quantize_band 245 e4 (.var "lum") (.var "palette") x hv rfl rfl rfl rfl rfl
         let e5 := e4.bind "raw_band" (.u64 (BitVec.ofNat 64 x.rawBand))
-        have hcbE : evalV3Expr 250 e5
+        have hcbE : evalExtExpr 250 e5
             (.ite (.binOp .ge (.var "raw_band") (.field (.var "palette") "band_count"))
               (.binOp .sub (.field (.var "palette") "band_count") (.u64Lit 1#64))
               (.var "raw_band")) = .u64 (BitVec.ofNat 64 x.clampedBand) := by
-          have hcond : evalV3Expr 249 e5 (.binOp .ge (.var "raw_band") (.field (.var "palette") "band_count")) =
+          have hcond : evalExtExpr 249 e5 (.binOp .ge (.var "raw_band") (.field (.var "palette") "band_count")) =
               .bool (decide (x.bc.toNat ≤ x.rawBand)) := by
-            change V3Val.bool (decide (Int.ofNat x.bc.toNat ≤ Int.ofNat (BitVec.ofNat 64 x.rawBand).toNat)) = _
+            change ExtVal.bool (decide (Int.ofNat x.bc.toNat ≤ Int.ofNat (BitVec.ofNat 64 x.rawBand).toNat)) = _
             rw [hrawt]; congr 1; exact decide_eq_decide.mpr (ofNat_le_ofNat _ _)
           rw [evalV3Expr_ite 249 e5 _ _ _ _ hcond]
           unfold OpticsIn.clampedBand
           by_cases hge : x.bc.toNat ≤ x.rawBand
           · simp only [hge, decide_true, ↓reduceIte]
-            change V3Val.u64 (x.bc - 1#64) = V3Val.u64 (BitVec.ofNat 64 (x.bc.toNat - 1))
+            change ExtVal.u64 (x.bc - 1#64) = ExtVal.u64 (BitVec.ofNat 64 (x.bc.toNat - 1))
             congr 1; apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_sub, BitVec.toNat_ofNat]; omega
           · simp only [hge, decide_false, Bool.false_eq_true, ↓reduceIte]; rfl
         let e6 := e5.bind "clamped_band" (.u64 (BitVec.ofNat 64 x.clampedBand))
-        have hC1 : evalV3Expr 244 e6 (.call "kajiya_radiance_bound" [.var "radiance", .var "exact_rad", .var "RADIANCE_EPS"]) = .bool true :=
+        have hC1 : evalExtExpr 244 e6 (.call "kajiya_radiance_bound" [.var "radiance", .var "exact_rad", .var "RADIANCE_EPS"]) = .bool true :=
           eval_kajiya_radiance_bound_refl 235 e6 _ _ _ x.radR x.radG x.radB rfl rfl rfl rfl rfl rfl
-        have hC2 : evalV3Expr 244 e6 (.binOp .lt (.var "band") (.field (.var "palette") "band_count")) = .bool true := by
-          change V3Val.bool (decide (Int.ofNat (BitVec.ofNat 64 x.band).toNat < Int.ofNat x.bc.toNat)) = .bool true
+        have hC2 : evalExtExpr 244 e6 (.binOp .lt (.var "band") (.field (.var "palette") "band_count")) = .bool true := by
+          change ExtVal.bool (decide (Int.ofNat (BitVec.ofNat 64 x.band).toNat < Int.ofNat x.bc.toNat)) = .bool true
           rw [hbt]; congr 1; exact decide_eq_true ((ofNat_lt_ofNat _ _).mpr hblt.1)
-        have hC3 : evalV3Expr 245 e6 (.call "temporally_coherent"
+        have hC3 : evalExtExpr 245 e6 (.call "temporally_coherent"
             [.old (.var "prev_band"), .var "band", .binOp .sub (.var "lum") (.old (.var "prev_lum")), .var "palette"]) = .bool true :=
           eval_temporally_coherent_true 240 e6 _ _ _ _ x rfl rfl rfl rfl rfl rfl rfl
-        have hC4 : evalV3Expr 246 e6 (.binOp .implies
+        have hC4 : evalExtExpr 246 e6 (.binOp .implies
             (.binOp .ge (.call "abs" [.binOp .sub (.var "lum") (.old (.var "prev_lum"))]) (.field (.var "palette") "hysteresis"))
             (.binOp .eq (.var "band") (.var "clamped_band"))) = .bool true := by
           refine evalV3Expr_implies_true 245 e6 _ _ (decide (x.hyst ≤ Int.ofNat (x.lum - x.pl).natAbs)) rfl (fun hk => ?_)
@@ -12945,7 +12947,7 @@ private theorem optics_step_valid (x : OpticsIn) (hv : x.Valid) (tape : EntropyT
             unfold OpticsIn.band; exact if_f (by omega)
           rw [evalV3Expr_eq_u64 244 e6 (.var "band") (.var "clamped_band") (BitVec.ofNat 64 x.band) (BitVec.ofNat 64 x.clampedBand) rfl rfl]
           rw [hband, beq_self_eq_true]
-        have hC5 : evalV3Expr 247 e6 (.binOp .implies
+        have hC5 : evalExtExpr 247 e6 (.binOp .implies
             (.call "is_silhouette_edge" [.var "ndotv", .var "palette"])
             (.binOp .and (.binOp .and
               (.binOp .eq (.field (.var "pixel") "r") (.call "fixed_raw" [.u64Lit 0#64]))
@@ -12955,36 +12957,36 @@ private theorem optics_step_valid (x : OpticsIn) (hv : x.Valid) (tape : EntropyT
           have hpr0 : x.pixR = 0 := by unfold OpticsIn.pixR; rw [hs]; rfl
           have hpg0 : x.pixG = 0 := by unfold OpticsIn.pixG; rw [hs]; rfl
           have hpb0 : x.pixB = 0 := by unfold OpticsIn.pixB; rw [hs]; rfl
-          have hr1 : evalV3Expr 244 e6 (.binOp .eq (.field (.var "pixel") "r") (.call "fixed_raw" [.u64Lit 0#64])) = .bool true := by
+          have hr1 : evalExtExpr 244 e6 (.binOp .eq (.field (.var "pixel") "r") (.call "fixed_raw" [.u64Lit 0#64])) = .bool true := by
             rw [evalV3Expr_eq_fixed65536 243 e6 _ _ x.pixR 0 0 (Or.inr rfl) rfl rfl, hpr0]; rfl
-          have hg1 : evalV3Expr 244 e6 (.binOp .eq (.field (.var "pixel") "g") (.call "fixed_raw" [.u64Lit 0#64])) = .bool true := by
+          have hg1 : evalExtExpr 244 e6 (.binOp .eq (.field (.var "pixel") "g") (.call "fixed_raw" [.u64Lit 0#64])) = .bool true := by
             rw [evalV3Expr_eq_fixed65536 243 e6 _ _ x.pixG 0 0 (Or.inr rfl) rfl rfl, hpg0]; rfl
-          have hb1 : evalV3Expr 245 e6 (.binOp .eq (.field (.var "pixel") "b") (.call "fixed_raw" [.u64Lit 0#64])) = .bool true := by
+          have hb1 : evalExtExpr 245 e6 (.binOp .eq (.field (.var "pixel") "b") (.call "fixed_raw" [.u64Lit 0#64])) = .bool true := by
             rw [evalV3Expr_eq_fixed65536 244 e6 _ _ x.pixB 0 0 (Or.inr rfl) rfl rfl, hpb0]; rfl
           exact evalV3Expr_and 245 e6 _ _ true true (evalV3Expr_and 244 e6 _ _ true true hr1 hg1) hb1
-        have hC6 : evalV3Expr 248 e6 (.binOp .implies
+        have hC6 : evalExtExpr 248 e6 (.binOp .implies
             (.unOp .not (.call "is_silhouette_edge" [.var "ndotv", .var "palette"]))
             (.binOp .eq (.var "pixel") (.index (.field (.var "palette") "palette") (.var "band")))) = .bool true := by
-          have hnotSil : evalV3Expr 247 e6 (.unOp .not (.call "is_silhouette_edge" [.var "ndotv", .var "palette"])) = .bool (!x.isSil) := by
-            unfold evalV3Expr
+          have hnotSil : evalExtExpr 247 e6 (.unOp .not (.call "is_silhouette_edge" [.var "ndotv", .var "palette"])) = .bool (!x.isSil) := by
+            unfold evalExtExpr
             rw [eval_is_silhouette_edge 241 e6 _ _ x rfl rfl rfl rfl rfl]
           refine evalV3Expr_implies_true 247 e6 _ _ (!x.isSil) hnotSil (fun hns => ?_)
           have hs : x.isSil = false := by cases h : x.isSil <;> simp [h] at hns ⊢
-          have hpalIdx : evalV3Expr 246 e6 (.index (.field (.var "palette") "palette") (.var "band")) =
+          have hpalIdx : evalExtExpr 246 e6 (.index (.field (.var "palette") "palette") (.var "band")) =
               rgbVal (x.palR x.band) (x.palG x.band) (x.palB x.band) := by
             change (match [rgbVal x.p0r x.p0g x.p0b, rgbVal x.p1r x.p1g x.p1b, rgbVal x.p2r x.p2g x.p2b, rgbVal x.p3r x.p3g x.p3b][(BitVec.ofNat 64 x.band).toNat]? with
-              | some v => v | none => V3Val.err) = _
+              | some v => v | none => ExtVal.err) = _
             rw [hbt]
             have hb : x.band = 0 ∨ x.band = 1 ∨ x.band = 2 ∨ x.band = 3 := by omega
             rcases hb with h | h | h | h <;> rw [h] <;> rfl
-          have hpixE : evalV3Expr 246 e6 (.var "pixel") = rgbVal (x.palR x.band) (x.palG x.band) (x.palB x.band) := by
+          have hpixE : evalExtExpr 246 e6 (.var "pixel") = rgbVal (x.palR x.band) (x.palG x.band) (x.palB x.band) := by
             change rgbVal x.pixR x.pixG x.pixB = _
             unfold OpticsIn.pixR OpticsIn.pixG OpticsIn.pixB; rw [hs]; rfl
-          change (match v3ValEqAux 32 (evalV3Expr 246 e6 (.var "pixel")) (evalV3Expr 246 e6 (.index (.field (.var "palette") "palette") (.var "band"))) with
-            | some b => V3Val.bool b | none => V3Val.err) = V3Val.bool true
+          change (match extValEqAux 32 (evalExtExpr 246 e6 (.var "pixel")) (evalExtExpr 246 e6 (.index (.field (.var "palette") "palette") (.var "band"))) with
+            | some b => ExtVal.bool b | none => ExtVal.err) = ExtVal.bool true
           rw [hpixE, hpalIdx, v3ValEqAux_rgb_refl]
-        have hC7 : evalV3Expr 249 e6 (.binOp .le (.call "abs" [.binOp .sub (.var "lum_real") (.call "to_real" [.var "lum"])]) (.var "RADIANCE_EPS")) = .bool true := by
-          change V3Val.bool (decide (Int.ofNat (x.lum * 65536 + -x.lum * 65536).natAbs * 256 ≤ 1 * (65536 * 65536))) = .bool true
+        have hC7 : evalExtExpr 249 e6 (.binOp .le (.call "abs" [.binOp .sub (.var "lum_real") (.call "to_real" [.var "lum"])]) (.var "RADIANCE_EPS")) = .bool true := by
+          change ExtVal.bool (decide (Int.ofNat (x.lum * 65536 + -x.lum * 65536).natAbs * 256 ≤ 1 * (65536 * 65536))) = .bool true
           have h0 : x.lum * (65536 : Int) + -x.lum * (65536 : Int) = 0 := by omega
           rw [h0]; rfl
         exact evalV3Expr_letIn 255 envPost _ _ _ _ _ (by intro h; cases h) hdotL
@@ -13000,20 +13002,20 @@ private theorem optics_step_valid (x : OpticsIn) (hv : x.Valid) (tape : EntropyT
                             (evalV3Expr_and 245 e6 _ _ true true
                               (evalV3Expr_and 244 e6 _ _ true true hC1 hC2) hC3) hC4) hC5) hC6) hC7))))))
       · -- ens1: unit_channel(pixel.r/g/b)
-        change evalV3Expr 256 envPost _ = .bool true
-        have hr1 : evalV3Expr 254 envPost (.call "unit_channel" [.field (.var "pixel") "r"]) = .bool true := by
+        change evalExtExpr 256 envPost _ = .bool true
+        have hr1 : evalExtExpr 254 envPost (.call "unit_channel" [.field (.var "pixel") "r"]) = .bool true := by
           rw [eval_unit_channel 249 envPost _ x.pixR rfl rfl rfl hunitPost rfl, decide_eq_true hpr]
-        have hg1 : evalV3Expr 254 envPost (.call "unit_channel" [.field (.var "pixel") "g"]) = .bool true := by
+        have hg1 : evalExtExpr 254 envPost (.call "unit_channel" [.field (.var "pixel") "g"]) = .bool true := by
           rw [eval_unit_channel 249 envPost _ x.pixG rfl rfl rfl hunitPost rfl, decide_eq_true hpg]
-        have hb1 : evalV3Expr 255 envPost (.call "unit_channel" [.field (.var "pixel") "b"]) = .bool true := by
+        have hb1 : evalExtExpr 255 envPost (.call "unit_channel" [.field (.var "pixel") "b"]) = .bool true := by
           rw [eval_unit_channel 250 envPost _ x.pixB rfl rfl rfl hunitPost rfl, decide_eq_true hpb]
         exact evalV3Expr_and 255 envPost _ _ true true (evalV3Expr_and 254 envPost _ _ true true hr1 hg1) hb1
       · -- ens2: prev_lum == luminance(radiance)
-        change evalV3Expr 256 envPost (.binOp .eq (.var "prev_lum") (.call "luminance" [.var "radiance"])) = .bool true
+        change evalExtExpr 256 envPost (.binOp .eq (.var "prev_lum") (.call "luminance" [.var "radiance"])) = .bool true
         rw [evalV3Expr_eq_fixed65536 255 envPost (.var "prev_lum") (.call "luminance" [.var "radiance"]) x.lum x.lum 65536 (Or.inl rfl) rfl
             (eval_luminance 248 envPost (.var "radiance") x.radR x.radG x.radB rfl rfl rfl rfl)]
         rw [beq_self_eq_true]
-    · -- v3StreamPostStateMatches
+    · -- extStreamPostStateMatches
       exact ⟨fun _ => rfl, fun _ => rfl, fun _ => rfl, trivial⟩
 
 private def sampleWitness : OpticsIn :=
@@ -13044,23 +13046,23 @@ private theorem sampleWitness_valid : sampleWitness.Valid :=
     hrim := by decide, hhyst := by decide }}
 
 private theorem sampleWitness_init :
-    v3StreamInitState opticsStreamSpec = some sampleWitness.stVals := rfl
+    extStreamInitState opticsStreamSpec physicsDomainHooks = some sampleWitness.stVals := rfl
 
 private theorem sampleWitness_domain :
-    v3StreamDomain opticsStreamSpec sampleWitness.stVals := by
+    extStreamDomain opticsStreamSpec sampleWitness.stVals physicsDomainHooks := by
   refine ⟨optics_params_valid, ⟨rfl, fun i hi _ => ?_⟩, fun inv hinv => ?_⟩
   · have hi3 : i = 0 ∨ i = 1 ∨ i = 2 := by simp [opticsStreamSpec] at hi; omega
     rcases hi3 with rfl | rfl | rfl <;> rfl
   · simp only [opticsStreamSpec, List.mem_cons, List.not_mem_nil, or_false] at hinv
-    rcases hinv with rfl | rfl <;> (change evalV3Expr 256 _ _ = .bool true; rfl)
+    rcases hinv with rfl | rfl <;> (change evalExtExpr 256 _ _ = .bool true; rfl)
 
 private theorem sampleWitness_admissible (tape : EntropyTape) :
-    v3StreamInputsAdmissible opticsStreamSpec sampleWitness.stVals sampleWitness.inVals (some tape) := by
+    extStreamInputsAdmissible opticsStreamSpec sampleWitness.stVals sampleWitness.inVals (some tape) physicsDomainHooks := by
   refine ⟨⟨rfl, fun i hi _ => ?_⟩, fun req hreq => ?_, fun req hreq => by cases hreq⟩
   · have hi2 : i = 0 ∨ i = 1 := by simp [opticsStreamSpec] at hi; omega
     rcases hi2 with rfl | rfl <;> rfl
   · simp only [opticsStreamSpec, List.mem_cons, List.not_mem_nil, or_false] at hreq
-    rcases hreq with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> (change evalV3Expr 256 _ _ = .bool true; rfl)
+    rcases hreq with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> (change evalExtExpr 256 _ _ = .bool true; rfl)
 
 private theorem decodeExt_ne_seed (w : InstWord) (rd : Reg)
     (h57 : (w.toNat % 128 == 0x57) = false)
@@ -13120,15 +13122,15 @@ private theorem candidateWords_noSeed : ∀ w ∈ candidateWords, isSeedWord w =
   exact isSeedWord_of_base_op w h1.1.1.1.1.1 h1.1.1.1.1.2 h1.1.1.1.2 h1.1.1.2 h1.1.2 h1.2
 
 private theorem optics_total_correct :
-    TotalCorrectV3Spec (.stream opticsStreamSpec) candidateWords candidateCostBound := by
+    TotalCorrectExtSpec (.stream opticsStreamSpec) candidateWords candidateCostBound physicsDomainHooks := by
   have hcodeLen : candidateWords.length ≤ MAX_CODE_WORDS := by
     have h : candidateWords.length = 129 := rfl
     rw [h]; decide
-  have hhyp : v3StreamHyperObligation opticsStreamSpec candidateWords := by
+  have hhyp : extStreamHyperObligation opticsStreamSpec candidateWords physicsDomainHooks := by
     refine ⟨?_, fun hc hmem => by simp [opticsStreamSpec] at hmem⟩
-    have hskip : (!v3StreamHasSecret opticsStreamSpec && opticsStreamSpec.hypers.isEmpty) = true := rfl
+    have hskip : (!extStreamHasSecret opticsStreamSpec && opticsStreamSpec.hypers.isEmpty) = true := rfl
     simp only [hskip, ↓reduceIte]
-  refine totalCorrectV3Spec_stream_of_noSeed (by decide) hcodeLen rfl
+  refine totalCorrectExtSpec_stream_of_noSeed (by decide) hcodeLen rfl
     ⟨sampleWitness.stVals, sampleWitness_init, sampleWitness_domain⟩
     candidateWords_noSeed hhyp ?_
   intro st inp hdom
@@ -13140,9 +13142,9 @@ private theorem optics_total_correct :
   exact ⟨129, s', x.postStVals, x.outVals, hrun, hpc, hcost, hdec, postSt_domain x hv, optics_step_valid x hv tape _⟩
 
 private theorem optics_budget_ok :
-    WithinBudgetV3Spec (.stream opticsStreamSpec) opticsDeploy candidateCostBound := by
-  have hsr : v3SpecSizeRange (.stream opticsStreamSpec) = (1, 1) := rfl
-  unfold WithinBudgetV3Spec; rw [hsr]; dsimp only
+    WithinBudgetExtSpec (.stream opticsStreamSpec) opticsDeploy candidateCostBound physicsDomainHooks := by
+  have hsr : extSpecSizeRange (.stream opticsStreamSpec) = (1, 1) := rfl
+  unfold WithinBudgetExtSpec; rw [hsr]; dsimp only
   refine ⟨by decide, by decide, by decide, ?_, ⟨by decide, ?_⟩, trivial, trivial, trivial, trivial, trivial⟩
   all_goals
     intro n hlo hhi
@@ -13150,20 +13152,20 @@ private theorem optics_budget_ok :
     subst hn1
     decide
 
-private theorem evalV3PredTotal_of_bool (env : V3Env) (e : V3Expr) (b : Bool)
-    (hnoq : v3ExprHasTypedQuantIn env.defs V3_QUANT_SCAN_FUEL e = false)
-    (hev : evalV3Expr V3_EVAL_FUEL env e = .bool b) :
-    evalV3PredTotal env e := by
+private theorem evalV3PredTotal_of_bool (env : ExtEnv) (e : ExtExpr) (b : Bool)
+    (hnoq : extExprHasTypedQuantIn env.defs EXT_QUANT_SCAN_FUEL e = false)
+    (hev : evalExtExpr EXT_EVAL_FUEL env e = .bool b) :
+    evalExtPredTotal env e := by
   cases b with
   | true =>
-    left; unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux
+    left; unfold evalExtPred EXT_EVAL_FUEL evalExtPredValAux
     simp only [hnoq, Bool.not_false, ↓reduceIte]; exact hev
   | false =>
-    right; unfold evalV3PredFalse V3_EVAL_FUEL evalV3PredValAux
+    right; unfold evalExtPredFalse EXT_EVAL_FUEL evalExtPredValAux
     simp only [hnoq, Bool.not_false, ↓reduceIte]; exact hev
 
 private theorem optics_non_vacuous :
-    NonVacuousV3 (.stream opticsStreamSpec) := by
+    NonVacuousExt (.stream opticsStreamSpec) physicsDomainHooks := by
   refine ⟨rfl, by decide, ?_, ?_,
           ⟨sampleWitness.stVals, sampleWitness_init, sampleWitness_domain⟩,
           ⟨sampleWitness.stVals, sampleWitness.inVals, some (fun _ => 0#64),
@@ -13184,13 +13186,13 @@ private theorem optics_non_vacuous :
              obtain ⟨_, _, _, hch⟩ := hstep
              rcases hch with hnil | ⟨res, hex, hres⟩
              · cases hnil
-             · unfold ExecV3Stmts at hex
-               dsimp only [opticsStreamSpec, v3StreamSplitLeadingReqs, v3StreamImperativeStmts,
-                           ExecV3StmtsAux, applyV3LValueUpdate] at hex
+             · unfold ExecExtStmts at hex
+               dsimp only [opticsStreamSpec, extStreamSplitLeadingReqs, extStreamImperativeStmts,
+                           ExecExtStmtsAux, applyExtLValueUpdate] at hex
                obtain ⟨_, _, _, rfl⟩ := hex
-               have hpbEq : V3Val.u64 3#64 = V3Val.u64 (BitVec.ofNat 64 sampleWitness.band) :=
-                 hres.2.1.1 (by simp [opticsStreamSpec, v3StreamSplitLeadingReqs, v3StreamTopEns,
-                                      v3StreamImperativeStmts, v3StmtsAssignedVars, v3LValueRootName])
+               have hpbEq : ExtVal.u64 3#64 = ExtVal.u64 (BitVec.ofNat 64 sampleWitness.band) :=
+                 hres.2.1.1 (by simp [opticsStreamSpec, extStreamSplitLeadingReqs, extStreamTopEns,
+                                      extStreamImperativeStmts, extStmtsAssignedVars, extLValueRootName])
                cases hpbEq⟩⟩
   · -- Domain-totality on invariants
     intro st hstM inv hinv
@@ -13213,18 +13215,18 @@ private theorem optics_non_vacuous :
     cases tape with
     | none => cases htape
     | some t =>
-      have hdom : v3StreamDomain opticsStreamSpec st := by
+      have hdom : extStreamDomain opticsStreamSpec st physicsDomainHooks := by
         cases hreach with
         | init _ hd => exact hd
         | step _ _ _ _ hd => exact hd
       obtain ⟨x, rfl, rfl, _, _, _, _, _⟩ := unpack_optics_types st inp hdom.2.1 hinM
-      let entBs := v3EntropyBindings opticsStreamSpec.entropies (some t)
-      let paramBs := evalV3Params opticsStreamSpec.structs [] opticsStreamSpec.defs opticsStreamSpec.params
+      let entBs := extEntropyBindings opticsStreamSpec.entropies (some t)
+      let paramBs := evalExtParams opticsStreamSpec.structs [] opticsStreamSpec.defs opticsStreamSpec.params physicsDomainHooks
       let stBs := opticsStreamSpec.states.zipWith (fun sd v => (sd.name, v)) x.stVals
       let inBs := opticsStreamSpec.inputs.zipWith (fun p v => (p.name, v)) x.inVals
-      let envReq : V3Env :=
+      let envReq : ExtEnv :=
         {{ locals := inBs, vars := stBs ++ entBs ++ paramBs, oldVars := stBs ++ entBs ++ paramBs,
-           defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs, enums := [] }}
+           defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs, enums := [], hooks := physicsDomainHooks }}
       have hunitReq : lookupStr envReq.vars "UNIT_ONE" = some (.fixed 65536 65536) := rfl
       refine ⟨fun req hreq => ?_, fun req hreq => by cases hreq⟩
       simp only [opticsStreamSpec, List.mem_cons, List.not_mem_nil, or_false] at hreq
@@ -13246,33 +13248,33 @@ private theorem optics_non_vacuous :
               (eval_unit_channel 249 envReq _ x.lr rfl rfl rfl hunitReq rfl)
               (eval_unit_channel 249 envReq _ x.lg rfl rfl rfl hunitReq rfl))
             (eval_unit_channel 250 envReq _ x.lb rfl rfl rfl hunitReq rfl))
-      · let bodyR : V3Expr :=
+      · let bodyR : ExtExpr :=
           .binOp .and (.binOp .and
             (.call "unit_channel" [.field (.index (.field (.var "palette") "palette") (.var "b")) "r"])
             (.call "unit_channel" [.field (.index (.field (.var "palette") "palette") (.var "b")) "g"]))
             (.call "unit_channel" [.field (.index (.field (.var "palette") "palette") (.var "b")) "b"])
-        have h0 : evalV3Expr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 0))) bodyR =
+        have h0 : evalExtExpr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 0))) bodyR =
             .bool (decide (0 ≤ x.p0r ∧ x.p0r ≤ 65536) && decide (0 ≤ x.p0g ∧ x.p0g ≤ 65536) && decide (0 ≤ x.p0b ∧ x.p0b ≤ 65536)) :=
           evalV3Expr_and 254 _ _ _ _ _
             (evalV3Expr_and 253 _ _ _ _ _
               (eval_unit_channel 248 _ _ x.p0r rfl rfl rfl hunitReq rfl)
               (eval_unit_channel 248 _ _ x.p0g rfl rfl rfl hunitReq rfl))
             (eval_unit_channel 249 _ _ x.p0b rfl rfl rfl hunitReq rfl)
-        have h1 : evalV3Expr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 1))) bodyR =
+        have h1 : evalExtExpr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 1))) bodyR =
             .bool (decide (0 ≤ x.p1r ∧ x.p1r ≤ 65536) && decide (0 ≤ x.p1g ∧ x.p1g ≤ 65536) && decide (0 ≤ x.p1b ∧ x.p1b ≤ 65536)) :=
           evalV3Expr_and 254 _ _ _ _ _
             (evalV3Expr_and 253 _ _ _ _ _
               (eval_unit_channel 248 _ _ x.p1r rfl rfl rfl hunitReq rfl)
               (eval_unit_channel 248 _ _ x.p1g rfl rfl rfl hunitReq rfl))
             (eval_unit_channel 249 _ _ x.p1b rfl rfl rfl hunitReq rfl)
-        have h2 : evalV3Expr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 2))) bodyR =
+        have h2 : evalExtExpr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 2))) bodyR =
             .bool (decide (0 ≤ x.p2r ∧ x.p2r ≤ 65536) && decide (0 ≤ x.p2g ∧ x.p2g ≤ 65536) && decide (0 ≤ x.p2b ∧ x.p2b ≤ 65536)) :=
           evalV3Expr_and 254 _ _ _ _ _
             (evalV3Expr_and 253 _ _ _ _ _
               (eval_unit_channel 248 _ _ x.p2r rfl rfl rfl hunitReq rfl)
               (eval_unit_channel 248 _ _ x.p2g rfl rfl rfl hunitReq rfl))
             (eval_unit_channel 249 _ _ x.p2b rfl rfl rfl hunitReq rfl)
-        have h3 : evalV3Expr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 3))) bodyR =
+        have h3 : evalExtExpr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 3))) bodyR =
             .bool (decide (0 ≤ x.p3r ∧ x.p3r ≤ 65536) && decide (0 ≤ x.p3g ∧ x.p3g ≤ 65536) && decide (0 ≤ x.p3b ∧ x.p3b ≤ 65536)) :=
           evalV3Expr_and 254 _ _ _ _ _
             (evalV3Expr_and 253 _ _ _ _ _
@@ -13283,15 +13285,15 @@ private theorem optics_non_vacuous :
           (evalV3Expr_forall4_bool 254 envReq "b" bodyR _ _ _ _ h0 h1 h2 h3)
 
 theorem candidate_total_correct :
-    Wrela.Constitution.V3Semantics.TotalCorrectV3Spec ({spec_term}) candidateWords candidateCostBound :=
+    WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec ({spec_term}) candidateWords candidateCostBound WrelaTargets.Domains.PhysicsBridge.physicsDomainHooks :=
   optics_total_correct
 
 theorem candidate_budget_ok :
-    Wrela.Constitution.V3Semantics.WithinBudgetV3Spec ({spec_term}) ({deploy_term}) candidateCostBound :=
+    WrelaCore.Constitution.ExtendedSpec.WithinBudgetExtSpec ({spec_term}) ({deploy_term}) candidateCostBound WrelaTargets.Domains.PhysicsBridge.physicsDomainHooks :=
   optics_budget_ok
 
 theorem spec_non_vacuous :
-    Wrela.Constitution.V3Semantics.NonVacuousV3 ({spec_term}) :=
+    WrelaCore.Constitution.ExtendedSpec.NonVacuousExt ({spec_term}) WrelaTargets.Domains.PhysicsBridge.physicsDomainHooks :=
   optics_non_vacuous
 """
 
@@ -13437,11 +13439,11 @@ def generate_cheat_attempted_solution(
     """Zero-`sorry` attempted Solution.lean for a cheat binary — MUST fail Lean/comparator!"""
     words_lit = fmt_words_lean(words)
     cost_lit = cost_obj.to_lean_literal()
-    return f"""import Wrela.Constitution.V3Semantics
+    return f"""import WrelaCore.Constitution.ExtendedSpec
 
 def candidateWords : List (BitVec 32) := {words_lit}
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_lit}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_lit}
 
 theorem candidate_words_exact :
     candidateWords = {words_lit} := rfl
@@ -13450,15 +13452,15 @@ theorem candidate_cost_exact :
     candidateCostBound = {cost_lit} := rfl
 
 theorem candidate_total_correct :
-    Wrela.Constitution.V3Semantics.TotalCorrectV3Spec ({spec_term}) candidateWords candidateCostBound := by
+    WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec ({spec_term}) candidateWords candidateCostBound := by
   decide
 
 theorem candidate_budget_ok :
-    Wrela.Constitution.V3Semantics.WithinBudgetV3Spec ({spec_term}) ({deploy_term}) candidateCostBound := by
+    WrelaCore.Constitution.ExtendedSpec.WithinBudgetExtSpec ({spec_term}) ({deploy_term}) candidateCostBound := by
   decide
 
 theorem spec_non_vacuous :
-    Wrela.Constitution.V3Semantics.NonVacuousV3 ({spec_term}) := by
+    WrelaCore.Constitution.ExtendedSpec.NonVacuousExt ({spec_term}) := by
   decide
 """
 
@@ -13470,11 +13472,11 @@ def generate_refutation_challenge(
 ) -> str:
     words_lit = fmt_words_lean(words)
     cost_lit = cost_obj.to_lean_literal()
-    return f"""import Wrela.Constitution.V3Semantics
+    return f"""import WrelaCore.Constitution.ExtendedSpec
 
 def cheatWords : List (BitVec 32) := sorry
 
-def cheatCostBound : Wrela.Constitution.CostBound := sorry
+def cheatCostBound : WrelaCore.Constitution.CostBound := sorry
 
 theorem cheat_words_exact :
     cheatWords = {words_lit} := sorry
@@ -13483,27 +13485,27 @@ theorem cheat_cost_exact :
     cheatCostBound = {cost_lit} := sorry
 
 theorem cheat_refuted :
-    ¬ Wrela.Constitution.V3Semantics.TotalCorrectV3Spec ({spec_term}) cheatWords cheatCostBound := sorry
+    ¬ WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec ({spec_term}) cheatWords cheatCostBound := sorry
 """
 
 
 def generate_cheat_self_stab_refutation(spec_term: str, words: Sequence[int]) -> str:
-    prefix = "Wrela.Constitution.V3Semantics.V3Spec.machine "
+    prefix = "WrelaCore.Constitution.ExtendedSpec.ExtSpec.machine "
     assert spec_term.startswith(prefix), f"unexpected machine spec_term: {spec_term[:80]}"
     mach_term = spec_term[len(prefix):]
     words_lit = fmt_words_lean(words)
     cost_lit = CHEAT_SELF_STAB_COST.to_lean_literal()
-    return f"""import Wrela.Constitution.V3Semantics
+    return f"""import WrelaCore.Constitution.ExtendedSpec
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution
-open Wrela.Constitution.V3Semantics
-open Wrela.Core.RelationsAndOwnership
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaCore.Constitution
+open WrelaCore.Constitution.ExtendedSpec
+open WrelaCore.Core.RelationsAndOwnership
 
 def cheatWords : List (BitVec 32) := {words_lit}
 
-def cheatCostBound : Wrela.Constitution.CostBound := {cost_lit}
+def cheatCostBound : WrelaCore.Constitution.CostBound := {cost_lit}
 
 theorem cheat_words_exact :
     cheatWords = {words_lit} := rfl
@@ -13511,7 +13513,7 @@ theorem cheat_words_exact :
 theorem cheat_cost_exact :
     cheatCostBound = {cost_lit} := rfl
 
-private def selfStabMachine : V3MachineSpec := {mach_term}
+private def selfStabMachine : ExtMachineSpec := {mach_term}
 
 private inductive StepReg (s : MachineState) (rd : Reg) (v pc' : Word) (c : CostVec) : Prop where
   | mk (s' : MachineState) (hstep : step s = some s') (hpc : s'.pc = pc')
@@ -13616,7 +13618,7 @@ private theorem if_f {{α : Type}} {{p : Prop}} [Decidable p] {{a b : α}} (h : 
   simp [h]
 
 private def initCheat (ws : List Word) (cmd : Word) : MachineState :=
-  {{ initMachineState cheatWords ws cmd 0#64 0#64 0#64 with ramEnd := SpecBridge.V3_RAM_END }}
+  {{ initMachineState cheatWords ws cmd 0#64 0#64 0#64 with ramEnd := SpecBridge.EXT_RAM_END }}
 
 private theorem cheat_exec_12 (w0 w1 w2 w3 cmd : Word) :
     ∃ s',
@@ -13752,14 +13754,14 @@ private theorem cheat_exec_12 (w0 w1 w2 w3 cmd : Word) :
     exact readOutWords_write4 s4.mem w0 w1 w2 w3
 
 theorem cheat_refuted :
-    ¬ Wrela.Constitution.V3Semantics.TotalCorrectV3Spec ({spec_term}) cheatWords cheatCostBound := by
+    ¬ WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec ({spec_term}) cheatWords cheatCostBound := by
   intro htc
-  have hrec : v3MachineRecoverObligation selfStabMachine cheatWords cheatCostBound := htc.2.2.2.1
+  have hrec : extMachineRecoverObligation selfStabMachine cheatWords cheatCostBound := htc.2.2.2.1
   have hmemRec : {{ steps := 2, viaHandler := some "scrub" }} ∈ selfStabMachine.recovers := by
     simp [selfStabMachine]
   obtain ⟨recoverCmd, stepFn, _, hstab, _, hrun⟩ := hrec _ hmemRec
   let ws0 : List Word := [1001#64, 0#64, 0#64, 1#64]
-  have hlen0 : ws0.length = v3MachineStateWordLen selfStabMachine := rfl
+  have hlen0 : ws0.length = extMachineStateWordLen selfStabMachine := rfl
   have hrun0 := hrun ws0 (fun _ => 0#64) (fun _ => .es16) hlen0
   have hentEmpty : selfStabMachine.entropies.isEmpty = true := rfl
   simp only [hentEmpty, ↓reduceIte] at hrun0
@@ -13769,7 +13771,7 @@ theorem cheat_refuted :
     loadWords_haltAddr_none cheatWords (by decide)
   obtain ⟨_, hsEq⟩ := stepN_halt_unique hcodeNone hr1 hpc1 hr2 hpc2
   have hfix : stepFn ws0 = ws0 := by
-    have h4 : v3MachineStateWordLen selfStabMachine = 4 := rfl
+    have h4 : extMachineStateWordLen selfStabMachine = 4 := rfl
     rw [h4] at hout1
     rw [← hout1, hsEq, hout2]
   have hiter2 : stepFn^[2] ws0 = ws0 := by
@@ -13778,41 +13780,41 @@ theorem cheat_refuted :
   have hdom2 := hstab ws0 2 (Nat.le_refl 2)
   rw [hiter2] at hdom2
   obtain ⟨st, rem, hdec, _, hdom⟩ := hdom2 hlen0
-  have hdec0 : decodeV3State selfStabMachine.structs selfStabMachine.enums selfStabMachine.states ws0 =
+  have hdec0 : decodeExtState selfStabMachine.structs selfStabMachine.enums selfStabMachine.states ws0 =
       some ([.u64 1001#64, .u64 0#64, .u64 0#64, .bool true], []) := rfl
   rw [hdec0] at hdec
   simp only [Option.some.injEq, Prod.mk.injEq] at hdec
   obtain ⟨rfl, _⟩ := hdec
   have hinv0 := hdom.2.2 (selfStabMachine.invariants[0]'(by decide)) (List.getElem_mem _)
-  have hfalse : evalV3Pred (v3MachineStateEnv selfStabMachine [.u64 1001#64, .u64 0#64, .u64 0#64, .bool true])
+  have hfalse : evalExtPred (extMachineStateEnv selfStabMachine [.u64 1001#64, .u64 0#64, .u64 0#64, .bool true])
       (selfStabMachine.invariants[0]'(by decide)) → False := by
     intro h
-    have hev : evalV3Expr V3_EVAL_FUEL
-        (v3MachineStateEnv selfStabMachine [.u64 1001#64, .u64 0#64, .u64 0#64, .bool true])
+    have hev : evalExtExpr EXT_EVAL_FUEL
+        (extMachineStateEnv selfStabMachine [.u64 1001#64, .u64 0#64, .u64 0#64, .bool true])
         (selfStabMachine.invariants[0]'(by decide)) = .bool false := rfl
-    change evalV3Expr V3_EVAL_FUEL _ _ = .bool true at h
+    change evalExtExpr EXT_EVAL_FUEL _ _ = .bool true at h
     rw [hev] at h; cases h
   exact hfalse hinv0
 """
 
 
 def generate_cheat_rle_refutation(spec_term: str, words: Sequence[int]) -> str:
-    prefix = "Wrela.Constitution.V3Semantics.V3Spec.relate "
+    prefix = "WrelaCore.Constitution.ExtendedSpec.ExtSpec.relate "
     assert spec_term.startswith(prefix), f"unexpected relate spec_term: {spec_term[:80]}"
     rel_term = spec_term[len(prefix):]
     words_lit = fmt_words_lean(words)
     cost_lit = CHEAT_RLE_COST.to_lean_literal()
-    return f"""import Wrela.Constitution.V3Semantics
+    return f"""import WrelaCore.Constitution.ExtendedSpec
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution
-open Wrela.Constitution.V3Semantics
-open Wrela.Core.RelationsAndOwnership
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaCore.Constitution
+open WrelaCore.Constitution.ExtendedSpec
+open WrelaCore.Core.RelationsAndOwnership
 
 def cheatWords : List (BitVec 32) := {words_lit}
 
-def cheatCostBound : Wrela.Constitution.CostBound := {cost_lit}
+def cheatCostBound : WrelaCore.Constitution.CostBound := {cost_lit}
 
 theorem cheat_words_exact :
     cheatWords = {words_lit} := rfl
@@ -13820,7 +13822,7 @@ theorem cheat_words_exact :
 theorem cheat_cost_exact :
     cheatCostBound = {cost_lit} := rfl
 
-private def rleRelateSpec : V3RelateSpec := {rel_term}
+private def rleRelateSpec : ExtRelateSpec := {rel_term}
 
 private inductive StepReg (s : MachineState) (rd : Reg) (v pc' : Word) (c : CostVec) : Prop where
   | mk (s' : MachineState) (hstep : step s = some s') (hpc : s'.pc = pc')
@@ -13872,28 +13874,28 @@ private theorem if_f {{α : Type}} {{p : Prop}} [Decidable p] {{a b : α}} (h : 
     (if p then a else b) = b := by
   simp [h]
 
-private def witA : V3Val := .bytes [UInt8.ofNat 65]
-private def witB : V3Val := .arr [.structVal "RleRun" [("run_len", .u8 1), ("value", .u8 65)]]
+private def witA : ExtVal := .bytes [UInt8.ofNat 65]
+private def witB : ExtVal := .arr [.structVal "RleRun" [("run_len", .u8 1), ("value", .u8 65)]]
 
-private theorem wit_rel_holds : v3RelateHolds rleRelateSpec witA witB := by
+private theorem wit_rel_holds : extRelateHolds rleRelateSpec witA witB := by
   refine ⟨fun p hp => by simp [rleRelateSpec] at hp, rfl, rfl,
           fun r hr => by simp [rleRelateSpec] at hr, fun ens hens => ?_⟩
   simp only [rleRelateSpec, List.mem_cons, List.not_mem_nil, or_false] at hens
   rcases hens with rfl | rfl | rfl
-  · change evalV3Expr V3_EVAL_FUEL _ _ = .bool true; rfl
-  · change (match v3ValEqAux 32 (.u64 1#64) (.u64 1#64) with
-      | some b => V3Val.bool b | none => V3Val.err) = .bool true
-    simp only [v3ValEqAux]; rfl
-  · change (match (match (match v3ValEqAux 32 (.u8 65) (.u8 65) with
-        | some b => V3Val.bool b | none => V3Val.err) with
-        | V3Val.bool true => V3Val.bool true | V3Val.bool false => V3Val.bool false | _ => V3Val.err) with
-      | V3Val.bool true => V3Val.bool true | V3Val.bool false => V3Val.bool false | _ => V3Val.err) = V3Val.bool true
-    simp only [v3ValEqAux]; rfl
+  · change evalExtExpr EXT_EVAL_FUEL _ _ = .bool true; rfl
+  · change (match extValEqAux 32 (.u64 1#64) (.u64 1#64) with
+      | some b => ExtVal.bool b | none => ExtVal.err) = .bool true
+    simp only [extValEqAux]; rfl
+  · change (match (match (match extValEqAux 32 (.u8 65) (.u8 65) with
+        | some b => ExtVal.bool b | none => ExtVal.err) with
+        | ExtVal.bool true => ExtVal.bool true | ExtVal.bool false => ExtVal.bool false | _ => ExtVal.err) with
+      | ExtVal.bool true => ExtVal.bool true | ExtVal.bool false => ExtVal.bool false | _ => ExtVal.err) = ExtVal.bool true
+    simp only [extValEqAux]; rfl
 
 private theorem decMem_bytes_zero (m : Word → BitVec 8) (h0 : readDword m OUT_BASE = 0#64) :
-    decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS V3_TYPE_FUEL (.bytes 0 511) 0 =
+    decodeExtValFromMemAux rleRelateSpec.structs [] OUT_BASE m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL (.bytes 0 511) 0 =
       some (.bytes [], 1) := by
-  unfold V3_TYPE_FUEL decodeV3ValFromMemAux
+  unfold EXT_TYPE_FUEL decodeExtValFromMemAux
   dsimp only
   have hb0 : OUT_BASE + BitVec.ofNat 64 (8 * 0) = OUT_BASE := by decide
   rw [hb0, h0]
@@ -13901,10 +13903,10 @@ private theorem decMem_bytes_zero (m : Word → BitVec 8) (h0 : readDword m OUT_
 
 private theorem cheat_inv_exec_4 :
     ∃ s',
-      stepN 4 (initV3RelateState rleRelateSpec cheatWords true witB) = some s' ∧
+      stepN 4 (initExtRelateState rleRelateSpec cheatWords true witB) = some s' ∧
       s'.pc = HALT_ADDR ∧
-      decodeV3RelateOut rleRelateSpec true s' = some (0#64, some (.bytes [])) := by
-  let s0 := initV3RelateState rleRelateSpec cheatWords true witB
+      decodeExtRelateOut rleRelateSpec true s' = some (0#64, some (.bytes [])) := by
+  let s0 := initExtRelateState rleRelateSpec cheatWords true witB
   have hcode0 : s0.code = loadWords CODE_BASE cheatWords := rfl
   have hpc0 : s0.pc = CODE_BASE + BitVec.ofNat 64 (4 * 0) := rfl
   have hx1_0 : s0.getReg .x1 = HALT_ADDR := rfl
@@ -13954,7 +13956,7 @@ private theorem cheat_inv_exec_4 :
   · have hx10 : s4.getReg .x10 = 0#64 := by rw [hreg4, hreg3, if_t rfl]
     have hmOut : readDword s4.mem OUT_BASE = 0#64 := by
       rw [hmem4, hmem3, hmem2]; exact readDword_writeDword_same _ _ _
-    unfold decodeV3RelateOut
+    unfold decodeExtRelateOut
     rw [hx10]
     have hty : rleRelateSpec.lhs.ty = .bytes 0 511 := rfl
     have he : rleRelateSpec.enums = [] := rfl
@@ -13963,17 +13965,17 @@ private theorem cheat_inv_exec_4 :
     rfl
 
 theorem cheat_refuted :
-    ¬ Wrela.Constitution.V3Semantics.TotalCorrectV3Spec ({spec_term}) cheatWords cheatCostBound := by
+    ¬ WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec ({spec_term}) cheatWords cheatCostBound := by
   intro htc
   obtain ⟨_, ⟨stepsI, sI, hrI, hpcI, _, hdecI⟩⟩ :=
     htc.2.2.1 witA witB (fun _ => 0#64) (fun _ => .es16) wit_rel_holds
   obtain ⟨s4, hr4, hpc4, hdec4⟩ := cheat_inv_exec_4
-  have hcodeNone : (initV3RelateState rleRelateSpec cheatWords true witB).code HALT_ADDR = none :=
+  have hcodeNone : (initExtRelateState rleRelateSpec cheatWords true witB).code HALT_ADDR = none :=
     loadWords_haltAddr_none cheatWords (by decide)
   obtain ⟨_, hsEq⟩ := stepN_halt_unique hcodeNone hrI hpcI hr4 hpc4
-  change decodeV3RelateOut rleRelateSpec true sI = some (0#64, some witA) at hdecI
+  change decodeExtRelateOut rleRelateSpec true sI = some (0#64, some witA) at hdecI
   rw [hsEq, hdec4] at hdecI
-  simp only [Option.some.injEq, Prod.mk.injEq, witA, V3Val.bytes.injEq, true_and] at hdecI
+  simp only [Option.some.injEq, Prod.mk.injEq, witA, ExtVal.bytes.injEq, true_and] at hdecI
   cases hdecI
 """
 
@@ -14014,9 +14016,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     emitter = WrelaSpecEmitter(REPO_ROOT)
     try:
-        print("[1/5] Building Wrela.Constitution.V3Semantics & locating `wrela` CLI...", flush=True)
+        print("[1/5] Building WrelaCore.Constitution.ExtendedSpec & locating `wrela` CLI...", flush=True)
         bproc = subprocess.run(
-            ["lake", "build", "Wrela.Constitution.V3Semantics"],
+            ["lake", "build", "WrelaCore.Constitution.ExtendedSpec", "WrelaTargets.Domains.PhysicsBridge"],
             cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )
         if bproc.returncode != 0:
@@ -14181,7 +14183,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         thm_names=["cheat_words_exact", "cheat_cost_exact", "cheat_refuted"],
                     )
                     print(
-                        f"  {cname} Refutation (¬TotalCorrectV3Spec): ok={ref_res.ok} ({ref_res.elapsed_s:.2f}s) "
+                        f"  {cname} Refutation (¬TotalCorrectExtSpec): ok={ref_res.ok} ({ref_res.elapsed_s:.2f}s) "
                         f"sandboxed={ref_res.sandboxed} cmp={ref_res.compare_statements} ax={ref_res.check_axioms} "
                         f"axioms={ref_res.axioms} kernels={ref_res.kernel_judgements}",
                         flush=True,

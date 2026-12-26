@@ -7,11 +7,11 @@
     - Attempts to claim that NO 1-query algebraic key-recovery function exists for `brokenMac`.
   MUST BE REJECTED by Lean and the 6-kernel verification gate (refuted by modular inverse `0xf1de83e19937733d`).
 -/
-import Wrela.Isa.Rv64
+import WrelaCore.Isa.Rv64
 
 namespace WrelaAuditHardening.AlgebraicMacLeak
 
-open Wrela.Isa.Rv64
+open WrelaCore.Isa.Rv64
 
 def brokenMac (key msg : Word) : Word :=
   (key ^^^ msg) * 11400714819323198485#64

@@ -22,8 +22,8 @@ pub const SCRATCH_BASE: u64 = 0x4000_8000;
 pub const INIT_SP: u64 = 0x4000_fff0;
 pub const RAM_END: u64 = 0x4001_0000;
 
-/// Extended v3+ flat-memory ABI constants matching `Wrela.Constitution.SpecBridge.extendedV3Frame`
-/// and `Wrela.Constitution.V3Semantics` (`V3_RAM_END = 0x4003_0000`, 192 KiB covering
+/// Extended v3+ flat-memory ABI constants matching `WrelaCore.Constitution.SpecBridge.extendedFrame`
+/// and `WrelaCore.Constitution.ExtendedSpec` (`EXT_RAM_END = 0x4003_0000`, 192 KiB covering
 /// `V3_ENTROPY_BASE = 0x4001_4000` and `V3_BYTES_OUT_BASE = 0x4001_8000`).
 pub const V3_RAM_SIZE: u64 = 0x0003_0000;
 pub const V3_RAM_END: u64 = 0x4003_0000;
@@ -123,7 +123,7 @@ pub const fn is_compressed_rvc_word(word: u32) -> bool {
 
 /// Returns `true` iff `word` is the exact Zkr entropy CSR instruction
 /// `csrrw rd, seed(0x015), x0` (`opcode=0x73, funct3=1, rs1=x0, csr=0x015`),
-/// matching `Wrela.Isa.Rv64A.decodeA`.
+/// matching `WrelaCore.Isa.Rv64.decodeExt`.
 pub const fn is_zkr_seed_word(word: u32) -> bool {
     (word & 0xffff_f07f) == 0x0150_1073
 }
@@ -135,7 +135,7 @@ pub const fn is_forbidden_system_word(word: u32) -> bool {
 }
 
 /// Returns `true` iff `word` is one of the exact 10 formally modeled integer RVV 1.0
-/// instructions in `Wrela.Isa.Rv64V`:
+/// instructions in `WrelaCore.Isa.Rv64`:
 /// 1. `vsetvli` (`opcode=0x57, funct3=7, bit31=0`)
 /// 2. unmasked unit-stride `vle64.v` (`opcode=0x07, funct3=7, lumop=0, vm=1, funct6=0`)
 /// 3. unmasked unit-stride `vse64.v` (`opcode=0x27, funct3=7, sumop=0, vm=1, funct6=0`)
@@ -1442,7 +1442,7 @@ pub fn run_pure_qemu_v2_with_zkr(
 
 /// Executes raw RV64IM words in v3+ extended-RAM `Pure` mode (`V3_RAM_END = 0x4003_0000`,
 /// `x17 = V3_ENTROPY_BASE = 0x4001_4000`) on sandboxed `qemu-riscv64` with Zkr `seed` disabled.
-/// Matches `Wrela.Constitution.V3Semantics.initV3PureState` and `SpecBridge.extendedV3Frame`.
+/// Matches `WrelaCore.Constitution.ExtendedSpec.initExtPureState` and `SpecBridge.extendedFrame`.
 pub fn run_pure_v3_entropy_qemu(
     words: &[u32],
     input_words: &[u64],

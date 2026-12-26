@@ -194,13 +194,13 @@ fn emits_stage2_checker_and_compiler_challenge_and_verifies_k1_slot() {
     let k1_words = [0x0000_0513u32, 0x0000_8067u32];
     let cost = CostBound::from_linear(2, 10, 0, 0, 0, 0, 0, 0);
     let lean = emit_checker_challenge_lean(&k1_words, &cost).unwrap();
-    assert!(lean.contains("def checkerCostBound : Wrela.Constitution.CostBound := sorry"));
-    assert!(lean.contains("Wrela.Constitution.CheckerSound checkerWords checkerCostBound"));
+    assert!(lean.contains("def checkerCostBound : WrelaCore.Constitution.CostBound := sorry"));
+    assert!(lean.contains("WrelaCore.Constitution.CheckerSound checkerWords checkerCostBound"));
     assert!(lean.contains("0x00000513#32, 0x00008067#32"));
 
     let comp_lean = emit_compiler_challenge_lean(&k1_words, &cost).unwrap();
-    assert!(comp_lean.contains("def compilerCostBound : Wrela.Constitution.CostBound := sorry"));
-    assert!(comp_lean.contains("Wrela.Constitution.CompilerSound compilerWords compilerCostBound"));
+    assert!(comp_lean.contains("def compilerCostBound : WrelaCore.Constitution.CostBound := sorry"));
+    assert!(comp_lean.contains("WrelaCore.Constitution.CompilerSound compilerWords compilerCostBound"));
 
     let seq = TEMP_COMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let cas_dir = std::env::temp_dir().join(format!(
@@ -270,7 +270,10 @@ fn c1_validate_stdlib_module_name_blocks_reserved_and_invalid_names() {
         "Std",
         "Lean",
         "Wrela",
-        "Wrela.Semantics",
+        "WrelaCore",
+        "WrelaTargets",
+        "WrelaCI",
+        "WrelaCore.Semantics",
         "Challenge",
         "Solution",
         "Core",
@@ -456,7 +459,7 @@ fn c2_h5_bwrap_sandbox_hides_env_secrets_masks_home_and_enforces_rw_and_ro() {
 fn h2_verify_challenge_and_solution_rejects_both_lean_and_export() {
     let err = verify_challenge_and_solution(
         Path::new("."),
-        "import Wrela.Constitution.Bridge\n",
+        "import WrelaCore.Constitution.Bridge\n",
         Some("theorem x : True := trivial\n"),
         Some(b"{}\n"),
         &[],
@@ -1110,7 +1113,7 @@ fn stage3_checker_wire_encoding_matches_bridge_lean_and_trojan_axiom_blocked_ear
     );
     let err = verify_challenge_and_solution(
         Path::new("/nonexistent_repo_should_not_be_invoked"),
-        "import Wrela.Constitution.Bridge\n",
+        "import WrelaCore.Constitution.Bridge\n",
         None,
         Some(trojan_ndjson.as_bytes()),
         &[],
@@ -1151,7 +1154,7 @@ fn audit_l9_guillemets_in_tcb_scanner_and_parent_deps_filtering() {
     ];
     let imports = vec![
         "Init".to_string(),
-        "Wrela.Semantics".to_string(),
+        "WrelaCore.Semantics".to_string(),
         "ParentB".to_string(),
         "ParentA.Sub".to_string(),
         "ParentB".to_string(),
@@ -1261,24 +1264,24 @@ fn wave0_wrela_oleans_fresh_checks_mtimes_and_missing_oleans() {
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&repo);
-    fs::create_dir_all(repo.join("Wrela/Constitution")).unwrap();
-    fs::create_dir_all(repo.join("Wrela/Isa")).unwrap();
-    fs::create_dir_all(repo.join(".lake/build/lib/lean/Wrela/Constitution")).unwrap();
+    fs::create_dir_all(repo.join("lean/core/WrelaCore/Constitution")).unwrap();
+    fs::create_dir_all(repo.join("lean/targets/WrelaTargets/Isa")).unwrap();
+    fs::create_dir_all(repo.join(".lake/build/lib/lean/WrelaCore/Constitution")).unwrap();
 
-    fs::write(repo.join("Wrela.lean"), "import Wrela.Constitution.Bridge\n").unwrap();
+    fs::write(repo.join("lean/core/WrelaCore.lean"), "import WrelaCore.Constitution.Bridge\n").unwrap();
     fs::write(repo.join("lakefile.toml"), "name = \"wrela\"\n").unwrap();
     fs::write(repo.join("lake-manifest.json"), "{\"packages\":[]}\n").unwrap();
     fs::write(repo.join("lean-toolchain"), "leanprover/lean4:v4.37.1\n").unwrap();
-    fs::write(repo.join("Wrela/Constitution/Bridge.lean"), "-- bridge\n").unwrap();
-    fs::write(repo.join("Wrela/Isa/Quantum.lean"), "-- unimported exotic\n").unwrap();
+    fs::write(repo.join("lean/core/WrelaCore/Constitution/Bridge.lean"), "-- bridge\n").unwrap();
+    fs::write(repo.join("lean/targets/WrelaTargets/Isa/Quantum.lean"), "-- unimported exotic\n").unwrap();
 
     // Missing .olean -> NOT fresh.
     assert!(!wrela_oleans_fresh(&repo));
 
     // Write .olean WITHOUT cryptographic manifest -> NOT fresh!
-    fs::write(repo.join(".lake/build/lib/lean/Wrela.olean"), b"olean").unwrap();
+    fs::write(repo.join(".lake/build/lib/lean/WrelaCore.olean"), b"olean").unwrap();
     fs::write(
-        repo.join(".lake/build/lib/lean/Wrela/Constitution/Bridge.olean"),
+        repo.join(".lake/build/lib/lean/WrelaCore/Constitution/Bridge.olean"),
         b"olean",
     )
     .unwrap();
@@ -1288,14 +1291,14 @@ fn wave0_wrela_oleans_fresh_checks_mtimes_and_missing_oleans() {
     record_trusted_olean_manifest(&repo, OleanTarget::Wrela).unwrap();
     assert!(wrela_oleans_fresh(&repo));
 
-    // Touching unimported exotic module MUST NOT invalidate v2 Wrela freshness!
-    fs::write(repo.join("Wrela/Isa/Quantum.lean"), "-- edited exotic\n").unwrap();
+    // Touching unimported exotic module MUST NOT invalidate WrelaCore freshness!
+    fs::write(repo.join("lean/targets/WrelaTargets/Isa/Quantum.lean"), "-- edited exotic\n").unwrap();
     assert!(wrela_oleans_fresh(&repo));
 
     // Tampering Bridge.olean and bumping its mtime MUST invalidate freshness (kills mtime-only poisoning)!
     std::thread::sleep(std::time::Duration::from_millis(20));
     fs::write(
-        repo.join(".lake/build/lib/lean/Wrela/Constitution/Bridge.olean"),
+        repo.join(".lake/build/lib/lean/WrelaCore/Constitution/Bridge.olean"),
         b"POISONED_OLEAN",
     )
     .unwrap();
@@ -1303,12 +1306,12 @@ fn wave0_wrela_oleans_fresh_checks_mtimes_and_missing_oleans() {
 
     // Restore valid olean, then edit Bridge.lean -> NOT fresh!
     fs::write(
-        repo.join(".lake/build/lib/lean/Wrela/Constitution/Bridge.olean"),
+        repo.join(".lake/build/lib/lean/WrelaCore/Constitution/Bridge.olean"),
         b"olean",
     )
     .unwrap();
     assert!(wrela_oleans_fresh(&repo));
-    fs::write(repo.join("Wrela/Constitution/Bridge.lean"), "-- bridge edited\n").unwrap();
+    fs::write(repo.join("lean/core/WrelaCore/Constitution/Bridge.lean"), "-- bridge edited\n").unwrap();
     assert!(!wrela_oleans_fresh(&repo));
 
     let _ = fs::remove_dir_all(&repo);

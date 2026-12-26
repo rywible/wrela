@@ -5,19 +5,19 @@
   Soundness discipline:
   - ZERO `sorry`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
 -/
-import Wrela.Isa.Rv64
-import Wrela.Semantics
-import Wrela.Constitution.Bridge
-import Wrela.Core.DataAndStreams
-import Wrela.Core.HyperProbReflect
+import WrelaCore.Isa.Rv64
+import WrelaCore.Semantics
+import WrelaCore.Constitution.Bridge
+import WrelaCore.Core.DataAndStreams
+import WrelaCore.Core.HyperProbReflect
 
 namespace V3Common
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution
-open Wrela.Core.DataAndStreams
-open Wrela.Core.HyperProbReflect
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaCore.Constitution
+open WrelaCore.Core.DataAndStreams
+open WrelaCore.Core.HyperProbReflect
 
 /-! ## Fetch & Basic Arithmetic Helpers -/
 

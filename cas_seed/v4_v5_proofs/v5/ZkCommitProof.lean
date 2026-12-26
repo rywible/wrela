@@ -1,17 +1,17 @@
 /-
   ZkCommitProof.lean:
   v5+ AC 4 — Zero-knowledge witness-hiding commitment 6-kernel proof matching
-  `specs/v5/zk_commit_proof.wrela` and `Wrela.Core.HyperProbReflect`
+  `specs/v5/zk_commit_proof.wrela` and `WrelaCore.Core.HyperProbReflect`
   (`xorCommit_complete`, `xorCommit_zkWitnessHiding`, `zkWitnessHiding_implies_tvZero`,
   and `leakyWitnessView_not_zkWitnessHiding`).
 
   Zero `sorry`, zero custom axioms, zero `native_decide` / `bv_decide`, zero floats.
 -/
-import Wrela.Core.HyperProbReflect
+import WrelaCore.Core.HyperProbReflect
 
 namespace WrelaV4V5.ZkCommit
 
-open Wrela.Core.HyperProbReflect
+open WrelaCore.Core.HyperProbReflect
 
 /-- Completeness: for every statement `stmt`, every valid witness `w` (`w.1 ^^^ w.2 = stmt`),
     and every entropy tape, the masked commitment transcript always passes verification! -/

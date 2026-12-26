@@ -4652,7 +4652,7 @@ fn build_v3_compose_output<'a>(
     let empty_arrs = HashMap::new();
 
     // Include BOTH `use` and deduplicated `spawn` child machines in `children` and
-    // `state_word_count` so `v3.rs` matches `V3Semantics.v3ComposeStateSize` and `v3_lower.rs`.
+    // `state_word_count` so `v3.rs` matches `ExtendedSpec.extComposeStateSize` and `v3_lower.rs`.
     let mut child_entries: Vec<(&str, &str, Span)> =
         Vec::with_capacity(comp.uses.len() + comp.spawns.len());
     let mut seen_child_aliases: BTreeSet<&str> = BTreeSet::new();

@@ -1,23 +1,23 @@
 /-
-  LiftV2ReceiptProof: 6-kernel-verified proof applying `Wrela.Constitution.Lift.totalCorrect_v2_to_v3`
+  LiftV2ReceiptProof: 6-kernel-verified proof applying `WrelaCore.Constitution.Lift.totalCorrect_lift`
   to lift a genuine v2 `search_argmin` RV64IM `TotalCorrect` proof (`V3BinWords.searchArgminV2Words`)
-  losslessly into `TotalCorrectV3`!
+  losslessly into `TotalCorrectLifted`!
 
   ZERO `sorry`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
 -/
-import Wrela.Isa.Rv64
-import Wrela.Semantics
-import Wrela.Constitution.Bridge
-import Wrela.Constitution.Lift
+import WrelaCore.Isa.Rv64
+import WrelaCore.Semantics
+import WrelaCore.Constitution.Bridge
+import WrelaCore.Constitution.Lift
 import V3BinWords
 import V3Common
 
 namespace V3Proofs.LiftV2Receipt
 
-open Wrela.Isa.Rv64
-open Wrela.Semantics
-open Wrela.Constitution
-open Wrela.Constitution.Lift
+open WrelaCore.Isa.Rv64
+open WrelaCore.Semantics
+open WrelaCore.Constitution
+open WrelaCore.Constitution.Lift
 open V3BinWords
 open V3Common
 
@@ -460,12 +460,12 @@ theorem searchArgminV2_nonVacuous : NonVacuous searchArgminV2Spec := by
     simp only [evalPred, evalExpr, evalCmp, EvalEnv.ofPure, List.getD_cons_zero, BitVec.ult, decide_eq_true_eq] at hlt
     exact Nat.lt_irrefl _ hlt
 
-/-- **Conservative v2 → v3 Receipt Lift (`Wrela.Constitution.Lift.totalCorrect_v2_to_v3`):**
-    lifts the genuine v2 `search_argmin` RV64IM binary receipt directly into `TotalCorrectV3`
+/-- **Conservative v2 → v3 Receipt Lift (`WrelaCore.Constitution.Lift.totalCorrect_lift`):**
+    lifts the genuine v2 `search_argmin` RV64IM binary receipt directly into `TotalCorrectLifted`
     without re-proving the binary! -/
 theorem searchArgminV2_lifted_to_v3 :
-    TotalCorrectV3 (liftSpecV2ToV3 searchArgminV2Spec) searchArgminV2Words searchArgminV2CostBound :=
-  totalCorrect_v2_to_v3 searchArgminV2Spec searchArgminV2Words searchArgminV2CostBound
+    TotalCorrectLifted (liftBaseSpec searchArgminV2Spec) searchArgminV2Words searchArgminV2CostBound :=
+  totalCorrect_lift searchArgminV2Spec searchArgminV2Words searchArgminV2CostBound
     searchArgminV2_totalCorrect
 
 end V3Proofs.LiftV2Receipt
