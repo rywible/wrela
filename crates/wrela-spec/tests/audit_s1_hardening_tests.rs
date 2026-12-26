@@ -1226,19 +1226,8 @@ fn section_3_5_productivity_tlv_wire_dos_and_truthful_audit() {
 
     // 7. Truthful & consistent Zoomable Controlled-English Audit
     // 7a. `at_most f of N faulty` MUST appear in Zoom Level 0 External Trust Boundary!
-    let bft_raw = include_str!("../../../specs/v4/bft_payment_cluster.wrela");
-    let bft_src = if bft_raw.contains("def valid_submitted") {
-        bft_raw.to_string()
-    } else {
-        bft_raw.replacen(
-            "async compose PaymentCluster {",
-            "def valid_submitted(r : TxRecord) -> Bool = r.amount > 0 && r.src != r.dst\n\
-             def committed(tid : U64) -> Bool = tid >= 0\n\n\
-             async compose PaymentCluster {",
-            1,
-        )
-    };
-    let bft = check_source(&bft_src, DEFAULTS).unwrap();
+    let bft_src = include_str!("../../../specs/v4/bft_payment_cluster.wrela");
+    let bft = check_source(bft_src, DEFAULTS).unwrap();
     let bft_z0 = bft.render_english_audit_zoomed(AuditZoom::Summary);
     assert!(
         bft_z0.contains("External Trust Boundary:") && bft_z0.contains("at most 1 of 4 faulty"),

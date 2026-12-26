@@ -67,32 +67,6 @@ fn all_58_repo_wrela_files_parse_cleanly() {
     }
 }
 
-fn load_bft_payment_cluster_for_test(raw: &str) -> String {
-    if raw.contains("def valid_submitted") {
-        raw.to_string()
-    } else {
-        raw.replacen(
-            "async compose PaymentCluster {",
-            "def valid_submitted(r : TxRecord) -> Bool = r.amount > 0 && r.src != r.dst\n\
-             def committed(tid : U64) -> Bool = tid >= 0\n\n\
-             async compose PaymentCluster {",
-            1,
-        )
-    }
-}
-
-fn load_repo_spec_for_test(path: &Path) -> String {
-    let raw = fs::read_to_string(path).unwrap();
-    if path
-        .file_name()
-        .is_some_and(|n| n == "bft_payment_cluster.wrela")
-    {
-        load_bft_payment_cluster_for_test(&raw)
-    } else {
-        raw
-    }
-}
-
 // ---------------------------------------------------------------------------
 // 2. ALL 11 v1/v2 specs + ALL 30 v3/v4/v5 specs (41/41) pass check_source
 // ---------------------------------------------------------------------------
@@ -115,22 +89,7 @@ fn all_41_valid_v1_v2_v3_v4_v5_specs_check_cleanly() {
 
     for path in &valid_files {
         let rel = path.strip_prefix(&root).unwrap_or(path);
-        let raw = fs::read_to_string(path).unwrap();
-        if path
-            .file_name()
-            .is_some_and(|n| n == "bft_payment_cluster.wrela")
-            && !raw.contains("def valid_submitted")
-        {
-            // Verify strict typechecking catches the pre-fix undeclared predicate in bft_payment_cluster.wrela!
-            assert!(
-                matches!(
-                    check_source(&raw, DEFAULTS),
-                    Err(SpecError::UnboundIdent { ref name, .. }) if name == "valid_submitted"
-                ),
-                "strict typechecker must reject undeclared `valid_submitted` in raw bft_payment_cluster.wrela"
-            );
-        }
-        let src = load_repo_spec_for_test(path);
+        let src = fs::read_to_string(path).unwrap();
         let checked = check_source(&src, DEFAULTS)
             .unwrap_or_else(|e| panic!("check_source failed on {}: {e}", rel.display()));
 
@@ -399,9 +358,7 @@ fn behavior_id_invariance_across_deploy_mutations_on_v3_v4_v5_specs() {
     assert_eq!(c_base.deploy_id, c_relabel.deploy_id);
 
     // 4b. PaymentCluster (bft_payment_cluster.wrela): mutate topology, telemetry, optimize, SLA, budget
-    let bft_base = load_bft_payment_cluster_for_test(include_str!(
-        "../../../specs/v4/bft_payment_cluster.wrela"
-    ));
+    let bft_base = include_str!("../../../specs/v4/bft_payment_cluster.wrela");
     let bft_topo = bft_base
         .replace("nodes           = 4", "nodes           = 7")
         .replace("replicas        = { seats: 4, ledger: 4 }", "replicas        = { seats: 7, ledger: 7 }")
@@ -409,7 +366,7 @@ fn behavior_id_invariance_across_deploy_mutations_on_v3_v4_v5_specs() {
     let bft_opt = bft_base
         .replace("require p99_latency <= 80 ms", "require p99_latency <= 40 ms")
         .replace("minimize total_cost", "minimize power_watts");
-    let cb_base = check_source(&bft_base, DEFAULTS).unwrap();
+    let cb_base = check_source(bft_base, DEFAULTS).unwrap();
     let cb_topo = check_source(&bft_topo, DEFAULTS).unwrap();
     let cb_opt = check_source(&bft_opt, DEFAULTS).unwrap();
 
@@ -542,9 +499,7 @@ fn secret_field_tracking_and_deploy_telemetry_topology_extraction() {
 
     // bft_payment_cluster: full topology + Pareto optimize + telemetry
     let bft = check_source(
-        &load_bft_payment_cluster_for_test(include_str!(
-            "../../../specs/v4/bft_payment_cluster.wrela"
-        )),
+        include_str!("../../../specs/v4/bft_payment_cluster.wrela"),
         DEFAULTS,
     )
     .unwrap();
@@ -752,7 +707,7 @@ fn audit_h_c1_m5_span_free_deploy_id_and_declassify_expr() {
 
     for path in &valid_files {
         let rel = path.strip_prefix(&root).unwrap_or(path);
-        let src = load_repo_spec_for_test(path);
+        let src = fs::read_to_string(path).unwrap();
         let commented = format!("# harmless prepended comment shifting every line and byte offset\n{src}");
 
         let base = check_source(&src, DEFAULTS)
@@ -1527,7 +1482,7 @@ fn audit_h_c7_m3_m4_zoomable_audit_hardening() {
     let mut valid_files = Vec::new();
     collect_wrela_files(&root.join("specs"), &mut valid_files);
     for path in &valid_files {
-        let src = load_repo_spec_for_test(path);
+        let src = fs::read_to_string(path).unwrap();
         let checked = check_source(&src, DEFAULTS).unwrap();
         assert_eq!(
             checked.english_audit,
@@ -1868,7 +1823,7 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
     for path in &valid_files {
         let rel = path.strip_prefix(&root).unwrap_or(path);
         let rel_str = rel.to_string_lossy();
-        let src = load_repo_spec_for_test(path);
+        let src = fs::read_to_string(path).unwrap();
         let checked = check_source(&src, DEFAULTS)
             .unwrap_or_else(|e| panic!("check_source failed on {rel_str}: {e}"));
 
@@ -2203,9 +2158,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
 
     // 9. Async Compose with recursive children, routes, exposedHandlers, exposedEffects (bft_payment_cluster.wrela)
     let bft = check_source(
-        &load_bft_payment_cluster_for_test(include_str!(
-            "../../../specs/v4/bft_payment_cluster.wrela"
-        )),
+        include_str!("../../../specs/v4/bft_payment_cluster.wrela"),
         DEFAULTS,
     )
     .unwrap();
@@ -2345,15 +2298,13 @@ fn v3_spec_lean_strict_deploy_and_label_invariance() {
     assert_ne!(co_base.deploy_id, co_critic.deploy_id);
 
     // 3. Compose topology, optimize, SLA, budget mutations (bft_payment_cluster.wrela)
-    let bft_base = load_bft_payment_cluster_for_test(include_str!(
-        "../../../specs/v4/bft_payment_cluster.wrela"
-    ));
+    let bft_base = include_str!("../../../specs/v4/bft_payment_cluster.wrela");
     let bft_mut = bft_base
         .replace("nodes           = 4", "nodes           = 7")
         .replace("budget steps <= 2048", "budget steps <= 4096")
         .replace("budget effects <= 8", "budget effects <= 16")
         .replace("minimize total_cost", "minimize power_watts");
-    let cb_base = check_source(&bft_base, DEFAULTS).unwrap();
+    let cb_base = check_source(bft_base, DEFAULTS).unwrap();
     let cb_mut = check_source(&bft_mut, DEFAULTS).unwrap();
     assert_eq!(
         cb_base.emit_v3_spec_lean().unwrap(),
@@ -2617,10 +2568,8 @@ fn audit_j1_c1_unsized_entropy_lowers_to_canonical_16_words() {
 
 #[test]
 fn audit_j1_c3_compose_valid_params_child_decls_and_route_arg_map() {
-    let bft_src = load_bft_payment_cluster_for_test(include_str!(
-        "../../../specs/v4/bft_payment_cluster.wrela"
-    ));
-    let bft = check_source(&bft_src, DEFAULTS).unwrap();
+    let bft_src = include_str!("../../../specs/v4/bft_payment_cluster.wrela");
+    let bft = check_source(bft_src, DEFAULTS).unwrap();
     let LoweredSpecV3::Compose(ref bc) = *bft.lowered_v3.as_ref().unwrap() else {
         panic!("expected Compose");
     };
@@ -2815,8 +2764,9 @@ fn audit_j1_h5_h4_imported_vocab_effects_extern_ports_and_vocab_invariants() {
 
 #[test]
 fn audit_j1_h6_rational_division_literals_inside_expressions_lower_to_rat_lit() {
-    // 1. `thermostat_ode.wrela`: `require abs(measured_temp - temp) <= 1 / 4` MUST lower `1 / 4`
-    //    to `RatLit { num: 1, den: 4 }` (NEVER integer floor division `BinOp(Div, 1, 4)` -> 0!).
+    // 1. `thermostat_ode.wrela`: verify `MAX_COOL_STEP = 1 / 4`, `MAX_HEAT_STEP = 1 / 2`,
+    //    `invariant ... 0 / 1`, and inline `require abs(measured_temp - temp) <= 1 / 4`
+    //    ALL lower to `RatLit` (NEVER integer floor division `BinOp(Div, 1, 4)` -> 0!).
     let thermo = check_source(
         include_str!("../../../specs/v5/thermostat_ode.wrela"),
         DEFAULTS,
@@ -2825,7 +2775,49 @@ fn audit_j1_h6_rational_division_literals_inside_expressions_lower_to_rat_lit() 
     let LoweredSpecV3::Machine(ref tm) = *thermo.lowered_v3.as_ref().unwrap() else {
         panic!("expected Machine");
     };
-    let handler = &tm.handlers[0];
+    let max_cool = tm
+        .params
+        .iter()
+        .find(|p| p.name == "MAX_COOL_STEP")
+        .expect("MAX_COOL_STEP param");
+    assert!(
+        expr_contains(&max_cool.val, &|n| {
+            matches!(n, LoweredV3Expr::RatLit { num: 1, den: 4 })
+        }),
+        "thermostat_ode MAX_COOL_STEP must lower to RatLit(1, 4)"
+    );
+    let has_zero_rat_inv = tm.invariants.iter().any(|inv| {
+        expr_contains(inv, &|n| {
+            matches!(n, LoweredV3Expr::RatLit { num: 0, den: 1 })
+        })
+    });
+    assert!(
+        has_zero_rat_inv,
+        "thermostat_ode invariants must contain RatLit(0, 1)"
+    );
+    // Inline regression check: `require abs(measured_temp - temp) <= 1 / 4` lowers `1 / 4` -> RatLit(1, 4)
+    let inline_thermo = check_source(
+        r#"
+machine inline_rat_require {
+  state durable temp : Real = 21 / 1
+  on step(measured_temp : Real) -> Result<Real, Reject> {
+    require abs(measured_temp - temp) <= 1 / 4
+    next temp = measured_temp
+    reply ok(measured_temp)
+  }
+}
+deploy inline_rat_require {
+  budget steps <= 64
+  budget effects <= 0
+}
+"#,
+        DEFAULTS,
+    )
+    .unwrap();
+    let LoweredSpecV3::Machine(ref itm) = *inline_thermo.lowered_v3.as_ref().unwrap() else {
+        panic!("expected Machine");
+    };
+    let handler = &itm.handlers[0];
     let has_quarter_rat = handler.stmts.iter().any(|st| match st {
         LoweredV3Stmt::Req(e) => {
             expr_contains(e, &|n| matches!(n, LoweredV3Expr::RatLit { num: 1, den: 4 }))
@@ -2834,7 +2826,7 @@ fn audit_j1_h6_rational_division_literals_inside_expressions_lower_to_rat_lit() 
     });
     assert!(
         has_quarter_rat,
-        "thermostat_ode require `abs(measured_temp - temp) <= 1 / 4` must contain RatLit(1, 4)"
+        "inline require `abs(measured_temp - temp) <= 1 / 4` must contain RatLit(1, 4)"
     );
     let has_int_div_quarter = handler.stmts.iter().any(|st| match st {
         LoweredV3Stmt::Req(e) => expr_contains(e, &|n| {
@@ -2852,7 +2844,7 @@ fn audit_j1_h6_rational_division_literals_inside_expressions_lower_to_rat_lit() 
     });
     assert!(
         !has_int_div_quarter,
-        "thermostat_ode `1 / 4` must NOT lower to integer floor division BinOp(Div, 1, 4)"
+        "inline `1 / 4` must NOT lower to integer floor division BinOp(Div, 1, 4)"
     );
 
     // `def heater_input` Ite branches: `1 / 1` and `0 / 1` -> RatLit!
@@ -2868,7 +2860,8 @@ fn audit_j1_h6_rational_division_literals_inside_expressions_lower_to_rat_lit() 
         matches!(n, LoweredV3Expr::RatLit { num: 0, den: 1 })
     }));
 
-    // 2. `fixed_sqrt.wrela`: `require eps >= 1 / 16384` -> `RatLit { num: 1, den: 16384 }`!
+    // 2. `fixed_sqrt.wrela`: `require eps >= 1 / 32` -> `RatLit { num: 1, den: 32 }`,
+    //    and `ensure ... (1 / 65536)` -> `RatLit { num: 1, den: 65536 }`!
     let fsqrt = check_source(
         include_str!("../../../specs/v4/fixed_sqrt.wrela"),
         DEFAULTS,
@@ -2879,7 +2872,12 @@ fn audit_j1_h6_rational_division_literals_inside_expressions_lower_to_rat_lit() 
     };
     assert!(fp.requires.iter().any(|r| {
         expr_contains(r, &|n| {
-            matches!(n, LoweredV3Expr::RatLit { num: 1, den: 16384 })
+            matches!(n, LoweredV3Expr::RatLit { num: 1, den: 32 })
+        })
+    }));
+    assert!(fp.ensures.iter().any(|e| {
+        expr_contains(e, &|n| {
+            matches!(n, LoweredV3Expr::RatLit { num: 1, den: 65536 })
         })
     }));
 
