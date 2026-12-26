@@ -1,5 +1,6 @@
-//! Static and dynamic 4-axis RV64IM + Zbb + RVV 1.0 + RV64A/FENCE/Zkr `CostVec` measurement
-//! matching `Wrela.Isa.Rv64.instrCost` and `Wrela.Isa.Rv64.instrCostExt` across all 88 instructions.
+//! Static and dynamic 4-axis RV64IM + Zbb + RVV 1.0 + RV64A/FENCE/FENCE.TSO/Zkr `CostVec`
+//! measurement matching `Wrela.Isa.Rv64.instrCost` and `Wrela.Isa.Rv64.instrCostExt` across all
+//! 89 instructions.
 //!
 //! Used by side-by-side spec comparison (`compare.rs`) to report exact per-step and cumulative
 //! `(alu, mem, branch, mul_div)` cost vectors alongside real `qemu-riscv64` execution outputs.
@@ -8,6 +9,15 @@ use wrela_gate::elf::{
     CODE_BASE, EFFECT_BASE, ElfMode, HALT_ADDR, IN_BASE, INIT_SP, OUT_BASE, RAM_BASE, RAM_SIZE,
 };
 use wrela_spec::CostVec;
+
+use crate::SplitMix64;
+
+/// Default deterministic entropy seed for Zkr `SEED` (`csrrw rd, 0x015, x0`) during dynamic cost
+/// measurement (`OPST = ES16 = 0b10` in bits `[31:30]`, 16-bit seeded entropy in bits `[15:0]`).
+pub const DEFAULT_ZKR_ENTROPY_SEED: u64 = 0x5eed_0015_cafe_babe;
+
+const FENCE_TSO_WORD: u32 = 0x8330_000f;
+const SEED_OPST_ES16_BITS: u64 = 0x8000_0000;
 
 const COST_ALU: CostVec = CostVec {
     alu: 1,
@@ -36,7 +46,7 @@ const COST_MUL_DIV: CostVec = CostVec {
 
 /// Classifies a single 32-bit RISC-V instruction word into its exact 4-axis `CostVec` increment
 /// matching `Wrela.Isa.Rv64.decode` + `decodeExt` + `instrCost` + `instrCostExt` across all
-/// 88 instructions (62 base RV64IM + 5 Zbb + 10 integer RVV 1.0 + 11 RV64A/FENCE/Zkr).
+/// 89 instructions (62 base RV64IM + 5 Zbb + 10 integer RVV 1.0 + 12 RV64A/FENCE/FENCE.TSO/Zkr).
 ///
 /// Returns `None` for any illegal or unrecognized instruction word (including illegal
 /// `opcode == 0x3b, funct7 == 0x01, funct3 ∈ {1, 2, 3}`).
@@ -131,8 +141,12 @@ pub const fn classify_rv64_word_cost(word: u32) -> Option<CostVec> {
             0x03 | 0x01 | 0x00 | 0x0c | 0x08 | 0x04 | 0x18 | 0x1c => Some(COST_MEM),
             _ => None,
         },
-        // FENCE (1)
-        0x0f if rd == 0 && funct3 == 0x0 && rs1 == 0 && ((word >> 28) & 0xf) == 0 => Some(COST_MEM),
+        // FENCE (`fm == 0`) and FENCE.TSO (`0x8330_000f`: `fm == 0x8, pred == 0x3, succ == 0x3`) (2)
+        0x0f if (rd == 0 && funct3 == 0x0 && rs1 == 0 && ((word >> 28) & 0xf) == 0)
+            || word == FENCE_TSO_WORD =>
+        {
+            Some(COST_MEM)
+        }
         // Zkr SEED (`csrrw rd, 0x015, x0`) (1)
         0x73 if funct3 == 0x1 && rs1 == 0 && imm12 == 0x015 => Some(COST_ALU),
         _ => None,
@@ -233,8 +247,16 @@ fn store_bytes(ram: &mut [u8], addr: u64, len: usize, val: u64) -> Option<()> {
     Some(())
 }
 
-const fn is_valid_vtype_e64_m1(vtypei: u32) -> bool {
-    (vtypei & 0x7) == 0 && ((vtypei >> 3) & 0x7) == 3 && ((vtypei >> 8) & 0x7) == 0
+/// Returns `true` iff `vtypei` selects `SEW = 64, LMUL = 1` with zero reserved bits `[10:8]`
+/// and any architectural `(vta, vma)` policy (`0x018` tu/mu, `0x058` ta/mu, `0x098` tu/ma,
+/// `0x0d8` ta/ma).
+pub const fn is_valid_vtype_e64_m1(vtypei: u32) -> bool {
+    let vlmul = vtypei & 0x7;
+    let vsew = (vtypei >> 3) & 0x7;
+    let _vta = (vtypei >> 6) & 0x1;
+    let _vma = (vtypei >> 7) & 0x1;
+    let reserved = (vtypei >> 8) & 0x7;
+    vlmul == 0 && vsew == 3 && reserved == 0
 }
 
 const fn is_configured_e64_m1(vill: bool, vtype: u32, vl: usize) -> bool {
@@ -245,19 +267,43 @@ const fn rvv_lane_active(vl: usize, v0_lo: u64, vm: bool, lane: usize) -> bool {
     lane < vl && (vm || (((v0_lo >> lane) & 1) == 1))
 }
 
+/// Formats a deterministic Zkr `SEED` CSR (`0x015`) word with `OPST = ES16` (`bits [31:30] = 0b10`)
+/// and 16 bits of conditioned entropy in `bits [15:0]`, matching `Wrela.Isa.Rv64.formatSeedWord`.
+pub const fn format_zkr_seed_es16(raw: u64) -> u64 {
+    SEED_OPST_ES16_BITS | (raw & 0xffff)
+}
+
 /// Measures the exact dynamic 4-axis `CostVec` of executing a verified RV64IM + Zbb +
-/// integer RVV 1.0 (`VLEN=128, SEW=64, LMUL=1`) + RV64A/FENCE binary under the Wrela
-/// flat-memory ABI (`Pure` or `Machine`).
+/// integer RVV 1.0 (`VLEN=128, SEW=64, LMUL=1`, `vta`/`vma` supported) +
+/// RV64A/FENCE/FENCE.TSO/Zkr binary under the Wrela flat-memory ABI (`Pure` or `Machine`).
 ///
-/// Enforces natural alignment (`addr.is_multiple_of(len as u64)`) and RAM bounds matching
-/// `Wrela.Isa.Rv64.isValidAlignedAddr`. Returns `None` cleanly if the binary executes an
-/// unrecognized/nondeterministic instruction (such as Zkr `seed`), traps (e.g. unaligned
-/// access or invalid RVV config), or exceeds `max_steps`.
+/// Uses `DEFAULT_ZKR_ENTROPY_SEED` for deterministic Zkr `SEED` execution. Enforces natural
+/// alignment (`addr.is_multiple_of(len as u64)`), RAM bounds, RISC-V A §8.3 `lrReservation`
+/// invalidation, and RVV 1.0 §6.1 `vill` non-trapping `vsetvli` semantics matching
+/// `Wrela.Isa.Rv64`. Returns `None` cleanly if the binary traps or exceeds `max_steps`.
 pub fn measure_rv64im_dynamic_cost(
     words: &[u32],
     input_words: &[u64],
     mode: ElfMode,
     max_steps: usize,
+) -> Option<CostVec> {
+    measure_rv64im_dynamic_cost_seeded(
+        words,
+        input_words,
+        mode,
+        max_steps,
+        DEFAULT_ZKR_ENTROPY_SEED,
+    )
+}
+
+/// Measures the exact dynamic 4-axis `CostVec` with an explicit deterministic `entropy_seed`
+/// for Zkr `SEED` (`csrrw rd, 0x015, x0`) instructions.
+pub fn measure_rv64im_dynamic_cost_seeded(
+    words: &[u32],
+    input_words: &[u64],
+    mode: ElfMode,
+    max_steps: usize,
+    entropy_seed: u64,
 ) -> Option<CostVec> {
     let mut ram = vec![0u8; RAM_SIZE as usize];
     for (idx, &w) in input_words.iter().enumerate() {
@@ -295,6 +341,7 @@ pub fn measure_rv64im_dynamic_cost(
     let mut vtype: u32 = 0;
     let mut vill: bool = true;
     let mut lr_reservation: Option<u64> = None;
+    let mut entropy_rng = SplitMix64::new(entropy_seed);
 
     let mut pc = CODE_BASE;
     let mut cost = CostVec::default();
@@ -327,32 +374,35 @@ pub fn measure_rv64im_dynamic_cost(
 
         match opcode {
             0x37 => {
-                // LUI
+                // LUI (base RV64I ALU: preserves lr_reservation)
                 regs[rd] = imm_u(word) as u64;
             }
             0x17 => {
-                // AUIPC
+                // AUIPC (base RV64I ALU: preserves lr_reservation)
                 regs[rd] = pc.wrapping_add(imm_u(word) as u64);
             }
             0x6f => {
-                // JAL
+                // JAL (clears lr_reservation per RISC-V A §8.3)
                 let target = pc.wrapping_add(imm_j(word) as u64);
                 if !target.is_multiple_of(4) {
                     return None;
                 }
                 regs[rd] = next_pc;
                 next_pc = target;
+                lr_reservation = None;
             }
             0x67 if funct3 == 0 => {
-                // JALR
+                // JALR (clears lr_reservation per RISC-V A §8.3)
                 let target = v1.wrapping_add(imm_i(word) as u64) & !1u64;
                 if !target.is_multiple_of(4) {
                     return None;
                 }
                 regs[rd] = next_pc;
                 next_pc = target;
+                lr_reservation = None;
             }
             0x63 => {
+                // ALL conditional branches clear lr_reservation (taken or not-taken) per RISC-V A §8.3.
                 let taken = match funct3 {
                     0x0 => v1 == v2,
                     0x1 => v1 != v2,
@@ -369,8 +419,10 @@ pub fn measure_rv64im_dynamic_cost(
                     }
                     next_pc = target;
                 }
+                lr_reservation = None;
             }
             0x03 => {
+                // ALL base loads clear lr_reservation per RISC-V A §8.3.
                 let addr = v1.wrapping_add(imm_i(word) as u64);
                 let val = match funct3 {
                     0x0 => sign_extend(load_bytes(&ram, addr, 1)?, 8) as u64,
@@ -383,8 +435,10 @@ pub fn measure_rv64im_dynamic_cost(
                     _ => return None,
                 };
                 regs[rd] = val;
+                lr_reservation = None;
             }
             0x23 => {
+                // ALL base stores clear lr_reservation per RISC-V A §8.3.
                 let addr = v1.wrapping_add(imm_s(word) as u64);
                 let len = match funct3 {
                     0x0 => 1,
@@ -399,6 +453,7 @@ pub fn measure_rv64im_dynamic_cost(
             0x13 => {
                 let imm = imm_i(word);
                 let shamt = (word >> 20) & 0x3f;
+                let mut is_zbb = false;
                 let res = match funct3 {
                     0x0 => v1.wrapping_add(imm as u64),
                     0x2 => u64::from((v1 as i64) < imm),
@@ -407,17 +462,30 @@ pub fn measure_rv64im_dynamic_cost(
                     0x6 => v1 | (imm as u64),
                     0x7 => v1 & (imm as u64),
                     0x1 if funct6 == 0x00 => v1.wrapping_shl(shamt),
-                    // Zbb: clz, ctz, cpop
-                    0x1 if imm12 == 0x600 => u64::from(v1.leading_zeros()),
-                    0x1 if imm12 == 0x601 => u64::from(v1.trailing_zeros()),
-                    0x1 if imm12 == 0x602 => u64::from(v1.count_ones()),
+                    // Zbb: clz, ctz, cpop (non-base-I: clear lr_reservation per RISC-V A §8.3)
+                    0x1 if imm12 == 0x600 => {
+                        is_zbb = true;
+                        u64::from(v1.leading_zeros())
+                    }
+                    0x1 if imm12 == 0x601 => {
+                        is_zbb = true;
+                        u64::from(v1.trailing_zeros())
+                    }
+                    0x1 if imm12 == 0x602 => {
+                        is_zbb = true;
+                        u64::from(v1.count_ones())
+                    }
                     0x5 if funct6 == 0x00 => v1.wrapping_shr(shamt),
                     0x5 if funct6 == 0x10 => ((v1 as i64).wrapping_shr(shamt)) as u64,
                     _ => return None,
                 };
                 regs[rd] = res;
+                if is_zbb {
+                    lr_reservation = None;
+                }
             }
             0x1b => {
+                // Base RV64I W-type I-ALU (preserves lr_reservation)
                 let imm = imm_i(word) as i32;
                 let shamt = (word >> 20) & 0x1f;
                 let res32: i32 = match funct3 {
@@ -430,6 +498,7 @@ pub fn measure_rv64im_dynamic_cost(
                 regs[rd] = (res32 as i64) as u64;
             }
             0x33 => {
+                let clears_lr = funct7 == 0x01 || funct7 == 0x05;
                 let res = match (funct7, funct3) {
                     (0x00, 0x0) => v1.wrapping_add(v2),
                     (0x20, 0x0) => v1.wrapping_sub(v2),
@@ -441,10 +510,10 @@ pub fn measure_rv64im_dynamic_cost(
                     (0x20, 0x5) => ((v1 as i64).wrapping_shr((v2 & 0x3f) as u32)) as u64,
                     (0x00, 0x6) => v1 | v2,
                     (0x00, 0x7) => v1 & v2,
-                    // Zbb: minu, maxu
+                    // Zbb: minu, maxu (clear lr_reservation)
                     (0x05, 0x5) => v1.min(v2),
                     (0x05, 0x7) => v1.max(v2),
-                    // RV64M
+                    // RV64M: MUL/DIV/REM (clear lr_reservation per RISC-V A §8.3)
                     (0x01, 0x0) => v1.wrapping_mul(v2),
                     (0x01, 0x1) => {
                         ((((v1 as i64) as i128).wrapping_mul((v2 as i64) as i128)) >> 64) as u64
@@ -480,8 +549,12 @@ pub fn measure_rv64im_dynamic_cost(
                     _ => return None,
                 };
                 regs[rd] = res;
+                if clears_lr {
+                    lr_reservation = None;
+                }
             }
             0x3b => {
+                let clears_lr = funct7 == 0x01;
                 let a32 = v1 as i32;
                 let b32 = v2 as i32;
                 let u1 = v1 as u32;
@@ -492,6 +565,7 @@ pub fn measure_rv64im_dynamic_cost(
                     (0x00, 0x1) => u1.wrapping_shl(u2 & 0x1f) as i32,
                     (0x00, 0x5) => u1.wrapping_shr(u2 & 0x1f) as i32,
                     (0x20, 0x5) => a32.wrapping_shr(u2 & 0x1f),
+                    // RV64M W-type: MULW/DIVW/DIVUW/REMW/REMUW (clear lr_reservation per RISC-V A §8.3)
                     (0x01, 0x0) => a32.wrapping_mul(b32),
                     (0x01, 0x4) => {
                         if b32 == 0 {
@@ -516,8 +590,11 @@ pub fn measure_rv64im_dynamic_cost(
                     _ => return None,
                 };
                 regs[rd] = (res32 as i64) as u64;
+                if clears_lr {
+                    lr_reservation = None;
+                }
             }
-            // RVV 1.0 unit-stride 64-bit load (`vle64.v`)
+            // RVV 1.0 unit-stride 64-bit load (`vle64.v`) (clears lr_reservation)
             0x07 if funct3 == 0x7 && rs2 == 0 && funct6 == 0 => {
                 if !is_configured_e64_m1(vill, vtype, vl) || (!vm && rd == 0) {
                     return None;
@@ -538,8 +615,9 @@ pub fn measure_rv64im_dynamic_cost(
                     old.1
                 };
                 vregs[rd] = (l0, l1);
+                lr_reservation = None;
             }
-            // RVV 1.0 unit-stride 64-bit store (`vse64.v`)
+            // RVV 1.0 unit-stride 64-bit store (`vse64.v`) (clears lr_reservation)
             0x27 if funct3 == 0x7 && rs2 == 0 && funct6 == 0 => {
                 if !is_configured_e64_m1(vill, vtype, vl) {
                     return None;
@@ -563,107 +641,127 @@ pub fn measure_rv64im_dynamic_cost(
                 lr_reservation = None;
             }
             // RVV 1.0 OP-V: vsetvli, vadd.vv, vsub.vv, vmul.vv, vredsum.vs, vmv.x.s, vmv.v.x, vmv.v.i
-            0x57 => match funct3 {
-                0x7 if ((word >> 31) & 0x1) == 0 => {
-                    let vtypei = (word >> 20) & 0x7ff;
-                    if !is_valid_vtype_e64_m1(vtypei) {
-                        return None;
-                    }
-                    let new_vl = if rs1 != 0 {
-                        v1.min(2) as usize
-                    } else if rd != 0 {
-                        2
-                    } else if is_configured_e64_m1(vill, vtype, vl) {
-                        vl
-                    } else {
-                        return None;
-                    };
-                    regs[rd] = new_vl as u64;
-                    vtype = vtypei;
-                    vl = new_vl;
-                    vill = false;
-                }
-                0x0 if funct6 == 0x00 || funct6 == 0x02 => {
-                    if !is_configured_e64_m1(vill, vtype, vl) || (!vm && rd == 0) {
-                        return None;
-                    }
-                    let act0 = rvv_lane_active(vl, vregs[0].0, vm, 0);
-                    let act1 = rvv_lane_active(vl, vregs[0].0, vm, 1);
-                    let a = vregs[rs2];
-                    let b = vregs[rs1];
-                    let old = vregs[rd];
-                    let (l0, l1) = if funct6 == 0x00 {
-                        (
-                            if act0 { a.0.wrapping_add(b.0) } else { old.0 },
-                            if act1 { a.1.wrapping_add(b.1) } else { old.1 },
-                        )
-                    } else {
-                        (
-                            if act0 { a.0.wrapping_sub(b.0) } else { old.0 },
-                            if act1 { a.1.wrapping_sub(b.1) } else { old.1 },
-                        )
-                    };
-                    vregs[rd] = (l0, l1);
-                }
-                0x2 if funct6 == 0x25 => {
-                    if !is_configured_e64_m1(vill, vtype, vl) || (!vm && rd == 0) {
-                        return None;
-                    }
-                    let act0 = rvv_lane_active(vl, vregs[0].0, vm, 0);
-                    let act1 = rvv_lane_active(vl, vregs[0].0, vm, 1);
-                    let a = vregs[rs2];
-                    let b = vregs[rs1];
-                    let old = vregs[rd];
-                    let l0 = if act0 { a.0.wrapping_mul(b.0) } else { old.0 };
-                    let l1 = if act1 { a.1.wrapping_mul(b.1) } else { old.1 };
-                    vregs[rd] = (l0, l1);
-                }
-                0x2 if funct6 == 0x00 => {
-                    if !is_configured_e64_m1(vill, vtype, vl) {
-                        return None;
-                    }
-                    if vl > 0 {
-                        let init = vregs[rs1].0;
-                        let src = vregs[rs2];
-                        let add0 = if rvv_lane_active(vl, vregs[0].0, vm, 0) {
-                            src.0
+            // All RVV instructions clear lr_reservation per RISC-V A §8.3.
+            0x57 => {
+                match funct3 {
+                    0x7 if ((word >> 31) & 0x1) == 0 => {
+                        let vtypei = (word >> 20) & 0x7ff;
+                        // Per RVV 1.0 §6.1 & `Wrela.Isa.Rv64.execExt`: unsupported `vtypei`
+                        // (or `vsetvli x0, x0, vtypei` while unconfigured) does NOT trap — it
+                        // sets `vill = true, vtype = 0, vl = 0, rd = 0` and advances PC.
+                        if !is_valid_vtype_e64_m1(vtypei) {
+                            regs[rd] = 0;
+                            vtype = 0;
+                            vl = 0;
+                            vill = true;
+                        } else if rs1 != 0 {
+                            let new_vl = v1.min(2) as usize;
+                            regs[rd] = new_vl as u64;
+                            vtype = vtypei;
+                            vl = new_vl;
+                            vill = false;
+                        } else if rd != 0 {
+                            regs[rd] = 2;
+                            vtype = vtypei;
+                            vl = 2;
+                            vill = false;
+                        } else if is_configured_e64_m1(vill, vtype, vl) {
+                            regs[rd] = vl as u64;
+                            vtype = vtypei;
+                            vill = false;
                         } else {
-                            0
-                        };
-                        let add1 = if rvv_lane_active(vl, vregs[0].0, vm, 1) {
-                            src.1
+                            regs[rd] = 0;
+                            vtype = 0;
+                            vl = 0;
+                            vill = true;
+                        }
+                    }
+                    0x0 if funct6 == 0x00 || funct6 == 0x02 => {
+                        if !is_configured_e64_m1(vill, vtype, vl) || (!vm && rd == 0) {
+                            return None;
+                        }
+                        let act0 = rvv_lane_active(vl, vregs[0].0, vm, 0);
+                        let act1 = rvv_lane_active(vl, vregs[0].0, vm, 1);
+                        let a = vregs[rs2];
+                        let b = vregs[rs1];
+                        let old = vregs[rd];
+                        let (l0, l1) = if funct6 == 0x00 {
+                            (
+                                if act0 { a.0.wrapping_add(b.0) } else { old.0 },
+                                if act1 { a.1.wrapping_add(b.1) } else { old.1 },
+                            )
                         } else {
-                            0
+                            (
+                                if act0 { a.0.wrapping_sub(b.0) } else { old.0 },
+                                if act1 { a.1.wrapping_sub(b.1) } else { old.1 },
+                            )
                         };
-                        vregs[rd].0 = init.wrapping_add(add0).wrapping_add(add1);
+                        vregs[rd] = (l0, l1);
                     }
-                }
-                0x2 if funct6 == 0x10 && vm && rs1 == 0 => {
-                    if !is_configured_e64_m1(vill, vtype, vl) {
-                        return None;
+                    0x2 if funct6 == 0x25 => {
+                        if !is_configured_e64_m1(vill, vtype, vl) || (!vm && rd == 0) {
+                            return None;
+                        }
+                        let act0 = rvv_lane_active(vl, vregs[0].0, vm, 0);
+                        let act1 = rvv_lane_active(vl, vregs[0].0, vm, 1);
+                        let a = vregs[rs2];
+                        let b = vregs[rs1];
+                        let old = vregs[rd];
+                        let l0 = if act0 { a.0.wrapping_mul(b.0) } else { old.0 };
+                        let l1 = if act1 { a.1.wrapping_mul(b.1) } else { old.1 };
+                        vregs[rd] = (l0, l1);
                     }
-                    regs[rd] = vregs[rs2].0;
-                }
-                0x4 if funct6 == 0x17 && vm && rs2 == 0 => {
-                    if !is_configured_e64_m1(vill, vtype, vl) {
-                        return None;
+                    0x2 if funct6 == 0x00 => {
+                        if !is_configured_e64_m1(vill, vtype, vl) {
+                            return None;
+                        }
+                        if vl > 0 {
+                            let init = vregs[rs1].0;
+                            let src = vregs[rs2];
+                            let add0 = if rvv_lane_active(vl, vregs[0].0, vm, 0) {
+                                src.0
+                            } else {
+                                0
+                            };
+                            let add1 = if rvv_lane_active(vl, vregs[0].0, vm, 1) {
+                                src.1
+                            } else {
+                                0
+                            };
+                            vregs[rd].0 = init.wrapping_add(add0).wrapping_add(add1);
+                        }
                     }
-                    let old = vregs[rd];
-                    vregs[rd] = (if 0 < vl { v1 } else { old.0 }, if 1 < vl { v1 } else { old.1 });
-                }
-                0x3 if funct6 == 0x17 && vm && rs2 == 0 => {
-                    if !is_configured_e64_m1(vill, vtype, vl) {
-                        return None;
+                    0x2 if funct6 == 0x10 && vm && rs1 == 0 => {
+                        if !is_configured_e64_m1(vill, vtype, vl) {
+                            return None;
+                        }
+                        regs[rd] = vregs[rs2].0;
                     }
-                    let val = sign_extend(rs1 as u64, 5) as u64;
-                    let old = vregs[rd];
-                    vregs[rd] = (
-                        if 0 < vl { val } else { old.0 },
-                        if 1 < vl { val } else { old.1 },
-                    );
+                    0x4 if funct6 == 0x17 && vm && rs2 == 0 => {
+                        if !is_configured_e64_m1(vill, vtype, vl) {
+                            return None;
+                        }
+                        let old = vregs[rd];
+                        vregs[rd] = (
+                            if 0 < vl { v1 } else { old.0 },
+                            if 1 < vl { v1 } else { old.1 },
+                        );
+                    }
+                    0x3 if funct6 == 0x17 && vm && rs2 == 0 => {
+                        if !is_configured_e64_m1(vill, vtype, vl) {
+                            return None;
+                        }
+                        let val = sign_extend(rs1 as u64, 5) as u64;
+                        let old = vregs[rd];
+                        vregs[rd] = (
+                            if 0 < vl { val } else { old.0 },
+                            if 1 < vl { val } else { old.1 },
+                        );
+                    }
+                    _ => return None,
                 }
-                _ => return None,
-            },
+                lr_reservation = None;
+            }
             // RV64A 64-bit atomics: lr.d, sc.d, amoswap/add/and/or/xor/minu/maxu.d
             0x2f if funct3 == 0x3 => {
                 let addr = v1;
@@ -703,8 +801,23 @@ pub fn measure_rv64im_dynamic_cost(
                     _ => return None,
                 }
             }
-            // FENCE
-            0x0f if rd == 0 && funct3 == 0x0 && rs1 == 0 && ((word >> 28) & 0xf) == 0 => {}
+            // FENCE & FENCE.TSO (clear lr_reservation per `Wrela.Isa.Rv64.execExt` & A §8.3)
+            0x0f if (rd == 0 && funct3 == 0x0 && rs1 == 0 && ((word >> 28) & 0xf) == 0)
+                || word == FENCE_TSO_WORD =>
+            {
+                lr_reservation = None;
+            }
+            // Zkr SEED (`csrrw rd, 0x015, x0`):
+            // Per RISC-V Zicsr §9.1 & `Wrela.Isa.Rv64.execExt`: when `rd == 0`, CSR read
+            // side-effects are suppressed (entropy stream does NOT advance); reservation is
+            // always cleared per RISC-V A §8.3.
+            0x73 if funct3 == 0x1 && rs1 == 0 && imm12 == 0x015 => {
+                if rd != 0 {
+                    let raw = entropy_rng.next_u64();
+                    regs[rd] = format_zkr_seed_es16(raw);
+                }
+                lr_reservation = None;
+            }
             _ => return None,
         }
 

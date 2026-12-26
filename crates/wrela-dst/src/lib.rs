@@ -21,8 +21,8 @@ use wrela_serve::{
     validate_state_domain,
 };
 use wrela_spec::{
-    BehaviorId, CheckedSpec, Digest, Durability, HandlerMeta, Hasher, LoweredSpec, StateFieldMeta,
-    Type,
+    BehaviorId, CheckedSpec, Digest, HandlerMeta, Hasher, LoweredSpec, StateFieldMeta, Type, WExpr,
+    WPred,
 };
 
 pub mod cli;
@@ -33,7 +33,8 @@ pub mod rv64_cost;
 
 pub use crate::cluster::{
     ClusterDstConfig, ClusterDstReport, ClusterNodeBackend, ClusterNodeSummary,
-    ClusterSafetyProbe, ConsistencyModel, EquivocationBlameProof, run_cluster_dst,
+    ClusterSafetyProbe, ConsistencyModel, EquivocationBlameProof, SpecClusterTopology,
+    build_verified_cluster_backend, extract_spec_cluster_topology, run_cluster_dst,
     run_cluster_dst_with_probe,
 };
 pub use crate::compare::{
@@ -41,12 +42,18 @@ pub use crate::compare::{
     SideStepOutcome, StepDivergence, cmd_compare_specs, run_compare_binaries, run_compare_specs,
 };
 pub use crate::extern_sim::{
-    ExternFaultSim, ExternFaultSimConfig, ExternFaultSimReport, ExternViolation, MockPostgres,
-    MockRabbitMq, PgCommitOutcome, PgRow, RmqAckRecord, RmqDelivery, TAG_PG_COMMIT,
-    TAG_PG_ROLLBACK, TAG_RMQ_ACK, TAG_RMQ_NACK,
+    ExternFaultSim, ExternFaultSimConfig, ExternFaultSimReport, ExternViolation,
+    ExternWorkerProtocol, MockPostgres, MockRabbitMq, PgCommitOutcome, PgRow,
+    RMQ_PG_V3_DURABLE_WORDS, RMQ_PG_V3_IDX_HAS_INFLIGHT, RMQ_PG_V3_IDX_INFLIGHT_MSG,
+    RMQ_PG_V3_IDX_INFLIGHT_PAYLOAD, RMQ_PG_V3_IDX_INFLIGHT_TAG, RMQ_PG_V3_STATE_WORDS,
+    RmqAckRecord, RmqDelivery, TAG_PG_COMMIT, TAG_PG_ROLLBACK, TAG_RMQ_ACK, TAG_RMQ_NACK,
+    TAG_V3_PG_BEGIN, TAG_V3_PG_COMMIT, TAG_V3_PG_ROLLBACK, TAG_V3_PG_UPSERT_IF_ABSENT,
+    TAG_V3_RMQ_ACK, TAG_V3_RMQ_NACK_REQUEUE, ThreeHandlerEffectTags,
 };
 pub use crate::rv64_cost::{
-    classify_rv64_word_cost, measure_rv64im_dynamic_cost, static_rv64_cost, try_static_rv64_cost,
+    DEFAULT_ZKR_ENTROPY_SEED, classify_rv64_word_cost, format_zkr_seed_es16,
+    is_valid_vtype_e64_m1, measure_rv64im_dynamic_cost, measure_rv64im_dynamic_cost_seeded,
+    static_rv64_cost, try_static_rv64_cost,
 };
 
 const DST_TRACE_DOMAIN: &str = "wrela.dst.trace.v1";
@@ -180,16 +187,141 @@ struct SimMessage {
     args: [u64; 3],
 }
 
-#[derive(Debug, Clone)]
-struct BalFieldTracker {
-    name: String,
-    offset: usize,
-    word_count: usize,
-    initial_sum: u64,
-}
-
 fn is_field_named(field: &StateFieldMeta, leaf: &str) -> bool {
     field.name == leaf || field.name.ends_with(&format!(".{leaf}"))
+}
+
+fn collect_wexpr_literal_hints(expr: &WExpr, out: &mut Vec<u64>) {
+    if out.len() >= 16 {
+        return;
+    }
+    match expr {
+        WExpr::Lit(v) => {
+            if *v > 0 && *v <= 10_000 && !out.contains(v) {
+                out.push(*v);
+            }
+        }
+        WExpr::ArrElem { idx, .. }
+        | WExpr::State { idx, .. }
+        | WExpr::OldState { idx, .. } => collect_wexpr_literal_hints(idx, out),
+        WExpr::BinOp { lhs, rhs, .. } => {
+            collect_wexpr_literal_hints(lhs, out);
+            collect_wexpr_literal_hints(rhs, out);
+        }
+        WExpr::Bit { word, bit_idx }
+        | WExpr::SetBit { word, bit_idx }
+        | WExpr::ClearBit { word, bit_idx } => {
+            collect_wexpr_literal_hints(word, out);
+            collect_wexpr_literal_hints(bit_idx, out);
+        }
+        WExpr::Popcount(w) => collect_wexpr_literal_hints(w, out),
+        WExpr::Ite {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_wpred_literal_hints(cond, out);
+            collect_wexpr_literal_hints(then_expr, out);
+            collect_wexpr_literal_hints(else_expr, out);
+        }
+        WExpr::LetIn { val, body } => {
+            collect_wexpr_literal_hints(val, out);
+            collect_wexpr_literal_hints(body, out);
+        }
+        WExpr::SumRange { lo, hi, body } => {
+            collect_wexpr_literal_hints(lo, out);
+            collect_wexpr_literal_hints(hi, out);
+            collect_wexpr_literal_hints(body, out);
+        }
+        WExpr::CountRange { lo, hi, body } => {
+            collect_wexpr_literal_hints(lo, out);
+            collect_wexpr_literal_hints(hi, out);
+            collect_wpred_literal_hints(body, out);
+        }
+        WExpr::Scalar(_) | WExpr::ArrLen(_) | WExpr::OutWord(_) | WExpr::BVar(_) => {}
+    }
+}
+
+fn collect_wpred_literal_hints(pred: &WPred, out: &mut Vec<u64>) {
+    if out.len() >= 16 {
+        return;
+    }
+    match pred {
+        WPred::Tt | WPred::Ff => {}
+        WPred::Cmp { lhs, rhs, .. } => {
+            collect_wexpr_literal_hints(lhs, out);
+            collect_wexpr_literal_hints(rhs, out);
+        }
+        WPred::Not(p) => collect_wpred_literal_hints(p, out),
+        WPred::And(p, q) | WPred::Or(p, q) | WPred::Imp(p, q) | WPred::Iff(p, q) => {
+            collect_wpred_literal_hints(p, out);
+            collect_wpred_literal_hints(q, out);
+        }
+        WPred::ForallR { lo, hi, body } | WPred::ExistsR { lo, hi, body } => {
+            collect_wexpr_literal_hints(lo, out);
+            collect_wexpr_literal_hints(hi, out);
+            collect_wpred_literal_hints(body, out);
+        }
+        WPred::LetIn { val, body } => {
+            collect_wexpr_literal_hints(val, out);
+            collect_wpred_literal_hints(body, out);
+        }
+    }
+}
+
+/// Extracts small positive numeric literals directly from a checked specification's lowered
+/// invariants and handlers to guide DST argument sampling without any hardcoded spec constants.
+pub(crate) fn extract_spec_literal_hints(lowered: &LoweredSpec) -> Vec<u64> {
+    let mut hints = Vec::new();
+    match lowered {
+        LoweredSpec::Pure(p) => {
+            for r in &p.requires {
+                collect_wpred_literal_hints(r, &mut hints);
+            }
+            for e in &p.ensures {
+                collect_wpred_literal_hints(e, &mut hints);
+            }
+        }
+        LoweredSpec::Machine(m) => {
+            for inv in &m.invariants {
+                collect_wpred_literal_hints(inv, &mut hints);
+            }
+            for h in &m.handlers {
+                for r in &h.requires {
+                    collect_wpred_literal_hints(r, &mut hints);
+                }
+                for u in &h.updates {
+                    collect_wexpr_literal_hints(&u.value, &mut hints);
+                }
+                for em in &h.emits {
+                    for a in &em.args {
+                        collect_wexpr_literal_hints(a, &mut hints);
+                    }
+                }
+            }
+        }
+        LoweredSpec::Compose(c) => {
+            for inv in &c.invariants {
+                collect_wpred_literal_hints(inv, &mut hints);
+            }
+            for child in &c.children {
+                for inv in &child.invariants {
+                    collect_wpred_literal_hints(inv, &mut hints);
+                }
+                for h in &child.handlers {
+                    for r in &h.requires {
+                        collect_wpred_literal_hints(r, &mut hints);
+                    }
+                    for em in &h.emits {
+                        for a in &em.args {
+                            collect_wexpr_literal_hints(a, &mut hints);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    hints
 }
 
 /// Derives a valid in-domain starting state for DST simulation when `--init-state` is omitted.
@@ -270,35 +402,17 @@ pub fn derive_dst_init_state(lowered: &LoweredSpec, fields: &[StateFieldMeta]) -
 fn check_state_invariants(
     lowered: &LoweredSpec,
     state: &[u64],
-    bal_trackers: &[BalFieldTracker],
     context: &str,
 ) -> Result<(), String> {
     validate_state_domain(lowered, state)
-        .map_err(|e| format!("DST invariant violation ({context}): {e}"))?;
-
-    for bt in bal_trackers {
-        let cur_sum = state[bt.offset..bt.offset + bt.word_count]
-            .iter()
-            .fold(0u64, |acc, &x| acc.wrapping_add(x));
-        if cur_sum != bt.initial_sum {
-            return Err(format!(
-                "DST invariant violation ({context}): '{}' wrapping sum drifted from {} to {} (slice={:?})",
-                bt.name,
-                bt.initial_sum,
-                cur_sum,
-                &state[bt.offset..bt.offset + bt.word_count]
-            ));
-        }
-    }
-
-    Ok(())
+        .map_err(|e| format!("DST invariant violation ({context}): {e}"))
 }
 
 fn generate_sim_message(
     rng: &mut SplitMix64,
     handlers: &[HandlerMeta],
     fields: &[StateFieldMeta],
-    has_gateway_inv: bool,
+    literal_hints: &[u64],
     sim_clock: &mut u64,
     timer_skews: &mut u64,
 ) -> SimMessage {
@@ -316,10 +430,12 @@ fn generate_sim_message(
     }
 
     let h = &handlers[(rng.next_u64() as usize) % handlers.len()];
-    let bal_len = fields
+    let array_len = fields
         .iter()
-        .find(|f| is_field_named(f, "bal") && matches!(f.ty, Type::ArrayU64 { .. }))
-        .map(|f| f.word_count as u64)
+        .find_map(|f| match f.ty {
+            Type::ArrayU64 { .. } => Some(f.word_count as u64),
+            _ => None,
+        })
         .unwrap_or(4);
     let bitset_width = fields
         .iter()
@@ -340,11 +456,14 @@ fn generate_sim_message(
                 *sim_clock = sim_clock.saturating_add(rng.gen_range(0, 6));
                 *sim_clock
             }
-        } else if matches!(lower.as_str(), "src" | "dst" | "from" | "to" | "acct" | "account") {
+        } else if matches!(
+            lower.as_str(),
+            "src" | "dst" | "from" | "to" | "acct" | "account" | "buyer"
+        ) {
             if rng.chance_percent(15) {
-                bal_len + (rng.next_u64() % 2)
+                array_len + (rng.next_u64() % 2)
             } else {
-                rng.next_u64() % bal_len.max(1)
+                rng.next_u64() % array_len.max(1)
             }
         } else if matches!(lower.as_str(), "seat" | "s" | "slot" | "bit" | "idx") {
             if rng.chance_percent(15) {
@@ -352,25 +471,25 @@ fn generate_sim_message(
             } else {
                 rng.next_u64() % bitset_width.max(1)
             }
-        } else if matches!(lower.as_str(), "price") && has_gateway_inv {
-            10
         } else if matches!(lower.as_str(), "amt" | "amount" | "price" | "cost" | "delta" | "val") {
-            if has_gateway_inv && lower == "amt" {
-                10
-            } else {
-                match rng.next_u64() % 6 {
-                    0 => 0,
-                    1 => 1,
-                    2 => 10,
-                    3 => rng.gen_range(1, 40),
-                    4 => 500,
-                    _ => u64::MAX,
+            match rng.next_u64() % 6 {
+                0 => 0,
+                1 => 1,
+                2 if !literal_hints.is_empty() => {
+                    literal_hints[(rng.next_u64() as usize) % literal_hints.len()]
                 }
+                2 => rng.gen_range(1, 20),
+                3 => rng.gen_range(1, 40),
+                4 => 500,
+                _ => u64::MAX,
             }
         } else {
             match rng.next_u64() % 5 {
                 0 => 0,
                 1 => 1,
+                2 if !literal_hints.is_empty() => {
+                    literal_hints[(rng.next_u64() as usize) % literal_hints.len()]
+                }
                 2 => rng.gen_range(2, 16),
                 3 => 64,
                 _ => u64::MAX,
@@ -385,7 +504,7 @@ pub(crate) fn generate_sim_message_public(
     rng: &mut SplitMix64,
     handlers: &[HandlerMeta],
     fields: &[StateFieldMeta],
-    has_gateway_inv: bool,
+    literal_hints: &[u64],
     sim_clock: &mut u64,
     timer_skews: &mut u64,
 ) -> (u64, [u64; 3]) {
@@ -393,7 +512,7 @@ pub(crate) fn generate_sim_message_public(
         rng,
         handlers,
         fields,
-        has_gateway_inv,
+        literal_hints,
         sim_clock,
         timer_skews,
     );
@@ -462,34 +581,10 @@ pub fn run_dst(
         None => derive_dst_init_state(&checked.lowered, fields),
     };
 
-    let mut bal_trackers = Vec::new();
-    for f in fields {
-        if f.durability == Durability::Durable
-            && is_field_named(f, "bal")
-            && matches!(f.ty, Type::ArrayU64 { .. })
-        {
-            let initial_sum = state[f.offset..f.offset + f.word_count]
-                .iter()
-                .fold(0u64, |acc, &x| acc.wrapping_add(x));
-            bal_trackers.push(BalFieldTracker {
-                name: f.name.clone(),
-                offset: f.offset,
-                word_count: f.word_count,
-                initial_sum,
-            });
-        }
-    }
-
-    let is_gateway_like = checked.lowered.is_compose()
-        && fields
-            .iter()
-            .any(|f| is_field_named(f, "taken") && matches!(f.ty, Type::Bitset { .. }))
-        && fields
-            .iter()
-            .any(|f| is_field_named(f, "bal") && matches!(f.ty, Type::ArrayU64 { .. }));
+    let literal_hints = extract_spec_literal_hints(&checked.lowered);
 
     let mut durable_disk = extract_durable_words(&state, fields);
-    check_state_invariants(&checked.lowered, &state, &bal_trackers, "initial_state")?;
+    check_state_invariants(&checked.lowered, &state, "initial_state")?;
 
     let mut rng = SplitMix64::new(config.seed ^ 0xd570_cafe_babe_0001);
     let mut pending: VecDeque<SimMessage> = VecDeque::new();
@@ -517,7 +612,7 @@ pub fn run_dst(
             &mut rng,
             handlers,
             fields,
-            is_gateway_like,
+            &literal_hints,
             &mut sim_clock,
             &mut timer_skews,
         );
@@ -588,12 +683,7 @@ pub fn run_dst(
                 ));
             }
             rejected += 1;
-            check_state_invariants(
-                &checked.lowered,
-                &state,
-                &bal_trackers,
-                &format!("tick {tick} reject"),
-            )?;
+            check_state_invariants(&checked.lowered, &state, &format!("tick {tick} reject"))?;
             invariants_checked += 1;
         } else {
             for eff in &out.effects {
@@ -608,7 +698,6 @@ pub fn run_dst(
             check_state_invariants(
                 &checked.lowered,
                 &out.post_state,
-                &bal_trackers,
                 &format!("tick {tick} accept"),
             )?;
             invariants_checked += 1;
@@ -622,7 +711,6 @@ pub fn run_dst(
                     check_state_invariants(
                         &checked.lowered,
                         &state,
-                        &bal_trackers,
                         &format!("tick {tick} pre_fsync_crash_recovery"),
                     )?;
                     invariants_checked += 1;
@@ -635,7 +723,6 @@ pub fn run_dst(
                     check_state_invariants(
                         &checked.lowered,
                         &state,
-                        &bal_trackers,
                         &format!("tick {tick} post_fsync_crash_recovery"),
                     )?;
                     invariants_checked += 1;
@@ -794,10 +881,17 @@ fn cmd_dst_cluster(args: &[String]) -> Result<(), String> {
             "--cas",
             "--root",
         ],
-        &["--cluster", "--allow-budget-mismatch", "--json"],
+        &[
+            "--cluster",
+            "--allow-budget-mismatch",
+            "--allow-unverified-bin",
+            "--json",
+        ],
     )?;
 
     let mut cfg = ClusterDstConfig::default();
+    let explicit_nodes = f.flag_str("--nodes").is_some();
+    let explicit_faulty = f.flag_str("--faulty").is_some();
     cfg.nodes = f.parse_usize_opt("--nodes", cfg.nodes)?;
     cfg.faulty = f.parse_usize_opt("--faulty", cfg.faulty)?;
     cfg.ticks = f.parse_u64_opt("--ticks", cfg.ticks)?;
@@ -818,7 +912,16 @@ fn cmd_dst_cluster(args: &[String]) -> Result<(), String> {
         None => None,
     };
 
+    if f.flag_str("--bin").is_some() && f.flag_str("--spec").is_some() {
+        return Err("cannot pass both --spec and --bin to `wrela dst --cluster`".to_string());
+    }
+
     if let Some(bin_path) = f.flag_str("--bin") {
+        if !f.flag_bool("--allow-unverified-bin") {
+            return Err(format!(
+                "refusing raw unverified --bin '{bin_path}' in `wrela dst --cluster` (bypasses .cas/ cryptographic verification); pass --spec <file.wrela> to run a .cas/-verified binary, or pass --allow-unverified-bin explicitly"
+            ));
+        }
         let (_, words) = read_program_file(Path::new(bin_path))
             .map_err(|e| format!("failed to read --bin {bin_path}: {e}"))?;
         let init_state = explicit_init.unwrap_or_else(|| vec![100, 100, 100, 100]);
@@ -838,64 +941,20 @@ fn cmd_dst_cluster(args: &[String]) -> Result<(), String> {
         let cas = cli::resolve_cas_store(f.flag_str("--cas"), &root);
         let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
         let (_, checked) = cli::load_and_check_spec(Path::new(spec_path), &root)?;
-        if matches!(checked.lowered, LoweredSpec::Pure(_)) {
-            return Err(format!(
-                "`wrela dst --cluster --spec` requires a stateful machine or compose spec; '{}' is pure",
-                checked.name()
-            ));
+        let spec_topo = extract_spec_cluster_topology(&checked);
+        if !explicit_nodes && let Some(n) = spec_topo.topology_nodes.or(spec_topo.at_most_total) {
+            cfg.nodes = n;
         }
-        let verified = cas
-            .resolve_verified_app_binary(checked.behavior_id, None, kernel_id)
-            .map_err(|e| format!("failed to load verified binary for '{}': {e}", checked.name()))?;
-        if !f.flag_bool("--allow-budget-mismatch")
-            && verified.receipt.body.deploy_id != Some(checked.deploy_id)
-        {
-            return Err(format!(
-                "verified receipt {} deploy_id mismatch for '{}' (pass --allow-budget-mismatch to override)",
-                verified.receipt.receipt_id,
-                checked.name()
-            ));
+        if !explicit_faulty && let Some(faulty) = spec_topo.at_most_faulty {
+            cfg.faulty = faulty;
         }
-        let fields = checked.state_fields();
-        let init_state = match explicit_init {
-            Some(v) => {
-                if v.len() != checked.lowered.state_word_count() {
-                    return Err(format!(
-                        "--init-state length ({}) != spec state_word_count ({})",
-                        v.len(),
-                        checked.lowered.state_word_count()
-                    ));
-                }
-                v
-            }
-            None => derive_dst_init_state(&checked.lowered, fields),
-        };
-        let mut durable_mask = vec![false; init_state.len()];
-        let mut conserved_slice = None;
-        for field in fields {
-            let is_dur = field.durability == Durability::Durable;
-            for idx in field.offset..field.offset + field.word_count {
-                if idx < durable_mask.len() {
-                    durable_mask[idx] = is_dur;
-                }
-            }
-            if is_dur
-                && (is_field_named(field, "bal") || is_field_named(field, "balances"))
-                && matches!(field.ty, Type::ArrayU64 { .. })
-            {
-                conserved_slice = Some((field.offset, field.word_count));
-            }
-        }
-        let max_effects = checked.max_effects() as usize;
-        cfg.backend = ClusterNodeBackend::VerifiedRv64Binary {
-            label: checked.name().to_string(),
-            words: verified.words,
-            init_state,
-            max_effects,
-            durable_mask,
-            checked: Some(Box::new(checked)),
-            conserved_slice,
-        };
+        cfg.backend = build_verified_cluster_backend(
+            checked,
+            &cas,
+            kernel_id,
+            f.flag_bool("--allow-budget-mismatch"),
+            explicit_init,
+        )?;
     }
 
     let report = run_cluster_dst(&cfg)?;
@@ -911,7 +970,11 @@ fn cmd_dst_extern_sim(args: &[String]) -> Result<(), String> {
     let f = cli::DstFlags::parse(
         args,
         &[
+            "--spec",
             "--bin",
+            "--protocol",
+            "--cas",
+            "--root",
             "--seed",
             "--steps",
             "--max-msg-id",
@@ -922,7 +985,12 @@ fn cmd_dst_extern_sim(args: &[String]) -> Result<(), String> {
             "--invalid-rate",
             "--crash-rate",
         ],
-        &["--extern-sim", "--json"],
+        &[
+            "--extern-sim",
+            "--allow-budget-mismatch",
+            "--allow-unverified-bin",
+            "--json",
+        ],
     )?;
 
     let mut cfg = ExternFaultSimConfig::default();
@@ -937,20 +1005,63 @@ fn cmd_dst_extern_sim(args: &[String]) -> Result<(), String> {
     cfg.invalid_call_rate = f.parse_pct("--invalid-rate", cfg.invalid_call_rate)?;
     cfg.pre_fsync_crash_rate = f.parse_pct("--crash-rate", cfg.pre_fsync_crash_rate)?;
 
-    let bin_path = f.req_str("--bin")?;
-    let report = ExternFaultSim::run_binary_file(cfg, Path::new(bin_path))?;
+    let (target_label, report) = match (f.flag_str("--spec"), f.flag_str("--bin")) {
+        (Some(_), Some(_)) => {
+            return Err("cannot pass both --spec and --bin to `wrela dst --extern-sim`".to_string());
+        }
+        (Some(spec_path), None) => {
+            let root = cli::resolve_repo_root(f.flag_str("--root"));
+            let cas = cli::resolve_cas_store(f.flag_str("--cas"), &root);
+            let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+            let (_, checked) = cli::load_and_check_spec(Path::new(spec_path), &root)?;
+            let label = checked.name().to_string();
+            let rep = ExternFaultSim::run_verified_spec(
+                cfg,
+                &checked,
+                &cas,
+                kernel_id,
+                f.flag_bool("--allow-budget-mismatch"),
+            )?;
+            (label, rep)
+        }
+        (None, Some(bin_path)) => {
+            if !f.flag_bool("--allow-unverified-bin") {
+                eprintln!(
+                    "warning: `wrela dst --extern-sim --bin` loads raw unverified binary '{bin_path}' bypassing .cas/; prefer `--spec <worker.wrela>` for .cas/-verified execution or pass `--allow-unverified-bin` to silence this deprecation warning"
+                );
+            }
+            let protocol = match f.flag_str("--protocol") {
+                Some(raw) => ExternWorkerProtocol::parse(raw)?,
+                None => ExternWorkerProtocol::Auto,
+            };
+            let rep = ExternFaultSim::run_binary_file_with_protocol(
+                cfg,
+                Path::new(bin_path),
+                protocol,
+            )?;
+            (bin_path.to_string(), rep)
+        }
+        (None, None) => {
+            return Err(
+                "missing required worker target: pass --spec <rmq_pg_worker.wrela> (verified from .cas/) or --bin <worker.bin> --allow-unverified-bin".to_string(),
+            );
+        }
+    };
+
     if f.flag_bool("--json") {
         println!("{}", report.to_json().to_pretty_string());
     } else {
         println!(
-            "EXTERN-SIM '{}' PASSED (seed={}, steps={}, deliveries={}, commits={}, unique_rows={}, dedups={}, deadlocks={}, timeouts={}, idempotent_upserts={}, rmq_dups={}, rmq_reorders={}, acked={}, double_writes={}, ack_before_commit={}, trace={})",
-            bin_path,
+            "EXTERN-SIM '{}' [{}] PASSED (seed={}, steps={}, deliveries={}, commits={}, unique_rows={}, dedups={}, rollbacks={}, deadlocks={}, timeouts={}, idempotent_upserts={}, rmq_dups={}, rmq_reorders={}, acked={}, double_writes={}, ack_before_commit={}, trace={})",
+            target_label,
+            report.protocol,
             report.seed,
             report.steps,
             report.deliveries_processed,
             report.fresh_commits,
             report.pg_unique_rows_committed,
             report.duplicate_dedups,
+            report.worker_rollbacks,
             report.pg_deadlocks_injected,
             report.pg_ambiguous_timeouts_injected,
             report.pg_idempotent_upsert_dedups,

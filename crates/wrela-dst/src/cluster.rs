@@ -21,12 +21,21 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fmt::Write as _;
 
-use wrela_gate::elf::{ElfMode, VerifiedRunOutput, encode_program_bytes, run_verified_binary};
+use wrela_gate::cas::CasStore;
+use wrela_gate::elf::{
+    EffectRecord, ElfMode, VerifiedRunOutput, encode_program_bytes, run_verified_binary,
+};
 use wrela_gate::json::JsonValue;
+use wrela_gate::kernel_id::KernelId;
 use wrela_serve::validate_state_domain;
-use wrela_spec::{CheckedSpec, Digest, Hasher, sha256};
+use wrela_spec::{
+    CheckedSpec, Digest, Durability, Hasher, LoweredSpec, LoweredSpecV3, LoweredV3Stmt, TopItem,
+    sha256,
+};
 
-use crate::SplitMix64;
+use crate::{
+    SplitMix64, derive_dst_init_state, extract_spec_literal_hints, generate_sim_message_public,
+};
 
 const CLUSTER_TRACE_DOMAIN: &str = "wrela.dst.cluster.trace.v1";
 const VOTE_SIG_DOMAIN: &str = "wrela.dst.cluster.vote.v1";
@@ -42,6 +51,107 @@ const ROUND_TIMEOUT_DELTA_MS: i64 = 35;
 const CAUSAL_PROPOSAL_INTERVAL_MS: i64 = 70;
 const MSG_EXPIRY_MS: i64 = 160;
 const MSG_FUTURE_SKEW_MS: i64 = 160;
+const CAUSAL_QUIESCENCE_MAX_TICKS: u64 = 512;
+
+/// Topology and fault-tolerance constraints extracted from a `CheckedSpec` (`deploy topology`
+/// and `at_most f of N faulty` clauses).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpecClusterTopology {
+    pub topology_nodes: Option<usize>,
+    pub at_most_faulty: Option<usize>,
+    pub at_most_total: Option<usize>,
+}
+
+/// Extracts `deploy topology` node count `N` and `at_most f of N faulty` constraints from a
+/// checked specification.
+pub fn extract_spec_cluster_topology(checked: &CheckedSpec) -> SpecClusterTopology {
+    let topology_nodes = checked
+        .v3_meta
+        .deploy_topology
+        .as_ref()
+        .and_then(|t| t.nodes)
+        .and_then(|n| usize::try_from(n).ok());
+
+    let mut at_most_faulty = None;
+    let mut at_most_total = None;
+    for item in &checked.ast.items {
+        if let TopItem::Compose(c) = item
+            && let Some(clause) = c.at_most.first()
+        {
+            at_most_faulty = usize::try_from(clause.faulty).ok();
+            at_most_total = usize::try_from(clause.total).ok();
+            break;
+        }
+    }
+
+    SpecClusterTopology {
+        topology_nodes,
+        at_most_faulty,
+        at_most_total,
+    }
+}
+
+/// Resolves a cryptographically verified RV64 binary from `.cas/heads/app/<behavior_id>` via
+/// `CasStore::resolve_verified_app_binary` and constructs a `ClusterNodeBackend::VerifiedRv64Binary`
+/// bound to `checked` (with durable/ephemeral crash masks and lowered domain checking).
+pub fn build_verified_cluster_backend(
+    checked: CheckedSpec,
+    cas: &CasStore,
+    kernel_id: KernelId,
+    allow_budget_mismatch: bool,
+    explicit_init: Option<Vec<u64>>,
+) -> Result<ClusterNodeBackend, String> {
+    if matches!(checked.lowered, LoweredSpec::Pure(_)) {
+        return Err(format!(
+            "`wrela dst --cluster --spec` requires a stateful machine or compose spec; '{}' is pure",
+            checked.name()
+        ));
+    }
+    let verified = cas
+        .resolve_verified_app_binary(checked.behavior_id, None, kernel_id)
+        .map_err(|e| format!("failed to load verified binary for '{}': {e}", checked.name()))?;
+    if !allow_budget_mismatch && verified.receipt.body.deploy_id != Some(checked.deploy_id) {
+        return Err(format!(
+            "verified receipt {} deploy_id mismatch for '{}' (pass --allow-budget-mismatch to override)",
+            verified.receipt.receipt_id,
+            checked.name()
+        ));
+    }
+
+    let fields = checked.state_fields();
+    let init_state = match explicit_init {
+        Some(v) => {
+            if v.len() != checked.lowered.state_word_count() {
+                return Err(format!(
+                    "--init-state length ({}) != spec state_word_count ({})",
+                    v.len(),
+                    checked.lowered.state_word_count()
+                ));
+            }
+            v
+        }
+        None => derive_dst_init_state(&checked.lowered, fields),
+    };
+    let mut durable_mask = vec![false; init_state.len()];
+    for field in fields {
+        let is_dur = field.durability == Durability::Durable;
+        for idx in field.offset..field.offset + field.word_count {
+            if idx < durable_mask.len() {
+                durable_mask[idx] = is_dur;
+            }
+        }
+    }
+    let max_effects = checked.max_effects() as usize;
+    Ok(ClusterNodeBackend::VerifiedRv64Binary {
+        label: checked.name().to_string(),
+        words: verified.words,
+        init_state,
+        max_effects,
+        durable_mask,
+        checked: Some(Box::new(checked)),
+        conserved_slice: None,
+    })
+}
 
 /// Consistency semantics verified on every tick of multi-node Cluster DST.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +239,13 @@ impl ClusterNodeBackend {
         match self {
             Self::BftPaymentLedger => None,
             Self::VerifiedRv64Binary { words, .. } => Some(sha256(&encode_program_bytes(words))),
+        }
+    }
+
+    fn has_ephemeral_words(&self) -> bool {
+        match self {
+            Self::BftPaymentLedger => false,
+            Self::VerifiedRv64Binary { durable_mask, .. } => durable_mask.iter().any(|&d| !d),
         }
     }
 
@@ -239,6 +356,9 @@ pub enum ClusterSafetyProbe {
     CorruptDurableState,
     /// Strips quorum signatures from a stored `CausalCert` on an honest node after >= 1 causal commit.
     ForgeCausalCert,
+    /// Corrupts one honest node's `durable_state` after Causal quiescence to verify that
+    /// Causal state convergence verification catches non-convergent durable states.
+    DivergeCausalState,
 }
 
 /// Final per-node state summary included in `ClusterDstReport`.
@@ -317,10 +437,14 @@ pub struct ClusterDstReport {
     pub blame_proofs_collected: u64,
     pub blame_proofs: Vec<EquivocationBlameProof>,
     pub binary_executions: u64,
+    pub effects_validated: u64,
     pub total_commits: u64,
     pub min_honest_committed: usize,
     pub max_honest_committed: usize,
     pub causal_edges_verified: u64,
+    pub causal_converged: bool,
+    pub quiescence_ticks: u64,
+    pub incremental_cert_verifications: u64,
     pub safety_checks_passed: u64,
     pub safety_violations: u64,
     pub node_summaries: Vec<ClusterNodeSummary>,
@@ -390,6 +514,7 @@ impl ClusterDstReport {
                 ),
             ),
             ("binary_executions", JsonValue::Uint(self.binary_executions)),
+            ("effects_validated", JsonValue::Uint(self.effects_validated)),
             ("total_commits", JsonValue::Uint(self.total_commits)),
             (
                 "min_honest_committed",
@@ -402,6 +527,12 @@ impl ClusterDstReport {
             (
                 "causal_edges_verified",
                 JsonValue::Uint(self.causal_edges_verified),
+            ),
+            ("causal_converged", JsonValue::Bool(self.causal_converged)),
+            ("quiescence_ticks", JsonValue::Uint(self.quiescence_ticks)),
+            (
+                "incremental_cert_verifications",
+                JsonValue::Uint(self.incremental_cert_verifications),
             ),
             (
                 "safety_checks_passed",
@@ -623,15 +754,89 @@ struct NodeWalHighWaterMark {
 
 #[derive(Debug, Clone)]
 struct CanonicalLinearReplay {
-    states: Vec<Vec<u64>>,
+    /// Live state (preserving ephemeral words across non-crash commits!) after `seq` commits.
+    live_states: Vec<Vec<u64>>,
+    /// Durable projection (`reset_ephemeral_words(&live_states[seq])`) after `seq` commits.
+    durable_states: Vec<Vec<u64>>,
     digests: Vec<u64>,
 }
 
 impl CanonicalLinearReplay {
-    fn new(init_durable_state: Vec<u64>) -> Self {
+    fn new(init_live_state: Vec<u64>, backend: &ClusterNodeBackend) -> Self {
+        let init_durable = backend.reset_ephemeral_words(&init_live_state);
         Self {
-            states: vec![init_durable_state],
+            live_states: vec![init_live_state],
+            durable_states: vec![init_durable],
             digests: Vec::new(),
+        }
+    }
+}
+
+/// Per-node crash-aware canonical replay state: preserves ephemeral state across all non-crash
+/// commits and resets ephemeral words ONLY when an actual crash event occurs on that node.
+#[derive(Debug, Clone)]
+enum NodeReplayEvent {
+    CommitLinear(usize),
+    Crash,
+}
+
+#[derive(Debug, Clone)]
+struct NodeShadowReplay {
+    /// `None` while the node has never crashed (matches `CanonicalLinearReplay::live_states[len]`);
+    /// initialized on the node's first crash and updated incrementally thereafter.
+    live_state: Option<Vec<u64>>,
+    commits_before_crash: usize,
+    events: Vec<NodeReplayEvent>,
+    cursor: usize,
+}
+
+impl NodeShadowReplay {
+    fn new() -> Self {
+        Self {
+            live_state: None,
+            commits_before_crash: 0,
+            events: Vec::new(),
+            cursor: 0,
+        }
+    }
+}
+
+/// Incremental per-node Causal DAG & vector-clock audit state (O(quorum) per newly committed entry).
+#[derive(Debug, Clone)]
+struct IncrementalCausalNodeAudit {
+    pos_by_id: BTreeMap<u64, usize>,
+    replayed_vc: Vec<u64>,
+    causal_edges: u64,
+}
+
+impl IncrementalCausalNodeAudit {
+    fn new(total_nodes: usize) -> Self {
+        Self {
+            pos_by_id: BTreeMap::new(),
+            replayed_vc: vec![0u64; total_nodes],
+            causal_edges: 0,
+        }
+    }
+}
+
+struct IncrementalClusterAudit {
+    verified_blame_count: usize,
+    linear_prefix_checked: Vec<usize>,
+    causal_nodes: Vec<IncrementalCausalNodeAudit>,
+    causal_slot_digests: BTreeMap<(usize, u64), u64>,
+    incremental_cert_verifications: u64,
+}
+
+impl IncrementalClusterAudit {
+    fn new(honest_nodes: usize, total_nodes: usize) -> Self {
+        Self {
+            verified_blame_count: 0,
+            linear_prefix_checked: vec![0usize; honest_nodes],
+            causal_nodes: (0..honest_nodes)
+                .map(|_| IncrementalCausalNodeAudit::new(total_nodes))
+                .collect(),
+            causal_slot_digests: BTreeMap::new(),
+            incremental_cert_verifications: 0,
         }
     }
 }
@@ -750,6 +955,7 @@ struct ClusterNode {
     pre_fsync_crashes: u64,
     post_fsync_crashes: u64,
     binary_executions: u64,
+    effects_validated: u64,
 }
 
 impl ClusterNode {
@@ -799,6 +1005,7 @@ impl ClusterNode {
             pre_fsync_crashes: 0,
             post_fsync_crashes: 0,
             binary_executions: 0,
+            effects_validated: 0,
         }
     }
 
@@ -928,6 +1135,15 @@ impl ClusterNetwork {
 
     fn has_any_partition(&self) -> bool {
         self.partition.iter().any(|r| r.iter().any(|&b| b))
+    }
+
+    fn heal_all(&mut self) {
+        for row in &mut self.partition {
+            for cell in row.iter_mut() {
+                *cell = false;
+            }
+        }
+        self.partition_heal_tick = 0;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1078,8 +1294,10 @@ pub fn run_cluster_dst_with_probe(
 
     let mut wal_high_water: Vec<NodeWalHighWaterMark> =
         vec![NodeWalHighWaterMark::default(); honest_nodes];
-    let mut canonical_linear =
-        CanonicalLinearReplay::new(config.backend.reset_ephemeral_words(&init_state));
+    let mut canonical_linear = CanonicalLinearReplay::new(init_state.clone(), &config.backend);
+    let mut node_shadow_replays: Vec<NodeShadowReplay> =
+        (0..honest_nodes).map(|_| NodeShadowReplay::new()).collect();
+    let mut inc_audit = IncrementalClusterAudit::new(honest_nodes, config.nodes);
     let mut blame_index: BTreeSet<(usize, u8, u64, u64, u64, u64)> = BTreeSet::new();
     let mut blame_proofs: Vec<EquivocationBlameProof> = Vec::new();
     let mut global_tx_id: u64 = 1;
@@ -1095,6 +1313,15 @@ pub fn run_cluster_dst_with_probe(
     let mut probe_fired = false;
 
     let num_accounts = config.backend.num_accounts();
+    let mut tx_sim_clock: u64 = 10;
+    let mut tx_timer_skews: u64 = 0;
+    let spec_literal_hints: Vec<u64> = match &config.backend {
+        ClusterNodeBackend::VerifiedRv64Binary {
+            checked: Some(spec),
+            ..
+        } => extract_spec_literal_hints(&spec.lowered),
+        _ => Vec::new(),
+    };
 
     for tick in 0..config.ticks {
         // 1. Update asymmetric partitions (partial synchrony: periodic partition + heal).
@@ -1131,6 +1358,9 @@ pub fn run_cluster_dst_with_probe(
                         // PRE-fsync power cut: uncommitted WAL entry is LOST, ephemeral RAM wiped!
                         node.pre_fsync_crashes += 1;
                         node.wipe_ephemeral(&config.backend);
+                        node_shadow_replays[node_id]
+                            .events
+                            .push(NodeReplayEvent::Crash);
                         node.crashed_until_tick =
                             Some(tick.saturating_add(rng.gen_range(1, 3)));
                         trace.update(&[0x21u8]);
@@ -1140,10 +1370,21 @@ pub fn run_cluster_dst_with_probe(
                     } else {
                         // POST-fsync power cut: WAL commits atomically FIRST, then power dies and
                         // ephemeral RAM resets!
-                        let committed_msg =
-                            apply_pending_wal_fsync(node, pending, &config.backend, tick)?;
+                        let committed_msg = apply_pending_wal_fsync(
+                            node,
+                            pending,
+                            &config.backend,
+                            &init_state,
+                            tick,
+                        )?;
                         if committed_msg.is_some() {
                             total_commits += 1;
+                            if config.consistency == ConsistencyModel::Linearizable {
+                                let seq = node.durable_linear_log.len() - 1;
+                                node_shadow_replays[node_id]
+                                    .events
+                                    .push(NodeReplayEvent::CommitLinear(seq));
+                            }
                         }
                         if let Some(gossip) = committed_msg {
                             let skew = node.clock_offset_ms;
@@ -1151,6 +1392,9 @@ pub fn run_cluster_dst_with_probe(
                         }
                         node.post_fsync_crashes += 1;
                         node.wipe_ephemeral(&config.backend);
+                        node_shadow_replays[node_id]
+                            .events
+                            .push(NodeReplayEvent::Crash);
                         node.crashed_until_tick =
                             Some(tick.saturating_add(rng.gen_range(1, 3)));
                         trace.update(&[0x22u8]);
@@ -1159,10 +1403,21 @@ pub fn run_cluster_dst_with_probe(
                         continue;
                     }
                 } else {
-                    let committed_msg =
-                        apply_pending_wal_fsync(node, pending, &config.backend, tick)?;
+                    let committed_msg = apply_pending_wal_fsync(
+                        node,
+                        pending,
+                        &config.backend,
+                        &init_state,
+                        tick,
+                    )?;
                     if committed_msg.is_some() {
                         total_commits += 1;
+                        if config.consistency == ConsistencyModel::Linearizable {
+                            let seq = node.durable_linear_log.len() - 1;
+                            node_shadow_replays[node_id]
+                                .events
+                                .push(NodeReplayEvent::CommitLinear(seq));
+                        }
                     }
                     trace.update(&[0x20u8]);
                     trace.update(&tick.to_le_bytes());
@@ -1179,6 +1434,9 @@ pub fn run_cluster_dst_with_probe(
                 // Idle post-fsync crash: resets ephemeral RAM fields while preserving durable WAL.
                 node.post_fsync_crashes += 1;
                 node.wipe_ephemeral(&config.backend);
+                node_shadow_replays[node_id]
+                    .events
+                    .push(NodeReplayEvent::Crash);
                 node.crashed_until_tick = Some(tick.saturating_add(rng.gen_range(1, 2)));
                 trace.update(&[0x23u8]);
                 trace.update(&tick.to_le_bytes());
@@ -1377,8 +1635,15 @@ pub fn run_cluster_dst_with_probe(
                                 {
                                     (prev_tx.clone(), None)
                                 } else {
-                                    let tx =
-                                        generate_cluster_tx(global_tx_id, num_accounts, &mut rng);
+                                    let tx = generate_backend_cluster_tx(
+                                        global_tx_id,
+                                        num_accounts,
+                                        &config.backend,
+                                        &spec_literal_hints,
+                                        &mut tx_sim_clock,
+                                        &mut tx_timer_skews,
+                                        &mut rng,
+                                    );
                                     global_tx_id += 1;
                                     node.durable_proposals
                                         .insert((round, cur_seq), tx.clone());
@@ -1722,7 +1987,15 @@ pub fn run_cluster_dst_with_probe(
                             }
                         }
 
-                        let tx = generate_cluster_tx(global_tx_id, num_accounts, &mut rng);
+                        let tx = generate_backend_cluster_tx(
+                            global_tx_id,
+                            num_accounts,
+                            &config.backend,
+                            &spec_literal_hints,
+                            &mut tx_sim_clock,
+                            &mut tx_timer_skews,
+                            &mut rng,
+                        );
                         global_tx_id += 1;
                         let op_id = global_op_id;
                         global_op_id += 1;
@@ -1935,7 +2208,7 @@ pub fn run_cluster_dst_with_probe(
             );
         }
 
-        // 6. PER-TICK GLOBAL SAFETY & INVARIANT VERIFICATION across ALL honest nodes!
+        // 6. INCREMENTAL PER-TICK SAFETY & INVARIANT VERIFICATION (O(quorum) per newly committed entry!)
         let verified_edges = verify_cluster_tick_invariants(
             tick,
             &nodes[0..honest_nodes],
@@ -1948,9 +2221,186 @@ pub fn run_cluster_dst_with_probe(
             &blame_proofs,
             &mut wal_high_water,
             &mut canonical_linear,
+            &mut node_shadow_replays,
+            &mut inc_audit,
         )?;
         safety_checks_passed += 1;
         causal_edges_verified = causal_edges_verified.max(verified_edges);
+    }
+
+    // 7. CAUSAL MODE NETWORK HEAL + QUIESCENCE PHASE FOR GENUINE STATE CONVERGENCE!
+    let mut quiescence_ticks = 0u64;
+    let mut causal_converged = false;
+    if config.consistency == ConsistencyModel::Causal {
+        net.heal_all();
+        net.drop_rate = 0;
+        net.dup_rate = 0;
+        net.reorder_rate = 0;
+        net.partition_rate = 0;
+        for node in nodes.iter_mut().take(honest_nodes) {
+            node.crashed_until_tick = None;
+        }
+
+        for q in 0..CAUSAL_QUIESCENCE_MAX_TICKS {
+            let q_tick = config.ticks.saturating_add(q);
+            quiescence_ticks += 1;
+
+            // Complete any pending WAL fsyncs cleanly (zero new crashes during quiescence).
+            for (node_id, node) in nodes.iter_mut().enumerate().take(honest_nodes) {
+                let pending_ready = node
+                    .pending_wal
+                    .as_ref()
+                    .is_some_and(|p| q_tick >= p.fsync_tick());
+                if pending_ready {
+                    let pending = node.pending_wal.take().unwrap();
+                    let committed_msg = apply_pending_wal_fsync(
+                        node,
+                        pending,
+                        &config.backend,
+                        &init_state,
+                        q_tick,
+                    )?;
+                    if committed_msg.is_some() {
+                        total_commits += 1;
+                    }
+                    if let Some(gossip) = committed_msg {
+                        let skew = node.clock_offset_ms;
+                        net.broadcast(q_tick, node_id, skew, gossip, &mut rng);
+                    }
+                }
+            }
+
+            // Deliver all ready messages (no clock-skew expiry during quiescence convergence).
+            let ready_events = net.pop_ready(q_tick);
+            for ev in ready_events {
+                let dst = ev.dst;
+                if dst >= honest_nodes {
+                    continue;
+                }
+                let outgoing = handle_honest_message(
+                    &mut nodes[dst],
+                    ev.src,
+                    ev.msg,
+                    q_tick,
+                    config.nodes,
+                    quorum_size,
+                    view_change_quorum,
+                    honest_nodes,
+                    &mut blame_index,
+                    &mut blame_proofs,
+                )?;
+                let skew = nodes[dst].clock_offset_ms;
+                for action in outgoing {
+                    match action {
+                        OutgoingAction::Broadcast(out_msg) => {
+                            net.broadcast(q_tick, dst, skew, out_msg, &mut rng);
+                        }
+                        OutgoingAction::Unicast {
+                            dst: target,
+                            msg: out_msg,
+                        } => {
+                            net.send(q_tick, dst, target, skew, out_msg, &mut rng);
+                        }
+                    }
+                }
+            }
+
+            // Full anti-entropy CausalCert sync across all honest node pairs so every op committed
+            // by any non-faulty node propagates to every other non-faulty node!
+            for src in 0..honest_nodes {
+                let skew = nodes[src].clock_offset_ms;
+                for dst in 0..honest_nodes {
+                    if dst == src {
+                        continue;
+                    }
+                    let missing_certs: Vec<CausalCert> = nodes[src]
+                        .durable_causal_log
+                        .iter()
+                        .filter(|op| !nodes[dst].durable_causal_applied_ids.contains(&op.op_id))
+                        .filter_map(|op| nodes[src].durable_causal_certs.get(&op.op_id).cloned())
+                        .take(4)
+                        .collect();
+                    for cert in missing_certs {
+                        net.send(
+                            q_tick,
+                            src,
+                            dst,
+                            skew,
+                            ClusterMessage::SyncCausalCert(cert),
+                            &mut rng,
+                        );
+                    }
+                }
+            }
+
+            for node in nodes.iter_mut().take(honest_nodes) {
+                maybe_stage_ready_causal_op(node, q_tick);
+            }
+
+            let verified_edges = verify_cluster_tick_invariants(
+                q_tick,
+                &nodes[0..honest_nodes],
+                config.consistency,
+                config.nodes,
+                quorum_size,
+                honest_nodes,
+                &config.backend,
+                initial_conserved_sum,
+                &blame_proofs,
+                &mut wal_high_water,
+                &mut canonical_linear,
+                &mut node_shadow_replays,
+                &mut inc_audit,
+            )?;
+            causal_edges_verified = causal_edges_verified.max(verified_edges);
+
+            // Check if all honest nodes have drained all queues, WALs, and committed ops.
+            let all_wal_idle = nodes[0..honest_nodes]
+                .iter()
+                .all(|n| n.pending_wal.is_none());
+            let all_ready_empty = nodes[0..honest_nodes]
+                .iter()
+                .all(|n| n.ephemeral_causal_ready.is_empty());
+            let same_applied_set = nodes[0..honest_nodes].iter().all(|n| {
+                n.durable_causal_applied_ids == nodes[0].durable_causal_applied_ids
+            });
+            if net.queue.is_empty() && all_wal_idle && all_ready_empty && same_applied_set {
+                break;
+            }
+        }
+
+        // Negative-testing probe for Causal state convergence verification.
+        if probe == ClusterSafetyProbe::DivergeCausalState && honest_nodes >= 2 {
+            let target = &mut nodes[1];
+            if target.durable_state.len() >= 2 {
+                target.durable_state[0] = target.durable_state[0].wrapping_add(1);
+                target.durable_state[1] = target.durable_state[1].wrapping_sub(1);
+                target.live_state = target.durable_state.clone();
+            } else if let Some(w) = target.durable_state.first_mut() {
+                *w = w.wrapping_add(1);
+                target.live_state = target.durable_state.clone();
+            }
+        }
+    }
+
+    // 8. FULL FINAL AUDIT AT END OF SIMULATION (all WAL entries, all quorum certs, full
+    //    pairwise prefix/causal agreement, AND strict Causal state convergence verification!).
+    let final_edges = verify_cluster_final_audit(
+        config.ticks.saturating_add(quiescence_ticks),
+        &nodes[0..honest_nodes],
+        config.consistency,
+        config.nodes,
+        quorum_size,
+        honest_nodes,
+        &config.backend,
+        initial_conserved_sum,
+        &blame_proofs,
+        &wal_high_water,
+        &canonical_linear,
+    )?;
+    causal_edges_verified = causal_edges_verified.max(final_edges);
+    if config.consistency == ConsistencyModel::Causal {
+        causal_converged = true;
     }
 
     // Final deterministic trace digest absorbing all honest durable logs, states, and blame proofs.
@@ -1988,6 +2438,7 @@ pub fn run_cluster_dst_with_probe(
     let mut pre_fsync_crashes = 0u64;
     let mut post_fsync_crashes = 0u64;
     let mut binary_executions = 0u64;
+    let mut effects_validated = 0u64;
     let mut min_honest_committed = usize::MAX;
     let mut max_honest_committed = 0usize;
     let mut node_summaries = Vec::with_capacity(config.nodes);
@@ -2001,6 +2452,7 @@ pub fn run_cluster_dst_with_probe(
             pre_fsync_crashes += node.pre_fsync_crashes;
             post_fsync_crashes += node.post_fsync_crashes;
             binary_executions += node.binary_executions;
+            effects_validated += node.effects_validated;
             min_honest_committed = min_honest_committed.min(committed_len);
             max_honest_committed = max_honest_committed.max(committed_len);
         }
@@ -2048,10 +2500,14 @@ pub fn run_cluster_dst_with_probe(
         blame_proofs_collected: blame_proofs.len() as u64,
         blame_proofs,
         binary_executions,
+        effects_validated,
         total_commits,
         min_honest_committed,
         max_honest_committed,
         causal_edges_verified,
+        causal_converged,
+        quiescence_ticks,
+        incremental_cert_verifications: inc_audit.incremental_cert_verifications,
         safety_checks_passed,
         safety_violations: 0,
         node_summaries,
@@ -2167,6 +2623,7 @@ fn apply_safety_probe(
             }
             false
         }
+        ClusterSafetyProbe::DivergeCausalState => false,
     }
 }
 
@@ -2210,6 +2667,7 @@ fn validate_cluster_config(config: &ClusterDstConfig) -> Result<(), String> {
         words,
         init_state,
         durable_mask,
+        checked,
         ..
     } = &config.backend
     {
@@ -2222,6 +2680,52 @@ fn validate_cluster_config(config: &ClusterDstConfig) -> Result<(), String> {
                 init_state.len(),
                 durable_mask.len()
             ));
+        }
+        if let Some(spec) = checked {
+            if let Some(topo) = &spec.v3_meta.deploy_topology {
+                if let Some(expected_n) = topo.nodes
+                    && config.nodes as u64 != expected_n
+                {
+                    return Err(format!(
+                        "cluster --nodes ({}) does not match spec '{}' deploy topology nodes ({expected_n})",
+                        config.nodes,
+                        spec.name()
+                    ));
+                }
+                for (service, replica_count) in &topo.replicas {
+                    if *replica_count > 0 && (config.nodes as u64) < *replica_count {
+                        return Err(format!(
+                            "cluster --nodes ({}) is fewer than spec '{}' deploy topology replicas for '{service}' ({replica_count})",
+                            config.nodes,
+                            spec.name()
+                        ));
+                    }
+                }
+            }
+            for item in &spec.ast.items {
+                if let TopItem::Compose(c) = item {
+                    for clause in &c.at_most {
+                        if config.nodes as u64 != clause.total {
+                            return Err(format!(
+                                "cluster --nodes ({}) does not match spec '{}' at_most {} of {} faulty",
+                                config.nodes,
+                                spec.name(),
+                                clause.faulty,
+                                clause.total
+                            ));
+                        }
+                        if config.faulty as u64 > clause.faulty {
+                            return Err(format!(
+                                "cluster --faulty ({}) exceeds spec '{}' at_most {} of {} faulty bound",
+                                config.faulty,
+                                spec.name(),
+                                clause.faulty,
+                                clause.total
+                            ));
+                        }
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -2240,6 +2744,37 @@ fn sample_clock_skew(rng: &mut SplitMix64, max_skew_ms: u64) -> i64 {
     let span = clamped.saturating_mul(2);
     let raw = rng.gen_range(0, span);
     (raw as i64) - (clamped as i64)
+}
+
+fn generate_backend_cluster_tx(
+    tx_id: u64,
+    num_accounts: u64,
+    backend: &ClusterNodeBackend,
+    literal_hints: &[u64],
+    sim_clock: &mut u64,
+    timer_skews: &mut u64,
+    rng: &mut SplitMix64,
+) -> ClusterTx {
+    if let ClusterNodeBackend::VerifiedRv64Binary {
+        checked: Some(spec),
+        ..
+    } = backend
+    {
+        let handlers = spec.handlers();
+        let is_single_transfer_like = handlers.len() == 1 && handlers[0].arg_count == 3;
+        if !handlers.is_empty() && !is_single_transfer_like {
+            let (cmd, args) = generate_sim_message_public(
+                rng,
+                handlers,
+                spec.state_fields(),
+                literal_hints,
+                sim_clock,
+                timer_skews,
+            );
+            return ClusterTx { tx_id, cmd, args };
+        }
+    }
+    generate_cluster_tx(tx_id, num_accounts, rng)
 }
 
 fn generate_cluster_tx(tx_id: u64, num_accounts: u64, rng: &mut SplitMix64) -> ClusterTx {
@@ -2931,15 +3466,116 @@ fn verify_causal_cert(cert: &CausalCert, quorum_size: usize, total_nodes: usize)
     signers.len() >= quorum_size
 }
 
+fn collect_v3_stmt_effect_tags(stmts: &[LoweredV3Stmt], out: &mut BTreeSet<u64>) {
+    for stmt in stmts {
+        match stmt {
+            LoweredV3Stmt::EmitEff { tag, .. } => {
+                out.insert(*tag);
+            }
+            LoweredV3Stmt::IfElse { thens, elses, .. } => {
+                collect_v3_stmt_effect_tags(thens, out);
+                collect_v3_stmt_effect_tags(elses, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_spec_valid_effect_tags(spec: &CheckedSpec) -> BTreeSet<u64> {
+    let mut tags: BTreeSet<u64> = spec.effect_decls().iter().map(|d| d.tag).collect();
+    if spec.v3_meta.has_v3_plus_behavior
+        && let Some(ref v3) = spec.lowered_v3
+    {
+        match v3 {
+            LoweredSpecV3::Machine(m) => {
+                for eff in &m.effects {
+                    tags.insert(eff.tag);
+                }
+                for h in &m.handlers {
+                    collect_v3_stmt_effect_tags(&h.stmts, &mut tags);
+                }
+            }
+            LoweredSpecV3::Compose(c) => {
+                for (_, ch) in &c.children {
+                    for eff in &ch.effects {
+                        tags.insert(eff.tag);
+                    }
+                    for h in &ch.handlers {
+                        collect_v3_stmt_effect_tags(&h.stmts, &mut tags);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    tags
+}
+
+fn validate_cluster_binary_effects(
+    backend: &ClusterNodeBackend,
+    status: u64,
+    effects: &[EffectRecord],
+    ctx: &str,
+) -> Result<(), String> {
+    let ClusterNodeBackend::VerifiedRv64Binary {
+        max_effects,
+        checked,
+        ..
+    } = backend
+    else {
+        return Ok(());
+    };
+
+    if effects.len() > *max_effects {
+        return Err(format!(
+            "CLUSTER EFFECT VIOLATION ({ctx}): emitted {} effect(s) exceeding max_effects ({max_effects})",
+            effects.len()
+        ));
+    }
+    if status != 0 {
+        if !effects.is_empty() {
+            return Err(format!(
+                "CLUSTER EFFECT VIOLATION ({ctx}): rejected RV64IM step (status={status}) emitted {} effect(s)",
+                effects.len()
+            ));
+        }
+        return Ok(());
+    }
+
+    if let Some(spec) = checked {
+        let spec_max = spec.max_effects() as usize;
+        if effects.len() > spec_max {
+            return Err(format!(
+                "CLUSTER EFFECT VIOLATION ({ctx}): emitted {} effect(s) exceeding spec '{}' max_effects ({spec_max})",
+                effects.len(),
+                spec.name()
+            ));
+        }
+        let valid_tags = collect_spec_valid_effect_tags(spec);
+        for eff in effects {
+            if !valid_tags.contains(&eff.tag) {
+                return Err(format!(
+                    "CLUSTER EFFECT VIOLATION ({ctx}): emitted undeclared effect tag {} for spec '{}' (declared tags={valid_tags:?})",
+                    eff.tag,
+                    spec.name()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Deterministic canonical replay of `tx` against `prev_live` — PRESERVES ephemeral state across
+/// non-crash ticks (ephemeral words are reset ONLY on explicit node crash events!).
 fn replay_tx_canonical(
-    prev_durable: &[u64],
+    prev_live: &[u64],
     tx: &ClusterTx,
     backend: &ClusterNodeBackend,
     tick: u64,
 ) -> Result<Vec<u64>, String> {
     match backend {
         ClusterNodeBackend::BftPaymentLedger => {
-            let mut next = prev_durable.to_vec();
+            let mut next = prev_live.to_vec();
             let src = tx.args[0] as usize;
             let dst = tx.args[1] as usize;
             let amt = tx.args[2];
@@ -2960,14 +3596,13 @@ fn replay_tx_canonical(
             max_effects,
             ..
         } => {
-            let pre = backend.reset_ephemeral_words(prev_durable);
             let out = run_verified_binary(
                 words,
-                &pre,
+                prev_live,
                 ElfMode::Machine {
                     cmd: tx.cmd,
                     args: tx.args,
-                    out_words: pre.len(),
+                    out_words: prev_live.len(),
                     max_effects: *max_effects,
                 },
             )
@@ -2975,17 +3610,132 @@ fn replay_tx_canonical(
             let VerifiedRunOutput::Machine(m) = out else {
                 unreachable!();
             };
+            validate_cluster_binary_effects(
+                backend,
+                m.status,
+                &m.effects,
+                &format!("canonical replay tick {tick}"),
+            )?;
             if m.status == 0 {
-                Ok(backend.reset_ephemeral_words(&m.post_state))
-            } else if m.post_state != pre {
+                Ok(m.post_state)
+            } else if m.post_state != prev_live {
                 Err(format!(
                     "canonical replay at tick {tick}: rejected RV64IM step mutated state"
                 ))
             } else {
-                Ok(pre)
+                Ok(prev_live.to_vec())
             }
         }
     }
+}
+
+/// Computes the unique, order-independent canonical topological ordering of a committed causal
+/// DAG (strictly preserving every `deps` and `sender_vc` happens-before edge, breaking concurrent
+/// ties deterministically by `(op.origin, op.origin_seq, op.op_id)`).
+fn canonical_causal_topological_order(ops: &[CausalOp]) -> Vec<usize> {
+    let n = ops.len();
+    if n <= 1 {
+        return (0..n).collect();
+    }
+    let mut by_id: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut by_origin_seq: BTreeMap<(usize, u64), usize> = BTreeMap::new();
+    for (idx, op) in ops.iter().enumerate() {
+        by_id.insert(op.op_id, idx);
+        by_origin_seq.insert((op.origin, op.origin_seq), idx);
+    }
+
+    let mut adj: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
+    let mut in_deg: Vec<usize> = vec![0; n];
+
+    for (idx, op) in ops.iter().enumerate() {
+        for &dep_id in &op.deps {
+            if let Some(&dep_idx) = by_id.get(&dep_id)
+                && dep_idx != idx
+                && adj[dep_idx].insert(idx)
+            {
+                in_deg[idx] += 1;
+            }
+        }
+        if op.origin_seq > 1
+            && let Some(&prev_idx) = by_origin_seq.get(&(op.origin, op.origin_seq - 1))
+            && prev_idx != idx
+            && adj[prev_idx].insert(idx)
+        {
+            in_deg[idx] += 1;
+        }
+        for (peer, &vc_val) in op.sender_vc.iter().enumerate() {
+            if peer != op.origin
+                && vc_val > 0
+                && let Some(&pred_idx) = by_origin_seq.get(&(peer, vc_val))
+                && pred_idx != idx
+                && adj[pred_idx].insert(idx)
+            {
+                in_deg[idx] += 1;
+            }
+        }
+    }
+
+    let mut ready: BTreeSet<((usize, u64, u64), usize)> = BTreeSet::new();
+    for (idx, &deg) in in_deg.iter().enumerate() {
+        if deg == 0 {
+            let op = &ops[idx];
+            ready.insert(((op.origin, op.origin_seq, op.op_id), idx));
+        }
+    }
+
+    let mut order = Vec::with_capacity(n);
+    while let Some(&first) = ready.first() {
+        ready.remove(&first);
+        let u = first.1;
+        order.push(u);
+        for &v in &adj[u] {
+            in_deg[v] -= 1;
+            if in_deg[v] == 0 {
+                let op = &ops[v];
+                ready.insert(((op.origin, op.origin_seq, op.op_id), v));
+            }
+        }
+    }
+    order
+}
+
+fn rematerialize_causal_durable_state(
+    node: &mut ClusterNode,
+    backend: &ClusterNodeBackend,
+    init_state: &[u64],
+    tick: u64,
+) -> Result<(), String> {
+    let order = canonical_causal_topological_order(&node.durable_causal_log);
+    let mut cur_live = init_state.to_vec();
+    for idx in order {
+        let tx = &node.durable_causal_log[idx].tx;
+        cur_live = replay_tx_canonical(&cur_live, tx, backend, tick)?;
+        if matches!(backend, ClusterNodeBackend::VerifiedRv64Binary { .. }) {
+            node.binary_executions += 1;
+        }
+    }
+    let next_durable = backend.reset_ephemeral_words(&cur_live);
+    // Preserve live ephemeral slots while syncing durable slots to canonical convergent state.
+    let mut next_live = node.live_state.clone();
+    if next_live.len() != next_durable.len() {
+        next_live = next_durable.clone();
+    } else {
+        match backend {
+            ClusterNodeBackend::BftPaymentLedger => {
+                next_live = next_durable.clone();
+            }
+            ClusterNodeBackend::VerifiedRv64Binary { durable_mask, .. } => {
+                for (i, &is_dur) in durable_mask.iter().enumerate() {
+                    if is_dur && i < next_live.len() {
+                        next_live[i] = next_durable[i];
+                    }
+                }
+            }
+        }
+    }
+    node.durable_state = next_durable;
+    node.live_state = next_live;
+    Ok(())
 }
 
 fn apply_tx_to_state(
@@ -3039,7 +3789,14 @@ fn apply_tx_to_state(
             let VerifiedRunOutput::Machine(m) = out else {
                 unreachable!();
             };
+            validate_cluster_binary_effects(
+                backend,
+                m.status,
+                &m.effects,
+                &format!("cluster node {} tick {tick}", node.id),
+            )?;
             node.binary_executions += 1;
+            node.effects_validated += m.effects.len() as u64;
             if m.status == 0 {
                 node.live_state = m.post_state.clone();
                 // Persist ONLY durable words into `durable_state` (resetting ephemeral words
@@ -3060,6 +3817,7 @@ fn apply_pending_wal_fsync(
     node: &mut ClusterNode,
     pending: PendingWalCommit,
     backend: &ClusterNodeBackend,
+    init_state: &[u64],
     tick: u64,
 ) -> Result<Option<ClusterMessage>, String> {
     match pending {
@@ -3086,7 +3844,21 @@ fn apply_pending_wal_fsync(
                 node.ephemeral_causal_ready.insert(cert.op.op_id, cert);
                 return Ok(None);
             }
-            apply_tx_to_state(node, &cert.op.tx, backend, tick)?;
+
+            // Detect whether `cert.op` is concurrent with and canonically earlier than any
+            // already-applied op (in which case canonical topological rematerialization guarantees
+            // Strong Eventual Consistency across all non-faulty replicas!).
+            let new_key = (cert.op.origin, cert.op.origin_seq, cert.op.op_id);
+            let needs_canonical_remat = node.durable_causal_log.iter().any(|prev| {
+                let prev_happened_before = prev.origin < cert.op.sender_vc.len()
+                    && prev.origin_seq <= cert.op.sender_vc[prev.origin];
+                let prev_key = (prev.origin, prev.origin_seq, prev.op_id);
+                !prev_happened_before && new_key < prev_key
+            });
+
+            if !needs_canonical_remat {
+                apply_tx_to_state(node, &cert.op.tx, backend, tick)?;
+            }
             node.durable_vector_clock[cert.op.origin] = cert.op.origin_seq;
             if cert.op.origin == node.id
                 && node
@@ -3101,6 +3873,10 @@ fn apply_pending_wal_fsync(
             node.durable_causal_applied_ids.insert(cert.op.op_id);
             node.durable_causal_certs.insert(cert.op.op_id, cert.clone());
             node.durable_causal_log.push(cert.op.clone());
+
+            if needs_canonical_remat {
+                rematerialize_causal_durable_state(node, backend, init_state, tick)?;
+            }
             Ok(Some(ClusterMessage::SyncCausalCert(cert)))
         }
     }
@@ -3146,9 +3922,11 @@ fn verify_cluster_tick_invariants(
     blame_proofs: &[EquivocationBlameProof],
     wal_high_water: &mut [NodeWalHighWaterMark],
     canonical_linear: &mut CanonicalLinearReplay,
+    node_shadow_replays: &mut [NodeShadowReplay],
+    inc_audit: &mut IncrementalClusterAudit,
 ) -> Result<u64, String> {
-    // 1. Every blame proof must be cryptographically valid and target ONLY a Byzantine node!
-    for bp in blame_proofs {
+    // 1. Incremental blame proof verification (O(new blame proofs)).
+    for bp in &blame_proofs[inc_audit.verified_blame_count..] {
         if !verify_blame_proof(bp) {
             return Err(format!(
                 "CLUSTER SAFETY VIOLATION at tick {tick}: invalid cryptographic blame proof for node {}",
@@ -3162,6 +3940,7 @@ fn verify_cluster_tick_invariants(
             ));
         }
     }
+    inc_audit.verified_blame_count = blame_proofs.len();
 
     // 2. Per-node conservation, ephemeral/durable separation, and lowered domain invariants.
     for node in honest {
@@ -3217,10 +3996,10 @@ fn verify_cluster_tick_invariants(
 
     let mut causal_edges = 0u64;
 
-    // 3. Cross-node consistency, monotonic committed-WAL persistence, and replay verification!
+    // 3. Incremental O(quorum) per newly committed entry verification (full-history audit runs at end!).
     match consistency {
         ConsistencyModel::Linearizable => {
-            // 3a. Monotonic committed-WAL high-water check + per-entry quorum cert check.
+            // 3a. O(1) WAL shrinkage check + incremental O(quorum) CommitCert check on NEW entries only.
             for (idx, node) in honest.iter().enumerate() {
                 let hwm = &mut wal_high_water[idx].linear_entries;
                 if node.durable_linear_log.len() < hwm.len() {
@@ -3231,22 +4010,9 @@ fn verify_cluster_tick_invariants(
                         node.durable_linear_log.len()
                     ));
                 }
-                for (i, prev) in hwm.iter().enumerate() {
-                    let cur = &node.durable_linear_log[i];
-                    if cur.seq != prev.seq || cur.tx_id != prev.tx_id || cur.digest != prev.digest {
-                        return Err(format!(
-                            "CLUSTER WAL MONOTONICITY VIOLATION at tick {tick}: honest node {} mutated committed linear entry at index {i}: prev=({}, {}, {}) vs cur=({}, {}, {})",
-                            node.id,
-                            prev.seq,
-                            prev.tx_id,
-                            prev.digest,
-                            cur.seq,
-                            cur.tx_id,
-                            cur.digest
-                        ));
-                    }
-                }
-                for (entry_idx, entry) in node.durable_linear_log.iter().enumerate() {
+                let start = hwm.len();
+                for (offset, entry) in node.durable_linear_log[start..].iter().enumerate() {
+                    let entry_idx = start + offset;
                     if entry.seq != entry_idx as u64 {
                         return Err(format!(
                             "CLUSTER SAFETY VIOLATION at tick {tick}: node {} committed log gap at idx={entry_idx}, seq={}",
@@ -3259,8 +4025,7 @@ fn verify_cluster_tick_invariants(
                             node.id, entry.seq
                         ));
                     }
-                }
-                for entry in &node.durable_linear_log[hwm.len()..] {
+                    inc_audit.incremental_cert_verifications += 1;
                     hwm.push(CommittedLinearWatermark {
                         seq: entry.seq,
                         tx_id: entry.tx_id,
@@ -3269,29 +4034,8 @@ fn verify_cluster_tick_invariants(
                 }
             }
 
-            // 3b. Pairwise committed log prefix agreement across all honest nodes.
-            for i in 0..honest.len() {
-                for j in (i + 1)..honest.len() {
-                    let common = honest[i]
-                        .durable_linear_log
-                        .len()
-                        .min(honest[j].durable_linear_log.len());
-                    for s in 0..common {
-                        let a = &honest[i].durable_linear_log[s];
-                        let b = &honest[j].durable_linear_log[s];
-                        if a.tx_id != b.tx_id || a.digest != b.digest {
-                            return Err(format!(
-                                "CLUSTER LINEARIZABILITY VIOLATION at tick {tick}: honest nodes {} and {} diverged at seq {s}: ({}, {}) vs ({}, {})",
-                                honest[i].id, honest[j].id, a.tx_id, a.digest, b.tx_id, b.digest
-                            ));
-                        }
-                    }
-                }
-            }
-
-            // 3c. Canonical deterministic replay of `durable_state` for EVERY honest node's
-            //     committed prefix (catching lagging-replica state corruption even when log
-            //     lengths differ across honest nodes!).
+            // 3b. Advance canonical deterministic replay (preserving ephemeral state across
+            //     non-crash commits!) ONLY for newly committed slots.
             if let Some(longest) = honest
                 .iter()
                 .max_by_key(|n| n.durable_linear_log.len())
@@ -3300,16 +4044,23 @@ fn verify_cluster_tick_invariants(
                 while canonical_linear.digests.len() < target_len {
                     let seq = canonical_linear.digests.len();
                     let entry = &longest.durable_linear_log[seq];
-                    let prev_state = &canonical_linear.states[seq];
-                    let next_state =
-                        replay_tx_canonical(prev_state, &entry.cert.tx, backend, tick)?;
+                    let prev_live = &canonical_linear.live_states[seq];
+                    let next_live =
+                        replay_tx_canonical(prev_live, &entry.cert.tx, backend, tick)?;
+                    let next_durable = backend.reset_ephemeral_words(&next_live);
                     canonical_linear.digests.push(entry.digest);
-                    canonical_linear.states.push(next_state);
+                    canonical_linear.live_states.push(next_live);
+                    canonical_linear.durable_states.push(next_durable);
                 }
             }
-            for node in honest {
+
+            // 3c. Incremental prefix agreement against canonical digests + crash-aware live/durable
+            //     replay state verification on every honest node!
+            let has_ephemeral = backend.has_ephemeral_words();
+            for (idx, node) in honest.iter().enumerate() {
                 let len = node.durable_linear_log.len();
-                for s in 0..len {
+                let checked = inc_audit.linear_prefix_checked[idx];
+                for s in checked..len {
                     let entry = &node.durable_linear_log[s];
                     if entry.digest != canonical_linear.digests[s]
                         || entry.cert.tx.digest() != canonical_linear.digests[s]
@@ -3320,17 +4071,67 @@ fn verify_cluster_tick_invariants(
                         ));
                     }
                 }
-                if node.durable_state != canonical_linear.states[len] {
+                inc_audit.linear_prefix_checked[idx] = len;
+
+                if has_ephemeral {
+                    let shadow = &mut node_shadow_replays[idx];
+                    while shadow.cursor < shadow.events.len() {
+                        let ev = shadow.events[shadow.cursor].clone();
+                        shadow.cursor += 1;
+                        match ev {
+                            NodeReplayEvent::CommitLinear(seq) => {
+                                if let Some(ref cur_live) = shadow.live_state {
+                                    let entry = &node.durable_linear_log[seq];
+                                    let next_live = replay_tx_canonical(
+                                        cur_live,
+                                        &entry.cert.tx,
+                                        backend,
+                                        tick,
+                                    )?;
+                                    shadow.live_state = Some(next_live);
+                                } else {
+                                    shadow.commits_before_crash = seq + 1;
+                                }
+                            }
+                            NodeReplayEvent::Crash => {
+                                let base_live = match shadow.live_state.take() {
+                                    Some(cur) => cur,
+                                    None => {
+                                        let idx_len = shadow
+                                            .commits_before_crash
+                                            .min(canonical_linear.live_states.len() - 1);
+                                        canonical_linear.live_states[idx_len].clone()
+                                    }
+                                };
+                                shadow.live_state =
+                                    Some(backend.reset_ephemeral_words(&base_live));
+                            }
+                        }
+                    }
+
+                    let expected_live = match &shadow.live_state {
+                        Some(live) => live.as_slice(),
+                        None => canonical_linear.live_states[len].as_slice(),
+                    };
+                    if node.live_state != expected_live {
+                        return Err(format!(
+                            "CLUSTER REPLAY STATE VIOLATION at tick {tick}: honest node {} (log_len={len}) live_state {:?} != crash-aware canonical replayed live_state {:?}",
+                            node.id, node.live_state, expected_live
+                        ));
+                    }
+                }
+
+                if node.durable_state != canonical_linear.durable_states[len] {
                     return Err(format!(
                         "CLUSTER REPLAY STATE VIOLATION at tick {tick}: honest node {} (log_len={len}) durable_state {:?} != canonical replayed state {:?}",
-                        node.id, node.durable_state, canonical_linear.states[len]
+                        node.id, node.durable_state, canonical_linear.durable_states[len]
                     ));
                 }
             }
         }
         ConsistencyModel::Causal => {
-            // 3a. Monotonic committed-WAL tracking, per-entry `verify_causal_cert`,
-            //     per-origin monotonic `origin_seq`, and `sender_vc` causal ordering!
+            // 3a. O(1) shrinkage check + incremental O(quorum) CausalCert, DAG, vector-clock,
+            //     and cross-node conflict checks on NEWLY committed entries only!
             for (idx, node) in honest.iter().enumerate() {
                 let hwm = &mut wal_high_water[idx].causal_entries;
                 if node.durable_causal_log.len() < hwm.len() {
@@ -3341,28 +4142,6 @@ fn verify_cluster_tick_invariants(
                         node.durable_causal_log.len()
                     ));
                 }
-                for (i, prev) in hwm.iter().enumerate() {
-                    let cur = &node.durable_causal_log[i];
-                    if cur.op_id != prev.op_id
-                        || cur.origin != prev.origin
-                        || cur.origin_seq != prev.origin_seq
-                        || cur.digest != prev.digest
-                    {
-                        return Err(format!(
-                            "CLUSTER WAL MONOTONICITY VIOLATION at tick {tick}: honest node {} mutated committed causal entry at index {i}: prev=({}, {}, {}, {}) vs cur=({}, {}, {}, {})",
-                            node.id,
-                            prev.op_id,
-                            prev.origin,
-                            prev.origin_seq,
-                            prev.digest,
-                            cur.op_id,
-                            cur.origin,
-                            cur.origin_seq,
-                            cur.digest
-                        ));
-                    }
-                }
-
                 if node.durable_causal_applied_ids.len() != node.durable_causal_log.len() {
                     return Err(format!(
                         "CLUSTER CAUSAL VIOLATION at tick {tick}: node {} applied_ids len ({}) != durable_causal_log len ({})",
@@ -3372,10 +4151,10 @@ fn verify_cluster_tick_invariants(
                     ));
                 }
 
-                let mut pos_by_id: BTreeMap<u64, usize> = BTreeMap::new();
-                let mut replayed_vc = vec![0u64; total_nodes];
-                for (pos, op) in node.durable_causal_log.iter().enumerate() {
-                    // Verify quorum-certified `CausalCert` on EVERY committed causal entry!
+                let inc = &mut inc_audit.causal_nodes[idx];
+                let start = hwm.len();
+                for (offset, op) in node.durable_causal_log[start..].iter().enumerate() {
+                    let pos = start + offset;
                     let Some(cert) = node.durable_causal_certs.get(&op.op_id) else {
                         return Err(format!(
                             "CLUSTER CAUSAL CERT VIOLATION at tick {tick}: node {} op {} missing stored CausalCert",
@@ -3388,12 +4167,12 @@ fn verify_cluster_tick_invariants(
                             node.id, op.op_id
                         ));
                     }
+                    inc_audit.incremental_cert_verifications += 1;
 
-                    // Explicit `deps` happens-before partial order.
                     for &dep in &op.deps {
-                        match pos_by_id.get(&dep) {
+                        match inc.pos_by_id.get(&dep) {
                             Some(&dep_pos) if dep_pos < pos => {
-                                causal_edges += 1;
+                                inc.causal_edges += 1;
                             }
                             other => {
                                 return Err(format!(
@@ -3403,21 +4182,20 @@ fn verify_cluster_tick_invariants(
                             }
                         }
                     }
-                    if pos_by_id.insert(op.op_id, pos).is_some() {
+                    if inc.pos_by_id.insert(op.op_id, pos).is_some() {
                         return Err(format!(
                             "CLUSTER CAUSAL VIOLATION at tick {tick}: node {} applied duplicate op_id {}",
                             node.id, op.op_id
                         ));
                     }
 
-                    // Strict per-origin monotonic `origin_seq` and `sender_vc` causal ordering!
                     if op.origin >= total_nodes || op.sender_vc.len() != total_nodes {
                         return Err(format!(
                             "CLUSTER CAUSAL VIOLATION at tick {tick}: node {} op {} has invalid origin/sender_vc",
                             node.id, op.op_id
                         ));
                     }
-                    let expected_origin_seq = replayed_vc[op.origin] + 1;
+                    let expected_origin_seq = inc.replayed_vc[op.origin] + 1;
                     if op.origin_seq != expected_origin_seq {
                         return Err(format!(
                             "CLUSTER CAUSAL VIOLATION at tick {tick}: node {} op {} non-monotonic origin_seq {} for origin {} (expected {expected_origin_seq})",
@@ -3431,24 +4209,27 @@ fn verify_cluster_tick_invariants(
                         ));
                     }
                     for (peer, &sv) in op.sender_vc.iter().enumerate() {
-                        if peer != op.origin && sv > replayed_vc[peer] {
+                        if peer != op.origin && sv > inc.replayed_vc[peer] {
                             return Err(format!(
                                 "CLUSTER CAUSAL VIOLATION at tick {tick}: node {} applied op {} with sender_vc[{peer}]={sv} > local_vc[{peer}]={}",
-                                node.id, op.op_id, replayed_vc[peer]
+                                node.id, op.op_id, inc.replayed_vc[peer]
                             ));
                         }
                     }
-                    replayed_vc[op.origin] = op.origin_seq;
-                }
+                    inc.replayed_vc[op.origin] = op.origin_seq;
 
-                if replayed_vc != node.durable_vector_clock {
-                    return Err(format!(
-                        "CLUSTER CAUSAL VIOLATION at tick {tick}: node {} durable_vector_clock {:?} != replayed vc {:?}",
-                        node.id, node.durable_vector_clock, replayed_vc
-                    ));
-                }
+                    let slot = (op.origin, op.origin_seq);
+                    if let Some(&prev_dig) = inc_audit.causal_slot_digests.get(&slot) {
+                        if prev_dig != op.digest {
+                            return Err(format!(
+                                "CLUSTER CAUSAL CONFLICT at tick {tick}: honest node {} applied conflicting digest ({} vs {prev_dig}) for (origin={}, seq={})",
+                                node.id, op.digest, slot.0, slot.1
+                            ));
+                        }
+                    } else {
+                        inc_audit.causal_slot_digests.insert(slot, op.digest);
+                    }
 
-                for op in &node.durable_causal_log[hwm.len()..] {
                     hwm.push(CommittedCausalWatermark {
                         op_id: op.op_id,
                         origin: op.origin,
@@ -3456,10 +4237,234 @@ fn verify_cluster_tick_invariants(
                         digest: op.digest,
                     });
                 }
+
+                if inc.replayed_vc != node.durable_vector_clock {
+                    return Err(format!(
+                        "CLUSTER CAUSAL VIOLATION at tick {tick}: node {} durable_vector_clock {:?} != replayed vc {:?}",
+                        node.id, node.durable_vector_clock, inc.replayed_vc
+                    ));
+                }
+                causal_edges += inc.causal_edges;
+            }
+        }
+    }
+
+    Ok(causal_edges)
+}
+
+/// Complete end-of-simulation full-history audit verifying EVERY committed WAL entry, EVERY
+/// quorum certificate, EVERY blame proof, full pairwise agreement, and Causal state convergence.
+#[allow(clippy::too_many_arguments)]
+fn verify_cluster_final_audit(
+    final_tick: u64,
+    honest: &[ClusterNode],
+    consistency: ConsistencyModel,
+    total_nodes: usize,
+    quorum_size: usize,
+    honest_nodes: usize,
+    backend: &ClusterNodeBackend,
+    initial_sum: Option<u64>,
+    blame_proofs: &[EquivocationBlameProof],
+    wal_high_water: &[NodeWalHighWaterMark],
+    canonical_linear: &CanonicalLinearReplay,
+) -> Result<u64, String> {
+    for bp in blame_proofs {
+        if !verify_blame_proof(bp) || bp.culprit < honest_nodes {
+            return Err(format!(
+                "CLUSTER FINAL AUDIT VIOLATION at tick {final_tick}: invalid or false blame proof for node {}",
+                bp.culprit
+            ));
+        }
+    }
+
+    for node in honest {
+        let projected_durable = backend.reset_ephemeral_words(&node.durable_state);
+        if node.durable_state != projected_durable {
+            return Err(format!(
+                "CLUSTER FINAL AUDIT VIOLATION at tick {final_tick}: node {} durable_state contains non-reset ephemeral words",
+                node.id
+            ));
+        }
+        if let Some(expected_sum) = initial_sum {
+            let cur = conserved_sum(backend, &node.durable_state).unwrap_or(0);
+            if cur != expected_sum {
+                return Err(format!(
+                    "CLUSTER FINAL AUDIT VIOLATION at tick {final_tick}: node {} durable sum {cur} != {expected_sum}",
+                    node.id
+                ));
+            }
+        }
+        if let ClusterNodeBackend::VerifiedRv64Binary {
+            checked: Some(spec),
+            ..
+        } = backend
+        {
+            validate_state_domain(&spec.lowered, &node.durable_state).map_err(|e| {
+                format!(
+                    "CLUSTER FINAL AUDIT VIOLATION at tick {final_tick}: node {} domain violation: {e}",
+                    node.id
+                )
+            })?;
+        }
+    }
+
+    let mut causal_edges = 0u64;
+
+    match consistency {
+        ConsistencyModel::Linearizable => {
+            for (idx, node) in honest.iter().enumerate() {
+                let hwm = &wal_high_water[idx].linear_entries;
+                if node.durable_linear_log.len() < hwm.len() {
+                    return Err(format!(
+                        "CLUSTER WAL MONOTONICITY VIOLATION at final audit tick {final_tick}: honest node {} log shrank from {} to {}",
+                        node.id,
+                        hwm.len(),
+                        node.durable_linear_log.len()
+                    ));
+                }
+                for (i, prev) in hwm.iter().enumerate() {
+                    let cur = &node.durable_linear_log[i];
+                    if cur.seq != prev.seq || cur.tx_id != prev.tx_id || cur.digest != prev.digest {
+                        return Err(format!(
+                            "CLUSTER WAL MONOTONICITY VIOLATION at final audit tick {final_tick}: honest node {} mutated committed linear entry at index {i}: prev=({}, {}, {}) vs cur=({}, {}, {})",
+                            node.id,
+                            prev.seq,
+                            prev.tx_id,
+                            prev.digest,
+                            cur.seq,
+                            cur.tx_id,
+                            cur.digest
+                        ));
+                    }
+                }
+                for (entry_idx, entry) in node.durable_linear_log.iter().enumerate() {
+                    if entry.seq != entry_idx as u64 {
+                        return Err(format!(
+                            "CLUSTER SAFETY VIOLATION at final audit tick {final_tick}: node {} log gap at idx={entry_idx}, seq={}",
+                            node.id, entry.seq
+                        ));
+                    }
+                    if !verify_commit_cert(&entry.cert, quorum_size) {
+                        return Err(format!(
+                            "CLUSTER SAFETY VIOLATION at final audit tick {final_tick}: node {} seq={} lacks valid {quorum_size}-quorum cert",
+                            node.id, entry.seq
+                        ));
+                    }
+                    if entry.digest != canonical_linear.digests[entry_idx] {
+                        return Err(format!(
+                            "CLUSTER LINEARIZABILITY VIOLATION at final audit tick {final_tick}: node {} seq {entry_idx} digest disagrees with canonical log",
+                            node.id
+                        ));
+                    }
+                }
+                let len = node.durable_linear_log.len();
+                if node.durable_state != canonical_linear.durable_states[len] {
+                    return Err(format!(
+                        "CLUSTER REPLAY STATE VIOLATION at final audit tick {final_tick}: honest node {} durable_state {:?} != canonical {:?}",
+                        node.id, node.durable_state, canonical_linear.durable_states[len]
+                    ));
+                }
             }
 
-            // 3b. Cross-node causal conflict freedom: no two honest nodes ever apply conflicting
-            //     digests for the same `(origin, origin_seq)`!
+            for i in 0..honest.len() {
+                for j in (i + 1)..honest.len() {
+                    let common = honest[i]
+                        .durable_linear_log
+                        .len()
+                        .min(honest[j].durable_linear_log.len());
+                    for s in 0..common {
+                        let a = &honest[i].durable_linear_log[s];
+                        let b = &honest[j].durable_linear_log[s];
+                        if a.tx_id != b.tx_id || a.digest != b.digest {
+                            return Err(format!(
+                                "CLUSTER LINEARIZABILITY VIOLATION at final audit tick {final_tick}: honest nodes {} and {} diverged at seq {s}",
+                                honest[i].id, honest[j].id
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        ConsistencyModel::Causal => {
+            for (idx, node) in honest.iter().enumerate() {
+                let hwm = &wal_high_water[idx].causal_entries;
+                if node.durable_causal_log.len() < hwm.len() {
+                    return Err(format!(
+                        "CLUSTER WAL MONOTONICITY VIOLATION at final audit tick {final_tick}: honest node {} causal log shrank from {} to {}",
+                        node.id,
+                        hwm.len(),
+                        node.durable_causal_log.len()
+                    ));
+                }
+                for (i, prev) in hwm.iter().enumerate() {
+                    let cur = &node.durable_causal_log[i];
+                    if cur.op_id != prev.op_id
+                        || cur.origin != prev.origin
+                        || cur.origin_seq != prev.origin_seq
+                        || cur.digest != prev.digest
+                    {
+                        return Err(format!(
+                            "CLUSTER WAL MONOTONICITY VIOLATION at final audit tick {final_tick}: honest node {} mutated committed causal entry at index {i}: prev=({}, {}, {}, {}) vs cur=({}, {}, {}, {})",
+                            node.id,
+                            prev.op_id,
+                            prev.origin,
+                            prev.origin_seq,
+                            prev.digest,
+                            cur.op_id,
+                            cur.origin,
+                            cur.origin_seq,
+                            cur.digest
+                        ));
+                    }
+                }
+
+                let mut pos_by_id: BTreeMap<u64, usize> = BTreeMap::new();
+                let mut replayed_vc = vec![0u64; total_nodes];
+                for (pos, op) in node.durable_causal_log.iter().enumerate() {
+                    let Some(cert) = node.durable_causal_certs.get(&op.op_id) else {
+                        return Err(format!(
+                            "CLUSTER CAUSAL CERT VIOLATION at final audit tick {final_tick}: node {} op {} missing stored CausalCert",
+                            node.id, op.op_id
+                        ));
+                    };
+                    if cert.op != *op || !verify_causal_cert(cert, quorum_size, total_nodes) {
+                        return Err(format!(
+                            "CLUSTER CAUSAL CERT VIOLATION at final audit tick {final_tick}: node {} op {} lacks valid {quorum_size}-quorum CausalCert",
+                            node.id, op.op_id
+                        ));
+                    }
+                    for &dep in &op.deps {
+                        match pos_by_id.get(&dep) {
+                            Some(&dep_pos) if dep_pos < pos => {
+                                causal_edges += 1;
+                            }
+                            other => {
+                                return Err(format!(
+                                    "CLUSTER CAUSAL VIOLATION at final audit tick {final_tick}: node {} op {} dep {dep} out of order (dep_pos={other:?})",
+                                    node.id, op.op_id
+                                ));
+                            }
+                        }
+                    }
+                    pos_by_id.insert(op.op_id, pos);
+                    let expected_seq = replayed_vc[op.origin] + 1;
+                    if op.origin_seq != expected_seq {
+                        return Err(format!(
+                            "CLUSTER CAUSAL VIOLATION at final audit tick {final_tick}: node {} op {} non-monotonic origin_seq {} (expected {expected_seq})",
+                            node.id, op.op_id, op.origin_seq
+                        ));
+                    }
+                    replayed_vc[op.origin] = op.origin_seq;
+                }
+                if replayed_vc != node.durable_vector_clock {
+                    return Err(format!(
+                        "CLUSTER CAUSAL VIOLATION at final audit tick {final_tick}: node {} durable_vector_clock mismatch",
+                        node.id
+                    ));
+                }
+            }
+
+            // Cross-node causal conflict freedom.
             for i in 0..honest.len() {
                 for j in (i + 1)..honest.len() {
                     for (slot, &dig_a) in &honest[i].durable_causal_origin_digests {
@@ -3467,10 +4472,42 @@ fn verify_cluster_tick_invariants(
                             && dig_a != dig_b
                         {
                             return Err(format!(
-                                "CLUSTER CAUSAL CONFLICT at tick {tick}: honest nodes {} and {} applied conflicting digests ({dig_a} vs {dig_b}) for (origin={}, seq={})",
+                                "CLUSTER CAUSAL CONFLICT at final audit tick {final_tick}: honest nodes {} and {} conflicted on (origin={}, seq={})",
                                 honest[i].id, honest[j].id, slot.0, slot.1
                             ));
                         }
+                    }
+                }
+            }
+
+            // GENUINE CAUSAL STATE CONVERGENCE VERIFICATION: after network heal + quiescence,
+            // ALL non-faulty nodes MUST converge to identical committed op sets, identical vector
+            // clocks, AND bit-for-bit identical durable state!
+            if let Some(first) = honest.first() {
+                for peer in &honest[1..] {
+                    if peer.durable_causal_applied_ids != first.durable_causal_applied_ids {
+                        return Err(format!(
+                            "CLUSTER CAUSAL CONVERGENCE VIOLATION after quiescence at tick {final_tick}: honest node {} applied {} op(s) vs node {} applied {} op(s)",
+                            peer.id,
+                            peer.durable_causal_applied_ids.len(),
+                            first.id,
+                            first.durable_causal_applied_ids.len()
+                        ));
+                    }
+                    if peer.durable_vector_clock != first.durable_vector_clock {
+                        return Err(format!(
+                            "CLUSTER CAUSAL CONVERGENCE VIOLATION after quiescence at tick {final_tick}: honest node {} vector_clock {:?} != node {} vector_clock {:?}",
+                            peer.id,
+                            peer.durable_vector_clock,
+                            first.id,
+                            first.durable_vector_clock
+                        ));
+                    }
+                    if peer.durable_state != first.durable_state {
+                        return Err(format!(
+                            "CLUSTER CAUSAL CONVERGENCE VIOLATION after quiescence at tick {final_tick}: honest node {} durable_state {:?} != node {} durable_state {:?}",
+                            peer.id, peer.durable_state, first.id, first.durable_state
+                        ));
                     }
                 }
             }

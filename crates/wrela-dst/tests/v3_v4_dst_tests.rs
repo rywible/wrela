@@ -466,7 +466,7 @@ fn compare_specs_identical_and_diverging_tie_policy_with_costvec_comparison() {
     assert_eq!(eq1.diverging_steps, 0);
     assert_eq!(eq1.equivalent_steps, 20);
     assert_eq!(eq1.cost.dynamic_verdict, DominanceVerdict::Equal);
-    assert_eq!(eq1.cost.cost_source, "rv64im_dynamic");
+    assert_eq!(eq1.cost.cost_source, "dynamic");
     assert_eq!(eq1.trace_digest, eq2.trace_digest);
     assert_eq!(eq1, eq2);
 
@@ -487,7 +487,7 @@ fn compare_specs_identical_and_diverging_tie_policy_with_costvec_comparison() {
         first.right.reply,
         first.input
     );
-    assert_eq!(diff.cost.cost_source, "rv64im_dynamic");
+    assert_eq!(diff.cost.cost_source, "dynamic");
     assert!(diff.cost.left_total_cost.total() > 0);
     assert!(diff.cost.right_total_cost.total() > 0);
     assert!(diff.cost.left_code_bytes < diff.cost.right_code_bytes);
@@ -1609,7 +1609,7 @@ fn audit_f_h6_l4_compare_consistent_fallback_and_both_sides_init_state_validatio
         DominanceVerdict::Incomparable,
         "must NEVER emit a bogus DominanceVerdict by mixing dynamic cost against static fallback"
     );
-    assert_eq!(rep.cost.cost_source, "static_fallback");
+    assert_eq!(rep.cost.cost_source, "static_bound");
     assert!(!rep.cost.to_json().req_bool("dynamic_comparable").unwrap());
 
     // --- 2. L4: validate init_state against BOTH left.lowered and right.lowered! ---
