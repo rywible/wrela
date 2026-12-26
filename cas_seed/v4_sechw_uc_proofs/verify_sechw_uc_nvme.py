@@ -17,7 +17,7 @@ Verifies:
      independent paranoid kernels (`Lean default`, `Lean paranoid`, `lean4lean`,
      `nanoda`, `con-leche`, `con-ron`) + `check_axioms` inside `bwrap` (18/18
      kernel checks).
-  4. Verifies ALL 4/4 mathematical adversarial cheats fail direct Lean checking
+  4. Verifies ALL 5/5 mathematical adversarial cheats fail direct Lean checking
      inside `bwrap` strictly on mathematical falsity (zero syntax/field/import
      errors), AND verifies forged-axiom smuggling on every cheat + a dedicated
      `sorry`-smuggling probe are strictly rejected by the 6-kernel `check_axioms`
@@ -103,6 +103,7 @@ PROOF_TARGETS: List[ProofTarget] = [
             "sechw_slh_speculative_ni_verified",
             "sechw_wal_atomic_and_durable_verified",
             "sechw_attest_binds_and_antireplay_verified",
+            "sechw_dlog_nonce_commit_and_key_recovery_verified",
         ],
     ),
     ProofTarget(
@@ -150,6 +151,12 @@ ADVERSARIAL_CHEATS: List[CheatTarget] = [
         rel_path="cheats/cheat_nvme_dma_race.lean",
         target_theorem="cheat_nvme_raw_overlap_race_free",
         witness_ref="nvme_raw_overlapping_byte_write_races",
+    ),
+    CheatTarget(
+        name="cheat_attest_key_recovery",
+        rel_path="cheats/cheat_attest_key_recovery.lean",
+        target_theorem="cheat_attest_fixed_r1_key_recovery",
+        witness_ref="dlog_fixed_r1_attack_fails",
     ),
 ]
 
@@ -828,7 +835,7 @@ def verify_sorry_smuggling_rejected(
         "open WrelaTargets.Domains.SecHw\n"
         "def probeTee : TeeState := { measuredKernelId := 7, measuredBinHash := 100, hwSecretKey := 5 }\n"
         "def probePk : Nat := dlogAttestScheme.keyPub probeTee.hwSecretKey\n"
-        "def probeQ : AttestQuote := attest dlogAttestScheme probeTee 42\n"
+        "def probeQ : AttestQuote := attest dlogAttestScheme probeTee 0x1337beef 42\n"
         "def probeSeen : List Nat := (verifierStep dlogAttestScheme probePk 7 100 42 [] probeQ).2\n"
         f"theorem {probe_thm} :\n"
         "    verifyAttestation dlogAttestScheme probePk 7 100 42 probeSeen probeQ = true := sorry\n"
@@ -928,7 +935,7 @@ def main() -> int:
 
         # 4. Adversarial cheats (direct Lean in bwrap + forged-axiom smuggling 6-kernel gate)
         print(
-            f"\n[4/5] Verifying rejection of 4/4 adversarial cheats + forged-axiom smuggling "
+            f"\n[4/5] Verifying rejection of {len(ADVERSARIAL_CHEATS)}/{len(ADVERSARIAL_CHEATS)} adversarial cheats + forged-axiom smuggling "
             f"in bwrap (workers={max_workers})...",
             flush=True,
         )
@@ -996,7 +1003,7 @@ def main() -> int:
             print(f"   ERROR: {r.error}")
 
     print("\n" + "=" * 98)
-    print("ADVERSARIAL CHEAT & AXIOM/SORRY SMUGGLING SCORECARD (4/4 CHEATS + SMUGGLING GATES)")
+    print(f"ADVERSARIAL CHEAT & AXIOM/SORRY SMUGGLING SCORECARD ({len(ADVERSARIAL_CHEATS)}/{len(ADVERSARIAL_CHEATS)} CHEATS + SMUGGLING GATES)")
     print("=" * 98)
     all_cheats_ok = True
     for c in cheat_results:

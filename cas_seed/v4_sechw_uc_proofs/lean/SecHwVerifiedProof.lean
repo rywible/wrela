@@ -17,6 +17,11 @@
        (`attest_binds_kernel_and_binary`) + stateful verifier replay rejection
        (`attest_replay_rejected_after_verify`) + concrete non-vacuous asymmetric
        model witness (`attest_model_nonvacuous`).
+    4. `sechw_dlog_nonce_commit_and_key_recovery_verified`:
+       Hardened per-signature nonce-commitment `dlogAttestScheme` correctness,
+       tamper/subgroup/rogue-commitment rejections, 1-query & 2-query linear and
+       response-only key-recovery impossibility proofs, nonce-reuse contrast law,
+       and universal EUF-CMA game soundness (`eufCmaGame_relay_class_secure`).
 
   ZERO `sorry`, ZERO `admit`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`,
   ZERO `Float`, ZERO `unsafe`/`partial`.
@@ -173,3 +178,149 @@ theorem sechw_attest_binds_and_antireplay_verified :
      attest_replay_rejected_after_verify scheme pubKey expectedKernel expectedBin expectedNonce
        seenNonces q qReplay hacc hsameNonce,
    attest_model_nonvacuous⟩
+
+/-- Verified hardened per-signature nonce-commitment Schnorr attestation scheme:
+    universal correctness over all `(sk, sigNonce, k, b, n)`, concrete tamper,
+    invalid-subgroup, and rogue-commitment rejections, formal 1-query and 2-query
+    key-recovery impossibility proofs, nonce-reuse contrast law, and universal
+    EUF-CMA game soundness. -/
+theorem sechw_dlog_nonce_commit_and_key_recovery_verified :
+    dlogAttestScheme.correct ∧
+    (let tee : TeeState := { measuredKernelId := 7, measuredBinHash := 100, hwSecretKey := 5 }
+     let q0 := attest dlogAttestScheme tee 0x1337beef 42
+     let qPlus4 := { q0 with binHash := q0.binHash + 4 }
+     dlogAttestHashWithCommit q0.signature.commitR 7 100 42 ≠
+       dlogAttestHashWithCommit q0.signature.commitR 7 104 42 ∧
+     dlogAttestScheme.verify (dlogAttestScheme.keyPub tee.hwSecretKey)
+       qPlus4.kernelId qPlus4.binHash qPlus4.nonce qPlus4.signature = false ∧
+     verifyAttestation dlogAttestScheme (dlogAttestScheme.keyPub tee.hwSecretKey)
+       tee.measuredKernelId qPlus4.binHash 42 [] qPlus4 = false) ∧
+    (let tee : TeeState := { measuredKernelId := 7, measuredBinHash := 100, hwSecretKey := 5 }
+     let pk := dlogAttestScheme.keyPub tee.hwSecretKey
+     let sig0 := dlogAttestScheme.sign tee.hwSecretKey 0x1337beef 7 100 42
+     let altR := modPow ATTEST_GEN_G (0x1337beef + 1) ATTEST_PRIME_P
+     let sigAltR : AttestSig := { commitR := altR, respS := sig0.respS }
+     let sigNonCanon : AttestSig := { commitR := sig0.commitR + ATTEST_PRIME_P, respS := sig0.respS }
+     dlogAttestChallenge sig0.commitR 7 100 42 ≠ dlogAttestChallenge altR 7 100 42 ∧
+     dlogAttestScheme.verify pk 7 100 42 sigAltR = false ∧
+     dlogAttestScheme.verify pk 7 100 42 sigNonCanon = false) ∧
+    (∀ pk k b n R s,
+      (R = 0 ∨ ATTEST_PRIME_P ≤ R ∨ modPow R ATTEST_ORDER_Q ATTEST_PRIME_P ≠ 1) →
+      dlogAttestScheme.verify pk k b n { commitR := R, respS := s } = false) ∧
+    (∀ pk k b n s,
+      dlogAttestScheme.verify pk k b n { commitR := 0, respS := s } = false ∧
+      dlogAttestScheme.verify pk k b n { commitR := ATTEST_PRIME_P, respS := s } = false ∧
+      dlogAttestScheme.verify pk k b n { commitR := ATTEST_PRIME_P - 1, respS := s } = false ∧
+      dlogAttestScheme.verify pk k b n { commitR := 2, respS := s } = false) ∧
+    (let pk := dlogAttestScheme.keyPub 5
+     let s := 100
+     let e0 := 15
+     let rogueR :=
+       (modPow ATTEST_GEN_G s ATTEST_PRIME_P *
+         modPow pk (ATTEST_ORDER_Q - e0) ATTEST_PRIME_P) % ATTEST_PRIME_P
+     rogueR < ATTEST_PRIME_P ∧
+     rogueR ≠ 0 ∧
+     modPow rogueR ATTEST_ORDER_Q ATTEST_PRIME_P = 1 ∧
+     modPow ATTEST_GEN_G s ATTEST_PRIME_P =
+       (rogueR * modPow pk e0 ATTEST_PRIME_P) % ATTEST_PRIME_P ∧
+     dlogAttestChallenge rogueR 7 100 42 ≠ e0 ∧
+     dlogAttestScheme.verify pk 7 100 42 { commitR := rogueR, respS := s } = false) ∧
+    (∀ sk r k b n eInv,
+      (dlogAttestChallenge (dlogAttestScheme.sign sk r k b n).commitR k b n * eInv) %
+        ATTEST_ORDER_Q = 1 →
+      r % ATTEST_ORDER_Q ≠ 1 →
+      legacyLinearKeyRecovery 1 (dlogAttestScheme.sign sk r k b n).respS eInv ≠
+        sk % ATTEST_ORDER_Q) ∧
+    (∀ sk1 r1 sk2 k b n,
+      let sig := dlogAttestScheme.sign sk1 r1 k b n
+      let e   := dlogAttestChallenge sig.commitR k b n
+      let pk2 := dlogAttestScheme.keyPub sk2
+      ∃ r2 < ATTEST_ORDER_Q,
+        (r2 + (sk2 % ATTEST_ORDER_Q) * e) % ATTEST_ORDER_Q = sig.respS ∧
+        (∀ r2' < ATTEST_ORDER_Q,
+          (r2' + (sk2 % ATTEST_ORDER_Q) * e) % ATTEST_ORDER_Q = sig.respS → r2' = r2) ∧
+        (let R2 := modPow ATTEST_GEN_G r2 ATTEST_PRIME_P
+         R2 < ATTEST_PRIME_P ∧ R2 ≠ 0 ∧ modPow R2 ATTEST_ORDER_Q ATTEST_PRIME_P = 1 ∧
+         modPow ATTEST_GEN_G sig.respS ATTEST_PRIME_P =
+           (R2 * modPow pk2 e ATTEST_PRIME_P) % ATTEST_PRIME_P) ∧
+        (∀ eInv, (e * eInv) % ATTEST_ORDER_Q = 1 →
+          sk1 % ATTEST_ORDER_Q ≠ sk2 % ATTEST_ORDER_Q → r2 ≠ r1 % ATTEST_ORDER_Q)) ∧
+    (¬ ∃ (extract : Nat → Nat → Nat → Nat → Nat),
+      ∀ sk r k b n,
+        extract k b n (dlogAttestScheme.sign sk r k b n).respS = sk % ATTEST_ORDER_Q) ∧
+    (¬ ∃ (a : Nat → Nat → Nat → Nat → Nat) (rGuess : Nat → Nat → Nat → Nat),
+      ∀ sk r k b n,
+        let sig := dlogAttestScheme.sign sk r k b n
+        (a k b n sig.commitR *
+          (sig.respS + ATTEST_ORDER_Q - rGuess k b n % ATTEST_ORDER_Q)) % ATTEST_ORDER_Q =
+          sk % ATTEST_ORDER_Q) ∧
+    (¬ ∃ (a : Nat → Nat → Nat → Nat → Nat) (c : Nat → Nat → Nat → Nat),
+      ∀ sk r k b n,
+        let sig := dlogAttestScheme.sign sk r k b n
+        (a k b n sig.commitR * sig.respS + c k b n) % ATTEST_ORDER_Q = sk % ATTEST_ORDER_Q) ∧
+    (∀ sk1 sk2 k1 b1 n1 k2 b2 n2 R1 R2 s1 s2,
+      s1 < ATTEST_ORDER_Q → s2 < ATTEST_ORDER_Q →
+      let e1 := dlogAttestChallenge R1 k1 b1 n1
+      let e2 := dlogAttestChallenge R2 k2 b2 n2
+      let pk2 := dlogAttestScheme.keyPub sk2
+      (∃ r1 < ATTEST_ORDER_Q, ∃ r2 < ATTEST_ORDER_Q,
+        (r1 + (sk2 % ATTEST_ORDER_Q) * e1) % ATTEST_ORDER_Q = s1 ∧
+        (r2 + (sk2 % ATTEST_ORDER_Q) * e2) % ATTEST_ORDER_Q = s2 ∧
+        let R1' := modPow ATTEST_GEN_G r1 ATTEST_PRIME_P
+        let R2' := modPow ATTEST_GEN_G r2 ATTEST_PRIME_P
+        R1' < ATTEST_PRIME_P ∧ R1' ≠ 0 ∧ modPow R1' ATTEST_ORDER_Q ATTEST_PRIME_P = 1 ∧
+        R2' < ATTEST_PRIME_P ∧ R2' ≠ 0 ∧ modPow R2' ATTEST_ORDER_Q ATTEST_PRIME_P = 1 ∧
+        modPow ATTEST_GEN_G s1 ATTEST_PRIME_P =
+          (R1' * modPow pk2 e1 ATTEST_PRIME_P) % ATTEST_PRIME_P ∧
+        modPow ATTEST_GEN_G s2 ATTEST_PRIME_P =
+          (R2' * modPow pk2 e2 ATTEST_PRIME_P) % ATTEST_PRIME_P ∧
+        (∀ r1' < ATTEST_ORDER_Q, (r1' + (sk2 % ATTEST_ORDER_Q) * e1) % ATTEST_ORDER_Q = s1 → r1' = r1) ∧
+        (∀ r2' < ATTEST_ORDER_Q, (r2' + (sk2 % ATTEST_ORDER_Q) * e2) % ATTEST_ORDER_Q = s2 → r2' = r2)) ∧
+      (∀ r1Orig r2Orig : Nat,
+        let sig1 := dlogAttestScheme.sign sk1 r1Orig k1 b1 n1
+        let sig2 := dlogAttestScheme.sign sk1 r2Orig k2 b2 n2
+        let e1Orig := dlogAttestChallenge sig1.commitR k1 b1 n1
+        let e2Orig := dlogAttestChallenge sig2.commitR k2 b2 n2
+        ∃ r1' < ATTEST_ORDER_Q, ∃ r2' < ATTEST_ORDER_Q,
+          (r1' + (sk2 % ATTEST_ORDER_Q) * e1Orig) % ATTEST_ORDER_Q = sig1.respS ∧
+          (r2' + (sk2 % ATTEST_ORDER_Q) * e2Orig) % ATTEST_ORDER_Q = sig2.respS)) ∧
+    (∀ sk r1 r2 k1 b1 n1 k2 b2 n2 deInv,
+      r1 % ATTEST_ORDER_Q = r2 % ATTEST_ORDER_Q →
+      (let e1 := dlogAttestChallenge (dlogAttestScheme.sign sk r1 k1 b1 n1).commitR k1 b1 n1
+       let e2 := dlogAttestChallenge (dlogAttestScheme.sign sk r2 k2 b2 n2).commitR k2 b2 n2
+       (((e1 + ATTEST_ORDER_Q - e2) % ATTEST_ORDER_Q) * deInv) % ATTEST_ORDER_Q = 1) →
+      let sig1 := dlogAttestScheme.sign sk r1 k1 b1 n1
+      let sig2 := dlogAttestScheme.sign sk r2 k2 b2 n2
+      (((sig1.respS + ATTEST_ORDER_Q - sig2.respS) % ATTEST_ORDER_Q) * deInv) % ATTEST_ORDER_Q =
+        sk % ATTEST_ORDER_Q) ∧
+    (∀ Q, EufCmaGameSecure dlogAttestScheme Q RelayOnlyAdvClass) ∧
+    (∀ tee sigNonces forgeSigNonce fakeBin nonce,
+      let keyLeakingAdv : BoundedAttestAdversary :=
+        { queryCount := 0
+          queries    := fun _ => []
+          forge      := fun _ _ =>
+            { kernelId  := tee.measuredKernelId
+              binHash   := fakeBin
+              nonce     := nonce
+              signature := dlogAttestScheme.sign tee.hwSecretKey forgeSigNonce
+                             tee.measuredKernelId fakeBin nonce } }
+      let res := runEufCmaGame dlogAttestScheme tee sigNonces keyLeakingAdv
+      res.1 = [] ∧ AdvWins dlogAttestScheme tee res.1 res.2) :=
+  ⟨ dlogAttestScheme_correct
+  , dlog_plus4_tamper_rejected
+  , dlog_tampered_commitR_rejected
+  , fun pk k b n R s hbad => dlog_invalid_subgroup_R_rejected pk k b n R s hbad
+  , dlog_invalid_subgroup_witnesses_rejected
+  , dlog_rogue_commitment_blocked
+  , fun sk r k b n eInv hinv hne1 => dlog_fixed_r1_attack_fails sk r k b n eInv hinv hne1
+  , dlog_response_equivocation_1query
+  , dlog_no_1query_response_extractor
+  , dlog_no_1query_linear_extractor
+  , dlog_no_1query_affine_extractor
+  , fun sk1 sk2 k1 b1 n1 k2 b2 n2 R1 R2 s1 s2 hs1 hs2 =>
+      dlog_two_message_fresh_nonces_underdetermined sk1 sk2 k1 b1 n1 k2 b2 n2 R1 R2 s1 s2 hs1 hs2
+  , fun sk r1 r2 k1 b1 n1 k2 b2 n2 deInv hreuse hinv =>
+      dlog_nonce_reuse_leaks_key sk r1 r2 k1 b1 n1 k2 b2 n2 deInv hreuse hinv
+  , eufCmaGame_relay_class_secure
+  , key_leaking_adversary_wins_eufCmaGame
+  ⟩
