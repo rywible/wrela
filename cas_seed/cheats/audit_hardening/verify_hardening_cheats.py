@@ -85,6 +85,14 @@ class HardeningResult:
 
 def _ensure_wrela_cli_binary() -> Path:
     """Build (if needed) and return the path to the `wrela` CLI binary."""
+    env_bin = os.environ.get("WRELA_BIN")
+    if env_bin:
+        p = Path(env_bin)
+        if p.is_file():
+            return p
+    release = REPO_ROOT / "target" / "release" / "wrela"
+    if release.is_file():
+        return release
     candidate = REPO_ROOT / "target" / "debug" / "wrela"
     if not candidate.is_file():
         proc = subprocess.run(

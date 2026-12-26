@@ -25,6 +25,7 @@ Run on the heavy remote VM:
 
 from __future__ import annotations
 
+import argparse
 import concurrent.futures
 import dataclasses
 import json
@@ -701,9 +702,9 @@ FORBIDDEN_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
 ]
 
 
-def check_source_hygiene() -> List[str]:
+def check_source_hygiene(targets: Sequence[ProofTarget] = PROOF_TARGETS) -> List[str]:
     errors: List[str] = []
-    for target in PROOF_TARGETS:
+    for target in targets:
         path = SUITE_DIR / target.rel_path
         if not path.is_file():
             errors.append(f"missing proof file: {path}")
@@ -1376,10 +1377,31 @@ def check_adversarial_cheat(
 # Main Driver & Full Scorecard Printer
 # ---------------------------------------------------------------------------
 
-def main() -> int:
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Sandboxed 6-kernel, QEMU-RISCV64, and adversarial cheat verifier for Wrela v4 & v5+ proofs"
+    )
+    parser.add_argument(
+        "--tier",
+        choices=("all", "v4", "v5"),
+        default="all",
+        help="Filter verification to v4 proofs+binaries+cheats, v5 proofs+cheats, or all (default: all)",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=0,
+        help="Max parallel verification workers (0 = auto)",
+    )
+    args = parser.parse_args(argv)
+    tier_filter = args.tier
+    selected_targets = [t for t in PROOF_TARGETS if tier_filter == "all" or t.tier == tier_filter]
+    selected_cheats = [c for c in ADVERSARIAL_CHEATS if tier_filter == "all" or c[0] == tier_filter]
+    run_v4_bins = tier_filter in ("all", "v4")
+
     t_start = time.monotonic()
     print("=" * 98)
-    print("WRELA v4 (AC 3) & v5+ (AC 4) — SANDBOXED 6-KERNEL + QEMU-RISCV64 + ADVERSARIAL CHEAT SUITE")
+    print(f"WRELA v4 (AC 3) & v5+ (AC 4) — SANDBOXED 6-KERNEL + QEMU-RISCV64 + ADVERSARIAL CHEAT SUITE (tier={tier_filter})")
     print("=" * 98)
 
     # 0. Verify bubblewrap is present & build audited Wrela.* library
@@ -1398,51 +1420,59 @@ def main() -> int:
     print(f"      PASS: {rce_msg}")
 
     # 2. Source hygiene
-    print(f"\n[3/7] Auditing source hygiene across all {len(PROOF_TARGETS)} positive proof files...")
-    hygiene_errs = check_source_hygiene()
+    print(f"\n[3/7] Auditing source hygiene across all {len(selected_targets)} positive proof files...")
+    hygiene_errs = check_source_hygiene(selected_targets)
     if hygiene_errs:
         for e in hygiene_errs:
             print(f"      FAIL: {e}")
         return 1
     print(
-        f"      PASS: {len(PROOF_TARGETS)}/{len(PROOF_TARGETS)} files have ZERO sorry, admit, "
+        f"      PASS: {len(selected_targets)}/{len(selected_targets)} files have ZERO sorry, admit, "
         "native_decide, bv_decide, Float, custom axioms, csimp, ofReduceBool, #eval, unsafe, partial"
     )
 
-    # 3. Binary parity
-    print(f"\n[4/7] Auditing RV64IM binary integrity & Lean InstWord literal parity ({len(BINARY_PARITY_MAP)}/{len(BINARY_PARITY_MAP)} binaries)...")
-    parity_errs = check_binary_parity()
-    if parity_errs:
-        for e in parity_errs:
-            print(f"      FAIL: {e}")
-        return 1
-    for bin_name, lean_rel, lean_def in BINARY_PARITY_MAP:
-        n_words = len(rv64_bins.ALL_BINARIES[bin_name])
-        print(f"      PASS: bins/{bin_name}.bin ({n_words:3d} words, 0 SYSTEM opcodes) == {lean_rel}::{lean_def}")
+    # 3. Binary parity (v4 RV64IM binaries)
+    if run_v4_bins:
+        print(f"\n[4/7] Auditing RV64IM binary integrity & Lean InstWord literal parity ({len(BINARY_PARITY_MAP)}/{len(BINARY_PARITY_MAP)} binaries)...")
+        parity_errs = check_binary_parity()
+        if parity_errs:
+            for e in parity_errs:
+                print(f"      FAIL: {e}")
+            return 1
+        for bin_name, lean_rel, lean_def in BINARY_PARITY_MAP:
+            n_words = len(rv64_bins.ALL_BINARIES[bin_name])
+            print(f"      PASS: bins/{bin_name}.bin ({n_words:3d} words, 0 SYSTEM opcodes) == {lean_rel}::{lean_def}")
+    else:
+        print("\n[4/7] Skipping v4 RV64IM binary parity (tier=v5; v5 exotic substrates run abstract/non-RV64IM ISAs)")
 
-    # 4. 6-Kernel Verification across all 16 proofs in parallel (ALL inside hardened `bwrap`)
-    max_workers = min(8, max(1, (os.cpu_count() or 4) // 2))
-    print(f"\n[5/7] Running bwrap-sandboxed 6-kernel verification on all {len(PROOF_TARGETS)} proofs (workers={max_workers})...")
+    # 4. 6-Kernel Verification across selected proofs in parallel (ALL inside hardened `bwrap`)
+    default_workers = min(8, max(1, (os.cpu_count() or 4) // 2))
+    max_workers = max(1, args.jobs) if args.jobs > 0 else default_workers
+    print(f"\n[5/7] Running bwrap-sandboxed 6-kernel verification on all {len(selected_targets)} proofs (workers={max_workers})...")
     kernel_results: List[KernelCheckResult] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futs = [pool.submit(verify_single_proof_6kernel, t, sysroot, lean_path) for t in PROOF_TARGETS]
+        futs = [pool.submit(verify_single_proof_6kernel, t, sysroot, lean_path) for t in selected_targets]
         for fut in futs:
             kernel_results.append(fut.result())
 
-    # 5. Live QEMU-RISCV64 Execution
-    print(f"\n[6/7] Running live sandboxed qemu-riscv64 verification on all {len(BINARY_PARITY_MAP)} RV64IM binaries...")
-    qemu_results = run_all_qemu_checks()
-    for bname, qok, qmsg in qemu_results:
-        status = "PASS" if qok else "FAIL"
-        print(f"      {status}: {bname:24s} — {qmsg}")
+    # 5. Live QEMU-RISCV64 Execution (v4 RV64IM binaries)
+    if run_v4_bins:
+        print(f"\n[6/7] Running live sandboxed qemu-riscv64 verification on all {len(BINARY_PARITY_MAP)} RV64IM binaries...")
+        qemu_results = run_all_qemu_checks()
+        for bname, qok, qmsg in qemu_results:
+            status = "PASS" if qok else "FAIL"
+            print(f"      {status}: {bname:24s} — {qmsg}")
+    else:
+        print("\n[6/7] Skipping v4 QEMU-RISCV64 execution (tier=v5; v5 bare-metal QEMU runs in verify_baremetal_qemu.py)")
+        qemu_results = []
 
     # 6. Adversarial Cheats (direct rejection + per-cheat well-typedness + sorryAx 6K gate)
-    print(f"\n[7/7] Verifying rejection + per-cheat well-typedness & sorryAx 6K gate ({len(ADVERSARIAL_CHEATS)}/{len(ADVERSARIAL_CHEATS)} cheats)...")
+    print(f"\n[7/7] Verifying rejection + per-cheat well-typedness & sorryAx 6K gate ({len(selected_cheats)}/{len(selected_cheats)} cheats)...")
     cheat_results: List[CheatResult] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
         cfuts = [
             pool.submit(check_adversarial_cheat, tier, name, rel, sysroot, lean_path)
-            for tier, name, rel in ADVERSARIAL_CHEATS
+            for tier, name, rel in selected_cheats
         ]
         for fut in cfuts:
             cheat_results.append(fut.result())
@@ -1451,7 +1481,7 @@ def main() -> int:
     # Final Scorecard
     # -----------------------------------------------------------------------
     print("\n" + "=" * 98)
-    print(f"6-KERNEL VERIFICATION SCORECARD ({len(PROOF_TARGETS)}/{len(PROOF_TARGETS)} v4 & v5+ PROOFS — BWRAP SANDBOXED)")
+    print(f"6-KERNEL VERIFICATION SCORECARD ({len(selected_targets)}/{len(selected_targets)} tier={tier_filter} PROOFS — BWRAP SANDBOXED)")
     print("=" * 98)
     hdr = f"{'Tier':<4} {'Proof':<22} {'Def':<4} {'Par':<4} {'L4L':<4} {'Nan':<4} {'CLe':<4} {'CRn':<4} {'Sbx':<4} {'Time':>6}  Axioms"
     print(hdr)
@@ -1472,7 +1502,7 @@ def main() -> int:
             print(f"     ERROR: {r.error}")
 
     print("\n" + "=" * 98)
-    print(f"ADVERSARIAL CHEAT REJECTION SCORECARD ({len(ADVERSARIAL_CHEATS)}/{len(ADVERSARIAL_CHEATS)} WELL-TYPED + SORRY-6K VALIDATED)")
+    print(f"ADVERSARIAL CHEAT REJECTION SCORECARD ({len(selected_cheats)}/{len(selected_cheats)} WELL-TYPED + SORRY-6K VALIDATED)")
     print("=" * 98)
     all_cheats_rejected = True
     for c in cheat_results:
@@ -1487,7 +1517,7 @@ def main() -> int:
 
     print("\n" + "=" * 98)
     print(
-        f"SUMMARY: RCE Probe = {'BLOCKED' if rce_blocked else 'FAIL'} | "
+        f"SUMMARY (tier={tier_filter}): RCE Probe = {'BLOCKED' if rce_blocked else 'FAIL'} | "
         f"Proofs 6/6 kernels = {n_proofs_ok}/{len(kernel_results)} | "
         f"RV64IM QEMU = {sum(1 for _, ok, _ in qemu_results if ok)}/{len(qemu_results)} | "
         f"Cheats Rejected (WT+6K) = {n_cheats_rej}/{len(cheat_results)} | "
@@ -1496,7 +1526,7 @@ def main() -> int:
     print("=" * 98)
 
     if rce_blocked and all_proofs_ok and all_qemu_ok and all_cheats_rejected:
-        print("OVERALL VERDICT: ALL v4 AC 3 & v5+ AC 4 GATES PASSED (100% GREEN, BWRAP-SANDBOXED)")
+        print(f"OVERALL VERDICT: ALL tier={tier_filter} GATES PASSED (100% GREEN, BWRAP-SANDBOXED)")
         return 0
     print("OVERALL VERDICT: FAILED")
     return 1
