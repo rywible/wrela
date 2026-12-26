@@ -15,7 +15,7 @@ use std::path::Path;
 use wrela_gate::cas::CasStore;
 use wrela_gate::elf::{ElfMode, VerifiedRunOutput, read_program_file, run_verified_binary};
 use wrela_gate::json::JsonValue;
-use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
+use wrela_gate::kernel_id::{CoreKernelId, core_kernel_identity_digest};
 use wrela_serve::{
     default_init_state, extract_durable_words, reconstruct_state_from_durable,
     validate_state_domain,
@@ -133,7 +133,7 @@ pub struct DstReport {
     pub spec_name: String,
     pub behavior_id: BehaviorId,
     pub receipt_id: Digest,
-    pub kernel_id: KernelId,
+    pub kernel_id: CoreKernelId,
     pub seed: u64,
     pub steps: usize,
     pub executed: u64,
@@ -524,8 +524,18 @@ pub(crate) fn generate_sim_message_public(
 pub fn run_dst(
     checked: &CheckedSpec,
     cas: &CasStore,
-    kernel_id: KernelId,
+    kernel_id: CoreKernelId,
     config: &DstConfig,
+) -> Result<DstReport, String> {
+    run_dst_with_repo_root(checked, cas, kernel_id, config, None)
+}
+
+fn run_dst_with_repo_root(
+    checked: &CheckedSpec,
+    cas: &CasStore,
+    kernel_id: CoreKernelId,
+    config: &DstConfig,
+    repo_root: Option<&Path>,
 ) -> Result<DstReport, String> {
     if matches!(checked.lowered, LoweredSpec::Pure(_)) {
         return Err(format!(
@@ -548,7 +558,7 @@ pub fn run_dst(
     }
 
     let verified = cas
-        .resolve_verified_app_binary(checked.behavior_id, None, kernel_id)
+        .resolve_verified_app_binary(checked.behavior_id, None, kernel_id, repo_root)
         .map_err(|e| format!("failed to load verified binary for '{}': {e}", checked.name()))?;
 
     if !config.allow_budget_mismatch
@@ -816,7 +826,7 @@ fn cmd_dst_single_node(args: &[String]) -> Result<(), String> {
 
     let root = cli::resolve_repo_root(f.flag_str("--root"));
     let cas = cli::resolve_cas_store(f.flag_str("--cas"), &root);
-    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let (_, checked) = cli::load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
 
     let mut cfg = DstConfig::default();
@@ -832,7 +842,7 @@ fn cmd_dst_single_node(args: &[String]) -> Result<(), String> {
     };
     cfg.allow_budget_mismatch = f.flag_bool("--allow-budget-mismatch");
 
-    let report = run_dst(&checked, &cas, kernel_id, &cfg)?;
+    let report = run_dst_with_repo_root(&checked, &cas, kernel_id, &cfg, Some(&root))?;
 
     if f.flag_bool("--json") {
         println!("{}", report.to_json().to_pretty_string());
@@ -939,7 +949,7 @@ fn cmd_dst_cluster(args: &[String]) -> Result<(), String> {
     } else if let Some(spec_path) = f.flag_str("--spec") {
         let root = cli::resolve_repo_root(f.flag_str("--root"));
         let cas = cli::resolve_cas_store(f.flag_str("--cas"), &root);
-        let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+        let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
         let (_, checked) = cli::load_and_check_spec(Path::new(spec_path), &root)?;
         let spec_topo = extract_spec_cluster_topology(&checked);
         if !explicit_nodes && let Some(n) = spec_topo.topology_nodes.or(spec_topo.at_most_total) {
@@ -1012,7 +1022,7 @@ fn cmd_dst_extern_sim(args: &[String]) -> Result<(), String> {
         (Some(spec_path), None) => {
             let root = cli::resolve_repo_root(f.flag_str("--root"));
             let cas = cli::resolve_cas_store(f.flag_str("--cas"), &root);
-            let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+            let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
             let (_, checked) = cli::load_and_check_spec(Path::new(spec_path), &root)?;
             let label = checked.name().to_string();
             let rep = ExternFaultSim::run_verified_spec(

@@ -20,8 +20,8 @@ use wrela_gate::elf::{
     run_compiler_qemu, run_machine_qemu, run_pure_qemu, run_pure_qemu_v2,
 };
 use wrela_gate::json::JsonValue;
-use wrela_gate::kernel_id::kernel_identity_digest;
-use wrela_gate::tcb_policy::classify_rv64_niche;
+use wrela_gate::kernel_id::{CoreKernelId, TargetConeId, core_kernel_identity_digest};
+use wrela_gate::policy::classify_rv64_niche;
 use wrela_gate::procgen::{
     ProcgenFamily, check_generated_spec, eval_bounded_counter_trace, eval_dot_product_reference,
     generate_pure_test_inputs, generate_specs, generate_v2_specs, verify_pure_output,
@@ -82,7 +82,7 @@ pub fn materialize_compiler(
         });
     }
 
-    let expected_kid = kernel_identity_digest(root).map_err(|e| e.to_string())?;
+    let expected_kid = core_kernel_identity_digest(root).map_err(|e| e.to_string())?;
     match cas
         .resolve_active_compiler(Some(expected_kid))
         .map_err(|e| e.to_string())?
@@ -527,11 +527,13 @@ fn build_stage2_app_receipt(
     // from the verified `CompilerAdmission` receipt; never forging `"root"` or overloading exports).
     Ok(AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(checked.behavior_id),
             deploy_id: Some(checked.deploy_id),
-            kernel_id: comp.receipt.body.kernel_id,
+            core_kernel_id: comp.receipt.body.core_kernel_id,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: format!("compiler:{}", comp.receipt.body.bin_digest),
             sandboxed: true,
             spec_digest: Some(spec_digest),
@@ -564,7 +566,7 @@ fn compile_with_verified_stage2(
 ) -> Result<(), String> {
     reject_v3_behavior_for_v2_only_path(checked, "compile")?;
 
-    let kernel_id = kernel_identity_digest(root).map_err(|e| e.to_string())?;
+    let kernel_id = core_kernel_identity_digest(root).map_err(|e| e.to_string())?;
     let comp = cas
         .verify_compiler_head(kernel_id)
         .map_err(|e| e.to_string())?;
@@ -1001,7 +1003,7 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
         ExternalStage1(MaterializedCompiler),
         VerifiedStage2 {
             comp: Box<VerifiedCompilerRecord>,
-            kernel_id: wrela_gate::kernel_id::KernelId,
+            kernel_id: CoreKernelId,
         },
     }
 
@@ -1010,7 +1012,7 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
             EvalCompilerTarget::ExternalStage1(materialize_compiler(Some(explicit), &cas, &root)?)
         }
         None => {
-            let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+            let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
             let comp = cas
                 .verify_compiler_head(kernel_id)
                 .map_err(|e| e.to_string())?;

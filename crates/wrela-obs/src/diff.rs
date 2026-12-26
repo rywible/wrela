@@ -16,7 +16,7 @@ use std::time::Instant;
 use wrela_gate::cas::CasStore;
 use wrela_gate::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_binary};
 use wrela_gate::json::JsonValue;
-use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
+use wrela_gate::kernel_id::{CoreKernelId, core_kernel_identity_digest};
 use wrela_gate::policy::{DominanceVerdict, compare_runtime_cost};
 use wrela_serve::{
     DEFAULT_TELEMETRY_DIR, REDACTED_SECRET_MARKER, SecretScrubber, default_init_state,
@@ -1371,7 +1371,7 @@ pub fn compare_live_specs_on_events(
     primary_spec: &CheckedSpec,
     shadow_spec: &CheckedSpec,
     cas: &CasStore,
-    kernel_id: KernelId,
+    kernel_id: CoreKernelId,
     events: &[JsonValue],
     init_state: Option<&[u64]>,
     allow_budget_mismatch: bool,
@@ -1395,11 +1395,36 @@ pub fn compare_live_specs_on_events_with_secret_fields(
     primary_spec: &CheckedSpec,
     shadow_spec: &CheckedSpec,
     cas: &CasStore,
-    kernel_id: KernelId,
+    kernel_id: CoreKernelId,
     events: &[JsonValue],
     init_state: Option<&[u64]>,
     allow_budget_mismatch: bool,
     extra_secret_words: &[usize],
+) -> Result<ShadowScorecard, String> {
+    compare_live_specs_on_events_impl(
+        primary_spec,
+        shadow_spec,
+        cas,
+        kernel_id,
+        events,
+        init_state,
+        allow_budget_mismatch,
+        extra_secret_words,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compare_live_specs_on_events_impl(
+    primary_spec: &CheckedSpec,
+    shadow_spec: &CheckedSpec,
+    cas: &CasStore,
+    kernel_id: CoreKernelId,
+    events: &[JsonValue],
+    init_state: Option<&[u64]>,
+    allow_budget_mismatch: bool,
+    extra_secret_words: &[usize],
+    repo_root: Option<&Path>,
 ) -> Result<ShadowScorecard, String> {
     if matches!(primary_spec.lowered, LoweredSpec::Pure(_))
         || matches!(shadow_spec.lowered, LoweredSpec::Pure(_))
@@ -1411,7 +1436,7 @@ pub fn compare_live_specs_on_events_with_secret_fields(
     }
 
     let p_ver = cas
-        .resolve_verified_app_binary(primary_spec.behavior_id, None, kernel_id)
+        .resolve_verified_app_binary(primary_spec.behavior_id, None, kernel_id, repo_root)
         .map_err(|e| {
             format!(
                 "failed to load verified primary binary '{}': {e}",
@@ -1419,7 +1444,7 @@ pub fn compare_live_specs_on_events_with_secret_fields(
             )
         })?;
     let s_ver = cas
-        .resolve_verified_app_binary(shadow_spec.behavior_id, None, kernel_id)
+        .resolve_verified_app_binary(shadow_spec.behavior_id, None, kernel_id, repo_root)
         .map_err(|e| {
             format!(
                 "failed to load verified shadow binary '{}': {e}",
@@ -1680,13 +1705,13 @@ pub fn cmd_diff_shadow(args: &[String], repo_root: &Path, cas: &CasStore) -> Res
             .map_err(|e| format!("primary spec check failed: {e}"))?;
         let s_checked = check_bytes(&s_bytes, &defaults_bytes)
             .map_err(|e| format!("shadow spec check failed: {e}"))?;
-        let kid = kernel_identity_digest(repo_root).map_err(|e| e.to_string())?;
+        let kid = core_kernel_identity_digest(repo_root).map_err(|e| e.to_string())?;
         let events = read_ndjson_file(Path::new(events_path))?;
         let init_state = f
             .flag_str("--init-state")
             .map(parse_u64_csv)
             .transpose()?;
-        compare_live_specs_on_events_with_secret_fields(
+        compare_live_specs_on_events_impl(
             &p_checked,
             &s_checked,
             cas,
@@ -1695,6 +1720,7 @@ pub fn cmd_diff_shadow(args: &[String], repo_root: &Path, cas: &CasStore) -> Res
             init_state.as_deref(),
             f.flag_bool("--allow-budget-mismatch"),
             &extra_secret_words,
+            Some(repo_root),
         )?
     } else if let (Some(p_run), Some(s_run)) =
         (f.flag_str("--primary-run"), f.flag_str("--shadow-run"))

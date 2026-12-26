@@ -8,9 +8,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
-use wrela_gate::cas::{
-    AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry,
-};
+use wrela_gate::cas::{AdmissionReceipt, ReceiptBody, ReceiptKind, ReceiptTelemetry};
 use wrela_gate::comparator::{
     COMPILER_DEF_NAMES, COMPILER_THEOREM_NAMES, emit_compiler_challenge_lean,
     verify_and_admit_refutation, verify_and_lift_receipt_with_trusted_epochs,
@@ -18,8 +16,9 @@ use wrela_gate::comparator::{
 };
 use wrela_gate::elf::{MAX_INPUT_WORDS, read_program_file};
 use wrela_gate::json::JsonValue;
-use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
-use wrela_gate::tcb_policy::{CompositionStyle, classify_rv64_niche};
+use wrela_gate::kernel_id::{CoreKernelId, core_kernel_identity_digest};
+use wrela_gate::policy::classify_rv64_niche;
+use wrela_gate::tcb_policy::CompositionStyle;
 use wrela_spec::{CostBound, Digest, ExtendedSpecKind, SpecV3Metadata, sha256};
 
 use crate::cli::{
@@ -354,7 +353,7 @@ pub fn cmd_refute(args: &[String]) -> Result<(), String> {
 
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let (spec_bytes, checked) = load_and_check_spec(Path::new(spec_arg), &root)?;
     reject_unlowered_v3_behavior(&checked, "refute")?;
     let loaded_stdlib =
@@ -384,7 +383,25 @@ pub fn cmd_refute(args: &[String]) -> Result<(), String> {
                 JsonValue::Str(admitted.outcome.record_digest.to_hex()),
             ),
             ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
+            ("core_kernel_id", JsonValue::Str(kernel_id.to_hex())),
             ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
+            (
+                "target_cone_id",
+                JsonValue::Str(admitted.receipt.body.target_cone_id.to_hex()),
+            ),
+            (
+                "target_modules",
+                JsonValue::Array(
+                    admitted
+                        .receipt
+                        .body
+                        .target_modules
+                        .iter()
+                        .cloned()
+                        .map(JsonValue::Str)
+                        .collect(),
+                ),
+            ),
             (
                 "stdlib_digest",
                 match loaded_stdlib.digest {
@@ -463,19 +480,19 @@ pub fn cmd_lift_receipt(args: &[String]) -> Result<(), String> {
 
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let (_, checked) = load_and_check_spec(Path::new(spec_arg), &root)?;
     reject_v3_behavior_for_v2_only_path(&checked, "lift-receipt")?;
 
     // Default to `&[kernel_id]` when `--trusted-source-kernel-id` is omitted so arbitrary
     // untrusted/revoked prior epochs are NEVER lifted without explicit operator attestation.
     let raw_trusted = f.flag_strs("--trusted-source-kernel-id");
-    let trusted_source_kernel_ids: Vec<KernelId> = if raw_trusted.is_empty() {
+    let trusted_source_kernel_ids: Vec<CoreKernelId> = if raw_trusted.is_empty() {
         vec![kernel_id]
     } else {
         let mut ids = Vec::with_capacity(raw_trusted.len());
         for raw in raw_trusted {
-            let kid = KernelId::from_hex(raw).map_err(|e| {
+            let kid = CoreKernelId::from_hex(raw).map_err(|e| {
                 format!("invalid --trusted-source-kernel-id '{raw}': {e}")
             })?;
             ids.push(kid);
@@ -528,12 +545,24 @@ pub fn cmd_lift_receipt(args: &[String]) -> Result<(), String> {
                 JsonValue::Str(lifted.lift_manifest.source_receipt_id.to_hex()),
             ),
             (
+                "source_core_kernel_id",
+                JsonValue::Str(lifted.lift_manifest.source_core_kernel_id.to_hex()),
+            ),
+            (
                 "source_kernel_id",
-                JsonValue::Str(lifted.lift_manifest.source_kernel_id.to_hex()),
+                JsonValue::Str(lifted.lift_manifest.source_core_kernel_id.to_hex()),
+            ),
+            (
+                "target_core_kernel_id",
+                JsonValue::Str(lifted.lift_manifest.target_core_kernel_id.to_hex()),
             ),
             (
                 "target_kernel_id",
-                JsonValue::Str(lifted.lift_manifest.target_kernel_id.to_hex()),
+                JsonValue::Str(lifted.lift_manifest.target_core_kernel_id.to_hex()),
+            ),
+            (
+                "target_cone_id",
+                JsonValue::Str(lifted.lift_manifest.target_cone_id.to_hex()),
             ),
             ("slot", JsonValue::Str(slot)),
             ("verdict", lifted.verdict.to_json()),
@@ -576,7 +605,7 @@ pub fn cmd_admit_compiler(args: &[String]) -> Result<(), String> {
 
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
 
     let bin_path = Path::new(f.req_str("--bin")?);
     let (bin_bytes, words) = read_program_file(bin_path).map_err(|e| e.to_string())?;
@@ -604,13 +633,10 @@ pub fn cmd_admit_compiler(args: &[String]) -> Result<(), String> {
 
     verify_kernel_id_unchanged(&root, kernel_id)?;
 
-    let ch_export_stored = CasStore::encode_export_for_storage(&artifacts.challenge_export)
-        .map_err(|e| e.to_string())?;
-    let sol_export_stored = CasStore::encode_export_for_storage(&artifacts.solution_export)
-        .map_err(|e| e.to_string())?;
+    // Hash UNCOMPRESSED export NDJSON bytes so ReceiptBody digests are independent of zstd level.
     let bin_digest = sha256(&bin_bytes);
-    let ch_exp_digest = sha256(&ch_export_stored);
-    let sol_exp_digest = sha256(&sol_export_stored);
+    let ch_exp_digest = sha256(&artifacts.challenge_export);
+    let sol_exp_digest = sha256(&artifacts.solution_export);
     let sol_src_digest = sha256(sol_src.as_bytes());
 
     let compiler_name = f
@@ -625,11 +651,13 @@ pub fn cmd_admit_compiler(args: &[String]) -> Result<(), String> {
 
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::CompilerAdmission,
             behavior_id: None,
             deploy_id: None,
-            kernel_id,
+            core_kernel_id: kernel_id,
+            target_cone_id: artifacts.target_cone_id,
+            target_modules: artifacts.target_modules.clone(),
             checker_mode: "root".to_string(),
             sandboxed: artifacts.verdict.sandboxed,
             spec_digest: None,
@@ -665,8 +693,8 @@ pub fn cmd_admit_compiler(args: &[String]) -> Result<(), String> {
     );
     let blobs: [&[u8]; 4] = [
         bin_bytes.as_slice(),
-        ch_export_stored.as_slice(),
-        sol_export_stored.as_slice(),
+        artifacts.challenge_export.as_slice(),
+        artifacts.solution_export.as_slice(),
         sol_src.as_bytes(),
     ];
     let rec_digest = cas
@@ -687,7 +715,12 @@ pub fn cmd_admit_compiler(args: &[String]) -> Result<(), String> {
                 JsonValue::Str(sol_exp_digest.to_hex()),
             ),
             ("install_record_digest", JsonValue::Str(rec_digest.to_hex())),
+            ("core_kernel_id", JsonValue::Str(kernel_id.to_hex())),
             ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
+            (
+                "target_cone_id",
+                JsonValue::Str(artifacts.target_cone_id.to_hex()),
+            ),
             ("cost_bound", JsonValue::Str(cost_bound.to_csv())),
             ("word_count", JsonValue::from(words.len())),
             ("wall_time_ms", JsonValue::Uint(wall_ms)),

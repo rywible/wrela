@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use wrela_gate::cas::atomic_write;
 use wrela_gate::json::{JsonValue, parse_json};
-use wrela_gate::kernel_id::KernelId;
+use wrela_gate::kernel_id::CoreKernelId;
 use wrela_gate::scratch::{canonicalize_with_existing_ancestor, reject_path_overlapping_cas};
 use wrela_gate::zstd_codec::{maybe_decompress_zstd, zstd_compress};
 use wrela_spec::{BehaviorId, BudgetExpr, CostBound, CostVec, DeployId, Digest, sha256};
@@ -1460,7 +1460,7 @@ pub fn read_replay_slice(telemetry_dir: &Path, digest: Digest) -> Result<JsonVal
 #[derive(Debug, Clone)]
 pub struct PrimaryTelemetryMeta {
     pub spec_name: String,
-    pub kernel_id: KernelId,
+    pub kernel_id: CoreKernelId,
     pub behavior_id: BehaviorId,
     pub deploy_id: DeployId,
     pub receipt_id: Digest,

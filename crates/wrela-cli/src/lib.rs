@@ -3,7 +3,7 @@
 //! Thin Wrela CLI crate dispatching subcommands to the 5 disjoint workspace libraries:
 //! `wrela-spec`, `wrela-gate`, `wrela-serve`, `wrela-dst`, and `wrela-obs`.
 //!
-//! INCLUDED in `kernel_id` (`wrela.kernel_id.v3`).
+//! INCLUDED in `core_kernel_id` (`wrela.kernel_id.v4`).
 
 pub mod cli;
 pub mod cmd_distill;
@@ -11,6 +11,7 @@ pub mod cmd_intent;
 pub mod cmd_v3;
 pub mod compiler_exec;
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
@@ -39,12 +40,12 @@ use wrela_gate::elf::{
 };
 use wrela_gate::json::{JsonValue, parse_json};
 use wrela_gate::kernel_id::{
-    EXCLUDED_NON_TCB_PATHS, EXCLUDED_NON_TCB_PREFIXES, EXCLUDED_POLICY_PATH, KernelId,
-    compute_kernel_identity, kernel_identity_digest,
+    CoreKernelId, EXCLUDED_NON_TCB_PATHS, EXCLUDED_NON_TCB_PREFIXES, EXCLUDED_POLICY_PATH,
+    KERNEL_ID_DOMAIN, TargetConeId, compute_core_kernel_identity, compute_target_cone_identity,
+    core_kernel_identity_digest, runtime_identity_digest,
 };
-use wrela_gate::tcb_policy::{
-    CompositionStyle, IsaProfile, classify_rv64_niche, evaluate_critic_eval_json,
-};
+use wrela_gate::policy::{classify_rv64_niche, evaluate_critic_eval_json};
+use wrela_gate::tcb_policy::{CompositionStyle, IsaProfile};
 use wrela_gate::scratch::TempDirGuard;
 use wrela_gate::zstd_codec::{find_zstd_bin, is_zstd_bytes, zstd_decompress};
 use wrela_obs::{cmd_diff_shadow as obs_cmd_diff_shadow, run_obs_subcommand};
@@ -224,7 +225,8 @@ fn cmd_kernel_id(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(args, &["--root"], &["--json"])?;
     f.ensure_no_positionals("kernel-id")?;
     let root = resolve_repo_root(f.flag_str("--root"));
-    let identity = compute_kernel_identity(&root).map_err(|e| e.to_string())?;
+    let identity = compute_core_kernel_identity(&root).map_err(|e| e.to_string())?;
+    let runtime_id = runtime_identity_digest(&root).ok();
 
     if f.flag_bool("--json") {
         let files_arr = identity
@@ -239,7 +241,26 @@ fn cmd_kernel_id(args: &[String]) -> Result<(), String> {
             })
             .collect();
         let out = JsonValue::object(vec![
-            ("kernel_id", JsonValue::Str(identity.kernel_id.to_hex())),
+            ("domain", JsonValue::from(KERNEL_ID_DOMAIN)),
+            (
+                "core_kernel_id",
+                JsonValue::Str(identity.core_kernel_id.to_hex()),
+            ),
+            (
+                "kernel_id",
+                JsonValue::Str(identity.core_kernel_id.to_hex()),
+            ),
+            (
+                "empty_target_cone_id",
+                JsonValue::Str(TargetConeId::empty().to_hex()),
+            ),
+            (
+                "runtime_id",
+                match runtime_id {
+                    Some(rid) => JsonValue::Str(rid.to_hex()),
+                    None => JsonValue::Null,
+                },
+            ),
             ("excluded_policy_path", JsonValue::from(EXCLUDED_POLICY_PATH)),
             (
                 "excluded_non_tcb_paths",
@@ -264,7 +285,7 @@ fn cmd_kernel_id(args: &[String]) -> Result<(), String> {
         ]);
         println!("{}", out.to_pretty_string());
     } else {
-        println!("{}", identity.kernel_id);
+        println!("{}", identity.core_kernel_id);
     }
     Ok(())
 }
@@ -331,11 +352,12 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
         ));
     }
 
-    let kid_res = kernel_identity_digest(&root);
+    let kid_res = core_kernel_identity_digest(&root);
+    let runtime_res = runtime_identity_digest(&root);
     let base_cone_info = if f.flag_bool("--warm-cache") {
         let kid = kid_res
             .as_ref()
-            .map_err(|e| format!("cannot warm base-cone cache without valid kernel_id: {e}"))?;
+            .map_err(|e| format!("cannot warm base-cone cache without valid core_kernel_id: {e}"))?;
         let env = resolve_trusted_lean_env(&root).map_err(|e| e.to_string())?;
         let info = ensure_base_cone_cache(&root, *kid, &env).map_err(|e| e.to_string())?;
         Some(info)
@@ -359,9 +381,23 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
             ("root", JsonValue::Str(root.display().to_string())),
             ("cas_root", JsonValue::Str(cas.root().display().to_string())),
             (
+                "core_kernel_id",
+                match &kid_res {
+                    Ok(k) => JsonValue::Str(k.to_hex()),
+                    Err(e) => JsonValue::Str(format!("unavailable: {e}")),
+                },
+            ),
+            (
                 "kernel_id",
                 match &kid_res {
                     Ok(k) => JsonValue::Str(k.to_hex()),
+                    Err(e) => JsonValue::Str(format!("unavailable: {e}")),
+                },
+            ),
+            (
+                "runtime_id",
+                match &runtime_res {
+                    Ok(r) => JsonValue::Str(r.to_hex()),
                     Err(e) => JsonValue::Str(format!("unavailable: {e}")),
                 },
             ),
@@ -450,6 +486,7 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
 pub struct LoadedStdlib {
     pub mounts: Vec<StdlibMount>,
     pub const_names: Vec<String>,
+    pub target_modules: Vec<String>,
     pub digest: Option<Digest>,
     pub out_of_band_blob: Option<Vec<u8>>,
     _olean_dir: Option<TempDirGuard>,
@@ -459,7 +496,7 @@ pub fn load_stdlib_modules_for_proof(
     stdlib_flag: Option<&str>,
     cas: &CasStore,
     root: &Path,
-    kernel_id: KernelId,
+    kernel_id: CoreKernelId,
 ) -> Result<LoadedStdlib, String> {
     if let Some(p) = stdlib_flag {
         let modules = collect_stdlib_sources(Path::new(p)).map_err(|e| e.to_string())?;
@@ -467,7 +504,7 @@ pub fn load_stdlib_modules_for_proof(
             return Err(format!("no .lean stdlib modules found at '{p}'"));
         }
 
-        if let Ok(Some(rec)) = cas.verify_verified_stdlib(kernel_id)
+        if let Ok(Some(rec)) = cas.verify_verified_stdlib(kernel_id, Some(root))
             && rec.modules.len() == modules.len()
             && rec
                 .modules
@@ -482,6 +519,7 @@ pub fn load_stdlib_modules_for_proof(
             return Ok(LoadedStdlib {
                 mounts,
                 const_names,
+                target_modules: rec.target_modules,
                 digest: Some(rec.receipt_id),
                 out_of_band_blob: None,
                 _olean_dir: Some(dir),
@@ -492,6 +530,7 @@ pub fn load_stdlib_modules_for_proof(
         let mut mounts = Vec::with_capacity(modules.len());
         let mut combined = Vec::new();
         let mut all_const_names = Vec::new();
+        let mut target_mods = BTreeSet::new();
         for (name, bytes) in &modules {
             let lib_src = std::str::from_utf8(bytes)
                 .map_err(|e| format!("--stdlib module '{name}' is not valid UTF-8: {e}"))?;
@@ -503,6 +542,7 @@ pub fn load_stdlib_modules_for_proof(
                 .map_err(|e| format!("failed to write verified --stdlib .olean '{name}': {e}"))?;
             mounts.push(StdlibMount::from_olean(name, olean_path));
             all_const_names.extend(art.const_names);
+            target_mods.extend(art.target_modules);
             combined.extend_from_slice(name.as_bytes());
             combined.push(0);
             combined.extend_from_slice(bytes);
@@ -511,15 +551,16 @@ pub fn load_stdlib_modules_for_proof(
         return Ok(LoadedStdlib {
             mounts,
             const_names: all_const_names,
+            target_modules: target_mods.into_iter().collect(),
             digest: Some(d),
             out_of_band_blob: Some(combined),
             _olean_dir: Some(dir),
         });
     }
 
-    let active_verified = match cas.verify_verified_stdlib(kernel_id) {
+    let active_verified = match cas.verify_verified_stdlib(kernel_id, Some(root)) {
         Ok(v) => v,
-        Err(CasError::KernelIdMismatch { .. }) => None,
+        Err(CasError::CoreKernelIdMismatch { .. } | CasError::TargetConeIdMismatch { .. }) => None,
         Err(e) => return Err(e.to_string()),
     };
     if let Some(rec) = active_verified {
@@ -528,6 +569,7 @@ pub fn load_stdlib_modules_for_proof(
         return Ok(LoadedStdlib {
             mounts,
             const_names,
+            target_modules: rec.target_modules,
             digest: Some(rec.receipt_id),
             out_of_band_blob: None,
             _olean_dir: Some(dir),
@@ -536,6 +578,7 @@ pub fn load_stdlib_modules_for_proof(
     Ok(LoadedStdlib {
         mounts: Vec::new(),
         const_names: Vec::new(),
+        target_modules: Vec::new(),
         digest: None,
         out_of_band_blob: None,
         _olean_dir: None,
@@ -648,7 +691,7 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
     f.ensure_no_positionals("admit")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
 
     let checker_mode = match f.flag_str("--checker") {
         Some(raw) => CheckerMode::parse(raw).map_err(|e| e.to_string())?,
@@ -739,11 +782,13 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
             let niche = classify_rv64_niche(&words, false, composition_style);
             let receipt = AdmissionReceipt::new(
                 ReceiptBody {
-                    schema_version: 2,
+                    schema_version: 3,
                     kind: ReceiptKind::AppAdmission,
                     behavior_id: Some(checked.behavior_id),
                     deploy_id: Some(checked.deploy_id),
-                    kernel_id,
+                    core_kernel_id: kernel_id,
+                    target_cone_id: TargetConeId::empty(),
+                    target_modules: Vec::new(),
                     checker_mode: checker_mode.label(),
                     sandboxed: true,
                     spec_digest: Some(spec_digest),
@@ -911,17 +956,10 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
                 verify_modular_composition_export(&artifacts.solution_export)?;
             }
 
-            // Compress export cones via `/usr/bin/zstd -q -3` for compact content-addressed
-            // storage in `.cas/objects/` (integrity checks verify SHA-256 of stored bytes).
-            let ch_export_stored =
-                CasStore::encode_export_for_storage(&artifacts.challenge_export)
-                    .map_err(|e| e.to_string())?;
-            let sol_export_stored =
-                CasStore::encode_export_for_storage(&artifacts.solution_export)
-                    .map_err(|e| e.to_string())?;
-
-            let ch_exp_digest = sha256(&ch_export_stored);
-            let sol_exp_digest = sha256(&sol_export_stored);
+            // Hash UNCOMPRESSED export NDJSON bytes so ReceiptBody digests are independent of
+            // zstd compression level/version; CasStore compresses on disk under the raw digest.
+            let ch_exp_digest = sha256(&artifacts.challenge_export);
+            let sol_exp_digest = sha256(&artifacts.solution_export);
             let sol_src_digest = sol_lean_src.as_ref().map(|s| sha256(s.as_bytes()));
 
             let uses_stdlib = !loaded_stdlib.const_names.is_empty()
@@ -932,13 +970,29 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
                 );
             let niche = classify_rv64_niche(&words, uses_stdlib, composition_style);
 
+            let (target_cone_id, target_modules) = if uses_stdlib
+                && !loaded_stdlib.target_modules.is_empty()
+            {
+                let mut merged: BTreeSet<String> =
+                    artifacts.target_modules.iter().cloned().collect();
+                merged.extend(loaded_stdlib.target_modules.iter().cloned());
+                let merged_vec: Vec<String> = merged.into_iter().collect();
+                let cone = compute_target_cone_identity(&root, &merged_vec)
+                    .map_err(|e| format!("failed to compute merged target_cone_id: {e}"))?;
+                (cone.target_cone_id, cone.modules)
+            } else {
+                (artifacts.target_cone_id, artifacts.target_modules.clone())
+            };
+
             let receipt = AdmissionReceipt::new(
                 ReceiptBody {
-                    schema_version: 2,
+                    schema_version: 3,
                     kind: ReceiptKind::AppAdmission,
                     behavior_id: Some(checked.behavior_id),
                     deploy_id: Some(checked.deploy_id),
-                    kernel_id,
+                    core_kernel_id: kernel_id,
+                    target_cone_id,
+                    target_modules: target_modules.clone(),
                     checker_mode: checker_mode.label(),
                     sandboxed: artifacts.verdict.sandboxed,
                     spec_digest: Some(spec_digest),
@@ -969,8 +1023,8 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
             let mut blobs: Vec<&[u8]> = vec![
                 spec_bytes.as_slice(),
                 bin_bytes.as_slice(),
-                ch_export_stored.as_slice(),
-                sol_export_stored.as_slice(),
+                artifacts.challenge_export.as_slice(),
+                artifacts.solution_export.as_slice(),
             ];
             if let Some(ref s) = sol_lean_src {
                 blobs.push(s.as_bytes());
@@ -994,7 +1048,15 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
                         ("receipt_id", JsonValue::Str(outcome.receipt_id.to_hex())),
                         ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
                         ("bin_digest", JsonValue::Str(bin_digest.to_hex())),
+                        ("core_kernel_id", JsonValue::Str(kernel_id.to_hex())),
                         ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
+                        ("target_cone_id", JsonValue::Str(target_cone_id.to_hex())),
+                        (
+                            "target_modules",
+                            JsonValue::Array(
+                                target_modules.into_iter().map(JsonValue::Str).collect(),
+                            ),
+                        ),
                         ("was_genesis", JsonValue::Bool(outcome.was_genesis)),
                         (
                             "promoted_head_record",
@@ -1052,7 +1114,7 @@ fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
     f.ensure_no_positionals("admit-checker")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
 
     let bin_path = Path::new(f.req_str("--bin")?);
     let (bin_bytes, words) = read_program_file(bin_path).map_err(|e| e.to_string())?;
@@ -1080,23 +1142,21 @@ fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
 
     verify_kernel_id_unchanged(&root, kernel_id)?;
 
-    let ch_export_stored = CasStore::encode_export_for_storage(&artifacts.challenge_export)
-        .map_err(|e| e.to_string())?;
-    let sol_export_stored = CasStore::encode_export_for_storage(&artifacts.solution_export)
-        .map_err(|e| e.to_string())?;
-
+    // Hash UNCOMPRESSED export NDJSON bytes so ReceiptBody digests are independent of zstd level.
     let bin_digest = sha256(&bin_bytes);
-    let ch_exp_digest = sha256(&ch_export_stored);
-    let sol_exp_digest = sha256(&sol_export_stored);
+    let ch_exp_digest = sha256(&artifacts.challenge_export);
+    let sol_exp_digest = sha256(&artifacts.solution_export);
     let sol_src_digest = sha256(sol_src.as_bytes());
 
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::CheckerAdmission,
             behavior_id: None,
             deploy_id: None,
-            kernel_id,
+            core_kernel_id: kernel_id,
+            target_cone_id: artifacts.target_cone_id,
+            target_modules: artifacts.target_modules.clone(),
             checker_mode: "root".to_string(),
             sandboxed: artifacts.verdict.sandboxed,
             spec_digest: None,
@@ -1126,8 +1186,8 @@ fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
 
     let blobs: [&[u8]; 4] = [
         bin_bytes.as_slice(),
-        ch_export_stored.as_slice(),
-        sol_export_stored.as_slice(),
+        artifacts.challenge_export.as_slice(),
+        artifacts.solution_export.as_slice(),
         sol_src.as_bytes(),
     ];
     let rec_digest = cas
@@ -1139,7 +1199,12 @@ fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
             ("checker_bin_digest", JsonValue::Str(bin_digest.to_hex())),
             ("receipt_id", JsonValue::Str(receipt.receipt_id.to_hex())),
             ("install_record_digest", JsonValue::Str(rec_digest.to_hex())),
+            ("core_kernel_id", JsonValue::Str(kernel_id.to_hex())),
             ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
+            (
+                "target_cone_id",
+                JsonValue::Str(artifacts.target_cone_id.to_hex()),
+            ),
             ("verdict", artifacts.verdict.to_json()),
         ]);
         println!("{}", out.to_pretty_string());
@@ -1161,7 +1226,7 @@ fn cmd_promote(args: &[String]) -> Result<(), String> {
     f.ensure_no_positionals("promote")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
     let receipt_id = Digest::from_hex(f.req_str("--receipt")?)
         .map_err(|e| format!("invalid --receipt digest: {e}"))?;
@@ -1193,6 +1258,7 @@ fn cmd_promote(args: &[String]) -> Result<(), String> {
             checked.behavior_id,
             receipt_id,
             kernel_id,
+            Some(&root),
             f.flag_bool("--strict-5d"),
         )
         .map_err(|e| e.to_string())?;
@@ -1255,7 +1321,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     f.ensure_no_positionals("run")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
 
     let specific_receipt = match f.flag_str("--receipt") {
@@ -1269,10 +1335,11 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         checked.behavior_id,
         specific_receipt,
         kernel_id,
+        Some(&root),
     ) {
         Ok(v) => v,
         Err(app_err) if f.flag_bool("--allow-lifted") && specific_receipt.is_none() => cas
-            .resolve_verified_lifted_binary(checked.behavior_id, kernel_id)
+            .resolve_verified_lifted_binary(checked.behavior_id, kernel_id, Some(&root))
             .map_err(|_| app_err.to_string())?,
         Err(e) => return Err(e.to_string()),
     };
@@ -1734,7 +1801,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
 
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let (spec_bytes, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
     let primary_source = String::from_utf8_lossy(&spec_bytes).into_owned();
 
@@ -1841,7 +1908,8 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
     .with_primary_source(primary_source)
     .with_telemetry_policy(telemetry_policy)
     .with_secret_scrubber(primary_scrubber)
-    .with_shadows(shadow_targets);
+    .with_shadows(shadow_targets)
+    .with_repo_root(root.clone());
 
     if let Some(raw_rcpt) = f.flag_str("--receipt") {
         let rid = Digest::from_hex(raw_rcpt)
@@ -2579,14 +2647,18 @@ fn cmd_try_proof(args: &[String]) -> Result<(), String> {
             .map(|(name, bytes)| StdlibMount::from_source(name, bytes))
             .collect(),
         None => {
-            if let Ok(kid) = kernel_identity_digest(&root) {
-                match cas.verify_verified_stdlib(kid) {
+            if let Ok(kid) = core_kernel_identity_digest(&root) {
+                match cas.verify_verified_stdlib(kid, Some(&root)) {
                     Ok(Some(rec)) => {
                         let (mounts, dir) = materialize_verified_stdlib_mounts(&rec)?;
                         _cas_stdlib_guard = Some(dir);
                         mounts
                     }
-                    Ok(None) | Err(CasError::KernelIdMismatch { .. }) => Vec::new(),
+                    Ok(None)
+                    | Err(
+                        CasError::CoreKernelIdMismatch { .. }
+                        | CasError::TargetConeIdMismatch { .. },
+                    ) => Vec::new(),
                     Err(e) => return Err(e.to_string()),
                 }
             } else {
@@ -2655,7 +2727,15 @@ fn cmd_ls(args: &[String]) -> Result<(), String> {
             ("slot", JsonValue::Str(slot.canonical_slot_key())),
             ("record_digest", JsonValue::Str(head.record_digest.to_hex())),
             ("target_digest", JsonValue::Str(top.target_digest.to_hex())),
-            ("kernel_id", JsonValue::Str(top.kernel_id.to_hex())),
+            (
+                "core_kernel_id",
+                JsonValue::Str(top.core_kernel_id.to_hex()),
+            ),
+            ("kernel_id", JsonValue::Str(top.core_kernel_id.to_hex())),
+            (
+                "target_cone_id",
+                JsonValue::Str(top.target_cone_id.to_hex()),
+            ),
             ("lineage_len", JsonValue::from(chain.len())),
             ("reason", JsonValue::Str(top.reason.clone())),
         ]));
@@ -2701,8 +2781,8 @@ fn cmd_inspect(args: &[String]) -> Result<(), String> {
     let explicit_root = f.flag_str("--root");
     let cas = resolve_cas_store(f.flag_str("--cas"), explicit_root);
     let current_kid = match explicit_root {
-        Some(r) => Some(kernel_identity_digest(Path::new(r)).map_err(|e| e.to_string())?),
-        None => kernel_identity_digest(&resolve_repo_root(None)).ok(),
+        Some(r) => Some(core_kernel_identity_digest(Path::new(r)).map_err(|e| e.to_string())?),
+        None => core_kernel_identity_digest(&resolve_repo_root(None)).ok(),
     };
 
     let out = if let Ok(slot) = HeadSlot::parse_slot_key(target) {
@@ -2713,12 +2793,13 @@ fn cmd_inspect(args: &[String]) -> Result<(), String> {
         let chain = cas
             .verify_install_chain(&slot, head.record_digest)
             .map_err(|e| e.to_string())?;
-        let head_kid = chain[0].1.kernel_id;
+        let head_kid = chain[0].1.core_kernel_id;
+        let head_cone = chain[0].1.target_cone_id;
         if let (Some(_), Some(expected)) = (explicit_root, current_kid)
             && head_kid != expected
         {
             return Err(format!(
-                "kernel_id mismatch for head '{}': expected {expected}, found {head_kid}",
+                "core_kernel_id mismatch for head '{}': expected {expected}, found {head_kid}",
                 slot.canonical_slot_key()
             ));
         }
@@ -2739,7 +2820,9 @@ fn cmd_inspect(args: &[String]) -> Result<(), String> {
         JsonValue::object(vec![
             ("kind", JsonValue::from("verified_head")),
             ("slot", JsonValue::Str(slot.canonical_slot_key())),
+            ("core_kernel_id", JsonValue::Str(head_kid.to_hex())),
             ("kernel_id", JsonValue::Str(head_kid.to_hex())),
+            ("target_cone_id", JsonValue::Str(head_cone.to_hex())),
             (
                 "kernel_id_matches",
                 match kid_matches {
@@ -2755,14 +2838,14 @@ fn cmd_inspect(args: &[String]) -> Result<(), String> {
         if cas.receipt_path(dig).is_file() {
             let receipt = cas.get_verified_receipt(dig).map_err(|e| e.to_string())?;
             if let (Some(_), Some(expected)) = (explicit_root, current_kid)
-                && receipt.body.kernel_id != expected
+                && receipt.body.core_kernel_id != expected
             {
                 return Err(format!(
-                    "kernel_id mismatch for receipt {dig}: expected {expected}, found {}",
-                    receipt.body.kernel_id
+                    "core_kernel_id mismatch for receipt {dig}: expected {expected}, found {}",
+                    receipt.body.core_kernel_id
                 ));
             }
-            let kid_matches = current_kid.map(|c| c == receipt.body.kernel_id);
+            let kid_matches = current_kid.map(|c| c == receipt.body.core_kernel_id);
             JsonValue::object(vec![
                 ("kind", JsonValue::from("verified_receipt")),
                 (
@@ -2775,58 +2858,81 @@ fn cmd_inspect(args: &[String]) -> Result<(), String> {
                 ("receipt", receipt.to_json()),
             ])
         } else {
-            let bytes = cas.get_verified_object(dig).map_err(|e| e.to_string())?;
-            if is_zstd_bytes(&bytes) {
-                let raw = zstd_decompress(&bytes)
-                    .map_err(|e| format!("corrupt zstd verified object {dig}: {e}"))?;
-                JsonValue::object(vec![
-                    ("kind", JsonValue::from("verified_zstd_object")),
-                    ("digest", JsonValue::Str(dig.to_hex())),
-                    ("compressed", JsonValue::Bool(true)),
-                    ("bytes", JsonValue::from(bytes.len())),
-                    ("uncompressed_bytes", JsonValue::from(raw.len())),
-                ])
-            } else if let Ok(text) = std::str::from_utf8(&bytes)
-                && let Ok(parsed) = parse_json(text)
-            {
-                let obj_kind = if let Ok(rec) = InstallRecord::from_json(&parsed) {
-                    if let (Some(_), Some(expected)) = (explicit_root, current_kid)
-                        && rec.kernel_id != expected
+            let disk_path = cas.object_path(dig);
+            match cas.get_verified_object(dig) {
+                Ok(bytes) => {
+                    if is_zstd_bytes(&bytes) {
+                        let raw = zstd_decompress(&bytes)
+                            .map_err(|e| format!("corrupt zstd verified object {dig}: {e}"))?;
+                        JsonValue::object(vec![
+                            ("kind", JsonValue::from("verified_zstd_object")),
+                            ("digest", JsonValue::Str(dig.to_hex())),
+                            ("compressed", JsonValue::Bool(true)),
+                            ("bytes", JsonValue::from(bytes.len())),
+                            ("uncompressed_bytes", JsonValue::from(raw.len())),
+                        ])
+                    } else if let Ok(text) = std::str::from_utf8(&bytes)
+                        && let Ok(parsed) = parse_json(text)
                     {
-                        return Err(format!(
-                            "kernel_id mismatch for install_record {dig}: expected {expected}, found {}",
-                            rec.kernel_id
-                        ));
+                        let obj_kind = if let Ok(rec) = InstallRecord::from_json(&parsed) {
+                            if let (Some(_), Some(expected)) = (explicit_root, current_kid)
+                                && rec.core_kernel_id != expected
+                            {
+                                return Err(format!(
+                                    "core_kernel_id mismatch for install_record {dig}: expected {expected}, found {}",
+                                    rec.core_kernel_id
+                                ));
+                            }
+                            "install_record"
+                        } else if StdlibManifest::from_json(&parsed).is_ok() {
+                            "stdlib_manifest"
+                        } else if VerifiedCompilerManifest::from_json(&parsed).is_ok() {
+                            "verified_compiler_manifest"
+                        } else if LiftReceipt::from_json(&parsed).is_ok() {
+                            "lift_receipt"
+                        } else {
+                            "verified_json_object"
+                        };
+                        JsonValue::object(vec![
+                            ("kind", JsonValue::from(obj_kind)),
+                            ("digest", JsonValue::Str(dig.to_hex())),
+                            ("bytes", JsonValue::from(bytes.len())),
+                            ("payload", parsed),
+                        ])
+                    } else {
+                        JsonValue::object(vec![
+                            ("kind", JsonValue::from("verified_binary_object")),
+                            ("digest", JsonValue::Str(dig.to_hex())),
+                            ("bytes", JsonValue::from(bytes.len())),
+                            (
+                                "rv64_words",
+                                match decode_program_bytes(&bytes) {
+                                    Ok(w) => JsonValue::from(w.len()),
+                                    Err(_) => JsonValue::Null,
+                                },
+                            ),
+                        ])
                     }
-                    "install_record"
-                } else if StdlibManifest::from_json(&parsed).is_ok() {
-                    "stdlib_manifest"
-                } else if VerifiedCompilerManifest::from_json(&parsed).is_ok() {
-                    "verified_compiler_manifest"
-                } else if LiftReceipt::from_json(&parsed).is_ok() {
-                    "lift_receipt"
-                } else {
-                    "verified_json_object"
-                };
-                JsonValue::object(vec![
-                    ("kind", JsonValue::from(obj_kind)),
-                    ("digest", JsonValue::Str(dig.to_hex())),
-                    ("bytes", JsonValue::from(bytes.len())),
-                    ("payload", parsed),
-                ])
-            } else {
-                JsonValue::object(vec![
-                    ("kind", JsonValue::from("verified_binary_object")),
-                    ("digest", JsonValue::Str(dig.to_hex())),
-                    ("bytes", JsonValue::from(bytes.len())),
-                    (
-                        "rv64_words",
-                        match decode_program_bytes(&bytes) {
-                            Ok(w) => JsonValue::from(w.len()),
-                            Err(_) => JsonValue::Null,
-                        },
-                    ),
-                ])
+                }
+                Err(CasError::CorruptObject { .. })
+                    if disk_path.is_file()
+                        && fs::read(&disk_path)
+                            .map(|b| is_zstd_bytes(&b))
+                            .unwrap_or(false) =>
+                {
+                    let raw = cas
+                        .get_verified_export_object(dig)
+                        .map_err(|e| e.to_string())?;
+                    let compressed_len = fs::metadata(&disk_path).map(|m| m.len()).unwrap_or(0);
+                    JsonValue::object(vec![
+                        ("kind", JsonValue::from("verified_zstd_object")),
+                        ("digest", JsonValue::Str(dig.to_hex())),
+                        ("compressed", JsonValue::Bool(true)),
+                        ("bytes", JsonValue::Uint(compressed_len)),
+                        ("uncompressed_bytes", JsonValue::from(raw.len())),
+                    ])
+                }
+                Err(e) => return Err(e.to_string()),
             }
         }
     } else {
@@ -2861,7 +2967,7 @@ fn dir_size_bytes(path: &Path) -> u64 {
 
 fn prune_stale_runtime_cache(
     root: &Path,
-    current_kid: KernelId,
+    current_kid: CoreKernelId,
     dry_run: bool,
 ) -> Result<(usize, u64), String> {
     let cache_root = root.join(".wrela-runtime").join("cache");
@@ -2915,11 +3021,13 @@ fn cmd_gc(args: &[String]) -> Result<(), String> {
     let current_kid = match explicit_root {
         Some(r) => Some((
             PathBuf::from(r),
-            kernel_identity_digest(Path::new(r)).map_err(|e| e.to_string())?,
+            core_kernel_identity_digest(Path::new(r)).map_err(|e| e.to_string())?,
         )),
         None => {
             let inferred = resolve_repo_root(None);
-            kernel_identity_digest(&inferred).ok().map(|k| (inferred, k))
+            core_kernel_identity_digest(&inferred)
+                .ok()
+                .map(|k| (inferred, k))
         }
     };
 
@@ -2981,7 +3089,7 @@ fn cmd_recover(args: &[String]) -> Result<(), String> {
     }
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
     let receipt_id = Digest::from_hex(f.req_str("--receipt")?)
         .map_err(|e| format!("invalid --receipt digest: {e}"))?;
@@ -2992,6 +3100,7 @@ fn cmd_recover(args: &[String]) -> Result<(), String> {
             checked.behavior_id,
             receipt_id,
             kernel_id,
+            Some(&root),
             reason,
             f.flag_bool("--force-rollback"),
         )
@@ -3026,7 +3135,7 @@ fn cmd_recover_stdlib(args: &[String]) -> Result<(), String> {
 fn recover_compiler_with_flags(f: &ParsedFlags) -> Result<(), String> {
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let receipt_id = Digest::from_hex(f.req_str("--receipt")?)
         .map_err(|e| format!("invalid --receipt digest: {e}"))?;
     let reason = f
@@ -3056,7 +3165,7 @@ fn recover_compiler_with_flags(f: &ParsedFlags) -> Result<(), String> {
 fn recover_stdlib_with_flags(f: &ParsedFlags) -> Result<(), String> {
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let receipt_id = Digest::from_hex(f.req_str("--receipt")?)
         .map_err(|e| format!("invalid --receipt digest: {e}"))?;
     let reason = f
@@ -3064,7 +3173,13 @@ fn recover_stdlib_with_flags(f: &ParsedFlags) -> Result<(), String> {
         .unwrap_or("explicit operator stdlib recovery");
 
     let rec_digest = cas
-        .recover_stdlib_head(receipt_id, kernel_id, reason, f.flag_bool("--force-rollback"))
+        .recover_stdlib_head(
+            receipt_id,
+            kernel_id,
+            Some(&root),
+            reason,
+            f.flag_bool("--force-rollback"),
+        )
         .map_err(|e| e.to_string())?;
 
     if f.flag_bool("--json") {

@@ -16,7 +16,9 @@
 //!   (default `.wrela-runtime/telemetry/`), and
 //! - NDJSON batch streams (`--events`) and loopback-only TCP serving (`--tcp 127.0.0.1:0`).
 //!
-//! INCLUDED in `kernel_id` (`wrela.kernel_id.v3`) because it enforces the host-side
+//! Audited Tier 1 production host runner (`wrela serve`), hashed separately into `RuntimeId`
+//! (`wrela.runtime_id.v1`, distinct from Tier 0A `CoreKernelId`) so runtime hardening never
+//! invalidates `.cas/` admission proofs:
 //! `durable_on_ack` and capability TCB.
 
 pub mod adapters;
@@ -73,7 +75,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use wrela_gate::cas::CasStore;
 use wrela_gate::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_binary};
 use wrela_gate::json::{JsonValue, parse_json};
-use wrela_gate::kernel_id::KernelId;
+use wrela_gate::kernel_id::CoreKernelId;
 use wrela_gate::scratch::reject_path_overlapping_cas;
 use wrela_spec::{
     ArithOp, BehaviorId, CheckedSpec, CmpOp, Digest, Durability, EffectMeta, Hasher,
@@ -997,7 +999,7 @@ pub struct ServeSummary {
     pub spec_name: String,
     pub behavior_id: BehaviorId,
     pub receipt_id: Digest,
-    pub kernel_id: KernelId,
+    pub kernel_id: CoreKernelId,
     pub total_events: u64,
     pub accepted_events: u64,
     pub rejected_events: u64,
@@ -1102,6 +1104,7 @@ pub struct ServeOptions {
     pub telemetry_policy: TelemetryPolicy,
     pub secret_scrubber: SecretScrubber,
     pub topology: Option<TopologyBinding>,
+    pub repo_root: Option<PathBuf>,
 }
 
 impl ServeOptions {
@@ -1114,7 +1117,13 @@ impl ServeOptions {
             telemetry_policy: TelemetryPolicy::default(),
             secret_scrubber: SecretScrubber::new(),
             topology: None,
+            repo_root: None,
         }
+    }
+
+    pub fn with_repo_root(mut self, repo_root: impl Into<PathBuf>) -> Self {
+        self.repo_root = Some(repo_root.into());
+        self
     }
 
     pub fn with_primary_source(mut self, source: impl Into<String>) -> Self {
@@ -1248,7 +1257,8 @@ pub struct ServeRuntime {
     manifest: CapabilityManifest,
     words: Vec<u32>,
     receipt_id: Digest,
-    kernel_id: KernelId,
+    kernel_id: CoreKernelId,
+    repo_root: Option<PathBuf>,
     cas_root: PathBuf,
     headroom: CostHeadroom,
     state_file: Option<PathBuf>,
@@ -1293,7 +1303,7 @@ impl ServeRuntime {
         checked: CheckedSpec,
         manifest: CapabilityManifest,
         cas: &CasStore,
-        kernel_id: KernelId,
+        kernel_id: CoreKernelId,
         config: ServeConfig,
     ) -> Result<Self, String> {
         Self::load_with_options(checked, manifest, cas, kernel_id, ServeOptions::from_config(config))
@@ -1305,7 +1315,7 @@ impl ServeRuntime {
         checked: CheckedSpec,
         manifest: CapabilityManifest,
         cas: &CasStore,
-        kernel_id: KernelId,
+        kernel_id: CoreKernelId,
         options: ServeOptions,
     ) -> Result<Self, String> {
         let config = options.serve;
@@ -1338,7 +1348,12 @@ impl ServeRuntime {
             .validate_collector_capability(manifest.allow_tcp_send)?;
 
         let verified = cas
-            .resolve_verified_app_binary(checked.behavior_id, options.primary_receipt_id, kernel_id)
+            .resolve_verified_app_binary(
+                checked.behavior_id,
+                options.primary_receipt_id,
+                kernel_id,
+                options.repo_root.as_deref(),
+            )
             .map_err(|e| format!("failed to load verified binary for '{}': {e}", checked.name()))?;
 
         if !config.allow_budget_mismatch
@@ -1514,7 +1529,13 @@ impl ServeRuntime {
         for shadow_target in options.shadows {
             let had_explicit_init = shadow_target.init_state.is_some();
             let idx = shadows.len();
-            let mut inst = ShadowInstance::load(idx, shadow_target, cas, kernel_id)?;
+            let mut inst = ShadowInstance::load_with_repo_root(
+                idx,
+                shadow_target,
+                cas,
+                kernel_id,
+                options.repo_root.as_deref(),
+            )?;
             if restarted_from_state_file && !had_explicit_init {
                 if let Some(saved) = saved_shadows.shadows.get(inst.id())
                     && saved.behavior_id == inst.behavior_id()
@@ -1644,6 +1665,7 @@ impl ServeRuntime {
             words: verified.words,
             receipt_id: verified.receipt.receipt_id,
             kernel_id,
+            repo_root: options.repo_root,
             cas_root: cas_root.to_path_buf(),
             headroom,
             state_file: config.state_file,
@@ -1965,7 +1987,13 @@ impl ServeRuntime {
     pub fn attach_shadow(&mut self, target: ShadowTarget, cas: &CasStore) -> Result<(), String> {
         self.flush_shadows()?;
         let idx = self.shadows.len();
-        let inst = ShadowInstance::load(idx, target, cas, self.kernel_id)?;
+        let inst = ShadowInstance::load_with_repo_root(
+            idx,
+            target,
+            cas,
+            self.kernel_id,
+            self.repo_root.as_deref(),
+        )?;
         let inst_clone = inst.clone();
         self.shadows.push_loaded_instance(inst)?;
         if let Some(ref worker) = self.shadow_worker {
@@ -3383,7 +3411,7 @@ fn append_effect_log_scrubbed(
 fn build_content_addressed_replay_slice(
     checked: &CheckedSpec,
     receipt_id: Digest,
-    kernel_id: KernelId,
+    kernel_id: CoreKernelId,
     durable_seq: u64,
     post_state: &[u64],
     pre_state: &[u64],

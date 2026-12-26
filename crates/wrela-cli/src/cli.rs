@@ -8,9 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use wrela_gate::cas::{CasStore, VerifiedStdlibRecord};
 use wrela_gate::comparator::StdlibMount;
-use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
+use wrela_gate::kernel_id::{CoreKernelId, core_kernel_identity_digest};
+use wrela_gate::policy::classify_rv64_niche;
 use wrela_gate::scratch::{TempDirGuard, reject_path_overlapping_cas};
-use wrela_gate::tcb_policy::{CompositionStyle, IsaProfile, classify_rv64_niche};
+use wrela_gate::tcb_policy::{CompositionStyle, IsaProfile};
 use wrela_spec::{CheckedSpec, check_bytes};
 
 static CLI_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -41,7 +42,7 @@ SUBCOMMANDS:
         [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
       Compare two verified specs or RV64 binaries side-by-side over identical seeded traces.
   kernel-id [--root <dir>] [--json]
-      Compute domain-separated SHA-256 kernel_identity_digest (wrela.kernel_id.v3) over the Git TCB.
+      Compute domain-separated SHA-256 core_kernel_identity_digest (wrela.kernel_id.v4) over the Tier 0A TCB.
   capabilities [--warm-cache] [--cas <dir>] [--root <dir>] [--json]
       Report toolchain availability, binary SHA-256 digests, kernel_id, verified Stage-2 compiler, stdlib, and checkers.
   compile (<spec.wrela> | --spec <spec.wrela>) [--compiler <cmd>] [--admit] [--promote] [--strict-5d]
@@ -435,11 +436,11 @@ pub fn materialize_verified_stdlib_mounts(
     Ok((mounts, dir))
 }
 
-pub fn verify_kernel_id_unchanged(root: &Path, expected: KernelId) -> Result<(), String> {
-    let actual = kernel_identity_digest(root).map_err(|e| e.to_string())?;
+pub fn verify_kernel_id_unchanged(root: &Path, expected: CoreKernelId) -> Result<(), String> {
+    let actual = core_kernel_identity_digest(root).map_err(|e| e.to_string())?;
     if actual != expected {
         return Err(format!(
-            "TCB kernel_id drifted during verification (before={expected}, after={actual}); aborting admission"
+            "TCB core_kernel_id drifted during verification (before={expected}, after={actual}); aborting admission"
         ));
     }
     Ok(())
