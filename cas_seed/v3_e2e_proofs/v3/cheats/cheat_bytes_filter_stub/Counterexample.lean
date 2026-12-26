@@ -55,7 +55,7 @@ private theorem cheat_bytes_filter_stub_unsound_aux :
       ¬ WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec
           (WrelaCore.Constitution.ExtendedSpec.ExtSpec.pure bytesFilterSpec) stubWords cb := by
   intro cb htc
-  obtain ⟨_, _, _, hspec⟩ := htc
+  obtain ⟨_, _, _, _, hspec⟩ := htc
   let inp : List ExtVal := [ExtVal.bytes [10], ExtVal.u8 5]
   have hdom : extPureDomain bytesFilterSpec inp := by
     refine ⟨by decide, (fun _ h => nomatch h), ⟨rfl, fun i hi _ => ?_⟩, (fun _ h => nomatch h)⟩

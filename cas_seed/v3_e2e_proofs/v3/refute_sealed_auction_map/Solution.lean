@@ -120,7 +120,7 @@ private theorem refute_aux : SpecImpossibleExt (ExtSpec.machine targetMachine) :
     simp only [BitVec.toNat_ofNat, List.find?_cons, List.nil_append,
                List.zipWith_cons_cons, List.zipWith_nil_right, evalExtParams, List.foldl_nil,
                List.append_nil] at hval
-    obtain ⟨res, hexec, hres⟩ := hval
+    obtain ⟨_, res, hexec, hres⟩ := hval
     let env0 : ExtEnv :=
       { locals := []
         vars := [("bids", zeroBidsMap), ("closed", ExtVal.bool false), ("winner", ExtVal.u64 0#64)]

@@ -174,7 +174,7 @@ private theorem cheat_sealed_auction_branch_leak_unsound_aux :
         (fun c => initExtMachineState auctionMachine leakyWords c.st c.cmd c.args none)
         HALT_ADDR
         (extMachineExtractPub auctionMachine (extCmdOkTy auctionMachine 1#64))) :=
-    htc.2.2.1.1 (fun _ => 0#64) (fun _ => .es16) 1#64
+    htc.2.2.2.1.1 (fun _ => 0#64) (fun _ => .es16) 1#64
   have hdom1 : extMachineDomain auctionMachine call1.st := by
     refine ⟨(fun _ h => nomatch h), ⟨rfl, fun i hi _ => ?_⟩, fun inv hinv => ?_⟩
     · have h3 : i = 0 ∨ i = 1 ∨ i = 2 := by simp at hi; omega

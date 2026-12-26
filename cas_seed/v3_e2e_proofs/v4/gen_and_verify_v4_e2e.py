@@ -3057,7 +3057,7 @@ private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤
       simp only [Bool.and_eq_true, beq_iff_eq] at h1; exact h1.2
     cases cl with
     | true =>
-      refine ⟨.ok env2 (.u64 c) [] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
+      refine ⟨rfl, .ok env2 (.u64 c) [] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
       · apply exec_scrub_prefix env0 c validNow _ hclamped hvalidE
         have hcond : evalExtPred env2 (.binOp .and (.var "valid_now") (.var "clean")) :=
           evalV3Expr_and 255 env2 (.var "valid_now") (.var "clean") true true
@@ -3072,7 +3072,7 @@ private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤
       let env3 := {{ env2 with vars := updateStr env2.vars "clean" (.bool true) }}
       let ev : ExtEffectEvent := {{ name := "fault_repaired", tag := 1, args := [.u64 c] }}
       let env4 := {{ env3 with traceEffects := env3.traceEffects ++ [ev] }}
-      refine ⟨.ok env4 (.u64 c) [ev] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
+      refine ⟨rfl, .ok env4 (.u64 c) [ev] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
       · apply exec_scrub_prefix env0 c validNow _ hclamped hvalidE
         have hcond1 : evalExtPredFalse env2 (.binOp .and (.var "valid_now") (.var "clean")) :=
           evalV3Expr_and 255 env2 (.var "valid_now") (.var "clean") true false
@@ -3101,7 +3101,7 @@ private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤
     let env7 := {{ env6 with traceEffects := env6.traceEffects ++ [ev] }}
     have hbp4 : evalExtExpr EXT_EVAL_FUEL env4 (.call "bit_parity" [.var "clamped"]) = .u64 (bitParity64 c) :=
       eval_bit_parity_u64_rfl c
-    refine ⟨.ok env7 (.u64 c) [ev] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
+    refine ⟨rfl, .ok env7 (.u64 c) [ev] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
     · apply exec_scrub_prefix env0 c validNow _ hclamped hvalidE
       have hcond1 : evalExtPredFalse env2 (.binOp .and (.var "valid_now") (.var "clean")) :=
         evalV3Expr_and 255 env2 (.var "valid_now") (.var "clean") false cl
@@ -3151,7 +3151,7 @@ private theorem denote_increment_valid (c m p : Word) (cl : Bool)
   have h1000 : (1000#64 : Word).toNat = 1000 := rfl
   cases cl with
   | false =>
-    refine ⟨.reject [] true, ?_, ?_⟩
+    refine ⟨rfl, .reject [] true, ?_, ?_⟩
     · unfold ExecExtStmts EXT_STMT_FUEL ExecExtStmtsAux
       right
       exact ⟨rfl, rfl⟩
@@ -3183,7 +3183,7 @@ private theorem denote_increment_valid (c m p : Word) (cl : Bool)
       have hbpNext : evalExtExpr EXT_EVAL_FUEL env3 (.call "bit_parity" [.var "next_val"]) =
           .u64 (bitParity64 (c + 1#64)) :=
         eval_bit_parity_u64_rfl (c + 1#64)
-      refine ⟨.ok env4 (.u64 (c + 1#64)) [] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
+      refine ⟨rfl, .ok env4 (.u64 (c + 1#64)) [] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
       · change ExecExtStmts env0 selfStabMachine.handlers[1].stmts (.ok env4 (.u64 (c + 1#64)) [] [] false)
         unfold ExecExtStmts EXT_STMT_FUEL ExecExtStmtsAux; dsimp only [selfStabMachine]
         left; refine ⟨hr1, ?_⟩
@@ -3204,7 +3204,7 @@ private theorem denote_increment_valid (c m p : Word) (cl : Bool)
       · simp only [out, Bool.true_and, hlt, decide_true, ↓reduceIte]
         exact extractV3StateVals_selfStab env4.vars (c + 1#64) (c + 1#64) (bitParity64 (c + 1#64)) true rfl rfl rfl rfl
       · simp [out, hlt]
-    · refine ⟨.reject [] true, ?_, ?_⟩
+    · refine ⟨rfl, .reject [] true, ?_, ?_⟩
       · unfold ExecExtStmts EXT_STMT_FUEL ExecExtStmtsAux; dsimp only
         left; refine ⟨hr1, ?_⟩
         unfold ExecExtStmtsAux; dsimp only; left; refine ⟨hr2, ?_⟩
@@ -3238,7 +3238,7 @@ private theorem denote_reset_valid (c m p : Word) (cl : Bool) :
   let env2 := {{ env1 with vars := updateStr env1.vars "mirror" (.u64 0#64) }}
   let env3 := {{ env2 with vars := updateStr env2.vars "parity" (.u64 0#64) }}
   let env4 := {{ env3 with vars := updateStr env3.vars "clean" (.bool true) }}
-  refine ⟨.ok env4 .unit [] [] false, ?_, rfl, rfl, rfl, ?_, rfl, fun h => by cases h⟩
+  refine ⟨rfl, .ok env4 .unit [] [] false, ?_, rfl, rfl, rfl, ?_, rfl, fun h => by cases h⟩
   · unfold ExecExtStmts EXT_STMT_FUEL ExecExtStmtsAux; dsimp only
     refine ⟨ExtVal.noConfusion, ?_⟩; simp only [applyExtLValueUpdate]
     unfold ExecExtStmtsAux; dsimp only; refine ⟨ExtVal.noConfusion, ?_⟩; simp only [applyExtLValueUpdate]
@@ -3662,7 +3662,7 @@ private theorem selfStab_total_correct :
     change (if !extMachineHasSecret selfStabMachine && selfStabMachine.hypers.isEmpty then True else _)
     have hns : (!extMachineHasSecret selfStabMachine && selfStabMachine.hypers.isEmpty) = true := by decide
     rw [hns]; trivial
-  apply totalCorrectExtMachine_of_noSeed (d := selfStabMachine) (by decide) (by decide) candidateWords_noSeed
+  apply totalCorrectExtMachine_of_noSeed (d := selfStabMachine) (by decide) (by decide) rfl candidateWords_noSeed
     hhyp selfStab_recover_obligation (fun _ h => by cases h)
   · intro st tr cmd args steps s' out hreach hargs
     change stepN steps (initExtMachineState selfStabMachine candidateWords st cmd args none) = some s' →
@@ -3818,7 +3818,7 @@ private theorem selfStab_budget_ok :
       decide
     | some h =>
       rw [hlu] at hval
-      obtain ⟨res, hexec, hres⟩ := hval
+      obtain ⟨_, res, hexec, hres⟩ := hval
       have hmax : maxEmitStmts h.stmts ≤ 1 := by
         unfold lookupExtHandler at hlu
         simp only [selfStabMachine, List.find?_cons, List.find?_nil] at hlu
@@ -8841,7 +8841,7 @@ private theorem v3ValEqAux_runs_refl (runs : List (Nat × UInt8))
 
 private theorem rle_total_correct :
     TotalCorrectExtSpec (.relate rleRelateSpec) candidateWords candidateCostBound := by
-  apply totalCorrectExtSpec_relate_of_noSeed (d := rleRelateSpec) (by decide) (by decide) candidateWords_noSeed
+  apply totalCorrectExtSpec_relate_of_noSeed (d := rleRelateSpec) (by decide) (by decide) rfl candidateWords_noSeed
   · -- 1. Forward & inverse execution on all related pairs
     intro a b hrel
     obtain ⟨bs, runs, rfl, rfl, hbsLen, hrunsLen, hcanon, hexp⟩ := (v3RelateHolds_rle_iff a b).mp hrel
@@ -9095,7 +9095,7 @@ def verify_rle_codec_qemu(words: Sequence[int]) -> str:
 # ---------------------------------------------------------------------------
 # Target 3: `optics_pbr_cel_pixel` (`cas_seed/v3_e2e_proofs/v4/optics_pbr_cel_pixel.wrela`)
 # ---------------------------------------------------------------------------
-# 129-word straight-line branchless RV64IM fixed-point PBR + Cel-Shaded pixel stream:
+# 130-word straight-line branchless RV64IM fixed-point PBR + Cel-Shaded pixel stream:
 #   Inputs at IN_BASE (39 words = 312 B):
 #     [0..2]   prev_band, prev_lum, frame_index
 #     [3..5]   sample.normal.(x,y,z)
@@ -9115,7 +9115,7 @@ def verify_rle_codec_qemu(words: Sequence[int]) -> str:
 #     [9]      band
 #     [10..11] lum_real.(num=lum, den=65536)
 
-OPTICS_PIXEL_COST = LinearCost(0, 60, 0, 40, 0, 1, 0, 28)  # total = 129 <= 512
+OPTICS_PIXEL_COST = LinearCost(0, 61, 0, 40, 0, 1, 0, 28)  # total = 130 <= 512
 
 
 def build_optics_pixel_words() -> List[int]:
@@ -9261,9 +9261,10 @@ def build_optics_pixel_words() -> List[int]:
         ADDI(28, 28, 1),          # 125: frame_index + 1
         SD(16, 28, 16),           # 126: OUT+16 = next frame_index
         ADDI(10, 0, 0),           # 127: x10 = 0
-        JALR(0, 1, 0),            # 128: return to HALT_ADDR
+        ADDI(12, 0, 0),           # 128: x12 = 0 (effect-free stream ABI)
+        JALR(0, 1, 0),            # 129: return to HALT_ADDR
     ]
-    assert len(w) == 129
+    assert len(w) == 130
     return w
 
 
@@ -9842,7 +9843,7 @@ private theorem pc_inc (idx : Nat) (_h : idx < 200) :
 private theorem fetch_at (s : MachineState) (idx : Nat) (i : Instr)
     (hcode : s.code = loadWords CODE_BASE candidateWords)
     (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * idx))
-    (hword : candidateWords[idx]? = some (encode i)) (hlt : idx < 129) :
+    (hword : candidateWords[idx]? = some (encode i)) (hlt : idx < 130) :
     s.code s.pc = some (encode i) := by
   rw [hcode, hpc, loadWords_at CODE_BASE candidateWords idx (by omega), hword]
 
@@ -11087,9 +11088,10 @@ private theorem phase7_pixel_ret (x : OpticsIn) (hv : x.Valid) (s0 : MachineStat
     (hx21 : s0.getReg .x21 = BitVec.ofNat 64 x.band)
     (hmemIn : ∀ k (hk : k < 39), readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * k)) = x.encodeWords[k]'(by rw [x.encodeWords_length]; exact hk)) :
     ∃ s',
-      stepN 18 s0 = some s' ∧
+      stepN 19 s0 = some s' ∧
       s'.pc = HALT_ADDR ∧
-      s'.cost = s0.cost + {{ alu := 9, mem := 8, branch := 1, mulDiv := 0 }} ∧
+      s'.cost = s0.cost + {{ alu := 10, mem := 8, branch := 1, mulDiv := 0 }} ∧
+      s'.getReg .x12 = 0#64 ∧
       (∀ j (hj : j < 12), j ≠ 2 → j ≠ 6 → j ≠ 7 → j ≠ 8 →
         readDword s'.mem (OUT_BASE + BitVec.ofNat 64 (8 * j)) = readDword s0.mem (OUT_BASE + BitVec.ofNat 64 (8 * j))) ∧
       readDword s'.mem (OUT_BASE + BitVec.ofNat 64 (8 * 2)) = x.fi + 1#64 ∧
@@ -11262,48 +11264,53 @@ private theorem phase7_pixel_ret (x : OpticsIn) (hv : x.Valid) (s0 : MachineStat
     have ha : BitVec.signExtend 64 16#12 = BitVec.ofNat 64 (8 * 2) := rfl
     rw [hreg15, if_f (by decide), hreg14, if_f (by decide), hreg13, hreg12, hreg11, hx16_10, ha, hreg15, if_t rfl, hpc15, pc_inc 126 (by decide)] at hs; exact hs
   rcases h126 with ⟨s16, hs16, hpc16, hcode16, hmem16, hcost16, hreg16⟩
-  -- 127..128: ADDI x10, x0, 0; JALR x0, x1, 0
+  -- 127..129: ADDI x10, x0, 0; ADDI x12, x0, 0; JALR x0, x1, 0
   have h127 : StepRegC s16 .x10 0#64 (CODE_BASE + BitVec.ofNat 64 (4 * 128)) {{ alu := 1 }} := by
     apply mk_step_reg hcode16 (by decide)
     have hs := step_ADDI s16 .x10 .x0 0#12 (fetch_at s16 127 (.ADDI .x10 .x0 0#12) hcode16 hpc16 rfl (by decide))
     rw [MachineState.getReg_x0, BitVec.zero_add, hpc16, pc_inc 127 (by decide)] at hs; exact hs
   rcases h127 with ⟨s17, hs17, hpc17, hcode17, hmem17, hcost17, hreg17⟩
-  have hx1_17 : s17.getReg .x1 = HALT_ADDR := by
-    rw [hreg17, if_f (by decide), hreg16, hreg15, if_f (by decide), hreg14, if_f (by decide), hreg13, hreg12, hreg11, hx1_10]
-  have h128 : StepPCC s17 HALT_ADDR {{ branch := 1 }} := by
-    apply mk_step_pc hcode17
-    have hs := step_JALR s17 .x0 .x1 0#12 (fetch_at s17 128 (.JALR .x0 .x1 0#12) hcode17 hpc17 rfl (by decide))
-      (by rw [hx1_17]; decide)
-    rw [hx1_17, MachineState.setReg_x0] at hs
+  have h128 : StepRegC s17 .x12 0#64 (CODE_BASE + BitVec.ofNat 64 (4 * 129)) {{ alu := 1 }} := by
+    apply mk_step_reg hcode17 (by decide)
+    have hs := step_ADDI s17 .x12 .x0 0#12 (fetch_at s17 128 (.ADDI .x12 .x0 0#12) hcode17 hpc17 rfl (by decide))
+    rw [MachineState.getReg_x0, BitVec.zero_add, hpc17, pc_inc 128 (by decide)] at hs; exact hs
+  rcases h128 with ⟨s18, hs18, hpc18, hcode18, hmem18, hcost18, hreg18⟩
+  have hx1_18 : s18.getReg .x1 = HALT_ADDR := by
+    rw [hreg18, if_f (by decide), hreg17, if_f (by decide), hreg16, hreg15, if_f (by decide), hreg14, if_f (by decide), hreg13, hreg12, hreg11, hx1_10]
+  have h129 : StepPCC s18 HALT_ADDR {{ branch := 1 }} := by
+    apply mk_step_pc hcode18
+    have hs := step_JALR s18 .x0 .x1 0#12 (fetch_at s18 129 (.JALR .x0 .x1 0#12) hcode18 hpc18 rfl (by decide))
+      (by rw [hx1_18]; decide)
+    rw [hx1_18, MachineState.setReg_x0] at hs
     have htgt : (HALT_ADDR + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64 = HALT_ADDR := by decide
     rw [htgt] at hs; exact hs
-  rcases h128 with ⟨s18, hs18, hpc18, _, hmem18, hcost18, _⟩
-  have hmem18_eq : s18.mem = writeDword s13.mem (OUT_BASE + BitVec.ofNat 64 (8 * 2)) (x.fi + 1#64) := by
-    rw [hmem18, hmem17, hmem16, hmem15, hmem14]
-  refine ⟨s18,
+  rcases h129 with ⟨s19, hs19, hpc19, _, hmem19, hcost19, hreg19⟩
+  have hmem19_eq : s19.mem = writeDword s13.mem (OUT_BASE + BitVec.ofNat 64 (8 * 2)) (x.fi + 1#64) := by
+    rw [hmem19, hmem18, hmem17, hmem16, hmem15, hmem14]
+  refine ⟨s19,
           stepN_cons hs1 (stepN_cons hs2 (stepN_cons hs3 (stepN_cons hs4 (stepN_cons hs5
           (stepN_cons hs6 (stepN_cons hs7 (stepN_cons hs8 (stepN_cons hs9 (stepN_cons hs10
           (stepN_cons hs11 (stepN_cons hs12 (stepN_cons hs13 (stepN_cons hs14 (stepN_cons hs15
-          (stepN_cons hs16 (stepN_cons hs17 (by rw [stepN_one, hs18]))))))))))))))))),
-          hpc18, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [hcost18, hcost17, hcost16, hcost15, hcost14, hcost13, hcost12, hcost11, hcost10, hcost9,
+          (stepN_cons hs16 (stepN_cons hs17 (stepN_cons hs18 (by rw [stepN_one, hs19])))))))))))))))))),
+          hpc19, ?_, (by rw [hreg19, hreg18, if_t rfl]), ?_, ?_, ?_, ?_, ?_⟩
+  · rw [hcost19, hcost18, hcost17, hcost16, hcost15, hcost14, hcost13, hcost12, hcost11, hcost10, hcost9,
         hcost8, hcost7, hcost6, hcost5, hcost4, hcost3, hcost2, hcost1]
     have hca : ∀ a b : CostVec, a + b = ⟨a.alu + b.alu, a.mem + b.mem, a.branch + b.branch, a.mulDiv + b.mulDiv⟩ := fun _ _ => rfl
     simp only [hca]; try (congr 1 <;> omega)
   · intro j hj h2 h6 h7 h8
-    rw [hmem18_eq, readDword_writeDword_disj _ _ _ _ (out_out_disj 2 j (by decide) hj h2.symm),
+    rw [hmem19_eq, readDword_writeDword_disj _ _ _ _ (out_out_disj 2 j (by decide) hj h2.symm),
         hmem13, readDword_writeDword_disj _ _ _ _ (out_out_disj 8 j (by decide) hj h8.symm),
         hmem12, readDword_writeDword_disj _ _ _ _ (out_out_disj 7 j (by decide) hj h7.symm),
         hmem11, readDword_writeDword_disj _ _ _ _ (out_out_disj 6 j (by decide) hj h6.symm)]
-  · rw [hmem18_eq, readDword_writeDword_same]
-  · rw [hmem18_eq, readDword_writeDword_disj _ _ _ _ (out_out_disj 2 6 (by decide) (by decide) (by decide)),
+  · rw [hmem19_eq, readDword_writeDword_same]
+  · rw [hmem19_eq, readDword_writeDword_disj _ _ _ _ (out_out_disj 2 6 (by decide) (by decide) (by decide)),
         hmem13, readDword_writeDword_disj _ _ _ _ (out_out_disj 8 6 (by decide) (by decide) (by decide)),
         hmem12, readDword_writeDword_disj _ _ _ _ (out_out_disj 7 6 (by decide) (by decide) (by decide)),
         hmem11, readDword_writeDword_same]
-  · rw [hmem18_eq, readDword_writeDword_disj _ _ _ _ (out_out_disj 2 7 (by decide) (by decide) (by decide)),
+  · rw [hmem19_eq, readDword_writeDword_disj _ _ _ _ (out_out_disj 2 7 (by decide) (by decide) (by decide)),
         hmem13, readDword_writeDword_disj _ _ _ _ (out_out_disj 8 7 (by decide) (by decide) (by decide)),
         hmem12, readDword_writeDword_same]
-  · rw [hmem18_eq, readDword_writeDword_disj _ _ _ _ (out_out_disj 2 8 (by decide) (by decide) (by decide)),
+  · rw [hmem19_eq, readDword_writeDword_disj _ _ _ _ (out_out_disj 2 8 (by decide) (by decide) (by decide)),
         hmem13, readDword_writeDword_same]
 
 /-! ## 4. Output Decoding (`decodeExtStreamOut`) & Full RV64IM Execution -/
@@ -11515,9 +11522,10 @@ private theorem readDword_writeEntropyWords_in (tape : EntropyTape) (m : Word �
 
 private theorem optics_rv64_exec (x : OpticsIn) (hv : x.Valid) (tape : EntropyTape) :
     ∃ s',
-      stepN 129 (initExtStreamState opticsStreamSpec candidateWords x.stVals x.inVals (some tape)) = some s' ∧
+      stepN 130 (initExtStreamState opticsStreamSpec candidateWords x.stVals x.inVals (some tape)) = some s' ∧
       s'.pc = HALT_ADDR ∧
       s'.cost.le (candidateCostBound.eval (extStreamInputSize opticsStreamSpec x.inVals)) ∧
+      s'.getReg .x12 = 0#64 ∧
       decodeExtStreamOut opticsStreamSpec s' = some (x.postStVals, x.outVals) := by
   let s0 := initExtStreamState opticsStreamSpec candidateWords x.stVals x.inVals (some tape)
   have hcode0 : s0.code = loadWords CODE_BASE candidateWords := rfl
@@ -11560,14 +11568,14 @@ private theorem optics_rv64_exec (x : OpticsIn) (hv : x.Valid) (tape : EntropyTa
       (by rw [hreg5 .x16 (by decide) (by decide) (by decide) (by decide), hreg4 .x16 (by decide) (by decide) (by decide) (by decide) (by decide), hreg3 .x16 (by decide) (by decide) (by decide) (by decide), hreg2 .x16 (by decide) (by decide) (by decide) (by decide) (by decide), hx16_1, hx16_0])
       (by rw [hreg5 .x18 (by decide) (by decide) (by decide) (by decide), hx18_4])
       hx19_5 (fun k hk => by rw [hmem5]; exact hmemIn4' k hk)
-  obtain ⟨s7, hr7, hpc7, hcost7, hmemOut7, hfi7, hpixR7, hpixG7, hpixB7⟩ :=
+  obtain ⟨s7, hr7, hpc7, hcost7, hx12_7, hmemOut7, hfi7, hpixR7, hpixG7, hpixB7⟩ :=
     phase7_pixel_ret x hv s6 hcode6 hpc6
       (by rw [hreg6 .x1 (by decide) (by decide) (by decide) (by decide), hreg5 .x1 (by decide) (by decide) (by decide) (by decide), hreg4 .x1 (by decide) (by decide) (by decide) (by decide) (by decide), hreg3 .x1 (by decide) (by decide) (by decide) (by decide), hreg2 .x1 (by decide) (by decide) (by decide) (by decide) (by decide), hx1_1, hx1_0])
       (by rw [hreg6 .x10 (by decide) (by decide) (by decide) (by decide), hreg5 .x10 (by decide) (by decide) (by decide) (by decide), hreg4 .x10 (by decide) (by decide) (by decide) (by decide) (by decide), hreg3 .x10 (by decide) (by decide) (by decide) (by decide), hreg2 .x10 (by decide) (by decide) (by decide) (by decide) (by decide), hx10_1])
       (by rw [hreg6 .x16 (by decide) (by decide) (by decide) (by decide), hreg5 .x16 (by decide) (by decide) (by decide) (by decide), hreg4 .x16 (by decide) (by decide) (by decide) (by decide) (by decide), hreg3 .x16 (by decide) (by decide) (by decide) (by decide), hreg2 .x16 (by decide) (by decide) (by decide) (by decide) (by decide), hx16_1, hx16_0])
       (by rw [hreg6 .x17 (by decide) (by decide) (by decide) (by decide), hreg5 .x17 (by decide) (by decide) (by decide) (by decide), hreg4 .x17 (by decide) (by decide) (by decide) (by decide) (by decide), hreg3 .x17 (by decide) (by decide) (by decide) (by decide), hx17_2])
       hx21_6 (fun k hk => by rw [hmemIn6 k hk, hmem5]; exact hmemIn4' k hk)
-  refine ⟨s7, ?_, hpc7, ?_, ?_⟩
+  refine ⟨s7, ?_, hpc7, ?_, hx12_7, ?_⟩
   · exact stepN_add (stepN_add (stepN_add (stepN_add (stepN_add (stepN_add hr1 hr2) hr3) hr4) hr5) hr6) hr7
   · rw [hcost7, hcost6, hcost5, hcost4, hcost3, hcost2, hcost1, hcost0]
     have hsz : extStreamInputSize opticsStreamSpec x.inVals = 1 := rfl
@@ -12822,9 +12830,8 @@ private theorem v3ValEqAux_rgb_refl (r g b : Int) :
   unfold extValEqAux.extFieldListEqAux; simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, h1]
   unfold extValEqAux.extFieldListEqAux; rfl
 
-private theorem optics_step_valid (x : OpticsIn) (hv : x.Valid) (tape : EntropyTape)
-    (emittedRecs : List EffectRecord) :
-    extStreamStepValid opticsStreamSpec x.stVals x.inVals x.postStVals x.outVals (some tape) emittedRecs physicsDomainHooks := by
+private theorem optics_step_valid (x : OpticsIn) (hv : x.Valid) (tape : EntropyTape) :
+    extStreamStepValid opticsStreamSpec x.stVals x.inVals x.postStVals x.outVals (some tape) [] physicsDomainHooks := by
   obtain ⟨hrr, hrg, hrb⟩ := optics_rad_bounds x hv
   have hl := optics_lum_bounds x hv
   obtain ⟨hpr, hpg, hpb⟩ := optics_pix_bounds x hv
@@ -12861,7 +12868,7 @@ private theorem optics_step_valid (x : OpticsIn) (hv : x.Valid) (tape : EntropyT
     let envPost : ExtEnv :=
       {{ envFinal with vars := newStBs ++ entBs ++ paramBs, oldVars := oldStBs ++ entBs ++ paramBs }}
     have hunitPost : lookupStr envPost.vars "UNIT_ONE" = some (.fixed 65536 65536) := rfl
-    refine ⟨.cont envFinal [] [] false, ?_, ?_, ?_, trivial⟩
+    refine ⟨.cont envFinal [] [] false, ?_, ?_, ?_, ⟨rfl, fun _ h => nomatch h⟩⟩
     · -- Execute the 3 imperative nextAssign statements from envPre
       have hband0 : evalExtExpr EXT_EVAL_FUEL envPre (.var "band") = .u64 (BitVec.ofNat 64 x.band) := rfl
       have hlum1 : evalExtExpr EXT_EVAL_FUEL env1 (.call "luminance" [.var "radiance"]) = .fixed 65536 x.lum :=
@@ -13124,13 +13131,13 @@ private theorem candidateWords_noSeed : ∀ w ∈ candidateWords, isSeedWord w =
 private theorem optics_total_correct :
     TotalCorrectExtSpec (.stream opticsStreamSpec) candidateWords candidateCostBound physicsDomainHooks := by
   have hcodeLen : candidateWords.length ≤ MAX_CODE_WORDS := by
-    have h : candidateWords.length = 129 := rfl
+    have h : candidateWords.length = 130 := rfl
     rw [h]; decide
   have hhyp : extStreamHyperObligation opticsStreamSpec candidateWords physicsDomainHooks := by
     refine ⟨?_, fun hc hmem => by simp [opticsStreamSpec] at hmem⟩
     have hskip : (!extStreamHasSecret opticsStreamSpec && opticsStreamSpec.hypers.isEmpty) = true := rfl
     simp only [hskip, ↓reduceIte]
-  refine totalCorrectExtSpec_stream_of_noSeed (by decide) hcodeLen rfl
+  refine totalCorrectExtSpec_stream_of_noSeed (by decide) hcodeLen rfl rfl
     ⟨sampleWitness.stVals, sampleWitness_init, sampleWitness_domain⟩
     candidateWords_noSeed hhyp ?_
   intro st inp hdom
@@ -13138,8 +13145,9 @@ private theorem optics_total_correct :
   simp only [hent, Bool.false_eq_true, ↓reduceIte]
   intro tape hadm
   obtain ⟨x, rfl, rfl, hv⟩ := unpack_optics_domain st inp tape hdom hadm
-  obtain ⟨s', hrun, hpc, hcost, hdec⟩ := optics_rv64_exec x hv tape
-  exact ⟨129, s', x.postStVals, x.outVals, hrun, hpc, hcost, hdec, postSt_domain x hv, optics_step_valid x hv tape _⟩
+  obtain ⟨s', hrun, hpc, hcost, hx12, hdec⟩ := optics_rv64_exec x hv tape
+  exact ⟨130, s', x.postStVals, x.outVals, hrun, hpc, hcost, (by rw [hx12]; decide), (fun _ => hx12),
+    hdec, postSt_domain x hv, by rw [hx12]; exact optics_step_valid x hv tape⟩
 
 private theorem optics_budget_ok :
     WithinBudgetExtSpec (.stream opticsStreamSpec) opticsDeploy candidateCostBound physicsDomainHooks := by
@@ -13172,7 +13180,7 @@ private theorem optics_non_vacuous :
            sampleWitness.postStVals, sampleWitness.outVals, rfl,
            .init sampleWitness_init sampleWitness_domain,
            sampleWitness_admissible (fun _ => 0#64),
-           optics_step_valid sampleWitness sampleWitness_valid (fun _ => 0#64) [],
+           optics_step_valid sampleWitness sampleWitness_valid (fun _ => 0#64),
            postSt_domain sampleWitness sampleWitness_valid⟩,
           ⟨sampleWitness.stVals, sampleWitness.inVals, some (fun _ => 0#64),
            sampleWitness.postStVals, [rgbVal 0 0 0, rgbVal 0 0 0, .u64 3#64, .rat 0 65536], rfl,
@@ -13184,7 +13192,7 @@ private theorem optics_non_vacuous :
              rcases hi4 with rfl | rfl | rfl | rfl <;> rfl⟩,
            fun hstep => by
              obtain ⟨_, _, _, hch⟩ := hstep
-             rcases hch with hnil | ⟨res, hex, hres⟩
+             rcases hch with ⟨hnil, _⟩ | ⟨res, hex, hres⟩
              · cases hnil
              · unfold ExecExtStmts at hex
                dsimp only [opticsStreamSpec, extStreamSplitLeadingReqs, extStreamImperativeStmts,
@@ -13756,7 +13764,7 @@ private theorem cheat_exec_12 (w0 w1 w2 w3 cmd : Word) :
 theorem cheat_refuted :
     ¬ WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec ({spec_term}) cheatWords cheatCostBound := by
   intro htc
-  have hrec : extMachineRecoverObligation selfStabMachine cheatWords cheatCostBound := htc.2.2.2.1
+  have hrec : extMachineRecoverObligation selfStabMachine cheatWords cheatCostBound := htc.2.2.2.2.1
   have hmemRec : {{ steps := 2, viaHandler := some "scrub" }} ∈ selfStabMachine.recovers := by
     simp [selfStabMachine]
   obtain ⟨recoverCmd, stepFn, _, hstab, _, hrun⟩ := hrec _ hmemRec
@@ -13968,7 +13976,7 @@ theorem cheat_refuted :
     ¬ WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec ({spec_term}) cheatWords cheatCostBound := by
   intro htc
   obtain ⟨_, ⟨stepsI, sI, hrI, hpcI, _, hdecI⟩⟩ :=
-    htc.2.2.1 witA witB (fun _ => 0#64) (fun _ => .es16) wit_rel_holds
+    htc.2.2.2.1 witA witB (fun _ => 0#64) (fun _ => .es16) wit_rel_holds
   obtain ⟨s4, hr4, hpc4, hdec4⟩ := cheat_inv_exec_4
   have hcodeNone : (initExtRelateState rleRelateSpec cheatWords true witB).code HALT_ADDR = none :=
     loadWords_haltAddr_none cheatWords (by decide)

@@ -1703,7 +1703,7 @@ private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤
       simp only [Bool.and_eq_true, beq_iff_eq] at h1; exact h1.2
     cases cl with
     | true =>
-      refine ⟨.ok env2 (.u64 c) [] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
+      refine ⟨rfl, .ok env2 (.u64 c) [] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
       · apply exec_scrub_prefix env0 c validNow _ hclamped hvalidE
         have hcond : evalExtPred env2 (.binOp .and (.var "valid_now") (.var "clean")) :=
           evalV3Expr_and 255 env2 (.var "valid_now") (.var "clean") true true
@@ -1718,7 +1718,7 @@ private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤
       let env3 := { env2 with vars := updateStr env2.vars "clean" (.bool true) }
       let ev : ExtEffectEvent := { name := "fault_repaired", tag := 1, args := [.u64 c] }
       let env4 := { env3 with traceEffects := env3.traceEffects ++ [ev] }
-      refine ⟨.ok env4 (.u64 c) [ev] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
+      refine ⟨rfl, .ok env4 (.u64 c) [ev] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
       · apply exec_scrub_prefix env0 c validNow _ hclamped hvalidE
         have hcond1 : evalExtPredFalse env2 (.binOp .and (.var "valid_now") (.var "clean")) :=
           evalV3Expr_and 255 env2 (.var "valid_now") (.var "clean") true false
@@ -1747,7 +1747,7 @@ private theorem denote_scrub_valid (c m p : Word) (cl : Bool) (hle : c.toNat ≤
     let env7 := { env6 with traceEffects := env6.traceEffects ++ [ev] }
     have hbp4 : evalExtExpr EXT_EVAL_FUEL env4 (.call "bit_parity" [.var "clamped"]) = .u64 (bitParity64 c) :=
       eval_bit_parity_u64_rfl c
-    refine ⟨.ok env7 (.u64 c) [ev] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
+    refine ⟨rfl, .ok env7 (.u64 c) [ev] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
     · apply exec_scrub_prefix env0 c validNow _ hclamped hvalidE
       have hcond1 : evalExtPredFalse env2 (.binOp .and (.var "valid_now") (.var "clean")) :=
         evalV3Expr_and 255 env2 (.var "valid_now") (.var "clean") false cl
@@ -1797,7 +1797,7 @@ private theorem denote_increment_valid (c m p : Word) (cl : Bool)
   have h1000 : (1000#64 : Word).toNat = 1000 := rfl
   cases cl with
   | false =>
-    refine ⟨.reject [] true, ?_, ?_⟩
+    refine ⟨rfl, .reject [] true, ?_, ?_⟩
     · unfold ExecExtStmts EXT_STMT_FUEL ExecExtStmtsAux
       right
       exact ⟨rfl, rfl⟩
@@ -1829,7 +1829,7 @@ private theorem denote_increment_valid (c m p : Word) (cl : Bool)
       have hbpNext : evalExtExpr EXT_EVAL_FUEL env3 (.call "bit_parity" [.var "next_val"]) =
           .u64 (bitParity64 (c + 1#64)) :=
         eval_bit_parity_u64_rfl (c + 1#64)
-      refine ⟨.ok env4 (.u64 (c + 1#64)) [] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
+      refine ⟨rfl, .ok env4 (.u64 (c + 1#64)) [] [] false, ?_, ?_, ?_, rfl, ?_, ?_, fun h => by cases h⟩
       · change ExecExtStmts env0 selfStabMachine.handlers[1].stmts (.ok env4 (.u64 (c + 1#64)) [] [] false)
         unfold ExecExtStmts EXT_STMT_FUEL ExecExtStmtsAux; dsimp only [selfStabMachine]
         left; refine ⟨hr1, ?_⟩
@@ -1850,7 +1850,7 @@ private theorem denote_increment_valid (c m p : Word) (cl : Bool)
       · simp only [out, Bool.true_and, hlt, decide_true, ↓reduceIte]
         exact extractV3StateVals_selfStab env4.vars (c + 1#64) (c + 1#64) (bitParity64 (c + 1#64)) true rfl rfl rfl rfl
       · simp [out, hlt]
-    · refine ⟨.reject [] true, ?_, ?_⟩
+    · refine ⟨rfl, .reject [] true, ?_, ?_⟩
       · unfold ExecExtStmts EXT_STMT_FUEL ExecExtStmtsAux; dsimp only
         left; refine ⟨hr1, ?_⟩
         unfold ExecExtStmtsAux; dsimp only; left; refine ⟨hr2, ?_⟩
@@ -1884,7 +1884,7 @@ private theorem denote_reset_valid (c m p : Word) (cl : Bool) :
   let env2 := { env1 with vars := updateStr env1.vars "mirror" (.u64 0#64) }
   let env3 := { env2 with vars := updateStr env2.vars "parity" (.u64 0#64) }
   let env4 := { env3 with vars := updateStr env3.vars "clean" (.bool true) }
-  refine ⟨.ok env4 .unit [] [] false, ?_, rfl, rfl, rfl, ?_, rfl, fun h => by cases h⟩
+  refine ⟨rfl, .ok env4 .unit [] [] false, ?_, rfl, rfl, rfl, ?_, rfl, fun h => by cases h⟩
   · unfold ExecExtStmts EXT_STMT_FUEL ExecExtStmtsAux; dsimp only
     refine ⟨ExtVal.noConfusion, ?_⟩; simp only [applyExtLValueUpdate]
     unfold ExecExtStmtsAux; dsimp only; refine ⟨ExtVal.noConfusion, ?_⟩; simp only [applyExtLValueUpdate]
@@ -2308,7 +2308,7 @@ private theorem selfStab_total_correct :
     change (if !extMachineHasSecret selfStabMachine && selfStabMachine.hypers.isEmpty then True else _)
     have hns : (!extMachineHasSecret selfStabMachine && selfStabMachine.hypers.isEmpty) = true := by decide
     rw [hns]; trivial
-  apply totalCorrectExtMachine_of_noSeed (d := selfStabMachine) (by decide) (by decide) candidateWords_noSeed
+  apply totalCorrectExtMachine_of_noSeed (d := selfStabMachine) (by decide) (by decide) rfl candidateWords_noSeed
     hhyp selfStab_recover_obligation (fun _ h => by cases h)
   · intro st tr cmd args steps s' out hreach hargs
     change stepN steps (initExtMachineState selfStabMachine candidateWords st cmd args none) = some s' →
@@ -2464,7 +2464,7 @@ private theorem selfStab_budget_ok :
       decide
     | some h =>
       rw [hlu] at hval
-      obtain ⟨res, hexec, hres⟩ := hval
+      obtain ⟨_, res, hexec, hres⟩ := hval
       have hmax : maxEmitStmts h.stmts ≤ 1 := by
         unfold lookupExtHandler at hlu
         simp only [selfStabMachine, List.find?_cons, List.find?_nil] at hlu

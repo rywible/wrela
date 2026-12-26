@@ -4627,7 +4627,7 @@ private theorem v3ValEqAux_runs_refl (runs : List (Nat × UInt8))
 
 private theorem rle_total_correct :
     TotalCorrectExtSpec (.relate rleRelateSpec) candidateWords candidateCostBound := by
-  apply totalCorrectExtSpec_relate_of_noSeed (d := rleRelateSpec) (by decide) (by decide) candidateWords_noSeed
+  apply totalCorrectExtSpec_relate_of_noSeed (d := rleRelateSpec) (by decide) (by decide) rfl candidateWords_noSeed
   · -- 1. Forward & inverse execution on all related pairs
     intro a b hrel
     obtain ⟨bs, runs, rfl, rfl, hbsLen, hrunsLen, hcanon, hexp⟩ := (v3RelateHolds_rle_iff a b).mp hrel

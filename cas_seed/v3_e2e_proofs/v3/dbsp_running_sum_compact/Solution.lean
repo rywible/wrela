@@ -452,6 +452,7 @@ private theorem exec_sd_step (s : MachineState) (idx : Nat) (rs1 rs2 : Reg) (imm
 private structure LoopInv (t0 t1 t2 t3 : Int) (ds : List (U64 × Int)) (i : Nat) (s : MachineState) : Prop where
   codeOk : s.code = loadWords CODE_BASE candidateWords
   x1Ok   : s.getReg .x1 = HALT_ADDR
+  x12Ok  : s.getReg .x12 = 0#64
   x16Ok  : s.getReg .x16 = OUT_BASE
   x6Ok   : s.getReg .x6 = BitVec.ofNat 64 (ds.length - i)
   x7Ok   : s.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 * (5 + 2 * i))
@@ -664,10 +665,13 @@ private theorem exec_loop_iter (t0 t1 t2 t3 : Int) (ds : List (U64 × Int))
   · exact stepN_chain hs1 (stepN_chain hs2 (stepN_chain hs3 (stepN_chain hs4 (stepN_chain hs5
       (stepN_chain hs6 (stepN_chain hs7 (stepN_chain hs8 (stepN_chain hs9 (stepN_chain hs10
         (stepN_chain hs11 (stepN_chain hs12 (stepN_chain hs13 rfl))))))))))))
-  · refine ⟨by rw [hcd13, hcd12, hcode11], ?_, ?_, by rw [hr13, hx6_12], ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · refine ⟨by rw [hcd13, hcd12, hcode11], ?_, ?_, ?_, by rw [hr13, hx6_12], ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hr13, hr12 .x1 (by decide) (by decide), hr11 .x1 (by decide) (by decide), hr10 .x1 (by decide) (by decide),
           hr9, hr8, hr7, hr6 .x1 (by decide) (by decide), hr5 .x1 (by decide) (by decide), hr4 .x1 (by decide) (by decide),
           hr3 .x1 (by decide) (by decide), hr2 .x1 (by decide) (by decide), hr1 .x1 (by decide) (by decide), hinv.x1Ok]
+    · rw [hr13, hr12 .x12 (by decide) (by decide), hr11 .x12 (by decide) (by decide), hr10 .x12 (by decide) (by decide),
+          hr9, hr8, hr7, hr6 .x12 (by decide) (by decide), hr5 .x12 (by decide) (by decide), hr4 .x12 (by decide) (by decide),
+          hr3 .x12 (by decide) (by decide), hr2 .x12 (by decide) (by decide), hr1 .x12 (by decide) (by decide), hinv.x12Ok]
     · rw [hr13, hr12 .x16 (by decide) (by decide), hr11 .x16 (by decide) (by decide), hr10 .x16 (by decide) (by decide),
           hr9, hr8, hr7, hr6 .x16 (by decide) (by decide), hr5 .x16 (by decide) (by decide), hr4 .x16 (by decide) (by decide), hx16_3]
     · rw [hr13, hr12 .x7 (by decide) (by decide), hr11 .x7 (by decide) (by decide), hr10d (by decide),
@@ -827,6 +831,7 @@ private theorem exec_full (t0 t1 t2 t3 : Int) (ds : List (U64 × Int))
       stepN (13 * ds.length + 13) s0 = some sF ∧
       sF.pc = HALT_ADDR ∧
       sF.cost = { alu := 6 * ds.length + 2, mem := 6 * ds.length + 10, branch := ds.length + 1, mulDiv := 0 } ∧
+      sF.getReg .x12 = 0#64 ∧
       (∀ k < 4, readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * k)) =
         I64.ofSignedInt (totalsAt t0 t1 t2 t3 ds ds.length k)) ∧
       readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 4)) = BitVec.ofNat 64 ds.length ∧
@@ -841,6 +846,7 @@ private theorem exec_full (t0 t1 t2 t3 : Int) (ds : List (U64 × Int))
   have hpc0 : s0.pc = CODE_BASE + BitVec.ofNat 64 (4 * 0) := by
     change CODE_BASE = CODE_BASE + BitVec.ofNat 64 (4 * 0); decide
   have hx1_0 : s0.getReg .x1 = HALT_ADDR := rfl
+  have hx12_0 : s0.getReg .x12 = 0#64 := rfl
   have hx10_0 : s0.getReg .x10 = IN_BASE := rfl
   have hx16_0 : s0.getReg .x16 = OUT_BASE := rfl
   have hmem0 : s0.mem = initMemWords IN_BASE inWords := rfl
@@ -937,10 +943,13 @@ private theorem exec_full (t0 t1 t2 t3 : Int) (ds : List (U64 × Int))
         (OUT_BASE + BitVec.ofNat 64 (8 * 4)) (BitVec.ofNat 64 ds.length) := by
     rw [hm12, hm11, hm10, hm9, hm8, hm7, hm6, hm5, hm4, hm3, hm2, hm1, hv0, hv1, hv2, hv3, hv4]
   have hinv0 : LoopInv t0 t1 t2 t3 ds 0 s12 := by
-    refine ⟨hcode12, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun j hj _ => by omega⟩
+    refine ⟨hcode12, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun j hj _ => by omega⟩
     · rw [hr12 .x1 (by decide) (by decide), hr11 .x1 (by decide) (by decide), hr10, hr9 .x1 (by decide) (by decide),
           hr8, hr7 .x1 (by decide) (by decide), hr6, hr5 .x1 (by decide) (by decide), hr4,
           hr3 .x1 (by decide) (by decide), hr2, hr1 .x1 (by decide) (by decide), hx1_0]
+    · rw [hr12 .x12 (by decide) (by decide), hr11 .x12 (by decide) (by decide), hr10, hr9 .x12 (by decide) (by decide),
+          hr8, hr7 .x12 (by decide) (by decide), hr6, hr5 .x12 (by decide) (by decide), hr4,
+          hr3 .x12 (by decide) (by decide), hr2, hr1 .x12 (by decide) (by decide), hx12_0]
     · rw [hr12 .x16 (by decide) (by decide), hr11 .x16 (by decide) (by decide), hr10, hr9 .x16 (by decide) (by decide),
           hr8, hr7 .x16 (by decide) (by decide), hr6, hr5 .x16 (by decide) (by decide), hr4,
           hr3 .x16 (by decide) (by decide), hr2, hr1 .x16 (by decide) (by decide), hx16_0]
@@ -1016,7 +1025,7 @@ private theorem exec_full (t0 t1 t2 t3 : Int) (ds : List (U64 × Int))
   have hsRet := step_JALR sLoop .x0 .x1 0#12 hc25 (by rw [hret]; decide)
   rw [hret] at hsRet
   let sF := ((sLoop.setReg .x0 (sLoop.pc + 4#64)).setPC HALT_ADDR).addCost { branch := 1 }
-  refine ⟨sF, ?_, rfl, ?_, hinvEnd.totOk, hinvEnd.lenOk, fun j hj => hinvEnd.outOk j hj hj⟩
+  refine ⟨sF, ?_, rfl, ?_, ?_, hinvEnd.totOk, hinvEnd.lenOk, fun j hj => hinvEnd.outOk j hj hj⟩
   · rw [show 13 * ds.length + 13 = 12 + (13 * ds.length + 1) by omega, stepN_add, hsetup]
     dsimp only [Option.bind]
     rw [stepN_add, hloop]
@@ -1027,6 +1036,8 @@ private theorem exec_full (t0 t1 t2 t3 : Int) (ds : List (U64 × Int))
     change CostVec.add { alu := 2 + 6 * ds.length, mem := 10 + 6 * ds.length, branch := ds.length, mulDiv := 0 }
       { branch := 1 } = _
     unfold CostVec.add; dsimp only; congr 1 <;> omega
+  · simpa only [sF, MachineState.getReg_addCost, MachineState.getReg_setPC,
+      MachineState.getReg_setReg_ne sLoop .x0 .x12 _ (by decide)] using hinvEnd.x12Ok
 
 /-! ## 5. Evaluator Helpers (`abs`, `forallRange`, `sumRange`) & ABI Encoding/Decoding -/
 
@@ -1847,13 +1858,12 @@ private theorem streamStepValid_ok (t0 t1 t2 t3 : Int) (ds : List (U64 × Int))
                       totalsAt t0 t1 t2 t3 ds ds.length k < (2 ^ 63 : Int))
     (houtB : ∀ (j : Nat) (hj : j < ds.length),
       -(2 ^ 63 : Int) ≤ totalsAt t0 t1 t2 t3 ds (j + 1) (ds[j]'hj).1.toNat ∧
-      totalsAt t0 t1 t2 t3 ds (j + 1) (ds[j]'hj).1.toNat < (2 ^ 63 : Int))
-    (emittedRecs : List EffectRecord := []) :
+      totalsAt t0 t1 t2 t3 ds (j + 1) (ds[j]'hj).1.toNat < (2 ^ 63 : Int)) :
     let postSt :=
       [mkTotalsVal (totalsAt t0 t1 t2 t3 ds ds.length 0) (totalsAt t0 t1 t2 t3 ds ds.length 1)
                    (totalsAt t0 t1 t2 t3 ds ds.length 2) (totalsAt t0 t1 t2 t3 ds ds.length 3)]
     let outVals := [ExtVal.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal)]
-    extStreamStepValid targetStream [mkTotalsVal t0 t1 t2 t3] [ExtVal.arr (ds.map mkDeltaVal)] postSt outVals none emittedRecs := by
+    extStreamStepValid targetStream [mkTotalsVal t0 t1 t2 t3] [ExtVal.arr (ds.map mkDeltaVal)] postSt outVals none [] := by
   intro postSt outVals
   have hpostTy : extStatesMatchVals targetStream.structs targetStream.enums targetStream.states postSt := by
     refine ⟨rfl, fun i hi _ => ?_⟩
@@ -1867,7 +1877,7 @@ private theorem streamStepValid_ok (t0 t1 t2 t3 : Int) (ds : List (U64 × Int))
     · exact htotB 1 (by decide)
     · exact htotB 2 (by decide)
     · exact htotB 3 (by decide)
-  refine ⟨hpostTy, out_hasType t0 t1 t2 t3 ds hmin hmax houtB, ?_, Or.inl rfl⟩
+  refine ⟨hpostTy, out_hasType t0 t1 t2 t3 ds hmin hmax houtB, ?_, Or.inl ⟨rfl, rfl⟩⟩
   let paramBs := evalExtParams targetStream.structs targetStream.enums targetStream.defs targetStream.params
   let envEns : ExtEnv :=
     { locals := [("out", ExtVal.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal)),
@@ -2103,13 +2113,13 @@ private theorem dbsp_total_correct_aux :
     mkTotals_domain 0 0 0 0 (fun k hk => by
       have h4 : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
       rcases h4 with rfl | rfl | rfl | rfl <;> simp [getBucket])
-  refine totalCorrectExtSpec_stream_of_noSeed (by decide) (by decide) rfl
+  refine totalCorrectExtSpec_stream_of_noSeed (by decide) (by decide) rfl rfl
     ⟨[mkTotalsVal 0 0 0 0], hinitSt, hdomInit⟩ candidateWords_noSeed
     (extStreamHyperObligation_of_noSeed candidateWords_noSeed trivial (fun _ h => nomatch h)) ?_
   intro st inp hdom hadm
   obtain ⟨t0, t1, t2, t3, rfl, htB⟩ := domain_extract st hdom
   obtain ⟨ds, rfl, hmin, hmax, hkeys, hdiffs, hfinal⟩ := inputs_extract t0 t1 t2 t3 inp hadm
-  obtain ⟨sF, hstep, hpF, hcoF, hmTot, hmLen, hmOut⟩ := exec_full t0 t1 t2 t3 ds hmin hmax hkeys
+  obtain ⟨sF, hstep, hpF, hcoF, hx12F, hmTot, hmLen, hmOut⟩ := exec_full t0 t1 t2 t3 ds hmin hmax hkeys
   have hstep' : stepN (13 * ds.length + 13)
       (initExtStreamState targetStream candidateWords [mkTotalsVal t0 t1 t2 t3] [ExtVal.arr (ds.map mkDeltaVal)] none) =
       some sF := by
@@ -2152,9 +2162,9 @@ private theorem dbsp_total_correct_aux :
     [mkTotalsVal (totalsAt t0 t1 t2 t3 ds ds.length 0) (totalsAt t0 t1 t2 t3 ds ds.length 1)
                  (totalsAt t0 t1 t2 t3 ds ds.length 2) (totalsAt t0 t1 t2 t3 ds ds.length 3)],
     [ExtVal.arr ((outListOf t0 t1 t2 t3 ds).map mkDeltaVal)],
-    hstep', hpF, hcostLe,
+    hstep', hpF, hcostLe, (by rw [hx12F]; decide), (fun _ => hx12F),
     decodeV3StreamOut_of_parts targetStream sF _ _ 4 (5 + 2 * ds.length) hdec.1 hdec.2,
-    hpostDom, streamStepValid_ok t0 t1 t2 t3 ds hmin hmax hkeys htotB64 houtB64 _⟩
+    hpostDom, by rw [hx12F]; exact streamStepValid_ok t0 t1 t2 t3 ds hmin hmax hkeys htotB64 houtB64⟩
 
 private theorem dbsp_budget_ok_aux :
     WrelaCore.Constitution.ExtendedSpec.WithinBudgetExtSpec targetSpec targetDeploy candidateCostBound := by
@@ -2433,7 +2443,6 @@ private theorem dbsp_non_vacuous_aux :
       have h4 : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
       rcases h4 with rfl | rfl | rfl | rfl <;> decide)
     (fun j hj => by have hj0 : j = 0 := Nat.lt_one_iff.mp hj; subst hj0; simp [ds, totalsAt, prefixDeltaSum, deltaSum, getBucket])
-    []
   have htotEq : mkTotalsVal (totalsAt 0 0 0 0 ds ds.length 0) (totalsAt 0 0 0 0 ds ds.length 1)
       (totalsAt 0 0 0 0 ds ds.length 2) (totalsAt 0 0 0 0 ds ds.length 3) = mkTotalsVal 1 0 0 0 := rfl
   have houtEq : (outListOf 0 0 0 0 ds).map mkDeltaVal = [mkDeltaVal (0#64, 1)] := rfl
@@ -2495,9 +2504,10 @@ private theorem dbsp_non_vacuous_aux :
       let entBs := extEntropyBindings targetStream.entropies tape
       let stBs := targetStream.states.zipWith (fun sd v => (sd.name, v)) st
       let inBs := targetStream.inputs.zipWith (fun p v => (p.name, v)) inp
-      let envReq : ExtEnv := { locals := inBs, vars := stBs ++ entBs ++ paramBs,
-                              oldVars := stBs ++ entBs ++ paramBs,
-                              defs := targetStream.defs, structs := targetStream.structs, enums := targetStream.enums }
+      let envReq : ExtEnv :=
+        { locals := inBs, vars := stBs ++ entBs ++ paramBs,
+          oldVars := stBs ++ entBs ++ paramBs,
+          defs := targetStream.defs, structs := targetStream.structs, enums := targetStream.enums }
       (∀ req ∈ targetStream.requires, evalExtPredTotal envReq req) ∧
       (∀ req ∈ (extStreamSplitLeadingReqs targetStream.chunkStmts).1, evalExtPredTotal envReq req) := by
     intro st inp tape htape hreach ⟨hlenIn, htyIn⟩

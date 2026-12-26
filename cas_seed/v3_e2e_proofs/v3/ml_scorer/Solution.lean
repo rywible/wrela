@@ -1834,7 +1834,7 @@ private theorem mlScorer_hyper_holds :
 
 private theorem mlScorer_total_correct_aux :
     WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec targetSpec candidateWords candidateCostBound := by
-  refine totalCorrectExtSpec_pure_of_noSeed (by decide) (by decide) candidateWords_noSeed mlScorer_hyper_holds ?_
+  refine totalCorrectExtSpec_pure_of_noSeed (by decide) (by decide) rfl candidateWords_noSeed mlScorer_hyper_holds ?_
   intro inp hdom
   obtain ⟨rs, rfl, hmin, hmax, hb⟩ := extract_domain_features inp hdom
   have henc : extPureEncodeInputs targetPure [ExtVal.arr (rs.map (ExtVal.fixed 1000))] =
