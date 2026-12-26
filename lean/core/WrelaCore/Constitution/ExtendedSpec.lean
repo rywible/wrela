@@ -2987,7 +2987,7 @@ where
     | _ + 1, ctx, .var nm => varProv incReq ctx nm
     | f + 1, ctx, .field e _ | f + 1, ctx, .old e | f + 1, ctx, .unOp _ e | f + 1, ctx, .len e => collectProv incReq f ctx e
     | f + 1, ctx, .binOp _ l r | f + 1, ctx, .index l r => dedupList (collectProv incReq f ctx l ++ collectProv incReq f ctx r)
-    | f + 1, ctx, .ite c t e => dedupList (collectProv incReq f ctx c ++ collectProv incReq f ctx t ++ collectProv incReq f ctx e)
+    | f + 1, ctx, .ite c t e => dedupList ((if incReq then collectProv true f ctx c else []) ++ collectProv incReq f ctx t ++ collectProv incReq f ctx e)
     | f + 1, ctx, .letIn nm v b | f + 1, ctx, .causalDo nm v b =>
       let pv := collectProv false f ctx v; let rt := if incReq then (collectProv true f ctx v).filter (fun id => !pv.contains id) else []
       dedupList ((if incReq then dedupList (pv ++ rt) else pv) ++ collectProv incReq f (shadowExtLinCtx ctx nm false pv (inferExprType f ctx v) rt) b)
@@ -3034,10 +3034,10 @@ where
   isFreeSlotId (ctx : ExtLinCtx) (id : Nat) : Bool := ctx.tainted.any (·.2 == id) && !ctx.taintedIds.contains id
   finishLinSink (fuel : Nat) (cp cpReq : List Nat) (ctx ctx1 : ExtLinCtx) (nonLinExprs : List ExtExpr) : Option ExtLinCtx :=
     let fProvs := (nonLinExprs.map (collectProv false fuel ctx)).flatten
-    let reqOnly := (cpReq ++ (nonLinExprs.map (fun e => let fp := collectProv false fuel ctx e; (collectProv true fuel ctx e).filter (!fp.contains ·))).flatten).filter (fun id => !freshlyConsumed ctx ctx1 id && !fProvs.contains id)
-    if reqOnly.any (!isFreeSlotId ctx ·) then none else
-    let rProvs := (cp.filter (!freshlyConsumed ctx ctx1 ·)) ++ reqOnly
-    (transferRoots ctx1 (dedupList (fProvs ++ rProvs))).bind (fun ctx2 =>
+    let cpOnly := (cp ++ cpReq).filter (fun id => !freshlyConsumed ctx ctx1 id && !fProvs.contains id)
+    let exprReq := (nonLinExprs.map (fun e => let fp := collectProv false fuel ctx e; (collectProv true fuel ctx e).filter (!fp.contains ·))).flatten.filter (fun id => !freshlyConsumed ctx ctx1 id && !fProvs.contains id)
+    if !cpOnly.isEmpty || exprReq.any (!isFreeSlotId ctx ·) then none else
+    (transferRoots ctx1 (dedupList (fProvs ++ exprReq))).bind (fun ctx2 =>
       if hasLinearScope ctx && !consumedAnyLive ctx ctx2 then none else some (recordPriorSinks ctx ctx2 nonLinExprs))
   isArithBitOp : ExtBinOp → Bool
     | .add | .sub | .mul | .div | .rem | .bitAnd | .bitOr | .bitXor | .shl | .shr => true | _ => false
@@ -3045,8 +3045,8 @@ where
       (predMode consume : Bool) (cp cpReq : List Nat) (ctx : ExtLinCtx) (nm : String) (val body : ExtExpr) : Option ExtLinCtx :=
     let vLin := exprProducesLinear fuel ctx val; let bindLin := !predMode && vLin
     (go predMode bindLin cp cpReq ctx val).bind (fun ctx1 =>
-      let newId := ctx1.nextId; let prov := if bindLin then [] else dedupList ((if predMode then [] else cp) ++ collectProv false fuel ctx val)
-      let rt := if bindLin || predMode then [] else dedupList (cpReq ++ (collectProv true fuel ctx val).filter (fun id => !prov.contains id))
+      let newId := ctx1.nextId; let prov := if bindLin then [] else collectProv false fuel ctx val
+      let rt := if bindLin || predMode then [] else dedupList ((cp ++ cpReq ++ collectProv true fuel ctx val).filter (fun id => !prov.contains id))
       (go predMode consume cp cpReq (shadowExtLinCtx ctx1 nm bindLin prov (inferExprType fuel ctx val) rt) body).bind (fun ctx3 =>
         let innerOk := if bindLin then match lookupNat ctx3.localUses newId with | some (w, f) => w + f == 1 | none => false else true
         if !innerOk then none else some { ctx3 with
@@ -3162,8 +3162,8 @@ where
         let selfRef := !vLin && valFvs.contains nm
         let valPlain := if vLin then [] else (extReachBridge enums ctx valFvs).filter (· != nm)
         ((checkExpr EXT_EVAL_FUEL false vLin cp cpReq ctx val).bind (fun c1 =>
-          let pv := if vLin then [] else dedupList (cp ++ collectProv false EXT_EVAL_FUEL ctx val)
-          let rt := if vLin then [] else dedupList (cpReq ++ (collectProv true EXT_EVAL_FUEL ctx val).filter (fun id => !pv.contains id))
+          let pv := if vLin then [] else collectProv false EXT_EVAL_FUEL ctx val
+          let rt := if vLin then [] else dedupList ((cp ++ cpReq ++ collectProv true EXT_EVAL_FUEL ctx val).filter (fun id => !pv.contains id))
           (bindLocal c1 nm vLin pv (inferExprType EXT_EVAL_FUEL ctx val) rt selfRef).map (fun c2 =>
             if vLin || valPlain.isEmpty then c2
             else let e := dedupList (nm :: valPlain)
@@ -3184,7 +3184,7 @@ where
                     ((cp, cpReq, rest) :: frames)
                 | _ => none)
             | _ => none
-          | none => if vLin then none else (checkExpr EXT_EVAL_FUEL false false cp cpReq c0 val).bind (fun c1 => checkBlocks f initN initLocs c1 ((cp, cpReq, rest) :: frames)))
+          | none => if vLin || !(cp ++ cpReq).isEmpty then none else (checkExpr EXT_EVAL_FUEL false false cp cpReq c0 val).bind (fun c1 => checkBlocks f initN initLocs c1 ((cp, cpReq, rest) :: frames)))
       | .emitEff effName tag args =>
         let pLinsOpt : Option (List (Option Bool)) := match effectsOpt with
           | none => some (args.map (fun _ => none))
@@ -3198,10 +3198,10 @@ where
             let wholeMovedRT := !chkR && (nonLinArgs.map (collectProv true EXT_EVAL_FUEL ctx)).flatten.any (fun id =>
               (match lookupNat c1.localUses id with | some (w, _) => w > 0 | none => false) || lookupNat c1.stateConsumed id == some true)
             let fProvs := (nonLinArgs.map (collectProv false EXT_EVAL_FUEL ctx)).flatten
-            let reqOnly := (if chkR then cpReq ++ (nonLinArgs.map (fun a => let fp := collectProv false EXT_EVAL_FUEL ctx a; (collectProv true EXT_EVAL_FUEL ctx a).filter (!fp.contains ·))).flatten else []).filter (fun id => !freshlyConsumed ctx c1 id && !fProvs.contains id)
-            if wholeMovedRT || !reqOnly.isEmpty then none else
-            let rProvs := cp.filter (!freshlyConsumed ctx c1 ·)
-            (transferRoots c1 (dedupList (α := Nat) (fProvs ++ rProvs))).map (fun c2 => if chkR then recordPriorSinks ctx c2 nonLinArgs else c2)))).bind
+            let cpOnly := (cp ++ cpReq).filter (fun id => !freshlyConsumed ctx c1 id && !fProvs.contains id)
+            let reqOnly := (if chkR then (nonLinArgs.map (fun a => let fp := collectProv false EXT_EVAL_FUEL ctx a; (collectProv true EXT_EVAL_FUEL ctx a).filter (!fp.contains ·))).flatten else []).filter (fun id => !freshlyConsumed ctx c1 id && !fProvs.contains id)
+            if wholeMovedRT || !cpOnly.isEmpty || !reqOnly.isEmpty then none else
+            (transferRoots c1 (dedupList (α := Nat) fProvs)).map (fun c2 => if chkR then recordPriorSinks ctx c2 nonLinArgs else c2)))).bind
           (fun c2 => checkBlocks f initN initLocs c2 ((cp, cpReq, rest) :: frames))
       | .declassify e whenCond _ => if exprProducesLinear EXT_EVAL_FUEL ctx e then none else
         ((checkExpr EXT_EVAL_FUEL false false cp cpReq ctx e).bind (fun c1 => match whenCond with | none => some c1 | some wc => checkExpr EXT_EVAL_FUEL true false [] [] c1 wc)).bind (fun c2 => checkBlocks f initN initLocs c2 ((cp, cpReq, rest) :: frames))
@@ -3413,9 +3413,29 @@ private def extFreeSlotStep (d : ExtMachineSpec) (st : String) (h : ExtHandlerDe
         match d.enums.filter (fun ed => ed.variants.any (fun p => p.1 == nm && p.2.isEmpty)) with | [ed] => some s!"e:{ed.name}.{nm}" | _ => none
     | _ => none
   let indexed := (List.range h.stmts.length).zip h.stmts
-  let stTy := (d.states.find? (·.name == st)).map (fun s => s.ty.unwrapGraded)
-  let isBitTy := match stTy with | some (.bitset _) | some .u64 => true | _ => false
+  let stTy : Option ExtType := (d.states.find? (·.name == st)).map (fun s => s.ty.unwrapGraded)
+  let maxBit : Option Nat :=
+    if d.defs.any (fun dd => dd.name == "bit" || dd.name == "set_bit" || dd.name == "clear_bit") then none
+    else match stTy with | some .u64 => some 64 | some (.bitset w) => if w > 0 then some (min w 64) else none | _ => none
+  let isBitTy := maxBit.isSome
   let isArrTy := match stTy with | some (.array _ _ _) => true | _ => false
+  let pEnv := d.params.foldl (fun acc p => (p.name, match p.ty.unwrapGraded, p.val with | .u64, .u64Lit n => some n.toNat | _, _ => none) :: acc) []
+  let baseSh := h.params.map (·.name) ++ d.states.map (·.name) ++ d.entropies.map (·.1)
+  let u64Const? (sh : List String) : ExtExpr → Option Nat
+    | .u64Lit n => some n.toNat | .var nm => if sh.contains nm then none else (lookupStr pEnv nm).bind id | _ => none
+  let rec isBitBound (sh : List String) (idxE : ExtExpr) (maxW : Nat) : ExtExpr → Bool
+    | .binOp .and a b => isBitBound sh idxE maxW a || isBitBound sh idxE maxW b
+    | .binOp .lt a b => idxEq EXT_EVAL_FUEL a idxE && match u64Const? sh b with | some c => c <= maxW | none => false
+    | .binOp .le a b => idxEq EXT_EVAL_FUEL a idxE && match u64Const? sh b with | some c => c < maxW | none => false
+    | .binOp .gt a b => idxEq EXT_EVAL_FUEL b idxE && match u64Const? sh a with | some c => c <= maxW | none => false
+    | .binOp .ge a b => idxEq EXT_EVAL_FUEL b idxE && match u64Const? sh a with | some c => c < maxW | none => false
+    | _ => false
+  let bitBoundOk (iSet : Nat) (idxE : ExtExpr) : Bool := match maxBit with
+    | none => false
+    | some maxW => indexed.any (fun (iB, sB) => iB < iSet && match sB with
+        | .req e => isBitBound (baseSh ++ indexed.filterMap (fun (j, sj) => if j < iB then match sj with
+            | .letBind nm _ | .pick nm _ _ _ _ => some nm | .nextAssign lv _ => some (extLValueRootName lv) | _ => none else none)) idxE maxW e
+        | _ => false)
   indexed.findSome? (fun (iSet, sSet) =>
     let cand? : Option (Bool × ExtExpr × String × (ExtStmt → Option String)) := match sSet with
       | .nextAssign (.var s1) (.call "set_bit" [.var s2, .var k]) => if isAlloc && isBitTy && s1 == st && s2 == st && h.params.any (·.name == k) then
@@ -3432,7 +3452,7 @@ private def extFreeSlotStep (d : ExtMachineSpec) (st : String) (h : ExtHandlerDe
       (extFreeVars false EXT_EVAL_FUEL d.defs [] idxE).bind (fun idxFvs => if idxFvs.contains st then none else
         let prot := st :: idxFvs
         indexed.findSome? (fun (iReq, sReq) => if iReq >= iSet then none else (matchReq sReq).bind (fun fromT =>
-          if indexed.all (fun (j, sj) => (j == iSet || !(extAssignedVars EXT_STMT_FUEL [sj]).contains st) &&
+          if (!isBit || !isAlloc || bitBoundOk iSet idxE) && indexed.all (fun (j, sj) => (j == iSet || !(extAssignedVars EXT_STMT_FUEL [sj]).contains st) &&
             (!isAlloc || j == iReq || j == iSet || extNoFreeRefsS d.defs [st] [] EXT_STMT_FUEL [sj]) &&
             (j >= iSet || match sj with
               | .replyOk _ | .replyReject | .ifElse _ _ _ => false
