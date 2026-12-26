@@ -194,7 +194,13 @@ impl PlacementRule {
         let entries = val
             .as_object()
             .ok_or_else(|| "placement entry must be a JSON object".to_string())?;
-        const ALLOWED: &[&str] = &["service", "target_isa", "durable_wal", "colocate_with", "zone"];
+        const ALLOWED: &[&str] = &[
+            "service",
+            "target_isa",
+            "durable_wal",
+            "colocate_with",
+            "zone",
+        ];
         for (k, _) in entries {
             if !ALLOWED.contains(&k.as_str()) {
                 return Err(format!("unknown key '{k}' in placement rule"));
@@ -217,9 +223,9 @@ impl PlacementRule {
         let colocate_with = match val.get("colocate_with") {
             None | Some(JsonValue::Null) => None,
             Some(v) => {
-                let s = v
-                    .as_str()
-                    .ok_or_else(|| "placement 'colocate_with' must be a string or null".to_string())?;
+                let s = v.as_str().ok_or_else(|| {
+                    "placement 'colocate_with' must be a string or null".to_string()
+                })?;
                 if s.is_empty() {
                     return Err("placement 'colocate_with' must not be empty".to_string());
                 }
@@ -346,8 +352,7 @@ impl TopologyBinding {
             }
         }
 
-        let mut known_services: BTreeSet<&str> =
-            self.replicas.keys().map(String::as_str).collect();
+        let mut known_services: BTreeSet<&str> = self.replicas.keys().map(String::as_str).collect();
         let mut seen_placement = BTreeSet::new();
         for rule in &self.placement {
             if !seen_placement.insert(rule.service.as_str()) {
@@ -487,8 +492,7 @@ impl TopologyBinding {
             if lower.contains("distinct_zones") {
                 let req_min = parse_distinct_zones_min(&lower).unwrap_or(2);
                 match self.failure_domains {
-                    FailureDomainPolicy::DistinctZones { min_zones }
-                        if min_zones >= req_min => {}
+                    FailureDomainPolicy::DistinctZones { min_zones } if min_zones >= req_min => {}
                     FailureDomainPolicy::DistinctZones { min_zones } => {
                         return Err(format!(
                             "topology failure_domains distinct_zones(min={min_zones}) is weaker than deploy topology requirement '{fd_raw}' (min >= {req_min})"
@@ -620,9 +624,9 @@ impl TopologyBinding {
                 .as_object()
                 .ok_or_else(|| "topology 'replicas' must be a JSON object".to_string())?;
             for (svc, cnt_val) in rep_obj {
-                let raw = cnt_val.as_u64().ok_or_else(|| {
-                    format!("topology replica count for '{svc}' must be a u64")
-                })?;
+                let raw = cnt_val
+                    .as_u64()
+                    .ok_or_else(|| format!("topology replica count for '{svc}' must be a u64"))?;
                 let cnt = u32::try_from(raw)
                     .map_err(|_| format!("topology replica count for '{svc}' exceeds u32"))?;
                 replicas.insert(svc.clone(), cnt);

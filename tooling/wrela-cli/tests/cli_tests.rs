@@ -10,19 +10,6 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use wrela_cli::cli::{
-    ParsedFlags, load_and_check_spec, min_n_for_spec, representative_n_for_spec,
-    verify_kernel_id_unchanged,
-};
-use wrela_cli::cmd_distill::{
-    charge_unpaid_parent_stdlib_modules, parse_refactored_entries, validate_append_baseline_reuse,
-};
-use wrela_cli::compiler_exec::{ensure_regular_file, invoke_compiler, materialize_compiler};
-use wrela_cli::{
-    DIFF_RUNNER_TIMEOUT, extract_flag_value, load_stdlib_modules_for_proof,
-    map_deploy_telemetry_policy, resolve_composition_style,
-    run_rv64_diff_runner_sandboxed,
-};
 use wrela_admit::cas::{
     AdmissionReceipt, CasStore, CompositionStyle, CostBound as AdmitCostBound,
     CostVec as AdmitCostVec, HeadSlot, ReceiptBody, ReceiptKind, ReceiptTelemetry,
@@ -34,9 +21,19 @@ use wrela_admit::kernel_id::{CoreKernelId, TargetConeId, core_kernel_identity_di
 use wrela_admit::sha256::{
     BehaviorId as AdmitBehaviorId, Digest as AdmitDigest, sha256 as admit_sha256,
 };
-use wrela_policy::bridge::{
-    to_admit_behavior_id, to_admit_deploy_id, to_spec_digest,
+use wrela_cli::cli::{
+    ParsedFlags, load_and_check_spec, min_n_for_spec, representative_n_for_spec,
+    verify_kernel_id_unchanged,
 };
+use wrela_cli::cmd_distill::{
+    charge_unpaid_parent_stdlib_modules, parse_refactored_entries, validate_append_baseline_reuse,
+};
+use wrela_cli::compiler_exec::{ensure_regular_file, invoke_compiler, materialize_compiler};
+use wrela_cli::{
+    DIFF_RUNNER_TIMEOUT, extract_flag_value, load_stdlib_modules_for_proof,
+    map_deploy_telemetry_policy, resolve_composition_style, run_rv64_diff_runner_sandboxed,
+};
+use wrela_policy::bridge::{to_admit_behavior_id, to_admit_deploy_id, to_spec_digest};
 use wrela_policy::cas_admin::CasAdminExt;
 use wrela_policy::policy::{DistillPair, MdlReport, check_mdl_distill};
 use wrela_policy::procgen::generate_specs;
@@ -45,10 +42,7 @@ static BIN_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn make_temp_dir(tag: &str) -> PathBuf {
     let seq = BIN_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-    let d = env::temp_dir().join(format!(
-        "wrela_cli_{tag}_{}_{seq}",
-        std::process::id()
-    ));
+    let d = env::temp_dir().join(format!("wrela_cli_{tag}_{}_{seq}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
     d
@@ -64,13 +58,14 @@ fn make_fake_tcb_workspace(tag: &str) -> PathBuf {
         ("lean/core/WrelaCore.lean", b"import WrelaCore.Constitution.Bridge\n"),
         (
             "Cargo.toml",
-            b"[workspace]\nmembers = [\"tcb/wrela-admit\", \"tooling/wrela-spec\", \"crates/wrela-serve\", \"tooling/wrela-policy\", \"tooling/wrela-dst\", \"tooling/wrela-obs\", \"tooling/wrela-cli\"]\n",
+            b"[workspace]\nmembers = [\"tcb/wrela-admit\", \"runtime/wrela-serve-core\", \"tooling/wrela-spec\", \"tooling/wrela-sidecars\", \"tooling/wrela-policy\", \"tooling/wrela-dst\", \"tooling/wrela-obs\", \"tooling/wrela-cli\"]\n",
         ),
         ("Cargo.lock", b"version = 4\n"),
         (".cargo/config.toml", b"[build]\n"),
         ("tcb/wrela-admit/Cargo.toml", b"[package]\nname = \"wrela-admit\"\n"),
+        ("runtime/wrela-serve-core/Cargo.toml", b"[package]\nname = \"wrela-serve-core\"\n"),
         ("tooling/wrela-spec/Cargo.toml", b"[package]\nname = \"wrela-spec\"\n"),
-        ("crates/wrela-serve/Cargo.toml", b"[package]\nname = \"wrela-serve\"\n"),
+        ("tooling/wrela-sidecars/Cargo.toml", b"[package]\nname = \"wrela-sidecars\"\n"),
         ("tooling/wrela-policy/Cargo.toml", b"[package]\nname = \"wrela-policy\"\n"),
         ("tooling/wrela-dst/Cargo.toml", b"[package]\nname = \"wrela-dst\"\n"),
         ("tooling/wrela-obs/Cargo.toml", b"[package]\nname = \"wrela-obs\"\n"),
@@ -85,7 +80,8 @@ fn make_fake_tcb_workspace(tag: &str) -> PathBuf {
         ("lean/targets/WrelaTargets/Isa/Quantum.lean", b"-- target\n"),
         ("tcb/wrela-admit/src/lib.rs", b"pub mod cas;\n"),
         ("tooling/wrela-spec/src/lib.rs", b"pub fn s() {}\n"),
-        ("crates/wrela-serve/src/lib.rs", b"pub fn serve() {}\n"),
+        ("runtime/wrela-serve-core/src/lib.rs", b"pub fn serve() {}\n"),
+        ("tooling/wrela-sidecars/src/lib.rs", b"pub fn sidecars() {}\n"),
         ("tooling/wrela-policy/src/lib.rs", b"pub mod policy;\n"),
         ("tooling/wrela-dst/src/lib.rs", b"pub fn dst() {}\n"),
         ("tooling/wrela-obs/src/lib.rs", b"pub fn obs() {}\n"),
@@ -329,7 +325,11 @@ spec demo_sum {
         },
         ReceiptTelemetry::now(5),
     );
-    fix_admit_app(&cas, &receipt, &[bin_bytes.as_slice(), spec_bytes.as_slice()]);
+    fix_admit_app(
+        &cas,
+        &receipt,
+        &[bin_bytes.as_slice(), spec_bytes.as_slice()],
+    );
 
     run_cli_args(&[
         "run",
@@ -453,7 +453,11 @@ spec demo_sum {
     assert!(err_tampered.contains("corrupt verified object"));
     fs::write(&obj_path, &orig).unwrap();
 
-    fs::write(repo.join("lean/core/WrelaCore/Isa/Rv64.lean"), b"-- modified isa\n").unwrap();
+    fs::write(
+        repo.join("lean/core/WrelaCore/Isa/Rv64.lean"),
+        b"-- modified isa\n",
+    )
+    .unwrap();
     let err_stale = run_cli_args(&[
         "run",
         "--spec",
@@ -742,7 +746,14 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
     );
 
     run_cli_args(&["stdlib", "--cas", cas_dir.to_str().unwrap(), "--json"]).unwrap();
-    run_cli_args(&["inspect", "stdlib", "--cas", cas_dir.to_str().unwrap(), "--json"]).unwrap();
+    run_cli_args(&[
+        "inspect",
+        "stdlib",
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--json",
+    ])
+    .unwrap();
     run_cli_args(&["ls", "--cas", cas_dir.to_str().unwrap(), "--json"]).unwrap();
     run_cli_args(&["gc", "--cas", cas_dir.to_str().unwrap(), "--json"]).unwrap();
     assert!(cas.read_verified_stdlib().unwrap().is_some());
@@ -802,7 +813,12 @@ deploy s8 { budget steps <= 128 }
             cost_bound: AdmitCostBound::zero(),
             min_n: 1,
             representative_n: 1,
-            representative_cost: AdmitCostVec { alu: 10, mem: 0, branch: 0, mul_div: 0 },
+            representative_cost: AdmitCostVec {
+                alu: 10,
+                mem: 0,
+                branch: 0,
+                mul_div: 0,
+            },
             code_bytes: dummy_bin.len() as u64,
             composition_style: CompositionStyle::Standalone,
             niche: classify_rv64_niche(&dummy_words, false, CompositionStyle::Standalone),
@@ -819,7 +835,11 @@ deploy s8 { budget steps <= 128 }
         },
         ReceiptTelemetry::now(1),
     );
-    fix_admit_app(&cas, &seats_receipt, &[dummy_bin.as_slice(), seats_bytes.as_slice()]);
+    fix_admit_app(
+        &cas,
+        &seats_receipt,
+        &[dummy_bin.as_slice(), seats_bytes.as_slice()],
+    );
 
     let err_bit = run_cli_args(&[
         "run",
@@ -894,7 +914,12 @@ deploy s8 { budget steps <= 128 }
             cost_bound: AdmitCostBound::zero(),
             min_n: 4,
             representative_n: 4,
-            representative_cost: AdmitCostVec { alu: 10, mem: 0, branch: 0, mul_div: 0 },
+            representative_cost: AdmitCostVec {
+                alu: 10,
+                mem: 0,
+                branch: 0,
+                mul_div: 0,
+            },
             code_bytes: dummy_bin.len() as u64,
             composition_style: CompositionStyle::Standalone,
             niche: classify_rv64_niche(&dummy_words, false, CompositionStyle::Standalone),
@@ -911,7 +936,11 @@ deploy s8 { budget steps <= 128 }
         },
         ReceiptTelemetry::now(1),
     );
-    fix_admit_app(&cas, &ledger_receipt, &[dummy_bin.as_slice(), ledger_bytes.as_slice()]);
+    fix_admit_app(
+        &cas,
+        &ledger_receipt,
+        &[dummy_bin.as_slice(), ledger_bytes.as_slice()],
+    );
     let err_l_len = run_cli_args(&[
         "run",
         "--spec",
@@ -974,10 +1003,9 @@ deploy s8 { budget steps <= 128 }
     ])
     .expect("recover --force-rollback must succeed");
 
-    let parsed = parse_refactored_entries(
-        "s1.wrela:r1.lean,s2.wrela:p2.bin:4,8,1,2,2,1,0,0:r2.lean",
-    )
-    .expect("refactored parser must handle mixed 2-field and 4-field entries");
+    let parsed =
+        parse_refactored_entries("s1.wrela:r1.lean,s2.wrela:p2.bin:4,8,1,2,2,1,0,0:r2.lean")
+            .expect("refactored parser must handle mixed 2-field and 4-field entries");
     assert_eq!(parsed.len(), 2);
     assert_eq!(parsed[0].spec_path, PathBuf::from("s1.wrela"));
     assert_eq!(parsed[0].bin_path, None);
@@ -1013,7 +1041,12 @@ deploy s8 { budget steps <= 128 }
             cost_bound: AdmitCostBound::from_linear(0, 4, 0, 0, 0, 1, 0, 0),
             min_n: 1,
             representative_n: 1,
-            representative_cost: AdmitCostVec { alu: 4, mem: 0, branch: 1, mul_div: 0 },
+            representative_cost: AdmitCostVec {
+                alu: 4,
+                mem: 0,
+                branch: 1,
+                mul_div: 0,
+            },
             code_bytes: comp_bytes.len() as u64,
             composition_style: CompositionStyle::Standalone,
             niche: classify_rv64_niche(&comp_words, false, CompositionStyle::Standalone),
@@ -1033,7 +1066,11 @@ deploy s8 { budget steps <= 128 }
     fix_admit_compiler(
         &cas,
         &comp_rcpt,
-        &[comp_bytes.as_slice(), comp_ch.as_slice(), comp_pf.as_slice()],
+        &[
+            comp_bytes.as_slice(),
+            comp_ch.as_slice(),
+            comp_pf.as_slice(),
+        ],
         "verified Stage-2 CompilerSound admission 'stage2_c'",
     );
     let mat_ok = materialize_compiler(None, &cas, &repo).expect("valid root materializes");
@@ -1046,7 +1083,10 @@ deploy s8 { budget steps <= 128 }
     let mat_err = materialize_compiler(None, &cas, &repo)
         .err()
         .expect("missing TCB file must fail materialize_compiler");
-    assert!(mat_err.contains("missing required TCB file"), "got: {mat_err}");
+    assert!(
+        mat_err.contains("missing required TCB file"),
+        "got: {mat_err}"
+    );
 
     let _ = fs::remove_dir_all(&repo);
 }
@@ -1094,7 +1134,11 @@ fn cli_h2_admit_rejects_both_solution_lean_and_export_and_c1_detects_kid_drift()
     );
 
     verify_kernel_id_unchanged(&repo, kid_before).expect("unchanged TCB must pass");
-    fs::write(repo.join("lean/core/WrelaCore/Semantics.lean"), b"-- modified mid-admission\n").unwrap();
+    fs::write(
+        repo.join("lean/core/WrelaCore/Semantics.lean"),
+        b"-- modified mid-admission\n",
+    )
+    .unwrap();
     let err_drift = verify_kernel_id_unchanged(&repo, kid_before)
         .expect_err("TCB drift mid-admission must fail closed");
     assert!(err_drift.contains("drifted"), "got: {err_drift}");
@@ -1130,7 +1174,11 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     assert_eq!(min_n_for_spec(&seats_checked), 1);
 
     let argmin_path = repo.join("argmin.wrela");
-    fs::write(&argmin_path, include_str!("../../../specs/search_argmin.wrela")).unwrap();
+    fs::write(
+        &argmin_path,
+        include_str!("../../../specs/search_argmin.wrela"),
+    )
+    .unwrap();
     let (_, argmin_checked) = load_and_check_spec(&argmin_path, &repo).unwrap();
     assert_eq!(representative_n_for_spec(&argmin_checked), 1024);
     assert_eq!(min_n_for_spec(&argmin_checked), 1);
@@ -1161,8 +1209,15 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     let orig_spec = fs::read(&argmin_path).unwrap();
     invoke_compiler(&mat, &argmin_path, &out_dir, &repo, &cas)
         .expect("sandboxed compiler must succeed only when writes to spec and .cas/ fail");
-    assert_eq!(fs::read(&argmin_path).unwrap(), orig_spec, "spec_file must be unmodified");
-    assert!(!pwn_target.exists(), ".cas/pwned.txt must not exist on host");
+    assert_eq!(
+        fs::read(&argmin_path).unwrap(),
+        orig_spec,
+        "spec_file must be unmodified"
+    );
+    assert!(
+        !pwn_target.exists(),
+        ".cas/pwned.txt must not exist on host"
+    );
 
     let real_repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -1195,7 +1250,11 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
         );
 
         let unalign_bin = repo.join("exploit_unaligned.bin");
-        fs::write(&unalign_bin, encode_program_bytes(&[0x0015_3283, 0x0000_8067])).unwrap();
+        fs::write(
+            &unalign_bin,
+            encode_program_bytes(&[0x0015_3283, 0x0000_8067]),
+        )
+        .unwrap();
         let err_unalign = run_cli_args(&[
             "eval-bin",
             "--bin",
@@ -1208,10 +1267,17 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
             real_repo_root.to_str().unwrap(),
         ])
         .expect_err("rv64_diff_runner MUST reject unaligned LD");
-        assert!(err_unalign.contains("rv64_diff_runner"), "got: {err_unalign}");
+        assert!(
+            err_unalign.contains("rv64_diff_runner"),
+            "got: {err_unalign}"
+        );
 
         let below_ram_bin = repo.join("exploit_below_ram.bin");
-        fs::write(&below_ram_bin, encode_program_bytes(&[0x8005_3283, 0x0000_8067])).unwrap();
+        fs::write(
+            &below_ram_bin,
+            encode_program_bytes(&[0x8005_3283, 0x0000_8067]),
+        )
+        .unwrap();
         let err_below = run_cli_args(&[
             "eval-bin",
             "--bin",
@@ -1255,7 +1321,8 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
 
     let count_word_idx = wrela_spec::encode_spec_wire(&sum_checked.lowered).len() + 20;
     let count_byte_off = (count_word_idx * 8) as u32;
-    let ld_t0_count = ((count_byte_off & 0x0fff) << 20) | (10 << 15) | (0x3 << 12) | (5 << 7) | 0x03;
+    let ld_t0_count =
+        ((count_byte_off & 0x0fff) << 20) | (10 << 15) | (0x3 << 12) | (5 << 7) | 0x03;
     let k1_accept_words = [ld_t0_count, 0xffe2_8513u32, 0x0000_8067u32];
     let k1_reject_words = [0x0010_0513u32, 0x0000_8067u32];
     let admit_k1 = |words: &[u32]| -> AdmitDigest {
@@ -1285,7 +1352,12 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
                 cost_bound: AdmitCostBound::from_linear(0, 4, 0, 1, 0, 1, 0, 0),
                 min_n: 1,
                 representative_n: 1,
-                representative_cost: AdmitCostVec { alu: 4, mem: 1, branch: 1, mul_div: 0 },
+                representative_cost: AdmitCostVec {
+                    alu: 4,
+                    mem: 1,
+                    branch: 1,
+                    mul_div: 0,
+                },
                 code_bytes: bytes.len() as u64,
                 composition_style: CompositionStyle::Standalone,
                 niche: classify_rv64_niche(words, false, CompositionStyle::Standalone),
@@ -1318,7 +1390,13 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     ])
     .expect_err("rejecting K1 checker MUST fail closed");
     assert!(err_k1_rej.contains("REJECTED"), "got: {err_k1_rej}");
-    assert!(cas.read_head(&HeadSlot::App(to_admit_behavior_id(sum_checked.behavior_id))).unwrap().is_none());
+    assert!(
+        cas.read_head(&HeadSlot::App(to_admit_behavior_id(
+            sum_checked.behavior_id
+        )))
+        .unwrap()
+        .is_none()
+    );
 
     let err_pure_mod = run_cli_args(&[
         "admit",
@@ -1338,7 +1416,10 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
         repo.to_str().unwrap(),
     ])
     .expect_err("pure spec MUST reject --composition-style modular");
-    assert!(err_pure_mod.contains("only valid for `compose`"), "got: {err_pure_mod}");
+    assert!(
+        err_pure_mod.contains("only valid for `compose`"),
+        "got: {err_pure_mod}"
+    );
 
     let err_pure_fus = run_cli_args(&[
         "admit",
@@ -1358,7 +1439,10 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
         repo.to_str().unwrap(),
     ])
     .expect_err("pure spec MUST reject --composition-style fused");
-    assert!(err_pure_fus.contains("only valid for `compose`"), "got: {err_pure_fus}");
+    assert!(
+        err_pure_fus.contains("only valid for `compose`"),
+        "got: {err_pure_fus}"
+    );
 
     run_cli_args(&[
         "admit",
@@ -1382,11 +1466,25 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     ])
     .expect("accepting K1 checker must admit cleanly without --solution-lean");
     let resolved = cas
-        .resolve_verified_app_binary(to_admit_behavior_id(sum_checked.behavior_id), None, kid, Some(&repo))
+        .resolve_verified_app_binary(
+            to_admit_behavior_id(sum_checked.behavior_id),
+            None,
+            kid,
+            Some(&repo),
+        )
         .expect("transitive k1 trust chain must resolve cleanly");
-    assert_eq!(resolved.receipt.body.checker_mode, format!("k1:{k1_accept_dig}"));
-    assert_eq!(resolved.receipt.body.composition_style, CompositionStyle::Standalone);
-    assert_eq!(resolved.receipt.body.niche.composition_style, CompositionStyle::Standalone);
+    assert_eq!(
+        resolved.receipt.body.checker_mode,
+        format!("k1:{k1_accept_dig}")
+    );
+    assert_eq!(
+        resolved.receipt.body.composition_style,
+        CompositionStyle::Standalone
+    );
+    assert_eq!(
+        resolved.receipt.body.niche.composition_style,
+        CompositionStyle::Standalone
+    );
     assert!(resolved.receipt.body.sandboxed);
 
     let sum_spec2 = repo.join("sum_k1_b.wrela");
@@ -1453,7 +1551,10 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
         repo.to_str().unwrap(),
     ])
     .expect_err("distill MUST reject baselines without authenticated solution_source_digest");
-    assert!(err_distill.contains("solution_source_digest"), "got: {err_distill}");
+    assert!(
+        err_distill.contains("solution_source_digest"),
+        "got: {err_distill}"
+    );
 
     let mdl = MdlReport {
         lib_name: "MyLib".to_string(),
@@ -1493,7 +1594,11 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
         "--json",
     ])
     .expect("recover-stdlib must restore missing heads/stdlib");
-    assert!(cas.verify_verified_stdlib(kid, Some(&repo)).unwrap().is_some());
+    assert!(
+        cas.verify_verified_stdlib(kid, Some(&repo))
+            .unwrap()
+            .is_some()
+    );
 
     let _ = fs::remove_dir_all(&repo);
 }
@@ -1685,7 +1790,11 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
 
     let stdlib_head = cas.head_path(&HeadSlot::Stdlib);
     let orig_stdlib_head = fs::read(&stdlib_head).unwrap();
-    fs::write(&stdlib_head, b"{\"record_digest\":\"00\",\"head_sha256\":\"bad\"}").unwrap();
+    fs::write(
+        &stdlib_head,
+        b"{\"record_digest\":\"00\",\"head_sha256\":\"bad\"}",
+    )
+    .unwrap();
     let corrupt_err = load_stdlib_modules_for_proof(None, &cas, &repo, kid2)
         .err()
         .expect("corrupt heads/stdlib must fail closed");
@@ -1799,7 +1908,10 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
         repo.to_str().unwrap(),
     ])
     .expect_err("wrela compile MUST reject symlink cost.txt");
-    assert!(err_compile_cost.contains("symlink"), "got: {err_compile_cost}");
+    assert!(
+        err_compile_cost.contains("symlink"),
+        "got: {err_compile_cost}"
+    );
 
     let err_eval_cost = run_cli_args(&[
         "eval-compiler",
@@ -1815,7 +1927,10 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
         repo.to_str().unwrap(),
     ])
     .expect_err("wrela eval-compiler MUST reject symlink cost.txt");
-    assert!(err_eval_cost.contains("eval-compiler failed"), "got: {err_eval_cost}");
+    assert!(
+        err_eval_cost.contains("eval-compiler failed"),
+        "got: {err_eval_cost}"
+    );
     assert!(
         !repo.join(".scratch").exists(),
         ".scratch/ must be cleaned up even when eval-compiler fails"
@@ -1847,7 +1962,10 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
         repo.to_str().unwrap(),
     ])
     .expect_err("wrela compile MUST reject symlink prog.bin");
-    assert!(err_compile_bin.contains("symlink"), "got: {err_compile_bin}");
+    assert!(
+        err_compile_bin.contains("symlink"),
+        "got: {err_compile_bin}"
+    );
 
     assert_eq!(DIFF_RUNNER_TIMEOUT, Duration::from_secs(30));
     let early_exit_runner = repo.join("early_exit_runner.sh");
@@ -1924,7 +2042,12 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
             cost_bound: AdmitCostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
             min_n: 1,
             representative_n: 1,
-            representative_cost: AdmitCostVec { alu: 2, mem: 0, branch: 1, mul_div: 0 },
+            representative_cost: AdmitCostVec {
+                alu: 2,
+                mem: 0,
+                branch: 1,
+                mul_div: 0,
+            },
             code_bytes: rl_bin.len() as u64,
             composition_style: CompositionStyle::Standalone,
             niche: classify_rv64_niche(&rl_words, false, CompositionStyle::Standalone),
@@ -1980,7 +2103,10 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         TargetConeId::empty(),
         Vec::new(),
     );
-    let existing_stdlib = cas.verify_verified_stdlib(kid, Some(&repo)).unwrap().unwrap();
+    let existing_stdlib = cas
+        .verify_verified_stdlib(kid, Some(&repo))
+        .unwrap()
+        .unwrap();
     let spec_bid1 = wrela_spec::BehaviorId::new(to_spec_digest(bid1.digest()));
 
     assert!(
@@ -2028,7 +2154,10 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
     let err_free = charge_unpaid_parent_stdlib_modules(
         &cas,
         &existing_stdlib,
-        &[(None, parent_ref_export.clone()), (None, parent_ref_export.clone())],
+        &[
+            (None, parent_ref_export.clone()),
+            (None, parent_ref_export.clone()),
+        ],
         &mut mdl_freeride,
     )
     .expect_err("free-riding on ParentLib must be rejected when charged size breaks MDL");
@@ -2045,7 +2174,10 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
     let charged = charge_unpaid_parent_stdlib_modules(
         &cas,
         &existing_stdlib,
-        &[(None, parent_ref_export.clone()), (None, parent_ref_export.clone())],
+        &[
+            (None, parent_ref_export.clone()),
+            (None, parent_ref_export.clone()),
+        ],
         &mut mdl_still_compresses,
     )
     .expect("charging ParentLib once should still compress 900 -> 600");
@@ -2065,7 +2197,10 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         &cas,
         &existing_stdlib,
         &[
-            (Some(to_spec_digest(parent_rcpt_id)), parent_ref_export.clone()),
+            (
+                Some(to_spec_digest(parent_rcpt_id)),
+                parent_ref_export.clone(),
+            ),
             (Some(to_spec_digest(parent_rcpt_id)), parent_ref_export),
         ],
         &mut mdl_already_paid,
@@ -2086,7 +2221,9 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         resolve_composition_style(&rl_checked.lowered, None).unwrap(),
         CompositionStyle::Standalone
     );
-    assert!(resolve_composition_style(&rl_checked.lowered, Some(CompositionStyle::Modular)).is_err());
+    assert!(
+        resolve_composition_style(&rl_checked.lowered, Some(CompositionStyle::Modular)).is_err()
+    );
     assert!(resolve_composition_style(&rl_checked.lowered, Some(CompositionStyle::Fused)).is_err());
     assert_eq!(
         resolve_composition_style(&comp_checked.lowered, None).unwrap(),
@@ -2111,7 +2248,11 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         .unwrap()
         .parent()
         .unwrap();
-    let admit_bin = compiled_wrela_bin().unwrap().parent().unwrap().join("wrela-admit");
+    let admit_bin = compiled_wrela_bin()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("wrela-admit");
     let mod_ch = repo.join("mod_ch.lean");
     fs::write(
         &mod_ch,
@@ -2213,7 +2354,12 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
             cost_bound: AdmitCostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
             min_n: 1,
             representative_n: 1,
-            representative_cost: AdmitCostVec { alu: 2, mem: 0, branch: 1, mul_div: 0 },
+            representative_cost: AdmitCostVec {
+                alu: 2,
+                mem: 0,
+                branch: 1,
+                mul_div: 0,
+            },
             code_bytes: k1_ok_bytes.len() as u64,
             composition_style: CompositionStyle::Standalone,
             niche: classify_rv64_niche(&k1_ok_words, false, CompositionStyle::Standalone),
@@ -2245,7 +2391,10 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         repo.to_str().unwrap(),
     ])
     .expect_err("compose spec MUST reject --composition-style standalone");
-    assert!(err_comp_standalone.contains("standalone"), "got: {err_comp_standalone}");
+    assert!(
+        err_comp_standalone.contains("standalone"),
+        "got: {err_comp_standalone}"
+    );
 
     run_cli_args(&[
         "admit",
@@ -2264,9 +2413,17 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
     ])
     .expect("compose spec with default style must admit as Fused");
     let resolved_comp = cas
-        .resolve_verified_app_binary(to_admit_behavior_id(comp_checked.behavior_id), None, kid, Some(&repo))
+        .resolve_verified_app_binary(
+            to_admit_behavior_id(comp_checked.behavior_id),
+            None,
+            kid,
+            Some(&repo),
+        )
         .unwrap();
-    assert_eq!(resolved_comp.receipt.body.composition_style, CompositionStyle::Fused);
+    assert_eq!(
+        resolved_comp.receipt.body.composition_style,
+        CompositionStyle::Fused
+    );
 
     // Audit-I L-4: `--composition-style modular` MUST be rejected under `VerifiedK1`
     // because K1 has no proof export to verify RelocatableContract theorem references!
@@ -2326,7 +2483,10 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
     );
     let modular_rcpt = AdmissionReceipt::new(modular_body, ReceiptTelemetry::now(1));
     fix_admit_app(&cas, &modular_rcpt, &[]);
-    let (_, comp_arch) = cas.read_archive(to_admit_behavior_id(comp_checked.behavior_id)).unwrap().unwrap();
+    let (_, comp_arch) = cas
+        .read_archive(to_admit_behavior_id(comp_checked.behavior_id))
+        .unwrap()
+        .unwrap();
     assert_eq!(
         comp_arch.cells.len(),
         2,
@@ -2342,14 +2502,17 @@ fn audit_i_m1_m2_m4_h4_l1_l3_l4_cli_hardening_regressions() {
     let cas_dir = make_temp_dir("audit_i_custom_cas");
 
     // 1. M-1: Telemetry policy mapping translates all `.wrela` grammar synonyms & fails closed on invalid configs.
-    let base_policy = wrela_serve::TelemetryPolicy::default();
+    let base_policy = wrela_sidecars::TelemetryPolicy::default();
     for (raw_replays, expected) in [
-        ("none", wrela_serve::ReplayCapturePolicy::Never),
-        ("all", wrela_serve::ReplayCapturePolicy::Always),
-        ("on_reject", wrela_serve::ReplayCapturePolicy::OnDivergenceOrReject),
+        ("none", wrela_sidecars::ReplayCapturePolicy::Never),
+        ("all", wrela_sidecars::ReplayCapturePolicy::Always),
+        (
+            "on_reject",
+            wrela_sidecars::ReplayCapturePolicy::OnDivergenceOrReject,
+        ),
         (
             "on_divergence_or_reject",
-            wrela_serve::ReplayCapturePolicy::OnDivergenceOrReject,
+            wrela_sidecars::ReplayCapturePolicy::OnDivergenceOrReject,
         ),
     ] {
         let dt = wrela_spec::DeployTelemetryConfig {
@@ -2379,7 +2542,7 @@ fn audit_i_m1_m2_m4_h4_l1_l3_l4_cli_hardening_regressions() {
         map_deploy_telemetry_policy(&dt_otlp, &base_policy, false, false, false, false).unwrap();
     assert_eq!(
         mapped_otlp.sink,
-        wrela_serve::TelemetrySink::OtlpFile(PathBuf::from("/tmp/wrela_otlp.json"))
+        wrela_sidecars::TelemetrySink::OtlpFile(PathBuf::from("/tmp/wrela_otlp.json"))
     );
 
     let dt_prom = wrela_spec::DeployTelemetryConfig {
@@ -2394,7 +2557,7 @@ fn audit_i_m1_m2_m4_h4_l1_l3_l4_cli_hardening_regressions() {
         map_deploy_telemetry_policy(&dt_prom, &base_policy, false, false, false, false).unwrap();
     assert_eq!(
         mapped_prom.sink,
-        wrela_serve::TelemetrySink::PrometheusFile(PathBuf::from("/tmp/wrela.prom"))
+        wrela_sidecars::TelemetrySink::PrometheusFile(PathBuf::from("/tmp/wrela.prom"))
     );
 
     let dt_bad_replays = wrela_spec::DeployTelemetryConfig {
@@ -2448,7 +2611,10 @@ fn audit_i_m1_m2_m4_h4_l1_l3_l4_cli_hardening_regressions() {
         repo.to_str().unwrap(),
     ])
     .expect_err("L-1: stray positional on kernel-id MUST fail");
-    assert!(err_stray_pos.contains("unexpected positional"), "got: {err_stray_pos}");
+    assert!(
+        err_stray_pos.contains("unexpected positional"),
+        "got: {err_stray_pos}"
+    );
 
     let err_extra_spec = run_cli_args(&[
         "check-spec",
@@ -2472,7 +2638,10 @@ fn audit_i_m1_m2_m4_h4_l1_l3_l4_cli_hardening_regressions() {
         "--cas".into(),
         "/third".into(),
     ];
-    assert_eq!(extract_flag_value(&args_last, "--cas", known), Some("/third"));
+    assert_eq!(
+        extract_flag_value(&args_last, "--cas", known),
+        Some("/third")
+    );
     let args_paired: Vec<String> = vec![
         "--shadow".into(),
         "--cas".into(),
@@ -2524,7 +2693,10 @@ fn audit_i_m1_m2_m4_h4_l1_l3_l4_cli_hardening_regressions() {
         repo.to_str().unwrap(),
     ])
     .expect_err("H-4: huge --out-words MUST return clean Err");
-    assert!(err_out_words.contains("MAX_OUTPUT_WORDS"), "got: {err_out_words}");
+    assert!(
+        err_out_words.contains("MAX_OUTPUT_WORDS"),
+        "got: {err_out_words}"
+    );
 
     let err_max_eff = run_cli_args(&[
         "eval-bin",
@@ -2572,7 +2744,9 @@ fn audit_i_m1_m2_m4_h4_l1_l3_l4_cli_hardening_regressions() {
         "--root",
         repo.to_str().unwrap(),
     ])
-    .expect_err("M-4: eval-compiler --scratch-dir inside <root>/.cas MUST fail even with custom --cas");
+    .expect_err(
+        "M-4: eval-compiler --scratch-dir inside <root>/.cas MUST fail even with custom --cas",
+    );
     assert!(
         err_eval_scratch_cas.contains("overlapping pure-verified CAS"),
         "got: {err_eval_scratch_cas}"
@@ -2595,7 +2769,11 @@ fn audit_i_m1_m2_m4_h4_l1_l3_l4_cli_hardening_regressions() {
     );
 
     let caps_path = repo.join("caps_m4.json");
-    fs::write(&caps_path, r#"{"allowed_effects":[],"allow_tcp_send":false}"#).unwrap();
+    fs::write(
+        &caps_path,
+        r#"{"allowed_effects":[],"allow_tcp_send":false}"#,
+    )
+    .unwrap();
     let events_path = repo.join("events_m4.ndjson");
     fs::write(&events_path, "").unwrap();
     let mach_spec = repo.join("mach_m4.wrela");

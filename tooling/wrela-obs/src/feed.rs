@@ -436,7 +436,11 @@ impl TaintedRunIndex {
         }
     }
 
-    fn violations_for_record(&self, rec: &JsonValue, replay_digest_hex: Option<&str>) -> Vec<String> {
+    fn violations_for_record(
+        &self,
+        rec: &JsonValue,
+        replay_digest_hex: Option<&str>,
+    ) -> Vec<String> {
         let mut out = Vec::new();
         let mut referenced_runs = BTreeSet::new();
         collect_referenced_run_ids(rec, &mut referenced_runs);
@@ -599,7 +603,9 @@ impl SecretWordIndexRegistry {
             .and_then(|d| cas.get_verified_receipt(to_admit_digest(d)).ok())
             .or_else(|| {
                 let bid = BehaviorId::from_hex(bid_hex).ok()?;
-                let head = cas.read_head(&HeadSlot::App(to_admit_behavior_id(bid))).ok()??;
+                let head = cas
+                    .read_head(&HeadSlot::App(to_admit_behavior_id(bid)))
+                    .ok()??;
                 cas.get_verified_receipt(head.record_digest).ok()
             });
         let Some(receipt) = receipt_opt else {
@@ -616,7 +622,7 @@ impl SecretWordIndexRegistry {
         };
         let spec_src = String::from_utf8(spec_bytes).ok();
         let scrubber =
-            wrela_serve::SecretScrubber::from_checked_spec(&checked, spec_src.as_deref());
+            wrela_sidecars::SecretScrubber::from_checked_spec(&checked, spec_src.as_deref());
         let mut set = BTreeSet::new();
         set.extend(checked.secret_word_indices().iter().copied());
         set.extend(scrubber.secret_word_indices());
@@ -827,8 +833,7 @@ pub fn export_obs_feed(
             let mut allocated = None;
             for _ in 0..64 {
                 let seq = next_scratch_seq();
-                let candidate =
-                    scratch_root.join(format!("{prefix}_{}_{seq}", std::process::id()));
+                let candidate = scratch_root.join(format!("{prefix}_{}_{seq}", std::process::id()));
                 match fs::create_dir(&candidate) {
                     Ok(()) => {
                         allocated = Some(candidate);
@@ -862,18 +867,17 @@ pub fn export_obs_feed(
     let replays_ndjson_path = export_dir.join("replays.ndjson");
     let probe_fixtures_path = export_dir.join("probe_fixtures.json");
 
-    atomic_write(&bundle_path, bundle.to_pretty_string().as_bytes())
-        .map_err(|e| format!("failed to write obs feed bundle {}: {e}", bundle_path.display()))?;
+    atomic_write(&bundle_path, bundle.to_pretty_string().as_bytes()).map_err(|e| {
+        format!(
+            "failed to write obs feed bundle {}: {e}",
+            bundle_path.display()
+        )
+    })?;
     atomic_write(
         &divergences_ndjson_path,
         encode_ndjson_lines(&exported_diffs).as_bytes(),
     )
-    .map_err(|e| {
-        format!(
-            "failed to write {}: {e}",
-            divergences_ndjson_path.display()
-        )
-    })?;
+    .map_err(|e| format!("failed to write {}: {e}", divergences_ndjson_path.display()))?;
     atomic_write(
         &replays_ndjson_path,
         encode_ndjson_lines(&exported_replays).as_bytes(),

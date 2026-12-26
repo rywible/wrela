@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use wrela_admit::cas::CasStore;
 use wrela_admit::json::JsonValue;
-use wrela_serve::DEFAULT_TELEMETRY_DIR;
+use wrela_sidecars::DEFAULT_TELEMETRY_DIR;
 use wrela_spec::Digest;
 
 /// Default refresh interval for `wrela obs top --watch` (1 second).
@@ -40,11 +40,10 @@ pub const DEFAULT_WATCH_INTERVAL_MS: u64 = 1_000;
 pub const MIN_WATCH_INTERVAL_MS: u64 = 25;
 
 pub use diff::{
-    CapturedEffect, CapturedRunEvent, CostVecDeltaSummary, CriticScoreSummary,
-    LatencyDeltaSummary, ShadowPairScorecard, ShadowScorecard, build_shadow_scorecard,
-    cmd_diff_shadow, compare_captured_files, compare_captured_streams,
-    compare_live_specs_on_events, compare_live_specs_on_events_with_secret_fields,
-    compare_telemetry_runs,
+    CapturedEffect, CapturedRunEvent, CostVecDeltaSummary, CriticScoreSummary, LatencyDeltaSummary,
+    ShadowPairScorecard, ShadowScorecard, build_shadow_scorecard, cmd_diff_shadow,
+    compare_captured_files, compare_captured_streams, compare_live_specs_on_events,
+    compare_live_specs_on_events_with_secret_fields, compare_telemetry_runs,
 };
 pub use feed::{
     DEFAULT_DERIVED_PROCGEN_SEED_COUNT, DEFAULT_RESERVED_HELD_OUT_SEEDS, FeedExportOptions,
@@ -391,9 +390,8 @@ fn parse_secret_overrides(raw_flags: &[String]) -> Result<ParsedSecretOverrides,
                     "invalid --secret-override '{trimmed}' (expected <idx=u64> or arg:<event_idx>:<arg_idx>=<u64>)"
                 ));
             };
-            let val = parse_u64_token(rhs).map_err(|e| {
-                format!("invalid value in --secret-override '{trimmed}': {e}")
-            })?;
+            let val = parse_u64_token(rhs)
+                .map_err(|e| format!("invalid value in --secret-override '{trimmed}': {e}"))?;
             let lhs_trim = lhs.trim();
             if let Some(arg_spec) = lhs_trim.strip_prefix("arg:") {
                 let (ev_idx, arg_idx) = if let Some((ev_s, arg_s)) = arg_spec.split_once(':') {
@@ -498,9 +496,10 @@ fn parse_procgen_base_spec(raw: &str) -> Result<(u64, usize), String> {
     let s = raw.trim();
     let (base_s, count) = match s.split_once(':') {
         Some((b, c)) => {
-            let cnt = c.trim().parse::<usize>().map_err(|e| {
-                format!("invalid count in --held-out-procgen-base '{raw}': {e}")
-            })?;
+            let cnt = c
+                .trim()
+                .parse::<usize>()
+                .map_err(|e| format!("invalid count in --held-out-procgen-base '{raw}': {e}"))?;
             if cnt == 0 {
                 return Err(format!(
                     "--held-out-procgen-base '{raw}' count must be >= 1"
@@ -544,7 +543,12 @@ fn cmd_obs_feed(args: &[String], repo_root: &Path, cas: &CasStore) -> Result<(),
             "--cas",
             "--root",
         ],
-        &["--keep-scratch", "--strip-held-out", "--only-divergences", "--json"],
+        &[
+            "--keep-scratch",
+            "--strip-held-out",
+            "--only-divergences",
+            "--json",
+        ],
     )?;
     let layout = resolve_layout(&f, repo_root, cas)?;
 

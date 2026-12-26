@@ -11,7 +11,7 @@ use wrela_admit::kernel_id::{CoreKernelId, TargetConeId};
 use wrela_admit::sha256::sha256 as admit_sha256;
 use wrela_dst::*;
 use wrela_policy::bridge::{to_admit_behavior_id, to_admit_deploy_id};
-use wrela_serve::validate_state_domain;
+use wrela_sidecars::validate_state_domain;
 use wrela_spec::{CheckedSpec, check_bytes};
 
 static DST_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -19,10 +19,7 @@ const DEFAULTS: &[u8] = include_bytes!("../../../wrela/defaults.wrela");
 
 fn temp_dir(tag: &str) -> PathBuf {
     let seq = DST_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-    let d = std::env::temp_dir().join(format!(
-        "wrela_dst_{tag}_{}_{seq}",
-        std::process::id()
-    ));
+    let d = std::env::temp_dir().join(format!("wrela_dst_{tag}_{}_{seq}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
     d
@@ -199,24 +196,53 @@ fn admit_binary(
         wrela_admit::cas::atomic_write(&cas.object_path(d), b).unwrap();
         d
     };
-    let write_head = |slot: &wrela_admit::cas::HeadSlot, target: wrela_admit::sha256::Digest, reason: &str| {
-        let rec = wrela_admit::cas::InstallRecord {
-            schema_version: 2, kind: slot.kind(), slot: slot.canonical_slot_key(),
-            target_digest: target, prev_record_digest: None, core_kernel_id: kid, target_cone_id: TargetConeId::empty(), reason: reason.into(),
+    let write_head =
+        |slot: &wrela_admit::cas::HeadSlot, target: wrela_admit::sha256::Digest, reason: &str| {
+            let rec = wrela_admit::cas::InstallRecord {
+                schema_version: 2,
+                kind: slot.kind(),
+                slot: slot.canonical_slot_key(),
+                target_digest: target,
+                prev_record_digest: None,
+                core_kernel_id: kid,
+                target_cone_id: TargetConeId::empty(),
+                reason: reason.into(),
+            };
+            let rd = write_obj(&rec.to_json().to_canonical_string().into_bytes());
+            wrela_admit::cas::atomic_write(
+                &cas.head_path(slot),
+                wrela_admit::cas::ChecksummedHead::new(&slot.canonical_slot_key(), rd)
+                    .to_json()
+                    .to_pretty_string()
+                    .as_bytes(),
+            )
+            .unwrap();
         };
-        let rd = write_obj(&rec.to_json().to_canonical_string().into_bytes());
-        wrela_admit::cas::atomic_write(&cas.head_path(slot), wrela_admit::cas::ChecksummedHead::new(&slot.canonical_slot_key(), rd).to_json().to_pretty_string().as_bytes()).unwrap();
-    };
     write_obj(bin_bytes.as_slice());
     write_obj(spec_bytes);
     write_obj(&receipt.body.canonical_json_bytes());
-    wrela_admit::cas::atomic_write(&cas.receipt_path(receipt.receipt_id), receipt.to_json().to_pretty_string().as_bytes()).unwrap();
+    wrela_admit::cas::atomic_write(
+        &cas.receipt_path(receipt.receipt_id),
+        receipt.to_json().to_pretty_string().as_bytes(),
+    )
+    .unwrap();
     let bid = receipt.body.behavior_id.unwrap();
     let mut arch = wrela_admit::cas::MapElitesArchive::new();
-    arch.record(receipt.body.niche, receipt.body.to_candidate_metrics(receipt.receipt_id));
+    arch.record(
+        receipt.body.niche,
+        receipt.body.to_candidate_metrics(receipt.receipt_id),
+    );
     let ab = write_obj(&arch.to_json().to_canonical_string().into_bytes());
-    write_head(&wrela_admit::cas::HeadSlot::Archive(bid), ab, "fixture archive");
-    write_head(&wrela_admit::cas::HeadSlot::App(bid), receipt.receipt_id, "fixture app");
+    write_head(
+        &wrela_admit::cas::HeadSlot::Archive(bid),
+        ab,
+        "fixture archive",
+    );
+    write_head(
+        &wrela_admit::cas::HeadSlot::App(bid),
+        receipt.receipt_id,
+        "fixture app",
+    );
 }
 
 #[test]
@@ -257,10 +283,7 @@ fn dst_reproducible_seeded_replay_with_faults_and_crash_recovery() {
     assert!(r1.pre_fsync_crashes + r1.post_fsync_crashes > 0);
     assert!(r1.invariants_checked >= r1.executed);
 
-    let cfg_other = DstConfig {
-        seed: 9999,
-        ..cfg
-    };
+    let cfg_other = DstConfig { seed: 9999, ..cfg };
     let r3 = run_dst(&checked, &cas, kid, &cfg_other).expect("different-seed DST must succeed");
     assert_ne!(r1.trace_digest, r3.trace_digest);
     assert_eq!(
@@ -417,7 +440,13 @@ fn audit_m7_l10_real_lowered_invariants_ephemeral_bal_and_splitmix_u64_max() {
         enc_addi(12, 0, 0),
         RET,
     ];
-    admit_binary(&cas_comp, &comp_checked, custom_comp.as_bytes(), &id_words, kid);
+    admit_binary(
+        &cas_comp,
+        &comp_checked,
+        custom_comp.as_bytes(),
+        &id_words,
+        kid,
+    );
     run_dst(
         &comp_checked,
         &cas_comp,

@@ -7,7 +7,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use wrela_admit::cas::{atomic_write, maybe_decompress_zstd, reject_path_overlapping_cas, zstd_compress};
+use wrela_admit::cas::{
+    atomic_write, maybe_decompress_zstd, reject_path_overlapping_cas, zstd_compress,
+};
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_spec::{Digest, sha256};
 
@@ -21,7 +23,7 @@ pub const DEFAULT_MAX_SIZE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const REDACTED_MARKER: &str = "[REDACTED]";
 
 /// Canonical redaction replacement written by `wrela-serve` for Core #3 `secret` fields.
-pub const REDACTED_SECRET_MARKER: &str = wrela_serve::REDACTED_SECRET_MARKER;
+pub const REDACTED_SECRET_MARKER: &str = wrela_sidecars::REDACTED_SECRET_MARKER;
 
 /// Returns `true` when `s` is a recognized canonical redaction marker
 /// (`"[REDACTED]"` or `"[REDACTED_SECRET]"`).
@@ -166,8 +168,8 @@ impl TelemetryDiskUsage {
         if max_size_bytes == 0 {
             if self.total_bytes == 0 { 0 } else { 10_000 }
         } else {
-            let scaled = (self.total_bytes as u128).saturating_mul(10_000)
-                / (max_size_bytes as u128);
+            let scaled =
+                (self.total_bytes as u128).saturating_mul(10_000) / (max_size_bytes as u128);
             u64::try_from(scaled).unwrap_or(u64::MAX)
         }
     }
@@ -191,10 +193,7 @@ impl TelemetryDiskUsage {
             ("usage_bps", JsonValue::Uint(usage_bps)),
             ("usage_pct", JsonValue::Str(format_bps_pct(usage_bps))),
             ("headroom_bps", JsonValue::Uint(headroom_bps)),
-            (
-                "headroom_pct",
-                JsonValue::Str(format_bps_pct(headroom_bps)),
-            ),
+            ("headroom_pct", JsonValue::Str(format_bps_pct(headroom_bps))),
             (
                 "over_cap",
                 JsonValue::Bool(self.total_bytes > max_size_bytes),
@@ -407,7 +406,11 @@ impl TelemetryLayout {
     }
 
     /// Atomically writes one run manifest at `runs/<run_id>.json` (scrubbing secrets).
-    pub fn write_run_manifest(&self, run_id: &str, manifest: &JsonValue) -> Result<PathBuf, String> {
+    pub fn write_run_manifest(
+        &self,
+        run_id: &str,
+        manifest: &JsonValue,
+    ) -> Result<PathBuf, String> {
         if run_id.is_empty()
             || run_id.contains('/')
             || run_id.contains('\\')
@@ -434,12 +437,11 @@ impl TelemetryLayout {
         for entry_res in fs::read_dir(&dir)
             .map_err(|e| format!("failed to read telemetry runs dir {}: {e}", dir.display()))?
         {
-            let entry = entry_res
-                .map_err(|e| format!("failed to read telemetry runs entry: {e}"))?;
+            let entry =
+                entry_res.map_err(|e| format!("failed to read telemetry runs entry: {e}"))?;
             let path = entry.path();
-            let meta = fs::symlink_metadata(&path).map_err(|e| {
-                format!("failed to inspect run manifest {}: {e}", path.display())
-            })?;
+            let meta = fs::symlink_metadata(&path)
+                .map_err(|e| format!("failed to inspect run manifest {}: {e}", path.display()))?;
             if meta.file_type().is_symlink() {
                 return Err(format!(
                     "refusing symlink in telemetry runs directory: {}",
@@ -662,9 +664,8 @@ impl TelemetryLayout {
         {
             let entry = entry_res.map_err(|e| format!("failed to read replays entry: {e}"))?;
             let path = entry.path();
-            let meta = fs::symlink_metadata(&path).map_err(|e| {
-                format!("failed to inspect replay entry {}: {e}", path.display())
-            })?;
+            let meta = fs::symlink_metadata(&path)
+                .map_err(|e| format!("failed to inspect replay entry {}: {e}", path.display()))?;
             if meta.file_type().is_symlink() {
                 return Err(format!(
                     "refusing symlink in telemetry replays directory: {}",
@@ -719,14 +720,11 @@ impl TelemetryLayout {
 
         // Account for any other regular files and subdirectories in telemetry root (including `.tmp`).
         if self.root.is_dir() {
-            for entry_res in fs::read_dir(&self.root).map_err(|e| {
-                format!(
-                    "failed to read telemetry dir {}: {e}",
-                    self.root.display()
-                )
-            })? {
-                let entry = entry_res
-                    .map_err(|e| format!("failed to read telemetry entry: {e}"))?;
+            for entry_res in fs::read_dir(&self.root)
+                .map_err(|e| format!("failed to read telemetry dir {}: {e}", self.root.display()))?
+            {
+                let entry =
+                    entry_res.map_err(|e| format!("failed to read telemetry entry: {e}"))?;
                 let path = entry.path();
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if matches!(
@@ -735,9 +733,8 @@ impl TelemetryLayout {
                 ) {
                     continue;
                 }
-                let meta = fs::symlink_metadata(&path).map_err(|e| {
-                    format!("failed to inspect {}: {e}", path.display())
-                })?;
+                let meta = fs::symlink_metadata(&path)
+                    .map_err(|e| format!("failed to inspect {}: {e}", path.display()))?;
                 if meta.file_type().is_symlink() {
                     return Err(format!(
                         "refusing symlink in telemetry directory: {}",
@@ -800,8 +797,8 @@ impl TelemetryLayout {
             }
             reject_symlink_dir(&dir, kind_label)?;
             let mut entries = Vec::new();
-            for entry_res in fs::read_dir(&dir)
-                .map_err(|e| format!("failed to read {}: {e}", dir.display()))?
+            for entry_res in
+                fs::read_dir(&dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?
             {
                 let entry = entry_res.map_err(|e| format!("failed to read dir entry: {e}"))?;
                 let path = entry.path();
@@ -834,7 +831,10 @@ impl TelemetryLayout {
                 if expired {
                     if !dry_run {
                         fs::remove_file(&path).map_err(|e| {
-                            format!("failed to remove expired telemetry file {}: {e}", path.display())
+                            format!(
+                                "failed to remove expired telemetry file {}: {e}",
+                                path.display()
+                            )
                         })?;
                     }
                     files_removed += 1;
@@ -883,7 +883,10 @@ impl TelemetryLayout {
                 if expired {
                     if !dry_run {
                         fs::remove_file(&path).map_err(|e| {
-                            format!("failed to remove expired telemetry file {}: {e}", path.display())
+                            format!(
+                                "failed to remove expired telemetry file {}: {e}",
+                                path.display()
+                            )
                         })?;
                     }
                     files_removed += 1;
@@ -1185,8 +1188,8 @@ fn collect_extra_subdir_files(
 ) -> Result<(), String> {
     let mut stack = vec![(dir.to_path_buf(), rel_prefix.to_string())];
     while let Some((cur, prefix)) = stack.pop() {
-        for entry_res in fs::read_dir(&cur)
-            .map_err(|e| format!("failed to read {}: {e}", cur.display()))?
+        for entry_res in
+            fs::read_dir(&cur).map_err(|e| format!("failed to read {}: {e}", cur.display()))?
         {
             let entry = entry_res.map_err(|e| format!("failed to read dir entry: {e}"))?;
             let path = entry.path();
@@ -1448,8 +1451,8 @@ fn collect_secret_leaks(val: &JsonValue, path: &str, out: &mut Vec<String>) {
                     is_secret_key(k)
                 };
                 if must_be_redacted {
-                    let is_safe = matches!(v, JsonValue::Null)
-                        || v.as_str().is_some_and(is_redacted_marker);
+                    let is_safe =
+                        matches!(v, JsonValue::Null) || v.as_str().is_some_and(is_redacted_marker);
                     if !is_safe {
                         out.push(format!(
                             "{child_path}: unredacted secret field (expected {REDACTED_MARKER} or {REDACTED_SECRET_MARKER})"
@@ -1555,8 +1558,7 @@ fn collect_secret_index_leaks(
                     && let Some(arr) = v.as_array()
                 {
                     for (eidx, entry) in arr.iter().enumerate() {
-                        if let Some(widx_u64) =
-                            entry.get("word_index").and_then(JsonValue::as_u64)
+                        if let Some(widx_u64) = entry.get("word_index").and_then(JsonValue::as_u64)
                             && let Ok(widx) = usize::try_from(widx_u64)
                             && secret_word_indices.contains(&widx)
                         {
@@ -1617,7 +1619,13 @@ pub fn find_unredacted_secret_index_leaks(
         return Vec::new();
     }
     let mut leaks = Vec::new();
-    collect_secret_index_leaks(val, "$", secret_word_indices, secret_arg_indices, &mut leaks);
+    collect_secret_index_leaks(
+        val,
+        "$",
+        secret_word_indices,
+        secret_arg_indices,
+        &mut leaks,
+    );
     leaks
 }
 
@@ -1656,8 +1664,7 @@ fn encode_zst_ndjson_bytes(records: &[JsonValue]) -> Result<Vec<u8>, String> {
 /// and atomically writes `path`.
 pub fn write_zst_ndjson_file(path: &Path, records: &[JsonValue]) -> Result<(), String> {
     let compressed = encode_zst_ndjson_bytes(records)?;
-    atomic_write(path, &compressed)
-        .map_err(|e| format!("failed to write {}: {e}", path.display()))
+    atomic_write(path, &compressed).map_err(|e| format!("failed to write {}: {e}", path.display()))
 }
 
 /// Transparently reads both real zstd-compressed and plain UTF-8 NDJSON from `path`
@@ -1677,8 +1684,8 @@ pub fn read_ndjson_file(path: &Path) -> Result<Vec<JsonValue>, String> {
             return Err(format!("failed to inspect {}: {e}", path.display()));
         }
     }
-    let raw_bytes = fs::read(path)
-        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let raw_bytes =
+        fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     let decompressed = maybe_decompress_zstd(&raw_bytes)
         .map_err(|e| format!("failed to decompress {}: {e}", path.display()))?;
     let text = std::str::from_utf8(&decompressed)

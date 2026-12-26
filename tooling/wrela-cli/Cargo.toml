@@ -16,7 +16,8 @@ path = "src/main.rs"
 wrela-spec = { path = "../wrela-spec" }
 wrela-admit = { path = "../../tcb/wrela-admit" }
 wrela-policy = { path = "../wrela-policy" }
-wrela-serve = { path = "../../crates/wrela-serve" }
+wrela-serve-core = { path = "../../runtime/wrela-serve-core" }
+wrela-sidecars = { path = "../wrela-sidecars" }
 wrela-dst = { path = "../wrela-dst" }
 wrela-obs = { path = "../wrela-obs" }
 

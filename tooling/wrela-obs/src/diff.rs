@@ -19,7 +19,7 @@ use wrela_admit::json::JsonValue;
 use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
 use wrela_policy::bridge::{to_admit_behavior_id, to_admit_deploy_id, to_spec_cost_vec};
 use wrela_policy::policy::{DominanceVerdict, compare_runtime_cost};
-use wrela_serve::{
+use wrela_sidecars::{
     DEFAULT_TELEMETRY_DIR, REDACTED_SECRET_MARKER, SecretScrubber, default_init_state,
     parse_secret_fields_csv, validate_state_domain_with_scrubber,
 };
@@ -189,10 +189,7 @@ impl CapturedRunEvent {
                     "captured event record #{fallback_seq} missing required per-event 'decision' or 'status' field"
                 )
             })?;
-        let reply = val
-            .get("reply")
-            .cloned()
-            .unwrap_or(JsonValue::Null);
+        let reply = val.get("reply").cloned().unwrap_or(JsonValue::Null);
         let effects = match val.get("effects").or_else(|| val.get("dispatched_effects")) {
             Some(JsonValue::Array(arr)) => arr
                 .iter()
@@ -215,7 +212,8 @@ impl CapturedRunEvent {
             .or_else(|| val.get("cost_vec"))
             .or_else(|| val.get("cost"))
             .and_then(parse_cost_vec_obj);
-        let critic_score = extract_critic_score(val.get("critic_score").or_else(|| val.get("critic")));
+        let critic_score =
+            extract_critic_score(val.get("critic_score").or_else(|| val.get("critic")));
         let replay_digest = val
             .get("replay_digest")
             .and_then(JsonValue::as_str)
@@ -934,10 +932,8 @@ pub fn build_shadow_scorecard(
                     .and_then(JsonValue::as_array)
                     .is_some_and(|arr| {
                         arr.iter().any(|entry| {
-                            let is_redacted = entry
-                                .get("redacted")
-                                .and_then(JsonValue::as_bool)
-                                == Some(true);
+                            let is_redacted =
+                                entry.get("redacted").and_then(JsonValue::as_bool) == Some(true);
                             if is_redacted {
                                 return false;
                             }
@@ -1252,7 +1248,11 @@ fn load_per_event_records_from_run(
             }
         }
         if !replay_events.is_empty() {
-            replay_events.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.replay_digest.cmp(&b.replay_digest)));
+            replay_events.sort_by(|a, b| {
+                a.seq
+                    .cmp(&b.seq)
+                    .then_with(|| a.replay_digest.cmp(&b.replay_digest))
+            });
             return Ok(replay_events);
         }
     }
@@ -1437,7 +1437,12 @@ fn compare_live_specs_on_events_impl(
     }
 
     let p_ver = cas
-        .resolve_verified_app_binary(to_admit_behavior_id(primary_spec.behavior_id), None, kernel_id, repo_root)
+        .resolve_verified_app_binary(
+            to_admit_behavior_id(primary_spec.behavior_id),
+            None,
+            kernel_id,
+            repo_root,
+        )
         .map_err(|e| {
             format!(
                 "failed to load verified primary binary '{}': {e}",
@@ -1445,7 +1450,12 @@ fn compare_live_specs_on_events_impl(
             )
         })?;
     let s_ver = cas
-        .resolve_verified_app_binary(to_admit_behavior_id(shadow_spec.behavior_id), None, kernel_id, repo_root)
+        .resolve_verified_app_binary(
+            to_admit_behavior_id(shadow_spec.behavior_id),
+            None,
+            kernel_id,
+            repo_root,
+        )
         .map_err(|e| {
             format!(
                 "failed to load verified shadow binary '{}': {e}",
@@ -1522,20 +1532,22 @@ fn compare_live_specs_on_events_impl(
         }
         None => default_init_state(shadow_spec.state_fields()),
     };
-    validate_state_domain_with_scrubber(&primary_spec.lowered, &p_state, &union_scrubber)
-        .map_err(|e| {
+    validate_state_domain_with_scrubber(&primary_spec.lowered, &p_state, &union_scrubber).map_err(
+        |e| {
             format!(
                 "primary '{}' initial state domain validation failed: {e}",
                 primary_spec.name()
             )
-        })?;
-    validate_state_domain_with_scrubber(&shadow_spec.lowered, &s_state, &union_scrubber)
-        .map_err(|e| {
+        },
+    )?;
+    validate_state_domain_with_scrubber(&shadow_spec.lowered, &s_state, &union_scrubber).map_err(
+        |e| {
             format!(
                 "shadow '{}' initial state domain validation failed: {e}",
                 shadow_spec.name()
             )
-        })?;
+        },
+    )?;
 
     let p_max_eff = primary_spec.max_effects() as usize;
     let s_max_eff = shadow_spec.max_effects() as usize;
@@ -1708,10 +1720,7 @@ pub fn cmd_diff_shadow(args: &[String], repo_root: &Path, cas: &CasStore) -> Res
             .map_err(|e| format!("shadow spec check failed: {e}"))?;
         let kid = core_kernel_identity_digest(repo_root).map_err(|e| e.to_string())?;
         let events = read_ndjson_file(Path::new(events_path))?;
-        let init_state = f
-            .flag_str("--init-state")
-            .map(parse_u64_csv)
-            .transpose()?;
+        let init_state = f.flag_str("--init-state").map(parse_u64_csv).transpose()?;
         compare_live_specs_on_events_impl(
             &p_checked,
             &s_checked,
@@ -1805,10 +1814,7 @@ fn parse_captured_events(raw: &[JsonValue]) -> Result<Vec<CapturedRunEvent>, Str
         .collect()
 }
 
-fn compare_effect_sequences(
-    primary: &[CapturedEffect],
-    shadow: &[CapturedEffect],
-) -> (bool, bool) {
+fn compare_effect_sequences(primary: &[CapturedEffect], shadow: &[CapturedEffect]) -> (bool, bool) {
     if primary == shadow {
         return (false, false);
     }
@@ -1877,7 +1883,10 @@ fn parse_event_for_spec(val: &JsonValue, spec: &CheckedSpec) -> Result<(u64, [u6
     let mut args = [0u64; 3];
     if let Some(arr) = val.get("args").and_then(JsonValue::as_array) {
         if arr.len() > 3 {
-            return Err(format!("event 'args' accepts at most 3 u64s, got {}", arr.len()));
+            return Err(format!(
+                "event 'args' accepts at most 3 u64s, got {}",
+                arr.len()
+            ));
         }
         for (i, item) in arr.iter().enumerate() {
             args[i] = item

@@ -2,8 +2,9 @@
 resolver = "2"
 members = [
     "tcb/wrela-admit",
+    "runtime/wrela-serve-core",
     "tooling/wrela-spec",
-    "crates/wrela-serve",
+    "tooling/wrela-sidecars",
     "tooling/wrela-policy",
     "tooling/wrela-dst",
     "tooling/wrela-obs",

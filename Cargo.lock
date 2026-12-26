@@ -14,7 +14,8 @@ dependencies = [
  "wrela-dst",
  "wrela-obs",
  "wrela-policy",
- "wrela-serve",
+ "wrela-serve-core",
+ "wrela-sidecars",
  "wrela-spec",
 ]
 
@@ -24,7 +25,7 @@ version = "0.1.0"
 dependencies = [
  "wrela-admit",
  "wrela-policy",
- "wrela-serve",
+ "wrela-sidecars",
  "wrela-spec",
 ]
 
@@ -35,7 +36,7 @@ dependencies = [
  "wrela-admit",
  "wrela-dst",
  "wrela-policy",
- "wrela-serve",
+ "wrela-sidecars",
  "wrela-spec",
 ]
 
@@ -48,10 +49,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "wrela-serve"
+name = "wrela-serve-core"
 version = "0.1.0"
 dependencies = [
  "wrela-admit",
+]
+
+[[package]]
+name = "wrela-sidecars"
+version = "0.1.0"
+dependencies = [
+ "wrela-admit",
+ "wrela-serve-core",
  "wrela-spec",
 ]
 

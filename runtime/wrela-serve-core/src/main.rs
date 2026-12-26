@@ -1,0 +1,206 @@
+#![forbid(unsafe_code)]
+
+//! Standalone Tier 1 `wrela-serve-core` execution micro-runner binary.
+
+use std::env;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use wrela_admit::cas::CasStore;
+use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
+use wrela_admit::sha256::Digest;
+use wrela_serve_core::{
+    CapabilityManifest, MachineRuntimeMeta, NonBlockingTcpSink, ServeCoreConfig, ServeCoreRuntime,
+    parse_secret_fields_csv,
+};
+#[cfg(unix)]
+use wrela_serve_core::{NonBlockingPipeSink, NonBlockingUnixSink};
+
+fn parse_u64_csv(raw: &str) -> Result<Vec<u64>, String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return Ok(Vec::new());
+    }
+    t.split(',')
+        .map(|p| {
+            let s = p.trim();
+            if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                u64::from_str_radix(hex, 16).map_err(|e| format!("invalid hex U64 '{s}': {e}"))
+            } else {
+                s.parse::<u64>()
+                    .map_err(|e| format!("invalid U64 '{s}': {e}"))
+            }
+        })
+        .collect()
+}
+
+fn run(args: &[String]) -> Result<(), String> {
+    if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
+        eprintln!(
+            "usage: wrela-serve-core --meta <meta.json> --caps <caps.json> [--cas <dir>] [--root <dir>] [--kernel-id <hex>] [--receipt <hex>] [--state-file <json>] [--init-state <csv>] [--out-log <ndjson>] [--secret-fields <csv>] [--sidecar-tcp <addr>]... [--sidecar-unix <path>]... [--sidecar-pipe <path>]... (--events <ndjson> | --tcp <127.0.0.1:port>) [--max-events <n>] [--allow-budget-mismatch] [--json]"
+        );
+        return Ok(());
+    }
+    let (mut meta_path, mut caps_path, mut cas_dir, mut root_dir) = (None, None, None, None);
+    let (mut kid_hex, mut receipt_hex, mut state_file, mut init_csv) = (None, None, None, None);
+    let (mut out_log, mut events_path, mut tcp_addr, mut max_events) = (None, None, None, None);
+    let (mut s_tcps, mut s_unixs, mut s_pipes, mut sec_fields) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut allow_bm, mut json_out, mut i) = (false, false, 0usize);
+
+    while i < args.len() {
+        let (flag, inline) = match args[i].split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (args[i].as_str(), None),
+        };
+        let val = |idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline {
+                *idx += 1;
+                Ok(v.into())
+            } else {
+                let v = args
+                    .get(*idx + 1)
+                    .ok_or_else(|| format!("flag '{flag}' requires a value"))?;
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+        match flag {
+            "--meta" => meta_path = Some(PathBuf::from(val(&mut i)?)),
+            "--caps" => caps_path = Some(PathBuf::from(val(&mut i)?)),
+            "--cas" => cas_dir = Some(PathBuf::from(val(&mut i)?)),
+            "--root" => root_dir = Some(PathBuf::from(val(&mut i)?)),
+            "--kernel-id" => kid_hex = Some(val(&mut i)?),
+            "--receipt" => receipt_hex = Some(val(&mut i)?),
+            "--state-file" => state_file = Some(PathBuf::from(val(&mut i)?)),
+            "--init-state" => init_csv = Some(val(&mut i)?),
+            "--out-log" => out_log = Some(PathBuf::from(val(&mut i)?)),
+            "--events" => events_path = Some(PathBuf::from(val(&mut i)?)),
+            "--tcp" => tcp_addr = Some(val(&mut i)?),
+            "--max-events" => {
+                let n = val(&mut i)?
+                    .parse::<u64>()
+                    .map_err(|e| format!("invalid --max-events: {e}"))?;
+                if n == 0 {
+                    return Err("--max-events must be >= 1".into());
+                }
+                max_events = Some(n);
+            }
+            "--secret-fields" => sec_fields.extend(parse_secret_fields_csv(&val(&mut i)?)?),
+            "--sidecar-tcp" => s_tcps.push(val(&mut i)?),
+            "--sidecar-unix" => s_unixs.push(PathBuf::from(val(&mut i)?)),
+            "--sidecar-pipe" => s_pipes.push(PathBuf::from(val(&mut i)?)),
+            "--allow-budget-mismatch" => {
+                allow_bm = true;
+                i += 1;
+            }
+            "--json" => {
+                json_out = true;
+                i += 1;
+            }
+            other => return Err(format!("unknown argument '{other}'")),
+        }
+    }
+
+    if events_path.is_some() == tcp_addr.is_some() {
+        return Err("specify exactly one of --events <ndjson> or --tcp <127.0.0.1:port>".into());
+    }
+    let mut meta =
+        MachineRuntimeMeta::from_file(&meta_path.ok_or("missing required --meta <meta.json>")?)?;
+    for idx in sec_fields {
+        meta.secret_mask.word_indices.insert(idx);
+    }
+    let manifest =
+        CapabilityManifest::from_file(&caps_path.ok_or("missing required --caps <caps.json>")?)?;
+    let root =
+        root_dir.unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let cas = CasStore::new(cas_dir.unwrap_or_else(|| root.join(".cas")));
+    let kernel_id = match kid_hex {
+        Some(h) => CoreKernelId::from_hex(&h).map_err(|e| format!("invalid --kernel-id: {e}"))?,
+        None => core_kernel_identity_digest(&root).map_err(|e| e.to_string())?,
+    };
+    let receipt_id = receipt_hex
+        .as_deref()
+        .map(|h| Digest::from_hex(h).map_err(|e| format!("invalid --receipt: {e}")))
+        .transpose()?;
+    let init_state = init_csv.as_deref().map(parse_u64_csv).transpose()?;
+
+    let mut rt = ServeCoreRuntime::load(
+        meta,
+        manifest.clone(),
+        &cas,
+        kernel_id,
+        ServeCoreConfig {
+            state_file,
+            init_state,
+            out_log,
+            secret_base_fallback: None,
+            allow_budget_mismatch: allow_bm,
+            receipt_id,
+            repo_root: Some(root),
+        },
+    )?;
+    for a in &s_tcps {
+        rt.add_sidecar_sink(Box::new(NonBlockingTcpSink::connect_loopback(a)?));
+    }
+    #[cfg(unix)]
+    for p in &s_unixs {
+        rt.add_sidecar_sink(Box::new(NonBlockingUnixSink::connect_unix(p)?));
+    }
+    #[cfg(unix)]
+    for p in &s_pipes {
+        rt.add_sidecar_sink(Box::new(NonBlockingPipeSink::open_fifo(p)?));
+    }
+    #[cfg(not(unix))]
+    if !s_unixs.is_empty() || !s_pipes.is_empty() {
+        return Err("--sidecar-unix and --sidecar-pipe require Unix".into());
+    }
+
+    rt.emit_run_start();
+    if let Some(ev_path) = events_path {
+        let resps = rt.run_events_file(Path::new(&ev_path), max_events)?;
+        rt.emit_run_end();
+        let s = rt.summary();
+        if json_out {
+            println!("{}", s.to_json(Some(&resps)).to_pretty_string());
+        } else {
+            println!(
+                "serve-core '{}' complete: total={} accepted={} rejected={} capability_denials={} effects_dispatched={} durable_seq={} sidecar_emitted={} sidecar_dropped={}",
+                s.spec_name,
+                s.total_events,
+                s.accepted_events,
+                s.rejected_events,
+                s.capability_denials,
+                s.effects_dispatched,
+                s.durable_seq,
+                s.sidecar_emitted_frames,
+                s.sidecar_dropped_frames
+            );
+        }
+    } else if let Some(tcp) = tcp_addr {
+        let bind_addr = manifest.validate_tcp_bind(&tcp)?;
+        rt.run_tcp_server(bind_addr, max_events, |local_addr| {
+            println!("LISTENING {local_addr}");
+            std::io::stdout()
+                .flush()
+                .map_err(|e| format!("failed to flush stdout: {e}"))
+        })?;
+        rt.emit_run_end();
+        if json_out {
+            println!("{}", rt.summary().to_json(None).to_pretty_string());
+        }
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}

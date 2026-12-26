@@ -48,14 +48,17 @@ use wrela_policy::challenge::{
 };
 use wrela_policy::policy::evaluate_critic_eval_json;
 use wrela_policy::scratch::TempDirGuard;
-use wrela_serve::{
-    CapabilityManifest, ReplayCapturePolicy, SecretScrubber, ServeCliExtFlags, ServeConfig,
-    ServeOptions, ServeRuntime, ShadowTarget, TelemetryPolicy, TelemetrySink, TopologyBinding,
-    default_telemetry_dir, validate_state_domain,
+use wrela_serve_core::{CapabilityManifest, NonBlockingTcpSink};
+#[cfg(unix)]
+use wrela_serve_core::{NonBlockingPipeSink, NonBlockingUnixSink};
+use wrela_sidecars::{
+    ReplayCapturePolicy, SecretScrubber, ServeCliExtFlags, ServeConfig, ServeOptions, ServeRuntime,
+    ShadowTarget, TelemetryPolicy, TelemetrySink, TopologyBinding, default_telemetry_dir,
+    validate_state_domain,
 };
 use wrela_spec::{
     AuditZoom, BehaviorId, CheckedSpec, CostBound, DeployId, DeployTelemetryConfig, Digest,
-    LoweredSpec, LoweredExtendedSpec, MAX_PURE_ABI_ARGS, render_english_audit_zoomed, sha256,
+    LoweredExtendedSpec, LoweredSpec, MAX_PURE_ABI_ARGS, render_english_audit_zoomed, sha256,
 };
 
 use crate::admit_exec::{
@@ -190,7 +193,10 @@ fn cmd_check_spec(args: &[String]) -> Result<(), String> {
             ("kind", JsonValue::from(kind_str)),
             ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
             ("deploy_id", JsonValue::Str(checked.deploy_id.to_hex())),
-            ("representative_n", JsonValue::Uint(checked.representative_n())),
+            (
+                "representative_n",
+                JsonValue::Uint(checked.representative_n()),
+            ),
             (
                 "size_range",
                 JsonValue::Array(vec![JsonValue::Uint(min_n), JsonValue::Uint(max_n)]),
@@ -263,7 +269,10 @@ fn cmd_kernel_id(args: &[String]) -> Result<(), String> {
                     None => JsonValue::Null,
                 },
             ),
-            ("excluded_policy_path", JsonValue::from(EXCLUDED_POLICY_PATH)),
+            (
+                "excluded_policy_path",
+                JsonValue::from(EXCLUDED_POLICY_PATH),
+            ),
             (
                 "excluded_non_tcb_paths",
                 JsonValue::Array(
@@ -327,7 +336,14 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
 
     let lean_tools = resolve_lean_tools_via_admit(&root).ok();
-    let tools = ["qemu-riscv64", "bwrap", "lake", "lean", "leanexport", "zstd"];
+    let tools = [
+        "qemu-riscv64",
+        "bwrap",
+        "lake",
+        "lean",
+        "leanexport",
+        "zstd",
+    ];
     let mut tool_entries: Vec<(String, JsonValue)> = Vec::with_capacity(tools.len());
     let mut tool_digest_entries: Vec<(String, JsonValue)> = Vec::with_capacity(tools.len());
     for &t in &tools {
@@ -671,8 +687,8 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
 
     let allow_zkr = spec_allows_zkr(&checked);
     let bin_arg = f.req_str("--bin")?;
-    let (_, words) = read_program_file_with_zkr(Path::new(bin_arg), allow_zkr)
-        .map_err(|e| e.to_string())?;
+    let (_, words) =
+        read_program_file_with_zkr(Path::new(bin_arg), allow_zkr).map_err(|e| e.to_string())?;
     enforce_target_isa_on_v2(&checked, &words, composition_style, "admit")?;
 
     let cost_bound =
@@ -1041,9 +1057,9 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
 
     let specific_receipt = match f.flag_str("--receipt") {
-        Some(hex) => Some(
-            Digest::from_hex(hex).map_err(|e| format!("invalid --receipt digest: {e}"))?,
-        ),
+        Some(hex) => {
+            Some(Digest::from_hex(hex).map_err(|e| format!("invalid --receipt digest: {e}"))?)
+        }
         None => None,
     };
 
@@ -1064,8 +1080,8 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         Err(e) => return Err(e.to_string()),
     };
     let is_lifted = verified.receipt.body.kind == ReceiptKind::LiftAdmission;
-    let allow_zkr =
-        spec_allows_zkr(&checked) && verified.receipt.body.niche.isa_profile == IsaProfile::Rv64ImaZkr;
+    let allow_zkr = spec_allows_zkr(&checked)
+        && verified.receipt.body.niche.isa_profile == IsaProfile::Rv64ImaZkr;
 
     if !f.flag_bool("--allow-budget-mismatch")
         && verified.receipt.body.deploy_id != Some(to_admit_deploy_id(checked.deploy_id))
@@ -1161,9 +1177,18 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                     ("mode", JsonValue::from("pure")),
                     ("verified", JsonValue::Bool(true)),
                     ("lifted", JsonValue::Bool(is_lifted)),
-                    ("receipt_id", JsonValue::Str(verified.receipt.receipt_id.to_hex())),
-                    ("bin_digest", JsonValue::Str(verified.receipt.body.bin_digest.to_hex())),
-                    ("record_digest", JsonValue::Str(verified.record_digest.to_hex())),
+                    (
+                        "receipt_id",
+                        JsonValue::Str(verified.receipt.receipt_id.to_hex()),
+                    ),
+                    (
+                        "bin_digest",
+                        JsonValue::Str(verified.receipt.body.bin_digest.to_hex()),
+                    ),
+                    (
+                        "record_digest",
+                        JsonValue::Str(verified.record_digest.to_hex()),
+                    ),
                     ("lineage_len", JsonValue::from(verified.lineage_len)),
                     ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
                     ("out_is_array", JsonValue::Bool(p.out_is_array)),
@@ -1287,9 +1312,18 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                     ("mode", JsonValue::from(mode_str)),
                     ("verified", JsonValue::Bool(true)),
                     ("lifted", JsonValue::Bool(is_lifted)),
-                    ("receipt_id", JsonValue::Str(verified.receipt.receipt_id.to_hex())),
-                    ("bin_digest", JsonValue::Str(verified.receipt.body.bin_digest.to_hex())),
-                    ("record_digest", JsonValue::Str(verified.record_digest.to_hex())),
+                    (
+                        "receipt_id",
+                        JsonValue::Str(verified.receipt.receipt_id.to_hex()),
+                    ),
+                    (
+                        "bin_digest",
+                        JsonValue::Str(verified.receipt.body.bin_digest.to_hex()),
+                    ),
+                    (
+                        "record_digest",
+                        JsonValue::Str(verified.record_digest.to_hex()),
+                    ),
                     ("lineage_len", JsonValue::from(verified.lineage_len)),
                     ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
                     ("status", JsonValue::Uint(out.status)),
@@ -1436,8 +1470,12 @@ pub fn map_deploy_telemetry_policy(
             "on_reject" | "on_divergence_or_reject" => "on_divergence_or_reject",
             other => other,
         };
-        policy.replays = ReplayCapturePolicy::parse(mapped_replays)
-            .map_err(|e| format!("invalid deploy telemetry replays policy '{}': {e}", dt.replays))?;
+        policy.replays = ReplayCapturePolicy::parse(mapped_replays).map_err(|e| {
+            format!(
+                "invalid deploy telemetry replays policy '{}': {e}",
+                dt.replays
+            )
+        })?;
     }
     if !has_cli_sink {
         let sink_kind = dt.sink.trim();
@@ -1492,6 +1530,9 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
             "--init-state",
             "--out-log",
             "--telemetry-dir",
+            "--sidecar-tcp",
+            "--sidecar-unix",
+            "--sidecar-pipe",
             "--events",
             "--tcp",
             "--max-events",
@@ -1577,13 +1618,8 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         )?;
     }
     if let Some(ol) = f.flag_str("--out-log") {
-        let _ = reject_path_overlapping_any_cas(
-            Path::new(ol),
-            "--out-log",
-            cas.root(),
-            &root,
-            false,
-        )?;
+        let _ =
+            reject_path_overlapping_any_cas(Path::new(ol), "--out-log", cas.root(), &root, false)?;
     }
     telemetry_policy.validate_with_telemetry_dir(Some(cas.root()), Some(&telemetry_dir))?;
     telemetry_policy.validate_with_telemetry_dir(Some(&root.join(".cas")), Some(&telemetry_dir))?;
@@ -1643,6 +1679,19 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
 
     let mut runtime =
         ServeRuntime::load_with_options(checked, manifest.clone(), &cas, kernel_id, options)?;
+    for addr in f.flag_strs("--sidecar-tcp") {
+        runtime.add_sidecar_sink(Box::new(NonBlockingTcpSink::connect_loopback(addr)?));
+    }
+    #[cfg(unix)]
+    for path in f.flag_strs("--sidecar-unix") {
+        runtime.add_sidecar_sink(Box::new(NonBlockingUnixSink::connect_unix(Path::new(
+            path,
+        ))?));
+    }
+    #[cfg(unix)]
+    for path in f.flag_strs("--sidecar-pipe") {
+        runtime.add_sidecar_sink(Box::new(NonBlockingPipeSink::open_fifo(Path::new(path))?));
+    }
 
     if let Some(events_path) = events_opt {
         let responses = runtime.run_events_file(Path::new(events_path), max_events)?;
@@ -1655,7 +1704,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
             {
                 entries.push((
                     "shadow_mode".to_string(),
-                    JsonValue::from(wrela_serve::SHADOW_CAPTURE_ONLY_MODE),
+                    JsonValue::from(wrela_sidecars::SHADOW_CAPTURE_ONLY_MODE),
                 ));
                 entries.push((
                     "shadow_count".to_string(),
@@ -1768,13 +1817,8 @@ fn guard_obs_paths_against_any_cas(
 ) -> Result<(), String> {
     for flag in ["--telemetry-dir", "--out", "--scratch-dir"] {
         if let Some(raw) = extract_flag_value(args, flag, OBS_KNOWN_VALUE_FLAGS) {
-            let _ = reject_path_overlapping_any_cas(
-                Path::new(raw),
-                flag,
-                cas_root,
-                repo_root,
-                true,
-            )?;
+            let _ =
+                reject_path_overlapping_any_cas(Path::new(raw), flag, cas_root, repo_root, true)?;
         }
     }
     Ok(())
@@ -1873,11 +1917,7 @@ pub fn run_rv64_diff_runner_sandboxed(
     cfg.push_str(&format!("out_count {out_count}\n"));
     cfg.push_str("max_steps 1000000\n");
 
-    let mut bwrap_args: Vec<OsString> = vec![
-        "--ro-bind".into(),
-        "/".into(),
-        "/".into(),
-    ];
+    let mut bwrap_args: Vec<OsString> = vec!["--ro-bind".into(), "/".into(), "/".into()];
     for mask_dir in ["/home", "/root", "/run", "/run/user", "/var", "/tmp"] {
         if Path::new(mask_dir).exists() {
             bwrap_args.push("--size".into());
@@ -2005,7 +2045,12 @@ fn cmd_eval_bin(args: &[String]) -> Result<(), String> {
             "--max-effects",
             "--root",
         ],
-        &["--out-is-array", "--require-isa-oracle", "--allow-zkr", "--json"],
+        &[
+            "--out-is-array",
+            "--require-isa-oracle",
+            "--allow-zkr",
+            "--json",
+        ],
     )?;
     f.ensure_no_positionals("eval-bin")?;
     let root = resolve_repo_root(f.flag_str("--root"));
@@ -2273,9 +2318,7 @@ fn cmd_eval_bin(args: &[String]) -> Result<(), String> {
                     ("reply", JsonValue::Uint(out.reply)),
                     (
                         "post_state",
-                        JsonValue::Array(
-                            out.post_state.into_iter().map(JsonValue::Uint).collect(),
-                        ),
+                        JsonValue::Array(out.post_state.into_iter().map(JsonValue::Uint).collect()),
                     ),
                     ("effects", JsonValue::Array(effs_json)),
                     ("isa_checked", JsonValue::Bool(isa_out.is_some())),
@@ -2702,8 +2745,8 @@ fn prune_stale_runtime_cache(
     for entry_res in fs::read_dir(&cache_root)
         .map_err(|e| format!("failed to read {}: {e}", cache_root.display()))?
     {
-        let entry =
-            entry_res.map_err(|e| format!("failed to read entry in {}: {e}", cache_root.display()))?;
+        let entry = entry_res
+            .map_err(|e| format!("failed to read entry in {}: {e}", cache_root.display()))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         entries.push((name, entry.path()));
     }
@@ -2813,7 +2856,9 @@ fn cmd_recover(args: &[String]) -> Result<(), String> {
     let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
     let receipt_id = Digest::from_hex(f.req_str("--receipt")?)
         .map_err(|e| format!("invalid --receipt digest: {e}"))?;
-    let reason = f.flag_str("--reason").unwrap_or("explicit operator recovery");
+    let reason = f
+        .flag_str("--reason")
+        .unwrap_or("explicit operator recovery");
 
     let rec_digest = recover_app_via_admit(
         &root,

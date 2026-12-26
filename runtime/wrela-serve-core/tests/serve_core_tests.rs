@@ -1,0 +1,697 @@
+use std::fs;
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use wrela_admit::cas::{
+    AdmissionReceipt, CasStore, ChecksummedHead, CompositionStyle, CostBound, CostVec, HeadSlot,
+    InstallRecord, MapElitesArchive, ReceiptBody, ReceiptKind, ReceiptTelemetry, atomic_write,
+    classify_rv64_niche,
+};
+use wrela_admit::elf::encode_program_bytes;
+use wrela_admit::json::{JsonValue, parse_json};
+use wrela_admit::kernel_id::{CoreKernelId, TargetConeId};
+use wrela_admit::sha256::{BehaviorId, DeployId, Digest, sha256};
+use wrela_serve_core::*;
+
+static CORE_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let seq = CORE_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!(
+        "wrela_serve_core_{tag}_{}_{seq}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+const fn enc_addi(rd: u32, rs1: u32, imm12: i32) -> u32 {
+    (((imm12 as u32) & 0x0fff) << 20) | ((rs1 & 0x1f) << 15) | ((rd & 0x1f) << 7) | 0x13
+}
+const fn enc_ld(rd: u32, rs1: u32, imm12: i32) -> u32 {
+    (((imm12 as u32) & 0x0fff) << 20)
+        | ((rs1 & 0x1f) << 15)
+        | (0x3 << 12)
+        | ((rd & 0x1f) << 7)
+        | 0x03
+}
+const fn enc_sd(rs1: u32, rs2: u32, imm12: i32) -> u32 {
+    let u = (imm12 as u32) & 0x0fff;
+    ((u >> 5) << 25)
+        | ((rs2 & 0x1f) << 20)
+        | ((rs1 & 0x1f) << 15)
+        | (0x3 << 12)
+        | ((u & 0x1f) << 7)
+        | 0x23
+}
+const fn enc_lui(rd: u32, imm20: u32) -> u32 {
+    ((imm20 & 0x000f_ffff) << 12) | ((rd & 0x1f) << 7) | 0x37
+}
+const fn enc_add(rd: u32, rs1: u32, rs2: u32) -> u32 {
+    ((rs2 & 0x1f) << 20) | ((rs1 & 0x1f) << 15) | ((rd & 0x1f) << 7) | 0x33
+}
+const RET: u32 = 0x0000_8067;
+
+fn admit_core_fixture(
+    cas: &CasStore,
+    bid: BehaviorId,
+    did: DeployId,
+    kid: CoreKernelId,
+    words: &[u32],
+    sandboxed: bool,
+    kernels_ok: u64,
+) -> Digest {
+    let bin_bytes = encode_program_bytes(words);
+    let receipt = AdmissionReceipt::new(
+        ReceiptBody {
+            schema_version: 3,
+            kind: ReceiptKind::AppAdmission,
+            behavior_id: Some(bid),
+            deploy_id: Some(did),
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
+            checker_mode: "root".into(),
+            sandboxed,
+            spec_digest: Some(sha256(b"core_spec_fixture")),
+            bin_digest: sha256(&bin_bytes),
+            challenge_export_digest: None,
+            proof_export_digest: None,
+            solution_source_digest: None,
+            stdlib_digest: None,
+            cost_bound: CostBound::from_linear(0, 32, 0, 16, 0, 4, 0, 0),
+            min_n: 1,
+            representative_n: 1,
+            representative_cost: CostVec {
+                alu: 16,
+                mem: 8,
+                branch: 2,
+                mul_div: 0,
+            },
+            code_bytes: bin_bytes.len() as u64,
+            composition_style: CompositionStyle::Standalone,
+            niche: classify_rv64_niche(words, false, CompositionStyle::Standalone),
+            kernels_ok,
+            kernels_total: 6,
+            kernel_names: vec![
+                "Lean default".into(),
+                "Lean paranoid".into(),
+                "lean4lean".into(),
+                "nanoda".into(),
+                "con-leche".into(),
+                "con-ron".into(),
+            ],
+        },
+        ReceiptTelemetry::now(1),
+    );
+    let write_obj = |b: &[u8]| {
+        let d = sha256(b);
+        atomic_write(&cas.object_path(d), b).unwrap();
+        d
+    };
+    let write_head = |slot: &HeadSlot, target: Digest| {
+        let rec = InstallRecord {
+            schema_version: 2,
+            kind: slot.kind(),
+            slot: slot.canonical_slot_key(),
+            target_digest: target,
+            prev_record_digest: None,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            reason: "core test".into(),
+        };
+        let rd = write_obj(&rec.to_json().to_canonical_string().into_bytes());
+        atomic_write(
+            &cas.head_path(slot),
+            ChecksummedHead::new(&slot.canonical_slot_key(), rd)
+                .to_json()
+                .to_pretty_string()
+                .as_bytes(),
+        )
+        .unwrap();
+    };
+    write_obj(&bin_bytes);
+    write_obj(b"core_spec_fixture");
+    write_obj(&receipt.body.canonical_json_bytes());
+    atomic_write(
+        &cas.receipt_path(receipt.receipt_id),
+        receipt.to_json().to_pretty_string().as_bytes(),
+    )
+    .unwrap();
+    let mut arch = MapElitesArchive::new();
+    arch.record(
+        receipt.body.niche,
+        receipt.body.to_candidate_metrics(receipt.receipt_id),
+    );
+    let ab = write_obj(&arch.to_json().to_canonical_string().into_bytes());
+    write_head(&HeadSlot::Archive(bid), ab);
+    write_head(&HeadSlot::App(bid), receipt.receipt_id);
+    receipt.receipt_id
+}
+
+/// RV64IM binary using disjoint PUBLIC_OUT_BASE (x25) & SECRET_STATE_BASE (x26):
+/// state[0] = secret_blob (SECRET_STATE_BASE[0]), state[1] = pub_count (PUBLIC_OUT_BASE[0]).
+/// handler 0 ("update"): pub_count += a3, secret_blob = a4, emits audit(a4, pub_count), reply = a4.
+fn secret_vault_words() -> Vec<u32> {
+    vec![
+        enc_lui(25, (PUBLIC_OUT_BASE >> 12) as u32),
+        enc_lui(26, (SECRET_STATE_BASE >> 12) as u32),
+        enc_ld(6, 10, 8),    // pub_count
+        enc_add(6, 6, 13),   // pub_count += delta (a3)
+        enc_sd(25, 6, 0),    // PUBLIC_OUT_BASE[0] = pub_count
+        enc_sd(26, 14, 0),   // SECRET_STATE_BASE[0] = new_sec (a4)
+        enc_sd(17, 0, 0),    // eff0.tag = 0 ("audit")
+        enc_sd(17, 14, 8),   // eff0.arg0 = new_sec (secret)
+        enc_sd(17, 6, 16),   // eff0.arg1 = pub_count (public)
+        enc_addi(10, 0, 0),  // status = 0
+        enc_addi(11, 14, 0), // reply = new_sec (secret!)
+        enc_addi(12, 0, 1),  // effect_count = 1
+        RET,
+    ]
+}
+
+fn secret_vault_meta(bid: BehaviorId, did: DeployId) -> MachineRuntimeMeta {
+    let mut mask = SecretMask::new();
+    mask.word_indices.insert(0);
+    mask.handler_args.insert((0, 1));
+    mask.handler_name_args.insert(("update".into(), 1));
+    mask.secret_reply_cmds.insert(0);
+    mask.secret_reply_handlers.insert("update".into());
+    mask.secret_effect_args.insert(("audit".into(), 0));
+    MachineRuntimeMeta {
+        spec_name: "core_secret_vault".into(),
+        behavior_id: bid,
+        deploy_id: did,
+        state_word_count: 2,
+        durable_word_indices: vec![0, 1],
+        default_init_words: vec![0, 10],
+        abi_secret_indices: vec![0],
+        secret_mask: mask,
+        handlers: vec![HandlerDesc {
+            cmd_id: 0,
+            name: "update".into(),
+            arg_count: 2,
+        }],
+        effects: vec![EffectDesc {
+            tag: 0,
+            name: "audit".into(),
+            arity: 2,
+        }],
+        max_effects: 4,
+        allow_zkr: false,
+    }
+}
+
+#[test]
+fn serve_core_fail_closed_cas_verification_rejects_unsandboxed_quorum_and_kernel_mismatch() {
+    let dir = temp_dir("cas_fail_closed");
+    let bid = BehaviorId::new(sha256(b"bid_core_cas"));
+    let did = DeployId::new(sha256(b"did_core_cas"));
+    let kid = CoreKernelId::new(sha256(b"kid_core_cas"));
+    let words = secret_vault_words();
+    let meta = secret_vault_meta(bid, did);
+    let manifest =
+        CapabilityManifest::from_json(&parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap())
+            .unwrap();
+
+    // 1. sandboxed=false MUST fail closed
+    let cas_unsbx = CasStore::new(dir.join("cas_unsbx"));
+    admit_core_fixture(&cas_unsbx, bid, did, kid, &words, false, 6);
+    assert!(
+        ServeCoreRuntime::load(
+            meta.clone(),
+            manifest.clone(),
+            &cas_unsbx,
+            kid,
+            ServeCoreConfig::default()
+        )
+        .is_err()
+    );
+
+    // 2. quorum 5/6 MUST fail closed
+    let cas_q5 = CasStore::new(dir.join("cas_q5"));
+    admit_core_fixture(&cas_q5, bid, did, kid, &words, true, 5);
+    assert!(
+        ServeCoreRuntime::load(
+            meta.clone(),
+            manifest.clone(),
+            &cas_q5,
+            kid,
+            ServeCoreConfig::default()
+        )
+        .is_err()
+    );
+
+    // 3. wrong core_kernel_id MUST fail closed
+    let cas_ok = CasStore::new(dir.join("cas_ok"));
+    admit_core_fixture(&cas_ok, bid, did, kid, &words, true, 6);
+    let bad_kid = CoreKernelId::new(sha256(b"wrong_kid"));
+    assert!(
+        ServeCoreRuntime::load(
+            meta.clone(),
+            manifest.clone(),
+            &cas_ok,
+            bad_kid,
+            ServeCoreConfig::default()
+        )
+        .is_err()
+    );
+
+    // 4. deploy_id mismatch fails closed unless allow_budget_mismatch=true
+    let mut meta_bad_did = meta.clone();
+    meta_bad_did.deploy_id = DeployId::new(sha256(b"other_did"));
+    assert!(
+        ServeCoreRuntime::load(
+            meta_bad_did.clone(),
+            manifest.clone(),
+            &cas_ok,
+            kid,
+            ServeCoreConfig::default()
+        )
+        .is_err()
+    );
+    assert!(
+        ServeCoreRuntime::load(
+            meta_bad_did,
+            manifest,
+            &cas_ok,
+            kid,
+            ServeCoreConfig {
+                allow_budget_mismatch: true,
+                ..ServeCoreConfig::default()
+            }
+        )
+        .is_ok()
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn serve_core_secret_isolation_zero_leak_in_tcp_outlog_and_sidecar_frame_plus_0600_restart() {
+    let dir = temp_dir("secret_zero_leak");
+    let cas = CasStore::new(dir.join(".cas"));
+    let bid = BehaviorId::new(sha256(b"bid_sec"));
+    let did = DeployId::new(sha256(b"did_sec"));
+    let kid = CoreKernelId::new(sha256(b"kid_sec"));
+    admit_core_fixture(&cas, bid, did, kid, &secret_vault_words(), true, 6);
+
+    let meta = secret_vault_meta(bid, did);
+    let manifest =
+        CapabilityManifest::from_json(&parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap())
+            .unwrap();
+    let state_file = dir.join("state.json");
+    let out_log = dir.join("out.ndjson");
+
+    // Start raw loopback sidecar TCP listener capturing EVERY wire byte emitted by serve-core!
+    let side_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let side_addr = side_listener.local_addr().unwrap();
+    let captured_wire = thread::spawn(move || {
+        let (stream, _) = side_listener.accept().unwrap();
+        let mut lines = Vec::new();
+        for l in BufReader::new(stream).lines().map_while(Result::ok) {
+            lines.push(l);
+        }
+        lines
+    });
+
+    let (ch_tx, ch_rx) = mpsc::sync_channel(8);
+    let mut rt = ServeCoreRuntime::load(
+        meta.clone(),
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeCoreConfig {
+            state_file: Some(state_file.clone()),
+            out_log: Some(out_log.clone()),
+            ..ServeCoreConfig::default()
+        },
+    )
+    .unwrap();
+    rt.add_sidecar_sink(Box::new(ChannelSidecarSink::new(ch_tx)));
+    rt.add_sidecar_sink(Box::new(
+        NonBlockingTcpSink::connect_addr(side_addr).unwrap(),
+    ));
+    rt.emit_run_start();
+
+    let canary: u64 = 0x5EC7_E700_CAFE_BABE;
+    let canary_dec = canary.to_string();
+    let canary_hex = format!("{canary:x}");
+
+    let ev = parse_json(&format!(r#"{{"handler":"update","args":[7,{canary}]}}"#)).unwrap();
+    let outcome = rt.process_event(&ev).unwrap();
+    rt.emit_run_end();
+
+    let outcome_str = outcome.to_json().to_canonical_string();
+    assert!(
+        !outcome_str.contains(&canary_dec)
+            && !outcome_str.to_ascii_lowercase().contains(&canary_hex)
+    );
+    assert_eq!(
+        outcome.to_json().req_str("reply").unwrap(),
+        REDACTED_SECRET_MARKER
+    );
+    assert_eq!(rt.regions().public_out.words(), &[17]);
+    assert_eq!(rt.state(), &[0, 17]);
+
+    let summary_str = rt
+        .summary()
+        .to_json(Some(&[outcome.to_json()]))
+        .to_canonical_string();
+    assert!(
+        !summary_str.contains(&canary_dec)
+            && !summary_str.to_ascii_lowercase().contains(&canary_hex)
+    );
+
+    let sec_file = rt.secret_state_file().unwrap().to_path_buf();
+    assert_eq!(fs::read(&sec_file).unwrap(), canary.to_le_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&sec_file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(&state_file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert!(
+        !fs::read_to_string(&state_file)
+            .unwrap()
+            .contains(&canary_dec)
+    );
+    assert!(!fs::read_to_string(&out_log).unwrap().contains(&canary_dec));
+
+    // Drop runtime to close TCP sidecar socket cleanly, then verify 0 secret leaks across ALL sidecar frames!
+    drop(rt);
+    let ch_frames: Vec<SidecarFrame> = ch_rx.try_iter().collect();
+    assert_eq!(ch_frames.len(), 3); // RunStart, Event, RunEnd
+    for f in &ch_frames {
+        let w = f.to_wire_line();
+        assert!(
+            !w.contains(&canary_dec) && !w.to_ascii_lowercase().contains(&canary_hex),
+            "channel sidecar frame leaked secret: {w}"
+        );
+    }
+    let wire_lines = captured_wire.join().unwrap();
+    assert_eq!(wire_lines.len(), 3);
+    for l in &wire_lines {
+        assert!(
+            !l.contains(&canary_dec) && !l.to_ascii_lowercase().contains(&canary_hex),
+            "TCP sidecar wire leaked secret: {l}"
+        );
+    }
+
+    // Also verify OutboxWal::to_wal_json redacts secret effect arguments on disk BEFORE drain!
+    let secret_eff = DispatchedEffect {
+        seq: 1,
+        index: 0,
+        tag: 0,
+        port: "audit".into(),
+        args: vec![canary, 17],
+        secret_arg_mask: 1,
+    };
+    let wal_json_str = secret_eff.to_wal_json().to_canonical_string();
+    assert!(
+        !wal_json_str.contains(&canary_dec)
+            && !wal_json_str.to_ascii_lowercase().contains(&canary_hex),
+        "OutboxWal leaked secret arg: {wal_json_str}"
+    );
+    let parsed_eff = DispatchedEffect::from_json(&secret_eff.to_wal_json()).unwrap();
+    assert_eq!(parsed_eff.secret_arg_mask, 1);
+    assert_eq!(parsed_eff.args, vec![0, 17]);
+
+    // Restart restores opaque secret blob + public state cleanly!
+    let rt2 = ServeCoreRuntime::load(
+        meta,
+        manifest,
+        &cas,
+        kid,
+        ServeCoreConfig {
+            state_file: Some(state_file),
+            out_log: Some(out_log),
+            ..ServeCoreConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(rt2.state(), &[0, 17]);
+    assert!(
+        rt2.regions()
+            .secret_state
+            .ct_eq(&OpaqueSecretBlob::from_secret_words(&[canary]))
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn serve_core_sidecar_sink_non_blocking_drop_on_full_partial_write_and_broken_pipe() {
+    // 1. ChannelSidecarSink drop-on-full never blocks!
+    let (tx, rx) = mpsc::sync_channel(2);
+    let mut ch = ChannelSidecarSink::new(tx);
+    let sample = SidecarFrame::RunEnd {
+        spec_name: "t".into(),
+        total_events: 1,
+        accepted_events: 1,
+        rejected_events: 0,
+        capability_denials: 0,
+        effects_dispatched: 0,
+        durable_seq: 1,
+    };
+    let t0 = Instant::now();
+    for _ in 0..10 {
+        let _ = ch.try_emit(&sample);
+    }
+    assert!(t0.elapsed() < Duration::from_millis(50));
+    assert_eq!(ch.emitted_count(), 2);
+    assert_eq!(ch.dropped_count(), 8);
+    drop(rx);
+    assert!(!ch.try_emit(&sample));
+    assert_eq!(ch.error_count(), 1);
+
+    // 2. NonBlockingStreamSink preserves JSON line framing across partial writes & WouldBlock & BrokenPipe!
+    struct FlakyWriter {
+        out: Arc<Mutex<Vec<u8>>>,
+        step: usize,
+    }
+    impl Write for FlakyWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.step += 1;
+            match self.step {
+                1 => {
+                    let n = 5.min(buf.len());
+                    self.out.lock().unwrap().extend_from_slice(&buf[..n]);
+                    Ok(n)
+                } // partial write!
+                2 => Err(io::Error::new(io::ErrorKind::WouldBlock, "buffer full")), // full!
+                3 => {
+                    self.out.lock().unwrap().extend_from_slice(buf);
+                    Ok(buf.len())
+                } // finishes partial frame!
+                4 => {
+                    self.out.lock().unwrap().extend_from_slice(buf);
+                    Ok(buf.len())
+                } // writes second frame cleanly!
+                _ => Err(io::Error::new(io::ErrorKind::BrokenPipe, "sidecar killed")), // SIGKILL!
+            }
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let captured_bytes = Arc::new(Mutex::new(Vec::new()));
+    let mut sink = NonBlockingStreamSink::new(FlakyWriter {
+        out: Arc::clone(&captured_bytes),
+        step: 0,
+    });
+    assert!(sink.try_emit(&sample)); // step 1: partial write -> stored in pending
+    assert!(!sink.try_emit(&sample)); // step 2: flush_pending gets WouldBlock -> drops new frame without corrupting line!
+    assert!(sink.try_emit(&sample)); // step 3 finishes pending + step 4 writes new frame cleanly!
+    assert!(!sink.try_emit(&sample)); // step 5 BrokenPipe -> marks disconnected!
+    assert!(sink.is_disconnected());
+    assert!(!sink.try_emit(&sample)); // already disconnected -> instant drop without syscall!
+    assert_eq!(sink.emitted_count(), 2);
+    assert_eq!(sink.dropped_count(), 3);
+    let raw_out = String::from_utf8(captured_bytes.lock().unwrap().clone()).unwrap();
+    let lines: Vec<&str> = raw_out.lines().collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "partial write + WouldBlock must preserve exact 2 valid JSON lines"
+    );
+    for l in lines {
+        let v = parse_json(l).expect("framed sidecar line must parse as valid JSON");
+        assert_eq!(v.req_str("kind").unwrap(), "run_end");
+    }
+
+    // 3. Real non-blocking loopback TCP sink against stalled peer drops cleanly without stalling!
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut tcp_sink = NonBlockingTcpSink::connect_addr(addr).unwrap();
+    let (_peer_held_unread, _) = listener.accept().unwrap();
+    let big_frame = SidecarFrame::RunEnd {
+        spec_name: "x".repeat(4096),
+        total_events: 1,
+        accepted_events: 1,
+        rejected_events: 0,
+        capability_denials: 0,
+        effects_dispatched: 0,
+        durable_seq: 1,
+    };
+    let start = Instant::now();
+    for _ in 0..2000 {
+        let _ = tcp_sink.try_emit(&big_frame);
+    }
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "non-blocking TCP sink stalled: {:?}",
+        start.elapsed()
+    );
+    assert!(
+        tcp_sink.dropped_count() > 0,
+        "stalled peer must trigger drop-on-full"
+    );
+}
+
+#[test]
+fn serve_core_standalone_binary_tcp_and_capability_denial_work_end_to_end() {
+    let dir = temp_dir("standalone_bin");
+    let cas = CasStore::new(dir.join(".cas"));
+    let bid = BehaviorId::new(sha256(b"bid_bin"));
+    let did = DeployId::new(sha256(b"did_bin"));
+    let kid = CoreKernelId::new(sha256(b"kid_bin"));
+    admit_core_fixture(&cas, bid, did, kid, &secret_vault_words(), true, 6);
+
+    let meta_path = dir.join("meta.json");
+    let meta_json = JsonValue::object(vec![
+        ("schema_version", JsonValue::Uint(1)),
+        ("spec_name", JsonValue::from("core_secret_vault")),
+        ("behavior_id", JsonValue::Str(bid.to_hex())),
+        ("deploy_id", JsonValue::Str(did.to_hex())),
+        ("state_word_count", JsonValue::Uint(2)),
+        (
+            "durable_word_indices",
+            JsonValue::Array(vec![JsonValue::Uint(0), JsonValue::Uint(1)]),
+        ),
+        (
+            "default_init_words",
+            JsonValue::Array(vec![JsonValue::Uint(0), JsonValue::Uint(10)]),
+        ),
+        (
+            "abi_secret_indices",
+            JsonValue::Array(vec![JsonValue::Uint(0)]),
+        ),
+        (
+            "secret_mask",
+            JsonValue::object(vec![
+                ("word_indices", JsonValue::Array(vec![JsonValue::Uint(0)])),
+                (
+                    "handler_args",
+                    JsonValue::Array(vec![JsonValue::Array(vec![
+                        JsonValue::Uint(0),
+                        JsonValue::Uint(1),
+                    ])]),
+                ),
+                (
+                    "secret_reply_cmds",
+                    JsonValue::Array(vec![JsonValue::Uint(0)]),
+                ),
+                (
+                    "secret_effect_args",
+                    JsonValue::Array(vec![JsonValue::Array(vec![
+                        JsonValue::from("audit"),
+                        JsonValue::Uint(0),
+                    ])]),
+                ),
+            ]),
+        ),
+        (
+            "handlers",
+            JsonValue::Array(vec![JsonValue::object(vec![
+                ("cmd_id", JsonValue::Uint(0)),
+                ("name", JsonValue::from("update")),
+                ("arg_count", JsonValue::Uint(2)),
+            ])]),
+        ),
+        (
+            "effects",
+            JsonValue::Array(vec![JsonValue::object(vec![
+                ("tag", JsonValue::Uint(0)),
+                ("name", JsonValue::from("audit")),
+                ("arity", JsonValue::Uint(2)),
+            ])]),
+        ),
+        ("max_effects", JsonValue::Uint(4)),
+    ]);
+    fs::write(&meta_path, meta_json.to_pretty_string()).unwrap();
+
+    let caps_path = dir.join("caps.json");
+    fs::write(
+        &caps_path,
+        r#"{"allowed_effects":["audit"],"tcp_bind":"127.0.0.1:0"}"#,
+    )
+    .unwrap();
+    let state_file = dir.join("state.json");
+    let out_log = dir.join("out.ndjson");
+
+    let bin = env!("CARGO_BIN_EXE_wrela-serve-core");
+    let mut child = Command::new(bin)
+        .args([
+            "--meta",
+            meta_path.to_str().unwrap(),
+            "--caps",
+            caps_path.to_str().unwrap(),
+            "--cas",
+            cas.root().to_str().unwrap(),
+            "--kernel-id",
+            &kid.to_hex(),
+            "--state-file",
+            state_file.to_str().unwrap(),
+            "--out-log",
+            out_log.to_str().unwrap(),
+            "--tcp",
+            "127.0.0.1:0",
+            "--max-events",
+            "2",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut listening = String::new();
+    stdout.read_line(&mut listening).unwrap();
+    let addr = listening
+        .trim()
+        .strip_prefix("LISTENING ")
+        .expect("expected LISTENING line");
+
+    let mut sock = TcpStream::connect(addr).unwrap();
+    let mut reader = BufReader::new(sock.try_clone().unwrap());
+    for delta in [3u64, 4u64] {
+        writeln!(sock, r#"{{"handler":"update","args":[{delta},123456789]}}"#).unwrap();
+        sock.flush().unwrap();
+        let mut resp = String::new();
+        reader.read_line(&mut resp).unwrap();
+        assert!(
+            !resp.contains("123456789"),
+            "TCP response leaked secret: {resp}"
+        );
+        let v = parse_json(resp.trim()).unwrap();
+        assert_eq!(v.req_str("status").unwrap(), "ok");
+        assert_eq!(v.req_str("reply").unwrap(), REDACTED_SECRET_MARKER);
+    }
+    let status = child.wait().unwrap();
+    assert!(status.success());
+    assert_eq!(fs::read_to_string(&out_log).unwrap().lines().count(), 2);
+    let _ = fs::remove_dir_all(&dir);
+}

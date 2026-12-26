@@ -15,7 +15,7 @@ use wrela_admit::elf::encode_program_bytes;
 use wrela_admit::json::parse_json;
 use wrela_admit::kernel_id::{CoreKernelId, TargetConeId};
 use wrela_admit::sha256::{BehaviorId as AdmitBehaviorId, DeployId as AdmitDeployId, sha256};
-use wrela_serve::*;
+use wrela_sidecars::*;
 use wrela_spec::{CheckedSpec, check_bytes};
 
 static SERVE_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -23,10 +23,7 @@ const DEFAULTS: &[u8] = include_bytes!("../../../wrela/defaults.wrela");
 
 fn temp_dir(tag: &str) -> PathBuf {
     let seq = SERVE_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-    let d = std::env::temp_dir().join(format!(
-        "wrela_serve_{tag}_{}_{seq}",
-        std::process::id()
-    ));
+    let d = std::env::temp_dir().join(format!("wrela_serve_{tag}_{}_{seq}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
     d
@@ -86,8 +83,12 @@ fn admit_test_machine(
         ReceiptBody {
             schema_version: 3,
             kind: ReceiptKind::AppAdmission,
-            behavior_id: Some(AdmitBehaviorId::new(wrela_admit::sha256::Digest(checked.behavior_id.0.0))),
-            deploy_id: Some(AdmitDeployId::new(wrela_admit::sha256::Digest(checked.deploy_id.0.0))),
+            behavior_id: Some(AdmitBehaviorId::new(wrela_admit::sha256::Digest(
+                checked.behavior_id.0.0,
+            ))),
+            deploy_id: Some(AdmitDeployId::new(wrela_admit::sha256::Digest(
+                checked.deploy_id.0.0,
+            ))),
             core_kernel_id: kid,
             target_cone_id: TargetConeId::empty(),
             target_modules: Vec::new(),
@@ -129,24 +130,57 @@ fn admit_test_machine(
         wrela_admit::cas::atomic_write(&cas.object_path(d), b).unwrap();
         d
     };
-    let write_head = |slot: &wrela_admit::cas::HeadSlot, target: wrela_admit::sha256::Digest, prev: Option<wrela_admit::sha256::Digest>, reason: &str| {
+    let write_head = |slot: &wrela_admit::cas::HeadSlot,
+                      target: wrela_admit::sha256::Digest,
+                      prev: Option<wrela_admit::sha256::Digest>,
+                      reason: &str| {
         let rec = wrela_admit::cas::InstallRecord {
-            schema_version: 2, kind: slot.kind(), slot: slot.canonical_slot_key(),
-            target_digest: target, prev_record_digest: prev, core_kernel_id: kid, target_cone_id: TargetConeId::empty(), reason: reason.into(),
+            schema_version: 2,
+            kind: slot.kind(),
+            slot: slot.canonical_slot_key(),
+            target_digest: target,
+            prev_record_digest: prev,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            reason: reason.into(),
         };
         let rd = write_obj(&rec.to_json().to_canonical_string().into_bytes());
-        wrela_admit::cas::atomic_write(&cas.head_path(slot), wrela_admit::cas::ChecksummedHead::new(&slot.canonical_slot_key(), rd).to_json().to_pretty_string().as_bytes()).unwrap();
+        wrela_admit::cas::atomic_write(
+            &cas.head_path(slot),
+            wrela_admit::cas::ChecksummedHead::new(&slot.canonical_slot_key(), rd)
+                .to_json()
+                .to_pretty_string()
+                .as_bytes(),
+        )
+        .unwrap();
     };
     write_obj(bin_bytes.as_slice());
     write_obj(spec_bytes);
     write_obj(&receipt.body.canonical_json_bytes());
-    wrela_admit::cas::atomic_write(&cas.receipt_path(receipt.receipt_id), receipt.to_json().to_pretty_string().as_bytes()).unwrap();
+    wrela_admit::cas::atomic_write(
+        &cas.receipt_path(receipt.receipt_id),
+        receipt.to_json().to_pretty_string().as_bytes(),
+    )
+    .unwrap();
     let bid = receipt.body.behavior_id.unwrap();
     let mut arch = wrela_admit::cas::MapElitesArchive::new();
-    arch.record(receipt.body.niche, receipt.body.to_candidate_metrics(receipt.receipt_id));
+    arch.record(
+        receipt.body.niche,
+        receipt.body.to_candidate_metrics(receipt.receipt_id),
+    );
     let ab = write_obj(&arch.to_json().to_canonical_string().into_bytes());
-    write_head(&wrela_admit::cas::HeadSlot::Archive(bid), ab, None, "fixture archive");
-    write_head(&wrela_admit::cas::HeadSlot::App(bid), receipt.receipt_id, None, "fixture app");
+    write_head(
+        &wrela_admit::cas::HeadSlot::Archive(bid),
+        ab,
+        None,
+        "fixture archive",
+    );
+    write_head(
+        &wrela_admit::cas::HeadSlot::App(bid),
+        receipt.receipt_id,
+        None,
+        "fixture app",
+    );
 }
 
 const SERVE_TEST_SPEC: &str = r#"
@@ -311,9 +345,7 @@ fn serve_durable_on_ack_restart_capability_denial_and_reject_rollback() {
     .unwrap();
 
     // Telemetry run manifest created cleanly under `<telemetry_dir>/runs/`!
-    let runs_entries: Vec<_> = fs::read_dir(telemetry_dir.join("runs"))
-        .unwrap()
-        .collect();
+    let runs_entries: Vec<_> = fs::read_dir(telemetry_dir.join("runs")).unwrap().collect();
     assert_eq!(runs_entries.len(), 1);
 
     assert_eq!(rt.state(), &[10, 77]);
@@ -488,7 +520,11 @@ fn serve_real_loopback_tcp_roundtrip_and_max_events_shutdown() {
     assert_eq!(summary.effects_dispatched, 2);
     assert_eq!(summary.final_state, vec![14, 79]);
 
-    let persisted = DurableStateFile::load_and_verify(&state_file, checked.behavior_id).unwrap();
+    let persisted = DurableStateFile::load_and_verify(
+        &state_file,
+        AdmitBehaviorId::new(wrela_admit::sha256::Digest(checked.behavior_id.0.0)),
+    )
+    .unwrap();
     assert_eq!(persisted.seq, 2);
     assert_eq!(persisted.durable_words, vec![14]);
 
@@ -580,10 +616,7 @@ fn audit_h1_tcp_bind_oversized_line_bad_utf8_and_reset_resilience() {
         r2.read_line(&mut resp).unwrap();
         let j = parse_json(resp.trim()).unwrap();
         assert_eq!(j.req_str("status").unwrap(), "error");
-        assert!(
-            j.req_str("error").unwrap().contains("UTF-8"),
-            "got: {j:?}"
-        );
+        assert!(j.req_str("error").unwrap().contains("UTF-8"), "got: {j:?}");
     }
 
     {
@@ -733,10 +766,9 @@ fn audit_h2_state_domain_evaluator_state_file_hardening_and_seq_overflow() {
     let checked = check_bytes(bounded_spec.as_bytes(), DEFAULTS).unwrap();
     let words = durable_service_words();
     admit_test_machine(&cas, &checked, bounded_spec.as_bytes(), &words, kid);
-    let manifest = CapabilityManifest::from_json(
-        &parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap(),
-    )
-    .unwrap();
+    let manifest =
+        CapabilityManifest::from_json(&parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap())
+            .unwrap();
 
     let sf_new = dir.join("never_created.json");
     let err_init = ServeRuntime::load(
@@ -760,7 +792,7 @@ fn audit_h2_state_domain_evaluator_state_file_hardening_and_seq_overflow() {
     let sf_bad = dir.join("bad_domain_state.json");
     DurableStateFile {
         schema_version: 1,
-        behavior_id: checked.behavior_id,
+        behavior_id: AdmitBehaviorId::new(wrela_admit::sha256::Digest(checked.behavior_id.0.0)),
         seq: 3,
         durable_words: vec![99],
     }
@@ -786,7 +818,7 @@ fn audit_h2_state_domain_evaluator_state_file_hardening_and_seq_overflow() {
     let sf_existing = dir.join("existing_state.json");
     DurableStateFile {
         schema_version: 1,
-        behavior_id: checked.behavior_id,
+        behavior_id: AdmitBehaviorId::new(wrela_admit::sha256::Digest(checked.behavior_id.0.0)),
         seq: u64::MAX,
         durable_words: vec![10],
     }
@@ -842,10 +874,9 @@ fn audit_h3_serve_bare_relative_subprocess_entry() {
     let cas = CasStore::new(&cas_path);
     let kid = CoreKernelId::new(sha256(b"audit_h3_bare_rel_kid"));
     let checked = check_bytes(SERVE_TEST_SPEC.as_bytes(), DEFAULTS).unwrap();
-    let manifest = CapabilityManifest::from_json(
-        &parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap(),
-    )
-    .unwrap();
+    let manifest =
+        CapabilityManifest::from_json(&parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap())
+            .unwrap();
     let mut rt = ServeRuntime::load(
         checked,
         manifest,
@@ -882,10 +913,9 @@ fn audit_h3_symlinks_cas_overlap_telemetry_dir_preopen_and_bare_relative_state()
     let checked = check_bytes(SERVE_TEST_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = durable_service_words();
     admit_test_machine(&cas, &checked, SERVE_TEST_SPEC.as_bytes(), &words, kid);
-    let manifest = CapabilityManifest::from_json(
-        &parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap(),
-    )
-    .unwrap();
+    let manifest =
+        CapabilityManifest::from_json(&parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap())
+            .unwrap();
 
     // 1. Symlink --state-file, --out-log, and --telemetry-dir rejected!
     let real_target = dir.join("real_target.json");
@@ -1142,9 +1172,9 @@ fn audit_l10_unknown_effect_tag_not_masked_by_earlier_capability_denial() {
     )
     .unwrap();
 
-    let err = rt
-        .process_command(0, [1, 0, 0])
-        .expect_err("unknown effect tag 99 MUST NOT be masked by earlier capability denial on tag 1");
+    let err = rt.process_command(0, [1, 0, 0]).expect_err(
+        "unknown effect tag 99 MUST NOT be masked by earlier capability denial on tag 1",
+    );
     assert!(
         err.contains("CONSTITUTIONAL VIOLATION") && err.contains("99"),
         "unexpected error: {err}"
@@ -1229,11 +1259,17 @@ fn outbox_wal_crash_recovery_advisory_lock_and_telemetry_error_isolation() {
     {
         use std::os::unix::fs::PermissionsExt;
         let sf_mode = fs::metadata(&state_file).unwrap().permissions().mode() & 0o777;
-        assert_eq!(sf_mode, 0o600, "DurableStateFile must be written with 0600 permissions");
+        assert_eq!(
+            sf_mode, 0o600,
+            "DurableStateFile must be written with 0600 permissions"
+        );
         let wal_path = outbox_wal_path(&state_file);
         if wal_path.exists() {
             let wal_mode = fs::metadata(&wal_path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(wal_mode, 0o600, "OutboxWal must be written with 0600 permissions");
+            assert_eq!(
+                wal_mode, 0o600,
+                "OutboxWal must be written with 0600 permissions"
+            );
         }
     }
     drop(rt1); // releases both locks!
@@ -1244,7 +1280,9 @@ fn outbox_wal_crash_recovery_advisory_lock_and_telemetry_error_isolation() {
     //      AND an UNCOMMITTED outbox entry (`seq=2 > committed_seq=1`) simulating crash BEFORE `state_file` fsync!
     fs::write(&out_log, "").unwrap();
     let wal_path = outbox_wal_path(&state_file);
-    let mut simulated_wal = OutboxWal::empty(checked.behavior_id);
+    let mut simulated_wal = OutboxWal::empty(AdmitBehaviorId::new(wrela_admit::sha256::Digest(
+        checked.behavior_id.0.0,
+    )));
     simulated_wal.upsert_entry(OutboxEntry {
         seq: 1,
         effects: vec![DispatchedEffect {
@@ -1320,7 +1358,9 @@ fn outbox_wal_crash_recovery_advisory_lock_and_telemetry_error_isolation() {
 
     // 2b. Idempotent dedup: if crash happened AFTER `--out-log` write but BEFORE marking `out_log_acked=true`,
     //     restarting MUST NOT duplicate `(seq=1, index=0)` in `--out-log`!
-    let mut dup_wal = OutboxWal::empty(checked.behavior_id);
+    let mut dup_wal = OutboxWal::empty(AdmitBehaviorId::new(wrela_admit::sha256::Digest(
+        checked.behavior_id.0.0,
+    )));
     dup_wal.upsert_entry(OutboxEntry {
         seq: 1,
         effects: vec![DispatchedEffect {
@@ -1391,12 +1431,19 @@ fn outbox_wal_crash_recovery_advisory_lock_and_telemetry_error_isolation() {
     let outcome = rt_iso
         .process_event(&ev1)
         .expect("committed transaction MUST NOT fail because a collector TCP sink is down");
-    assert!(matches!(outcome, EventOutcome::Accepted { durable_seq: 2, .. }));
+    assert!(matches!(
+        outcome,
+        EventOutcome::Accepted { durable_seq: 2, .. }
+    ));
     assert!(
         rt_iso.telemetry_errors() >= 1,
         "down collector sink failure must be recorded in telemetry_errors()"
     );
-    let persisted = DurableStateFile::load_and_verify(&state_file, checked_bid).unwrap();
+    let persisted = DurableStateFile::load_and_verify(
+        &state_file,
+        AdmitBehaviorId::new(wrela_admit::sha256::Digest(checked_bid.0.0)),
+    )
+    .unwrap();
     assert_eq!(persisted.seq, 2);
 
     let _ = fs::remove_dir_all(&dir);
@@ -1434,7 +1481,7 @@ fn slowloris_tcp_dos_mitigation_streaming_events_and_allow_tcp_send_uniform() {
             arg2: 0,
         };
         let err = manifest_no_tcp
-            .check_effect(&meta, &rec)
+            .check_effect_port(&meta.name, &rec)
             .expect_err(&format!("allow_tcp_send=false MUST deny '{port}'"));
         assert!(err.contains("allow_tcp_send"), "port={port}, err={err}");
     }
@@ -1655,13 +1702,22 @@ machine pr4b_secret_vault {
             && !outcome_str.to_ascii_lowercase().contains(&canary_hex),
         "EventOutcome::to_json() leaked secret canary: {outcome_str}"
     );
-    assert_eq!(outcome_json.req_str("reply").unwrap(), REDACTED_SECRET_MARKER);
     assert_eq!(
-        outcome_json.req_array("effects").unwrap()[0].req_array("args").unwrap()[0].as_str(),
+        outcome_json.req_str("reply").unwrap(),
+        REDACTED_SECRET_MARKER
+    );
+    assert_eq!(
+        outcome_json.req_array("effects").unwrap()[0]
+            .req_array("args")
+            .unwrap()[0]
+            .as_str(),
         Some(REDACTED_SECRET_MARKER)
     );
     assert_eq!(
-        outcome_json.req_array("effects").unwrap()[0].req_array("args").unwrap()[1].as_u64(),
+        outcome_json.req_array("effects").unwrap()[0]
+            .req_array("args")
+            .unwrap()[1]
+            .as_u64(),
         Some(15)
     );
     assert_eq!(rt.regions().public_out.words(), &[15]);
@@ -1673,14 +1729,20 @@ machine pr4b_secret_vault {
         .to_path_buf();
     assert!(sec_file.exists());
     #[cfg(unix)]
-    assert_eq!(fs::metadata(&sec_file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        fs::metadata(&sec_file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     assert_eq!(fs::read(&sec_file).unwrap(), canary.to_le_bytes());
 
     let state_json_text = fs::read_to_string(&state_file).unwrap();
     assert!(!state_json_text.contains(&canary_dec));
     let out_log_text = fs::read_to_string(&out_log).unwrap();
     assert!(!out_log_text.contains(&canary_dec));
-    let summary_str = rt.summary().to_json(Some(&[outcome_json])).to_canonical_string();
+    let summary_str = rt
+        .summary()
+        .to_json(Some(&[outcome_json]))
+        .to_canonical_string();
     assert!(!summary_str.contains(&canary_dec));
     drop(rt);
 
@@ -1831,7 +1893,10 @@ machine pr4b_named_secret_vault {
             && !outcome_str.to_ascii_lowercase().contains(&canary_hex),
         "EventOutcome::to_json() leaked SecretBox canary: {outcome_str}"
     );
-    assert_eq!(outcome_json.req_str("reply").unwrap(), REDACTED_SECRET_MARKER);
+    assert_eq!(
+        outcome_json.req_str("reply").unwrap(),
+        REDACTED_SECRET_MARKER
+    );
     let effs = outcome_json.req_array("effects").unwrap();
     assert_eq!(effs.len(), 1);
     assert_eq!(
@@ -1842,17 +1907,25 @@ machine pr4b_named_secret_vault {
     if let EventOutcome::Accepted { effects, .. } = &outcome {
         let eff_str = effects[0].to_json().to_canonical_string();
         assert!(
-            !eff_str.contains(&canary_dec)
-                && !eff_str.to_ascii_lowercase().contains(&canary_hex),
+            !eff_str.contains(&canary_dec) && !eff_str.to_ascii_lowercase().contains(&canary_hex),
             "DispatchedEffect::to_json() leaked SecretBox canary: {eff_str}"
         );
     } else {
         panic!("expected Accepted outcome, got {outcome:?}");
     }
 
-    assert!(!fs::read_to_string(&state_file).unwrap().contains(&canary_dec));
+    assert!(
+        !fs::read_to_string(&state_file)
+            .unwrap()
+            .contains(&canary_dec)
+    );
     assert!(!fs::read_to_string(&out_log).unwrap().contains(&canary_dec));
-    assert!(!rt.summary().to_json(Some(&[outcome_json])).to_canonical_string().contains(&canary_dec));
+    assert!(
+        !rt.summary()
+            .to_json(Some(&[outcome_json]))
+            .to_canonical_string()
+            .contains(&canary_dec)
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

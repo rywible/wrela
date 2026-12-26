@@ -18,10 +18,10 @@ use wrela_admit::json::JsonValue;
 use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
 use wrela_policy::bridge::{to_admit_behavior_id, to_admit_deploy_id, to_spec_cost_vec};
 use wrela_policy::policy::{DominanceVerdict, compare_runtime_cost};
-use wrela_serve::validate_state_domain;
+use wrela_sidecars::validate_state_domain;
 use wrela_spec::{
-    ArithOp, BehaviorId, CheckedSpec, CmpOp, CostVec, Digest, HandlerMeta, Hasher,
-    LoweredPureSpec, LoweredSpec, MAX_PURE_ABI_ARGS, StateFieldMeta, WExpr, WPred, sha256,
+    ArithOp, BehaviorId, CheckedSpec, CmpOp, CostVec, Digest, HandlerMeta, Hasher, LoweredPureSpec,
+    LoweredSpec, MAX_PURE_ABI_ARGS, StateFieldMeta, WExpr, WPred, sha256,
 };
 
 use crate::cli::{
@@ -114,12 +114,22 @@ impl CompareInput {
                 ),
                 (
                     "pre_state_left",
-                    JsonValue::Array(pre_state_left.iter().copied().map(JsonValue::Uint).collect()),
+                    JsonValue::Array(
+                        pre_state_left
+                            .iter()
+                            .copied()
+                            .map(JsonValue::Uint)
+                            .collect(),
+                    ),
                 ),
                 (
                     "pre_state_right",
                     JsonValue::Array(
-                        pre_state_right.iter().copied().map(JsonValue::Uint).collect(),
+                        pre_state_right
+                            .iter()
+                            .copied()
+                            .map(JsonValue::Uint)
+                            .collect(),
                     ),
                 ),
             ]),
@@ -158,7 +168,13 @@ impl SideStepOutcome {
             ("reply", JsonValue::Uint(self.reply)),
             (
                 "post_state",
-                JsonValue::Array(self.post_state.iter().copied().map(JsonValue::Uint).collect()),
+                JsonValue::Array(
+                    self.post_state
+                        .iter()
+                        .copied()
+                        .map(JsonValue::Uint)
+                        .collect(),
+                ),
             ),
             (
                 "effects",
@@ -222,7 +238,10 @@ impl CostComparison {
             ("left_total_cost", cost_vec_to_json(self.left_total_cost)),
             ("right_total_cost", cost_vec_to_json(self.right_total_cost)),
             ("left_static_cost", cost_vec_to_json(self.left_static_cost)),
-            ("right_static_cost", cost_vec_to_json(self.right_static_cost)),
+            (
+                "right_static_cost",
+                cost_vec_to_json(self.right_static_cost),
+            ),
             ("left_code_bytes", JsonValue::from(self.left_code_bytes)),
             ("right_code_bytes", JsonValue::from(self.right_code_bytes)),
             (
@@ -364,7 +383,12 @@ impl CompareSpecsReport {
             ),
             (
                 "divergences",
-                JsonValue::Array(self.divergences.iter().map(StepDivergence::to_json).collect()),
+                JsonValue::Array(
+                    self.divergences
+                        .iter()
+                        .map(StepDivergence::to_json)
+                        .collect(),
+                ),
             ),
             ("cost", self.cost.to_json()),
             ("trace_digest", JsonValue::Str(self.trace_digest.to_hex())),
@@ -497,10 +521,25 @@ fn run_compare_specs_with_repo_root(
     }
 
     let left_ver = cas
-        .resolve_verified_app_binary(to_admit_behavior_id(left.behavior_id), None, kernel_id, repo_root)
-        .map_err(|e| format!("failed to load verified binary for left '{}': {e}", left.name()))?;
+        .resolve_verified_app_binary(
+            to_admit_behavior_id(left.behavior_id),
+            None,
+            kernel_id,
+            repo_root,
+        )
+        .map_err(|e| {
+            format!(
+                "failed to load verified binary for left '{}': {e}",
+                left.name()
+            )
+        })?;
     let right_ver = cas
-        .resolve_verified_app_binary(to_admit_behavior_id(right.behavior_id), None, kernel_id, repo_root)
+        .resolve_verified_app_binary(
+            to_admit_behavior_id(right.behavior_id),
+            None,
+            kernel_id,
+            repo_root,
+        )
         .map_err(|e| {
             format!(
                 "failed to load verified binary for right '{}': {e}",
@@ -623,9 +662,8 @@ fn run_compare_specs_with_repo_root(
             };
 
             let handler_cmp = compare_handler_tables(left.handlers(), right.handlers());
-            let mut merged_fields = Vec::with_capacity(
-                left.state_fields().len() + right.state_fields().len(),
-            );
+            let mut merged_fields =
+                Vec::with_capacity(left.state_fields().len() + right.state_fields().len());
             merged_fields.extend_from_slice(left.state_fields());
             merged_fields.extend_from_slice(right.state_fields());
             let mut literal_hints = extract_spec_literal_hints(&left.lowered);
@@ -850,7 +888,14 @@ pub fn cmd_compare_specs(args: &[String]) -> Result<(), String> {
         let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
         let (_, checked_a) = load_and_check_spec(Path::new(spec_a_path), &root)?;
         let (_, checked_b) = load_and_check_spec(Path::new(spec_b_path), &root)?;
-        run_compare_specs_with_repo_root(&checked_a, &checked_b, &cas, kernel_id, &cfg, Some(&root))?
+        run_compare_specs_with_repo_root(
+            &checked_a,
+            &checked_b,
+            &cas,
+            kernel_id,
+            &cfg,
+            Some(&root),
+        )?
     };
 
     if f.flag_bool("--json") {
@@ -1220,10 +1265,8 @@ impl PureRequireHints {
                     self.equal_lens = true;
                 }
                 if in_forall
-                    && let (
-                        WExpr::ArrElem { arr_idx: a, .. },
-                        WExpr::ArrElem { arr_idx: b, .. },
-                    ) = (lhs.as_ref(), rhs.as_ref())
+                    && let (WExpr::ArrElem { arr_idx: a, .. }, WExpr::ArrElem { arr_idx: b, .. }) =
+                        (lhs.as_ref(), rhs.as_ref())
                     && a == b
                 {
                     match op {
@@ -1270,9 +1313,9 @@ impl PureRequireHints {
                     self.literals.push(*v);
                 }
             }
-            WExpr::ArrElem { idx, .. }
-            | WExpr::State { idx, .. }
-            | WExpr::OldState { idx, .. } => self.collect_expr(idx),
+            WExpr::ArrElem { idx, .. } | WExpr::State { idx, .. } | WExpr::OldState { idx, .. } => {
+                self.collect_expr(idx)
+            }
             WExpr::BinOp { lhs, rhs, .. } => {
                 self.collect_expr(lhs);
                 self.collect_expr(rhs);
@@ -1382,12 +1425,14 @@ fn generate_pure_step_inputs(
                     match attempt % 6 {
                         0 => rng.gen_range(0, 32),
                         1 => rng.gen_range(1, 64),
-                        2 => elem_pos.saturating_mul(2).saturating_add(rng.gen_range(0, 3)),
+                        2 => elem_pos
+                            .saturating_mul(2)
+                            .saturating_add(rng.gen_range(0, 3)),
                         3 => rng.gen_range(0, 8),
                         4 => {
                             if !hints.literals.is_empty() && rng.chance_percent(40) {
-                                let base =
-                                    hints.literals[(rng.next_u64() as usize) % hints.literals.len()];
+                                let base = hints.literals
+                                    [(rng.next_u64() as usize) % hints.literals.len()];
                                 base.saturating_sub(rng.gen_range(0, 2))
                             } else {
                                 rng.gen_range(0, 16)
@@ -1622,8 +1667,9 @@ fn compare_pure_raw(
             out_is_array,
         };
 
-        let VerifiedRunOutput::Pure(lo) = run_verified_binary(left.words, &flat_inputs, elf_mode)
-            .map_err(|e| format!("compare-specs step {step} left QEMU failure: {e}"))?
+        let VerifiedRunOutput::Pure(lo) =
+            run_verified_binary(left.words, &flat_inputs, elf_mode)
+                .map_err(|e| format!("compare-specs step {step} left QEMU failure: {e}"))?
         else {
             unreachable!();
         };
@@ -1633,12 +1679,8 @@ fn compare_pure_raw(
             unreachable!();
         };
 
-        let left_dyn = measure_rv64im_dynamic_cost(
-            left.words,
-            &flat_inputs,
-            elf_mode,
-            MAX_DYNAMIC_COST_STEPS,
-        );
+        let left_dyn =
+            measure_rv64im_dynamic_cost(left.words, &flat_inputs, elf_mode, MAX_DYNAMIC_COST_STEPS);
         let right_dyn = measure_rv64im_dynamic_cost(
             right.words,
             &flat_inputs,
@@ -2115,22 +2157,13 @@ fn hash_side_outcome(h: &mut Hasher, out: &SideStepOutcome) {
     h.update(&out.cost.mul_div.to_le_bytes());
 }
 
-fn hash_compare_step(
-    h: &mut Hasher,
-    step: usize,
-    left: &SideStepOutcome,
-    right: &SideStepOutcome,
-) {
+fn hash_compare_step(h: &mut Hasher, step: usize, left: &SideStepOutcome, right: &SideStepOutcome) {
     h.update(&(step as u64).to_le_bytes());
     hash_side_outcome(h, left);
     hash_side_outcome(h, right);
 }
 
-fn finalize_compare_trace(
-    mut h: Hasher,
-    left_cost: CostVec,
-    right_cost: CostVec,
-) -> Digest {
+fn finalize_compare_trace(mut h: Hasher, left_cost: CostVec, right_cost: CostVec) -> Digest {
     for c in [left_cost, right_cost] {
         h.update(&c.alu.to_le_bytes());
         h.update(&c.mem.to_le_bytes());

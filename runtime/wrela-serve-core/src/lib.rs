@@ -1,0 +1,1990 @@
+#![forbid(unsafe_code)]
+
+//! Minimal Tier 1 Execution Micro-Runner (`runtime/wrela-serve-core/`, hashed into `RuntimeId`).
+//! Strictly isolated from Tier 0 (`core_kernel_id`) and Tier 2 crates (`wrela-spec`, `wrela-sidecars`, etc.).
+
+pub mod outbox;
+pub mod secret;
+pub mod sidecar;
+
+pub use outbox::{
+    DispatchedEffect, DurableStateFile, ExclusiveFileLock, OutboxEntry, OutboxWal,
+    advisory_lock_path, atomic_write_private, atomic_write_private_pair,
+    atomic_write_private_unsynced, outbox_wal_path, reject_symlink_or_non_regular,
+};
+pub use secret::{
+    OpaqueSecretBlob, PUBLIC_OUT_BASE, PublicOutSlice, REDACTED_SECRET_MARKER, SECRET_STATE_BASE,
+    SecretMask, ServeRunRegions, parse_secret_fields_csv, secret_state_path,
+};
+pub use sidecar::{
+    ChannelSidecarSink, MAX_SIDECAR_FRAME_BYTES, NonBlockingStreamSink, NonBlockingTcpSink,
+    SIDECAR_FRAME_SCHEMA_VERSION, SidecarEventFrame, SidecarFrame, SidecarRunMeta, SidecarSink,
+    SidecarSinkHub,
+};
+#[cfg(unix)]
+pub use sidecar::{NonBlockingPipeSink, NonBlockingUnixSink};
+
+use std::collections::BTreeSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use wrela_admit::cas::{CasStore, CostBound, CostVec, reject_path_overlapping_cas};
+use wrela_admit::elf::{
+    EffectRecord, ElfMode, VerifiedRunOutput, run_ext_machine_qemu, run_machine_qemu_with_zkr,
+    run_verified_binary,
+};
+use wrela_admit::json::{JsonValue, parse_json};
+use wrela_admit::kernel_id::CoreKernelId;
+use wrela_admit::sha256::{BehaviorId, DeployId, Digest};
+
+pub const MAX_TCP_LINE_BYTES: usize = 64 * 1024;
+pub const MAX_EVENTS_LINE_BYTES: usize = 1024 * 1024;
+pub const MAX_CONCURRENT_TCP_CONNECTIONS: usize = 16;
+pub const TCP_LINE_READ_TIMEOUT: Duration = Duration::from_millis(500);
+pub const MAX_CONSECUTIVE_BLANK_LINES: usize = 4;
+pub const TCP_IDLE_WITHOUT_VALID_EVENT_TIMEOUT: Duration = Duration::from_secs(2);
+const TCP_POLL_SLICE: Duration = Duration::from_millis(100);
+pub const UNKNOWN_HANDLER_NAME: &str = "__unknown__";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapabilityManifest {
+    pub allowed_effects: Vec<String>,
+    pub allow_tcp_send: bool,
+    pub max_timer_delay_ms: Option<u64>,
+    pub tcp_bind: Option<String>,
+}
+impl CapabilityManifest {
+    pub fn from_json(val: &JsonValue) -> Result<Self, String> {
+        for (k, _) in val
+            .as_object()
+            .ok_or("capability manifest must be a JSON object")?
+        {
+            if !matches!(
+                k.as_str(),
+                "allowed_effects" | "allow_tcp_send" | "max_timer_delay_ms" | "tcp_bind"
+            ) {
+                return Err(format!("unknown key '{k}' in capability manifest"));
+            }
+        }
+        let (mut allowed_effects, mut seen) = (Vec::new(), BTreeSet::new());
+        for item in val.req_array("allowed_effects")? {
+            let p = item
+                .as_str()
+                .ok_or("allowed_effects entries must be strings")?;
+            if p.is_empty() {
+                return Err("allowed_effects entries must be non-empty".into());
+            }
+            if seen.insert(p.to_string()) {
+                allowed_effects.push(p.to_string());
+            }
+        }
+        let allow_tcp_send = match val.get("allow_tcp_send") {
+            None => false,
+            Some(v) => v
+                .as_bool()
+                .ok_or("field 'allow_tcp_send' must be a boolean")?,
+        };
+        let max_timer_delay_ms = match val.get("max_timer_delay_ms") {
+            None | Some(JsonValue::Null) => None,
+            Some(v) => Some(
+                v.as_u64()
+                    .ok_or("field 'max_timer_delay_ms' must be a u64 or null")?,
+            ),
+        };
+        let tcp_bind = match val.get("tcp_bind") {
+            None | Some(JsonValue::Null) => None,
+            Some(v) => Some(
+                parse_loopback_addr(
+                    v.as_str()
+                        .ok_or("field 'tcp_bind' must be a string or null")?,
+                )?
+                .to_string(),
+            ),
+        };
+        Ok(Self {
+            allowed_effects,
+            allow_tcp_send,
+            max_timer_delay_ms,
+            tcp_bind,
+        })
+    }
+    pub fn from_file(path: &Path) -> Result<Self, String> {
+        Self::from_json(&outbox::load_json_verified(path, "capability manifest")?)
+    }
+    pub fn check_effect_port(&self, port: &str, rec: &EffectRecord) -> Result<(), String> {
+        if !self.allowed_effects.iter().any(|p| p == port) {
+            return Err(format!("effect port '{port}' is not in allowed_effects"));
+        }
+        if matches!(port, "tcp_send" | "http_post" | "http_get") && !self.allow_tcp_send {
+            return Err(format!("effect port '{port}' requires allow_tcp_send=true"));
+        }
+        if port == "set_timer"
+            && let Some(max_ms) = self.max_timer_delay_ms
+            && rec.arg0 > max_ms
+        {
+            return Err(format!(
+                "set_timer delay {} ms exceeds max_timer_delay_ms ({max_ms} ms)",
+                rec.arg0
+            ));
+        }
+        Ok(())
+    }
+    pub fn validate_tcp_bind(&self, raw_addr: &str) -> Result<SocketAddr, String> {
+        let req = parse_loopback_addr(raw_addr)?;
+        if let Some(ref a) = self.tcp_bind {
+            let allow = parse_loopback_addr(a)?;
+            if req.ip() != allow.ip() || (allow.port() != 0 && req.port() != allow.port()) {
+                return Err(format!(
+                    "requested --tcp address '{req}' violates capability tcp_bind allowlist '{allow}'"
+                ));
+            }
+        }
+        Ok(req)
+    }
+    pub fn validate_collector_addr(&self, addr: SocketAddr) -> Result<(), String> {
+        if !self.allow_tcp_send {
+            return Err(format!(
+                "wrela_collector sink '{addr}' requires capability allow_tcp_send=true"
+            ));
+        }
+        if !addr.ip().is_loopback() {
+            return Err(format!(
+                "refusing non-loopback wrela_collector address '{addr}'"
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub fn parse_loopback_addr(raw: &str) -> Result<SocketAddr, String> {
+    let addr: SocketAddr = raw
+        .trim()
+        .parse()
+        .map_err(|e| format!("invalid socket address '{raw}' (expected loopback IP:port): {e}"))?;
+    if !addr.ip().is_loopback() {
+        return Err(format!(
+            "refusing non-loopback --tcp bind address '{addr}'; only 127.0.0.1:* or [::1]:* is permitted"
+        ));
+    }
+    Ok(addr)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandlerDesc {
+    pub cmd_id: u64,
+    pub name: String,
+    pub arg_count: usize,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectDesc {
+    pub tag: u64,
+    pub name: String,
+    pub arity: usize,
+}
+
+/// Plain-data machine runtime metadata (zero `wrela-spec` dependency in Tier 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachineRuntimeMeta {
+    pub spec_name: String,
+    pub behavior_id: BehaviorId,
+    pub deploy_id: DeployId,
+    pub state_word_count: usize,
+    pub durable_word_indices: Vec<usize>,
+    pub default_init_words: Vec<u64>,
+    pub abi_secret_indices: Vec<usize>,
+    pub secret_mask: SecretMask,
+    pub handlers: Vec<HandlerDesc>,
+    pub effects: Vec<EffectDesc>,
+    pub max_effects: usize,
+    pub allow_zkr: bool,
+}
+impl MachineRuntimeMeta {
+    pub fn extract_durable_words(&self, state: &[u64]) -> Vec<u64> {
+        self.durable_word_indices
+            .iter()
+            .filter_map(|&i| state.get(i).copied())
+            .collect()
+    }
+    pub fn default_init_state(&self) -> Vec<u64> {
+        if self.default_init_words.len() == self.state_word_count {
+            self.default_init_words.clone()
+        } else {
+            vec![0u64; self.state_word_count]
+        }
+    }
+    pub fn reconstruct_state_from_durable(&self, durable: &[u64]) -> Result<Vec<u64>, String> {
+        if durable.len() != self.durable_word_indices.len() {
+            return Err(format!(
+                "state file durable_words length ({}) does not match spec durable word count ({})",
+                durable.len(),
+                self.durable_word_indices.len()
+            ));
+        }
+        let mut st = self.default_init_state();
+        for (&idx, &val) in self.durable_word_indices.iter().zip(durable.iter()) {
+            if let Some(s) = st.get_mut(idx) {
+                *s = val;
+            }
+        }
+        Ok(st)
+    }
+    pub fn reset_ephemeral_words(&self, state: &mut [u64]) {
+        let defs = self.default_init_state();
+        for (i, s) in state.iter_mut().enumerate() {
+            if !self.durable_word_indices.contains(&i) {
+                *s = defs.get(i).copied().unwrap_or(0);
+            }
+        }
+    }
+    pub fn from_json(v: &JsonValue) -> Result<Self, String> {
+        if v.req_u64("schema_version")? != 1 {
+            return Err("unsupported MachineRuntimeMeta schema_version".into());
+        }
+        let usizes = |k: &str| {
+            v.req_array(k)?
+                .iter()
+                .map(|x| {
+                    usize::try_from(x.as_u64().ok_or("expected u64")?)
+                        .map_err(|_| "overflow".to_string())
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let default_init_words = v
+            .req_array("default_init_words")?
+            .iter()
+            .map(|x| {
+                x.as_u64()
+                    .ok_or_else(|| "default_init_words must be u64".to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let handlers = v
+            .req_array("handlers")?
+            .iter()
+            .map(|h| {
+                Ok(HandlerDesc {
+                    cmd_id: h.req_u64("cmd_id")?,
+                    name: h.req_str("name")?.into(),
+                    arg_count: usize::try_from(h.req_u64("arg_count")?).map_err(|_| "overflow")?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let effects = v
+            .req_array("effects")?
+            .iter()
+            .map(|e| {
+                Ok(EffectDesc {
+                    tag: e.req_u64("tag")?,
+                    name: e.req_str("name")?.into(),
+                    arity: usize::try_from(e.req_u64("arity")?).map_err(|_| "overflow")?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(Self {
+            spec_name: v.req_str("spec_name")?.into(),
+            behavior_id: BehaviorId::from_hex(v.req_str("behavior_id")?)
+                .map_err(|e| e.to_string())?,
+            deploy_id: DeployId::from_hex(v.req_str("deploy_id")?).map_err(|e| e.to_string())?,
+            state_word_count: usize::try_from(v.req_u64("state_word_count")?)
+                .map_err(|_| "overflow")?,
+            durable_word_indices: usizes("durable_word_indices")?,
+            default_init_words,
+            abi_secret_indices: usizes("abi_secret_indices")?,
+            secret_mask: v
+                .get("secret_mask")
+                .map(SecretMask::from_json)
+                .transpose()?
+                .unwrap_or_default(),
+            handlers,
+            effects,
+            max_effects: usize::try_from(v.req_u64("max_effects")?).map_err(|_| "overflow")?,
+            allow_zkr: v
+                .get("allow_zkr")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
+        })
+    }
+    pub fn from_file(path: &Path) -> Result<Self, String> {
+        Self::from_json(&outbox::load_json_verified(path, "runtime meta")?)
+    }
+}
+
+pub trait EffectDispatcher: Send {
+    fn is_empty(&self) -> bool;
+    fn has_adapter_for_port(&self, port: &str) -> bool;
+    fn preflight_all(
+        &self,
+        effects: &[DispatchedEffect],
+        manifest: &CapabilityManifest,
+    ) -> Result<(), (String, String)>;
+    fn dispatch_single(&mut self, effect: &DispatchedEffect) -> Result<(), String>;
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ServeCoreConfig {
+    pub state_file: Option<PathBuf>,
+    pub init_state: Option<Vec<u64>>,
+    pub out_log: Option<PathBuf>,
+    pub secret_base_fallback: Option<PathBuf>,
+    pub allow_budget_mismatch: bool,
+    pub receipt_id: Option<Digest>,
+    pub repo_root: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventOutcome {
+    Accepted {
+        reply: u64,
+        reply_redacted: bool,
+        durable_seq: u64,
+        effects: Vec<DispatchedEffect>,
+    },
+    CommittedOutboxPending {
+        reply: u64,
+        reply_redacted: bool,
+        durable_seq: u64,
+        effects: Vec<DispatchedEffect>,
+        dispatched_effects: Vec<DispatchedEffect>,
+        pending_outbox_entries: usize,
+        warning: String,
+    },
+    Rejected {
+        durable_seq: u64,
+    },
+    CapabilityDenied {
+        denied_effect: String,
+        reason: String,
+        durable_seq: u64,
+    },
+}
+impl EventOutcome {
+    pub fn to_json(&self) -> JsonValue {
+        let rv = |r: u64, red: bool| {
+            if red {
+                JsonValue::from(REDACTED_SECRET_MARKER)
+            } else {
+                JsonValue::Uint(r)
+            }
+        };
+        match self {
+            Self::Accepted {
+                reply,
+                reply_redacted,
+                durable_seq,
+                effects,
+            } => {
+                let effs: Vec<JsonValue> = effects.iter().map(DispatchedEffect::to_json).collect();
+                JsonValue::object(vec![
+                    ("status", JsonValue::from("ok")),
+                    ("reply", rv(*reply, *reply_redacted)),
+                    ("durable_seq", JsonValue::Uint(*durable_seq)),
+                    ("effects", JsonValue::Array(effs.clone())),
+                    ("dispatched_effects", JsonValue::Array(effs)),
+                ])
+            }
+            Self::CommittedOutboxPending {
+                reply,
+                reply_redacted,
+                durable_seq,
+                effects,
+                dispatched_effects,
+                pending_outbox_entries,
+                warning,
+            } => JsonValue::object(vec![
+                ("status", JsonValue::from("committed_outbox_pending")),
+                ("committed", JsonValue::Bool(true)),
+                ("outbox_pending", JsonValue::Bool(true)),
+                ("warning", JsonValue::from(warning.as_str())),
+                (
+                    "pending_outbox_entries",
+                    JsonValue::from(*pending_outbox_entries),
+                ),
+                ("reply", rv(*reply, *reply_redacted)),
+                ("durable_seq", JsonValue::Uint(*durable_seq)),
+                (
+                    "effects",
+                    JsonValue::Array(effects.iter().map(DispatchedEffect::to_json).collect()),
+                ),
+                (
+                    "dispatched_effects",
+                    JsonValue::Array(
+                        dispatched_effects
+                            .iter()
+                            .map(DispatchedEffect::to_json)
+                            .collect(),
+                    ),
+                ),
+            ]),
+            Self::Rejected { durable_seq } => JsonValue::object(vec![
+                ("status", JsonValue::from("reject")),
+                ("reply", JsonValue::Uint(0)),
+                ("durable_seq", JsonValue::Uint(*durable_seq)),
+                ("effects", JsonValue::Array(Vec::new())),
+                ("dispatched_effects", JsonValue::Array(Vec::new())),
+            ]),
+            Self::CapabilityDenied {
+                denied_effect,
+                reason,
+                durable_seq,
+            } => JsonValue::object(vec![
+                ("status", JsonValue::from("capability_denied")),
+                ("denied_effect", JsonValue::from(denied_effect.as_str())),
+                ("reason", JsonValue::from(reason.as_str())),
+                ("durable_seq", JsonValue::Uint(*durable_seq)),
+                ("effects_dispatched", JsonValue::Uint(0)),
+                ("effects", JsonValue::Array(Vec::new())),
+                ("dispatched_effects", JsonValue::Array(Vec::new())),
+            ]),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServeCoreSummary {
+    pub spec_name: String,
+    pub behavior_id: BehaviorId,
+    pub receipt_id: Digest,
+    pub kernel_id: CoreKernelId,
+    pub total_events: u64,
+    pub accepted_events: u64,
+    pub rejected_events: u64,
+    pub capability_denials: u64,
+    pub effects_dispatched: u64,
+    pub durable_seq: u64,
+    pub final_state: Vec<u64>,
+    pub sidecar_emitted_frames: u64,
+    pub sidecar_dropped_frames: u64,
+    secret_mask: SecretMask,
+}
+impl ServeCoreSummary {
+    pub fn to_json(&self, responses: Option<&[JsonValue]>) -> JsonValue {
+        let mut f = vec![
+            ("spec", JsonValue::from(self.spec_name.as_str())),
+            ("behavior_id", JsonValue::Str(self.behavior_id.to_hex())),
+            ("receipt_id", JsonValue::Str(self.receipt_id.to_hex())),
+            ("kernel_id", JsonValue::Str(self.kernel_id.to_hex())),
+            ("verified", JsonValue::Bool(true)),
+            ("total_events", JsonValue::Uint(self.total_events)),
+            ("accepted_events", JsonValue::Uint(self.accepted_events)),
+            ("rejected_events", JsonValue::Uint(self.rejected_events)),
+            (
+                "capability_denials",
+                JsonValue::Uint(self.capability_denials),
+            ),
+            (
+                "effects_dispatched",
+                JsonValue::Uint(self.effects_dispatched),
+            ),
+            ("durable_seq", JsonValue::Uint(self.durable_seq)),
+            (
+                "final_state",
+                if self.secret_mask.is_empty() {
+                    JsonValue::Array(
+                        self.final_state
+                            .iter()
+                            .copied()
+                            .map(JsonValue::Uint)
+                            .collect(),
+                    )
+                } else {
+                    self.secret_mask.scrub_state_slice(&self.final_state)
+                },
+            ),
+            (
+                "sidecar_emitted_frames",
+                JsonValue::Uint(self.sidecar_emitted_frames),
+            ),
+            (
+                "sidecar_dropped_frames",
+                JsonValue::Uint(self.sidecar_dropped_frames),
+            ),
+        ];
+        if let Some(r) = responses {
+            f.push(("responses", JsonValue::Array(r.to_vec())));
+        }
+        JsonValue::object(f)
+    }
+}
+
+struct EventFrameMeta {
+    event_seq: u64,
+    cmd: u64,
+    hname: String,
+    lookup_name: Option<String>,
+    harity: usize,
+    public_args: [u64; 3],
+    red_args: Vec<usize>,
+    explicit_seed: Option<u64>,
+    out_status: u64,
+    pre_state: Vec<u64>,
+    all_sec: Vec<usize>,
+    primary_exec_us: u64,
+    event_start: Instant,
+}
+
+pub struct ServeCoreRuntime {
+    meta: MachineRuntimeMeta,
+    manifest: CapabilityManifest,
+    words: Vec<u32>,
+    receipt_id: Digest,
+    bin_digest: Digest,
+    representative_cost: CostVec,
+    cost_bound: CostBound,
+    kernel_id: CoreKernelId,
+    cas_root: PathBuf,
+    state_file: Option<PathBuf>,
+    out_log: Option<PathBuf>,
+    _state_lock: Option<ExclusiveFileLock>,
+    _out_log_lock: Option<ExclusiveFileLock>,
+    outbox_path: Option<PathBuf>,
+    outbox_wal: Option<OutboxWal>,
+    recovered_pending_outbox_seqs: BTreeSet<u64>,
+    regions: ServeRunRegions,
+    secret_state_file: Option<PathBuf>,
+    restarted_from_state_file: bool,
+    sidecars: SidecarSinkHub,
+    dispatcher: Option<Box<dyn EffectDispatcher>>,
+    state: Vec<u64>,
+    seq: u64,
+    total_events: u64,
+    accepted_events: u64,
+    rejected_events: u64,
+    capability_denials: u64,
+    effects_dispatched: u64,
+}
+
+impl ServeCoreRuntime {
+    pub fn load(
+        meta: MachineRuntimeMeta,
+        manifest: CapabilityManifest,
+        cas: &CasStore,
+        kernel_id: CoreKernelId,
+        config: ServeCoreConfig,
+    ) -> Result<Self, String> {
+        Self::load_with_validator(meta, manifest, cas, kernel_id, config, |_| Ok(()))
+    }
+
+    pub fn load_with_validator<V: FnOnce(&[u64]) -> Result<(), String>>(
+        meta: MachineRuntimeMeta,
+        manifest: CapabilityManifest,
+        cas: &CasStore,
+        kernel_id: CoreKernelId,
+        config: ServeCoreConfig,
+        validate_state: V,
+    ) -> Result<Self, String> {
+        let cas_root = cas.root();
+        let verified = cas
+            .resolve_verified_app_binary(
+                meta.behavior_id,
+                config.receipt_id,
+                kernel_id,
+                config.repo_root.as_deref(),
+            )
+            .map_err(|e| {
+                format!(
+                    "failed to load verified binary for '{}': {e}",
+                    meta.spec_name
+                )
+            })?;
+        if !config.allow_budget_mismatch && verified.receipt.body.deploy_id != Some(meta.deploy_id)
+        {
+            return Err(format!(
+                "verified receipt {} deploy_id ({:?}) does not match spec deploy_id ({}); re-admit or pass --allow-budget-mismatch",
+                verified.receipt.receipt_id,
+                verified.receipt.body.deploy_id.map(|d| d.to_hex()),
+                meta.deploy_id
+            ));
+        }
+        let val_sf = config
+            .state_file
+            .as_ref()
+            .map(|p| validate_serve_file_path(p, "--state-file", cas_root))
+            .transpose()?;
+        let val_ol = config
+            .out_log
+            .as_ref()
+            .map(|p| validate_serve_file_path(p, "--out-log", cas_root))
+            .transpose()?;
+        if let (Some((csf, _)), Some((col, _))) = (&val_sf, &val_ol)
+            && csf == col
+        {
+            return Err(format!(
+                "refusing overlapping --state-file and --out-log paths (both resolve to {})",
+                csf.display()
+            ));
+        }
+        let outbox_path = config
+            .state_file
+            .as_ref()
+            .map(|sf| {
+                let p = outbox_wal_path(sf);
+                validate_serve_file_path(&p, "outbox WAL", cas_root)?;
+                Ok::<_, String>(p)
+            })
+            .transpose()?;
+        if let Some(ref lp) = config.out_log {
+            let _ = open_effect_log_for_append(lp)?;
+            let (col_post, _) = validate_serve_file_path(lp, "--out-log", cas_root)?;
+            if let Some((ref csf, _)) = val_sf
+                && &col_post == csf
+            {
+                return Err(format!(
+                    "refusing overlapping --state-file and --out-log paths (both resolve to {})",
+                    csf.display()
+                ));
+            }
+        }
+        let state_lock = config
+            .state_file
+            .as_ref()
+            .map(|sf| ExclusiveFileLock::acquire(sf, "--state-file"))
+            .transpose()?;
+        let out_log_lock = config
+            .out_log
+            .as_ref()
+            .map(|lp| ExclusiveFileLock::acquire(lp, "--out-log"))
+            .transpose()?;
+        let all_sec = meta.secret_mask.secret_word_indices();
+        let (secret_state_file, secret_persistent) = if !all_sec.is_empty() {
+            if let Some(ref sf) = config.state_file {
+                let sp = secret_state_path(sf);
+                validate_serve_file_path(&sp, "SECRET_STATE_BASE file", cas_root)?;
+                (Some(sp), true)
+            } else if let Some(b) = config
+                .out_log
+                .as_deref()
+                .or(config.secret_base_fallback.as_deref())
+            {
+                let sp = secret_state_path(b);
+                validate_serve_file_path(&sp, "SECRET_STATE_BASE file", cas_root)?;
+                (Some(sp), false)
+            } else {
+                (None, false)
+            }
+        } else {
+            (None, false)
+        };
+
+        let (regions, state, seq, need_persist, restarted) = match (
+            config.state_file.as_ref(),
+            &val_sf,
+        ) {
+            (Some(sf), Some((_, true))) => {
+                if config.init_state.is_some() {
+                    return Err(format!(
+                        "cannot pass --init-state when --state-file {} already exists on disk",
+                        sf.display()
+                    ));
+                }
+                let loaded = DurableStateFile::load_and_verify(sf, meta.behavior_id)?;
+                let mut restored = meta.reconstruct_state_from_durable(&loaded.durable_words)?;
+                if !all_sec.is_empty()
+                    && let Some(ref sp) = secret_state_file
+                    && sp.exists()
+                {
+                    OpaqueSecretBlob::load_private_0600(sp, all_sec.len())?
+                        .copy_into_in_base(&mut restored, &all_sec)?;
+                    meta.reset_ephemeral_words(&mut restored);
+                }
+                if let Err(e) = validate_state(&restored) {
+                    restored.fill(0);
+                    return Err(e);
+                }
+                let regs = ServeRunRegions::split_state(&restored, &all_sec);
+                restored.fill(0);
+                (
+                    regs.clone(),
+                    regs.public_state_masked(meta.state_word_count, &all_sec),
+                    loaded.seq,
+                    false,
+                    true,
+                )
+            }
+            (sf_opt, _) => {
+                let mut init = match config.init_state {
+                    Some(v) => {
+                        if v.len() != meta.state_word_count {
+                            return Err(format!(
+                                "--init-state length ({}) does not match spec state_word_count ({})",
+                                v.len(),
+                                meta.state_word_count
+                            ));
+                        }
+                        v
+                    }
+                    None => meta.default_init_state(),
+                };
+                if let Err(e) = validate_state(&init) {
+                    init.fill(0);
+                    return Err(e);
+                }
+                let regs = ServeRunRegions::split_state(&init, &all_sec);
+                init.fill(0);
+                (
+                    regs.clone(),
+                    regs.public_state_masked(meta.state_word_count, &all_sec),
+                    0,
+                    sf_opt.is_some(),
+                    false,
+                )
+            }
+        };
+
+        let mut outbox_wal = match outbox_path.as_ref() {
+            Some(wp) => {
+                let mut w = OutboxWal::load_or_empty(wp, meta.behavior_id)?;
+                if w.discard_uncommitted(seq) > 0 {
+                    w.save_atomic(wp)?;
+                }
+                Some(w)
+            }
+            None => Some(OutboxWal::empty(meta.behavior_id)),
+        };
+        if let Some(ref sp) = secret_state_file
+            && (need_persist || !secret_persistent || !sp.exists())
+        {
+            regions.secret_state.save_private_0600(sp)?;
+        }
+        if need_persist && let Some(ref sf) = config.state_file {
+            DurableStateFile {
+                schema_version: 1,
+                behavior_id: meta.behavior_id,
+                seq: 0,
+                durable_words: meta.extract_durable_words(&state),
+            }
+            .save_atomic(sf)?;
+        }
+
+        let mut recovered = 0u64;
+        if let (Some(wal), Some(wp)) = (outbox_wal.as_mut(), outbox_path.as_ref()) {
+            let mut changed = false;
+            if let Some(ref lp) = config.out_log {
+                let existing = read_existing_out_log_keys(lp)?;
+                for entry in &mut wal.entries {
+                    if !entry.out_log_acked {
+                        let missing: Vec<DispatchedEffect> = entry
+                            .effects
+                            .iter()
+                            .filter(|e| !existing.contains(&(e.seq, e.index)))
+                            .cloned()
+                            .collect();
+                        if !missing.is_empty() {
+                            append_effect_log_scrubbed(lp, &missing, &meta.secret_mask)?;
+                            recovered = recovered.saturating_add(missing.len() as u64);
+                        }
+                        entry.out_log_acked = true;
+                        changed = true;
+                    }
+                }
+            }
+            let before = wal.entries.len();
+            wal.entries.retain(|e| {
+                (config.out_log.is_some() && !e.out_log_acked)
+                    || (e.adapters_required && e.adapter_acked_count < e.effects.len())
+            });
+            if changed || wal.entries.len() != before {
+                wal.save_atomic(wp)?;
+            }
+        }
+        let rec_seqs = outbox_wal
+            .as_ref()
+            .map(|w| {
+                w.entries
+                    .iter()
+                    .filter(|e| e.adapters_required)
+                    .map(|e| e.seq)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Ok(Self {
+            meta,
+            manifest,
+            words: verified.words,
+            receipt_id: verified.receipt.receipt_id,
+            bin_digest: verified.receipt.body.bin_digest,
+            representative_cost: verified.receipt.body.representative_cost,
+            cost_bound: verified.receipt.body.cost_bound,
+            kernel_id,
+            cas_root: cas_root.to_path_buf(),
+            state_file: config.state_file,
+            out_log: config.out_log,
+            _state_lock: state_lock,
+            _out_log_lock: out_log_lock,
+            outbox_path,
+            outbox_wal,
+            recovered_pending_outbox_seqs: rec_seqs,
+            regions,
+            secret_state_file,
+            restarted_from_state_file: restarted,
+            sidecars: SidecarSinkHub::new(),
+            dispatcher: None,
+            state,
+            seq,
+            total_events: 0,
+            accepted_events: 0,
+            rejected_events: 0,
+            capability_denials: 0,
+            effects_dispatched: recovered,
+        })
+    }
+
+    pub fn add_sidecar_sink(&mut self, sink: Box<dyn SidecarSink>) {
+        self.sidecars.add(sink);
+    }
+    pub fn set_effect_dispatcher(&mut self, d: Box<dyn EffectDispatcher>) {
+        self.dispatcher = Some(d);
+    }
+    pub fn sidecars(&self) -> &SidecarSinkHub {
+        &self.sidecars
+    }
+    pub fn meta(&self) -> &MachineRuntimeMeta {
+        &self.meta
+    }
+    pub fn manifest(&self) -> &CapabilityManifest {
+        &self.manifest
+    }
+    pub fn receipt_id(&self) -> Digest {
+        self.receipt_id
+    }
+    pub fn bin_digest(&self) -> Digest {
+        self.bin_digest
+    }
+    pub fn representative_cost(&self) -> CostVec {
+        self.representative_cost
+    }
+    pub fn cost_bound(&self) -> CostBound {
+        self.cost_bound
+    }
+    pub fn kernel_id(&self) -> CoreKernelId {
+        self.kernel_id
+    }
+    pub fn cas_root(&self) -> &Path {
+        &self.cas_root
+    }
+    pub fn state(&self) -> &[u64] {
+        &self.state
+    }
+    pub fn durable_seq(&self) -> u64 {
+        self.seq
+    }
+    pub fn regions(&self) -> &ServeRunRegions {
+        &self.regions
+    }
+    pub fn secret_state_file(&self) -> Option<&Path> {
+        self.secret_state_file.as_deref()
+    }
+    pub fn restarted_from_state_file(&self) -> bool {
+        self.restarted_from_state_file
+    }
+    pub fn outbox_wal_path(&self) -> Option<&Path> {
+        self.outbox_path.as_deref()
+    }
+    pub fn pending_outbox_entries(&self) -> &[OutboxEntry] {
+        self.outbox_wal
+            .as_ref()
+            .map_or(&[], |w| w.entries.as_slice())
+    }
+
+    pub fn set_secret_mask(
+        &mut self,
+        mask: SecretMask,
+        fallback_base: Option<&Path>,
+    ) -> Result<(), String> {
+        let mut full = self.regions.assemble_in_base(
+            self.meta.state_word_count,
+            &self.meta.secret_mask.secret_word_indices(),
+        )?;
+        let new_idx = mask.secret_word_indices();
+        self.regions = ServeRunRegions::split_state(&full, &new_idx);
+        full.fill(0);
+        self.state = self
+            .regions
+            .public_state_masked(self.meta.state_word_count, &new_idx);
+        if self.secret_state_file.is_none()
+            && !new_idx.is_empty()
+            && let Some(b) = self
+                .state_file
+                .as_deref()
+                .or(self.out_log.as_deref())
+                .or(fallback_base)
+        {
+            let sp = secret_state_path(b);
+            validate_serve_file_path(&sp, "SECRET_STATE_BASE file", &self.cas_root)?;
+            self.regions.secret_state.save_private_0600(&sp)?;
+            self.secret_state_file = Some(sp);
+        }
+        self.meta.secret_mask = mask;
+        Ok(())
+    }
+
+    pub fn emit_run_start(&mut self) {
+        self.sidecars
+            .try_emit_all(&SidecarFrame::RunStart(Box::new(SidecarRunMeta {
+                spec_name: self.meta.spec_name.clone(),
+                behavior_id: self.meta.behavior_id,
+                deploy_id: self.meta.deploy_id,
+                receipt_id: self.receipt_id,
+                bin_digest: self.bin_digest,
+                kernel_id: self.kernel_id,
+                state_word_count: self.meta.state_word_count,
+                representative_cost: self.representative_cost,
+                cost_bound: self.cost_bound,
+            })));
+    }
+    pub fn emit_run_end(&mut self) {
+        self.sidecars.try_emit_all(&SidecarFrame::RunEnd {
+            spec_name: self.meta.spec_name.clone(),
+            total_events: self.total_events,
+            accepted_events: self.accepted_events,
+            rejected_events: self.rejected_events,
+            capability_denials: self.capability_denials,
+            effects_dispatched: self.effects_dispatched,
+            durable_seq: self.seq,
+        });
+    }
+    pub fn summary(&self) -> ServeCoreSummary {
+        ServeCoreSummary {
+            spec_name: self.meta.spec_name.clone(),
+            behavior_id: self.meta.behavior_id,
+            receipt_id: self.receipt_id,
+            kernel_id: self.kernel_id,
+            total_events: self.total_events,
+            accepted_events: self.accepted_events,
+            rejected_events: self.rejected_events,
+            capability_denials: self.capability_denials,
+            effects_dispatched: self.effects_dispatched,
+            durable_seq: self.seq,
+            final_state: self.state.clone(),
+            sidecar_emitted_frames: self.sidecars.emitted_total(),
+            sidecar_dropped_frames: self.sidecars.dropped_total(),
+            secret_mask: self.meta.secret_mask.clone(),
+        }
+    }
+
+    fn save_outbox_wal(&self) -> Result<(), String> {
+        if let (Some(w), Some(p)) = (self.outbox_wal.as_ref(), self.outbox_path.as_ref()) {
+            w.save_atomic(p)?;
+        }
+        Ok(())
+    }
+    fn rollback_staged_wal(&mut self, staged: bool, seq: u64) {
+        if staged && let Some(w) = self.outbox_wal.as_mut() {
+            w.remove_seq(seq);
+        }
+    }
+
+    fn emit_event_frame(
+        &mut self,
+        m: EventFrameMeta,
+        dec: &str,
+        rep: u64,
+        rep_red: bool,
+        effs: Vec<DispatchedEffect>,
+        fsync_us: u64,
+    ) {
+        if self.sidecars.is_empty() {
+            return;
+        }
+        self.sidecars
+            .try_emit_all(&SidecarFrame::Event(Box::new(SidecarEventFrame {
+                spec_name: self.meta.spec_name.clone(),
+                behavior_id: self.meta.behavior_id,
+                deploy_id: self.meta.deploy_id,
+                receipt_id: self.receipt_id,
+                kernel_id: self.kernel_id,
+                event_seq: m.event_seq,
+                cmd: m.cmd,
+                handler_name: m.hname,
+                handler_by_name: m.lookup_name,
+                handler_arity: m.harity,
+                public_args: m.public_args,
+                redacted_arg_indices: m.red_args,
+                explicit_entropy_seed: m.explicit_seed,
+                decision: dec.into(),
+                status: m.out_status,
+                reply: rep,
+                reply_redacted: rep_red,
+                durable_seq: self.seq,
+                public_pre_state: m.pre_state,
+                public_post_state: self.state.clone(),
+                redacted_word_indices: m.all_sec,
+                effects: effs,
+                primary_exec_us: m.primary_exec_us,
+                total_latency_us: m.event_start.elapsed().as_micros() as u64,
+                fsync_us,
+            })));
+    }
+
+    /// Strict FIFO idempotent drain of pending committed OutboxWal entries.
+    pub fn drain_outbox(&mut self) -> Result<usize, String> {
+        let mut entries = match self.outbox_wal.as_ref() {
+            Some(w) if !w.entries.is_empty() => w.entries.clone(),
+            _ => return Ok(0),
+        };
+        entries.sort_by_key(|e| e.seq);
+        let (mut drained, mut first_err) = (0usize, None);
+        while !entries.is_empty() {
+            if entries[0].seq > self.seq {
+                let r = entries.remove(0);
+                self.recovered_pending_outbox_seqs.remove(&r.seq);
+                continue;
+            }
+            let (eseq, mut prog) = (entries[0].seq, false);
+            if !entries[0].out_log_acked
+                && let Some(ref lp) = self.out_log
+            {
+                let existing = match read_existing_out_log_keys(lp) {
+                    Ok(k) => k,
+                    Err(e) => {
+                        first_err = Some(e);
+                        break;
+                    }
+                };
+                let missing: Vec<DispatchedEffect> = entries[0]
+                    .effects
+                    .iter()
+                    .filter(|e| !existing.contains(&(e.seq, e.index)))
+                    .cloned()
+                    .collect();
+                if !missing.is_empty() {
+                    if let Err(e) = append_effect_log_scrubbed(lp, &missing, &self.meta.secret_mask)
+                    {
+                        first_err = Some(e);
+                        break;
+                    }
+                    self.effects_dispatched =
+                        self.effects_dispatched.saturating_add(missing.len() as u64);
+                }
+                entries[0].out_log_acked = true;
+                prog = true;
+            }
+            if entries[0].adapters_required {
+                let rec = self.recovered_pending_outbox_seqs.contains(&eseq);
+                let ready = self.dispatcher.as_ref().is_some_and(|d| {
+                    !d.is_empty()
+                        && (!rec
+                            || entries[0].effects[entries[0].adapter_acked_count..]
+                                .iter()
+                                .all(|e| d.has_adapter_for_port(&e.port)))
+                });
+                if !ready {
+                    if prog {
+                        if let Some(ref mut w) = self.outbox_wal {
+                            w.entries = entries;
+                        }
+                        self.save_outbox_wal()?;
+                    }
+                    return Ok(drained);
+                }
+                while entries[0].adapter_acked_count < entries[0].effects.len() {
+                    let eff = entries[0].effects[entries[0].adapter_acked_count].clone();
+                    match self.dispatcher.as_mut().unwrap().dispatch_single(&eff) {
+                        Ok(()) => {
+                            if self.out_log.is_none() {
+                                self.effects_dispatched = self.effects_dispatched.saturating_add(1);
+                            }
+                            entries[0].adapter_acked_count += 1;
+                            prog = true;
+                            if let Some(ref mut w) = self.outbox_wal {
+                                w.entries = entries.clone();
+                            }
+                            if let Err(e) = self.save_outbox_wal() {
+                                first_err = Some(e);
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            first_err = Some(e);
+                            break;
+                        }
+                    }
+                }
+                if first_err.is_some() {
+                    break;
+                }
+            }
+            if (self.out_log.is_some() && !entries[0].out_log_acked)
+                || (entries[0].adapters_required
+                    && entries[0].adapter_acked_count < entries[0].effects.len())
+            {
+                if prog {
+                    if let Some(ref mut w) = self.outbox_wal {
+                        w.entries = entries;
+                    }
+                    self.save_outbox_wal()?;
+                }
+                return Ok(drained);
+            }
+            entries.remove(0);
+            self.recovered_pending_outbox_seqs.remove(&eseq);
+            drained += 1;
+            if let Some(ref mut w) = self.outbox_wal {
+                w.entries = entries.clone();
+            }
+            if let Err(e) = self.save_outbox_wal() {
+                first_err = Some(e);
+                break;
+            }
+        }
+        if let Some(ref mut w) = self.outbox_wal {
+            w.entries = entries;
+        }
+        let save_res = self.save_outbox_wal();
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+        save_res?;
+        Ok(drained)
+    }
+
+    pub fn process_event(&mut self, ev: &JsonValue) -> Result<EventOutcome, String> {
+        let _ = ev.as_object().ok_or("event must be a JSON object")?;
+        let c_num = match ev.get("cmd") {
+            None | Some(JsonValue::Null) => None,
+            Some(v) => Some(v.as_u64().ok_or("event field 'cmd' must be a u64")?),
+        };
+        let mut h_by_name = None;
+        let c_name = match ev.get("handler") {
+            None | Some(JsonValue::Null) => None,
+            Some(v) => {
+                let n = v.as_str().ok_or("event field 'handler' must be a string")?;
+                let h = self
+                    .meta
+                    .handlers
+                    .iter()
+                    .find(|h| h.name == n)
+                    .ok_or_else(|| {
+                        format!("unknown handler '{n}' for spec '{}'", self.meta.spec_name)
+                    })?;
+                h_by_name = Some(n.to_string());
+                Some(h.cmd_id)
+            }
+        };
+        let cmd = match (c_num, c_name) {
+            (Some(a), Some(b)) if a != b => {
+                return Err(format!(
+                    "event specifies conflicting 'cmd' ({a}) and 'handler' ({b})"
+                ));
+            }
+            (Some(c), _) | (_, Some(c)) => c,
+            (None, None) => {
+                return Err("event must specify either 'cmd' (u64) or 'handler' (string)".into());
+            }
+        };
+        let (args, seed) = parse_args_and_seed(ev)?;
+        self.process_command_inner(cmd, args, h_by_name.as_deref(), seed)
+    }
+    pub fn process_command(&mut self, cmd: u64, args: [u64; 3]) -> Result<EventOutcome, String> {
+        self.process_command_inner(cmd, args, None, None)
+    }
+
+    fn exec_verified_rv64(
+        &self,
+        cmd: u64,
+        args: [u64; 3],
+        all_sec: &[usize],
+    ) -> Result<(u64, u64, ServeRunRegions, Vec<EffectRecord>), String> {
+        let (out_w, max_e) = (self.meta.state_word_count, self.meta.max_effects);
+        let mut in_w = self.regions.assemble_in_base(out_w, all_sec)?;
+        if !self.meta.abi_secret_indices.is_empty() {
+            let res = run_ext_machine_qemu(
+                &self.words,
+                &in_w,
+                cmd,
+                args,
+                out_w.saturating_sub(self.meta.abi_secret_indices.len()),
+                self.meta.abi_secret_indices.len(),
+                max_e,
+                None,
+                self.meta.allow_zkr,
+            );
+            in_w.fill(0);
+            let ext = res.map_err(|e| format!("verified binary execution failed: {e}"))?;
+            let regs = ServeRunRegions::from_abi_split(
+                PublicOutSlice::new(ext.public_out),
+                OpaqueSecretBlob::from_raw_bytes(ext.secret_state_bytes),
+                out_w,
+                &self.meta.abi_secret_indices,
+                all_sec,
+            )?;
+            return Ok((ext.status, ext.reply, regs, ext.effects));
+        }
+        let mut out = if self.meta.allow_zkr {
+            let r = run_machine_qemu_with_zkr(&self.words, &in_w, cmd, args, out_w, max_e, true);
+            in_w.fill(0);
+            r.map_err(|e| format!("verified binary execution failed: {e}"))?
+        } else {
+            let r = run_verified_binary(
+                &self.words,
+                &in_w,
+                ElfMode::Machine {
+                    cmd,
+                    args,
+                    out_words: out_w,
+                    max_effects: max_e,
+                },
+            );
+            in_w.fill(0);
+            let VerifiedRunOutput::Machine(o) =
+                r.map_err(|e| format!("verified binary execution failed: {e}"))?
+            else {
+                unreachable!()
+            };
+            o
+        };
+        let regs = ServeRunRegions::split_state(&out.post_state, all_sec);
+        if !all_sec.is_empty() {
+            out.post_state.fill(0);
+        }
+        Ok((out.status, out.reply, regs, out.effects))
+    }
+
+    fn process_command_inner(
+        &mut self,
+        cmd: u64,
+        args: [u64; 3],
+        h_by_name: Option<&str>,
+        explicit_seed: Option<u64>,
+    ) -> Result<EventOutcome, String> {
+        let (event_start, pre_state, all_sec) = (
+            Instant::now(),
+            self.state.clone(),
+            self.meta.secret_mask.secret_word_indices(),
+        );
+        let exec_start = Instant::now();
+        let (out_status, out_reply, next_regions, out_effects) =
+            self.exec_verified_rv64(cmd, args, &all_sec)?;
+        let primary_exec_us = exec_start.elapsed().as_micros() as u64;
+        self.total_events += 1;
+        let (hname, harity, matched) = self
+            .meta
+            .handlers
+            .iter()
+            .find(|h| h.cmd_id == cmd)
+            .map_or_else(
+                || (UNKNOWN_HANDLER_NAME.into(), 3usize, false),
+                |h| (h.name.clone(), h.arg_count.min(3), true),
+            );
+        let lookup_name = h_by_name
+            .map(ToOwned::to_owned)
+            .or_else(|| matched.then(|| hname.clone()));
+        let (public_args, red_args) = self.meta.secret_mask.redact_args_array(cmd, &hname, args);
+        let fmeta = EventFrameMeta {
+            event_seq: self.total_events,
+            cmd,
+            hname: hname.clone(),
+            lookup_name,
+            harity,
+            public_args,
+            red_args,
+            explicit_seed,
+            out_status,
+            pre_state,
+            all_sec: all_sec.clone(),
+            primary_exec_us,
+            event_start,
+        };
+
+        if out_status != 0 {
+            if !out_effects.is_empty() {
+                return Err(format!(
+                    "CONSTITUTIONAL VIOLATION: rejected command (status={out_status}) emitted {} effect(s)",
+                    out_effects.len()
+                ));
+            }
+            if next_regions.public_out != self.regions.public_out
+                || !next_regions.secret_state.ct_eq(&self.regions.secret_state)
+            {
+                return Err(format!(
+                    "CONSTITUTIONAL VIOLATION: rejected command (status={out_status}) mutated state"
+                ));
+            }
+            self.rejected_events += 1;
+            self.emit_event_frame(fmeta, "reject", 0, false, Vec::new(), 0);
+            return Ok(EventOutcome::Rejected {
+                durable_seq: self.seq,
+            });
+        }
+
+        let mut ports = Vec::with_capacity(out_effects.len());
+        for rec in &out_effects {
+            ports.push(self.meta.effects.iter().find(|d| d.tag == rec.tag).ok_or_else(|| format!("CONSTITUTIONAL VIOLATION: binary emitted unknown effect tag {} (not declared in '{}')", rec.tag, self.meta.spec_name))?);
+        }
+        for (rec, port) in out_effects.iter().zip(ports.iter()) {
+            if let Err(reason) = self.manifest.check_effect_port(&port.name, rec) {
+                self.capability_denials += 1;
+                let denied_effect = port.name.clone();
+                self.emit_event_frame(fmeta, "capability_denied", 0, false, Vec::new(), 0);
+                return Ok(EventOutcome::CapabilityDenied {
+                    denied_effect,
+                    reason,
+                    durable_seq: self.seq,
+                });
+            }
+        }
+        let pre_seq = self.seq.saturating_add(1);
+        let pre_effs: Vec<DispatchedEffect> = out_effects
+            .iter()
+            .zip(ports.iter())
+            .enumerate()
+            .map(|(i, (r, p))| {
+                let (raw, arity) = ([r.arg0, r.arg1, r.arg2], p.arity.min(3));
+                DispatchedEffect {
+                    seq: pre_seq,
+                    index: i,
+                    tag: r.tag,
+                    port: p.name.clone(),
+                    args: raw[..arity].to_vec(),
+                    secret_arg_mask: self.meta.secret_mask.effect_secret_arg_mask(&p.name, arity),
+                }
+            })
+            .collect();
+        if let Some(ref disp) = self.dispatcher
+            && let Err((denied_effect, reason)) = disp.preflight_all(&pre_effs, &self.manifest)
+        {
+            self.capability_denials += 1;
+            self.emit_event_frame(fmeta, "capability_denied", 0, false, Vec::new(), 0);
+            return Ok(EventOutcome::CapabilityDenied {
+                denied_effect,
+                reason,
+                durable_seq: self.seq,
+            });
+        }
+
+        let next_seq = self
+            .seq
+            .checked_add(1)
+            .ok_or("durable state sequence overflow")?;
+        let pending_effs: Vec<DispatchedEffect> = pre_effs
+            .into_iter()
+            .map(|mut e| {
+                e.seq = next_seq;
+                e
+            })
+            .collect();
+        let has_adp = self
+            .dispatcher
+            .as_ref()
+            .is_some_and(|d| pending_effs.iter().any(|e| d.has_adapter_for_port(&e.port)));
+        let has_prior = !self.pending_outbox_entries().is_empty();
+        let needs_outbox =
+            !pending_effs.is_empty() && (self.out_log.is_some() || has_adp || has_prior);
+        if needs_outbox {
+            if let Some(w) = self.outbox_wal.as_mut() {
+                w.upsert_entry(OutboxEntry {
+                    seq: next_seq,
+                    effects: pending_effs.clone(),
+                    out_log_acked: self.out_log.is_none(),
+                    adapter_acked_count: 0,
+                    adapters_required: has_adp,
+                });
+            }
+            if let Err(err) = self.save_outbox_wal() {
+                self.rollback_staged_wal(true, next_seq);
+                return Err(err);
+            }
+        }
+
+        let next_masked = next_regions.public_state_masked(self.meta.state_word_count, &all_sec);
+        let (fsync_start, mut did_fsync, sec_same) = (
+            Instant::now(),
+            false,
+            next_regions.secret_state.ct_eq(&self.regions.secret_state),
+        );
+        let persist_res: Result<(), String> =
+            match (self.state_file.as_ref(), self.secret_state_file.as_ref()) {
+                (Some(sf), Some(sp)) if !next_regions.secret_state.is_empty() => {
+                    did_fsync = true;
+                    let snap = DurableStateFile {
+                        schema_version: 1,
+                        behavior_id: self.meta.behavior_id,
+                        seq: next_seq,
+                        durable_words: self.meta.extract_durable_words(&next_masked),
+                    };
+                    let r = if sec_same && sp.exists() {
+                        snap.save_atomic(sf)
+                    } else {
+                        atomic_write_private_pair(
+                            sp,
+                            next_regions.secret_state.raw_bytes(),
+                            sf,
+                            snap.to_json().to_pretty_string().as_bytes(),
+                        )
+                        .map_err(|e| format!("atomic state/secret persistence failed: {e}"))
+                    };
+                    if r.is_err() && !self.regions.secret_state.is_empty() {
+                        let _ = self.regions.secret_state.save_private_0600(sp);
+                    }
+                    r
+                }
+                (Some(sf), _) => {
+                    did_fsync = true;
+                    DurableStateFile {
+                        schema_version: 1,
+                        behavior_id: self.meta.behavior_id,
+                        seq: next_seq,
+                        durable_words: self.meta.extract_durable_words(&next_masked),
+                    }
+                    .save_atomic(sf)
+                }
+                (None, Some(sp))
+                    if !next_regions.secret_state.is_empty() && (!sec_same || !sp.exists()) =>
+                {
+                    if needs_outbox {
+                        did_fsync = true;
+                        next_regions.secret_state.save_private_0600(sp)
+                    } else {
+                        atomic_write_private_unsynced(sp, next_regions.secret_state.raw_bytes())
+                            .map_err(|e| format!("SECRET_STATE_BASE persist failed: {e}"))
+                    }
+                }
+                _ => Ok(()),
+            };
+        if let Err(err) = persist_res {
+            self.rollback_staged_wal(needs_outbox, next_seq);
+            return Err(err);
+        }
+        let fsync_us = if did_fsync {
+            fsync_start.elapsed().as_micros() as u64
+        } else {
+            0
+        };
+
+        // COMMIT POINT: post-commit dispatch failures NEVER return Err.
+        self.regions = next_regions;
+        self.state = next_masked;
+        self.seq = next_seq;
+        self.accepted_events += 1;
+
+        let (mut pending_warn, mut dispatched_tx) = (None, pending_effs.clone());
+        if needs_outbox {
+            let drain_res = self.drain_outbox();
+            if let Some(entry) = self
+                .outbox_wal
+                .as_ref()
+                .and_then(|w| w.entries.iter().find(|e| e.seq == next_seq))
+                .cloned()
+            {
+                dispatched_tx = if entry.adapters_required {
+                    entry.effects[..entry.adapter_acked_count.min(entry.effects.len())].to_vec()
+                } else if entry.out_log_acked {
+                    entry.effects.clone()
+                } else {
+                    Vec::new()
+                };
+                let reason = drain_res.err().unwrap_or_else(|| "prior outbox WAL entry is still pending; effects queued in strict FIFO order".into());
+                pending_warn = Some(format!(
+                    "transaction committed at durable_seq={}, but outbound effect delivery is pending in OutboxWal: {reason}",
+                    self.seq
+                ));
+            }
+        } else {
+            if has_prior {
+                let _ = self.drain_outbox();
+            }
+            if !pending_effs.is_empty() {
+                self.effects_dispatched += pending_effs.len() as u64;
+            }
+        }
+
+        let rep_red = self.meta.secret_mask.is_secret_reply(cmd, &hname);
+        let pub_rep = if rep_red { 0 } else { out_reply };
+        let pub_effs: Vec<DispatchedEffect> = pending_effs
+            .iter()
+            .map(|e| e.redacted_public_copy(e.secret_arg_mask))
+            .collect();
+        let pub_disp: Vec<DispatchedEffect> = dispatched_tx
+            .iter()
+            .map(|e| e.redacted_public_copy(e.secret_arg_mask))
+            .collect();
+        let (dec, outcome) = match pending_warn {
+            Some(warning) => (
+                "committed_outbox_pending",
+                EventOutcome::CommittedOutboxPending {
+                    reply: pub_rep,
+                    reply_redacted: rep_red,
+                    durable_seq: self.seq,
+                    effects: pub_effs.clone(),
+                    dispatched_effects: pub_disp,
+                    pending_outbox_entries: self.pending_outbox_entries().len(),
+                    warning,
+                },
+            ),
+            None => (
+                "ok",
+                EventOutcome::Accepted {
+                    reply: pub_rep,
+                    reply_redacted: rep_red,
+                    durable_seq: self.seq,
+                    effects: pub_effs.clone(),
+                },
+            ),
+        };
+        self.emit_event_frame(fmeta, dec, pub_rep, rep_red, pub_effs, fsync_us);
+        Ok(outcome)
+    }
+
+    pub fn run_events_file(
+        &mut self,
+        events_path: &Path,
+        max_events: Option<u64>,
+    ) -> Result<Vec<JsonValue>, String> {
+        let _ = reject_symlink_or_non_regular(events_path, "--events")?;
+        let mut reader = BufReader::new(
+            File::open(events_path)
+                .map_err(|e| format!("failed to open --events {}: {e}", events_path.display()))?,
+        );
+        let (mut resps, mut buf, mut line_no) = (Vec::new(), Vec::new(), 0usize);
+        loop {
+            if max_events.is_some_and(|l| self.total_events >= l) {
+                break;
+            }
+            buf.clear();
+            let n = reader
+                .by_ref()
+                .take((MAX_EVENTS_LINE_BYTES as u64) + 1)
+                .read_until(b'\n', &mut buf)
+                .map_err(|e| {
+                    format!(
+                        "failed to read --events {} line {}: {e}",
+                        events_path.display(),
+                        line_no + 1
+                    )
+                })?;
+            if n == 0 {
+                break;
+            }
+            line_no += 1;
+            if buf.len() > MAX_EVENTS_LINE_BYTES {
+                return Err(format!(
+                    "--events {} line {line_no} exceeds maximum line length ({MAX_EVENTS_LINE_BYTES} bytes)",
+                    events_path.display()
+                ));
+            }
+            let line = std::str::from_utf8(&buf)
+                .map_err(|e| {
+                    format!(
+                        "invalid UTF-8 at --events {} line {line_no}: {e}",
+                        events_path.display()
+                    )
+                })?
+                .trim();
+            if line.is_empty() {
+                continue;
+            }
+            resps.push(
+                self.process_event(&parse_json(line).map_err(|e| {
+                    format!(
+                        "malformed JSON event at {} line {line_no}: {e}",
+                        events_path.display()
+                    )
+                })?)?
+                .to_json(),
+            );
+        }
+        Ok(resps)
+    }
+
+    pub fn run_tcp_server<F: FnOnce(SocketAddr) -> Result<(), String>>(
+        &mut self,
+        bind_addr: SocketAddr,
+        max_events: Option<u64>,
+        on_listening: F,
+    ) -> Result<(), String> {
+        let validated = self.manifest.validate_tcp_bind(&bind_addr.to_string())?;
+        let listener = TcpListener::bind(validated)
+            .map_err(|e| format!("failed to bind loopback TCP listener on {validated}: {e}"))?;
+        let local_addr = listener
+            .local_addr()
+            .map_err(|e| format!("failed to read bound TCP local_addr: {e}"))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("failed to set TCP listener nonblocking: {e}"))?;
+        on_listening(local_addr)?;
+        let (stop, active, rt_mutex) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+            Mutex::new(self),
+        );
+        thread::scope(|scope| {
+            while !stop.load(Ordering::Acquire) {
+                if let Ok(rt) = rt_mutex.lock()
+                    && max_events.is_some_and(|l| rt.total_events >= l)
+                {
+                    stop.store(true, Ordering::Release);
+                    break;
+                }
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        if active
+                            .try_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+                                (c < MAX_CONCURRENT_TCP_CONNECTIONS).then_some(c + 1)
+                            })
+                            .is_err()
+                        {
+                            let _ = stream.set_write_timeout(Some(TCP_LINE_READ_TIMEOUT));
+                            let _ = write_tcp_json_line(
+                                &mut stream,
+                                &JsonValue::object(vec![
+                                    ("status", JsonValue::from("error")),
+                                    (
+                                        "error",
+                                        JsonValue::Str(format!(
+                                            "too many concurrent TCP connections (max {MAX_CONCURRENT_TCP_CONNECTIONS})"
+                                        )),
+                                    ),
+                                ]),
+                            );
+                            continue;
+                        }
+                        let (stop_c, active_c, rt_ref) =
+                            (Arc::clone(&stop), Arc::clone(&active), &rt_mutex);
+                        scope.spawn(move || {
+                            struct Guard(Arc<AtomicUsize>);
+                            impl Drop for Guard {
+                                fn drop(&mut self) {
+                                    self.0.fetch_sub(1, Ordering::AcqRel);
+                                }
+                            }
+                            let _g = Guard(active_c);
+                            if let Err(e) = handle_tcp_conn(stream, rt_ref, max_events, &stop_c) {
+                                eprintln!(
+                                    "wrela-serve-core TCP client dropped on {local_addr}: {e}"
+                                );
+                            }
+                        });
+                    }
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(e) => {
+                        eprintln!("wrela-serve-core TCP accept error on {local_addr}: {e}");
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+}
+
+fn parse_args_and_seed(ev: &JsonValue) -> Result<([u64; 3], Option<u64>), String> {
+    let mut args = [0u64; 3];
+    if let Some(av) = ev.get("args")
+        && !matches!(av, JsonValue::Null)
+    {
+        let arr = av
+            .as_array()
+            .ok_or("event field 'args' must be an array of u64")?;
+        if arr.len() > 3 {
+            return Err(format!(
+                "event 'args' accepts at most 3 u64 values, got {}",
+                arr.len()
+            ));
+        }
+        for (i, it) in arr.iter().enumerate() {
+            args[i] = it
+                .as_u64()
+                .ok_or_else(|| format!("event args[{i}] must be a u64"))?;
+        }
+    } else {
+        for (i, k) in ["a0", "a1", "a2"].iter().enumerate() {
+            if let Some(v) = ev.get(k)
+                && !matches!(v, JsonValue::Null)
+            {
+                args[i] = v
+                    .as_u64()
+                    .ok_or_else(|| format!("event field '{k}' must be a u64"))?;
+            }
+        }
+    }
+    let seed = match ev.get("entropy_seed").or_else(|| ev.get("seed")) {
+        None | Some(JsonValue::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .ok_or("event field 'entropy_seed' must be a u64")?,
+        ),
+    };
+    Ok((args, seed))
+}
+
+fn read_tcp_line_with_deadline(
+    reader: &mut BufReader<TcpStream>,
+    buf: &mut Vec<u8>,
+    max: usize,
+    deadline: Duration,
+    stop: &AtomicBool,
+) -> Result<usize, String> {
+    buf.clear();
+    let started = Instant::now();
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return Ok(0);
+        }
+        let rem = (max + 1).saturating_sub(buf.len());
+        if rem == 0 {
+            return Ok(buf.len());
+        }
+        match reader.by_ref().take(rem as u64).read_until(b'\n', buf) {
+            Ok(0) => return Ok(buf.len()),
+            Ok(_) if buf.ends_with(b"\n") || buf.len() > max => return Ok(buf.len()),
+            Ok(_) => {
+                if started.elapsed() >= deadline {
+                    return Err(format!(
+                        "TCP line read timed out after {}ms",
+                        deadline.as_millis()
+                    ));
+                }
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                if stop.load(Ordering::Acquire) {
+                    return Ok(0);
+                }
+                if started.elapsed() >= deadline {
+                    return Err(format!(
+                        "TCP line read timed out after {}ms",
+                        deadline.as_millis()
+                    ));
+                }
+            }
+            Err(e) => return Err(format!("TCP read error: {e}")),
+        }
+    }
+}
+
+fn handle_tcp_conn(
+    stream: TcpStream,
+    rt_mutex: &Mutex<&mut ServeCoreRuntime>,
+    max_events: Option<u64>,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    stream
+        .set_nonblocking(false)
+        .map_err(|e| format!("TCP blocking mode: {e}"))?;
+    stream
+        .set_read_timeout(Some(TCP_POLL_SLICE))
+        .map_err(|e| format!("TCP read timeout: {e}"))?;
+    stream
+        .set_write_timeout(Some(TCP_LINE_READ_TIMEOUT))
+        .map_err(|e| format!("TCP write timeout: {e}"))?;
+    let mut writer = stream.try_clone().map_err(|e| format!("TCP clone: {e}"))?;
+    let (mut reader, mut buf, mut blanks, mut last_valid) =
+        (BufReader::new(stream), Vec::new(), 0usize, Instant::now());
+    let err_obj = |msg: String, seq: u64| {
+        JsonValue::object(vec![
+            ("status", JsonValue::from("error")),
+            ("error", JsonValue::Str(msg)),
+            ("durable_seq", JsonValue::Uint(seq)),
+        ])
+    };
+    let cur_seq = || rt_mutex.lock().map(|rt| rt.seq).unwrap_or(0);
+    loop {
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        let idle = last_valid.elapsed();
+        if idle >= TCP_IDLE_WITHOUT_VALID_EVENT_TIMEOUT {
+            let _ = write_tcp_json_line(
+                &mut writer,
+                &err_obj(
+                    format!(
+                        "TCP connection closed: idle without valid event for {}ms",
+                        TCP_IDLE_WITHOUT_VALID_EVENT_TIMEOUT.as_millis()
+                    ),
+                    cur_seq(),
+                ),
+            );
+            break;
+        }
+        let n = read_tcp_line_with_deadline(
+            &mut reader,
+            &mut buf,
+            MAX_TCP_LINE_BYTES,
+            TCP_LINE_READ_TIMEOUT.min(TCP_IDLE_WITHOUT_VALID_EVENT_TIMEOUT.saturating_sub(idle)),
+            stop,
+        )?;
+        if n == 0 {
+            break;
+        }
+        if buf.len() > MAX_TCP_LINE_BYTES {
+            let _ = write_tcp_json_line(
+                &mut writer,
+                &err_obj(
+                    format!(
+                        "TCP event line exceeds maximum allowed size ({MAX_TCP_LINE_BYTES} bytes)"
+                    ),
+                    cur_seq(),
+                ),
+            );
+            break;
+        }
+        let line_str = match std::str::from_utf8(&buf) {
+            Ok(s) => s,
+            Err(e) => {
+                write_tcp_json_line(
+                    &mut writer,
+                    &err_obj(format!("invalid UTF-8 in TCP event line: {e}"), cur_seq()),
+                )?;
+                if !buf.ends_with(b"\n") {
+                    break;
+                }
+                continue;
+            }
+        };
+        let trimmed = line_str.trim();
+        if trimmed.is_empty() {
+            blanks += 1;
+            if blanks > MAX_CONSECUTIVE_BLANK_LINES
+                || last_valid.elapsed() >= TCP_IDLE_WITHOUT_VALID_EVENT_TIMEOUT
+            {
+                let _ = write_tcp_json_line(
+                    &mut writer,
+                    &err_obj(
+                        format!(
+                            "TCP connection closed: exceeded maximum consecutive blank lines ({MAX_CONSECUTIVE_BLANK_LINES})"
+                        ),
+                        cur_seq(),
+                    ),
+                );
+                break;
+            }
+            continue;
+        }
+        let (reply_json, valid, hit_limit) = {
+            let mut rt = rt_mutex.lock().map_err(|_| "runtime mutex poisoned")?;
+            if max_events.is_some_and(|l| rt.total_events >= l) {
+                stop.store(true, Ordering::Release);
+                break;
+            }
+            let (reply, ok) = match parse_json(trimmed) {
+                Ok(val) => match rt.process_event(&val) {
+                    Ok(out) => (out.to_json(), true),
+                    Err(e) => (err_obj(e, rt.seq), false),
+                },
+                Err(e) => (err_obj(format!("malformed JSON event: {e}"), rt.seq), false),
+            };
+            let hit = max_events.is_some_and(|l| rt.total_events >= l);
+            if hit {
+                stop.store(true, Ordering::Release);
+            }
+            (reply, ok, hit)
+        };
+        if valid {
+            blanks = 0;
+            last_valid = Instant::now();
+        }
+        write_tcp_json_line(&mut writer, &reply_json)?;
+        if hit_limit {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn write_tcp_json_line(w: &mut TcpStream, val: &JsonValue) -> Result<(), String> {
+    w.write_all(format!("{}\n", val.to_canonical_string()).as_bytes())
+        .map_err(|e| format!("TCP write error: {e}"))?;
+    w.flush().map_err(|e| format!("TCP flush error: {e}"))
+}
+
+fn validate_serve_file_path(
+    path: &Path,
+    label: &str,
+    cas_root: &Path,
+) -> Result<(PathBuf, bool), String> {
+    if path.as_os_str().is_empty() || path.file_name().is_none() {
+        return Err(format!(
+            "invalid {label} path '{}' (must be a regular file path)",
+            path.display()
+        ));
+    }
+    let exists = reject_symlink_or_non_regular(path, label)?;
+    Ok((
+        reject_path_overlapping_cas(path, label, cas_root, false)?,
+        exists,
+    ))
+}
+
+fn open_effect_log_for_append(path: &Path) -> Result<File, String> {
+    let _ = reject_symlink_or_non_regular(path, "--out-log")?;
+    if let Some(p) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(p).map_err(|e| {
+            format!(
+                "failed to create parent dir for --out-log {}: {e}",
+                path.display()
+            )
+        })?;
+    }
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("failed to open --out-log {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+    if !file
+        .metadata()
+        .map_err(|e| format!("failed to stat --out-log {}: {e}", path.display()))?
+        .file_type()
+        .is_file()
+    {
+        return Err(format!(
+            "refusing non-regular file for --out-log {}",
+            path.display()
+        ));
+    }
+    Ok(file)
+}
+
+fn read_existing_out_log_keys(path: &Path) -> Result<BTreeSet<(u64, usize)>, String> {
+    if !reject_symlink_or_non_regular(path, "--out-log")? {
+        return Ok(BTreeSet::new());
+    }
+    let mut keys = BTreeSet::new();
+    for line in BufReader::new(
+        File::open(path)
+            .map_err(|e| format!("failed to read --out-log {}: {e}", path.display()))?,
+    )
+    .lines()
+    .map_while(Result::ok)
+    {
+        let t = line.trim();
+        if !t.is_empty()
+            && let Ok(v) = parse_json(t)
+            && let (Some(s), Some(i)) = (
+                v.get("seq").and_then(JsonValue::as_u64),
+                v.get("index").and_then(JsonValue::as_u64),
+            )
+            && let Ok(iu) = usize::try_from(i)
+        {
+            keys.insert((s, iu));
+        }
+    }
+    Ok(keys)
+}
+
+fn append_effect_log_scrubbed(
+    path: &Path,
+    effects: &[DispatchedEffect],
+    mask: &SecretMask,
+) -> Result<(), String> {
+    let mut file = open_effect_log_for_append(path)?;
+    for eff in effects {
+        file.write_all(
+            format!("{}\n", eff.to_json_with_mask(mask).to_canonical_string()).as_bytes(),
+        )
+        .map_err(|e| format!("failed to write --out-log {}: {e}", path.display()))?;
+    }
+    file.sync_all()
+        .map_err(|e| format!("failed to fsync --out-log {}: {e}", path.display()))
+}
