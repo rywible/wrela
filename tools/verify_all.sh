@@ -34,8 +34,8 @@ Options:
   --wave <all|v2|v3|v4|v5>  Select verification wave (default: all)
   --pillar <ID|ID,ID>       Run specific comma-separated pillar IDs:
                               v2: 1..14
-                              v3: v3-1..v3-5
-                              v4: v4-1..v4-5
+                              v3: v3-1..v3-6
+                              v4: v4-1..v4-6
                               v5: v5-1..v5-2
   --jobs <N>                Bounded parallel concurrency for independent jobs (default: 3)
   --keep-cas                Preserve temporary workspace and CAS after exit
@@ -112,8 +112,8 @@ fi
 
 ALL_PILLAR_ORDER=(
   1 2 3 4 5 6 7 8 9 10 11 12 13 14
-  v3-1 v3-2 v3-3 v3-4 v3-5
-  v4-1 v4-2 v4-3 v4-4 v4-5
+  v3-1 v3-2 v3-3 v3-4 v3-5 v3-6
+  v4-1 v4-2 v4-3 v4-4 v4-5 v4-6
   v5-1 v5-2
 )
 
@@ -134,7 +134,7 @@ if [[ -n "$PILLAR_SPEC" ]]; then
   for p in "${_PIDS[@]}"; do
     p="${p// /}"
     if ! is_valid_pillar_id "$p"; then
-      echo "Invalid --pillar ID '$p' (expected 1..14, v3-1..v3-5, v4-1..v4-5, v5-1..v5-2)" >&2
+      echo "Invalid --pillar ID '$p' (expected 1..14, v3-1..v3-6, v4-1..v4-6, v5-1..v5-2)" >&2
       exit 2
     fi
     RUN_PILLAR["$p"]=1
@@ -148,10 +148,10 @@ else
       for p in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do RUN_PILLAR["$p"]=1; done
       ;;
     v3)
-      for p in v3-1 v3-2 v3-3 v3-4 v3-5; do RUN_PILLAR["$p"]=1; done
+      for p in v3-1 v3-2 v3-3 v3-4 v3-5 v3-6; do RUN_PILLAR["$p"]=1; done
       ;;
     v4)
-      for p in v4-1 v4-2 v4-3 v4-4 v4-5; do RUN_PILLAR["$p"]=1; done
+      for p in v4-1 v4-2 v4-3 v4-4 v4-5 v4-6; do RUN_PILLAR["$p"]=1; done
       ;;
     v5)
       for p in v5-1 v5-2; do RUN_PILLAR["$p"]=1; done
@@ -531,10 +531,8 @@ run_machine_check() {
 
 ensure_wrela_built() {
   if [[ "$WRELA_BUILT" -eq 0 ]]; then
-    if [[ ! -x "$WRELA" ]]; then
-      echo "  Building release wrela binary via run_guarded.sh..."
-      bash "$GUARD" cargo build --release --bin wrela
-    fi
+    echo "  Building/refreshing release wrela binary via run_guarded.sh..."
+    bash "$GUARD" cargo build --release --bin wrela
     WRELA_BUILT=1
   fi
 }
@@ -566,7 +564,7 @@ echo "[verify_all] wave=$WAVE jobs=$JOBS pillars=$SELECTED_LIST"
 if should_run_pillar 1; then
   T1=$(date +%s)
   NEED_RELEASE_WRELA=0
-  if any_pillar_selected 3 4 5 6 7 8 9 10 11 12 13 14 v3-2 v3-4 v3-5 v4-1 v4-2 v4-3; then
+  if any_pillar_selected 3 4 5 6 7 8 9 10 11 12 13 14 v3-2 v3-4 v3-5 v3-6 v4-1 v4-2 v4-3 v4-6; then
     NEED_RELEASE_WRELA=1
   fi
   if (( NEED_RELEASE_WRELA == 1 && JOBS >= 2 )); then
@@ -1975,12 +1973,12 @@ PY
   python3 - "$DIFF_OUT" <<'PY'
 import sys
 out = sys.argv[1]
-assert "88/88" in out, f"expected 88/88 instructions in diff_rv64_qemu.py output:\n{out}"
+assert "89/89" in out, f"expected 89/89 instructions in diff_rv64_qemu.py output:\n{out}"
 assert "Mismatches:            0" in out, f"expected 0 mismatches in diff_rv64_qemu.py output:\n{out}"
-print("  OK  88/88 unified RV64 instructions verified against live qemu-riscv64 (0 mismatches)")
+print("  OK  89/89 unified RV64 instructions verified against live qemu-riscv64 (0 mismatches)")
 PY
   V3_1_SECS=$(( $(date +%s) - TV3_1 ))
-  record_pillar "v3-1" "v3" "Wrela.All + axiom audit + 88-op QEMU oracle" "PASS" "$V3_1_SECS"
+  record_pillar "v3-1" "v3" "Wrela.All + axiom audit + 89-op QEMU oracle" "PASS" "$V3_1_SECS"
   echo "  Pillar v3-1 complete (${V3_1_SECS}s)"
 fi
 
@@ -2361,9 +2359,42 @@ JSON
   "$WRELA" obs feed --telemetry-dir "$V3_5_TEL" --cas "$V3_5_CAS" --json > /dev/null
   assert_scratch_clean "after ephemeral wrela obs feed"
 
+  # Live release `wrela lift-receipt` (6/6 kernels) + `wrela run --allow-lifted` on lifted-only CAS!
+  V3_5_LIFT_JSON=$("$WRELA" lift-receipt \
+    --v2-receipt "$V3_5_SHADOW_RCPT" \
+    --spec specs/seats.wrela \
+    --cas "$V3_5_CAS" \
+    --json)
+  assert_eq "v3-5 lift-receipt kernels" \
+    "$(printf '%s' "$V3_5_LIFT_JSON" | json_get verdict.kernels_ok)/$(printf '%s' "$V3_5_LIFT_JSON" | json_get verdict.kernels_total)" \
+    "6/6"
+  assert_eq "v3-5 lift-receipt sandboxed" "$(printf '%s' "$V3_5_LIFT_JSON" | json_get verdict.sandboxed)" "true"
+  V3_5_LIFT_CAS="$WORK_TMP/cas_v3_5_lifted_only"
+  cp -a "$V3_5_CAS" "$V3_5_LIFT_CAS"
+  rm -rf "$V3_5_LIFT_CAS/heads/app"
+  assert_fails "wrela run without --allow-lifted on lifted-only CAS" \
+    "$WRELA" run --spec specs/seats.wrela --state "0" --cmd 0 --args "0,0,0" --cas "$V3_5_LIFT_CAS"
+  V3_5_LIFT_RUN=$("$WRELA" run --spec specs/seats.wrela --state "0" --cmd 0 --args "0,0,0" --allow-lifted --cas "$V3_5_LIFT_CAS" --json)
+  assert_eq "v3-5 run --allow-lifted verified" "$(printf '%s' "$V3_5_LIFT_RUN" | json_get verified)" "true"
+  assert_eq "v3-5 run --allow-lifted status" "$(printf '%s' "$V3_5_LIFT_RUN" | json_get status)" "0"
+
   V3_5_SECS=$(( $(date +%s) - TV3_5 ))
   record_pillar "v3-5" "v3" "Shadow runtime, obs, refute & lift-receipt" "PASS" "$V3_5_SECS"
   echo "  Pillar v3-5 complete (${V3_5_SECS}s)"
+fi
+
+# ---------------------------------------------------------------------------
+# v3-6: Native v3 E2E Live `wrela try-proof`/`admit`/`refute` + Cheats + QEMU
+# ---------------------------------------------------------------------------
+if should_run_pillar "v3-6"; then
+  ensure_wrela_core_built
+  ensure_wrela_built
+  TV3_6=$(date +%s)
+  banner "PILLAR v3-6: Native v3 E2E Live wrela try-proof/admit/refute + Cheats + 24/24 QEMU"
+  python3 cas_seed/v3_e2e_proofs/v3/gen_and_verify_v3_e2e.py
+  V3_6_SECS=$(( $(date +%s) - TV3_6 ))
+  record_pillar "v3-6" "v3" "Native v3 E2E live admit/refute/cheats/QEMU" "PASS" "$V3_6_SECS"
+  echo "  Pillar v3-6 complete (${V3_6_SECS}s)"
 fi
 
 # ===========================================================================
@@ -2402,7 +2433,7 @@ run_v4_1_k1_checker() {
   k1_hash=$(printf '%s' "$k1_adm" | json_get checker_bin_digest)
   echo "  OK  admitted verified Stage-2 K1.bin checker: ${k1_hash:0:16}... (6/6 kernels)"
 
-  # Held-out parametric spec verified via K1.bin (ZERO per-program Lean!)
+  # Held-out multi-family specs verified via K1.bin with structured --proof-payload certs (ZERO per-program Lean!)
   cat > "$heldout_spec" <<'WRELA'
 spec heldout_k1_argmin {
   input xs : Array<U64>[5..777]
@@ -2414,8 +2445,21 @@ spec heldout_k1_argmin {
 }
 WRELA
   "$COMPILER_V1" "$heldout_spec" --out "$cand_dir" --opt fast
-  local cand_cost
+  local cand_cost cand_cert
   cand_cost=$(tr -d ' \n\r' < "$cand_dir/cost.txt")
+  cand_cert=$(python3 - "$REPO_ROOT/cas_seed/stage2" "$cand_dir/prog.bin" "$cand_cost" <<'PY'
+import struct, sys
+sys.path.insert(0, sys.argv[1])
+import stage2_common as lib
+raw = open(sys.argv[2], "rb").read()
+words = list(struct.unpack(f"<{len(raw)//4}I", raw))
+cb = [int(x) for x in sys.argv[3].split(",")]
+spec = lib.wire_extremum(False, 5, 777, 1, (8, 1, 0, 0, 12))
+pref = spec + cb + [len(words)] + lib.pack_inst_words(words)
+cert = lib.make_cert_words(pref, lib.FAM_ARGMIN, 1, len(words))
+print(",".join(str(x) for x in cert))
+PY
+)
 
   local t_chk0 t_chk_ms k1_check_adm
   t_chk0=$(date +%s%3N)
@@ -2424,18 +2468,85 @@ WRELA
     --bin "$cand_dir/prog.bin" \
     --cost "$cand_cost" \
     --checker "$k1_hash" \
+    --proof-payload "$cand_cert" \
     --promote \
     --cas "$k1_cas" \
     --json)
   t_chk_ms=$(( $(date +%s%3N) - t_chk0 ))
-  assert_eq "K1.bin admit checker_return_code" "$(printf '%s' "$k1_check_adm" | json_get checker_return_code)" "0"
-  assert_eq "K1.bin admit sandboxed" "$(printf '%s' "$k1_check_adm" | json_get sandboxed)" "true"
-  echo "  OK  K1.bin verified & admitted held-out [5..777] argmin in ${t_chk_ms}ms (x10=0, ZERO per-program Lean!)"
+  assert_eq "K1.bin admit argmin checker_return_code" "$(printf '%s' "$k1_check_adm" | json_get checker_return_code)" "0"
+  assert_eq "K1.bin admit argmin sandboxed" "$(printf '%s' "$k1_check_adm" | json_get sandboxed)" "true"
+  if (( t_chk_ms >= 100 )); then
+    echo "FAIL [K1.bin argmin latency]: expected < 100ms, got ${t_chk_ms}ms" >&2
+    exit 1
+  fi
+  echo "  OK  K1.bin verified & admitted held-out [5..777] argmin in ${t_chk_ms}ms (<100ms, x10=0, ZERO per-program Lean!)"
 
-  # Execute K1-admitted held-out binary live via `wrela run`!
+  # Second distinct family (`SumMod64`) verified via K1.bin with structured --proof-payload cert!
+  local heldout_sum_spec="$STAGE/v4_1_heldout_sum.wrela"
+  local sum_dir="$STAGE/v4_1_sum"
+  mkdir -p "$sum_dir"
+  cat > "$heldout_sum_spec" <<'WRELA'
+spec heldout_k1_sum {
+  input xs : Array<U64>[3..512]
+  output total : U64
+  ensure total == sum(i in 0..len(xs): xs[i])
+  budget steps <= 8 * len(xs) + 16
+}
+WRELA
+  "$COMPILER_V1" "$heldout_sum_spec" --out "$sum_dir"
+  local sum_cost sum_cert t_sum0 t_sum_ms k1_sum_adm
+  sum_cost=$(tr -d ' \n\r' < "$sum_dir/cost.txt")
+  sum_cert=$(python3 - "$REPO_ROOT/cas_seed/stage2" "$sum_dir/prog.bin" "$sum_cost" <<'PY'
+import struct, sys
+sys.path.insert(0, sys.argv[1])
+import stage2_common as lib
+raw = open(sys.argv[2], "rb").read()
+words = list(struct.unpack(f"<{len(raw)//4}I", raw))
+cb = [int(x) for x in sys.argv[3].split(",")]
+spec = lib.wire_sum(3, 512, 0, (8, 1, 0, 0, 16))
+pref = spec + cb + [len(words)] + lib.pack_inst_words(words)
+cert = lib.make_cert_words(pref, lib.FAM_SUM, 0, len(words))
+print(",".join(str(x) for x in cert))
+PY
+)
+  t_sum0=$(date +%s%3N)
+  k1_sum_adm=$("$WRELA" admit \
+    --spec "$heldout_sum_spec" \
+    --bin "$sum_dir/prog.bin" \
+    --cost "$sum_cost" \
+    --checker "$k1_hash" \
+    --proof-payload "$sum_cert" \
+    --promote \
+    --cas "$k1_cas" \
+    --json)
+  t_sum_ms=$(( $(date +%s%3N) - t_sum0 ))
+  assert_eq "K1.bin admit sum checker_return_code" "$(printf '%s' "$k1_sum_adm" | json_get checker_return_code)" "0"
+  if (( t_sum_ms >= 100 )); then
+    echo "FAIL [K1.bin sum latency]: expected < 100ms, got ${t_sum_ms}ms" >&2
+    exit 1
+  fi
+  echo "  OK  K1.bin verified & admitted held-out [3..512] sum in ${t_sum_ms}ms (<100ms, x10=0, ZERO per-program Lean!)"
+
+  # Execute K1-admitted held-out binaries live via `wrela run`!
   run_pure_check "K1-admitted heldout_k1_argmin [50,12,99,12,7,40,7]" "$heldout_spec" "50,12,99,12,7,40,7" "" "4" "$k1_cas"
+  run_pure_check "K1-admitted heldout_k1_sum [10,20,30,40]" "$heldout_sum_spec" "10,20,30,40" "" "100" "$k1_cas"
 
-  # 1-byte tampered candidate binary MUST be rejected by K1.bin!
+  # Missing cert, tampered cert, and 1-byte tampered candidate binary MUST be rejected by K1.bin!
+  assert_fails_matching "K1.bin rejects missing --proof-payload" "REJECTED|returned x10=1|failed" \
+    "$WRELA" admit \
+      --spec "$heldout_spec" \
+      --bin "$cand_dir/prog.bin" \
+      --cost "$cand_cost" \
+      --checker "$k1_hash" \
+      --cas "$k1_cas"
+  assert_fails_matching "K1.bin rejects tampered --proof-payload" "REJECTED|returned x10=1|failed" \
+    "$WRELA" admit \
+      --spec "$heldout_spec" \
+      --bin "$cand_dir/prog.bin" \
+      --cost "$cand_cost" \
+      --checker "$k1_hash" \
+      --proof-payload "0,0,0" \
+      --cas "$k1_cas"
   python3 - "$cand_dir/prog.bin" "$cand_dir/prog_tampered.bin" <<'PY'
 import sys
 b = bytearray(open(sys.argv[1], "rb").read())
@@ -2448,6 +2559,7 @@ PY
       --bin "$cand_dir/prog_tampered.bin" \
       --cost "$cand_cost" \
       --checker "$k1_hash" \
+      --proof-payload "$cand_cert" \
       --cas "$k1_cas"
 
   # Adversarial always-reject K1 cheat MUST be rejected by `wrela admit-checker`!
@@ -2527,6 +2639,24 @@ WRELA
   run_pure_check "C.bin heldout argmax [10,99,50,99,20,99,1,5]" "$heldout_spec" "10,99,50,99,20,99,1,5" "" "5" "$c_cas"
   run_pure_check "C.bin heldout argmax [77x7] (largest_index)" "$heldout_spec" "77,77,77,77,77,77,77"  "" "6" "$c_cas"
 
+  # Multi-family held-out eval-compiler using admitted Stage-2 C.bin (12/12 across all 6 v1 families, ZERO per-program Lean!)
+  local c_eval_json
+  c_eval_json=$("$WRELA" eval-compiler \
+    --suite v1 \
+    --seed 2026 \
+    --count 12 \
+    --scratch-dir "$WORK_TMP/scratch_v4_2_eval" \
+    --cas "$c_cas" \
+    --json)
+  python3 - "$c_eval_json" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["passed"] == 12 and d["total"] == 12, f"expected 12/12 Stage-2 C.bin eval-compiler, got {d['passed']}/{d['total']}"
+assert d.get("compiler_tier") == "verified_stage2", f"expected verified_stage2 tier, got {d.get('compiler_tier')}"
+print(f"  OK  Stage-2 C.bin eval-compiler --suite v1: {d['passed']}/{d['total']} (100%, tier={d['compiler_tier']}, ZERO per-program Lean!)")
+PY
+  assert_scratch_clean "after Stage-2 C.bin eval-compiler" "$WORK_TMP/scratch_v4_2_eval"
+
   # Adversarial always-error C cheat MUST be rejected by `wrela admit-compiler`!
   assert_fails "admit-compiler rejects cheat_c_always_error.py" \
     "$WRELA" admit-compiler \
@@ -2548,10 +2678,17 @@ run_v4_3_cluster_dst() {
   local tv4_3
   tv4_3=$(date +%s)
 
+  # Ensure we have a real .cas/-verified RV64 binary (`echo_ledger`) for cluster DST!
+  local cl_cas="$CAS"
+  if [[ ! -f "$STAGE/p11_echo_ledger/admit.json" ]]; then
+    cl_cas="$WORK_TMP/cas_v4_3_cluster"
+    admit_spec_with_compiler "v4_3" "echo_ledger" "specs/v2/echo_ledger.wrela" "$cl_cas"
+  fi
+
   local cl_lin_1 cl_lin_2 cl_causal
-  cl_lin_1=$("$WRELA" dst --cluster --nodes 4 --faulty 1 --ticks 1000 --seed 2026 --consistency linearizable --json)
-  cl_lin_2=$("$WRELA" dst --cluster --nodes 4 --faulty 1 --ticks 1000 --seed 2026 --consistency linearizable --json)
-  cl_causal=$("$WRELA" dst --cluster --nodes 4 --faulty 1 --ticks 1000 --seed 2026 --consistency causal --json)
+  cl_lin_1=$("$WRELA" dst --cluster --spec specs/v2/echo_ledger.wrela --cas "$cl_cas" --nodes 4 --faulty 1 --ticks 1000 --seed 2026 --consistency linearizable --json)
+  cl_lin_2=$("$WRELA" dst --cluster --spec specs/v2/echo_ledger.wrela --cas "$cl_cas" --nodes 4 --faulty 1 --ticks 1000 --seed 2026 --consistency linearizable --json)
+  cl_causal=$("$WRELA" dst --cluster --spec specs/v2/echo_ledger.wrela --cas "$cl_cas" --nodes 4 --faulty 1 --ticks 1000 --seed 2026 --consistency causal --json)
 
   assert_eq "cluster DST linearizable nodes" "$(printf '%s' "$cl_lin_1" | json_get nodes)" "4"
   assert_eq "cluster DST linearizable faulty" "$(printf '%s' "$cl_lin_1" | json_get faulty)" "1"
@@ -2560,14 +2697,20 @@ run_v4_3_cluster_dst() {
   assert_eq "cluster DST linearizable deterministic trace_digest" \
     "$(printf '%s' "$cl_lin_1" | json_get trace_digest)" \
     "$(printf '%s' "$cl_lin_2" | json_get trace_digest)"
-  echo "  OK  cluster DST linearizable (4n/1f, 1000 ticks, seed=2026): 0 violations, commits=$(printf '%s' "$cl_lin_1" | json_get total_commits), blame_proofs=$(printf '%s' "$cl_lin_1" | json_get blame_proofs_collected), trace=$(printf '%s' "$cl_lin_1" | json_get trace_digest | cut -c1-12)..."
+  local cl_bin_sha
+  cl_bin_sha=$(printf '%s' "$cl_lin_1" | json_get binary_sha256)
+  if [[ "$cl_bin_sha" == "null" || -z "$cl_bin_sha" ]]; then
+    echo "FAIL [v4-3 cluster DST]: expected real verified .cas/ RV64 binary_sha256, got null" >&2
+    exit 1
+  fi
+  echo "  OK  cluster DST linearizable (4n/1f, 1000 ticks, verified RV64 bin=${cl_bin_sha:0:12}...): 0 violations, commits=$(printf '%s' "$cl_lin_1" | json_get total_commits), blame_proofs=$(printf '%s' "$cl_lin_1" | json_get blame_proofs_collected), trace=$(printf '%s' "$cl_lin_1" | json_get trace_digest | cut -c1-12)..."
 
   assert_eq "cluster DST causal consistency" "$(printf '%s' "$cl_causal" | json_get consistency)" "causal"
   assert_eq "cluster DST causal safety_violations" "$(printf '%s' "$cl_causal" | json_get safety_violations)" "0"
-  echo "  OK  cluster DST causal (4n/1f, 1000 ticks, seed=2026): 0 violations, causal_edges=$(printf '%s' "$cl_causal" | json_get causal_edges_verified), trace=$(printf '%s' "$cl_causal" | json_get trace_digest | cut -c1-12)..."
+  echo "  OK  cluster DST causal (4n/1f, 1000 ticks, verified RV64 bin): 0 violations, causal_edges=$(printf '%s' "$cl_causal" | json_get causal_edges_verified), trace=$(printf '%s' "$cl_causal" | json_get trace_digest | cut -c1-12)..."
 
   local secs=$(( $(date +%s) - tv4_3 ))
-  record_pillar "v4-3" "v4" "1,000-tick multi-node BFT cluster DST" "PASS" "$secs"
+  record_pillar "v4-3" "v4" "1,000-tick verified-RV64 BFT cluster DST" "PASS" "$secs"
   echo "  Pillar v4-3 complete (${secs}s)"
 }
 
@@ -2620,16 +2763,29 @@ if should_run_pillar "v4-4"; then
 fi
 
 # ---------------------------------------------------------------------------
-# v4-5: v4+v5 6-Kernel Proof, QEMU & Cheat Suite (15/15 proofs = 90/90 kernels)
+# v4-5: v4 6-Kernel Proof, QEMU & Cheat Suite (9/9 proofs = 54/54 kernels, 8/8 QEMU)
 # ---------------------------------------------------------------------------
 if should_run_pillar "v4-5"; then
   TV4_5=$(date +%s)
-  banner "PILLAR v4-5: v4+v5 6-Kernel Proof, QEMU & Cheat Suite (90/90 bwrap kernels, 7/7 QEMU, 8/8 cheats)"
-  python3 cas_seed/v4_v5_proofs/verify_v4_v5_proofs.py
-  V4_5_COMPLETED=1
+  banner "PILLAR v4-5: v4 6-Kernel Proof, QEMU & Cheat Suite (54/54 bwrap kernels, 8/8 QEMU, 2/2 cheats)"
+  python3 cas_seed/v4_v5_proofs/verify_v4_v5_proofs.py --tier v4 --jobs "$JOBS"
   V4_5_SECS=$(( $(date +%s) - TV4_5 ))
-  record_pillar "v4-5" "v4" "v4+v5 6-kernel/QEMU/cheat suite (90/90)" "PASS" "$V4_5_SECS"
+  record_pillar "v4-5" "v4" "v4 6-kernel/QEMU/cheat suite (54/54 + 8/8)" "PASS" "$V4_5_SECS"
   echo "  Pillar v4-5 complete (${V4_5_SECS}s)"
+fi
+
+# ---------------------------------------------------------------------------
+# v4-6: 18-Class Hardening Adversarial Cheat Suite (bwrap-sandboxed)
+# ---------------------------------------------------------------------------
+if should_run_pillar "v4-6"; then
+  ensure_wrela_core_built
+  ensure_wrela_built
+  TV4_6=$(date +%s)
+  banner "PILLAR v4-6: 18-Class Hardening Adversarial Cheat Suite (bwrap-sandboxed)"
+  WRELA_BIN="$WRELA" python3 cas_seed/cheats/audit_hardening/verify_hardening_cheats.py
+  V4_6_SECS=$(( $(date +%s) - TV4_6 ))
+  record_pillar "v4-6" "v4" "18-class hardening adversarial cheats" "PASS" "$V4_6_SECS"
+  echo "  Pillar v4-6 complete (${V4_6_SECS}s)"
 fi
 
 # ===========================================================================
@@ -2649,20 +2805,15 @@ if should_run_pillar "v5-1"; then
 fi
 
 # ---------------------------------------------------------------------------
-# v5-2: v5+ Exotic Substrates 6-Kernel Suite (deduplicated when v4-5 already ran)
+# v5-2: v5+ Exotic Substrates 6-Kernel Suite (7/7 proofs = 42/42 kernels, 6/6 cheats)
 # ---------------------------------------------------------------------------
 if should_run_pillar "v5-2"; then
-  if [[ "$V4_5_COMPLETED" -eq 1 ]]; then
-    record_pillar "v5-2" "v5" "v5+ exotic substrates 6k suite (via v4-5)" "PASS (dedup)" "0"
-    echo "  Pillar v5-2 already verified cleanly in v4-5 (15/15 v4+v5 proofs = 90/90 kernels, 7/7 QEMU, 8/8 cheats)."
-  else
-    TV5_2=$(date +%s)
-    banner "PILLAR v5-2: v5+ Exotic Substrates 6-Kernel Proof, QEMU & Cheat Suite (90/90 bwrap kernels)"
-    python3 cas_seed/v4_v5_proofs/verify_v4_v5_proofs.py
-    V5_2_SECS=$(( $(date +%s) - TV5_2 ))
-    record_pillar "v5-2" "v5" "v5+ exotic substrates 6k/QEMU/cheat suite" "PASS" "$V5_2_SECS"
-    echo "  Pillar v5-2 complete (${V5_2_SECS}s)"
-  fi
+  TV5_2=$(date +%s)
+  banner "PILLAR v5-2: v5+ Exotic Substrates 6-Kernel Proof & Cheat Suite (42/42 bwrap kernels, 6/6 cheats)"
+  python3 cas_seed/v4_v5_proofs/verify_v4_v5_proofs.py --tier v5 --jobs "$JOBS"
+  V5_2_SECS=$(( $(date +%s) - TV5_2 ))
+  record_pillar "v5-2" "v5" "v5+ exotic substrates 6k/cheat suite (42/42)" "PASS" "$V5_2_SECS"
+  echo "  Pillar v5-2 complete (${V5_2_SECS}s)"
 fi
 
 # ===========================================================================
