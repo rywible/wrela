@@ -18,10 +18,17 @@
        (`attest_replay_rejected_after_verify`) + concrete non-vacuous asymmetric
        model witness (`attest_model_nonvacuous`).
     4. `sechw_dlog_nonce_commit_and_key_recovery_verified`:
-       Hardened per-signature nonce-commitment `dlogAttestScheme` correctness,
-       tamper/subgroup/rogue-commitment rejections, 1-query & 2-query linear and
-       response-only key-recovery impossibility proofs, nonce-reuse contrast law,
-       and universal EUF-CMA game soundness (`eufCmaGame_relay_class_secure`).
+       Per-signature nonce-commitment `dlogAttestScheme` (62-bit safe-prime
+       Schnorr algebraic model; production requires >= 256-bit prime-order
+       groups for computational DLOG hardness): universal signing correctness,
+       canonical arbitrary-width limb encoding & 4-lane sponge permutation
+       injectivity, `+4` / high-limb XOR (`2^64`) / `>= 2^128` truncation /
+       subgroup / rogue-commitment rejections, fixed-challenge algebraic
+       response equivocation (ROM SHVZK structure), restricted-class 1-query
+       extractor impossibility proofs (response-only, and linear/affine with
+       `R`-independent nonce guess / offset), nonce-reuse contrast law,
+       deterministic relay-only game soundness (`eufCmaGame_relay_class_secure`),
+       and hardcoded-key non-tautology witness (`key_leaking_adversary_wins_eufCmaGame`).
 
   ZERO `sorry`, ZERO `admit`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`,
   ZERO `Float`, ZERO `unsafe`/`partial`.
@@ -179,13 +186,23 @@ theorem sechw_attest_binds_and_antireplay_verified :
        seenNonces q qReplay hacc hsameNonce,
    attest_model_nonvacuous⟩
 
-/-- Verified hardened per-signature nonce-commitment Schnorr attestation scheme:
-    universal correctness over all `(sk, sigNonce, k, b, n)`, concrete tamper,
-    invalid-subgroup, and rogue-commitment rejections, formal 1-query and 2-query
-    key-recovery impossibility proofs, nonce-reuse contrast law, and universal
-    EUF-CMA game soundness. -/
+/-- Verified per-signature nonce-commitment Schnorr attestation scheme
+    (62-bit safe-prime algebraic verification model; production deployment
+    requires >= 256-bit prime-order groups for computational DLOG hardness):
+    universal signing correctness over all `(sk, sigNonce, k, b, n)`, canonical
+    limb & sponge permutation injectivity, `+4` tamper, `2^64` limb-XOR and
+    `>= 2^128` truncation forgery rejections, invalid-subgroup and
+    rogue-commitment rejections, fixed-challenge algebraic response equivocation
+    (ROM SHVZK structure, not standard-model concrete-hash forgery),
+    restricted-class 1-query extractor impossibility proofs (response-only, and
+    linear/affine with `R`-independent nonce guess / offset), nonce-reuse
+    contrast law, deterministic soundness against bounded relay-only adversaries
+    (`eufCmaGame_relay_class_secure`), and hardcoded-key non-tautology witness
+    (`key_leaking_adversary_wins_eufCmaGame`). -/
 theorem sechw_dlog_nonce_commit_and_key_recovery_verified :
     dlogAttestScheme.correct ∧
+    (∀ st1 st2, spongeStep st1 = spongeStep st2 → st1 = st2) ∧
+    (∀ x y, natLimbs64 x = natLimbs64 y → x = y) ∧
     (let tee : TeeState := { measuredKernelId := 7, measuredBinHash := 100, hwSecretKey := 5 }
      let q0 := attest dlogAttestScheme tee 0x1337beef 42
      let qPlus4 := { q0 with binHash := q0.binHash + 4 }
@@ -195,6 +212,24 @@ theorem sechw_dlog_nonce_commit_and_key_recovery_verified :
        qPlus4.kernelId qPlus4.binHash qPlus4.nonce qPlus4.signature = false ∧
      verifyAttestation dlogAttestScheme (dlogAttestScheme.keyPub tee.hwSecretKey)
        tee.measuredKernelId qPlus4.binHash 42 [] qPlus4 = false) ∧
+    (let pk := dlogAttestScheme.keyPub 5
+     let sig0 := dlogAttestScheme.sign 5 0x1337beef 7 100 42
+     attestDigest256 7 100 42 ≠ attestDigest256 7 (100 + 2 ^ 64) (42 + 2 ^ 64) ∧
+     dlogAttestHashWithCommit sig0.commitR 7 100 42 ≠
+       dlogAttestHashWithCommit sig0.commitR 7 (100 + 2 ^ 64) (42 + 2 ^ 64) ∧
+     dlogAttestScheme.verify pk 7 (100 + 2 ^ 64) (42 + 2 ^ 64) sig0 = false) ∧
+    (let pk := dlogAttestScheme.keyPub 5
+     let sig0 := dlogAttestScheme.sign 5 0x1337beef 7 100 42
+     attestDigest256 7 100 42 ≠ attestDigest256 7 (100 + 2 ^ 128) 42 ∧
+     dlogAttestHashWithCommit sig0.commitR 7 100 42 ≠
+       dlogAttestHashWithCommit sig0.commitR 7 (100 + 2 ^ 128) 42 ∧
+     dlogAttestScheme.verify pk 7 (100 + 2 ^ 128) 42 sig0 = false) ∧
+    (let pk := dlogAttestScheme.keyPub 5
+     let sig0 := dlogAttestScheme.sign 5 0x1337beef 7 100 42
+     attestDigest256 7 100 42 ≠ attestDigest256 (7 + 2 ^ 128) 100 42 ∧
+     dlogAttestHashWithCommit sig0.commitR 7 100 42 ≠
+       dlogAttestHashWithCommit sig0.commitR (7 + 2 ^ 128) 100 42 ∧
+     dlogAttestScheme.verify pk (7 + 2 ^ 128) 100 42 sig0 = false) ∧
     (let tee : TeeState := { measuredKernelId := 7, measuredBinHash := 100, hwSecretKey := 5 }
      let pk := dlogAttestScheme.keyPub tee.hwSecretKey
      let sig0 := dlogAttestScheme.sign tee.hwSecretKey 0x1337beef 7 100 42
@@ -307,7 +342,12 @@ theorem sechw_dlog_nonce_commit_and_key_recovery_verified :
       let res := runEufCmaGame dlogAttestScheme tee sigNonces keyLeakingAdv
       res.1 = [] ∧ AdvWins dlogAttestScheme tee res.1 res.2) :=
   ⟨ dlogAttestScheme_correct
+  , spongeStep_injective
+  , natLimbs64_injective
   , dlog_plus4_tamper_rejected
+  , dlog_limb_xor_forgery_rejected
+  , dlog_binhash_hi128_forgery_rejected
+  , dlog_kernelid_hi128_forgery_rejected
   , dlog_tampered_commitR_rejected
   , fun pk k b n R s hbad => dlog_invalid_subgroup_R_rejected pk k b n R s hbad
   , dlog_invalid_subgroup_witnesses_rejected
