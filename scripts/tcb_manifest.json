@@ -1,0 +1,204 @@
+{
+  "schema_version": "wrela.tcb_manifest.v1",
+  "description": "Canonical four-tier trust classification and high-scrutiny TCB audit triggers for Wrela (covering transitional and post-migration repository layouts).",
+  "tier_0a": {
+    "name": "Admission core",
+    "audience": "public_toolchain",
+    "hash_boundary": "core_kernel_id",
+    "scrutiny_bar": "highest",
+    "paths": [
+      "lean/core/**",
+      "tcb/wrela-admit/**",
+      "wrela/**",
+      ".cargo/config.toml",
+      "Cargo.toml",
+      "Cargo.lock",
+      "lakefile.toml",
+      "lake-manifest.json",
+      "lean-toolchain"
+    ],
+    "transitional_paths": [
+      "Wrela.lean",
+      "Wrela/Isa/Rv64.lean",
+      "Wrela/Semantics.lean",
+      "Wrela/Constitution/Defaults.lean",
+      "Wrela/Constitution/Bridge.lean",
+      "Wrela/Constitution/Lift.lean",
+      "Wrela/Constitution/SpecBridge.lean",
+      "Wrela/Constitution/V3Semantics.lean",
+      "Wrela/Core/**",
+      "crates/wrela-gate/**",
+      "crates/wrela-spec/**",
+      "crates/wrela-cli/**",
+      "docs/V3_V4_GRAMMAR_SPEC.md"
+    ],
+    "excluded_non_tcb_paths": [
+      "crates/wrela-gate/src/policy.rs",
+      "crates/wrela-gate/src/procgen.rs",
+      "crates/wrela-gate/src/intent.rs",
+      "crates/wrela-cli/src/cmd_intent.rs",
+      "crates/*/tests/**",
+      "Wrela/Isa/DiffRunner.lean"
+    ]
+  },
+  "tier_0b": {
+    "name": "Target and domain Lean plugins",
+    "audience": "public_toolchain",
+    "hash_boundary": "target_cone_id",
+    "scrutiny_bar": "high",
+    "paths": [
+      "lean/targets/**"
+    ],
+    "transitional_paths": [
+      "Wrela/Isa/Rv64Priv.lean",
+      "Wrela/Isa/CheriRv64.lean",
+      "Wrela/Isa/Simt.lean",
+      "Wrela/Isa/Dataflow.lean",
+      "Wrela/Isa/IsingPbit.lean",
+      "Wrela/Isa/HybridOde.lean",
+      "Wrela/Isa/Spiking.lean",
+      "Wrela/Isa/Quantum.lean",
+      "Wrela/Isa/Rv64A.lean",
+      "Wrela/Isa/Rv64Zbb.lean",
+      "Wrela/Isa/Rv64V.lean",
+      "Wrela/Devices/**",
+      "Wrela/Constitution/UC.lean",
+      "Wrela/Constitution/SecHw.lean",
+      "Wrela/Vocab/Physics.lean",
+      "Wrela/Semantics/Reversible.lean",
+      "Wrela/Semantics/PopulationCrn.lean"
+    ]
+  },
+  "tier_1": {
+    "name": "Execution core",
+    "audience": "public_toolchain",
+    "hash_boundary": "runtime_id",
+    "scrutiny_bar": "high",
+    "paths": [
+      "runtime/wrela-serve-core/**"
+    ],
+    "transitional_paths": [
+      "crates/wrela-serve/**"
+    ]
+  },
+  "tier_2a": {
+    "name": "Wrela product tooling",
+    "audience": "public_users",
+    "hash_boundary": null,
+    "scrutiny_bar": "high_ci",
+    "paths": [
+      "tooling/wrela-spec/**",
+      "tooling/wrela-cli/**",
+      "tooling/wrela-dst/**",
+      "tooling/wrela-obs/**",
+      "tooling/wrela-policy/**",
+      "tooling/wrela-sidecars/**",
+      "tooling/wrela-intent/**",
+      "specs/**",
+      "docs/**"
+    ],
+    "transitional_paths": [
+      "crates/wrela-dst/**",
+      "crates/wrela-obs/**",
+      "crates/wrela-gate/src/policy.rs",
+      "crates/wrela-gate/src/procgen.rs",
+      "crates/wrela-gate/src/intent.rs",
+      "crates/wrela-cli/src/cmd_intent.rs"
+    ]
+  },
+  "tier_2b": {
+    "name": "Internal repo tooling and CI",
+    "audience": "internal_maintainers_and_ci",
+    "hash_boundary": null,
+    "scrutiny_bar": "repo_ci",
+    "paths": [
+      "verify.sh",
+      "scripts/**",
+      "lean/ci/**",
+      ".audit/**"
+    ],
+    "transitional_paths": [
+      "Wrela/Isa/DiffRunner.lean",
+      "Wrela/All.lean"
+    ]
+  },
+  "tier_3": {
+    "name": "Untrusted artifacts",
+    "audience": "untrusted",
+    "hash_boundary": null,
+    "scrutiny_bar": "zero_trust_sandboxed",
+    "paths": [
+      "cas_seed/**",
+      ".scratch/**"
+    ],
+    "transitional_paths": [
+      "cas_seed/**",
+      ".scratch/**"
+    ]
+  },
+  "high_scrutiny_triggers": [
+    {
+      "id": "kernel_id_and_cas_schema",
+      "lane": "lane_d",
+      "reason": "Modifies core_kernel_id, kernel_id.rs, .olean HMAC manifests, or .cas/ receipt schema.",
+      "paths": [
+        "tcb/wrela-admit/src/kernel_id.rs",
+        "tcb/wrela-admit/src/cas/**",
+        "crates/wrela-gate/src/kernel_id.rs",
+        "crates/wrela-gate/src/cas/**"
+      ]
+    },
+    {
+      "id": "lean_tcb_definitions",
+      "lane": "lane_d",
+      "reason": "Changes Lean definitions, structures, inductives, or top-level constitutional theorem statements in WrelaCore or WrelaTargets.",
+      "paths": [
+        "lean/core/**",
+        "lean/targets/**",
+        "Wrela.lean",
+        "Wrela/**",
+        "wrela/**"
+      ],
+      "exclude_paths": [
+        "Wrela/Isa/DiffRunner.lean",
+        "Wrela/All.lean"
+      ]
+    },
+    {
+      "id": "rv64_abi_and_sandbox",
+      "lane": "lane_d",
+      "reason": "Changes RV64 memory layout, ELF trampoline, bwrap sandbox policy, seccomp filter, or source-to-TLV roundtrip verification.",
+      "paths": [
+        "tcb/wrela-admit/src/elf.rs",
+        "tcb/wrela-admit/src/comparator/**",
+        "tcb/wrela-admit/src/lex_roundtrip.rs",
+        "tcb/wrela-admit/src/main.rs",
+        "crates/wrela-gate/src/elf.rs",
+        "crates/wrela-gate/src/comparator/**"
+      ]
+    },
+    {
+      "id": "tier1_runtime_isolation",
+      "lane": "lane_d",
+      "reason": "Modifies durable outbox.wal commit ordering, capability allowlists, or SECRET_STATE_BASE isolation in Tier 1.",
+      "paths": [
+        "runtime/wrela-serve-core/**",
+        "crates/wrela-serve/src/lib.rs",
+        "crates/wrela-serve/src/scrub.rs"
+      ]
+    },
+    {
+      "id": "build_and_toolchain_contract",
+      "lane": "lane_d",
+      "reason": "Modifies workspace Cargo/Lake build contract, toolchain pin, or lint configuration.",
+      "paths": [
+        "Cargo.toml",
+        "Cargo.lock",
+        ".cargo/config.toml",
+        "lakefile.toml",
+        "lake-manifest.json",
+        "lean-toolchain"
+      ]
+    }
+  ]
+}
