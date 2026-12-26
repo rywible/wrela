@@ -7,10 +7,14 @@
 -/
 
 import Wrela.Isa.Rv64
+import Wrela.Devices.Uart16550
+import Wrela.Devices.VirtioBlk
 
 namespace Wrela.Isa.Rv64Priv
 
 open Wrela.Isa.Rv64
+open Wrela.Devices.Uart16550
+open Wrela.Devices.VirtioBlk
 
 /-! ## Privilege Modes -/
 
@@ -71,6 +75,7 @@ theorem PrivMode.toBits_ofBits {b : BitVec 2} {m : PrivMode}
 /-! ## Control and Status Registers (CSRs) -/
 
 /-- Standard RISC-V 12-bit CSR addresses for M-mode and S-mode. -/
+def CSR_SEED     : BitVec 12 := 0x015#12  -- Zkr entropy CSR (exclusively decoded by `Rv64.decodeExt`)
 def CSR_SSTATUS  : BitVec 12 := 0x100#12
 def CSR_SIE      : BitVec 12 := 0x104#12
 def CSR_STVEC    : BitVec 12 := 0x105#12
@@ -229,7 +234,10 @@ theorem csrAccess_user_denied_mstatus (isWrite : Bool) :
 
 /-! ## Privileged Instructions & Bit-Exact 32-Bit Encodings -/
 
-/-- Privileged RISC-V instructions (Zicsr, SYSTEM trap/return/TLB/wait, and FENCE). -/
+/-- Privileged RISC-V instructions (Zicsr and SYSTEM trap/return/TLB/wait).
+    `FENCE`/`FENCE.TSO` (`op = 0x0f`) and Zkr `seed` (`CSR_SEED = 0x015`) are
+    exclusively owned by `Wrela.Isa.Rv64.decodeExt`, ensuring a strict three-way
+    partition across `Rv64.decode`, `Rv64.decodeExt`, and `Rv64Priv.decodePriv`. -/
 inductive PrivInstr where
   | CSRRW      (rd rs1 : Reg) (csr : BitVec 12)
   | CSRRS      (rd rs1 : Reg) (csr : BitVec 12)
@@ -240,14 +248,17 @@ inductive PrivInstr where
   | SRET
   | SFENCE_VMA (rs1 rs2 : Reg)
   | WFI
-  | FENCE      (fm pred succ : BitVec 4) (rs1 rd : Reg)
   deriving DecidableEq, BEq, Repr
 
-/-- Pack the 12-bit FENCE immediate `(fm << 8) | (pred << 4) | succ`. -/
-def packFenceImm (fm pred succ : BitVec 4) : BitVec 12 :=
-  BitVec.ofNat 12 (succ.toNat + pred.toNat * 16 + fm.toNat * 256)
+/-- Side condition for a `PrivInstr` to lie outside the Zkr `CSR_SEED` (`0x015`)
+    slot owned exclusively by `Rv64.decodeExt`. -/
+def PrivInstr.validEncoding : PrivInstr → Bool
+  | .CSRRW _ _ csr => csr != CSR_SEED
+  | .CSRRS _ _ csr => csr != CSR_SEED
+  | .CSRRC _ _ csr => csr != CSR_SEED
+  | _              => true
 
-/-- Standard 32-bit machine encoding for privileged instructions. -/
+/-- Standard 32-bit machine encoding for privileged instructions (strictly opcode `0x73`). -/
 def encodePriv : PrivInstr → InstWord
   | .CSRRW rd rs1 csr       => encI csr rs1 0x1#3 rd 0x73#7
   | .CSRRS rd rs1 csr       => encI csr rs1 0x2#3 rd 0x73#7
@@ -258,26 +269,33 @@ def encodePriv : PrivInstr → InstWord
   | .SRET                   => 0x10200073#32
   | .SFENCE_VMA rs1 rs2     => encR 0x09#7 rs2 rs1 0x0#3 .x0 0x73#7
   | .WFI                    => 0x10500073#32
-  | .FENCE fm pred succ rs1 rd => encI (packFenceImm fm pred succ) rs1 0x0#3 rd 0x0f#7
 
 /-- Decode a 32-bit machine word into a `PrivInstr`, or `none` if not a recognized
-    privileged instruction. -/
+    privileged instruction. Explicitly excludes `CSR_SEED = 0x015` and `op = 0x0f`
+    (`FENCE`/`FENCE.TSO`) so `decodePriv` is strictly disjoint from BOTH `Rv64.decode`
+    AND `Rv64.decodeExt`. -/
 def decodePriv (w : InstWord) : Option PrivInstr :=
   let op := (w.extractLsb' 0 7).toNat
   let f3 := (w.extractLsb' 12 3).toNat
   if op == 0x73 then
     if f3 == 0x1 then
-      some (.CSRRW (Reg.ofBitVec5 (w.extractLsb' 7 5))
-                   (Reg.ofBitVec5 (w.extractLsb' 15 5))
-                   (w.extractLsb' 20 12))
+      let csr := w.extractLsb' 20 12
+      if csr == CSR_SEED then none
+      else some (.CSRRW (Reg.ofBitVec5 (w.extractLsb' 7 5))
+                        (Reg.ofBitVec5 (w.extractLsb' 15 5))
+                        csr)
     else if f3 == 0x2 then
-      some (.CSRRS (Reg.ofBitVec5 (w.extractLsb' 7 5))
-                   (Reg.ofBitVec5 (w.extractLsb' 15 5))
-                   (w.extractLsb' 20 12))
+      let csr := w.extractLsb' 20 12
+      if csr == CSR_SEED then none
+      else some (.CSRRS (Reg.ofBitVec5 (w.extractLsb' 7 5))
+                        (Reg.ofBitVec5 (w.extractLsb' 15 5))
+                        csr)
     else if f3 == 0x3 then
-      some (.CSRRC (Reg.ofBitVec5 (w.extractLsb' 7 5))
-                   (Reg.ofBitVec5 (w.extractLsb' 15 5))
-                   (w.extractLsb' 20 12))
+      let csr := w.extractLsb' 20 12
+      if csr == CSR_SEED then none
+      else some (.CSRRC (Reg.ofBitVec5 (w.extractLsb' 7 5))
+                        (Reg.ofBitVec5 (w.extractLsb' 15 5))
+                        csr)
     else if f3 == 0x0 then
       if w == 0x00000073#32 then some .ECALL
       else if w == 0x00100073#32 then some .EBREAK
@@ -288,13 +306,6 @@ def decodePriv (w : InstWord) : Option PrivInstr :=
         some (.SFENCE_VMA (Reg.ofBitVec5 (w.extractLsb' 15 5))
                           (Reg.ofBitVec5 (w.extractLsb' 20 5)))
       else none
-    else none
-  else if op == 0x0f then
-    if f3 == 0x0 then
-      let imm := w.extractLsb' 20 12
-      some (.FENCE (imm.extractLsb' 8 4) (imm.extractLsb' 4 4) (imm.extractLsb' 0 4)
-                   (Reg.ofBitVec5 (w.extractLsb' 15 5))
-                   (Reg.ofBitVec5 (w.extractLsb' 7 5)))
     else none
   else none
 
@@ -405,42 +416,6 @@ private theorem priv_extract_encR (f7 : BitVec 7) (rs2 rs1 : Reg) (f3 : BitVec 3
       f7.toNat 0
       25 7 (by omega) (by omega) (by omega) (by omega)
 
-private theorem extract_packFenceImm (fm pred succ : BitVec 4) :
-    (packFenceImm fm pred succ).extractLsb' 0 4 = succ ∧
-    (packFenceImm fm pred succ).extractLsb' 4 4 = pred ∧
-    (packFenceImm fm pred succ).extractLsb' 8 4 = fm := by
-  have h1 := succ.isLt; have h2 := pred.isLt; have h3 := fm.isLt
-  refine ⟨?_, ?_, ?_⟩
-  · apply BitVec.eq_of_toNat_eq
-    exact bv_extract_pack _ 0 succ.toNat (pred.toNat + fm.toNat * 16)
-      0 4 (by omega) (by omega) (by omega) (by omega)
-  · apply BitVec.eq_of_toNat_eq
-    exact bv_extract_pack _ succ.toNat pred.toNat fm.toNat
-      4 4 (by omega) (by omega) (by omega) (by omega)
-  · apply BitVec.eq_of_toNat_eq
-    exact bv_extract_pack _ (succ.toNat + pred.toNat * 16) fm.toNat 0
-      8 4 (by omega) (by omega) (by omega) (by omega)
-
-private theorem reconstruct_packFenceImm (imm : BitVec 12) :
-    packFenceImm (imm.extractLsb' 8 4) (imm.extractLsb' 4 4) (imm.extractLsb' 0 4) = imm := by
-  apply BitVec.eq_of_toNat_eq
-  unfold packFenceImm
-  rw [BitVec.toNat_ofNat]
-  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
-  have hi := imm.isLt
-  have s2 := nat_div_mod_lt_p imm.toNat 256 16 (by omega)
-  have s1 := nat_split_p imm.toNat 16 16
-  have s0 : imm.toNat / 1 % 16 + imm.toNat / 16 * 16 = imm.toNat := by
-    rw [Nat.div_one, Nat.mul_comm, Nat.add_comm]
-    exact Nat.div_add_mod imm.toNat 16
-  have hsum : imm.toNat / 1 % 16 + imm.toNat / 16 % 16 * 16 + imm.toNat / 256 % 16 * 256 = imm.toNat := by
-    rw [s2]
-    calc
-      imm.toNat / 1 % 16 + imm.toNat / 16 % 16 * 16 + imm.toNat / 256 * 256
-        = imm.toNat / 1 % 16 + (imm.toNat / 16 % 16 + imm.toNat / (16 * 16) * 16) * 16 := by omega
-      _ = imm.toNat := by rw [s1]; exact s0
-  rw [hsum, Nat.mod_eq_of_lt hi]
-
 private theorem priv_reconstruct_encI (w : InstWord) (f3 : BitVec 3) (op : BitVec 7)
     (hop : (w.extractLsb' 0 7).toNat = op.toNat)
     (hf3 : (w.extractLsb' 12 3).toNat = f3.toNat) :
@@ -530,22 +505,29 @@ private theorem sfence_ne_fixed (rs1 rs2 : Reg) (c : InstWord)
     have : (c.extractLsb' 25 7).toNat = 0x09 := by rw [he]; rfl
     exact absurd this hc
 
-/-- Forward round-trip theorem: decoding the 32-bit encoding of any privileged
+/-- Forward round-trip theorem: decoding the 32-bit encoding of any valid privileged
     instruction recovers the exact instruction. -/
-theorem decodePriv_encodePriv (i : PrivInstr) : decodePriv (encodePriv i) = some i := by
+theorem decodePriv_encodePriv (i : PrivInstr) (hv : i.validEncoding = true) :
+    decodePriv (encodePriv i) = some i := by
   cases i with
   | CSRRW rd rs1 csr =>
     have ⟨h0, h7, h12, h15, h20⟩ := priv_extract_encI csr rs1 0x1#3 rd 0x73#7
+    have hne : (csr == CSR_SEED) = false := by
+      simp [PrivInstr.validEncoding] at hv; exact beq_eq_false_iff_ne.mpr hv
     unfold encodePriv decodePriv; dsimp only
-    rw [h0, h12, h7, h15, h20, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5]; rfl
+    rw [h0, h12, h20, hne, h7, h15, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5]; rfl
   | CSRRS rd rs1 csr =>
     have ⟨h0, h7, h12, h15, h20⟩ := priv_extract_encI csr rs1 0x2#3 rd 0x73#7
+    have hne : (csr == CSR_SEED) = false := by
+      simp [PrivInstr.validEncoding] at hv; exact beq_eq_false_iff_ne.mpr hv
     unfold encodePriv decodePriv; dsimp only
-    rw [h0, h12, h7, h15, h20, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5]; rfl
+    rw [h0, h12, h20, hne, h7, h15, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5]; rfl
   | CSRRC rd rs1 csr =>
     have ⟨h0, h7, h12, h15, h20⟩ := priv_extract_encI csr rs1 0x3#3 rd 0x73#7
+    have hne : (csr == CSR_SEED) = false := by
+      simp [PrivInstr.validEncoding] at hv; exact beq_eq_false_iff_ne.mpr hv
     unfold encodePriv decodePriv; dsimp only
-    rw [h0, h12, h7, h15, h20, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5]; rfl
+    rw [h0, h12, h20, hne, h7, h15, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5]; rfl
   | ECALL => rfl
   | EBREAK => rfl
   | MRET => rfl
@@ -561,11 +543,6 @@ theorem decodePriv_encodePriv (i : PrivInstr) : decodePriv (encodePriv i) = some
     unfold encodePriv decodePriv; dsimp only
     simp only [h0, h12, hne1, hne2, hne3, hne4, hne5, h25, h7, h15, h20, Reg.ofBitVec5_toBitVec5]
     rfl
-  | FENCE fm pred succ rs1 rd =>
-    have ⟨h0, h7, h12, h15, h20⟩ := priv_extract_encI (packFenceImm fm pred succ) rs1 0x0#3 rd 0x0f#7
-    have ⟨hs, hp, hf⟩ := extract_packFenceImm fm pred succ
-    unfold encodePriv decodePriv; dsimp only
-    rw [h0, h12, h20, hf, hp, hs, h15, h7, Reg.ofBitVec5_toBitVec5, Reg.ofBitVec5_toBitVec5]; rfl
 
 private theorem of_ite_priv_nat {a b : Nat} {t e : Option PrivInstr} {w : InstWord} {i : PrivInstr}
     (ht : a = b → t = some i → encodePriv i = w) (he : e = some i → encodePriv i = w)
@@ -596,11 +573,17 @@ theorem encodePriv_decodePriv {w : InstWord} {i : PrivInstr}
   revert h; unfold decodePriv; dsimp only
   apply of_ite_priv_nat (fun hop => by
     apply of_ite_priv_nat (fun hf3 h => by
-      cases h; exact priv_reconstruct_encI w 0x1#3 0x73#7 hop hf3)
+      cases hc : (w.extractLsb' 20 12 == CSR_SEED) with
+      | true => simp [hc] at h
+      | false => simp [hc] at h; subst h; exact priv_reconstruct_encI w 0x1#3 0x73#7 hop hf3)
     apply of_ite_priv_nat (fun hf3 h => by
-      cases h; exact priv_reconstruct_encI w 0x2#3 0x73#7 hop hf3)
+      cases hc : (w.extractLsb' 20 12 == CSR_SEED) with
+      | true => simp [hc] at h
+      | false => simp [hc] at h; subst h; exact priv_reconstruct_encI w 0x2#3 0x73#7 hop hf3)
     apply of_ite_priv_nat (fun hf3 h => by
-      cases h; exact priv_reconstruct_encI w 0x3#3 0x73#7 hop hf3)
+      cases hc : (w.extractLsb' 20 12 == CSR_SEED) with
+      | true => simp [hc] at h
+      | false => simp [hc] at h; subst h; exact priv_reconstruct_encI w 0x3#3 0x73#7 hop hf3)
     apply of_ite_priv_nat (fun hf3 => by
       apply of_ite_priv_bv (fun hw h => by cases h; rw [hw]; rfl)
       apply of_ite_priv_bv (fun hw h => by cases h; rw [hw]; rfl)
@@ -620,35 +603,116 @@ theorem encodePriv_decodePriv {w : InstWord} {i : PrivInstr}
         exact priv_reconstruct_encR_x0 w 0x09#7 0x0#3 0x73#7 hop
           (beq_iff_eq.mp hrdb) hf3 (beq_iff_eq.mp hf7b))
     intro h; cases h)
-  apply of_ite_priv_nat (fun hop => by
-    apply of_ite_priv_nat (fun hf3 h => by
-      cases h
-      dsimp only [encodePriv]
-      rw [reconstruct_packFenceImm (w.extractLsb' 20 12)]
-      exact priv_reconstruct_encI w 0x0#3 0x0f#7 hop hf3)
-    intro h; cases h)
   intro h; cases h
 
-/-- Privileged instruction opcodes (`0x73`, `0x0f`) are disjoint from base RV64IM `decode`. -/
+/-- Privileged instruction opcode (`0x73`) is strictly disjoint from base RV64IM `decode`. -/
 theorem decode_encodePriv_none (i : PrivInstr) : Wrela.Isa.Rv64.decode (encodePriv i) = none := by
-  have hop : (encodePriv i).extractLsb' 0 7 = 0x73#7 ∨ (encodePriv i).extractLsb' 0 7 = 0x0f#7 := by
+  have hop : (encodePriv i).extractLsb' 0 7 = 0x73#7 := by
     cases i with
-    | CSRRW rd rs1 csr => exact Or.inl (priv_extract_encI csr rs1 0x1#3 rd 0x73#7).1
-    | CSRRS rd rs1 csr => exact Or.inl (priv_extract_encI csr rs1 0x2#3 rd 0x73#7).1
-    | CSRRC rd rs1 csr => exact Or.inl (priv_extract_encI csr rs1 0x3#3 rd 0x73#7).1
-    | ECALL => exact Or.inl (by rfl)
-    | EBREAK => exact Or.inl (by rfl)
-    | MRET => exact Or.inl (by rfl)
-    | SRET => exact Or.inl (by rfl)
-    | WFI => exact Or.inl (by rfl)
-    | SFENCE_VMA rs1 rs2 => exact Or.inl (priv_extract_encR 0x09#7 rs2 rs1 0x0#3 .x0 0x73#7).1
-    | FENCE fm pred succ rs1 rd =>
-      exact Or.inr (priv_extract_encI (packFenceImm fm pred succ) rs1 0x0#3 rd 0x0f#7).1
-  unfold Wrela.Isa.Rv64.decode
-  dsimp only
-  cases hop with
-  | inl h => rw [h]; rfl
-  | inr h => rw [h]; rfl
+    | CSRRW rd rs1 csr => exact (priv_extract_encI csr rs1 0x1#3 rd 0x73#7).1
+    | CSRRS rd rs1 csr => exact (priv_extract_encI csr rs1 0x2#3 rd 0x73#7).1
+    | CSRRC rd rs1 csr => exact (priv_extract_encI csr rs1 0x3#3 rd 0x73#7).1
+    | ECALL => rfl
+    | EBREAK => rfl
+    | MRET => rfl
+    | SRET => rfl
+    | WFI => rfl
+    | SFENCE_VMA rs1 rs2 => exact (priv_extract_encR 0x09#7 rs2 rs1 0x0#3 .x0 0x73#7).1
+  unfold Wrela.Isa.Rv64.decode; dsimp only
+  rw [hop]; rfl
+
+/-- Privileged encodings (excluding `CSR_SEED = 0x015` and `op = 0x0f`) are strictly
+    disjoint from `Wrela.Isa.Rv64.decodeExt` (closing the `CSR_SEED`/`FENCE` opcode collision!). -/
+theorem decodeExt_encodePriv_none (i : PrivInstr) (hv : i.validEncoding = true) :
+    Wrela.Isa.Rv64.decodeExt (encodePriv i) = none := by
+  cases i with
+  | CSRRW rd rs1 csr =>
+    have ⟨h0, _, h12, _, h20⟩ := priv_extract_encI csr rs1 0x1#3 rd 0x73#7
+    have hneNat : (csr.toNat == 0x015) = false := by
+      simp [PrivInstr.validEncoding, bne, CSR_SEED] at hv
+      rw [beq_eq_false_iff_ne]
+      intro hnat
+      exact hv (BitVec.eq_of_toNat_eq hnat)
+    unfold encodePriv Wrela.Isa.Rv64.decodeExt; dsimp only
+    rw [h0, h12, h20]
+    cases ((encI csr rs1 0x1#3 rd 0x73#7).extractLsb' 15 5).toNat == 0 <;>
+      simp [hneNat]
+  | CSRRS rd rs1 csr =>
+    have ⟨h0, _, h12, _, _⟩ := priv_extract_encI csr rs1 0x2#3 rd 0x73#7
+    unfold encodePriv Wrela.Isa.Rv64.decodeExt; dsimp only; rw [h0, h12]; rfl
+  | CSRRC rd rs1 csr =>
+    have ⟨h0, _, h12, _, _⟩ := priv_extract_encI csr rs1 0x3#3 rd 0x73#7
+    unfold encodePriv Wrela.Isa.Rv64.decodeExt; dsimp only; rw [h0, h12]; rfl
+  | ECALL => rfl
+  | EBREAK => rfl
+  | MRET => rfl
+  | SRET => rfl
+  | WFI => rfl
+  | SFENCE_VMA rs1 rs2 =>
+    have ⟨h0, _, h12, _, _, _⟩ := priv_extract_encR 0x09#7 rs2 rs1 0x0#3 .x0 0x73#7
+    unfold encodePriv Wrela.Isa.Rv64.decodeExt; dsimp only; rw [h0, h12]; rfl
+
+/-- Unconditional partition theorem: no 32-bit word can decode under BOTH `decodePriv`
+    and `Rv64.decode`. -/
+theorem decodePriv_decode_disjoint (w : InstWord) :
+    decodePriv w = none ∨ Wrela.Isa.Rv64.decode w = none := by
+  cases hp : decodePriv w with
+  | none => exact Or.inl rfl
+  | some p =>
+    right
+    rw [← encodePriv_decodePriv hp]
+    exact decode_encodePriv_none p
+
+/-- Unconditional partition theorem: no 32-bit word can decode under BOTH `decodePriv`
+    and `Rv64.decodeExt` (`CSR_SEED` and `FENCE`/`FENCE.TSO` are strictly separated!). -/
+theorem decodePriv_decodeExt_disjoint (w : InstWord) :
+    decodePriv w = none ∨ Wrela.Isa.Rv64.decodeExt w = none := by
+  cases hp : decodePriv w with
+  | none => exact Or.inl rfl
+  | some p =>
+    right
+    have hv : p.validEncoding = true := by
+      unfold decodePriv at hp; dsimp only at hp
+      split at hp
+      · split at hp
+        · split at hp
+          · cases hp
+          · next hne =>
+            cases hp
+            simp only [PrivInstr.validEncoding, bne, Bool.not_eq_true']
+            exact Bool.eq_false_iff.mpr hne
+        · split at hp
+          · split at hp
+            · cases hp
+            · next hne =>
+              cases hp
+              simp only [PrivInstr.validEncoding, bne, Bool.not_eq_true']
+              exact Bool.eq_false_iff.mpr hne
+          · split at hp
+            · split at hp
+              · cases hp
+              · next hne =>
+                cases hp
+                simp only [PrivInstr.validEncoding, bne, Bool.not_eq_true']
+                exact Bool.eq_false_iff.mpr hne
+            · split at hp
+              · split at hp
+                · cases hp; rfl
+                · split at hp
+                  · cases hp; rfl
+                  · split at hp
+                    · cases hp; rfl
+                    · split at hp
+                      · cases hp; rfl
+                      · split at hp
+                        · cases hp; rfl
+                        · split at hp
+                          · cases hp; rfl
+                          · cases hp
+              · cases hp
+      · cases hp
+    rw [← encodePriv_decodePriv hp]
+    exact decodeExt_encodePriv_none p hv
 
 /-! ## Trap / IRQ Delivery and Privileged Execution State -/
 
@@ -924,30 +988,47 @@ def execPrivInstr (s : PrivState) (i : PrivInstr) : Option PrivState :=
     if s.priv == .U then none
     else if s.priv == .S && testBit64 s.csrs.mstatus 21 then none
     else some { s with base := s.base.setPC pc4 }
-  | .FENCE _ _ _ _ _ =>
-    some { s with base := s.base.setPC pc4 }
 
-/-- Combined base RV64IM + Privileged instruction decode check: returns `true` iff `w`
-    decodes cleanly under `Wrela.Isa.Rv64.decode` or `Wrela.Isa.Rv64Priv.decodePriv`. -/
+/-- Unified instruction sum across the three pairwise-disjoint RV64 decoders:
+    base RV64IM (`Rv64.decode`), extensions (`Rv64.decodeExt`, including `FENCE`/`FENCE.TSO`/`seed`),
+    and privileged SYSTEM/Zicsr (`Rv64Priv.decodePriv`). -/
+inductive UnifiedInstr where
+  | base (i : Wrela.Isa.Rv64.Instr)
+  | ext  (e : Wrela.Isa.Rv64.ExtInstr)
+  | priv (p : PrivInstr)
+  deriving DecidableEq, BEq, Repr
+
+/-- Unambiguous unified 32-bit instruction decoder. -/
+def decodeUnified (w : InstWord) : Option UnifiedInstr :=
+  match Wrela.Isa.Rv64.decode w with
+  | some i => some (.base i)
+  | none =>
+    match Wrela.Isa.Rv64.decodeExt w with
+    | some e => some (.ext e)
+    | none =>
+      match decodePriv w with
+      | some p => some (.priv p)
+      | none => none
+
+/-- Combined base RV64IM + Extension (`FENCE`/Zbb/RVV/A/Zkr) + Privileged instruction decode check. -/
 def isValidRv64OrPrivWord (w : InstWord) : Bool :=
-  (Wrela.Isa.Rv64.decode w).isSome || (decodePriv w).isSome
+  (decodeUnified w).isSome
 
 theorem isValidRv64OrPrivWord_iff (w : InstWord) :
     isValidRv64OrPrivWord w = true ↔
-    (∃ i, Wrela.Isa.Rv64.decode w = some i) ∨ (∃ p, decodePriv w = some p) := by
-  unfold isValidRv64OrPrivWord
-  rw [Bool.or_eq_true]
-  constructor
-  · rintro (h | h)
-    · cases hd : Wrela.Isa.Rv64.decode w with
-      | none => rw [hd] at h; cases h
-      | some i => exact Or.inl ⟨i, rfl⟩
-    · cases hp : decodePriv w with
-      | none => rw [hp] at h; cases h
-      | some p => exact Or.inr ⟨p, rfl⟩
-  · rintro (⟨i, hi⟩ | ⟨p, hp⟩)
-    · left; rw [hi]; rfl
-    · right; rw [hp]; rfl
+    (∃ i, Wrela.Isa.Rv64.decode w = some i) ∨
+    (∃ e, Wrela.Isa.Rv64.decodeExt w = some e) ∨
+    (∃ p, decodePriv w = some p) := by
+  unfold isValidRv64OrPrivWord decodeUnified
+  cases hd : Wrela.Isa.Rv64.decode w with
+  | some i => simp
+  | none =>
+    cases he : Wrela.Isa.Rv64.decodeExt w with
+    | some e => simp
+    | none =>
+      cases hp : decodePriv w with
+      | some p => simp
+      | none => simp
 
 /-- When `mstatus.TVM = 1`, S-mode reads/writes of `satp` and `SFENCE.VMA` all trap (`none`). -/
 theorem execPrivInstr_tvm_traps_satp_in_S (s : PrivState) (rd rs1 rs2 : Reg)
@@ -1792,5 +1873,983 @@ theorem sv39_user_cannot_translate_into_supervisor_frames
       cases hperm
     · exact Or.inr (Nat.le_of_not_lt hlt)
   · exact Or.inl (Nat.lt_of_not_ge hge)
+
+/-! ## Physical Memory Protection (PMP: `pmpcfg0` / `pmpaddr0`) -/
+
+/-- Extract the 8-bit configuration byte `pmp0cfg` (`pmpcfg0[7:0]`). -/
+def pmp0Cfg (pmpcfg0 : Word) : BitVec 8 := pmpcfg0.extractLsb' 0 8
+
+/-- Extract PMP entry 0 address-matching mode `A` (`pmp0cfg[4:3]`):
+    `0 = OFF`, `1 = TOR`, `2 = NA4`, `3 = NAPOT`. -/
+def pmp0Mode (pmpcfg0 : Word) : BitVec 2 := pmpcfg0.extractLsb' 3 2
+
+def pmp0R (pmpcfg0 : Word) : Bool := testBit64 pmpcfg0 0
+def pmp0W (pmpcfg0 : Word) : Bool := testBit64 pmpcfg0 1
+def pmp0X (pmpcfg0 : Word) : Bool := testBit64 pmpcfg0 2
+def pmp0L (pmpcfg0 : Word) : Bool := testBit64 pmpcfg0 7
+
+/-- Count consecutive trailing 1-bits of a natural number up to `fuel` bits (used for NAPOT). -/
+def trailingOnesAux : Nat → Nat → Nat
+  | 0, _ => 0
+  | fuel + 1, n => if n % 2 == 1 then 1 + trailingOnesAux fuel (n / 2) else 0
+
+/-- True iff physical address `pa` matches PMP entry 0 (`pmpcfg0[7:0]`, `pmpaddr0`). -/
+def pmp0Matches (pmpcfg0 pmpaddr0 pa : Word) : Bool :=
+  match (pmp0Mode pmpcfg0).toNat with
+  | 0 => false -- OFF
+  | 1 => -- TOR: [0, pmpaddr0 << 2)
+    decide (pa.toNat < pmpaddr0.toNat * 4)
+  | 2 => -- NA4: [pmpaddr0 << 2, (pmpaddr0 << 2) + 4)
+    let base := pmpaddr0.toNat * 4
+    decide (base ≤ pa.toNat) && decide (pa.toNat < base + 4)
+  | _ => -- NAPOT: naturally aligned power-of-two region of size 2^(k+3)
+    let k := trailingOnesAux 54 pmpaddr0.toNat
+    (pa.toNat / 2 ^ (k + 3)) == (pmpaddr0.toNat / 2 ^ (k + 1))
+
+/-- Full RISC-V PMP access check for entry 0 (`pmpcfg0`/`pmpaddr0`):
+    - If `pa` matches PMP entry 0:
+      - Unlocked entry (`L = 0`) does not restrict M-mode;
+      - Locked entry (`L = 1`) or S/U mode enforces exact `R`/`W`/`X` permission bits.
+    - If `pa` does not match any PMP entry:
+      - M-mode defaults to allow; S-mode and U-mode default to DENY. -/
+def pmpCheck (mode : PrivMode) (pmpcfg0 pmpaddr0 pa : Word) (acc : AccessType) : Bool :=
+  if pmp0Matches pmpcfg0 pmpaddr0 pa then
+    if mode == .M && !pmp0L pmpcfg0 then
+      true
+    else
+      match acc with
+      | .Read  => pmp0R pmpcfg0
+      | .Write => pmp0W pmpcfg0
+      | .Exec  => pmp0X pmpcfg0
+  else
+    mode == .M
+
+theorem pmpCheck_tor_allows_in_range (mode : PrivMode) (pmpaddr0 pa : Word) (acc : AccessType)
+    (hlt : pa.toNat < pmpaddr0.toNat * 4) :
+    pmpCheck mode 0x0f#64 pmpaddr0 pa acc = true := by
+  have hm : pmp0Matches 0x0f#64 pmpaddr0 pa = true := by
+    unfold pmp0Matches pmp0Mode
+    have hmode : ((0x0f#64 : Word).extractLsb' 3 2).toNat = 1 := by decide
+    rw [hmode]; exact decide_eq_true hlt
+  unfold pmpCheck
+  rw [hm]; simp only [↓reduceIte]
+  cases mode <;> cases acc <;> decide
+
+theorem pmpCheck_tor_denies_out_of_range (mode : PrivMode) (pmpcfg0 pmpaddr0 pa : Word)
+    (acc : AccessType) (hNotM : mode ≠ .M)
+    (hTor : pmp0Mode pmpcfg0 = 1#2)
+    (hge : pmpaddr0.toNat * 4 ≤ pa.toNat) :
+    pmpCheck mode pmpcfg0 pmpaddr0 pa acc = false := by
+  have hm : pmp0Matches pmpcfg0 pmpaddr0 pa = false := by
+    unfold pmp0Matches; rw [hTor]
+    exact decide_eq_false (by omega)
+  unfold pmpCheck; rw [hm]
+  cases mode with
+  | U => rfl
+  | S => rfl
+  | M => exact absurd rfl hNotM
+
+theorem pmpCheck_off_denies_S_U (mode : PrivMode) (pmpaddr0 pa : Word) (acc : AccessType)
+    (hNotM : mode ≠ .M) :
+    pmpCheck mode 0#64 pmpaddr0 pa acc = false := by
+  unfold pmpCheck pmp0Matches pmp0Mode
+  cases mode with
+  | U => rfl
+  | S => rfl
+  | M => exact absurd rfl hNotM
+
+theorem pmpCheck_locked_enforces_M (pmpaddr0 pa : Word)
+    (hlt : pa.toNat < pmpaddr0.toNat * 4) :
+    -- Locked TOR entry (L=1, A=TOR, R=1, W=0, X=0 => 0x89) blocks M-mode Write/Exec!
+    pmpCheck .M 0x89#64 pmpaddr0 pa .Read = true ∧
+    pmpCheck .M 0x89#64 pmpaddr0 pa .Write = false ∧
+    pmpCheck .M 0x89#64 pmpaddr0 pa .Exec = false := by
+  have hm : pmp0Matches 0x89#64 pmpaddr0 pa = true := by
+    unfold pmp0Matches pmp0Mode
+    have hmode : ((0x89#64 : Word).extractLsb' 3 2).toNat = 1 := by decide
+    rw [hmode]; exact decide_eq_true hlt
+  unfold pmpCheck; rw [hm]
+  refine ⟨by decide, by decide, by decide⟩
+
+/-! ## Explicit Sv39 TLB Cache & `SFENCE.VMA` Invalidation -/
+
+/-- Cached Sv39 4 KiB TLB entry binding `(vpn, asid)` to its resolved `(ppn, pte)`. -/
+structure TlbEntry where
+  vpn      : BitVec 27
+  asid     : BitVec 16
+  ppn      : BitVec 44
+  pte      : Word
+  isGlobal : Bool
+  deriving DecidableEq, BEq, Repr
+
+/-- Extract the full 27-bit Sv39 virtual page number `va[38:12]`. -/
+def vaVpn27 (va : Word) : BitVec 27 := va.extractLsb' 12 27
+
+/-- Lookup a matching entry in the explicit TLB cache. -/
+def tlbLookup (tlb : List TlbEntry) (va : Word) (asid : BitVec 16) : Option TlbEntry :=
+  let vpn := vaVpn27 va
+  tlb.find? (fun e => e.vpn == vpn && (e.isGlobal || e.asid == asid))
+
+/-- Insert a newly walked Sv39 leaf translation at the head of the bounded TLB (max 32 entries). -/
+def tlbInsert (tlb : List TlbEntry) (entry : TlbEntry) : List TlbEntry :=
+  (entry :: tlb.filter (fun e => !(e.vpn == entry.vpn && (e.isGlobal || e.asid == entry.asid)))).take 32
+
+/-- Architectural `SFENCE.VMA rs1, rs2` TLB invalidation semantics (RISC-V Priv §4.2.1):
+    - `rs1 = x0, rs2 = x0`: flush ALL TLB entries;
+    - `rs1 = x0, rs2 ≠ x0`: flush all non-global entries matching `asid = rs2Val[15:0]`;
+    - `rs1 ≠ x0, rs2 = x0`: flush all entries matching `vpn = vaVpn27 rs1Val`;
+    - `rs1 ≠ x0, rs2 ≠ x0`: flush non-global entries matching BOTH `vpn` and `asid`. -/
+def tlbFlush (tlb : List TlbEntry) (rs1Val rs2Val : Word) (rs1 rs2 : Reg) : List TlbEntry :=
+  if rs1 == .x0 && rs2 == .x0 then
+    []
+  else if rs1 == .x0 then
+    let asid := rs2Val.extractLsb' 0 16
+    tlb.filter (fun e => e.isGlobal || e.asid != asid)
+  else if rs2 == .x0 then
+    let vpn := vaVpn27 rs1Val
+    tlb.filter (fun e => e.vpn != vpn)
+  else
+    let vpn := vaVpn27 rs1Val
+    let asid := rs2Val.extractLsb' 0 16
+    tlb.filter (fun e => e.isGlobal || e.vpn != vpn || e.asid != asid)
+
+@[simp]
+theorem tlbFlush_all_empty (tlb : List TlbEntry) (v1 v2 : Word) :
+    tlbFlush tlb v1 v2 .x0 .x0 = [] := rfl
+
+theorem tlbFlush_vaddr_evicts (tlb : List TlbEntry) (va v2 : Word) (rs1 : Reg)
+    (hne : rs1 ≠ .x0) (asid : BitVec 16) :
+    tlbLookup (tlbFlush tlb va v2 rs1 .x0) va asid = none := by
+  have h1 : (rs1 == .x0) = false := by
+    cases rs1 <;> first | exact absurd rfl hne | rfl
+  unfold tlbFlush tlbLookup
+  simp only [h1, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  rw [List.find?_eq_none]
+  intro e he
+  have hfilt := (List.mem_filter.mp he).2
+  simp only [bne_iff_ne, ne_eq] at hfilt
+  simp [hfilt]
+
+/-- Fast 64-bit-word Sv39 page-table walk returning `(pa, leafPte, effPpn)` directly from
+    a 64-bit aligned word reader `readDw` (proven identical to `sv39Walk` on `readDword mem`). -/
+def sv39WalkDword (readDw : Word → Word) (rootPpn : BitVec 44) (va : Word)
+    (mode : PrivMode) (acc : AccessType) (sum : Bool := false) (mxr : Bool := false) :
+    Option (Word × Word × BitVec 44) :=
+  if !isCanonicalSv39 va then
+    none
+  else
+    let pte2 := readDw (pteAddr rootPpn (vaVpn2 va))
+    if !pteWellFormed pte2 then
+      none
+    else if pteIsLeaf pte2 then
+      if ptePpn1 pte2 == 0#9 && ptePpn0 pte2 == 0#9 && ptePermOk pte2 mode acc sum mxr then
+        let eff := leafPpn2 pte2 va
+        some (paOfPpnOff eff (vaPageOff va), pte2, eff)
+      else none
+    else if !pteNonLeafReservedZero pte2 then
+      none
+    else
+      let pte1 := readDw (pteAddr (ptePpn pte2) (vaVpn1 va))
+      if !pteWellFormed pte1 then
+        none
+      else if pteIsLeaf pte1 then
+        if ptePpn0 pte1 == 0#9 && ptePermOk pte1 mode acc sum mxr then
+          let eff := leafPpn1 pte1 va
+          some (paOfPpnOff eff (vaPageOff va), pte1, eff)
+        else none
+      else if !pteNonLeafReservedZero pte1 then
+        none
+      else
+        let pte0 := readDw (pteAddr (ptePpn pte1) (vaVpn0 va))
+        if !pteWellFormed pte0 || !pteIsLeaf pte0 then
+          none
+        else if ptePermOk pte0 mode acc sum mxr then
+          let eff := ptePpn pte0
+          some (paOfPpnOff eff (vaPageOff va), pte0, eff)
+        else none
+
+/-- Equivalence theorem: `sv39WalkDword (readDword mem)` produces the EXACT same translated
+    physical address (or `none` page fault) as `sv39Walk mem` on every input. -/
+theorem sv39WalkDword_eq_sv39Walk (mem : Word → BitVec 8) (rootPpn : BitVec 44)
+    (va : Word) (mode : PrivMode) (acc : AccessType) (sum mxr : Bool) :
+    (sv39WalkDword (readDword mem) rootPpn va mode acc sum mxr).map Prod.fst =
+      sv39Walk mem rootPpn va mode acc sum mxr := by
+  unfold sv39WalkDword sv39Walk
+  dsimp only
+  split
+  · rfl
+  · split
+    · rfl
+    · split
+      · split <;> rfl
+      · split
+        · rfl
+        · split
+          · rfl
+          · split
+            · split <;> rfl
+            · split
+              · rfl
+              · split
+                · rfl
+                · split <;> rfl
+
+/-- Sv39 address translation with explicit TLB cache lookup and miss-refill. -/
+def translateWithTlb (readDw : Word → Word) (tlb : List TlbEntry) (satp mstatus va : Word)
+    (mode : PrivMode) (acc : AccessType) : Option (Word × List TlbEntry) :=
+  match effectivePrivMode mode acc mstatus with
+  | none => none
+  | some effMode =>
+    if effMode == .M || satpMode satp == SATP_MODE_BARE then
+      some (va, tlb)
+    else if satpMode satp == SATP_MODE_SV39 then
+      if !isCanonicalSv39 va then
+        none
+      else
+        let asid := satpAsid satp
+        let sum := mstatusSum mstatus
+        let mxr := mstatusMxr mstatus
+        match tlbLookup tlb va asid with
+        | some e =>
+          if ptePermOk e.pte effMode acc sum mxr then
+            some (paOfPpnOff e.ppn (vaPageOff va), tlb)
+          else
+            none
+        | none =>
+          match sv39WalkDword readDw (satpRootPpn satp) va effMode acc sum mxr with
+          | none => none
+          | some (pa, pte, effPpn) =>
+            let entry : TlbEntry := {
+              vpn      := vaVpn27 va
+              asid     := asid
+              ppn      := effPpn
+              pte      := pte
+              isGlobal := pteG pte
+            }
+            some (pa, tlbInsert tlb entry)
+    else
+      none
+
+/-! ## Fast Functional Sparse Trie & Unified `PrivSystemState` -/
+
+/-- LSB-indexed sparse binary trie for O(depth) kernel-reducible register and DRAM access
+    with zero closure growth across thousands of execution steps. -/
+inductive SparseTrie (α : Type) where
+  | empty
+  | leaf (v : α)
+  | node (l r : SparseTrie α)
+  deriving DecidableEq, BEq, Repr
+
+/-- Read entry at `idx` in a `SparseTrie` of depth `d`. -/
+def SparseTrie.get? {α : Type} : Nat → SparseTrie α → Nat → Option α
+  | _, .empty, _ => none
+  | 0, .leaf v, _ => some v
+  | 0, .node _ _, _ => none
+  | _ + 1, .leaf v, _ => some v
+  | d + 1, .node l r, idx =>
+    if idx % 2 == 0 then l.get? d (idx / 2) else r.get? d (idx / 2)
+
+/-- Update entry at `idx` in a `SparseTrie` of depth `d`. -/
+def SparseTrie.set {α : Type} : Nat → SparseTrie α → Nat → α → SparseTrie α
+  | 0, _, _, v => .leaf v
+  | d + 1, .empty, idx, v =>
+    if idx % 2 == 0 then .node (SparseTrie.set d .empty (idx / 2) v) .empty
+    else .node .empty (SparseTrie.set d .empty (idx / 2) v)
+  | d + 1, .leaf _, idx, v =>
+    if idx % 2 == 0 then .node (SparseTrie.set d .empty (idx / 2) v) .empty
+    else .node .empty (SparseTrie.set d .empty (idx / 2) v)
+  | d + 1, .node l r, idx, v =>
+    if idx % 2 == 0 then .node (l.set d (idx / 2) v) r
+    else .node l (r.set d (idx / 2) v)
+
+/-- Build a `SparseTrie` of depth `d` from `(index, value)` pairs. -/
+def SparseTrie.ofPairs {α : Type} (d : Nat) (ps : List (Nat × α)) : SparseTrie α :=
+  ps.foldl (fun t (k, v) => t.set d k v) .empty
+
+/-- Build a `SparseTrie` of depth `d` from sequential elements starting at index `startIdx`. -/
+def SparseTrie.ofListAt {α : Type} (d : Nat) (startIdx : Nat) (xs : List α) : SparseTrie α :=
+  (xs.foldl (fun (acc : Nat × SparseTrie α) v => (acc.1 + 1, acc.2.set d acc.1 v)) (startIdx, .empty)).2
+
+/-- Fast depth-5 register file (`x0` hardwired to `0#64`). -/
+abbrev RegTree := SparseTrie Word
+
+def RegTree.empty : RegTree := SparseTrie.empty
+
+def RegTree.get (rt : RegTree) (r : Reg) : Word :=
+  if r == .x0 then 0#64
+  else (SparseTrie.get? 5 rt (Reg.toBitVec5 r).toNat).getD 0#64
+
+def RegTree.set (rt : RegTree) (r : Reg) (v : Word) : RegTree :=
+  if r == .x0 then rt
+  else SparseTrie.set 5 rt (Reg.toBitVec5 r).toNat v
+
+/-- DRAM window bounds `[0x8000_0000, 0x8002_0000)` (128 KiB = 16,384 64-bit dwords, depth 14). -/
+def DRAM_WIN_BASE : Word := 0x80000000#64
+def DRAM_WIN_END  : Word := 0x80020000#64
+
+/-- True iff `pa` lies in the fast 128 KiB DRAM trie window `[0x8000_0000, 0x8002_0000)`. -/
+def isDramWin (pa : Word) : Bool :=
+  decide (0x80000000 ≤ pa.toNat) && decide (pa.toNat < 0x80020000)
+
+/-- Fast hybrid DRAM backing store:
+    - Mutable writes inside `[0x8000_0000, 0x8002_0000)` go into depth-14 `writes` trie,
+    - Immutable ELF `.text`/`.rodata`/page-table dwords live in `roInit` trie + `baseDword` fallback,
+    - Any physical address outside `[0x8000_0000, 0x8002_0000)` falls back to `extraMem`. -/
+structure DramStore where
+  writes    : SparseTrie Word := .empty
+  roInit    : SparseTrie Word := .empty
+  baseDword : Nat → Word := fun _ => 0#64
+  extraMem  : Word → BitVec 8 := fun _ => 0#8
+
+/-- Read aligned 64-bit dword `dwIdx` (`0..16383`) inside the DRAM window. -/
+def DramStore.readDwordIdx (d : DramStore) (dwIdx : Nat) : Word :=
+  match d.writes.get? 14 dwIdx with
+  | some w => w
+  | none =>
+    match d.roInit.get? 14 dwIdx with
+    | some w => w
+    | none => d.baseDword dwIdx
+
+/-- Read one byte from `DramStore` at physical address `pa`. -/
+def DramStore.readByte (d : DramStore) (pa : Word) : BitVec 8 :=
+  if isDramWin pa then
+    let off := pa.toNat - 0x80000000
+    (d.readDwordIdx (off / 8)).extractLsb' ((off % 8) * 8) 8
+  else
+    d.extraMem pa
+
+/-- Write one byte into `DramStore` at physical address `pa`. -/
+def DramStore.writeByte (d : DramStore) (pa : Word) (v : BitVec 8) : DramStore :=
+  if isDramWin pa then
+    let off := pa.toNat - 0x80000000
+    let dwIdx := off / 8
+    let shift := (off % 8) * 8
+    let old := d.readDwordIdx dwIdx
+    let mask := ~~~(0xFF#64 <<< shift)
+    let nw := (old &&& mask) ||| (BitVec.zeroExtend 64 v <<< shift)
+    { d with writes := d.writes.set 14 dwIdx nw }
+  else
+    { d with extraMem := Wrela.Isa.Rv64.writeByte d.extraMem pa v }
+
+/-- Read a 16-bit little-endian halfword from `DramStore` at `pa`. -/
+def DramStore.readHalf (d : DramStore) (pa : Word) : BitVec 16 :=
+  if isDramWin pa && pa.toNat % 8 ≤ 6 then
+    let off := pa.toNat - 0x80000000
+    (d.readDwordIdx (off / 8)).extractLsb' ((off % 8) * 8) 16
+  else
+    let b0 := (d.readByte pa).toNat
+    let b1 := (d.readByte (pa + 1#64)).toNat
+    BitVec.ofNat 16 (b0 + b1 * 256)
+
+/-- Write a 16-bit little-endian halfword into `DramStore` at `pa`. -/
+def DramStore.writeHalf (d : DramStore) (pa : Word) (v : BitVec 16) : DramStore :=
+  if isDramWin pa && pa.toNat % 8 ≤ 6 then
+    let off := pa.toNat - 0x80000000
+    let dwIdx := off / 8
+    let shift := (off % 8) * 8
+    let old := d.readDwordIdx dwIdx
+    let mask := ~~~(0xFFFF#64 <<< shift)
+    let nw := (old &&& mask) ||| (BitVec.zeroExtend 64 v <<< shift)
+    { d with writes := d.writes.set 14 dwIdx nw }
+  else
+    let d1 := d.writeByte pa (v.extractLsb' 0 8)
+    d1.writeByte (pa + 1#64) (v.extractLsb' 8 8)
+
+/-- Read a 32-bit little-endian word from `DramStore` at `pa`. -/
+def DramStore.readWord (d : DramStore) (pa : Word) : BitVec 32 :=
+  if isDramWin pa && pa.toNat % 8 ≤ 4 then
+    let off := pa.toNat - 0x80000000
+    (d.readDwordIdx (off / 8)).extractLsb' ((off % 8) * 8) 32
+  else
+    let b0 := (d.readByte pa).toNat
+    let b1 := (d.readByte (pa + 1#64)).toNat
+    let b2 := (d.readByte (pa + 2#64)).toNat
+    let b3 := (d.readByte (pa + 3#64)).toNat
+    BitVec.ofNat 32 (b0 + b1 * 256 + b2 * 65536 + b3 * 16777216)
+
+/-- Write a 32-bit little-endian word into `DramStore` at `pa`. -/
+def DramStore.writeWord (d : DramStore) (pa : Word) (v : BitVec 32) : DramStore :=
+  if isDramWin pa && pa.toNat % 8 ≤ 4 then
+    let off := pa.toNat - 0x80000000
+    let dwIdx := off / 8
+    let shift := (off % 8) * 8
+    let old := d.readDwordIdx dwIdx
+    let mask := ~~~(0xFFFFFFFF#64 <<< shift)
+    let nw := (old &&& mask) ||| (BitVec.zeroExtend 64 v <<< shift)
+    { d with writes := d.writes.set 14 dwIdx nw }
+  else
+    let d1 := d.writeByte pa (v.extractLsb' 0 8)
+    let d2 := d1.writeByte (pa + 1#64) (v.extractLsb' 8 8)
+    let d3 := d2.writeByte (pa + 2#64) (v.extractLsb' 16 8)
+    d3.writeByte (pa + 3#64) (v.extractLsb' 24 8)
+
+/-- Read a 64-bit little-endian dword from `DramStore` at `pa`. -/
+def DramStore.readDword (d : DramStore) (pa : Word) : Word :=
+  if isDramWin pa && pa.toNat % 8 == 0 then
+    d.readDwordIdx ((pa.toNat - 0x80000000) / 8)
+  else
+    let lo := d.readWord pa
+    let hi := d.readWord (pa + 4#64)
+    BitVec.zeroExtend 64 lo ||| (BitVec.zeroExtend 64 hi <<< 32)
+
+/-- Write a 64-bit little-endian dword into `DramStore` at `pa`. -/
+def DramStore.writeDword (d : DramStore) (pa : Word) (v : Word) : DramStore :=
+  if isDramWin pa && pa.toNat % 8 == 0 then
+    { d with writes := d.writes.set 14 ((pa.toNat - 0x80000000) / 8) v }
+  else
+    let d1 := d.writeWord pa (v.extractLsb' 0 32)
+    d1.writeWord (pa + 4#64) (v.extractLsb' 32 32)
+
+/-- Pack a list of 32-bit `InstWord`s into consecutive 64-bit little-endian dwords. -/
+def packInstWordsToDwords : List InstWord → List Word
+  | [] => []
+  | [w0] => [BitVec.zeroExtend 64 w0]
+  | w0 :: w1 :: rest =>
+    (BitVec.zeroExtend 64 w0 ||| (BitVec.zeroExtend 64 w1 <<< 32)) :: packInstWordsToDwords rest
+
+/-- `VirtioRamOps` instance connecting `VirtioMmioDevice` DMA directly to `DramStore`. -/
+def dramVirtioOps : VirtioRamOps DramStore :=
+  { readByte   := DramStore.readByte
+    writeByte  := DramStore.writeByte
+    readHalf   := DramStore.readHalf
+    writeHalf  := DramStore.writeHalf
+    readWord   := DramStore.readWord
+    writeWord  := DramStore.writeWord
+    readDword  := DramStore.readDword
+    writeDword := DramStore.writeDword }
+
+/-! ## Unified Privileged RV64 + MMIO System Execution (`stepPriv`) -/
+
+/-- QEMU `virt` SiFive Test Finisher MMIO address and exit codes. -/
+def SIFIVE_TEST_BASE        : Word := 0x00100000#64
+def SIFIVE_FINISHER_PASS    : BitVec 32 := 0x5555#32
+def SIFIVE_FINISHER_FAIL_LO : BitVec 32 := 0x3333#32
+
+/-- Complete unified M/S/U-mode RV64IM + Privileged + Sv39/TLB + PMP + MMIO system state
+    modeling QEMU `-machine virt` (`UART16550` at `0x1000_0000`, `VirtioBlk` at `0x1000_1000`,
+    and SiFive Test Finisher at `0x0010_0000`). -/
+structure PrivSystemState where
+  regs      : RegTree := RegTree.empty
+  pc        : Word := 0x80000000#64
+  priv      : PrivMode := .M
+  csrs      : CsrFile := {}
+  tlb       : List TlbEntry := []
+  dram      : DramStore := {}
+  uart      : Uart16550State := {}
+  virtio    : VirtioMmioDevice := {}
+  halted    : Bool := false
+  exitCode  : Option Nat := none
+  trapCount : Nat := 0
+
+def PrivSystemState.getReg (s : PrivSystemState) (r : Reg) : Word := s.regs.get r
+def PrivSystemState.setReg (s : PrivSystemState) (r : Reg) (v : Word) : PrivSystemState :=
+  { s with regs := s.regs.set r v }
+
+/-- Trap delegation check on `PrivSystemState`. -/
+def sysIsDelegatedToS (s : PrivSystemState) (cause : TrapCause) : Bool :=
+  if s.priv == .M then false
+  else if cause.isInterrupt then testBit64 s.csrs.mideleg cause.code.toNat
+  else testBit64 s.csrs.medeleg cause.code.toNat
+
+/-- Deliver a synchronous exception or interrupt on `PrivSystemState` to `mtvec` or `stvec`
+    (updating `mepc`/`mcause`/`mtval` or `sepc`/`scause`/`stval`, `mstatus`, privilege mode,
+    and `trapCount`). NEVER returns silent `none`. -/
+def takeSystemTrap (s : PrivSystemState) (cause : TrapCause) (tval : Word) : PrivSystemState :=
+  if sysIsDelegatedToS s cause then
+    let csrs' := { s.csrs with
+      sepc    := s.pc
+      scause  := cause.toWord
+      stval   := tval
+      mstatus := sstatusOnSTrap s.csrs.mstatus s.priv }
+    { s with
+      pc        := trapVectorTarget s.csrs.stvec cause
+      priv      := .S
+      csrs      := csrs'
+      trapCount := s.trapCount + 1 }
+  else
+    let csrs' := { s.csrs with
+      mepc    := s.pc
+      mcause  := cause.toWord
+      mtval   := tval
+      mstatus := mstatusOnMTrap s.csrs.mstatus s.priv }
+    { s with
+      pc        := trapVectorTarget s.csrs.mtvec cause
+      priv      := .M
+      csrs      := csrs'
+      trapCount := s.trapCount + 1 }
+
+/-- Physical load helper routing `UART16550`, `VirtioBlk`, and `DramStore` by physical address `pa`. -/
+def sysPhysLoad (s : PrivSystemState) (pa : Word) (width : Nat) (signed : Bool) :
+    Word × PrivSystemState :=
+  match width with
+  | 1 =>
+    let (b, s') :=
+      if isUartAddr pa then
+        let (v, u') := uartMmioRead s.uart pa
+        (v, { s with uart := u' })
+      else
+        (s.dram.readByte pa, s)
+    let w := if signed then BitVec.signExtend 64 b else BitVec.zeroExtend 64 b
+    (w, s')
+  | 2 =>
+    let h := s.dram.readHalf pa
+    let w := if signed then BitVec.signExtend 64 h else BitVec.zeroExtend 64 h
+    (w, s)
+  | 4 =>
+    let v32 :=
+      if isVirtioMmioAddr pa then s.virtio.mmioRead32 pa
+      else s.dram.readWord pa
+    let w := if signed then BitVec.signExtend 64 v32 else BitVec.zeroExtend 64 v32
+    (w, s)
+  | _ =>
+    (s.dram.readDword pa, s)
+
+/-- Physical store helper routing SiFive Test Finisher, `UART16550`, `VirtioBlk`, and `DramStore`. -/
+def sysPhysStore (s : PrivSystemState) (pa : Word) (width : Nat) (val : Word) :
+    PrivSystemState :=
+  match width with
+  | 1 =>
+    let b := val.extractLsb' 0 8
+    if isUartAddr pa then
+      { s with uart := uartMmioWrite s.uart pa b }
+    else
+      { s with dram := s.dram.writeByte pa b }
+  | 2 =>
+    let h := val.extractLsb' 0 16
+    { s with dram := s.dram.writeHalf pa h }
+  | 4 =>
+    let v32 := val.extractLsb' 0 32
+    if pa == SIFIVE_TEST_BASE then
+      if v32 == SIFIVE_FINISHER_PASS then
+        { s with halted := true, exitCode := some 0 }
+      else if (v32 &&& 0xFFFF#32) == SIFIVE_FINISHER_FAIL_LO then
+        { s with halted := true, exitCode := some (v32.toNat / 65536) }
+      else
+        { s with halted := true, exitCode := some v32.toNat }
+    else if isVirtioMmioAddr pa then
+      let (v', dram') := s.virtio.mmioWrite32 dramVirtioOps s.dram pa v32
+      { s with virtio := v', dram := dram' }
+    else
+      { s with dram := s.dram.writeWord pa v32 }
+  | _ =>
+    { s with dram := s.dram.writeDword pa val }
+
+/-- Execute a translated + PMP-checked load instruction on `PrivSystemState`, trapping on
+    misalignment, Sv39 page fault, or PMP access fault. -/
+def execSysLoad (s : PrivSystemState) (rd : Reg) (va : Word) (width : Nat) (signed : Bool) :
+    PrivSystemState :=
+  if width > 1 && va.toNat % width != 0 then
+    takeSystemTrap s TRAP_LOAD_MISALIGNED va
+  else
+    match translateWithTlb s.dram.readDword s.tlb s.csrs.satp s.csrs.mstatus va s.priv .Read with
+    | none => takeSystemTrap s TRAP_LOAD_PAGE_FAULT va
+    | some (pa, tlb') =>
+      let s1 := { s with tlb := tlb' }
+      let effPriv := (effectivePrivMode s.priv .Read s.csrs.mstatus).getD s.priv
+      if !pmpCheck effPriv s.csrs.pmpcfg0 s.csrs.pmpaddr0 pa .Read then
+        takeSystemTrap s1 TRAP_LOAD_ACCESS va
+      else
+        let (v, s2) := sysPhysLoad s1 pa width signed
+        { (s2.setReg rd v) with pc := s.pc + 4#64 }
+
+/-- Execute a translated + PMP-checked store instruction on `PrivSystemState`, trapping on
+    misalignment, Sv39 page fault, or PMP access fault. -/
+def execSysStore (s : PrivSystemState) (va : Word) (width : Nat) (val : Word) :
+    PrivSystemState :=
+  if width > 1 && va.toNat % width != 0 then
+    takeSystemTrap s TRAP_STORE_MISALIGNED va
+  else
+    match translateWithTlb s.dram.readDword s.tlb s.csrs.satp s.csrs.mstatus va s.priv .Write with
+    | none => takeSystemTrap s TRAP_STORE_PAGE_FAULT va
+    | some (pa, tlb') =>
+      let s1 := { s with tlb := tlb' }
+      let effPriv := (effectivePrivMode s.priv .Write s.csrs.mstatus).getD s.priv
+      if !pmpCheck effPriv s.csrs.pmpcfg0 s.csrs.pmpaddr0 pa .Write then
+        takeSystemTrap s1 TRAP_STORE_ACCESS va
+      else
+        let s2 := sysPhysStore s1 pa width val
+        if s2.halted then s2 else { s2 with pc := s.pc + 4#64 }
+
+/-- Execute one base RV64IM instruction on `PrivSystemState`. -/
+def execBaseInstrSys (s : PrivSystemState) (i : Wrela.Isa.Rv64.Instr) : PrivSystemState :=
+  let pc4 := s.pc + 4#64
+  match i with
+  | .ADD rd rs1 rs2 => { (s.setReg rd (s.getReg rs1 + s.getReg rs2)) with pc := pc4 }
+  | .SUB rd rs1 rs2 => { (s.setReg rd (s.getReg rs1 - s.getReg rs2)) with pc := pc4 }
+  | .SLL rd rs1 rs2 => { (s.setReg rd (s.getReg rs1 <<< ((s.getReg rs2).toNat % 64))) with pc := pc4 }
+  | .SLT rd rs1 rs2 =>
+    let res := if BitVec.slt (s.getReg rs1) (s.getReg rs2) then 1#64 else 0#64
+    { (s.setReg rd res) with pc := pc4 }
+  | .SLTU rd rs1 rs2 =>
+    let res := if BitVec.ult (s.getReg rs1) (s.getReg rs2) then 1#64 else 0#64
+    { (s.setReg rd res) with pc := pc4 }
+  | .XOR rd rs1 rs2 => { (s.setReg rd (s.getReg rs1 ^^^ s.getReg rs2)) with pc := pc4 }
+  | .SRL rd rs1 rs2 =>
+    { (s.setReg rd (BitVec.ushiftRight (s.getReg rs1) ((s.getReg rs2).toNat % 64))) with pc := pc4 }
+  | .SRA rd rs1 rs2 =>
+    { (s.setReg rd (BitVec.sshiftRight (s.getReg rs1) ((s.getReg rs2).toNat % 64))) with pc := pc4 }
+  | .OR rd rs1 rs2  => { (s.setReg rd (s.getReg rs1 ||| s.getReg rs2)) with pc := pc4 }
+  | .AND rd rs1 rs2 => { (s.setReg rd (s.getReg rs1 &&& s.getReg rs2)) with pc := pc4 }
+  | .ADDI rd rs1 imm => { (s.setReg rd (s.getReg rs1 + BitVec.signExtend 64 imm)) with pc := pc4 }
+  | .SLTI rd rs1 imm =>
+    let res := if BitVec.slt (s.getReg rs1) (BitVec.signExtend 64 imm) then 1#64 else 0#64
+    { (s.setReg rd res) with pc := pc4 }
+  | .SLTIU rd rs1 imm =>
+    let res := if BitVec.ult (s.getReg rs1) (BitVec.signExtend 64 imm) then 1#64 else 0#64
+    { (s.setReg rd res) with pc := pc4 }
+  | .XORI rd rs1 imm => { (s.setReg rd (s.getReg rs1 ^^^ BitVec.signExtend 64 imm)) with pc := pc4 }
+  | .ORI rd rs1 imm  => { (s.setReg rd (s.getReg rs1 ||| BitVec.signExtend 64 imm)) with pc := pc4 }
+  | .ANDI rd rs1 imm => { (s.setReg rd (s.getReg rs1 &&& BitVec.signExtend 64 imm)) with pc := pc4 }
+  | .SLLI rd rs1 sh  => { (s.setReg rd (s.getReg rs1 <<< sh.toNat)) with pc := pc4 }
+  | .SRLI rd rs1 sh  => { (s.setReg rd (BitVec.ushiftRight (s.getReg rs1) sh.toNat)) with pc := pc4 }
+  | .SRAI rd rs1 sh  => { (s.setReg rd (BitVec.sshiftRight (s.getReg rs1) sh.toNat)) with pc := pc4 }
+  | .ADDW rd rs1 rs2 =>
+    let res := sext32 (BitVec.setWidth 32 (s.getReg rs1) + BitVec.setWidth 32 (s.getReg rs2))
+    { (s.setReg rd res) with pc := pc4 }
+  | .SUBW rd rs1 rs2 =>
+    let res := sext32 (BitVec.setWidth 32 (s.getReg rs1) - BitVec.setWidth 32 (s.getReg rs2))
+    { (s.setReg rd res) with pc := pc4 }
+  | .SLLW rd rs1 rs2 =>
+    let res := sext32 (BitVec.setWidth 32 (s.getReg rs1) <<< ((s.getReg rs2).toNat % 32))
+    { (s.setReg rd res) with pc := pc4 }
+  | .SRLW rd rs1 rs2 =>
+    let res := sext32 (BitVec.ushiftRight (BitVec.setWidth 32 (s.getReg rs1)) ((s.getReg rs2).toNat % 32))
+    { (s.setReg rd res) with pc := pc4 }
+  | .SRAW rd rs1 rs2 =>
+    let res := sext32 (BitVec.sshiftRight (BitVec.setWidth 32 (s.getReg rs1)) ((s.getReg rs2).toNat % 32))
+    { (s.setReg rd res) with pc := pc4 }
+  | .ADDIW rd rs1 imm =>
+    let res := sext32 (BitVec.setWidth 32 (s.getReg rs1) + BitVec.signExtend 32 imm)
+    { (s.setReg rd res) with pc := pc4 }
+  | .SLLIW rd rs1 sh =>
+    let res := sext32 (BitVec.setWidth 32 (s.getReg rs1) <<< sh.toNat)
+    { (s.setReg rd res) with pc := pc4 }
+  | .SRLIW rd rs1 sh =>
+    let res := sext32 (BitVec.ushiftRight (BitVec.setWidth 32 (s.getReg rs1)) sh.toNat)
+    { (s.setReg rd res) with pc := pc4 }
+  | .SRAIW rd rs1 sh =>
+    let res := sext32 (BitVec.sshiftRight (BitVec.setWidth 32 (s.getReg rs1)) sh.toNat)
+    { (s.setReg rd res) with pc := pc4 }
+  | .LUI rd imm   => { (s.setReg rd (immU64 imm)) with pc := pc4 }
+  | .AUIPC rd imm => { (s.setReg rd (s.pc + immU64 imm)) with pc := pc4 }
+  | .LB rd rs1 imm  => execSysLoad s rd (s.getReg rs1 + BitVec.signExtend 64 imm) 1 true
+  | .LH rd rs1 imm  => execSysLoad s rd (s.getReg rs1 + BitVec.signExtend 64 imm) 2 true
+  | .LW rd rs1 imm  => execSysLoad s rd (s.getReg rs1 + BitVec.signExtend 64 imm) 4 true
+  | .LD rd rs1 imm  => execSysLoad s rd (s.getReg rs1 + BitVec.signExtend 64 imm) 8 false
+  | .LBU rd rs1 imm => execSysLoad s rd (s.getReg rs1 + BitVec.signExtend 64 imm) 1 false
+  | .LHU rd rs1 imm => execSysLoad s rd (s.getReg rs1 + BitVec.signExtend 64 imm) 2 false
+  | .LWU rd rs1 imm => execSysLoad s rd (s.getReg rs1 + BitVec.signExtend 64 imm) 4 false
+  | .SB rs1 rs2 imm => execSysStore s (s.getReg rs1 + BitVec.signExtend 64 imm) 1 (s.getReg rs2)
+  | .SH rs1 rs2 imm => execSysStore s (s.getReg rs1 + BitVec.signExtend 64 imm) 2 (s.getReg rs2)
+  | .SW rs1 rs2 imm => execSysStore s (s.getReg rs1 + BitVec.signExtend 64 imm) 4 (s.getReg rs2)
+  | .SD rs1 rs2 imm => execSysStore s (s.getReg rs1 + BitVec.signExtend 64 imm) 8 (s.getReg rs2)
+  | .BEQ rs1 rs2 imm =>
+    let tgt := if s.getReg rs1 == s.getReg rs2 then s.pc + BitVec.signExtend 64 imm else pc4
+    { s with pc := tgt }
+  | .BNE rs1 rs2 imm =>
+    let tgt := if s.getReg rs1 != s.getReg rs2 then s.pc + BitVec.signExtend 64 imm else pc4
+    { s with pc := tgt }
+  | .BLT rs1 rs2 imm =>
+    let tgt := if BitVec.slt (s.getReg rs1) (s.getReg rs2) then s.pc + BitVec.signExtend 64 imm else pc4
+    { s with pc := tgt }
+  | .BGE rs1 rs2 imm =>
+    let tgt := if !BitVec.slt (s.getReg rs1) (s.getReg rs2) then s.pc + BitVec.signExtend 64 imm else pc4
+    { s with pc := tgt }
+  | .BLTU rs1 rs2 imm =>
+    let tgt := if BitVec.ult (s.getReg rs1) (s.getReg rs2) then s.pc + BitVec.signExtend 64 imm else pc4
+    { s with pc := tgt }
+  | .BGEU rs1 rs2 imm =>
+    let tgt := if !BitVec.ult (s.getReg rs1) (s.getReg rs2) then s.pc + BitVec.signExtend 64 imm else pc4
+    { s with pc := tgt }
+  | .JAL rd imm =>
+    { (s.setReg rd pc4) with pc := s.pc + BitVec.signExtend 64 imm }
+  | .JALR rd rs1 imm =>
+    let tgt := (s.getReg rs1 + BitVec.signExtend 64 imm) &&& 0xfffffffffffffffe#64
+    { (s.setReg rd pc4) with pc := tgt }
+  | .MUL rd rs1 rs2 => { (s.setReg rd (s.getReg rs1 * s.getReg rs2)) with pc := pc4 }
+  | .MULH rd rs1 rs2 =>
+    let p : Int := (s.getReg rs1).toInt * (s.getReg rs2).toInt
+    { (s.setReg rd (BitVec.ofInt 64 (p >>> 64))) with pc := pc4 }
+  | .MULHSU rd rs1 rs2 =>
+    let p : Int := (s.getReg rs1).toInt * Int.ofNat (s.getReg rs2).toNat
+    { (s.setReg rd (BitVec.ofInt 64 (p >>> 64))) with pc := pc4 }
+  | .MULHU rd rs1 rs2 =>
+    let p : Nat := (s.getReg rs1).toNat * (s.getReg rs2).toNat
+    { (s.setReg rd (BitVec.ofNat 64 (p / 2 ^ 64))) with pc := pc4 }
+  | .DIV rd rs1 rs2   => { (s.setReg rd (rvDiv64  (s.getReg rs1) (s.getReg rs2))) with pc := pc4 }
+  | .DIVU rd rs1 rs2  => { (s.setReg rd (rvDivu64 (s.getReg rs1) (s.getReg rs2))) with pc := pc4 }
+  | .REM rd rs1 rs2   => { (s.setReg rd (rvRem64  (s.getReg rs1) (s.getReg rs2))) with pc := pc4 }
+  | .REMU rd rs1 rs2  => { (s.setReg rd (rvRemu64 (s.getReg rs1) (s.getReg rs2))) with pc := pc4 }
+  | .MULW rd rs1 rs2 =>
+    let res := sext32 (BitVec.setWidth 32 (s.getReg rs1) * BitVec.setWidth 32 (s.getReg rs2))
+    { (s.setReg rd res) with pc := pc4 }
+  | .DIVW rd rs1 rs2  => { (s.setReg rd (rvDiv32  (s.getReg rs1) (s.getReg rs2))) with pc := pc4 }
+  | .DIVUW rd rs1 rs2 => { (s.setReg rd (rvDivu32 (s.getReg rs1) (s.getReg rs2))) with pc := pc4 }
+  | .REMW rd rs1 rs2  => { (s.setReg rd (rvRem32  (s.getReg rs1) (s.getReg rs2))) with pc := pc4 }
+  | .REMUW rd rs1 rs2 => { (s.setReg rd (rvRemu32 (s.getReg rs1) (s.getReg rs2))) with pc := pc4 }
+
+/-- Helper: write CSR respecting PMP entry 0 lock bit `L`. -/
+def writeCsrWithPmpLock (c : CsrFile) (addr : BitVec 12) (v : Word) : Option CsrFile :=
+  if (addr == CSR_PMPCFG0 || addr == CSR_PMPADDR0) && pmp0L c.pmpcfg0 then
+    some c
+  else
+    c.write addr v
+
+/-- Execute one privileged instruction on `PrivSystemState`, trapping via `takeSystemTrap`
+    with `TRAP_ILLEGAL_INSTR` on any privilege, TVM/TW/TSR, or unknown-CSR violation (NEVER `none`). -/
+def execPrivInstrSys (s : PrivSystemState) (rawWord : InstWord) (p : PrivInstr) : PrivSystemState :=
+  let pc4 := s.pc + 4#64
+  let tval := BitVec.zeroExtend 64 rawWord
+  match p with
+  | .CSRRW rd rs1 csr =>
+    if !csrAccessAllowedWithMstatus s.priv s.csrs.mstatus csr true then
+      takeSystemTrap s TRAP_ILLEGAL_INSTR tval
+    else
+      match s.csrs.read csr with
+      | none => takeSystemTrap s TRAP_ILLEGAL_INSTR tval
+      | some oldVal =>
+        match writeCsrWithPmpLock s.csrs csr (s.getReg rs1) with
+        | none => takeSystemTrap s TRAP_ILLEGAL_INSTR tval
+        | some csrs' => { (s.setReg rd oldVal) with pc := pc4, csrs := csrs' }
+  | .CSRRS rd rs1 csr =>
+    let doWrite := rs1 != .x0
+    if !csrAccessAllowedWithMstatus s.priv s.csrs.mstatus csr doWrite then
+      takeSystemTrap s TRAP_ILLEGAL_INSTR tval
+    else
+      match s.csrs.read csr with
+      | none => takeSystemTrap s TRAP_ILLEGAL_INSTR tval
+      | some oldVal =>
+        if doWrite then
+          match writeCsrWithPmpLock s.csrs csr (oldVal ||| s.getReg rs1) with
+          | none => takeSystemTrap s TRAP_ILLEGAL_INSTR tval
+          | some csrs' => { (s.setReg rd oldVal) with pc := pc4, csrs := csrs' }
+        else
+          { (s.setReg rd oldVal) with pc := pc4 }
+  | .CSRRC rd rs1 csr =>
+    let doWrite := rs1 != .x0
+    if !csrAccessAllowedWithMstatus s.priv s.csrs.mstatus csr doWrite then
+      takeSystemTrap s TRAP_ILLEGAL_INSTR tval
+    else
+      match s.csrs.read csr with
+      | none => takeSystemTrap s TRAP_ILLEGAL_INSTR tval
+      | some oldVal =>
+        if doWrite then
+          match writeCsrWithPmpLock s.csrs csr (oldVal &&& (~~~(s.getReg rs1))) with
+          | none => takeSystemTrap s TRAP_ILLEGAL_INSTR tval
+          | some csrs' => { (s.setReg rd oldVal) with pc := pc4, csrs := csrs' }
+        else
+          { (s.setReg rd oldVal) with pc := pc4 }
+  | .ECALL =>
+    let cause := match s.priv with
+      | .U => TRAP_ECALL_U
+      | .S => TRAP_ECALL_S
+      | .M => TRAP_ECALL_M
+    takeSystemTrap s cause 0#64
+  | .EBREAK =>
+    takeSystemTrap s TRAP_BREAKPOINT s.pc
+  | .MRET =>
+    if s.priv != .M then
+      takeSystemTrap s TRAP_ILLEGAL_INSTR tval
+    else
+      match PrivMode.ofBits (s.csrs.mstatus.extractLsb' 11 2) with
+      | none => takeSystemTrap s TRAP_ILLEGAL_INSTR tval
+      | some nextPriv =>
+        let csrs' := { s.csrs with mstatus := mstatusOnMret s.csrs.mstatus }
+        { s with pc := s.csrs.mepc, priv := nextPriv, csrs := csrs' }
+  | .SRET =>
+    if s.priv == .U || (s.priv == .S && testBit64 s.csrs.mstatus 22) then
+      takeSystemTrap s TRAP_ILLEGAL_INSTR tval
+    else
+      let nextPriv : PrivMode := if testBit64 s.csrs.mstatus 8 then .S else .U
+      let csrs' := { s.csrs with mstatus := sstatusOnSret s.csrs.mstatus }
+      { s with pc := s.csrs.sepc, priv := nextPriv, csrs := csrs' }
+  | .SFENCE_VMA rs1 rs2 =>
+    if s.priv == .U || (s.priv == .S && testBit64 s.csrs.mstatus 20) then
+      takeSystemTrap s TRAP_ILLEGAL_INSTR tval
+    else
+      { s with
+        pc  := pc4
+        tlb := tlbFlush s.tlb (s.getReg rs1) (s.getReg rs2) rs1 rs2 }
+  | .WFI =>
+    if s.priv == .U || (s.priv == .S && testBit64 s.csrs.mstatus 21) then
+      takeSystemTrap s TRAP_ILLEGAL_INSTR tval
+    else
+      { s with pc := pc4 }
+
+/-- **Unified Total Privileged RV64 Single-Step Function (`stepPriv`)**:
+    Fetches at `s.pc` through Sv39 + explicit TLB + PMP (`pmpcfg0`/`pmpaddr0`), decodes via
+    the pairwise-disjoint `decodeUnified` (`Rv64.decode` / `Rv64.decodeExt` / `decodePriv`),
+    executes M/S/U instructions with full MMIO dispatch (`Uart16550` at `0x1000_0000`,
+    `VirtioBlk` at `0x1000_1000`, SiFive Test Finisher at `0x0010_0000`), and traps cleanly
+    to `mtvec`/`stvec` on ANY illegal instruction, page fault, misalignment, or PMP fault
+    (NEVER returning silent `none`!). -/
+def stepPriv (s : PrivSystemState) : PrivSystemState :=
+  if s.halted then
+    s
+  else if s.pc.toNat % 4 != 0 then
+    takeSystemTrap s TRAP_INSTR_MISALIGNED s.pc
+  else
+    match translateWithTlb s.dram.readDword s.tlb s.csrs.satp s.csrs.mstatus s.pc s.priv .Exec with
+    | none => takeSystemTrap s TRAP_INSTR_PAGE_FAULT s.pc
+    | some (paPc, tlb') =>
+      let s1 := { s with tlb := tlb' }
+      if !pmpCheck s.priv s.csrs.pmpcfg0 s.csrs.pmpaddr0 paPc .Exec then
+        takeSystemTrap s1 TRAP_INSTR_ACCESS s.pc
+      else
+        let rawWord := s1.dram.readWord paPc
+        match decodeUnified rawWord with
+        | none =>
+          takeSystemTrap s1 TRAP_ILLEGAL_INSTR (BitVec.zeroExtend 64 rawWord)
+        | some (.base i) =>
+          execBaseInstrSys s1 i
+        | some (.ext e) =>
+          match e with
+          | .fence _ _ | .fence_tso => { s1 with pc := s.pc + 4#64 }
+          | _ => takeSystemTrap s1 TRAP_ILLEGAL_INSTR (BitVec.zeroExtend 64 rawWord)
+        | some (.priv p) =>
+          execPrivInstrSys s1 rawWord p
+
+/-- Multi-step privileged execution (`n` steps of `stepPriv`). -/
+def stepPrivN : Nat → PrivSystemState → PrivSystemState
+  | 0, s => s
+  | n + 1, s => stepPrivN n (stepPriv s)
+
+theorem stepPrivN_add (m n : Nat) (s : PrivSystemState) :
+    stepPrivN (m + n) s = stepPrivN n (stepPrivN m s) := by
+  induction m generalizing s with
+  | zero => simp [stepPrivN]
+  | succ k ih =>
+    rw [Nat.succ_add]
+    exact ih (stepPriv s)
+
+theorem stepPriv_halted (s : PrivSystemState) (h : s.halted = true) :
+    stepPriv s = s := by
+  unfold stepPriv; simp [h]
+
+theorem stepPrivN_halted (n : Nat) (s : PrivSystemState) (h : s.halted = true) :
+    stepPrivN n s = s := by
+  induction n with
+  | zero => rfl
+  | succ k ih => rw [stepPrivN, stepPriv_halted s h, ih]
+
+/-! ## Unified `stepPriv` Soundness Theorems (Traps, PMP, TLB/`SFENCE.VMA`, MMIO) -/
+
+/-- Illegal instruction trapping theorem: fetching an undecodable word (`0x00000000#32`)
+    in `stepPriv` NEVER halts silently; it traps to `mtvec` with `TRAP_ILLEGAL_INSTR`! -/
+theorem stepPriv_illegal_instr_traps :
+    let s0 : PrivSystemState := {
+      pc   := 0x80000000#64
+      priv := .M
+      csrs := { mtvec := 0x80000100#64 }
+      dram := { writes := SparseTrie.empty.set 14 0 0x0000000000000000#64 }
+    }
+    let s1 := stepPriv s0
+    s1.pc = 0x80000100#64 ∧
+    s1.csrs.mcause = TRAP_ILLEGAL_INSTR.toWord ∧
+    s1.csrs.mepc = 0x80000000#64 ∧
+    s1.trapCount = 1 := by
+  decide
+
+/-- User-mode `MRET` trapping theorem: attempting `MRET` (`0x30200073#32`) in U-mode
+    traps to M-mode `mtvec` with `TRAP_ILLEGAL_INSTR`. -/
+theorem stepPriv_user_mret_traps :
+    let s0 : PrivSystemState := {
+      pc   := 0x80000000#64
+      priv := .U
+      csrs := { mtvec := 0x80000200#64, pmpcfg0 := 0x0f#64, pmpaddr0 := 0x003fffffffffffff#64 }
+      dram := { writes := SparseTrie.empty.set 14 0 0x0000000030200073#64 }
+    }
+    let s1 := stepPriv s0
+    s1.priv = .M ∧
+    s1.pc = 0x80000200#64 ∧
+    s1.csrs.mcause = TRAP_ILLEGAL_INSTR.toWord ∧
+    s1.csrs.mepc = 0x80000000#64 ∧
+    s1.trapCount = 1 := by
+  decide
+
+/-- PMP enforcement theorem: in S-mode with `pmpcfg0 = 0x0f` (TOR R|W|X) and
+    `pmpaddr0 = 0x20000000` (top = `0x8000_0000`), fetching at `0x8000_0000` (at/above TOR)
+    traps to M-mode `mtvec` with `TRAP_INSTR_ACCESS`! -/
+theorem stepPriv_pmp_violation_traps :
+    let s0 : PrivSystemState := {
+      pc   := 0x80000000#64
+      priv := .S
+      csrs := { mtvec := 0x80000300#64, pmpcfg0 := 0x0f#64, pmpaddr0 := 0x20000000#64 }
+      dram := { writes := SparseTrie.empty.set 14 0 0x0000000000000013#64 }
+    }
+    let s1 := stepPriv s0
+    s1.priv = .M ∧
+    s1.pc = 0x80000300#64 ∧
+    s1.csrs.mcause = TRAP_INSTR_ACCESS.toWord ∧
+    s1.csrs.mtval = 0x80000000#64 ∧
+    s1.trapCount = 1 := by
+  decide
+
+/-- `SFENCE.VMA` invalidation theorem: executing `SFENCE.VMA x0, x0` (`0x12000073#32`)
+    evicts a stale TLB entry that disagreed with an updated Sv39 page table so the
+    subsequent `LD` immediately observes the new mapping! -/
+theorem stepPriv_sfence_vma_invalidates_stale_tlb :
+    let stalePte : Word := mkSv39Pte 0x80011#44 true true true false false false true true
+    let freshPte : Word := mkSv39Pte 0x80012#44 true true true false false false true true
+    let textPte  : Word := mkSv39Pte 0x80000#44 true true false true false false true false
+    let l2Dram   : Word := mkSv39Pte 0x8000b#44 true false false false false false false false
+    let l1Dram   : Word := mkSv39Pte 0x8000c#44 true false false false false false false false
+    let l2Alias  : Word := mkSv39Pte 0x80009#44 true false false false false false false false
+    let l1Alias  : Word := mkSv39Pte 0x8000a#44 true false false false false false false false
+    -- Program at 0x80000000:
+    --   [0] LD x10, 0(x5)      (0x0002b503) -> hits STALE TLB (maps 0xC0000000 -> 0x80011000 = 0xAAAA)
+    --   [1] SFENCE.VMA x0, x0  (0x12000073) -> flushes ENTIRE TLB!
+    --   [2] LD x11, 0(x5)      (0x0002b583) -> walks Sv39 PT for BOTH fetch & load (0xC0000000 -> 0x80012000 = 0xBBBB)
+    let initWrites : SparseTrie Word :=
+      SparseTrie.ofPairs 14
+        [ (0,       0x120000730002b503#64) -- [0] LD x10, 0(x5); [1] SFENCE.VMA
+        , (1,       0x000000130002b583#64) -- [2] LD x11, 0(x5); [3] NOP
+        , (0x1002,  l2Dram)                -- L2[2] at 0x80008010 -> L1 at 0x8000B000
+        , (0x1600,  l1Dram)                -- L1[0] at 0x8000B000 -> L0 at 0x8000C000
+        , (0x1800,  textPte)               -- L0[0] at 0x8000C000 -> PPN 0x80000 (.text R|X)
+        , (0x1003,  l2Alias)               -- L2[3] at 0x80008018 -> L1 at 0x80009000
+        , (0x1200,  l1Alias)               -- L1[0] at 0x80009000 -> L0 at 0x8000A000
+        , (0x1400,  freshPte)              -- L0[0] at 0x8000A000 -> PPN 0x80012 (fresh!)
+        , (0x2200,  0x000000000000AAAA#64) -- Stale physical page 0x80011000
+        , (0x2400,  0x000000000000BBBB#64) -- Fresh physical page 0x80012000
+        ]
+    let staleTlb : List TlbEntry :=
+      [ { vpn := vaVpn27 0x80000000#64, asid := 0#16, ppn := 0x80000#44, pte := textPte,  isGlobal := true }
+      , { vpn := vaVpn27 0xC0000000#64, asid := 0#16, ppn := 0x80011#44, pte := stalePte, isGlobal := false } ]
+    let s0 : PrivSystemState := {
+      regs := RegTree.empty.set .x5 0xC0000000#64
+      pc   := 0x80000000#64
+      priv := .S
+      csrs := { satp     := mkSv39Satp 0#16 0x80008#44
+                pmpcfg0  := 0x0f#64
+                pmpaddr0 := 0x003fffffffffffff#64 }
+      tlb  := staleTlb
+      dram := { writes := initWrites }
+    }
+    let s1 := stepPrivN 1 s0
+    let s2 := stepPrivN 2 s0
+    let s3 := stepPrivN 3 s0
+    s1.getReg .x10 = 0x000000000000AAAA#64 ∧
+    s2.tlb = [] ∧
+    s3.getReg .x11 = 0x000000000000BBBB#64 ∧
+    s3.trapCount = 0 := by
+  decide
+
+/-- Real MMIO dispatch theorem: `SB` to `0x1000_0000` (`UART0_BASE`) transmits a byte onto
+    `s.uart.uartTxTrace`, and `LWU` from `0x1000_1000` (`VIRTIO_MMIO_BASE`) reads `VIRTIO_MAGIC`! -/
+theorem stepPriv_mmio_uart_and_virtio_dispatch :
+    -- [0] SB x6, 0(x5)    (0x00628023) -> writes 0x41 ('A') to UART0_BASE (0x1000_0000)
+    -- [1] LWU x10, 0(x7)  (0x0003e503) -> reads VirtIO MagicValue from 0x1000_1000
+    let s0 : PrivSystemState := {
+      regs := ((RegTree.empty.set .x5 UART0_BASE).set .x6 0x41#64).set .x7 VIRTIO_MMIO_BASE
+      pc   := 0x80000000#64
+      priv := .M
+      dram := { writes := SparseTrie.empty.set 14 0 0x0003e50300628023#64 }
+    }
+    let s2 := stepPrivN 2 s0
+    s2.uart.uartTxTrace = [0x41#8] ∧
+    s2.getReg .x10 = BitVec.zeroExtend 64 VIRTIO_MAGIC ∧
+    s2.trapCount = 0 := by
+  decide
 
 end Wrela.Isa.Rv64Priv

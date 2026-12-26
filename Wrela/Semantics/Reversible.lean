@@ -1066,4 +1066,380 @@ theorem overwrite_not_injective (dst : RegId) (val : U64) :
   have hget : s0.get dst = s1.get dst := congrArg (fun s => s.get dst) heq
   simp [s0, s1, RevState.get, RevState.set] at hget
 
+/-! ## Turing-Complete Structured Reversible Control Flow (Janus Conditionals & Reversible Loops) -/
+
+/-- Pure reversible register test predicate evaluated without consuming or erasing state. -/
+inductive RevPred where
+  | eqZero (r : RegId)
+  | neZero (r : RegId)
+  | eqReg  (r1 r2 : RegId)
+  | ltReg  (r1 r2 : RegId)
+  deriving DecidableEq, BEq, Repr
+
+/-- Evaluate a reversible control predicate on `st`. -/
+def evalRevPred (p : RevPred) (st : RevState) : Bool :=
+  match p with
+  | .eqZero r     => st.get r == 0#64
+  | .neZero r     => st.get r != 0#64
+  | .eqReg r1 r2  => st.get r1 == st.get r2
+  | .ltReg r1 r2  => BitVec.ult (st.get r1) (st.get r2)
+
+/-- Structured Turing-complete reversible instruction set (Janus-style reversible
+    conditionals `rif` and reversible loops `rloop`, plus immediate reversible arithmetic
+    `raddImm`/`rsubImm` and all basic `RevInstr` primitives). -/
+inductive RevCtrlInstr where
+  | basic   (i : RevInstr)
+  | raddImm (dst : RegId) (imm : U64)
+  | rsubImm (dst : RegId) (imm : U64)
+  | rif     (entryTest : RevPred) (thenProg elseProg : List RevCtrlInstr) (exitAssert : RevPred)
+  | rloop   (entryTest : RevPred) (body : List RevCtrlInstr) (exitTest : RevPred)
+  deriving BEq, Repr
+
+mutual
+  /-- Exact syntactic inverse of a structured reversible control instruction:
+      - `raddImm ↔ rsubImm`,
+      - `rif entryTest P Q exitAssert` inverts to `rif exitAssert (inv P) (inv Q) entryTest`,
+      - `rloop entryTest B exitTest` inverts to `rloop exitTest (inv B) entryTest`! -/
+  def invCtrlInstr : RevCtrlInstr → RevCtrlInstr
+    | .basic i              => .basic (invInstr i)
+    | .raddImm dst imm      => .rsubImm dst imm
+    | .rsubImm dst imm      => .raddImm dst imm
+    | .rif eT tP eP xA      => .rif xA (invCtrlProg tP) (invCtrlProg eP) eT
+    | .rloop eT body xT     => .rloop xT (invCtrlProg body) eT
+
+  /-- Exact syntactic inverse of a structured reversible program (reverse order, invert each op). -/
+  def invCtrlProg : List RevCtrlInstr → List RevCtrlInstr
+    | []      => []
+    | i :: is => invCtrlProg is ++ [invCtrlInstr i]
+end
+
+mutual
+  /-- Predicate stating a structured reversible instruction contains ZERO irreversible `overwrite` ops. -/
+  def ctrlInstrZeroErased : RevCtrlInstr → Prop
+    | .basic i         => (instrRevCost i).erasedBits = 0
+    | .raddImm _ _     => True
+    | .rsubImm _ _     => True
+    | .rif _ tP eP _   => ctrlProgZeroErased tP ∧ ctrlProgZeroErased eP
+    | .rloop _ body _  => ctrlProgZeroErased body
+
+  /-- Predicate stating a structured reversible program contains ZERO irreversible `overwrite` ops. -/
+  def ctrlProgZeroErased : List RevCtrlInstr → Prop
+    | []      => True
+    | i :: is => ctrlInstrZeroErased i ∧ ctrlProgZeroErased is
+end
+
+private theorem invCtrlProg_append (p1 p2 : List RevCtrlInstr) :
+    invCtrlProg (p1 ++ p2) = invCtrlProg p2 ++ invCtrlProg p1 := by
+  induction p1 with
+  | nil => simp [invCtrlProg]
+  | cons i rest ih =>
+    simp only [List.cons_append, invCtrlProg, ih, List.append_assoc]
+
+private theorem ctrlProgZeroErased_append {p1 p2 : List RevCtrlInstr}
+    (h1 : ctrlProgZeroErased p1) (h2 : ctrlProgZeroErased p2) :
+    ctrlProgZeroErased (p1 ++ p2) := by
+  induction p1 with
+  | nil => exact h2
+  | cons i rest ih => exact ⟨h1.1, ih h1.2⟩
+
+mutual
+  theorem invCtrlInstr_involutive : ∀ i : RevCtrlInstr, invCtrlInstr (invCtrlInstr i) = i
+    | .basic b => by
+      unfold invCtrlInstr
+      cases b <;> rfl
+    | .raddImm _ _ => rfl
+    | .rsubImm _ _ => rfl
+    | .rif eT tP eP xA => by
+      simp only [invCtrlInstr, invCtrlProg_involutive tP, invCtrlProg_involutive eP]
+    | .rloop eT body xT => by
+      simp only [invCtrlInstr, invCtrlProg_involutive body]
+
+  theorem invCtrlProg_involutive : ∀ p : List RevCtrlInstr, invCtrlProg (invCtrlProg p) = p
+    | [] => rfl
+    | i :: is => by
+      simp only [invCtrlProg, invCtrlProg_append, invCtrlProg_involutive is, invCtrlInstr_involutive i]
+      rfl
+end
+
+mutual
+  theorem ctrlInstrZeroErased_inv :
+      ∀ i : RevCtrlInstr, ctrlInstrZeroErased i → ctrlInstrZeroErased (invCtrlInstr i)
+    | .basic b, h0 => by
+      unfold ctrlInstrZeroErased at h0
+      unfold invCtrlInstr ctrlInstrZeroErased
+      cases b <;> simp [invInstr, instrRevCost] at h0 ⊢
+    | .raddImm _ _, _ => trivial
+    | .rsubImm _ _, _ => trivial
+    | .rif _ tP eP _, ⟨ht, he⟩ =>
+      ⟨ctrlProgZeroErased_inv tP ht, ctrlProgZeroErased_inv eP he⟩
+    | .rloop _ body _, hb =>
+      ctrlProgZeroErased_inv body hb
+
+  theorem ctrlProgZeroErased_inv :
+      ∀ p : List RevCtrlInstr, ctrlProgZeroErased p → ctrlProgZeroErased (invCtrlProg p)
+    | [], _ => trivial
+    | i :: is, ⟨hi, his⟩ =>
+      ctrlProgZeroErased_append (ctrlProgZeroErased_inv is his)
+        ⟨ctrlInstrZeroErased_inv i hi, trivial⟩
+end
+
+mutual
+  /-- Exact big-step operational semantics for Turing-complete structured reversible
+      control flow (`basic`, `raddImm`, `rsubImm`, Janus `rif`, Janus `rloop`). -/
+  inductive ExecRevCtrlInstr : RevCtrlInstr → RevState → RevState → RevCost → Prop where
+    | basic {i : RevInstr} {s s' : RevState} :
+        stepRev i s = some s' →
+        ExecRevCtrlInstr (.basic i) s s' (instrRevCost i)
+    | raddImm (dst : RegId) (imm : U64) (s : RevState) :
+        ExecRevCtrlInstr (.raddImm dst imm) s (s.set dst (s.get dst + imm))
+          { steps := 1, erasedBits := 0 }
+    | rsubImm (dst : RegId) (imm : U64) (s : RevState) :
+        ExecRevCtrlInstr (.rsubImm dst imm) s (s.set dst (s.get dst - imm))
+          { steps := 1, erasedBits := 0 }
+    | rifTrue {eT xA : RevPred} {tP eP : List RevCtrlInstr} {s s' : RevState} {c : RevCost} :
+        evalRevPred eT s = true →
+        ExecRevCtrlProg tP s s' c →
+        evalRevPred xA s' = true →
+        ExecRevCtrlInstr (.rif eT tP eP xA) s s' ({ steps := 1, erasedBits := 0 } + c)
+    | rifFalse {eT xA : RevPred} {tP eP : List RevCtrlInstr} {s s' : RevState} {c : RevCost} :
+        evalRevPred eT s = false →
+        ExecRevCtrlProg eP s s' c →
+        evalRevPred xA s' = false →
+        ExecRevCtrlInstr (.rif eT tP eP xA) s s' ({ steps := 1, erasedBits := 0 } + c)
+    | rloop {eT xT : RevPred} {body : List RevCtrlInstr} {s s' : RevState} {c : RevCost} :
+        evalRevPred eT s = true →
+        ExecRevLoop eT body xT s s' c →
+        ExecRevCtrlInstr (.rloop eT body xT) s s' c
+
+  /-- Janus reversible loop body iteration: runs `body` at least once, asserts `eT = false`
+      on every non-initial iteration (`xT = false`), and exits iff `xT = true`. -/
+  inductive ExecRevLoop :
+      RevPred → List RevCtrlInstr → RevPred → RevState → RevState → RevCost → Prop where
+    | stop {eT xT : RevPred} {body : List RevCtrlInstr} {s s' : RevState} {c : RevCost} :
+        ExecRevCtrlProg body s s' c →
+        evalRevPred xT s' = true →
+        ExecRevLoop eT body xT s s' ({ steps := 1, erasedBits := 0 } + c)
+    | again {eT xT : RevPred} {body : List RevCtrlInstr} {s sMid s' : RevState} {c1 c2 : RevCost} :
+        ExecRevCtrlProg body s sMid c1 →
+        evalRevPred xT sMid = false →
+        evalRevPred eT sMid = false →
+        ExecRevLoop eT body xT sMid s' c2 →
+        ExecRevLoop eT body xT s s' (({ steps := 1, erasedBits := 0 } + c1) + c2)
+
+  /-- Sequential big-step execution of a structured reversible program. -/
+  inductive ExecRevCtrlProg : List RevCtrlInstr → RevState → RevState → RevCost → Prop where
+    | nil (s : RevState) : ExecRevCtrlProg [] s s RevCost.zero
+    | cons {i : RevCtrlInstr} {is : List RevCtrlInstr} {s s1 s2 : RevState} {c1 c2 : RevCost} :
+        ExecRevCtrlInstr i s s1 c1 →
+        ExecRevCtrlProg is s1 s2 c2 →
+        ExecRevCtrlProg (i :: is) s s2 (c1 + c2)
+end
+
+private theorem execRevCtrlProg_append {p1 p2 : List RevCtrlInstr} {s s1 s2 : RevState}
+    {c1 c2 : RevCost} :
+    ExecRevCtrlProg p1 s s1 c1 → ExecRevCtrlProg p2 s1 s2 c2 →
+    ExecRevCtrlProg (p1 ++ p2) s s2 (c1 + c2)
+  | .nil _, h2 => by
+    rw [List.nil_append, RevCost.zero_add]; exact h2
+  | .cons hi hrest, h2 => by
+    rw [List.cons_append, RevCost.add_assoc]
+    exact ExecRevCtrlProg.cons hi (execRevCtrlProg_append hrest h2)
+
+private theorem execRevCtrlProg_single {i : RevCtrlInstr} {s s' : RevState} {c : RevCost}
+    (hi : ExecRevCtrlInstr i s s' c) : ExecRevCtrlProg [i] s s' c := by
+  have h := ExecRevCtrlProg.cons hi (ExecRevCtrlProg.nil s')
+  rwa [RevCost.add_zero] at h
+
+mutual
+  private theorem execRevCtrlInstr_invert {i : RevCtrlInstr} {s s' : RevState} {c : RevCost} :
+      ExecRevCtrlInstr i s s' c → ctrlInstrZeroErased i →
+      ExecRevCtrlInstr (invCtrlInstr i) s' s c ∧ c.erasedBits = 0
+    | .basic (i := bi) hstep, h0 => by
+      unfold ctrlInstrZeroErased at h0
+      have hinv := stepRev_inv_left h0 hstep
+      refine ⟨?_, h0⟩
+      unfold invCtrlInstr
+      rw [← instrRevCost_invInstr bi]
+      exact ExecRevCtrlInstr.basic hinv
+    | .raddImm dst imm st, _ => by
+      refine ⟨?_, rfl⟩
+      have hback : (st.set dst (st.get dst + imm)).set dst
+          ((st.set dst (st.get dst + imm)).get dst - imm) = st := by
+        apply RevState.ext; intro r
+        by_cases hr : r = dst
+        · subst hr; simp [RevState.get_set_same, u64_add_sub_cancel]
+        · simp [RevState.get_set_ne _ _ _ _ hr]
+      have hst := ExecRevCtrlInstr.rsubImm dst imm (st.set dst (st.get dst + imm))
+      rwa [hback] at hst
+    | .rsubImm dst imm st, _ => by
+      refine ⟨?_, rfl⟩
+      have hback : (st.set dst (st.get dst - imm)).set dst
+          ((st.set dst (st.get dst - imm)).get dst + imm) = st := by
+        apply RevState.ext; intro r
+        by_cases hr : r = dst
+        · subst hr; simp [RevState.get_set_same, u64_sub_add_cancel]
+        · simp [RevState.get_set_ne _ _ _ _ hr]
+      have hst := ExecRevCtrlInstr.raddImm dst imm (st.set dst (st.get dst - imm))
+      rwa [hback] at hst
+    | .rifTrue heT hp hxA, ⟨ht, _⟩ => by
+      have ⟨hpi, hce⟩ := execRevCtrlProg_invert hp ht
+      exact ⟨ExecRevCtrlInstr.rifTrue hxA hpi heT, by simp [RevCost.add_erasedBits, hce]⟩
+    | .rifFalse heT hp hxA, ⟨_, he⟩ => by
+      have ⟨hpi, hce⟩ := execRevCtrlProg_invert hp he
+      exact ⟨ExecRevCtrlInstr.rifFalse hxA hpi heT, by simp [RevCost.add_erasedBits, hce]⟩
+    | .rloop heT hloop, hbody => by
+      have ⟨hinvL, hx2, hce⟩ := (execRevLoop_invert hloop hbody).1 heT
+      exact ⟨ExecRevCtrlInstr.rloop hx2 hinvL, hce⟩
+
+  private theorem execRevLoop_invert {eT xT : RevPred} {body : List RevCtrlInstr}
+      {s s' : RevState} {c : RevCost} :
+      ExecRevLoop eT body xT s s' c → ctrlProgZeroErased body →
+      (evalRevPred eT s = true →
+        ExecRevLoop xT (invCtrlProg body) eT s' s c ∧ evalRevPred xT s' = true ∧ c.erasedBits = 0) ∧
+      (∀ {sFinal : RevState} {cTail : RevCost},
+        evalRevPred eT s = false → evalRevPred xT s = false →
+        ExecRevLoop xT (invCtrlProg body) eT s sFinal cTail →
+        ExecRevLoop xT (invCtrlProg body) eT s' sFinal (c + cTail) ∧
+        evalRevPred xT s' = true ∧ c.erasedBits = 0)
+    | .stop (c := c1) hb hx2, hbody => by
+      have ⟨hbi, hce⟩ := execRevCtrlProg_invert hb hbody
+      have hce' : (({ steps := 1, erasedBits := 0 } : RevCost) + c1).erasedBits = 0 := by
+        simp [RevCost.add_erasedBits, hce]
+      exact ⟨fun he1 => ⟨ExecRevLoop.stop hbi he1, hx2, hce'⟩,
+             fun he1 hx1 htail => ⟨ExecRevLoop.again hbi he1 hx1 htail, hx2, hce'⟩⟩
+    | .again (c1 := c1) (c2 := c2) hb hxMid heMid hrest, hbody => by
+      have ⟨hbi, hce1⟩ := execRevCtrlProg_invert hb hbody
+      have ihR := execRevLoop_invert hrest hbody
+      constructor
+      · intro he1
+        have ⟨hrev, hx2, hce2⟩ := ihR.2 heMid hxMid (ExecRevLoop.stop hbi he1)
+        rw [RevCost.add_comm] at hrev
+        exact ⟨hrev, hx2, by simp [RevCost.add_erasedBits, hce1, hce2]⟩
+      · intro sFinal cTail he1 hx1 htail
+        have ⟨hrev, hx2, hce2⟩ := ihR.2 heMid hxMid (ExecRevLoop.again hbi he1 hx1 htail)
+        have hcostEq : c2 + (({ steps := 1, erasedBits := 0 } + c1) + cTail) =
+                       (({ steps := 1, erasedBits := 0 } + c1) + c2) + cTail := by
+          rw [← RevCost.add_assoc, RevCost.add_comm c2 ({ steps := 1, erasedBits := 0 } + c1)]
+        rw [hcostEq] at hrev
+        exact ⟨hrev, hx2, by simp [RevCost.add_erasedBits, hce1, hce2]⟩
+
+  private theorem execRevCtrlProg_invert {p : List RevCtrlInstr} {s s' : RevState} {c : RevCost} :
+      ExecRevCtrlProg p s s' c → ctrlProgZeroErased p →
+      ExecRevCtrlProg (invCtrlProg p) s' s c ∧ c.erasedBits = 0
+    | .nil st, _ => ⟨ExecRevCtrlProg.nil st, rfl⟩
+    | .cons hi hrest, ⟨h0i, h0rest⟩ => by
+      have ⟨hi', hce1⟩ := execRevCtrlInstr_invert hi h0i
+      have ⟨hp', hce2⟩ := execRevCtrlProg_invert hrest h0rest
+      have hcomb := execRevCtrlProg_append hp' (execRevCtrlProg_single hi')
+      rw [RevCost.add_comm] at hcomb
+      exact ⟨hcomb, by simp [RevCost.add_erasedBits, hce1, hce2]⟩
+end
+
+/-- **Global Two-Sided Bijectivity Theorem for Structured Reversible Conditionals & Loops (`revCtrl_zero_erased_invertible`):**
+    For EVERY Turing-complete structured reversible program `p : List RevCtrlInstr` (containing
+    arbitrary nested Janus `rif` conditionals and `rloop` loops, with zero `overwrite` ops):
+    1. `ExecRevCtrlProg p s s' c ↔ ExecRevCtrlProg (invCtrlProg p) s' s c` (exact two-sided inverse!),
+    2. Every execution pays **zero** Landauer erased bits (`c.erasedBits = 0`), and
+    3. `invCtrlProg p` is itself zero-erasure (`ctrlProgZeroErased (invCtrlProg p)`). -/
+theorem revCtrl_zero_erased_invertible {p : List RevCtrlInstr}
+    (hzero : ctrlProgZeroErased p) :
+    ctrlProgZeroErased (invCtrlProg p) ∧
+    (∀ s s' c,
+      (ExecRevCtrlProg p s s' c → ExecRevCtrlProg (invCtrlProg p) s' s c ∧ c.erasedBits = 0) ∧
+      (ExecRevCtrlProg (invCtrlProg p) s' s c → ExecRevCtrlProg p s s' c ∧ c.erasedBits = 0)) := by
+  have hinvZero := ctrlProgZeroErased_inv p hzero
+  refine ⟨hinvZero, fun s s' c => ⟨fun hf => execRevCtrlProg_invert hf hzero, fun hb => ?_⟩⟩
+  have ⟨hback, hce⟩ := execRevCtrlProg_invert hb hinvZero
+  rw [invCtrlProg_involutive p] at hback
+  exact ⟨hback, hce⟩
+
+/-- Concrete Janus reversible countdown-and-accumulate loop computing `r1 += ∑_{k=1}^{N} k`:
+    - Entry test: `r2 == 0` (companion iteration counter starts at 0)
+    - Body: `r1 += r0; r0 -= 1; r2 += 1`
+    - Exit test: `r0 == 0` (countdown completes!)
+    Zero erased bits, exact bit-for-bit inverse via `invCtrlProg`! -/
+def revCountdownLoopProg : List RevCtrlInstr :=
+  [ .rloop (.eqZero 2)
+      [ .basic (.radd 1 0)
+      , .rsubImm 0 1#64
+      , .raddImm 2 1#64 ]
+      (.eqZero 0) ]
+
+theorem revCountdownLoopProg_zero_erased : ctrlProgZeroErased revCountdownLoopProg := by
+  unfold revCountdownLoopProg
+  simp [ctrlProgZeroErased, ctrlInstrZeroErased, instrRevCost]
+
+/-- **Concrete Turing-Complete Reversible Loop Witness (`reversible_countdown_loop_exact`):**
+    Executing `revCountdownLoopProg` from `(r0 = 3, r1 = 0, r2 = 0)` produces `(r0 = 0, r1 = 6, r2 = 3)`
+    with `erasedBits = 0`, AND executing `invCtrlProg revCountdownLoopProg` from `(0, 6, 3)`
+    reconstructs the EXACT initial state `(3, 0, 0)` with `erasedBits = 0`! -/
+theorem reversible_countdown_loop_exact :
+    let s0 : RevState := { regs := fun r => if r = 0 then 3#64 else 0#64 }
+    let sFinal : RevState := { regs := fun r =>
+      if r = 0 then 0#64 else if r = 1 then 6#64 else if r = 2 then 3#64 else 0#64 }
+    ∃ c : RevCost,
+      c.erasedBits = 0 ∧
+      ExecRevCtrlProg revCountdownLoopProg s0 sFinal c ∧
+      ExecRevCtrlProg (invCtrlProg revCountdownLoopProg) sFinal s0 c := by
+  let s0 : RevState := { regs := fun r => if r = 0 then 3#64 else 0#64 }
+  let body : List RevCtrlInstr := [.basic (.radd 1 0), .rsubImm 0 1#64, .raddImm 2 1#64]
+  have hbodyStep : ∀ (r0 r1 r2 : U64),
+      let st : RevState := { regs := fun r =>
+        if r = 0 then r0 else if r = 1 then r1 else if r = 2 then r2 else 0#64 }
+      let st' : RevState := { regs := fun r =>
+        if r = 0 then r0 - 1#64 else if r = 1 then r1 + r0 else if r = 2 then r2 + 1#64 else 0#64 }
+      ExecRevCtrlProg body st st' { steps := 3, erasedBits := 0 } := by
+    intro r0 r1 r2
+    let st : RevState := { regs := fun r =>
+      if r = 0 then r0 else if r = 1 then r1 else if r = 2 then r2 else 0#64 }
+    let st1 := st.set 1 (st.get 1 + st.get 0)
+    let st2 := st1.set 0 (st1.get 0 - 1#64)
+    let st3 := st2.set 2 (st2.get 2 + 1#64)
+    have hs1 : stepRev (.radd 1 0) st = some st1 := by unfold stepRev; simp [st1]
+    have hst3Eq : st3 = { regs := fun r =>
+      if r = 0 then r0 - 1#64 else if r = 1 then r1 + r0 else if r = 2 then r2 + 1#64 else 0#64 } := by
+      apply RevState.ext; intro r
+      by_cases h0 : r = 0
+      · subst h0; simp [st3, st2, st1, st, RevState.get, RevState.set]
+      · by_cases h1 : r = 1
+        · subst h1; simp [st3, st2, st1, st, RevState.get, RevState.set]
+        · by_cases h2 : r = 2
+          · subst h2; simp [st3, st2, st1, st, RevState.get, RevState.set]
+          · simp [st3, st2, st1, st, RevState.get, RevState.set, h0, h1, h2]
+    have hprog : ExecRevCtrlProg body st st3
+        (instrRevCost (.radd 1 0) + ({ steps := 1, erasedBits := 0 } +
+          ({ steps := 1, erasedBits := 0 } + RevCost.zero))) :=
+      ExecRevCtrlProg.cons (ExecRevCtrlInstr.basic hs1)
+        (ExecRevCtrlProg.cons (ExecRevCtrlInstr.rsubImm 0 1#64 st1)
+          (ExecRevCtrlProg.cons (ExecRevCtrlInstr.raddImm 2 1#64 st2)
+            (ExecRevCtrlProg.nil st3)))
+    rw [hst3Eq] at hprog
+    exact hprog
+  let sA : RevState := { regs := fun r =>
+    if r = 0 then 3#64 else if r = 1 then 0#64 else if r = 2 then 0#64 else 0#64 }
+  let sB : RevState := { regs := fun r =>
+    if r = 0 then 2#64 else if r = 1 then 3#64 else if r = 2 then 1#64 else 0#64 }
+  let sC : RevState := { regs := fun r =>
+    if r = 0 then 1#64 else if r = 1 then 5#64 else if r = 2 then 2#64 else 0#64 }
+  let sD : RevState := { regs := fun r =>
+    if r = 0 then 0#64 else if r = 1 then 6#64 else if r = 2 then 3#64 else 0#64 }
+  have hs0Eq : s0 = sA := by
+    apply RevState.ext; intro r; by_cases h0 : r = 0 <;> by_cases h1 : r = 1 <;> by_cases h2 : r = 2 <;> simp [s0, sA, RevState.get, h0, h1, h2]
+  have h1 : ExecRevCtrlProg body sA sB { steps := 3, erasedBits := 0 } := hbodyStep 3#64 0#64 0#64
+  have h2 : ExecRevCtrlProg body sB sC { steps := 3, erasedBits := 0 } := hbodyStep 2#64 3#64 1#64
+  have h3 : ExecRevCtrlProg body sC sD { steps := 3, erasedBits := 0 } := hbodyStep 1#64 5#64 2#64
+  have hloop3 : ExecRevLoop (.eqZero 2) body (.eqZero 0) sC sD
+      ({ steps := 1, erasedBits := 0 } + { steps := 3, erasedBits := 0 }) :=
+    ExecRevLoop.stop h3 (by decide)
+  have hloop2 : ExecRevLoop (.eqZero 2) body (.eqZero 0) sB sD _ :=
+    ExecRevLoop.again h2 (by decide) (by decide) hloop3
+  have hloop1 : ExecRevLoop (.eqZero 2) body (.eqZero 0) sA sD _ :=
+    ExecRevLoop.again h1 (by decide) (by decide) hloop2
+  have hinstr : ExecRevCtrlInstr (.rloop (.eqZero 2) body (.eqZero 0)) s0 sD
+      { steps := 12, erasedBits := 0 } := by
+    rw [hs0Eq]; exact ExecRevCtrlInstr.rloop (by decide) hloop1
+  have hfwd := execRevCtrlProg_single hinstr
+  have ⟨hrev, hce⟩ := (revCtrl_zero_erased_invertible revCountdownLoopProg_zero_erased).2 s0 sD _ |>.1 hfwd
+  exact ⟨{ steps := 12, erasedBits := 0 }, hce, hfwd, hrev⟩
+
 end Wrela.Semantics.Reversible

@@ -926,4 +926,302 @@ theorem non_conserving_cheat_breaks_majority :
       (CrnReach.step (List.Mem.head majorityRules) happ2 (hlift hreachMaj))
   exact ⟨cfg0, cfgBad, by simp [cfg0], hreachBad, hterm, hB0, hb0⟩
 
+/-! ## Exact Float-Free Mass-Action Propensities & CTMC Embedded Jump Probabilities -/
+
+/-- Exact float-free non-negative rational number `num / den` (`den > 0`) for CTMC
+    Gillespie mass-action propensities and embedded Markov jump probabilities. -/
+structure CrnRat where
+  num    : Nat
+  den    : Nat
+  denPos : 0 < den
+  deriving Repr
+
+def CrnRat.zero : CrnRat := ⟨0, 1, Nat.zero_lt_one⟩
+def CrnRat.one  : CrnRat := ⟨1, 1, Nat.zero_lt_one⟩
+
+def CrnRat.equiv (a b : CrnRat) : Prop :=
+  a.num * b.den = b.num * a.den
+
+instance (a b : CrnRat) : Decidable (a.equiv b) :=
+  inferInstanceAs (Decidable (a.num * b.den = b.num * a.den))
+
+def CrnRat.lt (a b : CrnRat) : Prop :=
+  a.num * b.den < b.num * a.den
+
+instance (a b : CrnRat) : Decidable (a.lt b) :=
+  inferInstanceAs (Decidable (a.num * b.den < b.num * a.den))
+
+def CrnRat.add (a b : CrnRat) : CrnRat :=
+  ⟨a.num * b.den + b.num * a.den, a.den * b.den, Nat.mul_pos a.denPos b.denPos⟩
+
+def CrnRat.mul (a b : CrnRat) : CrnRat :=
+  ⟨a.num * b.num, a.den * b.den, Nat.mul_pos a.denPos b.denPos⟩
+
+def CrnRat.divPos (a b : CrnRat) (hb : 0 < b.num) : CrnRat :=
+  ⟨a.num * b.den, a.den * b.num, Nat.mul_pos a.denPos hb⟩
+
+theorem CrnRat.equiv_refl (a : CrnRat) : a.equiv a := rfl
+theorem CrnRat.equiv_symm {a b : CrnRat} (h : a.equiv b) : b.equiv a := h.symm
+
+theorem CrnRat.equiv_trans {a b c : CrnRat} (hab : a.equiv b) (hbc : b.equiv c) : a.equiv c := by
+  unfold CrnRat.equiv at *
+  have hb : 0 < b.den := b.denPos
+  have h1 : a.num * c.den * b.den = c.num * a.den * b.den := by
+    calc a.num * c.den * b.den
+        = (a.num * b.den) * c.den := by rw [Nat.mul_right_comm]
+      _ = (b.num * a.den) * c.den := by rw [hab]
+      _ = (b.num * c.den) * a.den := by rw [Nat.mul_right_comm]
+      _ = (c.num * b.den) * a.den := by rw [hbc]
+      _ = c.num * a.den * b.den   := by rw [Nat.mul_right_comm]
+  exact Nat.eq_of_mul_eq_mul_right hb h1
+
+theorem CrnRat.add_equiv {a₁ a₂ b₁ b₂ : CrnRat} (ha : a₁.equiv a₂) (hb : b₁.equiv b₂) :
+    (a₁.add b₁).equiv (a₂.add b₂) := by
+  unfold CrnRat.equiv CrnRat.add at *; dsimp only
+  grind
+
+theorem CrnRat.divPos_add_distrib (a b c : CrnRat) (hc : 0 < c.num) :
+    ((a.divPos c hc).add (b.divPos c hc)).equiv ((a.add b).divPos c hc) := by
+  unfold CrnRat.equiv CrnRat.add CrnRat.divPos; dsimp only
+  grind
+
+theorem CrnRat.divPos_self_one (c : CrnRat) (hc : 0 < c.num) :
+    (c.divPos c hc).equiv CrnRat.one := by
+  unfold CrnRat.equiv CrnRat.divPos CrnRat.one; dsimp only
+  grind
+
+theorem CrnRat.zero_add_equiv (a : CrnRat) : (CrnRat.zero.add a).equiv a := by
+  unfold CrnRat.equiv CrnRat.add CrnRat.zero; dsimp only; grind
+
+theorem CrnRat.add_zero_equiv (a : CrnRat) : (a.add CrnRat.zero).equiv a := by
+  unfold CrnRat.equiv CrnRat.add CrnRat.zero; dsimp only; grind
+
+/-- Exact binomial coefficient `C(n, k)` via Pascal's recurrence (100% total, exact `Nat`). -/
+def nChooseK : Nat → Nat → Nat
+  | _,     0     => 1
+  | 0,     _ + 1 => 0
+  | n + 1, k + 1 => nChooseK n k + nChooseK n (k + 1)
+
+theorem nChooseK_pos_iff (n k : Nat) : 0 < nChooseK n k ↔ k ≤ n := by
+  induction n generalizing k with
+  | zero =>
+    cases k with
+    | zero => simp [nChooseK]
+    | succ k' => simp [nChooseK]
+  | succ n' ih =>
+    cases k with
+    | zero => simp [nChooseK]
+    | succ k' =>
+      simp only [nChooseK, Nat.succ_le_succ_iff]
+      have h1 := ih k'
+      have h2 := ih (k' + 1)
+      omega
+
+/-- Exact unique species list extracted from `xs` preserving first occurrence. -/
+def uniqueSpecies {S : Type} [DecidableEq S] : List S → List S
+  | []      => []
+  | x :: xs => if x ∈ xs then uniqueSpecies xs else x :: uniqueSpecies xs
+
+theorem mem_uniqueSpecies {S : Type} [DecidableEq S] (xs : List S) (s : S) :
+    s ∈ uniqueSpecies xs ↔ s ∈ xs := by
+  induction xs with
+  | nil => simp [uniqueSpecies]
+  | cons x rest ih =>
+    unfold uniqueSpecies
+    by_cases hx : x ∈ rest
+    · simp only [hx, ↓reduceIte, ih, List.mem_cons]
+      constructor
+      · intro h; exact Or.inr h
+      · intro h; rcases h with rfl | hr; exact hx; exact hr
+    · simp only [hx, ↓reduceIte, List.mem_cons, ih]
+
+/-- Combinatorial Gillespie mass-action reactant multiplicity factor:
+    `∏_{s ∈ unique(r.reactants)} C(b.count s, listCount r.reactants s)`. -/
+def massActionComb {S : Type} [DecidableEq S] (r : CrnRule S) (b : Bag S) : Nat :=
+  (uniqueSpecies r.reactants).foldl
+    (fun acc s => acc * nChooseK (b.count s) (listCount r.reactants s)) 1
+
+private theorem foldl_mul_pos {α : Type} (xs : List α) (f : α → Nat) (init : Nat) :
+    0 < xs.foldl (fun acc x => acc * f x) init ↔ 0 < init ∧ ∀ x ∈ xs, 0 < f x := by
+  induction xs generalizing init with
+  | nil => simp
+  | cons x rest ih =>
+    simp only [List.foldl_cons, ih, List.mem_cons]
+    constructor
+    · rintro ⟨hmul, hrest⟩
+      have h1 : 0 < init := Nat.pos_of_mul_pos_right hmul
+      have h2 : 0 < f x := Nat.pos_of_mul_pos_left hmul
+      refine ⟨h1, fun y hy => ?_⟩
+      rcases hy with rfl | hr
+      · exact h2
+      · exact hrest y hr
+    · rintro ⟨hinit, hall⟩
+      exact ⟨Nat.mul_pos hinit (hall x (Or.inl rfl)), fun y hy => hall y (Or.inr hy)⟩
+
+theorem massActionComb_pos_iff {S : Type} [DecidableEq S] (r : CrnRule S) (b : Bag S) :
+    0 < massActionComb r b ↔ ∀ s : S, listCount r.reactants s ≤ b.count s := by
+  unfold massActionComb
+  rw [foldl_mul_pos]
+  simp only [Nat.zero_lt_one, true_and, mem_uniqueSpecies, nChooseK_pos_iff]
+  constructor
+  · intro hall s
+    by_cases hmem : s ∈ r.reactants
+    · exact hall s hmem
+    · rw [listCount_eq_zero_of_not_mem hmem]; exact Nat.zero_le _
+  · intro hall s _
+    exact hall s
+
+/-- Exact Gillespie mass-action CTMC propensity `a_r(b) = (r.rateNum / r.rateDen) * massActionComb r b`
+    actively using BOTH `r.rateNum` AND `r.rateDen`! -/
+def rulePropensity {S : Type} [DecidableEq S] (r : CrnRule S) (b : Bag S) : CrnRat :=
+  if h : 0 < r.rateDen then
+    ⟨r.rateNum * massActionComb r b, r.rateDen, h⟩
+  else
+    CrnRat.zero
+
+/-- **Exact Propensity Positivity Theorem (`propensity_pos_iff_canApply`):**
+    A reaction rule `r` has strictly positive CTMC propensity `0 < (rulePropensity r b).num`
+    if and only if `canApply r b` holds! -/
+theorem propensity_pos_iff_canApply {S : Type} [DecidableEq S] (r : CrnRule S) (b : Bag S) :
+    0 < (rulePropensity r b).num ↔ canApply r b := by
+  unfold rulePropensity canApply
+  by_cases hden : 0 < r.rateDen
+  · simp only [hden, ↓reduceDIte, true_and]
+    rw [← massActionComb_pos_iff r b]
+    constructor
+    · intro hmul
+      exact ⟨Nat.pos_of_mul_pos_right hmul, Nat.pos_of_mul_pos_left hmul⟩
+    · rintro ⟨hn, hc⟩
+      exact Nat.mul_pos hn hc
+  · simp only [hden, ↓reduceDIte, CrnRat.zero]
+    constructor
+    · intro h; omega
+    · rintro ⟨_, hd, _⟩; exact hd.elim
+
+/-- Exact sum of a list of `CrnRat` values. -/
+def sumCrnRat : List CrnRat → CrnRat
+  | []      => CrnRat.zero
+  | x :: xs => x.add (sumCrnRat xs)
+
+/-- Total CTMC exit rate `a_0(b) = ∑_{r ∈ rules} a_r(b)`. -/
+def totalPropensity {S : Type} [DecidableEq S] (rules : List (CrnRule S)) (b : Bag S) : CrnRat :=
+  sumCrnRat (rules.map (fun r => rulePropensity r b))
+
+/-- Exact CTMC embedded Markov jump probability `P(r | b) = a_r(b) / ∑_{r' ∈ rules} a_{r'}(b)`. -/
+def ctmcJumpProb {S : Type} [DecidableEq S] (rules : List (CrnRule S))
+    (r : CrnRule S) (b : Bag S) : CrnRat :=
+  let tot := totalPropensity rules b
+  if h : 0 < tot.num then
+    (rulePropensity r b).divPos tot h
+  else
+    CrnRat.zero
+
+private theorem sumCrnRat_pos_iff (xs : List CrnRat) :
+    0 < (sumCrnRat xs).num ↔ ∃ x ∈ xs, 0 < x.num := by
+  induction xs with
+  | nil => simp [sumCrnRat, CrnRat.zero]
+  | cons x rest ih =>
+    unfold sumCrnRat CrnRat.add; dsimp only
+    have hx : 0 < x.den := x.denPos
+    have hr : 0 < (sumCrnRat rest).den := (sumCrnRat rest).denPos
+    constructor
+    · intro hsum
+      by_cases hxn : 0 < x.num
+      · exact ⟨x, List.mem_cons_self, hxn⟩
+      · have h0 : x.num = 0 := by omega
+        rw [h0, Nat.zero_mul, Nat.zero_add] at hsum
+        rcases ih.mp (Nat.pos_of_mul_pos_right hsum) with ⟨y, hy, hyp⟩
+        exact ⟨y, List.mem_cons_of_mem x hy, hyp⟩
+    · rintro ⟨y, hy, hyp⟩
+      rcases List.mem_cons.mp hy with rfl | hyr
+      · have := Nat.mul_pos hyp hr; omega
+      · have hrn := ih.mpr ⟨y, hyr, hyp⟩
+        have := Nat.mul_pos hrn hx; omega
+
+theorem totalPropensity_pos_iff {S : Type} [DecidableEq S] (rules : List (CrnRule S)) (b : Bag S) :
+    0 < (totalPropensity rules b).num ↔ ∃ r ∈ rules, canApply r b := by
+  unfold totalPropensity
+  rw [sumCrnRat_pos_iff]
+  constructor
+  · rintro ⟨q, hmem, hpos⟩
+    rw [List.mem_map] at hmem
+    rcases hmem with ⟨r, hr, rfl⟩
+    exact ⟨r, hr, (propensity_pos_iff_canApply r b).mp hpos⟩
+  · rintro ⟨r, hr, hcan⟩
+    exact ⟨rulePropensity r b, List.mem_map_of_mem hr, (propensity_pos_iff_canApply r b).mpr hcan⟩
+
+private theorem sumCrnRat_divPos_equiv (xs : List CrnRat) (tot : CrnRat) (htot : 0 < tot.num) :
+    (sumCrnRat (xs.map (fun x => x.divPos tot htot))).equiv ((sumCrnRat xs).divPos tot htot) := by
+  induction xs with
+  | nil =>
+    unfold List.map sumCrnRat CrnRat.zero CrnRat.divPos CrnRat.equiv; dsimp only; simp
+  | cons x rest ih =>
+    simp only [List.map_cons, sumCrnRat]
+    exact CrnRat.equiv_trans
+      (CrnRat.add_equiv (CrnRat.equiv_refl _) ih)
+      (CrnRat.divPos_add_distrib x (sumCrnRat rest) tot htot)
+
+/-- **Exact CTMC Probability Normalization Theorem (`ctmcJumpProb_sum_one`):**
+    Whenever at least one reaction rule in `rules` is enabled at population bag `b`,
+    the propensity-weighted embedded jump probabilities `ctmcJumpProb rules r b` sum
+    EXACTLY to `1` (`CrnRat.one`)! -/
+theorem ctmcJumpProb_sum_one {S : Type} [DecidableEq S] (rules : List (CrnRule S)) (b : Bag S)
+    (henabled : ∃ r ∈ rules, canApply r b) :
+    (sumCrnRat (rules.map (fun r => ctmcJumpProb rules r b))).equiv CrnRat.one := by
+  have htot : 0 < (totalPropensity rules b).num := (totalPropensity_pos_iff rules b).mpr henabled
+  have hmap : rules.map (fun r => ctmcJumpProb rules r b) =
+      (rules.map (fun r => rulePropensity r b)).map (fun x => x.divPos (totalPropensity rules b) htot) := by
+    rw [List.map_map]
+    apply List.map_congr_left
+    intro r _
+    simp only [Function.comp_apply, ctmcJumpProb, htot, ↓reduceDIte]
+  rw [hmap]
+  exact CrnRat.equiv_trans
+    (sumCrnRat_divPos_equiv (rules.map (fun r => rulePropensity r b)) (totalPropensity rules b) htot)
+    (CrnRat.divPos_self_one (totalPropensity rules b) htot)
+
+/-- **Explicit Rate Sensitivity Theorem (`ctmcJumpProb_depends_on_rate`):**
+    Proves `rateNum`/`rateDen` are genuinely active in the CTMC transition kernel:
+    increasing `r1`'s rate from `1/1` to `3/1` against competing enabled rule `r2` (`rate = 1/1`)
+    strictly increases `r1`'s jump probability from `1/2` to `3/4`! -/
+theorem ctmcJumpProb_depends_on_rate :
+    let rSlow : CrnRule MajState := { reactants := [.A], products := [.a], rateNum := 1, rateDen := 1 }
+    let rFast : CrnRule MajState := { reactants := [.A], products := [.a], rateNum := 3, rateDen := 1 }
+    let rComp : CrnRule MajState := { reactants := [.B], products := [.b], rateNum := 1, rateDen := 1 }
+    let cfg   : Bag MajState := ⟨fun s => match s with | .A => 1 | .B => 1 | _ => 0⟩
+    (ctmcJumpProb [rSlow, rComp] rSlow cfg).equiv ⟨1, 2, by decide⟩ ∧
+    (ctmcJumpProb [rFast, rComp] rFast cfg).equiv ⟨3, 4, by decide⟩ ∧
+    (ctmcJumpProb [rSlow, rComp] rSlow cfg).lt (ctmcJumpProb [rFast, rComp] rFast cfg) := by
+  decide
+
+/-- **Exact Majority Protocol CTMC Propensities & Jump Probabilities (`majority_ctmc_propensities_exact`):**
+    1. For ANY configuration `b`, the mass-action propensities of `majRuleCancel`, `majRuleConv1`,
+       and `majRuleConv0` equal exact products `A*B`, `A*b`, `B*a` (with `rate = 1/1`).
+    2. At concrete configuration `b = {A: 3, B: 2, a: 1, b: 1}`, the exact embedded CTMC jump
+       probabilities are `6/11`, `3/11`, `2/11` summing identically to `1`! -/
+theorem majority_ctmc_propensities_exact :
+    (∀ b : Bag MajState,
+      (rulePropensity majRuleCancel b).equiv ⟨b.count .A * b.count .B, 1, by decide⟩ ∧
+      (rulePropensity majRuleConv1  b).equiv ⟨b.count .A * b.count .b, 1, by decide⟩ ∧
+      (rulePropensity majRuleConv0  b).equiv ⟨b.count .B * b.count .a, 1, by decide⟩) ∧
+    (let cfg : Bag MajState := ⟨fun s => match s with | .A => 3 | .B => 2 | .a => 1 | .b => 1⟩
+     (ctmcJumpProb majorityRules majRuleCancel cfg).equiv ⟨6, 11, by decide⟩ ∧
+     (ctmcJumpProb majorityRules majRuleConv1  cfg).equiv ⟨3, 11, by decide⟩ ∧
+     (ctmcJumpProb majorityRules majRuleConv0  cfg).equiv ⟨2, 11, by decide⟩ ∧
+     (sumCrnRat (majorityRules.map (fun r => ctmcJumpProb majorityRules r cfg))).equiv CrnRat.one) := by
+  have hn1 : ∀ m : Nat, nChooseK m 1 = m := by
+    intro m; induction m with
+    | zero => rfl
+    | succ k ih => simp [nChooseK, ih]; omega
+  constructor
+  · intro b
+    refine ⟨?_, ?_, ?_⟩
+    · unfold rulePropensity majRuleCancel massActionComb CrnRat.equiv
+      simp [uniqueSpecies, listCount, hn1]
+    · unfold rulePropensity majRuleConv1 massActionComb CrnRat.equiv
+      simp [uniqueSpecies, listCount, hn1]
+    · unfold rulePropensity majRuleConv0 massActionComb CrnRat.equiv
+      simp [uniqueSpecies, listCount, hn1]
+  · decide
+
 end Wrela.Semantics.PopulationCrn

@@ -59,9 +59,141 @@ def ExactRat.mul (a b : ExactRat) : ExactRat :=
 def ExactRat.le (a b : ExactRat) : Prop :=
   a.num * (b.den : Int) ≤ b.num * (a.den : Int)
 
+/-- Strict exact rational order `a < b` via cross-multiplication (`a.num * b.den < b.num * a.den`). -/
+def ExactRat.lt (a b : ExactRat) : Prop :=
+  a.num * (b.den : Int) < b.num * (a.den : Int)
+
+instance (a b : ExactRat) : Decidable (a.le b) :=
+  inferInstanceAs (Decidable (a.num * (b.den : Int) ≤ b.num * (a.den : Int)))
+
+instance (a b : ExactRat) : Decidable (a.lt b) :=
+  inferInstanceAs (Decidable (a.num * (b.den : Int) < b.num * (a.den : Int)))
+
 /-- Exact rational equivalence `a == b` (`a.num * b.den = b.num * a.den`). -/
 def ExactRat.equiv (a b : ExactRat) : Prop :=
   a.num * (b.den : Int) = b.num * (a.den : Int)
+
+instance (a b : ExactRat) : Decidable (a.equiv b) :=
+  inferInstanceAs (Decidable (a.num * (b.den : Int) = b.num * (a.den : Int)))
+
+def ExactRat.zero : ExactRat := ExactRat.ofInt 0
+def ExactRat.one  : ExactRat := ExactRat.ofInt 1
+
+/-- Exact rational integer power `a^k`. -/
+def ExactRat.pow (a : ExactRat) : Nat → ExactRat
+  | 0     => ExactRat.one
+  | k + 1 => ExactRat.mul (a.pow k) a
+
+/-- Reduce an `ExactRat` by `gcd(|num|, den)` for compact exact arithmetic without changing value. -/
+def ExactRat.reduce (a : ExactRat) : ExactRat :=
+  let g := Nat.gcd a.num.natAbs a.den
+  if hg : 0 < g then
+    { num    := a.num.tdiv (g : Int)
+      den    := a.den / g
+      denPos := by
+        have hdiv : g ∣ a.den := Nat.gcd_dvd_right _ _
+        have hle : g ≤ a.den := Nat.le_of_dvd a.denPos hdiv
+        exact Nat.div_pos hle hg }
+  else a
+
+/-- Exact rational division `a / b` when `0 < b.num`. -/
+def ExactRat.divPos (a b : ExactRat) (hb : 0 < b.num) : ExactRat :=
+  { num    := a.num * (b.den : Int)
+    den    := a.den * b.num.toNat
+    denPos := Nat.mul_pos a.denPos (by omega) }
+
+theorem ExactRat.equiv_refl (a : ExactRat) : a.equiv a := rfl
+
+theorem ExactRat.equiv_symm {a b : ExactRat} (h : a.equiv b) : b.equiv a := h.symm
+
+theorem ExactRat.equiv_trans {a b c : ExactRat} (hab : a.equiv b) (hbc : b.equiv c) : a.equiv c := by
+  unfold ExactRat.equiv at *
+  have hb : (b.den : Int) ≠ 0 := by have := b.denPos; omega
+  apply Int.eq_of_mul_eq_mul_right hb
+  grind
+
+theorem ExactRat.reduce_equiv (a : ExactRat) : a.reduce.equiv a := by
+  unfold ExactRat.reduce ExactRat.equiv
+  dsimp only
+  by_cases hg : 0 < a.num.natAbs.gcd a.den
+  · simp only [hg, ↓reduceDIte]
+    let g := Nat.gcd a.num.natAbs a.den
+    have hd1 : g ∣ a.num.natAbs := Nat.gcd_dvd_left _ _
+    have hd2 : g ∣ a.den := Nat.gcd_dvd_right _ _
+    have hden_eq : (a.den / g) * g = a.den := Nat.div_mul_cancel hd2
+    have hnum_eq : a.num.tdiv (g : Int) * (g : Int) = a.num := by
+      rcases hd1 with ⟨q, hq⟩
+      cases hn : a.num with
+      | ofNat m =>
+        simp only [hn] at hq
+        have hq' : m = g * q := hq
+        have hdiv : m / g = q := by rw [hq', Nat.mul_div_cancel_left q hg]
+        change ((m / g : Nat) : Int) * (g : Int) = (m : Int)
+        rw [hdiv, ← Int.natCast_mul, Nat.mul_comm, ← hq']
+      | negSucc m =>
+        simp only [hn] at hq
+        have hq' : m + 1 = g * q := hq
+        have hdiv : (m + 1) / g = q := by rw [hq', Nat.mul_div_cancel_left q hg]
+        change (-(((m + 1) / g : Nat) : Int)) * (g : Int) = Int.negSucc m
+        rw [hdiv, Int.neg_mul, ← Int.natCast_mul, Nat.mul_comm, ← hq']
+        omega
+    have hgne : (g : Int) ≠ 0 := by omega
+    apply Int.eq_of_mul_eq_mul_right hgne
+    have hden_int : ((a.den / g : Nat) : Int) * (g : Int) = (a.den : Int) := by
+      rw [← Int.natCast_mul, hden_eq]
+    grind
+  · simp only [hg, ↓reduceDIte]
+
+theorem ExactRat.mul_equiv {a₁ a₂ b₁ b₂ : ExactRat} (ha : a₁.equiv a₂) (hb : b₁.equiv b₂) :
+    (a₁.mul b₁).equiv (a₂.mul b₂) := by
+  unfold ExactRat.equiv ExactRat.mul at *; dsimp only; simp only [Int.natCast_mul]; grind
+
+theorem ExactRat.add_equiv {a₁ a₂ b₁ b₂ : ExactRat} (ha : a₁.equiv a₂) (hb : b₁.equiv b₂) :
+    (a₁.add b₁).equiv (a₂.add b₂) := by
+  unfold ExactRat.equiv ExactRat.add at *; dsimp only; simp only [Int.natCast_mul]; grind
+
+theorem ExactRat.sub_equiv {a₁ a₂ b₁ b₂ : ExactRat} (ha : a₁.equiv a₂) (hb : b₁.equiv b₂) :
+    (a₁.sub b₁).equiv (a₂.sub b₂) := by
+  unfold ExactRat.equiv ExactRat.sub ExactRat.add ExactRat.neg at *; dsimp only; simp only [Int.natCast_mul]; grind
+
+theorem ExactRat.mul_comm_equiv (a b : ExactRat) : (a.mul b).equiv (b.mul a) := by
+  unfold ExactRat.equiv ExactRat.mul; dsimp only; simp only [Int.natCast_mul]; grind
+
+theorem ExactRat.mul_assoc_equiv (a b c : ExactRat) :
+    ((a.mul b).mul c).equiv (a.mul (b.mul c)) := by
+  unfold ExactRat.equiv ExactRat.mul; dsimp only; simp only [Int.natCast_mul]; grind
+
+theorem ExactRat.one_mul_equiv (a : ExactRat) : (ExactRat.one.mul a).equiv a := by
+  unfold ExactRat.equiv ExactRat.mul ExactRat.one ExactRat.ofInt; dsimp only; simp only [Int.natCast_mul]; grind
+
+theorem ExactRat.mul_one_equiv (a : ExactRat) : (a.mul ExactRat.one).equiv a := by
+  unfold ExactRat.equiv ExactRat.mul ExactRat.one ExactRat.ofInt; dsimp only; simp only [Int.natCast_mul]; grind
+
+theorem ExactRat.zero_mul_equiv (a : ExactRat) : (ExactRat.zero.mul a).equiv ExactRat.zero := by
+  unfold ExactRat.equiv ExactRat.mul ExactRat.zero ExactRat.ofInt; dsimp only; simp only [Int.natCast_mul]; grind
+
+theorem ExactRat.add_zero_equiv (a : ExactRat) : (a.add ExactRat.zero).equiv a := by
+  unfold ExactRat.equiv ExactRat.add ExactRat.zero ExactRat.ofInt; dsimp only; simp only [Int.natCast_mul]; grind
+
+theorem ExactRat.divPos_mul_equiv (a b c : ExactRat) (hc : 0 < c.num) :
+    ((a.divPos c hc).mul b).equiv ((a.mul b).divPos c hc) := by
+  unfold ExactRat.equiv ExactRat.divPos ExactRat.mul; dsimp only; simp only [Int.natCast_mul]; grind
+
+theorem ExactRat.divPos_equiv_congr {a₁ a₂ c : ExactRat} (hc : 0 < c.num) (ha : a₁.equiv a₂) :
+    (a₁.divPos c hc).equiv (a₂.divPos c hc) := by
+  unfold ExactRat.equiv ExactRat.divPos at *; dsimp only; simp only [Int.natCast_mul]; grind
+
+theorem ExactRat.pow_equiv {a b : ExactRat} (h : a.equiv b) : ∀ n : Nat, (a.pow n).equiv (b.pow n)
+  | 0     => ExactRat.equiv_refl _
+  | k + 1 => ExactRat.mul_equiv (ExactRat.pow_equiv h k) h
+
+theorem ExactRat.pow_add_equiv (a : ExactRat) (m : Nat) :
+    ∀ n : Nat, (a.pow (m + n)).equiv ((a.pow m).mul (a.pow n))
+  | 0     => ExactRat.equiv_symm (ExactRat.mul_one_equiv (a.pow m))
+  | k + 1 =>
+    ExactRat.equiv_trans
+      (ExactRat.mul_equiv (ExactRat.pow_add_equiv a m k) (ExactRat.equiv_refl a))
+      (ExactRat.mul_assoc_equiv (a.pow m) (a.pow k) a)
 
 theorem ExactRat.le_refl (a : ExactRat) : a.le a :=
   Int.le_refl _
@@ -85,6 +217,152 @@ theorem ExactRat.le_trans {a b c : ExactRat} (hab : a.le b) (hbc : b.le c) : a.l
     rw [Int.mul_assoc, Int.mul_comm (b.den : Int) (a.den : Int), ← Int.mul_assoc]
   rw [hL, hR] at h3
   exact Int.le_of_mul_le_mul_right h3 hb
+
+theorem ExactRat.le_of_equiv {a b : ExactRat} (h : a.equiv b) : a.le b :=
+  Int.le_of_eq h
+
+theorem ExactRat.le_of_le_equiv_right {a b c : ExactRat} (hab : a.le b) (hbc : b.equiv c) : a.le c :=
+  ExactRat.le_trans hab (ExactRat.le_of_equiv hbc)
+
+theorem ExactRat.le_of_equiv_left {a b c : ExactRat} (hab : a.equiv b) (hbc : b.le c) : a.le c :=
+  ExactRat.le_trans (ExactRat.le_of_equiv hab) hbc
+
+theorem ExactRat.nonneg_iff (a : ExactRat) : ExactRat.zero.le a ↔ 0 ≤ a.num := by
+  unfold ExactRat.le ExactRat.zero ExactRat.ofInt; dsimp only; omega
+
+theorem ExactRat.pos_iff (a : ExactRat) : ExactRat.zero.lt a ↔ 0 < a.num := by
+  unfold ExactRat.lt ExactRat.zero ExactRat.ofInt; dsimp only; omega
+
+theorem ExactRat.add_le_add {a b c d : ExactRat} (hab : a.le b) (hcd : c.le d) :
+    (a.add c).le (b.add d) := by
+  unfold ExactRat.le ExactRat.add at *; dsimp only; simp only [Int.natCast_mul]
+  have ha : (0 : Int) < (a.den : Int) := by have := a.denPos; omega
+  have hb : (0 : Int) < (b.den : Int) := by have := b.denPos; omega
+  have hc : (0 : Int) < (c.den : Int) := by have := c.denPos; omega
+  have hd : (0 : Int) < (d.den : Int) := by have := d.denPos; omega
+  have h1 : a.num * (b.den : Int) * ((c.den : Int) * (d.den : Int)) ≤
+            b.num * (a.den : Int) * ((c.den : Int) * (d.den : Int)) :=
+    Int.mul_le_mul_of_nonneg_right hab (Int.mul_nonneg (Int.le_of_lt hc) (Int.le_of_lt hd))
+  have h2 : c.num * (d.den : Int) * ((a.den : Int) * (b.den : Int)) ≤
+            d.num * (c.den : Int) * ((a.den : Int) * (b.den : Int)) :=
+    Int.mul_le_mul_of_nonneg_right hcd (Int.mul_nonneg (Int.le_of_lt ha) (Int.le_of_lt hb))
+  grind
+
+theorem ExactRat.mul_le_mul_of_nonneg_left {a b c : ExactRat}
+    (hab : a.le b) (hc : ExactRat.zero.le c) : (c.mul a).le (c.mul b) := by
+  unfold ExactRat.le ExactRat.mul at *; dsimp only; simp only [Int.natCast_mul]
+  have hcn : 0 ≤ c.num := (ExactRat.nonneg_iff c).mp hc
+  have hcd : (0 : Int) < (c.den : Int) := by have := c.denPos; omega
+  have h1 := Int.mul_le_mul_of_nonneg_left hab (Int.mul_nonneg hcn (Int.le_of_lt hcd))
+  grind
+
+theorem ExactRat.mul_le_mul_of_nonneg_right {a b c : ExactRat}
+    (hab : a.le b) (hc : ExactRat.zero.le c) : (a.mul c).le (b.mul c) :=
+  ExactRat.le_of_equiv_left (ExactRat.mul_comm_equiv a c)
+    (ExactRat.le_of_le_equiv_right (ExactRat.mul_le_mul_of_nonneg_left hab hc) (ExactRat.mul_comm_equiv c b))
+
+theorem ExactRat.zero_le_mul {a b : ExactRat} (ha : ExactRat.zero.le a) (hb : ExactRat.zero.le b) :
+    ExactRat.zero.le (a.mul b) := by
+  rw [ExactRat.nonneg_iff] at ha hb ⊢
+  exact Int.mul_nonneg ha hb
+
+theorem ExactRat.zero_lt_mul {a b : ExactRat} (ha : ExactRat.zero.lt a) (hb : ExactRat.zero.lt b) :
+    ExactRat.zero.lt (a.mul b) := by
+  rw [ExactRat.pos_iff] at ha hb ⊢
+  exact Int.mul_pos ha hb
+
+theorem ExactRat.pow_nonneg {a : ExactRat} (ha : ExactRat.zero.le a) : ∀ k : Nat, ExactRat.zero.le (a.pow k)
+  | 0     => by unfold ExactRat.pow; rw [ExactRat.nonneg_iff]; change 0 ≤ (1 : Int); omega
+  | k + 1 => ExactRat.zero_le_mul (ExactRat.pow_nonneg ha k) ha
+
+theorem ExactRat.pow_pos {a : ExactRat} (ha : ExactRat.zero.lt a) : ∀ k : Nat, ExactRat.zero.lt (a.pow k)
+  | 0     => by unfold ExactRat.pow; rw [ExactRat.pos_iff]; change 0 < (1 : Int); omega
+  | k + 1 => ExactRat.zero_lt_mul (ExactRat.pow_pos ha k) ha
+
+theorem ExactRat.pow_le_one {a : ExactRat} (ha0 : ExactRat.zero.le a) (ha1 : a.le ExactRat.one) :
+    ∀ k : Nat, (a.pow k).le ExactRat.one
+  | 0     => ExactRat.le_refl _
+  | k + 1 =>
+    ExactRat.le_trans
+      (ExactRat.mul_le_mul_of_nonneg_right (ExactRat.pow_le_one ha0 ha1 k) ha0)
+      (ExactRat.le_of_equiv_left (ExactRat.one_mul_equiv a) ha1)
+
+theorem ExactRat.pow_mono {a b : ExactRat} (ha0 : ExactRat.zero.le a) (hab : a.le b) :
+    ∀ k : Nat, (a.pow k).le (b.pow k)
+  | 0     => ExactRat.le_refl _
+  | k + 1 =>
+    have hb0 : ExactRat.zero.le b := ExactRat.le_trans ha0 hab
+    ExactRat.le_trans
+      (ExactRat.mul_le_mul_of_nonneg_right (ExactRat.pow_mono ha0 hab k) ha0)
+      (ExactRat.mul_le_mul_of_nonneg_left hab (ExactRat.pow_nonneg hb0 k))
+
+/-- Fast exact binary exponentiation with `gcd` reduction (provably `equiv` to `ExactRat.pow`). -/
+def ExactRat.powFastAux : Nat → ExactRat → ExactRat → Nat → ExactRat
+  | 0,        acc, _,    _ => acc
+  | fuel + 1, acc, base, e =>
+    if e = 0 then acc
+    else
+      let acc' := if e % 2 = 1 then (acc.mul base).reduce else acc
+      let base' := (base.mul base).reduce
+      ExactRat.powFastAux fuel acc' base' (e / 2)
+
+def ExactRat.powFast (a : ExactRat) (e : Nat) : ExactRat :=
+  ExactRat.powFastAux (e + 1) ExactRat.one a.reduce e
+
+private theorem ExactRat.powFastAux_equiv :
+    ∀ (fuel : Nat) (acc base : ExactRat) (e : Nat),
+      e < fuel → (ExactRat.powFastAux fuel acc base e).equiv (acc.mul (base.pow e))
+  | 0, _, _, _, h => by omega
+  | fuel + 1, acc, base, e, hlt => by
+    unfold ExactRat.powFastAux
+    by_cases he : e = 0
+    · subst he
+      simp only [↓reduceIte]
+      exact ExactRat.equiv_symm (ExactRat.mul_one_equiv acc)
+    · simp only [he, ↓reduceIte]
+      have hdiv_lt : e / 2 < fuel := by omega
+      have ih := ExactRat.powFastAux_equiv fuel
+        (if e % 2 = 1 then (acc.mul base).reduce else acc)
+        (base.mul base).reduce (e / 2) hdiv_lt
+      have hbase_sq : ∀ k : Nat, (((base.mul base).reduce).pow k).equiv (base.pow (2 * k)) := by
+        intro k
+        induction k with
+        | zero => exact ExactRat.equiv_refl _
+        | succ r ihr =>
+          have h1 : (((base.mul base).reduce).pow (r + 1)).equiv ((base.pow (2 * r)).mul (base.mul base)) :=
+            ExactRat.mul_equiv ihr (ExactRat.reduce_equiv _)
+          have h2 : (base.pow (2 * r + 2)).equiv ((base.pow (2 * r)).mul (base.pow 2)) :=
+            ExactRat.pow_add_equiv base (2 * r) 2
+          have hsq : (base.pow 2).equiv (base.mul base) :=
+            ExactRat.mul_equiv (ExactRat.one_mul_equiv base) (ExactRat.equiv_refl base)
+          have hidx : 2 * (r + 1) = 2 * r + 2 := by omega
+          rw [hidx]
+          exact ExactRat.equiv_trans h1
+            (ExactRat.equiv_trans (ExactRat.mul_equiv (ExactRat.equiv_refl _) hsq.symm) h2.symm)
+      apply ExactRat.equiv_trans ih
+      by_cases hmod : e % 2 = 1
+      · simp only [hmod, ↓reduceIte]
+        have heq : e = 2 * (e / 2) + 1 := by omega
+        have h1 : ((acc.mul base).reduce.mul (((base.mul base).reduce).pow (e / 2))).equiv
+            ((acc.mul base).mul (base.pow (2 * (e / 2)))) :=
+          ExactRat.mul_equiv (ExactRat.reduce_equiv _) (hbase_sq (e / 2))
+        have h2 : ((acc.mul base).mul (base.pow (2 * (e / 2)))).equiv
+            (acc.mul ((base.pow (2 * (e / 2))).mul base)) :=
+          ExactRat.equiv_trans (ExactRat.mul_assoc_equiv _ _ _)
+            (ExactRat.mul_equiv (ExactRat.equiv_refl acc) (ExactRat.mul_comm_equiv _ _))
+        conv => rhs; rw [heq]
+        exact ExactRat.equiv_trans h1 h2
+      · simp only [hmod, ↓reduceIte]
+        have heq : e = 2 * (e / 2) := by omega
+        conv => rhs; rw [heq]
+        exact ExactRat.mul_equiv (ExactRat.equiv_refl acc) (hbase_sq (e / 2))
+
+theorem ExactRat.powFast_equiv (a : ExactRat) (e : Nat) :
+    (a.powFast e).equiv (a.pow e) := by
+  unfold ExactRat.powFast
+  have h1 := ExactRat.powFastAux_equiv (e + 1) ExactRat.one a.reduce e (Nat.lt_succ_self e)
+  exact ExactRat.equiv_trans h1
+    (ExactRat.equiv_trans (ExactRat.one_mul_equiv _) (ExactRat.pow_equiv (ExactRat.reduce_equiv a) e))
 
 theorem ExactRat.ofInt_le_iff (x y : Int) :
     (ExactRat.ofInt x).le (ExactRat.ofInt y) ↔ x ≤ y := by
@@ -1068,17 +1346,668 @@ theorem trotterEnergyScaled_clusterFlip_eq_delta {P n : Nat} (hP : 0 < P)
     rw [← Int.mul_sub, hcl]
   omega
 
-/-- Float-free exact rational Glauber/Metropolis acceptance test driven by 64-bit entropy `u`.
-    Always accepts `dEScaled ≤ 0`; for `dEScaled > 0`, accepts with exact rational probability
-    `1 / (1 + (betaNum / betaDen) * (dEScaled / (P * gammaDen)))`. -/
+/-! ## Exact Float-Free Metropolis-Hastings (`min(1, e^(-βΔE))`) & Boltzmann Detailed Balance -/
+
+/-- Exact factorial `n!` for alternating Taylor bounds of `e^(-s)` (`s ∈ [0, 1]`). -/
+def isingFact : Nat → Nat
+  | 0     => 1
+  | n + 1 => (n + 1) * isingFact n
+
+theorem isingFact_pos : ∀ n : Nat, 0 < isingFact n
+  | 0     => Nat.zero_lt_one
+  | n + 1 => Nat.mul_pos (Nat.succ_pos n) (isingFact_pos n)
+
+/-- Exact `j`-th term `s^j / j!` of the alternating Taylor series for `e^(-s)`. -/
+def expNegTerm (s : ExactRat) (j : Nat) : ExactRat :=
+  (s.pow j).mul ⟨1, isingFact j, isingFact_pos j⟩
+
+/-- Exact alternating Taylor partial sum `S_m(s) = ∑_{j=0}^{m} (-1)^j s^j / j!`. -/
+def expNegSum (s : ExactRat) : Nat → ExactRat
+  | 0     => ExactRat.one
+  | j + 1 =>
+    if (j + 1) % 2 == 0 then
+      (expNegSum s j).add (expNegTerm s (j + 1))
+    else
+      (expNegSum s j).sub (expNegTerm s (j + 1))
+
+/-- Exact rational lower bound `S_{2k+1}(s) ≤ e^(-s)` for any `s ∈ [0, 1]`. -/
+def expNegLo (s : ExactRat) (k : Nat) : ExactRat :=
+  expNegSum s (2 * k + 1)
+
+/-- Exact rational upper bound `e^(-s) ≤ S_{2k}(s)` for any `s ∈ [0, 1]`. -/
+def expNegHi (s : ExactRat) (k : Nat) : ExactRat :=
+  expNegSum s (2 * k)
+
+theorem expNegTerm_nonneg {s : ExactRat} (hs0 : ExactRat.zero.le s) (j : Nat) :
+    ExactRat.zero.le (expNegTerm s j) :=
+  ExactRat.zero_le_mul (ExactRat.pow_nonneg hs0 j)
+    (by rw [ExactRat.nonneg_iff]; change 0 ≤ (1 : Int); omega)
+
+theorem expNegTerm_antitone {s : ExactRat} (hs0 : ExactRat.zero.le s) (hs1 : s.le ExactRat.one) (j : Nat) :
+    (expNegTerm s (j + 1)).le (expNegTerm s j) := by
+  unfold expNegTerm
+  have hfact : (⟨1, isingFact (j + 1), isingFact_pos (j + 1)⟩ : ExactRat).le
+               ⟨1, isingFact j, isingFact_pos j⟩ := by
+    change (1 : Int) * (isingFact j : Int) ≤ (1 : Int) * (isingFact (j + 1) : Int)
+    have hfs : isingFact (j + 1) = (j + 1) * isingFact j := rfl
+    have hmul : isingFact j ≤ (j + 1) * isingFact j := Nat.le_mul_of_pos_left _ (Nat.succ_pos j)
+    rw [hfs]; omega
+  have hpow : (s.pow (j + 1)).le (s.pow j) :=
+    ExactRat.le_of_le_equiv_right
+      (ExactRat.mul_le_mul_of_nonneg_left hs1 (ExactRat.pow_nonneg hs0 j))
+      (ExactRat.mul_one_equiv (s.pow j))
+  exact ExactRat.le_trans
+    (ExactRat.mul_le_mul_of_nonneg_right hpow (by rw [ExactRat.nonneg_iff]; change 0 ≤ (1 : Int); omega))
+    (ExactRat.mul_le_mul_of_nonneg_left hfact (ExactRat.pow_nonneg hs0 j))
+
+theorem expNegLo_le_expNegHi {s : ExactRat} (hs0 : ExactRat.zero.le s) (k : Nat) :
+    (expNegLo s k).le (expNegHi s k) := by
+  unfold expNegLo expNegHi
+  have hstep : expNegSum s (2 * k + 1) = (expNegSum s (2 * k)).sub (expNegTerm s (2 * k + 1)) := by
+    change (if (2 * k + 1) % 2 == 0 then _ else _) = _
+    have hodd : (2 * k + 1) % 2 = 1 := by omega
+    simp [hodd]
+  rw [hstep]
+  have hnn := expNegTerm_nonneg hs0 (2 * k + 1)
+  have hneg : (expNegTerm s (2 * k + 1)).neg.le ExactRat.zero := by
+    rw [ExactRat.nonneg_iff] at hnn
+    unfold ExactRat.le ExactRat.neg ExactRat.zero ExactRat.ofInt; dsimp only; omega
+  exact ExactRat.le_of_le_equiv_right
+    (ExactRat.add_le_add (ExactRat.le_refl _) hneg)
+    (ExactRat.add_zero_equiv _)
+
+theorem expNegLo_mono {s : ExactRat} (hs0 : ExactRat.zero.le s) (hs1 : s.le ExactRat.one) (k : Nat) :
+    (expNegLo s k).le (expNegLo s (k + 1)) := by
+  unfold expNegLo
+  have h1 : expNegSum s (2 * (k + 1) + 1) =
+      ((expNegSum s (2 * k + 1)).add (expNegTerm s (2 * k + 2))).sub (expNegTerm s (2 * k + 3)) := by
+    have hidx : 2 * (k + 1) + 1 = (2 * k + 2) + 1 := by omega
+    rw [hidx]
+    have hs1 : expNegSum s ((2 * k + 2) + 1) = (expNegSum s (2 * k + 2)).sub (expNegTerm s (2 * k + 3)) := by
+      change (if (2 * k + 2 + 1) % 2 == 0 then _ else _) = _
+      have : (2 * k + 2 + 1) % 2 = 1 := by omega
+      simp [this]
+    have hs2 : expNegSum s (2 * k + 2) = (expNegSum s (2 * k + 1)).add (expNegTerm s (2 * k + 2)) := by
+      change (if (2 * k + 1 + 1) % 2 == 0 then _ else _) = _
+      have : (2 * k + 1 + 1) % 2 = 0 := by omega
+      simp [this]
+    rw [hs1, hs2]
+  rw [h1]
+  have hanti := expNegTerm_antitone hs0 hs1 (2 * k + 2)
+  have hidx23 : 2 * k + 2 + 1 = 2 * k + 3 := by omega
+  rw [hidx23] at hanti
+  have hdiff : ExactRat.zero.le ((expNegTerm s (2 * k + 2)).sub (expNegTerm s (2 * k + 3))) := by
+    unfold ExactRat.le at hanti
+    unfold ExactRat.le ExactRat.zero ExactRat.ofInt ExactRat.sub ExactRat.add ExactRat.neg
+    dsimp only at hanti ⊢
+    simp only [Int.neg_mul]
+    omega
+  have hrearr : ((expNegSum s (2 * k + 1)).add ((expNegTerm s (2 * k + 2)).sub (expNegTerm s (2 * k + 3)))).equiv
+      (((expNegSum s (2 * k + 1)).add (expNegTerm s (2 * k + 2))).sub (expNegTerm s (2 * k + 3))) := by
+    unfold ExactRat.equiv ExactRat.sub ExactRat.add ExactRat.neg; dsimp only; simp only [Int.natCast_mul]; grind
+  exact ExactRat.le_of_equiv_left (ExactRat.add_zero_equiv _).symm
+    (ExactRat.le_of_le_equiv_right (ExactRat.add_le_add (ExactRat.le_refl _) hdiff) hrearr)
+
+theorem expNegHi_anti {s : ExactRat} (hs0 : ExactRat.zero.le s) (hs1 : s.le ExactRat.one) (k : Nat) :
+    (expNegHi s (k + 1)).le (expNegHi s k) := by
+  unfold expNegHi
+  have h1 : expNegSum s (2 * (k + 1)) =
+      ((expNegSum s (2 * k)).sub (expNegTerm s (2 * k + 1))).add (expNegTerm s (2 * k + 2)) := by
+    have hidx : 2 * (k + 1) = (2 * k + 1) + 1 := by omega
+    rw [hidx]
+    have hs1 : expNegSum s ((2 * k + 1) + 1) = (expNegSum s (2 * k + 1)).add (expNegTerm s (2 * k + 2)) := by
+      change (if (2 * k + 1 + 1) % 2 == 0 then _ else _) = _
+      have : (2 * k + 1 + 1) % 2 = 0 := by omega
+      simp [this]
+    have hs2 : expNegSum s (2 * k + 1) = (expNegSum s (2 * k)).sub (expNegTerm s (2 * k + 1)) := by
+      change (if (2 * k + 1) % 2 == 0 then _ else _) = _
+      have : (2 * k + 1) % 2 = 1 := by omega
+      simp [this]
+    rw [hs1, hs2]
+  rw [h1]
+  have hanti := expNegTerm_antitone hs0 hs1 (2 * k + 1)
+  have hidx12 : 2 * k + 1 + 1 = 2 * k + 2 := by omega
+  rw [hidx12] at hanti
+  have hdiff : ((expNegTerm s (2 * k + 1)).neg.add (expNegTerm s (2 * k + 2))).le ExactRat.zero := by
+    unfold ExactRat.le at hanti
+    unfold ExactRat.le ExactRat.zero ExactRat.ofInt ExactRat.add ExactRat.neg
+    dsimp only at hanti ⊢
+    simp only [Int.neg_mul]
+    omega
+  have hrearr : (((expNegSum s (2 * k)).sub (expNegTerm s (2 * k + 1))).add (expNegTerm s (2 * k + 2))).equiv
+      ((expNegSum s (2 * k)).add ((expNegTerm s (2 * k + 1)).neg.add (expNegTerm s (2 * k + 2)))) := by
+    unfold ExactRat.equiv ExactRat.sub ExactRat.add ExactRat.neg; dsimp only; simp only [Int.natCast_mul]; grind
+  exact ExactRat.le_of_equiv_left hrearr
+    (ExactRat.le_of_le_equiv_right (ExactRat.add_le_add (ExactRat.le_refl _) hdiff) (ExactRat.add_zero_equiv _))
+
+theorem expNegLo_mono_le {s : ExactRat} (hs0 : ExactRat.zero.le s) (hs1 : s.le ExactRat.one)
+    {k m : Nat} (hkm : k ≤ m) : (expNegLo s k).le (expNegLo s m) := by
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le hkm
+  induction d with
+  | zero => exact ExactRat.le_refl _
+  | succ r ihr => exact ExactRat.le_trans (ihr (by omega)) (expNegLo_mono hs0 hs1 (k + r))
+
+theorem expNegHi_anti_le {s : ExactRat} (hs0 : ExactRat.zero.le s) (hs1 : s.le ExactRat.one)
+    {k m : Nat} (hkm : k ≤ m) : (expNegHi s m).le (expNegHi s k) := by
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le hkm
+  induction d with
+  | zero => exact ExactRat.le_refl _
+  | succ r ihr => exact ExactRat.le_trans (expNegHi_anti hs0 hs1 (k + r)) (ihr (by omega))
+
+theorem expNegLo_nonneg {s : ExactRat} (hs0 : ExactRat.zero.le s) (hs1 : s.le ExactRat.one) (k : Nat) :
+    ExactRat.zero.le (expNegLo s k) := by
+  have h0 : ExactRat.zero.le (expNegLo s 0) := by
+    change ExactRat.zero.le (ExactRat.one.sub ((ExactRat.one.mul s).mul ⟨1, 1, by decide⟩))
+    unfold ExactRat.le ExactRat.one ExactRat.ofInt at hs1
+    unfold ExactRat.le ExactRat.zero ExactRat.one ExactRat.ofInt ExactRat.sub ExactRat.add ExactRat.neg ExactRat.mul
+    dsimp only at hs1 ⊢; simp only [Int.natCast_mul]; grind
+  exact ExactRat.le_trans h0 (expNegLo_mono_le hs0 hs1 (Nat.zero_le k))
+
+theorem expNegHi_le_one {s : ExactRat} (hs0 : ExactRat.zero.le s) (hs1 : s.le ExactRat.one) (k : Nat) :
+    (expNegHi s k).le ExactRat.one :=
+  expNegHi_anti_le hs0 hs1 (Nat.zero_le k)
+
+/-- Strictly positive lower bound `1/3 ≤ expNegLo s (k + 1)` for EVERY `s ∈ [0, 1]` and `k : Nat`
+    via the exact algebraic factorization `6·S_3(s) - 2 = (1 - s)·(3 + (1 - s)²) ≥ 0`! -/
+theorem expNegLo_succ_pos {s : ExactRat} (hs0 : ExactRat.zero.le s) (hs1 : s.le ExactRat.one) (k : Nat) :
+    ExactRat.zero.lt (expNegLo s (k + 1)) := by
+  have h1_3 : (⟨1, 3, by decide⟩ : ExactRat).le (expNegLo s 1) := by
+    change (⟨1, 3, by decide⟩ : ExactRat).le
+      ((((ExactRat.one.sub ((ExactRat.one.mul s).mul ⟨1, 1, by decide⟩)).add
+         (((ExactRat.one.mul s).mul s).mul ⟨1, 2, by decide⟩)).sub
+         ((((ExactRat.one.mul s).mul s).mul s).mul ⟨1, 6, by decide⟩)))
+    have hsn : 0 ≤ s.num := (ExactRat.nonneg_iff s).mp hs0
+    unfold ExactRat.le ExactRat.one ExactRat.ofInt at hs1
+    unfold ExactRat.le ExactRat.one ExactRat.ofInt ExactRat.sub ExactRat.add ExactRat.neg ExactRat.mul
+    dsimp only at hs1 ⊢
+    simp only [Int.natCast_mul]
+    have hsd : 0 < (s.den : Int) := by have := s.denPos; omega
+    have hle : s.num ≤ (s.den : Int) := by omega
+    have hfac : 0 ≤ ((s.den : Int) - s.num) * (3 * (s.den : Int) * (s.den : Int) +
+        ((s.den : Int) - s.num) * ((s.den : Int) - s.num)) :=
+      Int.mul_nonneg (by omega)
+        (Int.add_nonneg
+          (Int.mul_nonneg (Int.mul_nonneg (by omega) (Int.le_of_lt hsd)) (Int.le_of_lt hsd))
+          (Int.mul_nonneg (by omega) (by omega)))
+    have hcube : 0 ≤ ((s.den : Int) * (s.den : Int) * (s.den : Int)) :=
+      Int.mul_nonneg (Int.mul_nonneg (Int.le_of_lt hsd) (Int.le_of_lt hsd)) (Int.le_of_lt hsd)
+    have hbig := Int.mul_nonneg hfac hcube
+    -- Cross-multiplied difference equals `2 * s.den^3 * (s.den - s.num) * (3*s.den^2 + (s.den - s.num)^2) ≥ 0`
+    have hpoly : 4 * (s.den : Int) * (s.den : Int) * (s.den : Int) -
+        6 * s.num * (s.den : Int) * (s.den : Int) +
+        3 * s.num * s.num * (s.den : Int) -
+        s.num * s.num * s.num =
+        ((s.den : Int) - s.num) * (3 * (s.den : Int) * (s.den : Int) +
+          ((s.den : Int) - s.num) * ((s.den : Int) - s.num)) := by grind
+    grind
+  have hge := ExactRat.le_trans h1_3 (expNegLo_mono_le hs0 hs1 (by omega : 1 ≤ k + 1))
+  unfold ExactRat.le at hge
+  unfold ExactRat.lt ExactRat.zero ExactRat.ofInt; dsimp only at hge ⊢
+  have hd : 0 < ((expNegLo s (k + 1)).den : Int) := by have := (expNegLo s (k + 1)).denPos; omega
+  omega
+
+/-- Exact rational error bound: `expNegHi s k - expNegLo s k ≤ 1 / (2k + 1)!`. -/
+theorem expNegHi_sub_expNegLo_le {s : ExactRat} (hs0 : ExactRat.zero.le s) (hs1 : s.le ExactRat.one) (k : Nat) :
+    ((expNegHi s k).sub (expNegLo s k)).le ⟨1, isingFact (2 * k + 1), isingFact_pos (2 * k + 1)⟩ := by
+  unfold expNegHi expNegLo
+  have hstep : expNegSum s (2 * k + 1) = (expNegSum s (2 * k)).sub (expNegTerm s (2 * k + 1)) := by
+    change (if (2 * k + 1) % 2 == 0 then _ else _) = _
+    have : (2 * k + 1) % 2 = 1 := by omega
+    simp [this]
+  rw [hstep]
+  have hdiff : ((expNegSum s (2 * k)).sub ((expNegSum s (2 * k)).sub (expNegTerm s (2 * k + 1)))).equiv
+      (expNegTerm s (2 * k + 1)) := by
+    unfold ExactRat.equiv ExactRat.sub ExactRat.add ExactRat.neg; dsimp only; simp only [Int.natCast_mul]; grind
+  apply ExactRat.le_of_equiv_left hdiff
+  unfold expNegTerm
+  exact ExactRat.le_of_le_equiv_right
+    (ExactRat.mul_le_mul_of_nonneg_right (ExactRat.pow_le_one hs0 hs1 (2 * k + 1))
+      (by rw [ExactRat.nonneg_iff]; change 0 ≤ (1 : Int); omega))
+    (ExactRat.one_mul_equiv _)
+
+/-- Unit-step rational `1 / D ∈ (0, 1]` for any positive denominator `0 < D`. -/
+def unitStepRat (D : Nat) (hD : 0 < D) : ExactRat :=
+  { num := 1, den := D, denPos := hD }
+
+theorem unitStepRat_bounds (D : Nat) (hD : 0 < D) :
+    ExactRat.zero.le (unitStepRat D hD) ∧ (unitStepRat D hD).le ExactRat.one := by
+  unfold ExactRat.le unitStepRat ExactRat.zero ExactRat.one ExactRat.ofInt; dsimp only; omega
+
+/-- Exact rational lower bound for `e^(-N / D) = (e^(-1 / D))^N` at Taylor precision `k`. -/
+def expNegScaledLo (D : Nat) (hD : 0 < D) (N k : Nat) : ExactRat :=
+  (expNegLo (unitStepRat D hD) k).pow N
+
+/-- Exact rational upper bound for `e^(-N / D) = (e^(-1 / D))^N` at Taylor precision `k`. -/
+def expNegScaledHi (D : Nat) (hD : 0 < D) (N k : Nat) : ExactRat :=
+  (expNegHi (unitStepRat D hD) k).pow N
+
+/-- Fast reduced-fraction lower bound for `e^(-N / D)` (provably `equiv` to `expNegScaledLo`). -/
+def expNegScaledLoFast (D : Nat) (hD : 0 < D) (N k : Nat) : ExactRat :=
+  (expNegLo (unitStepRat D hD) k).powFast N
+
+/-- Fast reduced-fraction upper bound for `e^(-N / D)` (provably `equiv` to `expNegScaledHi`). -/
+def expNegScaledHiFast (D : Nat) (hD : 0 < D) (N k : Nat) : ExactRat :=
+  (expNegHi (unitStepRat D hD) k).powFast N
+
+theorem expNegScaledLoFast_equiv (D : Nat) (hD : 0 < D) (N k : Nat) :
+    (expNegScaledLoFast D hD N k).equiv (expNegScaledLo D hD N k) :=
+  ExactRat.powFast_equiv _ N
+
+theorem expNegScaledHiFast_equiv (D : Nat) (hD : 0 < D) (N k : Nat) :
+    (expNegScaledHiFast D hD N k).equiv (expNegScaledHi D hD N k) :=
+  ExactRat.powFast_equiv _ N
+
+theorem expNegScaled_sandwich (D : Nat) (hD : 0 < D) (N k : Nat) :
+    ExactRat.zero.le (expNegScaledLo D hD N k) ∧
+    (expNegScaledLo D hD N k).le (expNegScaledHi D hD N k) ∧
+    (expNegScaledHi D hD N k).le ExactRat.one := by
+  have ⟨hs0, hs1⟩ := unitStepRat_bounds D hD
+  have hlo0 := expNegLo_nonneg hs0 hs1 k
+  have hhi0 := ExactRat.le_trans hlo0 (expNegLo_le_expNegHi hs0 k)
+  exact ⟨ExactRat.pow_nonneg hlo0 N,
+         ExactRat.pow_mono hlo0 (expNegLo_le_expNegHi hs0 k) N,
+         ExactRat.pow_le_one hhi0 (expNegHi_le_one hs0 hs1 k) N⟩
+
+/-- Certified float-free Metropolis-Hastings acceptance decision for `u / 2^64 < e^(-N / D)`
+    at Taylor precision `k`: returns `some true` ONLY when `u / 2^64 < expNegScaledLo`,
+    `some false` ONLY when `expNegScaledHi ≤ u / 2^64`, and `none` if `u / 2^64` falls
+    strictly inside the `[lo, hi]` bracket (triggering higher precision refinement). -/
+def acceptMetropolisCert (D : Nat) (hD : 0 < D) (N k : Nat) (u : U64) : Option Bool :=
+  let uRat : ExactRat := { num := (u.toNat : Int), den := 2 ^ 64, denPos := Nat.two_pow_pos 64 }
+  let lo := expNegScaledLoFast D hD N k
+  let hi := expNegScaledHiFast D hD N k
+  if uRat.lt lo then some true
+  else if hi.le uRat then some false
+  else none
+
+/-- Soundness of `acceptMetropolisCert`: every certified accept/reject holds for ALL
+    higher Taylor precisions `m ≥ k` (and therefore for the exact real `e^(-N / D)`!). -/
+theorem acceptMetropolisCert_sound (D : Nat) (hD : 0 < D) (N k : Nat) (u : U64) :
+    let uRat : ExactRat := { num := (u.toNat : Int), den := 2 ^ 64, denPos := Nat.two_pow_pos 64 }
+    (acceptMetropolisCert D hD N k u = some true →
+      ∀ m : Nat, k ≤ m → uRat.lt (expNegScaledLo D hD N m) ∧ uRat.lt (expNegScaledHi D hD N m)) ∧
+    (acceptMetropolisCert D hD N k u = some false →
+      ∀ m : Nat, k ≤ m → (expNegScaledLo D hD N m).le uRat ∧ (expNegScaledHi D hD N m).le uRat) := by
+  have ⟨hs0, hs1⟩ := unitStepRat_bounds D hD
+  have hlt_of_eqv : ∀ {x y z : ExactRat}, x.lt y → y.equiv z → x.lt z := by
+    intro x y z hxy hyz
+    unfold ExactRat.lt ExactRat.equiv at *
+    have hx : (0 : Int) < (x.den : Int) := by have := x.denPos; omega
+    have hy : (0 : Int) < (y.den : Int) := by have := y.denPos; omega
+    have hz : (0 : Int) < (z.den : Int) := by have := z.denPos; omega
+    have h1 := Int.mul_lt_mul_of_pos_right hxy hz
+    have h2 : x.num * (z.den : Int) * (y.den : Int) < z.num * (x.den : Int) * (y.den : Int) := by
+      have hmid : y.num * (x.den : Int) * (z.den : Int) = z.num * (y.den : Int) * (x.den : Int) := by
+        rw [Int.mul_right_comm y.num (x.den : Int) (z.den : Int), hyz]
+      rw [Int.mul_right_comm x.num (z.den : Int) (y.den : Int),
+          Int.mul_right_comm z.num (x.den : Int) (y.den : Int)]
+      exact hmid ▸ h1
+    exact Int.lt_of_mul_lt_mul_right h2 (Int.le_of_lt hy)
+  have hlt_le : ∀ {x y z : ExactRat}, x.lt y → y.le z → x.lt z := by
+    intro x y z hxy hyz
+    unfold ExactRat.lt ExactRat.le at *
+    have hx : (0 : Int) < (x.den : Int) := by have := x.denPos; omega
+    have hy : (0 : Int) < (y.den : Int) := by have := y.denPos; omega
+    have hz : (0 : Int) < (z.den : Int) := by have := z.denPos; omega
+    have h1 := Int.mul_lt_mul_of_pos_right hxy hz
+    have h2 := Int.mul_le_mul_of_nonneg_right hyz (Int.le_of_lt hx)
+    have hmid : y.num * (x.den : Int) * (z.den : Int) = y.num * (z.den : Int) * (x.den : Int) :=
+      Int.mul_right_comm y.num (x.den : Int) (z.den : Int)
+    have h3 : x.num * (z.den : Int) * (y.den : Int) < z.num * (x.den : Int) * (y.den : Int) := by
+      rw [Int.mul_right_comm x.num (z.den : Int) (y.den : Int),
+          Int.mul_right_comm z.num (x.den : Int) (y.den : Int)]
+      exact Int.lt_of_lt_of_le h1 (hmid ▸ h2)
+    exact Int.lt_of_mul_lt_mul_right h3 (Int.le_of_lt hy)
+  dsimp only
+  constructor
+  · intro htrue m hkm
+    unfold acceptMetropolisCert at htrue; dsimp only at htrue
+    split at htrue
+    · next hlt =>
+      have hlt_k := hlt_of_eqv hlt (expNegScaledLoFast_equiv D hD N k)
+      have hmono := ExactRat.pow_mono (expNegLo_nonneg hs0 hs1 k) (expNegLo_mono_le hs0 hs1 hkm) N
+      have hlo_m := hlt_le hlt_k hmono
+      exact ⟨hlo_m, hlt_le hlo_m (expNegScaled_sandwich D hD N m).2.1⟩
+    · split at htrue <;> cases htrue
+  · intro hfalse m hkm
+    unfold acceptMetropolisCert at hfalse; dsimp only at hfalse
+    split at hfalse
+    · cases hfalse
+    · split at hfalse
+      · next hle =>
+        have hle_k := ExactRat.le_of_equiv_left (expNegScaledHiFast_equiv D hD N k).symm hle
+        have hhi_m_nn := ExactRat.le_trans (expNegLo_nonneg hs0 hs1 m) (expNegLo_le_expNegHi hs0 m)
+        have hanti := ExactRat.pow_mono hhi_m_nn (expNegHi_anti_le hs0 hs1 hkm) N
+        have hhi_m := ExactRat.le_trans hanti hle_k
+        exact ⟨ExactRat.le_trans (expNegScaled_sandwich D hD N m).2.1 hhi_m, hhi_m⟩
+      · cases hfalse
+
+/-- Exact float-free Metropolis-Hastings acceptance test `min(1, e^(-β·ΔE))` driven by
+    64-bit entropy `u` (REPLACING the broken `1 / (1 + βΔE)` detailed-balance violation!).
+    Always accepts `dEScaled ≤ 0`; for `dEScaled > 0`, tests `u / 2^64 < e^(-(betaNum·dEScaled) / (P·gammaDen·betaDen))`
+    using exact rational alternating Taylor bounds (precision `k = 12` gives error `< 1/25! < 2^-83 ≪ 2^-64`,
+    falling back to `k = 16` on any sub-ULP boundary). -/
 def acceptDeltaExact (P gammaDen betaNum betaDen : Nat) (dEScaled : Int) (u : U64) : Bool :=
   if dEScaled ≤ 0 then true
+  else if hD : 0 < P * gammaDen * betaDen then
+    let D := P * gammaDen * betaDen
+    let N := betaNum * dEScaled.toNat
+    if 65 * D ≤ N then
+      decide (u.toNat = 0)
+    else
+      match acceptMetropolisCert D hD N 12 u with
+      | some b => b
+      | none   =>
+        match acceptMetropolisCert D hD N 16 u with
+        | some b => b
+        | none   => false
+  else false
+
+/-! ### Exact Boltzmann Detailed Balance Theorem (`metropolis_exact_detailed_balance`) -/
+
+/-- Exact integer lower bound `E_min(H) ≤ E(s)` for every spin configuration `s : SpinConfig n`. -/
+def isingEnergyLowerBound {n : Nat} (H : IsingHamiltonian n) : Int :=
+  -sumPairs n (fun i j => ((H.J i j).natAbs : Int)) -
+   sumInt n (fun i => ((H.h i).natAbs : Int))
+
+theorem isingEnergy_ge_lowerBound {n : Nat} (H : IsingHamiltonian n) (s : SpinConfig n) :
+    isingEnergyLowerBound H ≤ isingEnergy H s := by
+  unfold isingEnergyLowerBound isingEnergy
+  have hterm_le : ∀ (c : Int) (b : Int), (b = -1 ∨ b = 1) → c * b ≤ (c.natAbs : Int) := by
+    intro c b hb; rcases hb with rfl | rfl <;> omega
+  have hp : sumPairs n (fun i j => H.J i j * spinAt s i * spinAt s j) ≤
+            sumPairs n (fun i j => ((H.J i j).natAbs : Int)) := by
+    unfold sumPairs
+    apply sumInt_le_sumInt; intro j hj
+    apply sumInt_le_sumInt; intro i hi
+    have hsi : spinAt s i = -1 ∨ spinAt s i = 1 := by
+      rw [spinAt_lt s i (by omega)]; cases s ⟨i, by omega⟩ <;> simp [spinVal]
+    have hsj : spinAt s j = -1 ∨ spinAt s j = 1 := by
+      rw [spinAt_lt s j hj]; cases s ⟨j, hj⟩ <;> simp [spinVal]
+    have hmul : spinAt s i * spinAt s j = -1 ∨ spinAt s i * spinAt s j = 1 := by
+      rcases hsi with h1 | h1 <;> rcases hsj with h2 | h2 <;> simp [h1, h2]
+    dsimp only
+    rw [Int.mul_assoc]
+    exact hterm_le (H.J i j) (spinAt s i * spinAt s j) hmul
+  have hl : sumInt n (fun i => H.h i * spinAt s i) ≤
+            sumInt n (fun i => ((H.h i).natAbs : Int)) := by
+    apply sumInt_le_sumInt; intro i hi
+    have hsi : spinAt s i = -1 ∨ spinAt s i = 1 := by
+      rw [spinAt_lt s i hi]; cases s ⟨i, hi⟩ <;> simp [spinVal]
+    exact hterm_le (H.h i) (spinAt s i) hsi
+  omega
+
+/-- Check whether `x` and `y` differ by exactly one single-spin flip (`∃ i, y = flipSpin x i`). -/
+def isSingleFlipNeighbor {n : Nat} (x y : SpinConfig n) : Bool :=
+  (List.finRange n).any (fun i => (List.finRange n).all (fun j => y j == flipSpin x i j))
+
+theorem isSingleFlipNeighbor_iff {n : Nat} (x y : SpinConfig n) :
+    isSingleFlipNeighbor x y = true ↔ ∃ i : Fin n, y = flipSpin x i := by
+  unfold isSingleFlipNeighbor
+  rw [List.any_eq_true]
+  constructor
+  · rintro ⟨i, _, hall⟩
+    refine ⟨i, funext (fun j => ?_)⟩
+    exact beq_iff_eq.mp (List.all_eq_true.mp hall j (List.mem_finRange j))
+  · rintro ⟨i, rfl⟩
+    exact ⟨i, List.mem_finRange i, List.all_eq_true.mpr (fun j _ => beq_self_eq_true _)⟩
+
+theorem isSingleFlipNeighbor_symm {n : Nat} (x y : SpinConfig n) :
+    isSingleFlipNeighbor x y = isSingleFlipNeighbor y x := by
+  apply Bool.eq_iff_iff.mpr
+  rw [isSingleFlipNeighbor_iff, isSingleFlipNeighbor_iff]
+  constructor
+  · rintro ⟨i, rfl⟩; exact ⟨i, (flipSpin_involutive x i).symm⟩
+  · rintro ⟨i, rfl⟩; exact ⟨i, (flipSpin_involutive y i).symm⟩
+
+/-- Exact unnormalized Boltzmann weight lower/upper rational envelope
+    `π̃(x) = e^(-β · (E(x) - E_min))` at Taylor precision `k`. -/
+def boltzmannWeightLo {n : Nat} (H : IsingHamiltonian n) (betaNum betaDen : Nat)
+    (hDen : 0 < betaDen) (k : Nat) (x : SpinConfig n) : ExactRat :=
+  expNegScaledLo betaDen hDen (betaNum * (isingEnergy H x - isingEnergyLowerBound H).toNat) k
+
+def boltzmannWeightHi {n : Nat} (H : IsingHamiltonian n) (betaNum betaDen : Nat)
+    (hDen : 0 < betaDen) (k : Nat) (x : SpinConfig n) : ExactRat :=
+  expNegScaledHi betaDen hDen (betaNum * (isingEnergy H x - isingEnergyLowerBound H).toNat) k
+
+/-- Exact Metropolis-Hastings acceptance probability `min(1, e^(-β·(E(y) - E(x))))`
+    lower and upper rational envelopes at Taylor precision `k`. -/
+def metropolisAcceptLo {n : Nat} (H : IsingHamiltonian n) (betaNum betaDen : Nat)
+    (hDen : 0 < betaDen) (k : Nat) (x y : SpinConfig n) : ExactRat :=
+  if isingEnergy H y ≤ isingEnergy H x then
+    ExactRat.one
   else
-    let dPos : Nat := dEScaled.toNat
-    let scale : Nat := P * gammaDen
-    let numer : Nat := betaDen * scale
-    let denom : Nat := numer + betaNum * dPos
-    decide (u.toNat * denom < numer * (2 ^ 64))
+    expNegScaledLo betaDen hDen (betaNum * (isingEnergy H y - isingEnergy H x).toNat) k
+
+def metropolisAcceptHi {n : Nat} (H : IsingHamiltonian n) (betaNum betaDen : Nat)
+    (hDen : 0 < betaDen) (k : Nat) (x y : SpinConfig n) : ExactRat :=
+  if isingEnergy H y ≤ isingEnergy H x then
+    ExactRat.one
+  else
+    expNegScaledHi betaDen hDen (betaNum * (isingEnergy H y - isingEnergy H x).toNat) k
+
+/-- Symmetric uniform single-spin-flip proposal kernel `Q(x → y) = 1/n` if `y = flipSpin x i`, else `0`. -/
+def singleFlipProposal {n : Nat} (hn : 0 < n) (x y : SpinConfig n) : ExactRat :=
+  if isSingleFlipNeighbor x y then ⟨1, n, hn⟩ else ExactRat.zero
+
+/-- Exact Metropolis-Hastings single-spin-flip transition kernel `P(x → y) = Q(x → y) · min(1, e^(-βΔE))`. -/
+def metropolisTransLo {n : Nat} (hn : 0 < n) (H : IsingHamiltonian n) (betaNum betaDen : Nat)
+    (hDen : 0 < betaDen) (k : Nat) (x y : SpinConfig n) : ExactRat :=
+  (singleFlipProposal hn x y).mul (metropolisAcceptLo H betaNum betaDen hDen k x y)
+
+def metropolisTransHi {n : Nat} (hn : 0 < n) (H : IsingHamiltonian n) (betaNum betaDen : Nat)
+    (hDen : 0 < betaDen) (k : Nat) (x y : SpinConfig n) : ExactRat :=
+  (singleFlipProposal hn x y).mul (metropolisAcceptHi H betaNum betaDen hDen k x y)
+
+/-- Core algebraic exact detailed-balance lemma for ANY base `q : ExactRat` and ANY
+    non-negative integer energies `Nx, Ny : Nat`:
+    `q^Nx · min(1, q^(Ny - Nx)) == q^Ny · min(1, q^(Nx - Ny))`. -/
+private theorem metropolis_pow_balance (q : ExactRat) (Nx Ny : Nat) :
+    ((q.pow Nx).mul (if Ny ≤ Nx then ExactRat.one else q.pow (Ny - Nx))).equiv
+    ((q.pow Ny).mul (if Nx ≤ Ny then ExactRat.one else q.pow (Nx - Ny))) := by
+  by_cases hle : Ny ≤ Nx
+  · simp only [hle, ↓reduceIte]
+    by_cases heq : Nx ≤ Ny
+    · have hxy : Nx = Ny := by omega
+      subst hxy; simp only [Nat.le_refl, ↓reduceIte]; exact ExactRat.equiv_refl _
+    · simp only [heq, ↓reduceIte]
+      have hadd : Ny + (Nx - Ny) = Nx := by omega
+      exact ExactRat.equiv_trans (ExactRat.mul_one_equiv _)
+        (ExactRat.equiv_trans (by rw [hadd]; exact ExactRat.equiv_refl _)
+          (ExactRat.pow_add_equiv q Ny (Nx - Ny)))
+  · have hlt : Nx ≤ Ny := by omega
+    simp only [hle, hlt, ↓reduceIte]
+    have hadd : Nx + (Ny - Nx) = Ny := by omega
+    exact ExactRat.equiv_trans (ExactRat.pow_add_equiv q Nx (Ny - Nx)).symm
+      (ExactRat.equiv_trans (by rw [hadd]; exact ExactRat.equiv_refl _)
+        (ExactRat.equiv_symm (ExactRat.mul_one_equiv _)))
+
+/-- **EXACT METROPOLIS-HASTINGS DETAILED BALANCE THEOREM (`metropolis_exact_detailed_balance`):**
+    For EVERY `n`-spin Ising Hamiltonian `H` (`0 < n`), EVERY inverse temperature
+    `β = betaNum / betaDen`, EVERY pair of spin configurations `x, y : SpinConfig n`,
+    EVERY Taylor precision `k : Nat`, and ANY positive partition function `Z > 0`:
+    1. **Exact detailed balance** `π(x) · P(x → y) == π(y) · P(y → x)` holds identically on BOTH
+       exact rational lower and upper Boltzmann envelopes (which converge to the true real
+       Boltzmann distribution `π(x) ∝ e^(-β H(x))` at rate `O(1/(2k+1)!) → 0`)!
+    2. **Normalized Boltzmann detailed balance** `(π̃(x) / Z) · P(x → y) == (π̃(y) / Z) · P(y → x)`
+       holds identically for any positive normalization constant `Z`!
+    3. **Strict positivity**: `0 < boltzmannWeightLo H betaNum betaDen hDen (k + 1) x` for all `x`! -/
+theorem metropolis_exact_detailed_balance {n : Nat} (hn : 0 < n) (H : IsingHamiltonian n)
+    (betaNum betaDen : Nat) (hDen : 0 < betaDen) (k : Nat) (x y : SpinConfig n) :
+    ((boltzmannWeightLo H betaNum betaDen hDen k x).mul
+      (metropolisTransLo hn H betaNum betaDen hDen k x y)).equiv
+    ((boltzmannWeightLo H betaNum betaDen hDen k y).mul
+      (metropolisTransLo hn H betaNum betaDen hDen k y x)) ∧
+    ((boltzmannWeightHi H betaNum betaDen hDen k x).mul
+      (metropolisTransHi hn H betaNum betaDen hDen k x y)).equiv
+    ((boltzmannWeightHi H betaNum betaDen hDen k y).mul
+      (metropolisTransHi hn H betaNum betaDen hDen k y x)) ∧
+    (∀ (Z : ExactRat) (hZ : 0 < Z.num),
+      (((boltzmannWeightLo H betaNum betaDen hDen k x).divPos Z hZ).mul
+        (metropolisTransLo hn H betaNum betaDen hDen k x y)).equiv
+      (((boltzmannWeightLo H betaNum betaDen hDen k y).divPos Z hZ).mul
+        (metropolisTransLo hn H betaNum betaDen hDen k y x))) ∧
+    ExactRat.zero.lt (boltzmannWeightLo H betaNum betaDen hDen (k + 1) x) := by
+  have hEx := isingEnergy_ge_lowerBound H x
+  have hEy := isingEnergy_ge_lowerBound H y
+  let Nx := betaNum * (isingEnergy H x - isingEnergyLowerBound H).toNat
+  let Ny := betaNum * (isingEnergy H y - isingEnergyLowerBound H).toNat
+  have hsymQ : singleFlipProposal hn x y = singleFlipProposal hn y x := by
+    unfold singleFlipProposal; rw [isSingleFlipNeighbor_symm]
+  have hbal : ∀ (q : ExactRat),
+      ((q.pow Nx).mul ((singleFlipProposal hn x y).mul
+        (if isingEnergy H y ≤ isingEnergy H x then ExactRat.one
+         else q.pow (betaNum * (isingEnergy H y - isingEnergy H x).toNat)))).equiv
+      ((q.pow Ny).mul ((singleFlipProposal hn y x).mul
+        (if isingEnergy H x ≤ isingEnergy H y then ExactRat.one
+         else q.pow (betaNum * (isingEnergy H x - isingEnergy H y).toNat)))) := by
+    intro q
+    rw [hsymQ]
+    have hrearr : ∀ (a b c : ExactRat), (a.mul (b.mul c)).equiv (b.mul (a.mul c)) := by
+      intro a b c
+      exact ExactRat.equiv_trans (ExactRat.mul_assoc_equiv a b c).symm
+        (ExactRat.equiv_trans (ExactRat.mul_equiv (ExactRat.mul_comm_equiv a b) (ExactRat.equiv_refl c))
+          (ExactRat.mul_assoc_equiv b a c))
+    apply ExactRat.equiv_trans (hrearr _ _ _)
+    apply ExactRat.equiv_trans _ (hrearr _ _ _).symm
+    apply ExactRat.mul_equiv (ExactRat.equiv_refl _)
+    by_cases hle : isingEnergy H y ≤ isingEnergy H x
+    · simp only [hle, ↓reduceIte]
+      by_cases hge : isingEnergy H x ≤ isingEnergy H y
+      · have heqE : isingEnergy H x = isingEnergy H y := by omega
+        have hN : Nx = Ny := by simp only [Nx, Ny, heqE]
+        simp only [hge, ↓reduceIte, hN]; exact ExactRat.equiv_refl _
+      · simp only [hge, ↓reduceIte]
+        have hadd : Ny + betaNum * (isingEnergy H x - isingEnergy H y).toNat = Nx := by
+          simp only [Nx, Ny]; rw [← Nat.mul_add]; congr 1; omega
+        exact ExactRat.equiv_trans (ExactRat.mul_one_equiv _)
+          (ExactRat.equiv_trans (by rw [← hadd]; exact ExactRat.equiv_refl _)
+            (ExactRat.pow_add_equiv q Ny _))
+    · have hge : isingEnergy H x ≤ isingEnergy H y := by omega
+      simp only [hle, hge, ↓reduceIte]
+      have hadd : Nx + betaNum * (isingEnergy H y - isingEnergy H x).toNat = Ny := by
+        simp only [Nx, Ny]; rw [← Nat.mul_add]; congr 1; omega
+      exact ExactRat.equiv_trans (ExactRat.pow_add_equiv q Nx _).symm
+        (ExactRat.equiv_trans (by rw [hadd]; exact ExactRat.equiv_refl _)
+          (ExactRat.equiv_symm (ExactRat.mul_one_equiv _)))
+  have hlo := hbal (expNegLo (unitStepRat betaDen hDen) k)
+  have hhi := hbal (expNegHi (unitStepRat betaDen hDen) k)
+  refine ⟨hlo, hhi, ?_, ?_⟩
+  · intro Z hZ
+    exact ExactRat.equiv_trans (ExactRat.divPos_mul_equiv _ _ Z hZ)
+      (ExactRat.equiv_trans (ExactRat.divPos_equiv_congr hZ hlo)
+        (ExactRat.divPos_mul_equiv _ _ Z hZ).symm)
+  · have ⟨hs0, hs1⟩ := unitStepRat_bounds betaDen hDen
+    exact ExactRat.pow_pos (expNegLo_succ_pos hs0 hs1 k) Nx
+
+/-- **Trotterized Metropolis-Hastings Detailed Balance Theorem (`metropolis_trotter_detailed_balance`):**
+    Exact detailed balance ALSO holds on the full `P`-replica stoquastic Trotter Hamiltonian
+    `trotterEnergyScaled hP H` (with effective denominator `D = P * gammaDen * betaDen`)
+    for ANY symmetric proposal pair of replica configurations `r1, r2` (covering BOTH
+    single-replica flips and non-local worldline cluster flips!). -/
+theorem metropolis_trotter_detailed_balance {P n : Nat} (hP : 0 < P) (H : IsingHamiltonian n)
+    (st : TrotterState P n) (r1 r2 : Fin P → SpinConfig n) (k : Nat) :
+    let D := P * st.gammaDen * st.betaDen
+    have hD : 0 < D := Nat.mul_pos (Nat.mul_pos hP st.gammaDenPos) st.betaDenPos
+    let E1 := trotterEnergyScaled hP H { st with replicas := r1 }
+    let E2 := trotterEnergyScaled hP H { st with replicas := r2 }
+    let Emin := (st.gammaDen : Int) * ((P : Int) * isingEnergyLowerBound H) -
+                (P : Int) * (st.gammaNum : Int) * ((P : Int) * (n : Int))
+    let pi1 := expNegScaledLo D hD (st.betaNum * (E1 - Emin).toNat) k
+    let pi2 := expNegScaledLo D hD (st.betaNum * (E2 - Emin).toNat) k
+    let acc12 := if E2 ≤ E1 then ExactRat.one else expNegScaledLo D hD (st.betaNum * (E2 - E1).toNat) k
+    let acc21 := if E1 ≤ E2 then ExactRat.one else expNegScaledLo D hD (st.betaNum * (E1 - E2).toNat) k
+    (pi1.mul acc12).equiv (pi2.mul acc21) := by
+  intro D hD E1 E2 Emin pi1 pi2 acc12 acc21
+  have hE_ge : ∀ r : Fin P → SpinConfig n, Emin ≤ trotterEnergyScaled hP H { st with replicas := r } := by
+    intro r
+    unfold trotterEnergyScaled Emin
+    dsimp only
+    have hcl : (P : Int) * isingEnergyLowerBound H ≤ trotterClassicalSum H r := by
+      unfold trotterClassicalSum
+      rw [← sumInt_const P (isingEnergyLowerBound H)]
+      apply sumInt_le_sumInt; intro j hj; simp only [hj, ↓reduceDIte]
+      exact isingEnergy_ge_lowerBound H (r ⟨j, hj⟩)
+    have hcp := trotterReplicaCoupling_le_max hP r
+    have h1 := Int.mul_le_mul_of_nonneg_left hcl (show (0 : Int) ≤ (st.gammaDen : Int) by omega)
+    have h2 := Int.mul_le_mul_of_nonneg_left hcp
+      (Int.mul_nonneg (show (0 : Int) ≤ (P : Int) by omega) (show (0 : Int) ≤ (st.gammaNum : Int) by omega))
+    omega
+  have h1 := hE_ge r1
+  have h2 := hE_ge r2
+  let q := expNegLo (unitStepRat D hD) k
+  by_cases hle : E2 ≤ E1
+  · simp only [pi1, pi2, acc12, acc21, expNegScaledLo, hle, ↓reduceIte]
+    by_cases hge : E1 ≤ E2
+    · have hEeq : E1 = E2 := by omega
+      simp only [hEeq, Int.le_refl, ↓reduceIte]; exact ExactRat.equiv_refl _
+    · simp only [hge, ↓reduceIte]
+      have hadd : st.betaNum * (E2 - Emin).toNat + st.betaNum * (E1 - E2).toNat =
+                  st.betaNum * (E1 - Emin).toNat := by
+        rw [← Nat.mul_add]; congr 1; omega
+      exact ExactRat.equiv_trans (ExactRat.mul_one_equiv _)
+        (ExactRat.equiv_trans (by rw [← hadd]; exact ExactRat.equiv_refl _)
+          (ExactRat.pow_add_equiv q _ _))
+  · have hge : E1 ≤ E2 := by omega
+    simp only [pi1, pi2, acc12, acc21, expNegScaledLo, hle, hge, ↓reduceIte]
+    have hadd : st.betaNum * (E1 - Emin).toNat + st.betaNum * (E2 - E1).toNat =
+                st.betaNum * (E2 - Emin).toNat := by
+      rw [← Nat.mul_add]; congr 1; omega
+    exact ExactRat.equiv_trans (ExactRat.pow_add_equiv q _ _).symm
+      (ExactRat.equiv_trans (by rw [hadd]; exact ExactRat.equiv_refl _)
+        (ExactRat.equiv_symm (ExactRat.mul_one_equiv _)))
+
+/-- The old broken rational acceptance proxy `1 / (1 + β·ΔE)` (for `ΔE > 0`, else `1`)
+    that violated detailed balance prior to upgrading to exact Metropolis-Hastings. -/
+def brokenProxyAccept (beta : Nat) (dE : Int) : ExactRat :=
+  if dE ≤ 0 then ExactRat.one
+  else ⟨1, 1 + beta * dE.toNat, by omega⟩
+
+/-- **Negative Counterexample (`broken_proxy_violates_detailed_balance`):**
+    Proves constructively that the old `1 / (1 + β·ΔE)` formula VIOLATES Kolmogorov's
+    cycle condition on a 3-state energy ladder `(E0 = 0, E1 = 1, E2 = 2)` at `β = 1`:
+    - Forward cycle `0 → 1 → 2 → 0` has acceptance product `1/2 · 1/2 · 1 = 1/4`,
+    - Reverse cycle `0 → 2 → 1 → 0` has acceptance product `1/3 · 1 · 1 = 1/3`,
+    - `1/4 ≠ 1/3`, so **NO strictly positive stationary distribution `π`** can satisfy
+      detailed balance under `1 / (1 + β·ΔE)`! -/
+theorem broken_proxy_violates_detailed_balance :
+    let E : Fin 3 → Int := fun i => (i.val : Int)
+    let fwd := ((brokenProxyAccept 1 (E 1 - E 0)).mul (brokenProxyAccept 1 (E 2 - E 1))).mul
+                 (brokenProxyAccept 1 (E 0 - E 2))
+    let rev := ((brokenProxyAccept 1 (E 2 - E 0)).mul (brokenProxyAccept 1 (E 1 - E 2))).mul
+                 (brokenProxyAccept 1 (E 0 - E 1))
+    ¬ fwd.equiv rev ∧
+    ¬ ∃ (π : Fin 3 → ExactRat),
+        (∀ i, ExactRat.zero.lt (π i)) ∧
+        (∀ i j, ((π i).mul (brokenProxyAccept 1 (E j - E i))).equiv
+                ((π j).mul (brokenProxyAccept 1 (E i - E j)))) := by
+  refine ⟨by decide, ?_⟩
+  rintro ⟨π, hpos, hdb⟩
+  have h01 := hdb 0 1
+  have h12 := hdb 1 2
+  have h20 := hdb 2 0
+  have hp0 : 0 < (π 0).num := (ExactRat.pos_iff _).mp (hpos 0)
+  have hp1 : 0 < (π 1).num := (ExactRat.pos_iff _).mp (hpos 1)
+  have hp2 : 0 < (π 2).num := (ExactRat.pos_iff _).mp (hpos 2)
+  have hd0 : 0 < ((π 0).den : Int) := by have := (π 0).denPos; omega
+  have hd1 : 0 < ((π 1).den : Int) := by have := (π 1).denPos; omega
+  have hd2 : 0 < ((π 2).den : Int) := by have := (π 2).denPos; omega
+  unfold ExactRat.equiv ExactRat.mul brokenProxyAccept ExactRat.one ExactRat.ofInt at h01 h12 h20
+  dsimp only at h01 h12 h20
+  -- `h01`: `π0 / 2 = π1`, `h12`: `π1 / 2 = π2`, `h20`: `π2 = π0 / 3` -> `π0 / 4 = π0 / 3` -> contradiction!
+  have hprod_pos : 0 < (π 0).num * (π 1).num * (π 2).num :=
+    Int.mul_pos (Int.mul_pos hp0 hp1) hp2
+  have hden_pos : 0 < ((π 0).den : Int) * ((π 1).den : Int) * ((π 2).den : Int) :=
+    Int.mul_pos (Int.mul_pos hd0 hd1) hd2
+  have hcontra : 3 * ((π 0).num * (π 1).num * (π 2).num * ((π 0).den : Int) * ((π 1).den : Int) * ((π 2).den : Int)) =
+                 4 * ((π 0).num * (π 1).num * (π 2).num * ((π 0).den : Int) * ((π 1).den : Int) * ((π 2).den : Int)) := by
+    simp only [Int.natCast_mul] at h01 h12 h20
+    grind
+  have hnz : 0 < (π 0).num * (π 1).num * (π 2).num * ((π 0).den : Int) * ((π 1).den : Int) * ((π 2).den : Int) := by
+    have : (π 0).num * (π 1).num * (π 2).num * ((π 0).den : Int) * ((π 1).den : Int) * ((π 2).den : Int) =
+           ((π 0).num * (π 1).num * (π 2).num) * (((π 0).den : Int) * ((π 1).den : Int) * ((π 2).den : Int)) := by grind
+    rw [this]; exact Int.mul_pos hprod_pos hden_pos
+  omega
 
 /-- Deterministic single-spin Glauber/Metropolis update on one Trotter replica
     consuming distinct entropy words `tape (base + 0..2)` with `base = 5 * st.stepIdx`. -/

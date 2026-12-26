@@ -55,13 +55,18 @@ theorem DyadicCyc.beq_iff_eqv (x y : DyadicCyc) : (x == y) = true ↔ x.eqv y :=
   change decide (x.eqv y) = true ↔ x.eqv y
   exact decide_eq_true_iff
 
-/-- Exact ring constants: `0`, `1`, `-1`, `i`, `1/√2 = √2 / 2`, `-1/√2`. -/
+/-- Exact ring constants: `0`, `1`, `-1`, `i`, `1/√2 = √2 / 2`, `-1/√2`, `√2`,
+    and primitive 8th root of unity `ω₈ = e^(iπ/4) = (√2 + i√2)/2` with conjugate `ω₈* = ω₈⁻¹`. -/
 def qzero        : DyadicCyc := ⟨0, 0, 0, 0, 0⟩
 def qone         : DyadicCyc := ⟨1, 0, 0, 0, 0⟩
 def qnegOne      : DyadicCyc := ⟨-1, 0, 0, 0, 0⟩
 def qi           : DyadicCyc := ⟨0, 0, 1, 0, 0⟩
 def qinvSqrt2    : DyadicCyc := ⟨0, 1, 0, 0, 1⟩
 def qnegInvSqrt2 : DyadicCyc := ⟨0, -1, 0, 0, 1⟩
+def qsqrt2       : DyadicCyc := ⟨0, 1, 0, 0, 0⟩
+def qHalf        : DyadicCyc := ⟨1, 0, 0, 0, 1⟩
+def qomega8      : DyadicCyc := ⟨0, 1, 0, 1, 1⟩
+def qomega8Conj  : DyadicCyc := ⟨0, 1, 0, -1, 1⟩
 
 /-- Canonicalize a `DyadicCyc` by stripping common trailing powers of `2` (mapping `0` to `qzero`). -/
 def DyadicCyc.normalizeAux (a b c d : Int) : Nat → DyadicCyc
@@ -616,6 +621,135 @@ theorem qmul_qi_four (x : DyadicCyc) :
   DyadicCyc.eqv_trans (qmul_qi_two _)
     (DyadicCyc.eqv_trans (qneg_congr (qmul_qi_two x)) (qneg_neg x))
 
+/-! ### Exact Cyclotomic Power-Basis Ring `ℤ[ω₈, 1/2]` (`ω₈⁴ = -1`) & Clifford+T Algebra -/
+
+/-- Exact dyadic 8th-cyclotomic ring element `(c0 + c1·ω₈ + c2·ω₈² + c3·ω₈³) / 2^k`
+    where `ω₈ = e^(iπ/4)` satisfies `ω₈⁴ = -1` and `(ω₈ + ω₈⁻¹)/2 = 1/√2`. -/
+structure Cyc8 where
+  c0 : Int
+  c1 : Int
+  c2 : Int
+  c3 : Int
+  k  : Nat
+  deriving Repr
+
+/-- Exact addition in `ℤ[ω₈, 1/2]`. -/
+def Cyc8.add (x y : Cyc8) : Cyc8 :=
+  if x.k ≤ y.k then
+    let s : Int := ((2 ^ (y.k - x.k) : Nat) : Int)
+    ⟨x.c0 * s + y.c0, x.c1 * s + y.c1, x.c2 * s + y.c2, x.c3 * s + y.c3, y.k⟩
+  else
+    let s : Int := ((2 ^ (x.k - y.k) : Nat) : Int)
+    ⟨x.c0 + y.c0 * s, x.c1 + y.c1 * s, x.c2 + y.c2 * s, x.c3 + y.c3 * s, x.k⟩
+
+/-- Exact multiplication in `ℤ[ω₈, 1/2]` reducing `ω₈⁴ = -1`, `ω₈⁵ = -ω₈`, `ω₈⁶ = -ω₈²`. -/
+def Cyc8.mul (x y : Cyc8) : Cyc8 :=
+  ⟨x.c0 * y.c0 - x.c1 * y.c3 - x.c2 * y.c2 - x.c3 * y.c1,
+   x.c0 * y.c1 + x.c1 * y.c0 - x.c2 * y.c3 - x.c3 * y.c2,
+   x.c0 * y.c2 + x.c1 * y.c1 + x.c2 * y.c0 - x.c3 * y.c3,
+   x.c0 * y.c3 + x.c1 * y.c2 + x.c2 * y.c1 + x.c3 * y.c0,
+   x.k + y.k⟩
+
+/-- Canonical isomorphism `ℤ[ω₈, 1/2] → ℤ[1/2, √2, i]` via
+    `ω₈ = (√2 + i√2)/2`, `ω₈² = i`, `ω₈³ = (-√2 + i√2)/2`. -/
+def Cyc8.toDyadicCyc (x : Cyc8) : DyadicCyc :=
+  ⟨2 * x.c0, x.c1 - x.c3, 2 * x.c2, x.c1 + x.c3, x.k + 1⟩
+
+/-- Inverse isomorphism `ℤ[1/2, √2, i] → ℤ[ω₈, 1/2]` via
+    `√2 = ω₈ - ω₈³`, `i = ω₈²`, `i√2 = ω₈ + ω₈³`. -/
+def DyadicCyc.toCyc8 (x : DyadicCyc) : Cyc8 :=
+  ⟨x.a, x.b + x.d, x.c, x.d - x.b, x.k⟩
+
+/-- Exact ring isomorphism round-trip: `x.toCyc8.toDyadicCyc ≈ x`. -/
+theorem DyadicCyc.toCyc8_toDyadicCyc_eqv (x : DyadicCyc) :
+    (x.toCyc8.toDyadicCyc).eqv x := by
+  unfold DyadicCyc.toCyc8 Cyc8.toDyadicCyc DyadicCyc.eqv; dsimp only
+  have hp : ((2 ^ (x.k + 1) : Nat) : Int) = ((2 ^ x.k : Nat) : Int) * 2 := by
+    rw [Nat.pow_succ, Int.natCast_mul]; rfl
+  rw [hp]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
+/-- `Cyc8.toDyadicCyc` is an exact ring homomorphism preserving addition and multiplication! -/
+theorem Cyc8.toDyadicCyc_mul (x y : Cyc8) :
+    (x.mul y).toDyadicCyc.eqv (qmul x.toDyadicCyc y.toDyadicCyc) := by
+  unfold Cyc8.mul Cyc8.toDyadicCyc qmul DyadicCyc.eqv; dsimp only
+  have hp1 : ((2 ^ (x.k + y.k + 1) : Nat) : Int) = ((2 ^ (x.k + y.k) : Nat) : Int) * 2 := by
+    rw [Nat.pow_succ, Int.natCast_mul]; rfl
+  have hp2 : ((2 ^ (x.k + 1 + (y.k + 1)) : Nat) : Int) = ((2 ^ (x.k + y.k) : Nat) : Int) * 4 := by
+    have : x.k + 1 + (y.k + 1) = (x.k + y.k) + 2 := by omega
+    rw [this, Nat.pow_add, Int.natCast_mul]; rfl
+  rw [hp1, hp2]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
+/-- Exact cyclotomic identities for `ω₈ = e^(iπ/4)`:
+    `ω₈² = i`, `ω₈⁴ = -1`, `ω₈ · ω₈* = 1`, and `(ω₈ + ω₈*)/2 = 1/√2`. -/
+theorem qomega8_identities :
+    (qmul qomega8 qomega8).eqv qi ∧
+    (qmul (qmul qomega8 qomega8) (qmul qomega8 qomega8)).eqv qnegOne ∧
+    (qmul qomega8 qomega8Conj).eqv qone ∧
+    (qmul qHalf (qadd qomega8 qomega8Conj)).eqv qinvSqrt2 := by
+  refine ⟨by decide, by decide, by decide, by decide⟩
+
+theorem qmul_omega8_two (x : DyadicCyc) :
+    (qmul qomega8 (qmul qomega8 x)).eqv (qmul qi x) := by
+  unfold DyadicCyc.eqv qmul qomega8 qi; dsimp only
+  have hp1 : ((2 ^ (1 + (1 + x.k)) : Nat) : Int) = 4 * ((2 ^ x.k : Nat) : Int) := by
+    have : 1 + (1 + x.k) = 2 + x.k := by omega
+    rw [this, Nat.pow_add, Int.natCast_mul]; rfl
+  have hp2 : ((2 ^ (0 + x.k) : Nat) : Int) = ((2 ^ x.k : Nat) : Int) := by simp
+  rw [hp1, hp2]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
+theorem qmul_omega8Conj_omega8 (x : DyadicCyc) :
+    (qmul qomega8Conj (qmul qomega8 x)).eqv x := by
+  unfold DyadicCyc.eqv qmul qomega8 qomega8Conj; dsimp only
+  have hp1 : ((2 ^ (1 + (1 + x.k)) : Nat) : Int) = 4 * ((2 ^ x.k : Nat) : Int) := by
+    have : 1 + (1 + x.k) = 2 + x.k := by omega
+    rw [this, Nat.pow_add, Int.natCast_mul]; rfl
+  rw [hp1]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
+theorem qmul_omega8_omega8Conj (x : DyadicCyc) :
+    (qmul qomega8 (qmul qomega8Conj x)).eqv x := by
+  unfold DyadicCyc.eqv qmul qomega8 qomega8Conj; dsimp only
+  have hp1 : ((2 ^ (1 + (1 + x.k)) : Nat) : Int) = 4 * ((2 ^ x.k : Nat) : Int) := by
+    have : 1 + (1 + x.k) = 2 + x.k := by omega
+    rw [this, Nat.pow_add, Int.natCast_mul]; rfl
+  rw [hp1]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
+theorem qnormSq_mul_omega8 (x : DyadicCyc) :
+    (qnormSq (qmul qomega8 x)).eqv (qnormSq x) := by
+  unfold DyadicCyc.eqv qnormSq qmul qomega8; dsimp only
+  have hp1 : ((2 ^ ((1 + x.k) + (1 + x.k)) : Nat) : Int) = 4 * ((2 ^ (x.k + x.k) : Nat) : Int) := by
+    have : (1 + x.k) + (1 + x.k) = 2 + (x.k + x.k) := by omega
+    rw [this, Nat.pow_add, Int.natCast_mul]; rfl
+  rw [hp1]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
+theorem qnormSq_mul_omega8Conj (x : DyadicCyc) :
+    (qnormSq (qmul qomega8Conj x)).eqv (qnormSq x) := by
+  unfold DyadicCyc.eqv qnormSq qmul qomega8Conj; dsimp only
+  have hp1 : ((2 ^ ((1 + x.k) + (1 + x.k)) : Nat) : Int) = 4 * ((2 ^ (x.k + x.k) : Nat) : Int) := by
+    have : (1 + x.k) + (1 + x.k) = 2 + (x.k + x.k) := by omega
+    rw [this, Nat.pow_add, Int.natCast_mul]; rfl
+  rw [hp1]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
+theorem qconj_qmul_omega8_inner (x y : DyadicCyc) :
+    (qmul (qconj (qmul qomega8 x)) y).eqv (qmul (qconj x) (qmul qomega8Conj y)) := by
+  unfold DyadicCyc.eqv qmul qconj qomega8 qomega8Conj; dsimp only
+  have hk : 1 + x.k + y.k = x.k + (1 + y.k) := by omega
+  rw [hk]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
+theorem qconj_qmul_omega8Conj_inner (x y : DyadicCyc) :
+    (qmul (qconj (qmul qomega8Conj x)) y).eqv (qmul (qconj x) (qmul qomega8 y)) := by
+  unfold DyadicCyc.eqv qmul qconj qomega8 qomega8Conj; dsimp only
+  have hk : 1 + x.k + y.k = x.k + (1 + y.k) := by omega
+  rw [hk]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
 /-- Exact Hadamard 2-component involution: `((x+y)/√2 + (x-y)/√2)/√2 = x`. -/
 theorem hadamard_pair_involutive_fst (x y : DyadicCyc) :
     (qmul qinvSqrt2 (qadd (qmul qinvSqrt2 (qadd x y)) (qmul qinvSqrt2 (qsub x y)))).eqv x := by
@@ -938,7 +1072,9 @@ theorem flipBitFin_flipBitFin {n : Nat} (i : Fin (2 ^ n)) (q : Fin n) :
 
 /-! ## Exact Unitary Quantum Gates, Adjoints, & Circuits -/
 
-/-- Exact unitary gates over `n` qubits: `H`, `X`, `Z`, `S`, `Sdg` (`S† = S³`), `CNOT`, `CZ`, `Toffoli`.
+/-- Exact universal Clifford+T+Toffoli unitary gates over `n` qubits:
+    `H`, `X`, `Z`, `S`, `Sdg` (`S† = S³`), `T` (`π/8` phase `ω₈`), `Tdg` (`T† = T⁷`),
+    `CNOT`, `CZ`, `Toffoli`.
     `Toffoli` enforces all three qubit indices distinct (`c1 ≠ tgt`, `c2 ≠ tgt`, `c1 ≠ c2`). -/
 inductive QGate (n : Nat) where
   | H       (q : Fin n)
@@ -946,17 +1082,21 @@ inductive QGate (n : Nat) where
   | Z       (q : Fin n)
   | S       (q : Fin n)
   | Sdg     (q : Fin n)
+  | T       (q : Fin n)
+  | Tdg     (q : Fin n)
   | CNOT    (ctrl tgt : Fin n) (hne : ctrl ≠ tgt)
   | CZ      (ctrl tgt : Fin n) (hne : ctrl ≠ tgt)
   | Toffoli (c1 c2 tgt : Fin n) (h1 : c1 ≠ tgt) (h2 : c2 ≠ tgt) (h12 : c1 ≠ c2)
 
-/-- Exact Hermitian adjoint `g†` of a unitary gate (`S† = Sdg`, `Sdg† = S`, all others self-adjoint). -/
+/-- Exact Hermitian adjoint `g†` of a unitary gate (`S† = Sdg`, `T† = Tdg`, all others self-adjoint). -/
 def adjointGate {n : Nat} : QGate n → QGate n
   | .H q                      => .H q
   | .X q                      => .X q
   | .Z q                      => .Z q
   | .S q                      => .Sdg q
   | .Sdg q                    => .S q
+  | .T q                      => .Tdg q
+  | .Tdg q                    => .T q
   | .CNOT ctrl tgt hne        => .CNOT ctrl tgt hne
   | .CZ ctrl tgt hne          => .CZ ctrl tgt hne
   | .Toffoli c1 c2 tgt h1 h2 h12 => .Toffoli c1 c2 tgt h1 h2 h12
@@ -990,6 +1130,10 @@ def applyGate {n : Nat} (g : QGate n) (ψ : QState n) : QState n :=
     if bitAt i.val q.val then qmul qi (ψ i) else ψ i
   | .Sdg q => fun i =>
     if bitAt i.val q.val then qmul (qneg qi) (ψ i) else ψ i
+  | .T q => fun i =>
+    if bitAt i.val q.val then qmul qomega8 (ψ i) else ψ i
+  | .Tdg q => fun i =>
+    if bitAt i.val q.val then qmul qomega8Conj (ψ i) else ψ i
   | .CNOT ctrl tgt _ => fun i =>
     if bitAt i.val ctrl.val then ψ (flipBitFin i tgt) else ψ i
   | .CZ ctrl tgt _ => fun i =>
@@ -1027,6 +1171,16 @@ theorem applyGate_congr {n : Nat} (g : QGate n) {ψ φ : QState n} (h : QState.e
     · exact qmul_congr (DyadicCyc.eqv_refl _) (h _)
     · exact h _
   | Sdg q =>
+    intro i; unfold applyGate; dsimp only
+    split
+    · exact qmul_congr (DyadicCyc.eqv_refl _) (h _)
+    · exact h _
+  | T q =>
+    intro i; unfold applyGate; dsimp only
+    split
+    · exact qmul_congr (DyadicCyc.eqv_refl _) (h _)
+    · exact h _
+  | Tdg q =>
     intro i; unfold applyGate; dsimp only
     split
     · exact qmul_congr (DyadicCyc.eqv_refl _) (h _)
@@ -1129,6 +1283,50 @@ theorem phaseS_unitary {n : Nat} (q : Fin n) (ψ : QState n) :
   · exact qmul_qi_four _
   · exact DyadicCyc.eqv_refl _
 
+/-- Exact Clifford+T phase-gate hierarchy: `T² = S`, `T⁴ = Z`, `T⁸ = I`, and `T† = T⁷`. -/
+theorem phaseT_sq_eq_S {n : Nat} (q : Fin n) (ψ : QState n) :
+    QState.eqv (applyGate (.T q) (applyGate (.T q) ψ)) (applyGate (.S q) ψ) := by
+  intro i; unfold applyGate; dsimp only
+  split
+  · exact qmul_omega8_two _
+  · exact DyadicCyc.eqv_refl _
+
+theorem phaseT_four_eq_Z {n : Nat} (q : Fin n) (ψ : QState n) :
+    QState.eqv (applyCircuit [.T q, .T q, .T q, .T q] ψ) (applyGate (.Z q) ψ) := by
+  have h1 := phaseT_sq_eq_S q ψ
+  have h2 := phaseT_sq_eq_S q (applyGate (.T q) (applyGate (.T q) ψ))
+  have h3 := QState.eqv_trans h2 (applyGate_congr (.S q) h1)
+  exact QState.eqv_trans h3 (phaseS_sq_eq_Z q ψ)
+
+theorem phaseT_eight_eq_I {n : Nat} (q : Fin n) (ψ : QState n) :
+    QState.eqv (applyCircuit [.T q, .T q, .T q, .T q, .T q, .T q, .T q, .T q] ψ) ψ := by
+  have hsplit : ([.T q, .T q, .T q, .T q, .T q, .T q, .T q, .T q] : Circuit n) =
+      [.T q, .T q, .T q, .T q] ++ [.T q, .T q, .T q, .T q] := rfl
+  rw [hsplit, applyCircuit_append]
+  exact QState.eqv_trans
+    (phaseT_four_eq_Z q _)
+    (QState.eqv_trans (applyGate_congr (.Z q) (phaseT_four_eq_Z q ψ)) (pauliZ_unitary q ψ))
+
+theorem phaseTdg_eq_T7 {n : Nat} (q : Fin n) (ψ : QState n) :
+    QState.eqv (applyGate (.Tdg q) ψ)
+               (applyCircuit [.T q, .T q, .T q, .T q, .T q, .T q, .T q] ψ) := by
+  have h8 := phaseT_eight_eq_I q ψ
+  have hstep : QState.eqv
+      (applyGate (.Tdg q) (applyGate (.T q) (applyCircuit [.T q, .T q, .T q, .T q, .T q, .T q, .T q] ψ)))
+      (applyGate (.Tdg q) ψ) := by
+    have hcomm : applyGate (.T q) (applyCircuit [.T q, .T q, .T q, .T q, .T q, .T q, .T q] ψ) =
+        applyCircuit [.T q, .T q, .T q, .T q, .T q, .T q, .T q, .T q] ψ := rfl
+    rw [hcomm]
+    exact applyGate_congr (.Tdg q) h8
+  have hcancel : QState.eqv
+      (applyGate (.Tdg q) (applyGate (.T q) (applyCircuit [.T q, .T q, .T q, .T q, .T q, .T q, .T q] ψ)))
+      (applyCircuit [.T q, .T q, .T q, .T q, .T q, .T q, .T q] ψ) := by
+    intro i; unfold applyGate; dsimp only
+    split
+    · exact qmul_omega8Conj_omega8 _
+    · exact DyadicCyc.eqv_refl _
+  exact QState.eqv_trans (QState.eqv_symm hstep) hcancel
+
 /-- CNOT exact unitarity (`CNOT * CNOT = I`). -/
 theorem cnot_unitary {n : Nat} (ctrl tgt : Fin n) (hne : ctrl ≠ tgt) (ψ : QState n) :
     QState.eqv (applyGate (.CNOT ctrl tgt hne) (applyGate (.CNOT ctrl tgt hne) ψ)) ψ := by
@@ -1196,6 +1394,16 @@ theorem applyGate_adjoint_left {n : Nat} (g : QGate n) (ψ : QState n) :
     intro i; unfold adjointGate applyGate; dsimp only
     split
     · exact qmul_qi_neg_qi _
+    · exact DyadicCyc.eqv_refl _
+  | T q =>
+    intro i; unfold adjointGate applyGate; dsimp only
+    split
+    · exact qmul_omega8Conj_omega8 _
+    · exact DyadicCyc.eqv_refl _
+  | Tdg q =>
+    intro i; unfold adjointGate applyGate; dsimp only
+    split
+    · exact qmul_omega8_omega8Conj _
     · exact DyadicCyc.eqv_refl _
   | CNOT ctrl tgt hne => exact cnot_unitary ctrl tgt hne ψ
   | CZ ctrl tgt hne => exact cz_unitary ctrl tgt hne ψ
@@ -1486,6 +1694,26 @@ theorem norm_preserved_gate {n : Nat} (g : QGate n) (ψ : QState n) :
       · exact qnormSq_mul_neg_qi _
       · exact DyadicCyc.eqv_refl _
     · exact DyadicCyc.eqv_refl _
+  | T q =>
+    unfold stateNormSq sumRange
+    apply sumList_map_congr
+    intro i _
+    split
+    · unfold applyGate; dsimp only
+      split
+      · exact qnormSq_mul_omega8 _
+      · exact DyadicCyc.eqv_refl _
+    · exact DyadicCyc.eqv_refl _
+  | Tdg q =>
+    unfold stateNormSq sumRange
+    apply sumList_map_congr
+    intro i _
+    split
+    · unfold applyGate; dsimp only
+      split
+      · exact qnormSq_mul_omega8Conj _
+      · exact DyadicCyc.eqv_refl _
+    · exact DyadicCyc.eqv_refl _
   | CNOT ctrl tgt hne =>
     apply stateNormSq_eqv_of_pair tgt
     intro i _
@@ -1623,6 +1851,26 @@ theorem innerProd_applyGate_adjoint {n : Nat} (g : QGate n) (ψ φ : QState n) :
     · unfold adjointGate applyGate; dsimp only
       split
       · exact qconj_qmul_neg_qi_inner _ _
+      · exact DyadicCyc.eqv_refl _
+    · exact DyadicCyc.eqv_refl _
+  | T q =>
+    unfold innerProd sumRange
+    apply sumList_map_congr
+    intro i _
+    split
+    · unfold adjointGate applyGate; dsimp only
+      split
+      · exact qconj_qmul_omega8_inner _ _
+      · exact DyadicCyc.eqv_refl _
+    · exact DyadicCyc.eqv_refl _
+  | Tdg q =>
+    unfold innerProd sumRange
+    apply sumList_map_congr
+    intro i _
+    split
+    · unfold adjointGate applyGate; dsimp only
+      split
+      · exact qconj_qmul_omega8Conj_inner _ _
       · exact DyadicCyc.eqv_refl _
     · exact DyadicCyc.eqv_refl _
   | CNOT ctrl tgt hne =>
@@ -2080,6 +2328,16 @@ theorem applyGate_isLinearOp {n : Nat} (g : QGate n) : IsLinearOp (applyGate g) 
       split
       · exact qmul_qadd_left _ _ _
       · exact DyadicCyc.eqv_refl _
+    | T q =>
+      unfold applyGate stateAdd; dsimp only
+      split
+      · exact qmul_qadd_left _ _ _
+      · exact DyadicCyc.eqv_refl _
+    | Tdg q =>
+      unfold applyGate stateAdd; dsimp only
+      split
+      · exact qmul_qadd_left _ _ _
+      · exact DyadicCyc.eqv_refl _
     | CNOT ctrl tgt _ =>
       unfold applyGate stateAdd; dsimp only
       split <;> exact DyadicCyc.eqv_refl _
@@ -2120,6 +2378,20 @@ theorem applyGate_isLinearOp {n : Nat} (g : QGate n) : IsLinearOp (applyGate g) 
             (qmul_assoc _ _ _))
       · exact DyadicCyc.eqv_refl _
     | Sdg q =>
+      unfold applyGate stateScale; dsimp only
+      split
+      · exact DyadicCyc.eqv_trans (DyadicCyc.eqv_symm (qmul_assoc _ _ _))
+          (DyadicCyc.eqv_trans (qmul_congr (qmul_comm _ _) (DyadicCyc.eqv_refl _))
+            (qmul_assoc _ _ _))
+      · exact DyadicCyc.eqv_refl _
+    | T q =>
+      unfold applyGate stateScale; dsimp only
+      split
+      · exact DyadicCyc.eqv_trans (DyadicCyc.eqv_symm (qmul_assoc _ _ _))
+          (DyadicCyc.eqv_trans (qmul_congr (qmul_comm _ _) (DyadicCyc.eqv_refl _))
+            (qmul_assoc _ _ _))
+      · exact DyadicCyc.eqv_refl _
+    | Tdg q =>
       unfold applyGate stateScale; dsimp only
       split
       · exact DyadicCyc.eqv_trans (DyadicCyc.eqv_symm (qmul_assoc _ _ _))
@@ -2170,6 +2442,659 @@ theorem no_cloning_circuit {m : Nat} (circ : Circuit (2 + m))
     False :=
   no_cloning_theorem (applyCircuit circ) (applyCircuit_isUnitaryOp circ)
     anc j₀ j₁ jP c₀ c₁ cP hcP hjP h0 h1 hp
+
+/-! ## Born-Rule Measurement Probabilities, Projective Collapse, & Bell Entanglement -/
+
+/-- Orthogonal computational-basis projector `P_{q = outcome}` collapsing qubit `q`
+    of an `n`-qubit state `ψ` to classical measurement outcome `outcome : Bool`
+    (unnormalized post-measurement branch `P_outcome |ψ⟩`). -/
+def projectQubit {n : Nat} (ψ : QState n) (q : Fin n) (outcome : Bool) : QState n :=
+  fun i => if bitAt i.val q.val == outcome then ψ i else qzero
+
+/-- Exact Born-rule probability `Pr(q = outcome) = ‖P_{q = outcome} |ψ⟩‖²` in `ℤ[1/2, √2, i]`. -/
+def bornProb {n : Nat} (ψ : QState n) (q : Fin n) (outcome : Bool) : DyadicCyc :=
+  stateNormSq (projectQubit ψ q outcome)
+
+/-- Projective measurement idempotence: `P_{q = b} (P_{q = b} |ψ⟩) = P_{q = b} |ψ⟩`. -/
+theorem projectQubit_idempotent {n : Nat} (ψ : QState n) (q : Fin n) (outcome : Bool) :
+    QState.eqv (projectQubit (projectQubit ψ q outcome) q outcome) (projectQubit ψ q outcome) := by
+  intro i; unfold projectQubit
+  cases (bitAt i.val q.val == outcome) <;> simp [DyadicCyc.eqv_refl]
+
+/-- Orthogonality of post-measurement branches: `⟨P_{q = 0} ψ, P_{q = 1} ψ⟩ = 0`. -/
+theorem projectQubit_orthogonal {n : Nat} (ψ : QState n) (q : Fin n) :
+    (innerProd (projectQubit ψ q false) (projectQubit ψ q true)).eqv qzero := by
+  unfold innerProd sumRange
+  apply sumList_eqv_zero_of_all_zero
+  intro x hx
+  rw [List.mem_map] at hx
+  rcases hx with ⟨idx, _, rfl⟩
+  split
+  · next hlt =>
+    unfold projectQubit
+    cases bitAt idx q.val
+    · simp only [beq_self_eq_true, ↓reduceIte]
+      exact qmul_zero_right _
+    · simp only [↓reduceIte, beq_self_eq_true]
+      exact DyadicCyc.eqv_trans (qmul_congr (by decide : (qconj qzero).eqv qzero) (DyadicCyc.eqv_refl _))
+        (qmul_zero_left _)
+  · exact DyadicCyc.eqv_refl qzero
+
+/-- **Exact Born-Rule Total Probability Law (`bornProb_add_eq_stateNormSq`):**
+    For EVERY `n`-qubit state `ψ` and EVERY measured qubit `q : Fin n`,
+    `Pr(q = 0) + Pr(q = 1) = ‖ψ‖²` (hence `= 1` for normalized quantum states). -/
+theorem bornProb_add_eq_stateNormSq {n : Nat} (ψ : QState n) (q : Fin n) :
+    (qadd (bornProb ψ q false) (bornProb ψ q true)).eqv (stateNormSq ψ) := by
+  unfold bornProb stateNormSq sumRange
+  apply DyadicCyc.eqv_trans (sumList_map_qadd (List.range (2 ^ n)) _ _)
+  apply sumList_map_congr
+  intro i _
+  split
+  · unfold projectQubit
+    cases bitAt i q.val
+    · simp only [beq_self_eq_true, ↓reduceIte]
+      exact DyadicCyc.eqv_trans
+        (qadd_congr (DyadicCyc.eqv_refl _) (by decide : (qnormSq qzero).eqv qzero))
+        (qadd_zero_right _)
+    · simp only [↓reduceIte, beq_self_eq_true]
+      exact DyadicCyc.eqv_trans
+        (qadd_congr (by decide : (qnormSq qzero).eqv qzero) (DyadicCyc.eqv_refl _))
+        (qadd_zero_left _)
+  · exact qadd_zero_left qzero
+
+/-- **Bell-State Entanglement / Non-Separability Theorem (`bellState_entangled`):**
+    The Bell state `(|00⟩ + |11⟩)/√2` is genuinely entangled: there exist NO single-qubit
+    states `a, b : QState 1` whose tensor product `|a⟩ ⊗ |b⟩` equals `bellState`! -/
+theorem bellState_entangled :
+    ¬ ∃ a b : QState 1, QState.eqv bellState (tensor2 a b) := by
+  rintro ⟨a, b, h⟩
+  have h0 := h ⟨0, by decide⟩
+  have h1 := h ⟨1, by decide⟩
+  have h3 := h ⟨3, by decide⟩
+  dsimp only [bellState, tensor2] at h0 h1 h3
+  have hb0 : (bellState ⟨0, by decide⟩) = qinvSqrt2 := rfl
+  have hb1 : (bellState ⟨1, by decide⟩) = qzero := rfl
+  have hb3 : (bellState ⟨3, by decide⟩) = qinvSqrt2 := rfl
+  change qinvSqrt2.eqv (qmul (a ⟨0, by decide⟩) (b ⟨0, by decide⟩)) at h0
+  change qzero.eqv (qmul (a ⟨1, by decide⟩) (b ⟨0, by decide⟩)) at h1
+  change qinvSqrt2.eqv (qmul (a ⟨1, by decide⟩) (b ⟨1, by decide⟩)) at h3
+  have hnz : ¬ qinvSqrt2.eqv qzero := by decide
+  rcases DyadicCyc.eqv_zero_of_mul_eqv_zero (DyadicCyc.eqv_symm h1) with ha1 | hb0z
+  · exact hnz (DyadicCyc.eqv_trans h3
+      (DyadicCyc.eqv_trans (qmul_congr ha1 (DyadicCyc.eqv_refl _)) (qmul_zero_left _)))
+  · exact hnz (DyadicCyc.eqv_trans h0
+      (DyadicCyc.eqv_trans (qmul_congr (DyadicCyc.eqv_refl _) hb0z) (qmul_zero_right _)))
+
+/-- **Bell-State Born-Rule Measurement & Projective Collapse Theorem (`bellState_measurement_collapse`):**
+    Measuring qubit `0` of `bellState` yields `0` or `1` each with exact probability `1/2`,
+    collapsing the normalized state to `|00⟩` (on outcome `0`) or `|11⟩` (on outcome `1`),
+    so subsequent measurement of qubit `1` is 100% correlated (`Pr = 1`) with qubit `0`! -/
+theorem bellState_measurement_collapse :
+    (bornProb bellState ⟨0, by decide⟩ false).eqv qHalf ∧
+    (bornProb bellState ⟨0, by decide⟩ true).eqv qHalf ∧
+    QState.eqv (stateScale qsqrt2 (projectQubit bellState ⟨0, by decide⟩ false)) (basisState 2 ⟨0, by decide⟩) ∧
+    QState.eqv (stateScale qsqrt2 (projectQubit bellState ⟨0, by decide⟩ true))  (basisState 2 ⟨3, by decide⟩) ∧
+    (bornProb (stateScale qsqrt2 (projectQubit bellState ⟨0, by decide⟩ false)) ⟨1, by decide⟩ false).eqv qone ∧
+    (bornProb (stateScale qsqrt2 (projectQubit bellState ⟨0, by decide⟩ true))  ⟨1, by decide⟩ true).eqv qone := by
+  refine ⟨by decide, by decide, ?_, ?_, by decide, by decide⟩
+  · intro i; rcases i with ⟨v, hv⟩
+    match v with
+    | 0 =>
+      have h : (stateScale qsqrt2 (projectQubit bellState ⟨0, by decide⟩ false) ⟨0, by decide⟩).eqv (basisState 2 ⟨0, by decide⟩ ⟨0, by decide⟩) := by decide
+      exact h
+    | 1 =>
+      have h : (stateScale qsqrt2 (projectQubit bellState ⟨0, by decide⟩ false) ⟨1, by decide⟩).eqv (basisState 2 ⟨0, by decide⟩ ⟨1, by decide⟩) := by decide
+      exact h
+    | 2 =>
+      have h : (stateScale qsqrt2 (projectQubit bellState ⟨0, by decide⟩ false) ⟨2, by decide⟩).eqv (basisState 2 ⟨0, by decide⟩ ⟨2, by decide⟩) := by decide
+      exact h
+    | 3 =>
+      have h : (stateScale qsqrt2 (projectQubit bellState ⟨0, by decide⟩ false) ⟨3, by decide⟩).eqv (basisState 2 ⟨0, by decide⟩ ⟨3, by decide⟩) := by decide
+      exact h
+    | _ + 4 => omega
+  · intro i; rcases i with ⟨v, hv⟩
+    match v with
+    | 0 =>
+      have h : (stateScale qsqrt2 (projectQubit bellState ⟨0, by decide⟩ true) ⟨0, by decide⟩).eqv (basisState 2 ⟨3, by decide⟩ ⟨0, by decide⟩) := by decide
+      exact h
+    | 1 =>
+      have h : (stateScale qsqrt2 (projectQubit bellState ⟨0, by decide⟩ true) ⟨1, by decide⟩).eqv (basisState 2 ⟨3, by decide⟩ ⟨1, by decide⟩) := by decide
+      exact h
+    | 2 =>
+      have h : (stateScale qsqrt2 (projectQubit bellState ⟨0, by decide⟩ true) ⟨2, by decide⟩).eqv (basisState 2 ⟨3, by decide⟩ ⟨2, by decide⟩) := by decide
+      exact h
+    | 3 =>
+      have h : (stateScale qsqrt2 (projectQubit bellState ⟨0, by decide⟩ true) ⟨3, by decide⟩).eqv (basisState 2 ⟨3, by decide⟩ ⟨3, by decide⟩) := by decide
+      exact h
+    | _ + 4 => omega
+
+/-! ## General `n`-Qubit Deutsch-Jozsa Algorithm (`deutsch_jozsa_n_qubit_exact`) -/
+
+/-- Exact power `(1/√2)^k` in `ℤ[1/2, √2, i]`. -/
+def qpowInvSqrt2 : Nat → DyadicCyc
+  | 0     => qone
+  | k + 1 => qmul qinvSqrt2 (qpowInvSqrt2 k)
+
+/-- Apply Hadamard `H` sequentially to the lowest `k` qubits `0, 1, ..., k - 1` of an `m`-qubit register. -/
+def hadamardPrefix (m : Nat) : (k : Nat) → k ≤ m → Circuit m
+  | 0,     _  => []
+  | k + 1, hk => hadamardPrefix m k (by omega) ++ [.H ⟨k, hk⟩]
+
+/-- Exact `(n + 1)`-qubit Deutsch-Jozsa XOR oracle `U_f : |x, y⟩ ↦ |x, y ⊕ f(x)⟩`
+    where the low `n` bits encode `x : Fin (2^n)` and bit `n` is the target qubit `y`. -/
+def applyDjOracle (n : Nat) (f : Fin (2 ^ n) → Bool) (ψ : QState (n + 1)) : QState (n + 1) :=
+  fun i =>
+    let x : Fin (2 ^ n) := ⟨i.val % 2 ^ n, Nat.mod_lt _ (Nat.two_pow_pos n)⟩
+    if f x then ψ (flipBitFin i ⟨n, Nat.lt_succ_self n⟩) else ψ i
+
+/-- Complete `n`-qubit Deutsch-Jozsa algorithm using a SINGLE query to `applyDjOracle n f`:
+    `|0^n, 0⟩ ↦ X(n) ↦ H^{⊗(n+1)} ↦ U_f ↦ H^{⊗n} ⊗ I`. -/
+def deutschJozsaN (n : Nat) (f : Fin (2 ^ n) → Bool) : QState (n + 1) :=
+  let ket0All : QState (n + 1) := basisState (n + 1) ⟨0, Nat.two_pow_pos (n + 1)⟩
+  let afterPrep := applyCircuit ([.X ⟨n, Nat.lt_succ_self n⟩] ++ hadamardPrefix (n + 1) (n + 1) (Nat.le_refl _)) ket0All
+  let afterOracle := applyDjOracle n f afterPrep
+  applyCircuit (hadamardPrefix (n + 1) n (Nat.le_succ n)) afterOracle
+
+/-- Exact signed oracle balance sum `∑_{x < 2^n} (-1)^{f(x)}`. -/
+def djSignedSum (n : Nat) (f : Fin (2 ^ n) → Bool) : Int :=
+  (List.finRange (2 ^ n)).foldl (fun acc x => acc + if f x then -1 else 1) 0
+
+/-- Constant `n`-qubit Boolean oracle predicate (`∃ c, ∀ x, f x = c`). -/
+def djIsConstant (n : Nat) (f : Fin (2 ^ n) → Bool) : Prop :=
+  ∃ c : Bool, ∀ x : Fin (2 ^ n), f x = c
+
+/-- Balanced `n`-qubit Boolean oracle predicate (`∑_{x < 2^n} (-1)^{f(x)} = 0`). -/
+def djIsBalanced (n : Nat) (f : Fin (2 ^ n) → Bool) : Prop :=
+  djSignedSum n f = 0
+
+/-- Exact Born-rule probability of measuring ALL `n` query qubits as `0^n`
+    (summing over both ancilla outcomes `|0^n, 0⟩` at index `0` and `|0^n, 1⟩` at index `2^n`). -/
+def djProbAllZero (n : Nat) (ψ : QState (n + 1)) : DyadicCyc :=
+  let idx0 : Fin (2 ^ (n + 1)) := ⟨0, Nat.two_pow_pos (n + 1)⟩
+  let idx1 : Fin (2 ^ (n + 1)) := ⟨2 ^ n, by rw [Nat.pow_succ]; have := Nat.two_pow_pos n; omega⟩
+  qadd (qnormSq (ψ idx0)) (qnormSq (ψ idx1))
+
+private theorem qmul_one_left (x : DyadicCyc) : (qmul qone x).eqv x := by
+  unfold DyadicCyc.eqv qmul qone; dsimp only; simp
+
+private theorem qmul_one_right (x : DyadicCyc) : (qmul x qone).eqv x :=
+  DyadicCyc.eqv_trans (qmul_comm x qone) (qmul_one_left x)
+
+private theorem qmul_qpowInvSqrt2_add (a b : Nat) :
+    (qmul (qpowInvSqrt2 a) (qpowInvSqrt2 b)).eqv (qpowInvSqrt2 (a + b)) := by
+  induction a with
+  | zero =>
+    simp only [Nat.zero_add, qpowInvSqrt2]
+    exact qmul_one_left _
+  | succ k ih =>
+    have hidx : k + 1 + b = (k + b) + 1 := by omega
+    rw [hidx]
+    change (qmul (qmul qinvSqrt2 (qpowInvSqrt2 k)) (qpowInvSqrt2 b)).eqv
+      (qmul qinvSqrt2 (qpowInvSqrt2 (k + b)))
+    exact DyadicCyc.eqv_trans (qmul_assoc _ _ _) (qmul_congr (DyadicCyc.eqv_refl _) ih)
+
+private theorem qnormSq_qpowInvSqrt2 (k : Nat) :
+    (qnormSq (qpowInvSqrt2 k)).eqv ⟨1, 0, 0, 0, k⟩ := by
+  induction k with
+  | zero => decide
+  | succ r ih =>
+    unfold qpowInvSqrt2
+    have hmul_norm : ∀ u v : DyadicCyc, (qnormSq (qmul u v)).eqv (qmul (qnormSq u) (qnormSq v)) := by
+      intro u v
+      have hconj_mul : (qconj (qmul u v)).eqv (qmul (qconj u) (qconj v)) := by
+        unfold DyadicCyc.eqv qconj qmul; dsimp only; refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+      apply DyadicCyc.eqv_trans (qnormSq_eqv_mul_conj (qmul u v))
+      apply DyadicCyc.eqv_trans (qmul_congr (DyadicCyc.eqv_refl _) hconj_mul)
+      have hrearr : (qmul (qmul u v) (qmul (qconj u) (qconj v))).eqv
+          (qmul (qmul u (qconj u)) (qmul v (qconj v))) := by
+        apply DyadicCyc.eqv_trans (qmul_assoc _ _ _)
+        apply DyadicCyc.eqv_trans _ (DyadicCyc.eqv_symm (qmul_assoc _ _ _))
+        apply qmul_congr (DyadicCyc.eqv_refl u)
+        apply DyadicCyc.eqv_trans (DyadicCyc.eqv_symm (qmul_assoc _ _ _))
+        apply DyadicCyc.eqv_trans (qmul_congr (qmul_comm _ _) (DyadicCyc.eqv_refl _))
+        exact qmul_assoc _ _ _
+      exact DyadicCyc.eqv_trans hrearr
+        (qmul_congr (DyadicCyc.eqv_symm (qnormSq_eqv_mul_conj u))
+                    (DyadicCyc.eqv_symm (qnormSq_eqv_mul_conj v)))
+    apply DyadicCyc.eqv_trans (hmul_norm qinvSqrt2 (qpowInvSqrt2 r))
+    apply DyadicCyc.eqv_trans (qmul_congr (by decide : (qnormSq qinvSqrt2).eqv qHalf) ih)
+    unfold DyadicCyc.eqv qmul qHalf; dsimp only
+    have hk : 1 + r = r + 1 := by omega
+    rw [hk]; refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+
+private theorem hadamardPrefix_prep_state (n : Nat) :
+    ∀ (k : Nat) (hk : k ≤ n + 1) (i : Fin (2 ^ (n + 1))),
+      (applyCircuit (hadamardPrefix (n + 1) k hk)
+        (applyGate (.X ⟨n, Nat.lt_succ_self n⟩) (basisState (n + 1) ⟨0, Nat.two_pow_pos (n + 1)⟩)) i).eqv
+        (if i.val / 2 ^ k = (if k ≤ n then 2 ^ (n - k) else 0) then
+          if k = n + 1 && bitAt i.val n then qneg (qpowInvSqrt2 k) else qpowInvSqrt2 k
+         else qzero) := by
+  intro k hk
+  induction k with
+  | zero =>
+    intro i
+    dsimp only [hadamardPrefix, applyCircuit, List.foldl, applyGate, basisState, qpowInvSqrt2]
+    have hle0 : (0 : Nat) ≤ n := Nat.zero_le n
+    have hne0 : (0 : Nat) ≠ n + 1 := by omega
+    simp only [hle0, ↓reduceIte, Nat.pow_zero, Nat.div_one, Nat.sub_zero,
+      decide_eq_false hne0, Bool.false_and, Bool.false_eq_true]
+    have hflip0 : flipBitFin i ⟨n, Nat.lt_succ_self n⟩ == ⟨0, Nat.two_pow_pos (n + 1)⟩ ↔ i.val = 2 ^ n := by
+      rw [beq_iff_eq, Fin.ext_iff]
+      dsimp only [flipBitFin, flipBit]
+      have hilt : i.val < 2 ^ (n + 1) := i.isLt
+      have hpow : 2 ^ (n + 1) = 2 ^ n + 2 ^ n := by rw [Nat.pow_succ]; omega
+      cases hb : bitAt i.val n with
+      | true =>
+        simp only [↓reduceIte]
+        have ⟨hge, _⟩ := bitAt_sub_pow2_true hb
+        omega
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        have hpos := Nat.two_pow_pos n
+        constructor
+        · intro h; omega
+        · intro h
+          unfold bitAt at hb; rw [h, Nat.div_self hpos] at hb; simp at hb
+    by_cases hi : i.val = 2 ^ n
+    · have hbeq : (flipBitFin i ⟨n, Nat.lt_succ_self n⟩ == ⟨0, Nat.two_pow_pos (n + 1)⟩) = true :=
+        hflip0.mpr hi
+      simp only [hi, hbeq, ↓reduceIte]; exact DyadicCyc.eqv_refl _
+    · have hbeq : (flipBitFin i ⟨n, Nat.lt_succ_self n⟩ == ⟨0, Nat.two_pow_pos (n + 1)⟩) = false := by
+        cases h : (flipBitFin i ⟨n, Nat.lt_succ_self n⟩ == ⟨0, Nat.two_pow_pos (n + 1)⟩)
+        · rfl
+        · exact absurd (hflip0.mp h) hi
+      simp only [hi, hbeq, Bool.false_eq_true, ↓reduceIte]; exact DyadicCyc.eqv_refl _
+  | succ k ihk =>
+    have ih := ihk (by omega)
+    intro i
+    have hhp : hadamardPrefix (n + 1) (k + 1) hk = hadamardPrefix (n + 1) k (by omega) ++ [.H ⟨k, hk⟩] := rfl
+    have hcirc : applyCircuit (hadamardPrefix (n + 1) (k + 1) hk) (applyGate (.X ⟨n, Nat.lt_succ_self n⟩) (basisState (n + 1) ⟨0, Nat.two_pow_pos (n + 1)⟩)) =
+        applyGate (.H ⟨k, hk⟩) (applyCircuit (hadamardPrefix (n + 1) k (by omega)) (applyGate (.X ⟨n, Nat.lt_succ_self n⟩) (basisState (n + 1) ⟨0, Nat.two_pow_pos (n + 1)⟩))) := by
+      rw [hhp, applyCircuit_append]; rfl
+    rw [hcirc]
+    have hpi := ih i
+    have hpp := ih (flipBitFin i ⟨k, hk⟩)
+    have hdiv_step : ∀ x : Nat, x / 2 ^ (k + 1) = (x / 2 ^ k) / 2 := by
+      intro x; rw [Nat.pow_succ, ← Nat.div_div_eq_div_mul]
+    have hflip_div : (flipBitFin i ⟨k, hk⟩).val / 2 ^ k =
+        if bitAt i.val k then i.val / 2 ^ k - 1 else i.val / 2 ^ k + 1 := by
+      change flipBit i.val k / 2 ^ k = _
+      unfold flipBit
+      cases hb : bitAt i.val k with
+      | true =>
+        simp only [↓reduceIte]
+        have ⟨hge, _⟩ := bitAt_sub_pow2_true hb
+        have hdiv : i.val / 2 ^ k = (i.val - 2 ^ k) / 2 ^ k + 1 := by
+          have h1 := Nat.add_div_right (i.val - 2 ^ k) (Nat.two_pow_pos k)
+          rwa [Nat.sub_add_cancel hge] at h1
+        rw [hdiv, Nat.add_sub_cancel]
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        exact Nat.add_div_right i.val (Nat.two_pow_pos k)
+    have hkn : k ≤ n := by omega
+    have hnot_eq_k : k ≠ n + 1 := by omega
+    simp only [hkn, ↓reduceIte, decide_eq_false hnot_eq_k, Bool.false_and, Bool.false_eq_true] at hpi hpp
+    by_cases hlast : k = n
+    · -- Final Hadamard on ancilla qubit `n`: turns `|x, 1⟩` into `(|x, 0⟩ - |x, 1⟩)/√2`!
+      subst k
+      have hdiv_hi : i.val / 2 ^ (n + 1) = 0 := Nat.div_eq_of_lt i.isLt
+      have hdiv_n : i.val / 2 ^ n = if bitAt i.val n then 1 else 0 := by
+        have hilt : i.val < 2 ^ n * 2 := Nat.lt_of_lt_of_eq i.isLt (Nat.pow_succ 2 n)
+        have hlt2 : i.val / 2 ^ n < 2 :=
+          (Nat.div_lt_iff_lt_mul (Nat.two_pow_pos n)).mpr (by rw [Nat.mul_comm]; exact hilt)
+        unfold bitAt
+        cases hq : i.val / 2 ^ n with
+        | zero => simp
+        | succ m =>
+          cases m with
+          | zero => simp
+          | succ m' => rw [hq] at hlt2; omega
+      simp only [Nat.sub_self, Nat.pow_zero] at hpi hpp
+      simp only [hdiv_hi, show ¬ (n + 1 ≤ n) by omega, ↓reduceIte, decide_true, Bool.true_and]
+      unfold applyGate; dsimp only
+      cases hb : bitAt i.val n with
+      | false =>
+        simp only [hb, Bool.false_eq_true, ↓reduceIte] at hdiv_n hflip_div hpi hpp ⊢
+        rw [hdiv_n] at hpi; rw [hflip_div, hdiv_n] at hpp
+        simp only [show (0 : Nat) ≠ 1 by decide, ↓reduceIte] at hpi hpp
+        exact DyadicCyc.eqv_trans
+          (qmul_congr (DyadicCyc.eqv_refl _) (qadd_congr hpi hpp))
+          (qmul_congr (DyadicCyc.eqv_refl _) (qadd_zero_left _))
+      | true =>
+        simp only [hb, ↓reduceIte] at hdiv_n hflip_div hpi hpp ⊢
+        rw [hdiv_n] at hpi; rw [hflip_div, hdiv_n] at hpp
+        simp only [show (0 : Nat) ≠ 1 by decide, ↓reduceIte] at hpi hpp
+        have hsub0 : (qsub qzero (qpowInvSqrt2 n)).eqv (qneg (qpowInvSqrt2 n)) := qadd_zero_left _
+        exact DyadicCyc.eqv_trans
+          (qmul_congr (DyadicCyc.eqv_refl _) (qsub_congr hpp hpi))
+          (DyadicCyc.eqv_trans (qmul_congr (DyadicCyc.eqv_refl _) hsub0)
+            (DyadicCyc.eqv_symm (qneg_qmul_right qinvSqrt2 (qpowInvSqrt2 n))))
+    · -- Query qubit `k < n`: `2^(n - k) = 2 * 2^(n - (k + 1))` is EVEN!
+      have hk1_le : k + 1 ≤ n := by omega
+      have hpow_even : 2 ^ (n - k) = 2 * 2 ^ (n - (k + 1)) := by
+        have : n - k = (n - (k + 1)) + 1 := by omega
+        rw [this, Nat.pow_succ, Nat.mul_comm]
+      have hnot_last : k + 1 ≠ n + 1 := by omega
+      simp only [hk1_le, ↓reduceIte, decide_eq_false hnot_last, Bool.false_and, Bool.false_eq_true]
+      unfold applyGate; dsimp only
+      have hmod_bit : (i.val / 2 ^ k) % 2 = if bitAt i.val k then 1 else 0 := by
+        unfold bitAt
+        by_cases h1 : (i.val / 2 ^ k) % 2 = 1
+        · simp [h1]
+        · have h0 : (i.val / 2 ^ k) % 2 = 0 := by omega
+          simp [h0]
+      have hdiv2 : i.val / 2 ^ k = 2 * ((i.val / 2 ^ k) / 2) + (i.val / 2 ^ k) % 2 :=
+        (Nat.div_add_mod (i.val / 2 ^ k) 2).symm
+      rw [hdiv_step]
+      cases hb : bitAt i.val k with
+      | false =>
+        simp only [hb, Bool.false_eq_true, ↓reduceIte] at hflip_div hmod_bit ⊢
+        by_cases hmatch : (i.val / 2 ^ k) / 2 = 2 ^ (n - (k + 1))
+        · have h1 : i.val / 2 ^ k = 2 ^ (n - k) := by omega
+          have h2 : (flipBitFin i ⟨k, hk⟩).val / 2 ^ k ≠ 2 ^ (n - k) := by omega
+          simp only [h1, ↓reduceIte] at hpi
+          simp only [h2, ↓reduceIte] at hpp
+          simp only [hmatch, ↓reduceIte]
+          exact DyadicCyc.eqv_trans
+            (qmul_congr (DyadicCyc.eqv_refl _) (qadd_congr hpi hpp))
+            (qmul_congr (DyadicCyc.eqv_refl _) (qadd_zero_right _))
+        · have h1 : i.val / 2 ^ k ≠ 2 ^ (n - k) := by omega
+          have h2 : (flipBitFin i ⟨k, hk⟩).val / 2 ^ k ≠ 2 ^ (n - k) := by omega
+          simp only [h1, ↓reduceIte] at hpi
+          simp only [h2, ↓reduceIte] at hpp
+          simp only [hmatch, ↓reduceIte]
+          exact DyadicCyc.eqv_trans
+            (qmul_congr (DyadicCyc.eqv_refl _) (qadd_congr hpi hpp))
+            (DyadicCyc.eqv_trans (qmul_congr (DyadicCyc.eqv_refl _) (qadd_zero_left _))
+              (qmul_zero_right _))
+      | true =>
+        simp only [hb, ↓reduceIte] at hflip_div hmod_bit ⊢
+        by_cases hmatch : (i.val / 2 ^ k) / 2 = 2 ^ (n - (k + 1))
+        · have h1 : i.val / 2 ^ k ≠ 2 ^ (n - k) := by omega
+          have h2 : (flipBitFin i ⟨k, hk⟩).val / 2 ^ k = 2 ^ (n - k) := by omega
+          simp only [h1, ↓reduceIte] at hpi
+          simp only [h2, ↓reduceIte] at hpp
+          simp only [hmatch, ↓reduceIte]
+          have hsub0 : (qsub (qpowInvSqrt2 k) qzero).eqv (qpowInvSqrt2 k) :=
+            DyadicCyc.eqv_trans (qadd_congr (DyadicCyc.eqv_refl _) (by decide : (qneg qzero).eqv qzero))
+              (qadd_zero_right _)
+          exact DyadicCyc.eqv_trans
+            (qmul_congr (DyadicCyc.eqv_refl _) (qsub_congr hpp hpi))
+            (qmul_congr (DyadicCyc.eqv_refl _) hsub0)
+        · have h1 : i.val / 2 ^ k ≠ 2 ^ (n - k) := by omega
+          have h2 : (flipBitFin i ⟨k, hk⟩).val / 2 ^ k ≠ 2 ^ (n - k) := by omega
+          simp only [h1, ↓reduceIte] at hpi
+          simp only [h2, ↓reduceIte] at hpp
+          simp only [hmatch, ↓reduceIte]
+          have hsub0 : (qsub qzero qzero).eqv qzero := by decide
+          exact DyadicCyc.eqv_trans
+            (qmul_congr (DyadicCyc.eqv_refl _) (qsub_congr hpp hpi))
+            (DyadicCyc.eqv_trans (qmul_congr (DyadicCyc.eqv_refl _) hsub0)
+              (qmul_zero_right _))
+
+private theorem hadamardPrefix_at_zero_low_bits {m : Nat} (φ : QState m) :
+    ∀ (k : Nat) (hk : k ≤ m) (base : Nat),
+      base % 2 ^ k = 0 → (hblt : base < 2 ^ m) →
+      (applyCircuit (hadamardPrefix m k hk) φ ⟨base, hblt⟩).eqv
+        (qmul (qpowInvSqrt2 k)
+          (sumRange (2 ^ k) (fun x => if hx : base + x < 2 ^ m then φ ⟨base + x, hx⟩ else qzero))) := by
+  intro k hk
+  induction k with
+  | zero =>
+    intro base _ hblt
+    unfold hadamardPrefix applyCircuit List.foldl qpowInvSqrt2 sumRange sumList
+    simp only [Nat.pow_zero, List.range_one, List.map_cons, List.map_nil, Nat.add_zero,
+      hblt, ↓reduceDIte, sumList]
+    exact DyadicCyc.eqv_symm (DyadicCyc.eqv_trans (qmul_one_left _) (qadd_zero_right _))
+  | succ k ihk =>
+    intro base hmod hblt
+    have hhp : hadamardPrefix m (k + 1) hk = hadamardPrefix m k (by omega) ++ [.H ⟨k, hk⟩] := rfl
+    have hcirc : applyCircuit (hadamardPrefix m (k + 1) hk) φ =
+        applyGate (.H ⟨k, hk⟩) (applyCircuit (hadamardPrefix m k (by omega)) φ) := by
+      rw [hhp, applyCircuit_append]; rfl
+    rw [hcirc]
+    have hbit0 : bitAt base k = false := by
+      unfold bitAt; simp only [decide_eq_false_iff_not]
+      have hpow : 2 ^ (k + 1) = 2 ^ k * 2 := Nat.pow_succ 2 k
+      have hdiv : 2 ^ (k + 1) ∣ base := Nat.dvd_of_mod_eq_zero hmod
+      rcases hdiv with ⟨q, rfl⟩
+      rw [hpow, Nat.mul_assoc, Nat.mul_div_cancel_left _ (Nat.two_pow_pos k)]
+      omega
+    have hmod_k : base % 2 ^ k = 0 := by
+      have hdiv : 2 ^ (k + 1) ∣ base := Nat.dvd_of_mod_eq_zero hmod
+      rcases hdiv with ⟨q, rfl⟩
+      rw [Nat.pow_succ, Nat.mul_assoc, Nat.mul_mod_right]
+    have hbase2_lt : base + 2 ^ k < 2 ^ m := by
+      have hf := flipBit_lt hblt hk
+      unfold flipBit at hf; simpa [hbit0] using hf
+    have hbase2_mod : (base + 2 ^ k) % 2 ^ k = 0 := by
+      rw [Nat.add_mod, hmod_k, Nat.mod_self]; simp
+    have hflip_eq : flipBitFin ⟨base, hblt⟩ ⟨k, hk⟩ = ⟨base + 2 ^ k, hbase2_lt⟩ := by
+      apply Fin.ext; unfold flipBitFin flipBit; simp [hbit0]
+    unfold applyGate; dsimp only
+    rw [hbit0, hflip_eq]; simp only [Bool.false_eq_true, ↓reduceIte]
+    have ih1 := ihk (by omega) base hmod_k hblt
+    have ih2 := ihk (by omega) (base + 2 ^ k) hbase2_mod hbase2_lt
+    have hsplit : (sumRange (2 ^ (k + 1)) (fun x => if hx : base + x < 2 ^ m then φ ⟨base + x, hx⟩ else qzero)).eqv
+        (qadd (sumRange (2 ^ k) (fun x => if hx : base + x < 2 ^ m then φ ⟨base + x, hx⟩ else qzero))
+              (sumRange (2 ^ k) (fun x => if hx : base + 2 ^ k + x < 2 ^ m then φ ⟨base + 2 ^ k + x, hx⟩ else qzero))) := by
+      unfold sumRange
+      have hpow : 2 ^ (k + 1) = 2 ^ k + 2 ^ k := by rw [Nat.pow_succ]; omega
+      rw [hpow, list_range_add, List.map_append]
+      apply DyadicCyc.eqv_trans (sumList_append _ _)
+      apply qadd_congr (DyadicCyc.eqv_refl _)
+      rw [List.map_map]; apply sumList_map_congr
+      intro x _
+      dsimp only [Function.comp_def]
+      have hidx : base + (2 ^ k + x) = base + 2 ^ k + x := by omega
+      simp only [hidx]; exact DyadicCyc.eqv_refl _
+    apply DyadicCyc.eqv_trans (qmul_congr (DyadicCyc.eqv_refl _) (qadd_congr ih1 ih2))
+    apply DyadicCyc.eqv_trans (qmul_congr (DyadicCyc.eqv_refl _) (DyadicCyc.eqv_symm (qmul_qadd_left _ _ _)))
+    apply DyadicCyc.eqv_trans (DyadicCyc.eqv_symm (qmul_assoc _ _ _))
+    exact qmul_congr (DyadicCyc.eqv_refl _) (DyadicCyc.eqv_symm hsplit)
+
+private theorem djSignedSum_eq_sumRange (n : Nat) (f : Fin (2 ^ n) → Bool) (c : DyadicCyc) :
+    (sumRange (2 ^ n) (fun x => if hx : x < 2 ^ n then (if f ⟨x, hx⟩ then qneg c else c) else qzero)).eqv
+      (qmul ⟨djSignedSum n f, 0, 0, 0, 0⟩ c) := by
+  have hfold : ∀ (xs : List (Fin (2 ^ n))) (init : Int),
+      (qadd (qmul ⟨init, 0, 0, 0, 0⟩ c)
+            (sumList (xs.map (fun x => if f x then qneg c else c)))).eqv
+      (qmul ⟨xs.foldl (fun acc x => acc + if f x then -1 else 1) init, 0, 0, 0, 0⟩ c) := by
+    intro xs
+    induction xs with
+    | nil =>
+      intro init; simp only [List.map_nil, sumList, List.foldl_nil]; exact qadd_zero_right _
+    | cons x rest ih =>
+      intro init
+      simp only [List.map_cons, sumList, List.foldl_cons]
+      have hstep : (qadd (qmul ⟨init, 0, 0, 0, 0⟩ c) (if f x then qneg c else c)).eqv
+          (qmul ⟨init + if f x then -1 else 1, 0, 0, 0, 0⟩ c) := by
+        cases f x
+        · simp only [Bool.false_eq_true, ↓reduceIte]
+          apply DyadicCyc.eqv_trans (qadd_eqv_scaled _ _)
+          unfold DyadicCyc.eqv qaddScaled qmul; dsimp only
+          have hm : ((2 ^ (0 + c.k) : Nat) : Int) = ((2 ^ c.k : Nat) : Int) := by simp
+          have hm2 := pow2_mul_int (0 + c.k) c.k
+          refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+        · simp only [↓reduceIte]
+          apply DyadicCyc.eqv_trans (qadd_eqv_scaled _ _)
+          unfold DyadicCyc.eqv qaddScaled qmul qneg; dsimp only
+          have hm : ((2 ^ (0 + c.k) : Nat) : Int) = ((2 ^ c.k : Nat) : Int) := by simp
+          have hm2 := pow2_mul_int (0 + c.k) c.k
+          refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+      exact DyadicCyc.eqv_trans (DyadicCyc.eqv_symm (qadd_assoc _ _ _))
+        (DyadicCyc.eqv_trans (qadd_congr hstep (DyadicCyc.eqv_refl _)) (ih _))
+  have hmap_eq : (List.range (2 ^ n)).map (fun x => if hx : x < 2 ^ n then (if f ⟨x, hx⟩ then qneg c else c) else qzero) =
+      (List.finRange (2 ^ n)).map (fun x => if f x then qneg c else c) := by
+    apply List.ext_getElem
+    · simp
+    · intro i h1 h2
+      simp only [List.getElem_map, List.getElem_range, List.getElem_finRange]
+      have hlt : i < 2 ^ n := by simp at h1; exact h1
+      simp [hlt]
+  unfold sumRange djSignedSum
+  rw [hmap_eq]
+  have h0 := hfold (List.finRange (2 ^ n)) 0
+  have hz : (qmul ⟨0, 0, 0, 0, 0⟩ c).eqv qzero := qmul_zero_left c
+  exact DyadicCyc.eqv_trans (DyadicCyc.eqv_symm (qadd_zero_left _))
+    (DyadicCyc.eqv_trans (qadd_congr (DyadicCyc.eqv_symm hz) (DyadicCyc.eqv_refl _)) h0)
+
+/-- **GENERAL `n`-QUBIT DEUTSCH-JOZSA THEOREM (`deutsch_jozsa_n_qubit_exact`):**
+    For **EVERY `n : Nat`** and **EVERY Boolean oracle `f : Fin (2^n) → Bool`**, a SINGLE
+    oracle query in `deutschJozsaN n f` produces exact Born-rule measurement probability:
+    - If `f` is **constant** (`∃ c, ∀ x, f x = c`): `Pr(0^n) = 1` with certainty;
+    - If `f` is **balanced** (`∑_{x < 2^n} (-1)^{f(x)} = 0`): `Pr(0^n) = 0` with certainty! -/
+theorem deutsch_jozsa_n_qubit_exact (n : Nat) (f : Fin (2 ^ n) → Bool) :
+    (djIsConstant n f → (djProbAllZero n (deutschJozsaN n f)).eqv qone) ∧
+    (djIsBalanced n f → (djProbAllZero n (deutschJozsaN n f)).eqv qzero) := by
+  let ket0All : QState (n + 1) := basisState (n + 1) ⟨0, Nat.two_pow_pos (n + 1)⟩
+  let afterPrep := applyCircuit ([.X ⟨n, Nat.lt_succ_self n⟩] ++ hadamardPrefix (n + 1) (n + 1) (Nat.le_refl _)) ket0All
+  let afterOracle := applyDjOracle n f afterPrep
+  -- Step 1: Exact amplitudes of `afterPrep` on all `2^(n+1)` basis states
+  have hprep : ∀ i : Fin (2 ^ (n + 1)),
+      (afterPrep i).eqv (if bitAt i.val n then qneg (qpowInvSqrt2 (n + 1)) else qpowInvSqrt2 (n + 1)) := by
+    intro i
+    have h0 := hadamardPrefix_prep_state n (n + 1) (Nat.le_refl _) i
+    have hdiv : i.val / 2 ^ (n + 1) = 0 := Nat.div_eq_of_lt i.isLt
+    have hnotle : ¬ (n + 1 ≤ n) := by omega
+    simp only [hdiv, hnotle, ↓reduceIte, decide_true, Bool.true_and] at h0
+    have heq : afterPrep = applyCircuit (hadamardPrefix (n + 1) (n + 1) (Nat.le_refl _))
+        (applyGate (.X ⟨n, Nat.lt_succ_self n⟩) ket0All) := by
+      unfold afterPrep; rw [applyCircuit_append]; rfl
+    rw [heq]; exact h0
+  -- Step 2: Phase kickback of `applyDjOracle n f`
+  have horacle : ∀ i : Fin (2 ^ (n + 1)),
+      let x : Fin (2 ^ n) := ⟨i.val % 2 ^ n, Nat.mod_lt _ (Nat.two_pow_pos n)⟩
+      let baseAmp := if bitAt i.val n then qneg (qpowInvSqrt2 (n + 1)) else qpowInvSqrt2 (n + 1)
+      (afterOracle i).eqv (if f x then qneg baseAmp else baseAmp) := by
+    intro i
+    dsimp only [afterOracle, applyDjOracle]
+    cases hf : f ⟨i.val % 2 ^ n, Nat.mod_lt _ (Nat.two_pow_pos n)⟩
+    · simp only [Bool.false_eq_true, ↓reduceIte]; exact hprep i
+    · simp only [↓reduceIte]
+      have hpf := hprep (flipBitFin i ⟨n, Nat.lt_succ_self n⟩)
+      have hbit : bitAt (flipBitFin i ⟨n, Nat.lt_succ_self n⟩).val n = !bitAt i.val n :=
+        bitAt_flipBit_self i.val n
+      rw [hbit] at hpf
+      cases hb : bitAt i.val n
+      · simp only [hb, Bool.not_false, Bool.false_eq_true, ↓reduceIte] at hpf ⊢
+        exact hpf
+      · simp only [hb, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpf ⊢
+        exact DyadicCyc.eqv_trans hpf (DyadicCyc.eqv_symm (qneg_neg _))
+  -- Step 3: Exact amplitudes of `deutschJozsaN n f` at `|0^n, 0⟩` (index `0`) and `|0^n, 1⟩` (index `2^n`)
+  have hlt0 : 0 < 2 ^ (n + 1) := Nat.two_pow_pos (n + 1)
+  have hlt1 : 2 ^ n < 2 ^ (n + 1) := by rw [Nat.pow_succ]; have := Nat.two_pow_pos n; omega
+  have hamp0 : (deutschJozsaN n f ⟨0, hlt0⟩).eqv
+      (qmul ⟨djSignedSum n f, 0, 0, 0, 0⟩ (qpowInvSqrt2 (2 * n + 1))) := by
+    have hH := hadamardPrefix_at_zero_low_bits afterOracle n (Nat.le_succ n) 0 (Nat.zero_mod _) hlt0
+    have hsum : (sumRange (2 ^ n) (fun x => if hx : 0 + x < 2 ^ (n + 1) then afterOracle ⟨0 + x, hx⟩ else qzero)).eqv
+        (qmul ⟨djSignedSum n f, 0, 0, 0, 0⟩ (qpowInvSqrt2 (n + 1))) := by
+      apply DyadicCyc.eqv_trans _ (djSignedSum_eq_sumRange n f (qpowInvSqrt2 (n + 1)))
+      unfold sumRange; apply sumList_map_congr; intro x hx
+      rw [List.mem_range] at hx
+      have hx1 : 0 + x < 2 ^ (n + 1) := by omega
+      simp only [hx, hx1, ↓reduceDIte]
+      have ho := horacle ⟨0 + x, hx1⟩
+      have hmod : (0 + x) % 2 ^ n = x := by rw [Nat.zero_add]; exact Nat.mod_eq_of_lt hx
+      have hbit : bitAt (0 + x) n = false := by
+        unfold bitAt; rw [Nat.zero_add, Nat.div_eq_of_lt hx]; rfl
+      have hfin : (⟨(0 + x) % 2 ^ n, Nat.mod_lt _ (Nat.two_pow_pos n)⟩ : Fin (2 ^ n)) = ⟨x, hx⟩ := Fin.ext hmod
+      simpa only [hfin, hbit, Bool.false_eq_true, ↓reduceIte] using ho
+    have hcomb := DyadicCyc.eqv_trans hH (qmul_congr (DyadicCyc.eqv_refl _) hsum)
+    have hrearr : (qmul (qpowInvSqrt2 n) (qmul ⟨djSignedSum n f, 0, 0, 0, 0⟩ (qpowInvSqrt2 (n + 1)))).eqv
+        (qmul ⟨djSignedSum n f, 0, 0, 0, 0⟩ (qpowInvSqrt2 (2 * n + 1))) := by
+      apply DyadicCyc.eqv_trans (DyadicCyc.eqv_symm (qmul_assoc _ _ _))
+      apply DyadicCyc.eqv_trans (qmul_congr (qmul_comm _ _) (DyadicCyc.eqv_refl _))
+      apply DyadicCyc.eqv_trans (qmul_assoc _ _ _)
+      have hidx : n + (n + 1) = 2 * n + 1 := by omega
+      rw [← hidx]
+      exact qmul_congr (DyadicCyc.eqv_refl _) (qmul_qpowInvSqrt2_add n (n + 1))
+    exact DyadicCyc.eqv_trans hcomb hrearr
+  have hamp1 : (deutschJozsaN n f ⟨2 ^ n, hlt1⟩).eqv
+      (qmul ⟨djSignedSum n f, 0, 0, 0, 0⟩ (qneg (qpowInvSqrt2 (2 * n + 1)))) := by
+    have hH := hadamardPrefix_at_zero_low_bits afterOracle n (Nat.le_succ n) (2 ^ n) (Nat.mod_self _) hlt1
+    have hsum : (sumRange (2 ^ n) (fun x => if hx : 2 ^ n + x < 2 ^ (n + 1) then afterOracle ⟨2 ^ n + x, hx⟩ else qzero)).eqv
+        (qmul ⟨djSignedSum n f, 0, 0, 0, 0⟩ (qneg (qpowInvSqrt2 (n + 1)))) := by
+      apply DyadicCyc.eqv_trans _ (djSignedSum_eq_sumRange n f (qneg (qpowInvSqrt2 (n + 1))))
+      unfold sumRange; apply sumList_map_congr; intro x hx
+      rw [List.mem_range] at hx
+      have hx1 : 2 ^ n + x < 2 ^ (n + 1) := by rw [Nat.pow_succ]; omega
+      simp only [hx, hx1, ↓reduceDIte]
+      have ho := horacle ⟨2 ^ n + x, hx1⟩
+      have hmod : (2 ^ n + x) % 2 ^ n = x := by rw [Nat.add_mod_left]; exact Nat.mod_eq_of_lt hx
+      have hbit : bitAt (2 ^ n + x) n = true := by
+        unfold bitAt; rw [Nat.add_comm, Nat.add_div_right _ (Nat.two_pow_pos n), Nat.div_eq_of_lt hx]; rfl
+      have hfin : (⟨(2 ^ n + x) % 2 ^ n, Nat.mod_lt _ (Nat.two_pow_pos n)⟩ : Fin (2 ^ n)) = ⟨x, hx⟩ := Fin.ext hmod
+      simpa only [hfin, hbit, ↓reduceIte] using ho
+    have hcomb := DyadicCyc.eqv_trans hH (qmul_congr (DyadicCyc.eqv_refl _) hsum)
+    have hrearr : (qmul (qpowInvSqrt2 n) (qmul ⟨djSignedSum n f, 0, 0, 0, 0⟩ (qneg (qpowInvSqrt2 (n + 1))))).eqv
+        (qmul ⟨djSignedSum n f, 0, 0, 0, 0⟩ (qneg (qpowInvSqrt2 (2 * n + 1)))) := by
+      apply DyadicCyc.eqv_trans (DyadicCyc.eqv_symm (qmul_assoc _ _ _))
+      apply DyadicCyc.eqv_trans (qmul_congr (qmul_comm _ _) (DyadicCyc.eqv_refl _))
+      apply DyadicCyc.eqv_trans (qmul_assoc _ _ _)
+      apply qmul_congr (DyadicCyc.eqv_refl _)
+      apply DyadicCyc.eqv_trans (DyadicCyc.eqv_symm (qneg_qmul_right _ _))
+      have hidx : n + (n + 1) = 2 * n + 1 := by omega
+      rw [← hidx]
+      exact qneg_congr (qmul_qpowInvSqrt2_add n (n + 1))
+    exact DyadicCyc.eqv_trans hcomb hrearr
+  -- Step 4: Exact closed form `djProbAllZero n (deutschJozsaN n f) ≈ (djSignedSum n f)^2 / 2^(2n)`!
+  have hprob : (djProbAllZero n (deutschJozsaN n f)).eqv
+      ⟨djSignedSum n f * djSignedSum n f, 0, 0, 0, 2 * n⟩ := by
+    have hnorm_scale : ∀ (S : Int) (v : DyadicCyc),
+        (qnormSq (qmul ⟨S, 0, 0, 0, 0⟩ v)).eqv (qmul ⟨S * S, 0, 0, 0, 0⟩ (qnormSq v)) := by
+      intro S v; unfold DyadicCyc.eqv qnormSq qmul; dsimp only
+      have hk : 0 + v.k + (0 + v.k) = 0 + (v.k + v.k) := by omega
+      rw [hk]; refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+    have hterm0 : (qnormSq (deutschJozsaN n f ⟨0, hlt0⟩)).eqv
+        ⟨djSignedSum n f * djSignedSum n f, 0, 0, 0, 2 * n + 1⟩ := by
+      apply DyadicCyc.eqv_trans (qnormSq_congr hamp0)
+      apply DyadicCyc.eqv_trans (hnorm_scale _ _)
+      apply DyadicCyc.eqv_trans (qmul_congr (DyadicCyc.eqv_refl _) (qnormSq_qpowInvSqrt2 (2 * n + 1)))
+      unfold DyadicCyc.eqv qmul; dsimp only; simp
+    have hterm1 : (qnormSq (deutschJozsaN n f ⟨2 ^ n, hlt1⟩)).eqv
+        ⟨djSignedSum n f * djSignedSum n f, 0, 0, 0, 2 * n + 1⟩ := by
+      apply DyadicCyc.eqv_trans (qnormSq_congr hamp1)
+      apply DyadicCyc.eqv_trans (hnorm_scale _ _)
+      apply DyadicCyc.eqv_trans (qmul_congr (DyadicCyc.eqv_refl _)
+        (DyadicCyc.eqv_trans (qnormSq_neg _) (qnormSq_qpowInvSqrt2 (2 * n + 1))))
+      unfold DyadicCyc.eqv qmul; dsimp only; simp
+    unfold djProbAllZero
+    apply DyadicCyc.eqv_trans (qadd_congr hterm0 hterm1)
+    apply DyadicCyc.eqv_trans (qadd_eqv_scaled _ _)
+    unfold DyadicCyc.eqv qaddScaled; dsimp only
+    have hp1 : ((2 ^ (2 * n + 1) : Nat) : Int) = 2 * ((2 ^ (2 * n) : Nat) : Int) := by
+      rw [Nat.pow_succ, Int.natCast_mul]; omega
+    have hp2 := pow2_mul_int (2 * n + 1) (2 * n + 1)
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> grind
+  constructor
+  · -- Constant oracle: `djSignedSum = ± 2^n`, so `(djSignedSum)^2 / 2^(2n) = 1`!
+    rintro ⟨c, hc⟩
+    have hfold_const : ∀ (xs : List (Fin (2 ^ n))) (init : Int),
+        xs.foldl (fun acc x => acc + if f x then -1 else 1) init =
+        init + (xs.length : Int) * (if c then -1 else 1) := by
+      intro xs; induction xs with
+      | nil => intro init; simp
+      | cons x rest ih =>
+        intro init
+        simp only [List.foldl_cons, hc x, List.length_cons, ih]
+        cases c <;> simp only [↓reduceIte, Bool.false_eq_true] <;> omega
+    have hsum_c : djSignedSum n f = ((2 ^ n : Nat) : Int) * (if c then -1 else 1) := by
+      unfold djSignedSum
+      rw [hfold_const, List.length_finRange, Int.zero_add]
+    apply DyadicCyc.eqv_trans hprob
+    rw [hsum_c]
+    unfold DyadicCyc.eqv qone; dsimp only
+    have hpow2 : ((2 ^ (2 * n) : Nat) : Int) = ((2 ^ n : Nat) : Int) * ((2 ^ n : Nat) : Int) := by
+      have : 2 * n = n + n := by omega
+      rw [this, Nat.pow_add, Int.natCast_mul]
+    rw [hpow2]
+    cases c <;> (simp only [↓reduceIte, Bool.false_eq_true]; refine ⟨?_, ?_, ?_, ?_⟩ <;> grind)
+  · -- Balanced oracle: `djSignedSum = 0`, so `0^2 / 2^(2n) = 0`!
+    intro hbal
+    apply DyadicCyc.eqv_trans hprob
+    rw [hbal]
+    unfold DyadicCyc.eqv qzero; dsimp only; simp
 
 /-! ## Bridge to `Wrela.Semantics.BudgetExpr` -/
 

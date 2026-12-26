@@ -14,12 +14,11 @@
       ring indices indexed modulo `queueSize`.
 -/
 
-import Wrela.Isa.Rv64Priv
+import Wrela.Isa.Rv64
 
 namespace Wrela.Devices.VirtioBlk
 
 open Wrela.Isa.Rv64
-open Wrela.Isa.Rv64Priv
 
 /-! ## VirtIO MMIO Constants (v1 Legacy & v2 Modern on QEMU `virt`) -/
 
@@ -169,6 +168,75 @@ def readReqHdrMem (mem : Word → BitVec 8) (addr : Word) : VirtioBlkReqHdr :=
     reserved := readWord  mem (addr + 4#64)
     sector   := (readDword mem (addr + 8#64)).toNat }
 
+/-- Little-endian 16-bit halfword read from byte-addressable RAM. -/
+def readHalfMem (mem : Word → BitVec 8) (addr : Word) : BitVec 16 :=
+  let b0 := (mem addr).toNat
+  let b1 := (mem (addr + 1#64)).toNat
+  BitVec.ofNat 16 (b0 + b1 * 256)
+
+/-- Little-endian 16-bit halfword write into byte-addressable RAM. -/
+def writeHalfMem (mem : Word → BitVec 8) (addr : Word) (v : BitVec 16) : Word → BitVec 8 :=
+  let m1 := writeByte mem addr (v.extractLsb' 0 8)
+  writeByte m1 (addr + 1#64) (v.extractLsb' 8 8)
+
+/-- Serialize a 16-byte split virtqueue descriptor `VirtqDesc` into RAM at `descBase + idx * 16`. -/
+def writeVirtqDescMem (mem : Word → BitVec 8) (descBase : Word) (idx : Nat) (d : VirtqDesc) :
+    Word → BitVec 8 :=
+  let a := descBase + BitVec.ofNat 64 (idx * 16)
+  let m1 := writeDword   mem a          d.addr
+  let m2 := writeWord    m1  (a + 8#64) d.len
+  let m3 := writeHalfMem m2  (a + 12#64) d.flags
+  writeHalfMem m3 (a + 14#64) d.next
+
+/-- Decode a 16-byte split virtqueue descriptor `VirtqDesc` directly from RAM at `descBase + idx * 16`. -/
+def readVirtqDescMem (mem : Word → BitVec 8) (descBase : Word) (idx : Nat) : VirtqDesc :=
+  let a := descBase + BitVec.ofNat 64 (idx * 16)
+  { addr  := readDword   mem a
+    len   := readWord    mem (a + 8#64)
+    flags := readHalfMem mem (a + 12#64)
+    next  := readHalfMem mem (a + 14#64) }
+
+/-- Serialize the 3-descriptor chain `(d0, d1, d2)` at indices `0, 1, 2` of `vringDesc` in RAM. -/
+def writeVirtqDescChain3Mem (mem : Word → BitVec 8) (descBase : Word)
+    (d0 d1 d2 : VirtqDesc) : Word → BitVec 8 :=
+  let m0 := writeVirtqDescMem mem descBase 0 d0
+  let m1 := writeVirtqDescMem m0  descBase 1 d1
+  writeVirtqDescMem m1 descBase 2 d2
+
+/-- Serialize split virtqueue available ring (`flags`, `idx`, `ring[slot] = head`) directly into RAM. -/
+def writeVirtqAvailMem (mem : Word → BitVec 8) (availBase : Word)
+    (flags idx : BitVec 16) (slot : Nat) (head : BitVec 16) : Word → BitVec 8 :=
+  let m1 := writeHalfMem mem availBase flags
+  let m2 := writeHalfMem m1  (availBase + 2#64) idx
+  writeHalfMem m2 (availBase + BitVec.ofNat 64 (4 + 2 * slot)) head
+
+/-- Decode split virtqueue `avail.idx` directly from RAM at `availBase + 2`. -/
+def readVirtqAvailIdxMem (mem : Word → BitVec 8) (availBase : Word) : BitVec 16 :=
+  readHalfMem mem (availBase + 2#64)
+
+/-- Decode split virtqueue `avail.ring[slot]` directly from RAM at `availBase + 4 + 2 * slot`. -/
+def readVirtqAvailRingMem (mem : Word → BitVec 8) (availBase : Word) (slot : Nat) : BitVec 16 :=
+  readHalfMem mem (availBase + BitVec.ofNat 64 (4 + 2 * slot))
+
+/-- Serialize split virtqueue used ring (`flags`, `idx`, `ring[slot] = elem`) directly into RAM. -/
+def writeVirtqUsedMem (mem : Word → BitVec 8) (usedBase : Word)
+    (flags idx : BitVec 16) (slot : Nat) (elem : VirtqUsedElem) : Word → BitVec 8 :=
+  let elemAddr := usedBase + BitVec.ofNat 64 (4 + 8 * slot)
+  let m1 := writeHalfMem mem usedBase flags
+  let m2 := writeWord    m1  elemAddr          elem.id
+  let m3 := writeWord    m2  (elemAddr + 4#64) elem.len
+  writeHalfMem m3 (usedBase + 2#64) idx
+
+/-- Decode split virtqueue `used.idx` directly from RAM at `usedBase + 2`. -/
+def readVirtqUsedIdxMem (mem : Word → BitVec 8) (usedBase : Word) : BitVec 16 :=
+  readHalfMem mem (usedBase + 2#64)
+
+/-- Decode split virtqueue `used.ring[slot]` directly from RAM at `usedBase + 4 + 8 * slot`. -/
+def readVirtqUsedElemMem (mem : Word → BitVec 8) (usedBase : Word) (slot : Nat) : VirtqUsedElem :=
+  let elemAddr := usedBase + BitVec.ofNat 64 (4 + 8 * slot)
+  { id  := readWord mem elemAddr
+    len := readWord mem (elemAddr + 4#64) }
+
 private theorem bv64_sub_add_cancel (base offset : Word) :
     (base + offset) - base = offset := by
   apply BitVec.eq_of_toNat_eq
@@ -251,6 +319,343 @@ private theorem readWord_writeWord_same (m : Word → BitVec 8) (a : Word) (v : 
              BitVec.extractLsb'_toNat, BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]
   have hv := v.isLt
   omega
+
+private theorem writeHalfMem_byte_outside (m : Word → BitVec 8) (a c : Word) (v : BitVec 16)
+    (ha : a.toNat + 2 ≤ 2 ^ 64)
+    (hdisj : c.toNat < a.toNat ∨ a.toNat + 2 ≤ c.toNat) :
+    writeHalfMem m a v c = m c := by
+  have h0 : c ≠ a := by intro heq; have := congrArg BitVec.toNat heq; omega
+  have h1 : c ≠ a + 1#64 := by
+    intro heq; have hn := congrArg BitVec.toNat heq
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat] at hn; omega
+  simp only [writeHalfMem, writeByte, h0, h1, ↓reduceIte]
+
+private theorem readHalfMem_writeHalfMem_same (m : Word → BitVec 8) (a : Word) (v : BitVec 16) :
+    readHalfMem (writeHalfMem m a v) a = v := by
+  have h01 : a ≠ a + 1#64 := by
+    intro h; have hnat := congrArg BitVec.toNat h
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat] at hnat; have := a.isLt; omega
+  apply BitVec.eq_of_toNat_eq
+  simp only [readHalfMem, writeHalfMem, writeByte, h01, ↓reduceIte,
+             BitVec.extractLsb'_toNat, BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]
+  have hv := v.isLt
+  omega
+
+private theorem writeVirtqDescMem_byte_outside (m : Word → BitVec 8) (descBase c : Word)
+    (idx : Nat) (d : VirtqDesc)
+    (hb : descBase.toNat + (idx + 1) * 16 ≤ 2 ^ 64)
+    (hdisj : c.toNat < descBase.toNat + idx * 16 ∨ descBase.toNat + (idx + 1) * 16 ≤ c.toNat) :
+    writeVirtqDescMem m descBase idx d c = m c := by
+  let a := descBase + BitVec.ofNat 64 (idx * 16)
+  have ha : a.toNat = descBase.toNat + idx * 16 := by
+    simp only [a, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have ha8 : (a + 8#64).toNat = a.toNat + 8 := by
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have ha12 : (a + 12#64).toNat = a.toNat + 12 := by
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have ha14 : (a + 14#64).toNat = a.toNat + 14 := by
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  unfold writeVirtqDescMem
+  change writeHalfMem (writeHalfMem (writeWord (writeDword m a d.addr) (a + 8#64) d.len)
+    (a + 12#64) d.flags) (a + 14#64) d.next c = m c
+  rw [writeHalfMem_byte_outside _ (a + 14#64) c _ (by omega) (by omega)]
+  rw [writeHalfMem_byte_outside _ (a + 12#64) c _ (by omega) (by omega)]
+  rw [writeWord_byte_outside _ (a + 8#64) c _ (by omega) (by omega)]
+  rw [writeDword_byte_outside _ a c _ (by omega) (by omega)]
+
+private theorem writeVirtqDescChain3Mem_byte_outside (m : Word → BitVec 8) (descBase c : Word)
+    (d0 d1 d2 : VirtqDesc) (descLen : Nat) (h48 : 48 ≤ descLen)
+    (hb : descBase.toNat + descLen ≤ 2 ^ 64)
+    (hdisj : c.toNat < descBase.toNat ∨ descBase.toNat + descLen ≤ c.toNat) :
+    writeVirtqDescChain3Mem m descBase d0 d1 d2 c = m c := by
+  unfold writeVirtqDescChain3Mem
+  rw [writeVirtqDescMem_byte_outside _ descBase c 2 d2 (by omega) (by omega)]
+  rw [writeVirtqDescMem_byte_outside _ descBase c 1 d1 (by omega) (by omega)]
+  rw [writeVirtqDescMem_byte_outside _ descBase c 0 d0 (by omega) (by omega)]
+
+private theorem writeVirtqAvailMem_byte_outside (m : Word → BitVec 8) (availBase c : Word)
+    (flags idx : BitVec 16) (slot : Nat) (head : BitVec 16) (availLen : Nat)
+    (hlen : 6 + 2 * slot ≤ availLen)
+    (hb : availBase.toNat + availLen ≤ 2 ^ 64)
+    (hdisj : c.toNat < availBase.toNat ∨ availBase.toNat + availLen ≤ c.toNat) :
+    writeVirtqAvailMem m availBase flags idx slot head c = m c := by
+  have ha2 : (availBase + 2#64).toNat = availBase.toNat + 2 := by
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have haS : (availBase + BitVec.ofNat 64 (4 + 2 * slot)).toNat = availBase.toNat + 4 + 2 * slot := by
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  unfold writeVirtqAvailMem
+  rw [writeHalfMem_byte_outside _ (availBase + BitVec.ofNat 64 (4 + 2 * slot)) c _ (by omega) (by omega)]
+  rw [writeHalfMem_byte_outside _ (availBase + 2#64) c _ (by omega) (by omega)]
+  rw [writeHalfMem_byte_outside _ availBase c _ (by omega) (by omega)]
+
+private theorem writeVirtqUsedMem_byte_outside (m : Word → BitVec 8) (usedBase c : Word)
+    (flags idx : BitVec 16) (slot : Nat) (elem : VirtqUsedElem) (usedLen : Nat)
+    (hlen : 12 + 8 * slot ≤ usedLen)
+    (hb : usedBase.toNat + usedLen ≤ 2 ^ 64)
+    (hdisj : c.toNat < usedBase.toNat ∨ usedBase.toNat + usedLen ≤ c.toNat) :
+    writeVirtqUsedMem m usedBase flags idx slot elem c = m c := by
+  have ha2 : (usedBase + 2#64).toNat = usedBase.toNat + 2 := by
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have haE : (usedBase + BitVec.ofNat 64 (4 + 8 * slot)).toNat = usedBase.toNat + 4 + 8 * slot := by
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have haE4 : ((usedBase + BitVec.ofNat 64 (4 + 8 * slot)) + 4#64).toNat = usedBase.toNat + 8 + 8 * slot := by
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  unfold writeVirtqUsedMem
+  rw [writeHalfMem_byte_outside _ (usedBase + 2#64) c _ (by omega) (by omega)]
+  rw [writeWord_byte_outside _ ((usedBase + BitVec.ofNat 64 (4 + 8 * slot)) + 4#64) c _ (by omega) (by omega)]
+  rw [writeWord_byte_outside _ (usedBase + BitVec.ofNat 64 (4 + 8 * slot)) c _ (by omega) (by omega)]
+  rw [writeHalfMem_byte_outside _ usedBase c _ (by omega) (by omega)]
+
+/-- Round-trip theorem: reading back a 16-byte `VirtqDesc` serialized into guest RAM recovers it bit-for-bit. -/
+theorem readVirtqDescMem_writeVirtqDescMem_same (m : Word → BitVec 8) (descBase : Word)
+    (idx : Nat) (d : VirtqDesc)
+    (hb : descBase.toNat + (idx + 1) * 16 ≤ 2 ^ 64) :
+    readVirtqDescMem (writeVirtqDescMem m descBase idx d) descBase idx = d := by
+  let a := descBase + BitVec.ofNat 64 (idx * 16)
+  have ha : a.toNat = descBase.toNat + idx * 16 := by
+    simp only [a, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have ha8 : (a + 8#64).toNat = a.toNat + 8 := by
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have ha12 : (a + 12#64).toNat = a.toNat + 12 := by
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have ha14 : (a + 14#64).toNat = a.toNat + 14 := by
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  cases d with
+  | mk daddr dlen dflags dnext =>
+    unfold readVirtqDescMem writeVirtqDescMem; dsimp only
+    change VirtqDesc.mk
+      (readDword (writeHalfMem (writeHalfMem (writeWord (writeDword m a daddr) (a + 8#64) dlen)
+        (a + 12#64) dflags) (a + 14#64) dnext) a)
+      (readWord (writeHalfMem (writeHalfMem (writeWord (writeDword m a daddr) (a + 8#64) dlen)
+        (a + 12#64) dflags) (a + 14#64) dnext) (a + 8#64))
+      (readHalfMem (writeHalfMem (writeHalfMem (writeWord (writeDword m a daddr) (a + 8#64) dlen)
+        (a + 12#64) dflags) (a + 14#64) dnext) (a + 12#64))
+      (readHalfMem (writeHalfMem (writeHalfMem (writeWord (writeDword m a daddr) (a + 8#64) dlen)
+        (a + 12#64) dflags) (a + 14#64) dnext) (a + 14#64)) = _
+    congr 1
+    · have hb8 : ∀ k : Nat, k < 8 →
+          writeHalfMem (writeHalfMem (writeWord (writeDword m a daddr) (a + 8#64) dlen)
+            (a + 12#64) dflags) (a + 14#64) dnext (a + BitVec.ofNat 64 k) =
+          writeDword m a daddr (a + BitVec.ofNat 64 k) := by
+        intro k hk
+        have hkc : (a + BitVec.ofNat 64 k).toNat = a.toNat + k := by
+          simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+        rw [writeHalfMem_byte_outside _ (a + 14#64) _ _ (by omega) (by omega)]
+        rw [writeHalfMem_byte_outside _ (a + 12#64) _ _ (by omega) (by omega)]
+        rw [writeWord_byte_outside _ (a + 8#64) _ _ (by omega) (by omega)]
+      have h0 : writeHalfMem (writeHalfMem (writeWord (writeDword m a daddr) (a + 8#64) dlen)
+          (a + 12#64) dflags) (a + 14#64) dnext a = writeDword m a daddr a := by
+        simpa using hb8 0 (by omega)
+      have hrw : readDword (writeHalfMem (writeHalfMem (writeWord (writeDword m a daddr) (a + 8#64) dlen)
+          (a + 12#64) dflags) (a + 14#64) dnext) a = readDword (writeDword m a daddr) a := by
+        unfold readDword
+        rw [h0, hb8 1 (by omega), hb8 2 (by omega), hb8 3 (by omega),
+            hb8 4 (by omega), hb8 5 (by omega), hb8 6 (by omega), hb8 7 (by omega)]
+      rw [hrw]; exact readDword_writeDword_same m a daddr
+    · have hb4 : ∀ k : Nat, k < 4 →
+          writeHalfMem (writeHalfMem (writeWord (writeDword m a daddr) (a + 8#64) dlen)
+            (a + 12#64) dflags) (a + 14#64) dnext ((a + 8#64) + BitVec.ofNat 64 k) =
+          writeWord (writeDword m a daddr) (a + 8#64) dlen ((a + 8#64) + BitVec.ofNat 64 k) := by
+        intro k hk
+        have hkc : ((a + 8#64) + BitVec.ofNat 64 k).toNat = a.toNat + 8 + k := by
+          simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+        rw [writeHalfMem_byte_outside _ (a + 14#64) _ _ (by omega) (by omega)]
+        rw [writeHalfMem_byte_outside _ (a + 12#64) _ _ (by omega) (by omega)]
+      have h0 : writeHalfMem (writeHalfMem (writeWord (writeDword m a daddr) (a + 8#64) dlen)
+          (a + 12#64) dflags) (a + 14#64) dnext (a + 8#64) =
+          writeWord (writeDword m a daddr) (a + 8#64) dlen (a + 8#64) := by
+        simpa using hb4 0 (by omega)
+      have hrw : readWord (writeHalfMem (writeHalfMem (writeWord (writeDword m a daddr) (a + 8#64) dlen)
+          (a + 12#64) dflags) (a + 14#64) dnext) (a + 8#64) =
+          readWord (writeWord (writeDword m a daddr) (a + 8#64) dlen) (a + 8#64) := by
+        unfold readWord
+        rw [h0, hb4 1 (by omega), hb4 2 (by omega), hb4 3 (by omega)]
+      rw [hrw]; exact readWord_writeWord_same _ (a + 8#64) dlen
+    · have hb2 : ∀ k : Nat, k < 2 →
+          writeHalfMem (writeHalfMem (writeWord (writeDword m a daddr) (a + 8#64) dlen)
+            (a + 12#64) dflags) (a + 14#64) dnext ((a + 12#64) + BitVec.ofNat 64 k) =
+          writeHalfMem (writeWord (writeDword m a daddr) (a + 8#64) dlen)
+            (a + 12#64) dflags ((a + 12#64) + BitVec.ofNat 64 k) := by
+        intro k hk
+        have hkc : ((a + 12#64) + BitVec.ofNat 64 k).toNat = a.toNat + 12 + k := by
+          simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+        rw [writeHalfMem_byte_outside _ (a + 14#64) _ _ (by omega) (by omega)]
+      have h0 : writeHalfMem (writeHalfMem (writeWord (writeDword m a daddr) (a + 8#64) dlen)
+          (a + 12#64) dflags) (a + 14#64) dnext (a + 12#64) =
+          writeHalfMem (writeWord (writeDword m a daddr) (a + 8#64) dlen)
+            (a + 12#64) dflags (a + 12#64) := by
+        simpa using hb2 0 (by omega)
+      have hrw : readHalfMem (writeHalfMem (writeHalfMem (writeWord (writeDword m a daddr) (a + 8#64) dlen)
+          (a + 12#64) dflags) (a + 14#64) dnext) (a + 12#64) =
+          readHalfMem (writeHalfMem (writeWord (writeDword m a daddr) (a + 8#64) dlen)
+            (a + 12#64) dflags) (a + 12#64) := by
+        unfold readHalfMem; rw [h0, hb2 1 (by omega)]
+      rw [hrw]; exact readHalfMem_writeHalfMem_same _ (a + 12#64) dflags
+    · exact readHalfMem_writeHalfMem_same _ (a + 14#64) dnext
+
+theorem readVirtqDescMem_congr_region {m1 m2 : Word → BitVec 8} {descBase : Word} {idx : Nat}
+    (hb : descBase.toNat + (idx + 1) * 16 ≤ 2 ^ 64)
+    (heq : ∀ c : Word, descBase.toNat + idx * 16 ≤ c.toNat → c.toNat < descBase.toNat + (idx + 1) * 16 →
+      m1 c = m2 c) :
+    readVirtqDescMem m1 descBase idx = readVirtqDescMem m2 descBase idx := by
+  let a := descBase + BitVec.ofNat 64 (idx * 16)
+  have ha : a.toNat = descBase.toNat + idx * 16 := by
+    simp only [a, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have hbyte : ∀ k : Nat, k < 16 → m1 (a + BitVec.ofNat 64 k) = m2 (a + BitVec.ofNat 64 k) := by
+    intro k hk
+    apply heq
+    · simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    · simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have hsub : ∀ o k : Nat, o + k < 16 →
+      m1 ((a + BitVec.ofNat 64 o) + BitVec.ofNat 64 k) =
+      m2 ((a + BitVec.ofNat 64 o) + BitVec.ofNat 64 k) := by
+    intro o k hok
+    have heqa : (a + BitVec.ofNat 64 o) + BitVec.ofNat 64 k = a + BitVec.ofNat 64 (o + k) := by
+      apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    rw [heqa]; exact hbyte (o + k) hok
+  have ha0 : m1 a = m2 a := by simpa using hbyte 0 (by omega)
+  have ha8 : m1 (a + 8#64) = m2 (a + 8#64) := by simpa using hbyte 8 (by omega)
+  have ha12 : m1 (a + 12#64) = m2 (a + 12#64) := by simpa using hbyte 12 (by omega)
+  have ha14 : m1 (a + 14#64) = m2 (a + 14#64) := by simpa using hbyte 14 (by omega)
+  unfold readVirtqDescMem; dsimp only
+  change VirtqDesc.mk (readDword m1 a) (readWord m1 (a + 8#64))
+    (readHalfMem m1 (a + 12#64)) (readHalfMem m1 (a + 14#64)) =
+    VirtqDesc.mk (readDword m2 a) (readWord m2 (a + 8#64))
+    (readHalfMem m2 (a + 12#64)) (readHalfMem m2 (a + 14#64))
+  congr 1
+  · unfold readDword
+    rw [ha0, hbyte 1 (by omega), hbyte 2 (by omega), hbyte 3 (by omega),
+        hbyte 4 (by omega), hbyte 5 (by omega), hbyte 6 (by omega), hbyte 7 (by omega)]
+  · unfold readWord
+    rw [ha8, hsub 8 1 (by omega), hsub 8 2 (by omega), hsub 8 3 (by omega)]
+  · unfold readHalfMem; rw [ha12, hsub 12 1 (by omega)]
+  · unfold readHalfMem; rw [ha14, hsub 14 1 (by omega)]
+
+theorem readVirtqDescMem_chain3 (m : Word → BitVec 8) (descBase : Word)
+    (d0 d1 d2 : VirtqDesc) (hb : descBase.toNat + 48 ≤ 2 ^ 64) :
+    readVirtqDescMem (writeVirtqDescChain3Mem m descBase d0 d1 d2) descBase 0 = d0 ∧
+    readVirtqDescMem (writeVirtqDescChain3Mem m descBase d0 d1 d2) descBase 1 = d1 ∧
+    readVirtqDescMem (writeVirtqDescChain3Mem m descBase d0 d1 d2) descBase 2 = d2 := by
+  refine ⟨?_, ?_, ?_⟩
+  · have heq : readVirtqDescMem (writeVirtqDescChain3Mem m descBase d0 d1 d2) descBase 0 =
+        readVirtqDescMem (writeVirtqDescMem m descBase 0 d0) descBase 0 := by
+      apply readVirtqDescMem_congr_region (by omega)
+      intro c h1 h2
+      unfold writeVirtqDescChain3Mem
+      rw [writeVirtqDescMem_byte_outside _ descBase c 2 d2 (by omega) (by omega)]
+      rw [writeVirtqDescMem_byte_outside _ descBase c 1 d1 (by omega) (by omega)]
+    rw [heq]; exact readVirtqDescMem_writeVirtqDescMem_same m descBase 0 d0 (by omega)
+  · have heq : readVirtqDescMem (writeVirtqDescChain3Mem m descBase d0 d1 d2) descBase 1 =
+        readVirtqDescMem (writeVirtqDescMem (writeVirtqDescMem m descBase 0 d0) descBase 1 d1) descBase 1 := by
+      apply readVirtqDescMem_congr_region (by omega)
+      intro c h1 h2
+      unfold writeVirtqDescChain3Mem
+      rw [writeVirtqDescMem_byte_outside _ descBase c 2 d2 (by omega) (by omega)]
+    rw [heq]; exact readVirtqDescMem_writeVirtqDescMem_same _ descBase 1 d1 (by omega)
+  · exact readVirtqDescMem_writeVirtqDescMem_same _ descBase 2 d2 (by omega)
+
+theorem readVirtqAvailRingMem_writeVirtqAvailMem_same (m : Word → BitVec 8) (availBase : Word)
+    (flags idx : BitVec 16) (slot : Nat) (head : BitVec 16) :
+    readVirtqAvailRingMem (writeVirtqAvailMem m availBase flags idx slot head) availBase slot = head :=
+  readHalfMem_writeHalfMem_same _ _ head
+
+theorem readVirtqUsedIdxMem_writeVirtqUsedMem_same (m : Word → BitVec 8) (usedBase : Word)
+    (flags idx : BitVec 16) (slot : Nat) (elem : VirtqUsedElem) :
+    readVirtqUsedIdxMem (writeVirtqUsedMem m usedBase flags idx slot elem) usedBase = idx :=
+  readHalfMem_writeHalfMem_same _ _ idx
+
+theorem readVirtqUsedElemMem_writeVirtqUsedMem_same (m : Word → BitVec 8) (usedBase : Word)
+    (flags idx : BitVec 16) (slot : Nat) (elem : VirtqUsedElem)
+    (hb : usedBase.toNat + 12 + 8 * slot ≤ 2 ^ 64) :
+    readVirtqUsedElemMem (writeVirtqUsedMem m usedBase flags idx slot elem) usedBase slot = elem := by
+  let ea := usedBase + BitVec.ofNat 64 (4 + 8 * slot)
+  have hea : ea.toNat = usedBase.toNat + 4 + 8 * slot := by
+    simp only [ea, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have hea4 : (ea + 4#64).toNat = usedBase.toNat + 8 + 8 * slot := by
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have hu2 : (usedBase + 2#64).toNat = usedBase.toNat + 2 := by
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  cases elem with
+  | mk eid elen =>
+    unfold readVirtqUsedElemMem writeVirtqUsedMem; dsimp only
+    change VirtqUsedElem.mk
+      (readWord (writeHalfMem (writeWord (writeWord (writeHalfMem m usedBase flags) ea eid)
+        (ea + 4#64) elen) (usedBase + 2#64) idx) ea)
+      (readWord (writeHalfMem (writeWord (writeWord (writeHalfMem m usedBase flags) ea eid)
+        (ea + 4#64) elen) (usedBase + 2#64) idx) (ea + 4#64)) = _
+    congr 1
+    · have hb4 : ∀ k : Nat, k < 4 →
+          writeHalfMem (writeWord (writeWord (writeHalfMem m usedBase flags) ea eid)
+            (ea + 4#64) elen) (usedBase + 2#64) idx (ea + BitVec.ofNat 64 k) =
+          writeWord (writeHalfMem m usedBase flags) ea eid (ea + BitVec.ofNat 64 k) := by
+        intro k hk
+        have hkc : (ea + BitVec.ofNat 64 k).toNat = ea.toNat + k := by
+          simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+        rw [writeHalfMem_byte_outside _ (usedBase + 2#64) _ _ (by omega) (by omega)]
+        rw [writeWord_byte_outside _ (ea + 4#64) _ _ (by omega) (by omega)]
+      have h0 : writeHalfMem (writeWord (writeWord (writeHalfMem m usedBase flags) ea eid)
+          (ea + 4#64) elen) (usedBase + 2#64) idx ea =
+          writeWord (writeHalfMem m usedBase flags) ea eid ea := by
+        simpa using hb4 0 (by omega)
+      have hrw : readWord (writeHalfMem (writeWord (writeWord (writeHalfMem m usedBase flags) ea eid)
+          (ea + 4#64) elen) (usedBase + 2#64) idx) ea =
+          readWord (writeWord (writeHalfMem m usedBase flags) ea eid) ea := by
+        unfold readWord; rw [h0, hb4 1 (by omega), hb4 2 (by omega), hb4 3 (by omega)]
+      rw [hrw]; exact readWord_writeWord_same _ ea eid
+    · have hb4 : ∀ k : Nat, k < 4 →
+          writeHalfMem (writeWord (writeWord (writeHalfMem m usedBase flags) ea eid)
+            (ea + 4#64) elen) (usedBase + 2#64) idx ((ea + 4#64) + BitVec.ofNat 64 k) =
+          writeWord (writeWord (writeHalfMem m usedBase flags) ea eid)
+            (ea + 4#64) elen ((ea + 4#64) + BitVec.ofNat 64 k) := by
+        intro k hk
+        have hkc : ((ea + 4#64) + BitVec.ofNat 64 k).toNat = ea.toNat + 4 + k := by
+          simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+        rw [writeHalfMem_byte_outside _ (usedBase + 2#64) _ _ (by omega) (by omega)]
+      have h0 : writeHalfMem (writeWord (writeWord (writeHalfMem m usedBase flags) ea eid)
+          (ea + 4#64) elen) (usedBase + 2#64) idx (ea + 4#64) =
+          writeWord (writeWord (writeHalfMem m usedBase flags) ea eid)
+            (ea + 4#64) elen (ea + 4#64) := by
+        simpa using hb4 0 (by omega)
+      have hrw : readWord (writeHalfMem (writeWord (writeWord (writeHalfMem m usedBase flags) ea eid)
+          (ea + 4#64) elen) (usedBase + 2#64) idx) (ea + 4#64) =
+          readWord (writeWord (writeWord (writeHalfMem m usedBase flags) ea eid)
+            (ea + 4#64) elen) (ea + 4#64) := by
+        unfold readWord; rw [h0, hb4 1 (by omega), hb4 2 (by omega), hb4 3 (by omega)]
+      rw [hrw]; exact readWord_writeWord_same _ (ea + 4#64) elen
+
+theorem readReqHdrMem_congr_outside {m1 m2 : Word → BitVec 8} {hdrAddr : Word}
+    (hb : hdrAddr.toNat + REQ_HDR_SIZE ≤ 2 ^ 64)
+    (heq : ∀ c : Word, hdrAddr.toNat ≤ c.toNat → c.toNat < hdrAddr.toNat + REQ_HDR_SIZE → m1 c = m2 c) :
+    readReqHdrMem m1 hdrAddr = readReqHdrMem m2 hdrAddr := by
+  unfold REQ_HDR_SIZE at hb heq
+  have hbyte : ∀ k : Nat, k < 16 → m1 (hdrAddr + BitVec.ofNat 64 k) = m2 (hdrAddr + BitVec.ofNat 64 k) := by
+    intro k hk; apply heq
+    · simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    · simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have hsub : ∀ o k : Nat, o + k < 16 →
+      m1 ((hdrAddr + BitVec.ofNat 64 o) + BitVec.ofNat 64 k) =
+      m2 ((hdrAddr + BitVec.ofNat 64 o) + BitVec.ofNat 64 k) := by
+    intro o k hok
+    have heqa : (hdrAddr + BitVec.ofNat 64 o) + BitVec.ofNat 64 k = hdrAddr + BitVec.ofNat 64 (o + k) := by
+      apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    rw [heqa]; exact hbyte (o + k) hok
+  have h0 : m1 hdrAddr = m2 hdrAddr := by simpa using hbyte 0 (by omega)
+  have h4 : m1 (hdrAddr + 4#64) = m2 (hdrAddr + 4#64) := by simpa using hbyte 4 (by omega)
+  have h8 : m1 (hdrAddr + 8#64) = m2 (hdrAddr + 8#64) := by simpa using hbyte 8 (by omega)
+  unfold readReqHdrMem; congr 1
+  · unfold readWord; rw [h0, hbyte 1 (by omega), hbyte 2 (by omega), hbyte 3 (by omega)]
+  · unfold readWord; rw [h4, hsub 4 1 (by omega), hsub 4 2 (by omega), hsub 4 3 (by omega)]
+  · congr 1; unfold readDword
+    rw [h8, hsub 8 1 (by omega), hsub 8 2 (by omega), hsub 8 3 (by omega),
+        hsub 8 4 (by omega), hsub 8 5 (by omega), hsub 8 6 (by omega), hsub 8 7 (by omega)]
+
+theorem readSectorMem_congr_outside {m1 m2 : Word → BitVec 8} {base : Word}
+    (hb : base.toNat + SECTOR_SIZE ≤ 2 ^ 64)
+    (heq : ∀ c : Word, base.toNat ≤ c.toNat → c.toNat < base.toNat + SECTOR_SIZE → m1 c = m2 c) :
+    readSectorMem m1 base = readSectorMem m2 base := by
+  funext i; unfold readSectorMem; apply heq
+  · simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; have := i.isLt; unfold SECTOR_SIZE at *; omega
+  · simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; have := i.isLt; unfold SECTOR_SIZE at *; omega
 
 /-- Reading back a 16-byte `VirtioBlkReqHdr` written at `addr` recovers the exact header. -/
 theorem readReqHdrMem_writeReqHdrMem_same (mem : Word → BitVec 8) (addr : Word)
@@ -579,19 +984,25 @@ def DisjointDmaRegions (s : VirtioBlkSystem) : Prop :=
   PairwiseDisjoint s.allRegisteredRegions
 
 /-- Physical regions currently owned by the VirtIO Device: all `Device`-owned data buffers
-    plus the in-flight 16B `reqHdr` and 1B `status` while a request is pending. -/
+    plus the live split virtqueue rings (`vringDesc`, `vringAvail`, `vringUsed`) and
+    in-flight 16B `reqHdr` and 1B `status` while a request is pending. -/
 def VirtioBlkSystem.deviceOwnedRegions (s : VirtioBlkSystem) : List DmaRegion :=
   let devBufs := ((List.range s.bufCount).filter (fun i => (s.tokens i).owner == DmaOwner.Device)).map
     (fun i => (s.tokens i).region)
   match s.pendingReq with
   | none => devBufs
   | some (_, hdrAddr, stAddr) =>
-    devBufs ++ [{ base := hdrAddr, len := REQ_HDR_SIZE }, { base := stAddr, len := 1 }]
+    devBufs ++ [s.vringDesc, s.vringAvail, s.vringUsed,
+                { base := hdrAddr, len := REQ_HDR_SIZE }, { base := stAddr, len := 1 }]
 
-/-- Physical data-buffer regions currently owned by the CPU. -/
+/-- Physical regions currently owned by the CPU: all `Cpu`-owned data buffers, plus
+    `vringDesc` and `vringAvail` when no request is in flight. -/
 def VirtioBlkSystem.cpuOwnedDataRegions (s : VirtioBlkSystem) : List DmaRegion :=
-  ((List.range s.bufCount).filter (fun i => (s.tokens i).owner == DmaOwner.Cpu)).map
+  let cpuBufs := ((List.range s.bufCount).filter (fun i => (s.tokens i).owner == DmaOwner.Cpu)).map
     (fun i => (s.tokens i).region)
+  match s.pendingReq with
+  | none => cpuBufs ++ [s.vringDesc, s.vringAvail]
+  | some _ => cpuBufs
 
 /-- Well-formedness of an in-flight request: its buffer, 16B header, and 1B status are
     registered regions and the data buffer is currently `Device`-owned. -/
@@ -952,6 +1363,80 @@ theorem rawCpuWrite_causes_physical_dma_race (s : VirtioBlkSystem)
     dsimp only [DmaRegion.containsAddr]
     exact ⟨Nat.le_refl _, by omega⟩
 
+/-- Explicit negative counterexample (`vring_desc_corruption_violates_noDmaRace`):
+    While ANY VirtIO request is in-flight (`s.pendingReq = some req`), a raw CPU byte
+    write corrupting ANY byte inside `s.vringDesc` IMMEDIATELY violates `NoDmaRace`! -/
+theorem vring_desc_corruption_violates_noDmaRace (s : VirtioBlkSystem)
+    (req : Nat × Word × Word) (hpend : s.pendingReq = some req)
+    (addr : Word) (hmem : s.vringDesc.containsAddr addr) (v : BitVec 8) :
+    ¬ NoDmaRace (execRawStep s (.cpuWriteByte addr v)) := by
+  intro hrace
+  have hlog :
+      { actor         := BusActor.Cpu
+        region        := { base := addr, len := 1 }
+        isWrite       := true
+        deviceRegions := s.deviceOwnedRegions
+        cpuRegions    := s.cpuOwnedDataRegions } ∈
+      (execRawStep s (.cpuWriteByte addr v)).busLog := by
+    simp [execRawStep, recordBusEvent]
+  apply hrace _ hlog
+  refine ⟨s.vringDesc, ?_, ?_⟩
+  · rcases req with ⟨b, h, st⟩
+    unfold VirtioBlkSystem.deviceOwnedRegions
+    rw [hpend]
+    exact List.mem_append_right _ (by simp)
+  · refine ⟨addr, ?_, hmem⟩
+    dsimp only [DmaRegion.containsAddr]
+    exact ⟨Nat.le_refl _, by omega⟩
+
+/-- Live corruption of `s.vringAvail` while a request is in-flight violates `NoDmaRace`. -/
+theorem vring_avail_corruption_violates_noDmaRace (s : VirtioBlkSystem)
+    (req : Nat × Word × Word) (hpend : s.pendingReq = some req)
+    (addr : Word) (hmem : s.vringAvail.containsAddr addr) (v : BitVec 8) :
+    ¬ NoDmaRace (execRawStep s (.cpuWriteByte addr v)) := by
+  intro hrace
+  have hlog :
+      { actor         := BusActor.Cpu
+        region        := { base := addr, len := 1 }
+        isWrite       := true
+        deviceRegions := s.deviceOwnedRegions
+        cpuRegions    := s.cpuOwnedDataRegions } ∈
+      (execRawStep s (.cpuWriteByte addr v)).busLog := by
+    simp [execRawStep, recordBusEvent]
+  apply hrace _ hlog
+  refine ⟨s.vringAvail, ?_, ?_⟩
+  · rcases req with ⟨b, h, st⟩
+    unfold VirtioBlkSystem.deviceOwnedRegions
+    rw [hpend]
+    exact List.mem_append_right _ (by simp)
+  · refine ⟨addr, ?_, hmem⟩
+    dsimp only [DmaRegion.containsAddr]
+    exact ⟨Nat.le_refl _, by omega⟩
+
+/-- Live corruption of `s.vringUsed` while a request is in-flight violates `NoDmaRace`. -/
+theorem vring_used_corruption_violates_noDmaRace (s : VirtioBlkSystem)
+    (req : Nat × Word × Word) (hpend : s.pendingReq = some req)
+    (addr : Word) (hmem : s.vringUsed.containsAddr addr) (v : BitVec 8) :
+    ¬ NoDmaRace (execRawStep s (.cpuWriteByte addr v)) := by
+  intro hrace
+  have hlog :
+      { actor         := BusActor.Cpu
+        region        := { base := addr, len := 1 }
+        isWrite       := true
+        deviceRegions := s.deviceOwnedRegions
+        cpuRegions    := s.cpuOwnedDataRegions } ∈
+      (execRawStep s (.cpuWriteByte addr v)).busLog := by
+    simp [execRawStep, recordBusEvent]
+  apply hrace _ hlog
+  refine ⟨s.vringUsed, ?_, ?_⟩
+  · rcases req with ⟨b, h, st⟩
+    unfold VirtioBlkSystem.deviceOwnedRegions
+    rw [hpend]
+    exact List.mem_append_right _ (by simp)
+  · refine ⟨addr, ?_, hmem⟩
+    dsimp only [DmaRegion.containsAddr]
+    exact ⟨Nat.le_refl _, by omega⟩
+
 /-! ## Helper Functions & Linear-Token-Obeying Driver/Device Operations -/
 
 /-- Update one DMA token in the ownership table. -/
@@ -1090,9 +1575,11 @@ def virtioSubmitQueueNotify (s : VirtioBlkSystem) (bufId : Nat)
       idx   := s.avail.idx + 1#16
       ring  := fun k => if k = slot then 0#16 else s.avail.ring k
     }
+    let ramDesc := writeVirtqDescChain3Mem s.ram s.vringDesc.base d0 d1 d2
+    let ramAvail := writeVirtqAvailMem ramDesc s.vringAvail.base s.avail.flags (s.avail.idx + 1#16) slot 0#16
     let sRaw := execRawSteps s
-      [ .cpuWriteBytes s.vringDesc s.ram
-      , .cpuWriteBytes s.vringAvail s.ram ]
+      [ .cpuWriteBytes s.vringDesc ramDesc
+      , .cpuWriteBytes s.vringAvail ramAvail ]
     let tok' : DmaToken := {
       tok with
       owner     := DmaOwner.Device
@@ -1107,16 +1594,22 @@ def virtioSubmitQueueNotify (s : VirtioBlkSystem) (bufId : Nat)
   else
     none
 
-/-- Exact sequence of physical bus steps issued by `virtioDeviceProcess`. -/
-def virtioDeviceSteps (s : VirtioBlkSystem) (d0 d1 d2 : VirtqDesc) : List RawVirtioStep :=
+/-- Exact sequence of physical bus steps issued by `virtioDeviceProcess`,
+    serializing `VirtqUsed` directly into `s.ram` at `s.vringUsed.base`. -/
+def virtioDeviceSteps (s : VirtioBlkSystem) (usedSlot : Nat)
+    (headIdx : BitVec 16) (d0 d1 d2 : VirtqDesc) : List RawVirtioStep :=
   let reqHdr := readReqHdrMem s.ram d0.addr
   let isOut := reqHdr.reqType == VIRTIO_BLK_T_OUT
+  let usedLen : BitVec 32 := if isOut then 1#32 else 513#32
+  let usedElem : VirtqUsedElem := { id := BitVec.zeroExtend 32 headIdx, len := usedLen }
   let dataStep : RawVirtioStep :=
     if isOut then .devReadBytes { base := d1.addr, len := SECTOR_SIZE }
     else .devWriteSector d1.addr (s.disk reqHdr.sector)
   let ramAfterData :=
     if isOut then s.ram else writeSectorMem s.ram d1.addr (s.disk reqHdr.sector)
-  let ramFinal := writeByte ramAfterData d2.addr VIRTIO_BLK_S_OK
+  let ramAfterStatus := writeByte ramAfterData d2.addr VIRTIO_BLK_S_OK
+  let ramFinal := writeVirtqUsedMem ramAfterStatus s.vringUsed.base
+    s.used.flags (s.used.idx + 1#16) usedSlot usedElem
   [ .devReadBytes s.vringAvail
   , .devReadBytes s.vringDesc
   , .devReadBytes { base := d0.addr, len := REQ_HDR_SIZE }
@@ -1148,7 +1641,7 @@ def virtioDeviceProcessBody (s : VirtioBlkSystem) (usedSlot : Nat)
     if isOut then writeDiskSector s.disk reqHdr.sector (readSectorMem s.ram d1.addr)
     else s.disk
   let usedLen : BitVec 32 := if isOut then 1#32 else 513#32
-  let sRaw := execRawSteps s (virtioDeviceSteps s d0 d1 d2)
+  let sRaw := execRawSteps s (virtioDeviceSteps s usedSlot headIdx d0 d1 d2)
   let usedElem : VirtqUsedElem := { id := BitVec.zeroExtend 32 headIdx, len := usedLen }
   let used' : VirtqUsed := {
     flags := s.used.flags
@@ -1157,20 +1650,21 @@ def virtioDeviceProcessBody (s : VirtioBlkSystem) (usedSlot : Nat)
   }
   { sRaw with disk := disk', used := used', pendingReq := none }
 
-/-- VirtIO block device step: reads the descriptor chain from `avail.ring[used.idx % queueSize]`,
-    decodes `reqHdr` LIVE from `s.ram d0.addr` (NO cached ghost struct!), executes the 512-byte
-    sector DMA transfer through `execRawSteps`, writes `VIRTIO_BLK_S_OK` to `d2.addr`, writes
-    `used.ring[used.idx % queueSize]` with `used.len = 1#32` (OUT) or `513#32` (IN), and
-    advances `used.idx` by `1#16`. -/
+/-- VirtIO block device step: reads `headIdx` LIVE from `s.ram` at `s.vringAvail.base`,
+    decodes the 3-descriptor chain `(d0, d1, d2)` LIVE from `s.ram` at `s.vringDesc.base`,
+    decodes `reqHdr` LIVE from `s.ram d0.addr` (ZERO phantom ghost structs!), executes the
+    512-byte sector DMA transfer through `execRawSteps`, writes `VIRTIO_BLK_S_OK` to `d2.addr`,
+    serializes `used.ring[used.idx % queueSize]` and `used.idx + 1#16` directly into `s.ram`
+    at `s.vringUsed.base` with `used.len = 1#32` (OUT) or `513#32` (IN). -/
 def virtioDeviceProcess (s : VirtioBlkSystem) : Option VirtioBlkSystem :=
   match s.pendingReq with
   | none => none
   | some (bufId, reqHdrAddr, statusAddr) =>
     let usedSlot := ringSlot s.used.idx s.queueSize
-    let headIdx := s.avail.ring usedSlot
-    let d0 := s.descs headIdx.toNat
-    let d1 := s.descs d0.next.toNat
-    let d2 := s.descs d1.next.toNat
+    let headIdx := readVirtqAvailRingMem s.ram s.vringAvail.base usedSlot
+    let d0 := readVirtqDescMem s.ram s.vringDesc.base headIdx.toNat
+    let d1 := readVirtqDescMem s.ram s.vringDesc.base d0.next.toNat
+    let d2 := readVirtqDescMem s.ram s.vringDesc.base d1.next.toNat
     if virtioDeviceProcessCond s bufId reqHdrAddr statusAddr d0 d1 d2 then
       some (virtioDeviceProcessBody s usedSlot headIdx d0 d1 d2)
     else
@@ -1385,46 +1879,33 @@ private theorem cpuOwned_buf_disjoint_from_deviceOwned {s : VirtioBlkSystem}
     | inl h1 => exact hdevBuf r h1
     | inr h2 =>
       simp only [List.mem_cons, List.not_mem_nil, or_false] at h2
-      cases h2 with
-      | inl heq => rw [heq]; exact disjoint_data_reqHdr hdisj hbuf hhdrMem
-      | inr heq => rw [heq]; exact disjoint_data_status hdisj hbuf hstMem
+      rcases h2 with heq | heq | heq | heq | heq
+      · rw [heq]; exact DmaRegion.disjoint_symm (disjoint_vring_rest hdisj (by simp) (by simp [mem_dataRegions_of_lt s hbuf]))
+      · rw [heq]; exact DmaRegion.disjoint_symm (disjoint_vring_rest hdisj (by simp) (by simp [mem_dataRegions_of_lt s hbuf]))
+      · rw [heq]; exact DmaRegion.disjoint_symm (disjoint_vring_rest hdisj (by simp) (by simp [mem_dataRegions_of_lt s hbuf]))
+      · rw [heq]; exact disjoint_data_reqHdr hdisj hbuf hhdrMem
+      · rw [heq]; exact disjoint_data_status hdisj hbuf hstMem
 
 private theorem vring_disjoint_from_deviceOwned {s : VirtioBlkSystem}
-    (hdisj : DisjointDmaRegions s) (hpend : PendingReqValid s)
+    (hdisj : DisjointDmaRegions s) (hpNone : s.pendingReq = none)
     {rv : DmaRegion} (hrv : rv ∈ [s.vringDesc, s.vringAvail, s.vringUsed]) :
     ∀ r ∈ s.deviceOwnedRegions, DmaRegion.disjoint rv r := by
   intro r hr
   unfold VirtioBlkSystem.deviceOwnedRegions at hr
-  have hdevBuf : ∀ r' ∈ ((List.range s.bufCount).filter (fun i => (s.tokens i).owner == DmaOwner.Device)).map
-      (fun i => (s.tokens i).region), DmaRegion.disjoint rv r' := by
-    intro r' hr'
-    rw [List.mem_map] at hr'
-    rcases hr' with ⟨j, hjf, rfl⟩
-    rw [List.mem_filter] at hjf
-    have hjlt : j < s.bufCount := List.mem_range.mp hjf.1
-    exact disjoint_vring_rest hdisj hrv (by simp [mem_dataRegions_of_lt s hjlt])
-  cases hp : s.pendingReq with
-  | none => rw [hp] at hr; exact hdevBuf r hr
-  | some req =>
-    rcases req with ⟨pb, phdr, pst⟩
-    rw [hp] at hr
-    unfold PendingReqValid at hpend
-    rw [hp] at hpend
-    obtain ⟨_, _, hhdrMem, hstMem⟩ := hpend
-    cases List.mem_append.mp hr with
-    | inl h1 => exact hdevBuf r h1
-    | inr h2 =>
-      simp only [List.mem_cons, List.not_mem_nil, or_false] at h2
-      cases h2 with
-      | inl heq => rw [heq]; exact disjoint_vring_rest hdisj hrv (by simp [hhdrMem])
-      | inr heq => rw [heq]; exact disjoint_vring_rest hdisj hrv (by simp [hstMem])
+  rw [hpNone] at hr
+  rw [List.mem_map] at hr
+  rcases hr with ⟨j, hjf, rfl⟩
+  rw [List.mem_filter] at hjf
+  have hjlt : j < s.bufCount := List.mem_range.mp hjf.1
+  exact disjoint_vring_rest hdisj hrv (by simp [mem_dataRegions_of_lt s hjlt])
 
 private theorem vring_disjoint_from_cpuOwned {s : VirtioBlkSystem}
-    (hdisj : DisjointDmaRegions s)
+    (hdisj : DisjointDmaRegions s) {req : Nat × Word × Word} (hpSome : s.pendingReq = some req)
     {rv : DmaRegion} (hrv : rv ∈ [s.vringDesc, s.vringAvail, s.vringUsed]) :
     ∀ r ∈ s.cpuOwnedDataRegions, DmaRegion.disjoint rv r := by
   intro r hr
   unfold VirtioBlkSystem.cpuOwnedDataRegions at hr
+  rw [hpSome] at hr
   rw [List.mem_map] at hr
   rcases hr with ⟨j, hjf, rfl⟩
   rw [List.mem_filter] at hjf
@@ -1432,10 +1913,12 @@ private theorem vring_disjoint_from_cpuOwned {s : VirtioBlkSystem}
   exact disjoint_vring_rest hdisj hrv (by simp [mem_dataRegions_of_lt s hjlt])
 
 private theorem reqHdr_disjoint_from_cpuOwned {s : VirtioBlkSystem}
-    (hdisj : DisjointDmaRegions s) {rHdr : DmaRegion} (hmem : rHdr ∈ s.reqHdrRegions) :
+    (hdisj : DisjointDmaRegions s) {req : Nat × Word × Word} (hpSome : s.pendingReq = some req)
+    {rHdr : DmaRegion} (hmem : rHdr ∈ s.reqHdrRegions) :
     ∀ r ∈ s.cpuOwnedDataRegions, DmaRegion.disjoint rHdr r := by
   intro r hr
   unfold VirtioBlkSystem.cpuOwnedDataRegions at hr
+  rw [hpSome] at hr
   rw [List.mem_map] at hr
   rcases hr with ⟨j, hjf, rfl⟩
   rw [List.mem_filter] at hjf
@@ -1443,10 +1926,12 @@ private theorem reqHdr_disjoint_from_cpuOwned {s : VirtioBlkSystem}
   exact DmaRegion.disjoint_symm (disjoint_data_reqHdr hdisj hjlt hmem)
 
 private theorem status_disjoint_from_cpuOwned {s : VirtioBlkSystem}
-    (hdisj : DisjointDmaRegions s) {rSt : DmaRegion} (hmem : rSt ∈ s.statusRegions) :
+    (hdisj : DisjointDmaRegions s) {req : Nat × Word × Word} (hpSome : s.pendingReq = some req)
+    {rSt : DmaRegion} (hmem : rSt ∈ s.statusRegions) :
     ∀ r ∈ s.cpuOwnedDataRegions, DmaRegion.disjoint rSt r := by
   intro r hr
   unfold VirtioBlkSystem.cpuOwnedDataRegions at hr
+  rw [hpSome] at hr
   rw [List.mem_map] at hr
   rcases hr with ⟨j, hjf, rfl⟩
   rw [List.mem_filter] at hjf
@@ -1454,11 +1939,13 @@ private theorem status_disjoint_from_cpuOwned {s : VirtioBlkSystem}
   exact DmaRegion.disjoint_symm (disjoint_data_status hdisj hjlt hmem)
 
 private theorem devOwned_buf_disjoint_from_cpuOwned {s : VirtioBlkSystem}
-    (hdisj : DisjointDmaRegions s) {bufId : Nat}
+    (hdisj : DisjointDmaRegions s) {req : Nat × Word × Word} (hpSome : s.pendingReq = some req)
+    {bufId : Nat}
     (hbuf : bufId < s.bufCount) (hdev : (s.tokens bufId).owner = DmaOwner.Device) :
     ∀ r ∈ s.cpuOwnedDataRegions, DmaRegion.disjoint (s.tokens bufId).region r := by
   intro r hr
   unfold VirtioBlkSystem.cpuOwnedDataRegions at hr
+  rw [hpSome] at hr
   rw [List.mem_map] at hr
   rcases hr with ⟨j, hjf, rfl⟩
   rw [List.mem_filter] at hjf
@@ -1643,7 +2130,7 @@ private theorem cpuFenceDma_preserves_invariants {s s' : VirtioBlkSystem} {bufId
 
 private theorem virtioSubmitQueueNotify_preserves_invariants {s s' : VirtioBlkSystem}
     {bufId : Nat} {hdrAddr stAddr : Word}
-    (hdisj : DisjointDmaRegions s) (hpend : PendingReqValid s) (hrace : NoDmaRace s)
+    (hdisj : DisjointDmaRegions s) (_hpend : PendingReqValid s) (hrace : NoDmaRace s)
     (hstep : virtioSubmitQueueNotify s bufId hdrAddr stAddr = some s') :
     DisjointDmaRegions s' ∧ PendingReqValid s' ∧ NoDmaRace s' := by
   unfold virtioSubmitQueueNotify at hstep; dsimp only at hstep
@@ -1656,14 +2143,27 @@ private theorem virtioSubmitQueueNotify_preserves_invariants {s s' : VirtioBlkSy
     have h_4 := (Bool.and_eq_true_iff.mp h_3).1
     have h_5 := (Bool.and_eq_true_iff.mp h_4).1
     have h_6 := (Bool.and_eq_true_iff.mp h_5).1
+    have h_7 := (Bool.and_eq_true_iff.mp h_6).1
+    have hpNone : s.pendingReq = none := Option.isNone_iff_eq_none.mp (Bool.and_eq_true_iff.mp h_7).2
     have hbuf : bufId < s.bufCount := of_decide_eq_true (Bool.and_eq_true_iff.mp h_6).2
     have hhdrMem : { base := hdrAddr, len := REQ_HDR_SIZE } ∈ s.reqHdrRegions :=
       mem_contains_iff.mp (Bool.and_eq_true_iff.mp h_5).2
     have hstMem : { base := stAddr, len := 1 } ∈ s.statusRegions :=
       mem_contains_iff.mp (Bool.and_eq_true_iff.mp h_4).2
+    let dataFlags : BitVec 16 :=
+      if (readReqHdrMem s.ram hdrAddr).reqType == VIRTIO_BLK_T_IN then
+        VRING_DESC_F_NEXT ||| VRING_DESC_F_WRITE
+      else
+        VRING_DESC_F_NEXT
+    let d0 : VirtqDesc := { addr := hdrAddr, len := 16#32, flags := VRING_DESC_F_NEXT, next := 1#16 }
+    let d1 : VirtqDesc := { addr := (s.tokens bufId).region.base, len := 512#32, flags := dataFlags, next := 2#16 }
+    let d2 : VirtqDesc := { addr := stAddr, len := 1#32, flags := VRING_DESC_F_WRITE, next := 0#16 }
+    let ramDesc := writeVirtqDescChain3Mem s.ram s.vringDesc.base d0 d1 d2
+    let ramAvail := writeVirtqAvailMem ramDesc s.vringAvail.base s.avail.flags (s.avail.idx + 1#16)
+      (ringSlot s.avail.idx s.queueSize) 0#16
     let sRaw := execRawSteps s
-      [ .cpuWriteBytes s.vringDesc s.ram
-      , .cpuWriteBytes s.vringAvail s.ram ]
+      [ .cpuWriteBytes s.vringDesc ramDesc
+      , .cpuWriteBytes s.vringAvail ramAvail ]
     let tok' : DmaToken :=
       { s.tokens bufId with owner := DmaOwner.Device, fenced := false, submitIdx := s.avail.idx }
     refine ⟨?_, ?_, ?_⟩
@@ -1674,13 +2174,7 @@ private theorem virtioSubmitQueueNotify_preserves_invariants {s s' : VirtioBlkSy
       have hreg2 :
           ({ sRaw with
             descs := fun i =>
-              if i = 0 then { addr := hdrAddr, len := 16#32, flags := VRING_DESC_F_NEXT, next := 1#16 }
-              else if i = 1 then
-                { addr := (s.tokens bufId).region.base, len := 512#32,
-                  flags := if (readReqHdrMem s.ram hdrAddr).reqType == VIRTIO_BLK_T_IN then
-                    VRING_DESC_F_NEXT ||| VRING_DESC_F_WRITE else VRING_DESC_F_NEXT, next := 2#16 }
-              else if i = 2 then { addr := stAddr, len := 1#32, flags := VRING_DESC_F_WRITE, next := 0#16 }
-              else s.descs i
+              if i = 0 then d0 else if i = 1 then d1 else if i = 2 then d2 else s.descs i
             avail := { flags := s.avail.flags, idx := s.avail.idx + 1#16,
                        ring := fun k => if k = ringSlot s.avail.idx s.queueSize then 0#16 else s.avail.ring k }
             tokens := setToken s.tokens bufId tok'
@@ -1699,8 +2193,8 @@ private theorem virtioSubmitQueueNotify_preserves_invariants {s s' : VirtioBlkSy
         intro st hst
         simp only [List.mem_cons, List.not_mem_nil, or_false] at hst
         rcases hst with rfl | rfl
-        · exact ⟨rfl, by dsimp only [RawVirtioStep.region]; exact vring_disjoint_from_deviceOwned hdisj hpend (by simp)⟩
-        · exact ⟨rfl, by dsimp only [RawVirtioStep.region]; exact vring_disjoint_from_deviceOwned hdisj hpend (by simp)⟩
+        · exact ⟨rfl, by dsimp only [RawVirtioStep.region]; exact vring_disjoint_from_deviceOwned hdisj hpNone (by simp)⟩
+        · exact ⟨rfl, by dsimp only [RawVirtioStep.region]; exact vring_disjoint_from_deviceOwned hdisj hpNone (by simp)⟩
       exact noDmaRace_of_busLog_eq rfl hr2
   · cases hstep
 
@@ -1723,9 +2217,11 @@ private theorem virtioDeviceProcessCond_extract {s : VirtioBlkSystem}
          beq_iff_eq.mp (Bool.and_eq_true_iff.mp h_2).2,
          beq_iff_eq.mp (Bool.and_eq_true_iff.mp h_8).2⟩
 
-private theorem virtioDeviceSteps_noDmaRace (s : VirtioBlkSystem) (d0 d1 d2 : VirtqDesc)
+private theorem virtioDeviceSteps_noDmaRace (s : VirtioBlkSystem) (usedSlot : Nat)
+    (headIdx : BitVec 16) (d0 d1 d2 : VirtqDesc)
     (bufId : Nat) (hdrAddr stAddr : Word)
     (hdisj : DisjointDmaRegions s) (hrace : NoDmaRace s)
+    (hpSome : s.pendingReq = some (bufId, hdrAddr, stAddr))
     (hbuf : bufId < s.bufCount) (hdev : (s.tokens bufId).owner = DmaOwner.Device)
     (hhdrMem : { base := hdrAddr, len := REQ_HDR_SIZE } ∈ s.reqHdrRegions)
     (hstMem : { base := stAddr, len := 1 } ∈ s.statusRegions)
@@ -1733,28 +2229,28 @@ private theorem virtioDeviceSteps_noDmaRace (s : VirtioBlkSystem) (d0 d1 d2 : Vi
     (hd1Addr : d1.addr = (s.tokens bufId).region.base)
     (hd2Addr : d2.addr = stAddr)
     (hlenEq : (s.tokens bufId).region.len = SECTOR_SIZE) :
-    NoDmaRace (execRawSteps s (virtioDeviceSteps s d0 d1 d2)) := by
+    NoDmaRace (execRawSteps s (virtioDeviceSteps s usedSlot headIdx d0 d1 d2)) := by
   have hregEq : ({ base := (s.tokens bufId).region.base, len := SECTOR_SIZE } : DmaRegion) =
       (s.tokens bufId).region := by
     cases hr : (s.tokens bufId).region with
     | mk base len => rw [hr] at hlenEq; dsimp only at hlenEq; subst hlenEq; rfl
-  refine execRawSteps_dev_noDmaRace s (virtioDeviceSteps s d0 d1 d2) hrace ?_
+  refine execRawSteps_dev_noDmaRace s (virtioDeviceSteps s usedSlot headIdx d0 d1 d2) hrace ?_
   intro st hst
   unfold virtioDeviceSteps at hst
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hst
   rcases hst with rfl | rfl | rfl | rfl | rfl | rfl
-  · exact ⟨rfl, by dsimp only [RawVirtioStep.region]; exact vring_disjoint_from_cpuOwned hdisj (by simp)⟩
-  · exact ⟨rfl, by dsimp only [RawVirtioStep.region]; exact vring_disjoint_from_cpuOwned hdisj (by simp)⟩
-  · exact ⟨rfl, by dsimp only [RawVirtioStep.region]; rw [hd0Addr]; exact reqHdr_disjoint_from_cpuOwned hdisj hhdrMem⟩
+  · exact ⟨rfl, by dsimp only [RawVirtioStep.region]; exact vring_disjoint_from_cpuOwned hdisj hpSome (by simp)⟩
+  · exact ⟨rfl, by dsimp only [RawVirtioStep.region]; exact vring_disjoint_from_cpuOwned hdisj hpSome (by simp)⟩
+  · exact ⟨rfl, by dsimp only [RawVirtioStep.region]; rw [hd0Addr]; exact reqHdr_disjoint_from_cpuOwned hdisj hpSome hhdrMem⟩
   · cases hOut : ((readReqHdrMem s.ram d0.addr).reqType == VIRTIO_BLK_T_OUT) with
     | false =>
       simp only [Bool.false_eq_true, ↓reduceIte]
-      exact ⟨rfl, by dsimp only [RawVirtioStep.region]; rw [hd1Addr, hregEq]; exact devOwned_buf_disjoint_from_cpuOwned hdisj hbuf hdev⟩
+      exact ⟨rfl, by dsimp only [RawVirtioStep.region]; rw [hd1Addr, hregEq]; exact devOwned_buf_disjoint_from_cpuOwned hdisj hpSome hbuf hdev⟩
     | true =>
       simp only [↓reduceIte]
-      exact ⟨rfl, by dsimp only [RawVirtioStep.region]; rw [hd1Addr, hregEq]; exact devOwned_buf_disjoint_from_cpuOwned hdisj hbuf hdev⟩
-  · exact ⟨rfl, by dsimp only [RawVirtioStep.region]; rw [hd2Addr]; exact status_disjoint_from_cpuOwned hdisj hstMem⟩
-  · exact ⟨rfl, by dsimp only [RawVirtioStep.region]; exact vring_disjoint_from_cpuOwned hdisj (by simp)⟩
+      exact ⟨rfl, by dsimp only [RawVirtioStep.region]; rw [hd1Addr, hregEq]; exact devOwned_buf_disjoint_from_cpuOwned hdisj hpSome hbuf hdev⟩
+  · exact ⟨rfl, by dsimp only [RawVirtioStep.region]; rw [hd2Addr]; exact status_disjoint_from_cpuOwned hdisj hpSome hstMem⟩
+  · exact ⟨rfl, by dsimp only [RawVirtioStep.region]; exact vring_disjoint_from_cpuOwned hdisj hpSome (by simp)⟩
 
 @[simp] theorem virtioDeviceProcessBody_version (s : VirtioBlkSystem) (u : Nat) (h : BitVec 16) (d0 d1 d2 : VirtqDesc) :
     (virtioDeviceProcessBody s u h d0 d1 d2).version = s.version := rfl
@@ -1770,6 +2266,12 @@ private theorem virtioDeviceSteps_noDmaRace (s : VirtioBlkSystem) (d0 d1 d2 : Vi
     (virtioDeviceProcessBody s u h d0 d1 d2).reqHdrRegions = s.reqHdrRegions := rfl
 @[simp] theorem virtioDeviceProcessBody_statusRegions (s : VirtioBlkSystem) (u : Nat) (h : BitVec 16) (d0 d1 d2 : VirtqDesc) :
     (virtioDeviceProcessBody s u h d0 d1 d2).statusRegions = s.statusRegions := rfl
+@[simp] theorem virtioDeviceProcessBody_vringDesc (s : VirtioBlkSystem) (u : Nat) (h : BitVec 16) (d0 d1 d2 : VirtqDesc) :
+    (virtioDeviceProcessBody s u h d0 d1 d2).vringDesc = s.vringDesc := rfl
+@[simp] theorem virtioDeviceProcessBody_vringAvail (s : VirtioBlkSystem) (u : Nat) (h : BitVec 16) (d0 d1 d2 : VirtqDesc) :
+    (virtioDeviceProcessBody s u h d0 d1 d2).vringAvail = s.vringAvail := rfl
+@[simp] theorem virtioDeviceProcessBody_vringUsed (s : VirtioBlkSystem) (u : Nat) (h : BitVec 16) (d0 d1 d2 : VirtqDesc) :
+    (virtioDeviceProcessBody s u h d0 d1 d2).vringUsed = s.vringUsed := rfl
 @[simp] theorem virtioDeviceProcessBody_avail (s : VirtioBlkSystem) (u : Nat) (h : BitVec 16) (d0 d1 d2 : VirtqDesc) :
     (virtioDeviceProcessBody s u h d0 d1 d2).avail = s.avail := rfl
 @[simp] theorem virtioDeviceProcessBody_tokens (s : VirtioBlkSystem) (u : Nat) (h : BitVec 16) (d0 d1 d2 : VirtqDesc) :
@@ -1779,12 +2281,16 @@ private theorem virtioDeviceSteps_noDmaRace (s : VirtioBlkSystem) (d0 d1 d2 : Vi
 private theorem virtioDeviceProcessBody_allRegisteredRegions (s : VirtioBlkSystem) (u : Nat) (h : BitVec 16) (d0 d1 d2 : VirtqDesc) :
     (virtioDeviceProcessBody s u h d0 d1 d2).allRegisteredRegions = s.allRegisteredRegions := rfl
 private theorem virtioDeviceProcessBody_busLog (s : VirtioBlkSystem) (u : Nat) (h : BitVec 16) (d0 d1 d2 : VirtqDesc) :
-    (virtioDeviceProcessBody s u h d0 d1 d2).busLog = (execRawSteps s (virtioDeviceSteps s d0 d1 d2)).busLog := rfl
+    (virtioDeviceProcessBody s u h d0 d1 d2).busLog = (execRawSteps s (virtioDeviceSteps s u h d0 d1 d2)).busLog := rfl
 private theorem virtioDeviceProcessBody_ram (s : VirtioBlkSystem) (u : Nat) (h : BitVec 16) (d0 d1 d2 : VirtqDesc) :
     (virtioDeviceProcessBody s u h d0 d1 d2).ram =
-      writeByte (if (readReqHdrMem s.ram d0.addr).reqType == VIRTIO_BLK_T_OUT then s.ram
-                 else writeSectorMem s.ram d1.addr (s.disk (readReqHdrMem s.ram d0.addr).sector))
-        d2.addr VIRTIO_BLK_S_OK := by
+      writeVirtqUsedMem
+        (writeByte (if (readReqHdrMem s.ram d0.addr).reqType == VIRTIO_BLK_T_OUT then s.ram
+                    else writeSectorMem s.ram d1.addr (s.disk (readReqHdrMem s.ram d0.addr).sector))
+          d2.addr VIRTIO_BLK_S_OK)
+        s.vringUsed.base s.used.flags (s.used.idx + 1#16) u
+        { id := BitVec.zeroExtend 32 h
+          len := if (readReqHdrMem s.ram d0.addr).reqType == VIRTIO_BLK_T_OUT then 1#32 else 513#32 } := by
   unfold virtioDeviceProcessBody virtioDeviceSteps execRawSteps
   simp [stepRawRam]
 
@@ -1801,10 +2307,10 @@ private theorem virtioDeviceProcess_preserves_invariants {s s' : VirtioBlkSystem
     unfold PendingReqValid at hpend; rw [hp] at hpend
     obtain ⟨hbuf, hdev, hhdrMem, hstMem⟩ := hpend
     let usedSlot := ringSlot s.used.idx s.queueSize
-    let headIdx := s.avail.ring usedSlot
-    let d0 := s.descs headIdx.toNat
-    let d1 := s.descs d0.next.toNat
-    let d2 := s.descs d1.next.toNat
+    let headIdx := readVirtqAvailRingMem s.ram s.vringAvail.base usedSlot
+    let d0 := readVirtqDescMem s.ram s.vringDesc.base headIdx.toNat
+    let d1 := readVirtqDescMem s.ram s.vringDesc.base d0.next.toNat
+    let d2 := readVirtqDescMem s.ram s.vringDesc.base d1.next.toNat
     have hstep' :
         (if virtioDeviceProcessCond s bufId hdrAddr stAddr d0 d1 d2 = true then
           some (virtioDeviceProcessBody s usedSlot headIdx d0 d1 d2)
@@ -1821,8 +2327,8 @@ private theorem virtioDeviceProcess_preserves_invariants {s s' : VirtioBlkSystem
         rw [virtioDeviceProcessBody_allRegisteredRegions]
         exact hdisj
       · exact noDmaRace_of_busLog_eq (virtioDeviceProcessBody_busLog s usedSlot headIdx d0 d1 d2)
-          (virtioDeviceSteps_noDmaRace s d0 d1 d2 bufId hdrAddr stAddr
-            hdisj hrace hbuf hdev hhdrMem hstMem hd0Addr hd1Addr hd2Addr hlenEq)
+          (virtioDeviceSteps_noDmaRace s usedSlot headIdx d0 d1 d2 bufId hdrAddr stAddr
+            hdisj hrace hp hbuf hdev hhdrMem hstMem hd0Addr hd1Addr hd2Addr hlenEq)
 
 private theorem virtioReclaimCompleted_preserves_invariants {s s' : VirtioBlkSystem} {bufId : Nat}
     (hdisj : DisjointDmaRegions s) (hrace : NoDmaRace s)
@@ -1916,6 +2422,393 @@ def verifiedWriteReadOps (version : BitVec 32) (qSize : Nat)
   , .fence rxBufId
   ]
 
+private theorem execDriverTrace_append (s : VirtioBlkSystem) (ops1 ops2 : List DriverOp) :
+    execDriverTrace s (ops1 ++ ops2) =
+      match execDriverTrace s ops1 with
+      | none => none
+      | some s1 => execDriverTrace s1 ops2 := by
+  induction ops1 generalizing s with
+  | nil => rfl
+  | cons op rest ih =>
+    simp only [List.cons_append, execDriverTrace]
+    cases execDriverOp s op with
+    | none => rfl
+    | some s1 => exact ih s1
+
+private theorem virtio_no_dma_race_write_phase
+    (s0 : VirtioBlkSystem)
+    (version : BitVec 32) (qSize txBufId rxBufId sector : Nat)
+    (hdrWriteAddr stWriteAddr : Word)
+    (pattern : SectorData)
+    (hver : version = VIRTIO_VERSION_V1 ∨ version = VIRTIO_VERSION_V2)
+    (hqLo : 3 ≤ qSize) (hqHi : qSize ≤ MAX_QSIZE)
+    (hvDesc : 16 * qSize ≤ s0.vringDesc.len)
+    (hvAvail : 6 + 2 * qSize ≤ s0.vringAvail.len)
+    (hvUsed : 6 + 8 * qSize ≤ s0.vringUsed.len)
+    (hsec : sector < 2 ^ 64)
+    (htxLt : txBufId < s0.bufCount) (hneBuf : txBufId ≠ rxBufId)
+    (htxLen : (s0.tokens txBufId).region.len = SECTOR_SIZE)
+    (hhdrWReg : { base := hdrWriteAddr, len := REQ_HDR_SIZE } ∈ s0.reqHdrRegions)
+    (hstWReg  : { base := stWriteAddr,  len := 1 } ∈ s0.statusRegions)
+    (hdisj0 : DisjointDmaRegions s0) :
+    let stReady : BitVec 32 := if version == VIRTIO_VERSION_V2 then STATUS_READY_V2 else STATUS_READY_V1
+    ∃ s8,
+      execDriverTrace s0
+        [ .init version qSize
+        , .cpuWrite txBufId pattern
+        , .cpuWriteReqHdr hdrWriteAddr { reqType := VIRTIO_BLK_T_OUT, sector := sector }
+        , .fence txBufId
+        , .submitNotify txBufId hdrWriteAddr stWriteAddr
+        , .deviceProcess
+        , .reclaim txBufId
+        , .fence txBufId ] = some s8 ∧
+      s8.disk = writeDiskSector s0.disk sector pattern ∧
+      s8.version = version ∧ s8.status = stReady ∧
+      s8.queueSize = qSize ∧ s8.queueReady = true ∧ s8.bufCount = s0.bufCount ∧
+      s8.vringDesc = s0.vringDesc ∧ s8.vringAvail = s0.vringAvail ∧ s8.vringUsed = s0.vringUsed ∧
+      s8.reqHdrRegions = s0.reqHdrRegions ∧ s8.statusRegions = s0.statusRegions ∧
+      s8.avail.flags = 0#16 ∧ s8.avail.idx = 1#16 ∧
+      s8.used.flags = 0#16 ∧ s8.used.idx = 1#16 ∧ s8.used.ring 0 = { id := 0#32, len := 1#32 } ∧
+      s8.pendingReq = none ∧
+      s8.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } := by
+  have hneSym : rxBufId ≠ txBufId := Ne.symm hneBuf
+  have htxBound : (s0.tokens txBufId).region.base.toNat + SECTOR_SIZE ≤ 2 ^ 64 := by
+    have := dataBuf_inBounds hdisj0 htxLt; unfold DmaRegion.inBounds at this; rw [htxLen] at this; exact this
+  have hhdrWBound : hdrWriteAddr.toNat + REQ_HDR_SIZE ≤ 2 ^ 64 :=
+    reqHdr_inBounds hdisj0 hhdrWReg
+  have hdisjTxHdrW : hdrWriteAddr.toNat + REQ_HDR_SIZE ≤ (s0.tokens txBufId).region.base.toNat ∨
+      (s0.tokens txBufId).region.base.toNat + SECTOR_SIZE ≤ hdrWriteAddr.toNat := by
+    have h := DmaRegion.disjoint_symm (disjoint_data_reqHdr hdisj0 htxLt hhdrWReg)
+    unfold DmaRegion.disjoint at h; rw [htxLen] at h; exact h
+  have hvDescBnd : s0.vringDesc.base.toNat + s0.vringDesc.len ≤ 2 ^ 64 := hdisj0.1
+  have hvAvailBnd : s0.vringAvail.base.toNat + s0.vringAvail.len ≤ 2 ^ 64 := hdisj0.2.2.1
+  have hdisjDescAvail : DmaRegion.disjoint s0.vringDesc s0.vringAvail :=
+    hdisj0.2.1 s0.vringAvail (by simp)
+  have hdisjDescHdrW : DmaRegion.disjoint s0.vringDesc { base := hdrWriteAddr, len := REQ_HDR_SIZE } :=
+    disjoint_vring_rest hdisj0 (by simp) (by simp [hhdrWReg])
+  have hdisjAvailHdrW : DmaRegion.disjoint s0.vringAvail { base := hdrWriteAddr, len := REQ_HDR_SIZE } :=
+    disjoint_vring_rest hdisj0 (by simp) (by simp [hhdrWReg])
+  have hdisjDescTx : DmaRegion.disjoint s0.vringDesc (s0.tokens txBufId).region :=
+    disjoint_vring_rest hdisj0 (by simp) (by simp [mem_dataRegions_of_lt s0 htxLt])
+  have hdisjAvailTx : DmaRegion.disjoint s0.vringAvail (s0.tokens txBufId).region :=
+    disjoint_vring_rest hdisj0 (by simp) (by simp [mem_dataRegions_of_lt s0 htxLt])
+  have hhdrWCont : s0.reqHdrRegions.contains { base := hdrWriteAddr, len := REQ_HDR_SIZE } = true :=
+    mem_contains_iff.mpr hhdrWReg
+  have hstWCont : s0.statusRegions.contains { base := stWriteAddr, len := 1 } = true :=
+    mem_contains_iff.mpr hstWReg
+  have hvringOk : (decide (3 ≤ qSize) && decide (qSize ≤ MAX_QSIZE) &&
+      decide (16 * qSize ≤ s0.vringDesc.len) &&
+      decide (6 + 2 * qSize ≤ s0.vringAvail.len) &&
+      decide (6 + 8 * qSize ≤ s0.vringUsed.len)) = true := by
+    simp [hqLo, hqHi, hvDesc, hvAvail, hvUsed]
+  have hslot0 : ringSlot 0#16 qSize = 0 := by unfold ringSlot; simp
+  let stReady : BitVec 32 := if version == VIRTIO_VERSION_V2 then STATUS_READY_V2 else STATUS_READY_V1
+  have hsReady : ∀ s : VirtioBlkSystem, s.version = version → s.status = stReady →
+      s.queueReady = true → s.queueSize = qSize → s.isReady = true := by
+    intro s hv hst hqr hqs
+    unfold VirtioBlkSystem.isReady
+    rw [hqr, hqs, hv, hst]
+    have hq3 : decide (3 ≤ qSize) = true := decide_eq_true hqLo
+    rw [hq3]
+    cases hver with
+    | inl h1 =>
+      subst h1
+      simp only [stReady, VIRTIO_VERSION_V1, VIRTIO_VERSION_V2, STATUS_READY_V1, STATUS_READY_V2,
+                 STATUS_ACK, STATUS_DRIVER, STATUS_DRIVER_OK, STATUS_FEATURES_OK]
+      rfl
+    | inr h2 =>
+      subst h2
+      simp only [stReady, VIRTIO_VERSION_V2, STATUS_READY_V2,
+                 STATUS_ACK, STATUS_DRIVER, STATUS_DRIVER_OK, STATUS_FEATURES_OK]
+      rfl
+  -- Step 1: init
+  have hstep1_ex : ∃ s1, execDriverOp s0 (.init version qSize) = some s1 ∧
+      s1.ram = s0.ram ∧ s1.disk = s0.disk ∧ s1.version = version ∧ s1.status = stReady ∧
+      s1.queueSize = qSize ∧ s1.queueReady = true ∧ s1.bufCount = s0.bufCount ∧
+      s1.vringDesc = s0.vringDesc ∧ s1.vringAvail = s0.vringAvail ∧ s1.vringUsed = s0.vringUsed ∧
+      s1.reqHdrRegions = s0.reqHdrRegions ∧ s1.statusRegions = s0.statusRegions ∧
+      s1.avail = {} ∧ s1.used = {} ∧ s1.pendingReq = none ∧
+      s1.tokens txBufId = { s0.tokens txBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } ∧
+      s1.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } := by
+    dsimp only [execDriverOp]; unfold virtioHandshakeInit; dsimp only; rw [hvringOk]
+    cases hver with
+    | inl h1 =>
+      subst h1
+      have hv12 : (VIRTIO_VERSION_V1 == VIRTIO_VERSION_V2) = false := by decide
+      simp only [hv12, Bool.false_and, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, Bool.true_and]
+      exact ⟨_, rfl, rfl, rfl, rfl, by simp [stReady, hv12], rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    | inr h2 =>
+      subst h2
+      simp only [beq_self_eq_true, Bool.true_and, ↓reduceIte]
+      exact ⟨_, rfl, rfl, rfl, rfl, by simp [stReady], rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  obtain ⟨s1, hstep1, hs1ram, hs1disk, hs1ver, hs1st, hs1qs, hs1qr, hs1bc, hs1vd, hs1va, hs1vu,
+          hs1hr, hs1sr, hs1av, hs1us, hs1p, hs1tx, hs1rx⟩ := hstep1_ex
+  -- Step 2: cpuWrite txBufId pattern
+  have hstep2_ex : ∃ s2, execDriverOp s1 (.cpuWrite txBufId pattern) = some s2 ∧
+      s2.ram = writeSectorMem s0.ram (s0.tokens txBufId).region.base pattern ∧
+      s2.disk = s0.disk ∧ s2.version = version ∧ s2.status = stReady ∧
+      s2.queueSize = qSize ∧ s2.queueReady = true ∧ s2.bufCount = s0.bufCount ∧
+      s2.vringDesc = s0.vringDesc ∧ s2.vringAvail = s0.vringAvail ∧ s2.vringUsed = s0.vringUsed ∧
+      s2.reqHdrRegions = s0.reqHdrRegions ∧ s2.statusRegions = s0.statusRegions ∧
+      s2.avail = {} ∧ s2.used = {} ∧ s2.pendingReq = none ∧
+      s2.tokens txBufId = { s0.tokens txBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } ∧
+      s2.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } := by
+    dsimp only [execDriverOp]; unfold cpuWriteDma; dsimp only
+    have hcond : (decide (txBufId < s1.bufCount) && (s1.tokens txBufId).owner == DmaOwner.Cpu &&
+                  (s1.tokens txBufId).region.len == SECTOR_SIZE) = true := by
+      rw [hs1bc, hs1tx, htxLen]; simp [htxLt]
+    rw [hcond]; simp only [↓reduceIte]
+    refine ⟨_, rfl, ?_, hs1disk, hs1ver, hs1st, hs1qs, hs1qr, hs1bc, hs1vd, hs1va, hs1vu,
+            hs1hr, hs1sr, hs1av, hs1us, hs1p, ?_, ?_⟩
+    · simp only [execRawStep, hs1ram, hs1tx]
+    · simp only [setToken, ↓reduceIte, hs1tx]
+    · simp only [setToken, hneSym, ↓reduceIte, hs1rx]
+  obtain ⟨s2, hstep2, hs2ram, hs2disk, hs2ver, hs2st, hs2qs, hs2qr, hs2bc, hs2vd, hs2va, hs2vu,
+          hs2hr, hs2sr, hs2av, hs2us, hs2p, hs2tx, hs2rx⟩ := hstep2_ex
+  -- Step 3: cpuWriteReqHdr hdrWriteAddr (OUT)
+  let hdrOut : VirtioBlkReqHdr := { reqType := VIRTIO_BLK_T_OUT, sector := sector }
+  have hstep3_ex : ∃ s3, execDriverOp s2 (.cpuWriteReqHdr hdrWriteAddr hdrOut) = some s3 ∧
+      s3.ram = writeReqHdrMem s2.ram hdrWriteAddr hdrOut ∧
+      s3.disk = s0.disk ∧ s3.version = version ∧ s3.status = stReady ∧
+      s3.queueSize = qSize ∧ s3.queueReady = true ∧ s3.bufCount = s0.bufCount ∧
+      s3.vringDesc = s0.vringDesc ∧ s3.vringAvail = s0.vringAvail ∧ s3.vringUsed = s0.vringUsed ∧
+      s3.reqHdrRegions = s0.reqHdrRegions ∧ s3.statusRegions = s0.statusRegions ∧
+      s3.avail = {} ∧ s3.used = {} ∧ s3.pendingReq = none ∧
+      s3.tokens = s2.tokens := by
+    dsimp only [execDriverOp]; unfold cpuWriteReqHdr
+    have hcond : (s2.pendingReq.isNone &&
+        s2.reqHdrRegions.contains { base := hdrWriteAddr, len := REQ_HDR_SIZE } &&
+        (hdrOut.reqType == VIRTIO_BLK_T_IN || hdrOut.reqType == VIRTIO_BLK_T_OUT) &&
+        decide (hdrOut.sector < 2 ^ 64)) = true := by
+      rw [hs2p, hs2hr, hhdrWCont]; simp [hdrOut, hsec]
+    rw [hcond]; simp only [↓reduceIte]
+    exact ⟨_, rfl, rfl, hs2disk, hs2ver, hs2st, hs2qs, hs2qr, hs2bc, hs2vd, hs2va, hs2vu,
+           hs2hr, hs2sr, hs2av, hs2us, hs2p, rfl⟩
+  obtain ⟨s3, hstep3, hs3ram, hs3disk, hs3ver, hs3st, hs3qs, hs3qr, hs3bc, hs3vd, hs3va, hs3vu,
+          hs3hr, hs3sr, hs3av, hs3us, hs3p, hs3tok⟩ := hstep3_ex
+  -- Step 4: fence txBufId
+  have hstep4_ex : ∃ s4, execDriverOp s3 (.fence txBufId) = some s4 ∧
+      s4.ram = s3.ram ∧ s4.disk = s0.disk ∧ s4.version = version ∧ s4.status = stReady ∧
+      s4.queueSize = qSize ∧ s4.queueReady = true ∧ s4.bufCount = s0.bufCount ∧
+      s4.vringDesc = s0.vringDesc ∧ s4.vringAvail = s0.vringAvail ∧ s4.vringUsed = s0.vringUsed ∧
+      s4.reqHdrRegions = s0.reqHdrRegions ∧ s4.statusRegions = s0.statusRegions ∧
+      s4.avail = {} ∧ s4.used = {} ∧ s4.pendingReq = none ∧
+      s4.tokens txBufId = { s0.tokens txBufId with owner := DmaOwner.Cpu, fenced := true, submitIdx := 0#16 } ∧
+      s4.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } := by
+    dsimp only [execDriverOp]; unfold cpuFenceDma; dsimp only
+    have hcond : (decide (txBufId < s3.bufCount) && (s3.tokens txBufId).owner == DmaOwner.Cpu) = true := by
+      rw [hs3bc, hs3tok, hs2tx]; simp [htxLt]
+    rw [hcond]; simp only [↓reduceIte]
+    refine ⟨_, rfl, rfl, hs3disk, hs3ver, hs3st, hs3qs, hs3qr, hs3bc, hs3vd, hs3va, hs3vu,
+            hs3hr, hs3sr, hs3av, hs3us, hs3p, ?_, ?_⟩
+    · simp only [setToken, ↓reduceIte, hs3tok, hs2tx]
+    · simp only [setToken, hneSym, ↓reduceIte, hs3tok, hs2rx]
+  obtain ⟨s4, hstep4, hs4ram, hs4disk, hs4ver, hs4st, hs4qs, hs4qr, hs4bc, hs4vd, hs4va, hs4vu,
+          hs4hr, hs4sr, hs4av, hs4us, hs4p, hs4tx, hs4rx⟩ := hstep4_ex
+  -- Step 5: submitNotify txBufId hdrWriteAddr stWriteAddr
+  have hhdrOutRead : readReqHdrMem s4.ram hdrWriteAddr = hdrOut := by
+    rw [hs4ram, hs3ram]
+    exact readReqHdrMem_writeReqHdrMem_same s2.ram hdrWriteAddr hdrOut hhdrWBound hsec
+  let d0W : VirtqDesc := { addr := hdrWriteAddr, len := 16#32, flags := VRING_DESC_F_NEXT, next := 1#16 }
+  let d1W : VirtqDesc := { addr := (s0.tokens txBufId).region.base, len := 512#32, flags := VRING_DESC_F_NEXT, next := 2#16 }
+  let d2W : VirtqDesc := { addr := stWriteAddr, len := 1#32, flags := VRING_DESC_F_WRITE, next := 0#16 }
+  have hstep5_ex : ∃ s5, execDriverOp s4 (.submitNotify txBufId hdrWriteAddr stWriteAddr) = some s5 ∧
+      s5.ram = writeVirtqAvailMem (writeVirtqDescChain3Mem s4.ram s0.vringDesc.base d0W d1W d2W)
+                 s0.vringAvail.base 0#16 1#16 0 0#16 ∧
+      s5.disk = s0.disk ∧ s5.version = version ∧ s5.status = stReady ∧
+      s5.queueSize = qSize ∧ s5.queueReady = true ∧ s5.bufCount = s0.bufCount ∧
+      s5.vringDesc = s0.vringDesc ∧ s5.vringAvail = s0.vringAvail ∧ s5.vringUsed = s0.vringUsed ∧
+      s5.reqHdrRegions = s0.reqHdrRegions ∧ s5.statusRegions = s0.statusRegions ∧
+      s5.avail.flags = 0#16 ∧ s5.avail.idx = 1#16 ∧ s5.used = {} ∧
+      s5.pendingReq = some (txBufId, hdrWriteAddr, stWriteAddr) ∧
+      s5.tokens txBufId = { s0.tokens txBufId with owner := DmaOwner.Device, fenced := false, submitIdx := 0#16 } ∧
+      s5.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } := by
+    dsimp only [execDriverOp]; unfold virtioSubmitQueueNotify; dsimp only
+    have hs4Ready := hsReady s4 hs4ver hs4st hs4qr hs4qs
+    have hcond :
+        (s4.isReady && s4.pendingReq.isNone && decide (txBufId < s4.bufCount) &&
+         s4.reqHdrRegions.contains { base := hdrWriteAddr, len := REQ_HDR_SIZE } &&
+         s4.statusRegions.contains { base := stWriteAddr, len := 1 } &&
+         (s4.tokens txBufId).owner == DmaOwner.Cpu && (s4.tokens txBufId).fenced &&
+         (s4.tokens txBufId).region.len == SECTOR_SIZE &&
+         ((readReqHdrMem s4.ram hdrWriteAddr).reqType == VIRTIO_BLK_T_IN ||
+          (readReqHdrMem s4.ram hdrWriteAddr).reqType == VIRTIO_BLK_T_OUT)) = true := by
+      rw [hs4Ready, hs4p, hs4bc, hs4hr, hs4sr, hhdrWCont, hstWCont, hs4tx, htxLen, hhdrOutRead]
+      simp [htxLt, hdrOut]
+    rw [hcond]; simp only [↓reduceIte]
+    have hneqOutIn : (VIRTIO_BLK_T_OUT == VIRTIO_BLK_T_IN) = false := by decide
+    refine ⟨_, rfl, ?_, by simp [hs4disk], by simp [hs4ver], by simp [hs4st], by simp [hs4qs],
+      by simp [hs4qr], by simp [hs4bc], by simp [hs4vd], by simp [hs4va], by simp [hs4vu],
+      by simp [hs4hr], by simp [hs4sr], by simp [hs4av], by simp [hs4av], by simp [hs4us], rfl, ?_, ?_⟩
+    · simp only [execRawSteps, List.foldl_cons, List.foldl_nil, stepRawRam,
+                 hs4vd, hs4va, hs4av, hs4qs, hslot0, hs4tx, hhdrOutRead, hdrOut, hneqOutIn,
+                 Bool.false_eq_true, ↓reduceIte]
+      have h01 : (0#16 + 1#16 : BitVec 16) = 1#16 := by decide
+      rw [h01]
+    · simp only [setToken, ↓reduceIte, hs4tx, hs4av]
+    · simp only [setToken, hneSym, ↓reduceIte, hs4rx]
+  obtain ⟨s5, hstep5, hs5ram, hs5disk, hs5ver, hs5st, hs5qs, hs5qr, hs5bc, hs5vd, hs5va, hs5vu,
+          hs5hr, hs5sr, hs5avFl, hs5avIdx, hs5us, hs5p, hs5tx, hs5rx⟩ := hstep5_ex
+  -- Step 6: deviceProcess
+  have hs5Head : readVirtqAvailRingMem s5.ram s5.vringAvail.base 0 = 0#16 := by
+    rw [hs5ram, hs5va]; exact readVirtqAvailRingMem_writeVirtqAvailMem_same _ _ _ _ _ _
+  have hs5DescCon : ∀ idx : Nat, idx < 3 →
+      readVirtqDescMem s5.ram s5.vringDesc.base idx =
+      readVirtqDescMem (writeVirtqDescChain3Mem s4.ram s0.vringDesc.base d0W d1W d2W) s0.vringDesc.base idx := by
+    intro idx hidx
+    rw [hs5ram, hs5vd]
+    apply readVirtqDescMem_congr_region (by omega)
+    intro c hc1 hc2
+    apply writeVirtqAvailMem_byte_outside _ _ c _ _ 0 _ s0.vringAvail.len (by omega) hvAvailBnd
+    unfold DmaRegion.disjoint at hdisjDescAvail; omega
+  have hs5Chain := readVirtqDescMem_chain3 s4.ram s0.vringDesc.base d0W d1W d2W (by omega)
+  have hs5d0 : readVirtqDescMem s5.ram s5.vringDesc.base 0 = d0W := (hs5DescCon 0 (by omega)).trans hs5Chain.1
+  have hs5d1 : readVirtqDescMem s5.ram s5.vringDesc.base 1 = d1W := (hs5DescCon 1 (by omega)).trans hs5Chain.2.1
+  have hs5d2 : readVirtqDescMem s5.ram s5.vringDesc.base 2 = d2W := (hs5DescCon 2 (by omega)).trans hs5Chain.2.2
+  have hs5HdrOut : readReqHdrMem s5.ram hdrWriteAddr = hdrOut := by
+    rw [hs5ram]
+    have h1 : readReqHdrMem
+        (writeVirtqAvailMem (writeVirtqDescChain3Mem s4.ram s0.vringDesc.base d0W d1W d2W)
+          s0.vringAvail.base 0#16 1#16 0 0#16) hdrWriteAddr =
+        readReqHdrMem s4.ram hdrWriteAddr := by
+      apply readReqHdrMem_congr_outside hhdrWBound
+      intro c hc1 hc2
+      rw [writeVirtqAvailMem_byte_outside _ _ c _ _ 0 _ s0.vringAvail.len (by omega) hvAvailBnd
+            (by unfold DmaRegion.disjoint at hdisjAvailHdrW; dsimp only at hdisjAvailHdrW; omega)]
+      exact writeVirtqDescChain3Mem_byte_outside _ _ c _ _ _ s0.vringDesc.len (by omega) hvDescBnd
+            (by unfold DmaRegion.disjoint at hdisjDescHdrW; dsimp only at hdisjDescHdrW; omega)
+    exact h1.trans hhdrOutRead
+  have hreadPat5 : readSectorMem s5.ram (s0.tokens txBufId).region.base = pattern := by
+    rw [hs5ram]
+    have h1 : readSectorMem
+        (writeVirtqAvailMem (writeVirtqDescChain3Mem s4.ram s0.vringDesc.base d0W d1W d2W)
+          s0.vringAvail.base 0#16 1#16 0 0#16) (s0.tokens txBufId).region.base =
+        readSectorMem s4.ram (s0.tokens txBufId).region.base := by
+      apply readSectorMem_congr_outside htxBound
+      intro c hc1 hc2
+      rw [writeVirtqAvailMem_byte_outside _ _ c _ _ 0 _ s0.vringAvail.len (by omega) hvAvailBnd
+            (by unfold DmaRegion.disjoint at hdisjAvailTx; rw [htxLen] at hdisjAvailTx; omega)]
+      exact writeVirtqDescChain3Mem_byte_outside _ _ c _ _ _ s0.vringDesc.len (by omega) hvDescBnd
+            (by unfold DmaRegion.disjoint at hdisjDescTx; rw [htxLen] at hdisjDescTx; omega)
+    rw [h1, hs4ram, hs3ram]
+    rw [readSectorMem_writeReqHdrMem_disjoint s2.ram _ _ _ htxBound hhdrWBound hdisjTxHdrW]
+    rw [hs2ram]
+    exact readSectorMem_writeSectorMem_same s0.ram (s0.tokens txBufId).region.base pattern
+  have hstep6_ex : ∃ s6, execDriverOp s5 .deviceProcess = some s6 ∧
+      s6.disk = writeDiskSector s0.disk sector pattern ∧
+      s6.version = version ∧ s6.status = stReady ∧
+      s6.queueSize = qSize ∧ s6.queueReady = true ∧ s6.bufCount = s0.bufCount ∧
+      s6.vringDesc = s0.vringDesc ∧ s6.vringAvail = s0.vringAvail ∧ s6.vringUsed = s0.vringUsed ∧
+      s6.reqHdrRegions = s0.reqHdrRegions ∧ s6.statusRegions = s0.statusRegions ∧
+      s6.avail.flags = 0#16 ∧ s6.avail.idx = 1#16 ∧
+      s6.used.flags = 0#16 ∧ s6.used.idx = 1#16 ∧
+      s6.used.ring 0 = { id := 0#32, len := 1#32 } ∧
+      s6.pendingReq = none ∧
+      s6.tokens txBufId = { s0.tokens txBufId with owner := DmaOwner.Device, fenced := false, submitIdx := 0#16 } ∧
+      s6.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } := by
+    dsimp only [execDriverOp]; unfold virtioDeviceProcess; rw [hs5p]; dsimp only
+    have hused0 : ringSlot s5.used.idx s5.queueSize = 0 := by rw [hs5us, hs5qs]; exact hslot0
+    have hhead : readVirtqAvailRingMem s5.ram s5.vringAvail.base (ringSlot s5.used.idx s5.queueSize) = 0#16 := by
+      rw [hused0]; exact hs5Head
+    have husedNeAv : (s5.used.idx != s5.avail.idx) = true := by rw [hs5us, hs5avIdx]; decide
+    have hd0Eq : readVirtqDescMem s5.ram s5.vringDesc.base
+        (readVirtqAvailRingMem s5.ram s5.vringAvail.base (ringSlot s5.used.idx s5.queueSize)).toNat = d0W := by
+      rw [hhead]; exact hs5d0
+    have hd1Eq : readVirtqDescMem s5.ram s5.vringDesc.base
+        (readVirtqDescMem s5.ram s5.vringDesc.base
+          (readVirtqAvailRingMem s5.ram s5.vringAvail.base (ringSlot s5.used.idx s5.queueSize)).toNat).next.toNat = d1W := by
+      rw [hd0Eq]; exact hs5d1
+    have hd2Eq : readVirtqDescMem s5.ram s5.vringDesc.base
+        (readVirtqDescMem s5.ram s5.vringDesc.base
+          (readVirtqDescMem s5.ram s5.vringDesc.base
+            (readVirtqAvailRingMem s5.ram s5.vringAvail.base (ringSlot s5.used.idx s5.queueSize)).toNat).next.toNat).next.toNat = d2W := by
+      rw [hd1Eq]; exact hs5d2
+    have hcond : virtioDeviceProcessCond s5 txBufId hdrWriteAddr stWriteAddr
+        (readVirtqDescMem s5.ram s5.vringDesc.base
+          (readVirtqAvailRingMem s5.ram s5.vringAvail.base (ringSlot s5.used.idx s5.queueSize)).toNat)
+        (readVirtqDescMem s5.ram s5.vringDesc.base
+          (readVirtqDescMem s5.ram s5.vringDesc.base
+            (readVirtqAvailRingMem s5.ram s5.vringAvail.base (ringSlot s5.used.idx s5.queueSize)).toNat).next.toNat)
+        (readVirtqDescMem s5.ram s5.vringDesc.base
+          (readVirtqDescMem s5.ram s5.vringDesc.base
+            (readVirtqDescMem s5.ram s5.vringDesc.base
+              (readVirtqAvailRingMem s5.ram s5.vringAvail.base (ringSlot s5.used.idx s5.queueSize)).toNat).next.toNat).next.toNat) = true := by
+      unfold virtioDeviceProcessCond; dsimp only
+      rw [hd2Eq, hd1Eq, hd0Eq, hs5bc, hs5qs, hs5tx, htxLen, husedNeAv]
+      simp only [d0W, d1W, d2W, hs5HdrOut, hdrOut, htxLt, hqLo, decide_true, beq_self_eq_true, Bool.and_self, Bool.or_true]
+    rw [hcond]; simp only [↓reduceIte]
+    refine ⟨_, rfl, ?_, by simp [hs5ver], by simp [hs5st], by simp [hs5qs], by simp [hs5qr],
+            by simp [hs5bc], by simp [hs5vd], by simp [hs5va], by simp [hs5vu],
+            by simp [hs5hr], by simp [hs5sr], by simp [hs5avFl], by simp [hs5avIdx],
+            by unfold virtioDeviceProcessBody; simp [hs5us],
+            by unfold virtioDeviceProcessBody; simp [hs5us],
+            ?_, rfl, by simp [hs5tx], by simp [hs5rx]⟩
+    · unfold virtioDeviceProcessBody; dsimp only
+      rw [hd1Eq, hd0Eq]; dsimp only [d0W, d1W]
+      rw [hs5HdrOut, hs5disk, hreadPat5]; simp [hdrOut]
+    · unfold virtioDeviceProcessBody; dsimp only
+      rw [hd0Eq, hhead, hused0]; dsimp only [d0W]
+      simp only [↓reduceIte, hs5HdrOut, hdrOut, beq_self_eq_true]; rfl
+  obtain ⟨s6, hstep6, hs6disk, hs6ver, hs6st, hs6qs, hs6qr, hs6bc, hs6vd, hs6va, hs6vu,
+          hs6hr, hs6sr, hs6avFl, hs6avIdx, hs6usFl, hs6usIdx, hs6usR0, hs6p, hs6tx, hs6rx⟩ := hstep6_ex
+  -- Step 7: reclaim txBufId
+  have hstep7_ex : ∃ s7, execDriverOp s6 (.reclaim txBufId) = some s7 ∧
+      s7.disk = writeDiskSector s0.disk sector pattern ∧
+      s7.version = version ∧ s7.status = stReady ∧
+      s7.queueSize = qSize ∧ s7.queueReady = true ∧ s7.bufCount = s0.bufCount ∧
+      s7.vringDesc = s0.vringDesc ∧ s7.vringAvail = s0.vringAvail ∧ s7.vringUsed = s0.vringUsed ∧
+      s7.reqHdrRegions = s0.reqHdrRegions ∧ s7.statusRegions = s0.statusRegions ∧
+      s7.avail.flags = 0#16 ∧ s7.avail.idx = 1#16 ∧
+      s7.used.flags = 0#16 ∧ s7.used.idx = 1#16 ∧ s7.used.ring 0 = { id := 0#32, len := 1#32 } ∧
+      s7.pendingReq = none ∧
+      s7.tokens txBufId = { s0.tokens txBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } ∧
+      s7.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } := by
+    dsimp only [execDriverOp]; unfold virtioReclaimCompleted; dsimp only
+    have hcond : (decide (txBufId < s6.bufCount) && (s6.tokens txBufId).owner == DmaOwner.Device &&
+        s6.pendingReq.isNone &&
+        decide (0 < (s6.used.idx - (s6.tokens txBufId).submitIdx).toNat) &&
+        decide ((s6.used.idx - (s6.tokens txBufId).submitIdx).toNat ≤ s6.queueSize)) = true := by
+      rw [hs6bc, hs6tx, hs6p, hs6usIdx, hs6qs]
+      have hdelta : (1#16 - 0#16 : BitVec 16).toNat = 1 := by decide
+      rw [hdelta]; simp [htxLt, show 1 ≤ qSize by omega]
+    rw [hcond]; simp only [↓reduceIte]
+    refine ⟨_, rfl, hs6disk, hs6ver, hs6st, hs6qs, hs6qr, hs6bc, hs6vd, hs6va, hs6vu,
+      hs6hr, hs6sr, hs6avFl, hs6avIdx, hs6usFl, hs6usIdx, hs6usR0, hs6p, ?_, ?_⟩
+    · simp only [setToken, ↓reduceIte, hs6tx]
+    · simp only [setToken, hneSym, ↓reduceIte, hs6rx]
+  obtain ⟨s7, hstep7, hs7disk, hs7ver, hs7st, hs7qs, hs7qr, hs7bc, hs7vd, hs7va, hs7vu,
+          hs7hr, hs7sr, hs7avFl, hs7avIdx, hs7usFl, hs7usIdx, hs7usR0, hs7p, hs7tx, hs7rx⟩ := hstep7_ex
+  -- Step 8: fence txBufId
+  have hstep8_ex : ∃ s8, execDriverOp s7 (.fence txBufId) = some s8 ∧
+      s8.disk = writeDiskSector s0.disk sector pattern ∧
+      s8.version = version ∧ s8.status = stReady ∧
+      s8.queueSize = qSize ∧ s8.queueReady = true ∧ s8.bufCount = s0.bufCount ∧
+      s8.vringDesc = s0.vringDesc ∧ s8.vringAvail = s0.vringAvail ∧ s8.vringUsed = s0.vringUsed ∧
+      s8.reqHdrRegions = s0.reqHdrRegions ∧ s8.statusRegions = s0.statusRegions ∧
+      s8.avail.flags = 0#16 ∧ s8.avail.idx = 1#16 ∧
+      s8.used.flags = 0#16 ∧ s8.used.idx = 1#16 ∧ s8.used.ring 0 = { id := 0#32, len := 1#32 } ∧
+      s8.pendingReq = none ∧
+      s8.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } := by
+    dsimp only [execDriverOp]; unfold cpuFenceDma; dsimp only
+    have hcond : (decide (txBufId < s7.bufCount) && (s7.tokens txBufId).owner == DmaOwner.Cpu) = true := by
+      rw [hs7bc, hs7tx]; simp [htxLt]
+    rw [hcond]; simp only [↓reduceIte]
+    refine ⟨_, rfl, hs7disk, hs7ver, hs7st, hs7qs, hs7qr, hs7bc, hs7vd, hs7va, hs7vu,
+      hs7hr, hs7sr, hs7avFl, hs7avIdx, hs7usFl, hs7usIdx, hs7usR0, hs7p, ?_⟩
+    simp only [setToken, hneSym, ↓reduceIte, hs7rx]
+  obtain ⟨s8, hstep8, hs8disk, hs8ver, hs8st, hs8qs, hs8qr, hs8bc, hs8vd, hs8va, hs8vu,
+          hs8hr, hs8sr, hs8avFl, hs8avIdx, hs8usFl, hs8usIdx, hs8usR0, hs8p, hs8rx⟩ := hstep8_ex
+  refine ⟨s8, ?_, hs8disk, hs8ver, hs8st, hs8qs, hs8qr, hs8bc, hs8vd, hs8va, hs8vu,
+          hs8hr, hs8sr, hs8avFl, hs8avIdx, hs8usFl, hs8usIdx, hs8usR0, hs8p, hs8rx⟩
+  unfold execDriverTrace; rw [hstep1]; dsimp only
+  unfold execDriverTrace; rw [hstep2]; dsimp only
+  unfold execDriverTrace; rw [hstep3]; dsimp only
+  unfold execDriverTrace; rw [hstep4]; dsimp only
+  unfold execDriverTrace; rw [hstep5]; dsimp only
+  unfold execDriverTrace; rw [hstep6]; dsimp only
+  unfold execDriverTrace; rw [hstep7]; dsimp only
+  unfold execDriverTrace; rw [hstep8]; rfl
+
 /-- Master VirtIO-Blk DMA Soundness Theorem (`virtio_no_dma_race`):
     Starting from a system with pairwise physically disjoint registered DMA regions
     (`DisjointDmaRegions s0`), executing the full ELF-aligned linear `DmaToken` + pre/post-DMA
@@ -1960,19 +2853,10 @@ theorem virtio_no_dma_race
       (sFinal.used.ring (ringSlot 0#16 qSize)).len = 1#32 ∧
       (sFinal.used.ring (ringSlot 1#16 qSize)).len = 513#32 ∧
       readData = pattern := by
-  have hneSym : rxBufId ≠ txBufId := Ne.symm hneBuf
-  have htxBound : (s0.tokens txBufId).region.base.toNat + SECTOR_SIZE ≤ 2 ^ 64 := by
-    have := dataBuf_inBounds hdisj0 htxLt; unfold DmaRegion.inBounds at this; rw [htxLen] at this; exact this
   have hrxBound : (s0.tokens rxBufId).region.base.toNat + SECTOR_SIZE ≤ 2 ^ 64 := by
     have := dataBuf_inBounds hdisj0 hrxLt; unfold DmaRegion.inBounds at this; rw [hrxLen] at this; exact this
-  have hhdrWBound : hdrWriteAddr.toNat + REQ_HDR_SIZE ≤ 2 ^ 64 :=
-    reqHdr_inBounds hdisj0 hhdrWReg
   have hhdrRBound : hdrReadAddr.toNat + REQ_HDR_SIZE ≤ 2 ^ 64 :=
     reqHdr_inBounds hdisj0 hhdrRReg
-  have hdisjTxHdrW : hdrWriteAddr.toNat + REQ_HDR_SIZE ≤ (s0.tokens txBufId).region.base.toNat ∨
-      (s0.tokens txBufId).region.base.toNat + SECTOR_SIZE ≤ hdrWriteAddr.toNat := by
-    have h := DmaRegion.disjoint_symm (disjoint_data_reqHdr hdisj0 htxLt hhdrWReg)
-    unfold DmaRegion.disjoint at h; rw [htxLen] at h; exact h
   have hdisjRxStR : stReadAddr.toNat < (s0.tokens rxBufId).region.base.toNat ∨
       (s0.tokens rxBufId).region.base.toNat + SECTOR_SIZE ≤ stReadAddr.toNat := by
     have h := disjoint_data_status hdisj0 hrxLt hstRReg
@@ -1980,25 +2864,26 @@ theorem virtio_no_dma_race
     cases h with
     | inl hle => exact Or.inr hle
     | inr hle => exact Or.inl (by omega)
-  have hhdrWCont : s0.reqHdrRegions.contains { base := hdrWriteAddr, len := REQ_HDR_SIZE } = true :=
-    mem_contains_iff.mpr hhdrWReg
-  have hstWCont : s0.statusRegions.contains { base := stWriteAddr, len := 1 } = true :=
-    mem_contains_iff.mpr hstWReg
+  have hvDescBnd : s0.vringDesc.base.toNat + s0.vringDesc.len ≤ 2 ^ 64 := hdisj0.1
+  have hvAvailBnd : s0.vringAvail.base.toNat + s0.vringAvail.len ≤ 2 ^ 64 := hdisj0.2.2.1
+  have hvUsedBnd : s0.vringUsed.base.toNat + s0.vringUsed.len ≤ 2 ^ 64 := hdisj0.2.2.2.2.1
+  have hdisjDescAvail : DmaRegion.disjoint s0.vringDesc s0.vringAvail :=
+    hdisj0.2.1 s0.vringAvail (by simp)
+  have hdisjDescHdrR : DmaRegion.disjoint s0.vringDesc { base := hdrReadAddr, len := REQ_HDR_SIZE } :=
+    disjoint_vring_rest hdisj0 (by simp) (by simp [hhdrRReg])
+  have hdisjAvailHdrR : DmaRegion.disjoint s0.vringAvail { base := hdrReadAddr, len := REQ_HDR_SIZE } :=
+    disjoint_vring_rest hdisj0 (by simp) (by simp [hhdrRReg])
+  have hdisjUsedRx : DmaRegion.disjoint s0.vringUsed (s0.tokens rxBufId).region :=
+    disjoint_vring_rest hdisj0 (by simp) (by simp [mem_dataRegions_of_lt s0 hrxLt])
+  have hdisjUsedStR : DmaRegion.disjoint s0.vringUsed { base := stReadAddr, len := 1 } :=
+    disjoint_vring_rest hdisj0 (by simp) (by simp [hstRReg])
   have hhdrRCont : s0.reqHdrRegions.contains { base := hdrReadAddr, len := REQ_HDR_SIZE } = true :=
     mem_contains_iff.mpr hhdrRReg
   have hstRCont : s0.statusRegions.contains { base := stReadAddr, len := 1 } = true :=
     mem_contains_iff.mpr hstRReg
-  have hvringOk : (decide (3 ≤ qSize) && decide (qSize ≤ MAX_QSIZE) &&
-      decide (16 * qSize ≤ s0.vringDesc.len) &&
-      decide (6 + 2 * qSize ≤ s0.vringAvail.len) &&
-      decide (6 + 8 * qSize ≤ s0.vringUsed.len)) = true := by
-    simp [hqLo, hqHi, hvDesc, hvAvail, hvUsed]
-  have hslot0 : ringSlot 0#16 qSize = 0 := by
-    unfold ringSlot; simp
+  have hslot0 : ringSlot 0#16 qSize = 0 := by unfold ringSlot; simp
   have hslot1 : ringSlot 1#16 qSize = 1 := by
-    unfold ringSlot
-    change 1 % qSize = 1
-    exact Nat.mod_eq_of_lt (by omega)
+    unfold ringSlot; change 1 % qSize = 1; exact Nat.mod_eq_of_lt (by omega)
   have hne01 : (0 : Nat) ≠ 1 := by omega
   let stReady : BitVec 32 := if version == VIRTIO_VERSION_V2 then STATUS_READY_V2 else STATUS_READY_V1
   have hsReady : ∀ s : VirtioBlkSystem, s.version = version → s.status = stReady →
@@ -2019,230 +2904,20 @@ theorem virtio_no_dma_race
       simp only [stReady, VIRTIO_VERSION_V2, STATUS_READY_V2,
                  STATUS_ACK, STATUS_DRIVER, STATUS_DRIVER_OK, STATUS_FEATURES_OK]
       rfl
-  -- Step 1: init (resets queue, pendingReq, tokens)
-  have hstep1_ex : ∃ s1, execDriverOp s0 (.init version qSize) = some s1 ∧
-      s1.ram = s0.ram ∧ s1.disk = s0.disk ∧ s1.version = version ∧ s1.status = stReady ∧
-      s1.queueSize = qSize ∧ s1.queueReady = true ∧ s1.bufCount = s0.bufCount ∧
-      s1.reqHdrRegions = s0.reqHdrRegions ∧ s1.statusRegions = s0.statusRegions ∧
-      s1.avail = {} ∧ s1.used = {} ∧ s1.pendingReq = none ∧
-      s1.tokens txBufId = { s0.tokens txBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } ∧
-      s1.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } := by
-    dsimp only [execDriverOp]
-    unfold virtioHandshakeInit; dsimp only
-    rw [hvringOk]
-    cases hver with
-    | inl h1 =>
-      subst h1
-      have hv12 : (VIRTIO_VERSION_V1 == VIRTIO_VERSION_V2) = false := by decide
-      simp only [hv12, Bool.false_and, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, Bool.true_and]
-      exact ⟨_, rfl, rfl, rfl, rfl, by simp [stReady, hv12], rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    | inr h2 =>
-      subst h2
-      simp only [beq_self_eq_true, Bool.true_and, ↓reduceIte]
-      exact ⟨_, rfl, rfl, rfl, rfl, by simp [stReady], rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  obtain ⟨s1, hstep1, hs1ram, hs1disk, hs1ver, hs1st, hs1qs, hs1qr, hs1bc, hs1hr, hs1sr, hs1av, hs1us, hs1p, hs1tx, hs1rx⟩ := hstep1_ex
-  -- Step 2: cpuWrite txBufId pattern
-  have hstep2_ex : ∃ s2, execDriverOp s1 (.cpuWrite txBufId pattern) = some s2 ∧
-      s2.ram = writeSectorMem s0.ram (s0.tokens txBufId).region.base pattern ∧
-      s2.disk = s0.disk ∧ s2.version = version ∧ s2.status = stReady ∧
-      s2.queueSize = qSize ∧ s2.queueReady = true ∧ s2.bufCount = s0.bufCount ∧
-      s2.reqHdrRegions = s0.reqHdrRegions ∧ s2.statusRegions = s0.statusRegions ∧
-      s2.avail = {} ∧ s2.used = {} ∧ s2.pendingReq = none ∧
-      s2.tokens txBufId = { s0.tokens txBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } ∧
-      s2.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } := by
-    dsimp only [execDriverOp]
-    unfold cpuWriteDma; dsimp only
-    have hcond : (decide (txBufId < s1.bufCount) && (s1.tokens txBufId).owner == DmaOwner.Cpu &&
-                  (s1.tokens txBufId).region.len == SECTOR_SIZE) = true := by
-      rw [hs1bc, hs1tx, htxLen]; simp [htxLt]
-    rw [hcond]; simp only [↓reduceIte]
-    refine ⟨_, rfl, ?_, hs1disk, hs1ver, hs1st, hs1qs, hs1qr, hs1bc, hs1hr, hs1sr, hs1av, hs1us, hs1p, ?_, ?_⟩
-    · simp only [execRawStep, hs1ram, hs1tx]
-    · simp only [setToken, ↓reduceIte, hs1tx]
-    · simp only [setToken, hneSym, ↓reduceIte, hs1rx]
-  obtain ⟨s2, hstep2, hs2ram, hs2disk, hs2ver, hs2st, hs2qs, hs2qr, hs2bc, hs2hr, hs2sr, hs2av, hs2us, hs2p, hs2tx, hs2rx⟩ := hstep2_ex
-  -- Step 3: cpuWriteReqHdr hdrWriteAddr (OUT)
-  let hdrOut : VirtioBlkReqHdr := { reqType := VIRTIO_BLK_T_OUT, sector := sector }
-  have hstep3_ex : ∃ s3, execDriverOp s2 (.cpuWriteReqHdr hdrWriteAddr hdrOut) = some s3 ∧
-      s3.ram = writeReqHdrMem s2.ram hdrWriteAddr hdrOut ∧
-      s3.disk = s0.disk ∧ s3.version = version ∧ s3.status = stReady ∧
-      s3.queueSize = qSize ∧ s3.queueReady = true ∧ s3.bufCount = s0.bufCount ∧
-      s3.reqHdrRegions = s0.reqHdrRegions ∧ s3.statusRegions = s0.statusRegions ∧
-      s3.avail = {} ∧ s3.used = {} ∧ s3.pendingReq = none ∧
-      s3.tokens = s2.tokens := by
-    dsimp only [execDriverOp]
-    unfold cpuWriteReqHdr
-    have hcond : (s2.pendingReq.isNone &&
-        s2.reqHdrRegions.contains { base := hdrWriteAddr, len := REQ_HDR_SIZE } &&
-        (hdrOut.reqType == VIRTIO_BLK_T_IN || hdrOut.reqType == VIRTIO_BLK_T_OUT) &&
-        decide (hdrOut.sector < 2 ^ 64)) = true := by
-      rw [hs2p, hs2hr, hhdrWCont]; simp [hdrOut, hsec]
-    rw [hcond]; simp only [↓reduceIte]
-    exact ⟨_, rfl, rfl, hs2disk, hs2ver, hs2st, hs2qs, hs2qr, hs2bc, hs2hr, hs2sr, hs2av, hs2us, hs2p, rfl⟩
-  obtain ⟨s3, hstep3, hs3ram, hs3disk, hs3ver, hs3st, hs3qs, hs3qr, hs3bc, hs3hr, hs3sr, hs3av, hs3us, hs3p, hs3tok⟩ := hstep3_ex
-  -- Step 4: fence txBufId
-  have hstep4_ex : ∃ s4, execDriverOp s3 (.fence txBufId) = some s4 ∧
-      s4.ram = s3.ram ∧ s4.disk = s0.disk ∧ s4.version = version ∧ s4.status = stReady ∧
-      s4.queueSize = qSize ∧ s4.queueReady = true ∧ s4.bufCount = s0.bufCount ∧
-      s4.reqHdrRegions = s0.reqHdrRegions ∧ s4.statusRegions = s0.statusRegions ∧
-      s4.avail = {} ∧ s4.used = {} ∧ s4.pendingReq = none ∧
-      s4.tokens txBufId = { s0.tokens txBufId with owner := DmaOwner.Cpu, fenced := true, submitIdx := 0#16 } ∧
-      s4.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } := by
-    dsimp only [execDriverOp]
-    unfold cpuFenceDma; dsimp only
-    have hcond : (decide (txBufId < s3.bufCount) && (s3.tokens txBufId).owner == DmaOwner.Cpu) = true := by
-      rw [hs3bc, hs3tok, hs2tx]; simp [htxLt]
-    rw [hcond]; simp only [↓reduceIte]
-    refine ⟨_, rfl, rfl, hs3disk, hs3ver, hs3st, hs3qs, hs3qr, hs3bc, hs3hr, hs3sr, hs3av, hs3us, hs3p, ?_, ?_⟩
-    · simp only [setToken, ↓reduceIte, hs3tok, hs2tx]
-    · simp only [setToken, hneSym, ↓reduceIte, hs3tok, hs2rx]
-  obtain ⟨s4, hstep4, hs4ram, hs4disk, hs4ver, hs4st, hs4qs, hs4qr, hs4bc, hs4hr, hs4sr, hs4av, hs4us, hs4p, hs4tx, hs4rx⟩ := hstep4_ex
-  -- Step 5: submitNotify txBufId hdrWriteAddr stWriteAddr
-  have hhdrOutRead : readReqHdrMem s4.ram hdrWriteAddr = hdrOut := by
-    rw [hs4ram, hs3ram]
-    exact readReqHdrMem_writeReqHdrMem_same s2.ram hdrWriteAddr hdrOut hhdrWBound hsec
-  have hstep5_ex : ∃ s5, execDriverOp s4 (.submitNotify txBufId hdrWriteAddr stWriteAddr) = some s5 ∧
-      s5.ram = s4.ram ∧ s5.disk = s0.disk ∧ s5.version = version ∧ s5.status = stReady ∧
-      s5.queueSize = qSize ∧ s5.queueReady = true ∧ s5.bufCount = s0.bufCount ∧
-      s5.reqHdrRegions = s0.reqHdrRegions ∧ s5.statusRegions = s0.statusRegions ∧
-      s5.descs 0 = { addr := hdrWriteAddr, len := 16#32, flags := VRING_DESC_F_NEXT, next := 1#16 } ∧
-      s5.descs 1 = { addr := (s0.tokens txBufId).region.base, len := 512#32, flags := VRING_DESC_F_NEXT, next := 2#16 } ∧
-      s5.descs 2 = { addr := stWriteAddr, len := 1#32, flags := VRING_DESC_F_WRITE, next := 0#16 } ∧
-      s5.avail.idx = 1#16 ∧ s5.avail.ring 0 = 0#16 ∧ s5.used = {} ∧
-      s5.pendingReq = some (txBufId, hdrWriteAddr, stWriteAddr) ∧
-      s5.tokens txBufId = { s0.tokens txBufId with owner := DmaOwner.Device, fenced := false, submitIdx := 0#16 } ∧
-      s5.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } := by
-    dsimp only [execDriverOp]
-    unfold virtioSubmitQueueNotify; dsimp only
-    have hs4Ready := hsReady s4 hs4ver hs4st hs4qr hs4qs
-    have hcond :
-        (s4.isReady && s4.pendingReq.isNone && decide (txBufId < s4.bufCount) &&
-         s4.reqHdrRegions.contains { base := hdrWriteAddr, len := REQ_HDR_SIZE } &&
-         s4.statusRegions.contains { base := stWriteAddr, len := 1 } &&
-         (s4.tokens txBufId).owner == DmaOwner.Cpu && (s4.tokens txBufId).fenced &&
-         (s4.tokens txBufId).region.len == SECTOR_SIZE &&
-         ((readReqHdrMem s4.ram hdrWriteAddr).reqType == VIRTIO_BLK_T_IN ||
-          (readReqHdrMem s4.ram hdrWriteAddr).reqType == VIRTIO_BLK_T_OUT)) = true := by
-      rw [hs4Ready, hs4p, hs4bc, hs4hr, hs4sr, hhdrWCont, hstWCont, hs4tx, htxLen, hhdrOutRead]
-      simp [htxLt, hdrOut]
-    rw [hcond]; simp only [↓reduceIte]
-    have hneqOutIn : (VIRTIO_BLK_T_OUT == VIRTIO_BLK_T_IN) = false := by decide
-    refine ⟨_, rfl, ?_, by simp [hs4disk], by simp [hs4ver], by simp [hs4st], by simp [hs4qs],
-      by simp [hs4qr], by simp [hs4bc], by simp [hs4hr], by simp [hs4sr],
-      by simp, ?_, by simp, ?_, ?_, by simp [hs4us], rfl, ?_, ?_⟩
-    · exact execRawSteps_ram_last_cpuWriteBytes s4 [.cpuWriteBytes s4.vringDesc s4.ram] s4.vringAvail s4.ram
-    · simp only [show (1 : Nat) ≠ 0 by omega, ↓reduceIte, hs4tx, hhdrOutRead, hdrOut, hneqOutIn, Bool.false_eq_true]
-    · simp [hs4av]
-    · simp [hs4av, hs4qs, hslot0]
-    · simp only [setToken, ↓reduceIte, hs4tx, hs4av]
-    · simp only [setToken, hneSym, ↓reduceIte, hs4rx]
-  obtain ⟨s5, hstep5, hs5ram, hs5disk, hs5ver, hs5st, hs5qs, hs5qr, hs5bc, hs5hr, hs5sr,
-          hs5d0, hs5d1, hs5d2, hs5avIdx, hs5avR0, hs5us, hs5p, hs5tx, hs5rx⟩ := hstep5_ex
-  -- Step 6: deviceProcess (reads hdrOut from RAM, writes pattern to disk, sets used.len = 1#32!)
-  have hstep6_ex : ∃ s6, execDriverOp s5 .deviceProcess = some s6 ∧
-      s6.disk = writeDiskSector s0.disk sector pattern ∧
-      s6.version = version ∧ s6.status = stReady ∧
-      s6.queueSize = qSize ∧ s6.queueReady = true ∧ s6.bufCount = s0.bufCount ∧
-      s6.reqHdrRegions = s0.reqHdrRegions ∧ s6.statusRegions = s0.statusRegions ∧
-      s6.avail.idx = 1#16 ∧ s6.used.idx = 1#16 ∧
-      s6.used.ring 0 = { id := 0#32, len := 1#32 } ∧
-      s6.pendingReq = none ∧
-      s6.tokens txBufId = { s0.tokens txBufId with owner := DmaOwner.Device, fenced := false, submitIdx := 0#16 } ∧
-      s6.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } := by
-    dsimp only [execDriverOp]
-    unfold virtioDeviceProcess
-    rw [hs5p]; dsimp only
-    have hused0 : ringSlot s5.used.idx s5.queueSize = 0 := by rw [hs5us, hs5qs]; exact hslot0
-    have hhead : s5.avail.ring (ringSlot s5.used.idx s5.queueSize) = 0#16 := by rw [hused0]; exact hs5avR0
-    have husedNeAv : (s5.used.idx != s5.avail.idx) = true := by rw [hs5us, hs5avIdx]; decide
-    have hd0Eq : s5.descs (s5.avail.ring (ringSlot s5.used.idx s5.queueSize)).toNat =
-        { addr := hdrWriteAddr, len := 16#32, flags := VRING_DESC_F_NEXT, next := 1#16 } := by
-      rw [hhead]; exact hs5d0
-    have hd1Eq : s5.descs (s5.descs (s5.avail.ring (ringSlot s5.used.idx s5.queueSize)).toNat).next.toNat =
-        { addr := (s0.tokens txBufId).region.base, len := 512#32, flags := VRING_DESC_F_NEXT, next := 2#16 } := by
-      rw [hd0Eq]; exact hs5d1
-    have hd2Eq : s5.descs (s5.descs (s5.descs (s5.avail.ring (ringSlot s5.used.idx s5.queueSize)).toNat).next.toNat).next.toNat =
-        { addr := stWriteAddr, len := 1#32, flags := VRING_DESC_F_WRITE, next := 0#16 } := by
-      rw [hd1Eq]; exact hs5d2
-    have hcond : virtioDeviceProcessCond s5 txBufId hdrWriteAddr stWriteAddr
-        (s5.descs (s5.avail.ring (ringSlot s5.used.idx s5.queueSize)).toNat)
-        (s5.descs (s5.descs (s5.avail.ring (ringSlot s5.used.idx s5.queueSize)).toNat).next.toNat)
-        (s5.descs (s5.descs (s5.descs (s5.avail.ring (ringSlot s5.used.idx s5.queueSize)).toNat).next.toNat).next.toNat) = true := by
-      unfold virtioDeviceProcessCond; dsimp only
-      rw [hd2Eq, hd1Eq, hd0Eq, hs5bc, hs5qs, hs5tx, htxLen, husedNeAv, hs5ram, hhdrOutRead]
-      simp [htxLt, hqLo, hdrOut]
-    rw [hcond]; simp only [↓reduceIte]
-    have hreadPat : readSectorMem s5.ram (s0.tokens txBufId).region.base = pattern := by
-      rw [hs5ram, hs4ram, hs3ram]
-      rw [readSectorMem_writeReqHdrMem_disjoint s2.ram _ _ _ htxBound hhdrWBound hdisjTxHdrW]
-      rw [hs2ram]
-      exact readSectorMem_writeSectorMem_same s0.ram (s0.tokens txBufId).region.base pattern
-    refine ⟨_, rfl, ?_, by simp [hs5ver], by simp [hs5st], by simp [hs5qs], by simp [hs5qr],
-            by simp [hs5bc], by simp [hs5hr], by simp [hs5sr], by simp [hs5avIdx], ?_, ?_, rfl,
-            by simp [hs5tx], by simp [hs5rx]⟩
-    · unfold virtioDeviceProcessBody; dsimp only
-      rw [hd1Eq, hd0Eq, hs5ram, hhdrOutRead, hs5disk]
-      simp only [hdrOut, beq_self_eq_true, ↓reduceIte]
-      rw [← hs5ram, hreadPat]
-    · unfold virtioDeviceProcessBody; simp [hs5us]
-    · unfold virtioDeviceProcessBody; dsimp only
-      rw [hd0Eq, hhead, hused0]
-      simp only [↓reduceIte, hs5ram, hhdrOutRead, hdrOut, beq_self_eq_true]
-      rfl
-  obtain ⟨s6, hstep6, hs6disk, hs6ver, hs6st, hs6qs, hs6qr, hs6bc, hs6hr, hs6sr,
-          hs6avIdx, hs6usIdx, hs6usR0, hs6p, hs6tx, hs6rx⟩ := hstep6_ex
-  -- Step 7: reclaim txBufId
-  have hstep7_ex : ∃ s7, execDriverOp s6 (.reclaim txBufId) = some s7 ∧
-      s7.disk = writeDiskSector s0.disk sector pattern ∧
-      s7.version = version ∧ s7.status = stReady ∧
-      s7.queueSize = qSize ∧ s7.queueReady = true ∧ s7.bufCount = s0.bufCount ∧
-      s7.reqHdrRegions = s0.reqHdrRegions ∧ s7.statusRegions = s0.statusRegions ∧
-      s7.avail.idx = 1#16 ∧ s7.used.idx = 1#16 ∧ s7.used.ring 0 = { id := 0#32, len := 1#32 } ∧
-      s7.pendingReq = none ∧
-      s7.tokens txBufId = { s0.tokens txBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } ∧
-      s7.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } := by
-    dsimp only [execDriverOp]
-    unfold virtioReclaimCompleted; dsimp only
-    have hcond : (decide (txBufId < s6.bufCount) && (s6.tokens txBufId).owner == DmaOwner.Device &&
-        s6.pendingReq.isNone &&
-        decide (0 < (s6.used.idx - (s6.tokens txBufId).submitIdx).toNat) &&
-        decide ((s6.used.idx - (s6.tokens txBufId).submitIdx).toNat ≤ s6.queueSize)) = true := by
-      rw [hs6bc, hs6tx, hs6p, hs6usIdx, hs6qs]
-      have hdelta : (1#16 - 0#16 : BitVec 16).toNat = 1 := by decide
-      rw [hdelta]; simp [htxLt, show 1 ≤ qSize by omega]
-    rw [hcond]; simp only [↓reduceIte]
-    refine ⟨_, rfl, hs6disk, hs6ver, hs6st, hs6qs, hs6qr, hs6bc, hs6hr, hs6sr,
-      hs6avIdx, hs6usIdx, hs6usR0, hs6p, ?_, ?_⟩
-    · simp only [setToken, ↓reduceIte, hs6tx]
-    · simp only [setToken, hneSym, ↓reduceIte, hs6rx]
-  obtain ⟨s7, hstep7, hs7disk, hs7ver, hs7st, hs7qs, hs7qr, hs7bc, hs7hr, hs7sr,
-          hs7avIdx, hs7usIdx, hs7usR0, hs7p, hs7tx, hs7rx⟩ := hstep7_ex
-  -- Step 8: fence txBufId (post-DMA FENCE!)
-  have hstep8_ex : ∃ s8, execDriverOp s7 (.fence txBufId) = some s8 ∧
-      s8.disk = writeDiskSector s0.disk sector pattern ∧
-      s8.version = version ∧ s8.status = stReady ∧
-      s8.queueSize = qSize ∧ s8.queueReady = true ∧ s8.bufCount = s0.bufCount ∧
-      s8.reqHdrRegions = s0.reqHdrRegions ∧ s8.statusRegions = s0.statusRegions ∧
-      s8.avail.idx = 1#16 ∧ s8.used.idx = 1#16 ∧ s8.used.ring 0 = { id := 0#32, len := 1#32 } ∧
-      s8.pendingReq = none ∧
-      s8.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } := by
-    dsimp only [execDriverOp]
-    unfold cpuFenceDma; dsimp only
-    have hcond : (decide (txBufId < s7.bufCount) && (s7.tokens txBufId).owner == DmaOwner.Cpu) = true := by
-      rw [hs7bc, hs7tx]; simp [htxLt]
-    rw [hcond]; simp only [↓reduceIte]
-    refine ⟨_, rfl, hs7disk, hs7ver, hs7st, hs7qs, hs7qr, hs7bc, hs7hr, hs7sr,
-      hs7avIdx, hs7usIdx, hs7usR0, hs7p, ?_⟩
-    simp only [setToken, hneSym, ↓reduceIte, hs7rx]
-  obtain ⟨s8, hstep8, hs8disk, hs8ver, hs8st, hs8qs, hs8qr, hs8bc, hs8hr, hs8sr,
-          hs8avIdx, hs8usIdx, hs8usR0, hs8p, hs8rx⟩ := hstep8_ex
+  obtain ⟨s8, htraceW, hs8disk, hs8ver, hs8st, hs8qs, hs8qr, hs8bc, hs8vd, hs8va, hs8vu,
+          hs8hr, hs8sr, hs8avFl, hs8avIdx, hs8usFl, hs8usIdx, hs8usR0, hs8p, hs8rx⟩ :=
+    virtio_no_dma_race_write_phase s0 version qSize txBufId rxBufId sector
+      hdrWriteAddr stWriteAddr pattern hver hqLo hqHi hvDesc hvAvail hvUsed hsec
+      htxLt hneBuf htxLen hhdrWReg hstWReg hdisj0
   -- Step 9: cpuWrite rxBufId zeroSector (explicitly zero DMA_RX_BUF!)
   have hstep9_ex : ∃ s9, execDriverOp s8 (.cpuWrite rxBufId zeroSector) = some s9 ∧
       s9.disk = writeDiskSector s0.disk sector pattern ∧
       s9.version = version ∧ s9.status = stReady ∧
       s9.queueSize = qSize ∧ s9.queueReady = true ∧ s9.bufCount = s0.bufCount ∧
+      s9.vringDesc = s0.vringDesc ∧ s9.vringAvail = s0.vringAvail ∧ s9.vringUsed = s0.vringUsed ∧
       s9.reqHdrRegions = s0.reqHdrRegions ∧ s9.statusRegions = s0.statusRegions ∧
-      s9.avail.idx = 1#16 ∧ s9.used.idx = 1#16 ∧ s9.used.ring 0 = { id := 0#32, len := 1#32 } ∧
+      s9.avail.flags = 0#16 ∧ s9.avail.idx = 1#16 ∧
+      s9.used.flags = 0#16 ∧ s9.used.idx = 1#16 ∧ s9.used.ring 0 = { id := 0#32, len := 1#32 } ∧
       s9.pendingReq = none ∧
       s9.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } := by
     dsimp only [execDriverOp]
@@ -2251,11 +2926,11 @@ theorem virtio_no_dma_race
                   (s8.tokens rxBufId).region.len == SECTOR_SIZE) = true := by
       rw [hs8bc, hs8rx, hrxLen]; simp [hrxLt]
     rw [hcond]; simp only [↓reduceIte]
-    refine ⟨_, rfl, hs8disk, hs8ver, hs8st, hs8qs, hs8qr, hs8bc, hs8hr, hs8sr,
-      hs8avIdx, hs8usIdx, hs8usR0, hs8p, ?_⟩
+    refine ⟨_, rfl, hs8disk, hs8ver, hs8st, hs8qs, hs8qr, hs8bc, hs8vd, hs8va, hs8vu,
+      hs8hr, hs8sr, hs8avFl, hs8avIdx, hs8usFl, hs8usIdx, hs8usR0, hs8p, ?_⟩
     simp only [setToken, ↓reduceIte, hs8rx]
-  obtain ⟨s9, hstep9, hs9disk, hs9ver, hs9st, hs9qs, hs9qr, hs9bc, hs9hr, hs9sr,
-          hs9avIdx, hs9usIdx, hs9usR0, hs9p, hs9rx⟩ := hstep9_ex
+  obtain ⟨s9, hstep9, hs9disk, hs9ver, hs9st, hs9qs, hs9qr, hs9bc, hs9vd, hs9va, hs9vu,
+          hs9hr, hs9sr, hs9avFl, hs9avIdx, hs9usFl, hs9usIdx, hs9usR0, hs9p, hs9rx⟩ := hstep9_ex
   -- Step 10: cpuWriteReqHdr hdrReadAddr (IN)
   let hdrIn : VirtioBlkReqHdr := { reqType := VIRTIO_BLK_T_IN, sector := sector }
   have hstep10_ex : ∃ s10, execDriverOp s9 (.cpuWriteReqHdr hdrReadAddr hdrIn) = some s10 ∧
@@ -2263,8 +2938,10 @@ theorem virtio_no_dma_race
       s10.disk = writeDiskSector s0.disk sector pattern ∧
       s10.version = version ∧ s10.status = stReady ∧
       s10.queueSize = qSize ∧ s10.queueReady = true ∧ s10.bufCount = s0.bufCount ∧
+      s10.vringDesc = s0.vringDesc ∧ s10.vringAvail = s0.vringAvail ∧ s10.vringUsed = s0.vringUsed ∧
       s10.reqHdrRegions = s0.reqHdrRegions ∧ s10.statusRegions = s0.statusRegions ∧
-      s10.avail.idx = 1#16 ∧ s10.used.idx = 1#16 ∧ s10.used.ring 0 = { id := 0#32, len := 1#32 } ∧
+      s10.avail.flags = 0#16 ∧ s10.avail.idx = 1#16 ∧
+      s10.used.flags = 0#16 ∧ s10.used.idx = 1#16 ∧ s10.used.ring 0 = { id := 0#32, len := 1#32 } ∧
       s10.pendingReq = none ∧
       s10.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Cpu, fenced := false, submitIdx := 0#16 } := by
     dsimp only [execDriverOp]
@@ -2275,18 +2952,20 @@ theorem virtio_no_dma_race
         decide (hdrIn.sector < 2 ^ 64)) = true := by
       rw [hs9p, hs9hr, hhdrRCont]; simp [hdrIn, hsec]
     rw [hcond]; simp only [↓reduceIte]
-    exact ⟨_, rfl, rfl, hs9disk, hs9ver, hs9st, hs9qs, hs9qr, hs9bc, hs9hr, hs9sr,
-      hs9avIdx, hs9usIdx, hs9usR0, hs9p, hs9rx⟩
-  obtain ⟨s10, hstep10, hs10ram, hs10disk, hs10ver, hs10st, hs10qs, hs10qr, hs10bc, hs10hr, hs10sr,
-          hs10avIdx, hs10usIdx, hs10usR0, hs10p, hs10rx⟩ := hstep10_ex
+    exact ⟨_, rfl, rfl, hs9disk, hs9ver, hs9st, hs9qs, hs9qr, hs9bc, hs9vd, hs9va, hs9vu,
+      hs9hr, hs9sr, hs9avFl, hs9avIdx, hs9usFl, hs9usIdx, hs9usR0, hs9p, hs9rx⟩
+  obtain ⟨s10, hstep10, hs10ram, hs10disk, hs10ver, hs10st, hs10qs, hs10qr, hs10bc, hs10vd, hs10va, hs10vu,
+          hs10hr, hs10sr, hs10avFl, hs10avIdx, hs10usFl, hs10usIdx, hs10usR0, hs10p, hs10rx⟩ := hstep10_ex
   -- Step 11: fence rxBufId (pre-DMA FENCE!)
   have hstep11_ex : ∃ s11, execDriverOp s10 (.fence rxBufId) = some s11 ∧
       s11.ram = s10.ram ∧
       s11.disk = writeDiskSector s0.disk sector pattern ∧
       s11.version = version ∧ s11.status = stReady ∧
       s11.queueSize = qSize ∧ s11.queueReady = true ∧ s11.bufCount = s0.bufCount ∧
+      s11.vringDesc = s0.vringDesc ∧ s11.vringAvail = s0.vringAvail ∧ s11.vringUsed = s0.vringUsed ∧
       s11.reqHdrRegions = s0.reqHdrRegions ∧ s11.statusRegions = s0.statusRegions ∧
-      s11.avail.idx = 1#16 ∧ s11.used.idx = 1#16 ∧ s11.used.ring 0 = { id := 0#32, len := 1#32 } ∧
+      s11.avail.flags = 0#16 ∧ s11.avail.idx = 1#16 ∧
+      s11.used.flags = 0#16 ∧ s11.used.idx = 1#16 ∧ s11.used.ring 0 = { id := 0#32, len := 1#32 } ∧
       s11.pendingReq = none ∧
       s11.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Cpu, fenced := true, submitIdx := 0#16 } := by
     dsimp only [execDriverOp]
@@ -2294,25 +2973,27 @@ theorem virtio_no_dma_race
     have hcond : (decide (rxBufId < s10.bufCount) && (s10.tokens rxBufId).owner == DmaOwner.Cpu) = true := by
       rw [hs10bc, hs10rx]; simp [hrxLt]
     rw [hcond]; simp only [↓reduceIte]
-    refine ⟨_, rfl, rfl, hs10disk, hs10ver, hs10st, hs10qs, hs10qr, hs10bc, hs10hr, hs10sr,
-      hs10avIdx, hs10usIdx, hs10usR0, hs10p, ?_⟩
+    refine ⟨_, rfl, rfl, hs10disk, hs10ver, hs10st, hs10qs, hs10qr, hs10bc, hs10vd, hs10va, hs10vu,
+      hs10hr, hs10sr, hs10avFl, hs10avIdx, hs10usFl, hs10usIdx, hs10usR0, hs10p, ?_⟩
     simp only [setToken, ↓reduceIte, hs10rx]
-  obtain ⟨s11, hstep11, hs11ram, hs11disk, hs11ver, hs11st, hs11qs, hs11qr, hs11bc, hs11hr, hs11sr,
-          hs11avIdx, hs11usIdx, hs11usR0, hs11p, hs11rx⟩ := hstep11_ex
-  -- Step 12: submitNotify rxBufId hdrReadAddr stReadAddr
+  obtain ⟨s11, hstep11, hs11ram, hs11disk, hs11ver, hs11st, hs11qs, hs11qr, hs11bc, hs11vd, hs11va, hs11vu,
+          hs11hr, hs11sr, hs11avFl, hs11avIdx, hs11usFl, hs11usIdx, hs11usR0, hs11p, hs11rx⟩ := hstep11_ex
+  -- Step 12: submitNotify rxBufId hdrReadAddr stReadAddr (writes vringDesc + vringAvail to RAM!)
   have hhdrInRead : readReqHdrMem s11.ram hdrReadAddr = hdrIn := by
     rw [hs11ram, hs10ram]
     exact readReqHdrMem_writeReqHdrMem_same s9.ram hdrReadAddr hdrIn hhdrRBound hsec
+  let d0R : VirtqDesc := { addr := hdrReadAddr, len := 16#32, flags := VRING_DESC_F_NEXT, next := 1#16 }
+  let d1R : VirtqDesc := { addr := (s0.tokens rxBufId).region.base, len := 512#32,
+                           flags := VRING_DESC_F_NEXT ||| VRING_DESC_F_WRITE, next := 2#16 }
+  let d2R : VirtqDesc := { addr := stReadAddr, len := 1#32, flags := VRING_DESC_F_WRITE, next := 0#16 }
   have hstep12_ex : ∃ s12, execDriverOp s11 (.submitNotify rxBufId hdrReadAddr stReadAddr) = some s12 ∧
-      s12.ram = s11.ram ∧
+      s12.ram = writeVirtqAvailMem (writeVirtqDescChain3Mem s11.ram s0.vringDesc.base d0R d1R d2R)
+                  s0.vringAvail.base 0#16 2#16 1 0#16 ∧
       s12.disk = writeDiskSector s0.disk sector pattern ∧
       s12.queueSize = qSize ∧ s12.bufCount = s0.bufCount ∧
-      s12.descs 0 = { addr := hdrReadAddr, len := 16#32, flags := VRING_DESC_F_NEXT, next := 1#16 } ∧
-      s12.descs 1 = { addr := (s0.tokens rxBufId).region.base, len := 512#32,
-                      flags := VRING_DESC_F_NEXT ||| VRING_DESC_F_WRITE, next := 2#16 } ∧
-      s12.descs 2 = { addr := stReadAddr, len := 1#32, flags := VRING_DESC_F_WRITE, next := 0#16 } ∧
-      s12.avail.idx = 2#16 ∧ s12.avail.ring 1 = 0#16 ∧
-      s12.used.idx = 1#16 ∧ s12.used.ring 0 = { id := 0#32, len := 1#32 } ∧
+      s12.vringDesc = s0.vringDesc ∧ s12.vringAvail = s0.vringAvail ∧ s12.vringUsed = s0.vringUsed ∧
+      s12.avail.idx = 2#16 ∧
+      s12.used.flags = 0#16 ∧ s12.used.idx = 1#16 ∧ s12.used.ring 0 = { id := 0#32, len := 1#32 } ∧
       s12.pendingReq = some (rxBufId, hdrReadAddr, stReadAddr) ∧
       s12.tokens rxBufId = { s0.tokens rxBufId with owner := DmaOwner.Device, fenced := false, submitIdx := 1#16 } := by
     dsimp only [execDriverOp]
@@ -2329,18 +3010,52 @@ theorem virtio_no_dma_race
       rw [hs11Ready, hs11p, hs11bc, hs11hr, hs11sr, hhdrRCont, hstRCont, hs11rx, hrxLen, hhdrInRead]
       simp [hrxLt, hdrIn]
     rw [hcond]; simp only [↓reduceIte]
-    refine ⟨_, rfl, ?_, by simp [hs11disk], by simp [hs11qs], by simp [hs11bc], by simp, ?_, by simp, ?_, ?_,
-      by simp [hs11usIdx], by simp [hs11usR0], rfl, ?_⟩
-    · exact execRawSteps_ram_last_cpuWriteBytes s11 [.cpuWriteBytes s11.vringDesc s11.ram] s11.vringAvail s11.ram
-    · simp only [show (1 : Nat) ≠ 0 by omega, ↓reduceIte, hs11rx, hhdrInRead, hdrIn, beq_self_eq_true]
-    · rw [hs11avIdx]; rfl
-    · simp [hs11avIdx, hs11qs, hslot1]
+    refine ⟨_, rfl, ?_, by simp [hs11disk], by simp [hs11qs], by simp [hs11bc],
+      by simp [hs11vd], by simp [hs11va], by simp [hs11vu],
+      by rw [hs11avIdx]; rfl, by simp [hs11usFl], by simp [hs11usIdx], by simp [hs11usR0], rfl, ?_⟩
+    · simp only [execRawSteps, List.foldl_cons, List.foldl_nil, stepRawRam,
+                 hs11vd, hs11va, hs11avFl, hs11avIdx, hs11qs, hslot1, hs11rx, hhdrInRead, hdrIn,
+                 beq_self_eq_true, ↓reduceIte]
+      have h12 : (1#16 + 1#16 : BitVec 16) = 2#16 := by decide
+      rw [h12]
     · simp only [setToken, ↓reduceIte, hs11rx, hs11avIdx]
-  obtain ⟨s12, hstep12, hs12ram, hs12disk, hs12qs, hs12bc,
-          hs12d0, hs12d1, hs12d2, hs12avIdx, hs12avR1, hs12usIdx, hs12usR0, hs12p, hs12rx⟩ := hstep12_ex
-  -- Step 13: deviceProcess (reads hdrIn from RAM, DMAs pattern into rxBufId, sets used.len = 513#32!)
+  obtain ⟨s12, hstep12, hs12ram, hs12disk, hs12qs, hs12bc, hs12vd, hs12va, hs12vu,
+          hs12avIdx, hs12usFl, hs12usIdx, hs12usR0, hs12p, hs12rx⟩ := hstep12_ex
+  -- Step 13: deviceProcess (reads vringAvail, vringDesc, hdrIn LIVE from RAM, DMAs pattern -> rxBufId, writes vringUsed!)
+  have hs12Head : readVirtqAvailRingMem s12.ram s12.vringAvail.base 1 = 0#16 := by
+    rw [hs12ram, hs12va]
+    exact readVirtqAvailRingMem_writeVirtqAvailMem_same _ _ _ _ _ _
+  have hs12DescCon : ∀ idx : Nat, idx < 3 →
+      readVirtqDescMem s12.ram s12.vringDesc.base idx =
+      readVirtqDescMem (writeVirtqDescChain3Mem s11.ram s0.vringDesc.base d0R d1R d2R) s0.vringDesc.base idx := by
+    intro idx hidx
+    rw [hs12ram, hs12vd]
+    apply readVirtqDescMem_congr_region (by omega)
+    intro c hc1 hc2
+    apply writeVirtqAvailMem_byte_outside _ _ c _ _ 1 _ s0.vringAvail.len (by omega) hvAvailBnd
+    unfold DmaRegion.disjoint at hdisjDescAvail; omega
+  have hs12Chain := readVirtqDescMem_chain3 s11.ram s0.vringDesc.base d0R d1R d2R (by omega)
+  have hs12d0 : readVirtqDescMem s12.ram s12.vringDesc.base 0 = d0R := (hs12DescCon 0 (by omega)).trans hs12Chain.1
+  have hs12d1 : readVirtqDescMem s12.ram s12.vringDesc.base 1 = d1R := (hs12DescCon 1 (by omega)).trans hs12Chain.2.1
+  have hs12d2 : readVirtqDescMem s12.ram s12.vringDesc.base 2 = d2R := (hs12DescCon 2 (by omega)).trans hs12Chain.2.2
+  have hs12HdrIn : readReqHdrMem s12.ram hdrReadAddr = hdrIn := by
+    rw [hs12ram]
+    have h1 : readReqHdrMem
+        (writeVirtqAvailMem (writeVirtqDescChain3Mem s11.ram s0.vringDesc.base d0R d1R d2R)
+          s0.vringAvail.base 0#16 2#16 1 0#16) hdrReadAddr =
+        readReqHdrMem s11.ram hdrReadAddr := by
+      apply readReqHdrMem_congr_outside hhdrRBound
+      intro c hc1 hc2
+      rw [writeVirtqAvailMem_byte_outside _ _ c _ _ 1 _ s0.vringAvail.len (by omega) hvAvailBnd
+            (by unfold DmaRegion.disjoint at hdisjAvailHdrR; dsimp only at hdisjAvailHdrR; omega)]
+      exact writeVirtqDescChain3Mem_byte_outside _ _ c _ _ _ s0.vringDesc.len (by omega) hvDescBnd
+            (by unfold DmaRegion.disjoint at hdisjDescHdrR; dsimp only at hdisjDescHdrR; omega)
+    exact h1.trans hhdrInRead
   have hstep13_ex : ∃ s13, execDriverOp s12 .deviceProcess = some s13 ∧
-      s13.ram = writeByte (writeSectorMem s12.ram (s0.tokens rxBufId).region.base pattern) stReadAddr VIRTIO_BLK_S_OK ∧
+      s13.ram = writeVirtqUsedMem
+                  (writeByte (writeSectorMem s12.ram (s0.tokens rxBufId).region.base pattern)
+                    stReadAddr VIRTIO_BLK_S_OK)
+                  s0.vringUsed.base 0#16 2#16 1 { id := 0#32, len := 513#32 } ∧
       s13.disk = writeDiskSector s0.disk sector pattern ∧
       s13.queueSize = qSize ∧ s13.bufCount = s0.bufCount ∧
       s13.used.idx = 2#16 ∧
@@ -2352,41 +3067,55 @@ theorem virtio_no_dma_race
     unfold virtioDeviceProcess
     rw [hs12p]; dsimp only
     have hused1 : ringSlot s12.used.idx s12.queueSize = 1 := by rw [hs12usIdx, hs12qs]; exact hslot1
-    have hhead : s12.avail.ring (ringSlot s12.used.idx s12.queueSize) = 0#16 := by rw [hused1]; exact hs12avR1
+    have hhead : readVirtqAvailRingMem s12.ram s12.vringAvail.base (ringSlot s12.used.idx s12.queueSize) = 0#16 := by
+      rw [hused1]; exact hs12Head
     have husedNeAv : (s12.used.idx != s12.avail.idx) = true := by rw [hs12usIdx, hs12avIdx]; decide
-    have hd0Eq : s12.descs (s12.avail.ring (ringSlot s12.used.idx s12.queueSize)).toNat =
-        { addr := hdrReadAddr, len := 16#32, flags := VRING_DESC_F_NEXT, next := 1#16 } := by
+    have hd0Eq : readVirtqDescMem s12.ram s12.vringDesc.base
+        (readVirtqAvailRingMem s12.ram s12.vringAvail.base (ringSlot s12.used.idx s12.queueSize)).toNat = d0R := by
       rw [hhead]; exact hs12d0
-    have hd1Eq : s12.descs (s12.descs (s12.avail.ring (ringSlot s12.used.idx s12.queueSize)).toNat).next.toNat =
-        { addr := (s0.tokens rxBufId).region.base, len := 512#32,
-          flags := VRING_DESC_F_NEXT ||| VRING_DESC_F_WRITE, next := 2#16 } := by
+    have hd1Eq : readVirtqDescMem s12.ram s12.vringDesc.base
+        (readVirtqDescMem s12.ram s12.vringDesc.base
+          (readVirtqAvailRingMem s12.ram s12.vringAvail.base (ringSlot s12.used.idx s12.queueSize)).toNat).next.toNat = d1R := by
       rw [hd0Eq]; exact hs12d1
-    have hd2Eq : s12.descs (s12.descs (s12.descs (s12.avail.ring (ringSlot s12.used.idx s12.queueSize)).toNat).next.toNat).next.toNat =
-        { addr := stReadAddr, len := 1#32, flags := VRING_DESC_F_WRITE, next := 0#16 } := by
+    have hd2Eq : readVirtqDescMem s12.ram s12.vringDesc.base
+        (readVirtqDescMem s12.ram s12.vringDesc.base
+          (readVirtqDescMem s12.ram s12.vringDesc.base
+            (readVirtqAvailRingMem s12.ram s12.vringAvail.base (ringSlot s12.used.idx s12.queueSize)).toNat).next.toNat).next.toNat = d2R := by
       rw [hd1Eq]; exact hs12d2
     have hcond : virtioDeviceProcessCond s12 rxBufId hdrReadAddr stReadAddr
-        (s12.descs (s12.avail.ring (ringSlot s12.used.idx s12.queueSize)).toNat)
-        (s12.descs (s12.descs (s12.avail.ring (ringSlot s12.used.idx s12.queueSize)).toNat).next.toNat)
-        (s12.descs (s12.descs (s12.descs (s12.avail.ring (ringSlot s12.used.idx s12.queueSize)).toNat).next.toNat).next.toNat) = true := by
+        (readVirtqDescMem s12.ram s12.vringDesc.base
+          (readVirtqAvailRingMem s12.ram s12.vringAvail.base (ringSlot s12.used.idx s12.queueSize)).toNat)
+        (readVirtqDescMem s12.ram s12.vringDesc.base
+          (readVirtqDescMem s12.ram s12.vringDesc.base
+            (readVirtqAvailRingMem s12.ram s12.vringAvail.base (ringSlot s12.used.idx s12.queueSize)).toNat).next.toNat)
+        (readVirtqDescMem s12.ram s12.vringDesc.base
+          (readVirtqDescMem s12.ram s12.vringDesc.base
+            (readVirtqDescMem s12.ram s12.vringDesc.base
+              (readVirtqAvailRingMem s12.ram s12.vringAvail.base (ringSlot s12.used.idx s12.queueSize)).toNat).next.toNat).next.toNat) = true := by
       unfold virtioDeviceProcessCond; dsimp only
-      rw [hd2Eq, hd1Eq, hd0Eq, hs12bc, hs12qs, hs12rx, hrxLen, husedNeAv, hs12ram, hhdrInRead]
-      simp [hrxLt, hqLo, hdrIn]
+      rw [hd2Eq, hd1Eq, hd0Eq, hs12bc, hs12qs, hs12rx, hrxLen, husedNeAv]
+      simp only [d0R, d1R, d2R, hs12HdrIn, hdrIn, hrxLt, hqLo, decide_true, beq_self_eq_true, Bool.and_self, Bool.true_or]
     rw [hcond]; simp only [↓reduceIte]
     have hneqInOut : (VIRTIO_BLK_T_IN == VIRTIO_BLK_T_OUT) = false := by decide
     have hsecPat : s12.disk sector = pattern := by rw [hs12disk]; simp [writeDiskSector]
     refine ⟨_, rfl, ?_, ?_, by simp [hs12qs], by simp [hs12bc], ?_, ?_, ?_, rfl, by simp [hs12rx]⟩
-    · rw [virtioDeviceProcessBody_ram, hd2Eq, hd1Eq, hd0Eq, hs12ram, hhdrInRead]
-      simp only [hdrIn, hneqInOut, Bool.false_eq_true, ↓reduceIte]
-      rw [← hs12ram, hsecPat]
+    · rw [virtioDeviceProcessBody_ram, hd2Eq, hd1Eq, hd0Eq, hhead, hused1, hs12vu, hs12usFl, hs12usIdx]
+      dsimp only [d0R, d1R, d2R]
+      rw [hs12HdrIn]
+      simp only [hdrIn, hneqInOut, Bool.false_eq_true, ↓reduceIte, hsecPat]
+      have h12 : (1#16 + 1#16 : BitVec 16) = 2#16 := by decide
+      have h0ext : BitVec.zeroExtend 32 0#16 = 0#32 := by decide
+      rw [h12, h0ext]
     · unfold virtioDeviceProcessBody; dsimp only
-      rw [hd0Eq, hs12ram, hhdrInRead, hs12disk]
+      rw [hd0Eq]; dsimp only [d0R]
+      rw [hs12HdrIn, hs12disk]
       simp only [hdrIn, hneqInOut, Bool.false_eq_true, ↓reduceIte]
     · unfold virtioDeviceProcessBody; dsimp only; rw [hs12usIdx]; rfl
     · unfold virtioDeviceProcessBody; dsimp only
       simp only [hused1, hne01, ↓reduceIte, hs12usR0]
     · unfold virtioDeviceProcessBody; dsimp only
-      rw [hd0Eq, hhead, hused1]
-      simp only [↓reduceIte, hs12ram, hhdrInRead, hdrIn, hneqInOut, Bool.false_eq_true]
+      rw [hd0Eq, hhead, hused1]; dsimp only [d0R]
+      simp only [↓reduceIte, hs12HdrIn, hdrIn, hneqInOut, Bool.false_eq_true]
       rfl
   obtain ⟨s13, hstep13, hs13ram, hs13disk, hs13qs, hs13bc, hs13usIdx, hs13usR0, hs13usR1, hs13p, hs13rx⟩ := hstep13_ex
   -- Step 14: reclaim rxBufId (leaves fenced := false!)
@@ -2426,15 +3155,24 @@ theorem virtio_no_dma_race
   have htrace : execDriverTrace s0
       (verifiedWriteReadOps version qSize txBufId rxBufId sector
         hdrWriteAddr stWriteAddr hdrReadAddr stReadAddr pattern) = some sFinal := by
-    unfold verifiedWriteReadOps execDriverTrace
-    rw [hstep1]; dsimp only
-    unfold execDriverTrace; rw [hstep2]; dsimp only
-    unfold execDriverTrace; rw [hstep3]; dsimp only
-    unfold execDriverTrace; rw [hstep4]; dsimp only
-    unfold execDriverTrace; rw [hstep5]; dsimp only
-    unfold execDriverTrace; rw [hstep6]; dsimp only
-    unfold execDriverTrace; rw [hstep7]; dsimp only
-    unfold execDriverTrace; rw [hstep8]; dsimp only
+    have hsplit : verifiedWriteReadOps version qSize txBufId rxBufId sector
+        hdrWriteAddr stWriteAddr hdrReadAddr stReadAddr pattern =
+      [ .init version qSize
+      , .cpuWrite txBufId pattern
+      , .cpuWriteReqHdr hdrWriteAddr { reqType := VIRTIO_BLK_T_OUT, sector := sector }
+      , .fence txBufId
+      , .submitNotify txBufId hdrWriteAddr stWriteAddr
+      , .deviceProcess
+      , .reclaim txBufId
+      , .fence txBufId ] ++
+      [ .cpuWrite rxBufId zeroSector
+      , .cpuWriteReqHdr hdrReadAddr { reqType := VIRTIO_BLK_T_IN, sector := sector }
+      , .fence rxBufId
+      , .submitNotify rxBufId hdrReadAddr stReadAddr
+      , .deviceProcess
+      , .reclaim rxBufId
+      , .fence rxBufId ] := rfl
+    rw [hsplit, execDriverTrace_append, htraceW]; dsimp only
     unfold execDriverTrace; rw [hstep9]; dsimp only
     unfold execDriverTrace; rw [hstep10]; dsimp only
     unfold execDriverTrace; rw [hstep11]; dsimp only
@@ -2453,6 +3191,21 @@ theorem virtio_no_dma_race
     rw [hcond]; simp only [↓reduceIte]
     have hdata : readSectorMem sFinal.ram (sFinal.tokens rxBufId).region.base = pattern := by
       rw [hsFram, hs13ram, hsFrx]
+      have hskip : readSectorMem
+          (writeVirtqUsedMem
+            (writeByte (writeSectorMem s12.ram (s0.tokens rxBufId).region.base pattern)
+              stReadAddr VIRTIO_BLK_S_OK)
+            s0.vringUsed.base 0#16 2#16 1 { id := 0#32, len := 513#32 })
+          (s0.tokens rxBufId).region.base =
+          readSectorMem
+            (writeByte (writeSectorMem s12.ram (s0.tokens rxBufId).region.base pattern)
+              stReadAddr VIRTIO_BLK_S_OK)
+            (s0.tokens rxBufId).region.base := by
+        apply readSectorMem_congr_outside hrxBound
+        intro c hc1 hc2
+        exact writeVirtqUsedMem_byte_outside _ _ c _ _ 1 _ s0.vringUsed.len (by omega) hvUsedBnd
+          (by unfold DmaRegion.disjoint at hdisjUsedRx; rw [hrxLen] at hdisjUsedRx; omega)
+      rw [hskip]
       rw [readSectorMem_writeByte_disjoint _ _ _ _ hrxBound hdisjRxStR]
       exact readSectorMem_writeSectorMem_same s12.ram (s0.tokens rxBufId).region.base pattern
     rw [hdata]
@@ -2465,8 +3218,249 @@ theorem virtio_no_dma_race
   obtain ⟨sAfterRead, hcpuRead, hraceAfter⟩ := hreadFinal
   refine ⟨sFinal, pattern, sAfterRead, htrace, hcpuRead, hdisjF, hraceF, hraceAfter, ?_, ?_, ?_, ?_, rfl⟩
   · rw [hsFdisk, hs13disk]; simp [writeDiskSector]
-  · rw [hsFram, hs13ram]; simp [writeByte]
+  · rw [hsFram, hs13ram]
+    rw [writeVirtqUsedMem_byte_outside _ _ stReadAddr _ _ 1 _ s0.vringUsed.len (by omega) hvUsedBnd
+          (by unfold DmaRegion.disjoint at hdisjUsedStR; dsimp only at hdisjUsedStR; omega)]
+    simp [writeByte]
   · rw [hslot0, hsFusR0]
   · rw [hslot1, hsFusR1]
+
+/-! ## VirtIO-MMIO v1/v2 Hardware Register File for Unified `Rv64Priv.stepPriv` Dispatch -/
+
+/-- Polymorphic byte/word/dword RAM interface so `VirtioMmioDevice` can DMA directly against
+    either functional RAM (`Word → BitVec 8`) or a fast balanced RAM trie in `Rv64Priv.stepPriv`. -/
+structure VirtioRamOps (M : Type) where
+  readByte   : M → Word → BitVec 8
+  writeByte  : M → Word → BitVec 8 → M
+  readHalf   : M → Word → BitVec 16
+  writeHalf  : M → Word → BitVec 16 → M
+  readWord   : M → Word → BitVec 32
+  writeWord  : M → Word → BitVec 32 → M
+  readDword  : M → Word → Word
+  writeDword : M → Word → Word → M
+
+/-- Align `n` upward to a positive multiple `align` (used for VirtIO-MMIO v1 legacy `used` ring). -/
+def alignUpNat (n align : Nat) : Nat :=
+  if align = 0 then n
+  else ((n + align - 1) / align) * align
+
+/-- Concrete VirtIO-MMIO v1/v2 block device state attached at `VIRTIO_MMIO_BASE` (`0x1000_1000`)
+    for unified `Rv64Priv.stepPriv` MMIO dispatch. Tracks the full MMIO register file, split
+    virtqueue descriptor/avail/used base addresses, `lastAvailIdx`, and virtual 512B-sector
+    backing disk (`Nat → List Word` of 64 64-bit dwords per sector for fast kernel reduction). -/
+structure VirtioMmioDevice where
+  mmioBase       : Word := VIRTIO_MMIO_BASE
+  version        : BitVec 32 := VIRTIO_VERSION_V2
+  deviceId       : BitVec 32 := VIRTIO_DEVICE_ID_BLK
+  queueNumMax    : BitVec 32 := 16#32
+  status         : BitVec 32 := 0#32
+  driverFeatSel  : BitVec 32 := 0#32
+  driverFeatLo   : BitVec 32 := 0#32
+  driverFeatHi   : BitVec 32 := 0#32
+  guestPageSize  : BitVec 32 := 4096#32
+  queueSel       : BitVec 32 := 0#32
+  queueNum       : BitVec 32 := 0#32
+  queueAlign     : BitVec 32 := 4096#32
+  queuePfn       : BitVec 32 := 0#32
+  queueReady     : BitVec 32 := 0#32
+  queueDescLo    : BitVec 32 := 0#32
+  queueDescHi    : BitVec 32 := 0#32
+  queueDriverLo  : BitVec 32 := 0#32
+  queueDriverHi  : BitVec 32 := 0#32
+  queueDeviceLo  : BitVec 32 := 0#32
+  queueDeviceHi  : BitVec 32 := 0#32
+  usedIdx        : BitVec 16 := 0#16
+  notifyCount    : Nat := 0
+  diskSectors    : List (Nat × List Word) := []
+  deriving DecidableEq, BEq, Repr
+
+/-- Default zeroed 64-dword (512-byte) sector. -/
+def zeroSectorDwords : List Word := List.replicate 64 0#64
+
+/-- Lookup a 512-byte sector as 64 64-bit little-endian dwords. -/
+def VirtioMmioDevice.readDiskDwords (dev : VirtioMmioDevice) (sector : Nat) : List Word :=
+  match dev.diskSectors.find? (fun p => p.1 == sector) with
+  | some (_, ws) => ws
+  | none => zeroSectorDwords
+
+/-- Store a 512-byte sector (64 64-bit little-endian dwords) onto the VirtIO backing disk. -/
+def VirtioMmioDevice.writeDiskDwords (dev : VirtioMmioDevice) (sector : Nat) (ws : List Word) :
+    VirtioMmioDevice :=
+  { dev with diskSectors := (sector, ws) :: dev.diskSectors.filter (fun p => p.1 != sector) }
+
+/-- Convert 64 little-endian 64-bit dwords into a 512-byte `SectorData`. -/
+def dwordsToSectorData (ws : List Word) : SectorData :=
+  fun i =>
+    let w := ws.getD (i.val / 8) 0#64
+    w.extractLsb' ((i.val % 8) * 8) 8
+
+/-- Convert a 512-byte `SectorData` into 64 little-endian 64-bit dwords. -/
+def sectorDataToDwords (s : SectorData) : List Word :=
+  (List.range 64).map fun dw =>
+    let b (k : Nat) (hk : dw * 8 + k < 512) : Nat := (s ⟨dw * 8 + k, hk⟩).toNat
+    if h : dw * 8 + 7 < 512 then
+      BitVec.ofNat 64
+        (b 0 (by omega) +
+         b 1 (by omega) * 2 ^ 8 +
+         b 2 (by omega) * 2 ^ 16 +
+         b 3 (by omega) * 2 ^ 24 +
+         b 4 (by omega) * 2 ^ 32 +
+         b 5 (by omega) * 2 ^ 40 +
+         b 6 (by omega) * 2 ^ 48 +
+         b 7 (by omega) * 2 ^ 56)
+    else 0#64
+
+/-- True iff `pa` lies in the 8-slot QEMU `virt` VirtIO-MMIO window `[0x1000_1000, 0x1000_9000)`. -/
+def isVirtioMmioAddr (pa : Word) : Bool :=
+  decide (0x10001000 ≤ pa.toNat) && decide (pa.toNat < 0x10009000)
+
+/-- Resolve effective split virtqueue `(descBase, availBase, usedBase)` for v2 modern or v1 legacy. -/
+def VirtioMmioDevice.vringBases (dev : VirtioMmioDevice) : Word × Word × Word :=
+  if dev.version == VIRTIO_VERSION_V1 then
+    let qn := dev.queueNum.toNat
+    let descBaseNat := dev.queuePfn.toNat * dev.guestPageSize.toNat
+    let availBaseNat := descBaseNat + 16 * qn
+    let usedBaseNat := alignUpNat (availBaseNat + 6 + 2 * qn) dev.queueAlign.toNat
+    (BitVec.ofNat 64 descBaseNat, BitVec.ofNat 64 availBaseNat, BitVec.ofNat 64 usedBaseNat)
+  else
+    let mk64 (lo hi : BitVec 32) : Word :=
+      BitVec.zeroExtend 64 lo ||| (BitVec.zeroExtend 64 hi <<< 32)
+    (mk64 dev.queueDescLo dev.queueDescHi,
+     mk64 dev.queueDriverLo dev.queueDriverHi,
+     mk64 dev.queueDeviceLo dev.queueDeviceHi)
+
+/-- Helper: read 64 consecutive little-endian 64-bit dwords (512 bytes) from guest RAM. -/
+private def read64DwordsAux {M : Type} (ops : VirtioRamOps M) (m : M) (base : Word) :
+    Nat → Nat → List Word
+  | 0, _ => []
+  | n + 1, idx =>
+    ops.readDword m (base + BitVec.ofNat 64 (idx * 8)) :: read64DwordsAux ops m base n (idx + 1)
+
+/-- Helper: write a list of little-endian 64-bit dwords consecutively into guest RAM. -/
+private def writeDwordsAux {M : Type} (ops : VirtioRamOps M) (m : M) (base : Word) :
+    Nat → List Word → M
+  | _, [] => m
+  | idx, w :: ws =>
+    writeDwordsAux ops (ops.writeDword m (base + BitVec.ofNat 64 (idx * 8)) w) base (idx + 1) ws
+
+/-- Process one pending split-virtqueue block request directly against guest RAM `m` on
+    `QueueNotify` write (`+0x050`), reading `avail.ring`, 3-descriptor chain, and 16-byte
+    `VirtioBlkReqHdr` from RAM, executing the 512-byte sector DMA, writing `VIRTIO_BLK_S_OK`,
+    and updating `used.ring` and `used.idx` directly in guest RAM. -/
+def VirtioMmioDevice.processQueueNotify {M : Type} (ops : VirtioRamOps M)
+    (dev : VirtioMmioDevice) (m : M) : VirtioMmioDevice × M :=
+  let qn := dev.queueNum.toNat
+  let readyOk :=
+    if dev.version == VIRTIO_VERSION_V1 then
+      (dev.status &&& STATUS_READY_V1) == STATUS_READY_V1 && dev.queuePfn != 0#32
+    else
+      (dev.status &&& STATUS_READY_V2) == STATUS_READY_V2 && dev.queueReady == 1#32
+  if !readyOk || qn < 3 then
+    (dev, m)
+  else
+    let (descBase, availBase, usedBase) := dev.vringBases
+    let availIdx := ops.readHalf m (availBase + 2#64)
+    if dev.usedIdx == availIdx then
+      (dev, m)
+    else
+      let slot := dev.usedIdx.toNat % qn
+      let headIdx := ops.readHalf m (availBase + BitVec.ofNat 64 (4 + 2 * slot))
+      let readDesc (idx : Nat) : VirtqDesc :=
+        let a := descBase + BitVec.ofNat 64 (idx * 16)
+        { addr  := ops.readDword m a
+          len   := ops.readWord  m (a + 8#64)
+          flags := ops.readHalf  m (a + 12#64)
+          next  := ops.readHalf  m (a + 14#64) }
+      let d0 := readDesc headIdx.toNat
+      let d1 := readDesc d0.next.toNat
+      let d2 := readDesc d1.next.toNat
+      let reqType := ops.readWord  m d0.addr
+      let sector  := (ops.readDword m (d0.addr + 8#64)).toNat
+      if reqType == VIRTIO_BLK_T_OUT && d0.len == 16#32 && d1.len == 512#32 && d2.len == 1#32 then
+        let ws := read64DwordsAux ops m d1.addr 64 0
+        let dev1 := dev.writeDiskDwords sector ws
+        let m1 := ops.writeByte m d2.addr VIRTIO_BLK_S_OK
+        let elemAddr := usedBase + BitVec.ofNat 64 (4 + 8 * slot)
+        let m2 := ops.writeWord m1 elemAddr (BitVec.zeroExtend 32 headIdx)
+        let m3 := ops.writeWord m2 (elemAddr + 4#64) 1#32
+        let nextUsed := dev.usedIdx + 1#16
+        let m4 := ops.writeHalf m3 (usedBase + 2#64) nextUsed
+        ({ dev1 with usedIdx := nextUsed, notifyCount := dev.notifyCount + 1 }, m4)
+      else if reqType == VIRTIO_BLK_T_IN && d0.len == 16#32 && d1.len == 512#32 && d2.len == 1#32 then
+        let ws := dev.readDiskDwords sector
+        let m1 := writeDwordsAux ops m d1.addr 0 ws
+        let m2 := ops.writeByte m1 d2.addr VIRTIO_BLK_S_OK
+        let elemAddr := usedBase + BitVec.ofNat 64 (4 + 8 * slot)
+        let m3 := ops.writeWord m2 elemAddr (BitVec.zeroExtend 32 headIdx)
+        let m4 := ops.writeWord m3 (elemAddr + 4#64) 513#32
+        let nextUsed := dev.usedIdx + 1#16
+        let m5 := ops.writeHalf m4 (usedBase + 2#64) nextUsed
+        ({ dev with usedIdx := nextUsed, notifyCount := dev.notifyCount + 1 }, m5)
+      else
+        let m1 := ops.writeByte m d2.addr VIRTIO_BLK_S_IOERR
+        let elemAddr := usedBase + BitVec.ofNat 64 (4 + 8 * slot)
+        let m2 := ops.writeWord m1 elemAddr (BitVec.zeroExtend 32 headIdx)
+        let m3 := ops.writeWord m2 (elemAddr + 4#64) 1#32
+        let nextUsed := dev.usedIdx + 1#16
+        let m4 := ops.writeHalf m3 (usedBase + 2#64) nextUsed
+        ({ dev with usedIdx := nextUsed, notifyCount := dev.notifyCount + 1 }, m4)
+
+/-- 32-bit MMIO register read from `VirtioMmioDevice` at physical address `pa`. -/
+def VirtioMmioDevice.mmioRead32 (dev : VirtioMmioDevice) (pa : Word) : BitVec 32 :=
+  let slotBase := pa &&& 0xfffffffffffff000#64
+  if slotBase != dev.mmioBase then
+    0#32
+  else
+    match (pa.toNat % 0x1000) with
+    | 0x000 => VIRTIO_MAGIC
+    | 0x004 => dev.version
+    | 0x008 => dev.deviceId
+    | 0x00c => 0x554d4551#32 -- "QEMU"
+    | 0x010 => if dev.version == VIRTIO_VERSION_V2 && dev.driverFeatSel == 1#32 then 1#32 else 0#32
+    | 0x034 => if dev.queueSel == 0#32 then dev.queueNumMax else 0#32
+    | 0x040 => dev.queuePfn
+    | 0x044 => dev.queueReady
+    | 0x060 => 0#32
+    | 0x070 => dev.status
+    | 0x0fc => 0#32
+    | _     => 0#32
+
+/-- 32-bit MMIO register write to `VirtioMmioDevice` at physical address `pa`, triggering
+    live guest-RAM split-virtqueue DMA processing when writing `QueueNotify` (`+0x050`). -/
+def VirtioMmioDevice.mmioWrite32 {M : Type} (ops : VirtioRamOps M)
+    (dev : VirtioMmioDevice) (m : M) (pa : Word) (v : BitVec 32) : VirtioMmioDevice × M :=
+  let slotBase := pa &&& 0xfffffffffffff000#64
+  if slotBase != dev.mmioBase then
+    (dev, m)
+  else
+    match (pa.toNat % 0x1000) with
+    | 0x020 =>
+      if dev.driverFeatSel == 1#32 then ({ dev with driverFeatHi := v }, m)
+      else ({ dev with driverFeatLo := v }, m)
+    | 0x024 => ({ dev with driverFeatSel := v }, m)
+    | 0x028 => ({ dev with guestPageSize := v }, m)
+    | 0x030 => ({ dev with queueSel := v }, m)
+    | 0x038 => ({ dev with queueNum := v }, m)
+    | 0x03c => ({ dev with queueAlign := v }, m)
+    | 0x040 => ({ dev with queuePfn := v }, m)
+    | 0x044 => ({ dev with queueReady := v }, m)
+    | 0x050 => dev.processQueueNotify ops m
+    | 0x070 =>
+      if v == 0#32 then
+        ({ dev with
+            status        := 0#32
+            queueReady    := 0#32
+            queueNum      := 0#32
+            queuePfn      := 0#32
+            usedIdx       := 0#16 }, m)
+      else
+        ({ dev with status := v }, m)
+    | 0x080 => ({ dev with queueDescLo := v }, m)
+    | 0x084 => ({ dev with queueDescHi := v }, m)
+    | 0x090 => ({ dev with queueDriverLo := v }, m)
+    | 0x094 => ({ dev with queueDriverHi := v }, m)
+    | 0x0a0 => ({ dev with queueDeviceLo := v }, m)
+    | 0x0a4 => ({ dev with queueDeviceHi := v }, m)
+    | _     => (dev, m)
 
 end Wrela.Devices.VirtioBlk

@@ -624,6 +624,11 @@ inductive SimtInstr where
   | POP_MASK
   -- Warp completion
   | SHALT
+  -- Structured conditional warp control flow & IPDOM reconvergence (Turing-complete SIMT)
+  | SBRA_LT     (rs1 rs2 : Reg) (imm : BitVec 12)
+  | SBRA_NE     (rs1 rs2 : Reg) (imm : BitVec 12)
+  | SJMP        (imm : BitVec 12)
+  | SJOIN
   deriving DecidableEq, BEq, Repr
 
 /-- Pack 5 uniform non-overlapping bitfields `[op:5][f1:5][f2:5][f3:5][imm:12]` into a 32-bit word. -/
@@ -652,6 +657,10 @@ def encodeSimt : SimtInstr → InstWord
   | .SET_MASK_LT rs1 rs2    => packSimt 12#5 0#5 (Reg.toBitVec5 rs1) (Reg.toBitVec5 rs2) 0#12
   | .POP_MASK               => packSimt 13#5 0#5 0#5 0#5 0#12
   | .SHALT                  => packSimt 14#5 0#5 0#5 0#5 0#12
+  | .SBRA_LT rs1 rs2 imm    => packSimt 15#5 0#5 (Reg.toBitVec5 rs1) (Reg.toBitVec5 rs2) imm
+  | .SBRA_NE rs1 rs2 imm    => packSimt 16#5 0#5 (Reg.toBitVec5 rs1) (Reg.toBitVec5 rs2) imm
+  | .SJMP imm               => packSimt 17#5 0#5 0#5 0#5 imm
+  | .SJOIN                  => packSimt 18#5 0#5 0#5 0#5 0#12
 
 /-- Decode a raw 32-bit machine word into a `SimtInstr`, or `none` if reserved/illegal. -/
 def decodeSimt (w : InstWord) : Option SimtInstr :=
@@ -676,6 +685,10 @@ def decodeSimt (w : InstWord) : Option SimtInstr :=
   | 12 => if f1 == 0#5 && imm == 0#12 then some (.SET_MASK_LT (Reg.ofBitVec5 f2) (Reg.ofBitVec5 f3)) else none
   | 13 => if f1 == 0#5 && f2 == 0#5 && f3 == 0#5 && imm == 0#12 then some .POP_MASK else none
   | 14 => if f1 == 0#5 && f2 == 0#5 && f3 == 0#5 && imm == 0#12 then some .SHALT else none
+  | 15 => if f1 == 0#5 then some (.SBRA_LT (Reg.ofBitVec5 f2) (Reg.ofBitVec5 f3) imm) else none
+  | 16 => if f1 == 0#5 then some (.SBRA_NE (Reg.ofBitVec5 f2) (Reg.ofBitVec5 f3) imm) else none
+  | 17 => if f1 == 0#5 && f2 == 0#5 && f3 == 0#5 then some (.SJMP imm) else none
+  | 18 => if f1 == 0#5 && f2 == 0#5 && f3 == 0#5 && imm == 0#12 then some .SJOIN else none
   | _  => none
 
 private theorem simt_extract_pack (x lo mid hi s m : Nat)
@@ -927,16 +940,55 @@ theorem encodeSimt_decodeSimt (w : InstWord) (i : SimtInstr) (h : decodeSimt w =
         cases h; simp only [encodeSimt]
         rw [← hre, hop_eq 14 hnat, hcond.1.1.1, hcond.1.1.2, hcond.1.2, hcond.2]
       · cases h
-    | _ + 14 =>
+    | 14 =>
+      simp only [hnat] at h
+      split at h
+      · next hf10 =>
+        cases h; simp only [encodeSimt, Reg.toBitVec5_ofBitVec5]
+        rw [← hre, hop_eq 15 hnat, eq_of_beq hf10]
+      · cases h
+    | 15 =>
+      simp only [hnat] at h
+      split at h
+      · next hf10 =>
+        cases h; simp only [encodeSimt, Reg.toBitVec5_ofBitVec5]
+        rw [← hre, hop_eq 16 hnat, eq_of_beq hf10]
+      · cases h
+    | 16 =>
+      simp only [hnat] at h
+      split at h
+      · next hcond =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+        cases h; simp only [encodeSimt]
+        rw [← hre, hop_eq 17 hnat, hcond.1.1, hcond.1.2, hcond.2]
+      · cases h
+    | 17 =>
+      simp only [hnat] at h
+      split at h
+      · next hcond =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+        cases h; simp only [encodeSimt]
+        rw [← hre, hop_eq 18 hnat, hcond.1.1.1, hcond.1.1.2, hcond.1.2, hcond.2]
+      · cases h
+    | _ + 18 =>
       simp only [hnat] at h; cases h
 
 /-! ## Deterministic Lockstep Warp State & Execution Semantics -/
+
+/-- Explicit SIMT hardware IPDOM reconvergence stack entry pushed on a divergent
+    conditional warp branch (`SBRA_LT` / `SBRA_NE`) and consumed by `SJOIN`. -/
+structure ReconvEntry where
+  resumeMask : PredMask
+  elseMask   : PredMask
+  elsePc     : Word
+  deriving DecidableEq, BEq, Repr
 
 /-- Complete architectural state of a 32-lane SRAM-resident SIMT warp. -/
 structure WarpState where
   lanes        : LaneId → RegFile
   activeMask   : PredMask
   maskStack    : List PredMask
+  reconvStack  : List ReconvEntry := []
   sram         : SharedSram
   code         : Word → Option InstWord
   pc           : Word
@@ -952,10 +1004,11 @@ def WarpState.writeActiveReg (s : WarpState) (rd : Reg) (f : LaneId → Word) : 
       if laneActive s.activeMask l then (s.lanes l).set rd (f l) else s.lanes l }
 
 /-- Barrier synchronization primitive: strictly forbids barriers under ANY divergent warp
-    (`s.maskStack.isEmpty && s.activeMask == allLanesMask` required!), records `barId` in
-    `barrierLog`, advances `barrierEpoch` by 1, advances `pc` by 4, and charges 1 sync cycle. -/
+    (`s.maskStack.isEmpty && s.reconvStack.isEmpty && s.activeMask == allLanesMask` required!),
+    records `barId` in `barrierLog`, advances `barrierEpoch` by 1, advances `pc` by 4,
+    and charges 1 sync cycle. -/
 def barSync (s : WarpState) (barId : BitVec 5) : Option (WarpState × SimtCostVec) :=
-  if s.maskStack.isEmpty && s.activeMask == allLanesMask then
+  if s.maskStack.isEmpty && s.reconvStack.isEmpty && s.activeMask == allLanesMask then
     some ({ s with
               pc := s.pc + 4#64
               barrierEpoch := s.barrierEpoch + 1
@@ -977,6 +1030,39 @@ theorem barSync_rejects_divergent (s : WarpState) (barId : BitVec 5)
     simp [hfalse]
   · have hfalse : (s.activeMask == allLanesMask) = false := beq_false_of_ne hmask
     simp [hfalse]
+
+/-- Barriers also fault whenever an unresolved divergent branch sits on `reconvStack`. -/
+theorem barSync_rejects_pending_reconv (s : WarpState) (barId : BitVec 5)
+    (hpend : !s.reconvStack.isEmpty) :
+    barSync s barId = none := by
+  unfold barSync
+  have hfalse : s.reconvStack.isEmpty = false := by
+    cases h : s.reconvStack.isEmpty <;> simp [h] at hpend ⊢
+  simp [hfalse]
+
+/-- Shared conditional warp branch execution with hardware IPDOM reconvergence stack:
+    - Uniform not-taken (`takenMask == 0`): fall through (`pc + 4`), zero stack growth.
+    - Uniform taken (`fallMask == 0`): jump to `pc + signExtend imm`, zero stack growth (supports loops!).
+    - Divergent (`takenMask ≠ 0 ∧ fallMask ≠ 0`): push `{ resumeMask := activeMask, elseMask := fallMask, elsePc := pc + 4 }`
+      onto `reconvStack`, execute taken path under `takenMask` at `target`, and charge `divergence := 1`. -/
+def execSimtBranch (s : WarpState) (cond : LaneId → Bool) (imm : BitVec 12) :
+    Option (WarpState × SimtCostVec) :=
+  let pc4 := s.pc + 4#64
+  let target := s.pc + BitVec.signExtend 64 imm
+  let takenMask := buildMask (fun l => laneActive s.activeMask l && cond l)
+  let fallMask := s.activeMask &&& (~~~takenMask)
+  if takenMask == 0#32 then
+    some ({ s with pc := pc4 }, { alu := 1, divergence := divergencePenalty s.activeMask })
+  else if fallMask == 0#32 then
+    some ({ s with pc := target }, { alu := 1, divergence := divergencePenalty s.activeMask })
+  else
+    let entry : ReconvEntry :=
+      { resumeMask := s.activeMask, elseMask := fallMask, elsePc := pc4 }
+    some ({ s with
+              pc := target
+              activeMask := takenMask
+              reconvStack := entry :: s.reconvStack },
+          { alu := 1, divergence := 1 })
 
 /-- Execute one decoded `SimtInstr` in lockstep across the 32 warp lanes, returning the
     post-state and its exact `SimtCostVec` increment (or `none` on SRAM bounds / barrier fault). -/
@@ -1044,6 +1130,30 @@ def execSimtInstr (s : WarpState) (i : SimtInstr) : Option (WarpState × SimtCos
             { alu := 1, divergence := divC })
   | .SHALT =>
     some ({ s with halted := true, pc := pc4 }, { sync := 1 })
+  | .SBRA_LT rs1 rs2 imm =>
+    execSimtBranch s (fun l => BitVec.ult ((s.lanes l).get rs1) ((s.lanes l).get rs2)) imm
+  | .SBRA_NE rs1 rs2 imm =>
+    execSimtBranch s (fun l => (s.lanes l).get rs1 != (s.lanes l).get rs2) imm
+  | .SJMP imm =>
+    some ({ s with pc := s.pc + BitVec.signExtend 64 imm }, { alu := 1, divergence := divC })
+  | .SJOIN =>
+    match s.reconvStack with
+    | [] =>
+      some ({ s with pc := pc4 }, { alu := 1, divergence := divC })
+    | entry :: rest =>
+      if entry.elseMask != 0#32 then
+        let nextEntry : ReconvEntry := { entry with elseMask := 0#32 }
+        some ({ s with
+                  pc := entry.elsePc
+                  activeMask := entry.elseMask
+                  reconvStack := nextEntry :: rest },
+              { alu := 1, divergence := divergencePenalty entry.elseMask })
+      else
+        some ({ s with
+                  pc := pc4
+                  activeMask := entry.resumeMask
+                  reconvStack := rest },
+              { alu := 1, divergence := divergencePenalty entry.resumeMask })
 
 /-- Single deterministic lockstep warp step: fetch 32-bit word at `s.pc`, decode,
     execute across active lanes, and accumulate `SimtCostVec`. -/
@@ -1097,24 +1207,34 @@ theorem stepWarpN_trans {m n : Nat} {s s1 s2 : WarpState}
 theorem execSimtInstr_cost {s s' : WarpState} {i : SimtInstr} {dc : SimtCostVec}
     (h : execSimtInstr s i = some (s', dc)) :
     s'.cost = s.cost := by
-  cases i <;> simp only [execSimtInstr, barSync, WarpState.writeActiveReg] at h
+  cases i <;> simp only [execSimtInstr, execSimtBranch, barSync, WarpState.writeActiveReg] at h
   all_goals
     first
     | (cases h; rfl)
     | (split at h
        · first | (cases h; rfl) | cases h
-       · first | (cases h; rfl) | cases h)
+       · first
+         | (cases h; rfl)
+         | cases h
+         | (split at h
+            · first | (cases h; rfl) | cases h
+            · first | (cases h; rfl) | cases h))
 
 theorem execSimtInstr_code {s s' : WarpState} {i : SimtInstr} {dc : SimtCostVec}
     (h : execSimtInstr s i = some (s', dc)) :
     s'.code = s.code := by
-  cases i <;> simp only [execSimtInstr, barSync, WarpState.writeActiveReg] at h
+  cases i <;> simp only [execSimtInstr, execSimtBranch, barSync, WarpState.writeActiveReg] at h
   all_goals
     first
     | (cases h; rfl)
     | (split at h
        · first | (cases h; rfl) | cases h
-       · first | (cases h; rfl) | cases h)
+       · first
+         | (cases h; rfl)
+         | cases h
+         | (split at h
+            · first | (cases h; rfl) | cases h
+            · first | (cases h; rfl) | cases h))
 
 theorem stepWarp_cost_le {s s' : WarpState} (h : stepWarp s = some s') :
     s.cost.le s'.cost := by
@@ -1366,6 +1486,7 @@ private theorem step_butterflyStage (s : WarpState) (delta : BitVec 5)
       s'.halted = false ∧
       s'.activeMask = allLanesMask ∧
       s'.maskStack = s.maskStack ∧
+      s'.reconvStack = s.reconvStack ∧
       s'.sram = s.sram ∧
       s'.code = s.code ∧
       s'.pc = s.pc + 8#64 ∧
@@ -1391,7 +1512,7 @@ private theorem step_butterflyStage (s : WarpState) (delta : BitVec 5)
   have hs2 : stepWarp s1 = some s2 := by
     rw [stepWarp_encode s1 (.SADD .x10 .x10 .x11) hs1_nh hs1_code]
     simp [execSimtInstr, hs1_mask, WarpState.writeActiveReg, s2]
-  refine ⟨s2, ?_, hs1_nh, hs1_mask, rfl, rfl, rfl, ?_, rfl, rfl, ?_, ?_⟩
+  refine ⟨s2, ?_, hs1_nh, hs1_mask, rfl, rfl, rfl, rfl, ?_, rfl, rfl, ?_, ?_⟩
   · simp [stepWarpN, hs1, hs2]
   · change s.pc + 4#64 + 4#64 = s.pc + 8#64
     rw [BitVec.add_assoc]; rfl
@@ -1466,7 +1587,7 @@ theorem simt_warp_reduction_equiv (base : Word) (vals : LaneId → Word) :
     change s0.code base = _; rw [hpc0]; exact hc 0 (by omega)
   have hc1 : s0.code (s0.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
     exact hc 1 (by omega)
-  obtain ⟨s1, hs1, hnh1, hm1, hms1, _, hcd1, hpc1, hbe1, _, hcost1, hv1⟩ :=
+  obtain ⟨s1, hs1, hnh1, hm1, hms1, hrs1, _, hcd1, hpc1, hbe1, _, hcost1, hv1⟩ :=
     step_butterflyStage s0 1#5 rfl rfl hc0 hc1
   -- Stage 1: delta = 2#5 (steps 2..3)
   have hpc1' : s1.pc = base + 8#64 := hpc1
@@ -1474,7 +1595,7 @@ theorem simt_warp_reduction_equiv (base : Word) (vals : LaneId → Word) :
     rw [hcd1, hpc1']; exact hc 2 (by omega)
   have hc3 : s1.code (s1.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
     rw [hcd1, hpc1', hadd 8 4]; exact hc 3 (by omega)
-  obtain ⟨s2, hs2, hnh2, hm2, hms2, _, hcd2, hpc2, hbe2, _, hcost2, hv2⟩ :=
+  obtain ⟨s2, hs2, hnh2, hm2, hms2, hrs2, _, hcd2, hpc2, hbe2, _, hcost2, hv2⟩ :=
     step_butterflyStage s1 2#5 hnh1 hm1 hc2 hc3
   -- Stage 2: delta = 4#5 (steps 4..5)
   have hpc2' : s2.pc = base + 16#64 := by rw [hpc2, hpc1', hadd 8 8]
@@ -1482,7 +1603,7 @@ theorem simt_warp_reduction_equiv (base : Word) (vals : LaneId → Word) :
     rw [hcd2, hcd1, hpc2']; exact hc 4 (by omega)
   have hc5 : s2.code (s2.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
     rw [hcd2, hcd1, hpc2', hadd 16 4]; exact hc 5 (by omega)
-  obtain ⟨s3, hs3, hnh3, hm3, hms3, _, hcd3, hpc3, hbe3, _, hcost3, hv3⟩ :=
+  obtain ⟨s3, hs3, hnh3, hm3, hms3, hrs3, _, hcd3, hpc3, hbe3, _, hcost3, hv3⟩ :=
     step_butterflyStage s2 4#5 hnh2 hm2 hc4 hc5
   -- Stage 3: delta = 8#5 (steps 6..7)
   have hpc3' : s3.pc = base + 24#64 := by rw [hpc3, hpc2', hadd 16 8]
@@ -1490,7 +1611,7 @@ theorem simt_warp_reduction_equiv (base : Word) (vals : LaneId → Word) :
     rw [hcd3, hcd2, hcd1, hpc3']; exact hc 6 (by omega)
   have hc7 : s3.code (s3.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
     rw [hcd3, hcd2, hcd1, hpc3', hadd 24 4]; exact hc 7 (by omega)
-  obtain ⟨s4, hs4, hnh4, hm4, hms4, _, hcd4, hpc4, hbe4, _, hcost4, hv4⟩ :=
+  obtain ⟨s4, hs4, hnh4, hm4, hms4, hrs4, _, hcd4, hpc4, hbe4, _, hcost4, hv4⟩ :=
     step_butterflyStage s3 8#5 hnh3 hm3 hc6 hc7
   -- Stage 4: delta = 16#5 (steps 8..9)
   have hpc4' : s4.pc = base + 32#64 := by rw [hpc4, hpc3', hadd 24 8]
@@ -1498,19 +1619,20 @@ theorem simt_warp_reduction_equiv (base : Word) (vals : LaneId → Word) :
     rw [hcd4, hcd3, hcd2, hcd1, hpc4']; exact hc 8 (by omega)
   have hc9 : s4.code (s4.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
     rw [hcd4, hcd3, hcd2, hcd1, hpc4', hadd 32 4]; exact hc 9 (by omega)
-  obtain ⟨s5, hs5, hnh5, hm5, hms5, _, hcd5, hpc5, hbe5, _, hcost5, hv5⟩ :=
+  obtain ⟨s5, hs5, hnh5, hm5, hms5, hrs5, _, hcd5, hpc5, hbe5, _, hcost5, hv5⟩ :=
     step_butterflyStage s4 16#5 hnh4 hm4 hc8 hc9
   -- Final BAR_SYNC 0#5 (step 10)
   have hpc5' : s5.pc = base + 40#64 := by rw [hpc5, hpc4', hadd 32 8]
   have hc10 : s5.code s5.pc = some (encodeSimt (.BAR_SYNC 0#5)) := by
     rw [hcd5, hcd4, hcd3, hcd2, hcd1, hpc5']; exact hc 10 (by omega)
   have hms5' : s5.maskStack = [] := by rw [hms5, hms4, hms3, hms2, hms1]; rfl
+  have hrs5' : s5.reconvStack = [] := by rw [hrs5, hrs4, hrs3, hrs2, hrs1]; rfl
   have hbar : stepWarp s5 = some
       { s5 with pc := s5.pc + 4#64, barrierEpoch := s5.barrierEpoch + 1,
                 barrierLog := 0#5 :: s5.barrierLog,
                 cost := s5.cost + { sync := 1 } } := by
     rw [stepWarp_encode s5 (.BAR_SYNC 0#5) hnh5 hc10]
-    simp [execSimtInstr, barSync, hms5', hm5]
+    simp [execSimtInstr, barSync, hms5', hrs5', hm5]
   -- Combine all 11 steps
   have hstep10 : stepWarpN 10 s0 = some s5 :=
     stepWarpN_trans (stepWarpN_trans (stepWarpN_trans (stepWarpN_trans hs1 hs2) hs3) hs4) hs5
@@ -1576,13 +1698,18 @@ theorem execSimtInstr_preserves_inactive_lane {s s' : WarpState} {i : SimtInstr}
     (h : execSimtInstr s i = some (s', dc)) (l : LaneId)
     (hinact : laneActive s.activeMask l = false) :
     s'.lanes l = s.lanes l := by
-  cases i <;> dsimp only [execSimtInstr, barSync, WarpState.writeActiveReg] at h
+  cases i <;> dsimp only [execSimtInstr, execSimtBranch, barSync, WarpState.writeActiveReg] at h
   all_goals
     first
     | (cases h; first | rfl | simp [hinact])
     | (split at h
        · first | (cases h; first | rfl | simp [hinact]) | cases h
-       · first | (cases h; first | rfl | simp [hinact]) | cases h)
+       · first
+         | (cases h; first | rfl | simp [hinact])
+         | cases h
+         | (split at h
+            · first | (cases h; first | rfl | simp [hinact]) | cases h
+            · first | (cases h; first | rfl | simp [hinact]) | cases h))
 
 /-- **Predicated Divergence Safety (`setMaskLt_preserves_inactive_lane_regs`):**
     Executing `SET_MASK_LT rs1 rs2` disables every lane `l` failing `rs1 <u rs2`
@@ -1777,48 +1904,49 @@ theorem simt_sram_load_and_reduce_equiv (pcBase : Word) (baseWord : Nat) (sram :
   have hc4 : s3.code (s3.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
     rw [hcd3]; change s0.code (pcBase + 12#64 + 4#64) = _; rw [hadd 12 4]
     exact hc 4 (by omega) (.SADD .x10 .x10 .x11) rfl
-  obtain ⟨t1, ht1, hnh1, hm1, hms1, _, hcdt1, hpct1, hbet1, hbl1, hcostt1, hvt1⟩ :=
+  obtain ⟨t1, ht1, hnh1, hm1, hms1, hrs1, _, hcdt1, hpct1, hbet1, hbl1, hcostt1, hvt1⟩ :=
     step_butterflyStage s3 1#5 rfl rfl hc3 hc4
   have hpct1' : t1.pc = pcBase + 20#64 := by rw [hpct1]; exact hadd 12 8
   have hc5 : t1.code t1.pc = some (encodeSimt (.SHFL_XOR .x11 .x10 2#5)) := by
     rw [hcdt1, hcd3, hpct1']; exact hc 5 (by omega) (.SHFL_XOR .x11 .x10 2#5) rfl
   have hc6 : t1.code (t1.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
     rw [hcdt1, hcd3, hpct1', hadd 20 4]; exact hc 6 (by omega) (.SADD .x10 .x10 .x11) rfl
-  obtain ⟨t2, ht2, hnh2, hm2, hms2, _, hcdt2, hpct2, hbet2, hbl2, hcostt2, hvt2⟩ :=
+  obtain ⟨t2, ht2, hnh2, hm2, hms2, hrs2, _, hcdt2, hpct2, hbet2, hbl2, hcostt2, hvt2⟩ :=
     step_butterflyStage t1 2#5 hnh1 hm1 hc5 hc6
   have hpct2' : t2.pc = pcBase + 28#64 := by rw [hpct2, hpct1', hadd 20 8]
   have hc7 : t2.code t2.pc = some (encodeSimt (.SHFL_XOR .x11 .x10 4#5)) := by
     rw [hcdt2, hcdt1, hcd3, hpct2']; exact hc 7 (by omega) (.SHFL_XOR .x11 .x10 4#5) rfl
   have hc8 : t2.code (t2.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
     rw [hcdt2, hcdt1, hcd3, hpct2', hadd 28 4]; exact hc 8 (by omega) (.SADD .x10 .x10 .x11) rfl
-  obtain ⟨t3, ht3, hnh3, hm3, hms3, _, hcdt3, hpct3, hbet3, hbl3, hcostt3, hvt3⟩ :=
+  obtain ⟨t3, ht3, hnh3, hm3, hms3, hrs3, _, hcdt3, hpct3, hbet3, hbl3, hcostt3, hvt3⟩ :=
     step_butterflyStage t2 4#5 hnh2 hm2 hc7 hc8
   have hpct3' : t3.pc = pcBase + 36#64 := by rw [hpct3, hpct2', hadd 28 8]
   have hc9 : t3.code t3.pc = some (encodeSimt (.SHFL_XOR .x11 .x10 8#5)) := by
     rw [hcdt3, hcdt2, hcdt1, hcd3, hpct3']; exact hc 9 (by omega) (.SHFL_XOR .x11 .x10 8#5) rfl
   have hc10 : t3.code (t3.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
     rw [hcdt3, hcdt2, hcdt1, hcd3, hpct3', hadd 36 4]; exact hc 10 (by omega) (.SADD .x10 .x10 .x11) rfl
-  obtain ⟨t4, ht4, hnh4, hm4, hms4, _, hcdt4, hpct4, hbet4, hbl4, hcostt4, hvt4⟩ :=
+  obtain ⟨t4, ht4, hnh4, hm4, hms4, hrs4, _, hcdt4, hpct4, hbet4, hbl4, hcostt4, hvt4⟩ :=
     step_butterflyStage t3 8#5 hnh3 hm3 hc9 hc10
   have hpct4' : t4.pc = pcBase + 44#64 := by rw [hpct4, hpct3', hadd 36 8]
   have hc11 : t4.code t4.pc = some (encodeSimt (.SHFL_XOR .x11 .x10 16#5)) := by
     rw [hcdt4, hcdt3, hcdt2, hcdt1, hcd3, hpct4']; exact hc 11 (by omega) (.SHFL_XOR .x11 .x10 16#5) rfl
   have hc12 : t4.code (t4.pc + 4#64) = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
     rw [hcdt4, hcdt3, hcdt2, hcdt1, hcd3, hpct4', hadd 44 4]; exact hc 12 (by omega) (.SADD .x10 .x10 .x11) rfl
-  obtain ⟨t5, ht5, hnh5, hm5, hms5, _, hcdt5, hpct5, hbet5, hbl5, hcostt5, hvt5⟩ :=
+  obtain ⟨t5, ht5, hnh5, hm5, hms5, hrs5, _, hcdt5, hpct5, hbet5, hbl5, hcostt5, hvt5⟩ :=
     step_butterflyStage t4 16#5 hnh4 hm4 hc11 hc12
   -- Step 13: BAR_SYNC 0#5
   have hpct5' : t5.pc = pcBase + 52#64 := by rw [hpct5, hpct4', hadd 44 8]
   have hc13 : t5.code t5.pc = some (encodeSimt (.BAR_SYNC 0#5)) := by
     rw [hcdt5, hcdt4, hcdt3, hcdt2, hcdt1, hcd3, hpct5']; exact hc 13 (by omega) (.BAR_SYNC 0#5) rfl
   have hms5' : t5.maskStack = [] := by rw [hms5, hms4, hms3, hms2, hms1]; rfl
+  have hrs5' : t5.reconvStack = [] := by rw [hrs5, hrs4, hrs3, hrs2, hrs1]; rfl
   have hblog : t5.barrierLog = [] := by rw [hbl5, hbl4, hbl3, hbl2, hbl1]; rfl
   have hbar : stepWarp t5 = some
       { t5 with pc := t5.pc + 4#64, barrierEpoch := t5.barrierEpoch + 1,
                 barrierLog := 0#5 :: t5.barrierLog,
                 cost := t5.cost + { sync := 1 } } := by
     rw [stepWarp_encode t5 (.BAR_SYNC 0#5) hnh5 hc13]
-    simp [execSimtInstr, barSync, hms5', hm5]
+    simp [execSimtInstr, barSync, hms5', hrs5', hm5]
   -- Chain all 14 steps
   have hload3 : stepWarpN 3 s0 = some s3 := by
     simp [stepWarpN, hs1, hs2, hs3]
@@ -1888,5 +2016,605 @@ theorem simt_sram_broadcast_one_cycle (s : WarpState) (rd rsBase : Reg) (addr0 :
     simp only [haddrL, hmask, hok, hcyc, divergencePenalty, beq_self_eq_true, ↓reduceIte]
   · intro hrd l
     simp [WarpState.writeActiveReg, hmask, RegFile.get_set_same _ rd _ hrd]
+
+/-! ## Turing-Complete SIMT Control Flow: Divergent Branch + IPDOM Reconvergence & Backward Loops -/
+
+/-- Divergent `if (lane < 16) x10 := 10 else x10 := 20; SJOIN; BAR_SYNC 0` warp program:
+    - `[0]` (+0):  `SLANEID x1`
+    - `[1]` (+4):  `SADDI x2, x0, 16`
+    - `[2]` (+8):  `SBRA_LT x1, x2, +12` (taken -> `+20`, fallthrough -> `+12`)
+    - `[3]` (+12): `SADDI x10, x0, 20`   (else branch)
+    - `[4]` (+16): `SJMP +8`             (jump to `SJOIN` at `+24`)
+    - `[5]` (+20): `SADDI x10, x0, 10`   (then branch)
+    - `[6]` (+24): `SJOIN`               (hardware IPDOM reconvergence point)
+    - `[7]` (+28): `BAR_SYNC 0`          (succeeds iff warp fully reconverged!) -/
+def divBranchInstrs : List SimtInstr :=
+  [ .SLANEID .x1
+  , .SADDI   .x2 .x0 16#12
+  , .SBRA_LT .x1 .x2 12#12
+  , .SADDI   .x10 .x0 20#12
+  , .SJMP    8#12
+  , .SADDI   .x10 .x0 10#12
+  , .SJOIN
+  , .BAR_SYNC 0#5 ]
+
+def divBranchWords : List InstWord :=
+  divBranchInstrs.map encodeSimt
+
+def initDivBranchState (base : Word) : WarpState :=
+  { lanes        := fun _ => RegFile.zero
+    activeMask   := allLanesMask
+    maskStack    := []
+    reconvStack  := []
+    sram         := SharedSram.zero
+    code         := loadWords base divBranchWords
+    pc           := base
+    barrierEpoch := 0
+    barrierLog   := []
+    halted       := false
+    cost         := SimtCostVec.zero }
+
+private theorem code_divBranch_at (base : Word) (k : Nat) (hk : k < 8) (instr : SimtInstr)
+    (heq : divBranchInstrs[k]'(by have : divBranchInstrs.length = 8 := rfl; omega) = instr) :
+    loadWords base divBranchWords (base + BitVec.ofNat 64 (4 * k)) = some (encodeSimt instr) := by
+  have hlen : divBranchInstrs.length = 8 := rfl
+  rw [← heq, loadWords_at base divBranchWords k (by omega)]
+  unfold divBranchWords
+  rw [List.getElem?_eq_getElem (by simp [hlen]; omega)]
+  simp
+
+private def halfLowMask : PredMask := 0x0000ffff#32
+private def halfHighMask : PredMask := 0xffff0000#32
+
+private theorem laneActive_halfLowMask (l : LaneId) :
+    laneActive halfLowMask l = decide (l.val < 16) := by
+  have hlt : l.val < 32 := l.isLt
+  unfold laneActive halfLowMask
+  generalize l.val = k at hlt ⊢
+  match k with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15
+  | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 => decide
+  | _ + 32 => omega
+
+private theorem laneActive_halfHighMask (l : LaneId) :
+    laneActive halfHighMask l = decide (16 ≤ l.val) := by
+  have hlt : l.val < 32 := l.isLt
+  unfold laneActive halfHighMask
+  generalize l.val = k at hlt ⊢
+  match k with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15
+  | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 => decide
+  | _ + 32 => omega
+
+private theorem stepWarpN_cons {n : Nat} {s s1 s2 : WarpState}
+    (h1 : stepWarp s = some s1) (h2 : stepWarpN n s1 = some s2) :
+    stepWarpN (n + 1) s = some s2 := by
+  unfold stepWarpN; rw [h1]; exact h2
+
+private def mkDivState (base : Word) (lanes : LaneId → RegFile) (mask : PredMask)
+    (rs : List ReconvEntry) (pc : Word) (be : Nat) (bl : List (BitVec 5))
+    (c : SimtCostVec) : WarpState :=
+  { lanes := lanes, activeMask := mask, maskStack := [], reconvStack := rs,
+    sram := SharedSram.zero, code := loadWords base divBranchWords,
+    pc := pc, barrierEpoch := be, barrierLog := bl, halted := false, cost := c }
+
+/-- **SIMT Divergent Branch & Hardware IPDOM Reconvergence Theorem (`simt_divergent_branch_reconverges`):**
+    Executing `divBranchWords` from ANY base PC `base` for `9` steps:
+    1. Splits the 32-lane warp at `SBRA_LT x1, x2, +12` into `halfLowMask` (`0x0000ffff`, lanes `0..15`)
+       and pushes `elseMask = halfHighMask` (`0xffff0000`, lanes `16..31`) onto `reconvStack`,
+    2. Runs the `then` branch (`x10 := 10`) strictly on lanes `0..15`,
+    3. Hits `SJOIN`, flips active mask to `halfHighMask` (`16..31`) and jumps to the `else` branch,
+    4. Runs the `else` branch (`x10 := 20`) strictly on lanes `16..31` and `SJMP`s to `SJOIN`,
+    5. Reconverges at `SJOIN` back to `activeMask = allLanesMask` with `reconvStack = []`,
+    6. Executes `BAR_SYNC 0` cleanly (`barrierEpoch = 1`), and
+    7. Leaves EVERY lane `l` with `(sFinal.lanes l).get .x10 = if l.val < 16 then 10#64 else 20#64`! -/
+theorem simt_divergent_branch_reconverges (base : Word) :
+    ∃ sFinal : WarpState,
+      stepWarpN 9 (initDivBranchState base) = some sFinal ∧
+      sFinal.activeMask = allLanesMask ∧
+      sFinal.reconvStack = [] ∧
+      sFinal.barrierEpoch = 1 ∧
+      (∀ l : LaneId, (sFinal.lanes l).get .x10 = if l.val < 16 then 10#64 else 20#64) ∧
+      0 < sFinal.cost.divergence := by
+  have hadd : ∀ a b : Nat, base + BitVec.ofNat 64 a + BitVec.ofNat 64 b =
+      base + BitVec.ofNat 64 (a + b) := by
+    intro a b; rw [BitVec.add_assoc]; congr 1
+    apply BitVec.eq_of_toNat_eq; simp [BitVec.toNat_add, BitVec.toNat_ofNat]
+  let l0 : LaneId → RegFile := fun _ => RegFile.zero
+  let l1 : LaneId → RegFile := fun l =>
+    if laneActive allLanesMask l then (l0 l).set .x1 (BitVec.ofNat 64 l.val) else l0 l
+  let l2 : LaneId → RegFile := fun l =>
+    if laneActive allLanesMask l then (l1 l).set .x2 16#64 else l1 l
+  let l4 : LaneId → RegFile := fun l =>
+    if laneActive halfLowMask l then (l2 l).set .x10 10#64 else l2 l
+  let l6 : LaneId → RegFile := fun l =>
+    if laneActive halfHighMask l then (l4 l).set .x10 20#64 else l4 l
+  let entry0 : ReconvEntry :=
+    { resumeMask := allLanesMask, elseMask := halfHighMask, elsePc := base + 12#64 }
+  let entry1 : ReconvEntry :=
+    { resumeMask := allLanesMask, elseMask := 0#32, elsePc := base + 12#64 }
+  let s0 := initDivBranchState base
+  let s1 := mkDivState base l1 allLanesMask [] (base + 4#64) 0 [] { alu := 1 }
+  let s2 := mkDivState base l2 allLanesMask [] (base + 8#64) 0 [] { alu := 2 }
+  let s3 := mkDivState base l2 halfLowMask [entry0] (base + 20#64) 0 [] { alu := 3, divergence := 1 }
+  let s4 := mkDivState base l4 halfLowMask [entry0] (base + 24#64) 0 [] { alu := 4, divergence := 2 }
+  let s5 := mkDivState base l4 halfHighMask [entry1] (base + 12#64) 0 [] { alu := 5, divergence := 3 }
+  let s6 := mkDivState base l6 halfHighMask [entry1] (base + 16#64) 0 [] { alu := 6, divergence := 4 }
+  let s7 := mkDivState base l6 halfHighMask [entry1] (base + 24#64) 0 [] { alu := 7, divergence := 5 }
+  let s8 := mkDivState base l6 allLanesMask [] (base + 28#64) 0 [] { alu := 8, divergence := 5 }
+  let s9 := mkDivState base l6 allLanesMask [] (base + 32#64) 1 [0#5] { alu := 8, sync := 1, divergence := 5 }
+  -- Step 0: SLANEID x1 at base + 0
+  have hc0 : s0.code s0.pc = some (encodeSimt (.SLANEID .x1)) := by
+    have h := code_divBranch_at base 0 (by omega) (.SLANEID .x1) rfl
+    have h0 : base + BitVec.ofNat 64 (4 * 0) = base := by simp
+    rwa [h0] at h
+  have hs1 : stepWarp s0 = some s1 := by
+    rw [stepWarp_encode s0 (.SLANEID .x1) rfl hc0]; rfl
+  -- Step 1: SADDI x2, x0, 16 at base + 4
+  have hc1 : s1.code s1.pc = some (encodeSimt (.SADDI .x2 .x0 16#12)) :=
+    code_divBranch_at base 1 (by omega) (.SADDI .x2 .x0 16#12) rfl
+  have hs2 : stepWarp s1 = some s2 := by
+    rw [stepWarp_encode s1 (.SADDI .x2 .x0 16#12) rfl hc1]
+    have hse16 : BitVec.signExtend 64 16#12 = 16#64 := by decide
+    have hfun : (fun l : LaneId => (l1 l).get .x0 + BitVec.signExtend 64 16#12) = (fun _ => 16#64) := by
+      funext l; rw [RegFile.get_x0, hse16]; decide
+    dsimp only [execSimtInstr, s1, mkDivState]
+    rw [hfun, hadd 4 4]; rfl
+  -- Step 2: SBRA_LT x1, x2, +12 at base + 8 (diverges!)
+  have hc2 : s2.code s2.pc = some (encodeSimt (.SBRA_LT .x1 .x2 12#12)) :=
+    code_divBranch_at base 2 (by omega) (.SBRA_LT .x1 .x2 12#12) rfl
+  have htaken : buildMask (fun l => laneActive allLanesMask l &&
+      BitVec.ult ((l2 l).get .x1) ((l2 l).get .x2)) = halfLowMask := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    change laneActive (buildMask (fun l => laneActive allLanesMask l &&
+      BitVec.ult ((l2 l).get .x1) ((l2 l).get .x2))) ⟨i, hi⟩ = laneActive halfLowMask ⟨i, hi⟩
+    rw [laneActive_buildMask, laneActive_halfLowMask]
+    have hx1 : (Reg.x1 : Reg) ≠ .x0 := by decide
+    have hx2 : (Reg.x2 : Reg) ≠ .x0 := by decide
+    have hne : (Reg.x1 : Reg) ≠ .x2 := by decide
+    simp only [laneActive_allLanesMask, Bool.true_and, l2, l1, ↓reduceIte,
+      RegFile.get_set_ne _ .x2 .x1 _ hne,
+      RegFile.get_set_same _ .x1 _ hx1, RegFile.get_set_same _ .x2 _ hx2]
+    simp only [BitVec.ult, BitVec.toNat_ofNat]
+    have hi64 : i < 2 ^ 64 := by omega
+    rw [Nat.mod_eq_of_lt hi64]
+  have hfall : allLanesMask &&& ~~~halfLowMask = halfHighMask := by decide
+  have hs3 : stepWarp s2 = some s3 := by
+    rw [stepWarp_encode s2 (.SBRA_LT .x1 .x2 12#12) rfl hc2]
+    have hse12 : BitVec.signExtend 64 12#12 = 12#64 := by decide
+    dsimp only [execSimtInstr, execSimtBranch, s2, mkDivState]
+    rw [htaken, hfall, hse12, hadd 8 4, hadd 8 12]; rfl
+  -- Step 3: SADDI x10, x0, 10 at base + 20 (activeMask = halfLowMask)
+  have hc3 : s3.code s3.pc = some (encodeSimt (.SADDI .x10 .x0 10#12)) :=
+    code_divBranch_at base 5 (by omega) (.SADDI .x10 .x0 10#12) rfl
+  have hs4 : stepWarp s3 = some s4 := by
+    rw [stepWarp_encode s3 (.SADDI .x10 .x0 10#12) rfl hc3]
+    have hse10 : BitVec.signExtend 64 10#12 = 10#64 := by decide
+    have hfun : (fun l : LaneId => (l2 l).get .x0 + BitVec.signExtend 64 10#12) = (fun _ => 10#64) := by
+      funext l; rw [RegFile.get_x0, hse10]; decide
+    dsimp only [execSimtInstr, s3, mkDivState]
+    rw [hfun, hadd 20 4]; rfl
+  -- Step 4: SJOIN at base + 24 (switches to elseMask = halfHighMask, pc = base + 12)
+  have hc4 : s4.code s4.pc = some (encodeSimt .SJOIN) :=
+    code_divBranch_at base 6 (by omega) .SJOIN rfl
+  have hs5 : stepWarp s4 = some s5 := by
+    rw [stepWarp_encode s4 .SJOIN rfl hc4]; rfl
+  -- Step 5: SADDI x10, x0, 20 at base + 12 (activeMask = halfHighMask)
+  have hc5 : s5.code s5.pc = some (encodeSimt (.SADDI .x10 .x0 20#12)) :=
+    code_divBranch_at base 3 (by omega) (.SADDI .x10 .x0 20#12) rfl
+  have hs6 : stepWarp s5 = some s6 := by
+    rw [stepWarp_encode s5 (.SADDI .x10 .x0 20#12) rfl hc5]
+    have hse20 : BitVec.signExtend 64 20#12 = 20#64 := by decide
+    have hfun : (fun l : LaneId => (l4 l).get .x0 + BitVec.signExtend 64 20#12) = (fun _ => 20#64) := by
+      funext l; rw [RegFile.get_x0, hse20]; decide
+    dsimp only [execSimtInstr, s5, mkDivState]
+    rw [hfun, hadd 12 4]; rfl
+  -- Step 6: SJMP +8 at base + 16 -> base + 24
+  have hc6 : s6.code s6.pc = some (encodeSimt (.SJMP 8#12)) :=
+    code_divBranch_at base 4 (by omega) (.SJMP 8#12) rfl
+  have hs7 : stepWarp s6 = some s7 := by
+    rw [stepWarp_encode s6 (.SJMP 8#12) rfl hc6]
+    have hse8 : BitVec.signExtend 64 8#12 = 8#64 := by decide
+    dsimp only [execSimtInstr, s6, mkDivState]
+    rw [hse8, hadd 16 8]; rfl
+  -- Step 7: SJOIN at base + 24 (reconverges to allLanesMask, reconvStack := [], pc = base + 28)
+  have hc7 : s7.code s7.pc = some (encodeSimt .SJOIN) :=
+    code_divBranch_at base 6 (by omega) .SJOIN rfl
+  have hs8 : stepWarp s7 = some s8 := by
+    rw [stepWarp_encode s7 .SJOIN rfl hc7]
+    dsimp only [execSimtInstr, s7, mkDivState]
+    rw [hadd 24 4]; rfl
+  -- Step 8: BAR_SYNC 0 at base + 28 (succeeds because fully reconverged!)
+  have hc8 : s8.code s8.pc = some (encodeSimt (.BAR_SYNC 0#5)) :=
+    code_divBranch_at base 7 (by omega) (.BAR_SYNC 0#5) rfl
+  have hs9 : stepWarp s8 = some s9 := by
+    rw [stepWarp_encode s8 (.BAR_SYNC 0#5) rfl hc8]
+    dsimp only [execSimtInstr, barSync, s8, mkDivState]
+    rw [hadd 28 4]; rfl
+  have hrun9 : stepWarpN 9 s0 = some s9 :=
+    stepWarpN_cons hs1 (stepWarpN_cons hs2 (stepWarpN_cons hs3
+      (stepWarpN_cons hs4 (stepWarpN_cons hs5 (stepWarpN_cons hs6
+        (stepWarpN_cons hs7 (stepWarpN_cons hs8 (stepWarpN_cons hs9 rfl))))))))
+  refine ⟨s9, hrun9, rfl, rfl, rfl, ?_, Nat.zero_lt_succ 4⟩
+  intro l
+  have hx10 : (Reg.x10 : Reg) ≠ .x0 := by decide
+  dsimp only [s9, mkDivState, l6, l4]
+  rw [laneActive_halfHighMask l, laneActive_halfLowMask l]
+  by_cases hlt : l.val < 16
+  · have hge : ¬ (16 ≤ l.val) := by omega
+    simp [hlt, hge, RegFile.get_set_same _ .x10 _ hx10]
+  · have hge : 16 ≤ l.val := by omega
+    simp [hlt, hge, RegFile.get_set_same _ .x10 _ hx10]
+
+/-- Exact triangular sum `∑_{i=1}^{N} i` modulo `2^64`. -/
+def triSum64 : Nat → Word
+  | 0     => 0#64
+  | n + 1 => triSum64 n + BitVec.ofNat 64 (n + 1)
+
+/-- 6-instruction backward-branching SIMT loop computing `x10 := ∑_{i=1}^{x11} i (mod 2^64)`
+    across all 32 warp lanes (proving genuine backward-loop Turing completeness):
+    - `[0]` (+0):  `SBRA_NE x11, x0, +8`  (if `cnt != 0` enter loop at `+8`)
+    - `[1]` (+4):  `SHALT`                (zero iterations done)
+    - `[2]` (+8):  `SADD x10, x10, x11`   (`acc += cnt`)
+    - `[3]` (+12): `SADDI x11, x11, -1`   (`cnt -= 1`)
+    - `[4]` (+16): `SBRA_NE x11, x0, -8`  (if `cnt != 0` loop back to `+8`)
+    - `[5]` (+20): `SHALT`                (halt with exact sum in `x10`) -/
+def loopSumInstrs : List SimtInstr :=
+  [ .SBRA_NE .x11 .x0 8#12
+  , .SHALT
+  , .SADD    .x10 .x10 .x11
+  , .SADDI   .x11 .x11 0xfff#12
+  , .SBRA_NE .x11 .x0 0xff8#12
+  , .SHALT ]
+
+def loopSumWords : List InstWord :=
+  loopSumInstrs.map encodeSimt
+
+def initLoopSumState (base : Word) (N : Nat) : WarpState :=
+  { lanes        := fun _ => (RegFile.zero.set .x10 0#64).set .x11 (BitVec.ofNat 64 N)
+    activeMask   := allLanesMask
+    maskStack    := []
+    reconvStack  := []
+    sram         := SharedSram.zero
+    code         := loadWords base loopSumWords
+    pc           := base
+    barrierEpoch := 0
+    barrierLog   := []
+    halted       := false
+    cost         := SimtCostVec.zero }
+
+private theorem code_loopSum_at (base : Word) (k : Nat) (hk : k < 6) (instr : SimtInstr)
+    (heq : loopSumInstrs[k]'(by have : loopSumInstrs.length = 6 := rfl; omega) = instr) :
+    loadWords base loopSumWords (base + BitVec.ofNat 64 (4 * k)) = some (encodeSimt instr) := by
+  have hlen : loopSumInstrs.length = 6 := rfl
+  rw [← heq, loadWords_at base loopSumWords k (by omega)]
+  unfold loopSumWords
+  rw [List.getElem?_eq_getElem (by simp [hlen]; omega)]
+  simp
+
+private theorem buildMask_const_true : buildMask (fun _ => true) = allLanesMask := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  change laneActive (buildMask (fun _ => true)) ⟨i, hi⟩ = laneActive allLanesMask ⟨i, hi⟩
+  rw [laneActive_buildMask, laneActive_allLanesMask]
+
+private theorem buildMask_const_false : buildMask (fun _ => false) = 0#32 := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  change laneActive (buildMask (fun _ => false)) ⟨i, hi⟩ = BitVec.getLsbD 0#32 i
+  rw [laneActive_buildMask]; simp
+
+private theorem execSimtBranch_zero (s : WarpState) (cond : LaneId → Bool) (imm : BitVec 12)
+    (hmask : s.activeMask = allLanesMask)
+    (hz : buildMask (fun l => laneActive allLanesMask l && cond l) = 0#32) :
+    execSimtBranch s cond imm = some ({ s with pc := s.pc + 4#64 }, { alu := 1 }) := by
+  unfold execSimtBranch; dsimp only; rw [hmask, hz]; rfl
+
+private theorem execSimtBranch_all (s : WarpState) (cond : LaneId → Bool) (imm : BitVec 12)
+    (hmask : s.activeMask = allLanesMask)
+    (ha : buildMask (fun l => laneActive allLanesMask l && cond l) = allLanesMask) :
+    execSimtBranch s cond imm = some ({ s with pc := s.pc + BitVec.signExtend 64 imm }, { alu := 1 }) := by
+  unfold execSimtBranch; dsimp only; rw [hmask, ha]; rfl
+
+/-- **Turing-Complete SIMT Backward Loop Theorem (`simt_loop_sum_correct`):**
+    For EVERY `N < 2^64`, executing the 6-instruction backward-branching SIMT loop
+    `loopSumWords` for `3 * N + 2` steps starting with `x11 = N` in all 32 lanes terminates
+    halted with `(sFinal.lanes l).get .x10 = triSum64 N` and `(sFinal.lanes l).get .x11 = 0#64`
+    in EVERY lane `l : Fin 32`! -/
+theorem simt_loop_sum_correct (base : Word) (N : Nat) (hN : N < 2 ^ 64) :
+    ∃ sFinal : WarpState,
+      stepWarpN (3 * N + 2) (initLoopSumState base N) = some sFinal ∧
+      sFinal.halted = true ∧
+      sFinal.reconvStack = [] ∧
+      (∀ l : LaneId, (sFinal.lanes l).get .x10 = triSum64 N ∧ (sFinal.lanes l).get .x11 = 0#64) := by
+  have hadd : ∀ a b : Nat, base + BitVec.ofNat 64 a + BitVec.ofNat 64 b =
+      base + BitVec.ofNat 64 (a + b) := by
+    intro a b; rw [BitVec.add_assoc]; congr 1
+    apply BitVec.eq_of_toNat_eq; simp [BitVec.toNat_add, BitVec.toNat_ofNat]
+  have hse_m8 : BitVec.signExtend 64 0xff8#12 = 0xfffffffffffffff8#64 := by
+    apply BitVec.eq_of_toInt_eq
+    rw [BitVec.toInt_signExtend_of_le (by decide)]
+    have hl : (0xff8#12).toInt = (-8 : Int) := by decide
+    have hr : (0xfffffffffffffff8#64).toInt = (-8 : Int) := by
+      unfold BitVec.toInt; simp only [BitVec.toNat_ofNat]; omega
+    rw [hl, hr]
+  have hsub8 : base + 16#64 + BitVec.signExtend 64 0xff8#12 = base + 8#64 := by
+    rw [hse_m8, BitVec.add_assoc]; congr 1
+  have hse_m1 : BitVec.signExtend 64 0xfff#12 = 0xffffffffffffffff#64 := by
+    apply BitVec.eq_of_toInt_eq
+    rw [BitVec.toInt_signExtend_of_le (by decide)]
+    have hl : (0xfff#12).toInt = (-1 : Int) := by decide
+    have hr : (0xffffffffffffffff#64).toInt = (-1 : Int) := by
+      unfold BitVec.toInt; simp only [BitVec.toNat_ofNat]; omega
+    rw [hl, hr]
+  have h1m1 : BitVec.ofNat 64 1 + 0xffffffffffffffff#64 = 0#64 := by
+    apply BitVec.eq_of_toNat_eq; rfl
+  have hpred_bv : ∀ k : Nat, BitVec.ofNat 64 (k + 1) + 0xffffffffffffffff#64 = BitVec.ofNat 64 k := by
+    intro k
+    rw [BitVec.ofNat_add, BitVec.add_assoc, h1m1, BitVec.add_zero]
+  have hx10 : (Reg.x10 : Reg) ≠ .x0 := by decide
+  have hx11 : (Reg.x11 : Reg) ≠ .x0 := by decide
+  have hne : (Reg.x10 : Reg) ≠ .x11 := by decide
+  -- Inductive loop invariant from `pc = base + 8#64` with `x10 = acc`, `x11 = k + 1`:
+  have hloop : ∀ (k : Nat) (acc : Word) (s : WarpState),
+      k + 1 < 2 ^ 64 →
+      s.halted = false →
+      s.activeMask = allLanesMask →
+      s.reconvStack = [] →
+      s.code = loadWords base loopSumWords →
+      s.pc = base + 8#64 →
+      (∀ l : LaneId, (s.lanes l).get .x10 = acc ∧ (s.lanes l).get .x11 = BitVec.ofNat 64 (k + 1)) →
+      ∃ sEnd : WarpState,
+        stepWarpN (3 * (k + 1)) s = some sEnd ∧
+        sEnd.halted = false ∧
+        sEnd.activeMask = allLanesMask ∧
+        sEnd.reconvStack = [] ∧
+        sEnd.code = s.code ∧
+        sEnd.pc = base + 20#64 ∧
+        (∀ l : LaneId, (sEnd.lanes l).get .x10 = acc + triSum64 (k + 1) ∧
+                       (sEnd.lanes l).get .x11 = 0#64) := by
+    intro k
+    induction k with
+    | zero =>
+      intro acc s _ hnh hm hrs hcd hpc hregs
+      let l1 : LaneId → RegFile := fun l =>
+        if laneActive s.activeMask l then (s.lanes l).set .x10 ((s.lanes l).get .x10 + (s.lanes l).get .x11)
+        else s.lanes l
+      let l2 : LaneId → RegFile := fun l =>
+        if laneActive s.activeMask l then (l1 l).set .x11 ((l1 l).get .x11 + BitVec.signExtend 64 0xfff#12)
+        else l1 l
+      let s1 : WarpState :=
+        { lanes := l1, activeMask := s.activeMask, maskStack := s.maskStack,
+          reconvStack := s.reconvStack, sram := s.sram, code := s.code,
+          pc := base + 12#64, barrierEpoch := s.barrierEpoch, barrierLog := s.barrierLog,
+          halted := s.halted, cost := s.cost + { alu := 1 } }
+      let s2 : WarpState :=
+        { lanes := l2, activeMask := s.activeMask, maskStack := s.maskStack,
+          reconvStack := s.reconvStack, sram := s.sram, code := s.code,
+          pc := base + 16#64, barrierEpoch := s.barrierEpoch, barrierLog := s.barrierLog,
+          halted := s.halted, cost := (s.cost + { alu := 1 }) + { alu := 1 } }
+      let s3 : WarpState :=
+        { lanes := l2, activeMask := s.activeMask, maskStack := s.maskStack,
+          reconvStack := s.reconvStack, sram := s.sram, code := s.code,
+          pc := base + 20#64, barrierEpoch := s.barrierEpoch, barrierLog := s.barrierLog,
+          halted := s.halted, cost := ((s.cost + { alu := 1 }) + { alu := 1 }) + { alu := 1 } }
+      have hdiv0 : divergencePenalty s.activeMask = 0 := by rw [hm]; rfl
+      have hc2 : s.code s.pc = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
+        rw [hcd, hpc]; exact code_loopSum_at base 2 (by omega) (.SADD .x10 .x10 .x11) rfl
+      have hs1 : stepWarp s = some s1 := by
+        rw [stepWarp_encode s (.SADD .x10 .x10 .x11) hnh hc2]
+        have hpc1 : s.pc + 4#64 = base + 12#64 := by rw [hpc]; exact hadd 8 4
+        dsimp only [execSimtInstr, WarpState.writeActiveReg]
+        rw [hpc1, hdiv0]; rfl
+      have hc3 : s1.code s1.pc = some (encodeSimt (.SADDI .x11 .x11 0xfff#12)) := by
+        change s.code (base + 12#64) = _; rw [hcd]
+        exact code_loopSum_at base 3 (by omega) (.SADDI .x11 .x11 0xfff#12) rfl
+      have hs2 : stepWarp s1 = some s2 := by
+        rw [stepWarp_encode s1 (.SADDI .x11 .x11 0xfff#12) hnh hc3]
+        dsimp only [execSimtInstr, WarpState.writeActiveReg, s1]
+        rw [hadd 12 4, hdiv0]; rfl
+      have hs2_regs : ∀ l : LaneId, (l2 l).get .x10 = acc + triSum64 1 ∧ (l2 l).get .x11 = 0#64 := by
+        intro l
+        have hl := hregs l
+        constructor
+        · simp only [l2, l1, hm, laneActive_allLanesMask, ↓reduceIte,
+            RegFile.get_set_ne _ .x11 .x10 _ hne, RegFile.get_set_same _ .x10 _ hx10, hl.1, hl.2]
+          simp [triSum64]
+        · simp only [l2, l1, hm, laneActive_allLanesMask, ↓reduceIte,
+            RegFile.get_set_same _ .x11 _ hx11, RegFile.get_set_ne _ .x10 .x11 _ hne.symm,
+            hl.2, hse_m1, hpred_bv 0]
+      have hc4 : s2.code s2.pc = some (encodeSimt (.SBRA_NE .x11 .x0 0xff8#12)) := by
+        change s.code (base + 16#64) = _; rw [hcd]
+        exact code_loopSum_at base 4 (by omega) (.SBRA_NE .x11 .x0 0xff8#12) rfl
+      have hmask0 : buildMask (fun l => laneActive allLanesMask l &&
+          ((s2.lanes l).get .x11 != (s2.lanes l).get .x0)) = 0#32 := by
+        have hfun : (fun l : LaneId => laneActive allLanesMask l &&
+            ((s2.lanes l).get .x11 != (s2.lanes l).get .x0)) = (fun _ => false) := by
+          funext l; change (laneActive allLanesMask l && ((l2 l).get .x11 != (l2 l).get .x0)) = false
+          rw [(hs2_regs l).2, RegFile.get_x0]; simp
+        rw [hfun, buildMask_const_false]
+      have hs3 : stepWarp s2 = some s3 := by
+        rw [stepWarp_encode s2 (.SBRA_NE .x11 .x0 0xff8#12) hnh hc4]
+        dsimp only [execSimtInstr]
+        rw [execSimtBranch_zero s2 _ _ hm hmask0]
+        dsimp only [s2]; rw [hadd 16 4]; rfl
+      exact ⟨s3, stepWarpN_cons hs1 (stepWarpN_cons hs2 (stepWarpN_cons hs3 rfl)),
+             hnh, hm, hrs, rfl, rfl, hs2_regs⟩
+    | succ k' ih =>
+      intro acc s hklt hnh hm hrs hcd hpc hregs
+      let l1 : LaneId → RegFile := fun l =>
+        if laneActive s.activeMask l then (s.lanes l).set .x10 ((s.lanes l).get .x10 + (s.lanes l).get .x11)
+        else s.lanes l
+      let l2 : LaneId → RegFile := fun l =>
+        if laneActive s.activeMask l then (l1 l).set .x11 ((l1 l).get .x11 + BitVec.signExtend 64 0xfff#12)
+        else l1 l
+      let s1 : WarpState :=
+        { lanes := l1, activeMask := s.activeMask, maskStack := s.maskStack,
+          reconvStack := s.reconvStack, sram := s.sram, code := s.code,
+          pc := base + 12#64, barrierEpoch := s.barrierEpoch, barrierLog := s.barrierLog,
+          halted := s.halted, cost := s.cost + { alu := 1 } }
+      let s2 : WarpState :=
+        { lanes := l2, activeMask := s.activeMask, maskStack := s.maskStack,
+          reconvStack := s.reconvStack, sram := s.sram, code := s.code,
+          pc := base + 16#64, barrierEpoch := s.barrierEpoch, barrierLog := s.barrierLog,
+          halted := s.halted, cost := (s.cost + { alu := 1 }) + { alu := 1 } }
+      let s3 : WarpState :=
+        { lanes := l2, activeMask := s.activeMask, maskStack := s.maskStack,
+          reconvStack := s.reconvStack, sram := s.sram, code := s.code,
+          pc := base + 8#64, barrierEpoch := s.barrierEpoch, barrierLog := s.barrierLog,
+          halted := s.halted, cost := ((s.cost + { alu := 1 }) + { alu := 1 }) + { alu := 1 } }
+      have hdiv0 : divergencePenalty s.activeMask = 0 := by rw [hm]; rfl
+      have hc2 : s.code s.pc = some (encodeSimt (.SADD .x10 .x10 .x11)) := by
+        rw [hcd, hpc]; exact code_loopSum_at base 2 (by omega) (.SADD .x10 .x10 .x11) rfl
+      have hs1 : stepWarp s = some s1 := by
+        rw [stepWarp_encode s (.SADD .x10 .x10 .x11) hnh hc2]
+        have hpc1 : s.pc + 4#64 = base + 12#64 := by rw [hpc]; exact hadd 8 4
+        dsimp only [execSimtInstr, WarpState.writeActiveReg]
+        rw [hpc1, hdiv0]; rfl
+      have hc3 : s1.code s1.pc = some (encodeSimt (.SADDI .x11 .x11 0xfff#12)) := by
+        change s.code (base + 12#64) = _; rw [hcd]
+        exact code_loopSum_at base 3 (by omega) (.SADDI .x11 .x11 0xfff#12) rfl
+      have hs2 : stepWarp s1 = some s2 := by
+        rw [stepWarp_encode s1 (.SADDI .x11 .x11 0xfff#12) hnh hc3]
+        dsimp only [execSimtInstr, WarpState.writeActiveReg, s1]
+        rw [hadd 12 4, hdiv0]; rfl
+      have hs2_regs : ∀ l : LaneId,
+          (l2 l).get .x10 = acc + BitVec.ofNat 64 (k' + 2) ∧
+          (l2 l).get .x11 = BitVec.ofNat 64 (k' + 1) := by
+        intro l
+        have hl := hregs l
+        constructor
+        · simp only [l2, l1, hm, laneActive_allLanesMask, ↓reduceIte,
+            RegFile.get_set_ne _ .x11 .x10 _ hne, RegFile.get_set_same _ .x10 _ hx10, hl.1, hl.2]
+        · simp only [l2, l1, hm, laneActive_allLanesMask, ↓reduceIte,
+            RegFile.get_set_same _ .x11 _ hx11, RegFile.get_set_ne _ .x10 .x11 _ hne.symm,
+            hl.2, hse_m1, hpred_bv (k' + 1)]
+      have hc4 : s2.code s2.pc = some (encodeSimt (.SBRA_NE .x11 .x0 0xff8#12)) := by
+        change s.code (base + 16#64) = _; rw [hcd]
+        exact code_loopSum_at base 4 (by omega) (.SBRA_NE .x11 .x0 0xff8#12) rfl
+      have hne0 : BitVec.ofNat 64 (k' + 1) ≠ 0#64 := by
+        intro heq
+        have ht := congrArg BitVec.toNat heq
+        simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (show k' + 1 < 2 ^ 64 by omega)] at ht
+        omega
+      have hmaskAll : buildMask (fun l => laneActive allLanesMask l &&
+          ((s2.lanes l).get .x11 != (s2.lanes l).get .x0)) = allLanesMask := by
+        have hfun : (fun l : LaneId => laneActive allLanesMask l &&
+            ((s2.lanes l).get .x11 != (s2.lanes l).get .x0)) = (fun _ => true) := by
+          funext l
+          change (laneActive allLanesMask l && ((l2 l).get .x11 != (l2 l).get .x0)) = true
+          rw [(hs2_regs l).2, RegFile.get_x0, laneActive_allLanesMask, Bool.true_and]
+          simp [bne_iff_ne, hne0]
+        rw [hfun, buildMask_const_true]
+      have hs3 : stepWarp s2 = some s3 := by
+        rw [stepWarp_encode s2 (.SBRA_NE .x11 .x0 0xff8#12) hnh hc4]
+        dsimp only [execSimtInstr]
+        rw [execSimtBranch_all s2 _ _ hm hmaskAll]
+        dsimp only [s2]; rw [hsub8]; rfl
+      have hstep3 : stepWarpN 3 s = some s3 :=
+        stepWarpN_cons hs1 (stepWarpN_cons hs2 (stepWarpN_cons hs3 rfl))
+      obtain ⟨sEnd, hrun, hnhE, hmE, hrsE, hcdE, hpcE, hregsE⟩ :=
+        ih (acc + BitVec.ofNat 64 (k' + 2)) s3 (by omega) hnh hm hrs hcd rfl hs2_regs
+      have hsteps_eq : 3 * (k' + 1 + 1) = 3 + 3 * (k' + 1) := by omega
+      refine ⟨sEnd, ?_, hnhE, hmE, hrsE, hcdE, hpcE, ?_⟩
+      · rw [hsteps_eq]; exact stepWarpN_trans hstep3 hrun
+      · intro l
+        have hrl := hregsE l
+        refine ⟨?_, hrl.2⟩
+        rw [hrl.1]
+        change acc + BitVec.ofNat 64 (k' + 2) + triSum64 (k' + 1) =
+          acc + (triSum64 (k' + 1) + BitVec.ofNat 64 (k' + 2))
+        rw [BitVec.add_assoc, BitVec.add_comm (BitVec.ofNat 64 (k' + 2)) (triSum64 (k' + 1))]
+  -- Top-level dispatch: N = 0 vs N = k + 1
+  let s0 := initLoopSumState base N
+  have hc0 : s0.code s0.pc = some (encodeSimt (.SBRA_NE .x11 .x0 8#12)) := by
+    have h := code_loopSum_at base 0 (by omega) (.SBRA_NE .x11 .x0 8#12) rfl
+    have h0 : base + BitVec.ofNat 64 (4 * 0) = base := by simp
+    rwa [h0] at h
+  cases N with
+  | zero =>
+    have hmask0 : buildMask (fun l => laneActive allLanesMask l &&
+        ((s0.lanes l).get .x11 != (s0.lanes l).get .x0)) = 0#32 := by
+      have hfun : (fun l : LaneId => laneActive allLanesMask l &&
+          ((s0.lanes l).get .x11 != (s0.lanes l).get .x0)) = (fun _ => false) := by
+        funext l
+        simp [s0, initLoopSumState, RegFile.get_set_same _ .x11 _ hx11]
+      rw [hfun, buildMask_const_false]
+    let s1 : WarpState :=
+      { lanes := s0.lanes, activeMask := allLanesMask, maskStack := [], reconvStack := [],
+        sram := SharedSram.zero, code := loadWords base loopSumWords, pc := base + 4#64,
+        barrierEpoch := 0, barrierLog := [], halted := false, cost := { alu := 1 } }
+    let s2 : WarpState :=
+      { lanes := s0.lanes, activeMask := allLanesMask, maskStack := [], reconvStack := [],
+        sram := SharedSram.zero, code := loadWords base loopSumWords, pc := base + 8#64,
+        barrierEpoch := 0, barrierLog := [], halted := true, cost := { alu := 1, sync := 1 } }
+    have hs1 : stepWarp s0 = some s1 := by
+      rw [stepWarp_encode s0 (.SBRA_NE .x11 .x0 8#12) rfl hc0]
+      dsimp only [execSimtInstr]
+      rw [execSimtBranch_zero s0 _ _ rfl hmask0]
+      rfl
+    have hc1 : s1.code s1.pc = some (encodeSimt .SHALT) :=
+      code_loopSum_at base 1 (by omega) .SHALT rfl
+    have hs2 : stepWarp s1 = some s2 := by
+      rw [stepWarp_encode s1 .SHALT rfl hc1]
+      dsimp only [execSimtInstr, s1]
+      rw [hadd 4 4]; rfl
+    refine ⟨s2, stepWarpN_cons hs1 (stepWarpN_cons hs2 rfl), rfl, rfl, ?_⟩
+    intro l
+    simp [s2, s0, initLoopSumState, RegFile.get_set_ne _ .x11 .x10 _ hne,
+      RegFile.get_set_same _ .x10 _ hx10, RegFile.get_set_same _ .x11 _ hx11, triSum64]
+  | succ k =>
+    have hne0 : BitVec.ofNat 64 (k + 1) ≠ 0#64 := by
+      intro heq
+      have ht := congrArg BitVec.toNat heq
+      simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hN] at ht
+      omega
+    have hmaskAll : buildMask (fun l => laneActive allLanesMask l &&
+        ((s0.lanes l).get .x11 != (s0.lanes l).get .x0)) = allLanesMask := by
+      have hfun : (fun l : LaneId => laneActive allLanesMask l &&
+          ((s0.lanes l).get .x11 != (s0.lanes l).get .x0)) = (fun _ => true) := by
+        funext l
+        simp only [s0, initLoopSumState, RegFile.get_set_same _ .x11 _ hx11,
+          RegFile.get_x0, laneActive_allLanesMask, Bool.true_and, bne_iff_ne]
+        exact hne0
+      rw [hfun, buildMask_const_true]
+    let s1 : WarpState :=
+      { lanes := s0.lanes, activeMask := allLanesMask, maskStack := [], reconvStack := [],
+        sram := SharedSram.zero, code := loadWords base loopSumWords, pc := base + 8#64,
+        barrierEpoch := 0, barrierLog := [], halted := false, cost := { alu := 1 } }
+    have hs1 : stepWarp s0 = some s1 := by
+      rw [stepWarp_encode s0 (.SBRA_NE .x11 .x0 8#12) rfl hc0]
+      have hse8 : BitVec.signExtend 64 8#12 = 8#64 := by
+        apply BitVec.eq_of_toInt_eq
+        rw [BitVec.toInt_signExtend_of_le (by decide)]
+        have hl : (8#12).toInt = (8 : Int) := by decide
+        have hr : (8#64).toInt = (8 : Int) := by
+          unfold BitVec.toInt; simp only [BitVec.toNat_ofNat]; omega
+        rw [hl, hr]
+      dsimp only [execSimtInstr]
+      rw [execSimtBranch_all s0 _ _ rfl hmaskAll, hse8]
+      rfl
+    have hs1_regs : ∀ l : LaneId, (s1.lanes l).get .x10 = 0#64 ∧
+        (s1.lanes l).get .x11 = BitVec.ofNat 64 (k + 1) := by
+      intro l
+      simp [s1, s0, initLoopSumState, RegFile.get_set_ne _ .x11 .x10 _ hne,
+        RegFile.get_set_same _ .x10 _ hx10, RegFile.get_set_same _ .x11 _ hx11]
+    obtain ⟨sEnd, hrun, hnhE, hmE, hrsE, hcdE, hpcE, hregsE⟩ :=
+      hloop k 0#64 s1 hN rfl rfl rfl rfl rfl hs1_regs
+    have hc5 : sEnd.code sEnd.pc = some (encodeSimt .SHALT) := by
+      rw [hcdE, hpcE]; exact code_loopSum_at base 5 (by omega) .SHALT rfl
+    let sFin : WarpState :=
+      { sEnd with halted := true, pc := sEnd.pc + 4#64, cost := sEnd.cost + { sync := 1 } }
+    have hhalt : stepWarp sEnd = some sFin := by
+      rw [stepWarp_encode sEnd .SHALT hnhE hc5]; rfl
+    have hsteps_eq : 3 * (k + 1) + 2 = (3 * (k + 1) + 1) + 1 := by omega
+    refine ⟨sFin, ?_, rfl, hrsE, ?_⟩
+    · rw [hsteps_eq]
+      exact stepWarpN_trans (stepWarpN_cons hs1 hrun) (stepWarpN_cons hhalt rfl)
+    · intro l
+      have hl := hregsE l
+      refine ⟨?_, hl.2⟩
+      dsimp only [sFin]; rw [hl.1, BitVec.zero_add]
 
 end Wrela.Isa.Simt

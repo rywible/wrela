@@ -8,6 +8,8 @@
   consistency (`blk_write_read_consistent`).
 -/
 
+import Wrela.Isa.Rv64Priv
+
 namespace Wrela.Devices.ITree
 
 /-! ## Capabilities & Streaming `ECALL` Syscall Events -/
@@ -525,5 +527,234 @@ theorem bootThenYieldStream_productive (bootEvents : List EcallEvent) :
     cases st with
     | nil => exact @ReachesObsWithin.vis _ (bootThenYieldStream bootEvents) 0 [] .yield (fun _ => []) rfl
     | cons ev rest => exact @ReachesObsWithin.vis _ (bootThenYieldStream bootEvents) 0 (ev :: rest) ev (fun _ => rest) rfl
+
+/-! ## Unified `PrivSystemState` Bridge (Connecting `EcallITree` to Real RV64Priv + UART16550 + VirtIO-Blk) -/
+
+open Wrela.Isa.Rv64
+open Wrela.Isa.Rv64Priv
+open Wrela.Devices.Uart16550
+open Wrela.Devices.VirtioBlk
+
+/-- Exact byte-level round-trip between `SectorBytes` (`Fin 512 → BitVec 8`) and
+    64 little-endian 64-bit disk dwords in `VirtioMmioDevice`. -/
+theorem dwordsToSectorData_sectorDataToDwords (data : SectorBytes) :
+    dwordsToSectorData (sectorDataToDwords data) = data := by
+  funext i
+  unfold dwordsToSectorData sectorDataToDwords
+  have hilt : i.val < 512 := i.isLt
+  have hdw : i.val / 8 < 64 := by omega
+  have hdw7 : (i.val / 8) * 8 + 7 < 512 := by omega
+  have hgetD : ∀ {α : Type} (xs : List α) (n : Nat) (d : α) (h : n < xs.length),
+      xs.getD n d = xs[n] := by
+    intro α xs n d h
+    simp [List.getD, List.getElem?_eq_getElem h]
+  let f : Nat → Word := fun dw =>
+    let b (k : Nat) (hk : dw * 8 + k < 512) : Nat := (data ⟨dw * 8 + k, hk⟩).toNat
+    if h : dw * 8 + 7 < 512 then
+      BitVec.ofNat 64
+        (b 0 (by omega) + b 1 (by omega) * 2 ^ 8 + b 2 (by omega) * 2 ^ 16 +
+         b 3 (by omega) * 2 ^ 24 + b 4 (by omega) * 2 ^ 32 +
+         b 5 (by omega) * 2 ^ 40 + b 6 (by omega) * 2 ^ 48 +
+         b 7 (by omega) * 2 ^ 56)
+    else 0#64
+  change (((List.range 64).map f).getD (i.val / 8) 0#64).extractLsb' ((i.val % 8) * 8) 8 = data i
+  have hlen : ((List.range 64).map f).length = 64 := by simp
+  rw [hgetD _ _ _ (by rw [hlen]; exact hdw), List.getElem_map, List.getElem_range]
+  dsimp only [f]
+  simp only [hdw7, ↓reduceDIte]
+  have hb0 := (data ⟨(i.val / 8) * 8 + 0, by omega⟩).isLt
+  have hb1 := (data ⟨(i.val / 8) * 8 + 1, by omega⟩).isLt
+  have hb2 := (data ⟨(i.val / 8) * 8 + 2, by omega⟩).isLt
+  have hb3 := (data ⟨(i.val / 8) * 8 + 3, by omega⟩).isLt
+  have hb4 := (data ⟨(i.val / 8) * 8 + 4, by omega⟩).isLt
+  have hb5 := (data ⟨(i.val / 8) * 8 + 5, by omega⟩).isLt
+  have hb6 := (data ⟨(i.val / 8) * 8 + 6, by omega⟩).isLt
+  have hb7 := (data ⟨(i.val / 8) * 8 + 7, by omega⟩).isLt
+  have hrem : i.val % 8 < 8 := Nat.mod_lt _ (by decide)
+  have hdecomp : (i.val / 8) * 8 + i.val % 8 = i.val := by
+    rw [Nat.mul_comm]; exact Nat.div_add_mod i.val 8
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.extractLsb'_toNat, BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]
+  have hfit :
+      (data ⟨(i.val / 8) * 8 + 0, by omega⟩).toNat +
+      (data ⟨(i.val / 8) * 8 + 1, by omega⟩).toNat * 2 ^ 8 +
+      (data ⟨(i.val / 8) * 8 + 2, by omega⟩).toNat * 2 ^ 16 +
+      (data ⟨(i.val / 8) * 8 + 3, by omega⟩).toNat * 2 ^ 24 +
+      (data ⟨(i.val / 8) * 8 + 4, by omega⟩).toNat * 2 ^ 32 +
+      (data ⟨(i.val / 8) * 8 + 5, by omega⟩).toNat * 2 ^ 40 +
+      (data ⟨(i.val / 8) * 8 + 6, by omega⟩).toNat * 2 ^ 48 +
+      (data ⟨(i.val / 8) * 8 + 7, by omega⟩).toNat * 2 ^ 56 < 2 ^ 64 := by omega
+  rw [Nat.mod_eq_of_lt hfit]
+  match hr : i.val % 8 with
+  | 0 =>
+    have hd : (data i).toNat = (data ⟨(i.val / 8) * 8 + 0, by omega⟩).toNat :=
+      congrArg (fun idx => (data idx).toNat) (Fin.ext (by change i.val = (i.val / 8) * 8 + 0; omega))
+    rw [hd]; omega
+  | 1 =>
+    have hd : (data i).toNat = (data ⟨(i.val / 8) * 8 + 1, by omega⟩).toNat :=
+      congrArg (fun idx => (data idx).toNat) (Fin.ext (by change i.val = (i.val / 8) * 8 + 1; omega))
+    rw [hd]; omega
+  | 2 =>
+    have hd : (data i).toNat = (data ⟨(i.val / 8) * 8 + 2, by omega⟩).toNat :=
+      congrArg (fun idx => (data idx).toNat) (Fin.ext (by change i.val = (i.val / 8) * 8 + 2; omega))
+    rw [hd]; omega
+  | 3 =>
+    have hd : (data i).toNat = (data ⟨(i.val / 8) * 8 + 3, by omega⟩).toNat :=
+      congrArg (fun idx => (data idx).toNat) (Fin.ext (by change i.val = (i.val / 8) * 8 + 3; omega))
+    rw [hd]; omega
+  | 4 =>
+    have hd : (data i).toNat = (data ⟨(i.val / 8) * 8 + 4, by omega⟩).toNat :=
+      congrArg (fun idx => (data idx).toNat) (Fin.ext (by change i.val = (i.val / 8) * 8 + 4; omega))
+    rw [hd]; omega
+  | 5 =>
+    have hd : (data i).toNat = (data ⟨(i.val / 8) * 8 + 5, by omega⟩).toNat :=
+      congrArg (fun idx => (data idx).toNat) (Fin.ext (by change i.val = (i.val / 8) * 8 + 5; omega))
+    rw [hd]; omega
+  | 6 =>
+    have hd : (data i).toNat = (data ⟨(i.val / 8) * 8 + 6, by omega⟩).toNat :=
+      congrArg (fun idx => (data idx).toNat) (Fin.ext (by change i.val = (i.val / 8) * 8 + 6; omega))
+    rw [hd]; omega
+  | 7 =>
+    have hd : (data i).toNat = (data ⟨(i.val / 8) * 8 + 7, by omega⟩).toNat :=
+      congrArg (fun idx => (data idx).toNat) (Fin.ext (by change i.val = (i.val / 8) * 8 + 7; omega))
+    rw [hd]; omega
+  | _ + 8 => omega
+
+/-- Real `PrivSystemState`-backed `StatefulEcallEnv`: dispatches `EcallEvent`s directly
+    onto the unified RV64Priv QEMU `virt` hardware state (`Uart16550State` at `UART0_BASE`
+    and `VirtioMmioDevice.diskSectors`), unifying `ITree` with the real privileged machine! -/
+def privSystemEcallEnv : StatefulEcallEnv PrivSystemState
+  | s, .emit_uart b =>
+    ((), { s with uart := uartMmioWrite s.uart UART0_BASE b })
+  | s, .blk_read sec =>
+    (dwordsToSectorData (s.virtio.readDiskDwords sec), s)
+  | s, .blk_write sec data =>
+    (true, { s with virtio := s.virtio.writeDiskDwords sec (sectorDataToDwords data) })
+  | s, .yield =>
+    ((), { s with trapCount := s.trapCount + 1 })
+
+private theorem find?_filter_ne {α : Type} (l : List (Nat × α)) (sec other : Nat)
+    (hne : other ≠ sec) :
+    (l.filter (fun p => p.1 != sec)).find? (fun p => p.1 == other) =
+    l.find? (fun p => p.1 == other) := by
+  induction l with
+  | nil => rfl
+  | cons hd tl ih =>
+    by_cases h1 : hd.1 = sec
+    · have hneq : (hd.1 == other) = false := by
+        rw [h1]; exact beq_false_of_ne (Ne.symm hne)
+      have hfilt : (hd.1 != sec) = false := by simp [h1]
+      simp only [List.filter_cons, hfilt, List.find?_cons, hneq]
+      exact ih
+    · have hfilt : (hd.1 != sec) = true := by simp [h1]
+      simp only [List.filter_cons, hfilt]
+      cases hc : hd.1 == other with
+      | true => simp [hc]
+      | false => simp [hc, ih]
+
+/-- **Unified `PrivSystemState` Block Read-Your-Writes Theorem (`privSystem_blk_write_read_consistent`):**
+    Executing `writeThenReadITree sector data` against `privSystemEcallEnv` on ANY real
+    `PrivSystemState` `s0` halts returning `(true, data)` backed directly by `sFinal.virtio`,
+    preserves every other VirtIO sector and `s0.uart`, and respects capability allowlists! -/
+theorem privSystem_blk_write_read_consistent
+    (s0 : PrivSystemState) (sector : Nat) (data : SectorBytes)
+    (allowed : List EcallCap)
+    (hW : EcallCap.blkWrite ∈ allowed)
+    (hR : EcallCap.blkRead ∈ allowed)
+    (fuel : Nat) (hfuel : 3 ≤ fuel) :
+    ∃ sFinal : PrivSystemState,
+      runITree fuel allowed privSystemEcallEnv s0 (writeThenReadITree sector data) =
+        .halted (true, data) sFinal [.blk_write sector data, .blk_read sector] ∧
+      dwordsToSectorData (sFinal.virtio.readDiskDwords sector) = data ∧
+      (∀ other, other ≠ sector → sFinal.virtio.readDiskDwords other = s0.virtio.readDiskDwords other) ∧
+      sFinal.uart = s0.uart ∧
+      (runITree fuel allowed privSystemEcallEnv s0 (writeThenReadITree sector data)).noViolation := by
+  obtain ⟨k, rfl⟩ : ∃ k, fuel = k + 3 := ⟨fuel - 3, by omega⟩
+  have hcapW : capAllowedBool allowed (.blk_write sector data) = true :=
+    (capAllowedBool_eq_true_iff allowed _).mpr hW
+  have hcapR : capAllowedBool allowed (.blk_read sector) = true :=
+    (capAllowedBool_eq_true_iff allowed _).mpr hR
+  let s1 : PrivSystemState :=
+    { s0 with virtio := s0.virtio.writeDiskDwords sector (sectorDataToDwords data) }
+  have hread1 : s1.virtio.readDiskDwords sector = sectorDataToDwords data := by
+    unfold s1 VirtioMmioDevice.readDiskDwords VirtioMmioDevice.writeDiskDwords
+    simp
+  have hread1_data : dwordsToSectorData (s1.virtio.readDiskDwords sector) = data := by
+    rw [hread1]; exact dwordsToSectorData_sectorDataToDwords data
+  have hrun :
+      runITree (k + 3) allowed privSystemEcallEnv s0 (writeThenReadITree sector data) =
+        .halted (true, data) s1 [.blk_write sector data, .blk_read sector] := by
+    unfold runITree
+    simp only [runFrom, writeThenReadITree, hcapW, hcapR, privSystemEcallEnv, ↓reduceIte,
+               List.nil_append, List.cons_append]
+    change RunResult.halted (true, dwordsToSectorData (s1.virtio.readDiskDwords sector)) s1
+      [.blk_write sector data, .blk_read sector] = _
+    rw [hread1_data]
+    rfl
+  have hsafe := writeThenReadITree_allowlistSafe allowed sector data hW hR
+  have ⟨hnoViol, _⟩ := itree_respects_caps hsafe (k + 3) privSystemEcallEnv s0
+  refine ⟨s1, hrun, hread1_data, ?_, rfl, hnoViol⟩
+  intro other hne
+  unfold s1 VirtioMmioDevice.readDiskDwords VirtioMmioDevice.writeDiskDwords
+  dsimp only
+  have hbeq : (sector == other) = false := beq_false_of_ne (Ne.symm hne)
+  simp only [List.find?_cons, hbeq]
+  rw [find?_filter_ne s0.virtio.diskSectors sector other hne]
+
+/-- **Unified `PrivSystemState` UART16550 TX Theorem (`privSystem_uart_emit_updates_16550`):**
+    Executing `.emit_uart b` through `privSystemEcallEnv` (with `DLAB = 0, txReady = true`)
+    appends `b` directly to the real `Uart16550State.uartTxTrace` inside `PrivSystemState`! -/
+theorem privSystem_uart_emit_updates_16550
+    (s0 : PrivSystemState) (b : BitVec 8)
+    (hdlab : s0.uart.dlab = false) (htx : s0.uart.txReady = true)
+    (allowed : List EcallCap) (hU : EcallCap.uartTx ∈ allowed)
+    (fuel : Nat) (hfuel : 2 ≤ fuel) :
+    ∃ sFinal : PrivSystemState,
+      runITree fuel allowed privSystemEcallEnv s0 (ofEventList [.emit_uart b] ()) =
+        .halted () sFinal [.emit_uart b] ∧
+      sFinal.uart.uartTxTrace = s0.uart.uartTxTrace ++ [b] ∧
+      sFinal.virtio = s0.virtio := by
+  obtain ⟨k, rfl⟩ : ∃ k, fuel = k + 2 := ⟨fuel - 2, by omega⟩
+  have hcapU : capAllowedBool allowed (.emit_uart b) = true :=
+    (capAllowedBool_eq_true_iff allowed _).mpr hU
+  let s1 : PrivSystemState := { s0 with uart := uartMmioWrite s0.uart UART0_BASE b }
+  have hrun :
+      runITree (k + 2) allowed privSystemEcallEnv s0 (ofEventList [.emit_uart b] ()) =
+        .halted () s1 [.emit_uart b] := by
+    unfold runITree
+    simp only [runFrom, ofEventList, hcapU, privSystemEcallEnv, ↓reduceIte, List.nil_append]
+    rfl
+  refine ⟨s1, hrun, ?_, rfl⟩
+  unfold s1 uartMmioWrite
+  have hoff : uartOffset UART0_BASE = 0 := rfl
+  rw [hoff]
+  simp [hdlab, htx]
+
+/-- **Real U-Mode `ECALL` Trap-to-Syscall Dispatch Theorem (`privSystem_umode_ecall_traps`):**
+    Executing `PrivInstr.ECALL` from U-mode (`s.priv = .U`) via `execPrivInstrSys` traps cleanly
+    with `TRAP_ECALL_U` (`mcause = 8` in M-mode when undelegated, or `scause = 8` in S-mode
+    when `medeleg[8] = 1`), preserving all device state ready for `privSystemEcallEnv` dispatch! -/
+theorem privSystem_umode_ecall_traps (s : PrivSystemState) (hU : s.priv = .U) :
+    let s' := execPrivInstrSys s (encodePriv .ECALL) .ECALL
+    s' = takeSystemTrap s TRAP_ECALL_U 0#64 ∧
+    (testBit64 s.csrs.medeleg 8 = false →
+      s'.priv = .M ∧ s'.csrs.mcause = TRAP_ECALL_U.toWord ∧
+      s'.csrs.mepc = s.pc ∧ s'.pc = trapVectorTarget s.csrs.mtvec TRAP_ECALL_U) ∧
+    (testBit64 s.csrs.medeleg 8 = true →
+      s'.priv = .S ∧ s'.csrs.scause = TRAP_ECALL_U.toWord ∧
+      s'.csrs.sepc = s.pc ∧ s'.pc = trapVectorTarget s.csrs.stvec TRAP_ECALL_U) := by
+  dsimp only
+  have hstep : execPrivInstrSys s (encodePriv .ECALL) .ECALL = takeSystemTrap s TRAP_ECALL_U 0#64 := by
+    unfold execPrivInstrSys; simp [hU]
+  have hne : (PrivMode.U == PrivMode.M) = false := rfl
+  refine ⟨hstep, ?_, ?_⟩
+  · intro hnd
+    rw [hstep]
+    unfold takeSystemTrap sysIsDelegatedToS TRAP_ECALL_U
+    simp [hU, hne, hnd]
+  · intro hdel
+    rw [hstep]
+    unfold takeSystemTrap sysIsDelegatedToS TRAP_ECALL_U
+    simp [hU, hne, hdel]
 
 end Wrela.Devices.ITree

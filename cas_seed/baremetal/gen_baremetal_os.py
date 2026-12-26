@@ -727,7 +727,7 @@ def assemble_kernel() -> Tuple[bytes, Dict[str, int], List[int], Dict[str, int]]
     # Step A: Linear DMA WRITE Sector 0 (DMA_TX_BUF -> Disk Sector 0)
     # =====================================================================
     a.label("virtio_ready")
-    # 1. CPU owns DMA_TX_BUF: copy 512-byte golden pattern into DMA_TX_BUF
+    # 1. CPU owns DMA_TX_BUF: copy 512-byte golden pattern into DMA_TX_BUF (32B/iter x 16 = 512B)
     a.li64(T0, ro_addrs["SECTOR0_PATTERN"])
     a.li64(T1, DMA_TX_BUF)
     a.li64(T2, 512)
@@ -735,9 +735,15 @@ def assemble_kernel() -> Tuple[bytes, Dict[str, int], List[int], Dict[str, int]]
     a.beq(T2, X0, "copy_tx_done")
     a.emit(LD(T3, T0, 0))
     a.emit(SD(T1, T3, 0))
-    a.emit(ADDI(T0, T0, 8))
-    a.emit(ADDI(T1, T1, 8))
-    a.emit(ADDI(T2, T2, -8))
+    a.emit(LD(T3, T0, 8))
+    a.emit(SD(T1, T3, 8))
+    a.emit(LD(T3, T0, 16))
+    a.emit(SD(T1, T3, 16))
+    a.emit(LD(T3, T0, 24))
+    a.emit(SD(T1, T3, 24))
+    a.emit(ADDI(T0, T0, 32))
+    a.emit(ADDI(T1, T1, 32))
+    a.emit(ADDI(T2, T2, -32))
     a.j("copy_tx_loop")
     a.label("copy_tx_done")
 
@@ -807,14 +813,17 @@ def assemble_kernel() -> Tuple[bytes, Dict[str, int], List[int], Dict[str, int]]
     # =====================================================================
     # Step B: Linear DMA READ Sector 0 (Disk Sector 0 -> DISTINCT DMA_RX_BUF)
     # =====================================================================
-    # 1. CPU owns DMA_RX_BUF: explicitly zero all 512 bytes first
+    # 1. CPU owns DMA_RX_BUF: explicitly zero all 512 bytes first (32B/iter x 16 = 512B)
     a.li64(T1, DMA_RX_BUF)
     a.li64(T2, 512)
     a.label("zero_rx_loop")
     a.beq(T2, X0, "zero_rx_done")
     a.emit(SD(T1, X0, 0))
-    a.emit(ADDI(T1, T1, 8))
-    a.emit(ADDI(T2, T2, -8))
+    a.emit(SD(T1, X0, 8))
+    a.emit(SD(T1, X0, 16))
+    a.emit(SD(T1, X0, 24))
+    a.emit(ADDI(T1, T1, 32))
+    a.emit(ADDI(T2, T2, -32))
     a.j("zero_rx_loop")
     a.label("zero_rx_done")
 
@@ -881,19 +890,30 @@ def assemble_kernel() -> Tuple[bytes, Dict[str, int], List[int], Dict[str, int]]
     a.bne(T1, X0, "fail_read")
 
     # =====================================================================
-    # Step C: Byte-for-Byte Equality Verification (DMA_RX_BUF == DMA_TX_BUF)
+    # Step C: Bit-for-Bit 64-bit Equality Verification (DMA_RX_BUF == DMA_TX_BUF)
+    # Both DMA_TX_BUF (0x80014100) and DMA_RX_BUF (0x80014500) are 256B-aligned
+    # and 512B long (16 iterations x 32 bytes = 512 bytes exact).
     # =====================================================================
     a.li64(T0, DMA_TX_BUF)
     a.li64(T1, DMA_RX_BUF)
     a.li64(T2, 512)
     a.label("verify_loop")
     a.beq(T2, X0, "verify_ok")
-    a.emit(LBU(T3, T0, 0))
-    a.emit(LBU(T4, T1, 0))
+    a.emit(LD(T3, T0, 0))
+    a.emit(LD(T4, T1, 0))
     a.bne(T3, T4, "fail_mismatch")
-    a.emit(ADDI(T0, T0, 1))
-    a.emit(ADDI(T1, T1, 1))
-    a.emit(ADDI(T2, T2, -1))
+    a.emit(LD(T3, T0, 8))
+    a.emit(LD(T4, T1, 8))
+    a.bne(T3, T4, "fail_mismatch")
+    a.emit(LD(T3, T0, 16))
+    a.emit(LD(T4, T1, 16))
+    a.bne(T3, T4, "fail_mismatch")
+    a.emit(LD(T3, T0, 24))
+    a.emit(LD(T4, T1, 24))
+    a.bne(T3, T4, "fail_mismatch")
+    a.emit(ADDI(T0, T0, 32))
+    a.emit(ADDI(T1, T1, 32))
+    a.emit(ADDI(T2, T2, -32))
     a.j("verify_loop")
 
     # =====================================================================
@@ -1067,14 +1087,58 @@ def _emit_pte_match_checks(pt_tables: Dict[int, Dict[int, int]]) -> str:
     )
 
 
+def _emit_u64_chunks(prefix: str, vals: List[int], chunk_size: int = 16) -> Tuple[str, str]:
+    """Emit chunked `List Word` definitions and a list-of-chunks expression (keeps kernel
+    recursion depth <= chunk_size)."""
+    chunks = [vals[i : i + chunk_size] for i in range(0, len(vals), chunk_size)]
+    defs: List[str] = []
+    names: List[str] = []
+    for ci, ch in enumerate(chunks):
+        name = f"{prefix}Chunk{ci}"
+        names.append(name)
+        lines = []
+        for row_start in range(0, len(ch), 4):
+            row = ch[row_start : row_start + 4]
+            lines.append("  " + ", ".join(f"0x{w:016x}#64" for w in row))
+        body = ",\n".join(lines)
+        defs.append(f"def {name} : List Word := [\n{body}\n]")
+    return "\n\n".join(defs), "[" + ", ".join(names) + "]"
+
+
+def _emit_u64_list_def(name: str, vals: List[int]) -> str:
+    """Emit a Lean `def <name> : List Word := [...]` formatting 4 dwords per line."""
+    lines = []
+    for row_start in range(0, len(vals), 4):
+        row = vals[row_start : row_start + 4]
+        lines.append("  " + ", ".join(f"0x{w:016x}#64" for w in row))
+    body = ",\n".join(lines)
+    return f"def {name} : List Word := [\n{body}\n]"
+
+
+def extract_rodata_dwords_from_elf(elf_bytes: bytes) -> List[int]:
+    """Extract the exact little-endian 64-bit `.rodata` dwords from the ELF64 PT_LOAD image
+    starting at `RODATA_BASE` (`0x80002000`), trimmed to the last non-zero dword."""
+    ro_start = 0x1000 + (RODATA_BASE - DRAM_BASE)
+    ro_end = 0x1000 + (STACK_BASE - DRAM_BASE)
+    ro_slice = elf_bytes[ro_start:ro_end]
+    dwords = [struct.unpack_from("<Q", ro_slice, off)[0] for off in range(0, len(ro_slice), 8)]
+    last_nz = len(dwords) - 1
+    while last_nz > 0 and dwords[last_nz] == 0:
+        last_nz -= 1
+    return dwords[: last_nz + 1]
+
+
 def generate_lean_proof(
     elf_sha256: str,
     code_words: List[int],
     labels: Dict[str, int],
+    elf_bytes: bytes = b"",
 ) -> str:
     """Emit a clean, kernel-checked Lean 4 proof certifying the generated kernel's
-    W^X 4 KiB Sv39 page tables, complete embedded ELF instruction stream, UART trace,
-    VirtIO pairwise-disjoint linear DMA ownership, and standalone stateful ITree."""
+    W^X 4 KiB Sv39 page tables, complete embedded ELF instruction stream, REAL
+    step-by-step execution of the ELF words via `Rv64Priv.stepPrivN` (both VirtIO v2 & v1),
+    explicit NOP-ELF cheat rejection, UART trace, VirtIO pairwise-disjoint linear DMA
+    ownership (including live vring descriptor corruption rejection), and standalone ITree."""
     header_bytes = list(b"WRELA-V5-SECTOR0-DMA-VERIFIED!!\n")
     header_list_str = ", ".join(f"0x{b:02x}#8" for b in header_bytes)
 
@@ -1085,6 +1149,17 @@ def generate_lean_proof(
     pt_tables = build_wx_sv39_entries()
     pte_match_thm = _emit_pte_match_checks(pt_tables)
     chunk_defs, concat_expr, chunk_valid_proofs = _emit_code_word_chunks(code_words, chunk_size=32)
+    num_code_chunks = (len(code_words) + 31) // 32
+    code_chunks_list_expr = "[" + ", ".join(f"kernelCodeChunk{ci}" for ci in range(num_code_chunks)) + "]"
+
+    if not elf_bytes:
+        elf_bytes, _, _, _ = assemble_kernel()
+    rodata_dwords = extract_rodata_dwords_from_elf(elf_bytes)
+    rodata_chunks_defs, rodata_chunks_list_expr = _emit_u64_chunks("kernelRodata", rodata_dwords, chunk_size=16)
+
+    pattern_bytes = build_sector0_pattern()
+    sector0_dwords = [struct.unpack_from("<Q", pattern_bytes, off)[0] for off in range(0, 512, 8)]
+    sector0_dwords_def = _emit_u64_list_def("kernelSector0Dwords", sector0_dwords)
 
     # Identify exact privileged instructions actually emitted in `code_words`
     priv_samples = [
@@ -1103,7 +1178,6 @@ def generate_lean_proof(
         ("CSRRS_MSTATUS_SET", CSRRS(X0, T1, CSR_MSTATUS), "(.CSRRS .x0 .x6 CSR_MSTATUS)"),
         ("CSRRW_MEPC", CSRRW(X0, T0, CSR_MEPC), "(.CSRRW .x0 .x5 CSR_MEPC)"),
         ("MRET", MRET(), ".MRET"),
-        ("FENCE_IORW", FENCE(0, 0xF, 0xF, X0, X0), "(.FENCE 0#4 0xf#4 0xf#4 .x0 .x0)"),
         ("WFI", WFI(), ".WFI"),
     ]
     priv_checks: List[str] = []
@@ -1112,8 +1186,17 @@ def generate_lean_proof(
         priv_checks.append(
             f"    (kernelCodeWords[{idx}]? = some 0x{word:08x}#32 ∧ decodePriv 0x{word:08x}#32 = some {lean_instr})"
         )
+    fence_word = FENCE(0, 0xF, 0xF, X0, X0)
+    fence_idx = code_words.index(fence_word)
+    priv_checks.append(
+        f"    (kernelCodeWords[{fence_idx}]? = some 0x{fence_word:08x}#32 ∧ "
+        f"Wrela.Isa.Rv64.decodeExt 0x{fence_word:08x}#32 = some (.fence 0xf#4 0xf#4) ∧ "
+        f"decodePriv 0x{fence_word:08x}#32 = none)"
+    )
     priv_conj_type = " ∧\n".join(priv_checks)
-    priv_proof_terms = ", ".join("⟨by decide, by decide⟩" for _ in priv_checks)
+    priv_proof_terms = ", ".join(
+        ["⟨by decide, by decide⟩"] * len(priv_samples) + ["⟨by decide, by decide, by decide⟩"]
+    )
 
     s_mode_main_addr = labels["s_mode_main"]
 
@@ -1536,21 +1619,181 @@ def kernelCodeWords : List InstWord :=
 __CODE_WORD_VALID_PROOFS__
 
 /-- Complete ELF instruction decode theorem: EVERY SINGLE ONE of the __NUM_CODE_WORDS__
-    32-bit machine words in the ELF `.text` segment decodes cleanly under either
-    `Wrela.Isa.Rv64.decode` or `Wrela.Isa.Rv64Priv.decodePriv` (ZERO illegal opcodes!). -/
+    32-bit machine words in the ELF `.text` segment decodes cleanly under the pairwise-disjoint
+    unified decoder (`Rv64.decode` / `Rv64.decodeExt` / `Rv64Priv.decodePriv`, ZERO illegal opcodes!). -/
 theorem kernel_all_elf_code_words_decode :
     kernelCodeWords.length = __NUM_CODE_WORDS__ ∧
     ∀ w ∈ kernelCodeWords,
-      (∃ i, Wrela.Isa.Rv64.decode w = some i) ∨ (∃ p, decodePriv w = some p) := by
+      (∃ i, Wrela.Isa.Rv64.decode w = some i) ∨
+      (∃ e, Wrela.Isa.Rv64.decodeExt w = some e) ∨
+      (∃ p, decodePriv w = some p) := by
   refine ⟨kernelCodeWords_len, ?_⟩
   intro w hw
   exact (isValidRv64OrPrivWord_iff w).mp (List.all_eq_true.mp kernelCodeWords_all_valid w hw)
 
-/-- Exact decode verification of every distinct privileged instruction actually emitted
-    in `kernelCodeWords` (`CSRRW`, `CSRRS`, `CSRRC`, `SFENCE_VMA`, `MRET`, `FENCE`, `WFI`). -/
+/-- Exact decode verification of every distinct privileged instruction (`CSRRW`, `CSRRS`,
+    `CSRRC`, `SFENCE_VMA`, `MRET`, `WFI`) and `FENCE` (exclusively owned by `Rv64.decodeExt`,
+    disjoint from `decodePriv`) actually emitted in `kernelCodeWords`. -/
 theorem kernel_emitted_priv_words_exact_decode :
 __PRIV_CONJ_TYPE__ := by
   refine ⟨__PRIV_PROOF_TERMS__⟩
+
+/-! ## 2B. Real ELF Machine-Word Execution Proof via Unified `Rv64Priv.stepPrivN` -/
+
+/-- Exact `.rodata` 64-bit dwords baked into the ELF64 binary at `0x80002000` (chunked for bounded recursion). -/
+__RODATA_CHUNKS_DEFS__
+
+def kernelRodataChunks : List (List Word) := __RODATA_CHUNKS_LIST__
+
+def kernelCodeChunks : List (List InstWord) := __CODE_CHUNKS_LIST__
+
+/-- Exact 64 little-endian 64-bit dwords of the 512-byte sector 0 pattern. -/
+__SECTOR0_DWORDS_DEF__
+
+/-- Exact 8-table W^X Sv39 page-table backing function over DRAM dword indices `[4096, 8192)`. -/
+def kernelPtBaseDword (dwIdx : Nat) : Word :=
+  if 4096 ≤ dwIdx ∧ dwIdx < 8192 then
+    let rel := dwIdx - 4096
+    kernelPteTable (BitVec.ofNat 44 (0x80008 + rel / 512)) (BitVec.ofNat 9 (rel % 512))
+  else
+    0#64
+
+/-- Insert a chunk of 64-bit dwords into a `SparseTrie` starting at `startIdx`. -/
+def insertDwordList (startIdx : Nat) (t : SparseTrie Word) : List Word → Nat × SparseTrie Word
+  | [] => (startIdx, t)
+  | w :: ws => insertDwordList (startIdx + 1) (t.set 14 startIdx w) ws
+
+/-- Insert a list of dword chunks sequentially into a `SparseTrie` (bounded recursion depth <= chunk size). -/
+def insertDwordChunks (startIdx : Nat) (t : SparseTrie Word) : List (List Word) → Nat × SparseTrie Word
+  | [] => (startIdx, t)
+  | ch :: rest =>
+    let (nextIdx, t') := insertDwordList startIdx t ch
+    insertDwordChunks nextIdx t' rest
+
+/-- Construct the initial DRAM image for `stepPrivN` from chunked 32-bit instruction lists
+    at `0x80000000`, the ELF `.rodata` dwords at `0x80002000`, and the 8 W^X Sv39
+    page tables at `0x80008000..0x8000FFFF`. -/
+def kernelInitialDram (codeChunks : List (List InstWord)) : DramStore :=
+  let (_, tText) := insertDwordChunks 0 .empty (codeChunks.map packInstWordsToDwords)
+  let (_, tRo) := insertDwordChunks 1024 tText kernelRodataChunks
+  { writes := .empty, roInit := tRo, baseDword := kernelPtBaseDword }
+
+/-- Initial QEMU `virt` `PrivSystemState` at M-mode reset `_start = 0x80000000`. -/
+def kernelInitialSysState (codeChunks : List (List InstWord)) (ver : BitVec 32) : PrivSystemState :=
+  { pc     := KERNEL_ENTRY_VA
+    priv   := .M
+    dram   := kernelInitialDram codeChunks
+    virtio := { version := ver } }
+
+/-- Execution horizon sufficient for complete M→S boot, Sv39 alias check, VirtIO DMA write/read/verify,
+    all 3 UART banners, and clean SiFive Finisher poweroff. -/
+def KERNEL_EXEC_STEPS : Nat := 1600
+
+/-- Expected full 3-banner UART16550 byte stream emitted by the bare-metal ELF. -/
+def KERNEL_EXPECTED_UART_BYTES : List (BitVec 8) :=
+  asciiBytes "__MSG_BOOT_ESC__" ++ asciiBytes "__MSG_SV39_ESC__" ++ asciiBytes "__MSG_DMA_ESC__"
+
+/-- Single-match boolean predicate checking ALL architectural post-conditions of the
+    real ELF execution without duplicating reduction of `stepPrivN`. -/
+def checkKernelExecResult (s : PrivSystemState) : Bool :=
+  match s with
+  | { priv, csrs, dram, uart, virtio, halted, exitCode, trapCount, .. } =>
+    halted &&
+    (exitCode == some 0) &&
+    (trapCount == 0) &&
+    (priv == .S) &&
+    (csrs.satp == KERNEL_SATP_WORD) &&
+    (uart.uartTxTrace == KERNEL_EXPECTED_UART_BYTES) &&
+    (dram.readDword KERNEL_ALIAS_PA == 0x5752454c41563521#64) &&
+    (virtio.readDiskDwords 0 == kernelSector0Dwords) &&
+    (virtio.notifyCount == 2)
+
+private theorem checkKernelExecResult_sound (s : PrivSystemState)
+    (h : checkKernelExecResult s = true) :
+    s.halted = true ∧
+    s.exitCode = some 0 ∧
+    s.trapCount = 0 ∧
+    s.priv = .S ∧
+    s.csrs.satp = KERNEL_SATP_WORD ∧
+    s.uart.uartTxTrace = KERNEL_EXPECTED_UART_BYTES ∧
+    s.dram.readDword KERNEL_ALIAS_PA = 0x5752454c41563521#64 ∧
+    s.virtio.readDiskDwords 0 = kernelSector0Dwords ∧
+    s.virtio.notifyCount = 2 := by
+  cases s with
+  | mk regs pc priv csrs tlb dram uart virtio halted exitCode trapCount =>
+    unfold checkKernelExecResult at h
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    rcases h with ⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩
+    have hpriv : priv = .S := by cases priv <;> first | rfl | cases h4
+    exact ⟨h1, h2, h3, hpriv, h5, h6, h7, h8, h9⟩
+
+set_option maxRecDepth 65536 in
+set_option maxHeartbeats 2000000 in
+private theorem kernel_elf_exec_v2_ok :
+    checkKernelExecResult
+      (stepPrivN KERNEL_EXEC_STEPS (kernelInitialSysState kernelCodeChunks VIRTIO_VERSION_V2)) = true := by
+  decide
+
+set_option maxRecDepth 65536 in
+set_option maxHeartbeats 2000000 in
+private theorem kernel_elf_exec_v1_ok :
+    checkKernelExecResult
+      (stepPrivN KERNEL_EXEC_STEPS (kernelInitialSysState kernelCodeChunks VIRTIO_VERSION_V1)) = true := by
+  decide
+
+/-- **REAL ELF EXECUTION PROOF (`kernel_elf_real_exec_verified`)**:
+    Actually steps the REAL decoded ELF machine words (`kernelCodeChunks`, whose concatenation is
+    `kernelCodeWords`) from M-mode reset `_start = 0x80000000` through `Rv64Priv.stepPrivN`
+    (with live PMP, 3-level W^X Sv39 + TLB + `SFENCE.VMA`, `MRET` M→S transition, live
+    NS16550A UART16550 MMIO at `0x10000000`, live VirtIO-MMIO block DMA at `0x10001000`
+    for BOTH v2 modern AND v1 legacy, and SiFive Test Finisher poweroff at `0x00100000`),
+    proving:
+      1. Clean halt (`halted = true`, `exitCode = some 0`, `trapCount = 0`) in S-mode
+         with `satp = KERNEL_SATP_WORD`,
+      2. Exact 3-banner UART byte stream written directly to `0x10000000`,
+      3. Non-identity Sv39 alias canary `0x5752454C41563521` ("WRELAV5!") landed at
+         physical `0x80012000` via virtual `0xC0000000`,
+      4. Exact 512-byte sector-0 pattern persisted to VirtIO backing disk sector 0
+         (`notifyCount = 2`, write + read-back verified in guest RAM!). -/
+theorem kernel_elf_real_exec_verified :
+    let sV2 := stepPrivN KERNEL_EXEC_STEPS (kernelInitialSysState kernelCodeChunks VIRTIO_VERSION_V2)
+    let sV1 := stepPrivN KERNEL_EXEC_STEPS (kernelInitialSysState kernelCodeChunks VIRTIO_VERSION_V1)
+    (sV2.halted = true ∧
+     sV2.exitCode = some 0 ∧
+     sV2.trapCount = 0 ∧
+     sV2.priv = .S ∧
+     sV2.csrs.satp = KERNEL_SATP_WORD ∧
+     sV2.uart.uartTxTrace = KERNEL_EXPECTED_UART_BYTES ∧
+     sV2.dram.readDword KERNEL_ALIAS_PA = 0x5752454c41563521#64 ∧
+     sV2.virtio.readDiskDwords 0 = kernelSector0Dwords ∧
+     sV2.virtio.notifyCount = 2) ∧
+    (sV1.halted = true ∧
+     sV1.exitCode = some 0 ∧
+     sV1.trapCount = 0 ∧
+     sV1.priv = .S ∧
+     sV1.csrs.satp = KERNEL_SATP_WORD ∧
+     sV1.uart.uartTxTrace = KERNEL_EXPECTED_UART_BYTES ∧
+     sV1.dram.readDword KERNEL_ALIAS_PA = 0x5752454c41563521#64 ∧
+     sV1.virtio.readDiskDwords 0 = kernelSector0Dwords ∧
+     sV1.virtio.notifyCount = 2) :=
+  ⟨checkKernelExecResult_sound _ kernel_elf_exec_v2_ok,
+   checkKernelExecResult_sound _ kernel_elf_exec_v1_ok⟩
+
+/-- Replacing the ELF code body with decodable RV64 `ADDI x0, x0, 0` (`0x00000013`) NOPs
+    still satisfies syntactic decodability, yet FAILS real `stepPrivN` execution: zero UART
+    bytes are transmitted, sector 0 does NOT hold `kernelSector0Dwords`, and the machine
+    does not halt cleanly! -/
+def nopCheatCodeChunks : List (List InstWord) :=
+  kernelCodeChunks.map (fun ch => List.replicate ch.length 0x00000013#32)
+
+set_option maxRecDepth 4096 in
+theorem nop_elf_cheat_fails_exec :
+    nopCheatCodeChunks.all (fun ch => ch.all isValidRv64OrPrivWord) = true ∧
+    let sNop := stepPrivN 64 (kernelInitialSysState nopCheatCodeChunks VIRTIO_VERSION_V2)
+    sNop.uart.uartTxTrace = [] ∧
+    sNop.virtio.readDiskDwords 0 ≠ kernelSector0Dwords ∧
+    sNop.halted = false := by
+  refine ⟨by decide, by decide, by decide, by decide⟩
 
 /-! ## 3. ELF-Aligned VirtIO-Blk v1/v2 Pairwise-Disjoint Linear DMA Proof -/
 
@@ -1675,6 +1918,36 @@ theorem kernel_virtio_dma_verified
     trivial
     (fun _ he => by cases he)
 
+/-- Bit-for-bit equivalence between `kernelSector0Dwords` (written by real ELF VirtIO DMA)
+    and `kernelSector0Pattern` (512-byte `SectorData`), verified via 64 dwords × 8 bytes. -/
+theorem kernelSector0Dwords_matches_pattern :
+    ∀ i : Fin 512, dwordsToSectorData kernelSector0Dwords i = kernelSector0Pattern i := by
+  have hall : (List.finRange 64).all (fun dw =>
+      (List.finRange 8).all (fun off =>
+        let idx : Fin 512 := ⟨dw.val * 8 + off.val, by omega⟩
+        dwordsToSectorData kernelSector0Dwords idx == kernelSector0Pattern idx)) = true := by
+    decide
+  intro i
+  have hdw := List.all_eq_true.mp hall ⟨i.val / 8, by omega⟩ (List.mem_finRange _)
+  have hoff := List.all_eq_true.mp hdw ⟨i.val % 8, by omega⟩ (List.mem_finRange _)
+  have heq : (⟨i.val / 8 * 8 + i.val % 8, by omega⟩ : Fin 512) = i := by
+    apply Fin.ext; dsimp only; omega
+  rw [heq] at hoff
+  exact beq_iff_eq.mp hoff
+
+/-- Explicit negative counterexample on the kernel's concrete vring descriptor table:
+    while ANY VirtIO request is in-flight, corrupting `KERNEL_VQ_DESC_ADDR` immediately
+    violates `NoDmaRace` (closing the vring descriptor DMA-race soundness hole!). -/
+theorem kernel_vring_desc_corruption_caught
+    (s : VirtioBlkSystem) (req : Nat × Word × Word)
+    (hdesc : s.vringDesc = { base := KERNEL_VQ_DESC_ADDR, len := 16 * __VQ_SIZE__ })
+    (hpend : s.pendingReq = some req) (v : BitVec 8) :
+    ¬ NoDmaRace (execRawStep s (.cpuWriteByte KERNEL_VQ_DESC_ADDR v)) := by
+  apply vring_desc_corruption_violates_noDmaRace s req hpend KERNEL_VQ_DESC_ADDR _ v
+  rw [hdesc]
+  dsimp only [DmaRegion.containsAddr]
+  exact ⟨Nat.le_refl _, by decide⟩
+
 /-! ## 4. ELF-Aligned UART Emission Order & SiFive Finisher Clean Halt -/
 
 def KERNEL_MSG_BOOT_OK : String := "__MSG_BOOT_ESC__"
@@ -1770,6 +2043,10 @@ end Wrela.BaremetalOsProof
         "__CODE_WORD_VALID_PROOFS__": chunk_valid_proofs,
         "__PRIV_CONJ_TYPE__": priv_conj_type,
         "__PRIV_PROOF_TERMS__": priv_proof_terms,
+        "__RODATA_CHUNKS_DEFS__": rodata_chunks_defs,
+        "__RODATA_CHUNKS_LIST__": rodata_chunks_list_expr,
+        "__CODE_CHUNKS_LIST__": code_chunks_list_expr,
+        "__SECTOR0_DWORDS_DEF__": sector0_dwords_def,
         "__HEADER_LIST__": header_list_str,
         "__VQ_DESC_ADDR__": f"{VQ_DESC_ADDR:016x}",
         "__VQ_AVAIL_ADDR__": f"{VQ_AVAIL_ADDR:016x}",
@@ -1812,7 +2089,7 @@ def main() -> int:
     elf_path.write_bytes(elf_bytes)
     os.chmod(elf_path, 0o755)
 
-    lean_src = generate_lean_proof(elf_sha, code_words, labels)
+    lean_src = generate_lean_proof(elf_sha, code_words, labels, elf_bytes)
     lean_path = out_dir / "BaremetalOsProof.lean"
     lean_path.write_text(lean_src, encoding="utf-8")
 

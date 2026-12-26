@@ -7,12 +7,11 @@
   byte-sequence emission and non-UART memory preservation theorems.
 -/
 
-import Wrela.Isa.Rv64Priv
+import Wrela.Isa.Rv64
 
 namespace Wrela.Devices.Uart16550
 
 open Wrela.Isa.Rv64
-open Wrela.Isa.Rv64Priv
 
 /-! ## NS16550A MMIO Memory Map Constants (QEMU `virt`) -/
 

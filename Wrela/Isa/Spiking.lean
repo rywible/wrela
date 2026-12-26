@@ -15,8 +15,10 @@ namespace Wrela.Isa.Spiking
 /-! ## Core Neuromorphic & Reservoir Types (100% Float-Free Exact Integers) -/
 
 /-- Exact integer Leaky Integrate-and-Fire (LIF) neuron state and parameters.
-    Membrane leak scales exact integer membrane potential by `leakNum / leakDen`
-    per elapsed time tick (truncating toward zero, zero floats). -/
+    Supports BOTH exact float-free multiplicative leak (`leakNum / leakDen` per tick when
+    `leakSub = 0`, matching `specs/v5/spiking_coincidence.wrela`'s `3/4` decay) AND exact
+    bounded saturating subtractive leak (`max 0 (m - dt * leakSub)` when `leakSub > 0`,
+    eliminating exponential `2^(Δ+1)` weight overflow for arbitrary windows `Δ`). -/
 structure LifNeuron where
   membrane   : Int
   threshold  : Int
@@ -26,6 +28,7 @@ structure LifNeuron where
   lastUpdate : Nat := 0
   lastSpike  : Option Nat := none
   resetVal   : Int := 0
+  leakSub    : Nat := 0
   deriving DecidableEq, BEq, Repr
 
 /-- Architectural parameter well-formedness for a LIF neuron:
@@ -71,6 +74,18 @@ def applyLeak (m : Int) (leakNum leakDen : Nat) : Nat → Int
     if leakDen == 0 then 0
     else applyLeak ((m * (leakNum : Int)).tdiv (leakDen : Int)) leakNum leakDen k
 
+/-- Unified exact float-free LIF leak:
+    - When `n.leakSub = 0`: multiplicative fixed-point decay `applyLeak n.membrane n.leakNum n.leakDen dt`.
+    - When `n.leakSub > 0`: bounded saturating linear leak `max 0 (m - dt * leakSub)` on positive membrane. -/
+def applyLifLeak (n : LifNeuron) (dt : Nat) : Int :=
+  if n.leakSub == 0 then
+    applyLeak n.membrane n.leakNum n.leakDen dt
+  else if n.membrane > 0 then
+    let dec := n.membrane - (dt : Int) * (n.leakSub : Int)
+    if dec > 0 then dec else 0
+  else
+    n.membrane
+
 /-- Check whether neuron `n` is still within its refractory period at time `t`. -/
 def LifNeuron.isRefractory (n : LifNeuron) (t : Nat) : Bool :=
   match n.lastSpike with
@@ -96,7 +111,7 @@ def processSpike (net : SpikingNet) (ev : SpikeEvent) : Option StepResult :=
     none
   else
     let dt := ev.time - n.lastUpdate
-    let decayed := applyLeak n.membrane n.leakNum n.leakDen dt
+    let decayed := applyLifLeak n dt
     if n.isRefractory ev.time then
       let n' := { n with
         membrane   := decayed
@@ -157,7 +172,7 @@ theorem processSpike_preserves_wellFormed {net : SpikingNet} {ev : SpikeEvent} {
         · simp only [beq_false_of_ne hi, Bool.false_eq_true, ↓reduceIte]; exact hwf i
 
 /-- During a refractory arrival (`n.lastUpdate ≤ ev.time` and `n.isRefractory ev.time = true`),
-    `processSpike` applies exact `applyLeak` over `ev.time - n.lastUpdate`, advances `lastUpdate`
+    `processSpike` applies exact `applyLifLeak` over `ev.time - n.lastUpdate`, advances `lastUpdate`
     without rewinding, and does not fire. -/
 theorem processSpike_refractory_applies_leak (net : SpikingNet) (ev : SpikeEvent)
     (hord : (net.neurons ev.dst).lastUpdate ≤ ev.time)
@@ -167,10 +182,7 @@ theorem processSpike_refractory_applies_leak (net : SpikingNet) (ev : SpikeEvent
       res.fired = false ∧
       res.emitted = [] ∧
       (res.net.neurons ev.dst).membrane =
-        applyLeak (net.neurons ev.dst).membrane
-                  (net.neurons ev.dst).leakNum
-                  (net.neurons ev.dst).leakDen
-                  (ev.time - (net.neurons ev.dst).lastUpdate) ∧
+        applyLifLeak (net.neurons ev.dst) (ev.time - (net.neurons ev.dst).lastUpdate) ∧
       (res.net.neurons ev.dst).lastUpdate = ev.time := by
   have hnotlt : ¬ (ev.time < (net.neurons ev.dst).lastUpdate) := by omega
   unfold processSpike
@@ -655,26 +667,35 @@ private theorem pow2_decay_ge_two_iff (Δ dt : Nat) :
     calc 2 = 2 ^ 1 := by simp
       _ ≤ 2 ^ (Δ + 1 - dt) := Nat.pow_le_pow_right (by omega) h1
 
-/-- Synaptic weight for the 2-input coincidence detector with window `Δ`: `W = 2^(Δ + 1)`. -/
+/-- Bounded, non-overflowing linear synaptic weight for the general `Δ`-window coincidence
+    detector: `W = Δ + 1` (replacing the overflowing `2^(Δ+1)` weight so any realistic
+    hardware window `Δ < 2^63` fits cleanly inside a 64-bit integer register!). -/
 def coincidenceWeight (Δ : Nat) : Int :=
-  ((2 ^ (Δ + 1) : Nat) : Int)
+  ((Δ + 1 : Nat) : Int)
 
-/-- Concrete 2-input spiking coincidence-detector reservoir network for window `Δ`:
+/-- `coincidenceWeight Δ` NEVER overflows 64-bit hardware registers for any `Δ < 2^63`. -/
+theorem coincidenceWeight_bounded_u64 (Δ : Nat) (hΔ : Δ < 2 ^ 63) :
+    0 < coincidenceWeight Δ ∧ coincidenceWeight Δ < (2 ^ 64 : Int) := by
+  unfold coincidenceWeight; omega
+
+/-- Concrete 2-input spiking coincidence-detector reservoir network for arbitrary window `Δ`
+    using bounded non-overflowing fixed-point LIF parameters (`weight = Δ + 1`,
+    `threshold = Δ + 2`, saturating linear leak `leakSub = 1`, `refractory = 1`):
     - Neurons `0` and `1`: two sensory input channels;
-    - Neuron `2`: LIF coincidence detector (`leak = 1/2`, `threshold = 2^(Δ+1) + 2`,
-      `refractory = 1`, `membrane = 0`);
+    - Neuron `2`: LIF coincidence detector;
     - Neuron `3`: readout output neuron receiving weight `1` with causal delay `1`. -/
 def coincidenceNet (Δ : Nat) : SpikingNet where
   numNeurons := 4
   neurons := fun _ =>
     { membrane   := 0
-      threshold  := ((2 ^ (Δ + 1) + 2 : Nat) : Int)
+      threshold  := ((Δ + 2 : Nat) : Int)
       leakNum    := 1
-      leakDen    := 2
+      leakDen    := 1
       refractory := 1
       lastUpdate := 0
       lastSpike  := none
-      resetVal   := 0 }
+      resetVal   := 0
+      leakSub    := 1 }
   weights := fun src dst =>
     if src == 2 && dst == 3 then 1 else 0
   delays := fun _ _ => 1
@@ -685,7 +706,6 @@ theorem coincidenceNet_wellFormed (Δ : Nat) :
   intro _
   unfold LifNeuron.wellFormed coincidenceNet
   dsimp only
-  have hpow : 0 < 2 ^ (Δ + 1) := Nat.two_pow_pos (Δ + 1)
   omega
 
 /-- Construct the chronologically ordered pair of input spikes arriving at times `t1` and `t2`. -/
@@ -696,7 +716,8 @@ def coincidenceInputEvents (Δ t1 t2 : Nat) : SpikeEvent × SpikeEvent :=
 
 /-- Exact 2-Input Coincidence Detection Theorem (`spiking_reservoir_coincidence_detector`):
     For ANY coincidence window `Δ : Nat` and ANY arrival timestamps `t1, t2 : Nat`
-    of the two input spikes (in either order):
+    of the two input spikes (in either order) — using bounded linear `O(Δ)` weights that
+    NEVER overflow `u64`:
     1. Both chronological `processSpike` steps succeed without causal fault (`some r1`, `some r2`),
     2. The first spike alone NEVER triggers the coincidence detector (`r1.fired = false`),
     3. The second spike triggers the coincidence detector (`r2.fired = true`)
@@ -723,12 +744,10 @@ theorem spiking_reservoir_coincidence_detector (Δ t1 t2 : Nat) :
         (r2.fired = true → r2.emitted = [{ time := b + 1, src := 2, dst := 3, weight := 1 }]) := by
     intro a b s1 s2 hab
     dsimp only
-    have hleak0 : applyLeak (0 : Int) 1 2 (a - 0) = 0 := by
-      have h := applyLeak_half_nat 0 (a - 0)
-      simpa using h
-    have hsub1 : ¬ (0 + coincidenceWeight Δ ≥ ((2 ^ (Δ + 1) + 2 : Nat) : Int)) := by
-      unfold coincidenceWeight
-      omega
+    have hleak0 : applyLifLeak ((coincidenceNet Δ).neurons 2) (a - 0) = 0 := by
+      unfold applyLifLeak coincidenceNet; dsimp only; rfl
+    have hsub1 : ¬ (0 + coincidenceWeight Δ ≥ ((Δ + 2 : Nat) : Int)) := by
+      unfold coincidenceWeight; omega
     let r1 : StepResult :=
       { net :=
           { (coincidenceNet Δ) with
@@ -743,28 +762,27 @@ theorem spiking_reservoir_coincidence_detector (Δ t1 t2 : Nat) :
     have hr1_eq : processSpike (coincidenceNet Δ)
         { time := a, src := s1, dst := 2, weight := coincidenceWeight Δ } = some r1 := by
       unfold processSpike
-      dsimp only [coincidenceNet, LifNeuron.isRefractory, r1]
-      have hna : ¬ (a < 0) := by omega
-      simp only [hna, ↓reduceIte, hleak0, hsub1, Bool.false_eq_true]
-    have hzero_add : 0 + coincidenceWeight Δ = ((2 ^ (Δ + 1) : Nat) : Int) := by
-      unfold coincidenceWeight; omega
-    have hleak2 : applyLeak (0 + coincidenceWeight Δ) 1 2 (b - a) =
-        ((2 ^ (Δ + 1) / 2 ^ (b - a) : Nat) : Int) := by
-      rw [hzero_add]
-      exact applyLeak_half_nat (2 ^ (Δ + 1)) (b - a)
-    have hcond_iff :
-        ((2 ^ (Δ + 1) / 2 ^ (b - a) : Nat) : Int) + coincidenceWeight Δ ≥
-          ((2 ^ (Δ + 1) + 2 : Nat) : Int) ↔ b - a ≤ Δ := by
-      unfold coincidenceWeight
-      rw [← pow2_decay_ge_two_iff Δ (b - a)]
-      omega
+      have href : ((coincidenceNet Δ).neurons 2).isRefractory a = false := by
+        simp [coincidenceNet, LifNeuron.isRefractory]
+      have hlu : ((coincidenceNet Δ).neurons 2).lastUpdate = 0 := rfl
+      have hth : ((coincidenceNet Δ).neurons 2).threshold = ((Δ + 2 : Nat) : Int) := rfl
+      simp only [↓reduceIte, href, Bool.false_eq_true, hlu, hleak0, hth, hsub1]
+      rfl
+    let decayed2 : Int :=
+      if ((Δ + 1 : Nat) : Int) - ((b - a : Nat) : Int) * 1 > 0
+      then ((Δ + 1 : Nat) : Int) - ((b - a : Nat) : Int) * 1
+      else 0
+    have hleak2 : applyLifLeak (r1.net.neurons 2) (b - a) = decayed2 := by
+      unfold applyLifLeak r1 coincidenceNet coincidenceWeight decayed2
+      simp
+    have hcond_iff : decayed2 + coincidenceWeight Δ ≥ ((Δ + 2 : Nat) : Int) ↔ b - a ≤ Δ := by
+      unfold decayed2 coincidenceWeight
+      split <;> omega
     have hemit : emitSpikesFrom r1.net 2 b =
         [{ time := b + 1, src := 2, dst := 3, weight := 1 }] := by
-      unfold emitSpikesFrom r1 coincidenceNet
-      rfl
+      unfold emitSpikesFrom r1 coincidenceNet; rfl
     have hnb : ¬ (b < a) := by omega
-    by_cases hge : ((2 ^ (Δ + 1) / 2 ^ (b - a) : Nat) : Int) + coincidenceWeight Δ ≥
-        ((2 ^ (Δ + 1) + 2 : Nat) : Int)
+    by_cases hge : decayed2 + coincidenceWeight Δ ≥ ((Δ + 2 : Nat) : Int)
     · let r2 : StepResult :=
         { net :=
             { r1.net with
@@ -780,8 +798,17 @@ theorem spiking_reservoir_coincidence_detector (Δ t1 t2 : Nat) :
       have hr2_eq : processSpike r1.net
           { time := b, src := s2, dst := 2, weight := coincidenceWeight Δ } = some r2 := by
         unfold processSpike
-        simp only [r1, coincidenceNet, LifNeuron.isRefractory, beq_self_eq_true, ↓reduceIte,
-          hnb, Bool.false_eq_true, hleak2, hge, r2]
+        have hnr2 : ¬ (b < (r1.net.neurons 2).lastUpdate) := by
+          simp only [r1, beq_self_eq_true, ↓reduceIte]; exact hnb
+        have href2 : (r1.net.neurons 2).isRefractory b = false := by
+          simp only [r1, coincidenceNet, LifNeuron.isRefractory, beq_self_eq_true, ↓reduceIte]
+        simp only [hnr2, href2, Bool.false_eq_true, ↓reduceIte]
+        have hth2 : (r1.net.neurons 2).threshold = ((Δ + 2 : Nat) : Int) := by
+          simp only [r1, coincidenceNet, beq_self_eq_true, ↓reduceIte]
+        have hlu2 : (r1.net.neurons 2).lastUpdate = a := by
+          simp only [r1, beq_self_eq_true, ↓reduceIte]
+        rw [hlu2, hleak2, hth2]
+        simp only [hge, ↓reduceIte, r2, r1, coincidenceNet, beq_self_eq_true]
       exact ⟨r1, r2, hr1_eq, hr2_eq, rfl,
         ⟨fun _ => hcond_iff.mp hge, fun _ => rfl⟩,
         fun _ => hemit⟩
@@ -791,7 +818,7 @@ theorem spiking_reservoir_coincidence_detector (Δ t1 t2 : Nat) :
               neurons := fun i =>
                 if i == 2 then
                   { r1.net.neurons 2 with
-                    membrane   := ((2 ^ (Δ + 1) / 2 ^ (b - a) : Nat) : Int) + coincidenceWeight Δ
+                    membrane   := decayed2 + coincidenceWeight Δ
                     lastUpdate := b }
                 else r1.net.neurons i }
           fired := false
@@ -799,8 +826,17 @@ theorem spiking_reservoir_coincidence_detector (Δ t1 t2 : Nat) :
       have hr2_eq : processSpike r1.net
           { time := b, src := s2, dst := 2, weight := coincidenceWeight Δ } = some r2 := by
         unfold processSpike
-        simp only [r1, coincidenceNet, LifNeuron.isRefractory, beq_self_eq_true, ↓reduceIte,
-          hnb, Bool.false_eq_true, hleak2, hge, r2]
+        have hnr2 : ¬ (b < (r1.net.neurons 2).lastUpdate) := by
+          simp only [r1, beq_self_eq_true, ↓reduceIte]; exact hnb
+        have href2 : (r1.net.neurons 2).isRefractory b = false := by
+          simp only [r1, coincidenceNet, LifNeuron.isRefractory, beq_self_eq_true, ↓reduceIte]
+        simp only [hnr2, href2, Bool.false_eq_true, ↓reduceIte]
+        have hth2 : (r1.net.neurons 2).threshold = ((Δ + 2 : Nat) : Int) := by
+          simp only [r1, coincidenceNet, beq_self_eq_true, ↓reduceIte]
+        have hlu2 : (r1.net.neurons 2).lastUpdate = a := by
+          simp only [r1, beq_self_eq_true, ↓reduceIte]
+        rw [hlu2, hleak2, hth2]
+        simp only [hge, ↓reduceIte, r2, r1, coincidenceNet, beq_self_eq_true]
       exact ⟨r1, r2, hr1_eq, hr2_eq, rfl,
         ⟨fun hf => Bool.noConfusion hf, fun hle => absurd (hcond_iff.mpr hle) hge⟩,
         fun hf => Bool.noConfusion hf⟩
@@ -820,6 +856,141 @@ theorem spiking_reservoir_coincidence_detector (Δ t1 t2 : Nat) :
     · intro hf
       rw [Nat.max_eq_left hle']
       exact hem hf
+
+/-! ## Exact `specs/v5/spiking_coincidence.wrela` Fixed<1024> Multiplicative 3/4-Leak Model -/
+
+/-- Exact Fixed<1024> LIF parameters from `specs/v5/spiking_coincidence.wrela`. -/
+def WRELA_V_THRESHOLD  : Int := 1024
+def WRELA_SPIKE_WEIGHT : Int := 640
+def WRELA_LEAK_NUM     : Nat := 3
+def WRELA_LEAK_DEN     : Nat := 4
+def WRELA_REFRACTORY   : Nat := 10
+
+/-- Concrete `SpikingNet` matching `specs/v5/spiking_coincidence.wrela` verbatim
+    (`Fixed<1024>` threshold `1024`, weight `640`, exact `3/4` multiplicative decay,
+    `refractory = 10`, zero exponential blowup!). -/
+def wrelaCoincidenceNet : SpikingNet where
+  numNeurons := 4
+  neurons := fun _ =>
+    { membrane   := 0
+      threshold  := WRELA_V_THRESHOLD
+      leakNum    := WRELA_LEAK_NUM
+      leakDen    := WRELA_LEAK_DEN
+      refractory := WRELA_REFRACTORY
+      lastUpdate := 0
+      lastSpike  := none
+      resetVal   := 0
+      leakSub    := 0 }
+  weights := fun src dst =>
+    if src == 2 && dst == 3 then 1 else 0
+  delays := fun _ _ => 1
+
+theorem wrelaCoincidenceNet_wellFormed : ∀ i, (wrelaCoincidenceNet.neurons i).wellFormed := by
+  intro _; unfold LifNeuron.wellFormed wrelaCoincidenceNet WRELA_V_THRESHOLD WRELA_LEAK_NUM WRELA_LEAK_DEN
+  dsimp only; decide
+
+private theorem applyLeak_3_4_nonneg_le (m : Int) (hm0 : 0 ≤ m) :
+    ∀ dt : Nat, 0 ≤ applyLeak m 3 4 dt ∧ applyLeak m 3 4 dt ≤ m
+  | 0 => ⟨hm0, Int.le_refl m⟩
+  | k + 1 => by
+    unfold applyLeak
+    have h4 : ((4 : Nat) == 0) = false := rfl
+    rw [h4]; simp only [Bool.false_eq_true, ↓reduceIte]
+    have hstep0 : 0 ≤ (m * 3).tdiv 4 := Int.tdiv_nonneg (by omega) (by omega)
+    have htd : (m * 3).tdiv 4 = (m * 3) / 4 := Int.tdiv_eq_ediv_of_nonneg (by omega)
+    have hstep_le : (m * 3).tdiv 4 ≤ m := by rw [htd]; omega
+    have ih := applyLeak_3_4_nonneg_le ((m * 3).tdiv 4) hstep0 k
+    exact ⟨ih.1, Int.le_trans ih.2 hstep_le⟩
+
+/-- **Exact `specs/v5/spiking_coincidence.wrela` Verification Theorem (`spiking_coincidence_wrela_spec_exact`):**
+    Directly verifies the Fixed<1024> `3/4`-leak coincidence neuron (`V_THRESHOLD = 1024`,
+    `WEIGHT = 640`, `LEAK = 3/4`, `REFRACTORY = 10`) for ANY ordered arrival times `t1 ≤ t2`:
+    1. Isolated first spike (`640 < 1024`) NEVER fires (`r1.fired = false`),
+    2. Second spike fires (`r2.fired = true`) **IF AND ONLY IF** `t2 - t1 ≤ 1`:
+       - `dt = 0`: `640 + 640 = 1280 ≥ 1024` (fires!),
+       - `dt = 1`: `(640 * 3)/4 + 640 = 480 + 640 = 1120 ≥ 1024` (fires!),
+       - `dt ≥ 2`: `applyLeak 640 3 4 dt ≤ 360`, so `decayed + 640 ≤ 1000 < 1024` (does NOT fire!). -/
+theorem spiking_coincidence_wrela_spec_exact (t1 t2 : Nat) (hle : t1 ≤ t2) :
+    let ev1 : SpikeEvent := { time := t1, src := 0, dst := 2, weight := WRELA_SPIKE_WEIGHT }
+    let ev2 : SpikeEvent := { time := t2, src := 1, dst := 2, weight := WRELA_SPIKE_WEIGHT }
+    ∃ r1 r2 : StepResult,
+      processSpike wrelaCoincidenceNet ev1 = some r1 ∧
+      processSpike r1.net ev2 = some r2 ∧
+      r1.fired = false ∧
+      (r2.fired = true ↔ t2 - t1 ≤ 1) ∧
+      (r2.fired = true → r2.emitted = [{ time := t2 + 1, src := 2, dst := 3, weight := 1 }]) := by
+  dsimp only
+  have hleak0 : ∀ d : Nat, applyLeak 0 3 4 d = 0 := by
+    intro d; induction d with
+    | zero => rfl
+    | succ d' ih => simpa [applyLeak] using ih
+  let r1 : StepResult :=
+    { net :=
+        { wrelaCoincidenceNet with
+          neurons := fun i =>
+            if i == 2 then
+              { wrelaCoincidenceNet.neurons 2 with membrane := 640, lastUpdate := t1 }
+            else wrelaCoincidenceNet.neurons i }
+      fired := false
+      emitted := [] }
+  have hr1 : processSpike wrelaCoincidenceNet
+      { time := t1, src := 0, dst := 2, weight := WRELA_SPIKE_WEIGHT } = some r1 := by
+    unfold processSpike applyLifLeak
+    simp only [wrelaCoincidenceNet, WRELA_V_THRESHOLD, WRELA_SPIKE_WEIGHT,
+      WRELA_LEAK_NUM, WRELA_LEAK_DEN, LifNeuron.isRefractory,
+      show ¬ (t1 < 0) by omega, beq_self_eq_true, ↓reduceIte, hleak0,
+      show (0 : Int) + 640 = 640 from rfl,
+      show ¬ ((640 : Int) ≥ 1024) by decide, Bool.false_eq_true, r1]
+  have hnb : ¬ (t2 < t1) := by omega
+  have hcond_iff : applyLeak 640 3 4 (t2 - t1) + 640 ≥ 1024 ↔ t2 - t1 ≤ 1 := by
+    cases hd : t2 - t1 with
+    | zero => simp [applyLeak]
+    | succ d1 =>
+      cases d1 with
+      | zero => simp [applyLeak]
+      | succ d2 =>
+        have h2 : applyLeak 640 3 4 (d2 + 2) = applyLeak 360 3 4 d2 := by
+          change applyLeak 640 3 4 ((d2 + 1) + 1) = _
+          rfl
+        have hle360 := (applyLeak_3_4_nonneg_le 360 (by decide) d2).2
+        rw [h2]; omega
+  have hemit : emitSpikesFrom r1.net 2 t2 = [{ time := t2 + 1, src := 2, dst := 3, weight := 1 }] := by
+    unfold emitSpikesFrom r1 wrelaCoincidenceNet; rfl
+  by_cases hge : applyLeak 640 3 4 (t2 - t1) + 640 ≥ 1024
+  · let r2 : StepResult :=
+      { net :=
+          { r1.net with
+            neurons := fun i =>
+              if i == 2 then
+                { r1.net.neurons 2 with membrane := 0, lastUpdate := t2, lastSpike := some t2 }
+              else r1.net.neurons i }
+        fired := true
+        emitted := emitSpikesFrom r1.net 2 t2 }
+    have hr2 : processSpike r1.net
+        { time := t2, src := 1, dst := 2, weight := WRELA_SPIKE_WEIGHT } = some r2 := by
+      unfold processSpike applyLifLeak
+      simp only [r1, wrelaCoincidenceNet, WRELA_V_THRESHOLD, WRELA_SPIKE_WEIGHT,
+        WRELA_LEAK_NUM, WRELA_LEAK_DEN, LifNeuron.isRefractory,
+        beq_self_eq_true, ↓reduceIte, hnb, Bool.false_eq_true, hge, r2]
+    exact ⟨r1, r2, hr1, hr2, rfl, ⟨fun _ => hcond_iff.mp hge, fun _ => rfl⟩, fun _ => hemit⟩
+  · let r2 : StepResult :=
+      { net :=
+          { r1.net with
+            neurons := fun i =>
+              if i == 2 then
+                { r1.net.neurons 2 with membrane := applyLeak 640 3 4 (t2 - t1) + 640, lastUpdate := t2 }
+              else r1.net.neurons i }
+        fired := false
+        emitted := [] }
+    have hr2 : processSpike r1.net
+        { time := t2, src := 1, dst := 2, weight := WRELA_SPIKE_WEIGHT } = some r2 := by
+      unfold processSpike applyLifLeak
+      simp only [r1, wrelaCoincidenceNet, WRELA_V_THRESHOLD, WRELA_SPIKE_WEIGHT,
+        WRELA_LEAK_NUM, WRELA_LEAK_DEN, LifNeuron.isRefractory,
+        beq_self_eq_true, ↓reduceIte, hnb, Bool.false_eq_true, hge, r2]
+    exact ⟨r1, r2, hr1, hr2, rfl,
+      ⟨fun hf => Bool.noConfusion hf, fun hle1 => absurd (hcond_iff.mpr hle1) hge⟩,
+      fun hf => Bool.noConfusion hf⟩
 
 /-! ## Adversarial Counterexample: Zero-Refractory Runaway Instability -/
 
@@ -859,24 +1030,28 @@ theorem zero_refractory_unbounded_burst (k : Nat) :
       (st.net.neurons 0).resetVal = 0 →
       (st.net.neurons 0).leakNum = 1 →
       (st.net.neurons 0).leakDen = 1 →
+      (st.net.neurons 0).leakSub = 0 →
       (st.net.neurons 0).lastUpdate ≤ 5 →
       (match (st.net.neurons 0).lastSpike with | none => True | some ts => ts ≤ 5) →
       ∃ stN : QueueState,
         st.run m = some stN ∧
         spikesInWindow (stN.fireLog 0) 5 0 = spikesInWindow (st.fireLog 0) 5 0 + m by
-    rcases this k st₀ rfl rfl rfl rfl rfl rfl rfl rfl rfl (by change 0 ≤ 5; omega) trivial with
+    rcases this k st₀ rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl (by change 0 ≤ 5; omega) trivial with
       ⟨stN, hrun, hsp⟩
     refine ⟨stN, hrun, ?_⟩
     simpa [st₀, spikesInWindow] using hsp
   intro m
   induction m with
   | zero =>
-    intro st _ _ _ _ _ _ _ _ _ _ _
+    intro st _ _ _ _ _ _ _ _ _ _ _ _
     exact ⟨st, rfl, by omega⟩
   | succ j ih =>
-    intro st hq hnum hw href hthr hmem hres hln hld hlu hls
+    intro st hq hnum hw href hthr hmem hres hln hld hls0 hlu hls
     have hnotlt : ¬ (5 < (st.net.neurons 0).lastUpdate) := by omega
-    have hleak0 : applyLeak 0 1 1 (5 - (st.net.neurons 0).lastUpdate) = 0 := by
+    have hleak0 : applyLifLeak (st.net.neurons 0) (5 - (st.net.neurons 0).lastUpdate) = 0 := by
+      unfold applyLifLeak
+      rw [hls0, hmem, hln, hld]
+      simp only [beq_self_eq_true, ↓reduceIte]
       have haux : ∀ d : Nat, applyLeak 0 1 1 d = 0 := by
         intro d
         induction d with
@@ -904,7 +1079,7 @@ theorem zero_refractory_unbounded_burst (k : Nat) :
     have hps : processSpike st.net ev = some { net := net1, fired := true, emitted := [] } := by
       unfold processSpike
       dsimp only [ev]
-      simp only [hnotlt, ↓reduceIte, hmem, hln, hld, hleak0, hnotRef, Bool.false_eq_true,
+      simp only [hnotlt, ↓reduceIte, hleak0, hnotRef, Bool.false_eq_true,
         hthr, hge1, hres, hempty, net1]
     let st1 : QueueState :=
       { net     := net1
@@ -921,6 +1096,7 @@ theorem zero_refractory_unbounded_burst (k : Nat) :
       (by dsimp [st1, net1]; exact hres)
       (by dsimp [st1, net1]; exact hln)
       (by dsimp [st1, net1]; exact hld)
+      (by dsimp [st1, net1]; exact hls0)
       (by dsimp [st1, net1]; omega)
       (by dsimp [st1, net1]; omega)
     rcases hrec with ⟨stN, hrun1, hsp1⟩
