@@ -1,18 +1,20 @@
 //! Untrusted stdlib validation: reserved module name checks, guillemet-aware Trojan
 //! source scanning, sandboxed `.olean` `Environment` inspection, and NDJSON export
-//! axiom & semantic constant verification.
+//! axiom & graph-reachable semantic constant verification.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
-use wrela_spec::PERMITTED_AXIOMS;
+use wrela_spec::{CHALLENGE_THEOREM_NAMES, PERMITTED_AXIOMS};
 
 use crate::json::{JsonValue, parse_json};
 
 use super::{
-    ComparatorError, TempWorkspace, TrustedLeanEnv, combine_process_output, run_in_bwrap_sandbox,
+    CHECKER_THEOREM_NAMES, COMPILER_THEOREM_NAMES, ComparatorError, LIFT_THEOREM_NAMES,
+    REFUTE_THEOREM_NAMES, TempWorkspace, TrustedLeanEnv, combine_process_output,
+    run_in_bwrap_sandbox,
 };
 
 /// Reserved Lean top-level module names that untrusted stdlib modules may NEVER shadow.
@@ -71,7 +73,7 @@ fn match_lean_guillemet_ident_for_tcb(s: &str) -> Option<usize> {
 /// Strips Lean comments (`--`, nested `/- -/`), string literals (`"..."`), raw string literals
 /// (`r#*"..."#*`), and char literals (`'a'`) from untrusted stdlib source while preserving
 /// French guillemet identifiers (`«...»`) verbatim for defense-in-depth keyword/attribute
-/// scanning inside the TCB (`comparator.rs`).
+/// scanning inside the TCB.
 fn strip_lean_comments_and_strings_for_tcb(src: &str) -> String {
     let bytes = src.as_bytes();
     let len = bytes.len();
@@ -220,8 +222,95 @@ fn strip_lean_comments_and_strings_for_tcb(src: &str) -> String {
     out
 }
 
+/// Scans an attribute bracket block starting right AFTER `[`, skipping French guillemet
+/// identifiers (`«...»`) and handling arbitrarily nested `[...]` brackets so neither
+/// `@[foo «]», extern]` nor `attribute [foo [bar], extern]` can terminate scanning early.
+/// Returns `(inner_slice, new_pos_after_closing_bracket)`.
+fn scan_balanced_attr_block(stripped: &str, start_after_lbrack: usize) -> (&str, usize) {
+    let bytes = stripped.as_bytes();
+    let len = bytes.len();
+    let mut i = start_after_lbrack;
+    let mut depth = 1usize;
+
+    while i < len && depth > 0 {
+        if let Some(glen) = match_lean_guillemet_ident_for_tcb(&stripped[i..]) {
+            i += glen;
+            continue;
+        }
+        if bytes[i] == b'[' {
+            depth += 1;
+            i += 1;
+        } else if bytes[i] == b']' {
+            depth -= 1;
+            i += 1;
+        } else {
+            let ch = stripped[i..].chars().next().unwrap();
+            i += ch.len_utf8();
+        }
+    }
+
+    let end = if depth == 0 {
+        i.saturating_sub(1)
+    } else {
+        i
+    };
+    (&stripped[start_after_lbrack..end], i)
+}
+
+fn check_attr_block_forbidden(
+    lib_name: &str,
+    prefix: &str,
+    block: &str,
+    forbidden_attrs: &[&str],
+) -> Result<(), ComparatorError> {
+    let bytes = block.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i < len {
+        // Inspect guillemet-wrapped tokens inside attribute blocks too (e.g. `@[«extern»]`).
+        if let Some(glen) = match_lean_guillemet_ident_for_tcb(&block[i..]) {
+            let open_len = '«'.len_utf8();
+            let raw = &block[i..i + glen];
+            let inner = raw
+                .strip_prefix('«')
+                .and_then(|s| s.strip_suffix('»'))
+                .unwrap_or(&raw[open_len..]);
+            if forbidden_attrs.contains(&inner) {
+                return Err(ComparatorError::InvalidInput(format!(
+                    "stdlib module '{lib_name}' uses forbidden attribute '{prefix}[{inner}]'"
+                )));
+            }
+            i += glen;
+            continue;
+        }
+        let ch = block[i..].chars().next().unwrap();
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            let start = i;
+            i += ch.len_utf8();
+            while i < len {
+                let c2 = block[i..].chars().next().unwrap();
+                if c2.is_ascii_alphanumeric() || c2 == '_' {
+                    i += c2.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let word = &block[start..i];
+            if forbidden_attrs.contains(&word) {
+                return Err(ComparatorError::InvalidInput(format!(
+                    "stdlib module '{lib_name}' uses forbidden attribute '{prefix}[{word}]'"
+                )));
+            }
+        } else {
+            i += ch.len_utf8();
+        }
+    }
+    Ok(())
+}
+
 /// Defense-in-depth source check rejecting untrusted stdlib modules that attempt to register
-/// macros, custom syntax/elaborators, initializers, or compiler FFI/override attributes.
+/// macros, custom syntax/elaborators, initializers, compile-time IO (`#eval`, `run_cmd`),
+/// or compiler FFI/override attributes (including nested-bracket & guillemet-bypass attempts).
 pub fn check_stdlib_source_forbidden_constructs(
     lib_name: &str,
     lib_src: &str,
@@ -235,7 +324,11 @@ pub fn check_stdlib_source_forbidden_constructs(
         "elab_rules",
         "initialize",
         "builtin_initialize",
+        "run_cmd",
+        "run_elab",
+        "run_meta",
     ];
+    const FORBIDDEN_HASH_CMDS: &[&str] = &["eval", "reduce", "guard_msgs"];
     const FORBIDDEN_ATTRS: &[&str] = &[
         "implemented_by",
         "extern",
@@ -261,27 +354,42 @@ pub fn check_stdlib_source_forbidden_constructs(
             continue;
         }
 
-        // Inspect `@[...]` attribute blocks for forbidden compiler/meta attributes.
+        // Inspect `#eval` / `# eval` compile-time evaluation commands.
+        if bytes[i] == b'#' {
+            let mut j = i + 1;
+            while j < len && matches!(bytes[j], b' ' | b'\t') {
+                j += 1;
+            }
+            if j < len {
+                let c = stripped[j..].chars().next().unwrap();
+                if c.is_ascii_alphabetic() || c == '_' {
+                    let cmd_start = j;
+                    j += c.len_utf8();
+                    while j < len {
+                        let c2 = stripped[j..].chars().next().unwrap();
+                        if c2.is_ascii_alphanumeric() || c2 == '_' {
+                            j += c2.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+                    let hash_cmd = &stripped[cmd_start..j];
+                    if FORBIDDEN_HASH_CMDS.contains(&hash_cmd) {
+                        return Err(ComparatorError::InvalidInput(format!(
+                            "stdlib module '{lib_name}' uses forbidden compile-time command '#{hash_cmd}'"
+                        )));
+                    }
+                }
+            }
+            i += 1;
+            continue;
+        }
+
+        // Inspect `@[...]` attribute blocks with guillemet-safe balanced bracket scanning.
         if bytes[i] == b'@' && bytes.get(i + 1) == Some(&b'[') {
-            i += 2;
-            let start = i;
-            let mut depth = 1usize;
-            while i < len && depth > 0 {
-                if bytes[i] == b'[' {
-                    depth += 1;
-                } else if bytes[i] == b']' {
-                    depth -= 1;
-                }
-                i += 1;
-            }
-            let block = &stripped[start..i.saturating_sub(1)];
-            for word in block.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-                if FORBIDDEN_ATTRS.contains(&word) {
-                    return Err(ComparatorError::InvalidInput(format!(
-                        "stdlib module '{lib_name}' uses forbidden attribute '@[{word}]'"
-                    )));
-                }
-            }
+            let (block, next_i) = scan_balanced_attr_block(&stripped, i + 2);
+            check_attr_block_forbidden(lib_name, "@", block, FORBIDDEN_ATTRS)?;
+            i = next_i;
             continue;
         }
 
@@ -304,18 +412,14 @@ pub fn check_stdlib_source_forbidden_constructs(
                 )));
             }
             if ident == "attribute" {
-                let rest = stripped[i..].trim_start();
-                if let Some(after_lbrack) = rest.strip_prefix('[')
-                    && let Some(end_rbrack) = after_lbrack.find(']')
-                {
-                    let block = &after_lbrack[..end_rbrack];
-                    for word in block.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-                        if FORBIDDEN_ATTRS.contains(&word) {
-                            return Err(ComparatorError::InvalidInput(format!(
-                                "stdlib module '{lib_name}' uses forbidden attribute 'attribute [{word}]'"
-                            )));
-                        }
-                    }
+                let mut j = i;
+                while j < len && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if bytes.get(j) == Some(&b'[') {
+                    let (block, next_i) = scan_balanced_attr_block(&stripped, j + 1);
+                    check_attr_block_forbidden(lib_name, "attribute ", block, FORBIDDEN_ATTRS)?;
+                    i = next_i;
                 }
             }
             continue;
@@ -336,19 +440,13 @@ pub struct InspectedStdlibModule {
 /// Inspects a compiled stdlib `.olean` inside the read-only `bwrap` sandbox using Lean's own
 /// `Environment` (`env.header.moduleData[idx]!.constNames`, `mdata.imports`, and module
 /// extension tables).
-///
-/// Immediately rejects:
-/// - any custom `axiom`, `opaque`, `quot`, `partial`, or `unsafe` declarations,
-/// - any `@[implemented_by]`, `@[extern]`, or `@[csimp]` entries,
-/// - any `macro`, `macro_rules`, `syntax`, `elab`, or `initialize` extension entries,
-/// - any constant whose type references `Lean.Syntax`, `Lean.Macro`, `Lean.Elab`, `Lean.Meta`, `IO`, or `EIO`,
-/// - empty libraries declaring neither safe theorems nor safe definitions.
 pub fn inspect_stdlib_module_sandboxed(
     env: &TrustedLeanEnv,
     lib_ws: &Path,
     ro_stdlib_dir: Option<&Path>,
     lib_name: &str,
 ) -> Result<InspectedStdlibModule, ComparatorError> {
+    super::ensure_regular_non_symlink(&lib_ws.join(format!("{lib_name}.olean")))?;
     let inspect_ws = TempWorkspace::create("stdlib_inspect")?;
     let script_path = inspect_ws.path().join("Inspect.lean");
     let script = concat!(
@@ -590,22 +688,38 @@ fn parse_lean_const_name_segments(name: &str) -> Vec<String> {
     segs
 }
 
-struct ParsedExportConsts {
+#[derive(Default)]
+struct ExprNode {
+    child_exprs: Vec<u64>,
+    const_names: Vec<u64>,
+}
+
+#[derive(Default)]
+struct DeclNode {
+    exprs: Vec<u64>,
+    direct_consts: Vec<u64>,
+}
+
+struct ParsedExportGraph {
     names: BTreeMap<u64, Vec<String>>,
-    referenced_or_declared_ids: BTreeSet<u64>,
+    exprs: BTreeMap<u64, ExprNode>,
+    decls: BTreeMap<u64, DeclNode>,
+    thm_or_def_ids: Vec<u64>,
     axiom_ids: BTreeSet<u64>,
 }
 
-fn parse_export_ndjson_consts(
+fn parse_export_ndjson_graph(
     export_ndjson: &[u8],
     axioms_only: bool,
-) -> Result<ParsedExportConsts, ComparatorError> {
+) -> Result<ParsedExportGraph, ComparatorError> {
     let text = std::str::from_utf8(export_ndjson).map_err(|e| {
         ComparatorError::MalformedReport(format!("NDJSON export is not valid UTF-8: {e}"))
     })?;
     let mut names: BTreeMap<u64, Vec<String>> = BTreeMap::new();
     names.insert(0, Vec::new());
-    let mut referenced_or_declared_ids = BTreeSet::new();
+    let mut exprs: BTreeMap<u64, ExprNode> = BTreeMap::new();
+    let mut decls: BTreeMap<u64, DeclNode> = BTreeMap::new();
+    let mut thm_or_def_ids = Vec::new();
     let mut axiom_ids = BTreeSet::new();
 
     for (line_no, raw_line) in text.lines().enumerate() {
@@ -613,22 +727,8 @@ fn parse_export_ndjson_consts(
         if line.is_empty() {
             continue;
         }
-        // Fast pre-filter: skip pure expression/level lines that cannot contain relevant
-        // keys (falling back to full JSON parse whenever any `\u` escape appears).
-        let needs_parse = if line.contains("\\u") {
-            true
-        } else if axioms_only {
-            line.contains("\"in\"") || line.contains("\"axiom\"")
-        } else {
-            line.contains("\"in\"")
-                || line.contains("\"const\"")
-                || line.contains("\"thm\"")
-                || line.contains("\"def\"")
-                || line.contains("\"opaque\"")
-                || line.contains("\"axiom\"")
-                || line.contains("\"inductive\"")
-        };
-        if !needs_parse {
+        if axioms_only && !line.contains("\\u") && !line.contains("\"in\"") && !line.contains("\"axiom\"")
+        {
             continue;
         }
         let val = parse_json(line).map_err(|e| {
@@ -638,7 +738,14 @@ fn parse_export_ndjson_consts(
             ))
         })?;
 
+        // Name table record: reject duplicate `"in"` IDs (closes axiom-shadowing bypass!).
         if let Some(name_id) = val.get("in").and_then(JsonValue::as_u64) {
+            if name_id == 0 || names.contains_key(&name_id) {
+                return Err(ComparatorError::MalformedReport(format!(
+                    "duplicate or reserved NDJSON name ID {name_id} at line {}",
+                    line_no + 1
+                )));
+            }
             if let Some(str_obj) = val.get("str")
                 && let (Some(pre), Some(seg)) = (
                     str_obj.get("pre").and_then(JsonValue::as_u64),
@@ -661,25 +768,92 @@ fn parse_export_ndjson_consts(
             continue;
         }
 
-        // Kernel `Expr.const` reference inside any exported proof term / type.
-        if let Some(const_obj) = val.get("const")
-            && let Some(name_id) = const_obj.get("name").and_then(JsonValue::as_u64)
-        {
-            referenced_or_declared_ids.insert(name_id);
+        if axioms_only {
+            if let Some(ax_obj) = val.get("axiom")
+                && let Some(name_id) = ax_obj.get("name").and_then(JsonValue::as_u64)
+            {
+                axiom_ids.insert(name_id);
+            }
+            continue;
         }
 
-        // Exported declarations in the transitive dependency cone.
+        // Expression table record (`"ie"`): build true expression DAG and reject duplicate IDs.
+        if let Some(expr_id) = val.get("ie").and_then(JsonValue::as_u64) {
+            if exprs.contains_key(&expr_id) {
+                return Err(ComparatorError::MalformedReport(format!(
+                    "duplicate NDJSON expression ID {expr_id} at line {}",
+                    line_no + 1
+                )));
+            }
+            let mut node = ExprNode::default();
+            if let Some(const_obj) = val.get("const")
+                && let Some(name_id) = const_obj.get("name").and_then(JsonValue::as_u64)
+            {
+                node.const_names.push(name_id);
+            } else if let Some(app_obj) = val.get("app") {
+                if let Some(fn_id) = app_obj.get("fn").and_then(JsonValue::as_u64) {
+                    node.child_exprs.push(fn_id);
+                }
+                if let Some(arg_id) = app_obj.get("arg").and_then(JsonValue::as_u64) {
+                    node.child_exprs.push(arg_id);
+                }
+            } else if let Some(binder) = val.get("lam").or_else(|| val.get("forallE")) {
+                if let Some(ty_id) = binder.get("type").and_then(JsonValue::as_u64) {
+                    node.child_exprs.push(ty_id);
+                }
+                if let Some(body_id) = binder.get("body").and_then(JsonValue::as_u64) {
+                    node.child_exprs.push(body_id);
+                }
+            } else if let Some(let_obj) = val.get("letE") {
+                for k in ["type", "value", "body"] {
+                    if let Some(id) = let_obj.get(k).and_then(JsonValue::as_u64) {
+                        node.child_exprs.push(id);
+                    }
+                }
+            } else if let Some(proj_obj) = val.get("proj") {
+                if let Some(tn) = proj_obj.get("typeName").and_then(JsonValue::as_u64) {
+                    node.const_names.push(tn);
+                }
+                if let Some(e) = proj_obj
+                    .get("struct")
+                    .or_else(|| proj_obj.get("expr"))
+                    .and_then(JsonValue::as_u64)
+                {
+                    node.child_exprs.push(e);
+                }
+            } else if let Some(mdata_obj) = val.get("mdata")
+                && let Some(e) = mdata_obj.get("expr").and_then(JsonValue::as_u64)
+            {
+                node.child_exprs.push(e);
+            }
+            exprs.insert(expr_id, node);
+            continue;
+        }
+
+        // Exported declarations (`thm`, `def`, `opaque`, `axiom`, `inductive`).
         for key in ["thm", "def", "opaque"] {
             if let Some(decl_obj) = val.get(key)
                 && let Some(name_id) = decl_obj.get("name").and_then(JsonValue::as_u64)
             {
-                referenced_or_declared_ids.insert(name_id);
+                let entry = decls.entry(name_id).or_default();
+                if let Some(ty) = decl_obj.get("type").and_then(JsonValue::as_u64) {
+                    entry.exprs.push(ty);
+                }
+                if let Some(v) = decl_obj.get("value").and_then(JsonValue::as_u64) {
+                    entry.exprs.push(v);
+                }
+                if key == "thm" || key == "def" {
+                    thm_or_def_ids.push(name_id);
+                }
             }
         }
         if let Some(ax_obj) = val.get("axiom")
             && let Some(name_id) = ax_obj.get("name").and_then(JsonValue::as_u64)
         {
-            referenced_or_declared_ids.insert(name_id);
+            let entry = decls.entry(name_id).or_default();
+            if let Some(ty) = ax_obj.get("type").and_then(JsonValue::as_u64) {
+                entry.exprs.push(ty);
+            }
             axiom_ids.insert(name_id);
         }
         if let Some(ind_obj) = val.get("inductive") {
@@ -687,7 +861,30 @@ fn parse_export_ndjson_consts(
                 if let Some(items) = ind_obj.get(arr_key).and_then(JsonValue::as_array) {
                     for item in items {
                         if let Some(name_id) = item.get("name").and_then(JsonValue::as_u64) {
-                            referenced_or_declared_ids.insert(name_id);
+                            let entry = decls.entry(name_id).or_default();
+                            if let Some(ty) = item.get("type").and_then(JsonValue::as_u64) {
+                                entry.exprs.push(ty);
+                            }
+                            if let Some(ind) = item.get("induct").and_then(JsonValue::as_u64) {
+                                entry.direct_consts.push(ind);
+                            }
+                            if let Some(ctors) = item.get("ctors").and_then(JsonValue::as_array) {
+                                for c in ctors {
+                                    if let Some(cid) = c.as_u64() {
+                                        entry.direct_consts.push(cid);
+                                    }
+                                }
+                            }
+                            if let Some(rules) = item.get("rules").and_then(JsonValue::as_array) {
+                                for rule in rules {
+                                    if let Some(cid) = rule.get("ctor").and_then(JsonValue::as_u64) {
+                                        entry.direct_consts.push(cid);
+                                    }
+                                    if let Some(rhs) = rule.get("rhs").and_then(JsonValue::as_u64) {
+                                        entry.exprs.push(rhs);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -695,22 +892,96 @@ fn parse_export_ndjson_consts(
         }
     }
 
-    Ok(ParsedExportConsts {
+    Ok(ParsedExportGraph {
         names,
-        referenced_or_declared_ids,
+        exprs,
+        decls,
+        thm_or_def_ids,
         axiom_ids,
     })
 }
 
-/// Checks **semantically** whether a cone-filtered `leanexport` NDJSON payload references or
-/// depends on at least one constant listed in `lib_consts` (matching exact hierarchical Lean
-/// `Name` segments from `Expr.const` / exported declarations — immune to comments, strings,
-/// unused `import`/`open`, or binder-name spoofing).
-pub fn export_references_any_const(export_ndjson: &[u8], lib_consts: &[String]) -> bool {
-    if lib_consts.is_empty() {
+fn graph_reaches_any_target(
+    graph: &ParsedExportGraph,
+    root_decl_ids: &[u64],
+    target_sets: &BTreeSet<Vec<String>>,
+) -> bool {
+    let mut visited_decls = BTreeSet::new();
+    let mut visited_exprs = BTreeSet::new();
+    let mut decl_queue = VecDeque::new();
+    let mut expr_queue = VecDeque::new();
+
+    for &root_id in root_decl_ids {
+        if visited_decls.insert(root_id) {
+            decl_queue.push_back(root_id);
+        }
+    }
+
+    loop {
+        if let Some(decl_id) = decl_queue.pop_front() {
+            if graph
+                .names
+                .get(&decl_id)
+                .is_some_and(|segs| target_sets.contains(segs))
+            {
+                return true;
+            }
+            if let Some(node) = graph.decls.get(&decl_id) {
+                for &expr_id in &node.exprs {
+                    if visited_exprs.insert(expr_id) {
+                        expr_queue.push_back(expr_id);
+                    }
+                }
+                for &cid in &node.direct_consts {
+                    if visited_decls.insert(cid) {
+                        decl_queue.push_back(cid);
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some(expr_id) = expr_queue.pop_front() {
+            if let Some(node) = graph.exprs.get(&expr_id) {
+                for &cid in &node.const_names {
+                    if graph
+                        .names
+                        .get(&cid)
+                        .is_some_and(|segs| target_sets.contains(segs))
+                    {
+                        return true;
+                    }
+                    if visited_decls.insert(cid) {
+                        decl_queue.push_back(cid);
+                    }
+                }
+                for &child in &node.child_exprs {
+                    if visited_exprs.insert(child) {
+                        expr_queue.push_back(child);
+                    }
+                }
+            }
+            continue;
+        }
+        break;
+    }
+
+    false
+}
+
+/// Checks **by true dependency-graph reachability** from `root_decl_names` whether
+/// `export_ndjson` transitively depends on at least one constant in `lib_consts`
+/// (tracing `thm`/`def`/`opaque`/`inductive` -> `type`/`value` `ie` expression DAG ->
+/// `Expr.const` -> referenced declarations). Unreachable NDJSON lines, dead helper theorems,
+/// comments, strings, and binder names are completely ignored.
+pub fn export_references_any_const_from_roots(
+    export_ndjson: &[u8],
+    root_decl_names: &[&str],
+    lib_consts: &[String],
+) -> bool {
+    if lib_consts.is_empty() || root_decl_names.is_empty() {
         return false;
     }
-    let Ok(parsed) = parse_export_ndjson_consts(export_ndjson, false) else {
+    let Ok(graph) = parse_export_ndjson_graph(export_ndjson, false) else {
         return false;
     };
     let target_sets: BTreeSet<Vec<String>> = lib_consts
@@ -721,18 +992,89 @@ pub fn export_references_any_const(export_ndjson: &[u8], lib_consts: &[String]) 
     if target_sets.is_empty() {
         return false;
     }
-    parsed.referenced_or_declared_ids.iter().any(|id| {
-        parsed
-            .names
-            .get(id)
-            .is_some_and(|segs| target_sets.contains(segs))
-    })
+    let root_sets: BTreeSet<Vec<String>> = root_decl_names
+        .iter()
+        .map(|r| parse_lean_const_name_segments(r))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let root_ids: Vec<u64> = graph
+        .decls
+        .keys()
+        .copied()
+        .filter(|id| {
+            graph
+                .names
+                .get(id)
+                .is_some_and(|segs| root_sets.contains(segs))
+        })
+        .collect();
+    if root_ids.is_empty() {
+        return false;
+    }
+    graph_reaches_any_target(&graph, &root_ids, &target_sets)
 }
 
-/// Defense-in-depth NDJSON axiom check: verifies that EVERY `"axiom"` record present anywhere
-/// in `export_ndjson` (used or unused) is in `PERMITTED_AXIOMS`.
+/// Checks **by dependency-graph reachability** whether a cone-filtered `leanexport` NDJSON
+/// payload references or depends on at least one constant listed in `lib_consts`.
+///
+/// When standard Wrela challenge theorem roots (`CHALLENGE_THEOREM_NAMES`, `CHECKER_THEOREM_NAMES`,
+/// `COMPILER_THEOREM_NAMES`, `REFUTE_THEOREM_NAMES`, `LIFT_THEOREM_NAMES`) are present in the
+/// export, traces strictly from those roots (ignoring dead helper lemmas); otherwise traces from
+/// exported `thm`/`def` declarations (ignoring unreferenced floating `ie` / `in` records).
+pub fn export_references_any_const(export_ndjson: &[u8], lib_consts: &[String]) -> bool {
+    if lib_consts.is_empty() {
+        return false;
+    }
+    let Ok(graph) = parse_export_ndjson_graph(export_ndjson, false) else {
+        return false;
+    };
+    let target_sets: BTreeSet<Vec<String>> = lib_consts
+        .iter()
+        .map(|c| parse_lean_const_name_segments(c))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if target_sets.is_empty() {
+        return false;
+    }
+
+    let known_root_groups: [&[&str]; 5] = [
+        CHALLENGE_THEOREM_NAMES,
+        CHECKER_THEOREM_NAMES,
+        COMPILER_THEOREM_NAMES,
+        REFUTE_THEOREM_NAMES,
+        LIFT_THEOREM_NAMES,
+    ];
+    for group in known_root_groups {
+        let group_sets: BTreeSet<Vec<String>> = group
+            .iter()
+            .map(|r| parse_lean_const_name_segments(r))
+            .collect();
+        let matched: Vec<u64> = graph
+            .decls
+            .keys()
+            .copied()
+            .filter(|id| {
+                graph
+                    .names
+                    .get(id)
+                    .is_some_and(|segs| group_sets.contains(segs))
+            })
+            .collect();
+        if !matched.is_empty() {
+            return graph_reaches_any_target(&graph, &matched, &target_sets);
+        }
+    }
+
+    if graph.thm_or_def_ids.is_empty() {
+        return false;
+    }
+    graph_reaches_any_target(&graph, &graph.thm_or_def_ids, &target_sets)
+}
+
+/// Defense-in-depth NDJSON axiom check: rejects duplicate `"in"` IDs and verifies that EVERY
+/// `"axiom"` record present anywhere in `export_ndjson` (used or unused) is in `PERMITTED_AXIOMS`.
 pub fn verify_export_axioms_permitted(export_ndjson: &[u8]) -> Result<(), ComparatorError> {
-    let parsed = parse_export_ndjson_consts(export_ndjson, true)?;
+    let parsed = parse_export_ndjson_graph(export_ndjson, true)?;
     let allowed: BTreeSet<Vec<String>> = PERMITTED_AXIOMS
         .iter()
         .map(|&a| parse_lean_const_name_segments(a))

@@ -23,10 +23,17 @@ pub const INIT_SP: u64 = 0x4000_fff0;
 pub const RAM_END: u64 = 0x4001_0000;
 
 pub const CODE_BASE: u64 = 0x8000_0000;
-pub const START_ADDR: u64 = 0x8000_0ff0;
+/// `_start` lives strictly AFTER `HALT_ADDR` (`0x8000_1000`) so `[CODE_BASE + 4 * words.len() .. HALT_ADDR)`
+/// — including `0x8000_0ff0..0x8000_1000` for a maximum-length 1020-word program — is 100% filled with
+/// `0x0000_0000` (`unimp`) illegal-instruction guard words. Falling off word 1019 traps with SIGILL
+/// instead of re-entering `_start`.
+pub const START_ADDR: u64 = 0x8000_10e0;
 pub const HALT_ADDR: u64 = 0x8000_1000;
 pub const BOOTSTRAP_ADDR: u64 = 0x8000_10f0;
 pub const CODE_SEG_SIZE: u64 = 0x0000_2000;
+
+/// Explicit 32-bit illegal instruction guard word (`unimp`) placed after candidate code words.
+pub const UNIMP_GUARD_WORD: u32 = 0x0000_0000;
 
 pub const MAX_INPUT_WORDS: usize = 1024;
 pub const MAX_OUTPUT_WORDS: usize = 1024;
@@ -57,10 +64,23 @@ const RET_SAVE_A2_OFF: i32 = 0x10;
 const DEFAULT_QEMU_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_QEMU_OUTPUT_BYTES: u64 = 64 * 1024;
 
-/// Canonical QEMU RISC-V CPU profile enabling Wrela v3 verified ISA extensions:
-/// RV64IM (strictly 32-bit with `c=false` disabling 16-bit RVC compressed instruction smuggling) +
-/// Zbb (bitmanip), RVV 1.0 (`v=true,vlen=128`), and Zkr (`seed`).
-pub const QEMU_RISCV64_CPU_FLAGS: &str = "rv64,c=false,zbb=true,v=true,vlen=128,zkr=true";
+/// Canonical QEMU RISC-V CPU profile for RVV 1.0 + Zkr programs (Zfa disabled; scalar/vector
+/// FP instructions are statically rejected by `is_forbidden_fp_word`).
+pub const QEMU_RISCV64_CPU_FLAGS: &str = "rv64,c=false,zfa=false,zbb=true,v=true,vlen=128,zkr=true";
+
+/// Deterministic QEMU RISC-V CPU profile for RVV 1.0 programs with Zkr `seed` strictly disabled.
+pub const QEMU_RISCV64_CPU_FLAGS_NO_ZKR: &str =
+    "rv64,c=false,zfa=false,zbb=true,v=true,vlen=128,zkr=false";
+
+/// Hardened scalar QEMU RISC-V CPU profile with unmodeled `F`, `D`, `Zfa`, and `C` physically
+/// disabled and Zkr `seed` enabled (for entropy-declared non-RVV specs).
+pub const QEMU_RISCV64_CPU_FLAGS_SCALAR_ZKR: &str =
+    "rv64,c=false,f=false,d=false,zfa=false,zbb=true,zkr=true";
+
+/// Hardened deterministic scalar QEMU RISC-V CPU profile with unmodeled `F`, `D`, `Zfa`, `C`,
+/// AND `Zkr` all physically disabled (default for deterministic v2/Stage-2 binaries).
+pub const QEMU_RISCV64_CPU_FLAGS_SCALAR_NO_ZKR: &str =
+    "rv64,c=false,f=false,d=false,zfa=false,zbb=true,zkr=false";
 
 /// Returns `true` iff `word` is NOT a standard 32-bit RV64 instruction encoding
 /// (`(word & 0x3) != 0x3`), catching 16-bit compressed RVC instructions that could
@@ -80,6 +100,87 @@ pub const fn is_zkr_seed_word(word: u32) -> bool {
 /// (`ecall`, `ebreak`, or any non-Zkr CSR instruction).
 pub const fn is_forbidden_system_word(word: u32) -> bool {
     (word & 0x7f) == 0x73 && !is_zkr_seed_word(word)
+}
+
+/// Returns `true` iff `word` is a verified integer RVV 1.0 instruction (`OP-V` non-FP or
+/// unit-stride `vle64.v`/`vse64.v` matching `Wrela.Isa.Rv64V`).
+pub const fn is_rvv_word(word: u32) -> bool {
+    let opcode = word & 0x7f;
+    let funct3 = (word >> 12) & 0x7;
+    if opcode == 0x57 {
+        funct3 != 0x1 && funct3 != 0x5
+    } else if opcode == 0x07 || opcode == 0x27 {
+        funct3 == 0x7 && ((word >> 20) & 0x1f) == 0 && (word >> 26) == 0
+    } else {
+        false
+    }
+}
+
+/// Returns `true` iff `word` uses an unmodeled RISC-V floating-point extension (`F`, `D`, `Q`,
+/// `Zfh`, `Zfa`, or RVV vector-FP `OPFVV`/`OPFVF`).
+pub const fn is_forbidden_fp_word(word: u32) -> bool {
+    let opcode = word & 0x7f;
+    let funct3 = (word >> 12) & 0x7;
+    match opcode {
+        0x43 | 0x47 | 0x4b | 0x4f | 0x53 => true,
+        0x07 | 0x27 => !(funct3 == 0x7 && ((word >> 20) & 0x1f) == 0 && (word >> 26) == 0),
+        0x57 => funct3 == 0x1 || funct3 == 0x5,
+        _ => false,
+    }
+}
+
+/// Selects the tightest QEMU `-cpu` profile required by `words` and `allow_zkr`:
+/// non-RVV programs physically disable `F`/`D` (`f=false,d=false,zfa=false`); deterministic
+/// programs (`allow_zkr == false`) always disable `Zkr` (`zkr=false`).
+pub fn select_qemu_cpu_flags(words: &[u32], allow_zkr: bool) -> &'static str {
+    let uses_rvv = words.iter().any(|&w| is_rvv_word(w));
+    match (uses_rvv, allow_zkr) {
+        (false, false) => QEMU_RISCV64_CPU_FLAGS_SCALAR_NO_ZKR,
+        (false, true) => QEMU_RISCV64_CPU_FLAGS_SCALAR_ZKR,
+        (true, false) => QEMU_RISCV64_CPU_FLAGS_NO_ZKR,
+        (true, true) => QEMU_RISCV64_CPU_FLAGS,
+    }
+}
+
+/// Validates that no static `JAL` (`0x6f`) or conditional branch (`0x63`) instruction in
+/// `words` targets the halt trampoline / `STUB_ECALL` (`>= HALT_ADDR + 4`) or bootstrap stub.
+fn validate_static_branch_targets(words: &[u32]) -> Result<(), ElfError> {
+    for (idx, &w) in words.iter().enumerate() {
+        let opcode = w & 0x7f;
+        let pc = CODE_BASE + (idx as u64) * 4;
+        if opcode == 0x6f {
+            let b20 = (w >> 31) & 1;
+            let b10_1 = (w >> 21) & 0x3ff;
+            let b11 = (w >> 20) & 1;
+            let b19_12 = (w >> 12) & 0xff;
+            let imm_u = (b20 << 20) | (b19_12 << 12) | (b11 << 11) | (b10_1 << 1);
+            let sext21 = (((imm_u as i32) << 11) >> 11) as i64;
+            let target = pc.wrapping_add_signed(sext21);
+            if (HALT_ADDR + 4..CODE_BASE + CODE_SEG_SIZE).contains(&target) {
+                return Err(ElfError::InvalidBinary {
+                    message: format!(
+                        "candidate word {idx} (JAL 0x{w:08x}) statically targets protected trampoline/STUB_ECALL address 0x{target:08x}"
+                    ),
+                });
+            }
+        } else if opcode == 0x63 {
+            let b12 = (w >> 31) & 1;
+            let b11 = (w >> 7) & 1;
+            let b10_5 = (w >> 25) & 0x3f;
+            let b4_1 = (w >> 8) & 0x0f;
+            let imm_u = (b12 << 12) | (b11 << 11) | (b10_5 << 5) | (b4_1 << 1);
+            let sext13 = (((imm_u as i32) << 19) >> 19) as i64;
+            let target = pc.wrapping_add_signed(sext13);
+            if (HALT_ADDR + 4..CODE_BASE + CODE_SEG_SIZE).contains(&target) {
+                return Err(ElfError::InvalidBinary {
+                    message: format!(
+                        "candidate word {idx} (branch 0x{w:08x}) statically targets protected trampoline/STUB_ECALL address 0x{target:08x}"
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 static TMP_ELF_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -191,8 +292,42 @@ impl fmt::Display for ElfError {
 
 impl std::error::Error for ElfError {}
 
-/// Parses raw little-endian 32-bit RV64IM instruction words from bytes at a boundary.
-pub fn decode_program_bytes(bytes: &[u8]) -> Result<Vec<u32>, ElfError> {
+fn validate_candidate_word(idx: usize, word: u32, allow_zkr: bool) -> Result<(), ElfError> {
+    if is_compressed_rvc_word(word) {
+        return Err(ElfError::InvalidBinary {
+            message: format!(
+                "program word {idx} (0x{word:08x}) has non-32-bit encoding (bits [1:0] != 0b11; 16-bit RVC compressed instructions are forbidden)"
+            ),
+        });
+    }
+    if is_forbidden_system_word(word) {
+        return Err(ElfError::InvalidBinary {
+            message: format!(
+                "program word {idx} (0x{word:08x}) uses forbidden RV64 SYSTEM opcode 0x73 (ecall/ebreak/CSR)"
+            ),
+        });
+    }
+    if !allow_zkr && is_zkr_seed_word(word) {
+        return Err(ElfError::InvalidBinary {
+            message: format!(
+                "program word {idx} (0x{word:08x}) uses Zkr `seed` instruction which is forbidden on deterministic specifications (requires explicit entropy/Zkr allowance)"
+            ),
+        });
+    }
+    if is_forbidden_fp_word(word) {
+        return Err(ElfError::InvalidBinary {
+            message: format!(
+                "program word {idx} (0x{word:08x}) uses unmodeled RISC-V floating-point extension (F/D/Zfa/vector-FP are forbidden)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Parses raw little-endian 32-bit RV64 instruction words from bytes at a boundary,
+/// rejecting Zkr `seed` instructions unless `allow_zkr` is explicitly `true` (defense-in-depth
+/// against Zkr Trojan bypasses on deterministic specs, `K1.bin`, and `C.bin`).
+pub fn decode_program_bytes_with_zkr(bytes: &[u8], allow_zkr: bool) -> Result<Vec<u32>, ElfError> {
     if bytes.is_empty() {
         return Err(ElfError::InvalidBinary {
             message: "program binary is empty".to_string(),
@@ -219,33 +354,35 @@ pub fn decode_program_bytes(bytes: &[u8]) -> Result<Vec<u32>, ElfError> {
     let mut words = Vec::with_capacity(word_count);
     for (idx, &chunk) in chunks.iter().enumerate() {
         let word = u32::from_le_bytes(chunk);
-        if is_compressed_rvc_word(word) {
-            return Err(ElfError::InvalidBinary {
-                message: format!(
-                    "program word {idx} (0x{word:08x}) has non-32-bit encoding (bits [1:0] != 0b11; 16-bit RVC compressed instructions are forbidden)"
-                ),
-            });
-        }
-        if is_forbidden_system_word(word) {
-            return Err(ElfError::InvalidBinary {
-                message: format!(
-                    "program word {idx} (0x{word:08x}) uses forbidden RV64 SYSTEM opcode 0x73 (ecall/ebreak/CSR)"
-                ),
-            });
-        }
+        validate_candidate_word(idx, word, allow_zkr)?;
         words.push(word);
     }
     Ok(words)
 }
 
-/// Reads and validates a raw RV64IM binary file (`prog.bin`).
-pub fn read_program_file(path: &Path) -> Result<(Vec<u8>, Vec<u32>), ElfError> {
+/// Parses raw little-endian 32-bit RV64IM+Zbb+RVV+A instruction words for deterministic
+/// specifications (rejecting Zkr `seed` unless explicitly permitted via
+/// `decode_program_bytes_with_zkr(bytes, true)`).
+pub fn decode_program_bytes(bytes: &[u8]) -> Result<Vec<u32>, ElfError> {
+    decode_program_bytes_with_zkr(bytes, false)
+}
+
+/// Reads and validates a raw RV64 binary file (`prog.bin`), optionally permitting Zkr `seed`.
+pub fn read_program_file_with_zkr(
+    path: &Path,
+    allow_zkr: bool,
+) -> Result<(Vec<u8>, Vec<u32>), ElfError> {
     let bytes = fs::read(path).map_err(|e| ElfError::Io {
         path: Some(path.to_path_buf()),
         message: e.to_string(),
     })?;
-    let words = decode_program_bytes(&bytes)?;
+    let words = decode_program_bytes_with_zkr(&bytes, allow_zkr)?;
     Ok((bytes, words))
+}
+
+/// Reads and validates a deterministic raw RV64IM binary file (`prog.bin`, Zkr `seed` rejected).
+pub fn read_program_file(path: &Path) -> Result<(Vec<u8>, Vec<u32>), ElfError> {
+    read_program_file_with_zkr(path, false)
 }
 
 /// Encodes validated RV64IM instruction words back into canonical little-endian bytes.
@@ -308,22 +445,14 @@ fn put_u64(buf: &mut [u8], off: usize, v: u64) {
     buf[off..off + 8].copy_from_slice(&v.to_le_bytes());
 }
 
-/// Builds a minimal static RV64IM ELF64 executable matching the exact Wrela v2 flat-memory ABI.
-///
-/// Memory layout (3 `PT_LOAD` segments):
-/// - `PT_LOAD` 0 (`PF_R` read-only, offset `0x0000`, vaddr `0x3ffff000`, size `0x1000`):
-///   ELF64 header + 3 phdrs + read-only ABI init register table (`0x3ffff800`).
-///   Any guest write to `0x3ffff000..0x40000000` traps with SIGSEGV.
-/// - `PT_LOAD` 1 (`PF_R | PF_W`, offset `0x1000`, vaddr `0x40000000`, size `0x10000`):
-///   `IN_BASE` (`0x40000000..0x40004000`), `OUT_BASE` (`0x40004000..0x40006000`),
-///   `EFFECT_BASE` (`0x40006000..0x40008000`), `SCRATCH_BASE` (`0x40008000..0x40010000`).
-/// - `PT_LOAD` 2 (`PF_R | PF_X`, offset `0x11000`, vaddr `0x80000000`, size `0x2000`):
-///   candidate RV64IM words verbatim at `CODE_BASE` (`0x80000000..0x80000ff0`),
-///   `_start` (`0x80000ff0`), `HALT_ADDR` (`0x80001000`), bootstrap stub (`0x800010f0`).
-pub fn build_static_elf64(
+/// Builds a minimal static RV64 ELF64 executable matching the exact Wrela v2 flat-memory ABI
+/// with explicit Zkr `seed` control, `unimp` fallthrough guard words before `HALT_ADDR`,
+/// and static jump/branch target checks against `STUB_ECALL` hijacking.
+pub fn build_static_elf64_with_zkr(
     words: &[u32],
     input_words: &[u64],
     mode: ElfMode,
+    allow_zkr: bool,
 ) -> Result<Vec<u8>, ElfError> {
     if words.is_empty() || words.len() > MAX_PROGRAM_WORDS {
         return Err(ElfError::InvalidBinary {
@@ -334,21 +463,9 @@ pub fn build_static_elf64(
         });
     }
     for (idx, &word) in words.iter().enumerate() {
-        if is_compressed_rvc_word(word) {
-            return Err(ElfError::InvalidBinary {
-                message: format!(
-                    "candidate word {idx} (0x{word:08x}) has non-32-bit encoding (bits [1:0] != 0b11; 16-bit RVC compressed instructions are forbidden)"
-                ),
-            });
-        }
-        if is_forbidden_system_word(word) {
-            return Err(ElfError::InvalidBinary {
-                message: format!(
-                    "candidate word {idx} (0x{word:08x}) uses forbidden RV64 SYSTEM opcode 0x73 (ecall/ebreak/CSR)"
-                ),
-            });
-        }
+        validate_candidate_word(idx, word, allow_zkr)?;
     }
+    validate_static_branch_targets(words)?;
     if input_words.len() > MAX_INPUT_WORDS {
         return Err(ElfError::InvalidInput {
             message: format!(
@@ -399,6 +516,8 @@ pub fn build_static_elf64(
         assert!(OUT_BASE < EFFECT_BASE && EFFECT_BASE < SCRATCH_BASE);
         assert!(EFFECT_BASE + (MAX_EFFECTS as u64) * 32 <= SCRATCH_BASE);
         assert!(INIT_SP >= SCRATCH_BASE && INIT_SP < RAM_END);
+        assert!(CODE_BASE + (MAX_PROGRAM_WORDS as u64) * 4 + 4 <= HALT_ADDR);
+        assert!(START_ADDR > HALT_ADDR && START_ADDR < BOOTSTRAP_ADDR);
     }
 
     let hdr_len = ELF_HDR_SIZE as usize;
@@ -510,14 +629,20 @@ pub fn build_static_elf64(
     }
 
     // -----------------------------------------------------------------------
-    // Candidate raw RV64IM words verbatim at CODE_BASE = 0x80000000 (file offset 0x11000)
+    // Candidate raw RV64 words verbatim at CODE_BASE = 0x80000000 (file offset 0x11000),
+    // followed strictly by `UNIMP_GUARD_WORD` (`0x0000_0000`) trap words up to `HALT_ADDR`.
     // -----------------------------------------------------------------------
     for (idx, &w) in words.iter().enumerate() {
         put_u32(&mut image, code_file_off + idx * 4, w);
     }
+    let guard_end_words = ((HALT_ADDR - CODE_BASE) / 4) as usize;
+    for idx in words.len()..guard_end_words {
+        put_u32(&mut image, code_file_off + idx * 4, UNIMP_GUARD_WORD);
+    }
 
     // -----------------------------------------------------------------------
-    // _start at START_ADDR = 0x80000ff0: JAL x0, BOOTSTRAP_ADDR - START_ADDR (+0x100)
+    // _start at START_ADDR = 0x800010e0 (strictly after HALT_ADDR):
+    // JAL x0, BOOTSTRAP_ADDR - START_ADDR (+0x10)
     // -----------------------------------------------------------------------
     let start_file_off = code_file_off + (START_ADDR - CODE_BASE) as usize;
     let jump_to_bootstrap = (BOOTSTRAP_ADDR as i64 - START_ADDR as i64) as i32;
@@ -595,7 +720,7 @@ pub fn build_static_elf64(
     halt_stub.push(stub_addi(17, 0, 93));
     halt_stub.push(STUB_ECALL);
 
-    let max_halt_words = ((BOOTSTRAP_ADDR - HALT_ADDR) / 4) as usize;
+    let max_halt_words = ((START_ADDR - HALT_ADDR) / 4) as usize;
     debug_assert!(halt_stub.len() <= max_halt_words);
     let halt_file_off = code_file_off + (HALT_ADDR - CODE_BASE) as usize;
     for (idx, &w) in halt_stub.iter().enumerate() {
@@ -638,6 +763,15 @@ pub fn build_static_elf64(
     Ok(image)
 }
 
+/// Builds a minimal deterministic static RV64IM ELF64 executable (Zkr `seed` rejected).
+pub fn build_static_elf64(
+    words: &[u32],
+    input_words: &[u64],
+    mode: ElfMode,
+) -> Result<Vec<u8>, ElfError> {
+    build_static_elf64_with_zkr(words, input_words, mode, false)
+}
+
 fn write_phdr(buf: &mut [u8], off: usize, p_flags: u32, p_offset: u64, p_vaddr: u64, p_size: u64) {
     put_u32(buf, off, 1); // p_type = PT_LOAD
     put_u32(buf, off + 4, p_flags);
@@ -660,12 +794,16 @@ fn find_exe_on_path(bin: &str) -> Option<PathBuf> {
     None
 }
 
-fn path_under_masked_dir(path: &Path) -> bool {
-    const MASKED: &[&str] = &["/home", "/root", "/run", "/var", "/tmp"];
-    MASKED.iter().any(|m| path.starts_with(m))
+fn path_under_minimal_sys_dir(path: &Path) -> bool {
+    const SYS_DIRS: &[&str] = &["/usr", "/lib", "/lib64", "/bin"];
+    SYS_DIRS.iter().any(|d| path.starts_with(d))
 }
 
-fn exec_elf_qemu(elf_bytes: &[u8], timeout: Duration) -> Result<Vec<u8>, ElfError> {
+fn exec_elf_qemu_with_cpu(
+    elf_bytes: &[u8],
+    cpu_flags: &str,
+    timeout: Duration,
+) -> Result<Vec<u8>, ElfError> {
     let bwrap_bin = find_exe_on_path("bwrap").ok_or_else(|| ElfError::Io {
         path: None,
         message: "`bwrap` not found on PATH; refusing to execute qemu-riscv64 unsandboxed"
@@ -675,6 +813,7 @@ fn exec_elf_qemu(elf_bytes: &[u8], timeout: Duration) -> Result<Vec<u8>, ElfErro
         path: None,
         message: "`qemu-riscv64` not found on PATH".to_string(),
     })?;
+    let prlimit_bin = find_exe_on_path("prlimit");
 
     let tmp_dir = std::env::temp_dir();
     let mut tmp_path = None;
@@ -720,25 +859,30 @@ fn exec_elf_qemu(elf_bytes: &[u8], timeout: Duration) -> Result<Vec<u8>, ElfErro
     // Close write handle before executing the ELF binary.
     drop(file);
 
-    let mut bwrap_args: Vec<std::ffi::OsString> = vec![
-        "--ro-bind".into(),
-        "/".into(),
-        "/".into(),
-    ];
-    for mask_dir in ["/home", "/root", "/run", "/run/user", "/var", "/tmp"] {
-        if Path::new(mask_dir).exists() {
-            bwrap_args.push("--tmpfs".into());
-            bwrap_args.push(mask_dir.into());
+    // Minimal host filesystem view: bind ONLY `/usr`, `/lib`, `/lib64`, `/bin` needed by
+    // `qemu-riscv64` (NO `/`, NO `/etc`, NO `/home`, NO `/var`, NO `/run`) plus a 16 MiB
+    // size-capped `/tmp` tmpfs.
+    let mut bwrap_args: Vec<std::ffi::OsString> = Vec::new();
+    for sys_dir in ["/usr", "/lib", "/lib64", "/bin"] {
+        let p = Path::new(sys_dir);
+        if p.exists() {
+            bwrap_args.push("--ro-bind".into());
+            bwrap_args.push(sys_dir.into());
+            bwrap_args.push(sys_dir.into());
         }
     }
     bwrap_args.extend([
-        std::ffi::OsString::from("--dev"),
+        std::ffi::OsString::from("--size"),
+        "16777216".into(),
+        "--tmpfs".into(),
+        "/tmp".into(),
+        "--dev".into(),
         "/dev".into(),
         "--proc".into(),
         "/proc".into(),
         "--clearenv".into(),
     ]);
-    if path_under_masked_dir(&qemu_bin)
+    if !path_under_minimal_sys_dir(&qemu_bin)
         && let Some(parent) = qemu_bin.parent()
     {
         bwrap_args.push("--ro-bind".into());
@@ -747,8 +891,16 @@ fn exec_elf_qemu(elf_bytes: &[u8], timeout: Duration) -> Result<Vec<u8>, ElfErro
     }
     if let Ok(canon_qemu) = fs::canonicalize(&qemu_bin)
         && canon_qemu != qemu_bin
-        && path_under_masked_dir(&canon_qemu)
+        && !path_under_minimal_sys_dir(&canon_qemu)
         && let Some(parent) = canon_qemu.parent()
+    {
+        bwrap_args.push("--ro-bind".into());
+        bwrap_args.push(parent.as_os_str().to_os_string());
+        bwrap_args.push(parent.as_os_str().to_os_string());
+    }
+    if let Some(ref prl) = prlimit_bin
+        && !path_under_minimal_sys_dir(prl)
+        && let Some(parent) = prl.parent()
     {
         bwrap_args.push("--ro-bind".into());
         bwrap_args.push(parent.as_os_str().to_os_string());
@@ -757,7 +909,7 @@ fn exec_elf_qemu(elf_bytes: &[u8], timeout: Duration) -> Result<Vec<u8>, ElfErro
     bwrap_args.extend([
         std::ffi::OsString::from("--ro-bind"),
         tmp_path.as_os_str().to_os_string(),
-        tmp_path.as_os_str().to_os_string(),
+        "/tmp/prog.elf".into(),
         "--setenv".into(),
         "PATH".into(),
         "/usr/bin:/bin".into(),
@@ -767,11 +919,34 @@ fn exec_elf_qemu(elf_bytes: &[u8], timeout: Duration) -> Result<Vec<u8>, ElfErro
         "--new-session".into(),
         "--die-with-parent".into(),
         "--".into(),
-        qemu_bin.as_os_str().to_os_string(),
-        "-cpu".into(),
-        QEMU_RISCV64_CPU_FLAGS.into(),
-        tmp_path.as_os_str().to_os_string(),
     ]);
+    // Apply OS resource caps (`RLIMIT_AS`, `RLIMIT_FSIZE`, `RLIMIT_NPROC`) via `prlimit`
+    // (or `/bin/sh` `ulimit` fallback) before exec'ing `qemu-riscv64`.
+    if let Some(ref prl) = prlimit_bin {
+        bwrap_args.extend([
+            prl.as_os_str().to_os_string(),
+            "--as=8589934592".into(),
+            "--fsize=16777216".into(),
+            "--nproc=2048".into(),
+            "--".into(),
+            qemu_bin.as_os_str().to_os_string(),
+            "-cpu".into(),
+            cpu_flags.into(),
+            "/tmp/prog.elf".into(),
+        ]);
+    } else {
+        bwrap_args.extend([
+            std::ffi::OsString::from("/bin/sh"),
+            "-c".into(),
+            "ulimit -v 8388608 2>/dev/null || true; ulimit -f 32768 2>/dev/null || true; exec \"$@\""
+                .into(),
+            "wrela-qemu".into(),
+            qemu_bin.as_os_str().to_os_string(),
+            "-cpu".into(),
+            cpu_flags.into(),
+            "/tmp/prog.elf".into(),
+        ]);
+    }
 
     let arg_refs: Vec<&std::ffi::OsStr> = bwrap_args.iter().map(|s| s.as_os_str()).collect();
     let result = run_command_with_timeout(bwrap_bin.as_os_str(), &arg_refs, timeout);
@@ -863,15 +1038,17 @@ pub fn run_command_with_timeout(
     Ok(stdout)
 }
 
-/// Executes verified raw RV64IM words inside `bwrap`-sandboxed `qemu-riscv64` with timeout
-/// enforcement under the unified Wrela v2 flat-memory ABI (`Pure` or `Machine`/`Compose`).
-pub fn run_verified_binary(
+/// Executes verified raw RV64 words inside `bwrap`-sandboxed `qemu-riscv64` with explicit
+/// Zkr control (`allow_zkr == false` rejects Zkr `seed` statically AND disables `zkr=false` in QEMU).
+pub fn run_verified_binary_with_zkr(
     words: &[u32],
     input_words: &[u64],
     mode: ElfMode,
+    allow_zkr: bool,
 ) -> Result<VerifiedRunOutput, ElfError> {
-    let elf = build_static_elf64(words, input_words, mode)?;
-    let stdout = exec_elf_qemu(&elf, DEFAULT_QEMU_TIMEOUT)?;
+    let elf = build_static_elf64_with_zkr(words, input_words, mode, allow_zkr)?;
+    let cpu_flags = select_qemu_cpu_flags(words, allow_zkr);
+    let stdout = exec_elf_qemu_with_cpu(&elf, cpu_flags, DEFAULT_QEMU_TIMEOUT)?;
 
     match mode {
         ElfMode::Pure {
@@ -957,15 +1134,26 @@ pub fn run_verified_binary(
     }
 }
 
-/// Executes raw RV64IM words in full v2 `Pure` mode on sandboxed `qemu-riscv64`.
-pub fn run_pure_qemu_v2(
+/// Executes deterministic verified raw RV64IM words inside `bwrap`-sandboxed `qemu-riscv64`
+/// with Zkr `seed` strictly disabled (`allow_zkr = false`).
+pub fn run_verified_binary(
+    words: &[u32],
+    input_words: &[u64],
+    mode: ElfMode,
+) -> Result<VerifiedRunOutput, ElfError> {
+    run_verified_binary_with_zkr(words, input_words, mode, false)
+}
+
+/// Executes raw RV64 words in full v2 `Pure` mode on sandboxed `qemu-riscv64` with explicit Zkr control.
+pub fn run_pure_qemu_v2_with_zkr(
     words: &[u32],
     input_words: &[u64],
     meta_args: [u64; 5],
     out_words: usize,
     out_is_array: bool,
+    allow_zkr: bool,
 ) -> Result<PureRunOutput, ElfError> {
-    match run_verified_binary(
+    match run_verified_binary_with_zkr(
         words,
         input_words,
         ElfMode::Pure {
@@ -973,29 +1161,58 @@ pub fn run_pure_qemu_v2(
             out_words,
             out_is_array,
         },
+        allow_zkr,
     )? {
         VerifiedRunOutput::Pure(out) => Ok(out),
         VerifiedRunOutput::Machine(_) => unreachable!("Pure mode always yields Pure output"),
     }
 }
 
-/// Convenience wrapper for single-array scalar `Pure` execution on sandboxed `qemu-riscv64`.
-pub fn run_pure_qemu(words: &[u32], xs: &[u64], extra_arg: u64) -> Result<u64, ElfError> {
-    let out = run_pure_qemu_v2(words, xs, [xs.len() as u64, extra_arg, 0, 0, 0], 1, false)?;
+/// Executes raw RV64IM words in full v2 `Pure` mode on sandboxed `qemu-riscv64` (deterministic, no Zkr).
+pub fn run_pure_qemu_v2(
+    words: &[u32],
+    input_words: &[u64],
+    meta_args: [u64; 5],
+    out_words: usize,
+    out_is_array: bool,
+) -> Result<PureRunOutput, ElfError> {
+    run_pure_qemu_v2_with_zkr(words, input_words, meta_args, out_words, out_is_array, false)
+}
+
+/// Convenience wrapper for single-array scalar `Pure` execution with explicit Zkr control.
+pub fn run_pure_qemu_with_zkr(
+    words: &[u32],
+    xs: &[u64],
+    extra_arg: u64,
+    allow_zkr: bool,
+) -> Result<u64, ElfError> {
+    let out = run_pure_qemu_v2_with_zkr(
+        words,
+        xs,
+        [xs.len() as u64, extra_arg, 0, 0, 0],
+        1,
+        false,
+        allow_zkr,
+    )?;
     Ok(out.scalar)
 }
 
-/// Executes raw RV64IM words in `Machine` / `Compose` mode on sandboxed `qemu-riscv64`, returning
-/// `(a0 = status, a1 = reply, OUT_BASE[0..out_words], EFFECT_BASE[0..a2])`.
-pub fn run_machine_qemu(
+/// Convenience wrapper for deterministic single-array scalar `Pure` execution (no Zkr).
+pub fn run_pure_qemu(words: &[u32], xs: &[u64], extra_arg: u64) -> Result<u64, ElfError> {
+    run_pure_qemu_with_zkr(words, xs, extra_arg, false)
+}
+
+/// Executes raw RV64 words in `Machine` / `Compose` mode with explicit Zkr control.
+pub fn run_machine_qemu_with_zkr(
     words: &[u32],
     state_words: &[u64],
     cmd: u64,
     args: [u64; 3],
     out_words: usize,
     max_effects: usize,
+    allow_zkr: bool,
 ) -> Result<MachineRunOutput, ElfError> {
-    match run_verified_binary(
+    match run_verified_binary_with_zkr(
         words,
         state_words,
         ElfMode::Machine {
@@ -1004,16 +1221,29 @@ pub fn run_machine_qemu(
             out_words,
             max_effects,
         },
+        allow_zkr,
     )? {
         VerifiedRunOutput::Machine(out) => Ok(out),
         VerifiedRunOutput::Pure(_) => unreachable!("Machine mode always yields Machine output"),
     }
 }
 
+/// Executes raw RV64IM words in `Machine` / `Compose` mode on sandboxed `qemu-riscv64` (deterministic, no Zkr).
+pub fn run_machine_qemu(
+    words: &[u32],
+    state_words: &[u64],
+    cmd: u64,
+    args: [u64; 3],
+    out_words: usize,
+    max_effects: usize,
+) -> Result<MachineRunOutput, ElfError> {
+    run_machine_qemu_with_zkr(words, state_words, cmd, args, out_words, max_effects, false)
+}
+
 /// Executes a formally verified Stage-2 RV64IM compiler (`CompilerSound`) on sandboxed
-/// `qemu-riscv64` under `initMachineState compilerWords spec_wire 0 0 0 0`, reading
-/// `(x10 = status, x11 = out_len, OUT_BASE[0..MAX_OUTPUT_WORDS])` and ignoring caller-saved `x12`
-/// (which `CompilerSound` does not constrain).
+/// `qemu-riscv64` under `initMachineState compilerWords spec_wire 0 0 0 0` (strictly deterministic,
+/// Zkr disabled!), reading `(x10 = status, x11 = out_len, OUT_BASE[0..MAX_OUTPUT_WORDS])` and
+/// ignoring caller-saved `x12` (which `CompilerSound` does not constrain).
 pub fn run_compiler_qemu(
     words: &[u32],
     spec_wire: &[u64],
@@ -1024,8 +1254,9 @@ pub fn run_compiler_qemu(
         out_words: MAX_OUTPUT_WORDS,
         max_effects: 0,
     };
-    let elf = build_static_elf64(words, spec_wire, mode)?;
-    let stdout = exec_elf_qemu(&elf, DEFAULT_QEMU_TIMEOUT)?;
+    let elf = build_static_elf64_with_zkr(words, spec_wire, mode, false)?;
+    let cpu_flags = select_qemu_cpu_flags(words, false);
+    let stdout = exec_elf_qemu_with_cpu(&elf, cpu_flags, DEFAULT_QEMU_TIMEOUT)?;
 
     let expected = 24 + MAX_OUTPUT_WORDS * 8;
     if stdout.len() != expected {

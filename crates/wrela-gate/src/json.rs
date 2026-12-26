@@ -1,5 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+
+/// Maximum JSON input byte length accepted by `parse_json` (64 MiB).
+pub const MAX_JSON_INPUT_BYTES: usize = 64 * 1024 * 1024;
+
+/// Maximum JSON nesting depth enforced during both parsing AND serialization.
+pub const MAX_NESTING_DEPTH: usize = 256;
 
 /// Error returned while parsing or querying JSON data at system boundaries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,43 +130,84 @@ impl JsonValue {
         }
     }
 
-    /// Returns a canonically normalized clone with all object keys sorted lexicographically.
-    pub fn canonicalized(&self) -> Self {
+    /// Returns a canonically normalized clone with all object keys deduplicated (last-write-wins,
+    /// matching `JsonValue::get`) and sorted lexicographically, enforcing `MAX_NESTING_DEPTH`.
+    pub fn try_canonicalized(&self) -> Result<Self, JsonError> {
+        self.canonicalized_depth(0)
+    }
+
+    fn canonicalized_depth(&self, depth: usize) -> Result<Self, JsonError> {
+        if depth > MAX_NESTING_DEPTH {
+            return Err(JsonError::new(0, "JSON serialization nesting depth exceeded"));
+        }
         match self {
             Self::Null | Self::Bool(_) | Self::Int(_) | Self::Uint(_) | Self::Str(_) => {
-                self.clone()
+                Ok(self.clone())
             }
-            Self::Array(items) => Self::Array(items.iter().map(Self::canonicalized).collect()),
+            Self::Array(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(item.canonicalized_depth(depth + 1)?);
+                }
+                Ok(Self::Array(out))
+            }
             Self::Object(entries) => {
-                let mut pairs: Vec<(String, JsonValue)> = entries
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.canonicalized()))
-                    .collect();
-                pairs.sort_by(|a, b| a.0.cmp(&b.0));
-                Self::Object(pairs)
+                let mut dedup: BTreeMap<String, JsonValue> = BTreeMap::new();
+                for (k, v) in entries {
+                    dedup.insert(k.clone(), v.canonicalized_depth(depth + 1)?);
+                }
+                Ok(Self::Object(dedup.into_iter().collect()))
             }
         }
     }
 
-    /// Serializes to compact canonical JSON (no insignificant whitespace, sorted object keys).
-    pub fn to_canonical_string(&self) -> String {
+    /// Returns a canonically normalized clone with all object keys deduplicated (last-write-wins)
+    /// and sorted lexicographically.
+    pub fn canonicalized(&self) -> Self {
+        self.try_canonicalized()
+            .expect("JSON canonicalization exceeded MAX_NESTING_DEPTH")
+    }
+
+    /// Serializes to compact canonical JSON (sorted deduplicated keys), enforcing `MAX_NESTING_DEPTH`.
+    pub fn try_to_canonical_string(&self) -> Result<String, JsonError> {
+        let canon = self.try_canonicalized()?;
         let mut out = String::new();
-        write_compact(&self.canonicalized(), &mut out);
-        out
+        write_compact_checked(&canon, 0, &mut out)?;
+        Ok(out)
+    }
+
+    /// Serializes to compact JSON preserving key order, enforcing `MAX_NESTING_DEPTH`.
+    pub fn try_to_compact_string(&self) -> Result<String, JsonError> {
+        let mut out = String::new();
+        write_compact_checked(self, 0, &mut out)?;
+        Ok(out)
+    }
+
+    /// Serializes to indented human-readable JSON with canonically sorted deduplicated keys,
+    /// enforcing `MAX_NESTING_DEPTH`.
+    pub fn try_to_pretty_string(&self) -> Result<String, JsonError> {
+        let canon = self.try_canonicalized()?;
+        let mut out = String::new();
+        write_pretty_checked(&canon, 0, &mut out)?;
+        Ok(out)
+    }
+
+    /// Serializes to compact canonical JSON (no insignificant whitespace, sorted deduplicated keys).
+    pub fn to_canonical_string(&self) -> String {
+        self.try_to_canonical_string()
+            .expect("JSON canonical serialization exceeded MAX_NESTING_DEPTH")
     }
 
     /// Serializes to compact JSON preserving key order.
     pub fn to_compact_string(&self) -> String {
-        let mut out = String::new();
-        write_compact(self, &mut out);
-        out
+        self.try_to_compact_string()
+            .expect("JSON compact serialization exceeded MAX_NESTING_DEPTH")
     }
 
-    /// Serializes to indented human-readable JSON with canonically sorted object keys.
+    /// Serializes to indented human-readable JSON with canonically sorted deduplicated keys.
     pub fn to_pretty_string(&self) -> String {
-        let mut out = String::new();
-        write_pretty(&self.canonicalized(), 0, &mut out);
-        out
+        self.try_to_pretty_string()
+            .expect("JSON pretty serialization exceeded MAX_NESTING_DEPTH")
     }
 }
 
@@ -221,8 +268,11 @@ fn write_escaped_str(s: &str, out: &mut String) {
     out.push('"');
 }
 
-fn write_compact(val: &JsonValue, out: &mut String) {
+fn write_compact_checked(val: &JsonValue, depth: usize, out: &mut String) -> Result<(), JsonError> {
     use std::fmt::Write as _;
+    if depth > MAX_NESTING_DEPTH {
+        return Err(JsonError::new(0, "JSON serialization nesting depth exceeded"));
+    }
     match val {
         JsonValue::Null => out.push_str("null"),
         JsonValue::Bool(true) => out.push_str("true"),
@@ -240,7 +290,7 @@ fn write_compact(val: &JsonValue, out: &mut String) {
                 if idx > 0 {
                     out.push(',');
                 }
-                write_compact(item, out);
+                write_compact_checked(item, depth + 1, out)?;
             }
             out.push(']');
         }
@@ -252,11 +302,12 @@ fn write_compact(val: &JsonValue, out: &mut String) {
                 }
                 write_escaped_str(k, out);
                 out.push(':');
-                write_compact(v, out);
+                write_compact_checked(v, depth + 1, out)?;
             }
             out.push('}');
         }
     }
+    Ok(())
 }
 
 fn write_indent(depth: usize, out: &mut String) {
@@ -265,22 +316,25 @@ fn write_indent(depth: usize, out: &mut String) {
     }
 }
 
-fn write_pretty(val: &JsonValue, depth: usize, out: &mut String) {
+fn write_pretty_checked(val: &JsonValue, depth: usize, out: &mut String) -> Result<(), JsonError> {
+    if depth > MAX_NESTING_DEPTH {
+        return Err(JsonError::new(0, "JSON serialization nesting depth exceeded"));
+    }
     match val {
         JsonValue::Null
         | JsonValue::Bool(_)
         | JsonValue::Int(_)
         | JsonValue::Uint(_)
-        | JsonValue::Str(_) => write_compact(val, out),
+        | JsonValue::Str(_) => write_compact_checked(val, depth, out)?,
         JsonValue::Array(items) => {
             if items.is_empty() {
                 out.push_str("[]");
-                return;
+                return Ok(());
             }
             out.push_str("[\n");
             for (idx, item) in items.iter().enumerate() {
                 write_indent(depth + 1, out);
-                write_pretty(item, depth + 1, out);
+                write_pretty_checked(item, depth + 1, out)?;
                 if idx + 1 < items.len() {
                     out.push(',');
                 }
@@ -292,14 +346,14 @@ fn write_pretty(val: &JsonValue, depth: usize, out: &mut String) {
         JsonValue::Object(entries) => {
             if entries.is_empty() {
                 out.push_str("{}");
-                return;
+                return Ok(());
             }
             out.push_str("{\n");
             for (idx, (k, v)) in entries.iter().enumerate() {
                 write_indent(depth + 1, out);
                 write_escaped_str(k, out);
                 out.push_str(": ");
-                write_pretty(v, depth + 1, out);
+                write_pretty_checked(v, depth + 1, out)?;
                 if idx + 1 < entries.len() {
                     out.push(',');
                 }
@@ -309,12 +363,18 @@ fn write_pretty(val: &JsonValue, depth: usize, out: &mut String) {
             out.push('}');
         }
     }
+    Ok(())
 }
 
-const MAX_NESTING_DEPTH: usize = 256;
-
-/// Parses a UTF-8 JSON document into a `JsonValue`.
+/// Parses a UTF-8 JSON document into a `JsonValue`, enforcing `MAX_JSON_INPUT_BYTES` (64 MiB)
+/// and `MAX_NESTING_DEPTH` (256).
 pub fn parse_json(input: &str) -> Result<JsonValue, JsonError> {
+    if input.len() > MAX_JSON_INPUT_BYTES {
+        return Err(JsonError::new(
+            0,
+            format!("JSON input size ({} bytes) exceeds maximum ({MAX_JSON_INPUT_BYTES} bytes)", input.len()),
+        ));
+    }
     let mut parser = Parser {
         src: input,
         bytes: input.as_bytes(),
@@ -549,7 +609,12 @@ impl<'a> Parser<'a> {
             let v = slice.parse::<i64>().map_err(|_| {
                 JsonError::new(start, format!("signed integer out of i64 range: '{slice}'"))
             })?;
-            Ok(JsonValue::Int(v))
+            // Normalize `-0` to canonical `Uint(0)` so `0` and `-0` compare identically!
+            if v == 0 {
+                Ok(JsonValue::Uint(0))
+            } else {
+                Ok(JsonValue::Int(v))
+            }
         } else {
             let v = slice.parse::<u64>().map_err(|_| {
                 JsonError::new(

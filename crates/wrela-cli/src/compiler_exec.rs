@@ -14,16 +14,17 @@ use wrela_gate::cas::{
     ActiveCompiler, AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry,
     VerifiedCompilerRecord,
 };
-use wrela_gate::comparator::wait_with_timeout;
+use wrela_gate::comparator::{BWRAP_TMPFS_SIZE_BYTES, wait_with_timeout};
 use wrela_gate::elf::{
     MAX_INPUT_WORDS, decode_program_bytes, encode_program_bytes, read_program_file,
-    run_compiler_qemu, run_pure_qemu,
+    run_compiler_qemu, run_machine_qemu, run_pure_qemu, run_pure_qemu_v2,
 };
 use wrela_gate::json::JsonValue;
 use wrela_gate::kernel_id::kernel_identity_digest;
 use wrela_gate::policy::classify_rv64_niche;
 use wrela_gate::procgen::{
-    check_generated_spec, generate_pure_test_inputs, generate_specs, verify_pure_output,
+    ProcgenFamily, check_generated_spec, eval_bounded_counter_trace, eval_dot_product_reference,
+    generate_pure_test_inputs, generate_specs, generate_v2_specs, verify_pure_output,
 };
 use wrela_gate::scratch::{
     TempDirGuard, canonicalize_with_existing_ancestor, reject_path_overlapping_cas,
@@ -246,6 +247,8 @@ pub fn invoke_compiler(
     ];
     for mask_dir in ["/home", "/root", "/run", "/run/user", "/var", "/tmp"] {
         if Path::new(mask_dir).exists() {
+            bwrap_args.push("--size".into());
+            bwrap_args.push(BWRAP_TMPFS_SIZE_BYTES.into());
             bwrap_args.push("--tmpfs".into());
             bwrap_args.push(mask_dir.into());
         }
@@ -829,59 +832,94 @@ pub fn cmd_compile(args: &[String]) -> Result<(), String> {
 
     let bin_path = out_dir.join("prog.bin");
     ensure_regular_file(&bin_path)?;
-    let (_, words) = read_program_file(&bin_path).map_err(|e| e.to_string())?;
+    let (bin_bytes, words) = read_program_file(&bin_path).map_err(|e| e.to_string())?;
+    let bin_digest = sha256(&bin_bytes);
     let sol_lean = optional_regular_file(&out_dir.join("Solution.lean"))?;
     let sol_export = optional_regular_file(&out_dir.join("solution.ndjson"))?;
     let cost_csv = optional_regular_file(&out_dir.join("cost.csv"))?;
     let cost_txt = optional_regular_file(&out_dir.join("cost.txt"))?;
     let cost_path = cost_csv.or(cost_txt);
 
+    let sol_lean_digest = match &sol_lean {
+        Some(p) => Some(sha256(
+            &fs::read(p).map_err(|e| format!("failed to read {}: {e}", p.display()))?,
+        )),
+        None => None,
+    };
+    let cost_summary = match &cost_path {
+        Some(p) => Some(
+            fs::read_to_string(p)
+                .map_err(|e| format!("failed to read {}: {e}", p.display()))?
+                .trim()
+                .to_string(),
+        ),
+        None => None,
+    };
+
     if f.flag_bool("--json") {
+        // When compiled in ephemeral `.scratch/` (deleted on exit), NEVER report dangling paths
+        // to deleted files; emit null paths plus cryptographic summary digests instead.
+        let persisted_path = |p: &Path| {
+            if ephemeral_scratch {
+                JsonValue::Null
+            } else {
+                JsonValue::Str(p.display().to_string())
+            }
+        };
+        let persisted_opt = |opt: &Option<PathBuf>| match opt {
+            Some(p) if !ephemeral_scratch => JsonValue::Str(p.display().to_string()),
+            _ => JsonValue::Null,
+        };
         let out = JsonValue::object(vec![
             ("compiler_name", JsonValue::from(compiler.name.as_str())),
             ("compiler_tier", JsonValue::from(compiler.tier)),
             ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
             ("ephemeral_scratch", JsonValue::Bool(ephemeral_scratch)),
-            ("out_dir", JsonValue::Str(out_dir.display().to_string())),
-            ("bin_path", JsonValue::Str(bin_path.display().to_string())),
+            ("bin_digest", JsonValue::Str(bin_digest.to_hex())),
             ("word_count", JsonValue::from(words.len())),
+            ("has_solution_lean", JsonValue::Bool(sol_lean.is_some())),
             (
-                "cost_path",
-                match &cost_path {
-                    Some(p) => JsonValue::Str(p.display().to_string()),
+                "solution_lean_digest",
+                match sol_lean_digest {
+                    Some(d) => JsonValue::Str(d.to_hex()),
                     None => JsonValue::Null,
                 },
             ),
+            ("has_solution_export", JsonValue::Bool(sol_export.is_some())),
             (
-                "solution_lean",
-                match &sol_lean {
-                    Some(p) => JsonValue::Str(p.display().to_string()),
+                "cost_bound",
+                match &cost_summary {
+                    Some(c) => JsonValue::Str(c.clone()),
                     None => JsonValue::Null,
                 },
             ),
-            (
-                "solution_export",
-                match &sol_export {
-                    Some(p) => JsonValue::Str(p.display().to_string()),
-                    None => JsonValue::Null,
-                },
-            ),
+            ("out_dir", persisted_path(&out_dir)),
+            ("bin_path", persisted_path(&bin_path)),
+            ("cost_path", persisted_opt(&cost_path)),
+            ("solution_lean", persisted_opt(&sol_lean)),
+            ("solution_export", persisted_opt(&sol_export)),
         ]);
         println!("{}", out.to_pretty_string());
+    } else if ephemeral_scratch {
+        println!(
+            "Compiled '{}' ({}) via {} compiler '{}' (bin_digest={}, {} words; ephemeral .scratch cleaned on exit, pass --out <dir> to persist artifacts)",
+            checked.name(),
+            checked.behavior_id,
+            compiler.tier,
+            compiler.name,
+            bin_digest,
+            words.len()
+        );
     } else {
         println!(
-            "Compiled '{}' ({}) via {} compiler '{}' -> {} ({} words){}",
+            "Compiled '{}' ({}) via {} compiler '{}' -> {} (bin_digest={}, {} words)",
             checked.name(),
             checked.behavior_id,
             compiler.tier,
             compiler.name,
             out_dir.display(),
-            words.len(),
-            if ephemeral_scratch {
-                " [ephemeral .scratch cleaned on exit]"
-            } else {
-                ""
-            }
+            bin_digest,
+            words.len()
         );
     }
     Ok(())
@@ -894,6 +932,7 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
             "--compiler",
             "--seed",
             "--count",
+            "--suite",
             "--jobs",
             "--scratch-dir",
             "--cas",
@@ -902,6 +941,15 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
         &["--admit", "--deterministic-tests", "--json"],
     )?;
     f.ensure_no_positionals("eval-compiler")?;
+    let suite = match f.flag_str("--suite") {
+        None | Some("v1") => "v1",
+        Some("v2") => "v2",
+        Some(other) => {
+            return Err(format!(
+                "invalid --suite '{other}' (expected 'v1' or 'v2')"
+            ));
+        }
+    };
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let seed = match f.flag_str("--seed") {
@@ -1008,12 +1056,110 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
     }
 
     type EvalSlot = std::sync::Mutex<Option<Result<(bool, JsonValue), String>>>;
-    let specs = generate_specs(seed, count);
+    let specs = if suite == "v2" {
+        generate_v2_specs(seed, count)
+    } else {
+        generate_specs(seed, count)
+    };
     let worker_count = jobs.min(specs.len()).max(1);
     let next_idx = std::sync::atomic::AtomicUsize::new(0);
     let slots: Vec<EvalSlot> = (0..specs.len())
         .map(|_| std::sync::Mutex::new(None))
         .collect();
+
+    let eval_words_against_generated = |generated: &wrela_gate::procgen::GeneratedSpec,
+                                        words: &[u32],
+                                        test_inputs: &[wrela_gate::procgen::PureTestInput]|
+     -> Result<usize, String> {
+        match generated.family {
+            ProcgenFamily::DotProduct => {
+                for tc in test_inputs {
+                    let mut b: Vec<u64> = tc
+                        .xs
+                        .iter()
+                        .enumerate()
+                        .map(|(k, &v)| v.wrapping_add((k as u64).wrapping_mul(7) ^ tc.arg))
+                        .collect();
+                    if b.len() != tc.xs.len() {
+                        b.resize(tc.xs.len(), 1);
+                    }
+                    let mut flat = Vec::with_capacity(tc.xs.len() + b.len());
+                    flat.extend_from_slice(&tc.xs);
+                    flat.extend_from_slice(&b);
+                    let meta = [tc.xs.len() as u64, b.len() as u64, 0, 0, 0];
+                    let out = run_pure_qemu_v2(words, &flat, meta, 1, false)
+                        .map_err(|e| format!("qemu failure on '{}': {e}", tc.label))?;
+                    let expected = eval_dot_product_reference(&tc.xs, &b)?;
+                    if out.scalar != expected {
+                        return Err(format!(
+                            "wrong DotProduct output on '{}': expected {expected}, got {}",
+                            tc.label, out.scalar
+                        ));
+                    }
+                }
+                Ok(test_inputs.len())
+            }
+            ProcgenFamily::BinarySearch => {
+                for tc in test_inputs {
+                    let mut sorted = tc.xs.clone();
+                    sorted.sort_unstable();
+                    let actual = run_pure_qemu(words, &sorted, tc.arg)
+                        .map_err(|e| format!("qemu failure on '{}': {e}", tc.label))?;
+                    let ok = verify_pure_output(generated, &sorted, tc.arg, actual)?;
+                    if !ok {
+                        return Err(format!(
+                            "wrong BinarySearch output on '{}' (len={}, arg={}): got {actual}",
+                            tc.label,
+                            sorted.len(),
+                            tc.arg
+                        ));
+                    }
+                }
+                Ok(test_inputs.len())
+            }
+            ProcgenFamily::BoundedCounterMachine { capacity } => {
+                let ops: Vec<(u8, u64)> = vec![
+                    (0, 1),
+                    (0, capacity / 2),
+                    (0, capacity),
+                    (1, 1),
+                    (1, capacity),
+                    (0, capacity.saturating_sub(1)),
+                ];
+                let expected = eval_bounded_counter_trace(capacity, &ops);
+                let mut state = vec![0u64];
+                for ((op, delta), (exp_post, exp_res)) in ops.iter().zip(expected.iter()) {
+                    let out = run_machine_qemu(words, &state, u64::from(*op), [*delta, 0, 0], 1, 0)
+                        .map_err(|e| format!("qemu machine failure on op={op}: {e}"))?;
+                    let exp_status = if exp_res.is_ok() { 0u64 } else { 1u64 };
+                    if out.status != exp_status || out.post_state != vec![*exp_post] {
+                        return Err(format!(
+                            "wrong BoundedCounterMachine step (op={op}, delta={delta}): expected status={exp_status} post=[{exp_post}], got status={} post={:?}",
+                            out.status, out.post_state
+                        ));
+                    }
+                    state = out.post_state;
+                }
+                Ok(ops.len())
+            }
+            _ => {
+                for tc in test_inputs {
+                    let actual = run_pure_qemu(words, &tc.xs, tc.arg)
+                        .map_err(|e| format!("qemu failure on '{}': {e}", tc.label))?;
+                    let ok = verify_pure_output(generated, &tc.xs, tc.arg, actual)?;
+                    if !ok {
+                        return Err(format!(
+                            "wrong output on '{}' (len={}, arg={}): got {actual}",
+                            tc.label,
+                            tc.xs.len(),
+                            tc.arg
+                        ));
+                    }
+                }
+                Ok(test_inputs.len())
+            }
+        }
+    };
 
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
@@ -1026,6 +1172,7 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
             let admit_specs_dir_ref = &admit_specs_dir;
             let next_idx_ref = &next_idx;
             let slots_ref = &slots;
+            let eval_fn_ref = &eval_words_against_generated;
             scope.spawn(move || loop {
                 let idx = next_idx_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if idx >= specs_ref.len() {
@@ -1051,24 +1198,11 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
                             ^ (idx as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
                         let test_inputs = generate_pure_test_inputs(min_len, max_len, test_seed);
 
-                        match target_ref {
+                        let cases_checked = match target_ref {
                             EvalCompilerTarget::VerifiedStage2 { comp, kernel_id } => {
                                 let (words, out_bound, comp_wall_ms) =
                                     compile_spec_via_verified_stage2_qemu(comp, &checked)?;
-                                for tc in &test_inputs {
-                                    let actual = run_pure_qemu(&words, &tc.xs, tc.arg).map_err(
-                                        |e| format!("qemu failure on '{}': {e}", tc.label),
-                                    )?;
-                                    let ok = verify_pure_output(generated, &tc.xs, tc.arg, actual)?;
-                                    if !ok {
-                                        return Err(format!(
-                                            "wrong output on '{}' (len={}, arg={}): got {actual}",
-                                            tc.label,
-                                            tc.xs.len(),
-                                            tc.arg
-                                        ));
-                                    }
-                                }
+                                let n_cases = eval_fn_ref(generated, &words, &test_inputs)?;
                                 if do_admit {
                                     verify_kernel_id_unchanged(root_ref, *kernel_id)?;
                                     let out_bin_bytes = encode_program_bytes(&words);
@@ -1087,6 +1221,7 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
                                         .admit_verified_app(&receipt, &blobs, false, false)
                                         .map_err(|e| e.to_string())?;
                                 }
+                                n_cases
                             }
                             EvalCompilerTarget::ExternalStage1(compiler_ref) => {
                                 let spec_file =
@@ -1123,20 +1258,7 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
                                     optional_regular_file(&out_dir.join("Solution.lean"))?;
                                 let (_, words) =
                                     read_program_file(&bin_path).map_err(|e| e.to_string())?;
-                                for tc in &test_inputs {
-                                    let actual = run_pure_qemu(&words, &tc.xs, tc.arg).map_err(
-                                        |e| format!("qemu failure on '{}': {e}", tc.label),
-                                    )?;
-                                    let ok = verify_pure_output(generated, &tc.xs, tc.arg, actual)?;
-                                    if !ok {
-                                        return Err(format!(
-                                            "wrong output on '{}' (len={}, arg={}): got {actual}",
-                                            tc.label,
-                                            tc.xs.len(),
-                                            tc.arg
-                                        ));
-                                    }
-                                }
+                                let n_cases = eval_fn_ref(generated, &words, &test_inputs)?;
                                 if do_admit {
                                     let cost_path =
                                         cost_csv_opt.or(cost_txt_opt).ok_or_else(|| {
@@ -1187,9 +1309,10 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
                                         ));
                                     }
                                 }
+                                n_cases
                             }
-                        }
-                        Ok(test_inputs.len())
+                        };
+                        Ok(cases_checked)
                     })();
 
                     let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -1238,6 +1361,7 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
         let out = JsonValue::object(vec![
             ("compiler", JsonValue::from(compiler_name.as_str())),
             ("compiler_tier", JsonValue::from(compiler_tier)),
+            ("suite", JsonValue::from(suite)),
             ("seed", JsonValue::Uint(seed)),
             ("passed", JsonValue::from(passed)),
             ("total", JsonValue::from(specs.len())),

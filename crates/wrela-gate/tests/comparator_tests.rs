@@ -216,6 +216,8 @@ fn emits_stage2_checker_and_compiler_challenge_and_verifies_k1_slot() {
     assert!(verify_checker_mode(&CheckerMode::Root, &cas, kid).is_ok());
     assert!(verify_checker_mode(&CheckerMode::VerifiedK1(bin_digest), &cas, kid).is_err());
 
+    let ch_exp = CasStore::encode_export_for_storage(b"{\"in\":1}\n").unwrap();
+    let pf_exp = CasStore::encode_export_for_storage(b"{\"in\":2}\n").unwrap();
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
             schema_version: 2,
@@ -227,8 +229,8 @@ fn emits_stage2_checker_and_compiler_challenge_and_verifies_k1_slot() {
             sandboxed: true,
             spec_digest: None,
             bin_digest,
-            challenge_export_digest: None,
-            proof_export_digest: None,
+            challenge_export_digest: Some(sha256(&ch_exp)),
+            proof_export_digest: Some(sha256(&pf_exp)),
             solution_source_digest: None,
             stdlib_digest: None,
             cost_bound: cost,
@@ -249,7 +251,7 @@ fn emits_stage2_checker_and_compiler_challenge_and_verifies_k1_slot() {
         },
         ReceiptTelemetry::now(1),
     );
-    cas.admit_verified_checker(&receipt, &[bin_bytes.as_slice()])
+    cas.admit_verified_checker(&receipt, &[bin_bytes.as_slice(), &ch_exp, &pf_exp])
         .unwrap();
 
     assert!(verify_checker_mode(&CheckerMode::VerifiedK1(bin_digest), &cas, kid).is_ok());
@@ -1260,6 +1262,7 @@ fn wave0_wrela_oleans_fresh_checks_mtimes_and_missing_oleans() {
     ));
     let _ = fs::remove_dir_all(&repo);
     fs::create_dir_all(repo.join("Wrela/Constitution")).unwrap();
+    fs::create_dir_all(repo.join("Wrela/Isa")).unwrap();
     fs::create_dir_all(repo.join(".lake/build/lib/lean/Wrela/Constitution")).unwrap();
 
     fs::write(repo.join("Wrela.lean"), "import Wrela.Constitution.Bridge\n").unwrap();
@@ -1267,22 +1270,44 @@ fn wave0_wrela_oleans_fresh_checks_mtimes_and_missing_oleans() {
     fs::write(repo.join("lake-manifest.json"), "{\"packages\":[]}\n").unwrap();
     fs::write(repo.join("lean-toolchain"), "leanprover/lean4:v4.37.1\n").unwrap();
     fs::write(repo.join("Wrela/Constitution/Bridge.lean"), "-- bridge\n").unwrap();
+    fs::write(repo.join("Wrela/Isa/Quantum.lean"), "-- unimported exotic\n").unwrap();
 
     // Missing .olean -> NOT fresh.
     assert!(!wrela_oleans_fresh(&repo));
 
-    // Write .olean after .lean -> fresh!
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    // Write .olean WITHOUT cryptographic manifest -> NOT fresh!
     fs::write(repo.join(".lake/build/lib/lean/Wrela.olean"), b"olean").unwrap();
     fs::write(
         repo.join(".lake/build/lib/lean/Wrela/Constitution/Bridge.olean"),
         b"olean",
     )
     .unwrap();
+    assert!(!wrela_oleans_fresh(&repo));
+
+    // Record cryptographic manifest -> fresh!
+    record_trusted_olean_manifest(&repo, OleanTarget::Wrela).unwrap();
     assert!(wrela_oleans_fresh(&repo));
 
-    // Touch Bridge.lean newer than Bridge.olean -> NOT fresh!
+    // Touching unimported exotic module MUST NOT invalidate v2 Wrela freshness!
+    fs::write(repo.join("Wrela/Isa/Quantum.lean"), "-- edited exotic\n").unwrap();
+    assert!(wrela_oleans_fresh(&repo));
+
+    // Tampering Bridge.olean and bumping its mtime MUST invalidate freshness (kills mtime-only poisoning)!
     std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(
+        repo.join(".lake/build/lib/lean/Wrela/Constitution/Bridge.olean"),
+        b"POISONED_OLEAN",
+    )
+    .unwrap();
+    assert!(!wrela_oleans_fresh(&repo));
+
+    // Restore valid olean, then edit Bridge.lean -> NOT fresh!
+    fs::write(
+        repo.join(".lake/build/lib/lean/Wrela/Constitution/Bridge.olean"),
+        b"olean",
+    )
+    .unwrap();
+    assert!(wrela_oleans_fresh(&repo));
     fs::write(repo.join("Wrela/Constitution/Bridge.lean"), "-- bridge edited\n").unwrap();
     assert!(!wrela_oleans_fresh(&repo));
 

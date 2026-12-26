@@ -1,17 +1,17 @@
 //! Six-kernel Lean `--paranoid` comparator bouncer, cone-filtered `leanexport` driver,
 //! fast `try-proof` feedback runner, and Stage-2 `CheckerMode` (`CheckerSound`) support.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::{Mutex, OnceLock};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use wrela_spec::{
     BehaviorId, CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CostBound, CostVec, Digest,
@@ -40,11 +40,19 @@ const DEFAULT_SANDBOX_TIMEOUT: Duration = Duration::from_secs(120);
 /// Default wall-clock timeout for `lake comparator` and `lake check`.
 const DEFAULT_COMPARATOR_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Maximum bytes captured from each child pipe (`stdout` and `stderr`) in `wait_with_timeout`
+/// (prevents `#eval` / runaway output OOM bombs while draining excess bytes safely).
+pub const MAX_CAPTURE_BYTES: usize = 32 * 1024 * 1024;
+
+/// Maximum tmpfs size (64 MiB) applied to every `bwrap --tmpfs` mask mount.
+pub const BWRAP_TMPFS_SIZE_BYTES: &str = "67108864";
+
 mod inspect;
 
 pub use self::inspect::{
     InspectedStdlibModule, check_stdlib_source_forbidden_constructs, export_references_any_const,
-    inspect_stdlib_module_sandboxed, validate_stdlib_module_name, verify_export_axioms_permitted,
+    export_references_any_const_from_roots, inspect_stdlib_module_sandboxed,
+    validate_stdlib_module_name, verify_export_axioms_permitted,
 };
 
 /// Definition hole names for Stage-2 `CheckerSound` challenge files.
@@ -1283,77 +1291,335 @@ pub fn find_exe_on_path(bin: &str) -> Option<PathBuf> {
     None
 }
 
-fn collect_lean_sources_rec(dir: &Path, rel_prefix: &str, out: &mut Vec<(String, PathBuf)>) -> Result<(), std::io::Error> {
-    for entry_res in fs::read_dir(dir)? {
-        let entry = entry_res?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let path = entry.path();
-        let rel = format!("{rel_prefix}/{name}");
-        if path.is_dir() {
-            collect_lean_sources_rec(&path, &rel, out)?;
-        } else if path.is_file() && name.ends_with(".lean") {
-            out.push((rel, path));
-        }
+/// Verifies via `fs::symlink_metadata` (NO symlink traversal) that `path` is a regular file
+/// and NOT a symlink, directory, FIFO, or device node.
+pub fn ensure_regular_non_symlink(path: &Path) -> Result<(), ComparatorError> {
+    let meta = fs::symlink_metadata(path).map_err(|e| ComparatorError::Io {
+        path: Some(path.to_path_buf()),
+        message: format!("failed to inspect file metadata without following symlinks: {e}"),
+    })?;
+    let ft = meta.file_type();
+    if ft.is_symlink() {
+        return Err(ComparatorError::InvalidInput(format!(
+            "refusing to follow symlink planted at {}",
+            path.display()
+        )));
+    }
+    if !ft.is_file() {
+        return Err(ComparatorError::InvalidInput(format!(
+            "expected regular file at {}",
+            path.display()
+        )));
     }
     Ok(())
 }
 
-fn file_mtime(path: &Path) -> Option<SystemTime> {
-    fs::metadata(path).ok()?.modified().ok()
+/// Reads a regular file only after confirming via `fs::symlink_metadata` that it is NOT a symlink.
+pub fn read_regular_non_symlink(path: &Path) -> Result<Vec<u8>, ComparatorError> {
+    ensure_regular_non_symlink(path)?;
+    fs::read(path).map_err(|e| ComparatorError::Io {
+        path: Some(path.to_path_buf()),
+        message: e.to_string(),
+    })
 }
 
-/// Returns `true` iff `.lake/build/lib/lean/Wrela/Constitution/Bridge.olean`, `Wrela.olean`,
-/// and every `Wrela/**/*.olean` (excluding `DiffRunner.lean`) exist and are at least as new as
-/// all `Wrela/**/*.lean`, `Wrela.lean`, `lakefile.toml`, `lake-manifest.json`, and `lean-toolchain`.
-pub fn wrela_oleans_fresh(repo_root: &Path) -> bool {
-    let olean_root = repo_root.join(".lake").join("build").join("lib").join("lean");
-    let bridge_olean = olean_root
-        .join("Wrela")
-        .join("Constitution")
-        .join("Bridge.olean");
-    let wrela_olean = olean_root.join("Wrela.olean");
-    let Some(bridge_mtime) = file_mtime(&bridge_olean) else {
-        return false;
-    };
-    let Some(wrela_olean_mtime) = file_mtime(&wrela_olean) else {
-        return false;
-    };
+/// Target `.olean` closure tracked by cryptographic SHA-256 manifests under `.lake/build/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OleanTarget {
+    Wrela,
+    Lift,
+    V3Semantics,
+}
 
-    for fixed in ["Wrela.lean", "lakefile.toml", "lake-manifest.json", "lean-toolchain"] {
-        let Some(src_mtime) = file_mtime(&repo_root.join(fixed)) else {
-            return false;
-        };
-        if src_mtime > bridge_mtime || src_mtime > wrela_olean_mtime {
-            return false;
+impl OleanTarget {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Wrela => "wrela",
+            Self::Lift => "lift",
+            Self::V3Semantics => "v3_semantics",
         }
     }
 
-    let wrela_dir = repo_root.join("Wrela");
-    let mut lean_files = Vec::new();
-    if collect_lean_sources_rec(&wrela_dir, "Wrela", &mut lean_files).is_err()
-        || lean_files.is_empty()
+    pub fn root_modules(self) -> &'static [&'static str] {
+        match self {
+            Self::Wrela => &["Wrela"],
+            Self::Lift => &["Wrela", "Wrela.Constitution.Lift"],
+            Self::V3Semantics => &["Wrela", "Wrela.Constitution.V3Semantics"],
+        }
+    }
+
+    pub fn manifest_path(self, repo_root: &Path) -> PathBuf {
+        repo_root
+            .join(".lake")
+            .join("build")
+            .join(format!("wrela_olean_manifest_{}.json", self.slug()))
+    }
+}
+
+/// Strips Lean `--` line comments and nested `/- ... -/` block comments and collects all
+/// imported `Wrela` / `Wrela.*` module names in source order.
+fn parse_wrela_lean_imports(src: &str) -> Vec<String> {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut cleaned = String::with_capacity(len);
+    let mut i = 0usize;
+    let mut block_depth = 0usize;
+    while i < len {
+        if block_depth > 0 {
+            if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'-' {
+                block_depth += 1;
+                i += 2;
+            } else if i + 1 < len && bytes[i] == b'-' && bytes[i + 1] == b'/' {
+                block_depth -= 1;
+                i += 2;
+                if block_depth == 0 {
+                    cleaned.push(' ');
+                }
+            } else {
+                let ch = src[i..].chars().next().unwrap();
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+        if i + 1 < len && bytes[i] == b'-' && bytes[i + 1] == b'-' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            cleaned.push('\n');
+            continue;
+        }
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'-' {
+            block_depth = 1;
+            i += 2;
+            continue;
+        }
+        let ch = src[i..].chars().next().unwrap();
+        cleaned.push(ch);
+        i += ch.len_utf8();
+    }
+
+    let mut out = Vec::new();
+    for line in cleaned.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        let Some(imp_pos) = tokens.iter().position(|&t| t == "import") else {
+            continue;
+        };
+        // Only treat leading import directives (allowing optional `private`/`meta`/`public` modifiers).
+        if !tokens[..imp_pos]
+            .iter()
+            .all(|&t| matches!(t, "private" | "public" | "meta"))
+        {
+            continue;
+        }
+        let mut idx = imp_pos + 1;
+        while idx < tokens.len() && matches!(tokens[idx], "public" | "all" | "meta" | "private") {
+            idx += 1;
+        }
+        if let Some(&mod_name) = tokens.get(idx)
+            && (mod_name == "Wrela" || mod_name.starts_with("Wrela."))
+        {
+            out.push(mod_name.to_string());
+        }
+    }
+    out
+}
+
+/// Collects the exact transitive `.lean` + build-config source SHA-256 map and expected
+/// `.olean` relative paths for `target` starting from `target.root_modules()`.
+///
+/// Unimported exotic research modules (e.g. `Wrela/Isa/Quantum.lean`) are NOT part of
+/// `OleanTarget::Wrela`'s transitive closure and therefore NEVER falsely invalidate v2 freshness.
+fn collect_target_olean_closure(
+    repo_root: &Path,
+    target: OleanTarget,
+) -> Result<(BTreeMap<String, Digest>, BTreeSet<String>), ComparatorError> {
+    let mut lean_hashes: BTreeMap<String, Digest> = BTreeMap::new();
+    let mut expected_oleans: BTreeSet<String> = BTreeSet::new();
+
+    for required_cfg in ["lakefile.toml", "lean-toolchain"] {
+        let cfg_path = repo_root.join(required_cfg);
+        let bytes = read_regular_non_symlink(&cfg_path)?;
+        lean_hashes.insert(required_cfg.to_string(), sha256(&bytes));
+    }
+    let manifest_cfg = repo_root.join("lake-manifest.json");
+    if manifest_cfg.exists() || fs::symlink_metadata(&manifest_cfg).is_ok() {
+        let bytes = read_regular_non_symlink(&manifest_cfg)?;
+        lean_hashes.insert("lake-manifest.json".to_string(), sha256(&bytes));
+    }
+
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut queue: VecDeque<String> = VecDeque::new();
+    for &root_mod in target.root_modules() {
+        if visited.insert(root_mod.to_string()) {
+            queue.push_back(root_mod.to_string());
+        }
+    }
+
+    while let Some(mod_name) = queue.pop_front() {
+        let rel_stem = mod_name.replace('.', "/");
+        let rel_lean = format!("{rel_stem}.lean");
+        if rel_lean == EXCLUDED_DIFF_RUNNER_PATH {
+            continue;
+        }
+        let lean_path = repo_root.join(&rel_lean);
+        let bytes = read_regular_non_symlink(&lean_path)?;
+        lean_hashes.insert(rel_lean, sha256(&bytes));
+        expected_oleans.insert(format!("{rel_stem}.olean"));
+
+        if let Ok(src) = std::str::from_utf8(&bytes) {
+            for imp in parse_wrela_lean_imports(src) {
+                if visited.insert(imp.clone()) {
+                    queue.push_back(imp);
+                }
+            }
+        }
+    }
+
+    Ok((lean_hashes, expected_oleans))
+}
+
+/// Computes the cryptographic `kernel_id` bound into `.olean` manifests.
+///
+/// On real Wrela repositories (any repo containing `Cargo.toml` or `crates/`), this MUST
+/// succeed via `kernel_identity_digest(repo_root)` (failing closed if any TCB file is missing).
+/// Only on minimal synthetic Lean-only test fixtures lacking `Cargo.toml`/`crates/` does it
+/// derive a deterministic synthetic digest over the exact tracked Lean/config source hashes.
+fn compute_manifest_kernel_id_hex(
+    repo_root: &Path,
+    lean_hashes: &BTreeMap<String, Digest>,
+) -> Result<String, ComparatorError> {
+    if repo_root.join("Cargo.toml").exists() || repo_root.join("crates").exists() {
+        let kid = kernel_identity_digest(repo_root).map_err(|e| {
+            ComparatorError::InvalidInput(format!("failed to compute TCB kernel_id: {e}"))
+        })?;
+        return Ok(kid.to_hex());
+    }
+    let mut preimage = Vec::new();
+    preimage.extend_from_slice(b"wrela-synthetic-olean-manifest-v1\n");
+    for (rel, digest) in lean_hashes {
+        preimage.extend_from_slice(rel.as_bytes());
+        preimage.push(b':');
+        preimage.extend_from_slice(digest.to_hex().as_bytes());
+        preimage.push(b'\n');
+    }
+    Ok(format!("synthetic:{}", sha256(&preimage).to_hex()))
+}
+
+/// Writes the cryptographic SHA-256 `.olean` manifest for `target` at
+/// `<repo_root>/.lake/build/wrela_olean_manifest_<target>.json`, verifying that every
+/// tracked `.lean` and `.olean` file is a regular non-symlink file.
+pub fn record_trusted_olean_manifest(
+    repo_root: &Path,
+    target: OleanTarget,
+) -> Result<(), ComparatorError> {
+    let (lean_hashes, expected_oleans) = collect_target_olean_closure(repo_root, target)?;
+    let kid_hex = compute_manifest_kernel_id_hex(repo_root, &lean_hashes)?;
+    let olean_root = repo_root.join(".lake").join("build").join("lib").join("lean");
+
+    let mut olean_hashes: BTreeMap<String, Digest> = BTreeMap::new();
+    for rel_olean in &expected_oleans {
+        let olean_path = olean_root.join(rel_olean);
+        let bytes = read_regular_non_symlink(&olean_path)?;
+        olean_hashes.insert(rel_olean.clone(), sha256(&bytes));
+    }
+
+    let lean_obj = JsonValue::Object(
+        lean_hashes
+            .into_iter()
+            .map(|(k, d)| (k, JsonValue::Str(d.to_hex())))
+            .collect(),
+    );
+    let olean_obj = JsonValue::Object(
+        olean_hashes
+            .into_iter()
+            .map(|(k, d)| (k, JsonValue::Str(d.to_hex())))
+            .collect(),
+    );
+    let manifest_json = JsonValue::object(vec![
+        ("schema_version", JsonValue::Uint(1)),
+        ("target", JsonValue::from(target.slug())),
+        ("kernel_id", JsonValue::Str(kid_hex)),
+        ("lean_hashes", lean_obj),
+        ("olean_hashes", olean_obj),
+    ]);
+    let manifest_path = target.manifest_path(repo_root);
+    atomic_write(&manifest_path, manifest_json.to_pretty_string().as_bytes())
+        .map_err(ComparatorError::Cas)
+}
+
+fn verify_olean_manifest(repo_root: &Path, target: OleanTarget) -> bool {
+    let manifest_path = target.manifest_path(repo_root);
+    let Ok(manifest_bytes) = read_regular_non_symlink(&manifest_path) else {
+        return false;
+    };
+    let Ok(manifest_str) = std::str::from_utf8(&manifest_bytes) else {
+        return false;
+    };
+    let Ok(root) = parse_json(manifest_str) else {
+        return false;
+    };
+    if root.req_u64("schema_version").ok() != Some(1)
+        || root.req_str("target").ok() != Some(target.slug())
     {
         return false;
     }
+    let Ok(recorded_kid) = root.req_str("kernel_id") else {
+        return false;
+    };
+    let Ok((live_lean_hashes, expected_oleans)) = collect_target_olean_closure(repo_root, target)
+    else {
+        return false;
+    };
+    let Ok(live_kid) = compute_manifest_kernel_id_hex(repo_root, &live_lean_hashes) else {
+        return false;
+    };
+    if recorded_kid != live_kid {
+        return false;
+    }
 
-    for (rel, src_path) in lean_files {
-        if rel == EXCLUDED_DIFF_RUNNER_PATH {
-            continue;
+    let Some(recorded_lean_entries) = root.get("lean_hashes").and_then(JsonValue::as_object) else {
+        return false;
+    };
+    if recorded_lean_entries.len() != live_lean_hashes.len() {
+        return false;
+    }
+    for (k, v) in recorded_lean_entries {
+        let Some(rec_hex) = v.as_str() else {
+            return false;
+        };
+        let Some(live_digest) = live_lean_hashes.get(k) else {
+            return false;
+        };
+        if live_digest.to_hex() != rec_hex {
+            return false;
         }
-        let Some(src_mtime) = file_mtime(&src_path) else {
-            return false;
-        };
-        if src_mtime > bridge_mtime {
+    }
+
+    let Some(recorded_olean_entries) = root.get("olean_hashes").and_then(JsonValue::as_object)
+    else {
+        return false;
+    };
+    if recorded_olean_entries.len() != expected_oleans.len() {
+        return false;
+    }
+    let olean_root = repo_root.join(".lake").join("build").join("lib").join("lean");
+    for (rel_olean, v) in recorded_olean_entries {
+        if !expected_oleans.contains(rel_olean) {
             return false;
         }
-        let Some(stem) = rel.strip_suffix(".lean") else {
+        let Some(rec_hex) = v.as_str() else {
             return false;
         };
-        let olean_path = olean_root.join(format!("{stem}.olean"));
-        let Some(olean_mtime) = file_mtime(&olean_path) else {
+        let olean_path = olean_root.join(rel_olean);
+        let Ok(disk_bytes) = read_regular_non_symlink(&olean_path) else {
             return false;
         };
-        if src_mtime > olean_mtime {
+        if sha256(&disk_bytes).to_hex() != rec_hex {
             return false;
         }
     }
@@ -1361,10 +1627,100 @@ pub fn wrela_oleans_fresh(repo_root: &Path) -> bool {
     true
 }
 
+/// Deletes any unverified or hash-mismatched `.olean` (plus sibling Lake `.trace`/`.ilean`
+/// sidecars) before invoking `lake build`, guaranteeing that a poisoned `.olean` with a
+/// bumped `mtime` can NEVER be silently reused by Lake.
+fn purge_unverified_oleans_before_build(repo_root: &Path, target: OleanTarget) {
+    let Ok((_, expected_oleans)) = collect_target_olean_closure(repo_root, target) else {
+        return;
+    };
+    // Preserve `.olean`s already cryptographically verified under `OleanTarget::Wrela` when
+    // building a superset target (`Lift` / `V3Semantics`) whose base `Wrela` manifest is intact.
+    let mut trusted_base_oleans: BTreeSet<String> = BTreeSet::new();
+    if target != OleanTarget::Wrela
+        && verify_olean_manifest(repo_root, OleanTarget::Wrela)
+        && let Ok((_, wrela_oleans)) = collect_target_olean_closure(repo_root, OleanTarget::Wrela)
+    {
+        trusted_base_oleans = wrela_oleans;
+    }
+
+    let olean_root = repo_root.join(".lake").join("build").join("lib").join("lean");
+    for rel_olean in &expected_oleans {
+        if trusted_base_oleans.contains(rel_olean) {
+            continue;
+        }
+        let stem = rel_olean.strip_suffix(".olean").unwrap_or(rel_olean);
+        for suffix in [
+            ".olean",
+            ".olean.server",
+            ".olean.private",
+            ".ilean",
+            ".trace",
+            ".hash",
+        ] {
+            let p = olean_root.join(format!("{stem}{suffix}"));
+            let _ = fs::remove_file(&p);
+        }
+    }
+    let _ = fs::remove_file(target.manifest_path(repo_root));
+}
+
+/// Constructs a `lake` `Command` with `.env_clear()` and ONLY an explicit trusted allowlist
+/// of host environment variables (never forwarding arbitrary attacker env vars or `LEAN_PATH`).
+fn trusted_lake_command(lake_bin: &Path, trusted_env: Option<&TrustedLeanEnv>) -> Command {
+    let mut cmd = Command::new(lake_bin);
+    cmd.env_clear();
+
+    let mut path_parts: Vec<String> = Vec::new();
+    if let Some(env) = trusted_env {
+        for p in env.sandbox_path_env().split(':') {
+            if !p.is_empty() && !path_parts.iter().any(|x| x == p) {
+                path_parts.push(p.to_string());
+            }
+        }
+    }
+    if let Some(host_path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&host_path) {
+            let s = dir.display().to_string();
+            if !s.is_empty() && !path_parts.iter().any(|x| x == &s) {
+                path_parts.push(s);
+            }
+        }
+    }
+    if path_parts.is_empty() {
+        path_parts.push("/usr/local/bin".to_string());
+        path_parts.push("/usr/bin".to_string());
+        path_parts.push("/bin".to_string());
+    }
+    cmd.env("PATH", path_parts.join(":"));
+
+    for key in ["HOME", "ELAN_HOME", "LEAN_NUM_THREADS", "TMPDIR", "USER", "LANG", "LC_ALL"] {
+        if let Some(val) = std::env::var_os(key) {
+            cmd.env(key, val);
+        }
+    }
+    if let Some(env) = trusted_env {
+        if let Some(ref sysroot) = env.lean_sysroot {
+            cmd.env("LEAN_SYSROOT", sysroot);
+        }
+        if let Some(ref ld) = env.ld_library_path {
+            cmd.env("LD_LIBRARY_PATH", ld);
+        }
+    }
+    cmd
+}
+
+/// Returns `true` iff the cryptographic SHA-256 `.olean` manifest for `Wrela` exists, matches
+/// the current `kernel_id`, and EVERY transitive `.lean` source and compiled `.olean` on disk
+/// (non-symlink) matches its recorded SHA-256 digest.
+pub fn wrela_oleans_fresh(repo_root: &Path) -> bool {
+    verify_olean_manifest(repo_root, OleanTarget::Wrela)
+}
+
 /// Synchronizes `.lake/build/lib/lean/Wrela/**/*.olean` with the exact `.lean` sources hashed
 /// into `kernel_id` BEFORE compiling or verifying any candidate or stdlib module.
-/// Skips spawning `lake build Wrela` whenever `Bridge.olean` and all `Wrela/**/*.olean`
-/// already exist and are strictly fresh relative to all `Wrela/**/*.lean` sources.
+/// Verifies cryptographic SHA-256 `.olean` manifests, purges any unverified/tampered `.olean`s
+/// before running `lake build Wrela` (with `.env_clear()`), and writes the signed manifest.
 /// Serialized via `LAKE_BUILD_LOCK` so parallel threads never race on `.lake/build`.
 pub fn sync_trusted_wrela_oleans(repo_root: &Path) -> Result<(), ComparatorError> {
     let _guard = LAKE_BUILD_LOCK
@@ -1373,7 +1729,8 @@ pub fn sync_trusted_wrela_oleans(repo_root: &Path) -> Result<(), ComparatorError
     if wrela_oleans_fresh(repo_root) {
         return Ok(());
     }
-    let output = Command::new("lake")
+    purge_unverified_oleans_before_build(repo_root, OleanTarget::Wrela);
+    let output = trusted_lake_command(Path::new("lake"), None)
         .args(["build", "Wrela"])
         .current_dir(repo_root)
         .output()
@@ -1388,6 +1745,7 @@ pub fn sync_trusted_wrela_oleans(repo_root: &Path) -> Result<(), ComparatorError
             stderr: combine_process_output(&output),
         });
     }
+    record_trusted_olean_manifest(repo_root, OleanTarget::Wrela)?;
     // Invalidate any cached TrustedLeanEnv entry for this repo_root so fresh `.lake/build` paths are picked up.
     if let Some(cache) = TRUSTED_LEAN_ENV_CACHE.get() {
         let key = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
@@ -1397,48 +1755,10 @@ pub fn sync_trusted_wrela_oleans(repo_root: &Path) -> Result<(), ComparatorError
     Ok(())
 }
 
-/// Returns `true` iff `wrela_oleans_fresh(repo_root)` holds AND `Wrela/Constitution/Lift.olean`
-/// exists and is at least as new as `Wrela.lean`, build manifests, and EVERY walked
-/// `Wrela/**/*.lean` source (excluding `DiffRunner.lean`).
+/// Returns `true` iff the cryptographic SHA-256 `.olean` manifest for `Wrela.Constitution.Lift`
+/// exists, matches `kernel_id`, and every transitive `.lean` and `.olean` on disk matches its hash.
 pub fn wrela_lift_oleans_fresh(repo_root: &Path) -> bool {
-    if !wrela_oleans_fresh(repo_root) {
-        return false;
-    }
-    let olean_root = repo_root.join(".lake").join("build").join("lib").join("lean");
-    let lift_olean = olean_root
-        .join("Wrela")
-        .join("Constitution")
-        .join("Lift.olean");
-    let Some(lift_mtime) = file_mtime(&lift_olean) else {
-        return false;
-    };
-    for fixed in ["Wrela.lean", "lakefile.toml", "lake-manifest.json", "lean-toolchain"] {
-        let Some(src_mtime) = file_mtime(&repo_root.join(fixed)) else {
-            return false;
-        };
-        if src_mtime > lift_mtime {
-            return false;
-        }
-    }
-    let wrela_dir = repo_root.join("Wrela");
-    let mut lean_files = Vec::new();
-    if collect_lean_sources_rec(&wrela_dir, "Wrela", &mut lean_files).is_err()
-        || lean_files.is_empty()
-    {
-        return false;
-    }
-    for (rel, src_path) in lean_files {
-        if rel == EXCLUDED_DIFF_RUNNER_PATH {
-            continue;
-        }
-        let Some(src_mtime) = file_mtime(&src_path) else {
-            return false;
-        };
-        if src_mtime > lift_mtime {
-            return false;
-        }
-    }
-    true
+    verify_olean_manifest(repo_root, OleanTarget::Lift)
 }
 
 /// Synchronizes `Wrela` AND `Wrela.Constitution.Lift` `.olean`s (required by CAS refutation
@@ -1451,7 +1771,8 @@ pub fn sync_trusted_wrela_lift_oleans(repo_root: &Path) -> Result<(), Comparator
     if wrela_lift_oleans_fresh(repo_root) {
         return Ok(());
     }
-    let output = Command::new("lake")
+    purge_unverified_oleans_before_build(repo_root, OleanTarget::Lift);
+    let output = trusted_lake_command(Path::new("lake"), None)
         .args(["build", "Wrela", "Wrela.Constitution.Lift"])
         .current_dir(repo_root)
         .output()
@@ -1465,6 +1786,8 @@ pub fn sync_trusted_wrela_lift_oleans(repo_root: &Path) -> Result<(), Comparator
             stderr: combine_process_output(&output),
         });
     }
+    record_trusted_olean_manifest(repo_root, OleanTarget::Wrela)?;
+    record_trusted_olean_manifest(repo_root, OleanTarget::Lift)?;
     if let Some(cache) = TRUSTED_LEAN_ENV_CACHE.get() {
         let key = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
         let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -1473,57 +1796,10 @@ pub fn sync_trusted_wrela_lift_oleans(repo_root: &Path) -> Result<(), Comparator
     Ok(())
 }
 
-/// Returns `true` iff `Wrela/Constitution/V3Semantics.olean` and `Wrela.olean` exist and
-/// are at least as new as `Wrela.lean`, `lakefile.toml`, `lean-toolchain` (plus
-/// `lake-manifest.json` when present), and EVERY walked `Wrela/**/*.lean` source
-/// (excluding `Wrela/Isa/DiffRunner.lean`).
+/// Returns `true` iff the cryptographic SHA-256 `.olean` manifest for `Wrela.Constitution.V3Semantics`
+/// exists, matches `kernel_id`, and every transitive `.lean` and `.olean` on disk matches its hash.
 pub fn wrela_v3_semantics_oleans_fresh(repo_root: &Path) -> bool {
-    let olean_root = repo_root.join(".lake").join("build").join("lib").join("lean");
-    let v3_olean = olean_root
-        .join("Wrela")
-        .join("Constitution")
-        .join("V3Semantics.olean");
-    let wrela_olean = olean_root.join("Wrela.olean");
-    let Some(v3_mtime) = file_mtime(&v3_olean) else {
-        return false;
-    };
-    let Some(wrela_mtime) = file_mtime(&wrela_olean) else {
-        return false;
-    };
-
-    for fixed in ["Wrela.lean", "lakefile.toml", "lean-toolchain"] {
-        let Some(src_mtime) = file_mtime(&repo_root.join(fixed)) else {
-            return false;
-        };
-        if src_mtime > v3_mtime || src_mtime > wrela_mtime {
-            return false;
-        }
-    }
-    if let Some(manifest_mtime) = file_mtime(&repo_root.join("lake-manifest.json"))
-        && (manifest_mtime > v3_mtime || manifest_mtime > wrela_mtime)
-    {
-        return false;
-    }
-
-    let wrela_dir = repo_root.join("Wrela");
-    let mut lean_files = Vec::new();
-    if collect_lean_sources_rec(&wrela_dir, "Wrela", &mut lean_files).is_err()
-        || lean_files.is_empty()
-    {
-        return false;
-    }
-    for (rel, src_path) in lean_files {
-        if rel == EXCLUDED_DIFF_RUNNER_PATH {
-            continue;
-        }
-        let Some(src_mtime) = file_mtime(&src_path) else {
-            return false;
-        };
-        if src_mtime > v3_mtime {
-            return false;
-        }
-    }
-    true
+    verify_olean_manifest(repo_root, OleanTarget::V3Semantics)
 }
 
 /// Synchronizes `Wrela` AND `Wrela.Constitution.V3Semantics` `.olean`s (required by native
@@ -1536,7 +1812,8 @@ pub fn sync_trusted_wrela_v3_semantics_oleans(repo_root: &Path) -> Result<(), Co
     if wrela_v3_semantics_oleans_fresh(repo_root) {
         return Ok(());
     }
-    let output = Command::new("lake")
+    purge_unverified_oleans_before_build(repo_root, OleanTarget::V3Semantics);
+    let output = trusted_lake_command(Path::new("lake"), None)
         .args(["build", "Wrela", "Wrela.Constitution.V3Semantics"])
         .current_dir(repo_root)
         .output()
@@ -1552,6 +1829,9 @@ pub fn sync_trusted_wrela_v3_semantics_oleans(repo_root: &Path) -> Result<(), Co
             stderr: combine_process_output(&output),
         });
     }
+    record_trusted_olean_manifest(repo_root, OleanTarget::Wrela)?;
+    record_trusted_olean_manifest(repo_root, OleanTarget::Lift)?;
+    record_trusted_olean_manifest(repo_root, OleanTarget::V3Semantics)?;
     if let Some(cache) = TRUSTED_LEAN_ENV_CACHE.get() {
         let key = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
         let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -1728,7 +2008,7 @@ pub fn resolve_trusted_lean_env(repo_root: &Path) -> Result<TrustedLeanEnv, Comp
             "printf 'WRELA_ENV_LEAN_PATH=%s\\n' \"${LEAN_PATH:-}\"\n",
             "printf 'WRELA_ENV_LD_LIBRARY_PATH=%s\\n' \"${LD_LIBRARY_PATH:-}\"\n",
         );
-        let output = Command::new("lake")
+        let output = trusted_lake_command(Path::new("lake"), None)
             .args(["env", "sh", "-c", probe_script])
             .current_dir(&key)
             .output()
@@ -1826,6 +2106,7 @@ pub fn ensure_base_cone_cache(
         }
     })?;
     let mut cmd = Command::new(leanexport_bin);
+    cmd.env_clear();
     cmd.arg("Wrela.Constitution.Bridge").arg("--");
     let mut seen = BTreeSet::new();
     for &c in LEAN_SPECIAL_CONSTS {
@@ -1846,6 +2127,9 @@ pub fn ensure_base_cone_cache(
     }
     if let Some(ref ld) = env.ld_library_path {
         cmd.env("LD_LIBRARY_PATH", ld);
+    }
+    if let Some(tmp) = std::env::var_os("TMPDIR") {
+        cmd.env("TMPDIR", tmp);
     }
     let output = cmd.output().map_err(|e| ComparatorError::Io {
         path: Some(key_root.clone()),
@@ -1907,9 +2191,12 @@ pub fn build_bwrap_args(
         "/".into(),
         "/".into(),
     ];
-    // Mask sensitive host directories (mirroring Lake/CLI/Check.lean:buildSandboxArgs).
+    // Mask sensitive host directories with explicit size-capped tmpfs mounts (64 MiB each)
+    // to prevent tmpfs RAM exhaustion inside `bwrap` (mirroring Lake/CLI/Check.lean).
     for mask_dir in ["/home", "/root", "/run", "/run/user", "/var", "/tmp"] {
         if Path::new(mask_dir).exists() {
+            bwrap_args.push("--size".into());
+            bwrap_args.push(BWRAP_TMPFS_SIZE_BYTES.into());
             bwrap_args.push("--tmpfs".into());
             bwrap_args.push(mask_dir.into());
         }
@@ -1976,33 +2263,91 @@ pub fn build_bwrap_args(
     bwrap_args
 }
 
+fn read_pipe_bounded<R: Read>(
+    mut pipe: R,
+    cap: usize,
+    overflow_flag: Arc<AtomicBool>,
+) -> (Vec<u8>, bool) {
+    let mut buf = Vec::new();
+    let mut scratch = [0u8; 8192];
+    let mut truncated = false;
+    loop {
+        match pipe.read(&mut scratch) {
+            Ok(0) => break,
+            Ok(n) => {
+                if !truncated {
+                    let remaining = cap.saturating_sub(buf.len());
+                    if n <= remaining {
+                        buf.extend_from_slice(&scratch[..n]);
+                    } else {
+                        buf.extend_from_slice(&scratch[..remaining]);
+                        truncated = true;
+                        overflow_flag.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    (buf, truncated)
+}
+
 pub fn wait_with_timeout(
-    mut child: std::process::Child,
+    child: std::process::Child,
     work_dir: &Path,
     timeout: Duration,
 ) -> Result<Output, ComparatorError> {
-    let mut stdout_pipe = child.stdout.take().ok_or_else(|| ComparatorError::Io {
+    wait_with_timeout_bounded(child, work_dir, timeout, MAX_CAPTURE_BYTES)
+}
+
+/// Waits for `child` with a strict wall-clock `timeout` AND strict per-pipe byte cap
+/// `max_capture_bytes` on BOTH `stdout` and `stderr`, killing the child immediately if it
+/// overflows either cap while draining pipes safely (preventing both OOM bombs and pipe deadlocks).
+pub fn wait_with_timeout_bounded(
+    mut child: std::process::Child,
+    work_dir: &Path,
+    timeout: Duration,
+    max_capture_bytes: usize,
+) -> Result<Output, ComparatorError> {
+    let stdout_pipe = child.stdout.take().ok_or_else(|| ComparatorError::Io {
         path: Some(work_dir.to_path_buf()),
         message: "missing sandbox child stdout pipe".to_string(),
     })?;
-    let mut stderr_pipe = child.stderr.take().ok_or_else(|| ComparatorError::Io {
+    let stderr_pipe = child.stderr.take().ok_or_else(|| ComparatorError::Io {
         path: Some(work_dir.to_path_buf()),
         message: "missing sandbox child stderr pipe".to_string(),
     })?;
 
-    let out_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout_pipe.read_to_end(&mut buf);
-        buf
-    });
-    let err_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stderr_pipe.read_to_end(&mut buf);
-        buf
-    });
+    let out_overflow = Arc::new(AtomicBool::new(false));
+    let err_overflow = Arc::new(AtomicBool::new(false));
+    let out_flag_clone = Arc::clone(&out_overflow);
+    let err_flag_clone = Arc::clone(&err_overflow);
+
+    let out_handle =
+        thread::spawn(move || read_pipe_bounded(stdout_pipe, max_capture_bytes, out_flag_clone));
+    let err_handle =
+        thread::spawn(move || read_pipe_bounded(stderr_pipe, max_capture_bytes, err_flag_clone));
 
     let start = Instant::now();
     let status = loop {
+        if out_overflow.load(Ordering::Relaxed) || err_overflow.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = out_handle.join();
+            let _ = err_handle.join();
+            let which = if out_overflow.load(Ordering::Relaxed) {
+                "stdout"
+            } else {
+                "stderr"
+            };
+            return Err(ComparatorError::LeanBuildFailed {
+                stage: "bwrap sandbox output limit".to_string(),
+                stderr: format!(
+                    "sandboxed process exceeded maximum {which} capture limit of {max_capture_bytes} bytes"
+                ),
+            });
+        }
         match child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) => {
@@ -2033,8 +2378,17 @@ pub fn wait_with_timeout(
         }
     };
 
-    let stdout = out_handle.join().unwrap_or_default();
-    let stderr = err_handle.join().unwrap_or_default();
+    let (stdout, out_trunc) = out_handle.join().unwrap_or_default();
+    let (stderr, err_trunc) = err_handle.join().unwrap_or_default();
+    if out_trunc || err_trunc {
+        let which = if out_trunc { "stdout" } else { "stderr" };
+        return Err(ComparatorError::LeanBuildFailed {
+            stage: "bwrap sandbox output limit".to_string(),
+            stderr: format!(
+                "sandboxed process exceeded maximum {which} capture limit of {max_capture_bytes} bytes"
+            ),
+        });
+    }
     Ok(Output {
         status,
         stdout,
@@ -2325,7 +2679,9 @@ fn compile_lean_module_trusted(
 ) -> Result<PathBuf, ComparatorError> {
     let olean_path = challenge_ws.join(format!("{module_name}.olean"));
     let mut cmd = Command::new(&env.lean_bin);
-    cmd.arg("-o")
+    cmd.env_clear()
+        .arg("-Dlinter.all=false")
+        .arg("-o")
         .arg(&olean_path)
         .arg(lean_file)
         .current_dir(challenge_ws)
@@ -2336,6 +2692,9 @@ fn compile_lean_module_trusted(
     }
     if let Some(ref ld) = env.ld_library_path {
         cmd.env("LD_LIBRARY_PATH", ld);
+    }
+    if let Some(tmp) = std::env::var_os("TMPDIR") {
+        cmd.env("TMPDIR", tmp);
     }
     let output = cmd.output().map_err(|e| ComparatorError::Io {
         path: Some(lean_file.to_path_buf()),
@@ -2348,6 +2707,7 @@ fn compile_lean_module_trusted(
             stderr: combine_process_output(&output),
         });
     }
+    ensure_regular_non_symlink(&olean_path)?;
     Ok(olean_path)
 }
 
@@ -2365,7 +2725,7 @@ fn export_lean_module_trusted(
         }
     })?;
     let mut cmd = Command::new(leanexport_bin);
-    cmd.arg(module_name).arg("--");
+    cmd.env_clear().arg(module_name).arg("--");
     for &c in LEAN_SPECIAL_CONSTS {
         cmd.arg(c);
     }
@@ -2383,6 +2743,9 @@ fn export_lean_module_trusted(
     }
     if let Some(ref ld) = env.ld_library_path {
         cmd.env("LD_LIBRARY_PATH", ld);
+    }
+    if let Some(tmp) = std::env::var_os("TMPDIR") {
+        cmd.env("TMPDIR", tmp);
     }
     let output = cmd.output().map_err(|e| ComparatorError::Io {
         path: None,
@@ -2411,6 +2774,7 @@ pub fn compile_lean_module_sandboxed(
     module_name: &str,
     lean_file: &Path,
 ) -> Result<PathBuf, ComparatorError> {
+    ensure_regular_non_symlink(lean_file)?;
     let olean_path = sol_ws.join(format!("{module_name}.olean"));
     let args: Vec<&OsStr> = vec![
         env.lean_bin.as_os_str(),
@@ -2430,6 +2794,8 @@ pub fn compile_lean_module_sandboxed(
             stderr: combine_process_output(&output),
         });
     }
+    // Reject any symlink planted at `<module_name>.olean` inside the writable sandbox!
+    ensure_regular_non_symlink(&olean_path)?;
     Ok(olean_path)
 }
 
@@ -2440,6 +2806,8 @@ pub fn export_lean_module_sandboxed(
     module_name: &str,
     root_consts: &[&str],
 ) -> Result<Vec<u8>, ComparatorError> {
+    let olean_path = sol_ws.join(format!("{module_name}.olean"));
+    ensure_regular_non_symlink(&olean_path)?;
     let leanexport_bin = env.leanexport_bin.as_ref().ok_or_else(|| {
         ComparatorError::ExportFailed {
             module: module_name.to_string(),
@@ -2483,15 +2851,27 @@ pub fn export_lean_module_sandboxed(
     Ok(output.stdout)
 }
 
-/// Validates topological `StdlibMount`s, stages prebuilt `.olean`s into an isolated read-only
-/// workspace (`--ro-bind` inside `bwrap`), and compiles any source-only mounts inside `sol_ws`.
+/// Validates topological `StdlibMount`s and stages ALL resulting `.olean`s into a dedicated
+/// read-only workspace (`ro_ws`) mounted `--ro-bind` for downstream modules and `Solution.lean`.
+///
+/// Security invariant (P0 §1.2):
+/// - NEVER writes to `_sol_ws` or passes `_sol_ws` writable to `bwrap`.
+/// - Prebuilt `.olean` mounts are verified via `read_regular_non_symlink` before copying into `ro_ws`.
+/// - Each source-only mount compiles in its OWN brand-new disposable `TempWorkspace` (`mod_ws`)
+///   with all prior compiled `.olean`s mounted strictly `--ro-bind` from `ro_ws`, writing the
+///   single `.lean` file BEFORE launching `bwrap` and copying out ONLY the verified non-symlink
+///   `.olean` bytes via `read_regular_non_symlink` before immediately dropping `mod_ws`.
 pub fn stage_stdlib_mounts(
     env: &TrustedLeanEnv,
-    sol_ws: &Path,
+    _sol_ws: &Path,
     mounts: &[StdlibMount],
 ) -> Result<Option<TempWorkspace>, ComparatorError> {
+    if mounts.is_empty() {
+        return Ok(None);
+    }
+
     let mut seen = BTreeSet::new();
-    let mut ro_ws: Option<TempWorkspace> = None;
+    let ro_ws = TempWorkspace::create("stdlib_ro")?;
 
     for mount in mounts {
         validate_stdlib_module_name(&mount.module_name)?;
@@ -2501,45 +2881,50 @@ pub fn stage_stdlib_mounts(
                 mount.module_name
             )));
         }
+
+        let dst_olean = ro_ws.path().join(format!("{}.olean", mount.module_name));
         if let Some(ref olean_src) = mount.olean_path {
-            if ro_ws.is_none() {
-                ro_ws = Some(TempWorkspace::create("stdlib_ro")?);
-            }
-            let dst = ro_ws
-                .as_ref()
-                .unwrap()
-                .path()
-                .join(format!("{}.olean", mount.module_name));
-            fs::copy(olean_src, &dst).map_err(|e| ComparatorError::Io {
-                path: Some(olean_src.clone()),
+            let bytes = read_regular_non_symlink(olean_src)?;
+            fs::write(&dst_olean, &bytes).map_err(|e| ComparatorError::Io {
+                path: Some(dst_olean),
                 message: format!(
                     "failed to stage prebuilt stdlib .olean '{}': {e}",
                     mount.module_name
                 ),
             })?;
-        }
-    }
-
-    let ro_path = ro_ws.as_ref().map(TempWorkspace::path);
-    for mount in mounts {
-        if mount.olean_path.is_some() {
-            continue;
-        }
-        let Some(ref src_bytes) = mount.source_bytes else {
+        } else if let Some(ref src_bytes) = mount.source_bytes {
+            // Compile each source-only stdlib module in its OWN fresh disposable sandbox dir
+            // so a malicious module can NEVER plant symlinks into another module's or Solution's dir!
+            let mod_ws = TempWorkspace::create("stdlib_src")?;
+            let lean_path = mod_ws.path().join(format!("{}.lean", mount.module_name));
+            fs::write(&lean_path, src_bytes).map_err(|e| ComparatorError::Io {
+                path: Some(lean_path.clone()),
+                message: e.to_string(),
+            })?;
+            let compiled_olean = compile_lean_module_sandboxed(
+                env,
+                mod_ws.path(),
+                Some(ro_ws.path()),
+                &mount.module_name,
+                &lean_path,
+            )?;
+            let olean_bytes = read_regular_non_symlink(&compiled_olean)?;
+            fs::write(&dst_olean, &olean_bytes).map_err(|e| ComparatorError::Io {
+                path: Some(dst_olean),
+                message: format!(
+                    "failed to copy verified stdlib .olean '{}' to read-only staging dir: {e}",
+                    mount.module_name
+                ),
+            })?;
+        } else {
             return Err(ComparatorError::InvalidInput(format!(
                 "stdlib mount '{}' has neither olean_path nor source_bytes",
                 mount.module_name
             )));
-        };
-        let p = sol_ws.join(format!("{}.lean", mount.module_name));
-        fs::write(&p, src_bytes).map_err(|e| ComparatorError::Io {
-            path: Some(p.clone()),
-            message: e.to_string(),
-        })?;
-        compile_lean_module_sandboxed(env, sol_ws, ro_path, &mount.module_name, &p)?;
+        }
     }
 
-    Ok(ro_ws)
+    Ok(Some(ro_ws))
 }
 
 /// Filters compiled `mdata.imports` against known mounted parent stdlib module names to
@@ -2614,7 +2999,7 @@ fn run_lake_check_from_export(
 
     let (base_res, kernel_results) = thread::scope(|scope| {
         let base_handle = scope.spawn(|| {
-            let child = Command::new(&lake_bin)
+            let child = trusted_lake_command(&lake_bin, Some(trusted_env))
                 .args(["check", "--json", "--from-export"])
                 .arg(&exp_path)
                 .current_dir(check_dir)
@@ -2738,10 +3123,11 @@ pub fn verify_stdlib_module(
     sync_trusted_wrela_oleans(repo_root)?;
     let trusted_env = resolve_trusted_lean_env(repo_root)?;
 
-    let lib_ws = TempWorkspace::create("stdlib")?;
-    let ro_ws = stage_stdlib_mounts(&trusted_env, lib_ws.path(), parent_mounts)?;
+    let ro_ws = stage_stdlib_mounts(&trusted_env, Path::new(""), parent_mounts)?;
     let ro_path = ro_ws.as_ref().map(TempWorkspace::path);
 
+    // Create brand-new never-previously-executed workspace for `<lib_name>.lean`!
+    let lib_ws = TempWorkspace::create("stdlib")?;
     let lib_lean_path = lib_ws.path().join(format!("{lib_name}.lean"));
     fs::write(&lib_lean_path, lib_src).map_err(|e| ComparatorError::Io {
         path: Some(lib_lean_path.clone()),
@@ -2755,10 +3141,7 @@ pub fn verify_stdlib_module(
         lib_name,
         &lib_lean_path,
     )?;
-    let olean_bytes = fs::read(&olean_path).map_err(|e| ComparatorError::Io {
-        path: Some(olean_path),
-        message: e.to_string(),
-    })?;
+    let olean_bytes = read_regular_non_symlink(&olean_path)?;
     let inspected =
         inspect_stdlib_module_sandboxed(&trusted_env, lib_ws.path(), ro_path, lib_name)?;
     let deps = filter_stdlib_parent_deps(&inspected.imports, parent_mounts);
@@ -2930,15 +3313,9 @@ fn verify_challenge_and_solution_impl(
     }
     let trusted_env = resolve_trusted_lean_env(repo_root)?;
 
-    // Ensure the per-kernel_id Wrela.Constitution.Bridge base cone is cached & SHA-256 verified
-    // under `<repo_root>/.wrela-runtime/cache/<kernel_id>/base_cone.ndjson.zst` (strictly outside `.cas/`).
-    if let Ok(kid) = kernel_identity_digest(repo_root) {
-        let _ = ensure_base_cone_cache(repo_root, kid, &trusted_env)?;
-    }
-
     // 1 & 2. Parallelize Challenge.lean (trusted isolated dir, ZERO untrusted stdlib) AND
-    // Solution.lean (hardened `bwrap` sandbox with read-only prebuilt stdlib `.olean`s)
-    // compilation + `leanexport` via `std::thread::scope`!
+    // Solution.lean (hardened `bwrap` sandbox in a brand-new never-executed dir with
+    // strictly read-only staged stdlib `.olean`s) compilation + `leanexport`!
     let (challenge_res, solution_res) = thread::scope(|scope| {
         let ch_handle = scope.spawn(|| -> Result<Vec<u8>, ComparatorError> {
             let challenge_ws = TempWorkspace::create("challenge")?;
@@ -2961,10 +3338,12 @@ fn verify_challenge_and_solution_impl(
             match (solution_lean, precomputed_solution_export) {
                 (None, Some(exp)) => Ok(exp.to_vec()),
                 (Some(sol_src), None) => {
-                    let sol_ws = TempWorkspace::create("solution")?;
-                    let ro_ws = stage_stdlib_mounts(&trusted_env, sol_ws.path(), stdlib_mounts)?;
+                    let ro_ws = stage_stdlib_mounts(&trusted_env, Path::new(""), stdlib_mounts)?;
                     let ro_path = ro_ws.as_ref().map(TempWorkspace::path);
 
+                    // Write `Solution.lean` into a brand-new never-previously-executed dir
+                    // strictly BEFORE launching `bwrap` (closes P0 §1.2 symlink-planting).
+                    let sol_ws = TempWorkspace::create("solution")?;
                     let sol_lean_path = sol_ws.path().join("Solution.lean");
                     fs::write(&sol_lean_path, sol_src).map_err(|e| ComparatorError::Io {
                         path: Some(sol_lean_path.clone()),
@@ -3021,13 +3400,19 @@ fn verify_challenge_and_solution_impl(
     // anywhere in solution_export BEFORE invoking the 6 parallel kernels.
     verify_export_axioms_permitted(&solution_export)?;
 
-    // Fail-fast semantic constant check (e.g. `--composition-style modular` requiring
-    // `RelocatableContract` / `relocatable_call_lemma`) BEFORE invoking the 6 parallel kernels.
+    // Fail-fast graph-reachable semantic constant check (e.g. `--composition-style modular`
+    // requiring `RelocatableContract` / `relocatable_call_lemma` reachable from theorem roots)
+    // BEFORE invoking the 6 parallel kernels.
     if let Some(req_consts) = required_solution_consts
         && !req_consts.is_empty()
     {
         let owned: Vec<String> = req_consts.iter().map(|s| (*s).to_string()).collect();
-        if !export_references_any_const(&solution_export, &owned) {
+        let roots = if theorem_names.is_empty() {
+            def_names
+        } else {
+            theorem_names
+        };
+        if !export_references_any_const_from_roots(&solution_export, roots, &owned) {
             return Err(ComparatorError::InvalidInput(format!(
                 "exported solution does not semantically reference any required symbol ({})",
                 req_consts.join(", ")
@@ -3139,7 +3524,7 @@ fn run_comparator_from_exports_with_env(
 
     let (base_res, kernel_results) = thread::scope(|scope| {
         let base_handle = scope.spawn(|| {
-            let child = Command::new(&lake_bin)
+            let child = trusted_lake_command(&lake_bin, Some(trusted_env))
                 .args(["comparator", "--json", "--config"])
                 .arg(&cfg_path)
                 .arg("--challenge-from-export")
@@ -3228,10 +3613,175 @@ fn run_comparator_from_exports_with_env(
     )
 }
 
-/// Fast single-kernel Lean elaboration feedback (`wrela try-proof`) executed inside a
-/// hardened `bwrap` sandbox without running all 6 kernels.
-/// Uses the cached `TrustedLeanEnv` (skipping redundant `lake build`/`lake env` when
-/// `Wrela` `.olean`s are fresh) to invoke `bwrap + lean Solution.lean` directly.
+/// Parses top-level `def <name> : <type> := sorry` and `theorem <name> : <type> := sorry`
+/// declarations from a trusted Wrela `Challenge.lean` and emits a lightweight `_WrelaCheck.lean`
+/// importing `Solution` (WITHOUT heavy `import Lean`) that typechecks every required declaration
+/// against `Challenge.lean`'s exact types and prints `#print axioms` for every declaration.
+fn build_fast_try_proof_check_lean(challenge_lean: &str) -> Option<(String, Vec<String>)> {
+    let mut imports: Vec<String> = Vec::new();
+    let mut decl_blocks: Vec<String> = Vec::new();
+    let mut current_block = String::new();
+    let mut in_decl = false;
+
+    for line in challenge_lean.lines() {
+        let trimmed = line.trim();
+        if !in_decl {
+            if trimmed.is_empty() || trimmed.starts_with("--") {
+                continue;
+            }
+            if trimmed.starts_with("import ") {
+                imports.push(trimmed.to_string());
+                continue;
+            }
+            if trimmed.starts_with("def ") || trimmed.starts_with("theorem ") {
+                in_decl = true;
+                current_block.clear();
+                current_block.push_str(line);
+                current_block.push('\n');
+                continue;
+            }
+            // Non-standard top-level command (e.g. `open`, `section`, `inductive`): fall back.
+            return None;
+        } else {
+            if trimmed.starts_with("def ") || trimmed.starts_with("theorem ") {
+                decl_blocks.push(std::mem::take(&mut current_block));
+                current_block.push_str(line);
+                current_block.push('\n');
+            } else {
+                current_block.push_str(line);
+                current_block.push('\n');
+            }
+        }
+    }
+    if in_decl && !current_block.trim().is_empty() {
+        decl_blocks.push(current_block);
+    }
+    if decl_blocks.is_empty() {
+        return None;
+    }
+
+    let mut script = String::new();
+    for imp in &imports {
+        script.push_str(imp);
+        script.push('\n');
+    }
+    script.push_str("import Solution\n\nnamespace _WrelaTryVerify\n");
+
+    let mut checked_symbols: Vec<String> = Vec::with_capacity(decl_blocks.len());
+    for block in &decl_blocks {
+        let trimmed = block.trim();
+        let (is_thm, rest) = if let Some(r) = trimmed.strip_prefix("def ") {
+            (false, r.trim_start())
+        } else {
+            let r = trimmed.strip_prefix("theorem ")?;
+            (true, r.trim_start())
+        };
+
+        let name_end = rest
+            .find(|c: char| c.is_whitespace() || c == ':')
+            .unwrap_or(rest.len());
+        let decl_name = &rest[..name_end];
+        if decl_name.is_empty()
+            || !decl_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\'')
+        {
+            return None;
+        }
+        let after_name = rest[name_end..].trim_start();
+        let after_colon = after_name.strip_prefix(':')?.trim_start();
+        let type_str = after_colon
+            .trim_end()
+            .strip_suffix("sorry")?
+            .trim_end()
+            .strip_suffix(":=")?
+            .trim();
+        if type_str.is_empty() {
+            return None;
+        }
+
+        if is_thm {
+            let sym = format!("_WrelaTryVerify._check_thm_{decl_name}");
+            script.push_str(&format!(
+                "theorem _check_thm_{decl_name} : ({type_str}) := @_root_.{decl_name}\n"
+            ));
+            checked_symbols.push(sym);
+        } else {
+            let sym = format!("_WrelaTryVerify._check_def_{decl_name}");
+            script.push_str(&format!(
+                "def _check_def_{decl_name} : ({type_str}) := @_root_.{decl_name}\n"
+            ));
+            checked_symbols.push(sym);
+        }
+    }
+
+    script.push_str("end _WrelaTryVerify\n\n");
+    for sym in &checked_symbols {
+        script.push_str(&format!("#print axioms {sym}\n"));
+    }
+    Some((script, checked_symbols))
+}
+
+/// Strictly parses `#print axioms` output from `_WrelaCheck.lean`, verifying that EVERY
+/// expected checked symbol has an axiom report line AND depends ONLY on `PERMITTED_AXIOMS`.
+fn verify_print_axioms_stdout(stdout: &str, expected_symbols: &[String]) -> Result<(), String> {
+    let permitted: BTreeSet<&str> = PERMITTED_AXIOMS.iter().copied().collect();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut errors: Vec<String> = Vec::new();
+
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim();
+        if !line.starts_with('\'') {
+            continue;
+        }
+        let Some(end_quote) = line[1..].find('\'') else {
+            continue;
+        };
+        let sym = &line[1..1 + end_quote];
+        let rest = line[2 + end_quote..].trim();
+        if rest == "does not depend on any axioms" {
+            seen.insert(sym.to_string());
+        } else if let Some(list_part) = rest.strip_prefix("depends on axioms:") {
+            let trimmed = list_part.trim();
+            let inner = trimmed
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .ok_or_else(|| format!("malformed #print axioms line: {line}"))?;
+            seen.insert(sym.to_string());
+            for tok in inner.split(',') {
+                let ax = tok.trim();
+                if !ax.is_empty() && !permitted.contains(ax) {
+                    errors.push(format!(
+                        "try-proof error: declaration '{sym}' depends on forbidden axiom '{ax}'"
+                    ));
+                }
+            }
+        }
+    }
+
+    for exp in expected_symbols {
+        if !seen.contains(exp) {
+            errors.push(format!(
+                "try-proof error: missing #print axioms verification output for '{exp}'"
+            ));
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+/// Fast single-kernel Lean verification (`wrela try-proof`) executed inside hardened `bwrap`
+/// sandboxes without running all 6 kernels (`< 2.0s` on `specs/search_argmin.wrela`):
+/// 1. Compiles `Solution.lean` inside a brand-new never-previously-executed sandboxed `sol_ws`
+///    with strictly read-only staged stdlib `.olean`s and verifies non-symlink `Solution.olean`.
+/// 2. Runs a read-only sandboxed Lean check verifying EVERY definition & theorem declared in
+///    `Challenge.lean` exists in `Solution`, matches its exact type, and transitively depends
+///    ONLY on `PERMITTED_AXIOMS` (`propext`, `Quot.sound`, `Classical.choice`) — rejecting
+///    empty files, wrong specs, `sorry`, `axiom cheat : False`, and `native_decide`!
 pub fn run_try_proof(
     repo_root: &Path,
     challenge_lean: &str,
@@ -3244,46 +3794,357 @@ pub fn run_try_proof(
 
     let needs_v3_semantics = challenge_lean.contains("import Wrela.Constitution.V3Semantics")
         || solution_lean.contains("Wrela.Constitution.V3Semantics");
+    let needs_lift = challenge_lean.contains("import Wrela.Constitution.Lift")
+        || solution_lean.contains("Wrela.Constitution.Lift");
     if needs_v3_semantics {
         if !wrela_v3_semantics_oleans_fresh(repo_root) {
             sync_trusted_wrela_v3_semantics_oleans(repo_root)?;
+        }
+    } else if needs_lift {
+        if !wrela_lift_oleans_fresh(repo_root) {
+            sync_trusted_wrela_lift_oleans(repo_root)?;
         }
     } else if !wrela_oleans_fresh(repo_root) {
         sync_trusted_wrela_oleans(repo_root)?;
     }
     let trusted_env = resolve_trusted_lean_env(repo_root)?;
-    let sol_ws = TempWorkspace::create("tryproof")?;
-    let ro_ws = stage_stdlib_mounts(&trusted_env, sol_ws.path(), stdlib_mounts)?;
+
+    let ro_ws = stage_stdlib_mounts(&trusted_env, Path::new(""), stdlib_mounts)?;
     let ro_path = ro_ws.as_ref().map(TempWorkspace::path);
 
+    // Brand-new never-previously-executed workspace for Solution.lean (P0 §1.2).
+    let sol_ws = TempWorkspace::create("tryproof_sol")?;
     let sol_path = sol_ws.path().join("Solution.lean");
     fs::write(&sol_path, solution_lean).map_err(|e| ComparatorError::Io {
         path: Some(sol_path.clone()),
         message: e.to_string(),
     })?;
 
-    // Elaborate Solution.lean inside read-only `bwrap` (no `-o` output needed) with trusted
-    // LEAN_PATH taking strict precedence over `ro_ws` and `sol_ws`.
-    // Disable non-essential linters (`-Dlinter.all=false`) for snappy feedback while keeping
-    // full elaboration, kernel checking, and `sorry` warning detection active.
-    let args: Vec<&OsStr> = vec![
-        trusted_env.lean_bin.as_os_str(),
-        OsStr::new("-Dlinter.all=false"),
-        sol_path.as_os_str(),
-    ];
-    let extra_ro: Vec<PathBuf> = ro_path.map(|p| vec![p.to_path_buf()]).unwrap_or_default();
-    let readable = trusted_env.sandbox_readable_paths(&extra_ro);
-    let env_owned = trusted_env.sandbox_env_vars(ro_path, sol_ws.path());
-    let env_refs: Vec<(&str, &str)> = env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let output = run_in_bwrap_sandbox(sol_ws.path(), false, &readable, &args, &env_refs)?;
+    // Fast path (~1.3s total): lightweight `_WrelaCheck.lean` (zero `import Lean`) + `#print axioms`!
+    if let Some((check_script, expected_syms)) = build_fast_try_proof_check_lean(challenge_lean) {
+        let sol_olean = sol_ws.path().join("Solution.olean");
+        let sol_args: Vec<&OsStr> = vec![
+            trusted_env.lean_bin.as_os_str(),
+            OsStr::new("-Dlinter.all=false"),
+            OsStr::new("-o"),
+            sol_olean.as_os_str(),
+            sol_path.as_os_str(),
+        ];
+        let extra_ro: Vec<PathBuf> = ro_path.map(|p| vec![p.to_path_buf()]).unwrap_or_default();
+        let readable = trusted_env.sandbox_readable_paths(&extra_ro);
+        let env_owned = trusted_env.sandbox_env_vars(ro_path, sol_ws.path());
+        let env_refs: Vec<(&str, &str)> = env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let sol_out = run_in_bwrap_sandbox(sol_ws.path(), true, &readable, &sol_args, &env_refs)?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    let has_sorry = stderr.contains("declaration uses 'sorry'")
-        || stdout.contains("declaration uses 'sorry'")
-        || stderr.contains("declaration uses `sorry`")
-        || stdout.contains("declaration uses `sorry`");
-    let ok = output.status.success() && !has_sorry;
+        let compile_stdout = String::from_utf8_lossy(&sol_out.stdout).into_owned();
+        let compile_stderr = String::from_utf8_lossy(&sol_out.stderr).into_owned();
+        if !sol_out.status.success() {
+            return Ok(TryProofReport {
+                ok: false,
+                stdout: compile_stdout,
+                stderr: compile_stderr,
+            });
+        }
+        ensure_regular_non_symlink(&sol_olean)?;
+
+        let check_ws = TempWorkspace::create("tryproof_check")?;
+        let check_file = check_ws.path().join("_WrelaCheck.lean");
+        fs::write(&check_file, &check_script).map_err(|e| ComparatorError::Io {
+            path: Some(check_file.clone()),
+            message: e.to_string(),
+        })?;
+
+        let mut check_ro = vec![sol_ws.path().to_path_buf()];
+        if let Some(ro) = ro_path {
+            check_ro.push(ro.to_path_buf());
+        }
+        let check_readable = trusted_env.sandbox_readable_paths(&check_ro);
+        let check_env_owned = trusted_env.sandbox_env_vars(ro_path, sol_ws.path());
+        let check_env_refs: Vec<(&str, &str)> = check_env_owned
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect();
+        let check_args: Vec<&OsStr> = vec![
+            trusted_env.lean_bin.as_os_str(),
+            OsStr::new("-Dlinter.all=false"),
+            check_file.as_os_str(),
+        ];
+        // Strictly READ-ONLY `bwrap` over `check_ws`, `sol_ws`, and `ro_ws`!
+        let check_out = run_in_bwrap_sandbox(
+            check_ws.path(),
+            false,
+            &check_readable,
+            &check_args,
+            &check_env_refs,
+        )?;
+
+        let mut stdout = compile_stdout;
+        let mut stderr = compile_stderr;
+        let chk_stdout = String::from_utf8_lossy(&check_out.stdout);
+        let chk_stderr = String::from_utf8_lossy(&check_out.stderr);
+        if !chk_stdout.is_empty() {
+            if !stdout.is_empty() && !stdout.ends_with('\n') {
+                stdout.push('\n');
+            }
+            stdout.push_str(&chk_stdout);
+        }
+        if !chk_stderr.is_empty() {
+            if !stderr.is_empty() && !stderr.ends_with('\n') {
+                stderr.push('\n');
+            }
+            stderr.push_str(&chk_stderr);
+        }
+
+        if !check_out.status.success() {
+            return Ok(TryProofReport {
+                ok: false,
+                stdout,
+                stderr,
+            });
+        }
+        if let Err(ax_err) = verify_print_axioms_stdout(&chk_stdout, &expected_syms) {
+            if !stderr.is_empty() && !stderr.ends_with('\n') {
+                stderr.push('\n');
+            }
+            stderr.push_str(&ax_err);
+            return Ok(TryProofReport {
+                ok: false,
+                stdout,
+                stderr,
+            });
+        }
+        return Ok(TryProofReport {
+            ok: true,
+            stdout,
+            stderr,
+        });
+    }
+
+    // Fallback path for non-standard `Challenge.lean` shapes: compile both in parallel and
+    // run full `MetaM` + `Lean.collectAxioms` inspection inside read-only `bwrap`.
+    let ch_ws = TempWorkspace::create("tryproof_ch")?;
+    let ch_path = ch_ws.path().join("Challenge.lean");
+    fs::write(&ch_path, challenge_lean).map_err(|e| ComparatorError::Io {
+        path: Some(ch_path.clone()),
+        message: e.to_string(),
+    })?;
+
+    let (ch_res, sol_res) = thread::scope(|scope| {
+        let ch_handle = scope.spawn(|| {
+            compile_lean_module_trusted(&trusted_env, ch_ws.path(), "Challenge", &ch_path)
+        });
+        let sol_handle = scope.spawn(|| -> Result<Output, ComparatorError> {
+            let sol_olean = sol_ws.path().join("Solution.olean");
+            let args: Vec<&OsStr> = vec![
+                trusted_env.lean_bin.as_os_str(),
+                OsStr::new("-Dlinter.all=false"),
+                OsStr::new("-o"),
+                sol_olean.as_os_str(),
+                sol_path.as_os_str(),
+            ];
+            let extra_ro: Vec<PathBuf> =
+                ro_path.map(|p| vec![p.to_path_buf()]).unwrap_or_default();
+            let readable = trusted_env.sandbox_readable_paths(&extra_ro);
+            let env_owned = trusted_env.sandbox_env_vars(ro_path, sol_ws.path());
+            let env_refs: Vec<(&str, &str)> =
+                env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            run_in_bwrap_sandbox(sol_ws.path(), true, &readable, &args, &env_refs)
+        });
+
+        let ch_r = ch_handle.join().unwrap_or_else(|_| {
+            Err(ComparatorError::Io {
+                path: None,
+                message: "try-proof Challenge compile thread panicked".to_string(),
+            })
+        });
+        let sol_r = sol_handle.join().unwrap_or_else(|_| {
+            Err(ComparatorError::Io {
+                path: None,
+                message: "try-proof Solution compile thread panicked".to_string(),
+            })
+        });
+        (ch_r, sol_r)
+    });
+
+    let _ch_olean = ch_res?;
+    let sol_compile_out = sol_res?;
+    let compile_stdout = String::from_utf8_lossy(&sol_compile_out.stdout).into_owned();
+    let compile_stderr = String::from_utf8_lossy(&sol_compile_out.stderr).into_owned();
+    if !sol_compile_out.status.success() {
+        return Ok(TryProofReport {
+            ok: false,
+            stdout: compile_stdout,
+            stderr: compile_stderr,
+        });
+    }
+
+    // Reject any symlink planted at `Solution.olean` inside `sol_ws`!
+    let sol_olean = sol_ws.path().join("Solution.olean");
+    ensure_regular_non_symlink(&sol_olean)?;
+
+    // 2. Run read-only sandboxed Lean harness comparing EVERY Challenge def/theorem against
+    //    Solution via `Meta.isDefEq` (holding challenge hole defs opaque) + `CollectAxioms`.
+    let check_ws = TempWorkspace::create("tryproof_check")?;
+    let script_path = check_ws.path().join("TryCheck.lean");
+    let script = concat!(
+        "import Lean\n",
+        "open Lean Meta\n",
+        "private def isPermittedAxiom (n : Name) : Bool :=\n",
+        "  n == `propext || n == `Quot.sound || n == `Classical.choice\n",
+        "private def isUserDecl (n : Name) : Bool :=\n",
+        "  !n.isInternalDetail && !isPrivateName n\n",
+        "private def replaceHoles (holeMap : Std.HashMap Name Expr) (e : Expr) : Expr :=\n",
+        "  e.replace fun sub =>\n",
+        "    match sub with\n",
+        "    | .const n _ => holeMap[n]?\n",
+        "    | _ => none\n",
+        "private partial def withHoleLocals\n",
+        "    (holes : List (Name × Expr))\n",
+        "    (holeMap : Std.HashMap Name Expr)\n",
+        "    (k : Std.HashMap Name Expr → MetaM Bool) : MetaM Bool :=\n",
+        "  match holes with\n",
+        "  | [] => k holeMap\n",
+        "  | (nm, ty) :: rest =>\n",
+        "    let tyAbs := replaceHoles holeMap ty\n",
+        "    withLocalDeclD nm tyAbs fun fvar =>\n",
+        "      withHoleLocals rest (holeMap.insert nm fvar) k\n",
+        "def main : IO Unit := do\n",
+        "  initSearchPath (← findSysroot)\n",
+        "  let envCh ← importModules #[{ module := `Challenge }] {}\n",
+        "  let envSol ← importModules #[{ module := `Solution }] {}\n",
+        "  let some chIdx := envCh.getModuleIdx? `Challenge\n",
+        "    | throw (IO.userError \"Challenge module not found\")\n",
+        "  let chData := envCh.header.moduleData[chIdx]!\n",
+        "  let mut reqDecls : Array (Name × ConstantInfo) := #[]\n",
+        "  let mut holeDefs : List (Name × Expr) := []\n",
+        "  for n in chData.constNames do\n",
+        "    if isUserDecl n then\n",
+        "      if let some ci := envCh.constants.find? n then\n",
+        "        match ci with\n",
+        "        | .defnInfo v =>\n",
+        "          reqDecls := reqDecls.push (n, ci)\n",
+        "          if v.value.getUsedConstants.contains `sorryAx then\n",
+        "            holeDefs := holeDefs ++ [(n, v.type)]\n",
+        "        | .thmInfo _ =>\n",
+        "          reqDecls := reqDecls.push (n, ci)\n",
+        "        | _ => pure ()\n",
+        "  if reqDecls.isEmpty then\n",
+        "    throw (IO.userError \"try-proof: Challenge.lean declares zero user definitions or theorems\")\n",
+        "  let mut errors : Array String := #[]\n",
+        "  let coreCtx : Core.Context := { fileName := \"TryCheck.lean\", fileMap := FileMap.ofString \"\" }\n",
+        "  let coreState : Core.State := { env := envSol }\n",
+        "  for (n, ciCh) in reqDecls do\n",
+        "    match envSol.constants.find? n with\n",
+        "    | none =>\n",
+        "      errors := errors.push s!\"missing required declaration '{n}' in Solution.lean\"\n",
+        "    | some ciSol =>\n",
+        "      if (Lean.Compiler.getImplementedBy? envSol n).isSome then\n",
+        "        errors := errors.push s!\"declaration '{n}' uses forbidden @[implemented_by]\"\n",
+        "      if Lean.isExtern envSol n then\n",
+        "        errors := errors.push s!\"declaration '{n}' uses forbidden @[extern]\"\n",
+        "      let kindOk := match ciCh, ciSol with\n",
+        "        | .defnInfo _, .defnInfo v => v.safety == DefinitionSafety.safe\n",
+        "        | .thmInfo _, .thmInfo _ => true\n",
+        "        | _, _ => false\n",
+        "      if !kindOk then\n",
+        "        errors := errors.push s!\"declaration '{n}' has incompatible or unsafe kind in Solution.lean\"\n",
+        "      else if ciCh.levelParams.length != ciSol.levelParams.length then\n",
+        "        errors := errors.push s!\"declaration '{n}' universe parameter count mismatch\"\n",
+        "      else\n",
+        "        let chType :=\n",
+        "          if ciCh.levelParams == ciSol.levelParams then ciCh.type\n",
+        "          else ciCh.type.instantiateLevelParams ciCh.levelParams (ciSol.levelParams.map Level.param)\n",
+        "        let isHole := match ciCh with\n",
+        "          | .defnInfo v => v.value.getUsedConstants.contains `sorryAx\n",
+        "          | _ => false\n",
+        "        let checkAction : MetaM Bool := do\n",
+        "          if isHole then\n",
+        "            Meta.isDefEq chType ciSol.type\n",
+        "          else\n",
+        "            withHoleLocals holeDefs {} fun hmap => do\n",
+        "              let t1 := replaceHoles hmap chType\n",
+        "              let t2 := replaceHoles hmap ciSol.type\n",
+        "              Meta.isDefEq t1 t2\n",
+        "        match ← (checkAction.run'.toIO coreCtx coreState).toBaseIO with\n",
+        "        | .error e =>\n",
+        "          errors := errors.push s!\"type comparison failed for '{n}': {e}\"\n",
+        "        | .ok (false, _) =>\n",
+        "          errors := errors.push s!\"statement type mismatch for '{n}' against Challenge.lean\"\n",
+        "        | .ok (true, _) => pure ()\n",
+        "        let axAction : CoreM (Array Name) := Lean.collectAxioms n\n",
+        "        match ← (axAction.toIO coreCtx coreState).toBaseIO with\n",
+        "        | .error e =>\n",
+        "          errors := errors.push s!\"axiom inspection failed for '{n}': {e}\"\n",
+        "        | .ok (axs, _) =>\n",
+        "          for ax in axs do\n",
+        "            if !isPermittedAxiom ax then\n",
+        "              errors := errors.push s!\"declaration '{n}' depends on forbidden axiom '{ax}'\"\n",
+        "  if !errors.isEmpty then\n",
+        "    for err in errors do\n",
+        "      IO.eprintln s!\"try-proof error: {err}\"\n",
+        "    IO.Process.exit 1\n",
+    );
+    fs::write(&script_path, script).map_err(|e| ComparatorError::Io {
+        path: Some(script_path.clone()),
+        message: e.to_string(),
+    })?;
+
+    // Order LEAN_PATH: <trusted>[:<ro_ws>]:<ch_ws>:<sol_ws> so Challenge.olean in ch_ws can
+    // NEVER be shadowed by anything in sol_ws, and mount ALL workspaces strictly READ-ONLY!
+    let mut lp_parts: Vec<String> = Vec::new();
+    if !trusted_env.lean_path.is_empty() {
+        lp_parts.push(trusted_env.lean_path.clone());
+    }
+    if let Some(ro) = ro_path {
+        lp_parts.push(ro.display().to_string());
+    }
+    lp_parts.push(ch_ws.path().display().to_string());
+    lp_parts.push(sol_ws.path().display().to_string());
+    let check_lean_path = lp_parts.join(":");
+
+    let mut env_owned: Vec<(&'static str, String)> = vec![
+        ("PATH", trusted_env.sandbox_path_env()),
+        ("LEAN_PATH", check_lean_path),
+    ];
+    if let Some(ref sysroot) = trusted_env.lean_sysroot {
+        env_owned.push(("LEAN_SYSROOT", sysroot.display().to_string()));
+    }
+    if let Some(ref ld) = trusted_env.ld_library_path {
+        env_owned.push(("LD_LIBRARY_PATH", ld.clone()));
+    }
+    let env_refs: Vec<(&str, &str)> = env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+
+    let mut extra_ro = vec![ch_ws.path().to_path_buf(), sol_ws.path().to_path_buf()];
+    if let Some(ro) = ro_path {
+        extra_ro.push(ro.to_path_buf());
+    }
+    let readable = trusted_env.sandbox_readable_paths(&extra_ro);
+    let check_args: Vec<&OsStr> = vec![
+        trusted_env.lean_bin.as_os_str(),
+        OsStr::new("--run"),
+        script_path.as_os_str(),
+    ];
+    let check_out =
+        run_in_bwrap_sandbox(check_ws.path(), false, &readable, &check_args, &env_refs)?;
+
+    let mut stdout = compile_stdout;
+    let mut stderr = compile_stderr;
+    let check_stdout = String::from_utf8_lossy(&check_out.stdout);
+    let check_stderr = String::from_utf8_lossy(&check_out.stderr);
+    if !check_stdout.is_empty() {
+        if !stdout.is_empty() && !stdout.ends_with('\n') {
+            stdout.push('\n');
+        }
+        stdout.push_str(&check_stdout);
+    }
+    if !check_stderr.is_empty() {
+        if !stderr.is_empty() && !stderr.ends_with('\n') {
+            stderr.push('\n');
+        }
+        stderr.push_str(&check_stderr);
+    }
+
+    let ok = check_out.status.success();
     Ok(TryProofReport { ok, stdout, stderr })
 }
 

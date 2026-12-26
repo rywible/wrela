@@ -11,20 +11,21 @@ use wrela_gate::cas::{
     CasStore, ReceiptKind, StdlibManifest, StdlibModulePayload, VerifiedStdlibRecord,
 };
 use wrela_gate::comparator::{
-    StdlibMount, app_challenge_names, export_references_any_const, sync_trusted_wrela_oleans,
-    sync_trusted_wrela_v3_semantics_oleans, validate_stdlib_module_name,
-    verify_challenge_and_solution_presynced, verify_stdlib_module,
+    StdlibMount, app_challenge_names, export_references_any_const_from_roots,
+    sync_trusted_wrela_oleans, sync_trusted_wrela_v3_semantics_oleans,
+    validate_stdlib_module_name, verify_challenge_and_solution_presynced, verify_stdlib_module,
 };
-use wrela_gate::elf::read_program_file;
+use wrela_gate::elf::read_program_file_with_zkr;
 use wrela_gate::json::JsonValue;
 use wrela_gate::kernel_id::kernel_identity_digest;
 use wrela_gate::policy::{DistillPair, MdlReport, check_mdl_distill};
 use wrela_gate::scratch::TempDirGuard;
-use wrela_spec::{BehaviorId, CheckedSpec, CostBound, Digest, sha256};
+use wrela_spec::{BehaviorId, CHALLENGE_THEOREM_NAMES, CheckedSpec, CostBound, Digest, sha256};
 
 use crate::cli::{
     ParsedFlags, load_and_check_spec, materialize_verified_stdlib_mounts, parse_u64_token,
-    reject_unlowered_v3_behavior, resolve_cas_store, resolve_repo_root, verify_kernel_id_unchanged,
+    reject_unlowered_v3_behavior, resolve_cas_store, resolve_repo_root, spec_allows_zkr,
+    verify_kernel_id_unchanged,
 };
 
 fn parse_spec_proof_pairs(raw: &str) -> Result<Vec<(PathBuf, PathBuf)>, String> {
@@ -222,7 +223,11 @@ pub fn charge_unpaid_parent_stdlib_modules(
             if already_paid.contains(&(parent_mod.module_name.clone(), parent_mod.source_digest)) {
                 continue;
             }
-            if export_references_any_const(solution_export, &parent_mod.const_names) {
+            if export_references_any_const_from_roots(
+                solution_export,
+                CHALLENGE_THEOREM_NAMES,
+                &parent_mod.const_names,
+            ) {
                 charged_modules.insert(parent_mod.module_name.clone(), parent_mod.library_size);
             }
         }
@@ -434,7 +439,8 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
         {
             let (ref_words, ref_cost) = match (&entry.bin_path, &entry.cost_spec) {
                 (Some(bin_p), Some(cost_s)) => {
-                    let (_, words) = read_program_file(bin_p).map_err(|e| e.to_string())?;
+                    let (_, words) = read_program_file_with_zkr(bin_p, spec_allows_zkr(checked))
+                        .map_err(|e| e.to_string())?;
                     let cost = parse_cost_spec(cost_s)?;
                     (words, cost)
                 }
@@ -507,8 +513,9 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
                         )
                     })
                     .and_then(|artifacts| {
-                        if !export_references_any_const(
+                        if !export_references_any_const_from_roots(
                             &artifacts.solution_export,
+                            thm_names,
                             &lib_art.const_names,
                         ) {
                             Err(format!(
@@ -594,7 +601,9 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
 
     if f.flag_bool("--json") {
         let out = JsonValue::object(vec![
-            ("accepted", JsonValue::Bool(true)),
+            ("accepted", JsonValue::Bool(!dry_run)),
+            ("verified", JsonValue::Bool(!dry_run)),
+            ("mdl_gate_passed", JsonValue::Bool(true)),
             ("dry_run", JsonValue::Bool(dry_run)),
             ("append", JsonValue::Bool(append)),
             ("jobs", JsonValue::from(jobs)),
@@ -622,16 +631,25 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
             ),
         ]);
         println!("{}", out.to_pretty_string());
-    } else {
+    } else if dry_run {
         println!(
-            "MDL distill '{}' ACCEPTED: {} -> {} (lib={}, saved={} across {} specs, append={append}, jobs={jobs}){}",
+            "MDL distill '{}' DRY-RUN (UNVERIFIED; MDL gate passed only): {} -> {} (lib={}, saved={} across {} specs, append={append}, jobs={jobs})",
             mdl_report.lib_name,
             mdl_report.before_total,
             mdl_report.after_total,
             mdl_report.lib_size,
             mdl_report.saved_units,
-            mdl_report.spec_count,
-            if dry_run { " [dry-run]" } else { "" }
+            mdl_report.spec_count
+        );
+    } else {
+        println!(
+            "MDL distill '{}' ACCEPTED (6-kernel verified): {} -> {} (lib={}, saved={} across {} specs, append={append}, jobs={jobs})",
+            mdl_report.lib_name,
+            mdl_report.before_total,
+            mdl_report.after_total,
+            mdl_report.lib_size,
+            mdl_report.saved_units,
+            mdl_report.spec_count
         );
     }
     Ok(())

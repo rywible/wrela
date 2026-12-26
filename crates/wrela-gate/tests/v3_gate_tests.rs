@@ -10,15 +10,16 @@ use wrela_gate::cas::{
     ReceiptTelemetry,
 };
 use wrela_gate::comparator::{
-    ComparatorError, emit_lift_challenge_lean, emit_lift_solution_lean, emit_refute_challenge_lean,
-    verify_and_admit_refutation, verify_and_lift_receipt,
-    verify_and_lift_receipt_with_trusted_epochs, verify_refutation_proof,
+    ComparatorError, OleanTarget, emit_lift_challenge_lean, emit_lift_solution_lean,
+    emit_refute_challenge_lean, record_trusted_olean_manifest, verify_and_admit_refutation,
+    verify_and_lift_receipt, verify_and_lift_receipt_with_trusted_epochs, verify_refutation_proof,
     verify_refutation_proof_v3, wrela_lift_oleans_fresh, wrela_v3_semantics_oleans_fresh,
 };
 use wrela_gate::elf::{
-    ELF_HDR_SIZE, ElfError, ElfMode, QEMU_RISCV64_CPU_FLAGS, RAM_SIZE, build_static_elf64,
-    decode_program_bytes, encode_program_bytes, is_compressed_rvc_word, is_forbidden_system_word,
-    is_zkr_seed_word, read_program_file, run_machine_qemu, run_pure_qemu, run_pure_qemu_v2,
+    ELF_HDR_SIZE, ElfError, ElfMode, QEMU_RISCV64_CPU_FLAGS, QEMU_RISCV64_CPU_FLAGS_NO_ZKR,
+    RAM_SIZE, build_static_elf64, decode_program_bytes, decode_program_bytes_with_zkr,
+    encode_program_bytes, is_compressed_rvc_word, is_forbidden_system_word, is_zkr_seed_word,
+    read_program_file, run_machine_qemu, run_pure_qemu, run_pure_qemu_v2, run_pure_qemu_with_zkr,
 };
 use wrela_gate::intent::{
     IntentError, IntentOptions, parse_imply_report, parse_intent_json, parse_lint_spec_report,
@@ -125,7 +126,11 @@ fn impossible_pigeonhole_lowered_spec() -> LoweredSpec {
 fn elf_executes_real_zbb_seats_and_rvv_dot_product_and_zkr_seed_on_qemu() {
     assert_eq!(
         QEMU_RISCV64_CPU_FLAGS,
-        "rv64,c=false,zbb=true,v=true,vlen=128,zkr=true"
+        "rv64,c=false,zfa=false,zbb=true,v=true,vlen=128,zkr=true"
+    );
+    assert_eq!(
+        QEMU_RISCV64_CPU_FLAGS_NO_ZKR,
+        "rv64,c=false,zfa=false,zbb=true,v=true,vlen=128,zkr=false"
     );
     let root = repo_root();
     let out_dir = fresh_temp_dir("isa_bins");
@@ -250,8 +255,19 @@ fn elf_executes_real_zbb_seats_and_rvv_dot_product_and_zkr_seed_on_qemu() {
     assert!(is_forbidden_system_word(seed_x10 | (1 << 15)));
 
     let seed_bytes = encode_program_bytes(&[seed_x10, ret_insn]);
-    let seed_words = decode_program_bytes(&seed_bytes).expect("exact Zkr seed must decode");
-    let seed_out = run_pure_qemu(&seed_words, &[0], 0).expect("Zkr seed executes under -cpu zkr=true");
+    // P0 §1.1: Default deterministic `decode_program_bytes` and `run_pure_qemu` MUST reject Zkr `seed`!
+    assert!(
+        decode_program_bytes(&seed_bytes).is_err(),
+        "default deterministic decode_program_bytes MUST reject Zkr seed"
+    );
+    let seed_words = decode_program_bytes_with_zkr(&seed_bytes, true)
+        .expect("exact Zkr seed must decode when allow_zkr=true");
+    assert!(
+        run_pure_qemu(&seed_words, &[0], 0).is_err(),
+        "default deterministic run_pure_qemu MUST reject Zkr seed"
+    );
+    let seed_out = run_pure_qemu_with_zkr(&seed_words, &[0], 0, true)
+        .expect("Zkr seed executes when explicitly allowed under -cpu zkr=true");
     // RISC-V Zkr: bits [31:30] == 0b10 (OPST=ES16) and bits [29:16] == 0.
     assert_eq!(
         seed_out & 0xffff_0000,
@@ -1280,8 +1296,11 @@ fn audit_g_c3_rejects_rvc_smuggling_payloads_at_decode_elf_and_qemu_sigill() {
     for w in [cpop_x5_x6, ctz_x5_x6, vsetvli_x5_x11, seed_x10, ret] {
         assert!(!is_compressed_rvc_word(w));
     }
-    let valid_bytes = encode_program_bytes(&[cpop_x5_x6, ctz_x5_x6, vsetvli_x5_x11, seed_x10, ret]);
-    assert!(decode_program_bytes(&valid_bytes).is_ok());
+    let det_bytes = encode_program_bytes(&[cpop_x5_x6, ctz_x5_x6, vsetvli_x5_x11, ret]);
+    assert!(decode_program_bytes(&det_bytes).is_ok());
+    let zkr_bytes = encode_program_bytes(&[cpop_x5_x6, ctz_x5_x6, vsetvli_x5_x11, seed_x10, ret]);
+    assert!(decode_program_bytes(&zkr_bytes).is_err());
+    assert!(decode_program_bytes_with_zkr(&zkr_bytes, true).is_ok());
 
     let _ = fs::remove_dir_all(&tmp_dir);
 }
@@ -1721,6 +1740,8 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
         // Admit a verified Stage-2 K1 checker bound to `src_kid`.
         let k1_bin = encode_program_bytes(&[0x0000_0513, 0x0000_8067]);
         let k1_digest = sha256(&k1_bin);
+        let k1_ch = CasStore::encode_export_for_storage(b"{\"in\":1}\n").unwrap();
+        let k1_pf = CasStore::encode_export_for_storage(b"{\"in\":2}\n").unwrap();
         let k1_rcpt = AdmissionReceipt::new(
             ReceiptBody {
                 schema_version: 2,
@@ -1732,8 +1753,8 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
                 sandboxed: true,
                 spec_digest: None,
                 bin_digest: k1_digest,
-                challenge_export_digest: None,
-                proof_export_digest: None,
+                challenge_export_digest: Some(sha256(&k1_ch)),
+                proof_export_digest: Some(sha256(&k1_pf)),
                 solution_source_digest: None,
                 stdlib_digest: None,
                 cost_bound: CostBound::zero(),
@@ -1749,7 +1770,8 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
             },
             ReceiptTelemetry::now(1),
         );
-        cas.admit_verified_checker(&k1_rcpt, &[&k1_bin]).unwrap();
+        cas.admit_verified_checker(&k1_rcpt, &[&k1_bin, &k1_ch, &k1_pf])
+            .unwrap();
 
         let k1_mode = format!("k1:{k1_digest}");
         let k1_src = mk_app_receipt(
@@ -1989,56 +2011,64 @@ fn audit_g_m4_wrela_lift_oleans_fresh_walks_all_sources_excluding_diff_runner() 
     let dir = fresh_temp_dir("m4_lift_fresh");
     let olean_root = dir.join(".lake/build/lib/lean");
     fs::create_dir_all(dir.join("Wrela/Constitution")).unwrap();
+    fs::create_dir_all(dir.join("Wrela/Core")).unwrap();
     fs::create_dir_all(dir.join("Wrela/Isa")).unwrap();
     fs::create_dir_all(olean_root.join("Wrela/Constitution")).unwrap();
+    fs::create_dir_all(olean_root.join("Wrela/Core")).unwrap();
     fs::create_dir_all(olean_root.join("Wrela/Isa")).unwrap();
 
-    for f in [
-        "Wrela.lean",
-        "lakefile.toml",
-        "lake-manifest.json",
-        "lean-toolchain",
-        "Wrela/Constitution/Bridge.lean",
-        "Wrela/Constitution/Lift.lean",
-        "Wrela/Isa/Rv64Zbb.lean",
-        "Wrela/Isa/DiffRunner.lean",
-    ] {
-        fs::write(dir.join(f), b"-- lean\n").unwrap();
-    }
-    // Wait briefly so oleans have strictly newer mtimes than sources.
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(dir.join("Wrela.lean"), b"import Wrela.Constitution.Bridge\n").unwrap();
+    fs::write(dir.join("lakefile.toml"), b"name = \"wrela\"\n").unwrap();
+    fs::write(dir.join("lake-manifest.json"), b"{}\n").unwrap();
+    fs::write(dir.join("lean-toolchain"), b"leanprover/lean4:v4.37.1\n").unwrap();
+    fs::write(dir.join("Wrela/Constitution/Bridge.lean"), b"-- bridge\n").unwrap();
+    fs::write(
+        dir.join("Wrela/Constitution/Lift.lean"),
+        b"import Wrela.Constitution.Bridge\nimport Wrela.Core.DataAndStreams\n",
+    )
+    .unwrap();
+    fs::write(dir.join("Wrela/Core/DataAndStreams.lean"), b"-- core\n").unwrap();
+    fs::write(dir.join("Wrela/Isa/DiffRunner.lean"), b"-- diff runner\n").unwrap();
+    fs::write(dir.join("Wrela/Isa/Quantum.lean"), b"-- unrelated exotic\n").unwrap();
+
     for o in [
         "Wrela.olean",
         "Wrela/Constitution/Bridge.olean",
         "Wrela/Constitution/Lift.olean",
-        "Wrela/Isa/Rv64Zbb.olean",
+        "Wrela/Core/DataAndStreams.olean",
     ] {
         fs::write(olean_root.join(o), b"olean").unwrap();
     }
+    // Without cryptographic SHA-256 manifest -> NOT fresh!
+    assert!(!wrela_lift_oleans_fresh(&dir));
+    record_trusted_olean_manifest(&dir, OleanTarget::Lift).unwrap();
     assert!(wrela_lift_oleans_fresh(&dir));
 
-    // Touching excluded `Wrela/Isa/DiffRunner.lean` MUST NOT invalidate freshness!
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    // Touching excluded `Wrela/Isa/DiffRunner.lean` or unimported exotic `Quantum.lean` MUST NOT invalidate freshness!
     fs::write(dir.join("Wrela/Isa/DiffRunner.lean"), b"-- modified diff runner\n").unwrap();
+    fs::write(dir.join("Wrela/Isa/Quantum.lean"), b"-- modified quantum\n").unwrap();
     assert!(wrela_lift_oleans_fresh(&dir));
 
-    // Updating a walked non-hardcoded module (`Wrela/Isa/Rv64Zbb.lean`) + its own olean & Bridge.olean
-    // WITHOUT rebuilding `Lift.olean` MUST make `wrela_lift_oleans_fresh` return `false`!
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    fs::write(dir.join("Wrela/Isa/Rv64Zbb.lean"), b"-- modified zbb\n").unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    fs::write(olean_root.join("Wrela/Isa/Rv64Zbb.olean"), b"olean2").unwrap();
-    fs::write(olean_root.join("Wrela/Constitution/Bridge.olean"), b"olean2").unwrap();
-    fs::write(olean_root.join("Wrela.olean"), b"olean2").unwrap();
+    // Modifying a transitive dependency (`Wrela/Core/DataAndStreams.lean`) MUST invalidate freshness!
+    fs::write(dir.join("Wrela/Core/DataAndStreams.lean"), b"-- modified core\n").unwrap();
     assert!(
         !wrela_lift_oleans_fresh(&dir),
-        "M4: Lift.olean older than Wrela/Isa/Rv64Zbb.lean MUST fail freshness check"
+        "modifying transitive dependency MUST invalidate Lift cryptographic manifest"
     );
 
-    // Rebuilding `Lift.olean` restores freshness.
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    // Re-recording trusted manifest after rebuild restores freshness.
+    fs::write(olean_root.join("Wrela/Core/DataAndStreams.olean"), b"olean2").unwrap();
     fs::write(olean_root.join("Wrela/Constitution/Lift.olean"), b"olean2").unwrap();
+    record_trusted_olean_manifest(&dir, OleanTarget::Lift).unwrap();
     assert!(wrela_lift_oleans_fresh(&dir));
+
+    // P0 §1.4: Poisoning `Lift.olean` (even with newer mtime!) MUST invalidate freshness!
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(olean_root.join("Wrela/Constitution/Lift.olean"), b"POISONED").unwrap();
+    assert!(
+        !wrela_lift_oleans_fresh(&dir),
+        "P0 §1.4: poisoned Lift.olean with bumped mtime MUST fail SHA-256 manifest verification"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -2445,57 +2475,63 @@ fn bridge3_wrela_v3_semantics_oleans_fresh_walks_all_sources_excluding_diff_runn
     fs::create_dir_all(dir.join("Wrela/Core")).unwrap();
     fs::create_dir_all(dir.join("Wrela/Isa")).unwrap();
     fs::create_dir_all(olean_root.join("Wrela/Constitution")).unwrap();
+    fs::create_dir_all(olean_root.join("Wrela/Core")).unwrap();
 
-    for f in [
-        "Wrela.lean",
-        "lakefile.toml",
-        "lean-toolchain",
-        "Wrela/Constitution/Bridge.lean",
-        "Wrela/Constitution/V3Semantics.lean",
-        "Wrela/Core/DataAndStreams.lean",
-        "Wrela/Isa/DiffRunner.lean",
-    ] {
-        fs::write(dir.join(f), b"-- lean\n").unwrap();
-    }
+    fs::write(dir.join("Wrela.lean"), b"import Wrela.Constitution.Bridge\n").unwrap();
+    fs::write(dir.join("lakefile.toml"), b"name = \"wrela\"\n").unwrap();
+    fs::write(dir.join("lean-toolchain"), b"leanprover/lean4:v4.37.1\n").unwrap();
+    fs::write(dir.join("Wrela/Constitution/Bridge.lean"), b"-- bridge\n").unwrap();
+    fs::write(
+        dir.join("Wrela/Constitution/V3Semantics.lean"),
+        b"import Wrela.Constitution.Bridge\nimport Wrela.Core.DataAndStreams\n",
+    )
+    .unwrap();
+    fs::write(dir.join("Wrela/Core/DataAndStreams.lean"), b"-- core\n").unwrap();
+    fs::write(dir.join("Wrela/Isa/DiffRunner.lean"), b"-- diff runner\n").unwrap();
+
     assert!(
         !wrela_v3_semantics_oleans_fresh(&dir),
         "missing V3Semantics.olean must not report fresh"
     );
 
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    fs::write(olean_root.join("Wrela.olean"), b"olean").unwrap();
-    fs::write(
-        olean_root.join("Wrela/Constitution/V3Semantics.olean"),
-        b"olean",
-    )
-    .unwrap();
+    for o in [
+        "Wrela.olean",
+        "Wrela/Constitution/Bridge.olean",
+        "Wrela/Constitution/V3Semantics.olean",
+        "Wrela/Core/DataAndStreams.olean",
+    ] {
+        fs::write(olean_root.join(o), b"olean").unwrap();
+    }
+    assert!(
+        !wrela_v3_semantics_oleans_fresh(&dir),
+        "unmanifested .olean files must not report fresh"
+    );
+    record_trusted_olean_manifest(&dir, OleanTarget::V3Semantics).unwrap();
     assert!(wrela_v3_semantics_oleans_fresh(&dir));
 
     // Touching excluded `Wrela/Isa/DiffRunner.lean` MUST NOT invalidate freshness!
-    std::thread::sleep(std::time::Duration::from_millis(20));
     fs::write(dir.join("Wrela/Isa/DiffRunner.lean"), b"-- modified diff runner\n").unwrap();
     assert!(wrela_v3_semantics_oleans_fresh(&dir));
 
-    // Modifying any non-excluded `Wrela/**/*.lean` source MUST invalidate freshness!
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    // Modifying any transitive `Wrela/**/*.lean` source MUST invalidate freshness!
     fs::write(dir.join("Wrela/Core/DataAndStreams.lean"), b"-- modified core\n").unwrap();
     assert!(
         !wrela_v3_semantics_oleans_fresh(&dir),
-        "V3Semantics.olean older than Wrela/Core/DataAndStreams.lean MUST fail freshness check"
+        "modifying Wrela/Core/DataAndStreams.lean MUST fail freshness check"
     );
 
-    // Rebuilding `V3Semantics.olean` restores freshness.
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    // Re-recording manifest restores freshness.
+    fs::write(olean_root.join("Wrela/Core/DataAndStreams.olean"), b"olean2").unwrap();
     fs::write(
         olean_root.join("Wrela/Constitution/V3Semantics.olean"),
         b"olean2",
     )
     .unwrap();
+    record_trusted_olean_manifest(&dir, OleanTarget::V3Semantics).unwrap();
     assert!(wrela_v3_semantics_oleans_fresh(&dir));
 
-    // Touching `lakefile.toml` invalidates freshness.
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    fs::write(dir.join("lakefile.toml"), b"name = \"wrela\"\n").unwrap();
+    // Modifying `lakefile.toml` invalidates freshness.
+    fs::write(dir.join("lakefile.toml"), b"name = \"wrela2\"\n").unwrap();
     assert!(!wrela_v3_semantics_oleans_fresh(&dir));
 
     let _ = fs::remove_dir_all(&dir);

@@ -24,6 +24,7 @@ fn make_fake_tcb_repo() -> PathBuf {
             "[workspace]\nmembers = [\"crates/wrela-spec\", \"crates/wrela-gate\", \"crates/wrela-serve\", \"crates/wrela-dst\", \"crates/wrela-obs\", \"crates/wrela-cli\"]\n",
         ),
         ("Cargo.lock", "version = 4\n"),
+        (".cargo/config.toml", "[build]\n"),
         ("crates/wrela-spec/Cargo.toml", "[package]\nname = \"wrela-spec\"\n"),
         ("crates/wrela-gate/Cargo.toml", "[package]\nname = \"wrela-gate\"\n"),
         ("crates/wrela-serve/Cargo.toml", "[package]\nname = \"wrela-serve\"\n"),
@@ -31,6 +32,7 @@ fn make_fake_tcb_repo() -> PathBuf {
         ("crates/wrela-obs/Cargo.toml", "[package]\nname = \"wrela-obs\"\n"),
         ("crates/wrela-cli/Cargo.toml", "[package]\nname = \"wrela-cli\"\n"),
         ("wrela/GRAMMAR.md", "# grammar v1\n"),
+        ("docs/V3_V4_GRAMMAR_SPEC.md", "# v3 v4 grammar\n"),
         ("wrela/defaults.wrela", "defaults wrela_v1 {}\n"),
         ("Wrela/Isa/Rv64.lean", "-- rv64 isa\n"),
         ("Wrela/Semantics.lean", "-- semantics\n"),
@@ -51,6 +53,7 @@ fn make_fake_tcb_repo() -> PathBuf {
         ("crates/wrela-gate/src/zstd_codec.rs", "pub struct Z;\n"),
         ("crates/wrela-gate/src/comparator/mod.rs", "pub struct B;\n"),
         ("crates/wrela-gate/src/comparator/inspect.rs", "pub fn ins() {}\n"),
+        ("crates/wrela-gate/src/tcb_policy.rs", "pub fn tcb_pol() {}\n"),
         ("crates/wrela-gate/src/policy.rs", "pub fn policy_v1() {}\n"),
         ("crates/wrela-gate/src/procgen.rs", "pub fn procgen_v1() {}\n"),
         ("crates/wrela-gate/tests/cas_tests.rs", "#[test] fn ct() {}\n"),
@@ -102,14 +105,44 @@ fn deterministic_and_invariant_to_non_tcb_crates_and_policy_but_sensitive_to_tcb
     assert!(
         !id1.files
             .iter()
-            .any(|f| f.rel_path.starts_with(EXCLUDED_DST_CRATE_PREFIX)),
-        "crates/wrela-dst/** must be excluded from TCB file list"
+            .any(|f| f.rel_path.starts_with("crates/wrela-dst/src/")),
+        "crates/wrela-dst/src/** must be excluded from TCB file list"
     );
     assert!(
         !id1.files
             .iter()
-            .any(|f| f.rel_path.starts_with(EXCLUDED_OBS_CRATE_PREFIX)),
-        "crates/wrela-obs/** must be excluded from TCB file list"
+            .any(|f| f.rel_path.starts_with("crates/wrela-obs/src/")),
+        "crates/wrela-obs/src/** must be excluded from TCB file list"
+    );
+    assert!(
+        id1.files
+            .iter()
+            .any(|f| f.rel_path == "crates/wrela-dst/Cargo.toml"),
+        "crates/wrela-dst/Cargo.toml MUST be included in TCB file list (workspace dependency gate)"
+    );
+    assert!(
+        id1.files
+            .iter()
+            .any(|f| f.rel_path == "crates/wrela-obs/Cargo.toml"),
+        "crates/wrela-obs/Cargo.toml MUST be included in TCB file list (workspace dependency gate)"
+    );
+    assert!(
+        id1.files
+            .iter()
+            .any(|f| f.rel_path == ".cargo/config.toml"),
+        ".cargo/config.toml MUST be included in TCB file list"
+    );
+    assert!(
+        id1.files
+            .iter()
+            .any(|f| f.rel_path == "docs/V3_V4_GRAMMAR_SPEC.md"),
+        "docs/V3_V4_GRAMMAR_SPEC.md MUST be included in TCB file list"
+    );
+    assert!(
+        id1.files
+            .iter()
+            .any(|f| f.rel_path == "crates/wrela-gate/src/tcb_policy.rs"),
+        "crates/wrela-gate/src/tcb_policy.rs MUST be included in TCB file list"
     );
     assert!(
         id1.files
@@ -157,16 +190,45 @@ fn deterministic_and_invariant_to_non_tcb_crates_and_policy_but_sensitive_to_tcb
         "pub fn obs_v2_rewritten() { let _ = 456; }\n",
     )
     .unwrap();
-    fs::write(
-        repo.join("crates/wrela-obs/Cargo.toml"),
-        "[package]\nname = \"wrela-obs\"\n# modified\n",
-    )
-    .unwrap();
     let id_after_non_tcb = compute_kernel_identity(&repo).unwrap();
     assert_eq!(
         id1.kernel_id, id_after_non_tcb.kernel_id,
-        "editing policy.rs, procgen.rs, wrela-dst, or wrela-obs must not alter kernel_id"
+        "editing policy.rs, procgen.rs, wrela-dst/src, or wrela-obs/src must not alter kernel_id"
     );
+
+    // Editing crates/wrela-obs/Cargo.toml, crates/wrela-dst/Cargo.toml, .cargo/config.toml,
+    // docs/V3_V4_GRAMMAR_SPEC.md, or tcb_policy.rs MUST change kernel_id!
+    for (tcb_rel, orig, modified) in [
+        (
+            "crates/wrela-obs/Cargo.toml",
+            "[package]\nname = \"wrela-obs\"\n",
+            "[package]\nname = \"wrela-obs\"\n# modified\n",
+        ),
+        (
+            "crates/wrela-dst/Cargo.toml",
+            "[package]\nname = \"wrela-dst\"\n",
+            "[package]\nname = \"wrela-dst\"\n# modified\n",
+        ),
+        (".cargo/config.toml", "[build]\n", "[build]\njobs = 4\n"),
+        (
+            "docs/V3_V4_GRAMMAR_SPEC.md",
+            "# v3 v4 grammar\n",
+            "# v3 v4 grammar changed\n",
+        ),
+        (
+            "crates/wrela-gate/src/tcb_policy.rs",
+            "pub fn tcb_pol() {}\n",
+            "pub fn tcb_pol() { let _ = 1; }\n",
+        ),
+    ] {
+        fs::write(repo.join(tcb_rel), modified).unwrap();
+        let mutated = compute_kernel_identity(&repo).unwrap();
+        assert_ne!(
+            id1.kernel_id, mutated.kernel_id,
+            "editing {tcb_rel} MUST alter kernel_id"
+        );
+        fs::write(repo.join(tcb_rel), orig).unwrap();
+    }
 
     // Editing wrela-serve/src/lib.rs MUST change kernel_id (audited host runtime).
     fs::write(

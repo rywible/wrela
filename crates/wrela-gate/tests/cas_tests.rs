@@ -1157,6 +1157,8 @@ fn audit_h3_m6_m8_l10_bare_relative_toctou_archive_bound_and_checker_obj() {
     // 4. LOW #10d: `verify_checker_head` verifies canonical receipt object in objects/!
     let chk_bytes = encode_program_bytes(&[0x0000_0513, 0x0000_8067]);
     let chk_dig = sha256(&chk_bytes);
+    let chk_ch = CasStore::encode_export_for_storage(b"{\"in\":1}\n").unwrap();
+    let chk_pf = CasStore::encode_export_for_storage(b"{\"in\":2}\n").unwrap();
     let chk_rcpt = AdmissionReceipt::new(
         ReceiptBody {
             schema_version: 2,
@@ -1168,8 +1170,8 @@ fn audit_h3_m6_m8_l10_bare_relative_toctou_archive_bound_and_checker_obj() {
             sandboxed: true,
             spec_digest: None,
             bin_digest: chk_dig,
-            challenge_export_digest: None,
-            proof_export_digest: None,
+            challenge_export_digest: Some(sha256(&chk_ch)),
+            proof_export_digest: Some(sha256(&chk_pf)),
             solution_source_digest: None,
             stdlib_digest: None,
             cost_bound: CostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
@@ -1190,7 +1192,7 @@ fn audit_h3_m6_m8_l10_bare_relative_toctou_archive_bound_and_checker_obj() {
         ReceiptTelemetry::now(1),
     );
     store
-        .admit_verified_checker(&chk_rcpt, &[chk_bytes.as_slice()])
+        .admit_verified_checker(&chk_rcpt, &[chk_bytes.as_slice(), &chk_ch, &chk_pf])
         .unwrap();
     assert!(store.verify_checker_head(chk_dig, kid).is_ok());
 

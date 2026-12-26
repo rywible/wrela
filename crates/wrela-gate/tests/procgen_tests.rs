@@ -24,6 +24,9 @@ fn generates_diverse_specs_that_all_check_and_lower() {
             ProcgenFamily::FirstIndex(_) => "first_index",
             ProcgenFamily::CountPred(_) => "count_pred",
             ProcgenFamily::SumMod64 => "sum_mod64",
+            ProcgenFamily::DotProduct => "dot_product",
+            ProcgenFamily::BinarySearch => "binary_search",
+            ProcgenFamily::BoundedCounterMachine { .. } => "bounded_counter",
         };
         families.insert(fam);
 

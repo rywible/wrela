@@ -24,11 +24,12 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use wrela_spec::{BehaviorId, CostBound, CostVec, Digest, sha256};
 
 use crate::comparator::{MIN_PARANOID_KERNELS, validate_stdlib_module_name};
-use crate::elf::decode_program_bytes;
+use crate::elf::{decode_program_bytes, decode_program_bytes_with_zkr};
 use crate::json::{JsonValue, parse_json};
 use crate::kernel_id::KernelId;
 use crate::policy::{
@@ -40,14 +41,31 @@ use crate::zstd_codec::{is_zstd_bytes, maybe_decompress_zstd, zstd_compress};
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// RAII exclusive OS advisory lock guard on `<cas_root>/lock` (zero `unsafe`).
+/// Striped intra-process writer-fair `RwLock` array paired with OS `flock(2)` to prevent
+/// Linux `flock(LOCK_SH)` writer starvation under heavy concurrent intra-process reads while
+/// preserving full cross-process OS advisory locking.
+static CAS_PROCESS_RWLOCKS: [RwLock<()>; 64] = [const { RwLock::new(()) }; 64];
+
+fn cas_rwlock_stripe(root: &Path) -> &'static RwLock<()> {
+    let key = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let digest = sha256(key.as_os_str().as_encoded_bytes());
+    let idx = usize::from(digest.as_bytes()[0]) & 63;
+    &CAS_PROCESS_RWLOCKS[idx]
+}
+
+/// RAII OS advisory lock guard on `<cas_root>/lock` paired with an intra-process writer-fair
+/// `RwLock` guard (zero `unsafe`). `Drop` unlocks the OS file first, then releases the `RwLock`.
 pub struct CasLockGuard {
-    file: File,
+    file: Option<File>,
+    _rw_read: Option<RwLockReadGuard<'static, ()>>,
+    _rw_write: Option<RwLockWriteGuard<'static, ()>>,
 }
 
 impl Drop for CasLockGuard {
     fn drop(&mut self) {
-        let _ = self.file.unlock();
+        if let Some(ref file) = self.file {
+            let _ = file.unlock();
+        }
     }
 }
 
@@ -190,12 +208,16 @@ impl CasStore {
         Ok(())
     }
 
-    /// Acquires an OS advisory exclusive lock on `<cas_root>/lock` via `File::lock()`.
+    /// Acquires an intra-process writer-fair write lock + OS advisory exclusive lock on
+    /// `<cas_root>/lock` via `File::lock()`.
     pub fn lock_exclusive(&self) -> Result<CasLockGuard, CasError> {
         fs::create_dir_all(&self.root).map_err(|e| CasError::Io {
             path: self.root.clone(),
             message: e.to_string(),
         })?;
+        let rw_write = cas_rwlock_stripe(&self.root)
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
         let lp = self.lock_path();
         let file = OpenOptions::new()
             .create(true)
@@ -211,7 +233,42 @@ impl CasStore {
             path: lp,
             message: format!("failed to acquire exclusive CAS lock: {e}"),
         })?;
-        Ok(CasLockGuard { file })
+        Ok(CasLockGuard {
+            file: Some(file),
+            _rw_read: None,
+            _rw_write: Some(rw_write),
+        })
+    }
+
+    /// Acquires an intra-process shared read lock + OS advisory shared read lock on
+    /// `<cas_root>/lock` via `File::lock_shared()` when `<cas_root>/lock` exists (preventing
+    /// readers from observing mid-commit snapshots and spurious `RecoveryRequired` during
+    /// concurrent `admit` / `promote` / `gc`). Returns `Ok(None)` when the lockfile does not
+    /// exist yet so read-only / empty CAS dirs are never mutated by readers.
+    pub fn lock_shared(&self) -> Result<Option<CasLockGuard>, CasError> {
+        let rw_read = cas_rwlock_stripe(&self.root)
+            .read()
+            .unwrap_or_else(|p| p.into_inner());
+        let lp = self.lock_path();
+        let file = match OpenOptions::new().read(true).open(&lp) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(CasError::Io {
+                    path: lp,
+                    message: format!("failed to open CAS lockfile for shared read: {e}"),
+                });
+            }
+        };
+        file.lock_shared().map_err(|e| CasError::Io {
+            path: lp,
+            message: format!("failed to acquire shared CAS lock: {e}"),
+        })?;
+        Ok(Some(CasLockGuard {
+            file: Some(file),
+            _rw_read: Some(rw_read),
+            _rw_write: None,
+        }))
     }
 
     // -----------------------------------------------------------------------
@@ -351,8 +408,13 @@ impl CasStore {
         AdmissionReceipt::parse_and_verify(receipt_id, &bytes, &path)
     }
 
-    /// Lists and verifies all admission receipts in `.cas/receipts/`.
+    /// Lists and verifies all admission receipts in `.cas/receipts/` under a shared read lock.
     pub fn list_verified_receipts(&self) -> Result<Vec<AdmissionReceipt>, CasError> {
+        let _lock = self.lock_shared()?;
+        self.list_verified_receipts_unlocked()
+    }
+
+    fn list_verified_receipts_unlocked(&self) -> Result<Vec<AdmissionReceipt>, CasError> {
         let dir = self.receipts_dir();
         if !dir.is_dir() {
             return Ok(Vec::new());
@@ -495,8 +557,17 @@ impl CasStore {
         Ok(chain)
     }
 
-    /// Reads the active `MapElitesArchive` snapshot from `.cas/verified/heads/archive/<behavior_id>`.
+    /// Reads the active `MapElitesArchive` snapshot from `.cas/verified/heads/archive/<behavior_id>`
+    /// under a shared read lock.
     pub fn read_archive(
+        &self,
+        behavior_id: BehaviorId,
+    ) -> Result<Option<(Digest, MapElitesArchive)>, CasError> {
+        let _lock = self.lock_shared()?;
+        self.read_archive_unlocked(behavior_id)
+    }
+
+    fn read_archive_unlocked(
         &self,
         behavior_id: BehaviorId,
     ) -> Result<Option<(Digest, MapElitesArchive)>, CasError> {
@@ -527,7 +598,12 @@ impl CasStore {
     /// - any `CheckerAdmission` receipt's `bin_digest` lacks `.cas/verified/heads/checker/<bin_digest>`, OR
     /// - any `StdlibAdmission` receipt exists while `.cas/verified/heads/stdlib` is missing.
     pub fn check_recovery_invariant(&self) -> Result<(), CasError> {
-        let receipts = self.list_verified_receipts()?;
+        let _lock = self.lock_shared()?;
+        self.check_recovery_invariant_unlocked()
+    }
+
+    fn check_recovery_invariant_unlocked(&self) -> Result<(), CasError> {
+        let receipts = self.list_verified_receipts_unlocked()?;
         let mut missing_apps: BTreeMap<BehaviorId, Vec<Digest>> = BTreeMap::new();
         let mut missing_archives: BTreeMap<BehaviorId, Vec<Digest>> = BTreeMap::new();
         let mut missing_refutations: BTreeMap<BehaviorId, Vec<Digest>> = BTreeMap::new();
@@ -593,7 +669,7 @@ impl CasStore {
         }
 
         // Also guard every existing `heads/app/<bid>` head against missing `heads/archive/<bid>`.
-        let heads = self.list_verified_heads()?;
+        let heads = self.list_verified_heads_unlocked()?;
         for (slot, _) in &heads {
             if let HeadSlot::App(bid) = slot
                 && !self.head_path(&HeadSlot::Archive(*bid)).is_file()
@@ -662,7 +738,7 @@ impl CasStore {
         }
         if app_exists && !arch_exists {
             let orphans: Vec<Digest> = self
-                .list_verified_receipts()?
+                .list_verified_receipts_unlocked()?
                 .into_iter()
                 .filter(|r| {
                     r.body.kind == ReceiptKind::AppAdmission
@@ -676,7 +752,7 @@ impl CasStore {
                 orphan_receipts: orphans,
             });
         }
-        let receipts = self.list_verified_receipts()?;
+        let receipts = self.list_verified_receipts_unlocked()?;
         let orphans: Vec<Digest> = receipts
             .into_iter()
             .filter(|r| {
@@ -750,7 +826,7 @@ impl CasStore {
                     reason: format!("invalid k1 checker digest in checker_mode '{s}': {e}"),
                 })?;
                 let kid = expected_kernel_id.unwrap_or(receipt.body.kernel_id);
-                let k1_rcpt = self.verify_checker_head(k1_digest, kid)?;
+                let k1_rcpt = self.verify_checker_head_unlocked(k1_digest, kid)?;
                 if k1_rcpt.body.checker_mode != "root" {
                     return Err(CasError::CorruptReceipt {
                         path: self.receipt_path(k1_rcpt.receipt_id),
@@ -777,7 +853,7 @@ impl CasStore {
                     reason: format!("invalid compiler digest in checker_mode '{s}': {e}"),
                 })?;
                 let kid = expected_kernel_id.unwrap_or(receipt.body.kernel_id);
-                let comp_rcpt = self.verify_compiler_in_lineage(comp_digest, kid)?;
+                let comp_rcpt = self.verify_compiler_in_lineage_unlocked(comp_digest, kid)?;
                 if comp_rcpt.body.checker_mode != "root" {
                     return Err(CasError::CorruptReceipt {
                         path: self.receipt_path(comp_rcpt.receipt_id),
@@ -842,7 +918,7 @@ impl CasStore {
         }
 
         let app_slot = HeadSlot::App(behavior_id);
-        let archive_healthy = matches!(self.read_archive(behavior_id), Ok(Some(_)));
+        let archive_healthy = matches!(self.read_archive_unlocked(behavior_id), Ok(Some(_)));
         let (skip_app_rewrite, prev) = match self.read_head(&app_slot) {
             Ok(Some(existing_head)) => {
                 match self.verify_install_chain(&app_slot, existing_head.record_digest) {
@@ -891,7 +967,7 @@ impl CasStore {
             )?
         };
         // Also ensure archive head includes this receipt.
-        let (prev_arch, mut archive) = match self.read_archive(behavior_id) {
+        let (prev_arch, mut archive) = match self.read_archive_unlocked(behavior_id) {
             Ok(Some((d, a))) => (Some(d), a),
             _ => (None, MapElitesArchive::new()),
         };
@@ -1056,11 +1132,24 @@ impl CasStore {
             let _ = self.get_verified_object(obj)?;
         }
 
+        // Validate RV64 binary encoding (strict Zkr gating) and zstd export integrity!
+        let allow_zkr = receipt.body.niche.isa_profile == IsaProfile::Rv64ImaZkr;
+        let bin_bytes = self.get_verified_object(receipt.body.bin_digest)?;
+        let _ = decode_program_bytes_with_zkr(&bin_bytes, allow_zkr).map_err(|e| {
+            CasError::InvalidInput(format!("invalid RV64 binary in AppAdmission: {e}"))
+        })?;
+        if let Some(ch_d) = receipt.body.challenge_export_digest {
+            let _ = self.get_verified_export_object(ch_d)?;
+        }
+        if let Some(pf_d) = receipt.body.proof_export_digest {
+            let _ = self.get_verified_export_object(pf_d)?;
+        }
+
         let receipt_id = self.put_verified_receipt(receipt)?;
 
         // Update MAP-Elites + 5-axis Pareto archive head.
         let arch_slot = HeadSlot::Archive(behavior_id);
-        let (prev_arch, mut archive) = match self.read_archive(behavior_id)? {
+        let (prev_arch, mut archive) = match self.read_archive_unlocked(behavior_id)? {
             Some((d, a)) => (Some(d), a),
             None => (None, MapElitesArchive::new()),
         };
@@ -1254,7 +1343,7 @@ impl CasStore {
             return Ok(());
         }
         let orphans: Vec<Digest> = self
-            .list_verified_receipts()?
+            .list_verified_receipts_unlocked()?
             .into_iter()
             .filter(|r| {
                 r.body.kind == ReceiptKind::RefutationAdmission
@@ -1346,6 +1435,15 @@ impl CasStore {
     /// `expected_kernel_id`, `RefutationAdmission` receipt integrity in both `receipts/` and
     /// `objects/`, 6/6 sandboxed root kernel quorum, and SHA-256 of EVERY referenced blob.
     pub fn verify_refutation_head(
+        &self,
+        behavior_id: BehaviorId,
+        expected_kernel_id: Option<KernelId>,
+    ) -> Result<VerifiedRefutationRecord, CasError> {
+        let _lock = self.lock_shared()?;
+        self.verify_refutation_head_unlocked(behavior_id, expected_kernel_id)
+    }
+
+    fn verify_refutation_head_unlocked(
         &self,
         behavior_id: BehaviorId,
         expected_kernel_id: Option<KernelId>,
@@ -1529,7 +1627,7 @@ impl CasStore {
             return Ok(());
         }
         let orphans: Vec<Digest> = self
-            .list_verified_receipts()?
+            .list_verified_receipts_unlocked()?
             .into_iter()
             .filter(|r| {
                 r.body.kind == ReceiptKind::LiftAdmission && r.body.behavior_id == Some(behavior_id)
@@ -1558,6 +1656,15 @@ impl CasStore {
     /// 6. Verifies EVERY digest in `source_receipt.body.referenced_object_digests()` exists and
     ///    passes SHA-256 verification in `.cas/objects/` (plus export integrity checks).
     pub(crate) fn verify_source_app_receipt_for_lift(
+        &self,
+        behavior_id: BehaviorId,
+        source_receipt_id: Digest,
+    ) -> Result<AdmissionReceipt, CasError> {
+        let _lock = self.lock_shared()?;
+        self.verify_source_app_receipt_for_lift_unlocked(behavior_id, source_receipt_id)
+    }
+
+    fn verify_source_app_receipt_for_lift_unlocked(
         &self,
         behavior_id: BehaviorId,
         source_receipt_id: Digest,
@@ -1777,8 +1884,10 @@ impl CasStore {
         };
 
         // Cryptographically validate the anchored prior-epoch source receipt & its objects.
-        let source_receipt =
-            self.verify_source_app_receipt_for_lift(behavior_id, lift_manifest.source_receipt_id)?;
+        let source_receipt = self.verify_source_app_receipt_for_lift_unlocked(
+            behavior_id,
+            lift_manifest.source_receipt_id,
+        )?;
 
         let lift_manifest_bytes = lift_manifest.canonical_json_bytes();
         let lift_manifest_digest = sha256(&lift_manifest_bytes);
@@ -1830,6 +1939,15 @@ impl CasStore {
     /// 5. Anchored prior-epoch verified v2 `source_receipt` integrity + checker trust + all blobs,
     /// 6. Binary blob SHA-256 and valid 32-bit RV64 word decoding.
     pub fn verify_lift_head(
+        &self,
+        behavior_id: BehaviorId,
+        expected_kernel_id: Option<KernelId>,
+    ) -> Result<VerifiedLiftRecord, CasError> {
+        let _lock = self.lock_shared()?;
+        self.verify_lift_head_unlocked(behavior_id, expected_kernel_id)
+    }
+
+    fn verify_lift_head_unlocked(
         &self,
         behavior_id: BehaviorId,
         expected_kernel_id: Option<KernelId>,
@@ -1900,8 +2018,10 @@ impl CasStore {
         }
 
         // Verify original anchored prior-epoch v2 source receipt, checker trust, & all its objects.
-        let source_receipt =
-            self.verify_source_app_receipt_for_lift(behavior_id, lift_manifest.source_receipt_id)?;
+        let source_receipt = self.verify_source_app_receipt_for_lift_unlocked(
+            behavior_id,
+            lift_manifest.source_receipt_id,
+        )?;
 
         // Verify strict field & canonical digest equality between LiftAdmission, LiftReceipt, and source_receipt.
         self.verify_lift_receipt_and_manifest(
@@ -1985,8 +2105,10 @@ impl CasStore {
             });
         }
 
-        let source_receipt =
-            self.verify_source_app_receipt_for_lift(behavior_id, lift_manifest.source_receipt_id)?;
+        let source_receipt = self.verify_source_app_receipt_for_lift_unlocked(
+            behavior_id,
+            lift_manifest.source_receipt_id,
+        )?;
         self.verify_lift_receipt_and_manifest(
             &receipt,
             &lift_manifest,
@@ -2047,7 +2169,16 @@ impl CasStore {
         behavior_id: BehaviorId,
         expected_kernel_id: KernelId,
     ) -> Result<VerifiedExecutable, CasError> {
-        let rec = self.verify_lift_head(behavior_id, Some(expected_kernel_id))?;
+        let _lock = self.lock_shared()?;
+        self.resolve_verified_lifted_binary_unlocked(behavior_id, expected_kernel_id)
+    }
+
+    fn resolve_verified_lifted_binary_unlocked(
+        &self,
+        behavior_id: BehaviorId,
+        expected_kernel_id: KernelId,
+    ) -> Result<VerifiedExecutable, CasError> {
+        let rec = self.verify_lift_head_unlocked(behavior_id, Some(expected_kernel_id))?;
         Ok(VerifiedExecutable {
             receipt: rec.receipt,
             record_digest: rec.record_digest,
@@ -2057,66 +2188,37 @@ impl CasStore {
         })
     }
 
-    /// Admits a verified Stage-2 `K1` checker (`CheckerSound`) and its verified blobs into
-    /// `.cas/verified/heads/checker/<bin_digest>` atomically under `lock_exclusive()`.
-    pub fn admit_verified_checker(
-        &self,
-        receipt: &AdmissionReceipt,
-        blobs: &[&[u8]],
-    ) -> Result<Digest, CasError> {
-        let _lock = self.lock_exclusive()?;
-        self.ensure_verified_layout()?;
-        if receipt.body.kind != ReceiptKind::CheckerAdmission {
-            return Err(CasError::InvalidInput(
-                "expected CheckerAdmission receipt".to_string(),
-            ));
+    fn check_checker_head_not_orphaned(&self, bin_digest: Digest) -> Result<(), CasError> {
+        if self.head_path(&HeadSlot::Checker(bin_digest)).is_file() {
+            return Ok(());
         }
-        self.verify_receipt_checker_trust(receipt, None)?;
-        for blob in blobs {
-            let _ = self.put_verified_object(blob)?;
-        }
-        for obj in receipt.body.referenced_object_digests() {
-            let _ = self.get_verified_object(obj)?;
-        }
-        let receipt_id = self.put_verified_receipt(receipt)?;
-        let slot = HeadSlot::Checker(receipt.body.bin_digest);
-        let prev = match self.read_head(&slot)? {
-            Some(existing) => {
-                let _ = self.verify_install_chain(&slot, existing.record_digest)?;
-                Some(existing.record_digest)
-            }
-            None => None,
-        };
-        self.write_install_head_locked(
-            &slot,
-            receipt_id,
-            prev,
-            receipt.body.kernel_id,
-            format!("verified K1 checker admission {receipt_id}"),
-        )
-    }
-
-    /// Verifies that a Stage-2 `K1` checker exists in `.cas/verified/heads/checker/<bin_digest>`,
-    /// passes SHA-256 + `InstallRecord` lineage + paranoid quorum checks, and matches `expected_kernel_id`.
-    pub fn verify_checker_head(
-        &self,
-        bin_digest: Digest,
-        expected_kernel_id: KernelId,
-    ) -> Result<AdmissionReceipt, CasError> {
-        let slot = HeadSlot::Checker(bin_digest);
-        let head = self.read_head(&slot)?.ok_or_else(|| CasError::NotFound {
-            what: format!("verified checker {bin_digest}"),
-        })?;
-        let chain = self.verify_install_chain(&slot, head.record_digest)?;
-        let head_rec = &chain[0].1;
-        if head_rec.kernel_id != expected_kernel_id {
-            return Err(CasError::KernelIdMismatch {
-                expected: expected_kernel_id,
-                actual: head_rec.kernel_id,
-                context: format!("checker head {bin_digest}"),
+        let orphans: Vec<Digest> = self
+            .list_verified_receipts_unlocked()?
+            .into_iter()
+            .filter(|r| {
+                r.body.kind == ReceiptKind::CheckerAdmission && r.body.bin_digest == bin_digest
+            })
+            .map(|r| r.receipt_id)
+            .collect();
+        if !orphans.is_empty() {
+            return Err(CasError::RecoveryRequired {
+                reason: format!(
+                    "head file .cas/heads/checker/{bin_digest} is missing while prior verified checker receipts exist; refusing to silently reset"
+                ),
+                behavior_id: None,
+                orphan_receipts: orphans,
             });
         }
-        let receipt = self.get_verified_receipt(head_rec.target_digest)?;
+        Ok(())
+    }
+
+    fn verify_checker_receipt_integrity(
+        &self,
+        receipt_id: Digest,
+        expected_bin_digest: Digest,
+        expected_kernel_id: KernelId,
+    ) -> Result<AdmissionReceipt, CasError> {
+        let receipt = self.get_verified_receipt(receipt_id)?;
         let obj_bytes = self.get_verified_object(receipt.receipt_id)?;
         if obj_bytes != receipt.body.canonical_json_bytes() {
             return Err(CasError::CorruptReceipt {
@@ -2126,7 +2228,7 @@ impl CasStore {
             });
         }
         if receipt.body.kind != ReceiptKind::CheckerAdmission
-            || receipt.body.bin_digest != bin_digest
+            || receipt.body.bin_digest != expected_bin_digest
         {
             return Err(CasError::CorruptReceipt {
                 path: self.receipt_path(receipt.receipt_id),
@@ -2150,8 +2252,159 @@ impl CasStore {
                 context: format!("checker receipt {}", receipt.receipt_id),
             });
         }
-        let _ = self.get_verified_object(bin_digest)?;
+        let challenge_digest =
+            receipt
+                .body
+                .challenge_export_digest
+                .ok_or_else(|| CasError::CorruptReceipt {
+                    path: self.receipt_path(receipt.receipt_id),
+                    reason: "checker receipt missing required challenge_export_digest".to_string(),
+                })?;
+        let proof_digest =
+            receipt
+                .body
+                .proof_export_digest
+                .ok_or_else(|| CasError::CorruptReceipt {
+                    path: self.receipt_path(receipt.receipt_id),
+                    reason: "checker receipt missing required proof_export_digest".to_string(),
+                })?;
+        for obj in receipt.body.referenced_object_digests() {
+            let _ = self.get_verified_object(obj)?;
+        }
+        let _ = self.get_verified_export_object(challenge_digest)?;
+        let _ = self.get_verified_export_object(proof_digest)?;
+        let bin_bytes = self.get_verified_object(expected_bin_digest)?;
+        let _ = decode_program_bytes(&bin_bytes)
+            .map_err(|e| CasError::InvalidInput(format!("corrupt verified K1 checker binary: {e}")))?;
         Ok(receipt)
+    }
+
+    /// Admits a verified Stage-2 `K1` checker (`CheckerSound`) and its verified blobs into
+    /// `.cas/verified/heads/checker/<bin_digest>` atomically under `lock_exclusive()`.
+    pub fn admit_verified_checker(
+        &self,
+        receipt: &AdmissionReceipt,
+        blobs: &[&[u8]],
+    ) -> Result<Digest, CasError> {
+        let _lock = self.lock_exclusive()?;
+        self.ensure_verified_layout()?;
+        if receipt.body.kind != ReceiptKind::CheckerAdmission {
+            return Err(CasError::InvalidInput(
+                "expected CheckerAdmission receipt".to_string(),
+            ));
+        }
+        if receipt.body.checker_mode != "root" {
+            return Err(CasError::InvalidInput(format!(
+                "CheckerAdmission receipt must have checker_mode 'root', found '{}'",
+                receipt.body.checker_mode
+            )));
+        }
+        let challenge_digest = receipt.body.challenge_export_digest.ok_or_else(|| {
+            CasError::InvalidInput(
+                "CheckerAdmission receipt must have challenge_export_digest".to_string(),
+            )
+        })?;
+        let proof_digest = receipt.body.proof_export_digest.ok_or_else(|| {
+            CasError::InvalidInput(
+                "CheckerAdmission receipt must have proof_export_digest".to_string(),
+            )
+        })?;
+        self.verify_receipt_checker_trust(receipt, None)?;
+        self.check_checker_head_not_orphaned(receipt.body.bin_digest)?;
+
+        let slot = HeadSlot::Checker(receipt.body.bin_digest);
+        let prev = match self.read_head(&slot)? {
+            Some(existing) => {
+                let _ = self.verify_install_chain(&slot, existing.record_digest)?;
+                Some(existing.record_digest)
+            }
+            None => None,
+        };
+
+        for blob in blobs {
+            let _ = self.put_verified_object(blob)?;
+        }
+        for obj in receipt.body.referenced_object_digests() {
+            let _ = self.get_verified_object(obj)?;
+        }
+        let _ = self.get_verified_export_object(challenge_digest)?;
+        let _ = self.get_verified_export_object(proof_digest)?;
+        let bin_bytes = self.get_verified_object(receipt.body.bin_digest)?;
+        let _ = decode_program_bytes(&bin_bytes)
+            .map_err(|e| CasError::InvalidInput(format!("invalid K1 checker binary: {e}")))?;
+
+        let receipt_id = self.put_verified_receipt(receipt)?;
+        self.write_install_head_locked(
+            &slot,
+            receipt_id,
+            prev,
+            receipt.body.kernel_id,
+            format!("verified K1 checker admission {receipt_id}"),
+        )
+    }
+
+    /// Verifies that a Stage-2 `K1` checker exists in `.cas/verified/heads/checker/<bin_digest>`,
+    /// passes SHA-256 + full `InstallRecord` lineage + paranoid quorum + export integrity +
+    /// deterministic RV64IM decoding checks, and matches `expected_kernel_id` along lineage.
+    pub fn verify_checker_head(
+        &self,
+        bin_digest: Digest,
+        expected_kernel_id: KernelId,
+    ) -> Result<AdmissionReceipt, CasError> {
+        let _lock = self.lock_shared()?;
+        self.verify_checker_head_unlocked(bin_digest, expected_kernel_id)
+    }
+
+    fn verify_checker_head_unlocked(
+        &self,
+        bin_digest: Digest,
+        expected_kernel_id: KernelId,
+    ) -> Result<AdmissionReceipt, CasError> {
+        self.check_checker_head_not_orphaned(bin_digest)?;
+        let slot = HeadSlot::Checker(bin_digest);
+        let head = self.read_head(&slot)?.ok_or_else(|| CasError::NotFound {
+            what: format!("verified checker {bin_digest}"),
+        })?;
+        let chain = self.verify_install_chain(&slot, head.record_digest)?;
+        let mut mismatched_kid: Option<KernelId> = None;
+        for (_, rec) in &chain {
+            if rec.kernel_id != expected_kernel_id {
+                if mismatched_kid.is_none() {
+                    mismatched_kid = Some(rec.kernel_id);
+                }
+                continue;
+            }
+            return self.verify_checker_receipt_integrity(
+                rec.target_digest,
+                bin_digest,
+                expected_kernel_id,
+            );
+        }
+        Err(CasError::KernelIdMismatch {
+            expected: expected_kernel_id,
+            actual: mismatched_kid.unwrap_or(chain[0].1.kernel_id),
+            context: format!("checker head {bin_digest}"),
+        })
+    }
+
+    fn check_stdlib_head_not_orphaned(&self) -> Result<(), CasError> {
+        if self.head_path(&HeadSlot::Stdlib).is_file() {
+            return Ok(());
+        }
+        let orphans: Vec<Digest> = self
+            .list_verified_receipts_unlocked()?
+            .into_iter()
+            .filter(|r| r.body.kind == ReceiptKind::StdlibAdmission)
+            .map(|r| r.receipt_id)
+            .collect();
+        if !orphans.is_empty() {
+            return Err(CasError::RecoveryRequired {
+                reason: "head file .cas/heads/stdlib is missing while prior verified stdlib receipts exist; refusing to silently reset".to_string(),
+                behavior_id: None,
+                orphan_receipts: orphans,
+            });
+        }
+        Ok(())
     }
 
     /// Installs (or appends to) a verified multi-module distilled stdlib DAG into
@@ -2183,6 +2436,7 @@ impl CasStore {
 
         let _lock = self.lock_exclusive()?;
         self.ensure_verified_layout()?;
+        self.check_stdlib_head_not_orphaned()?;
 
         let source_digest = sha256(module.source_bytes);
         let olean_digest = sha256(module.olean_bytes);
@@ -2206,10 +2460,19 @@ impl CasStore {
             library_size: module.library_size,
         };
 
+        let slot = HeadSlot::Stdlib;
+        let prev = match self.read_head(&slot)? {
+            Some(existing) => {
+                let _ = self.verify_install_chain(&slot, existing.record_digest)?;
+                Some(existing.record_digest)
+            }
+            None => None,
+        };
+
         let mut modules = Vec::new();
         let mut merged_bids = spec_behavior_ids;
         if append {
-            let existing = self.verify_verified_stdlib(kernel_id)?;
+            let existing = self.verify_verified_stdlib_unlocked(kernel_id)?;
             let actual_parent = existing.as_ref().map(|r| r.record_digest);
             if actual_parent != expected_parent_record {
                 return Err(CasError::InvalidInput(format!(
@@ -2294,8 +2557,6 @@ impl CasStore {
         );
         let receipt_id = self.put_verified_receipt(&receipt)?;
 
-        let slot = HeadSlot::Stdlib;
-        let prev = self.read_head(&slot)?.map(|h| h.record_digest);
         let rec_digest = self.write_install_head_locked(
             &slot,
             receipt_id,
@@ -2324,6 +2585,14 @@ impl CasStore {
     pub fn read_verified_stdlib_with_kernel(
         &self,
     ) -> Result<Option<VerifiedStdlibRecord>, CasError> {
+        let _lock = self.lock_shared()?;
+        self.read_verified_stdlib_with_kernel_unlocked()
+    }
+
+    fn read_verified_stdlib_with_kernel_unlocked(
+        &self,
+    ) -> Result<Option<VerifiedStdlibRecord>, CasError> {
+        self.check_stdlib_head_not_orphaned()?;
         let slot = HeadSlot::Stdlib;
         let Some(head) = self.read_head(&slot)? else {
             return Ok(None);
@@ -2397,7 +2666,15 @@ impl CasStore {
         &self,
         expected_kernel_id: KernelId,
     ) -> Result<Option<VerifiedStdlibRecord>, CasError> {
-        let Some(rec) = self.read_verified_stdlib_with_kernel()? else {
+        let _lock = self.lock_shared()?;
+        self.verify_verified_stdlib_unlocked(expected_kernel_id)
+    }
+
+    fn verify_verified_stdlib_unlocked(
+        &self,
+        expected_kernel_id: KernelId,
+    ) -> Result<Option<VerifiedStdlibRecord>, CasError> {
+        let Some(rec) = self.read_verified_stdlib_with_kernel_unlocked()? else {
             return Ok(None);
         };
         if rec.kernel_id != expected_kernel_id {
@@ -2424,7 +2701,7 @@ impl CasStore {
             return Ok(());
         }
         let orphans: Vec<Digest> = self
-            .list_verified_receipts()?
+            .list_verified_receipts_unlocked()?
             .into_iter()
             .filter(|r| r.body.kind == ReceiptKind::CompilerAdmission)
             .map(|r| r.receipt_id)
@@ -2578,6 +2855,14 @@ impl CasStore {
         &self,
         expected_kernel_id: KernelId,
     ) -> Result<VerifiedCompilerRecord, CasError> {
+        let _lock = self.lock_shared()?;
+        self.verify_compiler_head_unlocked(expected_kernel_id)
+    }
+
+    fn verify_compiler_head_unlocked(
+        &self,
+        expected_kernel_id: KernelId,
+    ) -> Result<VerifiedCompilerRecord, CasError> {
         self.check_compiler_head_not_orphaned()?;
         let slot = HeadSlot::Compiler;
         let head = self
@@ -2609,6 +2894,15 @@ impl CasStore {
     /// hash-linked `InstallRecord` lineage under `expected_kernel_id` so upgrading `C.bin`
     /// never invalidates historical Stage-2 receipts verified by an earlier compiler in lineage.
     pub fn verify_compiler_in_lineage(
+        &self,
+        bin_digest: Digest,
+        expected_kernel_id: KernelId,
+    ) -> Result<AdmissionReceipt, CasError> {
+        let _lock = self.lock_shared()?;
+        self.verify_compiler_in_lineage_unlocked(bin_digest, expected_kernel_id)
+    }
+
+    fn verify_compiler_in_lineage_unlocked(
         &self,
         bin_digest: Digest,
         expected_kernel_id: KernelId,
@@ -2700,12 +2994,26 @@ impl CasStore {
     /// `.cas/verified/` (never from `.cas/unverified/` or arbitrary filesystem paths).
     ///
     /// Verifies:
-    /// 1. Checksummed head integrity (`.cas/verified/heads/app/<behavior_id>`).
+    /// 1. Checksummed head integrity (`.cas/heads/app/<behavior_id>` or lifted fallback `.cas/heads/lift/<behavior_id>`).
     /// 2. Full `InstallRecord` hash chain (`prev_record_digest` down to genesis).
     /// 3. Exact `kernel_identity_digest()` match.
     /// 4. Receipt canonical body digest integrity in both `receipts/` and `objects/`.
     /// 5. Binary blob SHA-256 integrity in `objects/<bin_digest>`.
+    ///
+    /// When `heads/app/<behavior_id>` is absent or belongs to a prior TCB epoch (`KernelIdMismatch`)
+    /// and a cryptographically verified lifted receipt exists at `heads/lift/<behavior_id>` for
+    /// `expected_kernel_id`, automatically resolves that verified lifted executable!
     pub fn resolve_verified_app_binary(
+        &self,
+        behavior_id: BehaviorId,
+        specific_receipt: Option<Digest>,
+        expected_kernel_id: KernelId,
+    ) -> Result<VerifiedExecutable, CasError> {
+        let _lock = self.lock_shared()?;
+        self.resolve_verified_app_binary_unlocked(behavior_id, specific_receipt, expected_kernel_id)
+    }
+
+    fn resolve_verified_app_binary_unlocked(
         &self,
         behavior_id: BehaviorId,
         specific_receipt: Option<Digest>,
@@ -2713,16 +3021,44 @@ impl CasStore {
     ) -> Result<VerifiedExecutable, CasError> {
         self.check_app_head_not_orphaned(behavior_id)?;
 
+        // If caller explicitly requested a LiftAdmission receipt anchored at `heads/lift/<bid>`,
+        // verify and resolve it directly via `resolve_verified_lifted_binary_unlocked`.
+        if let Some(req_id) = specific_receipt
+            && self.head_path(&HeadSlot::Lift(behavior_id)).is_file()
+            && let Ok(lift_rec) =
+                self.resolve_verified_lifted_binary_unlocked(behavior_id, expected_kernel_id)
+            && lift_rec.receipt.receipt_id == req_id
+        {
+            return Ok(lift_rec);
+        }
+
         let app_slot = HeadSlot::App(behavior_id);
-        let app_head = self.read_head(&app_slot)?.ok_or_else(|| CasError::NotFound {
-            what: format!("verified app head for behavior {behavior_id}"),
-        })?;
+        let app_head = match self.read_head(&app_slot)? {
+            Some(h) => h,
+            None => {
+                if specific_receipt.is_none()
+                    && self.head_path(&HeadSlot::Lift(behavior_id)).is_file()
+                {
+                    return self
+                        .resolve_verified_lifted_binary_unlocked(behavior_id, expected_kernel_id);
+                }
+                return Err(CasError::NotFound {
+                    what: format!("verified app head for behavior {behavior_id}"),
+                });
+            }
+        };
         let app_chain = self.verify_install_chain(&app_slot, app_head.record_digest)?;
 
         let (record_digest, lineage_len, receipt_id) = match specific_receipt {
             None => {
                 let head_rec = &app_chain[0].1;
                 if head_rec.kernel_id != expected_kernel_id {
+                    if self.head_path(&HeadSlot::Lift(behavior_id)).is_file() {
+                        return self.resolve_verified_lifted_binary_unlocked(
+                            behavior_id,
+                            expected_kernel_id,
+                        );
+                    }
                     return Err(CasError::KernelIdMismatch {
                         expected: expected_kernel_id,
                         actual: head_rec.kernel_id,
@@ -2813,8 +3149,9 @@ impl CasStore {
         }
         self.verify_receipt_checker_trust(&receipt, Some(expected_kernel_id))?;
 
+        let allow_zkr = receipt.body.niche.isa_profile == IsaProfile::Rv64ImaZkr;
         let bin_bytes = self.get_verified_object(receipt.body.bin_digest)?;
-        let words = decode_program_bytes(&bin_bytes)
+        let words = decode_program_bytes_with_zkr(&bin_bytes, allow_zkr)
             .map_err(|e| CasError::InvalidInput(format!("corrupt verified binary: {e}")))?;
 
         Ok(VerifiedExecutable {
@@ -2829,6 +3166,14 @@ impl CasStore {
     /// Resolves the active verified Stage-2 compiler from `.cas/heads/compiler`.
     /// Stage-1 untrusted compilers NEVER live in `.cas/`; pass `--compiler <cmd>` externally.
     pub fn resolve_active_compiler(
+        &self,
+        expected_kernel_id: Option<KernelId>,
+    ) -> Result<ActiveCompiler, CasError> {
+        let _lock = self.lock_shared()?;
+        self.resolve_active_compiler_unlocked(expected_kernel_id)
+    }
+
+    fn resolve_active_compiler_unlocked(
         &self,
         expected_kernel_id: Option<KernelId>,
     ) -> Result<ActiveCompiler, CasError> {
@@ -2870,8 +3215,13 @@ impl CasStore {
     // Head enumeration (`.cas/heads/`)
     // -----------------------------------------------------------------------
 
-    /// Lists all verified head slots currently present under `.cas/heads/`.
+    /// Lists all verified head slots currently present under `.cas/heads/` under a shared read lock.
     pub fn list_verified_heads(&self) -> Result<Vec<(HeadSlot, ChecksummedHead)>, CasError> {
+        let _lock = self.lock_shared()?;
+        self.list_verified_heads_unlocked()
+    }
+
+    fn list_verified_heads_unlocked(&self) -> Result<Vec<(HeadSlot, ChecksummedHead)>, CasError> {
         let mut out = Vec::new();
         let heads_dir = self.heads_dir();
         if !heads_dir.is_dir() {
@@ -2939,10 +3289,10 @@ impl CasStore {
         let _lock = self.lock_exclusive()?;
 
         // 1. Fail closed if verified heads are missing while verified receipts exist!
-        self.check_recovery_invariant()?;
+        self.check_recovery_invariant_unlocked()?;
 
         // 2. Gather root record digests from every checksummed verified head.
-        let heads = self.list_verified_heads()?;
+        let heads = self.list_verified_heads_unlocked()?;
         let mut live: BTreeSet<Digest> = BTreeSet::new();
         let mut queue: VecDeque<Digest> = VecDeque::new();
         let mut healthy_app_head_kernels: BTreeMap<BehaviorId, KernelId> = BTreeMap::new();
@@ -2989,7 +3339,7 @@ impl CasStore {
         // Retain unpromoted receipts whose `kernel_id != head_rec.kernel_id` (so new-epoch
         // receipts survive GC before promotion) AND StdlibAdmission receipts anchored to
         // `heads/stdlib`'s lineage.
-        let all_receipts = self.list_verified_receipts()?;
+        let all_receipts = self.list_verified_receipts_unlocked()?;
         for r in &all_receipts {
             let keep = match r.body.kind {
                 ReceiptKind::AppAdmission => r

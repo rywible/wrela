@@ -2664,6 +2664,8 @@ theorem candidate_total_correct : Wrela.Constitution.V3Semantics.TotalCorrectV3S
     let k1_cas = CasStore::new(&cas_dir);
     let k1_bin_bytes = encode_program_bytes(&[0x0000_0513, RET]);
     let k1_bin_digest = sha256(&k1_bin_bytes);
+    let k1_ch = CasStore::encode_export_for_storage(b"{\"in\":1}\n").unwrap();
+    let k1_pf = CasStore::encode_export_for_storage(b"{\"in\":2}\n").unwrap();
     let k1_rcpt = AdmissionReceipt::new(
         ReceiptBody {
             schema_version: 2,
@@ -2675,8 +2677,8 @@ theorem candidate_total_correct : Wrela.Constitution.V3Semantics.TotalCorrectV3S
             sandboxed: true,
             spec_digest: None,
             bin_digest: k1_bin_digest,
-            challenge_export_digest: None,
-            proof_export_digest: None,
+            challenge_export_digest: Some(sha256(&k1_ch)),
+            proof_export_digest: Some(sha256(&k1_pf)),
             solution_source_digest: None,
             stdlib_digest: None,
             cost_bound: CostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
@@ -2693,7 +2695,7 @@ theorem candidate_total_correct : Wrela.Constitution.V3Semantics.TotalCorrectV3S
         ReceiptTelemetry::now(1),
     );
     k1_cas
-        .admit_verified_checker(&k1_rcpt, &[k1_bin_bytes.as_slice()])
+        .admit_verified_checker(&k1_rcpt, &[k1_bin_bytes.as_slice(), &k1_ch, &k1_pf])
         .unwrap();
     let k1_hex = k1_bin_digest.to_hex();
     let k1_v3_reject = run_wrela(&[

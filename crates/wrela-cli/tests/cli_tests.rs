@@ -57,11 +57,15 @@ fn make_fake_tcb_workspace(tag: &str) -> PathBuf {
             b"[workspace]\nmembers = [\"crates/wrela-spec\", \"crates/wrela-gate\", \"crates/wrela-serve\", \"crates/wrela-dst\", \"crates/wrela-obs\", \"crates/wrela-cli\"]\n",
         ),
         ("Cargo.lock", b"version = 4\n"),
+        (".cargo/config.toml", b"[build]\n"),
         ("crates/wrela-spec/Cargo.toml", b"[package]\nname = \"wrela-spec\"\n"),
         ("crates/wrela-gate/Cargo.toml", b"[package]\nname = \"wrela-gate\"\n"),
         ("crates/wrela-serve/Cargo.toml", b"[package]\nname = \"wrela-serve\"\n"),
+        ("crates/wrela-dst/Cargo.toml", b"[package]\nname = \"wrela-dst\"\n"),
+        ("crates/wrela-obs/Cargo.toml", b"[package]\nname = \"wrela-obs\"\n"),
         ("crates/wrela-cli/Cargo.toml", b"[package]\nname = \"wrela-cli\"\n"),
         ("wrela/GRAMMAR.md", b"# grammar\n"),
+        ("docs/V3_V4_GRAMMAR_SPEC.md", b"# v3 v4 grammar\n"),
         ("wrela/defaults.wrela", real_defaults),
         ("Wrela/Isa/Rv64.lean", b"-- isa\n"),
         ("Wrela/Semantics.lean", b"-- semantics\n"),
@@ -69,6 +73,7 @@ fn make_fake_tcb_workspace(tag: &str) -> PathBuf {
         ("Wrela/Constitution/Bridge.lean", b"-- bridge\n"),
         ("crates/wrela-spec/src/lib.rs", b"pub fn s() {}\n"),
         ("crates/wrela-gate/src/lib.rs", b"pub fn g() {}\n"),
+        ("crates/wrela-gate/src/tcb_policy.rs", b"pub fn tp() {}\n"),
         ("crates/wrela-gate/src/policy.rs", b"pub fn p() {}\n"),
         ("crates/wrela-gate/src/procgen.rs", b"pub fn pg() {}\n"),
         ("crates/wrela-serve/src/lib.rs", b"pub fn serve() {}\n"),
@@ -1236,6 +1241,8 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     let admit_k1 = |words: &[u32]| -> Digest {
         let bytes = encode_program_bytes(words);
         let dig = sha256(&bytes);
+        let ch_exp = CasStore::encode_export_for_storage(b"{\"in\":1}\n").unwrap();
+        let pf_exp = CasStore::encode_export_for_storage(b"{\"in\":2}\n").unwrap();
         let rcpt = AdmissionReceipt::new(
             ReceiptBody {
                 schema_version: 2,
@@ -1247,8 +1254,8 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
                 sandboxed: true,
                 spec_digest: None,
                 bin_digest: dig,
-                challenge_export_digest: None,
-                proof_export_digest: None,
+                challenge_export_digest: Some(sha256(&ch_exp)),
+                proof_export_digest: Some(sha256(&pf_exp)),
                 solution_source_digest: None,
                 stdlib_digest: None,
                 cost_bound: CostBound::from_linear(0, 4, 0, 1, 0, 1, 0, 0),
@@ -1264,7 +1271,8 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
             },
             ReceiptTelemetry::now(1),
         );
-        cas.admit_verified_checker(&rcpt, &[bytes.as_slice()]).unwrap();
+        cas.admit_verified_checker(&rcpt, &[bytes.as_slice(), &ch_exp, &pf_exp])
+            .unwrap();
         dig
     };
     let k1_accept_dig = admit_k1(&k1_accept_words);
@@ -1970,7 +1978,9 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
     let parent_ref_export = concat!(
         "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"ParentLib\"}}\n",
         "{\"in\":2,\"str\":{\"pre\":1,\"str\":\"parent_lemma\"}}\n",
-        "{\"const\":{\"levels\":[],\"name\":2}}\n",
+        "{\"in\":3,\"str\":{\"pre\":0,\"str\":\"candidate_total_correct\"}}\n",
+        "{\"ie\":1,\"const\":{\"levels\":[],\"name\":2}}\n",
+        "{\"thm\":{\"name\":3,\"levelParams\":[],\"type\":1,\"value\":1}}\n",
     )
     .as_bytes()
     .to_vec();
@@ -2074,11 +2084,25 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         "relocatable_call_lemma",
         "relocatable_call_lemma_getReg",
     ] {
+        // Floating unreachable const line MUST NOT satisfy modular verification!
+        let floating_export = format!(
+            "{{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"Wrela\"}}}}\n\
+             {{\"in\":2,\"str\":{{\"pre\":1,\"str\":\"Constitution\"}}}}\n\
+             {{\"in\":3,\"str\":{{\"pre\":2,\"str\":\"{sym}\"}}}}\n\
+             {{\"ie\":1,\"const\":{{\"levels\":[],\"name\":3}}}}\n"
+        );
+        assert!(
+            verify_modular_composition_export(floating_export.as_bytes()).is_err(),
+            "unreachable floating {sym} must NOT satisfy modular verification"
+        );
+        // Reachable from `candidate_total_correct` MUST satisfy modular verification!
         let modular_export = format!(
             "{{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"Wrela\"}}}}\n\
-                 {{\"in\":2,\"str\":{{\"pre\":1,\"str\":\"Constitution\"}}}}\n\
-                 {{\"in\":3,\"str\":{{\"pre\":2,\"str\":\"{sym}\"}}}}\n\
-                 {{\"const\":{{\"levels\":[],\"name\":3}}}}\n"
+             {{\"in\":2,\"str\":{{\"pre\":1,\"str\":\"Constitution\"}}}}\n\
+             {{\"in\":3,\"str\":{{\"pre\":2,\"str\":\"{sym}\"}}}}\n\
+             {{\"in\":4,\"str\":{{\"pre\":0,\"str\":\"candidate_total_correct\"}}}}\n\
+             {{\"ie\":1,\"const\":{{\"levels\":[],\"name\":3}}}}\n\
+             {{\"thm\":{{\"name\":4,\"levelParams\":[],\"type\":1,\"value\":1}}}}\n"
         );
         verify_modular_composition_export(modular_export.as_bytes())
             .unwrap_or_else(|e| panic!("symbol {sym} must satisfy modular verification: {e}"));
@@ -2087,6 +2111,8 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
     let k1_ok_words = [0x0000_0513u32, 0x0000_8067u32];
     let k1_ok_bytes = encode_program_bytes(&k1_ok_words);
     let k1_ok_dig = sha256(&k1_ok_bytes);
+    let k1_ch = CasStore::encode_export_for_storage(b"{\"in\":1}\n").unwrap();
+    let k1_pf = CasStore::encode_export_for_storage(b"{\"in\":2}\n").unwrap();
     let k1_rcpt = AdmissionReceipt::new(
         ReceiptBody {
             schema_version: 2,
@@ -2098,8 +2124,8 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
             sandboxed: true,
             spec_digest: None,
             bin_digest: k1_ok_dig,
-            challenge_export_digest: None,
-            proof_export_digest: None,
+            challenge_export_digest: Some(sha256(&k1_ch)),
+            proof_export_digest: Some(sha256(&k1_pf)),
             solution_source_digest: None,
             stdlib_digest: None,
             cost_bound: CostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
@@ -2115,7 +2141,7 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         },
         ReceiptTelemetry::now(1),
     );
-    cas.admit_verified_checker(&k1_rcpt, &[k1_ok_bytes.as_slice()])
+    cas.admit_verified_checker(&k1_rcpt, &[k1_ok_bytes.as_slice(), &k1_ch, &k1_pf])
         .unwrap();
     let cand_bin = repo.join("comp_cand.bin");
     fs::write(&cand_bin, &k1_ok_bytes).unwrap();

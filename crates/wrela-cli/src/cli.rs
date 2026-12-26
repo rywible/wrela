@@ -10,7 +10,7 @@ use wrela_gate::cas::{CasStore, VerifiedStdlibRecord};
 use wrela_gate::comparator::StdlibMount;
 use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
 use wrela_gate::scratch::{TempDirGuard, reject_path_overlapping_cas};
-use wrela_spec::{CheckedSpec, check_bytes};
+use wrela_spec::{CheckedSpec, LoweredSpecV3, check_bytes};
 
 static CLI_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -41,8 +41,8 @@ SUBCOMMANDS:
       Compare two verified specs or RV64 binaries side-by-side over identical seeded traces.
   kernel-id [--root <dir>] [--json]
       Compute domain-separated SHA-256 kernel_identity_digest (wrela.kernel_id.v3) over the Git TCB.
-  capabilities [--cas <dir>] [--root <dir>] [--json]
-      Report toolchain availability, kernel_id, verified Stage-2 compiler, stdlib, and checkers.
+  capabilities [--warm-cache] [--cas <dir>] [--root <dir>] [--json]
+      Report toolchain availability, binary SHA-256 digests, kernel_id, verified Stage-2 compiler, stdlib, and checkers.
   compile (<spec.wrela> | --spec <spec.wrela>) [--compiler <cmd>] [--admit] [--promote] [--strict-5d]
         [--out <dir>] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
       Compile via verified Stage-2 C.bin in .cas/heads/compiler (admitting directly without per-program Lean)
@@ -65,14 +65,14 @@ SUBCOMMANDS:
   lift-receipt (--v2-receipt <digest> | --receipt <digest>) --spec <spec.wrela>
         [--trusted-source-kernel-id <64-hex>]... [--cas <dir>] [--root <dir>] [--json]
       Lift an attested prior-epoch verified v2 receipt to v3 via 6/6-kernel totalCorrect_v2_to_v3 into .cas/heads/lift/.
-  promote --spec <spec.wrela> --receipt <digest> [--strict-5d] [--cas <dir>] [--root <dir>] [--json]
-      Promote a verified receipt to .cas/heads/app/<behavior_id> under monotone dominance.
-  run --spec <spec.wrela> [--receipt <digest>]
+  promote --spec <spec.wrela> --receipt <digest> [--critic-eval <eval.json>] [--strict-5d] [--cas <dir>] [--root <dir>] [--json]
+      Promote a verified receipt to .cas/heads/app/<behavior_id> under monotone dominance (and optional statistical critic gate).
+  run --spec <spec.wrela> [--receipt <digest>] [--allow-lifted]
       (--input <csv> [--input2 <csv>] | --inputs <a;b;...> | --state <csv>)
       [--arg <u64> | --args <csv> | --a0 <u64> --a1 <u64> --a2 <u64>]
       [--cmd <u64|handler>] [--out-words <n>]
       [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
-      Execute ONLY verified binaries from .cas/ on qemu-riscv64.
+      Execute ONLY verified binaries from .cas/ (including lifted heads) on qemu-riscv64.
   serve --spec <spec.wrela> --caps <caps.json>
       [--receipt <digest>] [--shadow <spec>[@<receipt_id>]]... [--secret-fields <idx_csv>]
       [--state-file <state.json>] [--init-state <csv>] [--out-log <effects.ndjson>]
@@ -96,14 +96,15 @@ SUBCOMMANDS:
       Inspect, replay, export, and prune bounded content-addressed telemetry (runs/, metrics.zst, shadow_diffs.zst, replays/).
   eval-bin --bin <prog.bin> --mode <pure|machine> --input <csv> [--input2 <csv> | --inputs <a;b;...>]
       [--arg <u64> | --args <csv> | --a0 <u64> --a1 <u64> --a2 <u64>]
-      [--cmd <u64>] [--out-words <n>] [--out-is-array] [--max-effects <n>] [--root <dir>] [--json]
+      [--cmd <u64>] [--out-words <n>] [--out-is-array] [--max-effects <n>]
+      [--require-isa-oracle] [--allow-zkr] [--root <dir>] [--json]
       Execute an untrusted local RV64IM binary via Lean rv64_diff_runner (when built) + qemu-riscv64.
   try-proof --spec <spec.wrela> --bin <prog.bin> --cost <bound> --solution-lean <file>
-      [--stdlib <file_or_dir>] [--root <dir>] [--json]
-      Run fast single-kernel Lean elaboration feedback on a candidate proof (< 3s).
+      [--stdlib <file_or_dir>] [--cas <dir>] [--root <dir>] [--json]
+      Run fast single-kernel Lean statement + axiom verification against Challenge.lean (< 2.5s).
   ls [--cas <dir>] [--spec <spec.wrela>] [--root <dir>] [--json]
       List verified heads (app, archive, refutation, lift, checker, compiler, stdlib) and Pareto frontiers.
-  inspect <digest_or_slot> [--cas <dir>] [--json]
+  inspect <digest_or_slot> [--cas <dir>] [--root <dir>] [--json]
       Verify and display a head slot (app/<id>, archive/<id>, refutation/<id>, lift/<id>, checker/<id>, compiler, stdlib) or digest.
   distill --lib <Lib.lean> --baseline <s1:p1,s2:p2,...>
       --refactored <s1:p1[,s2:p2] | s1:b1:cost1:p1,...>
@@ -111,11 +112,11 @@ SUBCOMMANDS:
       Verify refactored proofs via parallel 6-kernel comparator, check MDL compression, and admit stdlib DAG.
   stdlib [--cas <dir>] [--root <dir>] [--json]
       Display active verified distilled stdlib metadata.
-  eval-compiler --compiler <cmd> [--seed <u64>] [--count <n>] [--scratch-dir <dir>]
+  eval-compiler --compiler <cmd> [--seed <u64>] [--count <n>] [--suite v1|v2] [--scratch-dir <dir>]
       [--admit] [--deterministic-tests] [--cas <dir>] [--root <dir>] [--json]
       Evaluate a compiler in ephemeral .scratch/ on fresh held-out procedurally generated .wrela specs.
-  gc [--cas <dir>] [--dry-run] [--json]
-      Run canonical blob-traced GC on .cas/objects/ (with RecoveryRequired guard).
+  gc [--cas <dir>] [--root <dir>] [--dry-run] [--json]
+      Run canonical blob-traced GC on .cas/objects/ (with RecoveryRequired guard) and prune stale .wrela-runtime/cache/.
   recover (--spec <spec.wrela> | --stdlib | --compiler) --receipt <digest> [--reason <text>]
       [--force-rollback] [--cas <dir>] [--root <dir>] [--json]
       Explicitly restore a missing verified app, stdlib, or Stage-2 compiler head from an existing verified receipt.
@@ -473,6 +474,69 @@ pub fn reject_v3_behavior_for_v2_only_path(
              v3+ behavioral specification '{}' (kind={}) uses native Wrela.Constitution.V3Semantics and cannot use v2-only wire/lift paths",
             checked.name(),
             crate::cmd_v3::extended_spec_kind_str(checked.v3_meta.spec_kind)
+        ));
+    }
+    Ok(())
+}
+
+/// Returns `true` iff `checked` is a v3+ behavioral specification that explicitly authorizes
+/// RISC-V Zkr (`seed` CSR) entropy instructions — either by declaring an `entropy` tape in its
+/// lowered v3 specification or by targeting a Zkr ISA profile (`target_isa` containing `"zkr"`).
+///
+/// Deterministic v2 specifications ALWAYS return `false`, ensuring Zkr `seed` is rejected both
+/// statically and at QEMU execution time (`zkr=false`).
+pub fn spec_allows_zkr(checked: &CheckedSpec) -> bool {
+    if !checked.v3_meta.has_v3_plus_behavior {
+        return false;
+    }
+    let has_entropy = match checked.lowered_v3.as_ref() {
+        Some(LoweredSpecV3::Pure(p)) => !p.entropies.is_empty(),
+        Some(LoweredSpecV3::Machine(m)) => !m.entropies.is_empty(),
+        Some(LoweredSpecV3::Stream(s)) => !s.entropies.is_empty(),
+        _ => false,
+    };
+    if has_entropy {
+        return true;
+    }
+    checked
+        .v3_meta
+        .target_isa
+        .as_deref()
+        .is_some_and(|isa| isa.to_ascii_lowercase().contains("zkr"))
+}
+
+/// Fails closed when a v2 behavioral specification (`!has_v3_plus_behavior`) attaches v3
+/// `deploy` resource clauses (`erased_bits`, `queries`, `delta_len`, `deadline_ns`, `jitter_ns`)
+/// that v2 `Wrela.Constitution.WithinBudget` does NOT prove or enforce!
+pub fn reject_unverified_v3_deploy_clauses_on_v2(
+    checked: &CheckedSpec,
+    subcommand: &str,
+) -> Result<(), String> {
+    if checked.v3_meta.has_v3_plus_behavior {
+        return Ok(());
+    }
+    let mut unverified = Vec::new();
+    if checked.v3_meta.erased_bits_budget.is_some() {
+        unverified.push("erased_bits");
+    }
+    if checked.v3_meta.queries_budget.is_some() {
+        unverified.push("queries");
+    }
+    if checked.v3_meta.delta_len_budget.is_some() {
+        unverified.push("delta_len");
+    }
+    if checked.v3_meta.deadline_ns.is_some() {
+        unverified.push("deadline_ns");
+    }
+    if checked.v3_meta.jitter_ns.is_some() {
+        unverified.push("jitter_ns");
+    }
+    if !unverified.is_empty() {
+        return Err(format!(
+            "`wrela {subcommand}` refuses to accept v2 specification '{}' with unverified v3 deploy resource clause(s) [{}]: \
+             v2 WithinBudget does not verify these deploy constraints (migrate spec to native v3 V3Semantics or remove unverified clauses)",
+            checked.name(),
+            unverified.join(", ")
         ));
     }
     Ok(())

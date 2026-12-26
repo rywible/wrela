@@ -9,14 +9,22 @@ use wrela_spec::{Digest, DigestParseError, Hasher, sha256};
 pub const KERNEL_ID_DOMAIN: &str = "wrela.kernel_id.v3";
 
 /// Fixed audited Git TCB files outside dynamically walked Lean/Rust trees (relative to repository root).
+///
+/// Includes workspace build config (`.cargo/config.toml`), ALL 6 crate `Cargo.toml` manifests
+/// (preventing unhashed `wrela-dst`/`wrela-obs` Cargo.toml tampering that could lift workspace
+/// `#![forbid(unsafe_code)]`), and BOTH grammar specs (`wrela/GRAMMAR.md` and `docs/V3_V4_GRAMMAR_SPEC.md`).
 pub const FIXED_TCB_FILES: &[&str] = &[
+    ".cargo/config.toml",
     "Cargo.lock",
     "Cargo.toml",
     "Wrela.lean",
     "crates/wrela-cli/Cargo.toml",
+    "crates/wrela-dst/Cargo.toml",
     "crates/wrela-gate/Cargo.toml",
+    "crates/wrela-obs/Cargo.toml",
     "crates/wrela-serve/Cargo.toml",
     "crates/wrela-spec/Cargo.toml",
+    "docs/V3_V4_GRAMMAR_SPEC.md",
     "lake-manifest.json",
     "lakefile.toml",
     "lean-toolchain",
@@ -25,11 +33,12 @@ pub const FIXED_TCB_FILES: &[&str] = &[
 ];
 
 /// Relative paths explicitly excluded from `kernel_id`: tuning anti-goodharting
-/// promotion policy (`policy.rs`), held-out eval generation (`procgen.rs`),
-/// Z3 Intent Engine heuristic bridge (`intent.rs`),
+/// statistical promotion heuristics (`policy.rs` — TCB archive/niche/MDL code lives in
+/// TCB-included `tcb_policy.rs`), held-out eval generation (`procgen.rs`),
+/// Z3 Intent Engine heuristic bridge (`intent.rs`, `cmd_intent.rs`),
 /// offline ISA differential test runner (`Wrela/Isa/DiffRunner.lean`),
-/// non-TCB crates (`crates/wrela-dst/`, `crates/wrela-obs/`), and all `tests/`
-/// directories must never invalidate verified proofs or alter `kernel_id`.
+/// non-TCB crate source trees (`crates/wrela-dst/src/`, `crates/wrela-obs/src/`),
+/// and strictly top-level crate integration test directories (`crates/<crate>/tests/`).
 pub const EXCLUDED_POLICY_PATH: &str = "crates/wrela-gate/src/policy.rs";
 pub const EXCLUDED_PROCGEN_PATH: &str = "crates/wrela-gate/src/procgen.rs";
 pub const EXCLUDED_INTENT_PATH: &str = "crates/wrela-gate/src/intent.rs";
@@ -43,30 +52,42 @@ pub const EXCLUDED_NON_TCB_PATHS: &[&str] = &[
     EXCLUDED_DIFF_RUNNER_PATH,
 ];
 
-pub const EXCLUDED_DST_CRATE_PREFIX: &str = "crates/wrela-dst/";
-pub const EXCLUDED_OBS_CRATE_PREFIX: &str = "crates/wrela-obs/";
+pub const EXCLUDED_DST_CRATE_PREFIX: &str = "crates/wrela-dst/src/";
+pub const EXCLUDED_OBS_CRATE_PREFIX: &str = "crates/wrela-obs/src/";
 pub const EXCLUDED_NON_TCB_PREFIXES: &[&str] = &[
     EXCLUDED_DST_CRATE_PREFIX,
     EXCLUDED_OBS_CRATE_PREFIX,
     "crates/wrela-spec/tests/",
     "crates/wrela-gate/tests/",
     "crates/wrela-serve/tests/",
+    "crates/wrela-dst/tests/",
+    "crates/wrela-obs/tests/",
     "crates/wrela-cli/tests/",
-    "crates/wrela-spec/src/tests/",
-    "crates/wrela-gate/src/tests/",
-    "crates/wrela-serve/src/tests/",
-    "crates/wrela-cli/src/tests/",
+];
+
+const WORKSPACE_CRATES: &[&str] = &[
+    "crates/wrela-spec",
+    "crates/wrela-gate",
+    "crates/wrela-serve",
+    "crates/wrela-dst",
+    "crates/wrela-obs",
+    "crates/wrela-cli",
 ];
 
 /// Returns `true` when `rel_path` (normalized with forward slashes relative to
 /// repository root) is explicitly excluded from the audited `kernel_id` TCB.
+///
+/// Tightened: NEVER performs wildcard `/tests/` substring exclusions under `src/` or `Wrela/`;
+/// only exact top-level `crates/<crate>/tests/` integration test directories and explicitly
+/// documented non-TCB paths are excluded.
 pub fn is_excluded_non_tcb_path(rel_path: &str) -> bool {
+    if FIXED_TCB_FILES.contains(&rel_path) {
+        return false;
+    }
     EXCLUDED_NON_TCB_PATHS.contains(&rel_path)
-        || EXCLUDED_NON_TCB_PREFIXES
-            .iter()
-            .any(|prefix| rel_path.starts_with(prefix))
-        || rel_path.contains("/tests/")
-        || rel_path.ends_with("/tests")
+        || EXCLUDED_NON_TCB_PREFIXES.iter().any(|prefix| {
+            rel_path.starts_with(prefix) || rel_path == prefix.trim_end_matches('/')
+        })
 }
 
 /// Branded digest identifying the exact audited Wrela trusted computing base.
@@ -127,6 +148,7 @@ pub struct KernelIdentity {
 pub enum KernelIdError {
     MissingTcbFile { rel_path: String, full_path: PathBuf },
     EmptyCrateSrc { rel_dir: String },
+    UnexpectedBuildScript { rel_path: String, full_path: PathBuf },
     Io { path: PathBuf, message: String },
 }
 
@@ -144,6 +166,14 @@ impl fmt::Display for KernelIdError {
             Self::EmptyCrateSrc { rel_dir } => {
                 write!(f, "no source files found under TCB directory '{rel_dir}'")
             }
+            Self::UnexpectedBuildScript {
+                rel_path,
+                full_path,
+            } => write!(
+                f,
+                "unexpected Cargo build script '{rel_path}' at {} (build.rs scripts are forbidden in audited workspace crates)",
+                full_path.display()
+            ),
             Self::Io { path, message } => {
                 write!(f, "I/O error reading TCB path {}: {message}", path.display())
             }
@@ -153,22 +183,61 @@ impl fmt::Display for KernelIdError {
 
 impl std::error::Error for KernelIdError {}
 
+/// Rejects any stray `build.rs` script under `crates/` (fail closed so unhashed proc-macro /
+/// build-time codegen cannot alter the `wrela` binary without changing `kernel_id`).
+fn reject_unexpected_build_scripts(repo_root: &Path) -> Result<(), KernelIdError> {
+    let crates_dir = repo_root.join("crates");
+    if !crates_dir.is_dir() {
+        return Ok(());
+    }
+    for &crate_rel in WORKSPACE_CRATES {
+        let rel = format!("{crate_rel}/build.rs");
+        let full = repo_root.join(&rel);
+        if fs::symlink_metadata(&full).is_ok() {
+            return Err(KernelIdError::UnexpectedBuildScript {
+                rel_path: rel,
+                full_path: full,
+            });
+        }
+    }
+    // Also scan every subdirectory of `crates/` for any stray `build.rs`.
+    let entries = fs::read_dir(&crates_dir).map_err(|e| KernelIdError::Io {
+        path: crates_dir.clone(),
+        message: e.to_string(),
+    })?;
+    for entry_res in entries {
+        let entry = entry_res.map_err(|e| KernelIdError::Io {
+            path: crates_dir.clone(),
+            message: e.to_string(),
+        })?;
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if p.is_dir() {
+            let build_rs = p.join("build.rs");
+            if fs::symlink_metadata(&build_rs).is_ok() {
+                return Err(KernelIdError::UnexpectedBuildScript {
+                    rel_path: format!("crates/{name}/build.rs"),
+                    full_path: build_rs,
+                });
+            }
+        } else if name == "build.rs" {
+            return Err(KernelIdError::UnexpectedBuildScript {
+                rel_path: "crates/build.rs".to_string(),
+                full_path: p,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Computes the domain-separated length-prefixed SHA-256 `KernelId` over the exact
 /// audited Git TCB file set relative to `repo_root`.
 ///
-/// Included files (canonically sorted by forward-slash relative path):
-/// - `Cargo.toml`, `Cargo.lock`, `crates/wrela-spec/Cargo.toml`, `crates/wrela-gate/Cargo.toml`,
-///   `crates/wrela-serve/Cargo.toml`, `crates/wrela-cli/Cargo.toml`
-/// - `lean-toolchain`, `lakefile.toml`, `lake-manifest.json`, `Wrela.lean`
-/// - `wrela/GRAMMAR.md`, `wrela/defaults.wrela`
-/// - All `.lean` files in `Wrela/` EXCEPT `Wrela/Isa/DiffRunner.lean`
-/// - All `.rs` files in `crates/wrela-spec/src/`
-/// - All `.rs` files in `crates/wrela-gate/src/` EXCEPT `policy.rs`, `procgen.rs`, and `intent.rs`
-/// - All `.rs` files in `crates/wrela-serve/src/`
-/// - All `.rs` files in `crates/wrela-cli/src/` EXCEPT `cmd_intent.rs`
-///
-/// Strictly excluded: `crates/wrela-dst/**`, `crates/wrela-obs/**`, and all `tests/**`.
+/// Fails closed if any required TCB file is missing or any unexpected `build.rs` exists
+/// under `crates/`.
 pub fn compute_kernel_identity(repo_root: &Path) -> Result<KernelIdentity, KernelIdError> {
+    reject_unexpected_build_scripts(repo_root)?;
+
     let mut rel_paths: Vec<String> = FIXED_TCB_FILES.iter().map(|s| (*s).to_string()).collect();
 
     collect_ext_files(repo_root, "Wrela", ".lean", &mut rel_paths)?;
