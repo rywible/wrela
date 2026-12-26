@@ -7,10 +7,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use wrela_dst::cluster::run_cluster_dst_verified;
 use wrela_dst::{
     ClusterDstConfig, ClusterNodeBackend, ConsistencyModel, cmd_dst,
-    extract_spec_cluster_topology,
+    extract_spec_cluster_topology, run_cluster_dst,
 };
 use wrela_gate::elf::encode_program_bytes;
 use wrela_spec::check_bytes;
@@ -304,17 +303,31 @@ fn require_verified_binary_fails_closed_without_cas_spec() {
         "expected missing .cas/ receipt error, got: {err_empty}"
     );
 
-    // 5. Rust API: `run_cluster_dst_verified` MUST refuse `ClusterNodeBackend::BftPaymentLedger`.
-    let mock_cfg = ClusterDstConfig {
-        ticks: 100,
-        backend: ClusterNodeBackend::BftPaymentLedger,
+    // 5. Rust API: `run_cluster_dst` MUST fail closed when a `VerifiedRv64Binary` backend completes
+    //    with `binary_executions == 0`.
+    let zero_exec_cfg = ClusterDstConfig {
+        nodes: 4,
+        faulty: 1,
+        ticks: 1,
+        drop_rate: 100,
+        backend: ClusterNodeBackend::VerifiedRv64Binary {
+            label: "zero_exec_ledger.bin".to_string(),
+            words: build_ledger_rv64_words(0, false),
+            init_state: vec![100, 100, 100, 100],
+            max_effects: 4,
+            durable_mask: vec![true; 4],
+            checked: None,
+            conserved_slice: Some((0, 4)),
+        },
         ..ClusterDstConfig::default()
     };
-    let err_api = run_cluster_dst_verified(&mock_cfg)
-        .expect_err("run_cluster_dst_verified must fail closed on BftPaymentLedger");
+    let err_zero_exec = run_cluster_dst(&zero_exec_cfg)
+        .expect_err("run_cluster_dst must fail closed when VerifiedRv64Binary has binary_executions == 0");
     assert!(
-        err_api.contains("--require-verified-binary") && err_api.contains("BftPaymentLedger"),
-        "unexpected error: {err_api}"
+        err_zero_exec.contains("CLUSTER SAFETY VIOLATION")
+            && err_zero_exec.contains("binary_executions == 0")
+            && err_zero_exec.contains("safety_violations=1"),
+        "unexpected error: {err_zero_exec}"
     );
 
     let _ = fs::remove_dir_all(&dir);
@@ -349,9 +362,9 @@ fn verified_rv64_cluster_dst_deterministic_trace_and_nonzero_executions() {
         },
     };
 
-    let rep1 = run_cluster_dst_verified(&lin_cfg)
+    let rep1 = run_cluster_dst(&lin_cfg)
         .expect("verified linearizable RV64 cluster DST run 1 must pass");
-    let rep2 = run_cluster_dst_verified(&lin_cfg)
+    let rep2 = run_cluster_dst(&lin_cfg)
         .expect("verified linearizable RV64 cluster DST run 2 must pass");
 
     assert_eq!(rep1.trace_digest, rep2.trace_digest);
@@ -384,7 +397,7 @@ fn verified_rv64_cluster_dst_deterministic_trace_and_nonzero_executions() {
         },
         ..lin_cfg
     };
-    let rep_c = run_cluster_dst_verified(&causal_cfg)
+    let rep_c = run_cluster_dst(&causal_cfg)
         .expect("verified causal RV64 cluster DST must pass");
     assert_eq!(rep_c.safety_violations, 0);
     assert!(rep_c.binary_sha256.is_some());
@@ -425,7 +438,7 @@ fn faulty_rv64_binary_triggers_safety_violation() {
         },
         ..ClusterDstConfig::default()
     };
-    let err_sum = run_cluster_dst_verified(&faulty_sum_cfg)
+    let err_sum = run_cluster_dst(&faulty_sum_cfg)
         .expect_err("inflating RV64 binary must trigger CLUSTER SAFETY VIOLATION");
     assert!(
         err_sum.contains("CLUSTER SAFETY VIOLATION") && err_sum.contains("safety_violations=1"),
@@ -449,7 +462,7 @@ fn faulty_rv64_binary_triggers_safety_violation() {
         },
         ..ClusterDstConfig::default()
     };
-    let err_inv = run_cluster_dst_verified(&faulty_inv_cfg)
+    let err_inv = run_cluster_dst(&faulty_inv_cfg)
         .expect_err("inflating RV64 binary must violate lowered spec invariant");
     assert!(
         err_inv.contains("CLUSTER SAFETY VIOLATION") && err_inv.contains("safety_violations=1"),
@@ -502,7 +515,7 @@ fn faulty_rv64_binary_triggers_safety_violation() {
         },
         ..ClusterDstConfig::default()
     };
-    let err_rej = run_cluster_dst_verified(&faulty_rej_cfg)
+    let err_rej = run_cluster_dst(&faulty_rej_cfg)
         .expect_err("reject-mutating RV64 binary must fail closed");
     assert!(
         err_rej.contains("rejected RV64IM step mutated state")

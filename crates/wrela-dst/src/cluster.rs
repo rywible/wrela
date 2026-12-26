@@ -1235,25 +1235,6 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
     run_cluster_dst_with_probe(config, ClusterSafetyProbe::None)
 }
 
-/// Fail-closed Cluster DST entrypoint requiring a real `VerifiedRv64Binary` backend
-/// (refusing fallback to built-in `BftPaymentLedger`) and asserting `binary_executions > 0`.
-pub fn run_cluster_dst_verified(config: &ClusterDstConfig) -> Result<ClusterDstReport, String> {
-    if !matches!(config.backend, ClusterNodeBackend::VerifiedRv64Binary { .. }) {
-        return Err(
-            "--require-verified-binary requires ClusterNodeBackend::VerifiedRv64Binary (refusing fallback to built-in BftPaymentLedger)"
-                .to_string(),
-        );
-    }
-    let report = run_cluster_dst(config)?;
-    if report.binary_sha256.is_none() || report.binary_executions == 0 {
-        return Err(
-            "CLUSTER SAFETY VIOLATION: verified RV64 cluster DST reported binary_executions == 0 [safety_violations=1]"
-                .to_string(),
-        );
-    }
-    Ok(report)
-}
-
 fn tag_safety_violation(err: String) -> String {
     if err.contains("safety_violations=") {
         err
