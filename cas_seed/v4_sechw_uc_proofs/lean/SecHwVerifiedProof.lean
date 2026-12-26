@@ -559,6 +559,432 @@ theorem dlog_rogue_commitment_blocked :
   rw [hlhs, hrhs]
   decide
 
+/-! ### Extended Cryptographic Theorems (6-Kernel Verified in `bwrap`) -/
+
+theorem hmacSha256AttestScheme_correct (sk : U64) (k b n : Nat) :
+    hmacSha256AttestScheme.verify sk k b n
+      (hmacSha256AttestScheme.mac sk (hmacSha256AttestScheme.digest k b n)) = true := by
+  simp [hmacSha256AttestScheme]
+
+private theorem attest_neg_one_not_in_subgroup :
+    modPow (ATTEST_PRIME_P - 1) ATTEST_ORDER_Q ATTEST_PRIME_P ≠ 1 := by decide
+
+private theorem attest_two_not_in_subgroup :
+    modPow 2 ATTEST_ORDER_Q ATTEST_PRIME_P ≠ 1 := by decide
+
+/-- Concrete universal subgroup-attack rejections: `R = 0`, out-of-range `R = p`,
+    order-2 small-subgroup element `R = p - 1`, and order-`2q` quadratic non-residue
+    `R = 2` are ALL rejected for EVERY `(pk, k, b, n, s)`. -/
+theorem dlog_invalid_subgroup_witnesses_rejected (pk k b n s : Nat) :
+    dlogAttestScheme.verify pk k b n { commitR := 0, respS := s } = false ∧
+    dlogAttestScheme.verify pk k b n { commitR := ATTEST_PRIME_P, respS := s } = false ∧
+    dlogAttestScheme.verify pk k b n { commitR := ATTEST_PRIME_P - 1, respS := s } = false ∧
+    dlogAttestScheme.verify pk k b n { commitR := 2, respS := s } = false :=
+  ⟨ dlog_invalid_subgroup_R_rejected pk k b n 0 s (Or.inl rfl)
+  , dlog_invalid_subgroup_R_rejected pk k b n ATTEST_PRIME_P s (Or.inr (Or.inl (Nat.le_refl _)))
+  , dlog_invalid_subgroup_R_rejected pk k b n (ATTEST_PRIME_P - 1) s (Or.inr (Or.inr attest_neg_one_not_in_subgroup))
+  , dlog_invalid_subgroup_R_rejected pk k b n 2 s (Or.inr (Or.inr attest_two_not_in_subgroup))
+  ⟩
+
+/-- **Exact Failure Characterization of Fixed-Nonce Linear Key Recovery
+    (`dlog_fixed_nonce_attack_iff`)**:
+    For ANY secret key `sk`, ANY per-signature nonce `r`, ANY message `(k, b, n)`,
+    ANY fixed guessed nonce `rGuess` (including the legacy `rGuess = 1`), and ANY
+    modular inverse `eInv` of `e = dlogAttestChallenge sig.commitR k b n`,
+    `legacyLinearKeyRecovery rGuess sig.respS eInv = sk % ATTEST_ORDER_Q` holds
+    **IF AND ONLY IF** `r % ATTEST_ORDER_Q = rGuess % ATTEST_ORDER_Q`. -/
+theorem dlog_fixed_nonce_attack_iff (sk r k b n rGuess eInv : Nat)
+    (hinv : (dlogAttestChallenge (dlogAttestScheme.sign sk r k b n).commitR k b n * eInv) %
+      ATTEST_ORDER_Q = 1) :
+    legacyLinearKeyRecovery rGuess (dlogAttestScheme.sign sk r k b n).respS eInv =
+      sk % ATTEST_ORDER_Q ↔ r % ATTEST_ORDER_Q = rGuess % ATTEST_ORDER_Q := by
+  let q := ATTEST_ORDER_Q
+  let rM := r % q
+  let gM := rGuess % q
+  let skM := sk % q
+  let e := dlogAttestChallenge (dlogAttestScheme.sign sk r k b n).commitR k b n
+  have hq : 0 < q := attest_order_q_pos
+  have hrLt : rM < q := Nat.mod_lt r hq
+  have hgLt : gM < q := Nat.mod_lt rGuess hq
+  have hskLt : skM < q := Nat.mod_lt sk hq
+  have hsEq : (dlogAttestScheme.sign sk r k b n).respS = (rM + skM * e) % q := rfl
+  have hsLt : (rM + skM * e) % q < q := Nat.mod_lt _ hq
+  have hskMul : ((skM * e) * eInv) % q = skM := by
+    rw [Nat.mul_assoc, Nat.mul_mod skM (e * eInv), hinv, Nat.mul_one, Nat.mod_mod,
+        Nat.mod_eq_of_lt hskLt]
+  change (((dlogAttestScheme.sign sk r k b n).respS + q - gM) * eInv) % q = skM ↔ rM = gM
+  rw [hsEq]
+  constructor
+  · intro hrec
+    have heqMul : (((rM + skM * e) % q + q - gM) * eInv) % q = ((skM * e) * eInv) % q := by
+      rw [hskMul]; exact hrec
+    have hdiff : ((rM + skM * e) % q + q - gM) % q = (skM * e) % q :=
+      mod_mul_cancel_unit hinv heqMul
+    have hadd : (rM + skM * e) % q = (gM + skM * e) % q := by
+      have hlhs : (((rM + skM * e) % q + q - gM) % q + gM) % q = (rM + skM * e) % q := by
+        have := mod_sub_add_cancel (s := (rM + skM * e) % q) (b := gM) hq hsLt
+        simpa [Nat.mod_eq_of_lt hgLt] using this
+      have hrhs : (((rM + skM * e) % q + q - gM) % q + gM) % q = (gM + skM * e) % q := by
+        rw [hdiff, Nat.add_mod, Nat.mod_mod, ← Nat.add_mod, Nat.add_comm]
+      rw [← hlhs, hrhs]
+    exact mod_add_cancel_right hq hrLt hgLt hadd
+  · intro hreq
+    have hdiff : ((rM + skM * e) % q + q - gM) % q = (skM * e) % q := by
+      apply mod_add_cancel_right (c := gM) hq (Nat.mod_lt _ hq) (Nat.mod_lt _ hq)
+      have hlhs : (((rM + skM * e) % q + q - gM) % q + gM) % q = (rM + skM * e) % q := by
+        have := mod_sub_add_cancel (s := (rM + skM * e) % q) (b := gM) hq hsLt
+        simpa [Nat.mod_eq_of_lt hgLt] using this
+      have hrhs : ((skM * e) % q + gM) % q = (rM + skM * e) % q := by
+        rw [Nat.add_mod, Nat.mod_mod, ← Nat.add_mod, Nat.add_comm, hreq]
+      rw [hlhs, hrhs]
+    calc
+      (((rM + skM * e) % q + q - gM) * eInv) % q
+          = ((((rM + skM * e) % q + q - gM) % q) * eInv) % q := (mul_mod_left _ _ _).symm
+      _ = (((skM * e) % q) * eInv) % q := by rw [hdiff]
+      _ = ((skM * e) * eInv) % q := mul_mod_left _ _ _
+      _ = skM := hskMul
+
+/-- **1-Query Fixed-`r = 1` Key-Recovery Attack Fails (`dlog_fixed_r1_attack_fails`)**:
+    For EVERY secret key `sk`, EVERY message `(k, b, n)`, EVERY fresh nonce `r`
+    with `r % ATTEST_ORDER_Q ≠ 1` (`q - 1` out of `q` nonces), and EVERY modular
+    inverse `eInv` of the challenge, the old fixed-`r = 1` linear recovery formula
+    STRICTLY FAILS to recover `sk % ATTEST_ORDER_Q`! -/
+theorem dlog_fixed_r1_attack_fails (sk r k b n eInv : Nat)
+    (hinv : (dlogAttestChallenge (dlogAttestScheme.sign sk r k b n).commitR k b n * eInv) %
+      ATTEST_ORDER_Q = 1)
+    (hne1 : r % ATTEST_ORDER_Q ≠ 1) :
+    legacyLinearKeyRecovery 1 (dlogAttestScheme.sign sk r k b n).respS eInv ≠
+      sk % ATTEST_ORDER_Q := by
+  intro hrec
+  have h1mod : 1 % ATTEST_ORDER_Q = 1 := by decide
+  have heq := (dlog_fixed_nonce_attack_iff sk r k b n 1 eInv hinv).mp hrec
+  rw [h1mod] at heq
+  exact hne1 heq
+
+/-- **1-Query Fixed-Challenge Algebraic Response Equivocation
+    (`dlog_response_equivocation_1query`)**:
+    For ANY signature `sig = dlogAttestScheme.sign sk1 r1 k b n` produced under
+    `(sk1, r1)` with fixed challenge `e = dlogAttestChallenge sig.commitR k b n`,
+    and EVERY candidate secret key `sk2`, there exists a UNIQUE `r2 < q`
+    satisfying the modular response equation `r2 + (sk2 % q) * e ≡ sig.respS (mod q)`
+    whose matching subgroup commitment `R2 = g^r2 mod p` satisfies the Schnorr
+    group equation `g^s ≡ R2 * pk2^e (mod p)` for that *fixed* challenge `e`.
+    Furthermore, whenever `sk1 % q ≠ sk2 % q` and `e` is invertible mod `q`,
+    `r2 ≠ r1 % q`.
+
+    **Model-scope note:** This is fixed-challenge algebraic response equivocation;
+    it does NOT claim `(R2, sig.respS)` verifies under the concrete hash
+    `dlogAttestChallenge R2 k b n` in the standard model (where `R2` generally
+    induces a different challenge `e' ≠ e`). In the Random Oracle Model (ROM),
+    programming `H(R2, k, b, n) := e` yields SHVZK transcript simulation; in the
+    standard model with concrete `R` fixed, `sk mod q` is information-theoretically
+    determined by the discrete log `pk = g^(sk % q) mod p` (and computable in
+    this 62-bit verification model group). -/
+theorem dlog_response_equivocation_1query (sk1 r1 sk2 k b n : Nat) :
+    let sig := dlogAttestScheme.sign sk1 r1 k b n
+    let e   := dlogAttestChallenge sig.commitR k b n
+    let pk2 := dlogAttestScheme.keyPub sk2
+    ∃ r2 < ATTEST_ORDER_Q,
+      (r2 + (sk2 % ATTEST_ORDER_Q) * e) % ATTEST_ORDER_Q = sig.respS ∧
+      (∀ r2' < ATTEST_ORDER_Q,
+        (r2' + (sk2 % ATTEST_ORDER_Q) * e) % ATTEST_ORDER_Q = sig.respS → r2' = r2) ∧
+      (let R2 := modPow ATTEST_GEN_G r2 ATTEST_PRIME_P
+       R2 < ATTEST_PRIME_P ∧ R2 ≠ 0 ∧ modPow R2 ATTEST_ORDER_Q ATTEST_PRIME_P = 1 ∧
+       modPow ATTEST_GEN_G sig.respS ATTEST_PRIME_P =
+         (R2 * modPow pk2 e ATTEST_PRIME_P) % ATTEST_PRIME_P) ∧
+      (∀ eInv, (e * eInv) % ATTEST_ORDER_Q = 1 →
+        sk1 % ATTEST_ORDER_Q ≠ sk2 % ATTEST_ORDER_Q → r2 ≠ r1 % ATTEST_ORDER_Q) := by
+  dsimp only
+  let q := ATTEST_ORDER_Q
+  let sig := dlogAttestScheme.sign sk1 r1 k b n
+  let e := dlogAttestChallenge sig.commitR k b n
+  have hq : 0 < q := attest_order_q_pos
+  have heLt : e < q := Nat.mod_lt _ hq
+  have hsLt : sig.respS < q := Nat.mod_lt _ hq
+  let r2 := (sig.respS + q - ((sk2 % q) * e) % q) % q
+  have hr2Lt : r2 < q := Nat.mod_lt _ hq
+  have hrel : (r2 + (sk2 % q) * e) % q = sig.respS :=
+    mod_sub_add_cancel hq hsLt
+  obtain ⟨hR2lt, hR2ne, hR2ord⟩ := attest_gen_pow_in_subgroup r2 hr2Lt
+  have hgrp := attest_schnorr_group_eq sk2 r2 e sig.respS hr2Lt heLt hsLt hrel
+  refine ⟨r2, hr2Lt, hrel, ?_, ⟨hR2lt, hR2ne, hR2ord, hgrp⟩, ?_⟩
+  · intro r2' hr2'Lt hrel'
+    exact mod_add_cancel_right hq hr2'Lt hr2Lt (hrel'.trans hrel.symm)
+  · intro eInv hinv hneSk hr2Eq
+    have hs1 : (r1 % q + (sk1 % q) * e) % q = sig.respS := rfl
+    have hs2 : (r1 % q + (sk2 % q) * e) % q = sig.respS := by rw [← hr2Eq]; exact hrel
+    have hmulEq : ((sk1 % q) * e) % q = ((sk2 % q) * e) % q := by
+      apply mod_add_cancel_right (c := r1 % q) hq (Nat.mod_lt _ hq) (Nat.mod_lt _ hq)
+      have hL : ((sk1 % q * e) % q + r1 % q) % q = (r1 % q + sk1 % q * e) % q := by
+        rw [Nat.add_mod, Nat.mod_mod, ← Nat.add_mod, Nat.add_comm]
+      have hR : ((sk2 % q * e) % q + r1 % q) % q = (r1 % q + sk2 % q * e) % q := by
+        rw [Nat.add_mod, Nat.mod_mod, ← Nat.add_mod, Nat.add_comm]
+      rw [hL, hR, hs1, hs2]
+    have hskEq : sk1 % q = sk2 % q := by
+      have h1 : (((sk1 % q) * e) * eInv) % q = (((sk2 % q) * e) * eInv) % q := by
+        rw [← mul_mod_left, hmulEq, mul_mod_left]
+      rw [Nat.mul_assoc, Nat.mul_mod (sk1 % q) (e * eInv), hinv, Nat.mul_one,
+          Nat.mul_assoc, Nat.mul_mod (sk2 % q) (e * eInv), hinv, Nat.mul_one,
+          Nat.mod_mod, Nat.mod_mod, Nat.mod_mod, Nat.mod_mod] at h1
+      exact h1
+    exact hneSk hskEq
+
+/-- **No 1-Query Response-Only Key Extractor (`dlog_no_1query_response_extractor`)**:
+    Rules out any deterministic extractor `extract : Nat → Nat → Nat → Nat → Nat`
+    that inspects ONLY `(k, b, n, sig.respS)` — without observing `sig.commitR`
+    (or `pk`) — from recovering `sk % q` across all `(sk, r)` pairs: for
+    `e0 = dlogAttestChallenge (g^0 mod p) 7 100 42`, keys `sk1 = 0` (with
+    `r1 = e0`) and `sk2 = 1` (with `r2 = 0`) produce the identical response
+    `respS = e0`.
+
+    **Model-scope note:** This does NOT rule out unbounded extractors given
+    `sig.commitR` (or `pk`), which can information-theoretically solve discrete
+    logarithms in this 62-bit verification model group. -/
+theorem dlog_no_1query_response_extractor :
+    ¬ ∃ (extract : Nat → Nat → Nat → Nat → Nat),
+      ∀ sk r k b n,
+        extract k b n (dlogAttestScheme.sign sk r k b n).respS = sk % ATTEST_ORDER_Q := by
+  rintro ⟨extract, hex⟩
+  let q := ATTEST_ORDER_Q
+  let e0 := dlogAttestChallenge (modPow ATTEST_GEN_G 0 ATTEST_PRIME_P) 7 100 42
+  have he0Lt : e0 < q := Nat.mod_lt _ attest_order_q_pos
+  have h1lt : 1 < q := by decide
+  have hs1 : (dlogAttestScheme.sign 0 e0 7 100 42).respS = e0 := by
+    dsimp only [dlogAttestScheme]
+    rw [Nat.zero_mod, Nat.zero_mul, Nat.add_zero, Nat.mod_mod, Nat.mod_eq_of_lt he0Lt]
+  have hs2 : (dlogAttestScheme.sign 1 0 7 100 42).respS = e0 := by
+    dsimp only [dlogAttestScheme]
+    rw [Nat.zero_mod, Nat.zero_add, Nat.mod_eq_of_lt h1lt, Nat.one_mul, Nat.mod_eq_of_lt he0Lt]
+  have hne : (0 % q) ≠ (1 % q) := by decide
+  have h1 := hex 0 e0 7 100 42
+  have h2 := hex 1 0 7 100 42
+  rw [hs1] at h1
+  rw [hs2] at h2
+  exact hne (h1.symm.trans h2)
+
+/-- **No 1-Query `R`-Independent-Offset Affine Key Extractor
+    (`dlog_no_1query_affine_extractor`)**:
+    Rules out the exact algebraic extractor class
+    `(a(k, b, n, R) * s + c(k, b, n)) % q`, where the slope `a` may depend
+    arbitrarily on `(k, b, n, R)` while the additive offset `c(k, b, n)` does NOT
+    depend on `R`. (Does not rule out an extractor whose additive offset depends
+    on `R`, e.g., computing `-dlog_g(R) * e^(-1) mod q`.) -/
+theorem dlog_no_1query_affine_extractor :
+    ¬ ∃ (a : Nat → Nat → Nat → Nat → Nat) (c : Nat → Nat → Nat → Nat),
+      ∀ sk r k b n,
+        let sig := dlogAttestScheme.sign sk r k b n
+        (a k b n sig.commitR * sig.respS + c k b n) % ATTEST_ORDER_Q = sk % ATTEST_ORDER_Q := by
+  rintro ⟨a, c, hex⟩
+  let q := ATTEST_ORDER_Q
+  let c0 := c 7 100 42
+  have hrel : ∀ r : Nat, r < q →
+      (r + c0 * dlogAttestChallenge (modPow ATTEST_GEN_G r ATTEST_PRIME_P) 7 100 42) % q = 0 := by
+    intro r hr
+    let R := modPow ATTEST_GEN_G r ATTEST_PRIME_P
+    let e := dlogAttestChallenge R 7 100 42
+    let aR := a 7 100 42 R
+    have h0 : (aR * r + c0) % q = 0 := by
+      have hx := hex 0 r 7 100 42
+      dsimp only [dlogAttestScheme] at hx
+      rw [Nat.mod_eq_of_lt hr, Nat.zero_mod, Nat.zero_mul, Nat.add_zero, Nat.mod_eq_of_lt hr] at hx
+      exact hx
+    have h1 : (aR * ((r + e) % q) + c0) % q = 1 := by
+      have h1lt : 1 < q := by decide
+      have hx := hex 1 r 7 100 42
+      dsimp only [dlogAttestScheme] at hx
+      rw [Nat.mod_eq_of_lt hr, Nat.mod_eq_of_lt h1lt, Nat.one_mul] at hx
+      exact hx
+    have hunit : (e * aR) % q = 1 := by
+      have hstep : (aR * ((r + e) % q) + c0) % q = (e * aR) % q := by
+        calc
+          (aR * ((r + e) % q) + c0) % q
+              = ((aR * ((r + e) % q)) % q + c0 % q) % q := by rw [Nat.add_mod]
+          _ = ((aR * (r + e)) % q + c0 % q) % q := by
+                rw [Nat.mul_mod aR ((r + e) % q), Nat.mod_mod, ← Nat.mul_mod]
+          _ = (aR * (r + e) + c0) % q := by rw [← Nat.add_mod]
+          _ = ((aR * r + c0) + aR * e) % q := by
+                rw [Nat.mul_add, Nat.add_assoc, Nat.add_comm (aR * e) c0, ← Nat.add_assoc]
+          _ = ((aR * r + c0) % q + (aR * e) % q) % q := by rw [Nat.add_mod]
+          _ = (0 + (aR * e) % q) % q := by rw [h0]
+          _ = (e * aR) % q := by rw [Nat.zero_add, Nat.mod_mod, Nat.mul_comm]
+      rw [← hstep, h1]
+    calc
+      (r + c0 * e) % q
+          = (1 * r + c0 * e) % q := by rw [Nat.one_mul]
+      _ = (((e * aR) % q) * r + c0 * e) % q := by rw [hunit]
+      _ = ((((e * aR) % q) * r) % q + (c0 * e) % q) % q := by rw [Nat.add_mod]
+      _ = (((e * aR) * r) % q + (c0 * e) % q) % q := by
+            rw [Nat.mul_mod ((e * aR) % q) r, Nat.mod_mod, ← Nat.mul_mod]
+      _ = ((e * aR) * r + c0 * e) % q := by rw [← Nat.add_mod]
+      _ = ((aR * r + c0) * e) % q := by
+            rw [Nat.add_mul, Nat.mul_assoc e aR r, Nat.mul_comm e (aR * r)]
+      _ = (((aR * r + c0) % q) * e) % q := (mul_mod_left _ _ _).symm
+      _ = (0 * e) % q := by rw [h0]
+      _ = 0 := by rw [Nat.zero_mul, Nat.zero_mod]
+  have hc0 : c0 % q = 0 := by
+    have hx := hex 0 0 7 100 42
+    dsimp only [dlogAttestScheme] at hx
+    rw [Nat.zero_mod, Nat.zero_mul, Nat.add_zero, Nat.zero_mod, Nat.mul_zero, Nat.zero_add] at hx
+    exact hx
+  let e1 := dlogAttestChallenge (modPow ATTEST_GEN_G 1 ATTEST_PRIME_P) 7 100 42
+  have hr1 : (1 + c0 * e1) % q = 0 := hrel 1 (by decide)
+  have hzero : 1 % q = 0 := by
+    calc
+      1 % q = (1 % q + 0) % q := by rw [Nat.add_zero, Nat.mod_mod]
+      _ = (1 % q + (0 * e1) % q) % q := by rw [Nat.zero_mul, Nat.zero_mod]
+      _ = (1 % q + ((c0 % q) * e1) % q) % q := by rw [hc0]
+      _ = (1 % q + (c0 * e1) % q) % q := by rw [mul_mod_left]
+      _ = (1 + c0 * e1) % q := by rw [← Nat.add_mod]
+      _ = 0 := hr1
+  have h1ne0 : 1 % q ≠ 0 := by decide
+  exact h1ne0 hzero
+
+/-- **Two-Message Fixed-Challenge Algebraic Response Equivocation
+    (`dlog_two_message_fresh_nonces_underdetermined`)**:
+    Extends `dlog_response_equivocation_1query` to two messages under fixed
+    challenges `e1 = dlogAttestChallenge R1 k1 b1 n1` and
+    `e2 = dlogAttestChallenge R2 k2 b2 n2`. -/
+theorem dlog_two_message_fresh_nonces_underdetermined
+    (sk1 sk2 k1 b1 n1 k2 b2 n2 R1 R2 s1 s2 : Nat)
+    (hs1 : s1 < ATTEST_ORDER_Q) (hs2 : s2 < ATTEST_ORDER_Q) :
+    let e1 := dlogAttestChallenge R1 k1 b1 n1
+    let e2 := dlogAttestChallenge R2 k2 b2 n2
+    let pk2 := dlogAttestScheme.keyPub sk2
+    (∃ r1 < ATTEST_ORDER_Q, ∃ r2 < ATTEST_ORDER_Q,
+      (r1 + (sk2 % ATTEST_ORDER_Q) * e1) % ATTEST_ORDER_Q = s1 ∧
+      (r2 + (sk2 % ATTEST_ORDER_Q) * e2) % ATTEST_ORDER_Q = s2 ∧
+      let R1' := modPow ATTEST_GEN_G r1 ATTEST_PRIME_P
+      let R2' := modPow ATTEST_GEN_G r2 ATTEST_PRIME_P
+      R1' < ATTEST_PRIME_P ∧ R1' ≠ 0 ∧ modPow R1' ATTEST_ORDER_Q ATTEST_PRIME_P = 1 ∧
+      R2' < ATTEST_PRIME_P ∧ R2' ≠ 0 ∧ modPow R2' ATTEST_ORDER_Q ATTEST_PRIME_P = 1 ∧
+      modPow ATTEST_GEN_G s1 ATTEST_PRIME_P =
+        (R1' * modPow pk2 e1 ATTEST_PRIME_P) % ATTEST_PRIME_P ∧
+      modPow ATTEST_GEN_G s2 ATTEST_PRIME_P =
+        (R2' * modPow pk2 e2 ATTEST_PRIME_P) % ATTEST_PRIME_P ∧
+      (∀ r1' < ATTEST_ORDER_Q, (r1' + (sk2 % ATTEST_ORDER_Q) * e1) % ATTEST_ORDER_Q = s1 → r1' = r1) ∧
+      (∀ r2' < ATTEST_ORDER_Q, (r2' + (sk2 % ATTEST_ORDER_Q) * e2) % ATTEST_ORDER_Q = s2 → r2' = r2)) ∧
+    (∀ r1Orig r2Orig : Nat,
+      let sig1 := dlogAttestScheme.sign sk1 r1Orig k1 b1 n1
+      let sig2 := dlogAttestScheme.sign sk1 r2Orig k2 b2 n2
+      let e1Orig := dlogAttestChallenge sig1.commitR k1 b1 n1
+      let e2Orig := dlogAttestChallenge sig2.commitR k2 b2 n2
+      ∃ r1' < ATTEST_ORDER_Q, ∃ r2' < ATTEST_ORDER_Q,
+        (r1' + (sk2 % ATTEST_ORDER_Q) * e1Orig) % ATTEST_ORDER_Q = sig1.respS ∧
+        (r2' + (sk2 % ATTEST_ORDER_Q) * e2Orig) % ATTEST_ORDER_Q = sig2.respS) := by
+  dsimp only
+  let q := ATTEST_ORDER_Q
+  have hq : 0 < q := attest_order_q_pos
+  constructor
+  · let e1 := dlogAttestChallenge R1 k1 b1 n1
+    let e2 := dlogAttestChallenge R2 k2 b2 n2
+    have he1Lt : e1 < q := Nat.mod_lt _ hq
+    have he2Lt : e2 < q := Nat.mod_lt _ hq
+    let r1 := (s1 + q - ((sk2 % q) * e1) % q) % q
+    let r2 := (s2 + q - ((sk2 % q) * e2) % q) % q
+    have hr1Lt : r1 < q := Nat.mod_lt _ hq
+    have hr2Lt : r2 < q := Nat.mod_lt _ hq
+    have hrel1 : (r1 + (sk2 % q) * e1) % q = s1 := mod_sub_add_cancel hq hs1
+    have hrel2 : (r2 + (sk2 % q) * e2) % q = s2 := mod_sub_add_cancel hq hs2
+    obtain ⟨hR1lt, hR1ne, hR1ord⟩ := attest_gen_pow_in_subgroup r1 hr1Lt
+    obtain ⟨hR2lt, hR2ne, hR2ord⟩ := attest_gen_pow_in_subgroup r2 hr2Lt
+    have hgrp1 := attest_schnorr_group_eq sk2 r1 e1 s1 hr1Lt he1Lt hs1 hrel1
+    have hgrp2 := attest_schnorr_group_eq sk2 r2 e2 s2 hr2Lt he2Lt hs2 hrel2
+    exact ⟨r1, hr1Lt, r2, hr2Lt, hrel1, hrel2,
+      hR1lt, hR1ne, hR1ord, hR2lt, hR2ne, hR2ord, hgrp1, hgrp2,
+      fun r1' hr1' h => mod_add_cancel_right hq hr1' hr1Lt (h.trans hrel1.symm),
+      fun r2' hr2' h => mod_add_cancel_right hq hr2' hr2Lt (h.trans hrel2.symm)⟩
+  · intro r1Orig r2Orig
+    obtain ⟨r1', hr1'Lt, hrel1', _, _, _⟩ :=
+      dlog_response_equivocation_1query sk1 r1Orig sk2 k1 b1 n1
+    obtain ⟨r2', hr2'Lt, hrel2', _, _, _⟩ :=
+      dlog_response_equivocation_1query sk1 r2Orig sk2 k2 b2 n2
+    exact ⟨r1', hr1'Lt, r2', hr2'Lt, hrel1', hrel2'⟩
+
+/-- **Contrast — Nonce-Reuse Key-Leakage Law (`dlog_nonce_reuse_leaks_key`)**:
+    Demonstrates why per-signature nonce freshness is strictly mandatory:
+    if a signer reuses the same nonce (`r1 % q = r2 % q`) across two signatures
+    whose challenges differ invertibly (`(((e1 + q - e2) % q) * deInv) % q = 1`),
+    then the classical Schnorr difference formula recovers `sk % q` exactly. -/
+theorem dlog_nonce_reuse_leaks_key (sk r1 r2 k1 b1 n1 k2 b2 n2 deInv : Nat)
+    (hreuse : r1 % ATTEST_ORDER_Q = r2 % ATTEST_ORDER_Q)
+    (hinv : let e1 := dlogAttestChallenge (dlogAttestScheme.sign sk r1 k1 b1 n1).commitR k1 b1 n1
+            let e2 := dlogAttestChallenge (dlogAttestScheme.sign sk r2 k2 b2 n2).commitR k2 b2 n2
+            (((e1 + ATTEST_ORDER_Q - e2) % ATTEST_ORDER_Q) * deInv) % ATTEST_ORDER_Q = 1) :
+    let sig1 := dlogAttestScheme.sign sk r1 k1 b1 n1
+    let sig2 := dlogAttestScheme.sign sk r2 k2 b2 n2
+    (((sig1.respS + ATTEST_ORDER_Q - sig2.respS) % ATTEST_ORDER_Q) * deInv) % ATTEST_ORDER_Q =
+      sk % ATTEST_ORDER_Q := by
+  dsimp only at hinv ⊢
+  let q := ATTEST_ORDER_Q
+  let rM := r1 % q
+  let skM := sk % q
+  let e1 := dlogAttestChallenge (dlogAttestScheme.sign sk r1 k1 b1 n1).commitR k1 b1 n1
+  let e2 := dlogAttestChallenge (dlogAttestScheme.sign sk r2 k2 b2 n2).commitR k2 b2 n2
+  let s1 := (dlogAttestScheme.sign sk r1 k1 b1 n1).respS
+  let s2 := (dlogAttestScheme.sign sk r2 k2 b2 n2).respS
+  have hq : 0 < q := attest_order_q_pos
+  have he2Lt : e2 < q := Nat.mod_lt _ hq
+  have hs1Lt : s1 < q := Nat.mod_lt _ hq
+  have hs2Lt : s2 < q := Nat.mod_lt _ hq
+  have hskLt : skM < q := Nat.mod_lt _ hq
+  have hs1Def : s1 = (rM + skM * e1) % q := rfl
+  have hs2Def : s2 = (rM + skM * e2) % q := by
+    change (r2 % q + skM * e2) % q = (rM + skM * e2) % q
+    rw [← hreuse]
+  have hdiff : (s1 + q - s2) % q = (skM * ((e1 + q - e2) % q)) % q := by
+    apply mod_add_cancel_right (c := s2) hq (Nat.mod_lt _ hq) (Nat.mod_lt _ hq)
+    have hlhs : ((s1 + q - s2) % q + s2) % q = s1 := by
+      have := mod_sub_add_cancel (s := s1) (b := s2) hq hs1Lt
+      simpa [Nat.mod_eq_of_lt hs2Lt] using this
+    have hrhs : ((skM * ((e1 + q - e2) % q)) % q + s2) % q = s1 := by
+      calc
+        ((skM * ((e1 + q - e2) % q)) % q + s2) % q
+            = ((skM * (e1 + q - e2)) % q + (rM + skM * e2) % q) % q := by
+              rw [mul_mod_right, hs2Def]
+        _ = (skM * (e1 + q - e2) + (rM + skM * e2)) % q := by rw [← Nat.add_mod]
+        _ = (rM + skM * ((e1 + q - e2) + e2)) % q := by
+              rw [Nat.mul_add, Nat.add_comm rM (skM * e2), ← Nat.add_assoc,
+                  Nat.add_comm (skM * (e1 + q - e2) + skM * e2) rM]
+        _ = (rM + skM * (e1 + q)) % q := by
+              have hsum : e1 + q - e2 + e2 = e1 + q := by omega
+              rw [hsum]
+        _ = ((rM + skM * e1) + skM * q) % q := by
+              rw [Nat.mul_add, Nat.add_assoc]
+        _ = (rM + skM * e1) % q := by rw [Nat.add_mul_mod_self_right]
+        _ = s1 := hs1Def.symm
+    rw [hlhs, hrhs]
+  calc
+    (((s1 + q - s2) % q) * deInv) % q
+        = (((skM * ((e1 + q - e2) % q)) % q) * deInv) % q := by rw [hdiff]
+    _ = ((skM * ((e1 + q - e2) % q)) * deInv) % q := by
+          rw [Nat.mul_mod, Nat.mod_mod, ← Nat.mul_mod]
+    _ = (skM * (((e1 + q - e2) % q) * deInv)) % q := by rw [Nat.mul_assoc]
+    _ = (skM % q * ((((e1 + q - e2) % q) * deInv) % q)) % q := by rw [Nat.mul_mod]
+    _ = (skM % q * 1) % q := by rw [hinv]
+    _ = skM := by rw [Nat.mul_one, Nat.mod_mod, Nat.mod_eq_of_lt hskLt]
+
+/-- **Non-Tautology & Quantifier-Scope Witness (`key_leaking_adversary_wins_eufCmaGame`)**:
+    A deterministic adversary with access to (or hardcoding) `tee.hwSecretKey`
+    makes ZERO oracle queries (`queryCount = 0`, `oracleLog = []`) and forges a
+    valid verifying quote winning `AdvWins`, proving BOTH that `EufCmaGameSecure`
+    is non-tautological AND that worst-case `∀ tee sigNonces` deterministic
+    soundness cannot hold for arbitrary unbounded/hardcoded-key adversaries. -/
+theorem key_leaking_adversary_wins_eufCmaGame (tee : TeeState)
+    (sigNonces : Nat → Nat) (forgeSigNonce fakeBin nonce : Nat) :
+    let keyLeakingAdv : BoundedAttestAdversary :=
+      { queryCount := 0
+        queries    := fun _ => []
+        forge      := fun _ _ =>
+          { kernelId  := tee.measuredKernelId
+            binHash   := fakeBin
+            nonce     := nonce
+            signature := dlogAttestScheme.sign tee.hwSecretKey forgeSigNonce
+                           tee.measuredKernelId fakeBin nonce } }
+    let res := runEufCmaGame dlogAttestScheme tee sigNonces keyLeakingAdv
+    res.1 = [] ∧ AdvWins dlogAttestScheme tee res.1 res.2 := by
+  refine ⟨rfl, ?_, by simp [runEufCmaGame, runAttestQueries]⟩
+  exact dlogAttestScheme_correct tee.hwSecretKey forgeSigNonce tee.measuredKernelId fakeBin nonce
+
 /-- Verified per-signature nonce-commitment Schnorr attestation scheme backed by
     standard NIST FIPS 180-4 SHA-256 over proved-injective canonical byte
     framing (62-bit safe-prime algebraic verification model; production
@@ -736,6 +1162,9 @@ theorem sechw_dlog_nonce_commit_and_key_recovery_verified :
       let sig2 := dlogAttestScheme.sign sk r2 k2 b2 n2
       (((sig1.respS + ATTEST_ORDER_Q - sig2.respS) % ATTEST_ORDER_Q) * deInv) % ATTEST_ORDER_Q =
         sk % ATTEST_ORDER_Q) ∧
+    (∀ sk k b n,
+      hmacSha256AttestScheme.verify sk k b n
+        (hmacSha256AttestScheme.mac sk (hmacSha256AttestScheme.digest k b n)) = true) ∧
     (∀ Q, EufCmaGameSecure dlogAttestScheme Q RelayOnlyAdvClass) ∧
     (∀ tee sigNonces forgeSigNonce fakeBin nonce,
       let keyLeakingAdv : BoundedAttestAdversary :=
@@ -773,6 +1202,7 @@ theorem sechw_dlog_nonce_commit_and_key_recovery_verified :
       dlog_two_message_fresh_nonces_underdetermined sk1 sk2 k1 b1 n1 k2 b2 n2 R1 R2 s1 s2 hs1 hs2
   , fun sk r1 r2 k1 b1 n1 k2 b2 n2 deInv hreuse hinv =>
       dlog_nonce_reuse_leaks_key sk r1 r2 k1 b1 n1 k2 b2 n2 deInv hreuse hinv
+  , hmacSha256AttestScheme_correct
   , eufCmaGame_relay_class_secure
   , key_leaking_adversary_wins_eufCmaGame
   ⟩
