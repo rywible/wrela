@@ -1235,6 +1235,33 @@ pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, St
     run_cluster_dst_with_probe(config, ClusterSafetyProbe::None)
 }
 
+/// Fail-closed Cluster DST entrypoint requiring a real `VerifiedRv64Binary` backend
+/// (refusing fallback to built-in `BftPaymentLedger`) and asserting `binary_executions > 0`.
+pub fn run_cluster_dst_verified(config: &ClusterDstConfig) -> Result<ClusterDstReport, String> {
+    if !matches!(config.backend, ClusterNodeBackend::VerifiedRv64Binary { .. }) {
+        return Err(
+            "--require-verified-binary requires ClusterNodeBackend::VerifiedRv64Binary (refusing fallback to built-in BftPaymentLedger)"
+                .to_string(),
+        );
+    }
+    let report = run_cluster_dst(config)?;
+    if report.binary_sha256.is_none() || report.binary_executions == 0 {
+        return Err(
+            "CLUSTER SAFETY VIOLATION: verified RV64 cluster DST reported binary_executions == 0 [safety_violations=1]"
+                .to_string(),
+        );
+    }
+    Ok(report)
+}
+
+fn tag_safety_violation(err: String) -> String {
+    if err.contains("safety_violations=") {
+        err
+    } else {
+        format!("{err} [safety_violations=1]")
+    }
+}
+
 /// Runs the multi-node deterministic Cluster DST engine with an optional negative-testing
 /// safety probe (used to verify that the per-tick invariant checker catches WAL drops,
 /// committed-entry mutations, lagging durable-state corruption, and forged causal certs).
@@ -1376,7 +1403,8 @@ pub fn run_cluster_dst_with_probe(
                             &config.backend,
                             &init_state,
                             tick,
-                        )?;
+                        )
+                        .map_err(tag_safety_violation)?;
                         if committed_msg.is_some() {
                             total_commits += 1;
                             if config.consistency == ConsistencyModel::Linearizable {
@@ -1409,7 +1437,8 @@ pub fn run_cluster_dst_with_probe(
                         &config.backend,
                         &init_state,
                         tick,
-                    )?;
+                    )
+                    .map_err(tag_safety_violation)?;
                     if committed_msg.is_some() {
                         total_commits += 1;
                         if config.consistency == ConsistencyModel::Linearizable {
@@ -1489,7 +1518,8 @@ pub fn run_cluster_dst_with_probe(
                 honest_nodes,
                 &mut blame_index,
                 &mut blame_proofs,
-            )?;
+            )
+            .map_err(tag_safety_violation)?;
             let skew = nodes[dst].clock_offset_ms;
             for action in outgoing {
                 match action {
@@ -2223,7 +2253,8 @@ pub fn run_cluster_dst_with_probe(
             &mut canonical_linear,
             &mut node_shadow_replays,
             &mut inc_audit,
-        )?;
+        )
+        .map_err(tag_safety_violation)?;
         safety_checks_passed += 1;
         causal_edges_verified = causal_edges_verified.max(verified_edges);
     }
@@ -2259,7 +2290,8 @@ pub fn run_cluster_dst_with_probe(
                         &config.backend,
                         &init_state,
                         q_tick,
-                    )?;
+                    )
+                    .map_err(tag_safety_violation)?;
                     if committed_msg.is_some() {
                         total_commits += 1;
                     }
@@ -2288,7 +2320,8 @@ pub fn run_cluster_dst_with_probe(
                     honest_nodes,
                     &mut blame_index,
                     &mut blame_proofs,
-                )?;
+                )
+                .map_err(tag_safety_violation)?;
                 let skew = nodes[dst].clock_offset_ms;
                 for action in outgoing {
                     match action {
@@ -2351,7 +2384,8 @@ pub fn run_cluster_dst_with_probe(
                 &mut canonical_linear,
                 &mut node_shadow_replays,
                 &mut inc_audit,
-            )?;
+            )
+            .map_err(tag_safety_violation)?;
             causal_edges_verified = causal_edges_verified.max(verified_edges);
 
             // Check if all honest nodes have drained all queues, WALs, and committed ops.
@@ -2397,7 +2431,8 @@ pub fn run_cluster_dst_with_probe(
         &blame_proofs,
         &wal_high_water,
         &canonical_linear,
-    )?;
+    )
+    .map_err(tag_safety_violation)?;
     causal_edges_verified = causal_edges_verified.max(final_edges);
     if config.consistency == ConsistencyModel::Causal {
         causal_converged = true;
@@ -2471,6 +2506,14 @@ pub fn run_cluster_dst_with_probe(
     }
     if min_honest_committed == usize::MAX {
         min_honest_committed = 0;
+    }
+    if matches!(config.backend, ClusterNodeBackend::VerifiedRv64Binary { .. })
+        && (binary_executions == 0 || bin_sha.is_none())
+    {
+        return Err(
+            "CLUSTER SAFETY VIOLATION: VerifiedRv64Binary backend completed with binary_executions == 0 (no commits executed on real RV64 binary) [safety_violations=1]"
+                .to_string(),
+        );
     }
 
     Ok(ClusterDstReport {

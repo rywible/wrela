@@ -24,6 +24,11 @@ impl DstFlags {
         let mut values = BTreeMap::new();
         let mut bools = BTreeSet::new();
         let mut positionals = Vec::new();
+        let is_cluster_cli = bool_flags.contains(&"--cluster");
+        let is_bool_flag = |flag: &str| {
+            bool_flags.contains(&flag)
+                || (is_cluster_cli && flag == "--require-verified-binary")
+        };
 
         let mut i = 0usize;
         while i < args.len() {
@@ -34,13 +39,13 @@ impl DstFlags {
                     i += 1;
                     continue;
                 }
-                if bool_flags.contains(&flag) {
+                if is_bool_flag(flag) {
                     return Err(format!("flag '{flag}' does not take a value"));
                 }
                 return Err(format!("unknown flag '{flag}'"));
             }
 
-            if bool_flags.contains(&arg.as_str()) {
+            if is_bool_flag(arg.as_str()) {
                 bools.insert(arg.clone());
                 i += 1;
                 continue;
@@ -61,6 +66,21 @@ impl DstFlags {
 
             positionals.push(arg.clone());
             i += 1;
+        }
+
+        if is_cluster_cli && bools.contains("--require-verified-binary") {
+            if values.contains_key("--bin") {
+                return Err(
+                    "--require-verified-binary refuses raw unverified --bin; supply a .cas/-verified RV64 binary via --spec <file.wrela>"
+                        .to_string(),
+                );
+            }
+            if values.get("--spec").is_none_or(|s| s.trim().is_empty()) {
+                return Err(
+                    "--require-verified-binary requires a .cas/-verified RV64 binary via --spec <file.wrela> (refusing fallback to built-in BftPaymentLedger)"
+                        .to_string(),
+                );
+            }
         }
 
         Ok(Self {
