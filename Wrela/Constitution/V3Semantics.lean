@@ -2364,8 +2364,9 @@ def ExecV3StmtsAux : Nat → V3Env → List V3EffectEvent → List V3Val → Boo
     | .nextAssign target val =>
       let v := evalV3Expr V3_EVAL_FUEL env val
       v ≠ .err ∧
-      ∃ vars', applyV3LValueUpdate env target v = some vars' ∧
-        ExecV3StmtsAux fuel { env with vars := vars' } em dec pers rest res
+      match applyV3LValueUpdate env target v with
+      | some vars' => ExecV3StmtsAux fuel { env with vars := vars' } em dec pers rest res
+      | none       => res = .reject dec
     | .emitEff effName tag args =>
       let evaled := args.map (evalV3Expr V3_EVAL_FUEL env)
       (∀ a ∈ evaled, a ≠ .err) ∧
@@ -3322,15 +3323,16 @@ def TotalCorrectV3Spec (spec : V3Spec) (words : List InstWord) (cb : CostBound) 
     words.length ≤ MAX_CODE_WORDS ∧
     (∀ a b : V3Val,
       v3RelateHolds d a b →
+      let sz := max (v3RelateValSize a) (v3RelateValSize b)
       (∃ stepsF sF,
         stepN stepsF (initV3RelateState d words false a) = some sF ∧
         sF.pc = HALT_ADDR ∧
-        sF.cost.le (cb.eval (v3RelateValSize a)) ∧
+        sF.cost.le (cb.eval sz) ∧
         decodeV3RelateOut d false sF = some (0#64, some b)) ∧
       (∃ stepsI sI,
         stepN stepsI (initV3RelateState d words true b) = some sI ∧
         sI.pc = HALT_ADDR ∧
-        sI.cost.le (cb.eval (v3RelateValSize b)) ∧
+        sI.cost.le (cb.eval sz) ∧
         decodeV3RelateOut d true sI = some (0#64, some a))) ∧
     (∃ fwd inv,
       Wrela.Core.RelationsAndOwnership.RoundTripSound
@@ -4003,14 +4005,8 @@ private theorem v3GardenOfEden_reachable_eq_zero (st : List V3Val)
                  List.zipWith_nil_right, evalV3Params, List.foldl_nil, List.append_nil] at hval
       obtain ⟨res, hexec, hmatch⟩ := hval
       unfold ExecV3Stmts V3_STMT_FUEL ExecV3StmtsAux at hexec
-      rcases hexec with ⟨_, _, vars1, hupd1, hres⟩ | ⟨_, rfl⟩
-      · have hvars1 : vars1 = [("phase", .u64 0#64)] := by
-          change some [("phase", .u64 0#64)] = some vars1 at hupd1
-          exact (Option.some.inj hupd1).symm
-        subst hvars1
-        unfold ExecV3StmtsAux at hres
-        obtain ⟨_, rfl⟩ := hres
-        have hstEq : some [.u64 0#64] = some out.postState := hmatch.2.2.2.1
+      rcases hexec with ⟨_, _, _, rfl⟩ | ⟨_, rfl⟩
+      · have hstEq : some [.u64 0#64] = some out.postState := hmatch.2.2.2.1
         exact (Option.some.inj hstEq).symm
       · rw [hmatch.1] at hok
         exact absurd hok (by decide)
