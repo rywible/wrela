@@ -44,14 +44,48 @@ _LEAN_ANY_FORBIDDEN_RE = re.compile(
 _LEAN_IMPORT_RE = re.compile(r"^\s*import\s+([A-Za-z0-9_.']+)\s*$", re.MULTILINE)
 
 _RUST_LEX_RE = re.compile(
-    r"//[^\n]*|/\*|(?<![A-Za-z0-9_])r(#*)\".*?\"\1|\"(?:\\.|[^\"\\])*\"|'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\\n])'",
+    r"//[^\n]*|/\*|(?<![A-Za-z0-9_])(?:[bc])?r(#*)\".*?\"\1|\"(?:\\.|[^\"\\])*\"|'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\\n])'",
+    re.DOTALL,
+)
+_RUST_SCAN_RE = re.compile(
+    r'(?<![A-Za-z0-9_])(?:[bc])?r(#*)".*?"\1'
+    r'|"(?:\\.|[^"\\])*"'
+    r"|'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\\n])'"
+    r"|[{}()\[\];]",
     re.DOTALL,
 )
 _RUST_BLOCK_DELIM_RE = re.compile(r"/\*|\*/")
 _NON_NEWLINE_RE = re.compile(r"[^\n]")
+_WS_RE = re.compile(r"\s*")
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_STR_LIT_RE = re.compile(r'"(?:\\.|[^"\\])*"', re.DOTALL)
+_CFG_ATTR_RE = re.compile(r"^#\s*\[\s*cfg\s*\((.*)\)\s*\]$", re.DOTALL)
 _UNSAFE_KW_RE = re.compile(r"\bunsafe\b")
 _FORBID_UNSAFE_ATTR_RE = re.compile(r"#!\s*\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]")
 _PUB_MOD_COMPARATOR_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+mod\s+comparator\b")
+
+_CORE_KERNEL_ID_ENTRY_FNS = frozenset(
+    {
+        "compute_core_kernel_identity",
+        "compute_kernel_identity",
+        "core_kernel_identity_digest",
+        "kernel_identity_digest",
+    }
+)
+_RUNTIME_IDENTITY_FNS = frozenset(
+    {
+        "runtime_identity_digest",
+        "compute_runtime_identity",
+    }
+)
+_CORE_KERNEL_ID_ALWAYS_CONSTS = frozenset(
+    {
+        "FIXED_TCB_FILES",
+        "CORE_TCB_FILES",
+        "CORE_FIXED_TCB_FILES",
+        "WORKSPACE_CRATES",
+    }
+)
 
 _EXCLUDED_KERNEL_ID_RS_PATHS = frozenset(
     {
@@ -318,6 +352,419 @@ def strip_rust_comments(src: str, *, strip_strings: bool = False) -> str:
             out.append(tok)
             pos = end
     return "".join(out)
+
+
+def _find_matching_delim(code: str, open_pos: int, open_ch: str, close_ch: str, end: int) -> int:
+    """Return index immediately after the matching `close_ch` for `code[open_pos] == open_ch`."""
+    depth = 1
+    for m in _RUST_SCAN_RE.finditer(code, open_pos + 1, end):
+        tok = m.group(0)
+        if tok == open_ch:
+            depth += 1
+        elif tok == close_ch:
+            depth -= 1
+            if depth == 0:
+                return m.end()
+    return end
+
+
+def _find_semi_depth0(code: str, start: int, end: int) -> int:
+    """Return index immediately after the first `;` at brace/paren/bracket depth 0."""
+    brace = 0
+    paren = 0
+    bracket = 0
+    for m in _RUST_SCAN_RE.finditer(code, start, end):
+        tok = m.group(0)
+        if tok == "{":
+            brace += 1
+        elif tok == "}":
+            brace = max(0, brace - 1)
+        elif tok == "(":
+            paren += 1
+        elif tok == ")":
+            paren = max(0, paren - 1)
+        elif tok == "[":
+            bracket += 1
+        elif tok == "]":
+            bracket = max(0, bracket - 1)
+        elif tok == ";" and brace == 0 and paren == 0 and bracket == 0:
+            return m.end()
+    return end
+
+
+def _find_block_or_semi(code: str, start: int, end: int) -> Tuple[Optional[int], int]:
+    """Scan at paren/bracket depth 0 for the first `{` (matching `}` end) or `;`."""
+    paren = 0
+    bracket = 0
+    for m in _RUST_SCAN_RE.finditer(code, start, end):
+        tok = m.group(0)
+        if tok == "(":
+            paren += 1
+        elif tok == ")":
+            paren = max(0, paren - 1)
+        elif tok == "[":
+            bracket += 1
+        elif tok == "]":
+            bracket = max(0, bracket - 1)
+        elif paren == 0 and bracket == 0:
+            if tok == "{":
+                close_end = _find_matching_delim(code, m.start(), "{", "}", end)
+                return m.start(), close_end
+            if tok == ";":
+                return None, m.end()
+    return None, end
+
+
+def _split_top_level_commas(expr: str) -> List[str]:
+    parts: List[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(expr):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            parts.append(expr[start:idx].strip())
+            start = idx + 1
+    parts.append(expr[start:].strip())
+    return parts
+
+
+def _is_cfg_test_attr(attr_text: str) -> bool:
+    """Return True only when an attribute unconditionally gates on `test` (`#[cfg(test)]` or `#[cfg(all(..., test, ...))]`)."""
+    m = _CFG_ATTR_RE.match(attr_text.strip())
+    if not m:
+        return False
+    inner = m.group(1).strip()
+    if inner == "test":
+        return True
+    if inner.startswith("all(") and inner.endswith(")"):
+        return any(arg == "test" for arg in _split_top_level_commas(inner[4:-1]))
+    return False
+
+
+@dataclasses.dataclass(frozen=True)
+class _RustItem:
+    kind: str  # "fn", "const", "static", "mod", "impl", "other"
+    name: str
+    start: int
+    end: int
+    is_cfg_test: bool
+    in_impl: bool = False
+
+
+def _parse_rust_items(
+    code: str, start: int = 0, end: Optional[int] = None, *, in_impl: bool = False
+) -> List[_RustItem]:
+    """Parse brace-balanced Rust items from comment-stripped source (`mod`/`impl` recursed unless `#[cfg(test)]`)."""
+    if end is None:
+        end = len(code)
+    items: List[_RustItem] = []
+    pos = start
+
+    while pos < end:
+        pos = _WS_RE.match(code, pos, end).end()
+        if pos >= end:
+            break
+        if code[pos] == ";":
+            pos += 1
+            continue
+
+        item_start: Optional[int] = None
+        is_cfg_test = False
+        while pos < end and code[pos] == "#":
+            cur = _WS_RE.match(code, pos + 1, end).end()
+            is_inner = False
+            if cur < end and code[cur] == "!":
+                is_inner = True
+                cur = _WS_RE.match(code, cur + 1, end).end()
+            if cur < end and code[cur] == "[":
+                attr_end = _find_matching_delim(code, cur, "[", "]", end)
+                if not is_inner:
+                    if item_start is None:
+                        item_start = pos
+                    if _is_cfg_test_attr(code[pos:attr_end]):
+                        is_cfg_test = True
+                else:
+                    item_start = None
+                    is_cfg_test = False
+                pos = _WS_RE.match(code, attr_end, end).end()
+            else:
+                break
+
+        if pos >= end:
+            break
+        if item_start is None:
+            item_start = pos
+
+        kw = ""
+        cur = pos
+        while cur < end:
+            m_id = _IDENT_RE.match(code, cur, end)
+            if not m_id:
+                break
+            word = m_id.group(0)
+            nxt = _WS_RE.match(code, m_id.end(), end).end()
+            if word == "pub":
+                if nxt < end and code[nxt] == "(":
+                    nxt = _find_matching_delim(code, nxt, "(", ")", end)
+                    nxt = _WS_RE.match(code, nxt, end).end()
+                cur = nxt
+                continue
+            if word in ("default", "unsafe", "async"):
+                cur = nxt
+                continue
+            if word == "const":
+                m_peek = _IDENT_RE.match(code, nxt, end)
+                if m_peek and m_peek.group(0) in ("fn", "unsafe", "extern"):
+                    cur = nxt
+                    continue
+                kw = "const"
+                cur = nxt
+                break
+            if word == "extern":
+                after_extern = nxt
+                m_abi = _STR_LIT_RE.match(code, after_extern, end)
+                if m_abi:
+                    after_extern = _WS_RE.match(code, m_abi.end(), end).end()
+                m_peek = _IDENT_RE.match(code, after_extern, end)
+                if m_peek and m_peek.group(0) == "fn":
+                    cur = after_extern
+                    continue
+                kw = "extern"
+                cur = after_extern
+                break
+            kw = word
+            cur = nxt
+            break
+
+        if kw in ("const", "static"):
+            if kw == "static":
+                m_mut = _IDENT_RE.match(code, cur, end)
+                if m_mut and m_mut.group(0) == "mut":
+                    cur = _WS_RE.match(code, m_mut.end(), end).end()
+            m_name = _IDENT_RE.match(code, cur, end)
+            name = m_name.group(0) if m_name else ""
+            item_end = _find_semi_depth0(code, cur, end)
+            items.append(
+                _RustItem(
+                    kind=kw,
+                    name=name,
+                    start=item_start,
+                    end=item_end,
+                    is_cfg_test=is_cfg_test,
+                    in_impl=in_impl,
+                )
+            )
+            pos = max(item_end, pos + 1)
+        elif kw in ("use", "type"):
+            item_end = _find_semi_depth0(code, cur, end)
+            items.append(
+                _RustItem(
+                    kind="other",
+                    name="",
+                    start=item_start,
+                    end=item_end,
+                    is_cfg_test=is_cfg_test,
+                    in_impl=in_impl,
+                )
+            )
+            pos = max(item_end, pos + 1)
+        elif kw == "fn":
+            m_name = _IDENT_RE.match(code, cur, end)
+            name = m_name.group(0) if m_name else ""
+            _, item_end = _find_block_or_semi(code, cur, end)
+            items.append(
+                _RustItem(
+                    kind="fn",
+                    name=name,
+                    start=item_start,
+                    end=item_end,
+                    is_cfg_test=is_cfg_test,
+                    in_impl=in_impl,
+                )
+            )
+            pos = max(item_end, pos + 1)
+        elif kw == "mod":
+            m_name = _IDENT_RE.match(code, cur, end)
+            name = m_name.group(0) if m_name else ""
+            brace_pos, item_end = _find_block_or_semi(code, cur, end)
+            items.append(
+                _RustItem(
+                    kind="mod",
+                    name=name,
+                    start=item_start,
+                    end=item_end,
+                    is_cfg_test=is_cfg_test,
+                    in_impl=in_impl,
+                )
+            )
+            if brace_pos is not None and not is_cfg_test and item_end > brace_pos + 1:
+                items.extend(_parse_rust_items(code, brace_pos + 1, item_end - 1, in_impl=False))
+            pos = max(item_end, pos + 1)
+        elif kw == "impl":
+            brace_pos, item_end = _find_block_or_semi(code, cur, end)
+            header = code[cur:brace_pos] if brace_pos is not None else code[cur:item_end]
+            items.append(
+                _RustItem(
+                    kind="impl",
+                    name=header.strip(),
+                    start=item_start,
+                    end=item_end,
+                    is_cfg_test=is_cfg_test,
+                    in_impl=in_impl,
+                )
+            )
+            if brace_pos is not None and not is_cfg_test and item_end > brace_pos + 1:
+                items.extend(_parse_rust_items(code, brace_pos + 1, item_end - 1, in_impl=True))
+            pos = max(item_end, pos + 1)
+        else:
+            _, item_end = _find_block_or_semi(code, cur, end)
+            items.append(
+                _RustItem(
+                    kind="other",
+                    name="",
+                    start=item_start,
+                    end=item_end,
+                    is_cfg_test=is_cfg_test,
+                    in_impl=in_impl,
+                )
+            )
+            pos = max(item_end, pos + 1)
+
+    return items
+
+
+def _blank_spans(code: str, spans: Sequence[Tuple[int, int]]) -> str:
+    if not spans:
+        return code
+    merged: List[Tuple[int, int]] = []
+    for s, e in sorted(spans):
+        if s >= e:
+            continue
+        if merged and s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+    out: List[str] = []
+    cur = 0
+    for s, e in merged:
+        if s > cur:
+            out.append(code[cur:s])
+        out.append(_NON_NEWLINE_RE.sub(" ", code[s:e]))
+        cur = e
+    if cur < len(code):
+        out.append(code[cur:])
+    return "".join(out)
+
+
+def _is_runtime_identity_fn(name: str) -> bool:
+    return (
+        name in _RUNTIME_IDENTITY_FNS
+        or name.startswith("compute_runtime_identity")
+        or name.startswith("runtime_identity_")
+    )
+
+
+def _is_exclusion_helper(kind: str, name: str) -> bool:
+    if kind == "fn":
+        return name.startswith("is_excluded")
+    if kind in ("const", "static"):
+        return name.startswith("EXCLUDED_")
+    return False
+
+
+def _extract_core_kernel_id_scope(kid_code: str) -> Tuple[str, List[str], List[str]]:
+    """Return `(non_test_code, core_fn_texts, core_const_texts)` for `kernel_id.rs` checks.
+
+    Scopes `kernel_id_exclusion` strictly to `core_kernel_id` computation
+    (`compute_core_kernel_identity` / `compute_kernel_identity` and transitively referenced
+    core helpers/constants plus `FIXED_TCB_FILES` / `CORE_TCB_FILES` / `WORKSPACE_CRATES`),
+    excluding `runtime_identity_digest` / `compute_runtime_identity` and `#[cfg(test)]` blocks.
+    """
+    items = _parse_rust_items(kid_code)
+    test_spans = [(it.start, it.end) for it in items if it.is_cfg_test]
+    non_test_code = _blank_spans(kid_code, test_spans)
+
+    all_live_fns: Dict[str, List[str]] = {}
+    free_live_fns: Dict[str, List[str]] = {}
+    live_consts: Dict[str, List[str]] = {}
+
+    for it in items:
+        if it.is_cfg_test or not it.name:
+            continue
+        snippet = kid_code[it.start:it.end]
+        if it.kind == "fn":
+            all_live_fns.setdefault(it.name, []).append(snippet)
+            if not it.in_impl:
+                free_live_fns.setdefault(it.name, []).append(snippet)
+        elif it.kind in ("const", "static"):
+            if not it.in_impl or it.name in _CORE_KERNEL_ID_ALWAYS_CONSTS:
+                live_consts.setdefault(it.name, []).append(snippet)
+
+    has_core_entry = any(name in all_live_fns for name in _CORE_KERNEL_ID_ENTRY_FNS)
+    if has_core_entry:
+        core_fn_texts: List[str] = []
+        core_const_texts: List[str] = []
+        visited: Set[Tuple[str, str]] = set()
+        worklist: List[Tuple[str, str, List[str]]] = []
+
+        for name in sorted(_CORE_KERNEL_ID_ENTRY_FNS):
+            if name in all_live_fns:
+                visited.add(("fn", name))
+                worklist.append(("fn", name, all_live_fns[name]))
+        for name in sorted(_CORE_KERNEL_ID_ALWAYS_CONSTS):
+            if name in live_consts:
+                visited.add(("const", name))
+                worklist.append(("const", name, live_consts[name]))
+
+        while worklist:
+            kind, _, texts = worklist.pop()
+            if kind == "fn":
+                core_fn_texts.extend(texts)
+            else:
+                core_const_texts.extend(texts)
+            for txt in texts:
+                no_str = strip_rust_comments(txt, strip_strings=True)
+                for ident in _IDENT_RE.findall(no_str):
+                    if (
+                        ident in free_live_fns
+                        and not _is_runtime_identity_fn(ident)
+                        and not _is_exclusion_helper("fn", ident)
+                        and ("fn", ident) not in visited
+                    ):
+                        visited.add(("fn", ident))
+                        worklist.append(("fn", ident, free_live_fns[ident]))
+                    if (
+                        ident in live_consts
+                        and not _is_exclusion_helper("const", ident)
+                        and ("const", ident) not in visited
+                    ):
+                        visited.add(("const", ident))
+                        worklist.append(("const", ident, live_consts[ident]))
+
+        return non_test_code, core_fn_texts, core_const_texts
+
+    # Fallback when core entry functions are absent (e.g. minimal fixture or renamed entry):
+    # strip `#[cfg(test)]`, runtime-identity functions, and exclusion-list helpers/constants.
+    fallback_exclude_spans = list(test_spans)
+    for it in items:
+        if it.is_cfg_test:
+            continue
+        if it.kind == "fn" and (
+            _is_runtime_identity_fn(it.name) or _is_exclusion_helper("fn", it.name)
+        ):
+            fallback_exclude_spans.append((it.start, it.end))
+        elif it.kind in ("const", "static") and _is_exclusion_helper("const", it.name):
+            fallback_exclude_spans.append((it.start, it.end))
+    fallback_code = _blank_spans(kid_code, fallback_exclude_spans)
+    always_consts = [
+        txt
+        for name in sorted(_CORE_KERNEL_ID_ALWAYS_CONSTS)
+        for txt in live_consts.get(name, ())
+    ]
+    return non_test_code, [fallback_code], always_consts
 
 
 def count_lines(path: Path) -> int:
@@ -608,12 +1055,22 @@ def check_repo(repo_root: Path, phase: int) -> Dict[str, Any]:
                             manifest_rel,
                         )
                     elif pkg_tier == "tier_1" and dep_tier == "tier_2a":
-                        _add_violation(
-                            violations,
-                            "tier_dep_boundary",
-                            f"Tier 1 crate '{pkg_name}' illegally depends on {dep_tier} crate '{dep_name}'",
-                            manifest_rel,
+                        # Wave 4 (PR-4A/4B) moves wrela-spec to tooling/wrela-spec while
+                        # crates/wrela-serve remains transitional until Wave 5 (PR-5A) replaces
+                        # it with isolated runtime/wrela-serve-core.
+                        allow_transitional_serve_spec = (
+                            not rule.require_serve_core_isolated
+                            and pkg_name == "wrela-serve"
+                            and manifest_rel.startswith("crates/")
+                            and dep_name == "wrela-spec"
                         )
+                        if not allow_transitional_serve_spec:
+                            _add_violation(
+                                violations,
+                                "tier_dep_boundary",
+                                f"Tier 1 crate '{pkg_name}' illegally depends on {dep_tier} crate '{dep_name}'",
+                                manifest_rel,
+                            )
                     if rule.forbid_tier0_dep_on_spec and pkg_tier == "tier_0a" and dep_name == "wrela-spec":
                         _add_violation(
                             violations,
@@ -816,9 +1273,12 @@ def check_repo(repo_root: Path, phase: int) -> Dict[str, Any]:
             kid_code = strip_rust_comments(
                 kernel_id_path.read_text(encoding="utf-8"), strip_strings=False
             )
+            non_test_kid_code, core_fn_texts, core_const_texts = _extract_core_kernel_id_scope(
+                kid_code
+            )
             if rule.require_kernel_id_domain is not None:
                 want_lit = f'"{rule.require_kernel_id_domain}"'
-                if want_lit not in kid_code:
+                if want_lit not in non_test_kid_code:
                     _add_violation(
                         violations,
                         "kernel_id_domain",
@@ -826,7 +1286,13 @@ def check_repo(repo_root: Path, phase: int) -> Dict[str, Any]:
                         kid_rel,
                     )
             for excl_src in rule.excluded_from_kernel_id_src_dirs:
-                if f'"{excl_src}"' in kid_code:
+                quoted_dir = f'"{excl_src}"'
+                quoted_prefix = f'"{excl_src}/'
+                in_core_fn = any(quoted_dir in txt for txt in core_fn_texts)
+                in_core_const = any(
+                    quoted_dir in txt or quoted_prefix in txt for txt in core_const_texts
+                )
+                if in_core_fn or in_core_const:
                     _add_violation(
                         violations,
                         "kernel_id_exclusion",
@@ -980,6 +1446,126 @@ def _build_synthetic_phase1(root: Path) -> None:
     _write_file(root, "lean/ci/WrelaCI/All.lean", "import WrelaCore\n")
 
 
+def _build_synthetic_phase2(root: Path) -> None:
+    _build_synthetic_phase1(root)
+    _write_file(
+        root,
+        "Cargo.toml",
+        '[workspace]\nresolver = "2"\nmembers = [\n'
+        '  "crates/wrela-spec",\n'
+        '  "crates/wrela-gate",\n'
+        '  "crates/wrela-serve",\n'
+        '  "crates/wrela-cli",\n'
+        ']\n\n[workspace.lints.rust]\nunsafe_code = "forbid"\n',
+    )
+    _write_file(
+        root,
+        "crates/wrela-serve/Cargo.toml",
+        '[package]\nname = "wrela-serve"\nversion = "0.1.0"\nedition = "2024"\n'
+        '[dependencies]\nwrela-spec = { path = "../wrela-spec" }\n'
+        'wrela-gate = { path = "../wrela-gate" }\n[lints]\nworkspace = true\n',
+    )
+    _write_file(root, "crates/wrela-serve/src/lib.rs", "#![forbid(unsafe_code)]\npub fn serve() {}\n")
+    _write_file(
+        root,
+        "crates/wrela-gate/src/lib.rs",
+        "#![forbid(unsafe_code)]\npub mod kernel_id;\npub fn gate() -> u64 { wrela_spec::ok() }\n",
+    )
+    _write_file(
+        root,
+        "crates/wrela-gate/src/kernel_id.rs",
+        'pub const KERNEL_ID_DOMAIN: &str = "wrela.kernel_id.v4";\n'
+        'pub const FIXED_TCB_FILES: &[&str] = &["Cargo.toml", "crates/wrela-serve/Cargo.toml"];\n'
+        "pub fn compute_core_kernel_identity() -> &'static [&'static str] {\n"
+        '    &["lean/core", "crates/wrela-spec/src", "crates/wrela-gate/src", "crates/wrela-cli/src"]\n'
+        "}\n"
+        "pub fn runtime_identity_digest() -> &'static str {\n"
+        '    let _brace_str = "}";\n'
+        "    let _brace_chr = '}';\n"
+        '    let _brace_raw = r#"}"#;\n'
+        "    if true {\n"
+        '        let _nested = "{";\n'
+        "    }\n"
+        '    "crates/wrela-serve/src"\n'
+        "}\n"
+        "#[cfg(test)]\n"
+        "mod tests {\n"
+        "    #[test]\n"
+        "    fn serve_is_excluded() {\n"
+        '        let _ = "crates/wrela-serve/src";\n'
+        "    }\n"
+        "}\n",
+    )
+
+
+def _build_synthetic_phase4(root: Path) -> None:
+    _write_file(root, "verify.sh", "#!/usr/bin/env bash\nexit 0\n")
+    _write_file(root, "scripts/run_guarded.sh", "#!/usr/bin/env bash\nexit 0\n")
+    _write_file(root, "tooling/wrela-intent/wrela_intent_solver.py", "#!/usr/bin/env python3\n")
+    _write_file(
+        root,
+        "lakefile.toml",
+        'name = "wrela"\nversion = "0.1.0"\n\n'
+        '[[lean_lib]]\nname = "WrelaCore"\nsrcDir = "lean/core"\n\n'
+        '[[lean_lib]]\nname = "WrelaTargets"\nsrcDir = "lean/targets"\n\n'
+        '[[lean_lib]]\nname = "WrelaCI"\nsrcDir = "lean/ci"\n',
+    )
+    _write_file(root, "lean/core/WrelaCore.lean", "import WrelaCore.Core.DataAndStreams\n")
+    _write_file(root, "lean/core/WrelaCore/Core/DataAndStreams.lean", "def streamOk : Nat := 1\n")
+    _write_file(root, "lean/targets/WrelaTargets/Isa/Quantum.lean", "def qOk : Nat := 1\n")
+    _write_file(root, "lean/ci/WrelaCI/All.lean", "import WrelaCore\n")
+    _write_file(
+        root,
+        "Cargo.toml",
+        '[workspace]\nresolver = "2"\nmembers = [\n'
+        '  "tcb/wrela-admit",\n'
+        '  "crates/wrela-serve",\n'
+        '  "tooling/wrela-spec",\n'
+        '  "tooling/wrela-cli",\n'
+        ']\n\n[workspace.lints.rust]\nunsafe_code = "forbid"\n',
+    )
+    _write_file(
+        root,
+        "tcb/wrela-admit/Cargo.toml",
+        '[package]\nname = "wrela-admit"\nversion = "0.1.0"\nedition = "2024"\n[lints]\nworkspace = true\n',
+    )
+    _write_file(root, "tcb/wrela-admit/src/lib.rs", "#![forbid(unsafe_code)]\npub mod kernel_id;\n")
+    _write_file(
+        root,
+        "tcb/wrela-admit/src/kernel_id.rs",
+        'pub const KERNEL_ID_DOMAIN: &str = "wrela.kernel_id.v4";\n'
+        'pub const CORE_TCB_FILES: &[&str] = &["Cargo.toml", "tcb/wrela-admit/Cargo.toml"];\n'
+        "pub fn compute_core_kernel_identity() -> &'static [&'static str] {\n"
+        '    &["lean/core", "tcb/wrela-admit/src"]\n'
+        "}\n"
+        "pub fn compute_runtime_identity() -> &'static str {\n"
+        '    "crates/wrela-serve/src"\n'
+        "}\n",
+    )
+    _write_file(
+        root,
+        "crates/wrela-serve/Cargo.toml",
+        '[package]\nname = "wrela-serve"\nversion = "0.1.0"\nedition = "2024"\n'
+        '[dependencies]\nwrela-admit = { path = "../../tcb/wrela-admit" }\n'
+        'wrela-spec = { path = "../../tooling/wrela-spec" }\n[lints]\nworkspace = true\n',
+    )
+    _write_file(root, "crates/wrela-serve/src/lib.rs", "#![forbid(unsafe_code)]\npub mod scrub;\npub fn serve() {}\n")
+    _write_file(root, "crates/wrela-serve/src/scrub.rs", "pub fn guard_secret() {}\n")
+    _write_file(
+        root,
+        "tooling/wrela-spec/Cargo.toml",
+        '[package]\nname = "wrela-spec"\nversion = "0.1.0"\nedition = "2024"\n[lints]\nworkspace = true\n',
+    )
+    _write_file(root, "tooling/wrela-spec/src/lib.rs", "#![forbid(unsafe_code)]\npub fn parse() {}\n")
+    _write_file(
+        root,
+        "tooling/wrela-cli/Cargo.toml",
+        '[package]\nname = "wrela-cli"\nversion = "0.1.0"\nedition = "2024"\n'
+        '[dependencies]\nwrela-spec = { path = "../wrela-spec" }\n[lints]\nworkspace = true\n',
+    )
+    _write_file(root, "tooling/wrela-cli/src/lib.rs", "#![forbid(unsafe_code)]\npub fn cli() {}\n")
+
+
 def _build_synthetic_phase5(root: Path) -> None:
     _write_file(root, "verify.sh", "#!/usr/bin/env bash\nexit 0\n")
     _write_file(root, "scripts/run_guarded.sh", "#!/usr/bin/env bash\nexit 0\n")
@@ -1014,7 +1600,14 @@ def _build_synthetic_phase5(root: Path) -> None:
     _write_file(
         root,
         "tcb/wrela-admit/src/kernel_id.rs",
-        'pub const KERNEL_ID_DOMAIN: &str = "wrela.kernel_id.v4";\n',
+        'pub const KERNEL_ID_DOMAIN: &str = "wrela.kernel_id.v4";\n'
+        'pub const CORE_TCB_FILES: &[&str] = &["Cargo.toml", "tcb/wrela-admit/Cargo.toml"];\n'
+        "pub fn compute_core_kernel_identity() -> &'static [&'static str] {\n"
+        '    &["lean/core", "tcb/wrela-admit/src"]\n'
+        "}\n"
+        "pub fn runtime_identity_digest() -> &'static str {\n"
+        '    "runtime/wrela-serve-core/src"\n'
+        "}\n",
     )
     _write_file(
         root,
@@ -1058,12 +1651,20 @@ def run_self_test() -> int:
         else:
             print(f"  PASS [valid]   {name}")
 
-    def expect_fail(name: str, root: Path, args: Sequence[str], expected_rule: str) -> None:
+    def expect_fail(
+        name: str,
+        root: Path,
+        args: Sequence[str],
+        expected_rule: str,
+        also_rules: Sequence[str] = (),
+    ) -> None:
         rc, payload = _run_cli_on(root, args)
         rules = {v["rule"] for v in payload.get("violations", [])}
-        if rc == 0 or payload.get("ok") or expected_rule not in rules:
+        wanted = (expected_rule, *also_rules)
+        missing = [r for r in wanted if r not in rules]
+        if rc == 0 or payload.get("ok") or missing:
             failures.append(
-                f"{name}: expected rc!=0 with rule '{expected_rule}', got rc={rc} rules={sorted(rules)}"
+                f"{name}: expected rc!=0 with rules {list(wanted)}, got rc={rc} rules={sorted(rules)}"
             )
         else:
             print(f"  PASS [reject]  {name} (rc={rc}, rule={expected_rule})")
@@ -1165,11 +1766,121 @@ def run_self_test() -> int:
         )
         expect_fail("external_crates_io_dep", root, ["--phase", "0"], "forbid_external_crates")
 
-    # 8. Valid Phase 5 (--strict) fixture + private comparator check
+    # 8. Phase 2 kernel_id_exclusion scoping (runtime_identity_digest & #[cfg(test)] allowed;
+    #    core_kernel_id hashing crates/wrela-serve/src still rejected fail-closed)
+    with tempfile.TemporaryDirectory(prefix="tcb_selftest_p2_kid_") as td:
+        root = Path(td)
+        _build_synthetic_phase2(root)
+        expect_pass("valid_phase2_runtime_digest_coexists", root, ["--phase", "2"])
+        _write_file(
+            root,
+            "crates/wrela-gate/src/kernel_id.rs",
+            'pub const KERNEL_ID_DOMAIN: &str = "wrela.kernel_id.v4";\n'
+            'pub const FIXED_TCB_FILES: &[&str] = &["Cargo.toml"];\n'
+            "pub fn compute_core_kernel_identity() -> &'static [&'static str] {\n"
+            '    &["lean/core", "crates/wrela-gate/src", "crates/wrela-serve/src"]\n'
+            "}\n"
+            "pub fn runtime_identity_digest() -> &'static str {\n"
+            '    "crates/wrela-serve/src"\n'
+            "}\n",
+        )
+        expect_fail("phase2_core_kernel_id_hashes_serve", root, ["--phase", "2"], "kernel_id_exclusion")
+        _write_file(
+            root,
+            "crates/wrela-gate/src/kernel_id.rs",
+            'pub const KERNEL_ID_DOMAIN: &str = "wrela.kernel_id.v4";\n'
+            'pub const FIXED_TCB_FILES: &[&str] = &["Cargo.toml", "crates/wrela-serve/src/lib.rs"];\n'
+            "pub fn compute_core_kernel_identity() -> &'static [&'static str] {\n"
+            '    &["lean/core", "crates/wrela-gate/src"]\n'
+            "}\n",
+        )
+        expect_fail(
+            "phase2_fixed_tcb_files_includes_serve_src", root, ["--phase", "2"], "kernel_id_exclusion"
+        )
+
+    # 9. Phase 4 transitional crates/wrela-serve -> tooling/wrela-spec allowed, while
+    #    crates/wrela-serve -> other tier_2a and tcb/wrela-admit -> tooling/wrela-spec fail
+    with tempfile.TemporaryDirectory(prefix="tcb_selftest_p4_") as td:
+        root = Path(td)
+        _build_synthetic_phase4(root)
+        expect_pass("valid_phase4_serve_depends_on_spec", root, ["--phase", "4"])
+        _write_file(
+            root,
+            "crates/wrela-serve/Cargo.toml",
+            '[package]\nname = "wrela-serve"\nversion = "0.1.0"\nedition = "2024"\n'
+            '[dependencies]\nwrela-admit = { path = "../../tcb/wrela-admit" }\n'
+            'wrela-spec = { path = "../../tooling/wrela-spec" }\n'
+            'wrela-cli = { path = "../../tooling/wrela-cli" }\n[lints]\nworkspace = true\n',
+        )
+        expect_fail("phase4_serve_depends_on_cli", root, ["--phase", "4"], "tier_dep_boundary")
+        _write_file(
+            root,
+            "crates/wrela-serve/Cargo.toml",
+            '[package]\nname = "wrela-serve"\nversion = "0.1.0"\nedition = "2024"\n'
+            '[dependencies]\nwrela-admit = { path = "../../tcb/wrela-admit" }\n'
+            'wrela-spec = { path = "../../tooling/wrela-spec" }\n[lints]\nworkspace = true\n',
+        )
+        _write_file(
+            root,
+            "tcb/wrela-admit/Cargo.toml",
+            '[package]\nname = "wrela-admit"\nversion = "0.1.0"\nedition = "2024"\n'
+            '[dependencies]\nwrela-spec = { path = "../../tooling/wrela-spec" }\n[lints]\nworkspace = true\n',
+        )
+        expect_fail(
+            "phase4_admit_depends_on_spec",
+            root,
+            ["--phase", "4"],
+            "tier_dep_boundary",
+            also_rules=("tier0_no_spec_dep",),
+        )
+
+    # 10. Valid Phase 5 (--strict) fixture + serve-core isolation + kernel_id exclusion + private comparator
     with tempfile.TemporaryDirectory(prefix="tcb_selftest_p5_") as td:
         root = Path(td)
         _build_synthetic_phase5(root)
         expect_pass("valid_phase5_strict_fixture", root, ["--strict"])
+        _write_file(
+            root,
+            "runtime/wrela-serve-core/Cargo.toml",
+            '[package]\nname = "wrela-serve-core"\nversion = "0.1.0"\nedition = "2024"\n'
+            '[dependencies]\nwrela-admit = { path = "../../tcb/wrela-admit" }\n'
+            'wrela-spec = { path = "../../tooling/wrela-spec" }\n[lints]\nworkspace = true\n',
+        )
+        expect_fail(
+            "phase5_serve_core_depends_on_spec",
+            root,
+            ["--phase", "5"],
+            "tier_dep_boundary",
+            also_rules=("serve_core_isolation",),
+        )
+        _write_file(
+            root,
+            "runtime/wrela-serve-core/Cargo.toml",
+            '[package]\nname = "wrela-serve-core"\nversion = "0.1.0"\nedition = "2024"\n'
+            '[dependencies]\nwrela-admit = { path = "../../tcb/wrela-admit" }\n[lints]\nworkspace = true\n',
+        )
+        _write_file(
+            root,
+            "tcb/wrela-admit/src/kernel_id.rs",
+            'pub const KERNEL_ID_DOMAIN: &str = "wrela.kernel_id.v4";\n'
+            "pub fn compute_core_kernel_identity() -> &'static [&'static str] {\n"
+            '    &["lean/core", "tcb/wrela-admit/src", "runtime/wrela-serve-core/src"]\n'
+            "}\n",
+        )
+        expect_fail(
+            "phase5_core_kernel_id_hashes_serve_core", root, ["--strict"], "kernel_id_exclusion"
+        )
+        _write_file(
+            root,
+            "tcb/wrela-admit/src/kernel_id.rs",
+            'pub const KERNEL_ID_DOMAIN: &str = "wrela.kernel_id.v4";\n'
+            "pub fn compute_core_kernel_identity() -> &'static [&'static str] {\n"
+            '    &["lean/core", "tcb/wrela-admit/src"]\n'
+            "}\n"
+            "pub fn runtime_identity_digest() -> &'static str {\n"
+            '    "runtime/wrela-serve-core/src"\n'
+            "}\n",
+        )
         _write_file(
             root,
             "tcb/wrela-admit/src/lib.rs",
