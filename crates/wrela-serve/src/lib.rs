@@ -36,9 +36,13 @@ pub use adapters::{
 };
 pub use outbox::{
     ExclusiveFileLock, OutboxEntry, OutboxWal, PersistedShadowState, ShadowStateFile,
-    advisory_lock_path, atomic_write_private, outbox_wal_path, shadow_state_path,
+    advisory_lock_path, atomic_write_private, atomic_write_private_pair,
+    atomic_write_private_unsynced, outbox_wal_path, shadow_state_path,
 };
-pub use scrub::{REDACTED_SECRET_MARKER, SecretScrubber, parse_secret_fields_csv};
+pub use scrub::{
+    OpaqueSecretBlob, PUBLIC_OUT_BASE, PublicOutSlice, REDACTED_SECRET_MARKER, SECRET_STATE_BASE,
+    SecretScrubber, ServeRunRegions, parse_secret_fields_csv, secret_state_path,
+};
 pub use shadow::{
     CapturedEffect, CriticComparison, CriticContext, EffectSequenceDiff, FnCritic,
     PrimaryExecutionSnapshot, SHADOW_CAPTURE_ONLY_MODE, SHADOW_QUEUE_CAPACITY, ShadowArg,
@@ -73,7 +77,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use wrela_admit::cas::{CasStore, reject_path_overlapping_cas};
-use wrela_admit::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_binary};
+use wrela_admit::elf::{
+    EffectRecord, ElfMode, VerifiedRunOutput, run_ext_machine_qemu, run_verified_binary,
+};
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::CoreKernelId;
 
@@ -639,8 +645,7 @@ fn validate_field_type_bounds(
         let Some(&w) = state.get(field.offset) else {
             continue;
         };
-        let is_secret = scrubber.is_secret_word(word_offset.saturating_add(field.offset))
-            || scrubber.is_secret_field_name(&field.name);
+        let is_secret = scrubber.is_secret_word(word_offset.saturating_add(field.offset));
         match field.ty {
             Type::Bitset { width } if width < 64 && (w >> width) != 0 => {
                 if is_secret {
@@ -907,21 +912,92 @@ pub struct DispatchedEffect {
     pub tag: u64,
     pub port: String,
     pub args: Vec<u64>,
+    pub secret_arg_mask: u8,
 }
 
 impl DispatchedEffect {
-    pub fn to_json(&self) -> JsonValue {
-        self.to_json_scrubbed(&SecretScrubber::new())
-    }
-
-    pub fn to_json_scrubbed(&self, scrubber: &SecretScrubber) -> JsonValue {
-        scrubber.scrub_json(&JsonValue::object(vec![
+    /// Raw serialization strictly for private `0600` `OutboxWal` crash recovery.
+    pub(crate) fn to_wal_json(&self) -> JsonValue {
+        let mut fields = vec![
             ("seq", JsonValue::Uint(self.seq)),
             ("index", JsonValue::from(self.index)),
             ("tag", JsonValue::Uint(self.tag)),
             ("port", JsonValue::from(self.port.as_str())),
-            ("args", scrubber.scrub_effect_args(&self.port, &self.args)),
-        ]))
+            (
+                "args",
+                JsonValue::Array(self.args.iter().copied().map(JsonValue::Uint).collect()),
+            ),
+        ];
+        if self.secret_arg_mask != 0 {
+            fields.push(("secret_arg_mask", JsonValue::Uint(u64::from(self.secret_arg_mask))));
+        }
+        JsonValue::object(fields)
+    }
+
+    pub fn redacted_public_copy(&self, mask: u8) -> Self {
+        let combined = self.secret_arg_mask | mask;
+        let args = self
+            .args
+            .iter()
+            .enumerate()
+            .map(|(i, &a)| if i < 8 && ((combined >> i) & 1) != 0 { 0 } else { a })
+            .collect();
+        Self {
+            seq: self.seq,
+            index: self.index,
+            tag: self.tag,
+            port: self.port.clone(),
+            args,
+            secret_arg_mask: combined,
+        }
+    }
+
+    pub fn to_json(&self) -> JsonValue {
+        let args = JsonValue::Array(
+            self.args
+                .iter()
+                .enumerate()
+                .map(|(i, &a)| {
+                    if i < 8 && ((self.secret_arg_mask >> i) & 1) != 0 {
+                        JsonValue::from(REDACTED_SECRET_MARKER)
+                    } else {
+                        JsonValue::Uint(a)
+                    }
+                })
+                .collect(),
+        );
+        JsonValue::object(vec![
+            ("seq", JsonValue::Uint(self.seq)),
+            ("index", JsonValue::from(self.index)),
+            ("tag", JsonValue::Uint(self.tag)),
+            ("port", JsonValue::from(self.port.as_str())),
+            ("args", args),
+        ])
+    }
+
+    pub fn to_json_scrubbed(&self, scrubber: &SecretScrubber) -> JsonValue {
+        let args = JsonValue::Array(
+            self.args
+                .iter()
+                .enumerate()
+                .map(|(i, &a)| {
+                    if (i < 8 && ((self.secret_arg_mask >> i) & 1) != 0)
+                        || scrubber.is_secret_effect_arg(&self.port, i)
+                    {
+                        JsonValue::from(REDACTED_SECRET_MARKER)
+                    } else {
+                        JsonValue::Uint(a)
+                    }
+                })
+                .collect(),
+        );
+        JsonValue::object(vec![
+            ("seq", JsonValue::Uint(self.seq)),
+            ("index", JsonValue::from(self.index)),
+            ("tag", JsonValue::Uint(self.tag)),
+            ("port", JsonValue::from(self.port.as_str())),
+            ("args", args),
+        ])
     }
 }
 
@@ -930,6 +1006,7 @@ impl DispatchedEffect {
 pub enum EventOutcome {
     Accepted {
         reply: u64,
+        reply_redacted: bool,
         durable_seq: u64,
         effects: Vec<DispatchedEffect>,
     },
@@ -938,6 +1015,7 @@ pub enum EventOutcome {
     /// Returned instead of `Err` so a committed transaction is NEVER misreported as a pre-commit error.
     CommittedOutboxPending {
         reply: u64,
+        reply_redacted: bool,
         durable_seq: u64,
         effects: Vec<DispatchedEffect>,
         dispatched_effects: Vec<DispatchedEffect>,
@@ -959,13 +1037,19 @@ impl EventOutcome {
         match self {
             Self::Accepted {
                 reply,
+                reply_redacted,
                 durable_seq,
                 effects,
             } => {
                 let effs: Vec<JsonValue> = effects.iter().map(DispatchedEffect::to_json).collect();
+                let reply_val = if *reply_redacted {
+                    JsonValue::from(REDACTED_SECRET_MARKER)
+                } else {
+                    JsonValue::Uint(*reply)
+                };
                 JsonValue::object(vec![
                     ("status", JsonValue::from("ok")),
-                    ("reply", JsonValue::Uint(*reply)),
+                    ("reply", reply_val),
                     ("durable_seq", JsonValue::Uint(*durable_seq)),
                     ("effects", JsonValue::Array(effs.clone())),
                     ("dispatched_effects", JsonValue::Array(effs)),
@@ -973,6 +1057,7 @@ impl EventOutcome {
             }
             Self::CommittedOutboxPending {
                 reply,
+                reply_redacted,
                 durable_seq,
                 effects,
                 dispatched_effects,
@@ -984,6 +1069,11 @@ impl EventOutcome {
                     .iter()
                     .map(DispatchedEffect::to_json)
                     .collect();
+                let reply_val = if *reply_redacted {
+                    JsonValue::from(REDACTED_SECRET_MARKER)
+                } else {
+                    JsonValue::Uint(*reply)
+                };
                 JsonValue::object(vec![
                     ("status", JsonValue::from("committed_outbox_pending")),
                     ("committed", JsonValue::Bool(true)),
@@ -993,7 +1083,7 @@ impl EventOutcome {
                         "pending_outbox_entries",
                         JsonValue::from(*pending_outbox_entries),
                     ),
-                    ("reply", JsonValue::Uint(*reply)),
+                    ("reply", reply_val),
                     ("durable_seq", JsonValue::Uint(*durable_seq)),
                     ("effects", JsonValue::Array(effs)),
                     ("dispatched_effects", JsonValue::Array(disp)),
@@ -1114,12 +1204,9 @@ impl ServeSummary {
             ),
         ];
         if let Some(resps) = responses {
-            fields.push((
-                "responses",
-                JsonValue::Array(resps.iter().map(|r| effective.scrub_json(r)).collect()),
-            ));
+            fields.push(("responses", JsonValue::Array(resps.to_vec())));
         }
-        effective.scrub_json(&JsonValue::object(fields))
+        JsonValue::object(fields)
     }
 }
 
@@ -1305,6 +1392,9 @@ pub struct ServeRuntime {
     telemetry_errors: u64,
     last_telemetry_error: Option<String>,
     scrubber: SecretScrubber,
+    abi_secret_indices: Vec<usize>,
+    regions: ServeRunRegions,
+    secret_state_file: Option<PathBuf>,
     shadows: ShadowRuntime,
     shadow_worker: Option<AsyncShadowWorker>,
     shadow_queue_capacity: usize,
@@ -1469,26 +1559,37 @@ impl ServeRuntime {
             None => None,
         };
 
-        // Build primary secret scrubber BEFORE state domain validation so error diagnostics
-        // never print raw Core #3 secret words. Auto-populates from verified CAS `spec_digest`
-        // source, optional explicit `primary_source`, `CheckedSpec` AST/`v3_meta`/`arg_map`,
-        // lowered `WExpr` taint propagation, and built-in secret state field names.
+        // Build ABI secrecy guard purely from typed `CheckedSpec` metadata + `--secret-fields`
+        // (zero `.wrela` source parsing and zero regex JSON scrubbing at runtime).
         let mut scrubber = options.secret_scrubber;
-        let cas_source = verified
-            .receipt
-            .body
-            .spec_digest
-            .and_then(|dig| cas.get_verified_object(dig).ok())
-            .and_then(|bytes| String::from_utf8(bytes).ok());
-        scrubber.add_from_checked_spec(&checked, cas_source.as_deref());
-        if let Some(ref src) = options.primary_source {
-            scrubber.add_from_checked_spec(&checked, Some(src.as_str()));
-        }
+        scrubber.add_from_checked_spec(&checked, None);
 
         let fields = checked.state_fields();
         let state_word_count = checked.lowered.state_word_count();
+        let abi_secret_indices = checked.secret_word_indices().to_vec();
+        let all_secret_indices = scrubber.secret_word_indices();
+        let (secret_state_file, secret_state_persistent) = if let Some(ref sf) = config.state_file {
+            if !all_secret_indices.is_empty() {
+                let sp = secret_state_path(sf);
+                let _ = validate_serve_file_path(&sp, "SECRET_STATE_BASE file", cas_root)?;
+                (Some(sp), true)
+            } else {
+                (None, false)
+            }
+        } else if !all_secret_indices.is_empty() {
+            match config.out_log.as_deref().or(config.telemetry_dir.as_deref()) {
+                Some(base) => {
+                    let sp = secret_state_path(base);
+                    let _ = validate_serve_file_path(&sp, "SECRET_STATE_BASE file", cas_root)?;
+                    (Some(sp), false)
+                }
+                None => (None, false),
+            }
+        } else {
+            (None, false)
+        };
 
-        let (state, seq, need_initial_persist, restarted_from_state_file) =
+        let (regions, state, seq, need_initial_persist, restarted_from_state_file) =
             match (config.state_file.as_ref(), &validated_state_file) {
                 (Some(sf), Some((_, true))) => {
                     if config.init_state.is_some() {
@@ -1498,12 +1599,30 @@ impl ServeRuntime {
                         ));
                     }
                     let loaded = DurableStateFile::load_and_verify(sf, checked.behavior_id)?;
-                    let restored = reconstruct_state_from_durable(&loaded.durable_words, fields)?;
+                    let mut restored = reconstruct_state_from_durable(&loaded.durable_words, fields)?;
+                    if !all_secret_indices.is_empty()
+                        && let Some(ref sp) = secret_state_file
+                        && sp.exists()
+                    {
+                        let blob =
+                            OpaqueSecretBlob::load_private_0600(sp, all_secret_indices.len())?;
+                        blob.copy_into_in_base(&mut restored, &all_secret_indices)?;
+                        let defaults = default_init_state(fields);
+                        for f in fields {
+                            if f.durability == Durability::Ephemeral {
+                                restored[f.offset..f.offset + f.word_count]
+                                    .copy_from_slice(&defaults[f.offset..f.offset + f.word_count]);
+                            }
+                        }
+                    }
                     validate_state_domain_with_scrubber(&checked.lowered, &restored, &scrubber)?;
-                    (restored, loaded.seq, false, true)
+                    let regs = ServeRunRegions::split_state(&restored, &all_secret_indices);
+                    restored.fill(0);
+                    let masked = regs.public_state_masked(state_word_count, &all_secret_indices);
+                    (regs, masked, loaded.seq, false, true)
                 }
                 (Some(_), Some((_, false))) => {
-                    let init = match config.init_state {
+                    let mut init = match config.init_state {
                         Some(v) => {
                             if v.len() != state_word_count {
                                 return Err(format!(
@@ -1516,10 +1635,13 @@ impl ServeRuntime {
                         None => default_init_state(fields),
                     };
                     validate_state_domain_with_scrubber(&checked.lowered, &init, &scrubber)?;
-                    (init, 0, true, false)
+                    let regs = ServeRunRegions::split_state(&init, &all_secret_indices);
+                    init.fill(0);
+                    let masked = regs.public_state_masked(state_word_count, &all_secret_indices);
+                    (regs, masked, 0, true, false)
                 }
                 (None, None) => {
-                    let init = match config.init_state {
+                    let mut init = match config.init_state {
                         Some(v) => {
                             if v.len() != state_word_count {
                                 return Err(format!(
@@ -1532,7 +1654,10 @@ impl ServeRuntime {
                         None => default_init_state(fields),
                     };
                     validate_state_domain_with_scrubber(&checked.lowered, &init, &scrubber)?;
-                    (init, 0, false, false)
+                    let regs = ServeRunRegions::split_state(&init, &all_secret_indices);
+                    init.fill(0);
+                    let masked = regs.public_state_masked(state_word_count, &all_secret_indices);
+                    (regs, masked, 0, false, false)
                 }
                 _ => unreachable!("validated_state_file mirrors config.state_file"),
             };
@@ -1625,6 +1750,12 @@ impl ServeRuntime {
         } else {
             None
         };
+
+        if let Some(ref sp) = secret_state_file
+            && (need_initial_persist || !secret_state_persistent || !sp.exists())
+        {
+            regions.secret_state.save_private_0600(sp)?;
+        }
 
         if need_initial_persist
             && let Some(ref sf) = config.state_file
@@ -1719,6 +1850,9 @@ impl ServeRuntime {
             telemetry_errors: 0,
             last_telemetry_error: None,
             scrubber,
+            abi_secret_indices,
+            regions,
+            secret_state_file,
             shadows,
             shadow_worker,
             shadow_queue_capacity: SHADOW_QUEUE_CAPACITY,
@@ -1760,6 +1894,14 @@ impl ServeRuntime {
 
     pub fn secret_scrubber(&self) -> &SecretScrubber {
         &self.scrubber
+    }
+
+    pub fn regions(&self) -> &ServeRunRegions {
+        &self.regions
+    }
+
+    pub fn secret_state_file(&self) -> Option<&Path> {
+        self.secret_state_file.as_deref()
     }
 
     pub fn shadow_runtime(&self) -> &ShadowRuntime {
@@ -2078,6 +2220,26 @@ impl ServeRuntime {
 
     /// Updates the Core #3 `SecretScrubber` applied before every telemetry serialization/export.
     pub fn set_secret_scrubber(&mut self, scrubber: SecretScrubber) -> Result<(), String> {
+        let total = self.checked.lowered.state_word_count();
+        let old_idx = self.scrubber.secret_word_indices();
+        let mut full = self.regions.assemble_in_base(total, &old_idx)?;
+        let new_idx = scrubber.secret_word_indices();
+        self.regions = ServeRunRegions::split_state(&full, &new_idx);
+        full.fill(0);
+        self.state = self.regions.public_state_masked(total, &new_idx);
+        if self.secret_state_file.is_none() && !new_idx.is_empty() {
+            let base = self
+                .state_file
+                .as_deref()
+                .or(self.out_log.as_deref())
+                .or(self.telemetry_dir.as_deref());
+            if let Some(b) = base {
+                let sp = secret_state_path(b);
+                let _ = validate_serve_file_path(&sp, "SECRET_STATE_BASE file", &self.cas_root)?;
+                self.regions.secret_state.save_private_0600(&sp)?;
+                self.secret_state_file = Some(sp);
+            }
+        }
         self.scrubber = scrubber.clone();
         self.adapters.set_scrubber(scrubber.clone());
         if let Some(ref mut tel) = self.telemetry {
@@ -2357,24 +2519,58 @@ impl ServeRuntime {
         let pre_state = self.state.clone();
         let out_words = self.checked.lowered.state_word_count();
         let max_effects = self.checked.max_effects() as usize;
+        let all_secret_indices = self.scrubber.secret_word_indices();
 
+        let mut in_words = self.regions.assemble_in_base(out_words, &all_secret_indices)?;
         let exec_start = Instant::now();
-        let run_out = run_verified_binary(
-            &self.words,
-            &pre_state,
-            ElfMode::Machine {
-                cmd,
-                args,
-                out_words,
-                max_effects,
-            },
-        )
-        .map_err(|e| format!("verified binary execution failed: {e}"))?;
+        let (out_status, out_reply, next_regions, out_effects) =
+            if !self.abi_secret_indices.is_empty() {
+                let pub_words = out_words.saturating_sub(self.abi_secret_indices.len());
+                let res = run_ext_machine_qemu(
+                    &self.words,
+                    &in_words,
+                    cmd,
+                    args,
+                    pub_words,
+                    self.abi_secret_indices.len(),
+                    max_effects,
+                    None,
+                    false,
+                );
+                in_words.fill(0);
+                let ext = res.map_err(|e| format!("verified binary execution failed: {e}"))?;
+                let regs = ServeRunRegions::from_abi_split(
+                    PublicOutSlice::new(ext.public_out),
+                    OpaqueSecretBlob::from_raw_bytes(ext.secret_state_bytes),
+                    out_words,
+                    &self.abi_secret_indices,
+                    &all_secret_indices,
+                )?;
+                (ext.status, ext.reply, regs, ext.effects)
+            } else {
+                let res = run_verified_binary(
+                    &self.words,
+                    &in_words,
+                    ElfMode::Machine {
+                        cmd,
+                        args,
+                        out_words,
+                        max_effects,
+                    },
+                );
+                in_words.fill(0);
+                let VerifiedRunOutput::Machine(mut out) =
+                    res.map_err(|e| format!("verified binary execution failed: {e}"))?
+                else {
+                    unreachable!("Machine mode always yields Machine output");
+                };
+                let regs = ServeRunRegions::split_state(&out.post_state, &all_secret_indices);
+                if !all_secret_indices.is_empty() {
+                    out.post_state.fill(0);
+                }
+                (out.status, out.reply, regs, out.effects)
+            };
         let primary_exec_us = exec_start.elapsed().as_micros() as u64;
-
-        let VerifiedRunOutput::Machine(out) = run_out else {
-            unreachable!("Machine mode always yields Machine output");
-        };
 
         self.total_events += 1;
         let event_seq = self.total_events;
@@ -2397,18 +2593,20 @@ impl ServeRuntime {
         });
 
         // 1. Rejected transition (`status != 0`): assert atomic snapshot & zero effects, fail closed!
-        if out.status != 0 {
-            if !out.effects.is_empty() {
+        if out_status != 0 {
+            if !out_effects.is_empty() {
                 return Err(format!(
                     "CONSTITUTIONAL VIOLATION: rejected command (status={}) emitted {} effect(s)",
-                    out.status,
-                    out.effects.len()
+                    out_status,
+                    out_effects.len()
                 ));
             }
-            if out.post_state != pre_state {
+            if next_regions.public_out != self.regions.public_out
+                || !next_regions.secret_state.ct_eq(&self.regions.secret_state)
+            {
                 return Err(format!(
                     "CONSTITUTIONAL VIOLATION: rejected command (status={}) mutated state",
-                    out.status
+                    out_status
                 ));
             }
             self.rejected_events += 1;
@@ -2427,7 +2625,7 @@ impl ServeRuntime {
                 explicit_entropy_seed,
                 pre_state: &pre_state,
                 primary_decision: "reject",
-                primary_status: out.status,
+                primary_status: out_status,
                 primary_reply: 0,
                 primary_effects: Vec::new(),
                 primary_exec_us,
@@ -2443,8 +2641,8 @@ impl ServeRuntime {
         //     checking capability allowlists so an unknown effect tag is never masked by an
         //     earlier capability denial.
         let effect_decls = self.checked.effect_decls();
-        let mut resolved_ports: Vec<&EffectMeta> = Vec::with_capacity(out.effects.len());
-        for rec in &out.effects {
+        let mut resolved_ports: Vec<&EffectMeta> = Vec::with_capacity(out_effects.len());
+        for rec in &out_effects {
             let port = effect_decls
                 .iter()
                 .find(|d| d.tag == rec.tag)
@@ -2459,7 +2657,7 @@ impl ServeRuntime {
         }
 
         // 2b. Pass 2: enforce capability allowlist for every resolved effect port.
-        for (rec, port) in out.effects.iter().zip(resolved_ports.iter()) {
+        for (rec, port) in out_effects.iter().zip(resolved_ports.iter()) {
             if let Err(reason) = self.manifest.check_effect(port, rec) {
                 // Capability denied: DO NOT persist post_state and DO NOT dispatch ANY effects!
                 self.capability_denials += 1;
@@ -2480,7 +2678,7 @@ impl ServeRuntime {
                     explicit_entropy_seed,
                     pre_state: &pre_state,
                     primary_decision: "capability_denied",
-                    primary_status: out.status,
+                    primary_status: out_status,
                     primary_reply: 0,
                     primary_effects: Vec::new(),
                     primary_exec_us,
@@ -2496,16 +2694,18 @@ impl ServeRuntime {
         // 2c. Pass 2b: adapter dry-run preflight across ALL effects BEFORE seq increment,
         //     durable commit, or dispatching ANY external effect.
         let preflight_seq = self.seq.saturating_add(1);
-        let mut preflight_effects = Vec::with_capacity(out.effects.len());
-        for (idx, (rec, port)) in out.effects.iter().zip(resolved_ports.iter()).enumerate() {
+        let mut preflight_effects = Vec::with_capacity(out_effects.len());
+        for (idx, (rec, port)) in out_effects.iter().zip(resolved_ports.iter()).enumerate() {
             let raw_args = [rec.arg0, rec.arg1, rec.arg2];
             let arity = port.arity.min(3);
+            let secret_arg_mask = self.scrubber.effect_secret_arg_mask(&port.name, arity);
             preflight_effects.push(DispatchedEffect {
                 seq: preflight_seq,
                 index: idx,
                 tag: rec.tag,
                 port: port.name.clone(),
                 args: raw_args[..arity].to_vec(),
+                secret_arg_mask,
             });
         }
         if let Err((denied_effect, reason)) = self
@@ -2530,7 +2730,7 @@ impl ServeRuntime {
                 explicit_entropy_seed,
                 pre_state: &pre_state,
                 primary_decision: "capability_denied",
-                primary_status: out.status,
+                primary_status: out_status,
                 primary_reply: 0,
                 primary_effects: Vec::new(),
                 primary_exec_us,
@@ -2582,30 +2782,94 @@ impl ServeRuntime {
             }
         }
 
-        // 3b. `durable_on_ack`: Atomically persist durable words (`0600` + fsync + rename + dir_fsync)!
-        let fsync_us = if let Some(ref sf) = self.state_file {
-            let fsync_start = Instant::now();
-            let snapshot = DurableStateFile {
-                schema_version: 1,
-                behavior_id: self.checked.behavior_id,
-                seq: next_seq,
-                durable_words: extract_durable_words(&out.post_state, self.checked.state_fields()),
-            };
-            if let Err(err) = snapshot.save_atomic(sf) {
-                if needs_outbox_entry && let Some(wal) = self.outbox_wal.as_mut() {
-                    wal.remove_seq(next_seq);
+        // 3b. `durable_on_ack`: Atomically persist opaque `SECRET_STATE_BASE` (`0600`) and
+        //     masked public durable words (`0600` + fsync + rename + dir_fsync)!
+        let next_masked_state = next_regions.public_state_masked(out_words, &all_secret_indices);
+        let fsync_start = Instant::now();
+        let mut did_fsync = false;
+        let secret_unchanged = next_regions.secret_state.ct_eq(&self.regions.secret_state);
+        match (self.state_file.as_ref(), self.secret_state_file.as_ref()) {
+            (Some(sf), Some(sp)) if !next_regions.secret_state.is_empty() => {
+                let snapshot = DurableStateFile {
+                    schema_version: 1,
+                    behavior_id: self.checked.behavior_id,
+                    seq: next_seq,
+                    durable_words: extract_durable_words(
+                        &next_masked_state,
+                        self.checked.state_fields(),
+                    ),
+                };
+                let res = if secret_unchanged && sp.exists() {
+                    snapshot.save_atomic(sf)
+                } else {
+                    let state_bytes = snapshot.to_json().to_pretty_string().into_bytes();
+                    atomic_write_private_pair(
+                        sp,
+                        next_regions.secret_state.raw_bytes(),
+                        sf,
+                        &state_bytes,
+                    )
+                    .map_err(|e| format!("atomic state/secret persistence failed: {e}"))
+                };
+                if let Err(err) = res {
+                    if !self.regions.secret_state.is_empty() {
+                        let _ = self.regions.secret_state.save_private_0600(sp);
+                    }
+                    if needs_outbox_entry && let Some(wal) = self.outbox_wal.as_mut() {
+                        wal.remove_seq(next_seq);
+                    }
+                    return Err(err);
                 }
-                return Err(err);
+                did_fsync = true;
             }
+            (Some(sf), _) => {
+                let snapshot = DurableStateFile {
+                    schema_version: 1,
+                    behavior_id: self.checked.behavior_id,
+                    seq: next_seq,
+                    durable_words: extract_durable_words(
+                        &next_masked_state,
+                        self.checked.state_fields(),
+                    ),
+                };
+                if let Err(err) = snapshot.save_atomic(sf) {
+                    if needs_outbox_entry && let Some(wal) = self.outbox_wal.as_mut() {
+                        wal.remove_seq(next_seq);
+                    }
+                    return Err(err);
+                }
+                did_fsync = true;
+            }
+            (None, Some(sp)) if !next_regions.secret_state.is_empty() => {
+                if !secret_unchanged || !sp.exists() {
+                    let res = if needs_outbox_entry {
+                        did_fsync = true;
+                        next_regions.secret_state.save_private_0600(sp)
+                    } else {
+                        atomic_write_private_unsynced(sp, next_regions.secret_state.raw_bytes())
+                            .map_err(|e| format!("SECRET_STATE_BASE persist failed: {e}"))
+                    };
+                    if let Err(err) = res {
+                        if needs_outbox_entry && let Some(wal) = self.outbox_wal.as_mut() {
+                            wal.remove_seq(next_seq);
+                        }
+                        return Err(err);
+                    }
+                }
+            }
+            (None, _) => {}
+        }
+        let fsync_us = if did_fsync {
             fsync_start.elapsed().as_micros() as u64
         } else {
             0
         };
 
-        // 4. Commit in-memory state after durable persistence succeeds.
+        // 4. Commit in-memory regions after durable persistence succeeds.
         //    STRICT INVARIANT: from this line onward the transaction IS COMMITTED; post-commit
         //    outbox/adapter/log failures MUST NEVER convert this into `Err(...)` (pre-commit error)!
-        self.state = out.post_state;
+        self.regions = next_regions;
+        self.state = next_masked_state;
         self.seq = next_seq;
         self.accepted_events += 1;
 
@@ -2649,16 +2913,27 @@ impl ServeRuntime {
         }
 
         let total_us = event_start.elapsed().as_micros() as u64;
-        let captured_primary_effects = shadow::resolve_captured_effects(&self.checked, &out.effects);
+        let captured_primary_effects = shadow::resolve_captured_effects(&self.checked, &out_effects);
         let outbound_count = pending_effects.len() as u64;
+        let reply_is_secret = self.scrubber.is_secret_reply(cmd, &handler_name);
+        let public_reply = if reply_is_secret { 0 } else { out_reply };
+        let public_effects: Vec<DispatchedEffect> = pending_effects
+            .iter()
+            .map(|e| e.redacted_public_copy(e.secret_arg_mask))
+            .collect();
+        let public_dispatched: Vec<DispatchedEffect> = dispatched_for_this_tx
+            .iter()
+            .map(|e| e.redacted_public_copy(e.secret_arg_mask))
+            .collect();
         let (primary_decision, outcome) = match outbox_pending_warning {
             Some(warning) => (
                 "committed_outbox_pending",
                 EventOutcome::CommittedOutboxPending {
-                    reply: out.reply,
+                    reply: public_reply,
+                    reply_redacted: reply_is_secret,
                     durable_seq: self.seq,
-                    effects: pending_effects,
-                    dispatched_effects: dispatched_for_this_tx,
+                    effects: public_effects,
+                    dispatched_effects: public_dispatched,
                     pending_outbox_entries: self.pending_outbox_entries().len(),
                     warning,
                 },
@@ -2666,9 +2941,10 @@ impl ServeRuntime {
             None => (
                 "ok",
                 EventOutcome::Accepted {
-                    reply: out.reply,
+                    reply: public_reply,
+                    reply_redacted: reply_is_secret,
                     durable_seq: self.seq,
-                    effects: pending_effects,
+                    effects: public_effects,
                 },
             ),
         };
@@ -2686,8 +2962,8 @@ impl ServeRuntime {
             explicit_entropy_seed,
             pre_state: &pre_state,
             primary_decision,
-            primary_status: out.status,
-            primary_reply: out.reply,
+            primary_status: out_status,
+            primary_reply: public_reply,
             primary_effects: captured_primary_effects,
             primary_exec_us,
             total_latency_us: total_us,
@@ -3505,7 +3781,7 @@ fn build_content_addressed_replay_slice(
         ),
         ("post_state", scrubber.scrub_state_slice(post_state)),
     ]);
-    scrubber.scrub_json(&JsonValue::object(vec![
+    JsonValue::object(vec![
         ("schema_version", JsonValue::Uint(1)),
         ("spec_name", JsonValue::from(checked.name())),
         ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
@@ -3529,7 +3805,7 @@ fn build_content_addressed_replay_slice(
         ("diverged", JsonValue::Bool(any_diverged)),
         ("redacted_word_indices", JsonValue::Array(redacted_word_indices)),
         ("redacted_arg_indices", JsonValue::Array(redacted_arg_indices)),
-    ]))
+    ])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3551,7 +3827,7 @@ fn build_per_event_record(
     replay_digest: Option<&str>,
     scrubber: &SecretScrubber,
 ) -> JsonValue {
-    scrubber.scrub_json(&JsonValue::object(vec![
+    JsonValue::object(vec![
         ("schema_version", JsonValue::Uint(1)),
         ("run_id", JsonValue::from(run_id)),
         ("event_seq", JsonValue::Uint(event_seq)),
@@ -3580,7 +3856,7 @@ fn build_per_event_record(
                 None => JsonValue::Null,
             },
         ),
-    ]))
+    ])
 }
 
 struct ParsedEvent {

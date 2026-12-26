@@ -30,42 +30,44 @@ import WrelaCore.Constitution.ExtendedSpec
 open WrelaCore.Isa.Rv64
 open WrelaCore.Semantics
 open WrelaCore.Constitution
+open WrelaCore.Constitution.SpecBridge
 open WrelaCore.Constitution.ExtendedSpec
 open WrelaCore.Core.DataAndStreams
 open WrelaCore.Core.HyperProbReflect
 open WrelaCore.Core.RelationsAndOwnership
 
 def candidateWords : List (BitVec 32) :=
-  [ 0x00053383#32, 0x00853e03#32, 0x01053e83#32, 0x01853f03#32, 0x02053283#32, 0x02853303#32
+  [ 0x4001ccb7#32, 0x40020d37#32
+  , 0x00053383#32, 0x00853e03#32, 0x01053e83#32, 0x01853f03#32, 0x02053283#32, 0x02853303#32
   , 0x00060863#32, 0x00100a13#32, 0x09460e63#32, 0x1300006f#32
   , 0x12029663#32, 0x00400a13#32, 0x1346f263#32
   , 0x0006cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x00774ab3#32, 0x01fafab3#32, 0x0153c3b3#32
   , 0x0016cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x01c74ab3#32, 0x01fafab3#32, 0x015e4e33#32
   , 0x0026cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x01d74ab3#32, 0x01fafab3#32, 0x015eceb3#32
   , 0x0036cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x01e74ab3#32, 0x01fafab3#32, 0x015f4f33#32
-  , 0x00783023#32, 0x01c83423#32, 0x01d83823#32, 0x01e83c23#32, 0x02083023#32, 0x02083423#32
+  , 0x007d3023#32, 0x01cd3423#32, 0x01dd3823#32, 0x01ed3c23#32, 0x000cb023#32, 0x000cb423#32
   , 0x00000513#32, 0x00000593#32, 0x00000613#32, 0x00008067#32
   , 0x09428c63#32, 0x00038a13#32, 0x00000a93#32
   , 0x01ca3fb3#32, 0x41f00fb3#32, 0x01ca4b33#32, 0x01fb7b33#32, 0x016a4a33#32, 0x001acb93#32, 0x01fbfbb3#32, 0x017acab3#32
   , 0x01da3fb3#32, 0x41f00fb3#32, 0x01da4b33#32, 0x01fb7b33#32, 0x016a4a33#32, 0x002acb93#32, 0x01fbfbb3#32, 0x017acab3#32
   , 0x01ea3fb3#32, 0x41f00fb3#32, 0x01ea4b33#32, 0x01fb7b33#32, 0x016a4a33#32, 0x003acb93#32, 0x01fbfbb3#32, 0x017acab3#32
   , 0x00100c13#32
-  , 0x00783023#32, 0x01c83423#32, 0x01d83823#32, 0x01e83c23#32, 0x03883023#32, 0x03583423#32
+  , 0x007d3023#32, 0x01cd3423#32, 0x01dd3823#32, 0x01ed3c23#32, 0x018cb023#32, 0x015cb423#32
   , 0x00000513#32, 0x000a8593#32, 0x00000613#32, 0x00008067#32
-  , 0x00783023#32, 0x01c83423#32, 0x01d83823#32, 0x01e83c23#32, 0x02583023#32, 0x02683423#32
+  , 0x007d3023#32, 0x01cd3423#32, 0x01dd3823#32, 0x01ed3c23#32, 0x005cb023#32, 0x006cb423#32
   , 0x00100513#32, 0x00000593#32, 0x00000613#32, 0x00008067#32 ]
 
 def candidateCostBound : WrelaCore.Constitution.CostBound :=
-  { alu := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 31 }
+  { alu := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 33 }
     mem := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 12 }
     branch := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 4 }
     mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 } }
 
 theorem candidate_words_exact :
-candidateWords = [0x00053383#32, 0x00853e03#32, 0x01053e83#32, 0x01853f03#32, 0x02053283#32, 0x02853303#32, 0x00060863#32, 0x00100a13#32, 0x09460e63#32, 0x1300006f#32, 0x12029663#32, 0x00400a13#32, 0x1346f263#32, 0x0006cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x00774ab3#32, 0x01fafab3#32, 0x0153c3b3#32, 0x0016cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x01c74ab3#32, 0x01fafab3#32, 0x015e4e33#32, 0x0026cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x01d74ab3#32, 0x01fafab3#32, 0x015eceb3#32, 0x0036cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x01e74ab3#32, 0x01fafab3#32, 0x015f4f33#32, 0x00783023#32, 0x01c83423#32, 0x01d83823#32, 0x01e83c23#32, 0x02083023#32, 0x02083423#32, 0x00000513#32, 0x00000593#32, 0x00000613#32, 0x00008067#32, 0x09428c63#32, 0x00038a13#32, 0x00000a93#32, 0x01ca3fb3#32, 0x41f00fb3#32, 0x01ca4b33#32, 0x01fb7b33#32, 0x016a4a33#32, 0x001acb93#32, 0x01fbfbb3#32, 0x017acab3#32, 0x01da3fb3#32, 0x41f00fb3#32, 0x01da4b33#32, 0x01fb7b33#32, 0x016a4a33#32, 0x002acb93#32, 0x01fbfbb3#32, 0x017acab3#32, 0x01ea3fb3#32, 0x41f00fb3#32, 0x01ea4b33#32, 0x01fb7b33#32, 0x016a4a33#32, 0x003acb93#32, 0x01fbfbb3#32, 0x017acab3#32, 0x00100c13#32, 0x00783023#32, 0x01c83423#32, 0x01d83823#32, 0x01e83c23#32, 0x03883023#32, 0x03583423#32, 0x00000513#32, 0x000a8593#32, 0x00000613#32, 0x00008067#32, 0x00783023#32, 0x01c83423#32, 0x01d83823#32, 0x01e83c23#32, 0x02583023#32, 0x02683423#32, 0x00100513#32, 0x00000593#32, 0x00000613#32, 0x00008067#32] := rfl
+candidateWords = [0x4001ccb7#32, 0x40020d37#32, 0x00053383#32, 0x00853e03#32, 0x01053e83#32, 0x01853f03#32, 0x02053283#32, 0x02853303#32, 0x00060863#32, 0x00100a13#32, 0x09460e63#32, 0x1300006f#32, 0x12029663#32, 0x00400a13#32, 0x1346f263#32, 0x0006cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x00774ab3#32, 0x01fafab3#32, 0x0153c3b3#32, 0x0016cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x01c74ab3#32, 0x01fafab3#32, 0x015e4e33#32, 0x0026cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x01d74ab3#32, 0x01fafab3#32, 0x015eceb3#32, 0x0036cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x01e74ab3#32, 0x01fafab3#32, 0x015f4f33#32, 0x007d3023#32, 0x01cd3423#32, 0x01dd3823#32, 0x01ed3c23#32, 0x000cb023#32, 0x000cb423#32, 0x00000513#32, 0x00000593#32, 0x00000613#32, 0x00008067#32, 0x09428c63#32, 0x00038a13#32, 0x00000a93#32, 0x01ca3fb3#32, 0x41f00fb3#32, 0x01ca4b33#32, 0x01fb7b33#32, 0x016a4a33#32, 0x001acb93#32, 0x01fbfbb3#32, 0x017acab3#32, 0x01da3fb3#32, 0x41f00fb3#32, 0x01da4b33#32, 0x01fb7b33#32, 0x016a4a33#32, 0x002acb93#32, 0x01fbfbb3#32, 0x017acab3#32, 0x01ea3fb3#32, 0x41f00fb3#32, 0x01ea4b33#32, 0x01fb7b33#32, 0x016a4a33#32, 0x003acb93#32, 0x01fbfbb3#32, 0x017acab3#32, 0x00100c13#32, 0x007d3023#32, 0x01cd3423#32, 0x01dd3823#32, 0x01ed3c23#32, 0x018cb023#32, 0x015cb423#32, 0x00000513#32, 0x000a8593#32, 0x00000613#32, 0x00008067#32, 0x007d3023#32, 0x01cd3423#32, 0x01dd3823#32, 0x01ed3c23#32, 0x005cb023#32, 0x006cb423#32, 0x00100513#32, 0x00000593#32, 0x00000613#32, 0x00008067#32] := rfl
 
 theorem candidate_cost_exact :
-candidateCostBound = { alu := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 31 }, mem := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 12 }, branch := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 4 }, mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 } } := rfl
+candidateCostBound = { alu := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 33 }, mem := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 12 }, branch := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 4 }, mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 } } := rfl
 
 namespace SealedAuctionArrayProof
 
@@ -330,7 +332,7 @@ private theorem obs_alu_step (s : MachineState) (idx : Nat) (i : Instr) (rd : Re
     (hstep : step s = some (((s.setReg rd v).setPC (s.pc + 4#64)).addCost { alu := 1 })) :
     ∃ s',
       stepWithObs s = some (s', obsAlu idx) ∧
-      s'.code = s.code ∧ s'.mem = s.mem ∧
+      s'.code = s.code ∧ s'.mem = s.mem ∧ s'.ramEnd = s.ramEnd ∧
       s'.pc = CODE_BASE + BitVec.ofNat 64 (4 * (idx + 1)) ∧
       s'.cost = s.cost.add { alu := 1 } ∧
       (∀ r, r ≠ .x0 → r ≠ rd → s'.getReg r = s.getReg r) ∧
@@ -338,6 +340,7 @@ private theorem obs_alu_step (s : MachineState) (idx : Nat) (i : Instr) (rd : Re
   have hobs := stepWithObs_of_encode hc hvalid hstep
   rw [hpc, hmem, hvar, hcost] at hobs
   refine ⟨_, hobs,
+    by by_cases h0 : rd = .x0 <;> simp [h0, MachineState.setReg, MachineState.setPC, MachineState.addCost],
     by by_cases h0 : rd = .x0 <;> simp [h0, MachineState.setReg, MachineState.setPC, MachineState.addCost],
     by by_cases h0 : rd = .x0 <;> simp [h0, MachineState.setReg, MachineState.setPC, MachineState.addCost],
     ?_,
@@ -362,7 +365,7 @@ private theorem obs_ld_step (s : MachineState) (idx : Nat) (rd rs1 : Reg) (imm :
     (hval : isValidAlignedAddr addr 8 = true) :
     ∃ s',
       stepWithObs s = some (s', obsMem idx addr) ∧
-      s'.code = s.code ∧ s'.mem = s.mem ∧
+      s'.code = s.code ∧ s'.mem = s.mem ∧ s'.ramEnd = s.ramEnd ∧
       s'.pc = CODE_BASE + BitVec.ofNat 64 (4 * (idx + 1)) ∧
       s'.cost = s.cost.add { mem := 1 } ∧
       (∀ r, r ≠ .x0 → r ≠ rd → s'.getReg r = s.getReg r) ∧
@@ -373,6 +376,7 @@ private theorem obs_ld_step (s : MachineState) (idx : Nat) (rd rs1 : Reg) (imm :
     simp [instrMemAddr, instrReadFootprint, haddr]
   rw [hpc, hma] at hobs
   refine ⟨_, hobs,
+    by by_cases h0 : rd = .x0 <;> simp [h0, MachineState.setReg, MachineState.setPC, MachineState.addCost],
     by by_cases h0 : rd = .x0 <;> simp [h0, MachineState.setReg, MachineState.setPC, MachineState.addCost],
     by by_cases h0 : rd = .x0 <;> simp [h0, MachineState.setReg, MachineState.setPC, MachineState.addCost],
     ?_,
@@ -398,19 +402,19 @@ private theorem obs_sd_step (s : MachineState) (idx : Nat) (rs1 rs2 : Reg) (imm 
     (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * idx))
     (hc : s.code s.pc = some (encode (.SD rs1 rs2 imm)))
     (haddr : s.getReg rs1 + BitVec.signExtend 64 imm = addr)
-    (hval : isValidAlignedAddr addr 8 = true) :
+    (hval : isValidAlignedAddrIn s.ramEnd addr 8 = true) :
     ∃ s',
       stepWithObs s = some (s', obsMem idx addr) ∧
-      s'.code = s.code ∧ s'.mem = writeDword s.mem addr (s.getReg rs2) ∧
+      s'.code = s.code ∧ s'.mem = writeDword s.mem addr (s.getReg rs2) ∧ s'.ramEnd = s.ramEnd ∧
       s'.pc = CODE_BASE + BitVec.ofNat 64 (4 * (idx + 1)) ∧
       s'.cost = s.cost.add { mem := 1 } ∧
       (∀ r, s'.getReg r = s.getReg r) := by
-  have hstep := step_SD s rs1 rs2 imm hc (by rwa [haddr])
+  have hstep := step_SD_in s rs1 rs2 imm hc (by rwa [haddr])
   have hobs := stepWithObs_of_encode hc trivial hstep
   have hma : instrMemAddr s (.SD rs1 rs2 imm) = some addr := by
     simp [instrMemAddr, instrReadFootprint, instrWriteFootprint, haddr]
   rw [hpc, hma] at hobs
-  refine ⟨_, hobs, rfl, by rw [← haddr]; rfl, ?_, rfl, fun _ => rfl⟩
+  refine ⟨_, hobs, rfl, by rw [← haddr]; rfl, rfl, ?_, rfl, fun _ => rfl⟩
   simp only [MachineState.setPC, MachineState.addCost]
   rw [BitVec.add_assoc]
   congr 1
@@ -428,12 +432,12 @@ private theorem obs_branch_step (s : MachineState) (idx : Nat) (i : Instr) (pc' 
     (hstep : step s = some ((s.setPC pc').addCost { branch := 1 })) :
     ∃ s',
       stepWithObs s = some (s', obsBranch idx) ∧
-      s'.code = s.code ∧ s'.mem = s.mem ∧ s'.pc = pc' ∧
+      s'.code = s.code ∧ s'.mem = s.mem ∧ s'.ramEnd = s.ramEnd ∧ s'.pc = pc' ∧
       s'.cost = s.cost.add { branch := 1 } ∧
       (∀ r, s'.getReg r = s.getReg r) := by
   have hobs := stepWithObs_of_encode hc hvalid hstep
   rw [hpc, hmem, hvar, hcost] at hobs
-  exact ⟨_, hobs, rfl, rfl, rfl, rfl, fun _ => rfl⟩
+  exact ⟨_, hobs, rfl, rfl, rfl, rfl, rfl, fun _ => rfl⟩
 
 private theorem obs_jal_x0_step (s : MachineState) (idx : Nat) (imm : BitVec 21) (pc' : Word)
     (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * idx))
@@ -443,14 +447,14 @@ private theorem obs_jal_x0_step (s : MachineState) (idx : Nat) (imm : BitVec 21)
     (halign : isAlignedPC pc' = true) :
     ∃ s',
       stepWithObs s = some (s', obsBranch idx) ∧
-      s'.code = s.code ∧ s'.mem = s.mem ∧ s'.pc = pc' ∧
+      s'.code = s.code ∧ s'.mem = s.mem ∧ s'.ramEnd = s.ramEnd ∧ s'.pc = pc' ∧
       s'.cost = s.cost.add { branch := 1 } ∧
       (∀ r, s'.getReg r = s.getReg r) := by
   have hstep := step_JAL s .x0 imm hc heven (by rw [htarg]; exact halign)
   rw [htarg] at hstep
   have hobs := stepWithObs_of_encode hc heven hstep
   rw [hpc] at hobs
-  refine ⟨_, hobs, rfl, rfl, rfl, rfl, fun r => rfl⟩
+  refine ⟨_, hobs, rfl, rfl, rfl, rfl, rfl, fun r => rfl⟩
 
 private theorem obs_jalr_x0_step (s : MachineState) (idx : Nat)
     (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * idx))
@@ -485,167 +489,187 @@ private theorem writeDword_byte_ne (m : Word → BitVec 8) (base v addr : Word)
   have h7 := hne 7 (by decide)
   simp [h0, h1, h2, h3, h4, h5, h6, h7]
 
-private theorem readDword_writeDword_out_ne (m : Word → BitVec 8) (i j : Nat)
-    (hi : i < 6) (hj : j < 6) (hne : i ≠ j) (v : Word) :
-    readDword (writeDword m (OUT_BASE + BitVec.ofNat 64 (8 * j)) v)
-      (OUT_BASE + BitVec.ofNat 64 (8 * i)) =
-      readDword m (OUT_BASE + BitVec.ofNat 64 (8 * i)) := by
-  have hbyte : ∀ k1 < 8, ∀ k2 < 8,
-      OUT_BASE + BitVec.ofNat 64 (8 * i) + BitVec.ofNat 64 k1 ≠
-        OUT_BASE + BitVec.ofNat 64 (8 * j) + BitVec.ofNat 64 k2 := by
+private theorem readDword_writeDword_disjoint (m : Word → BitVec 8) (a b v : Word)
+    (ha : a.toNat + 8 < 2 ^ 64) (hb : b.toNat + 8 < 2 ^ 64)
+    (hdisj : a.toNat + 8 ≤ b.toNat ∨ b.toNat + 8 ≤ a.toNat) :
+    readDword (writeDword m b v) a = readDword m a := by
+  have hbyte : ∀ k1 < 8, ∀ k2 < 8, a + BitVec.ofNat 64 k1 ≠ b + BitVec.ofNat 64 k2 := by
     intro k1 hk1 k2 hk2 heq
     have hto := congrArg BitVec.toNat heq
-    have hO : OUT_BASE.toNat = 0x40004000 := by decide
-    simp only [BitVec.toNat_add, hO, BitVec.toNat_ofNat] at hto
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat] at hto
     omega
-  have hb : ∀ k : Nat, k < 8 →
-      writeDword m (OUT_BASE + BitVec.ofNat 64 (8 * j)) v
-        (OUT_BASE + BitVec.ofNat 64 (8 * i) + BitVec.ofNat 64 k) =
-        m (OUT_BASE + BitVec.ofNat 64 (8 * i) + BitVec.ofNat 64 k) :=
-    fun k hk => writeDword_byte_ne m _ v _ (fun k2 hk2 => hbyte k hk k2 hk2)
+  have hb' : ∀ k : Nat, k < 8 → writeDword m b v (a + BitVec.ofNat 64 k) = m (a + BitVec.ofNat 64 k) :=
+    fun k hk => writeDword_byte_ne m b v _ (fun k2 hk2 => hbyte k hk k2 hk2)
   unfold readDword
-  have h0 := hb 0 (by decide)
-  have h1 := hb 1 (by decide)
-  have h2 := hb 2 (by decide)
-  have h3 := hb 3 (by decide)
-  have h4 := hb 4 (by decide)
-  have h5 := hb 5 (by decide)
-  have h6 := hb 6 (by decide)
-  have h7 := hb 7 (by decide)
+  have h0 := hb' 0 (by decide)
+  have h1 := hb' 1 (by decide)
+  have h2 := hb' 2 (by decide)
+  have h3 := hb' 3 (by decide)
+  have h4 := hb' 4 (by decide)
+  have h5 := hb' 5 (by decide)
+  have h6 := hb' 6 (by decide)
+  have h7 := hb' 7 (by decide)
   simp only [BitVec.add_zero] at h0
   rw [h0, h1, h2, h3, h4, h5, h6, h7]
 
-private theorem write6_readOutWords (m : Word → BitVec 8) (w0 w1 w2 w3 w4 w5 : Word) :
-    let m1 := writeDword m (OUT_BASE + BitVec.ofNat 64 (8 * 0)) w0
-    let m2 := writeDword m1 (OUT_BASE + BitVec.ofNat 64 (8 * 1)) w1
-    let m3 := writeDword m2 (OUT_BASE + BitVec.ofNat 64 (8 * 2)) w2
-    let m4 := writeDword m3 (OUT_BASE + BitVec.ofNat 64 (8 * 3)) w3
-    let m5 := writeDword m4 (OUT_BASE + BitVec.ofNat 64 (8 * 4)) w4
-    let m6 := writeDword m5 (OUT_BASE + BitVec.ofNat 64 (8 * 5)) w5
-    readDword m6 (OUT_BASE + BitVec.ofNat 64 (8 * 0)) = w0 ∧
-    readDword m6 (OUT_BASE + BitVec.ofNat 64 (8 * 1)) = w1 ∧
-    readDword m6 (OUT_BASE + BitVec.ofNat 64 (8 * 2)) = w2 ∧
-    readDword m6 (OUT_BASE + BitVec.ofNat 64 (8 * 3)) = w3 ∧
-    readDword m6 (OUT_BASE + BitVec.ofNat 64 (8 * 4)) = w4 ∧
-    readDword m6 (OUT_BASE + BitVec.ofNat 64 (8 * 5)) = w5 := by
+private theorem write6_regions (m : Word → BitVec 8) (w0 w1 w2 w3 w4 w5 : Word) :
+    let m1 := writeDword m  (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0)) w0
+    let m2 := writeDword m1 (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 1)) w1
+    let m3 := writeDword m2 (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 2)) w2
+    let m4 := writeDword m3 (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 3)) w3
+    let m5 := writeDword m4 (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 0)) w4
+    let m6 := writeDword m5 (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 1)) w5
+    readDword m6 (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0)) = w0 ∧
+    readDword m6 (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 1)) = w1 ∧
+    readDword m6 (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 2)) = w2 ∧
+    readDword m6 (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 3)) = w3 ∧
+    readDword m6 (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 0)) = w4 ∧
+    readDword m6 (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 1)) = w5 := by
   intro m1 m2 m3 m4 m5 m6
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [readDword_writeDword_out_ne m5 0 5 (by decide) (by decide) (by decide),
-        readDword_writeDword_out_ne m4 0 4 (by decide) (by decide) (by decide),
-        readDword_writeDword_out_ne m3 0 3 (by decide) (by decide) (by decide),
-        readDword_writeDword_out_ne m2 0 2 (by decide) (by decide) (by decide),
-        readDword_writeDword_out_ne m1 0 1 (by decide) (by decide) (by decide),
+  · rw [readDword_writeDword_disjoint m5 _ _ w5 (by decide) (by decide) (by decide),
+        readDword_writeDword_disjoint m4 _ _ w4 (by decide) (by decide) (by decide),
+        readDword_writeDword_disjoint m3 _ _ w3 (by decide) (by decide) (by decide),
+        readDword_writeDword_disjoint m2 _ _ w2 (by decide) (by decide) (by decide),
+        readDword_writeDword_disjoint m1 _ _ w1 (by decide) (by decide) (by decide),
         readDword_writeDword_same]
-  · rw [readDword_writeDword_out_ne m5 1 5 (by decide) (by decide) (by decide),
-        readDword_writeDword_out_ne m4 1 4 (by decide) (by decide) (by decide),
-        readDword_writeDword_out_ne m3 1 3 (by decide) (by decide) (by decide),
-        readDword_writeDword_out_ne m2 1 2 (by decide) (by decide) (by decide),
+  · rw [readDword_writeDword_disjoint m5 _ _ w5 (by decide) (by decide) (by decide),
+        readDword_writeDword_disjoint m4 _ _ w4 (by decide) (by decide) (by decide),
+        readDword_writeDword_disjoint m3 _ _ w3 (by decide) (by decide) (by decide),
+        readDword_writeDword_disjoint m2 _ _ w2 (by decide) (by decide) (by decide),
         readDword_writeDword_same]
-  · rw [readDword_writeDword_out_ne m5 2 5 (by decide) (by decide) (by decide),
-        readDword_writeDword_out_ne m4 2 4 (by decide) (by decide) (by decide),
-        readDword_writeDword_out_ne m3 2 3 (by decide) (by decide) (by decide),
+  · rw [readDword_writeDword_disjoint m5 _ _ w5 (by decide) (by decide) (by decide),
+        readDword_writeDword_disjoint m4 _ _ w4 (by decide) (by decide) (by decide),
+        readDword_writeDword_disjoint m3 _ _ w3 (by decide) (by decide) (by decide),
         readDword_writeDword_same]
-  · rw [readDword_writeDword_out_ne m5 3 5 (by decide) (by decide) (by decide),
-        readDword_writeDword_out_ne m4 3 4 (by decide) (by decide) (by decide),
+  · rw [readDword_writeDword_disjoint m5 _ _ w5 (by decide) (by decide) (by decide),
+        readDword_writeDword_disjoint m4 _ _ w4 (by decide) (by decide) (by decide),
         readDword_writeDword_same]
-  · rw [readDword_writeDword_out_ne m5 4 5 (by decide) (by decide) (by decide),
+  · rw [readDword_writeDword_disjoint m5 _ _ w5 (by decide) (by decide) (by decide),
         readDword_writeDword_same]
   · exact readDword_writeDword_same m5 _ w5
 
-private theorem decode_u64_mem (m : Word → BitVec 8) (fuel off : Nat)
-    (hoff : off < EXT_OUT_MAX_WORDS) :
-    decodeExtValFromMemAux [] [] OUT_BASE m EXT_OUT_MAX_WORDS (fuel + 1) ExtType.u64 off =
-      some (ExtVal.u64 (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))), off + 1) := by
-  change (if (true && decide (off < EXT_OUT_MAX_WORDS)) = true then _ else none) = _
+private theorem decode_u64_pub_mem (m : Word → BitVec 8) (fuel off : Nat)
+    (hoff : off < EXT_PUBLIC_OUT_MAX_WORDS) :
+    decodeExtValFromMemAux [] [] PUBLIC_OUT_BASE m EXT_PUBLIC_OUT_MAX_WORDS (fuel + 1) ExtType.u64 off =
+      some (ExtVal.u64 (readDword m (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * off))), off + 1) := by
+  change (if (true && decide (off < EXT_PUBLIC_OUT_MAX_WORDS)) = true then _ else none) = _
   simp [hoff]
 
-private theorem decode_bool_mem (m : Word → BitVec 8) (fuel off : Nat)
-    (hoff : off < EXT_OUT_MAX_WORDS) :
-    decodeExtValFromMemAux [] [] OUT_BASE m EXT_OUT_MAX_WORDS (fuel + 1) ExtType.bool off =
-      let w := readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))
+private theorem decode_bool_pub_mem (m : Word → BitVec 8) (fuel off : Nat)
+    (hoff : off < EXT_PUBLIC_OUT_MAX_WORDS) :
+    decodeExtValFromMemAux [] [] PUBLIC_OUT_BASE m EXT_PUBLIC_OUT_MAX_WORDS (fuel + 1) ExtType.bool off =
+      let w := readDword m (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * off))
       if w == 0#64 then some (ExtVal.bool false, off + 1)
       else if w == 1#64 then some (ExtVal.bool true, off + 1)
       else none := by
-  change (if (true && decide (off < EXT_OUT_MAX_WORDS)) = true then _ else none) = _
+  change (if (true && decide (off < EXT_PUBLIC_OUT_MAX_WORDS)) = true then _ else none) = _
   simp [hoff]
 
-private theorem decode_graded_mem (m : Word → BitVec 8) (fuel off : Nat)
+private theorem decode_graded_mem (base : Word) (maxW : Nat) (m : Word → BitVec 8) (fuel off : Nat)
     (isLin : Bool) (s_ : ExtSecrecy) (inner : ExtType) :
-    decodeExtValFromMemAux [] [] OUT_BASE m EXT_OUT_MAX_WORDS (fuel + 1) (ExtType.graded isLin s_ inner) off =
-      decodeExtValFromMemAux [] [] OUT_BASE m EXT_OUT_MAX_WORDS fuel inner off := rfl
+    decodeExtValFromMemAux [] [] base m maxW (fuel + 1) (ExtType.graded isLin s_ inner) off =
+      decodeExtValFromMemAux [] [] base m maxW fuel inner off := rfl
 
-private theorem decode_vals_cons_mem (m : Word → BitVec 8) (ty : ExtType) (rest : List ExtType) (off : Nat) :
-    decodeExtValsFromMem [] [] OUT_BASE m (ty :: rest) off EXT_OUT_MAX_WORDS =
-      match decodeExtValFromMemAux [] [] OUT_BASE m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL ty off with
+private theorem decode_vals_cons_mem (base : Word) (maxW : Nat) (m : Word → BitVec 8)
+    (ty : ExtType) (rest : List ExtType) (off : Nat) :
+    decodeExtValsFromMem [] [] base m (ty :: rest) off maxW =
+      match decodeExtValFromMemAux [] [] base m maxW EXT_TYPE_FUEL ty off with
       | none => none
       | some (v, off') =>
-        match decodeExtValsFromMem [] [] OUT_BASE m rest off' EXT_OUT_MAX_WORDS with
+        match decodeExtValsFromMem [] [] base m rest off' maxW with
         | none => none
         | some (vs, fin) => some (v :: vs, fin) := rfl
 
-private theorem decode_arr4_u64_mem (m : Word → BitVec 8) (fuel : Nat) :
-    decodeExtValFromMemAux [] [] OUT_BASE m EXT_OUT_MAX_WORDS (fuel + 2) (ExtType.array ExtType.u64 4 4) 0 =
+private theorem decode_arr4_u64_sec_mem (m : Word → BitVec 8) (fuel : Nat) :
+    decodeExtValFromMemAux [] [] SECRET_STATE_BASE m EXT_SECRET_STATE_MAX_WORDS (fuel + 2)
+      (ExtType.array ExtType.u64 4 4) 0 =
       some (mkBids
-        (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 0)))
-        (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 1)))
-        (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 2)))
-        (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 3))), 4) := rfl
+        (readDword m (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0)))
+        (readDword m (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 1)))
+        (readDword m (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 2)))
+        (readDword m (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 3))), 4) := rfl
 
-private theorem decode_vals_step_mem (m : Word → BitVec 8) (ty : ExtType) (rest : List ExtType)
-    (off off' fin : Nat) (v : ExtVal) (vs : List ExtVal)
-    (h1 : decodeExtValFromMemAux [] [] OUT_BASE m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL ty off = some (v, off'))
-    (h2 : decodeExtValsFromMem [] [] OUT_BASE m rest off' EXT_OUT_MAX_WORDS = some (vs, fin)) :
-    decodeExtValsFromMem [] [] OUT_BASE m (ty :: rest) off EXT_OUT_MAX_WORDS = some (v :: vs, fin) := by
+private theorem decode_vals_step_mem (base : Word) (maxW : Nat) (m : Word → BitVec 8)
+    (ty : ExtType) (rest : List ExtType) (off off' fin : Nat) (v : ExtVal) (vs : List ExtVal)
+    (h1 : decodeExtValFromMemAux [] [] base m maxW EXT_TYPE_FUEL ty off = some (v, off'))
+    (h2 : decodeExtValsFromMem [] [] base m rest off' maxW = some (vs, fin)) :
+    decodeExtValsFromMem [] [] base m (ty :: rest) off maxW = some (v :: vs, fin) := by
   rw [decode_vals_cons_mem, h1]; dsimp only; rw [h2]
 
-private theorem decodeV3StateFromMem_6 (m : Word → BitVec 8) (b0 b1 b2 b3 winner : U64) (closed : Bool)
-    (h0 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 0)) = b0)
-    (h1 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 1)) = b1)
-    (h2 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 2)) = b2)
-    (h3 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 3)) = b3)
-    (h4 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 4)) = if closed then 1#64 else 0#64)
-    (h5 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 5)) = winner) :
-    decodeExtStateFromMem targetMachine.structs targetMachine.enums targetMachine.states OUT_BASE m EXT_OUT_MAX_WORDS =
-      some (mkState b0 b1 b2 b3 closed winner, 6) := by
-  have hd0 : decodeExtValFromMemAux [] [] OUT_BASE m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL
+private theorem decodeV3StatePub_2 (m : Word → BitVec 8) (winner : U64) (closed : Bool)
+    (h4 : readDword m (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 0)) = if closed then 1#64 else 0#64)
+    (h5 : readDword m (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 1)) = winner) :
+    decodeExtStateFromMem targetMachine.structs targetMachine.enums
+      (extMachinePublicStates targetMachine) PUBLIC_OUT_BASE m EXT_PUBLIC_OUT_MAX_WORDS =
+      some ([ExtVal.bool closed, ExtVal.u64 winner], 2) := by
+  have hd0 : decodeExtValFromMemAux [] [] PUBLIC_OUT_BASE m EXT_PUBLIC_OUT_MAX_WORDS EXT_TYPE_FUEL ExtType.bool 0 =
+      some (ExtVal.bool closed, 1) := by
+    rw [show EXT_TYPE_FUEL = 31 + 1 from rfl, decode_bool_pub_mem m 31 0 (by decide)]
+    dsimp only; rw [h4]; cases closed <;> rfl
+  have hd1 : decodeExtValFromMemAux [] [] PUBLIC_OUT_BASE m EXT_PUBLIC_OUT_MAX_WORDS EXT_TYPE_FUEL ExtType.u64 1 =
+      some (ExtVal.u64 winner, 2) := by
+    rw [show EXT_TYPE_FUEL = 31 + 1 from rfl, decode_u64_pub_mem m 31 1 (by decide), h5]
+  have hnil : decodeExtValsFromMem [] [] PUBLIC_OUT_BASE m [] 2 EXT_PUBLIC_OUT_MAX_WORDS = some ([], 2) := rfl
+  exact decode_vals_step_mem PUBLIC_OUT_BASE EXT_PUBLIC_OUT_MAX_WORDS m _ _ 0 1 2 _ _ hd0
+    (decode_vals_step_mem PUBLIC_OUT_BASE EXT_PUBLIC_OUT_MAX_WORDS m _ _ 1 2 2 _ _ hd1 hnil)
+
+private theorem decodeV3StateSec_4 (m : Word → BitVec 8) (b0 b1 b2 b3 : U64)
+    (h0 : readDword m (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0)) = b0)
+    (h1 : readDword m (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 1)) = b1)
+    (h2 : readDword m (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 2)) = b2)
+    (h3 : readDword m (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 3)) = b3) :
+    decodeExtStateFromMem targetMachine.structs targetMachine.enums
+      (extMachineSecretStates targetMachine) SECRET_STATE_BASE m EXT_SECRET_STATE_MAX_WORDS =
+      some ([mkBids b0 b1 b2 b3], 4) := by
+  have hd0 : decodeExtValFromMemAux [] [] SECRET_STATE_BASE m EXT_SECRET_STATE_MAX_WORDS EXT_TYPE_FUEL
       (ExtType.graded false ExtSecrecy.sec (ExtType.array ExtType.u64 4 4)) 0 =
       some (mkBids b0 b1 b2 b3, 4) := by
     rw [show EXT_TYPE_FUEL = 31 + 1 from rfl, decode_graded_mem,
-        show (31 : Nat) = 29 + 2 from rfl, decode_arr4_u64_mem, h0, h1, h2, h3]
-  have hd1 : decodeExtValFromMemAux [] [] OUT_BASE m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL ExtType.bool 4 =
-      some (ExtVal.bool closed, 5) := by
-    rw [show EXT_TYPE_FUEL = 31 + 1 from rfl, decode_bool_mem m 31 4 (by decide)]
-    dsimp only; rw [h4]; cases closed <;> rfl
-  have hd2 : decodeExtValFromMemAux [] [] OUT_BASE m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL ExtType.u64 5 =
-      some (ExtVal.u64 winner, 6) := by
-    rw [show EXT_TYPE_FUEL = 31 + 1 from rfl, decode_u64_mem m 31 5 (by decide), h5]
-  have hnil : decodeExtValsFromMem [] [] OUT_BASE m [] 6 EXT_OUT_MAX_WORDS = some ([], 6) := rfl
-  exact decode_vals_step_mem m _ _ 0 4 6 _ _ hd0
-    (decode_vals_step_mem m _ _ 4 5 6 _ _ hd1
-      (decode_vals_step_mem m _ _ 5 6 6 _ _ hd2 hnil))
+        show (31 : Nat) = 29 + 2 from rfl, decode_arr4_u64_sec_mem, h0, h1, h2, h3]
+  have hnil : decodeExtValsFromMem [] [] SECRET_STATE_BASE m [] 4 EXT_SECRET_STATE_MAX_WORDS = some ([], 4) := rfl
+  exact decode_vals_step_mem SECRET_STATE_BASE EXT_SECRET_STATE_MAX_WORDS m _ _ 0 4 4 _ _ hd0 hnil
 
-private theorem readOutWords_6 (m : Word → BitVec 8) (w0 w1 w2 w3 w4 w5 : Word)
-    (h0 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 0)) = w0)
-    (h1 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 1)) = w1)
-    (h2 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 2)) = w2)
-    (h3 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 3)) = w3)
-    (h4 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 4)) = w4)
-    (h5 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 5)) = w5) :
-    readOutWords m 6 = [w0, w1, w2, w3, w4, w5] := by
-  unfold readOutWords readOutWordsAt
-  have hr : List.range 6 = [0, 1, 2, 3, 4, 5] := by decide
-  rw [hr]
-  simp only [List.map_cons, List.map_nil, h0, h1, h2, h3, h4, h5]
+private theorem readRegionOutWords_6 (m : Word → BitVec 8) (w0 w1 w2 w3 w4 w5 : Word)
+    (h0 : readDword m (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0)) = w0)
+    (h1 : readDword m (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 1)) = w1)
+    (h2 : readDword m (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 2)) = w2)
+    (h3 : readDword m (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 3)) = w3)
+    (h4 : readDword m (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 0)) = w4)
+    (h5 : readDword m (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 1)) = w5) :
+    readExtMachineRegionOutWords targetMachine m = [w0, w1, w2, w3, w4, w5] := by
+  have ha0 : SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0) + BitVec.ofNat 64 (8 * 0) =
+      SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0) := by decide
+  have ha1 : SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0) + BitVec.ofNat 64 (8 * 1) =
+      SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 1) := by decide
+  have ha2 : SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0) + BitVec.ofNat 64 (8 * 2) =
+      SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 2) := by decide
+  have ha3 : SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0) + BitVec.ofNat 64 (8 * 3) =
+      SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 3) := by decide
+  have ha4 : PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 0) + BitVec.ofNat 64 (8 * 0) =
+      PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 0) := by decide
+  have ha5 : PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 1) + BitVec.ofNat 64 (8 * 0) =
+      PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 1) := by decide
+  change
+    [ readDword m (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0) + BitVec.ofNat 64 (8 * 0))
+    , readDword m (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0) + BitVec.ofNat 64 (8 * 1))
+    , readDword m (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0) + BitVec.ofNat 64 (8 * 2))
+    , readDword m (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0) + BitVec.ofNat 64 (8 * 3))
+    , readDword m (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 0) + BitVec.ofNat 64 (8 * 0))
+    , readDword m (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 1) + BitVec.ofNat 64 (8 * 0)) ] =
+    [w0, w1, w2, w3, w4, w5]
+  rw [ha0, ha1, ha2, ha3, ha4, ha5, h0, h1, h2, h3, h4, h5]
 
 /-! ## 5. Reusable Multi-Instruction `stepNWithObs` Block Lemmas -/
 
 private def obsLoadState : List ObsEvent :=
-  [ obsMem 0 (IN_BASE + BitVec.ofNat 64 (8 * 0))
-  , obsMem 1 (IN_BASE + BitVec.ofNat 64 (8 * 1))
-  , obsMem 2 (IN_BASE + BitVec.ofNat 64 (8 * 2))
-  , obsMem 3 (IN_BASE + BitVec.ofNat 64 (8 * 3))
-  , obsMem 4 (IN_BASE + BitVec.ofNat 64 (8 * 4))
-  , obsMem 5 (IN_BASE + BitVec.ofNat 64 (8 * 5)) ]
+  [ obsAlu 0, obsAlu 1
+  , obsMem 2 (IN_BASE + BitVec.ofNat 64 (8 * 0))
+  , obsMem 3 (IN_BASE + BitVec.ofNat 64 (8 * 1))
+  , obsMem 4 (IN_BASE + BitVec.ofNat 64 (8 * 2))
+  , obsMem 5 (IN_BASE + BitVec.ofNat 64 (8 * 3))
+  , obsMem 6 (IN_BASE + BitVec.ofNat 64 (8 * 4))
+  , obsMem 7 (IN_BASE + BitVec.ofNat 64 (8 * 5)) ]
 
 private def obsMaskSlot (idx : Nat) : List ObsEvent :=
   [ obsAlu idx, obsAlu (idx + 1), obsAlu (idx + 2)
@@ -656,38 +680,38 @@ private def obsArgmaxStep (idx : Nat) : List ObsEvent :=
   , obsAlu (idx + 4), obsAlu (idx + 5), obsAlu (idx + 6), obsAlu (idx + 7) ]
 
 private def obsStoreRet (idx : Nat) : List ObsEvent :=
-  [ obsMem idx       (OUT_BASE + BitVec.ofNat 64 (8 * 0))
-  , obsMem (idx + 1) (OUT_BASE + BitVec.ofNat 64 (8 * 1))
-  , obsMem (idx + 2) (OUT_BASE + BitVec.ofNat 64 (8 * 2))
-  , obsMem (idx + 3) (OUT_BASE + BitVec.ofNat 64 (8 * 3))
-  , obsMem (idx + 4) (OUT_BASE + BitVec.ofNat 64 (8 * 4))
-  , obsMem (idx + 5) (OUT_BASE + BitVec.ofNat 64 (8 * 5))
+  [ obsMem idx       (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0))
+  , obsMem (idx + 1) (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 1))
+  , obsMem (idx + 2) (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 2))
+  , obsMem (idx + 3) (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 3))
+  , obsMem (idx + 4) (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 0))
+  , obsMem (idx + 5) (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 1))
   , obsAlu (idx + 6), obsAlu (idx + 7), obsAlu (idx + 8), obsBranch (idx + 9) ]
 
 -- Exact fixed traces for each of the 6 public-control paths (ZERO secret dependence!)
 private def traceBidAccept : List ObsEvent :=
-  obsLoadState ++ [obsBranch 6, obsBranch 10, obsAlu 11, obsBranch 12] ++
-  obsMaskSlot 13 ++ obsMaskSlot 19 ++ obsMaskSlot 25 ++ obsMaskSlot 31 ++
-  obsStoreRet 37
+  obsLoadState ++ [obsBranch 8, obsBranch 12, obsAlu 13, obsBranch 14] ++
+  obsMaskSlot 15 ++ obsMaskSlot 21 ++ obsMaskSlot 27 ++ obsMaskSlot 33 ++
+  obsStoreRet 39
 
 private def traceBidClosedReject : List ObsEvent :=
-  obsLoadState ++ [obsBranch 6, obsBranch 10] ++ obsStoreRet 85
+  obsLoadState ++ [obsBranch 8, obsBranch 12] ++ obsStoreRet 87
 
 private def traceBidOobReject : List ObsEvent :=
-  obsLoadState ++ [obsBranch 6, obsBranch 10, obsAlu 11, obsBranch 12] ++ obsStoreRet 85
+  obsLoadState ++ [obsBranch 8, obsBranch 12, obsAlu 13, obsBranch 14] ++ obsStoreRet 87
 
 private def traceCloseAccept : List ObsEvent :=
-  obsLoadState ++ [obsBranch 6, obsAlu 7, obsBranch 8, obsBranch 47, obsAlu 48, obsAlu 49] ++
-  obsArgmaxStep 50 ++ obsArgmaxStep 58 ++ obsArgmaxStep 66 ++ [obsAlu 74] ++
-  obsStoreRet 75
+  obsLoadState ++ [obsBranch 8, obsAlu 9, obsBranch 10, obsBranch 49, obsAlu 50, obsAlu 51] ++
+  obsArgmaxStep 52 ++ obsArgmaxStep 60 ++ obsArgmaxStep 68 ++ [obsAlu 76] ++
+  obsStoreRet 77
 
 private def traceCloseReject : List ObsEvent :=
-  obsLoadState ++ [obsBranch 6, obsAlu 7, obsBranch 8, obsBranch 47] ++ obsStoreRet 85
+  obsLoadState ++ [obsBranch 8, obsAlu 9, obsBranch 10, obsBranch 49] ++ obsStoreRet 87
 
 private def traceUnknownCmd : List ObsEvent :=
-  obsLoadState ++ [obsBranch 6, obsAlu 7, obsBranch 8, obsBranch 9] ++ obsStoreRet 85
+  obsLoadState ++ [obsBranch 8, obsAlu 9, obsBranch 10, obsBranch 11] ++ obsStoreRet 87
 
--- Block 1: Load 6 state words (idx 0..5)
+-- Block 1: Load PUBLIC_OUT_BASE (x25), SECRET_STATE_BASE (x26), and 6 state words (idx 0..7)
 private theorem exec_load6 (s0 : MachineState) (w0 w1 w2 w3 w4 w5 : Word)
     (hcode : s0.code = loadWords CODE_BASE candidateWords)
     (hpc : s0.pc = CODE_BASE + BitVec.ofNat 64 (4 * 0))
@@ -698,54 +722,67 @@ private theorem exec_load6 (s0 : MachineState) (w0 w1 w2 w3 w4 w5 : Word)
     (hm3 : readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * 3)) = w3)
     (hm4 : readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * 4)) = w4)
     (hm5 : readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * 5)) = w5) :
-    ∃ s6,
-      stepNWithObs 6 s0 = some (s6, obsLoadState) ∧
-      s6.code = s0.code ∧ s6.mem = s0.mem ∧
-      s6.pc = CODE_BASE + BitVec.ofNat 64 (4 * 6) ∧
-      s6.cost = s0.cost.add { mem := 6 } ∧
-      s6.getReg .x7 = w0 ∧ s6.getReg .x28 = w1 ∧ s6.getReg .x29 = w2 ∧
-      s6.getReg .x30 = w3 ∧ s6.getReg .x5 = w4 ∧ s6.getReg .x6 = w5 ∧
-      s6.getReg .x1 = s0.getReg .x1 ∧ s6.getReg .x12 = s0.getReg .x12 ∧
-      s6.getReg .x13 = s0.getReg .x13 ∧ s6.getReg .x14 = s0.getReg .x14 ∧
-      s6.getReg .x16 = s0.getReg .x16 := by
-  obtain ⟨s1, hs1, hcd1, hm1', hp1, hco1, hr1, hr1d⟩ :=
-    obs_ld_step s0 0 .x7 .x10 0#12 (IN_BASE + BitVec.ofNat 64 (8 * 0)) hpc
-      (by rw [hpc]; exact code_at s0 hcode 0 (by decide) _ rfl) (by rw [hx10]; decide) (by decide)
-  obtain ⟨s2, hs2, hcd2, hm2', hp2, hco2, hr2, hr2d⟩ :=
-    obs_ld_step s1 1 .x28 .x10 8#12 (IN_BASE + BitVec.ofNat 64 (8 * 1)) hp1
-      (by rw [hp1]; exact code_at s1 (hcd1.trans hcode) 1 (by decide) _ rfl)
-      (by rw [hr1 .x10 (by decide) (by decide), hx10]; decide) (by decide)
-  obtain ⟨s3, hs3, hcd3, hm3', hp3, hco3, hr3, hr3d⟩ :=
-    obs_ld_step s2 2 .x29 .x10 16#12 (IN_BASE + BitVec.ofNat 64 (8 * 2)) hp2
-      (by rw [hp2]; exact code_at s2 (hcd2.trans (hcd1.trans hcode)) 2 (by decide) _ rfl)
-      (by rw [hr2 .x10 (by decide) (by decide), hr1 .x10 (by decide) (by decide), hx10]; decide) (by decide)
-  obtain ⟨s4, hs4, hcd4, hm4', hp4, hco4, hr4, hr4d⟩ :=
-    obs_ld_step s3 3 .x30 .x10 24#12 (IN_BASE + BitVec.ofNat 64 (8 * 3)) hp3
-      (by rw [hp3]; exact code_at s3 (hcd3.trans (hcd2.trans (hcd1.trans hcode))) 3 (by decide) _ rfl)
-      (by rw [hr3 .x10 (by decide) (by decide), hr2 .x10 (by decide) (by decide), hr1 .x10 (by decide) (by decide), hx10]; decide) (by decide)
-  obtain ⟨s5, hs5, hcd5, hm5', hp5, hco5, hr5, hr5d⟩ :=
-    obs_ld_step s4 4 .x5 .x10 32#12 (IN_BASE + BitVec.ofNat 64 (8 * 4)) hp4
-      (by rw [hp4]; exact code_at s4 (hcd4.trans (hcd3.trans (hcd2.trans (hcd1.trans hcode)))) 4 (by decide) _ rfl)
-      (by rw [hr4 .x10 (by decide) (by decide), hr3 .x10 (by decide) (by decide), hr2 .x10 (by decide) (by decide), hr1 .x10 (by decide) (by decide), hx10]; decide) (by decide)
-  obtain ⟨s6, hs6, hcd6, hm6', hp6, hco6, hr6, hr6d⟩ :=
-    obs_ld_step s5 5 .x6 .x10 40#12 (IN_BASE + BitVec.ofNat 64 (8 * 5)) hp5
-      (by rw [hp5]; exact code_at s5 (hcd5.trans (hcd4.trans (hcd3.trans (hcd2.trans (hcd1.trans hcode))))) 5 (by decide) _ rfl)
-      (by rw [hr5 .x10 (by decide) (by decide), hr4 .x10 (by decide) (by decide), hr3 .x10 (by decide) (by decide), hr2 .x10 (by decide) (by decide), hr1 .x10 (by decide) (by decide), hx10]; decide) (by decide)
-  refine ⟨s6, ?_, by rw [hcd6, hcd5, hcd4, hcd3, hcd2, hcd1], by rw [hm6', hm5', hm4', hm3', hm2', hm1'],
-    hp6, by rw [hco6, hco5, hco4, hco3, hco2, hco1]; simp [CostVec.add],
-    by rw [hr6 .x7 (by decide) (by decide), hr5 .x7 (by decide) (by decide), hr4 .x7 (by decide) (by decide), hr3 .x7 (by decide) (by decide), hr2 .x7 (by decide) (by decide), hr1d (by decide), hm0],
-    by rw [hr6 .x28 (by decide) (by decide), hr5 .x28 (by decide) (by decide), hr4 .x28 (by decide) (by decide), hr3 .x28 (by decide) (by decide), hr2d (by decide), hm1', hm1],
-    by rw [hr6 .x29 (by decide) (by decide), hr5 .x29 (by decide) (by decide), hr4 .x29 (by decide) (by decide), hr3d (by decide), hm2', hm1', hm2],
-    by rw [hr6 .x30 (by decide) (by decide), hr5 .x30 (by decide) (by decide), hr4d (by decide), hm3', hm2', hm1', hm3],
-    by rw [hr6 .x5 (by decide) (by decide), hr5d (by decide), hm4', hm3', hm2', hm1', hm4],
-    by rw [hr6d (by decide), hm5', hm4', hm3', hm2', hm1', hm5],
-    by rw [hr6 .x1 (by decide) (by decide), hr5 .x1 (by decide) (by decide), hr4 .x1 (by decide) (by decide), hr3 .x1 (by decide) (by decide), hr2 .x1 (by decide) (by decide), hr1 .x1 (by decide) (by decide)],
-    by rw [hr6 .x12 (by decide) (by decide), hr5 .x12 (by decide) (by decide), hr4 .x12 (by decide) (by decide), hr3 .x12 (by decide) (by decide), hr2 .x12 (by decide) (by decide), hr1 .x12 (by decide) (by decide)],
-    by rw [hr6 .x13 (by decide) (by decide), hr5 .x13 (by decide) (by decide), hr4 .x13 (by decide) (by decide), hr3 .x13 (by decide) (by decide), hr2 .x13 (by decide) (by decide), hr1 .x13 (by decide) (by decide)],
-    by rw [hr6 .x14 (by decide) (by decide), hr5 .x14 (by decide) (by decide), hr4 .x14 (by decide) (by decide), hr3 .x14 (by decide) (by decide), hr2 .x14 (by decide) (by decide), hr1 .x14 (by decide) (by decide)],
-    by rw [hr6 .x16 (by decide) (by decide), hr5 .x16 (by decide) (by decide), hr4 .x16 (by decide) (by decide), hr3 .x16 (by decide) (by decide), hr2 .x16 (by decide) (by decide), hr1 .x16 (by decide) (by decide)]⟩
-  exact stepNWithObs_cons hs1 (stepNWithObs_cons hs2 (stepNWithObs_cons hs3
-    (stepNWithObs_cons hs4 (stepNWithObs_cons hs5 (stepNWithObs_cons hs6 rfl)))))
+    ∃ s8,
+      stepNWithObs 8 s0 = some (s8, obsLoadState) ∧
+      s8.code = s0.code ∧ s8.mem = s0.mem ∧ s8.ramEnd = s0.ramEnd ∧
+      s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * 8) ∧
+      s8.cost = s0.cost.add { alu := 2, mem := 6 } ∧
+      s8.getReg .x7 = w0 ∧ s8.getReg .x28 = w1 ∧ s8.getReg .x29 = w2 ∧
+      s8.getReg .x30 = w3 ∧ s8.getReg .x5 = w4 ∧ s8.getReg .x6 = w5 ∧
+      s8.getReg .x1 = s0.getReg .x1 ∧ s8.getReg .x12 = s0.getReg .x12 ∧
+      s8.getReg .x13 = s0.getReg .x13 ∧ s8.getReg .x14 = s0.getReg .x14 ∧
+      s8.getReg .x25 = PUBLIC_OUT_BASE ∧ s8.getReg .x26 = SECRET_STATE_BASE := by
+  obtain ⟨sA, hsA, hcdA, hmA, hrmA, hpA, hcoA, hrA, hrAd⟩ :=
+    obs_alu_step s0 0 (.LUI .x25 0x4001c#20) .x25 (immU64 0x4001c#20) hpc
+      (by rw [hpc]; exact code_at s0 hcode 0 (by decide) _ rfl) trivial rfl rfl rfl
+      (step_LUI s0 .x25 0x4001c#20 (by rw [hpc]; exact code_at s0 hcode 0 (by decide) _ rfl))
+  obtain ⟨sB, hsB, hcdB, hmB, hrmB, hpB, hcoB, hrB, hrBd⟩ :=
+    obs_alu_step sA 1 (.LUI .x26 0x40020#20) .x26 (immU64 0x40020#20) hpA
+      (by rw [hpA]; exact code_at sA (hcdA.trans hcode) 1 (by decide) _ rfl) trivial rfl rfl rfl
+      (step_LUI sA .x26 0x40020#20 (by rw [hpA]; exact code_at sA (hcdA.trans hcode) 1 (by decide) _ rfl))
+  have hx10B : sB.getReg .x10 = IN_BASE := by rw [hrB .x10 (by decide) (by decide), hrA .x10 (by decide) (by decide), hx10]
+  have hcdB' : sB.code = loadWords CODE_BASE candidateWords := hcdB.trans (hcdA.trans hcode)
+  obtain ⟨s1, hs1, hcd1, hm1', hrm1, hp1, hco1, hr1, hr1d⟩ :=
+    obs_ld_step sB 2 .x7 .x10 0#12 (IN_BASE + BitVec.ofNat 64 (8 * 0)) hpB
+      (by rw [hpB]; exact code_at sB hcdB' 2 (by decide) _ rfl) (by rw [hx10B]; decide) (by decide)
+  obtain ⟨s2, hs2, hcd2, hm2', hrm2, hp2, hco2, hr2, hr2d⟩ :=
+    obs_ld_step s1 3 .x28 .x10 8#12 (IN_BASE + BitVec.ofNat 64 (8 * 1)) hp1
+      (by rw [hp1]; exact code_at s1 (hcd1.trans hcdB') 3 (by decide) _ rfl)
+      (by rw [hr1 .x10 (by decide) (by decide), hx10B]; decide) (by decide)
+  obtain ⟨s3, hs3, hcd3, hm3', hrm3, hp3, hco3, hr3, hr3d⟩ :=
+    obs_ld_step s2 4 .x29 .x10 16#12 (IN_BASE + BitVec.ofNat 64 (8 * 2)) hp2
+      (by rw [hp2]; exact code_at s2 (hcd2.trans (hcd1.trans hcdB')) 4 (by decide) _ rfl)
+      (by rw [hr2 .x10 (by decide) (by decide), hr1 .x10 (by decide) (by decide), hx10B]; decide) (by decide)
+  obtain ⟨s4, hs4, hcd4, hm4', hrm4, hp4, hco4, hr4, hr4d⟩ :=
+    obs_ld_step s3 5 .x30 .x10 24#12 (IN_BASE + BitVec.ofNat 64 (8 * 3)) hp3
+      (by rw [hp3]; exact code_at s3 (hcd3.trans (hcd2.trans (hcd1.trans hcdB'))) 5 (by decide) _ rfl)
+      (by rw [hr3 .x10 (by decide) (by decide), hr2 .x10 (by decide) (by decide), hr1 .x10 (by decide) (by decide), hx10B]; decide) (by decide)
+  obtain ⟨s5, hs5, hcd5, hm5', hrm5, hp5, hco5, hr5, hr5d⟩ :=
+    obs_ld_step s4 6 .x5 .x10 32#12 (IN_BASE + BitVec.ofNat 64 (8 * 4)) hp4
+      (by rw [hp4]; exact code_at s4 (hcd4.trans (hcd3.trans (hcd2.trans (hcd1.trans hcdB')))) 6 (by decide) _ rfl)
+      (by rw [hr4 .x10 (by decide) (by decide), hr3 .x10 (by decide) (by decide), hr2 .x10 (by decide) (by decide), hr1 .x10 (by decide) (by decide), hx10B]; decide) (by decide)
+  obtain ⟨s6, hs6, hcd6, hm6', hrm6, hp6, hco6, hr6, hr6d⟩ :=
+    obs_ld_step s5 7 .x6 .x10 40#12 (IN_BASE + BitVec.ofNat 64 (8 * 5)) hp5
+      (by rw [hp5]; exact code_at s5 (hcd5.trans (hcd4.trans (hcd3.trans (hcd2.trans (hcd1.trans hcdB'))))) 7 (by decide) _ rfl)
+      (by rw [hr5 .x10 (by decide) (by decide), hr4 .x10 (by decide) (by decide), hr3 .x10 (by decide) (by decide), hr2 .x10 (by decide) (by decide), hr1 .x10 (by decide) (by decide), hx10B]; decide) (by decide)
+  have hmB0 : sB.mem = s0.mem := hmB.trans hmA
+  refine ⟨s6, ?_, by rw [hcd6, hcd5, hcd4, hcd3, hcd2, hcd1, hcdB, hcdA], by rw [hm6', hm5', hm4', hm3', hm2', hm1', hmB0],
+    by rw [hrm6, hrm5, hrm4, hrm3, hrm2, hrm1, hrmB, hrmA],
+    hp6, by rw [hco6, hco5, hco4, hco3, hco2, hco1, hcoB, hcoA]; simp [CostVec.add],
+    by rw [hr6 .x7 (by decide) (by decide), hr5 .x7 (by decide) (by decide), hr4 .x7 (by decide) (by decide), hr3 .x7 (by decide) (by decide), hr2 .x7 (by decide) (by decide), hr1d (by decide), hmB0, hm0],
+    by rw [hr6 .x28 (by decide) (by decide), hr5 .x28 (by decide) (by decide), hr4 .x28 (by decide) (by decide), hr3 .x28 (by decide) (by decide), hr2d (by decide), hm1', hmB0, hm1],
+    by rw [hr6 .x29 (by decide) (by decide), hr5 .x29 (by decide) (by decide), hr4 .x29 (by decide) (by decide), hr3d (by decide), hm2', hm1', hmB0, hm2],
+    by rw [hr6 .x30 (by decide) (by decide), hr5 .x30 (by decide) (by decide), hr4d (by decide), hm3', hm2', hm1', hmB0, hm3],
+    by rw [hr6 .x5 (by decide) (by decide), hr5d (by decide), hm4', hm3', hm2', hm1', hmB0, hm4],
+    by rw [hr6d (by decide), hm5', hm4', hm3', hm2', hm1', hmB0, hm5],
+    by rw [hr6 .x1 (by decide) (by decide), hr5 .x1 (by decide) (by decide), hr4 .x1 (by decide) (by decide), hr3 .x1 (by decide) (by decide), hr2 .x1 (by decide) (by decide), hr1 .x1 (by decide) (by decide), hrB .x1 (by decide) (by decide), hrA .x1 (by decide) (by decide)],
+    by rw [hr6 .x12 (by decide) (by decide), hr5 .x12 (by decide) (by decide), hr4 .x12 (by decide) (by decide), hr3 .x12 (by decide) (by decide), hr2 .x12 (by decide) (by decide), hr1 .x12 (by decide) (by decide), hrB .x12 (by decide) (by decide), hrA .x12 (by decide) (by decide)],
+    by rw [hr6 .x13 (by decide) (by decide), hr5 .x13 (by decide) (by decide), hr4 .x13 (by decide) (by decide), hr3 .x13 (by decide) (by decide), hr2 .x13 (by decide) (by decide), hr1 .x13 (by decide) (by decide), hrB .x13 (by decide) (by decide), hrA .x13 (by decide) (by decide)],
+    by rw [hr6 .x14 (by decide) (by decide), hr5 .x14 (by decide) (by decide), hr4 .x14 (by decide) (by decide), hr3 .x14 (by decide) (by decide), hr2 .x14 (by decide) (by decide), hr1 .x14 (by decide) (by decide), hrB .x14 (by decide) (by decide), hrA .x14 (by decide) (by decide)],
+    by rw [hr6 .x25 (by decide) (by decide), hr5 .x25 (by decide) (by decide), hr4 .x25 (by decide) (by decide), hr3 .x25 (by decide) (by decide), hr2 .x25 (by decide) (by decide), hr1 .x25 (by decide) (by decide), hrB .x25 (by decide) (by decide), hrAd (by decide)]; decide,
+    by rw [hr6 .x26 (by decide) (by decide), hr5 .x26 (by decide) (by decide), hr4 .x26 (by decide) (by decide), hr3 .x26 (by decide) (by decide), hr2 .x26 (by decide) (by decide), hr1 .x26 (by decide) (by decide), hrBd (by decide)]; decide⟩
+  exact stepNWithObs_cons hsA (stepNWithObs_cons hsB (stepNWithObs_cons hs1 (stepNWithObs_cons hs2
+    (stepNWithObs_cons hs3 (stepNWithObs_cons hs4 (stepNWithObs_cons hs5 (stepNWithObs_cons hs6 rfl)))))))
 
 -- Block 2: Branchless 6-instruction slot update for `bid` (called 4 times: slots 0, 1, 2, 3!)
 private theorem exec_mask_slot (s : MachineState) (idx : Nat) (k : BitVec 12) (reg : Reg)
@@ -760,31 +797,32 @@ private theorem exec_mask_slot (s : MachineState) (idx : Nat) (k : BitVec 12) (r
     (hc5 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 5))) = some (encode (.XOR reg reg .x21))) :
     ∃ s6,
       stepNWithObs 6 s = some (s6, obsMaskSlot idx) ∧
-      s6.code = s.code ∧ s6.mem = s.mem ∧
+      s6.code = s.code ∧ s6.mem = s.mem ∧ s6.ramEnd = s.ramEnd ∧
       s6.pc = CODE_BASE + BitVec.ofNat 64 (4 * (idx + 6)) ∧
       s6.cost = s.cost.add { alu := 6 } ∧
       s6.getReg reg = (if s.getReg .x13 = BitVec.signExtend 64 k then s.getReg .x14 else s.getReg reg) ∧
       (∀ r, r ≠ .x0 → r ≠ reg → r ≠ .x21 → r ≠ .x31 → s6.getReg r = s.getReg r) := by
-  obtain ⟨s1, hs1, hcd1, hm1, hp1, hco1, hr1, hr1d⟩ :=
+  obtain ⟨s1, hs1, hcd1, hm1, hrm1, hp1, hco1, hr1, hr1d⟩ :=
     obs_alu_step s idx (.XORI .x31 .x13 k) .x31 (s.getReg .x13 ^^^ BitVec.signExtend 64 k)
       hpc (by rw [hpc]; exact hc0) trivial rfl rfl rfl (step_XORI s .x31 .x13 k (by rw [hpc]; exact hc0))
-  obtain ⟨s2, hs2, hcd2, hm2, hp2, hco2, hr2, hr2d⟩ :=
+  obtain ⟨s2, hs2, hcd2, hm2, hrm2, hp2, hco2, hr2, hr2d⟩ :=
     obs_alu_step s1 (idx + 1) (.SLTIU .x31 .x31 1#12) .x31
       (if BitVec.ult (s1.getReg .x31) (BitVec.signExtend 64 1#12) then 1#64 else 0#64)
       hp1 (by rw [hp1, hcd1]; exact hc1) trivial rfl rfl rfl (step_SLTIU s1 .x31 .x31 1#12 (by rw [hp1, hcd1]; exact hc1))
-  obtain ⟨s3, hs3, hcd3, hm3, hp3, hco3, hr3, hr3d⟩ :=
+  obtain ⟨s3, hs3, hcd3, hm3, hrm3, hp3, hco3, hr3, hr3d⟩ :=
     obs_alu_step s2 (idx + 2) (.SUB .x31 .x0 .x31) .x31 (s2.getReg .x0 - s2.getReg .x31)
       hp2 (by rw [hp2, hcd2, hcd1]; exact hc2) trivial rfl rfl rfl (step_SUB s2 .x31 .x0 .x31 (by rw [hp2, hcd2, hcd1]; exact hc2))
-  obtain ⟨s4, hs4, hcd4, hm4, hp4, hco4, hr4, hr4d⟩ :=
+  obtain ⟨s4, hs4, hcd4, hm4, hrm4, hp4, hco4, hr4, hr4d⟩ :=
     obs_alu_step s3 (idx + 3) (.XOR .x21 .x14 reg) .x21 (s3.getReg .x14 ^^^ s3.getReg reg)
       hp3 (by rw [hp3, hcd3, hcd2, hcd1]; exact hc3) trivial rfl rfl rfl (step_XOR s3 .x21 .x14 reg (by rw [hp3, hcd3, hcd2, hcd1]; exact hc3))
-  obtain ⟨s5, hs5, hcd5, hm5, hp5, hco5, hr5, hr5d⟩ :=
+  obtain ⟨s5, hs5, hcd5, hm5, hrm5, hp5, hco5, hr5, hr5d⟩ :=
     obs_alu_step s4 (idx + 4) (.AND .x21 .x21 .x31) .x21 (s4.getReg .x21 &&& s4.getReg .x31)
       hp4 (by rw [hp4, hcd4, hcd3, hcd2, hcd1]; exact hc4) trivial rfl rfl rfl (step_AND s4 .x21 .x21 .x31 (by rw [hp4, hcd4, hcd3, hcd2, hcd1]; exact hc4))
-  obtain ⟨s6, hs6, hcd6, hm6, hp6, hco6, hr6, hr6d⟩ :=
+  obtain ⟨s6, hs6, hcd6, hm6, hrm6, hp6, hco6, hr6, hr6d⟩ :=
     obs_alu_step s5 (idx + 5) (.XOR reg reg .x21) reg (s5.getReg reg ^^^ s5.getReg .x21)
       hp5 (by rw [hp5, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc5) trivial rfl rfl rfl (step_XOR s5 reg reg .x21 (by rw [hp5, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc5))
   refine ⟨s6, ?_, by rw [hcd6, hcd5, hcd4, hcd3, hcd2, hcd1], by rw [hm6, hm5, hm4, hm3, hm2, hm1],
+    by rw [hrm6, hrm5, hrm4, hrm3, hrm2, hrm1],
     hp6, by rw [hco6, hco5, hco4, hco3, hco2, hco1]; simp [CostVec.add], ?_, ?_⟩
   · exact stepNWithObs_cons hs1 (stepNWithObs_cons hs2 (stepNWithObs_cons hs3
       (stepNWithObs_cons hs4 (stepNWithObs_cons hs5 (stepNWithObs_cons hs6 rfl)))))
@@ -817,40 +855,41 @@ private theorem exec_argmax_step (s : MachineState) (idx : Nat) (k : BitVec 12) 
     (hc7 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 7))) = some (encode (.XOR .x21 .x21 .x23))) :
     ∃ s8,
       stepNWithObs 8 s = some (s8, obsArgmaxStep idx) ∧
-      s8.code = s.code ∧ s8.mem = s.mem ∧
+      s8.code = s.code ∧ s8.mem = s.mem ∧ s8.ramEnd = s.ramEnd ∧
       s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * (idx + 8)) ∧
       s8.cost = s.cost.add { alu := 8 } ∧
       s8.getReg .x20 = (argmaxStep (s.getReg .x20) (s.getReg .x21) (s.getReg reg) (BitVec.signExtend 64 k)).1 ∧
       s8.getReg .x21 = (argmaxStep (s.getReg .x20) (s.getReg .x21) (s.getReg reg) (BitVec.signExtend 64 k)).2 ∧
       (∀ r, r ≠ .x0 → r ≠ .x20 → r ≠ .x21 → r ≠ .x22 → r ≠ .x23 → r ≠ .x31 → s8.getReg r = s.getReg r) := by
-  obtain ⟨s1, hs1, hcd1, hm1, hp1, hco1, hr1, hr1d⟩ :=
+  obtain ⟨s1, hs1, hcd1, hm1, hrm1, hp1, hco1, hr1, hr1d⟩ :=
     obs_alu_step s idx (.SLTU .x31 .x20 reg) .x31 (if BitVec.ult (s.getReg .x20) (s.getReg reg) then 1#64 else 0#64)
       hpc (by rw [hpc]; exact hc0) trivial rfl rfl rfl (step_SLTU s .x31 .x20 reg (by rw [hpc]; exact hc0))
-  obtain ⟨s2, hs2, hcd2, hm2, hp2, hco2, hr2, hr2d⟩ :=
+  obtain ⟨s2, hs2, hcd2, hm2, hrm2, hp2, hco2, hr2, hr2d⟩ :=
     obs_alu_step s1 (idx + 1) (.SUB .x31 .x0 .x31) .x31 (s1.getReg .x0 - s1.getReg .x31)
       hp1 (by rw [hp1, hcd1]; exact hc1) trivial rfl rfl rfl (step_SUB s1 .x31 .x0 .x31 (by rw [hp1, hcd1]; exact hc1))
-  obtain ⟨s3, hs3, hcd3, hm3, hp3, hco3, hr3, hr3d⟩ :=
+  obtain ⟨s3, hs3, hcd3, hm3, hrm3, hp3, hco3, hr3, hr3d⟩ :=
     obs_alu_step s2 (idx + 2) (.XOR .x22 .x20 reg) .x22 (s2.getReg .x20 ^^^ s2.getReg reg)
       hp2 (by rw [hp2, hcd2, hcd1]; exact hc2) trivial rfl rfl rfl (step_XOR s2 .x22 .x20 reg (by rw [hp2, hcd2, hcd1]; exact hc2))
-  obtain ⟨s4, hs4, hcd4, hm4, hp4, hco4, hr4, hr4d⟩ :=
+  obtain ⟨s4, hs4, hcd4, hm4, hrm4, hp4, hco4, hr4, hr4d⟩ :=
     obs_alu_step s3 (idx + 3) (.AND .x22 .x22 .x31) .x22 (s3.getReg .x22 &&& s3.getReg .x31)
       hp3 (by rw [hp3, hcd3, hcd2, hcd1]; exact hc3) trivial rfl rfl rfl (step_AND s3 .x22 .x22 .x31 (by rw [hp3, hcd3, hcd2, hcd1]; exact hc3))
-  obtain ⟨s5, hs5, hcd5, hm5, hp5, hco5, hr5, hr5d⟩ :=
+  obtain ⟨s5, hs5, hcd5, hm5, hrm5, hp5, hco5, hr5, hr5d⟩ :=
     obs_alu_step s4 (idx + 4) (.XOR .x20 .x20 .x22) .x20 (s4.getReg .x20 ^^^ s4.getReg .x22)
       hp4 (by rw [hp4, hcd4, hcd3, hcd2, hcd1]; exact hc4) trivial rfl rfl rfl (step_XOR s4 .x20 .x20 .x22 (by rw [hp4, hcd4, hcd3, hcd2, hcd1]; exact hc4))
-  obtain ⟨s6, hs6, hcd6, hm6, hp6, hco6, hr6, hr6d⟩ :=
+  obtain ⟨s6, hs6, hcd6, hm6, hrm6, hp6, hco6, hr6, hr6d⟩ :=
     obs_alu_step s5 (idx + 5) (.XORI .x23 .x21 k) .x23 (s5.getReg .x21 ^^^ BitVec.signExtend 64 k)
       hp5 (by rw [hp5, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc5) trivial rfl rfl rfl (step_XORI s5 .x23 .x21 k (by rw [hp5, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc5))
-  obtain ⟨s7, hs7, hcd7, hm7, hp7, hco7, hr7, hr7d⟩ :=
+  obtain ⟨s7, hs7, hcd7, hm7, hrm7, hp7, hco7, hr7, hr7d⟩ :=
     obs_alu_step s6 (idx + 6) (.AND .x23 .x23 .x31) .x23 (s6.getReg .x23 &&& s6.getReg .x31)
       hp6 (by rw [hp6, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc6) trivial rfl rfl rfl (step_AND s6 .x23 .x23 .x31 (by rw [hp6, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc6))
-  obtain ⟨s8, hs8, hcd8, hm8, hp8, hco8, hr8, hr8d⟩ :=
+  obtain ⟨s8, hs8, hcd8, hm8, hrm8, hp8, hco8, hr8, hr8d⟩ :=
     obs_alu_step s7 (idx + 7) (.XOR .x21 .x21 .x23) .x21 (s7.getReg .x21 ^^^ s7.getReg .x23)
       hp7 (by rw [hp7, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc7) trivial rfl rfl rfl (step_XOR s7 .x21 .x21 .x23 (by rw [hp7, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc7))
   have hm31 : s2.getReg .x31 = 0#64 - (if BitVec.ult (s.getReg .x20) (s.getReg reg) then 1#64 else 0#64) := by
     rw [hr2d (by decide), hr1d (by decide)]; rfl
   refine ⟨s8, ?_, by rw [hcd8, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1],
-    by rw [hm8, hm7, hm6, hm5, hm4, hm3, hm2, hm1], hp8,
+    by rw [hm8, hm7, hm6, hm5, hm4, hm3, hm2, hm1],
+    by rw [hrm8, hrm7, hrm6, hrm5, hrm4, hrm3, hrm2, hrm1], hp8,
     by rw [hco8, hco7, hco6, hco5, hco4, hco3, hco2, hco1]; simp [CostVec.add], ?_, ?_, ?_⟩
   · exact stepNWithObs_cons hs1 (stepNWithObs_cons hs2 (stepNWithObs_cons hs3 (stepNWithObs_cons hs4
       (stepNWithObs_cons hs5 (stepNWithObs_cons hs6 (stepNWithObs_cons hs7 (stepNWithObs_cons hs8 rfl)))))))
@@ -880,19 +919,21 @@ private theorem exec_argmax_step (s : MachineState) (idx : Nat) (k : BitVec 12) 
   · intro r hr0 h20 h21 h22 h23 h31
     rw [hr8 r hr0 h21, hr7 r hr0 h23, hr6 r hr0 h23, hr5 r hr0 h20, hr4 r hr0 h22, hr3 r hr0 h22, hr2 r hr0 h31, hr1 r hr0 h31]
 
--- Block 4: Store 6 words at OUT_BASE + set x10, x11, x12 + JALR x0, x1, 0 (10 instructions!)
+-- Block 4: Store 4 secret words at SECRET_STATE_BASE + 2 public words at PUBLIC_OUT_BASE + return (10 instructions!)
 private theorem exec_store_ret (s : MachineState) (idx : Nat)
     (r4 r5 : Reg) (statusImm : BitVec 12) (replyReg : Reg)
     (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * idx))
+    (hram : s.ramEnd = 0x40030000#64)
     (hx1 : s.getReg .x1 = HALT_ADDR)
-    (hx16 : s.getReg .x16 = OUT_BASE)
+    (hx25 : s.getReg .x25 = PUBLIC_OUT_BASE)
+    (hx26 : s.getReg .x26 = SECRET_STATE_BASE)
     (hrep10 : replyReg ≠ .x10)
-    (hc0 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * idx)) = some (encode (.SD .x16 .x7 0#12)))
-    (hc1 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 1))) = some (encode (.SD .x16 .x28 8#12)))
-    (hc2 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 2))) = some (encode (.SD .x16 .x29 16#12)))
-    (hc3 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 3))) = some (encode (.SD .x16 .x30 24#12)))
-    (hc4 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 4))) = some (encode (.SD .x16 r4 32#12)))
-    (hc5 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 5))) = some (encode (.SD .x16 r5 40#12)))
+    (hc0 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * idx)) = some (encode (.SD .x26 .x7 0#12)))
+    (hc1 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 1))) = some (encode (.SD .x26 .x28 8#12)))
+    (hc2 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 2))) = some (encode (.SD .x26 .x29 16#12)))
+    (hc3 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 3))) = some (encode (.SD .x26 .x30 24#12)))
+    (hc4 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 4))) = some (encode (.SD .x25 r4 0#12)))
+    (hc5 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 5))) = some (encode (.SD .x25 r5 8#12)))
     (hc6 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 6))) = some (encode (.ADDI .x10 .x0 statusImm)))
     (hc7 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 7))) = some (encode (.ADDI .x11 replyReg 0#12)))
     (hc8 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 8))) = some (encode (.ADDI .x12 .x0 0#12)))
@@ -904,39 +945,39 @@ private theorem exec_store_ret (s : MachineState) (idx : Nat)
       sF.getReg .x10 = BitVec.signExtend 64 statusImm ∧
       sF.getReg .x11 = s.getReg replyReg ∧
       sF.getReg .x12 = 0#64 ∧
-      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 0)) = s.getReg .x7 ∧
-      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 1)) = s.getReg .x28 ∧
-      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 2)) = s.getReg .x29 ∧
-      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 3)) = s.getReg .x30 ∧
-      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 4)) = s.getReg r4 ∧
-      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 5)) = s.getReg r5 := by
-  obtain ⟨s1, hs1, hcd1, hm1, hp1, hco1, hr1⟩ :=
-    obs_sd_step s idx .x16 .x7 0#12 (OUT_BASE + BitVec.ofNat 64 (8 * 0)) hpc
-      (by rw [hpc]; exact hc0) (by rw [hx16]; decide) (by decide)
-  obtain ⟨s2, hs2, hcd2, hm2, hp2, hco2, hr2⟩ :=
-    obs_sd_step s1 (idx + 1) .x16 .x28 8#12 (OUT_BASE + BitVec.ofNat 64 (8 * 1)) hp1
-      (by rw [hp1, hcd1]; exact hc1) (by rw [hr1, hx16]; decide) (by decide)
-  obtain ⟨s3, hs3, hcd3, hm3, hp3, hco3, hr3⟩ :=
-    obs_sd_step s2 (idx + 2) .x16 .x29 16#12 (OUT_BASE + BitVec.ofNat 64 (8 * 2)) hp2
-      (by rw [hp2, hcd2, hcd1]; exact hc2) (by rw [hr2, hr1, hx16]; decide) (by decide)
-  obtain ⟨s4, hs4, hcd4, hm4, hp4, hco4, hr4⟩ :=
-    obs_sd_step s3 (idx + 3) .x16 .x30 24#12 (OUT_BASE + BitVec.ofNat 64 (8 * 3)) hp3
-      (by rw [hp3, hcd3, hcd2, hcd1]; exact hc3) (by rw [hr3, hr2, hr1, hx16]; decide) (by decide)
-  obtain ⟨s5, hs5, hcd5, hm5, hp5, hco5, hr5⟩ :=
-    obs_sd_step s4 (idx + 4) .x16 r4 32#12 (OUT_BASE + BitVec.ofNat 64 (8 * 4)) hp4
-      (by rw [hp4, hcd4, hcd3, hcd2, hcd1]; exact hc4) (by rw [hr4, hr3, hr2, hr1, hx16]; decide) (by decide)
-  obtain ⟨s6, hs6, hcd6, hm6, hp6, hco6, hr6⟩ :=
-    obs_sd_step s5 (idx + 5) .x16 r5 40#12 (OUT_BASE + BitVec.ofNat 64 (8 * 5)) hp5
-      (by rw [hp5, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc5) (by rw [hr5, hr4, hr3, hr2, hr1, hx16]; decide) (by decide)
-  obtain ⟨s7, hs7, hcd7, hm7, hp7, hco7, hr7, hr7d⟩ :=
+      readDword sF.mem (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0)) = s.getReg .x7 ∧
+      readDword sF.mem (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 1)) = s.getReg .x28 ∧
+      readDword sF.mem (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 2)) = s.getReg .x29 ∧
+      readDword sF.mem (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 3)) = s.getReg .x30 ∧
+      readDword sF.mem (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 0)) = s.getReg r4 ∧
+      readDword sF.mem (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 1)) = s.getReg r5 := by
+  obtain ⟨s1, hs1, hcd1, hm1, hrm1, hp1, hco1, hr1⟩ :=
+    obs_sd_step s idx .x26 .x7 0#12 (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0)) hpc
+      (by rw [hpc]; exact hc0) (by rw [hx26]; decide) (by rw [hram]; decide)
+  obtain ⟨s2, hs2, hcd2, hm2, hrm2, hp2, hco2, hr2⟩ :=
+    obs_sd_step s1 (idx + 1) .x26 .x28 8#12 (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 1)) hp1
+      (by rw [hp1, hcd1]; exact hc1) (by rw [hr1, hx26]; decide) (by rw [hrm1, hram]; decide)
+  obtain ⟨s3, hs3, hcd3, hm3, hrm3, hp3, hco3, hr3⟩ :=
+    obs_sd_step s2 (idx + 2) .x26 .x29 16#12 (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 2)) hp2
+      (by rw [hp2, hcd2, hcd1]; exact hc2) (by rw [hr2, hr1, hx26]; decide) (by rw [hrm2, hrm1, hram]; decide)
+  obtain ⟨s4, hs4, hcd4, hm4, hrm4, hp4, hco4, hr4⟩ :=
+    obs_sd_step s3 (idx + 3) .x26 .x30 24#12 (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 3)) hp3
+      (by rw [hp3, hcd3, hcd2, hcd1]; exact hc3) (by rw [hr3, hr2, hr1, hx26]; decide) (by rw [hrm3, hrm2, hrm1, hram]; decide)
+  obtain ⟨s5, hs5, hcd5, hm5, hrm5, hp5, hco5, hr5⟩ :=
+    obs_sd_step s4 (idx + 4) .x25 r4 0#12 (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 0)) hp4
+      (by rw [hp4, hcd4, hcd3, hcd2, hcd1]; exact hc4) (by rw [hr4, hr3, hr2, hr1, hx25]; decide) (by rw [hrm4, hrm3, hrm2, hrm1, hram]; decide)
+  obtain ⟨s6, hs6, hcd6, hm6, _, hp6, hco6, hr6⟩ :=
+    obs_sd_step s5 (idx + 5) .x25 r5 8#12 (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 1)) hp5
+      (by rw [hp5, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc5) (by rw [hr5, hr4, hr3, hr2, hr1, hx25]; decide) (by rw [hrm5, hrm4, hrm3, hrm2, hrm1, hram]; decide)
+  obtain ⟨s7, hs7, hcd7, hm7, _, hp7, hco7, hr7, hr7d⟩ :=
     obs_alu_step s6 (idx + 6) (.ADDI .x10 .x0 statusImm) .x10 (s6.getReg .x0 + BitVec.signExtend 64 statusImm)
       hp6 (by rw [hp6, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc6) trivial rfl rfl rfl
       (step_ADDI s6 .x10 .x0 statusImm (by rw [hp6, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc6))
-  obtain ⟨s8, hs8, hcd8, hm8, hp8, hco8, hr8, hr8d⟩ :=
+  obtain ⟨s8, hs8, hcd8, hm8, _, hp8, hco8, hr8, hr8d⟩ :=
     obs_alu_step s7 (idx + 7) (.ADDI .x11 replyReg 0#12) .x11 (s7.getReg replyReg + BitVec.signExtend 64 0#12)
       hp7 (by rw [hp7, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc7) trivial rfl rfl rfl
       (step_ADDI s7 .x11 replyReg 0#12 (by rw [hp7, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc7))
-  obtain ⟨s9, hs9, hcd9, hm9, hp9, hco9, hr9, hr9d⟩ :=
+  obtain ⟨s9, hs9, hcd9, hm9, _, hp9, hco9, hr9, hr9d⟩ :=
     obs_alu_step s8 (idx + 8) (.ADDI .x12 .x0 0#12) .x12 (s8.getReg .x0 + BitVec.signExtend 64 0#12)
       hp8 (by rw [hp8, hcd8, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc8) trivial rfl rfl rfl
       (step_ADDI s8 .x12 .x0 0#12 (by rw [hp8, hcd8, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc8))
@@ -946,15 +987,15 @@ private theorem exec_store_ret (s : MachineState) (idx : Nat)
               hr6, hr5, hr4, hr3, hr2, hr1, hx1])
   have hmAll : s10.mem =
       writeDword (writeDword (writeDword (writeDword (writeDword (writeDword s.mem
-        (OUT_BASE + BitVec.ofNat 64 (8 * 0)) (s.getReg .x7))
-        (OUT_BASE + BitVec.ofNat 64 (8 * 1)) (s.getReg .x28))
-        (OUT_BASE + BitVec.ofNat 64 (8 * 2)) (s.getReg .x29))
-        (OUT_BASE + BitVec.ofNat 64 (8 * 3)) (s.getReg .x30))
-        (OUT_BASE + BitVec.ofNat 64 (8 * 4)) (s.getReg r4))
-        (OUT_BASE + BitVec.ofNat 64 (8 * 5)) (s.getReg r5) := by
+        (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0)) (s.getReg .x7))
+        (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 1)) (s.getReg .x28))
+        (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 2)) (s.getReg .x29))
+        (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 3)) (s.getReg .x30))
+        (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 0)) (s.getReg r4))
+        (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 1)) (s.getReg r5) := by
     simp only [hm10, hm9, hm8, hm7, hm6, hm5, hm4, hm3, hm2, hm1,
         hr5, hr4, hr3, hr2, hr1]
-  have hreads := write6_readOutWords s.mem (s.getReg .x7) (s.getReg .x28) (s.getReg .x29)
+  have hreads := write6_regions s.mem (s.getReg .x7) (s.getReg .x28) (s.getReg .x29)
     (s.getReg .x30) (s.getReg r4) (s.getReg r5)
   have hrepVal : s7.getReg replyReg = s.getReg replyReg := by
     by_cases h0 : replyReg = .x0
@@ -988,13 +1029,13 @@ private def execResult (b0 b1 b2 b3 closedW winnerW cmd a0 a1 : Word) :
     Nat × List ObsEvent × CostVec × Word × Word × List Word :=
   if cmd = 0#64 then
     if closedW ≠ 0#64 then
-      (18, traceBidClosedReject, { alu := 3, mem := 12, branch := 3 }, 1#64, 0#64,
+      (20, traceBidClosedReject, { alu := 5, mem := 12, branch := 3 }, 1#64, 0#64,
        [b0, b1, b2, b3, closedW, winnerW])
     else if ¬ BitVec.ult a0 4#64 then
-      (20, traceBidOobReject, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+      (22, traceBidOobReject, { alu := 6, mem := 12, branch := 4 }, 1#64, 0#64,
        [b0, b1, b2, b3, closedW, winnerW])
     else
-      (44, traceBidAccept, { alu := 28, mem := 12, branch := 4 }, 0#64, 0#64,
+      (46, traceBidAccept, { alu := 30, mem := 12, branch := 4 }, 0#64, 0#64,
        [ if a0 = 0#64 then a1 else b0
        , if a0 = 1#64 then a1 else b1
        , if a0 = 2#64 then a1 else b2
@@ -1002,14 +1043,14 @@ private def execResult (b0 b1 b2 b3 closedW winnerW cmd a0 a1 : Word) :
        , 0#64, 0#64 ])
   else if cmd = 1#64 then
     if closedW = 1#64 then
-      (20, traceCloseReject, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+      (22, traceCloseReject, { alu := 6, mem := 12, branch := 4 }, 1#64, 0#64,
        [b0, b1, b2, b3, closedW, winnerW])
     else
       let w := argmax4 b0 b1 b2 b3
-      (47, traceCloseAccept, { alu := 31, mem := 12, branch := 4 }, 0#64, w,
+      (49, traceCloseAccept, { alu := 33, mem := 12, branch := 4 }, 0#64, w,
        [b0, b1, b2, b3, 1#64, w])
   else
-    (20, traceUnknownCmd, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+    (22, traceUnknownCmd, { alu := 6, mem := 12, branch := 4 }, 1#64, 0#64,
      [b0, b1, b2, b3, closedW, winnerW])
 
 private theorem auction_rv64_obs_exec (b0 b1 b2 b3 closedW winnerW cmd a0 a1 a2 : Word) :
@@ -1028,15 +1069,16 @@ private theorem auction_rv64_obs_exec (b0 b1 b2 b3 closedW winnerW cmd a0 a1 a2 
       sF.getReg .x10 = stOut ∧
       sF.getReg .x11 = repOut ∧
       sF.getReg .x12 = 0#64 ∧
-      readOutWords sF.mem 6 = postWs ∧
-      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 0)) = postWs.getD 0 0#64 ∧
-      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 1)) = postWs.getD 1 0#64 ∧
-      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 2)) = postWs.getD 2 0#64 ∧
-      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 3)) = postWs.getD 3 0#64 ∧
-      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 4)) = postWs.getD 4 0#64 ∧
-      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 5)) = postWs.getD 5 0#64 := by
+      readExtMachineRegionOutWords targetMachine sF.mem = postWs ∧
+      readDword sF.mem (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 0)) = postWs.getD 0 0#64 ∧
+      readDword sF.mem (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 1)) = postWs.getD 1 0#64 ∧
+      readDword sF.mem (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 2)) = postWs.getD 2 0#64 ∧
+      readDword sF.mem (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * 3)) = postWs.getD 3 0#64 ∧
+      readDword sF.mem (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 0)) = postWs.getD 4 0#64 ∧
+      readDword sF.mem (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * 1)) = postWs.getD 5 0#64 := by
   let s0 := { initMachineState candidateWords [b0, b1, b2, b3, closedW, winnerW] cmd a0 a1 a2 with ramEnd := 0x40030000#64 }
   have hcode0 : s0.code = loadWords CODE_BASE candidateWords := rfl
+  have hram0 : s0.ramEnd = 0x40030000#64 := rfl
   have hpc0 : s0.pc = CODE_BASE + BitVec.ofNat 64 (4 * 0) := by
     change CODE_BASE = CODE_BASE + BitVec.ofNat 64 (4 * 0); decide
   have hx1_0 : s0.getReg .x1 = HALT_ADDR := rfl
@@ -1044,7 +1086,6 @@ private theorem auction_rv64_obs_exec (b0 b1 b2 b3 closedW winnerW cmd a0 a1 a2 
   have hx12_0 : s0.getReg .x12 = cmd := rfl
   have hx13_0 : s0.getReg .x13 = a0 := rfl
   have hx14_0 : s0.getReg .x14 = a1 := rfl
-  have hx16_0 : s0.getReg .x16 = OUT_BASE := rfl
   have hmem0 : s0.mem = initMemWords IN_BASE [b0, b1, b2, b3, closedW, winnerW] := rfl
   have hrd0 : readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * 0)) = b0 :=
     readDword_initMemWords IN_BASE [b0, b1, b2, b3, closedW, winnerW] 0 (by simp) (by simp)
@@ -1058,61 +1099,63 @@ private theorem auction_rv64_obs_exec (b0 b1 b2 b3 closedW winnerW cmd a0 a1 a2 
     readDword_initMemWords IN_BASE [b0, b1, b2, b3, closedW, winnerW] 4 (by simp) (by simp)
   have hrd5 : readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * 5)) = winnerW :=
     readDword_initMemWords IN_BASE [b0, b1, b2, b3, closedW, winnerW] 5 (by simp) (by simp)
-  obtain ⟨s6, hrun6, hcd6, _, hp6, hco6, hx7_6, hx28_6, hx29_6, hx30_6, hx5_6, hx6_6,
-          hx1_6, hx12_6, hx13_6, hx14_6, hx16_6⟩ :=
+  obtain ⟨s6, hrun6, hcd6, _, hrm6, hp6, hco6, hx7_6, hx28_6, hx29_6, hx30_6, hx5_6, hx6_6,
+          hx1_6, hx12_6, hx13_6, hx14_6, hx25_6, hx26_6⟩ :=
     exec_load6 s0 b0 b1 b2 b3 closedW winnerW hcode0 hpc0 hx10_0 hrd0 hrd1 hrd2 hrd3 hrd4 hrd5
-  rw [hx1_0] at hx1_6; rw [hx12_0] at hx12_6; rw [hx13_0] at hx13_6; rw [hx14_0] at hx14_6; rw [hx16_0] at hx16_6
+  rw [hx1_0] at hx1_6; rw [hx12_0] at hx12_6; rw [hx13_0] at hx13_6; rw [hx14_0] at hx14_6
+  rw [hram0] at hrm6
   have hcode6 : s6.code = loadWords CODE_BASE candidateWords := hcd6.trans hcode0
   have hcost0 : s0.cost = CostVec.zero := rfl
   rw [hcost0] at hco6
-  -- 6: BEQ x12, x0, 16 (cmd == 0 -> idx 10)
+  -- 8: BEQ x12, x0, 16 (cmd == 0 -> idx 12)
   have hc6 : s6.code s6.pc = some (encode (.BEQ .x12 .x0 16#13)) := by
-    rw [hp6]; exact code_at s6 hcode6 6 (by decide) _ rfl
+    rw [hp6]; exact code_at s6 hcode6 8 (by decide) _ rfl
   have hx0_6 : s6.getReg .x0 = 0#64 := rfl
   by_cases hcmd0 : cmd = 0#64
-  · -- Branch cmd == 0 -> idx 10
+  · -- Branch cmd == 0 -> idx 12
     have hbeq6 : (s6.getReg .x12 == s6.getReg .x0) = true := by rw [hx12_6, hx0_6, hcmd0]; decide
-    have ht6 : s6.pc + BitVec.signExtend 64 16#13 = CODE_BASE + BitVec.ofNat 64 (4 * 10) := by rw [hp6]; decide
-    have hstep6 : step s6 = some ((s6.setPC (CODE_BASE + BitVec.ofNat 64 (4 * 10))).addCost { branch := 1 }) := by
+    have ht6 : s6.pc + BitVec.signExtend 64 16#13 = CODE_BASE + BitVec.ofNat 64 (4 * 12) := by rw [hp6]; decide
+    have hstep6 : step s6 = some ((s6.setPC (CODE_BASE + BitVec.ofNat 64 (4 * 12))).addCost { branch := 1 }) := by
       have h := step_BEQ s6 .x12 .x0 16#13 hc6 (by decide) (fun _ => by rw [ht6]; decide)
       rw [hbeq6, ht6] at h; exact h
-    obtain ⟨s7, hs7, hcd7, _, hp7, hco7, hr7⟩ :=
-      obs_branch_step s6 6 (.BEQ .x12 .x0 16#13) _ hp6 hc6 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep6
+    obtain ⟨s7, hs7, hcd7, _, hrm7, hp7, hco7, hr7⟩ :=
+      obs_branch_step s6 8 (.BEQ .x12 .x0 16#13) _ hp6 hc6 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep6
     have hcode7 : s7.code = loadWords CODE_BASE candidateWords := hcd7.trans hcode6
-    -- 10: BNE x5, x0, 300 (closedW != 0 -> idx 85)
+    -- 12: BNE x5, x0, 300 (closedW != 0 -> idx 87)
     have hc10 : s7.code s7.pc = some (encode (.BNE .x5 .x0 300#13)) := by
-      rw [hp7]; exact code_at s7 hcode7 10 (by decide) _ rfl
+      rw [hp7]; exact code_at s7 hcode7 12 (by decide) _ rfl
     have hx0_7 : s7.getReg .x0 = 0#64 := rfl
     by_cases hclNe : closedW ≠ 0#64
     · -- Path B: bid reject on closed != 0
       have hbne10 : (s7.getReg .x5 != s7.getReg .x0) = true := by
         rw [hr7, hx5_6, hx0_7]; exact bne_iff_ne.mpr hclNe
-      have ht10 : s7.pc + BitVec.signExtend 64 300#13 = CODE_BASE + BitVec.ofNat 64 (4 * 85) := by rw [hp7]; decide
-      have hstep10 : step s7 = some ((s7.setPC (CODE_BASE + BitVec.ofNat 64 (4 * 85))).addCost { branch := 1 }) := by
+      have ht10 : s7.pc + BitVec.signExtend 64 300#13 = CODE_BASE + BitVec.ofNat 64 (4 * 87) := by rw [hp7]; decide
+      have hstep10 : step s7 = some ((s7.setPC (CODE_BASE + BitVec.ofNat 64 (4 * 87))).addCost { branch := 1 }) := by
         have h := step_BNE s7 .x5 .x0 300#13 hc10 (by decide) (fun _ => by rw [ht10]; decide)
         rw [hbne10, ht10] at h; exact h
-      obtain ⟨s8, hs8, hcd8, _, hp8, hco8, hr8⟩ :=
-        obs_branch_step s7 10 (.BNE .x5 .x0 300#13) _ hp7 hc10 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep10
+      obtain ⟨s8, hs8, hcd8, _, hrm8, hp8, hco8, hr8⟩ :=
+        obs_branch_step s7 12 (.BNE .x5 .x0 300#13) _ hp7 hc10 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep10
       have hcode8 : s8.code = loadWords CODE_BASE candidateWords := hcd8.trans hcode7
       obtain ⟨sF, hrunF, hpF, hcoF, hx10F, hx11F, hx12F, hr0, hr1, hr2, hr3, hr4, hr5⟩ :=
-        exec_store_ret s8 85 .x5 .x6 1#12 .x0 hp8 (by rw [hr8, hr7, hx1_6]) (by rw [hr8, hr7, hx16_6]) (by decide)
-          (code_at s8 hcode8 85 (by decide) _ rfl) (code_at s8 hcode8 86 (by decide) _ rfl)
+        exec_store_ret s8 87 .x5 .x6 1#12 .x0 hp8 (by rw [hrm8, hrm7, hrm6])
+          (by rw [hr8, hr7, hx1_6]) (by rw [hr8, hr7, hx25_6]) (by rw [hr8, hr7, hx26_6]) (by decide)
           (code_at s8 hcode8 87 (by decide) _ rfl) (code_at s8 hcode8 88 (by decide) _ rfl)
           (code_at s8 hcode8 89 (by decide) _ rfl) (code_at s8 hcode8 90 (by decide) _ rfl)
           (code_at s8 hcode8 91 (by decide) _ rfl) (code_at s8 hcode8 92 (by decide) _ rfl)
           (code_at s8 hcode8 93 (by decide) _ rfl) (code_at s8 hcode8 94 (by decide) _ rfl)
+          (code_at s8 hcode8 95 (by decide) _ rfl) (code_at s8 hcode8 96 (by decide) _ rfl)
       have hresEq : execResult b0 b1 b2 b3 closedW winnerW cmd a0 a1 =
-          (18, traceBidClosedReject, { alu := 3, mem := 12, branch := 3 }, 1#64, 0#64,
+          (20, traceBidClosedReject, { alu := 5, mem := 12, branch := 3 }, 1#64, 0#64,
            [b0, b1, b2, b3, closedW, winnerW]) := by
         unfold execResult; simp [hcmd0, hclNe]
       dsimp only; rw [hresEq]
       rw [hr8, hr7, hx7_6] at hr0; rw [hr8, hr7, hx28_6] at hr1; rw [hr8, hr7, hx29_6] at hr2
       rw [hr8, hr7, hx30_6] at hr3; rw [hr8, hr7, hx5_6] at hr4; rw [hr8, hr7, hx6_6] at hr5
       refine ⟨sF, ?_, hpF, ?_, by rw [hx10F]; exact (by decide : BitVec.signExtend 64 1#12 = 1#64), hx11F, hx12F,
-        readOutWords_6 sF.mem _ _ _ _ _ _ hr0 hr1 hr2 hr3 hr4 hr5, hr0, hr1, hr2, hr3, hr4, hr5⟩
-      · change stepNWithObs (6 + 12) s0 = _
-        rw [stepNWithObs_add 6 12 s0, hrun6]; dsimp only [Option.bind, Option.map]
-        have h12 : stepNWithObs 12 s6 = some (sF, [obsBranch 6, obsBranch 10] ++ obsStoreRet 85) :=
+        readRegionOutWords_6 sF.mem _ _ _ _ _ _ hr0 hr1 hr2 hr3 hr4 hr5, hr0, hr1, hr2, hr3, hr4, hr5⟩
+      · change stepNWithObs (8 + 12) s0 = _
+        rw [stepNWithObs_add 8 12 s0, hrun6]; dsimp only [Option.bind, Option.map]
+        have h12 : stepNWithObs 12 s6 = some (sF, [obsBranch 8, obsBranch 12] ++ obsStoreRet 87) :=
           stepNWithObs_cons hs7 (stepNWithObs_cons hs8 hrunF)
         rw [h12]; rfl
       · rw [hcoF, hco8, hco7, hco6]; rfl
@@ -1123,23 +1166,23 @@ private theorem auction_rv64_obs_exec (b0 b1 b2 b3 closedW winnerW cmd a0 a1 a2 
       have hstep10 : step s7 = some ((s7.setPC (s7.pc + 4#64)).addCost { branch := 1 }) := by
         have h := step_BNE s7 .x5 .x0 300#13 hc10 (by decide) (fun htr => by rw [hbne10] at htr; exact Bool.noConfusion htr)
         rw [hbne10] at h; exact h
-      obtain ⟨s8, hs8, hcd8, _, hp8', hco8, hr8⟩ :=
-        obs_branch_step s7 10 (.BNE .x5 .x0 300#13) _ hp7 hc10 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep10
-      have hp8 : s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * 11) := by rw [hp8', hp7]; decide
+      obtain ⟨s8, hs8, hcd8, _, hrm8, hp8', hco8, hr8⟩ :=
+        obs_branch_step s7 12 (.BNE .x5 .x0 300#13) _ hp7 hc10 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep10
+      have hp8 : s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * 13) := by rw [hp8', hp7]; decide
       have hcode8 : s8.code = loadWords CODE_BASE candidateWords := hcd8.trans hcode7
-      -- 11: ADDI x20, x0, 4
+      -- 13: ADDI x20, x0, 4
       have hc11 : s8.code s8.pc = some (encode (.ADDI .x20 .x0 4#12)) := by
-        rw [hp8]; exact code_at s8 hcode8 11 (by decide) _ rfl
-      obtain ⟨s9, hs9, hcd9, _, hp9, hco9, hr9, hr9d⟩ :=
-        obs_alu_step s8 11 (.ADDI .x20 .x0 4#12) .x20 (s8.getReg .x0 + BitVec.signExtend 64 4#12)
+        rw [hp8]; exact code_at s8 hcode8 13 (by decide) _ rfl
+      obtain ⟨s9, hs9, hcd9, _, hrm9, hp9, hco9, hr9, hr9d⟩ :=
+        obs_alu_step s8 13 (.ADDI .x20 .x0 4#12) .x20 (s8.getReg .x0 + BitVec.signExtend 64 4#12)
           hp8 hc11 trivial rfl rfl rfl (step_ADDI s8 .x20 .x0 4#12 hc11)
       have hx20_9 : s9.getReg .x20 = 4#64 := by
         rw [hr9d (by decide)]; have hx0 : s8.getReg .x0 = 0#64 := rfl; rw [hx0]; decide
       have hx13_9 : s9.getReg .x13 = a0 := by rw [hr9 .x13 (by decide) (by decide), hr8, hr7, hx13_6]
       have hcode9 : s9.code = loadWords CODE_BASE candidateWords := hcd9.trans hcode8
-      -- 12: BGEU x13, x20, 292 (a0 >= 4 -> idx 85)
+      -- 14: BGEU x13, x20, 292 (a0 >= 4 -> idx 87)
       have hc12 : s9.code s9.pc = some (encode (.BGEU .x13 .x20 292#13)) := by
-        rw [hp9]; exact code_at s9 hcode9 12 (by decide) _ rfl
+        rw [hp9]; exact code_at s9 hcode9 14 (by decide) _ rfl
       by_cases hlt4 : BitVec.ult a0 4#64
       · -- Path A: bid accept (cmd=0, closed=0, a0 < 4)
         have hultT : BitVec.ult (s9.getReg .x13) (s9.getReg .x20) = true := by rw [hx13_9, hx20_9]; exact hlt4
@@ -1147,34 +1190,34 @@ private theorem auction_rv64_obs_exec (b0 b1 b2 b3 closedW winnerW cmd a0 a1 a2 
           have h := step_BGEU s9 .x13 .x20 292#13 hc12 (by decide)
             (fun hnt => by rw [hultT] at hnt; exact Bool.noConfusion hnt)
           rw [hultT] at h; exact h
-        obtain ⟨s10, hs10, hcd10, _, hp10', hco10, hr10⟩ :=
-          obs_branch_step s9 12 (.BGEU .x13 .x20 292#13) _ hp9 hc12 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep12
-        have hp10 : s10.pc = CODE_BASE + BitVec.ofNat 64 (4 * 13) := by rw [hp10', hp9]; decide
+        obtain ⟨s10, hs10, hcd10, _, hrm10, hp10', hco10, hr10⟩ :=
+          obs_branch_step s9 14 (.BGEU .x13 .x20 292#13) _ hp9 hc12 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep12
+        have hp10 : s10.pc = CODE_BASE + BitVec.ofNat 64 (4 * 15) := by rw [hp10', hp9]; decide
         have hcode10 : s10.code = loadWords CODE_BASE candidateWords := hcd10.trans hcode9
-        -- 4 branchless mask blocks (indices 13..36)
-        obtain ⟨sA, hrunA, hcdA, _, hpA, hcoA, hAreg, hAoth⟩ :=
-          exec_mask_slot s10 13 0#12 .x7 (by decide) (by decide) (by decide) (by decide) (by decide) hp10
-            (code_at s10 hcode10 13 (by decide) _ rfl) (code_at s10 hcode10 14 (by decide) _ rfl)
+        -- 4 branchless mask blocks (indices 15..38)
+        obtain ⟨sA, hrunA, hcdA, _, hrmA, hpA, hcoA, hAreg, hAoth⟩ :=
+          exec_mask_slot s10 15 0#12 .x7 (by decide) (by decide) (by decide) (by decide) (by decide) hp10
             (code_at s10 hcode10 15 (by decide) _ rfl) (code_at s10 hcode10 16 (by decide) _ rfl)
             (code_at s10 hcode10 17 (by decide) _ rfl) (code_at s10 hcode10 18 (by decide) _ rfl)
+            (code_at s10 hcode10 19 (by decide) _ rfl) (code_at s10 hcode10 20 (by decide) _ rfl)
         have hcodeA : sA.code = loadWords CODE_BASE candidateWords := hcdA.trans hcode10
-        obtain ⟨sB, hrunB, hcdB, _, hpB, hcoB, hBreg, hBoth⟩ :=
-          exec_mask_slot sA 19 1#12 .x28 (by decide) (by decide) (by decide) (by decide) (by decide) hpA
-            (code_at sA hcodeA 19 (by decide) _ rfl) (code_at sA hcodeA 20 (by decide) _ rfl)
+        obtain ⟨sB, hrunB, hcdB, _, hrmB, hpB, hcoB, hBreg, hBoth⟩ :=
+          exec_mask_slot sA 21 1#12 .x28 (by decide) (by decide) (by decide) (by decide) (by decide) hpA
             (code_at sA hcodeA 21 (by decide) _ rfl) (code_at sA hcodeA 22 (by decide) _ rfl)
             (code_at sA hcodeA 23 (by decide) _ rfl) (code_at sA hcodeA 24 (by decide) _ rfl)
+            (code_at sA hcodeA 25 (by decide) _ rfl) (code_at sA hcodeA 26 (by decide) _ rfl)
         have hcodeB : sB.code = loadWords CODE_BASE candidateWords := hcdB.trans hcodeA
-        obtain ⟨sC, hrunC, hcdC, _, hpC, hcoC, hCreg, hCoth⟩ :=
-          exec_mask_slot sB 25 2#12 .x29 (by decide) (by decide) (by decide) (by decide) (by decide) hpB
-            (code_at sB hcodeB 25 (by decide) _ rfl) (code_at sB hcodeB 26 (by decide) _ rfl)
+        obtain ⟨sC, hrunC, hcdC, _, hrmC, hpC, hcoC, hCreg, hCoth⟩ :=
+          exec_mask_slot sB 27 2#12 .x29 (by decide) (by decide) (by decide) (by decide) (by decide) hpB
             (code_at sB hcodeB 27 (by decide) _ rfl) (code_at sB hcodeB 28 (by decide) _ rfl)
             (code_at sB hcodeB 29 (by decide) _ rfl) (code_at sB hcodeB 30 (by decide) _ rfl)
+            (code_at sB hcodeB 31 (by decide) _ rfl) (code_at sB hcodeB 32 (by decide) _ rfl)
         have hcodeC : sC.code = loadWords CODE_BASE candidateWords := hcdC.trans hcodeB
-        obtain ⟨sD, hrunD, hcdD, _, hpD, hcoD, hDreg, hDoth⟩ :=
-          exec_mask_slot sC 31 3#12 .x30 (by decide) (by decide) (by decide) (by decide) (by decide) hpC
-            (code_at sC hcodeC 31 (by decide) _ rfl) (code_at sC hcodeC 32 (by decide) _ rfl)
+        obtain ⟨sD, hrunD, hcdD, _, hrmD, hpD, hcoD, hDreg, hDoth⟩ :=
+          exec_mask_slot sC 33 3#12 .x30 (by decide) (by decide) (by decide) (by decide) (by decide) hpC
             (code_at sC hcodeC 33 (by decide) _ rfl) (code_at sC hcodeC 34 (by decide) _ rfl)
             (code_at sC hcodeC 35 (by decide) _ rfl) (code_at sC hcodeC 36 (by decide) _ rfl)
+            (code_at sC hcodeC 37 (by decide) _ rfl) (code_at sC hcodeC 38 (by decide) _ rfl)
         have hcodeD : sD.code = loadWords CODE_BASE candidateWords := hcdD.trans hcodeC
         -- Register tracking into sD
         have hs10x13 : s10.getReg .x13 = a0 := by rw [hr10, hx13_9]
@@ -1187,10 +1230,14 @@ private theorem auction_rv64_obs_exec (b0 b1 b2 b3 closedW winnerW cmd a0 a1 a2 
           rw [hDoth .x1 (by decide) (by decide) (by decide) (by decide), hCoth .x1 (by decide) (by decide) (by decide) (by decide),
               hBoth .x1 (by decide) (by decide) (by decide) (by decide), hAoth .x1 (by decide) (by decide) (by decide) (by decide),
               hr10, hr9 .x1 (by decide) (by decide), hr8, hr7, hx1_6]
-        have hDx16 : sD.getReg .x16 = OUT_BASE := by
-          rw [hDoth .x16 (by decide) (by decide) (by decide) (by decide), hCoth .x16 (by decide) (by decide) (by decide) (by decide),
-              hBoth .x16 (by decide) (by decide) (by decide) (by decide), hAoth .x16 (by decide) (by decide) (by decide) (by decide),
-              hr10, hr9 .x16 (by decide) (by decide), hr8, hr7, hx16_6]
+        have hDx25 : sD.getReg .x25 = PUBLIC_OUT_BASE := by
+          rw [hDoth .x25 (by decide) (by decide) (by decide) (by decide), hCoth .x25 (by decide) (by decide) (by decide) (by decide),
+              hBoth .x25 (by decide) (by decide) (by decide) (by decide), hAoth .x25 (by decide) (by decide) (by decide) (by decide),
+              hr10, hr9 .x25 (by decide) (by decide), hr8, hr7, hx25_6]
+        have hDx26 : sD.getReg .x26 = SECRET_STATE_BASE := by
+          rw [hDoth .x26 (by decide) (by decide) (by decide) (by decide), hCoth .x26 (by decide) (by decide) (by decide) (by decide),
+              hBoth .x26 (by decide) (by decide) (by decide) (by decide), hAoth .x26 (by decide) (by decide) (by decide) (by decide),
+              hr10, hr9 .x26 (by decide) (by decide), hr8, hr7, hx26_6]
         have hDx7  : sD.getReg .x7  = if a0 = 0#64 then a1 else b0 := by
           rw [hDoth .x7 (by decide) (by decide) (by decide) (by decide), hCoth .x7 (by decide) (by decide) (by decide) (by decide),
               hBoth .x7 (by decide) (by decide) (by decide) (by decide), hAreg, hs10x13, hs10x14, hs10x7]; rfl
@@ -1211,17 +1258,18 @@ private theorem auction_rv64_obs_exec (b0 b1 b2 b3 closedW winnerW cmd a0 a1 a2 
               hCoth .x14 (by decide) (by decide) (by decide) (by decide), hBoth .x14 (by decide) (by decide) (by decide) (by decide), hAoth .x14 (by decide) (by decide) (by decide) (by decide),
               hCoth .x30 (by decide) (by decide) (by decide) (by decide), hBoth .x30 (by decide) (by decide) (by decide) (by decide), hAoth .x30 (by decide) (by decide) (by decide) (by decide),
               hs10x13, hs10x14, hs10x30]; rfl
-        -- Store 6 words + return (idx 37..46)
+        -- Store 6 words + return (idx 39..48)
         obtain ⟨sF, hrunF, hpF, hcoF, hx10F, hx11F, hx12F, hr0, hr1, hr2, hr3, hr4, hr5⟩ :=
-          exec_store_ret sD 37 .x0 .x0 0#12 .x0 hpD hDx1 hDx16 (by decide)
-            (code_at sD hcodeD 37 (by decide) _ rfl) (code_at sD hcodeD 38 (by decide) _ rfl)
+          exec_store_ret sD 39 .x0 .x0 0#12 .x0 hpD (by rw [hrmD, hrmC, hrmB, hrmA, hrm10, hrm9, hrm8, hrm7, hrm6])
+            hDx1 hDx25 hDx26 (by decide)
             (code_at sD hcodeD 39 (by decide) _ rfl) (code_at sD hcodeD 40 (by decide) _ rfl)
             (code_at sD hcodeD 41 (by decide) _ rfl) (code_at sD hcodeD 42 (by decide) _ rfl)
             (code_at sD hcodeD 43 (by decide) _ rfl) (code_at sD hcodeD 44 (by decide) _ rfl)
             (code_at sD hcodeD 45 (by decide) _ rfl) (code_at sD hcodeD 46 (by decide) _ rfl)
+            (code_at sD hcodeD 47 (by decide) _ rfl) (code_at sD hcodeD 48 (by decide) _ rfl)
         rw [hDx7] at hr0; rw [hDx28] at hr1; rw [hDx29] at hr2; rw [hDx30] at hr3
         have hresEq : execResult b0 b1 b2 b3 closedW winnerW cmd a0 a1 =
-            (44, traceBidAccept, { alu := 28, mem := 12, branch := 4 }, 0#64, 0#64,
+            (46, traceBidAccept, { alu := 30, mem := 12, branch := 4 }, 0#64, 0#64,
              [ if a0 = 0#64 then a1 else b0
              , if a0 = 1#64 then a1 else b1
              , if a0 = 2#64 then a1 else b2
@@ -1230,39 +1278,40 @@ private theorem auction_rv64_obs_exec (b0 b1 b2 b3 closedW winnerW cmd a0 a1 a2 
           unfold execResult; simp [hcmd0, hcl0, hlt4]
         dsimp only; rw [hresEq]
         refine ⟨sF, ?_, hpF, ?_, by rw [hx10F]; exact (by decide : BitVec.signExtend 64 0#12 = 0#64), hx11F, hx12F,
-          readOutWords_6 sF.mem _ _ _ _ _ _ hr0 hr1 hr2 hr3 hr4 hr5, hr0, hr1, hr2, hr3, hr4, hr5⟩
-        · have hmid : stepNWithObs 34 s10 = some (sF, obsMaskSlot 13 ++ obsMaskSlot 19 ++ obsMaskSlot 25 ++ obsMaskSlot 31 ++ obsStoreRet 37) := by
+          readRegionOutWords_6 sF.mem _ _ _ _ _ _ hr0 hr1 hr2 hr3 hr4 hr5, hr0, hr1, hr2, hr3, hr4, hr5⟩
+        · have hmid : stepNWithObs 34 s10 = some (sF, obsMaskSlot 15 ++ obsMaskSlot 21 ++ obsMaskSlot 27 ++ obsMaskSlot 33 ++ obsStoreRet 39) := by
             rw [show (34 : Nat) = 6 + (6 + (6 + (6 + 10))) by decide]
             rw [stepNWithObs_add, hrunA]; dsimp only [Option.bind, Option.map]
             rw [stepNWithObs_add, hrunB]; dsimp only [Option.bind, Option.map]
             rw [stepNWithObs_add, hrunC]; dsimp only [Option.bind, Option.map]
             rw [stepNWithObs_add, hrunD]; dsimp only [Option.bind, Option.map]
             rw [hrunF]; simp [List.append_assoc]
-          have hpre : stepNWithObs 38 s6 = some (sF, [obsBranch 6, obsBranch 10, obsAlu 11, obsBranch 12] ++
-              (obsMaskSlot 13 ++ obsMaskSlot 19 ++ obsMaskSlot 25 ++ obsMaskSlot 31 ++ obsStoreRet 37)) :=
+          have hpre : stepNWithObs 38 s6 = some (sF, [obsBranch 8, obsBranch 12, obsAlu 13, obsBranch 14] ++
+              (obsMaskSlot 15 ++ obsMaskSlot 21 ++ obsMaskSlot 27 ++ obsMaskSlot 33 ++ obsStoreRet 39)) :=
             stepNWithObs_cons hs7 (stepNWithObs_cons hs8 (stepNWithObs_cons hs9 (stepNWithObs_cons hs10 hmid)))
-          rw [show (44 : Nat) = 6 + 38 by decide, stepNWithObs_add, hrun6]; dsimp only [Option.bind, Option.map]
+          rw [show (46 : Nat) = 8 + 38 by decide, stepNWithObs_add, hrun6]; dsimp only [Option.bind, Option.map]
           rw [hpre]; simp [traceBidAccept, List.append_assoc]
         · rw [hcoF, hcoD, hcoC, hcoB, hcoA, hco10, hco9, hco8, hco7, hco6]; rfl
       · -- Path C: bid reject on a0 >= 4
         have hultF : BitVec.ult (s9.getReg .x13) (s9.getReg .x20) = false := by
           rw [hx13_9, hx20_9]; exact Bool.eq_false_iff.mpr hlt4
-        have ht12 : s9.pc + BitVec.signExtend 64 292#13 = CODE_BASE + BitVec.ofNat 64 (4 * 85) := by rw [hp9]; decide
-        have hstep12 : step s9 = some ((s9.setPC (CODE_BASE + BitVec.ofNat 64 (4 * 85))).addCost { branch := 1 }) := by
+        have ht12 : s9.pc + BitVec.signExtend 64 292#13 = CODE_BASE + BitVec.ofNat 64 (4 * 87) := by rw [hp9]; decide
+        have hstep12 : step s9 = some ((s9.setPC (CODE_BASE + BitVec.ofNat 64 (4 * 87))).addCost { branch := 1 }) := by
           have h := step_BGEU s9 .x13 .x20 292#13 hc12 (by decide) (fun _ => by rw [ht12]; decide)
           rw [hultF, ht12] at h; exact h
-        obtain ⟨s10, hs10, hcd10, _, hp10, hco10, hr10⟩ :=
-          obs_branch_step s9 12 (.BGEU .x13 .x20 292#13) _ hp9 hc12 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep12
+        obtain ⟨s10, hs10, hcd10, _, hrm10, hp10, hco10, hr10⟩ :=
+          obs_branch_step s9 14 (.BGEU .x13 .x20 292#13) _ hp9 hc12 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep12
         have hcode10 : s10.code = loadWords CODE_BASE candidateWords := hcd10.trans hcode9
         obtain ⟨sF, hrunF, hpF, hcoF, hx10F, hx11F, hx12F, hr0, hr1, hr2, hr3, hr4, hr5⟩ :=
-          exec_store_ret s10 85 .x5 .x6 1#12 .x0 hp10
+          exec_store_ret s10 87 .x5 .x6 1#12 .x0 hp10 (by rw [hrm10, hrm9, hrm8, hrm7, hrm6])
             (by rw [hr10, hr9 .x1 (by decide) (by decide), hr8, hr7, hx1_6])
-            (by rw [hr10, hr9 .x16 (by decide) (by decide), hr8, hr7, hx16_6]) (by decide)
-            (code_at s10 hcode10 85 (by decide) _ rfl) (code_at s10 hcode10 86 (by decide) _ rfl)
+            (by rw [hr10, hr9 .x25 (by decide) (by decide), hr8, hr7, hx25_6])
+            (by rw [hr10, hr9 .x26 (by decide) (by decide), hr8, hr7, hx26_6]) (by decide)
             (code_at s10 hcode10 87 (by decide) _ rfl) (code_at s10 hcode10 88 (by decide) _ rfl)
             (code_at s10 hcode10 89 (by decide) _ rfl) (code_at s10 hcode10 90 (by decide) _ rfl)
             (code_at s10 hcode10 91 (by decide) _ rfl) (code_at s10 hcode10 92 (by decide) _ rfl)
             (code_at s10 hcode10 93 (by decide) _ rfl) (code_at s10 hcode10 94 (by decide) _ rfl)
+            (code_at s10 hcode10 95 (by decide) _ rfl) (code_at s10 hcode10 96 (by decide) _ rfl)
         rw [hr10, hr9 .x7 (by decide) (by decide), hr8, hr7, hx7_6] at hr0
         rw [hr10, hr9 .x28 (by decide) (by decide), hr8, hr7, hx28_6] at hr1
         rw [hr10, hr9 .x29 (by decide) (by decide), hr8, hr7, hx29_6] at hr2
@@ -1270,74 +1319,75 @@ private theorem auction_rv64_obs_exec (b0 b1 b2 b3 closedW winnerW cmd a0 a1 a2 
         rw [hr10, hr9 .x5 (by decide) (by decide), hr8, hr7, hx5_6] at hr4
         rw [hr10, hr9 .x6 (by decide) (by decide), hr8, hr7, hx6_6] at hr5
         have hresEq : execResult b0 b1 b2 b3 closedW winnerW cmd a0 a1 =
-            (20, traceBidOobReject, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+            (22, traceBidOobReject, { alu := 6, mem := 12, branch := 4 }, 1#64, 0#64,
              [b0, b1, b2, b3, closedW, winnerW]) := by
           unfold execResult; simp [hcmd0, hcl0, hlt4]
         dsimp only; rw [hresEq]
         refine ⟨sF, ?_, hpF, ?_, by rw [hx10F]; exact (by decide : BitVec.signExtend 64 1#12 = 1#64), hx11F, hx12F,
-          readOutWords_6 sF.mem _ _ _ _ _ _ hr0 hr1 hr2 hr3 hr4 hr5, hr0, hr1, hr2, hr3, hr4, hr5⟩
-        · have h14 : stepNWithObs 14 s6 = some (sF, [obsBranch 6, obsBranch 10, obsAlu 11, obsBranch 12] ++ obsStoreRet 85) :=
+          readRegionOutWords_6 sF.mem _ _ _ _ _ _ hr0 hr1 hr2 hr3 hr4 hr5, hr0, hr1, hr2, hr3, hr4, hr5⟩
+        · have h14 : stepNWithObs 14 s6 = some (sF, [obsBranch 8, obsBranch 12, obsAlu 13, obsBranch 14] ++ obsStoreRet 87) :=
             stepNWithObs_cons hs7 (stepNWithObs_cons hs8 (stepNWithObs_cons hs9 (stepNWithObs_cons hs10 hrunF)))
-          rw [show (20 : Nat) = 6 + 14 by decide, stepNWithObs_add, hrun6]; dsimp only [Option.bind, Option.map]
+          rw [show (22 : Nat) = 8 + 14 by decide, stepNWithObs_add, hrun6]; dsimp only [Option.bind, Option.map]
           rw [h14]; rfl
         · rw [hcoF, hco10, hco9, hco8, hco7, hco6]; rfl
-  · -- cmd != 0 -> fall through to idx 7
+  · -- cmd != 0 -> fall through to idx 9
     have hbeq6 : (s6.getReg .x12 == s6.getReg .x0) = false := by
       rw [hx12_6, hx0_6]; exact beq_false_of_ne hcmd0
     have hstep6 : step s6 = some ((s6.setPC (s6.pc + 4#64)).addCost { branch := 1 }) := by
       have h := step_BEQ s6 .x12 .x0 16#13 hc6 (by decide) (fun htr => by rw [hbeq6] at htr; exact Bool.noConfusion htr)
       rw [hbeq6] at h; exact h
-    obtain ⟨s7, hs7, hcd7, _, hp7', hco7, hr7⟩ :=
-      obs_branch_step s6 6 (.BEQ .x12 .x0 16#13) _ hp6 hc6 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep6
-    have hp7 : s7.pc = CODE_BASE + BitVec.ofNat 64 (4 * 7) := by rw [hp7', hp6]; decide
+    obtain ⟨s7, hs7, hcd7, _, hrm7, hp7', hco7, hr7⟩ :=
+      obs_branch_step s6 8 (.BEQ .x12 .x0 16#13) _ hp6 hc6 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep6
+    have hp7 : s7.pc = CODE_BASE + BitVec.ofNat 64 (4 * 9) := by rw [hp7', hp6]; decide
     have hcode7 : s7.code = loadWords CODE_BASE candidateWords := hcd7.trans hcode6
-    -- 7: ADDI x20, x0, 1
+    -- 9: ADDI x20, x0, 1
     have hc7 : s7.code s7.pc = some (encode (.ADDI .x20 .x0 1#12)) := by
-      rw [hp7]; exact code_at s7 hcode7 7 (by decide) _ rfl
-    obtain ⟨s8, hs8, hcd8, _, hp8, hco8, hr8, hr8d⟩ :=
-      obs_alu_step s7 7 (.ADDI .x20 .x0 1#12) .x20 (s7.getReg .x0 + BitVec.signExtend 64 1#12)
+      rw [hp7]; exact code_at s7 hcode7 9 (by decide) _ rfl
+    obtain ⟨s8, hs8, hcd8, _, hrm8, hp8, hco8, hr8, hr8d⟩ :=
+      obs_alu_step s7 9 (.ADDI .x20 .x0 1#12) .x20 (s7.getReg .x0 + BitVec.signExtend 64 1#12)
         hp7 hc7 trivial rfl rfl rfl (step_ADDI s7 .x20 .x0 1#12 hc7)
     have hx20_8 : s8.getReg .x20 = 1#64 := by
       rw [hr8d (by decide)]; have hx0 : s7.getReg .x0 = 0#64 := rfl; rw [hx0]; decide
     have hx12_8 : s8.getReg .x12 = cmd := by rw [hr8 .x12 (by decide) (by decide), hr7, hx12_6]
     have hcode8 : s8.code = loadWords CODE_BASE candidateWords := hcd8.trans hcode7
-    -- 8: BEQ x12, x20, 156 (cmd == 1 -> idx 47)
+    -- 10: BEQ x12, x20, 156 (cmd == 1 -> idx 49)
     have hc8 : s8.code s8.pc = some (encode (.BEQ .x12 .x20 156#13)) := by
-      rw [hp8]; exact code_at s8 hcode8 8 (by decide) _ rfl
+      rw [hp8]; exact code_at s8 hcode8 10 (by decide) _ rfl
     by_cases hcmd1 : cmd = 1#64
-    · -- Branch cmd == 1 -> idx 47
+    · -- Branch cmd == 1 -> idx 49
       have hbeq8 : (s8.getReg .x12 == s8.getReg .x20) = true := by rw [hx12_8, hx20_8, hcmd1]; decide
-      have ht8 : s8.pc + BitVec.signExtend 64 156#13 = CODE_BASE + BitVec.ofNat 64 (4 * 47) := by rw [hp8]; decide
-      have hstep8 : step s8 = some ((s8.setPC (CODE_BASE + BitVec.ofNat 64 (4 * 47))).addCost { branch := 1 }) := by
+      have ht8 : s8.pc + BitVec.signExtend 64 156#13 = CODE_BASE + BitVec.ofNat 64 (4 * 49) := by rw [hp8]; decide
+      have hstep8 : step s8 = some ((s8.setPC (CODE_BASE + BitVec.ofNat 64 (4 * 49))).addCost { branch := 1 }) := by
         have h := step_BEQ s8 .x12 .x20 156#13 hc8 (by decide) (fun _ => by rw [ht8]; decide)
         rw [hbeq8, ht8] at h; exact h
-      obtain ⟨s9, hs9, hcd9, _, hp9, hco9, hr9⟩ :=
-        obs_branch_step s8 8 (.BEQ .x12 .x20 156#13) _ hp8 hc8 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep8
+      obtain ⟨s9, hs9, hcd9, _, hrm9, hp9, hco9, hr9⟩ :=
+        obs_branch_step s8 10 (.BEQ .x12 .x20 156#13) _ hp8 hc8 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep8
       have hcode9 : s9.code = loadWords CODE_BASE candidateWords := hcd9.trans hcode8
-      -- 47: BEQ x5, x20, 152 (closedW == 1 -> idx 85)
+      -- 49: BEQ x5, x20, 152 (closedW == 1 -> idx 87)
       have hc47 : s9.code s9.pc = some (encode (.BEQ .x5 .x20 152#13)) := by
-        rw [hp9]; exact code_at s9 hcode9 47 (by decide) _ rfl
+        rw [hp9]; exact code_at s9 hcode9 49 (by decide) _ rfl
       have hx5_9 : s9.getReg .x5 = closedW := by rw [hr9, hr8 .x5 (by decide) (by decide), hr7, hx5_6]
       have hx20_9 : s9.getReg .x20 = 1#64 := by rw [hr9, hx20_8]
       by_cases hcl1 : closedW = 1#64
       · -- Path E: close reject on closedW == 1
         have hbeq47 : (s9.getReg .x5 == s9.getReg .x20) = true := by rw [hx5_9, hx20_9, hcl1]; decide
-        have ht47 : s9.pc + BitVec.signExtend 64 152#13 = CODE_BASE + BitVec.ofNat 64 (4 * 85) := by rw [hp9]; decide
-        have hstep47 : step s9 = some ((s9.setPC (CODE_BASE + BitVec.ofNat 64 (4 * 85))).addCost { branch := 1 }) := by
+        have ht47 : s9.pc + BitVec.signExtend 64 152#13 = CODE_BASE + BitVec.ofNat 64 (4 * 87) := by rw [hp9]; decide
+        have hstep47 : step s9 = some ((s9.setPC (CODE_BASE + BitVec.ofNat 64 (4 * 87))).addCost { branch := 1 }) := by
           have h := step_BEQ s9 .x5 .x20 152#13 hc47 (by decide) (fun _ => by rw [ht47]; decide)
           rw [hbeq47, ht47] at h; exact h
-        obtain ⟨s10, hs10, hcd10, _, hp10, hco10, hr10⟩ :=
-          obs_branch_step s9 47 (.BEQ .x5 .x20 152#13) _ hp9 hc47 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep47
+        obtain ⟨s10, hs10, hcd10, _, hrm10, hp10, hco10, hr10⟩ :=
+          obs_branch_step s9 49 (.BEQ .x5 .x20 152#13) _ hp9 hc47 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep47
         have hcode10 : s10.code = loadWords CODE_BASE candidateWords := hcd10.trans hcode9
         obtain ⟨sF, hrunF, hpF, hcoF, hx10F, hx11F, hx12F, hr0, hr1, hr2, hr3, hr4, hr5⟩ :=
-          exec_store_ret s10 85 .x5 .x6 1#12 .x0 hp10
+          exec_store_ret s10 87 .x5 .x6 1#12 .x0 hp10 (by rw [hrm10, hrm9, hrm8, hrm7, hrm6])
             (by rw [hr10, hr9, hr8 .x1 (by decide) (by decide), hr7, hx1_6])
-            (by rw [hr10, hr9, hr8 .x16 (by decide) (by decide), hr7, hx16_6]) (by decide)
-            (code_at s10 hcode10 85 (by decide) _ rfl) (code_at s10 hcode10 86 (by decide) _ rfl)
+            (by rw [hr10, hr9, hr8 .x25 (by decide) (by decide), hr7, hx25_6])
+            (by rw [hr10, hr9, hr8 .x26 (by decide) (by decide), hr7, hx26_6]) (by decide)
             (code_at s10 hcode10 87 (by decide) _ rfl) (code_at s10 hcode10 88 (by decide) _ rfl)
             (code_at s10 hcode10 89 (by decide) _ rfl) (code_at s10 hcode10 90 (by decide) _ rfl)
             (code_at s10 hcode10 91 (by decide) _ rfl) (code_at s10 hcode10 92 (by decide) _ rfl)
             (code_at s10 hcode10 93 (by decide) _ rfl) (code_at s10 hcode10 94 (by decide) _ rfl)
+            (code_at s10 hcode10 95 (by decide) _ rfl) (code_at s10 hcode10 96 (by decide) _ rfl)
         rw [hr10, hr9, hr8 .x7 (by decide) (by decide), hr7, hx7_6] at hr0
         rw [hr10, hr9, hr8 .x28 (by decide) (by decide), hr7, hx28_6] at hr1
         rw [hr10, hr9, hr8 .x29 (by decide) (by decide), hr7, hx29_6] at hr2
@@ -1345,15 +1395,15 @@ private theorem auction_rv64_obs_exec (b0 b1 b2 b3 closedW winnerW cmd a0 a1 a2 
         rw [hr10, hx5_9] at hr4
         rw [hr10, hr9, hr8 .x6 (by decide) (by decide), hr7, hx6_6] at hr5
         have hresEq : execResult b0 b1 b2 b3 closedW winnerW cmd a0 a1 =
-            (20, traceCloseReject, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+            (22, traceCloseReject, { alu := 6, mem := 12, branch := 4 }, 1#64, 0#64,
              [b0, b1, b2, b3, closedW, winnerW]) := by
           unfold execResult; simp [hcmd1, hcl1]
         dsimp only; rw [hresEq]
         refine ⟨sF, ?_, hpF, ?_, by rw [hx10F]; exact (by decide : BitVec.signExtend 64 1#12 = 1#64), hx11F, hx12F,
-          readOutWords_6 sF.mem _ _ _ _ _ _ hr0 hr1 hr2 hr3 hr4 hr5, hr0, hr1, hr2, hr3, hr4, hr5⟩
-        · have h14 : stepNWithObs 14 s6 = some (sF, [obsBranch 6, obsAlu 7, obsBranch 8, obsBranch 47] ++ obsStoreRet 85) :=
+          readRegionOutWords_6 sF.mem _ _ _ _ _ _ hr0 hr1 hr2 hr3 hr4 hr5, hr0, hr1, hr2, hr3, hr4, hr5⟩
+        · have h14 : stepNWithObs 14 s6 = some (sF, [obsBranch 8, obsAlu 9, obsBranch 10, obsBranch 49] ++ obsStoreRet 87) :=
             stepNWithObs_cons hs7 (stepNWithObs_cons hs8 (stepNWithObs_cons hs9 (stepNWithObs_cons hs10 hrunF)))
-          rw [show (20 : Nat) = 6 + 14 by decide, stepNWithObs_add, hrun6]; dsimp only [Option.bind, Option.map]
+          rw [show (22 : Nat) = 8 + 14 by decide, stepNWithObs_add, hrun6]; dsimp only [Option.bind, Option.map]
           rw [h14]; rfl
         · rw [hcoF, hco10, hco9, hco8, hco7, hco6]; rfl
       · -- Path D: close accept (closedW != 1 -> branchless argmax4 + store closed=1, winner=argmax4)
@@ -1362,22 +1412,22 @@ private theorem auction_rv64_obs_exec (b0 b1 b2 b3 closedW winnerW cmd a0 a1 a2 
         have hstep47 : step s9 = some ((s9.setPC (s9.pc + 4#64)).addCost { branch := 1 }) := by
           have h := step_BEQ s9 .x5 .x20 152#13 hc47 (by decide) (fun htr => by rw [hbeq47] at htr; exact Bool.noConfusion htr)
           rw [hbeq47] at h; exact h
-        obtain ⟨s10, hs10, hcd10, _, hp10', hco10, hr10⟩ :=
-          obs_branch_step s9 47 (.BEQ .x5 .x20 152#13) _ hp9 hc47 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep47
-        have hp10 : s10.pc = CODE_BASE + BitVec.ofNat 64 (4 * 48) := by rw [hp10', hp9]; decide
+        obtain ⟨s10, hs10, hcd10, _, hrm10, hp10', hco10, hr10⟩ :=
+          obs_branch_step s9 49 (.BEQ .x5 .x20 152#13) _ hp9 hc47 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep47
+        have hp10 : s10.pc = CODE_BASE + BitVec.ofNat 64 (4 * 50) := by rw [hp10', hp9]; decide
         have hcode10 : s10.code = loadWords CODE_BASE candidateWords := hcd10.trans hcode9
-        -- 48: ADDI x20, x7, 0
+        -- 50: ADDI x20, x7, 0
         have hc48 : s10.code s10.pc = some (encode (.ADDI .x20 .x7 0#12)) := by
-          rw [hp10]; exact code_at s10 hcode10 48 (by decide) _ rfl
-        obtain ⟨s11, hs11, hcd11, _, hp11, hco11, hr11, hr11d⟩ :=
-          obs_alu_step s10 48 (.ADDI .x20 .x7 0#12) .x20 (s10.getReg .x7 + BitVec.signExtend 64 0#12)
+          rw [hp10]; exact code_at s10 hcode10 50 (by decide) _ rfl
+        obtain ⟨s11, hs11, hcd11, _, hrm11, hp11, hco11, hr11, hr11d⟩ :=
+          obs_alu_step s10 50 (.ADDI .x20 .x7 0#12) .x20 (s10.getReg .x7 + BitVec.signExtend 64 0#12)
             hp10 hc48 trivial rfl rfl rfl (step_ADDI s10 .x20 .x7 0#12 hc48)
         have hcode11 : s11.code = loadWords CODE_BASE candidateWords := hcd11.trans hcode10
-        -- 49: ADDI x21, x0, 0
+        -- 51: ADDI x21, x0, 0
         have hc49 : s11.code s11.pc = some (encode (.ADDI .x21 .x0 0#12)) := by
-          rw [hp11]; exact code_at s11 hcode11 49 (by decide) _ rfl
-        obtain ⟨s12, hs12, hcd12, _, hp12, hco12, hr12, hr12d⟩ :=
-          obs_alu_step s11 49 (.ADDI .x21 .x0 0#12) .x21 (s11.getReg .x0 + BitVec.signExtend 64 0#12)
+          rw [hp11]; exact code_at s11 hcode11 51 (by decide) _ rfl
+        obtain ⟨s12, hs12, hcd12, _, hrm12, hp12, hco12, hr12, hr12d⟩ :=
+          obs_alu_step s11 51 (.ADDI .x21 .x0 0#12) .x21 (s11.getReg .x0 + BitVec.signExtend 64 0#12)
             hp11 hc49 trivial rfl rfl rfl (step_ADDI s11 .x21 .x0 0#12 hc49)
         have hcode12 : s12.code = loadWords CODE_BASE candidateWords := hcd12.trans hcode11
         have hx20_12 : s12.getReg .x20 = b0 := by
@@ -1386,33 +1436,33 @@ private theorem auction_rv64_obs_exec (b0 b1 b2 b3 closedW winnerW cmd a0 a1 a2 
           rw [hse, BitVec.add_zero]
         have hx21_12 : s12.getReg .x21 = 0#64 := by
           rw [hr12d (by decide)]; have hx0 : s11.getReg .x0 = 0#64 := rfl; rw [hx0]; decide
-        -- 3 branchless argmax steps (indices 50..73)
-        obtain ⟨sA, hrunA, hcdA, _, hpA, hcoA, hAv, hAi, hAoth⟩ :=
-          exec_argmax_step s12 50 1#12 .x28 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) hp12
-            (code_at s12 hcode12 50 (by decide) _ rfl) (code_at s12 hcode12 51 (by decide) _ rfl)
+        -- 3 branchless argmax steps (indices 52..75)
+        obtain ⟨sA, hrunA, hcdA, _, hrmA, hpA, hcoA, hAv, hAi, hAoth⟩ :=
+          exec_argmax_step s12 52 1#12 .x28 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) hp12
             (code_at s12 hcode12 52 (by decide) _ rfl) (code_at s12 hcode12 53 (by decide) _ rfl)
             (code_at s12 hcode12 54 (by decide) _ rfl) (code_at s12 hcode12 55 (by decide) _ rfl)
             (code_at s12 hcode12 56 (by decide) _ rfl) (code_at s12 hcode12 57 (by decide) _ rfl)
+            (code_at s12 hcode12 58 (by decide) _ rfl) (code_at s12 hcode12 59 (by decide) _ rfl)
         have hcodeA : sA.code = loadWords CODE_BASE candidateWords := hcdA.trans hcode12
-        obtain ⟨sB, hrunB, hcdB, _, hpB, hcoB, hBv, hBi, hBoth⟩ :=
-          exec_argmax_step sA 58 2#12 .x29 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) hpA
-            (code_at sA hcodeA 58 (by decide) _ rfl) (code_at sA hcodeA 59 (by decide) _ rfl)
+        obtain ⟨sB, hrunB, hcdB, _, hrmB, hpB, hcoB, hBv, hBi, hBoth⟩ :=
+          exec_argmax_step sA 60 2#12 .x29 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) hpA
             (code_at sA hcodeA 60 (by decide) _ rfl) (code_at sA hcodeA 61 (by decide) _ rfl)
             (code_at sA hcodeA 62 (by decide) _ rfl) (code_at sA hcodeA 63 (by decide) _ rfl)
             (code_at sA hcodeA 64 (by decide) _ rfl) (code_at sA hcodeA 65 (by decide) _ rfl)
+            (code_at sA hcodeA 66 (by decide) _ rfl) (code_at sA hcodeA 67 (by decide) _ rfl)
         have hcodeB : sB.code = loadWords CODE_BASE candidateWords := hcdB.trans hcodeA
-        obtain ⟨sC, hrunC, hcdC, _, hpC, hcoC, _, hCi, hCoth⟩ :=
-          exec_argmax_step sB 66 3#12 .x30 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) hpB
-            (code_at sB hcodeB 66 (by decide) _ rfl) (code_at sB hcodeB 67 (by decide) _ rfl)
+        obtain ⟨sC, hrunC, hcdC, _, hrmC, hpC, hcoC, _, hCi, hCoth⟩ :=
+          exec_argmax_step sB 68 3#12 .x30 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) hpB
             (code_at sB hcodeB 68 (by decide) _ rfl) (code_at sB hcodeB 69 (by decide) _ rfl)
             (code_at sB hcodeB 70 (by decide) _ rfl) (code_at sB hcodeB 71 (by decide) _ rfl)
             (code_at sB hcodeB 72 (by decide) _ rfl) (code_at sB hcodeB 73 (by decide) _ rfl)
+            (code_at sB hcodeB 74 (by decide) _ rfl) (code_at sB hcodeB 75 (by decide) _ rfl)
         have hcodeC : sC.code = loadWords CODE_BASE candidateWords := hcdC.trans hcodeB
-        -- 74: ADDI x24, x0, 1
+        -- 76: ADDI x24, x0, 1
         have hc74 : sC.code sC.pc = some (encode (.ADDI .x24 .x0 1#12)) := by
-          rw [hpC]; exact code_at sC hcodeC 74 (by decide) _ rfl
-        obtain ⟨sD, hsD, hcdD, _, hpD, hcoD, hrD, hrDd⟩ :=
-          obs_alu_step sC 74 (.ADDI .x24 .x0 1#12) .x24 (sC.getReg .x0 + BitVec.signExtend 64 1#12)
+          rw [hpC]; exact code_at sC hcodeC 76 (by decide) _ rfl
+        obtain ⟨sD, hsD, hcdD, _, hrmD, hpD, hcoD, hrD, hrDd⟩ :=
+          obs_alu_step sC 76 (.ADDI .x24 .x0 1#12) .x24 (sC.getReg .x0 + BitVec.signExtend 64 1#12)
             hpC hc74 trivial rfl rfl rfl (step_ADDI sC .x24 .x0 1#12 hc74)
         have hcodeD : sD.code = loadWords CODE_BASE candidateWords := hcdD.trans hcodeC
         -- Track registers cleanly
@@ -1432,11 +1482,16 @@ private theorem auction_rv64_obs_exec (b0 b1 b2 b3 closedW winnerW cmd a0 a1 a2 
               hBoth .x1 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
               hAoth .x1 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
               hr12 .x1 (by decide) (by decide), hr11 .x1 (by decide) (by decide), hr10, hr9, hr8 .x1 (by decide) (by decide), hr7, hx1_6]
-        have hDx16 : sD.getReg .x16 = OUT_BASE := by
-          rw [hrD .x16 (by decide) (by decide), hCoth .x16 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
-              hBoth .x16 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
-              hAoth .x16 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
-              hr12 .x16 (by decide) (by decide), hr11 .x16 (by decide) (by decide), hr10, hr9, hr8 .x16 (by decide) (by decide), hr7, hx16_6]
+        have hDx25 : sD.getReg .x25 = PUBLIC_OUT_BASE := by
+          rw [hrD .x25 (by decide) (by decide), hCoth .x25 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hBoth .x25 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hAoth .x25 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hr12 .x25 (by decide) (by decide), hr11 .x25 (by decide) (by decide), hr10, hr9, hr8 .x25 (by decide) (by decide), hr7, hx25_6]
+        have hDx26 : sD.getReg .x26 = SECRET_STATE_BASE := by
+          rw [hrD .x26 (by decide) (by decide), hCoth .x26 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hBoth .x26 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hAoth .x26 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hr12 .x26 (by decide) (by decide), hr11 .x26 (by decide) (by decide), hr10, hr9, hr8 .x26 (by decide) (by decide), hr7, hx26_6]
         have hDx7 : sD.getReg .x7 = b0 := by
           rw [hrD .x7 (by decide) (by decide), hCoth .x7 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
               hBoth .x7 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
@@ -1457,64 +1512,66 @@ private theorem auction_rv64_obs_exec (b0 b1 b2 b3 closedW winnerW cmd a0 a1 a2 
           rw [hrDd (by decide)]; have hx0 : sC.getReg .x0 = 0#64 := rfl; rw [hx0]; decide
         have hDx21 : sD.getReg .x21 = argmax4 b0 b1 b2 b3 := by
           rw [hrD .x21 (by decide) (by decide), hCx21]
-        -- Store 6 words + return (idx 75..84)
+        -- Store 6 words + return (idx 77..86)
         obtain ⟨sF, hrunF, hpF, hcoF, hx10F, hx11F, hx12F, hr0, hr1, hr2, hr3, hr4, hr5⟩ :=
-          exec_store_ret sD 75 .x24 .x21 0#12 .x21 hpD hDx1 hDx16 (by decide)
-            (code_at sD hcodeD 75 (by decide) _ rfl) (code_at sD hcodeD 76 (by decide) _ rfl)
+          exec_store_ret sD 77 .x24 .x21 0#12 .x21 hpD (by rw [hrmD, hrmC, hrmB, hrmA, hrm12, hrm11, hrm10, hrm9, hrm8, hrm7, hrm6])
+            hDx1 hDx25 hDx26 (by decide)
             (code_at sD hcodeD 77 (by decide) _ rfl) (code_at sD hcodeD 78 (by decide) _ rfl)
             (code_at sD hcodeD 79 (by decide) _ rfl) (code_at sD hcodeD 80 (by decide) _ rfl)
             (code_at sD hcodeD 81 (by decide) _ rfl) (code_at sD hcodeD 82 (by decide) _ rfl)
             (code_at sD hcodeD 83 (by decide) _ rfl) (code_at sD hcodeD 84 (by decide) _ rfl)
+            (code_at sD hcodeD 85 (by decide) _ rfl) (code_at sD hcodeD 86 (by decide) _ rfl)
         rw [hDx7] at hr0; rw [hDx28] at hr1; rw [hDx29] at hr2; rw [hDx30] at hr3
         rw [hDx24] at hr4; rw [hDx21] at hr5; rw [hDx21] at hx11F
         have hresEq : execResult b0 b1 b2 b3 closedW winnerW cmd a0 a1 =
-            (47, traceCloseAccept, { alu := 31, mem := 12, branch := 4 }, 0#64, argmax4 b0 b1 b2 b3,
+            (49, traceCloseAccept, { alu := 33, mem := 12, branch := 4 }, 0#64, argmax4 b0 b1 b2 b3,
              [b0, b1, b2, b3, 1#64, argmax4 b0 b1 b2 b3]) := by
           unfold execResult; simp [hcmd1, hcl1]
         dsimp only; rw [hresEq]
         refine ⟨sF, ?_, hpF, ?_, by rw [hx10F]; exact (by decide : BitVec.signExtend 64 0#12 = 0#64), hx11F, hx12F,
-          readOutWords_6 sF.mem _ _ _ _ _ _ hr0 hr1 hr2 hr3 hr4 hr5, hr0, hr1, hr2, hr3, hr4, hr5⟩
-        · have hmid : stepNWithObs 35 s12 = some (sF, obsArgmaxStep 50 ++ obsArgmaxStep 58 ++ obsArgmaxStep 66 ++ [obsAlu 74] ++ obsStoreRet 75) := by
+          readRegionOutWords_6 sF.mem _ _ _ _ _ _ hr0 hr1 hr2 hr3 hr4 hr5, hr0, hr1, hr2, hr3, hr4, hr5⟩
+        · have hmid : stepNWithObs 35 s12 = some (sF, obsArgmaxStep 52 ++ obsArgmaxStep 60 ++ obsArgmaxStep 68 ++ [obsAlu 76] ++ obsStoreRet 77) := by
             rw [show (35 : Nat) = 8 + (8 + (8 + 11)) by decide]
             rw [stepNWithObs_add, hrunA]; dsimp only [Option.bind, Option.map]
             rw [stepNWithObs_add, hrunB]; dsimp only [Option.bind, Option.map]
             rw [stepNWithObs_add, hrunC]; dsimp only [Option.bind, Option.map]
-            have h11 : stepNWithObs 11 sC = some (sF, obsAlu 74 :: obsStoreRet 75) := stepNWithObs_cons hsD hrunF
+            have h11 : stepNWithObs 11 sC = some (sF, obsAlu 76 :: obsStoreRet 77) := stepNWithObs_cons hsD hrunF
             rw [h11]; simp [List.append_assoc]
           have h41 : stepNWithObs 41 s6 = some (sF,
-              [obsBranch 6, obsAlu 7, obsBranch 8, obsBranch 47, obsAlu 48, obsAlu 49] ++
-              (obsArgmaxStep 50 ++ obsArgmaxStep 58 ++ obsArgmaxStep 66 ++ [obsAlu 74] ++ obsStoreRet 75)) :=
+              [obsBranch 8, obsAlu 9, obsBranch 10, obsBranch 49, obsAlu 50, obsAlu 51] ++
+              (obsArgmaxStep 52 ++ obsArgmaxStep 60 ++ obsArgmaxStep 68 ++ [obsAlu 76] ++ obsStoreRet 77)) :=
             stepNWithObs_cons hs7 (stepNWithObs_cons hs8 (stepNWithObs_cons hs9
               (stepNWithObs_cons hs10 (stepNWithObs_cons hs11 (stepNWithObs_cons hs12 hmid)))))
-          rw [show (47 : Nat) = 6 + 41 by decide, stepNWithObs_add, hrun6]; dsimp only [Option.bind, Option.map]
+          rw [show (49 : Nat) = 8 + 41 by decide, stepNWithObs_add, hrun6]; dsimp only [Option.bind, Option.map]
           rw [h41]; simp [traceCloseAccept, List.append_assoc]
         · rw [hcoF, hcoD, hcoC, hcoB, hcoA, hco12, hco11, hco10, hco9, hco8, hco7, hco6]; rfl
-    · -- Path F: unknown command (cmd != 0 ∧ cmd != 1 -> JAL x0, 304 -> idx 85)
+    · -- Path F: unknown command (cmd != 0 ∧ cmd != 1 -> JAL x0, 304 -> idx 87)
       have hbeq8 : (s8.getReg .x12 == s8.getReg .x20) = false := by
         rw [hx12_8, hx20_8]; exact beq_false_of_ne hcmd1
       have hstep8 : step s8 = some ((s8.setPC (s8.pc + 4#64)).addCost { branch := 1 }) := by
         have h := step_BEQ s8 .x12 .x20 156#13 hc8 (by decide) (fun htr => by rw [hbeq8] at htr; exact Bool.noConfusion htr)
         rw [hbeq8] at h; exact h
-      obtain ⟨s9, hs9, hcd9, _, hp9', hco9, hr9⟩ :=
-        obs_branch_step s8 8 (.BEQ .x12 .x20 156#13) _ hp8 hc8 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep8
-      have hp9 : s9.pc = CODE_BASE + BitVec.ofNat 64 (4 * 9) := by rw [hp9', hp8]; decide
+      obtain ⟨s9, hs9, hcd9, _, hrm9, hp9', hco9, hr9⟩ :=
+        obs_branch_step s8 10 (.BEQ .x12 .x20 156#13) _ hp8 hc8 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep8
+      have hp9 : s9.pc = CODE_BASE + BitVec.ofNat 64 (4 * 11) := by rw [hp9', hp8]; decide
       have hcode9 : s9.code = loadWords CODE_BASE candidateWords := hcd9.trans hcode8
-      -- 9: JAL x0, 304 -> idx 85
+      -- 11: JAL x0, 304 -> idx 87
       have hc9 : s9.code s9.pc = some (encode (.JAL .x0 304#21)) := by
-        rw [hp9]; exact code_at s9 hcode9 9 (by decide) _ rfl
-      obtain ⟨s10, hs10, hcd10, _, hp10, hco10, hr10⟩ :=
-        obs_jal_x0_step s9 9 304#21 (CODE_BASE + BitVec.ofNat 64 (4 * 85)) hp9 hc9 (by decide)
+        rw [hp9]; exact code_at s9 hcode9 11 (by decide) _ rfl
+      obtain ⟨s10, hs10, hcd10, _, hrm10, hp10, hco10, hr10⟩ :=
+        obs_jal_x0_step s9 11 304#21 (CODE_BASE + BitVec.ofNat 64 (4 * 87)) hp9 hc9 (by decide)
           (by rw [hp9]; decide) (by decide)
       have hcode10 : s10.code = loadWords CODE_BASE candidateWords := hcd10.trans hcode9
       obtain ⟨sF, hrunF, hpF, hcoF, hx10F, hx11F, hx12F, hr0, hr1, hr2, hr3, hr4, hr5⟩ :=
-        exec_store_ret s10 85 .x5 .x6 1#12 .x0 hp10
+        exec_store_ret s10 87 .x5 .x6 1#12 .x0 hp10 (by rw [hrm10, hrm9, hrm8, hrm7, hrm6])
           (by rw [hr10, hr9, hr8 .x1 (by decide) (by decide), hr7, hx1_6])
-          (by rw [hr10, hr9, hr8 .x16 (by decide) (by decide), hr7, hx16_6]) (by decide)
-          (code_at s10 hcode10 85 (by decide) _ rfl) (code_at s10 hcode10 86 (by decide) _ rfl)
+          (by rw [hr10, hr9, hr8 .x25 (by decide) (by decide), hr7, hx25_6])
+          (by rw [hr10, hr9, hr8 .x26 (by decide) (by decide), hr7, hx26_6]) (by decide)
           (code_at s10 hcode10 87 (by decide) _ rfl) (code_at s10 hcode10 88 (by decide) _ rfl)
           (code_at s10 hcode10 89 (by decide) _ rfl) (code_at s10 hcode10 90 (by decide) _ rfl)
           (code_at s10 hcode10 91 (by decide) _ rfl) (code_at s10 hcode10 92 (by decide) _ rfl)
           (code_at s10 hcode10 93 (by decide) _ rfl) (code_at s10 hcode10 94 (by decide) _ rfl)
+          (code_at s10 hcode10 95 (by decide) _ rfl) (code_at s10 hcode10 96 (by decide) _ rfl)
       rw [hr10, hr9, hr8 .x7 (by decide) (by decide), hr7, hx7_6] at hr0
       rw [hr10, hr9, hr8 .x28 (by decide) (by decide), hr7, hx28_6] at hr1
       rw [hr10, hr9, hr8 .x29 (by decide) (by decide), hr7, hx29_6] at hr2
@@ -1522,15 +1579,15 @@ private theorem auction_rv64_obs_exec (b0 b1 b2 b3 closedW winnerW cmd a0 a1 a2 
       rw [hr10, hr9, hr8 .x5 (by decide) (by decide), hr7, hx5_6] at hr4
       rw [hr10, hr9, hr8 .x6 (by decide) (by decide), hr7, hx6_6] at hr5
       have hresEq : execResult b0 b1 b2 b3 closedW winnerW cmd a0 a1 =
-          (20, traceUnknownCmd, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+          (22, traceUnknownCmd, { alu := 6, mem := 12, branch := 4 }, 1#64, 0#64,
            [b0, b1, b2, b3, closedW, winnerW]) := by
         unfold execResult; simp [hcmd0, hcmd1]
       dsimp only; rw [hresEq]
       refine ⟨sF, ?_, hpF, ?_, by rw [hx10F]; exact (by decide : BitVec.signExtend 64 1#12 = 1#64), hx11F, hx12F,
-        readOutWords_6 sF.mem _ _ _ _ _ _ hr0 hr1 hr2 hr3 hr4 hr5, hr0, hr1, hr2, hr3, hr4, hr5⟩
-      · have h14 : stepNWithObs 14 s6 = some (sF, [obsBranch 6, obsAlu 7, obsBranch 8, obsBranch 9] ++ obsStoreRet 85) :=
+        readRegionOutWords_6 sF.mem _ _ _ _ _ _ hr0 hr1 hr2 hr3 hr4 hr5, hr0, hr1, hr2, hr3, hr4, hr5⟩
+      · have h14 : stepNWithObs 14 s6 = some (sF, [obsBranch 8, obsAlu 9, obsBranch 10, obsBranch 11] ++ obsStoreRet 87) :=
           stepNWithObs_cons hs7 (stepNWithObs_cons hs8 (stepNWithObs_cons hs9 (stepNWithObs_cons hs10 hrunF)))
-        rw [show (20 : Nat) = 6 + 14 by decide, stepNWithObs_add, hrun6]; dsimp only [Option.bind, Option.map]
+        rw [show (22 : Nat) = 8 + 14 by decide, stepNWithObs_add, hrun6]; dsimp only [Option.bind, Option.map]
         rw [h14]; rfl
       · rw [hcoF, hco10, hco9, hco8, hco7, hco6]; rfl
 
@@ -2058,7 +2115,7 @@ private theorem denote_close_reject (b0 b1 b2 b3 winner : U64) :
 
 private theorem auction_call_obs_summary (c : ExtMachineCall)
     (hdom : extMachineDomain targetMachine c.st) (hargs : extCmdArgsValid targetMachine c.cmd c.args) :
-    ∃ b0 b1 b2 b3 winner : U64, ∃ closed : Bool, ∃ steps sF tr cost stOut repOut postSt,
+    ∃ b0 b1 b2 b3 winner : U64, ∃ closed : Bool, ∃ steps sF tr cost stOut repOut pubSt,
       c.st = mkState b0 b1 b2 b3 closed winner ∧
       (closed = false → winner = 0#64) ∧
       stepNWithObs steps (initExtMachineState targetMachine candidateWords c.st c.cmd c.args none) = some (sF, tr) ∧
@@ -2068,12 +2125,13 @@ private theorem auction_call_obs_summary (c : ExtMachineCall)
       sF.getReg .x10 = stOut ∧
       sF.getReg .x11 = repOut ∧
       sF.getReg .x12 = 0#64 ∧
-      decodeExtStateFromMem targetMachine.structs targetMachine.enums targetMachine.states OUT_BASE sF.mem EXT_OUT_MAX_WORDS =
-        some (postSt, 6) ∧
+      decodeExtStateFromMem targetMachine.structs targetMachine.enums
+        (extMachinePublicStates targetMachine) PUBLIC_OUT_BASE sF.mem EXT_PUBLIC_OUT_MAX_WORDS =
+        some (pubSt, 2) ∧
       (let a0 := extractArg0 c.cmd c.args
        let res := execResult b0 b1 b2 b3 (if closed then 1#64 else 0#64) winner c.cmd a0 (extractArg1 c.cmd c.args)
        steps = res.1 ∧ tr = res.2.1 ∧ cost = res.2.2.1 ∧ stOut = res.2.2.2.1 ∧ repOut = res.2.2.2.2.1 ∧
-       projectPublicState targetMachine.structs targetMachine.enums targetMachine.states postSt =
+       projectPublicState targetMachine.structs targetMachine.enums (extMachinePublicStates targetMachine) pubSt =
          (if c.cmd = 1#64 ∧ closed = false then [ExtVal.bool true, ExtVal.u64 (argmax4 b0 b1 b2 b3)]
           else [ExtVal.bool closed, ExtVal.u64 winner])) := by
   obtain ⟨b0, b1, b2, b3, winner, closed, hstEq, hinv⟩ := domain_extract c.st hdom
@@ -2081,13 +2139,13 @@ private theorem auction_call_obs_summary (c : ExtMachineCall)
   let a1 := extractArg1 c.cmd c.args
   have h01 : (0#64 : Word) ≠ 1#64 := by decide
   have hinit := initV3MachineState_eq b0 b1 b2 b3 winner closed c.cmd c.args hargs
-  obtain ⟨sF, hrun, hpF, hcoF, hx10, hx11, hx12, _, hr0, hr1, hr2, hr3, hr4, hr5⟩ :=
+  obtain ⟨sF, hrun, hpF, hcoF, hx10, hx11, hx12, _, _, _, _, _, hr4, hr5⟩ :=
     auction_rv64_obs_exec b0 b1 b2 b3 (if closed then 1#64 else 0#64) winner c.cmd a0 a1 0#64
   have hrun' : stepNWithObs (execResult b0 b1 b2 b3 (if closed then 1#64 else 0#64) winner c.cmd a0 a1).1
       (initExtMachineState targetMachine candidateWords c.st c.cmd c.args none) =
       some (sF, (execResult b0 b1 b2 b3 (if closed then 1#64 else 0#64) winner c.cmd a0 a1).2.1) := by
     rw [hstEq, hinit]; exact hrun
-  -- Case split on the 6 paths to construct postSt and verify cost bound & public post-state
+  -- Case split on the 6 paths to construct pubSt from PUBLIC_OUT_BASE & verify cost bound
   by_cases hc0 : c.cmd = 0#64
   · cases closed
     · have hw0 : winner = 0#64 := hinv rfl
@@ -2095,108 +2153,108 @@ private theorem auction_call_obs_summary (c : ExtMachineCall)
       by_cases hlt : BitVec.ult a0 4#64
       · -- bid accept
         have hres : execResult b0 b1 b2 b3 0#64 0#64 c.cmd a0 a1 =
-            (44, traceBidAccept, { alu := 28, mem := 12, branch := 4 }, 0#64, 0#64,
+            (46, traceBidAccept, { alu := 30, mem := 12, branch := 4 }, 0#64, 0#64,
              [if a0 = 0#64 then a1 else b0, if a0 = 1#64 then a1 else b1,
               if a0 = 2#64 then a1 else b2, if a0 = 3#64 then a1 else b3, 0#64, 0#64]) := by
           unfold execResult; simp [hc0, hlt]
-        simp only [Bool.false_eq_true, ↓reduceIte] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        rw [hres] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        dsimp only at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        have hdec := decodeV3StateFromMem_6 sF.mem _ _ _ _ 0#64 false hr0 hr1 hr2 hr3 hr4 hr5
-        refine ⟨b0, b1, b2, b3, 0#64, false, 44, sF, traceBidAccept, { alu := 28, mem := 12, branch := 4 },
+        simp only [Bool.false_eq_true, ↓reduceIte] at hrun' hcoF hx10 hx11 hr4 hr5
+        rw [hres] at hrun' hcoF hx10 hx11 hr4 hr5
+        dsimp only at hrun' hcoF hx10 hx11 hr4 hr5
+        have hdec := decodeV3StatePub_2 sF.mem 0#64 false hr4 hr5
+        refine ⟨b0, b1, b2, b3, 0#64, false, 46, sF, traceBidAccept, { alu := 30, mem := 12, branch := 4 },
           0#64, 0#64, _, hstEq, hinv, hrun', hpF, hcoF, by unfold CostVec.le; decide, hx10, hx11, hx12, hdec, ?_⟩
         dsimp only; simp only [Bool.false_eq_true, ↓reduceIte]; rw [hres]
         refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩
-        rw [projectPublicState_mk]; simp [hc0, h01]
+        simp [hc0, h01]; rfl
       · -- bid oob reject
         have hres : execResult b0 b1 b2 b3 0#64 0#64 c.cmd a0 a1 =
-            (20, traceBidOobReject, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+            (22, traceBidOobReject, { alu := 6, mem := 12, branch := 4 }, 1#64, 0#64,
              [b0, b1, b2, b3, 0#64, 0#64]) := by
           unfold execResult; simp [hc0, hlt]
-        simp only [Bool.false_eq_true, ↓reduceIte] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        rw [hres] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        dsimp only at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        have hdec := decodeV3StateFromMem_6 sF.mem _ _ _ _ 0#64 false hr0 hr1 hr2 hr3 hr4 hr5
-        refine ⟨b0, b1, b2, b3, 0#64, false, 20, sF, traceBidOobReject, { alu := 4, mem := 12, branch := 4 },
+        simp only [Bool.false_eq_true, ↓reduceIte] at hrun' hcoF hx10 hx11 hr4 hr5
+        rw [hres] at hrun' hcoF hx10 hx11 hr4 hr5
+        dsimp only at hrun' hcoF hx10 hx11 hr4 hr5
+        have hdec := decodeV3StatePub_2 sF.mem 0#64 false hr4 hr5
+        refine ⟨b0, b1, b2, b3, 0#64, false, 22, sF, traceBidOobReject, { alu := 6, mem := 12, branch := 4 },
           1#64, 0#64, _, hstEq, hinv, hrun', hpF, hcoF, by unfold CostVec.le; decide, hx10, hx11, hx12, hdec, ?_⟩
         dsimp only; simp only [Bool.false_eq_true, ↓reduceIte]; rw [hres]
         refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩
-        rw [projectPublicState_mk]; simp [hc0, h01]
+        simp [hc0, h01]; rfl
     · -- bid closed reject
       have h1ne0 : (1#64 : Word) ≠ 0#64 := by decide
       have hres : execResult b0 b1 b2 b3 1#64 winner c.cmd a0 a1 =
-          (18, traceBidClosedReject, { alu := 3, mem := 12, branch := 3 }, 1#64, 0#64,
+          (20, traceBidClosedReject, { alu := 5, mem := 12, branch := 3 }, 1#64, 0#64,
            [b0, b1, b2, b3, 1#64, winner]) := by
         unfold execResult; simp [hc0, h1ne0]
-      simp only [↓reduceIte] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-      rw [hres] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-      dsimp only at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-      have hdec := decodeV3StateFromMem_6 sF.mem _ _ _ _ winner true hr0 hr1 hr2 hr3 hr4 hr5
-      refine ⟨b0, b1, b2, b3, winner, true, 18, sF, traceBidClosedReject, { alu := 3, mem := 12, branch := 3 },
+      simp only [↓reduceIte] at hrun' hcoF hx10 hx11 hr4 hr5
+      rw [hres] at hrun' hcoF hx10 hx11 hr4 hr5
+      dsimp only at hrun' hcoF hx10 hx11 hr4 hr5
+      have hdec := decodeV3StatePub_2 sF.mem winner true hr4 hr5
+      refine ⟨b0, b1, b2, b3, winner, true, 20, sF, traceBidClosedReject, { alu := 5, mem := 12, branch := 3 },
         1#64, 0#64, _, hstEq, hinv, hrun', hpF, hcoF, by unfold CostVec.le; decide, hx10, hx11, hx12, hdec, ?_⟩
       dsimp only; simp only [↓reduceIte]; rw [hres]
       refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩
-      rw [projectPublicState_mk]; simp [hc0, h01]
+      simp [hc0, h01]; rfl
   · by_cases hc1 : c.cmd = 1#64
     · cases closed
       · have hw0 : winner = 0#64 := hinv rfl
         subst hw0
         have h0ne1 : ¬ ((0#64 : Word) = 1#64) := by decide
         have hres : execResult b0 b1 b2 b3 0#64 0#64 c.cmd a0 a1 =
-            (47, traceCloseAccept, { alu := 31, mem := 12, branch := 4 }, 0#64, argmax4 b0 b1 b2 b3,
+            (49, traceCloseAccept, { alu := 33, mem := 12, branch := 4 }, 0#64, argmax4 b0 b1 b2 b3,
              [b0, b1, b2, b3, 1#64, argmax4 b0 b1 b2 b3]) := by
           unfold execResult; simp [hc1, h0ne1]
-        simp only [Bool.false_eq_true, ↓reduceIte] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        rw [hres] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        dsimp only at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        have hdec := decodeV3StateFromMem_6 sF.mem b0 b1 b2 b3 (argmax4 b0 b1 b2 b3) true hr0 hr1 hr2 hr3 hr4 hr5
-        refine ⟨b0, b1, b2, b3, 0#64, false, 47, sF, traceCloseAccept, { alu := 31, mem := 12, branch := 4 },
+        simp only [Bool.false_eq_true, ↓reduceIte] at hrun' hcoF hx10 hx11 hr4 hr5
+        rw [hres] at hrun' hcoF hx10 hx11 hr4 hr5
+        dsimp only at hrun' hcoF hx10 hx11 hr4 hr5
+        have hdec := decodeV3StatePub_2 sF.mem (argmax4 b0 b1 b2 b3) true hr4 hr5
+        refine ⟨b0, b1, b2, b3, 0#64, false, 49, sF, traceCloseAccept, { alu := 33, mem := 12, branch := 4 },
           0#64, argmax4 b0 b1 b2 b3, _, hstEq, hinv, hrun', hpF, hcoF, by unfold CostVec.le; decide, hx10, hx11, hx12, hdec, ?_⟩
         dsimp only; simp only [Bool.false_eq_true, ↓reduceIte]; rw [hres]
         refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩
-        rw [projectPublicState_mk]; simp [hc1]
+        simp [hc1]; rfl
       · have hres : execResult b0 b1 b2 b3 1#64 winner c.cmd a0 a1 =
-            (20, traceCloseReject, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+            (22, traceCloseReject, { alu := 6, mem := 12, branch := 4 }, 1#64, 0#64,
              [b0, b1, b2, b3, 1#64, winner]) := by
           unfold execResult; simp [hc1]
-        simp only [↓reduceIte] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        rw [hres] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        dsimp only at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        have hdec := decodeV3StateFromMem_6 sF.mem b0 b1 b2 b3 winner true hr0 hr1 hr2 hr3 hr4 hr5
-        refine ⟨b0, b1, b2, b3, winner, true, 20, sF, traceCloseReject, { alu := 4, mem := 12, branch := 4 },
+        simp only [↓reduceIte] at hrun' hcoF hx10 hx11 hr4 hr5
+        rw [hres] at hrun' hcoF hx10 hx11 hr4 hr5
+        dsimp only at hrun' hcoF hx10 hx11 hr4 hr5
+        have hdec := decodeV3StatePub_2 sF.mem winner true hr4 hr5
+        refine ⟨b0, b1, b2, b3, winner, true, 22, sF, traceCloseReject, { alu := 6, mem := 12, branch := 4 },
           1#64, 0#64, _, hstEq, hinv, hrun', hpF, hcoF, by unfold CostVec.le; decide, hx10, hx11, hx12, hdec, ?_⟩
         dsimp only; simp only [↓reduceIte]; rw [hres]
         refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩
-        rw [projectPublicState_mk]; simp
+        simp; rfl
     · cases closed
       · have hw0 : winner = 0#64 := hinv rfl
         subst hw0
         have hres : execResult b0 b1 b2 b3 0#64 0#64 c.cmd a0 a1 =
-            (20, traceUnknownCmd, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+            (22, traceUnknownCmd, { alu := 6, mem := 12, branch := 4 }, 1#64, 0#64,
              [b0, b1, b2, b3, 0#64, 0#64]) := by
           unfold execResult; simp [hc0, hc1]
-        simp only [Bool.false_eq_true, ↓reduceIte] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        rw [hres] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        dsimp only at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        have hdec := decodeV3StateFromMem_6 sF.mem b0 b1 b2 b3 0#64 false hr0 hr1 hr2 hr3 hr4 hr5
-        refine ⟨b0, b1, b2, b3, 0#64, false, 20, sF, traceUnknownCmd, { alu := 4, mem := 12, branch := 4 },
+        simp only [Bool.false_eq_true, ↓reduceIte] at hrun' hcoF hx10 hx11 hr4 hr5
+        rw [hres] at hrun' hcoF hx10 hx11 hr4 hr5
+        dsimp only at hrun' hcoF hx10 hx11 hr4 hr5
+        have hdec := decodeV3StatePub_2 sF.mem 0#64 false hr4 hr5
+        refine ⟨b0, b1, b2, b3, 0#64, false, 22, sF, traceUnknownCmd, { alu := 6, mem := 12, branch := 4 },
           1#64, 0#64, _, hstEq, hinv, hrun', hpF, hcoF, by unfold CostVec.le; decide, hx10, hx11, hx12, hdec, ?_⟩
         dsimp only; simp only [Bool.false_eq_true, ↓reduceIte]; rw [hres]
         refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩
-        rw [projectPublicState_mk]; simp [hc1]
+        simp [hc1]; rfl
       · have hres : execResult b0 b1 b2 b3 1#64 winner c.cmd a0 a1 =
-            (20, traceUnknownCmd, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+            (22, traceUnknownCmd, { alu := 6, mem := 12, branch := 4 }, 1#64, 0#64,
              [b0, b1, b2, b3, 1#64, winner]) := by
           unfold execResult; simp [hc0, hc1]
-        simp only [↓reduceIte] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        rw [hres] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        dsimp only at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        have hdec := decodeV3StateFromMem_6 sF.mem b0 b1 b2 b3 winner true hr0 hr1 hr2 hr3 hr4 hr5
-        refine ⟨b0, b1, b2, b3, winner, true, 20, sF, traceUnknownCmd, { alu := 4, mem := 12, branch := 4 },
+        simp only [↓reduceIte] at hrun' hcoF hx10 hx11 hr4 hr5
+        rw [hres] at hrun' hcoF hx10 hx11 hr4 hr5
+        dsimp only at hrun' hcoF hx10 hx11 hr4 hr5
+        have hdec := decodeV3StatePub_2 sF.mem winner true hr4 hr5
+        refine ⟨b0, b1, b2, b3, winner, true, 22, sF, traceUnknownCmd, { alu := 6, mem := 12, branch := 4 },
           1#64, 0#64, _, hstEq, hinv, hrun', hpF, hcoF, by unfold CostVec.le; decide, hx10, hx11, hx12, hdec, ?_⟩
         dsimp only; simp only [↓reduceIte]; rw [hres]
         refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩
-        rw [projectPublicState_mk]; simp
+        simp; rfl
 
 private theorem execResult_pub_eq (a0 a1 a2 a3 b0 b1 b2 b3 clW w cmd arg0 x1 x2 : Word)
     (harg : cmd = 1#64 → clW ≠ 1#64 → argmax4 a0 a1 a2 a3 = argmax4 b0 b1 b2 b3) :
@@ -2230,24 +2288,26 @@ private theorem v3CmdOkTy_scalar (cmd : Word) :
       have b1' : (1 == cmd.toNat) = false := beq_false_of_ne (fun h => hc1 (BitVec.eq_of_toNat_eq h.symm))
       simp [b0', b1']; rfl
 
-private theorem v3MachineExtractPub_post (d : ExtMachineSpec) (okTy : ExtType) (s' : MachineState) (pst : List ExtVal) (n : Nat)
-    (hdec : decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s'.mem EXT_OUT_MAX_WORDS = some (pst, n)) :
-    (extMachineExtractPub d okTy s').2.2.2.1 = some (projectPublicState d.structs d.enums d.states pst) := by
-  unfold extMachineExtractPub; dsimp only; rw [hdec]; rfl
+private theorem v3MachineExtractPub_post (d : ExtMachineSpec) (okTy : ExtType) (s' : MachineState) (pubSt : List ExtVal) (n : Nat)
+    (hhas : extMachineHasSecretState d = true)
+    (hdec : decodeExtStateFromMem d.structs d.enums
+      (extMachinePublicStates d) PUBLIC_OUT_BASE s'.mem EXT_PUBLIC_OUT_MAX_WORDS = some (pubSt, n)) :
+    (extMachineExtractPub d okTy s').2.2.2.1 =
+      some (projectPublicState d.structs d.enums (extMachinePublicStates d) pubSt) := by
+  unfold extMachineExtractPub; dsimp only; rw [hhas]; simp only [↓reduceIte, hdec]; rfl
 
 private theorem v3MachineExtractPub_reply_scalar (d : ExtMachineSpec) (okTy : ExtType) (s' : MachineState)
-    (pst : List ExtVal) (n : Nat)
-    (hdec : decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s'.mem EXT_OUT_MAX_WORDS = some (pst, n))
+    (pubSt : List ExtVal) (n : Nat)
+    (hhas : extMachineHasSecretState d = true)
+    (hdec : decodeExtStateFromMem d.structs d.enums
+      (extMachinePublicStates d) PUBLIC_OUT_BASE s'.mem EXT_PUBLIC_OUT_MAX_WORDS = some (pubSt, n))
     (hsc : isExtSingleScalarType d.structs d.enums EXT_TYPE_FUEL okTy = true) :
     (extMachineExtractPub d okTy s').2.1 =
       if (s'.getReg .x10 == 0#64) = true then
         ((decodeExtVal d.structs d.enums okTy [s'.getReg .x11]).map Prod.fst).map
           (projectPublicVal d.structs d.enums okTy)
       else none := by
-  unfold extMachineExtractPub
-  dsimp only
-  rw [hdec, hsc]
-  simp only [↓reduceIte]
+  unfold extMachineExtractPub; dsimp only; rw [hhas]; simp only [↓reduceIte, hdec, hsc]
 
 private theorem decodeV3Val_u64 (w : Word) :
     decodeExtVal [] [] ExtType.u64 [w] = some (ExtVal.u64 w, []) := rfl
@@ -2268,28 +2328,36 @@ private theorem projectPublicVal_unit :
     projectPublicVal [] [] ExtType.unit ExtVal.unit = ExtVal.unit := rfl
 
 private theorem v3MachineExtractPub_eq_of_parts (d : ExtMachineSpec) (okTy : ExtType) (s1 s2 : MachineState)
-    (pst1 pst2 : List ExtVal)
+    (pub1 pub2 : List ExtVal) (n1 n2 : Nat)
+    (hhas : extMachineHasSecretState d = true)
     (hsc : isExtSingleScalarType d.structs d.enums EXT_TYPE_FUEL okTy = true)
     (h10 : s1.getReg .x10 = s2.getReg .x10)
     (h11 : s1.getReg .x11 = s2.getReg .x11)
     (h12_1 : s1.getReg .x12 = 0#64)
     (h12_2 : s2.getReg .x12 = 0#64)
-    (hdec1 : decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s1.mem EXT_OUT_MAX_WORDS = some (pst1, 6))
-    (hdec2 : decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s2.mem EXT_OUT_MAX_WORDS = some (pst2, 6))
-    (hpub : projectPublicState d.structs d.enums d.states pst1 =
-            projectPublicState d.structs d.enums d.states pst2) :
+    (hdec1 : decodeExtStateFromMem d.structs d.enums
+      (extMachinePublicStates d) PUBLIC_OUT_BASE s1.mem EXT_PUBLIC_OUT_MAX_WORDS = some (pub1, n1))
+    (hdec2 : decodeExtStateFromMem d.structs d.enums
+      (extMachinePublicStates d) PUBLIC_OUT_BASE s2.mem EXT_PUBLIC_OUT_MAX_WORDS = some (pub2, n2))
+    (hpub : projectPublicState d.structs d.enums (extMachinePublicStates d) pub1 =
+            projectPublicState d.structs d.enums (extMachinePublicStates d) pub2) :
     extMachineExtractPub d okTy s1 = extMachineExtractPub d okTy s2 := by
   have h0 : (0#64 : U64).toNat = 0 := by decide
   unfold extMachineExtractPub
   dsimp only
-  rw [h10, h11, h12_1, h12_2, h0, hdec1, hdec2, hsc]
-  simp only [Option.map_some, hpub, readEffects_zero, ↓reduceIte]
+  rw [hhas, h10, h11, h12_1, h12_2, h0]
+  simp only [↓reduceIte, hdec1, hdec2, hsc, Option.map_some, hpub, readEffects_zero]
 
 private theorem decodeV3MachineOut_ok_scalar (d : ExtMachineSpec) (okTy : ExtType) (s' : MachineState)
-    (postSt : List ExtVal) (nextOff : Nat) (repV : ExtVal)
+    (pubSt secSt postSt : List ExtVal) (pOff sOff : Nat) (repV : ExtVal)
+    (hhas : extMachineHasSecretState d = true)
     (h10 : s'.getReg .x10 = 0#64)
     (h12 : s'.getReg .x12 = 0#64)
-    (hst : decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s'.mem EXT_OUT_MAX_WORDS = some (postSt, nextOff))
+    (hpub : decodeExtStateFromMem d.structs d.enums
+      (extMachinePublicStates d) PUBLIC_OUT_BASE s'.mem EXT_PUBLIC_OUT_MAX_WORDS = some (pubSt, pOff))
+    (hsec : decodeExtStateFromMem d.structs d.enums
+      (extMachineSecretStates d) SECRET_STATE_BASE s'.mem EXT_SECRET_STATE_MAX_WORDS = some (secSt, sOff))
+    (hmerge : mergeExtStateRegions d.states pubSt secSt = some postSt)
     (hsc : isExtSingleScalarType d.structs d.enums EXT_TYPE_FUEL okTy = true)
     (hrep : (decodeExtVal d.structs d.enums okTy [s'.getReg .x11]).map Prod.fst = some repV) :
     decodeExtMachineOut d okTy s' =
@@ -2297,9 +2365,9 @@ private theorem decodeV3MachineOut_ok_scalar (d : ExtMachineSpec) (okTy : ExtTyp
   have h0 : (0#64 : U64).toNat = 0 := by decide
   unfold decodeExtMachineOut
   dsimp only
-  rw [h10, h12, h0, hst, hsc, readEffects_zero]
-  simp only [show (0 > MAX_EFFECTS) = false by decide,
-             beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]
+  rw [h10, h12, h0, hhas]
+  simp only [show (0 > MAX_EFFECTS) = false by decide, ↓reduceIte, hpub, hsec, hmerge,
+             Option.map_some, readEffects_zero, beq_self_eq_true, hsc]
   change (match some ([] : List ExtEffectEvent) with
     | none => none
     | some effs =>
@@ -2309,19 +2377,25 @@ private theorem decodeV3MachineOut_ok_scalar (d : ExtMachineSpec) (okTy : ExtTyp
   rw [hrep]
 
 private theorem decodeV3MachineOut_rej (d : ExtMachineSpec) (okTy : ExtType) (s' : MachineState)
-    (postSt : List ExtVal) (nextOff : Nat)
+    (pubSt secSt postSt : List ExtVal) (pOff sOff : Nat)
+    (hhas : extMachineHasSecretState d = true)
     (h10 : s'.getReg .x10 = 1#64)
     (h12 : s'.getReg .x12 = 0#64)
-    (hst : decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s'.mem EXT_OUT_MAX_WORDS = some (postSt, nextOff)) :
+    (hpub : decodeExtStateFromMem d.structs d.enums
+      (extMachinePublicStates d) PUBLIC_OUT_BASE s'.mem EXT_PUBLIC_OUT_MAX_WORDS = some (pubSt, pOff))
+    (hsec : decodeExtStateFromMem d.structs d.enums
+      (extMachineSecretStates d) SECRET_STATE_BASE s'.mem EXT_SECRET_STATE_MAX_WORDS = some (secSt, sOff))
+    (hmerge : mergeExtStateRegions d.states pubSt secSt = some postSt) :
     decodeExtMachineOut d okTy s' =
       some { status := 1#64, reply := none, postState := postSt, effects := [] } := by
   have h0 : (0#64 : U64).toNat = 0 := by decide
   unfold decodeExtMachineOut
   dsimp only
-  rw [h10, h12, h0, hst, readEffects_zero]
+  rw [h10, h12, h0, hhas]
   simp only [show (0 > MAX_EFFECTS) = false by decide,
              show ((1#64 : U64) == 0#64) = false by decide,
-             beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]
+             beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, hpub, hsec, hmerge,
+             Option.map_some, readEffects_zero]
   rfl
 
 private theorem public_eq_same_obs (c1 c2 : ExtMachineCall)
@@ -2346,10 +2420,10 @@ private theorem public_eq_same_obs (c1 c2 : ExtMachineCall)
     s1'.getReg .x10 = s2'.getReg .x10 ∧
     s1'.getReg .x11 = s2'.getReg .x11 ∧
     s1'.getReg .x12 = s2'.getReg .x12 ∧
-    ((decodeExtStateFromMem targetMachine.structs targetMachine.enums targetMachine.states OUT_BASE s1'.mem EXT_OUT_MAX_WORDS).map
-      (fun p => projectPublicState targetMachine.structs targetMachine.enums targetMachine.states p.1)) =
-    ((decodeExtStateFromMem targetMachine.structs targetMachine.enums targetMachine.states OUT_BASE s2'.mem EXT_OUT_MAX_WORDS).map
-      (fun p => projectPublicState targetMachine.structs targetMachine.enums targetMachine.states p.1)) := by
+    ((decodeExtStateFromMem targetMachine.structs targetMachine.enums (extMachinePublicStates targetMachine) PUBLIC_OUT_BASE s1'.mem EXT_PUBLIC_OUT_MAX_WORDS).map
+      (fun p => projectPublicState targetMachine.structs targetMachine.enums (extMachinePublicStates targetMachine) p.1)) =
+    ((decodeExtStateFromMem targetMachine.structs targetMachine.enums (extMachinePublicStates targetMachine) PUBLIC_OUT_BASE s2'.mem EXT_PUBLIC_OUT_MAX_WORDS).map
+      (fun p => projectPublicState targetMachine.structs targetMachine.enums (extMachinePublicStates targetMachine) p.1)) := by
   obtain ⟨a0, a1, a2, a3, w1, cl1, k1, s1e, tr1e, co1, st1, rp1, pst1, hst1, _, hr1e, hp1e, hco1, _, hx10_1, hx11_1, hx12_1, hdec1, hsum1⟩ :=
     auction_call_obs_summary c1 hdom1 hargs1
   obtain ⟨b0, b1, b2, b3, w2, cl2, k2, s2e, tr2e, co2, st2, rp2, pst2, hst2, _, hr2e, hp2e, hco2, _, hx10_2, hx11_2, hx12_2, hdec2, hsum2⟩ :=
@@ -2404,20 +2478,20 @@ private theorem public_eq_same_obs (c1 c2 : ExtMachineCall)
   have hcoEq : co1 = co2 := by rw [hco1', hco2', ← harg0Eq, ← hcmd]; exact hpubAll.2.1
   have hstOutEq : st1 = st2 := by rw [hst1', hst2', ← harg0Eq, ← hcmd]; exact hpubAll.2.2.1
   have hrpEq : rp1 = rp2 := by rw [hrp1', hrp2', ← harg0Eq, ← hcmd]; exact hpubAll.2.2.2
-  have hpstEq : projectPublicState targetMachine.structs targetMachine.enums targetMachine.states pst1 =
-      projectPublicState targetMachine.structs targetMachine.enums targetMachine.states pst2 := by
+  have hpstEq : projectPublicState targetMachine.structs targetMachine.enums (extMachinePublicStates targetMachine) pst1 =
+      projectPublicState targetMachine.structs targetMachine.enums (extMachinePublicStates targetMachine) pst2 := by
     rw [hpst1, hpst2, ← hcmd]
     by_cases h1f : c1.cmd = 1#64 ∧ cl1 = false
     · simp only [h1f, ↓reduceIte, List.cons.injEq, ExtVal.u64.injEq, and_true] at hdecl ⊢
       exact ⟨trivial, hdecl⟩
     · simp [h1f]
   have hpubPostEq :
-      ((decodeExtStateFromMem targetMachine.structs targetMachine.enums targetMachine.states OUT_BASE s1'.mem EXT_OUT_MAX_WORDS).map
-        (fun p => projectPublicState targetMachine.structs targetMachine.enums targetMachine.states p.1)) =
-      ((decodeExtStateFromMem targetMachine.structs targetMachine.enums targetMachine.states OUT_BASE s2'.mem EXT_OUT_MAX_WORDS).map
-        (fun p => projectPublicState targetMachine.structs targetMachine.enums targetMachine.states p.1)) := by
+      ((decodeExtStateFromMem targetMachine.structs targetMachine.enums (extMachinePublicStates targetMachine) PUBLIC_OUT_BASE s1'.mem EXT_PUBLIC_OUT_MAX_WORDS).map
+        (fun p => projectPublicState targetMachine.structs targetMachine.enums (extMachinePublicStates targetMachine) p.1)) =
+      ((decodeExtStateFromMem targetMachine.structs targetMachine.enums (extMachinePublicStates targetMachine) PUBLIC_OUT_BASE s2'.mem EXT_PUBLIC_OUT_MAX_WORDS).map
+        (fun p => projectPublicState targetMachine.structs targetMachine.enums (extMachinePublicStates targetMachine) p.1)) := by
     rw [hdec1, hdec2]; simp only [Option.map_some, Option.some.injEq]; exact hpstEq
-  refine ⟨(by rw [← hcmd]; exact v3MachineExtractPub_eq_of_parts targetMachine (extCmdOkTy targetMachine c1.cmd) s1' s2' pst1 pst2 (v3CmdOkTy_scalar c1.cmd) (by rw [hx10_1, hx10_2, hstOutEq]) (by rw [hx11_1, hx11_2, hrpEq]) hx12_1 hx12_2 hdec1 hdec2 hpstEq),
+  refine ⟨(by rw [← hcmd]; exact v3MachineExtractPub_eq_of_parts targetMachine (extCmdOkTy targetMachine c1.cmd) s1' s2' pst1 pst2 2 2 rfl (v3CmdOkTy_scalar c1.cmd) (by rw [hx10_1, hx10_2, hstOutEq]) (by rw [hx11_1, hx11_2, hrpEq]) hx12_1 hx12_2 hdec1 hdec2 hpstEq),
     htrEq, by rw [hco1, hco2, hcoEq], by rw [hx10_1, hx10_2, hstOutEq],
     by rw [hx11_1, hx11_2, hrpEq], by rw [hx12_1, hx12_2], hpubPostEq⟩
 
@@ -2911,7 +2985,7 @@ private theorem auction_hyper_holds :
           loadWords_haltAddr_none candidateWords (by decide)
         obtain ⟨_, rfl, _⟩ := stepNWithObs_halt_unique hcNone1 hr1 hp1 hr1e hp1e
         have hrepRefl : extValEqAux 31 (ext1.2.1.getD ExtVal.unit) (ext1.2.1.getD ExtVal.unit) = some true := by
-          have hrepEq := v3MachineExtractPub_reply_scalar targetMachine (extCmdOkTy targetMachine c1.cmd) s1' pst1 6 hdec1 (v3CmdOkTy_scalar c1.cmd)
+          have hrepEq := v3MachineExtractPub_reply_scalar targetMachine (extCmdOkTy targetMachine c1.cmd) s1' pst1 2 rfl hdec1 (v3CmdOkTy_scalar c1.cmd)
           change extValEqAux 31 ((extMachineExtractPub targetMachine (extCmdOkTy targetMachine c1.cmd) s1').2.1.getD ExtVal.unit)
                                ((extMachineExtractPub targetMachine (extCmdOkTy targetMachine c1.cmd) s1').2.1.getD ExtVal.unit) = some true
           rw [hrepEq]
@@ -2941,9 +3015,9 @@ private theorem auction_hyper_holds :
               · rw [Option.map_none, Option.map_none, Option.getD_none]; simp [extValEqAux]
           · simp only [h0]; simp [extValEqAux]
         have hpoForm : ∃ clP wP, pubOut1 = [ExtVal.u64 ext1.1, ext1.2.1.getD ExtVal.unit, ExtVal.u64 ext1.2.2.1, ExtVal.bool clP, ExtVal.u64 wP] := by
-          have hpost : ext1.2.2.2.1 = some (projectPublicState targetMachine.structs targetMachine.enums targetMachine.states pst1) :=
-            v3MachineExtractPub_post targetMachine (extCmdOkTy targetMachine c1.cmd) s1' pst1 6 hdec1
-          have hpst : ∃ clP wP, projectPublicState targetMachine.structs targetMachine.enums targetMachine.states pst1 =
+          have hpost : ext1.2.2.2.1 = some (projectPublicState targetMachine.structs targetMachine.enums (extMachinePublicStates targetMachine) pst1) :=
+            v3MachineExtractPub_post targetMachine (extCmdOkTy targetMachine c1.cmd) s1' pst1 2 rfl hdec1
+          have hpst : ∃ clP wP, projectPublicState targetMachine.structs targetMachine.enums (extMachinePublicStates targetMachine) pst1 =
               [ExtVal.bool clP, ExtVal.u64 wP] := by
             rw [hsum1.2.2.2.2.2]
             split <;> exact ⟨_, _, rfl⟩
@@ -3106,7 +3180,8 @@ private theorem auction_recover_holds :
       · rw [hcoF]; unfold execResult
         by_cases h1 : closedW = 1#64 <;>
           simp only [h10, h1, ↓reduceIte] <;> (unfold CostVec.le; decide)
-      · rw [hout]; unfold execResult recoverStepFn
+      · have hhas : extMachineHasSecretState targetMachine = true := rfl
+        simp only [hhas, ↓reduceIte]; rw [hout]; unfold execResult recoverStepFn
         by_cases h1 : closedW = 1#64 <;>
           simp only [h10, h1, ↓reduceIte]
     | [] | [_] | [_, _] | [_, _, _] | [_, _, _, _] | [_, _, _, _, _] | _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ =>
@@ -3148,7 +3223,7 @@ private theorem auction_step_correct (st : List ExtVal) (cmd : Word) (args : Lis
       by_cases hlt : BitVec.ult u 4#64
       · -- bid accept
         have hres : execResult b0 b1 b2 b3 0#64 0#64 0#64 u a =
-            (44, traceBidAccept, { alu := 28, mem := 12, branch := 4 }, 0#64, 0#64,
+            (46, traceBidAccept, { alu := 30, mem := 12, branch := 4 }, 0#64, 0#64,
              [if u = 0#64 then a else b0, if u = 1#64 then a else b1,
               if u = 2#64 then a else b2, if u = 3#64 then a else b3, 0#64, 0#64]) := by
           unfold execResult; simp [hlt]
@@ -3159,39 +3234,42 @@ private theorem auction_step_correct (st : List ExtVal) (cmd : Word) (args : Lis
         let b1' := if u = 1#64 then a else b1
         let b2' := if u = 2#64 then a else b2
         let b3' := if u = 3#64 then a else b3
-        have hstDec := decodeV3StateFromMem_6 sF.mem b0' b1' b2' b3' 0#64 false hr0 hr1 hr2 hr3 hr4 hr5
-        refine ⟨44, sF, { status := 0#64, reply := some ExtVal.unit, postState := mkState b0' b1' b2' b3' false 0#64, effects := [] },
+        have hpubDec := decodeV3StatePub_2 sF.mem 0#64 false hr4 hr5
+        have hsecDec := decodeV3StateSec_4 sF.mem b0' b1' b2' b3' hr0 hr1 hr2 hr3
+        refine ⟨46, sF, { status := 0#64, reply := some ExtVal.unit, postState := mkState b0' b1' b2' b3' false 0#64, effects := [] },
           hstep, hpF, by rw [hcoF]; unfold CostVec.le; decide, heff,
-          decodeV3MachineOut_ok_scalar targetMachine ExtType.unit sF _ 6 ExtVal.unit hx10 hx12 hstDec rfl (by rw [hx11]; rfl),
+          decodeV3MachineOut_ok_scalar targetMachine ExtType.unit sF _ _ _ 2 4 ExtVal.unit rfl hx10 hx12 hpubDec hsecDec rfl rfl (by rw [hx11]; rfl),
           mkState_domain b0' b1' b2' b3' 0#64 false (fun _ => rfl),
           denote_bid_accept b0 b1 b2 b3 u a hlt⟩
       · -- bid oob reject
         have hres : execResult b0 b1 b2 b3 0#64 0#64 0#64 u a =
-            (20, traceBidOobReject, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+            (22, traceBidOobReject, { alu := 6, mem := 12, branch := 4 }, 1#64, 0#64,
              [b0, b1, b2, b3, 0#64, 0#64]) := by
           unfold execResult; simp [hlt]
         simp only [Bool.false_eq_true, ↓reduceIte] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
         rw [hres] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
         dsimp only at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        have hstDec := decodeV3StateFromMem_6 sF.mem b0 b1 b2 b3 0#64 false hr0 hr1 hr2 hr3 hr4 hr5
-        refine ⟨20, sF, { status := 1#64, reply := none, postState := mkState b0 b1 b2 b3 false 0#64, effects := [] },
+        have hpubDec := decodeV3StatePub_2 sF.mem 0#64 false hr4 hr5
+        have hsecDec := decodeV3StateSec_4 sF.mem b0 b1 b2 b3 hr0 hr1 hr2 hr3
+        refine ⟨22, sF, { status := 1#64, reply := none, postState := mkState b0 b1 b2 b3 false 0#64, effects := [] },
           hstep, hpF, by rw [hcoF]; unfold CostVec.le; decide, heff,
-          decodeV3MachineOut_rej targetMachine ExtType.unit sF _ 6 hx10 hx12 hstDec,
+          decodeV3MachineOut_rej targetMachine ExtType.unit sF _ _ _ 2 4 rfl hx10 hx12 hpubDec hsecDec rfl,
           mkState_domain b0 b1 b2 b3 0#64 false (fun _ => rfl),
           denote_bid_reject_oob b0 b1 b2 b3 u a (Bool.eq_false_iff.mpr hlt)⟩
     · -- bid closed reject
       have h1ne0 : (1#64 : Word) ≠ 0#64 := by decide
       have hres : execResult b0 b1 b2 b3 1#64 winner 0#64 u a =
-          (18, traceBidClosedReject, { alu := 3, mem := 12, branch := 3 }, 1#64, 0#64,
+          (20, traceBidClosedReject, { alu := 5, mem := 12, branch := 3 }, 1#64, 0#64,
            [b0, b1, b2, b3, 1#64, winner]) := by
         unfold execResult; simp [h1ne0]
       simp only [↓reduceIte] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
       rw [hres] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
       dsimp only at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-      have hstDec := decodeV3StateFromMem_6 sF.mem b0 b1 b2 b3 winner true hr0 hr1 hr2 hr3 hr4 hr5
-      refine ⟨18, sF, { status := 1#64, reply := none, postState := mkState b0 b1 b2 b3 true winner, effects := [] },
+      have hpubDec := decodeV3StatePub_2 sF.mem winner true hr4 hr5
+      have hsecDec := decodeV3StateSec_4 sF.mem b0 b1 b2 b3 hr0 hr1 hr2 hr3
+      refine ⟨20, sF, { status := 1#64, reply := none, postState := mkState b0 b1 b2 b3 true winner, effects := [] },
         hstep, hpF, by rw [hcoF]; unfold CostVec.le; decide, heff,
-        decodeV3MachineOut_rej targetMachine ExtType.unit sF _ 6 hx10 hx12 hstDec,
+        decodeV3MachineOut_rej targetMachine ExtType.unit sF _ _ _ 2 4 rfl hx10 hx12 hpubDec hsecDec rfl,
         mkState_domain b0 b1 b2 b3 winner true (fun h => by cases h),
         denote_bid_reject_closed b0 b1 b2 b3 winner u a⟩
   · by_cases hc1 : cmd = 1#64
@@ -3203,30 +3281,32 @@ private theorem auction_step_correct (st : List ExtVal) (cmd : Word) (args : Lis
       · have hw0 : winner = 0#64 := hinv rfl; subst hw0
         have h0ne1 : ¬ ((0#64 : Word) = 1#64) := by decide
         have hres : execResult b0 b1 b2 b3 0#64 0#64 1#64 a0 a1 =
-            (47, traceCloseAccept, { alu := 31, mem := 12, branch := 4 }, 0#64, argmax4 b0 b1 b2 b3,
+            (49, traceCloseAccept, { alu := 33, mem := 12, branch := 4 }, 0#64, argmax4 b0 b1 b2 b3,
              [b0, b1, b2, b3, 1#64, argmax4 b0 b1 b2 b3]) := by
           unfold execResult; simp [h0ne1]
         simp only [Bool.false_eq_true, ↓reduceIte] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
         rw [hres] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
         dsimp only at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        have hstDec := decodeV3StateFromMem_6 sF.mem b0 b1 b2 b3 (argmax4 b0 b1 b2 b3) true hr0 hr1 hr2 hr3 hr4 hr5
-        refine ⟨47, sF, { status := 0#64, reply := some (ExtVal.u64 (argmax4 b0 b1 b2 b3)),
+        have hpubDec := decodeV3StatePub_2 sF.mem (argmax4 b0 b1 b2 b3) true hr4 hr5
+        have hsecDec := decodeV3StateSec_4 sF.mem b0 b1 b2 b3 hr0 hr1 hr2 hr3
+        refine ⟨49, sF, { status := 0#64, reply := some (ExtVal.u64 (argmax4 b0 b1 b2 b3)),
                           postState := mkState b0 b1 b2 b3 true (argmax4 b0 b1 b2 b3), effects := [] },
           hstep, hpF, by rw [hcoF]; unfold CostVec.le; decide, heff,
-          decodeV3MachineOut_ok_scalar targetMachine ExtType.u64 sF _ 6 (ExtVal.u64 (argmax4 b0 b1 b2 b3)) hx10 hx12 hstDec rfl (by rw [hx11]; rfl),
+          decodeV3MachineOut_ok_scalar targetMachine ExtType.u64 sF _ _ _ 2 4 (ExtVal.u64 (argmax4 b0 b1 b2 b3)) rfl hx10 hx12 hpubDec hsecDec rfl rfl (by rw [hx11]; rfl),
           mkState_domain b0 b1 b2 b3 (argmax4 b0 b1 b2 b3) true (fun h => by cases h),
           denote_close_accept b0 b1 b2 b3⟩
       · have hres : execResult b0 b1 b2 b3 1#64 winner 1#64 a0 a1 =
-            (20, traceCloseReject, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+            (22, traceCloseReject, { alu := 6, mem := 12, branch := 4 }, 1#64, 0#64,
              [b0, b1, b2, b3, 1#64, winner]) := by
           unfold execResult; simp
         simp only [↓reduceIte] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
         rw [hres] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
         dsimp only at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-        have hstDec := decodeV3StateFromMem_6 sF.mem b0 b1 b2 b3 winner true hr0 hr1 hr2 hr3 hr4 hr5
-        refine ⟨20, sF, { status := 1#64, reply := none, postState := mkState b0 b1 b2 b3 true winner, effects := [] },
+        have hpubDec := decodeV3StatePub_2 sF.mem winner true hr4 hr5
+        have hsecDec := decodeV3StateSec_4 sF.mem b0 b1 b2 b3 hr0 hr1 hr2 hr3
+        refine ⟨22, sF, { status := 1#64, reply := none, postState := mkState b0 b1 b2 b3 true winner, effects := [] },
           hstep, hpF, by rw [hcoF]; unfold CostVec.le; decide, heff,
-          decodeV3MachineOut_rej targetMachine ExtType.u64 sF _ 6 hx10 hx12 hstDec,
+          decodeV3MachineOut_rej targetMachine ExtType.u64 sF _ _ _ 2 4 rfl hx10 hx12 hpubDec hsecDec rfl,
           mkState_domain b0 b1 b2 b3 winner true (fun h => by cases h),
           denote_close_reject b0 b1 b2 b3 winner⟩
     · -- Unknown cmd -> atomic reject
@@ -3236,15 +3316,16 @@ private theorem auction_step_correct (st : List ExtVal) (cmd : Word) (args : Lis
         have b1' : (1 == cmd.toNat) = false := beq_false_of_ne (fun h => hc1 (BitVec.eq_of_toNat_eq h.symm))
         simp [b0', b1']
       have hres : execResult b0 b1 b2 b3 (if closed then 1#64 else 0#64) winner cmd a0 a1 =
-          (20, traceUnknownCmd, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+          (22, traceUnknownCmd, { alu := 6, mem := 12, branch := 4 }, 1#64, 0#64,
            [b0, b1, b2, b3, if closed then 1#64 else 0#64, winner]) := by
         unfold execResult; simp [hc0, hc1]
       rw [hres] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
       dsimp only at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
-      have hstDec := decodeV3StateFromMem_6 sF.mem b0 b1 b2 b3 winner closed hr0 hr1 hr2 hr3 hr4 hr5
-      refine ⟨20, sF, { status := 1#64, reply := none, postState := mkState b0 b1 b2 b3 closed winner, effects := [] },
+      have hpubDec := decodeV3StatePub_2 sF.mem winner closed hr4 hr5
+      have hsecDec := decodeV3StateSec_4 sF.mem b0 b1 b2 b3 hr0 hr1 hr2 hr3
+      refine ⟨22, sF, { status := 1#64, reply := none, postState := mkState b0 b1 b2 b3 closed winner, effects := [] },
         hstep, hpF, by rw [hcoF]; unfold CostVec.le; decide, heff,
-        decodeV3MachineOut_rej targetMachine (extCmdOkTy targetMachine cmd) sF _ 6 hx10 hx12 hstDec,
+        decodeV3MachineOut_rej targetMachine (extCmdOkTy targetMachine cmd) sF _ _ _ 2 4 rfl hx10 hx12 hpubDec hsecDec rfl,
         mkState_domain b0 b1 b2 b3 winner closed hinv, by unfold denoteExtMachineValid; rw [hlu]; exact ⟨rfl, rfl, rfl, rfl⟩⟩
 
 private theorem machineDomain_of_domainTrace (st : List ExtVal) (tr : List ExtEffectEvent)

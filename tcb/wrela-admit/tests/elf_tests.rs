@@ -597,3 +597,110 @@ fn zkr_fp_fallthrough_stub_jump_pf_x_randomization_and_rvc_sigill() {
         "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
     );
 }
+
+#[test]
+fn pr4b_extended_abi_parity_x18_bytes_out_public_out_and_secret_state_regions() {
+    // 1. Byte-for-byte address parity with `WrelaCore.Constitution.{SpecBridge,ExtendedSpec}`.
+    assert_eq!(V3_RAM_END, 0x4003_0000);
+    assert_eq!(V3_INIT_SP, 0x4002_fff0);
+    assert_eq!(V3_ENTROPY_BASE, 0x4001_4000);
+    assert_eq!(V3_BYTES_OUT_BASE, 0x4001_8000);
+    assert_eq!(PUBLIC_OUT_BASE, 0x4001_c000);
+    assert_eq!(SECRET_STATE_BASE, 0x4002_0000);
+    assert_eq!(V3_SCRATCH_BASE, 0x4002_4000);
+    const {
+        assert!(V3_ENTROPY_BASE + 0x4000 <= V3_BYTES_OUT_BASE);
+        assert!(V3_BYTES_OUT_BASE + 0x4000 <= PUBLIC_OUT_BASE);
+        assert!(PUBLIC_OUT_BASE + 0x4000 <= SECRET_STATE_BASE);
+        assert!(SECRET_STATE_BASE + 0x4000 <= V3_SCRATCH_BASE);
+    }
+    assert!((V3_SCRATCH_BASE..V3_RAM_END).contains(&V3_INIT_SP));
+
+    let lui = |rd: u32, imm20: u32| ((imm20 & 0x000f_ffff) << 12) | ((rd & 0x1f) << 7) | 0x37;
+    let sw_byte = |rs1: u32, rs2: u32, imm12: i32| {
+        let u = (imm12 as u32) & 0xfff;
+        ((u >> 5) << 25) | ((rs2 & 0x1f) << 20) | ((rs1 & 0x1f) << 15) | ((u & 0x1f) << 7) | 0x23
+    };
+
+    // 2. Pure extended entropy ABI: verify `x2 == V3_INIT_SP`, `x17 == V3_ENTROPY_BASE`,
+    //    and `x18 == entropy.len()` register-for-register against `ExtendedSpec.initExtPureState`!
+    let pure_reg_probe = [
+        stub_sd(16, 2, 0),   // OUT[0] = x2 (V3_INIT_SP)
+        stub_sd(16, 17, 8),  // OUT[1] = x17 (V3_ENTROPY_BASE)
+        stub_sd(16, 18, 16), // OUT[2] = x18 (entropy.len())
+        stub_ld(5, 17, 8),   // t0 = entropy[1]
+        stub_sd(16, 5, 24),  // OUT[3] = entropy[1]
+        stub_addi(10, 18, 0), // scalar return = x18
+        RET,
+    ];
+    let ent = [0x1111_2222_3333_4444u64, 0xaaaa_bbbb_cccc_dddd, 0x9999_8888_7777_6666];
+    let pure_out = run_pure_v3_entropy_qemu(&pure_reg_probe, &[0], [1, 0, 0, 0, 0], &ent, 4, true)
+        .expect("extended pure entropy probe must succeed");
+    assert_eq!(pure_out.scalar, 3);
+    assert_eq!(
+        pure_out.out_words,
+        vec![V3_INIT_SP, V3_ENTROPY_BASE, 3, 0xaaaa_bbbb_cccc_dddd]
+    );
+
+    // 3. Pure extended `V3_BYTES_OUT_BASE` (`0x4001_8000`) length-prefixed payload + `x2 == V3_INIT_SP`!
+    let bytes_prog = [
+        lui(5, (V3_BYTES_OUT_BASE >> 12) as u32), // t0 = V3_BYTES_OUT_BASE
+        stub_addi(6, 0, 3),                       // t1 = 3 bytes
+        stub_sd(5, 6, 0),                         // *(u64*)BYTES_OUT_BASE = 3
+        stub_addi(6, 0, b'o' as i32),
+        sw_byte(5, 6, 8),
+        stub_addi(6, 0, b'k' as i32),
+        sw_byte(5, 6, 9),
+        stub_addi(6, 0, b'!' as i32),
+        sw_byte(5, 6, 10),
+        stub_addi(10, 2, 0), // return x2 (V3_INIT_SP)
+        RET,
+    ];
+    let bytes_out = run_pure_v3_bytes_qemu(&bytes_prog, &[0], [0; 5], None, 16)
+        .expect("V3_BYTES_OUT_BASE run must succeed");
+    assert_eq!(bytes_out.scalar, V3_INIT_SP);
+    assert_eq!(bytes_out.out_bytes, b"ok!");
+    let cap_err = run_pure_v3_bytes_qemu(&bytes_prog, &[0], [0; 5], None, 2)
+        .expect_err("length > bytes_out_cap must fail closed");
+    assert_eq!(cap_err, ElfError::BadOutputLength { expected: 2, actual: 3 });
+
+    // 4. Extended Machine disjoint `PUBLIC_OUT_BASE` (`0x4001_c000`) + `SECRET_STATE_BASE` (`0x4002_0000`)
+    //    + `x18 == V3_ENTROPY_BASE` + `x19 == entropy.len()` + `x2 == INIT_SP`!
+    const CANARY: u64 = 0x5EC7_E700_CAFE_BABE;
+    let ext_mach_prog = [
+        lui(25, (PUBLIC_OUT_BASE >> 12) as u32),   // s9  = PUBLIC_OUT_BASE
+        lui(26, (SECRET_STATE_BASE >> 12) as u32), // s10 = SECRET_STATE_BASE
+        stub_sd(25, 2, 0),                         // PUBLIC_OUT[0] = x2 (INIT_SP)
+        stub_sd(25, 18, 8),                        // PUBLIC_OUT[1] = x18 (V3_ENTROPY_BASE)
+        stub_sd(25, 19, 16),                       // PUBLIC_OUT[2] = x19 (entropy.len())
+        stub_ld(5, 18, 0),                         // t0 = entropy[0]
+        stub_sd(25, 5, 24),                        // PUBLIC_OUT[3] = entropy[0]
+        stub_ld(6, 10, 0),                         // t1 = IN_BASE[0] (secret canary)
+        stub_sd(26, 6, 0),                         // SECRET_STATE[0] = secret canary
+        stub_sd(26, 13, 8),                        // SECRET_STATE[1] = a0
+        stub_addi(10, 0, 0),                       // status = 0 (ok)
+        stub_addi(11, 0, 77),                      // reply = 77
+        stub_addi(12, 0, 0),                       // effects = 0
+        RET,
+    ];
+    let em = run_ext_machine_qemu(
+        &ext_mach_prog,
+        &[CANARY],
+        0,
+        [0x1234_5678, 0, 0],
+        4,
+        2,
+        0,
+        Some(&[0xfeed_face]),
+        false,
+    )
+    .expect("ExtMachine disjoint region run must succeed");
+    assert_eq!(em.status, 0);
+    assert_eq!(em.reply, 77);
+    assert_eq!(em.public_out, vec![INIT_SP, V3_ENTROPY_BASE, 1, 0xfeed_face]);
+    assert!(!em.public_out.contains(&CANARY));
+    let mut expected_sec = Vec::new();
+    expected_sec.extend_from_slice(&CANARY.to_le_bytes());
+    expected_sec.extend_from_slice(&0x1234_5678u64.to_le_bytes());
+    assert_eq!(em.secret_state_bytes, expected_sec);
+}

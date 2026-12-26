@@ -66,6 +66,12 @@ const fn enc_bne(rs1: u32, rs2: u32, imm13: i32) -> u32 {
         | (b11 << 7)
         | 0x63
 }
+const fn enc_lui(rd: u32, imm20: u32) -> u32 {
+    ((imm20 & 0x000f_ffff) << 12) | ((rd & 0x1f) << 7) | 0x37
+}
+const fn enc_add(rd: u32, rs1: u32, rs2: u32) -> u32 {
+    ((rs2 & 0x1f) << 20) | ((rs1 & 0x1f) << 15) | ((rd & 0x1f) << 7) | 0x33
+}
 const RET: u32 = 0x0000_8067;
 
 fn admit_test_machine(
@@ -320,6 +326,7 @@ fn serve_durable_on_ack_restart_capability_denial_and_reject_rollback() {
             reply,
             durable_seq,
             effects,
+            ..
         } => {
             assert_eq!(reply, 15);
             assert_eq!(durable_seq, 1);
@@ -1246,6 +1253,7 @@ fn outbox_wal_crash_recovery_advisory_lock_and_telemetry_error_isolation() {
             tag: 0,
             port: "audit".to_string(),
             args: vec![15],
+            secret_arg_mask: 0,
         }],
         out_log_acked: false,
         adapter_acked_count: 0,
@@ -1259,6 +1267,7 @@ fn outbox_wal_crash_recovery_advisory_lock_and_telemetry_error_isolation() {
             tag: 0,
             port: "audit".to_string(),
             args: vec![999],
+            secret_arg_mask: 0,
         }],
         out_log_acked: false,
         adapter_acked_count: 0,
@@ -1320,6 +1329,7 @@ fn outbox_wal_crash_recovery_advisory_lock_and_telemetry_error_isolation() {
             tag: 0,
             port: "audit".to_string(),
             args: vec![15],
+            secret_arg_mask: 0,
         }],
         out_log_acked: false,
         adapter_acked_count: 1,
@@ -1548,6 +1558,173 @@ fn slowloris_tcp_dos_mitigation_streaming_events_and_allow_tcp_send_uniform() {
     let rt_done = server.join().unwrap();
     assert_eq!(rt_done.summary().total_events, 1);
     drop(slow_client);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pr4b_event_outcome_to_json_and_regions_zero_leak_and_0600_restart() {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    const SECRET_SPEC: &str = r#"
+machine pr4b_secret_vault {
+  state durable secret_blob : U64 secret = 0
+  state durable pub_count : U64 = 10
+  effect audit(v : U64 secret, pub_tag : U64)
+  invariant pub_count >= 0
+
+  on update(delta : U64, new_sec : U64 secret) -> Result<U64 secret, Reject> {
+    require delta > 0
+    next pub_count = pub_count + delta
+    next secret_blob = new_sec
+    emit audit(new_sec, pub_count)
+    reply ok(new_sec)
+  }
+
+  budget steps <= 256
+  budget effects <= 4
+}
+"#;
+    let dir = temp_dir("pr4b_abi_regions");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = CoreKernelId::new(sha256(b"pr4b_abi_kid"));
+    let checked = check_bytes(SECRET_SPEC.as_bytes(), DEFAULTS).unwrap();
+    assert_eq!(checked.secret_word_indices(), &[0]);
+
+    // Writes secret_blob strictly to SECRET_STATE_BASE (x26) and pub_count strictly to PUBLIC_OUT_BASE (x25).
+    let words = vec![
+        enc_lui(25, (PUBLIC_OUT_BASE >> 12) as u32),
+        enc_lui(26, (SECRET_STATE_BASE >> 12) as u32),
+        enc_ld(5, 10, 0),    // t0 = secret_blob
+        enc_ld(6, 10, 8),    // t1 = pub_count
+        enc_add(6, 6, 13),   // pub_count += delta (a3)
+        enc_sd(25, 6, 0),    // PUBLIC_OUT_BASE[0] = pub_count
+        enc_sd(26, 14, 0),   // SECRET_STATE_BASE[0] = new_sec (a4)
+        enc_sd(17, 0, 0),    // eff0.tag = 0 (audit)
+        enc_sd(17, 14, 8),   // eff0.arg0 = new_sec (secret)
+        enc_sd(17, 6, 16),   // eff0.arg1 = pub_count (public)
+        enc_addi(10, 0, 0),  // status = 0
+        enc_addi(11, 14, 0), // reply = new_sec (secret!)
+        enc_addi(12, 0, 1),  // effect_count = 1
+        RET,
+    ];
+    admit_test_machine(&cas, &checked, SECRET_SPEC.as_bytes(), &words, kid);
+
+    let canary: u64 = 0x5EC7_E700_CAFE_BABE;
+    let canary_dec = canary.to_string();
+    let canary_hex = format!("{canary:x}");
+
+    // OpaqueSecretBlob Debug MUST NEVER print secret bytes!
+    let blob = OpaqueSecretBlob::from_secret_words(&[canary]);
+    let dbg = format!("{blob:?}");
+    assert!(!dbg.contains(&canary_dec) && !dbg.to_ascii_lowercase().contains(&canary_hex));
+    assert!(dbg.contains("redacted"));
+
+    let state_file = dir.join("state.json");
+    let out_log = dir.join("out.ndjson");
+    let tel_dir = dir.join("telemetry");
+    let manifest =
+        CapabilityManifest::from_json(&parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap())
+            .unwrap();
+
+    let mut rt = ServeRuntime::load_with_options(
+        checked.clone(),
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeOptions::from_config(ServeConfig {
+            state_file: Some(state_file.clone()),
+            init_state: None,
+            out_log: Some(out_log.clone()),
+            telemetry_dir: Some(tel_dir.clone()),
+            allow_budget_mismatch: false,
+        }),
+    )
+    .unwrap();
+
+    let outcome = rt
+        .process_event(
+            &parse_json(&format!(r#"{{"handler":"update","args":[5,{canary}]}}"#)).unwrap(),
+        )
+        .unwrap();
+    let outcome_json = outcome.to_json();
+    let outcome_str = outcome_json.to_canonical_string();
+    assert!(
+        !outcome_str.contains(&canary_dec)
+            && !outcome_str.to_ascii_lowercase().contains(&canary_hex),
+        "EventOutcome::to_json() leaked secret canary: {outcome_str}"
+    );
+    assert_eq!(outcome_json.req_str("reply").unwrap(), REDACTED_SECRET_MARKER);
+    assert_eq!(
+        outcome_json.req_array("effects").unwrap()[0].req_array("args").unwrap()[0].as_str(),
+        Some(REDACTED_SECRET_MARKER)
+    );
+    assert_eq!(
+        outcome_json.req_array("effects").unwrap()[0].req_array("args").unwrap()[1].as_u64(),
+        Some(15)
+    );
+    assert_eq!(rt.regions().public_out.words(), &[15]);
+    assert_eq!(rt.state(), &[0, 15]);
+
+    let sec_file = rt
+        .secret_state_file()
+        .expect("SECRET_STATE_BASE file must be configured")
+        .to_path_buf();
+    assert!(sec_file.exists());
+    #[cfg(unix)]
+    assert_eq!(fs::metadata(&sec_file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(fs::read(&sec_file).unwrap(), canary.to_le_bytes());
+
+    let state_json_text = fs::read_to_string(&state_file).unwrap();
+    assert!(!state_json_text.contains(&canary_dec));
+    let out_log_text = fs::read_to_string(&out_log).unwrap();
+    assert!(!out_log_text.contains(&canary_dec));
+    let summary_str = rt.summary().to_json(Some(&[outcome_json])).to_canonical_string();
+    assert!(!summary_str.contains(&canary_dec));
+    drop(rt);
+
+    // Loose permissions on SECRET_STATE_BASE file MUST fail closed on restart!
+    #[cfg(unix)]
+    {
+        fs::set_permissions(&sec_file, fs::Permissions::from_mode(0o644)).unwrap();
+        let err = ServeRuntime::load(
+            checked.clone(),
+            manifest.clone(),
+            &cas,
+            kid,
+            ServeConfig {
+                state_file: Some(state_file.clone()),
+                init_state: None,
+                out_log: None,
+                telemetry_dir: None,
+                allow_budget_mismatch: false,
+            },
+        )
+        .err()
+        .expect("0644 SECRET_STATE_BASE file must be rejected");
+        assert!(err.contains("0600"), "unexpected error: {err}");
+        fs::set_permissions(&sec_file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    // Restart with 0600 SECRET_STATE_BASE file restores opaque secret blob + public state cleanly!
+    let rt2 = ServeRuntime::load(
+        checked,
+        manifest,
+        &cas,
+        kid,
+        ServeConfig {
+            state_file: Some(state_file),
+            init_state: None,
+            out_log: None,
+            telemetry_dir: None,
+            allow_budget_mismatch: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(rt2.regions().public_out.words(), &[15]);
+    assert!(rt2.regions().secret_state.ct_eq(&blob));
+    assert_eq!(rt2.state(), &[0, 15]);
 
     let _ = fs::remove_dir_all(&dir);
 }

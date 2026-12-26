@@ -1678,8 +1678,7 @@ impl TelemetryWriter {
             ("started_unix_secs", JsonValue::Uint(self.started_unix_secs)),
             ("updated_unix_secs", JsonValue::Uint(now_secs)),
         ]);
-        let scrubbed = self.scrubber.scrub_json(&manifest);
-        atomic_write(&run_path, scrubbed.to_pretty_string().as_bytes()).map_err(|e| {
+        atomic_write(&run_path, manifest.to_pretty_string().as_bytes()).map_err(|e| {
             format!(
                 "failed to write telemetry run manifest {}: {e}",
                 run_path.display()
@@ -1724,7 +1723,7 @@ impl TelemetryWriter {
     /// Buffers one scrubbed per-event run record written to `events.zst` for
     /// `wrela obs diff-shadow --primary-run/--shadow-run`.
     pub fn record_run_event(&mut self, event: &JsonValue) {
-        self.run_events.push(self.scrubber.scrub_json(event));
+        self.run_events.push(event.clone());
         cap_oldest(&mut self.run_events, MAX_IN_MEMORY_TELEMETRY_RECORDS);
         if self.dirty_events == 0 {
             self.dirty_events = 1;
@@ -1733,7 +1732,7 @@ impl TelemetryWriter {
 
     pub fn record_shadow_diffs(&mut self, diffs: &[JsonValue]) {
         for d in diffs {
-            self.run_shadow_diffs.push(self.scrubber.scrub_json(d));
+            self.run_shadow_diffs.push(d.clone());
         }
         cap_oldest(&mut self.run_shadow_diffs, MAX_IN_MEMORY_TELEMETRY_RECORDS);
         if !diffs.is_empty() && self.dirty_events == 0 {
@@ -1765,8 +1764,7 @@ impl TelemetryWriter {
         })?;
         let _ = validate_no_symlink_dir(&replays_dir, "telemetry replays directory", cas)?;
 
-        let scrubbed = self.scrubber.scrub_json(slice);
-        let bytes = scrubbed.to_canonical_string().into_bytes();
+        let bytes = slice.to_canonical_string().into_bytes();
         let digest = sha256(&bytes);
         let path = replays_dir.join(digest.to_hex());
         let _ = validate_no_symlink_file(&path, "replay slice", cas)?;
@@ -1849,7 +1847,7 @@ impl TelemetryWriter {
                 ));
             }
             let rec = JsonValue::object(fields);
-            out.push(self.scrubber.scrub_json(&rec));
+            out.push(rec);
         }
         out
     }
@@ -1892,9 +1890,7 @@ impl TelemetryWriter {
         let cur_metrics_len = cur_metrics.len();
         if !self.prior_metrics.is_empty() || !cur_metrics.is_empty() {
             let mut all_metrics = Vec::with_capacity(prior_metrics_len + cur_metrics_len);
-            for rec in &self.prior_metrics {
-                all_metrics.push(self.scrubber.scrub_json(rec));
-            }
+            all_metrics.extend(self.prior_metrics.iter().cloned());
             all_metrics.extend(cur_metrics.iter().cloned());
             let _ = validate_no_symlink_file(&metrics_path, "telemetry metrics.zst", cas)?;
             let compressed = encode_zst_ndjson_bytes(&all_metrics)?;
@@ -1910,12 +1906,8 @@ impl TelemetryWriter {
         let run_diffs_len = self.run_shadow_diffs.len();
         if !self.prior_shadow_diffs.is_empty() || !self.run_shadow_diffs.is_empty() {
             let mut all_diffs = Vec::with_capacity(prior_diffs_len + run_diffs_len);
-            for rec in &self.prior_shadow_diffs {
-                all_diffs.push(self.scrubber.scrub_json(rec));
-            }
-            for rec in &self.run_shadow_diffs {
-                all_diffs.push(self.scrubber.scrub_json(rec));
-            }
+            all_diffs.extend(self.prior_shadow_diffs.iter().cloned());
+            all_diffs.extend(self.run_shadow_diffs.iter().cloned());
             let _ = validate_no_symlink_file(&diffs_path, "telemetry shadow_diffs.zst", cas)?;
             let compressed = encode_zst_ndjson_bytes(&all_diffs)?;
             atomic_write(&diffs_path, &compressed)
@@ -1930,12 +1922,8 @@ impl TelemetryWriter {
         let run_events_len = self.run_events.len();
         if !self.prior_events.is_empty() || !self.run_events.is_empty() {
             let mut all_events = Vec::with_capacity(prior_events_len + run_events_len);
-            for rec in &self.prior_events {
-                all_events.push(self.scrubber.scrub_json(rec));
-            }
-            for rec in &self.run_events {
-                all_events.push(self.scrubber.scrub_json(rec));
-            }
+            all_events.extend(self.prior_events.iter().cloned());
+            all_events.extend(self.run_events.iter().cloned());
             let _ = validate_no_symlink_file(&events_path, "telemetry events.zst", cas)?;
             let compressed = encode_zst_ndjson_bytes(&all_events)?;
             atomic_write(&events_path, &compressed)
@@ -2173,8 +2161,7 @@ impl TelemetryWriter {
                         ),
                     ])]),
                 )]);
-                let scrubbed = self.scrubber.scrub_json(&doc);
-                atomic_write(path, scrubbed.to_pretty_string().as_bytes()).map_err(|e| {
+                atomic_write(path, doc.to_pretty_string().as_bytes()).map_err(|e| {
                     format!("failed to export OTLP telemetry to {}: {e}", path.display())
                 })?;
                 Ok(())
@@ -2263,7 +2250,7 @@ impl TelemetryWriter {
                 stream
                     .set_write_timeout(Some(COLLECTOR_TCP_TIMEOUT))
                     .map_err(|e| format!("wrela_collector set_write_timeout failed: {e}"))?;
-                let frame = self.scrubber.scrub_json(&JsonValue::object(vec![
+                let frame = JsonValue::object(vec![
                     ("kind", JsonValue::from("telemetry_snapshot")),
                     ("run_id", JsonValue::from(self.run_id.as_str())),
                     ("metrics", JsonValue::Array(cur_metrics.to_vec())),
@@ -2271,7 +2258,7 @@ impl TelemetryWriter {
                         "shadow_diffs",
                         JsonValue::Array(self.run_shadow_diffs.clone()),
                     ),
-                ]));
+                ]);
                 let line = format!("{}\n", frame.to_canonical_string());
                 stream
                     .write_all(line.as_bytes())

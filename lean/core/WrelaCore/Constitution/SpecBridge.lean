@@ -81,8 +81,16 @@ def EXT_EFFECT_BASE : Word := 0x40010000#64
     followed by up to `MAX_EXT_BYTES_LEN = 4096` payload bytes at `BYTES_OUT_BASE + 8`). -/
 def BYTES_OUT_BASE : Word := 0x40018000#64
 
-/-- Extended v3+v4 scratch + stack region base (`80 KiB`: `[0x4001c000, 0x40030000)`). -/
-def EXT_SCRATCH_BASE : Word := 0x4001c000#64
+/-- Disjoint public output region (`16 KiB`: `[0x4001c000, 0x40020000)`), proved secret-free
+    modulo explicit `declassify` by `DeclassifyingNI`. -/
+def PUBLIC_OUT_BASE : Word := 0x4001c000#64
+
+/-- Disjoint opaque persisted secret state region (`16 KiB`: `[0x40020000, 0x40024000)`),
+    strictly isolated from `PUBLIC_OUT_BASE` and every other RAM/CODE region. -/
+def SECRET_STATE_BASE : Word := 0x40020000#64
+
+/-- Extended v3+v4 scratch + stack region base (`48 KiB`: `[0x40024000, 0x40030000)`). -/
+def EXT_SCRATCH_BASE : Word := 0x40024000#64
 
 /-- Extended v3+v4 initial stack pointer (`0x4002fff0`, 16-byte aligned inside `EXT_SCRATCH_BASE..EXT_RAM_END`). -/
 def EXT_INIT_SP : Word := 0x4002fff0#64
@@ -111,12 +119,14 @@ theorem isValidExtAlignedAddr_eq_in (addr : Word) (size : Nat) :
     dynamic byte-output regions, explicit code/array capacity bounds, and an explicit
     exclusive RAM upper bound `ramEnd` (defaulting to `EXT_RAM_END = 0x40030000`). -/
 structure ExtFrame where
-  base         : RelocatableFrame
-  entropyBase  : Word
-  bytesOutBase : Word
-  maxCodeWords : Nat
-  maxArrayLen  : Nat
-  ramEnd       : Word := EXT_RAM_END
+  base            : RelocatableFrame
+  entropyBase     : Word
+  bytesOutBase    : Word
+  maxCodeWords    : Nat
+  maxArrayLen     : Nat
+  ramEnd          : Word := EXT_RAM_END
+  publicOutBase   : Word := PUBLIC_OUT_BASE
+  secretStateBase : Word := SECRET_STATE_BASE
   deriving DecidableEq, BEq, Repr
 
 /-- Standard v2-compatible v3+v4 execution frame: keeps `base := standardFrame` verbatim
@@ -236,7 +246,7 @@ theorem ext_regions_disjoint :
     let effReg     := inAddrRange EXT_EFFECT_BASE 0x4000
     let entReg     := inAddrRange ENTROPY_BASE 0x4000
     let bytesReg   := inAddrRange BYTES_OUT_BASE 0x4000
-    let scratchReg := inAddrRange EXT_SCRATCH_BASE 0x14000
+    let scratchReg := inAddrRange EXT_SCRATCH_BASE 0xc000
     -- Halt address strictly outside full 4096-word code region, and SP strictly inside scratch
     codeReg EXT_HALT_ADDR = false ∧
     scratchReg EXT_INIT_SP = true ∧
@@ -337,6 +347,22 @@ theorem standardExtFrame_regions_disjoint :
           memDisjoint_of_range_lt (by decide),
           memDisjoint_of_range_lt (by decide),
           memDisjoint_of_range_lt (by decide)⟩
+
+/-- Alignment and strict pairwise disjointness of `PUBLIC_OUT_BASE` (`0x4001c000`) and
+    `SECRET_STATE_BASE` (`0x40020000`) within `[EXT_RAM_BASE, EXT_RAM_END)` (ordered
+    `BYTES_OUT < PUBLIC_OUT < SECRET_STATE < EXT_SCRATCH < EXT_RAM_END < EXT_CODE`). -/
+theorem publicOut_secretState_abi_valid :
+    (∀ k < 2048, isValidExtAlignedAddr (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * k)) 8 = true ∧
+                 isValidExtAlignedAddr (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * k)) 8 = true) ∧
+    MemDisjoint (inAddrRange BYTES_OUT_BASE 0x4000) (inAddrRange PUBLIC_OUT_BASE 0x4000) ∧
+    MemDisjoint (inAddrRange PUBLIC_OUT_BASE 0x4000) (inAddrRange SECRET_STATE_BASE 0x4000) ∧
+    MemDisjoint (inAddrRange SECRET_STATE_BASE 0x4000) (inAddrRange EXT_SCRATCH_BASE 0xc000) := by
+  refine ⟨fun k hk => ⟨?_, ?_⟩, memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide), memDisjoint_of_range_lt (by decide)⟩
+  · rw [isValidExtAlignedAddr_eq_true]
+    simp only [PUBLIC_OUT_BASE, EXT_RAM_BASE, EXT_RAM_END, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  · rw [isValidExtAlignedAddr_eq_true]
+    simp only [SECRET_STATE_BASE, EXT_RAM_BASE, EXT_RAM_END, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
 
 /-- Read a dynamic length-prefixed byte buffer from `bytesOutBase`, **failing closed** (`none`)
     whenever the header `U64` length strictly exceeds `MAX_EXT_BYTES_LEN` (never silently truncating!). -/

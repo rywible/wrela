@@ -20,6 +20,7 @@
 import WrelaCore.Isa.Rv64
 import WrelaCore.Semantics
 import WrelaCore.Constitution.Bridge
+import WrelaCore.Constitution.SpecBridge
 import WrelaCore.Core.DataAndStreams
 import WrelaCore.Core.RelationsAndOwnership
 import WrelaCore.Core.HyperProbReflect
@@ -329,6 +330,10 @@ def EXT_IN_MAX_WORDS : Nat := 2048
 def EXT_OUT_MAX_WORDS : Nat := 1024
 /-- Maximum 64-bit stream output words fitting inside `[OUT_BASE, ENTROPY_BASE)` (`0x6000 / 8 = 3072`). -/
 def EXT_STREAM_OUT_MAX_WORDS : Nat := 3072
+/-- Maximum 64-bit words fitting inside `[PUBLIC_OUT_BASE, SECRET_STATE_BASE)` (`0x4000 / 8 = 2048`). -/
+def EXT_PUBLIC_OUT_MAX_WORDS : Nat := 2048
+/-- Maximum 64-bit words fitting inside `[SECRET_STATE_BASE, EXT_SCRATCH_BASE)` (`0x4000 / 8 = 2048`). -/
+def EXT_SECRET_STATE_MAX_WORDS : Nat := 2048
 /-- Maximum dynamic collection length for `.set` and `.dist` values (prevents unbounded RAM reads). -/
 def EXT_MAX_COLLECTION_LEN : Nat := 256
 /-- Default recursion fuel for type checking and ABI encoding/decoding. -/
@@ -2223,7 +2228,7 @@ def initExtPureState (d : ExtPureSpec) (words : List InstWord) (inputs : List Ex
     | none   => baseMem
   { regs := fun r => match r with
       | .x1  => HALT_ADDR
-      | .x2  => INIT_SP
+      | .x2  => EXT_INIT_SP
       | .x10 => IN_BASE
       | .x11 => metaArgs.getD 0 0#64
       | .x12 => metaArgs.getD 1 0#64
@@ -2332,14 +2337,39 @@ def decodeExtEffectRecord? (structs : List ExtStructDecl) (enums : List ExtEnumD
         | _ :: _, [] => none
       (decArgs ed.params rawWs).map (fun args =>
         { name := ed.name, tag := ed.tag, args := args })
-/-- Deterministic, strictly fail-closed RV64IM output decoder for a `ExtMachineSpec`: - `status := x10` (`0#64` = accept, `1#64` = reject) - `postState` decoded from `OUT_BASE` (bounded by `EXT_OUT_MAX_WORDS`) - `reply` decoded from `x11` (when scalar) or `OUT_BASE` immediately after `postState` - `effects` strictly decoded from `EFFECT_BASE` via `decodeExtEffectRecord?` (`x12` count `≤ MAX_EFFECTS`). -/
+/-- Returns `true` iff `d` declares at least one top-level `secret` state field (enabling disjoint `PUBLIC_OUT_BASE` / `SECRET_STATE_BASE` output regions). -/
+def extMachineHasSecretState (d : ExtMachineSpec) : Bool :=
+  d.states.any (fun sd => sd.ty.isOutermostSecret)
+/-- Public state declarations of `d` mapped sequentially at `PUBLIC_OUT_BASE` (`0x4001c000`). -/
+def extMachinePublicStates (d : ExtMachineSpec) : List ExtStateDecl :=
+  d.states.filter (fun sd => !sd.ty.isOutermostSecret)
+/-- Secret state declarations of `d` mapped sequentially at `SECRET_STATE_BASE` (`0x40020000`). -/
+def extMachineSecretStates (d : ExtMachineSpec) : List ExtStateDecl :=
+  d.states.filter (fun sd => sd.ty.isOutermostSecret)
+/-- Reassemble full `postState` in `d.states` declaration order from disjoint `PUBLIC_OUT_BASE` and `SECRET_STATE_BASE` decoded lists. -/
+def mergeExtStateRegions : List ExtStateDecl → List ExtVal → List ExtVal → Option (List ExtVal)
+  | [], [], [] => some []
+  | sd :: rest, pubs, secs =>
+    if sd.ty.isOutermostSecret then
+      match secs with | v :: s' => (mergeExtStateRegions rest pubs s').map (v :: ·) | [] => none
+    else
+      match pubs with | v :: p' => (mergeExtStateRegions rest p' secs).map (v :: ·) | [] => none
+  | _, _, _ => none
+/-- Deterministic, strictly fail-closed RV64IM output decoder for a `ExtMachineSpec`: - `status := x10` (`0#64` = accept, `1#64` = reject) - `postState` decoded from disjoint `PUBLIC_OUT_BASE` (public fields) + `SECRET_STATE_BASE` (secret fields) when `extMachineHasSecretState d = true`, else from `OUT_BASE` - `reply` decoded from `x11` (when scalar) or `PUBLIC_OUT_BASE` / `OUT_BASE` immediately after public post-state - `effects` strictly decoded from `EFFECT_BASE` via `decodeExtEffectRecord?` (`x12` count `≤ MAX_EFFECTS`). -/
 def decodeExtMachineOut (d : ExtMachineSpec) (okTy : ExtType) (s' : MachineState) :
     Option ExtMachineOut :=
   let status := s'.getReg .x10
   let effCount := (s'.getReg .x12).toNat
   if effCount > MAX_EFFECTS then none
   else
-    match decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s'.mem EXT_OUT_MAX_WORDS with
+    match (if extMachineHasSecretState d then
+             match decodeExtStateFromMem d.structs d.enums (extMachinePublicStates d) PUBLIC_OUT_BASE s'.mem EXT_PUBLIC_OUT_MAX_WORDS,
+                   decodeExtStateFromMem d.structs d.enums (extMachineSecretStates d) SECRET_STATE_BASE s'.mem EXT_SECRET_STATE_MAX_WORDS with
+             | some (pubSt, pubOff), some (secSt, _) =>
+               (mergeExtStateRegions d.states pubSt secSt).map (fun st => (st, pubOff))
+             | _, _ => none
+           else
+             decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s'.mem EXT_OUT_MAX_WORDS) with
     | none => none
     | some (postSt, nextOff) =>
       match mapOptionM (decodeExtEffectRecord? d.structs d.enums d.effects)
@@ -2347,11 +2377,13 @@ def decodeExtMachineOut (d : ExtMachineSpec) (okTy : ExtType) (s' : MachineState
       | none => none
       | some effs =>
         if status == 0#64 then
+          let outBase := if extMachineHasSecretState d then PUBLIC_OUT_BASE else OUT_BASE
+          let outMax := if extMachineHasSecretState d then EXT_PUBLIC_OUT_MAX_WORDS else EXT_OUT_MAX_WORDS
           let repOpt :=
             if isExtSingleScalarType d.structs d.enums EXT_TYPE_FUEL okTy then
               (decodeExtVal d.structs d.enums okTy [s'.getReg .x11]).map Prod.fst
             else
-              (decodeExtValFromMemAux d.structs d.enums OUT_BASE s'.mem EXT_OUT_MAX_WORDS
+              (decodeExtValFromMemAux d.structs d.enums outBase s'.mem outMax
                 EXT_TYPE_FUEL okTy nextOff).map Prod.fst
           match repOpt with
           | none => none
@@ -2366,7 +2398,14 @@ theorem decodeExtMachineOut_effects_length {d : ExtMachineSpec} {okTy : ExtType}
     out.effects.length = (s'.getReg .x12).toNat := by
   unfold decodeExtMachineOut at h; dsimp only at h; split at h
   · cases h
-  · cases hst : decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s'.mem EXT_OUT_MAX_WORDS with
+  · cases hst : (if extMachineHasSecretState d then
+        match decodeExtStateFromMem d.structs d.enums (extMachinePublicStates d) PUBLIC_OUT_BASE s'.mem EXT_PUBLIC_OUT_MAX_WORDS,
+              decodeExtStateFromMem d.structs d.enums (extMachineSecretStates d) SECRET_STATE_BASE s'.mem EXT_SECRET_STATE_MAX_WORDS with
+        | some (pubSt, pubOff), some (secSt, _) =>
+          (mergeExtStateRegions d.states pubSt secSt).map (fun st => (st, pubOff))
+        | _, _ => none
+      else
+        decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s'.mem EXT_OUT_MAX_WORDS) with
     | none => rw [hst] at h; cases h
     | some p =>
       rw [hst] at h; dsimp only at h; cases heff : mapOptionM (decodeExtEffectRecord? d.structs d.enums d.effects)
@@ -2381,7 +2420,9 @@ theorem decodeExtMachineOut_effects_length {d : ExtMachineSpec} {okTy : ExtType}
         · cases hrep : (if isExtSingleScalarType d.structs d.enums EXT_TYPE_FUEL okTy then
               (decodeExtVal d.structs d.enums okTy [s'.getReg .x11]).map Prod.fst
             else
-              (decodeExtValFromMemAux d.structs d.enums OUT_BASE s'.mem EXT_OUT_MAX_WORDS
+              (decodeExtValFromMemAux d.structs d.enums
+                (if extMachineHasSecretState d then PUBLIC_OUT_BASE else OUT_BASE) s'.mem
+                (if extMachineHasSecretState d then EXT_PUBLIC_OUT_MAX_WORDS else EXT_OUT_MAX_WORDS)
                 EXT_TYPE_FUEL okTy p.2).map Prod.fst) with
           | none => rw [hrep] at h; cases h
           | some repV => rw [hrep] at h; simp only [Option.some.injEq] at h; subst h; exact hlen
@@ -4156,6 +4197,17 @@ def extMachineStateSize (d : ExtMachineSpec) : Nat :=
 /-- Exact encoded word width of a `ExtMachineSpec` state vector (for self-stabilization). -/
 def extMachineStateWordLen (d : ExtMachineSpec) : Nat :=
   (d.states.map (fun sd => extTypeWordWidth d.structs d.enums EXT_TYPE_FUEL sd.ty)).sum
+/-- Read raw output state words in `d.states` declaration order from disjoint `PUBLIC_OUT_BASE` / `SECRET_STATE_BASE`. -/
+def readExtMachineRegionOutWords (d : ExtMachineSpec) (m : Word → BitVec 8) : List Word :=
+  let rec go : List ExtStateDecl → Nat → Nat → List Word
+    | [], _, _ => []
+    | sd :: rest, po, so =>
+      let n := extTypeWordWidth d.structs d.enums EXT_TYPE_FUEL sd.ty
+      if sd.ty.isOutermostSecret then
+        readOutWordsAt (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * so)) m n ++ go rest po (so + n)
+      else
+        readOutWordsAt (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * po)) m n ++ go rest (po + n) so
+  go d.states 0 0
 
 /-! ### Secrecy, Declassification, Hyperproperties, Self-Stabilization, & Extern Ports -/
 /-- Returns `true` iff a `ExtMachineSpec` declares ANY top-level or nested secret state field, handler parameter, OR handler reply type (`h.okTy`). -/
@@ -4308,13 +4360,17 @@ def extMachineDeclassify (d : ExtMachineSpec) (c : ExtMachineCall)
   match lookupExtHandler d.handlers c.cmd.toNat with
   | none => []
   | some h => evalExtDeclassifiedAux EXT_STMT_FUEL (extHandlerEnv0 d h c.st c.args tape [] hooks) h.stmts
-/-- Public output extractor for a halted RV64IM machine state at handler reply type `okTy`: - Decodes scalar replies from `x11` OR non-scalar replies from `OUT_BASE + 8 * nextOff` - Scrubs secret/nested-secret reply components via `projectPublicVal d.structs d.enums okTy` - Scrubs secret/nested-secret post-state fields via `projectPublicState` - Extracts status (`x10`), effect count (`x12`), and bounded emitted `EffectRecord`s. -/
+/-- Public output extractor for a halted RV64IM machine state at handler reply type `okTy`: - When `extMachineHasSecretState d = true`, reads strictly from `PUBLIC_OUT_BASE` (`0x4001c000`, NEVER touching `SECRET_STATE_BASE`), proving `PUBLIC_OUT_BASE` secret-free modulo explicit `declassify` via `DeclassifyingNI` - Otherwise decodes from `OUT_BASE` and scrubs secret components via `projectPublicState` / `projectPublicVal` - Extracts status (`x10`), effect count (`x12`), and bounded emitted `EffectRecord`s. -/
 def extMachineExtractPub (d : ExtMachineSpec) (okTy : ExtType) (s' : MachineState) :
     U64 × Option ExtVal × U64 × Option (List ExtVal) × List EffectRecord :=
   let status := s'.getReg .x10
   let effCnt := (s'.getReg .x12).toNat
-  let stDecoded := decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s'.mem EXT_OUT_MAX_WORDS
-  let pubPost := stDecoded.map (fun p => projectPublicState d.structs d.enums d.states p.1)
+  let hasSec := extMachineHasSecretState d
+  let outBase := if hasSec then PUBLIC_OUT_BASE else OUT_BASE
+  let outMax := if hasSec then EXT_PUBLIC_OUT_MAX_WORDS else EXT_OUT_MAX_WORDS
+  let stDecls := if hasSec then extMachinePublicStates d else d.states
+  let stDecoded := decodeExtStateFromMem d.structs d.enums stDecls outBase s'.mem outMax
+  let pubPost := stDecoded.map (fun p => projectPublicState d.structs d.enums stDecls p.1)
   let pubRep :=
     if status == 0#64 then
       match stDecoded with
@@ -4324,7 +4380,7 @@ def extMachineExtractPub (d : ExtMachineSpec) (okTy : ExtType) (s' : MachineStat
           if isExtSingleScalarType d.structs d.enums EXT_TYPE_FUEL okTy then
             (decodeExtVal d.structs d.enums okTy [s'.getReg .x11]).map Prod.fst
           else
-            (decodeExtValFromMemAux d.structs d.enums OUT_BASE s'.mem EXT_OUT_MAX_WORDS
+            (decodeExtValFromMemAux d.structs d.enums outBase s'.mem outMax
               EXT_TYPE_FUEL okTy nextOff).map Prod.fst
         rawRep.map (projectPublicVal d.structs d.enums okTy)
     else none
@@ -4546,14 +4602,14 @@ def extMachineRecoverObligation (d : ExtMachineSpec) (words : List InstWord) (cb
             stepN steps (initExtRecoverState d words ws recoverCmd none hwEnt hwOpst) = some s' ∧
             s'.pc = HALT_ADDR ∧
             s'.cost.le (cb.eval (extMachineStateSize d)) ∧
-            readOutWords s'.mem (extMachineStateWordLen d) = stepFn ws
+            (if extMachineHasSecretState d then readExtMachineRegionOutWords d s'.mem else readOutWords s'.mem (extMachineStateWordLen d)) = stepFn ws
         else
           ∀ tape : EntropyTape,
             ∃ steps s',
               stepN steps (initExtRecoverState d words ws recoverCmd (some tape) hwEnt hwOpst) = some s' ∧
               s'.pc = HALT_ADDR ∧
               s'.cost.le (cb.eval (extMachineStateSize d)) ∧
-              readOutWords s'.mem (extMachineStateWordLen d) = stepFn ws
+              (if extMachineHasSecretState d then readExtMachineRegionOutWords d s'.mem else readOutWords s'.mem (extMachineStateWordLen d)) = stepFn ws
 /-- Predicate determining when an external port `ep` is triggered by a machine transition: handles outbound `ep.effects`, inbound `ep.events` (both exact name and `on_<event>`), and machine-level `assume` ports (`effects = [] ∧ events = [] ∧ assumptions ≠ []`). -/
 def extExternPortTriggered (d : ExtMachineSpec) (ep : ExtExternPort) (cmd : Word)
     (out : ExtMachineOut) : Prop :=
@@ -6158,6 +6214,35 @@ private theorem exists_stepNWithObs_of_stepN {k : Nat} {s s' : MachineState}
   | some p =>
     rw [hobs] at hfst; simp only [Option.map_some, Option.some.injEq] at hfst
     exact ⟨p.2, by rw [← hfst]⟩
+private theorem projectPublicState_mergeExtStateRegions (structs : List ExtStructDecl) (enums : List ExtEnumDecl) :
+    ∀ (states : List ExtStateDecl) (pubs secs st : List ExtVal), mergeExtStateRegions states pubs secs = some st →
+      projectPublicState structs enums (states.filter (fun sd => !sd.ty.isOutermostSecret)) pubs =
+      projectPublicState structs enums states st
+  | [], [], [], st, h => by simp [mergeExtStateRegions] at h; subst h; rfl
+  | [], _ :: _, _, _, h | [], _, _ :: _, _, h => by simp [mergeExtStateRegions] at h
+  | sd :: rest, pubs, secs, st, h => by
+    unfold mergeExtStateRegions at h
+    cases hsec : sd.ty.isOutermostSecret <;> simp only [hsec, Bool.false_eq_true, ↓reduceIte] at h
+    · cases pubs with
+      | nil => cases h
+      | cons v p' =>
+        dsimp only at h
+        cases hm : mergeExtStateRegions rest p' secs with
+        | none => rw [hm] at h; cases h
+        | some st' =>
+          rw [hm] at h; simp only [Option.map_some, Option.some.injEq] at h; subst h
+          simp only [List.filter_cons, hsec, Bool.not_false, ↓reduceIte, projectPublicState, List.zip_cons_cons, List.filterMap_cons]
+          exact congrArg (projectPublicVal structs enums sd.ty v :: ·) (projectPublicState_mergeExtStateRegions structs enums rest p' secs st' hm)
+    · cases secs with
+      | nil => cases h
+      | cons v s' =>
+        dsimp only at h
+        cases hm : mergeExtStateRegions rest pubs s' with
+        | none => rw [hm] at h; cases h
+        | some st' =>
+          rw [hm] at h; simp only [Option.map_some, Option.some.injEq] at h; subst h
+          simp only [List.filter_cons, hsec, Bool.not_true, Bool.false_eq_true, ↓reduceIte, projectPublicState, List.zip_cons_cons, List.filterMap_cons]
+          exact projectPublicState_mergeExtStateRegions structs enums rest pubs s' st' hm
 /-- Bridge lemma: `decodeExtMachineOut` matches `extMachineExtractPub` on status, public post-state, and public projected reply! -/
 private theorem decodeExtMachineOut_matches_extractPub {d : ExtMachineSpec} {okTy : ExtType}
     {s' : MachineState} {out : ExtMachineOut}
@@ -6169,28 +6254,64 @@ private theorem decodeExtMachineOut_matches_extractPub {d : ExtMachineSpec} {okT
       some (projectPublicState d.structs d.enums d.states out.postState) := by
   unfold decodeExtMachineOut at hdec; unfold extMachineExtractPub; dsimp only at hdec ⊢; split at hdec
   · cases hdec
-  · cases hst : decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s'.mem EXT_OUT_MAX_WORDS with
-    | none => rw [hst] at hdec; cases hdec
-    | some p =>
-      rw [hst] at hdec; dsimp only at hdec ⊢
-      cases heff : mapOptionM (decodeExtEffectRecord? d.structs d.enums d.effects)
-          (readEffects s'.mem (s'.getReg .x12).toNat) with
-      | none => rw [heff] at hdec; cases hdec
-      | some effs =>
-        rw [heff] at hdec; dsimp only at hdec
-        by_cases hst0 : (s'.getReg .x10 == 0#64) = true
-        · simp only [hst0, ↓reduceIte] at hdec ⊢
-          cases hrep : (if isExtSingleScalarType d.structs d.enums EXT_TYPE_FUEL okTy then
-              (decodeExtVal d.structs d.enums okTy [s'.getReg .x11]).map Prod.fst
-            else
-              (decodeExtValFromMemAux d.structs d.enums OUT_BASE s'.mem EXT_OUT_MAX_WORDS
-                EXT_TYPE_FUEL okTy p.2).map Prod.fst) with
-          | none => rw [hrep] at hdec; cases hdec
-          | some repV => rw [hrep] at hdec; simp only [Option.some.injEq] at hdec; subst hdec; simp
-        · simp only [hst0, Bool.false_eq_true, ↓reduceIte] at hdec ⊢
-          by_cases hst1 : (s'.getReg .x10 == 1#64) = true
-          · simp only [hst1, ↓reduceIte, Option.some.injEq] at hdec; subst hdec; simp
-          · simp [hst1] at hdec
+  · by_cases hsec : extMachineHasSecretState d = true
+    · simp only [hsec, ↓reduceIte] at hdec ⊢
+      cases hpub : decodeExtStateFromMem d.structs d.enums (extMachinePublicStates d) PUBLIC_OUT_BASE s'.mem EXT_PUBLIC_OUT_MAX_WORDS with
+      | none => rw [hpub] at hdec; cases hdec
+      | some pPub =>
+        cases hsecS : decodeExtStateFromMem d.structs d.enums (extMachineSecretStates d) SECRET_STATE_BASE s'.mem EXT_SECRET_STATE_MAX_WORDS with
+        | none => rw [hpub, hsecS] at hdec; cases hdec
+        | some pSec =>
+          rw [hpub, hsecS] at hdec; dsimp only at hdec
+          cases hm : mergeExtStateRegions d.states pPub.1 pSec.1 with
+          | none => rw [hm] at hdec; cases hdec
+          | some fullSt =>
+            rw [hm] at hdec; simp only [Option.map_some] at hdec
+            have hproj := projectPublicState_mergeExtStateRegions d.structs d.enums d.states pPub.1 pSec.1 fullSt hm
+            cases heff : mapOptionM (decodeExtEffectRecord? d.structs d.enums d.effects)
+                (readEffects s'.mem (s'.getReg .x12).toNat) with
+            | none => rw [heff] at hdec; cases hdec
+            | some effs =>
+              rw [heff] at hdec; dsimp only at hdec
+              by_cases hst0 : (s'.getReg .x10 == 0#64) = true
+              · simp only [hst0, ↓reduceIte] at hdec ⊢
+                cases hrep : (if isExtSingleScalarType d.structs d.enums EXT_TYPE_FUEL okTy then
+                    (decodeExtVal d.structs d.enums okTy [s'.getReg .x11]).map Prod.fst
+                  else
+                    (decodeExtValFromMemAux d.structs d.enums PUBLIC_OUT_BASE s'.mem EXT_PUBLIC_OUT_MAX_WORDS
+                      EXT_TYPE_FUEL okTy pPub.2).map Prod.fst) with
+                | none => rw [hrep] at hdec; cases hdec
+                | some repV =>
+                  rw [hrep] at hdec; simp only [Option.some.injEq] at hdec; subst hdec
+                  exact ⟨rfl, rfl, congrArg some hproj⟩
+              · simp only [hst0, Bool.false_eq_true, ↓reduceIte] at hdec ⊢
+                by_cases hst1 : (s'.getReg .x10 == 1#64) = true
+                · simp only [hst1, ↓reduceIte, Option.some.injEq] at hdec; subst hdec
+                  exact ⟨rfl, rfl, congrArg some hproj⟩
+                · simp [hst1] at hdec
+    · simp only [hsec, Bool.false_eq_true, ↓reduceIte] at hdec ⊢
+      cases hst : decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s'.mem EXT_OUT_MAX_WORDS with
+      | none => rw [hst] at hdec; cases hdec
+      | some p =>
+        rw [hst] at hdec; dsimp only at hdec ⊢
+        cases heff : mapOptionM (decodeExtEffectRecord? d.structs d.enums d.effects)
+            (readEffects s'.mem (s'.getReg .x12).toNat) with
+        | none => rw [heff] at hdec; cases hdec
+        | some effs =>
+          rw [heff] at hdec; dsimp only at hdec
+          by_cases hst0 : (s'.getReg .x10 == 0#64) = true
+          · simp only [hst0, ↓reduceIte] at hdec ⊢
+            cases hrep : (if isExtSingleScalarType d.structs d.enums EXT_TYPE_FUEL okTy then
+                (decodeExtVal d.structs d.enums okTy [s'.getReg .x11]).map Prod.fst
+              else
+                (decodeExtValFromMemAux d.structs d.enums OUT_BASE s'.mem EXT_OUT_MAX_WORDS
+                  EXT_TYPE_FUEL okTy p.2).map Prod.fst) with
+            | none => rw [hrep] at hdec; cases hdec
+            | some repV => rw [hrep] at hdec; simp only [Option.some.injEq] at hdec; subst hdec; simp
+          · simp only [hst0, Bool.false_eq_true, ↓reduceIte] at hdec ⊢
+            by_cases hst1 : (s'.getReg .x10 == 1#64) = true
+            · simp only [hst1, ↓reduceIte, Option.some.injEq] at hdec; subst hdec; simp
+            · simp [hst1] at hdec
 private theorem specImpossibleExtMachine_blocks
     (d : ExtMachineSpec) {hooks : DomainHooks} (himp : SpecImpossibleExtMachine d hooks)
     (words : List InstWord) (cb : CostBound) :
@@ -7449,14 +7570,14 @@ theorem extMachineRecoverObligation_of_noSeed {d : ExtMachineSpec} {words : List
               stepN steps (initExtRecoverState d words ws recoverCmd none) = some s' ∧
               s'.pc = HALT_ADDR ∧
               s'.cost.le (cb.eval (extMachineStateSize d)) ∧
-              readOutWords s'.mem (extMachineStateWordLen d) = stepFn ws
+              (if extMachineHasSecretState d then readExtMachineRegionOutWords d s'.mem else readOutWords s'.mem (extMachineStateWordLen d)) = stepFn ws
           else
             ∀ tape : EntropyTape,
               ∃ steps s',
                 stepN steps (initExtRecoverState d words ws recoverCmd (some tape)) = some s' ∧
                 s'.pc = HALT_ADDR ∧
                 s'.cost.le (cb.eval (extMachineStateSize d)) ∧
-                readOutWords s'.mem (extMachineStateWordLen d) = stepFn ws) :
+                (if extMachineHasSecretState d then readExtMachineRegionOutWords d s'.mem else readOutWords s'.mem (extMachineStateWordLen d)) = stepFn ws) :
     extMachineRecoverObligation d words cb hooks := by
   have hcode : CodeNoSeed (loadWords CODE_BASE words) := codeNoSeed_loadWords CODE_BASE words hnoSeed
   intro rc hrc

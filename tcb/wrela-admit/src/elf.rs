@@ -2,15 +2,14 @@
 //! + `qemu-riscv64` execution sandbox (100% pure safe Rust, zero `unsafe`).
 
 use std::ffi::{OsStr, OsString};
-use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{fmt, thread};
 
 pub const MAX_PROGRAM_WORDS: usize = 1020;
 pub const ELF_HDR_VADDR: u64 = 0x3fff_f000;
@@ -27,8 +26,14 @@ pub const V3_RAM_SIZE: u64 = 0x0003_0000;
 pub const V3_RAM_END: u64 = 0x4003_0000;
 pub const V3_ENTROPY_BASE: u64 = 0x4001_4000;
 pub const V3_BYTES_OUT_BASE: u64 = 0x4001_8000;
+pub const PUBLIC_OUT_BASE: u64 = 0x4001_c000;
+pub const SECRET_STATE_BASE: u64 = 0x4002_0000;
+pub const V3_SCRATCH_BASE: u64 = 0x4002_4000;
 pub const V3_INIT_SP: u64 = 0x4002_fff0;
 pub const MAX_V3_ENTROPY_WORDS: usize = 2048;
+pub const MAX_V3_BYTES_LEN: usize = 4096;
+pub const MAX_PUBLIC_OUT_WORDS: usize = 2048;
+pub const MAX_SECRET_STATE_WORDS: usize = 2048;
 pub const CODE_BASE: u64 = 0x8000_0000;
 pub const CODE_PAGE_SIZE: u64 = 0x0000_1000;
 pub const HALT_ADDR: u64 = 0x8000_1000;
@@ -47,6 +52,8 @@ pub const MAX_EFFECTS: usize = 64;
 const INIT_TABLE_FILE_OFF: usize = 0x0800;
 pub const INIT_OUT_BYTES_OFF: i32 = -0x7b0;
 pub const INIT_EFF_BYTES_OFF: i32 = -0x7a8;
+const INIT_SEC_BYTES_OFF: i32 = -0x790;
+const INIT_BYTES_OUT_OFF: i32 = -0x788;
 const DEFAULT_QEMU_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_QEMU_OUTPUT_BYTES: u64 = 64 * 1024;
 pub const QEMU_RISCV64_CPU_FLAGS: &str = "rv64,c=false,zfa=false,zbb=true,v=true,vlen=128,zkr=true";
@@ -86,38 +93,40 @@ pub const fn is_forbidden_fp_word(w: u32) -> bool {
 }
 pub fn select_qemu_cpu_flags(words: &[u32], allow_zkr: bool) -> &'static str {
     match (words.iter().any(|&w| is_rvv_word(w)), allow_zkr) {
-        (false, false) => QEMU_RISCV64_CPU_FLAGS_SCALAR_NO_ZKR,
-        (false, true) => QEMU_RISCV64_CPU_FLAGS_SCALAR_ZKR,
-        (true, false) => QEMU_RISCV64_CPU_FLAGS_NO_ZKR,
-        (true, true) => QEMU_RISCV64_CPU_FLAGS,
+        (false, false) => QEMU_RISCV64_CPU_FLAGS_SCALAR_NO_ZKR, (false, true) => QEMU_RISCV64_CPU_FLAGS_SCALAR_ZKR,
+        (true, false) => QEMU_RISCV64_CPU_FLAGS_NO_ZKR, (true, true) => QEMU_RISCV64_CPU_FLAGS,
     }
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EffectRecord { pub tag: u64, pub arg0: u64, pub arg1: u64, pub arg2: u64 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ElfMode {
-    Pure { meta_args: [u64; 5], out_words: usize, out_is_array: bool },
-    Machine { cmd: u64, args: [u64; 3], out_words: usize, max_effects: usize },
-}
+pub enum ElfMode { Pure { meta_args: [u64; 5], out_words: usize, out_is_array: bool }, Machine { cmd: u64, args: [u64; 3], out_words: usize, max_effects: usize } }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PureRunOutput { pub scalar: u64, pub out_words: Vec<u64> }
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PureBytesRunOutput { pub scalar: u64, pub out_bytes: Vec<u8> }
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachineRunOutput { pub status: u64, pub reply: u64, pub post_state: Vec<u64>, pub effects: Vec<EffectRecord> }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtMachineRunOutput { pub status: u64, pub reply: u64, pub public_out: Vec<u64>, pub secret_state_bytes: Vec<u8>, pub effects: Vec<EffectRecord> }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompilerRunOutput { pub status: u64, pub out_len: u64, pub out_words: Vec<u64> }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerifiedRunOutput { Pure(PureRunOutput), Machine(MachineRunOutput) }
-
+#[derive(Clone, Copy)]
+enum BuildMode {
+    Pure { meta_args: [u64; 5], out_words: usize, out_is_array: bool, bytes_out_cap: usize },
+    Machine { cmd: u64, args: [u64; 3], out_words: usize, max_effects: usize },
+    ExtMachine { cmd: u64, args: [u64; 3], public_out_words: usize, secret_state_words: usize, max_effects: usize },
+}
+impl From<ElfMode> for BuildMode {
+    fn from(m: ElfMode) -> Self { match m { ElfMode::Pure { meta_args, out_words, out_is_array } => Self::Pure { meta_args, out_words, out_is_array, bytes_out_cap: 0 }, ElfMode::Machine { cmd, args, out_words, max_effects } => Self::Machine { cmd, args, out_words, max_effects } } }
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ElfError {
-    InvalidBinary { message: String },
-    InvalidInput { message: String },
-    Io { path: Option<PathBuf>, message: String },
-    QemuFailed { exit_code: Option<i32>, stderr: String },
-    QemuTimeout { timeout_ms: u64 },
-    BadOutputLength { expected: usize, actual: usize },
-    EffectCountOverflow { returned: u64, max_effects: usize },
+    InvalidBinary { message: String }, InvalidInput { message: String }, Io { path: Option<PathBuf>, message: String },
+    QemuFailed { exit_code: Option<i32>, stderr: String }, QemuTimeout { timeout_ms: u64 },
+    BadOutputLength { expected: usize, actual: usize }, EffectCountOverflow { returned: u64, max_effects: usize },
 }
 impl fmt::Display for ElfError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -218,7 +227,7 @@ fn write_phdr(b: &mut [u8], o: usize, flags: u32, foff: u64, vaddr: u64, sz: u64
 type FramedElfOutput = (Vec<u8>, [u8; FRAME_NONCE_BYTES], [u8; FRAME_NONCE_BYTES]);
 
 fn build_static_elf64_framed_with_v3_ram(
-    words: &[u32], input_words: &[u64], mode: ElfMode, allow_zkr: bool, v3_entropy: Option<&[u64]>,
+    words: &[u32], input_words: &[u64], mode: BuildMode, allow_zkr: bool, v3_entropy: Option<&[u64]>,
 ) -> Result<FramedElfOutput, ElfError> {
     if words.is_empty() || words.len() > MAX_PROGRAM_WORDS {
         return Err(ElfError::InvalidBinary { message: format!("word count {} outside 1..={MAX_PROGRAM_WORDS}", words.len()) });
@@ -227,15 +236,22 @@ fn build_static_elf64_framed_with_v3_ram(
     validate_static_branch_targets(words)?;
     if input_words.len() > MAX_INPUT_WORDS { return Err(ElfError::InvalidInput { message: format!("input words {} > {MAX_INPUT_WORDS}", input_words.len()) }); }
     match mode {
-        ElfMode::Pure { out_words, out_is_array: true, .. } if out_words > MAX_OUTPUT_WORDS => return Err(ElfError::InvalidInput { message: "pure out_words overflow".into() }),
-        ElfMode::Machine { out_words, max_effects, .. } if out_words > MAX_OUTPUT_WORDS || max_effects > MAX_EFFECTS => return Err(ElfError::InvalidInput { message: "machine out_words/max_effects overflow".into() }),
+        BuildMode::Pure { out_words, out_is_array, bytes_out_cap, .. } if (out_is_array && out_words > MAX_OUTPUT_WORDS) || bytes_out_cap > MAX_V3_BYTES_LEN =>
+            return Err(ElfError::InvalidInput { message: "pure out_words/bytes_out_cap overflow".into() }),
+        BuildMode::Machine { out_words, max_effects, .. } if out_words > MAX_OUTPUT_WORDS || max_effects > MAX_EFFECTS =>
+            return Err(ElfError::InvalidInput { message: "machine out_words/max_effects overflow".into() }),
+        BuildMode::ExtMachine { public_out_words, secret_state_words, max_effects, .. }
+            if public_out_words > MAX_PUBLIC_OUT_WORDS || secret_state_words > MAX_SECRET_STATE_WORDS || max_effects > MAX_EFFECTS =>
+            return Err(ElfError::InvalidInput { message: "ext machine region/max_effects overflow".into() }),
         _ => {}
     }
     if v3_entropy.is_some_and(|e| e.len() > MAX_V3_ENTROPY_WORDS) { return Err(ElfError::InvalidInput { message: "v3 entropy overflow".into() }); }
 
     let (stub_vaddr, prefix, suffix) = sample_per_run_elf_secrets()?;
-    let use_v3 = v3_entropy.is_some();
-    let (ram_sz, init_sp) = if use_v3 { (V3_RAM_SIZE, V3_INIT_SP) } else { (RAM_SIZE, INIT_SP) };
+    let ent_len = v3_entropy.map_or(0, <[u64]>::len);
+    let use_v3 = v3_entropy.is_some() || matches!(mode, BuildMode::ExtMachine { .. } | BuildMode::Pure { bytes_out_cap: 1.., .. });
+    let ram_sz = if use_v3 { V3_RAM_SIZE } else { RAM_SIZE };
+    let init_sp = if use_v3 && matches!(mode, BuildMode::Pure { .. }) { V3_INIT_SP } else { INIT_SP };
     let (hdr, code_off) = (ELF_HDR_SIZE as usize, ELF_HDR_SIZE as usize + ram_sz as usize);
     let (halt_off, stub_off) = (code_off + CODE_PAGE_SIZE as usize, code_off + CODE_PAGE_SIZE as usize + HALT_PAGE_SIZE as usize);
     let mut img = vec![0u8; stub_off + STUB_PAGE_SIZE as usize];
@@ -249,17 +265,29 @@ fn build_static_elf64_framed_with_v3_ram(
     write_phdr(&mut img, 232, 1, halt_off as u64, HALT_ADDR, HALT_PAGE_SIZE);
     write_phdr(&mut img, 288, 1, stub_off as u64, stub_vaddr, STUB_PAGE_SIZE);
 
-    let (a1, a2, a3, a4, a5, a6, a7, ob, eb) = match mode {
-        ElfMode::Pure { meta_args: m, out_words, out_is_array } => (
-            m[0], m[1], m[2], m[3], m[4], OUT_BASE, if use_v3 { V3_ENTROPY_BASE } else { 0 },
+    let has_ent = ent_len > 0;
+    let (a1, a2, a3, a4, a5, a6, a7, ob, eb, s2, s3, sb, bb) = match mode {
+        BuildMode::Pure { meta_args: m, out_words, out_is_array, bytes_out_cap } => (
+            m[0], m[1], m[2], m[3], m[4], OUT_BASE, if has_ent { V3_ENTROPY_BASE } else { 0 },
             if out_is_array { out_words as u64 * 8 } else { 0 }, 0,
+            if has_ent { ent_len as u64 } else { 0 }, 0, 0,
+            if bytes_out_cap > 0 { 8 + bytes_out_cap as u64 } else { 0 },
         ),
-        ElfMode::Machine { cmd, args, out_words, max_effects } => (
+        BuildMode::Machine { cmd, args, out_words, max_effects } => (
             input_words.len() as u64, cmd, args[0], args[1], args[2], OUT_BASE, EFFECT_BASE,
             out_words as u64 * 8, max_effects as u64 * 32,
+            if has_ent { V3_ENTROPY_BASE } else { 0 }, if has_ent { ent_len as u64 } else { 0 }, 0, 0,
+        ),
+        BuildMode::ExtMachine { cmd, args, public_out_words, secret_state_words, max_effects } => (
+            input_words.len() as u64, cmd, args[0], args[1], args[2], OUT_BASE, EFFECT_BASE,
+            public_out_words as u64 * 8, max_effects as u64 * 32,
+            if has_ent { V3_ENTROPY_BASE } else { 0 }, if has_ent { ent_len as u64 } else { 0 },
+            secret_state_words as u64 * 8, 0,
         ),
     };
-    for (i, &v) in [HALT_ADDR, init_sp, IN_BASE, a1, a2, a3, a4, a5, a6, a7, ob, eb].iter().enumerate() { put_u64(&mut img, INIT_TABLE_FILE_OFF + i * 8, v); }
+    for (i, &v) in [HALT_ADDR, init_sp, IN_BASE, a1, a2, a3, a4, a5, a6, a7, ob, eb, s2, s3, sb, bb].iter().enumerate() {
+        put_u64(&mut img, INIT_TABLE_FILE_OFF + i * 8, v);
+    }
     for (i, &v) in input_words.iter().enumerate() { put_u64(&mut img, hdr + i * 8, v); }
     if let Some(ent) = v3_entropy {
         let eo = hdr + (V3_ENTROPY_BASE - RAM_BASE) as usize;
@@ -275,45 +303,41 @@ fn build_static_elf64_framed_with_v3_ram(
     let loff = (LAUNCH_PAD_ADDR - HALT_ADDR) as usize;
     put_u32(&mut img, halt_off + loff, stub_addi(5, 0, 0));
     put_u32(&mut img, halt_off + loff + 4, stub_jal(0, (CODE_BASE as i64 - (LAUNCH_PAD_ADDR + 4) as i64) as i32));
-
     let rb_hi = (RAM_BASE >> 12) as u32;
     let mut ep = vec![stub_lui(5, rb_hi), stub_sd(5, 10, 0), stub_sd(5, 11, 8), stub_sd(5, 12, 16)];
+    let emit_region = |ep: &mut Vec<u32>, base: u64, len_off: i32| ep.extend_from_slice(&[stub_lui(5, rb_hi), stub_addi(10, 0, 1), stub_lui(11, (base >> 12) as u32), stub_ld(12, 5, len_off), stub_addi(17, 0, 64), STUB_ECALL]);
     push_load_imm64(&mut ep, 6, prefix); ep.push(stub_sd(5, 6, 24));
     push_load_imm64(&mut ep, 7, suffix); ep.push(stub_sd(5, 7, 32));
     ep.extend_from_slice(&[stub_addi(10, 0, 1), stub_addi(11, 5, 24), stub_addi(12, 0, 8), stub_addi(17, 0, 64), STUB_ECALL]);
     match mode {
-        ElfMode::Pure { out_words, out_is_array, .. } => {
+        BuildMode::Pure { out_words, out_is_array, bytes_out_cap, .. } => {
             ep.extend_from_slice(&[stub_lui(5, rb_hi), stub_addi(10, 0, 1), stub_addi(11, 5, 0), stub_addi(12, 0, 8), stub_addi(17, 0, 64), STUB_ECALL]);
-            if out_is_array && out_words > 0 {
-                ep.extend_from_slice(&[stub_lui(5, rb_hi), stub_addi(10, 0, 1), stub_lui(11, (OUT_BASE >> 12) as u32), stub_ld(12, 5, INIT_OUT_BYTES_OFF), stub_addi(17, 0, 64), STUB_ECALL]);
-            }
+            if out_is_array && out_words > 0 { emit_region(&mut ep, OUT_BASE, INIT_OUT_BYTES_OFF); }
+            if bytes_out_cap > 0 { emit_region(&mut ep, V3_BYTES_OUT_BASE, INIT_BYTES_OUT_OFF); }
         }
-        ElfMode::Machine { out_words, max_effects, .. } => {
+        BuildMode::Machine { out_words, max_effects, .. } => {
             ep.extend_from_slice(&[stub_lui(5, rb_hi), stub_addi(10, 0, 1), stub_addi(11, 5, 0), stub_addi(12, 0, 24), stub_addi(17, 0, 64), STUB_ECALL]);
-            if out_words > 0 { ep.extend_from_slice(&[stub_lui(5, rb_hi), stub_addi(10, 0, 1), stub_lui(11, (OUT_BASE >> 12) as u32), stub_ld(12, 5, INIT_OUT_BYTES_OFF), stub_addi(17, 0, 64), STUB_ECALL]); }
-            if max_effects > 0 { ep.extend_from_slice(&[stub_lui(5, rb_hi), stub_addi(10, 0, 1), stub_lui(11, (EFFECT_BASE >> 12) as u32), stub_ld(12, 5, INIT_EFF_BYTES_OFF), stub_addi(17, 0, 64), STUB_ECALL]); }
+            if out_words > 0 { emit_region(&mut ep, OUT_BASE, INIT_OUT_BYTES_OFF); }
+            if max_effects > 0 { emit_region(&mut ep, EFFECT_BASE, INIT_EFF_BYTES_OFF); }
+        }
+        BuildMode::ExtMachine { public_out_words, secret_state_words, max_effects, .. } => {
+            ep.extend_from_slice(&[stub_lui(5, rb_hi), stub_addi(10, 0, 1), stub_addi(11, 5, 0), stub_addi(12, 0, 24), stub_addi(17, 0, 64), STUB_ECALL]);
+            if public_out_words > 0 { emit_region(&mut ep, PUBLIC_OUT_BASE, INIT_OUT_BYTES_OFF); }
+            if secret_state_words > 0 { emit_region(&mut ep, SECRET_STATE_BASE, INIT_SEC_BYTES_OFF); }
+            if max_effects > 0 { emit_region(&mut ep, EFFECT_BASE, INIT_EFF_BYTES_OFF); }
         }
     }
     ep.extend_from_slice(&[stub_lui(5, rb_hi), stub_addi(10, 0, 1), stub_addi(11, 5, 32), stub_addi(12, 0, 8), stub_addi(17, 0, 64), STUB_ECALL, stub_addi(10, 0, 0), stub_addi(17, 0, 93), STUB_ECALL]);
     for (i, &w) in ep.iter().enumerate() { put_u32(&mut img, stub_off + i * 4, w); }
-
-    let mut boot: Vec<u32> = (3u32..=9).chain(18u32..=31).map(|r| stub_addi(r, 0, 0)).collect();
+    let mut boot: Vec<u32> = (3u32..=9).chain(20u32..=31).map(|r| stub_addi(r, 0, 0)).collect();
     boot.push(stub_lui(5, rb_hi));
-    for (r, off) in [(1, -0x800), (2, -0x7f8), (10, -0x7f0), (11, -0x7e8), (12, -0x7e0), (13, -0x7d8), (14, -0x7d0), (15, -0x7c8), (16, -0x7c0), (17, -0x7b8)] {
-        boot.push(stub_ld(r, 5, off));
-    }
+    for (r, off) in [(1, -0x800), (2, -0x7f8), (10, -0x7f0), (11, -0x7e8), (12, -0x7e0), (13, -0x7d8), (14, -0x7d0), (15, -0x7c8), (16, -0x7c0), (17, -0x7b8), (18, -0x7a0), (19, -0x798)] { boot.push(stub_ld(r, 5, off)); }
     boot.extend_from_slice(&[stub_addi(5, 0, 1), stub_slli(5, 5, 19), stub_addi(5, 5, 2), stub_slli(5, 5, 12), stub_addi(5, 5, -8), stub_jalr(0, 5, 0)]);
-    let boff = stub_off + STUB_START_OFF as usize;
-    for (i, &w) in boot.iter().enumerate() { put_u32(&mut img, boff + i * 4, w); }
+    for (i, &w) in boot.iter().enumerate() { put_u32(&mut img, stub_off + STUB_START_OFF as usize + i * 4, w); }
     Ok((img, prefix.to_le_bytes(), suffix.to_le_bytes()))
 }
-
-pub fn build_static_elf64_with_zkr(words: &[u32], input_words: &[u64], mode: ElfMode, allow_zkr: bool) -> Result<Vec<u8>, ElfError> {
-    build_static_elf64_framed_with_v3_ram(words, input_words, mode, allow_zkr, None).map(|(img, _, _)| img)
-}
-pub fn build_static_elf64(words: &[u32], input_words: &[u64], mode: ElfMode) -> Result<Vec<u8>, ElfError> {
-    build_static_elf64_with_zkr(words, input_words, mode, false)
-}
+pub fn build_static_elf64_with_zkr(words: &[u32], input_words: &[u64], mode: ElfMode, allow_zkr: bool) -> Result<Vec<u8>, ElfError> { build_static_elf64_framed_with_v3_ram(words, input_words, mode.into(), allow_zkr, None).map(|(img, _, _)| img) }
+pub fn build_static_elf64(words: &[u32], input_words: &[u64], mode: ElfMode) -> Result<Vec<u8>, ElfError> { build_static_elf64_with_zkr(words, input_words, mode, false) }
 
 // Pure safe Rust Linux seccomp-bpf filter (`bwrap --seccomp 0`, zero `unsafe`).
 const BPF_LD_W_ABS: u16 = 0x20;
@@ -455,7 +479,7 @@ fn unwrap_framed<'a>(raw: &'a [u8], payload_len: usize, pfx: &[u8; 8], sfx: &[u8
 fn read_u64_le(buf: &[u8], off: usize) -> u64 { u64::from_le_bytes(buf[off..off + 8].try_into().unwrap()) }
 
 pub fn run_verified_binary_with_zkr(words: &[u32], input_words: &[u64], mode: ElfMode, allow_zkr: bool) -> Result<VerifiedRunOutput, ElfError> {
-    let (elf, pfx, sfx) = build_static_elf64_framed_with_v3_ram(words, input_words, mode, allow_zkr, None)?;
+    let (elf, pfx, sfx) = build_static_elf64_framed_with_v3_ram(words, input_words, mode.into(), allow_zkr, None)?;
     let raw = exec_raw_elf_in_seccomp_bwrap(&elf, select_qemu_cpu_flags(words, allow_zkr), DEFAULT_QEMU_TIMEOUT)?;
     match mode {
         ElfMode::Pure { out_words, out_is_array, .. } => {
@@ -466,47 +490,58 @@ pub fn run_verified_binary_with_zkr(words: &[u32], input_words: &[u64], mode: El
         ElfMode::Machine { out_words, max_effects, .. } => {
             let out = unwrap_framed(&raw, 24 + out_words * 8 + max_effects * 32, &pfx, &sfx)?;
             let (status, reply, ec) = (read_u64_le(out, 0), read_u64_le(out, 8), read_u64_le(out, 16));
-            if ec > max_effects as u64 { return Err(ElfError::EffectCountOverflow { returned: ec, max_effects }); }
             let post_state = (0..out_words).map(|i| read_u64_le(out, 24 + i * 8)).collect();
-            let eb = 24 + out_words * 8;
-            let effects = (0..ec as usize).map(|i| { let o = eb + i * 32; EffectRecord { tag: read_u64_le(out, o), arg0: read_u64_le(out, o + 8), arg1: read_u64_le(out, o + 16), arg2: read_u64_le(out, o + 24) } }).collect();
+            let effects = parse_effects(out, 24 + out_words * 8, ec, max_effects)?;
             Ok(VerifiedRunOutput::Machine(MachineRunOutput { status, reply, post_state, effects }))
         }
     }
 }
 
-pub fn run_verified_binary(words: &[u32], input_words: &[u64], mode: ElfMode) -> Result<VerifiedRunOutput, ElfError> {
-    run_verified_binary_with_zkr(words, input_words, mode, false)
-}
+pub fn run_verified_binary(words: &[u32], input_words: &[u64], mode: ElfMode) -> Result<VerifiedRunOutput, ElfError> { run_verified_binary_with_zkr(words, input_words, mode, false) }
 pub fn run_pure_qemu_v2_with_zkr(words: &[u32], input_words: &[u64], meta_args: [u64; 5], out_words: usize, out_is_array: bool, allow_zkr: bool) -> Result<PureRunOutput, ElfError> {
-    match run_verified_binary_with_zkr(words, input_words, ElfMode::Pure { meta_args, out_words, out_is_array }, allow_zkr)? {
-        VerifiedRunOutput::Pure(o) => Ok(o), VerifiedRunOutput::Machine(_) => unreachable!(),
-    }
+    match run_verified_binary_with_zkr(words, input_words, ElfMode::Pure { meta_args, out_words, out_is_array }, allow_zkr)? { VerifiedRunOutput::Pure(o) => Ok(o), VerifiedRunOutput::Machine(_) => unreachable!() }
 }
-pub fn run_pure_qemu_v2(words: &[u32], input_words: &[u64], meta_args: [u64; 5], out_words: usize, out_is_array: bool) -> Result<PureRunOutput, ElfError> {
-    run_pure_qemu_v2_with_zkr(words, input_words, meta_args, out_words, out_is_array, false)
-}
-pub fn run_pure_qemu_with_zkr(words: &[u32], xs: &[u64], extra: u64, allow_zkr: bool) -> Result<u64, ElfError> {
-    Ok(run_pure_qemu_v2_with_zkr(words, xs, [xs.len() as u64, extra, 0, 0, 0], 1, false, allow_zkr)?.scalar)
-}
+pub fn run_pure_qemu_v2(words: &[u32], input_words: &[u64], meta_args: [u64; 5], out_words: usize, out_is_array: bool) -> Result<PureRunOutput, ElfError> { run_pure_qemu_v2_with_zkr(words, input_words, meta_args, out_words, out_is_array, false) }
+pub fn run_pure_qemu_with_zkr(words: &[u32], xs: &[u64], extra: u64, allow_zkr: bool) -> Result<u64, ElfError> { Ok(run_pure_qemu_v2_with_zkr(words, xs, [xs.len() as u64, extra, 0, 0, 0], 1, false, allow_zkr)?.scalar) }
 pub fn run_pure_qemu(words: &[u32], xs: &[u64], extra: u64) -> Result<u64, ElfError> { run_pure_qemu_with_zkr(words, xs, extra, false) }
 pub fn run_machine_qemu_with_zkr(words: &[u32], state: &[u64], cmd: u64, args: [u64; 3], out_words: usize, max_effects: usize, allow_zkr: bool) -> Result<MachineRunOutput, ElfError> {
-    match run_verified_binary_with_zkr(words, state, ElfMode::Machine { cmd, args, out_words, max_effects }, allow_zkr)? {
-        VerifiedRunOutput::Machine(o) => Ok(o), VerifiedRunOutput::Pure(_) => unreachable!(),
-    }
+    match run_verified_binary_with_zkr(words, state, ElfMode::Machine { cmd, args, out_words, max_effects }, allow_zkr)? { VerifiedRunOutput::Machine(o) => Ok(o), VerifiedRunOutput::Pure(_) => unreachable!() }
 }
-pub fn run_machine_qemu(words: &[u32], state: &[u64], cmd: u64, args: [u64; 3], out_words: usize, max_effects: usize) -> Result<MachineRunOutput, ElfError> {
-    run_machine_qemu_with_zkr(words, state, cmd, args, out_words, max_effects, false)
+pub fn run_machine_qemu(words: &[u32], state: &[u64], cmd: u64, args: [u64; 3], out_words: usize, max_effects: usize) -> Result<MachineRunOutput, ElfError> { run_machine_qemu_with_zkr(words, state, cmd, args, out_words, max_effects, false) }
+fn parse_effects(out: &[u8], off: usize, ec: u64, max_effects: usize) -> Result<Vec<EffectRecord>, ElfError> {
+    if ec > max_effects as u64 { return Err(ElfError::EffectCountOverflow { returned: ec, max_effects }); }
+    Ok((0..ec as usize).map(|i| { let o = off + i * 32; EffectRecord { tag: read_u64_le(out, o), arg0: read_u64_le(out, o + 8), arg1: read_u64_le(out, o + 16), arg2: read_u64_le(out, o + 24) } }).collect())
 }
 pub fn run_pure_v3_entropy_qemu(words: &[u32], input_words: &[u64], meta_args: [u64; 5], entropy: &[u64], out_words: usize, out_is_array: bool) -> Result<PureRunOutput, ElfError> {
-    let (elf, pfx, sfx) = build_static_elf64_framed_with_v3_ram(words, input_words, ElfMode::Pure { meta_args, out_words, out_is_array }, false, Some(entropy))?;
+    let (elf, pfx, sfx) = build_static_elf64_framed_with_v3_ram(words, input_words, BuildMode::Pure { meta_args, out_words, out_is_array, bytes_out_cap: 0 }, false, Some(entropy))?;
     let raw = exec_raw_elf_in_seccomp_bwrap(&elf, select_qemu_cpu_flags(words, false), DEFAULT_QEMU_TIMEOUT)?;
     let out = unwrap_framed(&raw, 8 + if out_is_array { out_words * 8 } else { 0 }, &pfx, &sfx)?;
     let arr = if out_is_array { (0..out_words).map(|i| read_u64_le(out, 8 + i * 8)).collect() } else { Vec::new() };
     Ok(PureRunOutput { scalar: read_u64_le(out, 0), out_words: arr })
 }
+pub fn run_pure_v3_bytes_qemu(words: &[u32], input_words: &[u64], meta_args: [u64; 5], entropy: Option<&[u64]>, bytes_out_cap: usize) -> Result<PureBytesRunOutput, ElfError> {
+    let (elf, pfx, sfx) = build_static_elf64_framed_with_v3_ram(words, input_words, BuildMode::Pure { meta_args, out_words: 0, out_is_array: false, bytes_out_cap }, false, entropy)?;
+    let raw = exec_raw_elf_in_seccomp_bwrap(&elf, select_qemu_cpu_flags(words, false), DEFAULT_QEMU_TIMEOUT)?;
+    let out = unwrap_framed(&raw, 8 + if bytes_out_cap > 0 { 8 + bytes_out_cap } else { 0 }, &pfx, &sfx)?;
+    let out_bytes = if bytes_out_cap > 0 {
+        let len = usize::try_from(read_u64_le(out, 8)).map_err(|_| ElfError::BadOutputLength { expected: bytes_out_cap, actual: usize::MAX })?;
+        if len > bytes_out_cap { return Err(ElfError::BadOutputLength { expected: bytes_out_cap, actual: len }); }
+        out[16..16 + len].to_vec()
+    } else { Vec::new() };
+    Ok(PureBytesRunOutput { scalar: read_u64_le(out, 0), out_bytes })
+}
+#[allow(clippy::too_many_arguments)]
+pub fn run_ext_machine_qemu(words: &[u32], input_words: &[u64], cmd: u64, args: [u64; 3], public_out_words: usize, secret_state_words: usize, max_effects: usize, entropy: Option<&[u64]>, allow_zkr: bool) -> Result<ExtMachineRunOutput, ElfError> {
+    let (elf, pfx, sfx) = build_static_elf64_framed_with_v3_ram(words, input_words, BuildMode::ExtMachine { cmd, args, public_out_words, secret_state_words, max_effects }, allow_zkr, entropy)?;
+    let raw = exec_raw_elf_in_seccomp_bwrap(&elf, select_qemu_cpu_flags(words, allow_zkr), DEFAULT_QEMU_TIMEOUT)?;
+    let (pb, sb) = (public_out_words * 8, secret_state_words * 8);
+    let out = unwrap_framed(&raw, 24 + pb + sb + max_effects * 32, &pfx, &sfx)?;
+    let (status, reply, ec) = (read_u64_le(out, 0), read_u64_le(out, 8), read_u64_le(out, 16));
+    let effects = parse_effects(out, 24 + pb + sb, ec, max_effects)?;
+    Ok(ExtMachineRunOutput { status, reply, public_out: (0..public_out_words).map(|i| read_u64_le(out, 24 + i * 8)).collect(), secret_state_bytes: out[24 + pb..24 + pb + sb].to_vec(), effects })
+}
 pub fn run_compiler_qemu(words: &[u32], spec_wire: &[u64]) -> Result<CompilerRunOutput, ElfError> {
-    let (elf, pfx, sfx) = build_static_elf64_framed_with_v3_ram(words, spec_wire, ElfMode::Machine { cmd: 0, args: [0, 0, 0], out_words: MAX_OUTPUT_WORDS, max_effects: 0 }, false, None)?;
+    let (elf, pfx, sfx) = build_static_elf64_framed_with_v3_ram(words, spec_wire, BuildMode::Machine { cmd: 0, args: [0, 0, 0], out_words: MAX_OUTPUT_WORDS, max_effects: 0 }, false, None)?;
     let raw = exec_raw_elf_in_seccomp_bwrap(&elf, select_qemu_cpu_flags(words, false), DEFAULT_QEMU_TIMEOUT)?;
     let out = unwrap_framed(&raw, 24 + MAX_OUTPUT_WORDS * 8, &pfx, &sfx)?;
     Ok(CompilerRunOutput { status: read_u64_le(out, 0), out_len: read_u64_le(out, 8), out_words: (0..MAX_OUTPUT_WORDS).map(|i| read_u64_le(out, 24 + i * 8)).collect() })

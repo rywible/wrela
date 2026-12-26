@@ -597,13 +597,13 @@ impl PostgresAdapter {
             .iter()
             .map(|(k, &v)| (k.to_string(), JsonValue::Uint(v)))
             .collect();
-        let doc = self.scrubber.scrub_json(&JsonValue::object(vec![
+        let doc = JsonValue::object(vec![
             ("schema_version", JsonValue::Uint(1)),
             ("adapter", JsonValue::from("postgres")),
             ("last_dispatch_order", JsonValue::Uint(dispatch_order)),
             ("last_seq", JsonValue::Uint(seq)),
             ("rows", JsonValue::Object(row_entries)),
-        ]));
+        ]);
         atomic_write_private(snap_path, doc.to_pretty_string().as_bytes())
             .map_err(|e| format!("postgres snapshot atomic_write failed: {e}"))?;
         Ok(())
@@ -722,7 +722,7 @@ impl ExternAdapter for PostgresAdapter {
             _ => {}
         }
 
-        let rec = self.scrubber.scrub_json(&JsonValue::object(vec![
+        let rec = JsonValue::object(vec![
             ("adapter", JsonValue::from("postgres")),
             ("dispatch_order", JsonValue::Uint(dispatch_order)),
             ("seq", JsonValue::Uint(effect.seq)),
@@ -733,7 +733,7 @@ impl ExternAdapter for PostgresAdapter {
                 self.scrubber.scrub_effect_args(&effect.port, &effect.args),
             ),
             ("committed", JsonValue::Bool(committed)),
-        ]));
+        ]);
 
         append_durable_ndjson_line(&self.journal_path, "postgres journal", &rec)?;
         if let Some(ref order_log) = self.shared_order_log {
@@ -919,7 +919,7 @@ impl ExternAdapter for RabbitMqAdapter {
         } else {
             JsonValue::Uint(delivery_tag)
         };
-        let rec = self.scrubber.scrub_json(&JsonValue::object(vec![
+        let rec = JsonValue::object(vec![
             ("adapter", JsonValue::from("rabbitmq")),
             ("dispatch_order", JsonValue::Uint(dispatch_order)),
             ("seq", JsonValue::Uint(effect.seq)),
@@ -930,7 +930,7 @@ impl ExternAdapter for RabbitMqAdapter {
                 "args",
                 self.scrubber.scrub_effect_args(&effect.port, &effect.args),
             ),
-        ]));
+        ]);
 
         append_durable_ndjson_line(&self.journal_path, "rabbitmq journal", &rec)?;
         if let Some(ref order_log) = self.shared_order_log {
@@ -1047,7 +1047,7 @@ impl ExternAdapter for LoopbackTcpAdapter {
         effect: &DispatchedEffect,
         dispatch_order: u64,
     ) -> Result<AdapterReceipt, String> {
-        let rec = self.scrubber.scrub_json(&JsonValue::object(vec![
+        let rec = JsonValue::object(vec![
             ("adapter", JsonValue::from("loopback_tcp")),
             ("dispatch_order", JsonValue::Uint(dispatch_order)),
             ("seq", JsonValue::Uint(effect.seq)),
@@ -1057,7 +1057,7 @@ impl ExternAdapter for LoopbackTcpAdapter {
                 "args",
                 self.scrubber.scrub_effect_args(&effect.port, &effect.args),
             ),
-        ]));
+        ]);
         if let Some(ref jp) = self.journal_path {
             append_durable_ndjson_line(jp, "loopback_tcp journal", &rec)?;
         }
