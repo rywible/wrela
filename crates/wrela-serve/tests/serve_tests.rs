@@ -1728,3 +1728,175 @@ machine pr4b_secret_vault {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pr4b_named_secret_struct_redacts_param_reply_and_effect_zero_leak() {
+    const NAMED_SECRET_SPEC: &str = r#"
+struct SecretBox {
+  key : U64 secret
+}
+
+machine pr4b_named_secret_vault {
+  state durable saved : SecretBox
+  state durable pub_count : U64 = 10
+  effect audit(boxed : SecretBox, pub_tag : U64)
+  invariant pub_count >= 0
+
+  on update(delta : U64, boxed : SecretBox) -> Result<SecretBox, Reject> {
+    require delta > 0
+    next pub_count = pub_count + delta
+    next saved = boxed
+    emit audit(boxed, pub_count)
+    reply ok(boxed)
+  }
+
+  budget steps <= 256
+  budget effects <= 4
+}
+"#;
+    let dir = temp_dir("pr4b_named_secret_struct");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = CoreKernelId::new(sha256(b"pr4b_named_secret_kid"));
+    let checked = check_bytes(NAMED_SECRET_SPEC.as_bytes(), DEFAULTS).unwrap();
+    assert_eq!(checked.secret_word_indices(), &[0]);
+
+    // Writes saved (SecretBox) to SECRET_STATE_BASE (x26) and pub_count to PUBLIC_OUT_BASE (x25).
+    let words = vec![
+        enc_lui(25, (PUBLIC_OUT_BASE >> 12) as u32),
+        enc_lui(26, (SECRET_STATE_BASE >> 12) as u32),
+        enc_ld(6, 10, 8),    // t1 = pub_count
+        enc_add(6, 6, 13),   // pub_count += delta (a3)
+        enc_sd(25, 6, 0),    // PUBLIC_OUT_BASE[0] = pub_count
+        enc_sd(26, 14, 0),   // SECRET_STATE_BASE[0] = boxed.key (a4)
+        enc_sd(17, 0, 0),    // eff0.tag = 0 (audit)
+        enc_sd(17, 14, 8),   // eff0.arg0 = boxed (SecretBox)
+        enc_sd(17, 6, 16),   // eff0.arg1 = pub_count (public)
+        enc_addi(10, 0, 0),  // status = 0
+        enc_addi(11, 14, 0), // reply = boxed (SecretBox!)
+        enc_addi(12, 0, 1),  // effect_count = 1
+        RET,
+    ];
+    admit_test_machine(&cas, &checked, NAMED_SECRET_SPEC.as_bytes(), &words, kid);
+
+    let canary: u64 = 0x5EC7_9900_DEAD_BEEF;
+    let canary_dec = canary.to_string();
+    let canary_hex = format!("{canary:x}");
+
+    let state_file = dir.join("state.json");
+    let out_log = dir.join("out.ndjson");
+    let tel_dir = dir.join("telemetry");
+    let manifest =
+        CapabilityManifest::from_json(&parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap())
+            .unwrap();
+
+    let mut rt = ServeRuntime::load_with_options(
+        checked.clone(),
+        manifest,
+        &cas,
+        kid,
+        ServeOptions::from_config(ServeConfig {
+            state_file: Some(state_file.clone()),
+            init_state: None,
+            out_log: Some(out_log.clone()),
+            telemetry_dir: Some(tel_dir.clone()),
+            allow_budget_mismatch: false,
+        }),
+    )
+    .unwrap();
+
+    // Verify all three named-struct secrecy channels are detected by SecretScrubber:
+    // (1) handler param, (2) handler ok_type reply, (3) effect param.
+    let scrubber = rt.secret_scrubber();
+    assert!(!scrubber.is_secret_handler_arg_for(0, "update", 0));
+    assert!(scrubber.is_secret_handler_arg_for(0, "update", 1));
+    assert!(scrubber.is_secret_reply(0, "update"));
+    assert!(scrubber.is_secret_effect_arg("audit", 0));
+    assert!(!scrubber.is_secret_effect_arg("audit", 1));
+    let scrubbed_args = scrubber.scrub_event_args_for_handler(0, "update", &[5, canary, 0], 2);
+    assert_eq!(scrubbed_args.as_array().unwrap()[0].as_u64(), Some(5));
+    assert_eq!(
+        scrubbed_args.as_array().unwrap()[1].as_str(),
+        Some(REDACTED_SECRET_MARKER)
+    );
+
+    let outcome = rt
+        .process_event(
+            &parse_json(&format!(r#"{{"handler":"update","args":[5,{canary}]}}"#)).unwrap(),
+        )
+        .unwrap();
+    let outcome_json = outcome.to_json();
+    let outcome_str = outcome_json.to_canonical_string();
+    assert!(
+        !outcome_str.contains(&canary_dec)
+            && !outcome_str.to_ascii_lowercase().contains(&canary_hex),
+        "EventOutcome::to_json() leaked SecretBox canary: {outcome_str}"
+    );
+    assert_eq!(outcome_json.req_str("reply").unwrap(), REDACTED_SECRET_MARKER);
+    let effs = outcome_json.req_array("effects").unwrap();
+    assert_eq!(effs.len(), 1);
+    assert_eq!(
+        effs[0].req_array("args").unwrap()[0].as_str(),
+        Some(REDACTED_SECRET_MARKER)
+    );
+    assert_eq!(effs[0].req_array("args").unwrap()[1].as_u64(), Some(15));
+    if let EventOutcome::Accepted { effects, .. } = &outcome {
+        let eff_str = effects[0].to_json().to_canonical_string();
+        assert!(
+            !eff_str.contains(&canary_dec)
+                && !eff_str.to_ascii_lowercase().contains(&canary_hex),
+            "DispatchedEffect::to_json() leaked SecretBox canary: {eff_str}"
+        );
+    } else {
+        panic!("expected Accepted outcome, got {outcome:?}");
+    }
+
+    assert!(!fs::read_to_string(&state_file).unwrap().contains(&canary_dec));
+    assert!(!fs::read_to_string(&out_log).unwrap().contains(&canary_dec));
+    assert!(!rt.summary().to_json(Some(&[outcome_json])).to_canonical_string().contains(&canary_dec));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pr4b_load_private_0600_rejects_symlink_and_0644_fail_closed() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = temp_dir("pr4b_load_private_0600");
+        let canary_blob = OpaqueSecretBlob::from_secret_words(&[0x1122_3344_5566_7788]);
+
+        // Valid 0600 regular file loads cleanly.
+        let good_path = dir.join("good.secret_state");
+        canary_blob.save_private_0600(&good_path).unwrap();
+        let loaded = OpaqueSecretBlob::load_private_0600(&good_path, 1).unwrap();
+        assert!(loaded.ct_eq(&canary_blob));
+
+        // Symlink pointing to a valid 0600 file MUST fail closed (O_NOFOLLOW).
+        let link_path = dir.join("link.secret_state");
+        symlink(&good_path, &link_path).unwrap();
+        let sym_err = OpaqueSecretBlob::load_private_0600(&link_path, 1)
+            .expect_err("symlink SECRET_STATE_BASE file must be rejected fail-closed");
+        assert!(
+            !sym_err.is_empty(),
+            "expected non-empty error for symlink rejection"
+        );
+
+        // Regular file with 0644 permissions MUST fail closed via fstat on the open fd.
+        let loose_path = dir.join("loose.secret_state");
+        canary_blob.save_private_0600(&loose_path).unwrap();
+        fs::set_permissions(&loose_path, fs::Permissions::from_mode(0o644)).unwrap();
+        let perm_err = OpaqueSecretBlob::load_private_0600(&loose_path, 1)
+            .expect_err("0644 SECRET_STATE_BASE file must be rejected fail-closed");
+        assert!(perm_err.contains("0600"), "unexpected error: {perm_err}");
+
+        // Non-regular file (directory) MUST fail closed.
+        let dir_err = OpaqueSecretBlob::load_private_0600(&dir, 1)
+            .expect_err("directory SECRET_STATE_BASE path must be rejected fail-closed");
+        assert!(
+            dir_err.contains("non-regular"),
+            "unexpected error for directory: {dir_err}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

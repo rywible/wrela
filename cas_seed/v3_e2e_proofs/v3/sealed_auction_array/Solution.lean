@@ -2357,7 +2357,7 @@ private theorem decodeV3MachineOut_ok_scalar (d : ExtMachineSpec) (okTy : ExtTyp
       (extMachinePublicStates d) PUBLIC_OUT_BASE s'.mem EXT_PUBLIC_OUT_MAX_WORDS = some (pubSt, pOff))
     (hsec : decodeExtStateFromMem d.structs d.enums
       (extMachineSecretStates d) SECRET_STATE_BASE s'.mem EXT_SECRET_STATE_MAX_WORDS = some (secSt, sOff))
-    (hmerge : mergeExtStateRegions d.states pubSt secSt = some postSt)
+    (hmerge : mergeExtStateRegions d.structs d.enums d.states pubSt secSt = some postSt)
     (hsc : isExtSingleScalarType d.structs d.enums EXT_TYPE_FUEL okTy = true)
     (hrep : (decodeExtVal d.structs d.enums okTy [s'.getReg .x11]).map Prod.fst = some repV) :
     decodeExtMachineOut d okTy s' =
@@ -2385,7 +2385,7 @@ private theorem decodeV3MachineOut_rej (d : ExtMachineSpec) (okTy : ExtType) (s'
       (extMachinePublicStates d) PUBLIC_OUT_BASE s'.mem EXT_PUBLIC_OUT_MAX_WORDS = some (pubSt, pOff))
     (hsec : decodeExtStateFromMem d.structs d.enums
       (extMachineSecretStates d) SECRET_STATE_BASE s'.mem EXT_SECRET_STATE_MAX_WORDS = some (secSt, sOff))
-    (hmerge : mergeExtStateRegions d.states pubSt secSt = some postSt) :
+    (hmerge : mergeExtStateRegions d.structs d.enums d.states pubSt secSt = some postSt) :
     decodeExtMachineOut d okTy s' =
       some { status := 1#64, reply := none, postState := postSt, effects := [] } := by
   have h0 : (0#64 : U64).toNat = 0 := by decide

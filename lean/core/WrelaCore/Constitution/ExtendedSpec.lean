@@ -2337,23 +2337,23 @@ def decodeExtEffectRecord? (structs : List ExtStructDecl) (enums : List ExtEnumD
         | _ :: _, [] => none
       (decArgs ed.params rawWs).map (fun args =>
         { name := ed.name, tag := ed.tag, args := args })
-/-- Returns `true` iff `d` declares at least one top-level `secret` state field (enabling disjoint `PUBLIC_OUT_BASE` / `SECRET_STATE_BASE` output regions). -/
+/-- Returns `true` iff `d` declares at least one state field containing a `.sec` component (enabling disjoint `PUBLIC_OUT_BASE` / `SECRET_STATE_BASE` output regions). -/
 def extMachineHasSecretState (d : ExtMachineSpec) : Bool :=
-  d.states.any (fun sd => sd.ty.isOutermostSecret)
+  d.states.any (fun sd => sd.ty.isSecretIn d.structs d.enums)
 /-- Public state declarations of `d` mapped sequentially at `PUBLIC_OUT_BASE` (`0x4001c000`). -/
 def extMachinePublicStates (d : ExtMachineSpec) : List ExtStateDecl :=
-  d.states.filter (fun sd => !sd.ty.isOutermostSecret)
+  d.states.filter (fun sd => !sd.ty.isSecretIn d.structs d.enums)
 /-- Secret state declarations of `d` mapped sequentially at `SECRET_STATE_BASE` (`0x40020000`). -/
 def extMachineSecretStates (d : ExtMachineSpec) : List ExtStateDecl :=
-  d.states.filter (fun sd => sd.ty.isOutermostSecret)
+  d.states.filter (fun sd => sd.ty.isSecretIn d.structs d.enums)
 /-- Reassemble full `postState` in `d.states` declaration order from disjoint `PUBLIC_OUT_BASE` and `SECRET_STATE_BASE` decoded lists. -/
-def mergeExtStateRegions : List ExtStateDecl → List ExtVal → List ExtVal → Option (List ExtVal)
+def mergeExtStateRegions (structs : List ExtStructDecl) (enums : List ExtEnumDecl) : List ExtStateDecl → List ExtVal → List ExtVal → Option (List ExtVal)
   | [], [], [] => some []
   | sd :: rest, pubs, secs =>
-    if sd.ty.isOutermostSecret then
-      match secs with | v :: s' => (mergeExtStateRegions rest pubs s').map (v :: ·) | [] => none
+    if sd.ty.isSecretIn structs enums then
+      match secs with | v :: s' => (mergeExtStateRegions structs enums rest pubs s').map (v :: ·) | [] => none
     else
-      match pubs with | v :: p' => (mergeExtStateRegions rest p' secs).map (v :: ·) | [] => none
+      match pubs with | v :: p' => (mergeExtStateRegions structs enums rest p' secs).map (v :: ·) | [] => none
   | _, _, _ => none
 /-- Deterministic, strictly fail-closed RV64IM output decoder for a `ExtMachineSpec`: - `status := x10` (`0#64` = accept, `1#64` = reject) - `postState` decoded from disjoint `PUBLIC_OUT_BASE` (public fields) + `SECRET_STATE_BASE` (secret fields) when `extMachineHasSecretState d = true`, else from `OUT_BASE` - `reply` decoded from `x11` (when scalar) or `PUBLIC_OUT_BASE` / `OUT_BASE` immediately after public post-state - `effects` strictly decoded from `EFFECT_BASE` via `decodeExtEffectRecord?` (`x12` count `≤ MAX_EFFECTS`). -/
 def decodeExtMachineOut (d : ExtMachineSpec) (okTy : ExtType) (s' : MachineState) :
@@ -2366,7 +2366,7 @@ def decodeExtMachineOut (d : ExtMachineSpec) (okTy : ExtType) (s' : MachineState
              match decodeExtStateFromMem d.structs d.enums (extMachinePublicStates d) PUBLIC_OUT_BASE s'.mem EXT_PUBLIC_OUT_MAX_WORDS,
                    decodeExtStateFromMem d.structs d.enums (extMachineSecretStates d) SECRET_STATE_BASE s'.mem EXT_SECRET_STATE_MAX_WORDS with
              | some (pubSt, pubOff), some (secSt, _) =>
-               (mergeExtStateRegions d.states pubSt secSt).map (fun st => (st, pubOff))
+               (mergeExtStateRegions d.structs d.enums d.states pubSt secSt).map (fun st => (st, pubOff))
              | _, _ => none
            else
              decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s'.mem EXT_OUT_MAX_WORDS) with
@@ -2402,7 +2402,7 @@ theorem decodeExtMachineOut_effects_length {d : ExtMachineSpec} {okTy : ExtType}
         match decodeExtStateFromMem d.structs d.enums (extMachinePublicStates d) PUBLIC_OUT_BASE s'.mem EXT_PUBLIC_OUT_MAX_WORDS,
               decodeExtStateFromMem d.structs d.enums (extMachineSecretStates d) SECRET_STATE_BASE s'.mem EXT_SECRET_STATE_MAX_WORDS with
         | some (pubSt, pubOff), some (secSt, _) =>
-          (mergeExtStateRegions d.states pubSt secSt).map (fun st => (st, pubOff))
+          (mergeExtStateRegions d.structs d.enums d.states pubSt secSt).map (fun st => (st, pubOff))
         | _, _ => none
       else
         decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s'.mem EXT_OUT_MAX_WORDS) with
@@ -4203,7 +4203,7 @@ def readExtMachineRegionOutWords (d : ExtMachineSpec) (m : Word → BitVec 8) : 
     | [], _, _ => []
     | sd :: rest, po, so =>
       let n := extTypeWordWidth d.structs d.enums EXT_TYPE_FUEL sd.ty
-      if sd.ty.isOutermostSecret then
+      if sd.ty.isSecretIn d.structs d.enums then
         readOutWordsAt (SECRET_STATE_BASE + BitVec.ofNat 64 (8 * so)) m n ++ go rest po (so + n)
       else
         readOutWordsAt (PUBLIC_OUT_BASE + BitVec.ofNat 64 (8 * po)) m n ++ go rest (po + n) so
@@ -4272,11 +4272,11 @@ def projectPublicValAux (structs : List ExtStructDecl) (enums : List ExtEnumDecl
 def projectPublicVal (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (ty : ExtType) (v : ExtVal) : ExtVal :=
   projectPublicValAux structs enums EXT_TYPE_FUEL ty v
-/-- Project a state vector to its public observation: drops outermost-secret fields and recursively scrubs nested secret fields/elements via `projectPublicVal`. -/
+/-- Project a state vector to its public observation: drops every state field containing any `.sec` component (aligned with `extMachinePublicStates` / `PUBLIC_OUT_BASE`) and projects remaining values via `projectPublicVal`. -/
 def projectPublicState (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (states : List ExtStateDecl) (st : List ExtVal) : List ExtVal :=
   (states.zip st).filterMap (fun p =>
-    if p.1.ty.isOutermostSecret then none
+    if p.1.ty.isSecretIn structs enums then none
     else some (projectPublicVal structs enums p.1.ty p.2))
 /-- Project a list of typed values to its public observation: drops outermost-secret decls and recursively scrubs nested secret fields/elements via `projectPublicVal`. -/
 def projectPublicDecls (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
@@ -6215,19 +6215,19 @@ private theorem exists_stepNWithObs_of_stepN {k : Nat} {s s' : MachineState}
     rw [hobs] at hfst; simp only [Option.map_some, Option.some.injEq] at hfst
     exact ⟨p.2, by rw [← hfst]⟩
 private theorem projectPublicState_mergeExtStateRegions (structs : List ExtStructDecl) (enums : List ExtEnumDecl) :
-    ∀ (states : List ExtStateDecl) (pubs secs st : List ExtVal), mergeExtStateRegions states pubs secs = some st →
-      projectPublicState structs enums (states.filter (fun sd => !sd.ty.isOutermostSecret)) pubs =
+    ∀ (states : List ExtStateDecl) (pubs secs st : List ExtVal), mergeExtStateRegions structs enums states pubs secs = some st →
+      projectPublicState structs enums (states.filter (fun sd => !sd.ty.isSecretIn structs enums)) pubs =
       projectPublicState structs enums states st
   | [], [], [], st, h => by simp [mergeExtStateRegions] at h; subst h; rfl
   | [], _ :: _, _, _, h | [], _, _ :: _, _, h => by simp [mergeExtStateRegions] at h
   | sd :: rest, pubs, secs, st, h => by
     unfold mergeExtStateRegions at h
-    cases hsec : sd.ty.isOutermostSecret <;> simp only [hsec, Bool.false_eq_true, ↓reduceIte] at h
+    cases hsec : sd.ty.isSecretIn structs enums <;> simp only [hsec, Bool.false_eq_true, ↓reduceIte] at h
     · cases pubs with
       | nil => cases h
       | cons v p' =>
         dsimp only at h
-        cases hm : mergeExtStateRegions rest p' secs with
+        cases hm : mergeExtStateRegions structs enums rest p' secs with
         | none => rw [hm] at h; cases h
         | some st' =>
           rw [hm] at h; simp only [Option.map_some, Option.some.injEq] at h; subst h
@@ -6237,7 +6237,7 @@ private theorem projectPublicState_mergeExtStateRegions (structs : List ExtStruc
       | nil => cases h
       | cons v s' =>
         dsimp only at h
-        cases hm : mergeExtStateRegions rest pubs s' with
+        cases hm : mergeExtStateRegions structs enums rest pubs s' with
         | none => rw [hm] at h; cases h
         | some st' =>
           rw [hm] at h; simp only [Option.map_some, Option.some.injEq] at h; subst h
@@ -6263,7 +6263,7 @@ private theorem decodeExtMachineOut_matches_extractPub {d : ExtMachineSpec} {okT
         | none => rw [hpub, hsecS] at hdec; cases hdec
         | some pSec =>
           rw [hpub, hsecS] at hdec; dsimp only at hdec
-          cases hm : mergeExtStateRegions d.states pPub.1 pSec.1 with
+          cases hm : mergeExtStateRegions d.structs d.enums d.states pPub.1 pSec.1 with
           | none => rw [hm] at hdec; cases hdec
           | some fullSt =>
             rw [hm] at hdec; simp only [Option.map_some] at hdec

@@ -1,17 +1,15 @@
 //! ABI-enforced disjoint `PUBLIC_OUT_BASE` / `SECRET_STATE_BASE` secrecy isolation.
 //! Never parses `.wrela` source or regex-scrubs JSON at runtime.
-use std::{collections::BTreeSet, ffi::OsString, fmt, fs, path::{Path, PathBuf}, sync::atomic::{Ordering, compiler_fence}};
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::{collections::{BTreeMap, BTreeSet}, ffi::OsString, fmt, fs, io::Read, path::{Path, PathBuf}, sync::atomic::{Ordering, compiler_fence}};
+#[cfg(unix)] use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use wrela_admit::json::JsonValue;
-use wrela_spec::{CheckedSpec, TopItem};
-
+use wrela_spec::{CheckedSpec, TopItem, TypeExpr, VocabItem};
 pub use wrela_admit::elf::{PUBLIC_OUT_BASE, SECRET_STATE_BASE};
 pub const REDACTED_SECRET_MARKER: &str = "[REDACTED_SECRET]";
+#[cfg(unix)] const O_NOFOLLOW: i32 = if cfg!(not(target_os = "linux")) { 0x0100 } else if cfg!(any(target_arch = "aarch64", target_arch = "arm", target_arch = "powerpc", target_arch = "powerpc64")) { 0x10000 } else { 0x20000 };
 
 pub fn parse_secret_fields_csv(raw: &str) -> Result<Vec<usize>, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() { return Err("--secret-fields value must not be empty".to_string()); }
+    let trimmed = raw.trim(); if trimmed.is_empty() { return Err("--secret-fields value must not be empty".to_string()); }
     trimmed.split(',').map(|p| { let t = p.trim(); if t.is_empty() { Err(format!("empty index in --secret-fields '{raw}'")) } else { t.parse::<usize>().map_err(|e| format!("invalid state word index '{t}' in --secret-fields '{raw}': {e}")) } }).collect::<Result<BTreeSet<_>, _>>().map(|s| s.into_iter().collect())
 }
 pub fn secret_state_path(base: &Path) -> PathBuf { let mut os: OsString = base.components().collect::<PathBuf>().into_os_string(); os.push(".secret_state"); PathBuf::from(os) }
@@ -40,23 +38,21 @@ impl OpaqueSecretBlob {
     pub(crate) fn raw_bytes(&self) -> &[u8] { &self.bytes }
     pub fn save_private_0600(&self, path: &Path) -> Result<(), String> { crate::outbox::atomic_write_private(path, &self.bytes).map_err(|e| format!("SECRET_STATE_BASE persist failed: {e}")) }
     pub fn load_private_0600(path: &Path, expected_words: usize) -> Result<Self, String> {
-        let _ = crate::reject_symlink_or_non_regular(path, "SECRET_STATE_BASE file")?;
-        #[cfg(unix)]
-        if let Ok(m) = fs::metadata(path) && (m.permissions().mode() & 0o077) != 0 { return Err(format!("SECRET_STATE_BASE file {} must have 0600 permissions", path.display())); }
-        let bytes = fs::read(path).map_err(|e| format!("failed to read SECRET_STATE_BASE {}: {e}", path.display()))?;
-        if bytes.len() != expected_words * 8 { return Err(format!("SECRET_STATE_BASE {} length {} != expected {}", path.display(), bytes.len(), expected_words * 8)); }
-        Ok(Self { bytes })
+        let mut opts = fs::OpenOptions::new(); opts.read(true); #[cfg(unix)] opts.custom_flags(O_NOFOLLOW);
+        let mut file = opts.open(path).map_err(|e| format!("failed to open SECRET_STATE_BASE {}: {e}", path.display()))?;
+        let meta = file.metadata().map_err(|e| format!("failed to stat SECRET_STATE_BASE {}: {e}", path.display()))?;
+        if !meta.file_type().is_file() { return Err(format!("refusing non-regular file for SECRET_STATE_BASE {}", path.display())); }
+        #[cfg(unix)] if (meta.permissions().mode() & 0o077) != 0 { return Err(format!("SECRET_STATE_BASE file {} must have 0600 permissions", path.display())); }
+        let mut bytes = Vec::with_capacity(expected_words.saturating_mul(8));
+        file.read_to_end(&mut bytes).map_err(|e| format!("failed to read SECRET_STATE_BASE {}: {e}", path.display()))?;
+        let blob = Self { bytes };
+        if blob.bytes.len() != expected_words * 8 { Err(format!("SECRET_STATE_BASE {} length {} != expected {}", path.display(), blob.bytes.len(), expected_words * 8)) } else { Ok(blob) }
     }
     pub(crate) fn copy_into_in_base(&self, state: &mut [u64], secret_indices: &[usize]) -> Result<(), String> {
         if self.bytes.len() != secret_indices.len() * 8 { return Err("SECRET_STATE_BASE word count mismatch".into()); }
-        for (slot, &idx) in secret_indices.iter().enumerate() {
-            let s = state.get_mut(idx).ok_or_else(|| format!("secret word index {idx} out of bounds"))?;
-            *s = u64::from_le_bytes(self.bytes[slot * 8..(slot + 1) * 8].try_into().unwrap());
-        }
-        Ok(())
+        for (slot, &idx) in secret_indices.iter().enumerate() { *state.get_mut(idx).ok_or_else(|| format!("secret word index {idx} out of bounds"))? = u64::from_le_bytes(self.bytes[slot * 8..(slot + 1) * 8].try_into().unwrap()); } Ok(())
     }
 }
-
 /// Disjoint runtime region pair: `public_out` (`PUBLIC_OUT_BASE`) + opaque `secret_state` (`SECRET_STATE_BASE`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServeRunRegions { pub public_out: PublicOutSlice, pub secret_state: OpaqueSecretBlob }
@@ -69,24 +65,29 @@ impl ServeRunRegions {
     }
     pub fn from_abi_split(public_out: PublicOutSlice, secret_state: OpaqueSecretBlob, total: usize, abi_sec: &[usize], all_sec: &[usize]) -> Result<Self, String> {
         if abi_sec == all_sec { return Ok(Self { public_out, secret_state }); }
-        let mut full = Self { public_out, secret_state }.assemble_in_base(total, abi_sec)?;
-        let res = Self::split_state(&full, all_sec);
-        full.fill(0);
-        Ok(res)
+        let mut full = Self { public_out, secret_state }.assemble_in_base(total, abi_sec)?; let res = Self::split_state(&full, all_sec); full.fill(0); Ok(res)
     }
     pub fn assemble_in_base(&self, total_words: usize, secret_indices: &[usize]) -> Result<Vec<u64>, String> {
         let (mut out, mut p_it) = (vec![0u64; total_words], self.public_out.words().iter().copied());
         for (idx, slot) in out.iter_mut().enumerate() { if !secret_indices.contains(&idx) { *slot = p_it.next().ok_or_else(|| "PUBLIC_OUT_BASE underflow".to_string())?; } }
-        self.secret_state.copy_into_in_base(&mut out, secret_indices)?;
-        Ok(out)
+        self.secret_state.copy_into_in_base(&mut out, secret_indices)?; Ok(out)
     }
     pub fn public_state_masked(&self, total_words: usize, secret_indices: &[usize]) -> Vec<u64> {
         let (mut out, mut p_it) = (vec![0u64; total_words], self.public_out.words().iter().copied());
-        for (idx, slot) in out.iter_mut().enumerate() { if !secret_indices.contains(&idx) { *slot = p_it.next().unwrap_or(0); } }
-        out
+        for (idx, slot) in out.iter_mut().enumerate() { if !secret_indices.contains(&idx) { *slot = p_it.next().unwrap_or(0); } } out
     }
 }
-
+fn ty_is_secret(ty: &TypeExpr, adts: &BTreeMap<&str, Vec<&TypeExpr>>, depth: usize) -> bool {
+    if depth == 0 || ty.is_secret() { return true; }
+    match ty {
+        TypeExpr::Graded { inner, .. } | TypeExpr::Option { inner } | TypeExpr::Dist { inner } => ty_is_secret(&inner.node, adts, depth - 1),
+        TypeExpr::Array { elem, .. } | TypeExpr::Set { elem, .. } | TypeExpr::Chan { elem } => ty_is_secret(&elem.node, adts, depth - 1),
+        TypeExpr::Map { key, val, .. } => ty_is_secret(&key.node, adts, depth - 1) || ty_is_secret(&val.node, adts, depth - 1),
+        TypeExpr::Result { ok, err } => ty_is_secret(&ok.node, adts, depth - 1) || err.as_ref().is_some_and(|e| ty_is_secret(&e.node, adts, depth - 1)),
+        TypeExpr::Named(n) => adts.get(n.as_str()).is_some_and(|ts| ts.iter().any(|t| ty_is_secret(t, adts, depth - 1))),
+        _ => false,
+    }
+}
 /// Declarative ABI secrecy guard derived solely from typed `CheckedSpec` + `--secret-fields`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SecretScrubber {
@@ -105,27 +106,27 @@ impl SecretScrubber {
     pub fn add_secret_effect_arg(&mut self, port: impl Into<String>, arg_idx: usize) { self.secret_effect_args.insert((port.into(), arg_idx)); }
     pub fn add_from_checked_spec(&mut self, checked: &CheckedSpec, _source: Option<&str>) {
         self.add_word_indices(checked.secret_word_indices().iter().copied());
-        let (hs, mut csec, mut crep) = (checked.handlers(), Vec::<(String, String, usize)>::new(), Vec::<(String, String)>::new());
-        for item in &checked.ast.items {
-            if let TopItem::Machine(m) = item {
-                for e in &m.effects { for (i, p) in e.params.iter().enumerate() { if p.ty.node.is_secret() { self.add_secret_effect_arg(&e.name.node, i); } } }
-                for h in &m.handlers {
-                    let cmd = hs.iter().find(|hm| hm.name == h.name.node).map(|hm| hm.cmd_id);
-                    for (i, p) in h.params.iter().enumerate() { if p.ty.node.is_secret() { csec.push((m.name.node.clone(), h.name.node.clone(), i)); if let Some(c) = cmd { self.add_handler_arg(c, i); self.handler_name_args.insert((h.name.node.clone(), i)); } } }
-                    if h.ok_type.node.is_secret() { crep.push((m.name.node.clone(), h.name.node.clone())); self.secret_reply_handlers.insert(h.name.node.clone()); if let Some(c) = cmd { self.add_secret_reply_cmd(c); } }
-                }
+        let mut adts: BTreeMap<&str, Vec<&TypeExpr>> = BTreeMap::new();
+        for item in &checked.ast.items { match item {
+            TopItem::Struct(s) => { adts.insert(&s.name.node, s.fields.iter().map(|f| &f.ty.node).collect()); }
+            TopItem::Enum(e) => { adts.insert(&e.name.node, e.variants.iter().flat_map(|v| v.payload_types.iter().map(|p| &p.node)).collect()); }
+            TopItem::Vocab(v) => for vi in &v.items { if let VocabItem::Struct(s) = vi { adts.insert(&s.name.node, s.fields.iter().map(|f| &f.ty.node).collect()); } else if let VocabItem::Enum(e) = vi { adts.insert(&e.name.node, e.variants.iter().flat_map(|va| va.payload_types.iter().map(|p| &p.node)).collect()); } }
+            _ => {}
+        } }
+        let (sec, hs, mut csec, mut crep) = (|ty: &TypeExpr| ty_is_secret(ty, &adts, 32), checked.handlers(), Vec::<(String, String, usize)>::new(), Vec::<(String, String)>::new());
+        for item in &checked.ast.items { if let TopItem::Machine(m) = item {
+            for e in &m.effects { for (i, p) in e.params.iter().enumerate() { if sec(&p.ty.node) { self.add_secret_effect_arg(&e.name.node, i); } } }
+            for h in &m.handlers { let cmd = hs.iter().find(|hm| hm.name == h.name.node).map(|hm| hm.cmd_id);
+                for (i, p) in h.params.iter().enumerate() { if sec(&p.ty.node) { csec.push((m.name.node.clone(), h.name.node.clone(), i)); self.handler_name_args.insert((h.name.node.clone(), i)); if let Some(c) = cmd { self.add_handler_arg(c, i); } } }
+                if sec(&h.ok_type.node) { crep.push((m.name.node.clone(), h.name.node.clone())); self.secret_reply_handlers.insert(h.name.node.clone()); if let Some(c) = cmd { self.add_secret_reply_cmd(c); } } }
+        } }
+        for item in &checked.ast.items { if let TopItem::Compose(c) = item { for eh in &c.exposed_handlers { let cmd = hs.iter().find(|hm| hm.name == eh.name.node).map(|hm| hm.cmd_id);
+            for (i, p) in eh.params.iter().enumerate() { if sec(&p.ty.node) { self.handler_name_args.insert((eh.name.node.clone(), i)); if let Some(cid) = cmd { self.add_handler_arg(cid, i); } } }
+            if let Some(mn) = c.uses.iter().find(|u| u.alias.node == eh.dst_alias.node).map(|u| &u.machine.node).or_else(|| c.spawns.iter().find(|s| s.alias.node == eh.dst_alias.node).map(|s| &s.machine.node)) {
+                for (ci, da) in eh.dst_args.iter().enumerate() { if csec.iter().any(|(m, h, a)| m == mn && h == &eh.dst_handler.node && *a == ci) && let Some(ei) = eh.params.iter().position(|p| p.name.node == da.node) { self.handler_name_args.insert((eh.name.node.clone(), ei)); if let Some(cid) = cmd { self.add_handler_arg(cid, ei); } } }
+                if crep.iter().any(|(m, h)| m == mn && h == &eh.dst_handler.node) { self.secret_reply_handlers.insert(eh.name.node.clone()); if let Some(cid) = cmd { self.add_secret_reply_cmd(cid); } }
             }
-        }
-        for item in &checked.ast.items {
-            if let TopItem::Compose(c) = item { for eh in &c.exposed_handlers {
-                let cmd = hs.iter().find(|hm| hm.name == eh.name.node).map(|hm| hm.cmd_id);
-                for (i, p) in eh.params.iter().enumerate() { if p.ty.node.is_secret() { self.handler_name_args.insert((eh.name.node.clone(), i)); if let Some(cid) = cmd { self.add_handler_arg(cid, i); } } }
-                if let Some(mn) = c.uses.iter().find(|u| u.alias.node == eh.dst_alias.node).map(|u| &u.machine.node).or_else(|| c.spawns.iter().find(|s| s.alias.node == eh.dst_alias.node).map(|s| &s.machine.node)) {
-                    for (ci, da) in eh.dst_args.iter().enumerate() { if csec.iter().any(|(m, h, a)| m == mn && h == &eh.dst_handler.node && *a == ci) && let Some(ei) = eh.params.iter().position(|p| p.name.node == da.node) { self.handler_name_args.insert((eh.name.node.clone(), ei)); if let Some(cid) = cmd { self.add_handler_arg(cid, ei); } } }
-                    if crep.iter().any(|(m, h)| m == mn && h == &eh.dst_handler.node) { self.secret_reply_handlers.insert(eh.name.node.clone()); if let Some(cid) = cmd { self.add_secret_reply_cmd(cid); } }
-                }
-            } }
-        }
+        } } }
     }
     pub fn merge(&self, o: &Self) -> Self { Self { word_indices: self.word_indices.union(&o.word_indices).copied().collect(), handler_args: self.handler_args.union(&o.handler_args).copied().collect(), handler_name_args: self.handler_name_args.union(&o.handler_name_args).cloned().collect(), secret_reply_cmds: self.secret_reply_cmds.union(&o.secret_reply_cmds).copied().collect(), secret_reply_handlers: self.secret_reply_handlers.union(&o.secret_reply_handlers).cloned().collect(), secret_effect_args: self.secret_effect_args.union(&o.secret_effect_args).cloned().collect() } }
     pub fn is_empty(&self) -> bool { self.word_indices.is_empty() && self.handler_args.is_empty() && self.handler_name_args.is_empty() && self.secret_reply_cmds.is_empty() && self.secret_reply_handlers.is_empty() && self.secret_effect_args.is_empty() }
