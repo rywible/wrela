@@ -200,10 +200,7 @@ private theorem exec_store2_ret0 (s : MachineState) (idx : Nat) (stImm : BitVec 
       (OUT_BASE + BitVec.ofNat 64 (8 * 1)) w1) (OUT_BASE + BitVec.ofNat 64 (8 * 0)) = w0 := by
     rw [readDword_writeDword_diff_slot _ OUT_BASE 1 0 w1 (by have : OUT_BASE.toNat = 0x40004000 := rfl; omega) (by decide)]
     exact readDword_writeDword_same _ _ _
-  have hr1' : readDword (writeDword (writeDword s.mem (OUT_BASE + BitVec.ofNat 64 (8 * 0)) w0)
-      (OUT_BASE + BitVec.ofNat 64 (8 * 1)) w1) (OUT_BASE + BitVec.ofNat 64 (8 * 1)) = w1 :=
-    readDword_writeDword_same _ _ _
-  exact List.cons.injEq .. |>.mpr ⟨by simpa using hr0, List.cons.injEq .. |>.mpr ⟨by simp [hr1'], rfl⟩⟩
+  exact List.cons.injEq .. |>.mpr ⟨by simpa using hr0, List.cons.injEq .. |>.mpr ⟨by simp, rfl⟩⟩
 
 /-- Helper lemma for the 18-instruction fresh commit-before-ACK path (idx 10..27). -/
 private theorem exec_fresh_commit_ack (s : MachineState) (bitset count msgId payload tag mask : Word)
@@ -478,7 +475,7 @@ theorem rmqPgWorker_rv64_step_correct (bitset count cmd msgId payload tag : Word
   have hx5_1 : s1.getReg .x5 = bitset := by
     rw [hr1]; simp only [↓reduceIte, s0, initMachineState_x10, add_zero_imm, initMachineState_mem]
     have h0 := readDword_initPureMem [bitset, count] 0 (by simp) (by unfold MAX_ARRAY_LEN; simp)
-    simp only [Nat.mul_zero, BitVec.ofNat_eq_ofNat, BitVec.add_zero, List.getElem_cons_zero] at h0
+    simp only [Nat.mul_zero, BitVec.add_zero, List.getElem_cons_zero] at h0
     exact h0
   obtain ⟨s2, hs2, hp2', hcd2', hm2', hco2, hr2⟩ := mk_step_reg (by decide)
     (step_LD s1 .x6 .x10 8#12 (by rw [hcd1, hp1]; exact hc1)
@@ -691,19 +688,19 @@ private theorem bit_shift_and_or (bs : Word) (m k : Word)
         · subst hji; simp [hlsb]
         · by_cases hle : idx ≤ j
           · have hne0 : j - idx ≠ 0 := by omega
-            simp [hle, honeBit, hne0]
+            simp [honeBit, hne0]
           · simp [hle]
       simp [heq]
   rw [hbit _ k.toNat hk, hbit _ k.toNat hk]
   simp only [BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, hk, decide_true, Bool.true_and]
   by_cases hkm : k = m
   · subst hkm
-    simp [Nat.sub_self, honeBit]
+    simp [Nat.sub_self]
   · have hneNat : k.toNat ≠ m.toNat := fun h => hkm (BitVec.eq_of_toNat_eq h)
     simp only [hkm, decide_false, Bool.false_or]
     by_cases hle : m.toNat ≤ k.toNat
     · have hne0 : k.toNat - m.toNat ≠ 0 := by omega
-      simp [hle, honeBit, hne0]
+      simp [honeBit, hne0]
     · simp [hle]
 
 private theorem pgCommittedMsgIds_append (l1 l2 : List EffectRecord) :

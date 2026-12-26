@@ -34,7 +34,7 @@ open Wrela.Core.HyperProbReflect
 def rselectAux : Nat → Nat → List U64 → Nat → EntropyTape → U64 × Nat
   | 0, _, xs, _, _ => (xs.headD 0#64, 0)
   | fuel + 1, depth, xs, k, tape =>
-    if hne : xs.length = 0 then
+    if _hne : xs.length = 0 then
       (0#64, 0)
     else
       let pidx := (tape depth).toNat % xs.length
@@ -87,8 +87,7 @@ private theorem filter_three_way_length (xs : List U64) (p : U64) :
       have hngt : ¬ (p.toNat < x.toNat) := by omega
       simp [hlt, hne, hngt]; omega
     · by_cases heq : x.toNat = p.toNat
-      · have hngt : ¬ (p.toNat < x.toNat) := by omega
-        simp [hlt, heq, hngt]; omega
+      · simp [heq]; omega
       · have hgt : p.toNat < x.toNat := by omega
         simp [hlt, heq, hgt]; omega
 
@@ -105,8 +104,7 @@ private theorem filter_le_eq_lt_add_eq (xs : List U64) (p : U64) :
       have hne : ¬ (x.toNat = p.toNat) := by omega
       simp [hlt, hle, hne]; omega
     · by_cases heq : x.toNat = p.toNat
-      · have hle : x.toNat ≤ p.toNat := by omega
-        simp [hlt, hle, heq]; omega
+      · simp [heq]; omega
       · have hnle : ¬ (x.toNat ≤ p.toNat) := by omega
         simp [hlt, hnle, heq]; omega
 

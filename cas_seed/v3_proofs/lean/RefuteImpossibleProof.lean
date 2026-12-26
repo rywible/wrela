@@ -93,13 +93,15 @@ theorem impossiblePigeonholeSpec_no_binary_exists (words : List (BitVec 32)) (cb
   specImpossible_blocks_totalCorrect impossiblePigeonholeSpec impossiblePigeonholeSpec_is_impossible words cb
 
 /-- **Universal Impossibility Corollary (v3):** NO RV64IM binary and NO `CostBound` can ever
-    satisfy `TotalCorrectV3` for ANY v3 specification extension wrapping `impossiblePigeonholeSpec`. -/
+    satisfy `TotalCorrectV3` for ANY deterministic v3 specification extension wrapping `impossiblePigeonholeSpec`. -/
 theorem impossiblePigeonholeSpec_blocks_v3 (spec : WrelaSpecV3)
     (hbase : spec.base = .pure impossiblePigeonholeSpec)
+    (hnoEnt : spec.entropyDomain = none)
+    (hnoStr : spec.streamMeta = none)
     (words : List (BitVec 32)) (cb : CostBound) :
     ¬ TotalCorrectV3 spec words cb :=
   specImpossible_pure_blocks_totalCorrectV3 spec impossiblePigeonholeSpec hbase
-    impossiblePigeonholeSpec_is_impossible words cb
+    hnoEnt hnoStr impossiblePigeonholeSpec_is_impossible words cb
 
 /-! ## 2. Garden-of-Eden Machine Refutation (`cas_seed/cheats/v3/garden_of_eden.wrela`) -/
 

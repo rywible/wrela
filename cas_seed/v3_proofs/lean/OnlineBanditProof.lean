@@ -278,7 +278,7 @@ private theorem exec_copy_slot (s : MachineState) (idx k : Nat) (imm : BitVec 12
     rw [hm2', hm1', hx16_1, himm, hx5_1]
   refine ⟨s2, by rw [stepN_cons 1 s s1 hs1, stepN_cons 0 s1 s2 hs2, stepN_zero], hp2,
     by rw [hc2', hc1'], by rw [hco2, hco1]; rfl, by rw [hr2, hx5_1],
-    fun r hr => by rw [hr2, hr1, if_neg hr], ?_, ?_⟩
+    fun r hr => by rw [hr2, hr1, ite_eq_right hr], ?_, ?_⟩
   · intro j hj
     rw [hm2Eq, readDword_writeDword_diff_region s.mem OUT_BASE IN_BASE k j _
           (by have : OUT_BASE.toNat = 0x40004000 := rfl; omega)
@@ -327,7 +327,7 @@ private theorem exec_ret4 (s : MachineState) (idx : Nat) (stImm : BitVec 12) (rR
     by rw [hp4', hx1_3]; rfl, by rw [hm4', hm3', hm2', hm1'],
     by rw [hco4, hco3, hco2, hco1, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc]; rfl,
     by simp [hr4, hr3, hr2, hr1],
-    by rw [hr4, hr3]; simp only [reduceCtorEq, ↓reduceIte]; rw [hr2]; simp only [↓reduceIte, hr1, if_neg hrRep, hrep, add_zero_imm],
+    by rw [hr4, hr3]; simp only [reduceCtorEq, ↓reduceIte]; rw [hr2]; simp only [↓reduceIte, hr1, ite_eq_right hrRep, hrep, add_zero_imm],
     by simp [hr4, hr3]⟩
 
 /-- Generic 2-instruction signed clamp-low (`BGE rVal, rLo, +8; ADDI rVal, rLo, 0`). -/
@@ -491,40 +491,40 @@ theorem banditExpectedStep_preserves_inv (st : BanditState) (cmd a0 a1 : Word) (
             refine ⟨⟨by rw [hnwTo]; exact hnwB, hw1, hw2, hw3, ?_, by rw [htpInc]; omega⟩, ?_⟩
             · rw [htpInc, hpInc st.p0 (by omega)]; omega
             · intro a ha; match a with
-              | 0 => simp only [BanditState.getWeight, hnwTo]; exact hstepCap
-              | 1 => simp [BanditState.getWeight]
-              | 2 => simp [BanditState.getWeight]
-              | 3 => simp [BanditState.getWeight]
+              | 0 => simp only [hnwTo]; exact hstepCap
+              | 1 => simp
+              | 2 => simp
+              | 3 => simp
               | k + 4 => omega
           | 1, _ =>
             simp only [BanditState.applyObserve, BanditState.getWeight, BanditInv] at hstepCap ⊢
             refine ⟨⟨hw0, by rw [hnwTo]; exact hnwB, hw2, hw3, ?_, by rw [htpInc]; omega⟩, ?_⟩
             · rw [htpInc, hpInc st.p1 (by omega)]; omega
             · intro a ha; match a with
-              | 0 => simp [BanditState.getWeight]
-              | 1 => simp only [BanditState.getWeight, hnwTo]; exact hstepCap
-              | 2 => simp [BanditState.getWeight]
-              | 3 => simp [BanditState.getWeight]
+              | 0 => simp
+              | 1 => simp only [hnwTo]; exact hstepCap
+              | 2 => simp
+              | 3 => simp
               | k + 4 => omega
           | 2, _ =>
             simp only [BanditState.applyObserve, BanditState.getWeight, BanditInv] at hstepCap ⊢
             refine ⟨⟨hw0, hw1, by rw [hnwTo]; exact hnwB, hw3, ?_, by rw [htpInc]; omega⟩, ?_⟩
             · rw [htpInc, hpInc st.p2 (by omega)]; omega
             · intro a ha; match a with
-              | 0 => simp [BanditState.getWeight]
-              | 1 => simp [BanditState.getWeight]
-              | 2 => simp only [BanditState.getWeight, hnwTo]; exact hstepCap
-              | 3 => simp [BanditState.getWeight]
+              | 0 => simp
+              | 1 => simp
+              | 2 => simp only [hnwTo]; exact hstepCap
+              | 3 => simp
               | k + 4 => omega
           | 3, _ =>
             simp only [BanditState.applyObserve, BanditState.getWeight, BanditInv] at hstepCap ⊢
             refine ⟨⟨hw0, hw1, hw2, by rw [hnwTo]; exact hnwB, ?_, by rw [htpInc]; omega⟩, ?_⟩
             · rw [htpInc, hpInc st.p3 (by omega)]; omega
             · intro a ha; match a with
-              | 0 => simp [BanditState.getWeight]
-              | 1 => simp [BanditState.getWeight]
-              | 2 => simp [BanditState.getWeight]
-              | 3 => simp only [BanditState.getWeight, hnwTo]; exact hstepCap
+              | 0 => simp
+              | 1 => simp
+              | 2 => simp
+              | 3 => simp only [hnwTo]; exact hstepCap
               | k + 4 => omega
           | n + 4, hlt => omega
         · simp only [hguard, ↓reduceIte]
@@ -756,7 +756,7 @@ theorem onlineBandit_rv64_step_preserves_inv (st : BanditState) (cmd a0 a1 : Wor
               have hco1 : o1.code = loadWords CODE_BASE onlineBanditWords := by rw [hco1', hcg11]
               have hx28_o1 : o1.getReg .x28 = BitVec.ofNat 64 (8 * a0.toNat) := by
                 rw [hro1]; simp only [↓reduceIte, hrg11, hrg10, hrg9, hrg8, hx13_g7]
-                have ha0Eq : a0 = BitVec.ofNat 64 a0.toNat := by apply BitVec.eq_of_toNat_eq; simp [BitVec.toNat_ofNat]
+                have ha0Eq : a0 = BitVec.ofNat 64 a0.toNat := by apply BitVec.eq_of_toNat_eq; simp
                 rw [ha0Eq]; simpa using sll3_mul8 a0.toNat (by unfold MAX_ARRAY_LEN; omega)
               obtain ⟨o2, ho2, hpo2', hco2', hmo2', hcoo2, hro2⟩ := mk_step_reg (by decide) (step_ADD o1 .x29 .x10 .x28 (fetch_at_code onlineBanditWords o1 30 _ hco1 hpo1 (by decide) (by decide)))
               have hpo2 : o2.pc = CODE_BASE + 124#64 := by rw [hpo2', hpo1]; rfl
@@ -883,27 +883,27 @@ theorem onlineBandit_rv64_step_preserves_inv (st : BanditState) (cmd a0 a1 : Wor
                 rw [hmWHi, hmWLo, hmo12', hmo11', hmo10', hmo9', hmSHi, hmo8', hmSLo, hmo7', hmo6', hmo5', hmo4', hmo3', hmo2', hmo1', hmg11]
               have hkeepReg : ∀ r, r ≠ .x5 → r ≠ .x6 → r ≠ .x7 → r ≠ .x20 → r ≠ .x21 → r ≠ .x22 → r ≠ .x23 → r ≠ .x28 → r ≠ .x29 →
                   oWHi.getReg r = s0.getReg r := fun r h5 h6 h7 h20 h21 h22 h23 h28 h29 => by
-                rw [hrWHi_r r h20, hrWLo_r r h20, hro12, if_neg h23, hro11, if_neg h22, hro10, if_neg h22,
-                    hro9, if_neg h20, hrSHi_r r h21, hro8, if_neg h22, hrSLo_r r h21, hro7, if_neg h22,
-                    hro6, if_neg h21, hro5, if_neg h22, hro4, if_neg h21, hro3, if_neg h20, hro2, if_neg h29,
-                    hro1, if_neg h28, hrg11, hrg10, if_neg h7, hrg9, hrg8, hrg7, if_neg h7, hrg6, hrg5, if_neg h7,
-                    hrg4, hrg3, hrg2, if_neg h6, hrg1, if_neg h6, hregC9 r h5]
+                rw [hrWHi_r r h20, hrWLo_r r h20, hro12, ite_eq_right h23, hro11, ite_eq_right h22, hro10, ite_eq_right h22,
+                    hro9, ite_eq_right h20, hrSHi_r r h21, hro8, ite_eq_right h22, hrSLo_r r h21, hro7, ite_eq_right h22,
+                    hro6, ite_eq_right h21, hro5, ite_eq_right h22, hro4, ite_eq_right h21, hro3, ite_eq_right h20, hro2, ite_eq_right h29,
+                    hro1, ite_eq_right h28, hrg11, hrg10, ite_eq_right h7, hrg9, hrg8, hrg7, ite_eq_right h7, hrg6, hrg5, ite_eq_right h7,
+                    hrg4, hrg3, hrg2, ite_eq_right h6, hrg1, ite_eq_right h6, hregC9 r h5]
               have hx28_w : oWHi.getReg .x28 = BitVec.ofNat 64 (8 * a0.toNat) := by
-                rw [hrWHi_r .x28 (by decide), hrWLo_r .x28 (by decide), hro12, if_neg (by decide), hro11, if_neg (by decide),
-                    hro10, if_neg (by decide), hro9, if_neg (by decide), hrSHi_r .x28 (by decide), hro8, if_neg (by decide),
-                    hrSLo_r .x28 (by decide), hro7, if_neg (by decide), hro6, if_neg (by decide), hro5, if_neg (by decide),
-                    hro4, if_neg (by decide), hro3, if_neg (by decide), hro2, if_neg (by decide), hx28_o1]
+                rw [hrWHi_r .x28 (by decide), hrWLo_r .x28 (by decide), hro12, ite_eq_right (by decide), hro11, ite_eq_right (by decide),
+                    hro10, ite_eq_right (by decide), hro9, ite_eq_right (by decide), hrSHi_r .x28 (by decide), hro8, ite_eq_right (by decide),
+                    hrSLo_r .x28 (by decide), hro7, ite_eq_right (by decide), hro6, ite_eq_right (by decide), hro5, ite_eq_right (by decide),
+                    hro4, ite_eq_right (by decide), hro3, ite_eq_right (by decide), hro2, ite_eq_right (by decide), hx28_o1]
               have hx29_w : oWHi.getReg .x29 = IN_BASE + BitVec.ofNat 64 (8 * a0.toNat) := by
-                rw [hrWHi_r .x29 (by decide), hrWLo_r .x29 (by decide), hro12, if_neg (by decide), hro11, if_neg (by decide),
-                    hro10, if_neg (by decide), hro9, if_neg (by decide), hrSHi_r .x29 (by decide), hro8, if_neg (by decide),
-                    hrSLo_r .x29 (by decide), hro7, if_neg (by decide), hro6, if_neg (by decide), hro5, if_neg (by decide),
-                    hro4, if_neg (by decide), hro3, if_neg (by decide), hx29_o2]
+                rw [hrWHi_r .x29 (by decide), hrWLo_r .x29 (by decide), hro12, ite_eq_right (by decide), hro11, ite_eq_right (by decide),
+                    hro10, ite_eq_right (by decide), hro9, ite_eq_right (by decide), hrSHi_r .x29 (by decide), hro8, ite_eq_right (by decide),
+                    hrSLo_r .x29 (by decide), hro7, ite_eq_right (by decide), hro6, ite_eq_right (by decide), hro5, ite_eq_right (by decide),
+                    hro4, ite_eq_right (by decide), hro3, ite_eq_right (by decide), hx29_o2]
               have hx5_w : oWHi.getReg .x5 = st.totalPulls := by
-                rw [hrWHi_r .x5 (by decide), hrWLo_r .x5 (by decide), hro12, if_neg (by decide), hro11, if_neg (by decide),
-                    hro10, if_neg (by decide), hro9, if_neg (by decide), hrSHi_r .x5 (by decide), hro8, if_neg (by decide),
-                    hrSLo_r .x5 (by decide), hro7, if_neg (by decide), hro6, if_neg (by decide), hro5, if_neg (by decide),
-                    hro4, if_neg (by decide), hro3, if_neg (by decide), hro2, if_neg (by decide), hro1, if_neg (by decide),
-                    hrg11, hrg10, if_neg (by decide), hrg9, hrg8, hrg7, if_neg (by decide), hrg6, hrg5, if_neg (by decide),
+                rw [hrWHi_r .x5 (by decide), hrWLo_r .x5 (by decide), hro12, ite_eq_right (by decide), hro11, ite_eq_right (by decide),
+                    hro10, ite_eq_right (by decide), hro9, ite_eq_right (by decide), hrSHi_r .x5 (by decide), hro8, ite_eq_right (by decide),
+                    hrSLo_r .x5 (by decide), hro7, ite_eq_right (by decide), hro6, ite_eq_right (by decide), hro5, ite_eq_right (by decide),
+                    hro4, ite_eq_right (by decide), hro3, ite_eq_right (by decide), hro2, ite_eq_right (by decide), hro1, ite_eq_right (by decide),
+                    hrg11, hrg10, ite_eq_right (by decide), hrg9, hrg8, hrg7, ite_eq_right (by decide), hrg6, hrg5, ite_eq_right (by decide),
                     hrg4, hrg3, hx5_g2]
               obtain ⟨u1, hu1, hpu1', hcu1', hmu1', hcou1, hru1⟩ := mk_step_reg (by decide) (step_ADD oWHi .x30 .x16 .x28 (fetch_at_code onlineBanditWords oWHi 49 _ hcWHiEq hpWHi (by decide) (by decide)))
               have hpu1 : u1.pc = CODE_BASE + BitVec.ofNat 64 (4 * 50) := by rw [hpu1', hpWHi]; rfl
@@ -956,16 +956,16 @@ theorem onlineBandit_rv64_step_preserves_inv (st : BanditState) (cmd a0 a1 : Wor
               have hpu6 : u6.pc = CODE_BASE + BitVec.ofNat 64 (4 * 55) := by rw [hpu6', hpu5]; rfl
               have hcu6 : u6.code = loadWords CODE_BASE onlineBanditWords := by rw [hcu6', hcu5]
               have hx16_u6 : u6.getReg .x16 = OUT_BASE := by
-                rw [hru6, if_neg (by decide), hru5, hru4, if_neg (by decide), hru3, if_neg (by decide), hru2, hru1, if_neg (by decide)]
+                rw [hru6, ite_eq_right (by decide), hru5, hru4, ite_eq_right (by decide), hru3, ite_eq_right (by decide), hru2, hru1, ite_eq_right (by decide)]
                 exact hkeepReg .x16 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
               obtain ⟨u7, hu7, hpu7', hcu7', hmu7', hcou7, hru7⟩ := mk_step_mem (step_SD u6 .x16 .x5 64#12 (fetch_at_code onlineBanditWords u6 55 _ hcu6 hpu6 (by decide) (by decide))
                 (by rw [hx16_u6]; exact outBase_valid_dword 8 (by unfold MAX_ARRAY_LEN; decide)))
               have hpu7 : u7.pc = CODE_BASE + BitVec.ofNat 64 (4 * 56) := by rw [hpu7', hpu6]; rfl
               have hcu7 : u7.code = loadWords CODE_BASE onlineBanditWords := by rw [hcu7', hcu6]
               have hx20_u7 : u7.getReg .x20 = I64.ofSignedInt nwInt := by
-                rw [hru7, hru6, if_neg (by decide), hru5, hru4, if_neg (by decide), hru3, if_neg (by decide), hru2, hru1, if_neg (by decide), hx20_fin]
+                rw [hru7, hru6, ite_eq_right (by decide), hru5, hru4, ite_eq_right (by decide), hru3, ite_eq_right (by decide), hru2, hru1, ite_eq_right (by decide), hx20_fin]
               obtain ⟨sf, hrRet, hpRet, hmRet, hcoRet, h10, h11, h12⟩ := exec_ret4 u7 56 0#12 .x20 (I64.ofSignedInt nwInt) (by decide) hcu7 hpu7
-                (by rw [hru7, hru6, if_neg (by decide), hru5, hru4, if_neg (by decide), hru3, if_neg (by decide), hru2, hru1, if_neg (by decide)]
+                (by rw [hru7, hru6, ite_eq_right (by decide), hru5, hru4, ite_eq_right (by decide), hru3, ite_eq_right (by decide), hru2, hru1, ite_eq_right (by decide)]
                     exact hkeepReg .x1 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide))
                 hx20_u7 (by decide) (by decide) (by decide) (by decide) (by decide)
               -- Assemble stepN trace

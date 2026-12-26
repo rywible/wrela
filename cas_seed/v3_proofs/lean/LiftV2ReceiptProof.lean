@@ -70,10 +70,37 @@ private theorem epilogue_index_of_ptr (k : Nat) (hk : k ≤ MAX_ARRAY_LEN) :
       Nat.mod_eq_of_lt (by omega)]
   omega
 
+private theorem isSeedWord_encode (i : Instr) (hv : i.validEncoding) :
+    isSeedWord (encode i) = false := by
+  unfold isSeedWord; rw [decode_encode i hv]
+
+private theorem searchArgminV2Words_noSeed :
+    ∀ w ∈ searchArgminV2Words, isSeedWord w = false := by
+  intro w hw
+  simp only [searchArgminV2Words, List.mem_cons, List.not_mem_nil, or_false] at hw
+  rcases hw with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · exact isSeedWord_encode (.LD   .x5  .x10 0#12)  trivial
+  · exact isSeedWord_encode (.ADDI .x6  .x10 0#12)  trivial
+  · exact isSeedWord_encode (.SLLI .x11 .x11 3#6)   trivial
+  · exact isSeedWord_encode (.ADD  .x11 .x10 .x11)  trivial
+  · exact isSeedWord_encode (.ADDI .x7  .x10 8#12)  trivial
+  · exact isSeedWord_encode (.BGEU .x7  .x11 28#13) rfl
+  · exact isSeedWord_encode (.LD   .x29 .x7  0#12)  trivial
+  · exact isSeedWord_encode (.BGEU .x29 .x5  12#13) rfl
+  · exact isSeedWord_encode (.ADDI .x5  .x29 0#12)  trivial
+  · exact isSeedWord_encode (.ADDI .x6  .x7  0#12)  trivial
+  · exact isSeedWord_encode (.ADDI .x7  .x7  8#12)  trivial
+  · exact isSeedWord_encode (.BLTU .x7  .x11 8172#13) rfl
+  · exact isSeedWord_encode (.SUB  .x10 .x6  .x10)  trivial
+  · exact isSeedWord_encode (.SRLI .x10 .x10 3#6)   trivial
+  · exact isSeedWord_encode (.JALR .x0  .x1  0#12)  trivial
+
 /-- Genuine, complete, sorry-free v2 `TotalCorrect` proof for `search_argmin_v2.bin`! -/
 theorem searchArgminV2_totalCorrect :
     TotalCorrect searchArgminV2Spec searchArgminV2Words searchArgminV2CostBound := by
-  refine ⟨by decide, by decide, fun inp hdom => ?_⟩
+  apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide)
+    (fun _ h => h.2.2.2.2.2.2.2.1) searchArgminV2Words_noSeed
+  intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
   cases ha : inp.arrays with
   | nil => simp [ha, searchArgminV2PureDef] at haLen
@@ -224,7 +251,7 @@ theorem searchArgminV2_totalCorrect :
                   by rw [hp4', hp3]; rfl, by rw [hcd4', hcd3], by rw [hm4', hm3', hm2', hm1],
                   by simp [hr4, hr3, hr2, hr1, hx1], by simp [hr4, hr3, hr2, hr1, hx10],
                   by simp [hr4, hr3, hr2, hr1, hx11], by simp [hr4, hr3, hr2, hr1, hx7],
-                  by simp [hr4, hr3, hr2, hr1, hx7, add_zero_imm], by simp [hr4, hr3, hr2, hx29, add_zero_imm],
+                  by simp [hr4, hr3, hr2, hr1, hx7], by simp [hr4, hr3, hr2, hx29],
                   by rw [hco4, hco3, hco2, hco1]; refine ⟨?_, ?_, ?_, ?_⟩ <;> simp <;> omega, ?_, ?_⟩
                 · intro j hj
                   by_cases hjk : j < k
@@ -325,11 +352,11 @@ theorem searchArgminV2_totalCorrect :
               rw [hp6', hproUlt, decide_eq_false hnotlt]; simp [hp5]; rfl
             obtain ⟨sf, hrE, hpE, hx10E, hcoE⟩ := hepi p6 0 (by rw [hcd6', hcd5]) hpc6
               (by simp [hr6, hr5, hr4, hr3, hr2, hr1, s0]) (by simp [hr6, hr5, hr4, hr3, hr2, hr1, s0])
-              (by simp [hr6, hr5, hr4, hr3, hr2, hr1, s0, add_zero_imm]) (by omega)
+              (by simp [hr6, hr5, hr4, hr3, hr2, hr1, s0]) (by omega)
             refine ⟨9, sf, stepN_trans hproRun hrE, hpE, ?_, by rw [hx10E]; simp; omega, ?_, ?_⟩
             · rw [hcoE, hproCost]
               simp only [searchArgminV2CostBound, CostBound.eval, AxisBound.eval, pureInputSize,
-                         List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, ceilDiv, hlen1]
+                         Nat.add_zero, ceilDiv, hlen1]
               refine ⟨?_, ?_, ?_, ?_⟩ <;> decide
             · intro j hj
               have hj0 : j = 0 := by omega
@@ -352,7 +379,7 @@ theorem searchArgminV2_totalCorrect :
                 (by simp [hr6, hr5, hr4, hr3, hr2, hr1, s0])
                 (by simp [hr6, hr5, hr4, hr3, hr2, hr1, s0])
                 (by rw [hr6, hx11_p5]) (by rw [hr6, hx7_p5]) (by decide)
-                (by simp [hr6, hr5, hr4, hr3, hr2, hr1, s0, add_zero_imm]) hx5_p6
+                (by simp [hr6, hr5, hr4, hr3, hr2, hr1, s0]) hx5_p6
                 (fun j hj => by
                   have hj0 : j = 0 := by omega
                   simp only [hj0]; exact ule_refl _)
@@ -369,10 +396,10 @@ theorem searchArgminV2_totalCorrect :
             rw [hproCost] at ha hm hb hd
             unfold CostVec.le
             simp only [searchArgminV2CostBound, CostBound.eval, AxisBound.eval, pureInputSize,
-                       List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero,
+                       Nat.add_zero,
                        ceilDiv, beq_iff_eq, Nat.one_ne_zero, ↓reduceIte, Nat.add_sub_cancel, Nat.div_one,
                        CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv,
-                       Nat.zero_mul, Nat.mul_zero] at ha hm hb hd ⊢
+                       Nat.zero_mul] at ha hm hb hd ⊢
             have hm3 : 3 * (xs.length - 1) + 3 = 3 * xs.length := by omega
             have hm2 : 2 * (xs.length - 1) + 2 = 2 * xs.length := by omega
             exact ⟨by omega, by omega, by omega, by omega⟩
@@ -416,7 +443,7 @@ theorem searchArgminV2_withinBudget :
     WithinBudget searchArgminV2Spec searchArgminV2CostBound := by
   refine ⟨by decide, by decide, fun n hmin hmax => ?_⟩
   simp only [CostBound.totalSteps, CostBound.eval, CostVec.total, AxisBound.eval,
-             BudgetExpr.eval, searchArgminV2CostBound, searchArgminV2Spec, searchArgminV2PureDef,
+             BudgetExpr.eval, searchArgminV2CostBound, searchArgminV2PureDef,
              ceilDiv, beq_iff_eq, Nat.one_ne_zero, ↓reduceIte, Nat.add_sub_cancel, Nat.div_one]
   omega
 

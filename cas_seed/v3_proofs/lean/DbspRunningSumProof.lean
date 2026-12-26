@@ -79,7 +79,7 @@ theorem dbspRunningSum_rv64_chunk_correct (acc : I64) (delta : List I64)
       s'.cost.total ≤ 16 * delta.length + 32 ∧
       s'.getReg .x10 = acc + sumWords delta ∧
       readDword s'.mem OUT_BASE = acc + sumWords delta ∧
-      (∀ j (hj : j < delta.length),
+      (∀ j (_hj : j < delta.length),
         readDword s'.mem (OUT_BASE + BitVec.ofNat 64 (8 * (j + 1))) =
           acc + sumWords (delta.take (j + 1))) := by
   intro inp
@@ -294,7 +294,7 @@ theorem dbspRunningSum_rv64_chunk_correct (acc : I64) (delta : List I64)
     rw [hr1]; simp only [↓reduceIte, s0, initPureState_x10, add_zero_imm, initPureState_mem, inp]
     simp only [List.flatten_cons, List.flatten_nil, List.append_nil]
     have h0 := readDword_initPureMem (acc :: delta) 0 (by simp) hlenMax
-    simp only [Nat.mul_zero, BitVec.ofNat_eq_ofNat, BitVec.add_zero, List.getElem_cons_zero] at h0
+    simp only [Nat.mul_zero, BitVec.add_zero, List.getElem_cons_zero] at h0
     exact h0
   obtain ⟨p2, hp1s, hp2', hc2', hm2', hco2, hr2⟩ :=
     mk_step_reg (by decide) (step_SLLI p1 .x11 .x11 3#6 (by rw [hc1, hp1]; exact hcode1))

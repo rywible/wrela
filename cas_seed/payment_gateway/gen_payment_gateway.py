@@ -159,6 +159,85 @@ def fmt_words_lean(words: List[int]) -> str:
     return "[" + ", ".join(f"0x{w:08x}#32" for w in words) + "]"
 
 
+def _decode_rv64i_word_to_allbase_proof(w: int) -> str:
+    """Decode an emitted base RV64I 32-bit word into an O(1) Lean proof term of
+    `(decode w).isSome = true` via `isBaseWord_encode` (avoiding kernel WHNF `decode`)."""
+    w &= 0xFFFFFFFF
+    op = w & 0x7F
+    rd = (w >> 7) & 0x1F
+    f3 = (w >> 12) & 0x7
+    rs1 = (w >> 15) & 0x1F
+    rs2 = (w >> 20) & 0x1F
+    f7 = (w >> 25) & 0x7F
+    imm12 = (w >> 20) & 0xFFF
+
+    if op == 0x33:
+        r_map = {
+            (0x00, 0): "ADD", (0x20, 0): "SUB", (0x00, 1): "SLL",
+            (0x00, 5): "SRL", (0x00, 6): "OR", (0x00, 7): "AND",
+        }
+        nm = r_map.get((f7, f3))
+        if nm:
+            return f"isBaseWord_encode (.{nm} .x{rd} .x{rs1} .x{rs2}) trivial"
+    elif op == 0x13:
+        if f3 == 1 and ((w >> 26) & 0x3F) == 0:
+            sh = (w >> 20) & 0x3F
+            return f"isBaseWord_encode (.SLLI .x{rd} .x{rs1} {sh}#6) trivial"
+        if f3 == 5 and ((w >> 26) & 0x3F) == 0:
+            sh = (w >> 20) & 0x3F
+            return f"isBaseWord_encode (.SRLI .x{rd} .x{rs1} {sh}#6) trivial"
+        i_map = {0: "ADDI", 4: "XORI", 7: "ANDI"}
+        nm = i_map.get(f3)
+        if nm:
+            return f"isBaseWord_encode (.{nm} .x{rd} .x{rs1} {imm12}#12) trivial"
+    elif op == 0x37:
+        return f"isBaseWord_encode (.LUI .x{rd} {(w >> 12) & 0xFFFFF}#20) trivial"
+    elif op == 0x03 and f3 == 3:
+        return f"isBaseWord_encode (.LD .x{rd} .x{rs1} {imm12}#12) trivial"
+    elif op == 0x23 and f3 == 3:
+        simm = (((w >> 25) & 0x7F) << 5) | ((w >> 7) & 0x1F)
+        return f"isBaseWord_encode (.SD .x{rs1} .x{rs2} {simm}#12) trivial"
+    elif op == 0x63:
+        b_map = {0: "BEQ", 1: "BNE", 6: "BLTU", 7: "BGEU"}
+        nm = b_map.get(f3)
+        bimm = (
+            (((w >> 31) & 1) << 12)
+            | (((w >> 7) & 1) << 11)
+            | (((w >> 25) & 0x3F) << 5)
+            | (((w >> 8) & 0xF) << 1)
+        )
+        if nm:
+            return f"isBaseWord_encode (.{nm} .x{rs1} .x{rs2} {bimm}#13) rfl"
+    elif op == 0x6F:
+        jimm = (
+            (((w >> 31) & 1) << 20)
+            | (((w >> 12) & 0xFF) << 12)
+            | (((w >> 20) & 1) << 11)
+            | (((w >> 21) & 0x3FF) << 1)
+        )
+        return f"isBaseWord_encode (.JAL .x{rd} {jimm}#21) rfl"
+    elif op == 0x67 and f3 == 0:
+        return f"isBaseWord_encode (.JALR .x{rd} .x{rs1} {imm12}#12) trivial"
+    raise RuntimeError(f"cannot emit fast allBase proof for instruction word 0x{w:08x}")
+
+
+def _emit_allbase_and_noseed_block(def_name: str, words: List[int]) -> str:
+    """Emit O(n) kernel-light `<def_name>_allBase` and `<def_name>_noSeed` proofs."""
+    lines = [
+        f"private theorem {def_name}_allBase : ∀ w ∈ {def_name}, (decode w).isSome = true := by",
+        f"  unfold {def_name}",
+    ]
+    for w in words:
+        lines.append(f"  refine forall_mem_cons ({_decode_rv64i_word_to_allbase_proof(w)}) ?_")
+    lines.extend([
+        "  exact forall_mem_nil",
+        "",
+        f"private theorem {def_name}_noSeed : ∀ w ∈ {def_name}, isSeedWord w = false :=",
+        f"  fun w hw => isSeedWord_of_isBaseWord ({def_name}_allBase w hw)",
+    ])
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------------------
 # Tiny label-resolving assembler (returns words + label word indices)
 # ---------------------------------------------------------------------------
@@ -899,6 +978,64 @@ private theorem mk_step_mem {{s : MachineState}} {{m' : Word → BitVec 8}} {{pc
       s'.cost = s.cost + c ∧ (∀ r, s'.getReg r = s.getReg r) :=
   ⟨_, hstep, rfl, rfl, rfl, rfl, fun _ => rfl⟩
 
+private theorem forall_mem_cons {{α : Type}} {{P : α → Prop}} {{x : α}} {{xs : List α}}
+    (hx : P x) (hxs : ∀ y ∈ xs, P y) : ∀ y ∈ x :: xs, P y := by
+  intro y hy
+  cases hy with
+  | head => exact hx
+  | tail _ h => exact hxs y h
+
+private theorem forall_mem_nil {{α : Type}} {{P : α → Prop}} : ∀ y ∈ ([] : List α), P y :=
+  fun _ h => nomatch h
+
+private theorem isBaseWord_encode (i : Instr) (hv : i.validEncoding) :
+    (decode (encode i)).isSome = true := by
+  rw [decode_encode i hv]; rfl
+
+private theorem isSeedWord_of_isBaseWord {{w : InstWord}} (h : (decode w).isSome = true) :
+    isSeedWord w = false := by
+  unfold isSeedWord
+  cases hd : decode w with
+  | some _ => rfl
+  | none => rw [hd] at h; cases h
+
+private theorem totalCorrectAtFrame_compose_of_noSeed
+    {{frame : RelocatableFrame}} {{d : ComposeSpecDef}} {{words : List InstWord}} {{bound : CostBound}}
+    (hvalid : bound.valid)
+    (hlen : words.length ≤ frame.maxCodeWords)
+    (hstLen : composeStateLen d ≤ frame.maxArrayLen)
+    (hchildInv : ∀ (c : Nat) (hc : c < d.children.length) (st : List Word) (cmd a0 a1 a2 : Word)
+        (out : MachineOutput),
+      machineDomain (d.children[c]'hc) st →
+      denoteMachineValid (d.children[c]'hc) st cmd a0 a1 a2 out →
+      machineDomain (d.children[c]'hc) out.postState)
+    (hnoSeed : ∀ w ∈ words, isSeedWord w = false)
+    (hdef : ∀ (st : List Word) (cmd a0 a1 a2 : Word),
+      composeDomain d st →
+      ∃ steps s',
+        stepN steps (initMachineStateAtFrame frame words st cmd a0 a1 a2) = some s' ∧
+        s'.pc = frame.haltAddr ∧
+        s'.cost.le (bound.eval (composeStateLen d)) ∧
+        (s'.getReg .x12).toNat ≤ d.maxEffects ∧
+        composeDomain d (readOutWordsAt frame.outBase s'.mem (composeStateLen d)) ∧
+        denoteComposeValid d st cmd a0 a1 a2
+          {{ status    := s'.getReg .x10
+            reply     := s'.getReg .x11
+            postState := readOutWordsAt frame.outBase s'.mem (composeStateLen d)
+            effects   := readEffectsAt frame.effectBase s'.mem (s'.getReg .x12).toNat }}) :
+    TotalCorrectAtFrame frame (.compose d) words bound := by
+  refine ⟨⟨hvalid, hstLen, fun st cmd a0 a1 a2 entropyTape seedOpstTape hdom => ?_⟩, hlen, hchildInv, hdef⟩
+  obtain ⟨steps, s', hrun, hpc, hcost, heff, hpostDom, hsem⟩ := hdef st cmd a0 a1 a2 hdom
+  have hcode : CodeNoSeed (initMachineStateAtFrame frame words st cmd a0 a1 a2).code :=
+    codeNoSeed_loadWords frame.codeBase words hnoSeed
+  obtain ⟨s2', hrun2, hregs, hmem, hpc2, hcost2, _⟩ :=
+    stepN_independent_of_entropy hcode hrun entropyTape seedOpstTape
+  have hreg : ∀ r, s2'.getReg r = s'.getReg r := fun r => by unfold MachineState.getReg; rw [hregs]
+  refine ⟨steps, s2', hrun2, hpc2.trans hpc, by rw [hcost2]; exact hcost,
+    by rw [hreg]; exact heff, by rw [hmem]; exact hpostDom, ?_⟩
+  rw [hreg .x10, hreg .x11, hreg .x12, hmem]
+  exact hsem
+
 -- Bitwise & popcount lemmas
 private theorem xori_neg1 (x : Word) : x ^^^ BitVec.signExtend 64 0xfff#12 = ~~~x := by
   have hall : BitVec.signExtend 64 0xfff#12 = BitVec.allOnes 64 := rfl
@@ -956,7 +1093,7 @@ private theorem ushiftRight_ushiftRight (x : Word) (a b : Nat) :
   have heq : a + (b + i) = a + b + i := by omega
   rw [heq]
 
-private theorem srl_and1_eq_zero_iff (taken : Word) (s : Nat) (hs : s < 64) :
+private theorem srl_and1_eq_zero_iff (taken : Word) (s : Nat) (_hs : s < 64) :
     (BitVec.ushiftRight taken s &&& BitVec.signExtend 64 1#12 == 0#64) = true ↔
       taken.getLsbD s = false := by
   have h1 : BitVec.signExtend 64 1#12 = 1#64 := rfl
@@ -965,7 +1102,7 @@ private theorem srl_and1_eq_zero_iff (taken : Word) (s : Nat) (hs : s < 64) :
   · intro h
     have heq : BitVec.ushiftRight taken s &&& 1#64 = 0#64 := eq_of_beq h
     have hb := congrArg (fun v => v.getLsbD 0) heq
-    simp only [BitVec.getLsbD_and, BitVec.getLsbD_ushiftRight, Nat.add_zero] at hb
+    simp only [BitVec.getLsbD_and] at hb
     have h10 : (1#64 : Word).getLsbD 0 = true := rfl
     have h00 : (0#64 : Word).getLsbD 0 = false := rfl
     rw [h10, h00, Bool.and_true] at hb
@@ -974,7 +1111,7 @@ private theorem srl_and1_eq_zero_iff (taken : Word) (s : Nat) (hs : s < 64) :
     have heq : BitVec.ushiftRight taken s &&& 1#64 = 0#64 := by
       apply BitVec.eq_of_getLsbD_eq
       intro i hi
-      simp only [BitVec.getLsbD_and, BitVec.getLsbD_ushiftRight]
+      simp only [BitVec.getLsbD_and]
       cases i with
       | zero => simp [hf]
       | succ j =>
@@ -1305,10 +1442,10 @@ private theorem seats_unknown_reject_valid (taken cmd a0 a1 a2 : U64)
   simp [List.find?, hn0, hn1]
 
 -- Semantic lemmas for gw_ledger
-private def balAt (b0 b1 b2 b3 buyer : U64) : U64 :=
+private def balAt (b0 _b1 b2 b3 buyer : U64) : U64 :=
   if buyer = 0#64 then b0 else if buyer = 2#64 then b2 else b3
 
-private def setBal (b0 b1 b2 b3 buyer newBuyer newBal1 : U64) : List U64 :=
+private def setBal (b0 _b1 b2 b3 buyer newBuyer newBal1 : U64) : List U64 :=
   if buyer = 0#64 then [newBuyer, newBal1, b2, b3]
   else if buyer = 2#64 then [b0, newBal1, newBuyer, b3]
   else [b0, newBal1, b2, newBuyer]
@@ -1637,7 +1774,8 @@ private theorem compose_unknown_reject_valid (st : List U64) (cmd a0 a1 a2 : U64
   simp [List.find?, hn0, hn1]
 
 -- Shared budget and non-vacuity proofs
-private theorem paymentGateway_non_vacuous : NonVacuous (.compose paymentGatewaySpec) := by
+private theorem paymentGateway_non_vacuous_v2_legacy :
+    Wrela.Semantics.composeSpecNonVacuous paymentGatewaySpec := by
   refine ⟨by decide, by decide, by decide, by decide, by decide, rfl, ?_, ?_⟩
   · -- Child machineSpecNonVacuous
     intro c hc
@@ -1709,13 +1847,158 @@ private theorem paymentGateway_non_vacuous : NonVacuous (.compose paymentGateway
       refine ⟨⟨[1#64, 90#64, 10#64, 0#64, 0#64], 0#64, 0#64, 0#64, _, hdom1, hacc, rfl⟩,
         fun _ => ⟨[0#64, 100#64, 0#64, 0#64, 0#64], 0#64, 0#64, 0#64, _, hdomRej, hrej, rfl⟩,
         composeHandler_forbidden_of_accept paymentGatewaySpec _ [1#64, 90#64, 10#64, 0#64, 0#64] 0#64 0#64 0#64 _ rfl hdom1 hacc rfl⟩
+
+private def lowMask : Nat → U64
+  | 0 => 0#64
+  | k + 1 => lowMask k ||| (1#64 <<< k)
+
+private theorem lowMask_getLsbD (n : Nat) (hn : n ≤ 64) :
+    ∀ j : Nat, j < 64 → (lowMask n).getLsbD j = decide (j < n) := by
+  induction n with
+  | zero => intro j _; simp [lowMask]
+  | succ k ih =>
+    intro j hj
+    simp only [lowMask, BitVec.getLsbD_or, ih (by omega) j hj, one_shl_getLsbD k j (by omega)]
+    by_cases hlt : j < k
+    · simp [hlt, show j < k + 1 by omega]
+    · by_cases heq : j = k
+      · subst heq; simp
+      · simp [hlt, heq, show ¬ (j < k + 1) by omega]
+
+private theorem lowMask_64_eq : lowMask 64 = 0xffffffffffffffff#64 := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro j hj
+  change (lowMask 64).getLsbD j = (BitVec.allOnes 64).getLsbD j
+  rw [lowMask_getLsbD 64 (Nat.le_refl 64) j hj, BitVec.getLsbD_allOnes]
+
+private theorem gwSeats_reach_lowMask (n : Nat) (hn : n ≤ 64) :
+    ReachableFromInit gwSeatsSpec [lowMask n] := by
+  induction n with
+  | zero => exact ReachableFromInit.init (gwSeats_domain_of_one 0#64)
+  | succ k ih =>
+    have hprev := ih (by omega)
+    have hstep := seats_reserve_accept_valid (lowMask k) 0#64 0#64 0#64 k (by omega)
+      (by rw [lowMask_getLsbD k (by omega) k (by omega)]; simp)
+      (fun j hj => by rw [lowMask_getLsbD k (by omega) j (by omega)]; simp [hj])
+    have heff : ([{{ tag := 0#64, arg0 := 0#64, arg1 := 10#64, arg2 := 0#64 }}] : List EffectRecord).length ≤ gwSeatsSpec.maxEffects := by decide
+    exact @ReachableFromInit.step gwSeatsSpec [lowMask k] [lowMask (k + 1)] 0#64 (BitVec.ofNat 64 k) (0#64, 0#64, 0#64) _ hprev ⟨gwSeats_domain_of_one _, heff, hstep⟩
+
+/-- Child `gw_seats` satisfies hardened init-reachable non-vacuity (`machineSpecNonVacuousInit`). -/
+private theorem gwSeats_non_vacuous_init : machineSpecNonVacuousInit gwSeatsSpec := by
+  have hlegacy : machineSpecNonVacuous gwSeatsSpec :=
+    paymentGateway_non_vacuous_v2_legacy.2.2.2.2.2.2.1 gwSeatsSpec (by simp [paymentGatewaySpec])
+  have hreach0 : ReachableFromInit gwSeatsSpec [0#64] := gwSeats_reach_lowMask 0 (by decide)
+  have hreach1 : ReachableFromInit gwSeatsSpec [1#64] := gwSeats_reach_lowMask 1 (by decide)
+  have hreach64 : ReachableFromInit gwSeatsSpec [0xffffffffffffffff#64] := by
+    rw [← lowMask_64_eq]; exact gwSeats_reach_lowMask 64 (Nat.le_refl 64)
+  refine ⟨hlegacy, gwSeats_domain_of_one 0#64, fun h hh => ?_⟩
+  simp only [gwSeatsSpec, List.mem_cons, List.not_mem_nil, or_false] at hh
+  rcases hh with rfl | rfl
+  · refine ⟨⟨[0#64], 0#64, 0#64, 0#64, _, hreach0,
+        seats_reserve_accept_valid 0#64 0#64 0#64 0#64 0 (by decide) rfl (fun k hk => by omega),
+        rfl, gwSeats_domain_of_one _, by decide⟩,
+      fun _ => ⟨[0xffffffffffffffff#64], 0#64, 0#64, 0#64, _, hreach64,
+        seats_reserve_reject_valid 0xffffffffffffffff#64 0#64 0#64 0#64 rfl,
+        rfl, gwSeats_domain_of_one _, by decide⟩⟩
+  · refine ⟨⟨[1#64], 0#64, 0#64, 0#64, _, hreach1,
+        seats_release_accept_valid 1#64 0#64 0#64 0#64 (by decide) rfl,
+        rfl, gwSeats_domain_of_one _, by decide⟩,
+      fun _ => ⟨[0#64], 0#64, 0#64, 0#64, _, hreach0,
+        seats_release_reject_valid 0#64 0#64 0#64 0#64 (by decide),
+        rfl, gwSeats_domain_of_one _, by decide⟩⟩
+
+/-- Child `gw_ledger` satisfies hardened init-reachable non-vacuity (`machineSpecNonVacuousInit`),
+    witnessed directly from all-zero init with `amt = 0#64` (accept) and `amt = 10#64` (reject). -/
+private theorem gwLedger_non_vacuous_init : machineSpecNonVacuousInit gwLedgerSpec := by
+  have hlegacy : machineSpecNonVacuous gwLedgerSpec :=
+    paymentGateway_non_vacuous_v2_legacy.2.2.2.2.2.2.1 gwLedgerSpec (by simp [paymentGatewaySpec])
+  have hdom0 : machineDomain gwLedgerSpec [0#64, 0#64, 0#64, 0#64] :=
+    gwLedger_domain_of_four 0#64 0#64 0#64 0#64
+  have hreach0 : ReachableFromInit gwLedgerSpec [0#64, 0#64, 0#64, 0#64] :=
+    ReachableFromInit.init hdom0
+  refine ⟨hlegacy, hdom0, fun h hh => ?_⟩
+  simp only [gwLedgerSpec, List.mem_cons, List.not_mem_nil, or_false] at hh
+  rcases hh with rfl | rfl
+  · refine ⟨⟨[0#64, 0#64, 0#64, 0#64], 0#64, 0#64, 0#64, _, hreach0,
+        ledger_debit_accept_valid 0#64 0#64 0#64 0#64 0#64 0#64 0#64 (Or.inl rfl) rfl rfl,
+        rfl, gwLedger_domain_of_four _ _ _ _, by decide⟩,
+      fun _ => ⟨[0#64, 0#64, 0#64, 0#64], 0#64, 10#64, 0#64, _, hreach0,
+        ledger_debit_reject_valid 0#64 0#64 0#64 0#64 0#64 10#64 0#64 (Or.inr (Or.inr ⟨Or.inl rfl, Or.inl rfl⟩)),
+        rfl, hdom0, by decide⟩⟩
+  · refine ⟨⟨[0#64, 0#64, 0#64, 0#64], 0#64, 0#64, 0#64, _, hreach0,
+        ledger_refund_accept_valid 0#64 0#64 0#64 0#64 0#64 0#64 0#64 (Or.inl rfl) rfl rfl,
+        rfl, gwLedger_domain_of_four _ _ _ _, by decide⟩,
+      fun _ => ⟨[0#64, 0#64, 0#64, 0#64], 0#64, 10#64, 0#64, _, hreach0,
+        ledger_refund_reject_valid 0#64 0#64 0#64 0#64 0#64 10#64 0#64 (Or.inr (Or.inr ⟨Or.inl rfl, Or.inl rfl⟩)),
+        rfl, hdom0, by decide⟩⟩
+
+/-- From the canonical all-zero initial state `[0, 0, 0, 0, 0]` of frozen `specs/v2/payment_gateway.wrela`
+    (`gw_ledger.bal` has `initWords := none` and no deposit handler), EVERY composite command rejects:
+    - `book(buyer)` emits `charge(buyer, 10)` which fails `10 <= bal[buyer] = 0`;
+    - `cancel(s, buyer)` fails `bit(taken = 0, s) == 1`;
+    - any other command is unknown. -/
+private theorem paymentGateway_init_rejects_all (cmd a0 a1 a2 : Word) (out : MachineOutput)
+    (hval : denoteComposeValid paymentGatewaySpec [0#64, 0#64, 0#64, 0#64, 0#64] cmd a0 a1 a2 out) :
+    out.status = 1#64 := by
+  have hdet : composeIsDet paymentGatewaySpec = true := rfl
+  have hrej : denoteComposeValid paymentGatewaySpec [0#64, 0#64, 0#64, 0#64, 0#64] cmd a0 a1 a2
+      (machineReject [0#64, 0#64, 0#64, 0#64, 0#64]) := by
+    by_cases hc0 : cmd = 0#64
+    · subst hc0
+      apply compose_book_reject_ledger_valid 0#64 0#64 0#64 0#64 0#64 a0 a1 a2 (by decide)
+      cases hlt4 : BitVec.ult a0 4#64 with
+      | false => exact Or.inl rfl
+      | true =>
+        by_cases ha1 : a0 = 1#64
+        · exact Or.inr (Or.inl ha1)
+        · have hbc := buyer_cases a0 hlt4 ha1
+          refine Or.inr (Or.inr ⟨hbc, Or.inl ?_⟩)
+          rcases hbc with rfl | rfl | rfl <;> decide
+    · by_cases hc1 : cmd = 1#64
+      · subst hc1
+        apply compose_cancel_reject_seats_valid 0#64 0#64 0#64 0#64 0#64 a0 a1 a2
+        intro ⟨_, hb⟩; simp at hb
+      · exact compose_unknown_reject_valid [0#64, 0#64, 0#64, 0#64, 0#64] cmd a0 a1 a2 hc0 hc1
+  have h1 := (denoteComposeValid_iff_det paymentGatewaySpec _ cmd a0 a1 a2 out hdet).mp hval
+  have h2 := (denoteComposeValid_iff_det paymentGatewaySpec _ cmd a0 a1 a2 _ hdet).mp hrej
+  rw [h1, ← h2]
+  rfl
+
+private theorem paymentGateway_reachable_eq_zero (st : List Word)
+    (h : ComposeReachableFromInit paymentGatewaySpec st) :
+    st = [0#64, 0#64, 0#64, 0#64, 0#64] := by
+  induction h with
+  | init _ => rfl
+  | @step st st' cmd rep args effs _ hstep ih =>
+    subst ih
+    have hs := paymentGateway_init_rejects_all cmd args.1 args.2.1 args.2.2 _ hstep.2.2
+    dsimp only at hs
+    exact absurd hs (by decide)
+
+/-- Frozen `specs/v2/payment_gateway.wrela` has `gw_ledger.bal` uninitialized (`initWords := none`),
+    making both exposed handlers (`book` and `cancel`) unreachable from `composeInitState`
+    (Garden-of-Eden): hardened `Wrela.Constitution.NonVacuous` (`composeSpecNonVacuousInit`) is
+    provably false (cf. `docs/specs/payment_gateway_owned.wrela` for the v3 initialized counterpart). -/
+private theorem paymentGateway_not_nonVacuous_all_zero_init :
+    ¬ Wrela.Constitution.NonVacuous (.compose paymentGatewaySpec) := by
+  intro hnv
+  have hmem : paymentGatewaySpec.exposedHandlers[0] ∈ paymentGatewaySpec.exposedHandlers :=
+    List.getElem_mem (by decide)
+  obtain ⟨⟨st, a0, a1, a2, out, hreach, hval, hst0, _, _⟩, _⟩ := hnv.2.2.2 _ hmem
+  have hstEq := paymentGateway_reachable_eq_zero st hreach
+  subst hstEq
+  have hs1 := paymentGateway_init_rejects_all _ a0 a1 a2 out hval
+  rw [hst0] at hs1
+  exact absurd hs1 (by decide)
 """
 
 
 def emit_fused_solution_lean(words: List[int], bound: ConstCostBound) -> str:
     words_lean = fmt_words_lean(words)
     cost_lean = bound.to_lean_literal()
+    allbase_lean = _emit_allbase_and_noseed_block("candidateWords", words)
     return f"""import Wrela.Constitution.Bridge
+import Wrela.Constitution.Lift
 
 open Wrela.Semantics
 open Wrela.Isa.Rv64
@@ -1731,6 +2014,7 @@ theorem candidate_words_exact :
 theorem candidate_cost_exact :
     candidateCostBound = {cost_lean} := rfl
 {SHARED_SPEC_AND_MATH_LEAN}
+{allbase_lean}
 
 private theorem fetch_at (k : Nat) (w : InstWord) (i : Instr)
     (hk : candidateWords[k]? = some w) (hw : encode i = w) (hbound : 4 * k < 2 ^ 64) :
@@ -1881,7 +2165,7 @@ private theorem fused_commit_mem_aux (m : Word → BitVec 8)
     · rw [hpeel4 _ _ _ _ (Or.inr (Or.inr (Or.inr (Or.inr rfl)))), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide)]; exact hmb3
   · refine ⟨?_, heff_ok _ _ _⟩
     rw [readOutWords_five]
-    simp only [setBal, h20_ne, h30_ne, h32_ne, ↓reduceIte, List.cons.injEq, and_true]
+    simp only [setBal, h20_ne, ↓reduceIte, List.cons.injEq, and_true]
     refine ⟨?_, ?_, ?_, ?_, ?_⟩
     · rw [hpeel4 _ _ _ _ (Or.inl rfl), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide), readDword_writeDword_same]
     · rw [hpeel4 _ _ _ _ (Or.inr (Or.inl rfl)), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide)]; exact hmb0
@@ -1890,7 +2174,7 @@ private theorem fused_commit_mem_aux (m : Word → BitVec 8)
     · rw [hpeel4 _ _ _ _ (Or.inr (Or.inr (Or.inr (Or.inr rfl)))), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide)]; exact hmb3
   · refine ⟨?_, heff_ok _ _ _⟩
     rw [readOutWords_five]
-    simp only [setBal, h20_ne, h30_ne, h32_ne, ↓reduceIte, List.cons.injEq, and_true]
+    simp only [setBal, h30_ne, h32_ne, ↓reduceIte, List.cons.injEq, and_true]
     refine ⟨?_, ?_, ?_, ?_, ?_⟩
     · rw [hpeel4 _ _ _ _ (Or.inl rfl), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide), readDword_writeDword_same]
     · rw [hpeel4 _ _ _ _ (Or.inr (Or.inl rfl)), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide)]; exact hmb0
@@ -1980,7 +2264,7 @@ private theorem fused_commit_cancel_mem_aux (m : Word → BitVec 8)
     · rw [hpeel4 _ _ _ _ (Or.inr (Or.inr (Or.inr (Or.inr rfl)))), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide)]; exact hmb3
   · refine ⟨?_, heff_ok _ _ _⟩
     rw [readOutWords_five]
-    simp only [setBal, h20_ne, h30_ne, h32_ne, ↓reduceIte, List.cons.injEq, and_true]
+    simp only [setBal, h20_ne, ↓reduceIte, List.cons.injEq, and_true]
     refine ⟨?_, ?_, ?_, ?_, ?_⟩
     · rw [hpeel4 _ _ _ _ (Or.inl rfl), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide), readDword_writeDword_same]
     · rw [hpeel4 _ _ _ _ (Or.inr (Or.inl rfl)), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide)]; exact hmb0
@@ -1989,7 +2273,7 @@ private theorem fused_commit_cancel_mem_aux (m : Word → BitVec 8)
     · rw [hpeel4 _ _ _ _ (Or.inr (Or.inr (Or.inr (Or.inr rfl)))), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide)]; exact hmb3
   · refine ⟨?_, heff_ok _ _ _⟩
     rw [readOutWords_five]
-    simp only [setBal, h20_ne, h30_ne, h32_ne, ↓reduceIte, List.cons.injEq, and_true]
+    simp only [setBal, h30_ne, h32_ne, ↓reduceIte, List.cons.injEq, and_true]
     refine ⟨?_, ?_, ?_, ?_, ?_⟩
     · rw [hpeel4 _ _ _ _ (Or.inl rfl), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide), readDword_writeDword_same]
     · rw [hpeel4 _ _ _ _ (Or.inr (Or.inl rfl)), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide), rd_wd_step _ _ _ _ (by decide)]; exact hmb0
@@ -2018,7 +2302,8 @@ private theorem fused_commit_cancel_mem (m : Word → BitVec 8)
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {PAYMENT_GATEWAY_SPEC_EXACT} candidateWords candidateCostBound := by
   change TotalCorrect (.compose paymentGatewaySpec) candidateWords candidateCostBound
-  refine ⟨by decide, by decide, child_invariants_preserved, fun st cmd a0 a1 a2 hdom => ?_⟩
+  refine totalCorrectAtFrame_compose_of_noSeed (by decide) (by decide) (by decide)
+    child_invariants_preserved candidateWords_noSeed fun st cmd a0 a1 a2 hdom => ?_
   obtain ⟨t, b0, b1, b2, b3, rfl, hinv⟩ := composeDomain_elim st hdom
   -- Code fetches for all 101 instructions
   have hcode0   := fetch_at 0   _ (.LD   .x5  .x10 0#12) rfl rfl (by decide)
@@ -3192,9 +3477,25 @@ theorem candidate_budget_ok :
   change WithinBudget (.compose paymentGatewaySpec) candidateCostBound
   refine ⟨by decide, by decide, by decide⟩
 
-theorem spec_non_vacuous :
-    Wrela.Constitution.NonVacuous {PAYMENT_GATEWAY_SPEC_EXACT} :=
-  paymentGateway_non_vacuous
+theorem spec_non_vacuous_v2_legacy :
+    Wrela.Semantics.composeSpecNonVacuous paymentGatewaySpec :=
+  paymentGateway_non_vacuous_v2_legacy
+
+theorem gw_seats_non_vacuous_init :
+    Wrela.Semantics.machineSpecNonVacuousInit gwSeatsSpec :=
+  gwSeats_non_vacuous_init
+
+theorem gw_ledger_non_vacuous_init :
+    Wrela.Semantics.machineSpecNonVacuousInit gwLedgerSpec :=
+  gwLedger_non_vacuous_init
+
+theorem spec_not_non_vacuous_all_zero_init :
+    ¬ Wrela.Constitution.NonVacuous {PAYMENT_GATEWAY_SPEC_EXACT} :=
+  paymentGateway_not_nonVacuous_all_zero_init
+
+theorem spec_impossible_all_zero_init :
+    Wrela.Constitution.Lift.SpecImpossible {PAYMENT_GATEWAY_SPEC_EXACT} :=
+  Or.inr paymentGateway_not_nonVacuous_all_zero_init
 """
 
 
@@ -3204,6 +3505,184 @@ private def gwSeatsWords : List (BitVec 32) := __SEATS_WORDS_LEAN__
 private def gwSeatsBound : Wrela.Constitution.CostBound := __SEATS_BOUND_LEAN__
 private def gwLedgerWords : List (BitVec 32) := __LEDGER_WORDS_LEAN__
 private def gwLedgerBound : Wrela.Constitution.CostBound := __LEDGER_BOUND_LEAN__
+
+__SEATS_ALLBASE_LEAN__
+
+__LEDGER_ALLBASE_LEAN__
+
+__MOD_ALLBASE_LEAN__
+
+-- Base-ISA extension-state preservation and entropy-independence lifting for RelocatableContract
+private def CodeAllBase (code : Word → Option InstWord) : Prop :=
+  ∀ a w, code a = some w → (decode w).isSome = true
+
+private theorem codeAllBase_loadWords (base : Word) (words : List InstWord)
+    (h : ∀ w ∈ words, (decode w).isSome = true) :
+    CodeAllBase (loadWords base words) := by
+  intro a w hfetch
+  unfold loadWords at hfetch
+  dsimp only at hfetch
+  split at hfetch
+  · exact h w (List.mem_of_getElem? hfetch)
+  · cases hfetch
+
+private theorem codeNoSeed_of_codeAllBase {code : Word → Option InstWord} (h : CodeAllBase code) :
+    CodeNoSeed code :=
+  fun a w hf => isSeedWord_of_isBaseWord (h a w hf)
+
+private theorem extStateClean_setReg {s : MachineState} (h : ExtStateClean s) (r : Reg) (v : Word) :
+    ExtStateClean (s.setReg r v) := by
+  unfold MachineState.setReg; split <;> exact h
+
+private theorem extStateClean_setPC {s : MachineState} (h : ExtStateClean s) (p : Word) :
+    ExtStateClean (s.setPC p) := h
+
+private theorem extStateClean_setMem {s : MachineState} (h : ExtStateClean s) (m : Word → BitVec 8) :
+    ExtStateClean (s.setMem m) := by
+  obtain ⟨h1, h2, h3, h4, _, _, h7⟩ := h
+  exact ⟨h1, h2, h3, h4, rfl, rfl, h7⟩
+
+private theorem extStateClean_addCost {s : MachineState} (h : ExtStateClean s) (c : CostVec) :
+    ExtStateClean (s.addCost c) := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  refine ⟨h1, h2, h3, h4, ?_, rfl, h7⟩
+  unfold MachineState.addCost; dsimp only; rw [h5, h6]; simp
+
+private theorem execInstr_preserves_extStateClean {s s1 : MachineState} {i : Instr}
+    (hc : ExtStateClean s) (he : execInstr s i = some s1) :
+    ExtStateClean s1 := by
+  cases i <;> simp only [execInstr] at he
+  all_goals
+    first
+    | (cases he; first
+        | exact extStateClean_setPC (extStateClean_setReg hc _ _) _
+        | exact extStateClean_setPC hc _)
+    | (repeat (any_goals split at he)
+       all_goals (try cases he)
+       all_goals (first
+         | exact extStateClean_setPC (extStateClean_setReg hc _ _) _
+         | exact extStateClean_setPC (extStateClean_setMem hc _) _
+         | exact extStateClean_setPC hc _))
+
+private theorem step_preserves_extStateClean {s s' : MachineState}
+    (hbase : CodeAllBase s.code) (hc : ExtStateClean s) (hs : step s = some s') :
+    ExtStateClean s' := by
+  unfold step at hs
+  cases hf : s.code s.pc with
+  | none => simp [hf] at hs
+  | some w =>
+    simp only [hf] at hs
+    have hbw := hbase s.pc w hf
+    cases hd : decode w with
+    | none => rw [hd] at hbw; cases hbw
+    | some i =>
+      simp only [hd] at hs
+      cases he : execInstr s i with
+      | none => simp [he] at hs
+      | some s1 =>
+        simp only [he, Option.some.injEq] at hs
+        subst hs
+        exact extStateClean_addCost (execInstr_preserves_extStateClean hc he) (instrCost i)
+
+private theorem stepN_preserves_extStateClean {n : Nat} {s s' : MachineState}
+    (hbase : CodeAllBase s.code) (hc : ExtStateClean s) (hrun : stepN n s = some s') :
+    ExtStateClean s' := by
+  induction n generalizing s with
+  | zero =>
+    simp only [stepN_zero, Option.some.injEq] at hrun
+    subst hrun; exact hc
+  | succ m ih =>
+    unfold stepN at hrun
+    cases hs : step s with
+    | none => simp [hs] at hrun
+    | some s1 =>
+      simp only [hs] at hrun
+      exact ih (by rw [step_code hs]; exact hbase) (step_preserves_extStateClean hbase hc hs) hrun
+
+private theorem instrReadFootprint_congr {s1 s2 : MachineState} (hr : s1.regs = s2.regs) (i : Instr) :
+    instrReadFootprint s2 i = instrReadFootprint s1 i := by
+  have hget : ∀ r, s2.getReg r = s1.getReg r := fun r => by unfold MachineState.getReg; rw [hr]
+  cases i <;> simp [instrReadFootprint, hget]
+
+private theorem instrWriteFootprint_congr {s1 s2 : MachineState} (hr : s1.regs = s2.regs) (i : Instr) :
+    instrWriteFootprint s2 i = instrWriteFootprint s1 i := by
+  have hget : ∀ r, s2.getReg r = s1.getReg r := fun r => by unfold MachineState.getReg; rw [hr]
+  cases i <;> simp [instrWriteFootprint, hget]
+
+private theorem stepNConfined_independent_of_entropy
+    {codeReg writeReg : Word → Bool} {n : Nat} {v0 v1 : Word → Bool} {s1 s1' s2 : MachineState}
+    (hbase : CodeAllBase s1.code)
+    (hsame : SameNonEntropyState s1 s2)
+    (hconf : StepNConfined codeReg writeReg n v0 s1 v1 s1') :
+    ∃ s2', StepNConfined codeReg writeReg n v0 s2 v1 s2' ∧ SameNonEntropyState s1' s2' := by
+  induction hconf generalizing s2 with
+  | zero _ _ => exact ⟨s2, StepNConfined.zero _ s2, hsame⟩
+  | @step m valid valid' sa sb sc w i hcode hfetch hdec hread hwrite hstep hrest ih =>
+    obtain ⟨tb, hstep2, htsame⟩ :=
+      step_independent_of_entropy (codeNoSeed_of_codeAllBase hbase) hsame hstep
+    have hbaseB : CodeAllBase sb.code := by rw [step_code hstep]; exact hbase
+    obtain ⟨sc2, hrest2, hfin⟩ := ih hbaseB htsame
+    have hrf := instrReadFootprint_congr hsame.1 i
+    have hwf := instrWriteFootprint_congr hsame.1 i
+    have hwb : (fun a => valid a || instrWritesByte s2 i a) =
+        (fun a => valid a || instrWritesByte sa i a) := by
+      funext a; unfold instrWritesByte; rw [hwf]
+    refine ⟨sc2, StepNConfined.step
+      (by rw [← hsame.2.2.2.1]; exact hcode)
+      (by rw [← hsame.2.2.1, ← hsame.2.2.2.1]; exact hfetch)
+      hdec
+      (by unfold instrReadIn; rw [hrf]; exact hread)
+      (by unfold instrWriteIn; rw [hwf]; exact hwrite)
+      hstep2
+      (by rw [hwb]; exact hrest2), hfin⟩
+  | @stepExt _ _ _ sa _ _ w _ _ hfetch hbaseW _ _ _ _ _ _ =>
+    have hbw := hbase sa.pc w hfetch
+    rw [hbaseW] at hbw
+    cases hbw
+
+private theorem relocatableContract_of_allBase
+    {frame : RelocatableFrame} {d : MachineSpecDef} {words : List InstWord}
+    {bound : CostBound} {writeRegion : Word → Bool}
+    (hvalid : bound.valid)
+    (hlen : words.length ≤ frame.maxCodeWords)
+    (hstLen : machineStateLen d ≤ frame.maxArrayLen)
+    (hallBase : ∀ w ∈ words, (decode w).isSome = true)
+    (hdef : ∀ (st : List Word) (cmd a0 a1 a2 : Word),
+      machineDomain d st →
+      let s0 := initMachineStateAtFrame frame words st cmd a0 a1 a2
+      let inReg := inAddrRange frame.inBase (8 * st.length)
+      let codeReg := inAddrRange frame.codeBase (4 * words.length)
+      ∃ steps validFin s',
+        StepNConfined codeReg writeRegion steps inReg s0 validFin s' ∧
+        s'.pc = frame.haltAddr ∧
+        s'.cost.le (bound.eval (machineStateLen d)) ∧
+        (s'.getReg .x12).toNat ≤ d.maxEffects ∧
+        (∀ k : Nat, k < 8 * machineStateLen d → validFin (frame.outBase + BitVec.ofNat 64 k) = true) ∧
+        (∀ k : Nat, k < 32 * (s'.getReg .x12).toNat → validFin (frame.effectBase + BitVec.ofNat 64 k) = true) ∧
+        machineDomain d (readOutWordsAt frame.outBase s'.mem (machineStateLen d)) ∧
+        denoteMachineValid d st cmd a0 a1 a2
+          { status    := s'.getReg .x10
+            reply     := s'.getReg .x11
+            postState := readOutWordsAt frame.outBase s'.mem (machineStateLen d)
+            effects   := readEffectsAt frame.effectBase s'.mem (s'.getReg .x12).toNat }) :
+    RelocatableContract frame d words bound writeRegion := by
+  refine ⟨hvalid, hlen, hstLen, fun st cmd a0 a1 a2 entropyTape seedOpstTape hdom => ?_⟩
+  obtain ⟨steps, validFin, s', hconf, hpc, hcost, heff, hvalOut, hvalEff, hpostDom, hsem⟩ :=
+    hdef st cmd a0 a1 a2 hdom
+  have hbase : CodeAllBase (initMachineStateAtFrame frame words st cmd a0 a1 a2).code :=
+    codeAllBase_loadWords frame.codeBase words hallBase
+  have hsame : SameNonEntropyState
+      (initMachineStateAtFrame frame words st cmd a0 a1 a2)
+      (initMachineStateAtFrame frame words st cmd a0 a1 a2 entropyTape seedOpstTape) :=
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  obtain ⟨s2', hconf2, hfin⟩ := stepNConfined_independent_of_entropy hbase hsame hconf
+  have hreg : ∀ r, s2'.getReg r = s'.getReg r := fun r => by unfold MachineState.getReg; rw [← hfin.1]
+  refine ⟨steps, validFin, s2', hconf2, hfin.2.2.2.1.symm.trans hpc,
+    by rw [← hfin.2.2.2.2.1]; exact hcost,
+    by rw [hreg]; exact heff, hvalOut, by rw [hreg]; exact hvalEff,
+    by rw [← hfin.2.1]; exact hpostDom, ?_⟩
+  rw [hreg .x10, hreg .x11, hreg .x12, ← hfin.2.1]
+  exact hsem
 
 private def seatsFrame : RelocatableFrame :=
   { codeBase    := CODE_BASE + 424#64
@@ -3491,7 +3970,7 @@ private theorem seats_eff_mem_read (m : Word → BitVec 8) (t' tag buyer amt : W
 
 private theorem gw_seats_contract :
     Wrela.Constitution.RelocatableContract seatsFrame gwSeatsSpec gwSeatsWords gwSeatsBound seatsWriteRegion := by
-  refine ⟨by decide, by decide, fun st cmd a0 a1 a2 hdom => ?_⟩
+  refine relocatableContract_of_allBase (by decide) (by decide) (by decide) gwSeatsWords_allBase fun st cmd a0 a1 a2 hdom => ?_
   have hlen1 : st.length = 1 := hdom.1
   match st with
   | [] | _ :: _ :: _ => simp at hlen1
@@ -4439,7 +4918,7 @@ private theorem ledger_commit_refund_mem (m : Word → BitVec 8)
 
 private theorem gw_ledger_contract :
     Wrela.Constitution.RelocatableContract ledgerFrame gwLedgerSpec gwLedgerWords gwLedgerBound ledgerWriteRegion := by
-  refine ⟨by decide, by decide, fun st cmd a0 a1 a2 hdom => ?_⟩
+  refine relocatableContract_of_allBase (by decide) (by decide) (by decide) gwLedgerWords_allBase fun st cmd a0 a1 a2 hdom => ?_
   have hlen4 : st.length = 4 := hdom.1
   match st with
   | [] | [_] | [_, _] | [_, _, _] | _ :: _ :: _ :: _ :: _ :: _ => simp at hlen4
@@ -5603,7 +6082,8 @@ theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect __PAYMENT_GATEWAY_SPEC_EXACT__ candidateWords candidateCostBound := by
   change TotalCorrect (.compose paymentGatewaySpec) candidateWords candidateCostBound
   have hlen_cw : candidateWords.length = 222 := rfl
-  refine ⟨by decide, by rw [hlen_cw]; decide, child_invariants_preserved, fun st cmd a0 a1 a2 hdom => ?_⟩
+  refine totalCorrectAtFrame_compose_of_noSeed (by decide) (by rw [hlen_cw]; decide) (by decide)
+    child_invariants_preserved candidateWords_noSeed fun st cmd a0 a1 a2 hdom => ?_
   obtain ⟨t, b0, b1, b2, b3, rfl, hinv⟩ := composeDomain_elim st hdom
   -- Code fetches for router shim instructions (words 0..105 ONLY; child code is NEVER stepped!)
   have hm0   := fetch_at_base CODE_BASE candidateWords 0   _ (.LUI  .x5  0x4000a#20) rfl rfl (by decide)
@@ -5915,9 +6395,14 @@ theorem candidate_total_correct :
       rfl)
 
   -- === ASSUME-GUARANTEE CHILD CALL 0: gw_seats via relocatable_call_lemma_getReg ===
+  have hs0_base : CodeAllBase s0.code :=
+    codeAllBase_loadWords CODE_BASE candidateWords candidateWords_allBase
+  have hs0_clean : ExtStateClean s0 := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  have hp14_clean : ExtStateClean p14 :=
+    stepN_preserves_extStateClean hs0_base hs0_clean hrun_p14
   obtain ⟨stS, cS, s1, hs1_run, hs1_pc, hs1_code', hs1_cost, hcS_le, _, _, hseats_sem, hs1_frame⟩ :=
     Wrela.Constitution.relocatable_call_lemma_getReg
-      gw_seats_contract (gwSeats_domain_of_one t) hp14_pc hp14_regs
+      gw_seats_contract (gwSeats_domain_of_one t) hp14_pc hp14_regs hp14_clean
       (by rw [hp14_code]; exact seats_code_extends)
       (by rw [hp14_mem]; exact memAgrees_seats_in _ t)
   have hs1_code : s1.code = loadWords CODE_BASE candidateWords := by rw [hs1_code', hp14_code]
@@ -6214,7 +6699,7 @@ theorem candidate_total_correct :
         try rfl)
       · rw [hz21_pc]; rfl
       · simp only [hm23_reg, hm22_reg, hm21_reg, hm20_reg, reduceCtorEq, ↓reduceIte, hm19_x2]; rfl
-      · simp only [hm23_reg, ↓reduceIte, hm22_x10]; rfl
+      · simp only [hm23_reg, hm22_x10]; rfl
       · simp only [hm23_reg, hm22_reg, hm21_reg, hm20_reg, reduceCtorEq, ↓reduceIte]; rfl
       · simp only [hm23_reg, hm22_reg, hm21_reg, hm20_reg, hm19_reg, hm18_reg, hm17_reg, hm16_reg, reduceCtorEq, ↓reduceIte, hm15_x12]; rfl
       · simp only [hm23_reg, hm22_reg, hm21_reg, hm20_reg, hm19_reg, hm18_reg, hm17_reg, reduceCtorEq, ↓reduceIte, hm16_x13]; rfl
@@ -6224,9 +6709,12 @@ theorem candidate_total_correct :
       · simp only [hm23_reg, ↓reduceIte, hm22_x10]; rfl
 
     -- === ASSUME-GUARANTEE CHILD CALL 1: gw_ledger via relocatable_call_lemma_getReg ===
+    have hz22_clean : ExtStateClean z22 :=
+      stepN_preserves_extStateClean hs0_base hs0_clean
+        (stepN_trans (stepN_trans hrun_p14 hs1_run) hrun_z22)
     obtain ⟨stL, cL, s2, hs2_run, hs2_pc, hs2_code', hs2_cost, hcL_le, _, _, hledger_sem, hs2_frame⟩ :=
       Wrela.Constitution.relocatable_call_lemma_getReg
-        gw_ledger_contract (gwLedger_domain_of_four b0 b1 b2 b3) hz22_pc hz22_regs
+        gw_ledger_contract (gwLedger_domain_of_four b0 b1 b2 b3) hz22_pc hz22_regs hz22_clean
         (by rw [hz22_code]; exact ledger_code_extends)
         (by rw [hz22_mem, hm13_mem]; exact memAgrees_ledger_in _ b0 b1 b2 b3)
     have hs2_code : s2.code = loadWords CODE_BASE candidateWords := by rw [hs2_code', hz22_code]
@@ -6622,9 +7110,25 @@ theorem candidate_budget_ok :
   change WithinBudget (.compose paymentGatewaySpec) candidateCostBound
   refine ⟨by decide, by decide, by decide⟩
 
-theorem spec_non_vacuous :
-    Wrela.Constitution.NonVacuous __PAYMENT_GATEWAY_SPEC_EXACT__ :=
-  paymentGateway_non_vacuous
+theorem spec_non_vacuous_v2_legacy :
+    Wrela.Semantics.composeSpecNonVacuous paymentGatewaySpec :=
+  paymentGateway_non_vacuous_v2_legacy
+
+theorem gw_seats_non_vacuous_init :
+    Wrela.Semantics.machineSpecNonVacuousInit gwSeatsSpec :=
+  gwSeats_non_vacuous_init
+
+theorem gw_ledger_non_vacuous_init :
+    Wrela.Semantics.machineSpecNonVacuousInit gwLedgerSpec :=
+  gwLedger_non_vacuous_init
+
+theorem spec_not_non_vacuous_all_zero_init :
+    ¬ Wrela.Constitution.NonVacuous __PAYMENT_GATEWAY_SPEC_EXACT__ :=
+  paymentGateway_not_nonVacuous_all_zero_init
+
+theorem spec_impossible_all_zero_init :
+    Wrela.Constitution.Lift.SpecImpossible __PAYMENT_GATEWAY_SPEC_EXACT__ :=
+  Or.inr paymentGateway_not_nonVacuous_all_zero_init
 """
 
 
@@ -6648,12 +7152,16 @@ def emit_modular_solution_lean(
         .replace("__SEATS_BOUND_LEAN__", seats_bound.to_lean_literal())
         .replace("__LEDGER_WORDS_LEAN__", fmt_words_lean(ledger_words))
         .replace("__LEDGER_BOUND_LEAN__", ledger_bound.to_lean_literal())
+        .replace("__SEATS_ALLBASE_LEAN__", _emit_allbase_and_noseed_block("gwSeatsWords", seats_words))
+        .replace("__LEDGER_ALLBASE_LEAN__", _emit_allbase_and_noseed_block("gwLedgerWords", ledger_words))
+        .replace("__MOD_ALLBASE_LEAN__", _emit_allbase_and_noseed_block("candidateWords", words))
         .replace("__MOD_WORDS_LEAN__", words_lean)
         .replace("__MOD_BOUND_LEAN__", cost_lean)
         .replace("__PAYMENT_GATEWAY_SPEC_EXACT__", PAYMENT_GATEWAY_SPEC_EXACT)
     )
     return (
-        "import Wrela.Constitution.Bridge\n\n"
+        "import Wrela.Constitution.Bridge\n"
+        "import Wrela.Constitution.Lift\n\n"
         "open Wrela.Semantics\n"
         "open Wrela.Isa.Rv64\n"
         "open Wrela.Constitution\n\n"

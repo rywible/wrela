@@ -313,7 +313,7 @@ theorem mlScorer_rv64_correct (features : List I64) (hvalid : ValidFeatures feat
     hloop features.length p6 0 (by omega) h1len
       (by rw [hc6', hc5]) (by rw [hm6', hm5', hm4', hm3', hm2', hm1']; simp [s0, inp]) hp6
       (by simp [hr6, hr5, hr4, hr3, hr2, hr1, s0])
-      (by simp [hr6, hr5, hr4, hr3, hr2, hr1, s0, add_zero_imm])
+      (by simp [hr6, hr5, hr4, hr3, hr2, hr1, s0])
       (by simp [hr6, hr5, hr4]; rfl)
       (by simp [hr6, hr5, hr4, hr3, hx11_2])
       (by simp [hr6, hr5, hr4, hr3, hr2, hr1, s0])
@@ -436,14 +436,14 @@ theorem mlScorer_rv64_correct (features : List I64) (hvalid : ValidFeatures feat
       refine ⟨2, eb, by rw [stepN_cons 1 eLo ea hea, stepN_cons 0 ea eb heb, stepN_zero],
         by rw [hpeb', hpea]; rfl, by rw [hceb', hcea],
         by simp [hreb, hrea, hx1Lo], by simp [hreb, hrea, hx16Lo],
-        by rw [← hscEq, if_pos hgt]; simp [hreb, hrea, hx7Lo, add_zero_imm]; rfl,
+        by rw [← hscEq, ite_eq_left hgt]; simp [hreb, hrea, hx7Lo]; rfl,
         by rw [hcoeb, hcoea]; refine ⟨?_, ?_, ?_, ?_⟩ <;> simp <;> omega⟩
     · rw [hslt, decide_eq_false hgt] at hbr; simp only [Bool.not_false, ↓reduceIte] at hbr
       obtain ⟨ea, hea, hpea', hcea', _, hcoea, hrea⟩ := mk_step_pc hbr
       refine ⟨1, ea, by rw [stepN_cons 0 eLo ea hea, stepN_zero],
         by rw [hpea', hpLo]; rfl, by rw [hcea', hcLo],
         by simp [hrea, hx1Lo], by simp [hrea, hx16Lo],
-        by rw [← hscEq, if_neg hgt, hrea, hx6Lo],
+        by rw [← hscEq, ite_eq_right hgt, hrea, hx6Lo],
         by rw [hcoea]; refine ⟨?_, ?_, ?_, ?_⟩ <;> simp <;> omega⟩
   obtain ⟨stHi, eHi, hrHi, hpHi, hcHi, hx1Hi, hx16Hi, hx6Hi, hcoHi⟩ := hclampHi
   -- Threshold + store + return (idx 19..25: 7 steps)
@@ -478,13 +478,11 @@ theorem mlScorer_rv64_correct (features : List I64) (hvalid : ValidFeatures feat
   have hx11_f3 : f3.getReg .x11 = dec := by
     rw [hrf3]; simp only [↓reduceIte, hx11_f2]
     dsimp only [dec, mlDecision]
-    have hx1 : (1#64 : Word) ^^^ BitVec.signExtend 64 1#12 = 0#64 := by decide
-    have hx0 : (0#64 : Word) ^^^ BitVec.signExtend 64 1#12 = 1#64 := by decide
     by_cases hlt : sc < 500
     · have hge : ¬ (500 ≤ mlScoreInt features) := by dsimp only [sc] at hlt; omega
-      simp [hlt, hge, hx1]
+      simp [hlt, hge]
     · have hge : 500 ≤ mlScoreInt features := by dsimp only [sc] at hlt; omega
-      simp [hlt, hge, hx0]
+      simp [hlt, hge]
   have hx16_f3 : f3.getReg .x16 = OUT_BASE := by simp [hrf3, hrf2, hrf1, hx16Hi]
   have hx6_f3 : f3.getReg .x6 = I64.ofSignedInt sc := by simp [hrf3, hrf2, hrf1, hx6Hi]
   obtain ⟨f4, hf4, hpf4', hcf4', hmf4', hcof4, hrf4⟩ := mk_step_mem (step_SD f3 .x16 .x6 0#12 (by rw [hcf3, hpf3]; exact hcode22)
@@ -514,7 +512,7 @@ theorem mlScorer_rv64_correct (features : List I64) (hvalid : ValidFeatures feat
       (OUT_BASE + BitVec.ofNat 64 (8 * 1)) dec := by
     simp only [hmf7', hmf6', hmf5', hmf4', hrf4, hx16_f3, hx11_f3, hx6_f3, add_zero_imm]; rfl
   refine ⟨_, f7, hrunAll, by rw [hpf7', hx1_f6]; rfl, ?_,
-    by simp [hrf7, hrf6, hrf5, hrf4, hx6_f3, add_zero_imm],
+    by simp [hrf7, hrf6, hrf5, hrf4, hx6_f3],
     by simp [hrf7, hrf6, hrf5, hrf4, hx11_f3], ?_, hscBounds, ?_, ?_⟩
   · -- Total steps ≤ 32 * n + 128
     rw [hcof7, hcof6, hcof5, hcof4, hcof3, hcof2, hcof1]
@@ -526,7 +524,7 @@ theorem mlScorer_rv64_correct (features : List I64) (hvalid : ValidFeatures feat
     simp only [CostVec.total, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at *
     omega
   · unfold readOutWords readOutWordsAt
-    simp only [List.range_succ, List.range_zero, List.nil_append, List.map_append, List.map_cons,
+    simp only [List.range_succ, List.range_zero, List.nil_append, List.map_cons,
                List.map_nil, List.singleton_append, hmf7Eq]
     have r0 : readDword (writeDword (writeDword f3.mem (OUT_BASE + BitVec.ofNat 64 (8 * 0)) (I64.ofSignedInt sc))
         (OUT_BASE + BitVec.ofNat 64 (8 * 1)) dec) (OUT_BASE + BitVec.ofNat 64 (8 * 0)) = I64.ofSignedInt sc := by
@@ -601,7 +599,7 @@ private theorem clampInt_lip1 (a b lo hi : Int) (hlo : lo ≤ hi) :
     for ANY two valid feature arrays of equal length `1..64` differing by at most `10`
     per coordinate, the RV64IM scorer outputs differ by at most `50`! -/
 theorem mlScorer_lipschitz_50 (f1 f2 : List I64)
-    (hv1 : ValidFeatures f1) (hv2 : ValidFeatures f2)
+    (hv1 : ValidFeatures f1) (_hv2 : ValidFeatures f2)
     (hlen : f1.length = f2.length)
     (hpert : ∀ i (hi : i < f1.length),
       (I64.toSignedInt (f1[i]'hi) - I64.toSignedInt (f2[i]'(hlen ▸ hi))).natAbs ≤ 10) :

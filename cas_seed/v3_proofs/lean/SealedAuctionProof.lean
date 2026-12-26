@@ -270,7 +270,7 @@ private theorem exec_bid_cmov_obs (s : MachineState) (idx : Nat) (slotImm : BitV
         stepNWithObs_cons 1 s4 s5 _ ho5, stepNWithObs_cons 0 s5 s6 _ ho6]
     rfl
   · intro r h1r h2r h3r
-    rw [hr6, if_neg h1r, hr5, if_neg h2r, hr4, if_neg h2r, hr3, if_neg h3r, hr2, if_neg h3r, hr1, if_neg h3r]
+    rw [hr6, ite_eq_right h1r, hr5, ite_eq_right h2r, hr4, ite_eq_right h2r, hr3, ite_eq_right h3r, hr2, ite_eq_right h3r, hr1, ite_eq_right h3r]
 
 /-- Reusable proof for the 8-instruction branchless `argmax` step gadget.
     Emits `argmaxStepTrace idx` (ZERO secret dependence!) and computes exact branchless `(bestVal, bestIdx)`! -/
@@ -339,7 +339,7 @@ private theorem exec_argmax_step_obs (s : MachineState) (idx : Nat) (slotImm : B
   have hmask : s2.getReg .x31 = 0#64 - (if BitVec.ult (s.getReg .x20) (s.getReg rCur) then 1#64 else 0#64) := by
     simp [hr2, hr1]
   have hx20 : s8.getReg .x20 = if (s.getReg .x20).toNat < (s.getReg rCur).toNat then s.getReg rCur else s.getReg .x20 := by
-    have hrC2 : s2.getReg rCur = s.getReg rCur := by rw [hr2, if_neg hrCur.2.2.2.2, hr1, if_neg hrCur.2.2.2.2]
+    have hrC2 : s2.getReg rCur = s.getReg rCur := by rw [hr2, ite_eq_right hrCur.2.2.2.2, hr1, ite_eq_right hrCur.2.2.2.2]
     have hx20_2 : s2.getReg .x20 = s.getReg .x20 := by simp [hr2, hr1]
     have hx22_3 : s3.getReg .x22 = s.getReg .x20 ^^^ s.getReg rCur := by rw [hr3]; simp [hx20_2, hrC2]
     have hx22_4 : s4.getReg .x22 = (s.getReg .x20 ^^^ s.getReg rCur) &&& s2.getReg .x31 := by
@@ -369,8 +369,8 @@ private theorem exec_argmax_step_obs (s : MachineState) (idx : Nat) (slotImm : B
         stepNWithObs_cons 1 s6 s7 _ ho7, stepNWithObs_cons 0 s7 s8 _ ho8]
     rfl
   · intro r h20 h21 h22 h23 h31
-    rw [hr8, if_neg h21, hr7, if_neg h23, hr6, if_neg h23, hr5, if_neg h20,
-        hr4, if_neg h22, hr3, if_neg h22, hr2, if_neg h31, hr1, if_neg h31]
+    rw [hr8, ite_eq_right h21, hr7, ite_eq_right h23, hr6, ite_eq_right h23, hr5, ite_eq_right h20,
+        hr4, ite_eq_right h22, hr3, ite_eq_right h22, hr2, ite_eq_right h31, hr1, ite_eq_right h31]
 
 /-- Reusable proof for the 10-instruction store-6-words & return epilogue at `idx`.
     Emits `store6RetTrace idx` (100% fixed PCs, fixed `OUT_BASE + 8*k` addresses, fixed `CostVec`)! -/
@@ -498,7 +498,7 @@ private theorem exec_store6_ret_obs (s : MachineState) (idx : Nat)
     have hx10_10 : s10.getReg .x10 = BitVec.signExtend 64 stImm := by simp [hr10, hr9, hr8, hr7]
     have hx11_10 : s10.getReg .x11 = repVal := by
       rw [hr10, hr9]; simp only [reduceCtorEq, ↓reduceIte]
-      rw [hr8]; simp only [↓reduceIte, hr7, if_neg hrepNotX10, hr6, hr5, hr4, hr3, hr2, hr1, hrep hrepNotX10, add_zero_imm]
+      rw [hr8]; simp only [↓reduceIte, hr7, ite_eq_right hrepNotX10, hr6, hr5, hr4, hr3, hr2, hr1, hrep hrepNotX10, add_zero_imm]
     have hx12_10 : s10.getReg .x12 = 0#64 := by simp [hr10, hr9]
     rw [hx10_10, hx11_10, hx12_10]
 
@@ -823,7 +823,7 @@ theorem sealedAuction_exec_exact (inp : AuctionInput) :
         have hc12 : s12.code = loadWords CODE_BASE sealedAuctionWords := by rw [hc12', hc11]
         rw [hp10] at ho11; rw [hp11] at ho12
         have hrun12 := stepNWithObs_trans hrun10 (by rw [stepNWithObs_cons 1 s10 s11 _ ho11, stepNWithObs_cons 0 s11 s12 _ ho12]; rfl)
-        have hx20_12 : s12.getReg .x20 = inp.b0 := by simp [hr12, hr11, hr10, hr9, hr8, hr7, hx7_6, add_zero_imm]
+        have hx20_12 : s12.getReg .x20 = inp.b0 := by simp [hr12, hr11, hr10, hr9, hr8, hr7, hx7_6]
         have hx21_12 : s12.getReg .x21 = 0#64 := by simp [hr12]
         have hx28_12 : s12.getReg .x28 = inp.b1 := by simp [hr12, hr11, hr10, hr9, hr8, hr7, hx28_6]
         have hx29_12 : s12.getReg .x29 = inp.b2 := by simp [hr12, hr11, hr10, hr9, hr8, hr7, hx29_6]
