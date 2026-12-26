@@ -1936,7 +1936,7 @@ fi
 # ---------------------------------------------------------------------------
 if should_run_pillar "v3-1"; then
   TV3_1=$(date +%s)
-  banner "PILLAR v3-1: Wrela.All + Strict Axiom Audit + 88-Op RV64IM+Zbb+RVV+A+Zkr QEMU Oracle"
+  banner "PILLAR v3-1: Wrela.All + Strict Axiom Audit + 89-Op RV64IM+Zbb+RVV+A+Zkr QEMU Oracle"
   bash "$GUARD" lake build Wrela.All rv64_diff_runner
   WRELA_CORE_BUILT=1
 
@@ -2031,7 +2031,8 @@ if should_run_pillar "v3-2"; then
       --json)
     assert_eq "Zbb seats kernels" "$(printf '%s' "$zbb_adm" | json_get verdict.kernels_ok)/$(printf '%s' "$zbb_adm" | json_get verdict.kernels_total)" "6/6"
     assert_eq "Zbb seats sandboxed" "$(printf '%s' "$zbb_adm" | json_get verdict.sandboxed)" "true"
-    assert_eq "Zbb seats archive_outcome" "$(printf '%s' "$zbb_adm" | json_get archive_outcome)" "ReplacedDominated"
+    assert_eq "Zbb seats archive_outcome" "$(printf '%s' "$zbb_adm" | json_get archive_outcome)" "InsertedNewNiche"
+    assert_eq "Zbb seats isa_profile" "$(printf '%s' "$zbb_adm" | json_get niche.isa_profile)" "Rv64ImZbb"
     local promo_rec
     promo_rec=$(printf '%s' "$zbb_adm" | json_get promoted_head_record)
     if [[ "$promo_rec" == "null" || -z "$promo_rec" ]]; then
