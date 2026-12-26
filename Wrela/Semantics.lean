@@ -296,14 +296,18 @@ def evalCmp (op : CmpOp) (a b : U64) : Bool :=
   | .gt => BitVec.ult b a
   | .ge => BitVec.ule b a
 
-/-- Total unsigned 64-bit arithmetic and bitwise operator semantics. -/
+/-- Total unsigned 64-bit arithmetic and bitwise operator semantics.
+    Division/modulo-by-zero totality matches `wrela/GRAMMAR.md` and `Wrela.Isa.Rv64`:
+    - `evalArith .div a 0#64 = 0#64` (language total unsigned division; RV64M `DIVU` returns `2^64-1`,
+      so verified compilers guard `b == 0` when lowering `/`)
+    - `evalArith .mod a 0#64 = a` (matching `Wrela.Isa.Rv64.rvRemu64 a 0#64 = a` and `wrela/GRAMMAR.md` `a % 0 = a`). -/
 def evalArith (op : ArithOp) (a b : U64) : U64 :=
   match op with
   | .add    => a + b
   | .sub    => a - b
   | .mul    => a * b
-  | .div    => BitVec.ofNat 64 (a.toNat / b.toNat)
-  | .mod    => BitVec.ofNat 64 (a.toNat % b.toNat)
+  | .div    => if b == 0#64 then 0#64 else BitVec.ofNat 64 (a.toNat / b.toNat)
+  | .mod    => if b == 0#64 then a else BitVec.ofNat 64 (a.toNat % b.toNat)
   | .bitAnd => a &&& b
   | .bitOr  => a ||| b
   | .bitXor => a ^^^ b
@@ -311,6 +315,28 @@ def evalArith (op : ArithOp) (a b : U64) : U64 :=
   | .shr    => a >>> (b.toNat % 64)
   | .min    => if a.toNat ≤ b.toNat then a else b
   | .max    => if a.toNat ≤ b.toNat then b else a
+
+@[simp] theorem evalArith_div_zero (a : U64) : evalArith .div a 0#64 = 0#64 := rfl
+
+@[simp] theorem evalArith_mod_zero (a : U64) : evalArith .mod a 0#64 = a := rfl
+
+theorem evalArith_div_eq_ofNat (a b : U64) :
+    evalArith .div a b = BitVec.ofNat 64 (a.toNat / b.toNat) := by
+  unfold evalArith
+  by_cases hb : b = 0#64
+  · subst hb; simp
+  · simp [beq_false_of_ne hb]
+
+theorem evalArith_mod_eq_ofNat (a b : U64) :
+    evalArith .mod a b = BitVec.ofNat 64 (a.toNat % b.toNat) := by
+  unfold evalArith
+  by_cases hb : b = 0#64
+  · subst hb
+    simp only [beq_self_eq_true, ↓reduceIte]
+    apply BitVec.eq_of_toNat_eq
+    have h0 : (0#64 : U64).toNat = 0 := rfl
+    rw [h0, Nat.mod_zero, BitVec.toNat_ofNat, Nat.mod_eq_of_lt a.isLt]
+  · simp [beq_false_of_ne hb]
 
 /-- Population count over bit positions `0 .. n - 1` of a `U64` word. -/
 def popcountNatAux (w : U64) : Nat → Nat
@@ -591,17 +617,85 @@ theorem evalPredsBool_eq_true_iff (env : EvalEnv) (ps : List WPred) :
 
 /-! ## Pure Specification Semantics -/
 
-/-- Canonical input size `n` for cost/budget evaluation of a pure specification. -/
+/-- Canonical input size `n` for cost/budget evaluation of a pure specification:
+    maximum length across ALL input arrays (`1` when there are no input arrays).
+    The explicit singleton branch ensures `pureInputSize [a] = a.length` definitionally,
+    preserving single-array equivalence while evaluating multi-array specs across every array. -/
 def pureInputSize (arrays : List (List U64)) : Nat :=
   match arrays with
-  | a :: _ => a.length
-  | []     => 1
+  | []        => 1
+  | [a]       => a.length
+  | a :: rest => rest.foldl (fun acc x => max acc x.length) a.length
 
-/-- Canonical `[lo, hi]` input size range for budget admissibility of a pure specification. -/
+/-- Canonical `[lo, hi]` input size range for budget admissibility of a pure specification,
+    spanning the maximum array-length envelope across ALL declared `arrayBounds`. -/
 def pureSizeRange (d : PureSpecDef) : Nat × Nat :=
   match d.arrayBounds with
-  | b :: _ => (b.minLen, b.maxLen)
-  | []     => (1, 1)
+  | []        => (1, 1)
+  | [b]       => (b.minLen, b.maxLen)
+  | b :: rest =>
+    (rest.foldl (fun acc x => max acc x.minLen) b.minLen,
+     rest.foldl (fun acc x => max acc x.maxLen) b.maxLen)
+
+@[simp] theorem pureInputSize_nil : pureInputSize [] = 1 := rfl
+
+@[simp] theorem pureInputSize_singleton (a : List U64) : pureInputSize [a] = a.length := rfl
+
+theorem pureInputSize_eq_foldl (arrays : List (List U64)) (hne : arrays ≠ []) :
+    pureInputSize arrays = arrays.foldl (fun acc a => max acc a.length) 0 := by
+  cases arrays with
+  | nil => exact absurd rfl hne
+  | cons a rest =>
+    cases rest with
+    | nil => simp [pureInputSize]
+    | cons b rest' => simp [pureInputSize]
+
+private theorem foldl_max_ge_init {α : Type} (f : α → Nat) (xs : List α) (init : Nat) :
+    init ≤ xs.foldl (fun acc x => max acc (f x)) init := by
+  induction xs generalizing init with
+  | nil => exact Nat.le_refl _
+  | cons x rest ih =>
+    simp only [List.foldl_cons]
+    exact Nat.le_trans (Nat.le_max_left _ _) (ih _)
+
+private theorem foldl_max_ge_mem {α : Type} (f : α → Nat) (xs : List α) (init : Nat)
+    {x : α} (hx : x ∈ xs) :
+    f x ≤ xs.foldl (fun acc y => max acc (f y)) init := by
+  induction xs generalizing init with
+  | nil => cases hx
+  | cons y rest ih =>
+    simp only [List.foldl_cons]
+    cases hx with
+    | head => exact Nat.le_trans (Nat.le_max_right _ _) (foldl_max_ge_init f rest _)
+    | tail _ hmem => exact ih _ hmem
+
+private theorem foldl_max_mono {α β : Type} (f : α → Nat) (g : β → Nat)
+    (xs : List α) (ys : List β) (initA initB : Nat)
+    (hinit : initA ≤ initB) (hlen : xs.length = ys.length)
+    (hpoint : ∀ (i : Nat) (hx : i < xs.length) (hy : i < ys.length),
+      f (xs[i]'hx) ≤ g (ys[i]'hy)) :
+    xs.foldl (fun acc x => max acc (f x)) initA ≤
+    ys.foldl (fun acc y => max acc (g y)) initB := by
+  induction xs generalizing ys initA initB with
+  | nil =>
+    cases ys with
+    | nil => exact hinit
+    | cons _ _ => simp at hlen
+  | cons x xs' ih =>
+    cases ys with
+    | nil => simp at hlen
+    | cons y ys' =>
+      simp only [List.foldl_cons]
+      have h0 := hpoint 0 (by simp) (by simp)
+      simp only [List.getElem_cons_zero] at h0
+      exact ih ys' (max initA (f x)) (max initB (g y)) (by omega) (by simpa using hlen)
+        (fun i hx hy => hpoint (i + 1) (by simp; omega) (by simp; omega))
+
+theorem pureInputSize_ge_mem {arrays : List (List U64)} {a : List U64} (h : a ∈ arrays) :
+    a.length ≤ pureInputSize arrays := by
+  have hne : arrays ≠ [] := by intro heq; subst heq; cases h
+  rw [pureInputSize_eq_foldl arrays hne]
+  exact foldl_max_ge_mem List.length arrays 0 h
 
 /-- Admissible input domain for an open-world pure specification. -/
 def pureDomain (d : PureSpecDef) (inp : PureInput) : Prop :=
@@ -2055,5 +2149,240 @@ theorem composeDet_witness (d : ComposeSpecDef) (st : List U64) (cmd a0 a1 a2 st
     (hst : (denoteComposeDetStep d st cmd a0 a1 a2).status = status) :
     ∃ out, composeDomain d st ∧ denoteComposeValid d st cmd a0 a1 a2 out ∧ out.status = status :=
   ⟨denoteComposeDetStep d st cmd a0 a1 a2, hdom, denoteComposeDetStep_valid d st cmd a0 a1 a2, hst⟩
+
+/-- Every admissible pure input's `pureInputSize` lies inside `pureSizeRange d`. -/
+theorem pureInputSize_in_pureSizeRange {d : PureSpecDef} {inp : PureInput}
+    (hdom : pureDomain d inp) :
+    (pureSizeRange d).1 ≤ pureInputSize inp.arrays ∧
+    pureInputSize inp.arrays ≤ (pureSizeRange d).2 := by
+  obtain ⟨_, _, _, _, hlen, _, hbounds, _, _⟩ := hdom
+  cases hdb : d.arrayBounds with
+  | nil =>
+    have hnil : inp.arrays = [] := List.eq_nil_of_length_eq_zero (by rw [hlen, hdb]; rfl)
+    simp [pureSizeRange, hdb, hnil, pureInputSize]
+  | cons b brest =>
+    cases ha : inp.arrays with
+    | nil => rw [ha, hdb] at hlen; simp at hlen
+    | cons a arest =>
+      have hlen' : arest.length = brest.length := by rw [ha, hdb] at hlen; simpa using hlen
+      have hb0 := hbounds 0 (by simp [hdb]) (by simp [ha])
+      simp only [hdb, ha, List.getElem_cons_zero] at hb0
+      cases brest with
+      | nil =>
+        have harest : arest = [] := List.eq_nil_of_length_eq_zero hlen'
+        subst harest
+        simp only [pureSizeRange, hdb, pureInputSize]
+        exact ⟨hb0.2.1, hb0.2.2.1⟩
+      | cons b2 brest2 =>
+        cases arest with
+        | nil => simp at hlen'
+        | cons a2 arest2 =>
+          simp only [pureSizeRange, hdb, pureInputSize]
+          constructor
+          · exact foldl_max_mono (fun x : ArrayBound => x.minLen) (fun x : List U64 => x.length)
+              (b2 :: brest2) (a2 :: arest2) b.minLen a.length hb0.2.1 hlen'.symm
+              (fun i hx hy => by
+                have hbi := hbounds (i + 1) (by simp [hdb] at hx ⊢; omega) (by simp [ha] at hy ⊢; omega)
+                simp only [hdb, ha, List.getElem_cons_succ] at hbi
+                exact hbi.2.1)
+          · exact foldl_max_mono (fun x : List U64 => x.length) (fun x : ArrayBound => x.maxLen)
+              (a2 :: arest2) (b2 :: brest2) a.length b.maxLen hb0.2.2.1 hlen'
+              (fun i hx hy => by
+                have hbi := hbounds (i + 1) (by simp [hdb] at hy ⊢; omega) (by simp [ha] at hx ⊢; omega)
+                simp only [hdb, ha, List.getElem_cons_succ] at hbi
+                exact hbi.2.2.1)
+
+/-! ## Reachability-from-`init` Constitutional Non-Vacuity (ISA-Free) -/
+
+/-- Canonical initial word vector of a single `StateFieldSpec`, honoring `initWords`
+    (truncated/zero-padded to exact length `f.wordCount`) and defaulting to all-zeros
+    when `initWords = none`. -/
+def fieldInitWords (f : StateFieldSpec) : List U64 :=
+  match f.initWords with
+  | some ws => (List.range f.wordCount).map (fun k => ws.getD k 0#64)
+  | none    => List.replicate f.wordCount 0#64
+
+@[simp]
+theorem fieldInitWords_length (f : StateFieldSpec) :
+    (fieldInitWords f).length = f.wordCount := by
+  unfold fieldInitWords
+  cases f.initWords <;> simp
+
+/-- Canonical flattened initial state of a stateful machine constructed from `StateFieldSpec.initWords`. -/
+def machineInitState (d : MachineSpecDef) : List U64 :=
+  (d.fields.map fieldInitWords).flatten
+
+theorem machineInitState_length (d : MachineSpecDef) :
+    (machineInitState d).length = machineStateLen d := by
+  unfold machineInitState machineStateLen
+  suffices ∀ (fs : List StateFieldSpec),
+      (fs.map fieldInitWords).flatten.length = (fs.map (·.wordCount)).sum from
+    this d.fields
+  intro fs
+  induction fs with
+  | nil => rfl
+  | cons f rest ih =>
+    simp [ih]
+
+/-- Relational single-step machine transition predicate over `denoteMachineValid`:
+    `(st, cmd, args) ↦ (st', rep, effs)` enforcing post-state invariant preservation
+    (`machineDomain d st'`) and bounded emitted effects (`effs.length ≤ d.maxEffects`). -/
+def machineStepRel (d : MachineSpecDef) (st : List U64) (cmd : U64)
+    (args : U64 × U64 × U64) (st' : List U64) (rep : U64) (effs : List EffectRecord) : Prop :=
+  machineDomain d st' ∧
+  effs.length ≤ d.maxEffects ∧
+  ∃ status : U64,
+    denoteMachineValid d st cmd args.1 args.2.1 args.2.2
+      { status := status, reply := rep, postState := st', effects := effs }
+
+/-- Accepting relational single-step machine transition (`status = 0#64`) enforcing
+    `machineDomain d st' ∧ effs.length ≤ d.maxEffects`. -/
+def machineAcceptStepRel (d : MachineSpecDef) (st : List U64) (cmd : U64)
+    (args : U64 × U64 × U64) (st' : List U64) (rep : U64) (effs : List EffectRecord) : Prop :=
+  machineDomain d st' ∧
+  effs.length ≤ d.maxEffects ∧
+  denoteMachineValid d st cmd args.1 args.2.1 args.2.2
+    { status := 0#64, reply := rep, postState := st', effects := effs }
+
+theorem machineAcceptStepRel_implies_stepRel {d : MachineSpecDef} {st st' : List U64}
+    {cmd rep : U64} {args : U64 × U64 × U64} {effs : List EffectRecord}
+    (h : machineAcceptStepRel d st cmd args st' rep effs) :
+    machineStepRel d st cmd args st' rep effs :=
+  ⟨h.1, h.2.1, 0#64, h.2.2⟩
+
+/-- Inductive reachability from `machineInitState d` via finite sequences of valid accepting
+    handler transitions whose intermediate states all satisfy `machineDomain d` and bounded effects. -/
+inductive ReachableFromInit (d : MachineSpecDef) : List U64 → Prop where
+  | init (hdom : machineDomain d (machineInitState d)) :
+      ReachableFromInit d (machineInitState d)
+  | step {st st' : List U64} {cmd rep : U64} {args : U64 × U64 × U64}
+      {effs : List EffectRecord}
+      (hreach : ReachableFromInit d st)
+      (hstep : machineAcceptStepRel d st cmd args st' rep effs) :
+      ReachableFromInit d st'
+
+/-- Every state reachable from `init` satisfies `machineDomain d`. -/
+theorem reachableFromInit_domain {d : MachineSpecDef} {st : List U64}
+    (h : ReachableFromInit d st) : machineDomain d st := by
+  cases h with
+  | init hdom => exact hdom
+  | step _ hstep => exact hstep.1
+
+/-- Strengthened machine non-vacuity blocking BOTH unreachable "Garden-of-Eden" handlers
+    AND dead reject guards:
+    - `machineSpecNonVacuous d` and valid `machineInitState d`,
+    - EVERY handler admits an accepting transition (`status = 0#64`) from a state `st`
+      satisfying `ReachableFromInit d st` whose post-state preserves `machineDomain d`
+      and `out.effects.length ≤ d.maxEffects`, AND
+    - EVERY guarded handler (`requires ≠ [] ∨ pick.isSome ∨ postReqs ≠ []`) ALSO admits a
+      rejecting transition (`status = 1#64`) from a state `st` satisfying `ReachableFromInit d st`
+      preserving `machineDomain d` and `out.effects.length ≤ d.maxEffects`. -/
+def machineSpecNonVacuousInit (d : MachineSpecDef) : Prop :=
+  machineSpecNonVacuous d ∧
+  machineDomain d (machineInitState d) ∧
+  ∀ h ∈ d.handlers,
+    (∃ st a0 a1 a2 out,
+      ReachableFromInit d st ∧
+      denoteMachineValid d st (BitVec.ofNat 64 h.cmdId) a0 a1 a2 out ∧
+      out.status = 0#64 ∧
+      machineDomain d out.postState ∧
+      out.effects.length ≤ d.maxEffects) ∧
+    ((h.requires ≠ [] ∨ h.pick.isSome ∨ h.postReqs ≠ []) →
+      ∃ st a0 a1 a2 out,
+        ReachableFromInit d st ∧
+        denoteMachineValid d st (BitVec.ofNat 64 h.cmdId) a0 a1 a2 out ∧
+        out.status = 1#64 ∧
+        machineDomain d out.postState ∧
+        out.effects.length ≤ d.maxEffects)
+
+/-- Canonical flattened initial state of a composition constructed by concatenating
+    each child's `machineInitState`. -/
+def composeInitState (d : ComposeSpecDef) : List U64 :=
+  (d.children.map machineInitState).flatten
+
+theorem composeInitState_length (d : ComposeSpecDef) :
+    (composeInitState d).length = composeStateLen d := by
+  unfold composeInitState composeStateLen
+  suffices ∀ (cs : List MachineSpecDef),
+      (cs.map machineInitState).flatten.length = (cs.map machineStateLen).sum from
+    this d.children
+  intro cs
+  induction cs with
+  | nil => rfl
+  | cons c rest ih =>
+    simp [machineInitState_length c, ih]
+
+/-- Relational single-step composition transition predicate over `denoteComposeValid`
+    enforcing post-state invariant preservation (`composeDomain d st'`) and bounded exposed effects
+    (`effs.length ≤ d.maxEffects`). -/
+def composeStepRel (d : ComposeSpecDef) (st : List U64) (cmd : U64)
+    (args : U64 × U64 × U64) (st' : List U64) (rep : U64) (effs : List EffectRecord) : Prop :=
+  composeDomain d st' ∧
+  effs.length ≤ d.maxEffects ∧
+  ∃ status : U64,
+    denoteComposeValid d st cmd args.1 args.2.1 args.2.2
+      { status := status, reply := rep, postState := st', effects := effs }
+
+/-- Accepting relational single-step composition transition (`status = 0#64`). -/
+def composeAcceptStepRel (d : ComposeSpecDef) (st : List U64) (cmd : U64)
+    (args : U64 × U64 × U64) (st' : List U64) (rep : U64) (effs : List EffectRecord) : Prop :=
+  composeDomain d st' ∧
+  effs.length ≤ d.maxEffects ∧
+  denoteComposeValid d st cmd args.1 args.2.1 args.2.2
+    { status := 0#64, reply := rep, postState := st', effects := effs }
+
+/-- Inductive reachability from `composeInitState d` via finite sequences of valid accepting
+    composite transitions preserving `composeDomain d` and bounded exposed effects. -/
+inductive ComposeReachableFromInit (d : ComposeSpecDef) : List U64 → Prop where
+  | init (hdom : composeDomain d (composeInitState d)) :
+      ComposeReachableFromInit d (composeInitState d)
+  | step {st st' : List U64} {cmd rep : U64} {args : U64 × U64 × U64}
+      {effs : List EffectRecord}
+      (hreach : ComposeReachableFromInit d st)
+      (hstep : composeAcceptStepRel d st cmd args st' rep effs) :
+      ComposeReachableFromInit d st'
+
+/-- Every composite state reachable from `composeInitState d` satisfies `composeDomain d`. -/
+theorem composeReachableFromInit_domain {d : ComposeSpecDef} {st : List U64}
+    (h : ComposeReachableFromInit d st) : composeDomain d st := by
+  cases h with
+  | init hdom => exact hdom
+  | step _ hstep => exact hstep.1
+
+/-- Strengthened composition non-vacuity enforcing reachability from `composeInitState d`
+    for EVERY exposed handler's accepting witness AND (when guarded) rejecting witness,
+    in addition to child-level `machineSpecNonVacuousInit`. -/
+def composeSpecNonVacuousInit (d : ComposeSpecDef) : Prop :=
+  composeSpecNonVacuous d ∧
+  composeDomain d (composeInitState d) ∧
+  (∀ c ∈ d.children, machineSpecNonVacuousInit c) ∧
+  ∀ eh ∈ d.exposedHandlers,
+    (∃ st a0 a1 a2 out,
+      ComposeReachableFromInit d st ∧
+      denoteComposeValid d st (BitVec.ofNat 64 eh.cmdId) a0 a1 a2 out ∧
+      out.status = 0#64 ∧
+      composeDomain d out.postState ∧
+      out.effects.length ≤ d.maxEffects) ∧
+    (composeHandlerHasGuards d eh →
+      ∃ st a0 a1 a2 out,
+        ComposeReachableFromInit d st ∧
+        denoteComposeValid d st (BitVec.ofNat 64 eh.cmdId) a0 a1 a2 out ∧
+        out.status = 1#64 ∧
+        composeDomain d out.postState ∧
+        out.effects.length ≤ d.maxEffects)
+
+/-- Unified `init`-reachable constitutional non-vacuity across all three `WrelaSpec` kinds
+    (strictly consistent with `Lift.SpecImpossible`!). -/
+def specNonVacuousInit : WrelaSpec → Prop
+  | .pure d    => pureSpecNonVacuous d
+  | .machine d => machineSpecNonVacuousInit d
+  | .compose d => composeSpecNonVacuousInit d
+
+theorem specNonVacuousInit_implies_specNonVacuous (spec : WrelaSpec)
+    (h : specNonVacuousInit spec) : specNonVacuous spec := by
+  cases spec with
+  | pure _    => exact h
+  | machine _ => exact h.1
+  | compose _ => exact h.1
 
 end Wrela.Semantics

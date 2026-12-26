@@ -444,20 +444,22 @@ def maxu64 (a b : Word) : Word :=
 
 /-! ## Execution Semantics & Conservative Extension Step -/
 
-/-- Execute a single decoded Zbb instruction (without modifying `cost`). -/
+/-- Execute a single decoded Zbb instruction (without modifying `cost`).
+    Per RISC-V A §8.3, Zbb instructions are not part of the base RV64I
+    constrained `LR`/`SC` subset and conservatively clear `lrReservation`. -/
 def execZbb (s : MachineState) (i : ZbbInstr) : Option MachineState :=
   let pc4 := s.pc + 4#64
   match i with
   | .clz rd rs1 =>
-    some ((s.setReg rd (clz64 (s.getReg rs1))).setPC pc4)
+    some (((s.setReg rd (clz64 (s.getReg rs1))).setPC pc4).clearLrReservation)
   | .ctz rd rs1 =>
-    some ((s.setReg rd (ctz64 (s.getReg rs1))).setPC pc4)
+    some (((s.setReg rd (ctz64 (s.getReg rs1))).setPC pc4).clearLrReservation)
   | .cpop rd rs1 =>
-    some ((s.setReg rd (cpop64 (s.getReg rs1))).setPC pc4)
+    some (((s.setReg rd (cpop64 (s.getReg rs1))).setPC pc4).clearLrReservation)
   | .minu rd rs1 rs2 =>
-    some ((s.setReg rd (minu64 (s.getReg rs1) (s.getReg rs2))).setPC pc4)
+    some (((s.setReg rd (minu64 (s.getReg rs1) (s.getReg rs2))).setPC pc4).clearLrReservation)
   | .maxu rd rs1 rs2 =>
-    some ((s.setReg rd (maxu64 (s.getReg rs1) (s.getReg rs2))).setPC pc4)
+    some (((s.setReg rd (maxu64 (s.getReg rs1) (s.getReg rs2))).setPC pc4).clearLrReservation)
 
 /-- Single architectural step over RV64IM + Zbb. Because `Rv64.decode` and `decodeZbb`
     are proved strictly disjoint, dispatch order cannot create ambiguity. -/
@@ -608,27 +610,27 @@ theorem stepWithZbb_encodeZbb (s : MachineState) (i : ZbbInstr)
 
 theorem stepWithZbb_clz (s : MachineState) (rd rs1 : Reg)
     (h : s.code s.pc = some (encodeZbb (.clz rd rs1))) :
-    stepWithZbb s = some (((s.setReg rd (clz64 (s.getReg rs1))).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+    stepWithZbb s = some ((((s.setReg rd (clz64 (s.getReg rs1))).setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
   rw [stepWithZbb_encodeZbb s (.clz rd rs1) h]; rfl
 
 theorem stepWithZbb_ctz (s : MachineState) (rd rs1 : Reg)
     (h : s.code s.pc = some (encodeZbb (.ctz rd rs1))) :
-    stepWithZbb s = some (((s.setReg rd (ctz64 (s.getReg rs1))).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+    stepWithZbb s = some ((((s.setReg rd (ctz64 (s.getReg rs1))).setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
   rw [stepWithZbb_encodeZbb s (.ctz rd rs1) h]; rfl
 
 theorem stepWithZbb_cpop (s : MachineState) (rd rs1 : Reg)
     (h : s.code s.pc = some (encodeZbb (.cpop rd rs1))) :
-    stepWithZbb s = some (((s.setReg rd (cpop64 (s.getReg rs1))).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+    stepWithZbb s = some ((((s.setReg rd (cpop64 (s.getReg rs1))).setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
   rw [stepWithZbb_encodeZbb s (.cpop rd rs1) h]; rfl
 
 theorem stepWithZbb_minu (s : MachineState) (rd rs1 rs2 : Reg)
     (h : s.code s.pc = some (encodeZbb (.minu rd rs1 rs2))) :
-    stepWithZbb s = some (((s.setReg rd (minu64 (s.getReg rs1) (s.getReg rs2))).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+    stepWithZbb s = some ((((s.setReg rd (minu64 (s.getReg rs1) (s.getReg rs2))).setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
   rw [stepWithZbb_encodeZbb s (.minu rd rs1 rs2) h]; rfl
 
 theorem stepWithZbb_maxu (s : MachineState) (rd rs1 rs2 : Reg)
     (h : s.code s.pc = some (encodeZbb (.maxu rd rs1 rs2))) :
-    stepWithZbb s = some (((s.setReg rd (maxu64 (s.getReg rs1) (s.getReg rs2))).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+    stepWithZbb s = some ((((s.setReg rd (maxu64 (s.getReg rs1) (s.getReg rs2))).setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
   rw [stepWithZbb_encodeZbb s (.maxu rd rs1 rs2) h]; rfl
 
 theorem execZbb_cost {s s' : MachineState} {i : ZbbInstr} (h : execZbb s i = some s') :

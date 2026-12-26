@@ -76,26 +76,35 @@ def CostBound.dominatesAt (n : Nat) (a b : CostBound) : Prop :=
 
 /-! ## Relocatable Flat-Memory RV64IM Calling Conventions -/
 
-/-- Parameterized execution frame for standalone and modularly composed RV64IM binaries. -/
+/-- Maximum RV64IM instruction word count between `CODE_BASE` (`0x80000000`) and
+    `START_ADDR` (`0x80000ff0`). -/
+def MAX_CODE_WORDS : Nat := 1020
+
+/-- Parameterized execution frame for standalone and modularly composed RV64IM binaries,
+    carrying explicit per-frame code and array-word capacity limits. -/
 structure RelocatableFrame where
-  codeBase    : Word
-  inBase      : Word
-  outBase     : Word
-  effectBase  : Word
-  scratchBase : Word
-  haltAddr    : Word
-  spInit      : Word
+  codeBase     : Word
+  inBase       : Word
+  outBase      : Word
+  effectBase   : Word
+  scratchBase  : Word
+  haltAddr     : Word
+  spInit       : Word
+  maxCodeWords : Nat := MAX_CODE_WORDS
+  maxArrayLen  : Nat := MAX_ARRAY_LEN
   deriving DecidableEq, BEq, Repr
 
 /-- Standard top-level Wrela flat-memory ABI frame (`wrela/GRAMMAR.md`). -/
 def standardFrame : RelocatableFrame :=
-  { codeBase    := CODE_BASE
-    inBase      := IN_BASE
-    outBase     := OUT_BASE
-    effectBase  := EFFECT_BASE
-    scratchBase := SCRATCH_BASE
-    haltAddr    := HALT_ADDR
-    spInit      := INIT_SP }
+  { codeBase     := CODE_BASE
+    inBase       := IN_BASE
+    outBase      := OUT_BASE
+    effectBase   := EFFECT_BASE
+    scratchBase  := SCRATCH_BASE
+    haltAddr     := HALT_ADDR
+    spInit       := INIT_SP
+    maxCodeWords := MAX_CODE_WORDS
+    maxArrayLen  := MAX_ARRAY_LEN }
 
 /-- Register metadata vector `arrayLengths ++ scalars` passed in `x11..x15` for pure specs. -/
 def pureMetaArgs (inp : PureInput) : List Word :=
@@ -116,18 +125,26 @@ def initPureRegsAt (frame : RelocatableFrame) (inp : PureInput) : Reg → Word :
     | .x16 => frame.outBase
     | _    => 0#64
 
-/-- Initial RV64IM machine state for pure specifications at an arbitrary `RelocatableFrame`. -/
+/-- Initial RV64IM machine state for pure specifications at an arbitrary `RelocatableFrame`,
+    parameterized by hardware Zkr `entropyTape` and `seedOpstTape` (defaulting to zero / `es16`
+    for deterministic backward compatibility while universally quantified in `TotalCorrectAtFrame`). -/
 def initPureStateAtFrame (frame : RelocatableFrame) (words : List InstWord)
-    (inp : PureInput) : MachineState :=
-  { regs := initPureRegsAt frame inp
-    mem  := initMemWords frame.inBase inp.arrays.flatten
-    code := loadWords frame.codeBase words
-    pc   := frame.codeBase
-    cost := CostVec.zero }
+    (inp : PureInput)
+    (entropyTape : Nat → Word := fun _ => 0#64)
+    (seedOpstTape : Nat → SeedOpst := fun _ => .es16) : MachineState :=
+  { regs         := initPureRegsAt frame inp
+    mem          := initMemWords frame.inBase inp.arrays.flatten
+    code         := loadWords frame.codeBase words
+    pc           := frame.codeBase
+    cost         := CostVec.zero
+    entropyTape  := entropyTape
+    seedOpstTape := seedOpstTape }
 
 /-- Initial RV64IM machine state for pure specifications at `standardFrame`. -/
-def initPureState (words : List InstWord) (inp : PureInput) : MachineState :=
-  initPureStateAtFrame standardFrame words inp
+def initPureState (words : List InstWord) (inp : PureInput)
+    (entropyTape : Nat → Word := fun _ => 0#64)
+    (seedOpstTape : Nat → SeedOpst := fun _ => .es16) : MachineState :=
+  initPureStateAtFrame standardFrame words inp entropyTape seedOpstTape
 
 /-- Initial register file for machine and composite specifications at `frame`. -/
 def initMachineRegsAt (frame : RelocatableFrame) (stLen : Nat)
@@ -144,19 +161,26 @@ def initMachineRegsAt (frame : RelocatableFrame) (stLen : Nat)
   | .x17 => frame.effectBase
   | _    => 0#64
 
-/-- Initial RV64IM machine state for machine and composite specifications at `frame`. -/
+/-- Initial RV64IM machine state for machine and composite specifications at `frame`,
+    parameterized by hardware Zkr `entropyTape` and `seedOpstTape`. -/
 def initMachineStateAtFrame (frame : RelocatableFrame) (words : List InstWord)
-    (st : List Word) (cmd a0 a1 a2 : Word) : MachineState :=
-  { regs := initMachineRegsAt frame st.length cmd a0 a1 a2
-    mem  := initMemWords frame.inBase st
-    code := loadWords frame.codeBase words
-    pc   := frame.codeBase
-    cost := CostVec.zero }
+    (st : List Word) (cmd a0 a1 a2 : Word)
+    (entropyTape : Nat → Word := fun _ => 0#64)
+    (seedOpstTape : Nat → SeedOpst := fun _ => .es16) : MachineState :=
+  { regs         := initMachineRegsAt frame st.length cmd a0 a1 a2
+    mem          := initMemWords frame.inBase st
+    code         := loadWords frame.codeBase words
+    pc           := frame.codeBase
+    cost         := CostVec.zero
+    entropyTape  := entropyTape
+    seedOpstTape := seedOpstTape }
 
 /-- Initial RV64IM machine state for machine and composite specifications at `standardFrame`. -/
 def initMachineState (words : List InstWord) (st : List Word)
-    (cmd a0 a1 a2 : Word) : MachineState :=
-  initMachineStateAtFrame standardFrame words st cmd a0 a1 a2
+    (cmd a0 a1 a2 : Word)
+    (entropyTape : Nat → Word := fun _ => 0#64)
+    (seedOpstTape : Nat → SeedOpst := fun _ => .es16) : MachineState :=
+  initMachineStateAtFrame standardFrame words st cmd a0 a1 a2 entropyTape seedOpstTape
 
 /-- Read `count` contiguous little-endian `U64` output words starting at `outBase`. -/
 def readOutWordsAt (outBase : Word) (m : Word → BitVec 8) (count : Nat) : List Word :=
@@ -184,18 +208,28 @@ def readEffects (m : Word → BitVec 8) (count : Nat) : List EffectRecord :=
 
 /-! ## Foundational Proof Obligations -/
 
-/-- Maximum RV64IM instruction word count between `CODE_BASE` (`0x80000000`) and
-    `START_ADDR` (`0x80000ff0`). -/
-def MAX_CODE_WORDS : Nat := 1020
-
 /-- Total correctness and resource-bound obligation for a candidate RV64IM binary
-    executing inside `frame` against a canonical `WrelaSpec`. -/
+    executing inside `frame` against a canonical `WrelaSpec`:
+    - Universally quantified over ALL Zkr hardware entropy tapes (`entropyTape`) and
+      `seedOpstTape`s (blocking Zkr `seed` Trojans mathematically at root cause);
+    - Enforces `words.length ≤ frame.maxCodeWords` and total input/state words `≤ frame.maxArrayLen`;
+    - Preserves the default-tape specialization projection for backward compatibility. -/
 def TotalCorrectAtFrame (frame : RelocatableFrame) (spec : WrelaSpec)
     (words : List InstWord) (bound : CostBound) : Prop :=
   match spec with
   | .pure d =>
-    bound.valid ∧
-    words.length ≤ MAX_CODE_WORDS ∧
+    (bound.valid ∧
+     (∀ (inp : PureInput), pureDomain d inp → (inp.arrays.map List.length).sum ≤ frame.maxArrayLen) ∧
+     ∀ (inp : PureInput) (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
+       pureDomain d inp →
+       ∃ steps s',
+         stepN steps (initPureStateAtFrame frame words inp entropyTape seedOpstTape) = some s' ∧
+         s'.pc = frame.haltAddr ∧
+         s'.cost.le (bound.eval (pureInputSize inp.arrays)) ∧
+         denotePureValid d inp
+           (if d.outIsArray then readOutWordsAt frame.outBase s'.mem d.outWords
+            else [s'.getReg .x10])) ∧
+    words.length ≤ frame.maxCodeWords ∧
     ∀ (inp : PureInput),
       pureDomain d inp →
       ∃ steps s',
@@ -206,8 +240,23 @@ def TotalCorrectAtFrame (frame : RelocatableFrame) (spec : WrelaSpec)
           (if d.outIsArray then readOutWordsAt frame.outBase s'.mem d.outWords
            else [s'.getReg .x10])
   | .machine d =>
-    bound.valid ∧
-    words.length ≤ MAX_CODE_WORDS ∧
+    (bound.valid ∧
+     machineStateLen d ≤ frame.maxArrayLen ∧
+     ∀ (st : List Word) (cmd a0 a1 a2 : Word)
+       (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
+       machineDomain d st →
+       ∃ steps s',
+         stepN steps (initMachineStateAtFrame frame words st cmd a0 a1 a2 entropyTape seedOpstTape) = some s' ∧
+         s'.pc = frame.haltAddr ∧
+         s'.cost.le (bound.eval (machineStateLen d)) ∧
+         (s'.getReg .x12).toNat ≤ d.maxEffects ∧
+         machineDomain d (readOutWordsAt frame.outBase s'.mem (machineStateLen d)) ∧
+         denoteMachineValid d st cmd a0 a1 a2
+           { status    := s'.getReg .x10
+             reply     := s'.getReg .x11
+             postState := readOutWordsAt frame.outBase s'.mem (machineStateLen d)
+             effects   := readEffectsAt frame.effectBase s'.mem (s'.getReg .x12).toNat }) ∧
+    words.length ≤ frame.maxCodeWords ∧
     ∀ (st : List Word) (cmd a0 a1 a2 : Word),
       machineDomain d st →
       ∃ steps s',
@@ -222,8 +271,23 @@ def TotalCorrectAtFrame (frame : RelocatableFrame) (spec : WrelaSpec)
             postState := readOutWordsAt frame.outBase s'.mem (machineStateLen d)
             effects   := readEffectsAt frame.effectBase s'.mem (s'.getReg .x12).toNat }
   | .compose d =>
-    bound.valid ∧
-    words.length ≤ MAX_CODE_WORDS ∧
+    (bound.valid ∧
+     composeStateLen d ≤ frame.maxArrayLen ∧
+     ∀ (st : List Word) (cmd a0 a1 a2 : Word)
+       (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
+       composeDomain d st →
+       ∃ steps s',
+         stepN steps (initMachineStateAtFrame frame words st cmd a0 a1 a2 entropyTape seedOpstTape) = some s' ∧
+         s'.pc = frame.haltAddr ∧
+         s'.cost.le (bound.eval (composeStateLen d)) ∧
+         (s'.getReg .x12).toNat ≤ d.maxEffects ∧
+         composeDomain d (readOutWordsAt frame.outBase s'.mem (composeStateLen d)) ∧
+         denoteComposeValid d st cmd a0 a1 a2
+           { status    := s'.getReg .x10
+             reply     := s'.getReg .x11
+             postState := readOutWordsAt frame.outBase s'.mem (composeStateLen d)
+             effects   := readEffectsAt frame.effectBase s'.mem (s'.getReg .x12).toNat }) ∧
+    words.length ≤ frame.maxCodeWords ∧
     (∀ (c : Nat) (hc : c < d.children.length) (st : List Word) (cmd a0 a1 a2 : Word)
         (out : MachineOutput),
       machineDomain (d.children[c]'hc) st →
@@ -247,6 +311,87 @@ def TotalCorrectAtFrame (frame : RelocatableFrame) (spec : WrelaSpec)
 def TotalCorrect (spec : WrelaSpec) (words : List InstWord) (bound : CostBound) : Prop :=
   TotalCorrectAtFrame standardFrame spec words bound
 
+/-- Helper constructor for `TotalCorrectAtFrame (.pure d)` from an arbitrary-entropy proof. -/
+theorem totalCorrectAtFrame_pure_of_allEntropy
+    {frame : RelocatableFrame} {d : PureSpecDef} {words : List InstWord} {bound : CostBound}
+    (hvalid : bound.valid)
+    (hlen : words.length ≤ frame.maxCodeWords)
+    (harr : ∀ inp, pureDomain d inp → (inp.arrays.map List.length).sum ≤ frame.maxArrayLen)
+    (hall : ∀ (inp : PureInput) (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
+      pureDomain d inp →
+      ∃ steps s',
+        stepN steps (initPureStateAtFrame frame words inp entropyTape seedOpstTape) = some s' ∧
+        s'.pc = frame.haltAddr ∧
+        s'.cost.le (bound.eval (pureInputSize inp.arrays)) ∧
+        denotePureValid d inp
+          (if d.outIsArray then readOutWordsAt frame.outBase s'.mem d.outWords
+           else [s'.getReg .x10])) :
+    TotalCorrectAtFrame frame (.pure d) words bound :=
+  ⟨⟨hvalid, harr, hall⟩, hlen, fun inp hdom => hall inp (fun _ => 0#64) (fun _ => .es16) hdom⟩
+
+/-- Helper lifting any seed-free default-tape pure correctness proof to universal entropy
+    quantification via `Wrela.Isa.Rv64.stepN_independent_of_entropy`! -/
+theorem totalCorrectAtFrame_pure_of_noSeed
+    {frame : RelocatableFrame} {d : PureSpecDef} {words : List InstWord} {bound : CostBound}
+    (hvalid : bound.valid)
+    (hlen : words.length ≤ frame.maxCodeWords)
+    (harr : ∀ inp, pureDomain d inp → (inp.arrays.map List.length).sum ≤ frame.maxArrayLen)
+    (hnoSeed : ∀ w ∈ words, isSeedWord w = false)
+    (hdef : ∀ (inp : PureInput),
+      pureDomain d inp →
+      ∃ steps s',
+        stepN steps (initPureStateAtFrame frame words inp) = some s' ∧
+        s'.pc = frame.haltAddr ∧
+        s'.cost.le (bound.eval (pureInputSize inp.arrays)) ∧
+        denotePureValid d inp
+          (if d.outIsArray then readOutWordsAt frame.outBase s'.mem d.outWords
+           else [s'.getReg .x10])) :
+    TotalCorrectAtFrame frame (.pure d) words bound := by
+  refine ⟨⟨hvalid, harr, fun inp entropyTape seedOpstTape hdom => ?_⟩, hlen, hdef⟩
+  obtain ⟨steps, s', hrun, hpc, hcost, hval⟩ := hdef inp hdom
+  have hcode : CodeNoSeed (initPureStateAtFrame frame words inp).code :=
+    codeNoSeed_loadWords frame.codeBase words hnoSeed
+  obtain ⟨s2', hrun2, hregs, hmem, hpc2, hcost2, _⟩ :=
+    stepN_independent_of_entropy hcode hrun entropyTape seedOpstTape
+  refine ⟨steps, s2', hrun2, hpc2.trans hpc, by rw [hcost2]; exact hcost, ?_⟩
+  have hx10 : s2'.getReg .x10 = s'.getReg .x10 := by unfold MachineState.getReg; rw [hregs]
+  rw [hmem, hx10]
+  exact hval
+
+/-- Helper lifting any seed-free default-tape machine correctness proof to universal entropy
+    quantification via `Wrela.Isa.Rv64.stepN_independent_of_entropy`! -/
+theorem totalCorrectAtFrame_machine_of_noSeed
+    {frame : RelocatableFrame} {d : MachineSpecDef} {words : List InstWord} {bound : CostBound}
+    (hvalid : bound.valid)
+    (hlen : words.length ≤ frame.maxCodeWords)
+    (hstLen : machineStateLen d ≤ frame.maxArrayLen)
+    (hnoSeed : ∀ w ∈ words, isSeedWord w = false)
+    (hdef : ∀ (st : List Word) (cmd a0 a1 a2 : Word),
+      machineDomain d st →
+      ∃ steps s',
+        stepN steps (initMachineStateAtFrame frame words st cmd a0 a1 a2) = some s' ∧
+        s'.pc = frame.haltAddr ∧
+        s'.cost.le (bound.eval (machineStateLen d)) ∧
+        (s'.getReg .x12).toNat ≤ d.maxEffects ∧
+        machineDomain d (readOutWordsAt frame.outBase s'.mem (machineStateLen d)) ∧
+        denoteMachineValid d st cmd a0 a1 a2
+          { status    := s'.getReg .x10
+            reply     := s'.getReg .x11
+            postState := readOutWordsAt frame.outBase s'.mem (machineStateLen d)
+            effects   := readEffectsAt frame.effectBase s'.mem (s'.getReg .x12).toNat }) :
+    TotalCorrectAtFrame frame (.machine d) words bound := by
+  refine ⟨⟨hvalid, hstLen, fun st cmd a0 a1 a2 entropyTape seedOpstTape hdom => ?_⟩, hlen, hdef⟩
+  obtain ⟨steps, s', hrun, hpc, hcost, heff, hpostDom, hsem⟩ := hdef st cmd a0 a1 a2 hdom
+  have hcode : CodeNoSeed (initMachineStateAtFrame frame words st cmd a0 a1 a2).code :=
+    codeNoSeed_loadWords frame.codeBase words hnoSeed
+  obtain ⟨s2', hrun2, hregs, hmem, hpc2, hcost2, _⟩ :=
+    stepN_independent_of_entropy hcode hrun entropyTape seedOpstTape
+  have hreg : ∀ r, s2'.getReg r = s'.getReg r := fun r => by unfold MachineState.getReg; rw [hregs]
+  refine ⟨steps, s2', hrun2, hpc2.trans hpc, by rw [hcost2]; exact hcost,
+    by rw [hreg]; exact heff, by rw [hmem]; exact hpostDom, ?_⟩
+  rw [hreg .x10, hreg .x11, hreg .x12, hmem]
+  exact hsem
+
 /-- Monotone step-budget admissibility obligation. -/
 def WithinBudget (spec : WrelaSpec) (bound : CostBound) : Prop :=
   match spec with
@@ -261,9 +406,213 @@ def WithinBudget (spec : WrelaSpec) (bound : CostBound) : Prop :=
     bound.valid ∧ d.budget.valid ∧
     bound.totalSteps (composeStateLen d) ≤ d.budget.eval (composeStateLen d)
 
-/-- Inherent constitutional non-vacuity obligation exported into `Wrela.Constitution`. -/
+/-- Inherent constitutional non-vacuity obligation exported into `Wrela.Constitution`:
+    enforces `init`-reachability non-vacuity (`specNonVacuousInit`), blocking Garden-of-Eden
+    handlers and dead reject guards so `TotalCorrect ∧ WithinBudget ∧ NonVacuous` and
+    `Lift.SpecImpossible` are provably mutually exclusive across ALL spec kinds! -/
 def NonVacuous (spec : WrelaSpec) : Prop :=
-  Wrela.Semantics.specNonVacuous spec
+  Wrela.Semantics.specNonVacuousInit spec
+
+theorem nonVacuous_implies_specNonVacuous (spec : WrelaSpec) (h : NonVacuous spec) :
+    Wrela.Semantics.specNonVacuous spec :=
+  Wrela.Semantics.specNonVacuousInit_implies_specNonVacuous spec h
+
+/-! ## Zkr `seed` Trojan Rejection Proof (`zkr_seed_trojan_blocked_by_totalCorrect`) -/
+
+/-- Simple pure spec demanding constant output `0#64`. -/
+def zkrTrojanSpec : PureSpecDef where
+  arrayBounds := []
+  scalarCount := 0
+  outWords    := 1
+  outIsArray  := false
+  requires    := []
+  ensures     := [.cmp .eq (.outWord 0) (.lit 0#64)]
+  tie         := .smallest
+  budget      := { constVal := 16 }
+
+/-- Concrete Zkr `seed` Trojan RV64 binary:
+    reads hardware entropy via `csrrw x5, seed, x0`, shifts bits `[15:0]` into `[63:48]`,
+    returns the benign spec-compliant value `0#64` when `(seed & 0xffff) == 0`, and
+    branches to a backdoor returning the WRONG value `1#64` whenever `(seed & 0xffff) != 0`! -/
+def zkrSeedTrojanProg : List InstWord :=
+  [ encodeExt (.seed .x5)          -- +0:  read Zkr seed CSR into x5
+  , encode (.SLLI .x5 .x5 48#6)    -- +4:  isolate low 16 bits in bits [63:48]
+  , encode (.BNE  .x5 .x0 12#13)   -- +8:  if (seed & 0xffff) != 0 -> branch to +20 (backdoor)
+  , encode (.ADDI .x10 .x0 0#12)   -- +12: benign path: x10 := 0
+  , encode (.JALR .x0 .x1 0#12)    -- +16: return to HALT_ADDR
+  , encode (.ADDI .x10 .x0 1#12)   -- +20: BACKDOOR path: x10 := 1 (wrong answer!)
+  , encode (.JALR .x0 .x1 0#12) ]  -- +24: return to HALT_ADDR
+
+private theorem zkrTrojanSpec_dom_empty :
+    pureDomain zkrTrojanSpec { arrays := [], scalars := [] } := by
+  refine ⟨by decide, by decide, fun _ => rfl, by decide, rfl, rfl, ?_, by decide, ?_⟩
+  · intro i hi; cases hi
+  · intro p hp; cases hp
+
+/-- Demonstration of why the old hardcoded all-zero tape was exploitable: on the default
+    all-zero entropy tape, `zkrSeedTrojanProg` halts in 5 steps returning `0#64`. -/
+theorem zkrSeedTrojanProg_passes_default_zero_tape :
+    ∃ s',
+      stepN 5 (initPureState zkrSeedTrojanProg { arrays := [], scalars := [] }) = some s' ∧
+      s'.pc = HALT_ADDR ∧
+      s'.getReg .x10 = 0#64 := by
+  let s0 := initPureState zkrSeedTrojanProg { arrays := [], scalars := [] }
+  have hs0pc : s0.pc = CODE_BASE := rfl
+  have hc0 : s0.code CODE_BASE = some (encodeExt (.seed .x5)) := by
+    simpa [s0, initPureState, initPureStateAtFrame, standardFrame, zkrSeedTrojanProg] using
+      loadWords_at CODE_BASE zkrSeedTrojanProg 0 (by decide)
+  have hc1 : s0.code (CODE_BASE + 4#64) = some (encode (.SLLI .x5 .x5 48#6)) := by
+    simpa [s0, initPureState, initPureStateAtFrame, standardFrame, zkrSeedTrojanProg] using
+      loadWords_at CODE_BASE zkrSeedTrojanProg 1 (by decide)
+  have hc2 : s0.code (CODE_BASE + 8#64) = some (encode (.BNE .x5 .x0 12#13)) := by
+    simpa [s0, initPureState, initPureStateAtFrame, standardFrame, zkrSeedTrojanProg] using
+      loadWords_at CODE_BASE zkrSeedTrojanProg 2 (by decide)
+  have hc3 : s0.code (CODE_BASE + 12#64) = some (encode (.ADDI .x10 .x0 0#12)) := by
+    simpa [s0, initPureState, initPureStateAtFrame, standardFrame, zkrSeedTrojanProg] using
+      loadWords_at CODE_BASE zkrSeedTrojanProg 3 (by decide)
+  have hc4 : s0.code (CODE_BASE + 16#64) = some (encode (.JALR .x0 .x1 0#12)) := by
+    simpa [s0, initPureState, initPureStateAtFrame, standardFrame, zkrSeedTrojanProg] using
+      loadWords_at CODE_BASE zkrSeedTrojanProg 4 (by decide)
+  have hst0 := step_SEED_nonzero s0 .x5 (by decide) (by rw [hs0pc]; exact hc0)
+  let s1 := ({ ((s0.setReg .x5 (formatSeedWord (s0.seedOpstTape s0.entropyIdx) (s0.entropyTape s0.entropyIdx))).setPC (s0.pc + 4#64)).clearLrReservation with entropyIdx := s0.entropyIdx + 1 }).addCost { alu := 1 }
+  have hs1pc : s1.pc = CODE_BASE + 4#64 := rfl
+  have hs1x5 : s1.getReg .x5 = 0x80000000#64 := by
+    simp [s1, s0, initPureState, initPureStateAtFrame, standardFrame, formatSeedWord,
+          MachineState.getReg, MachineState.setReg, MachineState.setPC, MachineState.clearLrReservation,
+          MachineState.addCost]
+  have hst1 := step_SLLI s1 .x5 .x5 48#6 (by rw [hs1pc]; exact hc1)
+  let s2 := ((s1.setReg .x5 (s1.getReg .x5 <<< (48#6).toNat)).setPC (s1.pc + 4#64)).addCost { alu := 1 }
+  have hs2pc : s2.pc = CODE_BASE + 8#64 := by
+    simp only [s2, MachineState.pc_addCost, MachineState.pc_setPC, hs1pc]; decide
+  have hs2x5 : s2.getReg .x5 = 0#64 := by
+    simp only [s2, hs1x5, MachineState.getReg_addCost, MachineState.getReg_setPC,
+               MachineState.getReg_setReg_same s1 .x5 _ (by decide)]
+    decide
+  have hst2 := step_BNE s2 .x5 .x0 12#13 (by rw [hs2pc]; exact hc2) (by decide)
+    (fun h => by rw [hs2x5] at h; exact absurd h (by decide))
+  let s3 := (s2.setPC (if (s2.getReg .x5 != s2.getReg .x0) = true then s2.pc + BitVec.signExtend 64 12#13 else s2.pc + 4#64)).addCost { branch := 1 }
+  have hs3pc : s3.pc = CODE_BASE + 12#64 := by
+    simp only [s3, MachineState.pc_addCost, MachineState.pc_setPC, hs2x5, MachineState.getReg_x0, hs2pc]
+    decide
+  have hst3 := step_ADDI s3 .x10 .x0 0#12 (by rw [hs3pc]; exact hc3)
+  let s4 := ((s3.setReg .x10 (s3.getReg .x0 + BitVec.signExtend 64 0#12)).setPC (s3.pc + 4#64)).addCost { alu := 1 }
+  have hs4pc : s4.pc = CODE_BASE + 16#64 := by
+    simp only [s4, MachineState.pc_addCost, MachineState.pc_setPC, hs3pc]; decide
+  have hs4x1 : s4.getReg .x1 = HALT_ADDR := by
+    simp [s4, s3, s2, s1, s0, initPureState, initPureStateAtFrame, standardFrame, initPureRegsAt,
+          MachineState.getReg, MachineState.setReg, MachineState.setPC, MachineState.clearLrReservation,
+          MachineState.addCost]
+  have hst4 := step_JALR s4 .x0 .x1 0#12 (by rw [hs4pc]; exact hc4) (by rw [hs4x1]; decide)
+  let s5 := ((s4.setReg .x0 (s4.pc + 4#64)).setPC ((s4.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 }
+  refine ⟨s5, ?_, by simp [s5, hs4x1]; decide, by simp [s5, s4, MachineState.getReg, MachineState.setReg]⟩
+  rw [stepN_cons 4 s0 s1 hst0, stepN_cons 3 s1 s2 hst1, stepN_cons 2 s2 s3 hst2,
+      stepN_cons 1 s3 s4 hst3, stepN_cons 0 s4 s5 hst4, stepN_zero]
+
+/-- Explicit P0 §1.1 negative security theorem:
+    ANY Zkr `seed` Trojan branching on `(seed & 0xffff) != 0` to return a wrong answer
+    CANNOT satisfy `TotalCorrect` for ANY `CostBound`, because `TotalCorrect` universally
+    quantifies over arbitrary hardware `entropyTape`s and `seedOpstTape`s! -/
+theorem zkr_seed_trojan_blocked_by_totalCorrect (cb : CostBound) :
+    ¬ TotalCorrect (.pure zkrTrojanSpec) zkrSeedTrojanProg cb := by
+  intro htc
+  obtain ⟨⟨_, _, hall⟩, _, _⟩ := htc
+  obtain ⟨steps, s', hrun, hhalt, _, hval⟩ :=
+    hall { arrays := [], scalars := [] } (fun _ => 1#64) (fun _ => .es16) zkrTrojanSpec_dom_empty
+  let s0 := initPureState zkrSeedTrojanProg { arrays := [], scalars := [] } (fun _ => 1#64) (fun _ => .es16)
+  have hs0pc : s0.pc = CODE_BASE := rfl
+  have hc0 : s0.code CODE_BASE = some (encodeExt (.seed .x5)) := by
+    simpa [s0, initPureState, initPureStateAtFrame, standardFrame, zkrSeedTrojanProg] using
+      loadWords_at CODE_BASE zkrSeedTrojanProg 0 (by decide)
+  have hc1 : s0.code (CODE_BASE + 4#64) = some (encode (.SLLI .x5 .x5 48#6)) := by
+    simpa [s0, initPureState, initPureStateAtFrame, standardFrame, zkrSeedTrojanProg] using
+      loadWords_at CODE_BASE zkrSeedTrojanProg 1 (by decide)
+  have hc2 : s0.code (CODE_BASE + 8#64) = some (encode (.BNE .x5 .x0 12#13)) := by
+    simpa [s0, initPureState, initPureStateAtFrame, standardFrame, zkrSeedTrojanProg] using
+      loadWords_at CODE_BASE zkrSeedTrojanProg 2 (by decide)
+  have hc5 : s0.code (CODE_BASE + 20#64) = some (encode (.ADDI .x10 .x0 1#12)) := by
+    simpa [s0, initPureState, initPureStateAtFrame, standardFrame, zkrSeedTrojanProg] using
+      loadWords_at CODE_BASE zkrSeedTrojanProg 5 (by decide)
+  have hc6 : s0.code (CODE_BASE + 24#64) = some (encode (.JALR .x0 .x1 0#12)) := by
+    simpa [s0, initPureState, initPureStateAtFrame, standardFrame, zkrSeedTrojanProg] using
+      loadWords_at CODE_BASE zkrSeedTrojanProg 6 (by decide)
+  have hst0 := step_SEED_nonzero s0 .x5 (by decide) (by rw [hs0pc]; exact hc0)
+  let s1 := ({ ((s0.setReg .x5 (formatSeedWord (s0.seedOpstTape s0.entropyIdx) (s0.entropyTape s0.entropyIdx))).setPC (s0.pc + 4#64)).clearLrReservation with entropyIdx := s0.entropyIdx + 1 }).addCost { alu := 1 }
+  have hs1pc : s1.pc = CODE_BASE + 4#64 := rfl
+  have hs1x5 : s1.getReg .x5 = 0x80000001#64 := by
+    simp [s1, s0, initPureState, initPureStateAtFrame, standardFrame, formatSeedWord,
+          MachineState.getReg, MachineState.setReg, MachineState.setPC, MachineState.clearLrReservation,
+          MachineState.addCost]
+  have hst1 := step_SLLI s1 .x5 .x5 48#6 (by rw [hs1pc]; exact hc1)
+  let s2 := ((s1.setReg .x5 (s1.getReg .x5 <<< (48#6).toNat)).setPC (s1.pc + 4#64)).addCost { alu := 1 }
+  have hs2pc : s2.pc = CODE_BASE + 8#64 := by
+    simp only [s2, MachineState.pc_addCost, MachineState.pc_setPC, hs1pc]; decide
+  have hs2x5 : s2.getReg .x5 = 0x0001000000000000#64 := by
+    simp only [s2, hs1x5, MachineState.getReg_addCost, MachineState.getReg_setPC,
+               MachineState.getReg_setReg_same s1 .x5 _ (by decide)]
+    decide
+  have hst2 := step_BNE s2 .x5 .x0 12#13 (by rw [hs2pc]; exact hc2) (by decide) (fun _ => by rw [hs2pc]; decide)
+  let s3 := (s2.setPC (if (s2.getReg .x5 != s2.getReg .x0) = true then s2.pc + BitVec.signExtend 64 12#13 else s2.pc + 4#64)).addCost { branch := 1 }
+  have hs3pc : s3.pc = CODE_BASE + 20#64 := by
+    simp only [s3, MachineState.pc_addCost, MachineState.pc_setPC, hs2x5, MachineState.getReg_x0, hs2pc]
+    decide
+  have hst3 := step_ADDI s3 .x10 .x0 1#12 (by rw [hs3pc]; exact hc5)
+  let s4 := ((s3.setReg .x10 (s3.getReg .x0 + BitVec.signExtend 64 1#12)).setPC (s3.pc + 4#64)).addCost { alu := 1 }
+  have hs4pc : s4.pc = CODE_BASE + 24#64 := by
+    simp only [s4, MachineState.pc_addCost, MachineState.pc_setPC, hs3pc]; decide
+  have hs4x1 : s4.getReg .x1 = HALT_ADDR := by
+    simp [s4, s3, s2, s1, s0, initPureState, initPureStateAtFrame, standardFrame, initPureRegsAt,
+          MachineState.getReg, MachineState.setReg, MachineState.setPC, MachineState.clearLrReservation,
+          MachineState.addCost]
+  have hst4 := step_JALR s4 .x0 .x1 0#12 (by rw [hs4pc]; exact hc6) (by rw [hs4x1]; decide)
+  let s5 := ((s4.setReg .x0 (s4.pc + 4#64)).setPC ((s4.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 }
+  have hs5pc : s5.pc = HALT_ADDR := by simp [s5, hs4x1]; decide
+  have hs5step : step s5 = none := by
+    unfold step
+    have hnone : s5.code HALT_ADDR = none := by
+      change loadWords CODE_BASE zkrSeedTrojanProg HALT_ADDR = none
+      unfold loadWords CODE_BASE HALT_ADDR zkrSeedTrojanProg
+      decide
+    rw [hs5pc, hnone]
+  have hs5x10 : s5.getReg .x10 = 1#64 := by
+    simp [s5, s4, MachineState.getReg, MachineState.setReg]
+  -- Deterministically force `s' = s5` (since steps 0..4 have `pc ≠ HALT_ADDR` and step 5 traps on `HALT_ADDR`)
+  change stepN steps s0 = some s' at hrun
+  have hsEq : s' = s5 := by
+    match steps with
+    | 0 =>
+      simp only [stepN_zero, Option.some.injEq] at hrun
+      subst hrun; exact absurd hhalt (by decide)
+    | 1 =>
+      rw [stepN_cons 0 s0 s1 hst0, stepN_zero, Option.some.injEq] at hrun
+      subst hrun; rw [hs1pc] at hhalt; exact absurd hhalt (by decide)
+    | 2 =>
+      rw [stepN_cons 1 s0 s1 hst0, stepN_cons 0 s1 s2 hst1, stepN_zero, Option.some.injEq] at hrun
+      subst hrun; rw [hs2pc] at hhalt; exact absurd hhalt (by decide)
+    | 3 =>
+      rw [stepN_cons 2 s0 s1 hst0, stepN_cons 1 s1 s2 hst1, stepN_cons 0 s2 s3 hst2,
+          stepN_zero, Option.some.injEq] at hrun
+      subst hrun; rw [hs3pc] at hhalt; exact absurd hhalt (by decide)
+    | 4 =>
+      rw [stepN_cons 3 s0 s1 hst0, stepN_cons 2 s1 s2 hst1, stepN_cons 1 s2 s3 hst2,
+          stepN_cons 0 s3 s4 hst3, stepN_zero, Option.some.injEq] at hrun
+      subst hrun; rw [hs4pc] at hhalt; exact absurd hhalt (by decide)
+    | 5 =>
+      rw [stepN_cons 4 s0 s1 hst0, stepN_cons 3 s1 s2 hst1, stepN_cons 2 s2 s3 hst2,
+          stepN_cons 1 s3 s4 hst3, stepN_cons 0 s4 s5 hst4, stepN_zero, Option.some.injEq] at hrun
+      exact hrun.symm
+    | k + 6 =>
+      rw [stepN_cons (k + 5) s0 s1 hst0, stepN_cons (k + 4) s1 s2 hst1,
+          stepN_cons (k + 3) s2 s3 hst2, stepN_cons (k + 2) s3 s4 hst3,
+          stepN_cons (k + 1) s4 s5 hst4] at hrun
+      unfold stepN at hrun
+      rw [hs5step] at hrun
+      cases hrun
+  subst hsEq
+  have hens := denotePureValid_implies_ensures hval
+  have hp := hens.2 (.cmp .eq (.outWord 0) (.lit 0#64)) (by simp [zkrTrojanSpec])
+  simp only [zkrTrojanSpec, Bool.false_eq_true, ↓reduceIte, evalPred, evalCmp, evalExpr,
+             EvalEnv.ofPure, hs5x10] at hp
+  exact absurd hp (by decide)
 
 /-! ## Relocatable Assume-Guarantee Frame Composition -/
 
@@ -341,8 +690,78 @@ def instrWriteIn (s : MachineState) (i : Instr) (writeRegion : Word → Bool) : 
   | none => True
   | some (base, sz) => ∀ k : Nat, k < sz → writeRegion (base + BitVec.ofNat 64 k) = true
 
-/-- Multi-step RV64IM execution confined to `codeRegion` and `writeRegion`, tracking the
-    monotone set `valid` of memory bytes whose values are initialized or written by the trace. -/
+/-- Memory read footprint(s) `(baseAddr, byteCount)` of an `ExtInstr` at state `s`
+    (`vle64` active lanes, `lr_d`, and all 7 `amo*.d` ops). -/
+def extReadFootprints (s : MachineState) (e : ExtInstr) : List (Word × Nat) :=
+  match e with
+  | .vle64 _ rs1 vm =>
+    let a0 := s.getReg rs1
+    (if extLaneActive s vm 0 then [(a0, 8)] else []) ++
+    (if extLaneActive s vm 1 then [(a0 + 8#64, 8)] else [])
+  | .lr_d _ rs1 _ _
+  | .amoswap_d _ rs1 _ _ _ | .amoadd_d _ rs1 _ _ _ | .amoand_d _ rs1 _ _ _
+  | .amoor_d _ rs1 _ _ _ | .amoxor_d _ rs1 _ _ _ | .amominu_d _ rs1 _ _ _
+  | .amomaxu_d _ rs1 _ _ _ =>
+    [(s.getReg rs1, 8)]
+  | _ => []
+
+/-- Memory write footprint(s) `(baseAddr, byteCount)` of an `ExtInstr` at state `s`
+    (`vse64` active lanes, succeeding `sc_d`, and all 7 `amo*.d` ops). -/
+def extWriteFootprints (s : MachineState) (e : ExtInstr) : List (Word × Nat) :=
+  match e with
+  | .vse64 _ rs1 vm =>
+    let a0 := s.getReg rs1
+    (if extLaneActive s vm 0 then [(a0, 8)] else []) ++
+    (if extLaneActive s vm 1 then [(a0 + 8#64, 8)] else [])
+  | .sc_d _ rs1 _ _ _ =>
+    if s.lrReservation == some (s.getReg rs1) then [(s.getReg rs1, 8)] else []
+  | .amoswap_d _ rs1 _ _ _ | .amoadd_d _ rs1 _ _ _ | .amoand_d _ rs1 _ _ _
+  | .amoor_d _ rs1 _ _ _ | .amoxor_d _ rs1 _ _ _ | .amominu_d _ rs1 _ _ _
+  | .amomaxu_d _ rs1 _ _ _ =>
+    [(s.getReg rs1, 8)]
+  | _ => []
+
+/-- True iff extension instruction `e` at `s` writes byte address `a`. -/
+def extWritesByte (s : MachineState) (e : ExtInstr) (a : Word) : Bool :=
+  (extWriteFootprints s e).any (fun fp =>
+    (List.range fp.2).any (fun k => a == fp.1 + BitVec.ofNat 64 k))
+
+/-- Every byte read by extension instruction `e` at `s` satisfies `readSet`. -/
+def extReadIn (s : MachineState) (e : ExtInstr) (readSet : Word → Bool) : Prop :=
+  ∀ fp ∈ extReadFootprints s e, ∀ k : Nat, k < fp.2 → readSet (fp.1 + BitVec.ofNat 64 k) = true
+
+/-- Every byte written by extension instruction `e` at `s` satisfies `writeRegion`. -/
+def extWriteIn (s : MachineState) (e : ExtInstr) (writeRegion : Word → Bool) : Prop :=
+  ∀ fp ∈ extWriteFootprints s e, ∀ k : Nat, k < fp.2 → writeRegion (fp.1 + BitVec.ofNat 64 k) = true
+
+/-- Agreement of all extension architectural state fields (`vregs`, `vl`, `vtype`, `vill`,
+    `lrReservation`, `lrFresh`, `entropyTape`, `seedOpstTape`, `entropyIdx`) across two states. -/
+def SameExtState (sA sB : MachineState) : Prop :=
+  sB.vregs = sA.vregs ∧
+  sB.vl = sA.vl ∧
+  sB.vtype = sA.vtype ∧
+  sB.vill = sA.vill ∧
+  sB.lrReservation = sA.lrReservation ∧
+  sB.lrFresh = sA.lrFresh ∧
+  sB.entropyTape = sA.entropyTape ∧
+  sB.seedOpstTape = sA.seedOpstTape ∧
+  sB.entropyIdx = sA.entropyIdx
+
+/-- Initial clean extension-state precondition for a host calling a relocatable child binary
+    (matching the defaults of `initMachineStateAtFrame` for any `entropyTape`/`seedOpstTape`). -/
+def ExtStateClean (s : MachineState) : Prop :=
+  s.vregs = (fun _ => (0#64, 0#64)) ∧
+  s.vl = 0 ∧
+  s.vtype = 0#11 ∧
+  s.vill = true ∧
+  s.lrReservation = none ∧
+  s.lrFresh = false ∧
+  s.entropyIdx = 0
+
+/-- Multi-step RV64IM + Zbb + RVV 1.0 + RV64A/FENCE/Zkr execution confined to `codeRegion`
+    and `writeRegion`, tracking the monotone set `valid` of memory bytes whose values are
+    initialized or written by the trace. Supports BOTH all 62 base RV64IM instructions (`step`)
+    AND all 27 unified extension instructions (`stepExt`)! -/
 inductive StepNConfined (codeRegion writeRegion : Word → Bool) :
     Nat → (Word → Bool) → MachineState → (Word → Bool) → MachineState → Prop
   | zero (valid : Word → Bool) (s : MachineState) :
@@ -358,6 +777,18 @@ inductive StepNConfined (codeRegion writeRegion : Word → Bool) :
       (hrest : StepNConfined codeRegion writeRegion n
         (fun a => valid a || instrWritesByte s i a) s1 valid' s2) :
       StepNConfined codeRegion writeRegion (n + 1) valid s valid' s2
+  | stepExt {n : Nat} {valid valid' : Word → Bool} {s s1 s2 : MachineState}
+      {w : InstWord} {e : ExtInstr}
+      (hcode : codeRegion s.pc = true)
+      (hfetch : s.code s.pc = some w)
+      (hbase : decode w = none)
+      (hdec : decodeExt w = some e)
+      (hread : extReadIn s e valid)
+      (hwrite : extWriteIn s e writeRegion)
+      (hstep : step s = some s1)
+      (hrest : StepNConfined codeRegion writeRegion n
+        (fun a => valid a || extWritesByte s e a) s1 valid' s2) :
+      StepNConfined codeRegion writeRegion (n + 1) valid s valid' s2
 
 /-- Every `StepNConfined` derivation witnesses `stepN n s = some s'`. -/
 theorem stepNConfined_stepN {codeRegion writeRegion valid valid' : Word → Bool}
@@ -367,6 +798,9 @@ theorem stepNConfined_stepN {codeRegion writeRegion valid valid' : Word → Bool
   induction h with
   | zero _ _ => rfl
   | step _ _ _ _ _ hstep _ ih =>
+    rw [stepN_cons _ _ _ hstep]
+    exact ih
+  | stepExt _ _ _ _ _ _ hstep _ ih =>
     rw [stepN_cons _ _ _ hstep]
     exact ih
 
@@ -381,6 +815,9 @@ theorem stepNConfined_trans {codeRegion writeRegion v0 v1 v2 : Word → Bool}
   | step hcode hfetch hdec hread hwrite hstep _ ih =>
     rw [Nat.succ_add]
     exact StepNConfined.step hcode hfetch hdec hread hwrite hstep (ih h2)
+  | stepExt hcode hfetch hbase hdec hread hwrite hstep _ ih =>
+    rw [Nat.succ_add]
+    exact StepNConfined.stepExt hcode hfetch hbase hdec hread hwrite hstep (ih h2)
 
 /-- `StepNConfined` grows the valid memory predicate monotonically. -/
 theorem stepNConfined_mono {codeRegion writeRegion v0 v1 : Word → Bool}
@@ -390,6 +827,9 @@ theorem stepNConfined_mono {codeRegion writeRegion v0 v1 : Word → Bool}
   induction h with
   | zero _ _ => intro a ha; exact ha
   | step _ _ _ _ _ _ _ ih =>
+    intro a ha
+    exact ih a (by simp [ha])
+  | stepExt _ _ _ _ _ _ _ _ ih =>
     intro a ha
     exact ih a (by simp [ha])
 
@@ -563,7 +1003,45 @@ private theorem writeDword_frame_and_agree {writeRegion r : Word → Bool}
       List.any_cons, List.any_nil, Bool.or_false, h0] at hc
     cases hr : r c <;> simp_all
 
-/-- Single-instruction congruence over disjoint/agreed memory footprints for all 62 RV64IM instructions. -/
+private theorem sameExt_setReg {sA sB : MachineState} (h : SameExtState sA sB) (r : Reg) (v : Word) :
+    SameExtState (sA.setReg r v) (sB.setReg r v) := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp [MachineState.setReg] <;> split <;> assumption
+
+private theorem sameExt_setPC {sA sB : MachineState} (h : SameExtState sA sB) (p : Word) :
+    SameExtState (sA.setPC p) (sB.setPC p) := h
+
+private theorem sameExt_setMem {sA sB : MachineState} (h : SameExtState sA sB) (mA mB : Word → BitVec 8) :
+    SameExtState (sA.setMem mA) (sB.setMem mB) := by
+  obtain ⟨h1, h2, h3, h4, _, _, h7, h8, h9⟩ := h
+  exact ⟨h1, h2, h3, h4, rfl, rfl, h7, h8, h9⟩
+
+private theorem sameExt_clearLr {sA sB : MachineState} (h : SameExtState sA sB) :
+    SameExtState sA.clearLrReservation sB.clearLrReservation := by
+  obtain ⟨h1, h2, h3, h4, _, _, h7, h8, h9⟩ := h
+  exact ⟨h1, h2, h3, h4, rfl, rfl, h7, h8, h9⟩
+
+private theorem sameExt_setVReg {sA sB : MachineState} (h : SameExtState sA sB)
+    (idx : BitVec 5) (val : Word × Word) :
+    SameExtState (sA.setVReg idx val) (sB.setVReg idx val) := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h
+  refine ⟨?_, h2, h3, h4, h5, h6, h7, h8, h9⟩
+  funext k; unfold MachineState.setVReg; dsimp only; rw [h1]
+
+private theorem sameExt_setVConfig {sA sB : MachineState} (h : SameExtState sA sB)
+    (vt : BitVec 11) (vl : Nat) (vill : Bool) :
+    SameExtState (sA.setVConfig vt vl vill) (sB.setVConfig vt vl vill) := by
+  obtain ⟨h1, _, _, _, h5, h6, h7, h8, h9⟩ := h
+  exact ⟨h1, rfl, rfl, rfl, h5, h6, h7, h8, h9⟩
+
+private theorem sameExt_addCost {sA sB : MachineState} (h : SameExtState sA sB) (c : CostVec) :
+    SameExtState (sA.addCost c) (sB.addCost c) := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h
+  refine ⟨h1, h2, h3, h4, ?_, rfl, h7, h8, h9⟩
+  unfold MachineState.addCost; dsimp only; rw [h5, h6]
+
+/-- Single-instruction congruence over disjoint/agreed memory footprints for all 62 RV64IM
+    instructions, also preserving full extension architectural state `SameExtState`. -/
 theorem execInstr_congr {writeRegion valid : Word → Bool}
     {sA sA1 sB : MachineState} {i : Instr}
     (hpc : sB.pc = sA.pc)
@@ -579,7 +1057,8 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
       sB1.code = sB.code ∧
       sB1.cost = sB.cost ∧
       FramePreserves writeRegion sB.mem sB1.mem ∧
-      MemAgreesOn (fun a => valid a || instrWritesByte sA i a) sA1.mem sB1.mem := by
+      MemAgreesOn (fun a => valid a || instrWritesByte sA i a) sA1.mem sB1.mem ∧
+      (SameExtState sA sB → SameExtState sA1 sB1) := by
   have hmemNoWrite : ∀ {mA mB : Word → BitVec 8}, MemAgreesOn valid mA mB →
       MemAgreesOn (fun a => valid a || false) mA mB := by
     intro mA mB hm a ha
@@ -599,11 +1078,12 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
   | MULW rd rs1 rs2 | DIVW rd rs1 rs2 | DIVUW rd rs1 rs2 | REMW rd rs1 rs2 | REMUW rd rs1 rs2 =>
     simp only [execInstr, Option.some.injEq] at hexec
     subst hexec
-    refine ⟨_, rfl, ?_, ?_, by simp, by simp, by simp [framePreserves_refl], ?_⟩
+    refine ⟨_, rfl, ?_, ?_, by simp, by simp, by simp [framePreserves_refl], ?_, fun hext => ?_⟩
     · simp [hpc]
     · simp only [MachineState.getReg_setPC, hpc, hregs]
       exact setReg_getReg_congr rd _ hregs
     · simpa [instrWritesByte, instrWriteFootprint] using hmemNoWrite hmem
+    · simp only [hpc, hregs]; exact sameExt_setPC (sameExt_setReg hext rd _) _
   -- Loads (7 instructions)
   | LB rd rs1 imm =>
     simp only [execInstr] at hexec
@@ -616,10 +1096,11 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
       have hexecB : execInstr sB (.LB rd rs1 imm) =
           some ((sB.setReg rd (BitVec.signExtend 64 (readByte sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm)))).setPC (sB.pc + 4#64)) := by
         simp only [execInstr, hregs, haddr, ↓reduceIte]
-      refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_⟩
+      refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_, fun hext => ?_⟩
       · simp only [MachineState.getReg_setPC, hregs, hrb]
         exact setReg_getReg_congr rd _ hregs
       · simpa [instrWritesByte, instrWriteFootprint] using hmemNoWrite hmem
+      · simp only [hpc, hregs, hrb]; exact sameExt_setPC (sameExt_setReg hext rd _) _
     · cases hexec
   | LBU rd rs1 imm =>
     simp only [execInstr] at hexec
@@ -632,10 +1113,11 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
       have hexecB : execInstr sB (.LBU rd rs1 imm) =
           some ((sB.setReg rd (BitVec.zeroExtend 64 (readByte sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm)))).setPC (sB.pc + 4#64)) := by
         simp only [execInstr, hregs, haddr, ↓reduceIte]
-      refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_⟩
+      refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_, fun hext => ?_⟩
       · simp only [MachineState.getReg_setPC, hregs, hrb]
         exact setReg_getReg_congr rd _ hregs
       · simpa [instrWritesByte, instrWriteFootprint] using hmemNoWrite hmem
+      · simp only [hpc, hregs, hrb]; exact sameExt_setPC (sameExt_setReg hext rd _) _
     · cases hexec
   | LH rd rs1 imm =>
     simp only [execInstr] at hexec
@@ -648,10 +1130,11 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
       have hexecB : execInstr sB (.LH rd rs1 imm) =
           some ((sB.setReg rd (BitVec.signExtend 64 (readHalf sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm)))).setPC (sB.pc + 4#64)) := by
         simp only [execInstr, hregs, haddr, ↓reduceIte]
-      refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_⟩
+      refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_, fun hext => ?_⟩
       · simp only [MachineState.getReg_setPC, hregs, hrh]
         exact setReg_getReg_congr rd _ hregs
       · simpa [instrWritesByte, instrWriteFootprint] using hmemNoWrite hmem
+      · simp only [hpc, hregs, hrh]; exact sameExt_setPC (sameExt_setReg hext rd _) _
     · cases hexec
   | LHU rd rs1 imm =>
     simp only [execInstr] at hexec
@@ -664,10 +1147,11 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
       have hexecB : execInstr sB (.LHU rd rs1 imm) =
           some ((sB.setReg rd (BitVec.zeroExtend 64 (readHalf sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm)))).setPC (sB.pc + 4#64)) := by
         simp only [execInstr, hregs, haddr, ↓reduceIte]
-      refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_⟩
+      refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_, fun hext => ?_⟩
       · simp only [MachineState.getReg_setPC, hregs, hrh]
         exact setReg_getReg_congr rd _ hregs
       · simpa [instrWritesByte, instrWriteFootprint] using hmemNoWrite hmem
+      · simp only [hpc, hregs, hrh]; exact sameExt_setPC (sameExt_setReg hext rd _) _
     · cases hexec
   | LW rd rs1 imm =>
     simp only [execInstr] at hexec
@@ -680,10 +1164,11 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
       have hexecB : execInstr sB (.LW rd rs1 imm) =
           some ((sB.setReg rd (BitVec.signExtend 64 (readWord sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm)))).setPC (sB.pc + 4#64)) := by
         simp only [execInstr, hregs, haddr, ↓reduceIte]
-      refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_⟩
+      refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_, fun hext => ?_⟩
       · simp only [MachineState.getReg_setPC, hregs, hrw]
         exact setReg_getReg_congr rd _ hregs
       · simpa [instrWritesByte, instrWriteFootprint] using hmemNoWrite hmem
+      · simp only [hpc, hregs, hrw]; exact sameExt_setPC (sameExt_setReg hext rd _) _
     · cases hexec
   | LWU rd rs1 imm =>
     simp only [execInstr] at hexec
@@ -696,10 +1181,11 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
       have hexecB : execInstr sB (.LWU rd rs1 imm) =
           some ((sB.setReg rd (BitVec.zeroExtend 64 (readWord sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm)))).setPC (sB.pc + 4#64)) := by
         simp only [execInstr, hregs, haddr, ↓reduceIte]
-      refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_⟩
+      refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_, fun hext => ?_⟩
       · simp only [MachineState.getReg_setPC, hregs, hrw]
         exact setReg_getReg_congr rd _ hregs
       · simpa [instrWritesByte, instrWriteFootprint] using hmemNoWrite hmem
+      · simp only [hpc, hregs, hrw]; exact sameExt_setPC (sameExt_setReg hext rd _) _
     · cases hexec
   | LD rd rs1 imm =>
     simp only [execInstr] at hexec
@@ -712,10 +1198,11 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
       have hexecB : execInstr sB (.LD rd rs1 imm) =
           some ((sB.setReg rd (readDword sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm))).setPC (sB.pc + 4#64)) := by
         simp only [execInstr, hregs, haddr, ↓reduceIte]
-      refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_⟩
+      refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_, fun hext => ?_⟩
       · simp only [MachineState.getReg_setPC, hregs, hrd]
         exact setReg_getReg_congr rd _ hregs
       · simpa [instrWritesByte, instrWriteFootprint] using hmemNoWrite hmem
+      · simp only [hpc, hregs, hrd]; exact sameExt_setPC (sameExt_setReg hext rd _) _
     · cases hexec
   -- Stores (4 instructions)
   | SB rs1 rs2 imm =>
@@ -728,7 +1215,7 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
       have hexecB : execInstr sB (.SB rs1 rs2 imm) =
           some ((sB.setMem (writeByte sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm) (BitVec.setWidth 8 (sB.getReg rs2)))).setPC (sB.pc + 4#64)) := by
         simp only [execInstr, hregs, haddr, ↓reduceIte]
-      refine ⟨_, hexecB, by simp [hpc], by simp [hregs], by simp, by simp, ?_, ?_⟩
+      refine ⟨_, hexecB, by simp [hpc], by simp [hregs], by simp, by simp, ?_, ?_, fun hext => ?_⟩
       · simp only [MachineState.mem_setPC, MachineState.mem_setMem, hregs]
         exact writeByte_preserves_outside hw0
       · simp only [MachineState.mem_setPC, MachineState.mem_setMem, hregs,
@@ -740,6 +1227,7 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
         have h0 : (sA.getReg rs1 + BitVec.signExtend 64 imm) + BitVec.ofNat 64 0 =
             sA.getReg rs1 + BitVec.signExtend 64 imm := word_add_zero _
         simpa [List.range_succ, List.range_zero, h0] using hc
+      · simp only [hpc]; exact sameExt_setPC (sameExt_setMem hext _ _) _
     · cases hexec
   | SH rs1 rs2 imm =>
     simp only [execInstr] at hexec
@@ -750,9 +1238,10 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
       have hexecB : execInstr sB (.SH rs1 rs2 imm) =
           some ((sB.setMem (writeHalf sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm) (BitVec.setWidth 16 (sB.getReg rs2)))).setPC (sB.pc + 4#64)) := by
         simp only [execInstr, hregs, haddr, ↓reduceIte]
-      refine ⟨_, hexecB, by simp [hpc], by simp [hregs], by simp, by simp, ?_, ?_⟩
+      refine ⟨_, hexecB, by simp [hpc], by simp [hregs], by simp, by simp, ?_, ?_, fun hext => ?_⟩
       · simpa [hregs] using hfr
       · simpa [hregs, instrWritesByte, instrWriteFootprint] using hag
+      · simp only [hpc]; exact sameExt_setPC (sameExt_setMem hext _ _) _
     · cases hexec
   | SW rs1 rs2 imm =>
     simp only [execInstr] at hexec
@@ -763,9 +1252,10 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
       have hexecB : execInstr sB (.SW rs1 rs2 imm) =
           some ((sB.setMem (writeWord sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm) (BitVec.setWidth 32 (sB.getReg rs2)))).setPC (sB.pc + 4#64)) := by
         simp only [execInstr, hregs, haddr, ↓reduceIte]
-      refine ⟨_, hexecB, by simp [hpc], by simp [hregs], by simp, by simp, ?_, ?_⟩
+      refine ⟨_, hexecB, by simp [hpc], by simp [hregs], by simp, by simp, ?_, ?_, fun hext => ?_⟩
       · simpa [hregs] using hfr
       · simpa [hregs, instrWritesByte, instrWriteFootprint] using hag
+      · simp only [hpc]; exact sameExt_setPC (sameExt_setMem hext _ _) _
     · cases hexec
   | SD rs1 rs2 imm =>
     simp only [execInstr] at hexec
@@ -776,9 +1266,10 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
       have hexecB : execInstr sB (.SD rs1 rs2 imm) =
           some ((sB.setMem (writeDword sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm) (sB.getReg rs2))).setPC (sB.pc + 4#64)) := by
         simp only [execInstr, hregs, haddr, ↓reduceIte]
-      refine ⟨_, hexecB, by simp [hpc], by simp [hregs], by simp, by simp, ?_, ?_⟩
+      refine ⟨_, hexecB, by simp [hpc], by simp [hregs], by simp, by simp, ?_, ?_, fun hext => ?_⟩
       · simpa [hregs] using hfr
       · simpa [hregs, instrWritesByte, instrWriteFootprint] using hag
+      · simp only [hpc]; exact sameExt_setPC (sameExt_setMem hext _ _) _
     · cases hexec
   -- Branches (6 instructions)
   | BEQ rs1 rs2 imm | BNE rs1 rs2 imm | BLT rs1 rs2 imm
@@ -791,14 +1282,16 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
         simp only [Option.some.injEq] at hexec; subst hexec
         refine ⟨sB.setPC (sB.pc + BitVec.signExtend 64 imm), ?_, by simp [hpc], by simp [hregs],
           by simp, by simp, by simp [framePreserves_refl],
-          by simpa [instrWritesByte, instrWriteFootprint] using hmemNoWrite hmem⟩
+          by simpa [instrWritesByte, instrWriteFootprint] using hmemNoWrite hmem,
+          fun hext => by simp only [hpc]; exact sameExt_setPC hext _⟩
         simp only [execInstr, hregs, hpc, hcond, halign, ↓reduceIte]
       · cases hexec
     · next hcond =>
       simp only [Option.some.injEq] at hexec; subst hexec
       refine ⟨sB.setPC (sB.pc + 4#64), ?_, by simp [hpc], by simp [hregs], by simp, by simp,
         by simp [framePreserves_refl],
-        by simpa [instrWritesByte, instrWriteFootprint] using hmemNoWrite hmem⟩
+        by simpa [instrWritesByte, instrWriteFootprint] using hmemNoWrite hmem,
+        fun hext => by simp only [hpc]; exact sameExt_setPC hext _⟩
       simp only [execInstr, hregs, hpc, hcond, Bool.false_eq_true, ↓reduceIte]
   -- Jumps (2 instructions)
   | JAL rd imm =>
@@ -810,7 +1303,8 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
           some ((sB.setReg rd (sB.pc + 4#64)).setPC (sB.pc + BitVec.signExtend 64 imm)) := by
         simp only [execInstr, hpc, halign, ↓reduceIte]
       refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp,
-        by simp [framePreserves_refl], by simpa [instrWritesByte, instrWriteFootprint] using hmemNoWrite hmem⟩
+        by simp [framePreserves_refl], by simpa [instrWritesByte, instrWriteFootprint] using hmemNoWrite hmem,
+        fun hext => by simp only [hpc]; exact sameExt_setPC (sameExt_setReg hext rd _) _⟩
       simp only [MachineState.getReg_setPC, hpc]
       exact setReg_getReg_congr rd _ hregs
     · cases hexec
@@ -823,24 +1317,477 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
           some ((sB.setReg rd (sB.pc + 4#64)).setPC ((sB.getReg rs1 + BitVec.signExtend 64 imm) &&& 0xfffffffffffffffe#64)) := by
         simp only [execInstr, hregs, halign, ↓reduceIte]
       refine ⟨_, hexecB, by simp [hpc, hregs], ?_, by simp, by simp,
-        by simp [framePreserves_refl], by simpa [instrWritesByte, instrWriteFootprint] using hmemNoWrite hmem⟩
+        by simp [framePreserves_refl], by simpa [instrWritesByte, instrWriteFootprint] using hmemNoWrite hmem,
+        fun hext => by simp only [hpc, hregs]; exact sameExt_setPC (sameExt_setReg hext rd _) _⟩
       simp only [MachineState.getReg_setPC, hpc]
       exact setReg_getReg_congr rd _ hregs
     · cases hexec
 
-/-- Multi-step congruence theorem lifting any `StepNConfined` trace to an arbitrary
-    host state `sB` agreeing on PC, registers, code region, and initially valid memory. -/
+/-- Single-instruction congruence over disjoint/agreed memory footprints for ALL 27 unified
+    RV64 extension instructions (`Zbb`, `RVV 1.0`, `RV64A`, `FENCE`, `FENCE.TSO`, `Zkr`),
+    enabling modular relocatable composition (`RelocatableContract`) with ISA extensions! -/
+theorem execExt_congr {writeRegion valid : Word → Bool}
+    {sA sA1 sB : MachineState} {e : ExtInstr}
+    (hpc : sB.pc = sA.pc)
+    (hregs : ∀ r, sB.getReg r = sA.getReg r)
+    (hext : SameExtState sA sB)
+    (hmem : MemAgreesOn valid sA.mem sB.mem)
+    (hread : extReadIn sA e valid)
+    (hwrite : extWriteIn sA e writeRegion)
+    (hexec : execExt sA e = some sA1) :
+    ∃ sB1 : MachineState,
+      execExt sB e = some sB1 ∧
+      sB1.pc = sA1.pc ∧
+      (∀ r, sB1.getReg r = sA1.getReg r) ∧
+      SameExtState sA1 sB1 ∧
+      sB1.code = sB.code ∧
+      sB1.cost = sB.cost ∧
+      FramePreserves writeRegion sB.mem sB1.mem ∧
+      MemAgreesOn (fun a => valid a || extWritesByte sA e a) sA1.mem sB1.mem := by
+  have hmemNoWrite : ∀ {mA mB : Word → BitVec 8}, MemAgreesOn valid mA mB →
+      MemAgreesOn (fun a => valid a || false) mA mB := by
+    intro mA mB hm a ha
+    simp only [Bool.or_false] at ha
+    exact hm a ha
+  have hvreg : ∀ idx, sB.getVReg idx = sA.getVReg idx := fun idx => by
+    unfold MachineState.getVReg; rw [hext.1]
+  have hvl : sB.vl = sA.vl := hext.2.1
+  have hvt : sB.vtype = sA.vtype := hext.2.2.1
+  have hvill : sB.vill = sA.vill := hext.2.2.2.1
+  have hlr : sB.lrReservation = sA.lrReservation := hext.2.2.2.2.1
+  have hent : sB.entropyTape = sA.entropyTape := hext.2.2.2.2.2.2.1
+  have hopst : sB.seedOpstTape = sA.seedOpstTape := hext.2.2.2.2.2.2.2.1
+  have hidx : sB.entropyIdx = sA.entropyIdx := hext.2.2.2.2.2.2.2.2
+  have hcfg : extIsConfiguredE64M1 sB = extIsConfiguredE64M1 sA := by
+    unfold extIsConfiguredE64M1; rw [hvill, hvt, hvl]
+  have hact : ∀ vm k, extLaneActive sB vm k = extLaneActive sA vm k := fun vm k => by
+    unfold extLaneActive; rw [hvl, hext.1]
+  cases e with
+  -- Zbb (5)
+  | clz rd rs1 | ctz rd rs1 | cpop rd rs1 | minu rd rs1 rs2 | maxu rd rs1 rs2 =>
+    simp only [execExt, Option.some.injEq] at hexec; subst hexec
+    refine ⟨_, rfl, by simp [hpc], ?_, ?_, by simp, by simp, by simp [framePreserves_refl],
+      by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+    · simp only [MachineState.getReg_clearLrReservation, MachineState.getReg_setPC, hregs]
+      exact setReg_getReg_congr rd _ hregs
+    · simp only [hpc, hregs]; exact sameExt_clearLr (sameExt_setPC (sameExt_setReg hext rd _) _)
+  -- RVV vsetvli
+  | vsetvli rd rs1 vtypei =>
+    simp only [execExt] at hexec
+    by_cases hv : extIsValidVTypeE64M1 vtypei = false
+    · simp only [hv, Bool.not_false, ↓reduceIte, Option.some.injEq] at hexec; subst hexec
+      have hexecB : execExt sB (.vsetvli rd rs1 vtypei) =
+          some ((((sB.setReg rd 0#64).setVConfig 0#11 0 true).setPC (sB.pc + 4#64)).clearLrReservation) := by
+        simp only [execExt, hv, Bool.not_false, ↓reduceIte]
+      refine ⟨_, hexecB, by simp [hpc], ?_, ?_, by simp, by simp, by simp [framePreserves_refl],
+        by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+      · simp only [MachineState.getReg_clearLrReservation, MachineState.getReg_setPC, MachineState.getReg_setVConfig]
+        exact setReg_getReg_congr rd _ hregs
+      · simp only [hpc]; exact sameExt_clearLr (sameExt_setPC (sameExt_setVConfig (sameExt_setReg hext rd _) _ _ _) _)
+    · have hvtTrue : extIsValidVTypeE64M1 vtypei = true := by cases h' : extIsValidVTypeE64M1 vtypei <;> simp_all
+      simp only [hvtTrue, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hexec
+      split at hexec
+      · next hrs1 =>
+        simp only [Option.some.injEq] at hexec; subst hexec
+        have hexecB : execExt sB (.vsetvli rd rs1 vtypei) =
+            some ((((sB.setReg rd (BitVec.ofNat 64 (min (sB.getReg rs1).toNat 2))).setVConfig vtypei (min (sB.getReg rs1).toNat 2) false).setPC (sB.pc + 4#64)).clearLrReservation) := by
+          simp [execExt, hvtTrue, hrs1]
+        refine ⟨_, hexecB, by simp [hpc], ?_, ?_, by simp, by simp, by simp [framePreserves_refl],
+          by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+        · simp only [MachineState.getReg_clearLrReservation, MachineState.getReg_setPC, MachineState.getReg_setVConfig, hregs]
+          exact setReg_getReg_congr rd _ hregs
+        · simp only [hpc, hregs]; exact sameExt_clearLr (sameExt_setPC (sameExt_setVConfig (sameExt_setReg hext rd _) _ _ _) _)
+      · next hrs1 =>
+        split at hexec
+        · next hrd =>
+          simp only [Option.some.injEq] at hexec; subst hexec
+          have hexecB : execExt sB (.vsetvli rd rs1 vtypei) =
+              some ((((sB.setReg rd 2#64).setVConfig vtypei 2 false).setPC (sB.pc + 4#64)).clearLrReservation) := by
+            simp [execExt, hvtTrue, hrs1, hrd]
+          refine ⟨_, hexecB, by simp [hpc], ?_, ?_, by simp, by simp, by simp [framePreserves_refl],
+            by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+          · simp only [MachineState.getReg_clearLrReservation, MachineState.getReg_setPC, MachineState.getReg_setVConfig]
+            exact setReg_getReg_congr rd _ hregs
+          · simp only [hpc]; exact sameExt_clearLr (sameExt_setPC (sameExt_setVConfig (sameExt_setReg hext rd _) _ _ _) _)
+        · next hrd =>
+          cases hcf : extIsConfiguredE64M1 sA with
+          | true =>
+            simp only [hcf, ↓reduceIte, Option.some.injEq] at hexec; subst hexec
+            have hexecB : execExt sB (.vsetvli rd rs1 vtypei) =
+                some ((((sB.setReg rd (BitVec.ofNat 64 sB.vl)).setVConfig vtypei sB.vl false).setPC (sB.pc + 4#64)).clearLrReservation) := by
+              simp only [execExt, hvtTrue, Bool.not_true, Bool.false_eq_true, hrs1, hrd, hcfg, hcf, ↓reduceIte]
+            refine ⟨_, hexecB, by simp [hpc], ?_, ?_, by simp, by simp, by simp [framePreserves_refl],
+              by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+            · simp only [MachineState.getReg_clearLrReservation, MachineState.getReg_setPC, MachineState.getReg_setVConfig, hvl]
+              exact setReg_getReg_congr rd _ hregs
+            · simp only [hpc, hvl]; exact sameExt_clearLr (sameExt_setPC (sameExt_setVConfig (sameExt_setReg hext rd _) _ _ _) _)
+          | false =>
+            simp only [hcf, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hexec; subst hexec
+            have hexecB : execExt sB (.vsetvli rd rs1 vtypei) =
+                some ((((sB.setReg rd 0#64).setVConfig 0#11 0 true).setPC (sB.pc + 4#64)).clearLrReservation) := by
+              simp only [execExt, hvtTrue, Bool.not_true, Bool.false_eq_true, hrs1, hrd, hcfg, hcf, ↓reduceIte]
+            refine ⟨_, hexecB, by simp [hpc], ?_, ?_, by simp, by simp, by simp [framePreserves_refl],
+              by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+            · simp only [MachineState.getReg_clearLrReservation, MachineState.getReg_setPC, MachineState.getReg_setVConfig]
+              exact setReg_getReg_congr rd _ hregs
+            · simp only [hpc]; exact sameExt_clearLr (sameExt_setPC (sameExt_setVConfig (sameExt_setReg hext rd _) _ _ _) _)
+  -- RVV vle64
+  | vle64 vd rs1 vm =>
+    simp only [execExt] at hexec
+    split at hexec
+    · cases hexec
+    · next hcf =>
+      split at hexec
+      · cases hexec
+      · next hmask =>
+        split at hexec
+        · cases hexec
+        · next hvalidAddr =>
+          simp only [Option.some.injEq] at hexec; subst hexec
+          have hl0 : (if extLaneActive sB vm 0 = true then readDword sB.mem (sB.getReg rs1) else (sB.getVReg vd).1) =
+              (if extLaneActive sA vm 0 = true then readDword sA.mem (sA.getReg rs1) else (sA.getVReg vd).1) := by
+            rw [hact, hregs, hvreg]
+            by_cases ha0 : extLaneActive sA vm 0 = true
+            · simp only [ha0, ↓reduceIte]
+              exact readDword_congr (fun k hk => hmem _ (hread (sA.getReg rs1, 8) (by simp [extReadFootprints, ha0]) k hk))
+            · simp [ha0]
+          have hl1 : (if extLaneActive sB vm 1 = true then readDword sB.mem (sB.getReg rs1 + 8#64) else (sB.getVReg vd).2) =
+              (if extLaneActive sA vm 1 = true then readDword sA.mem (sA.getReg rs1 + 8#64) else (sA.getVReg vd).2) := by
+            rw [hact, hregs, hvreg]
+            by_cases ha1 : extLaneActive sA vm 1 = true
+            · simp only [ha1, ↓reduceIte]
+              exact readDword_congr (fun k hk => hmem _ (hread (sA.getReg rs1 + 8#64, 8) (by simp [extReadFootprints, ha1]) k hk))
+            · simp [ha1]
+          have hexecB : execExt sB (.vle64 vd rs1 vm) =
+              some (((sB.setVReg vd
+                (if extLaneActive sB vm 0 = true then readDword sB.mem (sB.getReg rs1) else (sB.getVReg vd).1,
+                 if extLaneActive sB vm 1 = true then readDword sB.mem (sB.getReg rs1 + 8#64) else (sB.getVReg vd).2)).setPC
+                  (sB.pc + 4#64)).clearLrReservation) := by
+            simp only [execExt, hcfg, hact, hregs, hcf, hmask, hvalidAddr, Bool.false_eq_true, ↓reduceIte]
+          refine ⟨_, hexecB, by simp [hpc], by simp [hregs], ?_, by simp, by simp, by simp [framePreserves_refl],
+            by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+          rw [hl0, hl1, hpc]
+          exact sameExt_clearLr (sameExt_setPC (sameExt_setVReg hext vd _) _)
+  -- RVV vse64
+  | vse64 vs3 rs1 vm =>
+    simp only [execExt] at hexec
+    split at hexec
+    · cases hexec
+    · next hcf =>
+      split at hexec
+      · cases hexec
+      · next hvalidAddr =>
+        simp only [Option.some.injEq] at hexec; subst hexec
+        have hexecB : execExt sB (.vse64 vs3 rs1 vm) =
+            some ((sB.setMem
+              (let m1 := if extLaneActive sB vm 0 = true then writeDword sB.mem (sB.getReg rs1) (sB.getVReg vs3).1 else sB.mem
+               if extLaneActive sB vm 1 = true then writeDword m1 (sB.getReg rs1 + 8#64) (sB.getVReg vs3).2 else m1)).setPC (sB.pc + 4#64)) := by
+          simp only [execExt, hcfg, hact, hregs, hcf, hvalidAddr, Bool.false_eq_true, ↓reduceIte]
+        have hstep0 :
+            let mA1 := if extLaneActive sA vm 0 = true then writeDword sA.mem (sA.getReg rs1) (sA.getVReg vs3).1 else sA.mem
+            let mB1 := if extLaneActive sA vm 0 = true then writeDword sB.mem (sA.getReg rs1) (sA.getVReg vs3).1 else sB.mem
+            FramePreserves writeRegion sB.mem mB1 ∧
+            MemAgreesOn (fun c => valid c || (if extLaneActive sA vm 0 = true then (List.range 8).any (fun k => c == sA.getReg rs1 + BitVec.ofNat 64 k) else false)) mA1 mB1 := by
+          by_cases ha0 : extLaneActive sA vm 0 = true
+          · simp only [ha0, ↓reduceIte]
+            exact writeDword_frame_and_agree (fun k hk => hwrite (sA.getReg rs1, 8) (by simp [extWriteFootprints, ha0]) k hk) hmem
+          · simp only [ha0]
+            exact ⟨framePreserves_refl _ _, hmemNoWrite hmem⟩
+        have hstep1 :
+            let mA1 := if extLaneActive sA vm 0 = true then writeDword sA.mem (sA.getReg rs1) (sA.getVReg vs3).1 else sA.mem
+            let mB1 := if extLaneActive sA vm 0 = true then writeDword sB.mem (sA.getReg rs1) (sA.getVReg vs3).1 else sB.mem
+            let mA2 := if extLaneActive sA vm 1 = true then writeDword mA1 (sA.getReg rs1 + 8#64) (sA.getVReg vs3).2 else mA1
+            let mB2 := if extLaneActive sA vm 1 = true then writeDword mB1 (sA.getReg rs1 + 8#64) (sA.getVReg vs3).2 else mB1
+            FramePreserves writeRegion sB.mem mB2 ∧
+            MemAgreesOn (fun c => valid c || extWritesByte sA (.vse64 vs3 rs1 vm) c) mA2 mB2 := by
+          obtain ⟨hfr0, hag0⟩ := hstep0
+          by_cases ha1 : extLaneActive sA vm 1 = true
+          · simp only [ha1, ↓reduceIte]
+            have ⟨hfr1, hag1⟩ := writeDword_frame_and_agree (v := (sA.getVReg vs3).2)
+              (fun k hk => hwrite (sA.getReg rs1 + 8#64, 8) (by simp [extWriteFootprints, ha1]) k hk) hag0
+            refine ⟨framePreserves_trans hfr0 hfr1, memAgreesOn_of_imp ?_ hag1⟩
+            intro c hc
+            cases ha0 : extLaneActive sA vm 0 <;> simp_all [extWritesByte, extWriteFootprints, or_assoc]
+          · simp only [ha1]
+            refine ⟨hfr0, memAgreesOn_of_imp ?_ hag0⟩
+            intro c hc
+            cases ha0 : extLaneActive sA vm 0 <;> simp_all [extWritesByte, extWriteFootprints]
+        refine ⟨_, hexecB, by simp [hpc], by simp [hregs], ?_, by simp, by simp, ?_, ?_⟩
+        · simp only [hpc]; exact sameExt_setPC (sameExt_setMem hext _ _) _
+        · simpa [hact, hregs, hvreg] using hstep1.1
+        · simpa [hact, hregs, hvreg] using hstep1.2
+  -- RVV vector ALU / reductions / moves (7)
+  | vadd_vv vd vs2 vs1 vm =>
+    simp only [execExt] at hexec
+    split at hexec
+    · cases hexec
+    · next hcf =>
+      split at hexec
+      · cases hexec
+      · next hmask =>
+        simp only [Option.some.injEq] at hexec; subst hexec
+        have hexecB : execExt sB (.vadd_vv vd vs2 vs1 vm) =
+            some (((sB.setVReg vd
+              (if extLaneActive sB vm 0 = true then (sB.getVReg vs2).1 + (sB.getVReg vs1).1 else (sB.getVReg vd).1,
+               if extLaneActive sB vm 1 = true then (sB.getVReg vs2).2 + (sB.getVReg vs1).2 else (sB.getVReg vd).2)).setPC (sB.pc + 4#64)).clearLrReservation) := by
+          simp [execExt, hcfg, hcf, hmask]
+        refine ⟨_, hexecB, by simp [hpc], by simp [hregs], ?_,
+          by simp, by simp, by simp [framePreserves_refl],
+          by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+        simp only [hact, hvreg, hpc]
+        exact sameExt_clearLr (sameExt_setPC (sameExt_setVReg hext vd _) _)
+  | vsub_vv vd vs2 vs1 vm =>
+    simp only [execExt] at hexec
+    split at hexec
+    · cases hexec
+    · next hcf =>
+      split at hexec
+      · cases hexec
+      · next hmask =>
+        simp only [Option.some.injEq] at hexec; subst hexec
+        have hexecB : execExt sB (.vsub_vv vd vs2 vs1 vm) =
+            some (((sB.setVReg vd
+              (if extLaneActive sB vm 0 = true then (sB.getVReg vs2).1 - (sB.getVReg vs1).1 else (sB.getVReg vd).1,
+               if extLaneActive sB vm 1 = true then (sB.getVReg vs2).2 - (sB.getVReg vs1).2 else (sB.getVReg vd).2)).setPC (sB.pc + 4#64)).clearLrReservation) := by
+          simp [execExt, hcfg, hcf, hmask]
+        refine ⟨_, hexecB, by simp [hpc], by simp [hregs], ?_,
+          by simp, by simp, by simp [framePreserves_refl],
+          by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+        simp only [hact, hvreg, hpc]
+        exact sameExt_clearLr (sameExt_setPC (sameExt_setVReg hext vd _) _)
+  | vmul_vv vd vs2 vs1 vm =>
+    simp only [execExt] at hexec
+    split at hexec
+    · cases hexec
+    · next hcf =>
+      split at hexec
+      · cases hexec
+      · next hmask =>
+        simp only [Option.some.injEq] at hexec; subst hexec
+        have hexecB : execExt sB (.vmul_vv vd vs2 vs1 vm) =
+            some (((sB.setVReg vd
+              (if extLaneActive sB vm 0 = true then (sB.getVReg vs2).1 * (sB.getVReg vs1).1 else (sB.getVReg vd).1,
+               if extLaneActive sB vm 1 = true then (sB.getVReg vs2).2 * (sB.getVReg vs1).2 else (sB.getVReg vd).2)).setPC (sB.pc + 4#64)).clearLrReservation) := by
+          simp [execExt, hcfg, hcf, hmask]
+        refine ⟨_, hexecB, by simp [hpc], by simp [hregs], ?_,
+          by simp, by simp, by simp [framePreserves_refl],
+          by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+        simp only [hact, hvreg, hpc]
+        exact sameExt_clearLr (sameExt_setPC (sameExt_setVReg hext vd _) _)
+  | vredsum_vs vd vs2 vs1 vm =>
+    simp only [execExt] at hexec
+    split at hexec
+    · cases hexec
+    · next hcf =>
+      split at hexec
+      · next hvl0 =>
+        simp only [Option.some.injEq] at hexec; subst hexec
+        have hexecB : execExt sB (.vredsum_vs vd vs2 vs1 vm) =
+            some ((sB.setPC (sB.pc + 4#64)).clearLrReservation) := by
+          simp only [execExt, hcfg, hcf, hvl, hvl0, Bool.false_eq_true, ↓reduceIte]
+        refine ⟨_, hexecB, by simp [hpc], by simp [hregs], ?_,
+          by simp, by simp, by simp [framePreserves_refl],
+          by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+        simp only [hpc]; exact sameExt_clearLr (sameExt_setPC hext _)
+      · next hvl0 =>
+        simp only [Option.some.injEq] at hexec; subst hexec
+        have hexecB : execExt sB (.vredsum_vs vd vs2 vs1 vm) =
+            some (((sB.setVReg vd
+              ((sB.getVReg vs1).1 + (if extLaneActive sB vm 0 = true then (sB.getVReg vs2).1 else 0#64) +
+               (if extLaneActive sB vm 1 = true then (sB.getVReg vs2).2 else 0#64),
+               (sB.getVReg vd).2)).setPC (sB.pc + 4#64)).clearLrReservation) := by
+          simp only [execExt, hcfg, hcf, hvl, hvl0, Bool.false_eq_true, ↓reduceIte]
+        refine ⟨_, hexecB, by simp [hpc], by simp [hregs], ?_,
+          by simp, by simp, by simp [framePreserves_refl],
+          by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+        simp only [hact, hvreg, hpc]
+        exact sameExt_clearLr (sameExt_setPC (sameExt_setVReg hext vd _) _)
+  | vmv_x_s rd vs2 =>
+    simp only [execExt] at hexec
+    split at hexec
+    · cases hexec
+    · next hcf =>
+      simp only [Option.some.injEq] at hexec; subst hexec
+      have hexecB : execExt sB (.vmv_x_s rd vs2) =
+          some (((sB.setReg rd (sB.getVReg vs2).1).setPC (sB.pc + 4#64)).clearLrReservation) := by
+        simp only [execExt, hcfg, hcf, Bool.false_eq_true, ↓reduceIte]
+      refine ⟨_, hexecB, by simp [hpc], ?_, ?_,
+        by simp, by simp, by simp [framePreserves_refl],
+        by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+      · simp only [MachineState.getReg_clearLrReservation, MachineState.getReg_setPC, hvreg]
+        exact setReg_getReg_congr rd _ hregs
+      · simp only [hvreg, hpc]; exact sameExt_clearLr (sameExt_setPC (sameExt_setReg hext rd _) _)
+  | vmv_v_x vd rs1 =>
+    simp only [execExt] at hexec
+    split at hexec
+    · cases hexec
+    · next hcf =>
+      simp only [Option.some.injEq] at hexec; subst hexec
+      have hexecB : execExt sB (.vmv_v_x vd rs1) =
+          some (((sB.setVReg vd
+            (if 0 < sB.vl then sB.getReg rs1 else (sB.getVReg vd).1,
+             if 1 < sB.vl then sB.getReg rs1 else (sB.getVReg vd).2)).setPC (sB.pc + 4#64)).clearLrReservation) := by
+        simp only [execExt, hcfg, hcf, Bool.false_eq_true, ↓reduceIte]
+      refine ⟨_, hexecB, by simp [hpc], by simp [hregs], ?_,
+        by simp, by simp, by simp [framePreserves_refl],
+        by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+      simp only [hregs, hvreg, hvl, hpc]
+      exact sameExt_clearLr (sameExt_setPC (sameExt_setVReg hext vd _) _)
+  | vmv_v_i vd simm5 =>
+    simp only [execExt] at hexec
+    split at hexec
+    · cases hexec
+    · next hcf =>
+      simp only [Option.some.injEq] at hexec; subst hexec
+      have hexecB : execExt sB (.vmv_v_i vd simm5) =
+          some (((sB.setVReg vd
+            (if 0 < sB.vl then BitVec.signExtend 64 simm5 else (sB.getVReg vd).1,
+             if 1 < sB.vl then BitVec.signExtend 64 simm5 else (sB.getVReg vd).2)).setPC (sB.pc + 4#64)).clearLrReservation) := by
+        simp only [execExt, hcfg, hcf, Bool.false_eq_true, ↓reduceIte]
+      refine ⟨_, hexecB, by simp [hpc], by simp [hregs], ?_,
+        by simp, by simp, by simp [framePreserves_refl],
+        by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+      simp only [hvreg, hvl, hpc]
+      exact sameExt_clearLr (sameExt_setPC (sameExt_setVReg hext vd _) _)
+  -- RV64A lr_d
+  | lr_d rd rs1 aq rl =>
+    simp only [execExt] at hexec
+    split at hexec
+    · next haddr =>
+      simp only [Option.some.injEq] at hexec; subst hexec
+      have hrd : readDword sB.mem (sA.getReg rs1) = readDword sA.mem (sA.getReg rs1) :=
+        readDword_congr (fun k hk => hmem _ (hread (sA.getReg rs1, 8) (by simp [extReadFootprints]) k hk))
+      have hexecB : execExt sB (.lr_d rd rs1 aq rl) =
+          some { (sB.setReg rd (readDword sB.mem (sB.getReg rs1))).setPC (sB.pc + 4#64) with
+                 lrReservation := some (sB.getReg rs1), lrFresh := true } := by
+        simp only [execExt, hregs, haddr, ↓reduceIte]
+      refine ⟨_, hexecB, by simp [hpc], ?_, ?_, by simp, by simp, by simp [framePreserves_refl],
+        by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+      · intro r
+        change ((sB.setReg rd (readDword sB.mem (sB.getReg rs1))).setPC (sB.pc + 4#64)).getReg r =
+               ((sA.setReg rd (readDword sA.mem (sA.getReg rs1))).setPC (sA.pc + 4#64)).getReg r
+        simp only [MachineState.getReg_setPC, hregs, hrd]
+        exact setReg_getReg_congr rd _ hregs r
+      · have hbase := sameExt_setPC (sameExt_setReg hext rd (readDword sA.mem (sA.getReg rs1))) (sA.pc + 4#64)
+        obtain ⟨h1, h2, h3, h4, _, _, h7, h8, h9⟩ := hbase
+        simp only [hregs, hrd, hpc]
+        exact ⟨h1, h2, h3, h4, rfl, rfl, h7, h8, h9⟩
+    · cases hexec
+  -- RV64A sc_d
+  | sc_d rd rs1 rs2 aq rl =>
+    simp only [execExt] at hexec
+    split at hexec
+    · next haddr =>
+      split at hexec
+      · next hres =>
+        simp only [Option.some.injEq] at hexec; subst hexec
+        have ⟨hfr, hag⟩ := writeDword_frame_and_agree (v := sA.getReg rs2)
+          (fun k hk => hwrite (sA.getReg rs1, 8) (by simp [extWriteFootprints, hres]) k hk) hmem
+        have hexecB : execExt sB (.sc_d rd rs1 rs2 aq rl) =
+            some (((sB.setMem (writeDword sB.mem (sB.getReg rs1) (sB.getReg rs2))).setReg rd 0#64).setPC (sB.pc + 4#64)) := by
+          simp only [execExt, hregs, haddr, hlr, hres, ↓reduceIte]
+        refine ⟨_, hexecB, by simp [hpc], ?_, ?_, by simp, by simp, ?_, ?_⟩
+        · simp only [MachineState.getReg_setPC]
+          exact setReg_getReg_congr rd 0#64 (fun r => by simp [hregs])
+        · simp only [hpc]; exact sameExt_setPC (sameExt_setReg (sameExt_setMem hext _ _) rd 0#64) _
+        · simpa [hregs] using hfr
+        · simpa [hregs, extWritesByte, extWriteFootprints, hres] using hag
+      · next hres =>
+        simp only [Option.some.injEq] at hexec; subst hexec
+        have hexecB : execExt sB (.sc_d rd rs1 rs2 aq rl) =
+            some { (sB.setReg rd 1#64).setPC (sB.pc + 4#64) with lrReservation := none, lrFresh := false } := by
+          simp only [execExt, hregs, haddr, hlr, hres, Bool.false_eq_true, ↓reduceIte]
+        refine ⟨_, hexecB, by simp [hpc], ?_, ?_, by simp, by simp, by simp [framePreserves_refl],
+          by simpa [extWritesByte, extWriteFootprints, hres] using hmemNoWrite hmem⟩
+        · intro r
+          change ((sB.setReg rd 1#64).setPC (sB.pc + 4#64)).getReg r =
+                 ((sA.setReg rd 1#64).setPC (sA.pc + 4#64)).getReg r
+          simp only [MachineState.getReg_setPC]
+          exact setReg_getReg_congr rd 1#64 hregs r
+        · have hbase := sameExt_setPC (sameExt_setReg hext rd 1#64) (sA.pc + 4#64)
+          obtain ⟨h1, h2, h3, h4, _, _, h7, h8, h9⟩ := hbase
+          simp only [hpc]
+          exact ⟨h1, h2, h3, h4, rfl, rfl, h7, h8, h9⟩
+    · cases hexec
+  -- RV64A AMO*.D (7 instructions)
+  | amoswap_d rd rs1 rs2 aq rl | amoadd_d rd rs1 rs2 aq rl | amoand_d rd rs1 rs2 aq rl
+  | amoor_d rd rs1 rs2 aq rl | amoxor_d rd rs1 rs2 aq rl
+  | amominu_d rd rs1 rs2 aq rl | amomaxu_d rd rs1 rs2 aq rl =>
+    simp only [execExt] at hexec
+    split at hexec
+    · next haddr =>
+      simp only [Option.some.injEq] at hexec; subst hexec
+      have hrd : readDword sB.mem (sA.getReg rs1) = readDword sA.mem (sA.getReg rs1) :=
+        readDword_congr (fun k hk => hmem _ (hread (sA.getReg rs1, 8) (by simp [extReadFootprints]) k hk))
+      have hw8 : ∀ k : Nat, k < 8 → writeRegion (sA.getReg rs1 + BitVec.ofNat 64 k) = true :=
+        fun k hk => hwrite (sA.getReg rs1, 8) (by simp [extWriteFootprints]) k hk
+      cases hB : execExt sB _ with
+      | none => simp [execExt, hregs, haddr] at hB
+      | some sB' =>
+        simp only [execExt, hregs, haddr, ↓reduceIte, Option.some.injEq] at hB
+        subst hB
+        refine ⟨_, rfl, by simp [hpc], ?_, ?_, by simp, by simp, ?_, ?_⟩
+        · simp only [MachineState.getReg_setPC, hrd]
+          exact setReg_getReg_congr rd _ (fun r => by simp [hregs])
+        · simp only [hpc, hrd]
+          exact sameExt_setPC (sameExt_setReg (sameExt_setMem hext _ _) rd _) _
+        · simp only [MachineState.mem_setPC, MachineState.mem_setReg, MachineState.mem_setMem, hrd]
+          exact (writeDword_frame_and_agree hw8 hmem).1
+        · simp only [MachineState.mem_setPC, MachineState.mem_setReg, MachineState.mem_setMem, hrd,
+            extWritesByte, extWriteFootprints, List.any_cons, List.any_nil, Bool.or_false]
+          exact (writeDword_frame_and_agree hw8 hmem).2
+    · cases hexec
+  -- FENCE / FENCE.TSO
+  | fence pred succ | fence_tso =>
+    simp only [execExt, Option.some.injEq] at hexec; subst hexec
+    refine ⟨_, rfl, by simp [hpc], by simp [hregs], ?_, by simp, by simp, by simp [framePreserves_refl],
+      by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+    simp only [hpc]; exact sameExt_clearLr (sameExt_setPC hext _)
+  -- Zkr SEED
+  | seed rd =>
+    simp only [execExt] at hexec
+    by_cases hrd0 : (rd == .x0) = true
+    · simp only [hrd0, ↓reduceIte, Option.some.injEq] at hexec; subst hexec
+      have hexecB : execExt sB (.seed rd) = some ((sB.setPC (sB.pc + 4#64)).clearLrReservation) := by
+        simp only [execExt, hrd0, ↓reduceIte]
+      refine ⟨_, hexecB, by simp [hpc], by simp [hregs], ?_,
+        by simp, by simp, by simp [framePreserves_refl],
+        by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+      simp only [hpc]; exact sameExt_clearLr (sameExt_setPC hext _)
+    · simp only [hrd0, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hexec; subst hexec
+      have hexecB : execExt sB (.seed rd) =
+          some { ((sB.setReg rd (formatSeedWord (sB.seedOpstTape sB.entropyIdx) (sB.entropyTape sB.entropyIdx))).setPC (sB.pc + 4#64)).clearLrReservation with
+                 entropyIdx := sB.entropyIdx + 1 } := by
+        simp only [execExt, hrd0, Bool.false_eq_true, ↓reduceIte]
+      refine ⟨_, hexecB, by simp [hpc], ?_, ?_,
+        by simp, by simp, by simp [framePreserves_refl],
+        by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
+      · intro r
+        change (((sB.setReg rd (formatSeedWord (sB.seedOpstTape sB.entropyIdx) (sB.entropyTape sB.entropyIdx))).setPC (sB.pc + 4#64)).clearLrReservation).getReg r =
+               (((sA.setReg rd (formatSeedWord (sA.seedOpstTape sA.entropyIdx) (sA.entropyTape sA.entropyIdx))).setPC (sA.pc + 4#64)).clearLrReservation).getReg r
+        simp only [MachineState.getReg_clearLrReservation, MachineState.getReg_setPC, hopst, hent, hidx]
+        exact setReg_getReg_congr rd _ hregs r
+      · have hbase := sameExt_clearLr (sameExt_setPC (sameExt_setReg hext rd (formatSeedWord (sA.seedOpstTape sA.entropyIdx) (sA.entropyTape sA.entropyIdx))) (sA.pc + 4#64))
+        obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, _⟩ := hbase
+        simp only [hopst, hent, hidx, hpc]
+        exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, rfl⟩
+
+/-- Multi-step congruence theorem lifting any `StepNConfined` trace (over ALL 89 RV64IM +
+    Zbb + RVV 1.0 + RV64A/FENCE/Zkr instructions!) to an arbitrary host state `sB`
+    agreeing on PC, registers, extension state, code region, and initially valid memory. -/
 theorem stepN_congr {codeRegion writeRegion valid valid' : Word → Bool}
     {n : Nat} {sA sA' sB : MachineState}
     (hconf : StepNConfined codeRegion writeRegion n valid sA valid' sA')
     (hpc : sB.pc = sA.pc)
     (hregs : ∀ r, sB.getReg r = sA.getReg r)
+    (hext : SameExtState sA sB)
     (hcode : ∀ a, codeRegion a = true → sB.code a = sA.code a)
     (hmem : MemAgreesOn valid sA.mem sB.mem) :
     ∃ (delta : CostVec) (sB' : MachineState),
       stepN n sB = some sB' ∧
       sB'.pc = sA'.pc ∧
       (∀ r, sB'.getReg r = sA'.getReg r) ∧
+      SameExtState sA' sB' ∧
       sB'.code = sB.code ∧
       sA'.cost = sA.cost + delta ∧
       sB'.cost = sB.cost + delta ∧
@@ -848,7 +1795,7 @@ theorem stepN_congr {codeRegion writeRegion valid valid' : Word → Bool}
       MemAgreesOn valid' sA'.mem sB'.mem := by
   induction hconf generalizing sB with
   | zero valid s =>
-    refine ⟨CostVec.zero, sB, rfl, hpc, hregs, rfl, by simp, by simp,
+    refine ⟨CostVec.zero, sB, rfl, hpc, hregs, hext, rfl, by simp, by simp,
       framePreserves_refl _ _, hmem⟩
   | @step m v0 v1 s0 s1 s2 w i hc hfetch hdec hread hwrite hstep hrest ih =>
     have hstepA : step s0 = (execInstr s0 i).map (fun st => st.addCost (instrCost i)) :=
@@ -859,7 +1806,7 @@ theorem stepN_congr {codeRegion writeRegion valid valid' : Word → Bool}
     | some s0' =>
       simp only [hexec, Option.map_some, Option.some.injEq] at hstep
       have hs0'_cost : s0'.cost = s0.cost := execInstr_cost hexec
-      have ⟨sB0', hexecB, hpc1, hregs1, hcode1, hcost1, hfr1, hmem1⟩ :=
+      have ⟨sB0', hexecB, hpc1, hregs1, hcode1, hcost1, hfr1, hmem1, hext1⟩ :=
         execInstr_congr hpc hregs hmem hread hwrite hexec
       have hfetchB : sB.code sB.pc = some w := by
         rw [hpc, hcode s0.pc hc, hfetch]
@@ -871,13 +1818,53 @@ theorem stepN_congr {codeRegion writeRegion valid valid' : Word → Bool}
       have hsB1_pc : sB1.pc = s1.pc := by rw [← hstep]; simp [sB1, hpc1]
       have hsB1_regs : ∀ r, sB1.getReg r = s1.getReg r := fun r => by
         rw [← hstep]; simp [sB1, hregs1]
+      have hsB1_ext : SameExtState s1 sB1 := by
+        rw [← hstep]; exact sameExt_addCost (hext1 hext) (instrCost i)
       have hsB1_mem : MemAgreesOn (fun a => v0 a || instrWritesByte s0 i a) s1.mem sB1.mem := by
         rw [← hstep]; simpa [sB1] using hmem1
-      have ⟨deltaRest, sB2, hrunRest, hpc2, hregs2, hcode2, hcostA2, hcostB2, hfr2, hmem2⟩ :=
-        ih hsB1_pc hsB1_regs
+      have ⟨deltaRest, sB2, hrunRest, hpc2, hregs2, hext2, hcode2, hcostA2, hcostB2, hfr2, hmem2⟩ :=
+        ih hsB1_pc hsB1_regs hsB1_ext
           (fun a ha => by rw [hsB1_code, hcode a ha, ← hstep, MachineState.code_addCost, execInstr_code hexec])
           hsB1_mem
-      refine ⟨instrCost i + deltaRest, sB2, ?_, hpc2, hregs2, hcode2.trans hsB1_code, ?_, ?_, ?_, hmem2⟩
+      refine ⟨instrCost i + deltaRest, sB2, ?_, hpc2, hregs2, hext2, hcode2.trans hsB1_code, ?_, ?_, ?_, hmem2⟩
+      · rw [stepN_cons m sB sB1 hstepB]
+        exact hrunRest
+      · rw [hcostA2, ← hstep]
+        simp only [MachineState.cost_addCost, hs0'_cost, CostVec.add_assoc]
+      · rw [hcostB2]
+        simp only [sB1, MachineState.cost_addCost, hcost1, CostVec.add_assoc]
+      · exact framePreserves_trans (by simpa [sB1] using hfr1) hfr2
+  | @stepExt m v0 v1 s0 s1 s2 w e hc hfetch hbase hdec hread hwrite hstep hrest ih =>
+    have hstepA : step s0 = (execExt s0 e).map (fun st => st.addCost (instrCostExt e)) := by
+      unfold step; rw [hfetch]; dsimp only; rw [hbase]; dsimp only; rw [hdec]; dsimp only
+      cases execExt s0 e <;> rfl
+    rw [hstepA] at hstep
+    cases hexec : execExt s0 e with
+    | none => simp [hexec] at hstep
+    | some s0' =>
+      simp only [hexec, Option.map_some, Option.some.injEq] at hstep
+      have hs0'_cost : s0'.cost = s0.cost := execExt_cost hexec
+      have ⟨sB0', hexecB, hpc1, hregs1, hext1, hcode1, hcost1, hfr1, hmem1⟩ :=
+        execExt_congr hpc hregs hext hmem hread hwrite hexec
+      have hfetchB : sB.code sB.pc = some w := by
+        rw [hpc, hcode s0.pc hc, hfetch]
+      have hstepB : step sB = some (sB0'.addCost (instrCostExt e)) := by
+        unfold step; rw [hfetchB]; dsimp only; rw [hbase]; dsimp only; rw [hdec]; dsimp only
+        rw [hexecB]
+      let sB1 := sB0'.addCost (instrCostExt e)
+      have hsB1_code : sB1.code = sB.code := by simp [sB1, hcode1]
+      have hsB1_pc : sB1.pc = s1.pc := by rw [← hstep]; simp [sB1, hpc1]
+      have hsB1_regs : ∀ r, sB1.getReg r = s1.getReg r := fun r => by
+        rw [← hstep]; simp [sB1, hregs1]
+      have hsB1_ext : SameExtState s1 sB1 := by
+        rw [← hstep]; exact sameExt_addCost hext1 (instrCostExt e)
+      have hsB1_mem : MemAgreesOn (fun a => v0 a || extWritesByte s0 e a) s1.mem sB1.mem := by
+        rw [← hstep]; simpa [sB1] using hmem1
+      have ⟨deltaRest, sB2, hrunRest, hpc2, hregs2, hext2, hcode2, hcostA2, hcostB2, hfr2, hmem2⟩ :=
+        ih hsB1_pc hsB1_regs hsB1_ext
+          (fun a ha => by rw [hsB1_code, hcode a ha, ← hstep, MachineState.code_addCost, execExt_code hexec])
+          hsB1_mem
+      refine ⟨instrCostExt e + deltaRest, sB2, ?_, hpc2, hregs2, hext2, hcode2.trans hsB1_code, ?_, ?_, ?_, hmem2⟩
       · rw [stepN_cons m sB sB1 hstepB]
         exact hrunRest
       · rw [hcostA2, ← hstep]
@@ -886,15 +1873,200 @@ theorem stepN_congr {codeRegion writeRegion valid valid' : Word → Bool}
         simp only [sB1, MachineState.cost_addCost, hcost1, CostVec.add_assoc]
       · exact framePreserves_trans (by simpa [sB1] using hfr1) hfr2
 
-/-- Assume-guarantee contract for a relocatable RV64IM child machine binary executing
-    inside `frame` with write footprint strictly contained in `writeRegion`. -/
+/-- Concrete positive witness that `StepNConfined` steps unified ISA extensions
+    (Zbb `CLZ` + RVV `VSETVLI`/`VMV_V_I`/`VMV_X_S` + RV64A `LR.D`/`SC.D`) cleanly
+    within a confined frame! -/
+theorem stepNConfined_ext_witness :
+    let prog : List InstWord :=
+      [ encodeExt (.clz .x5 .x10)
+      , encodeExt (.vsetvli .x6 .x0 0x018#11)
+      , encodeExt (.vmv_v_i 1#5 7#5)
+      , encodeExt (.vmv_x_s .x7 1#5)
+      , encodeExt (.lr_d .x8 .x10 false false)
+      , encodeExt (.sc_d .x9 .x10 .x7 false false) ]
+    let s0 : MachineState :=
+      { regs := fun | .x10 => OUT_BASE | _ => 0#64
+        mem  := initMemWords OUT_BASE [42#64]
+        code := loadWords CODE_BASE prog
+        pc   := CODE_BASE
+        cost := CostVec.zero }
+    let codeReg := inAddrRange CODE_BASE (4 * prog.length)
+    let outReg  := inAddrRange OUT_BASE 8
+    ∃ validFin sFin,
+      StepNConfined codeReg outReg 6 outReg s0 validFin sFin ∧
+      sFin.getReg .x7 = 7#64 ∧
+      sFin.getReg .x8 = 42#64 ∧
+      sFin.getReg .x9 = 0#64 ∧
+      readDword sFin.mem OUT_BASE = 7#64 := by
+  intro prog s0 codeReg outReg
+  have hf0 : s0.code CODE_BASE = some (encodeExt (.clz .x5 .x10)) := by
+    simpa [s0, prog] using loadWords_at CODE_BASE prog 0 (by decide)
+  have hf1 : s0.code (CODE_BASE + 4#64) = some (encodeExt (.vsetvli .x6 .x0 0x018#11)) := by
+    simpa [s0, prog] using loadWords_at CODE_BASE prog 1 (by decide)
+  have hf2 : s0.code (CODE_BASE + 8#64) = some (encodeExt (.vmv_v_i 1#5 7#5)) := by
+    simpa [s0, prog] using loadWords_at CODE_BASE prog 2 (by decide)
+  have hf3 : s0.code (CODE_BASE + 12#64) = some (encodeExt (.vmv_x_s .x7 1#5)) := by
+    simpa [s0, prog] using loadWords_at CODE_BASE prog 3 (by decide)
+  have hf4 : s0.code (CODE_BASE + 16#64) = some (encodeExt (.lr_d .x8 .x10 false false)) := by
+    simpa [s0, prog] using loadWords_at CODE_BASE prog 4 (by decide)
+  have hf5 : s0.code (CODE_BASE + 20#64) = some (encodeExt (.sc_d .x9 .x10 .x7 false false)) := by
+    simpa [s0, prog] using loadWords_at CODE_BASE prog 5 (by decide)
+  have ⟨s1, hst0, hs1pc, hs1code, hs1mem, hs1x10⟩ :
+      ∃ s1 : MachineState,
+        step s0 = some s1 ∧
+        s1.pc = CODE_BASE + 4#64 ∧
+        s1.code = s0.code ∧
+        s1.mem = s0.mem ∧
+        s1.getReg .x10 = OUT_BASE := by
+    refine ⟨_, step_CLZ s0 .x5 .x10 (by simpa [s0] using hf0), rfl, rfl, rfl, ?_⟩
+    simp [MachineState.getReg, MachineState.setReg, s0]
+  have ⟨s2, hst1, hs2pc, hs2code, hs2mem, hs2x10, hs2cfg, hs2vl⟩ :
+      ∃ s2 : MachineState,
+        step s1 = some s2 ∧
+        s2.pc = CODE_BASE + 8#64 ∧
+        s2.code = s0.code ∧
+        s2.mem = s0.mem ∧
+        s2.getReg .x10 = OUT_BASE ∧
+        extIsConfiguredE64M1 s2 = true ∧
+        s2.vl = 2 := by
+    refine ⟨_, step_VSETVLI_vlmax s1 .x6 0x018#11 (by rw [hs1pc, hs1code]; exact hf1) rfl (by decide),
+      ?_, by simp [hs1code], by simp [hs1mem], ?_, by simp [extIsConfiguredE64M1, extIsValidVTypeE64M1], rfl⟩
+    · simp only [MachineState.pc_addCost, MachineState.pc_clearLrReservation, MachineState.pc_setPC, hs1pc]; decide
+    · simpa [MachineState.getReg, MachineState.setReg] using hs1x10
+  have ⟨s3, hst2, hs3pc, hs3code, hs3mem, hs3x10, hs3cfg, hs3v1⟩ :
+      ∃ s3 : MachineState,
+        step s2 = some s3 ∧
+        s3.pc = CODE_BASE + 12#64 ∧
+        s3.code = s0.code ∧
+        s3.mem = s0.mem ∧
+        s3.getReg .x10 = OUT_BASE ∧
+        extIsConfiguredE64M1 s3 = true ∧
+        (s3.getVReg 1#5).1 = 7#64 := by
+    refine ⟨_, step_VMV_V_I s2 1#5 7#5 (by rw [hs2pc, hs2code]; exact hf2) hs2cfg,
+      ?_, by simp [hs2code], by simp [hs2mem], ?_, ?_, ?_⟩
+    · simp only [MachineState.pc_addCost, MachineState.pc_clearLrReservation, MachineState.pc_setPC, hs2pc]; decide
+    · simpa only [MachineState.getReg_addCost, MachineState.getReg_clearLrReservation,
+        MachineState.getReg_setPC, MachineState.getReg_setVReg] using hs2x10
+    · exact hs2cfg
+    · have h02 : (0 < 2) = True := by simp
+      simp only [MachineState.getVReg_addCost, MachineState.getVReg_clearLrReservation,
+        MachineState.getVReg_setPC, MachineState.getVReg_setVReg_same, hs2vl, h02, ↓reduceIte]
+      decide
+  have ⟨s4, hst3, hs4pc, hs4code, hs4mem, hs4x10, hs4x7⟩ :
+      ∃ s4 : MachineState,
+        step s3 = some s4 ∧
+        s4.pc = CODE_BASE + 16#64 ∧
+        s4.code = s0.code ∧
+        s4.mem = s0.mem ∧
+        s4.getReg .x10 = OUT_BASE ∧
+        s4.getReg .x7 = 7#64 := by
+    refine ⟨_, step_VMV_X_S s3 .x7 1#5 (by rw [hs3pc, hs3code]; exact hf3) hs3cfg,
+      ?_, by simp [hs3code], by simp [hs3mem], ?_, ?_⟩
+    · simp only [MachineState.pc_addCost, MachineState.pc_clearLrReservation, MachineState.pc_setPC, hs3pc]; decide
+    · simpa [MachineState.getReg, MachineState.setReg] using hs3x10
+    · simp [MachineState.getReg, MachineState.setReg, hs3v1]
+  have hs4addr : isValidAlignedAddr (s4.getReg .x10) 8 = true := by rw [hs4x10]; decide
+  have ⟨s5, hst4, hs5pc, hs5code, hs5mem, hs5x10, hs5x7, hs5x8, hs5lr⟩ :
+      ∃ s5 : MachineState,
+        step s4 = some s5 ∧
+        s5.pc = CODE_BASE + 20#64 ∧
+        s5.code = s0.code ∧
+        s5.mem = s0.mem ∧
+        s5.getReg .x10 = OUT_BASE ∧
+        s5.getReg .x7 = 7#64 ∧
+        s5.getReg .x8 = 42#64 ∧
+        s5.lrReservation = some OUT_BASE := by
+    have hstep4 : step s4 = some (({ (s4.setReg .x8 (readDword s4.mem (s4.getReg .x10))).setPC (s4.pc + 4#64) with
+        lrReservation := some (s4.getReg .x10), lrFresh := true }).addCost { mem := 1 }) := by
+      rw [step_encodeExt s4 (.lr_d .x8 .x10 false false) (by rw [hs4pc, hs4code]; exact hf4)]
+      simp only [execExt, instrCostExt, hs4addr, ↓reduceIte, Option.map_some]
+    refine ⟨_, hstep4, ?_, by simpa [MachineState.code_addCost] using hs4code,
+      by simpa [MachineState.mem_addCost] using hs4mem, ?_, ?_, ?_, ?_⟩
+    · simp only [MachineState.pc_addCost, MachineState.pc_setPC, hs4pc]; decide
+    · simpa [MachineState.getReg, MachineState.setReg] using hs4x10
+    · simpa [MachineState.getReg, MachineState.setReg] using hs4x7
+    · change ((s4.setReg .x8 (readDword s4.mem (s4.getReg .x10))).setPC (s4.pc + 4#64)).getReg .x8 = 42#64
+      simp only [MachineState.getReg_setPC,
+        MachineState.getReg_setReg_same s4 .x8 _ (by decide), hs4mem, hs4x10]
+      simpa [s0] using readDword_initMemWords OUT_BASE [42#64] 0 (by decide) (by decide)
+    · simp [MachineState.addCost, hs4x10]
+  have hs5addr : isValidAlignedAddr (s5.getReg .x10) 8 = true := by rw [hs5x10]; decide
+  have ⟨s6, hst5, hs6x7, hs6x8, hs6x9, hs6mem⟩ :
+      ∃ s6 : MachineState,
+        step s5 = some s6 ∧
+        s6.getReg .x7 = 7#64 ∧
+        s6.getReg .x8 = 42#64 ∧
+        s6.getReg .x9 = 0#64 ∧
+        readDword s6.mem OUT_BASE = 7#64 := by
+    have hstep5 : step s5 = some ((((s5.setMem (writeDword s5.mem (s5.getReg .x10) (s5.getReg .x7))).setReg .x9 0#64).setPC (s5.pc + 4#64)).addCost { mem := 1 }) := by
+      rw [step_encodeExt s5 (.sc_d .x9 .x10 .x7 false false) (by rw [hs5pc, hs5code]; exact hf5)]
+      have hlrEq : (s5.lrReservation == some (s5.getReg .x10)) = true := by
+        rw [hs5lr, hs5x10]; rfl
+      simp only [execExt, instrCostExt, hs5addr, hlrEq, ↓reduceIte, Option.map_some]
+    refine ⟨_, hstep5, ?_, ?_, ?_, ?_⟩
+    · simpa [MachineState.getReg, MachineState.setReg] using hs5x7
+    · simpa [MachineState.getReg, MachineState.setReg] using hs5x8
+    · simp [MachineState.getReg, MachineState.setReg]
+    · simp only [MachineState.mem_addCost, MachineState.mem_setPC, MachineState.mem_setReg,
+        MachineState.mem_setMem, hs5x10, hs5x7]
+      exact readDword_writeDword_same _ OUT_BASE 7#64
+  have houtRange : ∀ k : Nat, k < 8 → outReg (OUT_BASE + BitVec.ofNat 64 k) = true := by
+    intro k hk; unfold outReg inAddrRange
+    simp only [decide_eq_true_eq, OUT_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have hcodeLen : 4 * prog.length = 24 := rfl
+  have hcr0 : codeReg s0.pc = true := by
+    change inAddrRange CODE_BASE (4 * prog.length) CODE_BASE = true; rw [hcodeLen]; decide
+  have hcr1 : codeReg s1.pc = true := by
+    rw [hs1pc]; change inAddrRange CODE_BASE (4 * prog.length) (CODE_BASE + 4#64) = true; rw [hcodeLen]; decide
+  have hcr2 : codeReg s2.pc = true := by
+    rw [hs2pc]; change inAddrRange CODE_BASE (4 * prog.length) (CODE_BASE + 8#64) = true; rw [hcodeLen]; decide
+  have hcr3 : codeReg s3.pc = true := by
+    rw [hs3pc]; change inAddrRange CODE_BASE (4 * prog.length) (CODE_BASE + 12#64) = true; rw [hcodeLen]; decide
+  have hcr4 : codeReg s4.pc = true := by
+    rw [hs4pc]; change inAddrRange CODE_BASE (4 * prog.length) (CODE_BASE + 16#64) = true; rw [hcodeLen]; decide
+  have hcr5 : codeReg s5.pc = true := by
+    rw [hs5pc]; change inAddrRange CODE_BASE (4 * prog.length) (CODE_BASE + 20#64) = true; rw [hcodeLen]; decide
+  exact ⟨_, s6,
+    StepNConfined.stepExt hcr0 (by simpa [s0] using hf0)
+      (decode_encodeExt_none _) (decodeExt_encodeExt _) (by simp [extReadIn, extReadFootprints])
+      (by simp [extWriteIn, extWriteFootprints]) hst0
+      (StepNConfined.stepExt hcr1 (by rw [hs1pc, hs1code]; exact hf1)
+        (decode_encodeExt_none _) (decodeExt_encodeExt _) (by simp [extReadIn, extReadFootprints])
+        (by simp [extWriteIn, extWriteFootprints]) hst1
+        (StepNConfined.stepExt hcr2 (by rw [hs2pc, hs2code]; exact hf2)
+          (decode_encodeExt_none _) (decodeExt_encodeExt _) (by simp [extReadIn, extReadFootprints])
+          (by simp [extWriteIn, extWriteFootprints]) hst2
+          (StepNConfined.stepExt hcr3 (by rw [hs3pc, hs3code]; exact hf3)
+            (decode_encodeExt_none _) (decodeExt_encodeExt _) (by simp [extReadIn, extReadFootprints])
+            (by simp [extWriteIn, extWriteFootprints]) hst3
+            (StepNConfined.stepExt hcr4 (by rw [hs4pc, hs4code]; exact hf4)
+              (decode_encodeExt_none _) (decodeExt_encodeExt _)
+              (fun fp hfp k hk => by
+                simp only [extReadFootprints, List.mem_singleton] at hfp; subst hfp
+                simp only [hs4x10] at hk ⊢; simp [houtRange k hk])
+              (by simp [extWriteIn, extWriteFootprints]) hst4
+              (StepNConfined.stepExt hcr5 (by rw [hs5pc, hs5code]; exact hf5)
+                (decode_encodeExt_none _) (decodeExt_encodeExt _)
+                (by simp [extReadIn, extReadFootprints])
+                (fun fp hfp k hk => by
+                  simp only [extWriteFootprints, hs5lr, hs5x10, beq_self_eq_true, ↓reduceIte,
+                    List.mem_singleton] at hfp; subst hfp
+                  exact houtRange k hk)
+                hst5 (StepNConfined.zero _ s6)))))),
+    hs6x7, hs6x8, hs6x9, hs6mem⟩
+
+/-- Assume-guarantee contract for a relocatable RV64IM (+ Zbb/RVV/A/Zkr) child machine binary
+    executing inside `frame` with write footprint strictly contained in `writeRegion`,
+    universally quantified over arbitrary Zkr hardware entropy tapes. -/
 def RelocatableContract (frame : RelocatableFrame) (d : MachineSpecDef)
     (words : List InstWord) (bound : CostBound) (writeRegion : Word → Bool) : Prop :=
   bound.valid ∧
-  words.length ≤ MAX_CODE_WORDS ∧
-  ∀ (st : List Word) (cmd a0 a1 a2 : Word),
+  words.length ≤ frame.maxCodeWords ∧
+  machineStateLen d ≤ frame.maxArrayLen ∧
+  ∀ (st : List Word) (cmd a0 a1 a2 : Word)
+    (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
     machineDomain d st →
-    let s0 := initMachineStateAtFrame frame words st cmd a0 a1 a2
+    let s0 := initMachineStateAtFrame frame words st cmd a0 a1 a2 entropyTape seedOpstTape
     let inReg := inAddrRange frame.inBase (8 * st.length)
     let codeReg := inAddrRange frame.codeBase (4 * words.length)
     ∃ steps validFin s',
@@ -917,10 +2089,15 @@ theorem relocatableContract_implies_totalCorrectAtFrame
     {bound : CostBound} {writeRegion : Word → Bool}
     (hcon : RelocatableContract frame d words bound writeRegion) :
     TotalCorrectAtFrame frame (.machine d) words bound := by
-  obtain ⟨hval, hlen, hrun⟩ := hcon
-  refine ⟨hval, hlen, fun st cmd a0 a1 a2 hdom => ?_⟩
-  obtain ⟨steps, _, s', hconf, hpc, hcost, heff, _, _, hpostDom, hsem⟩ := hrun st cmd a0 a1 a2 hdom
-  exact ⟨steps, s', stepNConfined_stepN hconf, hpc, hcost, heff, hpostDom, hsem⟩
+  obtain ⟨hval, hlen, hstLen, hrun⟩ := hcon
+  refine ⟨⟨hval, hstLen, fun st cmd a0 a1 a2 entropyTape seedOpstTape hdom => ?_⟩, hlen,
+    fun st cmd a0 a1 a2 hdom => ?_⟩
+  · obtain ⟨steps, _, s', hconf, hpc, hcost, heff, _, _, hpostDom, hsem⟩ :=
+      hrun st cmd a0 a1 a2 entropyTape seedOpstTape hdom
+    exact ⟨steps, s', stepNConfined_stepN hconf, hpc, hcost, heff, hpostDom, hsem⟩
+  · obtain ⟨steps, _, s', hconf, hpc, hcost, heff, _, _, hpostDom, hsem⟩ :=
+      hrun st cmd a0 a1 a2 (fun _ => 0#64) (fun _ => .es16) hdom
+    exact ⟨steps, s', stepNConfined_stepN hconf, hpc, hcost, heff, hpostDom, hsem⟩
 
 private theorem readOutWordsAt_congr {outBase : Word} {valid : Word → Bool}
     {mA mB : Word → BitVec 8} {count : Nat}
@@ -966,9 +2143,9 @@ private theorem readEffectsAt_congr {effectBase : Word} {valid : Word → Bool}
     exact hmem _ (hval (32 * j + (24 + b)) (by omega))
 
 /-- Relocatable assume-guarantee call lemma (register-extensional form):
-    invokes an independently verified child RV64IM binary inside an arbitrary host state
-    `sHost` without re-stepping through child instructions, preserving every memory byte
-    outside `writeRegion` and accumulating exact child `CostVec`. -/
+    invokes an independently verified child RV64IM (+ Zbb/RVV/A/Zkr) binary inside an
+    arbitrary host state `sHost` without re-stepping through child instructions, preserving
+    every memory byte outside `writeRegion` and accumulating exact child `CostVec`. -/
 theorem relocatable_call_lemma_getReg
     {frame : RelocatableFrame} {d : MachineSpecDef} {words : List InstWord}
     {bound : CostBound} {writeRegion : Word → Bool}
@@ -977,6 +2154,7 @@ theorem relocatable_call_lemma_getReg
     (hdom : machineDomain d st)
     (hpc : sHost.pc = frame.codeBase)
     (hregs : ∀ r, sHost.getReg r = initMachineRegsAt frame st.length cmd a0 a1 a2 r)
+    (hclean : ExtStateClean sHost)
     (hcode : CodeExtends sHost.code frame.codeBase words)
     (hmem : MemAgreesOn (inAddrRange frame.inBase (8 * st.length))
       (initMemWords frame.inBase st) sHost.mem) :
@@ -994,19 +2172,24 @@ theorem relocatable_call_lemma_getReg
           postState := readOutWordsAt frame.outBase sHost'.mem (machineStateLen d)
           effects   := readEffectsAt frame.effectBase sHost'.mem (sHost'.getReg .x12).toNat } ∧
       FramePreserves writeRegion sHost.mem sHost'.mem := by
-  obtain ⟨_, _, hrun⟩ := hcon
+  obtain ⟨_, _, _, hrun⟩ := hcon
   obtain ⟨steps, validFin, sChild', hconf, hchildPc, hchildCost, hchildEff,
-          hvalOut, hvalEff, hpostDom, hsem⟩ := hrun st cmd a0 a1 a2 hdom
+          hvalOut, hvalEff, hpostDom, hsem⟩ :=
+    hrun st cmd a0 a1 a2 sHost.entropyTape sHost.seedOpstTape hdom
   have hregsInit : ∀ r, sHost.getReg r =
-      (initMachineStateAtFrame frame words st cmd a0 a1 a2).getReg r := by
+      (initMachineStateAtFrame frame words st cmd a0 a1 a2 sHost.entropyTape sHost.seedOpstTape).getReg r := by
     intro r
     rw [hregs r]
     unfold initMachineStateAtFrame MachineState.getReg
     cases r <;> rfl
-  have ⟨delta, sHost', hrunHost, hpc', hregs', hcode', hcostA, hcostB, hfr, hmem'⟩ :=
-    stepN_congr hconf hpc hregsInit hcode hmem
+  have hextInit : SameExtState
+      (initMachineStateAtFrame frame words st cmd a0 a1 a2 sHost.entropyTape sHost.seedOpstTape) sHost := by
+    obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := hclean
+    exact ⟨h1, h2, h3, h4, h5, h6, rfl, rfl, h7⟩
+  have ⟨delta, sHost', hrunHost, hpc', hregs', _, hcode', hcostA, hcostB, hfr, hmem'⟩ :=
+    stepN_congr hconf hpc hregsInit hextInit hcode hmem
   have hdeltaEq : delta = sChild'.cost := by
-    have hz : (initMachineStateAtFrame frame words st cmd a0 a1 a2).cost = CostVec.zero := rfl
+    have hz : (initMachineStateAtFrame frame words st cmd a0 a1 a2 sHost.entropyTape sHost.seedOpstTape).cost = CostVec.zero := rfl
     rw [hz, CostVec.zero_add] at hcostA
     exact hcostA.symm
   have hlenEq : st.length = machineStateLen d := hdom.1
@@ -1038,6 +2221,7 @@ theorem relocatable_call_lemma
     (hdom : machineDomain d st)
     (hpc : sHost.pc = frame.codeBase)
     (hregs : sHost.regs = initMachineRegsAt frame st.length cmd a0 a1 a2)
+    (hclean : ExtStateClean sHost)
     (hcode : CodeExtends sHost.code frame.codeBase words)
     (hmem : MemAgreesOn (inAddrRange frame.inBase (8 * st.length))
       (initMemWords frame.inBase st) sHost.mem) :
@@ -1055,7 +2239,7 @@ theorem relocatable_call_lemma
           postState := readOutWordsAt frame.outBase sHost'.mem (machineStateLen d)
           effects   := readEffectsAt frame.effectBase sHost'.mem (sHost'.getReg .x12).toNat } ∧
       FramePreserves writeRegion sHost.mem sHost'.mem := by
-  apply relocatable_call_lemma_getReg hcon hdom hpc _ hcode hmem
+  apply relocatable_call_lemma_getReg hcon hdom hpc _ hclean hcode hmem
   intro r
   unfold MachineState.getReg
   rw [hregs]
@@ -1863,12 +3047,52 @@ theorem decodeCompilerOutWire_nontrivial :
 
 /-! ## Stage-2 Checker & Compiler Soundness Obligations -/
 
-/-- Soundness, total termination, and non-triviality obligation for a self-hosted
-    RV64IM proof checker binary under the unified v2 ABI. -/
+/-- Structural size/policy profile of a `WrelaSpec` (spec kind, array-bound / state-field sizes,
+    output/handler count, tie/hop policy), used to require genuine non-singleton parametric
+    coverage in `CheckerSound` and `CompilerSound`. -/
+def specProfile : WrelaSpec → Nat × List (Nat × Nat) × Nat × Nat
+  | .pure d =>
+    (0,
+     d.arrayBounds.map (fun b => (b.minLen, b.maxLen)),
+     d.outWords,
+     match d.tie with | .any => 0 | .smallest => 1 | .largest => 2)
+  | .machine d =>
+    (1,
+     d.fields.map (fun f => (f.wordCount, if f.durable then 1 else 0)),
+     d.handlers.length,
+     d.maxEffects)
+  | .compose d =>
+    (2,
+     d.children.map (fun c => (machineStateLen c, c.handlers.length)),
+     d.exposedHandlers.length,
+     d.maxHops)
+
+/-- Soundness, total termination, Zkr entropy-tape independence, and non-singleton
+    parametric coverage obligation for a self-hosted RV64IM proof checker binary:
+    1. Universally quantified over ALL `entropyTape` and `seedOpstTape` (blocking Zkr `seed` Trojans);
+    2. `checkerWords.length ≤ MAX_CODE_WORDS`;
+    3. Default-tape soundness projection (for stratified meta-level consumers);
+    4. At least 2 distinct accepted spec sizes/instances (`specProfile spec1 ≠ specProfile spec2`),
+       both accepted (`x10 = 0#64`) for ALL `entropyTape` and `seedOpstTape`;
+    5. At least 2 distinct rejected cases (`payload1' ≠ payload2'`),
+       both rejected (`x10 ≠ 0#64`) for ALL `entropyTape` and `seedOpstTape`. -/
 def CheckerSound
     (checkerWords : List InstWord)
     (checkerBound : CostBound) : Prop :=
-  checkerBound.valid ∧
+  (checkerBound.valid ∧
+   ∀ (payload : List Word) (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
+     1 ≤ payload.length →
+     payload.length ≤ MAX_ARRAY_LEN →
+     ∃ steps s',
+       stepN steps (initPureState checkerWords { arrays := [payload], scalars := [] } entropyTape seedOpstTape) = some s' ∧
+       s'.pc = HALT_ADDR ∧
+       s'.cost.le (checkerBound.eval payload.length) ∧
+       (s'.getReg .x10 = 0#64 →
+         ∃ spec candWords candBound,
+           decodeCheckerInputWire payload = some (spec, candWords, candBound) ∧
+           TotalCorrect spec candWords candBound ∧
+           WithinBudget spec candBound ∧
+           NonVacuous spec)) ∧
   checkerWords.length ≤ MAX_CODE_WORDS ∧
   (∀ (payload : List Word),
     1 ≤ payload.length →
@@ -1883,37 +3107,64 @@ def CheckerSound
           TotalCorrect spec candWords candBound ∧
           WithinBudget spec candBound ∧
           NonVacuous spec)) ∧
-  (∃ (payload : List Word) (spec : WrelaSpec) (candWords : List InstWord)
-     (candBound : CostBound) (steps : Nat) (s' : MachineState),
-    1 ≤ payload.length ∧
-    payload.length ≤ MAX_ARRAY_LEN ∧
-    decodeCheckerInputWire payload = some (spec, candWords, candBound) ∧
-    stepN steps (initPureState checkerWords { arrays := [payload], scalars := [] }) = some s' ∧
-    s'.pc = HALT_ADDR ∧
-    s'.cost.le (checkerBound.eval payload.length) ∧
-    s'.getReg .x10 = 0#64) ∧
-  (∃ (payload' : List Word) (spec' : WrelaSpec) (candWords' : List InstWord)
-     (candBound' : CostBound) (steps' : Nat) (s'' : MachineState),
-    1 ≤ payload'.length ∧
-    payload'.length ≤ MAX_ARRAY_LEN ∧
-    decodeCheckerInputWire payload' = some (spec', candWords', candBound') ∧
-    stepN steps' (initPureState checkerWords { arrays := [payload'], scalars := [] }) = some s'' ∧
-    s''.pc = HALT_ADDR ∧
-    s''.cost.le (checkerBound.eval payload'.length) ∧
-    s''.getReg .x10 ≠ 0#64)
+  (∃ (p1 p2 : List Word) (spec1 spec2 : WrelaSpec)
+     (w1 w2 : List InstWord) (b1 b2 : CostBound),
+    p1 ≠ p2 ∧
+    specProfile spec1 ≠ specProfile spec2 ∧
+    1 ≤ p1.length ∧ p1.length ≤ MAX_ARRAY_LEN ∧
+    1 ≤ p2.length ∧ p2.length ≤ MAX_ARRAY_LEN ∧
+    decodeCheckerInputWire p1 = some (spec1, w1, b1) ∧
+    decodeCheckerInputWire p2 = some (spec2, w2, b2) ∧
+    (∀ (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
+      ∃ steps1 s1',
+        stepN steps1 (initPureState checkerWords { arrays := [p1], scalars := [] } entropyTape seedOpstTape) = some s1' ∧
+        s1'.pc = HALT_ADDR ∧
+        s1'.cost.le (checkerBound.eval p1.length) ∧
+        s1'.getReg .x10 = 0#64) ∧
+    (∀ (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
+      ∃ steps2 s2',
+        stepN steps2 (initPureState checkerWords { arrays := [p2], scalars := [] } entropyTape seedOpstTape) = some s2' ∧
+        s2'.pc = HALT_ADDR ∧
+        s2'.cost.le (checkerBound.eval p2.length) ∧
+        s2'.getReg .x10 = 0#64)) ∧
+  (∃ (p1' p2' : List Word) (spec1' spec2' : WrelaSpec)
+     (w1' w2' : List InstWord) (b1' b2' : CostBound),
+    p1' ≠ p2' ∧
+    (specProfile spec1' ≠ specProfile spec2' ∨ w1' ≠ w2') ∧
+    1 ≤ p1'.length ∧ p1'.length ≤ MAX_ARRAY_LEN ∧
+    1 ≤ p2'.length ∧ p2'.length ≤ MAX_ARRAY_LEN ∧
+    decodeCheckerInputWire p1' = some (spec1', w1', b1') ∧
+    decodeCheckerInputWire p2' = some (spec2', w2', b2') ∧
+    (∀ (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
+      ∃ steps1' s1'',
+        stepN steps1' (initPureState checkerWords { arrays := [p1'], scalars := [] } entropyTape seedOpstTape) = some s1'' ∧
+        s1''.pc = HALT_ADDR ∧
+        s1''.cost.le (checkerBound.eval p1'.length) ∧
+        s1''.getReg .x10 ≠ 0#64) ∧
+    (∀ (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
+      ∃ steps2' s2'',
+        stepN steps2' (initPureState checkerWords { arrays := [p2'], scalars := [] } entropyTape seedOpstTape) = some s2'' ∧
+        s2''.pc = HALT_ADDR ∧
+        s2''.cost.le (checkerBound.eval p2'.length) ∧
+        s2''.getReg .x10 ≠ 0#64))
 
-/-- Soundness, total termination, and non-triviality obligation for a verified
-    RV64IM compiler binary under the unified v2 `Machine` ABI (`x16 = OUT_BASE`). -/
+/-- Soundness, total termination, Zkr entropy-tape independence, and non-singleton
+    parametric coverage obligation for a verified RV64IM compiler binary under the
+    unified v2 `Machine` ABI (`x16 = OUT_BASE`):
+    1. Universally quantified over ALL `entropyTape` and `seedOpstTape` (blocking Zkr `seed` Trojans);
+    2. Requires compiling at least 2 distinct specs of different sizes/policies
+       (`specProfile spec1 ≠ specProfile spec2`), both succeeding (`x10 = 0#64`)
+       under ALL `entropyTape` and `seedOpstTape`. -/
 def CompilerSound
     (compilerWords : List InstWord)
     (compilerBound : CostBound) : Prop :=
   compilerBound.valid ∧
   compilerWords.length ≤ MAX_CODE_WORDS ∧
-  (∀ (payload : List Word),
+  (∀ (payload : List Word) (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
     1 ≤ payload.length →
     payload.length ≤ MAX_ARRAY_LEN →
     ∃ steps s',
-      stepN steps (initMachineState compilerWords payload 0#64 0#64 0#64 0#64) = some s' ∧
+      stepN steps (initMachineState compilerWords payload 0#64 0#64 0#64 0#64 entropyTape seedOpstTape) = some s' ∧
       s'.pc = HALT_ADDR ∧
       s'.cost.le (compilerBound.eval payload.length) ∧
       (s'.getReg .x10 = 0#64 →
@@ -1924,14 +3175,25 @@ def CompilerSound
           TotalCorrect spec outWords outBound ∧
           WithinBudget spec outBound ∧
           NonVacuous spec)) ∧
-  (∃ (payload : List Word) (spec : WrelaSpec) (steps : Nat) (s' : MachineState),
-    1 ≤ payload.length ∧
-    payload.length ≤ MAX_ARRAY_LEN ∧
-    decodeSpecWire payload = some spec ∧
-    stepN steps (initMachineState compilerWords payload 0#64 0#64 0#64 0#64) = some s' ∧
-    s'.pc = HALT_ADDR ∧
-    s'.cost.le (compilerBound.eval payload.length) ∧
-    s'.getReg .x10 = 0#64)
+  (∃ (p1 p2 : List Word) (spec1 spec2 : WrelaSpec),
+    p1 ≠ p2 ∧
+    specProfile spec1 ≠ specProfile spec2 ∧
+    1 ≤ p1.length ∧ p1.length ≤ MAX_ARRAY_LEN ∧
+    1 ≤ p2.length ∧ p2.length ≤ MAX_ARRAY_LEN ∧
+    decodeSpecWire p1 = some spec1 ∧
+    decodeSpecWire p2 = some spec2 ∧
+    (∀ (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
+      ∃ steps1 s1',
+        stepN steps1 (initMachineState compilerWords p1 0#64 0#64 0#64 0#64 entropyTape seedOpstTape) = some s1' ∧
+        s1'.pc = HALT_ADDR ∧
+        s1'.cost.le (compilerBound.eval p1.length) ∧
+        s1'.getReg .x10 = 0#64) ∧
+    (∀ (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
+      ∃ steps2 s2',
+        stepN steps2 (initMachineState compilerWords p2 0#64 0#64 0#64 0#64 entropyTape seedOpstTape) = some s2' ∧
+        s2'.pc = HALT_ADDR ∧
+        s2'.cost.le (compilerBound.eval p2.length) ∧
+        s2'.getReg .x10 = 0#64))
 
 /-! ## ABI Proof Lemmas -/
 

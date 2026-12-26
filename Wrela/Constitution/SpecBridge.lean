@@ -54,20 +54,61 @@ def MAX_V3_ARRAY_LEN : Nat := 4096
 def MAX_V3_ENTROPY_WORDS : Nat := 256
 
 /-- Maximum dynamic output payload length in bytes at `BYTES_OUT_BASE` (`4 KiB`). -/
-def MAX_V3_BYTES_OUT : Nat := 4096
+def MAX_V3_BYTES_LEN : Nat := 4096
 
-/-- Dedicated 8-byte-aligned RV64 RAM base for mapped `EntropyTape` words
-    (`[0x4000a000, 0x4000c000)`, disjoint from v2 `IN_BASE`, `OUT_BASE`, `EFFECT_BASE`,
-    lower scratch `[0x40008000, 0x4000a000)`, and stack below `INIT_SP = 0x4000fff0`). -/
-def ENTROPY_BASE : Word := 0x4000a000#64
+/-- Backward-compatible alias for `MAX_V3_BYTES_LEN`. -/
+abbrev MAX_V3_BYTES_OUT : Nat := MAX_V3_BYTES_LEN
 
-/-- Dedicated 8-byte-aligned RV64 RAM base for dynamic length-prefixed byte buffers
-    (`[0x4000c000, 0x4000e000)`: 8-byte `U64` length header at `BYTES_OUT_BASE`, followed by
-    up to `MAX_V3_BYTES_OUT = 4096` payload bytes at `BYTES_OUT_BASE + 8`). -/
-def BYTES_OUT_BASE : Word := 0x4000c000#64
+/-- Extended v3+v4 code base (`16 KiB` code region `[0x80000000, 0x80004000)`). -/
+def V3_CODE_BASE : Word := 0x80000000#64
 
-/-- Extended v3+v4 halt address strictly past `CODE_BASE + 4 * MAX_V3_CODE_WORDS` (`0x80004000`). -/
+/-- Extended v3+v4 halt address strictly past `V3_CODE_BASE + 4 * MAX_V3_CODE_WORDS` (`0x80004000`). -/
 def V3_HALT_ADDR : Word := 0x80004000#64
+
+/-- Extended v3+v4 flat RAM base (`0x40000000`). -/
+def V3_RAM_BASE : Word := 0x40000000#64
+
+/-- Extended v3+v4 flat RAM exclusive end (`0x40030000` — full `192 KiB` non-overlapping window). -/
+def V3_RAM_END : Word := 0x40030000#64
+
+/-- Extended v3+v4 input region base (`32 KiB` = `8 * MAX_V3_ARRAY_LEN`: `[0x40000000, 0x40008000)`). -/
+def V3_IN_BASE : Word := 0x40000000#64
+
+/-- Extended v3+v4 output region base (`32 KiB` = `8 * MAX_V3_ARRAY_LEN`: `[0x40008000, 0x40010000)`). -/
+def V3_OUT_BASE : Word := 0x40008000#64
+
+/-- Extended v3+v4 effect log base (`16 KiB`: `[0x40010000, 0x40014000)`). -/
+def V3_EFFECT_BASE : Word := 0x40010000#64
+
+/-- Dedicated 8-byte-aligned v3+v4 RAM base for mapped `EntropyTape` words
+    (`16 KiB`: `[0x40014000, 0x40018000)` — strictly disjoint from ALL v2 and v3+v4
+    `IN`, `OUT`, `EFFECT`, `BYTES_OUT`, `SCRATCH`, and `CODE..HALT` regions!). -/
+def ENTROPY_BASE : Word := 0x40014000#64
+
+/-- Dedicated 8-byte-aligned v3+v4 RAM base for dynamic length-prefixed byte buffers
+    (`16 KiB`: `[0x40018000, 0x4001c000)`: 8-byte `U64` length header at `BYTES_OUT_BASE`,
+    followed by up to `MAX_V3_BYTES_LEN = 4096` payload bytes at `BYTES_OUT_BASE + 8`). -/
+def BYTES_OUT_BASE : Word := 0x40018000#64
+
+/-- Extended v3+v4 scratch + stack region base (`80 KiB`: `[0x4001c000, 0x40030000)`). -/
+def V3_SCRATCH_BASE : Word := 0x4001c000#64
+
+/-- Extended v3+v4 initial stack pointer (`0x4002fff0`, 16-byte aligned inside `V3_SCRATCH_BASE..V3_RAM_END`). -/
+def V3_INIT_SP : Word := 0x4002fff0#64
+
+/-- Check that `[addr, addr + size)` lies inside the extended `192 KiB` v3+v4 RAM window
+    `[V3_RAM_BASE, V3_RAM_END)` and is naturally aligned. -/
+def isValidV3AlignedAddr (addr : Word) (size : Nat) : Bool :=
+  decide (V3_RAM_BASE.toNat ≤ addr.toNat) &&
+  decide (addr.toNat + size ≤ V3_RAM_END.toNat) &&
+  (addr.toNat % size == 0)
+
+theorem isValidV3AlignedAddr_eq_true (addr : Word) (size : Nat) :
+    isValidV3AlignedAddr addr size = true ↔
+      V3_RAM_BASE.toNat ≤ addr.toNat ∧
+      addr.toNat + size ≤ V3_RAM_END.toNat ∧
+      addr.toNat % size = 0 := by
+  simp [isValidV3AlignedAddr, Bool.and_eq_true, beq_iff_eq, and_assoc]
 
 /-- Parameterized v3+v4 execution frame extending `RelocatableFrame` with entropy-tape
     and dynamic byte-output regions plus explicit per-frame code/array capacity bounds. -/
@@ -80,19 +121,35 @@ structure V3Frame where
   deriving DecidableEq, BEq, Repr
 
 /-- Standard v2-compatible v3+v4 execution frame: keeps `base := standardFrame` verbatim
-    (including `HALT_ADDR = 0x80001000`) while exposing `ENTROPY_BASE`, `BYTES_OUT_BASE`,
-    and extended capacity bounds `MAX_V3_CODE_WORDS` / `MAX_V3_ARRAY_LEN`. -/
+    (including `HALT_ADDR = 0x80001000`, `maxCodeWords = MAX_CODE_WORDS = 1020`, and
+    `maxArrayLen = MAX_ARRAY_LEN = 1024` so NO binary or array can ever collide with
+    `HALT_ADDR` or `OUT_BASE`!) while placing `ENTROPY_BASE` (`0x40014000`) and
+    `BYTES_OUT_BASE` (`0x40018000`) strictly disjoint from v2 RAM `[0x40000000, 0x40010000)`. -/
 def standardV3Frame : V3Frame :=
   { base         := standardFrame
     entropyBase  := ENTROPY_BASE
     bytesOutBase := BYTES_OUT_BASE
+    maxCodeWords := MAX_CODE_WORDS
+    maxArrayLen  := MAX_ARRAY_LEN }
+
+/-- Extended full-capacity v3+v4 base `RelocatableFrame` with genuinely non-overlapping
+    192 KiB RAM regions for full `MAX_V3_ARRAY_LEN = 4096` (`32 KiB`) arrays and full
+    `MAX_V3_CODE_WORDS = 4096` (`16 KiB`) binaries (`V3_HALT_ADDR = 0x80004000`). -/
+def extendedV3BaseFrame : RelocatableFrame :=
+  { codeBase     := V3_CODE_BASE
+    haltAddr     := V3_HALT_ADDR
+    inBase       := V3_IN_BASE
+    outBase      := V3_OUT_BASE
+    effectBase   := V3_EFFECT_BASE
+    scratchBase  := V3_SCRATCH_BASE
+    spInit       := V3_INIT_SP
     maxCodeWords := MAX_V3_CODE_WORDS
     maxArrayLen  := MAX_V3_ARRAY_LEN }
 
-/-- Extended-code v3+v4 execution frame placing `haltAddr := V3_HALT_ADDR` (`0x80004000`)
-    so full 4096-word binaries execute without overlapping `HALT_ADDR`. -/
+/-- Extended full-capacity v3+v4 execution frame (`4096`-word code, `4096`-word arrays,
+    all 7 regions strictly pairwise disjoint!). -/
 def extendedV3Frame : V3Frame :=
-  { base         := { standardFrame with haltAddr := V3_HALT_ADDR }
+  { base         := extendedV3BaseFrame
     entropyBase  := ENTROPY_BASE
     bytesOutBase := BYTES_OUT_BASE
     maxCodeWords := MAX_V3_CODE_WORDS
@@ -109,28 +166,29 @@ theorem v2_constants_preserved :
   omega
 
 /-- Every mapped entropy-tape slot `ENTROPY_BASE + 8 * k` (`k < MAX_V3_ENTROPY_WORDS`) is a
-    valid 8-byte-aligned RV64 RAM address. -/
+    valid 8-byte-aligned address in the extended v3+v4 RAM window `[V3_RAM_BASE, V3_RAM_END)`. -/
 theorem entropyBase_valid_dword (k : Nat) (hk : k < MAX_V3_ENTROPY_WORDS) :
-    isValidAlignedAddr (ENTROPY_BASE + BitVec.ofNat 64 (8 * k)) 8 = true := by
-  rw [isValidAlignedAddr_eq_true]
+    isValidV3AlignedAddr (ENTROPY_BASE + BitVec.ofNat 64 (8 * k)) 8 = true := by
+  rw [isValidV3AlignedAddr_eq_true]
   unfold MAX_V3_ENTROPY_WORDS at hk
-  simp only [ENTROPY_BASE, RAM_BASE, RAM_END, BitVec.toNat_add, BitVec.toNat_ofNat]
+  simp only [ENTROPY_BASE, V3_RAM_BASE, V3_RAM_END, BitVec.toNat_add, BitVec.toNat_ofNat]
   omega
 
-/-- The dynamic byte-output length header word at `BYTES_OUT_BASE` is a valid 8-byte-aligned RAM address. -/
+/-- The dynamic byte-output length header word at `BYTES_OUT_BASE` is a valid 8-byte-aligned
+    address in `[V3_RAM_BASE, V3_RAM_END)`. -/
 theorem bytesOutBase_header_valid_dword :
-    isValidAlignedAddr BYTES_OUT_BASE 8 = true := by
-  rw [isValidAlignedAddr_eq_true]
-  simp only [BYTES_OUT_BASE, RAM_BASE, RAM_END]
+    isValidV3AlignedAddr BYTES_OUT_BASE 8 = true := by
+  rw [isValidV3AlignedAddr_eq_true]
+  simp only [BYTES_OUT_BASE, V3_RAM_BASE, V3_RAM_END]
   decide
 
-/-- Every dynamic byte-output payload address `BYTES_OUT_BASE + 8 + k` (`k < MAX_V3_BYTES_OUT`)
-    is a valid 1-byte-aligned RV64 RAM address. -/
-theorem bytesOutBase_valid_byte (k : Nat) (hk : k < MAX_V3_BYTES_OUT) :
-    isValidAlignedAddr (BYTES_OUT_BASE + 8#64 + BitVec.ofNat 64 k) 1 = true := by
-  rw [isValidAlignedAddr_eq_true]
-  unfold MAX_V3_BYTES_OUT at hk
-  simp only [BYTES_OUT_BASE, RAM_BASE, RAM_END, BitVec.toNat_add, BitVec.toNat_ofNat]
+/-- Every dynamic byte-output payload address `BYTES_OUT_BASE + 8 + k` (`k < MAX_V3_BYTES_LEN`)
+    is a valid 1-byte-aligned address in `[V3_RAM_BASE, V3_RAM_END)`. -/
+theorem bytesOutBase_valid_byte (k : Nat) (hk : k < MAX_V3_BYTES_LEN) :
+    isValidV3AlignedAddr (BYTES_OUT_BASE + 8#64 + BitVec.ofNat 64 k) 1 = true := by
+  rw [isValidV3AlignedAddr_eq_true]
+  unfold MAX_V3_BYTES_LEN at hk
+  simp only [BYTES_OUT_BASE, V3_RAM_BASE, V3_RAM_END, BitVec.toNat_add, BitVec.toNat_ofNat]
   omega
 
 /-- `V3_HALT_ADDR` satisfies RV64I 4-byte instruction alignment (`IALIGN = 32`). -/
@@ -145,17 +203,66 @@ private theorem memDisjoint_of_range_lt {b1 b2 : Word} {l1 l2 : Nat}
   simp only [decide_eq_true_eq, decide_eq_false_iff_not] at ha ⊢
   omega
 
-/-- Pairwise memory-region disjointness of v3+ `ENTROPY_BASE` (`8 KiB`) and `BYTES_OUT_BASE`
-    (`8 KiB`) from each other and from all v2 ABI regions (`IN_BASE`, `OUT_BASE`, `EFFECT_BASE`). -/
+/-- **Full-Capacity v3+v4 Memory-Region Disjointness (`§2.7`):**
+    Proves ALL pairwise region disjointness obligations for the **FULL** `extendedV3Frame`
+    capacity — `4 * MAX_V3_CODE_WORDS` (`16 KiB`) code + `V3_HALT_ADDR` strictly past code,
+    `8 * MAX_V3_ARRAY_LEN` (`32 KiB`) `IN`, `8 * MAX_V3_ARRAY_LEN` (`32 KiB`) `OUT`,
+    `16 KiB` `EFFECT`, `16 KiB` `ENTROPY`, `16 KiB` `BYTES_OUT`, and `80 KiB` `SCRATCH`
+    (containing `V3_INIT_SP`) — ZERO overlaps anywhere! -/
 theorem v3_regions_disjoint :
-    MemDisjoint (inAddrRange IN_BASE (8 * MAX_ARRAY_LEN)) (inAddrRange ENTROPY_BASE 8192) ∧
-    MemDisjoint (inAddrRange OUT_BASE (8 * MAX_ARRAY_LEN)) (inAddrRange ENTROPY_BASE 8192) ∧
-    MemDisjoint (inAddrRange EFFECT_BASE (32 * MAX_EFFECTS)) (inAddrRange ENTROPY_BASE 8192) ∧
-    MemDisjoint (inAddrRange IN_BASE (8 * MAX_ARRAY_LEN)) (inAddrRange BYTES_OUT_BASE 8192) ∧
-    MemDisjoint (inAddrRange OUT_BASE (8 * MAX_ARRAY_LEN)) (inAddrRange BYTES_OUT_BASE 8192) ∧
-    MemDisjoint (inAddrRange EFFECT_BASE (32 * MAX_EFFECTS)) (inAddrRange BYTES_OUT_BASE 8192) ∧
-    MemDisjoint (inAddrRange ENTROPY_BASE 8192) (inAddrRange BYTES_OUT_BASE 8192) := by
-  refine ⟨memDisjoint_of_range_lt (by decide),
+    let codeReg    := inAddrRange V3_CODE_BASE (4 * MAX_V3_CODE_WORDS)
+    let inReg      := inAddrRange V3_IN_BASE (8 * MAX_V3_ARRAY_LEN)
+    let outReg     := inAddrRange V3_OUT_BASE (8 * MAX_V3_ARRAY_LEN)
+    let effReg     := inAddrRange V3_EFFECT_BASE 0x4000
+    let entReg     := inAddrRange ENTROPY_BASE 0x4000
+    let bytesReg   := inAddrRange BYTES_OUT_BASE 0x4000
+    let scratchReg := inAddrRange V3_SCRATCH_BASE 0x14000
+    -- Halt address strictly outside full 4096-word code region, and SP strictly inside scratch
+    codeReg V3_HALT_ADDR = false ∧
+    scratchReg V3_INIT_SP = true ∧
+    -- Capacity sanity: every sub-region holds its full declared maximum
+    32 * MAX_EFFECTS ≤ 0x4000 ∧
+    8 * MAX_V3_ENTROPY_WORDS ≤ 0x4000 ∧
+    8 + MAX_V3_BYTES_LEN ≤ 0x4000 ∧
+    -- All 15 pairwise RAM region disjointness obligations (IN < OUT < EFFECT < ENTROPY < BYTES_OUT < SCRATCH)
+    MemDisjoint inReg outReg ∧
+    MemDisjoint inReg effReg ∧
+    MemDisjoint inReg entReg ∧
+    MemDisjoint inReg bytesReg ∧
+    MemDisjoint inReg scratchReg ∧
+    MemDisjoint outReg effReg ∧
+    MemDisjoint outReg entReg ∧
+    MemDisjoint outReg bytesReg ∧
+    MemDisjoint outReg scratchReg ∧
+    MemDisjoint effReg entReg ∧
+    MemDisjoint effReg bytesReg ∧
+    MemDisjoint effReg scratchReg ∧
+    MemDisjoint entReg bytesReg ∧
+    MemDisjoint entReg scratchReg ∧
+    MemDisjoint bytesReg scratchReg ∧
+    -- All 6 RAM regions strictly disjoint from full 16 KiB CODE + HALT region
+    MemDisjoint inReg codeReg ∧
+    MemDisjoint outReg codeReg ∧
+    MemDisjoint effReg codeReg ∧
+    MemDisjoint entReg codeReg ∧
+    MemDisjoint bytesReg codeReg ∧
+    MemDisjoint scratchReg codeReg := by
+  refine ⟨by decide, by decide, by decide, by decide, by decide,
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
           memDisjoint_of_range_lt (by decide),
           memDisjoint_of_range_lt (by decide),
           memDisjoint_of_range_lt (by decide),
@@ -163,21 +270,84 @@ theorem v3_regions_disjoint :
           memDisjoint_of_range_lt (by decide),
           memDisjoint_of_range_lt (by decide)⟩
 
-/-- Read a dynamic length-prefixed byte buffer from `bytesOutBase`:
-    header `U64` at `bytesOutBase` gives byte count (capped at `MAX_V3_BYTES_OUT`),
-    followed by contiguous payload bytes at `bytesOutBase + 8`. -/
-def readBytesOutAt (bytesOutBase : Word) (m : Word → BitVec 8) : Bytes :=
-  let rawLen := (readDword m bytesOutBase).toNat
-  let byteLen := min rawLen MAX_V3_BYTES_OUT
-  (List.range byteLen).map (fun k =>
-    UInt8.ofBitVec (m (bytesOutBase + 8#64 + BitVec.ofNat 64 k)))
+/-- Pairwise disjointness for `standardV3Frame` (v2-compatible frame):
+    `CODE` (`4 * MAX_CODE_WORDS`), `HALT_ADDR`, `IN` (`8 * MAX_ARRAY_LEN`), `OUT` (`8 * MAX_ARRAY_LEN`),
+    `EFFECT` (`32 * MAX_EFFECTS`), v2 `SCRATCH` (`[0x40008000, 0x40010000)`), `ENTROPY` (`16 KiB`),
+    and `BYTES_OUT` (`16 KiB`) are ALL strictly pairwise disjoint with zero overlaps! -/
+theorem standardV3Frame_regions_disjoint :
+    let codeReg    := inAddrRange standardV3Frame.base.codeBase (4 * standardV3Frame.maxCodeWords)
+    let inReg      := inAddrRange standardV3Frame.base.inBase (8 * standardV3Frame.maxArrayLen)
+    let outReg     := inAddrRange standardV3Frame.base.outBase (8 * standardV3Frame.maxArrayLen)
+    let effReg     := inAddrRange standardV3Frame.base.effectBase (32 * MAX_EFFECTS)
+    let scratchReg := inAddrRange standardV3Frame.base.scratchBase 0x8000
+    let entReg     := inAddrRange standardV3Frame.entropyBase 0x4000
+    let bytesReg   := inAddrRange standardV3Frame.bytesOutBase 0x4000
+    codeReg standardV3Frame.base.haltAddr = false ∧
+    scratchReg standardV3Frame.base.spInit = true ∧
+    MemDisjoint inReg outReg ∧
+    MemDisjoint inReg effReg ∧
+    MemDisjoint inReg scratchReg ∧
+    MemDisjoint inReg entReg ∧
+    MemDisjoint inReg bytesReg ∧
+    MemDisjoint outReg effReg ∧
+    MemDisjoint outReg scratchReg ∧
+    MemDisjoint outReg entReg ∧
+    MemDisjoint outReg bytesReg ∧
+    MemDisjoint effReg scratchReg ∧
+    MemDisjoint effReg entReg ∧
+    MemDisjoint effReg bytesReg ∧
+    MemDisjoint scratchReg entReg ∧
+    MemDisjoint scratchReg bytesReg ∧
+    MemDisjoint entReg bytesReg ∧
+    MemDisjoint bytesReg codeReg := by
+  refine ⟨by decide, by decide,
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide),
+          memDisjoint_of_range_lt (by decide)⟩
 
-@[simp]
-theorem readBytesOutAt_length_le (bytesOutBase : Word) (m : Word → BitVec 8) :
-    (readBytesOutAt bytesOutBase m).length ≤ MAX_V3_BYTES_OUT := by
+/-- Read a dynamic length-prefixed byte buffer from `bytesOutBase`, **failing closed** (`none`)
+    whenever the header `U64` length strictly exceeds `MAX_V3_BYTES_LEN` (never silently truncating!). -/
+def readBytesOutAt (bytesOutBase : Word) (m : Word → BitVec 8) : Option Bytes :=
+  let rawLen := (readDword m bytesOutBase).toNat
+  if rawLen > MAX_V3_BYTES_LEN then
+    none
+  else
+    some ((List.range rawLen).map (fun k =>
+      UInt8.ofBitVec (m (bytesOutBase + 8#64 + BitVec.ofNat 64 k))))
+
+/-- Fail-closed guarantee (§2.7): any header length `> MAX_V3_BYTES_LEN` returns `none`. -/
+theorem readBytesOutAt_none_of_gt (bytesOutBase : Word) (m : Word → BitVec 8)
+    (hgt : (readDword m bytesOutBase).toNat > MAX_V3_BYTES_LEN) :
+    readBytesOutAt bytesOutBase m = none := by
   unfold readBytesOutAt
-  simp only [List.length_map, List.length_range]
-  exact Nat.min_le_right _ _
+  simp [hgt]
+
+/-- Sound length bound on every accepted `readBytesOutAt` buffer. -/
+theorem readBytesOutAt_some_length_le (bytesOutBase : Word) (m : Word → BitVec 8)
+    (bs : Bytes) (hs : readBytesOutAt bytesOutBase m = some bs) :
+    bs.length ≤ MAX_V3_BYTES_LEN := by
+  unfold readBytesOutAt at hs
+  dsimp only at hs
+  split at hs
+  · cases hs
+  · next hle =>
+    simp only [Option.some.injEq] at hs
+    subst hs
+    simp only [List.length_map, List.length_range]
+    omega
 
 /-- Overlay `count` contiguous 64-bit words `[tape 0, ..., tape (count - 1)]` from an
     `EntropyTape` into `[entropyBase, entropyBase + 8 * count)` while leaving every byte
@@ -576,7 +746,8 @@ def ctConstTimeBound : CostBound where
 
 /-- Proved concrete RV64IM witness of `TotalCorrectConstantTime`:
     `ctConstTimeProg` (`ADDI x10, x11, 0; JALR x0, x1, 0`) simultaneously satisfies
-    functional `TotalCorrect (.pure pubPassthroughSpec)` AND strict `ConstantTimeNI`
+    functional `TotalCorrect (.pure pubPassthroughSpec)` (universally quantified over Zkr
+    hardware entropy via `totalCorrectAtFrame_pure_of_noSeed`!) AND strict `ConstantTimeNI`
     via `stepNWithObs`! -/
 theorem ctConstTimeProg_totalCorrectConstantTime :
     TotalCorrectConstantTime
@@ -589,7 +760,15 @@ theorem ctConstTimeProg_totalCorrectConstantTime :
       (fun s => s.getReg .x10) := by
   rw [totalCorrectConstantTime_strict_iff]
   refine ⟨?_, fun _ => rfl, ctConstTimeProg_constantTimeNI⟩
-  refine ⟨by decide, by decide, ?_⟩
+  apply totalCorrectAtFrame_pure_of_noSeed
+    (by decide) (by decide)
+    (fun inp hdom => by
+      have hArrNil : inp.arrays = [] := List.eq_nil_of_length_eq_zero hdom.2.2.2.2.1
+      simp [hArrNil])
+    (by
+      intro w hw
+      simp only [ctConstTimeProg, List.mem_cons, List.not_mem_nil, or_false] at hw
+      rcases hw with rfl | rfl <;> decide)
   intro inp hdom
   obtain ⟨_, _, _, _, hArrLen, hScLen, _, _, _⟩ := hdom
   have hcode0 : (initPureState ctConstTimeProg inp).code CODE_BASE =
@@ -666,10 +845,13 @@ theorem leakyBranchProg_fails_totalCorrectConstantTime
 
 /-- Initial RV64IM machine state for a randomized pure specification executing inside `frame`
     with `entropyWords` words from `tape` mapped at `frame.entropyBase` (`x17 = entropyBase`,
-    `x18 = entropyWords`), preserving v2 pure input arguments `x10..x16` verbatim. -/
+    `x18 = entropyWords`) and explicit Zkr hardware entropy tapes, preserving v2 pure input
+    arguments `x10..x16` verbatim. -/
 def initRandomizedState (frame : V3Frame) (words : List InstWord) (inp : PureInput)
-    (tape : EntropyTape) (entropyWords : Nat) : MachineState :=
-  let baseSt := initPureStateAtFrame frame.base words inp
+    (tape : EntropyTape) (entropyWords : Nat)
+    (hwEntropyTape : Nat → Word := fun _ => 0#64)
+    (hwSeedOpstTape : Nat → SeedOpst := fun _ => .es16) : MachineState :=
+  let baseSt := initPureStateAtFrame frame.base words inp hwEntropyTape hwSeedOpstTape
   { baseSt with
     regs := fun r => match r with
       | .x17 => frame.entropyBase
@@ -679,17 +861,22 @@ def initRandomizedState (frame : V3Frame) (words : List InstWord) (inp : PureInp
 
 @[simp]
 theorem initRandomizedState_cost (frame : V3Frame) (words : List InstWord) (inp : PureInput)
-    (tape : EntropyTape) (entropyWords : Nat) :
-    (initRandomizedState frame words inp tape entropyWords).cost = CostVec.zero := rfl
+    (tape : EntropyTape) (entropyWords : Nat)
+    (hwEntropyTape : Nat → Word := fun _ => 0#64)
+    (hwSeedOpstTape : Nat → SeedOpst := fun _ => .es16) :
+    (initRandomizedState frame words inp tape entropyWords hwEntropyTape hwSeedOpstTape).cost = CostVec.zero := rfl
 
 @[simp]
 theorem initRandomizedState_x17 (frame : V3Frame) (words : List InstWord) (inp : PureInput)
-    (tape : EntropyTape) (entropyWords : Nat) :
-    (initRandomizedState frame words inp tape entropyWords).getReg .x17 = frame.entropyBase := rfl
+    (tape : EntropyTape) (entropyWords : Nat)
+    (hwEntropyTape : Nat → Word := fun _ => 0#64)
+    (hwSeedOpstTape : Nat → SeedOpst := fun _ => .es16) :
+    (initRandomizedState frame words inp tape entropyWords hwEntropyTape hwSeedOpstTape).getReg .x17 = frame.entropyBase := rfl
 
 /-- Unified constitutional obligation linking entropy-tape RV64IM execution to
     exact-rational `ExpectedStepsBound` and `FinDist EntropyTape` while guaranteeing
-    worst-case termination (`worstBound`) and functional postcondition soundness for every tape. -/
+    worst-case termination (`worstBound`), total multi-array input bounds, and functional
+    postcondition soundness for every tape and every Zkr hardware entropy tape! -/
 def TotalCorrectRandomized
     (frame : V3Frame)
     (d : PureSpecDef)
@@ -702,11 +889,13 @@ def TotalCorrectRandomized
   worstBound.valid ∧
   words.length ≤ frame.maxCodeWords ∧
   entropyWords ≤ MAX_V3_ENTROPY_WORDS ∧
+  (∀ inp : PureInput, pureDomain d inp → (inp.arrays.map List.length).sum ≤ frame.maxArrayLen) ∧
   ExpectedStepsBound (pureDomain d) tapeDist stepsOf expectedBound ∧
-  ∀ (inp : PureInput) (tape : EntropyTape),
+  ∀ (inp : PureInput) (tape : EntropyTape)
+    (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
     pureDomain d inp →
     ∃ s',
-      stepN (stepsOf inp tape) (initRandomizedState frame words inp tape entropyWords) = some s' ∧
+      stepN (stepsOf inp tape) (initRandomizedState frame words inp tape entropyWords hwEnt hwOpst) = some s' ∧
       s'.pc = frame.base.haltAddr ∧
       s'.cost.le (worstBound.eval (pureInputSize inp.arrays)) ∧
       denotePureValid d inp
@@ -726,12 +915,12 @@ theorem totalCorrectRandomized_expected_le_bounds
     NNRat.le (expectedSteps tapeDist (stepsOf inp)) (expectedBound inp) ∧
     NNRat.le (expectedSteps tapeDist (stepsOf inp))
       (NNRat.ofNat (worstBound.totalSteps (pureInputSize inp.arrays))) := by
-  obtain ⟨_, _, _, hexp, hrun⟩ := htc
+  obtain ⟨_, _, _, _, hexp, hrun⟩ := htc
   refine ⟨hexp inp hdom, ?_⟩
   have hpoint : ∀ tape : EntropyTape,
       stepsOf inp tape ≤ worstBound.totalSteps (pureInputSize inp.arrays) := by
     intro tape
-    obtain ⟨s', hstep, _, hcost, _⟩ := hrun inp tape hdom
+    obtain ⟨s', hstep, _, hcost, _⟩ := hrun inp tape (fun _ => 0#64) (fun _ => .es16) hdom
     exact totalCorrect_implies_steps_le rfl hstep hcost
   exact NNRat.le_trans
     (expectedSteps_mono tapeDist (stepsOf inp)
@@ -759,7 +948,7 @@ theorem totalCorrectRandomized_prob_one
   rw [probOf_map]
   have hall : (fun tape => good (outOf tape)) = (fun _ => true) := by
     funext tape
-    obtain ⟨s', hstep, _, _, hval⟩ := htc.2.2.2.2 inp tape hdom
+    obtain ⟨s', hstep, _, _, hval⟩ := htc.2.2.2.2.2 inp tape (fun _ => 0#64) (fun _ => .es16) hdom
     rw [hmatch tape s' hstep]
     exact hgood _ hval
   rw [hall]
@@ -778,18 +967,26 @@ theorem totalCorrectRandomized_implies_lift_entropy
       { tapeDist := tapeDist, entropyWords := entropyWords, entropyBase := ENTROPY_BASE }
     let deploy : DeployBudgetV3 := { expectedBound := some eb }
     entropyObligation (.pure d) (some dom) words worstBound ∧
-    entropyBudgetObligation (.pure d) (some dom) deploy words := by
-  obtain ⟨_, _, hentLe, hexp, hrun⟩ := htc
-  have hmemEq : ∀ inp tape,
-      initEntropyPureState ENTROPY_BASE words inp tape entropyWords =
-      initRandomizedState standardV3Frame words inp tape entropyWords := by
-    intro inp tape; rfl
-  refine ⟨⟨hentLe, stepsOf, fun inp tape hdom => ?_⟩, fun inp hdom => ?_⟩
-  · rw [hmemEq inp tape]
-    exact hrun inp tape hdom
-  · refine ⟨stepsOf inp, fun tape => ?_, hexp inp hdom⟩
-    rw [hmemEq inp tape]
-    obtain ⟨s', hstep, hhalt, _, _⟩ := hrun inp tape hdom
+    entropyBudgetObligation (.pure d) (some dom) deploy words worstBound := by
+  obtain ⟨hval, hlen, hentLe, htotArr, hexp, hrun⟩ := htc
+  have hmemEq : ∀ inp tape hwEnt hwOpst,
+      initEntropyPureState ENTROPY_BASE words inp tape entropyWords hwEnt hwOpst =
+      initRandomizedState standardV3Frame words inp tape entropyWords hwEnt hwOpst := by
+    intro inp tape hwEnt hwOpst; rfl
+  refine ⟨⟨hval, hlen, hentLe, entropyBaseDisjoint_v3_base entropyWords hentLe, htotArr,
+           stepsOf, fun inp hdom => ⟨fun tape _ hwEnt hwOpst => ?_, fun tape _ hwEnt hwOpst s' hs' => ?_⟩⟩,
+          fun inp hdom => ?_⟩
+  · rw [hmemEq inp tape hwEnt hwOpst]
+    obtain ⟨s', hstep, hhalt, hcost, _⟩ := hrun inp tape hwEnt hwOpst hdom
+    exact ⟨s', hstep, hhalt, hcost⟩
+  · rw [hmemEq inp tape hwEnt hwOpst] at hs'
+    obtain ⟨s2, hstep, _, _, hvalid⟩ := hrun inp tape hwEnt hwOpst hdom
+    rw [hstep, Option.some.injEq] at hs'
+    subst hs'
+    exact hvalid
+  · refine ⟨stepsOf inp, fun tape _ hwEnt hwOpst => ?_, hexp inp hdom⟩
+    rw [hmemEq inp tape hwEnt hwOpst]
+    obtain ⟨s', hstep, hhalt, _, _⟩ := hrun inp tape hwEnt hwOpst hdom
     exact ⟨s', hstep, hhalt⟩
 
 /-! ============================================================================
@@ -1149,12 +1346,12 @@ theorem v2_embed_into_v3_totalCorrectV3
   (v2_embed_into_v3_bridge spec words bound htc).1
 
 /-- Conservative deploy-budget bridge: any v2 `WithinBudget spec bound` lifts cleanly into
-    `WithinBudgetV3 (liftSpecV2ToV3 spec) deploy words bound` with zero deploy leakage into `WrelaSpecV3`. -/
+    `WithinBudgetV3 (liftSpecV2ToV3 spec) {} words bound` (default empty deploy overrides). -/
 theorem v2_embed_into_v3_withinBudget
-    (spec : WrelaSpec) (deploy : DeployBudgetV3) (words : List InstWord) (bound : CostBound)
+    (spec : WrelaSpec) (words : List InstWord) (bound : CostBound)
     (hwb : WithinBudget spec bound) :
-    WithinBudgetV3 (liftSpecV2ToV3 spec) deploy words bound :=
-  withinBudget_v2_to_v3 spec deploy words bound hwb
+    WithinBudgetV3 (liftSpecV2ToV3 spec) {} words bound :=
+  withinBudget_v2_to_v3 spec words bound hwb
 
 /-- Stratified Core #8 bridge: any v2 `TotalCorrect` + `WithinBudget` + `NonVacuous` binary
     whose canonical wire bytes `specWire` decode to `spec` immediately lifts to BOTH

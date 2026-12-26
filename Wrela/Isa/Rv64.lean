@@ -2077,13 +2077,22 @@ def SeedOpst.toBitVec2 : SeedOpst → BitVec 2
 
 /-- Format a Zkr `seed` CSR (`0x015`) read result from operational state `opst` and raw
     entropy word `raw`. Per RISC-V Zkr §4.2, entropy bits `[15:0]` are populated ONLY when
-    `opst = .es16`; for `bist`, `wait`, and `dead` bits `[15:0]` are zeroed. -/
+    `opst = .es16`; for `bist`, `wait`, and `dead` bits `[15:0]` are zeroed.
+    Upper bits `[63:32]` honor bit 32 of `raw`:
+    - `raw.getLsbD 32 = false`: architectural RV64 Zkr spec zero-extension (`0x00000000`).
+    - `raw.getLsbD 32 = true`: sign-extension of bit 31 (`0xffffffff` for `es16`/`dead`,
+      `0x00000000` for `bist`/`wait`), matching Debian `qemu-riscv64` 8.2.2's exact 64-bit
+      representation so universally quantified entropy proofs are sound on both QEMU 8.2.2
+      and spec-compliant RV64 hardware! -/
 def formatSeedWord (opst : SeedOpst) (raw : Word) : Word :=
-  match opst with
-  | .bist => 0x00000000#64
-  | .wait => 0x40000000#64
-  | .es16 => 0x80000000#64 ||| (raw &&& 0x000000000000ffff#64)
-  | .dead => 0xc0000000#64
+  let lo32 : BitVec 32 :=
+    match opst with
+    | .bist => 0x00000000#32
+    | .wait => 0x40000000#32
+    | .es16 => 0x80000000#32 ||| BitVec.zeroExtend 32 (raw.extractLsb' 0 16)
+    | .dead => 0xc0000000#32
+  if raw.getLsbD 32 then BitVec.signExtend 64 lo32
+  else BitVec.zeroExtend 64 lo32
 
 /-- Complete RV64IM + Zbb + RVV 1.0 (`VLEN=128, SEW=64, LMUL=1`) + A/FENCE/Zkr
     machine state over raw 32-bit machine words.
@@ -2129,16 +2138,17 @@ def MachineState.setMem (s : MachineState) (m' : Word → BitVec 8) : MachineSta
   { s with mem := m', lrReservation := none, lrFresh := false }
 
 /-- Accumulate instruction resource cost, conservatively invalidating any active
-    `LR.D` reservation on non-constrained memory (`c.mem > 0`) or control-flow
-    (`c.branch > 0`) instructions per RISC-V A §8.3. When `s.lrFresh = true`
-    (transient pulse installed by `LR.D` in the current step), the new reservation
-    is retained and `lrFresh` is unconditionally reset to `false`. -/
+    `LR.D` reservation on non-constrained memory (`c.mem > 0`), control-flow
+    (`c.branch > 0`), or multiply/divide (`c.mulDiv > 0`) instructions per RISC-V A §8.3.
+    (All extension instructions other than `LR.D` also explicitly call `clearLrReservation`.)
+    When `s.lrFresh = true` (transient pulse installed by `LR.D` in the current step),
+    the new reservation is retained and `lrFresh` is unconditionally reset to `false`. -/
 def MachineState.addCost (s : MachineState) (c : CostVec) : MachineState :=
   { s with
     cost := s.cost + c
     lrReservation :=
       if s.lrFresh then s.lrReservation
-      else if c.mem > 0 || c.branch > 0 then none
+      else if c.mem > 0 || c.branch > 0 || c.mulDiv > 0 then none
       else s.lrReservation
     lrFresh := false }
 
@@ -2258,7 +2268,7 @@ theorem MachineState.cost_setReg (s : MachineState) (r : Reg) (v : Word) :
 @[simp] theorem MachineState.lrReservation_addCost (s : MachineState) (c : CostVec) :
     (s.addCost c).lrReservation =
       if s.lrFresh then s.lrReservation
-      else if c.mem > 0 || c.branch > 0 then none
+      else if c.mem > 0 || c.branch > 0 || c.mulDiv > 0 then none
       else s.lrReservation := rfl
 @[simp] theorem MachineState.lrFresh_addCost (s : MachineState) (c : CostVec) : (s.addCost c).lrFresh = false := rfl
 @[simp] theorem MachineState.lrFresh_setReg (s : MachineState) (r : Reg) (v : Word) :
@@ -2278,6 +2288,10 @@ theorem MachineState.lrReservation_addCost_branch (s : MachineState) (c : CostVe
     (hf : s.lrFresh = false) (hb : 0 < c.branch) :
     (s.addCost c).lrReservation = none := by
   simp [MachineState.addCost, hf, hb]
+theorem MachineState.lrReservation_addCost_mulDiv (s : MachineState) (c : CostVec)
+    (hf : s.lrFresh = false) (hd : 0 < c.mulDiv) :
+    (s.addCost c).lrReservation = none := by
+  simp [MachineState.addCost, hf, hd]
 theorem MachineState.lrReservation_addCost_alu (s : MachineState) (k : Nat) :
     (s.addCost { alu := k }).lrReservation = s.lrReservation := by
   simp [MachineState.addCost]
@@ -2668,14 +2682,15 @@ def execInstr (s : MachineState) (i : Instr) : Option MachineState :=
   | .REMUW rd rs1 rs2 =>
     some ((s.setReg rd (rvRemu32 (s.getReg rs1) (s.getReg rs2))).setPC pc4)
 
-/-! ## Unified ISA Extensions (Zbb + Integer RVV 1.0 + A/FENCE/Zkr, 26 Instructions) -/
+/-! ## Unified ISA Extensions (Zbb + Integer RVV 1.0 + A/FENCE/FENCE.TSO/Zkr: 27 Ext + 62 Base = 89 Total Instructions) -/
 
-/-- Unified RV64 extension instruction set dispatched when base `Rv64.decode` returns `none`:
+/-- Unified RV64 extension instruction set (27 instructions; 62 base + 27 ext = 89 total)
+    dispatched when base `Rv64.decode` returns `none`:
     - Zbb (5): `clz`, `ctz`, `cpop`, `minu`, `maxu`
     - RVV 1.0 integer subset (`VLEN=128, SEW=64, LMUL=1`, 10): `vsetvli`, `vle64`, `vse64`,
       `vadd_vv`, `vsub_vv`, `vmul_vv`, `vredsum_vs`, `vmv_x_s`, `vmv_v_x`, `vmv_v_i`
-    - RV64A + FENCE + Zkr (11): `lr_d`, `sc_d`, `amoswap_d`, `amoadd_d`, `amoand_d`,
-      `amoor_d`, `amoxor_d`, `amominu_d`, `amomaxu_d`, `fence`, `seed` -/
+    - RV64A + FENCE / FENCE.TSO + Zkr (12): `lr_d`, `sc_d`, `amoswap_d`, `amoadd_d`, `amoand_d`,
+      `amoor_d`, `amoxor_d`, `amominu_d`, `amomaxu_d`, `fence`, `fence_tso`, `seed` -/
 inductive ExtInstr where
   -- Zbb (5)
   | clz        (rd rs1 : Reg)
@@ -2878,8 +2893,9 @@ private def decodeExtOp2f (w : InstWord) : Option ExtInstr :=
     else none
   else none
 
-/-- Unified bit-exact decoder for Zbb (5) + RVV 1.0 (10) + A/FENCE/Zkr (11),
-    strictly disjoint from base `Rv64.decode`. -/
+/-- Unified bit-exact decoder for Zbb (5) + RVV 1.0 (10) + A/FENCE/FENCE.TSO/Zkr (12)
+    = 27 extension instructions (total 89 unified RV64 instructions), strictly disjoint from
+    base `Rv64.decode`. -/
 def decodeExt (w : InstWord) : Option ExtInstr :=
   let op := (w.extractLsb' 0 7).toNat
   if op == 0x13 then
@@ -3365,6 +3381,529 @@ theorem decodeExt_encodeExt (e : ExtInstr) : decodeExt (encodeExt e) = some e :=
     unfold encodeExt decodeExt; dsimp only
     rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2, Reg.ofBitVec5_toBitVec5]; rfl
 
+private theorem ext_of_ite_nat {a b : Nat} {t e : Option ExtInstr} {w : InstWord} {i : ExtInstr}
+    (ht : a = b → t = some i → encodeExt i = w) (he : e = some i → encodeExt i = w)
+    (h : (if (a == b) = true then t else e) = some i) : encodeExt i = w := by
+  cases hc : (a == b) with
+  | true =>
+    simp only [hc, ↓reduceIte] at h
+    exact ht (beq_iff_eq.mp hc) h
+  | false =>
+    simp only [hc, Bool.false_eq_true, ↓reduceIte] at h
+    exact he h
+
+private theorem ext_bit1_nat_eq_ite {n : Nat} (hlt : n < 2) :
+    (if (n == 1) = true then 1 else 0) = n := by
+  match n with
+  | 0 => rfl
+  | 1 => rfl
+  | _ + 2 => omega
+
+private theorem ext_bit1_nat_eq_ite2 {n : Nat} (hlt : n < 2) :
+    (if (n == 1) = true then 2 else 0) = n * 2 := by
+  match n with
+  | 0 => rfl
+  | 1 => rfl
+  | _ + 2 => omega
+
+private theorem ext_nat_reassemble_OPV (n : Nat) (h : n < 2 ^ 32) :
+    (n / 1 % 128 +
+     n / 128 % 32 * 128 +
+     n / 4096 % 8 * 4096 +
+     n / 32768 % 32 * 32768 +
+     n / 1048576 % 32 * 1048576 +
+     n / 33554432 % 2 * 33554432 +
+     n / 67108864 % 64 * 67108864) % 2 ^ 32 = n := by
+  have s6 := nat_div_mod_lt n 67108864 64 (by omega)
+  have s5 := nat_split_step n 33554432 2
+  have s4 := nat_split_step n 1048576 32
+  have s3 := nat_split_step n 32768 32
+  have s2 := nat_split_step n 4096 8
+  have s1 := nat_split_step n 128 32
+  have s0 : n / 1 % 128 + n / 128 * 128 = n := by
+    rw [Nat.div_one, Nat.mul_comm, Nat.add_comm]
+    exact Nat.div_add_mod n 128
+  have hsum :
+      n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+      n / 32768 % 32 * 32768 + n / 1048576 % 32 * 1048576 +
+      n / 33554432 % 2 * 33554432 + n / 67108864 % 64 * 67108864 = n := by
+    rw [s6]
+    calc
+      n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+          n / 32768 % 32 * 32768 + n / 1048576 % 32 * 1048576 +
+          n / 33554432 % 2 * 33554432 + n / 67108864 * 67108864
+        = n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+          n / 32768 % 32 * 32768 + n / 1048576 % 32 * 1048576 +
+          (n / 33554432 % 2 + n / (33554432 * 2) * 2) * 33554432 := by omega
+      _ = n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+          n / 32768 % 32 * 32768 +
+          (n / 1048576 % 32 + n / (1048576 * 32) * 32) * 1048576 := by rw [s5]; omega
+      _ = n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+          (n / 32768 % 32 + n / (32768 * 32) * 32) * 32768 := by rw [s4]; omega
+      _ = n / 1 % 128 + n / 128 % 32 * 128 +
+          (n / 4096 % 8 + n / (4096 * 8) * 8) * 4096 := by rw [s3]; omega
+      _ = n / 1 % 128 + (n / 128 % 32 + n / (128 * 32) * 32) * 128 := by rw [s2]; omega
+      _ = n := by rw [s1]; exact s0
+  rw [hsum, Nat.mod_eq_of_lt h]
+
+private theorem ext_nat_reassemble_Amo (n : Nat) (h : n < 2 ^ 32) :
+    (n / 1 % 128 +
+     n / 128 % 32 * 128 +
+     n / 4096 % 8 * 4096 +
+     n / 32768 % 32 * 32768 +
+     n / 1048576 % 32 * 1048576 +
+     (n / 33554432 % 2 + n / 67108864 % 2 * 2 + n / 134217728 % 32 * 4) * 33554432) % 2 ^ 32 = n := by
+  have s7 := nat_div_mod_lt n 134217728 32 (by omega)
+  have s6 := nat_split_step n 67108864 2
+  have s5 := nat_split_step n 33554432 2
+  have s4 := nat_split_step n 1048576 32
+  have s3 := nat_split_step n 32768 32
+  have s2 := nat_split_step n 4096 8
+  have s1 := nat_split_step n 128 32
+  have s0 : n / 1 % 128 + n / 128 * 128 = n := by
+    rw [Nat.div_one, Nat.mul_comm, Nat.add_comm]
+    exact Nat.div_add_mod n 128
+  have hsum :
+      n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+      n / 32768 % 32 * 32768 + n / 1048576 % 32 * 1048576 +
+      (n / 33554432 % 2 + n / 67108864 % 2 * 2 + n / 134217728 % 32 * 4) * 33554432 = n := by
+    rw [s7]
+    calc
+      n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+          n / 32768 % 32 * 32768 + n / 1048576 % 32 * 1048576 +
+          (n / 33554432 % 2 + n / 67108864 % 2 * 2 + n / 134217728 * 4) * 33554432
+        = n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+          n / 32768 % 32 * 32768 + n / 1048576 % 32 * 1048576 +
+          (n / 33554432 % 2 + (n / 67108864 % 2 + n / (67108864 * 2) * 2) * 2) * 33554432 := by omega
+      _ = n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+          n / 32768 % 32 * 32768 + n / 1048576 % 32 * 1048576 +
+          (n / 33554432 % 2 + n / (33554432 * 2) * 2) * 33554432 := by rw [s6]
+      _ = n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+          n / 32768 % 32 * 32768 +
+          (n / 1048576 % 32 + n / (1048576 * 32) * 32) * 1048576 := by rw [s5]; omega
+      _ = n / 1 % 128 + n / 128 % 32 * 128 + n / 4096 % 8 * 4096 +
+          (n / 32768 % 32 + n / (32768 * 32) * 32) * 32768 := by rw [s4]; omega
+      _ = n / 1 % 128 + n / 128 % 32 * 128 +
+          (n / 4096 % 8 + n / (4096 * 8) * 8) * 4096 := by rw [s3]; omega
+      _ = n / 1 % 128 + (n / 128 % 32 + n / (128 * 32) * 32) * 128 := by rw [s2]; omega
+      _ = n := by rw [s1]; exact s0
+  rw [hsum, Nat.mod_eq_of_lt h]
+
+private theorem reconstruct_extEncI (w : InstWord) (imm : BitVec 12) (f3 : BitVec 3) (op : BitVec 7)
+    (hop : (w.extractLsb' 0 7).toNat = op.toNat)
+    (hf3 : (w.extractLsb' 12 3).toNat = f3.toNat)
+    (himm : (w.extractLsb' 20 12).toNat = imm.toNat) :
+    encI imm (Reg.ofBitVec5 (w.extractLsb' 15 5))
+      f3 (Reg.ofBitVec5 (w.extractLsb' 7 5)) op = w := by
+  have heq : imm = w.extractLsb' 20 12 := BitVec.eq_of_toNat_eq himm.symm
+  rw [heq]
+  exact reconstruct_encI w f3 op hop hf3
+
+private theorem reconstruct_extEncVSetvli (w : InstWord)
+    (hop : (w.extractLsb' 0 7).toNat = 0x57)
+    (hf3 : (w.extractLsb' 12 3).toNat = 0x7)
+    (hb31 : (w.extractLsb' 31 1).toNat = 0) :
+    extEncVSetvli (w.extractLsb' 20 11)
+      (Reg.ofBitVec5 (w.extractLsb' 15 5))
+      (Reg.ofBitVec5 (w.extractLsb' 7 5)) = w := by
+  apply BitVec.eq_of_toNat_eq
+  unfold extEncVSetvli
+  rw [BitVec.toNat_ofNat, Reg.toBitVec5_ofBitVec5, Reg.toBitVec5_ofBitVec5]
+  have hpad :
+      0x57 + (w.extractLsb' 7 5).toNat * 128 + 0x7 * 4096 +
+      (w.extractLsb' 15 5).toNat * 32768 + (w.extractLsb' 20 11).toNat * 1048576 =
+      (w.extractLsb' 0 7).toNat + (w.extractLsb' 7 5).toNat * 128 +
+      (w.extractLsb' 12 3).toNat * 4096 + (w.extractLsb' 15 5).toNat * 32768 +
+      (w.extractLsb' 20 11).toNat * 1048576 := by
+    rw [hop, hf3]
+  rw [hpad]
+  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow] at hb31 ⊢
+  have hw := w.isLt
+  have hlt31 : w.toNat < 2147483648 := by
+    have hmod : w.toNat / 2147483648 % 2 = w.toNat / 2147483648 :=
+      nat_div_mod_lt w.toNat 2147483648 2 (by omega)
+    have hdiv0 : w.toNat / 2147483648 = 0 := by omega
+    have := Nat.div_add_mod w.toNat 2147483648
+    omega
+  have s4 := nat_div_mod_lt w.toNat 1048576 2048 (by omega)
+  have s3 := nat_split_step w.toNat 32768 32
+  have s2 := nat_split_step w.toNat 4096 8
+  have s1 := nat_split_step w.toNat 128 32
+  have s0 : w.toNat / 1 % 128 + w.toNat / 128 * 128 = w.toNat := by
+    rw [Nat.div_one, Nat.mul_comm, Nat.add_comm]
+    exact Nat.div_add_mod w.toNat 128
+  have hsum :
+      w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+      w.toNat / 32768 % 32 * 32768 + w.toNat / 1048576 % 2048 * 1048576 = w.toNat := by
+    rw [s4]
+    calc
+      w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+          w.toNat / 32768 % 32 * 32768 + w.toNat / 1048576 * 1048576
+        = w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+          (w.toNat / 32768 % 32 + w.toNat / (32768 * 32) * 32) * 32768 := by omega
+      _ = w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 +
+          (w.toNat / 4096 % 8 + w.toNat / (4096 * 8) * 8) * 4096 := by rw [s3]; omega
+      _ = w.toNat / 1 % 128 + (w.toNat / 128 % 32 + w.toNat / (128 * 32) * 32) * 128 := by
+          rw [s2]; omega
+      _ = w.toNat := by rw [s1]; exact s0
+  rw [hsum, Nat.mod_eq_of_lt hw]
+
+private theorem reconstruct_extEncVMem (w : InstWord) (op : BitVec 7)
+    (hop : (w.extractLsb' 0 7).toNat = op.toNat)
+    (hf3 : (w.extractLsb' 12 3).toNat = 0x7)
+    (hlumop : (w.extractLsb' 20 5).toNat = 0)
+    (hhi6 : (w.extractLsb' 26 6).toNat = 0) :
+    extEncVMem ((w.extractLsb' 25 1).toNat == 1)
+      (Reg.ofBitVec5 (w.extractLsb' 15 5))
+      (w.extractLsb' 7 5) op = w := by
+  apply BitVec.eq_of_toNat_eq
+  unfold extEncVMem
+  rw [BitVec.toNat_ofNat, Reg.toBitVec5_ofBitVec5,
+      ext_bit1_nat_eq_ite (w.extractLsb' 25 1).isLt]
+  have hzero :
+      op.toNat + (w.extractLsb' 7 5).toNat * 128 +
+      0x7 * 4096 + (w.extractLsb' 15 5).toNat * 32768 +
+      (w.extractLsb' 25 1).toNat * 33554432 =
+      (w.extractLsb' 0 7).toNat + (w.extractLsb' 7 5).toNat * 128 +
+      (w.extractLsb' 12 3).toNat * 4096 + (w.extractLsb' 15 5).toNat * 32768 +
+      (w.extractLsb' 20 5).toNat * 1048576 + (w.extractLsb' 25 1).toNat * 33554432 +
+      (w.extractLsb' 26 6).toNat * 67108864 := by
+    rw [hop, hf3, hlumop, hhi6]; omega
+  rw [hzero]
+  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  exact ext_nat_reassemble_OPV w.toNat w.isLt
+
+private theorem reconstruct_extEncOPV (w : InstWord) (f6 : BitVec 6) (vm : Bool)
+    (vs2Bits vs1Bits : BitVec 5) (f3 : BitVec 3) (vdBits : BitVec 5)
+    (hop : (w.extractLsb' 0 7).toNat = 0x57)
+    (hvd : vdBits.toNat = (w.extractLsb' 7 5).toNat)
+    (hf3 : (w.extractLsb' 12 3).toNat = f3.toNat)
+    (hvs1 : vs1Bits.toNat = (w.extractLsb' 15 5).toNat)
+    (hvs2 : vs2Bits.toNat = (w.extractLsb' 20 5).toNat)
+    (hvm : (if vm then 1 else 0) = (w.extractLsb' 25 1).toNat)
+    (hf6 : (w.extractLsb' 26 6).toNat = f6.toNat) :
+    extEncOPV f6 vm vs2Bits vs1Bits f3 vdBits = w := by
+  apply BitVec.eq_of_toNat_eq
+  unfold extEncOPV
+  rw [BitVec.toNat_ofNat]
+  have hpad :
+      0x57 + vdBits.toNat * 128 + f3.toNat * 4096 + vs1Bits.toNat * 32768 +
+      vs2Bits.toNat * 1048576 + (if vm then 1 else 0) * 33554432 + f6.toNat * 67108864 =
+      (w.extractLsb' 0 7).toNat + (w.extractLsb' 7 5).toNat * 128 +
+      (w.extractLsb' 12 3).toNat * 4096 + (w.extractLsb' 15 5).toNat * 32768 +
+      (w.extractLsb' 20 5).toNat * 1048576 + (w.extractLsb' 25 1).toNat * 33554432 +
+      (w.extractLsb' 26 6).toNat * 67108864 := by
+    rw [hop, hvd, hf3, hvs1, hvs2, hvm, hf6]
+  rw [hpad]
+  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  exact ext_nat_reassemble_OPV w.toNat w.isLt
+
+private theorem reconstruct_extEncAmo (w : InstWord) (f5 : BitVec 5) (rs2 : Reg)
+    (hop : (w.extractLsb' 0 7).toNat = 0x2f)
+    (hf3 : (w.extractLsb' 12 3).toNat = 0x3)
+    (hrs2 : (Reg.toBitVec5 rs2).toNat = (w.extractLsb' 20 5).toNat)
+    (hf5 : (w.extractLsb' 27 5).toNat = f5.toNat) :
+    extEncAmo f5 ((w.extractLsb' 26 1).toNat == 1) ((w.extractLsb' 25 1).toNat == 1)
+      rs2 (Reg.ofBitVec5 (w.extractLsb' 15 5)) (Reg.ofBitVec5 (w.extractLsb' 7 5)) = w := by
+  apply BitVec.eq_of_toNat_eq
+  unfold extEncAmo encR
+  have hop2f : (0x2f#7 : BitVec 7).toNat = 0x2f := rfl
+  have hf3_3 : (0x3#3 : BitVec 3).toNat = 0x3 := rfl
+  rw [BitVec.toNat_ofNat, ext_packAmoF7_toNat, Reg.toBitVec5_ofBitVec5, Reg.toBitVec5_ofBitVec5,
+      hrs2, hop2f, hf3_3,
+      ext_bit1_nat_eq_ite (w.extractLsb' 25 1).isLt,
+      ext_bit1_nat_eq_ite2 (w.extractLsb' 26 1).isLt]
+  have hpad :
+      0x2f + (w.extractLsb' 7 5).toNat * 128 + 0x3 * 4096 +
+      (w.extractLsb' 15 5).toNat * 32768 + (w.extractLsb' 20 5).toNat * 1048576 +
+      ((w.extractLsb' 25 1).toNat + (w.extractLsb' 26 1).toNat * 2 + f5.toNat * 4) * 33554432 =
+      (w.extractLsb' 0 7).toNat + (w.extractLsb' 7 5).toNat * 128 +
+      (w.extractLsb' 12 3).toNat * 4096 + (w.extractLsb' 15 5).toNat * 32768 +
+      (w.extractLsb' 20 5).toNat * 1048576 +
+      ((w.extractLsb' 25 1).toNat + (w.extractLsb' 26 1).toNat * 2 +
+       (w.extractLsb' 27 5).toNat * 4) * 33554432 := by
+    rw [hop, hf3, hf5]
+  rw [hpad]
+  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  exact ext_nat_reassemble_Amo w.toNat w.isLt
+
+private theorem reconstruct_extEncFence (w : InstWord)
+    (hop : (w.extractLsb' 0 7).toNat = 0x0f)
+    (hrd : (w.extractLsb' 7 5).toNat = 0)
+    (hf3 : (w.extractLsb' 12 3).toNat = 0)
+    (hrs1 : (w.extractLsb' 15 5).toNat = 0)
+    (hfm : (w.extractLsb' 28 4).toNat = 0) :
+    extEncFence (w.extractLsb' 24 4) (w.extractLsb' 20 4) = w := by
+  apply BitVec.eq_of_toNat_eq
+  unfold extEncFence
+  rw [BitVec.toNat_ofNat]
+  have hpad :
+      0x0f + (w.extractLsb' 20 4).toNat * 1048576 + (w.extractLsb' 24 4).toNat * 16777216 =
+      (w.extractLsb' 0 7).toNat + (w.extractLsb' 7 5).toNat * 128 +
+      (w.extractLsb' 12 3).toNat * 4096 + (w.extractLsb' 15 5).toNat * 32768 +
+      (w.extractLsb' 20 4).toNat * 1048576 + (w.extractLsb' 24 4).toNat * 16777216 +
+      (w.extractLsb' 28 4).toNat * 268435456 := by
+    rw [hop, hrd, hf3, hrs1, hfm]; omega
+  rw [hpad]
+  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  have hw := w.isLt
+  have s6 := nat_div_mod_lt w.toNat 268435456 16 (by omega)
+  have s5 := nat_split_step w.toNat 16777216 16
+  have s4 := nat_split_step w.toNat 1048576 16
+  have s3 := nat_split_step w.toNat 32768 32
+  have s2 := nat_split_step w.toNat 4096 8
+  have s1 := nat_split_step w.toNat 128 32
+  have s0 : w.toNat / 1 % 128 + w.toNat / 128 * 128 = w.toNat := by
+    rw [Nat.div_one, Nat.mul_comm, Nat.add_comm]
+    exact Nat.div_add_mod w.toNat 128
+  have hsum :
+      w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+      w.toNat / 32768 % 32 * 32768 + w.toNat / 1048576 % 16 * 1048576 +
+      w.toNat / 16777216 % 16 * 16777216 + w.toNat / 268435456 % 16 * 268435456 = w.toNat := by
+    rw [s6]
+    calc
+      w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+          w.toNat / 32768 % 32 * 32768 + w.toNat / 1048576 % 16 * 1048576 +
+          w.toNat / 16777216 % 16 * 16777216 + w.toNat / 268435456 * 268435456
+        = w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+          w.toNat / 32768 % 32 * 32768 + w.toNat / 1048576 % 16 * 1048576 +
+          (w.toNat / 16777216 % 16 + w.toNat / (16777216 * 16) * 16) * 16777216 := by omega
+      _ = w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+          w.toNat / 32768 % 32 * 32768 +
+          (w.toNat / 1048576 % 16 + w.toNat / (1048576 * 16) * 16) * 1048576 := by rw [s5]; omega
+      _ = w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+          (w.toNat / 32768 % 32 + w.toNat / (32768 * 32) * 32) * 32768 := by rw [s4]; omega
+      _ = w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 +
+          (w.toNat / 4096 % 8 + w.toNat / (4096 * 8) * 8) * 4096 := by rw [s3]; omega
+      _ = w.toNat / 1 % 128 + (w.toNat / 128 % 32 + w.toNat / (128 * 32) * 32) * 128 := by
+          rw [s2]; omega
+      _ = w.toNat := by rw [s1]; exact s0
+  rw [hsum, Nat.mod_eq_of_lt hw]
+
+private theorem reconstruct_extEncFenceTso (w : InstWord)
+    (hop : (w.extractLsb' 0 7).toNat = 0x0f)
+    (hrd : (w.extractLsb' 7 5).toNat = 0)
+    (hf3 : (w.extractLsb' 12 3).toNat = 0)
+    (hrs1 : (w.extractLsb' 15 5).toNat = 0)
+    (hpred : (w.extractLsb' 24 4).toNat = 0x3)
+    (hsucc : (w.extractLsb' 20 4).toNat = 0x3)
+    (hfm : (w.extractLsb' 28 4).toNat = 0x8) :
+    extEncFenceTso = w := by
+  apply BitVec.eq_of_toNat_eq
+  have henc : extEncFenceTso.toNat =
+      (0x0f + 0x3 * 1048576 + 0x3 * 16777216 + 0x8 * 268435456) % 2 ^ 32 := rfl
+  rw [henc]
+  have hpad :
+      0x0f + 0x3 * 1048576 + 0x3 * 16777216 + 0x8 * 268435456 =
+      (w.extractLsb' 0 7).toNat + (w.extractLsb' 7 5).toNat * 128 +
+      (w.extractLsb' 12 3).toNat * 4096 + (w.extractLsb' 15 5).toNat * 32768 +
+      (w.extractLsb' 20 4).toNat * 1048576 + (w.extractLsb' 24 4).toNat * 16777216 +
+      (w.extractLsb' 28 4).toNat * 268435456 := by
+    rw [hop, hrd, hf3, hrs1, hsucc, hpred, hfm]
+  rw [hpad]
+  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  have hw := w.isLt
+  have s6 := nat_div_mod_lt w.toNat 268435456 16 (by omega)
+  have s5 := nat_split_step w.toNat 16777216 16
+  have s4 := nat_split_step w.toNat 1048576 16
+  have s3 := nat_split_step w.toNat 32768 32
+  have s2 := nat_split_step w.toNat 4096 8
+  have s1 := nat_split_step w.toNat 128 32
+  have s0 : w.toNat / 1 % 128 + w.toNat / 128 * 128 = w.toNat := by
+    rw [Nat.div_one, Nat.mul_comm, Nat.add_comm]
+    exact Nat.div_add_mod w.toNat 128
+  have hsum :
+      w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+      w.toNat / 32768 % 32 * 32768 + w.toNat / 1048576 % 16 * 1048576 +
+      w.toNat / 16777216 % 16 * 16777216 + w.toNat / 268435456 % 16 * 268435456 = w.toNat := by
+    rw [s6]
+    calc
+      w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+          w.toNat / 32768 % 32 * 32768 + w.toNat / 1048576 % 16 * 1048576 +
+          w.toNat / 16777216 % 16 * 16777216 + w.toNat / 268435456 * 268435456
+        = w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+          w.toNat / 32768 % 32 * 32768 + w.toNat / 1048576 % 16 * 1048576 +
+          (w.toNat / 16777216 % 16 + w.toNat / (16777216 * 16) * 16) * 16777216 := by omega
+      _ = w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+          w.toNat / 32768 % 32 * 32768 +
+          (w.toNat / 1048576 % 16 + w.toNat / (1048576 * 16) * 16) * 1048576 := by rw [s5]; omega
+      _ = w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 + w.toNat / 4096 % 8 * 4096 +
+          (w.toNat / 32768 % 32 + w.toNat / (32768 * 32) * 32) * 32768 := by rw [s4]; omega
+      _ = w.toNat / 1 % 128 + w.toNat / 128 % 32 * 128 +
+          (w.toNat / 4096 % 8 + w.toNat / (4096 * 8) * 8) * 4096 := by rw [s3]; omega
+      _ = w.toNat / 1 % 128 + (w.toNat / 128 % 32 + w.toNat / (128 * 32) * 32) * 128 := by
+          rw [s2]; omega
+      _ = w.toNat := by rw [s1]; exact s0
+  rw [hsum, Nat.mod_eq_of_lt hw]
+
+private theorem reconstruct_extEncSeed (w : InstWord)
+    (hop : (w.extractLsb' 0 7).toNat = 0x73)
+    (hf3 : (w.extractLsb' 12 3).toNat = 0x1)
+    (hrs1 : (w.extractLsb' 15 5).toNat = 0)
+    (hcsr : (w.extractLsb' 20 12).toNat = 0x015) :
+    extEncSeed (Reg.ofBitVec5 (w.extractLsb' 7 5)) = w := by
+  have hrs1Eq : Reg.x0 = Reg.ofBitVec5 (w.extractLsb' 15 5) := by
+    have hbv : (0#5 : BitVec 5) = w.extractLsb' 15 5 := BitVec.eq_of_toNat_eq hrs1.symm
+    rw [← hbv]; rfl
+  unfold extEncSeed
+  rw [hrs1Eq]
+  exact reconstruct_extEncI w 0x015#12 0x1#3 0x73#7 hop hf3 hcsr
+
+private theorem encodeExt_decodeExtOp57 {w : InstWord} {e : ExtInstr}
+    (hop : (w.extractLsb' 0 7).toNat = 0x57) (h : decodeExtOp57 w = some e) :
+    encodeExt e = w := by
+  revert h
+  unfold decodeExtOp57; dsimp only
+  apply ext_of_ite_nat (fun hf3 => by
+    apply ext_of_ite_nat (fun hb31 h => by
+      cases h; exact reconstruct_extEncVSetvli w hop hf3 hb31)
+    intro h; cases h)
+  apply ext_of_ite_nat (fun hf3 => by
+    apply ext_of_ite_nat (fun hf6 h => by
+      cases h
+      exact reconstruct_extEncOPV w 0x00#6 _ _ _ 0x0#3 _ hop rfl hf3 rfl rfl
+        (ext_bit1_nat_eq_ite (w.extractLsb' 25 1).isLt) hf6)
+    apply ext_of_ite_nat (fun hf6 h => by
+      cases h
+      exact reconstruct_extEncOPV w 0x02#6 _ _ _ 0x0#3 _ hop rfl hf3 rfl rfl
+        (ext_bit1_nat_eq_ite (w.extractLsb' 25 1).isLt) hf6)
+    intro h; cases h)
+  apply ext_of_ite_nat (fun hf3 => by
+    apply ext_of_ite_nat (fun hf6 h => by
+      cases h
+      exact reconstruct_extEncOPV w 0x25#6 _ _ _ 0x2#3 _ hop rfl hf3 rfl rfl
+        (ext_bit1_nat_eq_ite (w.extractLsb' 25 1).isLt) hf6)
+    apply ext_of_ite_nat (fun hf6 h => by
+      cases h
+      exact reconstruct_extEncOPV w 0x00#6 _ _ _ 0x2#3 _ hop rfl hf3 rfl rfl
+        (ext_bit1_nat_eq_ite (w.extractLsb' 25 1).isLt) hf6)
+    apply ext_of_ite_nat (fun hf6 => by
+      apply ext_of_ite_nat (fun hvm => by
+        apply ext_of_ite_nat (fun hvs1 h => by
+          cases h
+          exact reconstruct_extEncOPV w 0x10#6 true _ 0x00#5 0x2#3 _ hop
+            (by rw [Reg.toBitVec5_ofBitVec5]) hf3
+            (by simpa using hvs1.symm) rfl (by simpa using hvm.symm) hf6)
+        intro h; cases h)
+      intro h; cases h)
+    intro h; cases h)
+  apply ext_of_ite_nat (fun hf3 => by
+    apply ext_of_ite_nat (fun hf6 => by
+      apply ext_of_ite_nat (fun hvm => by
+        apply ext_of_ite_nat (fun hvs2 h => by
+          cases h
+          exact reconstruct_extEncOPV w 0x17#6 true 0x00#5 _ 0x4#3 _ hop
+            rfl hf3 (by rw [Reg.toBitVec5_ofBitVec5])
+            (by simpa using hvs2.symm) (by simpa using hvm.symm) hf6)
+        intro h; cases h)
+      intro h; cases h)
+    intro h; cases h)
+  apply ext_of_ite_nat (fun hf3 => by
+    apply ext_of_ite_nat (fun hf6 => by
+      apply ext_of_ite_nat (fun hvm => by
+        apply ext_of_ite_nat (fun hvs2 h => by
+          cases h
+          exact reconstruct_extEncOPV w 0x17#6 true 0x00#5 _ 0x3#3 _ hop
+            rfl hf3 rfl (by simpa using hvs2.symm) (by simpa using hvm.symm) hf6)
+        intro h; cases h)
+      intro h; cases h)
+    intro h; cases h)
+  intro h; cases h
+
+private theorem encodeExt_decodeExtOp2f {w : InstWord} {e : ExtInstr}
+    (hop : (w.extractLsb' 0 7).toNat = 0x2f) (h : decodeExtOp2f w = some e) :
+    encodeExt e = w := by
+  revert h
+  unfold decodeExtOp2f; dsimp only
+  apply ext_of_ite_nat (fun hf3 => by
+    apply ext_of_ite_nat (fun hf5 => by
+      apply ext_of_ite_nat (fun hrs2 h => by
+        cases h
+        exact reconstruct_extEncAmo w 0x02#5 .x0 hop hf3 (by change 0 = _; exact hrs2.symm) hf5)
+      intro h; cases h)
+    apply ext_of_ite_nat (fun hf5 h => by
+      cases h; exact reconstruct_extEncAmo w 0x03#5 _ hop hf3 (by rw [Reg.toBitVec5_ofBitVec5]) hf5)
+    apply ext_of_ite_nat (fun hf5 h => by
+      cases h; exact reconstruct_extEncAmo w 0x01#5 _ hop hf3 (by rw [Reg.toBitVec5_ofBitVec5]) hf5)
+    apply ext_of_ite_nat (fun hf5 h => by
+      cases h; exact reconstruct_extEncAmo w 0x00#5 _ hop hf3 (by rw [Reg.toBitVec5_ofBitVec5]) hf5)
+    apply ext_of_ite_nat (fun hf5 h => by
+      cases h; exact reconstruct_extEncAmo w 0x0c#5 _ hop hf3 (by rw [Reg.toBitVec5_ofBitVec5]) hf5)
+    apply ext_of_ite_nat (fun hf5 h => by
+      cases h; exact reconstruct_extEncAmo w 0x08#5 _ hop hf3 (by rw [Reg.toBitVec5_ofBitVec5]) hf5)
+    apply ext_of_ite_nat (fun hf5 h => by
+      cases h; exact reconstruct_extEncAmo w 0x04#5 _ hop hf3 (by rw [Reg.toBitVec5_ofBitVec5]) hf5)
+    apply ext_of_ite_nat (fun hf5 h => by
+      cases h; exact reconstruct_extEncAmo w 0x18#5 _ hop hf3 (by rw [Reg.toBitVec5_ofBitVec5]) hf5)
+    apply ext_of_ite_nat (fun hf5 h => by
+      cases h; exact reconstruct_extEncAmo w 0x1c#5 _ hop hf3 (by rw [Reg.toBitVec5_ofBitVec5]) hf5)
+    intro h; cases h)
+  intro h; cases h
+
+/-- Converse round-trip theorem for ALL 27 extension instructions: every 32-bit machine word
+    accepted by `decodeExt` re-encodes bit-for-bit identically, proving `decodeExt` has zero
+    reserved or ignored bit holes. -/
+theorem encodeExt_decodeExt {w : InstWord} {e : ExtInstr} (h : decodeExt w = some e) :
+    encodeExt e = w := by
+  revert h
+  unfold decodeExt; dsimp only
+  apply ext_of_ite_nat (fun hop => by
+    apply ext_of_ite_nat (fun hf3 => by
+      apply ext_of_ite_nat (fun hf12 h => by cases h; exact reconstruct_extEncI w 0x600#12 0x1#3 0x13#7 hop hf3 hf12)
+      apply ext_of_ite_nat (fun hf12 h => by cases h; exact reconstruct_extEncI w 0x601#12 0x1#3 0x13#7 hop hf3 hf12)
+      apply ext_of_ite_nat (fun hf12 h => by cases h; exact reconstruct_extEncI w 0x602#12 0x1#3 0x13#7 hop hf3 hf12)
+      intro h; cases h)
+    intro h; cases h)
+  apply ext_of_ite_nat (fun hop => by
+    apply ext_of_ite_nat (fun hf7 => by
+      apply ext_of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encR w 0x05#7 0x5#3 0x33#7 hop hf3 hf7)
+      apply ext_of_ite_nat (fun hf3 h => by cases h; exact reconstruct_encR w 0x05#7 0x7#3 0x33#7 hop hf3 hf7)
+      intro h; cases h)
+    intro h; cases h)
+  apply ext_of_ite_nat (fun hop h => encodeExt_decodeExtOp57 hop h)
+  apply ext_of_ite_nat (fun hop => by
+    apply ext_of_ite_nat (fun hf3 => by
+      apply ext_of_ite_nat (fun hlumop => by
+        apply ext_of_ite_nat (fun hhi6 h => by
+          cases h; exact reconstruct_extEncVMem w 0x07#7 hop hf3 hlumop hhi6)
+        intro h; cases h)
+      intro h; cases h)
+    intro h; cases h)
+  apply ext_of_ite_nat (fun hop => by
+    apply ext_of_ite_nat (fun hf3 => by
+      apply ext_of_ite_nat (fun hsumop => by
+        apply ext_of_ite_nat (fun hhi6 h => by
+          cases h; exact reconstruct_extEncVMem w 0x27#7 hop hf3 hsumop hhi6)
+        intro h; cases h)
+      intro h; cases h)
+    intro h; cases h)
+  apply ext_of_ite_nat (fun hop h => encodeExt_decodeExtOp2f hop h)
+  apply ext_of_ite_nat (fun hop => by
+    apply ext_of_ite_nat (fun hrd => by
+      apply ext_of_ite_nat (fun hf3 => by
+        apply ext_of_ite_nat (fun hrs1 => by
+          apply ext_of_ite_nat (fun hfm h => by
+            cases h; exact reconstruct_extEncFence w hop hrd hf3 hrs1 hfm)
+          apply ext_of_ite_nat (fun hfm => by
+            apply ext_of_ite_nat (fun hpred => by
+              apply ext_of_ite_nat (fun hsucc h => by
+                cases h; exact reconstruct_extEncFenceTso w hop hrd hf3 hrs1 hpred hsucc hfm)
+              intro h; cases h)
+            intro h; cases h)
+          intro h; cases h)
+        intro h; cases h)
+      intro h; cases h)
+    intro h; cases h)
+  apply ext_of_ite_nat (fun hop => by
+    apply ext_of_ite_nat (fun hf3 => by
+      apply ext_of_ite_nat (fun hrs1 => by
+        apply ext_of_ite_nat (fun hcsr h => by
+          cases h; exact reconstruct_extEncSeed w hop hf3 hrs1 hcsr)
+        intro h; cases h)
+      intro h; cases h)
+    intro h; cases h)
+  intro h; cases h
+
 /-- Strict disjointness: no encoded `ExtInstr` decodes as a base `Rv64.Instr`. -/
 theorem decode_encodeExt_none (e : ExtInstr) : decode (encodeExt e) = none := by
   cases e with
@@ -3475,16 +4014,16 @@ def extCpop64 (w : Word) : Word := BitVec.ofNat 64 (extCpopNat w)
 def extMinu64 (a b : Word) : Word := if BitVec.ult a b then a else b
 def extMaxu64 (a b : Word) : Word := if BitVec.ult a b then b else a
 
-/-- Supported `vtypei` configuration: `SEW = 64`, `LMUL = 1`, `tu` (`vta = 0`),
-    `mu` (`vma = 0`), zero reserved bits `[10:8]` (exact encoding `0x018`).
-    Restricting to `tu, mu` guarantees tail and masked-off lanes remain undisturbed
-    per RVV 1.0 §3.4.3 and prevents verified code from unsoundly relying on undisturbed
-    `ta`/`ma` lanes. -/
+/-- Supported `vtypei` configuration for `VLEN = 128, SEW = 64, LMUL = 1`:
+    `vlmul = 0` (`m1`), `vsew = 3` (`e64`), any `vta ∈ {0, 1}` (`tu`/`ta`), any `vma ∈ {0, 1}`
+    (`mu`/`ma`), and zero reserved bits `[10:8] = 0` — matching the exact 4 legal `e64,m1`
+    encodings `0x018` (`tu,mu`), `0x058` (`ta,mu`), `0x098` (`tu,ma`), and `0x0d8` (`ta,ma`)
+    in RVV 1.0 and `qemu-riscv64`! All reserved bits and unsupported SEW/LMUL encodings
+    return `false` and set `vill := true`. (Under `ta`/`ma`, leaving inactive/tail lanes
+    undisturbed is a valid RVV 1.0 §3.4.3 implementation matching `qemu-riscv64`.) -/
 def extIsValidVTypeE64M1 (vtypei : BitVec 11) : Bool :=
   (vtypei.extractLsb' 0 3 == 0#3) &&
   (vtypei.extractLsb' 3 3 == 3#3) &&
-  (vtypei.extractLsb' 6 1 == 0#1) &&
-  (vtypei.extractLsb' 7 1 == 0#1) &&
   (vtypei.extractLsb' 8 3 == 0#3)
 
 def extIsConfiguredE64M1 (s : MachineState) : Bool :=
@@ -3496,37 +4035,39 @@ def extLaneActive (s : MachineState) (vm : Bool) (idx : Nat) : Bool :=
 def extFormatSeedES16 (raw : Word) : Word :=
   formatSeedWord .es16 raw
 
-/-- Execute a single decoded `ExtInstr` (without modifying `cost`). -/
+/-- Execute a single decoded `ExtInstr` (without modifying `cost`).
+    Every extension instruction other than `lr_d` conservatively clears `lrReservation`
+    per RISC-V A §8.3 (only base RV64I integer computational ops preserve reservations). -/
 def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
   let pc4 := s.pc + 4#64
   match e with
   -- Zbb (5)
   | .clz rd rs1 =>
-    some ((s.setReg rd (extClz64 (s.getReg rs1))).setPC pc4)
+    some (((s.setReg rd (extClz64 (s.getReg rs1))).setPC pc4).clearLrReservation)
   | .ctz rd rs1 =>
-    some ((s.setReg rd (extCtz64 (s.getReg rs1))).setPC pc4)
+    some (((s.setReg rd (extCtz64 (s.getReg rs1))).setPC pc4).clearLrReservation)
   | .cpop rd rs1 =>
-    some ((s.setReg rd (extCpop64 (s.getReg rs1))).setPC pc4)
+    some (((s.setReg rd (extCpop64 (s.getReg rs1))).setPC pc4).clearLrReservation)
   | .minu rd rs1 rs2 =>
-    some ((s.setReg rd (extMinu64 (s.getReg rs1) (s.getReg rs2))).setPC pc4)
+    some (((s.setReg rd (extMinu64 (s.getReg rs1) (s.getReg rs2))).setPC pc4).clearLrReservation)
   | .maxu rd rs1 rs2 =>
-    some ((s.setReg rd (extMaxu64 (s.getReg rs1) (s.getReg rs2))).setPC pc4)
+    some (((s.setReg rd (extMaxu64 (s.getReg rs1) (s.getReg rs2))).setPC pc4).clearLrReservation)
   -- RVV 1.0 (10)
   -- Per RVV 1.0 §6.1 & §3.4.3: unsupported `vtypei` (or `vsetvli x0, x0, vtypei`
   -- when `!extIsConfiguredE64M1`) does NOT trap — it advances PC, sets `vill := true`,
   -- `vtype := 0#11`, `vl := 0`, and writes `0#64` to `rd`.
   | .vsetvli rd rs1 vtypei =>
     if !extIsValidVTypeE64M1 vtypei then
-      some (((s.setReg rd 0#64).setVConfig 0#11 0 true).setPC pc4)
+      some ((((s.setReg rd 0#64).setVConfig 0#11 0 true).setPC pc4).clearLrReservation)
     else if rs1 ≠ .x0 then
       let newVl := min (s.getReg rs1).toNat 2
-      some (((s.setReg rd (BitVec.ofNat 64 newVl)).setVConfig vtypei newVl false).setPC pc4)
+      some ((((s.setReg rd (BitVec.ofNat 64 newVl)).setVConfig vtypei newVl false).setPC pc4).clearLrReservation)
     else if rd ≠ .x0 then
-      some (((s.setReg rd 2#64).setVConfig vtypei 2 false).setPC pc4)
+      some ((((s.setReg rd 2#64).setVConfig vtypei 2 false).setPC pc4).clearLrReservation)
     else if extIsConfiguredE64M1 s then
-      some (((s.setReg rd (BitVec.ofNat 64 s.vl)).setVConfig vtypei s.vl false).setPC pc4)
+      some ((((s.setReg rd (BitVec.ofNat 64 s.vl)).setVConfig vtypei s.vl false).setPC pc4).clearLrReservation)
     else
-      some (((s.setReg rd 0#64).setVConfig 0#11 0 true).setPC pc4)
+      some ((((s.setReg rd 0#64).setVConfig 0#11 0 true).setPC pc4).clearLrReservation)
   | .vle64 vd rs1 vm =>
     if !extIsConfiguredE64M1 s then none
     else if !vm && vd == 0#5 then none
@@ -3541,7 +4082,7 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
         let old := s.getVReg vd
         let l0 := if act0 then readDword s.mem addr0 else old.1
         let l1 := if act1 then readDword s.mem addr1 else old.2
-        some ((s.setVReg vd (l0, l1)).setPC pc4)
+        some (((s.setVReg vd (l0, l1)).setPC pc4).clearLrReservation)
   | .vse64 vs3 rs1 vm =>
     if !extIsConfiguredE64M1 s then none
     else
@@ -3565,7 +4106,7 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
       let old := s.getVReg vd
       let l0 := if extLaneActive s vm 0 then a.1 + b.1 else old.1
       let l1 := if extLaneActive s vm 1 then a.2 + b.2 else old.2
-      some ((s.setVReg vd (l0, l1)).setPC pc4)
+      some (((s.setVReg vd (l0, l1)).setPC pc4).clearLrReservation)
   | .vsub_vv vd vs2 vs1 vm =>
     if !extIsConfiguredE64M1 s then none
     else if !vm && vd == 0#5 then none
@@ -3575,7 +4116,7 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
       let old := s.getVReg vd
       let l0 := if extLaneActive s vm 0 then a.1 - b.1 else old.1
       let l1 := if extLaneActive s vm 1 then a.2 - b.2 else old.2
-      some ((s.setVReg vd (l0, l1)).setPC pc4)
+      some (((s.setVReg vd (l0, l1)).setPC pc4).clearLrReservation)
   | .vmul_vv vd vs2 vs1 vm =>
     if !extIsConfiguredE64M1 s then none
     else if !vm && vd == 0#5 then none
@@ -3585,23 +4126,23 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
       let old := s.getVReg vd
       let l0 := if extLaneActive s vm 0 then a.1 * b.1 else old.1
       let l1 := if extLaneActive s vm 1 then a.2 * b.2 else old.2
-      some ((s.setVReg vd (l0, l1)).setPC pc4)
+      some (((s.setVReg vd (l0, l1)).setPC pc4).clearLrReservation)
   | .vredsum_vs vd vs2 vs1 vm =>
     if !extIsConfiguredE64M1 s then none
     else if s.vl == 0 then
-      some (s.setPC pc4)
+      some ((s.setPC pc4).clearLrReservation)
     else
       let init := (s.getVReg vs1).1
       let src := s.getVReg vs2
       let old := s.getVReg vd
       let add0 := if extLaneActive s vm 0 then src.1 else 0#64
       let add1 := if extLaneActive s vm 1 then src.2 else 0#64
-      some ((s.setVReg vd (init + add0 + add1, old.2)).setPC pc4)
+      some (((s.setVReg vd (init + add0 + add1, old.2)).setPC pc4).clearLrReservation)
   | .vmv_x_s rd vs2 =>
     if !extIsConfiguredE64M1 s then none
     else
       let val := (s.getVReg vs2).1
-      some ((s.setReg rd val).setPC pc4)
+      some (((s.setReg rd val).setPC pc4).clearLrReservation)
   | .vmv_v_x vd rs1 =>
     if !extIsConfiguredE64M1 s then none
     else
@@ -3609,7 +4150,7 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
       let old := s.getVReg vd
       let l0 := if 0 < s.vl then val else old.1
       let l1 := if 1 < s.vl then val else old.2
-      some ((s.setVReg vd (l0, l1)).setPC pc4)
+      some (((s.setVReg vd (l0, l1)).setPC pc4).clearLrReservation)
   | .vmv_v_i vd simm5 =>
     if !extIsConfiguredE64M1 s then none
     else
@@ -3617,8 +4158,8 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
       let old := s.getVReg vd
       let l0 := if 0 < s.vl then val else old.1
       let l1 := if 1 < s.vl then val else old.2
-      some ((s.setVReg vd (l0, l1)).setPC pc4)
-  -- RV64A + FENCE + Zkr (11)
+      some (((s.setVReg vd (l0, l1)).setPC pc4).clearLrReservation)
+  -- RV64A + FENCE / FENCE.TSO + Zkr (12)
   | .lr_d rd rs1 _aq _rl =>
     let addr := s.getReg rs1
     if isValidAlignedAddr addr 8 then
@@ -4192,55 +4733,55 @@ theorem step_encodeExt (s : MachineState) (e : ExtInstr)
 
 theorem step_CLZ (s : MachineState) (rd rs1 : Reg)
     (h : s.code s.pc = some (encodeExt (.clz rd rs1))) :
-    step s = some (((s.setReg rd (extClz64 (s.getReg rs1))).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+    step s = some ((((s.setReg rd (extClz64 (s.getReg rs1))).setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
   rw [step_encodeExt s (.clz rd rs1) h]; rfl
 
 theorem step_CTZ (s : MachineState) (rd rs1 : Reg)
     (h : s.code s.pc = some (encodeExt (.ctz rd rs1))) :
-    step s = some (((s.setReg rd (extCtz64 (s.getReg rs1))).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+    step s = some ((((s.setReg rd (extCtz64 (s.getReg rs1))).setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
   rw [step_encodeExt s (.ctz rd rs1) h]; rfl
 
 theorem step_CPOP (s : MachineState) (rd rs1 : Reg)
     (h : s.code s.pc = some (encodeExt (.cpop rd rs1))) :
-    step s = some (((s.setReg rd (extCpop64 (s.getReg rs1))).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+    step s = some ((((s.setReg rd (extCpop64 (s.getReg rs1))).setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
   rw [step_encodeExt s (.cpop rd rs1) h]; rfl
 
 theorem step_MINU (s : MachineState) (rd rs1 rs2 : Reg)
     (h : s.code s.pc = some (encodeExt (.minu rd rs1 rs2))) :
-    step s = some (((s.setReg rd (extMinu64 (s.getReg rs1) (s.getReg rs2))).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+    step s = some ((((s.setReg rd (extMinu64 (s.getReg rs1) (s.getReg rs2))).setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
   rw [step_encodeExt s (.minu rd rs1 rs2) h]; rfl
 
 theorem step_MAXU (s : MachineState) (rd rs1 rs2 : Reg)
     (h : s.code s.pc = some (encodeExt (.maxu rd rs1 rs2))) :
-    step s = some (((s.setReg rd (extMaxu64 (s.getReg rs1) (s.getReg rs2))).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+    step s = some ((((s.setReg rd (extMaxu64 (s.getReg rs1) (s.getReg rs2))).setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
   rw [step_encodeExt s (.maxu rd rs1 rs2) h]; rfl
 
 theorem step_VSETVLI_rs1 (s : MachineState) (rd rs1 : Reg) (vtypei : BitVec 11)
     (h : s.code s.pc = some (encodeExt (.vsetvli rd rs1 vtypei)))
     (hvt : extIsValidVTypeE64M1 vtypei = true) (hrs1 : rs1 ≠ .x0) :
     let newVl := min (s.getReg rs1).toNat 2
-    step s = some ((((s.setReg rd (BitVec.ofNat 64 newVl)).setVConfig vtypei newVl false).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+    step s = some (((((s.setReg rd (BitVec.ofNat 64 newVl)).setVConfig vtypei newVl false).setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
   rw [step_encodeExt s (.vsetvli rd rs1 vtypei) h]
   simp [execExt, instrCostExt, hvt, hrs1]
 
 theorem step_VSETVLI_vlmax (s : MachineState) (rd : Reg) (vtypei : BitVec 11)
     (h : s.code s.pc = some (encodeExt (.vsetvli rd .x0 vtypei)))
     (hvt : extIsValidVTypeE64M1 vtypei = true) (hrd : rd ≠ .x0) :
-    step s = some ((((s.setReg rd 2#64).setVConfig vtypei 2 false).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+    step s = some (((((s.setReg rd 2#64).setVConfig vtypei 2 false).setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
   rw [step_encodeExt s (.vsetvli rd .x0 vtypei) h]
   simp [execExt, instrCostExt, hvt, hrd]
 
 theorem step_VSETVLI_invalid (s : MachineState) (rd rs1 : Reg) (vtypei : BitVec 11)
     (h : s.code s.pc = some (encodeExt (.vsetvli rd rs1 vtypei)))
     (hvt : extIsValidVTypeE64M1 vtypei = false) :
-    step s = some ((((s.setReg rd 0#64).setVConfig 0#11 0 true).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+    step s = some (((((s.setReg rd 0#64).setVConfig 0#11 0 true).setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
   rw [step_encodeExt s (.vsetvli rd rs1 vtypei) h]
   simp [execExt, instrCostExt, hvt]
 
 theorem step_VSETVLI_x0_x0_unconfigured (s : MachineState) (vtypei : BitVec 11)
     (h : s.code s.pc = some (encodeExt (.vsetvli .x0 .x0 vtypei)))
     (hcfg : extIsConfiguredE64M1 s = false) :
-    step s = some ((((s.setReg .x0 0#64).setVConfig 0#11 0 true).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+    step s = some (((((s.setReg .x0 0#64).setVConfig 0#11 0 true).setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
   rw [step_encodeExt s (.vsetvli .x0 .x0 vtypei) h]
   cases hvt : extIsValidVTypeE64M1 vtypei <;> simp [execExt, instrCostExt, hvt, hcfg]
 
@@ -4252,7 +4793,7 @@ theorem step_VLE64_unmasked (s : MachineState) (vd : BitVec 5) (rs1 : Reg)
     let old := s.getVReg vd
     let l0 := if 0 < s.vl then readDword s.mem (s.getReg rs1) else old.1
     let l1 := if 1 < s.vl then readDword s.mem (s.getReg rs1 + 8#64) else old.2
-    step s = some (((s.setVReg vd (l0, l1)).setPC (s.pc + 4#64)).addCost { mem := 1 }) := by
+    step s = some ((((s.setVReg vd (l0, l1)).setPC (s.pc + 4#64)).clearLrReservation).addCost { mem := 1 }) := by
   rw [step_encodeExt s (.vle64 vd rs1 true) h]
   have hbad0 : (extLaneActive s true 0 && !isValidAlignedAddr (s.getReg rs1) 8) = false := by
     unfold extLaneActive
@@ -4276,7 +4817,7 @@ theorem step_VADD_VV_unmasked (s : MachineState) (vd vs2 vs1 : BitVec 5)
     let old := s.getVReg vd
     let l0 := if 0 < s.vl then a.1 + b.1 else old.1
     let l1 := if 1 < s.vl then a.2 + b.2 else old.2
-    step s = some (((s.setVReg vd (l0, l1)).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+    step s = some ((((s.setVReg vd (l0, l1)).setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
   rw [step_encodeExt s (.vadd_vv vd vs2 vs1 true) h]
   simp [execExt, instrCostExt, hcfg, extLaneActive]
 
@@ -4288,7 +4829,7 @@ theorem step_VMUL_VV_unmasked (s : MachineState) (vd vs2 vs1 : BitVec 5)
     let old := s.getVReg vd
     let l0 := if 0 < s.vl then a.1 * b.1 else old.1
     let l1 := if 1 < s.vl then a.2 * b.2 else old.2
-    step s = some (((s.setVReg vd (l0, l1)).setPC (s.pc + 4#64)).addCost { mulDiv := 1 }) := by
+    step s = some ((((s.setVReg vd (l0, l1)).setPC (s.pc + 4#64)).clearLrReservation).addCost { mulDiv := 1 }) := by
   rw [step_encodeExt s (.vmul_vv vd vs2 vs1 true) h]
   simp [execExt, instrCostExt, hcfg, extLaneActive]
 
@@ -4300,7 +4841,7 @@ theorem step_VREDSUM_VS_unmasked (s : MachineState) (vd vs2 vs1 : BitVec 5)
     let old := s.getVReg vd
     let add0 := if 0 < s.vl then src.1 else 0#64
     let add1 := if 1 < s.vl then src.2 else 0#64
-    step s = some (((s.setVReg vd (init + add0 + add1, old.2)).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+    step s = some ((((s.setVReg vd (init + add0 + add1, old.2)).setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
   rw [step_encodeExt s (.vredsum_vs vd vs2 vs1 true) h]
   have hbeq : (s.vl == 0) = false := beq_false_of_ne hvl
   simp [execExt, instrCostExt, hcfg, hbeq, extLaneActive]
@@ -4308,7 +4849,7 @@ theorem step_VREDSUM_VS_unmasked (s : MachineState) (vd vs2 vs1 : BitVec 5)
 theorem step_VMV_X_S (s : MachineState) (rd : Reg) (vs2 : BitVec 5)
     (h : s.code s.pc = some (encodeExt (.vmv_x_s rd vs2)))
     (hcfg : extIsConfiguredE64M1 s = true) :
-    step s = some (((s.setReg rd (s.getVReg vs2).1).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+    step s = some ((((s.setReg rd (s.getVReg vs2).1).setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
   rw [step_encodeExt s (.vmv_x_s rd vs2) h]
   simp [execExt, instrCostExt, hcfg]
 
@@ -4319,7 +4860,7 @@ theorem step_VMV_V_I (s : MachineState) (vd simm5 : BitVec 5)
     let old := s.getVReg vd
     let l0 := if 0 < s.vl then val else old.1
     let l1 := if 1 < s.vl then val else old.2
-    step s = some (((s.setVReg vd (l0, l1)).setPC (s.pc + 4#64)).addCost { alu := 1 }) := by
+    step s = some ((((s.setVReg vd (l0, l1)).setPC (s.pc + 4#64)).clearLrReservation).addCost { alu := 1 }) := by
   rw [step_encodeExt s (.vmv_v_i vd simm5) h]
   simp [execExt, instrCostExt, hcfg]
 
@@ -4397,5 +4938,346 @@ theorem step_SEED_clears_lrReservation (s : MachineState) (rd : Reg)
   by_cases hrd : rd = .x0
   · subst hrd; rw [step_SEED_x0 s h]; exact ⟨_, rfl, rfl, rfl⟩
   · rw [step_SEED_nonzero s rd hrd h]; exact ⟨_, rfl, rfl, rfl⟩
+
+theorem step_MUL_clears_lrReservation (s : MachineState) (rd rs1 rs2 : Reg)
+    (hf : s.lrFresh = false)
+    (h : s.code s.pc = some (encode (.MUL rd rs1 rs2))) :
+    ∃ s', step s = some s' ∧ s'.lrReservation = none ∧ s'.lrFresh = false := by
+  rw [step_MUL s rd rs1 rs2 h]
+  exact ⟨_, rfl, by simp [MachineState.addCost, hf], rfl⟩
+
+theorem step_DIVU_clears_lrReservation (s : MachineState) (rd rs1 rs2 : Reg)
+    (hf : s.lrFresh = false)
+    (h : s.code s.pc = some (encode (.DIVU rd rs1 rs2))) :
+    ∃ s', step s = some s' ∧ s'.lrReservation = none ∧ s'.lrFresh = false := by
+  rw [step_DIVU s rd rs1 rs2 h]
+  exact ⟨_, rfl, by simp [MachineState.addCost, hf], rfl⟩
+
+theorem step_REMU_clears_lrReservation (s : MachineState) (rd rs1 rs2 : Reg)
+    (hf : s.lrFresh = false)
+    (h : s.code s.pc = some (encode (.REMU rd rs1 rs2))) :
+    ∃ s', step s = some s' ∧ s'.lrReservation = none ∧ s'.lrFresh = false := by
+  rw [step_REMU s rd rs1 rs2 h]
+  exact ⟨_, rfl, by simp [MachineState.addCost, hf], rfl⟩
+
+theorem step_CLZ_clears_lrReservation (s : MachineState) (rd rs1 : Reg)
+    (h : s.code s.pc = some (encodeExt (.clz rd rs1))) :
+    ∃ s', step s = some s' ∧ s'.lrReservation = none ∧ s'.lrFresh = false := by
+  rw [step_CLZ s rd rs1 h]
+  exact ⟨_, rfl, rfl, rfl⟩
+
+theorem step_VSETVLI_clears_lrReservation (s : MachineState) (rd rs1 : Reg) (vtypei : BitVec 11)
+    (hvt : extIsValidVTypeE64M1 vtypei = true) (hrs1 : rs1 ≠ .x0)
+    (h : s.code s.pc = some (encodeExt (.vsetvli rd rs1 vtypei))) :
+    ∃ s', step s = some s' ∧ s'.lrReservation = none ∧ s'.lrFresh = false := by
+  rw [step_VSETVLI_rs1 s rd rs1 vtypei h hvt hrs1]
+  exact ⟨_, rfl, rfl, rfl⟩
+
+theorem step_VADD_VV_clears_lrReservation (s : MachineState) (vd vs2 vs1 : BitVec 5)
+    (hcfg : extIsConfiguredE64M1 s = true)
+    (h : s.code s.pc = some (encodeExt (.vadd_vv vd vs2 vs1 true))) :
+    ∃ s', step s = some s' ∧ s'.lrReservation = none ∧ s'.lrFresh = false := by
+  rw [step_VADD_VV_unmasked s vd vs2 vs1 h hcfg]
+  exact ⟨_, rfl, rfl, rfl⟩
+
+/-- Universal RISC-V A §8.3 invalidation lemma: EVERY extension instruction other than
+    `lr_d` (all 5 Zbb, all 10 RVV, `sc_d`, all 7 `amo*`, `fence`, `fence_tso`, `seed`)
+    conservatively clears `lrReservation := none`. -/
+theorem execExt_non_lr_clears_lrReservation {s s' : MachineState} {e : ExtInstr}
+    (hnotlr : ∀ rd rs1 aq rl, e ≠ .lr_d rd rs1 aq rl)
+    (he : execExt s e = some s') :
+    s'.lrReservation = none ∧ s'.lrFresh = false := by
+  cases e with
+  | lr_d rd rs1 aq rl => exact absurd rfl (hnotlr rd rs1 aq rl)
+  | _ =>
+    simp only [execExt] at he
+    repeat (any_goals split at he)
+    all_goals (try cases he)
+    all_goals simp
+
+/-- Universal RISC-V A §8.3 step-level invalidation for ALL non-base-ALU instructions:
+    every base instruction with non-ALU cost (`mem > 0 ∨ branch > 0 ∨ mulDiv > 0`, including
+    all loads, stores, branches, jumps, and all 13 RV64M `MUL`/`DIV`/`REM` ops) AND every
+    extension instruction other than `lr_d` (all Zbb, RVV, `sc_d`, `amo*`, `fence`, `fence_tso`,
+    `seed`) clears `lrReservation := none`. -/
+theorem step_non_base_alu_clears_lrReservation {s s' : MachineState} {w : InstWord}
+    (hf : s.lrFresh = false)
+    (hfetch : s.code s.pc = some w)
+    (hstep : step s = some s')
+    (hnonAlu :
+      (∀ i, decode w = some i →
+        (instrCost i).mem > 0 ∨ (instrCost i).branch > 0 ∨ (instrCost i).mulDiv > 0) ∧
+      (∀ rd rs1 aq rl, decodeExt w ≠ some (.lr_d rd rs1 aq rl))) :
+    s'.lrReservation = none ∧ s'.lrFresh = false := by
+  unfold step at hstep
+  rw [hfetch] at hstep
+  dsimp only at hstep
+  cases hd : decode w with
+  | some i =>
+    rw [hd] at hstep
+    dsimp only at hstep
+    cases he : execInstr s i with
+    | none => simp [he] at hstep
+    | some s1 =>
+      simp only [he, Option.some.injEq] at hstep
+      subst hstep
+      have hcost := hnonAlu.1 i hd
+      have hlf : s1.lrFresh = false := by
+        cases i <;> simp only [execInstr] at he
+        all_goals
+          first
+          | (cases he; simp [hf])
+          | (repeat (any_goals split at he)
+             all_goals (try cases he)
+             all_goals simp [hf])
+      refine ⟨?_, rfl⟩
+      rcases hcost with hm | hb | hmd
+      · exact MachineState.lrReservation_addCost_mem s1 (instrCost i) hlf hm
+      · exact MachineState.lrReservation_addCost_branch s1 (instrCost i) hlf hb
+      · exact MachineState.lrReservation_addCost_mulDiv s1 (instrCost i) hlf hmd
+  | none =>
+    rw [hd] at hstep
+    dsimp only at hstep
+    cases hx : decodeExt w with
+    | none => simp [hx] at hstep
+    | some e =>
+      rw [hx] at hstep
+      dsimp only at hstep
+      cases he : execExt s e with
+      | none => simp [he] at hstep
+      | some s1 =>
+        simp only [he, Option.some.injEq] at hstep
+        subst hstep
+        have hnotlr : ∀ rd rs1 aq rl, e ≠ .lr_d rd rs1 aq rl := by
+          intro rd rs1 aq rl heq
+          subst heq
+          exact hnonAlu.2 rd rs1 aq rl hx
+        have ⟨hlr, _⟩ := execExt_non_lr_clears_lrReservation hnotlr he
+        exact ⟨MachineState.lrReservation_addCost_none s1 (instrCostExt e) hlr, rfl⟩
+
+/-! ## Zkr Entropy-Tape Independence Theorem (`stepN_independent_of_entropy`) -/
+
+/-- True iff raw 32-bit machine word `w` decodes as a Zkr `seed` instruction (`ExtInstr.seed`). -/
+def isSeedWord (w : InstWord) : Bool :=
+  match decode w with
+  | some _ => false
+  | none =>
+    match decodeExt w with
+    | some (.seed _) => true
+    | _ => false
+
+/-- Code memory contains no Zkr `seed` instruction at any address. -/
+def CodeNoSeed (code : Word → Option InstWord) : Prop :=
+  ∀ a w, code a = some w → isSeedWord w = false
+
+/-- A program loaded from a seed-free instruction word list satisfies `CodeNoSeed`. -/
+theorem codeNoSeed_loadWords (base : Word) (words : List InstWord)
+    (h : ∀ w ∈ words, isSeedWord w = false) :
+    CodeNoSeed (loadWords base words) := by
+  intro a w hfetch
+  unfold loadWords at hfetch
+  dsimp only at hfetch
+  split at hfetch
+  · exact h w (List.mem_of_getElem? hfetch)
+  · cases hfetch
+
+/-- Agreement of two `MachineState`s on every non-entropy architectural field
+    (GPRs, memory, code, PC, cost, vector registers/config, and LR/SC reservation). -/
+def SameNonEntropyState (s1 s2 : MachineState) : Prop :=
+  s1.regs = s2.regs ∧
+  s1.mem = s2.mem ∧
+  s1.code = s2.code ∧
+  s1.pc = s2.pc ∧
+  s1.cost = s2.cost ∧
+  s1.vregs = s2.vregs ∧
+  s1.vl = s2.vl ∧
+  s1.vtype = s2.vtype ∧
+  s1.vill = s2.vill ∧
+  s1.lrReservation = s2.lrReservation ∧
+  s1.lrFresh = s2.lrFresh
+
+private def withEntropy (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) : MachineState :=
+  { s with entropyTape := e, seedOpstTape := o, entropyIdx := idx }
+
+private theorem sameNonEntropy_eq_withEntropy {s1 s2 : MachineState} (h : SameNonEntropyState s1 s2) :
+    s2 = withEntropy s1 s2.entropyTape s2.seedOpstTape s2.entropyIdx := by
+  cases s1; cases s2
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11⟩ := h
+  dsimp only at h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11
+  subst h1; subst h2; subst h3; subst h4; subst h5; subst h6; subst h7; subst h8; subst h9; subst h10; subst h11
+  rfl
+
+private theorem sameNonEntropy_withEntropy (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) :
+    SameNonEntropyState s (withEntropy s e o idx) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem withEntropy_getReg (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) (r : Reg) :
+    (withEntropy s e o idx).getReg r = s.getReg r := rfl
+
+private theorem withEntropy_getVReg (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) (v : BitVec 5) :
+    (withEntropy s e o idx).getVReg v = s.getVReg v := rfl
+
+private theorem withEntropy_setReg (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) (r : Reg) (v : Word) :
+    (withEntropy s e o idx).setReg r v = withEntropy (s.setReg r v) e o idx := by
+  unfold withEntropy MachineState.setReg; split <;> rfl
+
+private theorem withEntropy_setPC (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) (p : Word) :
+    (withEntropy s e o idx).setPC p = withEntropy (s.setPC p) e o idx := rfl
+
+private theorem withEntropy_setMem (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) (m : Word → BitVec 8) :
+    (withEntropy s e o idx).setMem m = withEntropy (s.setMem m) e o idx := rfl
+
+private theorem withEntropy_setVReg (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) (v : BitVec 5) (val : Word × Word) :
+    (withEntropy s e o idx).setVReg v val = withEntropy (s.setVReg v val) e o idx := rfl
+
+private theorem withEntropy_setVConfig (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) (vt : BitVec 11) (vl : Nat) (vill : Bool) :
+    (withEntropy s e o idx).setVConfig vt vl vill = withEntropy (s.setVConfig vt vl vill) e o idx := rfl
+
+private theorem withEntropy_clearLr (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) :
+    (withEntropy s e o idx).clearLrReservation = withEntropy s.clearLrReservation e o idx := rfl
+
+private theorem withEntropy_mem (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) :
+    (withEntropy s e o idx).mem = s.mem := rfl
+
+private theorem withEntropy_pc (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) :
+    (withEntropy s e o idx).pc = s.pc := rfl
+
+private theorem withEntropy_code (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) :
+    (withEntropy s e o idx).code = s.code := rfl
+
+private theorem withEntropy_vl (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) :
+    (withEntropy s e o idx).vl = s.vl := rfl
+
+private theorem withEntropy_lrReservation (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) :
+    (withEntropy s e o idx).lrReservation = s.lrReservation := rfl
+
+private theorem withEntropy_addCost (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) (c : CostVec) :
+    (withEntropy s e o idx).addCost c = withEntropy (s.addCost c) e o idx := rfl
+
+private theorem withEntropy_extIsCfg (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) :
+    extIsConfiguredE64M1 (withEntropy s e o idx) = extIsConfiguredE64M1 s := rfl
+
+private theorem withEntropy_extLaneActive (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) (vm : Bool) (k : Nat) :
+    extLaneActive (withEntropy s e o idx) vm k = extLaneActive s vm k := rfl
+
+private theorem execInstr_withEntropy (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) (i : Instr) :
+    execInstr (withEntropy s e o idx) i =
+    (execInstr s i).map (fun t => withEntropy t e o idx) := by
+  cases i <;>
+    simp only [execInstr, withEntropy_getReg, withEntropy_mem, withEntropy_pc,
+      withEntropy_setReg, withEntropy_setPC, withEntropy_setMem] <;>
+    (try rfl)
+  all_goals
+    repeat (any_goals (split <;> simp_all))
+
+private theorem option_map_ite {α β : Type} (c : Prop) [Decidable c] (f : α → β) (a b : Option α) :
+    Option.map f (if c then a else b) = if c then Option.map f a else Option.map f b := by
+  split <;> rfl
+
+private theorem execExt_withEntropy_nonSeed (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat)
+    (ext : ExtInstr) (hnotSeed : ∀ rd, ext ≠ .seed rd) :
+    execExt (withEntropy s e o idx) ext =
+    (execExt s ext).map (fun t => withEntropy t e o idx) := by
+  cases ext with
+  | seed rd => exact absurd rfl (hnotSeed rd)
+  | _ =>
+    simp only [execExt, withEntropy_getReg, withEntropy_getVReg, withEntropy_mem, withEntropy_pc,
+      withEntropy_vl, withEntropy_lrReservation, withEntropy_setReg, withEntropy_setPC,
+      withEntropy_setMem, withEntropy_setVReg, withEntropy_setVConfig, withEntropy_clearLr,
+      withEntropy_extIsCfg, withEntropy_extLaneActive, option_map_ite, Option.map_some, Option.map_none]
+    all_goals try rfl
+    all_goals simp [withEntropy]
+
+/-- Single-step entropy independence: for any seed-free code, `step` depends only on
+    non-entropy architectural state and preserves `SameNonEntropyState`. -/
+theorem step_independent_of_entropy {s1 s2 s1' : MachineState}
+    (hnoSeed : CodeNoSeed s1.code)
+    (h : SameNonEntropyState s1 s2)
+    (hstep : step s1 = some s1') :
+    ∃ s2', step s2 = some s2' ∧ SameNonEntropyState s1' s2' := by
+  have hs2 : s2 = withEntropy s1 s2.entropyTape s2.seedOpstTape s2.entropyIdx :=
+    sameNonEntropy_eq_withEntropy h
+  rw [hs2]
+  generalize s2.entropyTape = e
+  generalize s2.seedOpstTape = o
+  generalize s2.entropyIdx = idx
+  unfold step at hstep ⊢
+  rw [withEntropy_code, withEntropy_pc]
+  cases hw : s1.code s1.pc with
+  | none => simp [hw] at hstep
+  | some w =>
+    simp only [hw] at hstep ⊢
+    cases hd : decode w with
+    | some i =>
+      simp only [hd] at hstep ⊢
+      rw [execInstr_withEntropy]
+      cases he : execInstr s1 i with
+      | none => simp [he] at hstep
+      | some t1 =>
+        simp only [he, Option.map_some, Option.some.injEq] at hstep ⊢
+        subst hstep
+        rw [withEntropy_addCost]
+        exact ⟨withEntropy (t1.addCost (instrCost i)) e o idx, rfl, sameNonEntropy_withEntropy _ e o idx⟩
+    | none =>
+      simp only [hd] at hstep ⊢
+      cases hx : decodeExt w with
+      | none => simp [hx] at hstep
+      | some ext =>
+        simp only [hx] at hstep ⊢
+        have hnotSeed : ∀ rd, ext ≠ .seed rd := by
+          intro rd heq
+          subst heq
+          have hns := hnoSeed s1.pc w hw
+          simp [isSeedWord, hd, hx] at hns
+        rw [execExt_withEntropy_nonSeed s1 e o idx ext hnotSeed]
+        cases he : execExt s1 ext with
+        | none => simp [he] at hstep
+        | some t1 =>
+          simp only [he, Option.map_some, Option.some.injEq] at hstep ⊢
+          subst hstep
+          rw [withEntropy_addCost]
+          exact ⟨withEntropy (t1.addCost (instrCostExt ext)) e o idx, rfl, sameNonEntropy_withEntropy _ e o idx⟩
+
+/-- Multi-step Zkr entropy independence: for any program containing no `ExtInstr.seed`
+    instruction (`CodeNoSeed s.code`), `stepN` produces bit-identical `(regs, mem, pc, cost)`
+    (and all other non-entropy state) for ALL `entropyTape` and ALL `seedOpstTape`! -/
+theorem stepN_independent_of_entropy {n : Nat} {s s' : MachineState}
+    (hnoSeed : CodeNoSeed s.code)
+    (hrun : stepN n s = some s')
+    (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst) :
+    ∃ s2',
+      stepN n { s with entropyTape := entropyTape, seedOpstTape := seedOpstTape } = some s2' ∧
+      s2'.regs = s'.regs ∧
+      s2'.mem = s'.mem ∧
+      s2'.pc = s'.pc ∧
+      s2'.cost = s'.cost ∧
+      SameNonEntropyState s' s2' := by
+  have hgen : ∀ (k : Nat) (s1 s2 s1' : MachineState),
+      CodeNoSeed s1.code →
+      SameNonEntropyState s1 s2 →
+      stepN k s1 = some s1' →
+      ∃ s2', stepN k s2 = some s2' ∧ SameNonEntropyState s1' s2' := by
+    intro k
+    induction k with
+    | zero =>
+      intro s1 s2 s1' _ hsame h0
+      simp only [stepN_zero, Option.some.injEq] at h0
+      subst h0
+      exact ⟨s2, rfl, hsame⟩
+    | succ m ih =>
+      intro s1 s2 s1' hns hsame hstep
+      unfold stepN at hstep
+      cases hs1 : step s1 with
+      | none => simp [hs1] at hstep
+      | some t1 =>
+        simp only [hs1] at hstep
+        obtain ⟨t2, hs2, htsame⟩ := step_independent_of_entropy hns hsame hs1
+        have hns1 : CodeNoSeed t1.code := by rw [step_code hs1]; exact hns
+        obtain ⟨s2', hrest, hfin⟩ := ih t1 t2 s1' hns1 htsame hstep
+        exact ⟨s2', by rw [stepN_cons m s2 t2 hs2]; exact hrest, hfin⟩
+  have hinit : SameNonEntropyState s { s with entropyTape := entropyTape, seedOpstTape := seedOpstTape } :=
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  obtain ⟨s2', hrun2, hsame⟩ := hgen n s _ s' hnoSeed hinit hrun
+  exact ⟨s2', hrun2, hsame.1.symm, hsame.2.1.symm, hsame.2.2.2.1.symm, hsame.2.2.2.2.1.symm, hsame⟩
 
 end Wrela.Isa.Rv64

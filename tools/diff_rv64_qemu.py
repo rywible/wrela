@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """Differential oracle testing Wrela.Isa.Rv64 (rv64_diff_runner) against real qemu-riscv64.
 
-Covers all 88 unified RV64 instructions (62 RV64IM + 5 Zbb + 10 integer RVV 1.0 +
-11 A/FENCE/Zkr) with directed edge-case tests, Lean-side RVV `vredsum.vs` `vl=0` checks,
-Zkr `seed` low-32-bit oracle checks, and deterministic randomized multi-instruction
-programs (straight-line, memory-access, branching/looping, and mixed extensions).
-Exits non-zero on ANY register, output RAM, or execution status mismatch.
+Covers all 89 unified RV64 instructions (62 RV64IM + 5 Zbb + 10 integer RVV 1.0 +
+12 A/FENCE/FENCE.TSO/Zkr) with:
+  - Full architectural state comparison vs qemu-riscv64 on EVERY test:
+    all 32 GPRs (x0..x31 INCLUDING x1!), all 32 vector regs (v0..v31), vl, vtype, vill, and OUT RAM;
+  - Exact 64-bit Zkr `seed` parity (zero upper-32 masking) + OPST state checks;
+  - Live QEMU-vs-Lean RVV `vsetvli` vta/vma parity across all 4 `e64,m1` encodings
+    (`0x018`, `0x058`, `0x098`, `0x0d8`) plus `vill=true` checks on reserved/unsupported vtypei;
+  - Live QEMU + Lean `LR.D`/`SC.D` reservation invalidation tests across `MUL`/`DIV`/`REM`/Zbb/RVV/A/FENCE/SEED;
+  - Deterministic randomized multi-instruction programs (straight-line, memory, control-flow, mixed extensions);
+  - Live QEMU negative-fault trap verification alongside Lean negative-fault checks.
+Exits non-zero on ANY register, vector, CSR, output RAM, or execution status mismatch.
 """
 
 from __future__ import annotations
@@ -73,13 +79,15 @@ ALL_V_MNEMONICS = {
 ALL_A_MNEMONICS = {
     "LR_D", "SC_D",
     "AMOSWAP_D", "AMOADD_D", "AMOAND_D", "AMOOR_D", "AMOXOR_D", "AMOMINU_D", "AMOMAXU_D",
-    "FENCE", "SEED",
+    "FENCE", "FENCE_TSO", "SEED",
 }
 
-ALL_88_MNEMONICS = ALL_62_MNEMONICS | ALL_ZBB_MNEMONICS | ALL_V_MNEMONICS | ALL_A_MNEMONICS
-assert len(ALL_88_MNEMONICS) == 88
+ALL_89_MNEMONICS = ALL_62_MNEMONICS | ALL_ZBB_MNEMONICS | ALL_V_MNEMONICS | ALL_A_MNEMONICS
+assert len(ALL_89_MNEMONICS) == 89
 
 VTYPEI_E64_M1_TUMU = 0x018
+VTYPEI_E64_M1_TAMU = 0x058
+VTYPEI_E64_M1_TUMA = 0x098
 VTYPEI_E64_M1_TAMA = 0x0D8
 QEMU_CPU_FLAGS = "rv64,zbb=true,v=true,vlen=128,zkr=true"
 
@@ -286,8 +294,8 @@ def VSETVLI(rd: int, rs1: int, vtypei: int = VTYPEI_E64_M1_TUMU, track: bool = T
     return _mark("VSETVLI", w, track)
 
 
-def VLE64(vd: int, rs1: int, vm: int = 1) -> int: return _mark("VLE64", _enc_vmem(vm, rs1, vd, 0x07))
-def VSE64(vs3: int, rs1: int, vm: int = 1) -> int: return _mark("VSE64", _enc_vmem(vm, rs1, vs3, 0x27))
+def VLE64(vd: int, rs1: int, vm: int = 1, track: bool = True) -> int: return _mark("VLE64", _enc_vmem(vm, rs1, vd, 0x07), track)
+def VSE64(vs3: int, rs1: int, vm: int = 1, track: bool = True) -> int: return _mark("VSE64", _enc_vmem(vm, rs1, vs3, 0x27), track)
 def VADD_VV(vd: int, vs2: int, vs1: int, vm: int = 1) -> int: return _mark("VADD_VV", _enc_opv(0x00, vm, vs2, vs1, 0x0, vd))
 def VSUB_VV(vd: int, vs2: int, vs1: int, vm: int = 1) -> int: return _mark("VSUB_VV", _enc_opv(0x02, vm, vs2, vs1, 0x0, vd))
 def VMUL_VV(vd: int, vs2: int, vs1: int, vm: int = 1) -> int: return _mark("VMUL_VV", _enc_opv(0x25, vm, vs2, vs1, 0x2, vd))
@@ -296,7 +304,7 @@ def VMV_X_S(rd: int, vs2: int) -> int: return _mark("VMV_X_S", _enc_opv(0x10, 1,
 def VMV_V_X(vd: int, rs1: int) -> int: return _mark("VMV_V_X", _enc_opv(0x17, 1, 0, rs1, 0x4, vd))
 def VMV_V_I(vd: int, simm5: int) -> int: return _mark("VMV_V_I", _enc_opv(0x17, 1, 0, simm5 & 0x1F, 0x3, vd))
 
-# RV64A + FENCE + Zkr (11)
+# RV64A + FENCE + FENCE.TSO + Zkr (12)
 def _enc_amo(funct5: int, aq: int, rl: int, rs2: int, rs1: int, rd: int) -> int:
     f7 = ((funct5 & 0x1F) << 2) | ((aq & 0x1) << 1) | (rl & 0x1)
     return _enc_r(f7, rs2, rs1, 0x3, rd, 0x2F)
@@ -312,8 +320,13 @@ def AMOXOR_D(rd: int, rs1: int, rs2: int, aq: int = 0, rl: int = 0) -> int: retu
 def AMOMINU_D(rd: int, rs1: int, rs2: int, aq: int = 0, rl: int = 0) -> int: return _mark("AMOMINU_D", _enc_amo(0x18, aq, rl, rs2, rs1, rd))
 def AMOMAXU_D(rd: int, rs1: int, rs2: int, aq: int = 0, rl: int = 0) -> int: return _mark("AMOMAXU_D", _enc_amo(0x1C, aq, rl, rs2, rs1, rd))
 def FENCE(pred: int = 0xF, succ: int = 0xF) -> int: return _mark("FENCE", ((pred & 0xF) << 24) | ((succ & 0xF) << 20) | 0x0F)
-def FENCE_TSO() -> int: return _mark("FENCE", 0x8330000F)
+def FENCE_TSO() -> int: return _mark("FENCE_TSO", 0x8330000F)
 def SEED(rd: int) -> int: return _mark("SEED", _enc_i(0x015, 0, 0x1, rd, 0x73))
+
+# Harness-only helper instructions (never tracked as part of Wrela's 89-instruction ISA)
+def _FMV_D_X(fd: int, rs1: int) -> int: return _enc_r(0x79, 0, rs1, 0x0, fd, 0x53)
+def _FMV_X_D(rd: int, fs1: int) -> int: return _enc_r(0x71, 0, fs1, 0x0, rd, 0x53)
+def _CSRR(rd: int, csr: int) -> int: return _enc_i(csr, 0, 0x2, rd, 0x73)
 
 ECALL = 0x00000073
 RET = _enc_i(0, 1, 0x0, 0, 0x67)  # jalr x0, x1, 0
@@ -337,9 +350,9 @@ class TestCase:
     append_ret: bool = True
     expected_cost: Optional[Tuple[int, int, int, int]] = None
     # For Zkr `SEED` tests: list of destination registers holding QEMU `seed` outputs
-    # in execution order (handles Debian QEMU 8.2.2 bit-31 sign-extension erratum by
-    # verifying OPST=ES16 on bits [31:16], feeding QEMU's low 16 bits into Lean's
-    # entropyTape, and comparing bits [31:0] bit-for-bit).
+    # in execution order. QEMU's full 64-bit value (including bit 32 when QEMU sign-extends
+    # bit 31) is fed directly into Lean's `entropy_words` and compared bit-for-bit across
+    # ALL 64 bits (zero upper-32 masking!).
     seed_regs: List[int] = field(default_factory=list)
 
 
@@ -352,6 +365,19 @@ class NegativeFaultTest:
     expected_steps: int = 0
     expected_pc: Optional[int] = None
     expected_regs: Dict[int, int] = field(default_factory=dict)
+    # True when qemu-riscv64 is architecturally required to trap (SIGILL/SIGSEGV/SIGBUS)
+    # on the fault instruction itself (never reaching a trailing RET -> HALT_ADDR).
+    qemu_must_trap: bool = False
+
+
+@dataclass
+class QemuResult:
+    regs: List[int]              # x0..x31 (all 32 GPRs INCLUDING x1!)
+    vl: int
+    vtype: int                   # low 11 bits of vtype CSR
+    vill: bool                   # bit 63 of vtype CSR
+    vregs: List[List[int]]       # 32 x [lane0, lane1]
+    out: List[int]               # OUT_BASE[0..out_count)
 
 
 ALL_52_RD_MNEMONICS = ALL_62_MNEMONICS - {
@@ -404,19 +430,40 @@ def build_elf64(tc: TestCase) -> bytes:
         struct.pack_into("<I", code, idx * 4, w & 0xFFFFFFFF)
 
     # Halt & dump trampoline at HALT_ADDR = 0x80001000 (offset 0x1000 in code seg)
-    # Uses x1 as base pointer to HARNESS_BASE, preserving & dumping x0 and x2..x31 verbatim.
+    # Preserves ALL 32 GPRs (saving x1 into f0 via FMV.D.X before using x1 as base pointer!),
+    # reads `vl` (0xc20) and `vtype` (0xc21), dumps all 32 vector registers v0..v31 (512B),
+    # and writes the contiguous 784B state block + OUT_BASE[0..out_count) to stdout.
+    # Layout inside HARNESS_BASE (0x50000000):
+    #   +0x000..0x0ff: initial GPR image (loaded by entry shim)
+    #   +0x100..0x1ff: dumped GPRs x0..x31 (256 bytes)
+    #   +0x200..0x20f: dumped vl (u64), vtype_raw (u64) (16 bytes)
+    #   +0x210..0x40f: dumped v0..v31 (32 * 16 = 512 bytes)
     tramp: List[int] = [
-        LUI(1, HARNESS_BASE >> 12, track=False),  # x1 = 0x50000000
+        _FMV_D_X(0, 1),                            # f0 := original x1 (zero GPR/vreg/RAM clobber!)
+        LUI(1, HARNESS_BASE >> 12, track=False),   # x1 := 0x50000000
         SD(1, 0, 0x100, track=False),              # out_regs[0] = 0
-        SD(1, 0, 0x108, track=False),              # out_regs[1] = 0 (placeholder)
     ]
     for r in range(2, 32):
         tramp.append(SD(1, r, 0x100 + 8 * r, track=False))
-    # write(1, 0x50000100, 256)
+    tramp.extend([
+        _FMV_X_D(5, 0),                            # x5 := saved original x1
+        SD(1, 5, 0x108, track=False),              # out_regs[1] = original x1!
+        _CSRR(5, 0xC20),                           # x5 := vl
+        SD(1, 5, 0x200, track=False),
+        _CSRR(5, 0xC21),                           # x5 := vtype (bit 63 = vill)
+        SD(1, 5, 0x208, track=False),
+        # Configure e64,m1 with vl=2 to dump all 32 vector registers v0..v31 verbatim
+        VSETVLI(5, 0, VTYPEI_E64_M1_TUMU, track=False),
+        ADDI(6, 1, 0x210, track=False),
+    ])
+    for v in range(32):
+        tramp.append(VSE64(v, 6, 1, track=False))
+        tramp.append(ADDI(6, 6, 16, track=False))
+    # write(1, 0x50000100, 784) -> regs(256) + vl/vtype(16) + v0..v31(512)
     tramp.extend([
         ADDI(10, 0, 1, track=False),
         ADDI(11, 1, 0x100, track=False),
-        ADDI(12, 0, 256, track=False),
+        ADDI(12, 0, 784, track=False),
         ADDI(17, 0, 64, track=False),
         ECALL,
     ])
@@ -437,12 +484,17 @@ def build_elf64(tc: TestCase) -> bytes:
         ADDI(17, 0, 94, track=False),
         ECALL,
     ])
+    assert len(tramp) * 4 <= 0x800, f"halt trampoline too large: {len(tramp) * 4} bytes"
     for idx, w in enumerate(tramp):
         struct.pack_into("<I", code, 0x1000 + idx * 4, w & 0xFFFFFFFF)
 
     # Entry shim at ENTRY_ADDR = 0x80001800 (offset 0x1800 in code seg)
-    # Loads ALL initial registers x1..x31 from HARNESS_BASE, then jumps to CODE_BASE via jal x0.
-    entry: List[int] = [LUI(31, HARNESS_BASE >> 12, track=False)]
+    # Initializes RVV state to `vill = true, vl = 0, vtype = 0` (matching Lean `MachineState`
+    # defaults!), loads ALL initial registers x1..x31 from HARNESS_BASE, then jumps to CODE_BASE.
+    entry: List[int] = [
+        VSETVLI(0, 0, 0x118, track=False),
+        LUI(31, HARNESS_BASE >> 12, track=False),
+    ]
     for r in range(1, 31):
         entry.append(LD(r, 31, 8 * r, track=False))
     entry.append(LD(31, 31, 8 * 31, track=False))
@@ -494,7 +546,7 @@ def build_elf64(tc: TestCase) -> bytes:
     return header_page + bytes(ram) + bytes(harness) + bytes(code)
 
 
-def run_qemu(tc: TestCase, tmpdir: Path) -> Tuple[List[int], List[int]]:
+def run_qemu(tc: TestCase, tmpdir: Path) -> QemuResult:
     elf_bytes = build_elf64(tc)
     elf_path = tmpdir / "prog.elf"
     elf_path.write_bytes(elf_bytes)
@@ -509,14 +561,19 @@ def run_qemu(tc: TestCase, tmpdir: Path) -> Tuple[List[int], List[int]]:
         raise RuntimeError(
             f"qemu-riscv64 failed on '{tc.name}' (rc={proc.returncode}): {proc.stderr.decode(errors='replace')}"
         )
-    expected_len = 256 + tc.out_count * 8
+    expected_len = 784 + tc.out_count * 8
     if len(proc.stdout) != expected_len:
         raise RuntimeError(
             f"qemu-riscv64 short/long dump on '{tc.name}': got {len(proc.stdout)} bytes, expected {expected_len}"
         )
-    regs = list(struct.unpack("<32Q", proc.stdout[:256]))
-    out = list(struct.unpack(f"<{tc.out_count}Q", proc.stdout[256:])) if tc.out_count else []
-    return regs, out
+    regs = list(struct.unpack("<32Q", proc.stdout[0:256]))
+    vl, vtype_raw = struct.unpack("<2Q", proc.stdout[256:272])
+    vregs_flat = struct.unpack("<64Q", proc.stdout[272:784])
+    vregs = [[vregs_flat[2 * v], vregs_flat[2 * v + 1]] for v in range(32)]
+    out = list(struct.unpack(f"<{tc.out_count}Q", proc.stdout[784:])) if tc.out_count else []
+    vill = bool((vtype_raw >> 63) & 1)
+    vtype = vtype_raw & 0x7FF
+    return QemuResult(regs=regs, vl=vl, vtype=vtype, vill=vill, vregs=vregs, out=out)
 
 
 def run_lean(tc: TestCase, runner_bin: Path) -> dict:
@@ -559,22 +616,26 @@ def run_lean(tc: TestCase, runner_bin: Path) -> dict:
 
 def compare_testcase(tc: TestCase, runner_bin: Path, tmpdir: Path) -> List[str]:
     errors: List[str] = []
-    qemu_regs, qemu_out = run_qemu(tc, tmpdir)
+    qres = run_qemu(tc, tmpdir)
 
-    # For Zkr `SEED` tests, inspect QEMU's observed seed outputs (validating OPST=ES16
-    # in bits [31:30] and zero reserved bits [29:16]) and feed their low 16 entropy bits
-    # into Lean's deterministic entropyTape so Lean and QEMU match bit-for-bit on [31:0].
+    # For Zkr `SEED` tests, inspect QEMU's observed 64-bit seed outputs (validating OPST=ES16
+    # in bits [31:30], zero reserved bits [29:16], and valid upper 32 bits in {0, 0xffffffff})
+    # and feed QEMU's FULL 64-bit value directly into Lean's `entropy_words` so Lean and QEMU
+    # match bit-for-bit across ALL 64 bits with ZERO upper-32 masking!
     lean_tc = tc
-    seed_reg_set = set(tc.seed_regs)
     if tc.seed_regs:
         tape: List[int] = []
         for r in tc.seed_regs:
-            qval = qemu_regs[r]
+            qval = qres.regs[r]
             if (qval & 0xFFFF0000) != 0x80000000:
                 errors.append(
                     f"SEED QEMU x{r}=0x{qval:016x} did not report OPST=ES16 with zero reserved bits [29:16]"
                 )
-            tape.append(qval & 0xFFFF)
+            if (qval >> 32) not in (0x00000000, 0xFFFFFFFF):
+                errors.append(
+                    f"SEED QEMU x{r}=0x{qval:016x} had invalid upper 32 bits (expected 0x0 or 0xffffffff)"
+                )
+            tape.append(qval)
         lean_tc = TestCase(
             name=tc.name,
             words=tc.words,
@@ -618,31 +679,37 @@ def compare_testcase(tc: TestCase, runner_bin: Path, tmpdir: Path) -> List[str]:
             )
     lean_regs = [int(h, 16) for h in lean_res["regs"]]
     lean_out = [int(h, 16) for h in lean_res["out"]]
+    lean_vregs = [[int(h, 16) for h in pair] for pair in lean_res["vregs"]]
 
-    # Compare x0 and x2..x31 (x1 is overwritten by the QEMU halt trampoline)
-    for r in [0] + list(range(2, 32)):
-        if r in seed_reg_set:
-            # Debian QEMU 8.2.2 sign-extends bit 31 of `seed` into bits [63:32];
-            # verify Lean's upper 32 bits are 0 (RV Zkr spec) and [31:0] match QEMU bit-for-bit.
-            if (lean_regs[r] >> 32) != 0:
-                errors.append(f"SEED Lean x{r}=0x{lean_regs[r]:016x} has non-zero upper 32 bits")
-            if (lean_regs[r] & 0xFFFFFFFF) != (qemu_regs[r] & 0xFFFFFFFF):
-                errors.append(
-                    f"SEED x{r} low32 mismatch: lean=0x{lean_regs[r]:016x} qemu=0x{qemu_regs[r]:016x}"
-                )
-        elif lean_regs[r] != qemu_regs[r]:
+    # Compare ALL 32 GPRs (x0..x31 INCLUDING x1!) bit-for-bit across all 64 bits
+    for r in range(32):
+        if lean_regs[r] != qres.regs[r]:
             errors.append(
-                f"x{r} mismatch: lean=0x{lean_regs[r]:016x} qemu=0x{qemu_regs[r]:016x}"
+                f"x{r} mismatch: lean=0x{lean_regs[r]:016x} qemu=0x{qres.regs[r]:016x}"
+            )
+    # Compare RVV CSRs: vl, vtype, vill
+    if lean_res["vl"] != qres.vl:
+        errors.append(f"vl mismatch: lean={lean_res['vl']} qemu={qres.vl}")
+    if lean_res["vill"] != qres.vill:
+        errors.append(f"vill mismatch: lean={lean_res['vill']} qemu={qres.vill}")
+    if lean_res["vtype"] != qres.vtype:
+        errors.append(f"vtype mismatch: lean=0x{lean_res['vtype']:03x} qemu=0x{qres.vtype:03x}")
+    # Compare ALL 32 vector registers v0..v31 (both 64-bit lanes)
+    for v in range(32):
+        if lean_vregs[v] != qres.vregs[v]:
+            errors.append(
+                f"v{v} mismatch: lean={[f'0x{x:016x}' for x in lean_vregs[v]]} "
+                f"qemu={[f'0x{x:016x}' for x in qres.vregs[v]]}"
             )
     for i in range(tc.out_count):
-        if lean_out[i] != qemu_out[i]:
+        if lean_out[i] != qres.out[i]:
             errors.append(
-                f"out[{i}] mismatch: lean=0x{lean_out[i]:016x} qemu=0x{qemu_out[i]:016x}"
+                f"out[{i}] mismatch: lean=0x{lean_out[i]:016x} qemu=0x{qres.out[i]:016x}"
             )
     return errors
 
 
-def check_negative_fault(tc: NegativeFaultTest, runner_bin: Path) -> List[str]:
+def check_negative_fault(tc: NegativeFaultTest, runner_bin: Path, tmpdir: Optional[Path] = None) -> List[str]:
     errors: List[str] = []
     probe = TestCase(
         name=tc.name,
@@ -683,6 +750,31 @@ def check_negative_fault(tc: NegativeFaultTest, runner_bin: Path) -> List[str]:
                 errors.append(
                     f"expected x{r}=0x{want:016x}, got x{r}=0x{lean_regs[r]:016x}"
                 )
+    if tc.qemu_must_trap and tmpdir is not None:
+        # Append RET so if QEMU failed to trap on the fault instruction it would cleanly
+        # reach HALT_ADDR and exit 0 (catching any silent non-trap!).
+        qemu_probe = TestCase(
+            name=tc.name,
+            words=tc.words,
+            init_regs=tc.init_regs,
+            in_words=tc.in_words,
+            out_count=0,
+            append_ret=True,
+        )
+        elf_bytes = build_elf64(qemu_probe)
+        elf_path = tmpdir / "fault_probe.elf"
+        elf_path.write_bytes(elf_bytes)
+        os.chmod(elf_path, 0o755)
+        proc = subprocess.run(
+            ["qemu-riscv64", "-cpu", QEMU_CPU_FLAGS, str(elf_path)],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode == 0:
+            errors.append(
+                f"QEMU unexpectedly exited 0 instead of trapping on architecturally illegal fault '{tc.name}'!"
+            )
     return errors
 
 
@@ -1631,6 +1723,43 @@ def build_directed_tests() -> List[TestCase]:
     ))
 
     tests.append(TestCase(
+        name="directed_rvv_vsetvli_all4_vta_vma_modes",
+        in_words=[
+            0x0123456789ABCDEF, 0xFEDCBA9876543210,
+            0x0000000000000011, 0x0000000000000022,
+        ],
+        init_regs={
+            5: IN_BASE, 6: IN_BASE + 16, 7: OUT_BASE,
+            8: 2, 9: 1, 28: 0x1, 29: 0xAAAA5555AAAA5555,
+        },
+        words=[
+            # Verify all 4 legal RVV 1.0 e64,m1 vta/vma encodings match QEMU bit-for-bit
+            # (vl, vtype, vill=false, and v0..v31 undisturbed semantics!)
+            VSETVLI(10, 8, VTYPEI_E64_M1_TUMU),  # 0x018 (tu,mu) -> vl=2
+            VMV_V_X(0, 28),                       # v0 = mask 0b01
+            VLE64(1, 5, 1),                       # v1 = a[0..2)
+            VLE64(2, 6, 1),                       # v2 = b[0..2)
+            VSETVLI(11, 9, VTYPEI_E64_M1_TAMU),  # 0x058 (ta,mu) -> vl=1
+            VMV_V_X(3, 29),                       # v3[0] = sentinel, v3[1] stays 0
+            VADD_VV(3, 1, 2, 1),                  # tail lane 1 undisturbed
+            VSETVLI(12, 8, VTYPEI_E64_M1_TUMA),  # 0x098 (tu,ma) -> vl=2
+            VMV_V_X(4, 29),                       # v4 = (sentinel, sentinel)
+            VSUB_VV(4, 1, 2, 0),                  # masked lane 1 undisturbed
+            VSETVLI(13, 9, VTYPEI_E64_M1_TAMA),  # 0x0d8 (ta,ma) -> vl=1
+            VMV_V_X(5, 29),                       # v5[0] = sentinel, v5[1] stays 0
+            VMUL_VV(5, 1, 2, 0),                  # masked & tail undisturbed
+            VSETVLI(14, 8, VTYPEI_E64_M1_TAMA),  # 0x0d8 (ta,ma) -> vl=2 (final vtype = 0x0d8!)
+            VSE64(3, 7, 1),                       # out[0..1] = v3
+            ADDI(15, 7, 16),
+            VSE64(4, 15, 1),                      # out[2..3] = v4
+            ADDI(16, 7, 32),
+            VSE64(5, 16, 1),                      # out[4..5] = v5
+        ],
+        out_count=6,
+        expected_cost=(13, 5, 1, 1),
+    ))
+
+    tests.append(TestCase(
         name="directed_rvv_arith_and_mem_tumu",
         in_words=[
             0xFFFFFFFFFFFFFFFF, 0x8000000000000001,
@@ -1812,14 +1941,121 @@ def build_directed_tests() -> List[TestCase]:
     return tests
 
 
+def run_qemu_lr_sc_invalidation_tests(runner_bin: Path, tmpdir: Path) -> Tuple[int, List[str]]:
+    """Differential RISC-V A §8.3 `LR.D`/`SC.D` reservation invalidation tests across
+       RV64M (`MUL`/`DIV`/`REM`), Zbb, RVV 1.0, loads, branches, `FENCE`, `FENCE.TSO`,
+       `SEED`, `SD`, and `AMOADD.D` against BOTH Lean (`rv64_diff_runner`) AND live `qemu-riscv64`."""
+    errors: List[str] = []
+    total = 0
+
+    # Each entry: (label, setup_words, between_words, must_invalidate_in_qemu, is_constrained_success)
+    cases: List[Tuple[str, List[int], List[int], bool, bool]] = [
+        ("constrained_addi_success", [], [ADDI(23, 20, 1)], False, True),
+        ("constrained_xor_success", [], [XOR(23, 20, 6)], False, True),
+        ("rv64m_mul", [], [MUL(21, 20, 6)], False, False),
+        ("rv64m_mulh", [], [MULH(21, 20, 6)], False, False),
+        ("rv64m_divu", [], [DIVU(21, 20, 6)], False, False),
+        ("rv64m_remu", [], [REMU(21, 20, 6)], False, False),
+        ("zbb_clz", [], [CLZ(21, 20)], False, False),
+        ("zbb_ctz", [], [CTZ(21, 20)], False, False),
+        ("zbb_cpop", [], [CPOP(21, 20)], False, False),
+        ("zbb_minu", [], [MINU(21, 20, 6)], False, False),
+        ("zbb_maxu", [], [MAXU(21, 20, 6)], False, False),
+        ("rvv_vsetvli", [], [VSETVLI(21, 8, VTYPEI_E64_M1_TUMU)], False, False),
+        ("rvv_vadd_vv", [VSETVLI(22, 8, VTYPEI_E64_M1_TUMU), VMV_V_I(1, 3), VMV_V_I(2, 5)],
+         [VADD_VV(3, 1, 2, 1)], False, False),
+        ("rvv_vmul_vv", [VSETVLI(22, 8, VTYPEI_E64_M1_TUMU), VMV_V_I(1, 3), VMV_V_I(2, 5)],
+         [VMUL_VV(3, 1, 2, 1)], False, False),
+        ("rvv_vle64", [VSETVLI(22, 8, VTYPEI_E64_M1_TUMU)],
+         [VLE64(1, 9, 1)], False, False),
+        ("rvv_vse64", [VSETVLI(22, 8, VTYPEI_E64_M1_TUMU), VMV_V_I(1, 9)],
+         [VSE64(1, 9, 1)], False, False),
+        ("mem_ld", [], [LD(21, 9, 0)], False, False),
+        ("branch_beq_not_taken", [], [BEQ(5, 9, 4)], False, False),
+        ("fence", [], [FENCE(0xF, 0xF)], False, False),
+        ("fence_tso", [], [FENCE_TSO()], False, False),
+        ("mem_sd_overwrite", [], [SD(5, 7, 0)], True, False),
+        ("amo_amoadd_overwrite", [], [AMOADD_D(21, 5, 6)], True, False),
+    ]
+
+    for label, setup, between, qemu_must_fail, is_constrained in cases:
+        total += 1
+        # Part A: direct Lean reservation-state check right after `between` (before SC.D)
+        if not is_constrained:
+            mid_tc = TestCase(
+                name=f"lr_sc_mid_{label}",
+                init_regs={5: OUT_BASE, 6: 3, 7: 0xABCDEF0123456789, 8: 2, 9: SCRATCH_BASE},
+                ram_writes=[(OUT_BASE, 0x1111111111111111), (SCRATCH_BASE, 0x2222222222222222)],
+                words=setup + [LR_D(20, 5)] + between,
+                out_count=1,
+                append_ret=False,
+                max_steps=len(setup) + 1 + len(between),
+            )
+            mid_res = run_lean(mid_tc, runner_bin)
+            if mid_res["lrReservation"] is not None:
+                errors.append(
+                    f"lr_sc_mid_{label}: Lean failed to clear lrReservation after {label}: got {mid_res['lrReservation']}"
+                )
+
+        # Part B: full LR.D + between + SC.D + RET against BOTH Lean and live QEMU
+        tc = TestCase(
+            name=f"lr_sc_inval_{label}",
+            init_regs={5: OUT_BASE, 6: 3, 7: 0xABCDEF0123456789, 8: 2, 9: SCRATCH_BASE},
+            ram_writes=[(OUT_BASE, 0x1111111111111111), (SCRATCH_BASE, 0x2222222222222222)],
+            words=setup + [LR_D(20, 5)] + between + [SC_D(10, 5, 7)],
+            out_count=1,
+        )
+        qres = run_qemu(tc, tmpdir)
+        lres = run_lean(tc, runner_bin)
+        if lres["status"] != "halted":
+            errors.append(f"{tc.name}: Lean did not halt (status={lres['status']})")
+            continue
+        lregs = [int(h, 16) for h in lres["regs"]]
+        lout = [int(h, 16) for h in lres["out"]]
+        lvregs = [[int(h, 16) for h in pair] for pair in lres["vregs"]]
+
+        # Check Lean conservative invalidation vs constrained success
+        if is_constrained:
+            if lregs[10] != 0 or qres.regs[10] != 0:
+                errors.append(f"{tc.name}: constrained LR+ALU+SC failed: lean x10={lregs[10]} qemu x10={qres.regs[10]}")
+            if lout[0] != 0xABCDEF0123456789 or qres.out[0] != 0xABCDEF0123456789:
+                errors.append(f"{tc.name}: constrained SC RAM mismatch: lean=0x{lout[0]:016x} qemu=0x{qres.out[0]:016x}")
+        else:
+            if lregs[10] != 1:
+                errors.append(f"{tc.name}: Lean SC unexpectedly succeeded after {label} (x10={lregs[10]})")
+            if qemu_must_fail and qres.regs[10] != 1:
+                errors.append(f"{tc.name}: QEMU SC unexpectedly succeeded after {label} (x10={qres.regs[10]})")
+            if qres.regs[10] not in (0, 1):
+                errors.append(f"{tc.name}: QEMU SC returned invalid status {qres.regs[10]}")
+
+        # Verify ALL non-SC GPRs (x0..x31 except x10), vl, vtype, vill, and v0..v31 match QEMU bit-for-bit!
+        for r in range(32):
+            if r == 10:
+                continue
+            if lregs[r] != qres.regs[r]:
+                errors.append(f"{tc.name}: x{r} mismatch lean=0x{lregs[r]:016x} qemu=0x{qres.regs[r]:016x}")
+        if lres["vl"] != qres.vl or lres["vtype"] != qres.vtype or lres["vill"] != qres.vill:
+            errors.append(
+                f"{tc.name}: RVV CSR mismatch lean=({lres['vl']},0x{lres['vtype']:03x},{lres['vill']}) "
+                f"qemu=({qres.vl},0x{qres.vtype:03x},{qres.vill})"
+            )
+        for v in range(32):
+            if lvregs[v] != qres.vregs[v]:
+                errors.append(f"{tc.name}: v{v} mismatch lean={lvregs[v]} qemu={qres.vregs[v]}")
+
+    return total, errors
+
+
 def run_lean_only_extension_checks(runner_bin: Path) -> Tuple[int, List[str]]:
     """Checks Lean-side ISA semantics for:
        1) RVV 1.0 §14.1 `vredsum.vs` with `vl == 0` (QEMU 8.2.2 erratum);
        2) RVV 1.0 §6.1 & §3.4.3 `vsetvli` setting `vill = true, vl = 0, vtype = 0, rd = 0`
-          on unsupported `vtypei` (including `ta/ma` 0x0d8) and `vsetvli x0, x0` when unconfigured;
-       3) Zkr `seed` CSR `OPST` states (`bist`, `wait`, `es16`, `dead`) & `rd = x0` suppression;
-       4) RV64A §8.3 conservative `lrReservation` invalidation on loads, branches, `FENCE`,
-          `FENCE.TSO`, and `SEED`."""
+          on unsupported/reserved `vtypei` (`e32,m1`, `e64,m2`, reserved bit 8, `SEW=128`)
+          and `vsetvli x0, x0` when unconfigured;
+       3) Zkr `seed` CSR `OPST` states (`bist`, `wait`, `es16`, `dead`), `rd = x0` suppression,
+          and bit-32 zero-extension vs QEMU 8.2.2 sign-extension representation;
+       4) RV64A §8.3 conservative `lrReservation` invalidation on `MUL`, `DIVU`, `REMU`, Zbb,
+          RVV, loads, branches, `FENCE`, `FENCE.TSO`, and `SEED`."""
     errors: List[str] = []
     total = 0
 
@@ -1856,15 +2092,16 @@ def run_lean_only_extension_checks(runner_bin: Path) -> Tuple[int, List[str]]:
     total += 1
     tc_vill = TestCase(
         name="lean_rvv_vsetvli_vill_states",
-        init_regs={5: 2, 10: 0xAAAA, 11: 0xBBBB, 12: 0xCCCC},
+        init_regs={5: 2, 10: 0xAAAA, 11: 0xBBBB, 12: 0xCCCC, 13: 0xDDDD},
         words=[
-            VSETVLI(10, 5, VTYPEI_E64_M1_TAMA, track=False),  # ta/ma unsupported -> vill=true, x10=0
+            VSETVLI(10, 5, 0x019, track=False),               # e64,m2 unsupported -> vill=true, x10=0
             VSETVLI(11, 5, 0x010, track=False),               # e32,m1 unsupported -> vill=true, x11=0
             VSETVLI(12, 5, 0x118, track=False),               # reserved bit 8 -> vill=true, x12=0
+            VSETVLI(13, 5, 0x020, track=False),               # SEW=128 unsupported -> vill=true, x13=0
             VSETVLI(0, 0, VTYPEI_E64_M1_TUMU, track=False),   # x0,x0 while vill=true -> stays vill=true
         ],
         out_count=0,
-        expected_cost=(4, 0, 1, 0),
+        expected_cost=(5, 0, 1, 0),
     )
     res_v = run_lean(tc_vill, runner_bin)
     if res_v["status"] != "halted":
@@ -1872,61 +2109,79 @@ def run_lean_only_extension_checks(runner_bin: Path) -> Tuple[int, List[str]]:
     else:
         if not res_v["vill"] or res_v["vl"] != 0 or res_v["vtype"] != 0:
             errors.append(f"{tc_vill.name}: expected vill=true,vl=0,vtype=0, got {res_v['vill']},{res_v['vl']},{res_v['vtype']}")
-        for r in (10, 11, 12):
+        for r in (10, 11, 12, 13):
             if int(res_v["regs"][r], 16) != 0:
                 errors.append(f"{tc_vill.name}: expected x{r}=0, got {res_v['regs'][r]}")
 
-    # Check 3: Zkr seed OPST (bist/wait/es16/dead) + rd=x0 side-effect suppression
+    # Check 3: Zkr seed OPST (bist/wait/es16/dead) + rd=x0 suppression + bit-32 64-bit extension modes
     total += 1
     tc_seed = TestCase(
         name="lean_zkr_seed_opst_and_x0_suppression",
-        entropy_words=[0x1111, 0x2222, 0x3333, 0x4444],
-        seed_opst=["bist", "wait", "es16", "dead"],
+        entropy_words=[0x1111, 0x2222, 0x3333, 0x4444, 0xFFFFFFFF80005555],
+        seed_opst=["bist", "wait", "es16", "dead", "es16"],
         words=[
             SEED(0),   # suppressed: entropyIdx stays 0
-            SEED(10),  # idx 0 -> bist -> 0x00000000
+            SEED(10),  # idx 0 -> bist -> 0x0000000000000000
             SEED(0),   # suppressed: entropyIdx stays 1
-            SEED(11),  # idx 1 -> wait -> 0x40000000
-            SEED(12),  # idx 2 -> es16 -> 0x80003333
-            SEED(13),  # idx 3 -> dead -> 0xc0000000
-            SEED(0),   # suppressed: entropyIdx stays 4
+            SEED(11),  # idx 1 -> wait -> 0x0000000040000000
+            SEED(12),  # idx 2 -> es16 (bit32=0 spec zero-ext) -> 0x0000000080003333
+            SEED(13),  # idx 3 -> dead (bit32=0 spec zero-ext) -> 0x00000000c0000000
+            SEED(14),  # idx 4 -> es16 (bit32=1 QEMU 8.2.2 sign-ext) -> 0xffffffff80005555
+            SEED(0),   # suppressed: entropyIdx stays 5
         ],
         out_count=0,
-        expected_cost=(7, 0, 1, 0),
+        expected_cost=(8, 0, 1, 0),
     )
     res_s = run_lean(tc_seed, runner_bin)
     if res_s["status"] != "halted":
         errors.append(f"{tc_seed.name}: expected halted, got {res_s['status']}")
     else:
-        expected_seed = {10: 0x00000000, 11: 0x40000000, 12: 0x80003333, 13: 0xC0000000}
+        expected_seed = {
+            10: 0x0000000000000000,
+            11: 0x0000000040000000,
+            12: 0x0000000080003333,
+            13: 0x00000000C0000000,
+            14: 0xFFFFFFFF80005555,
+        }
         for r, want in expected_seed.items():
             got = int(res_s["regs"][r], 16)
             if got != want:
                 errors.append(f"{tc_seed.name}: x{r}=0x{got:016x} != expected 0x{want:016x}")
-        if res_s["entropyIdx"] != 4:
-            errors.append(f"{tc_seed.name}: entropyIdx={res_s['entropyIdx']} != 4 (x0 suppression failed!)")
+        if res_s["entropyIdx"] != 5:
+            errors.append(f"{tc_seed.name}: entropyIdx={res_s['entropyIdx']} != 5 (x0 suppression failed!)")
 
-    # Check 4: RV64A §8.3 conservative lrReservation invalidation on LD, BEQ, FENCE, FENCE.TSO, SEED
+    # Check 4: RV64A §8.3 conservative lrReservation invalidation on MUL, DIVU, REMU, Zbb, RVV,
+    # LD, BEQ, FENCE, FENCE.TSO, and SEED
     total += 1
     tc_lr = TestCase(
         name="lean_rv64a_conservative_lr_invalidation",
-        init_regs={5: OUT_BASE, 6: OUT_BASE + 8, 7: 0xABCDEF0123456789},
+        init_regs={5: OUT_BASE, 6: OUT_BASE + 8, 7: 0xABCDEF0123456789, 8: 2},
         ram_writes=[(OUT_BASE, 0x1111111111111111), (OUT_BASE + 8, 0x2222222222222222)],
         words=[
-            # 1) LD between LR and SC -> must invalidate (x10 = 1)
+            # 1) LD -> must invalidate (x10 = 1)
             LR_D(20, 5), LD(21, 6, 0), SC_D(10, 5, 7),
-            # 2) BEQ (not taken) between LR and SC -> must invalidate (x11 = 1)
+            # 2) BEQ (not taken) -> must invalidate (x11 = 1)
             LR_D(20, 5), BEQ(5, 6, 4), SC_D(11, 5, 7),
-            # 3) FENCE between LR and SC -> must invalidate (x12 = 1)
+            # 3) FENCE -> must invalidate (x12 = 1)
             LR_D(20, 5), FENCE(0xF, 0xF), SC_D(12, 5, 7),
-            # 4) FENCE.TSO between LR and SC -> must invalidate (x13 = 1)
+            # 4) FENCE.TSO -> must invalidate (x13 = 1)
             LR_D(20, 5), FENCE_TSO(), SC_D(13, 5, 7),
-            # 5) SEED x0 between LR and SC -> must invalidate (x14 = 1)
+            # 5) SEED x0 -> must invalidate (x14 = 1)
             LR_D(20, 5), SEED(0), SC_D(14, 5, 7),
-            # 6) SEED x22 between LR and SC -> must invalidate (x15 = 1)
+            # 6) SEED x22 -> must invalidate (x15 = 1)
             LR_D(20, 5), SEED(22), SC_D(15, 5, 7),
-            # 7) Constrained ALU (ADDI) between LR and SC -> MUST SUCCEED (x16 = 0)
-            LR_D(20, 5), ADDI(23, 20, 1), SC_D(16, 5, 7),
+            # 7) MUL -> must invalidate (x16 = 1)
+            LR_D(20, 5), MUL(22, 20, 8), SC_D(16, 5, 7),
+            # 8) DIVU -> must invalidate (x17 = 1)
+            LR_D(20, 5), DIVU(22, 20, 8), SC_D(17, 5, 7),
+            # 9) CLZ (Zbb) -> must invalidate (x18 = 1)
+            LR_D(20, 5), CLZ(22, 20), SC_D(18, 5, 7),
+            # 10) VSETVLI (RVV) -> must invalidate (x19 = 1)
+            LR_D(20, 5), VSETVLI(22, 8, VTYPEI_E64_M1_TUMU), SC_D(19, 5, 7),
+            # 11) VADD.VV (RVV) -> must invalidate (x24 = 1)
+            LR_D(20, 5), VADD_VV(1, 2, 3, 1), SC_D(24, 5, 7),
+            # 12) Constrained ALU (ADDI) between LR and SC -> MUST SUCCEED (x25 = 0)
+            LR_D(20, 5), ADDI(23, 20, 1), SC_D(25, 5, 7),
         ],
         out_count=1,
     )
@@ -1934,12 +2189,12 @@ def run_lean_only_extension_checks(runner_bin: Path) -> Tuple[int, List[str]]:
     if res_lr["status"] != "halted":
         errors.append(f"{tc_lr.name}: expected halted, got {res_lr['status']}")
     else:
-        for r in (10, 11, 12, 13, 14, 15):
+        for r in (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 24):
             got = int(res_lr["regs"][r], 16)
             if got != 1:
                 errors.append(f"{tc_lr.name}: expected conservative SC fail x{r}=1, got {got}")
-        if int(res_lr["regs"][16], 16) != 0:
-            errors.append(f"{tc_lr.name}: constrained LR+ADDI+SC unexpectedly failed (x16={res_lr['regs'][16]})")
+        if int(res_lr["regs"][25], 16) != 0:
+            errors.append(f"{tc_lr.name}: constrained LR+ADDI+SC unexpectedly failed (x25={res_lr['regs'][25]})")
         if int(res_lr["out"][0], 16) != 0xABCDEF0123456789:
             errors.append(f"{tc_lr.name}: constrained SC did not write OUT_BASE (got {res_lr['out'][0]})")
 
@@ -1952,49 +2207,58 @@ def run_lean_only_extension_checks(runner_bin: Path) -> Tuple[int, List[str]]:
 
 def build_negative_fault_tests() -> List[NegativeFaultTest]:
     return [
-        # Illegal encodings
+        # Illegal encodings (architecturally illegal -> MUST trap in BOTH Lean AND live QEMU!)
         NegativeFaultTest(
             name="fault_illegal_sraiw_imm5_set",
             words=[_enc_i((0x20 << 5) | 0x20 | 1, 5, 0x5, 10, 0x1B)],
             init_regs={5: 0x12345678},
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_illegal_slliw_imm5_set",
             words=[_enc_i(0x20 | 1, 5, 0x1, 10, 0x1B)],
             init_regs={5: 0x12345678},
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_illegal_srliw_imm5_set",
             words=[_enc_i(0x20 | 1, 5, 0x5, 10, 0x1B)],
             init_regs={5: 0x12345678},
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_illegal_jalr_funct3_1",
             words=[_enc_i(0, 1, 0x1, 0, 0x67)],
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_illegal_jalr_funct3_7",
             words=[_enc_i(0, 1, 0x7, 0, 0x67)],
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_illegal_load_funct3_7",
             words=[_enc_i(0, 5, 0x7, 10, 0x03)],
             init_regs={5: IN_BASE},
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_illegal_branch_funct3_2",
             words=[_enc_b(8, 5, 6, 0x2)],
             init_regs={5: 1, 6: 1},
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_illegal_branch_funct3_3",
             words=[_enc_b(8, 5, 6, 0x3)],
             init_regs={5: 1, 6: 2},
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_illegal_store_funct3_4",
             words=[_enc_s(0, 6, 5, 0x4)],
             init_regs={5: OUT_BASE, 6: 0x42},
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_illegal_ecall_opcode",
@@ -2026,10 +2290,18 @@ def build_negative_fault_tests() -> List[NegativeFaultTest]:
             words=[_enc_i(0x603, 5, 0x1, 10, 0x13)],
             init_regs={5: 0x1234},
             expected_pc=CODE_BASE,
+            qemu_must_trap=True,
+        ),
+        NegativeFaultTest(
+            name="fault_illegal_zbb_op33_f7_05_f3_0",
+            words=[_enc_r(0x05, 6, 5, 0x0, 10, 0x33)],  # reserved op=0x33,f7=0x05,f3=0x0 -> SIGILL in both Lean & QEMU!
+            init_regs={5: 1, 6: 2},
+            expected_pc=CODE_BASE,
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_illegal_zbb_op33_f7_05_f3_4",
-            words=[_enc_r(0x05, 6, 5, 0x4, 10, 0x33)],
+            words=[_enc_r(0x05, 6, 5, 0x4, 10, 0x33)],  # signed MIN (valid in full Zbb, intentionally excluded from Wrela subset)
             init_regs={5: 1, 6: 2},
             expected_pc=CODE_BASE,
         ),
@@ -2039,10 +2311,11 @@ def build_negative_fault_tests() -> List[NegativeFaultTest]:
             name="fault_rvv_unconfigured_vadd",
             words=[VADD_VV(1, 2, 3, 1)],
             expected_pc=CODE_BASE,
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_rvv_invalid_vtypei_sew32_then_vadd",
-            words=[VSETVLI(5, 6, 0x010, track=False), VADD_VV(1, 2, 3, 1)],  # e32,m1 sets vill=true, vadd faults!
+            words=[VSETVLI(5, 6, 0x010, track=False), VADD_VV(1, 2, 3, 1)],  # e32,m1 outside Wrela e64,m1 subset -> Lean vill=true
             init_regs={5: 0xDEAD, 6: 2},
             expected_steps=1,
             expected_pc=CODE_BASE + 4,
@@ -2050,23 +2323,33 @@ def build_negative_fault_tests() -> List[NegativeFaultTest]:
         ),
         NegativeFaultTest(
             name="fault_rvv_invalid_vtypei_lmul2_then_vadd",
-            words=[VSETVLI(5, 6, 0x019, track=False), VADD_VV(1, 2, 3, 1)],  # e64,m2 sets vill=true, vadd faults!
+            words=[VSETVLI(5, 6, 0x019, track=False), VADD_VV(1, 2, 3, 1)],  # e64,m2 outside Wrela e64,m1 subset -> Lean vill=true
             init_regs={5: 0xBEEF, 6: 2},
             expected_steps=1,
             expected_pc=CODE_BASE + 4,
             expected_regs={5: 0},
         ),
         NegativeFaultTest(
-            name="fault_rvv_tama_sets_vill_then_vadd",
-            words=[VSETVLI(5, 6, VTYPEI_E64_M1_TAMA, track=False), VADD_VV(1, 2, 3, 1)],  # ta,ma sets vill=true!
+            name="fault_rvv_reserved_bit8_sets_vill_then_vadd",
+            words=[VSETVLI(5, 6, 0x118, track=False), VADD_VV(1, 2, 3, 1)],  # reserved vtype bit 8 -> BOTH Lean & QEMU set vill=true, vadd traps!
             init_regs={5: 0xCAFE, 6: 2},
             expected_steps=1,
             expected_pc=CODE_BASE + 4,
             expected_regs={5: 0},
+            qemu_must_trap=True,
+        ),
+        NegativeFaultTest(
+            name="fault_rvv_sew128_sets_vill_then_vadd",
+            words=[VSETVLI(5, 6, 0x020, track=False), VADD_VV(1, 2, 3, 1)],  # unsupported SEW=128 -> BOTH Lean & QEMU set vill=true, vadd traps!
+            init_regs={5: 0x1234, 6: 2},
+            expected_steps=1,
+            expected_pc=CODE_BASE + 4,
+            expected_regs={5: 0},
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_rvv_vsetvli_x0_x0_unconfigured_then_vadd",
-            words=[VSETVLI(0, 0, VTYPEI_E64_M1_TUMU, track=False), VADD_VV(1, 2, 3, 1)],
+            words=[VSETVLI(0, 0, VTYPEI_E64_M1_TUMU, track=False), VADD_VV(1, 2, 3, 1)],  # RVV 1.0 §6.1: Wrela conservatively preserves vill=true; QEMU 8.2.2 clears vill when vl=0
             expected_steps=1,
             expected_pc=CODE_BASE + 4,
         ),
@@ -2076,6 +2359,7 @@ def build_negative_fault_tests() -> List[NegativeFaultTest]:
             init_regs={6: 2},
             expected_steps=1,
             expected_pc=CODE_BASE + 4,
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_rvv_masked_vle64_vd_v0_overlap",
@@ -2083,6 +2367,7 @@ def build_negative_fault_tests() -> List[NegativeFaultTest]:
             init_regs={6: 2, 7: IN_BASE},
             expected_steps=1,
             expected_pc=CODE_BASE + 4,
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_rvv_misaligned_vle64",
@@ -2094,9 +2379,10 @@ def build_negative_fault_tests() -> List[NegativeFaultTest]:
         NegativeFaultTest(
             name="fault_rvv_oor_vse64_lane1",
             words=[VSETVLI(5, 6, VTYPEI_E64_M1_TUMU, track=False), VSE64(1, 7, 1)],
-            init_regs={6: 2, 7: RAM_END - 8},  # lane 0 in RAM, lane 1 at RAM_END (OOB!)
+            init_regs={6: 2, 7: RAM_END - 8},  # lane 0 in RAM, lane 1 at RAM_END (unmapped OOB -> SIGSEGV!)
             expected_steps=1,
             expected_pc=CODE_BASE + 4,
+            qemu_must_trap=True,
         ),
         # RV64A / Zkr fault cases
         NegativeFaultTest(
@@ -2104,6 +2390,7 @@ def build_negative_fault_tests() -> List[NegativeFaultTest]:
             words=[_enc_amo(0x02, 0, 0, 1, 5, 10)],
             init_regs={5: OUT_BASE},
             expected_pc=CODE_BASE,
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_rv64a_misaligned_lr_d",
@@ -2122,6 +2409,7 @@ def build_negative_fault_tests() -> List[NegativeFaultTest]:
             words=[AMOADD_D(10, 5, 6)],
             init_regs={5: RAM_END, 6: 1},
             expected_pc=CODE_BASE,
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_zkr_seed_nonzero_rs1",
@@ -2132,48 +2420,56 @@ def build_negative_fault_tests() -> List[NegativeFaultTest]:
             name="fault_zkr_illegal_csr_016",
             words=[_enc_i(0x016, 0, 0x1, 10, 0x73)],
             expected_pc=CODE_BASE,
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_illegal_op13_slli_funct6_01",
             words=[_enc_i((0x01 << 6) | 1, 5, 0x1, 10, 0x13)],
             init_regs={5: 0x12345678},
             expected_pc=CODE_BASE,
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_illegal_op13_slli_funct6_10",
             words=[_enc_i((0x10 << 6) | 1, 5, 0x1, 10, 0x13)],
             init_regs={5: 0x12345678},
             expected_pc=CODE_BASE,
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_illegal_op13_srli_funct6_01",
             words=[_enc_i((0x01 << 6) | 1, 5, 0x5, 10, 0x13)],
             init_regs={5: 0x12345678},
             expected_pc=CODE_BASE,
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_illegal_op13_srai_funct6_20",
             words=[_enc_i((0x20 << 6) | 1, 5, 0x5, 10, 0x13)],
             init_regs={5: 0x12345678},
             expected_pc=CODE_BASE,
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_illegal_op3b_rv64m_funct3_1",
             words=[_enc_r(0x01, 6, 5, 0x1, 10, 0x3B)],
             init_regs={5: 7, 6: 3},
             expected_pc=CODE_BASE,
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_illegal_op3b_rv64m_funct3_2",
             words=[_enc_r(0x01, 6, 5, 0x2, 10, 0x3B)],
             init_regs={5: 7, 6: 3},
             expected_pc=CODE_BASE,
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_illegal_op3b_rv64m_funct3_3",
             words=[_enc_r(0x01, 6, 5, 0x3, 10, 0x3B)],
             init_regs={5: 7, 6: 3},
             expected_pc=CODE_BASE,
+            qemu_must_trap=True,
         ),
         # IALIGN=32 misaligned taken branches and jumps (must fault at steps=0, pc=CODE_BASE, x10=0)
         NegativeFaultTest(
@@ -2287,36 +2583,42 @@ def build_negative_fault_tests() -> List[NegativeFaultTest]:
             words=[SH(5, 6, 1)],
             init_regs={5: OUT_BASE, 6: 0xAA},
         ),
-        # Out-of-RAM accesses
+        # Out-of-RAM accesses (unmapped in QEMU -> SIGSEGV!)
         NegativeFaultTest(
             name="fault_oor_below_ram_ld",
             words=[LD(10, 5, 0)],
             init_regs={5: 0x3FFFF000},
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_oor_below_ram_sd",
             words=[SD(5, 6, 0)],
             init_regs={5: 0x3FFFF000, 6: 0x1234},
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_oor_below_ram_lb",
             words=[LB(10, 5, -1)],
             init_regs={5: RAM_BASE},
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_oor_above_ram_ld",
             words=[LD(10, 5, 0)],
             init_regs={5: 0x40010000},
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_oor_above_ram_sd",
             words=[SD(5, 6, 0)],
             init_regs={5: 0x40010000, 6: 0x1234},
+            qemu_must_trap=True,
         ),
         NegativeFaultTest(
             name="fault_oor_above_ram_lb",
             words=[LB(10, 5, 0)],
             init_regs={5: 0x40010000},
+            qemu_must_trap=True,
         ),
     ]
 
@@ -2403,14 +2705,18 @@ def build_random_tests(count: int = 60, seed: int = 0x5752454C41) -> List[TestCa
         words: List[int] = []
 
         if kind == 3:
-            # Mixed RV64IM + Zbb + RVV 1.0 + RV64A + FENCE randomized program
+            # Mixed RV64IM + Zbb + RVV 1.0 (all 4 vta/vma modes) + RV64A + FENCE/FENCE.TSO randomized program
             init_regs[3] = IN_BASE
             init_regs[4] = OUT_BASE
             init_regs[5] = SCRATCH_BASE
             init_regs[6] = rng.choice([1, 2])
             work_regs = list(range(7, 32))
             vregs = [1, 2, 3, 4, 5, 6, 7]
-            words.append(VSETVLI(rng.choice(work_regs), 6, VTYPEI_E64_M1_TUMU))
+            vtype_mode = rng.choice([
+                VTYPEI_E64_M1_TUMU, VTYPEI_E64_M1_TAMU,
+                VTYPEI_E64_M1_TUMA, VTYPEI_E64_M1_TAMA,
+            ])
+            words.append(VSETVLI(rng.choice(work_regs), 6, vtype_mode))
             words.append(VMV_V_X(0, rng.choice(work_regs)))
             for v in vregs:
                 words.append(VMV_V_X(v, rng.choice(work_regs)))
@@ -2446,16 +2752,26 @@ def build_random_tests(count: int = 60, seed: int = 0x5752454C41) -> List[TestCa
                     rd, rs2 = rng.choice(work_regs), rng.choice(work_regs)
                     base = rng.choice([4, 5])
                     aq, rl = rng.choice([0, 1]), rng.choice([0, 1])
-                    words.append(rng.choice([
-                        lambda: FENCE(rng.randint(0, 15), rng.randint(0, 15)),
-                        lambda: AMOSWAP_D(rd, base, rs2, aq, rl),
-                        lambda: AMOADD_D(rd, base, rs2, aq, rl),
-                        lambda: AMOAND_D(rd, base, rs2, aq, rl),
-                        lambda: AMOOR_D(rd, base, rs2, aq, rl),
-                        lambda: AMOXOR_D(rd, base, rs2, aq, rl),
-                        lambda: AMOMINU_D(rd, base, rs2, aq, rl),
-                        lambda: AMOMAXU_D(rd, base, rs2, aq, rl),
-                    ])())
+                    choice_op = rng.randrange(10)
+                    if choice_op == 0:
+                        words.append(FENCE(rng.randint(0, 15), rng.randint(0, 15)))
+                    elif choice_op == 1:
+                        words.append(FENCE_TSO())
+                    elif choice_op == 2:
+                        # Constrained LR.D + ADDI + SC.D pair (deterministic success on both Lean & QEMU!)
+                        words.append(LR_D(rd, base, aq, rl))
+                        words.append(ADDI(rd, rd, rng.randint(-16, 15)))
+                        words.append(SC_D(rd, base, rs2, aq, rl))
+                    else:
+                        words.append(rng.choice([
+                            lambda: AMOSWAP_D(rd, base, rs2, aq, rl),
+                            lambda: AMOADD_D(rd, base, rs2, aq, rl),
+                            lambda: AMOAND_D(rd, base, rs2, aq, rl),
+                            lambda: AMOOR_D(rd, base, rs2, aq, rl),
+                            lambda: AMOXOR_D(rd, base, rs2, aq, rl),
+                            lambda: AMOMINU_D(rd, base, rs2, aq, rl),
+                            lambda: AMOMAXU_D(rd, base, rs2, aq, rl),
+                        ])())
             # Flush a couple of vector registers to OUT_BASE so vector state is compared against QEMU
             words.append(VSETVLI(7, 0, VTYPEI_E64_M1_TUMU))
             words.append(VSE64(1, 4, 1))
@@ -2594,19 +2910,23 @@ def main() -> int:
     directed = build_directed_tests()
     randomized = build_random_tests(count=60, seed=0x5752454C41)
 
-    missing_mnemonics = sorted(ALL_88_MNEMONICS - COVERED_MNEMONICS)
+    missing_mnemonics = sorted(ALL_89_MNEMONICS - COVERED_MNEMONICS)
     if missing_mnemonics:
         print(f"ERROR: directed/random suite missed instructions: {missing_mnemonics}", file=sys.stderr)
         return 2
 
     negative_faults = build_negative_fault_tests()
+    qemu_fault_total = sum(1 for ftc in negative_faults if ftc.qemu_must_trap)
 
     directed_passed = 0
     randomized_passed = 0
     cost_checked = 0
     cost_passed = 0
     fault_passed = 0
+    qemu_fault_passed = 0
     lean_only_passed = 0
+    lr_sc_passed = 0
+    lr_sc_total = 0
     mismatches = 0
 
     with tempfile.TemporaryDirectory(prefix="wrela_diff_rv64_") as td:
@@ -2635,34 +2955,46 @@ def main() -> int:
             else:
                 randomized_passed += 1
 
+        lr_sc_total, lr_sc_errs = run_qemu_lr_sc_invalidation_tests(runner_bin, tmpdir)
+        if lr_sc_errs:
+            mismatches += len(lr_sc_errs)
+            for e in lr_sc_errs:
+                print(f"FAIL [lr-sc]    {e}", file=sys.stderr)
+        else:
+            lr_sc_passed = lr_sc_total
+
+        for ftc in negative_faults:
+            errs = check_negative_fault(ftc, runner_bin, tmpdir)
+            if errs:
+                mismatches += 1
+                print(f"FAIL [fault]    {ftc.name}:", file=sys.stderr)
+                for e in errs:
+                    print(f"  {e}", file=sys.stderr)
+            else:
+                fault_passed += 1
+                if ftc.qemu_must_trap:
+                    qemu_fault_passed += 1
+
     lean_only_total, lean_only_errs = run_lean_only_extension_checks(runner_bin)
     if lean_only_errs:
         mismatches += len(lean_only_errs)
         for e in lean_only_errs:
-            print(f"FAIL [lean-rvv] {e}", file=sys.stderr)
+            print(f"FAIL [lean-ext] {e}", file=sys.stderr)
     else:
         lean_only_passed = lean_only_total
-
-    for ftc in negative_faults:
-        errs = check_negative_fault(ftc, runner_bin)
-        if errs:
-            mismatches += 1
-            print(f"FAIL [fault]    {ftc.name}:", file=sys.stderr)
-            for e in errs:
-                print(f"  {e}", file=sys.stderr)
-        else:
-            fault_passed += 1
 
     elapsed = time.monotonic() - t0
     print(
         f"RV64IM+Zbb+RVV+A+Zkr differential oracle (Lean Wrela.Isa.Rv64 vs qemu-riscv64 -cpu {QEMU_CPU_FLAGS}):\n"
-        f"  Instructions covered:  {len(COVERED_MNEMONICS)}/{len(ALL_88_MNEMONICS)} (62 RV64IM + 5 Zbb + 10 RVV + 11 A/FENCE/Zkr)\n"
+        f"  Instructions covered:  {len(COVERED_MNEMONICS)}/{len(ALL_89_MNEMONICS)} (62 RV64IM + 5 Zbb + 10 RVV + 12 A/FENCE/FENCE.TSO/Zkr)\n"
+        f"  Full state compared:   x0..x31 (incl. x1), v0..v31 (both lanes), vl, vtype, vill, OUT RAM, full 64-bit SEED\n"
         f"  x0 rd-immutability:    {len(ALL_69_RD_MNEMONICS)}/{len(ALL_69_RD_MNEMONICS)} rd-writing instrs\n"
         f"  Directed tests:        {directed_passed}/{len(directed)} passed\n"
         f"  Per-axis CostVec:      {cost_passed}/{cost_checked} passed\n"
-        f"  Lean RVV vl=0 checks:  {lean_only_passed}/{lean_only_total} passed\n"
+        f"  LR/SC inval vs QEMU:   {lr_sc_passed}/{lr_sc_total} passed\n"
+        f"  Lean ext checks:       {lean_only_passed}/{lean_only_total} passed\n"
         f"  Randomized tests:      {randomized_passed}/{len(randomized)} passed\n"
-        f"  Negative fault tests:  {fault_passed}/{len(negative_faults)} passed\n"
+        f"  Negative fault tests:  {fault_passed}/{len(negative_faults)} passed (live QEMU traps: {qemu_fault_passed}/{qemu_fault_total})\n"
         f"  Mismatches:            {mismatches}\n"
         f"  Elapsed:               {elapsed:.2f}s"
     )

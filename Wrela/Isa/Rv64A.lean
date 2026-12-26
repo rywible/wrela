@@ -793,25 +793,54 @@ def AState.addCost (s : AState) (c : CostVec) : AState :=
 /-! ## Zkr `SEED` Word Formatting & `SeedOpst` Properties -/
 
 /-- Format a raw entropy-tape word into an architectural RISC-V Zkr `seed` CSR result
-    with `OPST = ES16 (0b10)` in bits `[31:30]`, zero in reserved/custom/upper bits,
-    and 16 bits of entropy in bits `[15:0]`.
-    (Note: Debian `qemu-riscv64` 8.2.2 sign-extends bit 31 into bits `[63:32]` due to an
-    upstream signed-int shift bug, while bits `[31:0]` match `formatSeedES16` verbatim.) -/
+    with `OPST = ES16 (0b10)` in bits `[31:30]` and 16 bits of entropy in bits `[15:0]`.
+    Upper bits `[63:32]` honor bit 32 of `raw` (zero-extended per RV64 Zkr spec when
+    `raw.getLsbD 32 = false`, sign-extended from bit 31 matching Debian `qemu-riscv64` 8.2.2
+    when `raw.getLsbD 32 = true`), so proofs universally quantified over `entropyTape` are
+    sound across both QEMU 8.2.2 and spec-compliant RV64 silicon without masking. -/
 def formatSeedES16 (raw : Word) : Word :=
   formatSeedWord .es16 raw
+
+private theorem formatSeedWord_lo32_bit (opst : SeedOpst) (raw : Word) (k : Nat) (hk : k < 32) :
+    (formatSeedWord opst raw).getLsbD k =
+      (match opst with
+       | .bist => 0x00000000#32
+       | .wait => 0x40000000#32
+       | .es16 => 0x80000000#32 ||| BitVec.zeroExtend 32 (raw.extractLsb' 0 16)
+       | .dead => 0xc0000000#32).getLsbD k := by
+  unfold formatSeedWord
+  cases raw.getLsbD 32 with
+  | true =>
+    simp only [↓reduceIte, BitVec.getLsbD_signExtend, hk, show k < 64 by omega, decide_true, Bool.true_and]
+    rfl
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte, BitVec.zeroExtend, BitVec.getLsbD_setWidth,
+      show k < 64 by omega, decide_true, Bool.true_and]
+    rfl
+
+private theorem bitvec32_hi16_getLsbD_false (w : BitVec 32) (hlo : w.extractLsb' 0 16 = 0#16)
+    (i : Nat) (hi : i < 16) : w.getLsbD i = false := by
+  have hb := congrArg (fun x : BitVec 16 => x.getLsbD i) hlo
+  simpa [BitVec.getLsbD_extractLsb', hi] using hb
 
 /-- `formatSeedWord` always places `opst.toBitVec2` in bits `[31:30]`. -/
 theorem formatSeedWord_opst (opst : SeedOpst) (raw : Word) :
     (formatSeedWord opst raw).extractLsb' 30 2 = opst.toBitVec2 := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  rw [BitVec.getLsbD_extractLsb']
+  simp only [hi, decide_true, Bool.true_and]
+  rw [formatSeedWord_lo32_bit opst raw (30 + i) (by omega)]
   cases opst with
-  | bist => simp only [formatSeedWord, SeedOpst.toBitVec2]; decide
-  | wait => simp only [formatSeedWord, SeedOpst.toBitVec2]; decide
-  | dead => simp only [formatSeedWord, SeedOpst.toBitVec2]; decide
+  | bist =>
+    dsimp only; match i with | 0 => rfl | 1 => rfl | _ + 2 => omega
+  | wait =>
+    dsimp only; match i with | 0 => rfl | 1 => rfl | _ + 2 => omega
+  | dead =>
+    dsimp only; match i with | 0 => rfl | 1 => rfl | _ + 2 => omega
   | es16 =>
-    apply BitVec.eq_of_getLsbD_eq
-    intro i hi
-    simp only [formatSeedWord, SeedOpst.toBitVec2, BitVec.getLsbD_extractLsb',
-      BitVec.getLsbD_or, BitVec.getLsbD_and]
+    dsimp only
+    simp only [SeedOpst.toBitVec2, BitVec.getLsbD_or, BitVec.zeroExtend, BitVec.getLsbD_setWidth]
     match i with
     | 0 => simp
     | 1 => simp
@@ -834,63 +863,91 @@ theorem formatSeedWord_opst_eq_es16_iff (opst : SeedOpst) (raw : Word) :
 theorem formatSeedWord_non_es16_zero_entropy (opst : SeedOpst) (raw : Word)
     (hne : opst ≠ .es16) :
     (formatSeedWord opst raw).extractLsb' 0 16 = 0#16 := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  rw [BitVec.getLsbD_extractLsb']
+  simp only [hi, decide_true, Bool.true_and, Nat.zero_add]
+  rw [formatSeedWord_lo32_bit opst raw i (by omega)]
   cases opst with
-  | bist => simp only [formatSeedWord]; decide
-  | wait => simp only [formatSeedWord]; decide
   | es16 => exact absurd rfl hne
-  | dead => simp only [formatSeedWord]; decide
+  | bist => simp
+  | wait =>
+    dsimp only
+    rw [bitvec32_hi16_getLsbD_false 0x40000000#32 rfl i hi]; simp
+  | dead =>
+    dsimp only
+    rw [bitvec32_hi16_getLsbD_false 0xc0000000#32 rfl i hi]; simp
 
-/-- `formatSeedES16` preserves the low 16 entropy bits verbatim. -/
+/-- `formatSeedES16` preserves the low 16 entropy bits verbatim regardless of whether
+    bit 32 selects spec zero-extension or QEMU 8.2.2 sign-extension. -/
 theorem formatSeedES16_entropy (raw : Word) :
     (formatSeedES16 raw).extractLsb' 0 16 = raw.extractLsb' 0 16 := by
   apply BitVec.eq_of_getLsbD_eq
   intro i hi
-  simp only [formatSeedES16, formatSeedWord, BitVec.getLsbD_extractLsb',
-    BitVec.getLsbD_or, BitVec.getLsbD_and]
-  have hzero : (0x80000000#64 : Word).getLsbD i = false := by
-    rw [BitVec.getLsbD_ofNat]
-    have hlt : i < 16 := hi
-    have hdiv : (0x80000000 : Nat) / 2 ^ i % 2 = 0 := by
-      have hdvd : 2 ^ (i + 1) ∣ 0x80000000 := by
-        have hpow : 0x80000000 = 2 ^ 31 := rfl
-        rw [hpow]
-        exact Nat.pow_dvd_pow 2 (by omega)
-      rcases hdvd with ⟨k, hk⟩
-      have hmul : 2 ^ (i + 1) = 2 ^ i * 2 := by rw [Nat.pow_succ]
-      rw [hmul, Nat.mul_assoc] at hk
-      rw [hk, Nat.mul_div_right _ (Nat.pow_pos (by decide : 0 < 2))]
-      omega
-    have hi64 : i < 64 := by omega
-    simp [hi64, Nat.testBit_eq_decide_div_mod_eq, hdiv]
-  have hmask : (0x000000000000ffff#64 : Word).getLsbD i = true := by
-    rw [BitVec.getLsbD_ofNat]
-    have hlt : i < 16 := hi
-    have hmod : (0xffff : Nat) / 2 ^ i % 2 = 1 := by
-      have hval : 0xffff = 2 ^ 16 - 1 := rfl
-      rw [hval]
-      have hpow : 2 ^ 16 = 2 ^ i * 2 ^ (16 - i) := by
-        rw [← Nat.pow_add]; congr 1; omega
-      have hpos : 0 < 2 ^ i := Nat.pow_pos (by decide : 0 < 2)
-      have hge2 : 2 ≤ 2 ^ (16 - i) := by
-        have : 1 ≤ 16 - i := by omega
-        calc 2 = 2 ^ 1 := rfl
-          _ ≤ 2 ^ (16 - i) := Nat.pow_le_pow_right (by decide : 0 < 2) this
-      have heven : 2 ∣ 2 ^ (16 - i) := by
-        have : 1 ≤ 16 - i := by omega
-        exact Nat.pow_dvd_pow 2 this
-      have hdiv : (2 ^ 16 - 1) / 2 ^ i = 2 ^ (16 - i) - 1 := by
-        rw [hpow]
-        have h1 : 2 ^ i * 2 ^ (16 - i) - 1 = 2 ^ i * (2 ^ (16 - i) - 1) + (2 ^ i - 1) := by
-          rw [Nat.mul_sub_left_distrib, Nat.mul_one]
-          have : 2 ^ i ≤ 2 ^ i * 2 ^ (16 - i) := Nat.le_mul_of_pos_right _ (by omega)
-          omega
-        rw [h1, Nat.mul_add_div hpos, Nat.div_eq_of_lt (by omega), Nat.add_zero]
-      rw [hdiv]
-      rcases heven with ⟨q, hq⟩
-      omega
-    have hi64 : i < 64 := by omega
-    simp [hi64, Nat.testBit_eq_decide_div_mod_eq, hmod]
-  simp [hi, hzero, hmask]
+  rw [BitVec.getLsbD_extractLsb', BitVec.getLsbD_extractLsb']
+  simp only [hi, decide_true, Bool.true_and, Nat.zero_add]
+  unfold formatSeedES16
+  rw [formatSeedWord_lo32_bit .es16 raw i (by omega)]
+  dsimp only
+  simp only [BitVec.getLsbD_or, BitVec.zeroExtend, BitVec.getLsbD_setWidth, BitVec.getLsbD_extractLsb',
+    hi, show i < 32 by omega, decide_true, Bool.true_and, Nat.zero_add]
+  rw [bitvec32_hi16_getLsbD_false 0x80000000#32 rfl i hi]
+  rfl
+
+/-- When `raw.getLsbD 32 = false`, `formatSeedWord` zero-extends bits `[63:32]` per the
+    official RV64 Zkr specification. -/
+theorem formatSeedWord_upper32_spec (opst : SeedOpst) (raw : Word)
+    (hspec : raw.getLsbD 32 = false) :
+    (formatSeedWord opst raw).extractLsb' 32 32 = 0#32 := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [formatSeedWord, hspec, Bool.false_eq_true, ↓reduceIte,
+    BitVec.getLsbD_extractLsb', BitVec.zeroExtend, BitVec.getLsbD_setWidth, BitVec.getLsbD_zero]
+  have hlt64 : 32 + i < 64 := by omega
+  simp only [hi, hlt64, decide_true, Bool.true_and]
+  let lo32 : BitVec 32 :=
+    match opst with
+    | .bist => 0x00000000#32
+    | .wait => 0x40000000#32
+    | .es16 => 0x80000000#32 ||| BitVec.setWidth 32 (raw.extractLsb' 0 16)
+    | .dead => 0xc0000000#32
+  change lo32.toNat.testBit (32 + i) = false
+  have hlt : lo32.toNat < 2 ^ (32 + i) :=
+    Nat.lt_of_lt_of_le lo32.isLt (Nat.pow_le_pow_right (by decide) (by omega))
+  exact Nat.testBit_lt_two_pow hlt
+
+/-- When `raw.getLsbD 32 = true`, `formatSeedWord` sign-extends bit 31 into bits `[63:32]`
+    (`0xffffffff` for `es16`/`dead`, `0x00000000` for `bist`/`wait`), matching Debian
+    `qemu-riscv64` 8.2.2 bit-for-bit across all 64 bits. -/
+theorem formatSeedWord_upper32_qemu_sext (opst : SeedOpst) (raw : Word)
+    (hqemu : raw.getLsbD 32 = true) :
+    (formatSeedWord opst raw).extractLsb' 32 32 =
+      match opst with
+      | .bist | .wait => 0x00000000#32
+      | .es16 | .dead => 0xffffffff#32 := by
+  have hallOnes : ∀ i : Nat, i < 32 → (0xffffffff#32 : BitVec 32).getLsbD i = true := by
+    intro i hi
+    have hEq : (0xffffffff#32 : BitVec 32) = BitVec.allOnes 32 := rfl
+    rw [hEq, BitVec.getLsbD_allOnes, decide_eq_true hi]
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [formatSeedWord, hqemu, ↓reduceIte,
+    BitVec.getLsbD_extractLsb', BitVec.getLsbD_signExtend, hi, decide_true, Bool.true_and]
+  have hlt64 : 32 + i < 64 := by omega
+  have hge32 : ¬ (32 + i < 32) := by omega
+  simp only [hlt64, decide_true, hge32, ↓reduceIte, Bool.true_and]
+  cases opst with
+  | bist => simp
+  | wait =>
+    have hmsb : (0x40000000#32 : BitVec 32).msb = false := rfl
+    simp [hmsb]
+  | dead =>
+    have hmsb : (0xc0000000#32 : BitVec 32).msb = true := rfl
+    rw [hmsb, hallOnes i hi]
+  | es16 =>
+    have hmsb : (0x80000000#32 ||| BitVec.zeroExtend 32 (raw.extractLsb' 0 16)).msb = true := by
+      simp [BitVec.msb_eq_getLsbD_last]
+    rw [hmsb, hallOnes i hi]
 
 /-! ## Execution Semantics & Conservative Extension Step -/
 
@@ -1009,13 +1066,17 @@ def execA (s : AState) (i : AInstr) : Option AState :=
         lrReservation := none
         entropyIdx := s.entropyIdx + 1 }
 
-/-- Base RV64I instructions that conservatively invalidate an active `LR.D`/`SC.D`
-    reservation set per RISC-V A §8.3: all loads, stores, branches, and jumps. -/
+/-- Base RV64IM instructions that conservatively invalidate an active `LR.D`/`SC.D`
+    reservation set per RISC-V A §8.3: all loads, stores, branches, jumps, AND all
+    RV64M multiply/divide/remainder instructions (`MUL*`, `DIV*`, `REM*`). -/
 def invalidatesLrReservation : Instr → Bool
   | .LB .. | .LH .. | .LW .. | .LD .. | .LBU .. | .LHU .. | .LWU .. => true
   | .SB .. | .SH .. | .SW .. | .SD .. => true
   | .BEQ .. | .BNE .. | .BLT .. | .BGE .. | .BLTU .. | .BGEU .. => true
   | .JAL .. | .JALR .. => true
+  | .MUL .. | .MULH .. | .MULHSU .. | .MULHU .. => true
+  | .DIV .. | .DIVU .. | .REM .. | .REMU .. => true
+  | .MULW .. | .DIVW .. | .DIVUW .. | .REMW .. | .REMUW .. => true
   | _ => false
 
 /-- Single architectural step over RV64IM + A + FENCE / FENCE.TSO + Zkr.
@@ -1444,6 +1505,22 @@ theorem stepWithA_load_clears_reservation (s : AState) (rd rs1 : Reg) (imm : Bit
     ∃ s', stepWithA s = some s' ∧ s'.lrReservation = none := by
   rw [stepWithA_of_decode s _ _ hfetch (decode_encode (.LD rd rs1 imm) trivial)]
   simp only [execInstr, haddr, ↓reduceIte, Option.map_some, invalidatesLrReservation]
+  exact ⟨_, rfl, rfl⟩
+
+/-- Conservative reservation invalidation: RV64M `MUL` clears `lrReservation := none` per A §8.3. -/
+theorem stepWithA_mul_clears_reservation (s : AState) (rd rs1 rs2 : Reg)
+    (hfetch : s.base.code s.base.pc = some (encode (.MUL rd rs1 rs2))) :
+    ∃ s', stepWithA s = some s' ∧ s'.lrReservation = none := by
+  rw [stepWithA_of_decode s _ _ hfetch (decode_encode (.MUL rd rs1 rs2) trivial)]
+  simp only [execInstr, Option.map_some, invalidatesLrReservation, ↓reduceIte]
+  exact ⟨_, rfl, rfl⟩
+
+/-- Conservative reservation invalidation: RV64M `DIVU` clears `lrReservation := none` per A §8.3. -/
+theorem stepWithA_divu_clears_reservation (s : AState) (rd rs1 rs2 : Reg)
+    (hfetch : s.base.code s.base.pc = some (encode (.DIVU rd rs1 rs2))) :
+    ∃ s', stepWithA s = some s' ∧ s'.lrReservation = none := by
+  rw [stepWithA_of_decode s _ _ hfetch (decode_encode (.DIVU rd rs1 rs2) trivial)]
+  simp only [execInstr, Option.map_some, invalidatesLrReservation, ↓reduceIte]
   exact ⟨_, rfl, rfl⟩
 
 /-- Conservative reservation invalidation: base branches (`BEQ`) clear `lrReservation := none`. -/

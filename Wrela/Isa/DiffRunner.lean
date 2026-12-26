@@ -219,6 +219,10 @@ private def runTest (cfg : TestConfig) : String :=
       let addr := OUT_BASE + BitVec.ofNat 64 (8 * i)
       formatHex64 (readDword sFinal.mem addr))
   let c := sFinal.cost
+  let lrResJson :=
+    match sFinal.lrReservation with
+    | none => "null"
+    | some a => "\"" ++ formatHex64 a ++ "\""
   "{" ++
     s!"\"status\":\"{status}\"," ++
     s!"\"pc\":\"{formatHex64 sFinal.pc}\"," ++
@@ -233,6 +237,7 @@ private def runTest (cfg : TestConfig) : String :=
     s!"\"vl\":{sFinal.vl}," ++
     s!"\"vtype\":{sFinal.vtype.toNat}," ++
     s!"\"vill\":{if sFinal.vill then "true" else "false"}," ++
+    s!"\"lrReservation\":{lrResJson}," ++
     s!"\"entropyIdx\":{sFinal.entropyIdx}," ++
     s!"\"regs\":{formatJsonStringArray regHexes}," ++
     s!"\"vregs\":{formatJsonVRegs sFinal}," ++

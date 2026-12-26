@@ -28,23 +28,35 @@ def VLMAX_E64_M1 : Nat := 2
 /-- Standard `vtypei` encoding for `e64, m1, tu, mu` (`vsew = 3`, `vlmul = 0`, `vta = 0`, `vma = 0`). -/
 def VTYPEI_E64_M1_TUMU : BitVec 11 := 0x018#11
 
+/-- Standard `vtypei` encoding for `e64, m1, ta, mu` (`vsew = 3`, `vlmul = 0`, `vta = 1`, `vma = 0`). -/
+def VTYPEI_E64_M1_TAMU : BitVec 11 := 0x058#11
+
+/-- Standard `vtypei` encoding for `e64, m1, tu, ma` (`vsew = 3`, `vlmul = 0`, `vta = 0`, `vma = 1`). -/
+def VTYPEI_E64_M1_TUMA : BitVec 11 := 0x098#11
+
 /-- Standard `vtypei` encoding for `e64, m1, ta, ma` (`vsew = 3`, `vlmul = 0`, `vta = 1`, `vma = 1`). -/
 def VTYPEI_E64_M1_TAMA : BitVec 11 := 0x0d8#11
 
-/-- Check whether `vtypei` configures the supported `SEW = 64, LMUL = 1, tu, mu` mode
-    (`vlmul = 0`, `vsew = 3`, `vta = 0`, `vma = 0`, reserved bits `[10:8] = 0`, i.e., `0x018`).
-    Restricting to `tu, mu` guarantees tail and masked-off lanes remain undisturbed per
-    RVV 1.0 §3.4.3 and prevents verified code from unsoundly relying on undisturbed `ta`/`ma` lanes. -/
+/-- Check whether `vtypei` configures a legal RVV 1.0 `SEW = 64, LMUL = 1` mode
+    (`vlmul = 0`, `vsew = 3`, reserved bits `[10:8] = 0`).
+    Accepts all 4 legal `vta`/`vma` policy combinations (`0x018` `tu,mu`, `0x058` `ta,mu`,
+    `0x098` `tu,ma`, `0x0d8` `ta,ma`), matching RVV 1.0 §3.4 & `qemu-riscv64` verbatim
+    (leaving inactive tail/masked lanes undisturbed, which is a legal RVV 1.0 §3.4.3
+    implementation of both undisturbed and agnostic policies), while setting `vill = true`
+    on any reserved bit (`[10:8] ≠ 0`) or unsupported `SEW`/`LMUL`. -/
 def isValidVTypeE64M1 (vtypei : BitVec 11) : Bool :=
   (vtypei.extractLsb' 0 3 == 0#3) &&
   (vtypei.extractLsb' 3 3 == 3#3) &&
-  (vtypei.extractLsb' 6 1 == 0#1) &&
-  (vtypei.extractLsb' 7 1 == 0#1) &&
   (vtypei.extractLsb' 8 3 == 0#3)
 
 theorem isValidVTypeE64M1_tumu : isValidVTypeE64M1 VTYPEI_E64_M1_TUMU = true := rfl
+theorem isValidVTypeE64M1_tamu : isValidVTypeE64M1 VTYPEI_E64_M1_TAMU = true := rfl
+theorem isValidVTypeE64M1_tuma : isValidVTypeE64M1 VTYPEI_E64_M1_TUMA = true := rfl
+theorem isValidVTypeE64M1_tama : isValidVTypeE64M1 VTYPEI_E64_M1_TAMA = true := rfl
 
-theorem isValidVTypeE64M1_tama_false : isValidVTypeE64M1 VTYPEI_E64_M1_TAMA = false := rfl
+theorem isValidVTypeE64M1_reserved_false : isValidVTypeE64M1 0x118#11 = false := rfl
+theorem isValidVTypeE64M1_bad_sew_false  : isValidVTypeE64M1 0x020#11 = false := rfl
+theorem isValidVTypeE64M1_bad_lmul_false : isValidVTypeE64M1 0x019#11 = false := rfl
 
 /-! ## Architectural Vector Registers (`v0`..`v31`) -/
 
@@ -885,14 +897,17 @@ theorem VState.getVReg_setVReg_ne (s : VState) (v v' : VReg) (val : VRegVal) (hn
     Notes on exact RVV 1.0 architectural rules modeled here:
     - For `VLEN = 128`, `SEW = 64`, `LMUL = 1`, `VLMAX = 2` so `vl = min AVL 2` is
       uniquely determined by RVV 1.0 Section 6.2 (even for `AVL = 3`, `ceil(3/2) = 2 = VLMAX`).
-    - Supported configurations require `tu, mu` (`vta = 0 ∧ vma = 0`, `vtypei = 0x018`),
-      so tail and masked-off elements are architecturally guaranteed to remain undisturbed
-      per RVV 1.0 Section 3.4.3.
-    - Per RVV 1.0 Section 6.1 & 3.4.3, `vsetvli` on any unsupported `vtypei` (including
-      `ta`/`ma`, reserved bits, or other SEW/LMUL) or `vsetvli x0, x0, vtypei` when
-      `!isConfiguredE64M1` does NOT trap: it advances `pc := pc + 4` and sets
-      `vill := true, vtype := 0#11, vl := 0, rd := 0#64`. Subsequent vector instructions
-      trap (`none`) while `vill = true` until a valid `vsetvli` re-configures `vtype`.
+    - Supported configurations accept all 4 legal `e64, m1` `vta`/`vma` policy combinations
+      (`0x018` `tu,mu`, `0x058` `ta,mu`, `0x098` `tu,ma`, `0x0d8` `ta,ma`), matching
+      RVV 1.0 §3.4 & `qemu-riscv64` verbatim. Inactive tail and masked-off elements are
+      left undisturbed, which is an architecturally permitted RVV 1.0 §3.4.3 behavior for
+      both undisturbed and agnostic policies and matches `qemu-riscv64`.
+    - Per RVV 1.0 Section 6.1 & 3.4.3, `vsetvli` on any truly reserved or unsupported
+      `vtypei` (nonzero reserved bits `[10:8]` or unsupported SEW/LMUL) or
+      `vsetvli x0, x0, vtypei` when `!isConfiguredE64M1` does NOT trap: it advances
+      `pc := pc + 4` and sets `vill := true, vtype := 0#11, vl := 0, rd := 0#64`.
+      Subsequent vector instructions trap (`none`) while `vill = true` until a valid
+      `vsetvli` re-configures `vtype`.
     - Masked destination overlap `vd == v0` when `vm = false` faults (`none`) for
       `vle64`, `vadd_vv`, `vsub_vv`, `vmul_vv` (RVV 1.0 Section 5.3), while `vredsum_vs`
       and `vse64` permit `v0`.
@@ -1366,10 +1381,21 @@ private theorem dot_mk_pc {s : MachineState} {pc' : Word} {c : CostVec}
       s'.vl = s.vl ∧ s'.vtype = s.vtype ∧ s'.vill = s.vill :=
   ⟨_, hstep, rfl, rfl, rfl, rfl, fun _ => rfl, fun _ => rfl, rfl, rfl, rfl⟩
 
+private theorem dot_mk_reg_clearLr {s : MachineState} {rd : Reg} {v pc' : Word} {c : CostVec}
+    (hrd : rd ≠ .x0)
+    (hstep : step s = some ((((s.setReg rd v).setPC pc').clearLrReservation).addCost c)) :
+    ∃ s', step s = some s' ∧ s'.pc = pc' ∧ s'.code = s.code ∧ s'.mem = s.mem ∧
+      s'.cost = s.cost + c ∧ (∀ r, s'.getReg r = if r = rd then v else s.getReg r) ∧
+      (∀ idx, s'.getVReg idx = s.getVReg idx) ∧
+      s'.vl = s.vl ∧ s'.vtype = s.vtype ∧ s'.vill = s.vill :=
+  ⟨_, hstep, rfl, by simp, by simp, by simp,
+   fun r => by by_cases h : r = rd <;> simp [h, hrd],
+   fun idx => by simp, by simp, by simp, by simp⟩
+
 private theorem dot_mk_vsetvli {s : MachineState} {rd : Reg} {v pc' : Word}
     {vt : BitVec 11} {newVl : Nat} {c : CostVec}
     (hrd : rd ≠ .x0)
-    (hstep : step s = some ((((s.setReg rd v).setVConfig vt newVl false).setPC pc').addCost c)) :
+    (hstep : step s = some (((((s.setReg rd v).setVConfig vt newVl false).setPC pc').clearLrReservation).addCost c)) :
     ∃ s', step s = some s' ∧ s'.pc = pc' ∧ s'.code = s.code ∧ s'.mem = s.mem ∧
       s'.cost = s.cost + c ∧ (∀ r, s'.getReg r = if r = rd then v else s.getReg r) ∧
       (∀ idx, s'.getVReg idx = s.getVReg idx) ∧
@@ -1380,7 +1406,7 @@ private theorem dot_mk_vsetvli {s : MachineState} {rd : Reg} {v pc' : Word}
 
 private theorem dot_mk_vreg {s : MachineState} {vd : BitVec 5} {val : Word × Word}
     {pc' : Word} {c : CostVec}
-    (hstep : step s = some (((s.setVReg vd val).setPC pc').addCost c)) :
+    (hstep : step s = some ((((s.setVReg vd val).setPC pc').clearLrReservation).addCost c)) :
     ∃ s', step s = some s' ∧ s'.pc = pc' ∧ s'.code = s.code ∧ s'.mem = s.mem ∧
       s'.cost = s.cost + c ∧ (∀ r, s'.getReg r = s.getReg r) ∧
       (∀ idx, s'.getVReg idx = if idx = vd then val else s.getVReg idx) ∧
@@ -1758,7 +1784,7 @@ theorem rvvDotProg_exec (a b : List Word)
       · have h2 : 1 < s.vl := by omega
         simp [h1, h0, h2]
     obtain ⟨e3, he3, he3_pc', he3_cd', _, he3_c, he3_r, _, _, _, _⟩ :=
-      dot_mk_reg (by decide) (step_VMV_X_S e2 .x10 4#5 (by rw [he2_cd, he2_pc]; exact hc20) he2_cfg)
+      dot_mk_reg_clearLr (by decide) (step_VMV_X_S e2 .x10 4#5 (by rw [he2_cd, he2_pc]; exact hc20) he2_cfg)
     have he3_pc : e3.pc = CODE_BASE + 84#64 := by rw [he3_pc', he2_pc]; rfl
     have he3_x1 : e3.getReg .x1 = HALT_ADDR := by simp [he3_r, he2_r, he1_r, hx1]
     have he4_raw := step_JALR e3 .x0 .x1 0#12 (by rw [he3_cd', he2_cd, he3_pc]; exact hc21) (by rw [he3_x1]; rfl)
@@ -2263,12 +2289,13 @@ theorem execExt_toExt_toVState (s : MachineState) (i : VInstr) :
     unfold VInstr.toExt execExt execV
     dsimp only
     have hbody : ∀ (v : Word) (vt : BitVec 11) (newVl : Nat) (vill : Bool),
-        toVState (((s.setReg rd v).setVConfig vt newVl vill).setPC (s.pc + 4#64)) =
+        toVState ((((s.setReg rd v).setVConfig vt newVl vill).setPC (s.pc + 4#64)).clearLrReservation) =
         { toVState s with
           base  := ((toVState s).base.setReg rd v).setPC ((toVState s).base.pc + 4#64)
           vtype := vt
           vl    := newVl
           vill  := vill } := fun v vt newVl vill => by
+      rw [toVState_clearLrReservation]
       unfold toVState
       simp only [stripVBase_setPC, stripVBase_setVConfig, stripVBase_setReg,
         MachineState.vregs_setPC, MachineState.vregs_setVConfig, MachineState.vregs_setReg,
@@ -2317,7 +2344,7 @@ theorem execExt_toExt_toVState (s : MachineState) (i : VInstr) :
         | true => rfl
         | false =>
           simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some,
-            toVState_setPC, toVState_setVReg]
+            toVState_clearLrReservation, toVState_setPC, toVState_setVReg]
           rfl
   | vse64 vs3 rs1 vm =>
     unfold VInstr.toExt execExt execV
@@ -2346,7 +2373,8 @@ theorem execExt_toExt_toVState (s : MachineState) (i : VInstr) :
       cases h2 : (!vm && vd == .v0) with
       | true => rfl
       | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some, toVState_setPC, toVState_setVReg]; rfl
+        simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some,
+          toVState_clearLrReservation, toVState_setPC, toVState_setVReg]; rfl
   | vsub_vv vd vs2 vs1 vm =>
     have hvd0 : (vd.toBitVec5 == 0#5) = (vd == .v0) := by cases vd <;> rfl
     unfold VInstr.toExt execExt execV
@@ -2359,7 +2387,8 @@ theorem execExt_toExt_toVState (s : MachineState) (i : VInstr) :
       cases h2 : (!vm && vd == .v0) with
       | true => rfl
       | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some, toVState_setPC, toVState_setVReg]; rfl
+        simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some,
+          toVState_clearLrReservation, toVState_setPC, toVState_setVReg]; rfl
   | vmul_vv vd vs2 vs1 vm =>
     have hvd0 : (vd.toBitVec5 == 0#5) = (vd == .v0) := by cases vd <;> rfl
     unfold VInstr.toExt execExt execV
@@ -2372,7 +2401,8 @@ theorem execExt_toExt_toVState (s : MachineState) (i : VInstr) :
       cases h2 : (!vm && vd == .v0) with
       | true => rfl
       | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some, toVState_setPC, toVState_setVReg]; rfl
+        simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some,
+          toVState_clearLrReservation, toVState_setPC, toVState_setVReg]; rfl
   | vredsum_vs vd vs2 vs1 vm =>
     unfold VInstr.toExt execExt execV
     dsimp only
@@ -2385,10 +2415,11 @@ theorem execExt_toExt_toVState (s : MachineState) (i : VInstr) :
       rw [hvl]
       cases h2 : (s.vl == 0) with
       | true =>
-        simp only [↓reduceIte, Option.map_some]
+        simp only [↓reduceIte, Option.map_some, toVState_clearLrReservation]
         exact congrArg some (toVState_setPC s (s.pc + 4#64))
       | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some, toVState_setPC, toVState_setVReg]; rfl
+        simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some,
+          toVState_clearLrReservation, toVState_setPC, toVState_setVReg]; rfl
   | vmv_x_s rd vs2 =>
     unfold VInstr.toExt execExt execV
     dsimp only
@@ -2396,7 +2427,8 @@ theorem execExt_toExt_toVState (s : MachineState) (i : VInstr) :
     cases h1 : (toVState s).isConfiguredE64M1 with
     | false => rfl
     | true =>
-      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_some]
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_some,
+        toVState_clearLrReservation]
       unfold toVState
       simp only [stripVBase_setPC, stripVBase_setReg, MachineState.vregs_setPC, MachineState.vregs_setReg,
         MachineState.vtype_setPC, MachineState.vtype_setReg, MachineState.vl_setPC, MachineState.vl_setReg,
@@ -2409,7 +2441,8 @@ theorem execExt_toExt_toVState (s : MachineState) (i : VInstr) :
     cases h1 : (toVState s).isConfiguredE64M1 with
     | false => rfl
     | true =>
-      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_some, toVState_setPC, toVState_setVReg]; rfl
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_some,
+        toVState_clearLrReservation, toVState_setPC, toVState_setVReg]; rfl
   | vmv_v_i vd simm5 =>
     unfold VInstr.toExt execExt execV
     dsimp only
@@ -2417,7 +2450,8 @@ theorem execExt_toExt_toVState (s : MachineState) (i : VInstr) :
     cases h1 : (toVState s).isConfiguredE64M1 with
     | false => rfl
     | true =>
-      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_some, toVState_setPC, toVState_setVReg]; rfl
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_some,
+        toVState_clearLrReservation, toVState_setPC, toVState_setVReg]; rfl
 
 /-- Exact single-step equivalence between unified `Rv64.step` and `Rv64V.stepWithV`
     on every encoded RVV 1.0 instruction. -/

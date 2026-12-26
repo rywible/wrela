@@ -22,82 +22,19 @@ open Wrela.Core.HyperProbReflect
 
 /-! ============================================================================
     Section 1: Reachability-from-`init` Non-Vacuity (`ReachableFromInit` & `ComposeReachableFromInit`)
+    Canonical definitions live in `Wrela.Semantics` and are re-exported verbatim here so
+    `Wrela.Constitution.NonVacuous` and `Wrela.Constitution.Lift.SpecImpossible` share
+    the exact same reachability-from-`init` predicates (zero drift!).
     ============================================================================ -/
 
-/-- Canonical initial word vector of a single `StateFieldSpec`, honoring `initWords`
-    (truncated/zero-padded to exact length `f.wordCount`) and defaulting to all-zeros
-    when `initWords = none`. -/
-def fieldInitWords (f : StateFieldSpec) : List U64 :=
-  match f.initWords with
-  | some ws => (List.range f.wordCount).map (fun k => ws.getD k 0#64)
-  | none    => List.replicate f.wordCount 0#64
-
-@[simp]
-theorem fieldInitWords_length (f : StateFieldSpec) :
-    (fieldInitWords f).length = f.wordCount := by
-  unfold fieldInitWords
-  cases f.initWords <;> simp
-
-/-- Canonical flattened initial state of a stateful machine constructed from `StateFieldSpec.initWords`. -/
-def machineInitState (d : MachineSpecDef) : List U64 :=
-  (d.fields.map fieldInitWords).flatten
-
-theorem machineInitState_length (d : MachineSpecDef) :
-    (machineInitState d).length = machineStateLen d := by
-  unfold machineInitState machineStateLen
-  suffices ∀ (fs : List StateFieldSpec),
-      (fs.map fieldInitWords).flatten.length = (fs.map (·.wordCount)).sum from
-    this d.fields
-  intro fs
-  induction fs with
-  | nil => rfl
-  | cons f rest ih =>
-    simp [ih]
-
-/-- Relational single-step machine transition predicate over `Wrela.Semantics.denoteMachineValid`:
-    `(st, cmd, args) ↦ (st', rep, effs)` enforcing post-state invariant preservation
-    (`machineDomain d st'`) and bounded emitted effects (`effs.length ≤ d.maxEffects`),
-    matching every semantic conjunct of `TotalCorrect (.machine d)` verbatim. -/
-def machineStepRel (d : MachineSpecDef) (st : List U64) (cmd : U64)
-    (args : U64 × U64 × U64) (st' : List U64) (rep : U64) (effs : List EffectRecord) : Prop :=
-  machineDomain d st' ∧
-  effs.length ≤ d.maxEffects ∧
-  ∃ status : U64,
-    denoteMachineValid d st cmd args.1 args.2.1 args.2.2
-      { status := status, reply := rep, postState := st', effects := effs }
-
-/-- Accepting relational single-step machine transition (`status = 0#64`) enforcing
-    `machineDomain d st' ∧ effs.length ≤ d.maxEffects`. -/
-def machineAcceptStepRel (d : MachineSpecDef) (st : List U64) (cmd : U64)
-    (args : U64 × U64 × U64) (st' : List U64) (rep : U64) (effs : List EffectRecord) : Prop :=
-  machineDomain d st' ∧
-  effs.length ≤ d.maxEffects ∧
-  denoteMachineValid d st cmd args.1 args.2.1 args.2.2
-    { status := 0#64, reply := rep, postState := st', effects := effs }
-
-theorem machineAcceptStepRel_implies_stepRel {d : MachineSpecDef} {st st' : List U64}
-    {cmd rep : U64} {args : U64 × U64 × U64} {effs : List EffectRecord}
-    (h : machineAcceptStepRel d st cmd args st' rep effs) :
-    machineStepRel d st cmd args st' rep effs :=
-  ⟨h.1, h.2.1, 0#64, h.2.2⟩
-
-/-- Inductive reachability from `machineInitState d` via finite sequences of valid accepting
-    handler transitions whose intermediate states all satisfy `machineDomain d` and bounded effects. -/
-inductive ReachableFromInit (d : MachineSpecDef) : List U64 → Prop where
-  | init (hdom : machineDomain d (machineInitState d)) :
-      ReachableFromInit d (machineInitState d)
-  | step {st st' : List U64} {cmd rep : U64} {args : U64 × U64 × U64}
-      {effs : List EffectRecord}
-      (hreach : ReachableFromInit d st)
-      (hstep : machineAcceptStepRel d st cmd args st' rep effs) :
-      ReachableFromInit d st'
-
-/-- Every state reachable from `init` satisfies `machineDomain d`. -/
-theorem reachableFromInit_domain {d : MachineSpecDef} {st : List U64}
-    (h : ReachableFromInit d st) : machineDomain d st := by
-  cases h with
-  | init hdom => exact hdom
-  | step _ hstep => exact hstep.1
+export Wrela.Semantics
+  (fieldInitWords fieldInitWords_length
+   machineInitState machineInitState_length
+   machineStepRel machineAcceptStepRel machineAcceptStepRel_implies_stepRel
+   ReachableFromInit reachableFromInit_domain machineSpecNonVacuousInit
+   composeInitState composeInitState_length
+   composeStepRel composeAcceptStepRel
+   ComposeReachableFromInit composeReachableFromInit_domain composeSpecNonVacuousInit)
 
 /-- Helper step constructor driven directly by computable `denoteMachineDetStep`. -/
 theorem reachableFromInit_detStep {d : MachineSpecDef} {st : List U64}
@@ -192,111 +129,6 @@ theorem validTraceFromInit_implies_reachable (d : MachineSpecDef)
     exact execTraceFrom_preserves_reachable d trace (machineInitState d) targetSt
       (ReachableFromInit.init hdom0) h
   · exact Bool.noConfusion h
-
-/-- Strengthened v3+ machine non-vacuity blocking BOTH unreachable "Garden-of-Eden" handlers
-    AND dead reject guards (closing C1 + H2):
-    - `machineSpecNonVacuous d` and valid `machineInitState d`,
-    - EVERY handler admits an accepting transition (`status = 0#64`) from a state `st`
-      satisfying `ReachableFromInit d st` whose post-state preserves `machineDomain d`
-      and `out.effects.length ≤ d.maxEffects`, AND
-    - EVERY guarded handler (`requires ≠ [] ∨ pick.isSome ∨ postReqs ≠ []`) ALSO admits a
-      rejecting transition (`status = 1#64`) from a state `st` satisfying `ReachableFromInit d st`
-      preserving `machineDomain d` and `out.effects.length ≤ d.maxEffects`! -/
-def machineSpecNonVacuousInit (d : MachineSpecDef) : Prop :=
-  machineSpecNonVacuous d ∧
-  machineDomain d (machineInitState d) ∧
-  ∀ h ∈ d.handlers,
-    (∃ st a0 a1 a2 out,
-      ReachableFromInit d st ∧
-      denoteMachineValid d st (BitVec.ofNat 64 h.cmdId) a0 a1 a2 out ∧
-      out.status = 0#64 ∧
-      machineDomain d out.postState ∧
-      out.effects.length ≤ d.maxEffects) ∧
-    ((h.requires ≠ [] ∨ h.pick.isSome ∨ h.postReqs ≠ []) →
-      ∃ st a0 a1 a2 out,
-        ReachableFromInit d st ∧
-        denoteMachineValid d st (BitVec.ofNat 64 h.cmdId) a0 a1 a2 out ∧
-        out.status = 1#64 ∧
-        machineDomain d out.postState ∧
-        out.effects.length ≤ d.maxEffects)
-
-/-! ### Composite Reachability-from-`init` (`ComposeReachableFromInit`) — Closing H2 -/
-
-/-- Canonical flattened initial state of a composition constructed by concatenating
-    each child's `machineInitState`. -/
-def composeInitState (d : ComposeSpecDef) : List U64 :=
-  (d.children.map machineInitState).flatten
-
-theorem composeInitState_length (d : ComposeSpecDef) :
-    (composeInitState d).length = composeStateLen d := by
-  unfold composeInitState composeStateLen
-  suffices ∀ (cs : List MachineSpecDef),
-      (cs.map machineInitState).flatten.length = (cs.map machineStateLen).sum from
-    this d.children
-  intro cs
-  induction cs with
-  | nil => rfl
-  | cons c rest ih =>
-    simp [machineInitState_length c, ih]
-
-/-- Relational single-step composition transition predicate over `Wrela.Semantics.denoteComposeValid`
-    enforcing post-state invariant preservation (`composeDomain d st'`) and bounded exposed effects
-    (`effs.length ≤ d.maxEffects`). -/
-def composeStepRel (d : ComposeSpecDef) (st : List U64) (cmd : U64)
-    (args : U64 × U64 × U64) (st' : List U64) (rep : U64) (effs : List EffectRecord) : Prop :=
-  composeDomain d st' ∧
-  effs.length ≤ d.maxEffects ∧
-  ∃ status : U64,
-    denoteComposeValid d st cmd args.1 args.2.1 args.2.2
-      { status := status, reply := rep, postState := st', effects := effs }
-
-/-- Accepting relational single-step composition transition (`status = 0#64`). -/
-def composeAcceptStepRel (d : ComposeSpecDef) (st : List U64) (cmd : U64)
-    (args : U64 × U64 × U64) (st' : List U64) (rep : U64) (effs : List EffectRecord) : Prop :=
-  composeDomain d st' ∧
-  effs.length ≤ d.maxEffects ∧
-  denoteComposeValid d st cmd args.1 args.2.1 args.2.2
-    { status := 0#64, reply := rep, postState := st', effects := effs }
-
-/-- Inductive reachability from `composeInitState d` via finite sequences of valid accepting
-    composite transitions preserving `composeDomain d` and bounded exposed effects. -/
-inductive ComposeReachableFromInit (d : ComposeSpecDef) : List U64 → Prop where
-  | init (hdom : composeDomain d (composeInitState d)) :
-      ComposeReachableFromInit d (composeInitState d)
-  | step {st st' : List U64} {cmd rep : U64} {args : U64 × U64 × U64}
-      {effs : List EffectRecord}
-      (hreach : ComposeReachableFromInit d st)
-      (hstep : composeAcceptStepRel d st cmd args st' rep effs) :
-      ComposeReachableFromInit d st'
-
-/-- Every composite state reachable from `composeInitState d` satisfies `composeDomain d`. -/
-theorem composeReachableFromInit_domain {d : ComposeSpecDef} {st : List U64}
-    (h : ComposeReachableFromInit d st) : composeDomain d st := by
-  cases h with
-  | init hdom => exact hdom
-  | step _ hstep => exact hstep.1
-
-/-- Strengthened v3+ composition non-vacuity enforcing reachability from `composeInitState d`
-    for EVERY exposed handler's accepting witness AND (when guarded) rejecting witness,
-    in addition to child-level `machineSpecNonVacuousInit`. -/
-def composeSpecNonVacuousInit (d : ComposeSpecDef) : Prop :=
-  composeSpecNonVacuous d ∧
-  composeDomain d (composeInitState d) ∧
-  (∀ c ∈ d.children, machineSpecNonVacuousInit c) ∧
-  ∀ eh ∈ d.exposedHandlers,
-    (∃ st a0 a1 a2 out,
-      ComposeReachableFromInit d st ∧
-      denoteComposeValid d st (BitVec.ofNat 64 eh.cmdId) a0 a1 a2 out ∧
-      out.status = 0#64 ∧
-      composeDomain d out.postState ∧
-      out.effects.length ≤ d.maxEffects) ∧
-    (composeHandlerHasGuards d eh →
-      ∃ st a0 a1 a2 out,
-        ComposeReachableFromInit d st ∧
-        denoteComposeValid d st (BitVec.ofNat 64 eh.cmdId) a0 a1 a2 out ∧
-        out.status = 1#64 ∧
-        composeDomain d out.postState ∧
-        out.effects.length ≤ d.maxEffects)
 
 /-! ### Concrete Garden-of-Eden, Dead-Reject-Guard, and Positive Multi-Step Witnesses -/
 
@@ -429,6 +261,11 @@ theorem gardenOfEden_fails_init_nonVacuous :
   rw [hdet, hrej] at hok
   exact absurd hok (by decide)
 
+/-- `gardenOfEdenMachine` FAILS constitutional `Wrela.Constitution.NonVacuous` (§2.4)! -/
+theorem gardenOfEden_fails_constitution_nonVacuous :
+    ¬ Wrela.Constitution.NonVacuous (.machine gardenOfEdenMachine) :=
+  gardenOfEden_fails_init_nonVacuous
+
 /-- Concrete Dead-Reject-Guard machine (H2 counterexample):
     single handler `0` requires `phase == 0` and stays at `phase = 0` forever.
     Accepting is reachable from `init = [0#64]`, and rejecting exists at unreachable `[1#64]`,
@@ -501,6 +338,11 @@ theorem deadRejectGuard_fails_init_nonVacuous :
   have hacc : (denoteMachineDetStep deadRejectGuardMachine [0#64] 0#64 a0 a1 a2).status = 0#64 := rfl
   rw [hdet, hacc] at hrejSt
   exact absurd hrejSt (by decide)
+
+/-- `deadRejectGuardMachine` FAILS constitutional `Wrela.Constitution.NonVacuous` (§2.4)! -/
+theorem deadRejectGuard_fails_constitution_nonVacuous :
+    ¬ Wrela.Constitution.NonVacuous (.machine deadRejectGuardMachine) :=
+  deadRejectGuard_fails_init_nonVacuous
 
 /-- Positive multi-step reachable machine: handler `0` (`unlock`) transitions `phase: 0 → 1`,
     making handler `1` (`use`, requiring `phase == 1`) constructively reachable from `init = [0#64]`
@@ -606,12 +448,62 @@ structure StreamMeta where
   streamSpec : Wrela.Core.DataAndStreams.StreamSpec (List U64) (List U64) (List U64)
 
 /-- Purely behavioral entropy-tape domain specification (Core #7): carries the finite
-    `EntropyTape` distribution and mapped tape word count (zero deploy-only numeric bounds
-    like `expectedBound` — those live strictly in `DeployBudgetV3` / `WithinBudgetV3`!). -/
+    `EntropyTape` distribution, mapped tape word count, mapped `entropyBase`, and optional
+    Monte Carlo minimum success probability (`minSuccessProb = none` selects Las Vegas
+    validity on every tape in `support(tapeDist)`; `minSuccessProb = some p` selects
+    Monte Carlo validity with exact rational probability `≥ p` over `tapeDist`).
+    (Deploy-only numeric step bounds live strictly in `DeployBudgetV3` / `WithinBudgetV3`!) -/
 structure EntropyDomainSpec where
-  tapeDist     : FinDist EntropyTape
-  entropyWords : Nat
-  entropyBase  : Word := 0x4000a000#64
+  tapeDist       : FinDist EntropyTape
+  entropyWords   : Nat
+  entropyBase    : Word := 0x4000a000#64
+  minSuccessProb : Option NNRat := none
+
+/-- Support predicate for a finite entropy-tape distribution: `tape` occurs in `dist.entries`
+    with strictly positive probability mass (`0 < e.2.num`). -/
+def tapeInSupport (dist : FinDist EntropyTape) (tape : EntropyTape) : Prop :=
+  ∃ e ∈ dist.entries, e.1 = tape ∧ 0 < e.2.num
+
+/-- Strict disjointness and alignment invariant for a mapped entropy region
+    `[entropyBase, entropyBase + 8 * entropyWords)`:
+    - 8-byte aligned and non-wrapping within 64-bit address space,
+    - strictly disjoint from `IN_BASE` (`8 * MAX_ARRAY_LEN`), `OUT_BASE` (`8 * MAX_ARRAY_LEN`),
+      `EFFECT_BASE` (`32 * MAX_EFFECTS`), and `CODE_BASE` (`4 * MAX_CODE_WORDS`). -/
+def entropyBaseDisjoint (entropyBase : Word) (entropyWords : Nat) : Prop :=
+  entropyBase.toNat % 8 = 0 ∧
+  entropyBase.toNat + 8 * entropyWords ≤ 2 ^ 64 ∧
+  MemDisjoint (inAddrRange entropyBase (8 * entropyWords)) (inAddrRange IN_BASE (8 * MAX_ARRAY_LEN)) ∧
+  MemDisjoint (inAddrRange entropyBase (8 * entropyWords)) (inAddrRange OUT_BASE (8 * MAX_ARRAY_LEN)) ∧
+  MemDisjoint (inAddrRange entropyBase (8 * entropyWords)) (inAddrRange EFFECT_BASE (32 * MAX_EFFECTS)) ∧
+  MemDisjoint (inAddrRange entropyBase (8 * entropyWords)) (inAddrRange CODE_BASE (4 * MAX_CODE_WORDS))
+
+private theorem memDisjoint_of_lo_hi {b1 b2 : Word} {l1 l2 : Nat}
+    (h : b1.toNat + l1 ≤ b2.toNat ∨ b2.toNat + l2 ≤ b1.toNat) :
+    MemDisjoint (inAddrRange b1 l1) (inAddrRange b2 l2) := by
+  intro a ha
+  unfold inAddrRange at ha ⊢
+  simp only [decide_eq_true_eq, decide_eq_false_iff_not] at ha ⊢
+  omega
+
+/-- Default v2-RAM-executable entropy base `0x4000a000` satisfies `entropyBaseDisjoint`
+    for all `entropyWords ≤ 256` (`2 KiB`). -/
+theorem entropyBaseDisjoint_v2_default (n : Nat) (hn : n ≤ 256) :
+    entropyBaseDisjoint 0x4000a000#64 n := by
+  refine ⟨by decide, by simp [BitVec.toNat_ofNat]; omega,
+          memDisjoint_of_lo_hi (Or.inr (by simp [IN_BASE, MAX_ARRAY_LEN])),
+          memDisjoint_of_lo_hi (Or.inr (by simp [OUT_BASE, MAX_ARRAY_LEN])),
+          memDisjoint_of_lo_hi (Or.inr (by simp [EFFECT_BASE, MAX_EFFECTS])),
+          memDisjoint_of_lo_hi (Or.inl (by simp [CODE_BASE]; omega))⟩
+
+/-- Extended v3+v4 entropy base `0x40014000` satisfies `entropyBaseDisjoint`
+    for all `entropyWords ≤ 256` (`2 KiB`). -/
+theorem entropyBaseDisjoint_v3_base (n : Nat) (hn : n ≤ 256) :
+    entropyBaseDisjoint 0x40014000#64 n := by
+  refine ⟨by decide, by simp [BitVec.toNat_ofNat]; omega,
+          memDisjoint_of_lo_hi (Or.inr (by simp [IN_BASE, MAX_ARRAY_LEN])),
+          memDisjoint_of_lo_hi (Or.inr (by simp [OUT_BASE, MAX_ARRAY_LEN])),
+          memDisjoint_of_lo_hi (Or.inr (by simp [EFFECT_BASE, MAX_EFFECTS])),
+          memDisjoint_of_lo_hi (Or.inl (by simp [CODE_BASE]; omega))⟩
 
 /-- Unconditional 2-run trace-level hyperproperty clause over RV64IM execution (Core #6).
     Whenever present (`some hc`), it is ALWAYS enforced (zero `enabled := false` escape hatch!). -/
@@ -783,27 +675,60 @@ def externObligation (base : WrelaSpec) (externs : List ExternContract) : Prop :
                 ∀ eff2 ∈ out2.effects, eff2.tag.toNat ≠ ec.portTag)
     | .pure _ => False
 
-/-- Additive semantic obligation for productive streams inside `TotalCorrectV3`
-    (zero deploy-only numeric caps): enforces genuine `ProductiveStream m.streamSpec`
-    AND RV64IM chunk execution matching `runChunkFuel` from every `stateInv`-valid state! -/
+/-- Dedicated RV64IM stream-chunk initial state (`§2.3` clean stream ABI, eliminating any
+    `x11 = st.length` vs `x11 = st.length + inp.length` contradiction):
+    - `x1 = HALT_ADDR`, `x2 = INIT_SP`
+    - `x10 = IN_BASE` (holds contiguous `st ++ inp`)
+    - `x11 = st.length`, `x12 = inp.length`
+    - `x16 = OUT_BASE`, `x17 = EFFECT_BASE`
+    - universally parameterized over Zkr hardware entropy tapes `(hwEntropyTape, hwSeedOpstTape)`. -/
+def initStreamState (words : List InstWord) (st inp : List U64)
+    (hwEntropyTape : Nat → Word := fun _ => 0#64)
+    (hwSeedOpstTape : Nat → SeedOpst := fun _ => .es16) : MachineState :=
+  { regs := fun r => match r with
+      | .x1  => HALT_ADDR
+      | .x2  => INIT_SP
+      | .x10 => IN_BASE
+      | .x11 => BitVec.ofNat 64 st.length
+      | .x12 => BitVec.ofNat 64 inp.length
+      | .x16 => OUT_BASE
+      | .x17 => EFFECT_BASE
+      | _    => 0#64
+    mem  := initMemWords IN_BASE (st ++ inp)
+    code := loadWords CODE_BASE words
+    pc   := CODE_BASE
+    cost := CostVec.zero
+    entropyTape  := hwEntropyTape
+    seedOpstTape := hwSeedOpstTape }
+
+/-- Semantic obligation for productive streams inside `TotalCorrectV3` (`§2.3`, zero deploy-only
+    numeric caps): enforces `cb.valid`, `words.length ≤ MAX_CODE_WORDS`, genuine
+    `ProductiveStream m.streamSpec`, strict non-overflow `st.length + inp.length ≤ MAX_ARRAY_LEN`
+    and `st'.length + out.length ≤ MAX_ARRAY_LEN`, and RV64IM chunk execution over `initStreamState`
+    universally quantified over Zkr hardware entropy tapes matching `runChunkFuel`! -/
 def streamObligation (sm : Option StreamMeta) (words : List InstWord) (cb : CostBound) : Prop :=
   match sm with
   | none => True
   | some m =>
+    cb.valid ∧
+    words.length ≤ MAX_CODE_WORDS ∧
     1 ≤ m.chunkWords ∧
     ProductiveStream m.streamSpec ∧
     ∀ (st inp : List U64),
       m.streamSpec.stateInv st →
       inp.length = m.chunkWords →
-      ∃ (steps : Nat) (s' : MachineState) (st' out : List U64) (specTicks : Nat),
-        stepN steps (initMachineState words (st ++ inp) 0#64 0#64 0#64 0#64) = some s' ∧
-        s'.pc = HALT_ADDR ∧
-        s'.cost.le (cb.eval inp.length) ∧
-        specTicks ≤ m.streamSpec.chunkBound inp ∧
-        runChunkFuel m.streamSpec st inp (m.streamSpec.chunkBound inp) = some (st', out, specTicks) ∧
-        m.streamSpec.stateInv st' ∧
-        readOutWords s'.mem st'.length = st' ∧
-        readOutWordsAt (OUT_BASE + BitVec.ofNat 64 (8 * st'.length)) s'.mem out.length = out
+      st.length + inp.length ≤ MAX_ARRAY_LEN ∧
+      ∀ (hwEntropyTape : Nat → Word) (hwSeedOpstTape : Nat → SeedOpst),
+        ∃ (steps : Nat) (s' : MachineState) (st' out : List U64) (specTicks : Nat),
+          stepN steps (initStreamState words st inp hwEntropyTape hwSeedOpstTape) = some s' ∧
+          s'.pc = HALT_ADDR ∧
+          s'.cost.le (cb.eval inp.length) ∧
+          specTicks ≤ m.streamSpec.chunkBound inp ∧
+          runChunkFuel m.streamSpec st inp (m.streamSpec.chunkBound inp) = some (st', out, specTicks) ∧
+          m.streamSpec.stateInv st' ∧
+          st'.length + out.length ≤ MAX_ARRAY_LEN ∧
+          readOutWords s'.mem st'.length = st' ∧
+          readOutWordsAt (OUT_BASE + BitVec.ofNat 64 (8 * st'.length)) s'.mem out.length = out
 
 /-- Overlay `count` contiguous 64-bit words `[tape 0, ..., tape (count - 1)]` from an
     `EntropyTape` into `[entropyBase, entropyBase + 8 * count)` while leaving every byte
@@ -817,10 +742,12 @@ def overlayEntropyTape (entropyBase : Word) (tape : EntropyTape) (count : Nat)
       m addr
 
 /-- Initial RV64IM state for executing a pure binary with `EntropyTape` words mapped at `entropyBase`
-    (`x17 = entropyBase`, `x18 = entropyWords`). -/
+    (`x17 = entropyBase`, `x18 = entropyWords`) and explicit Zkr hardware entropy tapes. -/
 def initEntropyPureState (entropyBase : Word) (words : List InstWord) (inp : PureInput)
-    (tape : EntropyTape) (entropyWords : Nat) : MachineState :=
-  let baseSt := initPureState words inp
+    (tape : EntropyTape) (entropyWords : Nat)
+    (hwEntropyTape : Nat → Word := fun _ => 0#64)
+    (hwSeedOpstTape : Nat → SeedOpst := fun _ => .es16) : MachineState :=
+  let baseSt := initPureState words inp hwEntropyTape hwSeedOpstTape
   { baseSt with
     regs := fun r => match r with
       | .x17 => entropyBase
@@ -829,11 +756,14 @@ def initEntropyPureState (entropyBase : Word) (words : List InstWord) (inp : Pur
     mem  := overlayEntropyTape entropyBase tape entropyWords baseSt.mem }
 
 /-- Initial RV64IM state for executing a machine/compose binary with `EntropyTape` words mapped at
-    `entropyBase` (`x18 = entropyBase`, `x19 = entropyWords`, preserving `x17 = EFFECT_BASE`). -/
+    `entropyBase` (`x18 = entropyBase`, `x19 = entropyWords`, preserving `x17 = EFFECT_BASE`)
+    and explicit Zkr hardware entropy tapes. -/
 def initEntropyMachineState (entropyBase : Word) (words : List InstWord)
     (st : List U64) (cmd a0 a1 a2 : U64)
-    (tape : EntropyTape) (entropyWords : Nat) : MachineState :=
-  let baseSt := initMachineState words st cmd a0 a1 a2
+    (tape : EntropyTape) (entropyWords : Nat)
+    (hwEntropyTape : Nat → Word := fun _ => 0#64)
+    (hwSeedOpstTape : Nat → SeedOpst := fun _ => .es16) : MachineState :=
+  let baseSt := initMachineState words st cmd a0 a1 a2 hwEntropyTape hwSeedOpstTape
   { baseSt with
     regs := fun r => match r with
       | .x18 => entropyBase
@@ -841,66 +771,142 @@ def initEntropyMachineState (entropyBase : Word) (words : List InstWord)
       | _    => baseSt.regs r
     mem  := overlayEntropyTape entropyBase tape entropyWords baseSt.mem }
 
-/-- Additive semantic obligation for entropy-tape randomized execution inside `TotalCorrectV3`
-    (zero deploy-only numeric bounds): connects `words` to REAL per-tape RV64IM execution
-    with `tape` mapped at `dom.entropyBase` producing spec-valid outputs within `cb`! -/
+/-- Semantic obligation for entropy-tape randomized execution inside `TotalCorrectV3` (`§2.3`,
+    zero deploy-only numeric bounds):
+    - enforces `cb.valid`, `words.length ≤ MAX_CODE_WORDS`, `dom.entropyWords ≤ 256`, AND
+      `entropyBaseDisjoint dom.entropyBase dom.entropyWords` (strictly disjoint from
+      `IN_BASE`, `OUT_BASE`, `EFFECT_BASE`, and `CODE_BASE`!),
+    - universally quantifies over tapes in `tapeInSupport dom.tapeDist` AND arbitrary Zkr
+      hardware entropy tapes `(hwEntropyTape, hwSeedOpstTape)`,
+    - supports BOTH Las Vegas (`minSuccessProb = none`: spec-valid on every tape in support)
+      AND Monte Carlo (`minSuccessProb = some p`: halting on every tape in support and
+      spec-valid with exact rational probability `≥ p` over `dom.tapeDist`)! -/
 def entropyObligation (base : WrelaSpec) (ed : Option EntropyDomainSpec)
     (words : List InstWord) (cb : CostBound) : Prop :=
   match ed with
   | none => True
   | some dom =>
+    cb.valid ∧
+    words.length ≤ MAX_CODE_WORDS ∧
     dom.entropyWords ≤ 256 ∧
+    entropyBaseDisjoint dom.entropyBase dom.entropyWords ∧
     match base with
     | .pure d =>
+      (∀ inp : PureInput, pureDomain d inp → (inp.arrays.map List.length).sum ≤ MAX_ARRAY_LEN) ∧
       ∃ stepsOf : PureInput → EntropyTape → Nat,
-        ∀ (inp : PureInput) (tape : EntropyTape),
-          pureDomain d inp →
-          ∃ s',
-            stepN (stepsOf inp tape)
-              (initEntropyPureState dom.entropyBase words inp tape dom.entropyWords) = some s' ∧
-            s'.pc = HALT_ADDR ∧
-            s'.cost.le (cb.eval (pureInputSize inp.arrays)) ∧
-            denotePureValid d inp
-              (if d.outIsArray then readOutWords s'.mem d.outWords else [s'.getReg .x10])
+        ∀ (inp : PureInput), pureDomain d inp →
+          (∀ (tape : EntropyTape), tapeInSupport dom.tapeDist tape →
+            ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+              ∃ s',
+                stepN (stepsOf inp tape)
+                  (initEntropyPureState dom.entropyBase words inp tape dom.entropyWords hwEnt hwOpst) = some s' ∧
+                s'.pc = HALT_ADDR ∧
+                s'.cost.le (cb.eval (pureInputSize inp.arrays))) ∧
+          match dom.minSuccessProb with
+          | none =>
+            ∀ (tape : EntropyTape), tapeInSupport dom.tapeDist tape →
+              ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) (s' : MachineState),
+                stepN (stepsOf inp tape)
+                  (initEntropyPureState dom.entropyBase words inp tape dom.entropyWords hwEnt hwOpst) = some s' →
+                denotePureValid d inp
+                  (if d.outIsArray then readOutWords s'.mem d.outWords else [s'.getReg .x10])
+          | some p =>
+            ∃ ok : EntropyTape → Bool,
+              NNRat.le p (probOf dom.tapeDist ok) ∧
+              ∀ (tape : EntropyTape), tapeInSupport dom.tapeDist tape → ok tape = true →
+                ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) (s' : MachineState),
+                  stepN (stepsOf inp tape)
+                    (initEntropyPureState dom.entropyBase words inp tape dom.entropyWords hwEnt hwOpst) = some s' →
+                  denotePureValid d inp
+                    (if d.outIsArray then readOutWords s'.mem d.outWords else [s'.getReg .x10])
     | .machine d =>
+      machineStateLen d ≤ MAX_ARRAY_LEN ∧
       ∃ stepsOf : List U64 → U64 → U64 → U64 → U64 → EntropyTape → Nat,
-        ∀ (st : List U64) (cmd a0 a1 a2 : U64) (tape : EntropyTape),
-          machineDomain d st →
-          ∃ s',
-            stepN (stepsOf st cmd a0 a1 a2 tape)
-              (initEntropyMachineState dom.entropyBase words st cmd a0 a1 a2 tape dom.entropyWords) = some s' ∧
-            s'.pc = HALT_ADDR ∧
-            s'.cost.le (cb.eval (machineStateLen d)) ∧
-            (s'.getReg .x12).toNat ≤ d.maxEffects ∧
-            machineDomain d (readOutWords s'.mem (machineStateLen d)) ∧
-            denoteMachineValid d st cmd a0 a1 a2
-              { status    := s'.getReg .x10
-                reply     := s'.getReg .x11
-                postState := readOutWords s'.mem (machineStateLen d)
-                effects   := readEffects s'.mem (s'.getReg .x12).toNat }
+        ∀ (st : List U64) (cmd a0 a1 a2 : U64), machineDomain d st →
+          (∀ (tape : EntropyTape), tapeInSupport dom.tapeDist tape →
+            ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+              ∃ s',
+                stepN (stepsOf st cmd a0 a1 a2 tape)
+                  (initEntropyMachineState dom.entropyBase words st cmd a0 a1 a2 tape dom.entropyWords hwEnt hwOpst) = some s' ∧
+                s'.pc = HALT_ADDR ∧
+                s'.cost.le (cb.eval (machineStateLen d))) ∧
+          match dom.minSuccessProb with
+          | none =>
+            ∀ (tape : EntropyTape), tapeInSupport dom.tapeDist tape →
+              ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) (s' : MachineState),
+                stepN (stepsOf st cmd a0 a1 a2 tape)
+                  (initEntropyMachineState dom.entropyBase words st cmd a0 a1 a2 tape dom.entropyWords hwEnt hwOpst) = some s' →
+                (s'.getReg .x12).toNat ≤ d.maxEffects ∧
+                machineDomain d (readOutWords s'.mem (machineStateLen d)) ∧
+                denoteMachineValid d st cmd a0 a1 a2
+                  { status    := s'.getReg .x10
+                    reply     := s'.getReg .x11
+                    postState := readOutWords s'.mem (machineStateLen d)
+                    effects   := readEffects s'.mem (s'.getReg .x12).toNat }
+          | some p =>
+            ∃ ok : EntropyTape → Bool,
+              NNRat.le p (probOf dom.tapeDist ok) ∧
+              ∀ (tape : EntropyTape), tapeInSupport dom.tapeDist tape → ok tape = true →
+                ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) (s' : MachineState),
+                  stepN (stepsOf st cmd a0 a1 a2 tape)
+                    (initEntropyMachineState dom.entropyBase words st cmd a0 a1 a2 tape dom.entropyWords hwEnt hwOpst) = some s' →
+                  (s'.getReg .x12).toNat ≤ d.maxEffects ∧
+                  machineDomain d (readOutWords s'.mem (machineStateLen d)) ∧
+                  denoteMachineValid d st cmd a0 a1 a2
+                    { status    := s'.getReg .x10
+                      reply     := s'.getReg .x11
+                      postState := readOutWords s'.mem (machineStateLen d)
+                      effects   := readEffects s'.mem (s'.getReg .x12).toNat }
     | .compose d =>
+      composeStateLen d ≤ MAX_ARRAY_LEN ∧
       ∃ stepsOf : List U64 → U64 → U64 → U64 → U64 → EntropyTape → Nat,
-        ∀ (st : List U64) (cmd a0 a1 a2 : U64) (tape : EntropyTape),
-          composeDomain d st →
-          ∃ s',
-            stepN (stepsOf st cmd a0 a1 a2 tape)
-              (initEntropyMachineState dom.entropyBase words st cmd a0 a1 a2 tape dom.entropyWords) = some s' ∧
-            s'.pc = HALT_ADDR ∧
-            s'.cost.le (cb.eval (composeStateLen d)) ∧
-            (s'.getReg .x12).toNat ≤ d.maxEffects ∧
-            composeDomain d (readOutWords s'.mem (composeStateLen d)) ∧
-            denoteComposeValid d st cmd a0 a1 a2
-              { status    := s'.getReg .x10
-                reply     := s'.getReg .x11
-                postState := readOutWords s'.mem (composeStateLen d)
-                effects   := readEffects s'.mem (s'.getReg .x12).toNat }
+        ∀ (st : List U64) (cmd a0 a1 a2 : U64), composeDomain d st →
+          (∀ (tape : EntropyTape), tapeInSupport dom.tapeDist tape →
+            ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+              ∃ s',
+                stepN (stepsOf st cmd a0 a1 a2 tape)
+                  (initEntropyMachineState dom.entropyBase words st cmd a0 a1 a2 tape dom.entropyWords hwEnt hwOpst) = some s' ∧
+                s'.pc = HALT_ADDR ∧
+                s'.cost.le (cb.eval (composeStateLen d))) ∧
+          match dom.minSuccessProb with
+          | none =>
+            ∀ (tape : EntropyTape), tapeInSupport dom.tapeDist tape →
+              ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) (s' : MachineState),
+                stepN (stepsOf st cmd a0 a1 a2 tape)
+                  (initEntropyMachineState dom.entropyBase words st cmd a0 a1 a2 tape dom.entropyWords hwEnt hwOpst) = some s' →
+                (s'.getReg .x12).toNat ≤ d.maxEffects ∧
+                composeDomain d (readOutWords s'.mem (composeStateLen d)) ∧
+                denoteComposeValid d st cmd a0 a1 a2
+                  { status    := s'.getReg .x10
+                    reply     := s'.getReg .x11
+                    postState := readOutWords s'.mem (composeStateLen d)
+                    effects   := readEffects s'.mem (s'.getReg .x12).toNat }
+          | some p =>
+            ∃ ok : EntropyTape → Bool,
+              NNRat.le p (probOf dom.tapeDist ok) ∧
+              ∀ (tape : EntropyTape), tapeInSupport dom.tapeDist tape → ok tape = true →
+                ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) (s' : MachineState),
+                  stepN (stepsOf st cmd a0 a1 a2 tape)
+                    (initEntropyMachineState dom.entropyBase words st cmd a0 a1 a2 tape dom.entropyWords hwEnt hwOpst) = some s' →
+                  (s'.getReg .x12).toNat ≤ d.maxEffects ∧
+                  composeDomain d (readOutWords s'.mem (composeStateLen d)) ∧
+                  denoteComposeValid d st cmd a0 a1 a2
+                    { status    := s'.getReg .x10
+                      reply     := s'.getReg .x11
+                      postState := readOutWords s'.mem (composeStateLen d)
+                      effects   := readEffects s'.mem (s'.getReg .x12).toNat }
 
 /-- Additive obligation for trace-level 2-run hyperproperties (unconditionally enforced whenever
-    `some hc`, with ZERO `enabled := false` escape hatch!). -/
+    `some hc`, with non-vacuity requiring at least one pair of `publicStateEq`-related states
+    loaded with `words` so `publicStateEq := fun _ _ => False` is rejected!). -/
 def hyperPropObligation (hp : Option HyperPropClause) (words : List InstWord) : Prop :=
   match hp with
   | none => True
   | some hc =>
+    (∃ s1 s2 : MachineState,
+      s1.code = loadWords CODE_BASE words ∧
+      s2.code = loadWords CODE_BASE words ∧
+      hc.publicStateEq s1 s2) ∧
     DeclassifyingNI
       (fun s1 s2 =>
         s1.code = loadWords CODE_BASE words ∧
@@ -920,69 +926,97 @@ def initReachableObligation (base : WrelaSpec) (req : Bool) : Prop :=
   else
     True
 
-/-- Unified purely behavioral v3+ total correctness obligation (`BehaviorId` layer),
-    conservatively extending v2 `TotalCorrect` with ZERO deploy-only numeric bounds! -/
+/-- Unified purely behavioral v3+ total correctness obligation (`BehaviorId` layer, §2.3):
+    dispatches cleanly across execution ABIs so randomized (`entropyDomain = some dom`) and
+    streaming (`streamMeta = some sm`) binaries are NEVER forced into contradictory
+    deterministic v2 ABI preconditions (`x17 = 0` or conflicting `x11`), while lifted v2 specs
+    (`entropyDomain = none ∧ streamMeta = none`) reduce directly to v2 `TotalCorrect`! -/
 def TotalCorrectV3 (spec : WrelaSpecV3) (words : List InstWord) (cb : CostBound) : Prop :=
-  TotalCorrect spec.base words cb ∧
+  (match spec.entropyDomain, spec.streamMeta with
+   | some _, none   => entropyObligation spec.base spec.entropyDomain words cb
+   | none, some _   => streamObligation spec.streamMeta words cb
+   | some _, some _ =>
+     entropyObligation spec.base spec.entropyDomain words cb ∧
+     streamObligation spec.streamMeta words cb
+   | none, none     => TotalCorrect spec.base words cb) ∧
   secretFieldsObligation spec.base spec.secretFields spec.declassifyRules words ∧
   externObligation spec.base spec.externContracts ∧
-  streamObligation spec.streamMeta words cb ∧
-  entropyObligation spec.base spec.entropyDomain words cb ∧
   hyperPropObligation spec.hyperProp words ∧
   initReachableObligation spec.base spec.initReachableRequired
 
 /-! ### Deploy-Only v3+ Budget Admissibility (`WithinBudgetV3`) -/
 
-/-- Deploy-time stream chunk step cap check (`DeployBudgetV3.maxStepsPerChunk`). -/
-def streamBudgetObligation (sm : Option StreamMeta) (deploy : DeployBudgetV3)
-    (cb : CostBound) : Prop :=
-  match sm, deploy.maxStepsPerChunk with
-  | some m, some maxSteps =>
-    1 ≤ maxSteps ∧ cb.totalSteps m.chunkWords ≤ maxSteps
-  | _, _ => True
+/-- Canonical input/state size parameter of a `WrelaSpec` for evaluating `DeployBudgetV3` caps
+    when no stream chunk size is declared. -/
+def specBudgetSize : WrelaSpec → Nat
+  | .pure d    => d.arrayBounds.foldl (fun acc b => max acc b.maxLen) 0
+  | .machine d => machineStateLen d
+  | .compose d => composeStateLen d
 
-/-- Deploy-time expected-steps bound check (`DeployBudgetV3.expectedBound`) tied directly
-    to REAL per-tape RV64IM halting step counts over `dom.tapeDist` (never a constant
-    `cb.totalSteps sz`)! -/
+/-- Deploy-time chunk/invocation step cap check (`DeployBudgetV3.maxStepsPerChunk`):
+    ALWAYS enforced whenever `deploy.maxStepsPerChunk = some maxSteps` (using `m.chunkWords`
+    for streams or `specBudgetSize base` otherwise — never vacuously `True`!). -/
+def streamBudgetObligation (base : WrelaSpec) (sm : Option StreamMeta) (deploy : DeployBudgetV3)
+    (cb : CostBound) : Prop :=
+  match deploy.maxStepsPerChunk with
+  | none => True
+  | some maxSteps =>
+    let sz := match sm with
+      | some m => m.chunkWords
+      | none   => specBudgetSize base
+    1 ≤ maxSteps ∧ cb.totalSteps sz ≤ maxSteps
+
+/-- Deploy-time expected-steps bound check (`DeployBudgetV3.expectedBound`):
+    ALWAYS enforced whenever `deploy.expectedBound = some eb` — tied to REAL per-tape RV64IM
+    halting step counts over `dom.tapeDist` (universally quantified over Zkr hardware entropy!)
+    when `entropyDomain = some dom`, and against `NNRat.ofNat (cb.totalSteps (specBudgetSize base))`
+    when `entropyDomain = none` (never vacuously `True`!). -/
 def entropyBudgetObligation (base : WrelaSpec) (ed : Option EntropyDomainSpec)
-    (deploy : DeployBudgetV3) (words : List InstWord) : Prop :=
-  match ed, deploy.expectedBound with
-  | some dom, some eb =>
-    match base with
-    | .pure d =>
-      ∀ inp : PureInput, pureDomain d inp →
-        ∃ stepsOf : EntropyTape → Nat,
-          (∀ tape : EntropyTape,
-            ∃ s', stepN (stepsOf tape)
-              (initEntropyPureState dom.entropyBase words inp tape dom.entropyWords) = some s' ∧
-              s'.pc = HALT_ADDR) ∧
-          NNRat.le (expectedSteps dom.tapeDist stepsOf) eb
-    | .machine d =>
-      ∀ (st : List U64) (cmd a0 a1 a2 : U64), machineDomain d st →
-        ∃ stepsOf : EntropyTape → Nat,
-          (∀ tape : EntropyTape,
-            ∃ s', stepN (stepsOf tape)
-              (initEntropyMachineState dom.entropyBase words st cmd a0 a1 a2 tape dom.entropyWords) = some s' ∧
-              s'.pc = HALT_ADDR) ∧
-          NNRat.le (expectedSteps dom.tapeDist stepsOf) eb
-    | .compose d =>
-      ∀ (st : List U64) (cmd a0 a1 a2 : U64), composeDomain d st →
-        ∃ stepsOf : EntropyTape → Nat,
-          (∀ tape : EntropyTape,
-            ∃ s', stepN (stepsOf tape)
-              (initEntropyMachineState dom.entropyBase words st cmd a0 a1 a2 tape dom.entropyWords) = some s' ∧
-              s'.pc = HALT_ADDR) ∧
-          NNRat.le (expectedSteps dom.tapeDist stepsOf) eb
-  | _, _ => True
+    (deploy : DeployBudgetV3) (words : List InstWord) (cb : CostBound) : Prop :=
+  match deploy.expectedBound with
+  | none => True
+  | some eb =>
+    match ed with
+    | some dom =>
+      match base with
+      | .pure d =>
+        ∀ inp : PureInput, pureDomain d inp →
+          ∃ stepsOf : EntropyTape → Nat,
+            (∀ tape : EntropyTape, tapeInSupport dom.tapeDist tape →
+              ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+                ∃ s', stepN (stepsOf tape)
+                  (initEntropyPureState dom.entropyBase words inp tape dom.entropyWords hwEnt hwOpst) = some s' ∧
+                  s'.pc = HALT_ADDR) ∧
+            NNRat.le (expectedSteps dom.tapeDist stepsOf) eb
+      | .machine d =>
+        ∀ (st : List U64) (cmd a0 a1 a2 : U64), machineDomain d st →
+          ∃ stepsOf : EntropyTape → Nat,
+            (∀ tape : EntropyTape, tapeInSupport dom.tapeDist tape →
+              ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+                ∃ s', stepN (stepsOf tape)
+                  (initEntropyMachineState dom.entropyBase words st cmd a0 a1 a2 tape dom.entropyWords hwEnt hwOpst) = some s' ∧
+                  s'.pc = HALT_ADDR) ∧
+            NNRat.le (expectedSteps dom.tapeDist stepsOf) eb
+      | .compose d =>
+        ∀ (st : List U64) (cmd a0 a1 a2 : U64), composeDomain d st →
+          ∃ stepsOf : EntropyTape → Nat,
+            (∀ tape : EntropyTape, tapeInSupport dom.tapeDist tape →
+              ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+                ∃ s', stepN (stepsOf tape)
+                  (initEntropyMachineState dom.entropyBase words st cmd a0 a1 a2 tape dom.entropyWords hwEnt hwOpst) = some s' ∧
+                  s'.pc = HALT_ADDR) ∧
+            NNRat.le (expectedSteps dom.tapeDist stepsOf) eb
+    | none =>
+      NNRat.le (NNRat.ofNat (cb.totalSteps (specBudgetSize base))) eb
 
 /-- Unified v3+ deploy-time budget admissibility obligation (`DeployId` layer),
-    conservatively extending v2 `WithinBudget` and keeping deploy numeric limits strictly
-    outside `WrelaSpecV3` / `TotalCorrectV3`. -/
+    conservatively extending v2 `WithinBudget` and ALWAYS enforcing any present
+    `DeployBudgetV3` limits (`maxStepsPerChunk`, `expectedBound`). -/
 def WithinBudgetV3 (spec : WrelaSpecV3) (deploy : DeployBudgetV3)
     (words : List InstWord) (cb : CostBound) : Prop :=
   WithinBudget spec.base cb ∧
-  streamBudgetObligation spec.streamMeta deploy cb ∧
-  entropyBudgetObligation spec.base spec.entropyDomain deploy words
+  streamBudgetObligation spec.base spec.streamMeta deploy cb ∧
+  entropyBudgetObligation spec.base spec.entropyDomain deploy words cb
 
 /-- Conservative embedding of any v2 `Wrela.Semantics.WrelaSpec` into `WrelaSpecV3`
     with empty behavioral v3+ additive clauses. -/
@@ -1003,31 +1037,277 @@ theorem totalCorrect_v2_to_v3 :
     ∀ (spec : Wrela.Semantics.WrelaSpec) (words : List (BitVec 32)) (cb : CostBound),
       TotalCorrect spec words cb → TotalCorrectV3 (liftSpecV2ToV3 spec) words cb := by
   intro spec words cb htc
-  exact ⟨htc, trivial, trivial, trivial, trivial, trivial, trivial⟩
+  exact ⟨htc, trivial, trivial, trivial, trivial⟩
 
-/-- Soundness projection from v3+ back to v2 `TotalCorrect`. -/
+/-- Soundness projection from deterministic v3+ (`entropyDomain = none ∧ streamMeta = none`)
+    back to v2 `TotalCorrect`. -/
 theorem totalCorrect_v3_to_v2 (spec : WrelaSpecV3) (words : List (BitVec 32)) (cb : CostBound)
-    (h : TotalCorrectV3 spec words cb) : TotalCorrect spec.base words cb :=
-  h.1
+    (hnoEnt : spec.entropyDomain = none) (hnoStr : spec.streamMeta = none)
+    (h : TotalCorrectV3 spec words cb) : TotalCorrect spec.base words cb := by
+  unfold TotalCorrectV3 at h
+  rw [hnoEnt, hnoStr] at h
+  exact h.1
 
 /-- Exact conservative equivalence on lifted v2 specifications. -/
 theorem totalCorrectV3_lift_iff (spec : Wrela.Semantics.WrelaSpec)
     (words : List (BitVec 32)) (cb : CostBound) :
     TotalCorrectV3 (liftSpecV2ToV3 spec) words cb ↔ TotalCorrect spec words cb :=
-  ⟨totalCorrect_v3_to_v2 (liftSpecV2ToV3 spec) words cb, totalCorrect_v2_to_v3 spec words cb⟩
+  ⟨totalCorrect_v3_to_v2 (liftSpecV2ToV3 spec) words cb rfl rfl, totalCorrect_v2_to_v3 spec words cb⟩
 
-/-- Conservative lifting theorem for deploy-time budgets (`WithinBudget_v2 → WithinBudget_v3`). -/
-theorem withinBudget_v2_to_v3 (spec : Wrela.Semantics.WrelaSpec) (deploy : DeployBudgetV3)
+/-- Conservative lifting theorem for default (empty) deploy-time budgets (`WithinBudget_v2 → WithinBudget_v3`). -/
+theorem withinBudget_v2_to_v3 (spec : Wrela.Semantics.WrelaSpec)
     (words : List (BitVec 32)) (cb : CostBound)
     (hwb : WithinBudget spec cb) :
-    WithinBudgetV3 (liftSpecV2ToV3 spec) deploy words cb :=
+    WithinBudgetV3 (liftSpecV2ToV3 spec) {} words cb :=
   ⟨hwb, trivial, trivial⟩
 
-/-- Exact conservative equivalence on lifted v2 deploy budgets. -/
-theorem withinBudgetV3_lift_iff (spec : Wrela.Semantics.WrelaSpec) (deploy : DeployBudgetV3)
+/-- Exact conservative equivalence on lifted v2 specs with empty `DeployBudgetV3` (`{}`). -/
+theorem withinBudgetV3_lift_iff (spec : Wrela.Semantics.WrelaSpec)
     (words : List (BitVec 32)) (cb : CostBound) :
-    WithinBudgetV3 (liftSpecV2ToV3 spec) deploy words cb ↔ WithinBudget spec cb :=
-  ⟨fun h => h.1, withinBudget_v2_to_v3 spec deploy words cb⟩
+    WithinBudgetV3 (liftSpecV2ToV3 spec) {} words cb ↔ WithinBudget spec cb :=
+  ⟨fun h => h.1, withinBudget_v2_to_v3 spec words cb⟩
+
+/-! ### Non-Contradiction & Enforcement Witnesses for `TotalCorrectV3` and `WithinBudgetV3` (§2.3) -/
+
+/-- Randomized binary that actually reads its entropy pointer `x17` (`LD x10, 0(x17); JALR x0, x1, 0`).
+    Under v2 `TotalCorrect` (`x17 = 0`), this binary IMMEDIATELY FAULTS at address `0x0`;
+    under fixed `TotalCorrectV3` with `entropyDomain = some dom`, it executes cleanly and passes! -/
+def entropyReaderProg : List InstWord :=
+  [ encode (.LD .x10 .x17 0#12)
+  , encode (.JALR .x0 .x1 0#12) ]
+
+/-- Las Vegas pure spec: accepts either `42` or `99` as output. -/
+def lasVegasPureSpec : PureSpecDef where
+  arrayBounds := []
+  scalarCount := 0
+  outWords    := 1
+  outIsArray  := false
+  requires    := []
+  ensures     := [.or (.cmp .eq (.outWord 0) (.lit 42#64))
+                      (.cmp .eq (.outWord 0) (.lit 99#64))]
+  tie         := .any
+  budget      := { linNum := 0, linDen := 1, constVal := 8 }
+
+/-- Uniform 50/50 entropy tape distribution returning constant `42` or `99`. -/
+def twoOutcomeTapeDist : FinDist EntropyTape where
+  entries :=
+    [ (fun _ => 42#64, { num := 1, den := 2, denPos := by decide })
+    , (fun _ => 99#64, { num := 1, den := 2, denPos := by decide }) ]
+  sumOne := by decide
+
+/-- Exact 2-instruction `CostBound` (`1 Mem + 1 Branch`) for `entropyReaderProg`. -/
+def entropyReaderBound : CostBound where
+  alu    := { constVal := 0 }
+  mem    := { constVal := 1 }
+  branch := { constVal := 1 }
+  mulDiv := { constVal := 0 }
+
+private theorem entropyReaderProg_run (inp : PureInput) (tape : EntropyTape)
+    (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
+    ∃ s',
+      stepN 2 (initEntropyPureState 0x4000a000#64 entropyReaderProg inp tape 1 hwEnt hwOpst) = some s' ∧
+      s'.pc = HALT_ADDR ∧
+      s'.cost.le (entropyReaderBound.eval (pureInputSize inp.arrays)) ∧
+      s'.getReg .x10 = tape 0 := by
+  let s0 := initEntropyPureState 0x4000a000#64 entropyReaderProg inp tape 1 hwEnt hwOpst
+  have hc0 : s0.code CODE_BASE = some (encode (.LD .x10 .x17 0#12)) := by
+    simpa [s0, initEntropyPureState, initPureState, initPureStateAtFrame, standardFrame,
+           entropyReaderProg] using loadWords_at CODE_BASE entropyReaderProg 0 (by decide)
+  have hc1 : s0.code (CODE_BASE + 4#64) = some (encode (.JALR .x0 .x1 0#12)) := by
+    simpa [s0, initEntropyPureState, initPureState, initPureStateAtFrame, standardFrame,
+           entropyReaderProg] using loadWords_at CODE_BASE entropyReaderProg 1 (by decide)
+  have hpc0 : s0.pc = CODE_BASE := rfl
+  have hx17 : s0.getReg .x17 = 0x4000a000#64 := rfl
+  have hse : (0x4000a000#64 : Word) + BitVec.signExtend 64 0#12 = 0x4000a000#64 := by decide
+  have haddr : isValidAlignedAddr (s0.getReg .x17 + BitVec.signExtend 64 0#12) 8 = true := by
+    rw [hx17]; decide
+  have hst0 := step_LD s0 .x10 .x17 0#12 (by rw [hpc0]; exact hc0) haddr
+  let s1 := ((s0.setReg .x10 (readDword s0.mem (s0.getReg .x17 + BitVec.signExtend 64 0#12))).setPC (s0.pc + 4#64)).addCost { mem := 1 }
+  have hs1pc : s1.pc = CODE_BASE + 4#64 := rfl
+  have hs1x1 : s1.getReg .x1 = HALT_ADDR := by
+    simp [s1, s0, initEntropyPureState, initPureState, initPureStateAtFrame, standardFrame,
+          initPureRegsAt, MachineState.getReg, MachineState.setReg]
+  have hst1 := step_JALR s1 .x0 .x1 0#12 (by rw [hs1pc]; exact hc1) (by rw [hs1x1]; decide)
+  let s2 := ((s1.setReg .x0 (s1.pc + 4#64)).setPC ((s1.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 }
+  have hread : readDword s0.mem (0x4000a000#64 : Word) = tape 0 := by
+    have hbyte : ∀ j : Nat, j < 8 →
+        s0.mem (0x4000a000#64 + BitVec.ofNat 64 j) =
+        initMemWords 0x4000a000#64 [tape 0] (0x4000a000#64 + BitVec.ofNat 64 j) := by
+      intro j hj
+      change overlayEntropyTape 0x4000a000#64 tape 1
+          (initPureState entropyReaderProg inp hwEnt hwOpst).mem
+          (0x4000a000#64 + BitVec.ofNat 64 j) = _
+      unfold overlayEntropyTape
+      have hin : inAddrRange 0x4000a000#64 (8 * 1) (0x4000a000#64 + BitVec.ofNat 64 j) = true := by
+        unfold inAddrRange
+        simp only [decide_eq_true_eq, BitVec.toNat_add, BitVec.toNat_ofNat]
+        omega
+      simp [hin]
+    have h0 : s0.mem 0x4000a000#64 = initMemWords 0x4000a000#64 [tape 0] 0x4000a000#64 := by
+      simpa using hbyte 0 (by decide)
+    have h1 := hbyte 1 (by decide)
+    have h2 := hbyte 2 (by decide)
+    have h3 := hbyte 3 (by decide)
+    have h4 := hbyte 4 (by decide)
+    have h5 := hbyte 5 (by decide)
+    have h6 := hbyte 6 (by decide)
+    have h7 := hbyte 7 (by decide)
+    have hrd : readDword s0.mem 0x4000a000#64 =
+        readDword (initMemWords 0x4000a000#64 [tape 0]) 0x4000a000#64 := by
+      unfold readDword
+      rw [h0, h1, h2, h3, h4, h5, h6, h7]
+    rw [hrd]
+    have hlen : ([tape 0] : List Word).length = 1 := rfl
+    have h0lt : (0 : Nat) < ([tape 0] : List Word).length := by omega
+    have hnb : 8 * ([tape 0] : List Word).length ≤ 2 ^ 64 := by
+      rw [hlen]; decide
+    simpa using readDword_initMemWords 0x4000a000#64 [tape 0] 0 h0lt hnb
+  have hs1x10 : s1.getReg .x10 = tape 0 := by
+    simp only [s1, MachineState.getReg_addCost, MachineState.getReg_setPC,
+      MachineState.getReg_setReg_same s0 .x10 _ (by decide), hx17, hse, hread]
+  have hs2x10 : s2.getReg .x10 = tape 0 := by
+    simpa [s2, MachineState.getReg, MachineState.setReg] using hs1x10
+  refine ⟨s2, ?_, ?_, ?_, hs2x10⟩
+  · change stepN 2 s0 = some s2
+    rw [stepN_cons 1 s0 s1 hst0, stepN_cons 0 s1 s2 hst1, stepN_zero]
+  · simp only [s2, MachineState.pc_addCost, MachineState.pc_setPC, hs1x1]; decide
+  · show s2.cost.le (entropyReaderBound.eval (pureInputSize inp.arrays))
+    have hc : s2.cost = { alu := 0, mem := 1, branch := 1, mulDiv := 0 } := rfl
+    rw [hc]
+    simp [CostVec.le, entropyReaderBound, CostBound.eval, AxisBound.eval, ceilDiv]
+
+/-- **Witness 1 (§2.3 Las Vegas non-contradiction):**
+    `entropyReaderProg` (`LD x10, 0(x17); JALR`) PROVABLY FAILS v2 `TotalCorrect` (because v2
+    leaves `x17 = 0`, trapping `LD` at `0x0`), yet PROVABLY SATISFIES fixed `TotalCorrectV3`
+    for ALL Zkr hardware entropy tapes! -/
+theorem randomizedEntropyReader_passes_totalCorrectV3_and_fails_v2 :
+    let v3Spec : WrelaSpecV3 :=
+      { base := .pure lasVegasPureSpec
+        entropyDomain := some { tapeDist := twoOutcomeTapeDist
+                                entropyWords := 1
+                                entropyBase := 0x4000a000#64
+                                minSuccessProb := none } }
+    TotalCorrectV3 v3Spec entropyReaderProg entropyReaderBound ∧
+    ∀ cb : CostBound, ¬ TotalCorrect (.pure lasVegasPureSpec) entropyReaderProg cb := by
+  intro v3Spec
+  refine ⟨⟨⟨by decide, by decide, by decide, entropyBaseDisjoint_v2_default 1 (by decide),
+            fun inp hdom => by
+              have hnil : inp.arrays = [] := List.eq_nil_of_length_eq_zero hdom.2.2.2.2.1
+              simp [hnil],
+            fun _ _ => 2, fun inp _ => ⟨fun tape _ hwEnt hwOpst => ?_, fun tape hsupp hwEnt hwOpst s' hs' => ?_⟩⟩,
+          trivial, trivial, trivial, trivial⟩, ?_⟩
+  · obtain ⟨s', hstep, hhalt, hcost, _⟩ := entropyReaderProg_run inp tape hwEnt hwOpst
+    exact ⟨s', hstep, hhalt, hcost⟩
+  · obtain ⟨s2, hstep, _, _, hx10⟩ := entropyReaderProg_run inp tape hwEnt hwOpst
+    rw [hstep, Option.some.injEq] at hs'
+    subst hs'
+    obtain ⟨e, heMem, rfl, _⟩ := hsupp
+    simp only [twoOutcomeTapeDist, List.mem_cons, List.not_mem_nil, or_false] at heMem
+    simp only [lasVegasPureSpec, Bool.false_eq_true, ↓reduceIte, denotePureValid,
+               denotePureEnsures, List.length_singleton, true_and, List.mem_singleton]
+    intro p hp; subst hp
+    simp only [evalPred, evalCmp, evalExpr, EvalEnv.ofPure, hx10, beq_iff_eq]
+    rcases heMem with rfl | rfl
+    · exact Or.inl rfl
+    · exact Or.inr rfl
+  · intro cb htc
+    have hdom0 : pureDomain lasVegasPureSpec { arrays := [], scalars := [] } := by
+      refine ⟨by decide, by decide, fun _ => rfl, by decide, rfl, rfl, ?_, by decide, ?_⟩
+      · intro i hi; cases hi
+      · intro p hp; cases hp
+    obtain ⟨_, _, hrun⟩ := htc
+    obtain ⟨steps, s', hstep, hhalt, _, _⟩ := hrun { arrays := [], scalars := [] } hdom0
+    let s0 := initPureStateAtFrame standardFrame entropyReaderProg { arrays := [], scalars := [] }
+    have hc0 : s0.code CODE_BASE = some (encode (.LD .x10 .x17 0#12)) := by
+      simpa [s0, initPureStateAtFrame, standardFrame, entropyReaderProg] using
+        loadWords_at CODE_BASE entropyReaderProg 0 (by decide)
+    have hstep0 : step s0 = none := by
+      have hpc0 : s0.pc = CODE_BASE := rfl
+      have hx17 : s0.getReg .x17 = 0#64 := rfl
+      rw [step_encode s0 (.LD .x10 .x17 0#12) (by rw [hpc0]; exact hc0) trivial]
+      have hbad : isValidAlignedAddr (s0.getReg .x17) 8 = false := by
+        rw [hx17]; decide
+      simp [execInstr, hbad]
+    change stepN steps s0 = some s' at hstep
+    match steps with
+    | 0 =>
+      simp only [stepN_zero, Option.some.injEq] at hstep
+      subst hstep
+      exact absurd hhalt (by decide)
+    | k + 1 =>
+      unfold stepN at hstep
+      rw [hstep0] at hstep
+      cases hstep
+
+/-- **Witness 2 (§2.3 Monte Carlo expressibility):**
+    `entropyReaderProg` satisfies `TotalCorrectV3` for a strict Monte Carlo specification
+    ensuring `out[0] == 42` with `minSuccessProb = 3/4` over a `(3/4 → 42, 1/4 → 0)` tape
+    distribution (even though the `1/4` tape produces `0 ≠ 42`, which v2/old `entropyObligation`
+    made unexpressible!). -/
+def monteCarloPureSpec : PureSpecDef where
+  arrayBounds := []
+  scalarCount := 0
+  outWords    := 1
+  outIsArray  := false
+  requires    := []
+  ensures     := [.cmp .eq (.outWord 0) (.lit 42#64)]
+  tie         := .any
+  budget      := { linNum := 0, linDen := 1, constVal := 8 }
+
+def biasedTapeDist : FinDist EntropyTape where
+  entries :=
+    [ (fun _ => 42#64, { num := 3, den := 4, denPos := by decide })
+    , (fun _ => 0#64,  { num := 1, den := 4, denPos := by decide }) ]
+  sumOne := by decide
+
+theorem monteCarlo_passes_totalCorrectV3 :
+    let v3Spec : WrelaSpecV3 :=
+      { base := .pure monteCarloPureSpec
+        entropyDomain := some { tapeDist := biasedTapeDist
+                                entropyWords := 1
+                                entropyBase := 0x4000a000#64
+                                minSuccessProb := some { num := 3, den := 4, denPos := by decide } } }
+    TotalCorrectV3 v3Spec entropyReaderProg entropyReaderBound := by
+  intro v3Spec
+  refine ⟨⟨by decide, by decide, by decide, entropyBaseDisjoint_v2_default 1 (by decide),
+           fun inp hdom => by
+             have hnil : inp.arrays = [] := List.eq_nil_of_length_eq_zero hdom.2.2.2.2.1
+             simp [hnil],
+           fun _ _ => 2, fun inp _ => ⟨fun tape _ hwEnt hwOpst => ?_, ?_⟩⟩,
+          trivial, trivial, trivial, trivial⟩
+  · obtain ⟨s', hstep, hhalt, hcost, _⟩ := entropyReaderProg_run inp tape hwEnt hwOpst
+    exact ⟨s', hstep, hhalt, hcost⟩
+  · refine ⟨fun tape => tape 0 == 42#64, ?_, fun tape _ hok hwEnt hwOpst s' hs' => ?_⟩
+    · simp [probOf, biasedTapeDist, NNRat.le, NNRat.add, NNRat.zero]
+    · obtain ⟨s2, hstep, _, _, hx10⟩ := entropyReaderProg_run inp tape hwEnt hwOpst
+      rw [hstep, Option.some.injEq] at hs'
+      subst hs'
+      rw [beq_iff_eq] at hok
+      simp only [monteCarloPureSpec, Bool.false_eq_true, ↓reduceIte, denotePureValid,
+                 denotePureEnsures, List.length_singleton, true_and, List.mem_singleton]
+      intro p hp; subst hp
+      simp [evalPred, evalCmp, evalExpr, EvalEnv.ofPure, hx10, hok]
+
+/-- **Witness 3 (§2.4 `WithinBudgetV3` non-vacuity):**
+    setting `deploy.maxStepsPerChunk = some 1` or `deploy.expectedBound = some 1` genuinely
+    REJECTS a lifted v2 spec whose `CostBound` exceeds `1` step (never vacuously `True`!). -/
+theorem withinBudgetV3_enforces_deploy_on_lifted_v2 :
+    let spec := liftSpecV2ToV3 (.pure lasVegasPureSpec)
+    ¬ WithinBudgetV3 spec { maxStepsPerChunk := some 1 } entropyReaderProg entropyReaderBound ∧
+    ¬ WithinBudgetV3 spec { expectedBound := some (NNRat.ofNat 1) } entropyReaderProg entropyReaderBound := by
+  constructor
+  · intro ⟨_, hstr, _⟩
+    unfold streamBudgetObligation at hstr
+    have hle : entropyReaderBound.totalSteps (specBudgetSize (.pure lasVegasPureSpec)) ≤ 1 := hstr.2
+    have hgt : entropyReaderBound.totalSteps (specBudgetSize (.pure lasVegasPureSpec)) = 2 := by decide
+    omega
+  · intro ⟨_, _, hent⟩
+    unfold entropyBudgetObligation at hent
+    have hle : NNRat.le (NNRat.ofNat (entropyReaderBound.totalSteps (specBudgetSize (.pure lasVegasPureSpec))))
+        (NNRat.ofNat 1) := hent
+    have hval : entropyReaderBound.totalSteps (specBudgetSize (.pure lasVegasPureSpec)) = 2 := by decide
+    rw [hval] at hle
+    exact absurd hle (by decide)
 
 /-! ### Non-Vacuity Witnesses for `externObligation` Contract Preservation -/
 
@@ -1219,15 +1499,17 @@ theorem specImpossible_blocks_totalCorrect (d : PureSpecDef)
   obtain ⟨_, s', _, _, _, hvalid⟩ := hrun inp hdom
   exact hno _ hvalid
 
-/-- A pure refutation also blocks `TotalCorrectV3` for any v3+ extension wrapping `.pure d`. -/
+/-- A pure refutation also blocks `TotalCorrectV3` for any deterministic v3+ extension wrapping `.pure d`. -/
 theorem specImpossible_pure_blocks_totalCorrectV3 (spec : WrelaSpecV3) (d : PureSpecDef)
     (hbase : spec.base = .pure d)
+    (hnoEnt : spec.entropyDomain = none)
+    (hnoStr : spec.streamMeta = none)
     (himp : SpecImpossible (.pure d)) :
     ∀ (words : List (BitVec 32)) (cb : CostBound),
       ¬ TotalCorrectV3 spec words cb := by
   intro words cb htc3
   have htc : TotalCorrect (.pure d) words cb := by
-    rw [← hbase]; exact htc3.1
+    rw [← hbase]; exact totalCorrect_v3_to_v2 spec words cb hnoEnt hnoStr htc3
   exact specImpossible_blocks_totalCorrect d himp words cb htc
 
 /-- A dead-state / invariant-violating machine refutation blocks `TotalCorrect (.machine d)`
@@ -1241,7 +1523,8 @@ theorem specImpossible_machine_dead_blocks_totalCorrect (d : MachineSpecDef)
   intro words cb htc
   obtain ⟨st, cmd, ⟨a0, a1, a2⟩, hdom, hno⟩ := hdead
   obtain ⟨_, _, hrun⟩ := htc
-  obtain ⟨_, s', _, _, _, heffLe, hpostDom, hvalid⟩ := hrun st cmd a0 a1 a2 hdom
+  obtain ⟨_, s', _, _, _, heffLe, hpostDom, hvalid⟩ :=
+    hrun st cmd a0 a1 a2 hdom
   exact hno
     (readOutWordsAt standardFrame.outBase s'.mem (machineStateLen d))
     (s'.getReg .x11)
@@ -1249,10 +1532,13 @@ theorem specImpossible_machine_dead_blocks_totalCorrect (d : MachineSpecDef)
     ⟨hpostDom, by rw [readEffectsAt_length]; exact heffLe, s'.getReg .x10, hvalid⟩
 
 /-- Any machine `SpecImpossible (.machine d)` (dead/invariant-violating transition OR failed
-    `init`-reachability non-vacuity) blocks `TotalCorrectV3` whenever `initReachableRequired = true`. -/
+    `init`-reachability non-vacuity) blocks deterministic `TotalCorrectV3` whenever
+    `initReachableRequired = true`. -/
 theorem specImpossible_machine_blocks_totalCorrectV3 (d : MachineSpecDef)
     (spec : WrelaSpecV3)
     (hbase : spec.base = .machine d)
+    (hnoEnt : spec.entropyDomain = none)
+    (hnoStr : spec.streamMeta = none)
     (hreq : spec.initReachableRequired = true)
     (himp : SpecImpossible (.machine d)) :
     ∀ (words : List (BitVec 32)) (cb : CostBound),
@@ -1260,9 +1546,9 @@ theorem specImpossible_machine_blocks_totalCorrectV3 (d : MachineSpecDef)
   intro words cb htc3
   rcases himp with hdead | hnv
   · have htc : TotalCorrect (.machine d) words cb := by
-      rw [← hbase]; exact htc3.1
+      rw [← hbase]; exact totalCorrect_v3_to_v2 spec words cb hnoEnt hnoStr htc3
     exact specImpossible_machine_dead_blocks_totalCorrect d hdead words cb htc
-  · have hinit := htc3.2.2.2.2.2.2
+  · have hinit := htc3.2.2.2.2
     unfold initReachableObligation at hinit
     rw [hreq, hbase] at hinit
     exact hnv hinit
@@ -1278,7 +1564,8 @@ theorem specImpossible_compose_dead_blocks_totalCorrect (d : ComposeSpecDef)
   intro words cb htc
   obtain ⟨st, cmd, ⟨a0, a1, a2⟩, hdom, hno⟩ := hdead
   obtain ⟨_, _, _, hrun⟩ := htc
-  obtain ⟨_, s', _, _, _, heffLe, hpostDom, hvalid⟩ := hrun st cmd a0 a1 a2 hdom
+  obtain ⟨_, s', _, _, _, heffLe, hpostDom, hvalid⟩ :=
+    hrun st cmd a0 a1 a2 hdom
   exact hno
     (readOutWordsAt standardFrame.outBase s'.mem (composeStateLen d))
     (s'.getReg .x11)
@@ -1286,10 +1573,13 @@ theorem specImpossible_compose_dead_blocks_totalCorrect (d : ComposeSpecDef)
     ⟨hpostDom, by rw [readEffectsAt_length]; exact heffLe, s'.getReg .x10, hvalid⟩
 
 /-- Any composition `SpecImpossible (.compose d)` (dead/invariant-violating transition OR failed
-    `composeSpecNonVacuousInit d`) blocks `TotalCorrectV3` whenever `initReachableRequired = true`. -/
+    `composeSpecNonVacuousInit d`) blocks deterministic `TotalCorrectV3` whenever
+    `initReachableRequired = true`. -/
 theorem specImpossible_compose_blocks_totalCorrectV3 (d : ComposeSpecDef)
     (spec : WrelaSpecV3)
     (hbase : spec.base = .compose d)
+    (hnoEnt : spec.entropyDomain = none)
+    (hnoStr : spec.streamMeta = none)
     (hreq : spec.initReachableRequired = true)
     (himp : SpecImpossible (.compose d)) :
     ∀ (words : List (BitVec 32)) (cb : CostBound),
@@ -1297,12 +1587,44 @@ theorem specImpossible_compose_blocks_totalCorrectV3 (d : ComposeSpecDef)
   intro words cb htc3
   rcases himp with hdead | hnv
   · have htc : TotalCorrect (.compose d) words cb := by
-      rw [← hbase]; exact htc3.1
+      rw [← hbase]; exact totalCorrect_v3_to_v2 spec words cb hnoEnt hnoStr htc3
     exact specImpossible_compose_dead_blocks_totalCorrect d hdead words cb htc
-  · have hinit := htc3.2.2.2.2.2.2
+  · have hinit := htc3.2.2.2.2
     unfold initReachableObligation at hinit
     rw [hreq, hbase] at hinit
     exact hnv hinit
+
+/-- **Universal Constitutional Consistency Theorem (§2.4):**
+    For EVERY `WrelaSpec` (`.pure`, `.machine`, or `.compose`), `SpecImpossible spec` and
+    `TotalCorrect spec words cb ∧ NonVacuous spec` are **strictly mutually exclusive**!
+    No Garden-of-Eden machine, dead-reject-guard machine, or impossible spec can ever be
+    simultaneously admitted and refuted in `.cas/`. -/
+theorem specImpossible_blocks_totalCorrect_and_nonVacuous_core
+    (spec : WrelaSpec) (himp : SpecImpossible spec) :
+    ∀ (words : List (BitVec 32)) (cb : CostBound),
+      ¬ (TotalCorrect spec words cb ∧ NonVacuous spec) := by
+  intro words cb ⟨htc, hnv⟩
+  cases spec with
+  | pure d =>
+    exact specImpossible_blocks_totalCorrect d himp words cb htc
+  | machine d =>
+    rcases himp with hdead | hnotInit
+    · exact specImpossible_machine_dead_blocks_totalCorrect d hdead words cb htc
+    · exact hnotInit hnv
+  | compose d =>
+    rcases himp with hdead | hnotInit
+    · exact specImpossible_compose_dead_blocks_totalCorrect d hdead words cb htc
+    · exact hnotInit hnv
+
+/-- **Universal Constitutional Mutual Exclusion (§2.4):**
+    `SpecImpossible spec` strictly excludes `TotalCorrect spec words cb ∧ WithinBudget spec cb ∧ NonVacuous spec`
+    across ALL specification kinds (`.pure`, `.machine`, and `.compose`)! -/
+theorem specImpossible_blocks_totalCorrect_and_nonVacuous
+    (spec : WrelaSpec) (himp : SpecImpossible spec) :
+    ∀ (words : List (BitVec 32)) (cb : CostBound),
+      ¬ (TotalCorrect spec words cb ∧ WithinBudget spec cb ∧ NonVacuous spec) := by
+  intro words cb ⟨htc, _, hnv⟩
+  exact specImpossible_blocks_totalCorrect_and_nonVacuous_core spec himp words cb ⟨htc, hnv⟩
 
 /-! ### Concrete Proved Refutation Witness Examples (Non-Vacuity of ALL 3 `SpecImpossible` Branches) -/
 
