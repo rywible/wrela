@@ -4028,7 +4028,7 @@ theorem stratifiedSatisfies_pure_meta_runs_on_inner {lvl lvl' : StratLevel} {hlt
       have hoff : (HALT_ADDR - CODE_BASE).toNat = 4096 := by decide
       rw [hoff]
       simp only [show (4096 % 4 == 0) = true by decide, ↓reduceIte]
-      unfold MAX_CODE_WORDS at hbinLen
+      dsimp [standardFrame, MAX_CODE_WORDS] at hbinLen
       exact List.getElem?_eq_none (by omega)
     simp [hnone]
   have hsEq : s0 = s1 := by
